@@ -1,6 +1,7 @@
 /// Shared cooperative cancellation and monotonic deadlines.
 /// Cloned contexts keep their state alive and can move between worker threads.
 
+import std/opt
 import std/par
 import std/sync
 import std/time
@@ -56,48 +57,43 @@ _parent_parts(s const *_ContextState) (par.SharedLock<_WaitHub>,?par.Shared<_Can
  if token=s.canceled: chain=par.shared(_CancelLink{token=token.clone(),parent=chain})
  (s.hub.clone(),chain)
 
-_cancel_parts(s const *_ContextState) (?par.Shared<sync.Atomic>,?par.Shared<_CancelLink>) uses sync:
- token ?par.Shared<sync.Atomic>=none
- chain ?par.Shared<_CancelLink>=none
- if t=s.canceled: token=t.clone()
- if link=s.parents: chain=link.clone()
- (token,chain)
-
 /// Return the effective monotonic deadline, or none if no deadline applies.
-Context.deadline() ?time.Instant uses alloc sync:
+Context.deadline() ?time.Instant:
  _state.as_ref().deadline
 
 /// Return none without a deadline, zero once it has elapsed.
-Context.remaining() ?time.Dur uses alloc io sync:
+Context.remaining() ?time.Dur uses io:
  if dl=deadline(): return dl.since(time.now())
  none
 
 /// Cancel a context created by `with_cancel`. The call that sets the flag
 /// wakes waiters on this context and its descendants.
-Context.cancel() uses alloc sync:
+Context.cancel() uses sync:
  s=_state.as_ref()
- if token=s.canceled:
+ if token=opt.as_ref(&s.canceled):
   flag=token.as_ref()
   if flag.load()==0&&flag.cas(0,1)==0: s.hub.wake_all()
 
 /// Return true if this context or an ancestor has been canceled.
-Context.is_canceled() bool uses alloc sync:
- token,chain=_cancel_parts(_state.as_ref())
- if t=token: if t.as_ref().load()!=0: return true
+Context.is_canceled() bool uses sync:
+ s=_state.as_ref()
+ if token=opt.as_ref(&s.canceled): if token.as_ref().load()!=0: return true
+ // The context owns the first link. Each link owns the next.
+ chain=opt.as_ref(&s.parents)
  while true:
-  if link=chain:
-   if link.as_ref().token.as_ref().load()!=0: return true
-   if tail=link.as_ref().parent: chain=tail.clone() else: return false
-  else: return false
+  link=chain else: return false
+  node=link.as_ref()
+  if node.token.as_ref().load()!=0: return true
+  chain=opt.as_ref(&node.parent)
  false
 
 /// Return true only if a deadline is set and has been reached.
-Context.is_expired() bool uses alloc io sync:
+Context.is_expired() bool uses io:
  if left=remaining(): return left.is_zero()
  false
 
 /// Check cancellation or deadline expiry.
-Context.done() bool uses alloc io sync: is_canceled()||is_expired()
+Context.done() bool uses io sync: is_canceled()||is_expired()
 
 /// Wait until this context or an ancestor is canceled.
 /// The condition-variable loop and shared wake hub prevent missed wakeups.
@@ -106,7 +102,7 @@ Context.wait_cancelled() uses alloc sync:
  hub.wait_while(|_| !self.is_canceled())
 
 /// Check cancellation before deadline expiry.
-Context.err()!canceled|deadline uses alloc io sync:
+Context.err()!canceled|deadline uses io sync:
  !is_canceled() else canceled
  !is_expired() else deadline
 

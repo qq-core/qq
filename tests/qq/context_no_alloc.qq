@@ -1,0 +1,21 @@
+import std/context
+import std/time
+
+cancel_without_alloc(c const *context.Context) uses sync: c.cancel()
+read_cancellation(c const *context.Context) bool uses sync: c.is_canceled()
+read_deadline(c const *context.Context) ?time.Instant: c.deadline()
+done_without_alloc(c const *context.Context) bool uses io sync: c.done()
+
+test "borrowed context observation and cancellation need no allocation effect":
+ root=context.with_cancel(none)
+ sibling=context.with_cancel(&root)
+ ancestor=context.with_cancel(&root)
+ branch=context.with_deadline(&ancestor,time.Instant{ns=0xffff_ffff_ffff_ffff})
+ leaf=context.with_cancel(&branch)
+ assert(!read_cancellation(&leaf)&&!done_without_alloc(&leaf))
+ assert((read_deadline(&leaf)??time.Instant{}).ns==0xffff_ffff_ffff_ffff)
+ cancel_without_alloc(&branch)
+ cancel_without_alloc(&sibling)
+ assert(!read_cancellation(&leaf)&&read_cancellation(&sibling))
+ cancel_without_alloc(&root)
+ assert(read_cancellation(&leaf)&&done_without_alloc(&leaf)&&read_cancellation(&ancestor))
