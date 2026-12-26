@@ -20,10 +20,10 @@ _read(c *net.TcpStream,dst bytes,dl uint) ?uint!net|badh2 uses io net:
  ready&=net.POLL_IN|net.POLL_ERR|net.POLL_HUP
  if ready==0: return none
  net.deadline_remaining(dl)>0 else net
- n=c.read_into(dst) !net {
+ n=c.try_read_into(dst) !wouldblock {
   if (ready&(net.POLL_ERR|net.POLL_HUP))!=0: fail net
   return none
- }
+ } !net: fail net
  n>0 else badh2
  n
 
@@ -50,3 +50,66 @@ pkg Reader.next(c *net.TcpStream,max_frame,dl uint) (byte,byte,word,str.Buf)!net
  _take()
 
 pkg Reader.partial() bool: header_len!=0
+
+_ping="\x00\x00\x08\x06\x00\x00\x00\x00\x00pingbody"
+
+_pair() (net.TcpStream,net.TcpStream)!net uses net:
+ ln=net.listen("127.0.0.1",0)?
+ tx=net.connect("127.0.0.1",ln.port()?)?
+ rx=ln.accept()?
+ ln.close()
+ rx.set_nonblock(true)?
+ (tx,rx)
+
+test "H2 Reader retains a fragmented frame across would-block and handoff":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ assert(reader.try_next(&rx,16384,dl)?==none&&!reader.partial())
+ _=tx.write_str_deadline(_ping[..1],dl)?
+ assert(rx.poll_read(net.deadline_remaining(dl)))
+ assert(reader.try_next(&rx,16384,dl)?==none&&reader.partial())
+ assert(reader.header_len==1&&reader.received==0)
+ _=tx.write_str_deadline(_ping[1..12],dl)?
+ assert(rx.poll_read(net.deadline_remaining(dl)))
+ for _..16:
+  if reader.header_len==9&&reader.received==3: break
+  assert(rx.poll_read(net.deadline_remaining(dl)))
+  assert(reader.try_next(&rx,16384,dl)?==none&&reader.partial())
+ assert(reader.header_len==9&&reader.received==3)
+ _=tx.write_str_deadline(_ping[12..],dl)?
+ _=tx.write_str_deadline("\x00\x00\x00\x04\x01\x00\x00\x00\x00",dl)?
+ ty,fl,sid,pay=reader.next(&rx,16384,dl)?
+ assert(ty==6&&fl==0&&sid==0&&pay.as_str()=="pingbody")
+ assert(!reader.partial())
+ next_ty,next_fl,next_sid,next_pay=reader.next(&rx,16384,dl)?
+ assert(next_ty==4&&next_fl==1&&next_sid==0&&next_pay.len==0)
+ pay.close();next_pay.close();tx.close();rx.close()
+
+test "H2 Reader leaves a buffered frame untouched at its deadline":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ _=tx.write_str_deadline(_ping,dl)?
+ assert(rx.poll_read(net.deadline_remaining(dl)))
+ expired=false
+ _=reader.try_next(&rx,16384,0) !net {expired=true;none}
+ assert(expired&&!reader.partial())
+ ty,_,_,pay=reader.next(&rx,16384,dl)?
+ assert(ty==6&&pay.as_str()=="pingbody")
+ pay.close();tx.close();rx.close()
+
+test "H2 Reader reports EOF after a partial frame":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ _=tx.write_str_deadline(_ping[..1],dl)?
+ assert(rx.poll_read(net.deadline_remaining(dl)))
+ assert(reader.try_next(&rx,16384,dl)?==none&&reader.partial())
+ assert(reader.header_len==1&&reader.received==0)
+ tx.close()
+ assert(rx.poll_read(net.deadline_remaining(dl)))
+ eof=false
+ _=reader.try_next(&rx,16384,dl) !badh2 {eof=true;none}
+ assert(eof)
+ rx.close()
