@@ -2,15 +2,48 @@
 import ast.*
 import view_expr.*
 
+// Restrict the extra Go read to a stable local name or its direct field.
+// An index or a call on the left could evaluate the receiver twice.
+_owner(use v *View,owner Expr) uint:
+ with tree
+ if owner.kind!=EK_IDENT: return NO
+ b=v.binding(owner.s) else return NO
+ // An inferred type can still name a generic parameter in another declaration.
+ // Resolve only types written here, including direct record constructors.
+ if b.has_initial:
+  e=exprs[b.initial]
+  return if e.kind in EK_STRUCT,EK_CAST: e.a else: NO
+ if current_fn<fndecls.len:
+  f=fndecls[current_fn]
+  for i..f.par_n:
+   p=params[f.par_s+i]
+   if p.name==owner.s&&p.ty==b.ty: return b.ty
+ NO
+
+_element(use v *View,id uint) uint:
+ with tree
+ base=exprs[id]
+ if base.kind==EK_IDENT:
+  b=v.binding(base.s) else return NO
+  elem=view_names.go_vec_type_element(tree,b.ty,write=true)
+  if elem==NO&&b.has_initial&&b.has_vec_elem: return view_names.vec_factory(v,exprs[b.initial],write=true)
+  return elem
+ if base.kind!=EK_FIELD: return NO
+ ty=_owner(v,exprs[base.a])
+ if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
+ if ty>=tys.len||tys[ty].kind!=TE_NAMED||view_names.type_parameter(v,tys[ty].s): return NO
+ field=view_names.local_field(tree,ty,base.s) else return NO
+ if field.ty>=tys.len: return NO
+ t=tys[field.ty]
+ if t.kind!=TE_GENERIC||t.s.len==0&&view_names.type_parameter(v,t.s2): return NO
+ view_names.go_vec_type_element(tree,field.ty,write=true)
+
 pkg push(use v *View,e Expr) bool uses alloc:
  with tree
  callee=exprs[e.a]
  if callee.kind!=EK_FIELD||callee.s!="push"||e.c!=0||tree.explicit_args(&e)!=1||cargs[e.d].has_name: return false
- base=exprs[callee.a]
- if base.kind!=EK_IDENT||view_scope.implicit(v): return false
- b=v.binding(base.s) else return false
- elem=view_names.go_vec_type_element(tree,b.ty,write=true)
- if elem==NO&&b.has_initial&&b.has_vec_elem: elem=view_names.vec_factory(v,exprs[b.initial],write=true)
+ if view_scope.implicit(v): return false
+ elem=_element(v,callee.a)
  if elem==NO||lang==GO&&!v.available("append"): return false
  // A valid push cannot mutate the same vector through its argument.
  v.expr(callee.a)

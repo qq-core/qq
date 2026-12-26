@@ -1,6 +1,65 @@
 const assert = require('node:assert/strict')
 
+function vectorFields(read, preview, style) {
+  const src = `import std/vec
+struct Rows: ids vec.Vec<uint>
+struct Sink: total uint
+Sink.push(n uint): total+=n*2
+struct Batch: ids Sink
+add(r *Rows,n uint) uses alloc:
+ r.ids.push(n)
+shadow(r *Rows,append uint) uses alloc:
+ r.ids.push(append)
+choose(r *Rows) *Rows uses io:
+ print_u(1)
+ r
+main() uses alloc io:
+ r=Rows{}
+ add(&r,6)
+ r.ids.push(9)
+ shadow(&r,7)
+ choose(&r).ids.push(8)
+ b=Batch{}
+ b.ids.push(9)
+ print_u(r.ids.len)
+ print_u(r.ids[1])
+ print_u(r.ids[3])
+ print_u(b.ids.total)
+`
+  const { sites, ...view } = read(src, style)
+  const { text, lines } = view
+  assert.ok(!view.paused && !view.mixed, text)
+  assert.deepEqual(preview(src, style), view)
+  const generic = read(`struct Rows: ids Vec<uint>
+struct Sink: count uint
+Sink.push(n uint): count+=n*2
+struct Other: ids Sink
+identity<Rows>(x Rows) Rows: x
+record():
+ r=identity(Other{})
+ copy=r
+ copy.ids.push(9)
+`, style)
+  assert.ok(!generic.mixed && generic.text.includes('copy.ids.push(9)'), generic.text)
+  const native = ['r.ids.append(n)', 'r.ids.push(n)', 'r.ids = append(r.ids, n)'][style - 1]
+  assert.ok(text.includes(native), text)
+  assert.ok(text.includes(style === 1 ? 'r.ids.append(append)' : 'r.ids.push(append)'), text)
+  assert.ok(text.includes('b.ids.push(9)'), text)
+  assert.equal(text.split('choose(').length, 3, text)
+  for (const call of ['push(n)', 'push(9)']) {
+    const pos = src.indexOf(call)
+    const linked = sites.filter(s => s.start === pos)
+    assert.equal(linked.length, 1, text)
+    const site = linked[0]
+    assert.equal(site.value, style === 2 ? 'push' : 'append')
+    const row = text.slice(0, site.at).split('\n').length - 1
+    assert.equal(lines[row], src.slice(0, pos).split('\n').length)
+    assert.equal(sites.filter(s => s.start === pos - 4).length, 1)
+  }
+}
+
 module.exports = function (read, preview, style) {
+  vectorFields(read, preview, style)
   const source = `import std/str
 import std/vec
 struct Bag: items uint
