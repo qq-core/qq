@@ -230,6 +230,21 @@ main():
             ("equal_wrap", "1, 1, 0xffff_ffff_ffff_ffff"),
         )
     ),
+    *(
+        Case("copy_within_record_" + name, "spatial", "check", "err:" + code, f"""import std/mem
+import std/str
+import std/cell
+struct Inner: data {typ}
+struct Sample: tag word,item Inner
+copy(a []Sample): mem.copy_within(a,1,0,2)
+main() {{ }}
+""", expected_file="std/mem.qq" if code == "E123" else None)
+        for name, typ, code in (
+            ("owner", "str.Buf", "E116"),
+            ("view", "str", "E116"),
+            ("move_only", "cell.Cell<uint>", "E123"),
+        )
+    ),
     Case(
         "w78_a64_fast_slice_u8_wrap_trap", "spatial", "run", "trap:0x05",
         """main() uses io:

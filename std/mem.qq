@@ -38,12 +38,28 @@ pkg repeat_into(dst *byte,s str,nb uint) uses mem:
  while i<=half { copy_within(dst[..nb],i,0,i); i+=i }
  if i<nb: copy_within(dst[..nb],i,0,nb-i)
 
-/// Copy n numeric or boolean elements within a slice. Both ranges must fit and may overlap.
+// Every leaf must hold its own value. A borrowed view would need to retain its source.
+_check_fields<T>():
+ for f in T.fields:
+  if f.type.has_close: comptime_error("mem.copy_within cannot copy an owner")
+  elif f.type.kind=="struct": _check_fields<f.type>()
+  elif !(f.type.is_int||f.type.is_float||f.type.kind=="bool"||f.type.is_plain_enum):
+   comptime_error("mem.copy_within requires plain value fields")
+
+/// Copy n numbers, booleans or copyable records within a slice. Both ranges must fit and may overlap.
+/// Nested record fields may contain numbers, booleans and plain enums.
 copy_within<T>(a []T,dst,src,n uint):
- if !(T.is_int || T.is_float || T.kind=="bool"): comptime_error("mem.copy_within requires an integer, float, or bool element type")
  // Both ranges have length n, so checking the later start covers both, including wrap.
- last=src; last max=dst; _=a[last..last+n]
- if n>0&&dst!=src: trust { memcpy(a.ptr+dst*T.size,a.ptr+src*T.size,n*T.size) }
+ last=src;last max=dst;_=a[last..last+n]
+ if T.has_close: comptime_error("mem.copy_within cannot copy an owner")
+ elif T.kind=="struct":
+  _check_fields<T>()
+  // Typed assignment also asks the checker to reject move-only records such as cells.
+  if n==1&&dst!=src {a[dst]=a[src];return}
+  if T.size==0: return
+ elif !(T.is_int||T.is_float||T.kind=="bool"):
+  comptime_error("mem.copy_within requires numbers, booleans or plain records")
+ if n>0&&dst!=src: trust {memcpy(a.ptr+dst*T.size,a.ptr+src*T.size,n*T.size)}
 
 /// Lexicographical compare of `n` bytes (-1, 0, 1).
 cmp(a const *byte,b const *byte,n) int uses mem:
@@ -121,6 +137,20 @@ Uninit<T>.as_ptr() *T uses mem: &_val
 
 /// Const pointer to the underlying `T` storage. Requires `uses mem`.
 Uninit<T>.as_const_ptr() const *T uses mem: (&_val) as const *T
+
+struct _Reading: value int,tag word
+struct _Sample: active bool,data _Reading
+
+test "overlapping record copies preserve nested fields in both directions":
+ a _Sample[6]
+ for i..6: a[i]=_Sample{i%2==1 _Reading{0-(i as int) (7+i) as word}}
+ copy_within(a[..],1,0,5)
+ for i..5: assert(a[i+1].active==(i%2==1)&&a[i+1].data.tag==(7+i) as word)
+ copy_within(a[..],0,1,5)
+ copy_within(a[..],6,6,0)
+ for i..5: assert(a[i].active==(i%2==1)&&a[i].data.value==0-(i as int))
+ copy_within(a[..],0,5,1)
+ assert(a[0].data.tag==11&&a[0].data.value==-4)
 
 test "arena bump, align, overflow, reset, dup, and cmp":
  a=arena_new(1024); p0=a.push(0,8) as uint; p1=a.push(13,8) as uint; p2=a.push(16,8) as uint
