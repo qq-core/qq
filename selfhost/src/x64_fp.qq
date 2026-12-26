@@ -220,13 +220,17 @@ emit_fp_xmm(g *XGen, eid, xd uint, dbl bool) uses alloc mem:
     g.a.fp_bin(dbl, op, 0, 1); mov_xx(&g.a, xd, 0); return
   if ex.kind == EK_CALL:
    if _is_std_sqrt(sm, ex, dbl):
-    arg = sm.ctx.cargs[ex.d].val; widen = dbl && sm.einfo[arg].ty == T_F32
-    emit_fp_xmm(g, arg, xd, dbl && !widen)
-    if widen: g.a.cvtss2sd(xd, xd)
+    _emit_fp_operand(g,sm.ctx.cargs[ex.d].val,xd,dbl)
     g.a.sqrts(dbl, xd, xd); g.a.ucomis(dbl, xd, xd)
     j = g.a.jcc_rel32(CC_NP); ro = intern_ro_fp(g, if dbl: 0x7ff8000000000000 else: 0x7fc00000, nb); ld_fp_ro(&g.a, dbl, xd, ro); g.a.patch_here(j); return
    if xd == 0 && x64_inl.try_inline_fp_call(g, eid, xd, dbl): return
  x64_expr.emit_val(g, eid, 0); g.a.mov_xr(dbl, xd, RAX)
+
+// Round the expression at its own width before widening the result.
+_emit_fp_operand(g *XGen,eid,xd uint,dbl bool) uses alloc mem:
+ widen=dbl&&g.sm.einfo[eid].ty==T_F32
+ emit_fp_xmm(g,eid,xd,dbl&&!widen)
+ if widen: g.a.cvtss2sd(xd,xd)
 
 // --- 4. Direct XMM local init/assign, indexed FP store, and float compare/branch ---
 try_fp_init_local(g *XGen, lid, rhs, tt uint) bool uses alloc mem:
@@ -240,19 +244,20 @@ try_fp_init_local(g *XGen, lid, rhs, tt uint) bool uses alloc mem:
  emit_fp_xmm(g, rhs, 0, dbl); st_s_mem(&g.a, dbl, RBP, 0 - (g.loc_off[lid] as int), 0); true
 
 try_fp_local_assign(g *XGen, st Stmt, tt uint) bool uses alloc mem:
- if !g.sm.is_float(tt) || g.sm.einfo[st.c].ty != tt: return false
+ if !g.sm.is_float(tt): return false
  te = g.sm.ctx.exprs[st.a]; ei = g.sm.einfo[st.a]
  if te.kind != EK_IDENT || ei.rk != RK_LOCAL: return false
  lid = ei.r1; dbl = g.sm.tys[tt].a == 64; nb = if dbl: 8 else: 4; xr = xreg_of(g, lid)
- if st.b == AO_SET: return try_fp_init_local(g, lid, st.c, tt)
  if st.b == AO_MAX || st.b == AO_MIN:
-  emit_fp_xmm(g, st.c, 0, dbl)
+  _emit_fp_operand(g,st.c,0,dbl)
   dx = if xr != 0: xr else: 1
   if xr == 0 { if lid < g.loc_reg.len && g.loc_reg[lid] != 0: g.a.mov_xr(dbl, 1, g.loc_reg[lid]) else: ld_s_mem(&g.a, dbl, 1, RBP, 0 - (g.loc_off[lid] as int)) }
   if st.b == AO_MAX: g.a.ucomis(dbl, 0, dx) else: g.a.ucomis(dbl, dx, 0)
   j = g.a.jcc_rel32(CC_BE); mov_xx(&g.a, dx, 0); g.a.patch_here(j)
   if xr == 0 { if lid < g.loc_reg.len && g.loc_reg[lid] != 0: g.a.mov_rx(dbl, g.loc_reg[lid], 1) else: st_s_mem(&g.a, dbl, RBP, 0 - (g.loc_off[lid] as int), 1) }
   return true
+ if g.sm.einfo[st.c].ty!=tt: return false
+ if st.b==AO_SET: return try_fp_init_local(g,lid,st.c,tt)
  bop = ao_to_bo(st.b); op = _fp_sse_op(bop); if op == 0: return false
  if xr != 0:
   re = g.sm.ctx.exprs[st.c]; rei = g.sm.einfo[st.c]

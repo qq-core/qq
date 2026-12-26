@@ -6,6 +6,14 @@ _nan_once(calls *uint) f64:
  *calls += 1
  0.0 / 0.0
 
+_extrema(seed f64,samples const []f32) (f64,f64):
+ lo=seed
+ hi=seed
+ for x in samples:
+  lo min=x
+  hi max=x
+ (lo,hi)
+
 main() int uses io alloc:
  out byte[64]
  assert(str_float.fmt_f64(0.0 / 0.0, out) == "NaN")
@@ -22,6 +30,11 @@ main() int uses io alloc:
  assert(b.as_str() == "-0")
  b.close()
  nan = 0.0 / 0.0
+ samples f32[4]=[0.0,nan as f32,-3.5,2.25]
+ lo,hi=_extrema(-0.0,samples[..2])
+ assert(math.f64_bits(lo)==1 <<63&&math.f64_bits(hi)==1 <<63)
+ lo,hi=_extrema(-0.0,samples[..])
+ assert(lo==-3.5&&hi==2.25)
  assert(nan != nan && !(nan < 1.0) && !(nan > 1.0) && !(nan <= 1.0) && !(nan >= 1.0))
  assert(math.min_f(nan, 1.0) == 1.0 && math.min_f(1.0, nan) == 1.0)
  assert(math.max_f(nan, 1.0) == 1.0 && math.max_f(1.0, nan) == 1.0)

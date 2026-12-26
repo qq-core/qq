@@ -472,10 +472,10 @@ try_local_assign(g *XGen, st Stmt, tt uint) bool uses alloc mem:
   if can_simple(g.sm, st.c, tt) { _= try_emit_simple(g, st.c, RAX); st_loc(g, RAX, lid, tt); return true }
   x64_expr.emit_coerce(g, st.c, tt, 0); st_loc(g, RAX, lid, tt); return true
  if st.b == AO_MAX || st.b == AO_MIN:
-  x64_expr.emit_coerce(g, st.c, tt, 0); d = if r != 0: r else: RCX; if r == 0: ld_fp_scalar(g, RCX, g.loc_off[lid], tt)
-  if g.sm.is_float(tt) { dbl = g.sm.tys[tt].a == 64; g.a.mov_xr(dbl, 0, RAX); g.a.mov_xr(dbl, 1, d); if st.b == AO_MAX: g.a.ucomis(dbl, 0, 1) else: g.a.ucomis(dbl, 1, 0); g.a.cmovcc(CC_A, d, RAX) }
-  else { g.a.cmp(RAX, d); g.a.cmovcc(if g.sm.is_signed(tt): (if st.b == AO_MAX: CC_G else: CC_L) else: (if st.b == AO_MAX: CC_A else: CC_B), d, RAX) }
-  if r == 0: st_fp_scalar(g, RCX, g.loc_off[lid], tt)
+  x64_expr.emit_coerce(g,st.c,tt,0);d=if r!=0: r else: RCX
+  if r==0: ld_loc(g,d,lid,tt)
+  g.a.cmp(RAX,d);g.a.cmovcc(int_cc(if st.b==AO_MAX: BO_GT else: BO_LT,g.sm.is_signed(tt)),d,RAX)
+  if r==0: st_loc(g,d,lid,tt)
   return true
  if st.b == AO_QQ: return false
  bop = ao_to_bo(st.b); if bop == 0: bop = BO_ADD
