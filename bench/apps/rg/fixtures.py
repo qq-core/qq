@@ -17,6 +17,7 @@ QUERIES = {
     "literal": ("fixed", "spin_lock"),
     "regex": ("regex", r"EXPORT_SYMBOL(_GPL)?\([A-Za-z_][A-Za-z0-9_]*\)"),
     "rare": ("fixed", "start_kernel(void)"),
+    "decl": ("regex", r"^[ \t]*(struct|union|enum)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\{"),
 }
 COVERAGE_QUERY = ("regex", "$")
 REFERENCE_CASES = (*QUERIES, "coverage")
@@ -175,11 +176,15 @@ def controls(folder):
         "deep/regex-prefix": b"E" * (3 * 65536 - 7) + b"EXPORT_SYMBOL(_a1)\n",
         "deep/regex-suffix": b"x" * (3 * 65536 - 14) + b"EXPORT_SYMBOL(foo)\n",
         "deep/regex-reject": b"x" * (3 * 65536) + b"EXPORT_SYMBOL!(foo)\n",
+        # The declaration keyword straddles the second read boundary of an unfinished line.
+        "deep/declaration-split.c": b"\t" + b" " * (2 * 65536 - 3) + b"struct node {\n",
         "deep/pike-word-hit": b"x" * (3 * 65536 - 4) + b"\xffEXPORT_SYMBOL(" + b"f" * 65
                              + b")\nignore\nEXPORT_SYMBOL(" + b"g" * 65 + b")\nnot_a_match\n",
         "deep/pike-word-miss": b"x" * (3 * 65536 - 3) + b"EXPORT_SYMBOL(" + b"f" * 65 + b")\n",
         "main.c": b"spin_lock spin_lock\r\n\nEXPORT_SYMBOL_GPL(fun)\nstart_kernel(void)",
         "other.h": b"abc\r\nabc\n\n\n\xffspin_lock\nliteral.*\n",
+        "declarations.h": b"struct page_state {\n\tunion address\t{\n  enum state {\n",
+        "declaration-near-misses.h": b"struct forward;\nunion 9invalid {\n// enum state {\nstruct page_state extra {\n",
         "utf8/\u03bb": "caf\u00e9 spin_lock\n".encode(),
         "empty": b"",
         "shortened": b"spin_loc\nEXPORT_SYMBOL(7bad)\n",
@@ -189,7 +194,7 @@ def controls(folder):
         "deep/words": b"prefixed\nspin_lock\n".ljust(3 * 65536 - 4, b"a") + b"spin_lock spin_lock",
         "deep/early": b"spin_lock" + b"a" * (3 * 65536) + b"\nstart_kernel(void)",
         "deep/nested/name with spaces": b"EXPORT_SYMBOL(x)\n\n",
-        "tools/format": b"spin_lock\n",
+        "tools/format": b"spin_lock\nstruct formatter {\n",
         "drivers/net/wireless/skip": b"spin_lock\n",
         "drivers/net/deeper/wireless/keep": b"spin_lock\n",
         "arch/arm64/deep/keep.dts": b"spin_lock\n",
