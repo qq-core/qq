@@ -11,6 +11,7 @@ main() int uses alloc io net sync mem:
  if !signal.install(): return 91
  ln.set_nonblock(true) !net { return 92 }
  client=net.connect("127.0.0.1",ln.port()?)?
+ if !ln.poll_read(1000): return 95
  accepted=ln.accept()?
  worker=thread_spawn(_write_after,client.fd as uint)
  if worker==0: return 93
