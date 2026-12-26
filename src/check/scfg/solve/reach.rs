@@ -48,8 +48,19 @@ pub(super) fn targets(deps: &[Dep], key: u64, edges: Edges) -> Vec<u64> {
     keys
 }
 
-fn string_element(c: &Checked, elem: crate::types::TyId) -> bool {
-    elem == c.types.str_ || matches!(c.types.get(elem), Ty::Struct(s) if c.types.structs[s.0 as usize].fields.iter().all(|f| f.ty == c.types.str_))
+fn string_element(c: &Checked, elem: crate::types::TyId, scalar_fields: bool) -> bool {
+    if elem == c.types.str_ { return true; }
+    let Ty::Struct(sid) = *c.types.get(elem) else { return false };
+    let fields = &c.types.structs[sid.0 as usize].fields;
+    let mut has_string = false;
+    for field in fields {
+        if field.ty == c.types.str_ { has_string = true; continue; }
+        if !scalar_fields || !(is_scalar_ty(c, field.ty)
+            || matches!(c.types.get(field.ty), Ty::Enum(e) if !c.types.enums[e.0 as usize].is_tagged)) {
+            return false;
+        }
+    }
+    has_string || fields.is_empty()
 }
 
 // For &local, earlier stores into the vector can also attach the input bytes
@@ -61,7 +72,7 @@ fn direct_vector(c: &Checked, cfg: &Scfg, deps: &[Dep], key: u64, expr: ExprId) 
     let ty = c.ty_of(id);
     if !matches!(c.types.get(c.ty_of(expr)), Ty::Ptr { inner, .. } if *inner == ty) { return None; }
     let Some((_, false, elem)) = c.vec_buf_elem(ty) else { return None };
-    if !string_element(c, elem) { return None; }
+    if !string_element(c, elem, false) { return None; }
     let local = alias::expr_key(c, cfg, id, 0);
     if root_kind(local) != SC_ROOT_LOCAL || root_only(local) != local { return None; }
     let mut found = false;
@@ -149,12 +160,16 @@ pub(super) fn operand_conflict(cfg: &Scfg, st: &State, d: Dep) -> bool {
 // Stored strings supply bytes to the elements. A slice of the vector
 // still reads the table through the incoming pointer.
 pub(super) fn string_vector(c: &Checked, cfg: &Scfg, st: &State, recv: ExprId, key: u64) -> Option<crate::types::StructId> {
+    retained_string_vector(c, cfg, st, recv, key, false)
+}
+
+fn retained_string_vector(c: &Checked, cfg: &Scfg, st: &State, recv: ExprId, key: u64, scalar_fields: bool) -> Option<crate::types::StructId> {
     if root_kind(key) != SC_ROOT_PARAM || key != root_only(key) || !matches!(c.program.arena.get_expr(recv).0, Expr::Ident(_)) { return None; }
     let i = (key as usize & 0x00ff_ffff).checked_sub(1)?;
     let ty = c.ty_of(recv);
     if cfg.function(c).and_then(|f| f.params.get(i)).is_none_or(|p| p.1 != ty) { return None; }
     let Some((sid, true, elem)) = c.vec_buf_elem(ty) else { return None };
-    if !string_element(c, elem) { return None; }
+    if !string_element(c, elem, scalar_fields) { return None; }
     let mut found = false;
     for &d in st.source_deps(key).filter(|d| d.physical()) {
         if d.place != key || d.generation != 0 || !input_string(c, cfg, d) { return None; }
@@ -169,11 +184,37 @@ pub(super) fn string_address(c: &Checked, cfg: &Scfg, st: &State, expr: ExprId, 
         && copy::incoming_parameter(c, cfg, st, expr, d.target)
 }
 
+// An incoming vector can lose its table loan when a view sees only the
+// retained element bytes. For mixed rows, require every use of the pointer to
+// be the receiver of a direct SDK write that cannot return a table view.
+fn write_only_vector(c: &Checked, cfg: &Scfg, key: u64, sid: crate::types::StructId) -> bool {
+    if cfg.failed || cfg.values.iter().any(|&p| root_key(cfg, p) == key) { return false; }
+    let mut reads = Vec::new();
+    for op in &cfg.ops {
+        if op.kind != SC_CALL || root_key(cfg, op.place) != key { continue; }
+        if op.subkind != 0 || place_key(cfg, op.place) != key { return false; }
+        let Some((Expr::Call { callee, .. }, _)) = c.program.arena.exprs.get(op.origin_expr as usize) else { return false; };
+        let Expr::Field { base, .. } = *c.program.arena.get_expr(*callee).0 else { return false; };
+        let Some(f) = super::super::summary::direct_call_id(c, op.origin_expr).and_then(|id| c.fns.get(id as usize)) else { return false; };
+        if f.recv != Some(sid) || f.module != c.types.structs[sid.0 as usize].module
+            || !matches!(f.name.split('$').next(), Some("push" | "reserve"))
+            || !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) { return false; }
+        reads.extend([base.0, callee.0]);
+    }
+    cfg.ops.iter().all(|op| root_key(cfg, op.dst) != key &&
+        (root_key(cfg, op.src) != key && root_key(cfg, op.place) != key
+            || op.kind == SC_CALL && root_key(cfg, op.place) == key && root_key(cfg, op.src) != key
+            || op.kind == SC_COPY && reads.contains(&op.origin_expr)))
+}
+
 pub(super) fn retained_table(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, recv: ExprId, key: u64, push: bool) -> bool {
-    let Some(sid) = string_vector(c, cfg, st, recv, key) else { return false };
+    let Some(sid) = retained_string_vector(c, cfg, st, recv, key, push) else { return false };
     let Some(fid) = super::super::summary::direct_call_id(c, op.origin_expr) else { return false };
     let f = &c.fns[fid as usize];
     if f.recv != Some(sid) || f.module != c.types.structs[sid.0 as usize].module { return false; }
-    !push || f.name.split('$').next() == Some("push") && alias::expr_key(c, cfg, recv, 0) == key
-        && copy::incoming_parameter(c, cfg, st, recv, key)
+    if !push { return true; }
+    if f.name.split('$').next() != Some("push") || alias::expr_key(c, cfg, recv, 0) != key
+        || !copy::incoming_parameter(c, cfg, st, recv, key) { return false; }
+    c.vec_buf_elem(c.ty_of(recv)).is_some_and(|(_, _, elem)| string_element(c, elem, false))
+        || !st.saturated && write_only_vector(c, cfg, key, sid)
 }

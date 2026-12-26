@@ -46,12 +46,17 @@ targets(deps const *Vec<ScfgDep>, key, edges uint) Vec<uint> uses alloc:
  extend(deps,&keys,0,edges)
  keys
 
-_string_element(sm *Sema,elem uint) bool:
+_string_element(sm *Sema,elem uint,scalar_fields bool=false) bool:
  if elem==T_STR: return true
  if elem>=sm.tys.len || sm.tys[elem].kind!=K_STRUCT: return false
- si=sm.structs[sm.tys[elem].a]
- for j..si.f_n: if sm.sfields[si.f_s+j].ty!=T_STR: return false
- true
+ si=sm.structs[sm.tys[elem].a]; has_string=false
+ for j..si.f_n:
+  ty=sm.sfields[si.f_s+j].ty
+  if ty==T_STR { has_string=true; continue }
+  if !scalar_fields || ty>=sm.tys.len: return false
+  t=sm.tys[ty]
+  if !(t.kind in K_BOOL,K_INT,K_FLOAT) && !(t.kind==K_ENUM && !sm.enums[t.a].is_tagged): return false
+ has_string || si.f_n==0
 
 // Earlier element stores retain input bytes on the argument temporary.
 // The direct address of the local vector still selects the destination.
@@ -140,12 +145,15 @@ operand_conflict(cfg const *Scfg, st const *ScfgState, d ScfgDep) bool:
 // A direct vector parameter retains input strings in its elements.
 // The vector itself still supplies the table for a slice.
 pkg string_vector(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, recv,key uint) uint:
+ _retained_string_vector(sm,cfg,deps,recv,key,false)
+
+_retained_string_vector(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, recv,key uint,scalar_fields bool) uint:
  if key_root_kind(key)!=SC_ROOT_PARAM || key!=key_root_only(key) || cfg.fn_id>=sm.fns.len || recv>=sm.ctx.exprs.len || sm.ctx.exprs[recv].kind!=EK_IDENT: return NO
  i=key & 0x00ffffff; fun const *FnInfo=&sm.fns[cfg.fn_id]; ty=sm.einfo[recv].ty
  if i==0 || i>fun.par_n || sm.fparams[fun.par_s+i-1].ty!=ty: return NO
  if ty>=sm.tys.len || !sm.is_ptr(ty): return NO
  elem=sm.vec_buf_elem(ty)
- if !_string_element(sm,elem): return NO
+ if !_string_element(sm,elem,scalar_fields): return NO
  found=false
  for d in deps:
   if key_root_only(d.place)!=key || !dep_physical(d): continue
@@ -157,13 +165,37 @@ pkg string_vector(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, recv,key 
 pkg string_address(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d ScfgDep) bool:
  (d.flags & 1)!=0 && d.kind==1 && d.gen==0 && string_vector(sm,cfg,&st.deps,expr,d.target)!=NO && scfg_ops.incoming_parameter(sm,cfg,st,expr,d.target)
 
-pkg retained_table(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, recv,key uint,push bool) bool:
- sid=string_vector(sm,cfg,&st.deps,recv,key); if sid==NO: return false
- fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
- if fid>=sm.fns.len || sm.fns[fid].recv!=sid || sm.fns[fid].module!=sm.structs[sid].module: return false
- if push:
+// For mixed rows a view might only carry the retained bytes. Require every
+// use of the pointer to be the receiver of a direct SDK write with no view result.
+_write_only_vector(sm *Sema,cfg const *Scfg,key,sid uint) bool uses alloc:
+ if cfg.failed: return false
+ for p in cfg.values:
+  if root_key(cfg,p)==key: return false
+ use reads=vec.new<uint>()
+ for op in cfg.ops:
+  if op.kind!=SC_CALL || root_key(cfg,op.place)!=key: continue
+  if op.subkind!=0 || place_key(cfg,op.place)!=key: return false
+  callee=scfg_sum_util.call_callee_expr(sm,op.origin_expr)
+  if callee>=sm.ctx.exprs.len: return false
+  ce=sm.ctx.exprs[callee]; fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
+  if ce.kind!=EK_FIELD || fid>=sm.fns.len || sm.fns[fid].recv!=sid || sm.fns[fid].module!=sm.structs[sid].module: return false
   name=sm.fns[fid].name
   if p=str.index_of_byte(name,'$'): name=name[0..p]
-  if name!="push" || sm.einfo[recv].rk!=RK_LOCAL || local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)!=key: return false
-  return scfg_ops.incoming_parameter(sm,cfg,st,recv,key)
+  if !(name in "push","reserve") || ce.a>=sm.ctx.exprs.len || sm.ctx.exprs[ce.a].kind!=EK_IDENT: return false
+  reads.push(ce.a); reads.push(callee)
+ for op in cfg.ops:
+  if root_key(cfg,op.dst)==key: return false
+  if root_key(cfg,op.src)!=key && root_key(cfg,op.place)!=key: continue
+  if op.kind==SC_CALL && root_key(cfg,op.place)==key && root_key(cfg,op.src)!=key: continue
+  if op.kind!=SC_COPY || !safety_util.has_u(&reads,op.origin_expr): return false
  true
+
+pkg retained_table(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, recv,key uint,push bool) bool uses alloc:
+ sid=_retained_string_vector(sm,cfg,&st.deps,recv,key,push); if sid==NO: return false
+ fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
+ if fid>=sm.fns.len || sm.fns[fid].recv!=sid || sm.fns[fid].module!=sm.structs[sid].module: return false
+ if !push: return true
+ name=sm.fns[fid].name
+ if p=str.index_of_byte(name,'$'): name=name[0..p]
+ if name!="push" || sm.einfo[recv].rk!=RK_LOCAL || local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)!=key || !scfg_ops.incoming_parameter(sm,cfg,st,recv,key): return false
+ _string_element(sm,sm.vec_buf_elem(sm.einfo[recv].ty)) || (!st.saturated && _write_only_vector(sm,cfg,key,sid))
