@@ -325,14 +325,11 @@ _emit_while(g *XGen, sid uint, st Stmt, si tys.StmtInfo):
  if !st.flag:
   if g.release || st.f == 0 { x64_vec.try_strided_byte_fill(g, st); x64_opt4.try_while_scan_byte(g, st); top = g.a.pos() } else: _emit_invs(g, st)
   x64_opt.emit_br_list(g, st.a, false); reset_tmp(g, mc); body = g.a.pos(); push_loop(g); emit_block(g, st.b, st.c)
-  if plan = x64_find.plan(g, st):
-   g.a.jmp_pos(top); patch_cont(g); x64_find.skip(g, plan, body)
-  else:
-   patch_cont(g)
-   if ((g.release || st.f == 0) && x64_opt2.can_rot_while(g.sm, st.a)) || x64_ctrl.rotate_index_test(g, st):
-    b1 = g.brs.len; x64_opt.emit_br_list(g, st.a, true); reset_tmp(g, mc)
-    for bi in b1..g.brs.len { _= g.a.patch_rel32(g.brs[bi], body) }; g.brs.len = b1
-   else: g.a.jmp_pos(top)
+  patch_cont(g)
+  if ((g.release || st.f == 0) && x64_opt2.can_rot_while(g.sm, st.a)) || x64_ctrl.rotate_index_test(g, st):
+   b1 = g.brs.len; x64_opt.emit_br_list(g, st.a, true); reset_tmp(g, mc)
+   for bi in b1..g.brs.len { _= g.a.patch_rel32(g.brs[bi], body) }; g.brs.len = b1
+  else: g.a.jmp_pos(top)
   x64_opt.patch_brs(g, b0); pop_loop(g); return
  ct = g.sm.einfo[st.a].ty; direct = x64_inl.sm_ok_ropt(g, st.a) && (x64_inl.try_inline_ropt(g, st.a, 0, true) || x64_opt4.try_inline_vec_ropt(g, st.a, 0, true))
  if !direct { x64_expr.emit_val(g, st.a, 0); j_no = _bind_false_jump(g, ct); g.brs.push(j_no) }

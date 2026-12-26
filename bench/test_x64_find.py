@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Check direct x86-64 wide pair filtering in str.find."""
+"""Compare string search edge cases on Stage 0 and verified direct x86-64."""
 
 import argparse
+import json
 import os
-import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -27,21 +26,30 @@ def fixture() -> tuple[str, list[str]]:
     false_pair = NEEDLE[0] + "x" * (len(NEEDLE) - 2) + NEEDLE[-1]
     for pos in (0, 8, 23, 24, 26, 39, 40):
         cases.append("a" * pos + false_pair + "a" * 24 + NEEDLE + "a" * 8)
+    pairs = [(hay, NEEDLE) for hay in cases]
+    pairs.extend((
+        ("", ""), ("abc", ""), ("", "a"), ("a", "a"), ("a" * 512, "z"),
+        ("ø雪" * 31 + "水火" + "ø雪", "水火"),
+        ("ab" * 180 + "ac", "ab" * 31 + "ac"),
+        ("ab" * 180, "ab" * 31 + "ac"),
+    ))
     lines = [
         "import std/io",
         "import std/str",
-        "probe(hay str) uses io alloc:",
-        f' if str.find(hay,"{NEEDLE}") as i: io.println(f"{{i}}")',
+        "probe(hay, needle str) uses io alloc:",
+        ' if str.find(hay, needle) as i: io.println(f"{i}")',
         ' else: io.println("-1")',
         "main() uses io alloc:",
     ]
-    lines.extend(f' probe("{hay}")' for hay in cases)
-    expected = [str(hay.encode().find(NEEDLE.encode())) for hay in cases]
+    for hay, needle in pairs:
+        args = ", ".join(json.dumps(value, ensure_ascii=False) for value in (hay, needle))
+        lines.append(f" probe({args})")
+    expected = [str(hay.encode().find(needle.encode())) for hay, needle in pairs]
     return "\n".join(lines) + "\n", expected
 
 
 def run(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
     if result.returncode:
         raise RuntimeError(
             f"command failed ({result.returncode}): {' '.join(cmd)}\n"
@@ -51,7 +59,7 @@ def run(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]
 
 
 def build_and_check(compiler: Path, exe: Path, source: Path, expected: list[str],
-                    env: dict[str, str], *flags: str) -> str:
+                    env: dict[str, str], *flags: str) -> None:
     run([str(compiler), "build", "--release", *flags, "-o", str(exe), str(source)], env)
     actual = run([str(exe)], env).stdout.splitlines()
     if len(actual) != len(expected):
@@ -59,7 +67,6 @@ def build_and_check(compiler: Path, exe: Path, source: Path, expected: list[str]
     for case, (got, want) in enumerate(zip(actual, expected), 1):
         if got != want:
             raise AssertionError(f"{exe.name} case {case}: got {got}, expected {want}")
-    return str(exe)
 
 
 def main() -> None:
@@ -70,8 +77,6 @@ def main() -> None:
     stage0 = args.stage0.resolve()
     if not stage0.is_file():
         raise SystemExit(f"Stage 0 compiler not found: {stage0}")
-    if shutil.which("objdump") is None:
-        raise SystemExit("objdump is required for the x86-64 code-shape check")
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
 
     with tempfile.TemporaryDirectory(prefix="qq-x64-find-") as temp:
@@ -88,39 +93,11 @@ def main() -> None:
             if not candidate.is_file():
                 raise SystemExit(f"Candidate compiler not found: {candidate}")
 
-        # Direct targets and --verify-output delegate to the installed selfhost.
-        # Use Stage 0's C11 backend to exercise a separate implementation.
-        build_and_check(stage0, td / "stage0-fixture", source, expected, env)
-        candidate_exe = build_and_check(candidate, td / "candidate-fixture", source, expected, env,
-                                        "-g", "-t", "x86_64-linux", "--verify-output")
-        candidate_asm = run(["objdump", "-d", "--disassemble=str.find", candidate_exe], env).stdout
-        pair_matches = list(re.finditer(r"\bpand\s+%xmm\d+,%xmm\d+", candidate_asm))
-        if len(pair_matches) != 2:
-            raise AssertionError("candidate did not retain exactly two vector pair reductions")
-        if any(
-            not re.search(r"\bpmovmskb\b", candidate_asm[pair.end():pair.end() + 256])
-            for pair in pair_matches
-        ):
-            raise AssertionError("candidate did not convert both vector pairs into candidate masks")
-        first_step = re.search(
-            r"\badd\s+\$0x10,(%r[a-z0-9]+)",
-            candidate_asm[pair_matches[0].end():pair_matches[1].start()],
-        )
-        loop_tail = candidate_asm[pair_matches[1].end():]
-        second_step = re.search(r"\badd\s+\$0x10,(%r[a-z0-9]+)", loop_tail)
-        loop_cmp = re.search(r"\bcmp\s+\$0x20,%rdx", loop_tail)
-        loop_back = re.search(
-            r"(?m)^\s*([0-9a-f]+):[^\n]*\bjae\s+(?:0x)?([0-9a-f]+)",
-            loop_tail[loop_cmp.end():] if loop_cmp else "",
-        )
-        if not first_step or not second_step or first_step.group(1) != second_step.group(1):
-            raise AssertionError("candidate does not advance the same index register by 16 per vector")
-        if not re.search(r"\bsub\s+\$0x20,%rdx", loop_tail) or not loop_cmp:
-            raise AssertionError("candidate does not subtract and retest 32 remaining candidates")
-        if not loop_back or int(loop_back.group(2), 16) >= int(loop_back.group(1), 16):
-            raise AssertionError("candidate does not branch back over both vector probes")
-        print(f"PASS Stage 0 C11 and verified x86-64: {len(expected)} boundary, false-probe, and ordering cases")
-        print("PASS str.find code shape: two 16-byte probes, 32-byte decrement, and backward loop")
+        # Stage 0 native builds compile its C11 output to an executable.
+        build_and_check(stage0, td / "stage0-fixture", source, expected, env, "-t", "native")
+        build_and_check(candidate, td / "candidate-fixture", source, expected, env,
+                        "-t", "x86_64-linux", "--verify-output")
+        print(f"PASS Stage 0 C11 and verified x86-64: {len(expected)} string search cases")
 
 
 if __name__ == "__main__":
