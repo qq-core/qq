@@ -2,7 +2,7 @@
 
 use hmac::{Hmac, KeyInit, Mac};
 use rayon::prelude::*;
-use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, open, openat, renameat, statat, unlinkat};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -118,6 +118,14 @@ fn publish(out: &OsStr, manifest: &[u8], durable: bool) -> io::Result<()> {
     let dir = if dir.is_empty() { b"." } else { dir };
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let parent = File::from(open(dir, flags, Mode::empty())?);
+    match statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => match FileType::from_raw_mode(st.st_mode) {
+            FileType::RegularFile | FileType::Symlink => (),
+            _ => return Err(io::Error::other("invalid output file type")),
+        },
+        Err(rustix::io::Errno::NOENT) => (),
+        Err(err) => return Err(err.into()),
+    }
     let create = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     for i in 0..32 {
         let temp = format!(".qhash-{}-{i}", std::process::id());

@@ -124,6 +124,11 @@ fn publish(io: Io, arena: Allocator, out: Path, paths: []const Path, results: []
     else
         try Io.Dir.cwd().openDir(io, parent, .{});
     defer dir.close(io);
+    if (dir.statFile(io, name, .{ .follow_symlinks = false })) |st| {
+        if (st.kind != .file and st.kind != .sym_link) return error.InvalidOutputPath;
+    } else |err| {
+        if (err != error.FileNotFound) return err;
+    }
     var file = try dir.createFileAtomic(io, name, .{ .replace = true });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, w.buffered());

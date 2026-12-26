@@ -65,6 +65,13 @@ func publish(dst string, data []byte, durable bool) error {
 	}
 	defer parent.Close()
 	parentFD := int(parent.Fd())
+	if info, err := os.Lstat(dst); err == nil {
+		if mode := info.Mode(); !mode.IsRegular() && mode&os.ModeSymlink == 0 {
+			return errors.New("invalid output file type")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	for i := 0; i < 32; i++ {
 		name := fmt.Sprintf(".qhash-%d-%d", os.Getpid(), i)
 		if name == base {

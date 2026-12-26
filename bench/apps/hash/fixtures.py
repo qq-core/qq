@@ -88,7 +88,47 @@ def create_edge(root):
     os.mkfifo(root / "pipe")
 
 
+def check_output_node_controls(work, bins, modes):
+    root = work / "tree" / "edge"
+    expected = (work / "reference" / "edge.manifest").read_bytes()
+    with tempfile.TemporaryDirectory(prefix="output-node-controls-", dir=work) as td:
+        directory = Path(td)
+        dst = directory / "manifest"
+        referent = directory / "referent"
+        for name, binary in bins.items():
+            for mode in modes:
+                def run():
+                    return subprocess.run([binary, root, dst, "1", mode],
+                                          capture_output=True, timeout=20)
+
+                def check_output(label):
+                    done = run()
+                    if (done.returncode or dst.is_symlink() or not dst.is_file() or
+                            dst.read_bytes() != expected):
+                        raise AssertionError((name, mode, label, done.returncode, done.stderr))
+                    dst.unlink()
+
+                dst.symlink_to(referent.name)
+                check_output("dangling output symlink")
+                if referent.exists() or referent.is_symlink():
+                    raise AssertionError((name, mode, "dangling referent created"))
+
+                os.mkfifo(dst, 0o600)
+                before = dst.lstat()
+                done = run()
+                after = dst.lstat()
+                if (done.returncode <= 0 or not stat.S_ISFIFO(after.st_mode) or
+                        (after.st_dev, after.st_ino, after.st_mode) !=
+                        (before.st_dev, before.st_ino, before.st_mode)):
+                    raise AssertionError((name, mode, "FIFO destination changed or accepted",
+                                          done.returncode, done.stderr))
+                dst.unlink()
+                if any(directory.iterdir()):
+                    raise AssertionError((name, mode, "temporary output leaked"))
+
+
 def check_path_controls(work, bins, modes):
+    check_output_node_controls(work, bins, modes)
     root = work / "tree" / "edge"
     expected = (work / "reference" / "edge.manifest").read_bytes()
     with tempfile.TemporaryDirectory(prefix="path-controls-", dir=work) as td:

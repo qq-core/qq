@@ -182,6 +182,12 @@ static bool publish(const char *dst, const unsigned char *p, size_t n, bool dura
     int parent = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     free(dir);
     if (parent < 0) return false;
+    struct stat st;
+    int status = fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW);
+    if (status == 0 ? !(S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) : errno != ENOENT) {
+        close(parent);
+        return false;
+    }
     bool ok = false;
     for (unsigned i = 0; i < 32; ++i) {
         char tmp[64];
