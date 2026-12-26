@@ -100,10 +100,12 @@ _attr_step_span(s str,pos *uint,in_tag bool=false) ?(uint,uint,uint,uint)!bad_xm
  if *pos > 0&&i==*pos: fail bad_xml
  ns=i;ne=_scan_name(s,ns)
  if ne==ns: fail bad_xml
- i=_skip_ws(s,ne)
- if i>=s.len||s[i]!='=': fail bad_xml
- i=_skip_ws(s,i+1)
- if i>=s.len||!(s[i] in '"','\''): fail bad_xml
+ if s.len-ne>=2&&s[ne]=='='&&(s[ne+1] in '"','\''): i=ne+1
+ else:
+  i=_skip_ws(s,ne)
+  if i>=s.len||s[i]!='=': fail bad_xml
+  i=_skip_ws(s,i+1)
+  if i>=s.len||!(s[i] in '"','\''): fail bad_xml
  q=s[i];i++;vs=i
  i=_attr_content_end(s,i,q)?
  if i>=s.len: fail bad_xml
