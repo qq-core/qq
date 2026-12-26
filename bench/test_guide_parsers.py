@@ -75,6 +75,15 @@ def check(qq: Path, std: Path) -> None:
 
     all_rows = guide()
     assert all_rows.returncode == 0 and not all_rows.stderr, all_rows
+    topics = subprocess.run(
+        [str(qq), 'guide'], env=dict(os.environ, QQ_STD=str(std / '.missing-guide-sdk')),
+        capture_output=True, text=True, timeout=20,
+    )
+    assert topics.returncode == 0 and not topics.stderr and len(topics.stdout) < 350, topics
+    usage, heading, names, spec = topics.stdout.splitlines()
+    assert usage == 'usage: qq guide std [mod...]' and heading == 'SDK topics for qq guide std', topics
+    assert 'SPEC.md' in spec, topics
+    assert names.split() == [row.split()[0].removeprefix('std/') for row in all_rows.stdout.splitlines()], topics
     for name, note in NOTES.items():
         row, = (line for line in all_rows.stdout.splitlines() if line.startswith(f"std/{name}  "))
         assert singles[name] == f"{row}  {note}\n", all_rows

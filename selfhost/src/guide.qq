@@ -20,6 +20,17 @@ _miss(rows []_Group,arg,name str) int uses io alloc mem:
 
 const USAGE="usage: qq guide std [mod...]"
 
+_topics(rows const []_Group) int uses io alloc:
+ use out=Buf{}
+ out.push(USAGE)
+ out.push("\nSDK topics for qq guide std\n  ")
+ for i,row in rows:
+  if i>0: out.push_byte(' ')
+  out.push(row.name)
+ out.push("\nSee SPEC.md in the SDK for language syntax.\n")
+ io.print(out.as_str())
+ 0
+
 _result(sm *tys.Sema,ret uint) str:
  if ret==tys.T_VOID: return ""
  if ret<=tys.T_BYTES: return sm.fmt_ty(ret)
@@ -68,7 +79,7 @@ _module(sm *tys.Sema,mi uint,group _Group,with_note bool,out *Buf) bool uses all
  true
 
 run(n uint) int uses io alloc mem:
- if n<3||os.argv(2)!="std":
+ if n>=3&&os.argv(2)!="std":
   io.eprintln(USAGE)
   io.eprintln("See SPEC.md in the SDK for language syntax.")
   return 2
@@ -101,6 +112,7 @@ run(n uint) int uses io alloc mem:
   _Group{"net" "listen connect TcpListener.port TcpListener.accept TcpStream.fd TcpStream.read_into TcpStream.write_str_timeout poller Poller.add Poller.wait Poller.revents Poller.clear"}
   _Group{"http" "serve_listen Server.accept_conn Conn.read_req Conn.write_resp Conn.write_raw Req.method Req.path Req.body Req.header Req.should_keep_alive"}
  ]
+ if n<3: return _topics(rows[..])
  use picks=vec.new<uint>()
  if n==3:
   for i..rows.len: picks.push(i)
