@@ -4,6 +4,20 @@ use crate::span::{Fix, Span};
 use super::Parser;
 
 impl Parser<'_> {
+    pub(super) fn recover_quoted_import_selector(&mut self, dot: Span) {
+        while matches!(self.cur().kind, TokKind::Ident(_)) {
+            self.bump();
+            if !self.eat(&TokKind::Comma) { break; }
+        }
+        let msg = "use ':' to select names from a quoted module path";
+        if matches!(self.cur().kind, TokKind::Newline | TokKind::Semi | TokKind::Eof) {
+            self.diags.error_fix("E010", dot, msg,
+                Fix { line: 0, at: dot.start as usize, old: ".".into(), new: ":".into() });
+        } else {
+            self.diags.error("E010", dot, msg);
+        }
+    }
+
     pub(super) fn parse_dotted_import(&mut self, path: &mut String, dot_sp: crate::span::Span) {
         self.diags.error_fix(
             "E010",

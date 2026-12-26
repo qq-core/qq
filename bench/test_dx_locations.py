@@ -56,7 +56,50 @@ main() { h=Hook{Leaf{1}}; h.reset(true); h.item.close() }
 )
 
 
+def quoted_import_selectors(src, run):
+    leaf = src.parent / "leaf.é.qq"
+    leaf.write_text("enum Shade: Dark, Light\nN=5\n", encoding="utf-8")
+    message = "use ':' to select names from a quoted module path"
+    preview = ("check", "--fix", "--dry-run")
+    body = "\nmain(): _=Shade.Dark\n"
+    try:
+        for prefix, suffix in (("import", ".Shade"), ("pub import", " . Shade, N,")):
+            name = f'{prefix} "./{leaf.name}"'
+            text = name + suffix + body
+            at = text.encode().index(b".", len(name.encode()))
+            src.write_text(text, encoding="utf-8")
+            report = run(*preview)
+            row, = report["errors"]
+            assert (row["code"], row["line"], row["col"], row["msg"]) == ("E010", 1, at + 1, message), row
+            assert row["fix"] == {"line": 1, "p": [at, at + 1], "old": ".", "new": ":"}, row
+            assert report["edits"] == [{"file": src.name, "p": [at, at + 1], "s": ":"}], report
+            raw = text.encode()
+            src.write_bytes(raw[:at] + b":" + raw[at + 1:])
+            assert run("check", status=0)["ok"]
+
+        head = f'pub import "./{leaf.name}"'
+        for suffix, fixes in ((".Shade", True), (".Shade as alias", False), (".Shade,,", False)):
+            text = f"{head}{suffix}; bad(+): _=1\n"
+            raw = text.encode()
+            src.write_bytes(raw)
+            dot = len(head.encode())
+            report = run(*preview)
+            first, later = report["errors"]
+            assert (first["code"], first["col"], first["msg"]) == ("E010", dot + 1, message), first
+            assert (later["code"], later["line"], later["col"]) == ("E014", 1, raw.index(b"+") + 1), later
+            assert ("fix" in first) == fixes and bool(report.get("edits")) == fixes, report
+
+        src.write_text(f'import "./{leaf.name}" . *' + body, encoding="utf-8")
+        assert run("check", status=0)["ok"]
+        src.write_text(f'{head} . *\nmain(): _=1\n', encoding="utf-8")
+        row, = run(*preview)["errors"]
+        assert row["code"] == "E012" and "fix" not in row, row
+    finally:
+        leaf.unlink()
+
+
 def import_repairs(src, run):
+    quoted_import_selectors(src, run)
     body = "\nmain(): _=1\n"
     slash = "use '/' in module paths, as in 'import std/str'"
     group = "write one import per module, as in 'import a/b'"

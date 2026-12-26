@@ -2,6 +2,16 @@
 
 import ast.*; import prs.*; import tok.*; import tys.*
 
+recover_quoted_import_selector(p *Parser, ln, col, at uint) uses alloc mem io:
+ while p.at(TK_IDENT):
+  p.bump()
+  if !p.eat(TK_COMMA): break
+ msg = "use ':' to select names from a quoted module path"
+ if p.peek_kind(0) in TK_NL, TK_SEMI, TK_EOF:
+  err_fix_at(p.ctx, "E010", p.file, ln, col, msg, FX_REPLACE, at, ":", at + 1)
+ else:
+  err_code(p.ctx, "E010", p.file, ln, col, msg)
+
 parse_dotted_import(p *Parser, ip str, dt_line, dt_col, dt_start uint) str uses alloc mem io:
  err_fix_at(p.ctx, "E010", p.file, dt_line, dt_col, "use '/' in module import paths: 'import a/b'", FX_REPLACE, dt_start, "/", dt_start + 1)
  use sb = str.buf_from(ip)

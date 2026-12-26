@@ -181,6 +181,10 @@ impl Parser<'_> {
         };
         if self.at(&TokKind::Dot) && matches!(self.peek(1).kind, TokKind::Ident(_)) {
             let dot_sp = self.bump().span;
+            if quoted {
+                self.recover_quoted_import_selector(dot_sp);
+                return ImportDecl { path, alias: None, items: ImportItems::None, reexport, target: None, span: self.span_from(start) };
+            }
             self.parse_dotted_import(&mut path, dot_sp);
         }
         let (alias, items) = if self.eat(&TokKind::Dot) {

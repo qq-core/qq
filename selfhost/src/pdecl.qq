@@ -110,9 +110,12 @@ _parse_import(p *Parser,reexport bool) Import:
      sb.push_byte('/')
      sb.push(_import_path_segment(p,reexport))
     ip = p.ctx.sp.take(&sb)
-  if p.at(TK_DOT) && p.peek_kind(1) == TK_IDENT:
-   dt = p.bump()
-   ip = diag_hints.parse_dotted_import(p, ip, dt.line, dt.col, dt.start)
+ if p.at(TK_DOT) && p.peek_kind(1) == TK_IDENT:
+  dt = p.bump()
+  if quoted:
+   diag_hints.recover_quoted_import_selector(p, dt.line, dt.col, dt.start)
+   return Import{}
+  ip = diag_hints.parse_dotted_import(p, ip, dt.line, dt.col, dt.start)
  if p.eat(TK_DOT):
   _=p.expect(TK_STAR, "`*`")
   return Import{target=NO path=ip kind=IK_ALL line=t.line col=t.col}
