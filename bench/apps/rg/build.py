@@ -11,7 +11,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import build_qq, compile_one, digest, source_revision, source_sizes, source_snapshot
 from measure import require_tools, run
-from checks import BYTE
+from checks import BYTE, REPO
 
 SOURCES = {
     "qq": ["search.qq"], "c": ["search.c"], "rust": ["rust/search.rs"],
@@ -23,8 +23,12 @@ DRIVER = ["build.py", "run.py", "sample.c", "../flagship.py", "../../measure.py"
           "../../agent_cost/compare_langs.py", *TESTS]
 
 
-def snapshot():
-    return source_snapshot(HERE, DRIVER, MANIFESTS, SOURCES)
+def source_files(vs_rg):
+    return {"qq": SOURCES["qq"]} if vs_rg else SOURCES
+
+
+def snapshot(vs_rg=False):
+    return source_snapshot(HERE, DRIVER, [] if vs_rg else MANIFESTS, source_files(vs_rg))
 
 
 def compile_zig(work, header, lib):
@@ -43,13 +47,9 @@ def compile_zig(work, header, lib):
     return result
 
 
-def build(work, qq, header):
-    require_tools(qq, "clang", "ld.lld", "rustc", "cargo", "go", "zig", "blood", "rg", "strip", "node")
+def build_all(work, qq, header):
     header = header.resolve(strict=True)
     lib = Path(run(["clang", "-print-file-name=libpcre2-8.so.0"]).stdout.strip()).resolve(strict=True)
-    revision = source_revision()
-    hashes = snapshot()
-    compiler_hash = digest(qq)
     copies = MANIFESTS + [f for k in ("rust", "blood") for f in SOURCES[k]]
     for file in copies:
         out = work / file
@@ -58,10 +58,6 @@ def build(work, qq, header):
     os.environ.update(GOWORK="off", GOCACHE=str(work / "gocache"), GOMAXPROCS="2",
                       CARGO_INCREMENTAL="0", RUSTC_WRAPPER="", BLOOD_JOBS="2",
                       ZIG_LOCAL_CACHE_DIR=str(work / "zig-local"), ZIG_GLOBAL_CACHE_DIR=str(work / "zig-global"))
-    versions = {tool: run([tool, "version" if tool in ("go", "zig") else "--version"],
-                          cwd=work).stdout.strip()
-                for tool in ("clang", "ld.lld", "rustc", "cargo", "go", "zig", "blood", "rg", "strip")}
-    versions["qq"] = run([qq, "--version"], cwd=work).stdout.strip()
     run(["cargo", "fetch", "--locked"], cwd=work / "rust")
     blood = ["blood", "--db", work / "blood-db"]
     # Resolve the locked regex package before the release build.
@@ -78,19 +74,43 @@ def build(work, qq, header):
     programs["zig"] = compile_zig(work, header, lib)
     args = [blood[0], "--frozen", *blood[1:], "build", "--release", "--opt", "3"]
     programs["blood"] = compile_one(work, "blood", args, work / "blood")
+    deps = dict(header_sha256=digest(header), pcre2=dict(path=str(lib), sha256=digest(lib)))
+    return programs, receipt, safety, copies, deps
+
+
+def install_rg(work, programs):
+    require_tools("rg")
     upstream = Path(shutil.which("rg")).resolve()
     installed = work / "bin/rg"
     shutil.copy2(upstream, installed)
     programs["rg"] = dict(source="installed", path=str(upstream), sha256=digest(installed),
                           bytes=installed.stat().st_size)
+
+
+def build(work, qq, header, vs_rg=False):
+    tools = ["clang", "rg", "strip"]
+    if not vs_rg:
+        tools += ["ld.lld", "rustc", "cargo", "go", "zig", "blood"]
+    require_tools(qq, *tools, "node")
+    revision = source_revision()
+    hashes = snapshot(vs_rg)
+    compiler_hash = digest(qq)
+    versions = {tool: run([tool, "version" if tool in ("go", "zig") else "--version"],
+                          cwd=work).stdout.strip() for tool in tools}
+    versions["qq"] = run([qq, "--version"], cwd=work).stdout.strip()
+    if vs_rg:
+        programs, receipt, safety = build_qq(work, qq, HERE / "search.qq")
+        copies, deps = [], {}
+    else:
+        programs, receipt, safety, copies, deps = build_all(work, qq, header)
+    install_rg(work, programs)
     run(["clang", "-std=c17", "-O2", "-static", "-s", HERE / "sample.c", "-o", work / "sample"])
-    sizes = source_sizes(qq, HERE, SOURCES, TESTS)
-    if digest(qq) != compiler_hash or snapshot() != hashes or any(digest(work / f) != hashes[f] for f in copies):
+    sizes = source_sizes(qq, HERE, source_files(vs_rg), TESTS)
+    if digest(qq) != compiler_hash or snapshot(vs_rg) != hashes or any(digest(work / f) != hashes[f] for f in copies):
         raise ValueError("Compiler or sources changed during the build")
-    if tuple(programs) != BYTE:
+    if tuple(programs) != (REPO if vs_rg else BYTE):
         raise ValueError("Incomplete build")
-    return dict(base_revision=revision, python=sys.version,
+    return dict(base_revision=revision, python=sys.version, vs_rg=vs_rg,
                 tools=versions, sources=hashes, qq_sha256=compiler_hash, sizes=sizes, programs=programs,
                 receipt=receipt, safety=safety, build_cpus=sorted(os.sched_getaffinity(0)),
-                header_sha256=digest(header), pcre2=dict(path=str(lib), sha256=digest(lib)),
-                launcher_sha256=digest(work / "sample"))
+                launcher_sha256=digest(work / "sample"), **deps)

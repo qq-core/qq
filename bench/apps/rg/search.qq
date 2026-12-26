@@ -13,10 +13,38 @@ struct Search:
  query Query
  tail,output str.Buf
 
-// Each input ends at a line boundary. A required prefix lets us skip whole
-// stretches of lines, but the expression still sees the entire candidate line.
+// After 256 transition masks, four words per possible first byte give up to three second-byte sets.
+Query._count_pairs(data str) ?uint uses alloc:
+ n=re.fc_cnt
+ if n==0||n>3: return none
+ keys byte[6];offsets uint[3]
+ for i..n:
+  found=false;keys[2*i]=re.fc[i]
+  for w..4:
+   bits=re.tmask[256+4*i+w];if bits==0: continue
+   if found||(bits&(bits-1))!=0: return none
+   keys[2*i+1]=(64*w+ctz(bits)) as byte;found=true
+  if !found: return none
+ pos=0;hits=0
+ while pos<data.len:
+  at=data.len
+  for i..n:
+   if pos==0||offsets[i]<pos:
+    offsets[i]=if off=str.find(data[pos..],keys[2*i..2*i+2] as str): pos+off else: data.len
+   if offsets[i]<at: at=offsets[i]
+  if at==data.len: break
+  if last=str.last_index_of_byte(data[pos..at],'\n'): pos+=last+1
+  end=if lf=str.index_of_byte(data[at..],'\n'): at+lf else: data.len
+  if re.is_match(data[pos..end]): hits++
+  pos=end+1
+ hits
+
+// A required prefix skips whole lines. Keep the start of the candidate line
+// for assertions that depend on the bytes before that prefix.
 Query.count(data str,wide *WideMatch) uint uses alloc:
  key=needle.as_str()
+ if key.len==0&&re.tmask.len==268:
+  if total=_count_pairs(data[..]): return total
  pos=0
  hits=0
  while pos<data.len:
@@ -24,9 +52,9 @@ Query.count(data str,wide *WideMatch) uint uses alloc:
   if key.len!=0:
    i=str.find(data[pos..],key) else break
    pos+=i
-   if !fixed:
-    if prev=str.last_index_of_byte(data[start..pos],'\n'): start+=prev+1
    if fixed: pos+=key.len
+   elif re.has_bm_match&&!re.has_anchor: start=pos
+   elif prev=str.last_index_of_byte(data[start..pos],'\n'): start+=prev+1
   end=if n=str.index_of_byte(data[pos..],'\n'): pos+n else: data.len
   if fixed||(if re.has_bm_match: re.is_match(data[start..end]) else: wide.match_line(&re,data[start..end])): hits++
   pos=end+1
@@ -123,11 +151,10 @@ WideMatch._step(r const *regex.Regex,c byte,ended bool):
  epoch++;used=live
  for j..live: a[seen+a[head+j]]=epoch
  first=ops[0]
- if !started||first.kind!=re.OP_BOL||first.a!=0&&before=='\n':
+ // The scanner strips LF, so multiline and single-line assertions coincide.
+ if !started||first.kind!=re.OP_BOL:
   used=_pike_push(a,head,seen,used,0,epoch)
  next=n-head;saved=0;i=0
- at_bol=!started||before=='\n'
- at_eol=ended||c=='\n'
  at_word=(started&&re.is_word(before))!=(!ended&&re.is_word(c))
  ch=c as uint
  while i<used:
@@ -138,11 +165,11 @@ WideMatch._step(r const *regex.Regex,c byte,ended bool):
   elif k==re.OP_SPLIT:
    used=_pike_push(a,head,seen,used,o.a,epoch)
    used=_pike_push(a,head,seen,used,o.b,epoch)
-  elif k==re.OP_SAVE||k==re.OP_BOL&&(if o.a==0: !started else: at_bol)||k==re.OP_EOL&&(if o.a==0: ended else: at_eol)||k==re.OP_WB&&at_word||k==re.OP_NWB&&!at_word:
+  elif k==re.OP_SAVE||k==re.OP_BOL&&!started||k==re.OP_EOL&&ended||k==re.OP_WB&&at_word||k==re.OP_NWB&&!at_word:
    used=_pike_push(a,head,seen,used,pc+1,epoch)
   elif !ended:
    take=if k==re.OP_CHAR: (if o.b!=0: re.lower_ascii(ch) else: ch)==o.a
-   elif k==re.OP_ANY: o.a!=0||c!='\n'
+   elif k==re.OP_ANY: true
    elif k==re.OP_CLASS: re.cls_has(&r.classes,o.a,ch)
    else: false
    if take {a[next+saved]=pc+1;saved++}
@@ -154,12 +181,7 @@ WideMatch.feed(r const *regex.Regex,s str):
  first=r.ops[0]
  i=0
  while i<s.len:
-  if live==0&&started&&first.kind==re.OP_BOL:
-   if first.a==0: return
-   if before!='\n':
-    if off=str.index_of_byte(s[i..],'\n') {i+=off+1;before='\n'}
-    else {before=s[s.len-1];return}
-    if i==s.len: return
+  if live==0&&started&&first.kind==re.OP_BOL: return
   if live==0&&prefix.len>0&&s.len-i>=prefix.len:
    start=i
    if off=str.find(s[i..],prefix): i+=off else: i=s.len-prefix.len+1
@@ -236,10 +258,10 @@ Search.scan(path str,block bytes,wide *WideMatch)!io uses io alloc:
   output.push_u64(hits)
   output.push_byte('\n')
 
-struct Rule: pattern str.Buf,base uint,path,dir,allow bool
+struct Rule: pattern str.Buf,base,priority uint,path,dir,allow bool
 struct Folder: name str.Buf,rules vec.Vec<Rule>
 
-Folder.load_rules(path str)!io uses io alloc:
+Folder.load_rules(path str,priority uint)!io uses io alloc:
  text=fs.read_all(path) !_: fail io
  for raw in str.lines(str.strip_prefix(text,"\xef\xbb\xbf")):
   end=raw.len
@@ -263,26 +285,27 @@ Folder.load_rules(path str)!io uses io alloc:
    // A terminal double star matches descendants of the directory.
    if str.ends_with(line,"/**"): pattern.push("/*")
    base=if path_rule: name.len+1 else: 0
-   rules.push(Rule{=pattern base path=path_rule||expand dir=dir allow=allow})
+   rules.push(Rule{=pattern base priority dir allow path=path_rule||expand})
 
 Folder.ignored(full,leaf str,dir bool) bool:
- i=rules.len
+ // Higher-priority sources win even over rules in a nearer directory.
+ i=rules.len;best=0;skip=false
  while i>0:
   i--
   r=&rules[i]
-  if r.dir&&!dir: continue
-  pat=r.pattern.as_str()
-  if r.path:
-   target=if r.base!=0: full[r.base..] else: leaf
-   if glob.match_path(pat,target): return !r.allow
-  elif glob.is_match(pat,leaf): return !r.allow
- false
+  if r.priority<=best||r.dir&&!dir: continue
+  target=if r.base!=0: full[r.base..] else: leaf
+  hit=if r.path: glob.match_path(r.pattern,target) else: glob.is_match(r.pattern,target)
+  if hit:
+   best=r.priority;skip=!r.allow
+   if best==3: break
+ skip
 
 Folder.child(path str) Folder uses alloc:
  copy=vec.with_cap<Rule>(rules.len)
  for i..rules.len:
   r=&rules[i]
-  copy.push(Rule{pattern=str.buf_from(r.pattern) base=r.base path=r.path dir=r.dir allow=r.allow})
+  copy.push(Rule{pattern=str.buf_from(r.pattern) base=r.base priority=r.priority path=r.path dir=r.dir allow=r.allow})
  Folder{name=str.buf_from(path) rules=copy}
 
 struct IgnoreBrace: open,arm uint
@@ -357,7 +380,7 @@ Worker.next() ?Job uses sync:
   guard=work.lock()
   w=guard.as_mut()
   if w.failed||w.pending==0: return none
-  if mine=w.stacks[id].pop(): return mine
+  if w.stacks[id].len!=0: return w.stacks[id].pop()
   for i..w.stacks.len:
    if w.stacks[i].len!=0: return w.stacks[i].swap_remove(0)
   guard.close()
@@ -395,11 +418,12 @@ Worker.directory(folder Folder,block bytes,pike *WideMatch)!io uses io alloc syn
  base=path.len
  if repo:
   for name,kind in entries:
-   if name==".gitignore":
-    path.push(name)
-    if kind==fs.PK_FILE||(kind==fs.PK_OTHER&&fs.path_kind(path)==fs.PK_FILE):
-     folder.load_rules(path)?
-    break
+   priority=if name==".gitignore": 1 elif name==".ignore": 2 elif name==".rgignore": 3 else: 0
+   if priority==0: continue
+   path.truncate(base)
+   path.push(name)
+   if kind==fs.PK_FILE||kind==fs.PK_OTHER&&fs.path_kind(path)==fs.PK_FILE:
+    folder.load_rules(path,priority)?
  children=vec.new<Job>()
  wide=parallel&&entries.len()>=128
  share=false
@@ -434,7 +458,8 @@ Worker.directory(folder Folder,block bytes,pike *WideMatch)!io uses io alloc syn
 
 run(job Worker) Report uses io alloc sync:
  block=vec.zeros<byte>(65536)
- wide=if job.search.query.fixed||job.search.query.re.has_bm_match: WideMatch{} else: wide_match(job.search.query.re.ops.len)
+ q=&job.search.query
+ wide=if q.fixed||q.re.has_bm_match: WideMatch{} else: wide_match(q.re.ops.len)
  while job.next() as task:
   job.visit(task,block.as_slice(),&wide) !io:
    guard=job.work.lock()

@@ -11,8 +11,8 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 
-from build import HERE, ROOT, SOURCES, build, build_qq, digest, snapshot
-from apps.flagship import order, verify_receipts
+from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot
+from apps.flagship import check_compiler, order, verify_receipts
 import checks
 import fixtures
 
@@ -20,6 +20,12 @@ TIERS = {"byte": checks.BYTE, "repo": checks.REPO}
 CACHES = ("warm", "cold")
 # Seven rotations and their reversals also balance the two repository programs.
 BLOCK = 2 * len(checks.BYTE)
+
+
+def tiers(info):
+    if type(info.get("vs_rg")) is not bool:
+        raise ValueError("Missing comparison mode. Run prepare again.")
+    return dict.fromkeys(TIERS, checks.REPO) if info["vs_rg"] else TIERS
 
 
 def executables(work, info):
@@ -31,12 +37,12 @@ def prepare(args):
     work.mkdir(parents=True, exist_ok=True)
     if any(work.iterdir()):
         raise ValueError("Use an empty work directory")
-    info = build(work, args.qq.resolve(), args.pcre2_header)
+    info = build(work, args.qq.resolve(), args.pcre2_header, args.vs_rg)
     info["checks"] = checks.check(work / "controls", executables(work, info["programs"]))
     print("Projecting Linux 6.12 and computing the independent Python results", flush=True)
     fixtures.extract(work, args.archive)
     info["corpus"] = fixtures.reference(work)
-    info["coverage"] = checks.check_coverage(work, executables(work, info["programs"]), TIERS)
+    info["coverage"] = checks.check_coverage(work, executables(work, info["programs"]), tiers(info))
     (work / "prepared.json").write_text(json.dumps(info, indent=2) + "\n")
     for mode, stats in info["corpus"]["tiers"].items():
         print(f"{mode} searches {stats['files']:,} files and {stats['bytes']:,} bytes")
@@ -48,12 +54,13 @@ def read_prepared(path):
 
 
 def verify(work, info):
-    if set(info["programs"]) != set(checks.BYTE):
+    selected = tiers(info)
+    if set(info["programs"]) != set(selected["byte"]):
         raise ValueError("Incomplete program set")
     verify_receipts(work, info, HERE / SOURCES["qq"][0])
-    if snapshot() != info["sources"] or digest(work / "sample") != info["launcher_sha256"]:
+    if snapshot(info["vs_rg"]) != info["sources"] or digest(work / "sample") != info["launcher_sha256"]:
         raise ValueError("Source or timing launcher changed")
-    if digest(Path(info["pcre2"]["path"])) != info["pcre2"]["sha256"]:
+    if not info["vs_rg"] and digest(Path(info["pcre2"]["path"])) != info["pcre2"]["sha256"]:
         raise ValueError("PCRE2 library changed")
     for name, exe in executables(work, info["programs"]).items():
         if digest(exe) != info["programs"][name]["sha256"]:
@@ -62,7 +69,7 @@ def verify(work, info):
         raise ValueError("The prepared corpus changed")
     if info["corpus"]["queries"] != {k: list(v) for k, v in fixtures.QUERIES.items()}:
         raise ValueError("Search queries changed")
-    for mode, programs in TIERS.items():
+    for mode, programs in selected.items():
         data = info["corpus"]["tiers"][mode]
         coverage = info.get("coverage", {}).get(mode, {})
         workers = coverage.get("workers")
@@ -83,12 +90,14 @@ def host(cpus, work):
     policy = [Path(f"/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_governor") for i in cpus]
     governor = [path.read_text().strip() if path.is_file() else None for path in policy]
     volume = subprocess.check_output(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "-T", work], text=True)
-    return dict(cpus=cpus, model=model, governor=governor, volume=volume.strip(), kernel=platform.release(), machine=platform.machine(),
-                siblings=siblings, pagesize=os.sysconf("SC_PAGE_SIZE"))
+    return dict(cpus=cpus, model=model, governor=governor, volume=volume.strip(), kernel=platform.release(),
+                machine=platform.machine(), siblings=siblings, pagesize=os.sysconf("SC_PAGE_SIZE"))
 
 
-def pcre2_runtime(work):
+def pcre2_runtime(work, info):
     """Resolve the dynamic dependency from the same directory as the samples."""
+    if info["vs_rg"]:
+        return {}
     cwd = work / "linux"
     prefix = "libpcre2-8.so.0 => "
     libraries = {}
@@ -124,14 +133,18 @@ def sample(work, name, mode, query, cache, cpus, expected, file_count):
 
 def validate_sample(data, cache):
     resident, pages = data["resident"], data["pages"]
-    if data["ns"] <= 0 or pages <= 0 or not 0 <= resident <= pages:
-        raise ValueError("Invalid timing or page counts")
+    metrics = ("ns", "pages", "resident", "involuntary_switches", "input_blocks")
+    peak = data["peak_kib"]
+    if (any(type(data[k]) is not int or data[k] < 0 for k in metrics)
+            or data["ns"] == 0 or pages == 0 or resident > pages
+            or peak is not None and (type(peak) is not int or peak <= 0)):
+        raise ValueError("Invalid timing, memory or page counts")
     if (resident if cache == "cold" else pages - resident) > pages // 100:
         raise ValueError(f"Failed to establish {cache} page-cache state, {resident}/{pages} resident")
 
 
 def record(work, info, cohort, mode, query, cache, rounds, batch):
-    programs = TIERS[mode]
+    programs = tiers(info)[mode]
     expected = (work / f"{mode}-{query}.out").read_bytes()
     files = info["corpus"]["tiers"]["byte"]["files"] + len(fixtures.RULES)
     dest = work / "runs" / f"{mode}-{query}-{cache}.jsonl"
@@ -144,6 +157,14 @@ def record(work, info, cohort, mode, query, cache, rounds, batch):
         data = [sample(work, name, mode, query, cache, cohort["host"]["cpus"], expected, files)
                 for name in names]
         row = dict(cohort=cohort, index=i, start=stamp, mode=mode, query=query, cache=cache, samples=data)
+        if i == 0:
+            # Fresh processes after the first round. The cache state applies to the timed samples only.
+            row["vmhwm_kib"] = {
+                name: checks.check_search(work / "linux", work / "bin" / name, name, mode, query,
+                                          fixtures.QUERIES[query], expected, len(cohort["host"]["cpus"]),
+                                          timeout=240, memory=True)
+                for name in names
+            }
         pending.append(row)
         print(f"{mode} {query} {cache} {i + 1}/{rounds}", flush=True)
     return dest, done, pending
@@ -159,10 +180,22 @@ def read_rounds(path, cohort, programs):
             if (case != path.stem or row["index"] != index or row["cohort"] != cohort or
                     names != order(programs, index)):
                 raise ValueError(f"Inconsistent measurement at {path} round {index}")
+            if index == 0:
+                memory = row.get("vmhwm_kib")
+                if (not isinstance(memory, dict) or set(memory) != set(programs)
+                        or any(n is not None and (type(n) is not int or n <= 0) for n in memory.values())):
+                    raise ValueError(f"Invalid isolated VmHWM readings at {path}")
             for entry in row["samples"]:
                 validate_sample(entry, row["cache"])
             rows.append(row)
     return rows
+
+
+def cases(args):
+    for mode in [args.tier] if args.tier else TIERS:
+        for query in [args.query] if args.query else fixtures.QUERIES:
+            for cache in [args.cache] if args.cache else CACHES:
+                yield mode, query, cache
 
 
 def measure(args):
@@ -176,23 +209,21 @@ def measure(args):
         raise ValueError("Use positive block and batch counts")
     prepared = work / "prepared.json"
     info, prepared_sha256 = read_prepared(prepared)
+    check_compiler(info["qq_sha256"])
     rounds = dict.fromkeys(TIERS, args.blocks * BLOCK)
     cohort = dict(host=host(cpus, work), prepared_sha256=prepared_sha256, rounds=rounds)
     verify(work, info)
-    cohort["pcre2_runtime"] = pcre2_runtime(work)
+    cohort["pcre2_runtime"] = pcre2_runtime(work, info)
     os.environ.update(GOMAXPROCS=str(len(cpus)), BLOOD_THREADS=str(len(cpus)))
     (work / "runs").mkdir(exist_ok=True)
     for path in (work / "runs").glob("*.jsonl"):
-        read_rounds(path, cohort, TIERS[path.name.split("-", 1)[0]])
-    records = []
-    for mode in [args.tier] if args.tier else TIERS:
-        for query in [args.query] if args.query else fixtures.QUERIES:
-            for cache in [args.cache] if args.cache else CACHES:
-                records.append(record(work, info, cohort, mode, query, cache, rounds[mode], args.batch))
+        read_rounds(path, cohort, tiers(info)[path.name.split("-", 1)[0]])
+    records = [record(work, info, cohort, mode, query, cache, rounds[mode], args.batch)
+               for mode, query, cache in cases(args)]
     verify(work, info)
     if digest(prepared) != cohort["prepared_sha256"]:
         raise ValueError("Prepared manifest changed during measurement")
-    if pcre2_runtime(work) != cohort["pcre2_runtime"]:
+    if pcre2_runtime(work, info) != cohort["pcre2_runtime"]:
         raise ValueError("Runtime PCRE2 libraries changed during measurement")
     for dest, done, pending in records:
         if not pending:
@@ -208,38 +239,47 @@ def report(args):
     prepared = work / "prepared.json"
     info, prepared_sha256 = read_prepared(prepared)
     verify(work, info)
-    first = work / "runs/byte-literal-warm.jsonl"
-    if not first.is_file():
-        raise ValueError("Run the byte literal warm case before reporting")
+    selected = list(cases(args))
+    first = work / "runs" / ("-".join(selected[0]) + ".jsonl")
+    if not first.is_file() or first.stat().st_size == 0:
+        raise ValueError(f"No measurements for {first.stem}")
     cohort = json.loads(first.read_text().splitlines()[0])["cohort"]
     rounds = cohort["rounds"]["byte"]
-    if (cohort["prepared_sha256"] != prepared_sha256 or rounds < BLOCK or rounds % BLOCK
+    if (cohort["prepared_sha256"] != prepared_sha256 or type(rounds) is not int or rounds < BLOCK or rounds % BLOCK
             or cohort["rounds"] != dict.fromkeys(TIERS, rounds)):
         raise ValueError("Incompatible measurements")
-    if cohort.get("pcre2_runtime") != pcre2_runtime(work):
+    if cohort.get("pcre2_runtime") != pcre2_runtime(work, info):
         raise ValueError("Runtime PCRE2 libraries differ from the measurement cohort")
     results = []
-    for mode, programs in TIERS.items():
-        for k in fixtures.QUERIES:
-            for cache in CACHES:
-                path = work / f"runs/{mode}-{k}-{cache}.jsonl"
-                rows = read_rounds(path, cohort, programs)
-                if len(rows) != cohort["rounds"][mode]:
-                    raise ValueError(f"Expected {cohort['rounds'][mode]} complete rounds in {path}")
-                for name in programs:
-                    data = [s for r in rows for s in r["samples"] if s["name"] == name]
-                    times = [s["ns"] / 1e6 for s in data]
-                    q1, median, q3 = statistics.quantiles(times, n=4, method="inclusive")
-                    rss = [s["peak_kib"] for s in data if s["peak_kib"]]
-                    peak = max(rss, default=None)
-                    fractions = [s["resident"] / s["pages"] for s in data]
-                    results.append(dict(tier=mode, query=k, cache=cache, name=name,
-                                        median_ms=median, iqr_ms=q3 - q1, peak_kib=peak, rss_samples=len(rss),
-                                        min_resident=min(fractions), max_resident=max(fractions)))
-                    print(f"{mode:4} {k:7} {cache} {name:10} {median:9.2f} ms  "
-                          f"IQR {q3-q1:7.2f}  KiB {peak} ({len(rss)}/{len(data)})")
-    out = dict(cohort=cohort, results=results)
-    (work / "summary.json").write_text(json.dumps(out, indent=2) + "\n")
+    lines = []
+    for mode, k, cache in selected:
+        programs = tiers(info)[mode]
+        path = work / f"runs/{mode}-{k}-{cache}.jsonl"
+        rows = read_rounds(path, cohort, programs)
+        if len(rows) != cohort["rounds"][mode]:
+            raise ValueError(f"Expected {cohort['rounds'][mode]} complete rounds in {path}")
+        for name in programs:
+            data = [s for r in rows for s in r["samples"] if s["name"] == name]
+            times = [s["ns"] / 1e6 for s in data]
+            q1, median, q3 = statistics.quantiles(times, n=4, method="inclusive")
+            rss = [s["peak_kib"] for s in data if s["peak_kib"]]
+            peak = max(rss, default=None)
+            vmhwm = rows[0]["vmhwm_kib"][name]
+            fractions = [s["resident"] / s["pages"] for s in data]
+            results.append(dict(tier=mode, query=k, cache=cache, name=name,
+                                median_ms=median, iqr_ms=q3 - q1, peak_kib=peak, rss_samples=len(rss),
+                                vmhwm_kib=vmhwm, min_resident=min(fractions), max_resident=max(fractions)))
+            lines.append(f"{mode:4} {k:7} {cache} {name:10} {median:9.2f} ms  "
+                         f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
+                         f"separate VmHWM {vmhwm} KiB")
+    labels = ["-".join(case) for case in selected]
+    out = dict(cohort=cohort, cases=labels, results=results, vmhwm="One untimed run per case without cache control")
+    suffix = ""
+    if args.tier or args.query or args.cache:
+        suffix = f"-{args.tier or 'all'}-{args.query or 'all'}-{args.cache or 'all'}"
+        print(f"Selected cases only ({rounds} rounds each): {', '.join(labels)}")
+    (work / f"summary{suffix}.json").write_text(json.dumps(out, indent=2) + "\n")
+    print("\n".join(lines))
 
 
 def main():
@@ -251,14 +291,16 @@ def main():
             p.add_argument("work", type=Path)
         if action in ("check", "prepare"):
             p.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+            p.add_argument("--vs-rg", action="store_true", help="Compare qq with installed ripgrep only")
         if action == "prepare":
             p.add_argument("--archive", type=Path)
             p.add_argument("--pcre2-header", type=Path, default=Path("/usr/include/pcre2.h"))
-        if action == "measure":
-            p.add_argument("--cpus", required=True, help="Comma-separated Linux CPU numbers")
+        if action in ("measure", "report"):
             p.add_argument("--tier", choices=TIERS)
             p.add_argument("--query", choices=fixtures.QUERIES)
             p.add_argument("--cache", choices=CACHES)
+        if action == "measure":
+            p.add_argument("--cpus", required=True, help="Comma-separated Linux CPU numbers")
             p.add_argument("--blocks", type=int, default=1, help=f"{BLOCK} rounds per tier in each block")
             p.add_argument("--batch", type=int, default=1000, help="Maximum new rounds per selected case")
     args = parser.parse_args()
@@ -266,6 +308,8 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             programs, _, _ = build_qq(work, args.qq.resolve(), HERE / "search.qq")
+            if args.vs_rg:
+                install_rg(work, programs)
             checks.check(work / "controls", executables(work, programs))
     else:
         {"prepare": prepare, "measure": measure, "report": report}[args.action](args)

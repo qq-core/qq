@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import fixtures
+from apps.flagship import vmhwm
 
 BYTE = ("qq", "c", "rust", "go", "zig", "blood", "rg")
 REPO = ("qq", "rg")
@@ -16,6 +17,7 @@ PATTERNS = {
     "cr_literal": ("regex", r"^abc\r$"),
     "empty_line": ("regex", "^$"),
     "alternation": ("regex", "spin_lock|start_kernel"),
+    "distinct_pairs": ("regex", "spin_lock|EXPORT_SYMBOL_GPL|literal[.]"),
     "quantified_prefix": ("regex", "spin_lock?s?"),
     "repeated_group": ("regex", "^(a|b)*c$"),
     "terminal": fixtures.COVERAGE_QUERY,
@@ -52,14 +54,19 @@ def compare(out, expected, label):
                      f"missing {sorted(e - a)[:3]!r}")
 
 
-def check_search(folder, exe, program, mode, case, query, expected, workers, timeout=25):
+def check_search(folder, exe, program, mode, case, query, expected, workers, timeout=25, memory=False):
     cmd = command(exe, program, workers, mode, query)
     child = dict(os.environ, GOMAXPROCS=str(workers), BLOOD_THREADS=str(workers))
-    p = subprocess.run(cmd, cwd=folder, capture_output=True, timeout=timeout, env=child)
+    peak = None
+    if memory:
+        p, peak = vmhwm(cmd, cwd=folder, timeout=timeout, env=child)
+    else:
+        p = subprocess.run(cmd, cwd=folder, capture_output=True, timeout=timeout, env=child)
     label = f"{program} {mode}/{case} workers={workers}"
     if p.returncode != int(program == "rg" and not expected) or p.stderr:
         raise ValueError(f"{label} exit {p.returncode}, {p.stderr[:240]!r}")
     compare(p.stdout, expected, label)
+    return peak
 
 
 def check_coverage(work, programs, tiers):
@@ -75,8 +82,8 @@ def check_coverage(work, programs, tiers):
     return result
 
 
-def check_ignore_braces(folder, programs):
-    # Brace groups in basename rules are part of the repository runner's dialect.
+def check_ignore_rules(folder, programs):
+    # Exercise brace expansion and source precedence independently of directory order.
     sample = {
         "main.qq": 1, "src/main.rs": 1, "report.qq": 0, "src/report.rs": 0,
         "raw.{qq,rs}": 1, "src/raw.{qq,rs}": 1, "src/{literal,value}.c": 0,
@@ -88,19 +95,25 @@ def check_ignore_braces(folder, programs):
         "src/a.txt": 0, "src/b.txt": 0, "src/c.txt": 1,
         "qC2.log": 0, "qq2.log": 1, "src/q92.log": 1,
         "-xa.c": 1, "src/-xa.c": 1,
+        "root.tmp": 1, "src/sub/keep.tmp": 1, "src/drop.bak": 0, "src/keep.bak": 1,
+        "src/sub/drop.gen": 0, "src/keep.gen": 1, "src/sub/keep.gen": 1, "keep.gen": 0,
     }
     with TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
         (root / ".git").mkdir()
         (root / ".gitignore").write_bytes(
-            b"*.{qq,rs}\n!main.{qq,rs}\n\\{literal,value\\}.c\ncache-{tmp,build}/\n"
+            b"*.tmp\n*.{qq,rs}\n!main.{qq,rs}\n\\{literal,value\\}.c\ncache-{tmp,build}/\n"
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:
             ignore.write(b"empty{{},yes}.c\nall{{,}{,},}.c\nq[A-Z0-4]{1,2}.log\n[a-b-d]x{a,b}.c\n")
             ignore.write(b"*" * (512 - len(long_tail)) + long_tail + b"\n")
         (root / "src").mkdir()
-        (root / "src/.gitignore").write_bytes(b"!keep.{qq,rs}\n")
+        (root / ".ignore").write_bytes(b"!*.tmp\n*.bak\n")
+        (root / ".rgignore").write_bytes(b"*.gen\n")
+        (root / "src/.gitignore").write_bytes(b"!keep.{qq,rs}\n*.tmp\n!*.bak\n")
+        (root / "src/.ignore").write_bytes(b"!keep.bak\n!*.gen\n")
+        (root / "src/.rgignore").write_bytes(b"!keep.gen\n")
         for name in sample:
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,13 +122,13 @@ def check_ignore_braces(folder, programs):
         for program in REPO:
             if program in programs:
                 for workers in (1, 4):
-                    check_search(root, programs[program], program, "repo", "basename_braces",
+                    check_search(root, programs[program], program, "repo", "ignore_rules",
                                  ("fixed", "spin_lock"), expected, workers)
 
 
 def check(folder, programs):
     sample = fixtures.controls(folder)
-    check_ignore_braces(folder, programs)
+    check_ignore_rules(folder, programs)
     # Upstream rg can print results before seeing a late NUL. The local apps
     # withhold a file's count until they know that all its blocks are text.
     late = folder / "wide/late"
