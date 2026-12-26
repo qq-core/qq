@@ -1,0 +1,11 @@
+import verify_x64_decode: decode,XK_OTHER
+
+test "Win64 thread identity consumes exactly one GS load into RAX":
+ code="\x90\x65\x48\x8b\x04\x25\x30\x00\x00\x00\xc3"
+ d=decode(code.ptr,1,code.len,true)
+ assert(d.ok&&d.len==9&&d.kind==XK_OTHER&&d.wmask==1&&d.keep_flags)
+ assert(!d.mem_write&&d.mem_width==8&&d.mem_base==16&&d.imm==0x30)
+ assert(!decode(code.ptr,1,code.len).ok)
+ for i..9: assert(!decode(code.ptr,1,i+1,true).ok)
+ other="\x65\x48\x8b\x04\x25\x38\x00\x00\x00"
+ assert(!decode(other.ptr,0,other.len,true).ok)

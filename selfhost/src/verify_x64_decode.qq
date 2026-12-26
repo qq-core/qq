@@ -106,10 +106,15 @@ _lock_prefix_ok(p const *byte, op_off, end, rx, pfx uint) bool:
  op2 == 0xba && (m.reg & 7) >= 5
 
 /// Independent x86-64 instruction decoder covering integer, branch, system, atomics, SSE2/SSE4.2.
-pkg decode(p const *byte, off, end uint) XDec:
+pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
  cur = off; has_lock = false; pfx = 0; rx = 0
  while cur < end && cur < off + 4:
   b = trust { p[cur] as uint }
+  if b==0x65&&is_pe&&cur==off:
+   // The Win64 test hook reads the thread environment block's self pointer with mov rax, gs:[0x30].
+   if end - cur < 9||read_u32(p,cur+1)!=0x25048b48||read_u32(p,cur+5)!=0x30: return XDec{ok=false}
+   cur++
+   break
   if b == 0xf0 && !has_lock { has_lock = true; cur++ }
   elif (b == 0x66 || b == 0xf2 || b == 0xf3) && pfx == 0 { pfx = b; cur++ }
   else: break

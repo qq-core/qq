@@ -217,7 +217,7 @@ _verify_x64_text(data str, text_off, text_sz, text_va, entry_off uint, is_pe boo
  op_meta = vec.with_cap<XMeta>(text_sz / 4 + 16)
  off = 0; insns = 0; indirect_calls = 0; syscalls = 0; traps = 0
  while off < text_sz:
-  d = decode(p, text_off + off, text_off + text_sz)
+  d=decode(p,text_off+off,text_off+text_sz,is_pe)
   if !d.ok || d.len == 0: return _fail("illegal or truncated x86-64 instruction", text_off + off)
   insns++; idx_of[off] = insns as word
   op_info.push(
