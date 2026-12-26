@@ -28,6 +28,31 @@ struct Guard:
  cfg const *Scfg
  st const *ScfgState
  root uint
+ writes uint[8]
+ writes_n uint
+
+Guard._unchanged(key uint) bool:
+ for i..writes_n: if writes[i]==key: return false
+ true
+
+Guard._cross(op ScfgOp) bool:
+ if op.dst>=cfg.places.len: return false
+ d=cfg.places[op.dst]
+ if d.projection_n!=0: return false
+ if d.root_kind==SC_ROOT_TEMP: return op.kind in SC_COPY,SC_ASSIGN,SC_BORROW
+ if d.root_kind!=SC_ROOT_LOCAL || op.flags!=0 || op.origin_expr>=sm.einfo.len: return false
+ if op.kind==SC_COPY:
+  if op.subkind!=0 || op.place!=NO: return false
+ elif op.kind!=SC_ASSIGN || op.subkind!=AO_SET || op.place!=op.dst: return false
+ ty=sm.einfo[op.origin_expr].ty
+ if ty>=sm.tys.len || !(sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT): return false
+ key=root_key(cfg,op.dst)
+ if st.is_addressed(key): return false
+ // Earlier guards see the previous value of this local.
+ if !_unchanged(key): return true
+ if writes_n==8: return false
+ writes[writes_n]=key; writes_n++
+ true
 
 Guard._operand(id uint) ?ScfgBound:
  if id>=sm.einfo.len || sm.einfo[id].ty!=T_U64: return none
@@ -36,10 +61,11 @@ Guard._operand(id uint) ?ScfgBound:
  if e.kind==EK_IDENT && ei.rk==RK_CONST: return ScfgBound{val=ei.r1}
  if e.kind==EK_IDENT && ei.rk==RK_LOCAL:
   k=local_root_key(sm,cfg.fn_id,ei.r1)
-  if !st.is_addressed(k): return ScfgBound{val=k is_var=true}
+  if !st.is_addressed(k) && _unchanged(k): return ScfgBound{val=k is_var=true}
  if e.kind==EK_FIELD && ei.rk==RK_SLICE_LEN && e.a<sm.einfo.len:
   b=sm.einfo[e.a]
-  if b.rk==RK_LOCAL && local_root_key(sm,cfg.fn_id,b.r1)==root: return ScfgBound{val=root is_var=true}
+  if b.rk==RK_LOCAL && local_root_key(sm,cfg.fn_id,b.r1)==root && _unchanged(root):
+   return ScfgBound{val=root is_var=true}
  none
 
 // Require every leaf to be pure, even on the right of a short circuit.
@@ -140,9 +166,7 @@ pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
   for i in incoming..stop:
    op=cfg.ops[i]
    if op.block!=block || op.kind==SC_CHECK_SEND: continue
-   if !(op.kind in SC_COPY,SC_ASSIGN,SC_BORROW) || op.dst>=cfg.places.len: return false
-   d=cfg.places[op.dst]
-   if d.root_kind!=SC_ROOT_TEMP || d.projection_n!=0: return false
+   if !g._cross(op): return false
   stop=incoming-1; edge=cfg.ops[stop]
   if edge.kind!=SC_EXIT || edge.subkind!=SC_BRANCH || (block!=edge.target && block!=edge.target2): break
   if edge.block>=cfg.blocks.len || cfg.blocks[edge.block].terminator_op!=stop: break

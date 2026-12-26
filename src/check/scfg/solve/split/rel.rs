@@ -1,7 +1,7 @@
 //! Replay dominating scalar guards in the verifier's relational domain.
 //! A failed proof leaves the original call conflict intact.
 use super::*;
-use crate::ast::{BinOp, UnOp};
+use crate::ast::{AssignOp, BinOp, UnOp};
 use crate::verify::{GuardOrder, Rel};
 
 #[derive(Clone, Copy, Default)]
@@ -36,9 +36,36 @@ struct Guard<'a> {
     cfg: &'a Scfg,
     st: &'a State,
     root: u64,
+    writes: [u64; 8],
+    writes_len: usize,
 }
 
 impl Guard<'_> {
+    fn unchanged(&self, key: u64) -> bool { !self.writes[..self.writes_len].contains(&key) }
+
+    fn cross(&mut self, op: ScfgOp) -> Option<()> {
+        let dst = self.cfg.places.get(op.dst as usize)?;
+        if dst.projection_len != 0 { return None; }
+        if dst.root_kind == SC_ROOT_TEMP {
+            return matches!(op.kind, SC_COPY | SC_ASSIGN | SC_BORROW).then_some(());
+        }
+        let direct = match op.kind {
+            SC_COPY => op.subkind == 0 && op.place == SC_NO,
+            SC_ASSIGN => op.subkind == op_code(AssignOp::Set) && op.place == op.dst,
+            _ => false,
+        };
+        if !direct || dst.root_kind != SC_ROOT_LOCAL || op.flags != 0 { return None; }
+        if !is_scalar_ty(self.c, self.c.ty_of(ExprId(op.origin_expr))) { return None; }
+        let key = root_key(self.cfg, op.dst);
+        if self.st.is_addressed(key) { return None; }
+        // Earlier guards see the previous value of this local.
+        if self.unchanged(key) {
+            *self.writes.get_mut(self.writes_len)? = key;
+            self.writes_len += 1;
+        }
+        Some(())
+    }
+
     fn operand(&self, e: ExprId) -> Option<Bound> {
         if self.c.ty_of(e) != self.c.types.u64_ { return None; }
         let key = |id: ExprId| {
@@ -51,10 +78,10 @@ impl Guard<'_> {
             Expr::Int(val) => Some(Bound { val, variable: false }),
             Expr::Ident(_) => match self.c.expr_res.get(&e) {
                 Some(&ExprRes::Const(val)) => Some(Bound { val, variable: false }),
-                _ => key(e).filter(|&k| !self.st.is_addressed(k)).map(var),
+                _ => key(e).filter(|&k| !self.st.is_addressed(k) && self.unchanged(k)).map(var),
             },
             Expr::Field { base, .. } if matches!(self.c.expr_res.get(&e), Some(ExprRes::SliceLen)) =>
-                key(base).filter(|&k| k == self.root).map(var),
+                key(base).filter(|&k| k == self.root && self.unchanged(k)).map(var),
             _ => None,
         }
     }
@@ -174,7 +201,7 @@ pub(super) fn prove(c: &Checked, cfg: &Scfg, st: &State, a: &Region, b: &Region)
     let mut stop = end;
     let mut proof = Proof::default();
     let mut other = proof;
-    let guard = Guard { c, cfg, st, root };
+    let mut guard = Guard { c, cfg, st, root, writes: [0; 8], writes_len: 0 };
     // Count only guards so early exits can add unconditional jumps.
     // Each step strictly decreases stop within a window of 256 operations.
     let mut remaining = 8;
@@ -184,8 +211,7 @@ pub(super) fn prove(c: &Checked, cfg: &Scfg, st: &State, a: &Region, b: &Region)
         if incoming == 0 || incoming > stop || end - incoming >= 256 { break; }
         for op in &cfg.ops[incoming..stop] {
             if op.block != block || op.kind == SC_CHECK_SEND { continue; }
-            if !matches!(op.kind, SC_COPY | SC_ASSIGN | SC_BORROW)
-                || cfg.places.get(op.dst as usize).is_none_or(|p| p.root_kind != SC_ROOT_TEMP || p.projection_len != 0) { return false; }
+            if guard.cross(*op).is_none() { return false; }
         }
         stop = incoming - 1;
         let edge = cfg.ops[stop];
