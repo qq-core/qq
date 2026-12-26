@@ -1,3 +1,32 @@
+#[cfg(unix)]
+pub(super) fn restore_child_disposition() {
+    use std::ffi::{c_int, c_void};
+
+    let signum = if cfg!(target_os = "macos") {
+        20
+    } else if cfg!(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )) {
+        17
+    } else {
+        return;
+    };
+    unsafe extern "C" {
+        fn signal(signum: c_int, handler: *const c_void) -> *const c_void;
+    }
+    // The supported hosts use a null handler for SIG_DFL. An inherited SIG_IGN
+    // would let the OS reap children before the compiler can read their status.
+    unsafe { signal(signum, std::ptr::null()) };
+}
+
+#[cfg(not(unix))]
+pub(super) fn restore_child_disposition() {}
+
 #[cfg(any(
     all(
         any(target_os = "linux", target_os = "android"),

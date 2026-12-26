@@ -43,6 +43,7 @@ impl Output {
 }
 
 pub fn main() -> i32 {
+    init_fs::restore_child_disposition();
     let mut stdout = Output(Ok(()));
     let status = dispatch(&mut stdout);
     if let Err(e) = stdout.0 && e.kind() != io::ErrorKind::BrokenPipe {
@@ -51,7 +52,6 @@ pub fn main() -> i32 {
     }
     status
 }
-
 fn dispatch(stdout: &mut Output) -> i32 {
     let args: Vec<String> = env::args().skip(1).collect();
     let api_hint = "Use qq doc --compact <module...>.";
