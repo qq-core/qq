@@ -1,0 +1,24 @@
+import std/fs
+
+test "atomic stage permissions apply at publication independently of umask":
+ if !fs.dir_ops_supported(): return
+ use dir=fs.temp_dir_new("qq_atomic_mode_")?
+ root=dir.as_str();use path=f"{root}/dst";dst=path.as_str()
+ defer {fs.remove_all(root) !io: assert(false)}
+ for mode in [0o751,0]:
+  fs.write_all(dst,"previous")?
+  before=fs.stat(dst)?.mode
+  use stage=fs.atomic_file(dst)?
+  stage.write_all("complete")?
+  refused=false
+  stage.set_mode(0o1751) !io: refused=true
+  assert(refused)
+  stage.set_mode(mode)?
+  assert(fs.stat(dst)?.mode==before&&fs.read_all(dst)?.as_str()=="previous")
+  stage.commit()?
+  assert((fs.stat(dst)?.mode&0o777)==mode)
+  if mode!=0: assert(fs.read_all(dst)?.as_str()=="complete")
+  refused=false
+  stage.set_mode(0o600) !io: refused=true
+  assert(refused&&fs.list_dir(root)?.len()==1)
+  fs.remove(dst)?

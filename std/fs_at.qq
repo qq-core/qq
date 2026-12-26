@@ -70,6 +70,10 @@ pkg rename_at(fd int,old str,to int,new str) int uses io: sys_fs_at(fd,6|((to as
 pkg same_file(fd int,name str,parent_fd int=0) int uses io: sys_fs_at(fd,8|((parent_fd as uint)<<8),name,"")
 pkg private_dir(fd int) bool uses io: sys_fs_at(fd,10,"","")==1
 pkg set_private_at(fd int,name str) int uses io: sys_fs_at(fd,11,name,"")
+pkg set_mode(fd int,mode uint)!io|unsupported uses io:
+ fd>=0&&mode<=0o777 else io
+ sys_fs_at(-1,14,"","")==0 else unsupported
+ sys_fs_at(fd,14|(mode<<8),"","")==0 else io
 pkg close(fd int) uses io { if fd>=0: _=close_fd(fd as uint) }
 // Returns the owned listing buffer from a pinned directory handle.
 pkg list_dir_fd(fd int) str!io uses io alloc:

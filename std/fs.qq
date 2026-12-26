@@ -440,6 +440,8 @@ AtomicFile.write_all(data str)!write uses io:
  if !io.write_all_fd(_fd,data):
   _finish(false,false) !_ {}
   fail write
+/// Sets Unix mode `0` to `0o777` on the stage immediately, independent of umask. Finish writing before widening access. The stage stays open if the operation fails.
+AtomicFile.set_mode(mode uint)!io|unsupported uses io {_split>0 else io;fs_at.set_mode(_fd,mode)?}
 /// Closes and renames the stage. A detected stage replacement returns `io` before publication.
 /// Success gives atomic visibility without a durability guarantee.
 AtomicFile.commit()!write|io uses io: _finish(true,false)?
