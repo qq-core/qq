@@ -42,13 +42,14 @@ Scan.slot() uint uses alloc:
 
 // Prefer the interval with the earlier end. Parameters arrive together,
 // so a displaced parameter is assigned directly to its incoming slot.
-Scan.place(p *Plan,id uint,param bool) Step uses alloc:
+Scan.place(p *Plan,id uint,param bool,prefer,right uint) Step uses alloc:
  best=ABSENT
  for reg..active.len:
   cur=active[reg]
   if cur==ABSENT || (!param && last[cur]<=id):
-   active[reg]=id
-   return Step{dst=reg save=ABSENT}
+   dst=if prefer!=ABSENT && reg!=right: prefer else: reg
+   active[dst]=id
+   return Step{=dst save=ABSENT}
   if best==ABSENT || last[cur]>last[active[best]]: best=reg
  // A spilled result can reuse either last-use input. A save must have
  // its own slot because the save precedes the operand reads.
@@ -71,7 +72,13 @@ _scan(m const *Mir,s *Scan,p *Plan) uses alloc:
    // value is still in its original register until this step writes dst.
    x=if n>0: s.home[v.x] else: 0
    y=if n>1: s.home[v.y] else: 0
-   step=s.place(p,id,v.op==PARAM)
+   prefer,right=(ABSENT,ABSENT)
+   // Tie dying inputs in return blocks, where the result home cannot
+   // change a successor edge copy.
+   if b.term.kind==RET && x<p.regs && (immediate(v.op) || (v.op>=ast.BO_OR && v.op<=ast.BO_MUL)) && s.last[v.x]==id:
+    prefer=x
+    if v.op in ast.BO_ADD,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR: right=y
+   step=s.place(p,id,v.op==PARAM,prefer,right)
    if n>0: s.release(v.x,id)
    if n>1 && v.y!=v.x: s.release(v.y,id)
    if step.dst==ABSENT: step.dst=s.slot()
