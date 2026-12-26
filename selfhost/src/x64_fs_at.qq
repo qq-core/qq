@@ -41,11 +41,27 @@ _component(a *Asm) uint:
  a.mov_ri64(RAX,1); a.ret_()
  p
 
+// Handle-only mode update. The empty -1 request probes support.
+_set_mode(a *Asm):
+ a.or_(RCX,R9); bad_name=a.jcc_rel32(CC_NE)
+ a.shr_i(RSI,8); a.cmp_i(RSI,0o777); bad_mode=a.jcc_rel32(CC_A)
+ a.cmp_i(RDI,-1); probe=a.jcc_rel32(CC_E)
+ a.cmp_i(RDI,0x7fffffff); bad_fd=a.jcc_rel32(CC_A)
+ _sys(a,_SYS_FCHMOD); status=a.jmp_rel32()
+ a.patch_here(probe); a.mov_rr(RAX,RSI)
+ a.patch_here(status); a.test_(RAX,RAX); success=a.jcc_rel32(CC_E)
+ a.patch_here(bad_name); a.patch_here(bad_mode); a.patch_here(bad_fd)
+ a.mov_ri64(RAX,(-2 as uint))
+ a.patch_here(success); a.ret_()
+
 pkg emit_linux(a *Asm) uint uses alloc:
  copy=_component(a)
  p=a.pos()
  a.test_(RSI,RSI); no_probe=a.jcc_rel32(CC_NE); a.mov_ri64(RAX,0); a.ret_()
  a.patch_here(no_probe)
+ a.mov_rr(RAX,RSI); a.and_i(RAX,255); a.cmp_i(RAX,14); path=a.jcc_rel32(CC_NE)
+ _set_mode(a)
+ a.patch_here(path)
  _prolog(a)
  a.store(RSP,0,R8,8); a.store(RSP,8,R9,8)
  a.store(RSP,16,RDX,8); a.store(RSP,24,RCX,8)
@@ -56,7 +72,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  ok_fd=a.jmp_rel32()
  a.patch_here(cwd); a.mov_ri64(R12,_AT_FDCWD)
  a.patch_here(ok_fd)
- a.mov_rr(RBX,RSI); a.and_i(RBX,255)
+ a.mov_rr(RBX,RAX)
  a.mov_rr(R13,RSI); a.shr_i(R13,8)
  a.cmp_i(RBX,1); bad_action=a.jcc_rel32(CC_B)
  a.cmp_i(RBX,12); bad_action_hi=a.jcc_rel32(CC_A)

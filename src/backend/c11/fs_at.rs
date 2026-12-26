@@ -22,6 +22,11 @@ pub(super) const C11_FS_AT: &str = r#"static uint64_t qq_fs_at(uint64_t f,uint64
  if(!op)return 0;
  unsigned a=op&255;
  uint64_t aux=op>>8;
+ if(a==14){
+  if(n||qn||aux>0777)return -2;
+  if(f==UINT64_MAX)return aux?-2:0;
+  return f<=INT32_MAX&&fchmod((int)f,(mode_t)aux)==0?0:-2;
+ }
  if(!a||a>12||(f!=UINT64_MAX&&f>INT32_MAX)||aux>INT32_MAX)return -2;
  if((aux&&a!=6&&a!=8&&a!=9)||(a==9&&aux>07777)||(a!=6&&qn))return -2;
  int d=f==UINT64_MAX?AT_FDCWD:(int)f;

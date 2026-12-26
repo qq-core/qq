@@ -108,19 +108,37 @@ _set_private(a *Asm, imps *Vec<str>, mac bool, mode, copy uint):
  a.ldr_uoff(0, SP, 8, _OTHER); _call(a, imps, mac, SYS_CLOSE, "_close"); a.movn(0, 1, 0); stat_done = a.reserve()
  a.patch_b_here(done); a.patch_b_here(name_done); a.patch_b_here(open_done); a.patch_b_here(stat_done)
 
+_set_mode(a *Asm, imps *Vec<str>, mac bool):
+ a.orr(9, 3, 5); bad_name = a.reserve()
+ a.lsr_imm(1, 1, 8); a.cmp_imm(1, 0o777); bad_mode = a.reserve()
+ a.adds_imm(31, 0, 1); probe = a.reserve()
+ a.lsr_imm(9, 0, 31); bad_fd = a.reserve()
+ if mac: a.stp_pre(FP, LR, SP, -16)
+ _call(a, imps, mac, 52, "_fchmod")
+ if mac: a.ldp_post(FP, LR, SP, 16)
+ status = a.reserve()
+ a.patch_cc_here(probe, CC_EQ); a.mov_reg(0, 1)
+ a.patch_b_here(status); a.cmp_imm(0, 0); success = a.reserve()
+ a.patch_cbnz_here(bad_name, 9); a.patch_cc_here(bad_mode, CC_HI); a.patch_cbnz_here(bad_fd, 9)
+ a.movn(0, 1, 0)
+ a.patch_cc_here(success, CC_EQ); a.ret()
+
 _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  cwd = if mac: 2 else: 100
  mode = if mac: 4 else: STAT_MODE_OFF
  copy = _component(a, cwd)
  p = a.pos()
  a.cbnz(1, 3); a.movz(0, 0, 0); a.ret()
+ a.uxtb(10, 1); a.cmp_imm(10, 14); path = a.reserve()
+ _set_mode(a, imps, mac)
+ a.patch_cc_here(path, CC_NE)
  a.stp_pre(FP, LR, SP, -48); a.stp_off(19, 20, SP, 16); a.stp_off(21, 22, SP, 32)
  a.sub_imm(SP, SP, _FRAME)
  a.adds_imm(31, 0, 1); cwd_arg = a.reserve()
  a.lsr_imm(9, 0, 31); bad_fd = a.reserve(); fd_done = a.reserve()
  a.patch_cc_here(cwd_arg, CC_EQ); a.movn(0, cwd - 1, 0)
  a.patch_b_here(fd_done); a.mov_reg(19, 0); a.mov_reg(21, 4); a.mov_reg(22, 5)
- a.uxtb(20, 1); a.lsr_imm(4, 1, 8)
+ a.mov_reg(20, 10); a.lsr_imm(4, 1, 8)
  a.sub_imm(9, 20, 1); a.cmp_imm(9, 11); bad_action = a.reserve()
  a.lsr_imm(9, 4, 31); bad_aux = a.reserve()
  rename_arg = _action(a, 6); same_arg = _action(a, 8); create_arg = _action(a, 9)
