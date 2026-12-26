@@ -1,0 +1,21 @@
+/// Exact documentation for builtins listed by find.
+import cli_aux.*;import lsp_builtins;import tys
+
+pkg const NAME="drop_val"
+pkg const TARGET="builtin/drop_val"
+
+pkg matches(name str) bool:
+ name==TARGET||tys.builtin_id(name)==tys.BI_DROP_VAL
+
+pkg signature(out *Buf) uses alloc:
+ info=lsp_builtins.info(tys.BI_DROP_VAL)
+ info.label(tys.BI_DROP_VAL,out)
+
+pkg print_doc() uses io alloc:
+ use out=str.buf_new()
+ out.push("Signature: ")
+ signature(&out)
+ out.push_byte('\n')
+ out.push(lsp_builtins.info(tys.BI_DROP_VAL).summary)
+ out.push("\nPass a mutable pointer such as &self.field. No import is needed. The call requires the effects of dropping T.\n")
+ io.println(out.as_str())

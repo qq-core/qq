@@ -10,6 +10,7 @@ is_query(a str) bool:
  modpath.len>4&&symbol.len>0
 
 pkg is_query_arg(sp *Pool,a str,single bool=false) bool uses io alloc mem:
+ if a==doc_builtin.TARGET: return fs.path_kind(a)==fs.PK_MISSING
  is_query(a) && (single || fs.path_kind(resolve_cli_file(sp,a))==fs.PK_MISSING)
 
 _symbol_name(sp *Pool,raw str) str uses alloc mem:
@@ -149,6 +150,9 @@ _run_batch(sp *Pool,args const []str) int uses io alloc mem:
  use roots=map.str_with_cap(args.len)
  wants_receivers=false
  for a in args:
+  if a==doc_builtin.TARGET:
+   queries.push(Selector{arg=a root=NO})
+   continue
   modpath,raw=str.split_once(a,".") else return 2
   symbol=_symbol_name(sp,raw)
   if symbol.len==0:
@@ -162,6 +166,11 @@ _run_batch(sp *Pool,args const []str) int uses io alloc mem:
   if seen=roots.get(modpath): root=seen
   else { roots.set(modpath,root); files.push(modpath) }
   queries.push(Selector{arg=a recv symbol root})
+ if files.len==0:
+  for q in queries:
+   if queries.len>1: io.println(q.arg)
+   doc_builtin.print_doc()
+  return 0
  if !resolve_cli_files(sp,&files): return 2
  ctx=ctx_new(); defer close_ctx_srcs(&ctx)
  if !cli_sdk_hint.load_docs(sp,&ctx,&files): return 1
@@ -175,6 +184,7 @@ _run_batch(sp *Pool,args const []str) int uses io alloc mem:
  for f in files: modules.push(_module(&sm,sp,source_path.input(sp,f,win)))
  use selected=vec.with_cap<Selected>(queries.len)
  for q in queries:
+  if q.root==NO {selected.push(Selected{});continue}
   hit=_select(&sm,q,modules[q.root]) else return 2
   selected.push(hit)
  use comments=doc_comments.Cache{}
@@ -182,7 +192,8 @@ _run_batch(sp *Pool,args const []str) int uses io alloc mem:
  for i,hit in selected:
   q=queries[i]
   if queries.len>1: io.println(q.arg)
-  if hit.member==NO: _render(&sm,modules[q.root],hit.decl,&facts,&comments)
+  if q.root==NO: doc_builtin.print_doc()
+  elif hit.member==NO: _render(&sm,modules[q.root],hit.decl,&facts,&comments)
   else: _render_member(sm.ctx,hit,&comments)
  0
 

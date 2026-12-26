@@ -11,6 +11,7 @@ from pathlib import Path
 from find_words import check_calls, check_words
 from query_session import same, session
 from seed_fixture import seed_copy
+from test_builtin_discovery import check_builtin
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -136,6 +137,9 @@ def check(qq, qqc, wd):
     check_contracts(run, qqc, qq)
     check_words(forward, wd)
     check_calls(forward, wd)
+    check_builtin(qq, wd)
+    if qqc:
+        check_builtin(forward, wd)
     # Reverse creation order, plus private names, private receivers and test bodies.
     for name in ("z", "a"):
         (wd / f"{name}.qq").write_text(r"""struct Box: _pad byte, size uint

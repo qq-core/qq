@@ -1,9 +1,9 @@
 /// Standard library listings and lexical search with optional session reuse.
+import cli_find_output: Hit,offer_builtin,render
 import ast.*; import cli_aux.*; import pool.*; import sigs.*
 import cli_find_term: Term,search_term
 
 const LIMIT=20
-struct Hit: score,line uint, mod,name,sig,errs str
 
 // Keep one qualified spelling. A zero function-name length marks a non-callable declaration.
 struct Row: line,mod_n,fn_leaf_n uint,full,sig,docs,errs str,prefixes uint
@@ -239,8 +239,9 @@ _offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Po
  while j>0&&hits[j-1].score<score { hits[j]=hits[j-1]; j-- }
  hits[j]=Hit{score r.line sp.dup(mod) sp.dup(name) sp.dup(r.sig) sp.dup(r.errs)}
 
-Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,show_all bool=false) bool uses alloc:
+Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,show_all bool=false,include_builtin bool=true) bool uses alloc:
  hits=vec.new<Hit>(); total=0; limit=if show_all: NO else: LIMIT
+ if include_builtin: offer_builtin(terms,&hits,&total,sp)
  needed=0
  for t in *terms:
   q=t.text
@@ -284,22 +285,6 @@ Index.collect(ctx *Ctx,mid uint,li *LineIdx,comments *doc_comments.Index,
    rows.push(Row{dl.line m.name.len fn_leaf_n wp.dup(full) wp.dup(ss) wp.dup(ds) wp.dup(es) mask})
   else: _offer(Row{dl.line m.name.len fn_leaf_n full ss ds es},terms,hits,total,limit,sp)
 
-render(hits const *Vec<Hit>,total uint,json bool,sb *Buf) uses alloc:
- if json: sb.push_byte('[')
- elif hits.len==0: sb.push("no public std matches\n")
- for i..hits.len:
-  h=hits[i]
-  if json:
-   if i!=0: sb.push_byte(',')
-   sb.push("{\"mod\":"); push_jstr(sb,h.mod); sb.push(",\"name\":"); push_jstr(sb,h.name)
-   sb.push(f",\"line\":{h.line},\"sig\":"); push_jstr(sb,h.sig); sb.push(h.errs); sb.push_byte('}')
-  else:
-   sb.push("std/"); sb.push(h.mod); sb.push(f".qq:{h.line} ")
-   sb.push(h.sig); sb.push_byte('\n')
- if json: sb.push_byte(']')
- elif total>hits.len:
-  sb.push(f"... (+{total-hits.len} more of {total}, use --all or narrow query)\n")
-
 // Both commands stream the same public declarations. Only serve keeps an SDK snapshot.
 Index.scan(paths const *Vec<str>,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json,keep bool,
  load_only bool=false,show_all bool=false,hit_count ?*uint=none) (str,str) uses io alloc mem:
@@ -308,6 +293,7 @@ Index.scan(paths const *Vec<str>,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json
  use li=LineIdx{}
  use ctx=ctx_new(); use plan=query_cache.new(false)
  use toks=vec.new<tok.Tok>(); use ind=vec.new<uint>(); psc=prs.scratch_new()
+ if finding&&!keep&&!load_only: offer_builtin(terms,&hits,&total,sp)
  if as_json && !finding: sb.push_byte('[')
  for fp in *paths:
   if !fs.is_file(fp): continue
@@ -436,7 +422,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
     use probe=str.buf_new();use qt=vec.new<Term>();matched=0
     for q in queries:
      qt.clear(); _push_words(q,&qt); probe.clear()
-     if idx.search_to(&qt,sp,true,&probe): matched++
+     if idx.search_to(&qt,sp,true,&probe,include_builtin=false): matched++
     if matched>=2 { sb.truncate(mark); _render_batch(&idx,&queries,sp,as_json,show_all,&sb) }
  if as_json: sb.push_byte('\n')
  io.print(sb.as_str())

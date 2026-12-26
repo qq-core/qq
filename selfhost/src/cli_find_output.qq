@@ -1,0 +1,45 @@
+/// Render SDK search results and exact builtin hits.
+import ast: NO
+import cli_find_term: Term
+import doc_builtin;import pool.*
+import sigs: push_jstr
+
+pkg struct Hit: score,line uint,mod,name,sig,errs str
+
+pkg offer_builtin(terms const *Vec<Term>,hits *Vec<Hit>,total *uint,sp *Pool) uses alloc:
+ if terms.len!=1: return
+ t=(*terms)[0]
+ if t.member||t.qualified||!doc_builtin.matches(t.text): return
+ use sig=str.buf_new()
+ doc_builtin.signature(&sig)
+ // Line zero identifies a builtin without an SDK source location.
+ hits.push(Hit{score=NO line=0 mod="builtin" name=doc_builtin.NAME sig=sp.dup(sig.as_str())})
+ *total+=1
+
+_render_builtin(h Hit,json bool,sb *Buf) uses alloc:
+ if !json:
+  sb.push(f"{doc_builtin.TARGET} {h.sig}\n")
+  return
+ sb.push("{\"mod\":\"builtin\",\"name\":");push_jstr(sb,h.name)
+ sb.push(",\"line\":0,\"sig\":");push_jstr(sb,h.sig)
+ sb.push(",\"doc\":");push_jstr(sb,doc_builtin.TARGET);sb.push_byte('}')
+
+pkg render(hits const *Vec<Hit>,total uint,json bool,sb *Buf) uses alloc:
+ if json: sb.push_byte('[')
+ elif hits.len==0: sb.push("no public std matches\n")
+ first=0
+ if hits.len>0&&hits[0].line==0&&hits[0].mod=="builtin":
+  _render_builtin(hits[0],json,sb)
+  first=1
+ for i in first..hits.len:
+  h=hits[i]
+  if json:
+   if i!=0: sb.push_byte(',')
+   sb.push("{\"mod\":");push_jstr(sb,h.mod);sb.push(",\"name\":");push_jstr(sb,h.name)
+   sb.push(f",\"line\":{h.line},\"sig\":");push_jstr(sb,h.sig);sb.push(h.errs);sb.push_byte('}')
+  else:
+   sb.push("std/");sb.push(h.mod);sb.push(f".qq:{h.line} ")
+   sb.push(h.sig);sb.push_byte('\n')
+ if json: sb.push_byte(']')
+ elif total>hits.len:
+  sb.push(f"... (+{total-hits.len} more of {total}, use --all or narrow query)\n")
