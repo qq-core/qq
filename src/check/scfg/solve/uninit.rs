@@ -19,7 +19,9 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, emit
     if op.subkind == 0 {
         // A new slot loses outgoing loans. Aliases still refer to its prior value.
         if op.flags != 0 {
-            if op.dst != SC_NO { st.clear_moved_closed(raw); st.vacate(raw); }
+            // A repeated literal reuses its temporary number. Only a declaration starts vacant.
+            if op.dst != SC_NO || root_kind(raw) == SC_ROOT_TEMP { st.clear_moved_closed(raw); }
+            if op.dst != SC_NO { st.vacate(raw); }
             st.clear_deps(raw);
         } else if !has(&st.uninit_tracked, raw) { st.uninit_tracked.push(raw); }
         return;

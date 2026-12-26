@@ -289,9 +289,9 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
    if tk!=NO && op.subkind==0:
     // A new slot loses outgoing loans. Aliases still refer to its prior value.
     if op.flags!=0:
-     if op.dst!=NO:
-      st.clear_moved_closed(tk)
-      st.vacate(tk)
+     // A repeated literal reuses its temporary number. Only a declaration starts vacant.
+     if op.dst!=NO||key_root_kind(tk)==SC_ROOT_TEMP: st.clear_moved_closed(tk)
+     if op.dst!=NO: st.vacate(tk)
      st.clear_deps_of(tk)
     else: st.track_uninit(tk)
    elif tk!=NO && op.subkind==SC_UNINIT_WRITE:

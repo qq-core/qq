@@ -104,6 +104,20 @@ def checks():
         lines = range(6, 6 + case.min_count) if case.expected == "err:E123" else ()
         yield name, case.code, [("E123", i, i) for i in lines]
 
+    # The next iteration rebuilds literals. A loan from a closed named owner still expires.
+    yield "loop_temporary", """struct T: n uint
+T.close(): n=0
+T.get() uint: n
+run():
+ for i..2:
+  _=T{i}.get()
+  _=[T{i}][0].get()
+  t=T{i}
+  p=&t.n
+  t.close()
+  _=*p
+""", [("E130", 11, 10)]
+
     # A computed callback takes the selected owner before evaluating arguments.
     # Calling a named place through an identity cast or a pointer still borrows it.
     jobs = """check(b bool) uses alloc:
