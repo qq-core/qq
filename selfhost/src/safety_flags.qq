@@ -230,6 +230,16 @@ pkg fnptr_uses_state(sm *Sema, ty uint) bool:
   if ok: return true
  false
 
+pkg std_clone_payload(sm *Sema, fi uint) uint:
+ f const *FnInfo=&sm.fns[fi]
+ if f.name!="clone" || f.recv>=sm.structs.len || f.par_n!=0 || f.fallible || f.err_n!=0: return NO
+ s const *SInfo=&sm.structs[f.recv]
+ if !s.is_mono || s.orig_n!=1 || s.orig_mod!=f.module || s.module!=f.module: return NO
+ if !(s.orig_name in "Shared","SharedLock","OneShot"): return NO
+ if f.ret>=sm.tys.len || sm.tys[f.ret].kind!=K_STRUCT || sm.tys[f.ret].a!=f.recv: return NO
+ payload=sm.tids[s.orig_s]
+ if payload==T_ERR || safety_util.std_short_name(sm.ctx,f.module)!="par": NO else: payload
+
 // Standard ownership-transferring calls return a fresh owned value.
 // When `req_send` is true, Send excludes borrowed payloads.
 pkg std_owned_transfer(sm *Sema, fi uint, req_send bool) bool uses alloc:
@@ -246,7 +256,10 @@ pkg std_owned_transfer(sm *Sema, fi uint, req_send bool) bool uses alloc:
   if pt>=sm.tys.len || sm.tys[pt].kind!=K_STRUCT: return false
   want=if bn=="sync_into_inner": "SyncCell" else: "Cell"
   return cell_generic_elem(sm,sm.tys[pt].a,want)==f.ret && (!req_send || safety_util.is_send_ty0(sm,f.ret))
- if f.recv>=sm.structs.len || !(f.name in "pop","swap_remove","clone","take","take_live","get","replace","into_iter","next"): return false
+ if f.name=="clone":
+  payload=std_clone_payload(sm,fi)
+  return payload!=NO && (!req_send || safety_util.is_send_ty0(sm,payload))
+ if f.recv>=sm.structs.len || !(f.name in "pop","swap_remove","take","take_live","get","replace","into_iter","next"): return false
  s=sm.structs[f.recv]; sn=safety_util.std_short_name(sm.ctx,s.module)
  if f.name=="take" && f.par_n==0 && s.module==f.module && s.name=="Buf" && sn=="str":
   return f.ret<sm.tys.len && sm.tys[f.ret].kind==K_STRUCT && sm.tys[f.ret].a==f.recv
@@ -273,8 +286,6 @@ pkg std_owned_transfer(sm *Sema, fi uint, req_send bool) bool uses alloc:
  elif (f.name in "take","take_live") && s.orig_name=="Uninit": ok=sn=="mem" && f.par_n==0 && f.ret==t
  elif f.name=="take" && s.orig_name=="Box": ok=sn=="box" && f.par_n==0 && f.ret==t
  elif f.name=="take": ok=s.orig_name=="Vec" && sn=="vec" && f.par_n==0 && f.ret<sm.tys.len && sm.tys[f.ret].kind==K_STRUCT && sm.tys[f.ret].a==f.recv
- elif f.name=="clone":
-  ok=(s.orig_name in "Shared","SharedLock","OneShot") && sn=="par" && f.par_n==0 && !f.fallible && f.err_n==0 && f.ret<sm.tys.len && sm.tys[f.ret].kind==K_STRUCT && sm.tys[f.ret].a==f.recv
  elif f.name=="next":
   ok=s.orig_name=="VecIntoIter" && sn=="vec" && f.par_n==0 && sm.is_opt(f.ret) && sm.unwrap_opt(f.ret)==t
  elif s.orig_name=="Vec" && sn=="vec":

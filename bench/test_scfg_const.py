@@ -69,7 +69,47 @@ check():
 """, [("E132", 5, 2)]
 
 
+def shared_clone_cases():
+    yield "shared_clone", """import std/par
+
+struct Holder: shared par.Shared<uint>, locked par.SharedLock<uint>
+Holder.clone() Holder uses sync: Holder{shared=shared.clone(), locked=locked.clone()}
+Holder.close() uses alloc sync { shared.close(); locked.close() }
+copy(from const *Holder) Holder uses sync: from.clone()
+
+main() uses alloc sync:
+ from=Holder{shared=par.shared<uint>(7), locked=par.shared_lock<uint>(9)}
+ owned=copy(&from)
+ from.close()
+ assert(owned.shared.get()==7 && owned.locked.get()==9)
+""", []
+    yield "context_clone_import", """import std/context
+main() uses alloc sync:
+ ctx=context.background()
+ assert(!ctx.is_canceled())
+""", []
+    yield "shared_clone_lookalike", """struct Shared<T>: p *T
+Shared<T>.clone() Shared<T>: Shared<T>{=p}
+copy(x const *Shared<uint>) Shared<uint>: x.clone()
+""", [("E114", 3, 43)]
+    yield "shared_clone_plain_copy", """import std/par
+copy(x const *par.Shared<uint>) par.Shared<uint>: *x
+""", [("E114", 2, 51)]
+    yield "shared_clone_non_send", """import std/par
+copy(v const *par.Shared<str>) par.Shared<str> uses sync: v.clone()
+main(): _=0
+""", [("E114", 2, 59)]
+    yield "oneshot_const_clone", """import std/par
+copy(x const *par.OneShot<uint>) par.OneShot<uint> uses sync: x.clone()
+""", [("E114", 2, 63)]
+    yield "shared_clone_temporary_view", """import std/par
+read(v par.Shared<uint>) const *uint uses alloc sync: v.clone().as_ref()
+main(): _=0
+""", [("E122", 2, 1)]
+
+
 def copy_cases():
+    yield from shared_clone_cases()
     yield "index_pointer", """struct Pool: data byte[1]
 Pool.bytes() *byte uses mem: data.ptr
 Pool.close(): data[0]=0

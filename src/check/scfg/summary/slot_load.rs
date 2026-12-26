@@ -1,7 +1,7 @@
 //! Ownership transfer through the SDK's raw slot loads.
 use super::{FnSummary, Summary, call_summary_in};
 use crate::ast::{CallArg, Expr, ExprId};
-use crate::check::{Checked, ExprRes, FnSig, safety_util::{is_send_ty, std_short_name}};
+use crate::check::{Checked, ExprRes, FnSig, safety_cache::std_clone_payload, safety_util::{is_send_ty, std_short_name}};
 use crate::types::{StructId, Ty, TyId};
 
 pub(crate) fn call_summary(c: &Checked, sum: &Summary, eid: u32) -> FnSummary {
@@ -38,7 +38,7 @@ fn vec_transfer_payload(c: &Checked, sig: &FnSig) -> Option<TyId> {
     }
 }
 
-// Moving a Send value out of an SDK slot leaves no borrow of the slot.
+// A moved Send payload or an additional SDK reference owns its result.
 // Keep the receiver effects and every other source in the summary.
 pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary) -> FnSummary {
     if (result.ret_b | result.ret_a) & 1 == 0 || sig.ret == c.types.error
@@ -48,6 +48,7 @@ pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary)
     let payload = match sig.name.as_str() {
         "take_live" if uninit_payload(c, sig, sig.ret).is_some() => Some(sig.ret),
         "pop" | "swap_remove" => vec_transfer_payload(c, sig),
+        "clone" => std_clone_payload(&c.types, &c.program.modules, sig),
         _ => None,
     };
     if payload.is_some_and(|ty| ty != c.types.error && ty != crate::check::fx::NO_TY

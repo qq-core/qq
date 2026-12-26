@@ -104,6 +104,19 @@ impl FlowInputs<'_> {
     }
 }
 
+pub(super) fn std_clone_payload(types: &TypeArena, modules: ModMeta<'_>, sig: &FnSig) -> Option<TyId> {
+    if sig.name != "clone" || !sig.params.is_empty() || sig.fallible || !sig.errs.is_empty() {
+        return None;
+    }
+    let sid = sig.recv?;
+    let record = &types.structs[sid.0 as usize];
+    let (module, name, args) = record.generic_origin.as_ref()?;
+    let [payload] = args.as_slice() else { return None };
+    (*module == sig.module && record.module == sig.module && std_short_name(modules, *module) == Some("par")
+        && matches!(name.as_str(), "Shared" | "SharedLock" | "OneShot")
+        && *payload != NO_TY && *payload != types.error && types.get(sig.ret) == &Ty::Struct(sid)).then_some(*payload)
+}
+
 impl Checker<'_> {
     // Standard ownership-transferring calls return a fresh owned value. When
     // `require_send` is true, Send excludes borrowed payloads so the result
@@ -122,8 +135,9 @@ impl Checker<'_> {
             let want = if s.name.starts_with("sync_") { "SyncCell" } else { "Cell" };
             return super::safety::thread::cell_generic_elem(&self.types, m, sid, want) == Some(s.ret) && send_ok(s.ret);
         }
+        if s.name == "clone" { return std_clone_payload(&self.types, m, s).is_some_and(send_ok); }
         let Some(sid) = s.recv else { return false };
-        if !matches!(s.name.as_str(), "pop" | "swap_remove" | "clone" | "take" | "take_live" | "get" | "replace" | "into_iter" | "next") { return false; }
+        if !matches!(s.name.as_str(), "pop" | "swap_remove" | "take" | "take_live" | "get" | "replace" | "into_iter" | "next") { return false; }
         if s.name == "take" && s.params.is_empty() && self.is_str_buf(sid) && self.types.structs[sid.0 as usize].module == s.module {
             return self.types.get(s.ret) == &Ty::Struct(sid);
         }
@@ -160,8 +174,6 @@ impl Checker<'_> {
             "take" | "take_live" if name == "Uninit" => sm == Some("mem") && s.params.is_empty() && s.ret == *elem,
             "take" if name == "Box" => sm == Some("box") && s.params.is_empty() && s.ret == *elem,
             "take" => name == "Vec" && sm == Some("vec") && s.params.is_empty() && self.types.get(s.ret) == &Ty::Struct(sid),
-            "clone" => matches!(name.as_str(), "Shared" | "SharedLock" | "OneShot") && sm == Some("par")
-                && s.params.is_empty() && !s.fallible && s.errs.is_empty() && self.types.get(s.ret) == &Ty::Struct(sid),
             "next" => name == "VecIntoIter" && sm == Some("vec") && s.params.is_empty() && self.types.get(s.ret) == &Ty::Opt(*elem),
             "into_iter" => name == "Vec" && sm == Some("vec") && s.params.is_empty()
                 && matches!(self.types.get(s.ret), Ty::Struct(rsid) if self.types.structs[rsid.0 as usize].generic_origin.as_ref().is_some_and(|(rm, rn, ra)|
