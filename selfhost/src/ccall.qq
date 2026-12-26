@@ -185,8 +185,8 @@ check_initializer(fc *chk.FnCtx, id, expected, fi, ln, col uint) uses alloc mem 
  _=check_iface_box(fc, id, actual, expected, fi, ln, col)
 
 _check_arg(fc *chk.FnCtx, id, actual, expected uint, via word=0,bound uint=NO,returned uint=NO,callee uint=NO,index uint=0):
- if fc.report && via==0 && callee==NO && fc.sm.tys[actual].kind==K_CLOSURE:
-  if callback_diag.check_argument(fc,id,actual,expected): return
+ if fc.report && via==0 && fc.sm.tys[actual].kind==K_CLOSURE:
+  if callback_diag.check_argument(fc,id,actual,expected,callee,index): return
  if fc.report && infer.contains_void(fc.sm,actual): _=infer.value_error(fc,id)
  elif fc.report && fstr.is_format_view_ty(fc.sm, expected) && actual!=expected && fc.sm.ctx.exprs[id].kind==EK_FSTR && fc.sm.vec_buf_elem(actual)==T_U8:
   ex=&fc.sm.ctx.exprs[id]

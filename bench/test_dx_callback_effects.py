@@ -73,8 +73,17 @@ def run(driver, folder):
     msg = "closure performs undeclared effect(s): io (callback permits no enforced effects)"
     reason = "calling 'fs.exists' requires io"
     direct = NAMED.replace("cb=|| _exists(path)", "cb=|| fs.exists(path)").rsplit("_exists(", 1)[0]
+    def local_callable(source):
+        return source.replace("narrow(f Fn() bool) bool: f()\n", "").replace(
+            " cb=", " narrow=|f Fn() bool| f()\n cb=")
+
+    indirect = local_callable(NAMED)
     for flags in ((), ("--safety-cfg-cutover",)):
         check(NAMED, (5, 9, msg, 6, 25, reason), flags=flags)
+        check(indirect, (5, 9, msg, 6, 25, reason), flags=flags)
+        check(local_callable(direct), (5, 9, msg, 4, 8, reason), flags=flags)
+        check(indirect.replace("cb=|| _exists(path)", "cb Fn() bool uses io = || true"),
+              (5, 9), flags=flags, code="E116")
         check(direct, (5, 9, msg, 4, 8, reason), flags=flags)
         check(NAMED.replace("f Fn() bool) bool: f()", "f Fn(uint) bool) bool: f(1)"),
               (5, 9), flags=flags, code="E116")

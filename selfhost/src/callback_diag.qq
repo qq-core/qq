@@ -11,7 +11,7 @@ miss_message(ctx *Ctx, prefix str, allowed uint) str uses alloc mem:
  limit=if allowed==0: "no enforced effects" else: pool.join2(&ctx.sp,"only ",safety_util.fmt_eff(&ctx.sp,allowed))
  pool.join3(&ctx.sp,prefix,limit,")")
 
-check_argument(fc *FnCtx, id, from, to uint) bool uses alloc mem io:
+check_argument(fc *FnCtx, id, from, to, callee, index uint) bool uses alloc mem io:
  sm=fc.sm; ctx=sm.ctx
  if !fc.track_callback_arguments || ctx.exprs[id].kind!=EK_IDENT: return false
  a=sm.tys[from]; b=sm.tys[to]
@@ -30,7 +30,7 @@ check_argument(fc *FnCtx, id, from, to uint) bool uses alloc mem io:
   quiet=ctx.quiet; ctx.quiet=true
   diag=ctx.diags.len
   closure.check_use(fc,id,from,to)
-  _=ccall.check_iface_box(fc,id,from,to,at.file,at.line,at.col)
+  _=ccall.check_iface_box(fc,id,from,to,at.file,at.line,at.col,index=index,callee=callee)
   ctx.quiet=quiet
   if ctx.diags.len==diag: return true
  fc.callback_arguments.push(Argument{id,fid,allowed,early,diag})
