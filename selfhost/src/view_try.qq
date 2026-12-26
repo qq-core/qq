@@ -7,47 +7,85 @@ import view_discard
 import view_unpack
 import view_place
 
-// Unqualified sibling modules can have the same names as standard modules.
+// A selected import can be hidden by a type parameter or another declaration.
+_origin(use v *View,ns,name str) str:
+ with tree
+ symbol=if ns.len>0: ns else: name
+ if view_names.type_parameter(v,symbol): return ""
+ mod=view_names.std_module(v,ns,name,true)
+ if mod.len==0: return ""
+ for d in decls:
+  if d.name==symbol&&(d.kind in DK_IFACE,DK_EXTERN||d.kind==DK_FN&&fndecls[d.a].recv.len==0): return ""
+ hits=0
+ for m in imports:
+  if m.kind==IK_ALL&&ns.len==0: return ""
+  if import_alias(m)==symbol: hits++
+  for i..m.item_n: if imp_items[m.item_s+i].name==symbol: hits++
+ if hits==1: mod else: ""
+
 _module(use v *View,callee Expr) str:
  with tree
- if callee.kind==EK_IDENT: return view_names.std_module(v,"",callee.s,true)
+ if callee.kind==EK_IDENT: return _origin(v,"",callee.s)
  if callee.kind==EK_FIELD:
   base=exprs[callee.a]
-  if base.kind==EK_IDENT: return view_names.std_module(v,base.s,callee.s,true)
+  if base.kind==EK_IDENT: return _origin(v,base.s,callee.s)
  ""
 
 _opens(name str) bool: name in "open","open_rw","open_append","create","create_excl"
 
-_file(use v *View,callee Expr) bool:
+// Reader and Writer methods with the same spelling can return different counts.
+_method(mod,owner,name str) uint:
+ if mod=="fs"&&owner=="File":
+  if name in "read","read_into","write","size","seek","pread","pwrite","stat","read_buf","read_limit": return 1
+  if name in "read_exact","write_all","truncate","sync","sync_data","pread_exact","pwrite_all","close_checked": return 0
+ if mod=="bytes"&&owner=="Reader":
+  if name in "take","take_str","u8","u16_le","u16_be","u24_be","u32_le","u32_be","u64_le","u64_be": return 1
+ if mod=="bufio":
+  if owner=="Reader":
+   if name in "read","read_until_into","read_line_into","skip_until": return 1
+   if name in "read_exact_into","read_all_into": return 0
+  elif owner=="Writer"&&name in "flush","write_str","write","write_byte","write_line": return 0
+ NO
+
+_receiver(use v *View,callee Expr) uint:
  with tree
- if callee.kind!=EK_FIELD: return false
+ if callee.kind!=EK_FIELD: return NO
  base=exprs[callee.a]
- if base.kind!=EK_IDENT: return false
- b=v.binding(base.s) else return false
+ if base.kind!=EK_IDENT: return NO
+ b=v.binding(base.s) else return NO
  ty=b.ty
  if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
  if ty<tys.len:
   t=tys[ty]
-  return t.kind==TE_QUAL&&t.s2=="File"&&view_names.std_module(v,t.s,t.s2,true)=="fs"
- if !b.has_initial: return false
+  if !(t.kind in TE_QUAL,TE_NAMED): return NO
+  owner=if t.kind==TE_QUAL: t.s2 else: t.s
+  if !(owner in "File","Reader","Writer"): return NO
+  if t.kind==TE_QUAL: return _method(_origin(v,t.s,owner),owner,callee.s)
+  // An inferred type can still be a parameter of the function that returned it.
+  if b.has_initial: for f in fndecls: if f.ret==b.ty&&(f.tp_n>0||f.rtp_n>0): return NO
+  return _method(_origin(v,"",owner),owner,callee.s)
+ if !b.has_initial: return NO
  e=exprs[b.initial]
  if e.kind in EK_TRY,EK_CATCH: e=exprs[e.a]
- if e.kind!=EK_CALL: return false
- factory=exprs[e.a]
- _opens(factory.s)&&_module(v,factory)=="fs"
+ if e.kind!=EK_CALL: return NO
+ factory=exprs[e.a];mod=_module(v,factory);name=factory.s
+ if mod=="fs"&&_opens(name): return _method(mod,"File",callee.s)
+ if mod=="bytes"&&name in "reader","reader_at": return _method(mod,"Reader",callee.s)
+ if mod=="bufio":
+  if name in "reader_file","reader_stdin","reader_str","reader_bytes": return _method(mod,"Reader",callee.s)
+  if name in "writer_file","writer_stdout","writer_buf": return _method(mod,"Writer",callee.s)
+ NO
 
 _standard(use v *View,callee Expr) uint:
  if !(callee.kind in EK_FIELD,EK_IDENT): return NO
  mod=_module(v,callee);name=callee.s
  if mod=="fs":
-  if _opens(name)||name in "read_all","read_buf","read_limit","stat","size","temp_file_path","temp_dir_new","list_dir": return 1
+  if _opens(name)||name in "read_all","read_buf","read_limit","stat","size": return 1
+  if name in "temp_file_path","temp_dir_new","list_dir","real_path","walk_dir": return 1
   if name=="temp_file_new": return 2
   if name in "read_into","write_all","append_all","write_atomic","remove","mkdir_all","remove_all","rename": return 0
  if mod=="par"&&name=="go"||mod=="sync"&&name=="pool_new": return 1
- if _file(v,callee):
-  if name in "read","read_into","write","size","seek","pread","pwrite","stat","read_buf","read_limit": return 1
-  if name in "read_exact","write_all","truncate","sync","sync_data","pread_exact","pwrite_all","close_checked": return 0
- NO
+ _receiver(v,callee)
 
 // A question mark can also follow an infallible call. An optional can exit with none.
 const PLAIN=NO-1
@@ -80,9 +118,19 @@ _bind(use v *View,id uint) uses alloc:
  if !v.known(go_err): names.push(Binding{name=go_err ty=NO})
  guard(v)
 
-_drop(use v *View,id,n uint) uses alloc:
+pkg resource(use v *View,st Stmt) uses alloc:
+ v.put(st.s)
+ e=tree.exprs[st.a];id=e.a
+ if count(v,e)==1: _bind(v,id)
+ else {v.put(" := ");v.expr(st.a)}
+
+_drop(use v *View,id,n uint,lhs uint=NO,targets uint=NO) uses alloc:
  v.put("if ")
- for _..n: v.put("_, ")
+ // Only written discards have a source position. A single discard can absorb a tuple.
+ if targets!=NO {view_unpack.targets(v,targets,n);v.put(", ")}
+ else:
+  if lhs!=NO&&n>0 {v.expr(lhs);v.put(", ");n--}
+  for _..n: v.put("_, ")
  v.put(go_err);v.put(" := ");v.expr(id)
  guard(v,true)
 
@@ -111,7 +159,7 @@ pkg assign(use v *View,lhs uint,e Expr,fresh bool,trusted bool=false) bool uses 
  if n==PLAIN:
   if drop: view_discard.render(v,e.a)
   else {view_place.bind_to(v,lhs,fresh);v.expr(e.a)}
- elif drop: _drop(v,e.a,n)
+ elif drop: _drop(v,e.a,n,lhs)
  elif fresh {v.expr(lhs);_bind(v,e.a)}
  else:
   slot=_saved(v,e)
@@ -138,7 +186,7 @@ pkg unpack(use v *View,st Stmt,e Expr) bool uses alloc:
   if v.known(name)||v.field(name)||has_name(globals.as_slice(),name): return false
   for j..i: if strs[st.a+j]==name: return false
   fresh=true
- if !fresh {_drop(v,e.a,st.b);return true}
+ if !fresh {_drop(v,e.a,st.b,targets=st.a);return true}
  view_unpack.targets(v,st.a,st.b);_bind(v,e.a)
  _=view_unpack.bind_targets(v,st.a,st.b)
  true

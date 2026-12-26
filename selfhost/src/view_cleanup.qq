@@ -63,7 +63,7 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body bool) uses allo
   v.put("using ");v.put(st.s);v.put(" = ")
   if held!=NO: v.put(source_names[held]) else: v.expr(st.a)
  else:
-  if held==NO {v.put(st.s);v.put(" := ");v.expr(st.a);v.line(seen)}
+  if held==NO {view_try.resource(v,st);v.line(seen)}
   // Go defer lasts until the function returns, even inside a loop.
   if fn_body: v.put("defer ")
   else {v.helper("onBlockExit");v.put("func() { ")}

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkPropagation(read, style) {
+  require('./io.test')(read, style)
   const source = `import std/fs as disk
 _get(n uint) uint!read:
  if n==0: fail read
