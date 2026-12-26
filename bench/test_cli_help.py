@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -68,6 +69,15 @@ def check_help(qq, work, *, seed=False):
         expected = run("version").stdout if cmd == "version" else explicit
         for flag in ("-h", "--help"):
             assert run(cmd, flag).stdout == expected, (cmd, flag)
+
+    samples = (line.strip().removeprefix("ex: ") for line in pages["map"].decode().splitlines())
+    example, = (line for line in samples if line.startswith("qq map "))
+    graph = subprocess.run(
+        [str(qq), *shlex.split(example)[1:]], cwd=ROOT, env=env, capture_output=True, timeout=15,
+    )
+    assert graph.returncode == 0 and not graph.stderr, graph
+    assert graph.stdout.startswith(b"flowchart ") and b" --> " in graph.stdout, graph.stdout
+
     assert run("__unknown_command__", "--", "--help", status=2).stderr == unknown.stderr
     for args in [("help", "__unknown_command__"), ("__unknown_command__", "--help"), ("help", ""),
                  ("check", "--unknown-flag"), ("sigs", "--unknown-flag"), ("build", "--target")]:

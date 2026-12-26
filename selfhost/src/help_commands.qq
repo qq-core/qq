@@ -33,7 +33,13 @@ pkg lookup(cmd str) ?Entry:
  elif cmd in "sigs","s": Entry{_sigs,
   "usage: qq sigs [--no-deps] [--no-std] [--pub] [--layout] [--lines] [--json] [--timings] [files...]   s=--no-deps --lines\nList signatures. --pub hides private members. --no-std omits std modules. --no-deps lists only named roots and skips type checking unless paired with --layout.\n  ex: qq sigs --no-deps --layout --json std/bufio std/bytes\n"}
  elif cmd in "map","m": Entry{_map,
-  "usage: qq map [--summary] [--no-edges] [--no-std] [--dead] [--no-verify] [-m MODULE|--module MODULE] [--lines] [--json | --mermaid] [--timings] [files...]   m=--summary\nMap symbols, effects and dependencies. --mermaid shows static function dependencies including globals and function values. --module filters to one named module. --no-std omits std modules.\n  ex: qq map --mermaid --module std/str examples/frames.qq\n"}
+  r"usage: qq map [--summary] [--no-edges] [--no-std] [--dead] [--no-verify] [-m MODULE|--module MODULE]
+  [--lines] [--json | --mermaid] [--timings] [files...]   m=--summary
+Map symbols, effects and dependencies.
+--mermaid includes global variables and function values in the dependency graph.
+--module filters by module name. --no-std omits std modules.
+  qq map --mermaid --module frames examples/frames.qq
+"}
  elif cmd in "context","x": Entry{_context,
   "usage: qq context <Name> [--dense] [--limit N|--all] [-b N|--bytes N|--json] [files...]   x=--dense\nDefinition, callees, refs. -b caps UTF-8 bytes (min 4), an upper bound on byte-level BPE tokens. ... marks omissions.\n  ex: qq x Reader.take -b 512 std/bytes\n"}
  elif cmd in "verify","v": Entry{_verify,
