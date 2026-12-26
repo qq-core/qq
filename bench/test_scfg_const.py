@@ -262,6 +262,29 @@ example() uses alloc:
     yield "buffer_previous_view", live, [("E130", 16, 4)]
     retained = copy.replace("  out.len+=s.len", "  out.ptr=src as *byte\n  out.len=s.len")
     yield "buffer_retains_source", retained, [("E130", 17, 9)]
+    yield from byte_sink()
+
+
+def byte_sink():
+    reader = """import std/bytes
+struct Reader: data str, pos uint
+Reader.copy(dst bytes):
+ _=bytes.copy_slice(dst,data[pos..])
+ pos++
+Reader.read(dst bytes): copy(dst)
+check():
+ r=Reader{"abc",0}
+ dst byte[16]
+ r.read(dst[..])
+ r.read(dst[..])
+"""
+    yield "byte_sink", reader + ' assert((dst[..2] as str)=="bc")\n', []
+    local = "  dst byte[16]\n  _=dst[0]\n"
+    shadow = reader.replace(" pos++", " if pos==0:\n" + local + " pos++")
+    yield "reader_shadow", shadow.replace("check():", "check(dst uint):\n _=dst"), []
+    packed = reader.replace(" _=bytes.copy_slice(dst,data[pos..])",
+                            " s=data\n trust { memcpy(dst.ptr,&s as const *byte,str.size) }")
+    yield "packed_descriptor", packed, [("E132", 12, 2)]
 
 
 JSON_BUFFER_WRITES = """import std/html

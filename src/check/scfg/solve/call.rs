@@ -110,6 +110,8 @@ fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, edge: super::super::summa
     let (src, src_expr) = slot(c, cfg, op, edge.src_slot);
     if dst == SC_NO || src == SC_NO { return; }
     let dk = place_key(cfg, dst); let sk = place_key(cfg, src);
+    if edge.src_slot == 0 && edge.dst_slot == 1 && !edge.arena_src && !edge.borrow_src
+        && dst_expr.is_some_and(|id| store::byte_sink::isolated(c, cfg, st, op, edge.fid, id, dk)) { return; }
     let local_storage = edge.dst_slot == 0 && local_vector_storage(c, cfg, st, op, dst_expr);
     let old = st.deps.clone();
     let mut content = store::source(c, cfg, &old, src, src_expr, edge.src_path, op.span);

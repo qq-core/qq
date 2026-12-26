@@ -1,5 +1,6 @@
 //! Install retained content through pre-store typed destination aliases.
 use super::*;
+pub(super) mod byte_sink;
 use super::super::super::summary_ast::store::decode_path;
 use super::super::super::summary::StoreEdge;
 
