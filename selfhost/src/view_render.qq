@@ -20,22 +20,30 @@ _go_free_generics(use v *View,f FnDecl) uses alloc:
   v.put(tree.strs[f.tp_s+i]);v.put(" any");first=false
  v.put("]")
 
-_fn(use v *View,f FnDecl,fi uint):
+_fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
  with tree
  return_ty=f.ret
  if lang==GO: go_fallible=f.fallible
  receiver=f.recv
+ method_self=if lang==JS: "this" else: "self"
+ if receiver.len>0&&lang!=JS:
+  for i..f.par_n: if params[f.par_s+i].name=="self":
+   method_self=view_names.local(v,tokens,"self")
+   break
  free_method=lang==GO&&receiver.len>0&&f.tp_n>0
  optional_result=f.ret!=NO&&tys[f.ret].kind==TE_OPT
  v.put(v.style("def ","function ","func "))
  if free_method:
-  view_names.put_go_method_name(v,fi);_go_free_generics(v,f);v.put("(");v.put("self *");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true)
- elif receiver.len>0&&lang==GO {v.put("(self *");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true);v.put(") ");v.put(f.name);_generics(v,f.tp_s,f.tp_n);v.put("(");v.hint(view_layout.ARGS)}
+  view_names.put_go_method_name(v,fi);_go_free_generics(v,f);v.put("(")
+  v.put(method_self);v.put(" *");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true)
+ elif receiver.len>0&&lang==GO:
+  v.put("(");v.put(method_self);v.put(" *");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true)
+  v.put(") ");v.put(f.name);_generics(v,f.tp_s,f.tp_n);v.put("(");v.hint(view_layout.ARGS)
  else {v.put(f.name);_generics(v,f.tp_s,f.tp_n);v.put("(");v.hint(view_layout.ARGS)}
  if free_method&&f.par_n>0: v.comma()
  if receiver.len>0&&lang!=GO:
-  if lang==PY&&depth>0: v.put("self")
-  else {v.put(if lang==PY: "self: " else: "this: ");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n)}
+  v.put(method_self)
+  if lang!=PY||depth==0 {v.put(": ");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n)}
   if f.par_n>0: v.comma()
  for i..f.par_n:
   p=params[f.par_s+i]
@@ -309,7 +317,7 @@ _insert_modules(use v *View,data *Buf,rows *Vec<uint>):
   data.push(out.as_str()[pos..]);rows.extend_slice(lines[row..])
   while j<sites.len {sites[j].view+=delta;j++}
 
-_render(use v *View):
+_render(use v *View,tokens const *Vec<tok.Tok>):
  with tree
  _modules(v);view_length.collect(v)
  imp=0;mark=0;n=0;skip=0;old=0;owner=""
@@ -336,7 +344,7 @@ _render(use v *View):
   elif d.kind==DK_IFACE: _iface(v,d)
   elif d.kind==DK_EXTERN: _extern(v,d)
   elif d.kind==DK_ERRALIAS: view_lit.error_alias(v,d)
-  elif d.kind==DK_FN: _fn(v,fndecls[d.a],d.a)
+  elif d.kind==DK_FN: _fn(v,fndecls[d.a],d.a,tokens)
   elif d.kind==DK_TEST: _test(v,d)
   elif d.kind==DK_GLOBAL&&d.val==NO: view_lit.declaration(v,Stmt{s=d.name a=d.ty b=NO},true)
   elif d.kind in DK_CONST,DK_GLOBAL:
@@ -359,7 +367,9 @@ _render(use v *View):
     end--
    for j in d.line..end:
     v.line(j);v.put(if lang==PY: "# qq | " else: "// qq | ")
-    out.push(sigs.get_line(src,&idx,j));seen=j;comments[j-1]=NO
+    text=sigs.get_line(src,&idx,j)
+    if track_sites&&text.len>0: view_layout.source_sites(Site{out.len idx.offs[j-1] text.len},tokens,&sites)
+    out.push(text);seen=j;comments[j-1]=NO
  if lang==PY: depth=0
  while imp<imports.len: imp=_imports(v,imp,NO)
  v.before(idx.nlines+1)
@@ -445,7 +455,7 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
     v.py_task=view_names.local(&v,tokens,"task")
     break
   v.py_suffix=view_names.py_suffix(src,tokens)
- _render(&v)
+ _render(&v,tokens)
  data=Buf{};rows=vec.new<uint>()
  _insert_modules(&v,&data,&rows)
  output=Buf{};view_rows=Vec<uint>{}
@@ -468,7 +478,7 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
   output=if data.len==0: v.out.take() else: data
   if !plain: view_rows=if rows.len==0: v.lines.take() else: rows.take()
  if plain: return output
- result=Buf{}
+ result=str.buf_with_cap(output.len+6*view_rows.len+16*v.sites.len+32)
  result.push("{\"text\":")
  sigs.push_jstr(&result,output.as_str())
  if v.inline_qq: result.push(",\"mixed\":true")
@@ -476,23 +486,6 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
  for i,ln in view_rows {if i>0: result.push_byte(',');result.push_u64(ln)}
  if lines_only {result.push("]}");return result}
  result.push("],\"sites\":[")
- // Map only complete, original tokens so synthetic names never jump to a definition.
  if v.inline_qq: v.sites=view_layout.expand(v.sites.as_const_slice(),src,tokens)
- first=true;lo=0
- for site in v.sites:
-  lo=view_layout.locate(tokens,site.source,lo)
-  while lo<tokens.len&&tokens[lo].start==site.source&&tokens[lo].len==0: lo++
-  if lo>=tokens.len: continue
-  t=tokens[lo]
-  if lo>0&&view_format.identifier(src,tokens[lo-1],site):
-   t=tok.Tok{kind=tok.TK_IDENT start=site.source len=site.size}
-  if t.start!=site.source||t.len!=site.size||!(t.kind in tok.TK_IDENT,tok.TK_INT,tok.TK_TRUE,tok.TK_FALSE,tok.TK_STR): continue
-  rendered=output.as_str()[site.view..site.view+site.size]
-  original=src[t.start..t.start+t.len]
-  if rendered!=original&&(!(t.kind in tok.TK_TRUE,tok.TK_FALSE)||!str.eq_ignore_ascii(rendered,original)): continue
-  if !first: result.push_byte(',')
-  first=false
-  result.push_byte('[');result.push_u64(site.view);result.push_byte(',')
-  result.push_u64(t.start);result.push_byte(',');result.push_u64(t.len);result.push_byte(']')
- result.push("]}")
+ view_sites.append(&v,tokens,output.as_str(),&result)
  result

@@ -162,7 +162,7 @@ expression(use v *View,e Expr) uses alloc:
   v.put(if e.flag: "trust_arena(" else: "trust(")
   v.put(source_names[slot]);v.put("())")
   shift=call_start-(start+indent)
-  for site in moved: sites.push(Site{site.view+shift site.source site.size})
+  for site in moved: sites.push(Site{site.view+shift site.source site.size site.shown})
   return
  if lang==GO:
   v.put(if e.flag: "trust_arena(" else: "trust(")

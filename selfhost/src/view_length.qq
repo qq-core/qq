@@ -44,15 +44,16 @@ pkg resolve(use v *View,e Expr,start uint=0,count uint=0) uint:
  with tree
  if lengths.len==0: return NO-1
  base=exprs[e.a]
- if base.kind==EK_IDENT&&base.s=="self"&&receiver.len>0: return _field(v,receiver,TyExpr{})
+ if base.kind==EK_IDENT&&view_names.explicit_self(v,base.s): return _field(v,fndecls[current_fn].recv,TyExpr{})
  ty=if count>0&&base.kind==EK_IDENT: _prior(v,base.s,start,count) else: NO
  if ty==NO:
   if base.kind==EK_FIELD&&base.s=="len": ty=resolve(v,base,start,count)
   else: ty=view_names.expr_type(v,e.a)
  if ty==NO&&base.kind==EK_IDENT&&!v.known(base.s):
   for d in decls: if d.kind in DK_GLOBAL,DK_CONST&&d.name==base.s {ty=d.ty;break}
- if ty==NO&&base.kind==EK_FIELD&&exprs[base.a].kind==EK_IDENT&&exprs[base.a].s=="self":
-  for d in decls if d.kind==DK_STRUCT&&d.name==receiver:
+ if ty==NO&&base.kind==EK_FIELD&&exprs[base.a].kind==EK_IDENT&&view_names.explicit_self(v,exprs[base.a].s):
+  owner=fndecls[current_fn].recv
+  for d in decls if d.kind==DK_STRUCT&&d.name==owner:
    for i..d.d: if fields[d.c+i].name==base.s {ty=fields[d.c+i].ty;break}
  if ty>=tys.len: return NO-1
  t=tys[ty]
@@ -74,5 +75,5 @@ pkg write(use v *View,e Expr) uses alloc:
  v.expr(e.a,11);v.put(".");v.put(e.s,true)
 
 pkg render(use v *View,e Expr) uses alloc:
- if lang==JS {v.expr(e.a,11);v.put(".length");return}
+ if lang==JS {v.expr(e.a,11);v.put(".");view_sites.word(v,e.s,"length");return}
  v.put(e.s);v.put("(");v.expr(e.a);v.put(")")

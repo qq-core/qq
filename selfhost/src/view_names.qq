@@ -93,6 +93,10 @@ pkg type_parameter(use v *View,name str) bool:
  for i..f.rtp_n: if strs[f.rtp_s+i]==name: return true
  false
 
+// A use parameter or with block changes the implicit fields, never the method receiver.
+pkg explicit_self(use v *View,name str) bool:
+ name=="self"&&current_fn<tree.fndecls.len&&tree.fndecls[current_fn].recv.len>0&&!v.known(name)
+
 // Implicit fields require a local declaration, never a guess about an import.
 record(ctx const *Ctx,ty uint) str:
  if ty>=ctx.tys.len: return ""
@@ -137,7 +141,7 @@ declaration(use v *View,call Expr) uint:
   base=exprs[callee.a]
   ty=v.bound_type(base)
   if base.kind==EK_IDENT:
-   if base.s=="self": recv=receiver
+   if explicit_self(v,base.s): recv=fndecls[current_fn].recv
    if b=v.binding(base.s): ty=b.ty
   if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
   if ty<tys.len&&tys[ty].kind==TE_NAMED: recv=tys[ty].s
@@ -219,9 +223,9 @@ put_go_method_name(use v *View,di uint) uses alloc:
 
 go_method_receiver(use v *View,callee Expr) uses alloc:
  with tree
- if callee.kind!=EK_FIELD {v.put("self");return}
+ if callee.kind!=EK_FIELD {v.put(method_self);return}
  base=exprs[callee.a]
- if base.kind==EK_IDENT&&base.s=="self" {v.expr(callee.a,11);return}
+ if base.kind==EK_IDENT&&explicit_self(v,base.s) {v.expr(callee.a,11);return}
  ty=v.bound_type(base)
  if ty<tys.len&&tys[ty].kind==TE_PTR {v.expr(callee.a,11)} else {v.put("&");v.expr(callee.a,11)}
 

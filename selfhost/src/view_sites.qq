@@ -1,0 +1,47 @@
+/// Map whole tokens after layout, import insertion and declaration rollback.
+import ast.*
+import view_expr.*
+
+pkg linkable(kind uint) bool: kind in tok.TK_IDENT,tok.TK_INT,tok.TK_TRUE,tok.TK_FALSE,tok.TK_STR
+
+// Record a spelling change only where the renderer knows the original word.
+pkg word(use v *View,name,spelling str) uses alloc:
+ if track_sites:
+  if start=suggest.name_start(tree,Expr{s=name}): sites.push(Site{out.len start name.len spelling.len})
+ out.push(spelling)
+
+_write(buf *Buf,s const *Site) uses alloc:
+ buf.push_byte('[');buf.push_u64(s.view);buf.push_byte(',')
+ buf.push_u64(s.source);buf.push_byte(',');buf.push_u64(s.size)
+ if s.shown!=0 {buf.push_byte(',');buf.push_u64(s.shown)}
+ buf.push_byte(']')
+
+// Existing readers consume triples of equal-width tokens. A separate list
+// carries both widths for translated words, including equal-width renames.
+pkg append(use v *View,tokens const *Vec<tok.Tok>,output str,result *Buf) uses alloc:
+ first=true;lo=0;links=Buf{}
+ for i..sites.len:
+  site=&sites[i]
+  lo=view_layout.locate(tokens,site.source,lo)
+  while lo<tokens.len&&tokens[lo].start==site.source&&tokens[lo].len==0: lo++
+  if lo>=tokens.len: continue
+  t=&tokens[lo];kind=t.kind
+  if t.start==site.source:
+   if t.len!=site.size||!linkable(kind): continue
+  elif lo>0&&view_format.identifier(src,tokens[lo-1],*site): kind=tok.TK_IDENT
+  else: continue
+  if site.shown!=0:
+   end=site.view+site.shown
+   if kind!=tok.TK_IDENT||end>output.len: continue
+   if site.view>0&&str.is_alnum(output[site.view-1])||end<output.len&&str.is_alnum(output[end]): continue
+   if links.len>0: links.push_byte(',')
+   _write(&links,site)
+   continue
+  rendered=output[site.view..site.view+site.size]
+  original=src[site.source..site.source+site.size]
+  if rendered!=original&&(!(kind in tok.TK_TRUE,tok.TK_FALSE)||!str.eq_ignore_ascii(rendered,original)): continue
+  if !first: result.push_byte(',')
+  first=false
+  _write(result,site)
+ if links.len>0 {result.push("],\"links\":[");result.push(links.as_str())}
+ result.push("]}")

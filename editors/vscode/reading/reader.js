@@ -64,13 +64,28 @@ function offsets(s) {
 
 function mapSites(source, view) {
   const src = offsets(source), dst = offsets(view.text)
-  view.sites = view.sites.map(([v, s, n]) => {
+  // The two streams are ordered by rendered position. Source order can differ.
+  const sites = view.sites, links = view.links
+  const merged = links ? new Array(sites.length + links.length) : sites
+  let i = 0, j = 0
+  for (let k = 0; k < merged.length; k++) {
+    const translated = links && j < links.length && (i === sites.length || links[j][0] < sites[i][0])
+    const span = translated ? links[j++] : sites[i++]
+    const v = span[0], s = span[1], n = span[2]
     const at = dst(v), start = src(s)
-    const value = view.text.slice(at, dst(v + n))
-    const symbol = /^[a-zA-Z_]\w*$/.test(value) && value !== 'true' && value !== 'false' &&
-      value === source.slice(start, src(s + n))
-    return { at, start, value, symbol }
-  })
+    const value = view.text.slice(at, dst(v + (translated ? span[3] : n)))
+    if (translated) {
+      merged[k] = { at, start, value, symbol: false, sourceValue: source.slice(start, src(s + n)) }
+    } else {
+      const symbol = /^[a-zA-Z_]\w*$/.test(value) && value !== 'true' && value !== 'false' &&
+        value.length === n && source.startsWith(value, start)
+      merged[k] = { at, start, value, symbol }
+    }
+  }
+  if (links) {
+    view.sites = merged
+    delete view.links
+  }
 }
 
 function starts(text) {

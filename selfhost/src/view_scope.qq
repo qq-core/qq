@@ -13,7 +13,7 @@ pkg parameter(use v *View) uses alloc:
 
 // QQ searches the newest scope first. An imported record may shadow any outer field.
 // Save the receiver by source position so rendering can grow the view's buffers.
-pkg struct State: pos,size uint, added bool
+pkg struct State: pos,size uint,added bool
 
 pkg open(use v *View,id uint,last bool,old *State) uses alloc:
  if tree.exprs[id].kind!=EK_IDENT||(lang==PY&&globals.len>0) {raw=true;return}
@@ -23,7 +23,7 @@ pkg open(use v *View,id uint,last bool,old *State) uses alloc:
   old.pos=p;old.size=receiver.len
   v.put(" and ")
   if fields_of.len>0: v.put(fields_of)
-  else: v.put(if lang==JS: "this" else: "self")
+  else: v.put(method_self)
   receiver=""
  if fields_of.len==0 {old.added=true;fields_of=tree.exprs[id].s}
  v.put(" are in scope")

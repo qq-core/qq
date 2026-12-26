@@ -14,9 +14,9 @@ pkg push(use v *View,e Expr) bool uses alloc:
  if elem==NO||lang==GO&&!v.available("append"): return false
  // A valid push cannot mutate the same vector through its argument.
  v.expr(callee.a)
- if lang==PY {v.put(".append(");v.hint(view_layout.ARGS)}
- else:
-  v.put(" = append(");v.hint(view_layout.ARGS)
+ v.put(if lang==PY: "." else: " = ")
+ view_sites.word(v,callee.s,"append");v.put("(");v.hint(view_layout.ARGS)
+ if lang==GO:
   // The extra read has no separate source token.
   mark=sites.len;v.expr(callee.a);sites.truncate(mark);v.comma()
  v.expr(cargs[e.d].val,0,lang==GO,elem)

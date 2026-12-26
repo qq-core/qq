@@ -9,7 +9,7 @@ struct Binding: name str,ty,iteration,initial uint,has_initial bool,vec_elem uin
 struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint
 struct PyTask: id uint,name str
-struct Site: view,source,size uint
+struct Site: view,source,size,shown uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 
 struct View:
@@ -34,7 +34,7 @@ struct View:
  current_fn,tests,block_start,js_start,return_ty,go_expected,py_suffix,go_prefix uint
  names Vec<Binding>
  globals,py_writes,py_nonlocals,py_captures,source_names Vec<str>
- receiver,fields_of,go_err,go_result,js_err,go_error_pkg,place_slot,place_rhs,variant_ns str
+ receiver,method_self,fields_of,go_err,go_result,js_err,go_error_pkg,place_slot,place_rhs,variant_ns str
  replacement ?Replacement
  destination ?Destination
  go_enums Vec<str>,track_sites bool
@@ -306,7 +306,7 @@ block_declared(ctx const *Ctx,start,count uint,name str) bool:
  false
 View.field(name str) bool:
  with tree
- if receiver.len==0||known(name): return false
+ if receiver.len==0||known(name)||view_names.explicit_self(self,name): return false
  if fields_of.len==0: for f in fndecls: if f.recv==receiver&&f.name==name: return true
  for d in decls:
   if d.kind==DK_STRUCT&&d.name==receiver:
@@ -328,7 +328,7 @@ View.size(t TyExpr) uses alloc:
  if t.c > 0: expr(t.c - 1)
  elif !t.flag: out.push_u64(t.b)
  elif t.s=="_"&&lang==GO: put("...")
- elif t.s2=="len"&&lang==JS {put(t.s);put(".length")}
+ elif t.s2=="len"&&lang==JS {put(t.s);put(".");view_sites.word(self,t.s2,"length")}
  elif t.s2=="len" {put("len(");put(t.s);put(")")}
  else {put(t.s);if t.s2.len>0 {put(".");put(t.s2,true)}}
 View.call(e Expr,tight bool=false,wrapper str="",owner uint=NO) uses alloc:
@@ -405,10 +405,10 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
  elif k==EK_IDENT:
   member=field(e.s)
   if member:
-   if fields_of.len>0 {put(fields_of);put(".")}
-   else: put(if lang==JS: "this." else: "self.")
+   put(if fields_of.len>0: fields_of else: method_self)
+   put(".")
   if tuple_scope.underscores>0: view_tuple_local.alias(self,e.s)
-  put(if lang==JS&&e.s=="self": "this" else: e.s,member)
+  if lang==JS&&view_names.explicit_self(self,e.s): view_sites.word(self,e.s,"this") else: put(e.s,member)
  elif k==EK_CHAR&&lang!=GO:
   helper("byte");out.push_u64(e.ival);put(")")
  elif k in EK_CHAR,EK_FLOAT: doc_expr.write(tree,id,0,&out)

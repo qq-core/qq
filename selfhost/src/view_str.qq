@@ -78,16 +78,17 @@ pkg predicate(use v *View,e Expr,outer uint,negative bool=false) bool uses alloc
   if modules.len==0||modules[modules.len-1].slot!=NO-1: return false
   name=modules[modules.len-1].name
   v.qualify(name);v.put(name)
-  v.put(if f.s=="starts_with": ".HasPrefix(" elif f.s=="ends_with": ".HasSuffix(" else: ".Contains(")
-  v.hint(view_layout.ARGS);v.expr(a.val);v.comma();v.expr(b.val);v.hint(view_layout.END);v.put(")")
+  word=if f.s=="starts_with": "HasPrefix" elif f.s=="ends_with": "HasSuffix" else: "Contains"
+  v.put(".");view_sites.word(v,f.s,word)
+  v.put("(");v.hint(view_layout.ARGS);v.expr(a.val);v.comma();v.expr(b.val);v.hint(view_layout.END);v.put(")")
  elif lang==PY&&f.s=="contains":
   if outer>=3: v.put("(")
-  v.expr(b.val);v.put(if negative: " not in " else: " in ");v.expr(a.val)
+  v.expr(b.val);v.put(if negative: " not " else: " ");view_sites.word(v,f.s,"in");v.put(" ");v.expr(a.val)
   if outer>=3: v.put(")")
  else:
-  v.expr(a.val,11)
-  if f.s=="contains": v.put(".includes(")
-  elif f.s=="starts_with": v.put(if lang==PY: ".startswith(" else: ".startsWith(")
-  else: v.put(if lang==PY: ".endswith(" else: ".endsWith(")
-  v.hint(view_layout.ARGS);v.expr(b.val);v.hint(view_layout.END);v.put(")")
+  v.expr(a.val,11);v.put(".")
+  if f.s=="contains": view_sites.word(v,f.s,"includes")
+  elif f.s=="starts_with": view_sites.word(v,f.s,if lang==PY: "startswith" else: "startsWith")
+  else: view_sites.word(v,f.s,if lang==PY: "endswith" else: "endsWith")
+  v.put("(");v.hint(view_layout.ARGS);v.expr(b.val);v.hint(view_layout.END);v.put(")")
  true

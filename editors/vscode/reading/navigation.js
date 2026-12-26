@@ -3,6 +3,7 @@ const { bound } = require('./reader')
 const { normalize, sourcePosition } = require('./views')
 
 const sourceOffset = (doc, pos) => doc.offsetAt(pos) - (doc.eol === v.EndOfLine.CRLF ? pos.line : 0)
+const sourceWord = site => site.sourceValue ?? site.value
 const viewRange = (doc, site) => new v.Range(doc.positionAt(site.at), doc.positionAt(site.at + site.value.length))
 const visible = doc => v.window.visibleTextEditors.find(e => e.document === doc)
 const select = pos => new v.Range(pos, pos)
@@ -10,7 +11,7 @@ const select = pos => new v.Range(pos, pos)
 function token(view, from, index) {
   const key = from ? 'at' : 'start'
   const list = from ? view.sites : view.reverse ??= view.sites.slice().sort((a, b) => a.start - b.start)
-  const hit = list[bound(list, s => s[key] + s.value.length > index)]
+  const hit = list[bound(list, s => s[key] + (from ? s.value : sourceWord(s)).length > index)]
   if (hit && hit[key] <= index) return hit
 }
 
@@ -59,7 +60,9 @@ function connect(views, subs, update, current) {
     if (!p) return
     const { from, peer, source, view, r } = p
     const { site, point } = mapped(r, source, view, ed.selection.active, from)
-    const range = site ? new v.Range(point, point.translate(0, site.value.length)) : select(point)
+    const range = site
+      ? new v.Range(point, point.translate(0, (from ? sourceWord(site) : site.value).length))
+      : select(point)
     peer.setDecorations(lineMark, [range])
     peer.setDecorations(wordMark, site ? [range] : [])
     if (move && !peer.visibleRanges.some(r => r.contains(range))) {
@@ -137,7 +140,8 @@ function providers(views, subs) {
     const r = views.get(doc.uri)
     if (!r || r.fixed || r.view.paused) return
     const name = token(r.view, true, doc.offsetAt(pos))
-    if (!name?.symbol && op !== 'DefinitionProvider') return
+    const symbol = name?.symbol || name?.sourceValue
+    if (!symbol && op !== 'DefinitionProvider') return
     const view = r.view, version = doc.version
     const source = await v.workspace.openTextDocument(r.source)
     const revision = source.version
@@ -145,7 +149,7 @@ function providers(views, subs) {
       r.view !== view || source.isClosed || source.version !== revision
     if (stale() || !matches(r, source, doc)) return
     const at = toSource(r, name, pos.line)
-    if (!name?.symbol) return new v.Location(source.uri, at)
+    if (!symbol) return new v.Location(source.uri, at)
     const execute = method => v.commands.executeCommand('vscode.execute' + method, source.uri, at)
     const hits = await execute(op)
     if (stale()) return
@@ -163,7 +167,9 @@ function providers(views, subs) {
     const result = []
     for (const site of view.sites) {
       const match = ranges.get(site.start)
-      if (match && site.value === name.value) result.push(new v.DocumentHighlight(viewRange(doc, site), match.kind))
+      if (match && sourceWord(site) === sourceWord(name)) {
+        result.push(new v.DocumentHighlight(viewRange(doc, site), match.kind))
+      }
     }
     return result
   }

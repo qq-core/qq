@@ -23,6 +23,7 @@ exports.checkReader = async function (bytes) {
       return view.text
     }
     const source = 'struct Triple: x,y,z uint\n_submit(t Triple,job fn() uint) uint: t.x+job()\ndemo() uint:\n _submit(Triple{x=1 y=2 z=3},move || {\n  4\n })\n'
+    require('./reading/translated.test')(read, preview, style)
     const ranges = project(`const TWENTY uint = 20
 _classify(x int) uint:
  match x:
