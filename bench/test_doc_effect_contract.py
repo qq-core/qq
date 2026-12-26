@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check that exact cards show the declaration's effects across instantiations."""
+"""Check exact SDK signatures and declaration effects across instantiations."""
 
 import argparse
 import json
@@ -9,11 +9,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from seed_fixture import seed_copy
+
 
 def check(qq, qqc, sdk, root):
-    env = dict(os.environ, QQ_STD=str(sdk))
-
-    def run(exe, *args, status=0):
+    def run(exe, *args, status=0, std=sdk):
+        env = dict(os.environ, QQ_STD=str(std))
         proc = subprocess.run([exe, *args], cwd=root, env=env, capture_output=True, text=True, timeout=20)
         assert proc.returncode == status and not proc.stderr, (args, proc)
         return proc.stdout
@@ -46,6 +47,51 @@ def check(qq, qqc, sdk, root):
                 assert result['ok'] == ok, result
                 if not ok:
                     assert [row['code'] for row in result['errors']] == ['E105'], result
+
+    def signatures(output):
+        return [line.removeprefix('Signature: ') for line in output.splitlines() if line.startswith('Signature: ')]
+
+    real = ('std/cli.Args.get_or', 'std/mem.align', 'std/str.hash')
+    real_signatures = ['Args.get_or(name, def str) str', 'align(x, a uint) uint', 'hash(s str) uint']
+    custom = root / 'sdk'
+    custom.mkdir()
+    (custom / 'shape.qq').write_text('struct Shape: value uint\n', encoding='utf-8')
+    (custom / 'result.qq').write_text(
+        'import shape as kind\n'
+        'type Missing = bad\n'
+        'inferred(seed uint=2) uses mem req seed>0 ens ret.value==seed: kind.Shape{seed}\n'
+        'annotated(seed uint=2) kind.Shape uses mem req seed>0 ens ret.value==seed: kind.Shape{seed}\n'
+        'pair(cb OwnedFn() uint, seed uint=2): (cb, seed)\n'
+        'fallible(ok bool=true)!Missing uses io:\n if !ok: fail bad\n 7\n'
+        'noop(): _=0\n'
+        'template<T>(item T): item\n'
+        'struct Box: value uint\n'
+        'Box.offset(n uint=2): value+n\n'
+        'struct Generic<T>: value T\n'
+        'Generic<T>.read(): value\n',
+        encoding='utf-8',
+    )
+    names = ('inferred', 'annotated', 'pair', 'fallible', 'noop', 'template', 'Box.offset', 'Generic.read')
+    queries = [f'std/result.{name}' for name in names]
+    expected = [
+        'inferred(seed uint = 2) shape.Shape uses mem req seed > 0 ens ret.value == seed',
+        'annotated(seed uint = 2) kind.Shape uses mem req seed > 0 ens ret.value == seed',
+        'pair(cb OwnedFn() uint, seed uint = 2) (OwnedFn() uint, uint)',
+        'fallible(ok bool = true) uint!Missing uses io',
+        'noop()',
+        'template<T>(item T)',
+        'Box.offset(n uint = 2) uint',
+        'Generic<T>.read()',
+    ]
+    doc_seed = seed_copy(root / 'forwarding', qqc, forward_to=qq)
+    for exe in (qq, doc_seed):
+        out = run(exe, 'doc', '--compact', *real)
+        assert signatures(out) == real_signatures, (exe, out)
+        out = run(exe, 'doc', *queries, std=custom)
+        assert signatures(out) == expected, (exe, out)
+        assert 'Error triggers: bad\n' in out and 'Accepts a const *Box receiver.\n' in out, out
+        owner = run(exe, 'doc', 'std/result.Box', std=custom)
+        assert f'  {expected[6]}\n' in owner, owner
 
 
 if __name__ == '__main__':
