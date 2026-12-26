@@ -1,6 +1,35 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkCallbacks(read, style) {
+  if (style === 3) {
+    const input = `struct Row: id uint
+invoke(f Fn(uint) uint) uint: f(7)
+fold(xs *Vec<Row>):
+ xs.sort_by(|a,b| (a.id as int)-(b.id as int))
+_implicit() uint: invoke(|x| x+1)
+_explicit() uint: invoke(|y uint| y+1)
+explicit(xs *Vec<Row>):
+ xs.sort_by(|a,b const *Row| (a.id as int)-(b.id as int))
+`
+    const output = read(input, style)
+    const scoped = input + `probe(n uint) uint:
+ value=invoke(|x| x+1)
+ x=value+n
+ x
+`
+    const tracked = read(scoped, style)
+    assert.ok(tracked.text.includes('x := value + n'), tracked.text)
+    assert.ok(!output.paused && !output.mixed, output.text)
+    assert.match(output.text, /invoke\(func\(x uint\) uint/)
+    assert.match(output.text, /sort_by\(func\(a \/\* readonly \*\/ \*Row/)
+    for (const site of output.sites) {
+      const row = output.text.slice(0, site.at).split('\n').length - 1
+      assert.equal(output.lines[row], input.slice(0, site.start).split('\n').length, site.value)
+    }
+    for (const word of ['Row|', 'uint|', 'x|', 'b const']) {
+      assert.ok(output.sites.some(s => s.start === input.indexOf(word)), word)
+    }
+  }
   const source = `_check<F>(f F,n uint) bool: f(n)
 _owned(n uint) bool: _check(move |i uint| { next=i+1; next>n },1)
 _scoped(n uint) bool: _check(|i uint| { next=i+1; return next>n },1)

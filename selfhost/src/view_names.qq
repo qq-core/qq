@@ -488,7 +488,7 @@ pkg go_discard_callback(use v *View,id,sig uint) bool uses alloc:
  if actual_ty>=tys.len||!(tys[actual_ty].kind in TE_FNPTR,TE_CLOSURE): return false
  actual=tys[actual_ty]
  if actual.b!=expected.b||actual.c==NO||actual.c>=tys.len||tys[actual.c].kind==TE_VOID: return false
- v.put("func(qq_callback ");v.ty(actual_ty);v.put(") ");v.ty(sig);v.put(" { return func(")
+ mark=sites.len;v.put("func(qq_callback ");v.ty(actual_ty);v.put(") ");v.ty(sig);v.put(" { return func(")
  for i..expected.b:
   if i>0: v.put(", ")
   v.put("qq_callback_arg");out.push_u64(i);v.put(" ");v.ty(ids[expected.a+i])
@@ -496,5 +496,5 @@ pkg go_discard_callback(use v *View,id,sig uint) bool uses alloc:
  for i..expected.b:
   if i>0: v.put(", ")
   v.put("qq_callback_arg");out.push_u64(i)
- v.put(") } }(");v.expr(id);v.put(")")
+ v.put(") } }(");sites.truncate(mark);v.expr(id);v.put(")")
  true

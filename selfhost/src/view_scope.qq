@@ -36,3 +36,8 @@ pkg open(use v *View,id uint,last bool,old *State) uses alloc:
 pkg restore(use v *View,old State):
  if old.size>0: receiver=src[old.pos..old.pos+old.size]
  if old.added: fields_of=""
+
+// The binding has a name here. Its inferred Go type was written elsewhere.
+pkg inferred(use v *View,name str,ty uint,comparator bool=false) uses alloc:
+ v.put(name);v.put(if comparator: " /* readonly */ *" else: " ")
+ mark=sites.len;v.ty(ty);sites.truncate(mark)

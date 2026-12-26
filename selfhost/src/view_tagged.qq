@@ -72,12 +72,12 @@ _unpack(use v *View,p Pat,subject str,fresh bool):
   if !first: v.put(", ")
   if name!="_": v.put(name)
   first=false
- if lang==JS {v.put("] = ");v.put(subject);v.put(".payload");return}
+ if lang==JS {v.put("] = ");view_scope.synthetic(v,subject);v.put(".payload");return}
  v.put(if fresh: " := " else: " = ");first=true
  for i..n:
   if strs[p.b_s+i]=="_": continue
   if !first: v.put(", ")
-  v.put(subject);v.put(".payload[");out.push_u64(i);v.put("]")
+  view_scope.synthetic(v,subject);v.put(".payload[");out.push_u64(i);v.put("]")
   first=false
 
 _bind(use v *View,a MatchArm,subject str,ty,local uint):
@@ -95,7 +95,7 @@ _bind(use v *View,a MatchArm,subject str,ty,local uint):
   if lang==JS&&local!=NO&&name==decls[local].name {raw=true;return}
   v.line(seen)
   if lang==JS {v.put("let ");v.put(name)}
-  elif field!=NO {v.put("var ");v.typed(name,field)}
+  elif field!=NO {v.put("var ");view_scope.inferred(v,name,field)}
   else {raw=true;return}
  if !reorder: return _unpack(v,p,subject,true)
  // Only read fields that belong to the chosen tag. Keep the arm body in one place.
@@ -104,7 +104,7 @@ _bind(use v *View,a MatchArm,subject str,ty,local uint):
   if j==0: v.line(seen) else: v.put(" else")
   if j+1<a.p_n:
    if j>0: v.put(" ")
-   v.put(if lang==JS: "if (" else: "if ");v.put(subject)
+   v.put(if lang==JS: "if (" else: "if ");view_scope.synthetic(v,subject)
    v.put(if lang==JS: ".tag === " else: ".tag == ");_tag(v,alt,ty,local)
    if lang==JS: v.put(")")
   v.begin();_unpack(v,alt,subject,false);v.end_block()
@@ -179,7 +179,8 @@ pkg render(use v *View,value,start,count uint,tail bool,dest uint) bool uses all
     if p.kind!=PK_VAR {raw=true;return true}
     if branches:
      if j>0: v.put(" || ")
-     v.put(subject);v.put(if lang==JS: ".tag === " else: ".tag == ")
+     if i==0&&j==0: v.put(subject) else: view_scope.synthetic(v,subject)
+     v.put(if lang==JS: ".tag === " else: ".tag == ")
     elif j>0:
      if lang==JS {v.put(":");v.line(seen);v.put("case ")} else: v.put(", ")
     _tag(v,p,ty,local)

@@ -69,6 +69,13 @@ _exchange() uint:
   assert.ok(!view.paused && !view.mixed, text)
   assert.equal(text.match(/_get\(input\)/g)?.length, 1)
   assert.equal(text.split('\n').length, lines.length)
+  for (const match of source.matchAll(/match (item):/g)) {
+    const start = match.index + 6
+    const hits = sites.filter(s => s.start === start)
+    assert.equal(hits.length, 1, text)
+    const row = text.slice(0, hits[0].at).split('\n').length - 1
+    assert.equal(lines[row], source.slice(0, start).split('\n').length)
+  }
   const token = sites.find(s => s.start === source.indexOf('text)'))
   assert.equal(token?.value, 'text')
   assert.equal(lines[text.slice(0, token.at).split('\n').length - 1], 5)
