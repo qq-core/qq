@@ -1,10 +1,41 @@
 import cgen.*
 
 pkg emit(g *CGen) uses alloc mem:
- w(g,r"static inline int qq_read_clock_ns(uint64_t *ns) {
+ w(g,r"#ifdef _WIN32
+#include <windows.h>
+static inline int qq_read_clock_ns(uint64_t *ns) {
+ LARGE_INTEGER count, frequency;
+ if(!QueryPerformanceCounter(&count)||!QueryPerformanceFrequency(&frequency)) return -1;
+ if(count.QuadPart<0||frequency.QuadPart<=0) return -1;
+ const uint64_t unit=1000000000ULL;
+ uint64_t ticks=(uint64_t)count.QuadPart, rate=(uint64_t)frequency.QuadPart;
+ uint64_t seconds=ticks/rate, remainder=ticks%rate;
+ if(seconds>UINT64_MAX/unit) return -1;
+ uint64_t base=seconds*unit, frac=0;
+ if(remainder<=UINT64_MAX/unit) frac=remainder*unit/rate;
+ else {
+  // Keep each partial product reduced modulo the rate.
+  uint64_t part=0;
+  for(uint64_t bit=1ULL<<29;bit;bit>>=1) {
+   frac*=2;
+   part*=2;
+   if(part>=rate) {part-=rate;frac++;}
+   if(unit&bit) {
+    part+=remainder;
+    if(part>=rate) {part-=rate;frac++;}
+   }
+  }
+ }
+ if(frac>UINT64_MAX-base) return -1;
+ *ns=base+frac;
+ return 0;
+}
+#else
+static inline int qq_read_clock_ns(uint64_t *ns) {
  struct timespec t;
  if(clock_gettime(CLOCK_MONOTONIC,&t)!=0) return -1;
  *ns=(uint64_t)t.tv_sec*1000000000ULL+(uint64_t)t.tv_nsec;
  return 0;
 }
+#endif
 ")

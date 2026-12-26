@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check MinGW debug flags for bundled and generated C compilation."""
+"""Check MinGW bundled compilation and the C11 Windows clock."""
 import os
 from pathlib import Path
 import shutil
@@ -153,9 +153,59 @@ def non_link_outputs(qq: Path, qqc: Path) -> None:
             assert not rejected.exists() and not trace.exists(), name
 
 
+def check_windows_clock(qq: Path, qqc: Path) -> None:
+    cc = shutil.which("cc") or shutil.which("clang")
+    assert cc, "a C compiler is required for the Windows clock probe"
+    with tempfile.TemporaryDirectory(prefix="qq-mingw-clock-") as tmp:
+        root = Path(tmp)
+        env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_HOME=str(root / "home"),
+                   QQ_CACHE=str(root / "cache"), QQ_CACHE_DIR=str(root / "checks"))
+        src = root / "clock.qq"
+        src.write_text(
+            "import std/os\n"
+            "monotonic_ns() uint uses io: os.now_ns()\n"
+            "main() i32 uses io:\n"
+            " if monotonic_ns()!=5_000_000_100: return 1\n"
+            " if monotonic_ns()!=999_999_999: return 2\n"
+            " if monotonic_ns()!=0: return 3\n"
+            " if monotonic_ns()!=0: return 4\n"
+            " if monotonic_ns()!=0: return 5\n"
+            " 0\n"
+        )
+        # Model the Windows calls so Linux CI checks the conversion and error paths.
+        (root / "windows.h").write_text(
+            "#include <stdint.h>\n"
+            "typedef struct { int64_t QuadPart; } LARGE_INTEGER;\n"
+            "static unsigned clock_call;\n"
+            "static int QueryPerformanceCounter(LARGE_INTEGER *out) {\n"
+            " static const int64_t ticks[]={50000001,9000000000000000001LL,0,1844674407371500000LL,1};\n"
+            " out->QuadPart=ticks[clock_call++]; return clock_call!=3;\n"
+            "}\n"
+            "static int QueryPerformanceFrequency(LARGE_INTEGER *out) {\n"
+            " static const int64_t rates[]={10000000,9000000000000000031LL,1,100000000,0};\n"
+            " out->QuadPart=rates[clock_call-1]; return 1;\n"
+            "}\n"
+        )
+        for label, tool in (("selfhost", qq), ("stage0", qqc)):
+            c_src = root / f"{label}.c"
+            exe = root / label
+            subprocess.run([tool, "build", "-t", "c11", "-o", c_src, src], cwd=root, env=env, check=True, timeout=60)
+            subprocess.run(
+                [cc, "-std=c11", "-D_WIN32", "-Dclock_gettime=qq_unexpected_posix_clock",
+                 "-I", root, c_src, "-o", exe],
+                cwd=root, check=True, timeout=30,
+            )
+            subprocess.run([exe], cwd=root, check=True, timeout=30)
+        if shutil.which("x86_64-w64-mingw32-gcc"):
+            dll = root / "qq-clock.dll"
+            subprocess.run([qq, "build", "-t", "dll", "-o", dll, src], cwd=root, env=env, check=True, timeout=60)
+            assert dll.read_bytes().startswith(b"MZ")
+
+
 def check(qq: Path, qqc: Path) -> None:
     if os.name == "nt":
         return
+    check_windows_clock(qq, qqc)
     non_link_outputs(qq, qqc)
     for initial_tool, name in ((qq, "selfhost"), (None, "stage0")):
         with tempfile.TemporaryDirectory(prefix=f"qq-mingw-debug-{name}-") as tmp:
