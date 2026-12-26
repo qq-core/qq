@@ -406,13 +406,7 @@ _range_source(use v *View,slot,value uint) uses alloc:
  if slot==NO: v.expr(value)
  else: v.put(names[slot].name)
 
-range_test(use v *View,p Pat,slot uint,signed bool) bool uses alloc:
- _range_test(v,p,slot,NO,signed)
-
-range_test_value(use v *View,p Pat,value uint,signed bool) bool uses alloc:
- _range_test(v,p,NO,value,signed)
-
-_range_test(use v *View,p Pat,slot,value uint,signed bool) bool uses alloc:
+range_test(use v *View,p Pat,slot,value uint,signed bool) bool uses alloc:
  if p.kind==PK_WILD {v.put(v.style("True","true","true"));return true}
  if p.kind in PK_INT,PK_CHAR,PK_STR,PK_VAR:
   _range_source(v,slot,value);v.put(v.style(" == "," === "," == "))

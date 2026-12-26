@@ -51,6 +51,42 @@ _flags(item Packet) bool:
   .Empty: true
   _: false
 `
+  const limits = `enum Code: Stop, Next
+step(i uint) uint: i
+run(stop uint) uint:
+ total=0
+ for i..5:
+  match step(i):
+   0 | 1:
+    if i==stop: break
+   2: continue
+   _: total+=1
+ total
+early(stop Code) uint:
+ total=0
+ for _..4:
+  match stop:
+   .Stop: break
+   .Next: total+=1
+ total
+`
+  const result = read(limits, style)
+  assert.ok(!result.mixed && !result.paused, result.text)
+  assert.equal(result.text.match(/step\(i\)/g)?.length, 1)
+  if (style === 1) assert.match(result.text, /match step\(i\):\s+case 0 \| 1:/)
+  else {
+    assert.doesNotMatch(result.text, /switch/)
+    assert.match(result.text, /if \(?(qq_match\d+) ===? 0 \|\| \1 ===? 1/)
+    assert.match(result.text, /if \(?qq_match\d+ ===? Code[._]Stop\)? \{\s+break/)
+  }
+  for (const term of ['step(i):', 'stop: break', 'total+=1', 'early(stop Code)']) {
+    const start = limits.indexOf(term)
+    const site = result.sites.find(s => s.start === start)
+    assert.ok(site, term)
+    const row = result.text.slice(0, site.at).split('\n').length - 1
+    assert.equal(result.lines[row], limits.slice(0, start).split('\n').length, term)
+  }
+
   const exchange = read(`enum Item: One(uint), Two(uint)
 _exchange() uint:
  a=Item.One(1)
