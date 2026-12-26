@@ -11,21 +11,34 @@ from pathlib import Path
 
 
 def check(qq: Path, path: Path) -> None:
+    scratch = path.parent / "temporary directory with spaces"
+    scratch.mkdir()
+
     def run(*args: str, code: int = 0) -> str:
         result = subprocess.run(
-            [qq, *args], cwd=path.parent, env={"PATH": str(path)},
+            [qq, *args], cwd=path.parent, env={"PATH": str(path), "TMPDIR": str(scratch)},
             capture_output=True, text=True, timeout=10,
         )
         assert result.returncode == code, result
         assert "extra output" not in result.stdout and (code == 2 or not result.stderr), result
+        assert not list(scratch.iterdir()), "clang probe left temporary files"
         return result.stdout
 
-    def tool(name: str, banner: str, code: int = 0, plan: int = 0) -> None:
+    def tool(name: str, banner: str, code: int = 0, link_code: int = 0, emits: bool = True) -> None:
         args = ["-q", "--version"] if name == "curl" else ["--version"]
         link = (
             "if sys.argv[1:] == ['-###', '-std=c11', '-x', 'c', '-']:\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1] == '-std=c11':\n"
+            "    from pathlib import Path\n"
+            "    source, output = Path(sys.argv[2]), Path(sys.argv[4])\n"
+            "    assert sys.argv[3] == '-o'\n"
+            f"    assert sys.argv[5:] == {([] if sys.platform == 'darwin' else ['-lm'])!r}\n"
+            f"    assert source.parent == output.parent and source.parent.parent == Path({str(scratch.resolve())!r})\n"
+            "    assert 'int main(void)' in source.read_text()\n"
+            f"    if {emits!r}: output.write_bytes(b'probe')\n"
             "    print('extra output', file=sys.stderr)\n"
-            f"    sys.exit({plan})\n"
+            f"    sys.exit({link_code})\n"
             if name == "clang" else ""
         )
         exe = path / name
@@ -58,13 +71,17 @@ def check(qq: Path, path: Path) -> None:
         assert item["status"] == "ok" and item["feature"] in plain and name in plain, plain
         assert "hint" not in item, item
 
-    tool("clang", "clang version 18.1.3", plan=1)
+    tool("clang", "clang version 18.1.3", link_code=1)
     broken = json.loads(run("doctor", "--json", code=1))
     clang = broken["tools"]["clang"]
-    assert broken["ok"] is False and clang["status"] == "link_plan_failed" and clang["version"] == "18.1.3", broken
-    assert "clang -###" in clang["hint"] and "qq run -t interp" in clang["hint"], broken
+    assert broken["ok"] is False and clang["status"] == "link_failed" and clang["version"] == "18.1.3", broken
+    assert "qq build -t native" in clang["hint"] and "qq run -t interp" in clang["hint"], broken
     assert all(row["status"] == "ok" for name, row in broken["tools"].items() if name != "clang"), broken
     assert clang["hint"] in run("doctor", code=1)
+
+    tool("clang", "clang version 18.1.3", emits=False)
+    no_output = json.loads(run("doctor", "--json", code=1))["tools"]["clang"]
+    assert no_output == clang, no_output
 
     (path / "clang").unlink()
     missing = json.loads(run("doctor", "--json", code=1))["tools"]["clang"]

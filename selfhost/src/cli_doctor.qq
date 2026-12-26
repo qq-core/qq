@@ -32,6 +32,20 @@ _capture(exe str,curl bool) os.Output!io|exec|limit uses io alloc:
  if curl: return os.capture([exe,"-q","--version"],4096)?
  os.capture([exe,"--version"],4096)?
 
+_clang_link(sp *pool.Pool,exe str,win bool) str uses io alloc mem:
+ use dir=fs.temp_dir_new("qq_doctor_") !_: return "probe_setup_failed"
+ defer _=fs.remove_all(dir)
+ source=pkg_cache.join_raw(sp,dir.as_str(),"probe.c")
+ output=pkg_cache.join_raw(sp,dir.as_str(),if win: "probe.exe" else: "probe")
+ fs.write_atomic(source,"#include <stdint.h>\n#include <stdio.h>\nint main(void) { return 0; }\n") !_: return "probe_setup_failed"
+ use args=vec.with_cap<str>(6)
+ args.extend_slice([exe,"-std=c11",source,"-o",output])
+ if !win&&main.default_build_target()=="native": args.push("-lm")
+ result=os.capture(args[..],65536) !_: return "link_failed"
+ if !result.ok()||!fs.is_file(output): return "link_failed"
+ size=fs.size(output) !_: return "link_failed"
+ if size==0: "link_failed" else: "ok"
+
 _probe(sp *pool.Pool,name str,win bool,version *Buf) str uses io alloc mem:
  version.clear()
  exe=if win: source_path.resolve_win_tool(sp,name) else: name
@@ -40,10 +54,7 @@ _probe(sp *pool.Pool,name str,win bool,version *Buf) str uses io alloc mem:
  banner=result.stdout.as_str()
  version.push(_version(name,banner))
  if version.len==0: return "invalid_version"
- if name=="clang":
-  // Ask the driver to plan a C11 link without compiling or writing output files.
-  plan=os.capture([exe,"-###","-std=c11","-x","c","-"],65536) !_: return "link_plan_failed"
-  if !plan.ok(): return "link_plan_failed"
+ if name=="clang": return _clang_link(sp,exe,win)
  if name=="curl":
   if !pkg_fetch.curl_ver_ok(banner): return "unsupported_version"
   lines=str.lines(banner)
@@ -62,7 +73,8 @@ _clang_hint(status str) str:
  match status:
   "ok": ""
   "unavailable": "Install Clang for native builds. For programs supported by the interpreter, try qq run -t interp <file>."
-  "link_plan_failed": "Run clang -### -std=c11 -x c - to check the driver configuration. For programs supported by the interpreter, try qq run -t interp <file>."
+  "link_failed": "Run qq build -t native <file> for the Clang error. For programs supported by the interpreter, try qq run -t interp <file>."
+  "probe_setup_failed": "Check that the temporary directory is writable, then run qq doctor again."
   _: "Check the Clang on PATH. For programs supported by the interpreter, try qq run -t interp <file>."
 
 run(st,n uint) int uses io alloc mem:
