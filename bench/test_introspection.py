@@ -13,10 +13,11 @@ from pathlib import Path
 from query_session import session
 
 
-def run(qq: Path, std: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run(qq: Path, std: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, QQ_STD=str(std))
     return subprocess.run(
         [str(qq), *args],
+        cwd=cwd,
         env=env,
         capture_output=True,
         text=True,

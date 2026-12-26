@@ -3,7 +3,6 @@
 """Check compact documentation routing for SDK symbols and literal sources."""
 
 import argparse
-from contextlib import chdir
 from pathlib import Path
 import tempfile
 
@@ -52,12 +51,11 @@ def check(qq, qqc, sdk, root):
         assert full_literal.returncode == 0 and 'literal_marker' in full_literal.stdout, full_literal
         mixed = run(compiler, local, 'doc', '--compact', 'std/route.literal', 'std/route.another')
         assert mixed.returncode == 2 and not mixed.stdout and 'use separate commands' in mixed.stderr, mixed
-        with chdir(local):
-            output = run(compiler, local, 'doc', 'route.qq', '-o', '--compact')
-            assert output.returncode == 0 and 'literal()' in (local / '--compact').read_text(), output
-            (local / '--compact').unlink()
-            conflict = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', '--compact')
-            assert conflict.returncode == 2 and not (local / '--compact').exists(), conflict
+        output = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', cwd=local)
+        assert output.returncode == 0 and 'literal()' in (local / '--compact').read_text(), output
+        (local / '--compact').unlink()
+        conflict = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', '--compact', cwd=local)
+        assert conflict.returncode == 2 and not (local / '--compact').exists(), conflict
 
 
 if __name__ == '__main__':
