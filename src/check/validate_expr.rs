@@ -10,10 +10,14 @@ impl Checker<'_> {
 
     // None reads a value. Some(NO_TY) checks a stored value without a target type.
     pub(super) fn validation_expr(&mut self, arena: &Arena, id: ExprId, vc: &mut ValidationCtx<'_>, target: Option<TyId>) -> bool {
-        self.validation_expr_inner(arena, id, vc, target) && !vc.dead
+        self.validation_expr_inner(arena, id, vc, target, false) && !vc.dead
     }
 
-    fn validation_expr_inner(&mut self, arena: &Arena, id: ExprId, vc: &mut ValidationCtx<'_>, target: Option<TyId>) -> bool {
+    pub(super) fn validation_binding_value(&mut self, arena: &Arena, id: ExprId, vc: &mut ValidationCtx<'_>, target: TyId) -> bool {
+        self.validation_expr_inner(arena, id, vc, Some(target), true) && !vc.dead
+    }
+
+    fn validation_expr_inner(&mut self, arena: &Arena, id: ExprId, vc: &mut ValidationCtx<'_>, target: Option<TyId>, inferred: bool) -> bool {
         let target = target.filter(|_| !vc.policy.skip_checks && !vc.policy.fn_has_mem);
         let (expr, span) = arena.get_expr(id);
         let control = matches!(expr, Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Catch { .. }
@@ -24,7 +28,8 @@ impl Checker<'_> {
                 && result != NO_TY && super::safety_util::contains_mut_ptr(&self.types, result, &mut Vec::new())
         }) } else { target };
         if (vc.dead || !control) && let Some(ty) = target {
-            self.const_check_value(arena, id, (ty != NO_TY).then_some(ty), &vc.facts.constants, &vc.policy);
+            let owning_bind = inferred && !vc.dead && ty == self.expr_ty[id.0 as usize] && vc.facts.is_move(ty);
+            self.const_check_value(arena, id, (ty != NO_TY).then_some(ty), &vc.facts.constants, &vc.policy, owning_bind);
         }
         match expr {
             Expr::Call { callee, args, .. } => self.validation_call(arena, id, *callee, args, vc),

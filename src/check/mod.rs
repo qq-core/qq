@@ -398,6 +398,10 @@ fn vec_buf_record<'a>(
     None
 }
 
-pub use collect::{check, check_with_opts};
+pub use collect::check_with_opts;
+
+pub fn check(program: Program, sm: &SourceMap, diags: &mut DiagBag) -> Checked {
+    check_with_opts(program, sm, diags, CheckOpts::default())
+}
 pub(crate) use reflect::is_any_type_prop;
 pub use sigs::SigsOpts;

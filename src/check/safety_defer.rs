@@ -305,6 +305,7 @@ impl Checker<'_> {
 
     pub(super) fn consume_at(&mut self, arena: &Arena, id: ExprId, site: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
         const FIELD_MOVE: &str = "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'";
+        if id == site && self.seen_e114.reports_owning_move(id.0) { return; }
         let sp = arena.get_expr(site).1;
         match arena.get_expr(id).0 {
             Expr::Ident(n) if self.is_local_expr(id) => if let Some(v) = sc.lookup(n) {

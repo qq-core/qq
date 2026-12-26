@@ -53,9 +53,28 @@ impl ConstCtx {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ConstDiagnostics(FxMap<u32, bool>);
+
+impl ConstDiagnostics {
+    pub fn contains(&self, id: &u32) -> bool { self.0.contains_key(id) }
+    pub fn insert(&mut self, id: u32) -> bool { self.insert_report(id, false) }
+    pub fn reports_owning_move(&self, id: u32) -> bool { self.0.get(&id) == Some(&true) }
+
+    fn insert_report(&mut self, id: u32, owning_move: bool) -> bool {
+        let std::collections::hash_map::Entry::Vacant(entry) = self.0.entry(id) else { return false };
+        entry.insert(owning_move);
+        true
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn emit_e114(&mut self, id: ExprId, span: Span, msg: String) {
-        if self.seen_e114.insert(id.0) { self.diags.error("E114", span, msg); }
+        self.emit_const_value_error(id, span, msg, false);
+    }
+
+    pub(super) fn emit_const_value_error(&mut self, id: ExprId, span: Span, msg: String, owning_move: bool) {
+        if self.seen_e114.insert_report(id.0, owning_move) { self.diags.error("E114", span, msg); }
     }
 
     // A block tail can be a statement even when its enclosing branch produces a value.

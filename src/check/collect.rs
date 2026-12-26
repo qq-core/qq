@@ -66,7 +66,7 @@ pub(super) struct Checker<'a> {
     pub header_ends: Vec<(u32, u32)>,
     pub excluded: FxMap<FnId, ErrSet>,
     pub dirty: Vec<bool>,
-    pub seen_e114: FxSet<u32>,
+    pub seen_e114: super::validate_const::ConstDiagnostics,
     pub reported_cycles: FxSet<TypeNode>,
     pub rejected_consts: FxMap<usize, FxSet<String>>,
     pub reported_gen_sigs: FxSet<(usize, String)>,
@@ -104,9 +104,6 @@ pub(super) struct Checker<'a> {
     pub warn_leaks: bool, pub freestanding: bool, pub stack_limit: Option<u64>, pub legacy_safety_runs: u32,
     pub sm: &'a SourceMap, pub diags: &'a mut DiagBag,
 }
-pub fn check(program: Program, sm: &SourceMap, diags: &mut DiagBag) -> Checked {
-    check_with_opts(program, sm, diags, CheckOpts::default())
-}
 pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: CheckOpts) -> Checked {
     let Program { mut arena, mut modules } = program;
     let nm = modules.len();
@@ -125,7 +122,9 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
         mono_fns: FxMap::default(), mono_methods: FxMap::default(), mono_enum_methods: FxMap::default(), lambda_fns: FxMap::default(), fn_captures: FxMap::default(), closure_capture_arena: FxMap::default(), closure_capture_borrows: FxMap::default(), closure_capture_intra: FxMap::default(), tuple_map: FxMap::default(), fn_type_subst: FxMap::default(),
         owned: Default::default(), erased: Default::default(), fn_values: Default::default(), closure_bounds: Default::default(), header_ends: Vec::new(), excluded: FxMap::default(),
         pending_mono: Vec::new(), pending_iter_desugar: Vec::new(), pending_vec_lit: Vec::new(), callers: Vec::new(), callbacks: Default::default(), eff_callees: Vec::new(), type_only: FxMap::default(), dirty: Vec::new(),
-        seen_e114: FxSet::default(), reported_cycles: FxSet::default(), reported_gen_sigs: FxSet::default(), mono_depth: 0, mono_limit_hit: false, fn_mono_depth: FxMap::default(), fn_inst_span: FxMap::default(), cur_inst_span: None, ty_mono_depth: FxMap::default(),
+        seen_e114: Default::default(), reported_cycles: FxSet::default(), reported_gen_sigs: FxSet::default(),
+        mono_depth: 0, mono_limit_hit: false, fn_mono_depth: FxMap::default(),
+        fn_inst_span: FxMap::default(), cur_inst_span: None, ty_mono_depth: FxMap::default(),
         rejected_consts: FxMap::default(),
         expr_ty: Vec::new(), expr_has_err: Vec::new(), expr_err: FxMap::default(),
         expr_res: FxMap::default(), call_arg_order: HashMap::new(),

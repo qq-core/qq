@@ -164,10 +164,11 @@ impl Checker<'_> {
                     let store = matches!(op, AssignOp::Set | AssignOp::QQ) && !matches!(place, Expr::Ident(n) if n == "_");
                     let dest = store.then_some(ty);
                     if let Expr::Ident(name) = place {
-                        let rhs_live = self.validation_expr(arena, *value, vc, dest);
+                        let inferred = *op == AssignOp::Set && store && self.is_local_expr(*target) && !vc.policy.bound(name);
+                        let rhs_live = if inferred { self.validation_binding_value(arena, *value, vc, ty) }
+                            else { self.validation_expr(arena, *value, vc, dest) };
                         live = *op == AssignOp::QQ || rhs_live;
-                        if *op == AssignOp::Set && name != "_" && matches!(self.expr_res.get(target), Some(ExprRes::Local(_)))
-                            && !vc.policy.bound(name) {
+                        if inferred {
                             self.validation_slot(vc, ty);
                             vc.policy.bind(name, false);
                         }

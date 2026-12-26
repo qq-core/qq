@@ -1,6 +1,6 @@
 /// Borrow analysis, ownership and cleanup planning.
 
-import ast.*; import safety_borrow.*; import safety_state.*; import safety_store.*; import safety_view.*
+import ast.*; import safety_borrow.*; import safety_state.*; import safety_store.*; import safety_view.*; import validate_const
 _bump_loc(n *uint, v uint) { if v != NO && v + 1 > *n: *n = v + 1 }
 
 _glob_nloc_if(sm *tys.Sema, id uint, n *uint):
@@ -198,6 +198,7 @@ check_index_arg(sc *SCtx, base, idx uint, st *State) bool uses alloc mem io: dro
 
 consume_place(sc *SCtx, site uint, st *State, ret_field bool=false) uses alloc mem io:
  id=if ret_field: drop_plan.return_source(sc,st,site) else: site
+ if id==site && validate_const.owner_move_reported(sc.sm,id): return
  sm = sc.sm; ex = &sm.ctx.exprs[id]; k = ex.kind; ei = &sm.einfo[id]; rk = ei.rk; fi = ex.file; ln = ex.line; col = ex.col
  if k == EK_IDENT && rk == tys.RK_LOCAL:
   v = ei.r1; et = ei.ty

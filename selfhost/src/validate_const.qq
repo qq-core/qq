@@ -35,8 +35,14 @@ _readonly(ids const *Vec<uint>,lid uint) bool:
  while i>0 { i--; if ids[i]==lid: return true }
  false
 
-error(sm *Sema,id,fi,ln,col uint,msg str) uses alloc mem io:
- if safety_util.set_has_add(&sm.seen_e114,id): err_code(sm.ctx,"E114",fi,ln,col,msg)
+OWNER_MOVE=2
+
+owner_move_reported(sm const *Sema,id uint) bool: (sm.seen_e114.get(id)??0)==OWNER_MOVE
+
+error(sm *Sema,id,fi,ln,col uint,msg str,owning_move bool=false) uses alloc mem io:
+ if sm.seen_e114.has(id): return
+ sm.seen_e114.set(id,if owning_move: OWNER_MOVE else: 1)
+ err_code(sm.ctx,"E114",fi,ln,col,msg)
 
 _tail(sm *Sema,s,n uint,facts const *ConstFacts,cx const *ConstCtx) bool uses alloc mem:
  if n==0: return false

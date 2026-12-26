@@ -3,20 +3,22 @@ import ast.*; import tys.*; import validate; import validate_const; import valid
 import safety_util; import safety_flags
 
 // A storing expression checks const policy. NO leaves its target type unconstrained.
-expr(sm *Sema,id uint,vc *validate.Ctx,target uint=NO,storing bool=false) bool uses alloc mem io:
+expr(sm *Sema,id uint,vc *validate.Ctx,target uint=NO,storing bool=false,inferred bool=false) bool uses alloc mem io:
  if id==NO: return !vc.dead
  k=sm.ctx.exprs[id].kind
  if k<=EK_NONE || (!storing && k<=EK_DOTIDENT): return !vc.dead
- _expr(sm,id,k,vc,target,storing) && !vc.dead
+ _expr(sm,id,k,vc,target,storing,inferred) && !vc.dead
 
-_expr(sm *Sema,id,k uint,vc *validate.Ctx,target uint,storing bool) bool uses alloc mem io:
+_expr(sm *Sema,id,k uint,vc *validate.Ctx,target uint,storing,inferred bool) bool uses alloc mem io:
  if vc.policy.skip_checks || vc.policy.fn_has_mem: storing=false
  if storing:
   control=k in EK_IF,EK_MATCH,EK_CATCH,EK_COALESCE,EK_TRY,EK_CAST,EK_TRUST
   if control:
    ty=sm.einfo[id].ty
    if (target!=NO && !safety_util.contains_mut_ptr0(sm,target)) || ty==NO || !safety_util.contains_mut_ptr0(sm,ty): storing=false
-  if storing && (vc.dead || !control): validate_const_value.check_value(sm,id,target,&vc.facts.constants,&vc.policy)
+  if storing && (vc.dead || !control):
+   owning_bind=inferred && !vc.dead && target==sm.einfo[id].ty && vc.facts.is_move(target)
+   validate_const_value.check_value(sm,id,target,&vc.facts.constants,&vc.policy,owning_bind)
  // Only the outer projection stores a value. Its base may still contain a call or a block.
  while true:
   if k<=EK_DOTIDENT || k==EK_LAMBDA: return true

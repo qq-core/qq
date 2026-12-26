@@ -17,18 +17,18 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn const_check_value(&mut self, arena: &Arena, id: ExprId, target_ty: Option<TyId>, facts: &ConstFacts, cx: &ConstCtx) {
+    pub(super) fn const_check_value(&mut self, arena: &Arena, id: ExprId, target_ty: Option<TyId>, facts: &ConstFacts, cx: &ConstCtx, owning_bind: bool) {
         if cx.skip_checks || cx.fn_has_mem { return; }
         if let Some(tt) = target_ty && tt != NO_TY && !contains_mut_ptr(&self.types, tt, &mut Vec::new()) { return; }
         let ty = self.expr_ty[id.0 as usize];
         if ty == NO_TY || !contains_mut_ptr(&self.types, ty, &mut Vec::new()) { return; }
         match arena.get_expr(id).0 {
             Expr::Coalesce { lhs, rhs } => {
-                self.const_check_value(arena, *lhs, target_ty, facts, cx);
-                self.const_check_value(arena, *rhs, target_ty, facts, cx);
+                self.const_check_value(arena, *lhs, target_ty, facts, cx, false);
+                self.const_check_value(arena, *rhs, target_ty, facts, cx, false);
             }
-            Expr::Try(inner) => self.const_check_value(arena, *inner, target_ty, facts, cx),
-            Expr::Cast { inner, .. } => self.const_check_value(arena, *inner, Some(ty), facts, cx),
+            Expr::Try(inner) => self.const_check_value(arena, *inner, target_ty, facts, cx, false),
+            Expr::Cast { inner, .. } => self.const_check_value(arena, *inner, Some(ty), facts, cx, false),
             Expr::IfExpr { then_body, elifs, else_body, .. } => {
                 for body in [then_body.as_slice(), else_body.as_slice()].into_iter().chain(elifs.iter().map(|(_, _, body)| body.as_slice())) {
                     self.const_check_tail(arena, body, target_ty, facts, cx);
@@ -38,14 +38,23 @@ impl Checker<'_> {
                 self.const_check_tail(arena, &arm.body, target_ty, facts, cx);
             },
             Expr::Catch { inner, arms, .. } => {
-                self.const_check_value(arena, *inner, target_ty, facts, cx);
+                self.const_check_value(arena, *inner, target_ty, facts, cx, false);
                 for arm in arms { self.const_check_tail(arena, &arm.body, target_ty, facts, cx); }
             }
             _ if self.const_rooted(arena, id, facts, cx) => {
-                let msg = if matches!(self.types.get(ty), Ty::Closure { .. }) {
+                let buf_field = owning_bind
+                    && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
+                    && matches!(self.types.get(ty), Ty::Struct(sid) if self.is_str_buf(*sid));
+                let owning_move = buf_field
+                    || (owning_bind && matches!(arena.get_expr(id).0, Expr::Index { .. } | Expr::Deref(_)));
+                let msg = if buf_field {
+                    "cannot move 'str.Buf' from 'const' storage. Borrow with '.as_str()' and keep the owner alive"
+                } else if owning_move {
+                    "cannot move an owning value out of 'const' storage. For read-only access, borrow it with '&'"
+                } else if matches!(self.types.get(ty), Ty::Closure { .. }) {
                     "cannot use a closure from 'const' storage, use 'fn' for noncapturing callbacks"
                 } else { "cannot copy mutable pointer or slice out of 'const' target" };
-                self.emit_e114(id, arena.get_expr(id).1, msg.into());
+                self.emit_const_value_error(id, arena.get_expr(id).1, msg.into(), owning_move);
             }
             _ => {}
         }
@@ -53,7 +62,7 @@ impl Checker<'_> {
 
     pub(super) fn const_check_tail(&mut self, arena: &Arena, body: &[StmtId], target_ty: Option<TyId>, facts: &ConstFacts, cx: &ConstCtx) {
         if let Some(&sid) = body.last() && let Stmt::Expr(id) = arena.get_stmt(sid).0 {
-            self.const_check_value(arena, *id, target_ty, facts, cx);
+            self.const_check_value(arena, *id, target_ty, facts, cx, false);
         }
     }
 
@@ -61,7 +70,7 @@ impl Checker<'_> {
         if cx.skip_checks || cx.fn_has_mem || bind_ty == NO_TY || !contains_mut_ptr(&self.types, bind_ty, &mut Vec::new()) { return; }
         if self.const_rooted(arena, scrut, facts, cx) {
             self.emit_e114(scrut, arena.get_expr(scrut).1, "cannot copy mutable pointer or slice out of 'const' target".into());
-        } else { self.const_check_value(arena, scrut, None, facts, cx); }
+        } else { self.const_check_value(arena, scrut, None, facts, cx, false); }
     }
 
     pub(super) fn const_check_for(&mut self, arena: &Arena, iter: ExprId, elem_ty: TyId, span: Span, facts: &ConstFacts, cx: &ConstCtx) {

@@ -126,9 +126,10 @@ block(sm *Sema,s,n uint,vc *Ctx,target uint=NO,storing bool=false) bool uses all
    te=&sm.ctx.exprs[a]; ident=te.kind==EK_IDENT
    store=(b in AO_SET,AO_QQ) && !(ident && te.s=="_"); target_ty=sm.einfo[a].ty
    if ident:
-    rhs_live=validate_expr.expr(sm,c,vc,target_ty,store)
+    inferred=is_new && store && b==AO_SET && sm.einfo[a].rk==RK_LOCAL
+    rhs_live=validate_expr.expr(sm,c,vc,target_ty,store,inferred)
     live=b==AO_QQ || rhs_live
-    if is_new && store && b==AO_SET && sm.einfo[a].rk==RK_LOCAL: _slot(sm,vc,target_ty)
+    if inferred: _slot(sm,vc,target_ty)
    else:
     // Reserve computed addresses first. A present optional skips its right side.
     if b==AO_QQ || reserve.target_first(sm,safety_util.indirect_target(sm,a)):
