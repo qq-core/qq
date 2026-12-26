@@ -5,11 +5,13 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import select
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 from direct_host import direct_runner
 
@@ -34,6 +36,10 @@ main() int uses io net:
  c=net.connect("127.0.0.1",p) !net: return 42
  // Wait until connect finishes before the harness resets the peer.
  _=c.write_some("!") !net: return 44
+ local=tcp_local_port(c.fd)
+ if local<=0: return 45
+ print_u(local as uint)
+ io.flush()
  // Consume the reset so the next writes reach EPIPE.
  buf byte[1]; _=c.read_into(buf[..]) !net: 0
  _=c.write_some("x") !net: 0
@@ -52,6 +58,38 @@ main() int uses io alloc:
  out=os.capture(a) !_ { return 41 }
  if out.code==-13: 15 else: out.code
 '''
+
+
+def child_port(child, cmd):
+    deadline = time.monotonic() + 10
+    line = b""
+    while len(line) < 6 and not line.endswith(b"\n"):
+        ready, _, _ = select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))
+        if not ready:
+            break
+        char = os.read(child.stdout.fileno(), 1)
+        if not char:
+            break
+        line += char
+    port = int(line) if line.endswith(b"\n") and line[:-1].isdigit() else 0
+    assert 0 < port <= 65535, (cmd, "invalid child TCP port", line, child.poll())
+    return port
+
+
+def reset_child_peer(listener, port, cmd):
+    deadline = time.monotonic() + 10
+    while (remaining := deadline - time.monotonic()) > 0:
+        listener.settimeout(remaining)
+        peer, address = listener.accept()
+        with peer:
+            if address[1] != port:
+                continue
+            peer.settimeout(10)
+            data = peer.recv(1)
+            assert data == b"!", (cmd, address, data)
+            peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        return
+    raise AssertionError((cmd, "missing child peer", port))
 
 
 def check(cmd):
@@ -75,16 +113,11 @@ def check(cmd):
             assert src.read() == b"a" * cap
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        listener.settimeout(10)
+        listener.listen()
         with subprocess.Popen([*cmd, str(listener.getsockname()[1])], stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as child:
             try:
-                peer, _ = listener.accept()
-                with peer:
-                    peer.settimeout(10)
-                    assert peer.recv(1) == b"!", cmd
-                    peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                reset_child_peer(listener, child_port(child, cmd), cmd)
                 out, err = child.communicate(timeout=10)
                 assert (child.returncode, out, err) == (24, b"", b""), (cmd, child.returncode, out, err)
             finally:
