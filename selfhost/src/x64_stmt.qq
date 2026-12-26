@@ -155,15 +155,17 @@ _emit_return(g *XGen, eid uint):
  f = g.sm.fns[g.cur_fn]
  if !g.debug && eid != NO && x64_tco.try_emit_tco(g, eid): return
  if eid != NO && f.ret != tys.T_VOID:
-  if is_scalar(g.sm, f.ret) && g.clean.len == 0 && !g.con.has_ens(g.cur_fn, f.ens_n, g.release, g.unchecked):
+  scalar = is_scalar(g.sm, f.ret)
+  if scalar && g.clean.len == 0 && !g.con.has_ens(g.cur_fn, f.ens_n, g.release, g.unchecked):
    x64_expr.emit_coerce(g, eid, f.ret, 0)
    if g.tco_acc_reg != 0 { g.a.add(RAX, g.tco_acc_reg); norm_reg(g, RAX, f.ret) }
    if f.fallible: g.a.mov_ri64(RDX, 0)
    emit_epilog(g); return
+  if !scalar && x64_ret_copy.try_emit(g, eid, &f): return
   rs = if f.ret_lid != NO && g.con.has_ens(g.cur_fn, f.ens_n, g.release, g.unchecked): g.loc_off[f.ret_lid] else: alloc_tmp_ty(g, f.ret)
   sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, eid)
-  x64_expr.emit_coerce(g, eid, f.ret, if is_scalar(g.sm, f.ret): 0 else: rs)
-  if is_scalar(g.sm, f.ret): st_fp_scalar(g, RAX, rs, f.ret)
+  x64_expr.emit_coerce(g, eid, f.ret, if scalar: 0 else: rs)
+  if scalar: st_fp_scalar(g, RAX, rs, f.ret)
   _finish_ret_slot(g, rs, sk)
  else:
   if eid != NO: x64_expr.emit_val(g, eid, 0)
