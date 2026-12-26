@@ -3,10 +3,6 @@ import re
 
 
 SCFG_CODES = frozenset({"E122", "E123", "E130", "E132", "E134"})
-FRONTEND_DIAGNOSTICS = frozenset({
-    ("E122", "OwnedFn invocation cannot store a reference to its environment in a global"),
-    ("E122", "OwnedFn cleanup cannot store a reference to its environment in a global"),
-})
 
 
 class GateError(ValueError):
@@ -78,9 +74,8 @@ def check_report(data, returncode, require_solver_work=False):
     if marker["frontend_ok"]:
         if require_solver_work and not (marker["fns_checked"] or marker["globals_checked"]):
             raise GateError("source has no SCFG solver work")
-    else:
-        if not errors or any(row["code"] in SCFG_CODES and (row["code"], row["msg"]) not in FRONTEND_DIAGNOSTICS for row in errors):
-            raise GateError("frontend rejection lacks an independent frontend diagnostic")
+    elif not errors or any(row["code"] in SCFG_CODES for row in errors):
+        raise GateError("frontend rejection requires only frontend diagnostics")
     return diagnostics
 
 

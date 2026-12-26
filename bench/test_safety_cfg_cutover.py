@@ -159,7 +159,7 @@ class CutoverEvidenceTests(unittest.TestCase):
             data = report(ok=False, frontend_ok=False)
             data["errors"] = [diagnostic(code)]
             self.assertEqual(gate.check_report(data, 1), data["errors"])
-        for code in gate.SCFG_CODES - {"E122"}:
+        for code in gate.SCFG_CODES:
             data = report(ok=False, frontend_ok=False)
             data["errors"] = [diagnostic(code)]
             with self.subTest(code=code), self.assertRaises(gate.GateError):
@@ -172,14 +172,11 @@ class CutoverEvidenceTests(unittest.TestCase):
             with self.subTest(group=group), self.assertRaises(gate.GateError):
                 gate.check_report(data, 1)
 
-    def test_only_erased_retention_e122_is_frontend_only(self):
-        for phase in ("invocation", "cleanup"):
+    def test_frontend_error_cannot_mask_owned_fn_retention(self):
+        for msg in ("OwnedFn invocation cannot store or return a reference to its environment",
+                    "OwnedFn cleanup cannot store a reference to its environment in a global"):
             data = report(ok=False, frontend_ok=False)
-            data["errors"] = [diagnostic("E122", msg=f"OwnedFn {phase} cannot store a reference to its environment in a global")]
-            self.assertEqual(gate.check_report(data, 1), data["errors"])
-        for msg in ("unrelated E122", "cannot keep a view of a temporary owner beyond the call"):
-            data = report(ok=False, frontend_ok=False)
-            data["errors"] = [diagnostic("E122", msg=msg)]
+            data["errors"] = [diagnostic("E108"), diagnostic("E122", msg=msg)]
             with self.subTest(msg=msg), self.assertRaises(gate.GateError):
                 gate.check_report(data, 1)
 
