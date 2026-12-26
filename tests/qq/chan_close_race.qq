@@ -1,0 +1,67 @@
+import std/sync
+
+struct _DropItem:
+ drops uint
+
+_DropItem.close() uses mem sync:
+ trust {_=(drops as *sync.Atomic).inc()}
+
+struct _ChanCloseRace:
+ ch *sync.Chan<_DropItem>
+ ready *sync.Atomic
+ go *sync.Atomic
+ done *sync.Atomic
+ drops *sync.Atomic
+
+_close_worker(raw uint) uses alloc mem sync:
+ a=raw as *_ChanCloseRace
+ _=a.ready.inc()
+ while a.go.load()==0: _=0
+ a.ch.close()
+ _=a.done.inc()
+
+_send_worker(raw uint) uses mem sync:
+ a=raw as *_ChanCloseRace
+ _=a.ready.inc()
+ while a.go.load()==0: _=0
+ _=a.ch.try_send(_DropItem{drops=a.drops as uint})
+
+test "concurrent Chan.close has one teardown owner and drops unread items once":
+ for _..16:
+  drops=sync.atomic(0)
+  ready=sync.atomic(0)
+  go=sync.atomic(0)
+  done=sync.atomic(0)
+  ch=sync.chan<_DropItem>(4)
+  assert(ch.try_send(_DropItem{drops=(&drops) as uint}))
+  assert(ch.try_send(_DropItem{drops=(&drops) as uint}))
+  a=_ChanCloseRace{ch=&ch ready=&ready go=&go done=&done drops=&drops}
+  t0=sync.spawn(_close_worker,(&a) as uint)?
+  t1=sync.spawn(_close_worker,(&a) as uint)?
+  while ready.load() < 2: _=0
+  go.store(1)
+  ch.close()
+  _=t0.join()
+  _=t1.join()
+  assert(done.load()==2)
+  assert(drops.load()==2)
+
+test "concurrent Chan.close with concurrent sender":
+ for _..8:
+  drops=sync.atomic(0)
+  ready=sync.atomic(0)
+  go=sync.atomic(0)
+  done=sync.atomic(0)
+  ch=sync.chan<_DropItem>(2)
+  a=_ChanCloseRace{ch=&ch ready=&ready go=&go done=&done drops=&drops}
+  t0=sync.spawn(_close_worker,(&a) as uint)?
+  t1=sync.spawn(_close_worker,(&a) as uint)?
+  ts=sync.spawn(_send_worker,(&a) as uint)?
+  while ready.load() < 3: _=0
+  go.store(1)
+  _=t0.join()
+  _=t1.join()
+  _=ts.join()
+  assert(done.load()==2)
+  assert(drops.load()==1)
+  ch.close()

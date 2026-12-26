@@ -236,7 +236,7 @@ struct Chan<T>:
  _p3 byte[120]
  wait_full Atomic
  _p4 byte[120]
- ops Atomic
+ ops,closing Atomic
  mu Mutex
  not_empty,not_full Cond
 
@@ -246,7 +246,7 @@ chan<T>(cap uint) Chan<T> uses alloc sync:
  if c>((~_CLOSED_BIT)/_CSlot<T>.size): vec.oom()
  sl=trust { s=alloc(c*_CSlot<T>.size) as *_CSlot<T>; for i..c { s[i].seq=atomic(i<<1) }; s }
  mk=if (c&(c-1))==0: c-1 else: _NO_MASK
- Chan<T>{slots=sl cap=c mask=mk head=atomic(0) tail=atomic(0) wait_empty=atomic(0) wait_full=atomic(0) ops=atomic(0) mu=mutex() not_empty=cond() not_full=cond()}
+ Chan<T>{slots=sl cap=c mask=mk head=atomic(0) tail=atomic(0) wait_empty=atomic(0) wait_full=atomic(0) ops=atomic(0) closing=atomic(0) mu=mutex() not_empty=cond() not_full=cond()}
 
 /// Estimates the number of queued values, capped at channel capacity.
 Chan<T>.len_approx() uint uses sync:
@@ -355,7 +355,7 @@ Chan<T>.shutdown() uses sync:
 
 /// Waits for active operations to drain, drops unread values, and frees storage.
 Chan<T>.close() uses alloc sync:
- if !mu._live(): return
+ if !_begin_close(&closing,&mu): return
  raw.seal(&ops._v); raw.seal(&tail._v)
  mu.lock(); not_empty.broadcast(); not_full.broadcast()
  _drain(&ops,&mu,&not_full)
@@ -366,7 +366,7 @@ Chan<T>.close() uses alloc sync:
    if sl.seq.load()==(h<<1)+1: sl.val.drop_live()
    h++
  raw.dispose(&slots)
- mu.unlock(); not_empty.close(); not_full.close(); mu.close()
+ mu.unlock(); not_empty.close(); not_full.close(); mu.close(); closing.store(2)
 
 struct Job: f fn(uint), arg uint
 /// Pool calls share a stable close gate. Keep the handle alive during calls.
