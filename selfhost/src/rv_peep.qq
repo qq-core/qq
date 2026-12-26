@@ -49,7 +49,7 @@ _cfg_opt(ws *word, tgt *uint, is_tgt *byte, is_fix const *byte, n uint) bool use
   if op == 0x63 && is_fix[i] == 0:
    t = tgt[i]; nl = next_live(ws, n, i)
    if t == nl { ws[i] = PDEAD; chg = true; continue }
-   if nl < n && is_tgt[nl] == 0 && is_fix[nl] == 0 && is_j(ws[nl] as uint) && t == next_live(ws, n, nl):
+   if nl<n&&is_j(ws[nl] as uint)&&next_local(ws,is_tgt,is_fix,n,i)==nl&&t==next_live(ws,n,nl):
     tj = tgt[nl]; while tj < n && ws[tj] == PDEAD { tj++ }
     diff = ((tj as int) - (i as int)) * 4
     if diff >= -4096 && diff <= 4094:
@@ -162,7 +162,7 @@ _local_peep(ws *word, tgt const *uint, is_tgt, is_fix const *byte, n uint, rv64 
   w = ws[i] as uint; op = w & 0x7f; rd = (w >> 7) & 31; f3 = (w >> 12) & 7; rs1 = (w >> 15) & 31
   // Each rewrite consumes an integer result in the next live instruction.
   if rd == 0 || !(op in 0x03,0x13,0x1b,0x33,0x3b,0x37): continue
-  j = next_live(ws, n, i); if j >= n || is_tgt[j] != 0 || is_fix[j] != 0: continue
+  j=next_local(ws,is_tgt,is_fix,n,i);if j==n: continue
   wj = ws[j] as uint; opj = wj & 0x7f; rdj = (wj >> 7) & 31; f3j = (wj >> 12) & 7; rs1j = (wj >> 15) & 31; rs2j = (wj >> 20) & 31
   // Immediate bits can match rs2. Each rule still checks the operand format.
   if rs1j != rd && rs2j != rd: continue
@@ -174,8 +174,8 @@ _local_peep(ws *word, tgt const *uint, is_tgt, is_fix const *byte, n uint, rv64 
   if op == 0x03 && rd == rdj && rd == rs1j:
    if f3 == 4 && opj == 0x13 && f3j == 7 && imm_i(wj) == 0xff { ws[j] = PDEAD; chg = true; continue }
    if rv64 && opj == 0x13 && f3j == 1 && wj >> 26 == 0 && (wj >> 20) <= rv_bits.load_zeros(f3):
-    k = next_live(ws, n, j)
-    if k < n && is_tgt[k] == 0 && is_fix[k] == 0 && ws[k] == enc_i(0x13, rd, 5, rd, (wj >> 20) as int) as word:
+    k=next_local(ws,is_tgt,is_fix,n,j)
+    if k<n&&ws[k]==enc_i(0x13,rd,5,rd,(wj>>20) as int) as word:
      ws[j] = PDEAD; ws[k] = PDEAD; chg = true; continue
   if op == 0x13 && rd == rdj && rd == rs1j:
    if f3 == 7 && opj == 0x13 && f3j == 7:
@@ -199,8 +199,8 @@ _local_peep(ws *word, tgt const *uint, is_tgt, is_fix const *byte, n uint, rv64 
   if op == 0x13 && f3 == 1 && opj == 0x13 && f3j == 5 && rs1j == rd && rdj != 0:
    sh = (w >> 20) & (wbits - 1)
    if ((wj >> 20) & (wbits - 1)) == sh:
-    k = next_live(ws, n, j)
-    if k < n && is_tgt[k] == 0 && is_fix[k] == 0:
+    k=next_local(ws,is_tgt,is_fix,n,j)
+    if k<n:
      wk = ws[k] as uint; f3k = (wk >> 12) & 7; rs1k = (wk >> 15) & 31; rs2k = (wk >> 20) & 31
      if (wk & 0x7f) == 0x23 && rs2k == rdj && rs1k != rdj && (rdj == rd || reg_dead_after(ws, tgt, is_fix, n, k, rd, 0)) && reg_dead_after(ws, tgt, is_fix, n, next_live(ws, n, k), rdj, 0):
       if (f3k == 0 && sh <= wbits - 8) || (f3k == 1 && sh <= wbits - 16) || (rv64 && f3k == 2 && sh <= 32):
@@ -246,12 +246,12 @@ _local_peep(ws *word, tgt const *uint, is_tgt, is_fix const *byte, n uint, rv64 
    lo = imm_i(wj)
    // ADDIW wraps INT32_MIN plus a negative low part back to a positive offset.
    if rv64 && opj == 0x1b && (w >> 12) == 0x80000 && lo < 0: continue
-   k = next_live(ws, n, j)
-   if k < n && is_tgt[k] == 0 && is_fix[k] == 0:
+   k=next_local(ws,is_tgt,is_fix,n,j)
+   if k<n:
     wk = ws[k] as uint; rdk = (wk >> 7) & 31; s1k = (wk >> 15) & 31; s2k = (wk >> 20) & 31
     if (wk & 0x7f) == 0x33 && ((wk >> 12) & 7) == 0 && (wk >> 25) == 0 && rdk != 0 && (s1k == rd || s2k == rd) && s1k != s2k:
-     m = next_live(ws, n, k)
-     if m < n && is_tgt[m] == 0 && is_fix[m] == 0 && (rdk == rd || reg_dead_after(ws, tgt, is_fix, n, m, rd, 0)):
+     m=next_local(ws,is_tgt,is_fix,n,k)
+     if m<n&&(rdk==rd||reg_dead_after(ws,tgt,is_fix,n,m,rd,0)):
       wm_ = ws[m] as uint; opm = wm_ & 0x7f; f3m = (wm_ >> 12) & 7; rdm = (wm_ >> 7) & 31; s1m = (wm_ >> 15) & 31; s2m = (wm_ >> 20) & 31
       if (opm == 0x03 || opm == 0x07) && s1m == rdk:
        sum = lo + imm_i(wm_)

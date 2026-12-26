@@ -62,7 +62,18 @@ check_far(index uint, present, take bool) uint uses state:
  drops = 10*drops + 9
  data[index] as uint
 
+// Keep the callee separate so that the join is reached from each arm.
+apply(f fn(uint,bool) uint,n uint,flag bool) uint: f(n,flag)
+frame_size(n uint,mask bool) uint:
+ h=if n<126: 2 elif n<=65535: 4 else: 10
+ 1+h+n+4*(mask as uint)
+bits(n uint,flag bool) uint:
+ h=match n {0: 7,8: 12,_: 16}
+ (h<<1)+(flag as uint)
+
 main() int uses io state panic:
+ assert(apply(frame_size,0,false)==3&&apply(frame_size,126,true)==135&&apply(frame_size,65536,false)==65547)
+ assert(apply(bits,0,false)==14&&apply(bits,8,false)==24&&apply(bits,9,true)==33)
  assert(choose(0) == 0 && trace == 1)
  trace = 0
  assert(choose(1) == -257 && trace == 12)

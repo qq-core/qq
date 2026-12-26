@@ -68,6 +68,15 @@ is_mv(w uint) bool: (w & 0x7f) == 0x13 && ((w >> 12) & 7) == 0 && imm_i(w) == 0
 is_j(w uint) bool: (w & 0x7f) == 0x6f && ((w >> 7) & 31) == 0
 is_tmp(r uint) bool: (r >= T0 && r <= T2) || (r >= T3 && r <= T6)
 next_live(ws const *word, n, i uint) uint uses mem { k = i + 1; while k < n && ws[k] == PDEAD { k++ }; k }
+// A removed instruction may still be a branch target until the next retarget pass.
+// Stop at every such boundary before combining instructions from the same block.
+pkg next_local(ws const *word,target,fix const *byte,n,i uint) uint uses mem:
+ j=i+1
+ while j<n&&target[j]==0&&fix[j]==0:
+  if ws[j]!=PDEAD: return j
+  j++
+ n
+
 pnorm(v uint, rv64 bool) uint { if rv64: v else { s int = v as i32; s as uint } }
 
 gpr_rw(w uint) (uint, uint):

@@ -88,19 +88,19 @@ pkg starts_li(w uint) bool:
  if ((w >> 7) & 31) == 0: return false
  (w & 0x7f) == 0x37 || ((w & 0x7f) == 0x13 && ((w >> 12) & 255) == 0)
 
-// Decode within a single basic block. Return value, last word, count and next live word.
+// Return the value, last word, count and next local word, or n at a block boundary.
 pkg read_li(ws const *word, target, fix const *byte, n, i uint, rv64 bool) (uint, uint, uint, uint) uses mem:
  w = ws[i] as uint; rd = (w >> 7) & 31
  // Both RV32 and RV64 sign-extend the 32-bit LUI result, even without a trailing ADDIW.
  upper int = (w & 0xfffff000) as i32
  c = (if (w & 0x7f) == 0x37: upper else: imm_i(w)) as uint
- end = i; count = 1; k = next_live(ws, n, i)
- while k < n && target[k] == 0 && fix[k] == 0:
+ end=i;count=1;k=next_local(ws,target,fix,n,i)
+ while k<n:
   ins = ws[k] as uint
   if ((ins >> 7) & 31) != rd || ((ins >> 15) & 31) != rd: break
   ok, val = _step(ins, c, rv64)
   if !ok: break
-  c = val; end = k; count++; k = next_live(ws, n, k)
+  c=val;end=k;count++;k=next_local(ws,target,fix,n,k)
  (c, end, count, k)
 
 // Zero means the second constant cannot be derived with one nonzero shift.
@@ -124,7 +124,7 @@ _reuse_end(ws const *word, target, fix const *byte, n, start, rd, c uint, rv64 b
   elif starts_li(w):
    val, _, count, _ = read_li(ws, target, fix, n, q, rv64)
    if count >= 4 && (val == c || _shift(c, val, rv64) != 0): return redef
-  q = next_live(ws, n, q)
+  q=next_local(ws,target,fix,n,q)
  0
 
 // Payloads only matter while their register bit is set. Branches can clear all facts in O(1).
@@ -205,8 +205,8 @@ _lvn_pass(ws *word, is_tgt, fp const *byte, n uint, rv64 bool, fn_u *uint) bool:
   if is_mv(w) && rd == rs1 { ws[i] = PDEAD; chg = true; i++; continue }
   // 2. 2-instruction address CSE: (slli rd, rx, sh; add rd, base, rd) or (lui rd, hi; add rd, base, rd)
   if ((op == 0x13 && f3 == 1 && rd != 0 && rd != rs1) || (op == 0x37 && rd != 0)):
-   j = next_live(ws, n, i)
-   if j < n && is_tgt[j] == 0 && fp[j] == 0:
+   j=next_local(ws,is_tgt,fp,n,i)
+   if j<n:
     wj = ws[j] as uint
     if (wj & 0x7f) == 0x33 && ((wj >> 12) & 7) == 0 && (wj >> 25) == 0 && ((wj >> 7) & 31) == rd:
      s1 = (wj >> 15) & 31; s2 = (wj >> 20) & 31
