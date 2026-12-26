@@ -1,0 +1,61 @@
+import ast
+import bk_util
+import chk
+import lex
+import prs
+import tys
+import std/str
+
+test "branch-local array views keep storage on both sides of local 64":
+ use src=str.buf_new()
+ src.push("pick(b bool) uint:\n s str=\"x\"\n")
+ for i..61:
+  src.push(" p")
+  src.push_u64(i)
+  src.push("=0\n")
+ src.push(" if b { x=[65 as byte]; s=x }\n else { y=[66 as byte]; s=y[..] }\n s[0] as uint\n")
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="array.qq" src=src.as_str()})
+ tokens=lex.lex_vec(&ctx,0,src.as_str())
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check_ex(&ctx,false,false,false,0,true)
+ assert(ctx.errs==0)
+ found=false
+ for f in sm.fns:
+  if f.name!="pick": continue
+  found=true
+  assert(f.frame_masks!=0)
+  assert(sm.tids[f.frame_masks-1]==1<<63)
+  assert(sm.tids[f.frame_masks]==1)
+ assert(found)
+
+const _VIEWS=r"struct Data: n uint
+struct View: p const *Data
+Data.view() View: View{p=self}
+make(n uint) Data: Data{n}
+length(s str) uint: s.len
+main():
+ d=Data{7}
+ v=d.view()
+ if d.n==7: v=make(42).view()
+ assert(v.p.n==42 && length([65 as byte])==1)
+"
+
+test "a retained receiver needs a frame slot while a scalar call consumes its array":
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="receiver.qq" src=_VIEWS})
+ tokens=lex.lex_vec(&ctx,0,_VIEWS)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check_ex(&ctx,false,false,false,0,true)
+ assert(ctx.errs==0)
+ receiver=false
+ argument=false
+ for i..ctx.exprs.len:
+  e=ctx.exprs[i]
+  if e.kind==ast.EK_ARRAY:
+   assert(sm.einfo[i].array_slot==bk_util.ARRAY_ARG)
+   argument=true
+  if e.kind==ast.EK_CALL&&sm.einfo[e.a].rk==tys.RK_FN&&sm.fns[sm.einfo[e.a].r1].name=="make":
+   assert(sm.einfo[i].array_slot==bk_util.ARRAY_FRAME)
+   receiver=true
+ assert(receiver&&argument)

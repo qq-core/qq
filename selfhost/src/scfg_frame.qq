@@ -1,0 +1,96 @@
+/// Preserve the C storage of array views and borrowed receivers through lowering.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_sum_util.*
+import bk_util
+import safety_util
+
+// Even a program with no destructor can borrow a value declared inside a branch.
+pkg needed(sm *Sema) bool:
+ for ei in sm.einfo:
+  if ei.array_slot!=0||ei.rk in RK_METHOD,RK_SLICE_PTR: return true
+ false
+
+_keep(sm *Sema,fid,id uint) uses alloc:
+ if id>=sm.einfo.len: return
+ root=bk_util.storage_root(sm,id)
+ if root>=sm.einfo.len: return
+ ei=sm.einfo[root]
+ if ei.rk!=RK_LOCAL&&!(ei.rk==RK_WITH_FIELD&&ei.r3==0): return
+ lid=ei.r1
+ f=sm.fns[fid]
+ if lid<f.par_n||lid>=f.nlocals: return
+ base=f.frame_masks
+ // Frame masks use one-based offsets in tids. Drop flags are appended after this pass.
+ if base==0:
+  base=sm.tids.len+1
+  sm.fns[fid].frame_masks=base
+  sm.tids.grow_fill(sm.tids.len+((f.nlocals+63)>>6),0)
+ sm.tids[base-1+(lid>>6)]|=1<<(lid&63)
+
+// Direct calls with only scalar results and input views have no escape channel.
+_immediate(sm *Sema,fid uint) bool:
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.ret>T_F64||f.has_trust||f.calls_extern||(f.decl_eff|f.inf_eff)!=0: return false
+ for i..f.par_n:
+  ty=sm.fparams[f.par_s+i].ty
+  if ty<=T_BYTES: continue
+  if ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE||sm.tys[ty].a>T_F64: return false
+ true
+
+_argument(sm *Sema,id uint):
+ if id>=sm.einfo.len: return
+ ex=sm.ctx.exprs[id]
+ src=if ex.kind==EK_SLICE: ex.a elif ex.kind==EK_CAST: ex.b else: id
+ if src>=sm.einfo.len: return
+ ty=sm.einfo[src].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_ARRAY: return
+ if sm.einfo[src].array_slot==bk_util.ARRAY_LOCAL:
+  sm.einfo[src].array_slot=0
+  return
+ root=bk_util.rval_root(sm,src)
+ if root<sm.einfo.len&&sm.einfo[root].array_slot==bk_util.ARRAY_FRAME:
+  sm.einfo[root].array_slot=bk_util.ARRAY_ARG
+
+_call(sm *Sema,fid,id uint) uses alloc:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||e.a>=sm.einfo.len: return
+ callee=sm.einfo[e.a]
+ if callee.rk==RK_FN&&e.ival!=0&&_immediate(sm,callee.r1):
+  for i..e.ival: _argument(sm,sm.ctx.cargs[e.d+i].val)
+ if callee.rk!=RK_METHOD||callee.r2!=0: return
+ ce=sm.ctx.exprs[e.a]
+ if ce.kind!=EK_FIELD||ce.a>=sm.einfo.len: return
+ recv=ce.a
+ ty=sm.einfo[recv].ty
+ if ty>=sm.tys.len||sm.is_ptr(ty): return
+ root=bk_util.rval_root(sm,recv)
+ if root==NO:
+  _keep(sm,fid,recv)
+  return
+ retain=is_view_ty(sm,sm.einfo[id].ty)||safety_util.contains_mut_ptr0(sm,ty)
+ for i..e.ival:
+  if retain: break
+  pi=safety_util.arg_to_param(sm,id,i)
+  if pi==NO: continue
+  pt=call_param_ty(sm,id,pi)
+  retain=safety_util.contains_mut_ptr0(sm,pt)&&safety_util.can_store_escape(sm,pt)
+ if retain: sm.einfo[root].array_slot=bk_util.ARRAY_FRAME
+
+// Inspect the consumer before its operands so a short argument stays block-local.
+pkg collect(sm *Sema,cfg const *Scfg) uses alloc:
+ i=cfg.ops.len
+ while i>0:
+  i--
+  op=cfg.ops[i]
+  id=op.origin_expr
+  if id>=sm.einfo.len: continue
+  if op.kind in SC_CALL,SC_CLOSE: _call(sm,cfg.fn_id,id)
+  ei=sm.einfo[id]
+  if ei.array_slot==bk_util.ARRAY_LOCAL: _keep(sm,cfg.fn_id,id)
+  if sm.ctx.exprs[id].kind!=EK_FIELD: continue
+  obj=sm.ctx.exprs[id].a
+  if ei.rk==RK_SLICE_LEN: _argument(sm,obj)
+  elif ei.rk==RK_SLICE_PTR&&ei.r1!=0: _keep(sm,cfg.fn_id,obj)

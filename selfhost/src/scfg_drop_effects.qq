@@ -1,5 +1,6 @@
 /// Find cleanup calls before resolving closure effect bounds.
 /// At a join an owner may still be live if another path transferred it.
+import scfg_frame
 import ast.*; import tys.*; import scfg_ir.*; import drop_plan; import drop_live; import std/vec; import std/map
 
 _local(cfg const *Scfg,id,params uint) uint:
@@ -307,7 +308,7 @@ pkg collect(sm *Sema,start,end uint) uses alloc mem io:
  has_owner=false
  for i..sm.ty_flags.len:
   if is_owns_ty(sm,i) { has_owner=true; break }
- if !has_owner: return
+ if !has_owner&&!scfg_frame.needed(sm): return
  use lc=drop_live.live_new()
  use matches=map.u64_new()
  for sid..sm.ctx.stmts.len:
@@ -317,4 +318,6 @@ pkg collect(sm *Sema,start,end uint) uses alloc mem io:
   f=sm.fns[fid]
   if f.body_n==0 || f.erased_helper || drop_plan.is_helper(sm,fid): continue
   use cfg=scfg_lower.lower_fn(sm,fid)
-  if !cfg.failed: _collect_fn(sm,&cfg,&lc,&matches)
+  if cfg.failed: continue
+  scfg_frame.collect(sm,&cfg)
+  if has_owner: _collect_fn(sm,&cfg,&lc,&matches)
