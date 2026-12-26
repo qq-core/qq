@@ -46,9 +46,6 @@ _emit_chkstk(a *Asm) uint:
  a.jmp_r(R10)
  p
 
-_emit_signal_stub(a *Asm) uint:
- p = a.pos(); a.mov_ri64(RAX, 0); a.ret_(); p
-
 emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_cap, need_fs_at, need_crc_str bool, imps, bc, ws *Vec<str>, ro *Buf, need_cv_wait_timeout bool = false) RtOut uses alloc mem:
  rpos = vec.filled<uint>(RT_COUNT + 2, ast.NO)
  need_cstr = rt_bit(used, RT_OPEN_FD) || rt_bit(used, RT_FILE_EXISTS) || rt_bit(used, RT_REMOVE_FILE) || rt_bit(used, RT_MKDIR) || rt_bit(used, RT_PATH_KIND) || rt_bit(used, RT_RENAME) || rt_bit(used, RT_REMOVE_DIR)
@@ -130,7 +127,8 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
  if rt_bit(used, RT_SYS_RANDOM): rpos[RT_SYS_RANDOM] = _emit_sys_random(a, bc)
  if need_sha: rpos[RT_SHA256_BLOCK] = x64_sha2.emit_sha256_block(a, ro, true, sha_off)
  if need_fs_at: rpos[RT_FS_AT] = x64_win_fs.emit_fs_at(a, imps, nofollow_meta_pos)
- if a.need_signal { rpos[RT_SIGNAL_INSTALL] = _emit_signal_stub(a); rpos[RT_SIGNAL_TAKE] = _emit_signal_stub(a) }
+ signal_off=if need_crc_str: crc_off+8 else: crc_off
+ used_sz=x64_win_signal.emit(a,imps,signal_off,&rpos)
  x64_crc.emit_crc32_thunks(a, ro, used, &rpos, need_crc_str, true, crc_off)
  if need_sync_new:
   sn = _emit_sync_new(a, alloc_pos)
@@ -148,7 +146,6 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
  if rt_bit(used, RT_TH_JOIN): rpos[RT_TH_JOIN] = _emit_th_join(a, imps)
  for id..64:
   if rt_bit(used, id) && rpos[id] == ast.NO: return rt_err(rpos, "x86_64-windows does not support requested runtime op")
- used_sz = if need_crc_str: crc_off + 8 else: crc_off
  dsz = pool.align_u(if used_sz < 16: 16 else: used_sz, 16)
  // Windows startup receives a code offset in the shared entry field.
  RtOut{argc_off=init_pos data_sz=dsz chkstk_pos=chkstk_pos rt_pos=rpos err=""}

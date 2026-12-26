@@ -1,0 +1,41 @@
+/// Win64 console events use a process-wide callback on a system thread.
+import x64_asm.*;import x64_rt_linux.*;import x64_rt_win: k32
+
+// CTRL_C and CTRL_BREAK request SIGINT. CLOSE, LOGOFF and SHUTDOWN request SIGTERM.
+// Return FALSE for other events so the next handler can handle them.
+_handler(a *Asm,pending uint) uint uses alloc:
+ p=a.pos()
+ a.mov_rr32(RCX,RCX);a.mov_ri64(RDX,2)
+ a.cmp_i(RCX,1);interrupt=a.jcc_rel32(CC_BE)
+ a.mov_ri64(RDX,15);a.cmp_i(RCX,2);closing=a.jcc_rel32(CC_E)
+ a.sub_i(RCX,5);a.cmp_i(RCX,1);unknown=a.jcc_rel32(CC_A)
+ a.patch_here(interrupt);a.patch_here(closing)
+ lea_glob(a,R10,pending);a.store(R10,0,RDX,8)
+ a.mov_ri64(RAX,1);a.ret_()
+ a.patch_here(unknown);a.xor32(RAX,RAX);a.ret_()
+ p
+
+// State 0 allows a retry, 1 owns registration and 2 means already installed.
+_install(a *Asm,imps *Vec<str>,state,handler uint) uint uses alloc:
+ p=prolog(a,0,0,0,0,32)
+ lea_glob(a,R10,state)
+ loop=a.pos();a.load_atomic(RAX,R10);a.cmp_i(RAX,2);done=a.jcc_rel32(CC_E)
+ a.test_(RAX,RAX);a.jcc_pos(CC_NE,loop)
+ a.mov_ri64(RDX,1);a.lock_cmpxchg(R10,RDX);a.jcc_pos(CC_NE,loop)
+ addr=a.lea_rip(RCX);_=a.patch_rel32(addr,handler)
+ k32(a,imps,"SetConsoleCtrlHandler")
+ a.xor32(RCX,RCX);a.test32_i(RAX,0xffffffff);a.setcc(CC_NE,RCX)
+ a.mov_rr(RAX,RCX);a.add(RCX,RCX);lea_glob(a,R10,state);a.store(R10,0,RCX,8)
+ finished=a.jmp_rel32()
+ a.patch_here(done);a.mov_ri64(RAX,1);a.patch_here(finished)
+ epilog(a,0,0,0,0)
+ p
+
+pkg emit(a *Asm,imps *Vec<str>,state uint,rpos *Vec<uint>) uint uses alloc:
+ if !a.need_signal: return state
+ pending=state+8
+ handler=_handler(a,pending)
+ rpos[RT_SIGNAL_INSTALL]=_install(a,imps,state,handler)
+ rpos[RT_SIGNAL_TAKE]=a.pos()
+ lea_glob(a,R10,pending);a.xor32(RAX,RAX);a.xchg_m(R10,RAX);a.ret_()
+ state+16
