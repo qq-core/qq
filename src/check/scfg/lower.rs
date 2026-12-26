@@ -52,10 +52,11 @@ impl<'a> Walker<'a> {
                 let b = if matches!(bin, BinOp::LogAnd | BinOp::LogOr) {
                     let rhs_block = self.cfg.new_block();
                     let join = self.cfg.new_block();
-                    self.expr_op(id, jump(rhs_block, join).data(SC_NO, a, SC_NO));
-                    self.block = rhs_block;
+                    let probe = self.probe(lhs, rhs_block, join, bin == BinOp::LogAnd);
+                    self.expr_op(id, probe.data(SC_NO, a, SC_NO));
+                    let skipped = self.enter_arm(rhs_block);
                     let v = self.expr_value(rhs);
-                    self.expr_goto(join, id);
+                    self.finish_arm(skipped, join, id);
                     self.block = join;
                     v
                 } else { self.expr_value(rhs) };
@@ -198,29 +199,30 @@ impl<'a> Walker<'a> {
         let yes = self.cfg.new_block();
         let mut no = self.cfg.new_block();
         let join = self.cfg.new_block();
-        self.expr_op(if parts.cond_bind.is_some() { parts.cond } else { origin }, jump(yes, no).guard(parts.cond).data(SC_NO, cond, SC_NO));
-        self.block = yes;
+        let site = if parts.cond_bind.is_some() { parts.cond } else { origin };
+        self.expr_op(site, self.guard(parts.cond, cond, yes, no));
+        let skipped = self.enter_arm(yes);
         let mark = self.mark();
         self.bind_opt(parts.cond_bind.as_deref(), parts.cond, cond);
         self.tail(parts.then_body, output);
         self.leave_scope(mark, self.span(parts.cond));
-        self.expr_goto(join, origin);
+        self.finish_arm(skipped, join, origin);
+        let mut skipped_else = self.enter_arm(no);
         for (i, (bind, c, body)) in parts.elifs.iter().enumerate() {
-            self.block = no;
             no = if i + 1 < parts.elifs.len() || !parts.else_body.is_empty() { self.cfg.new_block() } else { join };
             let val = self.optional_value(*c, bind.is_some());
             let yes = self.cfg.new_block();
-            self.expr_op(if bind.is_some() { *c } else { origin }, jump(yes, no).guard(*c).data(SC_NO, val, SC_NO));
-            self.block = yes;
+            self.expr_op(if bind.is_some() { *c } else { origin }, self.guard(*c, val, yes, no));
+            let skipped = self.enter_arm(yes);
             let mark = self.mark();
             self.bind_opt(bind.as_deref(), *c, val);
             self.tail(body, output);
             self.leave_scope(mark, self.span(*c));
-            self.expr_goto(join, origin);
+            self.finish_arm(skipped, join, origin);
+            skipped_else = skipped_else.or(self.enter_arm(no));
         }
-        self.block = no;
         self.tail(parts.else_body, output);
-        if no != join { self.expr_goto(join, origin); }
+        self.finish_arm(skipped_else, join, origin);
         self.block = join;
     }
 
@@ -331,8 +333,9 @@ impl<'a> Walker<'a> {
                 dst
             }
         };
-        let branch = jump(body_bb, done).data(SC_NO, cond, SC_NO);
-        self.stmt_op(sid, if let Loop::While(e, _) = kind { branch.guard(e) } else { branch });
+        let branch = if let Loop::While(e, _) = kind { self.guard(e, cond, body_bb, done) }
+            else { jump(body_bb, done).data(SC_NO, cond, SC_NO) };
+        self.stmt_op(sid, branch);
         self.loops.push(LoopMark { brk: done, cont: head, mark });
         self.block = body_bb;
         if let Loop::Range(_, _, name) = kind { self.bind(name); }
@@ -351,7 +354,7 @@ impl<'a> Walker<'a> {
             let pass = self.cfg.new_block();
             let skip = self.cfg.new_block();
             self.flush(span, SC_NO);
-            self.stmt_op(sid, jump(pass, skip).guard(f).data(SC_NO, v, SC_NO));
+            self.stmt_op(sid, self.guard(f, v, pass, skip));
             self.block = skip;
             self.goto(head, None, span);
             self.block = pass;
@@ -412,7 +415,7 @@ impl<'a> Walker<'a> {
                 let v = self.expr_value(cond);
                 let pass = self.cfg.new_block();
                 let exit = self.cfg.new_block();
-                self.stmt_op(id, jump(pass, exit).guard(cond).data(SC_NO, v, SC_NO));
+                self.stmt_op(id, self.guard(cond, v, pass, exit));
                 self.block = exit;
                 match *action {
                     GuardAction::Return(e) => self.finish(Some(id), e, false),

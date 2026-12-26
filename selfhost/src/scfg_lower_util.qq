@@ -126,6 +126,26 @@ pkg expr_op(w *LowerWalk, kind byte, sub, eid, dst, src, place, aux, target, tar
 pkg stmt_op(w *LowerWalk, kind byte, sub, sid, dst, src, place, aux, target, target2 uint, flags byte) uses alloc:
  st=w.sm.ctx.stmts[sid]; record_op(w,kind,sub,stmt_origin(w.sm,sid),st.file,st.line,st.col,0,dst,src,place,aux,target,target2,flags)
 
+// Keep both arms in the IR. Only the feasible edge of a literal reaches the solver.
+// A short-circuit probe takes its first edge to evaluate the right operand.
+pkg test_branch(w *LowerWalk,site,cond,src,first,other uint,stmt bool=false,logical bool=false) uses alloc:
+ if cond<w.sm.ctx.exprs.len&&w.sm.ctx.exprs[cond].kind==EK_BOOL:
+  on=!logical||w.sm.ctx.exprs[site].a==BO_LAND
+  if w.sm.ctx.exprs[cond].flag==on: other=first else: first=other
+ if stmt: stmt_op(w,SC_EXIT,SC_BRANCH,site,NO,src,NO,cond,first,other,SC_GUARD)
+ elif logical: expr_op(w,SC_EXIT,SC_BRANCH,site,NO,src,NO,0,first,other,0)
+ else: expr_op(w,SC_EXIT,SC_BRANCH,site,NO,src,NO,cond,first,other,SC_GUARD)
+
+// Unevaluated arms still lower, but cannot schedule temporary cleanup at the join.
+// Keep the first skipped else across all the remaining conditions.
+pkg enter_arm(w *LowerWalk,block uint,skipped uint=NO) uint:
+ w.block=block
+ if skipped==NO&&w.cfg.blocks[block].incoming==0: w.temp_drops.len else: skipped
+
+pkg finish_arm(w *LowerWalk,skipped,join,origin uint) uses alloc:
+ if skipped!=NO: w.temp_drops.truncate(skipped)
+ if w.block!=join&&!w.cfg.blocks[w.block].closed: expr_goto(w,join,origin)
+
 pkg new_block(w *LowerWalk) uint uses alloc: w.cfg.new_block()
 
 pkg goto_blk(w *LowerWalk, target uint, origin, file, line, col uint) uses alloc:

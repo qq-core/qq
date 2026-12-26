@@ -162,6 +162,50 @@ check():
  _=z.s.len
 """, [("E123", 8, 8), ("E130", 10, 9)]
 
+    # A literal may skip the read or its invalidation. A break still exits a true loop.
+    yield "literal_guards", """struct Owner: n uint
+Owner.close(): n=0
+guarded(x Owner,b bool):
+ x.close()
+ _=false&&x.n==0
+ _=true||x.n==0
+ if false: _=x.n
+ elif true: _=b
+ else: _=x.n
+ while false: _=x.n
+ for i..2 if false: _=x.n
+ _=true&&x.n==0
+ _=false||x.n==0
+ if b: _=x.n
+ while true {b else break}
+ _=x.n
+ while true: continue
+ _=x.n
+select(p *uint) *uint:
+ n=0
+ true else return &n
+ if true: p else: &n
+live(p *uint,b bool) *uint:
+ n=0
+ if b: p else: &n
+view(x Owner,b bool):
+ p=&x.n
+ if false: defer x.close()
+ _=*p
+ if b: defer x.close()
+ _=*p
+mut g=0
+struct Temp: n uint
+Temp.close() uses state: g+=1
+cleanup(b bool) uses state:
+ p=&g
+ _=false&&Temp{1}.n==0
+ _=if false: Temp{1}.n elif true: 0 elif Temp{1}.n==1: 1 else: Temp{1}.n
+ _=*p
+ _=if b: Temp{1}.n else: 1
+ _=*p
+""", [("E123", line, 4) for line in (12, 13, 14, 16)] + [("E122", 23, 23), ("E130", 31, 30), ("E130", 41, 40)]
+
     yield "optional_cast", """struct Leaf: n uint
 Leaf.close(): _=n
 struct Box: item ?Leaf

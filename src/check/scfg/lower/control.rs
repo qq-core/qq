@@ -21,6 +21,30 @@ pub(super) fn binding(dst: u32, src: u32, moving: bool) -> ScfgOp {
 }
 
 impl<'a> Walker<'a> {
+    // Keep lowering both arms for source coverage. A literal can reach only one
+    // successor. Short-circuit probes take their first edge to evaluate the RHS.
+    pub(super) fn probe(&self, test: ExprId, first: u32, other: u32, on: bool) -> ScfgOp {
+        let Expr::Bool(value) = *self.expr(test) else { return jump(first, other) };
+        let target = if value == on { first } else { other };
+        jump(target, target)
+    }
+
+    pub(super) fn guard(&self, test: ExprId, src: u32, yes: u32, no: u32) -> ScfgOp {
+        self.probe(test, yes, no, true).guard(test).data(SC_NO, src, SC_NO)
+    }
+
+    // These private arms have no other predecessors. Keep their operations for
+    // coverage, but do not carry unevaluated temporary drops into a reachable join.
+    pub(super) fn enter_arm(&mut self, block: u32) -> Option<usize> {
+        self.block = block;
+        (self.cfg.blocks[block as usize].incoming == 0).then_some(self.temp_drops.len())
+    }
+
+    pub(super) fn finish_arm(&mut self, skipped: Option<usize>, join: u32, origin: ExprId) {
+        if let Some(mark) = skipped { self.temp_drops.truncate(mark); }
+        if self.block != join { self.expr_goto(join, origin); }
+    }
+
     pub(super) fn empty_binding(&mut self, sid: StmtId, ty: TyId, p: u32) {
         if self.uninit(ty) {
             self.stmt_op(sid, op(SC_UNINIT).data(p, SC_NO, p));
