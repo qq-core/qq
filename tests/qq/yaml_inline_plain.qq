@@ -1,0 +1,32 @@
+import std/str
+import std/yaml
+
+test "YAML block values reject a second mapping separator at any byte alignment":
+ for width..24:
+  pad=str.repeat("x",width)
+  for tail in [":",": b: c",":\tvalue",":\r",":\n",":\r\n"]:
+   src=f"a: a{pad}{tail}"
+   _=yaml.parse(src.as_str()) !bad_yaml: continue
+   trap()
+ for src in ["- a: after: separator\n","a: &value after: separator\n","--- after: separator\n","a: first\n  after: separator"]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "YAML plain colons survive inside scalars and comments":
+ d=yaml.parse("a: http://host:8080#fragment # comment: text\nb: a:b\n  c:d # comment: text\nc: 'after: separator'\nd: a:,")?
+ assert(d.as_str(d.get_path("a") ??999)=="http://host:8080#fragment")
+ assert(d.as_str(d.get_path("b") ??999)=="a:b c:d")
+ assert(d.as_str(d.get_path("c") ??999)=="after: separator")
+ assert(d.as_str(d.get_path("d") ??999)=="a:,")
+
+test "YAML block mapping indicators and tags cannot become plain keys":
+ for src in ["? key: value","? key\n: value","map:\n  ? key: value","- ? !tag key: value","ok: v\n? key: value","ok: v\n- key: value","?key: !literal\n"]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+ d=yaml.parse("?key: a\n  !literal\n'? key': '!literal'\n")?
+ assert(d.as_str(d.get_path("?key") ??999)=="a !literal")
+ assert(d.as_str(d.get_path("? key") ??999)=="!literal")
+ sequence=yaml.parse("- : value\n")?
+ assert(sequence.as_str(sequence.get_path("0.") ??999)=="value")
+ folded=yaml.parse("v: text\n  ? question\n  - dash\n")?
+ assert(folded.as_str(folded.get_path("v") ??999)=="text ? question - dash")

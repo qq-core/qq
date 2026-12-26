@@ -140,7 +140,10 @@ pkg map_colon(s str,pos uint) ?uint:
   while i < n&&(s[i]==' '||s[i]=='\t'): i++
   return if i < n&&s[i]==':'&&ws_eol(s,i+1): i else: none
  if s[i] in '[','{','|','>','&','*','#'||reserved_start(s[i]): return none
- plain_colon(s,i)
+ if s[i] in '-','?'&&ws_eol(s,i+1): return none
+ k=plain_end(s,i)
+ if k<n&&s[k]==':': return k
+ none
 pkg reserved_start(c byte) bool: c in '!','%','@','`',',',']','}'
 _flow_doc_marker(s str,i uint) bool: (i==0||s[i-1] in '\r','\n')&&doc_marker(s,i)
 pkg flow_reserved_start(s str,i uint) bool:
@@ -148,7 +151,8 @@ pkg flow_reserved_start(s str,i uint) bool:
  if c!='-': return reserved_start(c)||c in '|','>'||(c=='.'&&j<s.len&&s[j]=='.'&&_flow_doc_marker(s,i))
  if ws_eol(s,j): return true
  d=s[j]; d in ',',']','}','[','{'||(d=='-'&&_flow_doc_marker(s,i))
-pkg plain_colon(s str,i uint) ?uint:
+// Stops at a block mapping separator, a separated comment, or the end of the line.
+pkg plain_end(s str,i uint) uint:
  k=i;n=s.len;ones=0x0101_0101_0101_0101
  while k<n:
   if n-k>=8:
@@ -158,11 +162,10 @@ pkg plain_colon(s str,i uint) ?uint:
    if m==0 {k+=8;continue}
    k+=ctz(m)>>3
   c=s[k]
-  if c in '\r','\n': break
-  if c==':'&&ws_eol(s,k+1): return k
+  if c in '\r','\n'||(c==':'&&ws_eol(s,k+1)): break
   if c=='#'&&k>i&&(s[k-1]==' '||s[k-1]=='\t'): break
   k++
- none
+ k
 
 pkg flow_plain_key_end(s str,pos uint) uint:
  st=pos
@@ -200,7 +203,7 @@ pkg flow_quote_colon(s str,pos uint) ?uint:
  if pos<s.len&&s[pos]==':': return pos
  none
 
-// For '#' and single quotes, XOR maps the delimiter to space and leaves controls below it.
+// For single quotes, XOR maps the delimiter to space and leaves controls below it.
 _run_end(s str,i uint,q byte) uint:
  shift=((q^0x20) as uint)*0x0101_0101_0101_0101
  while i<s.len:
@@ -213,17 +216,6 @@ _run_end(s str,i uint,q byte) uint:
   if c==q||c=='\n'||c=='\r'||(q=='"'&&c=='\\'): break
   i++
  i
-
-// Advance to a line ending or a separated # and report whether a comment follows.
-pkg scan_plain(s str,pos *uint) bool:
- start=*pos
- while true:
-  i=_run_end(s,*pos,'#')
-  *pos=i
-  if i>=s.len||s[i]!='#': return false
-  if i>start&&(s[i-1]==' '||s[i-1]=='\t'): return true
-  *pos=i+1
- false
 
 _quoted_run(s str,pos *uint,pool *Buf,q byte) uses alloc:
  start=*pos

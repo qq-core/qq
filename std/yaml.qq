@@ -1,4 +1,4 @@
-/// Parses and writes YAML 1.2 Core Schema configs without explicit tags, `trust`, or `uses mem`. Parsing limits nesting and alias expansion and rejects duplicate keys.
+/// Parses and writes YAML 1.2 Core Schema configs without explicit tags or explicit block keys. Parsing limits nesting and alias expansion and rejects duplicate keys.
 import std/json_ext as jx;import std/map;import std/math;import std/str;import std/vec;import std/yaml_idx as yi
 const _MAX_NODES half=16384;const _MAX_ALIAS_NODES uint=4096;const _MAX_INPUT_BYTES uint=16_777_216;const _MAX_OUTPUT_BYTES uint=16_777_216;const _MAX_OUTPUT_RATIO uint=20
 /// YAML 1.2 Core Schema value kind.
@@ -312,12 +312,13 @@ _P._inline(d *Doc,pcol,depth,min_ind uint,aidx ?uint=none) uint!bad_yaml uses al
  if c=='\'' {o,l=_sq(d)?;_skip_eol()?;id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id}
  if yi.reserved_start(c): fail bad_yaml
  if (c in '-','?',':')&&_ws_eol(pos+1): fail bad_yaml
- s=src;n=s.len;st=pos;hit_cmt=yi.scan_plain(s,&pos)
- raw=str.trim_right(s[st..pos]);_skip_eol()?
+ s=src;n=s.len;st=pos;pos=yi.plain_end(s,st)
+ if pos<n&&s[pos]==':': fail bad_yaml
+ hit_cmt=pos<n&&s[pos]=='#';raw=str.trim_right(s[st..pos]);_skip_eol()?
  if hit_cmt {id=_classify(d,raw)?;_end_anchor(aidx,id);return id}
  saved=d._pool.len;multi=false
  while pos < n:
-  sv=pos;nl=0;cont=false
+  sv=pos;nl=0;sp=0
   while pos < n:
    sp=0;while pos < n&&s[pos]==' ' {pos++;sp++}
    if pos < n&&s[pos]=='\t'&&sp < min_ind:
@@ -325,14 +326,13 @@ _P._inline(d *Doc,pcol,depth,min_ind uint,aidx ?uint=none) uint!bad_yaml uses al
     if t < n&&!_eol(t)&&s[t]!='#': fail bad_yaml
     pos=t
    if _eol(pos) {_eat_nl();nl++;continue}
-   if s[pos]=='#'||(sp==0&&_doc_marker(pos))||sp < min_ind||yi.plain_colon(s,pos)!=none {pos=sv;break}
-   cont=true;break
-  if !cont: break
+   break
+  if pos>=n {break};if s[pos]=='#'||(sp==0&&_doc_marker(pos))||sp<min_ind {pos=sv;break}
+  cs=pos;pos=yi.plain_end(s,cs)
+  if pos<n&&s[pos]==':' {pos=sv;break}
   if !multi {d._pool.push(raw);multi=true}
   if nl==0: d._pool.push_byte(' ') else: for _..nl: d._pool.push_byte('\n')
-  cs=pos;cm=yi.scan_plain(s,&pos)
-  d._pool.push(str.trim_right(s[cs..pos]));_skip_eol()?
-  if cm: break
+  cm=pos<n&&s[pos]=='#';d._pool.push(str.trim_right(s[cs..pos]));_skip_eol()?;if cm: break
  id=if multi: d._new_node(Kind.str_,saved,d._pool.len - saved)? else: _classify(d,raw)?
  _end_anchor(aidx,id);id
 _P._block_seq(d *Doc,col,depth uint,aidx ?uint) uint!bad_yaml uses alloc:
