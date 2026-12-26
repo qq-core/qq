@@ -1338,7 +1338,7 @@ main():
 
 
 def timings(qq, cwd, n):
-    shutil.copytree(ROOT / "selfhost/src", cwd / "selfhost/src")
+    shutil.copytree(ROOT / "selfhost", cwd / "selfhost", symlinks=True)
     entry = cwd / ENTRY
     dep = entry.with_name("pstmt.qq")
     original, source = entry.read_bytes(), dep.read_bytes()
