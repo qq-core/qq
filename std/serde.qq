@@ -12,6 +12,9 @@ import std/math
 
 type SerdeErr = badjson | badtype | badnum | overflow | missing | trailing | badbin | eof | baddepth
 
+// Exact decoding gets its own specialization. A bool still selects required fields for legacy decoding.
+enum _ExactJson: checked
+
 const _MAX_DEPTH uint = 64; const _U64_MAX uint = 0xffff_ffff_ffff_ffff
 
 _peek(src str, pos *uint) ?byte:
@@ -132,21 +135,22 @@ to_json<T>(v const *T, out *str.Buf) uses alloc:
 /// Encodes `*v` as RFC 8259 JSON into a new owning `str.Buf`.
 to_json_buf<T>(v const *T) str.Buf uses alloc { out = str.buf_with_cap(128); to_json(v, &out); out }
 
-_from_json_opt<U>(src str, pos *uint, dst *?U, strict bool, remaining uint) !SerdeErr uses alloc:
+_from_json_opt<U,P>(src str,pos *uint,dst *?U,policy P,remaining uint) !SerdeErr uses alloc:
  if (_peek(src, pos) else badjson) == 'n':
   if !json.null_at(src, pos): fail badjson
   drop_val(dst); *dst = none
   return
- x U; _from_json_val(src, pos, &x, strict, remaining)?
+ x U;_from_json_val(src,pos,&x,policy,remaining)?
  drop_val(dst); *dst = x
 
-_from_json_val<T>(src str, pos *uint, dst *T, strict bool, remaining uint) !SerdeErr uses alloc:
+_from_json_val<T,P>(src str,pos *uint,dst *T,policy P,remaining uint) !SerdeErr uses alloc:
  if T.type_id == str.Buf.type_id: _parse_buf_str(src, pos, dst)?
  elif T.kind == "struct":
   if remaining == 0: fail baddepth
   _expect_ch(src, pos, '{')?; *pos += 1
+  required=if P.type_id==_ExactJson.type_id: true else: policy
   seen uint = 0
-  seen_big = if strict && T.field_count > 64: str.repeat("\0", T.field_count) else: str.buf_new()
+  seen_big=if required&&T.field_count > 64: str.repeat("\0",T.field_count) else: str.buf_new()
   if (_peek(src, pos) else badjson) == '}': *pos += 1
   else:
    kbuf = str.buf_new()
@@ -161,16 +165,22 @@ _from_json_val<T>(src str, pos *uint, dst *T, strict bool, remaining uint) !Serd
     matched = false
     for i, f in T.fields:
      if key == f.name:
-      _from_json_val(src, pos, f.ptr(dst), strict, remaining - 1)?
+      if P.type_id==_ExactJson.type_id:
+       if i < 64:
+        if (seen & (1 <<i))!=0: fail badtype
+       elif i < seen_big.len&&seen_big[i]!=0: fail badtype
+      _from_json_val(src,pos,f.ptr(dst),policy,remaining - 1)?
       if i < 64: seen |= (1 << i)
       elif i < seen_big.len: seen_big[i] = 1
       matched = true; break
-    if !matched: *pos = json.skip_at(src, *pos, remaining - 1)?
+    if !matched:
+     if P.type_id==_ExactJson.type_id: fail badtype
+     *pos=json.skip_at(src,*pos,remaining - 1)?
     sep = _peek(src, pos) else badjson
     if sep == '}' { *pos += 1; break }
     if sep != ',': fail badjson
     *pos += 1
-  if strict && T.field_count > 0:
+  if required&&T.field_count > 0:
    if T.field_count < 64 { if seen != ((1 << T.field_count) - 1): fail missing }
    else:
     if seen != _U64_MAX: fail missing
@@ -182,7 +192,7 @@ _from_json_val<T>(src str, pos *uint, dst *T, strict bool, remaining uint) !Serd
   _expect_ch(src, pos, '[')?; *pos += 1
   for i, f in T.fields:
    _expect_element(src, pos, i)?
-   _from_json_val(src, pos, f.ptr(dst), strict, remaining - 1)?
+   _from_json_val(src,pos,f.ptr(dst),policy,remaining - 1)?
   if (_peek(src, pos) else badjson) != ']': fail badjson
   *pos += 1
  elif T.kind == "array":
@@ -190,10 +200,10 @@ _from_json_val<T>(src str, pos *uint, dst *T, strict bool, remaining uint) !Serd
   _expect_ch(src, pos, '[')?; *pos += 1
   for i..(*dst).len:
    _expect_element(src, pos, i)?
-   _from_json_val(src, pos, &(*dst)[i], strict, remaining - 1)?
+   _from_json_val(src,pos,&(*dst)[i],policy,remaining - 1)?
   if (_peek(src, pos) else badjson) != ']': fail badjson
   *pos += 1
- elif T.kind == "opt": _from_json_opt(src, pos, dst, strict, remaining)?
+ elif T.kind=="opt": _from_json_opt(src,pos,dst,policy,remaining)?
  elif T.kind == "str":
   *dst = json.raw_str_at(src, pos) else {
    _expect_ch(src, pos, '"')?
@@ -228,11 +238,20 @@ _from_json_val<T>(src str, pos *uint, dst *T, strict bool, remaining uint) !Serd
   else: *dst = fv as T
  else: fail badtype
 
-/// Strictly decodes RFC 8259 JSON into `T` (all struct fields required, max depth 64).
+/// Decodes RFC 8259 JSON into `T` (all struct fields required, max depth 64).
+/// Unknown keys are skipped. Repeated keys update the same field in input order.
 from_json<T>(src str) T!SerdeErr uses alloc:
  pos = 0; out T
  _from_json_val(src, &pos, &out, true, _MAX_DEPTH)?
  if _peek(src, &pos) != none: fail trailing
+ out
+
+/// Decodes JSON into `T` and requires each struct field exactly once (max depth 64).
+/// Unknown or repeated keys fail `badtype`, including escaped spellings of the same key.
+from_json_exact<T>(src str) T!SerdeErr uses alloc:
+ pos=0;out T
+ _from_json_val(src,&pos,&out,_ExactJson.checked,_MAX_DEPTH)?
+ if _peek(src,&pos)!=none: fail trailing
  out
 
 /// Decodes RFC 8259 JSON into existing `*dst`, updating only present struct fields.

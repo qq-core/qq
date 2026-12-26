@@ -1,0 +1,75 @@
+import std/serde
+import std/str
+
+struct Record: id uint,note str.Buf
+struct Batch: records Record[2]
+
+_bad_shape<T>(src str) uses alloc:
+ _=serde.from_json_exact<T>(src) !badtype {return} !_ {assert(false)}
+ assert(false)
+
+test "exact JSON checks decoded keys through tuples, optionals, and arrays":
+ src="[{\"records\":[{\"i\\u0064\":1,\"note\":\"x\\n\"},{\"note\":\"y\",\"id\":2}]},null]"
+ a,b=serde.from_json_exact<(?Batch,?Batch)>(src)?
+ if batch=a:
+  assert(b==none&&batch.records[0].id==1&&batch.records[0].note.as_str()=="x\n")
+  assert(batch.records[1].id==2&&batch.records[1].note.as_str()=="y")
+ else: assert(false)
+ dupe="[{\"records\":[{\"id\":1,\"note\":\"x\"},{\"id\":2,\"i\\u0064\":3,\"note\":\"y\"}]},null]"
+ unknown="[{\"records\":[{\"id\":1,\"note\":\"x\"},{\"id\":2,\"other\":[],\"note\":\"y\"}]},null]"
+ _bad_shape<(?Batch,?Batch)>(dupe)
+ _bad_shape<(?Batch,?Batch)>(unknown)
+
+test "exact JSON preserves missing, malformed, and trailing errors":
+ n=0
+ _=serde.from_json_exact<Record>("{\"id\":1}") !missing {n++} !_ {assert(false)}
+ _=serde.from_json_exact<Record>("{\"id\":1,\"note\":\"x\",}") !badjson {n++} !_ {assert(false)}
+ _=serde.from_json_exact<Record>("{\"id\":1,\"note\":\"x\"}[]") !trailing {n++} !_ {assert(false)}
+ assert(n==3)
+
+test "legacy JSON keeps repeated updates and skips unknown fields":
+ src="{\"id\":1,\"i\\u0064\":2,\"note\":\"a\",\"note\":\"b\",\"extra\":[{}]}"
+ out=serde.from_json<Record>(src)?
+ assert(out.id==2&&out.note.as_str()=="b")
+ serde.from_json_into("{\"note\":\"changed\",\"id\":3,\"i\\u0064\":4,\"extra\":0}",&out)?
+ assert(out.id==4&&out.note.as_str()=="changed")
+ failed=false
+ serde.from_json_into("{\"note\":\"discard\",\"extra\":[}",&out) !badjson {failed=true} !_ {assert(false)}
+ assert(failed&&out.id==4&&out.note.as_str()=="changed")
+
+struct Wide:
+ f00,f01,f02,f03,f04,f05,f06,f07 byte
+ f08,f09,f10,f11,f12,f13,f14,f15 byte
+ f16,f17,f18,f19,f20,f21,f22,f23 byte
+ f24,f25,f26,f27,f28,f29,f30,f31 byte
+ f32,f33,f34,f35,f36,f37,f38,f39 byte
+ f40,f41,f42,f43,f44,f45,f46,f47 byte
+ f48,f49,f50,f51,f52,f53,f54,f55 byte
+ f56,f57,f58,f59,f60,f61,f62,f63 byte
+ f64 byte
+
+_wide_fields(count uint) str.Buf uses alloc:
+ out=str.buf_from("{")
+ for i,field in Wide.fields:
+  if i>=count: break
+  if i!=0: out.push_byte(',')
+  out.push(f"\"{field.name}\":1")
+ out
+
+test "exact JSON tracks keys on both sides of the 64 field boundary":
+ doc=_wide_fields(65)
+ doc.push_byte('}')
+ val=serde.from_json_exact<Wide>(doc.as_str())?
+ assert(val.f00==1&&val.f63==1&&val.f64==1)
+ doc=_wide_fields(64)
+ doc.push_byte('}')
+ missing=false
+ _=serde.from_json_exact<Wide>(doc.as_str()) !missing {missing=true} !_ {assert(false)}
+ assert(missing)
+ doc=_wide_fields(65)
+ end=doc.len
+ doc.push(",\"f63\":2}")
+ _bad_shape<Wide>(doc.as_str())
+ doc.truncate(end)
+ doc.push(",\"f64\":2}")
+ _bad_shape<Wide>(doc.as_str())
