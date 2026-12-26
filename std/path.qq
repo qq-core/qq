@@ -93,6 +93,8 @@ pkg win_share_root_prefix(p str) uint uses io:
  if share.len==0: return 0
  end
 
+pkg win_namespace(p str) bool: str.starts_with(p,"\\\\?\\")||str.starts_with(p,"\\\\.\\")
+
 pkg win_root(p str) bool uses io:
  if _win_ns_root(p): return true
  p.len==3&&((p[0]>='A'&&p[0]<='Z')||(p[0]>='a'&&p[0]<='z'))&&p[1]==':'&&_sep(p[2],true)

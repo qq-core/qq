@@ -45,6 +45,12 @@ pkg push_join(b *str.Buf,dir,nm str) uses alloc:
  if dir.len>0&&dir[dir.len-1]!='/': b.push_byte('/')
  b.push(nm)
 
+// Bare Windows drives resolve names relative to that drive's working directory.
+pkg push_child_prefix(b *str.Buf,dir str,win bool,sep byte) uses io alloc:
+ b.push(dir)
+ if dir.len==0||dir[dir.len-1]=='/'||(win&&dir.len==2&&dir[1]==':'): return
+ if sep=='/'||!paths.host_sep(dir,dir.len-1,true): b.push_byte(sep)
+
 pkg mkdir_all_d(path str,depth uint)!io uses io:
  if !ok_path(path)||depth>128: fail io
  if fs_at.supported():
@@ -136,7 +142,7 @@ pkg remove_all_impl(path str)!io uses io alloc:
   defer fs_at.close(fd)
   _remove_all_at(fd,name,0)?
   return
- sep=if win&&(str.starts_with(p,"\\\\?\\")||str.starts_with(p,"\\\\.\\")): '\\' else: '/'
+ sep=if win&&paths.win_namespace(p): '\\' else: '/'
  _remove_all_d(p,0,sep)?
 
 pkg remove_dir_impl(path str)!io uses io:
@@ -354,12 +360,16 @@ pkg temp_file_new_impl(prefix str) (fs.File,str.Buf)!io uses io alloc:
 
 _trim_sep(p str,win bool) str uses io:
  if !win: return trim_slash(p)
+ if paths.win_namespace(p)&&paths.win_root(p): return p
  e=p.len
  while e>1&&paths.host_sep(p,e-1,true):
   if e==3&&p[1]==':': break
   if e==2&&p[0]=='\\'&&p[1]=='\\': break
   e--
  p[..e]
+
+test "copy path trimming retains Windows namespace roots":
+ assert(_trim_sep("\\\\?\\C:\\",true)=="\\\\?\\C:\\"&&_trim_sep("\\\\.\\D:\\",true)=="\\\\.\\D:\\")
 
 _is_same_or_inside(base,cand str,win bool) bool:
  if cand==base: return true
@@ -378,18 +388,20 @@ _nearest_real_path(dst str,win bool) str.Buf!io uses io alloc:
   cur=nxt
  fail io
 
-_copy_dir_d(src,dst str,depth uint)!io uses io alloc:
+_copy_dir_d(src,dst str,depth uint,win bool,src_sep,dst_sep byte)!io uses io alloc:
  if depth>128: fail io
  mkdir_all_d(dst,0)?
  d=fs.list_dir(src)?
  d.sort_names()
  for nm, kind in d.iter():
   sb=str.buf_with_cap(if src.len>65536||nm.len>65536: 256 else: src.len+1+nm.len)
-  push_join(&sb,src,nm)
+  push_child_prefix(&sb,src,win,src_sep)
+  sb.push(nm)
   db=str.buf_with_cap(if dst.len>65536||nm.len>65536: 256 else: dst.len+1+nm.len)
-  push_join(&db,dst,nm)
+  push_child_prefix(&db,dst,win,dst_sep)
+  db.push(nm)
   k=if kind!=fs.PK_OTHER: kind else: sys_path_kind(sb.as_str())
-  if k==fs.PK_DIR: _copy_dir_d(sb.as_str(),db.as_str(),depth+1)?
+  if k==fs.PK_DIR: _copy_dir_d(sb.as_str(),db.as_str(),depth+1,win,src_sep,dst_sep)?
   elif k==fs.PK_FILE: copy_file_impl(sb.as_str(),db.as_str(),false,0,false,true)?
   else: fail io
 
@@ -426,7 +438,9 @@ pkg copy_dir_impl(src,dst str)!io uses io alloc:
   sf=fs_at.open_dir(s)?; defer fs_at.close(sf)
   df=fs_at.open_dir(d,true,false,sf)?; defer fs_at.close(df)
   return _copy_dir_at(sf,df,0)?
- _copy_dir_d(s,d,0)?
+ src_sep=if win&&paths.win_namespace(s): '\\' else: '/'
+ dst_sep=if win&&paths.win_namespace(d): '\\' else: '/'
+ _copy_dir_d(s,d,0,win,src_sep,dst_sep)?
 
 pkg temp_dir_new_impl(prefix str) str.Buf!io uses io alloc:
  _valid_prefix(prefix) else io
