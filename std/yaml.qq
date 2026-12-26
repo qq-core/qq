@@ -318,16 +318,15 @@ _P._inline(d *Doc,pcol,depth,min_ind uint,aidx ?uint=none) uint!bad_yaml uses al
  if hit_cmt {id=_classify(d,raw)?;_end_anchor(aidx,id);return id}
  saved=d._pool.len;multi=false
  while pos < n:
-  sv=pos;nl=0;sp=0
+  sv=pos;nl=0;sp=0;line=pos
   while pos < n:
    sp=0;while pos < n&&s[pos]==' ' {pos++;sp++}
-   if pos < n&&s[pos]=='\t'&&sp < min_ind:
-    t=pos;while t < n&&(s[t]==' '||s[t]=='\t'): t++
-    if t < n&&!_eol(t)&&s[t]!='#': fail bad_yaml
-    pos=t
-   if _eol(pos) {_eat_nl();nl++;continue}
+   if pos < n&&s[pos]=='\t':
+    if sp < min_ind: break // The enclosing block checks the under-indented line.
+    _hws()
+   if _eol(pos) {_eat_nl();nl++;line=pos;continue}
    break
-  if pos>=n {break};if s[pos]=='#'||(sp==0&&_doc_marker(pos))||sp<min_ind {pos=sv;break}
+  if pos>=n {break};if s[pos]=='#'||(pos==line&&_doc_marker(pos))||sp<min_ind {pos=sv;break}
   cs=pos;pos=yi.plain_end(s,cs)
   if pos<n&&s[pos]==':' {pos=sv;break}
   if !multi {d._pool.push(raw);multi=true}

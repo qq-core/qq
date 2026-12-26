@@ -1,0 +1,27 @@
+import std/yaml
+
+test "YAML tab-separated comments and blank lines do not retype plain values":
+ d=yaml.parse("v: true\n \t# comment\nn: 42\r\n \t \r\n\t\r\nnext: null\n")?
+ assert(d.as_bool(d.get_path("v") ??999)==true)
+ assert(d.as_int(d.get_path("n") ??999)==42)
+ root=yaml.parse("true\n\t# comment\n")?
+ assert(root.as_bool(root.root())==true)
+ seq=yaml.parse("- false\n \t# comment\n- next\n")?
+ assert(seq.as_bool(seq.get_path("0") ??999)==false)
+
+test "YAML plain continuation folds tabs after indentation and keeps internal tabs":
+ d=yaml.parse("v: first\n \tsecond\tpart\n \t\n  \tthird # comment\n")?
+ assert(d.as_str(d.get_path("v") ??999)=="first second\tpart\nthird")
+
+test "YAML tabs cannot supply missing indentation for a plain continuation":
+ for src in ["v: first\n\tsecond\n","v: first\n\t\n second\n","v: first\n \t# comment\n  second\n"]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "YAML markers after a tab stay inside a root plain scalar":
+ for end in ["...","---"]:
+  src=f"true\n\t{end}\n"
+  d=yaml.parse(src.as_str())?
+  assert((d.as_str(d.root()) ??"")==f"true {end}")
+ ended=yaml.parse("true\n...\n")?
+ assert(ended.as_bool(ended.root())==true)
