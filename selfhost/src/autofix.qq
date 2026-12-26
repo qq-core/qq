@@ -1,6 +1,6 @@
 /// Source edits and compact/JSON diagnostic rendering for `qq check`.
 
-import ast.*; import pool.*
+import ast.*;import pool.*;import diag_edit
 struct FixRes: edits uint, files uint
 struct PublishRes: failed uint, rollback_failed Vec<uint>
 
@@ -50,36 +50,15 @@ struct Mark: at, end_at, kind, diag uint
 
 Mark.end() uint: end_at
 
-_try_parts(raw str,p uint) (str,str):
- if p<raw.len && raw[p]=='[': return ("(","?)")
- if p<raw.len && raw[p]=='?': return ("","? ")
- ("","?")
-
-_fix_range(raw str,li const *sigs.LineIdx,d const *Diag) ?(uint,uint):
- p=d.fix_at; k=d.fix_kind
- if k==FX_NONE || p>raw.len || (p==0 && k!=FX_REPLACE): return none
- if k==FX_REMOVE_COLON:
-  if p==raw.len || raw[p]!=':': return none
-  return (p,p+1)
- if k==FX_REPLACE:
-  e=d.suggest_end
-  if e<p || e>raw.len || (e==p && d.fix_arg.len==0): return none
-  return (p,e)
- if k!=FX_ADD_TRY: return (p,p)
- if raw[p-1]!=')' || d.line==0 || d.line>li.nlines || d.col==0: return none
- start=li.offs[d.line-1]+d.col-1
- if start>=p || (d.line<li.offs.len && start>=li.offs[d.line]): return none
- (start,p)
-
 // Use original offsets so nested, grouped and multiline calls stay independent.
 collect_fix(ctx const *Ctx,fi uint,li const *sigs.LineIdx,i uint,marks *Vec<Mark>) bool uses alloc:
  raw=ctx.files[fi].src
  d=&ctx.diags[i]; k=d.fix_kind
  if d.file!=fi: return false
- a,b=_fix_range(raw,li,d) else return false
+ a,b=diag_edit.range(raw,li,d) else return false
  if k==FX_ADD_TRY:
   // Keep ordinary indexing distinct from checked indexing.
-  left,_=_try_parts(raw,b)
+  left,_=diag_edit.try_parts(raw,b)
   if left.len>0: marks.push(Mark{a a k i})
   marks.push(Mark{b b k i})
  else: marks.push(Mark{a b k i})
@@ -93,20 +72,14 @@ _collect(ctx const *Ctx,fi uint,li const *sigs.LineIdx,marks *Vec<Mark>) uint:
  if marks.len>1: marks.sort_by(|a,b| if a.at==b.at: (b.kind as int)-(a.kind as int) else: (a.at as int)-(b.at as int))
  n
 
-_fix_prefix(kind uint,same_clause bool=false) str:
- if kind==FX_ADD_ERR: "|"
- elif kind==FX_ADD_EFF && !same_clause: " uses "
- elif kind in FX_ADD_EFF,FX_MORE_EFF: " "
- else: ""
-
 append_group(sb *Buf,ctx const *Ctx,v const []Mark) uses alloc:
  for i,mark in v:
   k=mark.kind; d=&ctx.diags[mark.diag]
   if k==FX_ADD_TRY:
-   left,right=_try_parts(ctx.files[d.file].src,d.fix_at)
+   left,right=diag_edit.try_parts(ctx.files[d.file].src,d.fix_at)
    sb.push(if mark.at!=d.fix_at: left else: right)
    continue
-  sb.push(_fix_prefix(k,i>0 && v[i-1].kind==k))
+  sb.push(diag_edit.prefix(k,i>0&&v[i-1].kind==k))
   sb.push(d.fix_arg)
 
 // A group may contain multiple insertions and one deletion at the same offset.
@@ -192,16 +165,11 @@ apply_fixes(ctx *Ctx, req_files const *Vec<str>, mf load.Manifest, dry_run,as_js
  res
 
 _fix_json(raw str,li const *sigs.LineIdx,d const *Diag,sb *Buf) uses alloc:
- a,b=_fix_range(raw,li,d) else return
- old=raw[a..b]
- sb.push(",\"fix\":{\"line\":"); sb.push_u64(sort.upper_bound(li.offs[..],a))
- sb.push(",\"p\":["); sb.push_u64(a); sb.push_byte(','); sb.push_u64(b)
- sb.push("],\"old\":"); sigs.push_jstr(sb,old); sb.push(",\"new\":\"")
- if d.fix_kind==FX_ADD_TRY:
-  left,right=_try_parts(raw,b)
-  sb.push(left); sigs.push_json_esc(sb,old); sb.push(right)
- else:
-  sb.push(_fix_prefix(d.fix_kind)); sigs.push_json_esc(sb,d.fix_arg)
+ e=diag_edit.preview(raw,li,d) else return
+ sb.push(",\"fix\":{\"line\":");sb.push_u64(e.line)
+ sb.push(",\"p\":[");sb.push_u64(e.start);sb.push_byte(',');sb.push_u64(e.end)
+ sb.push("],\"old\":");sigs.push_jstr(sb,e.old);sb.push(",\"new\":\"")
+ sb.push(e.prefix);sigs.push_json_esc(sb,e.body);sb.push(e.suffix)
  sb.push("\"}")
 
 _diagnostic(ctx const *Ctx,d Diag,warning bool,sb *Buf,literal ?const *map.StrMap,li const *sigs.LineIdx) uses alloc:

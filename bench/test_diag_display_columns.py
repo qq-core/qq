@@ -114,6 +114,57 @@ def check_deferred_output(qq: Path, qqc: Path, wd: Path) -> None:
         assert b"(origin at 2:25)" in compact.stdout, compact
 
 
+def check_fix_previews(qq: Path, qqc: Path, wd: Path) -> None:
+    multiline = '_inner(\r\n\t"界"\r\n )'
+    cases = (
+        ("multiline", ("type Err = bad\n_inner(x str) uint!Err:\n if x.len==0: fail bad\n x.len\n"
+                       "_outer() uint!Err:\n return @").replace("\n", "\r\n") + multiline + "\r\n",
+         "E112", multiline, multiline + "?"),
+        ("index", "read() []uint!bad: fail bad\nf() uint!bad: @read()[0]\n", "E112", "read()", "(read()?)"),
+        ("checked_index", "read() []uint!bad: fail bad\nf() ?uint!bad: @read()?[0]\n", "E112", "read()", "read()? "),
+        ("insertion", "pub f() uses alloc@:\n print_u(1)\n", "E105", "", " io"),
+        ("deletion", "main()@: { missing(); return }\n", "E017", ":", ""),
+    )
+
+    def escaped(text):
+        return text.replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+
+    def fix_lines(result):
+        return [row for row in result.stderr.decode().splitlines() if row.startswith("fix (")]
+
+    for name, marked, code, old, new in cases:
+        name += ".qq"
+        prefix, suffix = marked.split("@")
+        raw = (prefix + suffix).encode()
+        (wd / name).write_bytes(raw)
+        line, start = prefix.count("\n") + 1, len(prefix.encode())
+        edit = {"line": line, "p": [start, start + len(old.encode())], "old": old, "new": new}
+        action = f"replace `{escaped(old)}` with" if old else "insert"
+        want = f"fix (line {line}, byte {start}): {action} `{escaped(new)}`"
+        structured, compact = [], []
+        for binary in (qqc, qq):
+            report = run(binary, wd, name, "--json")
+            assert not report.stderr, (binary, name, report.stderr)
+            diag, = json.loads(report.stdout)["errors"]
+            assert (diag["code"], diag["fix"]) == (code, edit), (binary, name, diag)
+            structured.append(report.stdout)
+            for flags in ((), ("--fix", "--dry-run")):
+                found = fix_lines(run(binary, wd, name, *flags))
+                assert found == [want], (binary, name, flags, found, want)
+                assert (wd / name).read_bytes() == raw, (binary, name, flags)
+            terse = run(binary, wd, name, "--compact")
+            assert not terse.stderr and b"fix (line" not in terse.stdout, (binary, name, terse)
+            compact.append(terse.stdout)
+        assert structured[0] == structured[1] and compact[0] == compact[1], (name, structured, compact)
+
+    name = "spelling.qq"
+    (wd / name).write_text("f(total) uint: totla\n", encoding="utf-8")
+    for binary in (qqc, qq):
+        diag, = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+        assert diag["suggest"]["s"] == "total" and "fix" not in diag, (binary, diag)
+        assert not fix_lines(run(binary, wd, name)), binary
+
+
 def check_warning(qq: Path, qqc: Path, wd: Path, baseline: Path | None) -> None:
     name = "owner_warning.qq"
     (wd / name).write_text(WARN_SOURCE)
@@ -162,9 +213,10 @@ def main() -> None:
         for case in CASES:
             check_case(qq, qqc, wd, baseline, case)
         check_deferred_output(qq, qqc, wd)
+        check_fix_previews(qq, qqc, wd)
         check_warning(qq, qqc, wd, baseline)
         check_unavailable(qq, wd, baseline)
-    print(f"PASS {len(CASES)} paired column fixtures, warning severity and 2 unavailable sources")
+    print(f"PASS {len(CASES)} paired column fixtures, 5 fix previews, warning severity and 2 unavailable sources")
 
 
 if __name__ == "__main__":

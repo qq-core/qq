@@ -1,0 +1,41 @@
+/// Source ranges and replacement text for compiler fixes.
+import ast.*
+
+pkg try_parts(raw str,p uint) (str,str):
+ if p<raw.len&&raw[p]=='[': return ("(","?)")
+ if p<raw.len&&raw[p]=='?': return ("","? ")
+ ("","?")
+
+pkg range(raw str,li const *sigs.LineIdx,d const *Diag) ?(uint,uint):
+ p=d.fix_at;k=d.fix_kind
+ if k==FX_NONE||p>raw.len||(p==0&&k!=FX_REPLACE): return none
+ if k==FX_REMOVE_COLON:
+  if p==raw.len||raw[p]!=':': return none
+  return (p,p+1)
+ if k==FX_REPLACE:
+  e=d.suggest_end
+  if e<p||e>raw.len||(e==p&&d.fix_arg.len==0): return none
+  return (p,e)
+ if k!=FX_ADD_TRY: return (p,p)
+ if raw[p-1]!=')'||d.line==0||d.line>li.nlines||d.col==0: return none
+ start=li.offs[d.line-1]+d.col-1
+ if start>=p||(d.line<li.offs.len&&start>=li.offs[d.line]): return none
+ (start,p)
+
+pkg prefix(kind uint,same_clause bool=false) str:
+ if kind==FX_ADD_ERR: "|"
+ elif kind==FX_ADD_EFF&&!same_clause: " uses "
+ elif kind in FX_ADD_EFF,FX_MORE_EFF: " "
+ else: ""
+
+pkg struct Edit:
+ start,end,line uint
+ old,prefix,body,suffix str
+
+pkg preview(raw str,li const *sigs.LineIdx,d const *Diag) ?Edit:
+ a,b=range(raw,li,d) else return none
+ old=raw[a..b];line=sort.upper_bound(li.offs[..],a)
+ if d.fix_kind==FX_ADD_TRY:
+  left,right=try_parts(raw,b)
+  return Edit{start=a end=b =line old prefix=left body=old suffix=right}
+ Edit{start=a end=b =line old prefix=prefix(d.fix_kind) body=d.fix_arg}
