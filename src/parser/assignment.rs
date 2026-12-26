@@ -197,15 +197,19 @@ impl Parser<'_> {
         matches!(self.peek(i).kind, TokKind::Semi | TokKind::Newline | TokKind::Eq)
     }
 
-    pub(super) fn try_parse_unpack(&mut self, start: Span) -> Option<StmtId> {
+    pub(super) fn try_parse_unpack(&mut self, start: Span, from_use: bool) -> Option<StmtId> {
         if !self.at_ident() || self.peek(1).kind != TokKind::Comma { return None; }
         let mark = self.save();
         let mut names = Vec::new();
         while self.at_ident() {
             names.push(self.expect_ident("variable name").0);
             if !self.eat(&TokKind::Comma) { break; }
+            if from_use && !self.at_ident() { self.restore(mark); return None; }
         }
         if names.len() >= 2 && (self.eat(&TokKind::Eq) || self.eat(&TokKind::ColonEq)) {
+            if from_use {
+                self.diags.error("E010", start, "'use' binds one name. Remove 'use' to destructure multiple values.");
+            }
             let value = if self.at(&TokKind::Comma) {
                 let here = self.cur().span;
                 self.diags.error("E010", here, "expected a value before ',', as in 'a,b=(b,a)'");

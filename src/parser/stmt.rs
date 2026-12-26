@@ -83,6 +83,8 @@ impl Parser<'_> {
 
     fn parse_use(&mut self, start: Span) -> StmtId {
         self.bump();
+        if self.peek(1).kind == TokKind::Comma
+            && let Some(stmt) = self.try_parse_unpack(start, true) { return stmt; }
         let (name, _) = self.expect_ident("variable name");
         if !self.eat(&TokKind::Eq) {
             let mark = self.save();
@@ -164,7 +166,7 @@ impl Parser<'_> {
 
     fn parse_expr_or_decl_stmt(&mut self, mut start: Span, scoped: bool) -> StmtId {
         if !scoped && let Some(done) = self.strip_local_prefix(&mut start) { return done; }
-        if let Some(sid) = self.try_parse_unpack(start) { return sid; }
+        if let Some(sid) = self.try_parse_unpack(start, false) { return sid; }
         if let Some(sid) = self.try_parse_typed_decl(start, scoped) { return sid; }
         if scoped { self.bump(); let e = self.parse_expr(); return self.stmt(Stmt::With(e), start); }
         let lhs = self.parse_expr();
