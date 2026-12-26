@@ -1,9 +1,10 @@
-/// An indexed descriptor reads its vector table only in the enclosing call.
-import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import std/vec
+/// Direct field paths and indexed table reads at operand evaluation.
+import safety_arena;import safety_util
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import std/vec
 
-pkg slice_call(sm *Sema, eid uint) bool: vec_op(sm,resolved_callee_fid(sm,eid))==SC_VEC_SLICE
+pkg slice_call(sm *Sema,eid uint) bool: vec_op(sm,resolved_callee_fid(sm,eid))==SC_VEC_SLICE
 
-_tail(sm *Sema, cfg const *Scfg, before, s,n uint, keys *Vec<uint>) uses alloc:
+_tail(sm *Sema,cfg const *Scfg,before,s,n uint,keys *Vec<uint>) uses alloc:
  if n==0: return
  last=sm.ctx.stmts[sm.ctx.ids[s+n-1]]
  if last.kind==SK_EXPR: places(sm,cfg,before,last.a,keys)
@@ -11,27 +12,27 @@ _tail(sm *Sema, cfg const *Scfg, before, s,n uint, keys *Vec<uint>) uses alloc:
  elif last.kind==SK_MATCH: _arms(sm,cfg,before,last.b,last.c,keys)
  elif last.kind==SK_TRUST: _tail(sm,cfg,before,last.a,last.b,keys)
 
-_branches(sm *Sema, cfg const *Scfg, before, id uint, keys *Vec<uint>) uses alloc:
+_branches(sm *Sema,cfg const *Scfg,before,id uint,keys *Vec<uint>) uses alloc:
  d=sm.ctx.ifs[id]
  _tail(sm,cfg,before,d.th_s,d.th_n,keys)
- for i..d.el_n { el=sm.ctx.elifs[d.el_s+i]; _tail(sm,cfg,before,el.b_s,el.b_n,keys) }
+ for i..d.el_n {el=sm.ctx.elifs[d.el_s+i];_tail(sm,cfg,before,el.b_s,el.b_n,keys)}
  _tail(sm,cfg,before,d.eb_s,d.eb_n,keys)
 
-_arms(sm *Sema, cfg const *Scfg, before, s,n uint, keys *Vec<uint>) uses alloc:
- for i..n { arm=sm.ctx.arms[s+i]; _tail(sm,cfg,before,arm.b_s,arm.b_n,keys) }
+_arms(sm *Sema,cfg const *Scfg,before,s,n uint,keys *Vec<uint>) uses alloc:
+ for i..n {arm=sm.ctx.arms[s+i];_tail(sm,cfg,before,arm.b_s,arm.b_n,keys)}
 
 // Both liveness and alias checks need the evaluated slice in each arm.
 // Only the value contributes a descriptor. Skip conditions, slice bounds
 // and preceding statements, and stop at a named copy.
-pkg places(sm *Sema, cfg const *Scfg, before, eid uint, keys *Vec<uint>) uses alloc:
- if eid>=sm.einfo.len || is_scalar_ty(sm,sm.einfo[eid].ty): return
+pkg places(sm *Sema,cfg const *Scfg,before,eid uint,keys *Vec<uint>) uses alloc:
+ if eid>=sm.einfo.len||is_scalar_ty(sm,sm.einfo[eid].ty): return
  ex=sm.ctx.exprs[eid]
- if ex.kind==EK_INDEX && sm.ctx.exprs[ex.a].kind==EK_CALL:
+ if ex.kind==EK_INDEX&&sm.ctx.exprs[ex.a].kind==EK_CALL:
   if !slice_call(sm,ex.a): return
   j=before
   while j>0:
-   j--; o=cfg.ops[j]
-   if o.kind!=SC_CALL || o.origin_expr!=ex.a: continue
+   j--;o=cfg.ops[j]
+   if o.kind!=SC_CALL||o.origin_expr!=ex.a: continue
    keys.push(o.dst)
    return
  elif ex.kind in EK_FIELD,EK_SLICE,EK_INDEX,EK_TRY: places(sm,cfg,before,ex.a,keys)
@@ -44,16 +45,217 @@ pkg places(sm *Sema, cfg const *Scfg, before, eid uint, keys *Vec<uint>) uses al
  elif ex.kind==EK_MATCH: _arms(sm,cfg,before,ex.b,ex.c,keys)
  elif ex.kind==EK_TRUST: _tail(sm,cfg,before,ex.a,ex.b,keys)
  elif ex.kind==EK_CATCH:
-  for i..ex.c { arm=sm.ctx.carms[ex.b+i]; _tail(sm,cfg,before,arm.b_s,arm.b_n,keys) }
+  for i..ex.c {arm=sm.ctx.carms[ex.b+i];_tail(sm,cfg,before,arm.b_s,arm.b_n,keys)}
   places(sm,cfg,before,ex.a,keys)
  elif ex.kind==EK_COALESCE:
   places(sm,cfg,before,ex.a,keys)
   places(sm,cfg,before,ex.b,keys)
 
-pkg reads(sm *Sema, cfg const *Scfg, st const *ScfgState, eid uint, keys *Vec<uint>) uses alloc:
+pkg reads(sm *Sema,cfg const *Scfg,st const *ScfgState,eid uint,keys *Vec<uint>) uses alloc:
  use slots=vec.new<uint>()
  places(sm,cfg,st.current_op,eid,&slots)
  for dst in slots:
   table=place_key(cfg,dst)
   for d in st.deps:
-   if d.place==table && d.kind==SC_DEP_TABLE && dep_physical(d): keys.push(d.target)
+   if d.place==table&&d.kind==SC_DEP_TABLE&&dep_physical(d): keys.push(d.target)
+
+STRINGS=1;BYTE_DATA=2;EXTERNAL=4;OWNED=8
+
+// A string may borrow another field's byte storage. Other descriptors
+// may refer to arbitrary storage, including a sibling field.
+_storage(sm *Sema,ty uint,budget *uint) uint:
+ if ty==T_U8: return BYTE_DATA
+ if is_scalar_ty(sm,ty): return 0
+ if ty>=sm.tys.len: return EXTERNAL
+ elem=if sm.tys[ty].kind==K_STRUCT: sm.vec_buf_elem(ty) else: NO
+ if elem!=NO&&is_scalar_ty(sm,elem): return if elem==T_U8: OWNED|BYTE_DATA else: OWNED
+ if *budget==0: return EXTERNAL
+ *budget-=1
+ if elem!=NO: return OWNED|_storage(sm,elem,budget)
+ t=sm.tys[ty]
+ if t.kind==K_STR: return STRINGS
+ if t.kind==K_ARRAY&&t.b==0: return 0
+ if t.kind in K_ARRAY,K_OPT: return _storage(sm,t.a,budget)
+ bits=0
+ if t.kind==K_STRUCT&&t.a<sm.structs.len:
+  si=sm.structs[t.a]
+  if safety_util.is_map_mod(sm.ctx,si.module):
+   if si.name=="StrMap": return OWNED|STRINGS
+   if si.name=="U64Map": return OWNED
+  for i..si.f_n: bits|=_storage(sm,sm.sfields[si.f_s+i].ty,budget)
+  return bits
+ if t.kind==K_ENUM&&t.a<sm.enums.len:
+  ei=sm.enums[t.a]
+  for vi..ei.v_n:
+   v=sm.evars[ei.v_s+vi]
+   for fi..v.f_n: bits|=_storage(sm,sm.vfields[v.f_s+fi].ty,budget)
+  return bits
+ EXTERNAL
+
+pkg direct_slot_dep(sm *Sema,eid uint,d ScfgDep) bool:
+ if d.kind!=1||eid==NO||eid>=sm.ctx.exprs.len: return false
+ ex=sm.ctx.exprs[eid]
+ budget=64
+ ex.kind==EK_ADDROF&&ex.a<sm.einfo.len&&(_storage(sm,sm.einfo[ex.a].ty,&budget) & ~BYTE_DATA)==0
+
+struct FieldPath: fields uint[16],n uint
+
+// Only traverse inline fields. A pointer may supply the root but a pointer
+// loaded from a field can lead back into a different part of the aggregate.
+_fields(sm *Sema,id uint,path *FieldPath) bool uses alloc:
+ if id>=sm.ctx.exprs.len: return false
+ if sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
+ if id>=sm.einfo.len: return false
+ while id<sm.ctx.exprs.len&&id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_FIELD:
+  ex=sm.ctx.exprs[id];ei=sm.einfo[id]
+  if ex.a>=sm.einfo.len||ei.rk!=RK_FIELD||path.n>=16: return false
+  bt=sm.einfo[ex.a].ty
+  if bt>=sm.tys.len||(ex.s=="ptr"&&ei.r2==0&&sm.vec_buf_elem(bt)!=NO): return false
+  t=sm.tys[bt]
+  if t.kind==K_PTR:
+   if sm.einfo[ex.a].rk!=RK_LOCAL||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return false
+  elif t.kind!=K_STRUCT: return false
+  path.fields[path.n]=ei.r2;path.n++;id=ex.a
+ id<sm.einfo.len&&sm.einfo[id].rk in RK_LOCAL,RK_GLOBAL
+
+struct Address: bits,member uint
+
+// Two different pointer fields may still select the same record.
+_address(sm *Sema,expr uint) Address:
+ if expr>=sm.ctx.exprs.len: return Address{EXTERNAL,NO}
+ leaf=if sm.ctx.exprs[expr].kind in EK_ADDROF,EK_SLICE: sm.ctx.exprs[expr].a else: expr
+ if leaf>=sm.einfo.len: return Address{EXTERNAL,NO}
+ id=leaf;budget=64
+ while id<sm.ctx.exprs.len:
+  ex=sm.ctx.exprs[id]
+  if ex.kind==EK_IDENT: break
+  if !(ex.kind in EK_FIELD,EK_INDEX)||ex.a>=sm.einfo.len: return Address{EXTERNAL,NO}
+  bt=sm.einfo[ex.a].ty
+  if bt>=sm.tys.len: return Address{EXTERNAL,NO}
+  if ex.kind==EK_INDEX:
+   // An array can itself live behind a pointer field.
+   if sm.tys[bt].kind==K_PTR||(sm.tys[bt].kind!=K_ARRAY&&sm.vec_buf_elem(bt)==NO): return Address{EXTERNAL,NO}
+  elif sm.tys[bt].kind==K_PTR&&!(sm.einfo[ex.a].rk in RK_LOCAL,RK_GLOBAL,RK_SELF):
+   if id!=leaf: return Address{EXTERNAL,NO}
+   return Address{_storage(sm,sm.einfo[leaf].ty,&budget),leaf}
+  id=ex.a
+ Address{_storage(sm,sm.einfo[leaf].ty,&budget),NO}
+
+// Only explicit projections supply a field path here.
+_projected(sm *Sema,id uint) bool:
+ if id>=sm.einfo.len: return false
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_SLICE: return true
+ if ex.kind==EK_ADDROF:
+  if ex.a>=sm.einfo.len: return false
+  if sm.ctx.exprs[ex.a].kind in EK_FIELD,EK_INDEX: return true
+  id=ex.a
+ elif ex.kind!=EK_FIELD: return false
+ ty=sm.einfo[id].ty
+ ty<sm.tys.len&&((sm.tys[ty].kind in K_BYTES,K_SLICE)||(ex.kind==EK_FIELD&&ty==T_STR))
+
+// An exact write to a table can leave its sibling buffer unchanged.
+_table_write(sm *Sema,left,right,fields uint) bool:
+ if fields==0||(fields & (1<<63))!=0||left>=sm.einfo.len||right>=sm.einfo.len: return false
+ ty=sm.einfo[left].ty
+ if ty!=sm.einfo[right].ty||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return false
+ ty=sm.tys[ty].a
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ si=sm.structs[sm.tys[ty].a]
+ while fields!=0:
+  ix=ctz(fields);budget=64
+  if ix>=si.f_n||(_storage(sm,sm.sfields[si.f_s+ix].ty,&budget) & (BYTE_DATA|EXTERNAL))!=0: return false
+  fields&=fields-1
+ true
+
+pkg shared_target(sm *Sema,left,right uint,hit bool,writes uint,returns bool) bool:
+ if !hit&&(!_projected(sm,left)||!_projected(sm,right)): return false
+ if returns&&sm.ctx.exprs[left].kind==EK_SLICE&&sm.ctx.exprs[right].kind==EK_SLICE: return true
+ a=_address(sm,left);b=_address(sm,right)
+ if ((a.bits|b.bits) & EXTERNAL)!=0: return true
+ mixed=STRINGS|BYTE_DATA
+ if (a.bits & b.bits & mixed)==mixed:
+  if !_table_write(sm,left,right,writes): return true
+ elif ((a.bits & STRINGS)!=0&&(b.bits & BYTE_DATA)!=0)||((b.bits & STRINGS)!=0&&(a.bits & BYTE_DATA)!=0): return true
+ if a.member==NO||b.member==NO: return a.member!=b.member
+ // Different terminal types could contain one another.
+ x=sm.einfo[a.member];y=sm.einfo[b.member]
+ x.ty!=y.ty||x.rk!=RK_FIELD||y.rk!=RK_FIELD||(x.r1==y.r1&&x.r2==y.r2)
+
+pkg disjoint_fields(sm *Sema,left,right uint) bool uses alloc:
+ x=FieldPath{};y=FieldPath{}
+ if !_fields(sm,left,&x)||!_fields(sm,right,&y): return false
+ // An equal path or a prefix still overlaps.
+ while x.n>0&&y.n>0:
+  x.n--;y.n--
+  if x.fields[x.n]!=y.fields[y.n]: return true
+ false
+
+pkg struct ScfgSlotRef: base,index uint,valid bool
+
+pkg indexed_slot(sm *Sema,eid uint) ScfgSlotRef:
+ if eid==NO||eid>=sm.ctx.exprs.len||sm.ctx.exprs[eid].kind!=EK_ADDROF: return ScfgSlotRef{}
+ cur=sm.ctx.exprs[eid].a;depth=0
+ while cur<sm.ctx.exprs.len&&cur<sm.einfo.len&&depth<16:
+  depth++;ex=sm.ctx.exprs[cur]
+  if ex.kind==EK_FIELD:
+   if ex.a>=sm.einfo.len||sm.einfo[cur].rk!=RK_FIELD: return ScfgSlotRef{}
+   ty=sm.einfo[ex.a].ty
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return ScfgSlotRef{}
+   cur=ex.a;continue
+  if ex.kind!=EK_INDEX||ex.a>=sm.einfo.len||ex.b>=sm.ctx.exprs.len: return ScfgSlotRef{}
+  ix=sm.ctx.exprs[ex.b];bt=sm.einfo[ex.a].ty
+  if ix.kind!=EK_INT||bt>=sm.tys.len: return ScfgSlotRef{}
+  bk=sm.tys[bt].kind
+  if !(bk in K_ARRAY,K_SLICE,K_BYTES)&&sm.vec_buf_elem(bt)==NO: return ScfgSlotRef{}
+  root=ex.a
+  while root<sm.ctx.exprs.len&&root<sm.einfo.len&&sm.ctx.exprs[root].kind==EK_FIELD:
+   fe=sm.ctx.exprs[root]
+   if fe.a>=sm.einfo.len||sm.einfo[root].rk!=RK_FIELD: return ScfgSlotRef{}
+   ty=sm.einfo[fe.a].ty
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return ScfgSlotRef{}
+   root=fe.a
+  if root>=sm.einfo.len||!(sm.einfo[root].rk in RK_LOCAL,RK_GLOBAL): return ScfgSlotRef{}
+  return ScfgSlotRef{base=ex.a index=ix.ival valid=true}
+ ScfgSlotRef{}
+
+/// Copying a slice into owned vector storage retains access through its elements (`vec.from<T>(slice)`).
+pkg copied_elements(sm *Sema,eid uint,out_excl *bool) bool uses alloc:
+ if eid==NO||eid>=sm.einfo.len: return false
+ ty=sm.einfo[eid].ty
+ elem=sm.vec_buf_elem(ty)
+ if elem==NO||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ sid=sm.tys[ty].a
+ if sm.structs[sid].name=="Buf": return false
+ fid=resolved_callee_fid(sm,eid)
+ if fid==NO||fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.par_n!=1||f.ret!=ty||f.module!=sm.structs[sid].module: return false
+ arg_ty=sm.fparams[f.par_s].ty
+ if arg_ty>=sm.tys.len||sm.tys[arg_ty].kind!=K_SLICE||!sm.tys[arg_ty].flag||sm.tys[arg_ty].a!=elem: return false
+ if !is_view_ty(sm,elem): return false
+ *out_excl=safety_arena.has_ext_mut_ptr0(sm,elem);true
+
+/// A shallow field mask is exact only if the receiver cannot alias another field.
+pkg receiver_fields(sm *Sema,ce ExprInfo,mask uint) uint:
+ if mask==0||(mask & (1<<63))!=0||ce.rk!=RK_METHOD||ce.r1>=sm.fns.len: return 0
+ sid=sm.fns[ce.r1].recv
+ if sid>=sm.structs.len: return 0
+ s=sm.structs[sid]
+ for i..s.f_n: if !is_scalar_ty(sm,sm.sfields[s.f_s+i].ty): return 0
+ mask
+
+// An exact local slice loan already participates in the pairwise checks.
+pkg local_slice(sm *Sema,st const *ScfgState,id,key uint) bool:
+ if key_root_kind(key)!=SC_ROOT_LOCAL||key==key_root_only(key)||(key & (1<<52))!=0: return false
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_FIELD: return false
+ ty=sm.einfo[id].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE||!is_scalar_ty(sm,sm.tys[ty].a): return false
+ target=NO
+ for d in st.deps:
+  if d.place!=key: continue
+  if target!=NO||d.kind!=1||d.gen!=0||d.flags!=0||d.storage_place!=0: return false
+  target=d.target
+ if key_root_kind(target)!=SC_ROOT_LOCAL||target!=key_root_only(target): return false
+ for d in st.deps: if key_root_only(d.place)==target: return false
+ true

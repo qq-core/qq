@@ -4,23 +4,38 @@ use super::*;
 // Only Vec and Buf have a checked storage pointer whose copies stay tied to the owner.
 // Their direct realloc replaces the backing without moving the receiver's pointer slot.
 pub(super) fn direct_reallocation(c: &Checked, cfg: &Scfg, dst: &ScfgPlace, rhs: ExprId) -> bool {
-    if dst.projection_len != 1 || dst.root_kind != SC_ROOT_PARAM || dst.root != 0 { return false; }
+    if dst.projection_len != 1 || dst.root_kind != SC_ROOT_PARAM || dst.root != 0 {
+        return false;
+    }
     let Some(field) = cfg.projections.get(dst.projection_start as usize) else { return false };
-    if field.kind != SC_PROJ_FIELD || field.value != 0 { return false; }
+    if field.kind != SC_PROJ_FIELD || field.value != 0 {
+        return false;
+    }
     let Some(ExprRes::SelfField(owner, 0)) = c.expr_res.get(&ExprId(field.origin_expr)) else { return false };
     let a = &c.program.arena;
     let Expr::Trust { body, .. } = a.get_expr(rhs).0 else { return false };
     let [stmt] = body.as_slice() else { return false };
     let crate::ast::Stmt::Expr(result) = *a.get_stmt(*stmt).0 else { return false };
-    let uncast = |id| match *a.get_expr(id).0 { Expr::Cast { inner, .. } => inner, _ => id };
+    let uncast = |id| match *a.get_expr(id).0 {
+        Expr::Cast { inner, .. } => inner,
+        _ => id,
+    };
     let call = uncast(result);
     let Expr::Call { args, .. } = a.get_expr(call).0 else { return false };
     let [ptr, size] = args.as_slice() else { return false };
-    if !matches!(super::super::super::summary::resolved_call(c, call.0),
-        Some(ExprRes::Builtin(Builtin::Rt(crate::mir::RuntimeFn::Realloc)))) { return false; }
-    if !matches!(c.expr_res.get(&uncast(ptr.value)), Some(ExprRes::SelfField(s, 0)) if s == owner) { return false; }
+    if !matches!(
+        super::super::super::summary::resolved_call(c, call.0),
+        Some(ExprRes::Builtin(Builtin::Rt(crate::mir::RuntimeFn::Realloc)))
+    ) {
+        return false;
+    }
+    if !matches!(c.expr_res.get(&uncast(ptr.value)), Some(ExprRes::SelfField(s, 0)) if s == owner) {
+        return false;
+    }
     let modules = &c.program.modules;
-    if crate::check::vec_buf_record(&c.types, *owner, |i| &modules[i].name, |i| modules[i].is_std).is_none() { return false; }
+    if crate::check::vec_buf_record(&c.types, *owner, |i| &modules[i].name, |i| modules[i].is_std).is_none() {
+        return false;
+    }
     // Blocks, nested calls and unknown size computations retain the full alias check.
     match *a.get_expr(size.value).0 {
         Expr::Binary { lhs, rhs, .. } => scalar_leaf(c, lhs) && scalar_leaf(c, rhs),
@@ -28,28 +43,44 @@ pub(super) fn direct_reallocation(c: &Checked, cfg: &Scfg, dst: &ScfgPlace, rhs:
     }
 }
 
-fn plain_slot_ty(c: &Checked, ty: crate::types::TyId, depth: u8) -> bool {
-    if is_scalar_ty(c, ty) {
-        return true;
+pub(super) const STRING: u8 = 1;
+pub(super) const BYTE: u8 = 2;
+pub(super) const EXTERNAL: u8 = 4;
+const OWNED: u8 = 8;
+
+// Disjoint owners can share immutable string bytes. A write to an actual
+// byte buffer can still invalidate one of those strings. Other descriptors
+// may refer to arbitrary storage, including a sibling field.
+pub(super) fn storage(c: &Checked, ty: crate::types::TyId, budget: &mut u8) -> u8 {
+    if ty == c.types.u8_ { return BYTE; }
+    if is_scalar_ty(c, ty) { return 0; }
+    let vector = c.vec_buf_elem(ty).filter(|v| !v.1);
+    if let Some((_, _, elem)) = vector && is_scalar_ty(c, elem) {
+        return OWNED | if elem == c.types.u8_ { BYTE } else { 0 };
     }
-    if depth >= 16 {
-        return false;
+    if *budget == 0 { return EXTERNAL; }
+    *budget -= 1;
+    if let Some((_, _, elem)) = vector {
+        return OWNED | storage(c, elem, budget);
     }
     match c.types.get(ty) {
-        Ty::Array { inner, len } => *len == 0 || plain_slot_ty(c, *inner, depth + 1),
-        Ty::Opt(inner) => plain_slot_ty(c, *inner, depth + 1),
-        Ty::Struct(sid) => c.types.structs.get(sid.0 as usize).is_some_and(|info| {
-            info.fields
-                .iter()
-                .all(|f| plain_slot_ty(c, f.ty, depth + 1))
-        }),
-        Ty::Enum(eid) => c.types.enums.get(eid.0 as usize).is_some_and(|info| {
-            info.variants
-                .iter()
-                .flat_map(|v| &v.fields)
-                .all(|(_, ty, _)| plain_slot_ty(c, *ty, depth + 1))
-        }),
-        _ => false,
+        Ty::Str => STRING,
+        Ty::Array { len: 0, .. } => 0,
+        Ty::Array { inner, .. } | Ty::Opt(inner) => storage(c, *inner, budget),
+        Ty::Struct(sid) => {
+            let info = &c.types.structs[sid.0 as usize];
+            if crate::check::safety_util::std_short_name(&c.program.modules, info.module) == Some("map") {
+                match info.name.as_str() {
+                    "StrMap" => return OWNED | STRING,
+                    "U64Map" => return OWNED,
+                    _ => {}
+                }
+            }
+            info.fields.iter().fold(0, |bits, f| bits | storage(c, f.ty, budget))
+        }
+        Ty::Enum(eid) => c.types.enums[eid.0 as usize].variants.iter().flat_map(|v| &v.fields)
+            .fold(0, |bits, (_, ty, _)| bits | storage(c, *ty, budget)),
+        _ => EXTERNAL,
     }
 }
 
@@ -59,7 +90,7 @@ pub(super) fn direct_slot_dep(c: &Checked, eid: ExprId, d: &Dep) -> bool {
     let Expr::AddrOf(inner) = *c.program.arena.get_expr(eid).0 else {
         return false;
     };
-    d.kind == 1 && plain_slot_ty(c, c.ty_of(inner), 0)
+    d.kind == 1 && storage(c, c.ty_of(inner), &mut 64) & !BYTE == 0
 }
 
 pub(super) fn record(out: &mut Vec<u64>, key: u64, mut fields: u64) {
@@ -100,18 +131,10 @@ fn pointer_value(c: &Checked, cfg: &Scfg, id: ExprId, key: u64) -> u64 {
 
 // A non-owning descriptor replacement can be a scalar mutation. Follow the
 // address of the descriptor without treating its old elements as overwritten.
-pub(super) fn argument(
-    c: &Checked,
-    cfg: &Scfg,
-    st: &State,
-    id: ExprId,
-    full: bool,
-    fields: u64,
-    out: &mut Vec<u64>,
-) {
+pub(super) fn argument(c: &Checked, cfg: &Scfg, st: &State, id: ExprId, full: bool, fields: u64, out: &mut Vec<u64>) {
     let mut first = out.len();
     if let Expr::AddrOf(inner) = *c.program.arena.get_expr(id).0 {
-        target(c, cfg, st, inner, out);
+        record_target(c, cfg, st, inner, out);
     } else {
         let key = expr_key(c, cfg, id, 0);
         record(out, key, fields);
@@ -132,7 +155,7 @@ pub(super) fn argument(
     }
 }
 
-pub(super) fn target(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, out: &mut Vec<u64>) {
+fn record_target(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, out: &mut Vec<u64>) {
     let key = expr_key(c, cfg, id, 0);
     record(out, key, 0);
     while let Expr::Field { base, .. } | Expr::Deref(base) = *c.program.arena.get_expr(id).0 {
@@ -164,4 +187,159 @@ pub(super) fn receiver_fields(c: &Checked, sig: &crate::check::FnSig, fields: u6
         return 0;
     }
     fields
+}
+
+fn nested_statements(
+    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, body: &[crate::ast::StmtId], out: &mut Vec<u64>, depth: u8,
+) {
+    use crate::ast::Stmt;
+    if depth >= 16 {
+        return;
+    }
+    for &sid in body {
+        match c.program.arena.get_stmt(sid).0 {
+            Stmt::Expr(e)
+            | Stmt::Return(Some(e))
+            | Stmt::With(e)
+            | Stmt::UseBind { value: e, .. }
+            | Stmt::DeclVar { value: Some(e), .. } => nested_mutations(c, cfg, st, sum, *e, out, depth + 1),
+            Stmt::Assign { target, value, .. } => {
+                record_target(c, cfg, st, *target, out);
+                nested_mutations(c, cfg, st, sum, *target, out, depth + 1);
+                nested_mutations(c, cfg, st, sum, *value, out, depth + 1);
+            }
+            Stmt::IncDec { target, .. } => {
+                record_target(c, cfg, st, *target, out);
+            }
+            Stmt::Defer(body) | Stmt::Trust { body, .. } => nested_statements(c, cfg, st, sum, body, out, depth + 1),
+            Stmt::If { cond, then_body, elifs, else_body, .. } => {
+                nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
+                nested_statements(c, cfg, st, sum, then_body, out, depth + 1);
+                for (_, cond, body) in elifs {
+                    nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
+                    nested_statements(c, cfg, st, sum, body, out, depth + 1);
+                }
+                nested_statements(c, cfg, st, sum, else_body, out, depth + 1);
+            }
+            Stmt::While { cond, body, .. } => {
+                nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
+                nested_statements(c, cfg, st, sum, body, out, depth + 1);
+            }
+            Stmt::ForRange { body, .. } | Stmt::ForIter { body, .. } => {
+                nested_statements(c, cfg, st, sum, body, out, depth + 1)
+            }
+            Stmt::Match { scrut, arms } => {
+                nested_mutations(c, cfg, st, sum, *scrut, out, depth + 1);
+                for arm in arms {
+                    nested_statements(c, cfg, st, sum, &arm.body, out, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn nested_mutations(
+    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, eid: ExprId, out: &mut Vec<u64>, depth: u8,
+) {
+    if depth >= 16 {
+        return;
+    }
+    match c.program.arena.get_expr(eid).0 {
+        Expr::Call { callee, .. } => {
+            let cs = call_summary(c, sum, eid.0);
+            let mut_mask = cs.mut_p | cs.scalar_mut | cs.close_p;
+            let fields = call_sig(c, *callee).map_or(0, |sig| receiver_fields(c, sig, cs.scalar_self_fmask));
+            if implicit_receiver(c, *callee) && !cs.is_arena && mut_mask & 1 != 0 {
+                record(out, (SC_ROOT_PARAM as u64) << 56, fields);
+            }
+            if let Expr::Field { base, .. } = c.program.arena.get_expr(*callee).0 {
+                nested_mutations(c, cfg, st, sum, *base, out, depth + 1);
+                if !cs.is_arena && (cs.ret_a & 1 == 0 || cs.ret_b & 1 != 0) && mut_mask & 1 != 0 {
+                    let full = (cs.mut_p | cs.close_p) & 1 != 0;
+                    argument(c, cfg, st, *base, full, if full { 0 } else { fields }, out);
+                }
+            }
+            for (i, arg) in actual_args(c, eid.0).enumerate() {
+                nested_mutations(c, cfg, st, sum, arg.expr, out, depth + 1);
+                let pi = arg.param.unwrap_or(i);
+                let slot = sum.slot_facts(cs, pi + 1);
+                if (!slot.ret_a || slot.ret_b)
+                    && !arena_ty(c, c.ty_of(arg.expr))
+                    && (slot.mut_p || slot.scalar_mut || slot.close_p)
+                {
+                    let full = slot.mut_p || slot.close_p;
+                    argument(c, cfg, st, arg.expr, full, 0, out);
+                }
+            }
+            for gi in 0..63 {
+                if cs.glob_mut & (1 << gi) != 0 {
+                    out.push((SC_ROOT_GLOBAL as u64) << 56 | gi);
+                }
+            }
+        }
+        Expr::Field { base, .. } | Expr::Deref(base) | Expr::AddrOf(base) | Expr::Try(base) => {
+            nested_mutations(c, cfg, st, sum, *base, out, depth + 1)
+        }
+        Expr::GenericRef { base, .. } | Expr::Cast { inner: base, .. } | Expr::Unary { inner: base, .. } => {
+            nested_mutations(c, cfg, st, sum, *base, out, depth + 1)
+        }
+        Expr::Binary { lhs, rhs, .. } | Expr::Coalesce { lhs, rhs } => {
+            nested_mutations(c, cfg, st, sum, *lhs, out, depth + 1);
+            nested_mutations(c, cfg, st, sum, *rhs, out, depth + 1);
+        }
+        Expr::Index { base, idx, .. } => {
+            nested_mutations(c, cfg, st, sum, *base, out, depth + 1);
+            nested_mutations(c, cfg, st, sum, *idx, out, depth + 1);
+        }
+        Expr::Slice { base, start, end } => {
+            nested_mutations(c, cfg, st, sum, *base, out, depth + 1);
+            if let Some(x) = start {
+                nested_mutations(c, cfg, st, sum, *x, out, depth + 1);
+            }
+            if let Some(x) = end {
+                nested_mutations(c, cfg, st, sum, *x, out, depth + 1);
+            }
+        }
+        Expr::ArrayLit(items) => {
+            for x in items {
+                nested_mutations(c, cfg, st, sum, *x, out, depth + 1);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for f in fields {
+                nested_mutations(c, cfg, st, sum, f.value, out, depth + 1);
+            }
+        }
+        Expr::IfExpr { cond, then_body, elifs, else_body, .. } => {
+            nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
+            nested_statements(c, cfg, st, sum, then_body, out, depth + 1);
+            for (_, cond, body) in elifs {
+                nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
+                nested_statements(c, cfg, st, sum, body, out, depth + 1);
+            }
+            nested_statements(c, cfg, st, sum, else_body, out, depth + 1);
+        }
+        Expr::Trust { body, .. } => nested_statements(c, cfg, st, sum, body, out, depth + 1),
+        Expr::MatchExpr { scrut, arms } => {
+            nested_mutations(c, cfg, st, sum, *scrut, out, depth + 1);
+            for arm in arms {
+                nested_statements(c, cfg, st, sum, &arm.body, out, depth + 1);
+            }
+        }
+        Expr::Catch { inner, arms, .. } => {
+            nested_mutations(c, cfg, st, sum, *inner, out, depth + 1);
+            for arm in arms {
+                nested_statements(c, cfg, st, sum, &arm.body, out, depth + 1);
+            }
+        }
+        Expr::FStr(parts) => {
+            for p in parts {
+                if let crate::ast::FPart::Expr(x, _) = p {
+                    nested_mutations(c, cfg, st, sum, *x, out, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
 }

@@ -1,4 +1,4 @@
-//! An indexed descriptor reads its vector table only in the enclosing call.
+//! Direct field paths and indexed table reads at operand evaluation.
 use super::*;
 use crate::ast::{Stmt, StmtId};
 use crate::check::scfg::summary::{VecOp, direct_call_id, vec_op};
@@ -144,7 +144,141 @@ pub(super) fn reads(
                 mutable: false,
                 expr: Some(id),
                 slot_address: false,
+                direct: false,
             });
         }
     });
+}
+
+// A compact key can lose field boundaries. Recover them only on the actual
+// slot, never on a loaded pointer or a transitive backing dependency.
+fn fields(c: &Checked, mut id: ExprId, path: &mut [usize; 16]) -> Option<usize> {
+    let arena = &c.program.arena;
+    if let Expr::AddrOf(inner) = *arena.get_expr(id).0 { id = inner; }
+    let mut n = 0;
+    while let Expr::Field { base, ref name } = *arena.get_expr(id).0 {
+        let Some(ExprRes::FieldAccess(_, index)) = c.expr_res.get(&id) else { return None };
+        if storage_pointer(c, id, base, name) { return None; }
+        match c.types.get(c.ty_of(base)) {
+            Ty::Struct(_) => {}
+            Ty::Ptr { inner, .. } if matches!(c.types.get(*inner), Ty::Struct(_))
+                && matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) => {}
+            _ => return None,
+        }
+        *path.get_mut(n)? = *index;
+        n += 1;
+        id = base;
+    }
+    matches!(c.expr_res.get(&id), Some(ExprRes::Local(_) | ExprRes::Global(_))).then_some(n)
+}
+
+// Two different pointer fields may still select the same record. Only
+// compare terminal members when the selected types agree. Otherwise one
+// member could contain the other.
+fn address(c: &Checked, expr: ExprId) -> (u8, Option<ExprId>) {
+    let arena = &c.program.arena;
+    let leaf = match *arena.get_expr(expr).0 {
+        Expr::AddrOf(id) | Expr::Slice { base: id, .. } => id,
+        _ => expr,
+    };
+    let mut id = leaf;
+    loop {
+        match *arena.get_expr(id).0 {
+            Expr::Field { base, .. } => {
+                if matches!(c.types.get(c.ty_of(base)), Ty::Ptr { .. })
+                    && !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_) | ExprRes::Global(_))) {
+                    if id != leaf { return (write::EXTERNAL, None); }
+                    return (write::storage(c, c.ty_of(leaf), &mut 64), Some(leaf));
+                }
+                id = base;
+            }
+            // An array can itself live behind a pointer field.
+            Expr::Index { base, .. } if matches!(c.types.get(c.ty_of(base)), Ty::Array { .. })
+                || matches!(c.vec_buf_elem(c.ty_of(base)), Some((_, false, _))) => id = base,
+            Expr::Ident(_) => break,
+            _ => return (write::EXTERNAL, None),
+        }
+    }
+    (write::storage(c, c.ty_of(leaf), &mut 64), None)
+}
+
+// A store into a string table need not change the buffer beside it.
+// Only a precise first-formal write with matching record types qualifies.
+fn table_write(c: &Checked, left: ExprId, right: ExprId, mut fields: u64) -> bool {
+    if fields == 0 || fields & (1 << 63) != 0 || c.ty_of(left) != c.ty_of(right) { return false; }
+    let Ty::Ptr { inner, .. } = c.types.get(c.ty_of(left)) else { return false };
+    let Ty::Struct(sid) = c.types.get(*inner) else { return false };
+    let record = &c.types.structs[sid.0 as usize];
+    while fields != 0 {
+        let Some(f) = record.fields.get(fields.trailing_zeros() as usize) else { return false };
+        if write::storage(c, f.ty, &mut 64) & (write::BYTE | write::EXTERNAL) != 0 { return false; }
+        fields &= fields - 1;
+    }
+    true
+}
+
+fn shared_target(c: &Checked, left: ExprId, right: ExprId, writes: u64) -> bool {
+    let (a, x) = address(c, left);
+    let (b, y) = address(c, right);
+    if (a | b) & write::EXTERNAL != 0 { return true; }
+    let mixed = write::STRING | write::BYTE;
+    if a & b & mixed == mixed {
+        if !table_write(c, left, right, writes) { return true; }
+    } else if (a & write::STRING != 0 && b & write::BYTE != 0)
+        || (b & write::STRING != 0 && a & write::BYTE != 0) { return true; }
+    if x.is_none() && y.is_none() { return false; }
+    let Some((x, y)) = x.zip(y) else { return true };
+    if c.ty_of(x) != c.ty_of(y) { return true; }
+    match (c.expr_res.get(&x), c.expr_res.get(&y)) {
+        (Some(ExprRes::FieldAccess(s, i)), Some(ExprRes::FieldAccess(t, j))) => s == t && i == j,
+        _ => true,
+    }
+}
+
+// Operands can carry a pointer to a sibling. Only explicit projections
+// supply a field path here. The receiver, a nested initializer and a
+// projected operand's backing are checked separately.
+fn projected(c: &Checked, id: ExprId) -> bool {
+    if arena_ty(c, c.ty_of(id)) { return false; }
+    match *c.program.arena.get_expr(id).0 {
+        Expr::AddrOf(inner) => matches!(c.program.arena.get_expr(inner).0, Expr::Field { .. } | Expr::Index { .. })
+            || matches!(c.types.get(c.ty_of(inner)), Ty::Bytes | Ty::Slice { .. }),
+        Expr::Field { .. } => matches!(c.types.get(c.ty_of(id)), Ty::Str | Ty::Bytes | Ty::Slice { .. }),
+        Expr::Slice { .. } => true,
+        _ => false,
+    }
+}
+
+// A local slice field can already have an exact backing loan. Those
+// targets participate in the same pairwise checks as the descriptors.
+fn local_slice(c: &Checked, st: &State, id: ExprId, key: u64) -> bool {
+    if root_kind(key) != SC_ROOT_LOCAL || key == root_only(key) || key & (1 << 52) != 0
+        || !matches!(c.program.arena.get_expr(id).0, Expr::Field { .. })
+        || !matches!(c.types.get(c.ty_of(id)), Ty::Slice { inner, .. } if is_scalar_ty(c, *inner)) {
+        return false;
+    }
+    let mut deps = st.deps.iter().filter(|d| d.place == key);
+    let Some(d) = deps.next() else { return false };
+    deps.next().is_none() && d.kind == 1 && d.generation == 0 && !d.address && !d.conditional
+        && !d.epoch && !d.carried && d.storage.is_none() && root_kind(d.target) == SC_ROOT_LOCAL
+        && d.target == root_only(d.target) && !st.deps.iter().any(|s| root_only(s.place) == d.target)
+}
+
+pub(super) fn may_overlap(c: &Checked, st: &State, a: &AliasPlace, b: &AliasPlace, checks: &Checks) -> bool {
+    let hit = overlap(a.key, b.key);
+    if !a.direct || !b.direct || root_only(a.key) != root_only(b.key) { return hit; }
+    let Some((left, right)) = a.expr.zip(b.expr) else { return hit };
+    if hit {
+        if (a.key | b.key) & (1 << 52) == 0 { return true; }
+        let (mut x, mut y) = ([0; 16], [0; 16]);
+        let Some(i) = fields(c, left, &mut x) else { return true };
+        let Some(j) = fields(c, right, &mut y) else { return true };
+        // An equal path or a prefix still overlaps.
+        if x[..i].iter().rev().zip(y[..j].iter().rev()).all(|(u, v)| u == v) { return true; }
+    }
+    if !(hit || projected(c, left) && projected(c, right)) { return false; }
+    if checks.returns && matches!(c.program.arena.get_expr(left).0, Expr::Slice { .. })
+        && matches!(c.program.arena.get_expr(right).0, Expr::Slice { .. }) { return true; }
+    shared_target(c, left, right, if hit { 0 } else { checks.writes })
+        && (hit || !(local_slice(c, st, left, a.key) && local_slice(c, st, right, b.key)))
 }
