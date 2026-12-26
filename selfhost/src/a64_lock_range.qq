@@ -1,0 +1,81 @@
+/// Process-owned, nonblocking file range locks on hosted AArch64.
+import a64_asm.*
+import a64_gen: AGen
+import a64_linux: svc
+import a64_rt: call_imp
+import linux_abi: SYS_FCNTL
+
+// Interface tables and the optional UTF-8 helper precede this synthetic function.
+_slot(g *AGen) uint: g.sm.fns.len+g.sm.iimpls.len+1
+
+struct Guard: fd,op,len,end uint
+
+_guard(a *Asm) Guard uses alloc:
+ a.lsr_imm(9,0,31);fd=a.reserve()
+ a.sub_imm(9,1,1);a.cmp_imm(9,4);op=a.reserve()
+ a.cmp_imm(3,0);len=a.reserve()
+ a.mov_imm64(9,0x7fff_ffff_ffff_ffff);a.sub(9,9,3)
+ a.cmp(2,9);end=a.reserve()
+ Guard{=fd =op =len =end}
+
+_bad(a *Asm,g Guard) uses alloc:
+ a.patch_cbnz_here(g.fd,9)
+ a.patch_cc_here(g.op,CC_HI);a.patch_cc_here(g.len,CC_LE);a.patch_cc_here(g.end,CC_HI)
+ a.movn(0,1,0)
+
+pkg lower(g *AGen) uses alloc:
+ if g.is_raw:
+  check=_guard(&g.a)
+  g.a.movn(0,2,0);done=g.a.reserve()
+  _bad(&g.a,check);g.a.patch_b_here(done)
+ else:
+  g.need_lock_range=true
+  pos=g.a.reserve();g.a.add_fix(FX_FN,pos,_slot(g),0,false)
+
+_kind(a *Asm,mac bool) uses alloc:
+ a.movz(9,if mac: 3 else: 1,0)
+ a.movz(10,if mac: 1 else: 0,0)
+ for op in [1,4] {a.cmp_imm(1,op);a.csel(9,10,9,CC_EQ)}
+ a.movz(10,2,0);a.cmp_imm(1,3);a.csel(9,10,9,CC_EQ)
+
+_error(a *Asm,mac bool) uses alloc:
+ // X9 is positive errno and X10 is the original operation.
+ a.movn(0,1,0);a.cmp_imm(10,3);no_acquire=a.reserve()
+ a.movz(11,1,0)
+ for err in [13,if mac: 35 else: 11] {a.cmp_imm(9,err);a.csel(0,11,0,CC_EQ)}
+ a.patch_cc_here(no_acquire,CC_HS);a.movn(11,2,0)
+ for err in (if mac: [78,45,102] else: [38,95,0]):
+  if err!=0 {a.cmp_imm(9,err);a.csel(0,11,0,CC_EQ)}
+
+_emit(a *Asm,imps *Vec<str>,mac bool) uint uses alloc:
+ p=a.pos();check=_guard(a);_kind(a,mac)
+ if mac:
+  // Reserve the stack slot for the variadic pointer ahead of the flock record.
+  a.stp_pre(FP,LR,SP,-16);a.mov_sp(FP,SP);a.sub_imm(SP,SP,48)
+  a.stp_off(2,3,SP,16);a.lsl_imm(9,9,32);a.str_uoff(9,SP,8,32)
+  a.add_imm(2,SP,16);a.stp_off(2,1,SP,0)
+ else:
+  a.sub_imm(SP,SP,32);a.stp_off(9,2,SP,0);a.stp_off(3,31,SP,16)
+  a.mov_sp(2,SP);a.mov_reg(10,1)
+ a.movz(11,if mac: 7 else: 5,0);a.movz(12,if mac: 8 else: 6,0)
+ a.cmp_imm(1,4);a.csel(1,11,12,CC_HS)
+ if mac {call_imp(a,imps,"_fcntl");a.cmp32(0,31)}
+ else {svc(a,SYS_FCNTL);a.cmp_imm(0,0)}
+ failed=a.reserve()
+ if mac: a.ldr_uoff(10,SP,8,8)
+ a.ldr_uoff(9,SP,2,if mac: 36 else: 0)
+ a.cmp_imm(9,2);a.cset(9,CC_NE);a.cmp_imm(10,4);a.csel(0,9,31,CC_HS)
+ done=a.reserve()
+ a.patch_cc_here(failed,CC_NE)
+ if mac {call_imp(a,imps,"___error");a.ldr_uoff(9,0,4,0);a.ldr_uoff(10,SP,8,8)}
+ else: a.neg(9,0)
+ _error(a,mac);a.patch_b_here(done)
+ if mac {a.add_imm(SP,SP,48);a.ldp_post(FP,LR,SP,16)}
+ else: a.add_imm(SP,SP,32)
+ a.ret();_bad(a,check);a.ret()
+ p
+
+pkg emit_host(g *AGen,imps *Vec<str>) uint uses alloc:
+ if g.fn_pos.len<_slot(g): g.fn_pos.push(ast.NO)
+ g.fn_pos.push(_emit(&g.a,imps,!g.is_linux))
+ g.a.pos()

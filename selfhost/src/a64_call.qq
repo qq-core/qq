@@ -1,6 +1,7 @@
 /// AArch64 call (direct, method, indirect, extern, tagged enum) and builtin emission.
 
 import a64_ext_call; import a64_gen.*; import a64_opt15; import a64_opt16; import a64_rt.*; import tys.*
+import a64_lock_range
 emit_fstr(g *AGen, ex ast.Expr, ei ExprInfo, dst uint) uses alloc mem:
  stk = ei.r3 == fstr.FSTR_STACK; guard = ei.r2 != ast.NO
  d = if stk: alloc_tmp(g, 288) elif dst != 0 && fstr_push.can_write_into(g.sm, g.cur_fn, dst, &g.loc_off, ei): dst else: alloc_tmp_ty(g, g.sm.fns[ei.r1].ret)
@@ -398,10 +399,11 @@ _emit_bi(g *AGen, ex ast.Expr, rty, bid, cty, dst uint):
   g.a.mov_reg(2, 0); ld64_fp(g, 0, a0); ld64_fp(g, 1, a1)
   if g.is_linux && bid == BI_RUN_PROC: g.a.movz(3, 0, 0)
   call_rt(g, if bid == BI_WRITE_FD: RT_WRITE_FD elif bid == BI_READ_FD: RT_READ_FD else: RT_RUN_PROC); return
- if BI_FILE_SYNC <= bid <= BI_PATH_STAT:
+ if BI_FILE_SYNC <=bid <=BI_PATH_STAT||bid==BI_FS_LOCK_RANGE:
   slots uint[4]
   for i..ex.ival: slots[i] = _ev_slot(g, ex, i, bk_util.fd_arg(bid, i))
   for i..ex.ival: ld64_fp(g, i, slots[i])
+  if bid==BI_FS_LOCK_RANGE {a64_lock_range.lower(g);return}
   if bid in BI_FILE_STAT, BI_PATH_STAT: g.a.movz(2, (bid == BI_PATH_STAT) as uint, 0)
   call_rt(g, bk_util.file_rt(bid, RT_FILE_SYNC)); return
  if bid == BI_GETPID || bid == BI_HASH_SEED { if bid == BI_HASH_SEED && g.is_raw { call_trap(g, 0x22); return }; call_rt(g, if bid == BI_GETPID: RT_GETPID else: RT_HASH_SEED); return }; if bid in BI_SIGNAL_INSTALL,BI_SIGNAL_TAKE { if g.is_raw { call_trap(g, 0x22); return }; call_rt(g, if bid == BI_SIGNAL_INSTALL: RT_SIGNAL_INSTALL else: RT_SIGNAL_TAKE); return }

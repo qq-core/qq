@@ -19,7 +19,7 @@ struct AGen:
  hc_v, hc_r uint[4]
  loc_off, loc_ty, loc_reg, loc_wt, sp_ptr, sp_len, sc_s, sc_e, sc_cpts, sc_wpts, ty_sz, peep_ts, peep_mp Vec<uint>
  loc_nopin, sc_spb, ty_sc, peep_b, fn_inl Vec<byte>
- clean Vec<Cleanup>
+ clean Vec<Cleanup>;need_lock_range bool
  loops Vec<LoopCtx>
  sroa Vec<SroaLoc>
  brks, cnts, scr, brs, crc_stubs, ep_patches, ep_brs, trap_brs Vec<uint>
