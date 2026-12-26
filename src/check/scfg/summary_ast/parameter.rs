@@ -34,11 +34,17 @@ impl Walk<'_> {
     }
 
     pub(super) fn mark_param0_mut(&mut self, mut id: ExprId) {
+        let scalar = is_scalar(self.c, self.c.ty_of(id));
         for _ in 0..16 {
-            if let Expr::Call { callee, .. } = self.c.program.arena.get_expr(id).0
-                && let Expr::Field { base, .. } = self.c.program.arena.get_expr(*callee).0 {
-                id = *base;
-            } else { break; }
+            match self.c.program.arena.get_expr(id).0 {
+                Expr::Call { callee, .. } => {
+                    let Expr::Field { base, .. } = self.c.program.arena.get_expr(*callee).0 else { break };
+                    id = *base;
+                }
+                // An element of an inline array occupies storage inside its field.
+                Expr::Index { base, .. } if scalar && matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Array { .. }) => id = *base,
+                _ => break,
+            }
         }
         self.cur.mut_p0_fmask |= self.param0_fields(id).unwrap_or(1 << 63);
     }

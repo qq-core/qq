@@ -280,11 +280,18 @@ pkg param0_receiver(w *SumWalk, m SumMask, eid, fields, anchor uint) SumMask:
  m
 
 pkg mark_param0_mut(w *SumWalk, eid uint):
- cur=eid
+ sm=w.sm; cur=eid
+ scalar=eid<sm.einfo.len && is_scalar_ty(sm,sm.einfo[eid].ty)
  for _..16:
-  if cur<w.sm.ctx.exprs.len && w.sm.ctx.exprs[cur].kind==EK_CALL:
-   ce=w.sm.ctx.exprs[w.sm.ctx.exprs[cur].a]
+  if cur>=sm.ctx.exprs.len: break
+  ex=sm.ctx.exprs[cur]
+  if ex.kind==EK_CALL:
+   ce=sm.ctx.exprs[ex.a]
    if ce.kind==EK_FIELD { cur=ce.a; continue }
+  // An element of an inline array occupies storage inside its field.
+  if ex.kind==EK_INDEX && scalar && ex.a<sm.einfo.len:
+   ty=sm.einfo[ex.a].ty
+   if ty<sm.tys.len && sm.tys[ty].kind==K_ARRAY { cur=ex.a; continue }
   break
  pf=param0_fields(w, cur)
  w.cur.mut_p0_fmask|=if pf!=0: pf else: 1<<63
