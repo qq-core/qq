@@ -6,7 +6,7 @@ import view_block
 import view_layout
 import view_names
 
-struct _Scope: ctx const *Ctx, in_test,callback bool
+struct _Scope: ctx const *Ctx,in_test,callback bool
 
 // A callback may return locally. Keep an untyped error or optional exit in qq.
 pkg callback_exits(ctx const *Ctx,e Expr) bool:

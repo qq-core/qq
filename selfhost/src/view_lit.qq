@@ -335,7 +335,7 @@ pkg operands<T>(walker *T,e Expr) bool:
  true
 
 // Keep definitions beside the statement that uses them, including inside nested blocks.
-struct _Callbacks: ctx const *Ctx, tasks *Vec<PyTask>, in_test bool
+struct _Callbacks: ctx const *Ctx,tasks *Vec<PyTask>,in_test bool
 
 _Callbacks.expr(id uint) bool uses alloc:
  if id==NO: return true
@@ -408,7 +408,7 @@ min_max(use v *View,b IfData) str:
  if !_same(tree,c.b,yes.a)||!_same(tree,c.c,no.a): return ""
  if c.a in BO_LT,BO_LE: "min(" else: "max("
 
-quoted(use v *View,ch byte) uses alloc { out.push_byte('\'');doc.literal_byte(&out,ch,'\'');out.push_byte('\'') }
+quoted(use v *View,ch byte) uses alloc {out.push_byte('\'');doc.literal_byte(&out,ch,'\'');out.push_byte('\'')}
 
 pattern(use v *View,p Pat,value uint) uses alloc:
  if p.kind==PK_WILD: v.put("_")

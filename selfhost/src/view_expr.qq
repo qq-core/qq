@@ -8,7 +8,7 @@ struct Binding: name str,ty,iteration,initial uint,has_initial bool,vec_elem uin
 // Catch temporaries live in names and optional loop temporaries in source_names.
 struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint
-struct PyTask: id uint, name str
+struct PyTask: id uint,name str
 struct Site: view,source,size uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 
@@ -52,7 +52,7 @@ View.py_name(name str) uses alloc:
 View.style(py,js,go str) str: if lang==PY: py elif lang==JS: js else: go
 View.put(s str,member bool=false) uses alloc:
  // In JavaScript a leading '(' can turn the previous expression into a call.
- if lang==JS&&out.len==js_start&&s.len>0&&s[0] in '(', '[', '`', '+', '-': out.push_byte(';')
+ if lang==JS&&out.len==js_start&&s.len>0&&s[0] in '(','[','`','+','-': out.push_byte(';')
  if s.len>0&&str.is_alpha(s[0]):
   pos=suggest.name_start(tree,Expr{s=s})
   if lang==GO&&(member||pos!=none): _=view_names.go_escape(self,s)
@@ -322,7 +322,7 @@ View.available(name str) bool:
  for item in imp_items: if item.name==name: return false
  true
 
-View.helper(name str) uses alloc { if !available(name): put("qq."); put(name); put("(") }
+View.helper(name str) uses alloc {if !available(name): put("qq.");put(name);put("(")}
 
 View.size(t TyExpr) uses alloc:
  if t.c > 0: expr(t.c - 1)
