@@ -60,8 +60,8 @@ pub fn resolve_input_files(files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 pub(super) fn entry_manifest() -> Result<Manifest, String> {
     let cwd = env::current_dir().map_err(|e| format!("cwd: {e}"))?;
     if let Some(m) = Manifest::discover(&cwd)? {
-        if m.entry.is_file() { return Ok(m); }
-        return Err(format!("missing project entry: {}", m.entry.display()));
+        m.require_entry()?;
+        return Ok(m);
     }
     Err("missing input file(s) and no qq.toml found".into())
 }

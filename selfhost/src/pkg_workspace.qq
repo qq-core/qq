@@ -4,6 +4,28 @@ import pkg_cache; import pkg_manifest; import pkg_paths; import pool.*; import s
 
 const MAX_WORKSPACE_MEMBERS=512
 
+pkg nested_manifest(sp *Pool,dir str) bool uses io alloc:
+ manifest=pkg_cache.join_raw(sp,dir,"qq.toml")
+ fs.path_kind(manifest)==fs.PK_FILE&&(fs.size(manifest) !_: 0)>0
+
+pkg nested_package(sp *Pool,path,package str) bool uses io alloc:
+ dir=path;win=source_path.volume(dir)!=0
+ while dir!=package:
+  if nested_manifest(sp,dir): return true
+  parent=source_path.parent(dir,win)
+  if parent==dir: break
+  dir=parent
+ false
+
+pkg nested_entry(sp *Pool,entry,package str) bool uses io alloc:
+ nested_package(sp,source_path.parent(entry,source_path.volume(entry)!=0),package)
+
+pkg implicit_nested_entry(sp *Pool,entry,package,text str) bool uses io alloc mem:
+ if !nested_entry(sp,entry,package): return false
+ err=""
+ paths=pkg_manifest.project_paths(sp,text,&err)
+ err.len>0||paths.entry.len==0
+
 read_members(sp *Pool, root str, out *Vec<str>, err *str, check_root bool=false) bool uses io alloc mem:
  path = pkg_cache.join_raw(sp, root, "qq.toml")
  text = pkg_manifest.read_text(sp, path, err)

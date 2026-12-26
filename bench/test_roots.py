@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
+from seed_fixture import seed_copy
 
 
 def check(exe, cwd, cmd, args, expected, *, details=None):
@@ -67,7 +68,48 @@ def check_project(qq, qqc, project):
         assert result.returncode == 2 and 'missing project entry' in result.stderr, result
 
 
+def check_implicit_entry(qq, qqc, root):
+    src = root/'src'
+    src.mkdir(parents=True)
+    manifest = root/'qq.toml'
+    nested = src/'qq.toml'
+    nested.write_text('name="member"\nentry="launch.qq"\n')
+    (src/'main.qq').write_text('main() int: 31\n')
+    (src/'launch.qq').write_text('main() int: 17\n')
+    workspace = '[workspace]\nmembers=["src"]\n'
+    out = root/'out.c'
+    run_args = ['run', '-t', 'interp']
+
+    def invoke(exe, cwd, *args, status):
+        result = subprocess.run([exe, *args], cwd=cwd, text=True, capture_output=True, timeout=15)
+        assert result.returncode == status, (exe, cwd, args, result)
+        return result
+
+    for exe in (qq, qqc):
+        manifest.write_text(workspace)
+        invoke(exe, src, *run_args, status=17)
+        invoke(exe, root, *run_args, 'src/launch.qq', status=17)
+        for args in (run_args, ['build', '-t', 'c11', '-o', out], ['check']):
+            result = invoke(exe, root, *args, status=2)
+            assert not result.stdout and 'project entry belongs to a nested package:' in result.stderr, result
+            assert not out.exists(), result
+        manifest.write_text('name="root"\nentry=""\n' + workspace)
+        invoke(exe, root, *run_args, status=2)
+        manifest.write_text('"entry"="src/launch.qq"\n' + workspace)
+        invoke(exe, root, *run_args, status=17)
+        manifest.write_text('entry="src/main.qq"\n' + workspace)
+        invoke(exe, root, *run_args, status=31)
+
+    nested.write_text('')
+    (root/'other').mkdir()
+    (root/'other/qq.toml').write_text('name="other"\n')
+    manifest.write_text('name="root"\n[workspace]\nmembers=["other"]\n')
+    for exe in (qq, qqc):
+        invoke(exe, root, *run_args, status=31)
+
+
 def check_nested_projects(qq, qqc, root):
+    check_implicit_entry(qq, qqc, root/'implicit-entry')
     outer, fixture = root/'outer', root/'fixture'
     nested = outer/'src/nested'
     unlisted = outer/'src/unlisted'
@@ -138,6 +180,8 @@ def check_nested_projects(qq, qqc, root):
     (virtual/'qq.toml').write_text('"entry"="src/main.qq"\nsrc="root-tests"\n[workspace]\nmembers=["src"]\n')
     for exe in (qq, qqc):
         assert selected(exe, virtual) == ['declared root', 'virtual member']
+    forward = seed_copy(root/'forward', qqc, forward_to=qq)
+    for exe in (qq, forward):
         assert selected(exe, virtual/'src', '--workspace') == ['declared root', 'virtual member']
 
     (virtual/'src/qq.toml').write_text('')

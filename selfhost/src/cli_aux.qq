@@ -35,8 +35,10 @@ project_entry(sp *Pool,fresh ?*load.Manifest=none) (str,str) uses io alloc mem:
  if out=fresh: *out=mf
  if mf.err.len>0: return ("",mf.err)
  if mf.found:
-  if fs.is_file(mf.entry): return (mf.entry,"")
-  return ("",join2(sp,"qq: missing project entry: ",mf.entry))
+  if !fs.is_file(mf.entry): return ("",join2(sp,"qq: missing project entry: ",mf.entry))
+  if pkg_workspace.implicit_nested_entry(sp,mf.entry,mf.root,mf.text):
+   return ("",join2(sp,"qq: project entry belongs to a nested package: ",mf.entry))
+  return (mf.entry,"")
  ("","qq: no input file(s) and no qq.toml found")
 
 resolve_entry(sp *Pool) str uses io alloc mem:

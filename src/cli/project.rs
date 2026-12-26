@@ -13,7 +13,7 @@ mod workspace;
 pub struct Manifest {
     pub root: PathBuf,
     pub entry: PathBuf,
-    pub(super) explicit_entry: bool,
+    explicit_entry: bool,
     pub src_dir: PathBuf,
     pub std_dir: Option<PathBuf>,
     pub allow_unsafe: UnsafePolicy,
@@ -30,6 +30,16 @@ impl Manifest {
         for (name, spec) in &self.dev_deps {
             self.deps.entry(name.clone()).or_insert_with(|| spec.clone());
         }
+    }
+
+    pub(super) fn require_entry(&self) -> Result<(), String> {
+        if !self.entry.is_file() {
+            return Err(format!("missing project entry: {}", self.entry.display()));
+        }
+        if !self.explicit_entry && self.entry.parent().is_some_and(|dir| nested_package(dir, &self.root)) {
+            return Err(format!("project entry belongs to a nested package: {}", self.entry.display()));
+        }
+        Ok(())
     }
 
     pub fn discover(start: &Path) -> Result<Option<Self>, String> {
@@ -65,6 +75,15 @@ impl Manifest {
             }
         }
     }
+}
+
+pub(super) fn nested_manifest(dir: &Path) -> bool {
+    fs::symlink_metadata(dir.join("qq.toml"))
+        .is_ok_and(|meta| meta.is_file() && meta.len() != 0)
+}
+
+pub(super) fn nested_package(dir: &Path, package: &Path) -> bool {
+    dir.ancestors().take_while(|path| *path != package).any(nested_manifest)
 }
 
 fn safe_manifest_path(root: &Path, val: &str) -> Option<PathBuf> {

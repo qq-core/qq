@@ -1,4 +1,5 @@
 use super::cache;
+use super::project::{nested_manifest, nested_package};
 use crate::backend::{self, c11};
 use crate::cli::loader::{CompileOpts, compile_mir, err_tag_name};
 use crate::interp;
@@ -10,15 +11,6 @@ use std::path::{Path, PathBuf};
 
 const MAX_TEST_ROOTS: usize = 4096;
 const MAX_TEST_DEPTH: usize = 64;
-
-fn nested_manifest(dir: &Path) -> bool {
-    fs::symlink_metadata(dir.join("qq.toml"))
-        .is_ok_and(|meta| meta.is_file() && meta.len() != 0)
-}
-
-fn nested_package(dir: &Path, package: &Path) -> bool {
-    dir.ancestors().take_while(|path| *path != package).any(nested_manifest)
-}
 
 fn collect_tests(
     dir: &Path, roots: &mut Vec<PathBuf>, entry_path: Option<&Path>, depth: usize, left: &mut usize,
@@ -48,9 +40,6 @@ fn collect_tests(
 
 fn project_tests() -> Result<Vec<PathBuf>, String> {
     let manifest = super::loader::entry_manifest()?;
-    if !manifest.explicit_entry && manifest.entry.parent().is_some_and(|dir| nested_package(dir, &manifest.root)) {
-        return Err(format!("project entry belongs to a nested package: {}", manifest.entry.display()));
-    }
     let mut roots = vec![manifest.entry.clone()];
     if nested_package(&manifest.src_dir, &manifest.root) {
         return Ok(roots);
