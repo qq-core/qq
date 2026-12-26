@@ -1,2 +1,16 @@
+from . import Variant
+
+
 def suites(c):
-    return [("test_scfg_stdlib_cutover", c.pair)]
+    script = "test_scfg_stdlib_cutover"
+
+    def job(*args):
+        return Variant(script, (*c.pair, *args), lambda: None)
+
+    groups = 4
+    return [
+        (script, (*c.pair, "--callers-only")),
+        ("test_scfg_apps_cutover", c.pair),
+        ("test_scfg_cutover_imports", job("--imports-only")),
+        *((f"{script}_{i}", job("--sdk-part", str(i), str(groups))) for i in range(1, groups + 1)),
+    ]

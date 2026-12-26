@@ -1,16 +1,113 @@
 #!/usr/bin/env python3
-"""Check that SCFG accepts the string-buffer handoff and invalidates old views."""
-import argparse
-from collections import Counter
-import json
-import os
+"""Check standard library entry points, flagship imports and ownership transfers in cutover mode."""
+from argparse import ArgumentParser
 from pathlib import Path
-import subprocess
 import tempfile
 
-from safety_cfg_cutover import check_report
+from test_scfg_apps_cutover import (
+    BUFIO, CSV, FS, HTTP, REGEX, ROOT, SERDE, TOML, URL, VEC,
+    arguments, check_apps, check_pair,
+)
 
-ROOT = Path(__file__).resolve().parents[1]
+METAL = {"metal": {"E130": 3}}
+MOCK = {
+    **FS, "_mock_hooks": {"E122": 3}, "mock": {"E122": 1},
+    "owned_map": {"E122": 3}, "vec": {"E130": 4},
+}
+MAIN_IMPORTS = {**HTTP, **TOML, "cell": {"E130": 1}, "vec": {"E130": 5}}
+# A standalone source can also check instantiated functions in its imports.
+PENDING = {
+    **dict.fromkeys((
+        "_http_head", "cookies", "h2", "h2_hdr", "http", "http_frame", "http_host", "http_wire", "ws", "ws_wire",
+    ), HTTP),
+    **dict.fromkeys(("_sync_pool_wait_test", "channel", "context", "par"), {"par": {"E122": 1}}),
+    **dict.fromkeys(("_mock_hooks", "mock"), MOCK),
+    **dict.fromkeys(("owned_map", "owned_set"), VEC),
+    **dict.fromkeys(("toml", "toml_scalar"), TOML),
+    **dict.fromkeys(("metal", "window_macos"), METAL),
+    "_tls_trust": FS,
+    "bufio": BUFIO,
+    "collections": {"collections": {"E130": 5}, "vec": {"E130": 2}},
+    "csv": CSV,
+    "http_tls": {**HTTP, **VEC},
+    "kv": {"kv": {"E122": 1}},
+    "multipart": {**HTTP, "multipart": {"E130": 2}},
+    "regex": REGEX,
+    "serde": SERDE,
+    "tls_net": FS,
+    "url": URL,
+    "window": {**METAL, "window": {"E130": 2}},
+}
+DECLARATIONS_ONLY = {"_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}
+
+
+# Generic-only sources have no entry bodies until a caller instantiates them.
+GENERIC_CALLERS = {
+    "opt": (
+        """import std/opt
+write() uses panic:
+ n ?uint=1
+ p=opt.as_mut(&n) else trap()
+ *p=2
+""",
+        """import std/opt
+read() uses panic:
+ n ?uint=2
+ q=opt.as_ref(&n) else trap()
+ assert(*q==2)
+""",
+    ),
+    "serde_map": (
+        """import std/serde_map
+import std/owned_map
+read(src str) uses alloc:
+ _=serde_map.from_json_exact<owned_map.OwnedStrMap<uint>>(src) !_ {return}
+""",
+        """import std/serde_map
+import std/owned_map
+write(m const *owned_map.OwnedStrMap<uint>) uint uses alloc:
+ out=serde_map.to_json_buf(m)
+ out.len
+""",
+    ),
+}
+
+
+def check_modules(binaries, sdk, part, total):
+    paths = sorted(sdk.rglob("*.qq"))
+    names = {p.relative_to(sdk).with_suffix("").as_posix(): p for p in paths}
+    required = set(PENDING) | {
+        "_gzip_dynamic", "_gzip_verify", "cell", "context", "fs", "fs_ops", "fs_walk", "glob", "gzip",
+        "gzip_enc", "map", "png", "str", "uuid", "vec", "zip",
+    }
+    for name, test in (("opt", "opt_owner"), ("serde_map", "serde_owned_map")):
+        if (ROOT / "tests/qq" / f"{test}.qq").is_file():
+            required.add(name)
+    if missing := required - names.keys():
+        raise AssertionError(("missing standard library sources", sorted(missing)))
+    selected = list(names.items())[part - 1::total]
+    if not selected:
+        raise AssertionError(("empty standard library group", part, total))
+    clean = 0
+    for name, path in selected:
+        pending = PENDING.get("owned_map" if name == "serde_map" else name, {})
+        body = name not in DECLARATIONS_ONLY and name not in GENERIC_CALLERS
+        count, instances = check_pair(binaries, path, sdk, pending, require_body=body)
+        for source in GENERIC_CALLERS.get(name, ()):
+            with tempfile.TemporaryDirectory(prefix="qq_scfg_generic_") as tmp:
+                caller = Path(tmp) / f"{name}-caller.qq"
+                caller.write_text(source)
+                extra, _ = check_pair(binaries, caller, sdk, pending, caller_of=(path, instances))
+                count += extra
+        clean += count == 0
+    print(f"Group {part}/{total} accepted {clean}/{len(selected)} standard library roots on both stages")
+
+
+def check_imports(binaries, sdk):
+    count, _ = check_pair(binaries, ROOT / "selfhost/src/main.qq", sdk, MAIN_IMPORTS, imports_only=True)
+    print(f"Selfhost imports have {count} remaining diagnostics")
+
+
 REUSE = '''import std/str
 f() bool uses alloc:
  b=str.buf_from("buffer")
@@ -54,49 +151,40 @@ main() uses alloc:
 '''
 
 
-def check(binary, path, sdk):
-    proc = subprocess.run(
-        [binary, "check", "--no-cache", "--json", "--safety-cfg-cutover", path],
-        cwd=ROOT, env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, text=True, timeout=60,
-    )
-    data = json.loads(proc.stdout)
-    check_report(data, proc.returncode, require_solver_work=True)
-    assert data["safety_cfg_cutover"]["frontend_ok"], (binary, path, data)
-    return data["safety_cfg_cutover"], data.get("errors", [])
+def check_callers(binaries, sdk):
+    with tempfile.TemporaryDirectory(prefix="qq_scfg_stdlib_") as tmp:
+        for name, source, stale in (
+            ("reuse", REUSE, False), ("stale", STALE, True),
+            ("pointer", POINTER, True), ("owned-return", OWNED_RETURN, False),
+        ):
+            path = Path(tmp) / f"{name}.qq"
+            path.write_text(source)
+            expected = [("E130", len(source.splitlines()), 2)] if stale else []
+            check_pair(binaries, path, sdk, {}, expected=expected)
+        print("Both stages passed all ownership transfer checks")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
-    parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")
-    parser.add_argument("--std", type=Path, default=ROOT / "std")
-    args = parser.parse_args()
-    sdk = args.std.resolve()
-    source = sdk / "str.qq"
-    with tempfile.TemporaryDirectory(prefix="qq_scfg_buf_take_") as tmp:
-        reuse, stale = (Path(tmp) / name for name in ("reuse.qq", "stale.qq"))
-        reuse.write_text(REUSE)
-        stale.write_text(STALE)
-        pointer = Path(tmp) / "pointer.qq"
-        pointer.write_text(POINTER)
-        owned = Path(tmp) / "owned-return.qq"
-        owned.write_text(OWNED_RETURN)
-        for compiler in (args.stage0.resolve(), args.selfhost.resolve()):
-            marker, errors = check(compiler, source, sdk)
-            assert not errors, (compiler, source, errors)
-            _, errors = check(compiler, reuse, sdk)
-            assert all(Path(row["file"]).name != reuse.name for row in errors), (compiler, errors)
-            _, errors = check(compiler, stale, sdk)
-            local = Counter((row["code"], row["line"], row["col"]) for row in errors
-                            if Path(row["file"]).name == stale.name)
-            assert local == {("E130", len(STALE.splitlines()), 2): 1}, (compiler, errors)
-            _, errors = check(compiler, pointer, sdk)
-            local = Counter((row["code"], row["line"], row["col"]) for row in errors
-                            if Path(row["file"]).name == pointer.name)
-            assert local == {("E130", len(POINTER.splitlines()), 2): 1}, (compiler, errors)
-            _, errors = check(compiler, owned, sdk)
-            assert not any(Path(row["file"]).name == owned.name for row in errors), (compiler, errors)
-            print(f"{compiler.name} checked {marker['fns_checked']} bodies and passed all caller checks")
+    parser = ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sdk-part", nargs=2, type=int, metavar=("PART", "TOTAL"))
+    group.add_argument("--imports-only", action="store_true")
+    group.add_argument("--callers-only", action="store_true")
+    binaries, sdk, args = arguments(parser)
+    if args.sdk_part:
+        part, total = args.sdk_part
+        if not 1 <= part <= total:
+            parser.error("expected 1 <= PART <= TOTAL")
+        check_modules(binaries, sdk, part, total)
+    elif args.imports_only:
+        check_imports(binaries, sdk)
+    elif args.callers_only:
+        check_callers(binaries, sdk)
+    else:
+        check_modules(binaries, sdk, 1, 1)
+        check_imports(binaries, sdk)
+        check_apps(binaries, sdk)
+        check_callers(binaries, sdk)
 
 
 if __name__ == "__main__":
