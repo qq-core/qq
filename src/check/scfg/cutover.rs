@@ -119,8 +119,9 @@ fn to_span(sm: &SourceMap, s: ScfgSpan) -> Option<Span> {
 
 fn promote_diag(sm: &SourceMap, diags: &mut DiagBag, d: &Diag, fallback: Span, message: Option<String>) {
     let primary = to_span(sm, d.primary);
-    let mutation = to_span(sm, d.invalidation);
-    let binding = to_span(sm, d.origin);
+    let repeated = d.kind == super::solve::DIAG_ALIAS_MUT && d.primary == d.origin && d.primary == d.invalidation;
+    let mutation = if repeated { None } else { to_span(sm, d.invalidation) };
+    let binding = if repeated { None } else { to_span(sm, d.origin) };
     let mut message = message.unwrap_or_else(|| if d.iteration_read {
         "iteration uses a view invalidated by owner mutation".into()
     } else { diag_msg(d.kind).into() });

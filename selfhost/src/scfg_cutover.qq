@@ -139,10 +139,14 @@ _to_loc(ctx const *Ctx, sp ScfgSpan) ?SourceLoc:
  if sp.line==0 || sp.file>=ctx.files.len: return none
  SourceLoc{file=sp.file line=sp.line col=sp.col}
 
+_same_span(a,b ScfgSpan) bool:
+ a.file==b.file&&a.line==b.line&&a.col==b.col&&a.start==b.start&&a.end==b.end&&a.has_end==b.has_end
+
 _promote_diag(sm *Sema, d ScfgDiag, fallback SourceLoc, message str) uses alloc mem io:
  primary=_to_loc(sm.ctx,d.primary)
- m=_to_loc(sm.ctx, d.invalidation)
- b=_to_loc(sm.ctx, d.origin)
+ repeated=d.kind==SC_DIAG_ALIAS_MUT&&_same_span(d.primary,d.origin)&&_same_span(d.primary,d.invalidation)
+ m=if repeated: none else: _to_loc(sm.ctx,d.invalidation)
+ b=if repeated: none else: _to_loc(sm.ctx,d.origin)
  text=if d.iteration_read && message==diag_msg(d.kind): "iteration uses a view invalidated by owner mutation" else: message
  if d.kind==SC_DIAG_VIEW_MUT&&!d.iteration_read&&text==diag_msg(d.kind)&&primary!=none&&m!=none&&b!=none:
   read=d.primary

@@ -136,7 +136,7 @@ run():
  if src.len>0 && dst.len>0: dst[0]=src[0]
 f():
 """
-    overlap = [("E132", (5, 2), (5, 2), (5, 2))]
+    overlap = [("E132", (5, 2), None, None)]
     for name, storage, args, expected in (
         ("zero", "b byte[0]", "b[..],b[..]", []),
         ("prefix", "b byte[2]", "b[..0],b[..]", []),
@@ -145,6 +145,17 @@ f():
         ("named", "b byte[2]; x=b[..]", "x[..1],x[1..]", []),
     ):
         yield "array_" + name, copy + f" {storage}\n copy({args})\n", expected
+
+    # A loan at the read site remains useful when the mutating call has its own site.
+    yield "same_start_slice", """import std/vec
+index(v *vec.Vec<uint>) uint uses alloc:
+ v.push(2)
+ 0
+f() uint uses alloc:
+ v=vec.new<uint>()
+ v.push(1)
+ v[..][index(&v)]
+""", [("E132", (8, 2), (8, 2), (8, 8))]
 
     # A new array starts empty on each iteration. Views copied outside the array stay live.
     views = """put(msg str,out []str): out[0]=msg

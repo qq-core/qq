@@ -32,6 +32,8 @@ def cases():
     yield variant(nested, "nested_read_only", [
         ("v.push(x); v.len", "v.len+x"),
     ]), None
+    yield fixtures["owned_fn_reserve_alias"], ((5, 16), (5, 4), (5, 16))
+
     # A different call on the same line must retain the earlier mutation site.
     yield variant(nested, "nested_prior_mutation", [
         ("pair(v[..], f(9))", "s=v[..]; _=f(9); pair(s, 1)"),
@@ -104,7 +106,7 @@ R.put(s str): seen=s.len
 f(use v *R,w *R,s str) uses alloc:
 """
     for name, body, expected, sites in (
-        ("alias", "names.push(s)\n v.put(names[0])", "err:E132", ((6, 2), (6, 2), (6, 2))),
+        ("alias", "names.push(s)\n v.put(names[0])", "err:E132", ((6, 2), None, None)),
         ("other", "names.push(s)\n w.put(names[0])", "pass", None),
         ("stale", "z=v.names[..]\n names.push(s)\n _=z.len", "err:E130", ((7, 4), (5, 4), (6, 2))),
         ("sibling", "z=v.names[..]\n others.push(s)\n _=z.len", "pass", None),
