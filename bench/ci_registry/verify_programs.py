@@ -1,0 +1,2 @@
+def suites(c):
+    return [("test_verify_programs", c.sh)]
