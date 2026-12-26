@@ -1,4 +1,5 @@
 /// Offline HTML for the same public declarations as Markdown.
+import std/crypto
 import std/html
 
 pkg begin(out *Buf) uses alloc:
@@ -124,17 +125,86 @@ _notes(out *Buf,text str) uses alloc:
  if fence.width>0: out.push("</code></pre>\n")
  else: _paragraph(out,s[prose..])
 
-pkg section(out *Buf,mi uint,name str,std_mod bool,notes str) uses alloc:
- out.push(f"<section id='m{mi}'><h2><a href='#m{mi}'>")
+pkg struct ModulePaths:
+ dirs map.StrMap
+ physical Vec<str>
+ win bool
+
+pkg module_paths(enabled bool) ModulePaths uses alloc mem io:
+ if !enabled: return ModulePaths{}
+ ModulePaths{dirs=map.str_new() win=source_path.on_windows()}
+
+// The loader has already accepted each source as a regular file. On POSIX the
+// directory determines its physical spelling. Windows also needs the final name.
+ModulePaths._canonical(sp *pool.Pool,path str) str uses alloc mem io:
+ if win: return pkg_cache.canon(sp,path)
+ dir=str.path_dir(path)
+ i=dirs.get(dir) ??physical.len
+ if i==physical.len:
+  dirs.set(sp.dup(dir),i)
+  physical.push(pkg_cache.canon(sp,dir))
+ real=physical[i]
+ if real.len==0: return ""
+ pkg_cache.join_raw(sp,real,pool.path_base(path))
+
+// Use the explicit local roots so a different import order keeps the same base.
+pkg ModulePaths.base(sp *pool.Pool,files const []ast.File,roots const *map.StrMap) str uses alloc mem io:
+ base=""
+ for f in files:
+  if !roots.has(f.path)||str.starts_with(f.sdk_name,"std/"): continue
+  full=_canonical(sp,f.path)
+  if full.len==0: continue
+  if base.len==0: base=source_path.parent(full,source_path.volume(full)>0)
+  while !pkg_cache.path_within(full,base):
+   parent=source_path.parent(base,source_path.volume(base)>0)
+   if parent.len>=base.len: return ""
+   base=parent
+ base
+
+// Encode bytes injectively and keep dots available as the symbol separator.
+_fragment_bytes(out *Buf,s str) uses alloc:
+ hex="0123456789abcdef"
+ for b in s:
+  if str.is_alnum(b)||b in '-','_': out.push_byte(b)
+  else:
+   out.push_byte('~')
+   out.push_byte(hex[b>>4])
+   out.push_byte(hex[b&15])
+
+pkg ModulePaths.fragment(sp *pool.Pool,base,path,sdk,name str) Buf uses alloc mem io:
+ out=str.buf_with_cap(32)
+ if str.starts_with(sdk,"std/"):
+  out.push("sdk-")
+  _fragment_bytes(&out,sdk[4..])
+ elif path.len==0:
+  out.push("module-")
+  _fragment_bytes(&out,name)
+ else:
+  real=_canonical(sp,path)
+  if pkg_cache.path_within(real,base):
+   out.push("source-")
+   _fragment_bytes(&out,str.strip_prefix(real[base.len..],"/"))
+  else:
+   // A source outside the input roots keeps its identity without exposing its absolute path.
+   out.push("external-")
+   identity=if base.len>0&&real.len>0: pkg_paths.relative(sp,base,real)
+   elif real.len>0: real
+   else: path
+   digest=crypto.sha256_bytes(identity)
+   out.push_hex_slice(digest[..])
+ out
+
+pkg section(out *Buf,id,name str,std_mod bool,notes str) uses alloc:
+ out.push(f"<section id='{id}'><h2><a href='#{id}'>")
  if std_mod: out.push("std/")
  html.push_escaped(out,name)
  out.push("</a></h2>\n")
  _notes(out,notes)
 
-// Receivers and declaration names are identifiers. Module stems can be arbitrary filenames.
-pkg item(out *Buf,mi uint,recv,name,sig,notes str) uses alloc:
+// Receivers and declaration names are identifiers.
+pkg item(out *Buf,section_id,recv,name,sig,notes str) uses alloc:
  prefix=if recv.len>0: "." else: ""
- id=f"m{mi}.{recv}{prefix}{name}"
+ id=f"{section_id}.{recv}{prefix}{name}"
  out.push(f"<article id='{id}'><h3><a href='#{id}'><code>")
  html.push_escaped(out,sig)
  out.push("</code></a></h3>\n")

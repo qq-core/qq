@@ -54,7 +54,9 @@ _push_heading(sig str, sb *Buf):
 
 format_doc_opts(sm *tys.Sema, no_deps, no_std bool, root_files *Vec<str>, as_html bool) Buf uses alloc mem io:
  use dsp = pool.pool_new()
- use roots = if no_deps: source_path.roots(&dsp,root_files) else: map.str_new()
+ use roots=if no_deps||as_html: source_path.roots(&dsp,root_files) else: map.str_new()
+ use links=doc_html.module_paths(as_html)
+ doc_base=if as_html: links.base(&dsp,sm.ctx.files[..],&roots) else: ""
  est = sm.fns.len * 80 + sm.structs.len * 96 + 256
  sb = str.buf_with_cap(est); use tmp = str.buf_with_cap(128); need_gap = false
  use notes = Buf{}; any_module = false
@@ -65,13 +67,18 @@ format_doc_opts(sm *tys.Sema, no_deps, no_std bool, root_files *Vec<str>, as_htm
   if no_deps && !(m.file < sm.ctx.files.len && roots.has(sm.ctx.files[m.file].path)): continue
   has_src = m.file < sm.ctx.files.len
   src = if has_src: sm.ctx.files[m.file].src else: ""
+  use fragment=if as_html:
+   path=if has_src: sm.ctx.files[m.file].path else: ""
+   sdk=if has_src: sm.ctx.files[m.file].sdk_name else: ""
+   links.fragment(&dsp,doc_base,path,sdk,m.name)
+  else: Buf{}
   use li = build_lines(src); use comments = doc_comments.Index{}
   first_ln = if m.decl_n > 0: sm.ctx.decls[m.decl_s].line else: 0
   if as_html:
    any_module = true
    notes.clear()
    if has_src: _ = _emit_mod_doc(src, &li, first_ln, &notes)
-   doc_html.section(&sb, mi, m.name, m.is_std, notes.as_str())
+   doc_html.section(&sb,fragment.as_str(),m.name,m.is_std,notes.as_str())
   else:
    if sb.len > 0 { sb.push_byte('\n'); need_gap = false }
    sb.push("# ")
@@ -91,7 +98,7 @@ format_doc_opts(sm *tys.Sema, no_deps, no_std bool, root_files *Vec<str>, as_htm
     notes.clear()
     if has_src: _ = emit_doc_above(src, &li, &comments, dl.line, dl.col, &notes)
     recv = if dl.kind == DK_FN: sm.ctx.fndecls[dl.a].recv else: ""
-    doc_html.item(&sb, mi, recv, dl.name, tmp.as_str(), notes.as_str())
+    doc_html.item(&sb,fragment.as_str(),recv,dl.name,tmp.as_str(),notes.as_str())
     continue
    if need_gap { sb.push_byte('\n'); need_gap = false }
    _push_heading(tmp.as_str(), &sb)

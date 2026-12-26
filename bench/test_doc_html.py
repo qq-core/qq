@@ -84,6 +84,43 @@ last_example() uint: 3
     assert stage0.returncode == 0 and stage0.stdout == html, stage0
 
 
+def check_stable_fragments(doc, seed: Path, std: Path, tmp: Path):
+    odd = "odd'.part#50%"
+    imports = [
+        'import "./left/shared" as l',
+        'import "./right/shared" as r',
+        f'import "./{odd}" as edge',
+    ]
+    for root in (tmp / 'project-a', tmp / 'project-b'):
+        (root / 'left').mkdir(parents=True)
+        (root / 'right').mkdir()
+        for source, label in (('left/shared', 'left'), ('right/shared', 'right'), (odd, 'odd')):
+            (root / f'{source}.qq').write_text(f'/// Role {label}\nsame() int: 2\n', encoding='utf-8')
+
+    def render(root, imports):
+        src = root / 'main.qq'
+        src.write_text('\n'.join([*imports, 'main() int: l.same()+r.same()+edge.same()-6', '']), encoding='utf-8')
+        args = ('--html', '--no-std', str(src))
+        html = doc(*args)
+        forwarded = run(seed, std, 'doc', *args)
+        assert forwarded.returncode == 0 and forwarded.stdout == html, forwarded
+        assert str(root) not in html
+        found = {}
+        for section in page(html).findall('section'):
+            for item in section.findall('article'):
+                note = item.findtext('p', '')
+                if note.startswith('Role '):
+                    found[note] = (section.attrib['id'], item.attrib['id'])
+        assert set(found) == {'Role left', 'Role right', 'Role odd'}, found
+        return found
+
+    original = render(tmp / 'project-a', imports)
+    reordered = render(tmp / 'project-a', list(reversed(imports)))
+    relocated = render(tmp / 'project-b', imports)
+    assert reordered == original, (original, reordered)
+    assert relocated == original, (original, relocated)
+
+
 def check(qq: Path, qqc: Path, std: Path, tmp: Path):
     def doc(*args: str) -> str:
         result = run(qq, std, "doc", *args)
@@ -146,6 +183,7 @@ test "not in API": assert(inspect())
     failed = run(qq, std, "doc", "--html", "-o", str(target), str(tmp / "missing.qq"))
     assert failed.returncode != 0 and target.read_bytes() == saved
     check_fences(doc, seed, std, tmp)
+    check_stable_fragments(doc, seed, std, tmp)
 
 
 if __name__ == "__main__":
