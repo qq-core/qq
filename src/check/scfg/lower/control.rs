@@ -298,28 +298,31 @@ impl<'a> Walker<'a> {
     }
 
     // Early exits emit cleanup for this edge. Sibling paths still see the lexical scope.
-    pub(in crate::check::scfg) fn cleanup(&mut self, mark: Mark, origin: Option<ExprId>, span: Span, skip: u32, restore: bool) {
+    pub(in crate::check::scfg) fn cleanup(
+        &mut self, mark: Mark, origin: Option<ExprId>, span: Span, skip: u32, restore: bool,
+    ) {
+        let mut end = self.locals.len();
         let mut saved = Vec::new();
         while self.defers.len() > mark.defers {
             let mut d = self.defers.pop().unwrap();
-            std::mem::swap(&mut self.bindings, &mut d.bindings);
-            let marker = self.cfg.ops.len();
-            self.stmt_op(d.stmt, op(SC_DROP).sub(1).targets(d.body.len() as u32, 0));
-            self.stmts(d.body);
-            self.defer_writes(d.start, marker);
-            std::mem::swap(&mut self.bindings, &mut d.bindings);
+            // Locals declared after a defer close before its body runs.
+            self.drop_locals(d.locals..end, origin, span, skip);
+            end = d.locals;
+            if d.stmt.0 == SC_NO {
+                self.point(origin, span, op(SC_TRUST).sub(SC_TRUST_EXIT));
+            } else {
+                std::mem::swap(&mut self.bindings, &mut d.bindings);
+                let marker = self.cfg.ops.len();
+                self.stmt_op(d.stmt, op(SC_DROP).sub(1).targets(d.body.len() as u32, 0));
+                self.stmts(d.body);
+                self.defer_writes(d.start, marker);
+                std::mem::swap(&mut self.bindings, &mut d.bindings);
+            }
             if restore { saved.push(d); }
         }
         for d in &mut saved { d.start = self.cfg.ops.len(); }
         self.defers.extend(saved.into_iter().rev());
-        for i in (mark.locals..self.locals.len()).rev() {
-            let v = &self.locals[i];
-            let moved = self.cfg.places.get(skip as usize).zip(self.cfg.places.get(v.place as usize))
-                .is_some_and(|(a, b)| a.root_kind == b.root_kind && a.root == b.root);
-            if !moved && self.facts.owns(v.ty) {
-                self.point(origin, span, op(SC_DROP).data(SC_NO, SC_NO, v.place).aux(v.stmt.0).targets(v.ty.0, 0).flag(v.managed));
-            }
-        }
+        self.drop_locals(mark.locals..end, origin, span, skip);
     }
 
     pub(in crate::check::scfg) fn with_field_base(&mut self, name: &'a str, sid: crate::types::StructId) -> u32 {

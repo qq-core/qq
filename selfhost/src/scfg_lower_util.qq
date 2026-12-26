@@ -2,7 +2,7 @@
 import ast.*; import tys.*; import scfg_ir.*; import sigs; import safety_flags
 import std/vec; import drop_plan; import owned; import scfg_sum_util
 
-pkg struct DeferEntry: s, n, stmt, start uint
+pkg struct DeferEntry: s,n,stmt,start,locals uint
 pkg struct LoopEntry: brk,cont,defer_mark,local_mark,cont_locals uint
 struct Payload: local uint, kind byte
 pkg struct LocalEntry: place, ty, stmt uint, managed bool
@@ -447,8 +447,14 @@ pkg bind_opt(w *LowerWalk, vid, ty, cond_eid, cond_val uint) uses alloc:
  moving=cond_val<w.cfg.places.len && w.cfg.places[cond_val].root_kind!=SC_ROOT_TEMP
  expr_op(w,if moving: SC_MOVE else: SC_COPY,0,cond_eid,p,cond_val,binding_place(p,moving),0,0,0,flags)
 
-pkg drop_locals(w *LowerWalk, mark uint, origin, file, line, col, skip_p uint, pop bool=true) uses alloc:
- i=w.locals.len
+// A jump finishes the defers and locals of each crossed trust region before leaving it.
+pkg trust_boundary(w *LowerWalk) uint uses alloc:
+ mark=w.defers.len
+ w.defers.push(DeferEntry{stmt=NO locals=w.locals.len})
+ mark
+
+pkg drop_locals(w *LowerWalk,mark,end,origin,file,line,col,skip_p uint,pop bool=false) uses alloc:
+ i=end
  while i>mark:
   i--; v=w.locals[i]
   if skip_p!=NO && skip_p<w.cfg.places.len && v.place<w.cfg.places.len:

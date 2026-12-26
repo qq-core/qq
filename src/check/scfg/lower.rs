@@ -152,7 +152,7 @@ impl<'a> Walker<'a> {
             }
             Expr::Trust { ref body, .. } => {
                 self.expr_op(id, op(SC_TRUST).sub(SC_TRUST_ENTER).targets(body.len() as u32, 0));
-                self.tail(body, Some(out));
+                self.trusted_tail(body, Some(out));
                 if !self.closed() { self.expr_op(id, op(SC_TRUST).sub(SC_TRUST_EXIT)); }
                 return Lowered::unknown(dst);
             }
@@ -178,6 +178,29 @@ impl<'a> Walker<'a> {
             self.expr_op(id, op(SC_CHECK_SEND).sub(1).aux(id.0));
         }
         Lowered { place: dst, truth }
+    }
+
+    // Keep trust boundaries among the defers. A nonlocal exit drops the inner
+    // locals and leaves trust before running the cleanup of the enclosing scope.
+    fn trusted_tail(&mut self, body: &'a [StmtId], output: Option<Tail>) {
+        let mark = self.defers.len();
+        self.defers.push(Defer {
+            stmt: StmtId(SC_NO), start: 0, locals: self.locals.len(), body: &[], bindings: Vec::new(),
+        });
+        self.tail(body, output);
+        self.defers.truncate(mark);
+    }
+
+    fn drop_locals(&mut self, range: std::ops::Range<usize>, origin: Option<ExprId>, span: Span, skip: u32) {
+        for i in range.rev() {
+            let v = &self.locals[i];
+            let moved = self.cfg.places.get(skip as usize).zip(self.cfg.places.get(v.place as usize))
+                .is_some_and(|(a, b)| a.root_kind == b.root_kind && a.root == b.root);
+            if !moved && self.facts.owns(v.ty) {
+                let drop = op(SC_DROP).data(SC_NO, SC_NO, v.place).aux(v.stmt.0).targets(v.ty.0, 0);
+                self.point(origin, span, drop.flag(v.managed));
+            }
+        }
     }
 
     fn tail(&mut self, body: &'a [StmtId], output: Option<Tail>) {
@@ -383,10 +406,12 @@ impl<'a> Walker<'a> {
                 self.loop_stmt(id, body, invs, filter, Loop::Iter(it, var, idx_var.as_deref()));
             }
             Stmt::Match { scrut, ref arms } => self.match_arms(Err(id), scrut, arms, output),
-            Stmt::Defer(ref body) => self.defers.push(Defer { stmt: id, start: self.cfg.ops.len(), body, bindings: self.bindings.clone() }),
+            Stmt::Defer(ref body) => self.defers.push(Defer {
+                stmt: id, start: self.cfg.ops.len(), locals: self.locals.len(), body, bindings: self.bindings.clone(),
+            }),
             Stmt::Trust { ref body, .. } => {
                 self.stmt_op(id, op(SC_TRUST).sub(SC_TRUST_ENTER).targets(body.len() as u32, 0));
-                self.tail(body, output);
+                self.trusted_tail(body, output);
                 if !self.closed() { self.stmt_op(id, op(SC_TRUST).sub(SC_TRUST_EXIT)); }
             }
             Stmt::With(e) => {

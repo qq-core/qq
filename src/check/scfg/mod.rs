@@ -124,7 +124,7 @@ struct Mark { defers: usize, locals: usize, bindings: usize }
 struct LoopMark { brk: u32, cont: u32, mark: Mark, cont_locals: usize }
 
 struct Local { place: u32, ty: TyId, stmt: StmtId, managed: bool }
-struct Defer<'a> { stmt: StmtId, start: usize, body: &'a [StmtId], bindings: Vec<(&'a str, u32)> }
+struct Defer<'a> { stmt: StmtId, start: usize, locals: usize, body: &'a [StmtId], bindings: Vec<(&'a str, u32)> }
 
 struct Walker<'a> {
     c: &'a Checked,

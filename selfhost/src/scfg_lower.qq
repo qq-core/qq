@@ -185,7 +185,7 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,callback bool=
    expr_goto(w,join,eid); w.block=join
   EK_TRUST:
    expr_op(w,SC_TRUST,SC_TRUST_ENTER,eid,NO,NO,NO,ex.a,ex.b,0,0)
-   _tail_copy(w,ex.a,ex.b,dst,eid,take,returning)
+   dm=trust_boundary(w);_tail_copy(w,ex.a,ex.b,dst,eid,take,returning);w.defers.truncate(dm)
    if !w.cfg.blocks[w.block].closed: expr_op(w,SC_TRUST,SC_TRUST_EXIT,eid,NO,NO,NO,0,0,0,0)
   EK_LAMBDA:
    if eid<w.sm.einfo.len && w.sm.einfo[eid].rk==RK_CLOSURE:
@@ -204,14 +204,16 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,callback bool=
  if k in EK_STRUCT,EK_ARRAY,EK_IF,EK_MATCH,EK_TRUST,EK_TRY,EK_CATCH,EK_COALESCE: add_temp_drop(w,eid,dst)
  w.depth--;Lowered{dst truth}
 
-_cleanup(w *LowerWalk, dm, lm uint, origin, file, line, col uint, skip_p uint=NO, pop bool=true) uses alloc mem io:
- // Run defers LIFO, truncating temporarily while running each defer body so an early return/break/fail inside a defer cannot re-enter itself.
+_cleanup(w *LowerWalk,dm,lm,origin,file,line,col uint,skip_p uint=NO,pop bool=true) uses alloc mem io:
+ // Close each group of later locals before its defer. Only this edge leaves the crossed trust regions.
  use saved_defers=vec.new<DeferEntry>()
  if !pop:
   for j in dm..w.defers.len: saved_defers.push(w.defers[j])
- i=w.defers.len
+ i=w.defers.len;end=w.locals.len
  while i>dm:
   i--; d=w.defers[i]; w.defers.truncate(i)
+  drop_locals(w,d.locals,end,origin,file,line,col,skip_p);end=d.locals
+  if d.stmt==NO {record_op(w,SC_TRUST,SC_TRUST_EXIT,origin,file,line,col,0,NO,NO,NO,0,0,0,0);continue}
   stmt_op(w,SC_DROP,1,d.stmt,NO,NO,NO,d.s,d.n,0,0)
   saved_l=w.locals.len; body=w.cfg.ops.len
   _stmts(w,d.s,d.n)
@@ -220,7 +222,7 @@ _cleanup(w *LowerWalk, dm, lm uint, origin, file, line, col uint, skip_p uint=NO
   if w.locals.len>saved_l: w.locals.truncate(saved_l)
  if !pop:
   for j..saved_defers.len { d=saved_defers[j]; d.start=w.cfg.ops.len; w.defers.push(d) }
- drop_locals(w,lm,origin,file,line,col,skip_p,pop)
+ drop_locals(w,lm,end,origin,file,line,col,skip_p,pop)
 
 _return(w *LowerWalk, sid, eid, mode uint) uses alloc mem io:
  target=if mode!=0 && eid<w.sm.einfo.len: w.sm.einfo[eid].ty else: w.ret_ty
@@ -407,7 +409,7 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
    it=_expr(w,st.a); iter=mk_temp(w); stmt_op(w,SC_CALL,3,sid,iter,it,NO,0,0,0,if is_move_ty(w.sm,si.var_ty): 1 else: 0)
    _loop(w,sid,iter)
   SK_MATCH: _match(w,st.a,st.b,st.c,dst_out,eid,sid,take,returning)
-  SK_DEFER: w.defers.push(DeferEntry{s=st.a n=st.b stmt=sid start=w.cfg.ops.len})
+  SK_DEFER: w.defers.push(DeferEntry{s=st.a n=st.b stmt=sid start=w.cfg.ops.len locals=w.locals.len})
   SK_WITH:
    v=_expr(w,st.a); place=bind_temp(w,st.a,v)
    dst=if si.var_id!=NO: mk_root(w,SC_ROOT_LOCAL,si.var_id,0) else: NO
@@ -422,7 +424,7 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
     if check_send_decl(w.sm,si.var_ty): stmt_op(w,SC_CHECK_SEND,2,sid,NO,p,NO,si.var_ty,0,0,0)
   SK_TRUST:
    stmt_op(w,SC_TRUST,SC_TRUST_ENTER,sid,NO,NO,NO,st.a,st.b,0,0)
-   _tail_copy(w,st.a,st.b,dst_out,eid,take,returning)
+   dm=trust_boundary(w);_tail_copy(w,st.a,st.b,dst_out,eid,take,returning);w.defers.truncate(dm)
    if !w.cfg.blocks[w.block].closed: stmt_op(w,SC_TRUST,SC_TRUST_EXIT,sid,NO,NO,NO,0,0,0,0)
   SK_UNPACK:
    v=_expr(w,st.c,true); keep_temp=v

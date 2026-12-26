@@ -13,6 +13,26 @@ from test_scfg_cutover_gate import check
 
 
 def cases():
+    # Leaving trust on one edge must not affect the fallthrough arm or a containing trust.
+    borrowed = "f(c bool) uint:\n n=1\n p=&n\n"
+    for name, loop, expected in (
+        ("trust_break", "while true: trust { break }", [("E130", 6, 3)]),
+        ("trust_guard", "while true: trust { c else break }", [("E130", 6, 3)]),
+        ("trust_expr", "while true: _=trust { if c: break; 1 }", [("E130", 6, 3)]),
+        ("trust_nested", "while true: trust { trust { break } }", [("E130", 6, 3)]),
+        ("trust_inner", "trust { while true: break }", [("E130", 6, 3)]),
+        ("trust_unreachable", "while true: trust { continue }", []),
+    ):
+        yield name, borrowed + " " + loop + "\n n+=1\n *p\n", expected
+    yield "trust_enclosed", borrowed + " trust { while true { break }; n+=1; _=*p }\n 0\n", []
+    yield "trust_defer", borrowed + " n+=1\n while true:\n  defer { _=*p }\n  trust { break }\n 0\n", [
+        ("E130", 6, 14)]
+    yield "trust_defer_inside", borrowed + " n+=1\n while true: trust { defer { _=*p }; break }\n 0\n", []
+
+    yield "trust_reenter", borrowed + " while true: trust { while true { break }; n+=1; _=*p; break }\n *p\n", [
+        ("E130", 5, 3)]
+    yield "trust_return", borrowed + " n+=1\n defer { _=*p }\n trust { return 1 }\n", [("E130", 5, 13)]
+    yield "trust_frame", "f() *uint:\n n=1\n trust { return &n }\n", [("E122", 3, 10)]
     # The post-check sees the binding after body defers and before its implicit close.
     yield "repair", _BOUND_WHILE + "  defer x=Leaf{i}\n  x.close()\n  continue\n", []
     yield "close", _BOUND_WHILE + "  defer x.close()\n  continue\n", [("E123", 10, 23)]
@@ -24,6 +44,32 @@ Temp.close() uses state: g+=1
 check() uses state:
  p=&g
 """
+    # Cleanup of the inner owner precedes the untrusted defer. Both jump sites cross the boundary.
+    yield "trust_drop", prefix + """ while true:
+  defer { _=*p }
+  trust:
+   t=Temp{1}
+   if t.n==0: continue
+   break
+""", [("E130", 7, 14)]
+    # Swapping the declarations changes whether the deferred read sees the close.
+    before = " defer { _=*p }\n"
+    owner = " t=Temp{1}\n"
+    stale_defer = [("E130", 6, 13)]
+    yield "drop_before_defer", prefix + before + owner, stale_defer
+    yield "defer_before_drop", prefix + owner + before, []
+    optional = prefix.replace("check()", "check(x ?uint) ?uint")
+    yield "trust_try", optional + before + owner + " trust { return x? }\n", stale_defer
+    yield "trust_try_reverse", optional + owner + before + " trust { return x? }\n", []
+    yield "trust_nested_jumps", prefix.replace("check()", "check(c bool)") + """ while true:
+  p=&g
+  defer { _=*p }
+  if true:
+   t=Temp{1}
+   trust:
+    if c: continue
+    break
+""", [("E130", 8, 14)]
     stale = [("E130", 7, 5)]
     for name, loop, expected in (
         ("terminal", "for i..0 inv Temp{1}.n==1: break", stale),
