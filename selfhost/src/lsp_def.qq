@@ -60,7 +60,7 @@ _enum_member(sm *Sema,root uint,qual,nm str,module ?uint=none) ?Location:
  if owner=loc: return _enum_member_file(sm,qual,nm,owner.file)
  none
 
-_type_param(ctx const *Ctx,m Mod,nm str,at uint=NO) ?Location:
+pkg type_param(ctx const *Ctx,m Mod,nm str,at uint=NO) ?Location:
  scope=sym.ref_scope(ctx)
  ln,col=if at<ctx.exprs.len: scope.name_pos(ctx.exprs[at]) else: scope.name_pos(Expr{file=m.file s=nm})
  di=_enclosing(ctx,m,ln,col)
@@ -119,7 +119,7 @@ _expr(sm *Sema,root,key uint) ?Location:
 struct Search:
  word str
  target,hit Location
- ambiguous,conflict,dependent,editing,structural bool
+ ambiguous,conflict,dependent,editing,structural,handled_bound,checked_bound bool
  seen map.U64Map
  positions Vec<uint>
 
@@ -302,7 +302,7 @@ Search._statement(sm *Sema,root,i uint):
 
 Search._type_name(sm *Sema,root uint,name str,at uint=NO):
  ctx=sm.ctx; m=ctx.mods[root]
- if tp=_type_param(ctx,m,name,at): record(ctx,m.file,name,tp)
+ if tp=type_param(ctx,m,name,at): record(ctx,m.file,name,tp)
  elif scalar_by_name(name)==NO:
   if loc=_named(sm,root,"",name,imports.PK_TYPE): record(ctx,m.file,name,loc)
   else: unknown(ctx,m.file,name)
@@ -340,7 +340,7 @@ Search._expression(sm *Sema,root,i uint):
   if !wants(e.s): return
   if i>=sm.einfo.len||sm.einfo[i].rk==RK_NONE:
    at=suggest.name_start(ctx,e) else return
-   if seen.has(at): return
+   if seen.has(at)||target.file==NO&&lsp_bounds.point(sm,root,self): return
    if loc=_untyped(sm,root,i,at): record(ctx,m.file,e.s,loc)
    else: unknown(ctx,m.file,e.s)
    return
@@ -403,17 +403,17 @@ _untyped(sm *Sema,root,i,at uint) ?Location:
 Search._error_alias(sm *Sema,root uint,site err_syntax.AliasSite):
  if site.file!=sm.ctx.mods[root].file||!wants(site.name): return
  if loc=_named(sm,root,site.qual,site.name,imports.PK_ERRALIAS): record(sm.ctx,site.file,site.name,loc)
-
+pkg bound_name(sm *Sema,root uint,qual,name str,pk uint) ?Location: _named(sm,root,qual,name,pk)
 Search.scan(sm *Sema,root uint) uses alloc mem io:
- ctx=sm.ctx
- fi=ctx.mods[root].file
+ if target.file!=NO: lsp_bounds.document(sm,root,self)
+ ctx=sm.ctx; fi=ctx.mods[root].file
  for i..ctx.exprs.len: if ctx.exprs[i].file==fi: _expression(sm,root,i)
  if target.file==NO&&hit.file!=NO: return
  for i..ctx.stmts.len: if ctx.stmts[i].file==fi: _statement(sm,root,i)
  _names(sm,root)
  for site in ctx.error_alias_sites: _error_alias(sm,root,site)
-
 scan_all(sm *Sema,queries *Vec<Search>) uses alloc mem io:
+ lsp_bounds.graph(sm,queries)
  ctx=sm.ctx
  for i..ctx.exprs.len:
   fi=ctx.exprs[i].file

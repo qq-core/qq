@@ -1,0 +1,187 @@
+/// Source bindings in array lengths evaluated in the declaring module.
+import ast.*
+import tys.*
+
+_exclude(q *lsp_def.Search,ctx const *Ctx,e Expr) uses alloc mem:
+ if !q.wants(e.s): return
+ if q.target.file==NO:
+  q.handled_bound=true
+  return
+ if at=suggest.name_start(ctx,e):
+  if !q.seen.has(at): q.seen.set(at,2)
+
+_found(q *lsp_def.Search,ctx const *Ctx,e Expr,loc lsp_def.Location) uses alloc mem:
+ if q.target.file==NO: q.handled_bound=true
+ q.record(ctx,e.file,e.s,loc)
+
+_record(sm *Sema,q *lsp_def.Search,root uint,e Expr,qual str="",kind uint=imports.PK_CONST) uses alloc mem io:
+ if q.wants(e.s):
+  if loc=lsp_def.bound_name(sm,root,qual,e.s,kind): _found(q,sm.ctx,e,loc)
+
+_type(sm *Sema,q *lsp_def.Search,root,id uint) uses alloc mem io:
+ ctx=sm.ctx
+ if id>=ctx.exprs.len: return
+ e=ctx.exprs[id]
+ if e.kind==EK_IDENT:
+  if q.wants(e.s):
+   if loc=lsp_def.type_param(ctx,ctx.mods[root],e.s,id): _found(q,ctx,e,loc)
+   elif scalar_by_name(e.s)==NO: _record(sm,q,root,e,kind=imports.PK_TYPE)
+   else: _exclude(q,ctx,e)
+ elif e.kind==EK_FIELD&&e.a<ctx.exprs.len&&ctx.exprs[e.a].kind==EK_IDENT:
+  base=ctx.exprs[e.a]
+  _exclude(q,ctx,base)
+  _record(sm,q,root,e,qual=base.s,kind=imports.PK_TYPE)
+ elif e.kind==EK_DEREF: _type(sm,q,root,e.a)
+ elif e.kind==EK_STRUCT&&e.flag:
+  for i..e.c: _type(sm,q,root,ctx.lfields[e.b+i].val)
+
+_variant(sm *Sema,root uint,b Expr,owner uint) uint uses alloc mem io:
+ if sm.enums.len==0: return NO
+ kb byte[128]
+ if owner!=NO: return sm.enum_map.get(pool.key_mi_buf(kb,owner,b.s,&sm.ctx.sp)) ??NO
+ if b.kind!=EK_IDENT: return NO
+ if ei=sm.enum_map.get(pool.key_mi_buf(kb,root,b.s,&sm.ctx.sp)): return ei
+ mi=imports.resolve_imported(sm,root,b.s,imports.PK_ENUM,b.file,b.line,b.col,false)
+ if mi>=sm.ctx.mods.len: return NO
+ sm.enum_map.get(pool.key_mi_buf(kb,mi,b.s,&sm.ctx.sp)) ??NO
+
+_decl_token(q *lsp_def.Search,ctx const *Ctx,e Expr,fi uint,label str) uses alloc mem:
+ if !q.wants(e.s): return
+ if at=suggest.name_start(ctx,Expr{file=fi s=label}): _found(q,ctx,e,lsp_def.Location{fi at at+label.len NO})
+ else: _exclude(q,ctx,e)
+
+_enum(sm *Sema,q *lsp_def.Search,e,b Expr,ei,v uint) uses alloc mem:
+ ctx=sm.ctx;en=sm.enums[ei];fi=ctx.mods[en.module].file
+ if b.kind==EK_FIELD: _exclude(q,ctx,ctx.exprs[b.a])
+ _decl_token(q,ctx,b,fi,ctx.decls[en.decl_idx].name)
+ _decl_token(q,ctx,e,fi,sm.evars[en.v_s+v].name)
+
+_type_property(sm *Sema,root,id uint,prop str) bool uses alloc mem io:
+ // Use a scalar to test which metadata properties the evaluator supports.
+ if !reflect.is_any_ty_prop(prop)||!reflect.eval_ty_prop_const(sm,T_U8,prop,true).ok: return false
+ ctx=sm.ctx
+ if id>=ctx.exprs.len: return false
+ b=ctx.exprs[id];mi=root
+ if b.kind==EK_IDENT:
+  if lsp_def.type_param(ctx,ctx.mods[root],b.s,id)!=none: return true
+  if reflect.has_non_fn_val(sm,root,b.s,true): return false
+  if scalar_by_name(b.s)!=NO: return true
+  if !imports.has_sym(sm,root,b.s,imports.PK_TYPE):
+   mi=imports.resolve_imported(sm,root,b.s,imports.PK_TYPE,b.file,b.line,b.col,false)
+   if mi==NO: mi=imports.resolve_prelude(sm,root,b.s,imports.PK_TYPE)
+ elif b.kind==EK_FIELD&&b.a<ctx.exprs.len:
+  base=ctx.exprs[b.a]
+  if base.kind!=EK_IDENT||reflect.has_non_fn_val(sm,root,base.s,true): return false
+  mi=sm.lookup_member_mod(root,base.s,b.s)
+ else: return b.kind==EK_DEREF||b.kind==EK_STRUCT&&b.flag
+ if !imports.has_sym(sm,mi,b.s,imports.PK_TYPE)||imports.hidden(ctx,root,mi,b.s): return false
+ ei=_variant(sm,root,b,mi)
+ ei==NO||sm.var_idx(ei,prop)==NO
+
+_ready_string(sm const *Sema,id uint) bool: id!=NO&&sm.consts[id].ready&&sm.consts[id].ty==T_STR
+
+_length(sm *Sema,q *lsp_def.Search,root uint,e,b Expr,owner uint) bool uses alloc mem io:
+ ctx=sm.ctx
+ if b.kind==EK_IDENT:
+  id=imports.lookup_const(sm,root,b.s,b.file,b.line,b.col,false)
+  if _ready_string(sm,id):
+   _record(sm,q,root,b)
+   return true
+  if imports.lookup_const_arr(sm,root,b.s,b.file,b.line,b.col,false)!=NO:
+   _record(sm,q,root,b,kind=imports.PK_CONST_ARR)
+   return true
+ elif b.kind==EK_FIELD&&b.a<ctx.exprs.len:
+  if (b.s in "name","kind")&&_type_property(sm,root,b.a,b.s):
+   _walk(sm,q,root,e.a)
+   return true
+  if owner!=NO:
+   base=ctx.exprs[b.a];kb byte[128]
+   key=pool.key_mi_buf(kb,owner,b.s,&ctx.sp)
+   ei=_variant(sm,root,base,NO)
+   cid=sm.const_map.get(key) ??NO
+   if (ei==NO||sm.var_idx(ei,b.s)==NO)&&_ready_string(sm,cid):
+    _exclude(q,ctx,base)
+    _record(sm,q,root,b,qual=base.s)
+    return true
+   if sm.const_arr_map.has(key):
+    _exclude(q,ctx,base)
+    _record(sm,q,root,b,qual=base.s,kind=imports.PK_CONST_ARR)
+    return true
+ else:
+  _walk(sm,q,root,e.a)
+  return true
+ false
+
+_field(sm *Sema,q *lsp_def.Search,root,id uint) uses alloc mem io:
+ ctx=sm.ctx;e=ctx.exprs[id]
+ if e.a>=ctx.exprs.len: return
+ b=ctx.exprs[e.a]
+ if b.kind==EK_IDENT&&!q.wants(e.s)&&!q.wants(b.s): return
+ owner=NO
+ if b.kind==EK_FIELD&&b.a<ctx.exprs.len&&ctx.exprs[b.a].kind==EK_IDENT:
+  owner=sm.lookup_member_mod(root,ctx.exprs[b.a].s,b.s)
+  if owner!=NO&&imports.hidden(ctx,root,owner,b.s): return
+ if _type_property(sm,root,e.a,e.s):
+  _type(sm,q,root,e.a)
+  _exclude(q,ctx,e)
+  return
+ if e.s=="len"&&_length(sm,q,root,e,b,owner):
+  _exclude(q,ctx,e)
+  return
+ ei=_variant(sm,root,b,owner)
+ if ei!=NO:
+  v=sm.var_idx(ei,e.s)
+  if v!=NO:
+   _enum(sm,q,e,b,ei,v)
+   return
+ if b.kind==EK_IDENT:
+  mi=sm.lookup_member_mod(root,b.s,e.s)
+  if imports.has_sym(sm,mi,e.s,imports.PK_CONST):
+   _exclude(q,ctx,b)
+   _record(sm,q,root,e,qual=b.s)
+  elif e.s=="len"||reflect.is_any_ty_prop(e.s):
+   // A partial parse can supply exports before registering value and type bindings.
+   _exclude(q,ctx,e)
+
+_walk(sm *Sema,q *lsp_def.Search,root,id uint) uses alloc mem io:
+ ctx=sm.ctx
+ if id>=ctx.exprs.len: return
+ e=ctx.exprs[id]
+ match e.kind:
+  EK_IDENT: _record(sm,q,root,e)
+  EK_FIELD: _field(sm,q,root,id)
+  EK_CAST|EK_UNARY: _walk(sm,q,root,e.b)
+  EK_BINARY: {_walk(sm,q,root,e.b);_walk(sm,q,root,e.c)}
+  EK_CALL:
+   if e.c!=0||e.a>=ctx.exprs.len||e.d>=ctx.cargs.len: return
+   c=ctx.exprs[e.a];a=ctx.cargs[e.d]
+   if c.kind!=EK_IDENT||a.name.len>0: return
+   if e.ival==1&&c.s in "sizeof","alignof":
+    _exclude(q,ctx,c)
+    _type(sm,q,root,a.val)
+   elif e.ival==2&&c.s=="umulh"&&ctx.cargs.len-e.d>=2:
+    b=ctx.cargs[e.d+1]
+    if b.name.len==0:
+     _exclude(q,ctx,c)
+     _walk(sm,q,root,a.val)
+     _walk(sm,q,root,b.val)
+  _: return
+
+pkg document(sm *Sema,root uint,q *lsp_def.Search) uses alloc mem io:
+ ctx=sm.ctx;fi=ctx.mods[root].file
+ for t in ctx.tys:
+  if t.kind==TE_ARRAY&&t.c>0&&t.c<=ctx.exprs.len&&ctx.exprs[t.c-1].file==fi: _walk(sm,q,root,t.c-1)
+
+// Checked expression bindings stay on the ordinary point lookup path.
+pkg point(sm *Sema,root uint,q *lsp_def.Search) bool uses alloc mem io:
+ if !q.checked_bound:
+  q.checked_bound=true
+  document(sm,root,q)
+ q.handled_bound
+
+pkg graph(sm *Sema,queries *Vec<lsp_def.Search>) uses alloc mem io:
+ ctx=sm.ctx
+ for t in ctx.tys:
+  if t.kind!=TE_ARRAY||t.c==0||t.c>ctx.exprs.len: continue
+  fi=ctx.exprs[t.c-1].file
+  if fi<queries.len&&queries[fi].word.len>0: _walk(sm,&queries[fi],fi,t.c-1)
