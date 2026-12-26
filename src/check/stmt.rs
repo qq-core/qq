@@ -380,13 +380,16 @@ impl Checker<'_> {
             self.diags.error("E116", span, "coalescing assignment '??=' requires an optional target");
         }
         let is_ptr_addsub = matches!(self.types.get(tt), Ty::Ptr { .. }) && matches!(op, AssignOp::Add | AssignOp::Sub);
+        let may_refine = tt == self.types.u64_ && matches!(op, AssignOp::Set | AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div);
+        if may_refine && zero::negative_integer_literal(arena, value)
+            && self.refine_zero(arena, ctx, prior, target, value, self.types.i64_) { tt = self.types.i64_; }
         let mut rhs_exp = if is_ptr_addsub { self.types.u64_ } else if op == AssignOp::QQ { self.types.unwrap_opt(tt).unwrap_or(tt) } else { tt };
         let vt = self.check_expr(arena, ctx, value, Some(rhs_exp));
         if matches!(op, AssignOp::Shl | AssignOp::Shr) || is_ptr_addsub {
             let what = if is_ptr_addsub { "pointer offset" } else { "shift count" };
             self.integer_rhs(tt, vt, span, ctx.report, what);
         } else {
-            if vt != tt && tt == self.types.u64_ && matches!(op, AssignOp::Set | AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div)
+            if may_refine && vt != tt && tt == self.types.u64_
                 && self.refine_zero(arena, ctx, prior, target, value, vt) { tt = vt; rhs_exp = vt; }
             self.closure_assignment(arena, ctx, Some(target), value, vt, rhs_exp);
             self.check_compat_expr(arena, ctx, value, vt, rhs_exp, span);

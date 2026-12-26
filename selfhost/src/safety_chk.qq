@@ -439,7 +439,7 @@ pkg check_incdec(fc *chk.FnCtx, st Stmt):
  _ = numeric.invalid_operands(fc, before, st.file, st.line, st.col, tt)
 
 check_assign_rhs(fc *chk.FnCtx, tt uint, st *Stmt, s,n uint) uint uses alloc mem io:
- op = st.b
+ op=st.b; tt=if tt==T_U64&&fc.sm.ctx.exprs[st.c].kind==EK_UNARY: zero.refine_negative_literal(fc,st,s,n) else: tt
  is_pa = fc.sm.is_ptr(tt) && (op == AO_ADD || op == AO_SUB)
  rexp = if is_pa: T_U64 elif op == AO_QQ: fc.sm.unwrap_opt(tt) else: tt
  vt = cexpr.check_expr(fc, st.c, rexp)
@@ -447,7 +447,7 @@ check_assign_rhs(fc *chk.FnCtx, tt uint, st *Stmt, s,n uint) uint uses alloc mem
   what=if is_pa: "pointer offset" else: "shift count"
   _=numeric.integer_rhs(fc.sm,tt,vt,st.file,st.line,st.col,fc.report,what)
  else:
-  if vt!=tt && tt==T_U64 && (op in AO_SET,AO_ADD,AO_SUB,AO_MUL,AO_DIV) && zero.refine(fc,st,s,n,vt):
+  if vt!=tt && tt==T_U64 && zero.refinement_op(op) && zero.refine(fc,st,s,n,vt):
    tt=vt; rexp=vt
   if fc.sm.tys[vt].kind==K_CLOSURE: closure.check_use(fc,st.c,vt,rexp,st.a)
   _=ccall.check_iface_box(fc,st.c,vt,rexp,st.file,st.line,st.col)

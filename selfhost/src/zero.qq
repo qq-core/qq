@@ -2,6 +2,15 @@
 
 import ast.*; import tys.*
 
+pkg refinement_op(op uint) bool: op in AO_SET,AO_ADD,AO_SUB,AO_MUL,AO_DIV
+
+pkg refine_negative_literal(fc *chk.FnCtx,st *Stmt,s,n uint) uint uses alloc mem io:
+ ctx=fc.sm.ctx; e=&ctx.exprs[st.c]
+ if e.kind!=EK_UNARY||e.a!=UO_NEG||!refinement_op(st.b): return T_U64
+ lit=&ctx.exprs[e.b]
+ if lit.kind!=EK_INT||lit.ival==0||lit.ival>(1<<63): return T_U64
+ if refine(fc,st,s,n,T_I64): T_I64 else: T_U64
+
 pkg refine(fc *chk.FnCtx, st *Stmt, s,n,goal uint) bool uses alloc mem io:
  sm=fc.sm; ctx=sm.ctx
  if !sm.is_signed(goal) && !sm.is_float(goal): return false

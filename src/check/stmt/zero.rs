@@ -25,6 +25,11 @@ impl<'a> Visit<'a> for Mentions<'a> {
     }
 }
 
+pub(super) fn negative_integer_literal(arena: &Arena, value: ExprId) -> bool {
+    let Expr::Unary { op: UnOp::Neg, inner } = arena.get_expr(value).0 else { return false };
+    matches!(arena.get_expr(*inner).0, Expr::Int(mag) if (1..=(1_u64 << 63)).contains(mag))
+}
+
 impl Checker<'_> {
     pub(super) fn refine_zero(&mut self, arena: &Arena, ctx: &mut FnCtx, prior: &[StmtId], target: ExprId, value: ExprId, goal: TyId) -> bool {
         if !self.types.is_signed(goal) && !self.types.is_float(goal) { return false; }
@@ -36,7 +41,7 @@ impl Checker<'_> {
             if id != decl { continue; }
             let mut scan = Mentions { arena, name, found: false, locals: Vec::new() };
             scan.block(&prior[i + 1..]);
-            // The value was checked with the original local in scope.
+            // The current value must not observe the original type.
             scan.expr(value);
             if scan.found || self.stmts_diverge(arena, prior) { return false; }
             self.check_expr(arena, ctx, *init, Some(goal));
