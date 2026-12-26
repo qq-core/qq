@@ -24,7 +24,7 @@ impl Walk<'_> {
 
     pub(super) fn receiver_ident(&self, id: ExprId) -> bool {
         matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(name)) if name == "self")
-            && self.receiver() && !self.locals.iter().any(|(name, ..)| name == "self")
+            && self.receiver() && self.locals.binding("self").is_none()
     }
 
     fn self_field_root(&self, mut id: ExprId) -> Option<u32> {

@@ -16,7 +16,7 @@ impl Walk<'_> {
     pub(super) fn param0_ident(&self, id: ExprId) -> bool {
         matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(name))
             if self.sig.params.first().is_some_and(|p| p.0 == *name)
-                && self.locals.iter().rev().find(|(n, ..)| n == name).is_some_and(|(_, _, param)| *param))
+                && self.locals.parameter(name))
     }
 
     // A direct receiver call can forward bytes selected from the first parameter.

@@ -1,0 +1,37 @@
+import ast
+import chk
+import lex
+import prs
+import scfg_sum
+
+const _SOURCE=r"struct Item: n uint
+Item.bump(): n+=1
+replace(p *Item): *p=Item{n=9}
+through_scopes(a,b *Item, pick bool):
+ first Fn() void=|| {}
+ second Fn() void=|| {}
+ if pick:
+  local=a
+  first=|| local.bump()
+ if pick:
+  local=b
+  second=|| replace(local)
+ first()
+ second()
+"
+
+test "summary callbacks retain their own inner bindings after both scopes end":
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="summary_capture.qq" src=_SOURCE})
+ tokens=lex.lex_vec(&ctx,0,_SOURCE)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ use sums=scfg_sum.build_summaries(&sm)
+ assert(sums.converged)
+ for fid,f in sm.fns:
+  if f.name=="through_scopes":
+   row=sums.fns[fid]
+   assert(row.scalar_mut==2&&row.mut_p==4)
+   return
+ assert(false)

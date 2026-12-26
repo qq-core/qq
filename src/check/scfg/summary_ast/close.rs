@@ -55,7 +55,7 @@ impl Walk<'_> {
         };
         let continuing = self.close.current;
         // Keep effects from the exit without changing the surviving branch's bindings.
-        let locals: Vec<_> = value.map_or_else(Vec::new, |_| self.locals.iter().map(|entry| entry.1).collect());
+        let locals = value.map(|_| self.locals.snapshot());
         if let Some(value) = value {
             if returns {
                 let result = self.payload(value, Some(self.sig.ret));
@@ -66,7 +66,7 @@ impl Walk<'_> {
         }
         self.close.exit(&mut self.origins);
         self.close.current = continuing;
-        for (entry, previous) in self.locals.iter_mut().zip(locals) { entry.1 = previous; }
+        if let Some(locals) = locals { self.locals.restore(locals); }
     }
 
     pub(super) fn finish_closes(&mut self) {

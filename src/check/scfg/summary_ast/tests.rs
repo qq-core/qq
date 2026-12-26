@@ -233,3 +233,24 @@ pure_filter(xs []uint):
     }
     assert_eq!(sum.fns[fid(&c, "pure_filter") as usize].glob_mut, 0);
 }
+
+#[test]
+fn callback_scopes_keep_distinct_bindings() {
+    let (c, sum) = summaries(r#"struct Item: n uint
+Item.bump(): n+=1
+replace(p *Item): *p=Item{n=9}
+through_scopes(a,b *Item, pick bool):
+ first Fn() void=|| {}
+ second Fn() void=|| {}
+ if pick:
+  local=a
+  first=|| local.bump()
+ if pick:
+  local=b
+  second=|| replace(local)
+ first()
+ second()
+"#);
+    let effect = sum.fns[fid(&c, "through_scopes") as usize];
+    assert_eq!((effect.scalar_mut, effect.mut_p), (2, 4));
+}

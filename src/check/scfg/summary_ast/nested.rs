@@ -6,8 +6,8 @@ impl Walk<'_> {
         if let Some(ExprRes::Closure { thunk, captures }) = self.c.expr_res.get(&id) {
             let base = self.c.fns[thunk.0 as usize].params.len() + 1;
             for (i, (name, outer, receiver)) in captures.iter().enumerate() {
-                if outer.is_none() && !receiver && let Some(local) = self.locals.iter().rposition(|(n, ..)| n == name) {
-                    self.origins.capture(thunk.0, (base + i) as u32, local);
+                if outer.is_none() && !receiver && let Some(binding) = self.locals.capture(name) {
+                    self.origins.capture(thunk.0, (base + i) as u32, binding);
                 }
             }
         }
@@ -19,7 +19,7 @@ impl Walk<'_> {
     fn capture_mask(&mut self, fid: u32, slot: u32, (_, outer, receiver): &(String, Option<usize>, bool)) -> Mask {
         if let Some(j) = outer { self.param_mask(self.sig.params.len() + j + 1) }
         else if *receiver { SELF }
-        else { self.origins.captured(fid, slot).map_or(EMPTY, |i| self.locals[i].1) }
+        else { self.origins.captured(fid, slot).map_or(EMPTY, |i| self.locals.captured(i)) }
     }
 
     // Only inline projections change the contents of the captured binding.
@@ -45,8 +45,8 @@ impl Walk<'_> {
             if write.store && self.inline_capture(ExprId(write.expr)) { direct = true; }
             else { through = true; }
         }
-        if direct && let Some(local) = self.origins.captured(fid, slot) {
-            let current = &mut self.locals[local].1;
+        if direct && let Some(binding) = self.origins.captured(fid, slot) {
+            let current = self.locals.captured_mut(binding);
             *current = join(*current, src, &mut self.origins);
             if !through { return; }
         }

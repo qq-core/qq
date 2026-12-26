@@ -1,4 +1,5 @@
 //! AST provenance walk used to complete interprocedural Safety CFG summaries.
+mod locals;
 use super::summary::{CLOSE, FnSummary, GLOBAL, INVOKE, MUTATE, NONE, Origins, RESET, SCALAR, Sources, Summary};
 use crate::check::stmt::IfParts;
 use crate::ast::{Expr, ExprId, FPart, GuardAction, Stmt, StmtId};
@@ -41,7 +42,7 @@ struct Walk<'a> {
     fid: u32,
     origins: Origins,
     globals: Vec<super::solve::ReturnGlobal>,
-    locals: Vec<(String, Mask, bool)>,
+    locals: locals::Locals,
     cur: FnSummary,
     has_calls: bool,
     depth: usize,
@@ -97,11 +98,12 @@ impl Walk<'_> {
     }
 
     fn named(&self, name: &str) -> Mask {
-        self.locals.iter().rev().find(|(n, _, _)| n == name).map_or(EMPTY, |(_, m, _)| *m)
+        self.locals.binding(name).map_or(EMPTY, |id| self.locals.mask(id))
     }
 
     fn bind(&mut self, name: String, value: Mask, whole: bool) {
-        if let Some((_, old, _)) = self.locals.iter_mut().rev().find(|(n, _, _)| *n == name) {
+        if let Some(id) = self.locals.binding(&name) {
+            let old = self.locals.mask_mut(id);
             // Straight-line rebindings replace earlier choices. Field writes preserve sibling loans.
             if self.depth == 1 { old.6 = NONE; if whole { old.7 = NONE; } }
             *old = join(*old, value, &mut self.origins);
@@ -128,7 +130,7 @@ impl Walk<'_> {
             Expr::AddrOf(inner) => self.direct_param(*inner),
             _ => match self.c.expr_res.get(&id) {
                 Some(ExprRes::Capture(..)) => true,
-                Some(ExprRes::Local(name)) => self.receiver_ident(id) || self.locals.iter().rev().find(|(n, _, _)| n == name).is_some_and(|(_, _, param)| *param),
+                Some(ExprRes::Local(name)) => self.receiver_ident(id) || self.locals.parameter(name),
                 _ => false,
             },
         }
@@ -166,7 +168,6 @@ impl Walk<'_> {
             self.depth -= 1;
         }
         let out = self.stmts(body, result);
-        self.origins.leave_scope(scope);
         self.locals.truncate(scope);
         out
     }
@@ -420,7 +421,6 @@ impl Walk<'_> {
             }
         }
         self.depth -= 1;
-        self.origins.leave_scope(scope);
         self.locals.truncate(scope);
         last
     }
@@ -440,7 +440,7 @@ pub(super) fn scan_ast(c: &Checked, sum: &mut Summary, facts: &super::Facts, sig
         fid: sig.id.0,
         origins: Origins::default(),
         globals: Vec::new(),
-        locals: Vec::new(),
+        locals: Default::default(),
         cur,
         has_calls: false,
         depth: 0,

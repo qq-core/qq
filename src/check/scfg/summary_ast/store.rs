@@ -51,7 +51,7 @@ impl Walk<'_> {
                         Some(ExprRes::Capture(i, _)) => self.sig.params.len() + i + 1 == slot as usize,
                         Some(ExprRes::Local(name)) if slot == 0 => self.receiver_ident(id) && name == "self",
                         Some(ExprRes::Local(name)) => self.sig.params.get(slot as usize - 1).is_some_and(|p| p.0 == *name)
-                            && self.locals.iter().rev().find(|(n, ..)| n == name).is_some_and(|(_, _, param)| *param),
+                            && self.locals.parameter(name),
                         _ => false,
                     };
                     if !root { return SC_NO; }
@@ -169,7 +169,8 @@ mod tests {
         let sig = c.fns.iter().find(|f| f.name == "f").unwrap();
         let mask = Mask(2, 0, 0, 0, 0, NONE, NONE, NONE);
         let mut walk = Walk { c: &c, sum: &mut sum, facts: &facts, sig, fid: sig.id.0,
-            origins: Origins::default(), globals: Vec::new(), locals: vec![("out".into(), mask, true)], cur: FnSummary::default(), has_calls: false, depth: 0, close: Default::default() };
+            origins: Origins::default(), globals: Vec::new(), locals: Default::default(), cur: FnSummary::default(), has_calls: false, depth: 0, close: Default::default() };
+        walk.locals.push(("out".into(), mask, true));
         let mut paths = Vec::new();
         for (stmt, _) in &c.program.arena.stmts {
             if let Stmt::Assign { target, .. } = stmt {
