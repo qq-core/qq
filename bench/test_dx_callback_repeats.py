@@ -72,6 +72,9 @@ probe(n uint,path str) uint uses alloc io:
  _=left(cb)
  right(cb)
 """
+PRIVATE_HELPER_CLEANUP = MIXED_CLEANUP.replace(
+    "  b=str.buf_from(path)\n  n+b.as_str().len", "  m=_size(path)\n  n+m"
+).replace(" right(cb)\n", " _=right(cb)\n right(cb)\n") + "_size(path str) uint: str.buf_from(path).as_str().len\n"
 PREFIX = "closure performs undeclared effect(s): io (callback permits "
 PURE = PREFIX + "no enforced effects)"
 ALLOC = PREFIX + "only alloc)"
@@ -97,9 +100,13 @@ def expected(cutover):
     effects = "alloc" if cutover else "alloc io"
     mixed = [callback(13, 8, 9, 5, ["closure"], PURE.replace("io (", effects + " ("),
                       "calling 'str.buf_from' requires alloc")]
+    helper = [callback(line, col, 15, 23, ["closure", "_size"], PURE.replace("io (", effects + " ("),
+                       "calling 'str.buf_from' requires alloc") for line, col in ((13, 10), (14, 8))]
     # Cutover already has an argument error when it would collect cleanup effects.
     if not cutover:
-        mixed.append(callback(7, 5, 8, 3, ["closure"], ALLOC, "implicit cleanup calling 'Receipt.close' requires io"))
+        cleanup = callback(7, 5, 8, 3, ["closure"], ALLOC, "implicit cleanup calling 'Receipt.close' requires io")
+        mixed.append(cleanup)
+        helper.append(cleanup)
     return {
         "private helper": (CALLBACK, [callback(5, 11, 7, 25, ["closure", "_exists"]),
                                       callback(6, 9, 7, 25, ["closure", "_exists"])]),
@@ -120,6 +127,7 @@ def expected(cutover):
         "late implicit cleanup": (CLEANUP_ONLY, [callback(5, 5, 6, 3, ["closure"],
                                             reason="implicit cleanup calling 'Receipt.close' requires io")]),
         "early argument error and later cleanup": (MIXED_CLEANUP, mixed),
+        "private helper and later cleanup": (PRIVATE_HELPER_CLEANUP, helper),
     }
 
 

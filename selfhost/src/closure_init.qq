@@ -8,14 +8,15 @@ struct Site: pair,caller word,known half
 struct Owner: first,end,start,count word,retried bool
 struct Pending: sites Vec<Site>,owners Vec<Owner>,saved uint
 
-pkg check(fc *FnCtx,id,actual,expected uint) uses alloc:
+pkg check(fc *FnCtx,id,actual,expected uint,allowed uint=0) uses alloc:
  before=fc.closure_pairs.len
  closure.check_use(fc,id,actual,expected)
  if !fc.in_fp||fc.in_probe||fc.fn_id==NO||fc.closure_pairs.len==before: return
  i=fc.closure_pairs.len-1
  b=fc.closure_pairs[i]
  if b.site!=0||b.dst!=0: return
- known=clos_eff(fc.sm.tys[actual]) as half
+ // A callback bound already accounts for the effects it permits.
+ known=(clos_eff(fc.sm.tys[actual])|allowed) as half
  pending=&fc.initializers
  pending.owners.grow_fill(fc.fn_id+1,Owner{})
  pending.sites.push(Site{i as word,fc.fn_id as word,known})

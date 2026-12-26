@@ -23,6 +23,12 @@ check_argument(fc *FnCtx,id,from,to,callee,index uint) bool uses alloc mem io:
  fid=closure.named_callback_source(fc,id)
  if fid==NO: return false
  early=clos_eff(a)&EFF_ENF&(~allowed);diag=NO
+ if early==0&&fc.in_fp&&!fc.in_probe:
+  // A private helper can add an effect after the first inference pass.
+  closure_init.check(fc,id,from,to,allowed=allowed)
+  fc.callback_arguments.push(Argument{id,fid,allowed,early,diag})
+  return true
+
  if early!=0:
   if ctx.silent: return false
   // Keep the error counted during checking, and print it after locating its origin.
