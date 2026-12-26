@@ -46,17 +46,95 @@ argument_site(fc const *FnCtx, fid, miss, allowed uint) ?SourceLoc:
  ex=&fc.sm.ctx.exprs[site]
  SourceLoc{ex.file,ex.line,ex.col}
 
+_missing(fc const *FnCtx, fid,allowed uint) uint:
+ fc.sm.fns[fid].inf_eff & EFF_ENF & (~allowed)
+
+// The reporting pass follows initial effect propagation and precedes cleanup.
+// Bodies that did not need replay still have their provisional argument sites.
+snapshot(fc *FnCtx):
+ for i..fc.callback_arguments.len:
+  a=&fc.callback_arguments[i]
+  f=&fc.sm.fns[a.fid]
+  // Keep a violation of the closure's own annotation on the closure itself.
+  if a.diag==NO && (f.inf_eff&(f.closure_forbid as uint))==0:
+   a.early=f.inf_eff & EFF_ENF & (~a.allowed)
+
+_same_loc(a,b SourceLoc) bool: a.file==b.file && a.line==b.line && a.col==b.col
+
+_seen(ctx const *Ctx, d const *Diag, end uint) bool:
+ for i..end:
+  e=&ctx.diags[i]
+  if e.code!="E105" || e.file!=d.file || e.line!=d.line || e.col!=d.col || e.msg!=d.msg: continue
+  if !_same_loc(e.origin,d.origin) || e.origin_reason!=d.origin_reason || e.origin_cn!=d.origin_cn: continue
+  same=true
+  for j..d.origin_cn:
+   if ctx.strs[e.origin_cs+j]!=ctx.strs[d.origin_cs+j] { same=false; break }
+  if same: return true
+ false
+
+_annotation(fc *FnCtx, fid,miss,allowed uint) (str, eff_blame.Origin) uses alloc mem:
+ orig=eff_blame.blame_fn_effect(fc,fid,miss); ctx=fc.sm.ctx
+ (miss_message(ctx,miss_prefix(ctx,miss),allowed),orig)
+
+// Keep the closure fallback if the argument records do not account for the
+// failure. An effect discovered during cleanup can have no early argument row.
+report_arguments(fc *FnCtx, fid,miss uint) bool uses alloc mem io:
+ covered=0
+ for a in fc.callback_arguments:
+  if a.fid!=fid || a.early==0: continue
+  missing=_missing(fc,fid,a.allowed)
+  if (a.early&(~missing))==0: covered|=a.early
+ if (miss&(~covered))!=0: return false
+ use pending=vec.new<Diag>()
+ for i..fc.callback_arguments.len:
+  a=fc.callback_arguments[i]
+  if a.fid!=fid || a.diag!=NO || a.early==0: continue
+  missing=_missing(fc,fid,a.allowed)
+  if (a.early&(~missing))!=0: continue
+  for other in fc.callback_arguments:
+   if other.fid==fid && other.expr==a.expr && other.allowed!=a.allowed: return false
+  msg,orig=_annotation(fc,fid,missing,a.allowed)
+  if orig.loc.line==0: return false
+  e=&fc.sm.ctx.exprs[a.expr]
+  pending.push(Diag{code="E105" file=e.file line=e.line col=e.col msg origin=orig.loc
+   origin_reason=orig.reason origin_cs=orig.cs origin_cn=orig.cn})
+ ctx=fc.sm.ctx
+ for i..pending.len:
+  d=pending[i]
+  if !_seen(ctx,&d,ctx.diags.len):
+   err_fix_at(ctx,d.code,d.file,d.line,d.col,d.msg,FX_NONE,0,"",origin=d.origin,origin_reason=d.origin_reason,origin_cs=d.origin_cs,origin_cn=d.origin_cn)
+ true
+
+// Keep row offsets valid while resolving arguments, then restore the fix index
+// for any later reporters that attach source edits.
+_compact(ctx *Ctx, remove const *Vec<byte>) uses alloc:
+ ctx.fix_index.clear()
+ keep=0
+ for i..remove.len:
+  if remove[i]!=0: continue
+  d=ctx.diags[i]; ctx.diags[keep]=d
+  if d.fix_kind!=FX_NONE:
+   key=(d.file<<32)|d.fix_at
+   if ctx.fix_index.get(key)==none: ctx.fix_index.set(key,keep)
+  keep++
+ ctx.diags.truncate(keep)
+
 finish(fc *FnCtx) uses alloc mem io:
- sm=fc.sm; ctx=sm.ctx
- if ctx.errs==0: return
+ if fc.sm.ctx.errs==0: return
+ use remove=vec.new<byte>()
  for i..fc.callback_arguments.len:
   a=fc.callback_arguments[i]
   if a.diag==NO: continue
-  miss=sm.fns[a.fid].inf_eff&EFF_ENF&(~a.allowed)
+  miss=_missing(fc,a.fid,a.allowed)
   if (a.early&(~miss))==0:
-   orig=eff_blame.blame_fn_effect(fc,a.fid,miss)
-   msg=miss_message(ctx,miss_prefix(ctx,miss),a.allowed)
-   d=&ctx.diags[a.diag]
+   msg,orig=_annotation(fc,a.fid,miss,a.allowed)
+   if orig.loc.line==0: fc.callback_arguments[i].early=0
+   ctx=fc.sm.ctx; d=&ctx.diags[a.diag]
    d.code="E105"; d.msg=msg
    d.origin=orig.loc; d.origin_reason=orig.reason; d.origin_cs=orig.cs; d.origin_cn=orig.cn
-  if !ctx.quiet: diag_columns.print_error(ctx,a.diag)
+   if _seen(ctx,d,a.diag):
+    remove.grow_fill(ctx.diags.len,0)
+    remove[a.diag]=1
+    continue
+  if !fc.sm.ctx.quiet: diag_columns.print_error(fc.sm.ctx,a.diag)
+ if remove.len!=0: _compact(fc.sm.ctx,&remove)

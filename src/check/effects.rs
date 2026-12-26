@@ -319,6 +319,8 @@ impl Checker<'_> {
     }
 
     fn resolve_callback_arguments(&mut self, arena: &crate::ast::Arena) {
+        let mut reported = std::collections::BTreeMap::<_, Vec<usize>>::new();
+        let mut duplicates = Vec::new();
         for i in 0..self.diags.items.len() {
             let Some((fi, allowed, early)) = self.diags.items[i].origin.as_ref().filter(|o| o.reason.is_empty()).and_then(|o| {
                 let (fi, masks) = o.chain.first()?.strip_prefix("#callback:")?.split_once(':')?;
@@ -333,7 +335,31 @@ impl Checker<'_> {
             if verified {
                 d.code = "E105";
                 d.msg = callback_miss_message(miss, allowed);
+                let at = (d.span.file, d.span.start, d.span.end);
+                let previous = reported.entry(at).or_default();
+                if previous.iter().any(|&j| {
+                    let other = &self.diags.items[j];
+                    let d = &self.diags.items[i];
+                    d.msg == other.msg && match (&d.origin, &other.origin) {
+                        (Some(a), Some(b)) => a.span == b.span && a.reason == b.reason && a.chain == b.chain,
+                        (None, None) => true,
+                        _ => false,
+                    }
+                }) {
+                    duplicates.push(i);
+                } else {
+                    previous.push(i);
+                }
             }
+        }
+        if !duplicates.is_empty() {
+            let mut skip = duplicates.into_iter().peekable();
+            let mut row = 0;
+            self.diags.items.retain(|_| {
+                let keep = skip.next_if_eq(&row).is_none();
+                row += 1;
+                keep
+            });
         }
     }
 }

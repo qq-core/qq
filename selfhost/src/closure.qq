@@ -434,12 +434,13 @@ resolve_bounds(fc *FnCtx) uses alloc mem io:
 
 // One diagnostic per source closure and effect set, even across instantiations.
 report_effects(fc *chk.FnCtx, fid uint) uses alloc mem io:
- ctx=fc.sm.ctx; fp=&fc.sm.fns[fid]
+ fp=&fc.sm.fns[fid]
  forbidden=fp.closure_forbid as uint
  miss=fp.inf_eff & forbidden
  if miss==0: return
- allowed=EFF_ENF & ~forbidden
  fallback=SourceLoc{fp.file,fp.line,fp.col}
+ if callback_diag.report_arguments(fc,fid,miss): return
+ ctx=fc.sm.ctx; allowed=EFF_ENF & ~forbidden
  at=callback_diag.argument_site(fc,fid,miss,allowed) ?? fallback
  fi=at.file; ln=at.line; col=at.col
  prefix=callback_diag.miss_prefix(ctx,miss)
