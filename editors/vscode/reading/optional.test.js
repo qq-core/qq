@@ -31,23 +31,42 @@ recover(ok bool) uint:
 `
   const view = read(source, style)
   const { text, lines, sites } = view
-  const guarded = /(qq_value\d+) :?= pick\(value\)\s+if \(?\1 (?:is None:|=== null\) \{|== nil \{)\s+return previous\s+\}?\s*previous = \1\b/.exec(text)
+  const guarded = /(qq_value\d+) :?= pick\(value\)\s+if \(?\1 (?:is None:|=== null\) \{|== nil \{)\s+return previous\s+\}?\s*previous = (\*?)\1\b/.exec(text)
   assert.ok(guarded && !view.mixed && !view.paused, text)
+  assert.equal(guarded[2], style === 3 ? '*' : '')
   const clash = read(source.replaceAll('previous', guarded[1]), style)
-  assert.ok(clash.text.includes(guarded[1] + ' = ' + guarded[1] + '_'), clash.text)
+  assert.ok(clash.text.includes(guarded[1] + ' = ' + guarded[2] + guarded[1] + '_'), clash.text)
   assert.match(text, [
     /previous = value if value is not None else previous \+ 1/,
     /previous = value \?\? previous \+ 1/,
-    /if (qq_value\d+) == nil \{\s+previous = previous \+ 1\s+\} else \{\s+previous = \1/
+    /if (qq_value\d+) == nil \{\s+previous = previous \+ 1\s+\} else \{\s+previous = \*\1/
   ][style - 1])
   assert.match(text, [
     /x = pick\(value\)\s+if x is None:\s+x = fallback\(\)/,
     /const x = pick\(value\) \?\? fallback\(\)/,
-    /x := pick\(value\)\s+if x == nil \{\s+x = fallback\(\)/
+    /var x uint\s+if (qq_value\d+) := pick\(value\); \1 != nil \{\s+x = \*\1\s+\} else \{\s+x = fallback\(\)/
   ][style - 1])
   if (style === 1) {
     assert.match(text, /return \(a if a is not None else b if b is not None else 4\) if flag else 6/)
     assert.match(text, /return value if value is not None else True/)
+  }
+  if (style === 3) {
+    assert.match(text, /orElse\(a, func\(\) uint \{ return orElse\(b, func\(\) uint \{ return 4/)
+    assert.match(text, /orElse\(value, func\(\) bool \{ return true/)
+    assert.match(text, /var x uint\s+if (qq_value\d+) := result\d+; \1 != nil/)
+    const scoped = read(`get(n uint) uint: n+1
+pick(n uint) ?uint: n
+step(x uint) uint:
+ get=pick(get(x)) ?? 9
+ get
+small(n byte) byte: n
+widen(v ?uint,n byte) uint: v ?? small(n)
+`, style)
+    assert.ok(!scoped.mixed && !scoped.paused, scoped.text)
+    assert.match(scoped.text, /get := orElse\(pick\(get\(x\)\), func\(\) uint \{ return 9/)
+    assert.match(scoped.text, /func\(\) uint \{ return uint\(small\(n\)\)/)
+    const lookup = read('at(xs []byte) byte:\n x=xs?[1] ?? 42\n x\n', style)
+    assert.match(lookup.text, /var x byte\s+if (qq_value\d+) := get_optional\(xs, 1\); \1 != nil \{\s+x = \*\1/)
   }
   assert.match(text, /(qq_slot\d+) :?= (?:ref\(|&)data\[i\]\)?\s+(?:const )?(qq_value\d+) :?= update\([\s\S]*?\*?\1(?:\[0\])? = data\[0\] \+ i[\s\S]*?\*?\1(?:\[0\])? = \2/)
   assert.match(text, /checked\(ok\)[\s\S]*?bad[\s\S]*?return 9[\s\S]*?fallback\(\)/)

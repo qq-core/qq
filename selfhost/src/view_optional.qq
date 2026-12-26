@@ -18,10 +18,16 @@ pkg value(use v *View,left,right,outer,expected uint) uses alloc:
   if outer>0: v.put(")")
  else:
   v.helper(if lang==PY: "or_else" else: "orElse");v.expr(left)
-  v.put(if lang==PY: ", lambda: " else: ", func() auto { return ")
-  v.closure_expr(right);v.put(if lang==PY: ")" else: " })")
+  if lang==PY {v.put(", lambda: ");v.closure_expr(right);v.put(")")}
+  else:
+   ty=_payload(v,left)
+   v.put(", func() ");_go_type(v,ty);v.put(" { return ")
+   _fallback(v,right,ty);v.put(" })")
 
 pkg assign(use v *View,st Stmt,e Expr,fresh,written bool) uses alloc:
+ if fresh&&lang==GO:
+  ty=_payload(v,e.a)
+  if ty!=NO: return _choice(v,st,e,ty)
  if fresh&&lang!=JS&&(lang==GO||!_local(v,e.a)):
   missing(v,e.a,tree.exprs[st.a].s)
   v.line(seen);bind_to(v,st.a,false);v.expr(e.b);v.end_block()
@@ -50,6 +56,89 @@ pkg reassign(use v *View,st Stmt,b IfData) uses alloc:
  if !exits:
   if lang==PY {v.line(seen);v.put("else")} else: v.put(" else")
   v.begin()
- v.line(seen);bind_to(v,st.a,false);v.put(tmp)
+ v.line(seen);bind_to(v,st.a,false)
+ cast=false
+ if lang==GO:
+  to=view_names.expr_type(v,st.a)
+  from=_payload(v,b.cond)
+  if to<tys.len&&tys[to].kind==TE_NAMED&&from!=NO:
+   cast=_cast(v,from,to);v.put("*")
+ v.put(tmp)
+ if cast: v.put(")")
  if !exits: v.end_block()
  if !named {names.truncate(mark);destination=saved}
+
+// Checked indexing adds one layer outside the element type. A call or
+// binding instead names the optional itself. An exiting handler has
+// already left the successful value in its temporary.
+_payload(use v *View,id uint) uint:
+ with tree
+ e=exprs[id]
+ if e.kind==EK_CATCH:
+  r=replacement else return NO
+  if r.id!=id: return NO
+  id=e.a;e=exprs[id]
+ ty=view_names.expr_type(v,id)
+ if ty>=tys.len: return NO
+ checked=e.kind==EK_INDEX&&e.flag
+ if e.kind==EK_IDENT:
+  if b=v.binding(e.s):
+   if b.has_initial:
+    source=exprs[b.initial]
+    if source.kind==EK_INDEX&&source.flag:
+     if tys[ty].kind==TE_OPT: return NO
+     checked=true
+ if !checked:
+  if tys[ty].kind!=TE_OPT: return NO
+  ty=tys[ty].a
+ t=tys[ty]
+ if t.kind!=TE_NAMED||!pool.is_scalar_name(t.s)||t.s in "void","bytes"||!v.available(t.s): return NO
+ ty
+
+_go_type(use v *View,ty uint) uses alloc:
+ if ty==NO: v.put("auto")
+ else:
+  mark=sites.len;v.ty(ty);sites.truncate(mark)
+
+// A narrower Go value needs an explicit conversion in the assignment
+// or in the return of a typed fallback. Literals get that context directly.
+_cast(use v *View,from,to uint) bool uses alloc:
+ with tree
+ if from>=tys.len||to>=tys.len||tys[from].kind!=TE_NAMED: return false
+ a=tys[from].s;b=tys[to].s
+ if a==b||!pool.is_scalar_name(a)||!pool.is_scalar_name(b)||!v.available(b): return false
+ _go_type(v,to);v.put("(")
+ true
+
+_fallback(use v *View,id,ty uint) uses alloc:
+ e=tree.exprs[id]
+ cast=ty!=NO&&!view_lit.constant(tree,id)&&_cast(v,view_names.expr_type(v,id),ty)
+ v.expr(id,expected=ty)
+ if cast: v.put(")")
+
+// A name declared before its initializer can hide a call or a fallback.
+// Keep the short declaration when the name can occur on the right.
+struct _Free: ctx const *Ctx,name str
+_Free.expr(id uint) bool:
+ if id==NO: return true
+ e=ctx.exprs[id]
+ if e.kind==EK_IDENT: return e.s!=name
+ if e.kind==EK_TRY: return expr(e.a)
+ if e.kind in EK_IF,EK_MATCH,EK_CATCH,EK_LAMBDA,EK_TRUST: return false
+ view_lit.operands(self,e)
+
+// A short declaration would give the destination the optional type.
+// Evaluate the source once and run the fallback only on the missing path.
+_choice(use v *View,st Stmt,e Expr,ty uint) uses alloc:
+ free=_Free{tree tree.exprs[st.a].s}
+ replaced=false
+ if r=replacement: replaced=r.id==e.a
+ if !replaced&&!free.expr(e.a)||!free.expr(e.b):
+  bind_to(v,st.a,true);v.expr(st.c);return
+ tmp=view_names.generated(v,"qq_value",st.c)
+ v.put("var ");v.expr(st.a);v.put(" ");_go_type(v,ty)
+ v.line(seen);v.put("if ");v.put(tmp);v.put(" := ");v.expr(e.a)
+ v.put("; ");v.put(tmp);v.put(" != nil");v.begin()
+ v.line(seen);bind_to(v,st.a,false);v.put("*");v.put(tmp);v.end_block()
+ v.put(" else");v.begin()
+ v.line(seen);bind_to(v,st.a,false);_fallback(v,e.b,ty);v.end_block()
