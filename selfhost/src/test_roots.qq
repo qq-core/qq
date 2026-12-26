@@ -4,7 +4,23 @@ import impact; import pkg_manifest; import pkg_workspace; import pool.*; import 
 const MAX_ROOTS = 4096
 const MAX_DEPTH = 64
 
-_collect(sp *Pool, dir, entry str, roots *Vec<str>, depth uint, package str) bool uses io alloc mem:
+_nested_manifest(sp *Pool,dir str) bool uses io alloc:
+ manifest=pkg_cache.join_raw(sp,dir,"qq.toml")
+ fs.path_kind(manifest)==fs.PK_FILE&&(fs.size(manifest) !_: 0)>0
+
+_nested_package(sp *Pool,path,package str) bool uses io alloc:
+ dir=path;win=source_path.volume(dir)!=0
+ while dir!=package:
+  if _nested_manifest(sp,dir): return true
+  parent=source_path.parent(dir,win)
+  if parent==dir: break
+  dir=parent
+ false
+
+_nested_entry(sp *Pool,entry,package str) bool uses io alloc:
+ _nested_package(sp,source_path.parent(entry,source_path.volume(entry)!=0),package)
+
+_collect(sp *Pool,dir,entry str,roots *Vec<str>,depth uint,package str,workspace bool) bool uses io alloc mem:
  if depth>MAX_DEPTH: return false
  use items=fs.list_dir(dir) !_ { return false }
  for name,_ in items:
@@ -12,21 +28,19 @@ _collect(sp *Pool, dir, entry str, roots *Vec<str>, depth uint, package str) boo
   path=pkg_cache.join_raw(sp,dir,name)
   kind=fs.path_kind(path)
   if kind==fs.PK_DIR:
-   if package.len>0:
-    if pkg_cache.is_ignored(name)||(name=="vendor"&&dir==package): continue
-    manifest=pkg_cache.join_raw(sp,path,"qq.toml")
-    if fs.path_kind(manifest)==fs.PK_FILE && (fs.size(manifest) !_: 0)>0: continue
-   if !_collect(sp,path,entry,roots,depth+1,package): return false
+   if workspace&&(pkg_cache.is_ignored(name)||(name=="vendor"&&dir==package)): continue
+   if _nested_manifest(sp,path): continue
+   if !_collect(sp,path,entry,roots,depth+1,package,workspace): return false
   elif kind==fs.PK_FILE && str.ends_with(name,".qq") && path!=entry:
    if roots.len>=MAX_ROOTS: return false
    roots.push(path)
  true
 
-_append(sp *Pool, roots *Vec<str>, entry, src_dir str, affected bool, package str="") bool uses io alloc mem:
+_append(sp *Pool,roots *Vec<str>,entry,src_dir,package str,affected,workspace bool=false) bool uses io alloc mem:
  if roots.len<MAX_ROOTS:
   roots.push(entry)
-  if affected || fs.path_kind(src_dir)==fs.PK_MISSING: return true
-  if fs.is_dir(src_dir) && _collect(sp,src_dir,entry,roots,0,package): return true
+  if affected||fs.path_kind(src_dir)==fs.PK_MISSING||_nested_package(sp,src_dir,package): return true
+  if fs.is_dir(src_dir)&&_collect(sp,src_dir,entry,roots,0,package,workspace): return true
  io.eprint("qq test: cannot enumerate project sources within 64 levels and 4096 files: ")
  io.eprintln(src_dir)
  false
@@ -35,7 +49,12 @@ project(sp *Pool, roots *Vec<str>, affected bool) bool uses io alloc mem:
  mf=load.Manifest{}
  entry,msg=cli_aux.project_entry(sp,&mf)
  if msg.len>0 { io.eprintln(msg); return false }
- if !_append(sp,roots,entry,mf.src_dir,affected): return false
+ if _nested_entry(sp,entry,mf.root):
+  err=""
+  paths=pkg_manifest.project_paths(sp,mf.text,&err)
+  if err.len>0||paths.entry.len==0:
+   io.eprint("qq test: project entry belongs to a nested package: ");io.eprintln(entry);return false
+ if !_append(sp,roots,entry,mf.src_dir,mf.root,affected): return false
  roots.sort_by(|a,b| str.cmp(*a,*b))
  true
 
@@ -69,8 +88,7 @@ Workspace._candidate_file(sp *Pool,file str) bool uses io alloc mem:
    part=rel[..slash]
    if pkg_cache.is_ignored(part) || (part=="vendor" && dir==candidate.package): { nested=true; break }
    dir=pkg_cache.join_raw(sp,dir,part)
-   manifest=pkg_cache.join_raw(sp,dir,"qq.toml")
-   if fs.path_kind(manifest)==fs.PK_FILE && (fs.size(manifest) !_: 0)>0: { nested=true; break }
+   if _nested_manifest(sp,dir) {nested=true;break}
    rel=rel[slash+1..]
   if !nested: return true
  false
@@ -143,16 +161,25 @@ Workspace.resolve(ctx const *ast.Ctx,query str) (uint,str) uses io alloc mem:
    return impact.resolve_fn(ctx,join2(&sp,m.name,suffix))
  (0,"function not found")
 
-_member(sp *Pool, dir str, roots *Vec<str>, ws *Workspace) bool uses io alloc mem:
+_entry_declared(doc const *toml.Doc) bool:
+ if i=doc.find("","entry"): return doc.val_kind(i)!=.str_||doc.val(i).len>0
+ false
+
+_member(sp *Pool,dir str,roots *Vec<str>,ws *Workspace,allow_virtual bool=false) bool uses io alloc mem:
  mf=load.discover_manifest(sp,dir,source_path.volume(dir)!=0)
  if mf.err.len>0 { io.eprintln(mf.err); return false }
  if !mf.found || mf.root!=dir { io.eprint("qq test --workspace: missing member manifest: "); io.eprintln(dir); return false }
  entry=mf.entry; src=mf.src_dir; kind=fs.path_kind(entry); candidate_target=""
- if kind==fs.PK_MISSING || ws.prefix.len>0 || fs.path_kind(src)==fs.PK_MISSING:
+ nested=_nested_entry(sp,entry,dir)
+ nested_default=false
+ if nested||kind==fs.PK_MISSING||ws.prefix.len>0||fs.path_kind(src)==fs.PK_MISSING:
   doc=toml.parse(mf.text) !_ { io.eprintln("bad_manifest"); return false }
+  configured=_entry_declared(&doc)
+  nested_default=nested&&!configured
+  if nested_default: kind=fs.PK_MISSING
   name=doc.get("","name") ?? (doc.get("package","name") ?? path_base(dir))
   if !pkg_manifest.valid_project_name(name): name=""
-  fallback=kind==fs.PK_MISSING && doc.find("","entry")==none
+  fallback=kind==fs.PK_MISSING&&!configured
   qualified=ws.prefix.len>0 && name==ws.prefix
   flat=fs.path_kind(src)==fs.PK_MISSING && doc.find("","src")==none && doc.find("","src_dir")==none
   if flat: src=dir
@@ -161,19 +188,23 @@ _member(sp *Pool, dir str, roots *Vec<str>, ws *Workspace) bool uses io alloc me
    err=""; base=pkg_cache.dir_src_dir(sp,dir,&err)
    if err.len>0 { io.eprintln(err); return false }
    target=entry
-   for stem in ["lib",name,"main"]:
-    if stem.len==0: continue
-    file=pkg_cache.join_raw(sp,base,join2(sp,stem,".qq"))
-    k=fs.path_kind(file)
-    if k==fs.PK_MISSING: continue
-    if fallback { entry=file; src=base; kind=k }
-    target=file
-    break
+   if !fallback||!_nested_package(sp,base,dir):
+    for stem in ["lib",name,"main"]:
+     if stem.len==0: continue
+     file=pkg_cache.join_raw(sp,base,join2(sp,stem,".qq"))
+     k=fs.path_kind(file)
+     if k==fs.PK_MISSING: continue
+     if fallback {entry=file;src=base;kind=k}
+     target=file
+     break
    if qualified: candidate_target=target
  if kind!=fs.PK_FILE:
-  io.eprint("qq test --workspace: missing project entry: "); io.eprintln(mf.entry); return false
- if !_append(sp,roots,entry,src,false,dir): return false
- if candidate_target.len>0: ws._candidate(sp,dir,src,candidate_target)
+  if allow_virtual&&nested_default&&kind==fs.PK_MISSING: return true
+  io.eprint("qq test --workspace: missing project entry: ");io.eprintln(mf.entry);return false
+ if !_append(sp,roots,entry,src,dir,false,workspace=true): return false
+ if candidate_target.len>0:
+  if _nested_package(sp,src,dir): ws._candidate(sp,dir,"",entry)
+  else: ws._candidate(sp,dir,src,candidate_target)
  true
 
 /// Collect every test file once, including callers outside the entry's import graph.
@@ -191,12 +222,14 @@ project_workspace(sp *Pool, roots *Vec<str>, ws *Workspace, query str) bool uses
  if !pkg_manifest.read_deps(sp,root,&deps,&err,raw=&text,meta=&meta):
   io.eprintln(err); return false
  doc=toml.parse(text) !_ { io.eprintln("bad_manifest"); return false }
- root_entry=meta.name.len>0 || doc.find("","entry")!=none
+ root_entry=meta.name.len>0||_entry_declared(&doc)
  if !root_entry:
   // A default entry belongs to the root unless src has its own manifest.
   src=pkg_cache.join_raw(sp,root,"src")
-  root_entry=fs.path_kind(pkg_cache.join_raw(sp,src,"qq.toml"))==fs.PK_MISSING && fs.path_kind(pkg_cache.join_raw(sp,src,"main.qq"))==fs.PK_FILE
- if root_entry && !_member(sp,root,roots,ws): return false
+  manifest=pkg_cache.join_raw(sp,src,"qq.toml")
+  has_manifest=fs.path_kind(manifest)==fs.PK_LINK||_nested_manifest(sp,src)
+  root_entry=!has_manifest&&fs.path_kind(pkg_cache.join_raw(sp,src,"main.qq"))==fs.PK_FILE
+ if root_entry&&!_member(sp,root,roots,ws,allow_virtual=true): return false
  for member in members:
   dir=pkg_cache.join_raw(sp,root,member)
   if !_member(sp,dir,roots,ws): return false

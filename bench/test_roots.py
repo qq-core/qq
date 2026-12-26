@@ -67,8 +67,90 @@ def check_project(qq, qqc, project):
         assert result.returncode == 2 and 'missing project entry' in result.stderr, result
 
 
+def check_nested_projects(qq, qqc, root):
+    outer, fixture = root/'outer', root/'fixture'
+    nested = outer/'src/nested'
+    unlisted = outer/'src/unlisted'
+    transparent = outer/'src/transparent'
+    for project in (nested, unlisted, transparent, fixture):
+        (project/'src').mkdir(parents=True)
+    (root/'qq.toml').write_text(
+        'name="top"\nentry="top.qq"\nsrc="outer/src/nested/src"\n'
+        '[workspace]\nmembers=["outer","outer/src/nested"]\n'
+    )
+    (outer/'qq.toml').write_text('name="outer"\n')
+    (nested/'qq.toml').write_text('name="nested"\n[dev-deps]\nfixture={path="../../../fixture"}\n')
+    (fixture/'qq.toml').write_text('name="fixture"\n')
+    (fixture/'src/lib.qq').write_text('value() int: 7\n')
+    (unlisted/'qq.toml').write_text('name="unlisted"\n')
+    (unlisted/'src/main.qq').write_text('test "unlisted": assert(false)\n')
+    (transparent/'qq.toml').touch()
+    (transparent/'src/main.qq').write_text('test "inherited": assert(true)\n')
+    (root/'top.qq').write_text('marker() int: 1\ntest "root": assert(marker()==1)\n')
+    (outer/'src/main.qq').write_text('test "outer": assert(true)\n')
+    (nested/'src/main.qq').write_text(
+        'import fixture\nmarker() int: 7\ntest "nested dev": assert(fixture.value()==marker())\n'
+    )
+    settings = dict(os.environ, QQ_HOME=str(root/'home'), QQ_CACHE=str(root/'cache'))
+    subprocess.run([qq, 'sync', '--json'], cwd=outer, env=settings, check=True, capture_output=True, timeout=30)
+
+    def selected(exe, cwd, *args):
+        result = subprocess.run([exe, 'test', '--json', '--no-cache', '-t', 'interp', *args],
+                                cwd=cwd, env=settings, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0 and not result.stderr, result
+        report = json.loads(result.stdout)
+        assert report['total'] == report['passed'] == len(report['cases']), report
+        return sorted(case['name'] for case in report['cases'])
+
+    for exe in (qq, qqc):
+        assert selected(exe, outer/'src') == ['inherited', 'outer']
+        assert selected(exe, root) == ['root']
+        assert selected(exe, nested/'src') == ['nested dev']
+        assert selected(exe, outer/'src', 'nested/src') == ['nested dev']
+    assert selected(qq, outer/'src', '--workspace') == ['inherited', 'nested dev', 'outer', 'root']
+    assert selected(qq, nested/'src', '--workspace', '--affected', 'fixture.value') == ['nested dev']
+    assert selected(qq, root, '--workspace', '--affected', 'top.marker') == ['root']
+    fixture.rename(root/'fixture-offline')
+    for exe in (qq, qqc):
+        assert selected(exe, outer/'src', '--filter', 'outer') == ['outer']
+
+    virtual = root/'virtual'
+    (virtual/'src').mkdir(parents=True)
+    (virtual/'qq.toml').write_text('[workspace]\nmembers=["src"]\n')
+    (virtual/'src/qq.toml').write_text('name="leaf"\nentry="main.qq"\n')
+    (virtual/'src/main.qq').write_text('test "virtual member": assert(true)\n')
+    for exe in (qq, qqc):
+        result = subprocess.run([exe, 'test', '--json', '-t', 'interp'], cwd=virtual,
+                                env=settings, capture_output=True, text=True, timeout=30)
+        assert (result.returncode, result.stdout) == (2, ''), result
+        assert 'project entry belongs to a nested package' in result.stderr, result
+        assert selected(exe, virtual, 'src/main.qq') == ['virtual member']
+    assert selected(qq, virtual, '--workspace') == ['virtual member']
+
+    for entry in ('', 'entry=""\n'):
+        (virtual/'qq.toml').write_text(f'name="top"\n{entry}[workspace]\nmembers=["src"]\n')
+        assert selected(qq, virtual, '--workspace') == ['virtual member']
+
+    (virtual/'root-tests').mkdir()
+    (virtual/'root-tests/lib.qq').write_text('test "declared root": assert(true)\n')
+    (virtual/'qq.toml').write_text('name="top"\nentry=""\nsrc="root-tests"\n[workspace]\nmembers=["src"]\n')
+    assert selected(qq, virtual, '--workspace') == ['declared root', 'virtual member']
+    (virtual/'qq.toml').write_text('"entry"="src/main.qq"\nsrc="root-tests"\n[workspace]\nmembers=["src"]\n')
+    for exe in (qq, qqc):
+        assert selected(exe, virtual) == ['declared root', 'virtual member']
+        assert selected(exe, virtual/'src', '--workspace') == ['declared root', 'virtual member']
+
+    (virtual/'src/qq.toml').write_text('')
+    (virtual/'qq.toml').write_text('[workspace]\nmembers=["member"]\n')
+    (virtual/'member').mkdir()
+    (virtual/'member/qq.toml').write_text('name="leaf"\nentry="main.qq"\n')
+    (virtual/'member/main.qq').write_text('test "other member": assert(true)\n')
+    assert selected(qq, virtual, '--workspace') == ['other member', 'virtual member']
+
+
 def run(qq, qqc, cwd, wasm):
     check_project(qq, qqc, cwd/'project')
+    check_nested_projects(qq, qqc, cwd/'workspace')
     (cwd/'arg.qq').write_text('main() uses io: puts(arg(1))\n')
     for exe in (qq, qqc):
         empty = cwd/'empty-dir'

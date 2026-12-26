@@ -13,6 +13,7 @@ mod workspace;
 pub struct Manifest {
     pub root: PathBuf,
     pub entry: PathBuf,
+    pub(super) explicit_entry: bool,
     pub src_dir: PathBuf,
     pub std_dir: Option<PathBuf>,
     pub allow_unsafe: UnsafePolicy,
@@ -131,6 +132,7 @@ fn parse_manifest(root: &Path, text: &str, project: bool) -> Result<Manifest, St
     Ok(Manifest {
         root: root.to_path_buf(),
         entry: mp(entry)?,
+        explicit_entry: paths.entry.is_some(),
         src_dir: mp(paths.src_dir.as_deref().unwrap_or("src"))?,
         std_dir: paths.std_dir.as_deref().map(mp).transpose()?,
         allow_unsafe,

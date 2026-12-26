@@ -11,6 +11,15 @@ use std::path::{Path, PathBuf};
 const MAX_TEST_ROOTS: usize = 4096;
 const MAX_TEST_DEPTH: usize = 64;
 
+fn nested_manifest(dir: &Path) -> bool {
+    fs::symlink_metadata(dir.join("qq.toml"))
+        .is_ok_and(|meta| meta.is_file() && meta.len() != 0)
+}
+
+fn nested_package(dir: &Path, package: &Path) -> bool {
+    dir.ancestors().take_while(|path| *path != package).any(nested_manifest)
+}
+
 fn collect_tests(
     dir: &Path, roots: &mut Vec<PathBuf>, entry_path: Option<&Path>, depth: usize, left: &mut usize,
 ) -> Result<(), String> {
@@ -24,7 +33,9 @@ fn collect_tests(
         let entry = entry.map_err(|e| format!("cannot read an entry in {}: {e}", dir.display()))?;
         let kind = entry.file_type().map_err(|e| format!("cannot inspect {}: {e}", entry.path().display()))?;
         if kind.is_dir() {
-            collect_tests(&entry.path(), roots, entry_path, depth + 1, left)?;
+            let path = entry.path();
+            if entry_path.is_some() && nested_manifest(&path) { continue; }
+            collect_tests(&path, roots, entry_path, depth + 1, left)?;
         } else if kind.is_file() && entry.file_name().as_encoded_bytes().ends_with(b".qq") {
             let path = entry.path();
             if entry_path == Some(path.as_path()) { continue; }
@@ -37,7 +48,13 @@ fn collect_tests(
 
 fn project_tests() -> Result<Vec<PathBuf>, String> {
     let manifest = super::loader::entry_manifest()?;
+    if !manifest.explicit_entry && manifest.entry.parent().is_some_and(|dir| nested_package(dir, &manifest.root)) {
+        return Err(format!("project entry belongs to a nested package: {}", manifest.entry.display()));
+    }
     let mut roots = vec![manifest.entry.clone()];
+    if nested_package(&manifest.src_dir, &manifest.root) {
+        return Ok(roots);
+    }
     collect_tests(&manifest.src_dir, &mut roots, Some(&manifest.entry), 0, &mut (MAX_TEST_ROOTS - 1))?;
     roots.sort();
     Ok(roots)
