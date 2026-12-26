@@ -392,6 +392,7 @@ _emit_runtime(g *CGen, library bool):
   w(g, "if(used+nl+2>cap){do{cap*=2;}while(cap<used+nl+2);char *b=realloc(buf,cap);if(!b)goto bad;buf=b;}\n")
   w(g, "buf[used++]=e->d_type==DT_REG?1:e->d_type==DT_DIR?2:e->d_type==DT_LNK?3:0;memcpy(buf+used,nm,nl+1);used+=nl+1;}\n")
   w(g, "if(closedir(d)){free(buf);return NULL;}*ol=used;return buf;bad:closedir(d);free(buf);return NULL;}\n")
+ if has(g,BI_FS_LOCK_RANGE): cgen_fs_lock_range.emit(g)
  if has(g, BI_FS_AT): cgen_fs_at.emit(g)
  if has(g, BI_RENAME): w(g, "static int64_t qq_rename(qqt_str a,qqt_str b){char *ra=qq_cstr(a),*rb=qq_cstr(b);int rc=rename(ra,rb);free(ra);free(rb);return(int64_t)rc;}\n")
  if has(g, BI_REMOVE_DIR): w(g, "static int64_t qq_rmdir(qqt_str s){char *r=qq_cstr(s);int rc=rmdir(r);free(r);return(int64_t)rc;}\n")

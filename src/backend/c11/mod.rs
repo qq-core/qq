@@ -200,7 +200,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         (u.any(&[FileSync, TruncateFd]), "#ifdef _WIN32\n#include <io.h>\n#endif\n"),
         (u.has(FsAt), "#ifdef _WIN32\n#include <io.h>\n#include <windows.h>\n#endif\n"),
         (u.has(ReadDir), "#include <dirent.h>\n"),
-        (u.any(&[Rename, RealPath]), ""),
+        (u.any(&[Rename, RealPath, FsLockRange]), ""),
         (u.has_capture || u.any(&[FsAt, ReadDir, Mkdir, ChmodExec, WriteFd, ReadFd, TruncateFd, FileSync, PreadFd, PwriteFd, TcpAccept, TcpConnect, PollFds, RunProc, SleepNs, CondWaitTimeout]), "#include <errno.h>\n"),
         (u.has(RunProc), "#include <spawn.h>\n#include <sys/wait.h>\nextern char **environ;\n"),
         (u.has_capture && !u.has(RunProc), "#include <sys/wait.h>\n"),
@@ -303,6 +303,9 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     ];
     for (cond, code) in core {
         if cond { s.push_str(code); }
+    }
+    if u.has(RuntimeFn::FsLockRange) {
+        s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_fs_lock_range.qq")));
     }
     rt::emit_rt_helpers(s, u, report_mode, driver == Driver::Library);
 

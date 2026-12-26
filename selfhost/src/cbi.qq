@@ -290,6 +290,12 @@ _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
  if bid == BI_PATH_KIND { _eb_call1(g, "qq_path_kind(", ex, T_STR, ")"); return }
  if bid == BI_REMOVE_DIR { _eb_call1(g, "qq_rmdir(", ex, T_STR, ")"); return }
  if bid == BI_RENAME { _eb_call2(g, "qq_rename(", ex, T_STR, ",", T_STR, ")"); return }
+ if bid==BI_FS_LOCK_RANGE:
+  ew(g,"qq_fs_lock_range(")
+  for i..4:
+   if i!=0: ewb(g,',')
+   _a_eb(g,ex,i,if i < 2: T_I64 else: T_U64)
+  ewb(g,')');return
  if bid == BI_FS_AT:
   fd=next_tmp(g); op=next_tmp(g); nm=next_tmp(g); other=next_tmp(g)
   m=g.eb.len;_a_eb(g,ex,0,T_I64);w(g,"int64_t ");w_tm(g,fd);w(g,"=");eb_flush(g,m);w(g,";\n")
