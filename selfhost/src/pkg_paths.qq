@@ -56,3 +56,19 @@ _split_slash(s str, out *Vec<str>) uses alloc:
   while i<s.len && s[i]!='/': i++
   if i>st: out.push(s[st..i])
   if i<s.len: i++
+
+// Resolve existing parents before appending a missing path suffix.
+pkg resolve_with_missing_tail(sp *Pool,p str,win bool) str uses io alloc mem:
+ cur=p
+ if win&&str.contains(cur,"\\") { sep=str.replace_all(cur,"\\","/"); cur=sp.take(&sep) }
+ // Retain the drive when a relative path has no existing parent yet.
+ if win&&source_path.has_drive(cur)&&source_path.volume(cur)==0: cur=join3(sp,cur[..2],"./",cur[2..])
+ tail=""
+ while true:
+  real=pkg_cache.canon(sp,cur)
+  if real.len>0: return source_path.logical(sp,pkg_cache.join_raw(sp,real,tail),win)
+  parent=source_path.parent(cur,win)
+  if parent==cur: return ""
+  tail=pkg_cache.join_raw(sp,path.base(cur),tail)
+  cur=parent
+ ""

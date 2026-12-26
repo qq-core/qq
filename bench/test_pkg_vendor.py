@@ -106,6 +106,60 @@ def why_stale_dev_route(p):
     assert not (other / "qq.lock").exists()
 
 
+def why_stale_local_route(p):
+    p.select("ws/app")
+    ws = p.app.parent
+    p.lock = ws / "qq.lock"
+    (ws / "qq.toml").write_text('[workspace]\nmembers = ["app"]\n')
+    for dir, name in (("checkout/driver", "driver"), ("new", "driver"), ("checkout/leaf", "leaf")):
+        checkout = p.base / dir
+        checkout.mkdir(parents=True)
+        extra = '[deps]\nleaf = { path = "../leaf" }\n' if dir == "checkout/driver" else ""
+        (checkout / "qq.toml").write_text(manifest(name, V, {}, extra))
+        (checkout / "lib.qq").write_text("value() int: 1\n")
+
+    start = p.doc.read_text() + "[dev-deps]\n"
+
+    def declare(spec):
+        p.doc.write_text(start + f"driver = {{ {spec} }}\n")
+
+    if os.name == "nt":
+        declare('path = "../../checkout/driver"')
+    else:
+        (p.base / "alias").symlink_to(p.base / "checkout", target_is_directory=True)
+        declare('path = "../../alias/driver"')
+    p.sync(driver=V, leaf=V)
+    pinned = p.lock.read_text()
+    (p.base / "checkout" / "driver").rename(p.base / "offline")
+    p.cache.rename(p.base / "previous")
+    expected = {"ok": True, "path": ["driver", "leaf"]}
+    for cwd in (p.app, ws):
+        assert command(p, "why", "leaf", cwd=cwd, cold=True) == expected
+    declare('path = "../.././checkout/driver"')
+    assert command(p, "why", "leaf", cold=True) == expected
+
+    declare('path = "../../new"')
+    command(p, "sync", "--locked", fail="drift:driver")
+    for cwd in (p.app, ws):
+        command(p, "why", "leaf", cwd=cwd, cold=True, fail="drift:driver")
+    assert p.lock.read_text() == pinned
+
+    # Origin comparisons need no network or cached checkout.
+    source = 'source = "path:../checkout/driver"'
+    assert pinned.count(source) == 1, pinned
+    for origin, valid, changed in (
+        ('url:https://example.invalid/old.tgz', 'url = "https://example.invalid/old.tgz"',
+         'url = "https://example.invalid/new.tgz"'),
+        ('git:https://example.invalid/dep#stable', 'git = "https://example.invalid/dep", rev = "stable"',
+         'git = "https://example.invalid/dep", rev = "next"'),
+    ):
+        p.lock.write_text(pinned.replace(source, f'source = "{origin}"'))
+        declare(valid)
+        assert command(p, "why", "leaf", cold=True) == expected
+        declare(changed)
+        command(p, "why", "leaf", cold=True, fail="drift:driver")
+
+
 def execute(p, cold=False, drift=False):
     before = p.snapshot()
     for tool in p.qq, p.qqc:
@@ -276,7 +330,9 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
-    for case in why, why_stale_dev_route, vendor, shared_pin, aliases, workspace_output, cache_output, cache_pinned:
+    cases = (why, why_stale_dev_route, why_stale_local_route, vendor, shared_pin,
+             aliases, workspace_output, cache_output, cache_pinned)
+    for case in cases:
         with tempfile.TemporaryDirectory(prefix="qq-vendor-") as d:
             case(Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve()))
         print(case.__name__, "PASS")

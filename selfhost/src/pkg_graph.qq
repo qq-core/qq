@@ -1,6 +1,6 @@
 /// Dependency graph queries over the shared lockfile.
 
-import pkg_cache; import pkg_lock.*; import pkg_manifest.*; import pkg_semver; import pkg_workspace; import pool.*; import std/map
+import pkg_cache; import pkg_lock.*; import pkg_manifest.*; import pkg_resolve; import pkg_workspace; import pool.*; import std/map
 
 struct WhyNode: idx, parent uint
 
@@ -9,20 +9,21 @@ _enqueue(unseen *map.StrMap, nodes *Vec<WhyNode>, name str, parent uint) uses al
   _ = unseen.remove(name)
   nodes.push(WhyNode{idx parent})
 
-_matches_registry(pin const *LockedPkg, dep Dep) bool:
- registry = str.starts_with(pin.source, "registry:")
- if dep.kind != SPEC_VER: return !registry
- registry && pkg_semver.satisfies(pin.ver, dep.val)
+_matches_pin(sp *Pool, root, dir str, pin const *LockedPkg, dep Dep) bool uses io alloc mem:
+ if dep.kind == SPEC_PATH:
+  return pkg_resolve.path_pin_matches(sp, root, dir, dep.val, pin.source, true, resolve_missing=true)
+ ignored = ""
+ pkg_resolve.check_direct(sp, root, dir, dep, pin, &ignored)
 
 // The lock supplies further edges even when checkouts and registries are offline.
-_seed(sp *Pool, dir, target str, pins const *Vec<LockedPkg>, unseen *map.StrMap, nodes *Vec<WhyNode>, stale *Vec<uint>, err *str) bool uses io alloc mem:
+_seed(sp *Pool, root, dir, target str, pins const *Vec<LockedPkg>, unseen *map.StrMap, nodes *Vec<WhyNode>, stale *Vec<uint>, err *str) bool uses io alloc mem:
  deps = vec.new<Dep>(); dev = vec.new<Dep>()
  if !read_deps(sp, dir, &deps, err, dev_deps=&dev): return false
  deps.extend_slice(dev[..])
  blocked = map.str_new()
  for dep in deps:
   if idx = unseen.get(dep.name):
-   if !_matches_registry(&pins[idx], dep) && blocked.get(dep.name) == none:
+   if !_matches_pin(sp, root, dir, &pins[idx], dep) && blocked.get(dep.name) == none:
     blocked.set(dep.name, 1); stale.push(idx)
  // The queried pin must satisfy any direct requirement in this member.
  target_stale = blocked.get(target) != none
@@ -47,13 +48,13 @@ pkg why_path(sp *Pool, root, project, name str, pkgs const *Vec<LockedPkg>, out 
  unseen = map.str_with_cap(pkgs.len)
  for i..pkgs.len: unseen.set(pkgs[i].name, i)
  nodes = vec.new<WhyNode>(); stale = vec.new<uint>()
- if !_seed(sp, project, name, pkgs, &unseen, &nodes, &stale, err): return false
+ if !_seed(sp, root, project, name, pkgs, &unseen, &nodes, &stale, err): return false
  if root == project:
   members = vec.new<str>()
   if !pkg_workspace.read_members(sp, root, &members, err): return false
   for member in members:
    dir = pkg_cache.join_raw(sp, root, member)
-   if !_seed(sp, dir, name, pkgs, &unseen, &nodes, &stale, err): return false
+   if !_seed(sp, root, dir, name, pkgs, &unseen, &nodes, &stale, err): return false
  cursor = _find(pkgs, &unseen, &nodes, target)
  if cursor != ast.NO:
   while cursor != ast.NO:

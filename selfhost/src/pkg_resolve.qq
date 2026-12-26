@@ -101,7 +101,7 @@ _same_edges(a,b const *Vec<str>) bool: same_edges(a,b)
 
 // Path children are relative to their parent, while pins are relative to the
 // project. Lock-only checkouts need not exist when using the cached snapshot.
-_child_path(sp *Pool,root,base,relative,source str,live bool) bool uses io alloc mem:
+pkg path_pin_matches(sp *Pool,root,base,relative,source str,live bool,resolve_missing bool=false) bool uses io alloc mem:
  if !str.starts_with(source,"path:"): return false
  expected=_local_path(sp,QItem{from_dir=base val=relative})
  locked=_local_path(sp,QItem{from_dir=root val=source[5..]})
@@ -109,7 +109,10 @@ _child_path(sp *Pool,root,base,relative,source str,live bool) bool uses io alloc
   actual=pkg_cache.canon(sp,expected)
   return actual.len>0 && actual==pkg_cache.canon(sp,locked)
  win=source_path.volume(root)>0
- source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win)
+ if source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
+ if !resolve_missing: return false
+ resolved=pkg_paths.resolve_with_missing_tail(sp,expected,win)
+ resolved.len>0&&resolved==pkg_paths.resolve_with_missing_tail(sp,locked,win)
 
 // The first path in breadth-first name order supplies one shortest chain.
 // No checkout is opened until an import actually needs it.
@@ -184,7 +187,7 @@ _check_manifest(sp *Pool,root,base,dir str,pins const *Vec<LockedPkg>,parent con
   source=pins[n].source
   if d.kind==SPEC_PATH:
    if base.len==0 { *err="remote_path"; return false }
-   if _child_path(&scratch,root,base,d.val,source,live): continue
+   if path_pin_matches(&scratch,root,base,d.val,source,live): continue
   elif _matches_src(&scratch,root,QItem{name=d.name kind=d.kind val=d.val rev=d.rev},source,""): continue
   *err=join2(sp,if d.kind==SPEC_VER: "lock_mvs_conflict:" else: "drift:",d.name)
   return false
