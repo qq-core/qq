@@ -1,7 +1,7 @@
 /// Linux x86-64 descriptor-relative operations for one path component at a time.
 import x64_asm.*
 
-_SYS_GETEUID=107; _SYS_FSTAT=5; _SYS_CLOSE=3; _SYS_FCHMOD=91; _SYS_MKDIRAT=258; _SYS_UNLINKAT=263
+_SYS_GETEUID=107; _SYS_FSTAT=5; _SYS_CLOSE=3; _SYS_FCHMOD=91; _SYS_FLOCK=73; _SYS_MKDIRAT=258; _SYS_UNLINKAT=263
 _SYS_NEWFSTATAT=262; _SYS_OPENAT=257; _SYS_RENAMEAT=264
 _AT_FDCWD=0xffffffffffffff9c; _AT_REMOVEDIR=0x200; _AT_NOFOLLOW=0x100
 _O_NOFOLLOW=0x20000; _O_CLOEXEC=0x80000; _O_NONBLOCK=0x800; _O_NOCTTY=0x100
@@ -54,6 +54,37 @@ _set_mode(a *Asm):
  a.mov_ri64(RAX,(-2 as uint))
  a.patch_here(success); a.ret_()
 
+_file_lock(a *Asm):
+ a.or_(RCX,R9); bad_path=a.jcc_rel32(CC_NE)
+ a.cmp_i(RDI,0); bad_fd_lo=a.jcc_rel32(CC_L)
+ a.cmp_i(RDI,0x7fffffff); bad_fd_hi=a.jcc_rel32(CC_A)
+ a.mov_rr(RAX,RSI); a.shr_i(RAX,8)
+ a.cmp_i(RAX,1); shared=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,2); exclusive=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,3); try_shared=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,4); try_exclusive=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,5); unlock=a.jcc_rel32(CC_E)
+ a.mov_ri64(RAX,(-2 as uint)); a.ret_()
+ a.patch_here(shared); a.mov_ri64(RSI,1); go=a.jmp_rel32()
+ a.patch_here(exclusive); a.mov_ri64(RSI,2); go2=a.jmp_rel32()
+ a.patch_here(try_shared); a.mov_ri64(RSI,5); go3=a.jmp_rel32()
+ a.patch_here(try_exclusive); a.mov_ri64(RSI,6); go4=a.jmp_rel32()
+ a.patch_here(unlock); a.mov_ri64(RSI,8)
+ a.patch_here(go); a.patch_here(go2); a.patch_here(go3); a.patch_here(go4)
+ retry=a.pos(); _sys(a,_SYS_FLOCK)
+ a.cmp_i(RAX,0); ok=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,-4); again=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,-11); contended=a.jcc_rel32(CC_E)
+ a.mov_ri64(RAX,(-2 as uint)); failed_done=a.jmp_rel32()
+ a.patch_here(again); a.jmp_pos(retry)
+ a.patch_here(contended); a.test32_i(RSI,4); blocking=a.jcc_rel32(CC_E)
+ a.mov_ri64(RAX,1); try_done=a.jmp_rel32()
+ a.patch_here(blocking); a.mov_ri64(RAX,(-2 as uint)); block_done=a.jmp_rel32()
+ a.patch_here(ok); a.mov_ri64(RAX,0); ok_done=a.jmp_rel32()
+ a.patch_here(try_done); a.patch_here(block_done); a.patch_here(ok_done); a.patch_here(failed_done); a.ret_()
+ a.patch_here(bad_path); a.patch_here(bad_fd_lo); a.patch_here(bad_fd_hi)
+ a.mov_ri64(RAX,(-2 as uint)); a.ret_()
+
 pkg emit_linux(a *Asm) uint uses alloc:
  copy=_component(a)
  p=a.pos()
@@ -62,6 +93,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.mov_rr(RAX,RSI); a.and_i(RAX,255); a.cmp_i(RAX,14); path=a.jcc_rel32(CC_NE)
  _set_mode(a)
  a.patch_here(path)
+ a.mov_rr(RAX,RSI); a.and_i(RAX,255); a.cmp_i(RAX,15); lock=a.jcc_rel32(CC_E)
  _prolog(a)
  a.store(RSP,0,R8,8); a.store(RSP,8,R9,8)
  a.store(RSP,16,RDX,8); a.store(RSP,24,RCX,8)
@@ -210,4 +242,5 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.patch_here(bad_mode); a.patch_here(bad_path); a.patch_here(bad_other); a.patch_here(bad_other_path)
  a.patch_here(private_name); a.patch_here(private_other)
  a.mov_ri64(RAX,(-2 as uint)); _epilog(a)
+ a.patch_here(lock); _file_lock(a)
  p

@@ -123,6 +123,51 @@ _set_mode(a *Asm, imps *Vec<str>, mac bool):
  a.movn(0, 1, 0)
  a.patch_cc_here(success, CC_EQ); a.ret()
 
+_file_lock(a *Asm, imps *Vec<str>, mac bool):
+ a.stp_pre(FP, LR, SP, -16); a.stp_pre(19, 20, SP, -16); a.sub_imm(SP, SP, 16)
+ a.str_uoff(0, SP, 8, 0)
+ a.orr(9, 3, 5); bad_path = a.reserve()
+ a.lsr_imm(9, 0, 31); bad_fd = a.reserve()
+ a.lsr_imm(19, 1, 8)
+ a.cmp_imm(19, 1); shared = a.reserve()
+ a.cmp_imm(19, 2); exclusive = a.reserve()
+ a.cmp_imm(19, 3); try_shared = a.reserve()
+ a.cmp_imm(19, 4); try_exclusive = a.reserve()
+ a.cmp_imm(19, 5); unlock = a.reserve()
+ a.movn(0, 1, 0); bad_action = a.reserve()
+ a.patch_cc_here(shared, CC_EQ); a.movz(1, 1, 0); go = a.reserve()
+ a.patch_cc_here(exclusive, CC_EQ); a.movz(1, 2, 0); go2 = a.reserve()
+ a.patch_cc_here(try_shared, CC_EQ); a.movz(1, 5, 0); go3 = a.reserve()
+ a.patch_cc_here(try_exclusive, CC_EQ); a.movz(1, 6, 0); go4 = a.reserve()
+ a.patch_cc_here(unlock, CC_EQ); a.movz(1, 8, 0)
+ a.patch_b_here(go); a.patch_b_here(go2); a.patch_b_here(go3); a.patch_b_here(go4)
+ a.str_uoff(1, SP, 8, 8)
+ retry = a.pos()
+ a.ldr_uoff(0, SP, 8, 0); a.ldr_uoff(1, SP, 8, 8)
+ again = 0; contended = 0
+ _call(a, imps, mac, 32, "_flock")
+ a.cmp_imm(0, 0); ok = a.reserve()
+ if mac:
+  call_imp(a, imps, "___error"); a.ldr_uoff(0, 0, 4, 0)
+  a.cmp_imm(0, 4); again = a.reserve()
+  a.cmp_imm(0, 35); contended = a.reserve()
+ else:
+  a.movn(9, 3, 0); a.cmp(0, 9); again = a.reserve()
+  a.movn(9, 10, 0); a.cmp(0, 9); contended = a.reserve()
+ a.movn(0, 1, 0); failed_done = a.reserve()
+ a.patch_cc_here(again, CC_EQ); a.b((retry as int) - (a.pos() as int))
+ a.patch_cc_here(contended, CC_EQ)
+ a.cmp_imm(19, 3); is_try = a.reserve()
+ a.cmp_imm(19, 4); is_try2 = a.reserve()
+ a.movn(0, 1, 0); blocked = a.reserve()
+ a.patch_cc_here(is_try, CC_EQ); a.patch_cc_here(is_try2, CC_EQ)
+ a.movz(0, 1, 0); try_done = a.reserve()
+ a.patch_cc_here(ok, CC_EQ); a.movz(0, 0, 0); ok_done = a.reserve()
+ a.patch_b_here(blocked); a.patch_b_here(try_done); a.patch_b_here(ok_done); a.patch_b_here(failed_done)
+ a.add_imm(SP, SP, 16); a.ldp_post(19, 20, SP, 16); a.ldp_post(FP, LR, SP, 16); a.ret()
+ a.patch_cbnz_here(bad_path, 9); a.patch_cbnz_here(bad_fd, 9); a.patch_b_here(bad_action)
+ a.movn(0, 1, 0); a.add_imm(SP, SP, 16); a.ldp_post(19, 20, SP, 16); a.ldp_post(FP, LR, SP, 16); a.ret()
+
 _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  cwd = if mac: 2 else: 100
  mode = if mac: 4 else: STAT_MODE_OFF
@@ -132,6 +177,7 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.uxtb(10, 1); a.cmp_imm(10, 14); path = a.reserve()
  _set_mode(a, imps, mac)
  a.patch_cc_here(path, CC_NE)
+ a.uxtb(10, 1); a.cmp_imm(10, 15); lock = a.reserve()
  a.stp_pre(FP, LR, SP, -48); a.stp_off(19, 20, SP, 16); a.stp_off(21, 22, SP, 32)
  a.sub_imm(SP, SP, _FRAME)
  a.adds_imm(31, 0, 1); cwd_arg = a.reserve()
@@ -226,4 +272,5 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.movn(0, 1, 0)
  a.add_imm(SP, SP, _FRAME)
  a.ldp_off(21, 22, SP, 32); a.ldp_off(19, 20, SP, 16); a.ldp_post(FP, LR, SP, 48); a.ret()
+ a.patch_cc_here(lock, CC_EQ); _file_lock(a, imps, mac)
  p
