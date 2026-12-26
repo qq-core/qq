@@ -70,6 +70,12 @@ f(v V) int:
     yield "empty", WILD, [("E016", 3, 4)]
     yield "literal", WILD.replace("  .Other: return", "   0"), [("E016", 4, 4), ("E010", 4, 5)]
     yield "nonempty", WILD.replace("  .Other: return", "   report((1+2),3)"), [("E016", 3, 4)]
+    check = "\nmain() uses panic: assert(value(0)==1 && value(7)==2)\n"
+    yield "else_indent", "value(x uint) uint:\n match x:\n  0: return 1\n  else: return 2" + check, [("E011", 4, 3)]
+    yield "else_inline", "value(x uint) uint: match x { 0: 1, else: 2 }" + check, [("E011", 1, 37)]
+    yield "else_arrow", "value(x uint) uint: match x { 0 => 1, else => 2 }" + check, [("E011", 1, 39)]
+    yield "else_block", "value(x uint) uint: match x { 0 { 1 }, else { 2 } }" + check, [("E011", 1, 40)]
+    yield "or_keyword", "value(x uint) uint: match x { 0 | else: 1, _: 2 }\n", [("E011", 1, 35)]
 
 
 def main():
@@ -86,6 +92,10 @@ def main():
             if name == "empty":
                 colon = text.index("_:") + 1
                 edits = [([colon, colon + 1], ": {}")]
+            wildcard_edit = name.startswith("else_")
+            if wildcard_edit:
+                start = text.encode().index(b"else")
+                edits = [([start, start + 4], "_")]
             for exe in (args.qqc.resolve(), args.qq.resolve()):
                 result = subprocess.run([exe, "check", "--json", "--fix", "--dry-run", source.name],
                                         cwd=td, env=env, capture_output=True, text=True, timeout=20)
@@ -95,6 +105,19 @@ def main():
                 sites = [(d["code"], d["line"], d["col"]) for d in rows]
                 fixes = [(e["p"], e["s"]) for e in report.get("edits", [])]
                 assert (sites, fixes) == (expected, edits), (exe, name, sites, fixes)
+                if wildcard_edit:
+                    row, = rows
+                    assert row["msg"] == "use '_' for the catch-all match arm", (exe, name, row)
+                    raw = text.encode()
+                    assert source.read_bytes() == raw, (exe, name, result)
+                    applied = subprocess.run([exe, "check", "--json", "--fix", "--atomic", source.name],
+                                             cwd=td, env=env, capture_output=True, text=True, timeout=20)
+                    assert applied.returncode == 0 and json.loads(applied.stdout) == {"ok": True, "fixed": 1}, applied
+                    assert source.read_bytes() == raw[:start] + b"_" + raw[start + 4:], applied
+                    run = subprocess.run([exe, "run", "-t", "interp", source.name],
+                                         cwd=td, env=env, capture_output=True, text=True, timeout=20)
+                    assert run.returncode == 0, (exe, name, run)
+                    source.write_text(text, encoding="utf-8")
                 if name.startswith("inferred_tail_"):
                     row, = rows
                     assert row["msg"] == "incompatible return types 'bool' and 'str'", (exe, name, row)

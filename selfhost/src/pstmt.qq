@@ -410,7 +410,12 @@ parse_match(p *Parser, ln, col uint, val_block bool = false) uint uses alloc mem
 _parse_arm(p *Parser, val_block bool) MatchArm:
  t = p.cur()
  pm = p.sc.pats.len
- p0 = _parse_pat(p); p.sc.pats.push(p0)
+ p0=if t.kind==TK_ELSE&&(p.peek_kind(1) in TK_COLON,TK_FATARROW,TK_LBRACE) {
+  p.bump()
+  err_fix_at(p.ctx,"E011",p.file,t.line,t.col,"use '_' for the catch-all match arm",FX_REPLACE,t.start,"_",t.start+t.len)
+  Pat{kind=PK_WILD}
+ } else: _parse_pat(p)
+ p.sc.pats.push(p0)
  while p.eat(TK_PIPE) || p.eat(TK_COMMA) { p1 = _parse_pat(p); p.sc.pats.push(p1) }
  pp = commit<Pat>(&p.ctx.pats, &p.sc.pats, pm)
  bd = Span{}

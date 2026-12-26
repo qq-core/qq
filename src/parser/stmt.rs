@@ -1,6 +1,6 @@
 use crate::ast::{Expr, ExprId, GuardAction, MatchArm, Pattern, Stmt, StmtId};
 use crate::lexer::TokKind;
-use crate::span::Span;
+use crate::span::{Fix, Span};
 use crate::types::is_scalar_type_name;
 
 use super::{BLOCK_OPTS, FrameOpts, IF_BLOCK_OPTS, IF_VAL_OPTS, MATCH_OPTS, MAX_NEST, Parser, VAL_BLOCK_OPTS, is_upper_ident};
@@ -390,7 +390,12 @@ impl Parser<'_> {
 
     fn parse_match_arm(&mut self, val_block: bool) -> MatchArm {
         let asp = self.cur().span;
-        let pat = self.parse_pattern();
+        let pat = if self.at(&TokKind::Else) && matches!(self.peek(1).kind, TokKind::Colon | TokKind::FatArrow | TokKind::LBrace) {
+            self.bump();
+            self.diags.error_fix("E011", asp, "use '_' for the catch-all match arm",
+                Fix { line: 0, at: asp.start as usize, old: "else".into(), new: "_".into() });
+            Pattern::Wild
+        } else { self.parse_pattern() };
         let body = if self.eat(&TokKind::FatArrow) {
             if self.at(&TokKind::LBrace) { self.parse_block_in(val_block, false) } else {
                 let pv = self.val_end(); self.set_val_end(if val_block { 3 } else { 0 });

@@ -112,6 +112,7 @@ pub(super) fn apply_fixes(sm: &mut SourceMap, diags: &DiagBag, files: &[PathBuf]
                 }
             } else if (fx.old.is_empty() || matches!(d.code, "E010" | "E016")
                 || (d.code == "E017" && fx.old == ":" && matches!(fx.new.as_str(), "" | " "))
+                || (d.code == "E011" && fx.old == "else" && fx.new == "_")
                 || (d.code == "E111" && fx.new.is_empty() && fx.old.bytes().all(|b| matches!(b, b' ' | b'\t'))))
                 && fx.matches_source(&f.src) && seen.insert((fx.at, d.code))
             {
