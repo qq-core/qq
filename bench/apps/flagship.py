@@ -255,11 +255,13 @@ def main():
         options = ["measure", *options]
     elif args.app == "gzip":
         counts = argparse.ArgumentParser(add_help=False)
-        counts.add_argument("--runs", type=int, default=9)
+        counts.add_argument("--runs", type=int)
         count, options = counts.parse_known_args(options)
-        if count.runs < 9:
-            parser.error("comparisons require at least nine rounds")
-        options.extend(["--runs", str(count.runs), "--qq-bin", str(qq)])
+        if count.runs is not None:
+            if count.runs < 9:
+                parser.error("comparisons require at least nine rounds")
+            options.extend(["--runs", str(count.runs)])
+        options.extend(["--qq-bin", str(qq)])
     elif "--smoke" in options:
         parser.error("use http/run.py directly for smoke tests")
     return subprocess.call([sys.executable, "-B", runner, *options], env=dict(os.environ, QQ_BIN=str(qq)))

@@ -237,6 +237,10 @@ def compare(jobs, runs, child_env, expected_sha, expected_size, decode):
             else:
                 measured[name].append(elapsed)
                 print(f"round={number} {name} output_bytes={size} wall_ns={elapsed} verified=yes", flush=True)
+    return measured, sizes, peaks
+
+
+def summarize(measured, sizes, peaks, expected_size, decode):
     for name, times in measured.items():
         size = sizes[name]
         elapsed = statistics.median(times) / 1e9
@@ -281,7 +285,7 @@ def main() -> int:
     ap.add_argument("--profile", choices=("mixed", "history", "ndjson"), default="mixed",
                     help="ndjson rounds the requested size up to a complete record")
     ap.add_argument("--input", type=pathlib.Path, help="use an existing file of at least 200 MiB")
-    ap.add_argument("--runs", type=int, default=9)
+    ap.add_argument("--runs", type=int, help="default to full balanced blocks covering at least nine rounds")
     ap.add_argument("--level", type=int, choices=(1, 6, 9), default=6)
     ap.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
     references = {
@@ -304,7 +308,7 @@ def main() -> int:
         ap.error("--input must be a file of at least 200 MiB")
     if args.size_mib < 200:
         ap.error("--size-mib must be at least 200")
-    if args.runs < 1:
+    if args.runs is not None and args.runs < 1:
         ap.error("--runs must be positive")
     qq = pathlib.Path(args.qq_bin).resolve()
     if not qq.is_file():
@@ -319,6 +323,8 @@ def main() -> int:
         child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std"), "TMPDIR": str(temp)}
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
+        harness = {"app": APP, "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py"}
+        pinned = {name: digest(path) for name, path in harness.items()}
         binary_sha = build_qq(qq, binary, child_env)
         level = str(args.level)
         if not args.input:
@@ -328,7 +334,7 @@ def main() -> int:
         print(f"input_bytes={expected_size} input_sha256={expected_sha} profile={profile} level={level}", flush=True)
         version = subprocess.check_output([gzip, "--version"], text=True, env=child_env).splitlines()[0]
         print(f"python={sys.version.split()[0]} verifier_zlib={zlib.ZLIB_RUNTIME_VERSION} gzip={version}")
-        print(f"host={platform.platform()} app_sha256={digest(APP)} runner_sha256={digest(pathlib.Path(__file__))}")
+        print(f"host={platform.platform()}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
         source = corpus
         gnu = [gzip, "-n", f"-{level}", "-c", corpus]
         if args.decode:
@@ -351,7 +357,11 @@ def main() -> int:
                 output = temp / f"{label}.gz"
                 jobs[label] = ([binary_path, corpus, output, level], output, False)
         operation = "decompress" if args.decode else "compress"
-        print(f"operation={operation} rounds={args.runs} warmups=1 rss=separate-sampled-VmHWM "
+        # Odd program counts need the reversed square too, to balance immediate predecessors.
+        block = len(jobs) * (1 + len(jobs) % 2)
+        runs = args.runs or ((9 + block - 1) // block) * block
+        print(f"operation={operation} rounds={runs} warmups=1 rss=separate-sampled-VmHWM "
+              f"order={'partial' if runs % block else 'balanced'} "
               f"affinity={sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else 'unknown'}")
         print("Timing includes startup and output open through close, without fsync. "
               "qq publishes atomically, gzip writes to redirected stdout and Python bindings write files directly.")
@@ -365,9 +375,15 @@ def main() -> int:
         if hashes["qq"] != binary_sha:
             raise RuntimeError("qq executable changed after build")
         source_sha = digest(source) if args.decode else expected_sha
-        compare(jobs, args.runs, child_env, expected_sha, expected_size, args.decode)
+        results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode)
+        inputs.update(harness)
+        hashes.update(pinned)
         if any(hashes[name] != digest(path) for name, path in inputs.items()) or digest(source) != source_sha:
-            raise RuntimeError("benchmark input, executable or codec module changed during the run")
+            raise RuntimeError("benchmark input, executable, harness or codec module changed during the run")
+        if runs >= 9:
+            summarize(*results, expected_size, args.decode)
+        else:
+            print("Smoke check passed. Use at least nine rounds for a comparison.")
         if args.keep:
             print(f"artifacts={temp}")
         else:
