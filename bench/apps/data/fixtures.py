@@ -96,7 +96,11 @@ def valid(fields):
 
 
 def reference(folder):
-    policy = tomllib.loads((folder / INPUTS[0]).read_text(encoding="utf8"))
+    text = (folder / INPUTS[0]).read_text(encoding="utf8")
+    # tomllib erases the distinction between bare and quoted keys.
+    if any(line.lstrip(" \t").startswith(("'", '"')) for line in text.split("\n")):
+        raise ValueError("Expected bare policy keys")
+    policy = tomllib.loads(text)
     totals = {}
     count = invalid = selected = 0
     for fields in read_rows(folder):
@@ -221,6 +225,8 @@ def controls(root):
     (folder / INPUTS[0]).write_bytes(b"# \xff\n" + POLICY.encode())
     yield folder, None
     bad = {"comment-control": "# \x01\n" + POLICY, "comment-cr": "# a\rb\n" + POLICY,
+           "literal-key": POLICY.replace("region =", "'region' ="),
+           "basic-key": POLICY.replace("region =", '  "region" ='),
            "negative-zero": POLICY.replace("750", "-0"), "separator": POLICY.replace("750", "7_50"),
            "basic-string": POLICY.replace("'eu'", '"eu"'), "inline": POLICY.replace("500", "500 # threshold"),
            "nonliteral-flag": POLICY.replace("true", "'true'"), "quoted": POLICY.replace("500", "'500'"),
