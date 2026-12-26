@@ -1,4 +1,5 @@
 mod args;
+mod record_gap;
 
 use super::collect::*;
 use super::fx::*;

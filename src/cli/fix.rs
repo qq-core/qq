@@ -110,7 +110,9 @@ pub(super) fn apply_fixes(sm: &mut SourceMap, diags: &DiagBag, files: &[PathBuf]
                 if let Some(pair) = f.try_marks(d.span) && seen.insert((d.span.end as usize, d.code)) {
                     marks.extend(pair.into_iter().filter(|(_, text)| !text.is_empty()).map(|(at, text)| Mark { at, end: at, code: d.code, text }));
                 }
-            } else if (fx.old.is_empty() || d.code == "E010" || d.code == "E016" || (d.code == "E017" && fx.old == ":" && matches!(fx.new.as_str(), "" | " ")))
+            } else if (fx.old.is_empty() || matches!(d.code, "E010" | "E016")
+                || (d.code == "E017" && fx.old == ":" && matches!(fx.new.as_str(), "" | " "))
+                || (d.code == "E111" && fx.new.is_empty() && fx.old.bytes().all(|b| matches!(b, b' ' | b'\t'))))
                 && fx.matches_source(&f.src) && seen.insert((fx.at, d.code))
             {
                 marks.push(Mark { at: fx.at, end: fx.at + fx.old.len(), code: d.code, text: &fx.new });

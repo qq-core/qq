@@ -200,7 +200,8 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
  sm = fc.sm; ci = sm.einfo[ex.a]; k = ci.rk
  allow_def = k == RK_FN || k == RK_METHOD
  os = 0; bad_arg = false; views ?bool = none
- if fc.report && (ex.ival > n || (!allow_def && ex.ival != n)):
+ gap = fc.report && allow_def && ex.ival==n+1 && call_record_gap.report(fc,ex,ps,n)
+ if fc.report && !gap && (ex.ival > n || (!allow_def && ex.ival != n)):
   coll.arg_count(sm.ctx, ex, coll.arg_label(sm, ci, name), n)
  for i..ex.ival:
   ca = sm.ctx.cargs[ex.d + i]; pi = if i < n: i else: NO
@@ -217,6 +218,11 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
    elif pi != NO && i < n:
     sm.tids[os + pi] = i
     sm.tids[os + n + i] = pi
+  // Keep the original argument order and still check the brace's field values.
+  if gap && i+1>=n:
+   if i==n: _=check_expr(fc,ca.val,T_ERR)
+   else: sm.einfo[ca.val].ty=T_ERR
+   continue
   pt = if pi == NO: NO elif k == RK_ENUM_VAL: sm.vfields[ps + pi].ty elif k == RK_EXTERN: sm.tids[ps + pi] else: sm.fparams[ps + pi].ty
   if allow_def && ca.is_def:
    coll.check_def_expr_in_callee(sm, ci.r1, ca.val, pt, fc.report && (pi==NO || !sm.fparams[ps + pi].default_error))

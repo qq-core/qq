@@ -1,0 +1,32 @@
+import ast.*;import tys.*
+
+// Only an excess argument can make the final type and brace a split literal.
+report(fc *chk.FnCtx,ex Expr,ps,n uint) bool uses alloc mem io:
+ if n==0: return false
+ sm=fc.sm;ctx=sm.ctx
+ head=ctx.cargs[ex.d+n-1];body=ctx.cargs[ex.d+n]
+ if body.has_name: return false
+ pi=n-1
+ if head.has_name:
+  pi=NO
+  for i..n: if sm.fparams[ps+i].name==head.name {pi=i;break}
+  if pi==NO: return false
+ expected=sm.unwrap_opts(sm.fparams[ps+pi].ty)
+ if sm.tys[expected].kind!=K_STRUCT: return false
+ ty=ctx.exprs[head.val];lit=ctx.exprs[body.val]
+ if lit.kind!=EK_STRUCT||lit.a!=NO||lit.flag||lit.file!=ty.file||!pool.is_upper(ty.s): return false
+ start=suggest.name_start(ctx,ty) else return false
+ lo=start+ty.s.len;hi=head.next as uint;raw=ctx.files[ty.file].src
+ if lo>=hi||hi>=raw.len||raw[hi]!='{'||lit.col<=hi-lo: return false
+ for c in raw[lo..hi]: if !(c in ' ','\t'): return false
+ if ty.kind==EK_IDENT:
+  if imports.has_sym(sm,fc.module,ty.s,imports.PK_VALUE)||imports.resolve_imported(sm,fc.module,ty.s,imports.PK_VALUE,0,0,0,false)!=NO: return false
+ elif ty.kind==EK_FIELD:
+  mi=reexport.prefix(fc,ty.a,ty.s)
+  if mi==NO||imports.has_sym(sm,mi,ty.s,imports.PK_VALUE)||imports.hidden(ctx,fc.module,mi,ty.s): return false
+  alias=ctx.exprs[ty.a].s
+  if imports.has_sym(sm,fc.module,alias,imports.PK_ENUM)||imports.resolve_imported(sm,fc.module,alias,imports.PK_ENUM,0,0,0,false)!=NO: return false
+ else: return false
+ if cexpr.resolve_type_node(fc,head.val)!=expected: return false
+ err_fix_at(ctx,"E111",ty.file,lit.line,lit.col-(hi-lo),"remove whitespace before '{' in this record literal",FX_REPLACE,lo,"",hi)
+ true

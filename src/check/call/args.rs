@@ -89,8 +89,16 @@ impl Checker<'_> {
 
     pub(super) fn check_named_args(&mut self, ctx: &mut FnCtx, pl: ParamList, call: &CallSite<'_>) {
         let want = self.param_len(pl);
+        let gap = if ctx.report && call.args.len() == want + 1 && let ParamList::Fn(fid) = pl {
+            self.report_record_gap(ctx, fid, call)
+        } else { None };
         let mut views = None;
         let mut arg = |this: &mut Self, ctx: &mut FnCtx, id: ExprId, index: Option<usize>| {
+            // Leave argument order intact and still check values inside the brace.
+            if let Some((head, body)) = gap {
+                if id == head { this.expr_ty[id.0 as usize] = this.types.error; return; }
+                if id == body { this.check_expr(call.arena, ctx, id, Some(this.types.error)); return; }
+            }
             let exp = index.filter(|&i| i < want).map(|i| this.param_ty(pl, i));
             let param = match (pl, index, exp) {
                 (ParamList::Fn(fid), Some(i), Some(pt)) if call.type_args.is_empty() && matches!(this.types.get(pt), Ty::Closure { .. }) =>
@@ -112,7 +120,7 @@ impl Checker<'_> {
             this.check_argument(call.arena, ctx, id, (ty, pt), param, None);
         };
         if !call.args.iter().any(|a| a.name.is_some()) {
-            if ctx.report && want != call.args.len() {
+            if ctx.report && gap.is_none() && want != call.args.len() {
                 if let ParamList::Fn(fid) = pl { self.check_fn_pos_arity(fid, want, call.args.len(), call.span); }
                 else { let l = self.param_label(pl); self.diags.error("E111", call.span, format!("'{l}' expects {want} argument(s), got {}", call.args.len())); }
             }
@@ -121,7 +129,7 @@ impl Checker<'_> {
             }
             return;
         }
-        if ctx.report && (call.args.len() > want || (!matches!(pl, ParamList::Fn(_)) && call.args.len() != want)) {
+        if ctx.report && gap.is_none() && (call.args.len() > want || (!matches!(pl, ParamList::Fn(_)) && call.args.len() != want)) {
             let label = self.param_label(pl);
             self.diags.error("E111", call.span, format!("'{label}' expects {want} argument(s), got {}", call.args.len()));
         }
