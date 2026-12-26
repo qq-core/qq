@@ -178,6 +178,7 @@ impl Checker<'_> {
 
     fn scan_stmts_stack(&self, arena: &Arena, stmts: &[StmtId], out: &mut FnInfo) {
         for &sid in stmts {
+            if let Some(&e) = arena.fail_payloads.get(&sid) { self.scan_expr_stack(arena, e, out); }
             match arena.get_stmt(sid).0 {
                 Stmt::DeclVar { name, value, .. } => {
                     let vt = self.stmt_var_ty.get(&sid).copied().unwrap_or(NO_TY);

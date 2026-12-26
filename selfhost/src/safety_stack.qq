@@ -94,9 +94,12 @@ _scan_stmts(sm *Sema, s, n uint, sc *SlScan, cpool *Vec<uint>) uses alloc mem:
    _scan_expr(sm, st.a, sc, cpool); _scan_expr(sm, st.c, sc, cpool)
   elif k == SK_INCDEC || k == SK_EXPR: _scan_expr(sm, st.a, sc, cpool)
   elif k == SK_RETURN { if st.a != NO { _add_opt_coerce(sm, &sc.cur, sm.einfo[st.a].ty, sc.ret_ty); _scan_expr(sm, st.a, sc, cpool) } }
+  elif k == SK_FAIL && st.a != NO: _scan_expr(sm, st.a, sc, cpool)
   elif k == SK_GUARD:
    _scan_expr(sm, st.a, sc, cpool)
-   if st.b == GK_RETURN && st.c != NO { _add_opt_coerce(sm, &sc.cur, sm.einfo[st.c].ty, sc.ret_ty); _scan_expr(sm, st.c, sc, cpool) }
+   if (st.b in GK_RETURN, GK_FAIL) && st.c != NO:
+    if st.b == GK_RETURN: _add_opt_coerce(sm, &sc.cur, sm.einfo[st.c].ty, sc.ret_ty)
+    _scan_expr(sm, st.c, sc, cpool)
   elif k == SK_IF: _scan_if(sm, st.a, sc, cpool)
   elif k == SK_WHILE:
    _scan_expr(sm, st.a, sc, cpool)

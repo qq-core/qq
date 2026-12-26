@@ -132,10 +132,24 @@ def nominal_conflicts(case, compilers):
             assert "source.qq:3. Use a different tag or remap the error in a handler" in bad["msg"], bad
 
 
+def stack_edges(case, compilers):
+    # The only path from main to the recursion is the failure value.
+    for body in ("fail bad(walk(n))", "n==0 else fail bad(walk(n))\n n"):
+        case.write_text("walk(n uint) uint:\n if n==0: return n\n walk(n-1)\n"
+                        f"read(n uint) uint!bad(uint):\n {body}\n"
+                        "main() uint: read(3) catch bad(v): v\n")
+        for compiler in compilers:
+            report = run(compiler, "check", "--json", "--stack-limit", "1024", case, status=1)
+            error, = json.loads(report)["errors"]
+            assert (error["code"], error["line"], error["col"]) == ("E136", 1, 1), error
+            assert "recursion cycle 'walk -> walk'" in error["msg"], error
+
+
 def check(*compilers):
     with tempfile.TemporaryDirectory(prefix="qq_errors_") as root:
         case = Path(root) / "main.qq"
         bare_aliases(case, compilers)
+        stack_edges(case, compilers)
         (case.parent / "dep.qq").write_text(DEP)
         case.write_text(VALID)
         for compiler in compilers:
