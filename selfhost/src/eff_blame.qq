@@ -449,7 +449,7 @@ emit_fn_miss(fc *chk.FnCtx, fid, miss uint, hint str, site SourceLoc) uses alloc
 
 emit_glob_miss(fc *chk.FnCtx, gi, eff uint) uses alloc mem io:
  sm = fc.sm; g = sm.globals[gi]
- msg = pool.join2(&sm.ctx.sp, pool.join3(&sm.ctx.sp, "global '", g.name, "' initializer performs disallowed effect(s): "), fmt_eff(&sm.ctx.sp, eff))
+ msg = _global_init_msg(&sm.ctx.sp, g.name, fmt_eff(&sm.ctx.sp, eff))
  prev_q = sm.ctx.quiet; sm.ctx.quiet = true
  err_fix_at(sm.ctx, "E105", g.file, g.line, g.col, msg, FX_NONE, 0, "", origin_cs=gi, origin_cn=eff | 0x80000000)
  sm.ctx.quiet = prev_q
@@ -483,5 +483,9 @@ emit_glob_recv_mem(sm *Sema, gi, recv uint) uses alloc mem io:
  g = sm.globals[gi]; gval = g.val; gfile = g.file; gline = g.line; gcol = g.col
  sc = _Scan{=sm from_mod=g.module bit=EFF_MEM recv_mem=recv eff_name="mem"}
  h = if gval != NO: _scan_expr(sc, gval, false) else: _Hit{}
- msg = pool.join3(&sm.ctx.sp, "global '", sm.globals[gi].name, "' initializer performs disallowed effect(s): mem")
+ msg = _global_init_msg(&sm.ctx.sp, sm.globals[gi].name, "mem")
  err_fix_at(sm.ctx, "E105", gfile, gline, gcol, msg, FX_NONE, 0, "", origin=h.loc, origin_reason=h.reason)
+
+_global_init_msg(p *pool.Pool, name, effects str) str uses alloc mem:
+ prefix = pool.join3(p, "global '", name, "' initializer performs disallowed effect(s): ")
+ pool.join3(p, prefix, effects, ". Initialize the value in a function with the required effects, then pass it where needed")

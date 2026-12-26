@@ -469,7 +469,7 @@ impl Checker<'_> {
         if report {
             let bad = Effects(ctx.used_effects.0 & Effects::ENFORCED.0);
             if !bad.is_empty() {
-                self.diags.error("E105", sp, format!("global '{}' initializer performs disallowed effect(s): {}", self.globals[gi].name, bad.format()));
+                self.diags.error("E105", sp, Self::global_init_effect_message(&self.globals[gi].name, &bad.format()));
                 self.diags.items.last_mut().unwrap().origin = Some(crate::span::EffectOrigin { span: sp, reason: String::new(), chain: vec![format!("#glob:{gi}:{}", bad.0)] });
             }
             if self.freestanding && (ctx.called_extern || (ctx.used_effects.0 & super::safety_util::FS_FORBID.0) != 0) {
@@ -477,5 +477,9 @@ impl Checker<'_> {
             }
         }
         false
+    }
+
+    pub(super) fn global_init_effect_message(name: &str, effects: &str) -> String {
+        format!("global '{name}' initializer performs disallowed effect(s): {effects}. Initialize the value in a function with the required effects, then pass it where needed")
     }
 }

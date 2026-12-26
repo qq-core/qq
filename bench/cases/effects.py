@@ -492,13 +492,30 @@ g(): b=|| puts("hi")
     ),
     Case(
         "c9_glob_init_eff_err", "cap", "check", "err:E105",
-        """mut G = alloc(8)
+        """import std/bytes
+mut G = alloc(8)
 mut lit = if true: _io() else: 0
 _io() uint { puts("hit"); 1 }
+mut receiver = if true { w = bytes.writer(); w.buf.clear(); 7 } else: 0
 """,
-        min_count=2, must_contain=(":1:9: note: calling builtin 'alloc' requires mem", ":3:14: note: calling builtin 'puts' requires io"),
+        min_count=3, must_contain=(
+            ":2:9: note: calling builtin 'alloc' requires mem",
+            ":4:14: note: calling builtin 'puts' requires io",
+            "calling 'clear' on field 'buf' of protected std struct 'bytes.Writer' requires mem",
+            *(f"global '{name}' initializer performs disallowed effect(s): {effect}. "
+              "Initialize the value in a function with the required effects, then pass it where needed"
+              for name, effect in (("lit", "io"), ("receiver", "mem"))),
+        ),
         selfhost_strict=True,
     ),
+    Case("global_init_local_repair", "cap", "run", "pass", """read() uint uses io:
+ puts("read")
+ 7
+report(value uint) uses panic: assert(value==7)
+main() uses io panic:
+ value = read()
+ report(value)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("global_try_optional", "cap", "check", "err:E116", "read() ?uint: 7\nmut G=read()?\n", selfhost_strict=True),
     Case("global_try_uncaught", "cap", "run", "trap:0x11",
          "read() uint!bad: fail bad\nmut G=read()?\nmain() int uses state: G as int\n",

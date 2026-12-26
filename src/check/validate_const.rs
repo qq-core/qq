@@ -164,7 +164,7 @@ impl Checker<'_> {
             let (gmod, gspan, gname, ginit) = (g.module, g.span, g.name.clone(), g.init);
             if self.is_foreign_std_field_target(arena, gmod, recv) {
                 let origin = ginit.and_then(|e| self.blame_std_recv_in_expr(arena, gmod, e, recv));
-                self.diags.error("E105", gspan, format!("global '{gname}' initializer performs disallowed effect(s): mem"));
+                self.diags.error("E105", gspan, Self::global_init_effect_message(&gname, "mem"));
                 self.diags.items.last_mut().unwrap().origin = origin;
             }
         }
