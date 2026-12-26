@@ -155,3 +155,44 @@ pkg joined_table(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dst, vo, t
   if !dep_physical(d) || (d.flags & 1)==0: continue
   if vo==SC_VEC_SLICE: borrow_table(st,dst,d.target,op.span)
   else: copy_elements(st,dst,d.target,false)
+
+pkg copy_backing_at(st *ScfgState, dst, sk uint, kind byte, conditional bool=false) uses alloc:
+ if sk==NO: return
+ srk=key_root_only(sk)
+ sibling_fields=!st.saturated && sk!=srk && loans_on_siblings(st,sk)
+ use tmp=vec.new<ScfgDep>()
+ for i..st.deps.len:
+  d=st.deps[i]
+  if d.place==sk || (d.place==srk && !sibling_fields) || (sk==srk && key_root_only(d.place)==srk): tmp.push(d)
+ for i..tmp.len:
+  d=tmp[i]; dk=if kind==3: 3 as byte else: d.kind
+  if (d.flags & SC_FLAG_CARRIED)!=0:
+   t=copy_dep_place(d.target,dst,srk)
+   if t!=NO && (t & (1<<52))==0: d.target=t
+   else: d.flags&=~SC_FLAG_CARRIED
+  if conditional: d.flags|=2
+  _=st.add_dep(dst, d.target, d.gen, d.origin, dk, d.flags, d.storage_place, d.storage_tail)
+
+pkg iterator_backing(st *ScfgState, dst,key uint) uses alloc:
+ evaluated=!st.saturated && key_root_kind(key)==SC_ROOT_TEMP && key_root_only(key)==key
+ if evaluated:
+  p=scfg_assign.local_address(&st.deps,key)
+  if p!=NO && key_root_only(p)==p:
+   extra=false
+   for d in st.deps:
+     if key_root_only(d.place)==key && (d.place!=key || !dep_physical(d)):
+      extra=true
+      break
+   if !extra:
+    // The cursor holds the address. The copied item carries the vector's contents.
+    copy_backing_at(st,dst,p,0)
+    return
+ n=st.deps.len
+ copy_backing_at(st,dst,key,0)
+ if !evaluated: return
+ // Conditional addresses can also supply elements. Keep the existing fallback loans.
+ for i..n:
+  d=st.deps[i]
+  if d.place!=key || (d.flags & 1)==0 || d.kind!=1 || d.gen!=0 || !dep_physical(d) || d.storage_place!=0: continue
+  if key_root_kind(d.target)==SC_ROOT_LOCAL && d.target==key_root_only(d.target):
+   copy_backing_at(st,dst,d.target,0,true)

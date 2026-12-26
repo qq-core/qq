@@ -33,19 +33,7 @@ _preserve_pointer_return(sm *Sema, eid uint) bool:
  sm.vec_buf_elem(sm.tys[sm.einfo[eid].ty].a)!=NO
 
 _copy_backing(cfg const *Scfg, st *ScfgState, dst, src_pid uint, kind byte) uses alloc:
- sk=place_key(cfg, src_pid); srk=root_key(cfg, src_pid)
- sibling_fields=!st.saturated && sk!=srk && loans_on_siblings(st,sk)
- use tmp=vec.new<ScfgDep>()
- for i..st.deps.len:
-  d=st.deps[i]
-  if d.place==sk || (d.place==srk && !sibling_fields) || (sk==srk && key_root_only(d.place)==srk): tmp.push(d)
- for i..tmp.len:
-  d=tmp[i]; dk=if kind==3: 3 as byte else: d.kind
-  if (d.flags & SC_FLAG_CARRIED)!=0:
-   t=copy_dep_place(d.target,dst,srk)
-   if t!=NO && (t & (1<<52))==0: d.target=t
-   else: d.flags&=~SC_FLAG_CARRIED
-  _=st.add_dep(dst, d.target, d.gen, d.origin, dk, d.flags, d.storage_place, d.storage_tail)
+ scfg_call_loans.copy_backing_at(st,dst,place_key(cfg,src_pid),kind)
 
 _has_ptr_base(sm *Sema, eid uint) bool:
  cur=eid
@@ -244,7 +232,8 @@ _argument_effects(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
 pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, returned *scfg_capture.Returned, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc mem:
  dk=place_key(cfg, op.dst)
  if (op.subkind in 3,4) && op.src!=NO:
-  vb=if op.origin_expr<sm.einfo.len: sm.vec_buf_elem(sm.einfo[op.origin_expr].ty) else: NO
+  ty=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].ty else: NO
+  vb=sm.vec_buf_elem(ty)
   view=vb!=NO && _is_view_ty(sm,vb) && !_is_owning_ty(sm,vb)
   // The cursor borrows the container. Only the element's own backing is copied out.
   if op.subkind==3:
@@ -258,7 +247,10 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
     indirect=keys.len>2 && local_address(&st.deps,key_root_only(keys[1]))!=NO && keys[1]==expr_place_key(sm,cfg.fn_id,op.origin_expr)
     first=if indirect: 2 else: 1
     for i in first..keys.len: _=st.add_dep(dk,keys[i],0,op.span,0)
-   if view: _copy_backing(cfg,st,compose_field_key(dk,0),op.src,0)
+   if view:
+    item=compose_field_key(dk,0)
+    if sm.tys[ty].kind==K_PTR: scfg_call_loans.iterator_backing(st,item,place_key(cfg,op.src))
+    else: _copy_backing(cfg,st,item,op.src,0)
    else: prop_slot_to_dst(cfg,st,dk,op.src,op.span,0)
    return
   check_read(sm,cfg,st,op.src,op.span,emit,out)

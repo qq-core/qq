@@ -173,7 +173,12 @@ fn preserve_pointer_return(c: &Checked, eid: u32) -> bool {
 }
 
 fn copy_backing(cfg: &Scfg, st: &mut State, dst: u64, src: u32, kind: u8) {
-    let (key, root) = (place_key(cfg, src), root_key(cfg, src));
+    copy_backing_at(st, dst, place_key(cfg, src), kind, false);
+}
+
+fn copy_backing_at(st: &mut State, dst: u64, key: u64, kind: u8, conditional: bool) {
+    if key == u64::MAX { return; }
+    let root = root_only(key);
     let sibling_fields = !st.saturated && key != root && super::copy::siblings(st, key);
     let deps: Vec<_> = st.deps.iter().copied().filter(|d|
         d.place == key || (d.place == root && !sibling_fields) || (key == root && root_only(d.place) == root)).collect();
@@ -183,6 +188,7 @@ fn copy_backing(cfg: &Scfg, st: &mut State, dst: u64, src: u32, kind: u8) {
             if let Some(target) = copy_dep_place(d.target, dst, root).filter(|k| k & (1 << 52) == 0) { d.target = target; }
             else { d.carried = false; }
         }
+        d.conditional |= conditional;
         let _ = add_dep(st, Dep { place: dst, kind: if kind == 3 { 3 } else { d.kind }, ..d });
     }
 }

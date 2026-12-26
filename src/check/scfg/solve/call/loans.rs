@@ -62,6 +62,27 @@ pub(super) fn arguments(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, op: 
     }
 }
 
+fn iterator_backing(st: &mut State, dst: u64, key: u64) {
+    let evaluated = !st.saturated && root_kind(key) == SC_ROOT_TEMP && root_only(key) == key;
+    if evaluated && let Some(pointee) = assign::local_address(&st.deps, key)
+        && pointee == root_only(pointee) && st.source_deps(key).nth(1).is_none() {
+        // The cursor holds the address. The copied item carries the vector's contents.
+        copy_backing_at(st, dst, pointee, 0, false);
+        return;
+    }
+    let count = st.deps.len();
+    copy_backing_at(st, dst, key, 0, false);
+    if !evaluated { return; }
+    // Conditional addresses can also supply elements. Keep the existing fallback loans.
+    for i in 0..count {
+        let d = st.deps[i];
+        if d.place == key && d.address && d.kind == 1 && d.generation == 0 && d.physical() && d.storage.is_none()
+            && root_kind(d.target) == SC_ROOT_LOCAL && d.target == root_only(d.target) {
+            copy_backing_at(st, dst, d.target, 0, true);
+        }
+    }
+}
+
 pub(super) fn iterator(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     let dk = place_key(cfg, op.dst);
     let vb = expr_ty(c, op.origin_expr).and_then(|ty| c.vec_buf_elem(ty));
@@ -84,8 +105,11 @@ pub(super) fn iterator(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
                 let _ = add_dep(st, Dep { place: dk, target, origin: op.span, ..Dep::default() });
             }
         }
-        if view { copy_backing(cfg, st, compose_field(dk, 0), op.src, 0); }
-        else { prop_slot(cfg, st, dk, op.src, op.span, 0, false, false); }
+        if view {
+            let item = compose_field(dk, 0);
+            if vb.is_some_and(|(_, pointer, _)| pointer) { iterator_backing(st, item, place_key(cfg, op.src)); }
+            else { copy_backing(cfg, st, item, op.src, 0); }
+        } else { prop_slot(cfg, st, dk, op.src, op.span, 0, false, false); }
         return;
     }
     check_read(cfg, st, op.src, op.span, emit_it, out);
