@@ -1,0 +1,105 @@
+/// A definite close requires the original parameter binding.
+import ast.*;import tys.*
+
+_targets(sm *Sema,id,lid uint) bool:
+ id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL&&sm.einfo[id].r1==lid
+
+_list(sm *Sema,start,n,lid uint) bool:
+ for i..n:
+  if _expr(sm,sm.ctx.ids[start+i],lid): return true
+ false
+
+_if(sm *Sema,index,lid uint) bool:
+ d=sm.ctx.ifs[index]
+ if _expr(sm,d.cond,lid)||_block(sm,d.th_s,d.th_n,lid)||_block(sm,d.eb_s,d.eb_n,lid): return true
+ for i..d.el_n:
+  d2=sm.ctx.elifs[d.el_s+i]
+  if _expr(sm,d2.cond,lid)||_block(sm,d2.b_s,d2.b_n,lid): return true
+ false
+
+_match(sm *Sema,scrut,start,n,lid uint) bool:
+ if _expr(sm,scrut,lid): return true
+ for i..n:
+  arm=sm.ctx.arms[start+i]
+  if _block(sm,arm.b_s,arm.b_n,lid): return true
+ false
+
+_expr(sm *Sema,id,lid uint) bool:
+ if id==NO: return false
+ if id>=sm.ctx.exprs.len: return true
+ ex=sm.ctx.exprs[id];k=ex.kind
+ if k<=EK_DOTIDENT: return false
+ if k==EK_ADDROF: return _targets(sm,ex.a,lid)||_expr(sm,ex.a,lid)
+ if k in EK_UNARY,EK_CAST: return _expr(sm,ex.b,lid)
+ if k in EK_DEREF,EK_FIELD,EK_TRY,EK_GENERIC_REF: return _expr(sm,ex.a,lid)
+ if k==EK_BINARY: return _expr(sm,ex.b,lid)||_expr(sm,ex.c,lid)
+ if k in EK_INDEX,EK_COALESCE: return _expr(sm,ex.a,lid)||_expr(sm,ex.b,lid)
+ if k==EK_SLICE: return _expr(sm,ex.a,lid)||_expr(sm,ex.b,lid)||_expr(sm,ex.c,lid)
+ if k==EK_CALL:
+  if _expr(sm,ex.a,lid): return true
+  for i..sm.ctx.explicit_args(&ex):
+   if _expr(sm,sm.ctx.cargs[ex.d+i].val,lid): return true
+  return false
+ if k==EK_FSTR: return _list(sm,ex.a,ex.c,lid)
+ if k in EK_CHAINED,EK_ARRAY: return _list(sm,ex.a,ex.b,lid)
+ if k==EK_IN: return _expr(sm,ex.a,lid)||_list(sm,ex.b,ex.c,lid)
+ if k==EK_STRUCT:
+  for i..ex.c:
+   if _expr(sm,sm.ctx.lfields[ex.b+i].val,lid): return true
+  return false
+ if k==EK_IF: return _if(sm,ex.a,lid)
+ if k==EK_MATCH: return _match(sm,ex.a,ex.b,ex.c,lid)
+ if k==EK_TRUST: return _block(sm,ex.a,ex.b,lid)
+ if k==EK_CATCH:
+  if _expr(sm,ex.a,lid): return true
+  for i..ex.c:
+   arm=sm.ctx.carms[ex.b+i]
+   if _block(sm,arm.b_s,arm.b_n,lid): return true
+  return false
+ if k==EK_LAMBDA:
+  ei=sm.einfo[id]
+  if ei.rk==RK_FNVAL: return false
+  if ei.rk!=RK_CLOSURE: return true
+  for i..ei.r4:
+   cap=sm.caps[ei.r3+i]
+   if cap.outer_cap==NO&&!cap.is_self&&cap.outer_lid==lid: return true
+  return false
+ true
+
+_block(sm *Sema,start,n,lid uint) bool:
+ for i..n:
+  sid=sm.ctx.ids[start+i];st=sm.ctx.stmts[sid];k=st.kind
+  if k in SK_ASSIGN,SK_INCDEC:
+   if _targets(sm,st.a,lid)||_expr(sm,st.a,lid)||(k==SK_ASSIGN&&_expr(sm,st.c,lid)): return true
+  elif k in SK_EXPR,SK_WITH,SK_USE,SK_RETURN,SK_FAIL:
+   if _expr(sm,st.a,lid): return true
+  elif k==SK_DECL:
+   if _expr(sm,st.b,lid): return true
+  elif k==SK_UNPACK:
+   si=sm.sinfo[sid]
+   if si.var_id!=NO:
+    for j..si.extra:
+     if sm.tids[si.var_id+j]==lid: return true
+   if _expr(sm,st.c,lid): return true
+  elif k==SK_GUARD:
+   if _expr(sm,st.a,lid)||((st.b in GK_RETURN,GK_FAIL)&&_expr(sm,st.c,lid)): return true
+  elif k==SK_IF:
+   if _if(sm,st.a,lid): return true
+  elif k==SK_WHILE:
+   if _expr(sm,st.a,lid)||_list(sm,st.e,st.f,lid)||_block(sm,st.b,st.c,lid): return true
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
+   if _expr(sm,st.a,lid)||_expr(sm,st.b,lid)||(k==SK_FOR_RANGE&&_expr(sm,st.filter,lid))||_list(sm,st.e,st.f,lid)||_block(sm,st.c,st.d,lid): return true
+  elif k==SK_MATCH:
+   if _match(sm,st.a,st.b,st.c,lid): return true
+  elif k in SK_DEFER,SK_TRUST:
+   if _block(sm,st.a,st.b,lid): return true
+  elif !(k in SK_BREAK,SK_CONT): return true
+ false
+
+pkg stable(sm *Sema,fid,slot uint) bool:
+ f=sm.fns[fid]
+ if slot==0||slot>f.par_n: return false
+ lid=slot-1;ty=sm.fparams[f.par_s+lid].ty
+ // Loading a pointer through this slot can select different owners at different calls.
+ if !sm.is_ptr(ty)||sm.is_ptr(sm.tys[ty].a): return false
+ !(_list(sm,f.req_s,f.req_n,lid)||_block(sm,f.body_s,f.body_n,lid)||_list(sm,f.ens_s,f.ens_n,lid))

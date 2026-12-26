@@ -2,6 +2,7 @@
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_sum_path.*; import scfg_sum_replace
 import safety_flags; import safety_util; import safety_arena; import drop_plan; import scfg_slot_load
 import scfg_return_globals; import scfg_sum_close.*; import scfg_drop_mut; import std/vec; import scfg_slots.*; import scfg_nested
+import scfg_sum_match
 _returned(w *SumWalk, m SumMask) uses alloc:
  scfg_nested.record_returns(w,m.lambdas)
  if m.globals.end!=0: scfg_return_globals.record(w,m.globals)
@@ -95,10 +96,7 @@ _expr_masks(w *SumWalk, eid uint, next_pos uint=NO) SumMask uses alloc:
   return out
  if k==EK_CALL: return _call_masks(w, eid, next_pos)
  if k==EK_IF: return _if_masks(w, ex.a, ei.ty)
- if k==EK_MATCH:
-  _=_expr_masks(w, ex.a); out=SumMask{}
-  for i..ex.c { ar=sm.ctx.arms[ex.b+i]; item=_stmts_scan(w, ar.b_s, ar.b_n, ei.ty); out=sum_join(w,out,item) }
-  return out
+ if k==EK_MATCH: return scfg_sum_match.scan(w,ex.a,ex.b,ex.c,ei.ty,NO)
  if k==EK_CATCH:
   out=_expr_masks(w, ex.a); entry=w.closed; common=entry; propagate_exit(w,eid,ex.a,true); success=catch_can_succeed(w,eid,ex.a)
   for i..ex.c { w.closed=entry; ar=sm.ctx.carms[ex.b+i]; item=_stmts_scan(w, ar.b_s, ar.b_n, ei.ty); out=sum_join(w,out,item); common=if i==0 && !success: w.closed else: common_closes(w,common) }
@@ -375,9 +373,7 @@ _stmts_scan(w *SumWalk, s, n, res_ty uint, filter uint=NO) SumMask uses alloc:
    if k==SK_FOR_RANGE: _=_expr_masks(w,st.b)
    _=_stmts_scan(w,st.c,st.d,NO,if k==SK_FOR_RANGE: st.filter else: st.b)
   elif k==SK_MATCH:
-   _=_expr_masks(w, st.a); et=if is_t: res_ty else: NO; m=SumMask{}
-   for j..st.c { ar=sm.ctx.arms[st.b+j]; branch=_stmts_scan(w, ar.b_s, ar.b_n, et); m=sum_join(w,m,branch) }
-   if is_t: last=m
+   last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,if i>0: sm.ctx.ids[s+i-1] else: NO)
   elif k==SK_TRUST:
    m=_stmts_scan(w, st.a, st.b, if is_t: res_ty else: NO)
    if is_t: last=m
@@ -391,6 +387,10 @@ _stmts_scan(w *SumWalk, s, n, res_ty uint, filter uint=NO) SumMask uses alloc:
   close_branch(w,st,before)
  w.depth--
  last
+
+pkg scan_match_payload(w *SumWalk, eid,ty uint) SumMask uses alloc: _payload_masks(w,eid,ty)
+pkg scan_match_body(w *SumWalk, start,n,ty uint) SumMask uses alloc: _stmts_scan(w,start,n,ty)
+
 /// Build closed-world monotone interprocedural summaries for all functions and interfaces.
 build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
  nf=sm.fns.len; nim=sm.imethods.len

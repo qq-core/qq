@@ -18,6 +18,8 @@ pub(super) mod store;
 #[cfg(test)]
 mod tests;
 
+mod matched;
+
 pub(super) fn cell_write(c: &Checked, sig: &FnSig) -> Option<(bool, TyId)> {
     let sid = sig.recv?;
     if !matches!(sig.name.as_str(), "set" | "replace" | "swap") || c.types.structs[sid.0 as usize].module != sig.module { return None; }
@@ -286,14 +288,7 @@ impl Walk<'_> {
             } => {
                 self.if_masks(IfParts { cond_bind, cond, then_body, elifs, else_body }, Some(c.ty_of(id)))
             }
-            Expr::MatchExpr { scrut, ref arms } => {
-                let _ = self.expr(scrut);
-                let mut m = EMPTY;
-                for arm in arms {
-                    m = join(m, self.stmts(&arm.body, Some(self.c.ty_of(id))), &mut self.origins);
-                }
-                m
-            }
+            Expr::MatchExpr { scrut, ref arms } => self.scan_match(scrut, arms, Some(c.ty_of(id)), None),
             Expr::Catch { inner, ref arms, propagate } => self.caught(id, inner, arms, propagate),
             Expr::Trust { ref body, .. } => self.stmts(body, Some(c.ty_of(id))),
             Expr::FStr(ref parts) => {
@@ -387,12 +382,8 @@ impl Walk<'_> {
                     EMPTY
                 }
                 Stmt::Match { scrut, ref arms } => {
-                    let _ = self.expr(scrut);
-                    let mut m = EMPTY;
-                    for arm in arms {
-                        m = join(m, self.stmts(&arm.body, result.filter(|_| is_tail)), &mut self.origins);
-                    }
-                    if is_tail { m } else { EMPTY }
+                    let previous = i.checked_sub(1).map(|j| body[j]);
+                    self.scan_match(scrut, arms, result.filter(|_| is_tail), previous)
                 }
                 Stmt::Defer(_) => EMPTY,
                 Stmt::Trust { ref body, .. } => {
@@ -416,7 +407,7 @@ impl Walk<'_> {
             };
             match st {
                 Stmt::Return(_) | Stmt::Fail(_) => self.close.exit(&mut self.origins),
-                Stmt::While { .. } | Stmt::ForIter { .. } | Stmt::ForRange { .. } | Stmt::Match { .. } => self.close.current = before,
+                Stmt::While { .. } | Stmt::ForIter { .. } | Stmt::ForRange { .. } => self.close.current = before,
                 _ => {}
             }
         }

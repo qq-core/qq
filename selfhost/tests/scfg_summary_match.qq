@@ -1,0 +1,67 @@
+import ast
+import chk
+import lex
+import prs
+import scfg_sum
+
+const _SOURCE=r"struct Item: n uint
+Item.close(): n=0
+enum Choice: Left(first *Item, second *Item), Right(first *Item, second *Item), Empty
+pick(a,b *Item) *Item: match Choice.Right(second=b, first=a) { Left(p,q) | Right(q,p): p, Empty: a }
+adjacent(a,b *Item) *Item:
+ local=b
+ selected=Choice.Left(a,local)
+ match selected { Left(q,p) | Right(p,q): p, Empty: a }
+empty(a,b *Item) *Item:
+ selected=Choice.Empty
+ match selected { Left(p,q) | Right(q,p): p, Empty: b }
+opaque(e Choice) ?*Item: match e { Left(p,_) | Right(_,p): p, Empty: none }
+borrowed(e *Choice) ?*Item: match e { Left(p,_) | Right(_,p): p, Empty: none }
+close_distinct(a,c *Item,b bool) uint:
+ n=match b { true: { a.close(); 1 }, false: { c.close(); 0 } }
+ n
+close_exit(a *Item,b bool) uint:
+ n=match b { true: { a.close(); 1 }, false: return 0 }
+ n
+close_partial(a *Item,b bool): match b { true: a.close() }
+close_both(a *Item,b bool): match b { true: a.close(), false: a.close() }
+close_deref(a *Item,b bool): match b { true: (*a).close(), false: a.close() }
+close_loaded(a **Item,b bool): match b { true: (*a).close(), false: (*a).close() }
+close_rebound(a,c *Item,b bool): match b { true: { a=c; a.close() }, false: a.close() }
+close_unrelated(a *Item,b bool):
+ marker=0
+ marker++
+ match b { true: a.close(), false: a.close() }
+decision(a *Item,b bool) bool:
+ a.close()
+ b
+close_scrutinee(a *Item,b bool): match decision(a,b) { true: {} }
+"
+
+test "match bindings and definite closes reach summaries":
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="summary_match.qq" src=_SOURCE})
+ tokens=lex.lex_vec(&ctx,0,_SOURCE)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ use sums=scfg_sum.build_summaries(&sm)
+ assert(sums.converged)
+ found=0
+ for fid,f in sm.fns:
+  row=sums.fns[fid]
+  if f.name in "pick","adjacent","empty":
+   assert(row.ret_b==4)
+  elif f.name in "opaque","borrowed":
+   assert(row.ret_b==2)
+  elif f.name=="close_distinct":
+   assert(row.close_p==6&&row.must_close==0)
+  elif f.name in "close_exit","close_partial","close_loaded":
+   assert(row.close_p==2&&row.must_close==0)
+  elif f.name=="close_rebound":
+   assert(row.close_p==6&&row.must_close==0)
+  elif f.name in "close_both","close_deref","close_scrutinee","close_unrelated":
+   assert(row.close_p==2&&row.must_close==2)
+  else: continue
+  found++
+ assert(found==14)

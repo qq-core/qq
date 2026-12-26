@@ -1,0 +1,95 @@
+/// Preserve checked enum payload origins in interprocedural summaries.
+import ast.*;import tys.*;import scfg_sum_path.*;import scfg_sum_util.*;import std/vec;import scfg_sum;import scfg_sum_close;import patterns;import safety_util;import scfg_ir
+
+struct EnumSelection:
+ arm,alt,field_start,field_count uint
+
+select_enum(sm *Sema,scrut,start,n uint) EnumSelection:
+ ex=sm.ctx.exprs[scrut];ty=sm.einfo[scrut].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_ENUM: return EnumSelection{arm=NO alt=NO}
+ enid=sm.tys[ty].a;en=sm.enums[enid]
+ if !en.is_tagged: return EnumSelection{arm=NO alt=NO}
+ if !(ex.kind in EK_CALL,EK_IDENT,EK_DOTIDENT,EK_FIELD): return EnumSelection{arm=NO alt=NO}
+ ei=sm.einfo[if ex.kind==EK_CALL: ex.a else: scrut]
+ if ei.rk!=RK_ENUM_VAL||ei.r1!=enid||ei.r2>=en.v_n: return EnumSelection{arm=NO alt=NO}
+ v=sm.evars[en.v_s+ei.r2]
+ count=if ex.kind==EK_CALL: ex.ival else: 0
+ if count!=v.f_n: return EnumSelection{arm=NO alt=NO}
+ if sm.einfo[scrut].ord_s!=0:
+  if sm.einfo[scrut].ord_n!=count: return EnumSelection{arm=NO alt=NO}
+  for i..count:
+   field=arg_field(sm,scrut,i)
+   if field>=count||sm.tids[sm.einfo[scrut].ord_s+field]!=i: return EnumSelection{arm=NO alt=NO}
+ for i..n:
+  ar=sm.ctx.arms[start+i]
+  for j..ar.p_n:
+   pid=ar.p_s+j;pat=sm.ctx.pats[pid];pi=sm.pinfo[pid]
+   if pat.kind==PK_WILD: return EnumSelection{arm=i alt=pid field_start=v.f_s field_count=v.f_n}
+   if pat.kind!=PK_VAR||pi.is_const||pi.vid>=en.v_n: return EnumSelection{arm=NO alt=NO}
+   if pi.vid==ei.r2: return EnumSelection{arm=i alt=pid field_start=v.f_s field_count=v.f_n}
+ EnumSelection{arm=n field_start=v.f_s field_count=v.f_n}
+
+arg_field(sm *Sema,scrut,i uint) uint:
+ ei=sm.einfo[scrut]
+ if ei.ord_s==0: return i
+ sm.tids[ei.ord_s+ei.ord_n+i]
+
+// The preceding assignment cannot change distinct local pointer values.
+_adjacent_ctor(w *SumWalk,scrut,previous uint) uint:
+ if previous==NO: return NO
+ sm=w.sm;st=sm.ctx.stmts[previous];si=sm.einfo[scrut]
+ if si.rk!=RK_LOCAL||sm.ctx.exprs[scrut].kind!=EK_IDENT||scfg_ir.is_move_ty(sm,si.ty): return NO
+ ctor=NO
+ if st.kind==SK_ASSIGN&&st.b==AO_SET&&sm.ctx.exprs[st.a].kind==EK_IDENT:
+  target=sm.einfo[st.a]
+  if target.rk==RK_LOCAL&&target.r1==si.r1: ctor=st.c
+ elif st.kind==SK_DECL&&sm.sinfo[previous].var_id==si.r1: ctor=st.b
+ if ctor==NO||sm.einfo[ctor].ty!=si.ty: return NO
+ ex=sm.ctx.exprs[ctor]
+ if ex.kind in EK_IDENT,EK_DOTIDENT,EK_FIELD: return ctor
+ if ex.kind!=EK_CALL: return NO
+ for i..ex.ival:
+  id=sm.ctx.cargs[ex.d+i].val
+  if sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL||!sm.is_ptr(sm.einfo[id].ty): return NO
+ ctor
+
+_bind(w *SumWalk,scrut uint,arm MatchArm,input SumMask,alt uint,values const *Vec<SumMask>):
+ sm=w.sm
+ if arm.p_n==0||arm.p_s>=sm.pinfo.len||scrut>=sm.einfo.len: return
+ pi=sm.pinfo[arm.p_s];borrowed=sm.is_ptr(sm.einfo[scrut].ty)
+ for i..pi.b_n:
+  pb=sm.pbinds[pi.b_s+i]
+  if pb.var_id>=w.loc.len: continue
+  if alt!=NO:
+   field=patterns.bind_index(sm,arm.p_s,alt,i)
+   if field<values.len: w.loc[pb.var_id]=values[field]
+  else:
+   w.loc[pb.var_id]=if borrowed||is_view_ty(sm,pb.ty): input else: SumMask{}
+
+pkg scan(w *SumWalk,scrut,start,n,ty,previous uint) SumMask uses alloc:
+ sm=w.sm;local=_adjacent_ctor(w,scrut,previous);ctor=if local==NO: scrut else: local
+ selected=select_enum(sm,ctor,start,n)
+ if selected.arm!=NO:
+  use values=vec.with_cap<SumMask>(selected.field_count)
+  for _..selected.field_count: values.push(SumMask{})
+  ex=sm.ctx.exprs[ctor]
+  for i..selected.field_count:
+   eid=sm.ctx.cargs[ex.d+i].val;f=arg_field(sm,ctor,i)
+   // The adjacent form reuses the masks from the completed initializer.
+   values[f]=if local==NO: scfg_sum.scan_match_payload(w,eid,sm.vfields[selected.field_start+f].ty) else: w.loc[sm.einfo[eid].r1]
+  if selected.arm>=n: return SumMask{}
+  arm=sm.ctx.arms[start+selected.arm]
+  _bind(w,scrut,arm,SumMask{},selected.alt,&values)
+  return scfg_sum.scan_match_body(w,arm.b_s,arm.b_n,ty)
+ input=scfg_sum.scan_match_payload(w,scrut,NO);out=SumMask{}
+ entry=w.closed;common=entry
+ use empty=vec.new<SumMask>()
+ for i..n:
+  w.closed=entry
+  arm=sm.ctx.arms[start+i];_bind(w,scrut,arm,input,NO,&empty)
+  value=scfg_sum.scan_match_body(w,arm.b_s,arm.b_n,ty)
+  out=sum_join(w,out,value)
+  common=if i==0: w.closed else: scfg_sum_close.common_closes(w,common)
+ // An uncovered case keeps only the scrutinee's effects.
+ w.closed=if common!=entry&&safety_util.match_is_exhaustive(sm,sm.einfo[scrut].ty,start,n): common else: entry
+ out

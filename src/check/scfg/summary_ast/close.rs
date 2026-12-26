@@ -4,7 +4,9 @@ use crate::ast::{Arena, CatchArm};
 use super::super::summary::{ClosePath, MUST_CLOSE};
 use crate::types::FnId;
 
-#[derive(Default, Clone, Copy)]
+mod stability;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Closed { low: u64, high: Sources }
 
 impl Closed {
@@ -71,9 +73,14 @@ impl Walk<'_> {
 
     pub(super) fn finish_closes(&mut self) {
         let closed = self.close.at_exit(&mut self.origins);
-        self.cur.must_close |= closed.low;
+        let mut low = closed.low;
+        while low != 0 {
+            let slot = low.trailing_zeros();
+            if stability::stable(self, slot as usize) { self.cur.must_close |= 1 << slot; }
+            low &= low - 1;
+        }
         for &(slot, _) in self.origins.get(closed.high) {
-            self.sum.slots.record(&mut self.cur, slot, MUST_CLOSE);
+            if stability::stable(self, slot as usize) { self.sum.slots.record(&mut self.cur, slot, MUST_CLOSE); }
         }
     }
 

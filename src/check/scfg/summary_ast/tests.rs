@@ -254,3 +254,49 @@ through_scopes(a,b *Item, pick bool):
     let effect = sum.fns[fid(&c, "through_scopes") as usize];
     assert_eq!((effect.scalar_mut, effect.mut_p), (2, 4));
 }
+
+#[test]
+fn match_summaries_track_bindings_and_definite_closes() {
+    let (c, sum) = summaries(r#"struct Item: n uint
+Item.close(): n=0
+enum Choice: Left(first *Item, second *Item), Right(first *Item, second *Item), Empty
+pick(a,b *Item) *Item: match Choice.Right(second=b, first=a) { Left(p,q) | Right(q,p): p, Empty: a }
+adjacent(a,b *Item) *Item:
+ local=b
+ selected=Choice.Left(a,local)
+ match selected { Left(q,p) | Right(p,q): p, Empty: a }
+empty(a,b *Item) *Item:
+ selected=Choice.Empty
+ match selected { Left(p,q) | Right(q,p): p, Empty: b }
+opaque(e Choice) ?*Item: match e { Left(p,_) | Right(_,p): p, Empty: none }
+borrowed(e *Choice) ?*Item: match e { Left(p,_) | Right(_,p): p, Empty: none }
+close_distinct(a,c *Item,b bool) uint:
+ n=match b { true: { a.close(); 1 }, false: { c.close(); 0 } }
+ n
+close_exit(a *Item,b bool) uint:
+ n=match b { true: { a.close(); 1 }, false: return 0 }
+ n
+close_partial(a *Item,b bool): match b { true: a.close() }
+close_both(a *Item,b bool): match b { true: a.close(), false: a.close() }
+close_deref(a *Item,b bool): match b { true: (*a).close(), false: a.close() }
+close_loaded(a **Item,b bool): match b { true: (*a).close(), false: (*a).close() }
+close_rebound(a,c *Item,b bool): match b { true: { a=c; a.close() }, false: a.close() }
+close_unrelated(a *Item,b bool):
+ marker=0
+ marker++
+ match b { true: a.close(), false: a.close() }
+decision(a *Item,b bool) bool:
+ a.close()
+ b
+close_scrutinee(a *Item,b bool): match decision(a,b) { true: {} }
+"#);
+    for (name, origin) in [("pick", 4), ("adjacent", 4), ("empty", 4), ("opaque", 2), ("borrowed", 2)] {
+        assert_eq!(sum.fns[fid(&c, name) as usize].ret_b, origin, "{name}");
+    }
+    for (name, possible, definite) in [("close_distinct", 6, 0), ("close_exit", 2, 0), ("close_partial", 2, 0),
+        ("close_both", 2, 2), ("close_deref", 2, 2), ("close_loaded", 2, 0),
+        ("close_unrelated", 2, 2), ("close_scrutinee", 2, 2), ("close_rebound", 6, 0)] {
+        let effect = sum.fns[fid(&c, name) as usize];
+        assert_eq!((effect.close_p, effect.must_close), (possible, definite), "{name}");
+    }
+}
