@@ -178,13 +178,15 @@ test "http parser, security hardening, and loopback":
  assert(rop.status == 200 && rop.body() == "X-A,Content-Length,Host,Connection|abc")
  th.close(); assert(ok == 1)
 
-type _PqErr = net|badhttp|limit|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand|closed
-
-_pq_pair(sv *http.Server, port uint, seed, pk str) (tls_net.TlsStream, tls_net.TlsStream)!_PqErr uses net io alloc:
- c = net.connect("127.0.0.1", port)?; s = sv.accept()?
+_pq_pair(seed,pk str) (tls_net.TlsStream,tls_net.TlsStream,uint)!http.TlsDialErr uses net io alloc:
+ ln=net.listen("127.0.0.1",0)?
+ port=ln.port()?
+ c=net.connect("127.0.0.1",port)?
+ s=ln.accept()?
+ ln.close()
  ch = tls_net.client_start(&c, "pq.local", tls13.GROUP_X25519_MLKEM768)?
  sh = tls_net.server_start(&s, seed, pk, tls13.GROUP_X25519_MLKEM768)?
- (tls_net.client_finish(c, &ch, pk)?, tls_net.server_finish(s, &sh)?)
+ (tls_net.client_finish(c,&ch,pk)?,tls_net.server_finish(s,&sh)?,port)
 
 _ka_srv_fn(arg uint):
  a = arg as *uint; sv = a[0] as *http.Server; total = 0
@@ -348,9 +350,9 @@ test "http Server and Conn nonblock, poll_accept, poll_read, and fd helpers (zer
  assert(_server_conn_poll_check()?)
 
 test "http PQ HTTPS loopback (Content-Length, chunked, order, close_notify, badcert)":
- sv = http.serve_listen("127.0.0.1", 0)?; port = sv.port()?
  seed byte[32]; pk byte[32]; ed25519.keygen(seed[..], pk[..])?; sd = seed[..] as str; pks = pk[..] as str
- cli1, srv1 = _pq_pair(&sv, port, sd, pks)?; http.write_resp_tls_timeout(&srv1, 200, "text/plain", "pq-ok", 5000)?
+ cli1,srv1,port=_pq_pair(sd,pks)?
+ http.write_resp_tls_timeout(&srv1,200,"text/plain","pq-ok",5000)?
  ord_h = "X-First: 1\r\nHost: pq.local\r\nX-Second: 2\r\n"
  r1 = http.send_tls_timeout(&cli1, "POST", "pq.local", port, "/ord", ord_h, "hi", 1024, 5000, true, 2000, true)?
  rq1 = http.read_req_tls_timeout(&srv1, 1024, 2000, 5000)?; oc = _hdr_csv(&rq1)
@@ -359,7 +361,7 @@ test "http PQ HTTPS loopback (Content-Length, chunked, order, close_notify, badc
  assert(oc.as_str() == "X-First,Host,X-Second,Connection,Content-Length")
  assert((rq1.header("connection") ?? "") == "keep-alive")
  cli1.shutdown(); srv1.shutdown()
- cli2, srv2 = _pq_pair(&sv, port, sd, pks)?
+ cli2,srv2,_=_pq_pair(sd,pks)?
  http.write_resp_ex_tls(&srv2, 200, "Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n", "")?
  http.write_chunk_tls(&srv2, "pq-")?; http.write_chunk_tls(&srv2, "")?
  http.write_chunk_tls(&srv2, "chunked")?; http.write_chunk_end_tls(&srv2)?
@@ -367,11 +369,10 @@ test "http PQ HTTPS loopback (Content-Length, chunked, order, close_notify, badc
  assert(r2.status == 200 && r2.body() == "pq-chunked" && (rq2.header("host") ?? "") == "pq.local")
  assert((rq2.header("connection") ?? "") == "keep-alive")
  cli2.shutdown(); srv2.shutdown()
- cli3, srv3 = _pq_pair(&sv, port, sd, pks)?; srv3.write_all("HTTP/1.1 200 OK\r\n\r\nby-eof")?; srv3.shutdown()
- r3 = http.send_tls(&cli3, "GET", "pq.local", port, "/eof", "", "", 1024)?
- assert(r3.status == 200 && r3.body() == "by-eof"); cli3.shutdown()
  bad_pk byte[32]; for i..32 { bad_pk[i] = pk[i] }; bad_pk[0] ^= 1
- c4 = net.connect("127.0.0.1", port)?; s4 = sv.accept()?
+ sv=http.serve_listen("127.0.0.1",0)?
+ c4=net.connect("127.0.0.1",sv.port()?)?;s4=sv.accept()?
+ sv.close()
  ch4 = tls_net.client_start(&c4, "pq.local", tls13.GROUP_X25519_MLKEM768)?
  _sh4 = tls_net.server_start(&s4, sd, pks, tls13.GROUP_X25519_MLKEM768)?
  got_bc = false
@@ -381,7 +382,7 @@ test "http PQ HTTPS loopback (Content-Length, chunked, order, close_notify, badc
  }
  got_bh = false
  _ = http.get_pq("127.0.0.1", port, "/bad\r\npath", pks) !badhttp { got_bh = true; http.Resp{} } !_ { http.Resp{} }
- cli5, srv5 = _pq_pair(&sv, port, sd, pks)?; cli5.write_all("GET / HTTP/1.1\r\nHost: pq.local\r\n")?
+ cli5,srv5,_=_pq_pair(sd,pks)?;cli5.write_all("GET / HTTP/1.1\r\nHost: pq.local\r\n")?
  got_to = false
  _ = http.read_req_tls_timeout(&srv5, 1024, 20, 5000) !net { got_to = true; http.Req{} } !_ { http.Req{} }
  assert(got_bc && got_bh && got_to)
@@ -428,19 +429,15 @@ test "http loopback 101 upgrade handoff, coalesced pipelining, get_url normaliza
  body = http.get_url(addr.as_str(), 1024, 5)?
  assert(body.as_str() == "/d?x=1")
  th.close(); assert(done == 1)
- // TLS read_req_tls and send_tls map authenticated close_notify without close_delim to eof.
+ sv.close()
+ // A clean TLS shutdown before a request maps to EOF, including with a separate header deadline.
  seed byte[32]; pk byte[32]; ed25519.keygen(seed[..], pk[..])?
- tc1, ts1 = _pq_pair(&sv, port, seed[..] as str, pk[..] as str)?
+ tc1,ts1,_=_pq_pair(seed[..] as str,pk[..] as str)?
  tc1.shutdown()
- got_eof1 = false
- _ = http.read_req_tls_timeout(&ts1, 1024, 2000, 5000) !eof { got_eof1 = true; http.Req{} } !_ { http.Req{} }
+ got_eof=false
+ _=http.read_req_tls_timeout(&ts1,1024,2000,5000) !eof {got_eof=true;http.Req{}} !_ {http.Req{}}
+ assert(got_eof)
  ts1.shutdown()
- tc2, ts2 = _pq_pair(&sv, port, seed[..] as str, pk[..] as str)?
- ts2.shutdown()
- got_eof2 = false
- _ = http.send_tls_timeout(&tc2, "GET", "pq.local", port, "/", "", "", 1024, 5000) !eof { got_eof2 = true; http.Resp{} } !_ { http.Resp{} }
- assert(got_eof1 && got_eof2)
- tc2.shutdown(); sv.close()
 
 test "HTTP CONNECT switches to raw bytes on 2xx and keeps ordinary error framing":
  ln = net.listen("127.0.0.1", 0)?

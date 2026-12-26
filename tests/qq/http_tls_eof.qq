@@ -1,32 +1,60 @@
 import std/ed25519
 import std/http
 import std/net
+import std/par
 import std/tls13
 import std/tls_net
 
+_pair() (tls_net.TlsStream,tls_net.TlsStream,uint)!http.TlsDialErr uses net io alloc:
+ ln=net.listen("127.0.0.1",0)?
+ port=ln.port()?
+ c=net.connect("127.0.0.1",port)?
+ s=ln.accept()?
+ ln.close()
+ seed byte[32];pk byte[32];ed25519.keygen(seed[..],pk[..])?
+ ch=tls_net.client_start(&c,"pq.local",tls13.GROUP_X25519_MLKEM768)?
+ sh=tls_net.server_start(&s,seed[..] as str,pk[..] as str,tls13.GROUP_X25519_MLKEM768)?
+ cli=tls_net.client_finish(c,&ch,pk[..] as str)?
+ (cli,tls_net.server_finish(s,&sh)?,port)
+
 test "TLS HTTP reports clean EOF before request bytes":
- ln = net.listen("127.0.0.1", 0)?
- c = net.connect("127.0.0.1", ln.port()?)?; s = ln.accept()?
- seed byte[32]; pk byte[32]; ed25519.keygen(seed[..], pk[..])?
- ch = tls_net.client_start(&c, "pq.local", tls13.GROUP_X25519_MLKEM768)?
- sh = tls_net.server_start(&s, seed[..] as str, pk[..] as str, tls13.GROUP_X25519_MLKEM768)?
- cli = tls_net.client_finish(c, &ch, pk[..] as str)?
- srv = tls_net.server_finish(s, &sh)?
- cli.shutdown(); clean = false
- _ = http.read_req_tls_timeout(&srv, 16, 5000, none) !eof { clean = true; http.Req{} } !_ { http.Req{} }
+ cli,srv,_=_pair()?
+ cli.shutdown();clean=false
+ _=http.read_req_tls_timeout(&srv,16,5000,none) !eof {clean=true;http.Req{}} !_ {http.Req{}}
  assert(clean)
- srv.shutdown(); ln.close()
+ srv.shutdown()
 
 test "TLS HTTP reports EOF in a partial request as badhttp":
- ln = net.listen("127.0.0.1", 0)?
- c = net.connect("127.0.0.1", ln.port()?)?; s = ln.accept()?
- seed byte[32]; pk byte[32]; ed25519.keygen(seed[..], pk[..])?
- ch = tls_net.client_start(&c, "pq.local", tls13.GROUP_X25519_MLKEM768)?
- sh = tls_net.server_start(&s, seed[..] as str, pk[..] as str, tls13.GROUP_X25519_MLKEM768)?
- cli = tls_net.client_finish(c, &ch, pk[..] as str)?
- srv = tls_net.server_finish(s, &sh)?
+ cli,srv,_=_pair()?
  cli.write_all("POST /partial HTTP/1.1\r\nHost: pq.local\r\nContent-Length: 4\r\n\r\nxy")?
- cli.shutdown(); truncated = false
- _ = http.read_req_tls_timeout(&srv, 16, 5000, none) !badhttp { truncated = true; http.Req{} } !_ { http.Req{} }
+ cli.shutdown();truncated=false
+ _=http.read_req_tls_timeout(&srv,16,5000,none) !badhttp {truncated=true;http.Req{}} !_ {http.Req{}}
  assert(truncated)
- srv.shutdown(); ln.close()
+ srv.shutdown()
+
+// Wait for the entire request before sending close_notify. A write after peer shutdown can fail on Windows.
+_finish_response(srv tls_net.TlsStream) bool uses alloc io net:
+ req=http.read_req_tls_timeout(&srv,1024,2000,5000) !_: return false
+ if req.method()!="GET": return false
+ if req.path()=="/eof":
+  srv.write_all_timeout("HTTP/1.1 200 OK\r\n\r\nby-eof",5000) !_: return false
+ elif req.path()!="/": return false
+ srv.shutdown()
+ true
+
+test "TLS HTTP reads a response body delimited by close_notify":
+ cli,srv,port=_pair()?
+ peer=par.go(_finish_response,srv)?
+ r=http.send_tls(&cli,"GET","pq.local",port,"/eof","","",1024)?
+ assert(peer.join()&&r.status==200&&r.body()=="by-eof")
+ cli.shutdown()
+
+test "TLS HTTP reports clean EOF before a response status line":
+ cli,srv,port=_pair()?
+ peer=par.go(_finish_response,srv)?
+ clean=false
+ _=http.send_tls_timeout(&cli,"GET","pq.local",port,"/","","",1024,5000) !eof {
+  clean=true;http.Resp{}
+ } !_ {http.Resp{}}
+ assert(peer.join()&&clean)
+ cli.shutdown()

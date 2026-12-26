@@ -6,6 +6,8 @@ CASES = {
     "tests/qq/http_tls_eof.qq": (
         "TLS HTTP reports clean EOF before request bytes",
         "TLS HTTP reports EOF in a partial request as badhttp",
+        "TLS HTTP reads a response body delimited by close_notify",
+        "TLS HTTP reports clean EOF before a response status line",
     ),
     "tests/qq/http_tls_pipeline.qq": ("TLS HTTP reads preserve a coalesced next request",),
 }
