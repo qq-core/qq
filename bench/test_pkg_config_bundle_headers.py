@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -149,13 +150,15 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         '#!/bin/sh\nprintf "%s %s\\n" "$1" "$2" >> "$QQ_TEST_QUERY_LOG"\n'
         'if [ "$1" = "--cflags-only-I" ] && [ -n "$QQ_TEST_INCLUDE_OUTPUT" ]; then\n'
         '  printf "%s\\n" "$QQ_TEST_INCLUDE_OUTPUT"\n  exit 0\nfi\n'
+        'if [ "$1" = "--libs" ] && [ -n "$QQ_TEST_LIB_OUTPUT" ]; then\n'
+        '  printf "%s\\n" "$QQ_TEST_LIB_OUTPUT"\n  exit 0\nfi\n'
         'exec "$QQ_TEST_PKG_CONFIG" "$@"\n'
     )
     wrapper.chmod(0o755)
     env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_HOME=str(root / "home"),
                QQ_CACHE=str(root / "cache"), PKG_CONFIG_LIBDIR=str(sdk / "lib/pkgconfig"),
                PKG_CONFIG_PATH="", PKG_CONFIG_SYSROOT_DIR="", QQ_TEST_QUERY_LOG=str(trace),
-               QQ_TEST_INCLUDE_OUTPUT="",
+               QQ_TEST_INCLUDE_OUTPUT="", QQ_TEST_LIB_OUTPUT="",
                QQ_TEST_PKG_CONFIG=pkg_config, PATH=f"{tools}{os.pathsep}{os.environ.get('PATH', '')}")
     seed = seed_copy(root / "stage0", qqc, forward_to=qq)
     no_bundle = root / "no-bundle"
@@ -181,6 +184,11 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         run(tool, ["run", "-t", "native", "src/main.qq"], app, env)
         assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
         trace.unlink()
+        split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I headers',
+                     QQ_TEST_LIB_OUTPUT=f'-L {shlex.quote(str(sdk / "lib"))} -l qq_fixture_sdk')
+        run(tool, ["run", "-t", "native", "src/main.qq"], app, split)
+        assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
+        trace.unlink()
         archive = root / f"lib-{tool.name}.a"
         run(tool, ["build", "-t", "staticlib", "--emit-header", "-o", str(archive), "src/lib.qq"], first, env)
         assert trace.read_text().splitlines() == [f"--cflags-only-I {MODULE}"]
@@ -191,10 +199,17 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         subprocess.run([cc, consumer, archive, lib, "-lm", "-o", out], check=True, timeout=30)
         subprocess.run([out], check=True, timeout=30)
         for flags, error in (("-DLOCAL_FLAG", "link_pkg_config_unsupported:-DLOCAL_FLAG"),
-                             ("-I../headers", "link_pkg_config_bad_dir")):
+                             ("-I ../headers", "link_pkg_config_bad_dir"),
+                             ("-I", "link_pkg_config_unsupported:-I")):
             run(tool, ["run", "-t", "native", "src/main.qq"], app,
                 dict(env, QQ_TEST_INCLUDE_OUTPUT=flags), error=error)
             assert trace.read_text().splitlines() == [f"--cflags-only-I {MODULE}"]
+            trace.unlink()
+        for flags, error in (("-L", "link_pkg_config_unsupported:-L"),
+                             ("-l ''", "link_pkg_config_bad_lib")):
+            run(tool, ["run", "-t", "native", "src/main.qq"], app,
+                dict(env, QQ_TEST_LIB_OUTPUT=flags), error=error)
+            assert trace.read_text().splitlines() == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
             trace.unlink()
         print(f"PASS {tool.name} custom SDK, per-package headers, static archive and audit")
     check_link_preflight(qq, seed, app, second / "qq.toml", env, trace)

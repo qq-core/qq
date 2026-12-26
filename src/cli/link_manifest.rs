@@ -122,6 +122,18 @@ struct Flags {
     objects: Vec<String>,
 }
 
+fn attach_operand(
+    flag: &mut String,
+    prefixes: &[&str],
+    flags: &mut impl Iterator<Item = String>,
+) -> Result<(), String> {
+    if prefixes.contains(&flag.as_str()) {
+        let value = flags.next().ok_or_else(|| format!("link_pkg_config_unsupported:{flag}"))?;
+        flag.push_str(&value);
+    }
+    Ok(())
+}
+
 impl Flags {
     fn search(&mut self, dir: &Path, path: &str) -> Result<(), String> {
         let path = dir.join(path);
@@ -131,13 +143,15 @@ impl Flags {
     }
 
     fn scan(&mut self, dir: &Path, output: &str) -> Result<(), String> {
-        for flag in tokens(output)? {
-            if let Some(path) = flag.strip_prefix("-L").filter(|s| !s.is_empty()) {
+        let mut flags = tokens(output)?.into_iter();
+        while let Some(mut flag) = flags.next() {
+            attach_operand(&mut flag, &["-L", "-l"], &mut flags)?;
+            if let Some(path) = flag.strip_prefix("-L") {
                 if !valid_dir(path) {
                     return Err("link_pkg_config_bad_dir".into());
                 }
                 self.search(dir, path)?;
-            } else if let Some(lib) = flag.strip_prefix("-l").filter(|s| !s.is_empty()) {
+            } else if let Some(lib) = flag.strip_prefix("-l") {
                 if !valid_lib(lib) {
                     return Err("link_pkg_config_bad_lib".into());
                 }
@@ -186,8 +200,10 @@ fn append_headers(
     dirs: &mut Vec<String>,
     output: &str,
 ) -> Result<(), String> {
-    for flag in tokens(output)? {
-        let Some(path) = flag.strip_prefix("-I").filter(|s| !s.is_empty()) else {
+    let mut flags = tokens(output)?.into_iter();
+    while let Some(mut flag) = flags.next() {
+        attach_operand(&mut flag, &["-I"], &mut flags)?;
+        let Some(path) = flag.strip_prefix("-I") else {
             return Err(format!("link_pkg_config_unsupported:{flag}"));
         };
         if !valid_dir(path) || (!Path::new(path).is_absolute() && !valid_bundle_path(path, true)) {

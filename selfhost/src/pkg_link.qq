@@ -91,16 +91,25 @@ _config_tokens(sp *Pool,raw str,tokens *Vec<str>,err *str) bool uses alloc:
  if active: tokens.push(sp.dup(token.as_str()))
  true
 
+_config_value(flag,prefix str,tokens const []str,i *uint) ?str:
+ if !str.starts_with(flag,prefix): return none
+ if flag.len>prefix.len: return flag[prefix.len..]
+ if *i>=tokens.len: return none
+ value=tokens[*i]
+ *i=*i+1
+ value
+
 _scan_flags(sp *Pool, raw str, dirs, libs *Vec<str>, err *str, base str=".") bool uses io alloc mem:
  tokens=vec.new<str>()
  if !_config_tokens(sp,raw,&tokens,err): return false
- for flag in tokens:
-  if str.starts_with(flag, "-L") && flag.len > 2:
-   dir = flag[2..]
+ i=0
+ while i<tokens.len:
+  flag=tokens[i]
+  i++
+  if dir=_config_value(flag,"-L",tokens[..],&i):
    if !c_link.valid_link_dir(dir) { *err = "link_pkg_config_bad_dir"; return false }
    _push_unique(sp,dirs,pkg_paths.join(sp,base,dir))
-  elif str.starts_with(flag, "-l") && flag.len > 2:
-   lib = flag[2..]
+  elif lib=_config_value(flag,"-l",tokens[..],&i):
    if !c_link.valid_link_lib(lib) { *err = "link_pkg_config_bad_lib"; return false }
    libs.push(sp.dup(lib))
   else { *err = join2(sp, "link_pkg_config_unsupported:", flag); return false }
@@ -112,11 +121,13 @@ _scan_headers(sp *Pool,raw,root str,dirs *Vec<str>,err *str) bool uses io alloc 
  if !_config_tokens(sp,raw,&tokens,err): return false
  if tokens.len==0: return true
  win=source_path.on_windows()
- for flag in tokens:
-  if !str.starts_with(flag,"-I")||flag.len<=2:
+ i=0
+ while i<tokens.len:
+  flag=tokens[i]
+  i++
+  dir=_config_value(flag,"-I",tokens[..],&i) else:
    *err=join2(sp,"link_pkg_config_unsupported:",flag)
    return false
-  dir=flag[2..]
   if !c_link.valid_link_dir(dir)||!str.is_utf8(dir):
    *err="link_pkg_config_bad_dir"
    return false
