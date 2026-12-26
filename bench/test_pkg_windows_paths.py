@@ -90,12 +90,44 @@ def direct_absolute(run, app: Path, location: str) -> None:
     assert lock.read_bytes() == before, "run rewrote the lock"
 
 
-def rooted_cache(run, check_error, root: Path, drive_c: Path) -> None:
-    registry, app = root / "registry", root / "app"
-    package(registry / "pkgs" / "units-1.0.0", "units", "value() int: 17\n")
+def registry_units(registry: Path) -> Path:
+    units = registry / "pkgs" / "units-1.0.0"
+    package(units, "units", "value() int: 17\n")
     (registry / "index").mkdir()
     (registry / "index/units.toml").write_text(
         '[[version]]\nnum="1.0.0"\nsource="dir:pkgs/units-1.0.0"\ndeps=[]\n', encoding="utf-8")
+    return units
+
+
+def vendored_source_root_case(run, root: Path, drive_c: Path) -> None:
+    registry, workspace = root / "registry", root / "workspace"
+    units, app = registry_units(registry), workspace / "worker"
+    actual = units / "Code/Nested"
+    actual.parent.mkdir()
+    (units / "src").rename(actual)
+    with (units / "qq.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write('src="code/nested"\n')
+    source = package(app, "worker", "import units\nmain() int: units.value()\n", app=True)
+    source.parent.rename(app / "app")
+    (app / "qq.toml").write_text(
+        'name="worker"\nversion="1.0.0"\nsrc="app"\nentry="app/main.qq"\n[deps]\nunits="1.0.0"\n', encoding="utf-8")
+    (workspace / "qq.toml").write_text('[workspace]\nmembers=["worker"]\n', encoding="utf-8")
+    settings = {"QQ_REGISTRY": "file://" + c_path(registry, drive_c), "QQ_CACHE": c_path(root / "warm", drive_c)}
+    lock = workspace / "qq.lock"
+    checked_json(lambda *args: run(*args, settings=settings), app, "sync", count=1)
+    before = lock.read_bytes()
+    run(app, "run", "-t", "interp", code=17, settings=settings)
+    checked_json(lambda *args: run(*args, settings=settings), app, "vendor", count=1)
+    assert (workspace / "vendor/units/Code/Nested/lib.qq").is_file()
+    registry.rename(root / "offline")
+    settings["QQ_CACHE"] = c_path(root / "cold", drive_c)
+    run(app, "run", "-t", "interp", code=17, settings=settings)
+    assert lock.read_bytes() == before and not (app / "qq.lock").exists()
+
+
+def rooted_cache(run, check_error, root: Path, drive_c: Path) -> None:
+    registry, app = root / "registry", root / "app"
+    registry_units(registry)
     package(app, "app", "import units\nmain() int: units.value()\n", app=True)
     with (app / "qq.toml").open("a", encoding="utf-8") as manifest:
         manifest.write('[deps]\nunits="1.0.0"\n')
@@ -289,6 +321,8 @@ def check(qq: Path, qqc: Path | None, wine: str, prefix: Path, sdk: Path, root: 
          lambda: workspace_member_identity(run, check_error, c_tmp / "member-case", False)),
         ("case variants of one workspace directory are rejected",
          lambda: workspace_member_identity(run, check_error, c_tmp / "member-repeat", True)),
+        ("offline source root uses the verified directory spelling",
+         lambda: vendored_source_root_case(run, c_tmp / "source-root-case", drive_c)),
     )
     ok = True
     for label, case in cases:

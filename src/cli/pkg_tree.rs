@@ -241,8 +241,19 @@ impl Origin {
         let Self::Local(dir) = self else {
             let Verified { dir, manifest, data } = self.checked_bytes(true)?;
             let root = src_root(&dir, &manifest)?;
+            let first = if root == dir { Some(0) } else {
+                data.iter().position(|(path, _)| path.starts_with(&root))
+            };
+            // Recover the on-disk spelling when the manifest uses a filesystem alias.
+            let root = if first.is_none() {
+                let actual = root.canonicalize().map_err(|e| format!("canonicalize:{}: {e}", root.display()))?;
+                if !actual.starts_with(&dir) { return Err("unsafe_src".into()); }
+                actual
+            } else {
+                root
+            };
             let mut sources = BTreeMap::new();
-            for (path, bytes) in data {
+            for (path, bytes) in data.into_iter().skip(first.unwrap_or(0)) {
                 if path.starts_with(&root) {
                     let text = String::from_utf8(bytes).map_err(|_| format!("bad_utf8:{}", path.strip_prefix(&root).unwrap_or(&path).display()))?;
                     sources.insert(path, text);
