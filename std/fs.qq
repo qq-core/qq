@@ -1,5 +1,6 @@
 /// Streaming and positional file I/O, metadata, atomic writes and directory walking.
 
+import std/_owned_buf as owned
 import std/fs_ops
 import std/fs_at
 import std/fs_walk
@@ -393,14 +394,10 @@ make_exec(path str)!io uses io: fs_ops.ok_path(path)&&chmod_exec(path)==0 else i
 rename(old str,new str)!io uses io: fs_ops.ok_path(old)&&fs_ops.ok_path(new)&&sys_rename(old,new)==0 else io
 /// Removes an empty directory or returns `io` on failure.
 remove_dir(path str)!io uses io: fs_ops.remove_dir_impl(path)?
-_owned_raw(s str) str.Buf uses alloc:
- trust:
-  if s.len==0 { if s.ptr as uint!=0: free(s.ptr as *byte); return str.buf_new() }
-  str.Buf{ptr=s.ptr as *byte len=s.len cap=s.len}
 /// Resolves canonical absolute path into an owned `str.Buf`.
 real_path(path str) str.Buf!io uses io alloc:
  fs_ops.ok_path(path) else io
- _owned_raw(sys_realpath(path) else io)
+ owned.from_sys(sys_realpath(path) else io)
 /// Lists entries except `.` and `..`. Returns `io` past 1,000,000 entries or 16 MiB of packed names.
 /// On Linux and macOS each component is opened in order without following symlinks.
 /// Unknown entry types are checked relative to the opened directory without following links.
@@ -410,8 +407,8 @@ list_dir(path str) DirList!io uses io alloc:
   fd=fs_at.open_dir(path)?
   defer fs_at.close(fd)
   return list_dir_fd(fd)?
- _listing(_owned_raw(sys_read_dir(path) else io))
-pkg list_dir_fd(fd int) DirList!io uses io alloc: _listing(_owned_raw(fs_at.list_dir_fd(fd)?),fd)
+ _listing(owned.from_sys(sys_read_dir(path) else io))
+pkg list_dir_fd(fd int) DirList!io uses io alloc: _listing(owned.from_sys(fs_at.list_dir_fd(fd)?),fd)
 /// Creates `path` and any missing parent directories (depth capped at 128).
 mkdir_all(path str)!io uses io: fs_ops.mkdir_all_d(path,0)?
 /// Removes a named file, final symlink or directory tree up to 128 levels deep.

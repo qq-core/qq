@@ -1,5 +1,6 @@
 /// OS process, argument, environment, and monotonic clock helpers.
 
+import std/_owned_buf as owned
 import std/io
 import std/str
 import std/vec
@@ -38,9 +39,7 @@ args_all() vec.Vec<str> uses io alloc:
 
 /// Resolves the current directory into an owned `str.Buf` or returns `io`.
 cwd() str.Buf!io uses io alloc:
- s=sys_realpath(".") else io
- if s.len==0 { trust { if s.ptr as uint!=0: free(s.ptr as *byte) }; return str.buf_new() }
- trust { str.Buf{ptr=s.ptr as *byte len=s.len cap=s.len} }
+ owned.from_sys(sys_realpath(".") else io)
 
 /// Returns true when running on Windows (`OS == "Windows_NT"`).
 is_windows() bool uses io: env_or("OS","")=="Windows_NT"
@@ -125,12 +124,6 @@ _launch_cap(argv_s const []str,max_bytes uint,words []uint,out *[5]uint) int use
   for i,s in argv_s { words[i]=s.ptr as uint; words[n+i]=s.len }
   _capture_proc(words.ptr,&words[n],n,max_bytes,out)
 
-_adopt_buf(p,n uint) str.Buf uses alloc:
- if n==0:
-  trust { if p!=0: free(p as *byte) }
-  return str.buf_new()
- trust { str.Buf{ptr=p as *byte len=n cap=n} }
-
 /// Runs `argv_s` with explicit arguments (no shell expansion) and captures `stdout`, `stderr`, and exit code over pipes.
 /// The program name cannot start with `-`. Fails `exec` on invalid arguments or spawn failure, `limit` if either stream exceeds `max_bytes`, or `io` on capture setup failure.
 capture(argv_s const []str,max_bytes uint=16*1024*1024) Output!io|exec|limit uses io alloc:
@@ -145,7 +138,7 @@ capture(argv_s const []str,max_bytes uint=16*1024*1024) Output!io|exec|limit use
  if rc==-2: fail limit
  if rc==-3: fail io
  if rc!=0: fail exec
- Output{code=out[4] as int stdout=_adopt_buf(out[0],out[1]) stderr=_adopt_buf(out[2],out[3])}
+ Output{code=out[4] as int stdout=owned.adopt(out[0],out[1]) stderr=owned.adopt(out[2],out[3])}
 
 /// Runs `argv_s`, requires exit status `0` (else fails `exec`), and returns captured `stdout`.
 exec_output(argv_s const []str,max_bytes uint=16*1024*1024) str.Buf!io|exec|limit uses io alloc:
