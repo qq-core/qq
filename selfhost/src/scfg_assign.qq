@@ -244,3 +244,79 @@ pkg close_targets(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, sub
  ce=sm.ctx.exprs[op.origin_expr].a
  addressed=sm.ctx.exprs[ce].kind!=EK_FIELD && sm.ctx.exprs[subject].kind==EK_ADDROF
  selection(sm,cfg,&st.deps,op.place,keys,definite,true,ptr && !addressed)
+
+// A vector borrowed only while nonempty cannot have that loan on its empty arm.
+_length_guard(sm *Sema,cfg const *Scfg,key,block uint,empty bool) bool:
+ incoming=cfg.blocks[block].incoming
+ if incoming==0||incoming>cfg.ops.len: return false
+ edge=cfg.ops[incoming-1]
+ if edge.kind!=SC_EXIT||edge.subkind!=SC_BRANCH||edge.flags!=SC_GUARD: return false
+ if edge.target==edge.target2||edge.aux==NO: return false
+ yes=edge.target==block
+ id=edge.aux
+ // The last operand of a true conjunction or a false disjunction was evaluated.
+ while id<sm.ctx.exprs.len:
+  e=sm.ctx.exprs[id]
+  if e.kind!=EK_BINARY: return false
+  if (yes&&e.a==BO_LAND)||(!yes&&e.a==BO_LOR) {id=e.c;continue}
+  if !(e.a in BO_EQ,BO_NE)||((e.a==BO_EQ)==yes)!=empty: return false
+  lhs=sm.ctx.exprs[e.b];rhs=sm.ctx.exprs[e.c]
+  if lhs.kind!=EK_FIELD||lhs.s!="len"||rhs.kind!=EK_INT||rhs.ival!=0: return false
+  if sm.ctx.exprs[lhs.a].kind!=EK_IDENT||lhs.a>=sm.einfo.len: return false
+  b=sm.einfo[lhs.a]
+  return b.rk==RK_LOCAL&&local_root_key(sm,cfg.fn_id,b.r1)==key
+ false
+
+// Accept a fresh owner, one guarded replacement, length loads and one guarded slice.
+// Reject address-taking, other stores, transfers and receivers anywhere in the function.
+_only_slice(sm *Sema,cfg const *Scfg,key,current uint) uint:
+ for p in cfg.values: if root_key(cfg,p)==key: return NO
+ init=false;site=NO;i=0
+ while i<cfg.ops.len:
+  op=cfg.ops[i];i++
+  if root_key(cfg,op.dst)==key:
+   if op.kind!=SC_MOVE||op.subkind!=0||place_key(cfg,op.dst)!=key: return NO
+   if key_root_kind(root_key(cfg,op.src))!=SC_ROOT_TEMP: return NO
+   if i==current:
+    if !init: return NO
+   else:
+    if init||op.target!=0: return NO
+    init=true
+   continue
+  if root_key(cfg,op.place)!=key&&root_key(cfg,op.src)!=key: continue
+  if op.kind==SC_DROP&&op.subkind==0: continue
+  if !init||op.kind!=SC_COPY||op.place!=op.src||place_key(cfg,op.src)!=key||i>=cfg.ops.len: return NO
+  nxt=cfg.ops[i];i++
+  if op.block!=nxt.block||nxt.src!=op.dst||key_root_kind(root_key(cfg,nxt.dst))!=SC_ROOT_TEMP: return NO
+  if nxt.origin_expr>=sm.ctx.exprs.len: return NO
+  e=sm.ctx.exprs[nxt.origin_expr]
+  if e.a!=op.origin_expr: return NO
+  if e.kind==EK_FIELD&&nxt.kind==SC_COPY&&e.s=="len": continue
+  if e.kind!=EK_SLICE||nxt.kind!=SC_BORROW||e.b!=NO||e.c!=NO||site!=NO: return NO
+  if !_length_guard(sm,cfg,key,nxt.block,false): return NO
+  site=i-1
+ site
+
+_slice_loan(d ScfgDep,key uint) bool:
+ d.target==key&&d.kind==1&&(d.flags==0||d.flags==2)&&d.gen==0&&d.storage_place==0&&d.storage_tail==0
+
+pkg refine_empty_vector(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp):
+ if st.saturated||st.deps.len==0||cfg.ops.len>2048||op.target>=sm.tys.len: return
+ key=place_key(cfg,op.dst)
+ if key_root_kind(key)!=SC_ROOT_LOCAL||key!=key_root_only(key)||st.is_addressed(key): return
+ if sm.tys[op.target].kind!=K_STRUCT: return
+ elem=sm.vec_buf_elem(op.target)
+ if !scfg_sum_util.is_scalar_ty(sm,elem): return
+ if !_length_guard(sm,cfg,key,op.block,true): return
+ found=false
+ for d in st.deps: if _slice_loan(d,key) {found=true;break}
+ if !found: return
+ site=_only_slice(sm,cfg,key,st.current_op)
+ if site==NO: return
+ n=0
+ for i..st.deps.len:
+  d=st.deps[i]
+  if _slice_loan(d,key)&&same_site(d.origin,cfg.ops[site].span): continue
+  if n!=i: st.deps[n]=d
+  n++
+ st.deps.truncate(n)

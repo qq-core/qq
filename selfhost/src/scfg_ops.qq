@@ -263,8 +263,8 @@ pkg transfer_return(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, e
    return
   if _parameter_backing(sm,cfg.fn_id,d):
    emit_diag(out, SC_DIAG_VIEW_CLOSED as byte, cfg.fn_id, d.target, op.span, d.origin, op.span)
-
-pkg check_store(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc:
+pkg check_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,emit bool,out *Vec<ScfgDiag>) uses alloc:
+ if op.kind==SC_MOVE&&op.target!=0&&op.target!=NO: refine_empty_vector(sm,cfg,st,op)
  if !emit || st.trust_depth>0: return
  if op.target2!=0: emit_diag(out,SC_DIAG_DEFER_WRITE as byte,cfg.fn_id,place_key(cfg,op.dst),op.span,cfg.ops[op.target2-1].span,op.span)
  sk=place_key(cfg, op.src)

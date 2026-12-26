@@ -449,21 +449,21 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, old:
     }
 }
 
+mod guarded;
 #[cfg(test)]
 mod tests;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn pure_scalar_field_write(c: &Checked, cfg: &Scfg, op: ScfgOp) -> bool {
-    let Some(p) = cfg.places.get(op.dst as usize) else { return false };
-    if p.projection_len == 0 { return false; }
-    let Some(first) = cfg.projections.get(p.projection_start as usize) else { return false };
-    if first.kind != SC_PROJ_FIELD { return false; }
+    let Some(p) = cfg.places.get(op.dst as usize).filter(|p| p.projection_len != 0) else { return false };
+    if cfg.projections.get(p.projection_start as usize).is_none_or(|f| f.kind != SC_PROJ_FIELD) { return false; }
     let Some(last) = p.projection_start.checked_add(p.projection_len - 1)
         .and_then(|i| cfg.projections.get(i as usize)) else { return false };
     last.origin_expr != SC_NO && c.expr_ty.get(&ExprId(last.origin_expr)).is_some_and(|t| is_scalar_ty(c, *t))
 }
 
-pub(super) fn check_store(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+pub(super) fn check_store(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp,
+                          emit_it: bool, out: &mut Vec<Diag>) {
+    if op.kind == SC_MOVE && op.target != 0 && op.target != SC_NO { guarded::refine(c, cfg, st, op); }
     if !emit_it || st.trust != 0 { return; }
     if op.target2 != 0 { solve_run::defer_write(cfg, op, out); }
     let sk = place_key(cfg, op.src); if sk == u64::MAX { return; }

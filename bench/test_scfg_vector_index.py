@@ -11,6 +11,38 @@ from test_scfg_cutover_gate import check
 
 
 def cases():
+    guarded = """import std/vec
+f(b bool) uses alloc:
+ v=vec.new<uint>()
+ base uint[1]
+ view const []uint=base[..]
+ for i..2:
+  if b&&v.len==0: v=vec.from([1])
+  if v.len!=0: view=v[..]
+ _=view.len
+"""
+    yield "length_guard", guarded, "guarded"
+    yield "replace_nonempty", guarded.replace("b&&v.len==0", "b"), "write"
+    yield "slice_empty", guarded.replace("v.len!=0", "b||v.len!=0"), "write"
+    yield "other_length", guarded.replace("b&&v.len==0", "b&&base.len==0"), "write"
+    yield "clear_guarded", guarded.replace(" _=view", " v.clear()\n _=view"), "write"
+    alias = guarded.replace("  if b", "  alias=&v\n  alias.clear()\n  if b")
+    yield "alias_guarded", alias, "write"
+    mixed = guarded.replace("base uint[1]", "base=vec.from([1])")
+    yield "borrowed_elsewhere", mixed.replace(" _=view", " base.clear()\n _=view"), "write"
+    inside = guarded.replace(" v=vec.new<uint>()\n", "").replace("  if b", "  v=vec.new<uint>()\n  if b")
+    yield "loop_owner", inside, "write"
+    loop = """import std/vec
+f(src []uint,b bool) uses alloc:
+ v=vec.from<uint>(src)
+ x=src
+ while v.len!=0:
+  x=v[..]
+ v=vec.from<uint>(src)
+ _=x.len
+"""
+    yield "loop_empty_exit", loop, "guarded"
+    yield "loop_break_exit", loop.replace("  x=v[..]", "  x=v[..]\n  if b: break"), "write"
     prefix = """import std/vec
 f(s str) uses alloc:
  v=vec.new<str>()
