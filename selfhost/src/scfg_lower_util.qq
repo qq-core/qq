@@ -126,15 +126,44 @@ pkg expr_op(w *LowerWalk, kind byte, sub, eid, dst, src, place, aux, target, tar
 pkg stmt_op(w *LowerWalk, kind byte, sub, sid, dst, src, place, aux, target, target2 uint, flags byte) uses alloc:
  st=w.sm.ctx.stmts[sid]; record_op(w,kind,sub,stmt_origin(w.sm,sid),st.file,st.line,st.col,0,dst,src,place,aux,target,target2,flags)
 
-// Keep both arms in the IR. Only the feasible edge of a literal reaches the solver.
-// A short-circuit probe takes its first edge to evaluate the right operand.
-pkg test_branch(w *LowerWalk,site,cond,src,first,other uint,stmt bool=false,logical bool=false) uses alloc:
- if cond<w.sm.ctx.exprs.len&&w.sm.ctx.exprs[cond].kind==EK_BOOL:
+// Finish a scalar condition before either arm without dropping earlier operands.
+pkg finish_condition(w *LowerWalk,eid,mark uint,v Lowered) Lowered uses alloc:
+ if w.temp_drops.len>mark&&eid<w.sm.einfo.len&&scfg_sum_util.is_scalar_ty(w.sm,w.sm.einfo[eid].ty):
+  base=w.temp_base;w.temp_base=mark;ex=w.sm.ctx.exprs[eid]
+  flush_temp_drops(w,ex.file,ex.line,ex.col)
+  w.temp_base=base
+ v
+
+// A cast of a named condition still transfers only on the binding arm.
+pkg take_binding(w *LowerWalk,eid uint) bool: eid<w.sm.ctx.exprs.len&&w.sm.ctx.exprs[eid].kind!=EK_CAST
+
+// Carry the result with its place so nested conditions never rescan their operands.
+pkg struct Lowered: place uint,truth ?bool
+
+// A decisive RHS fixes the result even when the LHS can skip it.
+pkg logical_truth(left,right ?bool,on bool) ?bool:
+ if a=left: return if a==on: right else: left
+ if b=right:
+  if b!=on: return right
+ none
+
+// Keep both arms in the IR. Only a possible successor reaches the solver.
+pkg test_branch(w *LowerWalk,site,cond uint,v Lowered,first,other uint,stmt bool=false,logical bool=false) uses alloc:
+ if value=v.truth:
   on=!logical||w.sm.ctx.exprs[site].a==BO_LAND
-  if w.sm.ctx.exprs[cond].flag==on: other=first else: first=other
- if stmt: stmt_op(w,SC_EXIT,SC_BRANCH,site,NO,src,NO,cond,first,other,SC_GUARD)
- elif logical: expr_op(w,SC_EXIT,SC_BRANCH,site,NO,src,NO,0,first,other,0)
- else: expr_op(w,SC_EXIT,SC_BRANCH,site,NO,src,NO,cond,first,other,SC_GUARD)
+  if value==on: other=first else: first=other
+ if stmt: stmt_op(w,SC_EXIT,SC_BRANCH,site,NO,v.place,NO,cond,first,other,SC_GUARD)
+ elif logical: expr_op(w,SC_EXIT,SC_BRANCH,site,NO,v.place,NO,0,first,other,0)
+ else: expr_op(w,SC_EXIT,SC_BRANCH,site,NO,v.place,NO,cond,first,other,SC_GUARD)
+
+pkg enter_if_arm(w *LowerWalk,origin,cond uint,v Lowered,yes,no,i uint,bind bool,elif_arm bool=false) uint uses alloc:
+ test_branch(w,if bind: cond else: origin,cond,v,yes,no)
+ skipped=enter_arm(w,yes)
+ if bind:
+  if elif_arm:
+   if i<w.sm.elif_var.len: bind_opt(w,w.sm.elif_var[i],w.sm.elif_ty[i],cond,v.place)
+  elif i<w.sm.if_var.len: bind_opt(w,w.sm.if_var[i],w.sm.if_ty[i],cond,v.place)
+ skipped
 
 // Unevaluated arms still lower, but cannot schedule temporary cleanup at the join.
 // Keep the first skipped else across all the remaining conditions.

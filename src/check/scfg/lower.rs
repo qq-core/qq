@@ -1,6 +1,7 @@
 //! AST evaluation order and exit edges. Every operation has a source site.
 use super::*;
-use crate::ast::{FPart, GuardAction};
+use control::Lowered;
+use crate::ast::{FPart, GuardAction, UnOp};
 use crate::check::stmt::IfParts;
 mod control;
 mod local_read;
@@ -14,7 +15,11 @@ impl<'a> Walker<'a> {
     pub(super) fn input(&mut self, id: ExprId, take: bool) -> u32 { self.value(id, take, false, false) }
 
     fn value(&mut self, id: ExprId, take: bool, returning: bool, callback: bool) -> u32 {
-        if self.cfg.failed || self.depth >= 512 { self.cfg.failed = true; return SC_NO; }
+        self.lower(id, take, returning, callback).place
+    }
+
+    fn lower(&mut self, id: ExprId, take: bool, returning: bool, callback: bool) -> Lowered {
+        if self.cfg.failed || self.depth >= 512 { self.cfg.failed = true; return Lowered::unknown(SC_NO); }
         self.depth += 1;
         let e = self.expr(id);
         self.cfg.expr_seen |= 1 << expr_kind(e);
@@ -23,17 +28,19 @@ impl<'a> Walker<'a> {
         let val = self.eval(id, e, dst, take, returning, callback);
         if matches!(e, Expr::StructLit { .. } | Expr::ArrayLit(_) | Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. }
             | Expr::Catch { .. } | Expr::Try(_) | Expr::Coalesce { .. }) {
-            self.add_temp_drop(id, val);
+            self.add_temp_drop(id, val.place);
         }
         self.depth -= 1;
         val
     }
 
-    fn eval(&mut self, id: ExprId, e: &'a Expr, dst: u32, take: bool, returning: bool, callback: bool) -> u32 {
+    fn eval(&mut self, id: ExprId, e: &'a Expr, dst: u32, take: bool, returning: bool, callback: bool) -> Lowered {
+        let mut truth = None;
         let out = Tail { dst, origin: Some(id), take, returning };
         let assign = op(SC_ASSIGN).data(dst, SC_NO, SC_NO);
         let mut operation = match *e {
-            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_)
+            Expr::Bool(value) => { truth = Some(value); assign }
+            Expr::Int(_) | Expr::Float(_) | Expr::Char(_) | Expr::Str(_)
             | Expr::None | Expr::DotIdent(_) => assign,
             Expr::Ident(_) => {
                 let src = self.place(id);
@@ -43,23 +50,15 @@ impl<'a> Walker<'a> {
             | Expr::GenericRef { base: inner, .. } => {
                 let recv = matches!(e, Expr::Field { .. }) && (callback || self.callback_field(id));
                 let selected = if matches!(e, Expr::Field { .. }) { self.scalar_field(id, inner) } else { None };
-                let a = selected.unwrap_or_else(|| self.value(inner, false, false, recv));
+                let a = selected.map_or_else(|| self.lower(inner, false, false, recv), Lowered::unknown);
+                if matches!(e, Expr::Unary { op: UnOp::Not, .. }) { truth = a.truth.map(|v| !v); }
                 let p = selected.unwrap_or_else(|| if matches!(e, Expr::Deref(_) | Expr::Field { .. }) { self.place(id) } else { SC_NO });
-                op(SC_COPY).sub(self.scalar(id)).data(dst, a, p)
+                op(SC_COPY).sub(self.scalar(id)).data(dst, a.place, p)
             }
             Expr::Binary { op: bin, lhs, rhs } => {
+                if matches!(bin, BinOp::LogAnd | BinOp::LogOr) { return self.logical(id, dst, bin, lhs, rhs); }
                 let a = self.expr_value(lhs);
-                let b = if matches!(bin, BinOp::LogAnd | BinOp::LogOr) {
-                    let rhs_block = self.cfg.new_block();
-                    let join = self.cfg.new_block();
-                    let probe = self.probe(lhs, rhs_block, join, bin == BinOp::LogAnd);
-                    self.expr_op(id, probe.data(SC_NO, a, SC_NO));
-                    let skipped = self.enter_arm(rhs_block);
-                    let v = self.expr_value(rhs);
-                    self.finish_arm(skipped, join, id);
-                    self.block = join;
-                    v
-                } else { self.expr_value(rhs) };
+                let b = self.expr_value(rhs);
                 assign.sub(bin_code(bin)).data(dst, a, b)
             }
             Expr::ChainedCmp { ref vals, ref ops } => {
@@ -73,7 +72,7 @@ impl<'a> Walker<'a> {
                 for &x in items { b = self.expr_value(x); }
                 assign.data(dst, a, b).targets(items.len() as u32, 0)
             }
-            Expr::Call { callee, ref args, .. } => return self.call(id, callee, args),
+            Expr::Call { callee, ref args, .. } => return Lowered::unknown(self.call(id, callee, args)),
             Expr::Index { base, idx, .. } => {
                 let a = self.value(base, false, false, callback);
                 let b = self.expr_value(idx);
@@ -118,15 +117,15 @@ impl<'a> Walker<'a> {
             }
             Expr::IfExpr { ref cond_bind, cond, ref then_body, ref elifs, ref else_body } => {
                 self.if_else(id, IfParts { cond_bind, cond, then_body, elifs, else_body }, Some(out));
-                return dst;
+                return Lowered::unknown(dst);
             }
             Expr::MatchExpr { scrut, ref arms } => {
                 self.match_arms(Ok(id), scrut, arms, Some(out));
-                return dst;
+                return Lowered::unknown(dst);
             }
             Expr::Catch { inner, ref arms, .. } => {
                 self.arms(Ok(id), inner, arms.iter().map(|a| (a.body.as_slice(), None)), control::Dispatch::Catch, Some(out));
-                return dst;
+                return Lowered::unknown(dst);
             }
             Expr::Try(inner) | Expr::Coalesce { lhs: inner, .. } => {
                 let a = self.operand(inner, take, false);
@@ -148,13 +147,13 @@ impl<'a> Walker<'a> {
                     self.expr_goto(join, id);
                 }
                 self.block = join;
-                return dst;
+                return Lowered::unknown(dst);
             }
             Expr::Trust { ref body, .. } => {
                 self.expr_op(id, op(SC_TRUST).sub(SC_TRUST_ENTER).targets(body.len() as u32, 0));
                 self.tail(body, Some(out));
                 if !self.closed() { self.expr_op(id, op(SC_TRUST).sub(SC_TRUST_EXIT)); }
-                return dst;
+                return Lowered::unknown(dst);
             }
             Expr::Lambda { ref params, .. } => {
                 self.lambda_captures(id, dst);
@@ -177,7 +176,7 @@ impl<'a> Walker<'a> {
         {
             self.expr_op(id, op(SC_CHECK_SEND).sub(1).aux(id.0));
         }
-        dst
+        Lowered { place: dst, truth }
     }
 
     fn tail(&mut self, body: &'a [StmtId], output: Option<Tail>) {
@@ -200,10 +199,10 @@ impl<'a> Walker<'a> {
         let mut no = self.cfg.new_block();
         let join = self.cfg.new_block();
         let site = if parts.cond_bind.is_some() { parts.cond } else { origin };
-        self.expr_op(site, self.guard(parts.cond, cond, yes, no));
+        self.expr_op(site, cond.guard(parts.cond, yes, no));
         let skipped = self.enter_arm(yes);
         let mark = self.mark();
-        self.bind_opt(parts.cond_bind.as_deref(), parts.cond, cond);
+        self.bind_opt(parts.cond_bind.as_deref(), parts.cond, cond.place);
         self.tail(parts.then_body, output);
         self.leave_scope(mark, self.span(parts.cond));
         self.finish_arm(skipped, join, origin);
@@ -212,10 +211,10 @@ impl<'a> Walker<'a> {
             no = if i + 1 < parts.elifs.len() || !parts.else_body.is_empty() { self.cfg.new_block() } else { join };
             let val = self.optional_value(*c, bind.is_some());
             let yes = self.cfg.new_block();
-            self.expr_op(if bind.is_some() { *c } else { origin }, self.guard(*c, val, yes, no));
+            self.expr_op(if bind.is_some() { *c } else { origin }, val.guard(*c, yes, no));
             let skipped = self.enter_arm(yes);
             let mark = self.mark();
-            self.bind_opt(bind.as_deref(), *c, val);
+            self.bind_opt(bind.as_deref(), *c, val.place);
             self.tail(body, output);
             self.leave_scope(mark, self.span(*c));
             self.finish_arm(skipped, join, origin);
@@ -330,11 +329,12 @@ impl<'a> Walker<'a> {
                 };
                 let dst = self.temp();
                 self.stmt_op(sid, op(SC_CALL).sub(sub).data(dst, lo, SC_NO).aux(hi));
-                dst
+                Lowered::unknown(dst)
             }
         };
-        let branch = if let Loop::While(e, _) = kind { self.guard(e, cond, body_bb, done) }
-            else { jump(body_bb, done).data(SC_NO, cond, SC_NO) };
+        let branch = if let Loop::While(e, _) = kind { cond.guard(e, body_bb, done) }
+            else { jump(body_bb, done).data(SC_NO, cond.place, SC_NO) };
+        let cond = cond.place;
         self.stmt_op(sid, branch);
         self.loops.push(LoopMark { brk: done, cont: head, mark });
         self.block = body_bb;
@@ -350,11 +350,11 @@ impl<'a> Walker<'a> {
         }
         self.flush(span, cond);
         if let Some(f) = filter {
-            let v = self.expr_value(f);
+            let v = self.test_value(f);
             let pass = self.cfg.new_block();
             let skip = self.cfg.new_block();
             self.flush(span, SC_NO);
-            self.stmt_op(sid, self.guard(f, v, pass, skip));
+            self.stmt_op(sid, v.guard(f, pass, skip));
             self.block = skip;
             self.goto(head, None, span);
             self.block = pass;
@@ -412,10 +412,10 @@ impl<'a> Walker<'a> {
             Stmt::Return(e) => self.finish(Some(id), e, false),
             Stmt::Fail(_) => self.finish(Some(id), self.c.program.arena.fail_payloads.get(&id).copied(), true),
             Stmt::Guard { cond, ref action } => {
-                let v = self.expr_value(cond);
+                let v = self.condition(cond);
                 let pass = self.cfg.new_block();
                 let exit = self.cfg.new_block();
-                self.stmt_op(id, self.guard(cond, v, pass, exit));
+                self.stmt_op(id, v.guard(cond, pass, exit));
                 self.block = exit;
                 match *action {
                     GuardAction::Return(e) => self.finish(Some(id), e, false),

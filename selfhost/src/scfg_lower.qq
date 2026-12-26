@@ -100,12 +100,16 @@ _operand(w *LowerWalk, eid uint, take bool, returning bool=false) uint uses allo
  val
 
 _expr(w *LowerWalk, eid uint, take bool=false, returning bool=false, callback bool=false) uint uses alloc mem io:
- if eid==NO || eid>=w.sm.ctx.exprs.len || w.depth>=512 { w.cfg.failed=true; return NO }
+ _value(w,eid,take,returning,callback).place
+
+_value(w *LowerWalk,eid uint,take bool=false,returning bool=false,callback bool=false) Lowered uses alloc mem io:
+ if eid==NO||eid>=w.sm.ctx.exprs.len||w.depth>=512 {w.cfg.failed=true;return Lowered{place=NO}}
  w.depth++; ex=w.sm.ctx.exprs[eid]; k=ex.kind; w.cfg.cover_expr(k)
  if callback && computed_receiver(w.sm,eid): take=true
- dst=mk_temp(w); a=NO; b=NO
+ dst=mk_temp(w);a=NO;b=NO;truth ?bool=none
  match k:
   EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR,EK_NONE,EK_DOTIDENT:
+   if k==EK_BOOL: truth=ex.flag
    expr_op(w,SC_ASSIGN,0,eid,dst,NO,NO,0,0,0,0)
   EK_IDENT:
    src=lower_place(w,eid); usage=projection_use(w,eid,src,take,returning)
@@ -113,18 +117,21 @@ _expr(w *LowerWalk, eid uint, take bool=false, returning bool=false, callback bo
    if eid<w.sm.einfo.len && w.sm.einfo[eid].rk==RK_FNVAL: expr_op(w,SC_CHECK_SEND,1,eid,NO,NO,NO,eid,0,0,0)
   EK_UNARY,EK_DEREF,EK_FIELD,EK_GENERIC_REF:
    selected=if k==EK_FIELD: scalar_field_place(w,eid) else: NO
-   a=if selected!=NO: selected else: _expr(w,if k==EK_UNARY: ex.b else: ex.a,callback=k==EK_FIELD && (callback || callback_field(w.sm,eid)))
+   recv=k==EK_FIELD&&(callback||callback_field(w.sm,eid))
+   arg=if selected!=NO: Lowered{place=selected} else: _value(w,if k==EK_UNARY: ex.b else: ex.a,callback=recv)
+   if k==EK_UNARY&&ex.a==UO_NOT {if value=arg.truth: truth=!value}
    pl=if selected!=NO: selected elif k in EK_DEREF,EK_FIELD: lower_place(w,eid) else: NO
-   copy_projection(w,eid,dst,a,pl,take,returning)
+   copy_projection(w,eid,dst,arg.place,pl,take,returning)
    if k in EK_FIELD,EK_GENERIC_REF && eid<w.sm.einfo.len && w.sm.einfo[eid].rk==RK_FNVAL: expr_op(w,SC_CHECK_SEND,1,eid,NO,NO,NO,eid,0,0,0)
   EK_BINARY:
+   left Lowered;right Lowered
    if ex.a in BO_LAND,BO_LOR:
-    a=_expr(w,ex.b); rhs=new_block(w); join=new_block(w)
-    test_branch(w,eid,ex.b,a,rhs,join,logical=true)
-    skipped=enter_arm(w,rhs);b=_expr(w,ex.c);finish_arm(w,skipped,join,eid)
-    w.block=join; expr_op(w,SC_ASSIGN,ex.a,eid,dst,a,b,0,0,0,0)
-   else:
-    a=_expr(w,ex.b); b=_expr(w,ex.c); expr_op(w,SC_ASSIGN,ex.a,eid,dst,a,b,0,0,0,0)
+    left=_optional_value(w,ex.b,false);rhs=new_block(w);join=new_block(w)
+    test_branch(w,eid,ex.b,left,rhs,join,logical=true);skipped=enter_arm(w,rhs)
+    right=_optional_value(w,ex.c,false);finish_arm(w,skipped,join,eid);w.block=join
+    truth=logical_truth(left.truth,right.truth,ex.a==BO_LAND)
+   else {left=_value(w,ex.b);right=_value(w,ex.c)}
+   expr_op(w,SC_ASSIGN,ex.a,eid,dst,left.place,right.place,0,0,0,0)
   EK_CHAINED:
    for i..ex.b: a=_expr(w,w.sm.ctx.ids[ex.a+i])
    expr_op(w,SC_ASSIGN,0,eid,dst,a,NO,ex.c,ex.d,0,0)
@@ -194,7 +201,7 @@ _expr(w *LowerWalk, eid uint, take bool=false, returning bool=false, callback bo
    w.temp_drops.push(TempDrop{eid dst})
   _: w.cfg.failed=true
  if k in EK_STRUCT,EK_ARRAY,EK_IF,EK_MATCH,EK_TRUST,EK_TRY,EK_CATCH,EK_COALESCE: add_temp_drop(w,eid,dst)
- w.depth--; dst
+ w.depth--;Lowered{dst truth}
 
 _cleanup(w *LowerWalk, dm, lm uint, origin, file, line, col uint, skip_p uint=NO, pop bool=true) uses alloc mem io:
  // Run defers LIFO, truncating temporarily while running each defer body so an early return/break/fail inside a defer cannot re-enter itself.
@@ -225,36 +232,31 @@ _return(w *LowerWalk, sid, eid, mode uint) uses alloc mem io:
  stmt_op(w,SC_EXIT,SC_RETURN,sid,NO,v,NO,0,0,0,mode as byte)
  w.cfg.blocks[w.block].closed=true
 
-// A cast of a named condition still transfers only on the binding arm.
-_binding_value(w *LowerWalk, eid uint, bind bool) uint uses alloc mem io:
- _expr(w,eid,bind && eid<w.sm.ctx.exprs.len && w.sm.ctx.exprs[eid].kind!=EK_CAST)
-
 // Resolve a named optional before a binding such as "if x=x" shadows it.
-_optional_value(w *LowerWalk, eid uint, bind bool) uint uses alloc mem io:
- if !bind || eid>=w.sm.einfo.len: return _expr(w,eid)
+_optional_value(w *LowerWalk,eid uint,bind bool) Lowered uses alloc mem io:
+ if !bind||eid>=w.sm.einfo.len||is_scalar_ty(w.sm,w.sm.einfo[eid].ty):
+  mark=w.temp_drops.len;v=_value(w,eid);return finish_condition(w,eid,mark,v)
  ty=w.sm.einfo[eid].ty
  moving=ty<w.sm.tys.len && w.sm.tys[ty].kind==K_OPT && is_move_ty(w.sm,ty)
  src=if moving: binding_base(w,eid,ty) else: eid
- val=_binding_value(w,src,!borrowed_optional(w,eid))
- if moving && !w.cfg.failed && w.sm.einfo[src].rk==RK_LOCAL: lower_place(w,src) else: val
+ val=_value(w,src,!borrowed_optional(w,eid)&&take_binding(w,src))
+ if moving&&!w.cfg.failed&&w.sm.einfo[src].rk==RK_LOCAL: Lowered{place=lower_place(w,src)} else: val
 
 // Statement and expression branches can both be the value of an enclosing block.
 _if(w *LowerWalk, id, origin, dst, eid uint, take bool, returning bool=false) uses alloc mem io:
  d=w.sm.ctx.ifs[id]; cond=_optional_value(w,d.cond,d.has_bind)
  yes=new_block(w); no=new_block(w); join=new_block(w)
- test_branch(w,if d.has_bind: d.cond else: origin,d.cond,cond,yes,no)
- skipped=enter_arm(w,yes);dm=w.defers.len;lm=w.locals.len
- if d.has_bind && id<w.sm.if_var.len: bind_opt(w,w.sm.if_var[id],w.sm.if_ty[id],d.cond,cond)
+ dm=w.defers.len;lm=w.locals.len
+ skipped=enter_if_arm(w,origin,d.cond,cond,yes,no,id,d.has_bind)
  _tail_copy(w,d.th_s,d.th_n,dst,eid,take,returning); _leave_scope(w,dm,lm,cond=d.cond)
  finish_arm(w,skipped,join,origin)
  skipped_else=enter_arm(w,no)
  for i..d.el_n:
-  el=w.sm.ctx.elifs[d.el_s+i]
+  j=d.el_s+i;el=w.sm.ctx.elifs[j]
   nxt=if i+1<d.el_n || d.eb_n>0: new_block(w) else: join
   ec=_optional_value(w,el.cond,el.has_bind); body=new_block(w)
-  test_branch(w,if el.has_bind: el.cond else: origin,el.cond,ec,body,nxt)
-  skipped=enter_arm(w,body);dm=w.defers.len;lm=w.locals.len
-  if el.has_bind && d.el_s+i<w.sm.elif_var.len: bind_opt(w,w.sm.elif_var[d.el_s+i],w.sm.elif_ty[d.el_s+i],el.cond,ec)
+  dm=w.defers.len;lm=w.locals.len
+  skipped=enter_if_arm(w,origin,el.cond,ec,body,nxt,j,el.has_bind,elif_arm=true)
   _tail_copy(w,el.b_s,el.b_n,dst,eid,take,returning); _leave_scope(w,dm,lm,cond=el.cond)
   finish_arm(w,skipped,join,origin)
   skipped_else=enter_arm(w,nxt,skipped_else)
@@ -266,7 +268,7 @@ _match(w *LowerWalk, scrut,s,n,dst,eid,sid uint, take bool, returning bool=false
  ty=if scrut<w.sm.einfo.len: w.sm.einfo[scrut].ty else: NO
  owned=ty<w.sm.tys.len && w.sm.tys[ty].kind==K_ENUM && is_move_ty(w.sm,ty)
  base=match_base(w,scrut,ty,owned)
- scr=if base==NO: _binding_value(w,scrut,true) else: _expr(w,base)
+ scr=if base==NO: _expr(w,scrut,take_binding(w,scrut)) else: _expr(w,base)
  input=match_input(w,base,scr,owned && n>0); source=input.source
  join=new_block(w); probe_blk=w.block
  for i..n:
@@ -287,25 +289,25 @@ _match(w *LowerWalk, scrut,s,n,dst,eid,sid uint, take bool, returning bool=false
 _loop(w *LowerWalk, sid uint, cond_e, seed, range_hi, body_s, body_n, filter_e, mode uint) uses alloc mem io:
  st=w.sm.ctx.stmts[sid]; head=new_block(w); body=new_block(w); done=new_block(w)
  stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,NO,NO,0,head,head,0)
- dm=w.defers.len; lm=w.locals.len; w.block=head; cond=NO
+ dm=w.defers.len;lm=w.locals.len;w.block=head;cond Lowered
  if mode==0: cond=_optional_value(w,cond_e,st.flag)
- else { cond=mk_temp(w); stmt_op(w,SC_CALL,if mode==1: 5 else: 4,sid,cond,seed,NO,range_hi,0,0,0) }
+ else {cond.place=mk_temp(w);stmt_op(w,SC_CALL,if mode==1: 5 else: 4,sid,cond.place,seed,NO,range_hi,0,0,0)}
  if mode==0: test_branch(w,sid,cond_e,cond,body,done,stmt=true)
- else: stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,cond,NO,0,body,done,0)
+ else: stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,cond.place,NO,0,body,done,0)
  w.loops.push(LoopEntry{brk=done cont=head defer_mark=dm local_mark=lm})
  w.block=body
  if mode==0 && st.flag && sid<w.sm.sinfo.len:
   si=w.sm.sinfo[sid]
-  bind_opt(w,si.var_id,si.var_ty,cond_e,cond)
+  bind_opt(w,si.var_id,si.var_ty,cond_e,cond.place)
  elif mode==2 && sid<w.sm.sinfo.len:
   si=w.sm.sinfo[sid]
   if si.var_id!=NO:
    p=mk_root(w,SC_ROOT_LOCAL,si.var_id,0)
    w.locals.push(LocalEntry{place=p ty=si.var_ty stmt=sid})
-   stmt_op(w,SC_COPY,0,sid,p,cond,NO,0,0,0,0)
- if w.temp_drops.len>0: flush_temp_drops(w,st.file,st.line,st.col,cond)
+   stmt_op(w,SC_COPY,0,sid,p,cond.place,NO,0,0,0,0)
+ if w.temp_drops.len>0: flush_temp_drops(w,st.file,st.line,st.col,cond.place)
  if filter_e!=NO:
-  fv=_expr(w,filter_e); pass=new_block(w); skip=new_block(w)
+  fv=_value(w,filter_e);pass=new_block(w);skip=new_block(w)
   if w.temp_drops.len>0: flush_temp_drops(w,st.file,st.line,st.col,NO)
   test_branch(w,sid,filter_e,fv,pass,skip,stmt=true)
   w.block=skip; goto_blk(w,head,NO,st.file,st.line,st.col); w.block=pass
@@ -391,7 +393,7 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
   SK_RETURN: _return(w,sid,st.a,0)
   SK_FAIL: _return(w,sid,st.a,1)
   SK_GUARD:
-   v=_expr(w,st.a); pass=new_block(w); exit=new_block(w)
+   v=_optional_value(w,st.a,false);pass=new_block(w);exit=new_block(w)
    test_branch(w,sid,st.a,v,pass,exit,stmt=true);w.block=exit
    if st.b==GK_RETURN: _return(w,sid,st.c,0)
    elif st.b in GK_BREAK,GK_CONT: _loop_jump(w,sid,st.b==GK_BREAK)

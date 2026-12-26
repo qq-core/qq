@@ -220,6 +220,63 @@ cleanup(b bool) uses state:
  _=*p
 """, [("E123", line, 4) for line in (12, 13, 14, 16)] + [("E122", 23, 23), ("E130", 31, 30), ("E130", 41, 40)]
 
+    # A known result can skip the next operand without skipping a move or cleanup on the way.
+    yield "compound_guards", """struct Owner: n uint
+Owner.close(): n=0
+consume(x Owner) bool: x.n!=0
+guarded(x Owner,b bool):
+ x.close()
+ if !true||b&&false: _=x.n
+ elif !(!b&&false): _=b
+ else: _=x.n
+ _=(b||true)||x.n==0
+ _=(b&&false)&&x.n==0
+ _=!b&&x.n==0
+ _=b||false||x.n==0
+ while !(b||true): _=x.n
+ for i..2 if b&&!true: _=x.n
+ while b||true {b else break}
+ _=x.n
+ b&&false else return
+ _=x.n
+left(x Owner):
+ if consume(x)&&false: _=x.n
+ _=x.n
+right(x Owner,b bool):
+ _=b&&consume(x)||true
+ _=x.n
+mut g=0
+struct Temp: n uint
+Temp.close() uses state: g+=1
+cleanup(b bool) uses state:
+ p=&g
+ _=(b||!false)||Temp{1}.n==0
+ _=if b&&!true: Temp{1}.n else: 0
+ _=*p
+ _=Temp{1}.n==0&&false
+ _=*p
+loop_test() uses state:
+ p=&g
+ while b=Temp{1}.n==0&&false: break
+ _=*p
+guard_test() uses state:
+ p=&g
+ Temp{1}.n==0||true else return
+ _=*p
+arm_test() uses state:
+ p=&g
+ if Temp{1}.n==0||true: _=*p
+right_read() uses state:
+ p=&g
+ _=(Temp{1}.n==0&&false)||*p==0
+scalar_read() uses state:
+ p=&g
+ _=Temp{1}.n&&*p==0
+""", [("E123", line, 5) for line in (11, 12, 16)] + [
+        ("E123", 21, 20), ("E123", 24, 23), ("E130", 34, 33),
+        ("E130", 38, 37), ("E130", 42, 41), ("E130", 45, 45), ("E130", 48, 48), ("E130", 51, 51),
+    ]
+
     yield "optional_cast", """struct Leaf: n uint
 Leaf.close(): _=n
 struct Box: item ?Leaf

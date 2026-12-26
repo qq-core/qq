@@ -20,17 +20,47 @@ pub(super) fn binding(dst: u32, src: u32, moving: bool) -> ScfgOp {
     if moving { op(SC_MOVE).data(dst, src, dst) } else { op(SC_COPY).data(dst, src, SC_NO) }
 }
 
-impl<'a> Walker<'a> {
-    // Keep lowering both arms for source coverage. A literal can reach only one
-    // successor. Short-circuit probes take their first edge to evaluate the RHS.
-    pub(super) fn probe(&self, test: ExprId, first: u32, other: u32, on: bool) -> ScfgOp {
-        let Expr::Bool(value) = *self.expr(test) else { return jump(first, other) };
-        let target = if value == on { first } else { other };
-        jump(target, target)
+// Carry the result with its place so nested conditions never rescan their operands.
+#[derive(Clone, Copy)]
+pub(super) struct Lowered {
+    pub(super) place: u32,
+    pub(super) truth: Option<bool>,
+}
+
+impl Lowered {
+    pub(super) fn unknown(place: u32) -> Self { Self { place, truth: None } }
+
+    // Preserve both arms in the IR. Only a possible successor reaches the solver.
+    fn probe(self, first: u32, other: u32, on: bool) -> ScfgOp {
+        let branch = if let Some(value) = self.truth {
+            let target = if value == on { first } else { other };
+            jump(target, target)
+        } else { jump(first, other) };
+        branch.data(SC_NO, self.place, SC_NO)
     }
 
-    pub(super) fn guard(&self, test: ExprId, src: u32, yes: u32, no: u32) -> ScfgOp {
-        self.probe(test, yes, no, true).guard(test).data(SC_NO, src, SC_NO)
+    pub(super) fn guard(self, test: ExprId, yes: u32, no: u32) -> ScfgOp {
+        self.probe(yes, no, true).guard(test)
+    }
+}
+
+impl<'a> Walker<'a> {
+    pub(super) fn test_value(&mut self, id: ExprId) -> Lowered { self.lower(id, false, false, false) }
+
+    pub(super) fn logical(&mut self, id: ExprId, dst: u32, bin: BinOp, lhs: ExprId, rhs: ExprId) -> Lowered {
+        let a = self.condition(lhs);
+        let rhs_block = self.cfg.new_block();
+        let join = self.cfg.new_block();
+        let on = bin == BinOp::LogAnd;
+        self.expr_op(id, a.probe(rhs_block, join, on));
+        let skipped = self.enter_arm(rhs_block);
+        let b = self.condition(rhs);
+        self.finish_arm(skipped, join, id);
+        self.block = join;
+        self.expr_op(id, op(SC_ASSIGN).sub(bin_code(bin)).data(dst, a.place, b.place));
+        // A decisive RHS fixes the result even when the LHS can skip it.
+        let truth = if a.truth == Some(on) || b.truth == Some(!on) { b.truth } else { a.truth };
+        Lowered { place: dst, truth }
     }
 
     // These private arms have no other predecessors. Keep their operations for
@@ -159,8 +189,8 @@ impl<'a> Walker<'a> {
     }
 
     // A cast of a named condition still transfers only on the binding arm.
-    pub(super) fn binding_value(&mut self, id: ExprId, bind: bool) -> u32 {
-        self.input(id, bind && !matches!(self.expr(id), Expr::Cast { .. }))
+    pub(super) fn binding_value(&mut self, id: ExprId, bind: bool) -> Lowered {
+        self.lower(id, bind && !matches!(self.expr(id), Expr::Cast { .. }), false, false)
     }
 
     // Identity casts preserve the place that supplies a payload.
@@ -172,15 +202,32 @@ impl<'a> Walker<'a> {
         id
     }
 
+    fn scalar_test(&self, ty: TyId) -> bool {
+        matches!(self.c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
+    }
+
+    // Finish a scalar condition before either arm. An enclosing expression's
+    // earlier operands still need their own cleanup on success or propagation.
+    pub(super) fn condition(&mut self, id: ExprId) -> Lowered {
+        let mark = self.temp_drops.len();
+        let value = self.test_value(id);
+        if self.temp_drops.len() > mark && self.scalar_test(self.c.ty_of(id)) {
+            let base = std::mem::replace(&mut self.temp_base, mark);
+            self.flush(self.span(id), SC_NO);
+            self.temp_base = base;
+        }
+        value
+    }
+
     // Resolve a named optional before a binding such as "if x=x" shadows it.
-    pub(super) fn optional_value(&mut self, id: ExprId, bind: bool) -> u32 {
-        if !bind { return self.expr_value(id); }
+    pub(super) fn optional_value(&mut self, id: ExprId, bind: bool) -> Lowered {
         let ty = self.c.ty_of(id);
+        if !bind || self.scalar_test(ty) { return self.condition(id); }
         let moving = self.facts.moves(ty) && matches!(self.c.types.get(ty), Ty::Opt(_));
         let src = if moving { self.binding_base(id, ty) } else { id };
         let val = self.binding_value(src, !self.borrowed_optional(id));
         if moving && !self.cfg.failed && matches!(self.c.expr_res.get(&src), Some(ExprRes::Local(_))) {
-            self.place(src)
+            Lowered::unknown(self.place(src))
         } else { val }
     }
 
@@ -366,7 +413,7 @@ impl<'a> Walker<'a> {
                 } else { self.cfg.failed = true; None };
             return MatchInput { source, value, temporary: false, projection };
         }
-        let value = self.binding_value(id, true);
+        let value = self.binding_value(id, true).place;
         let temporary = owned && has_arms && !self.cfg.failed && self.temp_drops.last().is_some_and(|&(_, p)| p == value);
         if temporary { self.temp_drops.pop(); }
         MatchInput { source: value, value, temporary, projection: None }
