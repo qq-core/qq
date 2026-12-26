@@ -261,7 +261,7 @@ _emit_open_fd(a *Asm, imps *Vec<str>, cstr_pos, free_pos uint) uint:
  a.store(RSP, 32, R9, 8)
  a.mov_ri64(RAX, 0x80); a.store(RSP, 40, RAX, 8)
  a.mov_ri64(RAX, 0); a.store(RSP, 48, RAX, 8)
- a.mov_rr(RCX, RSI); a.mov_ri64(R8, 3); a.mov_ri64(R9, 0)
+ a.mov_rr(RCX,RSI);a.mov_ri64(R8,7);a.mov_ri64(R9,0) // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
  k32(a, imps, "CreateFileA"); a.mov_rr(RBX, RAX)
  a.mov_rr(RCX, RSI); a.call_pos(free_pos); a.mov_rr(RAX, RBX)
  epilog(a, 2, RBX, RSI, 0)

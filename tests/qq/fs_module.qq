@@ -36,10 +36,18 @@ test "fs read, write, File, atomic, temp, and walk_dir":
  assert(fr.read(buf[..])?==0)
  tail=open(p)?
  assert(tail.read(buf[..2])?==2)
+ win=sys_fs_at(-1,0,"","")==2
+ if win:
+  // Win32 allows renaming an open source. An open destination can block replacement.
+  held=f"{root}/held"
+  rename(p,held)?
+  assert(!exists(p)&&read_all(held)?.as_str()=="abcdef!")
+  rename(held,p)?
  rest=tail.read_buf()?
  assert(rest.as_str()=="cdef!" && tail.read(buf[..])?==0)
  end=tail.read_buf()?
  assert(end.len==0 && end.cap==0)
+ if win {fa.close();fr.close();tail.close()}
  // Atomic replace + write_atomic_ex (custom mode/exec + dir/missing-parent rejection) + create_excl.
  write_atomic(p,"atomic-v2")?
  dup_ex=false; ex=create_excl(p) !open { dup_ex=true; File{fd=-1} }; assert(dup_ex)
@@ -138,7 +146,7 @@ test "fs read, write, File, atomic, temp, and walk_dir":
  r_nul=false; rename(np,lf.as_str()) !io { r_nul=true }; assert(r_nul)
  l_nul=false; _ld=list_dir(np) !io { l_nul=true; DirList{} }; assert(l_nul)
  wa_tr=false; write_atomic("foo/","x") !io { wa_tr=true } !_ { assert(false) }; assert(wa_tr)
- n4=false; mkdir_all("") !io { n4=true }; assert(n4); mkdir_all("/")?
+ n4=false;mkdir_all("") !io {n4=true};assert(n4);mkdir_all(if win: "\\" else: "/")?
  n5=false; mkdir_all(lf.as_str()) !io { n5=true }; assert(n5)
  tr=f"{root}/tr"
  ts=f"{tr.as_str()}/sub/"
@@ -272,11 +280,14 @@ test "atomic commit rejects a replaced stage entry":
  entries.close()
  assert(stage_name.len>0)
  stage_path=f"{root}/{stage_name.as_str()}"
- // This replaces the stage before commit's identity check. Concurrent mutation during check-to-rename remains excluded by the documented parent-directory trust requirement.
- remove_all(stage_path.as_str())?
+ // Replace the entry before commit checks its identity. Win32 can reserve a deleted name until the last close.
+ moved=f"{root}/moved"
+ if probe==2: rename(stage_path.as_str(),moved)?
+ else: remove_all(stage_path.as_str())?
  write_all(stage_path.as_str(),"foreign")?
  rejected=false
  a.commit() !io { rejected=true } !write: assert(false)
  old=read_all(dst)?; other=read_all(stage_path.as_str())?
  defer old.close(); defer other.close()
  assert(rejected&&old.as_str()=="before"&&other.as_str()=="foreign")
+ if probe==2: assert(read_all(moved)?.as_str()=="owned")
