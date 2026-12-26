@@ -389,6 +389,15 @@ impl Source {
     }
 }
 
+pub(super) struct LookupError {
+    pub message: String,
+    pub ancestor: bool,
+}
+
+impl From<String> for LookupError {
+    fn from(message: String) -> Self { Self { message, ancestor: false } }
+}
+
 #[derive(Default)]
 pub(super) struct Packages {
     pins: Option<BTreeMap<String, Pin>>,
@@ -434,8 +443,14 @@ impl Packages {
             .map(|path| Source::locked(path, owner, false)))
     }
 
+    pub fn confirm_source(&self, source: &Source, confirmed: &mut BTreeSet<String>) {
+        let Some(name) = source.owner.as_ref() else { return };
+        if !matches!(self.mounted.get(name), Some(Origin::Local(_))) { return; }
+        self.live.confirm_children(&self.pins.as_ref().unwrap()[name], confirmed);
+    }
+
     // Explicit imports prefer a lock pin, implicit peers prefer the local source tree.
-    pub fn resolve(&mut self, mf: &Manifest, parent: Option<&str>, imp: &str, explicit: bool, imports: &[(&str, String)]) -> Result<Option<Source>, String> {
+    pub fn resolve(&mut self, mf: &Manifest, parent: Option<&str>, imp: &str, explicit: bool, imports: &[(&str, String)]) -> Result<Option<Source>, LookupError> {
         let (lock, deps) = (&mf.lock_root, &mf.deps);
         if self.missing || imp.starts_with("./") || imp.starts_with("std/") { return Ok(None); }
         let (name, rest) = imp.split_once('/').unwrap_or((imp, ""));
@@ -451,12 +466,15 @@ impl Packages {
             return Ok(None);
         }
         let Some(pin) = pins.get(name) else {
-            if explicit && parent.is_none() && deps.contains_key(name) { return Err("not_locked".into()); }
+            if explicit && parent.is_none() && deps.contains_key(name) { return Err("not_locked".to_string().into()); }
             return Ok(None);
         };
         if parent.is_none() && !self.scope.visible(mf, pins, name)? { return Ok(None); }
         if !self.mounted.contains_key(name) {
-            let origin = self.live.import_origin(mf, pins, pin, imports)?;
+            let origin = self.live.import_origin(mf, pins, pin, imports).map_err(|mut e| {
+                e.ancestor &= parent.is_none();
+                e
+            })?;
             if !self.trees.contains_key(&origin) {
                 self.trees.insert(origin.clone(), origin.load()?);
             }

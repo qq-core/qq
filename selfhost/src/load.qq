@@ -2,13 +2,14 @@
 
 import ast.*; import pkg_cache.*; import pkg_load; import pkg_policy; import pkg_workspace; import pool.*
 struct Manifest: found bool, err,root, entry, src_dir, std_dir, text str
-_ST_NONE = 0; _ST_OK = 1; _ST_ERR = 2
+_ST_NONE = 0; pkg const ST_OK = 1; pkg const ST_ERR = 2
 struct DirCache { idx map.StrMap, maps Vec<map.StrMap>, canons Vec<str>, canon_idx map.StrMap, canon_vals Vec<str>, dp Pool }
 struct PkgInfo: src_dir,src_canon str, via uint
 struct LiveImport: name,rest str
 struct PkgState:
  root,lock_root,err str
  probed,has_lock,loaded,siblings_read bool
+ failed_route uint
  pkgs Vec<pkg_lock.LockedPkg>
  deps,dev Vec<pkg_manifest.Dep>
  active,inactive Vec<bool>
@@ -18,7 +19,7 @@ struct PkgState:
  policy pkg_policy.Policy
  pp Pool
 struct QMod: path str, canon str, forced str, pkg_root str, pkg_canon str, pkg_idx uint, in_std bool
-struct ImpRes: st uint, item QMod
+struct ImpRes: st,failed,selected uint, item QMod
 struct Binding: slot uint, path str
 struct AccRes: st uint, canon str
 struct ScopeCfg: dirs,roots const *Vec<str>, win bool
@@ -26,7 +27,7 @@ struct Scope: err Buf, dc *DirCache, ps *PkgState, seen *map.StrMap, opened *loa
 Scope.close() uses alloc: err.close()
 _empty_qm() QMod: QMod{pkg_idx=NO}
 _res_none() ImpRes: ImpRes{st=_ST_NONE item=_empty_qm()}
-_res_err() ImpRes: ImpRes{st=_ST_ERR item=_empty_qm()}
+_res_err() ImpRes: ImpRes{st=ST_ERR item=_empty_qm()}
 
 Scope.reject(a,b str,c str="") uses alloc: err.push(f"{a}{b}{c}")
 
@@ -218,17 +219,17 @@ _accept_file(sp *Pool, cand str, single_root str, cfg ScopeCfg, sc *Scope, label
  elif k != fs.PK_FILE:
   if k == fs.PK_LINK: sc.reject("qqc: symlinked module rejected: ", cand)
   else: sc.reject("qqc: module is not a regular file: ", cand)
-  return AccRes{st=_ST_ERR}
+  return AccRes{st=ST_ERR}
  dcan=if dv>=2: sc.dc.canons[dv-2] else: ""
  pc = if k==fs.PK_MISSING: load_overlay.missing_path(sp,cand,cfg.win) elif dcan.len>0 && stem.len>0: _join_qq(sp,dcan,stem) else: sc.dc.canon(sp,cand)
- if pc.len == 0 { sc.reject("qqc: cannot resolve ", cand); return AccRes{st=_ST_ERR} }
+ if pc.len == 0 { sc.reject("qqc: cannot resolve ", cand); return AccRes{st=ST_ERR} }
  ok = false
  if single_root.len > 0: ok = path_within(pc, single_root)
  else:
   for r in *cfg.roots:
    if path_within(pc, r) { ok = true; break }
- if !ok { sc.reject("qqc: import escapes allowed root: ", label); return AccRes{st=_ST_ERR} }
- AccRes{st=_ST_OK canon=pc}
+ if !ok { sc.reject("qqc: import escapes allowed root: ", label); return AccRes{st=ST_ERR} }
+ AccRes{st=ST_OK canon=pc}
 
 _probe(sp *Pool, cfg ScopeCfg, sc *Scope, base str, rel str, single_root str, label str, forced str, pr str, pc str, pi uint, in_std bool) ImpRes uses io alloc mem:
  cand = ""; dv = 0; pstem = ""
@@ -242,11 +243,11 @@ _probe(sp *Pool, cfg ScopeCfg, sc *Scope, base str, rel str, single_root str, la
   if dv == 0 && (!sc.opened.active || in_std || (pi!=NO && !sc.opened.live(sc.ps,pi))): return _res_none()
   cand = _join_qq(sp, base, pstem)
   if dv==0 && !sc.opened.accept(cand): return _res_none()
- if sc.seen.has(cand): return ImpRes{st=_ST_OK item=QMod{canon=cand pkg_idx=NO}}
+ if sc.seen.has(cand): return ImpRes{st=ST_OK item=QMod{canon=cand pkg_idx=NO}}
  ar = _accept_file(sp, cand, single_root, cfg, sc, label, dv, pstem,pi)
- if ar.st == _ST_ERR: return _res_err()
+ if ar.st == ST_ERR: return _res_err()
  if ar.st == _ST_NONE: return _res_none()
- ImpRes{st=_ST_OK item=QMod{=forced in_std path=cand canon=ar.canon pkg_root=pr pkg_canon=pc pkg_idx=pi}}
+ ImpRes{st=ST_OK item=QMod{=forced in_std path=cand canon=ar.canon pkg_root=pr pkg_canon=pc pkg_idx=pi}}
 
 _probe_pair(sp *Pool, cfg ScopeCfg, sc *Scope, d0 str, d1 str, rel str, root_c str, label str, pr str, pi uint, in_std bool) ImpRes uses io alloc mem:
  r0 = _probe(sp, cfg, sc, d0, rel, root_c, label, "", pr, root_c, pi, in_std)
@@ -266,24 +267,26 @@ _probe_user(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cdir str, rel s
    if ru.st != _ST_NONE: return ru
  _res_none()
 
-_resolve_pkg_imp(sp *Pool, cfg ScopeCfg, sc *Scope, pkg_name str, rest str, check_unlocked bool, label str, root_lookup bool=false) ImpRes uses io alloc mem:
- pli = _pkg_get(sc.ps, pkg_name, check_unlocked, check_unlocked||root_lookup, sc.dc)
+pkg resolve_pkg_imp(sp *Pool, cfg ScopeCfg, sc *Scope, pkg_name str, rest str, check_unlocked bool, label str, root_lookup bool=false) ImpRes uses io alloc mem:
+ sc.ps.failed_route=0; pli = _pkg_get(sc.ps, pkg_name, check_unlocked, check_unlocked||root_lookup, sc.dc)
  if sc.ps.err.len > 0:
   sc.reject("qqc: package integrity error for '", label, join2(sp, "': ", sc.ps.err))
-  return _res_err()
+  return ImpRes{st=ST_ERR failed=(if check_unlocked||root_lookup: sc.ps.failed_route else: 0)}
  if pli == NO: return _res_none()
  pi=sc.ps.resolved[pli]; psc=sp.dup(pi.src_canon); psd=if sc.opened.live(sc.ps,pli): psc else: sp.dup(pi.src_dir)
- if rest.len == 0:
-  fnm = sp.dup(pkg_name)
-  r0 = _probe(sp, cfg, sc, psd, "lib", psc, label, fnm, psd, psc, pli, false)
-  if r0.st != _ST_NONE: return r0
-  r1 = _probe(sp, cfg, sc, psd, pkg_name, psc, label, fnm, psd, psc, pli, false)
-  if r1.st != _ST_NONE: return r1
-  return _probe(sp, cfg, sc, psd, "main", psc, label, fnm, psd, psc, pli, false)
- if !has_rel_seg(rest) { sc.reject("qqc: unsafe import path '", label, "'"); return _res_err() }
- _probe(sp, cfg, sc, psd, rest, psc, label, "", psd, psc, pli, false)
+ ir=_res_none()
+ if rest.len==0:
+  fnm=sp.dup(pkg_name)
+  for stem in ["lib",pkg_name,"main"]:
+   ir=_probe(sp,cfg,sc,psd,stem,psc,label,fnm,psd,psc,pli,false)
+   if ir.st!=_ST_NONE: break
+ else:
+  if !has_rel_seg(rest) { sc.reject("qqc: unsafe import path '",label,"'"); return _res_err() }
+  ir=_probe(sp,cfg,sc,psd,rest,psc,label,"",psd,psc,pli,false)
+ if ir.st==ST_OK: ir.selected=pli+1
+ ir
 
-_resolve_imp(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cur QMod, cdir str, imp str) ImpRes uses io alloc mem:
+pkg resolve_imp(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cur QMod, cdir str, imp str) ImpRes uses io alloc mem:
  if !is_safe_rel_path(imp) || !has_rel_seg(imp):
   sc.reject("qqc: unsafe import path '", imp, "'")
   return _res_err()
@@ -295,7 +298,7 @@ _resolve_imp(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cur QMod, cdir
   pn = imp; rest = ""
   if sl = str.index_of_byte(imp, '/') { pn = imp[..sl]; rest = imp[sl + 1..] }
   if _pkg_allows_dep(sc.ps, cur.pkg_idx, pn):
-   rp = _resolve_pkg_imp(sp, cfg, sc, pn, rest, !in_pkg, imp)
+   rp = resolve_pkg_imp(sp, cfg, sc, pn, rest, !in_pkg, imp)
    if rp.st != _ST_NONE: return rp
  if is_std:
   if !cur.in_std && !in_pkg { ru = _probe_user(sp, cfg, sdir, sdir_c, sc, cdir, imp, imp); if ru.st != _ST_NONE { return ru } }
@@ -317,12 +320,12 @@ _resolve_ref(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cur QMod, cdir
   if sdir.len > 0:
    rs = _probe(sp, cfg, sc, sdir, r, sdir_c, r, "", sdir, sdir_c, NO, true)
    if rs.st != _ST_NONE: return rs
-  if _pkg_allows_dep(sc.ps, cur.pkg_idx, r): return _resolve_pkg_imp(sp, cfg, sc, r, "", false, r)
+  if _pkg_allows_dep(sc.ps, cur.pkg_idx, r): return resolve_pkg_imp(sp, cfg, sc, r, "", false, r)
   return _res_none()
  if cur.in_std: return _probe_pair(sp, cfg, sc, cdir, sdir, r, sdir_c, r, sdir, NO, true)
  ru = _probe_user(sp, cfg, sdir, sdir_c, sc, cdir, r, r)
  if ru.st != _ST_NONE: return ru
- if sc.ps.root.len > 0: return _resolve_pkg_imp(sp, cfg, sc, r, "", false, r,true)
+ if sc.ps.root.len > 0: return resolve_pkg_imp(sp, cfg, sc, r, "", false, r,true)
  _res_none()
 _mark_missing(rmap,miss *map.StrMap,key str,gen uint) uses alloc { rmap.set(key,gen); miss.set(key,1) }
 // A cached plan must remember missing peers as files can appear later.
@@ -390,17 +393,23 @@ _load(ctx *Ctx,files *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs co
  cfg = ScopeCfg{dirs=&dirs roots=&user_roots =win}
  opened=load_overlay.new_index(); opened.load(docs,peers!=none,win)
  sc = Scope{dc=&dc ps=&ps seen=&seen_p opened=&opened}
- q = vec.new<QMod>(); bindings=vec.new<Binding>(); ok=true
+ q=vec.new<QMod>(); bindings=vec.new<Binding>(); rq=pkg_route.Retries{enabled=(budget==none&&!plan.keep)}; ok=true
  for f in *files:
   np0 = source_path.input(&lsp,f,win)
   ar=_accept_file(&lsp,np0,"",cfg,&sc,np0,0,"")
-  if ar.st!=_ST_OK:
+  if ar.st!=ST_OK:
    if ar.st==_ST_NONE: _=load_error(ctx,join2(&lsp,"qqc: cannot read ",np0))
    ok=false; break
   q.push(QMod{path=np0 canon=ar.canon pkg_idx=NO})
  qi = 0
  while qi < q.len && ok:
-  refs.clear(); cur = q[qi]; qi++; np = cur.path
+  cur=q[qi]; qi++
+  if cur.path.len==0:
+   ir=rq.resume(ctx,&lsp,cfg,&sc,&bindings)
+   if ir.st!=ST_OK { ok=false; break }
+   cur=ir.item; if cur.path.len>0: q[qi-1]=cur
+  refs.clear(); np=cur.path
+  if np.len==0: continue
   generated=test_source!=none && qi==1; canon=cur.canon
   if !generated:
    if sc.seen.has(np): continue
@@ -451,20 +460,13 @@ _load(ctx *Ctx,files *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs co
    mid = prs.parse_module_with(ctx, mnm_c, mid, &toks, &psc)
    ctx.mods[mid].is_std=trusted; ctx.mods[mid].sdk_fallback=fallback
   m = ctx.mods[mid]
-  sc.ps.live_imports.clear()
-  if !cur.in_std && cur.pkg_idx==NO && m.imp_n>0: pkg_load.live_imports(sc.ps,ctx.imports[m.imp_s..m.imp_s+m.imp_n])
-  for ii..m.imp_n:
-   ir = _resolve_imp(&lsp, cfg, sdir, sdir_c, &sc, cur, cdir, ctx.imports[m.imp_s + ii].path)
-   if ir.st == _ST_ERR { ok = false; break }
-   bindings.push(Binding{slot=m.imp_s+ii path=ir.item.canon})
-   if ir.st == _ST_OK && ir.item.path.len > 0: q.push(ir.item)
-  if !ok: break
+  if !rq.explicit(ctx,&lsp,cfg,sdir,sdir_c,&sc,cur,cdir,m,&q,&bindings) { ok=false; break }
   pm=if replay: plan.edges[mid].prelude elif ctx.errs==0: cached else: NO
   scan=pm==NO
   if scan: pm=if sdir.len>0 || plan.keep: imports.collect_prelude_refs(ctx,m,psc.prelude) else: 0
   if sdir.len > 0:
-   if (pm & 1) != 0 { pv = _probe(&lsp, cfg, &sc, sdir, "vec", sdir_c, "std/vec", "", sdir, sdir_c, NO, true); if pv.st == _ST_OK && pv.item.path.len > 0: q.push(pv.item) }
-   if (pm & 2) != 0 { ps2 = _probe(&lsp, cfg, &sc, sdir, "str", sdir_c, "std/str", "", sdir, sdir_c, NO, true); if ps2.st == _ST_OK && ps2.item.path.len > 0: q.push(ps2.item) }
+   if (pm & 1) != 0 { pv = _probe(&lsp, cfg, &sc, sdir, "vec", sdir_c, "std/vec", "", sdir, sdir_c, NO, true); if pv.st == ST_OK && pv.item.path.len > 0: q.push(pv.item) }
+   if (pm & 2) != 0 { ps2 = _probe(&lsp, cfg, &sc, sdir, "str", sdir_c, "std/str", "", sdir, sdir_c, NO, true); if ps2.st == ST_OK && ps2.item.path.len > 0: q.push(ps2.item) }
    if sc.err.len>0 { ok=false; break }
   fast_miss = cur.pkg_root.len == 0 && !cur.in_std && _has_dir(cfg.dirs, cdir)
   if scan:
@@ -479,10 +481,10 @@ _load(ctx *Ctx,files *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs co
   for r in rs:
    if fast_miss && miss.has(r): continue
    rr = _resolve_ref(&lsp, cfg, sdir, sdir_c, &sc, cur, cdir, r)
-   if rr.st == _ST_ERR { ok = false; break }
-   if rr.st == _ST_OK { if rr.item.path.len > 0: q.push(rr.item) }
-   elif fast_miss: miss.set(lsp.dup(r), 1)
+   if !rq.record(ctx,&lsp,&sc,rr,r,NO,&q,&bindings) { ok=false; break }
+   if rr.st==_ST_NONE&&fast_miss: miss.set(lsp.dup(r),1)
  if tail.end>ctx.mods.len: query_cache.trim_files(ctx,ctx.mods.len)
+ if !ok: rq.restore(ctx,&sc)
  if sc.err.len>0: ok=load_error(ctx,sc.err.as_str())
  if ok && count<plan.edges.len: plan.rewind(ctx,count)
  if ok:

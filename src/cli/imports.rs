@@ -1,7 +1,8 @@
 //! Select explicit imports and implicit peers within the importing module's search scope.
-use super::pkg_lock::{Packages, Source};
+use super::pkg_lock::{LookupError, Packages, Source};
 use super::project::{Manifest, is_safe_rel_import, safe_join_file_cached};
-use std::collections::{HashMap, HashSet};
+use crate::span::DiagBag;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -49,11 +50,18 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn pinned(&mut self, parent: Option<&str>, imp: &str, explicit: bool) -> Result<Option<Source>, String> {
+    fn pinned(&mut self, parent: Option<&str>, imp: &str, explicit: bool) -> Result<Option<Source>, LookupError> {
         let Some(mf) = self.manifest else { return Ok(None) };
         let imports = if parent.is_none() { self.live_imports.as_slice() } else { &[] };
         self.packages.resolve(mf, parent, imp, explicit, imports)
-            .map_err(|e| format!("qqc: package integrity error for '{imp}': {e}"))
+            .map_err(|e| LookupError { message: format!("qqc: package integrity error for '{imp}': {}", e.message), ..e })
+    }
+
+    fn retry_pin(&mut self, imp: &str, confirmed: &BTreeSet<String>) -> Option<Source> {
+        let name = imp.split_once('/').map_or(imp, |(name, _)| name);
+        if !confirmed.contains(name) { return None; }
+        let source = self.packages.resolve(self.manifest?, None, imp, false, &[]).ok()??;
+        (source.owner.as_deref() == Some(name)).then_some(source)
     }
 
     // Record the directly declared live packages named by this module.
@@ -71,7 +79,7 @@ impl<'a> Search<'a> {
         }));
     }
 
-    pub fn explicit(&mut self, imp: &str, cur: &Path, owner: Option<&str>, in_sdk: bool) -> Result<Option<Source>, String> {
+    pub fn explicit(&mut self, imp: &str, cur: &Path, owner: Option<&str>, in_sdk: bool) -> Result<Option<Source>, LookupError> {
         let rel = super::pkg_tree::relative(imp).map_err(|_| format!("qqc: unsafe import path '{imp}'"))?;
         let clean = rel.as_ref();
         // A bare package name can select its entry with a trailing slash.
@@ -80,18 +88,18 @@ impl<'a> Search<'a> {
             return self.pinned(owner, imp, true);
         }
         if clean.is_empty() || imp.ends_with('/') || imp.ends_with("/.") {
-            return Err(format!("qqc: unsafe import path '{imp}'"));
+            return Err(format!("qqc: unsafe import path '{imp}'").into());
         }
         if !in_sdk && let Some(p) = self.pinned(owner, imp, true)? { return Ok(Some(p)); }
         let sdk_name = clean.strip_prefix("std/").filter(|_| imp.starts_with("std/"));
-        if sdk_name.is_none() && let Some(name) = owner { return self.packages.peer(name, cur, clean); }
+        if sdk_name.is_none() && let Some(name) = owner { return Ok(self.packages.peer(name, cur, clean)?); }
         let suffix = if clean.ends_with(".qq") { "" } else { ".qq" };
         let rel = format!("{clean}{suffix}");
         if owner.is_none() && (!in_sdk || sdk_name.is_none()) {
             let dirs = if in_sdk { self.sdk.as_slice() } else { &self.dirs };
             for base in std::iter::once(cur).chain(dirs.iter().map(PathBuf::as_path)) {
                 if let Some(p) = safe_join_file_cached(base, &rel, &mut self.canons)? {
-                    if !self.allowed(&p) { return Err(format!("import escapes root: '{imp}'")); }
+                    if !self.allowed(&p) { return Err(format!("import escapes root: '{imp}'").into()); }
                     return Ok(Some(self.labels.local(p, base, cur, &rel)));
                 }
             }
@@ -107,7 +115,7 @@ impl<'a> Search<'a> {
             || self.roots.is_empty() || self.roots.iter().any(|root| p.starts_with(root))
     }
 
-    pub fn peer(&mut self, stem: &str, cur: &Path, owner: Option<&str>, in_sdk: bool) -> Result<Option<Source>, String> {
+    pub fn peer(&mut self, stem: &str, cur: &Path, owner: Option<&str>, in_sdk: bool) -> Result<Option<Source>, LookupError> {
         if !is_safe_rel_import(stem) { return Ok(None); }
         if let Some(name) = owner
             && let Some(p) = self.packages.peer(name, cur, stem)?
@@ -139,6 +147,62 @@ impl<'a> Search<'a> {
         }
         if in_sdk { return Ok(None); }
         self.pinned(owner, stem, false)
+    }
+}
+
+enum Queued {
+    Source(Source),
+    Retry(String),
+}
+
+type Binding = Option<(usize, usize)>;
+
+#[derive(Default)]
+pub(super) struct ImportQueue {
+    sources: VecDeque<(Queued, Binding)>,
+    // This is in lookup order and is a subsequence of the queue.
+    failures: VecDeque<(String, usize)>,
+    confirmed: BTreeSet<String>,
+}
+
+impl ImportQueue {
+    pub fn with_capacity(n: usize) -> Self {
+        Self { sources: VecDeque::with_capacity(n), ..Self::default() }
+    }
+
+    pub fn push(&mut self, source: Source, from: Binding) {
+        self.sources.push_back((Queued::Source(source), from));
+    }
+
+    pub fn accept(&mut self, search: &Search<'_>, source: &Source) {
+        if !self.failures.is_empty() {
+            search.packages.confirm_source(source, &mut self.confirmed);
+        }
+    }
+
+    pub fn defer(&mut self, selector: &str, from: Binding, error: String, diagnostics: usize) {
+        self.sources.push_back((Queued::Retry(selector.to_owned()), from));
+        self.failures.push_back((error, diagnostics));
+    }
+
+    pub fn next(&mut self, search: &mut Search<'_>) -> Option<Result<(Source, Binding, bool), ()>> {
+        let (queued, from) = self.sources.pop_front()?;
+        match queued {
+            Queued::Source(source) => Some(Ok((source, from, false))),
+            Queued::Retry(selector) => {
+                let Some(source) = search.retry_pin(&selector, &self.confirmed) else { return Some(Err(())); };
+                self.accept(search, &source);
+                self.failures.pop_front();
+                Some(Ok((source, from, true)))
+            }
+        }
+    }
+
+    pub fn first_failure(&self, diags: &mut DiagBag, message: &mut String) {
+        if let Some((original, prefix)) = self.failures.front() {
+            diags.items.truncate(*prefix);
+            message.clone_from(original);
+        }
     }
 }
 

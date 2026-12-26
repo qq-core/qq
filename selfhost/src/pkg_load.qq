@@ -26,13 +26,13 @@ pkg live_imports(ps *load.PkgState,imports const []ast.Import) uses alloc mem:
   ps.live_imports.push(load.LiveImport{name=ps.pp.dup(name) rest=ps.pp.dup(rest)})
 
 _resolve_dir(ps *load.PkgState,name str,i uint) ?str uses io alloc mem:
- pkg_resolve.resolve_dep_dir(&ps.pp,ps.lock_root,ps.root,name,&ps.pkgs,i,&ps.deps,&ps.resolved,&ps.err)
+ pkg_resolve.resolve_dep_dir(&ps.pp,ps.lock_root,ps.root,name,&ps.pkgs,i,&ps.deps,&ps.resolved,&ps.err,&ps.failed_route)
 
 pkg resolve_dir(ps *load.PkgState,name str,i uint) ?str uses io alloc mem:
  if dir=_resolve_dir(ps,name,i): return dir
  if i==ast.NO || ps.live_imports.len==0 || ps.resolved[i].via in ast.NO,i: return none
  if !pkg_route.alternate(ps,i): return none
- ps.resolved[i].via=i; ps.err=""
+ ps.resolved[i].via=i; ps.err=""; ps.failed_route=0
  _resolve_dir(ps,name,i)
 
 _push(mask *Vec<bool>,pending *Vec<uint>,i uint) uses alloc:

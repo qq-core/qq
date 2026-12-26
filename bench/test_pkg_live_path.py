@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from pkg_live_retry import check_deferred_routes
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -480,6 +482,8 @@ if __name__ == "__main__":
     for depth in (1, 2):
         with tempfile.TemporaryDirectory(prefix="qq-shared-live-import-order-") as folder:
             shared_import_order(args.qq.resolve(), (args.qq.resolve(), args.qqc.resolve()), Path(folder), depth)
+    with tempfile.TemporaryDirectory(prefix="qq-live-route-retry-") as folder:
+        check_deferred_routes(args.qq.resolve(), args.qqc.resolve(), Path(folder), ROOT / "std")
     with tempfile.TemporaryDirectory(prefix="qq-live-policy-route-") as folder:
         shared_import_policy(args.qq.resolve(), args.qqc.resolve(), Path(folder))
     with tempfile.TemporaryDirectory(prefix="qq-cache-links-") as folder:

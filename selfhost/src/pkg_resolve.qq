@@ -476,12 +476,15 @@ pkg editor_roots(ctx *ast.Ctx,ps const *load.PkgState) uses io alloc mem:
   ctx.editor_roots.push(ast.EditorRoot{=cached local=ctx.sp.dup(local)})
 
 // Check only the requested source. Unused packages do not require a cache read.
-pkg resolve_dep_dir(sp *Pool,root,project,name str,pins const *Vec<LockedPkg>,li uint,deps const *Vec<Dep>,routes *Vec<load.PkgInfo>,err *str) ?str uses io alloc mem:
+pkg resolve_dep_dir(sp *Pool,root,project,name str,pins const *Vec<LockedPkg>,li uint,deps const *Vec<Dep>,
+ routes *Vec<load.PkgInfo>,err *str,failed_route ?*uint=none) ?str uses io alloc mem:
  if li==ast.NO:
   if find_pkg(deps,name)!=ast.NO: *err="not_locked"
   return none
  live=routes[li].via!=ast.NO
- if live && !_check_ancestors(sp,root,project,pins,deps,routes,li,err): return none
+ if live && !_check_ancestors(sp,root,project,pins,deps,routes,li,err):
+  if failed=failed_route: *failed=li+1
+  return none
  pin=&pins[li]
  if !_matches_direct(sp,root,project,pin,deps,err): return none
  dir=selected_dir(sp,root,pins,li,live,err,routes)

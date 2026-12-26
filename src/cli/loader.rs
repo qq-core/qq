@@ -7,7 +7,7 @@ use crate::lexer;
 use crate::mir::{self, MirProgram};
 use crate::parser;
 use crate::span::{DiagBag, SourceMap, json_esc};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -135,7 +135,9 @@ pub(super) fn load_inputs(files: &[PathBuf], trusted_std: Option<&Path>, timings
 }
 
 fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
-    let fail = |mut sm: SourceMap, mut diags: DiagBag, msg: String| {
+    use super::imports::ImportQueue;
+    let fail = |mut sm: SourceMap, mut diags: DiagBag, mut msg: String, queue: &ImportQueue| {
+        queue.first_failure(&mut diags, &mut msg);
         if json {
             input_error(&mut sm, &mut diags, msg);
         } else {
@@ -150,13 +152,13 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
     let mut seen_paths = HashMap::new();
     let mut origins: Vec<Origin> = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
-    let mut queue: VecDeque<(_, Option<(usize, usize)>)> = VecDeque::with_capacity(files.len());
+    let mut queue = ImportQueue::with_capacity(files.len());
     for path in files {
         // Explicit roots follow the same regular-file rule as imports.
         if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
-            return Err(fail(sm, diags, format!("qqc: expected a regular file: {}", path.display())));
+            return Err(fail(sm, diags, format!("qqc: expected a regular file: {}", path.display()), &queue));
         }
-        queue.push_back((Source::local(path.clone()), None));
+        queue.push(Source::local(path.clone()), None);
     }
 
     let first_dir = files
@@ -168,13 +170,13 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
         .unwrap_or_else(|| PathBuf::from("."));
     let mut manifest = match Manifest::nearest(&first_dir, None, true) {
         Ok(m) => m,
-        Err(e) => return Err(fail(sm, diags, format!("qq: {e}"))),
+        Err(e) => return Err(fail(sm, diags, format!("qq: {e}"), &queue)),
     };
     if include_dev && let Some(mf) = manifest.as_mut() { mf.activate_dev(); }
     let trusted_dir = trusted_std.map(Path::to_path_buf).or_else(super::project::find_trusted_std_dir);
     let std_dir = trusted_std.map(Path::to_path_buf).or_else(|| find_std_dir(manifest.as_ref()));
     if let Some(ref s) = std_dir && let Err(msg) = super::project::check_sdk_version(s) {
-        return Err(fail(sm, diags, msg));
+        return Err(fail(sm, diags, msg, &queue));
     }
     let std_canon = trusted_dir.as_ref().and_then(|d| fs::canonicalize(d).ok());
     let mut search = super::imports::Search::new(files, manifest.as_ref(), std_dir.as_deref());
@@ -185,7 +187,14 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
     let mut fallback = Vec::new();
     // Roots precede imports in the queue, including duplicate input files.
     let mut roots_left = files.len();
-    while let Some((Source { path, owner, entry }, from)) = queue.pop_front() {
+    while let Some(next) = queue.next(&mut search) {
+        let Ok((Source { path, owner, entry }, from, retried)) = next else {
+            return Err(fail(sm, diags, String::new(), &queue));
+        };
+        if retried && let Some(&target) = seen_paths.get(&path) {
+            if let Some((source, slot)) = from { modules[source].imports[slot].target = Some(target); }
+            continue;
+        }
         let literal = roots_left != 0;
         if literal { roots_left -= 1; }
         let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -238,7 +247,7 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
         } else {
             match fs::read_to_string(&path) {
                 Ok(s) => s,
-                Err(e) => return Err(fail(sm, diags, format!("qqc: cannot read {}: {e}", path.display()))),
+                Err(e) => return Err(fail(sm, diags, format!("qqc: cannot read {}: {e}", path.display()), &queue)),
             }
         };
 
@@ -275,12 +284,19 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
         for (ii, imp) in m.imports.iter_mut().enumerate() {
             match search.explicit(&imp.path, cur_dir, owner.as_deref(), in_sdk) {
                 // An already parsed module binds directly and keeps its original scope.
-                Ok(Some(found)) => match seen_paths.get(&found.path) {
-                    Some(&target) => imp.target = Some(target),
-                    None => queue.push_back((found, Some((mi, ii)))),
-                },
+                Ok(Some(found)) => {
+                    queue.accept(&search, &found);
+                    match seen_paths.get(&found.path) {
+                        Some(&target) => imp.target = Some(target),
+                        None => queue.push(found, Some((mi, ii))),
+                    }
+                }
                 Ok(None) => {}
-                Err(e) => return Err(fail(sm, diags, format!("qqc: import error for '{}': {e}", imp.path))),
+                Err(e) => {
+                    let message = format!("qqc: import error for '{}': {}", imp.path, e.message);
+                    if !e.ancestor { return Err(fail(sm, diags, message, &queue)); }
+                    queue.defer(&imp.path, Some((mi, ii)), message, diags.items.len());
+                }
             }
         }
 
@@ -289,15 +305,19 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
             for (sym, file) in [("Vec", "vec.qq"), ("Buf", "str.qq")] {
                 if refs.contains(sym) && !mod_shadows_prelude(&m, sym)
                     && let Ok(Some(p)) = safe_join_file_cached(sd, file, &mut search.canons)
-                { queue.push_back((Source::local(p), None)); }
+                { queue.push(Source::local(p), None); }
             }
         }
         for r in refs {
             if seen_names.contains(r) || r.as_bytes().first().is_some_and(u8::is_ascii_uppercase) { continue; }
             match search.peer(r, cur_dir, owner.as_deref(), in_sdk) {
-                Ok(Some(p)) if !seen_paths.contains_key(&p.path) => queue.push_back((p, None)),
-                Ok(_) => {}
-                Err(e) => return Err(fail(sm, diags, e)),
+                Ok(Some(p)) => {
+                    queue.accept(&search, &p);
+                    if !seen_paths.contains_key(&p.path) { queue.push(p, None); }
+                }
+                Ok(None) => {}
+                Err(e) if e.ancestor => queue.defer(r, None, e.message, diags.items.len()),
+                Err(e) => return Err(fail(sm, diags, e.message, &queue)),
             }
         }
         origins.push(Origin { owner, ambiguous: false });

@@ -1,5 +1,5 @@
 //! Compare a mounted manifest with its own lock row, without fetching any children.
-use super::{Dependencies, Manifest, Origin, Pin, child_deps, metadata, requirement, source_matches};
+use super::{Dependencies, LookupError, Manifest, Origin, Pin, child_deps, metadata, requirement, source_matches};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
@@ -131,7 +131,7 @@ impl LivePaths {
     }
 
     // A descendant can be imported before its parents. Read only their manifests.
-    pub(super) fn origin(&mut self, mf: &Manifest, pins: &BTreeMap<String, Pin>, pin: &Pin) -> Result<Origin, String> {
+    fn check_chain(&mut self, mf: &Manifest, pins: &BTreeMap<String, Pin>, pin: &Pin) -> Result<(), String> {
         let mut chain = Vec::new();
         let mut row = pin;
         while let Some(Some(parent)) = self.parents.get(&row.name) {
@@ -143,19 +143,32 @@ impl LivePaths {
             let doc = metadata(&dir.join("qq.toml"))?.unwrap_or_default();
             self.check(&mf.lock_root, pins, ancestor, &child_deps(&doc)?)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn origin(&mut self, mf: &Manifest, pins: &BTreeMap<String, Pin>, pin: &Pin) -> Result<Origin, String> {
+        self.check_chain(mf, pins, pin)?;
         self.select(mf, pin)
     }
 
-    pub(super) fn import_origin(&mut self, mf: &Manifest, pins: &BTreeMap<String, Pin>, pin: &Pin, imports: &[(&str, String)]) -> Result<Origin, String> {
-        match self.origin(mf, pins, pin) {
-            Err(_) if !imports.is_empty() && self.parents.get(&pin.name).is_some_and(Option::is_some)
-                && self.has_alternate(mf, pins, &pin.name, imports) => {
-                *self.parents.get_mut(&pin.name).unwrap() = None;
-                self.select(mf, pin)
+    pub(super) fn import_origin(&mut self, mf: &Manifest, pins: &BTreeMap<String, Pin>, pin: &Pin, imports: &[(&str, String)]) -> Result<Origin, LookupError> {
+        if let Err(message) = self.check_chain(mf, pins, pin) {
+            if imports.is_empty() || !self.parents.get(&pin.name).is_some_and(Option::is_some)
+                || !self.has_alternate(mf, pins, &pin.name, imports)
+            {
+                return Err(LookupError { message, ancestor: true });
             }
-            result => result,
+            *self.parents.get_mut(&pin.name).unwrap() = None;
+        }
+        self.select(mf, pin).map_err(Into::into)
+    }
+
+    pub(super) fn confirm_children(&self, pin: &Pin, confirmed: &mut BTreeSet<String>) {
+        for name in &pin.deps {
+            if self.parents.contains_key(name) { confirmed.insert(name.clone()); }
         }
     }
+
 
     // Restrict reads to local ancestors of the failed pin. Walk each candidate
     // once and let a complete, verified chain authorize the requested pin.
