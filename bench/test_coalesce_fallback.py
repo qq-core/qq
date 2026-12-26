@@ -92,13 +92,87 @@ main() uint uses alloc panic:
  assert(count(true)==4 && count(false)==5)
  0
 """
+BRACED = """add(a,b uint) uint: a+b
+step(out *uint) uint:
+ *out+=1
+ 3
+fail_read(x ?uint, out *uint) uint!bad:
+ add(x ?? {
+  _=step(out)
+  fail bad
+ },step(out))
+item(i uint) ?uint:
+ if i==1: return none
+ 2+3*i/2
+scan(out *uint, stop bool) uint:
+ total=0
+ for i..3:
+  defer _=step(out)
+  x=item(i)
+  if stop:
+   total+=x ?? { break }
+  else:
+   total+=x ?? { continue }
+ total
+struct Pair: n uint
+record(x ?Pair, immediate bool) Pair:
+ x ?? {
+  n=if immediate { return Pair{11} } else { 7 }
+ }
+choose(x ?Pair) Pair: x ?? { return {n=13} }
+record_guard(x ?Pair, n ?uint) Pair: (x ?? { n=n ??
+ return Pair{12} })
+record_else(x ?Pair, n ?uint) Pair: (x ?? { n=n else
+ return Pair{18} })
+record_inline_if(x ?Pair, n uint) Pair: (x ?? { n=if n==0:
+ return Pair{19} else: n })
+record_read(reject bool) uint!bad:
+ if reject: fail bad
+ 8
+record_catch(x ?Pair, reject bool) Pair: (x ?? { n=record_read(reject) catch
+ return Pair{20} })
+record_match(x ?Pair, early bool) Pair: (x ?? { n=if early: match early: _ =>
+ return Pair{21} else: 8 })
+guard(n ?bool, out *uint) {
+ if n ?? return { return }
+ *out=14
+}
+guard_exit(n ?bool) uint:
+ if n ?? { return 15 } { return 16 }
+ 17
+main() uint uses panic:
+ out=0
+ assert((fail_read(none,&out) !bad: 7)==7 && out==1)
+ assert((fail_read(2,&out) !bad: 7)==5 && out==2)
+ out=0
+ assert(scan(&out,true)==2 && out==2)
+ out=0
+ assert(scan(&out,false)==7 && out==3)
+ assert(record(none,false).n==7 && record(none,true).n==11)
+ assert(record(Pair{9},true).n==9 && choose(none).n==13 && choose(Pair{9}).n==9)
+ assert(record_guard(none,none).n==12 && record_guard(none,8).n==8)
+ assert(record_else(none,none).n==18 && record_else(none,8).n==8)
+ assert(record_inline_if(none,0).n==19 && record_inline_if(none,8).n==8)
+ assert(record_catch(none,true).n==20 && record_catch(none,false).n==8)
+ assert(record_match(none,true).n==21 && record_match(none,false).n==8)
+ guard(none,&out)
+ guard(true,&out)
+ assert(out==3)
+ guard(false,&out)
+ assert(out==14)
+ assert(guard_exit(none)==15 && guard_exit(true)==16 && guard_exit(false)==17)
+ 0
+"""
 PAYLOAD = """add(a,b uint) uint: a+b
 read(n ?uint) uint!bad(uint): add(n ?? fail bad(add(3,4)),1)
+braced(n ?uint) uint!bad(uint): add(n ?? { fail bad(add(3,4)) },1)
 handle(n ?uint) uint: read(n) !bad(value): value
+handle_braced(n ?uint) uint: braced(n) !bad(value): value
 """
 INVALID = (
     ("no_loop", "f(x ?uint) uint: x ?? break\n", "E119", "'break' requires an enclosing loop"),
     ("no_loop_continue", "f(x ?uint) uint: x ?? continue\n", "E119", "'continue' requires an enclosing loop"),
+    ("no_loop_braced", "f(x ?uint) uint: x ?? { break }\n", "E119", "'break' requires an enclosing loop"),
     ("missing_value", "f(x ?uint) uint: x ?? return\n", "E116", "missing return value"),
     ("missing_tag", "add(a,b uint) uint: a+b\nf(x ?uint) uint!bad: add(x ?? fail,1)\n", "E011", "expected error tag"),
     ("unhandled_error", "f(x ?uint) ?uint!bad: if x==none: fail bad else: x\ng(x ?uint) uint: f(x) ?? return 8\n",
@@ -122,14 +196,18 @@ def main() -> None:
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-coalesce-fallback-") as raw:
         root = Path(raw)
-        program = root / "runtime.qq"
-        program.write_text(RUNTIME, encoding="utf-8")
+        programs = []
+        for name, text in (("runtime", RUNTIME), ("braced", BRACED)):
+            program = root / f"{name}.qq"
+            program.write_text(text, encoding="utf-8")
+            programs.append(program)
         payload = root / "payload.qq"
         payload.write_text(PAYLOAD, encoding="utf-8")
         for exe in (args.qqc.resolve(), args.qq.resolve()):
-            for target in ("interp", "native"):
-                proc = run(exe, program, "run", "-t", target)
-                assert proc.returncode == 0, (exe, target, proc)
+            for program in programs:
+                for target in ("interp", "native"):
+                    proc = run(exe, program, "run", "-t", target)
+                    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", ""), (exe, target, program, proc)
             proc = run(exe, payload, "check", "--json")
             assert proc.returncode == 0 and json.loads(proc.stdout)["ok"], (exe, proc)
             for name, text, code, message in INVALID:

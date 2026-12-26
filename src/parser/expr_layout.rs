@@ -3,7 +3,38 @@ use crate::lexer::TokKind;
 
 use super::Parser;
 
+pub(super) fn coalesce_exit_kind(kind: &TokKind) -> bool {
+    matches!(kind, TokKind::Return | TokKind::Fail | TokKind::Break | TokKind::Continue)
+}
+
 impl Parser<'_> {
+    // A reserved exit at brace level selects a block. An inline arm can
+    // already use the same exit inside an anonymous record field.
+    pub(super) fn at_coalesce_exit_block(&mut self) -> bool {
+        let (mut i, mut group, mut inline) = (1, 0usize, false);
+        loop {
+            match &self.peek(i).kind {
+                TokKind::Eof | TokKind::RBrace => return false,
+                TokKind::LBrace => {
+                    let Some(end) = self.after_brace(i) else { return false };
+                    i = end;
+                    inline = false;
+                    continue;
+                }
+                TokKind::LParen | TokKind::LBrack | TokKind::QLBrack => { group += 1; inline = false; }
+                TokKind::RParen | TokKind::RBrack => {
+                    let Some(depth) = group.checked_sub(1) else { return false };
+                    group = depth;
+                    inline = false;
+                }
+                kind if group == 0 && !inline && coalesce_exit_kind(kind) => return true,
+                TokKind::Newline | TokKind::Doc(_) => {}
+                kind => inline = matches!(kind, TokKind::QQ | TokKind::Else | TokKind::Colon | TokKind::Catch | TokKind::FatArrow),
+            }
+            i += 1;
+        }
+    }
+
     pub(super) fn with_brace<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let prev = std::mem::replace(&mut self.in_brace, true);
         let result = f(self);

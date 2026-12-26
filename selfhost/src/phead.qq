@@ -262,12 +262,41 @@ pkg failure(p *Parser) uint uses alloc mem io:
  tag,e=fail_term(p); st.s=tag; st.a=e
  add_s(p.ctx,st)
 
-pkg coalesce_exit(p *Parser, cond uint) uint uses alloc mem io:
- k = p.peek_kind(0)
- if !(k in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE): return NO
+_coalesce_exit_kind(k uint) bool: k in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE
+
+// A reserved exit at brace level selects a block. An inline arm can
+// already use the same exit inside an anonymous record field.
+_at_coalesce_exit_block(p *Parser) bool uses alloc:
+ i=1;group=0;inline=false
+ while true:
+  k=p.peek_kind(i)
+  if k in TK_EOF,TK_RBRACE: return false
+  if k==TK_LBRACE:
+   i=after_brace(p,i) else return false
+   inline=false
+   continue
+  if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK:
+   group++;inline=false
+  elif k in TK_RPAREN,TK_RBRACK:
+   if group==0: return false
+   group--;inline=false
+  elif group==0&&!inline&&_coalesce_exit_kind(k): return true
+  elif !(k in TK_NL,TK_DOC): inline=k in TK_QQ,TK_ELSE,TK_COLON,TK_CATCH,TK_FATARROW
+  i++
+ false
+
+pkg coalesce_exit(p *Parser,cond uint) uint uses alloc mem io:
+ k=p.peek_kind(0)
+ if k==TK_LBRACE:
+  if !_at_coalesce_exit_block(p): return NO
+  body=pstmt.parse_block(p)
+  return pstmt.wrap_opt_else(p,cond,body)
+ if !_coalesce_exit_kind(k): return NO
  // A bare brace starts the containing body. Return a record with its type or `.{...}`.
- exit = if k == TK_RETURN && (p.peek_kind(1) in TK_LBRACE,TK_COLON,TK_DOTDOT,TK_DOTDOTEQ) { t = p.bump(); st = mk_s(SK_RETURN, p.file, t.line, t.col); st.a = NO; add_s(p.ctx, st) } else: pstmt.parse_stmt(p)
- eb = p.one_id(exit); pstmt.wrap_opt_else(p, cond, eb)
+ exit=if k==TK_RETURN&&(p.peek_kind(1) in TK_LBRACE,TK_COLON,TK_DOTDOT,TK_DOTDOTEQ) {
+  t=p.bump();st=mk_s(SK_RETURN,p.file,t.line,t.col);st.a=NO;add_s(p.ctx,st)
+ } else: pstmt.parse_stmt(p)
+ eb=p.one_id(exit);pstmt.wrap_opt_else(p,cond,eb)
 
 pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
  mark=p.sc.strs.len; wild=false; arm=CatchArm{}

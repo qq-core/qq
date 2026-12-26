@@ -3,7 +3,7 @@ use crate::lexer::TokKind;
 use crate::span::Span;
 use crate::types::is_scalar_type_name;
 
-use super::{Parser, is_upper_ident};
+use super::{Parser, expr_layout::coalesce_exit_kind, is_upper_ident};
 
 impl Parser<'_> {
     pub(super) fn parse_expr(&mut self) -> ExprId {
@@ -86,16 +86,21 @@ impl Parser<'_> {
     }
 
     fn parse_coalesce_exit(&mut self, cond: ExprId) -> Option<ExprId> {
-        let exit = match self.cur().kind {
+        let body = match self.cur().kind {
+            TokKind::LBrace => {
+                if !self.at_coalesce_exit_block() { return None; }
+                self.parse_block()
+            }
             // A bare brace starts the containing body. Return a record with its type or `.{...}`.
             TokKind::Return if matches!(self.peek(1).kind, TokKind::LBrace | TokKind::Colon | TokKind::DotDot | TokKind::DotDotEq) => {
                 let span = self.bump().span;
-                self.stmt(Stmt::Return(None), span)
+                vec![self.stmt(Stmt::Return(None), span)]
             }
-            TokKind::Return | TokKind::Fail | TokKind::Break | TokKind::Continue => self.parse_stmt(),
+            ref kind if coalesce_exit_kind(kind) => vec![self.parse_stmt()],
             _ => return None,
         };
-        Some(self.wrap_coalesce_exit(cond, exit))
+        let start = self.arena.get_expr(cond).1;
+        Some(self.wrap_opt_else(cond, body, start))
     }
     fn parse_in_list(&mut self, val: ExprId) -> ExprId {
         let items = self.with_spaced_record(false, Self::parse_in_items);
