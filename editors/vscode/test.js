@@ -210,6 +210,7 @@ _run() uint:
       assert.doesNotMatch(localCallback, /auto/)
     }
     require('./reading/length.test')(read, preview, style)
+    require('./reading/literal-sites.test')(read, preview, style)
     const localClosureResult = project(`_make() uint: 7
 _local():
  f = || { _make() }

@@ -77,7 +77,8 @@ pkg predicate(use v *View,e Expr,outer uint,negative bool=false) bool uses alloc
  if lang==GO:
   if modules.len==0||modules[modules.len-1].slot!=NO-1: return false
   name=modules[modules.len-1].name
-  v.qualify(name);v.put(name)
+  v.qualify(name)
+  if f.kind==EK_FIELD: view_sites.word(v,exprs[f.a].s,name) else: v.put(name)
   word=if f.s=="starts_with": "HasPrefix" elif f.s=="ends_with": "HasSuffix" else: "Contains"
   v.put(".");view_sites.word(v,f.s,word)
   v.put("(");v.hint(view_layout.ARGS);v.expr(a.val);v.comma();v.expr(b.val);v.hint(view_layout.END);v.put(")")

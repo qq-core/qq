@@ -27,7 +27,17 @@ pkg append(use v *View,tokens const *Vec<tok.Tok>,output str,result *Buf) uses a
   if lo>=tokens.len: continue
   t=&tokens[lo];kind=t.kind
   if t.start==site.source:
-   if t.len!=site.size||!linkable(kind): continue
+   if !linkable(kind): continue
+   // The literal writer can change radix, underscores and escape sequences.
+   // Its site gives the displayed width. The lexer gives the original width.
+   if kind in tok.TK_INT,tok.TK_STR&&site.shown==0:
+    end=site.view+site.size
+    if end>output.len: continue
+    if t.len!=site.size||src[site.source..site.source+t.len]!=output[site.view..end]:
+     if links.len>0: links.push_byte(',')
+     _write(&links,&Site{site.view site.source t.len site.size})
+     continue
+   elif t.len!=site.size: continue
   elif lo>0&&view_format.identifier(src,tokens[lo-1],*site): kind=tok.TK_IDENT
   else: continue
   if site.shown!=0:
