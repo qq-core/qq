@@ -741,9 +741,10 @@ bad() ?const *byte uses alloc:
  it=iter.refs(b.as_str())
  it.next()""", "err:E122"),
     _check("refs_const", _REF + 'it=v.iter_ref()\n p=it.next() else return\n p.push("x")', "err:E114"),
-    Case("iteration_refs_copy", "temporal", "check", "err:E123",
+    Case("iteration_refs_copy", "temporal", "check", "err:E114",
          _REF + "for p in v.iter_ref():\n  q=*p\n  _=q.as_str().len\n",
-         allow_extra=("E114",), selfhost_strict=True),
+         must_contain=("cannot move an owning value out of 'const' storage. For read-only access, borrow it with '&'",),
+         selfhost_strict=True),
     *[
         _check("refs_" + place + "_" + name, _REF + code, "err:E130")
         for name, mutation in (("grow", "v.push(str.buf_new())"), ("close", "v.close()"), ("move", "use moved=v"))
