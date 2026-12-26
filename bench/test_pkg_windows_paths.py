@@ -58,6 +58,48 @@ def verify_lock(run, cwd: Path, lock: Path, count: int) -> bytes:
     return initial
 
 
+def file_registry_drive_root(run, root: Path, drive_c: Path, mounts: Path) -> None:
+    registry = root / "registry"
+    registry_units(registry)
+    for letter in "qrstuvwxydefghijklmnop":
+        if (mounts / f"{letter}::").is_symlink():
+            continue
+        mount = mounts / f"{letter}:"
+        try:
+            mount.symlink_to(registry, target_is_directory=True)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise AssertionError("Wine prefix has no spare drive letter for the registry")
+
+    drive = letter.upper() + ":/"
+    sources = ("file://" + drive, "file:///" + drive)
+    try:
+        clients = []
+        for label, source in zip(("raw", "uri"), sources):
+            app = root / label
+            package(app, "app", "import units\nmain() int: units.value()\n", app=True)
+            with (app / "qq.toml").open("a", encoding="utf-8") as manifest:
+                manifest.write('[deps]\nunits="1.0.0"\n')
+            settings = {"QQ_REGISTRY": source, "QQ_CACHE": c_path(root / f"cache-{label}", drive_c)}
+            report = json.loads(run(app, "sync", "--json", settings=settings))
+            assert report["ok"] and report["fetched"] == 1, report
+            clients.append((app, settings, (app / "qq.lock").read_bytes()))
+        assert clients[0][2] == clients[1][2], "drive root spellings produced different locks"
+
+        registry.rename(root / "offline")
+        for app, settings, before in clients:
+            for source in sources:
+                settings["QQ_REGISTRY"] = source
+                replay = json.loads(run(app, "sync", "--locked", "--json", settings=settings))
+                assert replay["ok"] and replay["cached"] == 1 and replay["fetched"] == 0, replay
+                run(app, "run", "-t", "interp", code=17, settings=settings)
+            assert (app / "qq.lock").read_bytes() == before, "replay rewrote the lock"
+    finally:
+        mount.unlink()
+
+
 def workspace_add(run, root: Path, units: Path, location: str) -> None:
     app = root / "apps" / "app"
     nested = app / "src" / "nested"
@@ -305,6 +347,8 @@ def check(qq: Path, qqc: Path | None, wine: str, prefix: Path, sdk: Path, root: 
          lambda: direct_absolute(run, root / "direct-back", forward.replace("/", "\\"))),
         ("drive-rooted path uses the declaring drive",
          lambda: direct_absolute(run, root / "direct-rooted", forward[2:].replace("/", "\\"))),
+        ("both file URI spellings of a drive root share a lock and replay offline",
+         lambda: file_registry_drive_root(run, c_tmp / "registry-drive-root", drive_c, prefix / "dosdevices")),
         ("root-relative cache paths keep the current volume",
          lambda: rooted_cache(run, check_error, c_tmp / "cache-roots", drive_c)),
         ("transitive cross-drive lock and live edit",
