@@ -27,18 +27,20 @@ pkg binding(use v *View,a CatchArm,bind str) uses alloc:
   if a.is_payload {v.helper("errorPayload");v.put(go_err);v.put(")")}
   else {v.put(go_err);v.put(".Error()")}
 
-_body(use v *View,a CatchArm,bind str,lhs uint,ret bool):
- if bind.len>0 {v.line(seen);binding(v,a,bind)}
+_body(use v *View,a CatchArm,bind str,lhs uint,ret bool,at uint):
+ if bind.len>0 {v.before(at);v.line(seen);binding(v,a,bind)}
  view_block.emit_body(v,a.b_s,a.b_n,lhs!=NO||ret,bind,lhs)
 
 pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",discard bool=false,tuple ?const *Stmt=none) uses alloc:
  with tree
  scoped=lang==GO&&lhs==NO&&!ret&&temp.len==0&&tuple==none
- if lang==JS&&(fresh||temp.len>0):
+ if lang==JS&&tuple==none&&(fresh||temp.len>0):
   v.put("let ")
   if fresh: v.expr(lhs) else: v.put(temp)
   v.line(seen)
- if lang!=GO {v.put("try");v.begin();v.line(seen)}
+ if lang!=GO:
+  if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b)
+  v.put("try");v.begin();v.line(seen)
  if lang==GO:
   if scoped:
    v.put("if ")
@@ -53,11 +55,12 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
   elif temp.len>0 {v.put(temp);v.put(", ")}
   if !scoped&&!v.known(go_err): names.push(Binding{name=go_err ty=NO})
   v.put(go_err);v.put(if (lhs!=NO||tuple!=none)&&!fresh: " = " else: " := ")
+ elif t=tuple {view_unpack.targets(v,t.a,t.b);v.put(" = ")}
  elif temp.len>0 {v.put(temp);v.put(" = ")}
  elif lhs!=NO: view_place.bind_to(v,lhs,false)
  elif ret: v.put("return ")
  v.expr(e.a)
- if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b)
+ if lang==GO: if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b)
  if lang!=GO: v.end_block()
  if lang==JS:
   v.put(" catch")
@@ -74,12 +77,13 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
    if bind==fields_of||(lang!=JS&&receiver.len>0&&bind=="self") {raw=true;return}
   wildcard=a.tag_n==0
   at=if a.b_n==0: seen else: stmts[ids[a.b_s]].line
-  if !wildcard&&(lang==PY||a.b_n==0):
-   if off=suggest.name_start(tree,Expr{s=strs[a.tag_s]}):
+  if bind.len>0||!wildcard&&(lang==PY||a.b_n==0):
+   word=if bind.len>0: bind else: strs[a.tag_s]
+   if off=suggest.name_start(tree,Expr{s=word}):
     while at<idx.nlines&&idx.offs[at]<=off: at++
     while at>seen&&idx.offs[at-1]>off: at--
   if lang==JS&&wildcard&&i==0:
-   _body(v,a,bind,lhs,ret)
+   _body(v,a,bind,lhs,ret,at)
    continue
   if scoped&&i==0: v.put("; ")
   elif i==0||lang==PY||exited {v.before(at);v.line(seen)}
@@ -103,7 +107,7 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
      if lang==JS {v.put(js_err);v.put(".tag === ")} else {v.put(go_err);v.put(".Error() == ")}
      json.push_str(&out,strs[a.tag_s+j])
     v.put(")")
-  v.begin();_body(v,a,bind,lhs,ret);v.end_block()
+  v.begin();_body(v,a,bind,lhs,ret,at);v.end_block()
   // Split only when every preceding arm exits and the error outlives the chain.
   exited=exited&&view_block.exits(tree,a.b_s,a.b_n)
  if !wildcard&&e.flag&&(lang==JS||(lang==GO&&go_fallible)):

@@ -39,6 +39,31 @@ pkg targets(use v *View,start,count uint,prefix str="") uses alloc:
   if lang!=JS||name!="_": v.put(name)
  if lang==JS: v.put("]")
 
+// On failure the original destinations are still visible. Assign on
+// success before rendering a multiline fallback that can read them.
+pkg reassign(use v *View,st Stmt,b IfData) bool uses alloc:
+ with tree
+ if b.el_n!=0||stmts[ids[b.eb_s+b.eb_n-1]].line<=seen||exprs[b.cond].line!=seen: return false
+ for j..st.b:
+  name=strs[st.a+j]
+  if name=="_"||!target_known(v,name): return false
+  if lang!=PY&&has_name(strs[st.a..st.a+j],name): return false
+ tmp=view_names.generated(v,"result",st.line)
+ slot=names.len;names.push(Binding{name=tmp ty=NO})
+ if lang==JS: v.put("const ")
+ v.put(tmp);v.put(if lang==GO: " := " else: " = ");v.expr(b.cond)
+ v.line(seen);v.put(if lang==JS: "if (" else: "if ");v.put(tmp)
+ v.put(v.style(" is not None"," !== null)"," != nil"))
+ v.begin();v.line(seen)
+ _=bind_targets(v,st.a,st.b)
+ targets(v,st.a,st.b);v.put(" = ")
+ if lang==GO: view_go.unpack(v,slot,st.b) else: v.put(tmp)
+ v.end_block()
+ if lang==PY: v.line(seen) else: v.put(" ")
+ v.put("else");v.begin();view_block.emit_body(v,b.eb_s,b.eb_n);v.end_block()
+ names.truncate(slot)
+ true
+
 pkg tuple_value(use v *View,id uint) uses alloc:
  if lang==GO: view_go.tuple(v,id) else: v.expr(id)
 
@@ -278,31 +303,34 @@ _render(use v *View,st Stmt,e Expr):
   if branch_block: v.end_block()
  if lang==JS: v.end_block()
 
-// A caught call returns each value separately, followed by the error.
-// Only new targets can be assigned before the handlers have run.
-_go_exit(use v *View,st Stmt,e Expr) bool uses alloc:
+// A throwing call can be unpacked in the try block when every handler exits.
+// In Go the call also returns the error. Do not overwrite an earlier value
+// before a handler that can still read it.
+_direct(use v *View,st Stmt,e Expr) bool uses alloc:
  with tree
- if e.c==0: return false
- for i..e.c:
-  arm=carms[e.b+i]
-  if !view_block.exits(tree,arm.b_s,arm.b_n): return false
  call=exprs[e.a]
- if call.kind!=EK_CALL||view_scope.implicit(v) {raw=true;return true}
+ if call.kind!=EK_CALL||view_scope.implicit(v): return false
  di=view_names.declaration(v,call)
- if di!=NO&&(!fndecls[di].fallible||view_discard.results(v,di)!=st.b) {raw=true;return true}
- fresh=!v.known(go_err)
+ if di!=NO&&(!fndecls[di].fallible||view_discard.results(v,di)!=st.b): return false
+ fresh=lang!=GO||!v.known(go_err)
  for i..st.b:
   name=strs[st.a+i]
   if name=="_": continue
-  if !v.available(name)||view_names.type_parameter(v,name)||view_names.explicit_self(v,name) {raw=true;return true}
-  if has_name(strs[st.a..st.a+i],name) {raw=true;return true}
-  for j..e.c: if carms[e.b+j].bind==name {raw=true;return true}
+  if !v.available(name)||view_names.type_parameter(v,name)||view_names.explicit_self(v,name): return false
+  if has_name(strs[st.a..st.a+i],name): return false
+  for j..e.c: if carms[e.b+j].bind==name: return false
   fresh=true
  view_catch.render(v,e,NO,fresh,tuple=&st)
  true
 
 caught(use v *View,st Stmt,e Expr) bool uses alloc:
- if lang==GO&&_go_exit(v,st,e): return true
+ leaves=e.c>0
+ for i..e.c:
+  arm=tree.carms[e.b+i]
+  if !view_block.exits(tree,arm.b_s,arm.b_n) {leaves=false;break}
+ if leaves:
+  if _direct(v,st,e): return true
+  if lang==GO {raw=true;return true}
  if !_supported(v,e,st.a,st.b):
   // A Go call returning several values cannot be captured in one result variable.
   if lang==GO: for i..e.c: if tree.carms[e.b+i].is_payload {raw=true;return true}

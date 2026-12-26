@@ -44,28 +44,73 @@ count(flag bool) uint:
   assert.match(field.text, /qq \| .*pick\(i\+n\)/)
   const bound = read(source.replace('if flag {', 'if flag: (0,false) elif other=pick(i) {'), style)
   assert.match(bound.text, /qq \| .*elif other=pick\(i\)/)
-  if (style === 3) {
-    const generic = read('pick<T>(n T) ?(T,bool): (n,true)\n' + source.slice(source.indexOf('count(')), style)
-    assert.match(generic.text, /qq \| .*n,b=if flag/)
-
-    // A caught call has multiple Go results. A successful optional has one tuple.
-    const tagged = `pair(x uint) (uint,bool)!empty|other:
+  // Catch assignments unpack the call once. Unhandled tags still propagate.
+  const early = `pair(x uint) (uint,bool)!empty|other:
  if x==0: fail empty
  if x==1: fail other
  (x+1,x>2)
 count(n uint) uint!other:
- left,right=pair(n) !empty: return 17
+ left,right=pair(n) !empty {
+  return 17
+ }
  if right: left*10 else: left
 `
-    const caught = read(tagged, style)
-    assert.match(caught.text, /left, right, err := pair\(n\)\s+if err != nil && \(err\.Error\(\) == "empty"\) \{\s+return 17, nil\s+\}\s+if err != nil \{\s+return 0, err/)
-    for (const token of ['left,right', 'right=pair', 'pair(n)', 'n) !empty']) {
-      const site = caught.sites.find(s => s.start === tagged.indexOf(token))
-      assert.ok(site, token)
-      assert.equal(caught.lines[caught.text.slice(0, site.at).split('\n').length - 1], 6)
-    }
-    const overwrite = tagged.replace(' left,right=', ' left=9\n left,right=').replace('return 17', 'return left')
-    assert.match(read(overwrite, style).text, /qq \| .*left,right=pair\(n\) !empty: return left/)
+  const result = read(early, style)
+  assert.ok(!result.mixed && !result.paused, result.text)
+  if (style === 2) assert.equal((result.text.match(/\blet\b/g) || []).length, 1, result.text)
+  assert.match(result.text, [
+    /try:\s+left, right = pair\(n\)\s+except empty:\s+return 17/,
+    /let left, right\s+try \{\s+\[left, right\] = pair\(n\)\s+\} catch \(err\)/,
+    /left, right, err := pair\(n\)\s+if err != nil && \(err\.Error\(\) == "empty"\) \{\s+return 17, nil\s+\}\s+if err != nil \{\s+return 0, err/
+  ][style - 1])
+  for (const word of ['left,right', 'right=pair', 'pair(n)', 'n) !empty', '17']) {
+    const start = early.indexOf(word)
+    const site = result.sites.find(s => s.start === start)
+    assert.ok(site, word)
+    assert.equal(result.lines[result.text.slice(0, site.at).split('\n').length - 1], early.slice(0, start).split('\n').length)
+  }
+  const previous = `update(a,b uint,next ?(uint,uint)) uint:
+ a,b=next else {
+  if a==0: return b
+  return a
+ }
+ a+b
+`
+  const changed = read(previous, style)
+  assert.ok(!changed.paused && !changed.mixed, changed.text)
+  assert.match(changed.text, /if \(?result\d+ (?:is not None|!== null|!= nil)[^\n]*\s+;?\[?a, b\]? = result\d+/)
+  for (const word of ['a,b=next', 'b=next', 'next else', 'a==0', 'b\n  return']) {
+    const site = changed.sites.find(s => s.start === previous.indexOf(word))
+    assert.ok(site, word)
+    assert.equal(changed.lines[changed.text.slice(0, site.at).split('\n').length - 1], previous.slice(0, site.start).split('\n').length)
+  }
+  const arms = `fetch(n uint) !busy|gone:
+ if n==0: fail busy
+ fail gone
+check(n uint) str:
+ fetch(n) catch {
+  busy as reason {
+   return reason
+  }
+  _ as reason {
+   return reason
+  }
+ }
+ "ok"
+`
+  const caughtArm = read(arms, style)
+  assert.ok(!caughtArm.paused && !caughtArm.mixed, caughtArm.text)
+  for (const { index } of arms.matchAll(/reason/g)) {
+    const site = caughtArm.sites.find(s => s.start === index)
+    assert.ok(site, caughtArm.text)
+    assert.equal(caughtArm.lines[caughtArm.text.slice(0, site.at).split('\n').length - 1], arms.slice(0, index).split('\n').length, caughtArm.text)
+  }
+  if (style === 3) {
+    const generic = read('pick<T>(n T) ?(T,bool): (n,true)\n' + source.slice(source.indexOf('count(')), style)
+    assert.match(generic.text, /qq \| .*n,b=if flag/)
+
+    const overwrite = early.replace(' left,right=', ' left=9\n left,right=').replace('return 17', 'return left')
+    assert.match(read(overwrite, style).text, /qq \| .*left,right=pair\(n\) !empty \{/)
     const payload = `pair() (uint,bool)!bad(uint): fail bad(7)
 count() uint:
  errorPayload,ok=pair() !bad(code): return code

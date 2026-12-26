@@ -311,6 +311,7 @@ _unpack(use v *View,st Stmt,written bool):
  e=exprs[st.c]
  if lang==GO&&e.kind==EK_TRY&&view_try.unpack(v,st,e): return
  if e.kind==EK_CATCH&&view_unpack.caught(v,st,e): return
+ if optional_exit(tree,e)&&view_unpack.reassign(v,st,ifs[e.a]): return
  tmp=_operand(v,st.c)
  fresh=0;used=0
  for j..st.b:
