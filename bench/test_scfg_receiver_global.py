@@ -29,6 +29,21 @@ CASES = (
     ("global_alias", FACTORY + "p=&stable; p.save()", ""),
     ("move_capture", "f() uses alloc state:\n r=R{1}; h=move || { r.save() }; h()", "h()"),
     ("move_global", "f() uses alloc state:\n h=move || { stable.save() }; h()", ""),
+    ("interface_scalar_relay", """iface Work: exec() uint uses state
+R.exec() uint uses state { saved=&x; x }
+relay(w Work) Work: w
+f() uint uses state:
+ r=R{1}; w=relay(&r as Work); w.exec()""", "w.exec"),
+    ("interface_scalar_join", """iface Work: exec() uint uses state
+R.exec() uint uses state { saved=&x; x }
+f(flag bool, incoming Work) uint uses state:
+ r=R{1}
+ w Work=if flag: (&r as Work) else: incoming
+ w.exec()""", "w.exec"),
+    ("interface_copy_branch_argument", """iface Work: exec(n uint) uses mem
+dispatch(src Work, short bool) uses mem:
+ w=src
+ w.exec(if short: 1 else: 2)""", ""),
 )
 
 

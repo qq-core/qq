@@ -268,7 +268,11 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
         if !view { st.inval(dst, op.span, false); }
         st.update_split(c, cfg, dst, src, op.origin_expr);
     } else if bits { st.copy_deps(dst, src); }
-    else if ty.is_some_and(|t| is_scalar_ty(c, t)) || (op.subkind == 1 && !view) { st.clear_deps(dst); }
+    // An interface method's type is its result type. The evaluated method still carries its receiver.
+    else if (ty.is_some_and(|t| is_scalar_ty(c, t)) || (op.subkind == 1 && !view))
+        && !matches!(c.expr_res.get(&ExprId(op.origin_expr)), Some(ExprRes::IfaceCall { .. })) {
+        st.clear_deps(dst);
+    }
     else { temporary(c, cfg, st, facts, op); }
 }
 

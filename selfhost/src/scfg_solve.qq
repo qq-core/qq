@@ -190,6 +190,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
    is_vw=payload || _is_view_expr(sm, op.origin_expr)
    bits=_address_bits(sm,cfg,st,op,sk)
    is_pure_sc=op.origin_expr<sm.einfo.len && _is_scalar_ty(sm, sm.einfo[op.origin_expr].ty)
+   iface_method=op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].rk==RK_IFACE_CALL
    // A branch result written on this iteration has a new lifetime.
    temp=key_root_kind(drk)==SC_ROOT_TEMP
    if !temp || (dk==drk && root_key(cfg,op.src)!=dk && op.origin_expr<sm.einfo.len && is_owns_ty(sm,sm.einfo[op.origin_expr].ty)):
@@ -202,7 +203,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
     if !is_vw: st.invalidate_deps_on(dk, op.span)
     update_split_fact(sm, cfg, st, dk, sk, op.origin_expr)
    elif bits: st.copy_deps(dk,sk)
-   elif is_pure_sc || (op.subkind==1 && !is_vw): st.clear_deps_of(dk)
+   elif !iface_method&&(is_pure_sc||(op.subkind==1&&!is_vw)): st.clear_deps_of(dk)
    elif op.src!=NO: copy_temp_deps(sm, cfg, st, op, dk, sk, drk)
    if emit && st.trust_depth==0 && op.flags==SC_BIND_INTERIOR:
     emit_diag(out,SC_DIAG_BIND_INTERIOR,cfg.fn_id,sk,op.span,op.span,op.span)

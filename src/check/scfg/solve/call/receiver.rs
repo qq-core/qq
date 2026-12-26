@@ -270,7 +270,23 @@ fn frame_storage(c: &Checked, cfg: &Scfg, key: u64) -> bool {
         .is_some_and(|p| !matches!(c.types.get(p.1), Ty::Ptr { .. }))
 }
 
+// The evaluated method keeps the receiver payload live through argument evaluation.
+fn interface_receiver(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, id: ExprId) -> Option<u64> {
+    use super::super::super::summary::resolved_call;
+    if st.saturated || !matches!(c.types.get(c.ty_of(id)), Ty::Iface(_))
+        || !matches!(resolved_call(c, op.origin_expr), Some(ExprRes::IfaceCall { .. })) { return None; }
+    let key = place_key(cfg, op.src);
+    (root_kind(key) == SC_ROOT_TEMP && key == root_only(key)).then_some(key)
+}
+
 pub(super) fn global_receiver(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, id: ExprId, out: &mut Vec<Diag>) {
+    if let Some(value) = interface_receiver(c, cfg, st, op, id) {
+        if let Some(d) = st.source_deps(value).find(|d| d.lifetime()
+            && (local_temp(d.target) || (d.address || d.kind == 1) && frame_storage(c, cfg, d.target))) {
+            emit(out, diag(DIAG_ESCAPE, cfg, d.target, op.span, d.origin, op.span));
+        }
+        return;
+    }
     let key = place_key(cfg, op.place);
     if !has_ptr_base(c, id.0) {
         if frame_storage(c, cfg, key) { emit(out, diag(DIAG_ESCAPE, cfg, key, op.span, op.span, op.span)); }
@@ -298,6 +314,40 @@ mod tests {
     use super::super::tests::findings;
 
     const CURSOR: &str = "struct Cursor: src str,pos uint\nCursor.next() str { t=src[pos..pos+1]; pos++; t }\nCursor.reset(clear bool) { if clear { src=\"\" }; pos=0 }\nCursor.bits() uint { pos++; popcnt(clear()) }\nCursor.clear() uint { src=\"\"; 0 }\n";
+
+    #[test]
+    fn interface_retention_uses_the_evaluated_method_payload() {
+        use crate::ast::{Arena, Program};
+        use crate::span::{DiagBag, SourceMap};
+        let source = concat!(
+            "iface Work: exec(n uint) uses mem\n",
+            "f(src Work, short bool) uses mem:\n w=src\n w.exec(if short: 1 else: 2)\n",
+        );
+        let mut sm = SourceMap::new();
+        let file = sm.add("test.qq", None, source.into());
+        let mut diags = DiagBag::default();
+        let mut arena = Arena::default();
+        let tokens = crate::lexer::lex(file, source, &mut diags);
+        let module = crate::parser::parse_module("test".into(), file, &tokens, &mut arena, &mut diags);
+        let c = crate::check::check(Program { arena, modules: vec![module] }, &sm, &mut diags);
+        assert!(diags.items.is_empty(), "{}", diags.render_json(&sm));
+        let sig = c.fns.iter().find(|f| f.name == "f").unwrap();
+        let body = &c.fn_bodies.iter().find(|(fid, ..)| *fid == sig.id).unwrap().4;
+        let cfg = crate::check::scfg::lower_fn(&c, &sm, &Facts::new(&c), sig, body);
+        let (index, &call) = cfg.ops.iter().enumerate().find(|(_, op)| op.kind == SC_CALL).unwrap();
+        let receiver = receiver(&c, call).unwrap();
+        let mut st = State { current_op: index as u32 + 1, ..State::default() };
+        let mut out = Vec::new();
+        global_receiver(&c, &cfg, &st, call, receiver, &mut out);
+        assert!(out.is_empty());
+        let backing = (u64::from(SC_ROOT_LOCAL) << 56) | 12;
+        let _ = add_dep(&mut st, Dep {
+            place: place_key(&cfg, call.src), target: backing, address: true, ..Dep::default()
+        });
+        global_receiver(&c, &cfg, &st, call, receiver, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].kind, out[0].place), (DIAG_ESCAPE, backing));
+    }
 
     #[test]
     fn receiver_descriptor_epochs_track_writes_without_extending_lifetimes() {
