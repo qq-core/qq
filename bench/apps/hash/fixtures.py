@@ -20,14 +20,13 @@ LARGE_FILE_BYTES = 128 * 1024 * 1024
 
 def reference(root):
     """Return manifest, total input bytes, and file count using one bounded buffer."""
-    names = sorted(p.relative_to(root).as_posix().encode("utf8")
-                   for p in root.rglob("*") if not p.is_symlink() and p.is_file())
-    body = bytearray(b"QHASH001" + struct.pack("<I", len(names)))
+    entries = sorted((os.fsencode(path.relative_to(root).as_posix()), path)
+                     for path in root.rglob("*") if not path.is_symlink() and path.is_file())
+    body = bytearray(b"QHASH001" + struct.pack("<I", len(entries)))
     total = 0
     block = bytearray(BLOCK)
     view = memoryview(block)
-    for raw_name in names:
-        path = root.joinpath(*raw_name.decode("utf8").split("/"))
+    for raw_name, path in entries:
         sha = hashlib.sha256()
         crc = 0
         size = 0
@@ -45,7 +44,7 @@ def reference(root):
         body.extend(struct.pack("<Q32sI", size, sha.digest(), crc))
         total += size
     body.extend(hmac.digest(KEY, body, "sha256"))
-    return bytes(body), total, len(names)
+    return bytes(body), total, len(entries)
 
 
 def create_small(root):
