@@ -173,8 +173,14 @@ impl Lowerer<'_> {
             // Evaluate first, then initialize the entire option, including padding, before cleanup.
             let value = if none { None } else { self.lower_expr_ok(e) };
             if !self.terminated { self.emit_opt_return(value); }
-        } else if let Some(cv) = self.lower_expr_ok(e).and_then(|v| self.coerce_ok(v, et, rt)) {
-            self.emit_return_ok(Some(cv));
+        } else if let Some(value) = self.lower_expr_ok(e) {
+            let types = &self.c.types;
+            if matches!(value, Val::Void) && et == types.void && !types.is_scalar(types.unwrap_opts(rt)) {
+                // A terminating match can leave a synthetic join with no aggregate value.
+                self.terminate(Term::Unreachable);
+            } else if let Some(cv) = self.coerce_ok(value, et, rt) {
+                self.emit_return_ok(Some(cv));
+            }
         }
     }
 
