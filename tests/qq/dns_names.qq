@@ -68,10 +68,10 @@ _reject_opt(m *dns.Message) bool uses alloc:
  dns.encode_message_into(m, &out) !bad_name: return out == "prefix"
  false
 
-_bad_known_rdata(kind uint, rdata str) bool uses alloc:
+_bad_known_rdata(kind uint,rdata str,rclass uint=dns.CLASS_IN) bool uses alloc:
  w = bytes.writer()
  w.u16_be(kind); w.u16_be(0x8180); w.u16_be(0); w.u16_be(1); w.u16_be(0); w.u16_be(0)
- w.u8(0); w.u16_be(kind); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(rdata.len); w.str(rdata)
+ w.u8(0);w.u16_be(kind);w.u16_be(rclass);w.u32_be(60);w.u16_be(rdata.len);w.str(rdata)
  _ = dns.decode(w.as_str()) !bad_dns: return true
  false
 
@@ -214,6 +214,73 @@ test "PX second field can decode its compressed first-field name standalone":
  end=dns.decode_name(w.as_str(),second+2,&target)?
  assert(end==second+4&&target.as_str()=="first")
  target.close()
+
+test "RFC 1183 RP names are class-insensitive receive targets":
+ w=bytes.writer()
+ w.u16_be(0x1235);w.u16_be(0x8180);w.u16_be(1);w.u16_be(3);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_RP);w.u16_be(3);w.u32_be(60);w.u16_be(9)
+ first=w.len();w.str("\x05first\x00")
+ second=w.len();w.u16_be(0xc000|first)
+ first_owner=w.len()
+ w.u16_be(0xc000|first);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ second_owner=w.len()
+ w.u16_be(0xc000|second);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x05060708)
+ msg=dns.decode(w.as_str())?
+ assert(msg.answers.len==3&&msg.answers[1].name_str()=="first"&&msg.answers[2].name_str()=="first")
+ target=str.buf_new()
+ end=dns.decode_name(w.as_str(),second,&target)?
+ assert(end==second+2&&target.as_str()=="first")
+ target.clear()
+ end=dns.decode_name(w.as_str(),first_owner,&target)?
+ assert(end==first_owner+2&&target.as_str()=="first")
+ target.clear()
+ end=dns.decode_name(w.as_str(),second_owner,&target)?
+ assert(end==second_owner+2&&target.as_str()=="first")
+ target.close()
+
+test "Malformed RP RDATA does not leave its first name as a target":
+ w=bytes.writer()
+ w.u16_be(0x1237);w.u16_be(0x8180);w.u16_be(0);w.u16_be(2);w.u16_be(0);w.u16_be(0)
+ w.u8(0);w.u16_be(dns.TYPE_RP);w.u16_be(3);w.u32_be(60);w.u16_be(10)
+ first=w.len();w.str("\x05first\x00");w.u16_be(0xc000|first);w.u8(0)
+ later=w.len()
+ w.u16_be(0xc000|first);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ out=str.buf_new()
+ rejected=false
+ _=dns.decode_name(w.as_str(),later,&out) !bad_dns {rejected=true}
+ assert(rejected)
+ out.close()
+
+test "RFC 1183 AFSDB and RT names are class insensitive compression sources":
+ w=bytes.writer()
+ w.u16_be(0x1236);w.u16_be(0x8180);w.u16_be(1);w.u16_be(4);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_AFSDB);w.u16_be(3);w.u32_be(60);w.u16_be(7);w.u16_be(1)
+ afsdb=w.len();w.str("\x03afs\x00")
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_RT);w.u16_be(4);w.u32_be(60);w.u16_be(6);w.u16_be(10)
+ rt=w.len();w.str("\x02rt\x00")
+ afsdb_owner=w.len()
+ w.u16_be(0xc000|afsdb);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ rt_owner=w.len()
+ w.u16_be(0xc000|rt);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x05060708)
+ msg=dns.decode(w.as_str())?
+ assert(msg.answers.len==4&&msg.answers[2].name_str()=="afs"&&msg.answers[3].name_str()=="rt")
+ target=str.buf_new()
+ end=dns.decode_name(w.as_str(),afsdb_owner,&target)?
+ assert(end==afsdb_owner+2&&target.as_str()=="afs")
+ target.clear()
+ end=dns.decode_name(w.as_str(),rt_owner,&target)?
+ assert(end==rt_owner+2&&target.as_str()=="rt")
+ target.close()
+
+test "RFC 1183 legacy RDATA names are exactly bounded":
+ assert(_bad_known_rdata(dns.TYPE_RP,"\x05first\x00"))
+ assert(_bad_known_rdata(dns.TYPE_RP,"\x00\x00\x00"))
+ for typ in [dns.TYPE_AFSDB,dns.TYPE_RT]:
+  assert(_bad_known_rdata(typ,"\x00\x01"))
+  assert(_bad_known_rdata(typ,"\x00\x01\x00\x00"))
 
 test "DNS PX RDATA requires two bounded domain names":
  assert(_bad_known_rdata(dns.TYPE_PX,"\x00\x0a\x05first\x00"))
