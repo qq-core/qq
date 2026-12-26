@@ -101,13 +101,13 @@ _stlf_pass(ws *word, is_tgt, is_fix const *byte, n uint, rv64 bool) bool uses me
     smask |= 1 << hit
    continue
   wm uint = 1 << rd; refill = 32
-  // Full-word FP load -> forward from cached reg, 12-bit constant, or unmodified FP alias
+  // The verifier tracks actual reloads of the callee-save slots.
   if fix == 0 && op == 0x03 && (fpok & (1 << rs1)) != 0 && f3 == wf3:
    d = fpd[rs1] + imm_i(w); m = 32; slots = smask
    while slots != 0:
     j = ctz(slots); slots &= slots - 1
     if sdisp[j] == d { m = j; break }
-   if m != 32:
+   if m != 32 && !(rv64 && rs1 == FP && rv_reg.is_rv64_restore_slot(rd, d)):
     src = sreg[m]
     if rd == src { ws[i] = PDEAD; chg = true; continue }
     if src != NO: ws[i] = enc_i(0x13, rd, 0, src, 0) as word

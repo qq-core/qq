@@ -363,6 +363,12 @@ is_noop_cast(sm *Sema, fr, to uint, rv64 bool) bool:
 
 is_callee_saved(r uint) bool: r == S1 || (r >= S2 && r <= S11)
 
+// The compiler stores S1 through S11 in order after RA and FP.
+pkg is_rv64_restore_slot(r uint, off int) bool:
+ if !is_callee_saved(r): return false
+ slot = if r == S1: 3 else: r - S2 + 4
+ off == -((slot * 8) as int)
+
 pinned_of(g *RGen, eid uint) uint:
  if g.sm.ctx.exprs[eid].kind != EK_IDENT: return 0
  ei = g.sm.einfo[eid]
