@@ -25,6 +25,7 @@ pkg reverse<T>(s []T):
 // may release its storage, after retiring every initialized element.
 pkg empty<T>() *T: trust { 0 as *T }
 pkg clear<T>(slot **T): *slot=empty<T>()
+pkg clear_pair<T,U>(a **T,b **U) { *a=empty<T>();*b=empty<U>()}
 pkg dispose<T>(s **T) uses alloc:
  trust { p=load(s); store(s,0 as *T); if p as uint!=0: free(p as *byte) }
 

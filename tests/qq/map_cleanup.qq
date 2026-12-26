@@ -1,0 +1,19 @@
+import std/map
+
+mut _drops uint
+struct _Zst:
+_Zst.close() uses state: _drops++
+
+test "generic map closes an empty table and drops each sparse zero-sized owner once":
+ _drops=0
+ empty=map.with_cap_fast<uint,_Zst>(32)
+ empty.close()
+ assert(_drops==0)
+ if true:
+  m=map.new_fast<uint,_Zst>()
+  for i..31: m.set(i,_Zst{})
+  for i in [3,6,8,10]: assert(m.remove(i))
+  assert(_drops==4)
+  m.close()
+  assert(_drops==31)
+ assert(_drops==31)
