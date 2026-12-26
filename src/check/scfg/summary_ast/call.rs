@@ -152,7 +152,7 @@ impl Walk<'_> {
         }
     }
 
-    pub(super) fn call(&mut self, id: ExprId, callee: ExprId, args: &[crate::ast::CallArg], next: Option<StmtId>) -> Mask {
+    pub(super) fn call(&mut self, id: ExprId, callee: ExprId, args: &[crate::ast::CallArg], next: &[StmtId]) -> Mask {
         self.has_calls = true;
         let c = self.c;
         let ce = c.program.arena.get_expr(callee).0;

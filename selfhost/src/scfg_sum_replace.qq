@@ -2,21 +2,86 @@
 import ast.*; import tys.*; import scfg_ir.*; import scfg_sum_util.*; import scfg_sum_path.*; import safety_util
 import scfg_slots.*; import scfg_sum_close
 
-// An expression that can return early must keep the close visible to callers.
-_replaces(w *SumWalk, base,next_pos uint) bool uses alloc:
- sm=w.sm
- if next_pos==NO || base==NO: return false
- st=sm.ctx.stmts[sm.ctx.ids[next_pos]]
- if st.kind!=SK_ASSIGN || st.b!=AO_SET: return false
- lhs=sm.ctx.exprs[st.a]
- if lhs.kind!=EK_DEREF || sm.ctx.exprs[lhs.a].kind!=EK_IDENT || sm.ctx.exprs[base].kind!=EK_IDENT: return false
- recv=sm.einfo[base]; ptr=sm.einfo[lhs.a]
- if recv.rk!=RK_LOCAL || ptr.rk!=RK_LOCAL || ptr.r1!=recv.r1 || !is_direct_param(w,base): return false
- if recv.ty>=sm.tys.len || sm.tys[recv.ty].kind!=K_PTR || sm.tys[recv.ty].flag: return false
- inner=sm.tys[recv.ty].a; val=sm.einfo[st.c]
- val.ty==inner && is_owns_ty(sm,inner) && sm.ctx.exprs[st.c].kind==EK_IDENT && val.rk==RK_LOCAL && safety_util.is_send_ty0(sm,inner)
+struct Continuation: sm *Sema, base,budget uint
 
-pkg record(w *SumWalk, m SumMask, target,next_pos uint, recv SumMask, base uint) uses alloc:
- replaced=_replaces(w,target,next_pos)
+_step(p *Continuation) bool:
+ if p.budget==0: return false
+ p.budget--
+ true
+
+_local(sm *Sema, id uint) uint:
+ if id<sm.einfo.len && sm.ctx.exprs[id].kind==EK_IDENT && sm.einfo[id].rk==RK_LOCAL: sm.einfo[id].r1 else: NO
+
+_value(p *Continuation, id uint) bool:
+ sm=p.sm; ctx=sm.ctx
+ if id>=ctx.exprs.len || !_step(p): return false
+ ex=ctx.exprs[id]; k=ex.kind; ty=sm.einfo[id].ty
+ if ty<sm.tys.len && (sm.tys[ty].kind in K_PTR,K_FNPTR,K_CLOSURE,K_IFACE): return false
+ if k==EK_IDENT: return ex.s!=ctx.exprs[p.base].s
+ if k>=EK_INT && k<=EK_DOTIDENT: return true
+ if k==EK_UNARY: return _value(p,ex.b)
+ if k==EK_CAST: return is_scalar_ty(sm,ty) && is_scalar_ty(sm,sm.einfo[ex.b].ty) && _value(p,ex.b)
+ if k==EK_FIELD: return _value(p,ex.a)
+ if k==EK_BINARY: return _value(p,ex.b) && _value(p,ex.c)
+ if k==EK_INDEX: return _value(p,ex.a) && _value(p,ex.b)
+ if k==EK_CALL:
+  callee=sm.einfo[ex.a]
+  if callee.rk!=RK_FN || callee.r1>=sm.fns.len: return false
+  f=sm.fns[callee.r1]
+  if f.fallible || f.has_trust || f.recv!=NO || ctx.explicit_args(&ex)!=f.par_n || f.req_n!=0 || f.ens_n!=0: return false
+  if ((f.decl_eff | f.inf_eff) & ~(EFF_ALLOC | EFF_PANIC | EFF_DIV))!=0: return false
+  for i..f.par_n:
+   ty=sm.fparams[f.par_s+i].ty
+   if !is_scalar_ty(sm,ty) && ty!=T_STR: return false
+  for i..ex.ival: if !_value(p,ctx.cargs[ex.d+i].val): return false
+  return true
+ false
+
+_scalar_storage(sm *Sema, ty uint) bool:
+ if ty>=sm.tys.len: return false
+ k=sm.tys[ty].kind
+ if k==K_ARRAY: return is_scalar_ty(sm,sm.tys[ty].a)
+ if k==K_STRUCT: return is_scalar_ty(sm,sm.vec_buf_elem(ty))
+ is_scalar_ty(sm,ty)
+
+_write(p *Continuation, id uint) bool:
+ sm=p.sm; ex=sm.ctx.exprs[id]; name=sm.ctx.exprs[p.base].s
+ if ex.kind==EK_INDEX:
+  return is_scalar_ty(sm,sm.einfo[id].ty) && _scalar_storage(sm,sm.einfo[ex.a].ty) && _local(sm,ex.a)!=NO && sm.ctx.exprs[ex.a].s!=name && _value(p,ex.b)
+ _local(sm,id)!=NO && ex.s!=name && _scalar_storage(sm,sm.einfo[id].ty)
+
+_reaches_next(p *Continuation, st Stmt) bool:
+ if !_step(p): return false
+ name=p.sm.ctx.exprs[p.base].s
+ if st.kind==SK_DECL: return st.s!=name && (st.b==NO || _value(p,st.b))
+ if st.kind==SK_ASSIGN: return _write(p,st.a) && _value(p,st.c)
+ if st.kind==SK_FOR_RANGE:
+  if st.s==name || st.filter!=NO || st.f!=0 || !_value(p,st.a) || !_value(p,st.b): return false
+  ctx=p.sm.ctx
+  for i..st.d: if !_reaches_next(p,ctx.stmts[ctx.ids[st.c+i]]): return false
+  return true
+ false
+
+// Keep the close if control can leave before replacing the same whole owner.
+_replaces(w *SumWalk, base,next_pos,next_n uint) bool uses alloc:
+ sm=w.sm
+ if next_n==0 || !is_direct_param(w,base): return false
+ local=_local(sm,base)
+ if local==NO: return false
+ ty=sm.einfo[base].ty
+ if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR || sm.tys[ty].flag: return false
+ inner=sm.tys[ty].a; proof=Continuation{sm,base,128}
+ for i..next_n:
+  st=sm.ctx.stmts[sm.ctx.ids[next_pos+i]]
+  if st.kind==SK_ASSIGN && st.b==AO_SET:
+   lhs=sm.ctx.exprs[st.a]
+   if lhs.kind==EK_DEREF && _local(sm,lhs.a)==local:
+    rhs=sm.ctx.exprs[st.c]
+    return sm.einfo[st.c].ty==inner && is_owns_ty(sm,inner) && (_local(sm,st.c)!=NO || rhs.kind==EK_CALL) && _value(&proof,st.c) && safety_util.is_send_ty0(sm,inner)
+  if !_reaches_next(&proof,st): return false
+ false
+
+pkg record(w *SumWalk, m SumMask, target,next_pos,next_n uint, recv SumMask, base uint) uses alloc:
+ replaced=_replaces(w,target,next_pos,next_n)
  mark_effect(w,m,if replaced: SLOT_MUTATE else: SLOT_CLOSE | SLOT_MUTATE,target)
  if !replaced: scfg_sum_close.close_path(w,base,recv,SumMask{},0,true)

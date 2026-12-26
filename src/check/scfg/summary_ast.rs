@@ -282,7 +282,7 @@ impl Walk<'_> {
                     join(m, self.payload(f.value, ty), &mut self.origins)
                 })
             }
-            Expr::Call { callee, ref args, .. } => self.call(id, callee, args, None),
+            Expr::Call { callee, ref args, .. } => self.call(id, callee, args, &[]),
             Expr::IfExpr {
                 ref cond_bind, cond, ref then_body, ref elifs, ref else_body,
             } => {
@@ -324,7 +324,7 @@ impl Walk<'_> {
             let before = self.close.current;
             last = match *st {
                 Stmt::Expr(e) if is_tail => self.payload(e, result),
-                Stmt::Expr(e) => self.statement_expr(e, body.get(i + 1).copied()),
+                Stmt::Expr(e) => self.statement_expr(e, &body[i + 1..]),
                 Stmt::DeclVar { ref name, value: Some(e), .. } | Stmt::UseBind { ref name, value: e } => {
                     let m = self.payload(e, self.c.stmt_var_ty.get(&sid).copied());
                     self.locals.push((name.clone(), m, false));
