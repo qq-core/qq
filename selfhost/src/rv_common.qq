@@ -419,12 +419,12 @@ set_drop_flag(g *RGen, fl, val uint) uses alloc { g.a.li(T0, val); if g.a.rv64: 
 emit_acts(g *RGen, s, n uint) uses alloc { for i..n { ac = g.sm.drops.flag_acts[s + i]; set_drop_flag(g, ac.flag_lid, ac.val as uint) } }
 emit_expr_acts(g *RGen, eid uint) uses alloc { s, n = drop_plan.expr_acts(g.sm, eid); emit_acts(g, s, n) }
 emit_stmt_acts(g *RGen, sid uint) uses alloc { s, n = drop_plan.stmt_acts(g.sm, sid); emit_acts(g, s, n) }
-
 push_imp(g *RGen, lid uint, init bool) uses alloc:
  if g.cur_fn == NO || lid == NO: return
- ld = drop_plan.loc_drop(g.sm, g.cur_fn, lid); if ld.kind == drop_plan.DROP_NONE || ld.cfid == NO: return
- fl = if ld.kind == drop_plan.DROP_FLAG && ld.flag_lid != NO: ld.flag_lid + 1 else: 0
- if fl != 0: set_drop_flag(g, ld.flag_lid, if init: 1 else: 0)
+ ld=drop_plan.loc_drop(g.sm,g.cur_fn,lid);for i..ld.field_n: set_drop_flag(g,ld.field_s+i,1)
+ if ld.kind==drop_plan.DROP_NONE||ld.cfid==NO: return
+ fl=if ld.kind==drop_plan.DROP_FLAG&&ld.flag_lid!=NO: ld.flag_lid+1 else: 0
+ if fl!=0: set_drop_flag(g,ld.flag_lid,init as uint)
  g.clean.push(Cleanup{is_use=true =lid cfid=ld.cfid flag_lid=fl})
 
 ld_slot(g *RGen, dst, sv uint) uses alloc { if (sv & SLOT_ADDR) != 0: fp_addr(g, dst, sv & SLOT_MASK) elif (sv & SLOT_IMM) != 0: g.a.li(dst, sv & SLOT_MASK) else: ld_w_fp(g, dst, sv) }
