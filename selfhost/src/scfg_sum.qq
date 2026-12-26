@@ -477,7 +477,7 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
    if f.erased_helper && f.recv!=NO: dispatch_summary(&w)
    sum.fns[fid].wide=w.cur.wide
    result=w.cur; changed=w.changed; w.close()
-   if merge_fn_sum(&sum.fns[fid], scfg_slot_load.take_live_result(sm,fid,result)) || changed: chg=true
+   if merge_fn_sum(&sum.fns[fid], scfg_slot_load.owned_slot_result(sm,fid,result)) || changed: chg=true
   rebuild_store_index(&sum, nf)
   for k..if_idx.len:
    idx=if_idx[k]; fid=if_fid[k]

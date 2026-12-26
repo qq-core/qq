@@ -41,11 +41,18 @@ pkg call_summary_in(sm *Sema, sum const *ScfgSum, eid, caller uint) ScfgFnSum us
  if target.rk==RK_BUILTIN && target.r1==BI_LOAD && ty!=T_ERR && ty<sm.ty_flags.len && owned(sm,caller,sm.ctx.cargs[ex.d].val,ty): return ScfgFnSum{}
  result
 
-// The summary scans the scalar fallback as well as the owning path of take_live.
-pkg take_live_result(sm *Sema, fid uint, result ScfgFnSum) ScfgFnSum uses alloc:
+// Moving a Send value out of an SDK slot leaves no borrow of the slot.
+// Keep the receiver effects and every other source in the summary.
+pkg owned_slot_result(sm *Sema, fid uint, result ScfgFnSum) ScfgFnSum uses alloc:
  if ((result.ret_b | result.ret_a)&1)==0: return result
  f const *FnInfo=&sm.fns[fid]
  ty=f.ret
- if f.name=="take_live" && ty!=T_ERR && !f.fallible && f.err_n==0 && _uninit_payload(sm,fid,ty,"take_live") && safety_util.is_send_ty0(sm,ty):
+ if ty==NO || ty==T_ERR || f.fallible || f.err_n!=0: return result
+ independent=if f.name=="take_live":
+  _uninit_payload(sm,fid,ty,"take_live") && safety_util.is_send_ty0(sm,ty)
+ elif f.name=="pop": safety_flags.std_owned_transfer(sm,fid,true)
+ elif f.name=="swap_remove" && f.par_n==1 && sm.fparams[f.par_s].ty==T_U64: safety_flags.std_owned_transfer(sm,fid,true)
+ else: false
+ if independent:
   result.ret_b&=~1; result.ret_a&=~1; result.ret_self_fmask=0; result.ret_self_anchor=0
  result

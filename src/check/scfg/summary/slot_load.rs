@@ -23,11 +23,35 @@ fn uninit_payload(c: &Checked, sig: &FnSig, ty: TyId) -> Option<StructId> {
         && record.generic_origin.as_ref().is_some_and(|(_, _, args)| args.as_slice() == [ty])).then_some(sid)
 }
 
-// The summary scans the scalar fallback as well as the owning path of take_live.
-pub(super) fn take_live_result(c: &Checked, sig: &FnSig, mut result: FnSummary) -> FnSummary {
-    if sig.name == "take_live" && (result.ret_b | result.ret_a) & 1 != 0 && sig.ret != c.types.error
-        && !sig.fallible && sig.errs.is_empty() && uninit_payload(c, sig, sig.ret).is_some()
-        && is_send_ty(&c.types, &c.program.modules, sig.ret, &mut Vec::new()) {
+fn vec_transfer_payload(c: &Checked, sig: &FnSig) -> Option<TyId> {
+    let record = &c.types.structs[sig.recv?.0 as usize];
+    let (module, name, args) = record.generic_origin.as_ref()?;
+    let [elem] = args.as_slice() else { return None };
+    if *module != sig.module || record.module != sig.module || name != "Vec"
+        || std_short_name(&c.program.modules, *module) != Some("vec") {
+        return None;
+    }
+    match sig.name.as_str() {
+        "pop" if sig.params.is_empty() && matches!(c.types.get(sig.ret), Ty::Opt(t) if t == elem) => Some(*elem),
+        "swap_remove" if matches!(sig.params.as_slice(), [(_, ty, _)] if *ty == c.types.u64_) && sig.ret == *elem => Some(*elem),
+        _ => None,
+    }
+}
+
+// Moving a Send value out of an SDK slot leaves no borrow of the slot.
+// Keep the receiver effects and every other source in the summary.
+pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary) -> FnSummary {
+    if (result.ret_b | result.ret_a) & 1 == 0 || sig.ret == c.types.error
+        || sig.ret == crate::check::fx::NO_TY || sig.fallible || !sig.errs.is_empty() {
+        return result;
+    }
+    let payload = match sig.name.as_str() {
+        "take_live" if uninit_payload(c, sig, sig.ret).is_some() => Some(sig.ret),
+        "pop" | "swap_remove" => vec_transfer_payload(c, sig),
+        _ => None,
+    };
+    if payload.is_some_and(|ty| ty != c.types.error && ty != crate::check::fx::NO_TY
+        && is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new())) {
         result.ret_b &= !1;
         result.ret_a &= !1;
         result.ret_self_fmask = 0;

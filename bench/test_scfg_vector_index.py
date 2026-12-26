@@ -292,6 +292,39 @@ read(v *vec.Vec<Entry>):
     ):
         yield "removed_slot_" + name, slot + f" p={access}\n {mutation}\n _=p.n\n", "write"
     yield "copied_slot", slot + " n=v.ref(0).n\n _=v.pop()\n _=n\n", "pass"
+    yield "recycled_scalar_payload", """import std/vec
+struct Val: n uint
+struct Env: vals Vec<Val>
+struct State: pool Vec<Env>, count uint
+touch(v *State,e *Env):
+ v.count++
+ e.vals[0].n++
+take(v *State) Env uses alloc: v.pool.pop() ?? Env{}
+recycle(v *State) uses alloc:
+ c=take(v)
+ v.pool.push(c)
+run(v *State,e *Env) uses alloc:
+ recycle(v)
+ touch(v,e)
+""", "pass"
+    yield "pop_preserves_payload_view", """import std/str
+import std/vec
+struct Item: text str, words Vec<uint>
+read() uses alloc:
+ use owner=str.buf_from("retained text")
+ use items=vec.new<Item>()
+ items.push(Item{text=owner.as_str() words=vec.new<uint>()})
+ use item=items.pop() ?? Item{}
+ owner.clear()
+ _=item.text.len
+""", "write"
+    yield "pop_invalidates_slot_loan", """import std/vec
+struct Item: words Vec<uint>
+read(v *Vec<Item>) uses alloc:
+ p=v.ref(0)
+ use item=v.pop() ?? Item{}
+ _=p.words.len
+""", "write"
     yield "generic_close", """struct Entry: n uint
 struct Bag: ptr *Entry, len uint
 Bag.item() const *Entry: ptr

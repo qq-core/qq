@@ -441,7 +441,7 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
                     let (mut ast, calls) = super::summary_ast::scan_ast(c, &mut sum, facts, sig, body);
                     ast.detach_buffer(c, sig);
                     has_calls[fid.0 as usize] |= calls;
-                    slot_load::take_live_result(c, sig, ast)
+                    slot_load::owned_slot_result(c, sig, ast)
                 };
             // Dispatch passes a separately allocated environment. Only its pack site owns this check.
             if ast.glob_p & 1 != 0 && sig.recv.is_some_and(|s| c.types.structs[s.0 as usize].erased_signature.is_some()) {
