@@ -59,6 +59,17 @@ pkg mark_effect(w *SumWalk, m SumMask, flags uint, expr uint=NO, store bool=fals
  for i in m.high.start..m.high.end:
   w.sum.slots.record(&w.cur.wide,w.origins[i].slot,flags)
 
+pkg record_incdec(w *SumWalk, target uint, m SumMask) uses alloc:
+ sm=w.sm; mu=m.b | m.a; ex=sm.ctx.exprs[target]; ei=sm.einfo[target]
+ w.cur.glob_mut|=global_root_bit(sm,target)
+ if (ex.kind==EK_FIELD || ei.rk==RK_SELF_FIELD) && is_scalar_ty(sm,ei.ty) && !scalar_metadata_receiver(w,target):
+  mark_effect(w,m,SLOT_SCALAR,target,true)
+  if (mu&1)!=0: mark_self_scalar(w,target)
+ else:
+  mark_effect(w,m,SLOT_MUTATE,target,true)
+  if (mu&1)!=0: mark_self_mut(w,target)
+  if (mu&2)!=0: mark_param0_mut(w,target)
+
 pkg arena_mask(w *SumWalk, m SumMask) SumMask uses alloc:
  SumMask{a=m.b|m.a high=arena_sources(&w.origins,m.high) globals=m.globals}
 

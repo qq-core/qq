@@ -337,8 +337,9 @@ _if_masks(w *SumWalk, idx, ty uint) SumMask uses alloc:
  w.closed=entry; other=_stmts_scan(w, d.eb_s, d.eb_n, ty); w.closed=common_closes(w,common)
  sum_join(w,out,other)
 
-_stmts_scan(w *SumWalk, s, n, res_ty uint) SumMask uses alloc:
+_stmts_scan(w *SumWalk, s, n, res_ty uint, filter uint=NO) SumMask uses alloc:
  sm=w.sm; last=SumMask{}; w.depth++
+ if filter!=NO: _=_expr_masks(w,filter)
  for i..n:
   sid=sm.ctx.ids[s+i]; st=sm.ctx.stmts[sid]; k=st.kind; before=w.closed
   is_t=res_ty!=NO && res_ty!=T_VOID && i+1==n
@@ -355,14 +356,8 @@ _stmts_scan(w *SumWalk, s, n, res_ty uint) SumMask uses alloc:
   elif k==SK_INCDEC:
    ei0=sm.einfo[st.a]
    if ei0.rk==RK_LOCAL && (is_scalar_ty(sm, ei0.ty) || (ei0.ty<sm.tys.len && sm.tys[ei0.ty].kind==K_PTR)): continue
-   m=_expr_masks(w, st.a); mu=m.b | m.a; ex0=sm.ctx.exprs[st.a]
-   w.cur.glob_mut|=global_root_bit(sm, st.a)
-   if (ex0.kind==EK_FIELD || ei0.rk==RK_SELF_FIELD) && is_scalar_ty(sm, ei0.ty) && !scalar_metadata_receiver(w, st.a):
-    mark_effect(w, m, SLOT_SCALAR, st.a, true); if (mu&1)!=0: mark_self_scalar(w, st.a)
-   else:
-    mark_effect(w, m, SLOT_MUTATE, st.a, true)
-    if (mu&1)!=0: mark_self_mut(w, st.a)
-    if (mu&2)!=0: mark_param0_mut(w, st.a)
+   m=_expr_masks(w,st.a)
+   record_incdec(w,st.a,m)
   elif k in SK_RETURN,SK_FAIL,SK_GUARD:
    if k==SK_GUARD { _=_expr_masks(w, st.a); before=w.closed }
    exit=exit_operand(st)
@@ -375,8 +370,10 @@ _stmts_scan(w *SumWalk, s, n, res_ty uint) SumMask uses alloc:
    m=_expr_masks(w, st.a)
    if st.flag && sid<sm.sinfo.len: scfg_nested.bind_mask(w, sm.sinfo[sid].var_id, m)
    _=_stmts_scan(w, st.b, st.c, NO)
-  elif k==SK_FOR_RANGE { _=_expr_masks(w, st.a); _=_expr_masks(w, st.b); _=_stmts_scan(w, st.c, st.d, NO) }
-  elif k==SK_FOR_ITER { _=_expr_masks(w, st.a); _=_stmts_scan(w, st.c, st.d, NO) }
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
+   _=_expr_masks(w,st.a)
+   if k==SK_FOR_RANGE: _=_expr_masks(w,st.b)
+   _=_stmts_scan(w,st.c,st.d,NO,if k==SK_FOR_RANGE: st.filter else: st.b)
   elif k==SK_MATCH:
    _=_expr_masks(w, st.a); et=if is_t: res_ty else: NO; m=SumMask{}
    for j..st.c { ar=sm.ctx.arms[st.b+j]; branch=_stmts_scan(w, ar.b_s, ar.b_n, et); m=sum_join(w,m,branch) }

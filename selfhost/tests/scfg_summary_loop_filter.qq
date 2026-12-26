@@ -1,0 +1,37 @@
+import ast
+import chk
+import lex
+import prs
+import scfg_sum
+
+const _SOURCE=r"mut hits uint = 0
+record_hit(n uint) bool uses state:
+ hits += n
+ true
+iter_filter(xs []uint) uses state:
+ for i,x in xs if x>i && record_hit(x): _=x
+range_filter(n uint) uses state:
+ for i in 0..n if i>0 && record_hit(i): _=i
+relay(xs []uint) uses state: iter_filter(xs)
+pure_filter(xs []uint):
+ for x in xs if x>0: _=x
+"
+
+test "loop filter effects reach callers":
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="loop_filter.qq" src=_SOURCE})
+ tokens=lex.lex_vec(&ctx,0,_SOURCE)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ use sums=scfg_sum.build_summaries(&sm)
+ assert(sums.converged)
+ found=0
+ for fid,f in sm.fns:
+  if f.name in "iter_filter","range_filter","relay":
+   assert(sums.fns[fid].glob_mut==1)
+   found++
+  elif f.name=="pure_filter":
+   assert(sums.fns[fid].glob_mut==0)
+   found++
+ assert(found==4)

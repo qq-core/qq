@@ -154,8 +154,17 @@ impl Walk<'_> {
     }
 
     fn scoped(&mut self, body: &[StmtId], result: Option<TyId>, names: impl IntoIterator<Item = String>, value: Mask) -> Mask {
+        self.scoped_with_filter(body, result, names, value, None)
+    }
+
+    fn scoped_with_filter(&mut self, body: &[StmtId], result: Option<TyId>, names: impl IntoIterator<Item = String>, value: Mask, filter: Option<ExprId>) -> Mask {
         let scope = self.locals.len();
         for name in names { self.locals.push((name, value, false)); }
+        if let Some(filter) = filter {
+            self.depth += 1;
+            self.expr(filter);
+            self.depth -= 1;
+        }
         let out = self.stmts(body, result);
         self.origins.leave_scope(scope);
         self.locals.truncate(scope);
@@ -365,15 +374,15 @@ impl Walk<'_> {
                     let _ = self.scoped(body, None, bind.clone(), cond_value);
                     EMPTY
                 }
-                Stmt::ForRange { ref var, start, end, ref body, .. } => {
+                Stmt::ForRange { ref var, start, end, ref body, filter, .. } => {
                     let _ = self.expr(start);
                     let _ = self.expr(end);
-                    let _ = self.scoped(body, None, Some(var.clone()), EMPTY);
+                    let _ = self.scoped_with_filter(body, None, Some(var.clone()), EMPTY, filter);
                     EMPTY
                 }
-                Stmt::ForIter { iter, ref body, ref var, ref idx_var, .. } => {
+                Stmt::ForIter { iter, ref body, ref var, ref idx_var, filter, .. } => {
                     let _ = self.expr(iter);
-                    let _ = self.scoped(body, None, idx_var.iter().chain(Some(var)).cloned(), EMPTY);
+                    let _ = self.scoped_with_filter(body, None, idx_var.iter().chain(Some(var)).cloned(), EMPTY, filter);
                     EMPTY
                 }
                 Stmt::Match { scrut, ref arms } => {

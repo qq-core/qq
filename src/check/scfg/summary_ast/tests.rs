@@ -212,3 +212,24 @@ fn failure_payload_and_guard_close_effects_follow_their_exits() {
         assert_eq!(result.ret_b, 1 << 1, "{name}");
     }
 }
+
+#[test]
+fn loop_filter_effects_reach_callers() {
+    let (c, sum) = summaries(r#"
+mut hits uint = 0
+record_hit(n uint) bool uses state:
+ hits += n
+ true
+iter_filter(xs []uint) uses state:
+ for i,x in xs if x>i && record_hit(x): _=x
+range_filter(n uint) uses state:
+ for i in 0..n if i>0 && record_hit(i): _=i
+relay(xs []uint) uses state: iter_filter(xs)
+pure_filter(xs []uint):
+ for x in xs if x>0: _=x
+"#);
+    for name in ["iter_filter", "range_filter", "relay"] {
+        assert_eq!(sum.fns[fid(&c, name) as usize].glob_mut, 1, "{name}");
+    }
+    assert_eq!(sum.fns[fid(&c, "pure_filter") as usize].glob_mut, 0);
+}
