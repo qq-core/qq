@@ -35,7 +35,8 @@ def cases():
     yield "owner_moved", OWNER + " w=o\n f=move || { o.s.len }\n", ("E123", "use of moved owning value 'o'")
     yield "owner_closed", OWNER + " o.close()\n f=move || { o.s.len }\n", ("E123", "use of closed/freed variable 'o'")
     yield "stale", "bad(x uint):\n p=&x\n x+=1\n f=move || { *p }\n", (
-        "E130", "use of view invalidated by owner mutation")
+        "E130", "use of view invalidated by owner mutation"), (
+        "Use the view before the mutation or borrow again afterward if the owner is still live.")
     yield "function", "add(x uint) uint: x+1\nok():\n g=add\n f=move || { g(1) }\n _=f()\n", None
     yield "concrete", "wrap(x uint) (OwnedFn() uint) uses alloc:\n f=move || { x }\n move || { f() }\n", None
     yield "erased", ("struct Wrapper: job OwnedFn() uses state\n"
@@ -43,11 +44,15 @@ def cases():
     yield "ordinary_record", "struct View: s str\nok(s str) View: View{s}\n", None
 
 
-def check(binaries, folder, name, source, error):
+def check(binaries, folder, name, source, error, cutover_hint=""):
     (folder / "main.qq").write_text(source)
     expected = Counter((*error, "main.qq", line, match.start() + 1)
                        for line, text in enumerate(source.splitlines(), 1)
                        for match in re.finditer(r"\bmove \|\|", text)) if error else Counter()
+    cutover_expected = expected
+    if cutover_hint:
+        cutover_expected = Counter({(code, f"{msg}. {cutover_hint}", *site): count
+                                    for (code, msg, *site), count in expected.items()})
     case = Case(name, "temporal", "check", "err:" + error[0] if error else "pass", source)
     reports, markers = [], []
     for binary in binaries:
@@ -61,7 +66,8 @@ def check(binaries, folder, name, source, error):
                        for d in rows), (name, rows)
         rows, marker, rc = invoke(binary, case, "main.qq", folder, ROOT, (), 120, require_solver_work=True)
         direct = Counter((d["code"], d["msg"], d["file"], d["line"], d["col"]) for d in rows)
-        assert marker["frontend_ok"] and rc == int(bool(error)) and direct == expected, (name, binary, rows, marker)
+        assert marker["frontend_ok"] and rc == int(bool(error)), (name, binary, rows, marker)
+        assert direct == cutover_expected, (name, binary, direct, cutover_expected)
         reports.append(report)
         markers.append(marker)
     compare(*reports)
