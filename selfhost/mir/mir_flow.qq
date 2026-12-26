@@ -1,11 +1,12 @@
 /// All scalar consumers use the same verified plan. Each arm executes its
 /// own parallel copy schedule before transferring control to the target.
-import ast; import mir_ir.*; import mir_alloc.*; import mir_source; import mir_opt; import mir_locations
-import std/fs; import std/io; import std/os; import std/str
+import ast;import mir_ir.*;import mir_alloc.*;import mir_source;import mir_opt;import mir_locations
+import mir_lower;import mir_owner;import tys
+import std/fs;import std/io;import std/os;import std/str
 
 _route<T>(g *T,p const *Plan,r Route,e Edge,next uint) uses alloc:
  for i in r.first..r.end:
-  mv=p.moves[i]; g.move(mv.src,mv.dst)
+  mv=p.moves[i];g.move(mv.src,mv.dst)
  g.jump(e.target,next)
 
 // A final comparison needs no Boolean destination when its only use
@@ -13,7 +14,7 @@ _route<T>(g *T,p const *Plan,r Route,e Edge,next uint) uses alloc:
 // an identity transfer for which the allocation plan emits no move.
 _test(m const *Mir,p const *Plan,b Block,tail Tail) bool:
  t=b.term
- if t.kind!=BRANCH || t.value+1!=b.end || !ast.is_cmp(m.code[t.value].op): return false
+ if t.kind!=BRANCH||t.value+1!=b.end||!ast.is_cmp(m.code[t.value].op): return false
  for i in t.yes.first..t.no.first+t.no.count:
   if m.args[i]==t.value: return false
  // The symbolic checker also admits redundant transfers.
@@ -21,8 +22,15 @@ _test(m const *Mir,p const *Plan,b Block,tail Tail) bool:
   if p.moves[i].src==tail.value: return false
  true
 
-_emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
- if !mir_locations.valid(m,p) || !g.start(m,p): return false
+// Keep the standalone ABI and production callers on the same verified
+// scalar lowering. Unsupported functions decline before target selection.
+plan(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan) uses alloc:
+ use m=mir_lower.lower(sm,fid,mir_owner.Shape{}) else return none
+ mir_opt.optimize_and_allocate(&m,regs)
+
+// Replay the allocation before any caller starts writing target code.
+emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
+ if !mir_locations.valid(m,p)||!g.start(m,p): return false
  for i..m.blocks[0].params:
   ty=m.code[i].ty
   if !(ty in NUM,BIT,TEXT): return false
@@ -30,11 +38,11 @@ _emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  g.body()
  for bi,b in m.blocks:
   g.block(bi)
-  tail=p.tails[bi]; direct=_test(m,p,b,tail)
+  tail=p.tails[bi];direct=_test(m,p,b,tail)
   for id in b.first+b.params..b.end:
    s=p.steps[id]
    if s.save!=ABSENT: g.move(s.dst,s.save)
-   if direct && id+1==b.end: break
+   if direct&&id+1==b.end: break
    if !g.step(m.code[id],s): return false
   t=b.term
   if t.kind==RET: g.result(tail.value)
@@ -59,7 +67,7 @@ pkg driver<T>(target *T,limit uint) int uses io alloc mem:
  for fid..functions.len:
   o,p=mir_opt.optimize_and_allocate(&functions[fid],regs) else return 1
   use g=target.function(fid)
-  if !_emit(&g,&o,&p): return 1
+  if !emit(&g,&o,&p): return 1
   g.append(&out,fid)
  target.complete(&out)
  if !io.write_all_fd(1,out.as_str()): return 2

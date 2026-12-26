@@ -1,15 +1,16 @@
 /// Emit a checked scalar plan as leaf functions. Each encoder supplies
 /// register operations, branch fixups and a bounded ABI frame. All targets
 /// process the same edge moves and return the first failing check.
-import mir_ir.*; import mir_flow; import mir_alloc.*; import std/str; import std/vec
+import ast;import mir_ir.*;import mir_flow;import mir_alloc.*;import std/str;import std/vec
 
-struct Patch: off, label uint
+struct Patch: off,label uint
 struct Function<T>:
  cpu T
- regs, blocks, cycle, next, used uint
- fix Vec<Patch>
+ regs,blocks,cycle,next,used,held uint
+ external bool
+ fix,traps Vec<Patch>
  labels Vec<uint>
-Function<T>.close() uses alloc { cpu.close(); fix.close(); labels.close() }
+Function<T>.close() uses alloc {cpu.close();fix.close();traps.close();labels.close()}
 
 Function<T>.read(loc,scratch uint) uint uses alloc:
  if loc<regs: return cpu.reg(loc)
@@ -20,55 +21,78 @@ Function<T>.write(loc,r uint) uses alloc:
  if loc<regs: cpu.copy(cpu.reg(loc),r)
  else: cpu.spill(r,(loc-regs)*8)
 
+// Keep a spilled result in the first scratch register until the next
+// instruction. A left operand can read it directly. Only omit the store
+// if this instruction replaces its slot or returns the value.
+Function<T>.flush() uses alloc:
+ if held==ABSENT: return
+ write(held,cpu.tmp(0))
+ held=ABSENT
+
+Function<T>.left(src,dst uint=ABSENT) uint uses alloc:
+ reuse=src==held
+ if reuse&&src==dst: held=ABSENT
+ else: flush()
+ r=cpu.tmp(0)
+ if reuse: r else: read(src,r)
+
 Function<T>.move(src,dst uint) uses alloc:
  if src==dst: return
+ flush()
  // During an edge transfer tmp(0) suffices for stack-to-stack moves.
  // Reserve tmp(1) for the verifier's single cycle-breaking location.
- if src==cycle { write(dst,cpu.tmp(1)); return }
+ if src==cycle {write(dst,cpu.tmp(1));return}
  if dst==cycle:
-  r=cpu.tmp(1); x=read(src,r)
+  r=cpu.tmp(1);x=read(src,r)
   if x!=r: cpu.copy(r,x)
   return
  reg=if dst<regs: cpu.reg(dst) else: cpu.tmp(0)
  x=read(src,reg)
- if dst>=regs || x!=reg: write(dst,x)
+ if dst>=regs||x!=reg: write(dst,x)
 
 Function<T>.exit(off,code uint) uses alloc:
+ // Production targets bind these branches to their own trap handlers.
+ if external {traps.push(Patch{=off label=code});return}
  used|=1<<code
  fix.push(Patch{=off label=blocks+code})
 
 Function<T>.jump(target,next uint) uses alloc:
+ flush()
  if target==next: return
  off=cpu.jump()
  fix.push(Patch{=off label=target})
 
 Function<T>.step(v Inst,s Step) bool uses alloc:
  dst=if s.dst<regs: cpu.reg(s.dst) else: cpu.tmp(0)
- if v.op==LIT: cpu.literal(dst,v.x)
- elif immediate(v.op):
-  x=read(s.x,cpu.tmp(0)); cpu.bits(dst,x,v.y,v.op==LOW_BITS)
- elif binary(v.op):
-  x=read(s.x,cpu.tmp(0))
-  y=if s.x==s.y: x else: read(s.y,cpu.tmp(1))
-  if can_trap(v.op) && v.proof==CHECKED:
-   off=cpu.if_zero(y); exit(off,DIV_ZERO)
-  dst=cpu.binary_op(v.op,dst,x,y)
-  if dst==ABSENT: return false
- elif v.op in LENGTH,INDEX:
-  x=read(s.x,cpu.tmp(0))
-  cpu.view(x)
-  if v.op==LENGTH: cpu.length(dst)
-  else:
-   y=read(s.y,cpu.tmp(1))
-   if v.proof==CHECKED:
-    off=cpu.outside(y); exit(off,BOUNDS)
-   cpu.index_byte(dst,y)
- else: return false
- write(s.dst,dst)
+ if v.op==LIT:
+  flush();cpu.literal(dst,v.x)
+ else:
+  // A commutative operation can also consume a held right operand.
+  if held==s.y&&(v.op in ast.BO_ADD,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR,ast.BO_EQ,ast.BO_NE):
+   t=s.x;s.x=s.y;s.y=t
+  x=left(s.x,s.dst)
+  if immediate(v.op): cpu.bits(dst,x,v.y,v.op==LOW_BITS)
+  elif binary(v.op):
+   y=if s.x==s.y: x else: read(s.y,cpu.tmp(1))
+   if can_trap(v.op)&&v.proof==CHECKED:
+    off=cpu.if_zero(y);exit(off,DIV_ZERO)
+   dst=cpu.binary_op(v.op,dst,x,y)
+   if dst==ABSENT: return false
+  elif v.op in LENGTH,INDEX:
+   cpu.view(x)
+   if v.op==LENGTH: cpu.length(dst)
+   else:
+    y=read(s.y,cpu.tmp(1))
+    if v.proof==CHECKED:
+     off=cpu.outside(y);exit(off,BOUNDS)
+    cpu.index_byte(dst,y)
+  else: return false
+ if s.dst>=regs&&dst==cpu.tmp(0): held=s.dst
+ else: write(s.dst,dst)
  true
 
 Function<T>.start(m const *Mir,p const *Plan) bool uses alloc:
- regs=p.regs; blocks=m.blocks.len; cycle=p.regs+p.slots
+ regs=p.regs;blocks=m.blocks.len;cycle=p.regs+p.slots;held=ABSENT
  if !cpu.start(regs,p.slots,m.blocks[0].params): return false
  labels.reset_zeros(blocks+4)
  true
@@ -76,29 +100,32 @@ Function<T>.start(m const *Mir,p const *Plan) bool uses alloc:
 Function<T>.argument(i,ty,dst uint) uses alloc:
  r=if dst<regs: cpu.reg(dst) else: cpu.tmp(0)
  off=cpu.argument(i,ty,r)
- if ty!=NUM: exit(off,BAD)
+ // Typed arguments may need no external representation check.
+ if off!=ABSENT: exit(off,BAD)
  if dst>=regs: write(dst,r)
 
 Function<T>.body() uses alloc: cpu.begin_body()
-Function<T>.block(bi uint) { at=cpu.pos(); labels[bi]=at; next=bi+1 }
+Function<T>.block(bi uint) {at=cpu.pos();labels[bi]=at;next=bi+1}
 Function<T>.result(src uint) uses alloc:
- x=read(src,cpu.tmp(0)); cpu.output(x)
+ r=cpu.tmp(0)
+ x=if held==src: r else: read(src,r)
+ held=ABSENT;cpu.output(x)
  // Status zero is the first exit. A final return falls through to it.
- used|=1<<DONE; jump(blocks+DONE,next)
+ used|=1<<DONE;jump(blocks+DONE,next)
 Function<T>.compare(op uint,s Step) uint uses alloc:
- x=read(s.x,cpu.tmp(0)); y=read(s.y,cpu.tmp(1))
+ x=left(s.x);y=if s.x==s.y: x else: read(s.y,cpu.tmp(1))
  cpu.unless(op,x,y)
 Function<T>.condition(src uint) uint uses alloc:
- x=read(src,cpu.tmp(0)); cpu.if_zero(x)
+ x=left(src);cpu.if_zero(x)
 Function<T>.otherwise(off uint) bool:
- here=cpu.pos(); cpu.patch(off,here)
+ here=cpu.pos();cpu.patch(off,here)
 
 Function<T>.finish() bool uses alloc:
  // Share one cleanup sequence. Only emit statuses used by this function.
  use exits=vec.new<uint>()
  while used!=0:
-  status=ctz(used); used&=used-1
-  at=cpu.pos(); labels[blocks+status]=at
+  status=ctz(used);used&=used-1
+  at=cpu.pos();labels[blocks+status]=at
   cpu.status(status)
   if used!=0: exits.push(cpu.jump())
  cleanup=cpu.pos()
@@ -114,7 +141,7 @@ pkg words(out *str.Buf,code const []word) uses alloc:
   if i%8==0: out.push(".long ")
   else: out.push_byte(',')
   out.push_u64(w as uint)
-  if i%8==7 || i+1==code.len: out.push_byte('\n')
+  if i%8==7||i+1==code.len: out.push_byte('\n')
 
 Function<T>.append(out *str.Buf,fid uint) uses alloc:
  out.push(f".globl f{fid}\n.type f{fid},@function\nf{fid}:\n")
