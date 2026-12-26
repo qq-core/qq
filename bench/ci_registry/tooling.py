@@ -14,6 +14,7 @@ def suites(c):
         ("test_move_closure", c.both),
         ("test_introspection", c.sh),
         ("test_lsp_incremental", c.sh),
+        ("test_lsp_array_bounds", c.sh),
         ("test_roots", [*c.sh, "--stage0", c.qqc]),
         ("test_stdin_link", c.sh),
         ("test_suite_all", []),
