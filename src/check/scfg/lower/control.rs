@@ -92,6 +92,10 @@ impl<'a> Walker<'a> {
             if self.borrowed_optional(id) && self.facts.moves(ty) {
                 bind.flags = self.record_payload(p, true, ty);
             } else if self.facts.owns(ty) {
+                // Only the success arm has a payload. It takes over the optional's cleanup.
+                self.consume_temp(val);
+                bind = binding(p, val, true).aux(ty.0);
+                bind.flags = SC_BIND_PAYLOAD;
                 self.locals.push(Local { place: p, ty, stmt: StmtId(SC_NO), managed: false });
             }
             self.expr_op(id, bind);

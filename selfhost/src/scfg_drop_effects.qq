@@ -259,6 +259,10 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches *map.U64Map) uses a
   if o.kind==SC_DROP && o.subkind==0:
    i=_local(cfg,o.place,n)
    if i<lc.nloc && (o.aux>=sm.ctx.stmts.len || !(sm.ctx.stmts[o.aux].kind in SK_ASSIGN,SK_DECL)): lc.elig[i]=0
+  // An owned optional payload has its own type and cleanup site, even without a declaration.
+  if o.kind==SC_MOVE&&o.flags==SC_BIND_PAYLOAD:
+   i=_local(cfg,o.dst,n)
+   if i<lc.nloc: _bind(lc,i,o.aux,o.span.file,o.span.line,o.span.col,false)
   if o.kind in SC_ASSIGN,SC_COPY:
    i=_local(cfg,o.dst,n)
    if i<lc.nloc: writes[i]++

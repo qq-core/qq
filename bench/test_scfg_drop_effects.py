@@ -87,6 +87,17 @@ run() Owner { q=Owner{1}; (read() catch {empty: {}})?; q }""", "pass"),
     ):
         yield Case(name, "cap", "check", expected, prefix + code + "\n")
 
+    prefix += "get(b bool) ?Owner: if b: Owner{1} else: none\n"
+    for name, body, expected in (
+        ("optional_return", "if x=get(b): return x", "pass"),
+        ("optional_else", "if b: return none; elif x=get(c): return x", "pass"),
+        ("optional_live", "if x=get(b) { if c: return x }", "err:E105"),
+        ("optional_loop", "while get(b) as x: return x", "pass"),
+        ("optional_replace", "if x=get(b) { x=Owner{2}; return x }", "err:E105"),
+    ):
+        code = f"run(b,c bool) ?Owner {{ {body}; none }}\n"
+        yield Case(name, "cap", "check", expected, prefix + code)
+
     prefix = """struct Leaf: n uint
 Leaf.close() uses io: print_u(n)
 struct Pair: x Leaf, n uint
@@ -180,6 +191,26 @@ def compare(binary, case, source):
     return signature(rows, source.parent)
 
 
+def check_loop_exit(binaries, directory):
+    # Pin the cleanup to the producer. Ordinary Selfhost points at the loop keyword.
+    code = """struct Owner: n uint
+Owner.close() uses io: print_u(n)
+get(b bool) ?Owner: if b: Owner{1} else: none
+run(b bool):
+ while get(b) as x: break
+"""
+    case = Case("optional_break", "cap", "check", "err:E105", code)
+    source = directory / "optional_break.qq"
+    source.write_text(code)
+    for binary in binaries:
+        rows, marker, status = invoke(binary, case, source, ROOT, ROOT, (), 30, True)
+        check_expectation(case, rows, status)
+        row, = rows
+        origin = row["origin"]
+        assert not marker["frontend_ok"] and (row["line"], row["col"]) == (4, 1), (binary, row)
+        assert (origin["line"], origin["col"]) == (5, 8) and "Owner.close" in origin["reason"], (binary, row)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", required=True, type=Path)
@@ -191,13 +222,14 @@ def main():
     (ROOT / "target").mkdir(exist_ok=True)
     cases = list(fixtures())
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as folder:
+        check_loop_exit(binaries, Path(folder))
         for case in cases:
             source = Path(folder) / (case.name + ".qq")
             source.write_text(case.code, encoding="utf-8")
             first, second = (compare(binary, case, source) for binary in binaries)
             if first != second:
                 raise AssertionError((case.name, first - second, second - first))
-    print(f"SCFG cleanup effects passed for {len(cases)} paired fixtures")
+    print(f"SCFG cleanup effects passed for {len(cases) + 1} paired fixtures")
 
 
 if __name__ == "__main__":

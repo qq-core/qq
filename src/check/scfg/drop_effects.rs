@@ -276,6 +276,10 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
             && !matches!(c.program.arena.stmts.get(op.aux as usize), Some((Stmt::Assign { .. } | Stmt::DeclVar { .. }, _))) {
             owners[i] = None;
         }
+        // An owned optional payload has its own type and cleanup site, even without a declaration.
+        if op.kind == SC_MOVE && op.flags == SC_BIND_PAYLOAD && let Some(i) = slot(op.dst) {
+            owners[i] = Some(Owner::new(f.id, site(op), TyId(op.aux)));
+        }
         if matches!(op.kind, SC_ASSIGN | SC_COPY) && let Some(i) = slot(op.dst) { writes[i] += 1; }
     }
     let mut by_block = vec![Vec::new(); cfg.blocks.len()];
