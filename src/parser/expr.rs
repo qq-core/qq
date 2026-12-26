@@ -444,7 +444,7 @@ impl Parser<'_> {
     }
 
     fn parse_lambda(&mut self, start: Span, move_captures: bool) -> ExprId {
-        let mut params = Vec::new();
+        let (mut params, errors) = (Vec::new(), self.diags.items.len());
         if !self.eat(&TokKind::OrOr) {
             self.bump(); // `|`
             let mut pending: Vec<(String, Span)> = Vec::new();
@@ -461,6 +461,16 @@ impl Parser<'_> {
             }
             for (pn, ps) in pending { params.push(LambdaParam { name: pn, ty: None, span: ps }); }
             self.expect(&TokKind::Pipe, "`|`");
+        }
+        if !move_captures && params.len() > 1 && self.diags.items.len() == errors {
+            let mut seen = (params.len() > 16).then(std::collections::HashSet::new);
+            for (i, p) in params.iter().enumerate() {
+                if p.name.is_empty() || p.name == "_" { continue; }
+                let duplicate = if let Some(seen) = &mut seen { !seen.insert(&p.name) } else { params[..i].iter().any(|q| q.name == p.name) };
+                if duplicate {
+                    self.diags.error("E118", p.span, format!("duplicate parameter '{}'", p.name));
+                }
+            }
         }
         if move_captures && !matches!(self.cur().kind, TokKind::LBrace | TokKind::Colon) {
             self.diags.error("E010", start, "use 'move |x uint| { x+1 }' or indent the body after 'move |x uint|:'");

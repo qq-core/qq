@@ -84,6 +84,18 @@ bad() uses alloc:
  f=move || x+1
  assert(f()==42)
 '''),
+    ("duplicate_scoped_parameter", "E118", "duplicate parameter 'n'", """take(f Fn(uint,uint) uint) uint: f(2,3)
+main() uint:
+ bias=4
+ take(|n,n| n+bias)
+"""),
+    ("duplicate_function_pointer_parameter", "E118", "duplicate parameter 'n'", """main() uint:
+ f fn(uint,uint) uint=|n,n| n
+ f(2,3)
+"""),
+    ("duplicate_wide_lambda_parameter", "E118", "duplicate parameter 'x0'",
+     'test "wide lambda": f=|' + ','.join(f'x{i}' for i in range(16)) + ',x0 uint| x0\n'),
+    ("malformed_duplicate_parameter", "E011", "expected type name", 'test "malformed closure": f=|n,n:| n\n'),
 )
 VALID = '''struct Flag: move bool
 Flag.read(rhs bool) bool: move || rhs
@@ -102,6 +114,11 @@ test "logical and bitwise operators on a binding named move":
  z=8
  assert(sum(move | x y | z)==15)
  assert(3 in (1+move || { 3 }()))
+
+test "plain lambda parameters have separate scopes":
+ f fn(uint,uint) uint=|_,_| 7
+ g=|n uint| { h=|n uint| n+1; h(n) }
+ assert(f(2,3)==7 && g(4)==5)
 
 test "braces keep closure syntax available":
  move=false

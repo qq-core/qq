@@ -32,10 +32,29 @@ _missing_move_type(p *Parser) bool:
   else: return false
  false
 
+_duplicate_parameter(p *Parser,lp LamParam):
+ msg=pool.join3(&p.ctx.sp,"duplicate parameter '",lp.name,"'")
+ err_code(p.ctx,"E118",p.file,lp.line,lp.col,msg)
+
+_plain_parameter_names(p *Parser,s,n uint):
+ if n<=16:
+  for i..n:
+   lp=p.ctx.lam_params[s+i]
+   if lp.name in "","_": continue
+   for j..i:
+    if p.ctx.lam_params[s+j].name==lp.name { _duplicate_parameter(p,lp); break }
+  return
+ use seen=map.str_new()
+ for i..n:
+  lp=p.ctx.lam_params[s+i]
+  if lp.name in "","_": continue
+  before=seen.len; seen.set(lp.name,1)
+  if before==seen.len: _duplicate_parameter(p,lp)
+
 pkg parse(p *Parser, ln, col uint, moved bool = false) uint:
  // The move fast path skips the primary parser's nesting increment.
  if moved: p.depth++
- lm = p.ctx.lam_params.len
+ lm = p.ctx.lam_params.len; errors = p.ctx.errs
  if !p.eat(TK_OROR):
   p.bump()
   pm = lm
@@ -52,6 +71,7 @@ pkg parse(p *Parser, ln, col uint, moved bool = false) uint:
    if !p.eat(TK_COMMA) && p.pos == bef: p.bump()
   _=p.expect(TK_PIPE, "`|`")
  n = p.ctx.lam_params.len - lm
+ if !moved && n>1 && p.ctx.errs==errors: _plain_parameter_names(p,lm,n)
  if moved && !p.depth_hit && !p.at(TK_LBRACE) && !p.at(TK_COLON):
   err_code(p.ctx,"E010",p.file,ln,col,"use 'move |x uint| { x+1 }' or indent the body after 'move |x uint|:'")
  bd = Span{}
