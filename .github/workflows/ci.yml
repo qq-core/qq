@@ -72,6 +72,10 @@ jobs:
       - name: Differential self-host tests (qq d)
         run: python3 -B bench/ci_differential.py --target aarch64
 
+      - name: Verify accepted TCP streams remain blocking on Darwin
+        timeout-minutes: 5
+        run: QQ_STD=std python3 -B bench/test_tcp_accept_mode.py --qq ./bin/qq --qqc ./target/release/qqc
+
       - name: Repro, C-ABI, ownership, installer, LSP/query, sqrt & safety oracles (parallel)
         shell: bash
         run: |
