@@ -145,7 +145,13 @@ impl State {
     fn source_deps(&self, key: u64) -> impl Iterator<Item = &Dep> {
         source_deps(&self.deps, key)
     }
-    fn clear_moved_closed(&mut self, key: u64) { swap_retain(&mut self.vacant, |k| *k != key); swap_retain(&mut self.moved, |e| e.key != key); swap_retain(&mut self.closed, |e| e.key != key); }
+    fn clear_moved_closed(&mut self, key: u64) {
+        // Equal saturated keys can name distinct siblings. Only a definite replacement reopens a place.
+        if saturated_path(key) { return; }
+        swap_retain(&mut self.vacant, |k| *k != key);
+        swap_retain(&mut self.moved, |e| e.key != key);
+        swap_retain(&mut self.closed, |e| e.key != key);
+    }
     fn inval(&mut self, target: u64, span: ScfgSpan, arena: bool) {
         self.inval_except(target, u64::MAX, span, arena);
     }
@@ -178,6 +184,7 @@ impl State {
         if hit { let _ = add_event(&mut self.inval, root_only(target), span); }
     }
     fn clear_deps(&mut self, place: u64) {
+        if saturated_path(place) { return; }
         swap_retain(&mut self.deps, |d| d.place != place && !(root_only(d.place) == root_only(place)
             && (root_only(place) == place || (place | d.place) & (1 << 52) == 0
                 && field_tag(d.place) > field_tag(place) && overlap(d.place, place))));

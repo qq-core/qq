@@ -169,8 +169,8 @@ ScfgState.mark_closed(key uint, sp ScfgSpan, reported bool=false) uses alloc:
 ScfgState.is_vacant(key uint) bool: _find_uint(&vacant,key)!=NO
 ScfgState.vacate(key uint) uses alloc { if key!=NO && !is_vacant(key): vacant.push(key) }
 ScfgState.clear_moved_closed(key uint):
- _remove_event(&moved, key); _remove_event(&closed, key)
- _remove_uint(&vacant,key)
+ if saturated_path(key): return
+ _remove_event(&moved,key);_remove_event(&closed,key);_remove_uint(&vacant,key)
 ScfgState.record_inval(key uint, sp ScfgSpan) uses alloc { if key!=NO && _find_event(&inval_spans, key)==NO: inval_spans.push(ScfgEvent{place=key span=sp}) }
 ScfgState.track_uninit(key uint) uses alloc { if key!=NO && _find_uint(&uninit_tracked, key)==NO: uninit_tracked.push(key) }
 ScfgState.is_uninit_tracked(key uint) bool: _find_uint(&uninit_tracked, key)!=NO
@@ -224,7 +224,7 @@ pkg loans_on_siblings(st const *ScfgState, key uint) bool:
 
 /// Clear all dependencies anchored on `place` and any strict descendant fields (`place.*`).
 ScfgState.clear_deps_of(place uint):
- if place==NO: return
+ if place==NO||saturated_path(place): return
  is_whole=key_root_only(place)==place
  pro=key_root_only(place); pt=key_field_tag(place)
  i=0

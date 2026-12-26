@@ -105,6 +105,15 @@ f() uint:
  row.inner.n
 """, [("E123", 7, 2)]
 
+    # A long common prefix can exhaust the key before the differing leaf.
+    head = "struct Item: n uint\nItem.close(): n=0\nstruct P0: first,other Item\n"
+    head += "".join(f"struct P{i+1}: inner P{i}\n" for i in range(6))
+    for depth, target in ((5, "first"), (6, "other")):
+        path = "b." + "inner." * depth
+        body = f"run(b *P{depth}):\n {path}first.close()\n {path}{target}=Item{{}}\n _={path}first.n\n"
+        expected = [] if target == "first" else [("E123", 13, 4)]
+        yield f"deep_replace_{target}", head + body, expected
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
