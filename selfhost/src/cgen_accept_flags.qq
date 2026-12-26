@@ -1,0 +1,16 @@
+import cgen
+
+// BSD accept can inherit descriptor status flags from the listener.
+pkg emit(g *cgen.CGen) uses alloc mem:
+ cgen.w(g,r"#if !defined(__linux__) && !defined(__FreeBSD__)
+static inline int qq_accept_flags(int fd) {
+ if (fd < 0) return fd;
+ if (fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) {
+  int flags = fcntl(fd, F_GETFL, 0);
+  if (flags >= 0 && (!(flags & O_NONBLOCK) || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0)) return fd;
+ }
+ close(fd);
+ return -1;
+}
+#endif
+")

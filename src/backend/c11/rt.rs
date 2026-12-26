@@ -309,7 +309,8 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
  return UINT64_MAX;
 }
 "),
-        (u.has(TcpAccept) && !signal_waits, "static uint64_t qq_tcp_accept(uint64_t fd) { if (fd > INT32_MAX) return UINT64_MAX; int c;\n#if defined(__linux__) || defined(__FreeBSD__)\n do { c = accept4((int)fd, NULL, NULL, SOCK_CLOEXEC); } while (c < 0 && errno == EINTR);\n#else\n do { c = accept((int)fd, NULL, NULL); } while (c < 0 && errno == EINTR);\n if (c >= 0 && fcntl(c, F_SETFD, FD_CLOEXEC) != 0) { close(c); return UINT64_MAX; }\n#endif\n if (c >= 0) qq_nosigpipe(c); return (uint64_t)(int64_t)c; }\n"),
+        (u.has(TcpAccept), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_accept_flags.qq"))),
+        (u.has(TcpAccept) && !signal_waits, "static uint64_t qq_tcp_accept(uint64_t fd) { if (fd > INT32_MAX) return UINT64_MAX; int c;\n#if defined(__linux__) || defined(__FreeBSD__)\n do { c = accept4((int)fd, NULL, NULL, SOCK_CLOEXEC); } while (c < 0 && errno == EINTR);\n#else\n do { c = accept((int)fd, NULL, NULL); } while (c < 0 && errno == EINTR);\n c = qq_accept_flags(c);\n#endif\n if (c >= 0) qq_nosigpipe(c); return (uint64_t)(int64_t)c; }\n"),
         (u.any(&[TcpConnect, PollFds]), "static int qq_wait_ms(struct pollfd *p, nfds_t n, int ms, uint64_t end) {
  for(;;){
   if(ms>0){

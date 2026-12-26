@@ -16,7 +16,7 @@ static uint64_t qq_tcp_accept(uint64_t fd) {
   do{c=accept4((int)fd,NULL,NULL,SOCK_CLOEXEC);}while(c<0&&errno==EINTR);
 #else
   do{c=accept((int)fd,NULL,NULL);}while(c<0&&errno==EINTR);
-  if(c>=0&&fcntl(c,F_SETFD,FD_CLOEXEC)!=0){close(c);c=-1;}
+  c=qq_accept_flags(c);
 #endif
   goto done;
  }
@@ -32,15 +32,15 @@ static uint64_t qq_tcp_accept(uint64_t fd) {
   if(!p[0].revents)continue;
 #if defined(__linux__) || defined(__FreeBSD__)
   c=accept4((int)fd,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK);
-#else
-  c=accept((int)fd,NULL,NULL);
-  if(c>=0&&fcntl(c,F_SETFD,FD_CLOEXEC)!=0){close(c);c=-1;break;}
-#endif
   if(c>=0){
    int flags=fcntl(c,F_GETFL,0);
-   if(flags<0||fcntl(c,F_SETFL,flags&~O_NONBLOCK)<0){close(c);c=-1;break;}
+   if(flags<0||fcntl(c,F_SETFL,flags&~O_NONBLOCK)<0){close(c);c=-1;}
    break;
   }
+#else
+  c=accept((int)fd,NULL,NULL);
+  if(c>=0){c=qq_accept_flags(c);break;}
+#endif
   if(errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK)break;
  }
 done:

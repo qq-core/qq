@@ -61,9 +61,15 @@ _tag(a *Asm, ws *Vec<str>):
  a.patch_here(j_fail); a.patch_here(j_done)
 
 _accept(a *Asm, ws *Vec<str>) uint:
- p = prolog(a, 0, 0, 0, 0, 32)
+ p = prolog(a, 0, 0, 0, 0, 48)
  j_bad = _untag(a); a.xor32(RDX, RDX); a.xor32(R8, R8)
- _ws(a, ws, "accept"); _tag(a, ws)
+ _ws(a, ws, "accept"); a.cmp_i(RAX, -1); j_failed = a.jcc_rel32(CC_E)
+ // Winsock sockets accepted from a nonblocking listener inherit its mode.
+ a.store(RSP, 40, RAX, 8); a.mov_rr(RCX, RAX); a.xor32(RDX, RDX); a.store(RSP, 32, RDX, 4)
+ _fionbio(a, ws, 32); a.test32_i(RAX, 0xffffffff); j_blocking = a.jcc_rel32(CC_E)
+ a.load(RCX, RSP, 40, 8); _ws(a, ws, "closesocket"); a.mov_ri64(RAX, U64_MAX); j_closed = a.jmp_rel32()
+ a.patch_here(j_blocking); a.load(RAX, RSP, 40, 8); _tag(a, ws)
+ a.patch_here(j_failed); a.patch_here(j_closed)
  _bad(a, j_bad); epilog(a, 0, 0, 0, 0)
  p
 

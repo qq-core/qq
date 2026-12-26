@@ -339,7 +339,13 @@ impl Vm<'_> {
         let Some(GuestSock::Listener(l)) = self.socks.get(&fd) else { unreachable!() };
         loop {
             match l.accept() {
-                Ok((s, _)) => { let _ = s.set_nodelay(true); self.socks.insert(cfd, GuestSock::Stream(s)); return Some(cfd as u64); }
+                Ok((s, _)) => {
+                    #[cfg(not(target_os = "linux"))]
+                    if s.set_nonblocking(false).is_err() { return Some(u64::MAX); }
+                    let _ = s.set_nodelay(true);
+                    self.socks.insert(cfd, GuestSock::Stream(s));
+                    return Some(cfd as u64);
+                }
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => return Some(u64::MAX),
             }

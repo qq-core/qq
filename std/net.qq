@@ -219,7 +219,7 @@ TcpListener.port() uint!net uses net:
 /// Alias for `port()` on the listening socket.
 TcpListener.local_port() uint!net uses net: port()?
 
-/// Accepts one connection and returns a separately owned stream. TCP_NODELAY is enabled before it returns.
+/// Accepts one connection and returns a separately owned blocking stream. TCP_NODELAY is enabled before it returns.
 TcpListener.accept() TcpStream!net uses net:
  open&&fd>=0 else net
  c=tcp_accept(fd)

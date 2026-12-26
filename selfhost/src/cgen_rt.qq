@@ -1,6 +1,6 @@
 /// On-demand C11 concurrency (atomics, threads, mutex, cond), networking, and indexing helpers.
 
-import ast.*; import cgen.*; import cgen_signal; import cgen_tcp_connect; import cval.*; import tys.*
+import ast.*; import cgen.*; import cgen_signal; import cgen_accept_flags; import cgen_tcp_connect; import cval.*; import tys.*
 emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  n_ndb = has(g, BI_TCP_CONN)
  n_signal = !library && has(g, BI_SIGNAL_INSTALL)
@@ -157,7 +157,8 @@ static uint64_t qq_cpu_count(void){
   w(g, "static int qq_sock_cloexec(int family){\n#ifdef SOCK_CLOEXEC\n return socket(family,SOCK_STREAM|SOCK_CLOEXEC,0);\n#else\n int fd=socket(family,SOCK_STREAM,0);if(fd>=0&&fcntl(fd,F_SETFD,FD_CLOEXEC)!=0){close(fd);return -1;}return fd;\n#endif\n}\n")
  if has(g, BI_TCP_LISTEN): w(g, "static int64_t qq_tcp_listen(uint64_t hp,uint64_t hl,uint64_t port){if(port>65535ULL)return -1;int fd=qq_sock_cloexec(AF_INET);if(fd<0)return -1;int one=1;setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));struct sockaddr_in sa;memset(&sa,0,sizeof(sa));sa.sin_family=AF_INET;sa.sin_port=htons((uint16_t)port);if(hl==0){sa.sin_addr.s_addr=htonl(INADDR_ANY);}else{char *h=qq_cstr((qqt_str){(uint8_t*)(uintptr_t)hp,hl});int ok=inet_pton(AF_INET,h,&sa.sin_addr);free(h);if(ok!=1){close(fd);return -1;}}if(bind(fd,(struct sockaddr*)&sa,sizeof(sa))<0||listen(fd,SOMAXCONN)<0){close(fd);return -1;}return(int64_t)fd;}\n")
  if has(g, BI_TCP_PORT): w(g, "static int64_t qq_tcp_port(uint64_t fd) {\n if(fd>INT32_MAX) return -1;\n struct sockaddr_storage sa;\n socklen_t sl=sizeof(sa);\n if(getsockname((int)fd,(struct sockaddr*)&sa,&sl)<0) return -1;\n if(sl>=sizeof(struct sockaddr_in) && sa.ss_family==AF_INET){\n  struct sockaddr_in addr; memcpy(&addr,&sa,sizeof(addr));\n  return ntohs(addr.sin_port);\n }\n if(sl>=sizeof(struct sockaddr_in6) && sa.ss_family==AF_INET6){\n  struct sockaddr_in6 addr; memcpy(&addr,&sa,sizeof(addr));\n  return ntohs(addr.sin6_port);\n }\n return -1;\n}\n")
- if has(g, BI_TCP_ACCEPT) && !sig: w(g, "static int64_t qq_tcp_accept(uint64_t fd){if(fd>INT32_MAX)return -1;int c;\n#if defined(__linux__) || defined(__FreeBSD__)\n do{c=accept4((int)fd,NULL,NULL,SOCK_CLOEXEC);}while(c<0&&errno==EINTR);\n#else\n do{c=accept((int)fd,NULL,NULL);}while(c<0&&errno==EINTR);if(c>=0&&fcntl(c,F_SETFD,FD_CLOEXEC)!=0){close(c);return -1;}\n#endif\n if(c>=0)qq_nosigpipe(c);return(int64_t)c;}\n")
+ if has(g, BI_TCP_ACCEPT): cgen_accept_flags.emit(g)
+ if has(g, BI_TCP_ACCEPT) && !sig: w(g, "static int64_t qq_tcp_accept(uint64_t fd){if(fd>INT32_MAX)return -1;int c;\n#if defined(__linux__) || defined(__FreeBSD__)\n do{c=accept4((int)fd,NULL,NULL,SOCK_CLOEXEC);}while(c<0&&errno==EINTR);\n#else\n do{c=accept((int)fd,NULL,NULL);}while(c<0&&errno==EINTR);c=qq_accept_flags(c);\n#endif\n if(c>=0)qq_nosigpipe(c);return(int64_t)c;}\n")
  if sig && has(g, BI_TCP_ACCEPT): cgen_signal.emit_accept(g)
  if has(g, BI_TCP_CONN) || has(g, BI_POLL):
   w(g, "#ifndef _WIN32\n")
