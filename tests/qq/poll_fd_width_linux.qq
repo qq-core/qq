@@ -10,4 +10,19 @@ main() int uses io net mem:
  ready uint[4] = [9, 9, 9, 9]
  rc = poll_fds(fds.ptr, events.ptr, ready.ptr, 4, 25)
  if rc != 1 || ready[0] != 4 || ready[1] != 0 || ready[2] != 0 || ready[3] != 0: return 2
+
+ wide_fds int[17]
+ wide_events uint[17]
+ wide_ready uint[17]
+ for i in 0..17:
+  wide_fds[i] = 0x1_00000001
+  wide_events[i] = 1
+  wide_ready[i] = 0
+ rc = poll_fds(wide_fds.ptr, wide_events.ptr, wide_ready.ptr, 16, 0)
+ if rc != 16: return 3
+ for i in 0..16: if wide_ready[i] != 4: return 4
+ for i in 0..17: wide_ready[i] = 0
+ rc = poll_fds(wide_fds.ptr, wide_events.ptr, wide_ready.ptr, 17, 0)
+ if rc != 17: return 5
+ for i in 0..17: if wide_ready[i] != 4: return 6
  0

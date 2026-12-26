@@ -8,10 +8,18 @@ _copy(a *Asm):
  lp = a.pos(); a.lbu(T3, T1, 0); a.sb(T3, T0, 0)
  a.addi(T1, T1, 1); a.addi(T0, T0, 1); a.addi(T2, T2, -1); a.b_pos(BR_NE, T2, ZERO, lp)
 
-// Copy T2 nonempty bytes from T1 into SP[A0..], advancing A0. Bounds checked at caller.
-_copy_sp(a *Asm):
- lp = a.pos(); a.lbu(T3, T1, 0); a.add(T0, SP, A0); a.sb(T3, T0, 0)
+// Copy T2 nonempty bytes into the bounded scratch page and advance A0.
+_sp_index_guard(a *Asm) uint:
+ ok = a.b_fwd(BR_LTU, A0, T4)
+ bad = a.j_fwd()
+ a.patch_j_here(ok)
+ bad
+
+_copy_sp(a *Asm) uint:
+ lp = a.pos(); bad = _sp_index_guard(a)
+ a.lbu(T3, T1, 0); a.add(T0, SP, A0); a.sb(T3, T0, 0)
  a.addi(T1, T1, 1); a.addi(A0, A0, 1); a.addi(T2, T2, -1); a.b_pos(BR_NE, T2, ZERO, lp)
+ bad
 
 // One allocation for argv, its null sentinel and the NUL-terminated arguments.
 pkg argv_buf(a *Asm, alloc_pos uint) uint uses alloc:
@@ -59,8 +67,9 @@ pkg search_exec(a *Asm, ro *Buf, argc_off, env_pos uint) uses alloc mem:
  a.patch_j_here(colon); a.patch_j_here(end)
  a.sub(T2, T5, T1); current = a.b_fwd(BR_EQ, T2, ZERO)
  a.add(T3, T2, S3); a.li(T0, 4096); long_dir = a.b_fwd(BR_GEU, T3, T0)
- a.li(A0, 0); _copy_sp(a); a.li(T3, '/' as uint); a.add(T0, SP, A0); a.sb(T3, T0, 0); a.addi(A0, A0, 1)
- a.mv(T1, S2); a.mv(T2, S3); _copy_sp(a); a.mv(A0, SP); ready = a.j_fwd()
+ a.li(T4, 4096); a.li(A0, 0); name_bad = _copy_sp(a)
+ a.li(T3, '/' as uint); slash_bad = _sp_index_guard(a); a.add(T0, SP, A0); a.sb(T3, T0, 0); a.addi(A0, A0, 1)
+ a.mv(T1, S2); a.mv(T2, S3); program_bad = _copy_sp(a); a.mv(A0, SP); ready = a.j_fwd()
  a.patch_j_here(current); a.mv(A0, S2)
  a.patch_j_here(ready); _exec(a, argc_off)
  a.li(T0, -2 as uint); missing = a.b_fwd(BR_EQ, A0, T0)
@@ -69,7 +78,8 @@ pkg search_exec(a *Asm, ro *Buf, argc_off, env_pos uint) uses alloc mem:
  a.patch_j_here(missing); a.patch_j_here(denied)
  a.lbu(T0, T5, 0); a.addi(T5, T5, 1); a.b_pos(BR_NE, T0, ZERO, component)
  // ENAMETOOLONG is terminal for execvp PATH search.
- a.patch_j_here(stop); a.patch_j_here(long_dir); a.add_imm(SP, SP, 4096); exhausted = a.j_fwd()
+ a.patch_j_here(stop); a.patch_j_here(long_dir); a.patch_j_here(name_bad); a.patch_j_here(slash_bad); a.patch_j_here(program_bad)
+ a.add_imm(SP, SP, 4096); exhausted = a.j_fwd()
  a.patch_j_here(direct); a.mv(A0, S2); _exec(a, argc_off)
  a.patch_j_here(exhausted); a.patch_j_here(empty)
 

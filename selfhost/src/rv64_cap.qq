@@ -168,6 +168,7 @@ pkg emit_capture(a *Asm, ro *Buf, argc_off, env_pos, alloc_pos, realloc_pos, fre
  a.slli(T1, S3, 3); a.add(T1, SP, T1); a.lhu(T0, T1, _PF + 6)
  a.andi(T0, T0, 0x39); skip_fd = a.b_fwd(BR_EQ, T0, ZERO)
  a.slli(T1, S3, 2); a.add(T1, SP, T1); lwu(a, S4, T1, _MAP) // stream idx 0 or 1
+ a.li(T0, 2); valid_stream = a.b_fwd(BR_LTU, S4, T0); bad_stream = a.j_fwd(); a.patch_j_here(valid_stream)
  a.slli(T1, S4, 3); a.add(T1, SP, T1); a.lw(A0, T1, _OP)
  a.addi(A1, SP, _TMP); a.li(A2, _TMP_SZ)
  retry(a, SYS_READ)
@@ -205,7 +206,7 @@ pkg emit_capture(a *Asm, ro *Buf, argc_off, env_pos, alloc_pos, realloc_pos, fre
  // Error handling after drain loop.
  a.patch_j_here(over1); a.patch_j_here(over2)
  a.li(T0, _RC_LIMIT); a.sd(T0, SP, _RC); abort1 = a.j_fwd()
- a.patch_j_here(poll_err); a.patch_j_here(read_err)
+ a.patch_j_here(poll_err); a.patch_j_here(read_err); a.patch_j_here(bad_stream)
  a.li(T0, _RC_IO); a.sd(T0, SP, _RC)
  a.patch_j_here(abort1); a.patch_j_here(drain_done)
  _close_slot(a, _OP); _close_slot(a, _EP)
