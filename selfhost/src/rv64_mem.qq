@@ -73,9 +73,13 @@ try_or_load(g *RGen, lhs, rhs, cty, rd uint) bool uses alloc mem:
  true
 
 // --- 1. Base+Offset Addressing for Fields & Indexed Loads/Stores ---
+pkg local_field(sm *Sema,eid uint) bool:
+ base=sm.ctx.exprs[eid].a
+ sm.einfo[eid].r3==0&&sm.ctx.exprs[base].kind==EK_IDENT&&sm.einfo[base].rk==RK_LOCAL
+
 emit_field_base(g *RGen, eid uint) (uint, int) uses alloc mem:
  ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]; off = g.sm.sfields[g.sm.structs[ei.r1].f_s + ei.r2].off
- if ei.r3 == 0 && g.sm.ctx.exprs[ex.a].kind == EK_IDENT && g.sm.einfo[ex.a].rk == RK_LOCAL:
+ if local_field(g.sm,eid):
   g.used_fp = true; return (FP, 0 - ((g.loc_off[g.sm.einfo[ex.a].r1] - off) as int))
  if ei.r3 != 0:
   pr = pinned_read(g, ex.a); if pr != 0: return (pr, off as int)

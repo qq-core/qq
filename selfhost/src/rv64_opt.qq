@@ -415,6 +415,11 @@ try_assign_fast(g *RGen, sid uint, st Stmt, si StmtInfo) bool uses alloc mem:
      br, off = if aex.kind == EK_FIELD: emit_field_base(g, st.a) else: emit_idx_base(g, st.a)
      if br == T0 || br == T1 || br == T5 { g.a.mv(T4, br); br = T4 }
      _ = try_emit_simple(g, st.c, T1); g.a.store_sz(T1, br, off, sm.ty_size(tt)); return true
+   // A call on the right cannot change the frame offset of a local field.
+   if aex.kind==EK_FIELD&&local_field(sm,st.a):
+    rv64_expr.emit_coerce(g,st.c,tt,0)
+    br,off=emit_field_base(g,st.a)
+    g.a.store_sz(A0,br,off,sm.ty_size(tt));return true
    if is_pure_lval_addr(g, st.a) && !sm.is_float(tt) && is_call_free(sm, st.c) && !has_blk_expr(sm, st.c) && drop_plan.expr_acts(sm, st.c).1 == 0 && !drop_plan.has_temp(sm, st.c):
     rv64_expr.emit_coerce(g, st.c, tt, 0); g.a.mv(T4, A0)
     br, off = if aex.kind == EK_FIELD: emit_field_base(g, st.a) else: emit_idx_base(g, st.a)
