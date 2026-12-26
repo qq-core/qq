@@ -9,6 +9,7 @@ use super::safety_state::SCtx;
 use super::safety_sum::SafetySummaries;
 use super::{Builtin, ExprRes, FStrMode, RuntimeFn};
 
+pub(super) const FORMAT_ESCAPE: &str = "callee may retain formatted argument beyond this call, pass a longer-lived string";
 pub(super) const FORMAT_MISMATCH: &str = "type mismatch: expected 'str', got 'Buf' (bind the buffer as b and pass b.as_str())";
 
 // Keep simple operands off the cleanup path, as in selfhost fstr._expr_may_mut.
@@ -78,7 +79,7 @@ impl<'a> Checker<'a> {
         if self.may_keep_view(sum, fid, slot) {
             let span = arena.get_expr(arg).1;
             if scalar {
-                self.emit_e122(sc, span, "callee may retain formatted argument beyond this call, pass a longer-lived string".into());
+                self.emit_e122(sc, span, FORMAT_ESCAPE.into());
             } else if sc.seen_e122.insert((span.file.0, span.start)) {
                 // A record whose independence is unproven keeps the original type diagnostic.
                 self.diags.error("E116", span, FORMAT_MISMATCH);
@@ -148,7 +149,20 @@ impl<'a> Checker<'a> {
 
     pub(super) fn may_keep_call_view(&mut self, sum: &SafetySummaries, fid: FnId, slot: usize, writable: bool) -> bool {
         let ok = if writable { Self::slot_nonretaining(sum, fid, slot) } else { Self::slot_readonly(sum, fid, slot) };
-        if !ok { return true; }
+        !ok || self.raw_view_escape(fid)
+    }
+
+    pub(super) fn finish_format_views(&mut self) -> super::fx::FxMap<ExprId, bool> {
+        let mut views = super::fx::FxMap::default();
+        for (arg, fid) in self.format_views.take().unwrap_or_default() {
+            if self.independent_result(&self.fns[fid.0 as usize]) {
+                views.insert(arg, self.raw_view_escape(fid));
+            }
+        }
+        views
+    }
+
+    fn raw_view_escape(&mut self, fid: FnId) -> bool {
         // A raw helper can retain an address outside the typed store model.
         // Follow reference-taking callees, stopping at audited read-only stdlib helpers.
         let mut todo = vec![fid.0 as usize];

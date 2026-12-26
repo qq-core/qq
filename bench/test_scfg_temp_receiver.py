@@ -42,6 +42,21 @@ CASES = {
     "bound_buf_take": ('import std/str\nf() str.Buf uses alloc { b=str.buf_from("x"); b.take() }\n', False),
     "bound_vec_take": ('import std/vec\nf() vec.Vec<uint> uses alloc { v=vec.from([1]); v.take() }\n', False),
 }
+FORMATTED = {
+    "named_format_fields": """mut left=""
+mut right=""
+show(a,b str) uses state { left=a; right=b }
+main() uses alloc state: show(b=f"B{2}" a=f"A{1}")
+""",
+    "format_receiver_pair": """struct Pair: left,right str
+Pair.put(a,b str) { left=a; right=b }
+f() uint uses alloc { p=Pair{"",""}; p.put(b=f"B{2}" a=f"A{1}"); 0 }
+""",
+    "format_receiver_slot": """struct Pair: left,right const []byte
+Pair.put(a,b const []byte): left=a
+f() uint uses alloc { p=Pair{"",""}; p.put(b=f"B{2}" a=f"A{1}"); p.left.len }
+""",
+}
 MATRIX_TERMS = ("temp_branch", "temp_recv", "receiver_format", "pending_receiver",
                 "projected_owner", "projected_temp")
 
@@ -71,6 +86,11 @@ def policy_sites(data, shadow=False, source=None):
                    and (source is None or Path(row["file"]).name == source.name))
 
 
+def primary(report, source):
+    return [(e["code"], e["line"], e["col"], e["msg"]) for e in report.get("errors", [])
+            if Path(e["file"]).name == source.name]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", required=True, type=Path)
@@ -86,8 +106,10 @@ def main(argv=None):
         parser.error("Stage 0 and Selfhost must be distinct executables")
     environment = dict(os.environ, QQ_STD=str(ROOT / "std"))
     selected = [(name, source, (), reject) for name, (source, reject) in CASES.items()]
+    selected.extend((name, content, (), None) for name, content in FORMATTED.items())
+    forwarded = {"format_argument_external", "format_argument_forwarded", "format_argument_web"}
     selected.extend((case.name, case.code, case.check_flags, None) for case in build_cases()
-                    if any(term in case.name for term in MATRIX_TERMS))
+                    if case.name in forwarded or any(term in case.name for term in MATRIX_TERMS))
     rows = []
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
@@ -110,8 +132,15 @@ def main(argv=None):
                             issues.append([label, "ordinary policy", bool(expected), rejects])
                         if not rejects and (not data["ok"] or data["safety_cfg_shadow"]["findings_count"]):
                             issues.append([label, "accepted control"])
+                    if name in FORMATTED or name in forwarded:
+                        cutover[label] = check(binary, source, flags, environment, cutover=True)
+                        ordinary = primary(data, source)
+                        found = primary(cutover[label], source)
+                        count = 2 if name in {"named_format_fields", "format_receiver_pair"} else int(name != "format_argument_web")
+                        if found != ordinary or [r[0] for r in found] != ["E122"] * count:
+                            issues.append([label, "formatted arguments", ordinary, found])
                     # A lifetime in cutover mode cannot authorize a mutating receiver on its own.
-                    if expected or name.startswith(("bound_", "borrowed_")):
+                    elif expected or name.startswith(("bound_", "borrowed_")):
                         cutover[label] = check(binary, source, flags, environment, cutover=True)
                         sites = policy_sites(cutover[label], source=source)
                         if sites != expected:

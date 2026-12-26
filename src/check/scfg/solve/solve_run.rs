@@ -274,6 +274,7 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
         res.saturated |= st.saturated;
     }
     call::cell_reads(c, cfg, &mut res.diags);
+    if !c.format_views.is_empty() { call::loans::format_reports(&mut res.diags); }
     if res.saturated { res.diags.clear(); res.widened = true; res.converged = false; }
     res
 }
@@ -316,6 +317,7 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         6 => "self-borrowing view stored into its own owner",
         7 => "self-borrowing view stored through alias into its owner",
         8 => "returned view escapes local or temporary storage",
+        DIAG_FORMAT => crate::check::fstr::FORMAT_ESCAPE,
         DIAG_UNLOCKED_BORROW => "view escapes the SharedLock callback while its lock is released",
         DIAG_OWNED_CAPTURE => "owned closure cannot capture borrowed or arena-backed value",
         DIAG_ERASED_INVOKE | DIAG_ERASED_CLEANUP => retention_message(kind == DIAG_ERASED_CLEANUP),

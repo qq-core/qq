@@ -103,7 +103,10 @@ impl Checker<'_> {
             if this.is_format_view_ty(pt) && ty != pt && let ParamList::Fn(fid) = pl
                 && matches!(call.arena.get_expr(id).0, Expr::FStr(_))
                 && *views.get_or_insert_with(|| this.accepts_format_views(fid))
-                && this.borrow_format(call.arena, ctx, id, ty, pt) { return; }
+                && this.borrow_format(call.arena, ctx, id, ty, pt) {
+                if ctx.report && let Some(pending) = &mut this.format_views { pending.push((id, fid)); }
+                return;
+            }
             if ctx.report && ty != pt && let (ParamList::Fn(fid), Some(i)) = (pl, index)
                 && this.mutable_arg_error(fid, i, ty, call, id) { return; }
             this.check_argument(call.arena, ctx, id, (ty, pt), param, None);

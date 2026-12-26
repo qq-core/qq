@@ -261,6 +261,8 @@ pub type FnBody = (FnId, usize, Vec<ExprId>, Vec<ExprId>, Vec<StmtId>);
 
 pub struct Checked {
     pub(crate) library_mode: bool,
+    // Borrowed formatting arguments of scalar calls, with their transitive retention effect.
+    format_views: fx::FxMap<ExprId, bool>,
     pub program: Program,
     pub types: TypeArena,
     pub fns: Vec<FnSig>,

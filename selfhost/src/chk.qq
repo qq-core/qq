@@ -1,6 +1,6 @@
 /// Semantic checker driver, lexical scope context, and statement checking.
 
-import ast.*; import safety_util.*; import tys.*
+import ast.*; import safety_util.*; import tys.*; import fstr_effects
 struct ScopeVar: name str, ty, lid, depth, prev uint, is_const, fits_int bool, origin, fn_init word
 struct WithVar: lid, sid, depth uint, is_ptr bool
 struct CgEdge: caller, next uint
@@ -43,6 +43,8 @@ struct FnCtx:
  edge_seen map.U64Map
  len_sites Vec<suggest.LenSite>
  fn_pointer_misses Vec<uint>; note_fn_pointer_misses bool
+ collect_views bool; format_views Vec<fstr_effects.View>
+ format_todo Vec<uint>
 
 FnCtx.push_scope(): depth++
 FnCtx.pop_scope():
@@ -85,6 +87,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
  _=consts.step_consts(sm, dup[..], true); coll.resolve_aliases(sm); coll.reg_vals_fns(sm, dup[..]); dup.close()
  imports.validate_imports(sm); sm.sync_tables()
  fc = _new_fctx(sm); saw_diag = vec.zeros<byte>(fc.sm.fns.len)
+ fc.collect_views=safety_cfg_cutover
  old_sil = fc.sm.ctx.silent; fc.old_sil = old_sil; fc.sm.ctx.silent = true; fc.in_fp = true; mr0 = fc.sm.mono_rep.len
  ok = _infer_bodies(&fc, &saw_diag, base=base)
  any_mono = fc.sm.mono_rep.len > mr0
@@ -107,6 +110,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
    if safety_cfg_cutover:
     owned.materialize(fc.sm)
     scfg_cutover.validate_cutover(&fc)
+    fstr_effects.finish(&fc)
    else:
     if !freestanding && !has_sl: drop_plan.pre_resolve_std_closes(&fc)
     nf0 = fc.sm.fns.len

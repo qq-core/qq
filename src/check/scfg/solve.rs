@@ -86,6 +86,7 @@ pub(crate) const DIAG_VIEW_MUT: u8 = 5;
 pub(crate) const DIAG_SELF_BORROW: u8 = 6;
 pub(crate) const DIAG_SELF_ALIAS: u8 = 7;
 pub(crate) const DIAG_ESCAPE: u8 = 8;
+const DIAG_FORMAT: u8 = 54;
 pub(crate) const DIAG_DBL_CLOSE: u8 = 9;
 pub(crate) const DIAG_CLOSE_MOVED: u8 = 10;
 pub(crate) const DIAG_UNINIT_TAKE: u8 = 11;
@@ -441,7 +442,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, 
         SC_DROP => {
             drop_mut::apply(c, cfg, st, sum, facts, op, emit_it.then_some(out));
             if emit_it && st.trust == 0 { call::close_effects::cleanup(c, cfg, st, sum, op, out); }
-            projection::drop_value(cfg, st, op, emit_it, out);
+            projection::drop_value(c, cfg, st, op, emit_it, out);
         }
         SC_UNINIT => uninit::transfer(c, cfg, st, op, emit_it, out),
         SC_CHECK_SEND => if emit_it && st.trust == 0 && let Some(kind) = send::diagnose(c, facts, op) {

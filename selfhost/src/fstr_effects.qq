@@ -1,0 +1,44 @@
+/// Retention effects of functions called with a temporary formatted view.
+import ast.*; import tys.*; import std/vec
+
+pkg struct View: id, fid uint
+
+// Record only direct scalar calls. A typed store can still reject a view
+// even when the call graph has no opaque memory access.
+pkg finish(fc *chk.FnCtx) uses alloc mem:
+ for i..fc.format_views.len:
+  v=fc.format_views[i]
+  f=fc.sm.fns[v.fid]
+  if fstr.independent_result(fc.sm,f.ret,f.fallible):
+   raw=may_retain(fc,v.fid)
+   fc.sm.einfo[v.id].r4=if raw: 2 else: 1
+
+pkg may_retain(fc *chk.FnCtx, fid uint) bool uses alloc mem:
+ sm=fc.sm; todo=&fc.format_todo
+ // A raw helper can retain an address outside the typed store model.
+ // Follow reference-taking callees, stopping at audited read-only stdlib helpers.
+ i=0
+ defer todo.clear()
+ todo.push(fid)
+ while i < todo.len:
+  fi = todo[i]; i++
+  if fstr.std_view_safe(sm, fi): continue
+  f = &sm.fns[fi]
+  if f.has_arena_trust || ((f.decl_eff | f.inf_eff) & EFF_MEM) != 0: return true
+  if f.has_trust && !f.sole_write: return true
+  if fi >= fc.eff_head.len: continue
+  edge = fc.eff_head[fi]
+  while edge != NO:
+   e = fc.eff_edges[edge]; edge = e.next
+   if e.literal_only: continue
+   j = e.callee; g = &sm.fns[j]
+   ps = g.par_s; pn = g.par_n; rv = g.recv
+   if pn == 1 && !g.fallible && g.ret == T_VOID && sm.fparams[ps].ty == T_STR && fstr.is_buf_push(sm, j): continue
+   if !safety_util.has_u(todo, j, 0):
+    // A helper can also receive the view through a local record.
+    if rv != NO:
+     rt = sm.recv_ty(rv)
+     if safety_util.can_store_escape(sm, rt) { todo.push(j); continue }
+    for p..pn:
+     if safety_util.is_escape_ty0(sm, sm.fparams[ps+p].ty) { todo.push(j); break }
+ false

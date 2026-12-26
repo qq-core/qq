@@ -4,7 +4,7 @@ pub(super) use receiver::cell_reads;
 mod receiver;
 use receiver::{receiver_keys, slot_keys};
 mod reserved;
-mod loans;
+pub(super) mod loans;
 pub(super) mod close_effects;
 mod store;
 mod parameter;
@@ -145,7 +145,7 @@ fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, edge: super::super::summa
                 matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. } | Ty::Slice { .. })));
             let direct = installed && edge.dst_path == 0 && dst_expr.is_some_and(|id| matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. }));
             let escaped = root_kind(dk) == SC_ROOT_GLOBAL || param_ptr || (!local_storage && reach::external(&old, dk, None, direct));
-            if escaped { emit(out, diag(DIAG_ESCAPE, cfg, target, op.span, origin, op.span)); }
+            if escaped { loans::escape(c, cfg, st, op, src_expr, (target, origin), out); }
         }
     }
     if local_storage || installed { return; }
@@ -229,7 +229,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         && matches!(c.types.get(c.ty_of(*callee)), Ty::Closure { .. } | Ty::FnPtr { .. }) {
         check_read(cfg, st, op.src, op.span, true, out);
     }
-    if emit_it { loans::arguments(c, cfg, st, op, out); }
+    if emit_it { loans::arguments(c, cfg, st, sum, op, out); }
     let callee = direct_call_id(c, op.origin_expr);
     if emit_it && st.trust == 0 && let Some(m) = reserved::conflict(c, cfg, st, op, callee) {
         // Each call is replayed once. Keep separate reservations on the same line.
@@ -456,7 +456,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
             let ak = place_key(cfg, arg_place(i));
             if root_kind(ak) == SC_ROOT_TEMP && (matches!(c.program.arena.get_expr(arg.expr).0, Expr::FStr(_)) || facts.owns(c.ty_of(arg.expr))) {
                 if loans::consumed(c, facts, st, op.origin_expr, arg, ak) { continue; }
-                emit(out, diag(DIAG_ESCAPE, cfg, ak, op.span, op.span, op.span));
+                loans::escape(c, cfg, st, op, Some(arg.expr), (ak, op.span), out);
             } else if let Some(d) = st.deps.iter().find(|d| d.place == ak && d.lifetime() && local_temp(d.target)) {
                 emit(out, diag(DIAG_ESCAPE, cfg, d.target, op.span, d.origin, op.span));
             }

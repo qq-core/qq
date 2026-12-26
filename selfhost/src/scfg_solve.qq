@@ -2,7 +2,7 @@
 import scfg_liveness; import scfg_close_effects; import scfg_capture; import scfg_drop_mut; import scfg_inputs; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
 import scfg_table; import scfg_alias.*; import scfg_split.*; import scfg_storage.*; import scfg_ops.*; import scfg_proj.*; import scfg_call.*
 import scfg_return_globals; import safety_flags; import safety_util; import scfg_temp_receiver; import std/vec
-import owned; import owned_safety; import erased; import scfg_assign; import scfg_call_util
+import owned; import owned_safety; import erased; import scfg_assign; import scfg_call_util; import scfg_call_loans
 
 // Keep the pointer slot and the scalar pointee live for const optional bindings.
 _optional_loans(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dst uint) uses alloc:
@@ -279,7 +279,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, oi ui
       for i..st.deps.len:
        d=st.deps[i]
        if dep_lifetime(d) && key_root_only(d.target)==k && key_root_kind(d.place)!=SC_ROOT_TEMP:
-        emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, k, op.span, d.origin, op.span); break
+        scfg_call_loans.escape(sm,cfg,st,op,op.aux,k,d.origin,out); break
      // A slot vacant on every incoming path has no value to drop.
      if op.subkind!=0 || !st.is_vacant(k):
       st.mark_closed(k, op.span)
@@ -488,6 +488,7 @@ pkg solve_with_inputs(sm *Sema, cfg const *Scfg, sum const *ScfgSum, inputs *scf
    if st.saturated: res.saturated=true
    st.close()
  scfg_call_util.cell_reads(sm,cfg,&res.diags)
+ if sm.drops.cutover: scfg_call_loans.format_reports(&res.diags)
  if res.saturated { res.diags.clear(); res.widened=true; res.converged=false }
  entries.close(); in_q.close(); wl.close(); idx.close()
  res

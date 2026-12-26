@@ -97,6 +97,7 @@ pub(super) struct Checker<'a> {
     pub docs: HashMap<(usize, String), String>,
     pub const_arr_exprs: FxSet<ExprId>,
     pub packed_arr_exprs: FxSet<ExprId>,
+    pub format_views: Option<Vec<(ExprId, FnId)>>,
     pub fn_calls_extern: FxSet<FnId>,
     pub expanded_reflect: FxSet<usize>,
     pub library_mode: bool,
@@ -135,6 +136,7 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
         stmt_var_ty: HashMap::new(), stmt_close: HashMap::new(), stmt_with_key: HashMap::new(), vtables: Vec::new(),
         vtable_map: FxMap::default(), expr_iface_box: HashMap::new(), docs: HashMap::new(),
         const_arr_exprs: FxSet::default(), packed_arr_exprs: FxSet::default(), fn_calls_extern: FxSet::default(), expanded_reflect: FxSet::default(), library_mode: opts.library_mode, warn_leaks: opts.warn_leaks, freestanding: opts.freestanding, stack_limit: opts.stack_limit, legacy_safety_runs: 0, sm, diags,
+        format_views: opts.safety_cfg_cutover.then(Vec::new),
     };
     c.register_modules(&mut modules);
     c.modules = &modules;
@@ -180,9 +182,10 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
         c.check_stack_limit(&arena);
     }
 
+    let format_views = c.finish_format_views();
     let thread_substs = c.fn_type_subst.into_iter().filter(|(f, _)| matches!(safety_util::std_short_name(&modules, c.fns[f.0 as usize].module), Some("par" | "sync"))).collect();
     Checked {
-        library_mode: c.library_mode,
+        library_mode: c.library_mode, format_views,
         types: c.types, fns: c.fns, fn_bodies: c.fn_bodies, globals: c.globals,
         globals_size: c.globals_size, externs: c.externs, consts: mod_maps_to_std(c.consts), const_strs: c.const_strs, const_arrays: c.const_arrays,
         err_aliases: fx_to_std(c.err_aliases), mod_names: fx_to_std(c.mod_names),

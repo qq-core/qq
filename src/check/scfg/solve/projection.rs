@@ -329,7 +329,7 @@ pub(super) fn heap_field(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, d: 
         if super::super::is_uninit_struct(&c.types, &c.program.modules, s))))
 }
 
-pub(super) fn drop_value(cfg: &Scfg, st: &mut State, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+pub(super) fn drop_value(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     if op.place == SC_NO { return; }
     let k = if op.subkind == 2 { place_key(cfg, op.place) } else { root_key(cfg, op.place) };
     if k != u64::MAX && (op.subkind == 2 || (op.subkind == 0 && root_kind(k) != SC_ROOT_TEMP)) {
@@ -342,7 +342,7 @@ pub(super) fn drop_value(cfg: &Scfg, st: &mut State, op: ScfgOp, emit_it: bool, 
         if op.subkind == 0 && has(&st.vacant, k) { return; }
         if op.subkind == 2 && emit_it && st.trust == 0 && let Some(d) = st.deps.iter().find(|d|
             d.lifetime() && root_only(d.target) == k && root_kind(d.place) != SC_ROOT_TEMP) {
-            emit(out, diag(DIAG_ESCAPE, cfg, k, op.span, d.origin, op.span));
+            call::loans::escape(c, cfg, st, op, Some(ExprId(op.aux)), (k, d.origin), out);
         }
         let _ = add_event(&mut st.closed, k, op.span); st.end_lifetime(k, op.span);
     }

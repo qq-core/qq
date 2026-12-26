@@ -19,11 +19,35 @@ fn sibling(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, pid: u32, row: &Diag
         .is_some_and(|i| i < index && ops[i].dst == pid)
 }
 
-pub(super) fn arguments(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, out: &mut Vec<Diag>) {
+fn format_escape(cfg: &Scfg, st: &State, op: ScfgOp, id: ExprId, key: u64, out: &mut Vec<Diag>) {
+    let site = cfg.ops[..st.current_op as usize].iter().rev()
+        .find(|o| o.kind == SC_CALL && o.origin_expr == id.0).map_or(op.span, |o| o.span);
+    if !out.iter().any(|d| d.kind == DIAG_FORMAT && d.primary == site) {
+        out.push(diag(DIAG_FORMAT, cfg, key, site, site, site));
+    }
+}
+
+// Check typed stores in argument order, before temporary cleanup runs in reverse.
+fn retained(c: &Checked, sum: &Summary, eid: u32, index: usize) -> bool {
+    let slot = actual_args(c, eid).nth(index).and_then(|a| a.param).unwrap_or(index) + 1;
+    sum.slot_facts(call_summary(c, sum, eid), slot).glob_p
+        || super::super::super::summary::call_store_edges(c, sum, eid).iter().any(|e| e.src_slot as usize == slot)
+}
+
+pub(super) fn arguments(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, op: ScfgOp, out: &mut Vec<Diag>) {
     if st.trust != 0 || op.target == 0 { return; }
+    let args = match c.program.arena.exprs.get(op.origin_expr as usize) {
+        Some((Expr::Call { args, .. }, _)) if !c.format_views.is_empty() => args.as_slice(),
+        _ => &[],
+    };
     let mut rows = Vec::new();
     for i in 0..op.target {
         let Some(&pid) = cfg.values.get(op.aux as usize + i as usize) else { break };
+        if let Some(arg) = args.get(i as usize) && matches!(c.program.arena.get_expr(arg.value).0, Expr::FStr(_))
+            && let Some(&raw) = c.format_views.get(&arg.value)
+            && (raw || retained(c, sum, op.origin_expr, i as usize)) {
+            format_escape(cfg, st, op, arg.value, place_key(cfg, pid), out);
+        }
         if i + 1 == op.target {
             check_read(cfg, st, pid, op.span, true, out);
             break;
@@ -69,6 +93,25 @@ pub(super) fn iterator(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
     let item = if vb.is_some() { compose_field(src, 0) } else { src };
     if view && emit_it && st.trust == 0 { check_loans(cfg, st, item, op.span, out); }
     if dk != u64::MAX { st.copy_deps(dk, item); }
+}
+
+pub(in super::super) fn escape(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, src: Option<ExprId>,
+    (key, origin): (u64, ScfgSpan), out: &mut Vec<Diag>) {
+    if let Some(id) = src.filter(|id| c.format_views.contains_key(id)) {
+        format_escape(cfg, st, op, id, key, out);
+    } else { emit(out, diag(DIAG_ESCAPE, cfg, key, op.span, origin, op.span)); }
+}
+
+// A read after the temporary expires can repeat the escape at the same binding.
+pub(in super::super) fn format_reports(rows: &mut Vec<Diag>) {
+    let Some(first) = rows.iter().position(|d| d.kind == DIAG_FORMAT) else { return };
+    let mut n = first + 1;
+    for i in first + 1..rows.len() {
+        if rows[i].kind == DIAG_ESCAPE && rows[first..n].iter().any(|d| d.kind == DIAG_FORMAT && d.primary == rows[i].origin) { continue; }
+        if n != i { rows.swap(i, n); }
+        n += 1;
+    }
+    rows.truncate(n);
 }
 
 // The callback takes this record by value. A view carried in it can still escape.

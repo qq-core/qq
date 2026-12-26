@@ -46,7 +46,7 @@ enum CutoverInputs {
 impl Checker<'_> {
     fn cutover_inputs(&mut self, arena: &mut Arena, modules: &[Module], start: usize) -> CutoverInputs {
         let mut checked = Checked {
-            library_mode: self.library_mode,
+            library_mode: self.library_mode, format_views: Default::default(),
             types: std::mem::take(&mut self.types),
             fns: std::mem::take(&mut self.fns),
             fn_bodies: std::mem::take(&mut self.fn_bodies),
