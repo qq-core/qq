@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check call arguments whose field paths exceed the compact SCFG encoding."""
+"""Check SCFG call arguments with projected fields and shared backing."""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -12,6 +12,7 @@ else:
 
 
 def cases():
+    yield from indexed()
     pad = ",".join(f"f{i}" for i in range(31))
     decl = f"""struct Row: {pad},x,y uint
 write(a,b *uint): *a=*b
@@ -155,6 +156,51 @@ f():
     yield "fresh_slices", local + " write(p.a,p.b)\n", False
     yield "loaded_slices", local + " x=p.a\n y=p.b\n write(x,y)\n", False
     yield "rebound_slices", local + " p.b=a[..]\n write(p.a,p.b)\n", True
+
+
+def indexed():
+    decl = """import std/vec
+struct Options: files,dirs,libs vec.Vec<str>
+record(s str,a,b *vec.Vec<str>) uses alloc { a.push(s); b.push("b") }
+touch(s str,a *Options) uses alloc: a.files.push(s)
+"""
+    for kind, ty, pre in (("inline", "Options", "&"), ("pointer", "*Options", "")):
+        for name, call, error in (
+            ("index", "record(o.files[0],&o.dirs,&o.libs)", False),
+            ("source", "record(o.dirs[0],&o.dirs,&o.libs)", True),
+            ("whole", f"touch(o.files[0],{pre}o)", True),
+            ("sibling", "record(o.files[0],&o.libs,&o.libs)", True),
+        ):
+            yield f"{kind}_{name}", decl + f"f(o {ty}) uses alloc:\n {call}\n", error
+    wide = ",".join(f"x{i}" for i in range(40))
+    extra = decl.replace("Options: files", f"Options: {wide} uint,files")
+    yield "wide_index", extra + """f(o *Options) uses alloc:
+ record(o.files[0],&o.dirs,&o.libs)
+""", False
+    yield "whole_address", decl + """f(o *Options) uses alloc:
+ saved=&o
+ record(o.files[0],&o.dirs,&o.libs)
+""", True
+    yield "stored_index", """import std/vec
+import std/str
+struct Data: files vec.Vec<str>, out str.Buf
+write(s str,b *str.Buf) uses alloc: b.push(s)
+f(o *Data) uses alloc:
+ o.files.push(o.out.as_str())
+ write(o.files[0],&o.out)
+""", True
+    data = """import std/vec
+import std/str
+struct Data: files vec.Vec<str>, out str.Buf
+write(s str,b *str.Buf) uses alloc: b.push(s)
+f(o *Data) uses alloc:
+"""
+    for name, body in (
+        ("direct_buffer", "write(o.files[0],&o.out)"),
+        ("saved_buffer", "saved=&o.out\n write(o.files[0],saved)"),
+        ("receiver_buffer", "o.out.push(o.files[0])"),
+    ):
+        yield name, data + f" {body}\n", True
 
 
 def main():

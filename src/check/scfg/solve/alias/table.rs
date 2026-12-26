@@ -155,6 +155,10 @@ pub(super) fn reads(
 fn fields(c: &Checked, mut id: ExprId, path: &mut [usize; 16]) -> Option<usize> {
     let arena = &c.program.arena;
     if let Expr::AddrOf(inner) = *arena.get_expr(id).0 { id = inner; }
+    if let Expr::Index { base, .. } = *arena.get_expr(id).0
+        && matches!(c.vec_buf_elem(c.ty_of(base)), Some((_, false, elem)) if elem == c.types.str_) {
+        id = base;
+    }
     let mut n = 0;
     while let Expr::Field { base, ref name } = *arena.get_expr(id).0 {
         let Some(ExprRes::FieldAccess(_, index)) = c.expr_res.get(&id) else { return None };
@@ -245,6 +249,8 @@ fn projected(c: &Checked, id: ExprId) -> bool {
             || matches!(c.types.get(c.ty_of(inner)), Ty::Bytes | Ty::Slice { .. }),
         Expr::Field { .. } => matches!(c.types.get(c.ty_of(id)), Ty::Str | Ty::Bytes | Ty::Slice { .. }),
         Expr::Slice { .. } => true,
+        Expr::Index { base, .. } => matches!(c.vec_buf_elem(c.ty_of(base)),
+            Some((_, false, elem)) if elem == c.types.str_),
         _ => false,
     }
 }
@@ -269,7 +275,11 @@ pub(super) fn may_overlap(c: &Checked, st: &State, a: &AliasPlace, b: &AliasPlac
     if !a.direct || !b.direct || root_only(a.key) != root_only(b.key) { return hit; }
     let Some((left, right)) = a.expr.zip(b.expr) else { return hit };
     if hit {
-        if (a.key | b.key) & (1 << 52) == 0 { return true; }
+        let index_root = |key, id| key == root_only(key)
+            && matches!(c.program.arena.get_expr(id).0, Expr::Index { .. });
+        if (a.key | b.key) & (1 << 52) == 0 && !index_root(a.key, left) && !index_root(b.key, right) {
+            return true;
+        }
         let (mut x, mut y) = ([0; 16], [0; 16]);
         let Some(i) = fields(c, left, &mut x) else { return true };
         let Some(j) = fields(c, right, &mut y) else { return true };
@@ -281,4 +291,38 @@ pub(super) fn may_overlap(c: &Checked, st: &State, a: &AliasPlace, b: &AliasPlac
         && matches!(c.program.arena.get_expr(right).0, Expr::Slice { .. }) { return true; }
     shared_target(c, left, right, if hit { 0 } else { checks.writes })
         && (hit || !(local_slice(c, st, left, a.key) && local_slice(c, st, right, b.key)))
+}
+
+// An indexed view copy records the projected input and its whole parameter.
+// Both anchors describe the same projection only if there are no other
+// sources. Keep both for checks against aliases and nested writes.
+pub(super) fn indexed_strings(
+    c: &Checked, cfg: &Scfg, st: &State, id: ExprId, temp: u64, field: u64,
+) -> bool {
+    let root = root_only(field);
+    if st.saturated || root_kind(root) != SC_ROOT_PARAM || field == root || root_kind(temp) != SC_ROOT_TEMP
+        || temp != root_only(temp) || c.ty_of(id) != c.types.str_ { return false; }
+    let arena = &c.program.arena;
+    let Expr::Index { base, .. } = *arena.get_expr(id).0 else { return false };
+    let (Expr::Field { base: param, .. }, span) = arena.get_expr(base) else { return false };
+    if !matches!(c.vec_buf_elem(c.ty_of(base)), Some((_, false, elem)) if elem == c.types.str_)
+        || !matches!(c.expr_res.get(&base), Some(ExprRes::FieldAccess(..))) { return false; }
+    let mut seen = 0;
+    for &d in &st.deps {
+        if root_only(d.place) == root { return false; }
+        if root_only(d.place) != temp { continue; }
+        if d.origin.file != span.file.0 || d.origin.start != span.start
+            || d != (Dep { place: temp, target: d.target, origin: d.origin, ..Dep::default() }) { return false; }
+        if d.target == root { seen |= 1; }
+        else if d.target == field { seen |= 2; }
+        else { return false; }
+    }
+    if seen != 3 || !matches!(arena.get_expr(*param).0, Expr::Ident(_)) { return false; }
+    let slot = (root & 0x00ff_ffff) as usize;
+    if slot == 0 || cfg.function(c).is_none_or(|f| slot > f.params.len()) { return false; }
+    // Taking a sibling's address also marks the root addressed. Only an
+    // address of the parameter itself exposes the entire slot.
+    let whole = |pid| root_key(cfg, pid) == root && cfg.places[pid as usize].projection_len == 0;
+    !cfg.ops.iter().any(|o| whole(o.dst) || (o.kind == SC_BORROW && whole(o.place))
+        || (o.kind == SC_SWAP && (root_key(cfg, o.src) == root || root_key(cfg, o.place) == root)))
 }

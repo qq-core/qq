@@ -106,6 +106,10 @@ _fields(sm *Sema,id uint,path *FieldPath) bool uses alloc:
  if id>=sm.ctx.exprs.len: return false
  if sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
  if id>=sm.einfo.len: return false
+ if sm.ctx.exprs[id].kind==EK_INDEX:
+  base=sm.ctx.exprs[id].a
+  if !_string_vector(sm,base): return false
+  id=base
  while id<sm.ctx.exprs.len&&id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_FIELD:
   ex=sm.ctx.exprs[id];ei=sm.einfo[id]
   if ex.a>=sm.einfo.len||ei.rk!=RK_FIELD||path.n>=16: return false
@@ -146,6 +150,7 @@ _projected(sm *Sema,id uint) bool:
  if id>=sm.einfo.len: return false
  ex=sm.ctx.exprs[id]
  if ex.kind==EK_SLICE: return true
+ if ex.kind==EK_INDEX: return _string_vector(sm,ex.a)
  if ex.kind==EK_ADDROF:
   if ex.a>=sm.einfo.len: return false
   if sm.ctx.exprs[ex.a].kind in EK_FIELD,EK_INDEX: return true
@@ -258,4 +263,38 @@ pkg local_slice(sm *Sema,st const *ScfgState,id,key uint) bool:
   target=d.target
  if key_root_kind(target)!=SC_ROOT_LOCAL||target!=key_root_only(target): return false
  for d in st.deps: if key_root_only(d.place)==target: return false
+ true
+
+_string_vector(sm *Sema,base uint) bool:
+ if base>=sm.einfo.len: return false
+ ty=sm.einfo[base].ty
+ ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&sm.vec_buf_elem(ty)==T_STR
+
+// A view copy records the field and its whole input. Keep both for
+// comparisons with indirect arguments, receivers and nested writes.
+pkg indexed_strings(sm *Sema,cfg const *Scfg,st const *ScfgState,id,temp,field uint) bool:
+ root=key_root_only(field)
+ if st.saturated||key_root_kind(root)!=SC_ROOT_PARAM||field==root||key_root_kind(temp)!=SC_ROOT_TEMP: return false
+ if temp!=key_root_only(temp)||id>=sm.einfo.len||sm.einfo[id].ty!=T_STR: return false
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_INDEX||!_string_vector(sm,ex.a)||sm.einfo[ex.a].rk!=RK_FIELD: return false
+ base=sm.ctx.exprs[ex.a]
+ if base.kind!=EK_FIELD: return false
+ seen=0
+ for d in st.deps:
+  if key_root_only(d.place)==root: return false
+  if key_root_only(d.place)!=temp: continue
+  if d.place!=temp||d.gen!=0||d.kind!=0||d.flags!=0||d.storage_place!=0||d.storage_tail!=0: return false
+  if d.origin.file!=base.file||d.origin.line!=base.line||d.origin.col!=base.col: return false
+  if d.target==root: seen|=1
+  elif d.target==field: seen|=2
+  else: return false
+ if seen!=3||base.a>=sm.ctx.exprs.len||sm.ctx.exprs[base.a].kind!=EK_IDENT||cfg.fn_id>=sm.fns.len: return false
+ slot=root & 0x00ffffff
+ if slot==0||slot>sm.fns[cfg.fn_id].par_n: return false
+ // A sibling address also marks the root. Reject a borrow of the entire slot.
+ for o in cfg.ops:
+  if root_key(cfg,o.dst)==root&&cfg.places[o.dst].projection_n==0: return false
+  if o.kind==SC_BORROW&&root_key(cfg,o.place)==root&&cfg.places[o.place].projection_n==0: return false
+  if o.kind==SC_SWAP&&(root_key(cfg,o.src)==root||root_key(cfg,o.place)==root): return false
  true

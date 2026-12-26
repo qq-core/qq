@@ -411,6 +411,7 @@ pub(super) fn check_alias(
         let strings = dep_mut && !slot.close_p && reach::string_array(c, direct, arg.expr);
         table::reads(c, cfg, st, arg.expr, group, &mut vals);
         if (ref_ty(c, ty) || is_view_ty(c, ty)) && key != u64::MAX {
+            let indexed = table::indexed_strings(c, cfg, st, arg.expr, temp, direct);
             let record = matches!(c.types.get(ty),
                 Ty::Ptr { inner, .. } if matches!(c.types.get(*inner), Ty::Struct(_)));
             for d in st.deps.iter().filter(|d| d.physical()
@@ -422,7 +423,7 @@ pub(super) fn check_alias(
                 let same_slot = d.place == temp && root_kind(temp) == SC_ROOT_TEMP && d.target == direct
                     && ((address && d.kind == 1 && d.address) || (non_owning_str_field && d.kind == 0 && !d.address));
                 vals.push(AliasPlace { key: d.target, group, mutable: dep_mut, expr: Some(arg.expr),
-                    slot_address, direct: same_slot });
+                    slot_address, direct: same_slot || indexed });
                 let table = dep_mut && !slot.close_p && reach::string_address(c, cfg, st, arg.expr, *d);
                 for key in reach::targets(&st.deps, d.target, reach::Edges::Fields) {
                     let retained = table

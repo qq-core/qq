@@ -269,7 +269,10 @@ _has_conflict(sm *Sema,fn_id uint,st const *ScfgState,dynamic,overlap_copy bool,
    if a.group==b.group||(!a.write&&!b.write): continue
    hit=keys_overlap(a.key,b.key)
    if a.direct&&b.direct&&key_root_only(a.key)==key_root_only(b.key):
-    if hit&&((a.key|b.key) & (1<<52))!=0&&scfg_table.disjoint_fields(sm,a.expr,b.expr):
+    wide=((a.key|b.key) & (1<<52))!=0
+    ia=a.key==key_root_only(a.key)&&a.expr<sm.einfo.len&&sm.ctx.exprs[a.expr].kind==EK_INDEX
+    ib=b.key==key_root_only(b.key)&&b.expr<sm.einfo.len&&sm.ctx.exprs[b.expr].kind==EK_INDEX
+    if hit&&(wide||ia||ib)&&scfg_table.disjoint_fields(sm,a.expr,b.expr):
      hit=scfg_table.shared_target(sm,a.expr,b.expr,true,0,returns)
     elif !hit&&a.expr<sm.einfo.len&&b.expr<sm.einfo.len:
      if is_arena_ty(sm,sm.einfo[a.expr].ty)||is_arena_ty(sm,sm.einfo[b.expr].ty): continue
@@ -383,6 +386,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
    nmuts.clear()
    scfg_table.reads(sm,cfg,st,ae,&nmuts)
    for key in nmuts: vals.push(_Place{key,g,ae,false,false,false})
+   indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
    for di..st.deps.len:
     d=st.deps[di]
     hit=scfg_reach.matches(d.place,ak)||scfg_reach.matches(d.place,apk)
@@ -393,7 +397,8 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
      // The borrow temporary describes the same slot. Its backing edges do not.
      same=d.place==ak&&key_root_kind(ak)==SC_ROOT_TEMP&&d.target==apk
      addr=arg.kind==EK_ADDROF&&d.kind==1&&(d.flags & 1)!=0
-     vals.push(_Place{d.target,g,ae,dm!=0,slot,same&&(addr||(skip_str&&d.kind==0&&(d.flags & 1)==0))})
+     slot_dep=same&&(addr||(skip_str&&d.kind==0&&(d.flags & 1)==0))
+     vals.push(_Place{d.target,g,ae,dm!=0,slot,slot_dep||indexed})
      use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.FIELDS)
      table=dm!=0&&!effect.close_p&&scfg_reach.string_address(sm,cfg,st,ae,d)
      for key in more:
