@@ -79,6 +79,7 @@ pkg extern struct sqlite3
 pkg extern struct sqlite3_stmt
 
 extern "qq_sqlite_open" _open(path uint,out **sqlite3,flags i32) i32 uses io mem
+extern "sqlite3_busy_timeout" _busy_timeout(db *sqlite3,ms i32) i32 uses io mem
 extern "sqlite3_errcode" _errcode(db *sqlite3) i32 uses io mem
 extern "sqlite3_close_v2" _close(db *sqlite3) i32 uses io mem
 extern "qq_sqlite_prepare" _prepare(db *sqlite3,sql uint,n i32,out **sqlite3_stmt) i32 uses io mem
@@ -97,7 +98,8 @@ extern "sqlite3_column_bytes" _bytes(stmt *sqlite3_stmt,col i32) i32 uses io mem
 extern "qq_sqlite_column_int64" _int(stmt *sqlite3_stmt,col i32) i64 uses io mem
 extern "sqlite3_finalize" _finalize(stmt *sqlite3_stmt) i32 uses io mem
 
-_connect(path str,flags i32) *sqlite3!Error uses io alloc mem:
+_connect(path str,flags i32,busy_timeout_ms uint) *sqlite3!Error uses io alloc mem:
+ if busy_timeout_ms>_MAX_I32: fail bad_args
  if path.len==0||path.len>=_MAX_I32||!str.is_utf8(path): fail bad_path
  if str.starts_with(path,"file:")||(flags!=_READONLY&&path==":memory:"): fail bad_path
  if _=str.index_of_byte(path,0): fail bad_path
@@ -106,7 +108,7 @@ _connect(path str,flags i32) *sqlite3!Error uses io alloc mem:
  name.push_byte(0)
  db=0 as *sqlite3
  rc=_open(name.ptr as uint,&db,flags)
- if rc!=_OK||db==(0 as *sqlite3):
+ if rc!=_OK||db==(0 as *sqlite3)||(busy_timeout_ms!=0&&_busy_timeout(db,busy_timeout_ms as i32)!=_OK):
   if db!=(0 as *sqlite3): _=_close(db)
   fail open_failed
  db
@@ -179,8 +181,13 @@ _foreign_keys(db *sqlite3) !Error uses io mem:
  if _step(stmt)!=_ROW||_int(stmt,0)!=1: fail foreign_keys_unavailable
 
 /// Opens a file for one atomic batch of writes. Enforces foreign keys and rolls back on error.
-transaction(path str,writes const []Command) !Error uses alloc io:
- db=trust {_connect(path,_READWRITE|_CREATE)? }
+transaction(path str,writes const []Command) !Error uses alloc io: transaction_with_timeout(path,writes,0)?
+
+/// Like transaction, with a SQLite lock wait in milliseconds. Zero disables waiting.
+/// SQLite may return busy early. The timeout applies to lock retries during an operation.
+/// Values above 2_147_483_647 fail with bad_args.
+transaction_with_timeout(path str,writes const []Command,busy_timeout_ms uint) !Error uses alloc io:
+ db=trust {_connect(path,_READWRITE|_CREATE,busy_timeout_ms)? }
  defer: trust {_=_close(db)}
  trust {_foreign_keys(db)? }
  trust {_exec(db,Command{sql="BEGIN IMMEDIATE"},true)? }
@@ -213,8 +220,11 @@ _cell(db *sqlite3,stmt *sqlite3_stmt,col i32,pool *str.Buf) _Cell!Error uses all
   _: fail unsupported_type
 
 /// Opens a read-only connection for one statement. Copies the rows before closing it.
-query(path str,cmd Command) Rows!Error uses alloc io:
- db=trust {_connect(path,_READONLY)? }
+query(path str,cmd Command) Rows!Error uses alloc io: query_with_timeout(path,cmd,0)?
+
+/// Like query, with the same SQLite lock wait and range as transaction_with_timeout.
+query_with_timeout(path str,cmd Command,busy_timeout_ms uint) Rows!Error uses alloc io:
+ db=trust {_connect(path,_READONLY,busy_timeout_ms)? }
  defer: trust {_=_close(db)}
  stmt=trust {_statement(db,cmd)? }
  defer: trust {_=_finalize(stmt)}

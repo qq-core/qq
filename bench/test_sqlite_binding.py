@@ -18,7 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = "sqlite: commit and rollback passed, Ada=42, empty text, rows=2"
 
 BOUNDARIES = r'''import sqlite
+import std/io
 import std/math
+import std/os
 
 const _PATH="qq.sqlite"
 
@@ -84,7 +86,43 @@ _storage() bool uses alloc io:
  if rows.blob(0,3)!=none||rows.real(0,3)!=none||rows.kind(0,3)!=sqlite.Kind.null: return false
  rows.text(0,0)==none&&rows.kind(0,1)==sqlite.Kind.blob&&rows.real(0,0)==none
 
+_lock_write(path str,ms uint) str uses alloc io:
+ writes=[sqlite.Command{sql="INSERT INTO attempts VALUES (1)"}]
+ if ms==0:
+  sqlite.transaction(path,writes) !step_failed: return "step_failed" !_: return "other"
+ else:
+  sqlite.transaction_with_timeout(path,writes,ms) catch {
+   bad_args: return "bad_args"
+   step_failed: return "step_failed"
+   commit_failed: return "commit_failed"
+   _: return "other"
+  }
+ "ok"
+
+_lock_read(path str,ms uint) str uses alloc io:
+ rows=sqlite.query_with_timeout(path,sqlite.Command{sql="SELECT count(*) FROM attempts"},ms) catch {
+  bad_args: return "bad_args"
+  prepare_failed: return "prepare_failed"
+  _: return "other"
+ }
+ defer: rows.close()
+ if rows.integer(0,0)==1: "ok" else: "wrong_rows"
+
+_lock_attempt() i32 uses alloc io:
+ setting=os.argv(2)
+ path=if setting=="overflow": "not-created.sqlite" else: "qq-lock.sqlite"
+ ms=match setting:
+  "zero": 0
+  "max": 2_147_483_647
+  "overflow": 2_147_483_648
+  _: 150
+ start=os.now_ns()
+ outcome=if os.argv(1)=="read": _lock_read(path,ms) else: _lock_write(path,ms)
+ io.println(f"{outcome} {(os.now_ns()-start)/1_000_000}")
+ 0
+
 main() i32 uses alloc io:
+ if os.argc()>1: return _lock_attempt()
  args=[sqlite.Param.text("café\x00tea"),sqlite.Param.integer(-4294967297),sqlite.Param.null]
  rows=sqlite.query(_PATH,sqlite.Command{sql="SELECT ?1, ?2, ?3 UNION ALL SELECT '', 11, NULL" args=args}) !_: return 1
  defer: rows.close()
@@ -161,7 +199,7 @@ def check_private_handles(qq, project, env):
     blob = ('rows=sqlite.query(":memory:",sqlite.Command{sql="SELECT zeroblob(1)"}) !_: return 1\n'
             ' view=rows.blob(0,0) else return 2\n ')
     probes = [
-        ('_=sqlite._connect(":memory:",2)', "E113"),
+        ('_=sqlite._connect(":memory:",2,0)', "E113"),
         ("_=sqlite._statement(0 as *byte,sqlite.Command{})", "E113"),
         ("_=sqlite._step(0 as *byte)", "E113"),
         ('rows=sqlite.query(":memory:",sqlite.Command{sql="SELECT 1"}) !_: return 1\n _=rows._cells.len', "E113"),
@@ -200,7 +238,7 @@ def check_abi(cc, generated, sources, flags, project):
         r'\b((?:qqx_|qq_ext)\d+)\([^\n;]*\)\s+QQ_SYM\("(\w+)"\);',
         generated.read_text(encoding="utf-8"),
     ) if symbol.startswith(("sqlite3_", "qq_sqlite_"))}
-    assert "sqlite3_step" in aliases, aliases
+    assert {"sqlite3_busy_timeout", "sqlite3_step"} <= aliases.keys(), aliases
     checked = generated.with_suffix(".abi.c")
     checked.write_text(
         f'#include "{generated.name}"\n#include <sqlite3.h>\n'
@@ -271,7 +309,7 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
         assert json.loads(verified.stdout) == {"ok": True, "n": 1}, verified.stdout
         run([qq, "check", "--dead", "--warn-leaks", "src/main.qq"], client, env=env)
         safety = json.loads(run([qq, "safety", "--json", "src/main.qq"], client, env=env).stdout)
-        assert safety["ok"] and safety["extern"] == 18, safety
+        assert safety["ok"] and safety["extern"] == 19, safety
         native, = safety["native_link"]
         assert native["package"] == "sqlite" and native["c_sources"] == link["c_sources"], native
         assert safety["root_extern"] == safety["root_unsafe_blocks"] == safety["root_uses_mem"] == 0, safety
@@ -317,9 +355,42 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
                     assert path.read_bytes() == before
                 else:
                     assert not (workdir / "attached.sqlite").exists()
+                    check_lock_wait(executable, workdir, config)
                 verify_database(workdir, name == "boundaries")
         check_vendored(qq, compilers, package, manifest["version"], env)
     return True
+
+
+def check_lock_wait(executable, cwd, env):
+    def attempt(mode, expected, minimum=0, setting="wait"):
+        result = run([executable, mode, setting], cwd, env=env)
+        outcome, elapsed = result.stdout.split()
+        assert outcome == expected and int(elapsed) >= minimum, (mode, setting, result.stdout)
+
+    with closing(sqlite3.connect(cwd / "qq-lock.sqlite")) as db:
+        assert db.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        db.execute("CREATE TABLE attempts(n INTEGER)")
+        db.execute("BEGIN IMMEDIATE")
+        attempt("write", "step_failed", setting="zero")
+        attempt("write", "step_failed", minimum=100)
+        db.rollback()
+
+        db.execute("BEGIN")
+        assert db.execute("SELECT count(*) FROM attempts").fetchone() == (0,)
+        attempt("write", "commit_failed", minimum=100)
+        db.rollback()
+
+        db.execute("BEGIN EXCLUSIVE")
+        attempt("read", "prepare_failed", minimum=100)
+        db.rollback()
+
+        assert db.execute("SELECT count(*) FROM attempts").fetchone() == (0,)
+        attempt("write", "ok")
+        attempt("read", "ok", setting="max")
+        assert db.execute("SELECT n FROM attempts").fetchall() == [(1,)]
+        attempt("write", "bad_args", setting="overflow")
+        attempt("read", "bad_args", setting="overflow")
+        assert not (cwd / "not-created.sqlite").exists()
 
 
 if __name__ == "__main__":
