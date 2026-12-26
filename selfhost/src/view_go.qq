@@ -269,8 +269,10 @@ _zero(use v *View,id uint):
   local_record=false
   if t.kind==TE_NAMED:
    for d in decls: if d.kind==DK_STRUCT&&d.name==t.s {local_record=true;break}
+  mark=sites.len
   if local_record {v.ty(id);v.put("{}")}
   else {v.put("*new(");v.ty(id);v.put(")")}
+  sites.truncate(mark)
  v.put(", ")
 
 failure(use v *View,tag str,is_tag bool=false,payload uint=NO) uses alloc:

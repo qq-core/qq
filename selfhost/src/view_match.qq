@@ -166,7 +166,9 @@ native(use v *View,value,start,count uint,tail bool,dest uint) uses alloc:
    v.put("case ")
    guard=lang==PY&&_guard(tree,a)
    if guard:
-    if exprs[value].kind==EK_IDENT {v.put("_ if ");v.expr(value)}
+    if exprs[value].kind==EK_IDENT:
+     v.put("_ if ")
+     old=sites.len;v.expr(value);sites.truncate(old)
     else:
      if subject.len==0: subject=view_names.generated(v,"qq_match",value)
      v.put(subject);v.put(" if ");v.put(subject)

@@ -4,6 +4,10 @@ import view_expr.*
 
 pkg implicit(use v *View) bool: receiver.len==0&&fields_of.len>0
 
+// A generated spelling has no additional source token.
+pkg synthetic(use v *View,name str) uses alloc:
+ mark=sites.len;v.put(name);sites.truncate(mark)
+
 _header(use v *View):
  v.put(if lang==PY: "# Fields of " else: "// Fields of ")
 

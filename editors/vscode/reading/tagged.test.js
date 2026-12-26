@@ -1,6 +1,30 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkTagged(read, style) {
+  const once = `enum Direction:
+ North
+ South
+const LIMIT=3
+struct Point: value uint
+_pick(ok bool) Point!missing:
+ if !ok: fail missing
+ Point{1}
+_label(code uint) uint:
+ match code:
+  LIMIT: 1
+  _: 2
+`
+  const links = read(once, style)
+  assert.ok(!links.mixed && !links.paused, links.text)
+  // Repeated types and guard expressions should leave the original link intact.
+  for (const token of ['Direction', 'Point!missing', 'code:\n']) {
+    const start = once.indexOf(token)
+    const sites = links.sites.filter(s => s.start === start)
+    assert.equal(sites.length, 1, token)
+    const row = links.text.slice(0, sites[0].at).split('\n').length - 1
+    assert.equal(links.lines[row], once.slice(0, start).split('\n').length)
+  }
+
   const source = `enum Packet: Empty, Text(str), Point(uint,uint), Moved(byte,uint,uint)
 _get(input Packet) Packet: input
 _read(input Packet) uint:

@@ -218,9 +218,9 @@ _enum(use v *View,d Decl):
  else {if lang==PY: v.put("(Enum)");v.begin()}
  for i..d.d:
   variant=variants[d.c+i];v.before(variant.line);v.line(variant.line)
-  if lang==GO {v.put(d.name);v.put("_")}
+  if lang==GO {view_scope.synthetic(v,d.name);v.put("_")}
   v.put(variant.name,true)
-  if lang==GO&&i==0 {v.put(" ");v.put(d.name);v.put(" = iota")}
+  if lang==GO&&i==0 {v.put(" ");view_scope.synthetic(v,d.name);v.put(" = iota")}
   elif lang==PY: v.put(" = auto()")
   elif lang==JS&&i+1<d.d: v.put(",")
   if variant.f_n==0: continue
