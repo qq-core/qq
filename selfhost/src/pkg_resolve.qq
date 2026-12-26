@@ -78,6 +78,8 @@ _same_registry_pkg(sp *Pool,name,source,reg_env str) bool uses alloc mem:
  pre=join2(sp,name,"@")
  str.starts_with(frag,pre) && (reg_env.len==0 || base==reg_env)
 
+pkg current_registry_pin(sp *Pool,pin const *LockedPkg) bool uses io alloc mem: _same_registry_pkg(sp,pin.name,pin.source,_env_reg(sp))
+
 _check_cycles(pkgs const *Vec<LockedPkg>, pm *map.StrMap, err *str) bool uses alloc:
  use col = vec.zeros<uint>(pkgs.len)
  use nodes = vec.new<uint>()

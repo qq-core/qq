@@ -1,6 +1,6 @@
 /// Package commands (`get`, `add`, `rm`, `sync`, `tidy`, `list`, `pkg-verify`, `cache`, `info`, `vendor`, `why`).
 
-import pkg_graph; import pkg_link; import pkg_lock.*; import pkg_manifest.*; import pkg_manifest_edit; import pkg_vendor; import pkg_workspace; import pool.*
+import pkg_graph; import pkg_link; import pkg_lock.*; import pkg_manifest.*; import pkg_manifest_edit; import pkg_semver; import pkg_vendor; import pkg_workspace; import pool.*
 is_pkg_cmd(cmd str) bool:
  cmd in "get", "add", "rm", "sync", "tidy", "list", "pkg-verify", "cache", "info", "why", "vendor"
 
@@ -70,14 +70,14 @@ _check_allow(sp *Pool, pkgs *Vec<LockedPkg>, allow_mask uint, err *str) bool use
 
 // Keep the entire closure of unchanged roots, including shared transitive pins.
 _prune_pins(sp *Pool,root,project str,deps const *Vec<Dep>,pins *Vec<LockedPkg>,
-            start,end uint,changed const *map.StrMap) uses io alloc mem:
+            start,end uint,refresh const *map.StrMap) uses io alloc mem:
  pm = map.str_new()
  for i..pins.len: pm.set(pins[i].name, i)
  keep = map.str_new(); q = vec.new<str>()
  for i..deps.len:
   nm = deps[i].name
   // A name in the other table or another member still pins the shared release.
-  if i>=start && i<end && changed.has(nm): continue
+  if i>=start && i<end && refresh.has(nm): continue
   if pm.has(nm) && !keep.has(nm) { keep.set(nm, 1); q.push(nm) }
  qi = 0
  while qi < q.len:
@@ -100,14 +100,14 @@ _prune_pins(sp *Pool,root,project str,deps const *Vec<Dep>,pins *Vec<LockedPkg>,
 
 // Resolve the exact bytes that would be published, including during a dry run.
 _save_deps(sp *Pool,root,lock str,has_lock bool,project *pkg_workspace.Project,add,dev bool,changed *map.StrMap,
-           pins *Vec<LockedPkg>,dry,has_allow bool,allow_mask uint) pkg_resolve.ResOut uses io alloc mem state:
+           refresh const *map.StrMap,pins *Vec<LockedPkg>,dry,has_allow bool,allow_mask uint) pkg_resolve.ResOut uses io alloc mem state:
  err=""
  resolved=vec.new<Dep>(); policy=pkg_policy.Policy{}
  if !project.collect(sp,root,&resolved,&err,&policy): return pkg_resolve.ResOut{err=err}
  deps=if dev: &project.dev else: &project.deps
  if add && has_lock:
   start=project.first+(if dev: project.deps.len else: 0)
-  _prune_pins(sp,root,project.dir,&resolved,pins,start,start+deps.len,changed)
+  _prune_pins(sp,root,project.dir,&resolved,pins,start,start+deps.len,refresh)
  after=pkg_manifest_edit.render_deps(sp,project.text,deps,dev,changed,&err)
  if err.len>0: return pkg_resolve.ResOut{err=err}
  manifest=pkg_publish.Edit{path=pkg_cache.join_raw(sp,project.dir,"qq.toml") before=project.text after present=true}
@@ -118,6 +118,13 @@ _save_deps(sp *Pool,root,lock str,has_lock bool,project *pkg_workspace.Project,a
   edits=[manifest,pkg_publish.Edit{path=pkg_cache.join_raw(sp,root,"qq.lock") before=lock after=render_lockfile(sp,&ro.pkgs) present=has_lock}]
   ro.ok=pkg_publish.write(sp,edits[..],&ro.err)
  ro
+
+_repeats_exact_pin(sp *Pool,deps const *Vec<Dep>,pins const *Vec<LockedPkg>,d Dep) bool uses io alloc mem:
+ if d.kind!=SPEC_VER || !pkg_lock.valid_semver(str.trim(d.val)): return false
+ old=find_pkg(deps,d.name)
+ if old==ast.NO || deps[old].kind!=SPEC_VER || deps[old].val!=d.val: return false
+ i=find_pkg(pins,d.name)
+ i!=ast.NO && pkg_semver.satisfies(pins[i].ver,d.val) && pkg_resolve.current_registry_pin(sp,&pins[i])
 
 _edit(sp *Pool,root,dir str,pos *Vec<str>,add,dev bool,alias str,dry,has_allow bool,allow_mask uint,as_json bool) int uses io alloc mem:
  if !add && pos.len!=1: return _print_err("usage: rm <name>",as_json)
@@ -136,7 +143,7 @@ _edit(sp *Pool,root,dir str,pos *Vec<str>,add,dev bool,alias str,dry,has_allow b
   changed.set(nm,ast.NO)
  pins=vec.new<LockedPkg>(); has_l=false; lock=""
  if !read_lockfile(sp,root,&pins,&has_l,&err,&lock): return _print_err(err,as_json)
- added=vec.new<Dep>()
+ added=vec.new<Dep>(); refresh=map.str_new()
  if add:
   cwd=os.cwd() !_ { return _print_err("cwd_fail",as_json) }
   from=cwd.as_str()
@@ -148,13 +155,14 @@ _edit(sp *Pool,root,dir str,pos *Vec<str>,add,dev bool,alias str,dry,has_allow b
     if d.val.len==0: return _print_err(err,as_json)
    if changed.has(d.name): return _print_err(join2(sp, "dup_dep:", d.name), as_json)
    changed.set(d.name, ast.NO)
+   if has_l && !_repeats_exact_pin(sp,deps,&pins,d): refresh.set(d.name,1)
    added.push(d)
   i = deps.len
   while i > 0:
    i--
    if changed.has(deps[i].name): _ = deps.swap_remove(i)
   merge_deps(sp,deps,&added)
- ro=_save_deps(sp,root,lock,has_l,&project,add,dev,&changed,&pins,dry,has_allow,allow_mask)
+ ro=_save_deps(sp,root,lock,has_l,&project,add,dev,&changed,&refresh,&pins,dry,has_allow,allow_mask)
  if !ro.ok: return _print_err(ro.err,as_json)
  if !add:
   if as_json:

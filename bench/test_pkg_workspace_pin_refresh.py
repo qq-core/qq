@@ -122,8 +122,8 @@ def check_local_changes(qq, qqc, root):
     lib.write_text(original_lib)
     (units / "src/lib.qq").write_text('value() i32: 72\n')
     (registry / "index").mkdir(parents=True)
-    package(registry, "extra", "1.0.0", [])
-    (registry / "pkgs/extra-1.0.0/lib.qq").write_text('value() i32: 1\n')
+    package(registry, "extra", "v1.0.0", [])
+    (registry / "pkgs/extra-v1.0.0/lib.qq").write_text('value() i32: 1\n')
     cache, lock = root / "cache", workspace / "qq.lock"
     config = dict(HOME=str(root), TMPDIR=str(root), QQ_HOME=str(root / "home"),
                   QQ_CACHE=str(cache), QQ_CACHE_DIR=str(root / "checks"),
@@ -150,6 +150,7 @@ def check_local_changes(qq, qqc, root):
     assert sync(app)["n"] == 2
     assert json.loads(run(qq, workspace, "vendor", "--json"))["n"] == 2
     original_lock, extra = lock.read_bytes(), pins()["extra"]
+    assert extra["version"] == "v1.0.0"
     registry.rename(root / "offline-registry")
     cache.rename(root / "offline-cache")
     assert sync(workspace, "--locked")["cached"] == 2
@@ -181,6 +182,45 @@ def check_local_changes(qq, qqc, root):
     assert not (app / "qq.lock").exists() and not (bridge / "qq.lock").exists()
     load(42)
 
+    # Repeating an exact requirement keeps its vendor pin while adding a new dependency.
+    member = app / "qq.toml"
+    before = member.read_bytes()
+    nested = app / "src"
+    args = ("add", "extra@1.0.0", "../../../libs/units", "--json")
+    reg_url = config.pop("QQ_REGISTRY")
+    planned = json.loads(run(qq, nested, *args, "--dry-run"))
+    assert planned["dry"] and [p["name"] for p in planned["pkgs"]] == ["extra", "units"]
+    assert planned["pkgs"][0]["sha256"] == extra["sha256"]
+    assert member.read_bytes() == before and lock.read_bytes() == original_lock
+    changed = json.loads(run(qq, nested, "add", "extra@1.0.1", "--json", code=1))
+    assert changed == {"ok": False, "err": "no_registry"}
+    assert member.read_bytes() == before and lock.read_bytes() == original_lock
+    ranged = before.replace(b'extra="1.0.0"', b'extra="^1.0.0"')
+    assert ranged != before
+    member.write_bytes(ranged)
+    refreshed = json.loads(run(qq, nested, "add", "extra@^1.0.0", "--json", code=1))
+    assert refreshed == {"ok": False, "err": "no_registry"}
+    assert member.read_bytes() == ranged and lock.read_bytes() == original_lock
+    member.write_bytes(before)
+    config["QQ_REGISTRY"] = reg_url + "/"
+    assert json.loads(run(qq, nested, *args))["ok"]
+    assert pins()["extra"] == extra and "units" in pins()
+    deps = tomllib.loads(member.read_text())["deps"]
+    assert deps["extra"] == "1.0.0" and deps["units"] == {"path": "../../libs/units"}
+    assert not (app / "qq.lock").exists()
+    load(42)
+
+    # An explicitly different registry still resolves the repeated version afresh.
+    alternate = root / "alternate"
+    (alternate / "index").mkdir(parents=True)
+    package(alternate, "extra")
+    (alternate / "pkgs/extra-1.0.0/lib.qq").write_text("value() int: 9\n")
+    config["QQ_REGISTRY"] = alternate.as_uri()
+    before, old_lock = member.read_bytes(), lock.read_bytes()
+    planned = json.loads(run(qq, nested, "add", "extra@1.0.0", "--dry-run", "--json"))
+    assert planned["dry"] and planned["pkgs"][0]["sha256"] != extra["sha256"]
+    assert member.read_bytes() == before and lock.read_bytes() == old_lock
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -191,7 +231,7 @@ def main():
         root = Path(tmp).resolve()
         check(args.qq.resolve(), args.qqc.resolve(), root / "registry-pins")
         check_local_changes(args.qq.resolve(), args.qqc.resolve(), root / "local-pins")
-    print("PASS workspace registry pins, transitive import scope and offline local edge refresh")
+    print("PASS workspace pins, transitive imports, offline local edits and repeated exact requirements")
 
 
 if __name__ == "__main__":
