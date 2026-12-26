@@ -1,6 +1,7 @@
 use super::{Facts, Scfg, lower_fn, lower_global};
 use super::solve::{diag_code, diag_msg, solve_cfg, Diag};
-use super::summary::build_summaries;
+use super::summary::{build_summaries, selected_erased_findings};
+use crate::check::fx::FxSet;
 use crate::check::Checked;
 use crate::span::SourceMap;
 use std::path::{Path, PathBuf};
@@ -79,8 +80,21 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
         }
     }
     let full = has_group.into_iter().all(|seen| seen);
-    let roots: super::super::fx::FxSet<_> = roots.iter().collect();
+    let roots: FxSet<_> = roots.iter().collect();
     let is_root = |file| sm.get(file).path.as_ref().is_some_and(|path| roots.contains(path));
+    let functions = c.fn_bodies.iter().filter(|(fid, _, _, _, body)| {
+        if body.is_empty() && !c.drops.helpers.contains_key(fid) { return false; }
+        let module = &c.program.modules[c.fns[fid.0 as usize].module];
+        if full {
+            group(&module.name).is_some() || ((module.is_std || sm.get(module.file).in_sdk) && is_root(module.file))
+        } else {
+            !module.is_std || is_root(module.file)
+        }
+    });
+    let globals = c.globals.iter().enumerate().filter(|(_, global)| {
+        let module = &c.program.modules[global.module];
+        full || !module.is_std || is_root(module.file)
+    });
     let names = ["prs", "load", "lsp", "arena"];
     let cwd = std::env::current_dir().ok();
     let mut report = Report {
@@ -100,27 +114,23 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
     let mut inputs = super::solve::Inputs::default();
     report.summaries_converged = sums.converged;
     report.ok &= sums.converged;
-    let mut findings: Vec<_> = super::summary::erased_findings(c, sm, &sums).take(SHADOW_FINDING_LIMIT + 1).collect();
+    let mut findings = Vec::new();
+    if !c.erased_bounds.is_empty() {
+        let fn_ids: FxSet<_> = functions.clone().map(|f| f.0).collect();
+        let global_files: FxSet<_> = globals.clone().map(|(_, g)| c.program.modules[g.module].file).collect();
+        findings.extend(selected_erased_findings(c, sm, &sums, |source, file| {
+            source.map_or_else(|| global_files.contains(&file), |fid| fn_ids.contains(&fid))
+        }).take(SHADOW_FINDING_LIMIT + 1));
+    }
     if findings.len() > SHADOW_FINDING_LIMIT {
         findings.truncate(SHADOW_FINDING_LIMIT);
         report.findings_truncated = true;
         report.ok = false;
     }
-    for (fid, _, _, _, body) in &c.fn_bodies {
-        if body.is_empty() && !c.drops.helpers.contains_key(fid) {
-            continue;
-        }
+    for (fid, _, _, _, body) in functions {
         let sig = &c.fns[fid.0 as usize];
         let module = &c.program.modules[sig.module];
         let grp = group(&module.name);
-        if full && grp.is_none() {
-            let in_sdk = module.is_std || sm.get(module.file).in_sdk;
-            if !in_sdk || !is_root(module.file) {
-                continue;
-            }
-        } else if !full && module.is_std && !is_root(module.file) {
-            continue;
-        }
         report.fns_total += 1;
         let mut cfg = lower_fn(c, sm, &facts, sig, body);
         if cfg.failed {
@@ -180,11 +190,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
             seen[g] = true;
         }
     }
-    for (gi, global) in c.globals.iter().enumerate() {
-        let module = &c.program.modules[global.module];
-        if !full && module.is_std && !is_root(module.file) {
-            continue;
-        }
+    for (gi, _) in globals {
         report.globals_total += 1;
         let cfg = lower_global(c, sm, &facts, gi);
         if cfg.failed {

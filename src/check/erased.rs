@@ -13,7 +13,14 @@ pub(super) enum Helper {
     FnThunk(FnId),
 }
 
-pub(super) type Bound = (Span, FnId, Option<FnId>, Effects);
+#[derive(Clone, Copy)]
+pub(super) struct Bound {
+    pub span: Span,
+    pub source_fn: Option<FnId>,
+    pub invoke: FnId,
+    pub close: Option<FnId>,
+    pub effects: Effects,
+}
 
 pub(super) fn retention_message(cleanup: bool) -> &'static str {
     if cleanup { "OwnedFn cleanup cannot store a reference to its environment in a global" }
@@ -130,7 +137,7 @@ impl Checker<'_> {
         }
         let effects = interface.effective_effects();
         let close = self.lookup_close_fn(arena, from, span, true);
-        self.erased.bounds.push((span, invoke, close, effects));
+        self.erased.bounds.push(Bound { span, source_fn: ctx.fn_id, invoke, close, effects });
         let pack = if let Some(&fid) = self.erased.adapters.get(&(from, to)) { fid } else {
             let thunk = |c: &mut Self, slot: usize, name: &str, ef, kind| {
                 let ty = c.types.structs[dst.0 as usize].fields[slot].ty;
@@ -150,7 +157,7 @@ impl Checker<'_> {
     // The allocation dies with its erased owner, even when the caller only
     // forwards that owner or the factory has no consumers in this compilation.
     pub(super) fn check_erased_retention(&mut self, sum: &super::safety_sum::SafetySummaries) {
-        for &(span, invoke, close, _) in &self.erased.bounds {
+        for &Bound { span, invoke, close, .. } in &self.erased.bounds {
             for (cleanup, method) in [(false, Some(invoke)), (true, close)] {
                 let Some(f) = method else { continue };
                 let i = f.0 as usize;
@@ -167,7 +174,7 @@ impl Checker<'_> {
     // A factory can be the only function in its module. A structural
     // destructor created during packing still needs an effect propagation.
     pub(super) fn has_erased_cleanup(&self) -> bool {
-        self.erased.bounds.iter().any(|b| b.2.is_some())
+        self.erased.bounds.iter().any(|b| b.close.is_some())
     }
 
     pub(super) fn fn_value(&mut self, ctx: &mut FnCtx, id: ExprId, fid: FnId, exp_in: Option<TyId>, span: Span) -> TyId {
@@ -254,7 +261,7 @@ impl Checker<'_> {
             self.erased_bound(arena, span, fid, allowed, "closure");
         }
         for i in 0..self.erased.bounds.len() {
-            let (span, invoke, close, effects) = self.erased.bounds[i];
+            let Bound { span, invoke, close, effects, .. } = self.erased.bounds[i];
             if let Some(msg) = close.and_then(|id| self.invalid_close(id)) {
                 self.diags.error("E116", span, msg);
             }

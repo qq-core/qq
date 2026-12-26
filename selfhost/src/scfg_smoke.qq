@@ -80,6 +80,22 @@ _shadow_module(ctx const *Ctx, f const *FnInfo) uint:
  for mi,m in ctx.mods: if m.file==f.file: return mi
  f.module
 
+_shadow_function(sm const *Sema, fid uint, wanted const *map.StrMap, full bool) uint:
+ f=&sm.fns[fid]
+ if f.body_n==0: return NO
+ mi=_shadow_module(sm.ctx,f)
+ if mi>=sm.ctx.mods.len: return NO
+ m=&sm.ctx.mods[mi]
+ explicit_sdk_root=(m.is_std || m.sdk_fallback) && m.file<sm.ctx.files.len && wanted.has(sm.ctx.files[m.file].path)
+ if full && _is_replay_group(m.name)==NO && !explicit_sdk_root: return NO
+ if !full && m.is_std && !explicit_sdk_root: return NO
+ mi
+
+_shadow_global(ctx const *Ctx, mi uint, wanted const *map.StrMap, full bool) bool:
+ if full || mi>=ctx.mods.len: return true
+ m=&ctx.mods[mi]
+ !m.is_std || (m.file<ctx.files.len && wanted.has(ctx.files[m.file].path))
+
 /// Replay the four compiler groups on Selfhost, otherwise include explicit roots and user modules.
 shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
  t0=os.now_ns()
@@ -88,9 +104,6 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
  use inputs=scfg_inputs.inputs()
  rep.summaries_converged=sum.converged
  if !sum.converged: rep.ok=false
- erased_findings(sm,&sum,&rep.diags,SHADOW_FINDING_LIMIT+1)
- if rep.diags.len>SHADOW_FINDING_LIMIT { rep.diags.truncate(SHADOW_FINDING_LIMIT); rep.findings_truncated=true; rep.ok=false }
- for i..rep.diags.len: rep.messages.push(diag_msg(rep.diags[i].kind))
  has_grp=vec.zeros<byte>(4)
  for fid in 0..sm.fns.len:
   f=sm.fns[fid]
@@ -101,17 +114,23 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   if g!=NO: has_grp[g]=1
  full_selfhost=has_grp[0]!=0 && has_grp[1]!=0 && has_grp[2]!=0 && has_grp[3]!=0
  use wanted=source_path.roots(&sm.ctx.sp,roots)
+ if sm.erased.sites.len!=0:
+  use selected=ErasedSelection{functions=vec.zeros<byte>(sm.fns.len) global_files=vec.zeros<byte>(sm.ctx.files.len)}
+  for site in sm.erased.sites:
+   fid=site.origin_fn
+   if fid<sm.fns.len && _shadow_function(sm,fid,&wanted,full_selfhost)!=NO: selected.functions[fid]=1
+  for g in sm.globals:
+   if g.module>=sm.ctx.mods.len || !_shadow_global(sm.ctx,g.module,&wanted,full_selfhost): continue
+   file=sm.ctx.mods[g.module].file
+   if file<selected.global_files.len: selected.global_files[file]=1
+  erased_findings(sm,&sum,&rep.diags,SHADOW_FINDING_LIMIT+1,&selected)
+  if rep.diags.len>SHADOW_FINDING_LIMIT { rep.diags.truncate(SHADOW_FINDING_LIMIT); rep.findings_truncated=true; rep.ok=false }
+  for i..rep.diags.len: rep.messages.push(diag_msg(rep.diags[i].kind))
  seen=vec.zeros<byte>(4); replay_checked=0
  for fid in 0..sm.fns.len:
-  f=sm.fns[fid]
-  if f.body_n==0: continue
-  mi=_shadow_module(sm.ctx,&f)
-  if mi>=sm.ctx.mods.len: continue
-  m=sm.ctx.mods[mi]
-  grp=_is_replay_group(m.name)
-  explicit_sdk_root=(m.is_std || m.sdk_fallback) && m.file<sm.ctx.files.len && wanted.has(sm.ctx.files[m.file].path)
-  if full_selfhost && grp==NO && !explicit_sdk_root: continue
-  if !full_selfhost && m.is_std && !explicit_sdk_root: continue
+  mi=_shadow_function(sm,fid,&wanted,full_selfhost)
+  if mi==NO: continue
+  grp=_is_replay_group(sm.ctx.mods[mi].name)
   rep.fns_total++
   a=lower_fn(sm, fid)
   if a.failed:
@@ -119,21 +138,20 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   rep.fns_lowered++
   rep.blocks_total+=a.blocks.len
   rep.ops_total+=a.ops.len
-  if !full_selfhost || grp!=NO || explicit_sdk_root:
-   b=lower_fn(sm, fid)
-   same=!b.failed && _digest(&a)==_digest(&b) && a.blocks.len==b.blocks.len
-   if !same { rep.replay_ok=false; rep.ok=false }
-   else {
-    if grp!=NO && seen[grp]==0: {
-     d=_digest(&a); rep.group_digest[grp]=d; rep.group_ops[grp]=a.ops.len
-     rep.replay_digest=(rep.replay_digest^d)*16777619
-     rep.replay_digest=(rep.replay_digest^a.ops.len)*16777619
-     rep.replay_digest=(rep.replay_digest^a.blocks.len)*16777619
-     seen[grp]=1
-    }
-    replay_checked++
+  b=lower_fn(sm, fid)
+  same=!b.failed && _digest(&a)==_digest(&b) && a.blocks.len==b.blocks.len
+  if !same { rep.replay_ok=false; rep.ok=false }
+  else {
+   if grp!=NO && seen[grp]==0: {
+    d=_digest(&a); rep.group_digest[grp]=d; rep.group_ops[grp]=a.ops.len
+    rep.replay_digest=(rep.replay_digest^d)*16777619
+    rep.replay_digest=(rep.replay_digest^a.ops.len)*16777619
+    rep.replay_digest=(rep.replay_digest^a.blocks.len)*16777619
+    seen[grp]=1
    }
-   b.close()
+   replay_checked++
+  }
+  b.close()
   inputs.install(&a)
   sr=solve_with_inputs(sm, &a, &sum, &inputs)
   rep.fns_solved++
@@ -149,9 +167,7 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
  use sources=scfg_global.GlobalLines{}
  for gi..sm.globals.len:
   g=sm.globals[gi]
-  if !full_selfhost && g.module<sm.ctx.mods.len && sm.ctx.mods[g.module].is_std:
-   m=sm.ctx.mods[g.module]
-   if m.file>=sm.ctx.files.len || !wanted.has(sm.ctx.files[m.file].path): continue
+  if !_shadow_global(sm.ctx,g.module,&wanted,full_selfhost): continue
   rep.globals_total++
   a=sources.lower_global(sm,gi)
   if a.failed:

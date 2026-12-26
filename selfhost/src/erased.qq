@@ -3,7 +3,7 @@ import ast.*; import tys.*
 
 struct Signature: ty, sig, invoke, close uint
 struct Adapter: src, dst, target, cleanup, invoke, destroy, pack uint
-struct Site: id, adapter uint
+struct Site: id, adapter, origin_fn uint
 struct FnThunk: target, sig_key, thunk uint
 struct FnSite: id, target, thunk, allowed uint
 struct Registry:
@@ -121,10 +121,11 @@ pkg convert(fc *chk.FnCtx, id, src, dst, mode uint) uint uses alloc mem io:
  adapter=sm.erased.adapters[a]
  call_graph.record_edge(fc,adapter.invoke,target,false,false,true)
  if cleanup!=NO: call_graph.record_edge(fc,adapter.destroy,cleanup,false,false,true)
- if i=sm.erased.by_site.get(id): sm.erased.sites[i].adapter=a
+ site=Site{id a origin_fn=fc.fn_id}
+ if i=sm.erased.by_site.get(id): sm.erased.sites[i]=site
  else:
   sm.erased.by_site.set(id,sm.erased.sites.len)
-  sm.erased.sites.push(Site{id a})
+  sm.erased.sites.push(site)
  dst
 
 _matches(sm const *Sema, f FnInfo, sig Ty) bool:

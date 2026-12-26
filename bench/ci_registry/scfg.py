@@ -29,6 +29,7 @@ def suites(c):
         ("test_scfg_scalar_anchors", c.pair),
         ("test_scfg_string_slices", c.pair),
         ("test_scfg_shadow_roots", c.pair),
+        ("test_scfg_shadow_erased_roots", c.pair),
         ("test_scfg_slots", c.pair),
         ("test_scfg_temp_receiver", c.pair),
         ("test_scfg_transitive", c.pair),
