@@ -244,7 +244,6 @@ _key_eq(raw,key str) bool:
 obj_get(json,key str) ?str:
  raw=if spans=jx.key_spans<(uint,uint)>(json,key,""): json[spans.0..spans.1] else: (_obj_find_slow(json,key,key)?).0
  if raw.len==0: none else: raw
-
 /// Looks up two keys and returns their first raw values. Compact objects with short unescaped ASCII keys and simple values use the fast path.
 /// Other valid forms fall back to `obj_iter`, which may rescan from the start. Each result is empty if missing.
 /// Returns `none` if any part of the object is invalid.
@@ -281,7 +280,7 @@ obj_iter(s str) ObjIter:
  ObjIter{_src=s _pos=p}
 /// Returns `true` if no syntax error has been encountered by this iterator.
 ObjIter.ok() bool: !_err
-// Raw callers request bool and omit numeric work after specialization.
+// A successful span advances _pos even when there is no unsigned integer.
 ObjIter._next_span<R>() R:
  if _done: return if R.kind=="bool": false else: none
  s=_src; p=_pos; n=s.len
@@ -318,13 +317,12 @@ ObjIter._next_span<R>() R:
     if end!=0&&end<n:
      if s[end]==','&&n-end>1&&s[end+1]=='"':
       _ks=start; _ke=e; _vs=v; _ve=end; _special=false; _pos=end+1
-      return if R.kind=="bool": true else: (start,e,v,end,number)
+      return if R.kind=="bool": true else: number
      if s[end]=='}'&&end==n-1:
       _ks=start; _ke=e; _vs=v; _ve=end; _special=false; _pos=n; _done=true
-      return if R.kind=="bool": true else: (start,e,v,end,number)
+      return if R.kind=="bool": true else: number
  if R.kind=="bool": _next_span_slow()
- elif _next_span_slow(): (_ks,_ke,_vs,_ve,jx.strict_uint(s[_vs.._ve]))
- else: none
+ else: if _next_span_slow(): jx.strict_uint(s[_vs.._ve]) else: none
 ObjIter._next_span_slow() bool:
  p=_pos; n=_src.len; kstart=0; kend=0; special=false; vstart=0; ve=0
  trust:
@@ -360,7 +358,9 @@ ObjIter.next() ?(str,str):
  if !_next_span<bool>(): return none
  (_src[_ks.._ke],_src[_vs.._ve])
 /// Returns `(key_start, key_end, value_start, value_end, number)` or `none`. The half-open byte ranges refer to the original input, with quotes excluded from the raw key. `number` holds an unsigned decimal integer if it fits in `uint`. Check `.ok()` after exhaustion.
-ObjIter.next_span_with_u64() ?(uint,uint,uint,uint,?uint): _next_span<?(uint,uint,uint,uint,?uint)>()
+ObjIter.next_span_with_u64() ?(uint,uint,uint,uint,?uint):
+ p=_pos;number=_next_span<?uint>()
+ if _pos!=p: (_ks,_ke,_vs,_ve,number) else: none
 /// Streams each `(key, val)` pair of a top-level JSON object without allocating (`key` is unquoted raw interior, `val` is raw JSON slice). Use `obj_iter` for allocating loops.
 obj_each(json str,visit Fn(str,str) bool) bool:
  it=obj_iter(json)

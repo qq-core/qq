@@ -24,3 +24,24 @@ test "JSON unsigned member word scan keeps tails, separators, and overflow":
   check(malformed)
  for nested in ["{\"x\":234567.5}","{\"x\":123456789e+2}","{ \"x\" : 4972 }","{\"café\":1234,\"x\":-7}","{\"\\u006b\":12345,\"other\":{\"v\":12}}"]:
   check(nested)
+
+test "JSON raw and unsigned reads share cursor and error state":
+ for tail in [""," \t\r\n"," junk"]:
+  buf=str.buf_from("{\"a\":1,\"b\":2.5,\"c\":false,\"d\":true,\"e\":3}")
+  buf.push(tail)
+  src=buf.as_str()
+  it=json.obj_iter(src)
+  a=it.next_span_with_u64() else trap()
+  b=it.next_span_with_u64() else trap()
+  c=it.next_span_with_u64() else trap()
+  d=it.next() else trap()
+  assert(src[a.0..a.1]=="a"&&a.4==1)
+  assert(src[b.2..b.3]=="2.5"&&b.4==none)
+  assert(src[c.2..c.3]=="false"&&c.4==none)
+  assert(d.0=="d"&&d.1=="true")
+  if tail==" junk":
+   assert(it.next_span_with_u64()==none&&!it.ok())
+  else:
+   e=it.next_span_with_u64() else trap()
+   assert(src[e.0..e.1]=="e"&&e.4==3&&it.ok())
+  assert(it.next()==none&&it.next_span_with_u64()==none)
