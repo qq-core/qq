@@ -2,7 +2,7 @@
 
 The pilot ran on 25 December 2026 on an Intel Core i9-14900K with Linux 6.8.0-31-generic, x86-64 and 32 logical CPUs. The qq executable reported 0.8.17 and was built with `qq build --release` using Clang 18.1.3. Timed runs were pinned to CPUs 28 and 29. The references were GNU gzip 1.12 and Python 3.12.3 with zlib 1.3.
 
-The command-line app uses the streaming encoder. It writes one gzip member and retains a rolling 32 KiB history across dynamic DEFLATE blocks. The separate one-shot API uses fixed-Huffman blocks for inputs larger than 65,535 bytes. Levels 1, 6 and 9 were measured. Level 6 is the default. Each level ran three rounds per profile with the compressor order rotated. The qq executable was built before timing. Timings include process startup, file reads, compression and output writes. Corpus generation, compilation and decoding checks were outside the timer.
+The app used the streaming encoder and wrote one gzip member with a rolling 32 KiB history. Levels 1, 6 and 9 were measured. Level 6 is the default. Each level ran three rounds per profile with the compressor order rotated. The qq executable was built before timing. Timings include process startup, file reads, compression and output writes. Corpus generation, compilation and decoding checks were outside the timer.
 
 The `mixed` corpus is 209,715,200 bytes with SHA-256 `558fe466ce67c64ad1f70b70b1fbb917645392f43a73feb3c8a0af76017f4d46`. It contains repeated log records, random bytes, a skewed byte distribution and alternating repeated and random sections. The `history` corpus is the same size with SHA-256 `f65d976613674566f0620180f2c7ada7a6b6b9be8f64fbb7dd755e02f7cdd82e`. It contains repeated JSON records, rotated copies of an 8 KiB random base, skewed bytes and random bytes. Every output was checked after decompression against the exact input length and SHA-256. The runner also rejects concatenated gzip members.
 
@@ -38,4 +38,6 @@ The level 1 qq output is smaller than both references on each corpus. At levels 
 
 The runner can accept optional flate2 reference executables. Their wrapper source is not included here, so those local control results are left out of the tables.
 
-Reproduce one row with `taskset -c 28-29 python3 -B bench/apps/gzip/run.py --size-mib 200 --profile mixed --level 6 --runs 3 --qq-bin /path/to/qq`. Repeat with `--profile history` and levels 1 and 9. The runner builds the app with `qq build --release` before timing.
+The [archived runner](https://github.com/qq-core/qq/tree/364e63f1fa9921b9df11e9b7faea1795f213fd30) prints three-round medians. In that checkout, run `taskset -c 28-29 python3 -B bench/apps/gzip/run.py --size-mib 200 --profile mixed --level 6 --runs 3 --qq-bin /path/to/qq`. Repeat with `--profile history` and levels 1 and 9. The runner builds the app with `qq build --release` before timing.
+
+For a current comparison, see the [benchmark guide](README.md#check-and-measure).
