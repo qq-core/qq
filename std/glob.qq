@@ -97,23 +97,18 @@ _match_path_core(pat, p str) bool:
  pn = pat.len; sn = p.len; pi = 0; si = 0
  has_ds = false; ds_pi = 0; ds_si = 0
  while si <= sn:
-  if pi <= pn:
-   pseg, pnext = _pat_next(pat, pi)
-   if pseg == "**":
-    pi = pnext
-    while pi <= pn:
-     ns, nn = _pat_next(pat, pi)
-     if ns != "**": break
-     pi = nn
-    ds_pi = pi; ds_si = si; has_ds = true
-    continue
-   sseg, snext = _seg_next(p, si)
-   if _match_seg(pseg, sseg) { pi = pnext; si = snext; continue }
-  if has_ds:
-   _, ds_next = _seg_next(p, ds_si)
-   ds_si = ds_next; si = ds_si; pi = ds_pi
+  pseg,pnext=_pat_next(pat,pi)
+  if pseg=="**":
+   if pnext>pn: return true
+   pi=pnext;ds_pi=pi;ds_si=si;has_ds=true
    continue
-  return false
+  sseg,snext=_seg_next(p,si)
+  // The final pattern segment can only match the final path segment.
+  if (pnext<=pn||snext>sn)&&_match_seg(pseg,sseg) {pi=pnext;si=snext;continue}
+  if !has_ds: return false
+  // A partial match advanced si past the segment we need to skip.
+  if si!=ds_si: _,snext=_seg_next(p,ds_si)
+  ds_si=snext;si=snext;pi=ds_pi
  while pi <= pn:
   pseg, pnext = _pat_next(pat, pi)
   if pseg != "**": return false
@@ -225,6 +220,8 @@ test "glob match_path, doublestar, braces, filter, and filesystem walk":
  assert(match_path("a/**/b", "a/b") && match_path("a/**/b", "a/x/b") && match_path("a/**/b", "a/x/y/b") && !match_path("a/**/b", "a/x/c"))
  assert(match_path("src/**", "src") && match_path("src/**", "src/a.qq") && match_path("src/**", "src/x/y.qq") && !match_path("src/**", "src2/a.qq"))
  assert(match_path("/etc/**/*.conf", "/etc/a.conf") && match_path("/etc/**/*.conf", "/etc/x/y/b.conf") && !match_path("/etc/**/*.conf", "etc/a.conf"))
+ assert(match_path("**/**/a/b","a/a/b")&&!match_path("**/a/b","a/b/x"))
+ assert(match_path("a/**/","a/b/")&&!match_path("a/**/","a/b"))
  // Brace alternatives.
  assert(match_path("src/**/*.{qq,rs,md}", "src/a.qq") && match_path("src/**/*.{qq,rs,md}", "src/sub/lib.rs") && !match_path("src/**/*.{qq,rs,md}", "src/sub/lib.py"))
  assert(match_path("{a,b}/{c,d}.txt", "b/c.txt") && !match_path("{a,b}/{c,d}.txt", "c/a.txt"))
