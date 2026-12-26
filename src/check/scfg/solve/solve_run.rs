@@ -229,6 +229,7 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
     let temps = local_temps(c, cfg, base);
     let mut states = vec![State::default(); cfg.blocks.len()]; states[cfg.entry as usize].reached = true;
     inputs.seed(cfg, &mut states[cfg.entry as usize]);
+    let mut returned = capture::Returned::default();
     let order = postorder(cfg);
     let live = Live::new(c, cfg, facts, &by_block, &order);
     let mut in_queue = vec![false; cfg.blocks.len()];
@@ -246,7 +247,7 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
         pending -= 1;
         res.iterations += 1;
         let mut st = states[b].clone();
-        for &i in &by_block[b] { transfer(c, cfg, &mut st, sum, cfg.ops[i], i as u32, facts, false, &mut res.diags); }
+        for &i in &by_block[b] { transfer(c, cfg, &mut st, sum, &mut returned, cfg.ops[i], i as u32, facts, false, &mut res.diags); }
         if st.saturated { res.saturated = true; break; }
         let term = cfg.blocks[b].terminator_op;
         if term != SC_NO && let Some(op) = cfg.ops.get(term as usize) && op.kind == SC_EXIT && op.subkind == SC_BRANCH {
@@ -268,8 +269,8 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
     for (b, mut st) in states.into_iter().enumerate().filter(|(_, s)| s.reached) {
         for &i in &by_block[b] {
             let op = cfg.ops[i];
-            if op.kind == SC_BORROW && op.subkind == 3 && op.aux == 0 { inputs.collect(c, cfg, &st, i); }
-            transfer(c, cfg, &mut st, sum, op, i as u32, facts, true, &mut res.diags);
+            if op.kind == SC_BORROW && op.subkind == 3 && op.aux == 0 { inputs.collect(c, cfg, &st, &returned, i); }
+            transfer(c, cfg, &mut st, sum, &mut returned, op, i as u32, facts, true, &mut res.diags);
         }
         res.saturated |= st.saturated;
     }

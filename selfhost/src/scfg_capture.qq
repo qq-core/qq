@@ -4,12 +4,47 @@ import safety_util; import std/vec; import scfg_slots.*; import scfg_reach; impo
 
 // This identity follows the closure through rebindings and joins. It has no storage lifetime.
 _CLOSURE=6
-INHERITED=8
-pkg marker(d ScfgDep) bool: key_root_kind(d.target) in _CLOSURE,INHERITED
+_INHERITED=8
+_RETURNED=9
+_FORWARDED_LOCAL=10
+_FORWARDED_INHERITED=11
+pkg marker(d ScfgDep) bool: key_root_kind(d.target) in _CLOSURE,_INHERITED,_RETURNED,_FORWARDED_LOCAL,_FORWARDED_INHERITED
+_from_return(id uint) bool: key_root_kind(id) in _RETURNED,_FORWARDED_LOCAL,_FORWARDED_INHERITED
+pkg inherited_kind(id uint) uint: if _from_return(id): _FORWARDED_INHERITED else: _INHERITED
+_forwarded(id uint) uint:
+ kind=key_root_kind(id)
+ if kind==_CLOSURE: return (_FORWARDED_LOCAL<<56) | (id & 0x00ffffff)
+ if kind==_INHERITED: return (_FORWARDED_INHERITED<<56) | (id & 0x00ffffff)
+ id
 
-pkg binding(cfg const *Scfg, id, index uint) ScfgBinding:
+// A solve shares these identities across block states and diagnostic replay.
+pkg struct Returned: rows Vec<Vec<ScfgBinding>>
+pkg Returned.close() uses alloc: rows.close()
+
+Returned._intern(row const *Vec<ScfgBinding>) uint uses alloc:
+ for i..rows.len:
+  r=&rows[i]
+  if r.len!=row.len: continue
+  same=true
+  for j..row.len { if (*r)[j]!=(*row)[j] { same=false; break } }
+  if same: return (_RETURNED<<56) | i
+ if rows.len>=4096: return NO
+ saved=vec.with_cap<ScfgBinding>(row.len)
+ saved.extend_slice(row.as_slice())
+ id=(_RETURNED<<56) | rows.len
+ rows.push(saved)
+ id
+
+pkg binding(cfg const *Scfg, returned const *Returned, id, index uint) ScfgBinding:
+ if key_root_kind(id)==_RETURNED:
+  row=id & 0x00ffffff
+  if row<returned.rows.len && index<returned.rows[row].len: return returned.rows[row][index]
+  return ScfgBinding{origin_expr=NO}
+ _static_binding(cfg,id,index)
+
+_static_binding(cfg const *Scfg, id, index uint) ScfgBinding:
  start=id & 0x00ffffff
- if key_root_kind(id)==INHERITED:
+ if key_root_kind(id) in _INHERITED,_FORWARDED_INHERITED:
   if start+index<cfg.inherited.len: return cfg.inherited[start+index]
   return ScfgBinding{origin_expr=NO}
  if start==0 || start-1+index>=cfg.ops.len: return ScfgBinding{origin_expr=NO}
@@ -22,8 +57,8 @@ pkg binding(cfg const *Scfg, id, index uint) ScfgBinding:
 pkg check_return(cfg const *Scfg, st const *ScfgState, op ScfgOp, out *Vec<ScfgDiag>) uses alloc:
  key=place_key(cfg,op.src)
  for d in st.deps:
-  if d.place!=key || key_root_kind(d.target)!=_CLOSURE: continue
-  cap=binding(cfg,d.target,0)
+  if d.place!=key || !(key_root_kind(d.target) in _CLOSURE,_FORWARDED_LOCAL): continue
+  cap=_static_binding(cfg,d.target,0)
   if cap.key==NO || cap.origin_expr==NO: continue
   for i..out.len:
    if out[i].kind==SC_DIAG_ESCAPE && out[i].primary==op.span: return
@@ -49,7 +84,9 @@ _globals(sm *Sema, cfg const *Scfg, st const *ScfgState, sum const *ScfgSum, act
   key=pending[i]; i++; found=false
   for d in st.deps:
    if d.place!=key || !marker(d): continue
-   first=binding(cfg,d.target,0)
+   // A return summary need not enumerate all branch results.
+   if _from_return(d.target): return ~0
+   first=_static_binding(cfg,d.target,0)
    if first.origin_expr>=sm.einfo.len: return ~0
    ei=sm.einfo[first.origin_expr]
    if ei.rk!=RK_CLOSURE || ei.r1>=sum.fns.len: return ~0
@@ -58,7 +95,7 @@ _globals(sm *Sema, cfg const *Scfg, st const *ScfgState, sum const *ScfgSum, act
    base=sm.fns[ei.r1].par_n+1
    for j..ei.r4:
     if !slot_facts(sum,cs,base+j).invoke_p: continue
-    cap=binding(cfg,d.target,j)
+    cap=_static_binding(cfg,d.target,j)
     if cap.origin_expr!=first.origin_expr: return ~0
     seen=false
     for p in pending { if p==cap.key { seen=true; break } }
@@ -105,18 +142,19 @@ _Call.owner(key uint) bool:
  for o in cfg.ops { if o.kind==SC_MOVE && place_key(cfg,o.dst)==key: return true }
  false
 
-_Call.forward(dst, source uint, arena bool) uses alloc:
+_Call.forward(dst, source uint, arena, closure_result bool) uses alloc:
  sp=op.span
  use deps=vec.new<ScfgDep>()
  collect_source_deps(&st.deps,source,&deps)
  if deps.len==0 && (owner(source) || arena || !key_is_local_or_temp(source)):
   deps.push(ScfgDep{target=source origin=sp})
  for d in deps:
-  if !dep_lifetime(d): continue
+  if !dep_lifetime(d) && !(closure_result && marker(d)): continue
   if emit && key_is_local_or_temp(d.target) && (dst==NO || (key_root_kind(dst) in SC_ROOT_GLOBAL,SC_ROOT_PARAM)):
    emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,d.target,sp,d.origin,sp)
   if dst!=NO:
-   _=st.add_dep(dst,d.target,d.gen,d.origin,if arena: 3 as byte else: d.kind,d.flags & ~1,d.storage_place,d.storage_tail)
+   target=if closure_result && marker(d): _forwarded(d.target) else: d.target
+   _=st.add_dep(dst,target,d.gen,d.origin,if arena: 3 as byte else: d.kind,d.flags & ~1,d.storage_place,d.storage_tail)
 
 _pointer(sm *Sema, eid uint) bool:
  eid<sm.einfo.len && sm.einfo[eid].ty<sm.tys.len && sm.tys[sm.einfo[eid].ty].kind==K_PTR
@@ -215,14 +253,45 @@ _Call.argument_place(slot uint) uint:
   if safety_util.arg_to_param(sm,op.origin_expr,i)+1==slot: return place_key(cfg,cfg.values[op.aux+i])
  NO
 
-_Call.apply(active uint, indirect bool, callback_args const *Vec<_InvokeArgVal>) uses alloc:
+_closure_result(sm *Sema, op ScfgOp) bool:
+ if op.dst==NO || op.origin_expr>=sm.einfo.len: return false
+ ty=sm.einfo[op.origin_expr].ty
+ ty<sm.tys.len && sm.tys[ty].kind==K_CLOSURE
+
+_Call.install_return(returned *Returned, fid uint, keys const *Vec<uint>) uses alloc:
+ if fid>=sum.return_closures.len || sum.return_closures[fid].len==0 || !_closure_result(sm,op): return
+ place=place_key(cfg,op.dst); span=op.span
+ for li..sum.return_closures[fid].len:
+  origin_expr=sum.return_closures[fid][li]
+  if origin_expr>=sm.einfo.len || sm.einfo[origin_expr].rk!=RK_CLOSURE: continue
+  ei=sm.einfo[origin_expr]
+  use row=vec.with_cap<ScfgBinding>(ei.r4)
+  // A reference to a callee local has no caller binding. Its return is
+  // diagnosed where that closure is built.
+  for i..ei.r4:
+   cp=sm.caps[ei.r3+i]
+   if cp.outer_cap>=keys.len: break
+   row.push(ScfgBinding{origin_expr span key=(*keys)[cp.outer_cap]})
+  if row.len!=ei.r4: continue
+  for cap in row:
+   use deps=vec.new<ScfgDep>()
+   st.collect_copied(place,cap.key,true,&deps)
+   for d in deps:
+    if !marker(d): _=st.add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags & ~1,d.storage_place,d.storage_tail)
+   _=st.add_dep(place,cap.key,0,span,1)
+  if row.len==0: row.push(ScfgBinding{origin_expr span key=NO})
+  target=returned._intern(&row)
+  if target==NO { st.saturated=true; return }
+  _=st.add_dep(place,target,0,span,0,4)
+
+_Call.apply(returned *Returned, active uint, indirect bool, callback_args const *Vec<_InvokeArgVal>) uses alloc:
  use ids=vec.new<uint>()
  for d in st.deps { if d.place==active && marker(d): ids.push(d.target) }
  // Only the outer call supplies visible arguments and receives the result.
  direct=ids.len; head=0
  while head<ids.len:
   nested=head>=direct; identity=ids[head]; head++
-  first=binding(cfg,identity,0)
+  first=binding(cfg,returned,identity,0)
   if first.origin_expr>=sm.einfo.len: continue
   ei=sm.einfo[first.origin_expr]
   if ei.rk!=RK_CLOSURE || ei.r1>=sum.fns.len: continue
@@ -230,13 +299,13 @@ _Call.apply(active uint, indirect bool, callback_args const *Vec<_InvokeArgVal>)
   base=sm.fns[fid].par_n+1
   use keys=vec.new<uint>()
   for i..ei.r4:
-   cap=binding(cfg,identity,i)
+   cap=binding(cfg,returned,identity,i)
    if cap.origin_expr!=first.origin_expr: break
    keys.push(cap.key)
    eff=slot_facts(sum,cs,base+i)
    writes(cap.key,active,eff,fid,base+i)
-   if eff.glob_p: forward(NO,cap.key,false)
-   if !indirect && !nested && (eff.ret_b || eff.ret_a): forward(place_key(cfg,op.dst),cap.key,!eff.ret_b)
+   if eff.glob_p: forward(NO,cap.key,false,false)
+   if !indirect && !nested && (eff.ret_b || eff.ret_a): forward(place_key(cfg,op.dst),cap.key,!eff.ret_b,eff.ret_b && _closure_result(sm,op))
    if eff.invoke_p:
     for d in st.deps:
      if d.place!=cap.key || !marker(d): continue
@@ -248,7 +317,8 @@ _Call.apply(active uint, indirect bool, callback_args const *Vec<_InvokeArgVal>)
    if edge.dst_slot<base && edge.src_slot<base: continue
    if nested && (edge.dst_slot<base || edge.src_slot<base): continue
    d=slot(&keys,base,edge.dst_slot,indirect,callback_args); s=slot(&keys,base,edge.src_slot,indirect,callback_args)
-   if d!=NO && s!=NO: forward(_project(d,edge.dst_path),_project(s,edge.src_path),edge.arena_src)
+   if d!=NO && s!=NO: forward(_project(d,edge.dst_path),_project(s,edge.src_path),edge.arena_src,false)
+  if !indirect && !nested: install_return(returned,fid,&keys)
   // Only refresh the closure's own handles. A captured view may still be stale.
   use handles=vec.new<uint>()
   for d in st.deps { if d.target==identity: handles.push(d.place) }
@@ -265,7 +335,7 @@ pkg apply_owned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op
  key=place_key(cfg,op.place)
  call.writes(key,key,eff,fid,0)
 
-pkg invoke(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgOp, cs ScfgFnSum, emit bool, out *Vec<ScfgDiag>) uses alloc:
+pkg invoke(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, returned *Returned, op ScfgOp, cs ScfgFnSum, emit bool, out *Vec<ScfgDiag>) uses alloc:
  if op.origin_expr>=sm.ctx.exprs.len: return
  ex=sm.ctx.exprs[op.origin_expr]
  if ex.kind!=EK_CALL || ex.a>=sm.einfo.len: return
@@ -275,10 +345,15 @@ pkg invoke(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op Scfg
   if i>=ex.ival || op.aux+i>=cfg.values.len: break
   pi=safety_util.arg_to_param(sm,op.origin_expr,i)
   if slot_facts(sum,cs,pi+1).invoke_p: has_callback=true
- if !direct && !has_callback: return
+ factory=if direct || sum.return_closures.len==0 || !_closure_result(sm,op): NO else: resolved_callee_fid(sm,op.origin_expr)
+ has_factory=factory<sum.return_closures.len && sum.return_closures[factory].len!=0
+ if !direct && !has_factory && !has_callback: return
  call=_Call{sm cfg st sum op emit=emit && st.trust_depth==0 out=out}
  empty=vec.new<_InvokeArgVal>()
- if direct: call.apply(place_key(cfg,op.src),false,&empty)
+ if direct: call.apply(returned,place_key(cfg,op.src),false,&empty)
+ elif has_factory:
+  use keys=vec.new<uint>()
+  call.install_return(returned,factory,&keys)
  for i..op.target:
   if i>=ex.ival || op.aux+i>=cfg.values.len: break
   pi=safety_util.arg_to_param(sm,op.origin_expr,i)
@@ -301,6 +376,6 @@ pkg invoke(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op Scfg
      if edge.callback_arg<=t.b && is_view_ty(sm,sm.tids[t.a+edge.callback_arg-1]):
       bound=false
       for d in st.deps { if d.place==callback && marker(d) { bound=true; break } }
-      if !bound: call.forward(NO,source,false)
-   call.apply(callback,true,&args)
-  if !found: call.apply(place_key(cfg,cfg.values[op.aux+i]),true,&empty)
+      if !bound: call.forward(NO,source,false,false)
+   call.apply(returned,callback,true,&args)
+  if !found: call.apply(returned,place_key(cfg,cfg.values[op.aux+i]),true,&empty)

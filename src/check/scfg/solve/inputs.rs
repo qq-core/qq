@@ -35,7 +35,7 @@ impl Inputs {
         }
     }
 
-    pub(super) fn collect(&mut self, c: &Checked, cfg: &Scfg, st: &State, start: usize) {
+    pub(super) fn collect(&mut self, c: &Checked, cfg: &Scfg, st: &State, returned: &capture::Returned, start: usize) {
         if st.deps.is_empty() { return; }
         let first = cfg.ops[start];
         let Some(ExprRes::Closure { thunk, captures }) = c.expr_res.get(&ExprId(first.origin_expr)) else { return };
@@ -60,9 +60,9 @@ impl Inputs {
                 let target = if capture::marker(&d) {
                     // The operation index encoded in a local identity belongs to the parent.
                     *imported.entry(d.target).or_insert_with(|| {
-                        let id = ((capture::INHERITED as u64) << 56) | seed.bindings.len() as u64;
+                        let id = ((capture::inherited_kind(d.target) as u64) << 56) | seed.bindings.len() as u64;
                         let mut i = 0;
-                        while let Some(cap) = capture::binding(cfg, d.target, i) {
+                        while let Some(cap) = capture::binding(cfg, returned, d.target, i) {
                             if i != 0 && seed.bindings.last().is_some_and(|b| b.origin_expr != cap.origin_expr) { break; }
                             let key = target(&mut roots, count, cap.key);
                             seed.bindings.push(ScfgBinding { key, ..cap });

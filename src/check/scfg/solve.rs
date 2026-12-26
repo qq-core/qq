@@ -264,7 +264,8 @@ fn check_loans(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<D
     }
 }
 #[allow(clippy::too_many_arguments)]
-fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, op_index: u32, facts: &Facts, emit_it: bool, out: &mut Vec<Diag>) {
+fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &mut capture::Returned,
+            op: ScfgOp, op_index: u32, facts: &Facts, emit_it: bool, out: &mut Vec<Diag>) {
     st.current_op = op_index.checked_add(1).unwrap_or(0);
     if emit_it && matches!(op.kind, SC_COPY | SC_CLOSE) && matches!(op.flags, SC_CONST_PAYLOAD | SC_ENUM_PAYLOAD) {
         let kind = if op.flags == SC_CONST_PAYLOAD { DIAG_CONST_PAYLOAD } else { DIAG_ENUM_PAYLOAD };
@@ -432,7 +433,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, 
             if emit_it && st.trust == 0 && temp_receiver::unplanned(c, facts, sum, op) {
                 emit(out, diag(DIAG_TEMP_RECEIVER, cfg, place_key(cfg, op.place), op.span, op.span, op.span));
             }
-            transfer_call(c, cfg, st, facts, sum, op, emit_it, out);
+            transfer_call(c, cfg, st, facts, sum, returned, op, emit_it, out);
             if !sum.return_globals.is_empty() { return_globals::install(c, cfg, st, sum, op); }
         }
         SC_CLOSE => {

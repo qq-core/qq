@@ -219,7 +219,8 @@ fn swap_deps(cfg: &Scfg, st: &mut State, op: ScfgOp, emit_it: bool, out: &mut Ve
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, sum: &Summary, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, sum: &Summary,
+                             returned: &mut capture::Returned, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     let dk = place_key(cfg, op.dst);
     if matches!(op.subkind, 3 | 4) && op.src != SC_NO {
         loans::iterator(c, cfg, st, facts, op, emit_it, out);
@@ -483,7 +484,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
             store_edge(c, cfg, st, edge, op, emit_it, out);
         }
     }
-    capture::invoke(c, cfg, st, sum, op, cs, emit_it, out);
+    capture::invoke(c, cfg, st, sum, returned, op, cs, emit_it, out);
 }
 
 #[cfg(test)]

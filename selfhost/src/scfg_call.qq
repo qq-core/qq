@@ -240,7 +240,7 @@ _argument_effects(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
    elif sf.close_p || !retained_write(sm,cfg,st,src,ae0,fields,op.span): _apply_slot_effect(sm,cfg,st,src,ae0,op.span,sf.mut_p,sf.close_p,false,direct_write)
   if sf.mut_p || sf.scalar_mut || sf.close_p: st.kill_splits_touching(place_key(cfg, cfg.values[arg_s+i]))
 
-pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc mem:
+pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, returned *scfg_capture.Returned, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc mem:
  dk=place_key(cfg, op.dst)
  if (op.subkind in 3,4) && op.src!=NO:
   vb=if op.origin_expr<sm.einfo.len: sm.vec_buf_elem(sm.einfo[op.origin_expr].ty) else: NO
@@ -483,4 +483,4 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
   elif cei_st.ty!=NO && cei_st.ty<sm.tys.len && (sm.tys[cei_st.ty].kind in K_FNPTR,K_CLOSURE):
    for si..sum.fnptr_stores.len:
     if sum.fnptr_stores[si].fid==cei_st.ty: _apply_store_edge(sm, cfg, st, sum.fnptr_stores[si], op, emit, out)
- scfg_capture.invoke(sm,cfg,st,sum,op,cs,emit,out)
+ scfg_capture.invoke(sm,cfg,st,sum,returned,op,cs,emit,out)

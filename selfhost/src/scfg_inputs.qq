@@ -24,20 +24,20 @@ _target(roots *Vec<uint>, count,key uint) uint uses alloc:
  roots.push(root)
  _slot(roots.len-1,count) | (key^root)
 
-_import(cfg const *Scfg, seed *_Seed, roots *Vec<uint>, count, source uint, imported *Vec<_Imported>) uint uses alloc:
+_import(cfg const *Scfg, returned const *scfg_capture.Returned, seed *_Seed, roots *Vec<uint>, count, source uint, imported *Vec<_Imported>) uint uses alloc:
  for entry in *imported { if entry.source==source: return entry.identity }
  // A local identity refers to an operation index in the parent.
- identity=(scfg_capture.INHERITED<<56) | seed.bindings.len
+ identity=(scfg_capture.inherited_kind(source)<<56) | seed.bindings.len
  imported.push(_Imported{source identity})
  i=0
  while true:
-  cap=scfg_capture.binding(cfg,source,i)
+  cap=scfg_capture.binding(cfg,returned,source,i)
   if cap.origin_expr==NO || (i!=0 && seed.bindings[seed.bindings.len-1].origin_expr!=cap.origin_expr): break
   cap.key=_target(roots,count,cap.key)
   seed.bindings.push(cap); i++
  identity
 
-pkg Inputs.collect(sm *Sema, cfg const *Scfg, st const *ScfgState, start uint) uses alloc:
+pkg Inputs.collect(sm *Sema, cfg const *Scfg, st const *ScfgState, returned const *scfg_capture.Returned, start uint) uses alloc:
  if st.deps.len==0: return
  first=cfg.ops[start]
  if first.origin_expr>=sm.einfo.len: return
@@ -58,7 +58,7 @@ pkg Inputs.collect(sm *Sema, cfg const *Scfg, st const *ScfgState, start uint) u
    if key_root_only(d.place)!=src: continue
    // Reset operation and storage indices belong to the enclosing CFG.
    place=dst | (d.place^src)
-   target=if scfg_capture.marker(d): _import(cfg,&rows[ei.r1],&roots,count,d.target,&imported) else: _target(&roots,count,d.target)
+   target=if scfg_capture.marker(d): _import(cfg,returned,&rows[ei.r1],&roots,count,d.target,&imported) else: _target(&roots,count,d.target)
    rows[ei.r1].deps.push(ScfgDep{=place =target origin=d.origin kind=d.kind flags=d.flags})
 
 pkg Inputs.seed(cfg const *Scfg, st *ScfgState) uses alloc:

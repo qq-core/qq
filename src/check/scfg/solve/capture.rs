@@ -5,12 +5,44 @@ use super::super::{args::actual_args, summary::{call_invoke_args, CaptureWrite, 
 // The closure value carries the identity of its first capture operation through
 // copies, rebindings and joins. The identity itself has no storage lifetime.
 const CLOSURE: u8 = 6;
-pub(super) const INHERITED: u8 = 8;
-pub(super) fn marker(d: &Dep) -> bool { matches!(root_kind(d.target), CLOSURE | INHERITED) }
+const INHERITED: u8 = 8;
+const RETURNED: u8 = 9;
+const FORWARDED_LOCAL: u8 = 10;
+const FORWARDED_INHERITED: u8 = 11;
+pub(super) fn marker(d: &Dep) -> bool {
+    matches!(root_kind(d.target), CLOSURE | INHERITED | RETURNED | FORWARDED_LOCAL | FORWARDED_INHERITED)
+}
+fn from_return(id: u64) -> bool { matches!(root_kind(id), RETURNED | FORWARDED_LOCAL | FORWARDED_INHERITED) }
+pub(super) fn inherited_kind(id: u64) -> u8 { if from_return(id) { FORWARDED_INHERITED } else { INHERITED } }
+fn forwarded(id: u64) -> u64 {
+    let kind = match root_kind(id) { CLOSURE => FORWARDED_LOCAL, INHERITED => FORWARDED_INHERITED, _ => return id };
+    (u64::from(kind) << 56) | (id & 0x00ff_ffff)
+}
 
-pub(super) fn binding(cfg: &Scfg, id: u64, index: usize) -> Option<ScfgBinding> {
+// A solve shares these identities across block states and diagnostic replay.
+#[derive(Default)]
+pub(super) struct Returned(Vec<Vec<ScfgBinding>>);
+
+impl Returned {
+    fn intern(&mut self, row: Vec<ScfgBinding>) -> Option<u64> {
+        let i = if let Some(i) = self.0.iter().position(|r| *r == row) { i }
+            else {
+                if self.0.len() >= MAX_DEPENDENCIES { return None; }
+                self.0.push(row);
+                self.0.len() - 1
+            };
+        Some((u64::from(RETURNED) << 56) | i as u64)
+    }
+}
+
+pub(super) fn binding(cfg: &Scfg, returned: &Returned, id: u64, index: usize) -> Option<ScfgBinding> {
+    if root_kind(id) == RETURNED { return returned.0.get((id & 0x00ff_ffff) as usize)?.get(index).copied(); }
+    static_binding(cfg, id, index)
+}
+
+fn static_binding(cfg: &Scfg, id: u64, index: usize) -> Option<ScfgBinding> {
     let start = (id & 0x00ff_ffff) as usize;
-    if root_kind(id) == INHERITED { return cfg.inherited.get(start + index).copied(); }
+    if matches!(root_kind(id), INHERITED | FORWARDED_INHERITED) { return cfg.inherited.get(start + index).copied(); }
     let op = cfg.ops.get(start.checked_sub(1)? + index)?;
     if op.kind == SC_ASSIGN && index == 0 {
         return Some(ScfgBinding { origin_expr: op.origin_expr, span: op.span, key: u64::MAX });
@@ -22,8 +54,8 @@ pub(super) fn binding(cfg: &Scfg, id: u64, index: usize) -> Option<ScfgBinding> 
 // A closure built here still has a frame-bound environment inside trust.
 pub(super) fn check_return(cfg: &Scfg, st: &State, op: ScfgOp, out: &mut Vec<Diag>) {
     let key = place_key(cfg, op.src);
-    let Some(d) = st.deps.iter().find(|d| d.place == key && root_kind(d.target) == CLOSURE
-        && binding(cfg, d.target, 0).is_some_and(|b| b.key != u64::MAX)) else { return };
+    let Some(d) = st.deps.iter().find(|d| d.place == key && matches!(root_kind(d.target), CLOSURE | FORWARDED_LOCAL)
+        && static_binding(cfg, d.target, 0).is_some_and(|b| b.key != u64::MAX)) else { return };
     if !out.iter().any(|d| d.kind == DIAG_ESCAPE && d.primary == op.span) {
         out.push(diag(DIAG_ESCAPE, cfg, d.target, op.span, d.origin, op.span));
     }
@@ -52,7 +84,10 @@ fn globals(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, active: u64) -> u
         i += 1;
         let mut found = false;
         for d in st.deps.iter().filter(|d| d.place == key && marker(d)) {
-            let Some(first) = binding(cfg, d.target, 0) else { return u64::MAX };
+            // A return summary can establish possible identities without
+            // enumerating all branch results.
+            if from_return(d.target) { return u64::MAX; }
+            let Some(first) = static_binding(cfg, d.target, 0) else { return u64::MAX };
             let Some(ExprRes::Closure { thunk, captures }) = c.expr_res.get(&ExprId(first.origin_expr)) else { return u64::MAX };
             found = true;
             let cs = sum.fns[thunk.0 as usize];
@@ -61,7 +96,7 @@ fn globals(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, active: u64) -> u
             let base = c.fns[thunk.0 as usize].params.len() + 1;
             for j in 0..captures.len() {
                 if !sum.slot_facts(cs, base + j).invoke_p { continue; }
-                let Some(cap) = binding(cfg, d.target, j) else { return u64::MAX };
+                let Some(cap) = static_binding(cfg, d.target, j).filter(|cap| cap.origin_expr == first.origin_expr) else { return u64::MAX };
                 if !pending.contains(&cap.key) { pending.push(cap.key); }
             }
         }
@@ -85,6 +120,10 @@ pub(super) fn specialize(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, op:
     }
 }
 
+fn closure_result(c: &Checked, op: ScfgOp) -> bool {
+    op.dst != SC_NO && expr_ty(c, op.origin_expr).is_some_and(|ty| matches!(c.types.get(ty), Ty::Closure { .. }))
+}
+
 fn project(key: u64, path: u32) -> u64 {
     if path == SC_NO { return key; }
     copy_dep_place((key & 0xff00_0000_00ff_ffff) | ((path as u64) << 24), key, root_only(key)).unwrap_or(key)
@@ -105,9 +144,9 @@ impl Call<'_> {
         self.cfg.ops.iter().any(|o| place_key(self.cfg, o.dst) == key && o.kind == SC_MOVE)
     }
 
-    fn forward(&mut self, dst: u64, source: u64, arena: bool) {
+    fn forward(&mut self, dst: u64, source: u64, arena: bool, closure: bool) {
         let span = self.op.span;
-        let mut deps: Vec<_> = self.st.source_deps(source).filter(|d| d.lifetime()).copied().collect();
+        let mut deps: Vec<_> = self.st.source_deps(source).filter(|d| d.lifetime() || closure && marker(d)).copied().collect();
         if deps.is_empty() && (self.owner(source) || arena || !local_temp(source)) {
             deps.push(Dep { target: source, origin: span, ..Dep::default() });
         }
@@ -116,7 +155,8 @@ impl Call<'_> {
                 emit(self.out, diag(DIAG_ESCAPE, self.cfg, d.target, span, d.origin, span));
             }
             if dst != u64::MAX {
-                let _ = add_dep(self.st, Dep { place: dst, kind: if arena { 3 } else { d.kind }, address: false, ..d });
+                let target = if closure && marker(&d) { forwarded(d.target) } else { d.target };
+                let _ = add_dep(self.st, Dep { place: dst, target, kind: if arena { 3 } else { d.kind }, address: false, ..d });
             }
         }
     }
@@ -214,7 +254,33 @@ impl Call<'_> {
         }
     }
 
-    fn apply(&mut self, active: u64, indirect: bool, callback_args: &[(u32, u64)]) {
+    fn install_return(&mut self, returned: &mut Returned, fid: usize, keys: &[u64]) {
+        let Some(lambdas) = self.sum.return_closures.get(fid).filter(|row| !row.is_empty()) else { return };
+        if !closure_result(self.c, self.op) { return; }
+        let place = place_key(self.cfg, self.op.dst);
+        let span = self.op.span;
+        for &origin_expr in lambdas {
+            let Some(ExprRes::Closure { captures, .. }) = self.c.expr_res.get(&ExprId(origin_expr)) else { continue };
+            // A reference to a callee local has no caller binding. Its return is
+            // diagnosed where that closure is built.
+            let row: Option<Vec<_>> = captures.iter().map(|(_, outer, _)| {
+                let key = *keys.get((*outer)?)?;
+                Some(ScfgBinding { origin_expr, span, key })
+            }).collect();
+            let Some(mut row) = row else { continue };
+            for &ScfgBinding { key, .. } in &row {
+                for d in self.st.copied_deps(place, key, true).into_iter().filter(|d| !marker(d)) {
+                    let _ = add_dep(self.st, Dep { address: false, ..d });
+                }
+                let _ = add_dep(self.st, Dep { place, target: key, origin: span, kind: 1, ..Dep::default() });
+            }
+            if row.is_empty() { row.push(ScfgBinding { origin_expr, span, key: u64::MAX }); }
+            let Some(target) = returned.intern(row) else { self.st.saturated = true; return };
+            let _ = add_dep(self.st, Dep { place, target, origin: span, epoch: true, ..Dep::default() });
+        }
+    }
+
+    fn apply(&mut self, returned: &mut Returned, active: u64, indirect: bool, callback_args: &[(u32, u64)]) {
         let cfg = self.cfg;
         let mut ids: Vec<_> = self.st.deps.iter().filter(|d| d.place == active && marker(d)).map(|d| d.target).collect();
         // A captured callback can invoke another captured callback. Its visible
@@ -225,21 +291,21 @@ impl Call<'_> {
             let nested = head >= direct;
             let identity = ids[head];
             head += 1;
-            let Some(first) = binding(cfg, identity, 0) else { continue };
+            let Some(first) = binding(cfg, returned, identity, 0) else { continue };
             let Some(ExprRes::Closure { thunk, captures }) = self.c.expr_res.get(&ExprId(first.origin_expr)) else { continue };
             let fid = thunk.0 as usize;
             let Some(&cs) = self.sum.fns.get(fid) else { continue };
             let base = self.c.fns[fid].params.len() + 1;
             let mut keys = Vec::new();
             for i in 0..captures.len() {
-                let Some(cap) = binding(cfg, identity, i) else { break };
+                let Some(cap) = binding(cfg, returned, identity, i) else { break };
                 if cap.origin_expr != first.origin_expr { break; }
                 keys.push(cap.key);
                 let effect = self.sum.slot_facts(cs, base + i);
                 self.writes(cap.key, active, effect, fid, (base + i) as u32);
-                if effect.glob_p { self.forward(u64::MAX, cap.key, false); }
+                if effect.glob_p { self.forward(u64::MAX, cap.key, false, false); }
                 if !indirect && !nested && (effect.ret_b || effect.ret_a) {
-                    self.forward(place_key(cfg, self.op.dst), cap.key, !effect.ret_b);
+                    self.forward(place_key(cfg, self.op.dst), cap.key, !effect.ret_b, effect.ret_b && closure_result(self.c, self.op));
                 }
                 if effect.invoke_p {
                     for d in &self.st.deps {
@@ -252,6 +318,7 @@ impl Call<'_> {
             for &edge in stores[start..].iter().take_while(|e| e.fid == thunk.0) {
                 self.store(&keys, base, edge, indirect || nested, if nested { &[] } else { callback_args });
             }
+            if !indirect && !nested { self.install_return(returned, fid, &keys); }
             // The mutating closure still holds its own live receiver. A captured
             // view of the same owner remains stale on subsequent invocations.
             let handles: Vec<_> = self.st.deps.iter().filter(|d| d.target == identity).map(|d| d.place).collect();
@@ -277,7 +344,7 @@ impl Call<'_> {
         };
         let Some(d) = slot(dst) else { return };
         let Some(s) = slot(src) else { return };
-        self.forward(project(d, edge.dst_path), project(s, edge.src_path), edge.arena_src);
+        self.forward(project(d, edge.dst_path), project(s, edge.src_path), edge.arena_src, false);
     }
 
     fn argument_place(&self, slot: u32) -> Option<u64> {
@@ -302,21 +369,26 @@ pub(super) fn owned(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: 
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn invoke(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, cs: FnSummary, emit: bool, out: &mut Vec<Diag>) {
+pub(super) fn invoke(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &mut Returned, op: ScfgOp, cs: FnSummary, emit: bool, out: &mut Vec<Diag>) {
     let Some((Expr::Call { callee, .. }, _)) = c.program.arena.exprs.get(op.origin_expr as usize) else { return };
     let direct = matches!(c.types.get(c.ty_of(*callee)), Ty::Closure { .. });
     let args = actual_args(c, op.origin_expr).enumerate().take(op.target as usize).collect::<Vec<_>>();
-    if !direct && !args.iter().any(|(i, arg)| sum.slot_facts(cs, arg.param.unwrap_or(*i) + 1).invoke_p) { return; }
+    let factory = if direct || sum.return_closures.is_empty() || !closure_result(c, op) { None } else {
+        super::super::summary::direct_call_id(c, op.origin_expr).map(|f| f as usize)
+            .filter(|&fid| sum.return_closures.get(fid).is_some_and(|row| !row.is_empty()))
+    };
+    if !direct && factory.is_none() && !args.iter().any(|(i, arg)| sum.slot_facts(cs, arg.param.unwrap_or(*i) + 1).invoke_p) { return; }
     let emit = emit && st.trust == 0;
     let mut call = Call { c, cfg, st, sum, op, emit, out };
-    if direct { call.apply(place_key(cfg, op.src), false, &[]); }
+    if direct { call.apply(returned, place_key(cfg, op.src), false, &[]); }
+    else if let Some(fid) = factory { call.install_return(returned, fid, &[]); }
     let relations = call_invoke_args(c, sum, op.origin_expr);
     for (i, arg) in args {
         if sum.slot_facts(cs, arg.param.unwrap_or(i) + 1).invoke_p
             && let Some(&p) = cfg.values.get(op.aux as usize + i) {
             let callback_slot = arg.param.unwrap_or(i) as u32 + 1;
             let matches: Vec<_> = relations.iter().filter(|edge| edge.callback_slot == callback_slot).collect();
-            if matches.is_empty() { call.apply(place_key(cfg, p), true, &[]); }
+            if matches.is_empty() { call.apply(returned, place_key(cfg, p), true, &[]); }
             for edge in matches {
                 let Some(source) = call.argument_place(edge.source_slot) else { continue };
                 let source = project(source, edge.source_path);
@@ -328,9 +400,9 @@ pub(super) fn invoke(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op:
                     && let Ty::Closure { params, .. } = c.types.get(c.ty_of(arg.expr))
                     && params.get(edge.callback_arg as usize - 1).is_some_and(|&ty| is_view_ty(c, ty))
                     && !call.st.deps.iter().any(|d| d.place == callback && marker(d)) {
-                    call.forward(u64::MAX, source, false);
+                    call.forward(u64::MAX, source, false, false);
                 }
-                call.apply(callback, true, &[(edge.callback_arg + 1, source)]);
+                call.apply(returned, callback, true, &[(edge.callback_arg + 1, source)]);
             }
         }
     }

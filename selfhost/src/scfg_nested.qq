@@ -1,6 +1,16 @@
 /// Concrete closure values retain their capture bindings through local copies and joins.
 import ast.*; import tys.*; import scfg_sum_path.*; import scfg_sum_util.*; import scfg_slots.*; import std/vec
 
+pkg record_returns(w *SumWalk, lambdas SlotRange) uses alloc:
+ if lambdas.end==0: return
+ ty=w.sm.fns[w.fid].ret
+ if ty>=w.sm.tys.len || w.sm.tys[ty].kind!=K_CLOSURE: return
+ while w.sum.return_closures.len<=w.fid: w.sum.return_closures.push(vec.new<uint>())
+ for i in lambdas.start..lambdas.end:
+  eid=w.origins[i].slot; found=false
+  for old in w.sum.return_closures[w.fid] { if old==eid { found=true; break } }
+  if !found { w.sum.return_closures[w.fid].push(eid); w.changed=true }
+
 pkg closure_mask(w *SumWalk, eid uint) SumMask uses alloc:
  start=w.origins.len
  w.origins.push(SlotSource{slot=eid})

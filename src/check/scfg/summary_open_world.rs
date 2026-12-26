@@ -51,6 +51,7 @@ pub(super) fn widen_summaries(sum: &mut Summary) {
     for row in &mut sum.iface_stores { row.clear(); }
     for row in &mut sum.fnptr_stores { row.clear(); }
     for row in &mut sum.invoke_args { row.clear(); }
+    sum.return_closures.clear();
 }
 
 pub(super) fn is_const_read_only_param(c: &Checked, ty: TyId) -> bool {

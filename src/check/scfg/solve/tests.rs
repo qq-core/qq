@@ -33,7 +33,7 @@ fn local_copy_retains_str_field_dependencies() {
     let _ = add_dep(&mut st, Dep { place: place_key(&cfg, src), target: owner, ..Dep::default() });
     let mut operation = op(SC_COPY).sub(1).data(dst, src, SC_NO);
     operation.origin_expr = expr.0;
-    transfer(&c, &cfg, &mut st, &Summary::default(), operation, SC_NO, &facts, false, &mut vec![]);
+    transfer(&c, &cfg, &mut st, &Summary::default(), &mut capture::Returned::default(), operation, SC_NO, &facts, false, &mut vec![]);
     assert!(st.deps.iter().any(|d| d.place == place_key(&cfg, dst) && d.target == owner));
 }
 
@@ -55,7 +55,7 @@ fn fresh_capture_refreshes_only_its_dependency() {
     st.copy_deps(sk, lk);
     let mut out = vec![];
     for (i, target) in [a, b].into_iter().enumerate() {
-        transfer(&c, &cfg, &mut st, &Summary::default(), op(SC_BORROW).sub(3).data(lambda, target, target), SC_NO, &facts, false, &mut out);
+        transfer(&c, &cfg, &mut st, &Summary::default(), &mut capture::Returned::default(), op(SC_BORROW).sub(3).data(lambda, target, target), SC_NO, &facts, false, &mut out);
         assert_eq!(st.deps.iter().find(|d| d.place == lk && d.target == ak).unwrap().generation, 0);
         assert_eq!(st.deps.iter().find(|d| d.place == lk && d.target == bk).unwrap().generation, u8::from(i == 0));
         assert_eq!(st.deps.iter().find(|d| d.place == lk && d.target == ak).unwrap().reset_op, 0);

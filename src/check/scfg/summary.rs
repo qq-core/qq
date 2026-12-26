@@ -105,6 +105,7 @@ pub(crate) struct Summary {
     pub iface_stores: Vec<Vec<Vec<StoreEdge>>>,
     pub invoke_args: Vec<Vec<InvokeArg>>,
     pub(super) capture_writes: Vec<Vec<CaptureWrite>>,
+    pub(super) return_closures: Vec<Vec<u32>>,
     pub(super) close_paths: Vec<Vec<ClosePath>>,
     pub stores: Vec<StoreEdge>,
     pub intra_edges: Vec<IntraEdge>,
@@ -420,7 +421,7 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
         iface: c.types.ifaces.iter().map(|i| vec![FnSummary::default(); i.methods.len()]).collect(),
         iface_has: c.types.ifaces.iter().map(|i| vec![false; i.methods.len()]).collect(),
         iface_stores: c.types.ifaces.iter().map(|i| vec![Vec::new(); i.methods.len()]).collect(), invoke_args: vec![Vec::new(); c.fns.len()],
-        capture_writes: vec![Vec::new(); c.fns.len()],
+        capture_writes: vec![Vec::new(); c.fns.len()], return_closures: Vec::new(),
         stores: Vec::new(), intra_edges: Vec::new(), indexed_stores: 0, close_paths: vec![Vec::new(); c.fns.len()],
         fnptr: vec![FnSummary::default(); c.types.tys.len()],
         fnptr_stores: vec![Vec::new(); c.types.tys.len()],
@@ -458,7 +459,8 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
             if CACHE_LEAVES && round != 0 && helper.is_none() && !has_calls[fid.0 as usize] { continue; }
             let sig = &c.fns[fid.0 as usize];
             let old_len = (sum.stores.len(), sum.intra_edges.len());
-            let rows = |s: &Summary| s.capture_writes[fid.0 as usize].len() + s.invoke_args[fid.0 as usize].len() + s.close_paths[fid.0 as usize].len() + s.returned_global_count(fid.0);
+            let rows = |s: &Summary| s.capture_writes[fid.0 as usize].len() + s.invoke_args[fid.0 as usize].len() + s.close_paths[fid.0 as usize].len()
+                + s.returned_global_count(fid.0) + s.return_closures.get(fid.0 as usize).map_or(0, Vec::len);
             let old_rows = rows(&sum);
             let mut ast = if let Some(&ty) = helper { super::cleanup::summary(c, &sum, ty) }
                 else {

@@ -53,6 +53,7 @@ struct ScfgSum:
  return_globals Vec<Vec<ScfgReturnGlobal>>
  invoke_args Vec<Vec<ScfgInvokeArg>>
  capture_writes Vec<Vec<ScfgCaptureWrite>>
+ return_closures Vec<Vec<uint>>
  close_paths Vec<Vec<ScfgClosePath>>
  store_s Vec<uint>
  store_n Vec<uint>
@@ -65,7 +66,7 @@ struct ScfgSum:
 
 ScfgSum.close() uses alloc:
  slots.close(); fns.close(); extern_sums.close(); iface_sums.close(); iface_has.close(); iface_stores.close(); stores.close(); return_globals.close()
- invoke_args.close(); close_paths.close(); capture_writes.close()
+ invoke_args.close(); close_paths.close(); capture_writes.close(); return_closures.close()
  store_s.close(); store_n.close(); intra_edges.close(); fnptr_tys.close(); fnptr_sums.close(); fnptr_stores.close()
 
 pkg slot_must_close(sum const *ScfgSum, fid,slot uint) bool:

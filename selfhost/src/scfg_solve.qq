@@ -95,7 +95,7 @@ _check_capture(sm *Sema, cfg const *Scfg, op ScfgOp, out *Vec<ScfgDiag>) uses al
  // Distinct literals on one line each need a finding.
  out.push(ScfgDiag{kind=SC_DIAG_OWNED_CAPTURE as byte fn_id=cfg.fn_id primary=op.span origin=op.span invalidation=op.span})
 
-_transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, oi uint, emit bool, out *Vec<ScfgDiag>) uses alloc mem:
+_transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, returned *scfg_capture.Returned, oi uint, emit bool, out *Vec<ScfgDiag>) uses alloc mem:
  op=cfg.ops[oi]; st.current_op=oi+1
  if emit && (op.kind in SC_COPY,SC_CLOSE) && (op.flags in SC_CONST_PAYLOAD,SC_ENUM_PAYLOAD):
   kind=if op.flags==SC_CONST_PAYLOAD: SC_DIAG_CONST_PAYLOAD else: SC_DIAG_ENUM_PAYLOAD
@@ -256,7 +256,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, oi ui
   SC_CALL:
    if emit && st.trust_depth==0 && scfg_temp_receiver.unplanned(sm,sum,op):
     emit_diag(out, SC_DIAG_TEMP_RECEIVER as byte, cfg.fn_id, place_key(cfg,op.place), op.span, op.span, op.span)
-   transfer_call(sm, cfg, st, sum, op, emit, out)
+   transfer_call(sm, cfg, st, sum, returned, op, emit, out)
    if sum.return_globals.len!=0: scfg_return_globals.install(sm,cfg,st,sum,op)
   SC_CLOSE:
    mask=scfg_drop_mut.explicit(sm,cfg,st,sum,op)
@@ -441,6 +441,7 @@ pkg solve_with_inputs(sm *Sema, cfg const *Scfg, sum const *ScfgSum, inputs *scf
  for _..nb: entries.push(state_new())
  entries[cfg.entry].reached=true
  inputs.seed(cfg,&entries[cfg.entry])
+ use returned=scfg_capture.Returned{rows=vec.new<Vec<ScfgBinding>>()}
  in_q=vec.zeros<byte>(nb); wl=_postorder(cfg)
  use live=scfg_liveness.edges(sm,cfg,&idx.op_starts,&idx.op_ids,&wl)
  in_q[cfg.entry]=1; pending=1
@@ -455,7 +456,7 @@ pkg solve_with_inputs(sm *Sema, cfg const *Scfg, sum const *ScfgSum, inputs *scf
   in_q[b]=0; pending--; iters++
   st=entries[b].clone()
   s0=idx.op_starts[b]; s1=idx.op_starts[b+1]
-  for k in s0..s1: _transfer_op(sm, cfg, &st, sum, idx.op_ids[k], false, &res.diags)
+  for k in s0..s1: _transfer_op(sm, cfg, &st, sum, &returned, idx.op_ids[k], false, &res.diags)
   if st.saturated { res.saturated=true; st.close(); break }
   term=cfg.blocks[b].terminator_op
   if term!=~0 && term<cfg.ops.len:
@@ -483,8 +484,8 @@ pkg solve_with_inputs(sm *Sema, cfg const *Scfg, sum const *ScfgSum, inputs *scf
    s0=idx.op_starts[b]; s1=idx.op_starts[b+1]
    for k in s0..s1:
     i=idx.op_ids[k]; op=cfg.ops[i]
-    if op.kind==SC_BORROW && op.subkind==3 && op.aux==0: inputs.collect(sm,cfg,&st,i)
-    _transfer_op(sm, cfg, &st, sum, i, true, &res.diags)
+    if op.kind==SC_BORROW && op.subkind==3 && op.aux==0: inputs.collect(sm,cfg,&st,&returned,i)
+    _transfer_op(sm, cfg, &st, sum, &returned, i, true, &res.diags)
    if st.saturated: res.saturated=true
    st.close()
  scfg_call_util.cell_reads(sm,cfg,&res.diags)
