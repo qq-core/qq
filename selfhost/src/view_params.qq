@@ -1,0 +1,89 @@
+/// Keep a multiline signature's parameters and result on their source rows.
+import ast.*
+import view_expr.*
+
+// The recorded end of the error set also covers the result and parameter list.
+// Search only a multiline header. Parentheses inside defaults can nest.
+_close(use v *View,f FnDecl,tokens const *Vec<tok.Tok>) uint:
+ if f.line==0||f.line>=idx.offs.len||f.err_at as uint<=idx.offs[f.line]: return NO
+ at=view_layout.locate(tokens,idx.offs[f.line-1]+f.col-1,0)
+ level=0
+ while at<tokens.len:
+  t=tokens[at];at++
+  if t.start>=f.err_at as uint: break
+  if t.kind==tok.TK_LPAREN: level++
+  elif t.kind==tok.TK_RPAREN&&level>0:
+   level--
+   if level==0: return if t.line>f.line: t.line else: NO
+ NO
+
+pkg start(use v *View,f FnDecl,tokens const *Vec<tok.Tok>,leading bool) uint uses alloc:
+ close=_close(v,f,tokens)
+ if close!=NO:
+  depth++
+  if leading: v.line(seen)
+ close
+
+_default(use v *View,p Param,split bool,last bool=false) uses alloc:
+ e=tree.exprs[p.def_e]
+ if lang==GO:
+  simple=view_lit.constant(tree,p.def_e)||e.kind in EK_NONE,EK_IDENT||e.kind==EK_FIELD&&tree.exprs[e.a].kind==EK_IDENT
+  if split&&simple&&e.line==seen&&comments[seen-1]==NO: v.put(" ")
+  else:
+   // Finish a source comment on the parameter before opening the generated note.
+   if last&&comments[seen-1]!=NO: v.gap(0)
+   v.line(seen)
+  v.put("// default ");v.put(p.name)
+ v.put(" =")
+ if split&&e.line>seen:
+  depth++;v.before(e.line);v.line(seen)
+  if lang==GO: v.put("// ")
+  v.expr(p.def_e,expected=p.ty);depth--
+ else {v.put(" ");v.expr(p.def_e,expected=p.ty)}
+
+pkg defaults(use v *View,f FnDecl) uses alloc:
+ for i..f.par_n:
+  p=tree.params[f.par_s+i]
+  if p.def_e!=NO: _default(v,p,false)
+
+pkg render(use v *View,f FnDecl,leading bool,close uint) uses alloc:
+ with tree
+ split=close!=NO
+ if leading:
+  if split: v.put(",")
+  elif f.par_n>0: v.comma()
+ for i..f.par_n:
+  p=params[f.par_s+i]
+  if p.use_fields:
+   if receiver.len>0||fields_of.len>0 {raw=true;return}
+   receiver=view_names.record(tree,p.ty)
+   fields_of=p.name
+  if split {v.before(p.line);v.line(seen)}
+  elif i>0: v.comma()
+  names.push(Binding{name=p.name ty=p.ty})
+  v.typed(p.name,p.ty)
+  if p.def_e!=NO&&lang!=GO: _default(v,p,split)
+  if split:
+   v.put(",")
+   if lang==GO&&p.def_e!=NO:
+    last=seen<close&&(i+1==f.par_n||params[f.par_s+i+1].line>seen)
+    _default(v,p,true,last)
+ if split:
+  v.before(close);view_layout.flush(v)
+  depth--;v.line(seen)
+
+// A callback borrows its parameter and result types from the receiving signature.
+pkg argument(use v *View,e Expr,i uint,tight bool) uses alloc:
+ with tree
+ a=cargs[e.d+i];arg=exprs[a.val]
+ sig=if lang==GO||view_names.contextual(tree,arg): view_names.parameter(v,e,i) else: NO
+ if lang==GO:
+  if view_names.go_discard_callback(v,a.val,sig): return
+  if arg.kind==EK_LAMBDA&&!arg.flag:
+   if sig<tys.len&&tys[sig].kind in TE_FNPTR,TE_CLOSURE&&tys[sig].b==arg.b:
+    return view_lit.callback(v,arg,sig)
+   elem=view_names.go_sort_by_element(v,e)
+   if elem!=NO: return view_lit.callback(v,arg,NO,elem,true)
+ old=go_expected;go_expected=sig
+ v.expr(a.val,0,lang==GO&&(tight||e.ival>1),sig)
+ go_expected=old

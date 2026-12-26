@@ -1,0 +1,44 @@
+/// Keep arguments on the rows where the call supplies them.
+import ast.*
+import view_expr.*
+
+pkg start(use v *View,e Expr,n uint) bool:
+ // A conditional can print an earlier operand after its selected arm.
+ if n==0||in_string||reordered||e.line>=idx.offs.len||e.end as uint<=idx.offs[e.line]: return false
+ // The argument itself may already own the continuation rows.
+ continuation(v,tree.exprs[tree.cargs[e.d+n-1].val].line)
+
+pkg continuation(use v *View,last uint) bool:
+ if last<=seen||in_string||reordered: return false
+ body=str.trim_left(out.as_str()[row_start..])
+ if str.starts_with(body,"#")||str.starts_with(body,"//"): return false
+ depth++
+ true
+
+_row(use v *View,end uint) uint:
+ row=seen
+ while row<idx.offs.len&&idx.offs[row]<end: row++
+ row
+
+pkg argument(use v *View,a CallArg,comma bool) uses alloc:
+ row=tree.exprs[a.val].line
+ if a.has_name: if at=suggest.name_start(tree,Expr{s=a.name}): row=_row(v,at+1)
+ separate(v,row,comma)
+
+pkg separate(use v *View,row uint,comma bool) uses alloc:
+ if comma: v.put(",")
+ v.before(row);v.line(seen)
+
+pkg name(use v *View,a CallArg,split bool) uses alloc:
+ if lang==PY {v.put(a.name);v.put("=")}
+ else {v.put("/* ");v.put(a.name);v.put(" */")}
+ row=tree.exprs[a.val].line
+ if split&&row>seen:
+  depth++;v.before(row);v.line(seen);depth--
+ elif lang!=PY: v.put(" ")
+
+pkg finish(use v *View,e Expr,split bool) uses alloc:
+ if !split {v.hint(view_layout.END);v.put(")");return}
+ v.put(",")
+ v.before(_row(v,e.end as uint));view_layout.flush(v)
+ depth--;v.line(seen);v.put(")")

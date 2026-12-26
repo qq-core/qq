@@ -33,28 +33,22 @@ _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
  free_method=lang==GO&&receiver.len>0&&f.tp_n>0
  optional_result=f.ret!=NO&&tys[f.ret].kind==TE_OPT
  v.put(v.style("def ","function ","func "))
- if free_method:
-  view_names.put_go_method_name(v,fi);_go_free_generics(v,f);v.put("(")
-  v.put(method_self);v.put(" *");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true)
- elif receiver.len>0&&lang==GO:
-  v.put("(");v.put(method_self);v.put(" *");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true)
-  v.put(") ");v.put(f.name);_generics(v,f.tp_s,f.tp_n);v.put("(");v.hint(view_layout.ARGS)
- else {v.put(f.name);_generics(v,f.tp_s,f.tp_n);v.put("(");v.hint(view_layout.ARGS)}
- if free_method&&f.par_n>0: v.comma()
- if receiver.len>0&&lang!=GO:
+ if free_method {view_names.put_go_method_name(v,fi);_go_free_generics(v,f)}
+ else:
+  if receiver.len>0&&lang==GO:
+   v.put("(");v.put(method_self);v.put(" *");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true)
+   v.put(") ")
+  v.put(f.name);_generics(v,f.tp_s,f.tp_n)
+ v.put("(")
+ if !free_method: v.hint(view_layout.ARGS)
+ leading=free_method||receiver.len>0&&lang!=GO
+ show_type=lang!=PY||depth==0
+ close=view_params.start(v,f,tokens,leading)
+ if leading:
   v.put(method_self)
-  if lang!=PY||depth==0 {v.put(": ");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n)}
-  if f.par_n>0: v.comma()
- for i..f.par_n:
-  p=params[f.par_s+i]
-  if p.use_fields:
-   if receiver.len>0||fields_of.len>0 {raw=true;return}
-   receiver=view_names.record(tree,p.ty)
-   fields_of=p.name
-  if i>0: v.comma()
-  names.push(Binding{name=p.name ty=p.ty})
-  v.typed(p.name,p.ty)
-  if p.def_e!=NO&&lang!=GO {v.put(" = ");v.expr(p.def_e,expected=p.ty)}
+  if show_type {v.put(if free_method: " *" else: ": ");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true)}
+ view_params.render(v,f,leading,close)
+ if raw: return
  v.hint(view_layout.END);v.put(")")
  inferred=if f.ret==NO&&!f.fallible: view_names.tail_value(v,f.body_s,f.body_n) else: NO
  result=!sigs.is_void_te(tree,f.ret)
@@ -73,10 +67,7 @@ _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
    if f.fallible: v.put(" · ")
    v.put("uses ")
    for i..f.eff_n {if i>0: v.put(", ");v.put(strs[f.eff_s+i])}
- if lang==GO:
-  for i..f.par_n:
-   p=params[f.par_s+i]
-   if p.def_e!=NO {v.line(seen);v.put("// default ");v.put(p.name);v.put(" = ");v.expr(p.def_e,expected=p.ty)}
+ if lang==GO&&close==NO: view_params.defaults(v,f)
  for i..f.req_n+f.ens_n:
   pre=i<f.req_n
   cond=ids[if pre: f.req_s+i else: f.ens_s+i-f.req_n]

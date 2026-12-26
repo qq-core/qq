@@ -337,32 +337,27 @@ View.call(e Expr,tight bool=false,wrapper str="",owner uint=NO) uses alloc:
  if wrapper.len>0 {helper(wrapper);hint(view_layout.ARGS)}
  callee=exprs[e.a]
  method_di=NO;free_method=false
- if lang==GO&&wrapper.len==0 {method_di=view_names.declaration(self,e);free_method=method_di!=NO&&view_names.go_generic_method(self,method_di)}
- if callee.kind==EK_FIELD&&callee.s=="len" {if exprs[callee.a].kind==EK_IDENT: qualify(exprs[callee.a].s,true);expr(callee.a,11);put(".");put(callee.s)}
- elif free_method {view_names.put_go_method_name(self,method_di);if e.c>0: _type_args(e.b,e.c);put("(");view_names.go_method_receiver(self,callee);if tree.explicit_args(&e)>0: comma()}
+ if lang==GO&&wrapper.len==0:
+  method_di=view_names.declaration(self,e)
+  free_method=method_di!=NO&&view_names.go_generic_method(self,method_di)
+ if callee.kind==EK_FIELD&&callee.s=="len":
+  if exprs[callee.a].kind==EK_IDENT: qualify(exprs[callee.a].s,true)
+  expr(callee.a,11);put(".");put(callee.s)
+ elif free_method:
+  view_names.put_go_method_name(self,method_di)
+  if e.c>0: _type_args(e.b,e.c)
+  put("(");view_names.go_method_receiver(self,callee)
  else: expr(e.a,11,expected=owner)
  if e.c>0&&!free_method {_type_args(e.b,e.c)}
  if wrapper.len==0&&!free_method {put("(");hint(view_layout.ARGS)}
- for i..tree.explicit_args(&e):
-  a=cargs[e.d+i]
-  if wrapper.len>0||i>0: comma()
-  if a.has_name:
-   if lang==PY {put(a.name);put("=")}
-   else {put("/* ");put(a.name);put(" */ ")}
-  arg=exprs[a.val]
-  sig=if lang==GO||view_names.contextual(tree,arg): view_names.parameter(self,e,i) else: NO
-  if lang==GO:
-   if view_names.go_discard_callback(self,a.val,sig): continue
-   if arg.kind==EK_LAMBDA&&!arg.flag&&sig<tys.len&&tys[sig].kind in TE_FNPTR,TE_CLOSURE&&tys[sig].b==arg.b {view_lit.callback(self,arg,sig);continue}
-   if arg.kind==EK_LAMBDA&&!arg.flag:
-    elem=view_names.go_sort_by_element(self,e)
-    if elem!=NO:
-     view_lit.callback(self,arg,NO,elem,true)
-     continue
-  old_expected=go_expected;go_expected=sig
-  expr(a.val,0,lang==GO&&(tight||e.ival>1),sig)
-  go_expected=old_expected
- hint(view_layout.END);put(")")
+ n=tree.explicit_args(&e);split=view_call_rows.start(self,e,n)
+ for i..n:
+  a=cargs[e.d+i];separator=wrapper.len>0||free_method||i>0
+  if split: view_call_rows.argument(self,a,separator)
+  elif separator: comma()
+  if a.has_name: view_call_rows.name(self,a,split)
+  view_params.argument(self,e,i,tight)
+ view_call_rows.finish(self,e,split)
 View.value_arms(b IfData,stable bool=false) bool: view_lit.value_arms(self,b,stable)
 View.inline_if(b IfData,expected uint=NO) uses alloc: view_lit.inline_if(self,b,expected)
 
