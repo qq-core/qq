@@ -112,6 +112,38 @@ def check(qq: Path, root: Path):
     run("sync", error="bad_version")
 
 
+def check_remove_last_workspace_dep(qq: Path, root: Path) -> None:
+    settings = dict(QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"), QQ_STD=str(ROOT / "std"))
+    for table, header, final_eol in (
+        ("deps", b"[deps]\n", b"\n"),
+        ("dev-deps", b'\r\n["dev-de\\u0070s"]\r\n', b""),
+    ):
+        workspace = root / table
+        app, lib = workspace / "app", workspace / "lib"
+        (app / "src").mkdir(parents=True)
+        lib.mkdir()
+        (workspace / "qq.toml").write_text('[workspace]\nmembers = ["app"]\n')
+        (app / "src/main.qq").write_text("main() i32: 41\n")
+        (app / "src/member_test.qq").write_text('test "member": assert(true)\n')
+        (lib / "qq.toml").write_text('name = "lib"\n')
+        (lib / "lib.qq").write_text("answer() i32: 41\n")
+        manifest = app / "qq.toml"
+        manifest.write_bytes(header + b'lib = { path = "../lib" }' + final_eol)
+        rm = [qq, "rm", "lib", "--json"]
+        if table == "dev-deps":
+            rm.append("--dev")
+        p = subprocess.run(rm, cwd=app / "src", env=settings, capture_output=True, text=True, timeout=20)
+        assert p.returncode == 0 and not p.stderr and json.loads(p.stdout) == dict(ok=True, rm="lib"), p
+
+        p = subprocess.run([qq, "test", "--workspace", "-t", "interp", "--json"], cwd=workspace,
+                           env=settings, capture_output=True, text=True, timeout=20)
+        assert p.returncode == 0 and not p.stderr, (table, p)
+        report = json.loads(p.stdout)
+        assert report["total"] == report["passed"] == 1 and report["cases"][0]["name"] == "member", report
+        assert manifest.read_bytes() == (header if final_eol else header.removesuffix(b"\r\n"))
+        assert (workspace / "qq.lock").is_file() and not (app / "qq.lock").exists()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -119,4 +151,5 @@ if __name__ == "__main__":
         compiler, root = parser.parse_args().qq.resolve(), Path(tmp)
         check_cache_home(compiler, root)
         check(compiler, root)
-    print("PASS qq cache defaults, sync manifest diagnostics and local metadata")
+        check_remove_last_workspace_dep(compiler, root)
+    print("PASS qq cache defaults, sync manifest diagnostics, local metadata and workspace edits")

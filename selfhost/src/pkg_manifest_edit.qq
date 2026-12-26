@@ -46,7 +46,8 @@ render_deps(sp *Pool, text str, deps const *Vec<Dep>, dev bool, changed *map.Str
  while end > ds + 1 && (end - 1 == skip || str.trim(lines[end - 1]).len == 0): end--
  sb = str.buf_with_cap(text.len)
  for i..ds: sb.push(f"{lines[i]}\n")
- if end > ds + 1 || changed.len > 0:
+ // Keep the header when it is the only table and there are no other keys.
+ if end > ds + 1 || changed.len > 0 || (de == lines.len && doc.len() > 0 && doc.line(0) == ds + 1):
   sb.push(f"{lines[ds]}\n")
   j = ds + 1
   for d in deps:
