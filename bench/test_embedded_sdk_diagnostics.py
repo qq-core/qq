@@ -46,9 +46,9 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-embedded-sdk-") as tmp:
         work = Path(tmp)
-        src = work / "src"
-        shutil.copytree(ROOT / "selfhost/src", src)
-        fixture = src / "embedded_check.qq"
+        host = work / "selfhost"
+        shutil.copytree(ROOT / "selfhost", host, symlinks=True)
+        fixture = host / "src/embedded_check.qq"
         fixture.write_text(SOURCE, encoding="utf-8")
         check = work / "check.mjs"
         check.write_text(CHECK, encoding="utf-8")
