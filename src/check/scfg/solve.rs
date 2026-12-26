@@ -295,7 +295,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, 
             if op.src == SC_NO && !c.globals.is_empty()
                 && let Some(ExprRes::Closure { captures, .. }) = c.expr_res.get(&ExprId(op.origin_expr))
                 && captures.is_empty() { capture::bind(st, dk, op.span); }
-            assign::check_assign_escape(c, cfg, st, facts, op, emit_it, out);
+            assign::check_store(c, cfg, st, facts, op, emit_it, out);
             let dst_owner = cfg.places.get(op.dst as usize).is_some_and(|p| {
                 p.projection_len > 0 && cfg.projections.get(p.projection_start as usize).is_some_and(|p| p.kind == SC_PROJ_FIELD)
             }) && (op.flags == SC_VIEW_STORE || is_view_expr(c, op.origin_expr));
@@ -378,7 +378,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, 
         }
         SC_MOVE => {
             check_read(cfg, st, op.src, op.span, emit_it, out);
-            assign::check_assign_escape(c, cfg, st, facts, op, emit_it, out);
+            assign::check_store(c, cfg, st, facts, op, emit_it, out);
             let dk = place_key(cfg, op.dst); let drk = root_key(cfg, op.dst);
             let sk = place_key(cfg, op.src); let srk = root_key(cfg, op.src);
             let dst_owner = cfg.places.get(op.dst as usize).is_some_and(|p| {

@@ -119,7 +119,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, oi ui
    if op.src==NO && sm.globals.len!=0 && op.origin_expr<sm.einfo.len:
     ei=sm.einfo[op.origin_expr]
     if ei.rk==RK_CLOSURE && ei.r4==0: scfg_capture.bind(st,dk,op.span)
-   check_assign_escape(sm, cfg, st, op, emit, out)
+   check_store(sm, cfg, st, op, emit, out)
    p_dst=cfg.places[op.dst]
    dst_own=p_dst.projection_n>0 && cfg.projections[p_dst.projection_s].kind==SC_PROJ_FIELD && (op.flags==SC_VIEW_STORE || _is_view_expr(sm, op.origin_expr))
    check_self_borrow(sm, cfg, st, dk, sk, dst_own, op.span, emit, out)
@@ -215,7 +215,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, oi ui
     emit_diag(out,kind as byte,cfg.fn_id,sk,op.span,op.span,op.span)
   SC_MOVE:
    if op.src!=NO: check_read(sm, cfg, st, op.src, op.span, emit, out)
-   check_assign_escape(sm, cfg, st, op, emit, out)
+   check_store(sm, cfg, st, op, emit, out)
    dk=place_key(cfg, op.dst); drk=root_key(cfg, op.dst)
    sk=place_key(cfg, op.src); srk=root_key(cfg, op.src)
    dst_own=op.dst<cfg.places.len && cfg.places[op.dst].projection_n>0 && cfg.projections[cfg.places[op.dst].projection_s].kind==SC_PROJ_FIELD

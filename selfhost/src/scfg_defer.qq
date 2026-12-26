@@ -1,0 +1,47 @@
+/// Keep the pointer selected by a deferred close stable until cleanup.
+import ast.*; import tys.*; import scfg_ir.*
+
+_replaces_slot(sm *Sema, cfg const *Scfg, write, slot ScfgPlace, end uint) bool:
+ if write.root_kind!=slot.root_kind || write.root!=slot.root: return false
+ at=slot.projection_s; depth=0
+ for i in write.projection_s..write.projection_s+write.projection_n:
+  p=cfg.projections[i]
+  if p.kind==SC_PROJ_DEREF { depth++; continue }
+  depth=0
+  while at<end && cfg.projections[at].kind==SC_PROJ_DEREF: at++
+  if at==end: return false
+  q=cfg.projections[at]; at++
+  if p.kind!=q.kind: return false
+  if p.kind==SC_PROJ_INDEX:
+   a=sm.ctx.exprs[p.value]; b=sm.ctx.exprs[q.value]
+   if a.kind==EK_INT && b.kind==EK_INT && a.ival!=b.ival: return false
+  elif p.value!=q.value: return false
+ // Autoderef can precede a field. At the leaf each dereference selects another slot.
+ if depth<=end-at: return true
+ for i in at..end:
+  if cfg.projections[i].kind!=SC_PROJ_DEREF: return true
+ false
+
+_pin(sm *Sema, cfg const *Scfg, slot ScfgPlace) uint:
+ i=slot.projection_s+slot.projection_n
+ while i>slot.projection_s:
+  i--; eid=cfg.projections[i].origin_expr
+  if eid>=sm.einfo.len: continue
+  ty=sm.einfo[eid].ty
+  if ty<sm.tys.len && (sm.tys[ty].kind in K_PTR,K_IFACE): return i+1
+ NO
+
+// Cleanup resolves the original lexical bindings, including locals declared inside the defer.
+pkg check_writes(sm *Sema, cfg *Scfg, start, body uint):
+ if cfg.failed || body<=start+1: return
+ for i in body..cfg.ops.len:
+  op=cfg.ops[i]
+  if op.kind!=SC_CLOSE || op.place>=cfg.places.len: continue
+  slot=cfg.places[op.place]; end=_pin(sm,cfg,slot)
+  if end==NO: continue
+  for j in start..body-1:
+   store=cfg.ops[j]
+   if !(store.kind in SC_ASSIGN,SC_MOVE) || store.dst!=store.place || store.target2!=0 || store.dst>=cfg.places.len: continue
+   if _replaces_slot(sm,cfg,cfg.places[store.dst],slot,end):
+    // A store's second target is the one-based cleanup marker for the diagnostic.
+    cfg.ops[j].target2=body

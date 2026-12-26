@@ -177,6 +177,29 @@ f() uint:
  r=Record{ptr=&o count=Counter{7}}
  o.close()
 """
+    deferred = """struct Item: n uint
+Item.close(): n=0
+struct Pair: left,right *Item
+struct Box: pair Pair
+f(use box *Box,q,r *Item):
+ defer (*box.pair.left).close()
+"""
+    for name, write, replaced in (
+        ("field", "pair.left=q", True),
+        ("parent", "box.pair=Pair{q,r}", True),
+        ("later", "defer box.pair.left=q", True),
+        ("sibling", "pair.right=q", False),
+        ("pointee", "pair.left.n+=1", False),
+    ):
+        yield "defer_" + name, deferred + f" {write}\n", (("E123", 7),) if replaced else ()
+    indirect = """struct Item: n uint
+Item.close(): n=0
+struct Link: pp **Item
+f(h *Link,q *Item):
+ defer (**h.pp).close()
+"""
+    yield "defer_inner_pointer", indirect + " *h.pp=q\n", (("E123", 6),)
+    yield "defer_inner_pointee", indirect + " (**h.pp).n=1\n", ()
     for name, expr, stale in (
         ("sibling_method", "r.count.load()", False),
         ("sibling_field", "r.count.n", False),

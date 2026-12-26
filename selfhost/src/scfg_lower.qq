@@ -1,5 +1,5 @@
 /// Lower typed AST functions into the 12-op Safety CFG IR.
-import ast.*; import tys.*; import scfg_ir.*; import scfg_lower_util.*; import scfg_sum_util.*
+import scfg_defer; import ast.*; import tys.*; import scfg_ir.*; import scfg_lower_util.*; import scfg_sum_util.*
 import sigs; import safety_flags; import safety_util; import drop_plan; import std/vec
 
 _init_value(w *LowerWalk, origin, dst, target_ty uint, move bool) uses alloc mem io:
@@ -203,15 +203,15 @@ _cleanup(w *LowerWalk, dm, lm uint, origin, file, line, col uint, skip_p uint=NO
   for j in dm..w.defers.len: saved_defers.push(w.defers[j])
  i=w.defers.len
  while i>dm:
-  i--; d=w.defers[i]
-  w.defers.truncate(i)
+  i--; d=w.defers[i]; w.defers.truncate(i)
   stmt_op(w,SC_DROP,1,d.stmt,NO,NO,NO,d.s,d.n,0,0)
-  saved_l=w.locals.len
+  saved_l=w.locals.len; body=w.cfg.ops.len
   _stmts(w,d.s,d.n)
+  scfg_defer.check_writes(w.sm,w.cfg,d.start,body)
   if w.defers.len>i: w.defers.truncate(i)
   if w.locals.len>saved_l: w.locals.truncate(saved_l)
  if !pop:
-  for j..saved_defers.len: w.defers.push(saved_defers[j])
+  for j..saved_defers.len { d=saved_defers[j]; d.start=w.cfg.ops.len; w.defers.push(d) }
  drop_locals(w,lm,origin,file,line,col,skip_p,pop)
 
 _return(w *LowerWalk, sid, eid, mode uint) uses alloc mem io:
@@ -407,7 +407,7 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
    it=_expr(w,st.a); iter=mk_temp(w); stmt_op(w,SC_CALL,3,sid,iter,it,NO,0,0,0,if is_move_ty(w.sm,si.var_ty): 1 else: 0)
    _loop(w,sid,NO,iter,NO,st.c,st.d,st.b,2)
   SK_MATCH: _match(w,st.a,st.b,st.c,dst_out,eid,sid,take,returning)
-  SK_DEFER: w.defers.push(DeferEntry{s=st.a n=st.b stmt=sid})
+  SK_DEFER: w.defers.push(DeferEntry{s=st.a n=st.b stmt=sid start=w.cfg.ops.len})
   SK_WITH:
    v=_expr(w,st.a); place=bind_temp(w,st.a,v)
    dst=if si.var_id!=NO: mk_root(w,SC_ROOT_LOCAL,si.var_id,0) else: NO

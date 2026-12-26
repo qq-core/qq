@@ -439,7 +439,7 @@ impl<'a> Walker<'a> {
                 self.loop_stmt(id, body, filter, Loop::Iter(it, var, idx_var.as_deref()));
             }
             Stmt::Match { scrut, ref arms } => self.match_arms(Err(id), scrut, arms, output),
-            Stmt::Defer(ref body) => self.defers.push(Defer { stmt: id, body, bindings: self.bindings.clone() }),
+            Stmt::Defer(ref body) => self.defers.push(Defer { stmt: id, start: self.cfg.ops.len(), body, bindings: self.bindings.clone() }),
             Stmt::Trust { ref body, .. } => {
                 self.stmt_op(id, op(SC_TRUST).sub(SC_TRUST_ENTER).targets(body.len() as u32, 0));
                 self.tail(body, output);

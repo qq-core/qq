@@ -3,6 +3,7 @@ use super::*;
 use crate::ast::{MatchArm, Pattern};
 use crate::check::safety_util::match_is_exhaustive;
 use crate::check::patterns::{binding_layout, ignored};
+mod defer;
 
 pub(super) enum Dispatch { Catch, Partial, Exhaustive }
 
@@ -227,11 +228,14 @@ impl<'a> Walker<'a> {
         while self.defers.len() > mark.defers {
             let mut d = self.defers.pop().unwrap();
             std::mem::swap(&mut self.bindings, &mut d.bindings);
+            let marker = self.cfg.ops.len();
             self.stmt_op(d.stmt, op(SC_DROP).sub(1).targets(d.body.len() as u32, 0));
             self.stmts(d.body);
+            self.defer_writes(d.start, marker);
             std::mem::swap(&mut self.bindings, &mut d.bindings);
             if restore { saved.push(d); }
         }
+        for d in &mut saved { d.start = self.cfg.ops.len(); }
         self.defers.extend(saved.into_iter().rev());
         for i in (mark.locals..self.locals.len()).rev() {
             let v = &self.locals[i];

@@ -463,10 +463,10 @@ pub(super) fn pure_scalar_field_write(c: &Checked, cfg: &Scfg, op: ScfgOp) -> bo
     last.origin_expr != SC_NO && c.expr_ty.get(&ExprId(last.origin_expr)).is_some_and(|t| is_scalar_ty(c, *t))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn check_assign_escape(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
-    let sk = place_key(cfg, op.src);
-    if !emit_it || st.trust != 0 || sk == u64::MAX { return; }
+pub(super) fn check_store(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+    if !emit_it || st.trust != 0 { return; }
+    if op.target2 != 0 { solve_run::defer_write(cfg, op, out); }
+    let sk = place_key(cfg, op.src); if sk == u64::MAX { return; }
     let view = op.kind == SC_ASSIGN && op.flags == SC_VIEW_STORE;
     let own = !view && c.expr_ty.get(&ExprId(op.origin_expr)).is_some_and(|t| facts.owns(*t));
     if !view && c.expr_ty.contains_key(&ExprId(op.origin_expr)) && !is_view_expr(c, op.origin_expr) && !own { return; }

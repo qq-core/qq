@@ -2,7 +2,7 @@
 import ast.*; import tys.*; import scfg_ir.*; import sigs; import safety_flags
 import std/vec; import drop_plan; import owned; import scfg_sum_util
 
-pkg struct DeferEntry: s, n, stmt uint
+pkg struct DeferEntry: s, n, stmt, start uint
 pkg struct LoopEntry: brk, cont, defer_mark, local_mark uint
 struct Payload: local uint, kind byte
 pkg struct LocalEntry: place, ty, stmt uint, managed bool

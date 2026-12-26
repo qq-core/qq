@@ -284,6 +284,7 @@ pub(crate) fn diag_code(kind: u8) -> &'static str {
         | DIAG_FIELD_MOVE | DIAG_CONST_PAYLOAD | DIAG_ENUM_PAYLOAD | DIAG_ITER_MOVE
         | DIAG_BIND_INTERIOR | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE
         | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_BORROW_CLEANUP => "E123",
+        DIAG_DEFER_WRITE => "E123",
         DIAG_CLEANUP_MUT | 3..=7 => "E130",
         8 | DIAG_OWNED_CAPTURE | DIAG_UNLOCKED_BORROW | DIAG_ERASED_INVOKE
         | DIAG_ERASED_CLEANUP => "E122",
@@ -293,8 +294,16 @@ pub(crate) fn diag_code(kind: u8) -> &'static str {
     }
 }
 
+const DIAG_DEFER_WRITE: u8 = 48;
+
+pub(super) fn defer_write(cfg: &Scfg, op: ScfgOp, out: &mut Vec<Diag>) {
+    let marker = cfg.ops[op.target2 as usize - 1];
+    emit(out, diag(DIAG_DEFER_WRITE, cfg, place_key(cfg, op.dst), op.span, marker.span, op.span));
+}
+
 pub(crate) fn diag_msg(kind: u8) -> &'static str {
     match kind {
+        DIAG_DEFER_WRITE => "cannot reassign a pointer needed by a deferred close",
         drop_mut::DIAG_REPLACE => "cannot drop the old value automatically (mutate in place or assign directly to the owner)",
         DIAG_CONDITIONAL_CLOSE => "helper may leave an owner only conditionally closed",
         DIAG_CLEANUP_MUT => "cleanup invalidated by owner mutation",
