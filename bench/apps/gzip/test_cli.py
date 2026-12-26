@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check alias handling, streaming compression and multi-member verification."""
+"""Check atomic output, streaming compression, extraction and multi-member verification."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 APP = pathlib.Path(__file__).with_name("main.qq")
 
 
-def run(binary: pathlib.Path, source: pathlib.Path, output: pathlib.Path, env: dict[str, str], level: str | None = None) -> subprocess.CompletedProcess[str]:
+def run(binary, source, output, env, level=None):
     command = [str(binary), str(source), str(output)]
     if level is not None:
         command.append(level)
@@ -43,20 +43,23 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="qq-gzip-cli-") as tmp:
         root = pathlib.Path(tmp)
         binary = root / "qq-gzip"
-        build = subprocess.run([str(qq), "build", "--release", "-O3", "-t", "native", "-o", str(binary), str(APP)], capture_output=True, text=True, env=child_env)
+        build = subprocess.run([qq, "build", "--release", APP, "-o", binary],
+                               capture_output=True, text=True, env=child_env)
         if build.returncode:
             raise RuntimeError(build.stderr or build.stdout)
         source = root / "input.bin"
         original = b"qq-gzip alias protection regression\n" * 5000
         source.write_bytes(original)
-        for label, alias in (("same path", source), ("hard link", root / "hard-link.bin"), ("symlink", root / "symbolic-link.bin")):
+        aliases = {"same path": source, "hard link": root / "hard-link.bin", "symlink": root / "symbolic-link.bin"}
+        for label, alias in aliases.items():
             if label == "hard link":
                 os.link(source, alias)
             elif label == "symlink":
                 os.symlink(source, alias)
             result = run(binary, source, alias, child_env)
             if label == "hard link":
-                if result.returncode or source.read_bytes() != original or gzip.decompress(alias.read_bytes()) != original or os.path.samefile(source, alias):
+                if (result.returncode or source.read_bytes() != original or
+                        gzip.decompress(alias.read_bytes()) != original or os.path.samefile(source, alias)):
                     raise AssertionError(f"hard-link output did not preserve input safely: {result.stderr}")
             elif result.returncode == 0 or source.read_bytes() != original or alias.read_bytes() != original:
                 raise AssertionError(f"{label} alias was not rejected safely: {result.stderr}")
@@ -82,22 +85,44 @@ def main() -> int:
             if done.returncode != status or done.stdout or bool(done.stderr) != bool(status):
                 raise AssertionError(f"expected status {status} and diagnostics only on failure, got {done}")
 
+        def extract(status, *limits):
+            output = root / "plain"
+            output.write_bytes(b"previous")
+            files = set(root.iterdir())
+            done = subprocess.run([binary, "-d", joined, output, *limits], capture_output=True, env=child_env)
+            if done.returncode != status or done.stdout or bool(done.stderr) != bool(status):
+                raise AssertionError(f"unexpected extraction result {done}")
+            expected = b"previous" if status else gzip.decompress(joined.read_bytes())
+            if output.read_bytes() != expected or set(root.iterdir()) != files:
+                raise AssertionError("extraction changed the wrong bytes or left a staging file")
+
         test_members(0)
         test_members(0, str(total))
         test_members(1, str(total - 1))
         test_members(0, str(total), data=joined.read_bytes())
         test_members(1, str(total - 1), data=joined.read_bytes())
         test_members(2, "18446744073709551616")
-        damaged = bytearray(joined.read_bytes())
+        extract(0)
+        extract(0, str(total))
+        extract(1, str(total - 1))
+        extract(2, "18446744073709551616")
+        before = joined.read_bytes()
+        same = subprocess.run([binary, "-d", joined, joined], capture_output=True, env=child_env)
+        if same.returncode != 1 or joined.read_bytes() != before:
+            raise AssertionError("extraction accepted a same-path alias")
+        damaged = bytearray(before)
         damaged[-8] ^= 1
         joined.write_bytes(damaged)
         test_members(1)
+        extract(1)
         if joined.read_bytes() != damaged:
             raise AssertionError("verification changed its input")
+        joined.write_bytes(gzip.compress(b"", mtime=0))
+        extract(0, "0")
         bad = run(binary, source, root / "bad-level.gz", child_env, "2")
         if bad.returncode == 0:
             raise AssertionError("unsupported compression level was accepted")
-    print("qq-gzip alias, compression and streaming verification checks PASS")
+    print("qq-gzip alias, compression, extraction and streaming verification checks PASS")
     return 0
 
 

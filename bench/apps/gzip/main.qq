@@ -1,5 +1,5 @@
 /// Compresses a file into one gzip member with 32 KiB of history across dynamic blocks.
-/// Tests concatenated members without retaining their decoded contents.
+/// Tests concatenated members with bounded memory. Extraction buffers the input and decoded bytes.
 /// Rejects canonical input aliases and publishes output atomically.
 
 import std/bufio
@@ -16,18 +16,6 @@ _verify_input(name str) bufio.Reader!open uses io alloc:
  if name=="-": return bufio.reader_stdin()
  bufio.reader_file(fs.open(name)?)
 
-_verify(argc uint) int uses io alloc:
- limit=0xffff_ffff_ffff_ffff
- if argc==4:
-  limit=str.parse_u64_strict(arg(3)) !badint: return _error("qq-gzip: invalid byte limit",2)
- use input=_verify_input(arg(2)) !open: return _error("qq-gzip: cannot open input")
- _=gzip.verify(&input,limit) catch {
-  bomb: return _error("qq-gzip: decoded byte limit exceeded")
-  read: return _error("qq-gzip: read failed")
-  crc|badgzip: return _error("qq-gzip: invalid gzip stream or checksum")
- }
- 0
-
 _compress(src *fs.File,dst *fs.AtomicFile,level uint)!read|write uses io alloc:
  buf byte[65535]
  enc=gzip_enc.encoder(level)
@@ -40,24 +28,50 @@ _compress(src *fs.File,dst *fs.AtomicFile,level uint)!read|write uses io alloc:
   if n==0: break
   out.clear()
 
-main() int uses io alloc:
+_usage() int uses io:
+ eputs("usage: qq-gzip INPUT OUTPUT [LEVEL 1|6|9]")
+ eputs("       qq-gzip -d INPUT OUTPUT [MAX_BYTES]")
+ _error("       qq-gzip -t INPUT|- [MAX_BYTES]",2)
+
+_run() int!read|write|badgzip|bomb|crc|badint uses io alloc:
  argc=args_len()
- if argc!=3&&argc!=4:
-  return _error("usage: qq-gzip INPUT OUTPUT [LEVEL 1|6|9]\n       qq-gzip -t INPUT|- [MAX_BYTES]",2)
- if arg(1)=="-t": return _verify(argc)
+ if argc<3: return _usage()
+ decode=arg(1)=="-d"
+ verify=arg(1)=="-t"
+ last=if decode: 4 else: 3
+ if argc<last||argc>last+1: return _usage()
+ limit=0xffff_ffff_ffff_ffff
  level=6
- if argc==4:
-  level=match arg(3) {"1": 1 "6": 6 "9": 9 _: 0}
-  if level==0: return _error("qq-gzip: level must be 1, 6, or 9",2)
- use src=fs.open(arg(1)) !open: return _error("qq-gzip: cannot open input")
- src_path=fs.real_path(arg(1)) !io: return _error("qq-gzip: cannot resolve input path")
- if fs.path_kind(arg(2))!=fs.PK_MISSING:
-  dst_path=fs.real_path(arg(2)) !io: return _error("qq-gzip: cannot resolve output path")
+ if argc>last:
+  if decode||verify: limit=str.parse_u64_strict(arg(last))?
+  else:
+   level=match arg(last) {"1": 1 "6": 6 "9": 9 _: 0}
+   if level==0: return _error("qq-gzip: level must be 1, 6, or 9",2)
+ if verify:
+  use input=_verify_input(arg(2)) !open: return _error("qq-gzip: cannot open input")
+  _=gzip.verify(&input,limit)?
+  return 0
+ source=arg(last-2)
+ target=arg(last-1)
+ use src=fs.open(source) !open: return _error("qq-gzip: cannot open input")
+ src_path=fs.real_path(source) !io: return _error("qq-gzip: cannot resolve input path")
+ if fs.path_kind(target)!=fs.PK_MISSING:
+  dst_path=fs.real_path(target) !io: return _error("qq-gzip: cannot resolve output path")
   if src_path.as_str()==dst_path.as_str(): return _error("qq-gzip: output aliases input")
- use dst=fs.atomic_file(arg(2),0o644) !open|io: return _error("qq-gzip: cannot create output")
- _compress(&src,&dst,level) catch {
+ use dst=fs.atomic_file(target,0o644) !open|io: return _error("qq-gzip: cannot create output")
+ if decode:
+  encoded=src.read_buf()?
+  plain=gzip.decompress_str(encoded.as_str(),limit)?
+  dst.write_all(plain.as_str())?
+ else: _compress(&src,&dst,level)?
+ dst.commit() !write|io: return _error("qq-gzip: cannot publish output")
+ 0
+
+main() int uses io alloc:
+ _run() catch {
+  badint: return _error("qq-gzip: invalid byte limit",2)
+  bomb: return _error("qq-gzip: decoded byte limit exceeded")
+  crc|badgzip: return _error("qq-gzip: invalid gzip stream or checksum")
   read: return _error("qq-gzip: read failed")
   write: return _error("qq-gzip: write failed")
  }
- dst.commit() !write|io: return _error("qq-gzip: cannot publish output")
- 0
