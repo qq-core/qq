@@ -38,11 +38,17 @@ _unless(use v *View,id uint):
  if lang==JS: v.put(")")
  v.begin()
 next_arm(use v *View,at uint) uses alloc:
- // Keep Go’s else beside the brace. The next block consumes any intervening comments.
- if lang==GO&&at>seen+1 {v.put(" ");return}
+ // Only the closing brace can share the next arm's source row.
+ empty=lang!=PY&&out.len==block_start+1&&at>seen
+ if empty&&at==seen+1||lang==GO&&at>seen+1:
+  if empty: out.truncate(block_start)
+  elif row_start>0&&str.trim_left(out.as_str()[row_start..])=="}":
+   row_start--;out.truncate(row_start);lines.truncate(lines.len-1)
+  else {v.put(" ");return}
+  v.before(at);v.line(seen);v.put("} ");return
  n=lines.len
  v.before(at)
- if lang==PY||n!=lines.len: v.line(seen)
+ if lang==PY||empty||n!=lines.len: v.line(seen)
  else {lines[lines.len-1]=seen;v.put(" ")}
 // Keep multiline branches, optional bindings and statement arms in their own scopes.
 _conditional(use v *View,b IfData) bool:

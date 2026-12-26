@@ -209,13 +209,6 @@ _supported(use v *View,e Expr,start,count uint) bool:
    for j..i: if strs[start+j]==name: return false
  wildcard||_exhaustive(v,e)
 
-_next_arm(use v *View,at uint) uses alloc:
- if lang==GO&&at>seen+1 {v.put(" ");return}
- n=lines.len
- v.before(at)
- if lang==PY||n!=lines.len: v.line(seen)
- else {lines[lines.len-1]=seen;v.put(" ")}
-
 _branch(use v *View,st Stmt,arm CatchArm) uses alloc:
  with tree
  if arm.is_payload:
@@ -261,7 +254,7 @@ _render(use v *View,st Stmt,e Expr):
    if arm.tag_n>1: v.put(")")
    v.begin();v.line(seen)
   elif lang==JS:
-   if i>0: _next_arm(v,at)
+   if i>0: view_block.next_arm(v,at)
    else {v.before(at);v.line(seen)}
    if !wildcard:
     v.put(if i==0: "if (" else: "else if (")
@@ -272,7 +265,7 @@ _render(use v *View,st Stmt,e Expr):
    elif i>0 {v.put("else");v.begin();v.line(seen)}
    else: branch_block=false
   else:
-   if i>0 {_next_arm(v,at);v.put("else if ")} else {v.before(at);v.line(seen);v.put("if ")}
+   if i>0 {view_block.next_arm(v,at);v.put("else if ")} else {v.before(at);v.line(seen);v.put("if ")}
    if wildcard {v.put(go_err);v.put(" != nil")}
    else:
     v.put(go_err);v.put(" != nil && (")
