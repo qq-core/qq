@@ -1,0 +1,55 @@
+/// Linux RV64 process-owned byte-range locks.
+import rv_common.*;import rv64_rt;import linux_abi
+
+_F_GETLK=5;_F_SETLK=6;_F_UNLCK=2
+_FLOCK_SZ=32;_FLOCK_START=8;_FLOCK_LEN=16
+_EAGAIN=-11;_EACCES=-13;_ENOSYS=-38;_EOPNOTSUPP=-95
+
+_validate(a *Asm) (uint,uint,uint,uint) uses alloc:
+ // Reject descriptors outside the nonnegative C int range before the syscall.
+ a.srli(T0,A0,31);fd=a.b_fwd(BR_NE,T0,ZERO)
+ a.addi(T1,A1,-1);a.li(T0,5);op=a.b_fwd(BR_GEU,T1,T0)
+ empty=a.b_fwd(BR_EQ,A3,ZERO)
+ // Both operands and their sum must fit in a signed off_t.
+ a.add(T0,A2,A3);a.or_(T0,T0,A2);a.or_(T0,T0,A3)
+ bounds=a.b_fwd(BR_LT,T0,ZERO)
+ (fd,op,empty,bounds)
+
+_invalid(a *Asm,fd,op,empty,bounds uint) uses alloc:
+ a.patch_j_here(fd);a.patch_j_here(op);a.patch_j_here(empty);a.patch_j_here(bounds)
+ a.li(A0,-2 as uint)
+
+pkg emit_raw(a *Asm) uses alloc:
+ fd,op,empty,bounds=_validate(a)
+ a.li(A0,-3 as uint);done=a.j_fwd()
+ _invalid(a,fd,op,empty,bounds);a.patch_j_here(done)
+
+pkg emit_linux(a *Asm) uint uses alloc:
+ start=a.pos()
+ short=a.short_br;a.short_br=true
+ fd,op,empty,bounds=_validate(a)
+ a.mv(T2,A1)
+ // Linux lock types are 0 (read), 1 (write), and 2 (unlock). Queries reuse 0 and 1.
+ a.li(A1,_F_SETLK);a.li(T0,3);set=a.b_fwd(BR_LTU,T1,T0)
+ a.li(A1,_F_GETLK);a.addi(T1,T1,-3)
+ a.patch_j_here(set)
+ a.addi(SP,SP,-_FLOCK_SZ)
+ // The low 16 bits hold l_type. The rest of this word sets SEEK_SET and clears padding.
+ a.sd(T1,SP,0);a.sd(A2,SP,_FLOCK_START);a.sd(A3,SP,_FLOCK_LEN);a.sd(ZERO,SP,24)
+ a.mv(A2,SP);rv64_rt.syscall(a,linux_abi.SYS_FCNTL)
+ a.lhu(T1,SP,0);a.addi(SP,SP,_FLOCK_SZ)
+ bad_sys=a.b_fwd(BR_NE,A0,ZERO)
+ a.li(T0,4);set_done=a.b_fwd(BR_LTU,T2,T0)
+ a.xori(T1,T1,_F_UNLCK);a.snez(A0,T1)
+ a.patch_j_here(set_done);a.ret()
+ a.patch_j_here(bad_sys)
+ a.li(T0,_ENOSYS as uint);no_sys=a.b_fwd(BR_EQ,A0,T0)
+ a.li(T0,_EOPNOTSUPP as uint);no_lock=a.b_fwd(BR_EQ,A0,T0)
+ a.li(T0,3);other=a.b_fwd(BR_GEU,T2,T0)
+ a.li(T0,_EAGAIN as uint);again=a.b_fwd(BR_EQ,A0,T0)
+ a.li(T0,_EACCES as uint);denied=a.b_fwd(BR_EQ,A0,T0)
+ a.patch_j_here(other);_invalid(a,fd,op,empty,bounds);a.ret()
+ a.patch_j_here(no_sys);a.patch_j_here(no_lock);a.li(A0,-3 as uint);a.ret()
+ a.patch_j_here(again);a.patch_j_here(denied);a.li(A0,1);a.ret()
+ a.short_br=short
+ start

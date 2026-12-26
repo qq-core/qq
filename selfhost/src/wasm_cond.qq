@@ -324,6 +324,18 @@ _emit_fs(g *WGen, ex Expr, bid uint):
  call_rt(g, RT_FILE_SYNC + bid - BI_FILE_SYNC)
  if bid != BI_SEEK_FD: wasm_enc.op(&g.b, I64_SEXT32)
 
+// Neither Wasm runtime has range locks. Keep the argument effects and reject malformed ranges.
+_emit_lock_range(g *WGen,ex Expr):
+ i64c(&g.b,-2 as uint)
+ i64c(&g.b,-3 as uint)
+ _ev(g,ex,0,T_I64);i64c(&g.b,0x7fff_ffff);op(&g.b,I64_GT_U)
+ _ev(g,ex,1,T_I64);i64c(&g.b,1);op(&g.b,I64_SUB)
+ i64c(&g.b,4);op(&g.b,I64_GT_U);op(&g.b,I32_OR)
+ _ev(g,ex,2,T_U64);_ev(g,ex,3,T_U64);lset(&g.b,g.t1);lset(&g.b,g.t0)
+ lget(&g.b,g.t1);i64c(&g.b,0);op(&g.b,I64_LE_S);op(&g.b,I32_OR)
+ lget(&g.b,g.t0);i64c(&g.b,0x7fff_ffff_ffff_ffff);lget(&g.b,g.t1);op(&g.b,I64_SUB)
+ op(&g.b,I64_GT_U);op(&g.b,I32_OR);op(&g.b,SELECT)
+
 pkg emit_bi(g *WGen, ex Expr, rty, bid, cty, dst uint) uses alloc mem:
  if bid == BI_CAST { wasm_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
  if bid == BI_LOAD:
@@ -364,6 +376,7 @@ pkg emit_bi(g *WGen, ex Expr, rty, bid, cty, dst uint) uses alloc mem:
   lget(&g.b, g.fp_loc); lget(&g.b, g.ti0); call_rt(g, RT_ARG_PTR); wasm_enc.op(&g.b, I64_ZEXT32); mem_op(&g.b, I64_ST, 0, d)
   lget(&g.b, g.fp_loc); lget(&g.b, g.ti0); call_rt(g, RT_ARG_LEN); wasm_enc.op(&g.b, I64_ZEXT32); mem_op(&g.b, I64_ST, 0, d + 8)
   fp_addr(g, d); return
+ if bid==BI_FS_LOCK_RANGE {_emit_lock_range(g,ex);return}
  if bid == BI_FS_AT:
   // No host directory handles. Evaluate all arguments in source order before reporting unsupported.
   for i..4 { _ev(g, ex, i, if i==0: T_I64 elif i==1: T_U64 else: T_STR); wasm_enc.op(&g.b, DROP) }

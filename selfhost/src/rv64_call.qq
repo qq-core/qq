@@ -1,7 +1,7 @@
 /// RISC-V 64-bit calls (direct, method, interface vtable, indirect/closure, tagged enum),
 /// builtins, RV64A atomics, drop helpers, and zero-libc IEEE-754 `print_f`.
 
-import tys.*; import ast.*; import rv_common.*; import rv64_asm.*
+import tys.*;import ast.*;import rv_common.*;import rv64_asm.*;import rv64_lock_range
 
 emit_call(g *RGen, eid uint, ex Expr, dst uint) uses alloc mem:
  cb = g.clean.len; ei = g.sm.einfo[eid]; ci = g.sm.einfo[ex.a]
@@ -178,6 +178,10 @@ _emit_enum_call(g *RGen, ex Expr, ei ExprInfo, eid, vi, dst uint):
 
 _ev(g *RGen, ex Expr, i, to uint): rv64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + i].val, to, 0)
 _ev_slot(g *RGen, ex Expr, i, to uint) uint { _ev(g, ex, i, to); s = alloc_tmp(g, 8, 8); st_w_fp(g, A0, s); s }
+_emit_fd_args(g *RGen,ex Expr,bid uint):
+ slots uint[5]
+ for i..ex.ival: slots[i]=_ev_slot(g,ex,i,bk_util.fd_arg(bid,i))
+ for i..ex.ival: ld_w_fp(g,A0+i,slots[i])
 _rt1(g *RGen, ex Expr, to, rtid uint) { _ev(g, ex, 0, to); call_rt(g, rtid) }
 
 _rt_str(g *RGen, ex Expr, rtid uint):
@@ -265,6 +269,11 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
   g.a.mv(A2, A0); ld_w_fp(g, A0, a0); ld_w_fp(g, A1, a1)
   if bid == BI_RUN_PROC: g.a.li(A3, 0)
   call_rt(g, if bid == BI_WRITE_FD: RT_WRITE_FD elif bid == BI_READ_FD: RT_READ_FD else: RT_RUN_PROC); return
+ if bid==BI_FS_LOCK_RANGE:
+  _emit_fd_args(g,ex,bid)
+  if g.is_raw: rv64_lock_range.emit_raw(&g.a)
+  else {g.a.need_lock_range=true;emit_call_fix(&g.a,FX_RT,RT_FS_LOCK_RANGE,false)}
+  return
  if !g.is_raw:
   if bid == BI_TCP_LISTEN || bid == BI_TCP_CONN:
    host = alloc_tmp_ty(g, T_STR); rv64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, T_STR, host)
@@ -276,9 +285,7 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
   if bid == BI_TCP_ACCEPT || bid == BI_TCP_PORT:
    _rt1(g, ex, T_I64, if bid == BI_TCP_ACCEPT: RT_TCP_ACCEPT else: RT_TCP_PORT); return
   if (bid in BI_FD_NB, BI_POLL, BI_REACTOR) || (BI_FILE_SYNC <= bid <= BI_PATH_STAT):
-   slots uint[5]
-   for i..ex.ival: slots[i] = _ev_slot(g, ex, i, bk_util.fd_arg(bid, i))
-   for i..ex.ival: ld_w_fp(g, A0 + i, slots[i])
+   _emit_fd_args(g,ex,bid)
    if bid in BI_FILE_STAT, BI_PATH_STAT: g.a.li(A2, (bid == BI_PATH_STAT) as uint)
    rt = if bid == BI_FD_NB: RT_FD_NB elif bid == BI_POLL: RT_POLL elif bid == BI_REACTOR: RT_REACTOR else: bk_util.file_rt(bid, RT_FILE_SYNC)
    call_rt(g, rt); return

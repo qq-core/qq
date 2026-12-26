@@ -1,7 +1,6 @@
 /// Standalone Windows x86-64 runtime emitting on-demand kernel32 / bcrypt / Winsock imports (Win64 ABI).
 /// Every `call [rip + iat]` keeps `RSP` 16-byte aligned with 32 bytes of shadow space.
 /// Runtime thunks are emitted only when their builtin is reachable.
-
 import x64_asm.*; import x64_rt_linux.*
 
 intern_imp(imps *Vec<str>, nm str) uint uses alloc:
@@ -58,6 +57,7 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
  need_alloc = need_args || need_heap || need_sync_new || rt_bit(used, RT_ALLOC) || rt_bit(used, RT_REALLOC)
  need_free = need_heap || rt_bit(used, RT_FREE) || rt_bit(used, RT_POLL) || rt_bit(used, RT_MU_FREE) || rt_bit(used, RT_CV_FREE) || rt_bit(used, RT_TH_SPAWN)
  need_fmt = rt_bit(used, RT_PRINT_U) || rt_bit(used, RT_PRINT_I)
+ if a.need_lock_range: rpos[RT_FS_LOCK_RANGE]=x64_lock_range.emit_windows(a,imps)
  args_off = pool.align_u(glob_sz, 8)
  env_off = if need_args: args_off + 40 else: args_off
  hs_off = if need_env: env_off + 8 else: env_off

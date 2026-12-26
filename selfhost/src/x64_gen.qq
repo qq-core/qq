@@ -247,7 +247,7 @@ ld_sret(g *XGen, rd uint) uses alloc { if g.sret_reg != 0: g.a.mov_rr(rd, g.sret
 st_sret(g *XGen, rs uint) uses alloc { if g.sret_reg != 0: g.a.mov_rr(g.sret_reg, rs) else: st64_fp(g, rs, g.sret_off) }
 
 call_rt(g *XGen, rtid uint) uses alloc:
- if rtid == RT_HASH_SEED: g.need_hs = true elif rtid == RT_FS_AT: g.need_fs_at = true elif rtid == RT_REACTOR: g.a.need_reactor = true elif rtid == RT_CV_WAIT_TIMEOUT: g.a.need_cv_wait_timeout = true elif rtid in RT_SIGNAL_INSTALL,RT_SIGNAL_TAKE: g.a.need_signal = true else: g.rt_used |= (1 << rtid)
+ if rtid < 64: g.rt_used|=1 <<rtid else: x64_entry.mark_extended_rt(g,rtid)
  mem = rtid == RT_MEMMOVE || rtid == RT_MEMZERO || (rtid >= RT_CRC32_8 && rtid <= RT_CRC32_64)
  p = g.a.call_rel32(if mem: rtid as byte else: 0)
  g.a.add_fix(FX_RT, p, rtid)

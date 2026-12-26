@@ -301,6 +301,7 @@ _mark_bi(g *WGen, bid,callee uint):
  if bid == BI_SYS_RANDOM || bid == BI_HASH_SEED { g.rt_used |= (1 << (if bid == BI_SYS_RANDOM: RT_SYS_RANDOM else: RT_HASH_SEED)); return }
  if bid == BI_SHA256_BLOCK { g.has_sha2 = true; return }
  if bid == BI_UMULH { g.has_umulh = true; return }
+ if bid==BI_FS_LOCK_RANGE: return
  fail_err(g, bk_util.unsupported_builtin(g.sm.ctx,"wasm32",callee,bid))
 
 _walk_invs(g *WGen, st Stmt):

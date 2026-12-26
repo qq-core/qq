@@ -6,6 +6,7 @@ import ast.*; import tys.*
 pkg file_rt(bid, base uint) uint: (base + (if bid == BI_PATH_STAT: BI_FILE_STAT else: bid) - BI_FILE_SYNC) & 63
 
 pkg fd_arg(bid, i uint) uint:
+ if bid==BI_FS_LOCK_RANGE: return if i < 2: T_I64 else: T_U64
  if bid == BI_FD_NB: return if i == 0: T_I64 else: T_BOOL
  if bid in BI_POLL,BI_REACTOR: return if i == 4 || (bid==BI_REACTOR && i==1): T_I64 elif i == 3 || (bid==BI_REACTOR && i==0): T_U64 else: NO
  if i == 0: return if bid == BI_PATH_STAT: T_STR else: T_U64

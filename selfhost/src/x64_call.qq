@@ -78,16 +78,16 @@ _dispatch_slots(g *XGen, slots *Vec<uint>, is_ind bool, fn_slot, fx_kind, fx_id 
  lim = if n < n_reg: n else: n_reg
  for k..lim: _ld_slot(g, x64_rt_linux.arg_reg(w, k), slots[k])
  if is_ind { ld64_fp(g, R11, fn_slot); call_indirect(g, R11) }
- elif fx_kind == FX_RT { call_rt(g, fx_id); g.a.mark_call(lim, w) }
+ elif fx_kind==FX_RT:
+  if fx_id==RT_FS_LOCK_RANGE&&g.is_raw: x64_lock_range.emit_raw(&g.a)
+  else {call_rt(g,fx_id);g.a.mark_call(lim,w)}
  else: call_fn(g, fx_id, lim)
  if extra > 0: g.a.add_i(RSP, extra as int)
-
 _emit_map_memeq(g *XGen, ex ast.Expr, ei ExprInfo, f FnInfo):
  li = _last_impure(g.sm, ex); use args = vec.with_cap<uint>(3)
  for i..3: args.push(_eval_arg_slot(g, g.sm.ctx.cargs[ex.d + i].val, g.sm.fparams[f.par_s + i].ty, 0, i + 1 >= li))
  use slots = vec.with_cap<uint>(4); slots.push(args[0]); slots.push(args[2]); slots.push(args[1]); slots.push(args[2])
  _dispatch_slots(g, &slots, false, 0, FX_RT, RT_STR_EQ)
-
 _emit_fn_call(g *XGen, ex ast.Expr, ei, ci ExprInfo, dst uint):
  fid = ci.r1; f = g.sm.fns[fid]
  if ci.rk == RK_FN && ex.ival == 1 && f.recv == ast.NO && f.par_n == 1 && !f.fallible && f.req_n == 0 && f.ens_n == 0 && f.module < g.sm.ctx.mods.len && g.sm.ctx.mods[f.module].is_std:
@@ -160,7 +160,6 @@ _emit_fn_call(g *XGen, ex ast.Expr, ei, ci ExprInfo, dst uint):
  for ai..ex.ival { pi = g.sm.arg_slot(ei.ord_s, ei.ord_n, ai); slots[ab + pi] = _eval_arg_slot(g, g.sm.ctx.cargs[ex.d + ai].val, g.sm.fparams[f.par_s + pi].ty, sret_d, ai + 1 >= li) }
  _dispatch_slots(g, &slots, false, 0, FX_FN, fid)
  if has_sret: fp_addr(g, RAX, sret_d)
-
 _emit_iface_call(g *XGen, ex ast.Expr, ei, ci ExprInfo, dst uint):
  im = g.sm.imethods[g.sm.ifaces[ci.r1].im_s + ci.r2]
  has_sret = !is_scalar(g.sm, im.ret) && im.ret != T_VOID
@@ -279,11 +278,12 @@ _emit_bi(g *XGen, ex ast.Expr, rty, bid, cty, dst uint):
   g.a.mov_rr(x64_rt_linux.arg_reg(w, 2), RAX); ld64_fp(g, R10, ss)
   g.a.load(x64_rt_linux.arg_reg(w, 0), R10, 0, 8); g.a.load(x64_rt_linux.arg_reg(w, 1), R10, 8, 8)
   call_rt(g, if bid == BI_TCP_LISTEN: RT_TCP_LISTEN elif ex.ival==4: RT_TCP_TIMED else: RT_TCP_CONN); return
- if (bid in BI_FD_NB, BI_POLL, BI_REACTOR) || (BI_FILE_SYNC <= bid <= BI_PATH_STAT):
+ if (bid in BI_FD_NB,BI_POLL,BI_REACTOR,BI_FS_LOCK_RANGE)||(BI_FILE_SYNC <=bid <=BI_PATH_STAT):
   use slots = vec.with_cap<uint>(5)
   for i..ex.ival { t = bk_util.fd_arg(bid, i); slots.push(if bid == BI_REACTOR: _eval_arg_slot(g, g.sm.ctx.cargs[ex.d + i].val, t, 0, false) else: _ev_slot(g, ex, i, t)) }
   if bid in BI_FILE_STAT, BI_PATH_STAT: slots.push(_SLOT_IMM | ((bid == BI_PATH_STAT) as uint))
-  rt = if bid == BI_FD_NB: RT_FD_NB elif bid == BI_POLL: RT_POLL elif bid == BI_REACTOR: RT_REACTOR else: bk_util.file_rt(bid, RT_FILE_SYNC)
+  rt=(if bid==BI_FD_NB: RT_FD_NB elif bid==BI_POLL: RT_POLL elif bid==BI_REACTOR: RT_REACTOR
+   elif bid==BI_FS_LOCK_RANGE: RT_FS_LOCK_RANGE else: bk_util.file_rt(bid,RT_FILE_SYNC))
   if bid == BI_REACTOR && g.is_win: g.a.mov_ri64(RAX, 0xffff_ffff_ffff_fffd) else: _dispatch_slots(g, &slots, false, 0, FX_RT, rt)
   return
  if bid in BI_ARG, BI_GETENV, BI_REALPATH, BI_READ_DIR:

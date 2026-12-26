@@ -25,7 +25,6 @@ _rest_s(a *Asm, sz, ns uint):
  if ns >= 2: a.ld(S2, SP, (sz - 24) as int)
  if ns >= 1: a.ld(S1, SP, (sz - 16) as int)
  a.ld(RA, SP, (sz - 8) as int); a.addi(SP, SP, sz as int); a.ret()
-
 /// Emits used zero-libc Linux RISC-V 64 runtime thunks.
 emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, need_signal, has_trap, need_cv_wait_timeout bool, ro *Buf) RtOut uses alloc mem:
  // Each forward branch stays within one fixed-size runtime routine.
@@ -100,8 +99,8 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  if has_rt(used, RT_CRC32_SW): rpos[RT_CRC32_SW] = rv64_sha2.emit_crc32_rv64(a, ro)
  rv64_linux_sync.emit_sync(a,used,&rpos,alloc_pos,free_pos,oom_pos,need_cv_wait_timeout,need_signal)
  a.short_br = saved_short
+ if a.need_lock_range: rpos[RT_FS_LOCK_RANGE]=rv64_lock_range.emit_linux(a)
  RtOut{ok=true err="" rt_pos=rpos}
-
 _emit_net(a *Asm, ro *Buf, used uint, pos *Vec<uint>, alloc_pos, free_pos, sig_off uint):
  timed = has_rt(used, RT_TCP_TIMED); clock = pos[RT_CLOCK_NS]; wait = NO
  if timed || has_rt(used, RT_POLL) || (sig_off != NO && has_rt(used, RT_TCP_ACCEPT)):

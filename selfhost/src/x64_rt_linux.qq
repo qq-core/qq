@@ -240,6 +240,7 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_hs, need_cap, need_crc_s
  for id..64:
   if rt_bit(used, id) && rpos[id] == ast.NO: return rt_err(rpos, "x86_64-linux does not support requested runtime op")
  data_sz = if need_heap: heap_off + (if has_threads: x64_linux_alloc.HEAP_SZ else: x64_linux_alloc.BINS_SZ) else: heap_base
+ if a.need_lock_range: rpos[RT_FS_LOCK_RANGE]=x64_lock_range.emit_sysv(a)
  RtOut{argc_off=argc_off data_sz=data_sz chkstk_pos=0 rt_pos=rpos err=""}
 
 _emit_trap(a *Asm,ro *Buf,allocates bool) uint uses alloc:

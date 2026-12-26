@@ -2,6 +2,16 @@
 
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_rt_linux.*
 
+// These runtime slots are above the range of the low usage mask.
+pkg mark_extended_rt(g *XGen,rtid uint):
+ match rtid:
+  RT_HASH_SEED: g.need_hs=true
+  RT_FS_AT: g.need_fs_at=true
+  RT_REACTOR: g.a.need_reactor=true
+  RT_CV_WAIT_TIMEOUT: g.a.need_cv_wait_timeout=true
+  RT_SIGNAL_INSTALL,RT_SIGNAL_TAKE: g.a.need_signal=true
+  RT_FS_LOCK_RANGE: g.a.need_lock_range=true
+
 pkg emit_init(g *XGen, glive *Vec<bool>) uses alloc mem:
  g.cur_fn = ast.NO; g.n_saved = 0; g.n_xsaved = 0; g.xsave_off = 0; g.self_reg = 0; g.sret_reg = 0; g.frameless = false; g.is_lf = false; g.uses_r89 = false; g.inl_depth = 0; g.hc_n = 0; g.tco_acc_reg = 0
  g.loc_ty.clear(); g.loc_off.clear(); g.loc_reg.clear(); g.loc_wt.clear(); g.loc_nopin.clear(); g.sp_ptr.clear(); g.sp_len.clear(); g.loc_xreg.clear()

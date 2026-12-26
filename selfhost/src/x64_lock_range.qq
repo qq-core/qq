@@ -1,0 +1,97 @@
+/// Nonblocking byte-range locks on the x86-64 file descriptor or native handle.
+import x64_asm.*
+import x64_rt_linux: prolog,epilog
+import x64_rt_win: k32
+
+_check(a *Asm,fd,op,off,len uint,windows,raw bool) uses alloc:
+ fd_check=if windows {a.lea(RAX,fd,-1);RAX} else: fd
+ a.cmp_i(fd_check,if windows: 0x7fff_fffe else: 0x7fff_ffff);bad_fd=a.jcc_rel32(CC_A)
+ a.lea(RAX,op,-1);a.cmp_i(RAX,4);bad_op=a.jcc_rel32(CC_A)
+ a.test_(len,len);bad_len=a.jcc_rel32(CC_E)
+ // Both operands and their sum must fit in a signed off_t.
+ a.lea_idx(RAX,off,len,0,0);a.or_(RAX,off);a.or_(RAX,len);valid=a.jcc_rel32(CC_S^1)
+ a.patch_here(bad_fd);a.patch_here(bad_op);a.patch_here(bad_len)
+ a.mov_ri64(RAX,-2 as uint)
+ if raw:
+  done=a.jmp_rel32();a.patch_here(valid);a.mov_ri64(RAX,-3 as uint);a.patch_here(done)
+ else {a.ret_();a.patch_here(valid)}
+
+pkg emit_raw(a *Asm) uses alloc: _check(a,RDI,RSI,RDX,RCX,false,true)
+
+pkg emit_sysv(a *Asm) uint uses alloc:
+ p=a.pos()
+ _check(a,RDI,RSI,RDX,RCX,false,false)
+ // Linux struct flock has two shorts, two i64 offsets and a pid.
+ a.sub_i(RSP,32)
+ a.lea(RAX,RSI,-1);a.lea(R9,RSI,-4)
+ a.cmp_i(RSI,4);a.cmovcc(CC_AE,RAX,R9)
+ a.store(RSP,0,RAX,8);a.store(RSP,8,RDX,8);a.store(RSP,16,RCX,8)
+ a.xor32(RAX,RAX);a.store(RSP,24,RAX,8)
+ a.mov_rr(R8,RSI);a.mov_ri64(RSI,6);a.mov_ri64(RAX,5) // F_SETLK, F_GETLK
+ a.cmp_i(R8,4);a.cmovcc(CC_AE,RSI,RAX)
+ a.mov_rr(RDX,RSP);a.mov_ri64(RAX,72);a.syscall_() // fcntl
+
+ a.test_(RAX,RAX);failure=a.jcc_rel32(CC_S)
+ a.cmp_i(R8,4);done_set=a.jcc_rel32(CC_B)
+ a.load(RDX,RSP,0,2);a.cmp_i(RDX,2);a.setcc(CC_NE,RAX) // F_UNLCK
+ done_query=a.jmp_rel32()
+
+ a.patch_here(failure)
+ a.cmp_i(RAX,-38);unsupported_syscall=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,-95);unsupported_fs=a.jcc_rel32(CC_E)
+ a.cmp_i(R8,2);failed_other=a.jcc_rel32(CC_A)
+ a.cmp_i(RAX,-11);contended_again=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,-13);contended_access=a.jcc_rel32(CC_E)
+ a.patch_here(failed_other);a.mov_ri64(RAX,-2 as uint);done_invalid=a.jmp_rel32()
+ a.patch_here(unsupported_syscall);a.patch_here(unsupported_fs)
+ a.mov_ri64(RAX,-3 as uint);done_unsupported=a.jmp_rel32()
+ a.patch_here(contended_again);a.patch_here(contended_access);a.mov_ri64(RAX,1)
+ for j in [done_set,done_query,done_invalid,done_unsupported]: a.patch_here(j)
+ a.add_i(RSP,32);a.ret_()
+ p
+
+// The fifth and sixth arguments occupy 32..48 above the shadow space.
+// OVERLAPPED occupies 48..80. Keep both offset words at 64 across a query.
+_win_args(a *Asm,lock bool) uses alloc:
+ a.mov_rr(RCX,RBX);a.xor32(RAX,RAX)
+ for off in [48,56,72]: a.store(RSP,off as int,RAX,8)
+ a.lea(RAX,RSP,48);a.store(RSP,if lock: 40 else: 32,RAX,8)
+ if lock:
+  a.xor32(R8,R8);a.mov_rr32(R9,RDI)
+  a.mov_rr(RAX,RDI);a.shr_i(RAX,32);a.store(RSP,32,RAX,8)
+ else:
+  a.xor32(RDX,RDX);a.mov_rr32(R8,RDI);a.mov_rr(R9,RDI);a.shr_i(R9,32)
+
+pkg emit_windows(a *Asm,imps *Vec<str>) uint uses alloc:
+ p=a.pos()
+ _check(a,RCX,RDX,R8,R9,true,false)
+ _=prolog(a,3,RBX,RSI,RDI,80)
+ a.mov_rr(RBX,RCX);a.mov_rr(RSI,RDX);a.mov_rr(RDI,R9);a.store(RSP,64,R8,8)
+ a.cmp_i(RSI,3);unlock=a.jcc_rel32(CC_E);original=a.jcc_rel32(CC_B)
+ // Query using an independent handle so the probe preserves the caller's lock.
+ a.mov_ri64(RDX,0x80000000);a.mov_ri64(R8,7);a.xor32(R9,R9);k32(a,imps,"ReOpenFile")
+ a.cmp_i(RAX,-1);opened=a.jcc_rel32(CC_NE)
+ a.xor32(RSI,RSI);open_failed=a.jmp_rel32()
+ a.patch_here(opened);a.mov_rr(RBX,RAX)
+ a.patch_here(original)
+ a.mov_ri64(RDX,1);a.mov_ri64(RAX,3)
+ for op in [2,5] {a.cmp_i(RSI,op as int);a.cmovcc(CC_E,RDX,RAX)}
+ _win_args(a,true);k32(a,imps,"LockFileEx")
+ a.test32_i(RAX,0xffffffff);lock_failed=a.jcc_rel32(CC_E)
+ a.cmp_i(RSI,4);locked=a.jcc_rel32(CC_B)
+
+ a.patch_here(unlock);_win_args(a,false);k32(a,imps,"UnlockFileEx")
+ a.test32_i(RAX,0xffffffff);unlocked=a.jcc_rel32(CC_NE)
+ a.patch_here(open_failed);a.mov_ri64(RDI,-2 as uint);failed=a.jmp_rel32()
+ // Only LockFileEx reports contention. Capture the error before closing the probe.
+ a.patch_here(lock_failed);a.mov_ri64(RDI,1)
+ a.patch_here(failed);k32(a,imps,"GetLastError");a.mov_rr32(RAX,RAX)
+ a.mov_ri64(RDX,-2 as uint);a.cmp_i(RAX,33);a.cmovcc(CC_NE,RDI,RDX)
+ a.mov_ri64(RDX,-3 as uint)
+ for code in [1,50,120] {a.cmp_i(RAX,code as int);a.cmovcc(CC_E,RDI,RDX)}
+ done=a.jmp_rel32()
+ a.patch_here(locked);a.patch_here(unlocked);a.xor32(RDI,RDI)
+ a.patch_here(done);a.cmp_i(RSI,4);keep=a.jcc_rel32(CC_B)
+ a.mov_rr(RCX,RBX);k32(a,imps,"CloseHandle")
+ a.patch_here(keep);a.mov_rr(RAX,RDI);epilog(a,3,RBX,RSI,RDI)
+ p
