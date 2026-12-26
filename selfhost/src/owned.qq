@@ -28,7 +28,7 @@ pkg result_label(sm *Sema, ty uint, required bool=false) ?str uses alloc mem:
 // Parenthesize the callback result so its uses list cannot absorb the
 // effects or error set of the enclosing factory.
 pkg result_to(sb *Buf, label str) uses alloc:
- group=str.contains(label,"OwnedFn(")
+ group=!str.starts_with(label,"(") && str.contains(label,"OwnedFn(")
  if group: sb.push_byte('(')
  sb.push(label)
  if group: sb.push_byte(')')

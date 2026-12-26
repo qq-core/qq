@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check owned closure diagnostics and ordinary operators on a value named move."""
+"""Check owned closure diagnostics, signatures and contextual move operators."""
 from __future__ import annotations
 
 import argparse
@@ -88,6 +88,21 @@ test "braces keep closure syntax available":
 '''
 
 
+def check_result_signatures(exe, source, env):
+    result = subprocess.run([exe, "sigs", source], cwd=ROOT, env=env,
+                            text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0 and not result.stderr, result
+    expected = {
+        "pair(cb OwnedFn() uint uses alloc) (OwnedFn() uint uses alloc, uint)!absent uses io",
+        "bare(cb OwnedFn() uint uses alloc) (OwnedFn() uint uses alloc)!absent uses io",
+        "nested(cb OwnedFn() uint) ((OwnedFn() uint, uint), uint)",
+        "infer(cb OwnedFn() uint) (OwnedFn() uint, uint)",
+        "joined<T>(cb OwnedFn() uint, value T) (OwnedFn() uint, T)",
+    }
+    missing = expected.difference(result.stdout.splitlines())
+    assert not missing, (exe, sorted(missing), result.stdout)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -96,6 +111,18 @@ def main() -> None:
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq-move-closure-") as temp:
         directory = Path(temp)
+        signatures = directory / "signatures.qq"
+        signatures.write_text(
+            "type ProbeError = absent\n"
+            "pair(cb OwnedFn() uint uses alloc) (OwnedFn() uint uses alloc, uint)!ProbeError uses io: (cb, 0)\n"
+            "bare(cb OwnedFn() uint uses alloc) (OwnedFn() uint uses alloc)!ProbeError uses io: cb\n"
+            "nested(cb OwnedFn() uint) ((OwnedFn() uint, uint), uint): ((cb, 0), 0)\n"
+            "infer(cb OwnedFn() uint): (cb, 1)\n"
+            "joined<T>(cb OwnedFn() uint, value T) (OwnedFn() uint, T): (cb, value)\n",
+            encoding="utf-8",
+        )
+        for exe in (args.qqc.resolve(), args.qq.resolve()):
+            check_result_signatures(exe, signatures, env)
         for name, code, hint, text in CASES:
             source = directory / f"{name}.qq"
             source.write_text(text, encoding="utf-8")

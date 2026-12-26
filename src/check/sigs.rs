@@ -295,7 +295,7 @@ fn decl_span(d: &Decl) -> Span {
 }
 
 fn grouped_result(label: String) -> String {
-    if label.contains("OwnedFn(") { format!("({label})") } else { label }
+    if !label.starts_with('(') && label.contains("OwnedFn(") { format!("({label})") } else { label }
 }
 fn fmt_generic_fn(fd: &FnDecl, arena: &Arena, sm: Option<&SourceMap>, layout: bool) -> String {
     let mut head = String::new();
