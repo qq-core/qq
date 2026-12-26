@@ -350,6 +350,13 @@ impl Checker<'_> {
         } else { Some(self.types.fn_ptr(ps, r)) }
     }
 
+    pub(super) fn named_callback_source(&self, arena: &Arena, ctx: &FnCtx, value: ExprId) -> Option<FnId> {
+        let Expr::Ident(name) = arena.get_expr(value).0 else { return None };
+        let (_, _, BindingKind::Closure(src, ..)) = ctx.local(name)? else { return None };
+        let (Origin::Lambda(fid), 0) = *self.closure_bounds.links.get(src.checked_sub(1)? as usize)? else { return None };
+        Some(fid)
+    }
+
     fn try_subst_hint(&mut self, arena: &Arena, ctx: (usize, &[String]), te: &crate::ast::TypeExpr, subst: &super::fx::FxMap<String, TyId>, span: Span) -> TyId {
         use crate::ast::TypeExpr;
         let (module, tparams) = ctx;

@@ -24,6 +24,7 @@ struct FnCtx:
  sm *Sema
  fn_id, module, recv, sub_s, sub_n, cap_s, cap_n, ms0, me0, infer_from uint
  scopes Vec<ScopeVar>
+ callback_arguments Vec<callback_diag.Argument>; track_callback_arguments bool
  depth uint
  names scope_index.Index
  withs Vec<WithVar>
@@ -126,6 +127,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
   eff_blame.resolve_glob_origins(&fc)
   closure.resolve_bounds(&fc)
   erased.check_bounds(&fc)
+  callback_diag.finish(&fc)
   for fi2..fc.sm.fns.len: report_miss_eff(&fc, fi2)
   eff_blame.report_iface_effects(&fc)
   pkg_policy.check_sema(fc.sm)
@@ -271,7 +273,7 @@ _infer_bodies(fc *FnCtx, saw_diag *Vec<byte>, from uint=0, base ?*Baseline=none)
 _new_fctx(sm *Sema) FnCtx uses alloc mem:
  nf = sm.fns.len; cap_m = if nf > 64: nf * 3 + sm.ctx.cargs.len / 8 else: 0
  if cap_m > nf * 6: cap_m = nf * 6
- FnCtx{=sm fn_id=NO recv=NO scopes=vec.with_cap<ScopeVar>(32) last_glob=NO inf_ret=T_VOID ret_lid=NO
+ FnCtx{=sm fn_id=NO recv=NO scopes=vec.with_cap<ScopeVar>(32) last_glob=NO inf_ret=T_VOID ret_lid=NO track_callback_arguments=true
   cg_head=vec.with_cap<uint>(nf) eff_head=vec.with_cap<uint>(nf)
   cg_edges=vec.with_cap<CgEdge>(cap_m) eff_edges=vec.with_cap<EffEdge>(cap_m)
   edge_seen=map.u64_with_cap(cap_m)}

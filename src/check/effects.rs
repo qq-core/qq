@@ -198,6 +198,7 @@ impl Checker<'_> {
             }
             self.propagate_effects();
         }
+        self.resolve_callback_arguments(arena);
         let limits = self.lambda_fns.values().copied().filter(|(id, mask)| {
             !mask.is_empty() && !self.closure_bounds.redirected.contains(id)
         }).collect();
@@ -216,9 +217,11 @@ impl Checker<'_> {
         invalid.sort_unstable_by_key(|(span, miss, id, _)| (span.file, span.start, miss.0, id.0));
         invalid.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         for (span, miss, id, allowed) in invalid {
-            let limit = if allowed.is_empty() { "no enforced effects".into() } else { format!("only {}", allowed.format()) };
+            let msg = callback_miss_message(miss, allowed);
+            let span = callback_argument_span(ctx, id, miss, allowed).unwrap_or(span);
+            if self.diags.items.iter().any(|d| d.code == "E105" && d.span == span && d.msg == msg) { continue; }
             let origin = self.blame_fn_effect(arena, id.0 as usize, miss);
-            self.diags.error("E105", span, format!("closure performs undeclared effect(s): {} (callback permits {limit})", miss.format()));
+            self.diags.error("E105", span, msg);
             self.diags.items.last_mut().unwrap().origin = origin;
         }
         for (fid, ..) in &self.fn_bodies {
@@ -267,6 +270,69 @@ impl Checker<'_> {
                 self.diags.error("E116", span.unwrap_or(sig.span), msg);
                 self.diags.items.last_mut().unwrap().origin = origin;
                 break;
+            }
+        }
+    }
+}
+
+// A named local can still have its provisional callback type at this call.
+pub(super) struct CallbackArgument {
+    id: FnId,
+    span: Span,
+    allowed: Effects,
+}
+
+fn callback_miss_message(miss: Effects, allowed: Effects) -> String {
+    let limit = if allowed.is_empty() { "no enforced effects".into() } else { format!("only {}", allowed.format()) };
+    format!("closure performs undeclared effect(s): {} (callback permits {limit})", miss.format())
+}
+
+fn callback_argument_span(ctx: &FnCtx, id: FnId, miss: Effects, allowed: Effects) -> Option<Span> {
+    let mut site = None;
+    for arg in ctx.callback_arguments.iter().filter(|a| a.id == id && !miss.diff(a.allowed).is_empty()) {
+        if arg.allowed != allowed || site.is_some_and(|s| s != arg.span) { return None; }
+        site = Some(arg.span);
+    }
+    site
+}
+
+impl Checker<'_> {
+    pub(super) fn record_callback_argument(&mut self, arena: &crate::ast::Arena, ctx: &mut FnCtx,
+        value: crate::ast::ExprId, (from, to): (crate::types::TyId, crate::types::TyId), before: usize,
+    ) {
+        let (Ty::Closure { params: a, ret: ar, effects }, Ty::Closure { params: b, ret: br, effects: allowed }) =
+            (self.types.get(from), self.types.get(to)) else { return };
+        if a != b || ar != br { return; }
+        let allowed = Effects(allowed.0 & Effects::ENFORCED.0);
+        if allowed == Effects::ENFORCED { return; }
+        let Some(id) = self.named_callback_source(arena, ctx, value) else { return };
+        let early = Effects(effects.0 & Effects::ENFORCED.0).diff(allowed);
+        let span = arena.get_expr(value).1;
+        if !early.is_empty() {
+            let Some(d) = self.diags.items.get_mut(before).filter(|d| d.code == "E116" && d.span == span && d.origin.is_none()) else { return };
+            // Keep the error counted during checking and bind the deferred origin to this row.
+            d.origin = Some(crate::span::EffectOrigin {
+                span, reason: String::new(), chain: vec![format!("#callback:{}:{}:{}", id.0, allowed.0, early.0)],
+            });
+        }
+        ctx.callback_arguments.push(CallbackArgument { id, span, allowed });
+    }
+
+    fn resolve_callback_arguments(&mut self, arena: &crate::ast::Arena) {
+        for i in 0..self.diags.items.len() {
+            let Some((fi, allowed, early)) = self.diags.items[i].origin.as_ref().filter(|o| o.reason.is_empty()).and_then(|o| {
+                let (fi, masks) = o.chain.first()?.strip_prefix("#callback:")?.split_once(':')?;
+                let (allowed, early) = masks.split_once(':')?;
+                Some((fi.parse::<usize>().ok()?, Effects(allowed.parse().ok()?), Effects(early.parse().ok()?)))
+            }) else { continue };
+            let miss = Effects(self.fns[fi].inferred_effects.0 & Effects::ENFORCED.0).diff(allowed);
+            let verified = early.diff(miss).is_empty();
+            let origin = if verified { self.blame_fn_effect(arena, fi, miss) } else { None };
+            let d = &mut self.diags.items[i];
+            d.origin = origin;
+            if verified {
+                d.code = "E105";
+                d.msg = callback_miss_message(miss, allowed);
             }
         }
     }

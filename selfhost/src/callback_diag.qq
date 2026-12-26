@@ -1,0 +1,62 @@
+/// Attribute callback effect mismatches to the argument when its bound is clear.
+
+import ast.*; import chk.*; import tys.*
+
+struct Argument: expr, fid, allowed, early, diag uint
+
+miss_prefix(ctx *Ctx, miss uint) str uses alloc mem:
+ pool.join3(&ctx.sp,"closure performs undeclared effect(s): ",safety_util.fmt_eff(&ctx.sp,miss)," (callback permits ")
+
+miss_message(ctx *Ctx, prefix str, allowed uint) str uses alloc mem:
+ limit=if allowed==0: "no enforced effects" else: pool.join2(&ctx.sp,"only ",safety_util.fmt_eff(&ctx.sp,allowed))
+ pool.join3(&ctx.sp,prefix,limit,")")
+
+check_argument(fc *FnCtx, id, from, to uint) bool uses alloc mem io:
+ sm=fc.sm; ctx=sm.ctx
+ if !fc.track_callback_arguments || ctx.exprs[id].kind!=EK_IDENT: return false
+ a=sm.tys[from]; b=sm.tys[to]
+ if b.kind!=K_CLOSURE || a.b!=b.b || clos_ret(a)!=clos_ret(b): return false
+ allowed=clos_eff(b)&EFF_ENF
+ if allowed==EFF_ENF: return false
+ for i..a.b:
+  if sm.tids[a.a+i]!=sm.tids[b.a+i]: return false
+ fid=closure.named_callback_source(fc,id)
+ if fid==NO: return false
+ early=clos_eff(a)&EFF_ENF&(~allowed); diag=NO
+ if early!=0:
+  if ctx.silent: return false
+  // Keep the error counted during checking, and print it after locating its origin.
+  ex=&ctx.exprs[id]; at=SourceLoc{ex.file,ex.line,ex.col}
+  quiet=ctx.quiet; ctx.quiet=true
+  diag=ctx.diags.len
+  closure.check_use(fc,id,from,to)
+  _=ccall.check_iface_box(fc,id,from,to,at.file,at.line,at.col)
+  ctx.quiet=quiet
+  if ctx.diags.len==diag: return true
+ fc.callback_arguments.push(Argument{id,fid,allowed,early,diag})
+ early!=0
+
+argument_site(fc const *FnCtx, fid, miss, allowed uint) ?SourceLoc:
+ site=NO
+ for a in fc.callback_arguments:
+  if a.fid!=fid || (miss&(~a.allowed))==0: continue
+  if a.allowed!=allowed || (site!=NO && site!=a.expr): return none
+  site=a.expr
+ if site==NO: return none
+ ex=&fc.sm.ctx.exprs[site]
+ SourceLoc{ex.file,ex.line,ex.col}
+
+finish(fc *FnCtx) uses alloc mem io:
+ sm=fc.sm; ctx=sm.ctx
+ if ctx.errs==0: return
+ for i..fc.callback_arguments.len:
+  a=fc.callback_arguments[i]
+  if a.diag==NO: continue
+  miss=sm.fns[a.fid].inf_eff&EFF_ENF&(~a.allowed)
+  if (a.early&(~miss))==0:
+   orig=eff_blame.blame_fn_effect(fc,a.fid,miss)
+   msg=miss_message(ctx,miss_prefix(ctx,miss),a.allowed)
+   d=&ctx.diags[a.diag]
+   d.code="E105"; d.msg=msg
+   d.origin=orig.loc; d.origin_reason=orig.reason; d.origin_cs=orig.cs; d.origin_cn=orig.cn
+  if !ctx.quiet: diag_columns.print_error(ctx,a.diag)

@@ -438,12 +438,22 @@ report_effects(fc *chk.FnCtx, fid uint) uses alloc mem io:
  forbidden=fp.closure_forbid as uint
  miss=fp.inf_eff & forbidden
  if miss==0: return
- fi=fp.file; ln=fp.line; col=fp.col
- prefix=pool.join3(&ctx.sp,"closure performs undeclared effect(s): ",safety_util.fmt_eff(&ctx.sp,miss)," (callback permits ")
+ allowed=EFF_ENF & ~forbidden
+ fallback=SourceLoc{fp.file,fp.line,fp.col}
+ at=callback_diag.argument_site(fc,fid,miss,allowed) ?? fallback
+ fi=at.file; ln=at.line; col=at.col
+ prefix=callback_diag.miss_prefix(ctx,miss)
  for d in ctx.diags:
   if d.file == fi && d.line == ln && d.col == col && str.starts_with(d.msg,prefix): return
- allowed=EFF_ENF & ~forbidden
- limit=if allowed==0: "no enforced effects" else: pool.join2(&ctx.sp,"only ",safety_util.fmt_eff(&ctx.sp,allowed))
- msg=pool.join3(&ctx.sp,prefix,limit,")")
+ msg=callback_diag.miss_message(ctx,prefix,allowed)
  orig = eff_blame.blame_fn_effect(fc, fid, miss)
  err_fix_at(ctx, "E105", fi, ln, col, msg, FX_NONE, 0, "", origin=orig.loc, origin_reason=orig.reason, origin_cs=orig.cs, origin_cn=orig.cn)
+
+named_callback_source(fc *FnCtx,id uint) uint:
+ if fc.sm.einfo[id].rk!=RK_LOCAL: return NO
+ i=fc.lookup(fc.sm.ctx.exprs[id].s)
+ if i==NO: return NO
+ src=fc.scopes[i].origin
+ if src==0: return NO
+ node=fc.sm.origins[(src as uint)-1]
+ if node.next!=0 || node.slot!=0: NO else: node.fid as uint

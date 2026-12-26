@@ -14,6 +14,14 @@ probe(o *par.OneShot<uint>) bool uses alloc sync:
  run(|| o.send(1))
 """
 WIDE = LIMIT.replace("uses alloc)", "uses alloc sync)")
+# The callback's I/O can be known at the argument or resolved through the helper later.
+NAMED = """import std/fs
+narrow(f Fn() bool) bool: f()
+probe(path str) bool uses io:
+ cb=|| _exists(path)
+ narrow(cb)
+_exists(path str) bool: fs.exists(path)
+"""
 # Cleanup adds io after the callback has flowed to two different bounds.
 SHARED = """struct Receipt: n uint
 Receipt.close() uses io: print_u(n)
@@ -29,9 +37,9 @@ probe(n uint) uint uses alloc io sync state:
 
 
 def run(driver, folder):
-    def check(source, expected=None):
+    def check(source, expected=None, *, flags=(), code="E105"):
         (folder / "main.qq").write_text(source, encoding="utf-8")
-        result = subprocess.run([driver, "check", "--json", "main.qq"], cwd=folder, text=True,
+        result = subprocess.run([driver, "check", "--json", *flags, "main.qq"], cwd=folder, text=True,
                                 env={"QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"},
                                 capture_output=True, timeout=30)
         row = json.loads(result.stdout)
@@ -41,9 +49,13 @@ def run(driver, folder):
         if expected is None:
             return
         error, = errors
+        assert error["code"] == code, (driver, error)
+        if code != "E105":
+            assert (error["line"], error["col"]) == expected and "origin" not in error, (driver, error)
+            return
         origin = error["origin"]
         detail = (error["line"], error["col"], error["msg"], origin["line"], origin["col"], origin["reason"])
-        assert error["code"] == "E105" and detail == expected, (driver, error)
+        assert detail == expected, (driver, error)
         assert error["file"] == origin["file"] == "main.qq", (driver, error)
         assert ("fix" in error) == error["msg"].startswith("function "), (driver, error)
 
@@ -57,6 +69,16 @@ def run(driver, folder):
     check(SHARED.replace("uses alloc state)", "uses state)"),
           (6, 5, "closure performs undeclared effect(s): io (callback permits no enforced effects)",
            7, 3, "implicit cleanup calling 'Receipt.close' requires io"))
+
+    msg = "closure performs undeclared effect(s): io (callback permits no enforced effects)"
+    reason = "calling 'fs.exists' requires io"
+    direct = NAMED.replace("cb=|| _exists(path)", "cb=|| fs.exists(path)").rsplit("_exists(", 1)[0]
+    for flags in ((), ("--safety-cfg-cutover",)):
+        check(NAMED, (5, 9, msg, 6, 25, reason), flags=flags)
+        check(direct, (5, 9, msg, 4, 8, reason), flags=flags)
+        check(NAMED.replace("f Fn() bool) bool: f()", "f Fn(uint) bool) bool: f(1)"),
+              (5, 9), flags=flags, code="E116")
+        check(NAMED.replace(" cb=|| _exists(path)", " exists=_exists(path)\n cb=|| exists"), flags=flags)
 
 
 def check_effect_fix_payload(stage0, selfhost, folder):

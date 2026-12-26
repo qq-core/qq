@@ -375,8 +375,11 @@ impl Checker<'_> {
         {
             self.diags.error("E116", span, super::fstr::FORMAT_MISMATCH);
         } else {
+            let named = ctx.report && param.is_none() && site.is_none() && matches!(expr, Expr::Ident(_));
+            let before = self.diags.items.len();
             self.closure_use(arena, ctx, value, ty, Some(want), param);
             self.check_compat_at(arena, ctx, value, (ty, want), span, site);
+            if named { self.record_callback_argument(arena, ctx, value, (ty, want), before); }
         }
     }
 

@@ -145,6 +145,7 @@ pub(super) struct FnCtx {
     pub empty_return: Option<Span>,
     pub catch_tag: Option<String>,
     pub fn_pointer_misses: Option<Vec<ExprId>>,
+    pub callback_arguments: Vec<super::effects::CallbackArgument>,
 }
 
 impl FnCtx {
