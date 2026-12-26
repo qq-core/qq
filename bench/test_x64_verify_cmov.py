@@ -2,6 +2,7 @@
 """Verify a release gzip encoder that clamps indices with conditional moves."""
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import random
@@ -25,6 +26,17 @@ main() int uses io alloc:
 """
 
 
+LITERAL_PROGRAM = """\
+import std/gzip_enc
+import std/io
+
+main() uint uses io alloc:
+    z = gzip_enc.compress_str("hello world") !_: return 1
+    io.println(f"{z.len}")
+    0
+"""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -44,15 +56,26 @@ def main():
             raise RuntimeError(result.stderr.decode(errors="replace") or result.stdout.decode(errors="replace"))
         return result.stdout
 
-    with tempfile.TemporaryDirectory(prefix="qq_x64_verify_cmov_") as tmp:
-        work = Path(tmp)
-        src, ref, exe, receipt = (work / f for f in ("gzip.qq", "plain", "verified", "receipt.json"))
-        src.write_text(PROGRAM, encoding="utf-8")
-        build = (qq, "build", "--release", "-t", "x86_64-linux")
-        checked(*build, "-o", ref, src)
+    build = (qq, "build", "--release", "-t", "x86_64-linux")
+
+    def verify(src, exe):
+        receipt = exe.with_suffix(".json")
         checked(*build, "--verify-output", "--receipt", receipt, "-o", exe, src)
         meta = json.loads(receipt.read_text(encoding="utf-8"))
         assert meta["backend_verified"] is True and meta["verified_instructions"] > 0, meta
+        assert meta["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest(), meta
+
+    with tempfile.TemporaryDirectory(prefix="qq_x64_verify_cmov_") as tmp:
+        work = Path(tmp)
+        literal_src, literal_exe = work / "literal.qq", work / "literal"
+        literal_src.write_text(LITERAL_PROGRAM, encoding="utf-8")
+        verify(literal_src, literal_exe)
+        assert checked(*runner, literal_exe) == b"31\n"
+
+        src, ref, exe = (work / f for f in ("gzip.qq", "plain", "verified"))
+        src.write_text(PROGRAM, encoding="utf-8")
+        checked(*build, "-o", ref, src)
+        verify(src, exe)
         assert exe.read_bytes() == ref.read_bytes(), "verification changed the executable"
         sample = "".join(random.Random(1729).choices(string.ascii_letters, k=16_384))
         for data in ("hello world", sample):
