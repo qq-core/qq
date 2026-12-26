@@ -432,14 +432,15 @@ impl Checker<'_> {
                 }
             }
             let pt = self.fns[func.0 as usize].params.get(pi).map_or(NO_TY, |p| p.1);
-            self.check_call_temp_owner_view(arena, func, pi + 1, args[ai].value, pt, sum, sc);
+            let global = sum.stores_to_global(func, pi + 1);
+            let temp_global = self.check_call_temp_owner_view(arena, func, pi + 1, args[ai].value, pt, sum, sc, (ae && pi < 63 && global).then_some(span));
             if ae && self.is_format_view_ty(at) && matches!(arena.get_expr(args[ai].value).0, Expr::FStr(_))
                 && self.reject_format_view(arena, sc, sum, (func, pi + 1), recv.map(|r| r.0), args[ai].value) { continue; }
             if pi >= 63 && self.wide_forward(arena, id, args[ai].value, &arg_owns[ai], sum, sc) {
                 ret_esc |= ae;
-            } else if sum.stores_to_global(func, pi + 1) {
-                if ae { self.global_escape(sc, span, arena.get_expr(args[ai].value).1, ai, "call", ptr_reports.clone()); }
-                else if !self.globals.is_empty() {
+            } else if global {
+                if ae && !temp_global { self.global_escape(sc, span, arena.get_expr(args[ai].value).1, ai, "call", ptr_reports.clone()); }
+                else if !ae && !self.globals.is_empty() {
                     let own = arg_owns.get(ai).cloned().unwrap_or_else(|| self.expr_owners(arena, args[ai].value, sum, sc, st));
                     self.check_global_view_escape(&own, span, sum, sc);
                 }

@@ -411,10 +411,11 @@ impl Checker<'_> {
                 self.invalidate_target(arena, sum, sc, st, av, key, span);
                 self.invalidate_target_arena(arena, sum, sc, st, av, span);
             }
-            self.check_indirect_temp_owner_view(arena, id, a.value, pi, 64, gm, stores, sum, sc);
+            let global = arg_escs[ai] && (pi >= 63 || gm & (1u64 << (pi + 1)) != 0);
+            let temp_global = self.check_indirect_temp_owner_view(arena, id, a.value, pi, 64, gm, stores, sum, sc, (pi < 63 && global).then_some(span));
             if (any_esc || (recv_esc || r_esc) && (pi >= 63 || stores.get(pi + 1).is_some_and(|r| r & 1 != 0)))
                 && at != NO_TY && self.can_receive_escape(at) { self.taint_escape_arg(arena, a.value, span, sum, sc, st); }
-            if arg_escs[ai] && (pi >= 63 || gm & (1u64 << (pi + 1)) != 0) {
+            if global && !temp_global {
                 self.global_escape(sc, span, arena.get_expr(a.value).1, ai, "interface method", 0..0);
             }
         }
@@ -431,7 +432,9 @@ impl Checker<'_> {
         let env_row = if is_clos { stores.first().copied().unwrap_or(0) } else { 0 };
         for (ai, a) in args.iter().enumerate() {
             let at = self.expr_ty[a.value.0 as usize];
-            self.check_indirect_temp_owner_view(arena, id, a.value, ai, if is_clos { 63 } else { 64 }, gm, stores, sum, sc);
+            let esc_arg = arg_escs[ai] && (self.is_escape_expr_ty(a.value) || self.named_array_arg(a.value, callee, None, ai));
+            let global = esc_arg && (ai >= 63 || gm & (1u64 << (ai + 1)) != 0);
+            let temp_global = self.check_indirect_temp_owner_view(arena, id, a.value, ai, if is_clos { 63 } else { 64 }, gm, stores, sum, sc, (ai < 63 && global).then_some(span));
             if at != NO_TY && !sum.is_owning_ty(&self.types, at) && ty_has_mut_owning_ptr(&self.types, sum, at, &mut Vec::new()) {
                 // Passing &owner to a const parameter neither closes nor mutates it.
                 if self.call_arg_is_mut(callee, None, ai) {
@@ -444,8 +447,7 @@ impl Checker<'_> {
             }
             if (any_esc || (is_clos && recv_esc && (ai >= 63 || stores.get(ai + 1).is_some_and(|r| r & 1 != 0))))
                 && at != NO_TY && self.can_receive_escape(at) { self.taint_escape_arg(arena, a.value, span, sum, sc, st); }
-            let esc_arg = arg_escs[ai] && (self.is_escape_expr_ty(a.value) || self.named_array_arg(a.value, callee, None, ai));
-            if esc_arg && (ai >= 63 || gm & (1u64 << (ai + 1)) != 0) {
+            if global && !temp_global {
                 self.global_escape(sc, span, arena.get_expr(a.value).1, ai, "function pointer call", 0..0);
             }
             if is_clos && (ai >= 63 || env_row & (1u64 << (ai + 1)) != 0) {

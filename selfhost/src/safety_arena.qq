@@ -213,10 +213,11 @@ safety_iface_call(sc *SCtx, m ICallMeta, aes *Vec<byte>, om uint, st *State) boo
    safety.close_target(sc, id, av0, fi, ln, col, st, "close")
   elif aty != NO && contains_mut_ptr0(sm, aty):
    invalidate_target(sc, st, av, key, fi, ln, col); if st.arena.len > 0 || st.intra_e.len > 0: invalidate_target_arena(sc, st, av, fi, ln, col)
-  view_coerce.check_indirect_temp_owner_view(sc, id, av0, pi, idx, 64, gm)
+  global=arg_escapes(am,aes,ai) && (pi>=63 || (gm & (1 << (pi+1)))!=0)
+  temp_global=view_coerce.check_indirect_temp_owner_view(sc,id,av0,pi,idx,64,gm,pi<63 && global)
   if (any_esc || ((resc || r_esc) && sc.sum.indirect.contains(idx, pi + 1, 0))) && aty != NO && safety_index.can_receive_escape(sm, aty):
    safety_index.taint_escape_arg(sc, st, av0, fi, ln, col)
-  if arg_escapes(am, aes, ai) && (pi >= 63 || (gm & (1 << (pi + 1))) != 0):
+  if global && !temp_global:
    safety_names.global_escape(sc,id,av0,ai,"interface method")
  safety_glob.invalidate_globals(sc, st, sc.sum.globals.iface_mut_mask(sm, m.b, m.c), NO, key, fi, ln, col)
  safety_index.indirect_stores(sc, st, id, idx, rv, om)
@@ -237,11 +238,12 @@ safety_fnptr_call(sc *SCtx, m ICallMeta, aes *Vec<byte>, om uint, st *State) boo
    if safety_alias.call_arg_is_mut(sm,callee,ai): safety.close_target(sc, id, av0, fi, ln, col, st, "close")
   elif aty != NO && contains_mut_ptr0(sm, aty):
    invalidate_target(sc, st, av, key, fi, ln, col); if st.arena.len > 0 || st.intra_e.len > 0: invalidate_target_arena(sc, st, av, fi, ln, col)
-  view_coerce.check_indirect_temp_owner_view(sc, id, av0, ai, idx, if is_cl: 63 else: 64, gm)
+  esc_arg = arg_escapes(am, aes, ai) && (is_escape_expr_ty(sm,av0) || safety_projection.named_array_arg(sm,id,ai,av0))
+  global=esc_arg && (ai>=63 || (gm & (1 << (ai+1)))!=0)
+  temp_global=view_coerce.check_indirect_temp_owner_view(sc,id,av0,ai,idx,if is_cl: 63 else: 64,gm,ai<63 && global)
   if (any_esc || (is_cl && m.resc && (ai >= 63 || sc.sum.indirect.contains(idx, ai + 1, 0)))) && aty != NO && safety_index.can_receive_escape(sm, aty):
    safety_index.taint_escape_arg(sc, st, av0, fi, ln, col)
-  esc_arg = arg_escapes(am, aes, ai) && (is_escape_expr_ty(sm,av0) || safety_projection.named_array_arg(sm,id,ai,av0))
-  if esc_arg && (ai >= 63 || (gm & (1 << (ai + 1))) != 0):
+  if global && !temp_global:
    safety_names.global_escape(sc,id,av0,ai,"function pointer call")
   if is_cl && (ai >= 63 || sc.sum.indirect.contains(idx, 0, ai + 1)):
    if esc_arg: safety_index.taint_escape_arg(sc, st, callee, fi, ln, col)

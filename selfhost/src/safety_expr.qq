@@ -448,12 +448,12 @@ _safety_call(sc *SCtx, id uint, st *State, keep_result bool) bool uses alloc mem
        safety_pointee.check_temp(sc,st,av,consumes=true)
      elif sc.sum.closes_slot(fid,pi+1) && at!=NO && safety_util.contains_mut_ptr0(sm,at):
       drop_live.close_call_target(sc, id, av, fi, ln, col, st, !sc.sum.must_closes_slot(fid, pi + 1))
-     if sm.einfo[id].rk != RK_PUSH_FSTR && pi < sm.fns[fid].par_n: view_coerce.check_call_temp_owner_view(sc, fid, pi + 1, av, sm.fparams[sm.fns[fid].par_s + pi].ty)
+     global,temp_global=view_coerce.check_call_temp_owner_view(sc,id,fid,pi,av,ae)
      if ae && fstr.is_format_view_ty(sm, at) && ctx.exprs[av].kind == EK_FSTR && fstr.reject_format_view(sc, fid, pi + 1, rv, av): continue
      if pi>=63 && need_own && safety_view.wide_forward(sc,id,av,om+ai): ret=ret||ae
-     elif sc.sum.stores_to_global(fid, pi + 1):
-      if ae: safety_names.global_escape(sc,id,av,ai,"call")
-      elif sm.globals.len > 0 { use gow = safety_borrow.expr_owners(sc, av, st); safety_glob.check_global_view_escape(sc, &gow, fi, ln, col) }
+     elif global:
+      if ae && !temp_global: safety_names.global_escape(sc,id,av,ai,"call")
+      elif !ae && sm.globals.len > 0 { use gow = safety_borrow.expr_owners(sc, av, st); safety_glob.check_global_view_escape(sc, &gow, fi, ln, col) }
      if can_st && sc.sum.stores_into(fid, 0, pi + 1):
       if ae: safety_retaining.taint(sc, st, rv, av, fi, ln, col)
       safety_borrow.check_temp_view(sc, av)
