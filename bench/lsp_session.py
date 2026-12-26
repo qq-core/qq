@@ -64,11 +64,14 @@ def check_borrow(c, related):
 
 
 def check_fixes(c):
-    def fixes(uri, version, diagnostics, **filters):
+    def actions(uri, diagnostics, **filters):
         params = {"textDocument": {"uri": uri}, "range": diagnostics[0]["range"],
                   "context": {"diagnostics": diagnostics, **filters}}
+        return c.call("textDocument/codeAction", params) or []
+
+    def fixes(uri, version, diagnostics, **filters):
         results = []
-        for action in c.call("textDocument/codeAction", params) or []:
+        for action in actions(uri, diagnostics, **filters):
             assert action["kind"] == "quickfix" and action["title"], action
             diagnostic, = action["diagnostics"]
             assert diagnostic in diagnostics
@@ -125,6 +128,33 @@ def check_fixes(c):
     version += 1
     ambiguous = c.edit("Change", "struct R: cat,car uint\nf() R: R{cap=1}", version)
     assert ambiguous[0]["code"] == "E115" and not fixes(URI, version, ambiguous)
+
+    version += 1
+    record = "struct Node: a uint\r\nrecord(n Node) uint: n.a\r\n"
+    spaced = record + 'main() uint { _="π🙂"; record(n=Node\t {a=7}) }\r\n'
+    diagnostics = c.edit("Change", spaced, version)
+    gap, = diagnostics
+    at = units(spaced.splitlines()[2].split("\t ")[0])
+    assert gap["code"] == "E111" and gap["range"] == span(2, at, at + 1), gap
+    edit = actions(URI, diagnostics, only=["quickfix"])
+    assert edit == [{
+        "title": "Remove whitespace before '{'",
+        "kind": "quickfix",
+        "diagnostics": [gap],
+        "edit": {"documentChanges": [{
+            "textDocument": {"uri": URI, "version": version},
+            "edits": [{"range": span(2, at, at + 2), "newText": ""}],
+        }]},
+    }], edit
+    assert not c.edit("Change", spaced.replace("\t {", "{"), version + 1)
+    assert not actions(URI, diagnostics)
+    arity = c.edit("Change", record + "main() uint: record(Node{a=7}, Node{a=8})", version + 2)
+    assert [d["code"] for d in arity] == ["E111"] and not actions(URI, arity), arity
+    obsolete = c.edit("Change", "func main(): _=1", version + 3)
+    action, = actions(URI, obsolete)
+    assert action["title"] == "Remove unexpected keyword", action
+    assert fixes(URI, version + 3, obsolete) == [[("", span(0, 0, 5))]], obsolete
+
     assert not c.edit("Close", uri=other)
     assert not c.edit("Close")
 

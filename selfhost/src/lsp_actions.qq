@@ -96,7 +96,9 @@ _title(sb *Buf,d const *Diag):
  if d.fix_kind==FX_REMOVE_COLON { sb.push("Remove colon before statement block"); return }
  if d.fix_kind==FX_ADD_TRY { sb.push("Propagate the error with ?"); return }
  if d.fix_kind==FX_REPLACE:
-  if d.fix_arg.len==0 { sb.push("Remove unexpected keyword"); return }
+  if d.fix_arg.len==0:
+   title=if d.code=="E111": "Remove whitespace before '{'" else: "Remove unexpected keyword"
+   sb.push(title); return
   sb.push("Replace with "); sb.push(d.fix_arg); return
  if d.suggest_end>0: sb.push("Replace with ")
  elif d.fix_kind==FX_ADD_VIEW: sb.push("Convert to a string with ")
