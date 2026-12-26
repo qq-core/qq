@@ -91,6 +91,21 @@ pkg script_end(s str,start uint) ?(uint,uint):
    i++;have_lt=false
  none
 
+// Fast path for an equals sign directly between a name and a quoted value.
+pkg tag_end(s str,i uint) uint:
+ n=s.len;start=i
+ while i<n:
+  c=s[i]
+  if c=='>': return i
+  if c!='=' {i++;continue}
+  if i==start||i+1==n||s[i-1]<=' '||s[i-1]=='/': return _raw_quoted(s,start)
+  q=s[i+1]
+  if !(q in '\'','"'): return _raw_quoted(s,start)
+  i+=2
+  off=str.index_of_byte(s[i..],q) else return n
+  i+=off+1;start=i
+ n
+
 _raw_quoted(s str,i uint) uint:
  n=s.len; named=false
  while i<n:

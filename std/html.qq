@@ -100,17 +100,6 @@ _after_rcdata(s str,pos uint) str:
 _until(s str,i uint,c byte) uint:
  if off=str.index_of_byte(s[i..],c): i+off else: s.len
 
-_tag_end(s str,i uint) uint:
- n=s.len
- while i<n:
-  c=s[i]
-  if c=='>': break
-  i++
-  if c in '\'','"':
-   i=_until(s,i,c)
-   if i<n: i++
- i
-
 /// Get the next tag, skipping comments and raw-text content (script, style, xmp, iframe, noembed, noframes, plaintext).
 /// `title` and `textarea` yield their open tag with `pos` at the RCDATA body. Call `text` or `raw` to read it, or call `next` again to skip its end tag.
 /// End tags retain the leading slash. Pass a buffer to collect intervening text.
@@ -140,7 +129,7 @@ Page.next(pos *uint,text ?*str.Buf=none) ?Tag uses alloc:
    if b<='>'&&(b in '>','/'||_space(b)): break
    i++
   name=s[first..i]; attrs=i
-  if i<n&&s[i]!='>': i=_tag_end(s,i+1)
+  if i<n&&s[i]!='>': i=hs.tag_end(s,i+1)
   if i>=n: break
   *pos=i+1
   if _is_rcdata(name): return Tag{name s[attrs..i]}
@@ -195,7 +184,7 @@ Page.text(pos *uint,name str,scratch *str.Buf) str uses alloc:
    if b<='>'&&(b in '>','/'||_space(b)): break
    i++
   tn=s[first..i]
-  if i<n&&s[i]!='>': i=_tag_end(s,i+1)
+  if i<n&&s[i]!='>': i=hs.tag_end(s,i+1)
   if i>=n: break
   i++; tnl=tn.len
   if _is_skip_raw(tn):

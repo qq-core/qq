@@ -1,0 +1,35 @@
+import std/html
+import std/str
+
+test "only a quoted attribute value can contain a closing bracket":
+ for attrs in [
+  "data=foo'bar",
+  "data=foo\"bar",
+  "data=path/key=\"",
+  "data=foo='bar",
+  "loose'name=value",
+  "loose\"name=value",
+  "=foo'bar",
+  " / ='x",
+  "data=foo/'bar",
+  "data='x>y' checked",
+  "checked data = \"x>y\"",
+  "x='>'y=\"w>z\"",
+ ]:
+  use s=str.buf_from(f"<section><a {attrs}>")
+  end=s.len
+  s.push("A</a><b>B</b></section><p>C</p>")
+  page=html.parse(s.as_str());pos=0
+  section=page.next(&pos) else {assert(false);return}
+  assert(section.name=="section")
+  start=pos
+  tag=page.next(&pos) else {assert(false);return}
+  assert(tag.name=="a"&&tag.raw==s.as_str()[start+2..end-1]&&pos==end)
+  b=str.buf_new()
+  assert(page.text(&pos,"a",&b)=="A")
+  sibling=page.next(&pos) else {assert(false);return}
+  assert(sibling.name=="b")
+  pos=start
+  assert(page.text(&pos,"section",&b)=="AB")
+  tail=page.next(&pos) else {assert(false);return}
+  assert(tail.name=="p"&&page.text(&pos,"p",&b)=="C")
