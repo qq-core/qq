@@ -1467,7 +1467,9 @@ def run_elf_rv64(
     return int(state["exit"]), bytes(stdout), bytes(stderr)
 
 
-def run_raw_rv64_kernel(binary: Path, *, require_return: bool = False, aligned_reads: bool = False) -> bytes:
+def run_raw_rv64_kernel(
+    binary: Path, *, require_return: bool = False, aligned_reads: bool = False, aligned_writes: bool = False
+) -> bytes:
     img = binary.read_bytes()
     mu = Uc(UC_ARCH_RISCV, UC_MODE_RISCV64)
     base = 0x8000_0000
@@ -1500,16 +1502,20 @@ def run_raw_rv64_kernel(binary: Path, *, require_return: bool = False, aligned_r
         if insn in (0x10500073, 0x00100073):  # wfi / ebreak
             uc.emu_stop()
 
-    if aligned_reads:
-        # Unicorn permits unaligned reads that may trap on a raw RV64 target.
-        def check_load(_uc: Uc, _access: int, address: int, size: int, _value: int, _user: object) -> None:
-            assert address % size == 0, f"{binary.name}: misaligned {size}-byte read at {address:#x}"
-        mu.hook_add(UC_HOOK_MEM_READ, check_load)
+    if aligned_reads or aligned_writes:
+        # Unicorn permits unaligned accesses that may trap on a raw RV64 target.
+        def check_alignment(_uc: Uc, _access: int, address: int, size: int, _value: int, _user: object) -> None:
+            assert address % size == 0, f"{binary.name}: misaligned {size}-byte access at {address:#x}"
+        hooks = (UC_HOOK_MEM_READ if aligned_reads else 0) | (UC_HOOK_MEM_WRITE if aligned_writes else 0)
+        mu.hook_add(hooks, check_alignment)
     mu.hook_add(UC_HOOK_MEM_WRITE, on_mmio_write, begin=uart_base, end=uart_base + 0xFFF)
-    mu.hook_add(UC_HOOK_CODE, on_code)
+    # A caller that requires a return already checks the sentinel PC.
+    if not require_return:
+        mu.hook_add(UC_HOOK_CODE, on_code)
     mu.emu_start(base, sentinel, timeout=5_000_000)
-    if require_return and mu.reg_read(rvc.UC_RISCV_REG_PC) != sentinel:
-        raise AssertionError(f"{binary.name}: kernel stopped before returning")
+    if require_return and (pc := mu.reg_read(rvc.UC_RISCV_REG_PC)) != sentinel:
+        reason = "five-second Unicorn timeout" if mu.query(UC_QUERY_TIMEOUT) else "unexpected stop"
+        raise AssertionError(f"{binary.name}: kernel stopped before returning at {pc:#x}: {reason}")
     return bytes(uart_tx)
 
 

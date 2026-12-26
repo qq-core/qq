@@ -3,6 +3,7 @@
 
 import rv_common.*; import rv64_asm.*
 import a64_asm: put32
+import ast: NO
 
 _ror32(a *Asm, rd, rs, n, tmp uint) { srliw(a, rd, rs, n); slliw(a, tmp, rs, 32 - n); a.or_(rd, rd, tmp) }
 
@@ -49,7 +50,21 @@ emit_sha256_block(a *Asm, ro *Buf) uint uses alloc:
  for k..8: a.ld(S3 + k, SP, (320 + k * 8) as int)
  a.ld(S2, SP, 312); a.ld(S1, SP, 304); a.ld(FP, SP, 296); a.ld(RA, SP, 288); a.addi(SP, SP, 384); a.ret(); entry
 
-_copy_loop(a *Asm, bwd bool) uint:
+_copy_byte(a *Asm, bwd bool):
+ if bwd { a.addi(T1, T1, -1); a.addi(T0, T0, -1) }
+ a.lbu(T4, T1, 0); a.sb(T4, T0, 0)
+ if !bwd { a.addi(T1, T1, 1); a.addi(T0, T0, 1) }
+ a.addi(T2, T2, -1)
+
+_copy_loop(a *Asm, bwd, strict_align bool) uint:
+ j_byte = NO; j_empty = NO
+ if strict_align:
+  // Equal residues can reach alignment together in either direction.
+  a.or_(T3, T0, T1); a.andi(T3, T3, 7); j_wide = a.b_fwd(BR_EQ, T3, ZERO)
+  a.xor_(T3, T0, T1); a.andi(T3, T3, 7); j_byte = a.b_fwd(BR_NE, T3, ZERO)
+  peel = a.pos(); _copy_byte(a, bwd); j_empty = a.b_fwd(BR_EQ, T2, ZERO)
+  a.andi(T3, T0, 7); a.b_pos(BR_NE, T3, ZERO, peel)
+  a.patch_j_here(j_wide)
  a.li(T3, 32); j32 = a.b_fwd(BR_LTU, T2, T3)
  l32 = a.pos()
  if bwd { a.addi(T1, T1, -32); a.addi(T0, T0, -32) }
@@ -64,30 +79,39 @@ _copy_loop(a *Asm, bwd bool) uint:
  a.ld(T4, T1, 0); a.sd(T4, T0, 0)
  if !bwd { a.addi(T1, T1, 8); a.addi(T0, T0, 8) }
  a.addi(T2, T2, -8); a.b_pos(BR_GEU, T2, T3, l8); a.patch_j_here(j8)
+ if j_byte != NO: a.patch_j_here(j_byte)
  jdone = a.b_fwd(BR_EQ, T2, ZERO)
- l1 = a.pos()
- if bwd { a.addi(T1, T1, -1); a.addi(T0, T0, -1) }
- a.lbu(T4, T1, 0); a.sb(T4, T0, 0)
- if !bwd { a.addi(T1, T1, 1); a.addi(T0, T0, 1) }
- a.addi(T2, T2, -1); a.b_pos(BR_NE, T2, ZERO, l1); jdone
+ l1 = a.pos(); _copy_byte(a, bwd); a.b_pos(BR_NE, T2, ZERO, l1)
+ if j_empty != NO: a.patch_j_here(j_empty)
+ jdone
 
-emit_memmove(a *Asm) uint uses alloc:
+emit_memmove(a *Asm, strict_align bool = false) uint uses alloc:
  p = a.pos(); a.mv(T0, A0); a.mv(T1, A1); a.mv(T2, A2)
  j0 = a.b_fwd(BR_EQ, T2, ZERO); j1 = a.b_fwd(BR_EQ, T0, T1); jbwd = a.b_fwd(BR_LTU, T1, T0)
- jf = _copy_loop(a, false); jskip = a.j_fwd()
- a.patch_j_here(jbwd); a.add(T0, T0, T2); a.add(T1, T1, T2); jb = _copy_loop(a, true)
+ jf = _copy_loop(a, false, strict_align); jskip = a.j_fwd()
+ a.patch_j_here(jbwd); a.add(T0, T0, T2); a.add(T1, T1, T2); jb = _copy_loop(a, true, strict_align)
  a.patch_j_here(j0); a.patch_j_here(j1); a.patch_j_here(jf); a.patch_j_here(jskip); a.patch_j_here(jb); a.ret(); p
 
-emit_memset(a *Asm) uint uses alloc:
+_set_byte(a *Asm):
+ a.sb(T1, T0, 0); a.addi(T0, T0, 1); a.addi(T2, T2, -1)
+
+emit_memset(a *Asm, strict_align bool = false) uint uses alloc:
  p = a.pos(); a.andi(T1, A1, 0xff); a.li(T3, 0x0101010101010101); a.mul(T1, T1, T3)
- a.mv(T0, A0); a.mv(T2, A2); a.li(T3, 32); j32 = a.b_fwd(BR_LTU, T2, T3)
+ a.mv(T0, A0); a.mv(T2, A2); j_empty = NO
+ if strict_align:
+  a.andi(T3, T0, 7); j_wide = a.b_fwd(BR_EQ, T3, ZERO)
+  peel = a.pos(); j_empty = a.b_fwd(BR_EQ, T2, ZERO); _set_byte(a)
+  a.andi(T3, T0, 7); a.b_pos(BR_NE, T3, ZERO, peel)
+  a.patch_j_here(j_wide)
+ a.li(T3, 32); j32 = a.b_fwd(BR_LTU, T2, T3)
  l32 = a.pos()
  a.sd(T1, T0, 0); a.sd(T1, T0, 8); a.sd(T1, T0, 16); a.sd(T1, T0, 24)
  a.addi(T0, T0, 32); a.addi(T2, T2, -32); a.b_pos(BR_GEU, T2, T3, l32); a.patch_j_here(j32)
  a.li(T3, 8); j8 = a.b_fwd(BR_LTU, T2, T3)
  l8 = a.pos(); a.sd(T1, T0, 0); a.addi(T0, T0, 8); a.addi(T2, T2, -8); a.b_pos(BR_GEU, T2, T3, l8); a.patch_j_here(j8)
  jdone = a.b_fwd(BR_EQ, T2, ZERO)
- l1 = a.pos(); a.sb(T1, T0, 0); a.addi(T0, T0, 1); a.addi(T2, T2, -1); a.b_pos(BR_NE, T2, ZERO, l1)
+ l1 = a.pos(); _set_byte(a); a.b_pos(BR_NE, T2, ZERO, l1)
+ if j_empty != NO: a.patch_j_here(j_empty)
  a.patch_j_here(jdone); a.ret(); p
 
 emit_str_eq(a *Asm) uint uses alloc:
