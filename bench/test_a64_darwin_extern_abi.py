@@ -23,6 +23,7 @@ class Case:
     body: str
     caller: str
     expect: int
+    link_name: str = "probe"
 
 
 CASES = (
@@ -116,6 +117,19 @@ main() int uses mem:
         "unsigned long long out = 0; probe(&out, 4, 5, 6, 7, 8, 9, 1, -3, 2, 7.); return (int)out;",
         73,
     ),
+    Case(
+        "leading_underscore",
+        """extern "_probe" probe(n i16) i32 uses mem
+
+main() int uses mem:
+ probe(-17) as int
+""",
+        "int _probe(short n)",
+        "return n == -17 ? 81 : 95;",
+        "return _probe(-17);",
+        81,
+        "_probe",
+    ),
 )
 
 
@@ -125,6 +139,7 @@ def read_macho(data):
     assert (magic, cpu) == (0xFEEDFACF, 0x0100000C), "expected a Mach-O ARM64 image"
     sections, segments = {}, {}
     entry = None
+    imports = []
     pos = 32
     for _ in range(count):
         cmd, size = struct.unpack_from("<II", data, pos)
@@ -138,15 +153,23 @@ def read_macho(data):
                 sections[name.rstrip(b"\0")] = addr, data[fileoff:fileoff + length], relocs
         elif cmd == 0x80000028:  # LC_MAIN
             entry = struct.unpack_from("<Q", data, pos + 8)[0]
+        elif cmd == 0x80000034:  # LC_DYLD_CHAINED_FIXUPS
+            start, _ = struct.unpack_from("<II", data, pos + 8)
+            _, _, table, names, count, fmt, compressed = struct.unpack_from("<7I", data, start)
+            assert fmt == 1 and compressed == 0
+            for i in range(count):
+                encoded, = struct.unpack_from("<I", data, start + table + 4 * i)
+                name = start + names + (encoded >> 9)
+                imports.append(data[name:data.index(b"\0", name)])
         pos += size
-    return segments, sections, entry
+    return segments, sections, entry, imports
 
 
 def emulate(image, callee, *, clang_caller=False):
     from unicorn import Uc, UC_ARCH_ARM64, UC_HOOK_CODE, UC_MODE_ARM
     from unicorn.arm64_const import UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_W0
 
-    segments, sections, entry = read_macho(image)
+    segments, sections, entry, _ = read_macho(image)
     _, code, relocs = read_macho(callee)[1][b"__text"]
     assert not relocs, "C fixture callee must be self-contained"
     emu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -219,6 +242,9 @@ def run_case(case, qq, clang, folder, release):
     assert report["backend_verified"]
     assert report["artifact_bytes"] == len(image)
     assert report["artifact_sha256"] == hashlib.sha256(image).hexdigest()
+    expected_import = f"_{case.link_name}".encode()
+    imports = read_macho(image)[3]
+    assert imports == [expected_import], (case.name, imports, expected_import)
     return emulate(image, callee_bytes), expected
 
 

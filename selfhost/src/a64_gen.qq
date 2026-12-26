@@ -179,8 +179,8 @@ emit_raw_ex(sm *tys.Sema, entry uint, release, unchecked bool) LinkOut uses allo
  if g.need_signal || g.need_reactor || g.need_cv_wait_timeout { drop_val(&g); return LinkOut{ok=false err="aarch64-raw does not support OS runtime op" buf=str.buf_new()} }; out = link_raw(&g.a, &g.fn_pos, &g.ro, g.glob_sz); drop_val(&g); out
 
 _ext_sym(sm *tys.Sema, xid uint) str:
- lnk = sm.externs[xid].link
- if lnk.len > 0 && lnk[0] == '_': lnk else: trust { pool.join2(&sm.ctx.sp, "_", lnk) }
+ // Keep the Mach-O prefix consistent with the C11 QQ_SYM declaration.
+ trust {pool.join2(&sm.ctx.sp,"_",sm.externs[xid].link)}
 
 _patch_stub(a *Asm, idx, pc, stubs_vm, stub uint, tail bool):
  diff = (((stubs_vm + stub * 12) as int) - (pc as int)) >> 2
