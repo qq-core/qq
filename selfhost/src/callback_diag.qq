@@ -1,33 +1,33 @@
 /// Attribute callback effect mismatches to the argument when its bound is clear.
 
-import ast.*; import chk.*; import tys.*
+import ast.*;import chk.*;import tys.*
 
-struct Argument: expr, fid, allowed, early, diag uint
+struct Argument: expr,fid,allowed,early,diag uint
 
-miss_prefix(ctx *Ctx, miss uint) str uses alloc mem:
+miss_prefix(ctx *Ctx,miss uint) str uses alloc mem:
  pool.join3(&ctx.sp,"closure performs undeclared effect(s): ",safety_util.fmt_eff(&ctx.sp,miss)," (callback permits ")
 
-miss_message(ctx *Ctx, prefix str, allowed uint) str uses alloc mem:
+miss_message(ctx *Ctx,prefix str,allowed uint) str uses alloc mem:
  limit=if allowed==0: "no enforced effects" else: pool.join2(&ctx.sp,"only ",safety_util.fmt_eff(&ctx.sp,allowed))
  pool.join3(&ctx.sp,prefix,limit,")")
 
-check_argument(fc *FnCtx, id, from, to, callee, index uint) bool uses alloc mem io:
- sm=fc.sm; ctx=sm.ctx
- if !fc.track_callback_arguments || ctx.exprs[id].kind!=EK_IDENT: return false
- a=sm.tys[from]; b=sm.tys[to]
- if b.kind!=K_CLOSURE || a.b!=b.b || clos_ret(a)!=clos_ret(b): return false
+check_argument(fc *FnCtx,id,from,to,callee,index uint) bool uses alloc mem io:
+ sm=fc.sm;ctx=sm.ctx
+ if !fc.track_callback_arguments||ctx.exprs[id].kind!=EK_IDENT: return false
+ a=sm.tys[from];b=sm.tys[to]
+ if b.kind!=K_CLOSURE||a.b!=b.b||clos_ret(a)!=clos_ret(b): return false
  allowed=clos_eff(b)&EFF_ENF
  if allowed==EFF_ENF: return false
  for i..a.b:
   if sm.tids[a.a+i]!=sm.tids[b.a+i]: return false
  fid=closure.named_callback_source(fc,id)
  if fid==NO: return false
- early=clos_eff(a)&EFF_ENF&(~allowed); diag=NO
+ early=clos_eff(a)&EFF_ENF&(~allowed);diag=NO
  if early!=0:
   if ctx.silent: return false
   // Keep the error counted during checking, and print it after locating its origin.
-  ex=&ctx.exprs[id]; at=SourceLoc{ex.file,ex.line,ex.col}
-  quiet=ctx.quiet; ctx.quiet=true
+  ex=&ctx.exprs[id];at=SourceLoc{ex.file,ex.line,ex.col}
+  quiet=ctx.quiet;ctx.quiet=true
   diag=ctx.diags.len
   closure.check_use(fc,id,from,to)
   _=ccall.check_iface_box(fc,id,from,to,at.file,at.line,at.col,index=index,callee=callee)
@@ -36,17 +36,17 @@ check_argument(fc *FnCtx, id, from, to, callee, index uint) bool uses alloc mem 
  fc.callback_arguments.push(Argument{id,fid,allowed,early,diag})
  early!=0
 
-argument_site(fc const *FnCtx, fid, miss, allowed uint) ?SourceLoc:
+argument_site(fc const *FnCtx,fid,miss,allowed uint) ?SourceLoc:
  site=NO
  for a in fc.callback_arguments:
-  if a.fid!=fid || (miss&(~a.allowed))==0: continue
-  if a.allowed!=allowed || (site!=NO && site!=a.expr): return none
+  if a.fid!=fid||(miss&(~a.allowed))==0: continue
+  if a.allowed!=allowed||(site!=NO&&site!=a.expr): return none
   site=a.expr
  if site==NO: return none
  ex=&fc.sm.ctx.exprs[site]
  SourceLoc{ex.file,ex.line,ex.col}
 
-_missing(fc const *FnCtx, fid,allowed uint) uint:
+_missing(fc const *FnCtx,fid,allowed uint) uint:
  fc.sm.fns[fid].inf_eff & EFF_ENF & (~allowed)
 
 // The reporting pass follows initial effect propagation and precedes cleanup.
@@ -56,43 +56,43 @@ snapshot(fc *FnCtx):
   a=&fc.callback_arguments[i]
   f=&fc.sm.fns[a.fid]
   // Keep a violation of the closure's own annotation on the closure itself.
-  if a.diag==NO && (f.inf_eff&(f.closure_forbid as uint))==0:
+  if a.diag==NO&&(f.inf_eff&(f.closure_forbid as uint))==0:
    a.early=f.inf_eff & EFF_ENF & (~a.allowed)
 
-_same_loc(a,b SourceLoc) bool: a.file==b.file && a.line==b.line && a.col==b.col
+_same_loc(a,b SourceLoc) bool: a.file==b.file&&a.line==b.line&&a.col==b.col
 
-_seen(ctx const *Ctx, d const *Diag, end uint) bool:
+_seen(ctx const *Ctx,d const *Diag,end uint) bool:
  for i..end:
   e=&ctx.diags[i]
-  if e.code!="E105" || e.file!=d.file || e.line!=d.line || e.col!=d.col || e.msg!=d.msg: continue
-  if !_same_loc(e.origin,d.origin) || e.origin_reason!=d.origin_reason || e.origin_cn!=d.origin_cn: continue
+  if e.code!="E105"||e.file!=d.file||e.line!=d.line||e.col!=d.col||e.msg!=d.msg: continue
+  if !_same_loc(e.origin,d.origin)||e.origin_reason!=d.origin_reason||e.origin_cn!=d.origin_cn: continue
   same=true
   for j..d.origin_cn:
-   if ctx.strs[e.origin_cs+j]!=ctx.strs[d.origin_cs+j] { same=false; break }
+   if ctx.strs[e.origin_cs+j]!=ctx.strs[d.origin_cs+j] {same=false;break}
   if same: return true
  false
 
-_annotation(fc *FnCtx, fid,miss,allowed uint) (str, eff_blame.Origin) uses alloc mem:
- orig=eff_blame.blame_fn_effect(fc,fid,miss); ctx=fc.sm.ctx
+_annotation(fc *FnCtx,fid,miss,allowed uint) (str,eff_blame.Origin) uses alloc mem:
+ orig=eff_blame.blame_fn_effect(fc,fid,miss);ctx=fc.sm.ctx
  (miss_message(ctx,miss_prefix(ctx,miss),allowed),orig)
 
 // Keep the closure fallback if the argument records do not account for the
 // failure. An effect discovered during cleanup can have no early argument row.
-report_arguments(fc *FnCtx, fid,miss uint) bool uses alloc mem io:
+report_arguments(fc *FnCtx,fid,miss uint) bool uses alloc mem io:
  covered=0
  for a in fc.callback_arguments:
-  if a.fid!=fid || a.early==0: continue
+  if a.fid!=fid||a.early==0: continue
   missing=_missing(fc,fid,a.allowed)
   if (a.early&(~missing))==0: covered|=a.early
  if (miss&(~covered))!=0: return false
  use pending=vec.new<Diag>()
  for i..fc.callback_arguments.len:
   a=fc.callback_arguments[i]
-  if a.fid!=fid || a.diag!=NO || a.early==0: continue
+  if a.fid!=fid||a.diag!=NO||a.early==0: continue
   missing=_missing(fc,fid,a.allowed)
   if (a.early&(~missing))!=0: continue
   for other in fc.callback_arguments:
-   if other.fid==fid && other.expr==a.expr && other.allowed!=a.allowed: return false
+   if other.fid==fid&&other.expr==a.expr&&other.allowed!=a.allowed: return false
   msg,orig=_annotation(fc,fid,missing,a.allowed)
   if orig.loc.line==0: return false
   e=&fc.sm.ctx.exprs[a.expr]
@@ -107,12 +107,12 @@ report_arguments(fc *FnCtx, fid,miss uint) bool uses alloc mem io:
 
 // Keep row offsets valid while resolving arguments, then restore the fix index
 // for any later reporters that attach source edits.
-_compact(ctx *Ctx, remove const *Vec<byte>) uses alloc:
+_compact(ctx *Ctx,remove const *Vec<byte>) uses alloc:
  ctx.fix_index.clear()
  keep=0
  for i..remove.len:
   if remove[i]!=0: continue
-  d=ctx.diags[i]; ctx.diags[keep]=d
+  d=ctx.diags[i];ctx.diags[keep]=d
   if d.fix_kind!=FX_NONE:
    key=(d.file<<32)|d.fix_at
    if ctx.fix_index.get(key)==none: ctx.fix_index.set(key,keep)
@@ -129,9 +129,9 @@ finish(fc *FnCtx) uses alloc mem io:
   if (a.early&(~miss))==0:
    msg,orig=_annotation(fc,a.fid,miss,a.allowed)
    if orig.loc.line==0: fc.callback_arguments[i].early=0
-   ctx=fc.sm.ctx; d=&ctx.diags[a.diag]
-   d.code="E105"; d.msg=msg
-   d.origin=orig.loc; d.origin_reason=orig.reason; d.origin_cs=orig.cs; d.origin_cn=orig.cn
+   ctx=fc.sm.ctx;d=&ctx.diags[a.diag]
+   d.code="E105";d.msg=msg
+   d.origin=orig.loc;d.origin_reason=orig.reason;d.origin_cs=orig.cs;d.origin_cn=orig.cn
    if _seen(ctx,d,a.diag):
     remove.grow_fill(ctx.diags.len,0)
     remove[a.diag]=1
