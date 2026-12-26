@@ -268,7 +268,35 @@ impl Parser<'_> {
         self.diags.error(code, self.cur().span, format!("expected {what}, found {}", self.tok_desc()));
     }
 
+    fn inline_handler_after_return(&self) -> Option<Span> {
+        use crate::ast::{Expr, Stmt};
+        // The same tokens can occur after a negated if condition. Check the parsed arm.
+        let (Expr::Catch { arms, propagate: true, .. }, _) = self.arena.exprs.last()? else { return None };
+        let [stmt] = arms.last()?.body.as_slice() else { return None };
+        let (Stmt::Return(Some(_)), ret) = self.arena.get_stmt(*stmt) else { return None };
+        let mut i = self.pos;
+        let limit = i.saturating_sub(super::MAX_CHAIN as usize);
+        while i > limit && matches!(self.tokens[i - 1].kind, TokKind::Ident(_)) {
+            i -= 1;
+            if i < 2 { return None; }
+            let at = &self.tokens[i - 1];
+            if at.kind == TokKind::Bang {
+                let keyword = &self.tokens[i - 2];
+                return (keyword.kind == TokKind::Return && keyword.span.start == ret.start && keyword.span.file == ret.file
+                    && !self.tokens[i - 1..=self.pos].iter().any(|t| t.nl_before)).then_some(at.span);
+            }
+            if at.kind != TokKind::Pipe { return None; }
+            i -= 1;
+        }
+        None
+    }
+
     pub(super) fn unexpected_token(&mut self, code: &'static str, context: &str) {
+        if code == "E010" && context == "in statement" && self.at(&TokKind::Colon)
+            && let Some(at) = self.inline_handler_after_return() {
+            self.diags.error(code, at, "wrap the preceding bare 'return' in '{ return }' before the next inline error handler");
+            return;
+        }
         let desc = self.tok_desc();
         let hint = if code == "E012" && matches!(self.cur().kind, TokKind::If | TokKind::While | TokKind::For
             | TokKind::Return | TokKind::Fail | TokKind::Defer | TokKind::Match) {

@@ -326,3 +326,25 @@ pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
   elif name!="_": arm.bind=name
  tags=p.commit_strs(mark); arm.tag_s=tags.s; arm.tag_n=tags.n
  arm
+
+pkg inline_handler_after_return(p *Parser) ?Tok:
+ // The same tokens can occur after a negated if condition. Check the parsed arm.
+ if p.ctx.exprs.len==0: return none
+ ex=&p.ctx.exprs[p.ctx.exprs.len-1]
+ if ex.kind!=EK_CATCH || !ex.flag || ex.c==0: return none
+ arm=&p.ctx.carms[ex.b+ex.c-1]
+ if arm.b_n!=1: return none
+ ret=&p.ctx.stmts[p.ctx.ids[arm.b_s]]
+ if ret.kind!=SK_RETURN || ret.a==NO: return none
+ i=p.pos; limit=if i>MAX_CHAIN: i-MAX_CHAIN else: 0
+ while i>limit && p.toks[i-1].kind==TK_IDENT:
+  i--
+  if i<2: return none
+  at=p.toks[i-1]
+  if at.kind==TK_BANG:
+   keyword=p.toks[i-2]
+   if keyword.kind==TK_RETURN && p.file==ret.file && keyword.line==ret.line && keyword.col==ret.col && keyword.line==p.cur_line(): return at
+   return none
+  if at.kind!=TK_PIPE: return none
+  i--
+ none

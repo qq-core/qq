@@ -230,6 +230,10 @@ pkg expected(p *Parser,what str,code str="E010") uses alloc mem io:
 
 pkg unexpected_token(p *Parser,code,context str) uses alloc mem io:
  k=p.peek_kind(0)
+ if code=="E010" && context=="in statement" && k==TK_COLON:
+  if at=phead.inline_handler_after_return(p):
+   err_code(p.ctx,code,p.file,at.line,at.col,"wrap the preceding bare 'return' in '{ return }' before the next inline error handler")
+   return
  msg=str.buf_from("unexpected ")
  _push_current(p,&msg)
  msg.push_byte(' '); msg.push(context)
