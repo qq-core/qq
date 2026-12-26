@@ -26,7 +26,7 @@ For a quick rehearsal, add `--rows 20000 --services 512 --seed 17` to `prepare`.
 
 ## Data contract
 
-The command line is `PROGRAM keyed POLICY.toml REQUESTS.csv EVENTS.ndjson`. The policy is a UTF-8 root table of at most 4,096 bytes with exactly these five keys, in any order. Use one assignment per line, literal strings of 1 to 128 UTF-8 bytes, ordinary unsigned decimal integers and a boolean. Empty lines and whole-line comments are allowed. The benchmark uses this subset of TOML.
+The command line is `PROGRAM keyed POLICY.toml REQUESTS.csv EVENTS.ndjson`. The policy is a UTF-8 root table of at most 4,096 bytes with exactly these five bare keys, in any order. Use one assignment per line. Values are literal strings of 1 to 128 UTF-8 bytes, ordinary unsigned decimal integers and a boolean. Empty lines and whole-line comments are allowed. The benchmark uses this subset of TOML.
 
 ```toml
 title = 'Traffic <west> & "east" 東京'
