@@ -50,6 +50,14 @@ impl Continuation<'_> {
         }
     }
 
+    // A record initializer can leave the function before the store through any field.
+    fn replacement(&mut self, id: ExprId) -> bool {
+        match self.c.program.arena.get_expr(id).0 {
+            Expr::StructLit { fields, .. } => self.step() && fields.iter().all(|f| self.value(f.value)),
+            _ => self.value(id),
+        }
+    }
+
     fn scalar_storage(&self, ty: TyId) -> bool {
         let c = self.c;
         match *c.types.get(ty) {
@@ -112,9 +120,9 @@ impl Walk<'_> {
                 let supported = match rhs {
                     Expr::None => matches!(c.types.get(inner), Ty::Opt(_)),
                     _ => (rhs_ty == inner || matches!(*c.types.get(inner), Ty::Opt(payload) if rhs_ty == payload))
-                        && (proof.local(value).is_some() || matches!(rhs, Expr::Call { .. })),
+                        && (proof.local(value).is_some() || matches!(rhs, Expr::Call { .. } | Expr::StructLit { .. })),
                 };
-                return supported && self.facts.owns(inner) && proof.value(value)
+                return supported && self.facts.owns(inner) && proof.replacement(value)
                     && crate::check::safety_util::is_send_ty(&c.types, &c.program.modules, inner, &mut Vec::new());
             }
             if !proof.reaches_next(st) { return false; }

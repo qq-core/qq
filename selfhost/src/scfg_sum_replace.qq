@@ -37,6 +37,14 @@ _value(p *Continuation, id uint) bool:
   return true
  false
 
+// A record initializer can leave the function before the store through any field.
+_replacement(p *Continuation,id uint) bool:
+ ctx=p.sm.ctx;ex=ctx.exprs[id]
+ if ex.kind!=EK_STRUCT: return _value(p,id)
+ if !_step(p): return false
+ for i..ex.c: if !_value(p,ctx.lfields[ex.b+i].val): return false
+ true
+
 _scalar_storage(sm *Sema, ty uint) bool:
  if ty>=sm.tys.len: return false
  k=sm.tys[ty].kind
@@ -78,8 +86,9 @@ _replaces(w *SumWalk, base,next_pos,next_n uint) bool uses alloc:
    if lhs.kind==EK_DEREF && _local(sm,lhs.a)==local:
     rhs=sm.ctx.exprs[st.c]
     rhs_ty=sm.einfo[st.c].ty; optional=sm.tys[inner].kind==K_OPT
-    supported=if rhs.kind==EK_NONE: optional else: (rhs_ty==inner || (optional && rhs_ty==sm.tys[inner].a)) && (_local(sm,st.c)!=NO || rhs.kind==EK_CALL)
-    return supported && is_owns_ty(sm,inner) && _value(&proof,st.c) && safety_util.is_send_ty0(sm,inner)
+    same=rhs_ty==inner||(optional&&rhs_ty==sm.tys[inner].a)
+    supported=if rhs.kind==EK_NONE: optional else: same&&(_local(sm,st.c)!=NO||(rhs.kind in EK_CALL,EK_STRUCT))
+    return supported&&is_owns_ty(sm,inner)&&_replacement(&proof,st.c)&&safety_util.is_send_ty0(sm,inner)
   if !_reaches_next(&proof,st): return false
  false
 

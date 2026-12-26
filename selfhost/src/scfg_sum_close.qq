@@ -13,7 +13,8 @@ pkg finish_closes(w *SumWalk) uses alloc:
  low=closed.low
  while low!=0:
   slot=ctz(low)
-  if scfg_sum_stability.stable(w.sm,w.fid,slot): w.cur.must_close|=1<<slot
+  // The receiver binding is immutable. Ordinary parameters need a separate stability proof.
+  if (slot==0&&has_receiver(w))||scfg_sum_stability.stable(w.sm,w.fid,slot): w.cur.must_close|=1<<slot
   low&=low-1
  for i in closed.high.start..closed.high.end:
   slot=w.origins[i].slot
@@ -198,6 +199,8 @@ pkg close_path_effect(w *SumWalk, eid uint, source, invoked SumMask, arg uint, d
  if eid>=sm.einfo.len: return closed
  ty=sm.einfo[eid].ty
  if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR: return closed
+ // An alias or a projected field cannot prove that the whole receiver closed.
+ if definite&&(source.b&1)!=0&&is_receiver_ident(w,eid): closed.low=1
  callback=0
  if invoked.b!=0 && invoked.b<(1<<63) && (invoked.b & (invoked.b-1))==0:
   callback=ctz(invoked.b)

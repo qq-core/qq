@@ -76,7 +76,10 @@ impl Walk<'_> {
         let mut low = closed.low;
         while low != 0 {
             let slot = low.trailing_zeros();
-            if stability::stable(self, slot as usize) { self.cur.must_close |= 1 << slot; }
+            // The receiver binding is immutable. Ordinary parameters need a separate stability proof.
+            if (slot == 0 && self.receiver()) || stability::stable(self, slot as usize) {
+                self.cur.must_close |= 1 << slot;
+            }
             low &= low - 1;
         }
         for &(slot, _) in self.origins.get(closed.high) {
@@ -109,6 +112,8 @@ impl Walk<'_> {
         let ty = self.c.ty_of(id);
         let mut closed = Closed::default();
         if !matches!(self.c.types.get(ty), Ty::Ptr { .. }) { return closed; }
+        // An alias or a projected field cannot prove that the whole receiver closed.
+        if definite && source.0 & 1 != 0 && self.receiver_ident(id) { closed.low = 1; }
         let callback = if invoked.0.is_power_of_two() && invoked.0 < 1 << 63 { invoked.0.trailing_zeros() } else { 0 };
         let mut wide = None;
         for (slot, arena) in self.origins.slots(source.0, source.1, source.5) {

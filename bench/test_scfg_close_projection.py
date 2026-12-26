@@ -278,6 +278,42 @@ def check(binary: Path, source_path: Path, columns: bool = False) -> tuple[tuple
 
 
 def replacements():
+    # Closing the whole receiver on every path leaves no conditional close at the caller.
+    owner = """struct Item: n uint
+Item.close(): n=0
+"""
+    receiver = owner + """release(p *Item): p.close()
+Item.finish(flag bool): release(self)
+wrap(p *Item,flag bool): p.finish(flag)
+f(flag bool):
+ x=Item{1}
+ wrap(&x,flag)
+"""
+    yield "forward_receiver", receiver, ()
+    yield "conditional_receiver", receiver.replace(": release(self)", ": if flag: release(self)"), (("E123", 8),)
+
+    yield "receiver_shadow", owner + """Item.finish(other *Item) { self *Item=other; self.close() }
+wrap(p,other *Item): p.finish(other)
+f(other *Item) uint:
+ x=Item{1}
+ wrap(&x,other)
+ x.n
+""", ()
+    yield "receiver_address", owner + "Item.finish(q *Item) { r=&self; *r=q; self.close() }\n", (("E114", 3),)
+
+    # A field operand may exit before the store, leaving the pointee closed.
+    literal = owner + """maybe(flag bool) ?uint: if flag: 3 else: none
+reset(p *Item,flag bool) ?bool { p.close(); *p=Item{3}; true }
+f(flag bool) uint:
+ x=Item{1}
+ _=reset(&x,flag)
+ x.n
+"""
+    yield "literal", literal, ()
+    yield "literal_exit", literal.replace("Item{3}", "Item{maybe(flag)?}"), (("E123", 8),)
+    alias = literal.replace("p.close(); *p", "q=p; p.close(); *q")
+    yield "literal_alias", alias, (("E123", 4), ("E123", 8), ("E130", 4))
+
     update = """import std/str
 struct Table: pool str.Buf
 Table.close() uses alloc: pool.close()
