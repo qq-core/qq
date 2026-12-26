@@ -479,15 +479,12 @@ pkg update_fnptr_sums(sm *Sema, sum *ScfgSum, targets const *safety_arena.FnPtrC
    if f.cap_n>0: captured=true
    if cl:
     if sm.globals.len>0 && (sum.store_n[fid]!=0 || sum.fns[fid].glob_p!=0 || sum.invoke_args[fid].len!=0 || (safety_util.fn_eff(f) & (EFF_MEM | EFF_STATE))!=0): out.glob_p=~0
-    for pi..t.b:
-     if slot_facts(sum,sum.fns[fid],pi+shift+1).invoke_p:
-      if pi+1>=63: sum.slots.record(&out.wide,pi+1,SLOT_INVOKE)
-      else: out.invoke_p|=slot_bit(pi+1)
    if !cl:
     sum.slots.merge(&sum.fnptr_sums[i].wide, sum.fns[fid].wide)
     _=merge_fn_sum(&out, sum.fns[fid])
    if sum.store_n[fid]>0 && _join_fnptr_stores(sum, ty, fid, shift, t.b): chg=true
   // A matching thunk contributes stores but does not close an open callback.
+  // A sparse invocation row would replace the open defaults for all high slots.
   if cl || !found:
    if sum.fnptr_sums[i].ret_b!=~0:
     gp=out.glob_p

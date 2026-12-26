@@ -303,14 +303,6 @@ fn update_indirect(c: &Checked, sum: &mut Summary, impls: &[(usize, Vec<FnId>)],
                 || !f.params[shift..].iter().zip(params).all(|(p, ty)| p.1 == *ty || (shift == 0 && c.types.fn_param_accepts(p.1, *ty))) { continue; }
             found = true;
             aliases |= captures;
-            if shift != 0 {
-                let target = sum.fns[fid.0 as usize];
-                for slot in 1..=params.len() {
-                    if !sum.slot_facts(target, slot + shift).invoke_p { continue; }
-                    if slot >= 63 { sum.slots.record(&mut out, slot as u32, INVOKE); }
-                    else { out.invoke_p |= 1u64 << slot; }
-                }
-            }
             if shift == 0 {
                 sum.slots.merge(&mut sum.fnptr[ti], sum.fns[fid.0 as usize]);
                 merge(&mut out, sum.fns[fid.0 as usize]);
@@ -340,8 +332,7 @@ fn update_indirect(c: &Checked, sum: &mut Summary, impls: &[(usize, Vec<FnId>)],
         }
         if shift != 0 {
             // A matching thunk contributes stores but does not close an open callback.
-            // Captures or external state may alias even a read-only argument.
-            let invoked = FnSummary { invoke_p: out.invoke_p, wide: out.wide, ..FnSummary::default() };
+            // A sparse invocation row would replace the open defaults for all high slots.
             let gm = if c.globals.is_empty() { 0 } else { u64::MAX };
             let overflow = params.len() >= 63;
             // Scalar globals can change without retaining an immutable argument.
@@ -353,10 +344,8 @@ fn update_indirect(c: &Checked, sum: &mut Summary, impls: &[(usize, Vec<FnId>)],
             let gp = if !found { u64::MAX }
                 else if !aliases && !retains && !overflow && scalar_globals && params.iter().all(readonly) { 0 }
                 else { gm };
-            out = FnSummary { glob_p: gp, glob_mut: gm, ret_all: overflow, glob_all: overflow && gp != 0, ..top() };
-            out.wide = invoked.wide;
-            out.invoke_p |= invoked.invoke_p;
-            sum.slots.merge(&mut out, invoked);
+            out = FnSummary { glob_p: gp, glob_mut: gm, ret_all: overflow, glob_all: overflow && gp != 0, wide: out.wide, ..top() };
+            // Captures or external state may alias even a read-only argument.
             if !aliases { clear_const_mut_params(c, params, &mut out); }
         } else if !found { out = unknown_fnptr_summary(c, params); }
         if (shift != 0 || !found) && !aliases && params.len() >= 64 && sum.fnptr[ti].wide == 0 {

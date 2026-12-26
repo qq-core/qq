@@ -6,6 +6,38 @@ fn checked(source: &str) -> (Checked, SourceMap) {
     checked_with_ffi_errors(source, 0)
 }
 
+#[test]
+fn open_closures_keep_high_slot_defaults() {
+    for (arity, captured) in [(63, false), (64, true), (64, false)] {
+        let mut params = vec!["uint"; 62];
+        params.push("Fn()");
+        let mut names: Vec<_> = (1..=62).map(|i| format!("p{i}")).collect();
+        names.push("invoke".into());
+        if arity == 64 {
+            params.push("const *uint");
+            names.push("tail".into());
+        }
+        let saved = if captured { "saved uint" } else { "" };
+        let read = if captured { "\n  _=saved" } else { "" };
+        let source = format!("bind(f Fn({})): _=f\nmake({saved}):\n bind(|{}| {{\n  invoke(){read}\n }})\n",
+            params.join(","), names.join(","));
+        let (c, sm) = checked(&source);
+        let facts = super::super::Facts::new(&c);
+        let sum = build_summaries(&c, &sm, &facts);
+        assert!(sum.converged);
+        let bind = c.fns.iter().find(|f| f.name == "bind").unwrap();
+        let cs = sum.fnptr[bind.params[0].1.0 as usize];
+        let callback = sum.slot_facts(cs, 63);
+        assert!(callback.ret_b && callback.mut_p && callback.invoke_p && !callback.glob_p,
+            "arity {arity}, captured {captured}: {callback:?}");
+        if arity == 64 {
+            let tail = sum.slot_facts(cs, 64);
+            assert!(tail.ret_b && tail.mut_p == captured && tail.invoke_p && !tail.glob_p,
+                "captured {captured}: {tail:?}");
+        }
+    }
+}
+
 fn checked_with_ffi_errors(source: &str, count: usize) -> (Checked, SourceMap) {
     let mut sm = SourceMap::new();
     let mut diags = DiagBag::default();
