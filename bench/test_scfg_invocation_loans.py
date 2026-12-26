@@ -180,6 +180,32 @@ f() uses alloc:
         body = f'  {owner}.push("hi")\n  _=x.len\n  break\n'
         yield replace(loop, name=f"iter_view_write_{owner}", code=header + body, expected=expected), sites
 
+    pointer = """import std/map
+import std/vec
+f(name str) bool uses alloc:
+ cals=vec.new<str>()
+ cals.push(name)
+ p=&cals
+ names=map.str_new()
+ for c in p: names.set(c,1)
+ names.has(name)
+"""
+    yield replace(loop, name="iter_pointer_table", code=pointer, expected="pass"), None
+    pointer_backing = """import std/vec
+import std/str
+f() uses alloc:
+ use b=str.buf_from("ok")
+ use cals=vec.new<str>()
+ cals.push(b.as_str())
+ p=&cals
+ for c in p:
+  b.push("hi")
+  _=c.len
+  break
+"""
+    yield replace(loop, name="iter_pointer_stale_backing", code=pointer_backing, expected="err:E130"), (
+        (10, 5), (6, 12), (9, 3))
+
     escape = fixtures["closure_2hop_local_escape_e122"]
     yield escape, ((5, 2), (5, 9), (5, 2))
     owner = ' use b = str.buf_from("hello")\n'
