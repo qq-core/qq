@@ -63,51 +63,54 @@ _reindex(li *sigs.LineIdx,lo,hi uint,inserted,out str) uses alloc:
 
 pkg changes(arr str,d *lsp_workspace.Document,active const *sigs.LineIdx,current bool,out *Buf) bool uses alloc:
  it=json.arr_iter(arr)
+ pending=it.next()
  first=true
- work=sigs.LineIdx{offs=vec.from(active.offs[..]) nlines=active.nlines}
- if !current: sigs.build_lines_into(d.text,&work)
+ work=sigs.LineIdx{}
  saved=Buf{}
  tail=Buf{}
- had_lone_cr=if d.original.len>0: _has_lone_cr(d.original.as_str()) else: false
- lone_cr=had_lone_cr
- while it.next() as change:
-  raw=json.obj_get(change,"text") else return false
+ lone_cr=false
+ while pending as change:
+  pending=it.next()
+  raw,r=json.obj_get_pair(change,"text","range") else return false
+  if raw.len==0: return false
   parser=json.parser(raw)
-  if r=json.obj_get(change,"range"):
-   if !first && lone_cr:
+  if r.len>0:
+   if lone_cr:
     normalize(out,&saved)
     // A prior edit may have joined CRLF and left an extra line start.
     // Rebuild even when normalization found no lone CR to save.
     sigs.build_lines_into(out.as_str(),&work)
-    lone_cr=false
    src=if first: d.text else: out.as_str()
-   lo,hi=_span(src,r,change,&work) else return false
+   lines=if first: lsp_workspace.lines_for(src,current,active,&work) else: &work
+   lo,hi=_span(src,r,change,lines) else return false
+   suffix=""
    if first || saved.len>0:
     base=if first: (if d.original.len>0: d.original.as_str() else: d.text) else: saved.as_str()
     out.clear()
     out.push(base[..lo])
-    repl_start=out.len
-    if !parser.parse_str(out) || out.len+base.len-hi>lsp_wire.MAX_BODY: return false
-    repl_end=out.len
-    out.push(base[hi..])
-    _reindex(&work,lo,hi,out.as_str()[repl_start..repl_end],out.as_str())
-    lone_cr=(first && had_lone_cr) || saved.len>0 || _has_lone_cr(out.as_str()[repl_start..repl_end])
-    saved.clear()
+    suffix=base[hi..]
    else:
     tail.clear()
     tail.push(out.as_str()[hi..])
     out.truncate(lo)
-    repl_start=out.len
-    if !parser.parse_str(out) || out.len+tail.len>lsp_wire.MAX_BODY: return false
-    repl_end=out.len
-    out.push_buf(&tail)
-    _reindex(&work,lo,hi,out.as_str()[repl_start..repl_end],out.as_str())
-    lone_cr=_has_lone_cr(out.as_str()[repl_start..repl_end])
+    suffix=tail.as_str()
+   if !parser.parse_str(out)||out.len+suffix.len>lsp_wire.MAX_BODY: return false
+   end=out.len
+   out.push(suffix)
+   // Only an intermediate edit needs an updated line index.
+   if pending!=none:
+    inserted=out.as_str()[lo..end]
+    lone_cr=(first&&d.original.len>0)||saved.len>0||_has_lone_cr(inserted)
+    if !lone_cr:
+     if first&&current: work=sigs.LineIdx{offs=vec.from(active.offs[..]) nlines=active.nlines}
+     _reindex(&work,lo,hi,inserted,out.as_str())
+   saved.clear()
   else:
    if json.obj_get(change,"rangeLength")!=none: return false
    out.clear()
    if !parser.parse_str(out): return false
-   lone_cr=_has_lone_cr(out.as_str())
-   sigs.build_lines_into(out.as_str(),&work)
+   if pending!=none:
+    lone_cr=_has_lone_cr(out.as_str())
+    if !lone_cr: sigs.build_lines_into(out.as_str(),&work)
   first=false
  !first && it.ok()
