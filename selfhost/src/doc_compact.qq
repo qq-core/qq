@@ -3,6 +3,9 @@ import ast.*;import cli_aux.*;import doc.*;import doc_symbol;import pool.*;impor
 
 const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
 const SIGNATURE_BYTES=800
+const PREVIEW_BYTES=320
+const FUNCTION_PREVIEW_BYTES=200
+const MIXED_BUDGET=1280
 const NAME_BUDGET=1510
 
 _listed(ctx const *Ctx,m Mod,dl Decl,phase uint) bool:
@@ -39,16 +42,34 @@ _name_cost(s str) uint:
   elif (b>='A'&&b<='Z')||b>=0x80: cost++
  cost
 
-_names(ctx const *Ctx,m Mod,body *Buf) uint uses alloc:
+_preview(sm *Sema,mi uint,shown *Vec<bool>,body *Buf) uses alloc mem:
+ ctx=sm.ctx
+ m=ctx.mods[mi]
+ use line=Buf{}
+ for phase in 1..3:
+  limit=if phase==1: FUNCTION_PREVIEW_BYTES else: PREVIEW_BYTES
+  for i..m.decl_n:
+   if body.len+6>limit: break
+   dl=ctx.decls[m.decl_s+i]
+   if !_listed(ctx,m,dl,phase): continue
+   line.clear()
+   if !doc.fmt_fn_decl(sm,mi,dl,&line,true)||body.len+line.len+3>limit: continue
+   body.push("  ")
+   body.push(line.as_str())
+   body.push_byte('\n')
+   shown[i]=true
+
+_names(ctx const *Ctx,m Mod,shown const []bool,budget uint,body *Buf) uint uses alloc:
  omitted=0; used=0
  for phase..3:
   for di..m.decl_n:
+   if shown[di]: continue
    dl=ctx.decls[m.decl_s+di]
    if !_listed(ctx,m,dl,phase): continue
    recv=if dl.kind==DK_FN: ctx.fndecls[dl.a].recv else: ""
    cost=1+_name_cost(dl.name)
    if recv.len>0: cost+=1+_name_cost(recv)
-   if used+cost>NAME_BUDGET: {omitted++;continue}
+   if used+cost>budget: {omitted++;continue}
    body.push(if used==0: "  " else: " ")
    if recv.len>0: {body.push(recv);body.push_byte('.')}
    body.push(dl.name)
@@ -69,10 +90,14 @@ _card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
   out.push(body.as_str())
   return
  body.clear()
- omitted=_names(sm.ctx,m,&body)
+ use shown=vec.filled<bool>(m.decl_n,false)
+ _preview(sm,mi,&shown,&body)
+ preview=body.len
+ budget=if preview>0: MIXED_BUDGET-preview else: NAME_BUDGET
+ omitted=_names(sm.ctx,m,shown[..],budget,&body)
  if omitted>0:
   body.push_byte('+'); body.push_u64(omitted); body.push(" more. ")
- else: body.push("Signatures via ")
+ else: body.push(if preview>0: "All signatures via " else: "Signatures via ")
  body.push("qq doc --compact --all ")
  body.push(if m.is_std: out.as_str()[label..label_end] else: "<file>")
  body.push_byte('\n')

@@ -179,15 +179,29 @@ def check(qq: Path, std: Path) -> None:
     cards = {lines[0]: lines[1:] for card in compact.stdout.strip().split("\n\n")
              if (lines := card.splitlines())}
     assert set(cards) == {"std/fs", "std/http", "std/cookies"}, compact.stdout
-    assert {"File", "open", "read_all", "write_all", "write_atomic", "File.read_into"} <= set(cards["std/fs"][0].split()), cards["std/fs"]
-    assert {"Req", "Server", "Conn", "connect_keepalive", "get_url", "serve_listen", "Conn.write_resp"} <= set(cards["std/http"][0].split()), cards["std/http"]
-    for mod in ("std/fs", "std/http"):
-        assert cards[mod][1:] == [f"Signatures via qq doc --compact --all {mod}"], cards[mod]
-    assert any("(" in line for line in cards["std/cookies"]), cards["std/cookies"]
-
-    compact_all = run(qq, std, "doc", "--compact", "--all", "std/http")
-    assert compact_all.returncode == 0 and "qq doc --compact --all" not in compact_all.stdout, compact_all
-    assert "Conn.write_resp(" in compact_all.stdout and "Req.body()" in compact_all.stdout
+    required_signatures = {
+        "std/fs": ("open(path str) File!open uses io", "MmapRo.len() uint"),
+        "std/http": ("should_keep_alive(req const *Req) bool", "Resp.body() str"),
+    }
+    for mod, signatures in required_signatures.items():
+        *previews, names, tail = cards[mod]
+        assert all("  " + signature in previews for signature in signatures), cards[mod]
+        assert all(signature.split("(")[0] not in names.split() for signature in signatures), cards[mod]
+        assert tail.endswith(f"qq doc --compact --all {mod}"), cards[mod]
+        full = run(qq, std, "doc", "--compact", "--all", mod)
+        assert full.returncode == 0 and "qq doc --compact --all" not in full.stdout, full
+        assert set(previews) <= set(full.stdout.splitlines()), (previews, full)
+        omitted = len(full.stdout.splitlines()) - 1 - len(previews) - len(names.split())
+        assert tail == f"+{omitted} more. qq doc --compact --all {mod}", (tail, full)
+        if mod == "std/http":
+            assert "Conn.write_resp(" in full.stdout and "Req.body()" in full.stdout, full
+    assert {
+        "File", "read_all", "write_all", "write_atomic", "File.read_into",
+    } <= set(cards["std/fs"][-2].split()), cards["std/fs"]
+    assert {
+        "Req", "Server", "Conn", "connect_keepalive", "get_url", "serve_listen",
+    } <= set(cards["std/http"][-2].split()), cards["std/http"]
+    assert cards["std/cookies"][-1].startswith("  Reader.next("), cards["std/cookies"]
 
     module_args = tuple(f"std/{path.stem}" for path in sorted(std.glob("*.qq")))
     compact_std = run(qq, std, "doc", "--compact", *module_args)
@@ -236,9 +250,14 @@ def check(qq: Path, std: Path) -> None:
         check_declarations(qq, root)
         local = root / "nested dir" / "local.qq"
         local.parent.mkdir()
-        local.write_text("".join(f"item_{i}(input uint) uint: input\n" for i in range(40)), encoding="utf-8")
+        args = ", ".join(f"argument_{i} uint" for i in range(70))
+        long_fn = f"long_fn({args}) uint: argument_0\n"
+        small_fns = "".join(f"item_{i}(input str) uint: input.len\n" for i in range(40))
+        local.write_text(long_fn + small_fns, encoding="utf-8")
         local_doc = run(qq, std, "doc", "--compact", str(local))
         assert local_doc.returncode == 0 and "qq doc --compact --all <file>" in local_doc.stdout, local_doc
+        assert "\n  item_0(input str) uint\n" in local_doc.stdout, local_doc
+        assert "long_fn(" not in local_doc.stdout and " long_fn " in local_doc.stdout, local_doc
         grouped = root / "grouped.qq"
         grouped.write_text(
             'extern "c_make" make() (OwnedFn() uint, uint)\n'
