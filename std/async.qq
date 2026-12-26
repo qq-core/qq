@@ -15,10 +15,18 @@ struct Step: state uint, fd int, events,wake_ns uint
 
 Step._valid_io() bool: fd>=0&&(events&_IO_MASK)!=0
 
+PENDING_IO_TIMER=4
+
 /// Yield to the runtime and request another poll on the next turn.
 ready() Step: Step{state=READY fd=-1}
 /// Finish the task so the runtime stops polling it.
 done() Step: Step{state=DONE fd=-1}
+/// Request one poll when fd is readable or the absolute `clock_ns()` deadline elapses.
+/// A negative descriptor ends the task.
+wait_read_until(fd int,deadline_ns uint) Step: Step{=fd state=PENDING_IO_TIMER events=net.POLL_IN wake_ns=deadline_ns}
+/// Request one poll when fd is writable or the absolute `clock_ns()` deadline elapses.
+/// A negative descriptor ends the task.
+wait_write_until(fd int,deadline_ns uint) Step: Step{=fd state=PENDING_IO_TIMER events=net.POLL_OUT wake_ns=deadline_ns}
 /// Request a poll when fd is readable. A negative descriptor ends the task.
 wait_read(fd int) Step: Step{=fd state=PENDING_IO events=net.POLL_IN}
 /// Request a poll when fd is writable. A negative descriptor ends the task.
@@ -152,7 +160,9 @@ Runtime<T>.spawn(task T) TaskId uses alloc:
  TaskId{=_origin _slot=id =_gen}
 
 Runtime<T>._enqueue(id uint) uses alloc:
- _slots[id].step=Step{state=READY wake_ns=_turn}
+ // A ready slot uses only its state and turn.
+ slot=_slots.ref_mut(id)
+ slot.step.state=READY;slot.step.wake_ns=_turn
  _push(&_ready,&_slots,id)
 
 Runtime<T>._finish(id uint):
@@ -160,7 +170,9 @@ Runtime<T>._finish(id uint):
  if state==READY: _remove(&_ready,&_slots,id)
  elif state==PENDING_TIMER: _remove(&_timers,&_slots,id)
  elif state==PENDING_IO: _poller.remove(id)
- _slots[id].step=done()
+ elif state==PENDING_IO_TIMER:
+  _poller.remove(id);_remove(&_timers,&_slots,id)
+ _slots[id].step.state=DONE
  _slots[id].gen=0
  _slots[id].link=_free
  _free=id
@@ -188,15 +200,18 @@ Runtime<T>._poll_one(id,gen uint,owned ?T) uses alloc io net sync:
  task=owned else { assert(false); return }
  ns=task.poll(Turn<T>{_rt=self _id=TaskId{=_origin _slot=id _gen=gen}})
  if _slots[id].gen!=gen: return
- if ns.state>=DONE||(ns.state==PENDING_IO&&!ns._valid_io()):
+ state=ns.state
+ if (state>=DONE&&state!=PENDING_IO_TIMER)||((state==PENDING_IO||state==PENDING_IO_TIMER)&&!ns._valid_io()):
   _finish(id)
   return
  _slots[id].task.set(task)
- if ns.state==READY: _enqueue(id)
+ if state==READY: _enqueue(id)
  else:
   _slots[id].step=ns
-  if ns.state==PENDING_IO: _poller.set(id,ns.fd,ns.events)
-  else: _push(&_timers,&_slots,id)
+  if state==PENDING_IO: _poller.set(id,ns.fd,ns.events)
+  else:
+   if state==PENDING_IO_TIMER: _poller.set(id,ns.fd,ns.events)
+   _push(&_timers,&_slots,id)
 
 Runtime<T>._wake()!net uses alloc io net sync:
  timeout int=if _ready.len!=0:0 else:-1
@@ -211,12 +226,14 @@ Runtime<T>._wake()!net uses alloc io net sync:
  n=_poller.wait(timeout,true)?
  for i..n:
   id=_poller.ready(i); _poller.remove(id)
+  if _timers.len!=0&&_slots[id].step.state==PENDING_IO_TIMER: _remove(&_timers,&_slots,id)
   _enqueue(id)
  if _timers.len!=0:
   now=clock_ns()
   while _timers.len!=0:
    id=_timers[0]
    if _slots[id].step.wake_ns>now: break
+   if _slots[id].step.state==PENDING_IO_TIMER: _poller.remove(id)
    _remove(&_timers,&_slots,id)
    _enqueue(id)
 
@@ -229,7 +246,7 @@ Runtime<T>.run()!net uses alloc io net sync:
    id=_ready[0]
    if _slots[id].step.wake_ns!=through: break
    _remove(&_ready,&_slots,id)
-   _slots[id].step=done()
+   _slots[id].step.state=DONE
    gen=_slots[id].gen
    owned=_slots[id].task.replace(none)
    _poll_one(id,gen,owned)

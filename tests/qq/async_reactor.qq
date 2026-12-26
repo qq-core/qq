@@ -117,3 +117,66 @@ test "a foreign handle cannot cancel a task and a reused slot waits for the next
  rt.cancel(foreign); rt.cancel(hole)
  rt.run()?
  assert(log.as_ref().load()==123&&log.strong_count()==1)
+
+_make_readable(w *Waker) uses alloc io net sync:
+ woke=w.wake();assert(woke)
+ poller=net.poller();poller.add(w.fd(),net.POLL_IN)
+ n=poller.wait(1000) !net {assert(false);0}
+ assert(n==1&&(poller.revents(0)&net.POLL_IN)!=0)
+
+struct _Deadline: polls par.Shared<sync.Atomic>,step Step,delayed par.SharedLock<Waker>,wake_on_expiry bool
+
+_Deadline.poll(_ Turn<_Deadline>) Step uses alloc io net sync:
+ n=polls.as_ref().inc()
+ if n==0: return step
+ if n==1&&wake_on_expiry:
+  g=delayed.lock();_make_readable(g.as_mut())
+  // Force another reactor wait after the timed-out descriptor becomes readable.
+  return ready()
+ done()
+
+test "async I/O readiness and deadlines each schedule one poll":
+ far=0xffff_ffff_ffff_ffff
+ readable=waker()?;idle=waker()?
+ _make_readable(&readable)
+ idle_fd=idle.fd();delayed=par.shared_lock(idle)
+ ln=net.listen("127.0.0.1",0)?;client=net.connect("127.0.0.1",ln.port()?)?;peer=ln.accept()?
+ ready_count=par.shared(sync.atomic(0));timeout_count=par.shared(sync.atomic(0));both_count=par.shared(sync.atomic(0))
+ write_count=par.shared(sync.atomic(0));bad_count=par.shared(sync.atomic(0))
+ rt=runtime<_Deadline>()
+ _=rt.spawn(_Deadline{polls=ready_count.clone() step=wait_read_until(readable.fd(),far) delayed=delayed.clone()})
+ _=rt.spawn(_Deadline{polls=timeout_count.clone() step=wait_read_until(idle_fd,0) delayed=delayed.clone() wake_on_expiry=true})
+ _=rt.spawn(_Deadline{polls=both_count.clone() step=wait_read_until(readable.fd(),0) delayed=delayed.clone()})
+ _=rt.spawn(_Deadline{polls=write_count.clone() step=wait_write_until(client.fd,far) delayed=delayed.clone()})
+ _=rt.spawn(_Deadline{polls=bad_count.clone() step=wait_read_until(-1,0) delayed=delayed.clone()})
+ rt.run()?
+ assert(client.open&&peer.open)
+ assert(ready_count.as_ref().load()==2&&timeout_count.as_ref().load()==3&&both_count.as_ref().load()==2)
+ assert(write_count.as_ref().load()==2&&bad_count.as_ref().load()==1&&rt.active_count()==0)
+
+struct _CancelDeadline:
+ polls par.Shared<sync.Atomic>
+ step Step
+ target ?TaskId
+ wake par.SharedLock<Waker>
+ armed bool
+
+_CancelDeadline.poll(turn Turn<_CancelDeadline>) Step uses alloc io net sync:
+ if id=target:
+  if !armed {armed=true;return ready()}
+  turn.cancel(id)
+  g=wake.lock();_make_readable(g.as_mut());g.close()
+  _=turn.spawn(_CancelDeadline{polls=polls.clone() step=done() wake=wake.clone()})
+  return done()
+ _=polls.as_ref().inc()
+ step
+
+test "canceling an async I/O deadline allows its slot to be reused":
+ w=waker()?;fd=w.fd();wake=par.shared_lock(w)
+ canceled=par.shared(sync.atomic(0));reused=par.shared(sync.atomic(0))
+ rt=runtime<_CancelDeadline>()
+ id=rt.spawn(_CancelDeadline{polls=canceled.clone() step=wait_read_until(fd,0xffff_ffff_ffff_ffff) wake=wake.clone()})
+ _=rt.spawn(_CancelDeadline{polls=reused.clone() step=done() target=id wake=wake.clone()})
+ rt.run()?
+ assert(canceled.as_ref().load()==1&&canceled.strong_count()==1)
+ assert(reused.as_ref().load()==1&&reused.strong_count()==1&&rt.active_count()==0)
