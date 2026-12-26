@@ -335,6 +335,16 @@ def check_signatures(c):
         assert item["parameters"] == [{"label": "task F"}], item
         assert item["label"] == f"run<F>(task F) {tail}", item
         assert item["label"] in c.hover(4, line.index(f"run({arg})"))
+
+    head = '/// Add two numbers.\nadd(a,b uint) uint: a+b\nmain():\n _="🦦"; _='
+    for version, callee in enumerate(("((add))", "(add // Ignore this (\n )"), 7):
+        source = head + callee + "(3,4)\n"
+        assert not c.edit("Change", source, version)
+        row = source.splitlines()[-1]
+        line_no = len(source.splitlines()) - 1
+        hit = c.at("signatureHelp", line_no, units(row[:row.rindex("4")]))
+        assert hit and hit["signatures"] == [outer] and hit.get("activeParameter") == 1, hit
+        assert c.at("signatureHelp", line_no, units(row)) is None
     assert not c.edit("Close")
 
 

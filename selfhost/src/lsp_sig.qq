@@ -2,6 +2,17 @@
 import ast.*
 import tys.*
 
+// Grouping leaves the inner expression as the callee. Skip its closing tokens.
+_after_group(src str,at,off uint) uint:
+ while at<off:
+  b=src[at]
+  if b==')'||str.is_space(b): at++
+  elif b=='/'&&off-at>=2&&src[at+1]=='/':
+   eol=str.index_of_byte(src[at+2..off],'\n') else return off
+   at+=eol+3
+  else: break
+ at
+
 // Select the innermost call whose argument list contains the cursor.
 _call(ctx const *Ctx,m Mod,off uint) ?uint:
  src=ctx.files[m.file].src
@@ -15,7 +26,8 @@ _call(ctx const *Ctx,m Mod,off uint) ?uint:
   pos=suggest.name_start(ctx,*cal) else continue
   if pos>=off||pos<start||cal.s.len>=off-pos: continue
   open=pos+cal.s.len
-  if e.c>0&&src[open]=='<':
+  if src[open]!='(': open=_after_group(src,open,off)
+  if e.c>0&&open<off&&src[open]=='<':
    while open<off&&!(src[open]=='('&&str.ends_with(str.trim_right(src[pos..open]),">")): open++
   if open>=off||src[open]!='(': continue
   if e.end==0:
