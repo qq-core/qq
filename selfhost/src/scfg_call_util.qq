@@ -142,7 +142,8 @@ pkg mutate_incoming_fields(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, 
   has_sel=false
   for di..st.deps.len:
    d=st.deps[di]
-   if dep_physical(d) && (d.place==k || (!exact && key_root_only(d.place)==ro)) { has_sel=true; break }
+   // A stored sibling does not select a new receiver.
+   if dep_physical(d)&&(d.place==k||(!exact&&d.place==ro)) {has_sel=true;break}
   if has_sel: continue
   for fi..lim:
    fk=compose_field_key(k, fi)

@@ -23,6 +23,17 @@ f(ctx *Ctx,i uint) uint uses alloc mem:
     flat = head.replace("struct Inner: n uint, text str\nstruct Row: inner Inner", "struct Row: n uint, text str")
     flat = flat.replace('Row{Inner{7,"next"}}', 'Row{7,"next"}')
     yield "flat_snapshot", flat + " row=ctx.rows[i]\n" + body.replace(".inner", ""), []
+    receiver = """import std/vec
+struct Row: values vec.Vec<uint>, label str
+append(r *Row) uses alloc: r.values.push(7)
+Row.update() uses alloc: append(self)
+run(r,other *Row,x str) uses alloc mem:
+ p=r.values.as_slice()
+"""
+    stale = " r.label=x\n r.update()\n _=p[0]\n"
+    yield "receiver_sibling", receiver + stale, [("E130", 9, 4)]
+    rebound = " q=r\n q.label=x\n q=other\n q.update()\n _=p[0]\n"
+    yield "receiver_rebound", receiver + rebound, []
     yield "retained_view", """import std/vec
 struct Row: n uint, values []uint
 f() uint uses alloc mem:
