@@ -1,0 +1,11 @@
+import cgen.*
+
+/// Keep the guest would-block status independent of host errno values.
+pkg emit(g *CGen) uses alloc mem:
+ w(g, r"static inline int64_t qq_fd_result(ssize_t r) {
+#ifndef _WIN32
+ if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -11;
+#endif
+ return (int64_t)r;
+}
+")

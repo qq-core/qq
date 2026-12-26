@@ -172,8 +172,8 @@ pkg retry(a *Asm, nr uint) uses alloc:
 _emit_sys_leaf(a *Asm, nr uint) uint:
  p = a.pos(); a.srli(T0, A0, 31); a.bcc(BR_EQ, T0, ZERO, 3); a.li(A0, -1 as uint); a.ret()
  if nr == SYS_LSEEK { a.li(T0, 2); a.bcc(BR_GEU, T0, A2, 3); a.li(A0, -1 as uint); a.ret() }
- if nr in SYS_READ,SYS_WRITE,SYS_PREAD64,SYS_PWRITE64,SYS_FSYNC,SYS_FDATASYNC,SYS_FTRUNCATE: retry(a, nr)
- else: syscall(a, nr)
+ if nr in SYS_READ, SYS_WRITE { rv64_fd.emit(a, nr); return p }
+ if nr in SYS_PREAD64,SYS_PWRITE64,SYS_FSYNC,SYS_FDATASYNC,SYS_FTRUNCATE { retry(a, nr) } else: syscall(a, nr)
  _norm_err(a); a.ret(); p
 
 _emit_alloc(a *Asm, oom_pos uint) uint:

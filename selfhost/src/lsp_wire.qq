@@ -25,7 +25,7 @@ Reader.fill(hint uint) bool uses io alloc mem:
   r = read_fd(0, (buf.ptr as uint + buf.len) as *byte, want)
   if r > 0 { buf.len += r as uint; return true }
   if r == 0: return false
-  if r == -4 || (r == -1 && tries < _IO_RETRIES) { tries++; continue }
+  if r == -4 || ((r == -1 || r == -11) && tries < _IO_RETRIES) { tries++; continue }
   return false
  false
 

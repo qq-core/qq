@@ -1,0 +1,46 @@
+import std/net
+
+test "nonblocking read distinguishes wouldblock, data and EOF":
+ use listener=net.listen("127.0.0.1",0)?
+ writer=net.connect("127.0.0.1",listener.port()?)?
+ use reader=listener.accept()?
+ buf byte[1]=['x']
+ blocking_guard=false
+ _=reader.try_read_into(buf[..]) !net {blocking_guard=true;0} !wouldblock {assert(false);0}
+ assert(blocking_guard&&buf[0]=='x')
+ reader.set_nonblock(true)?
+ idle=false
+ _=reader.try_read_into(buf[..]) !wouldblock {idle=true;0} !net {assert(false);0}
+ assert(idle&&buf[0]=='x'&&reader.open&&reader.nonblock)
+ legacy=false
+ _=reader.read_into(buf[..]) !net {legacy=true;0}
+ assert(legacy&&buf[0]=='x'&&reader.open&&reader.nonblock)
+ assert(reader.try_read_into(buf[..0])?==0)
+ assert(writer.write_str("q")?==1&&reader.poll_read(1000))
+ assert(reader.try_read_into(buf[..])?==1&&buf[0]=='q')
+ writer.close()
+ assert(reader.poll_read(1000)&&reader.try_read_into(buf[..])?==0)
+ bad=net.TcpStream{fd=0x7fff_ffff nonblock=true open=true}
+ failed=false
+ _=bad.try_read_into(buf[..]) !net {failed=true;0} !wouldblock {assert(false);0}
+ assert(failed)
+ failed=false
+ _=bad.try_write_some("x") !net {failed=true;0} !wouldblock {assert(false);0}
+ assert(failed)
+ bad.close()
+
+test "nonblocking write reports send-buffer backpressure":
+ use listener=net.listen("127.0.0.1",0)?
+ use writer=net.connect("127.0.0.1",listener.port()?)?
+ use reader=listener.accept()?
+ assert(reader.open)
+ writer.set_nonblock(true)?
+ assert(writer.try_write_some("")?==0)
+ chunk byte[65_536]
+ sent=0
+ blocked=false
+ for _..1024:
+  n=writer.try_write_some(chunk[..] as str) !wouldblock {blocked=true;break} !net {assert(false);break}
+  assert(n>0&&n<=chunk.len)
+  sent+=n
+ assert(blocked&&sent>0&&writer.open&&writer.nonblock)

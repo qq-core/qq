@@ -406,16 +406,20 @@ main() int uses io mem net:
  if trust { read_fd(0,&b[0],7) }!=2: return 1
  if trust { write_fd(1,"hello".ptr,5) }!=3: return 2
  if trust { read_fd(0,&b[0],1) }!=0: return 3
- if trust { write_fd(1,"no".ptr,2) }!=-1: return 4
- if close_fd(0)!=-1: return 5
- if tcp_accept(3)!=4: return 6
+ if trust { read_fd(0,&b[0],4) }!=-11: return 4
+ if trust { write_fd(1,"no".ptr,2) }!=-11: return 5
+ if trust { read_fd(0,&b[0],3) }!=-1: return 6
+ if trust { write_fd(1,"err".ptr,3) }!=-1: return 7
+ if close_fd(0)!=-1: return 8
+ if tcp_accept(3)!=4: return 9
  0
 ''')
     build_target(qq, target, src, binary)
     # syscall, descriptor, transfer size, result
     plan = [
         (63, 0, 7, -4), (63, 0, 7, 2), (64, 1, 5, -4), (64, 1, 5, 3),
-        (63, 0, 1, 0), (64, 1, 2, -11), (57, 0, 0, -4),
+        (63, 0, 1, 0), (63, 0, 4, -11), (64, 1, 2, -11),
+        (63, 0, 3, -9), (64, 1, 3, -32), (57, 0, 0, -4),
         (242, 3, 0, -4), (242, 3, 0, 4),  # accept4 must retry on the same listener
         (208, 4, 0, 0),  # TCP_NODELAY on the accepted socket
     ]

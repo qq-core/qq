@@ -147,8 +147,12 @@ _emit_sys_leaf(a *Asm, nr uint) uint:
  p = a.pos()
  if nr != SYS_GETPID { a.lsr_imm(9, 0, 31); a.cbz(9, 3); a.movn(0, 0, 0); a.ret() }
  if nr == SYS_LSEEK { a.cmp_imm(2, 2); a.b_cc(CC_LS, 3); a.movn(0, 0, 0); a.ret() }
- if nr in SYS_READ,SYS_WRITE,SYS_PREAD64,SYS_PWRITE64,SYS_FSYNC,SYS_FDATASYNC,SYS_FTRUNCATE: retry(a, nr)
- else: svc(a, nr) // Never retry close.
+ if nr in SYS_READ, SYS_WRITE:
+  a.mov_reg(9, 0); lp = a.pos(); a.mov_reg(0, 9); svc(a, nr)
+  a.adds_imm(31, 0, 4095); failed = a.reserve(); a.ret(); a.patch_cc_here(failed, CC_HS)
+  a.adds_imm(31, 0, 4); a.b_cc(CC_EQ, (lp as int) - (a.pos() as int))
+  a.adds_imm(31, 0, 11); a.movn(9, 0, 0); a.csel(0, 0, 9, CC_EQ); a.ret(); return p
+ if nr in SYS_PREAD64,SYS_PWRITE64,SYS_FSYNC,SYS_FDATASYNC,SYS_FTRUNCATE { retry(a, nr) } else: svc(a, nr) // Never retry close.
  norm_err(a); a.ret(); p
 
 _emit_sys_random(a *Asm) uint:

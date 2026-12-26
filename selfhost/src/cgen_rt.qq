@@ -77,9 +77,9 @@ pkg emit_write_fd(g *CGen, library bool) uses alloc mem:
  // A socket can become a file on reuse, so ENOTSOCK clears its hint.
  if library: w(g, "#if !defined(SO_NOSIGPIPE) && defined(MSG_NOSIGNAL)\n")
  else: w(g, "#if defined(__linux__) && defined(MSG_NOSIGNAL)\nstruct hint{unsigned key;int sock;};static _Thread_local struct hint hints[8];struct hint *h=&hints[fd%8];unsigned key=(unsigned)fd+1;\nif(h->key!=key){h->key=key;h->sock=0;}else if(!h->sock){struct stat st;h->sock=!fstat((int)fd,&st)&&S_ISSOCK(st.st_mode)?1:-1;}\nif(h->sock>0){\n")
- w(g, "do{r=send((int)fd,p,(size_t)n,MSG_NOSIGNAL);}while(r<0&&errno==EINTR);if(r>=0||errno!=ENOTSOCK)return(int64_t)r;\n")
+ w(g, "do{r=send((int)fd,p,(size_t)n,MSG_NOSIGNAL);}while(r<0&&errno==EINTR);if(r>=0||errno!=ENOTSOCK)return qq_fd_result(r);\n")
  if !library: w(g, "h->sock=-1;}\n")
- w(g, "#endif\ndo{r=write((int)fd,p,(size_t)n);}while(r<0&&errno==EINTR);return(int64_t)r;}\n")
+ w(g, "#endif\ndo{r=write((int)fd,p,(size_t)n);}while(r<0&&errno==EINTR);return qq_fd_result(r);}\n")
 
 emit_sync_net(g *CGen, library bool) uses alloc mem:
  sig = !library && has(g, BI_SIGNAL_INSTALL)

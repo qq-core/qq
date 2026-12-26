@@ -1,0 +1,12 @@
+/// Return Linux RV64 descriptor transfers and keep would-block distinct from other errors.
+import rv_common.*
+import rv64_rt: syscall
+
+pkg emit(a *Asm, nr uint) uses alloc:
+ a.mv(T1, A0); lp = a.pos(); syscall(a, nr)
+ a.li(T0, -4095 as uint); a.bcc(BR_GEU, A0, T0, 2); a.ret()
+ a.li(T0, -4 as uint); failed = a.b_fwd(BR_NE, A0, T0)
+ a.mv(A0, T1); a.j_pos(lp)
+ a.patch_j_here(failed)
+ a.li(T0, -11 as uint); would_block = a.b_fwd(BR_EQ, A0, T0)
+ a.li(A0, -1 as uint); a.patch_j_here(would_block); a.ret()

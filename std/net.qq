@@ -9,6 +9,8 @@ const DEFAULT_IO_TIMEOUT_MS=30_000
 /// Largest caller-selected network phase budget (24 hours).
 const MAX_IO_TIMEOUT_MS=86_400_000
 const _UMAX=0xffff_ffff_ffff_ffff
+// read_fd and write_fd use the same would-block result on socket backends.
+const _FD_WOULD_BLOCK=-11
 
 _has_nul(s str) bool:
  for c in s: if c==0: return true
@@ -34,26 +36,50 @@ _connect(host str,port uint,write_first bool,timeout_ms int) TcpStream!net uses 
  fd>=0 else net
  TcpStream{=fd open=true}
 
-/// Reads up to `n` bytes and returns the count, including zero at EOF.
-TcpStream.read(buf *byte,n uint) uint!net uses io mem:
+TcpStream._read_once(buf *byte,n uint) int!net uses io mem:
  open&&fd>=0 else net
  if n==0: return 0
  r=read_fd(fd as uint,buf,n)
- r>=0&&(r as uint)<=n else net
+ r==_FD_WOULD_BLOCK||(r>=0&&(r as uint)<=n) else net
+ r
+
+/// Reads up to `n` bytes and returns the count, including zero at EOF.
+TcpStream.read(buf *byte,n uint) uint!net uses io mem:
+ r=_read_once(buf,n)?
+ r>=0 else net
  r as uint
 
 /// Reads up to buf.len bytes. Zero means EOF or an empty buffer.
 TcpStream.read_into(buf bytes) uint!net uses io: trust { read(buf.ptr,buf.len)? }
 
+/// Reads from a stream configured with `set_nonblock(true)`.
+/// Returns `wouldblock` when a read would wait. Zero means EOF or an empty buffer.
+TcpStream.try_read_into(buf bytes) uint!net|wouldblock uses io:
+ nonblock else net
+ r=trust { _read_once(buf.ptr,buf.len)? }
+ r>=0 else wouldblock
+ r as uint
+
 /// Fills the buffer under the default 30-second deadline, or fails with `eof` on an early close.
 TcpStream.read_exact(buf bytes)!net|eof uses io net: read_exact_timeout(buf,DEFAULT_IO_TIMEOUT_MS)?
 
-/// Writes up to `n` bytes and returns the count, which can be short.
-TcpStream.write(buf const *byte,n uint) uint!net uses io mem:
+TcpStream._write_once(buf const *byte,n uint) int!net uses io mem:
  open&&fd>=0 else net
  if n==0: return 0
  r=write_fd(fd as uint,buf,n)
- r>=0&&(r as uint)<=n else net
+ r==_FD_WOULD_BLOCK||(r>=0&&(r as uint)<=n) else net
+ r
+
+/// Writes up to `n` bytes and returns the count, which can be short.
+TcpStream.write(buf const *byte,n uint) uint!net uses io mem:
+ r=_write_once(buf,n)?
+ r>=0 else net
+ r as uint
+
+TcpStream._try_write(buf const *byte,n uint) uint!net|wouldblock uses io mem:
+ nonblock else net
+ r=_write_once(buf,n)?
+ r>=0 else wouldblock
  r as uint
 
 /// Sends all `n` bytes under the default 30-second deadline.
@@ -63,6 +89,10 @@ _clamp_ms(ms int) int: if ms<0: -1 elif ms>0x7fff_ffff: 0x7fff_ffff else: ms
 
 /// Writes up to `s.len` bytes and returns the count. Empty input returns zero on an open stream.
 TcpStream.write_some(s str) uint!net uses io: trust { write(s.ptr,s.len)? }
+
+/// Writes up to `s.len` bytes to a stream configured with `set_nonblock(true)`.
+/// Returns `wouldblock` when a write would wait. Empty input returns zero on an open stream.
+TcpStream.try_write_some(s str) uint!net|wouldblock uses io: trust { _try_write(s.ptr,s.len)? }
 
 /// Sends the full string under the default 30-second deadline and returns its byte length.
 TcpStream.write_str(s str) uint!net uses io net: write_str_timeout(s,DEFAULT_IO_TIMEOUT_MS)?
@@ -118,10 +148,10 @@ pkg TcpStream.read_after_poll(buf bytes,deadline_ns,ready uint,exact bool=false)
   rv=if ready!=0: ready else: poll_events(POLL_IN,rm) !net { _reset(); fail net }
   ready=0
   if rv==0 { _reset(); fail net }
-  r=read_into(buf) !net {
+  r=try_read_into(buf) !wouldblock {
    if (rv&(POLL_ERR|POLL_HUP))!=0 { _reset(); fail net }
    continue
-  }
+  } !net { _reset(); fail net }
   off+=r
   if !exact||r==0||r==buf.len: break
   buf=buf[r..]
@@ -147,10 +177,7 @@ TcpStream.write_all_deadline(buf const *byte,n uint,deadline_ns uint)!net uses i
   rm=deadline_remaining(deadline_ns); if rm==0 { _reset(); fail net }
   rv=poll_events(POLL_OUT,rm) !net { _reset(); fail net }
   if rv==0||(rv&(POLL_ERR|POLL_HUP))!=0 { _reset(); fail net }
-  w=write(((buf as uint)+off) as const *byte,n-off) !net {
-   if (rv&(POLL_ERR|POLL_HUP))!=0 { _reset(); fail net }
-   continue
-  }
+  w=_try_write(((buf as uint)+off) as const *byte,n-off) !wouldblock { continue } !net { _reset(); fail net }
   if w==0 { _reset(); fail net }
   off+=w
  if restore: set_nonblock(false) !net { _reset(); fail net }

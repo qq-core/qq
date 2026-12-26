@@ -37,6 +37,12 @@ io(a *Asm, ws *Vec<str>, name str) uint uses alloc:
  if ws.len == 0: return ast.NO
  j_file = _untag(a)
  a.xor32(R9, R9); _ws(a, ws, name); a.movsx32(RAX, RAX)
+ if name in "send", "recv":
+  a.cmp_i(RAX, -1); ok = a.jcc_rel32(CC_NE)
+  _ws(a, ws, "WSAGetLastError"); a.mov_rr32(RAX, RAX)
+  a.cmp_i(RAX, 10035) // WSAEWOULDBLOCK
+  a.mov_ri64(RAX, U64_MAX); a.mov_ri64(RCX, -11 as uint); a.cmovcc(CC_E, RAX, RCX)
+  a.patch_here(ok)
  j_done = a.jmp_rel32()
  a.patch_here(j_file)
  j_done

@@ -130,7 +130,13 @@ _leaf_sys(a *Asm, n uint) uint:
  if n != _SYS_GETPID { a.cmp_i(RDI, 0x7fffffff); ok = a.jcc_rel32(CC_BE); a.mov_ri64(RAX, U64_MAX); a.ret_(); a.patch_here(ok) }
  if n == _SYS_LSEEK { a.cmp_i(RDX, 2); ok = a.jcc_rel32(CC_BE); a.mov_ri64(RAX, U64_MAX); a.ret_(); a.patch_here(ok) }
  retry = a.pos(); sys(a, n)
- if n in _SYS_READ,SYS_WRITE,_SYS_PREAD64,_SYS_PWRITE64,_SYS_FSYNC,_SYS_FDATASYNC,_SYS_FTRUNCATE { a.cmp_i(RAX, -4); a.jcc_pos(CC_E, retry) }
+ if n in _SYS_READ, SYS_WRITE:
+  a.cmp_i(RAX, -4095); failed = a.jcc_rel32(CC_AE)
+  done = a.pos(); a.ret_(); a.patch_here(failed)
+  a.cmp_i(RAX, -4); a.jcc_pos(CC_E, retry)
+  a.cmp_i(RAX, -11); a.jcc_pos(CC_E, done)
+  a.mov_ri64(RAX, U64_MAX); a.ret_(); return p
+ if n in _SYS_PREAD64,_SYS_PWRITE64,_SYS_FSYNC,_SYS_FDATASYNC,_SYS_FTRUNCATE { a.cmp_i(RAX, -4); a.jcc_pos(CC_E, retry) }
  norm_sys(a, false); a.ret_(); p
 
 emit_start(a *Asm, main_pos, argc_off, used uint, need_cap, has_trap bool) uint uses alloc:

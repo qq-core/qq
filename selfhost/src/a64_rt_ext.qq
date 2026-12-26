@@ -61,10 +61,14 @@ pkg emit_fd(a *Asm, imps *Vec<str>, sym str) uint uses alloc:
  call_imp(a, imps, sym)
  if sym in "_fsync", "_ftruncate": a.sxtw(0, 0)
  ok = a.reserve()
- cmp_eintr(a, imps)
+ cmp_eintr(a, imps); failed = a.reserve()
  a.ldp_off(0, 1, SP, 16); a.ldp_off(2, 3, SP, 32)
- a.b_cc(CC_EQ, (retry as int) - (a.pos() as int))
- a.movn(0, 0, 0)
+ a.b((retry as int) - (a.pos() as int))
+ a.patch_cc_here(failed, CC_NE)
+ if sym in "_read", "_write":
+  a.cmp_imm(0, 35) // Darwin EAGAIN
+  a.movn(9, 10, 0); a.movn(0, 0, 0); a.csel(0, 9, 0, CC_EQ)
+ else: a.movn(0, 0, 0)
  a.patch_tbz_here(ok, 0, 63)
  a.ldp_post(FP, LR, SP, 48); a.ret()
  p

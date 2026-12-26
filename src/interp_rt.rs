@@ -26,6 +26,19 @@ pub(crate) fn next_free_fd<T>(map: &HashMap<i64, T>, base: i64, cap: usize) -> O
     (base..base + cap as i64).find(|k| !map.contains_key(k))
 }
 
+fn socket_io_result(mut op: impl FnMut() -> std::io::Result<usize>) -> u64 {
+    loop {
+        match op() {
+            Ok(n) => return n as u64,
+            Err(e) => match e.kind() {
+                ErrorKind::Interrupted => {}
+                ErrorKind::WouldBlock => return (-11_i64) as u64,
+                _ => return u64::MAX,
+            },
+        }
+    }
+}
+
 fn path_from_bytes(bytes: &[u8]) -> Cow<'_, Path> {
     #[cfg(unix)]
     {
@@ -288,26 +301,14 @@ impl Vm<'_> {
         let Some(GuestSock::Stream(s)) = self.socks.get_mut(&fd) else { return u64::MAX; };
         let buf = &self.mem[r];
         if buf.is_empty() { return 0; }
-        loop {
-            match s.write(buf) {
-                Ok(k) => return k as u64,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return u64::MAX,
-            }
-        }
+        socket_io_result(|| s.write(buf))
     }
 
     pub(crate) fn rt_sock_read(&mut self, fd: i64, r: Range<usize>) -> u64 {
         let Some(GuestSock::Stream(s)) = self.socks.get_mut(&fd) else { return u64::MAX; };
         let buf = &mut self.mem[r];
         if buf.is_empty() { return 0; }
-        loop {
-            match s.read(buf) {
-                Ok(k) => return k as u64,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return u64::MAX,
-            }
-        }
+        socket_io_result(|| s.read(buf))
     }
 
     pub(crate) fn rt_tcp_listen(&mut self, hp: u64, hl: u64, port: u64) -> Option<u64> {
