@@ -51,7 +51,7 @@ assertion(use v *View,e Expr) bool uses alloc:
  arg=cargs[e.d];cond=exprs[arg.val]
  if arg.has_name||(cond.kind==EK_STRUCT&&cond.a==NO)||!v.available("assert"): return false
  // Link the original spelling even though Python uses a statement here.
- if pos=suggest.name_start(tree,callee): sites.push(Site{out.len pos callee.s.len})
+ if track_sites: if pos=suggest.name_start(tree,callee): sites.push(Site{out.len pos callee.s.len})
  v.put("assert ")
  v.hint(view_layout.CONDITION);v.expr(arg.val);v.hint(view_layout.END)
  true

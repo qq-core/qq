@@ -2,14 +2,43 @@
 import ast.*
 import view_expr.*
 
-py_reserved(s str) bool: s in "False","None","True","and","as","assert","async","await","break","class","continue","def","del","elif","else","except","finally","for","from","global","if","import","in","is","lambda","nonlocal","not","or","pass","raise","return","try","while","with","yield"
+py_reserved(s str) bool:
+ match s.len:
+  2: s in "as","if","in","is","or"
+  3: s in "and","def","del","for","not","try"
+  4: s in "None","True","elif","else","from","pass","with"
+  5: s in "False","async","await","break","class","raise","while","yield"
+  6: s in "assert","except","global","import","lambda","return"
+  7: s=="finally"
+  8: s in "continue","nonlocal"
+  _: false
 
 // A dollar prefix is valid in JavaScript and cannot collide with a qq identifier.
 js_reserved(s str) bool:
- s in "arguments","await","break","case","catch","class","const","continue","debugger","default","delete","do","else","enum","eval","export","extends","false","finally","for","function","if","implements","import","in","instanceof","interface","let","new","null","package","private","protected","public","return","static","super","switch","this","throw","true","try","typeof","var","void","while","with","yield"
+ match s.len:
+  2: s in "do","if","in"
+  3: s in "for","let","new","try","var"
+  4: s in "case","else","enum","eval","null","this","true","void","with"
+  5: s in "await","break","catch","class","const","false","super","throw","while","yield"
+  6: s in "delete","export","import","public","return","static","switch","typeof"
+  7: s in "default","extends","finally","package","private"
+  8: s in "continue","debugger","function"
+  9: s in "arguments","interface","protected"
+  10: s in "implements","instanceof"
+  _: false
 
 _go_reserved(name str) bool:
- name in "break","default","func","interface","select","case","defer","go","map","struct","chan","else","goto","package","switch","const","fallthrough","if","range","type","continue","for","import","return","var"
+ match name.len:
+  2: name in "go","if"
+  3: name in "map","for","var"
+  4: name in "func","case","chan","else","goto","type"
+  5: name in "break","defer","const","range"
+  6: name in "select","struct","switch","import","return"
+  7: name in "default","package"
+  8: name=="continue"
+  9: name=="interface"
+  11: name=="fallthrough"
+  _: false
 
 // A module's implicit name may be synthetic. Give it the same alias as its selectors.
 go_escape(use v *View,name str) bool uses alloc:

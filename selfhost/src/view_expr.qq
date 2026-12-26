@@ -37,7 +37,7 @@ struct View:
  receiver,fields_of,go_err,go_result,js_err,go_error_pkg,place_slot,place_rhs,variant_ns str
  replacement ?Replacement
  destination ?Destination
- go_enums Vec<str>
+ go_enums Vec<str>,track_sites bool
  modules Vec<Namespace>
 
 View.qualify(name str,value bool=false):
@@ -58,9 +58,9 @@ View.put(s str,member bool=false) uses alloc:
   if lang==GO&&(member||pos!=none): _=view_names.go_escape(self,s)
   if start=pos:
    if lang==JS&&!member&&view_names.js_reserved(s): out.push_byte('$')
-   sites.push(Site{out.len start s.len})
+   if track_sites: sites.push(Site{out.len start s.len})
    if lang==PY {py_name(s);return}
- out.push(s)
+ if s.len==1: out.push_byte(s[0]) else: out.push(s)
 
 View.hint(kind uint) uses alloc:
  if !in_string: hints.push(view_layout.Hint{at=out.len =kind})
@@ -400,7 +400,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
   start=out.len
   if k==EK_BOOL&&lang==PY: put(if e.flag: "True" else: "False")
   else: doc_expr.write(tree,id,0,&out)
-  if e.line>0&&e.line<=idx.offs.len&&e.col>0:
+  if track_sites&&e.line>0&&e.line<=idx.offs.len&&e.col>0:
    sites.push(Site{start idx.offs[e.line-1]+e.col-1 out.len-start})
  elif k==EK_IDENT:
   member=field(e.s)
