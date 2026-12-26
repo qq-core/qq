@@ -1,5 +1,5 @@
 //! Keep snapshots with no current declarations available to older projects.
-use super::{Manifest, Pin, metadata, parse_tables, requirement};
+use super::{Manifest, Pin, edges, metadata, parse_tables, source_matches};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn reachable(pins: &BTreeMap<String, Pin>, mut roots: BTreeSet<String>) -> BTreeSet<String> {
@@ -12,12 +12,11 @@ fn reachable(pins: &BTreeMap<String, Pin>, mut roots: BTreeSet<String>) -> BTree
     roots
 }
 
-fn registry_matches(pin: &Pin, spec: &str) -> bool {
-    let registry = pin.source.starts_with("registry:");
-    match spec.strip_prefix("registry:") {
-        Some(req) => registry && requirement::satisfies(&pin.version, req),
-        None => !registry,
+fn snapshot_matches(mf: &Manifest, pin: &Pin, spec: &str) -> bool {
+    if let (Some(expected), Some(locked)) = (spec.strip_prefix("path:"), pin.source.strip_prefix("path:")) {
+        return edges::snapshot_path_matches(&mf.root.join(expected), &mf.lock_root.join(locked));
     }
+    source_matches(&mf.root, &mf.lock_root, &pin.name, spec, &pin.source)
 }
 
 #[derive(Default)]
@@ -34,8 +33,8 @@ impl Scope {
         for (name, spec) in &mf.deps {
             let Some(pin) = pins.get(name) else { continue; };
             let dev = mf.dev_deps.get(name).filter(|d| mf.include_dev && *d != spec);
-            let roots = if registry_matches(pin, spec)
-                && dev.is_none_or(|req| registry_matches(pin, req)) {
+            let roots = if snapshot_matches(mf, pin, spec)
+                && dev.is_none_or(|req| snapshot_matches(mf, pin, req)) {
                 &mut current
             } else {
                 &mut stale

@@ -111,10 +111,8 @@ pkg path_pin_matches(sp *Pool,root,base,relative,source str,live bool,resolve_mi
   actual=pkg_cache.canon(sp,expected)
   return actual.len>0 && actual==pkg_cache.canon(sp,locked)
  win=source_path.volume(root)>0
- if source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
- if !resolve_missing: return false
- resolved=pkg_paths.resolve_with_missing_tail(sp,expected,win)
- resolved.len>0&&resolved==pkg_paths.resolve_with_missing_tail(sp,locked,win)
+ if resolve_missing: return pkg_paths.snapshot_path_matches(sp,expected,locked,win)
+ source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win)
 
 // The first path in breadth-first name order supplies one shortest chain.
 // No checkout is opened until an import actually needs it.

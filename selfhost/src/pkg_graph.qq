@@ -9,7 +9,7 @@ _enqueue(unseen *map.StrMap, nodes *Vec<WhyNode>, name str, parent uint) uses al
   _ = unseen.remove(name)
   nodes.push(WhyNode{idx parent})
 
-_matches_pin(sp *Pool, root, dir str, pin const *LockedPkg, dep Dep) bool uses io alloc mem:
+pkg snapshot_matches(sp *Pool, root, dir str, pin const *LockedPkg, dep Dep) bool uses io alloc mem:
  if dep.kind == SPEC_PATH:
   return pkg_resolve.path_pin_matches(sp, root, dir, dep.val, pin.source, true, resolve_missing=true)
  ignored = ""
@@ -23,7 +23,7 @@ _seed(sp *Pool, root, dir, target str, pins const *Vec<LockedPkg>, unseen *map.S
  blocked = map.str_new()
  for dep in deps:
   if idx = unseen.get(dep.name):
-   if !_matches_pin(sp, root, dir, &pins[idx], dep) && blocked.get(dep.name) == none:
+   if !snapshot_matches(sp, root, dir, &pins[idx], dep) && blocked.get(dep.name) == none:
     blocked.set(dep.name, 1); stale.push(idx)
  // The queried pin must satisfy any direct requirement in this member.
  target_stale = blocked.get(target) != none

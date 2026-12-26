@@ -1,6 +1,6 @@
 /// Scope package imports to active declarations while preserving orphaned snapshots.
 
-import pkg_cache; import pkg_lock; import pkg_manifest; import pool.*
+import pkg_cache; import pkg_graph; import pkg_lock; import pkg_manifest; import pool.*
 
 // Resolution slots use the same index as the lock table.
 pkg read_lock(ps *load.PkgState) bool uses io alloc mem:
@@ -48,14 +48,10 @@ _mark(pins const *Vec<pkg_lock.LockedPkg>,deps const *Vec<pkg_manifest.Dep>,mask
  for d in *deps: _push(mask,&pending,pkg_lock.find_pkg(pins,d.name))
  _reach(pins,mask,&pending)
 
-_registry_matches(pin const *pkg_lock.LockedPkg,d pkg_manifest.Dep) bool:
- registry=str.starts_with(pin.source,"registry:")
- if d.kind!=pkg_manifest.SPEC_VER: return !registry
- registry && pkg_semver.satisfies(pin.ver,d.val)
-
-// A stale range cannot make its descendants visible. Collect both sets of
-// roots so a current route wins and a stale route is not a lock-only snapshot.
-_active(ps *load.PkgState) uses alloc:
+// A stale requirement cannot make its descendants visible. A current route
+// wins over a stale route, which cannot act as a lock-only snapshot.
+_active(ps *load.PkgState) uses io alloc mem:
+ local=pool_new()
  current=vec.new<uint>(); stale=vec.new<uint>()
  ps.active.grow_fill(ps.pkgs.len,false)
  i=0
@@ -64,7 +60,8 @@ _active(ps *load.PkgState) uses alloc:
   pi=pkg_lock.find_pkg(&ps.pkgs,name)
   matches=true
   while i<ps.deps.len && ps.deps[i].name==name:
-   if pi!=ast.NO && matches: matches=_registry_matches(&ps.pkgs[pi],ps.deps[i])
+   if pi!=ast.NO && matches:
+    matches=pkg_graph.snapshot_matches(&local,ps.lock_root,ps.root,&ps.pkgs[pi],ps.deps[i])
    i++
   if pi==ast.NO: continue
   if matches: _push(&ps.active,&current,pi)

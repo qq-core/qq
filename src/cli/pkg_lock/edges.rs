@@ -40,14 +40,33 @@ fn normalized(path: &Path) -> PathBuf {
     out
 }
 
+fn same_live_dir(a: &Path, b: &Path) -> Option<bool> {
+    (a.is_dir() && b.is_dir())
+        .then(|| a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b)))
+}
+
+fn resolve_with_missing_tail(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find_map(|base| {
+        let real = base.canonicalize().ok()?;
+        Some(normalized(&real.join(path.strip_prefix(base).ok()?)))
+    })
+}
+
+// A declared checkout can be offline while its recorded children are vendored.
+pub(super) fn snapshot_path_matches(expected: &Path, locked: &Path) -> bool {
+    if let Some(matches) = same_live_dir(expected, locked) { return matches; }
+    match (resolve_with_missing_tail(expected), resolve_with_missing_tail(locked)) {
+        (Some(expected), Some(locked)) => expected == locked,
+        _ => normalized(expected) == normalized(locked),
+    }
+}
+
 fn child_path(root: &Path, parent: &str, relative: &str, source: &str, live: bool) -> Result<bool, String> {
     let parent = parent.strip_prefix("path:").ok_or("remote_path")?;
     let Some(pin) = source.strip_prefix("path:") else { return Ok(false) };
     let expected = root.join(parent).join(relative);
     let locked = root.join(pin);
-    if live && expected.is_dir() && locked.is_dir() {
-        return Ok(expected.canonicalize().is_ok_and(|a| locked.canonicalize().is_ok_and(|b| a == b)));
-    }
+    if live && let Some(matches) = same_live_dir(&expected, &locked) { return Ok(matches); }
     Ok(normalized(&expected) == normalized(&locked))
 }
 

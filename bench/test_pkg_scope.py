@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from pkg_test_cases import require_cases
+from test_pkg_mvs import package
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -188,6 +189,75 @@ def check(qq: Path, qqc: Path, root: Path):
         path.rename(root / f"{path.name}-offline")
     for path in (plain, app):
         expect("orphan", path, "fixture", 7)
+    scope = root / "origin-workspace"
+    scope_app = scope / "app"
+    checkout = root / "checkout"
+    driver, backup, replacement = checkout / "driver", root / "backup", root / "replacement"
+    manifest(scope_app)
+    clean = (scope_app / "qq.toml").read_text()
+    (scope / "qq.toml").write_text('[workspace]\nmembers = ["app"]\n')
+    for path in (driver, backup, replacement):
+        manifest(path)
+        (path / "src/lib.qq").write_text("value() int: 1\n")
+        if path != replacement:
+            with (path / "qq.toml").open("a") as doc:
+                doc.write('[deps]\nleaf = "1.0.0"\n')
+    if os.name != "nt":
+        (root / "alias").symlink_to(checkout, target_is_directory=True)
+    original = "../../checkout/driver" if os.name == "nt" else "../../alias/driver"
+    changed = "../../replacement"
+
+    def declare_driver(path, alternate=False, dev=None):
+        text = clean + f'[deps]\ndriver = {{ path = "{path}" }}\n'
+        if alternate:
+            text += 'backup = { path = "../../backup" }\n'
+        if dev is not None:
+            text += f'[dev-deps]\ndriver = {{ path = "{dev}" }}\n'
+        (scope_app / "qq.toml").write_text(text)
+
+    registry, cache = root / "origin-registry", root / "origin-cache"
+    (registry / "index").mkdir(parents=True)
+    package(registry, "leaf")
+    (registry / "pkgs/leaf-1.0.0/lib.qq").write_text("value() int: 37\n")
+    config.update(QQ_CACHE=str(cache), QQ_REGISTRY=registry.as_uri())
+    declare_driver(original, alternate=True)
+    for cmd in ("sync", "vendor"):
+        p = run(qq, scope, cmd, "--json")
+        assert p.returncode == 0 and json.loads(p.stdout)["n"] == 3, p
+    pin_bytes = (scope / "qq.lock").read_bytes()
+    registry.rename(root / "registry-offline")
+    cache.rename(root / "cache-offline")
+
+    declare_driver(original)
+    expect("current local route", scope_app, "leaf", 37)
+    if os.name != "nt":
+        side = root / "elsewhere"
+        (side / "inner").mkdir(parents=True)
+        (side / "checkout").mkdir()
+        (root / "side").symlink_to(side / "inner", target_is_directory=True)
+        link = side / "checkout/driver"
+        link.symlink_to(replacement, target_is_directory=True)
+        declare_driver("../../side/../checkout/driver")
+        expect("symlink resolves to another checkout", scope_app, "leaf")
+        link.unlink()
+        expect("missing checkout under another parent", scope_app, "leaf")
+        declare_driver(original)
+    driver.rename(root / "driver-offline")
+    expect("unchanged offline local route", scope_app, "leaf", 37)
+    declare_driver("../.././checkout/driver")
+    expect("equivalent offline local route", scope_app, "leaf", 37)
+    declare_driver(original, dev=changed)
+    expect("dev edit leaves production route active", scope_app, "leaf", 37)
+    expect("stale dev root blocks the test route", scope_app, "leaf", test=True)
+
+    declare_driver(changed)
+    p = run(qq, scope_app, "sync", "--locked", "--json")
+    assert p.returncode == 1 and json.loads(p.stdout) == {"ok": False, "err": "drift:driver"}, p
+    expect("stale local route", scope_app, "leaf")
+    declare_driver(changed, alternate=True)
+    expect("alternate current local route", scope_app, "leaf", 37)
+    assert (scope / "qq.lock").read_bytes() == pin_bytes
+    assert not (scope_app / "qq.lock").exists() and not cache.exists()
     assert not failures, "\n" + "\n".join(failures)
 
 

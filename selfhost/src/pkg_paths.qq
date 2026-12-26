@@ -72,3 +72,10 @@ pkg resolve_with_missing_tail(sp *Pool,p str,win bool) str uses io alloc mem:
   tail=pkg_cache.join_raw(sp,path.base(cur),tail)
   cur=parent
  ""
+
+/// Compare the recorded checkout with the location reached by existing parents.
+pkg snapshot_path_matches(sp *Pool, expected, locked str, win bool) bool uses io alloc mem:
+ a=resolve_with_missing_tail(sp,expected,win)
+ b=resolve_with_missing_tail(sp,locked,win)
+ if a.len>0 && b.len>0: return a==b
+ source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win)
