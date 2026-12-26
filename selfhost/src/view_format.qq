@@ -67,7 +67,7 @@ _binary(use v *View,e Expr) bool:
 
 _python(use v *View,id uint,s str) uses alloc:
  e=tree.exprs[id]
- if s.len==0&&(view_go.predicate(e)||_named(v,e,"bool")):
+ if s.len==0&&(view_go.predicate(e)||_named(v,e,"bool")||view_str.boolean(v,e)):
   v.put("'true' if ");v.expr(id,1);v.put(" else 'false'")
  elif s=="c"&&!_named(v,e,"byte"):
   v.expr(id,11);v.put(" & 255")
@@ -138,7 +138,7 @@ pkg render(use v *View,e Expr) uses alloc:
  with tree
  if lang!=GO&&_binary(v,e) {_buffer(v,e);return}
  if lang==GO:
-  if modules.len==0 {raw=true;return}
+  if modules.len==0||modules[0].slot!=NO {raw=true;return}
   v.qualify(modules[0].name)
   v.put(modules[0].name);v.put(".Sprintf(\"")
  else: v.put(if lang==PY: "f\"" else: "`")

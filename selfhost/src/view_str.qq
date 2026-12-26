@@ -3,15 +3,42 @@ import ast.*
 import view_expr.*
 import view_names
 
+// A source import called strings can be a sibling module. Do not merge it
+// with a generated Go import. Only add the latter on its first surviving use.
+pkg prepare(use v *View,tokens const *Vec<tok.Tok>) uses alloc mem:
+ found=false
+ for m in tree.imports:
+  if m.path=="strings": return
+  if m.path=="std/str": found=true
+ if found:
+  name=view_names.local(v,tokens,"strings")
+  modules.push(Namespace{=name slot=NO-1})
+
 // Python membership reverses the operands. Keep calls, indexing and conversions
 // in source order, including the implicit conversion from a buffer to a string.
 _text(use v *View,id uint) bool:
  with tree
- e=exprs[id]
- if e.kind==EK_STR: return str.is_utf8(e.s)
- if e.kind!=EK_IDENT: return false
- b=v.binding(e.s) else return false
- b.ty<tys.len&&tys[b.ty].kind==TE_NAMED&&tys[b.ty].s=="str"
+ if !(exprs[id].kind in EK_STR,EK_IDENT): return false
+ // A typed alias or trim can still carry a partial UTF-8 sequence. Follow
+ // earlier initializers only, keeping the work bounded on long alias chains.
+ typed=false
+ for _..16:
+  e=exprs[id]
+  if e.kind==EK_STR: return str.is_utf8(e.s)
+  if e.kind==EK_IDENT:
+   b=v.binding(e.s) else return false
+   typed=b.ty<tys.len&&tys[b.ty].kind==TE_NAMED&&tys[b.ty].s=="str"
+   if !b.has_initial||!typed&&b.ty!=NO: return typed
+   if b.initial>=id: return false
+   id=b.initial
+  elif e.kind==EK_CALL:
+   f=exprs[e.a]
+   if f.kind==EK_IDENT&&f.s=="arg": return v.available("arg")
+   if !(f.s in "trim","trim_left","trim_right")||!_standard(v,f): return typed
+   if tree.explicit_args(&e)!=1||cargs[e.d].val>=id: return false
+   id=cargs[e.d].val;typed=false
+  else: return typed
+ false
 
 _standard(use v *View,f Expr) bool:
  with tree
@@ -33,19 +60,27 @@ _standard(use v *View,f Expr) bool:
  for d in decls:
   if d.name=="str"&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: return false
   if d.name==symbol&&d.kind in DK_FN,DK_EXTERN: return false
- for decl in fndecls:
-  for i..decl.tp_n: if strs[decl.tp_s+i]=="str": return false
-  for i..decl.rtp_n: if strs[decl.rtp_s+i]=="str": return false
- true
+ !view_names.type_parameter(v,"str")&&!view_names.type_parameter(v,symbol)
+
+pkg boolean(use v *View,e Expr) bool:
+ if e.kind!=EK_CALL||e.c!=0: return false
+ f=tree.exprs[e.a]
+ f.s in "starts_with","ends_with","contains"&&tree.explicit_args(&e)==2&&_standard(v,f)
 
 pkg predicate(use v *View,e Expr,outer uint,negative bool=false) bool uses alloc:
  with tree
+ if !boolean(v,e): return false
  f=exprs[e.a]
- if !(f.s in "starts_with","ends_with","contains")||negative&&f.s!="contains": return false
- if e.c!=0||tree.explicit_args(&e)!=2: return false
+ if negative&&f.s!="contains": return false
  a=cargs[e.d];b=cargs[e.d+1]
- if a.has_name||b.has_name||!_text(v,a.val)||!_text(v,b.val)||!_standard(v,f): return false
- if lang==PY&&f.s=="contains":
+ if a.has_name||b.has_name||!_text(v,a.val)||!_text(v,b.val): return false
+ if lang==GO:
+  if modules.len==0||modules[modules.len-1].slot!=NO-1: return false
+  name=modules[modules.len-1].name
+  v.qualify(name);v.put(name)
+  v.put(if f.s=="starts_with": ".HasPrefix(" elif f.s=="ends_with": ".HasSuffix(" else: ".Contains(")
+  v.hint(view_layout.ARGS);v.expr(a.val);v.comma();v.expr(b.val);v.hint(view_layout.END);v.put(")")
+ elif lang==PY&&f.s=="contains":
   if outer>=3: v.put("(")
   v.expr(b.val);v.put(if negative: " not in " else: " in ");v.expr(a.val)
   if outer>=3: v.put(")")

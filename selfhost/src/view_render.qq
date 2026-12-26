@@ -432,7 +432,7 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
   v.writes=_next_writes(ctx)
   if ctx.carms.len>0: v.js_err=view_names.local(&v,tokens,"err")
  if lang==GO:
-  view_format.prepare(&v,tokens)
+  view_format.prepare(&v,tokens);view_str.prepare(&v,tokens)
   v.go_prefix=view_names.go_prefix(src,tokens)
   v.go_err=view_names.local(&v,tokens,"err")
   v.go_result=view_names.local(&v,tokens,"result")
@@ -450,12 +450,14 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
  _insert_modules(&v,&data,&rows)
  output=Buf{};view_rows=Vec<uint>{}
  errors=lang==GO&&v.go_errors&&!v.go_errors_imported
- format=lang==GO&&v.modules.len>0&&v.modules[0].first_use>0
- if errors||format:
+ extra=false
+ if lang==GO: for m in v.modules if m.first_use>0 {extra=true;break}
+ if errors||extra:
   prefix=Buf{}
   first=if rows.len>0: rows[0] elif v.lines.len>0: v.lines[0] else: 1
   if errors {_go_import(&prefix,"errors",v.go_error_pkg);view_rows.push(first)}
-  if format {_go_import(&prefix,"fmt",v.modules[0].name);view_rows.push(first)}
+  for m in v.modules if m.first_use>0:
+   _go_import(&prefix,if m.slot==NO: "fmt" else: "strings",m.name);view_rows.push(first)
   body_len=if data.len==0: v.out.len else: data.len
   if data.len==0: prefix.push(v.out.as_str()) else: prefix.push(data.as_str())
   shift=prefix.len-body_len

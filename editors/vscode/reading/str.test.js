@@ -8,6 +8,7 @@ module.exports = function (read, preview, style) {
     assert.equal(view.lines.length, view.text.split('\n').length)
     return {...view, sites}
   }
+  require('./str-native.test')(project, style)
   const source = `import std/str as text
 start(class str) bool: text.starts_with(class,"é")
 end(class str) bool: !text.ends_with(class,"🚲")
@@ -30,11 +31,11 @@ either(s,t str) bool: !text.contains(s,t)||text.contains(t,s)
     'return s.includes(t) === b && b !== !s.includes(t)',
     'return !s.includes(t) || t.includes(s)'
   ] : [
-    'return text.starts_with(class, "é")',
-    'return !text.ends_with(class, "🚲")',
-    'return text.contains(class, part)',
-    'return text.contains(s, t) == b && b != !text.contains(s, t)',
-    'return !text.contains(s, t) || text.contains(t, s)'
+    'return strings.HasPrefix(class, "é")',
+    'return !strings.HasSuffix(class, "🚲")',
+    'return strings.Contains(class, part)',
+    'return strings.Contains(s, t) == b && b != !strings.Contains(s, t)',
+    'return !strings.Contains(s, t) || strings.Contains(t, s)'
   ])
   // The membership operands switch places in Python. Both still lead to their original tokens.
   for (const token of ['class', 'part', '"é"', '"🚲"']) {
@@ -44,7 +45,7 @@ either(s,t str) bool: !text.contains(s,t)||text.contains(t,s)
     assert.equal(view.lines[view.text.slice(0, site.at).split('\n').length - 1], source.slice(0, site.start).split('\n').length)
   }
   const selected = project('import std/str: contains\nempty(x str) bool: contains(x,"")\n')
-  assert.match(selected.text, style === 1 ? /return "" in x/ : style === 2 ? /return x\.includes\(""\)/ : /return contains\(x, ""\)/)
+  assert.match(selected.text, style === 1 ? /return "" in x/ : style === 2 ? /return x\.includes\(""\)/ : /return strings\.Contains\(x, ""\)/)
 
   const kept = project(String.raw`import std/str as text
 user(text Box,s,t str) bool: text.contains(s,t)

@@ -78,6 +78,8 @@ local(use v *View,tokens const *Vec<tok.Tok>,name str) str uses alloc mem:
   found=false
   for t in tokens:
    if t.kind==tok.TK_IDENT&&t.len==key.len&&src[t.start..t.start+t.len]==key {found=true;break}
+  // The lexer keeps the identifiers of an interpolation inside a single token.
+  if !found: for j..tree.exprs.len: if tree.exprs[j].kind==EK_IDENT&&tree.exprs[j].s==key {found=true;break}
   if !found: return key
   i++;key=pool.join_u(&tree.sp,name,i)
  name
