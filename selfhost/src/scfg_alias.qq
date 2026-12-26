@@ -2,11 +2,9 @@
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
 import safety_util;import reserve
-import scfg_table;import std/vec
+import scfg_table;import scfg_alias_proof;import std/vec
 
-pkg is_byte_buf_copy(sm *Sema,eid uint) bool:
- if eid==NO||eid>=sm.einfo.len: return false
- sm.vec_buf_elem(sm.einfo[eid].ty)==T_U8
+pkg is_byte_buf_copy(sm *Sema,eid uint) bool: eid<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[eid].ty)==T_U8
 pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval ScfgSpan,exact bool=false) uses alloc:
  take=exact||kind in SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE,SC_DIAG_PLACE_MOVE,SC_DIAG_FIELD_MOVE,SC_DIAG_GLOBAL_MOVE
  if kind in SC_DIAG_CONST_PAYLOAD,SC_DIAG_ENUM_PAYLOAD,SC_DIAG_CAPTURE_CLOSE,SC_DIAG_OWNED_CLOSE: take=true
@@ -378,7 +376,6 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   if pt0!=NO&&pt!=T_ERR&&!is_view_ty(sm,pt)&&!is_owns_ty(sm,pt) {g++;continue}
   am=effect.mut_p||effect.scalar_mut||effect.close_p||(is_owns_ty(sm,at)&&is_owns_ty(sm,pt))
   if !am&&pt<sm.tys.len&&((sm.tys[pt].kind in K_PTR,K_SLICE&&!sm.tys[pt].flag)||sm.tys[pt].kind==K_BYTES): am=true
-  if !am&&pt==at&&((sm.tys[at].kind in K_PTR,K_SLICE&&!sm.tys[at].flag)||sm.tys[at].kind==K_BYTES): am=true
   if is_arena_ty(sm,at): am=false
   if _is_const_ptr_only_arg(sm,pt): am=false
   a_is_ref=sm.tys[at].kind in K_PTR,K_SLICE,K_STR,K_BYTES,K_ARRAY
@@ -438,7 +435,10 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  read=NO
  if contract&&op.place==NO&&!impl_self&&!cs.glob_all&&!returns&&cei.rk==RK_FN:
   if (cs.mut_p|cs.scalar_mut|cs.close_p|cs.reset_p|cs.invoke_p|cs.glob_mut|cs.must_close|cs.close_borrow)==0: read=eid
- _has_conflict(sm,cfg.fn_id,st,dynamic,overlap_copy,guarded,writes,returns,read,&vals)
+ if !_has_conflict(sm,cfg.fn_id,st,dynamic,overlap_copy,guarded,writes,returns,read,&vals): return false
+ if total!=2||ex.ival!=2||cs.mut_p!=2||returns||cs.glob_all: return true
+ for v in vals: if v.expr==NO: return true
+ !scfg_alias_proof.byte_windows(sm,cfg,st,op)
 
 check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid uint) bool uses alloc:
  if eid==NO||eid>=sm.ctx.exprs.len: return false

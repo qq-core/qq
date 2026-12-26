@@ -1,6 +1,7 @@
 use super::*;
 use super::super::args::actual_args;
 pub(super) mod table;
+mod proof;
 mod write;
 use write::nested_mutations;
 
@@ -464,6 +465,8 @@ pub(super) fn check_alias(
         && (cs.mut_p | cs.scalar_mut | cs.close_p | cs.reset_p | cs.invoke_p | cs.glob_mut | cs.must_close
             | cs.close_borrow) == 0 && matches!(resolved, Some(ExprRes::Fn(_)))).then_some(eid);
     conflicts(c, cfg, st, facts, &vals, Checks { dynamic, overlap_copy, guarded, writes, returns, read })
+        && !(total == 2 && args.len() == 2 && cs.mut_p == 2 && !returns && !cs.glob_all
+            && vals.iter().all(|v| v.expr.is_some()) && proof::byte_windows(c, cfg, st, op))
 }
 
 pub(super) fn index_alias(

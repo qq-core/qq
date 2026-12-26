@@ -6,8 +6,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .test_scfg_e132_calls import byte_windows
     from .test_scfg_cutover_gate import ROOT, check
 else:
+    from test_scfg_e132_calls import byte_windows
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -16,6 +18,7 @@ def cases():
     yield from copied_reads()
     yield from nested_writes()
     yield from receiver_views()
+    yield from byte_windows()
     pad = ",".join(f"f{i}" for i in range(31))
     decl = f"""struct Row: {pad},x,y uint
 write(a,b *uint): *a=*b
@@ -258,7 +261,6 @@ f():
 """, True
 
 
-
 def nested_writes():
     nested = """see(a *uint,b bool) uint: *a
 set(a *uint) uint { *a=2; 1 }
@@ -392,7 +394,10 @@ def main():
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)
             first, second = (check(binary, path) for binary in binaries)
-            expected = Counter([("E132", len(source.splitlines()), 2)] if conflict else [])
+            line = len(source.splitlines())
+            col, *extra = conflict if isinstance(conflict, tuple) else (2,)
+            expected = Counter([("E132", line, col)] if conflict else [])
+            expected.update((code, line, pos) for code, pos in extra)
             if first != second or first[1] or first[0] != expected:
                 print("FAIL", name, first[:2], second[:2], "expected", expected)
                 continue

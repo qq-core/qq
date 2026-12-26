@@ -1,0 +1,103 @@
+/// Prove which parts of a value a callee can observe during an alias check.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_sum_util.*
+import scfg_ops
+import safety_util
+
+// An output may contain a descriptor. Only lengths and addresses are
+// inspected by a byte copy, even if its destination has a stored loan.
+_copy_value(sm *Sema,id,d uint) bool:
+ if id>=sm.einfo.len||d>12: return false
+ e=sm.ctx.exprs[id];r=sm.einfo[id]
+ if e.kind in EK_INT,EK_IDENT: return e.kind==EK_INT||r.rk==RK_LOCAL&&is_scalar_ty(sm,r.ty)
+ if e.kind==EK_FIELD: return (r.rk in RK_SLICE_LEN,RK_SLICE_PTR)&&sm.einfo[e.a].rk==RK_LOCAL
+ e.kind==EK_BINARY&&_copy_value(sm,e.b,d+1)&&_copy_value(sm,e.c,d+1)
+
+_param_field(sm *Sema,id,expected uint) uint:
+ if id>=sm.einfo.len||sm.einfo[id].rk!=expected||sm.ctx.exprs[id].kind!=EK_FIELD: return NO
+ base=sm.ctx.exprs[id].a
+ if base>=sm.einfo.len||sm.einfo[base].rk!=RK_LOCAL: return NO
+ sm.einfo[base].r1
+
+_copies_bytes(sm *Sema,fid uint) bool:
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid];ctx=sm.ctx
+ if f.recv!=NO||f.par_n!=2||f.fallible||f.ret!=T_U64||f.req_n!=0||f.ens_n!=0||f.body_n!=4: return false
+ p=sm.fparams[f.par_s];q=sm.fparams[f.par_s+1]
+ if p.ty!=T_BYTES||p.has_def||q.has_def||p.use_fields||q.use_fields||q.ty>=sm.tys.len: return false
+ t=sm.tys[q.ty]
+ if t.kind!=K_SLICE||!t.flag||t.a!=T_U8: return false
+ // The same local holds the minimum of the two window lengths.
+ a=ctx.stmts[ctx.ids[f.body_s]];b=ctx.stmts[ctx.ids[f.body_s+1]]
+ if a.kind!=SK_ASSIGN||a.b!=AO_SET||b.kind!=SK_ASSIGN||b.b!=AO_MIN: return false
+ x=_param_field(sm,a.c,RK_SLICE_LEN);y=_param_field(sm,b.c,RK_SLICE_LEN)
+ if x>1||y>1||x==y: return false
+ n=sm.einfo[a.a]
+ if n.rk!=RK_LOCAL||n.ty!=T_U64||sm.einfo[b.a].rk!=RK_LOCAL||sm.einfo[b.a].r1!=n.r1: return false
+ ret=ctx.stmts[ctx.ids[f.body_s+3]]
+ if !(ret.kind in SK_EXPR,SK_RETURN)||ret.a>=sm.einfo.len||sm.einfo[ret.a].rk!=RK_LOCAL: return false
+ if sm.einfo[ret.a].r1!=n.r1: return false
+ s=ctx.stmts[ctx.ids[f.body_s+2]]
+ if s.kind!=SK_TRUST||s.b!=1: return false
+ branch=ctx.stmts[ctx.ids[s.a]];if branch.kind!=SK_IF: return false
+ arm=ctx.ifs[branch.a]
+ if arm.has_bind||arm.th_n!=1||arm.el_n!=0||arm.eb_n!=0||!_copy_value(sm,arm.cond,0): return false
+ act=ctx.stmts[ctx.ids[arm.th_s]];if act.kind!=SK_EXPR: return false
+ e=ctx.exprs[act.a]
+ if e.kind!=EK_CALL||e.ival!=3||sm.einfo[e.a].rk!=RK_BUILTIN||sm.einfo[e.a].r1!=BI_MEMCPY: return false
+ for j..2: if _param_field(sm,ctx.cargs[e.d+j].val,RK_SLICE_PTR)!=j: return false
+ count=sm.einfo[ctx.cargs[e.d+2].val]
+ count.rk==RK_LOCAL&&count.r1==n.r1
+
+// A nested write in a slice bound must not be hidden by the copy proof.
+_window(sm *Sema,id uint) uint:
+ if id>=sm.einfo.len: return NO
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_SLICE||(e.b!=NO&&!_copy_value(sm,e.b,0))||(e.c!=NO&&!_copy_value(sm,e.c,0)): return NO
+ e.a
+
+// Every local step must be a single binding, including on loop back edges.
+_input_bytes(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint) bool:
+ for _..8:
+  base=_window(sm,id);if base!=NO {id=base;continue}
+  if id>=sm.einfo.len||sm.einfo[id].rk!=RK_LOCAL||sm.einfo[id].ty>=sm.tys.len: return false
+  ty=sm.einfo[id].ty;t=sm.tys[ty]
+  if t.kind!=K_STR&&!(t.kind==K_SLICE&&t.flag&&t.a==T_U8): return false
+  key=local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)
+  if key_root_kind(key)==SC_ROOT_PARAM: return scfg_ops.incoming_parameter(sm,cfg,st,id,key)
+  if st.is_addressed(key): return false
+  id=NO
+  for o in cfg.ops:
+   if o.kind==SC_SWAP&&(root_key(cfg,o.src)==key||root_key(cfg,o.place)==key): return false
+   if root_key(cfg,o.dst)!=key: continue
+   if o.origin_expr>=sm.einfo.len||id!=NO||cfg.places[o.dst].projection_n!=0: return false
+   // A typed declaration copies the descriptor from a slice or a named view.
+   if o.kind==SC_COPY&&o.subkind==0&&o.place==NO&&o.flags==0:
+    if sm.einfo[o.origin_expr].ty!=ty||!(sm.ctx.exprs[o.origin_expr].kind in EK_SLICE,EK_IDENT): return false
+   elif o.kind!=SC_ASSIGN||o.subkind!=AO_SET: return false
+   id=o.origin_expr
+ false
+
+_copy_args(sm *Sema,id uint) (uint,uint):
+ e=sm.ctx.exprs[id]
+ if e.ival!=2: return (NO,NO)
+ a=safety_util.arg_to_param(sm,id,0)
+ b=safety_util.arg_to_param(sm,id,1)
+ if a>1||b>1||a==b: return (NO,NO)
+ // The only two orders are identity and transposition.
+ dst=_window(sm,sm.ctx.cargs[e.d+a].val)
+ if dst>=sm.einfo.len||sm.einfo[dst].rk!=RK_LOCAL: return (NO,NO)
+ (dst,sm.ctx.cargs[e.d+b].val)
+
+pkg byte_windows(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool:
+ if st.saturated||op.place!=NO||cfg.fn_id>=sm.fns.len: return false
+ eid=op.origin_expr;e=sm.ctx.exprs[eid];ce=sm.einfo[e.a];f=sm.fns[cfg.fn_id]
+ if ce.rk!=RK_FN||f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff) & EFF_MEM)!=0: return false
+ dst,src=_copy_args(sm,eid)
+ if dst==NO||!_copies_bytes(sm,ce.r1)||!_input_bytes(sm,cfg,st,src): return false
+ key=local_root_key(sm,cfg.fn_id,sm.einfo[dst].r1);ty=sm.einfo[dst].ty
+ // An incoming view cannot reach storage allocated in this frame.
+ key_root_kind(key)==SC_ROOT_LOCAL&&ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY&&sm.tys[ty].a==T_U8
