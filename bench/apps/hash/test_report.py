@@ -76,10 +76,45 @@ class ReportTest(unittest.TestCase):
         stack.enter_context(patch.object(run, "host_info", return_value=host))
         stack.enter_context(patch.object(run, "source_snapshot", return_value={}))
         stack.enter_context(patch.object(run, "run_binary", self.sample))
+        stack.enter_context(patch.object(run, "vmhwm", self.observe))
+        stack.enter_context(patch.dict(os.environ, QQ_BIN=""))
+
+    def observe(self, command, cwd, timeout):
+        command[2].write_bytes(b"manifest")
+        return subprocess.CompletedProcess(command, 0, b"", b""), 4096
 
     def sample(self, work, binary, root, dst, workers, mode, timeout):
         dst.write_bytes(b"manifest")
         return 1, 65_535, 0
+
+    def test_openssl_replay_requires_both_modes_and_isolated_memory(self):
+        self.info["group"] = "openssl"
+        self.info["binaries"] = {key: self.info["binaries"][key] for key in ("qq", "c")}
+        self.meta.write_text(json.dumps(self.info))
+        self.args.rounds = 8
+        with self.assertRaisesRegex(ValueError, "at least nine"):
+            run.measure(self.args)
+        self.args.rounds = None
+        run.measure(self.args)
+        run.report(self.args)
+        data = json.loads(self.result.read_bytes())
+        self.assertEqual((data["rounds"], len(data["samples"])), (12, 48))
+        del data["vmhwm_kib"]["c"]["--durable"]
+        with self.assertRaisesRegex(ValueError, "VmHWM"):
+            run.validate_sample_coverage(data)
+
+    def test_rust_schedule_when_build_affinity_differs(self):
+        self.info.update(group="rust", build_cpus=[1], host_cpus=[0, 1])
+        self.info["binaries"] = {key: self.info["binaries"][key] for key in run.GROUPS["rust"]}
+        self.meta.write_text(json.dumps(self.info))
+        self.args.rounds = None
+        run.measure(self.args)
+        run.report(self.args)
+        data = json.loads(self.result.read_bytes())
+        self.assertEqual((data["cpus"], data["rounds"], len(data["samples"])), ([0], 12, 72))
+        self.args.cpus = [1]
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            run.measure(self.args)
 
     def test_report_needs_results(self):
         with self.assertRaises(ValueError):
@@ -197,7 +232,7 @@ class ReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             run.report(self.args)
 
-    def test_timer_change_during_warmup_preserves_previous_result(self):
+    def test_timer_change_during_measurement_preserves_previous_result(self):
         self.result.parent.mkdir()
         self.result.write_bytes(b"previous")
         self.receipt.write_bytes(b"previous receipt")
