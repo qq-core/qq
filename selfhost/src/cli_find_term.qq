@@ -18,4 +18,4 @@ pkg search_term(s str) Term:
   member=name.len>0&&name[0]=='.'
   if member: name=name[1..]
   if _call_name(name,member): return Term{name true member qualified}
- Term{text=q}
+ Term{text=q =qualified}

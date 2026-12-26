@@ -1,21 +1,22 @@
 /// Exact documentation for builtins listed by find.
-import cli_aux.*;import lsp_builtins;import tys
+import lsp_builtins;import tys
 
-pkg const NAME="drop_val"
-pkg const TARGET="builtin/drop_val"
+pkg id(term str) uint:
+ bid=tys.builtin_id(str.strip_prefix(term,"builtin/"))
+ if bid in tys.BI_ASSERT,tys.BI_SIZEOF,tys.BI_DROP_VAL: bid else: 0
 
-pkg matches(name str) bool:
- name==TARGET||tys.builtin_id(name)==tys.BI_DROP_VAL
+pkg is_target(term str) bool:
+ str.starts_with(term,"builtin/")&&id(term)!=0
 
-pkg signature(out *Buf) uses alloc:
- info=lsp_builtins.info(tys.BI_DROP_VAL)
- info.label(tys.BI_DROP_VAL,out)
-
-pkg print_doc() uses io alloc:
+pkg print_doc(bid uint) uses io alloc:
  use out=str.buf_new()
+ info=lsp_builtins.info(bid)
  out.push("Signature: ")
- signature(&out)
+ info.label(bid,&out)
+ out.push_byte('\n');out.push(info.summary);out.push_byte('\n')
+ if bid==tys.BI_DROP_VAL: out.push("Pass a mutable pointer such as &self.field. ")
+ out.push("No import is needed.")
+ if bid==tys.BI_DROP_VAL: out.push(" The call requires the effects of dropping T.")
+ elif bid==tys.BI_SIZEOF: out.push(" The size is known at compile time. Use sizeof(uint) or sizeof(x).")
  out.push_byte('\n')
- out.push(lsp_builtins.info(tys.BI_DROP_VAL).summary)
- out.push("\nPass a mutable pointer such as &self.field. No import is needed. The call requires the effects of dropping T.\n")
  io.println(out.as_str())

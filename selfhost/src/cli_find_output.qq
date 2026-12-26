@@ -1,7 +1,7 @@
 /// Render SDK search results and exact builtin hits.
 import ast: NO
 import cli_find_term: Term
-import doc_builtin;import pool.*
+import doc_builtin;import lsp_builtins;import pool.*
 import sigs: push_jstr
 
 pkg struct Hit: score,line uint,mod,name,sig,errs str
@@ -9,20 +9,23 @@ pkg struct Hit: score,line uint,mod,name,sig,errs str
 pkg offer_builtin(terms const *Vec<Term>,hits *Vec<Hit>,total *uint,sp *Pool) uses alloc:
  if terms.len!=1: return
  t=(*terms)[0]
- if t.member||t.qualified||!doc_builtin.matches(t.text): return
+ if t.member||t.qualified: return
+ bid=doc_builtin.id(t.text)
+ if bid==0: return
  use sig=str.buf_new()
- doc_builtin.signature(&sig)
+ info=lsp_builtins.info(bid)
+ info.label(bid,&sig)
  // Line zero identifies a builtin without an SDK source location.
- hits.push(Hit{score=NO line=0 mod="builtin" name=doc_builtin.NAME sig=sp.dup(sig.as_str())})
+ hits.push(Hit{score=NO line=0 mod="builtin" name=info.name sig=sp.dup(sig.as_str())})
  *total+=1
 
 _render_builtin(h Hit,json bool,sb *Buf) uses alloc:
  if !json:
-  sb.push(f"{doc_builtin.TARGET} {h.sig}\n")
+  sb.push(f"builtin/{h.name} {h.sig}\n")
   return
  sb.push("{\"mod\":\"builtin\",\"name\":");push_jstr(sb,h.name)
  sb.push(",\"line\":0,\"sig\":");push_jstr(sb,h.sig)
- sb.push(",\"doc\":");push_jstr(sb,doc_builtin.TARGET);sb.push_byte('}')
+ sb.push(f",\"doc\":\"builtin/{h.name}\"");sb.push_byte('}')
 
 pkg render(hits const *Vec<Hit>,total uint,json bool,sb *Buf) uses alloc:
  if json: sb.push_byte('[')

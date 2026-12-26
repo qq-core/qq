@@ -15,10 +15,13 @@ def check_builtin(exe, wd):
         sdk.mkdir()
         sample = sdk / "sample.qq"
         cleanup = "/// Cleanup a sample.\nclean() uint: 0\n"
-        sample.write_text("struct Item: n uint\nItem.drop_val() uint: 1\n" + cleanup, encoding="utf-8")
-        target = "builtin/drop_val"
-        signature = "drop_val(ptr *T)"
-        hit = dict(mod="builtin", name="drop_val", line=0, sig=signature, doc=target)
+        sample.write_text("struct Item: n uint\nItem.drop_val() uint: 1\nItem.assert() uint: 2\n"
+                          + cleanup, encoding="utf-8")
+        signatures = {"drop_val": "drop_val(ptr *T)", "assert": "assert(cond bool)",
+                      "sizeof": "sizeof(T or value) uint"}
+        hits = {name: dict(mod="builtin", name=name, line=0, sig=sig, doc=f"builtin/{name}")
+                for name, sig in signatures.items()}
+        target, signature = hits["drop_val"]["doc"], signatures["drop_val"]
 
         def run(*args):
             result = subprocess.run(
@@ -29,14 +32,22 @@ def check_builtin(exe, wd):
             return result.stdout
 
         with session(exe, root, std=sdk) as query:
-            for term in ("drop_val", "drop_val()", target):
-                rows = same(query, "find " + term)["out"]
-                assert rows and rows[0] == hit and rows.count(hit) == 1, (term, rows)
-            for term in (".drop_val()", "Item.drop_val()", "std/sample.Item.drop_val()"):
-                row, = same(query, "find " + term)["out"]
-                assert row["mod"] == "sample" and row["name"] == "Item.drop_val" and "doc" not in row
-            for term in ("drop_vall", "sizeof", "assert"):
+            for name, hit in hits.items():
+                for term in (name, f"{name}()", hit["doc"]):
+                    rows = same(query, "find " + term)["out"]
+                    assert rows and rows[0] == hit and rows.count(hit) == 1, (term, rows)
+            for name in ("drop_val", "assert"):
+                for term in (f".{name}()", f"Item.{name}()", f"std/sample.Item.{name}()", f"std/{name}"):
+                    row, = same(query, "find " + term)["out"]
+                    assert row["mod"] == "sample" and row["name"] == f"Item.{name}" and "doc" not in row
+            for term in ("drop_vall", "alignof", "std/sizeof", "sizeof assert"):
                 assert same(query, "find " + term)["out"] == [], term
+            rows = same(query, "find assert")["out"]
+            assert [row["name"] for row in rows] == ["assert", "Item.assert"], rows
+        batch = json.loads(run("find", "--json", "assert(),sizeof"))
+        assert [(part["query"], part["hits"][0]) for part in batch] == [
+            ("assert()", hits["assert"]), ("sizeof", hits["sizeof"]),
+        ]
         sample.write_text(cleanup, encoding="utf-8")
         with session(exe, root, std=sdk) as query:
             assert same(query, "find drop_val cleanup")["out"] == []
@@ -44,14 +55,22 @@ def check_builtin(exe, wd):
         assert run("find", "drop_val").splitlines()[0] == f"{target} {signature}"
         batch = json.loads(run("find", "--all", "--json", "drop_val(),cleanup"))
         assert [part["query"] for part in batch] == ["drop_val()", "cleanup"]
-        assert batch[0]["hits"][0] == hit and batch[1]["hits"][0]["name"] == "clean"
+        assert batch[0]["hits"][0] == hits["drop_val"] and batch[1]["hits"][0]["name"] == "clean"
 
-        doc = run("doc", target)
-        assert run("doc", "--compact", target) == doc
-        assert doc.startswith(f"Signature: {signature}\n")
-        assert "No import is needed." in doc and "effects of dropping T" in doc
+        details = {"drop_val": "effects of dropping T", "assert": "Trap if the condition is false.",
+                   "sizeof": "Use sizeof(uint) or sizeof(x)."}
+        docs = {}
+        for name, hit in hits.items():
+            doc = run("doc", hit["doc"])
+            assert run("doc", "--compact", hit["doc"]) == doc
+            assert doc.startswith(f"Signature: {hit['sig']}\n"), doc
+            assert "No import is needed." in doc and details[name] in doc, doc
+            docs[hit["doc"]] = doc
+        assert "including padding" in docs["builtin/sizeof"]
         other = "std/sample.clean"
-        assert run("doc", target, other) == f"{target}\n{doc}{other}\n{run('doc', other)}"
+        args = ("builtin/assert", other, target, "builtin/sizeof")
+        docs[other] = run("doc", other)
+        assert run("doc", *args) == "".join(f"{key}\n{docs[key]}" for key in args)
         file = root / target
         file.parent.mkdir()
         file.write_text("ordinary_file() uint: 1\n", encoding="utf-8")
