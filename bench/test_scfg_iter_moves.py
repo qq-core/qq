@@ -111,6 +111,20 @@ def cases():
 """
     yield "prior_open", alias, []
     yield "prior_close", alias + "  q.close()\n", [("E130", 8, 5, VIEW_MESSAGE)]
+    view = """import std/vec
+main() uses alloc:
+ values=vec.with_cap<uint>(1)
+ values.push(7)
+ saved=values.ref(0)
+ {invalidate}
+ assert(*saved==7)
+"""
+    for reason, operation, message in (
+        ("mutation", "values.push(11)", VIEW_MESSAGE),
+        ("close", "values.close()", "use of view after owner was closed"),
+        ("move", "moved=values", "use of view after owner was moved"),
+    ):
+        yield f"stale_after_{reason}", view.format(invalidate=operation), [("E130", 7, 10, message)]
 
 
 def position(row):
@@ -140,6 +154,19 @@ def check(binary, path, expected):
         iterations = {primary for primary, _, _, advances in sites if advances}
         expected = [(code, line, col, ITERATION_MESSAGE if (line, col) in iterations else message)
                     for code, line, col, message in expected]
+    if path.stem.startswith("stale_after_"):
+        row, = local_rows
+        assert (position(row["binding"]), position(row["mutation"])) == ((5, 8), (6, 2)), row
+    repair_at = {
+        "stale_after_mutation": (7, 10),
+        "iteration_reserve_backing": (9, 5),
+        "tuple_arena_reuse": (8, 4),
+        "tuple_retained_view": (8, 4),
+    }.get(path.stem)
+    if repair_at:
+        repair = ". Use the view before the mutation or borrow again afterward if the owner is still live."
+        expected = [(code, line, col, msg + repair if (line, col) == repair_at else msg)
+                    for code, line, col, msg in expected]
     local = [(r["code"], *position(r), r["msg"]) for r in local_rows]
     assert sorted(local) == expected, (local, expected)
     return report

@@ -140,10 +140,17 @@ _to_loc(ctx const *Ctx, sp ScfgSpan) ?SourceLoc:
  SourceLoc{file=sp.file line=sp.line col=sp.col}
 
 _promote_diag(sm *Sema, d ScfgDiag, fallback SourceLoc, message str) uses alloc mem io:
- p=_to_loc(sm.ctx, d.primary) ?? fallback
+ primary=_to_loc(sm.ctx,d.primary)
  m=_to_loc(sm.ctx, d.invalidation)
  b=_to_loc(sm.ctx, d.origin)
  text=if d.iteration_read && message==diag_msg(d.kind): "iteration uses a view invalidated by owner mutation" else: message
+ if d.kind==SC_DIAG_VIEW_MUT&&!d.iteration_read&&text==diag_msg(d.kind)&&primary!=none&&m!=none&&b!=none:
+  read=d.primary
+  write=d.invalidation
+  view=d.origin
+  if view.file==write.file&&write.file==read.file&&view.start<write.start&&write.start<read.start:
+   text=pool.join2(&sm.ctx.sp,text,". Use the view before the mutation or borrow again afterward if the owner is still live.")
+ p=primary ??fallback
  err_fix_at(sm.ctx, diag_code(d.kind), p.file, p.line, p.col, text, FX_NONE, 0, "", mutation=m, binding=b)
 
 _cell_constructor(sm *Sema, fid, ty uint) bool:

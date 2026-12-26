@@ -118,14 +118,22 @@ fn to_span(sm: &SourceMap, s: ScfgSpan) -> Option<Span> {
 }
 
 fn promote_diag(sm: &SourceMap, diags: &mut DiagBag, d: &Diag, fallback: Span, message: Option<String>) {
-    let primary = to_span(sm, d.primary).unwrap_or(fallback);
-    let message = message.unwrap_or_else(|| if d.iteration_read {
+    let primary = to_span(sm, d.primary);
+    let mutation = to_span(sm, d.invalidation);
+    let binding = to_span(sm, d.origin);
+    let mut message = message.unwrap_or_else(|| if d.iteration_read {
         "iteration uses a view invalidated by owner mutation".into()
     } else { diag_msg(d.kind).into() });
-    diags.error(diag_code(d.kind), primary, message);
+    if d.kind == super::solve::DIAG_VIEW_MUT && !d.iteration_read && message == diag_msg(d.kind)
+        && let (Some(read), Some(write), Some(view)) = (primary, mutation, binding)
+        && view.file == write.file && write.file == read.file && view.start < write.start && write.start < read.start
+    {
+        message.push_str(". Use the view before the mutation or borrow again afterward if the owner is still live.");
+    }
+    diags.error(diag_code(d.kind), primary.unwrap_or(fallback), message);
     if let Some(item) = diags.items.last_mut() {
-        item.mutation = to_span(sm, d.invalidation);
-        item.binding = to_span(sm, d.origin);
+        item.mutation = mutation;
+        item.binding = binding;
     }
 }
 
