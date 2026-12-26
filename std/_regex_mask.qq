@@ -72,3 +72,22 @@ pkg append_pair_masks(tm *vec.Vec<uint>,ep const []uint,fc const []byte,mbit uin
  if !pair_masks(tm.as_const_slice(),ep,fc,mbit,pair_mask[..]): return false
  for i..12: tm.push(pair_mask[i])
  true
+
+// Searches when only byte zero can start a match. The last byte uses the
+// end-of-input closure because its successors may pass an end assertion.
+pkg anchored_match(s str,tm,ep const []uint,mbit uint) bool:
+ if s.len==0: return (ep[192]&mbit)!=0
+ end=s.len-1;pos=0;cur=ep[64]
+ while pos<end:
+  if (cur&mbit)!=0: return true
+  hit=cur&tm[s[pos] as uint]
+  if hit==0: return false
+  cur=ep[(ctz(hit)+1)&63];hit&=hit-1
+  while hit!=0 {cur|=ep[(ctz(hit)+1)&63];hit&=hit-1}
+  pos++
+ if (cur&mbit)!=0: return true
+ hit=cur&tm[s[end] as uint]
+ while hit!=0:
+  if (ep[128+((ctz(hit)+1)&63)]&mbit)!=0: return true
+  hit&=hit-1
+ false

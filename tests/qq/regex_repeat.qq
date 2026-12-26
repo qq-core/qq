@@ -18,3 +18,11 @@ test "class and wildcard masks retain literal and class newlines across repetiti
  assert(r.is_match("\nZ\nq\nab"))
  assert(!r.is_match("\nZ\n\nqab"))
  assert(!r.is_match("xZ\nq\nab"))
+
+test "start-only boolean matching still sees final-byte and mixed-anchor matches":
+ start=regex.compile("^(?:a|[ab])(?:$|c)")?
+ assert(start.is_match("a")&&start.is_match("bc!")&&!start.is_match("ba")&&!start.is_match(""))
+ finish=regex.compile("^a|$")?
+ assert(finish.is_match("zzz")&&finish.is_match(""))
+ mixed=regex.compile("^a$|bc$")?
+ assert(mixed.is_match("zzbc")&&!mixed.is_match("zbcz"))

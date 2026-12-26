@@ -237,11 +237,11 @@ _bm_is_match(r *Regex,s str) bool:
   prefix=r.pfx[..pl] as str; off=str.find(s,prefix) else return false
   return rg.with_prefix(s[off..],prefix,r.tmask.as_const_slice(),r.eps.as_const_slice(),r.match_bit)
  tm=r.tmask.as_slice(); ep=r.eps.as_slice(); if tm.len<256||ep.len<64: return false
- fcc=r.fc_cnt; f0=r.fc[0]; f1=r.fc[1]; f2=r.fc[2]; slen=s.len; mbit=r.match_bit; s0=ep[0]
- f4 byte[4]; has4=!r.has_anchor&&(s0&mbit)==0&&fcc==0&&slen>=_FC4_MIN&&rg.first4(tm,s0,f4[..])
+ slen=s.len;mbit=r.match_bit;s0=ep[0]
  if !r.has_anchor:
   if (s0&mbit)!=0: return true
-  pos=0; live=s0; prev=0; last=0; older=0; saved=0
+  fcc=r.fc_cnt;f0=r.fc[0];f1=r.fc[1];f2=r.fc[2];f4 byte[4]
+  has4=fcc==0&&slen>=_FC4_MIN&&rg.first4(tm,s0,f4[..]);pos=0;live=s0;prev=0;last=0;older=0;saved=0
   while pos<slen:
    pos=if has4: rg.scan_b4(s,pos,f4[0],f4[1],f4[2],f4[3]) else: rg.skip_fc(fcc,f0,f1,f2,tm,s,pos,s0)
    if pos>=slen: return false
@@ -269,8 +269,9 @@ _bm_is_match(r *Regex,s str) bool:
    if tm.len>=268&&slen-pos>=16: pos=rg.scan_pairs(s,pos,fcc,f0,f1,f2,tm[256..268])
   return false
  if ep.len<256: return false
+ if s0==0&&(ep[128]&mbit)==0: return masks.anchored_match(s,tm,ep,mbit)
  if slen==0: return (ep[192]&mbit)!=0
- cur=ep[64]; pos=0; pf=r.pfx[..pl] as str
+ cur=ep[64];pos=0;pf=r.pfx[..pl] as str;fcc=r.fc_cnt;f0=r.fc[0];f1=r.fc[1];f2=r.fc[2]
  while pos<slen:
   if (cur&mbit)!=0: return true
   hit=cur&tm[s[pos] as uint]; pos++
