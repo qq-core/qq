@@ -38,7 +38,7 @@ use crate::ast::{Expr, ExprId};
 use crate::check::{Builtin, Checked, ExprRes};
 use crate::types::Ty;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Event { key: u64, span: ScfgSpan }
+struct Event { key: u64, span: ScfgSpan, reported: bool }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Dep { place: u64, target: u64, generation: u8, reset_op: u32, origin: ScfgSpan, kind: u8, address: bool, conditional: bool, epoch: bool, carried: bool, storage: Option<storage::StorageRef> }
 // A slice of descriptors borrows the table and the backing of its elements separately.
@@ -131,7 +131,7 @@ fn event(xs: &[Event], key: u64) -> Option<usize> { xs.iter().position(|e| e.key
 fn has(xs: &[u64], key: u64) -> bool { xs.contains(&key) }
 fn add_event(xs: &mut Vec<Event>, key: u64, span: ScfgSpan) -> bool {
     if key == u64::MAX || event(xs, key).is_some() { return false; }
-    xs.push(Event { key, span }); true
+    xs.push(Event { key, span, reported: false }); true
 }
 fn add_dep(st: &mut State, dep: Dep) -> bool {
     if dep.place == u64::MAX || dep.target == u64::MAX || dep.place == dep.target { return false; }

@@ -33,7 +33,8 @@ fn scalar_ptr(c: &Checked, eid: u32) -> bool {
     is_scalar_ty(c, ty) || matches!(c.types.get(ty), Ty::Ptr { inner, .. } if is_scalar_ty(c, *inner))
 }
 #[allow(clippy::too_many_arguments)]
-fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid: u32, eid: u32, span: ScfgSpan, mutates: bool, closes: bool, arena: bool, direct_write: bool) {
+fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid: u32, eid: u32, span: ScfgSpan,
+          mutates: bool, closes: bool, arena: bool, direct_write: bool, emit_it: bool, out: &mut Vec<Diag>) {
     if pid == SC_NO || pid as usize >= cfg.places.len() || (!closes && scalar_ptr(c, eid)) { return; }
     let pk = place_key(cfg, pid); let rk = root_key(cfg, pid);
     let ek = if eid == SC_NO { u64::MAX } else { expr_key(c, cfg, ExprId(eid), 0) };
@@ -45,7 +46,7 @@ fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid: u32, eid:
     // Replacing an owning element can drop its storage even through a slice alias.
     let owner_slice = matches!(ty, Some(Ty::Slice { is_const: false, inner }) if facts.owns(*inner));
     if root_kind(rk) != SC_ROOT_TEMP {
-        if closes { let _ = add_event(&mut st.closed, pk, span); st.end_lifetime(pk, span); }
+        if closes { close_effects::close_slot(cfg, st, pk, span, emit_it, out); }
         else if mutates && !direct_ptr { st.inval(pk, span, arena); }
     }
     if !pointer && !owner_slice && !closes { return; }
@@ -67,7 +68,7 @@ fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid: u32, eid:
             let Some(tgt) = receiver::slot_target(current, d, base) else { continue };
             if frontier.contains(&tgt) { continue; }
             frontier.push(tgt);
-            if closes { let _ = add_event(&mut st.closed, tgt, span); st.end_lifetime(tgt, span); }
+            if closes { close_effects::close_slot(cfg, st, tgt, span, emit_it, out); }
             else if mutates {
                 st.inval_active(tgt, except, if direct_write { pk } else { u64::MAX }, span, arena);
             }
@@ -334,7 +335,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
             } else if cs.close_p & 1 == 0 && recv.is_some_and(|id| reach::retained_table(c, cfg, st, op, id, place_key(cfg, op.place), true)) {
                 let k = place_key(cfg, op.place);
                 st.inval_except(k, k, op.span, inc_ar);
-            } else { effect(c, cfg, st, facts, op.place, recv.map_or(SC_NO, |id| id.0), op.span, cs.mut_p & 1 != 0, cs.close_p & 1 != 0, inc_ar, false); }
+            } else { effect(c, cfg, st, facts, op.place, recv.map_or(SC_NO, |id| id.0), op.span, cs.mut_p & 1 != 0, cs.close_p & 1 != 0, inc_ar, false, emit_it, out); }
         }
     }
     if vec == VecOp::Clear && let Some(key) = table
@@ -363,7 +364,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 if fields != 0 && fields & (1 << 63) == 0 && parameter::precise(c, cfg, st, arg_place(i), arg.expr) {
                     parameter::mutated(cfg, st, arg_place(i), fields, op.span, shared && swap, expr_key(c, cfg, arg.expr, 0));
                 } else if slot.close_p || !parameter::retained_write(c, cfg, st, arg_place(i), arg.expr, fields, op.span) {
-                    effect(c, cfg, st, facts, arg_place(i), arg.expr.0, op.span, slot.mut_p, slot.close_p, false, before_result);
+                    effect(c, cfg, st, facts, arg_place(i), arg.expr.0, op.span, slot.mut_p, slot.close_p, false, before_result, emit_it, out);
                 }
             }
             if slot.mut_p || slot.scalar_mut || slot.close_p { st.kill_splits(place_key(cfg, arg_place(i))); }

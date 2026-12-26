@@ -233,7 +233,25 @@ alias(use row *H,q *Item) uint:
         yield case, fixtures[case], expected
 
 
-def check(binary: Path, source_path: Path) -> tuple[tuple[str, int], ...]:
+def managed_cases():
+    owner = "struct Owner: n uint\nOwner.close(): n=0\n"
+    yield "managed_conditional_helper", owner + """maybe(p *Owner,flag bool): if flag: p.close()
+close(flag bool):
+ use a=Owner{1}
+ maybe(&a,flag)
+""", (("E123", 6, 2),)
+    yield "managed_conditional_branch", owner + """close(flag bool):
+ use a=Owner{1}
+ if flag: a.close()
+""", (("E123", 5, 11),)
+    yield "managed_same_line", owner + """close():
+ use a=Owner{1}
+ use b=Owner{2}
+ a.close(); b.close()
+""", (("E123", 6, 2), ("E123", 6, 13))
+
+
+def check(binary: Path, source_path: Path, columns: bool = False) -> tuple[tuple, ...]:
     result = subprocess.run(
         [str(binary), "check", "--json", "--safety-cfg-cutover", str(source_path.relative_to(ROOT))],
         cwd=ROOT,
@@ -254,7 +272,8 @@ def check(binary: Path, source_path: Path) -> tuple[tuple[str, int], ...]:
         if not path.is_absolute():
             path = ROOT / path
         if path.resolve() == source_path.resolve():
-            local.append((error["code"], error["line"]))
+            row = (error["code"], error["line"])
+            local.append((*row, error["col"]) if columns else row)
     return tuple(sorted(local))
 
 
@@ -344,12 +363,13 @@ def main() -> int:
     (ROOT / "target").mkdir(exist_ok=True)
     total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_close_", dir=ROOT / "target") as directory:
-        for name, source, expected in cases():
-            source_path = Path(directory) / f"{name}.qq"
-            source_path.write_text(source)
-            reports = tuple(check(binary, source_path) for binary in binaries)
-            assert reports == (expected, expected), (name, reports, expected)
-            total += len(EXPECTED_LINES) if name == "levels" else 1
+        for group, columns in ((cases(), False), (managed_cases(), True)):
+            for name, source, expected in group:
+                source_path = Path(directory) / f"{name}.qq"
+                source_path.write_text(source)
+                reports = tuple(check(binary, source_path, columns) for binary in binaries)
+                assert reports == (expected, expected), (name, reports, expected)
+                total += len(EXPECTED_LINES) if name == "levels" else 1
     print(f"Pointer close projections {total}/{total} paired cases passed")
     return 0
 

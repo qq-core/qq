@@ -334,7 +334,7 @@ pub(super) fn drop_value(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, em
     let k = if op.subkind == 2 { place_key(cfg, op.place) } else { root_key(cfg, op.place) };
     if k != u64::MAX && (op.subkind == 2 || (op.subkind == 0 && root_kind(k) != SC_ROOT_TEMP)) {
         if op.subkind == 0 && op.flags != 0 && emit_it && st.trust == 0
-            && let Some(span) = event(&st.closed, k).map(|i| st.closed[i].span)
+            && let Some(span) = event(&st.closed, k).filter(|&i| !st.closed[i].reported).map(|i| st.closed[i].span)
                 .or_else(|| st.partial_closed.iter().find(|e| e.owner == k).map(|e| e.span)) {
             emit(out, diag(DIAG_DBL_CLOSE, cfg, k, op.span, ScfgSpan::default(), span));
         }

@@ -59,20 +59,37 @@ _drop(cfg const *Scfg, owner uint) uint:
   if o.kind==SC_DROP && o.subkind==0 && root_key(cfg,o.place)==owner: return i
  NO
 
+_report_managed(cfg const *Scfg, st const *ScfgState, key uint, sp ScfgSpan, emit bool, out *Vec<ScfgDiag>) bool uses alloc:
+ if key_root_kind(key)!=SC_ROOT_LOCAL || key!=key_root_only(key) || st.find_moved(key)!=NO: return false
+ di=_drop(cfg,key)
+ if di==NO || cfg.ops[di].flags==0: return false
+ if emit:
+  if out.len>0 && out[out.len-1].kind==SC_DIAG_CLOSED && out[out.len-1].place==key && scfg_assign.same_site(out[out.len-1].primary,sp):
+   out[out.len-1]=ScfgDiag{kind=SC_DIAG_MANAGED_CLOSE as byte fn_id=cfg.fn_id place=key primary=sp}
+  else: emit_diag(out,SC_DIAG_MANAGED_CLOSE as byte,cfg.fn_id,key,sp,ScfgSpan{},ScfgSpan{},true)
+ true
+
+_record_close(st *ScfgState, key uint, sp ScfgSpan, reported bool) uses alloc:
+ st.mark_closed(key,sp,reported); st.end_lifetime(key,sp)
+
+pkg close_slot(cfg const *Scfg, st *ScfgState, key uint, sp ScfgSpan, emit bool, out *Vec<ScfgDiag>) uses alloc:
+ reported=_report_managed(cfg,st,key,sp,emit,out)
+ _record_close(st,key,sp,reported)
+
 pkg apply(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgOp, edge ScfgClosePath, pid, expr uint, emit bool, out *Vec<ScfgDiag>) uses alloc:
  if !_selected(sm,cfg,sum,op,edge): return
  use targets=vec.new<uint>()
  _targets(sm,cfg,st,pid,expr,edge.path,&targets)
  for key in targets:
-  if emit && st.trust_depth==0:
+  reported=_report_managed(cfg,st,key,op.span,emit,out)
+  if !reported && emit && st.trust_depth==0:
    i=st.find_closed(key)
    if i!=NO:
     if st.closed[i].span!=op.span: emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,key,op.span,ScfgSpan{},st.closed[i].span)
    elif key_root_kind(key)==SC_ROOT_LOCAL && key==key_root_only(key):
     di=_drop(cfg,key)
     if di!=NO && cfg.ops[di].flags==0: emit_diag(out,SC_DIAG_CONDITIONAL_CLOSE as byte,cfg.fn_id,key,op.span,ScfgSpan{},op.span)
-  st.mark_closed(key,op.span)
-  st.end_lifetime(key,op.span)
+  _record_close(st,key,op.span,reported)
 
 _name(sm *Sema, cfg const *Scfg, owner uint) str:
  i=_drop(cfg,owner)
@@ -85,6 +102,8 @@ _name(sm *Sema, cfg const *Scfg, owner uint) str:
 pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  owner=_name(sm,cfg,d.place)
  if owner.len==0: return diag_msg(d.kind)
+ if d.kind==SC_DIAG_MANAGED_CLOSE:
+  msg=f"cannot manually close 'use' variable '{owner}' (closed automatically at scope exit)"; return sm.ctx.sp.take(&msg)
  if d.kind==SC_DIAG_CONDITIONAL_CLOSE:
   msg=f"helper may leave '{owner}' only conditionally closed"; return sm.ctx.sp.take(&msg)
  if d.kind==SC_DIAG_DBL_CLOSE:
@@ -157,7 +176,8 @@ _close_alias_chain(sm *Sema, cfg const *Scfg, st *ScfgState, start, receiver, ro
   for di..st.deps.len:
    d=st.deps[di]; same=d.place==current; descendant=!exact && key_root_only(d.place)==cr
    if (!same && !descendant) || !dep_closes_target(d) || d.storage_place!=0 || d.target==d.place || d.target==root: continue
-   _mark_closed(cfg,st,d.target,sp,emit,out)
+   if _report_managed(cfg,st,d.target,sp,emit,out): _record_close(st,d.target,sp,true)
+   else: _mark_closed(cfg,st,d.target,sp,emit,out)
    if !safety_util.has_u(&frontier,d.target): frontier.push(d.target)
 
 pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc:
@@ -184,7 +204,8 @@ pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgO
   for i in first..keys.len:
    key=keys[i]
    if key!=tk && key_root_kind(key)!=SC_ROOT_TEMP:
-    _mark_closed(cfg,st,key,op.span,emit,out)
+    if definite && _report_managed(cfg,st,key,op.span,emit,out): _record_close(st,key,op.span,true)
+    else: _mark_closed(cfg,st,key,op.span,emit,out)
     if definite && key==key_root_only(key) && key_root_kind(key)==SC_ROOT_LOCAL: st.vacate(key)
    if mask!=0:
     owner=scfg_drop_mut.targets(cfg,st,key,mask,&extra)
@@ -192,7 +213,8 @@ pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgO
   for k in extra: _mark_closed(cfg,st,k,op.span,emit,out)
   if key_root_kind(trk)==SC_ROOT_TEMP: return
  if tk!=NO && key_root_kind(trk)!=SC_ROOT_TEMP && !has_idx:
-  if emit && st.trust_depth==0:
+  reported=ps_n==0 && _report_managed(cfg,st,tk,op.span,emit,out)
+  if !reported && emit && st.trust_depth==0:
    ci=st.find_closed(tk); if ci==NO && trk!=tk: ci=st.find_closed(trk)
    prev=ScfgSpan{}; has_p=false
    if ci!=NO { prev=st.closed[ci].span; has_p=true }
@@ -214,7 +236,7 @@ pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgO
      for ci0..prior_closes:
       if key_root_only(st.closed[ci0].place)==trk && key_field_tag(st.closed[ci0].place)!=0:
        emit_diag(out, SC_DIAG_DBL_CLOSE as byte, cfg.fn_id, trk, op.span, ScfgSpan{}, st.closed[ci0].span); break
-  st.mark_closed(tk, op.span); st.end_lifetime(tk, op.span)
+  _record_close(st,tk,op.span,reported)
   if first!=NO || (borrowed && !pointer_alias): return
   use old_d=vec.with_cap<ScfgDep>(st.deps.len)
   for di..st.deps.len: old_d.push(st.deps[di])

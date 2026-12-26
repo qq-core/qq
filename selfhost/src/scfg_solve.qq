@@ -269,7 +269,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
     if k!=NO && (op.subkind==2 || (op.subkind==0 && key_root_kind(k)!=SC_ROOT_TEMP)):
      if op.subkind==0 && op.flags!=0 && emit && st.trust_depth==0:
       ci=st.find_closed(k)
-      if ci!=NO:
+      if ci!=NO && !st.closed[ci].reported:
        emit_diag(out, SC_DIAG_DBL_CLOSE as byte, cfg.fn_id, k, op.span, ScfgSpan{}, st.closed[ci].span)
       else:
        for pi..st.partial_closed.len:

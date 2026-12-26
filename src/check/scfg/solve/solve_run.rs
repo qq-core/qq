@@ -1,6 +1,6 @@
 //! Bounded forward worklist runner for the Safety CFG solver.
 use super::*;
-use super::call::close_effects::{self, DIAG_CONDITIONAL_CLOSE, DIAG_CLEANUP_MUT};
+use super::call::close_effects::{self, DIAG_CONDITIONAL_CLOSE, DIAG_CLEANUP_MUT, DIAG_MANAGED_CLOSE};
 use super::super::summary::{DIAG_ERASED_CLEANUP, DIAG_ERASED_INVOKE};
 use crate::check::erased::retention_message;
 
@@ -25,7 +25,7 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
         }
         return Some(format!("use of view invalidated by mutation of '{global}'"));
     }
-    if matches!(d.kind, DIAG_CONDITIONAL_CLOSE | DIAG_CLEANUP_MUT)
+    if matches!(d.kind, DIAG_CONDITIONAL_CLOSE | DIAG_CLEANUP_MUT | DIAG_MANAGED_CLOSE)
         || (d.kind == DIAG_DBL_CLOSE && cfg.ops.iter().any(|o| o.kind == SC_CALL && o.span == d.primary)) {
         return close_effects::message(c, cfg, d);
     }
@@ -285,7 +285,7 @@ pub(crate) fn diag_code(kind: u8) -> &'static str {
         drop_mut::DIAG_REPLACE | DIAG_CONDITIONAL_CLOSE | 1 | 2 | 9 | 10 | 11 | DIAG_TEMP_RECEIVER | DIAG_PLACE_MOVE
         | DIAG_FIELD_MOVE | DIAG_CONST_PAYLOAD | DIAG_ENUM_PAYLOAD | DIAG_ITER_MOVE
         | DIAG_BIND_INTERIOR | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE
-        | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_BORROW_CLEANUP => "E123",
+        | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_BORROW_CLEANUP | DIAG_MANAGED_CLOSE => "E123",
         DIAG_DEFER_WRITE => "E123",
         DIAG_CLEANUP_MUT | 3..=7 => "E130",
         8 | DIAG_OWNED_CAPTURE | DIAG_UNLOCKED_BORROW | DIAG_ERASED_INVOKE
@@ -308,6 +308,7 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         DIAG_DEFER_WRITE => "cannot reassign a pointer needed by a deferred close",
         drop_mut::DIAG_REPLACE => "cannot drop the old value automatically (mutate in place or assign directly to the owner)",
         DIAG_CONDITIONAL_CLOSE => "helper may leave an owner only conditionally closed",
+        DIAG_MANAGED_CLOSE => "cannot manually close a 'use' variable",
         DIAG_CLEANUP_MUT => "cleanup invalidated by owner mutation",
         DIAG_BORROW_CLEANUP => "cleanup may also close borrowed owner",
         1 => "use of closed/freed value",

@@ -6,6 +6,30 @@ use crate::types::{FnId, TyId};
 
 pub(in crate::check::scfg::solve) const DIAG_CONDITIONAL_CLOSE: u8 = 43;
 pub(in crate::check::scfg::solve) const DIAG_CLEANUP_MUT: u8 = 44;
+pub(in crate::check::scfg::solve) const DIAG_MANAGED_CLOSE: u8 = 47;
+
+pub(in crate::check::scfg::solve) fn report_managed(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, emit_it: bool, out: &mut Vec<Diag>) -> bool {
+    if root_kind(key) != SC_ROOT_LOCAL || key != root_only(key) || event(&st.moved, key).is_some()
+        || !cfg.ops.iter().any(|op| op.kind == SC_DROP && op.subkind == 0 && op.flags != 0 && root_key(cfg, op.place) == key) { return false; }
+    if emit_it {
+        let row = diag(DIAG_MANAGED_CLOSE, cfg, key, span, ScfgSpan::default(), ScfgSpan::default());
+        if let Some(d) = out.last_mut() && d.kind == DIAG_CLOSED && d.place == key
+            && (d.primary.file, d.primary.line, d.primary.col) == (span.file, span.line, span.col) {
+            *d = row;
+        } else { emit(out, row); }
+    }
+    true
+}
+
+pub(in crate::check::scfg::solve) fn record_close(st: &mut State, key: u64, span: ScfgSpan, reported: bool) {
+    if add_event(&mut st.closed, key, span) && reported { st.closed.last_mut().unwrap().reported = true; }
+    st.end_lifetime(key, span);
+}
+
+pub(super) fn close_slot(cfg: &Scfg, st: &mut State, key: u64, span: ScfgSpan, emit_it: bool, out: &mut Vec<Diag>) {
+    let reported = report_managed(cfg, st, key, span, emit_it, out);
+    record_close(st, key, span, reported);
+}
 
 // A callback passed as a value can have a single definition even when it
 // was never the callee of a direct invocation in this function.
@@ -72,7 +96,8 @@ pub(super) fn apply(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: 
         if edge.path == 0 && sum.must_close(fid, edge.slot) { continue; }
         if !selected(c, cfg, sum, op, edge) { continue; }
         for key in targets(c, cfg, st, op, edge) {
-            if emit_it && st.trust == 0 {
+            let reported = report_managed(cfg, st, key, op.span, emit_it, out);
+            if !reported && emit_it && st.trust == 0 {
                 if let Some(i) = event(&st.closed, key) {
                     if st.closed[i].span != op.span {
                         emit(out, diag(DIAG_DBL_CLOSE, cfg, key, op.span, ScfgSpan::default(), st.closed[i].span));
@@ -82,8 +107,7 @@ pub(super) fn apply(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: 
                     emit(out, diag(DIAG_CONDITIONAL_CLOSE, cfg, key, op.span, ScfgSpan::default(), op.span));
                 }
             }
-            let _ = add_event(&mut st.closed, key, op.span);
-            st.end_lifetime(key, op.span);
+            record_close(st, key, op.span, reported);
         }
     }
 }
@@ -105,6 +129,7 @@ fn name<'a>(c: &'a Checked, cfg: &Scfg, owner: u64) -> Option<&'a str> {
 
 pub(in crate::check::scfg::solve) fn message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let owner = name(c, cfg, d.place)?;
+    if d.kind == DIAG_MANAGED_CLOSE { return Some(format!("cannot manually close 'use' variable '{owner}' (closed automatically at scope exit)")); }
     if d.kind == DIAG_CONDITIONAL_CLOSE { return Some(format!("helper may leave '{owner}' only conditionally closed")); }
     if d.kind == DIAG_DBL_CLOSE { return Some(format!("double-close of already-closed '{owner}'")); }
     let binding = cfg.ops.iter().find(|o| o.span == d.origin && matches!(o.kind, SC_MOVE | SC_COPY)

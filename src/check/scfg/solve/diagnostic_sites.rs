@@ -5,7 +5,7 @@ pub(super) fn emit(out: &mut Vec<Diag>, d: Diag) { emit_grouped(out, d, false); 
 fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
     // Separate cells and ownership errors can share a source line.
     let take = exact || matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE | DIAG_PLACE_MOVE | DIAG_FIELD_MOVE | DIAG_GLOBAL_MOVE | DIAG_CONST_PAYLOAD | DIAG_ENUM_PAYLOAD
-        | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_CELL_VIEW);
+        | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_CELL_VIEW | call::close_effects::DIAG_MANAGED_CLOSE);
     if out.iter().any(|x| x.kind == d.kind && x.primary.file == d.primary.file
         && x.primary.line == d.primary.line && (!take || x.primary.col == d.primary.col)) { return; }
     out.push(d);

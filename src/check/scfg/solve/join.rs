@@ -54,7 +54,12 @@ impl State {
         self.saturated |= other.saturated;
         self.trust = self.trust.min(other.trust);
         for e in &other.moved { let _ = add_event(&mut self.moved, e.key, e.span); }
-        for e in &other.closed { let _ = add_event(&mut self.closed, e.key, e.span); }
+        // Suppress the cleanup duplicate only if every contributing close was reported.
+        for &e in &other.closed {
+            if let Some(i) = event(&self.closed, e.key) {
+                if self.closed[i].reported && !e.reported { self.closed[i] = e; }
+            } else { self.closed.push(e); }
+        }
         for e in &other.inval { let _ = add_event(&mut self.inval, e.key, e.span); }
         for k in &other.uninit_tracked { if !has(&self.uninit_tracked, *k) { self.uninit_tracked.push(*k); } }
         swap_retain(&mut self.vacant, |k| has(&other.vacant, *k));

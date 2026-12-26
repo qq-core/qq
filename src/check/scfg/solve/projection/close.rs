@@ -1,5 +1,6 @@
 //! Close effects on pointer receivers and their aliased owners.
 use super::*;
+use call::close_effects::{record_close, report_managed};
 
 fn mark_closed(cfg: &Scfg, st: &mut State, key: u64, span: ScfgSpan, emit_it: bool, out: &mut Vec<Diag>) {
     if emit_it && st.trust == 0
@@ -55,7 +56,8 @@ fn close_alias_chain(cfg: &Scfg, st: &mut State, deps: &[Dep], start: u64, recei
             let descendant = !exact && root_only(dep.place) == current_root;
             if (!same && !descendant) || !dep.closes_target() || dep.storage.is_some()
                 || dep.target == dep.place || dep.target == root { continue; }
-            mark_closed(cfg, st, dep.target, span, emit_it, out);
+            if report_managed(cfg, st, dep.target, span, emit_it, out) { record_close(st, dep.target, span, true); }
+            else { mark_closed(cfg, st, dep.target, span, emit_it, out); }
             if !frontier.contains(&dep.target) { frontier.push(dep.target); }
         }
     }
@@ -97,7 +99,8 @@ pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: 
         let mut extra = Vec::new();
         for &key in &keys[*first..] {
             if key != tk && root_kind(key) != SC_ROOT_TEMP {
-                mark_closed(cfg, st, key, op.span, emit_it, out);
+                if *definite && report_managed(cfg, st, key, op.span, emit_it, out) { record_close(st, key, op.span, true); }
+                else { mark_closed(cfg, st, key, op.span, emit_it, out); }
                 if *definite && key == root_only(key) && root_kind(key) == SC_ROOT_LOCAL { st.vacate(key); }
             }
             if mask != 0 && let Some(owner) = drop_mut::targets(cfg, st, key, mask, &mut extra) && emit_it {
@@ -108,7 +111,8 @@ pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: 
         if root_kind(trk) == SC_ROOT_TEMP { return; }
     }
     if tk != u64::MAX && root_kind(trk) != SC_ROOT_TEMP && !has_index {
-        if emit_it && st.trust == 0 {
+        let reported = projections.is_empty() && report_managed(cfg, st, tk, op.span, emit_it, out);
+        if !reported && emit_it && st.trust == 0 {
             let ci = event(&st.closed, tk).or_else(|| (trk != tk).then(|| event(&st.closed, trk)).flatten());
             let previous = ci.map(|i| st.closed[i].span).or_else(|| storage::closed_target(st, tk));
             if let Some(previous) = previous && previous != op.span {
@@ -126,7 +130,7 @@ pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: 
                 emit(out, diag(DIAG_DBL_CLOSE, cfg, trk, op.span, ScfgSpan::default(), e.span));
             }
         }
-        let _ = add_event(&mut st.closed, tk, op.span); st.end_lifetime(tk, op.span);
+        record_close(st, tk, op.span, reported);
         if selection.is_some() || borrowed && !pointer_alias { return; }
         let deps = st.deps.clone();
         let exact = tk != trk && deps.iter().any(|d| d.place == tk && d.closes_target());
