@@ -47,6 +47,13 @@ pkg block_terms(p *Parser, s, n uint) bool:
   if k == SK_MATCH && _match_terms(p, st.b, st.c): return true
  false
 
+pkg parse_header_expr(p *Parser) uint:
+ sr=p.spaced_record
+ p.spaced_record=false
+ ex=parse_expr(p)
+ p.spaced_record=sr
+ ex
+
 parse_cond(p *Parser) CondBind uses alloc mem io:
  if !p.pending_eq && p.pos + 2 < p.toks.len && p.toks.ptr[p.pos].kind == TK_IDENT && p.toks.ptr[p.pos + 1].kind == TK_COMMA:
   j=p.pos; tuple=false
@@ -60,13 +67,13 @@ parse_cond(p *Parser) CondBind uses alloc mem io:
    comma=p.toks.ptr[p.pos+1]
    err_code(p.ctx,"E010",p.file,comma.line,comma.col,"condition bindings accept one name. Use `if pair = value: a, b = pair` to unpack the result in the body")
    p.pos=j+1
-   _=parse_expr(p)
+   _=parse_header_expr(p)
    z=mk_e(EK_BOOL,p.file,comma.line,comma.col); z.flag=true
    return CondBind{bind="" cond=add_e(p.ctx,z)}
  if !p.pending_eq && p.pos + 1 < p.toks.len && p.toks.ptr[p.pos].kind == TK_IDENT:
   k1 = p.toks.ptr[p.pos + 1].kind
-  if k1 == TK_EQ || k1 == TK_COLONEQ { nm = p.bump_str(); p.pos++; return CondBind{bind=nm has=true cond=parse_expr(p)} }
- pa = p.stop_as; p.stop_as = true; e = parse_expr(p); p.stop_as = pa
+  if k1==TK_EQ||k1==TK_COLONEQ {nm=p.bump_str();p.pos++;return CondBind{bind=nm has=true cond=parse_header_expr(p)}}
+ pa=p.stop_as;p.stop_as=true;e=parse_header_expr(p);p.stop_as=pa
  if !p.pending_eq && p.pos < p.toks.len && p.toks.ptr[p.pos].kind == TK_AS && at_cond_as_bind(p):
   p.pos++; return CondBind{bind=p.expect_id("binding name") has=true cond=e}
  CondBind{bind="" cond=e}

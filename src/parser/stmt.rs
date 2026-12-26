@@ -273,7 +273,7 @@ impl Parser<'_> {
         let mut invs = Vec::new();
         while self.at_clause_kw("inv", false) {
             self.bump();
-            invs.push(self.parse_expr());
+            invs.push(self.parse_before_block());
         }
         if self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::LBrace { self.bump(); }
         let mut started = false;
@@ -291,13 +291,13 @@ impl Parser<'_> {
 
     fn parse_while(&mut self, start: Span) -> StmtId {
         self.bump();
-        let (bind, cond) = self.parse_cond_maybe_bind();
+        let (bind, cond) = self.with_spaced_record(false, Self::parse_cond_maybe_bind);
         let (invs, body) = self.parse_loop_body();
         self.stmt(Stmt::While { bind, cond, invs, body }, start)
     }
 
     fn parse_for_body(&mut self) -> (Option<ExprId>, Vec<ExprId>, Vec<StmtId>) {
-        let filter = self.eat(&TokKind::If).then(|| self.parse_expr());
+        let filter = self.eat(&TokKind::If).then(|| self.parse_before_block());
         let (invs, body) = self.parse_loop_body();
         (filter, invs, body)
     }
@@ -308,7 +308,7 @@ impl Parser<'_> {
         let inc0 = self.eat(&TokKind::DotDotEq);
         if inc0 || self.eat(&TokKind::DotDot) {
             let zero = self.arena.expr(Expr::Int(0), fsp);
-            let end = self.parse_expr();
+            let end = self.parse_before_block();
             let (filter, invs, body) = self.parse_for_body();
             return self.stmt(Stmt::ForRange { var: first, start: zero, end, inclusive: inc0, filter, invs, body }, start);
         }
@@ -318,11 +318,11 @@ impl Parser<'_> {
             (None, first)
         };
         self.expect(&TokKind::In, if idx_var.is_some() { "`in`" } else { "`in`, `,`, or `..`" });
-        let iter = self.parse_expr();
+        let iter = self.parse_before_block();
         if idx_var.is_none() {
             let inc = self.eat(&TokKind::DotDotEq);
             if inc || self.eat(&TokKind::DotDot) {
-                let end = self.parse_expr();
+                let end = self.parse_before_block();
                 let (filter, invs, body) = self.parse_for_body();
                 return self.stmt(Stmt::ForRange { var, start: iter, end, inclusive: inc, filter, invs, body }, start);
             }

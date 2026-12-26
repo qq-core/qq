@@ -1,6 +1,15 @@
 /// Look ahead to distinguish statements, names and record literals.
 import ast.*; import prs.*; import tok.*
 
+// Some expression positions allow a brace to start another statement or list item.
+pkg at_record_suffix(p *Parser) bool:
+ if p.at_tight(TK_LBRACE): return true
+ p.spaced_record&&p.pos > 0&&p.at(TK_LBRACE)&&p.toks[p.pos - 1].ends_on_line(p.cur())
+
+pkg parse_catch_block(p *Parser) Span:
+ if p.at(TK_COLON)&&p.peek_kind(1)==TK_LBRACE: p.bump()
+ pstmt.parse_block(p)
+
 at_catch_tags(p *Parser, first uint, inline bool=true) bool:
  i=first; count=0; payload=false
  while p.peek_kind(i)==TK_IDENT:

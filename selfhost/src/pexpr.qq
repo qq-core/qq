@@ -44,10 +44,6 @@ _hit_chain(p *Parser, start uint) bool uses alloc mem io:
  if !p.ctx.silent { p.depth_hit = true; t = p.cur(); err_code(p.ctx, "E020", p.file, t.line, t.col, "expression nesting depth exceeds limit"); p.pos = p.toks.len } else { p.ctx.errs++ }
  true
 
-_parse_arm_block(p *Parser) Span:
- if p.at(TK_COLON) && p.peek_kind(1) == TK_LBRACE: p.bump()
- pstmt.parse_block(p)
-
 // Only report when the list parser starts a new item at this exact token.
 // A comma, a chained handler or a continued expression advances past it.
 pkg note_list_body(p *Parser, colon uint):
@@ -65,14 +61,17 @@ _ambiguous_body(p *Parser):
 _parse_catch_arms(p *Parser) Span:
  am = p.sc.carms.len
  if p.at(TK_LBRACE) || p.at(TK_COLON) && p.peek_kind(1)==TK_NL:
+  sr=p.spaced_record
+  p.spaced_record=false
   pb = p.in_brace; fr = p.open_frame(2, "expected indented catch arms")
   if fr.kind == 1: p.in_brace = true
   while p.frame_next(&fr):
    if arm=phead.catch_arm(p):
-    bd = _parse_arm_block(p)
+    bd=phead.parse_catch_block(p)
     arm.b_s=bd.s; arm.b_n=bd.n; p.sc.carms.push(arm)
    p.frame_step(&fr)
   p.close_frame(fr); p.in_brace = pb
+  p.spaced_record=sr
  else:
   arm=CatchArm{}; colon=NO
   if p.at_id()&&phead.at_catch_tags(p,0,false) { arm=phead.catch_arm(p) ??CatchArm{}; colon=p.pos }
@@ -162,6 +161,7 @@ _parse_bin(p *Parser, min_p uint) uint:
  p.depth = depth; lhs
 
 _parse_in(p *Parser, val uint) uint:
+ sr=p.spaced_record;p.spaced_record=false
  im = p.sc.ids.len
  if p.eat(TK_LPAREN):
   // In a comma-optional list, `move || { ... }` already denotes two items.
@@ -181,6 +181,7 @@ _parse_in(p *Parser, val uint) uint:
   i0 = _parse_bin(p, 4); p.sc.ids.push(i0)
   while !p.in_arg && p.eat(TK_COMMA):
    i1 = _parse_bin(p, 4); p.sc.ids.push(i1)
+ p.spaced_record=sr
  ve = &p.ctx.exprs.ptr[val]; ln = ve.line; col = ve.col; ip = p.commit_ids(im)
  _mk_e3(p, EK_IN, ln, col, val, ip.s, ip.n)
 
@@ -262,7 +263,7 @@ _parse_postfix(p *Parser, skipped uint = 0) uint:
     if !tight: break
     e = _parse_idx(p, e, false, ln, col)
    TK_LBRACE:
-    if !tight || !_is_type_expr(p, e): break
+    if !(tight||phead.at_record_suffix(p))||!_is_type_expr(p,e): break
     te = _expr_to_te(p, e); e = _parse_struct_lit(p, ln, col, te)
    TK_LT:
     if !tight || !_can_have_ta(p, e): break
@@ -301,7 +302,7 @@ _try_gen_post(p *Parser, e, ln, col uint) uint:
  tas = p.try_targs() else { p.restore(mk); return NO }
  if p.pending_eq { p.restore(mk); return NO }
  if p.at(TK_LPAREN): return _parse_call(p, e, tas, ln, col)
- if p.at_tight(TK_LBRACE) && _is_type_expr(p, e):
+ if phead.at_record_suffix(p)&&_is_type_expr(p,e):
   ex = p.ctx.exprs[e]
   md = if ex.kind == EK_FIELD: p.ctx.exprs[ex.a].s else: ""
   te = add_te(p.ctx, TyExpr{kind=TE_GENERIC a=tas.s b=tas.n s=md s2=ex.s})
@@ -390,7 +391,7 @@ _parse_icatch(p *Parser, inn uint, ln uint, col uint) (uint, bool):
   p.bump(); arm=phead.catch_arm(p) else break; outer=p.in_inline_arm
   p.in_inline_arm = true; p.no_icatch = true; indented = p.at(TK_COLON) && p.peek_kind(1) == TK_NL && p.peek_kind(2) == TK_INDENT
   if outer && !p.in_arg && p.nested_empty_arm_has_sibling(0): p.perr("nested braced error handlers require ':' before '{ ... }' (use '!tag: { ... }')", "E010")
-  bd = if p.pos == p.fmt_at: fstr.parse_tail(p) else: _parse_arm_block(p); p.no_icatch = false; p.in_inline_arm = outer
+  bd=if p.pos==p.fmt_at: fstr.parse_tail(p) else: phead.parse_catch_block(p);p.no_icatch=false;p.in_inline_arm=outer
   arm.b_s=bd.s; arm.b_n=bd.n; p.sc.carms.push(arm)
   if !p.at(TK_BANG) || !phead.at_catch_tags(p,1): break
  ap = commit<CatchArm>(&p.ctx.carms, &p.sc.carms, am)
@@ -401,9 +402,10 @@ _parse_primary_slow(p *Parser, k, ln, col uint) uint:
   TK_LPAREN:
    pc = _try_paren_cast(p, ln, col)
    if pc != NO: return pc
-   p.pos++; sf = p.enter_sub(false)
+   p.pos++;sf=p.enter_sub(false,true)
    first_ln=p.cur_line(); first_col=p.cur_col(); inn=pstmt.parse_bound_value(p)
    if p.eat(TK_COMMA):
+    p.spaced_record=false
     fm = p.sc.lfields.len; p.sc.lfields.push(LitField{val=inn line=first_ln col=first_col})
     while !p.at(TK_RPAREN) && !p.at_stmt_end():
      if p.pos==p.body_end: _ambiguous_body(p)

@@ -122,7 +122,7 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
    for j..stoks.len:
     if tail.len > 0 && stoks[j].kind == TK_NL && stoks[j].start == end && !str.contains(tail, "\n"): fmt_at = j
     stoks[j].start+=base+es
-   sub = prs.Parser{ctx=p.ctx sc=p.sc file=p.file toks=stoks.as_slice() depth=p.depth + 1 =fmt_at fmt_tail=tail}
+   sub=prs.Parser{ctx=p.ctx sc=p.sc file=p.file toks=stoks.as_slice() depth=p.depth+1 =fmt_at fmt_tail=tail spaced_record=true}
    eid = pexpr.parse_expr(&sub)
    ck = sub.cur().kind
    if ck != TK_EOF && ck != TK_NL: err_code(p.ctx, "E010", p.file, ln, col, "unexpected trailing tokens in f-string interpolation")
@@ -155,7 +155,7 @@ parse_tail(p *prs.Parser) prs.Span uses alloc mem io:
  pad = p.fmt_tail.len - tail.len; p.fmt_tail = ""
  toks = lex.lex_vec(p.ctx,p.file,tail,end.line,end.col + pad)
  for j..toks.len: toks[j].start += end.start + pad
- sub = prs.Parser{ctx=p.ctx sc=p.sc file=p.file toks=toks.as_slice() depth=p.depth + 1}
+ sub=prs.Parser{ctx=p.ctx sc=p.sc file=p.file toks=toks.as_slice() depth=p.depth+1 spaced_record=true}
  body = pstmt.parse_block(&sub)
  k = sub.cur().kind
  if k != TK_EOF && k != TK_NL: err_code(p.ctx,"E010",p.file,sub.cur_line(),sub.cur_col(),"unexpected trailing tokens in f-string interpolation")

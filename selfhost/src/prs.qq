@@ -9,7 +9,7 @@ struct Mark:
  tdepth, depth uint
 
 struct Frame: kind, mode, bef, saved_ve uint, saved_brace, saved_iif, saved_no_icatch bool
-struct SubFlags: in_arg, stop_as, in_inline_if, no_icatch bool, val_end uint
+struct SubFlags: in_arg,stop_as,in_inline_if,no_icatch,spaced_record bool,val_end uint
 
 // Stage lists only where a nested parse can append to the same table.
 struct Scratch:
@@ -43,7 +43,7 @@ struct Parser:
  file uint
  toks []Tok
  pos, body_end, body_colon uint
- no_icatch, in_inline_arm, stop_as, in_arg, in_list_item, in_brace, in_inline_if, pending_gt, pending_eq, depth_hit bool
+ no_icatch,in_inline_arm,stop_as,in_arg,in_list_item,in_brace,in_inline_if,pending_gt,pending_eq,depth_hit,spaced_record bool
  val_end, tdepth, depth, fmt_at, brace_depth uint
  fmt_tail str
  brace_close Vec<uint>
@@ -68,12 +68,12 @@ parse_module_with(ctx *Ctx, name str, file uint, toks *Vec<Tok>, sc *Scratch) ui
  trust { ta = toks.ptr as uint; sa = sc as uint }
  _parse_mod_raw(ctx, name, file, ta, toks.len, sa)
 
-Parser.enter_sub(ia bool) SubFlags:
- f = SubFlags{=in_arg =stop_as =in_inline_if =no_icatch =val_end}
- in_arg = ia; stop_as = false; in_inline_if = false; no_icatch = false; val_end = 0; f
+Parser.enter_sub(ia bool,records bool=false) SubFlags:
+ f=SubFlags{=in_arg =stop_as =in_inline_if =no_icatch =val_end =spaced_record}
+ in_arg=ia;stop_as=false;in_inline_if=false;no_icatch=false;val_end=0;spaced_record=records;f
 
 Parser.leave_sub(f SubFlags):
- in_arg = f.in_arg; stop_as = f.stop_as; in_inline_if = f.in_inline_if; no_icatch = f.no_icatch; val_end = f.val_end
+ in_arg=f.in_arg;stop_as=f.stop_as;in_inline_if=f.in_inline_if;no_icatch=f.no_icatch;val_end=f.val_end;spaced_record=f.spaced_record
 
 Parser.one_id(x uint) Span uses alloc { s = ctx.ids.len; ctx.ids.push(x); Span{=s n=1} }
 Parser.commit_ids(m uint) Span uses alloc: commit<uint>(&ctx.ids, &sc.ids, m)

@@ -12,6 +12,7 @@ use crate::ast::{Arena, ArrayLen, Expr, ExprId, Stmt, StmtId, TypeExpr};
 use crate::lexer::{TokKind, Token, token::EOF_TOKEN};
 use crate::span::{DiagBag, Fix, Span};
 use crate::types::is_scalar_type_name;
+mod expr_layout;
 
 pub(super) const MAX_NEST: u32 = 512;
 pub(super) const MAX_CHAIN: u32 = 256;
@@ -63,6 +64,7 @@ pub struct Parser<'a> {
     pub(super) stop_at_as: bool,
     pub(super) in_call_arg: bool,
     pub(super) in_list_item: bool,
+    pub(super) spaced_record: bool,
     pub(super) in_brace: bool, // permits semicolons, including in inline value arms
     pub(super) brace_depth: u32,
     pub(super) brace_close: Vec<u32>,
@@ -145,16 +147,6 @@ impl Parser<'_> {
     pub(super) fn stmt(&mut self, s: Stmt, start: Span) -> StmtId {
         let sp = self.span_from(start);
         self.arena.stmt(s, sp)
-    }
-
-    pub(super) fn with_flags<T>(&mut self, in_call_arg: bool, stop_at_as: bool,
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let (pc, pa) = (self.in_call_arg, self.stop_at_as);
-        (self.in_call_arg, self.stop_at_as) = (in_call_arg, stop_at_as);
-        let res = f(self);
-        (self.in_call_arg, self.stop_at_as) = (pc, pa);
-        res
     }
 
     pub(super) fn bump(&mut self) -> Token {
@@ -285,10 +277,12 @@ impl Parser<'_> {
     ) -> Vec<T> {
         let (mut items, prev_brace, prev_iif, prev_ve) = (Vec::new(), self.in_brace, self.in_inline_if(), self.val_end());
         let prev_catch = self.no_inline_catch;
+        let prev_record = self.spaced_record;
         if opts.require_delim && !matches!(self.cur().kind, TokKind::Colon | TokKind::LBrace) { self.recover_bool_words(); }
         if self.eat(&TokKind::LBrace) {
             self.brace_depth += 1;
             self.in_brace = true; self.no_inline_catch = false; self.set_in_inline_if(false); self.set_val_end(u8::from(opts.val_block));
+            self.spaced_record = false;
             while !matches!(self.cur().kind, TokKind::RBrace | TokKind::Eof) {
                 self.skip_nl_and_docs();
                 if opts.allow_comma && self.eat(&TokKind::Comma) { continue; }
@@ -296,6 +290,7 @@ impl Parser<'_> {
                 self.push_framed_item(opts, &mut items, &mut parse_item, false);
             }
             self.in_brace = prev_brace; self.no_inline_catch = prev_catch; self.set_in_inline_if(prev_iif); self.set_val_end(prev_ve);
+            self.spaced_record = prev_record;
             self.brace_depth -= 1;
             self.expect(&TokKind::RBrace, "`}`");
             return items;
@@ -307,6 +302,7 @@ impl Parser<'_> {
         let colon = self.pos - 1;
         if self.eat(&TokKind::Newline) {
             self.in_brace = false; self.no_inline_catch = false; self.set_in_inline_if(false); self.set_val_end(if opts.val_block { 2 } else { 0 });
+            self.spaced_record = opts.mode == BlockMode::SingleInline && !opts.allow_comma;
             if self.eat(&TokKind::Indent) {
                 while !matches!(self.cur().kind, TokKind::Dedent | TokKind::Eof) {
                     self.skip_nl_and_docs();
@@ -326,6 +322,7 @@ impl Parser<'_> {
                 self.emit_missing_indent(opts.if_branch && !opts.val_block);
             }
             self.in_brace = prev_brace; self.no_inline_catch = prev_catch; self.set_in_inline_if(prev_iif); self.set_val_end(prev_ve);
+            self.spaced_record = prev_record;
             return items;
         }
         if self.brace_depth > 0 && opts.require_indent && self.cur().nl_before {
@@ -335,7 +332,8 @@ impl Parser<'_> {
         if opts.mode == BlockMode::SingleInline {
             if opts.if_branch { self.set_in_inline_if(true); }
             self.set_val_end(if opts.val_block { 3 } else { 0 });
-            if !self.at_stmt_end() && let Some(v) = parse_item(self) {
+            let allow_record = !opts.allow_comma && (opts.fn_body || prev_record);
+            if !self.at_stmt_end() && let Some(v) = self.with_spaced_record(allow_record, &mut parse_item) {
                 items.push(v);
                 self.note_list_body(colon);
                 if opts.fn_body && self.at(&TokKind::Comma) { self.statement_comma(colon + 1, true); }

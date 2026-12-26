@@ -6,21 +6,6 @@ use crate::types::is_scalar_type_name;
 use super::{Parser, is_upper_ident};
 
 impl Parser<'_> {
-    pub(super) fn with_brace<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let pb = self.in_brace; self.in_brace = true; let r = f(self); self.in_brace = pb; r
-    }
-
-    pub(super) fn with_delim<T>(&mut self, in_call_arg: bool, stop_at_as: bool, f: impl FnOnce(&mut Self) -> T) -> T {
-        let (pi, pv) = (self.in_inline_if(), self.val_end());
-        // The next !tag belongs to the enclosing arm only outside this delimiter.
-        let outer = std::mem::take(&mut self.no_inline_catch);
-        self.set_in_inline_if(false); self.set_val_end(0);
-        let r = self.with_flags(in_call_arg, stop_at_as, f);
-        self.set_in_inline_if(pi); self.set_val_end(pv);
-        self.no_inline_catch = outer;
-        r
-    }
-
     pub(super) fn parse_expr(&mut self) -> ExprId {
         let sp = self.cur().span; if !self.enter_nest() { return self.expr(Expr::Int(0), sp); }
         let outer = std::mem::take(&mut self.in_list_item);
@@ -113,7 +98,13 @@ impl Parser<'_> {
         Some(self.wrap_coalesce_exit(cond, exit))
     }
     fn parse_in_list(&mut self, val: ExprId) -> ExprId {
-        let items = if self.eat(&TokKind::LParen) {
+        let items = self.with_spaced_record(false, Self::parse_in_items);
+        let start = self.arena.get_expr(val).1;
+        self.expr(Expr::InList { val, items }, start)
+    }
+
+    fn parse_in_items(&mut self) -> Vec<ExprId> {
+        if self.eat(&TokKind::LParen) {
             let outer = std::mem::take(&mut self.no_inline_catch);
             // In a comma-optional list, `move || { ... }` already denotes two items.
             let item = std::mem::replace(&mut self.in_list_item, true);
@@ -128,9 +119,7 @@ impl Parser<'_> {
                 v.push(self.parse_bin(4));
             }
             v
-        };
-        let start = self.arena.get_expr(val).1;
-        self.expr(Expr::InList { val, items }, start)
+        }
     }
 
     fn parse_cast(&mut self) -> ExprId {
@@ -189,7 +178,7 @@ impl Parser<'_> {
             let next = if self.eat(&TokKind::Dot) || (self.eat(&TokKind::QDot) && { expr = self.expr(Expr::Try(expr), start); true }) {
                 let name = if let TokKind::Int(k) = self.cur().kind { self.bump(); format!("_{k}") } else { self.expect_member_ident("field or method name").0 };
                 self.expr(Expr::Field { base: expr, name }, start)
-            } else if self.at(&TokKind::LBrace) && !self.cur().ws_before && let Some(ty) = self.expr_as_type(expr) {
+            } else if self.at_record_suffix() && let Some(ty) = self.expr_as_type(expr) {
                 self.parse_struct_lit(start, Some(ty))
             } else if self.at(&TokKind::Lt) && !self.cur().ws_before && self.can_have_type_args(expr) {
                 let Some(n) = self.try_parse_generic_postfix(expr, start) else { break };
@@ -242,10 +231,7 @@ impl Parser<'_> {
         if self.at(&TokKind::LParen) {
             return Some(self.parse_call_suffix(expr, type_args, start));
         }
-        if self.at(&TokKind::LBrace)
-            && !self.cur().ws_before
-            && let Some(base_ty) = self.expr_as_type(expr)
-        {
+        if self.at_record_suffix() && let Some(base_ty) = self.expr_as_type(expr) {
             let (module, name) = match base_ty {
                 TypeExpr::Named(n) => (None, n),
                 TypeExpr::Qual(m, n) => (Some(m), n),
@@ -394,7 +380,7 @@ impl Parser<'_> {
             TokKind::LParen => {
                 if let Some(cast) = self.try_parse_paren_cast(start) { return cast; }
                 self.bump();
-                let first = self.with_delim(false, false, Self::parse_bound_value);
+                let first = self.with_delim(false, false, |p| p.with_spaced_record(true, Self::parse_bound_value));
                 if self.eat(&TokKind::Comma) {
                     let mut fields = vec![LitField { name: None, name_start: 0, value: first }];
                     let rest = self.with_delim(true, false, |p| p.parse_csv(&TokKind::RParen, |p| Some(p.parse_bound_value())));

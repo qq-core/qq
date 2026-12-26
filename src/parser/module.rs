@@ -11,6 +11,7 @@ pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Ar
     let mut p = Parser {
         format_tail: None, literal_sources: &[], tokens, pos: 0, list_body: (0, 0), prev_span: Span::new(file, init, init),
         no_inline_catch: false, in_inline_arm: false, stop_at_as: false, in_call_arg: false, in_list_item: false, in_brace: false,
+        spaced_record: false,
         pending_gt: false, type_arg_depth: 0, depth: 0, brace_depth: 0, brace_close: Vec::new(), scalar_receivers: Vec::new(), arena, diags,
     };
     let (mut imports, mut decls) = (Vec::new(), Vec::new());
