@@ -278,7 +278,31 @@ _render(use v *View,st Stmt,e Expr):
   if branch_block: v.end_block()
  if lang==JS: v.end_block()
 
+// A caught call returns each value separately, followed by the error.
+// Only new targets can be assigned before the handlers have run.
+_go_exit(use v *View,st Stmt,e Expr) bool uses alloc:
+ with tree
+ if e.c==0: return false
+ for i..e.c:
+  arm=carms[e.b+i]
+  if !view_block.exits(tree,arm.b_s,arm.b_n): return false
+ call=exprs[e.a]
+ if call.kind!=EK_CALL||view_scope.implicit(v) {raw=true;return true}
+ di=view_names.declaration(v,call)
+ if di!=NO&&(!fndecls[di].fallible||view_discard.results(v,di)!=st.b) {raw=true;return true}
+ fresh=!v.known(go_err)
+ for i..st.b:
+  name=strs[st.a+i]
+  if name=="_": continue
+  if !v.available(name)||view_names.type_parameter(v,name)||view_names.explicit_self(v,name) {raw=true;return true}
+  if has_name(strs[st.a..st.a+i],name) {raw=true;return true}
+  for j..e.c: if carms[e.b+j].bind==name {raw=true;return true}
+  fresh=true
+ view_catch.render(v,e,NO,fresh,tuple=&st)
+ true
+
 caught(use v *View,st Stmt,e Expr) bool uses alloc:
+ if lang==GO&&_go_exit(v,st,e): return true
  if !_supported(v,e,st.a,st.b):
   // A Go call returning several values cannot be captured in one result variable.
   if lang==GO: for i..e.c: if tree.carms[e.b+i].is_payload {raw=true;return true}

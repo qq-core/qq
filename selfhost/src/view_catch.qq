@@ -31,9 +31,9 @@ _body(use v *View,a CatchArm,bind str,lhs uint,ret bool):
  if bind.len>0 {v.line(seen);binding(v,a,bind)}
  view_block.emit_body(v,a.b_s,a.b_n,lhs!=NO||ret,bind,lhs)
 
-pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",discard bool=false) uses alloc:
+pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",discard bool=false,tuple ?const *Stmt=none) uses alloc:
  with tree
- scoped=lang==GO&&lhs==NO&&!ret&&temp.len==0
+ scoped=lang==GO&&lhs==NO&&!ret&&temp.len==0&&tuple==none
  if lang==JS&&(fresh||temp.len>0):
   v.put("let ")
   if fresh: v.expr(lhs) else: v.put(temp)
@@ -48,14 +48,16 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
   elif lhs!=NO:
    if !fresh&&!v.known(go_err) {v.put("var ");v.put(go_err);v.put(" error");v.line(seen)}
    v.expr(lhs);v.put(", ")
+  elif t=tuple {view_unpack.targets(v,t.a,t.b);v.put(", ")}
   elif ret {v.put(go_result);v.put(", ")}
   elif temp.len>0 {v.put(temp);v.put(", ")}
   if !scoped&&!v.known(go_err): names.push(Binding{name=go_err ty=NO})
-  v.put(go_err);v.put(if lhs!=NO&&!fresh: " = " else: " := ")
+  v.put(go_err);v.put(if (lhs!=NO||tuple!=none)&&!fresh: " = " else: " := ")
  elif temp.len>0 {v.put(temp);v.put(" = ")}
  elif lhs!=NO: view_place.bind_to(v,lhs,false)
  elif ret: v.put("return ")
  v.expr(e.a)
+ if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b)
  if lang!=GO: v.end_block()
  if lang==JS:
   v.put(" catch")

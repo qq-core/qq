@@ -47,5 +47,30 @@ count(flag bool) uint:
   if (style === 3) {
     const generic = read('pick<T>(n T) ?(T,bool): (n,true)\n' + source.slice(source.indexOf('count(')), style)
     assert.match(generic.text, /qq \| .*n,b=if flag/)
+
+    // A caught call has multiple Go results. A successful optional has one tuple.
+    const tagged = `pair(x uint) (uint,bool)!empty|other:
+ if x==0: fail empty
+ if x==1: fail other
+ (x+1,x>2)
+count(n uint) uint!other:
+ left,right=pair(n) !empty: return 17
+ if right: left*10 else: left
+`
+    const caught = read(tagged, style)
+    assert.match(caught.text, /left, right, err := pair\(n\)\s+if err != nil && \(err\.Error\(\) == "empty"\) \{\s+return 17, nil\s+\}\s+if err != nil \{\s+return 0, err/)
+    for (const token of ['left,right', 'right=pair', 'pair(n)', 'n) !empty']) {
+      const site = caught.sites.find(s => s.start === tagged.indexOf(token))
+      assert.ok(site, token)
+      assert.equal(caught.lines[caught.text.slice(0, site.at).split('\n').length - 1], 6)
+    }
+    const overwrite = tagged.replace(' left,right=', ' left=9\n left,right=').replace('return 17', 'return left')
+    assert.match(read(overwrite, style).text, /qq \| .*left,right=pair\(n\) !empty: return left/)
+    const payload = `pair() (uint,bool)!bad(uint): fail bad(7)
+count() uint:
+ errorPayload,ok=pair() !bad(code): return code
+ if ok: errorPayload else: 0
+`
+    assert.match(read(payload, style).text, /code := qq\.errorPayload\(err\)/)
   }
 }
