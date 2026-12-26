@@ -38,6 +38,7 @@ struct FnCtx:
  cg_head, eff_head Vec<uint>
  cg_edges Vec<CgEdge>
  eff_edges Vec<EffEdge>
+ initializers closure_init.Pending
  closure_pairs Vec<closure.Rebind>; forwards Vec<closure.Flow>
  edge_seen map.U64Map
  len_sites Vec<suggest.LenSite>
@@ -90,7 +91,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
  if any_mono: fc.sm.mono_rep.clear()
  fc.in_fp = false; fc.sm.ctx.silent = old_sil
  if ok:
-  call_graph.propagate_effects(&fc); _=coll.step_mono_se(fc.sm, ms0, me0, true); ms0 = fc.sm.structs.len; me0 = fc.sm.enums.len
+  _=coll.step_mono_se(fc.sm, ms0, me0, true); ms0 = fc.sm.structs.len; me0 = fc.sm.enums.len
   for gi..fc.sm.globals.len:
    if fc.sm.globals[gi].val != NO:
     _=_check_global(&fc, gi, true)
@@ -183,7 +184,8 @@ resolve_drops(fc *FnCtx, from, end uint, ui=0, pi=0, rep0=0) uses alloc mem io:
 pkg infer_fn(fc *FnCtx, fi uint) bool:
  sm = fc.sm; pe = sm.ctx.errs; d0 = sm.ctx.diags.len
  sm.mono_limit_hit = false; sm.fns[fi].pending_global = false
- changed = check_fn(fc, fi)
+ first=fc.closure_pairs.len; changed = check_fn(fc, fi)
+ closure_init.finish(fc,fi,first)
  real = pe + (sm.ctx.diags.len - d0)
  fc.need_rep = fc.need_rep || sm.ctx.errs > real || sm.mono_limit_hit
  sm.ctx.errs = real
@@ -196,7 +198,7 @@ pkg infer_new_suffix(fc *FnCtx, from uint) bool uses alloc mem io:
  any_mr = sm.mono_rep.len > mr0; if any_mr: sm.mono_rep.clear()
  sm.ctx.silent = fc.old_sil; fc.in_fp = false
  if !ok: return false
- call_graph.propagate_effects(fc); _recheck(fc, &replay, from, any_mr)
+ _recheck(fc, &replay, from, any_mr)
  _=coll.step_mono_se(sm, fc.ms0, fc.me0, true); fc.ms0 = sm.structs.len; fc.me0 = sm.enums.len; true
 
 // Each completed wave can specialize another close method. Use the same
@@ -269,7 +271,8 @@ _infer_bodies(fc *FnCtx, saw_diag *Vec<byte>, from uint=0, base ?*Baseline=none)
     return false
    for di in from..dirty.len: dirty[di]=1
    pending.clear(); next=from
-  elif !more: return true
+  elif !more:
+   call_graph.propagate_effects(fc); if !closure_init.resume(fc,&dirty,&pending): return true
 
 _new_fctx(sm *Sema) FnCtx uses alloc mem:
  nf = sm.fns.len; cap_m = if nf > 64: nf * 3 + sm.ctx.cargs.len / 8 else: 0
@@ -328,6 +331,7 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
  if fid<fc.len_sites.len: fc.len_sites[fid]=suggest.LenSite{}
  f = sm.fns[fid]
  fc._reset(fid, f.module, f.recv, f.sub_s, f.sub_n, true); fc.decl_eff = f.decl_eff; fc.cap_s = f.cap_s; fc.cap_n = f.cap_n
+ closure_init.reset(fc)
  default_error = false
  for i..f.par_n:
   pr = sm.fparams[f.par_s + i]; lid = fc.define(pr.name,pr.ty)

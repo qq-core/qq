@@ -181,7 +181,7 @@ _type_args_error(fc *chk.FnCtx,ex Expr,ty uint,value bool=true) uint:
 check_initializer(fc *chk.FnCtx, id, expected, fi, ln, col uint) uses alloc mem io:
  actual = check_expr(fc, id, expected)
  if expected == NO: return
- if fc.sm.tys[actual].kind == K_CLOSURE: closure.check_use(fc, id, actual, expected)
+ if fc.sm.tys[actual].kind == K_CLOSURE: closure_init.check(fc,id,actual,expected)
  _=check_iface_box(fc, id, actual, expected, fi, ln, col)
 
 _check_arg(fc *chk.FnCtx, id, actual, expected uint, via word=0,bound uint=NO,returned uint=NO,callee uint=NO,index uint=0):

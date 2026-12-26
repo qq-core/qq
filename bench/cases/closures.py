@@ -34,6 +34,54 @@ def _io_limit(name, code, count=1):
 
 CASES = [
     Case(
+        "closure_initializer_origin", "cap", "check", "err:E116",
+        """struct Check: run Fn() bool
+_keep<T>(cb T): cb
+probe(n uint):
+ read=|| _read(n)
+ alias=_keep(read)
+ pure ?Fn() bool=alias
+ c=Check{run: read}
+_read(n uint) bool {print_u(n); n>0}
+""", must_contain=("expected '?Fn() bool'", "expected 'Fn() bool'", "got 'Fn() bool uses io'"),
+        min_count=2, selfhost_strict=True,
+    ),
+    Case(
+        "closure_initializer_generic_alias", "cap", "check", "pass",
+        """import std/fs
+_keep<T>(cb T): cb
+probe(path str) bool uses io:
+ read=|| _exists(path)
+ alias=_keep(read)
+ check Fn() bool uses io=alias
+ check()
+_exists(path str) bool: fs.exists(path)
+""", selfhost_strict=True,
+    ),
+    Case(
+        "closure_initializer_incompatible_arms", "cap", "check", "err:E116",
+        """probe(n uint,b bool):
+ a=|| _read(n)
+ z=|| _below(n)
+ p Fn() bool uses io=if b: a else: z
+mut count uint
+_below(n uint) bool: count>n
+_read(n uint) bool {print_u(n); n>0}
+""", must_contain=("expected 'Fn() bool uses io', got 'Fn() bool uses state'",),
+        must_not_contain_re=r"(?s)error\[E116\].*error\[E116\]", selfhost_strict=True,
+    ),
+    Case(
+        "closure_initializer_capture_bounds", "cap", "check", "err:E105",
+        """probe(n uint,b bool):
+ a=|| _read(n)
+ z=|| _read(n+1)
+ w=|| { p Fn() bool=if b: a else: z; true }
+ _=missing()
+_read(n uint) bool {print_u(n); n>0}
+""", must_contain=_IO_ERROR + ("undefined function 'missing'",),
+        allow_extra=("E108",), min_count=2, selfhost_strict=True,
+    ),
+    Case(
         "closure_alias_effect_once", "cap", "check", "err:E105",
         _RECEIPT + """take(f Fn() uint) uint: f()
 main() uses io:

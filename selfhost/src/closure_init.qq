@@ -1,0 +1,72 @@
+/// Retry closure initializers after effects settle, while generic results can still be inferred.
+
+import ast.*
+import chk.*
+import tys.*
+
+struct Site: pair,caller word,known half
+struct Owner: first,end,start,count word,retried bool
+struct Pending: sites Vec<Site>,owners Vec<Owner>,saved uint
+
+pkg check(fc *FnCtx,id,actual,expected uint) uses alloc:
+ before=fc.closure_pairs.len
+ closure.check_use(fc,id,actual,expected)
+ if !fc.in_fp||fc.in_probe||fc.fn_id==NO||fc.closure_pairs.len==before: return
+ i=fc.closure_pairs.len-1
+ b=fc.closure_pairs[i]
+ if b.site!=0||b.dst!=0: return
+ known=clos_eff(fc.sm.tys[actual]) as half
+ pending=&fc.initializers
+ pending.owners.grow_fill(fc.fn_id+1,Owner{})
+ pending.sites.push(Site{i as word,fc.fn_id as word,known})
+
+pkg finish(fc *FnCtx,fid,first uint):
+ sites=fc.initializers.sites.len
+ if sites==0||fc.initializers.sites[sites-1].caller!=fid as word: return
+ retried=fc.initializers.owners[fid].retried
+ fc.initializers.owners[fid]=Owner{first as word,fc.closure_pairs.len as word,fc.cap_s as word,fc.cap_n as word,retried}
+
+// The new pass replaces the function's initializers and argument bounds.
+// It may reject the source before it records another constraint.
+pkg reset(fc *FnCtx):
+ fid=fc.fn_id
+ if fid>=fc.initializers.owners.len: return
+ owner=fc.initializers.owners[fid]
+ for i in (owner.first as uint)..(owner.end as uint):
+  pair=&fc.closure_pairs[i]
+  if pair.site==0&&pair.dst==0: pair.src=0
+ fc.initializers.owners[fid].end=owner.first
+ if (!fc.in_fp||owner.retried)&&owner.count==fc.cap_n as word&&owner.count!=0: fc.cap_s=owner.start as uint
+
+// Captures retain the callback type known at the creation of the environment.
+_captured(sm const *Sema,caller uint,fid word) bool:
+ f=&sm.fns[caller]
+ for i..f.cap_n:
+  p=sm.caps[f.cap_s+i].origin
+  while p!=0:
+   node=sm.origins[(p as uint)-1]
+   if node.slot==0&&node.fid==fid: return true
+   p=node.next
+ false
+
+pkg resume(fc *FnCtx,dirty *Vec<byte>,pending *Vec<uint>) bool uses alloc:
+ sm=fc.sm
+ for i in fc.initializers.saved..fc.initializers.sites.len:
+  s=fc.initializers.sites[i]
+  caller=s.caller as uint
+  if fc.initializers.owners[caller].retried: continue
+  b=fc.closure_pairs[s.pair as uint]
+  p=b.src
+  while p!=0:
+   node=sm.origins[(p as uint)-1]
+   if node.slot==0:
+    f=&sm.fns[node.fid as uint]
+    miss=f.inf_eff & EFF_ENF & (~((f.closure_forbid|s.known) as uint))
+    if miss!=0&&!_captured(sm,caller,node.fid):
+     fc.initializers.owners[caller].retried=true
+     dirty[caller]=1
+     pending.push(caller)
+     break
+   p=node.next
+ fc.initializers.saved=fc.initializers.sites.len
+ pending.len!=0
