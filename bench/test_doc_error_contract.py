@@ -68,6 +68,14 @@ call(reader *Reader) uint!right: generic.read_from(reader)?
 
     assert triggers(doc(qq, std, root, 'std/gzip.verify')) == ['badgzip, bomb, crc, read']
 
+    for symbol, receiver, effects in (('std/csv.Reader.next_row', 'Reader', ['Effects: alloc']),
+                                      ('std/json.ObjIter.next', 'ObjIter', [])):
+        card = doc(qq, std, root, symbol)
+        assert [line for line in card.splitlines() if line.startswith('Effects: ')] == effects, card
+        note = (f'A const *{receiver} receiver requires the mem effect.\n'
+                'A mutable receiver adds no mem requirement on its own. The declared effects still apply.\n')
+        assert note in card, card
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

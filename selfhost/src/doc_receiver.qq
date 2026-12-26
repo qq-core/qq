@@ -15,5 +15,6 @@ pkg push(sm *tys.Sema,mi uint,fd FnDecl,facts const *validate_const.ConstFacts,o
  writes=is_close || validate_const.writes_receiver(sm,facts,fid)
  if validate_const.receiver_needs_mem(sm,fid,writes,is_close):
   out.push(f"A const *{fd.recv} receiver requires the mem effect.\n")
+  out.push("A mutable receiver adds no mem requirement on its own. The declared effects still apply.\n")
  else:
   out.push(f"Accepts a const *{fd.recv} receiver.\n")
