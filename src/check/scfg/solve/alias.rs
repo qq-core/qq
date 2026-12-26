@@ -152,10 +152,14 @@ struct Checks {
     guarded: Option<u64>,
     writes: u64,
     returns: bool,
+    read: Option<ExprId>,
 }
 
-fn conflicts(c: &Checked, cfg: &Scfg, st: &State, vals: &[AliasPlace], checks: Checks) -> bool {
+fn conflicts(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, vals: &[AliasPlace], checks: Checks,
+) -> bool {
     let Checks { dynamic, overlap_copy, guarded, .. } = checks;
+    let mut verified = None;
     vals.iter().enumerate().any(|(i, a)| vals.iter().skip(i + 1).any(|b| {
         // Records follow argument order. Nested writes have no expression ID.
         let direct_copy_pair = overlap_copy && a.group == 0 && b.group == 1 && a.expr.is_some() && b.expr.is_some();
@@ -167,6 +171,7 @@ fn conflicts(c: &Checked, cfg: &Scfg, st: &State, vals: &[AliasPlace], checks: C
             && !(guarded == Some(a.key) && a.key == b.key && a.expr.is_some() && b.expr.is_some())
             && !(a.slot_address && b.slot_address && distinct_slots(c, cfg, a.expr, b.expr))
             && !split::disjoint_exprs(c, cfg, st, a.expr, b.expr, dynamic)
+            && !checks.read.is_some_and(|call| table::read_pair(c, cfg, facts, call, a, b, &mut verified))
     }))
 }
 
@@ -307,7 +312,7 @@ pub(super) fn literal_alias(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, 
         let mutable = mutable_ref_ty(c, if field_ty != c.types.error { field_ty } else { ty });
         push_expr_borrows(c, cfg, st, group, value, mutable, &mut places, 0);
     }
-    conflicts(c, cfg, st, &places, Checks::default())
+    conflicts(c, cfg, st, facts, &places, Checks::default())
 }
 
 pub(super) fn lhs_alias(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, dst: u32, rhs: ExprId) -> bool {
@@ -410,6 +415,8 @@ pub(super) fn check_alias(
         let dep_mut = mutable && !scalar_slot_write;
         let strings = dep_mut && !slot.close_p && reach::string_array(c, direct, arg.expr);
         table::reads(c, cfg, st, arg.expr, group, &mut vals);
+        if dep_mut && op.place != SC_NO && matches!(expr, Expr::Slice { .. })
+            && table::receiver_borrows(c, cfg, st, op, arg.expr, direct) { return true; }
         if (ref_ty(c, ty) || is_view_ty(c, ty)) && key != u64::MAX {
             let indexed = table::indexed_strings(c, cfg, st, arg.expr, temp, direct);
             let record = matches!(c.types.get(ty),
@@ -453,7 +460,10 @@ pub(super) fn check_alias(
         && (cs.scalar_mut | cs.close_p | cs.reset_p | cs.invoke_p | cs.close_borrow) == 0 {
         cs.mut_p0_fmask
     } else { 0 };
-    conflicts(c, cfg, st, &vals, Checks { dynamic, overlap_copy, guarded, writes, returns })
+    let read = (contract && op.place == SC_NO && !implicit_self && !cs.glob_all && !returns
+        && (cs.mut_p | cs.scalar_mut | cs.close_p | cs.reset_p | cs.invoke_p | cs.glob_mut | cs.must_close
+            | cs.close_borrow) == 0 && matches!(resolved, Some(ExprRes::Fn(_)))).then_some(eid);
+    conflicts(c, cfg, st, facts, &vals, Checks { dynamic, overlap_copy, guarded, writes, returns, read })
 }
 
 pub(super) fn index_alias(

@@ -1,10 +1,8 @@
 /// E132 call/literal/index/assign aliasing checks and self-borrow helpers for Safety CFG.
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
-import safety_flags;import safety_util;import reserve
+import safety_util;import reserve
 import scfg_table;import std/vec
-
-_is_owning_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
 
 pkg is_byte_buf_copy(sm *Sema,eid uint) bool:
  if eid==NO||eid>=sm.einfo.len: return false
@@ -159,7 +157,11 @@ _collect_stmt_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgS
   elif sk==SK_WHILE:
    collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
    _collect_stmt_muts(sm,cfg,st,sum,stmt.b,stmt.c,depth+1,out)
-  elif sk==SK_FOR_RANGE||sk==SK_FOR_ITER {_collect_stmt_muts(sm,cfg,st,sum,stmt.c,stmt.d,depth+1,out)}
+  elif sk in SK_FOR_RANGE,SK_FOR_ITER:
+   collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
+   collect_nested_muts(sm,cfg,st,sum,stmt.b,depth+1,out)
+   if sk==SK_FOR_RANGE: collect_nested_muts(sm,cfg,st,sum,stmt.filter,depth+1,out)
+   _collect_stmt_muts(sm,cfg,st,sum,stmt.c,stmt.d,depth+1,out)
   elif sk==SK_MATCH:
    collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
    for j..stmt.c {ar=sm.ctx.arms[stmt.b+j];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth+1,out)}
@@ -183,8 +185,12 @@ collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Scfg
  if k==EK_STRUCT:
   for i..ex.c: collect_nested_muts(sm,cfg,st,sum,sm.ctx.lfields[ex.b+i].val,depth+1,out)
   return
- if k in EK_ARRAY,EK_FSTR:
-  n=if k==EK_ARRAY: ex.b else: ex.c
+ if k==EK_IN:
+  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
+  for i..ex.c: collect_nested_muts(sm,cfg,st,sum,sm.ctx.ids[ex.b+i],depth+1,out)
+  return
+ if k in EK_ARRAY,EK_FSTR,EK_CHAINED:
+  n=if k==EK_FSTR: ex.c else: ex.b
   for i..n: collect_nested_muts(sm,cfg,st,sum,sm.ctx.ids[ex.a+i],depth+1,out)
   return
  if k==EK_IF:
@@ -261,7 +267,8 @@ _push_expr_borrows(sm *Sema,fn_id uint,st const *ScfgState,grp,eid uint,is_mut b
     for key in more: vals.push(_Place{key,grp,eid,is_mut,false,false})
 
 _has_conflict(sm *Sema,fn_id uint,st const *ScfgState,dynamic,overlap_copy bool,guarded uint,
- writes uint,returns bool,vals const *Vec<_Place>) bool uses alloc:
+ writes uint,returns bool,read uint,vals const *Vec<_Place>) bool uses alloc:
+ verified=NO
  for i..vals.len:
   a=vals[i]
   for j in (i+1)..vals.len:
@@ -281,6 +288,13 @@ _has_conflict(sm *Sema,fn_id uint,st const *ScfgState,dynamic,overlap_copy bool,
    if !hit: continue
    if a.expr==NO&&b.expr==NO: continue
    if a.expr!=NO&&b.expr!=NO:
+    if read!=NO&&a.write!=b.write&&verified!=0:
+     p=if a.write: a else: b
+     r=if a.write: b else: a
+     if scfg_table.read_pair(sm,fn_id,read,p.expr,p.group,r.expr,r.group):
+      if verified==NO:
+       budget=384;verified=if scfg_table.read_expr(sm,read,0,&budget,true): 1 else: 0
+      if verified==1: continue
     // An index guard says nothing about other dependency keys.
     if guarded!=NO&&guarded==a.key&&guarded==b.key: continue
     if overlap_copy&&a.group==0&&b.group==1: continue
@@ -308,7 +322,7 @@ _call_dynamic_split_ok(sm *Sema,ex Expr,cei ExprInfo,impl_self bool) bool:
   recv=sm.ctx.exprs[ex.a].a
   if recv>=sm.einfo.len||sm.einfo[recv].rk!=RK_LOCAL: return false
   rty=sm.einfo[recv].ty
-  if rty==NO||rty>=sm.tys.len||_is_owning_ty(sm,rty)||is_view_ty(sm,rty): return false
+  if rty==NO||rty>=sm.tys.len||is_owns_ty(sm,rty)||is_view_ty(sm,rty): return false
   if sm.tys[rty].kind in K_PTR,K_SLICE,K_BYTES,K_STR: return false
   sig=sm.fns[fid]
   if sig.has_trust||sig.has_arena_trust||((sig.decl_eff|sig.inf_eff) & EFF_MEM)!=0: return false
@@ -361,8 +375,8 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   if at==NO||(at>=T_BOOL&&at<=T_F64) {g++;continue}
   pi=safety_util.arg_to_param(sm,eid,i);effect=slot_facts(sum,cs,pi+1)
   pt0=call_param_ty(sm,eid,pi);pt=if pt0!=NO: pt0 else: at
-  if pt0!=NO&&pt!=T_ERR&&!is_view_ty(sm,pt)&&!_is_owning_ty(sm,pt) {g++;continue}
-  am=effect.mut_p||effect.scalar_mut||effect.close_p||(_is_owning_ty(sm,at)&&_is_owning_ty(sm,pt))
+  if pt0!=NO&&pt!=T_ERR&&!is_view_ty(sm,pt)&&!is_owns_ty(sm,pt) {g++;continue}
+  am=effect.mut_p||effect.scalar_mut||effect.close_p||(is_owns_ty(sm,at)&&is_owns_ty(sm,pt))
   if !am&&pt<sm.tys.len&&((sm.tys[pt].kind in K_PTR,K_SLICE&&!sm.tys[pt].flag)||sm.tys[pt].kind==K_BYTES): am=true
   if !am&&pt==at&&((sm.tys[at].kind in K_PTR,K_SLICE&&!sm.tys[at].flag)||sm.tys[at].kind==K_BYTES): am=true
   if is_arena_ty(sm,at): am=false
@@ -373,7 +387,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   skip_str=false
   if kind==K_STR&&(arg.kind in EK_FIELD,EK_INDEX)&&arg.a<sm.einfo.len:
    bt=sm.einfo[arg.a].ty
-   skip_str=if arg.kind==EK_FIELD: !_is_owning_ty(sm,bt) else: bt<sm.tys.len&&sm.tys[bt].kind==K_SLICE
+   skip_str=if arg.kind==EK_FIELD: !is_owns_ty(sm,bt) else: bt<sm.tys.len&&sm.tys[bt].kind==K_SLICE
   ptr_fld=apk!=NO&&arg.kind==EK_FIELD&&kind==K_PTR
   if ptr_fld: apk=NO
   direct=if apk!=NO: apk elif ak!=NO&&key_root_kind(ak)!=SC_ROOT_TEMP: ak else: NO
@@ -386,6 +400,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
    nmuts.clear()
    scfg_table.reads(sm,cfg,st,ae,&nmuts)
    for key in nmuts: vals.push(_Place{key,g,ae,false,false,false})
+   if dep_m!=0&&op.place!=NO&&arg.kind==EK_SLICE&&scfg_table.receiver_borrows(sm,cfg,st,op,ae,apk): return true
    indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
    for di..st.deps.len:
     d=st.deps[di]
@@ -420,7 +435,10 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  writes=0
  if contract&&ex.ival==2&&total==2&&cs.mut_p==2&&!returns&&!cs.glob_all:
   if (cs.scalar_mut|cs.close_p|cs.reset_p|cs.invoke_p|cs.close_borrow)==0: writes=cs.mut_p0_fmask
- _has_conflict(sm,cfg.fn_id,st,dynamic,overlap_copy,guarded,writes,returns,&vals)
+ read=NO
+ if contract&&op.place==NO&&!impl_self&&!cs.glob_all&&!returns&&cei.rk==RK_FN:
+  if (cs.mut_p|cs.scalar_mut|cs.close_p|cs.reset_p|cs.invoke_p|cs.glob_mut|cs.must_close|cs.close_borrow)==0: read=eid
+ _has_conflict(sm,cfg.fn_id,st,dynamic,overlap_copy,guarded,writes,returns,read,&vals)
 
 check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid uint) bool uses alloc:
  if eid==NO||eid>=sm.ctx.exprs.len: return false
@@ -437,11 +455,11 @@ check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Scf
   ft=if is_st: struct_field(sm,sm.einfo[eid].ty,sm.ctx.lfields[ex.b+i],i) else: array_elem(sm,sm.einfo[eid].ty)
   et=sm.einfo[e].ty
   if et==NO||(et>=T_BOOL&&et<=T_F64): continue
-  if ft!=NO&&ft!=T_ERR&&!is_view_ty(sm,ft)&&!_is_owning_ty(sm,ft): continue
+  if ft!=NO&&ft!=T_ERR&&!is_view_ty(sm,ft)&&!is_owns_ty(sm,ft): continue
   eff_t=if ft!=NO&&ft<sm.tys.len: ft else: et
   is_m=eff_t<sm.tys.len&&(((sm.tys[eff_t].kind in K_PTR,K_SLICE)&&!sm.tys[eff_t].flag)||sm.tys[eff_t].kind==K_BYTES)
   _push_expr_borrows(sm,cfg.fn_id,st,i,e,is_m,&vals,0)
- _has_conflict(sm,cfg.fn_id,st,false,false,NO,0,false,&vals)
+ _has_conflict(sm,cfg.fn_id,st,false,false,NO,0,false,NO,&vals)
 
 check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  dst_pid,rhs_eid uint) bool uses alloc:

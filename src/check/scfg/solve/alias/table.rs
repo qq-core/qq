@@ -173,7 +173,15 @@ fn fields(c: &Checked, mut id: ExprId, path: &mut [usize; 16]) -> Option<usize> 
         n += 1;
         id = base;
     }
-    matches!(c.expr_res.get(&id), Some(ExprRes::Local(_) | ExprRes::Global(_))).then_some(n)
+    // An unqualified receiver or use field is the first path component.
+    match c.expr_res.get(&id)? {
+        ExprRes::Local(_) | ExprRes::Global(_) => Some(n),
+        ExprRes::SelfField(_, i) | ExprRes::WithField(_, _, i) => {
+            *path.get_mut(n)? = *i;
+            Some(n + 1)
+        }
+        _ => None,
+    }
 }
 
 // Two different pointer fields may still select the same record. Only
@@ -325,4 +333,44 @@ pub(super) fn indexed_strings(
     let whole = |pid| root_key(cfg, pid) == root && cfg.places[pid as usize].projection_len == 0;
     !cfg.ops.iter().any(|o| whole(o.dst) || (o.kind == SC_BORROW && whole(o.place))
         || (o.kind == SC_SWAP && (root_key(cfg, o.src) == root || root_key(cfg, o.place) == root)))
+}
+
+// A by-value receiver may itself contain a view into an inline array.
+// The array's own dependencies describe its contents, not this borrow.
+pub(super) fn receiver_borrows(
+    c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, id: ExprId, key: u64,
+) -> bool {
+    let recv = place_key(cfg, op.place);
+    if root_kind(key) != SC_ROOT_LOCAL || key != root_only(key)
+        || root_kind(recv) != SC_ROOT_LOCAL || recv != root_only(recv) { return false; }
+    let Some(receiver) = call::receiver(c, op) else { return false };
+    let Expr::Slice { base, .. } = *c.program.arena.get_expr(id).0 else { return false };
+    matches!(c.types.get(c.ty_of(receiver)), Ty::Struct(_)) && matches!(c.types.get(c.ty_of(base)), Ty::Array { .. })
+        && [base, receiver].into_iter().all(|e| matches!(c.expr_res.get(&e), Some(ExprRes::Local(_))))
+        && st.deps.iter().any(|d| d.physical() && root_only(d.place) == recv && overlap(d.target, key))
+}
+
+// Keep the exclusive slot against other pointers. A copied string or
+// plain record only needs a shared read when the entire call reads.
+pub(super) fn read_pair(
+    c: &Checked, cfg: &Scfg, facts: &Facts, call: ExprId, a: &AliasPlace, b: &AliasPlace,
+    verified: &mut Option<bool>,
+) -> bool {
+    if a.mutable == b.mutable { return false; }
+    let (ptr, read) = if a.mutable { (a, b) } else { (b, a) };
+    let Some((p, r)) = ptr.expr.zip(read.expr) else { return false };
+    let ty = c.ty_of(p);
+    let value = c.ty_of(r);
+    if !matches!(c.types.get(ty), Ty::Ptr { inner, .. } if matches!(c.types.get(*inner), Ty::Struct(_)))
+        || !matches!(c.expr_res.get(&p), Some(ExprRes::Local(_)))
+        || !matches!(c.program.arena.get_expr(p).0, Expr::Ident(_))
+        || !matches!(c.program.arena.get_expr(r).0, Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. })
+        || !matches!(c.types.get(value), Ty::Str | Ty::Struct(_)) { return false; }
+    let key = expr_key(c, cfg, p, 0);
+    if root_kind(key) != SC_ROOT_PARAM || key != root_only(key) || key & 0x00ff_ffff == 0 { return false; }
+    let exact = |arg: &AliasPlace, ty| actual_args(c, call.0).nth(arg.group).is_some_and(|x|
+        Some(x.expr) == arg.expr && super::super::super::args::parameter_ty(c, call.0, x.param) == Some(ty));
+    exact(ptr, ty) && exact(read, value)
+        && write::storage(c, value, &mut 64) & !(write::STRING | write::BYTE) == 0
+        && *verified.get_or_insert_with(|| write::read_expr(c, facts, call, 0, &mut 384, true))
 }

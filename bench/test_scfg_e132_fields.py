@@ -13,6 +13,9 @@ else:
 
 def cases():
     yield from indexed()
+    yield from copied_reads()
+    yield from nested_writes()
+    yield from receiver_views()
     pad = ",".join(f"f{i}" for i in range(31))
     decl = f"""struct Row: {pad},x,y uint
 write(a,b *uint): *a=*b
@@ -32,6 +35,25 @@ parent(r *Row,b *uint): r.x=*b
     yield "other_parent", nested + " parent(&p.a,&p.b.x)\n", False
     yield "saved_slot", decl + "f(r Row):\n p=&r.x\n write(p,&r.x)\n", True
     wide = ",".join(f"f{i}" for i in range(88))
+    row = f"""struct Row: {wide} uint, x,y uint
+write(a,b *uint): *a=*b
+parent(r *Row,b *uint): r.x=*b
+"""
+    for kind, header, base in (("self", "Row.probe()", "self"), ("use", "probe(use p *Row)", "p")):
+        for name, call, conflict in (
+            ("explicit", f"write(&{base}.x,&{base}.y)", False),
+            ("unqualified", "write(&x,&y)", False),
+            ("mixed", f"write(&{base}.x,&y)", False),
+            ("same", f"write(&x,&{base}.x)", True),
+            ("parent", f"parent({base},&x)", True),
+        ):
+            yield f"{kind}_{name}", row + f"{header}:\n {call}\n", conflict
+        yield f"{kind}_indirect", f"""struct Entry: n uint
+struct Row: {wide} uint, x,y *Entry
+write(a,b *uint): *a=*b
+{header}:
+ write(&x.n,&y.n)
+""", True
     vectors = f"""import std/vec
 struct Output: left,right vec.Vec<uint>
 struct Work: {wide} uint, dirs,libs vec.Vec<str>, marks vec.Vec<bool>, out Output
@@ -201,6 +223,157 @@ f(o *Data) uses alloc:
         ("receiver_buffer", "o.out.push(o.files[0])"),
     ):
         yield name, data + f" {body}\n", True
+
+
+def receiver_views():
+    for ty, view, expr in (("byte", "str", "src[..] as str"), ("uint", "const []uint", "src[..]")):
+        decl = f"""struct Source: data {view}
+Source.copy(dst []{ty}): dst[0]=data[0]
+f():
+ src {ty}[2]=[1,2]
+ dst {ty}[2]=[3,4]
+"""
+        init = f" r=Source{{{expr}}}\n"
+        yield f"{ty}_reader_backing", decl + init + " r.copy(src[..])\n", True
+        yield f"{ty}_reader_distinct", decl + init + " r.copy(dst[..])\n", False
+        yield f"{ty}_reader_rebound", decl + init + f" r.data={expr.replace('src', 'dst')}\n r.copy(dst[..])\n", True
+
+    # Copying a descriptor as bytes keeps the borrowed source reachable.
+    decl = """struct Reader: data str, pos uint
+Reader.pack(dst bytes):
+ s=data
+ trust { memcpy(dst.ptr,&s as const *byte,str.size) }
+unpack(dst bytes) str: trust { *(dst.ptr as *str) }
+Reader.consume(dst bytes):
+"""
+    for name, load in (("direct", "trust { *(dst.ptr as *str) }"), ("helper", "unpack(dst)")):
+        yield f"descriptor_{name}", decl + f""" s={load}
+ pos+=s.len
+ dst[0]=0
+f():
+ r=Reader{{"abc",0}}
+ dst byte[16]
+ r.pack(dst[..])
+ r.consume(dst[..])
+""", True
+
+
+
+def nested_writes():
+    nested = """see(a *uint,b bool) uint: *a
+set(a *uint) uint { *a=2; 1 }
+f():
+ x=1
+"""
+    for name, expr, bad in (
+        ("chain", "0<set(&x)<3", True),
+        ("item", "1 in 0,set(&x)", True),
+        ("searched", "set(&x) in 0,1", True),
+        ("other", "0<set(&y)<3", False),
+        ("range_end", "if true { for i..set(&x): i; true } else: false", True),
+        ("range_start", "if true { for i in set(&x)..3: i; true } else: false", True),
+        ("iter", "if true { for i in [set(&x)]: i; true } else: false", True),
+    ):
+        yield "nested_" + name, nested + f" y=2\n see(&x,({expr}))\n", bad
+
+
+def copied_reads():
+    decl = """struct Row: name str, value uint
+see(r *Row,n str) uint: r.value+n.len
+change(r *Row,n str): r.name=n
+relay(r *Row,n str): change(r,n)
+observe(r *Row,n *str) uint: r.value+(*n).len
+both(r,s *Row) uint: r.value+s.value
+same(a,b *str) uint: (*a).len+(*b).len
+"""
+    for name, call, error in (
+        ("read", "see(r,r.name)", False),
+        ("read_temp", "name=r.name\n see(r,name)", False),
+        ("read_named", "see(n=r.name,r=r)", False),
+        ("write", "change(r,r.name)", True),
+        ("relay", "relay(r,r.name)", True),
+        ("identical", "both(r,r)", True),
+        ("parent", "observe(r,&r.name)", True),
+        ("same", "same(&r.name,&r.name)", True),
+        ("indirect", "op=see\n op(r,r.name)", True),
+    ):
+        yield name, decl + f"f(r *Row):\n {call}\n", error
+    yield "declared_mem", """struct Row: name str, value uint
+_see(r *Row,n str) uint uses mem: r.value+n.len
+f(r *Row) uses mem:
+ _see(r,r.name)
+""", True
+    for name, body, error in (
+        ("field_value", "r.num+x.name.len", False),
+        ("copy_write", "r.num=x.name.len\n r.num", True),
+        ("retain_input", "r.tag=x.name\n r.num", True),
+    ):
+        yield name, """import std/vec
+struct Item: name str
+struct Table: xs vec.Vec<Item>, tag str,num uint
+inspect(r *Table,x Item) uint:
+ """ + body + """
+f(r *Table):
+ x=r.xs[0]
+ inspect(r,x)
+""", error
+
+    yield "deferred", """struct Row: name str, value uint
+change(r *Row,n str): r.name=n
+later(r *Row,n str) uint:
+ defer change(r,n)
+ n.len
+f(r *Row):
+ later(r,r.name)
+""", True
+    yield "iter_relay", """struct Row: name str, value uint
+Row.bump(n uint): value+=n
+change(r *Row,n str) uint:
+ for p in [r]: p.bump(n.len)
+ r.value
+relay(r *Row,n str) uint: change(r,n)
+f(r *Row):
+ relay(r,r.name)
+""", True
+    yield "reader_loop", """struct Row: names str[2]
+lookup(r *Row,n str) bool:
+ for i..2:
+  if r.names[i]==n: return true
+ false
+indirect_read(r *Row,n str) bool: lookup(r,n)
+f(r *Row):
+ indirect_read(r,r.names[1])
+""", False
+    yield "shared_receiver", """struct Row: name str, value uint
+Row.other(p *Row) uint: p.value+value
+f(r Row):
+ p=&r
+ r.other(p)
+""", True
+
+    yield "reader_cleanup", """struct Row: name str, value uint
+struct Guard: p *Row
+Guard.close(): p.value++
+see(r *Row,n str,g Guard) uint: r.value+n.len
+f(r *Row,g Guard):
+ see(r,r.name,g)
+""", True
+
+    nested = """struct Row: names str[2]
+replace(r *Row): r.names[0]="b"
+idx(r *Row) uint { defer replace(r); 0 }
+see(r *Row,n str) uint: n.len
+more(r *Row,n str,i uint) uint: n.len+i
+f(r *Row):
+"""
+    yield "argument_index", nested + " see(r,r.names[idx(r)])\n", True
+    yield "sibling_argument", nested + " more(r,r.names[0],idx(r))\n", True
+
+    yield "caller_rebind", """struct Row: name str
+see(i bool,r *Row,n str) uint: n.len
+f(r,q *Row,b bool):
+ see(0<(if b { r=q; 1 } else: 2)<3,r,r.name)
+""", True
 
 
 def main():

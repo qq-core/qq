@@ -117,10 +117,15 @@ _fields(sm *Sema,id uint,path *FieldPath) bool uses alloc:
   if bt>=sm.tys.len||(ex.s=="ptr"&&ei.r2==0&&sm.vec_buf_elem(bt)!=NO): return false
   t=sm.tys[bt]
   if t.kind==K_PTR:
-   if sm.einfo[ex.a].rk!=RK_LOCAL||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return false
+   if !(sm.einfo[ex.a].rk in RK_LOCAL,RK_SELF)||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return false
   elif t.kind!=K_STRUCT: return false
   path.fields[path.n]=ei.r2;path.n++;id=ex.a
- id<sm.einfo.len&&sm.einfo[id].rk in RK_LOCAL,RK_GLOBAL
+ if id>=sm.einfo.len: return false
+ // An unqualified receiver or use field is the first path component.
+ root=sm.einfo[id]
+ if root.rk in RK_LOCAL,RK_GLOBAL,RK_SELF: return true
+ if !(root.rk in RK_SELF_FIELD,RK_WITH_FIELD)||path.n>=16: return false
+ path.fields[path.n]=root.r2;path.n++;true
 
 struct Address: bits,member uint
 
@@ -297,4 +302,103 @@ pkg indexed_strings(sm *Sema,cfg const *Scfg,st const *ScfgState,id,temp,field u
   if root_key(cfg,o.dst)==root&&cfg.places[o.dst].projection_n==0: return false
   if o.kind==SC_BORROW&&root_key(cfg,o.place)==root&&cfg.places[o.place].projection_n==0: return false
   if o.kind==SC_SWAP&&(root_key(cfg,o.src)==root||root_key(cfg,o.place)==root): return false
+ true
+
+// A receiver can hold a view into the array independently of the
+// dependencies recorded on the array's current contents.
+pkg receiver_borrows(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,id,key uint) bool:
+ recv=place_key(cfg,op.place)
+ if key_root_kind(key)!=SC_ROOT_LOCAL||key!=key_root_only(key): return false
+ if key_root_kind(recv)!=SC_ROOT_LOCAL||recv!=key_root_only(recv): return false
+ ce=call_callee_expr(sm,op.origin_expr)
+ if ce>=sm.ctx.exprs.len||sm.ctx.exprs[ce].kind!=EK_FIELD: return false
+ receiver=sm.ctx.exprs[ce].a;base=sm.ctx.exprs[id].a
+ if base>=sm.einfo.len||receiver>=sm.einfo.len||sm.einfo[base].rk!=RK_LOCAL||sm.einfo[receiver].rk!=RK_LOCAL:
+  return false
+ bt=sm.einfo[base].ty;rt=sm.einfo[receiver].ty
+ if rt>=sm.tys.len||sm.tys[rt].kind!=K_STRUCT||bt>=sm.tys.len||sm.tys[bt].kind!=K_ARRAY: return false
+ for d in st.deps:
+  if dep_physical(d)&&key_root_only(d.place)==recv&&keys_overlap(d.target,key): return true
+ false
+
+// Only a copied value can share a read. Another pointer still reserves
+// its slot, even if both operands are read-only inside this call.
+pkg read_pair(sm *Sema,fn_id,call,p,pg,r,rg uint) bool:
+ if p>=sm.einfo.len||r>=sm.einfo.len||sm.einfo[p].rk!=RK_LOCAL||sm.ctx.exprs[p].kind!=EK_IDENT: return false
+ if !(sm.ctx.exprs[r].kind in EK_IDENT,EK_FIELD,EK_INDEX): return false
+ ty=sm.einfo[p].ty;v=sm.einfo[r].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||v>=sm.tys.len||!(sm.tys[v].kind in K_STR,K_STRUCT): return false
+ t=sm.tys[ty].a
+ if t>=sm.tys.len||sm.tys[t].kind!=K_STRUCT: return false
+ key=local_root_key(sm,fn_id,sm.einfo[p].r1)
+ if key_root_kind(key)!=SC_ROOT_PARAM||(key & 0x00ffffff)==0: return false
+ e=sm.ctx.exprs[call]
+ if pg>=e.ival||rg>=e.ival||sm.ctx.cargs[e.d+pg].val!=p||sm.ctx.cargs[e.d+rg].val!=r: return false
+ if call_param_ty(sm,call,safety_util.arg_to_param(sm,call,pg))!=ty: return false
+ if call_param_ty(sm,call,safety_util.arg_to_param(sm,call,rg))!=v: return false
+ budget=64
+ (_storage(sm,v,&budget) & ~(STRINGS|BYTE_DATA))==0
+
+// An iterator binding or deferred action can hide a write from the
+// summary. Check the body before sharing a mutable pointer with a copy.
+_reads_only(sm *Sema,call,d uint,budget *uint) bool:
+ ce=sm.ctx.exprs[call].a
+ if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN: return false
+ fid=sm.einfo[ce].r1
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.has_trust||f.has_arena_trust||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
+ if !is_scalar_ty(sm,f.ret)||f.par_n>=64||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
+ // An owning parameter can run a close method on exit.
+ for i..f.par_n:
+  p=sm.fparams[f.par_s+i]
+  if p.has_def||is_move_ty(sm,p.ty)||is_owns_ty(sm,p.ty): return false
+ _read_block(sm,f.body_s,f.body_n,d,budget)
+
+_read_if(sm *Sema,id,d uint,budget *uint) bool:
+ b=sm.ctx.ifs[id]
+ if b.has_bind||b.el_n!=0||!read_expr(sm,b.cond,d,budget): return false
+ _read_block(sm,b.th_s,b.th_n,d,budget)&&_read_block(sm,b.eb_s,b.eb_n,d,budget)
+
+pkg read_expr(sm *Sema,id,d uint,budget *uint,caller bool=false) bool:
+ if d>24||*budget==0||id>=sm.ctx.exprs.len: return false
+ *budget-=1
+ e=sm.ctx.exprs[id];k=e.kind;n=d+1
+ if k in EK_INT,EK_BOOL,EK_CHAR,EK_STR,EK_IDENT: return true
+ if k==EK_CHAINED:
+  for i..e.b: if !read_expr(sm,sm.ctx.ids[e.a+i],n,budget,caller): return false
+  return true
+ if k==EK_IN:
+  if !read_expr(sm,e.a,n,budget,caller): return false
+  for i..e.c: if !read_expr(sm,sm.ctx.ids[e.b+i],n,budget,caller): return false
+  return true
+ if k==EK_FIELD: return read_expr(sm,e.a,n,budget,caller)
+ if k in EK_UNARY,EK_CAST: return read_expr(sm,e.b,n,budget,caller)
+ if k==EK_BINARY: return read_expr(sm,e.b,n,budget,caller)&&read_expr(sm,e.c,n,budget,caller)
+ if k==EK_INDEX: return read_expr(sm,e.a,n,budget,caller)&&read_expr(sm,e.b,n,budget,caller)
+ if k==EK_IF: return !caller&&_read_if(sm,e.a,n,budget)
+ if k==EK_CALL:
+  if !read_expr(sm,e.a,n,budget,caller): return false
+  for i..e.ival: if !read_expr(sm,sm.ctx.cargs[e.d+i].val,n,budget,caller): return false
+  return _reads_only(sm,id,n,budget)
+ false
+
+_read_block(sm *Sema,s,n,d uint,budget *uint) bool:
+ if d>24||n>*budget: return false
+ *budget-=n
+ ctx=sm.ctx
+ for i..n:
+  st=ctx.stmts[ctx.ids[s+i]]
+  if st.kind in SK_EXPR,SK_RETURN:
+   if !read_expr(sm,st.a,d+1,budget): return false
+  elif st.kind==SK_ASSIGN:
+   ty=sm.einfo[st.c].ty
+   if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT: return false
+   if is_move_ty(sm,ty)||is_owns_ty(sm,ty)||!read_expr(sm,st.c,d+1,budget): return false
+  elif st.kind==SK_IF:
+   if !_read_if(sm,st.a,d+1,budget): return false
+  elif st.kind==SK_FOR_RANGE:
+   if st.filter!=NO||st.f!=0||!read_expr(sm,st.a,d+1,budget)||!read_expr(sm,st.b,d+1,budget): return false
+   if !_read_block(sm,st.c,st.d,d+1,budget): return false
+  else: return false
  true
