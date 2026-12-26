@@ -1,0 +1,45 @@
+import std/owned_map
+import std/str
+
+mut _drops=0 as uint
+
+struct _DropProbe: id uint,payload str.Buf
+_DropProbe.close() uses alloc state:
+ if id!=0 {_drops=_drops*10+id;id=0}
+ payload.close()
+
+_probe(id uint) _DropProbe uses alloc: _DropProbe{id=id payload=str.buf_from("value")}
+
+test "OwnedStrMap drops owners exactly once across removal, reset, and reuse":
+ _drops=0
+ m=owned_map.new_keyed<_DropProbe>(7,11)
+ m.set("first pooled key number one",_probe(1))
+ m.set("short",_probe(2))
+ m.set("first pooled key number one",_probe(3))
+ if v=m.get_ref("first pooled key number one"): assert(v.id==3&&_drops==1)
+ else: assert(false)
+ assert(m.remove("first pooled key number one")&&_drops==13&&m.has("short"))
+ m.clear()
+ assert(m.is_empty()&&_drops==132&&!m.has("short"))
+ m.set("",_probe(4))
+ m.close()
+ assert(_drops==1324)
+
+test "OwnedStrMap preserves live and incoming key bytes through pool compaction":
+ m=owned_map.new_keyed<uint>(7,11)
+ m.set("short survivor",70)
+ m.set("",71)
+ for i..64:
+  use key=f"very long route for pool entry {i}"
+  m.set(key.as_str(),i)
+ for i..48:
+  use key=f"very long route for pool entry {i}"
+  assert(m.remove(key.as_str()))
+ next_key=str.buf_from("incoming pooled key after the removals")
+ m.set(next_key.as_str(),72)
+ next_key.close()
+ assert(m.len()==19&&(m.get("short survivor")??0)==70&&(m.get("")??0)==71)
+ assert((m.get("incoming pooled key after the removals")??0)==72)
+ for i in 48..64:
+  use key=f"very long route for pool entry {i}"
+  assert((m.get(key.as_str())??0)==i)

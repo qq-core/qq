@@ -182,10 +182,10 @@ OwnedStrMap<V>._rehash(nc uint) uses alloc:
 
 _replace<T>(dst *T, v T) { drop_val(dst); *dst = v }
 
-OwnedStrMap<V>._compact() uses alloc:
- if _ents.len == 0 { _pool.clear(); _dead = 0; return }
+OwnedStrMap<V>._compact(extra str) uint uses alloc:
  live = if _pool.len > _dead: _pool.len - _dead else: 0
- np = str.buf_with_cap(live)
+ if extra.len > _UMAX - live: vec.oom()
+ np=str.buf_with_cap(live+extra.len)
  for i.._ents.len:
   km = &_ents[i].0; noff = np.len
   if km.len == _LONG_LEN:
@@ -196,8 +196,12 @@ OwnedStrMap<V>._compact() uses alloc:
    np.push(ks)
    if noff <= _WMAX: km.aux = noff as word
    else { kh = map.siphash13(_k0, _k1, ks) as word; km.w0 = noff; km.w1 = n; km.len = _LONG_LEN; km.aux = kh }
- _replace(&_pool, np)
+ off=np.len
+ // Copy the incoming key before releasing the old pool.
+ if extra.len > 0: np.push(extra)
+ _old=_pool.take();drop_val(&_pool);_pool=np
  _dead = 0
+ off
 
 /// Ensures space for at least `extra` additional entries without rehashing.
 OwnedStrMap<V>.reserve(extra uint) uses alloc:
@@ -245,12 +249,11 @@ OwnedStrMap<V>.get_ref(k str) ?const *V { idx = _find(k); if idx == _UMAX: none 
 OwnedStrMap<V>.get_mut(k str) ?*V { idx = _find(k); if idx == _UMAX: none else: &_ents[idx].1 }
 
 OwnedStrMap<V>._insert_new(k str, h, kw0, kw1, g, sh uint, reuse_tomb bool, v V) uint uses alloc:
- if _dead >= 1024 && _dead * 2 >= _pool.len: _compact()
- off = _pool.len
- if k.len > 0: _pool.push(k)
+ n=k.len
+ off=if _dead>=1024&&_dead * 2>=_pool.len: _compact(k) else {o=_pool.len;if n>0: _pool.push(k);o}
  idx = _ents.len
  if idx >= _WMAX: vec.oom()
- km = if k.len <= _INLINE_MAX && off <= _WMAX: _KeyMeta{w0=kw0 w1=kw1 len=k.len as word aux=off as word} else: _KeyMeta{w0=off w1=k.len len=_LONG_LEN aux=h as word}
+ km=if n <=_INLINE_MAX&&off <=_WMAX: _KeyMeta{w0=kw0 w1=kw1 len=n as word aux=off as word} else: _KeyMeta{w0=off w1=n len=_LONG_LEN aux=h as word}
  _ents.push((km, v))
  if !reuse_tomb: _fill++
  cap = _groups.len << 3
@@ -332,6 +335,7 @@ OwnedStrMap<V>.retain(keep Fn(str, const *V) bool):
  _fill = _ents.len
 
 /// Removes `k` using group-local empty clearing or tombstone marking, dropping its value. Removal can reorder dense indices.
+/// Requires the effects of cleaning up `V`.
 OwnedStrMap<V>.remove(k str) bool:
  ng = _groups.len
  if ng == 0 || _ents.len == 0: return false
@@ -349,9 +353,9 @@ OwnedStrMap<V>.remove(k str) bool:
     if _swar_empty(w) != 0 { _groups[g].ctrl = w & (~(0xff << sh)); _fill-- }
     else: _groups[g].ctrl = (w & (~(0xff << sh))) | (1 << sh)
     last_idx = _ents.len - 1
-    _ = _ents.swap_remove(idx)
-    if idx < last_idx:
-     lh = map.siphash13(_k0, _k1, key_at(idx))
+    // Repair the dense index before swap_remove drops the value.
+    if idx!=last_idx:
+     lh=map.siphash13(_k0,_k1,key_at(last_idx))
      ltpat = (0x80 | (lh >> 57)) * _SWAR_ONES; lg = lh & gmask
      while true:
       lgp = &_groups[lg]; lem = _swar_eq(lgp.ctrl, ltpat); found = false
@@ -361,7 +365,8 @@ OwnedStrMap<V>.remove(k str) bool:
        lem &= lem - 1
       if found: break
       lg = (lg + 1) & gmask
-    if _ents.len == 0 { _pool.clear(); _dead = 0 }
+    elif last_idx==0 {_pool.clear();_dead=0}
+    _=_ents.swap_remove(idx)
     return true
    em &= em - 1
   if _swar_empty(w) != 0: return false
@@ -370,12 +375,13 @@ OwnedStrMap<V>.remove(k str) bool:
 
 /// Drops all live entries while retaining allocated storage for reuse.
 OwnedStrMap<V>.clear():
- _pool.clear(); _ents.clear(); _dead = 0; _fill = 0
+ if !V.has_close {_pool.clear();_ents.clear();_dead=0;_fill=0}
  for i.._groups.len: _groups[i].ctrl = 0
+ if V.has_close {_dead=0;_fill=0;_pool.clear();_ents.clear()}
 
 /// Drops all live entries, frees all storage, and resets the map to empty.
 OwnedStrMap<V>.close() uses alloc:
- _pool.close(); _ents.close(); _groups.close(); _dead = 0; _fill = 0
+ _groups.close();_dead=0;_fill=0;_pool.close();_ents.close()
 
 struct _Zst:
 struct _Stat: hits uint, sum int
