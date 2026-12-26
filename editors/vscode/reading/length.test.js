@@ -43,7 +43,11 @@ count(m Meter,s str,b []byte) uint: m.len()+s.len+b.len
   assert.match(text, /return a\[0\]\.len/)
   assert.match(text, /return b\.len/)
   assert.match(text, style === 2 ? /return x\.length/ : /return len\(x\)/)
-  assert.match(text, style === 2 ? /m\.len\(\) \+ s\.length \+ b\.length/ : /m\.len\(\) \+ len\(s\) \+ len\(b\)/)
+  assert.match(text, [
+    /m\.len\(\) \+ byte_len\(s\) \+ len\(b\)/,
+    /m\.len\(\) \+ byteLength\(s\) \+ b\.length/,
+    /m\.len\(\) \+ len\(s\) \+ len\(b\)/
+  ][style - 1])
   if (style === 1) assert.match(text, /return trunc_div\(self\.len, 2\)/)
   if (style === 3) {
     assert.match(text, /func label\(a Slot\[str\]\) str /)
@@ -54,6 +58,63 @@ count(m Meter,s str,b []byte) uint: m.len()+s.len+b.len
   const write = sites.find(s => s.start === member)
   assert.equal(write?.value, 'len')
   assert.equal(text.slice(write.at - 2, write.at + 3), 'a.len')
+
+  const strings = String.raw`import std/str
+literal() uint: "é🐈".len
+ascii() uint: "plain".len
+raw() uint: "\xff".len
+mixed() uint: "é\xff".len
+partial() uint: "🐈"[..2].len
+alias(s str) uint:
+ a=s
+ b=a
+ b.len
+early(opt ?str) uint:
+ kept=opt else return 0
+ kept.len
+command() uint uses io: arg(0).len
+sliced(s str) uint: s[1..][..2].len
+coerced(data const []byte) uint:
+ value str=data
+ value.len
+shadow(byte_len,byteLength uint,s str) uint: byte_len+byteLength+s.len
+native(b const *str.Buf,arr byte[3],data bytes) uint: b.len+arr.len+data.len
+`
+  const bytes = project(strings)
+  const helper = ['byte_len', 'byteLength', 'len'][style - 1]
+  for (const literal of ['"é🐈"', '"\\xff"', '"\\xc3\\xa9\\xff"', 'b', 'value', 'kept', 'arg(0)']) {
+    assert.ok(bytes.text.includes('return ' + helper + '(' + literal + ')'), bytes.text)
+  }
+  assert.ok(bytes.text.includes(style === 2 ? '"plain".length' : 'len("plain")'), bytes.text)
+  assert.ok(bytes.text.includes(style === 2 ? 'b.length + arr.length + data.length' : 'len(b) + len(arr) + len(data)'), bytes.text)
+  if (style !== 3) {
+    assert.ok(bytes.text.includes(helper + '(view("🐈", 0, 2))'), bytes.text)
+    assert.ok(bytes.text.includes(helper + '(view(view(s, 1), 0, 2))'), bytes.text)
+    assert.ok(bytes.text.includes('qq.' + helper + '(s)'), bytes.text)
+    assert.doesNotMatch(bytes.text, /\.encode\(|TextEncoder|Buffer\.byteLength/)
+  }
+  for (const hit of strings.matchAll(/\.len\b/g)) {
+    const site = bytes.sites.find(s => s.start === hit.index + 1)
+    assert.equal(site?.sourceValue ?? site?.value, 'len', hit.index)
+    assert.equal(bytes.lines[bytes.text.slice(0, site.at).split('\n').length - 1], strings.slice(0, hit.index).split('\n').length)
+  }
+  const typed = project(`size(s str) uint: s.len
+struct Name: label str
+Name.size() uint: self.label.len
+count<str>(s str) uint: s.len
+identity<str>(s str) str: s
+getter(s []byte) uint: identity(s).len
+struct Slot<str>: item str
+probe(s Slot<[]byte>) uint: s.item.len
+struct Box: name Name
+shadow<Box>(box Box) uint: box.name.label.len
+`)
+  if (style !== 3) {
+    assert.equal(typed.text.split(helper + '(').length, 3, typed.text)
+    assert.ok(typed.text.includes(helper + '(s)'), typed.text)
+    assert.ok(typed.text.includes(helper + (style === 2 ? '(this.label)' : '(self.label)')), typed.text)
+  }
+  assert.match(project('struct str: len uint\ncount(a str) uint: a.len\n').text, /return a\.len\b/)
 
   const keys = `struct Key: class str, len,map uint
 full(class str,len,map uint) Key: Key{class=class len=len map=map}

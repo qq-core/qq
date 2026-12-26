@@ -40,6 +40,17 @@ _prior(use v *View,name str,start,count uint) uint:
   key=exprs[value].s
  view_names.expr_type(v,value)
 
+_base_type(use v *View,id uint) uint:
+ with tree
+ base=exprs[id];ty=view_names.expr_type(v,id)
+ if ty==NO&&base.kind==EK_IDENT&&!v.known(base.s):
+  for d in decls: if d.kind in DK_GLOBAL,DK_CONST&&d.name==base.s {ty=d.ty;break}
+ if ty==NO&&base.kind==EK_FIELD&&exprs[base.a].kind==EK_IDENT&&view_names.explicit_self(v,exprs[base.a].s):
+  owner=fndecls[current_fn].recv
+  for d in decls if d.kind==DK_STRUCT&&d.name==owner:
+   for i..d.d: if fields[d.c+i].name==base.s {ty=fields[d.c+i].ty;break}
+ ty
+
 pkg resolve(use v *View,e Expr,start uint=0,count uint=0) uint:
  with tree
  if lengths.len==0: return NO-1
@@ -48,13 +59,7 @@ pkg resolve(use v *View,e Expr,start uint=0,count uint=0) uint:
  ty=if count>0&&base.kind==EK_IDENT: _prior(v,base.s,start,count) else: NO
  if ty==NO:
   if base.kind==EK_FIELD&&base.s=="len": ty=resolve(v,base,start,count)
-  else: ty=view_names.expr_type(v,e.a)
- if ty==NO&&base.kind==EK_IDENT&&!v.known(base.s):
-  for d in decls: if d.kind in DK_GLOBAL,DK_CONST&&d.name==base.s {ty=d.ty;break}
- if ty==NO&&base.kind==EK_FIELD&&exprs[base.a].kind==EK_IDENT&&view_names.explicit_self(v,exprs[base.a].s):
-  owner=fndecls[current_fn].recv
-  for d in decls if d.kind==DK_STRUCT&&d.name==owner:
-   for i..d.d: if fields[d.c+i].name==base.s {ty=fields[d.c+i].ty;break}
+  else: ty=_base_type(v,e.a)
  if ty>=tys.len: return NO-1
  t=tys[ty]
  if t.kind==TE_PTR: t=tys[t.a]
@@ -74,6 +79,72 @@ pkg result(use v *View,e Expr,start uint=0,count uint=0) bool uses alloc:
 pkg write(use v *View,e Expr) uses alloc:
  v.expr(e.a,11);v.put(".");v.put(e.s,true)
 
+// An inferred type can belong to a different declaration with its own parameters.
+_parameter(use v *View,name str) bool:
+ with tree
+ pos=suggest.name_start(tree,Expr{s=name}) else return true
+ for d in decls:
+  if pos>=d.end_at||d.line==0||d.line>idx.offs.len||pos<idx.offs[d.line-1]+d.col-1: continue
+  if d.kind in DK_STRUCT,DK_ENUM: return has_name(strs[d.a..d.a+d.b],name)
+  if d.kind!=DK_FN: return false
+  f=fndecls[d.a]
+  return has_name(strs[f.tp_s..f.tp_s+f.tp_n],name)||has_name(strs[f.rtp_s..f.rtp_s+f.rtp_n],name)
+ false
+
+_string_type(use v *View,ty uint) bool:
+ with tree
+ if ty>=tys.len||tys[ty].kind!=TE_NAMED||tys[ty].s!="str"||_parameter(v,tys[ty].s): return false
+ for d in decls: if d.name=="str"&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: return false
+ for item in imp_items: if item.name=="str": return false
+ true
+
+// qq string lengths count bytes even when a slice ends inside a UTF-8 sequence.
+_byte_count(use v *View,id uint) bool:
+ with tree
+ start=id
+ for _..16:
+  e=exprs[id]
+  if e.kind==EK_STR:
+   if id!=start: return true
+   for b in e.s: if b>=128: return true
+   return false
+  if e.kind==EK_SLICE {id=e.a;continue}
+  if e.kind==EK_IDENT:
+   if b=v.binding(e.s):
+    if b.ty!=NO: return _string_type(v,b.ty)
+    if !b.has_initial||b.initial>=id: return false
+    id=b.initial;continue
+  if e.kind==EK_CALL:
+   callee=exprs[e.a]
+   if callee.kind==EK_IDENT&&callee.s=="arg"&&tree.explicit_args(&e)==1&&!view_scope.implicit(v)&&!view_names.type_parameter(v,"arg")&&v.available("arg"): return true
+  if e.kind==EK_DEREF||e.kind==EK_IF&&ifs[e.a].bind=="$v":
+   ty=_base_type(v,if e.kind==EK_DEREF: e.a else: ifs[e.a].cond)
+   return ty<tys.len&&tys[ty].kind==(if e.kind==EK_DEREF: TE_PTR else: TE_OPT)&&_string_type(v,tys[ty].a)
+  if !_string_type(v,_base_type(v,id)): return false
+  // A generic receiver can shadow a record that declares the same field or method.
+  field=if e.kind==EK_CALL: exprs[e.a] else: e
+  for _..16:
+   if !(field.kind in EK_FIELD,EK_INDEX): return true
+   owner=view_names.expr_type(v,field.a)
+   if owner<tys.len&&tys[owner].kind==TE_PTR: owner=tys[owner].a
+   if owner<tys.len&&tys[owner].kind==TE_NAMED&&_parameter(v,tys[owner].s): return false
+   field=exprs[field.a]
+  return false
+ false
+
+// Keep byte offsets visible instead of slicing a Python string by code point.
+_byte_value(use v *View,id uint) uses alloc:
+ e=tree.exprs[id]
+ if e.kind!=EK_SLICE: return v.expr(id)
+ v.helper("view");_byte_value(v,e.a)
+ if e.b!=NO {v.comma();v.expr(e.b)} elif e.c!=NO: v.put(", 0")
+ if e.c!=NO {v.comma();v.expr(e.c)}
+ v.put(")")
+
 pkg render(use v *View,e Expr) uses alloc:
+ if lang!=GO&&_byte_count(v,e.a):
+  name=if lang==PY: "byte_len" else: "byteLength"
+  if !v.available(name): v.put("qq.")
+  view_sites.word(v,e.s,name);v.put("(");_byte_value(v,e.a);v.put(")");return
  if lang==JS {v.expr(e.a,11);v.put(".");view_sites.word(v,e.s,"length");return}
  v.put(e.s);v.put("(");v.expr(e.a);v.put(")")

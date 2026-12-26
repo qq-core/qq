@@ -90,7 +90,8 @@ badge(s str) str.Buf uses alloc: f"🔥 {s.len:04x}"
   word('starts_with', ['startswith', 'startsWith', 'HasPrefix'][style - 1])
   word('self', style === 2 ? 'this' : 'self')
   word('self', 'self', source.lastIndexOf('self'))
-  for (const match of source.matchAll(/\blen\b/g)) word('len', style === 2 ? 'length' : 'len', match.index)
+  const length = ['byte_len', 'byteLength', 'len'][style - 1]
+  for (const match of source.matchAll(/\blen\b/g)) word('len', length, match.index)
   for (let i = 1; i < sites.length; i++) assert.ok(sites[i - 1].at + sites[i - 1].value.length <= sites[i].at)
   const collision = `struct Box: self uint
 Box.peek() uint: self.self
@@ -101,7 +102,7 @@ Item.count(self str,self1 uint) uint: quantity+self.len+self1
   assert.ok(receiver.text.includes(style === 2 ? 'return this.self' : 'return self.self'), receiver.text)
   const prefix = style === 2 ? 'this' : 'self2'
   assert.ok(receiver.text.includes(prefix + '.quantity'), receiver.text)
-  assert.ok(receiver.text.includes(style === 2 ? 'self.length' : 'len(self)'), receiver.text)
+  assert.ok(receiver.text.includes(length + '(self)'), receiver.text)
   const param = receiver.sites.find(s => s.start === collision.lastIndexOf('self1'))
   assert.equal(param?.at, receiver.text.lastIndexOf('self1'))
   const raw = `compute(n uint) uint:
@@ -117,11 +118,11 @@ Item.count(self str,self1 uint) uint: quantity+self.len+self1
   assert.equal(kept.lines[kept.text.slice(0, last.at).split('\n').length - 1], 5)
   assert.ok(!kept.sites.some(s => s.value === 'qq'))
   if (style !== 2) return
-  assert.match(view.text, /return self\.length/)
+  assert.match(view.text, /return byteLength\(self\)/)
   const fields = read('struct Bag: self str\nread(use b *Bag) uint: self.len\n', style)
-  assert.match(fields.text, /return b\.self\.length/)
+  assert.match(fields.text, /return byteLength\(b\.self\)/)
   const shadow = read('struct Bag: len int\nBag.probe(self str) uint: self.len\n', style)
-  assert.match(shadow.text, /return self\.length/)
+  assert.match(shadow.text, /return byteLength\(self\)/)
   const scoped = read(`struct Counts: count uint
 struct Bag: items uint
 Bag.read(c Counts) uint:
