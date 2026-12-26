@@ -15,7 +15,8 @@ struct Plan:
  moves Vec<Move>
 Plan.close() uses alloc { steps.close(); tails.close(); moves.close() }
 
-_last(m const *Mir) Vec<uint> uses alloc:
+// Last operand or edge use in each block of a verified body.
+pkg last_uses(m const *Mir) Vec<uint> uses alloc:
  last=vec.with_cap<uint>(m.code.len)
  for b in m.blocks:
   for id in b.first..b.end:
@@ -125,7 +126,7 @@ allocate(m const *Mir,regs uint) ?Plan uses alloc:
  if regs>64: return none
  input=mir_replay.verify(m) else return none
  p=Plan{=regs steps=vec.with_cap<Step>(m.code.len) tails=vec.with_cap<Tail>(m.blocks.len)}
- use s=Scan{active=vec.new<uint>() home=vec.zeros<uint>(m.code.len) last=_last(input.body)}
+ use s=Scan{active=vec.new<uint>() home=vec.zeros<uint>(m.code.len) last=last_uses(input.body)}
  s.active.reset_zeros(regs)
  _scan(input.body,&s,&p)
  // Without spills the scan used a contiguous register prefix. Trim it
