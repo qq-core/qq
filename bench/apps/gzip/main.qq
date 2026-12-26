@@ -1,24 +1,16 @@
-/// Compresses a file into one gzip member with a bounded input buffer.
-/// Tests concatenated gzip members without retaining their decoded contents.
+/// Compresses a file into one gzip member with 32 KiB of history across dynamic blocks.
+/// Tests concatenated members without retaining their decoded contents.
 /// Rejects canonical input aliases and publishes output atomically.
-/// A rolling 32 KiB history window is retained across dynamic blocks.
 
 import std/bufio
 import std/fs
 import std/gzip
 import std/gzip_enc
-import std/io
-import std/os
 import std/str
-import std/vec
 
-const _CHUNK = 65535
-
-_level_arg(arg str) uint:
- if arg == "1": return 1
- if arg == "6": return 6
- if arg == "9": return 9
- 0
+_error(message str,status int=1) int uses io:
+ eputs(message)
+ status
 
 _verify_input(name str) bufio.Reader!open uses io alloc:
  if name=="-": return bufio.reader_stdin()
@@ -27,46 +19,45 @@ _verify_input(name str) bufio.Reader!open uses io alloc:
 _verify(argc uint) int uses io alloc:
  limit=0xffff_ffff_ffff_ffff
  if argc==4:
-  limit=str.parse_u64_strict(os.argv(3)) !badint: { io.eprintln("qq-gzip: invalid byte limit"); return 2 }
- use input=_verify_input(os.argv(2)) !open: { io.eprintln("qq-gzip: cannot open input"); return 1 }
- _=gzip.verify(&input,limit) !bomb {
-  io.eprintln("qq-gzip: decoded byte limit exceeded"); return 1
- } !read {
-  io.eprintln("qq-gzip: read failed"); return 1
- } !crc|badgzip {
-  io.eprintln("qq-gzip: invalid gzip stream or checksum"); return 1
+  limit=str.parse_u64_strict(arg(3)) !badint: return _error("qq-gzip: invalid byte limit",2)
+ use input=_verify_input(arg(2)) !open: return _error("qq-gzip: cannot open input")
+ _=gzip.verify(&input,limit) catch {
+  bomb: return _error("qq-gzip: decoded byte limit exceeded")
+  read: return _error("qq-gzip: read failed")
+  crc|badgzip: return _error("qq-gzip: invalid gzip stream or checksum")
  }
  0
 
+_compress(src *fs.File,dst *fs.AtomicFile,level uint)!read|write uses io alloc:
+ buf byte[65535]
+ enc=gzip_enc.encoder(level)
+ out=str.buf_new()
+ while true:
+  n=src.read_into(buf[..])?
+  if n==0: enc.finish(&out)
+  else: enc.write(buf[..n] as str,&out)
+  dst.write_all(out.as_str())?
+  if n==0: break
+  out.clear()
+
 main() int uses io alloc:
- argc=os.argc()
+ argc=args_len()
  if argc!=3&&argc!=4:
-  io.eprintln("usage: qq-gzip INPUT OUTPUT [LEVEL 1|6|9]\n       qq-gzip -t INPUT|- [MAX_BYTES]")
-  return 2
- if os.argv(1)=="-t": return _verify(argc)
+  return _error("usage: qq-gzip INPUT OUTPUT [LEVEL 1|6|9]\n       qq-gzip -t INPUT|- [MAX_BYTES]",2)
+ if arg(1)=="-t": return _verify(argc)
  level=6
  if argc==4:
-  level=_level_arg(os.argv(3))
-  if level==0:
-   io.eprintln("qq-gzip: level must be 1, 6, or 9")
-   return 2
- src=fs.open(os.argv(1)) !open: { io.eprintln("qq-gzip: cannot open input"); return 1 }
- src_path=fs.real_path(os.argv(1)) !io: { src.close(); io.eprintln("qq-gzip: cannot resolve input path"); return 1 }
- same=false
- if fs.path_kind(os.argv(2))!=fs.PK_MISSING:
-  dst_path=fs.real_path(os.argv(2)) !io: { src.close(); io.eprintln("qq-gzip: cannot resolve output path"); return 1 }
-  same=src_path.as_str()==dst_path.as_str()
- if same: { src.close(); io.eprintln("qq-gzip: output aliases input"); return 1 }
- dst=fs.atomic_file(os.argv(2),0o644) !open|io: { src.close(); io.eprintln("qq-gzip: cannot create output"); return 1 }
- use buf=vec.zeros<byte>(_CHUNK); use enc=gzip_enc.encoder(level); use out=str.buf_new()
- while true:
-  n=src.read_into(buf.as_slice()) !read: { src.close(); dst.close(); io.eprintln("qq-gzip: read failed"); return 1 }
-  if n==0: break
-  enc.write(buf.as_slice()[..n] as str,&out)
-  dst.write_all(out.as_str()) !write: { src.close(); dst.close(); io.eprintln("qq-gzip: write failed"); return 1 }
-  out.clear()
- enc.finish(&out)
- dst.write_all(out.as_str()) !write: { src.close(); dst.close(); io.eprintln("qq-gzip: write failed"); return 1 }
- dst.commit() !write|io: { src.close(); dst.close(); io.eprintln("qq-gzip: cannot publish output"); return 1 }
- src.close(); dst.close()
+  level=match arg(3) {"1": 1 "6": 6 "9": 9 _: 0}
+  if level==0: return _error("qq-gzip: level must be 1, 6, or 9",2)
+ use src=fs.open(arg(1)) !open: return _error("qq-gzip: cannot open input")
+ src_path=fs.real_path(arg(1)) !io: return _error("qq-gzip: cannot resolve input path")
+ if fs.path_kind(arg(2))!=fs.PK_MISSING:
+  dst_path=fs.real_path(arg(2)) !io: return _error("qq-gzip: cannot resolve output path")
+  if src_path.as_str()==dst_path.as_str(): return _error("qq-gzip: output aliases input")
+ use dst=fs.atomic_file(arg(2),0o644) !open|io: return _error("qq-gzip: cannot create output")
+ _compress(&src,&dst,level) catch {
+  read: return _error("qq-gzip: read failed")
+  write: return _error("qq-gzip: write failed")
+ }
+ dst.commit() !write|io: return _error("qq-gzip: cannot publish output")
  0

@@ -1,17 +1,27 @@
 """Shared build, source accounting and executable checks for the flagship apps."""
+import argparse
 import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
+import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase
 from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(HERE.parent))
 
 from agent_cost.compare_langs import tokenize_batch
 from measure import run
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = HERE.parents[1]
+APPS = {"gzip": "main.qq", "rg": "search.qq", "http": "http.qq", "hash": "hash.qq"}
 QQ_PROGRAMS = ("qq",)
 _CARGO_ENV_UNSET = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
                     "CARGO_TARGET_*_RUSTFLAGS", "CARGO_PROFILE_RELEASE_*")
@@ -140,21 +150,120 @@ def verify_receipts(work, info, source):
         raise ValueError("Build receipt changed since prepare")
 
 
+def check_qq(qq, source, *, cutover=False, env=None):
+    """Check the exact app and standard library used for the release build."""
+    child = dict(os.environ if env is None else env, QQ_STD=str(ROOT / "std"))
+    run([qq, "fmt", "--check", source], cwd=ROOT, env=child)
+    args = [qq, "check", "--dead", "--warn-leaks"]
+    run([*args, source], cwd=ROOT, env=child)
+    if cutover:
+        run([*args, "--safety-cfg-cutover", source], cwd=ROOT, env=child)
+    safety = json.loads(run([qq, "safety", "--json", source], cwd=ROOT, env=child).stdout)
+    zero = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
+    failed = [key for key in zero if type(safety.get(key)) is not int or safety[key] != 0]
+    if safety.get("ok") is not True or failed:
+        raise ValueError(f"{source} failed qq safety checks for {', '.join(failed) or 'ok'}")
+    return safety
+
+
+def check_compiler(prepared_sha256):
+    """Bind a requested compiler to the one used during preparation."""
+    selected = os.environ.get("QQ_BIN")
+    if selected and digest(Path(selected)) != prepared_sha256:
+        raise ValueError("The selected qq compiler differs from the prepared build")
+
+
+def _observe(pid, done):
+    peak = 0
+    try:
+        # Keep the descriptor bound to one process even if the PID is reused.
+        with open(f"/proc/{pid}/status", "rb") as status:
+            while True:
+                match = re.search(rb"^VmHWM:\s+(\d+) kB$", status.read(), re.MULTILINE)
+                if match:
+                    peak = max(peak, int(match[1]))
+                if done.wait(0.001):
+                    break
+                status.seek(0)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    return peak or None
+
+
+def vmhwm(argv, *, cwd, env=None, stdout=subprocess.PIPE, timeout=240):
+    """Sample a fresh Linux process outside timing. Return None if it exits before observation."""
+    done = threading.Event()
+    with ThreadPoolExecutor(1) as pool, subprocess.Popen(
+            argv, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.PIPE) as child:
+        peak = pool.submit(_observe, child.pid, done)
+        try:
+            out, err = child.communicate(timeout=timeout)
+        except BaseException:
+            child.kill()
+            child.communicate()
+            raise
+        finally:
+            done.set()
+    return subprocess.CompletedProcess(argv, child.returncode, out, err), peak.result()
+
+
 def build_qq(work, qq, source):
     os.environ["QQ_STD"] = str(ROOT / "std")
     os.environ["TMPDIR"] = str(work)
     (work / "bin").mkdir()
     args = _qq_build_args(qq, source)
     program = compile_one(work, "qq", args, ROOT)
-    run([qq, "check", "--dead", "--warn-leaks", source], cwd=ROOT)
-    run([qq, "fmt", "--check", source], cwd=ROOT)
-    safety = json.loads(run([qq, "safety", "--json", source], cwd=ROOT).stdout)
-    zero = ["root_unsafe_blocks", "root_uses_mem", "root_extern", "extern", "reachable_extern_count",
-            "ownership_errors", "possible_leaks", "disproved"]
-    if safety["ok"] is not True or any(type(safety[k]) is not int or safety[k] != 0 for k in zero):
-        raise ValueError("qq safety gate failed")
+    safety = check_qq(qq, source)
+    for key in ("extern", "reachable_extern_count"):
+        if type(safety.get(key)) is not int or safety[key] != 0:
+            raise ValueError(f"{source} failed qq safety checks for {key}")
     # Rebuild with a receipt outside the timer and compare before and after stripping.
     run([*args, "--receipt", work / "receipt.json", "-o", work / "release"], cwd=ROOT)
     run(["strip", "--strip-all", "-o", work / "stripped", work / "release"])
     proof = receipt(work, program, run([qq, "--version"], cwd=ROOT).stdout.strip())
     return {"qq": program}, proof, {k: v for k, v in safety.items() if isinstance(v, int)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check all four app roots or compare one using its own runner.")
+    parser.add_argument("--qq", type=Path, default=os.environ.get("QQ_BIN", ROOT / "bin/qq"))
+    parser.add_argument("--safety-cfg-cutover", action="store_true", help="also check with the new safety analysis")
+    parser.add_argument("app", choices=APPS, nargs="?")
+    parser.add_argument("--compare", nargs=argparse.REMAINDER, metavar="ARGS",
+                        help="pass remaining arguments to run.py (measure for rg and hash) after checking the app")
+    args = parser.parse_args()
+    if args.compare is not None and args.app is None:
+        parser.error("choose an app before --compare")
+    qq = args.qq.resolve()
+    failed = False
+    for name in ([args.app] if args.app else APPS):
+        try:
+            safety = check_qq(qq, HERE / name / APPS[name], cutover=args.safety_cfg_cutover)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"{name} failed\n{exc}", file=sys.stderr)
+            failed = True
+            continue
+        fields = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "reachable_trust_count")
+        print(name, *(f"{key}={safety[key]}" for key in fields), flush=True)
+    if failed or args.compare is None:
+        return int(failed)
+
+    # Leave preparation, input checks, balancing and replay with the workload.
+    runner = HERE / args.app / "run.py"
+    options = args.compare
+    if args.app in ("rg", "hash"):
+        options = ["measure", *options]
+    elif args.app == "gzip":
+        counts = argparse.ArgumentParser(add_help=False)
+        counts.add_argument("--runs", type=int, default=9)
+        count, options = counts.parse_known_args(options)
+        if count.runs < 9:
+            parser.error("comparisons require at least nine rounds")
+        options.extend(["--runs", str(count.runs), "--qq-bin", str(qq)])
+    elif "--smoke" in options:
+        parser.error("use http/run.py directly for smoke tests")
+    return subprocess.call([sys.executable, "-B", runner, *options], env=dict(os.environ, QQ_BIN=str(qq)))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -6,7 +6,7 @@ import std/par
 import std/str
 import std/vec
 
-record(path str, base uint, chunk bytes, out *str.Buf) !io uses io alloc:
+record(path str,base uint,chunk bytes,out *str.Buf) !io uses io alloc:
  f=fs.open(path) !open: fail io
  sha=crypto.sha256_init()
  crc word=0
@@ -75,5 +75,5 @@ main() int uses alloc io sync:
  mode=arg(4)
  durable=mode=="--durable"
  if !durable&&mode!="--no-fsync": return 2
- manifest(arg(1),arg(2),workers,durable) !_ { io.eprintln("could not publish manifest"); return 1 }
+ manifest(arg(1),arg(2),workers,durable) !_ {io.eprintln("could not publish manifest");return 1}
  0
