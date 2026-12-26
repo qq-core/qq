@@ -255,7 +255,8 @@ success(use v *View,id uint) uses alloc:
  if id==NO {if go_fallible: v.put(" nil");return}
  v.put(" ")
  if forward(v,id) {v.expr(tree.exprs[id].a);return}
- if optional_result: v.expr(id,expected=return_ty) else: tuple(v,id,return_ty)
+ if optional_result: v.expr(id,expected=return_ty)
+ elif !view_length.go_return(v,id): tuple(v,id,return_ty)
  if go_fallible: v.put(", nil")
 
 _zero(use v *View,id uint):

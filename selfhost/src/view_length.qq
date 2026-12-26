@@ -75,6 +75,22 @@ pkg result(use v *View,e Expr,start uint=0,count uint=0) bool uses alloc:
  else {mark=sites.len;v.ty(ty);sites.truncate(mark)}
  true
 
+// Go len returns int. Only convert computed lengths returned as uint.
+pkg go_return(use v *View,id uint) bool uses alloc:
+ with tree
+ e=exprs[id]
+ if e.kind!=EK_FIELD||e.s!="len": return false
+ if return_ty!=NO:
+  if return_ty>=tys.len: return false
+  t=tys[return_ty]
+  if t.kind!=TE_NAMED||t.s!="uint"||view_names.type_parameter(v,t.s): return false
+ if resolve(v,e)!=NO-1: return false
+ if !v.available("uint",true): v.put("qq.")
+ v.put("uint(")
+ if !v.available("len",true)||view_names.type_parameter(v,"len"): v.put("qq.")
+ v.expr(id);v.put(")")
+ true
+
 // A writable member is a field even when the receiver comes from another module.
 pkg write(use v *View,e Expr) uses alloc:
  v.expr(e.a,11);v.put(".");v.put(e.s,true)

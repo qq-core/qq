@@ -42,7 +42,7 @@ count(m Meter,s str,b []byte) uint: m.len()+s.len+b.len
   assert.match(text, /return a\.len\.len/)
   assert.match(text, /return a\[0\]\.len/)
   assert.match(text, /return b\.len/)
-  assert.match(text, style === 2 ? /return x\.length/ : /return len\(x\)/)
+  assert.match(text, [/return len\(x\)/, /return x\.length/, /return uint\(len\(x\)\)/][style - 1])
   assert.match(text, [
     /m\.len\(\) \+ byte_len\(s\) \+ len\(b\)/,
     /m\.len\(\) \+ byteLength\(s\) \+ b\.length/,
@@ -53,6 +53,24 @@ count(m Meter,s str,b []byte) uint: m.len()+s.len+b.len
     assert.match(text, /func label\(a Slot\[str\]\) str /)
     assert.match(text, /func via\(s str\) str /)
     assert.match(text, /func alias\(a Mark\) int /)
+    const lengths = project(`size(data []byte): data[1..].len
+get(s str) str: s
+early(s str) uint: return get(s).len
+checked(s str) uint!empty:
+ if s.len==0: fail empty
+ s.len
+signed(s str) int: s.len as int
+struct Stats: len uint
+field(a Stats) uint: a.len
+shadow(s str,len uint) uint: s.len
+cast(s str,uint uint) uint: s.len
+`)
+    assert.match(lengths.text, /func size\(data \[\]byte\) uint \{\s+return uint\(len\(data\[1:\]\)\)/)
+    for (const value of ['uint(len(get(s)))', 'uint(len(s)), nil', 'int(len(s))', 'a.len', 'uint(qq.len(s))', 'qq.uint(len(s))']) {
+      assert.ok(lengths.text.includes('return ' + value), lengths.text)
+    }
+    assert.match(lengths.text, /if len\(s\) == 0/)
+    for (const site of lengths.sites) assert.ok(!lengths.text.startsWith('uint(', site.at))
   }
   const member = source.indexOf('len/=')
   const write = sites.find(s => s.start === member)
@@ -83,7 +101,8 @@ native(b const *str.Buf,arr byte[3],data bytes) uint: b.len+arr.len+data.len
   const bytes = project(strings)
   const helper = ['byte_len', 'byteLength', 'len'][style - 1]
   for (const literal of ['"é🐈"', '"\\xff"', '"\\xc3\\xa9\\xff"', 'b', 'value', 'kept', 'arg(0)']) {
-    assert.ok(bytes.text.includes('return ' + helper + '(' + literal + ')'), bytes.text)
+    const count = helper + '(' + literal + ')'
+    assert.ok(bytes.text.includes('return ' + (style === 3 ? 'uint(' + count + ')' : count)), bytes.text)
   }
   assert.ok(bytes.text.includes(style === 2 ? '"plain".length' : 'len("plain")'), bytes.text)
   assert.ok(bytes.text.includes(style === 2 ? 'b.length + arr.length + data.length' : 'len(b) + len(arr) + len(data)'), bytes.text)
