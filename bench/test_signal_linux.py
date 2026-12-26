@@ -80,7 +80,8 @@ def main() -> int:
     if args.commands:
         return check(map(shlex.split, args.commands))
     with tempfile.TemporaryDirectory(prefix="qq-signal-linux-") as directory:
-        return check(programs(args.qq.resolve(), Path(directory), CASES))
+        cases = (*CASES, "signal_net_read_deadline_linux")
+        return check(programs(args.qq.resolve(), Path(directory), cases))
 
 
 if __name__ == "__main__":

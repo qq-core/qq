@@ -1,0 +1,42 @@
+import std/net
+
+_expect_timeout(reader *net.TcpStream,buf bytes,deadline_ns uint)!net uses io net:
+ _=reader.read_once_deadline(buf,deadline_ns) !timeout {return} !net {fail net}
+ assert(false)
+
+test "read deadline preserves socket mode and queued bytes across expiry":
+ for nonblock in [false,true]:
+  use listener=net.listen("127.0.0.1",0)?
+  writer=net.connect("127.0.0.1",listener.port()?)?
+  use reader=listener.accept()?
+  reader.set_nonblock(nonblock)?
+  fd=reader.fd
+  buf byte[2]=['x','y']
+  idle=net.deadline_after(25)?
+  _expect_timeout(&reader,buf[..],idle)?
+  assert(net.deadline_remaining(idle)==0)
+  assert(reader.open&&reader.fd==fd&&reader.nonblock==nonblock)
+  assert(buf[..] as str=="xy")
+  if nonblock:
+   blocked=false
+   _=reader.try_read_into(buf[..1]) !wouldblock {blocked=true;0} !net {assert(false);0}
+   assert(blocked&&buf[0]=='x')
+  assert(writer.write_str("q")? ==1&&reader.poll_read(1000))
+  _expect_timeout(&reader,buf[..],clock_ns())?
+  assert(reader.open&&reader.fd==fd&&reader.nonblock==nonblock)
+  assert(buf[..] as str=="xy")
+  assert(reader.read_once_deadline(buf[..],net.deadline_after(1000)?)? ==1)
+  assert(buf[..] as str=="qy"&&reader.nonblock==nonblock)
+  writer.close()
+  assert(reader.read_once_deadline(buf[..],net.deadline_after(1000)?)? ==0)
+  assert(reader.open&&reader.fd==fd&&reader.nonblock==nonblock)
+
+test "legacy deadline closes after an exact read consumes part of its buffer":
+ use listener=net.listen("127.0.0.1",0)?
+ use writer=net.connect("127.0.0.1",listener.port()?)?
+ use reader=listener.accept()?
+ assert(writer.write_str("a")? ==1&&reader.poll_read(1000))
+ buf byte[2]=['x','y']
+ expired=false
+ reader.read_exact_deadline(buf[..],net.deadline_after(250)?) !net {expired=true} !eof {assert(false)}
+ assert(expired&&!reader.open&&reader.fd < 0&&buf[..] as str=="ay")

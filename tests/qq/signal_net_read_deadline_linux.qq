@@ -1,0 +1,23 @@
+import std/net
+import std/signal
+
+main() int uses alloc io net sync:
+ use listener=net.listen("127.0.0.1",0)?
+ port=listener.port()?
+ use first=net.connect("127.0.0.1",port)?
+ use reader=listener.accept()?
+ use second=net.connect("127.0.0.1",port)?
+ use legacy=listener.accept()?
+ if !signal.install(): return 90
+ puts("READY")
+ buf byte[1]=['q']
+ dl=net.deadline_after(10_000)?
+ interrupted=false
+ _=reader.read_once_deadline(buf[..],dl) !timeout {return 92} !net {interrupted=true;0}
+ if !interrupted||reader.open||reader.fd>=0||reader.nonblock||buf[0]!='q': return 93
+ interrupted=false
+ _=legacy.read_into_deadline(buf[..],dl) !net {interrupted=true;0}
+ if !interrupted||legacy.open||legacy.fd>=0||legacy.nonblock||buf[0]!='q': return 94
+ sig=signal.take()
+ if sig==0||signal.take()!=0: return 95
+ sig

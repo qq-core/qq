@@ -136,27 +136,47 @@ deadline_remaining(deadline_ns uint) int uses io:
 TcpStream.read_into_deadline(buf bytes,deadline_ns uint) uint!net uses io net:
  read_after_poll(buf,deadline_ns,0)?
 
+/// Reads up to `buf.len` bytes before one monotonic deadline. Zero means EOF or an empty buffer.
+/// On `timeout` the buffer, socket, and blocking mode are unchanged. I/O failure closes the stream.
+TcpStream.read_once_deadline(buf bytes,deadline_ns uint) uint!net|timeout uses io net:
+ restore=!nonblock
+ _read_before(buf,deadline_ns,0,false) !timeout {
+  if restore&&nonblock: _restore_blocking()?
+  fail timeout
+ } !net {fail net}
+
 // Reuse a read poll once, passing zero to wait. In exact mode a short count means EOF.
 pkg TcpStream.read_after_poll(buf bytes,deadline_ns,ready uint,exact bool=false) uint!net uses io net:
+ _read_before(buf,deadline_ns,ready,exact) !timeout {_reset();fail net} !net {fail net}
+
+TcpStream._read_before(buf bytes,deadline_ns,ready uint,exact bool) uint!net|timeout uses io net:
  open&&fd>=0 else net
  if buf.len==0: return 0
  restore=!nonblock
- if restore: set_nonblock(true) !net { _reset(); fail net }
+ if restore: set_nonblock(true) !net {_reset();fail net}
  off=0
  while buf.len>0:
-  rm=deadline_remaining(deadline_ns); if rm==0 { _reset(); fail net }
-  rv=if ready!=0: ready else: poll_events(POLL_IN,rm) !net { _reset(); fail net }
+  rm=deadline_remaining(deadline_ns)
+  if rm==0: fail timeout
+  rv=if ready!=0: ready else: poll_events(POLL_IN,rm) !net {_reset();fail net}
   ready=0
-  if rv==0 { _reset(); fail net }
+  if rv==0:
+   if deadline_remaining(deadline_ns)==0: fail timeout
+   // A signal wake can leave the poll descriptor readable for the rest of the process.
+   _reset()
+   fail net
   r=try_read_into(buf) !wouldblock {
-   if (rv&(POLL_ERR|POLL_HUP))!=0 { _reset(); fail net }
+   if (rv&(POLL_ERR|POLL_HUP))!=0 {_reset();fail net}
    continue
-  } !net { _reset(); fail net }
+  } !net {_reset();fail net}
   off+=r
   if !exact||r==0||r==buf.len: break
   buf=buf[r..]
- if restore: set_nonblock(false) !net { _reset(); fail net }
+ if restore: _restore_blocking()?
  off
+
+TcpStream._restore_blocking()!net uses io net:
+ set_nonblock(false) !net {_reset();fail net}
 
 /// Fills `buf` before one absolute deadline. A timeout closes the stream to prevent partial reads from being reused.
 TcpStream.read_exact_deadline(buf bytes,deadline_ns uint)!net|eof uses io net:
