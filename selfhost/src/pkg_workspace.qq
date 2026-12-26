@@ -32,16 +32,16 @@ read_members(sp *Pool, root str, out *Vec<str>, err *str, check_root bool=false)
     if first&&present==2 { *err=join2(sp,"workspace_duplicate_member:",member); return false }
     break
    manifest=pkg_cache.join_raw(sp,dir,"qq.toml")
-   if fs.path_kind(manifest)==fs.PK_MISSING:
-    if first { *err=join2(sp,"missing:",manifest); return false }
-    seen.set(dir,0)
-   else:
+   present=false
+   if fs.path_kind(manifest)!=fs.PK_MISSING:
     use scratch=pool_new()
     read_err=""
     body=pkg_manifest.read_text(&scratch,manifest,&read_err)
     if read_err.len>0 { *err=sp.dup(read_err); return false }
     if has_workspace(body) { *err=join2(sp,"workspace_nested_member:",member); return false }
-    seen.set(dir,1)
+    present=body.len>0
+   if first&&!present { *err=join2(sp,"missing:",manifest); return false }
+   seen.set(dir,if present: 1 else: 0)
    first=false
    dir=source_path.parent(dir,windows)
   seen.set(member_dir,2)

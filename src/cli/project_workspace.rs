@@ -155,7 +155,7 @@ fn member_dirs(root: &Path, members: &[String]) -> Result<Vec<PathBuf>, String> 
                     if dir == path && !meta.is_file() { return format!("workspace_missing_member:{member}"); }
                 }
                 err
-            })?;
+            })?.filter(|text| !text.is_empty());
             seen.insert(dir.to_owned(), text.is_some());
             if let Some(text) = text {
                 if !matches!(parse_members(&text), Ok(None)) {

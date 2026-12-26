@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check(qq: Path, root: Path) -> None:
+def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
     app = root / "apps" / "app"
     core = root / "libs" / "core"
     leaf = root / "libs" / "leaf"
@@ -306,6 +306,18 @@ def check(qq: Path, root: Path) -> None:
         assert tests["total"] == tests["passed"] == 1, tests
         assert tests["cases"][0]["name"] == "workspace member is discovered", tests
 
+        manifest = (member / "qq.toml").resolve()
+        manifest.write_text("")
+        reject_test(member, f"missing:{manifest.as_posix()}")
+        assert json.loads(run("sync", "--json", cwd=member, ok=False).stdout)["err"] == f"missing:{manifest.as_posix()}"
+        for body in ("", "# No package metadata\n"):
+            manifest.write_text(body)
+            if qqc:
+                p = subprocess.run([qqc, "check", "src/main.qq"], cwd=member, env=env,
+                                   capture_output=True, text=True, timeout=60)
+                assert p.returncode == int(not body) and ("workspace_missing_member:apps/app" in p.stderr) == (not body), p
+        assert json.loads(run(*workspace_test, cwd=case).stdout)["passed"] == 1
+
     with tempfile.TemporaryDirectory(prefix="qq-workspace-library-", dir=root) as tmp:
         case = Path(tmp)
         lib = case / "lib"
@@ -481,6 +493,8 @@ def check(qq: Path, root: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--qqc", type=Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-workspace-") as tmp:
-        check(parser.parse_args().qq.resolve(), Path(tmp))
+        check(args.qq.resolve(), Path(tmp), args.qqc.resolve() if args.qqc else None)
     print("PASS workspace discovery, shared lock, why, and vendor materialization")
