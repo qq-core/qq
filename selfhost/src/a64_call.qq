@@ -57,7 +57,7 @@ emit_call(g *AGen, eid uint, ex ast.Expr, dst uint) uses alloc mem:
  if ei.rk == RK_PUSH_FSTR: fstr_push.emit_a64(g, ex, ei, ci)
  elif ci.rk == RK_FN || ci.rk == RK_METHOD: emit_fn_call(g, ex, ei, ci, dst, false)
  elif ci.rk == RK_IFACE_CALL: _emit_iface_call(g, ex, ei, ci, dst, false)
- elif ci.rk == RK_EXTERN: _emit_ext_call(g, ex, ei, ci.r1)
+ elif ci.rk==RK_EXTERN: a64_ext_call.emit(g,ex,ei,ci.r1,dst)
  elif ci.rk == RK_BUILTIN: _emit_bi(g, ex, ei.ty, ci.r1, ci.r2, dst)
  elif ci.rk == RK_ENUM_VAL: _emit_enum_call(g, ex, ei, ci.r1, ci.r2, dst)
  else: _emit_ind_call(g, ex, ei, ci.ty, dst, false)
@@ -320,14 +320,6 @@ _emit_ind_call(g *AGen, ex ast.Expr, ei ExprInfo, cty_id, dst uint, raw_opt bool
   else { p0 = g.a.pos(); a64_expr.emit_coerce(g, av, pt, 0); if i + 1 == ex.ival && nslots <= 8 { last_p0 = p0 } else { aslot = alloc_tmp(g, 8); st64_fp(g, 0, aslot); g.scr.push(aslot) } }
  _dispatch_slots(g, sb, g.scr.len - sb, true, last_p0, fns, 0, 0)
  g.scr.len = sb; if reg_opt && !raw_opt { _spill_reg_opt(g, rt, dst) }
-_emit_ext_call(g *AGen, ex ast.Expr, ei ExprInfo, xid uint):
- xe = g.sm.externs[xid]; sb = a64_ext_call.stage_args(g, ex, ei, xe)
- if !a64_ext_call.try_emit_spill(g, xe, sb, xid):
-  a64_ext_call.load_fp_slots(g, xe, sb)
-  _dispatch_slots(g, sb, g.scr.len - sb, false, ast.NO, 0, a64_asm.FX_EXT, xid)
- g.scr.len = sb
- if g.sm.is_float(xe.ret): g.a.fmov_from(g.sm.tys[xe.ret].a == 64, 0, 0)
- elif xe.ret != T_VOID: norm_reg(g, 0, xe.ret)
 _emit_enum_call(g *AGen, ex ast.Expr, ei ExprInfo, eid, vi, dst uint):
  en = g.sm.enums[eid]; if !en.is_tagged { g.a.mov_imm64(0, vi); return }
  d = if dst != 0: dst else: alloc_tmp_ty(g, ei.ty)

@@ -1,54 +1,122 @@
-/// Stage extern call arguments and lay out scalar Darwin stack arguments.
-
+/// Marshal AArch64 extern calls using the target C calling convention.
 import a64_asm.*; import a64_gen.*; import tys.*
 
-pkg stage_args(g *AGen, ex ast.Expr, ei ExprInfo, xe ExtInfo) uint:
- base = g.scr.len
- for _..xe.par_n: g.scr.push(0)
- // Evaluate in source order and save in declaration order.
- for ai..ex.ival:
-  pi = g.sm.arg_slot(ei.ord_s, ei.ord_n, ai)
-  pt = g.sm.tids[xe.par_s + pi]; av = g.sm.ctx.cargs[ex.d + ai].val
-  a64_expr.emit_coerce(g, av, pt, 0)
-  slot = alloc_tmp(g, 8); st64_fp(g, 0, slot); g.scr[base + pi] = slot
- base
+struct Value:
+ size,align,fp_size uint
+ scalar,indirect bool
 
-pkg load_fp_slots(g *AGen, xe ExtInfo, base uint):
- nf = 0
- for pi..xe.par_n:
-  pt = g.sm.tids[xe.par_s + pi]; slot = g.scr[base + pi]
-  if nf < 8 && g.sm.is_float(pt) { ld64_fp(g, X16, slot); g.a.fmov_to(g.sm.tys[pt].a == 64, nf, X16); nf++ }
-  else: g.scr[base + pi - nf] = slot
- g.scr.len -= nf
+// An HFA has at most four contiguous lanes of one floating-point type.
+_hfa_width(sm *Sema,ty uint) uint:
+ sz=sm.ty_size(ty)
+ if sz==0||sz > 32: return 0
+ t=sm.tys[ty]
+ if t.kind==K_FLOAT: return sz
+ if t.kind==K_ARRAY:
+  w=_hfa_width(sm,t.a)
+  return if w!=0&&sz <=4 * w: w else: 0
+ if t.kind!=K_STRUCT: return 0
+ s=sm.structs[t.a];width=0;end=0
+ for i..s.f_n:
+  f=sm.sfields[s.f_s+i];w=_hfa_width(sm,f.ty)
+  if w==0||(width!=0&&w!=width)||f.off!=end: return 0
+  width=w;end+=sm.ty_size(f.ty)
+ if end==sz&&sz <=4 * width: width else: 0
+
+_value(sm *Sema,ty uint) Value:
+ size=sm.ty_size(ty);scalar=is_scalar(sm,ty)
+ fp_size=if !scalar||sm.is_float(ty): _hfa_width(sm,ty) else: 0
+ Value{=size align=sm.ty_align(ty) =fp_size =scalar indirect=fp_size==0&&size > 16}
 
 struct Layout: gp, fp, stack uint
 
-Layout.place(fp bool, size uint) (uint, bool):
- if fp && self.fp < 8 { r = self.fp; self.fp++; return (r, false) }
- if !fp && gp < 8 { r = gp; gp++; return (r, false) }
- // Darwin packs overflow arguments at their natural size and alignment.
- off = pool.align_u(stack, size); stack = off + size
+Layout.place(v Value,linux bool) (uint,bool):
+ size=if v.indirect: 8 else: v.size
+ if v.fp_size!=0:
+  count=size/v.fp_size
+  if count <=8 - fp {r=fp;fp+=count;return (r,false)}
+  fp=8
+ else:
+  count=(size+7)/8
+  if count <=8 - gp {r=gp;gp+=count;return (r,false)}
+  gp=8
+ // Darwin packs scalars and HFAs. Integer-class aggregates use eight-byte slots.
+ round_slot=linux||(!v.scalar&&v.fp_size==0)
+ floor=if round_slot: 8 else: v.fp_size
+ align=if v.indirect||floor > v.align: floor else: v.align
+ off=pool.align_u(stack,align);stack=off+(if round_slot: pool.align_u(size,8) else: size)
  (off, true)
 
-pkg try_emit_spill(g *AGen, xe ExtInfo, base, xid uint) bool:
- if g.is_linux || g.is_raw || xe.par_n <= 8 || !is_scalar(g.sm, xe.ret): return false
- layout = Layout{}
+struct Arg:
+ v Value
+ ty,slot,loc uint
+ spill bool
+
+_stage(g *AGen,ei ExprInfo,ex ast.Expr,args *Vec<Arg>):
+ // Evaluate in source order and take a copy before evaluating later arguments.
+ for i..ex.ival:
+  pi=g.sm.arg_slot(ei.ord_s,ei.ord_n,i)
+  arg=args[pi];v=arg.v;slot=alloc_tmp(g,pool.align_u(v.size,8))
+  if !v.scalar&&!v.indirect&&v.fp_size==0&&(v.size & 7)!=0:
+   st64_fp(g,31,slot+(v.size & ~7))
+  a64_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+i].val,arg.ty,0)
+  if v.scalar: st64_fp(g,0,slot)
+  else: a64_opt4.emit_copy_fp_dst(g,slot,0,v.size)
+  args[pi].slot=slot
+
+_load_arg(g *AGen,arg Arg):
+ v=arg.v;slot=arg.slot;loc=arg.loc
+ if arg.spill:
+  if v.scalar:
+   size=if g.is_linux: 8 else: v.size
+   ld64_fp(g,17,slot)
+   if loc <=size * 4095: g.a.str_uoff(17,SP,size,loc)
+   else {g.a.add_sub_const(X16,SP,loc,X16,false);g.a.str_uoff(17,X16,size,0)}
+  else:
+   g.a.add_sub_const(X14,SP,loc,X16,false);fp_addr(g,X15,slot)
+   if v.indirect: g.a.str_uoff(X15,X14,8,0)
+   else: a64_opt4.emit_copy_off(&g.a,X14,0,X15,0,v.size)
+ elif v.indirect: fp_addr(g,loc,slot)
+ elif v.fp_size!=0:
+  ty=if v.fp_size==8: T_U64 else: T_U32
+  for i..v.size/v.fp_size:
+   ld_fp_scalar(g,17,slot+i * v.fp_size,ty)
+   g.a.fmov_to(v.fp_size==8,loc+i,17)
+ else:
+  ld64_fp(g,loc,slot)
+  if v.size > 8: ld64_fp(g,loc+1,slot+8)
+
+_finish(g *AGen,ty,dst,slot uint,v Value):
+ if v.scalar:
+  if v.fp_size!=0: g.a.fmov_from(v.fp_size==8,0,0)
+  elif ty!=T_VOID: norm_reg(g,0,ty)
+  return
+ if !v.indirect:
+  if v.fp_size!=0:
+   ty=if v.fp_size==8: T_U64 else: T_U32
+   for i..v.size/v.fp_size:
+    g.a.fmov_from(v.fp_size==8,17,i)
+    st_fp_scalar(g,17,slot+i * v.fp_size,ty)
+  else:
+   st64_fp(g,0,slot)
+   if v.size > 8: st64_fp(g,1,slot+8)
+ if dst==0: fp_addr(g,0,slot)
+ else:
+  fp_addr(g,X15,slot);a64_opt4.emit_copy_fp_dst(g,dst,X15,v.size)
+
+pkg emit(g *AGen,ex ast.Expr,ei ExprInfo,xid,dst uint):
+ xe=g.sm.externs[xid];layout=Layout{}
+ use args=vec.with_cap<Arg>(xe.par_n)
  for pi..xe.par_n:
-  pt = g.sm.tids[xe.par_s + pi]; sz = ty_size_c(g, pt)
-  if !is_scalar(g.sm, pt) || !(sz in 1,2,4,8): return false
-  _ = layout.place(g.sm.is_float(pt), sz)
- if layout.stack == 0: return false
- bytes = pool.align_u(layout.stack, 16); reserve_stack(&g.a, bytes, false)
- layout = Layout{}
- for pi..xe.par_n:
-  pt = g.sm.tids[xe.par_s + pi]; sz = ty_size_c(g, pt); fp = g.sm.is_float(pt)
-  loc, spilled = layout.place(fp, sz); slot = g.scr[base + pi]
-  if spilled:
-   rt = 17; ld64_fp(g, rt, slot)
-   if loc <= sz * 4095: g.a.str_uoff(rt, SP, sz, loc)
-   else { g.a.add_sub_const(X16, SP, loc, X16, false); g.a.str_uoff(rt, X16, sz, 0) }
-  elif fp { ld64_fp(g, X16, slot); g.a.fmov_to(sz == 8, loc, X16) }
-  else: ld64_fp(g, loc, slot)
+  ty=g.sm.tids[xe.par_s+pi];v=_value(g.sm,ty)
+  loc,spill=layout.place(v,g.is_linux);args.push(Arg{=v =ty =loc =spill})
+ _stage(g,ei,ex,&args)
+ ret=_value(g.sm,xe.ret)
+ // A fresh indirect result slot keeps argument storage live until the call returns.
+ slot=if ret.scalar: 0 else: alloc_tmp(g,pool.align_u(ret.size,8))
+ stack=pool.align_u(layout.stack,16)
+ if stack!=0: reserve_stack(&g.a,stack,g.is_linux)
+ for arg in args: _load_arg(g,arg)
+ if ret.indirect: fp_addr(g,8,slot)
  i = g.a.reserve(); g.a.add_fix(FX_EXT, i, xid, 0, false)
- g.a.add_sub_const(SP, SP, bytes, X16, false)
- true
+ if stack!=0: g.a.add_sub_const(SP,SP,stack,X16,false)
+ _finish(g,xe.ret,dst,slot,ret)

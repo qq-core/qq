@@ -78,6 +78,182 @@ main() int uses mem:
         71,
     ),
     Case(
+        "record_single_gp",
+        """struct Pair: a,b i32
+extern probe(p Pair) Pair
+
+main() int uses mem:
+ p = probe(Pair{17,-8})
+ if p.a != -11 || p.b != 22: return 95
+ 81
+""",
+        "struct Pair { int a, b; }; struct Pair probe(struct Pair p)",
+        "return (struct Pair){p.b - 3, p.a + 5};",
+        "struct Pair p = probe((struct Pair){17, -8}); return p.a == -11 && p.b == 22 ? 81 : 95;",
+        81,
+    ),
+    Case(
+        "record_two_gp",
+        """struct Pair: a uint, b i32
+extern probe(p Pair, n uint) Pair
+
+main() int uses mem:
+ p = probe(Pair{12,-8}, 6)
+ if p.a != 18 || p.b != -9: return 95
+ 82
+""",
+        "struct Pair { unsigned long long a; int b; }; struct Pair probe(struct Pair p, unsigned long long n)",
+        "return (struct Pair){p.a + n, p.b - 1};",
+        "struct Pair p = probe((struct Pair){12, -8}, 6); return p.a == 18 && p.b == -9 ? 82 : 95;",
+        82,
+    ),
+    Case(
+        "packed_record",
+        """packed struct Packet: tag byte, n i32
+extern probe(p Packet) Packet
+
+main() int uses mem:
+ p = probe(Packet{9,-40})
+ if p.tag != 12 || p.n != 41: return 95
+ 83
+""",
+        "struct __attribute__((packed)) Packet { unsigned char tag; int n; }; struct Packet probe(struct Packet p)",
+        "return (struct Packet){p.tag + 3, 1 - p.n};",
+        "struct Packet p = probe((struct Packet){9, -40}); return p.tag == 12 && p.n == 41 ? 83 : 95;",
+        83,
+    ),
+    Case(
+        "nested_hfa",
+        """struct Inner: v f32[2]
+struct H: a Inner, b,c f32
+extern probe(h H, n f64) H
+
+main() int uses mem:
+ h = probe(H{Inner{[1.0,2.0]},4.0,8.0}, 16.0)
+ if h.a.v[0] != 18.0 || h.a.v[1] != 4.0 || h.b != 8.0 || h.c != 1.0: return 95
+ 84
+""",
+        "struct Inner { float v[2]; }; struct H { struct Inner a; float b, c; }; struct H probe(struct H h, double n)",
+        "return (struct H){{{h.a.v[1] + (float)n, h.b}}, h.c, h.a.v[0]};",
+        """struct H h = probe((struct H){{{1., 2.}}, 4., 8.}, 16.);
+return h.a.v[0] == 18.f && h.a.v[1] == 4.f && h.b == 8.f && h.c == 1.f ? 84 : 95;""",
+        84,
+    ),
+    Case(
+        "large_hfa",
+        """struct H: a,b,c f64
+extern probe(h H, t f64) H
+
+main() int uses mem:
+ h = probe(H{1.0,2.0,4.0}, 8.0)
+ if h.a != 10.0 || h.b != 4.0 || h.c != 2.0: return 95
+ 90
+""",
+        "struct H { double a, b, c; }; struct H probe(struct H h, double t)",
+        "return (struct H){h.b + t, h.c, h.a * 2.};",
+        """struct H h = probe((struct H){1., 2., 4.}, 8.);
+return h.a == 10. && h.b == 4. && h.c == 2. ? 90 : 95;""",
+        90,
+    ),
+    Case(
+        "hfa_spill",
+        """packed struct Pair: x,y f32
+extern probe(a,b,c,d,e,f,g f32, i,j,k,l,m,n,o,p uint, first byte, h Pair, tail f32, last i8) i32
+
+main() int uses mem:
+ probe(1.0,2.0,3.0,4.0,5.0,6.0,7.0,11,12,13,14,15,16,17,18,19,Pair{8.0,9.0},10.0,-20) as int
+""",
+        "struct __attribute__((packed)) Pair { float x, y; }; "
+        "int probe(float a, float b, float c, float d, float e, float f, float g, "
+        "unsigned long long i, unsigned long long j, unsigned long long k, unsigned long long l, "
+        "unsigned long long m, unsigned long long n, unsigned long long o, unsigned long long p, "
+        "unsigned char first, struct Pair h, float tail, signed char last)",
+        "return a == 1.f && g == 7.f && i == 11 && p == 18 && first == 19 && h.x == 8.f && h.y == 9.f "
+        "&& tail == 10.f && last == -20 ? 85 : 95;",
+        "return probe(1., 2., 3., 4., 5., 6., 7., 11, 12, 13, 14, 15, 16, 17, 18, 19, "
+        "(struct Pair){8., 9.}, 10., -20);",
+        85,
+    ),
+    Case(
+        "gp_aggregate_spill",
+        """struct Pair: x,y uint
+packed struct Small: x byte, y i32
+extern probe(a,b,c,d,e,f,g uint, p Pair, s Small, tiny i8, score f32) i32
+
+main() int uses mem: probe(1,2,3,4,5,6,7,Pair{8,9},Small{10,-22},-11,12.0) as int
+""",
+        "struct Pair { unsigned long long x, y; }; struct __attribute__((packed)) Small { unsigned char x; int y; }; "
+        "int probe(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, "
+        "unsigned long long e, unsigned long long f, unsigned long long g, struct Pair p, struct Small s, "
+        "signed char tiny, float score)",
+        "return a == 1 && g == 7 && p.x == 8 && p.y == 9 && s.x == 10 && s.y == -22 "
+        "&& tiny == -11 && score == 12.f ? 86 : 95;",
+        "return probe(1, 2, 3, 4, 5, 6, 7, (struct Pair){8, 9}, (struct Small){10, -22}, -11, 12.);",
+        86,
+    ),
+    Case(
+        "indirect_argument_and_result",
+        """struct Triple: x,y,z uint
+extern probe(a Triple, b const *Triple, n uint) Triple
+
+main() int uses mem:
+ p = Triple{1,2,3}
+ p = probe(p, &p, 4)
+ if p.x != 7 || p.y != 9 || p.z != 6: return 95
+ 87
+""",
+        "struct Triple { unsigned long long x, y, z; }; "
+        "struct Triple probe(struct Triple a, const struct Triple *b, unsigned long long n)",
+        "return (struct Triple){a.z + n, b->y + a.x + 6, b->x + a.y + b->z};",
+        """volatile unsigned long long first = 1;
+struct Triple p = {first, first + 1, first + 2};
+p = probe(p, &p, 4);
+return p.x == 7 && p.y == 9 && p.z == 6 ? 87 : 95;""",
+        87,
+    ),
+    Case(
+        "snapshot_and_spilled_indirect_argument",
+        """struct Triple: x,y,z uint
+extern probe(a,b,c,d,e,f,g,h uint, p Triple, tail byte) i32
+
+later(p *Triple) byte uses mem:
+ p.x = 13
+ 11
+
+main() int uses mem:
+ p = Triple{8,9,10}
+ rc = probe(p=p, tail=later(&p), a=1, b=2, c=3, d=4, e=5, f=6, g=7, h=12)
+ if p.x != 13: return 96
+ rc as int
+""",
+        "struct Triple { unsigned long long x, y, z; }; "
+        "int probe(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d,"
+        " unsigned long long e, unsigned long long f, unsigned long long g, unsigned long long h, "
+        "struct Triple p, unsigned char tail)",
+        "return a == 1 && g == 7 && h == 12 && p.x == 8 && p.y == 9 && p.z == 10 && tail == 11 ? 88 : 95;",
+        """volatile unsigned long long first = 8;
+return probe(1, 2, 3, 4, 5, 6, 7, 12, (struct Triple){first, first + 1, first + 2}, 11);""",
+        88,
+    ),
+    Case(
+        "str_record",
+        """extern probe(s str, skip uint) str
+
+main() int uses mem:
+ s = probe("abc", 1)
+ if s.len != 2 || *s.ptr != 'b': return 95
+ 89
+""",
+        "struct Text { const unsigned char *ptr; unsigned long long len; }; "
+        "struct Text probe(struct Text s, unsigned long long skip)",
+        "return (struct Text){s.ptr + skip, s.len - skip};",
+        """volatile unsigned char first = 'a';
+unsigned char s[3] = {first, first + 1, first + 2};
+struct Text t = probe((struct Text){s, 3}, 1);
+return t.len == 2 && t.ptr[0] == 'b' && t.ptr[1] == 'c' ? 89 : 95;""",
+        89,
+    ),
+    Case(
         "mixed_spills",
         """extern probe(a,b,c,d,e,f,g,h f64, i f32, tag i8, j f32, a0 half, a1,a2,a3,a4,a5,a6 uint, low byte, k f64, hi half, tail f32) f64
 
