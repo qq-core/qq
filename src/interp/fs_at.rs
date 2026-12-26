@@ -61,7 +61,7 @@ mod unix {
     use std::fs::File;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     const MAC: bool = cfg!(target_os = "macos");
     const ARM: bool = cfg!(any(target_arch = "arm", target_arch = "aarch64"));
@@ -175,6 +175,12 @@ mod unix {
         let (act, aux) = (op & 255, (op >> 8) as i64);
         let fd = |id| files.get(&id).map(AsRawFd::as_raw_fd);
         let Some(dir) = (if guest == -1 { Some(CWD) } else { fd(guest) }) else { return -2 };
+        if act == 14 {
+            if !(0..=0o777).contains(&aux) || !name.is_empty() || !other.is_empty() { return -2; }
+            if guest == -1 { return if aux == 0 { 0 } else { -2 }; }
+            let Some(file) = files.get(&guest) else { return -2 };
+            return if file.set_permissions(std::fs::Permissions::from_mode(aux as u32)).is_ok() { 0 } else { -2 };
+        }
         if (aux != 0 && !matches!(act, 6 | 8 | 9)) || (act != 6 && !other.is_empty()) { return -2; }
         if act == 10 && !name.is_empty() { return -2; }
         if act == 10 {
