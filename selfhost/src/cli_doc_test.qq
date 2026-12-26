@@ -2,6 +2,9 @@
 import ast.*; import doc_test_source; import pool.*; import std/cell
 
 pkg valid_flags(fl const *main.Flags) bool uses io:
+ if fl.pargs.len>0:
+  io.eprintln("qq test --doc: pass source paths before --")
+  return false
  if (fl.has_tgt && fl.target!="interp") || fl.affected.len>0 || fl.diff || fl.link_dirs.len>0 || fl.link_libs.len>0:
   io.eprintln("qq test --doc: use the interpreter without --affected, --diff, --trace or linker flags")
   return false

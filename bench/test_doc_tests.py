@@ -154,6 +154,10 @@ def check(compiler, app, std):
     check_cases(test('--doc', '--json', '-t', 'interp', 'src/guide.qq'), linked, isolated)
     check_cases(test('--doc', '--json', 'src'), linked, isolated, nested)
     check_cases(test('src', '--doc', '--json', '-k', 'isolated'), isolated)
+    check_cases(test('--doc', '--json', '--'), linked, isolated, nested)
+    tail = test('--doc', '--json', '--', 'absent.qq')
+    assert tail.returncode == 2 and not tail.stdout, tail
+    assert tail.stderr == 'qq test --doc: pass source paths before --\n', tail
     check_cases(test('--json', '-t', 'interp', 'src', 'checks/unclosed.qq'),
                 ('guide.qq', 'ordinary', True), ('unclosed.qq', 'ordinary beside fence', True))
 
