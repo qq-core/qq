@@ -1,7 +1,10 @@
-import ast; import lex; import prs; import chk; import verify; import verify_contract; import tys
+import ast;import lex;import prs;import chk;import verify;import verify_contract;import tys
 
-_elid_into(sm *tys.Sema, live *Vec<bool>, div_only, assume bool, out *Vec<bool>) uses alloc { use con = verify_contract.ConElid{req=vec.new<uint>() ens=vec.new<uint>()}; verify.compute_elidable_ex(sm.ctx, sm, live, div_only, assume, out, &con) }
-_elid_live(sm *tys.Sema, live *Vec<bool>, div_only, assume bool) Vec<bool> uses alloc { out = vec.new<bool>(); _elid_into(sm, live, div_only, assume, &out); out }
+_elid_into(sm *tys.Sema,live *Vec<bool>,div_only,assume bool,out *Vec<bool>) uses alloc:
+ use con=verify_contract.ConElid{req=vec.new<uint>() ens=vec.new<uint>()}
+ verify.compute_elidable_ex(sm.ctx,sm,live,div_only,assume,out,&con)
+_elid_live(sm *tys.Sema,live *Vec<bool>,div_only,assume bool) Vec<bool> uses alloc:
+ out=vec.new<bool>();_elid_into(sm,live,div_only,assume,&out);out
 
 test "verifier keeps only proved checks marked when reusing the output": check_reused_output_marks()
 
@@ -16,15 +19,15 @@ check_reused_output_marks() uses alloc mem io:
  _marks(&sm)
 
 _marks(sm *tys.Sema) uses alloc:
- idx=ast.NO; div=ast.NO; rem=ast.NO; loop_rem=ast.NO
+ idx=ast.NO;div=ast.NO;rem=ast.NO;loop_rem=ast.NO
  for i..sm.ctx.exprs.len:
   ex=&sm.ctx.exprs[i]
   if ex.kind==ast.EK_INDEX: idx=i
-  elif ex.kind==ast.EK_BINARY && ex.a==ast.BO_DIV: div=i
-  elif ex.kind==ast.EK_BINARY && ex.a==ast.BO_REM:
+  elif ex.kind==ast.EK_BINARY&&ex.a==ast.BO_DIV: div=i
+  elif ex.kind==ast.EK_BINARY&&ex.a==ast.BO_REM:
    if sm.ctx.exprs[ex.c].kind==ast.EK_IDENT: rem=i
    else: loop_rem=i
- assert(idx!=ast.NO && div!=ast.NO && rem!=ast.NO && loop_rem!=ast.NO)
+ assert(idx!=ast.NO&&div!=ast.NO&&rem!=ast.NO&&loop_rem!=ast.NO)
 
  use live=vec.new<bool>()
  use marks=vec.new<bool>()
@@ -34,7 +37,7 @@ _marks(sm *tys.Sema) uses alloc:
   assert(marks.len==sm.ctx.exprs.len)
   // An unproved invariant cancels even an otherwise provable remainder.
   for i..marks.len:
-   expected=i==div || (assume && (i==idx || i==loop_rem))
+   expected=i==div||(assume&&(i==idx||i==loop_rem))
    assert(marks[i]==expected)
  live.reset_zeros(sm.fns.len)
  _elid_into(sm,&live,false,true,&marks)
@@ -54,13 +57,13 @@ check_range_filter_marks() uses alloc mem io:
 
 _filter_marks(sm *tys.Sema) uses alloc mem io:
  r=verify.run_verify(sm,verify.VerOpts{counts_only=true})
- assert(r.proved==2 && r.unknown==1 && r.disproved==0)
+ assert(r.proved==2&&r.unknown==1&&r.disproved==0)
  use live=vec.new<bool>()
  use marks=_elid_live(sm,&live,true,false)
  assert(marks.len==sm.ctx.exprs.len)
  for i..marks.len:
   ex=sm.ctx.exprs[i]
-  assert(marks[i]==(ex.kind==ast.EK_BINARY && ex.a==ast.BO_DIV && ex.line==4))
+  assert(marks[i]==(ex.kind==ast.EK_BINARY&&ex.a==ast.BO_DIV&&ex.line==4))
 
 test "an early return leaves only the false path and a live elif joins its else": check_early_return_marks()
 
@@ -76,7 +79,7 @@ check_early_return_marks() uses alloc mem io:
 
 _branch_marks(sm *tys.Sema) uses alloc mem io:
  r=verify.run_verify(sm,verify.VerOpts{counts_only=true})
- assert(r.proved==3 && r.unknown==2 && r.disproved==0)
+ assert(r.proved==3&&r.unknown==2&&r.disproved==0)
  use live=vec.new<bool>()
  use marks=_elid_live(sm,&live,true,false)
  assert(marks.len==sm.ctx.exprs.len)
@@ -84,9 +87,9 @@ _branch_marks(sm *tys.Sema) uses alloc mem io:
  divs=0
  for i..marks.len:
   ex=sm.ctx.exprs[i]
-  div=ex.kind==ast.EK_BINARY && ex.a==ast.BO_DIV
+  div=ex.kind==ast.EK_BINARY&&ex.a==ast.BO_DIV
   if div: divs++
-  assert(marks[i]==(div && (ex.line in 2,5,6)))
+  assert(marks[i]==(div&&(ex.line in 2,5,6)))
  assert(divs==7)
 
 test "a deferred field write keeps the direct sibling proof across the join": check_deferred_field_marks()
@@ -105,13 +108,13 @@ _field_defer_marks(sm *tys.Sema) uses alloc mem io:
  // The observer checks the defer in a fresh environment. At block exit
  // the write keeps d, but nested part.n is conservatively forgotten.
  r=verify.run_verify(sm,verify.VerOpts{counts_only=true})
- assert(r.proved==2 && r.unknown==2 && r.disproved==0)
+ assert(r.proved==2&&r.unknown==2&&r.disproved==0)
  use live=vec.new<bool>()
  use marks=_elid_live(sm,&live,true,false)
  assert(marks.len==sm.ctx.exprs.len)
  for i..marks.len:
   ex=sm.ctx.exprs[i]
-  assert(marks[i]==(ex.kind==ast.EK_BINARY && ex.a==ast.BO_DIV && (ex.line in 7,8)))
+  assert(marks[i]==(ex.kind==ast.EK_BINARY&&ex.a==ast.BO_DIV&&(ex.line in 7,8)))
 
 test "an index with no surviving if or match arm retains both division checks": check_exiting_index_arms()
 
@@ -127,7 +130,7 @@ check_exiting_index_arms() uses alloc mem io:
 
 _exit_marks(sm *tys.Sema) uses alloc mem io:
  r=verify.run_verify(sm,verify.VerOpts{counts_only=true})
- assert(r.proved==0 && r.disproved==1 && r.unknown==3)
+ assert(r.proved==0&&r.disproved==1&&r.unknown==3)
  use live=vec.new<bool>()
  use marks=_elid_live(sm,&live,false,false)
  assert(marks.len==0)
@@ -160,7 +163,7 @@ _inv_reports(sm *tys.Sema) uses alloc mem io:
  assert(str.contains(j.text,"\"line\":12,\"kind\":\"div\",\"status\":\"unknown\""))
  assert(str.contains(j.text,"\"elidable\":2,"))
  c=verify.run_verify(sm,verify.VerOpts{counts_only=true})
- assert(c.proved==2 && c.disproved==1 && c.unknown==6 && c.assumed==0)
+ assert(c.proved==2&&c.disproved==1&&c.unknown==6&&c.assumed==0)
 
 test "only continues of the current loop check its invariants": check_current_loop_continues()
 
@@ -173,4 +176,67 @@ check_current_loop_continues() uses alloc mem io:
  sm=chk.check(&ctx)
  assert(ctx.errs==0)
  r=verify.run_verify(&sm,verify.VerOpts{counts_only=true})
- assert(r.proved==2 && r.unknown==0 && r.disproved==0)
+ assert(r.proved==2&&r.unknown==0&&r.disproved==0)
+
+test "checked slice declarations refine only stable integer indices": check_stable_slice_reads()
+
+check_stable_slice_reads() uses alloc mem io:
+ use src_buf=str.buf_new()
+ src_buf.push("f(a []uint,i uint) uint:\n x=a[i]\n x+a[i]\n")
+ src_buf.push("g(a []uint,i,n uint) uint:\n x=a[i]\n i=n\n x+a[i]\n")
+ src_buf.push("h(a []uint,i uint,b bool) uint:\n x=a[i]\n if b:\n  y=a[i]\n  x=y\n x+a[i]\n")
+ src_buf.push("o(a []uint,i uint) uint:\n x=a?[i]\n (x??0)+a[i]\n")
+ src_buf.push("r(a []uint,b []uint,i uint) uint:\n x=a[i]\n a=b\n x+a[i]\n")
+ src_buf.push("write(p *uint) uses mem: *p=0\n")
+ src_buf.push("t(a []uint,i uint) uint uses mem:\n x=a[i]\n write(&i)\n x+a[i]\n")
+ src_buf.push("j(a []uint,i uint,b bool) uint:\n if b:\n  x=a[i]\n  x+a[i]\n a[i]\n")
+ src_buf.push("take(p *[]uint) uses mem: _=p\n")
+ src_buf.push("u(a []uint,i uint) uint uses mem:\n x=a[i]\n take(&a)\n x+a[i]\n")
+ _check_stable_slice_marks(src_buf.as_str())
+
+_check_stable_slice_marks(src str) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="checked.qq" src=src})
+ toks=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"checked",0,toks)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ use live=vec.new<bool>()
+ use marks=_elid_live(&sm,&live,false,false)
+ seen=0
+ for i..marks.len:
+  ex=sm.ctx.exprs[i]
+  if ex.kind==ast.EK_INDEX:
+   want=!ex.flag&&(ex.line in 3,11,13,29)
+   assert(marks[i]==want)
+   if want: seen++
+ assert(seen==4)
+
+test "checked slice reads handle narrow and signed indices": check_narrow_slice_reads()
+
+check_narrow_slice_reads() uses alloc mem io:
+ use src_buf=str.buf_new()
+ src_buf.push("struct Cell {n uint}\n")
+ src_buf.push("narrow_element(a []byte,i uint) uint:\n x=a[i]\n x as uint+(a[i] as uint)\n")
+ src_buf.push("narrow_index(a []uint,i u8) uint:\n x=a[i]\n x+a[i]\n")
+ src_buf.push("signed_index(a []uint,i i8) uint:\n x=a[i]\n x+a[i]\n")
+ src_buf.push("record_index(a []Cell,i uint) uint:\n x=a[i]\n x.n+a[i].n\n")
+ _check_narrow_slice_marks(src_buf.as_str())
+
+_check_narrow_slice_marks(src str) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="narrow.qq" src=src})
+ toks=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"narrow",0,toks)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ use live=vec.new<bool>()
+ use marks=_elid_live(&sm,&live,false,false)
+ seen=0
+ for i..marks.len:
+  ex=sm.ctx.exprs[i]
+  if ex.kind==ast.EK_INDEX:
+   want=!ex.flag&&(ex.line in 4,7,10,13)
+   assert(marks[i]==want)
+   if want: seen++
+ assert(seen==4)
