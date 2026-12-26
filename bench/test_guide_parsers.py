@@ -13,6 +13,17 @@ SIGNATURES = {
         "Doc.get_path(path str) ?uint",
         "Entries.next() ?(str, uint)",
     ),
+    "toml": (
+        "parse(src str, max_bytes uint = DEFAULT_MAX_BYTES, max_items uint = DEFAULT_MAX_ITEMS) "
+        "Doc!badtoml|limit uses alloc",
+        "Doc.get(sec, k str) ?str",
+        "Doc.find(sec, k str) ?uint",
+        "Doc.val_kind(i uint) ValKind",
+        "Doc.val(i uint) str",
+        "parse_str_array(raw str, out *vec.Vec<str>, pool *str.Buf)!badtoml uses alloc",
+        "parse_inline_table_typed(raw str, out *vec.Vec<TypedKv>, pool *str.Buf)!badtoml uses alloc",
+        "Doc.close() uses alloc",
+    ),
     "regex": (
         "compile(pat str) Regex!badregex uses alloc",
         "Regex.find_from(s str, pos uint) ?Match uses alloc",
@@ -44,6 +55,7 @@ SIGNATURES = {
 }
 
 NOTES = {
+    "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
     "json": "ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str.",
     "gzip": "Use for bounded decompression or verification. For compression levels or incremental writes, use std/gzip_enc.",
     "gzip_enc": "Use for compression levels or incremental writes. For bounded decompression or verification, use std/gzip.",
@@ -68,8 +80,11 @@ def check(qq: Path, std: Path) -> None:
         assert len(row.encode()) <= 1200, p
         singles[name] = p.stdout
 
-    order = ("csv", "gzip_enc", "yaml", "regex", "gzip", "json")
-    batch = guide("std/csv.qq", "std/gzip_enc.qq", "yaml", "csv", "std/regex", "std/yaml.qq", "gzip", "json")
+    order = ("csv", "gzip_enc", "yaml", "toml", "regex", "gzip", "json")
+    batch = guide(
+        "std/csv.qq", "std/gzip_enc.qq", "yaml", "std/toml.qq", "csv", "std/regex",
+        "toml.qq", "std/toml", "toml", "std/yaml.qq", "gzip", "json",
+    )
     assert batch.returncode == 0 and not batch.stderr, batch
     assert batch.stdout == "".join(singles[name] for name in order), batch
 
@@ -88,7 +103,7 @@ def check(qq: Path, std: Path) -> None:
         row, = (line for line in all_rows.stdout.splitlines() if line.startswith(f"std/{name}  "))
         assert singles[name] == f"{row}  {note}\n", all_rows
 
-    for typo, module in (("yml", "yaml"), ("regx", "regex"), ("cv", "csv")):
+    for typo, module in (("yml", "yaml"), ("tomll", "toml"), ("regx", "regex"), ("cv", "csv")):
         p = guide("yaml", typo)
         assert p.returncode == 2 and not p.stdout, p
         assert f"Did you mean std/{module}" in p.stderr, p

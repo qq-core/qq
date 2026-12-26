@@ -30,7 +30,7 @@ def check(qq, std, root):
     miss('doc', 'std/fs.write_atomic', 'std/sync.Chan.sned', hint='Did you mean std/sync.Chan.send?')
     miss('doc', 'std/jsno.parse', hint='Did you mean std/json?', code=1)
     assert 'qq doc --compact <mod>' in miss('guide', 'std', 'jsno', hint='Did you mean std/json?')
-    for arg, module in [('toml', 'toml'), ('std/tls_net.qq', 'tls_net')]:
+    for arg, module in [('glob', 'glob'), ('std/tls_net.qq', 'tls_net')]:
         note = miss('guide', 'std', arg)
         assert note == f"qq guide std: no selection for '{arg}'. Use qq doc --compact std/{module}.\n", note
     miss('doc', 'std/fs.' + 'q' * 100)
