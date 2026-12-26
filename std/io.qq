@@ -2,9 +2,12 @@
 
 import std/str
 
+// Keep the pointer and length together. A zero-length write flushes the stream.
+_write(fd uint,data str) int uses io: trust {write_fd(fd,data.ptr,data.len)}
+
 pkg write_some_fd(fd uint,data str) uint!write uses io:
  if data.len==0: return 0
- n=trust { write_fd(fd,data.ptr,data.len) }
+ n=_write(fd,data)
  n>0&&(n as uint)<=data.len else write
  n as uint
 
@@ -37,10 +40,10 @@ eprint(s str) uses io: _=_write_all(2,s)
 eprintln(s str) uses io: eputs(s)
 
 /// Flushes buffered stdout (for C11 stdio interop).
-flush() uses io: _ = trust { write_fd(1, "".ptr, 0) }
+flush() uses io: _=_write(1,"")
 
 /// Flushes buffered stderr (for C11 stdio interop).
-eflush() uses io: _ = trust { write_fd(2, "".ptr, 0) }
+eflush() uses io: _=_write(2,"")
 
 pkg proc_exit(code uint) uses io: exit(code)
 
