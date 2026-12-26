@@ -56,20 +56,30 @@ _bad_path(path str) bool uses alloc io:
  sqlite.transaction(path,writes) !bad_path: return true !_: return false
  false
 
+_update_storage() bool uses alloc io:
+ changes=[sqlite.Command{sql="UPDATE qq_data SET label='after',raw=X'0100FF7F'"}]
+ sqlite.transaction(_PATH,changes) !_: return false
+ rows=sqlite.query(_PATH,sqlite.Command{sql="SELECT label,raw FROM qq_data"}) !_: return false
+ defer: rows.close()
+ raw=rows.blob(0,1) else return false
+ rows.text(0,0)=="after"&&raw as str=="\x01\x00\xff\x7f"
+
 _storage() bool uses alloc io:
  data byte[4]=[255,0,1,128]
  args=[sqlite.Param.blob(data[..]),sqlite.Param.blob(data[..0]),sqlite.Param.real(-3.125)]
  writes=[
-  sqlite.Command{sql="CREATE TABLE qq_data(raw BLOB, empty BLOB, score REAL)"},
-  sqlite.Command{sql="INSERT INTO qq_data VALUES (?1, ?2, ?3)" args=args}
+  sqlite.Command{sql="CREATE TABLE qq_data(raw BLOB, empty BLOB, score REAL, label TEXT)"},
+  sqlite.Command{sql="INSERT INTO qq_data VALUES (?1, ?2, ?3, 'before')" args=args}
  ]
  sqlite.transaction(_PATH,writes) !_: return false
- rows=sqlite.query(_PATH,sqlite.Command{sql="SELECT raw,empty,score,NULL FROM qq_data UNION ALL SELECT zeroblob(1024),X'',1.5,NULL"}) !_: return false
+ rows=sqlite.query(_PATH,sqlite.Command{sql="SELECT raw,empty,score,NULL,label FROM qq_data UNION ALL SELECT zeroblob(1024),X'',1.5,NULL,''"}) !_: return false
  defer: rows.close()
  raw=rows.blob(0,0) else return false
  empty=rows.blob(0,1) else return false
  zeros=rows.blob(1,0) else return false
- if raw as str!="\xff\x00\x01\x80"||empty.len!=0||zeros.len!=1024||zeros[1023]!=0: return false
+ label=rows.text(0,4) else return false
+ if empty.len!=0||zeros.len!=1024||zeros[1023]!=0: return false
+ if !_update_storage()||label!="before"||raw as str!="\xff\x00\x01\x80": return false
  if rows.real(0,2)!=-3.125||rows.real(1,2)!=1.5||rows.integer(0,2)!=none: return false
  if rows.blob(0,3)!=none||rows.real(0,3)!=none||rows.kind(0,3)!=sqlite.Kind.null: return false
  rows.text(0,0)==none&&rows.kind(0,1)==sqlite.Kind.blob&&rows.real(0,0)==none
@@ -143,7 +153,7 @@ def verify_database(project, storage):
         rows = db.execute("SELECT name, amount FROM qq_item ORDER BY name").fetchall()
         assert rows == [("", 0), ("Ada", 42)], rows
         if storage:
-            assert db.execute("SELECT * FROM qq_data").fetchall() == [(b"\xff\x00\x01\x80", b"", -3.125)]
+            assert db.execute("SELECT * FROM qq_data").fetchall() == [(b"\x01\x00\xff\x7f", b"", -3.125, "after")]
 
 
 def check_private_handles(qq, project, env):
