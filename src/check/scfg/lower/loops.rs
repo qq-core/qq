@@ -1,0 +1,106 @@
+//! Loop guards, per-item invariants and cleanup edges.
+use super::*;
+
+impl<'a> Walker<'a> {
+    fn invariants(&mut self, invs: &[ExprId]) {
+        for &id in invs { self.condition(id); }
+    }
+
+    fn empty_range(&self, sid: StmtId) -> bool {
+        let Stmt::ForRange { start, end, inclusive, .. } = *self.stmt_ref(sid).0 else { return false };
+        let bound = |id| {
+            if self.c.ty_of(id) != self.c.types.u64_ { return None; }
+            match (self.expr(id), self.c.expr_res.get(&id)) {
+                (Expr::Int(n), _) | (Expr::Ident(_), Some(ExprRes::Const(n))) => Some(*n),
+                _ => None,
+            }
+        };
+        let (Some(lo), Some(hi)) = (bound(start), bound(end)) else { return false };
+        lo > hi || (lo == hi && !inclusive)
+    }
+
+    pub(super) fn loop_stmt(
+        &mut self, sid: StmtId, body: &'a [StmtId], invs: &[ExprId], filter: Option<ExprId>, kind: Loop<'a>,
+    ) {
+        let span = self.stmt_ref(sid).1;
+        let head = self.cfg.new_block();
+        let body_bb = self.cfg.new_block();
+        let done = self.cfg.new_block();
+        self.stmt_op(sid, jump(head, head));
+        let mark = self.mark();
+        self.block = head;
+        // Plain while and exclusive, unfiltered ranges check even the final failed test.
+        let paired = !invs.is_empty() && match kind {
+            Loop::While(_, bind) => bind.is_some(),
+            Loop::Range(.., inclusive) => inclusive || filter.is_some(),
+            Loop::Iter(..) => true,
+        };
+        if let Loop::Range(_, _, name, _) = kind { self.bind(name); }
+        if !paired { self.invariants(invs); }
+        let cond = match kind {
+            Loop::While(e, bind) => self.optional_value(e, bind.is_some()),
+            Loop::Range(..) | Loop::Iter(..) => {
+                let (sub, lo, hi) = match kind {
+                    Loop::Range(lo, hi, ..) => (5, lo, hi),
+                    Loop::Iter(iter, _, _) => (4, iter, SC_NO),
+                    _ => unreachable!(),
+                };
+                let dst = self.temp();
+                self.stmt_op(sid, op(SC_CALL).sub(sub).data(dst, lo, SC_NO).aux(hi));
+                Lowered::unknown(dst)
+            }
+        };
+        let branch = if let Loop::While(e, _) = kind { cond.guard(e, body_bb, done) }
+            else {
+                let enter = if self.empty_range(sid) { done } else { body_bb };
+                jump(enter, done).data(SC_NO, cond.place, SC_NO)
+            };
+        let cond = cond.place;
+        self.stmt_op(sid, branch);
+        self.block = body_bb;
+        if let Loop::Iter(_, _, Some(index)) = kind { self.bind(index); }
+        if let Loop::While(e, Some(name)) = kind {
+            self.bind_opt(Some(name), e, cond);
+        } else if let Loop::Iter(_, name, _) = kind {
+            let ty = self.var_ty(sid);
+            let p = self.bind(name);
+            self.locals.push(Local { place: p, ty, stmt: sid, managed: false });
+            self.stmt_op(sid, control::binding(p, cond, false));
+        }
+        self.flush(span, cond);
+        if let Some(f) = filter {
+            let v = self.test_value(f);
+            let pass = self.cfg.new_block();
+            let skip = self.cfg.new_block();
+            self.flush(span, SC_NO);
+            self.stmt_op(sid, v.guard(f, pass, skip));
+            // Range indices and borrowed collection elements need no cleanup on a rejected item.
+            self.block = skip;
+            self.goto(head, None, span);
+            self.block = pass;
+        }
+        // Clean up the body on both back edges. Keep the item until its post-check.
+        let cont = if paired { self.cfg.new_block() } else { head };
+        let cont_locals = if paired { self.locals.len() } else { mark.locals };
+        self.loops.push(LoopMark { brk: done, cont, mark, cont_locals });
+        if paired { self.invariants(invs); }
+        self.stmts(body);
+        if paired {
+            if !self.closed() { self.goto(cont, None, span); }
+            self.block = cont;
+            self.invariants(invs);
+        }
+        self.leave_scope(mark, span);
+        if !self.closed() { self.goto(head, None, span); }
+        self.loops.pop();
+        self.block = done;
+    }
+
+    pub(super) fn jump_loop(&mut self, id: StmtId, brk: bool) {
+        let Some(lp) = self.loops.last().copied() else { self.cfg.failed = true; return };
+        let mark = if brk { lp.mark } else { Mark { locals: lp.cont_locals, ..lp.mark } };
+        self.cleanup(mark, None, self.stmt_ref(id).1, SC_NO, true);
+        let target = if brk { lp.brk } else { lp.cont };
+        self.stmt_op(id, jump(target, target));
+    }
+}

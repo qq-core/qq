@@ -1,0 +1,46 @@
+/// Loop tests, item bindings and filters precede per-item invariant checks.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_lower_util.*
+
+_range_bound(sm *Sema,id uint) ?uint:
+ if id>=sm.einfo.len||sm.einfo[id].ty!=T_U64: return none
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_INT: return e.ival
+ if e.kind==EK_IDENT&&sm.einfo[id].rk==RK_CONST: return sm.einfo[id].r1
+ none
+
+_empty_range(sm *Sema,sid uint) bool:
+ st=sm.ctx.stmts[sid]
+ if st.kind!=SK_FOR_RANGE: return false
+ lo=_range_bound(sm,st.a) else return false
+ hi=_range_bound(sm,st.b) else return false
+ lo>hi||(lo==hi&&!st.flag)
+
+pkg enter_iteration(w *LowerWalk,sid,body,done uint,cond Lowered,seed,range_hi uint) uses alloc:
+ st=w.sm.ctx.stmts[sid]
+ if st.kind==SK_WHILE: test_branch(w,sid,st.a,cond,body,done,stmt=true)
+ else:
+  cond.place=mk_temp(w)
+  stmt_op(w,SC_CALL,if st.kind==SK_FOR_RANGE: 5 else: 4,sid,cond.place,seed,NO,range_hi,0,0,0)
+  enter=if _empty_range(w.sm,sid): done else: body
+  stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,cond.place,NO,0,enter,done,0)
+ w.block=body
+ if st.kind==SK_WHILE&&st.flag&&sid<w.sm.sinfo.len:
+  si=w.sm.sinfo[sid]
+  bind_opt(w,si.var_id,si.var_ty,st.a,cond.place)
+ elif st.kind==SK_FOR_ITER&&sid<w.sm.sinfo.len:
+  si=w.sm.sinfo[sid]
+  if si.var_id!=NO:
+   p=mk_root(w,SC_ROOT_LOCAL,si.var_id,0)
+   w.locals.push(LocalEntry{place=p ty=si.var_ty stmt=sid})
+   stmt_op(w,SC_COPY,0,sid,p,cond.place,NO,0,0,0,0)
+ if w.temp_drops.len>0: flush_temp_drops(w,st.file,st.line,st.col,cond.place)
+
+pkg filter_iteration(w *LowerWalk,sid,head,filter uint,v Lowered) uses alloc:
+ st=w.sm.ctx.stmts[sid];pass=new_block(w);skip=new_block(w)
+ if w.temp_drops.len>0: flush_temp_drops(w,st.file,st.line,st.col,NO)
+ test_branch(w,sid,filter,v,pass,skip,stmt=true)
+ // Range indices and borrowed collection elements need no cleanup on a rejected item.
+ w.block=skip;goto_blk(w,head,NO,st.file,st.line,st.col);w.block=pass

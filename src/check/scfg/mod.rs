@@ -121,7 +121,7 @@ impl Facts {
 struct Mark { defers: usize, locals: usize, bindings: usize }
 
 #[derive(Clone, Copy)]
-struct LoopMark { brk: u32, cont: u32, mark: Mark }
+struct LoopMark { brk: u32, cont: u32, mark: Mark, cont_locals: usize }
 
 struct Local { place: u32, ty: TyId, stmt: StmtId, managed: bool }
 struct Defer<'a> { stmt: StmtId, start: usize, body: &'a [StmtId], bindings: Vec<(&'a str, u32)> }

@@ -5,6 +5,7 @@ use crate::ast::{FPart, GuardAction, UnOp};
 use crate::check::stmt::IfParts;
 mod control;
 mod local_read;
+mod loops;
 
 #[derive(Clone, Copy)]
 struct Tail { dst: u32, origin: Option<ExprId>, take: bool, returning: bool }
@@ -311,68 +312,6 @@ impl<'a> Walker<'a> {
         self.c.stmt_var_ty.get(&sid).copied().unwrap_or(self.c.types.error)
     }
 
-    fn loop_stmt(&mut self, sid: StmtId, body: &'a [StmtId], filter: Option<ExprId>, kind: Loop<'a>) {
-        let span = self.stmt_ref(sid).1;
-        let head = self.cfg.new_block();
-        let body_bb = self.cfg.new_block();
-        let done = self.cfg.new_block();
-        self.stmt_op(sid, jump(head, head));
-        let mark = self.mark();
-        self.block = head;
-        let cond = match kind {
-            Loop::While(e, bind) => self.optional_value(e, bind.is_some()),
-            Loop::Range(..) | Loop::Iter(..) => {
-                let (sub, lo, hi) = match kind {
-                    Loop::Range(lo, hi, _) => (5, lo, hi),
-                    Loop::Iter(iter, _, _) => (4, iter, SC_NO),
-                    _ => unreachable!(),
-                };
-                let dst = self.temp();
-                self.stmt_op(sid, op(SC_CALL).sub(sub).data(dst, lo, SC_NO).aux(hi));
-                Lowered::unknown(dst)
-            }
-        };
-        let branch = if let Loop::While(e, _) = kind { cond.guard(e, body_bb, done) }
-            else { jump(body_bb, done).data(SC_NO, cond.place, SC_NO) };
-        let cond = cond.place;
-        self.stmt_op(sid, branch);
-        self.loops.push(LoopMark { brk: done, cont: head, mark });
-        self.block = body_bb;
-        if let Loop::Range(_, _, name) = kind { self.bind(name); }
-        if let Loop::Iter(_, _, Some(index)) = kind { self.bind(index); }
-        if let Loop::While(e, Some(name)) = kind {
-            self.bind_opt(Some(name), e, cond);
-        } else if let Loop::Iter(_, name, _) = kind {
-            let ty = self.var_ty(sid);
-            let p = self.bind(name);
-            self.locals.push(Local { place: p, ty, stmt: sid, managed: false });
-            self.stmt_op(sid, control::binding(p, cond, false));
-        }
-        self.flush(span, cond);
-        if let Some(f) = filter {
-            let v = self.test_value(f);
-            let pass = self.cfg.new_block();
-            let skip = self.cfg.new_block();
-            self.flush(span, SC_NO);
-            self.stmt_op(sid, v.guard(f, pass, skip));
-            self.block = skip;
-            self.goto(head, None, span);
-            self.block = pass;
-        }
-        self.stmts(body);
-        self.leave_scope(mark, span);
-        if !self.closed() { self.goto(head, None, span); }
-        self.loops.pop();
-        self.block = done;
-    }
-
-    fn jump_loop(&mut self, id: StmtId, brk: bool) {
-        let Some(lp) = self.loops.last().copied() else { self.cfg.failed = true; return };
-        self.cleanup(lp.mark, None, self.stmt_ref(id).1, SC_NO, true);
-        let target = if brk { lp.brk } else { lp.cont };
-        self.stmt_op(id, jump(target, target));
-    }
-
     fn finish(&mut self, sid: Option<StmtId>, value: Option<ExprId>, failed: bool) {
         let mut v = value.map_or(SC_NO, |e| self.value(e, self.facts.moves(if failed { self.c.ty_of(e) } else { self.ret }), true, false));
         let mut skip = SC_NO;
@@ -429,17 +368,19 @@ impl<'a> Walker<'a> {
             Stmt::If { ref cond_bind, cond, ref then_body, ref elifs, ref else_body } => {
                 self.if_else(cond, IfParts { cond_bind, cond, then_body, elifs, else_body }, output);
             }
-            Stmt::While { ref bind, cond, ref body, .. } => self.loop_stmt(id, body, None, Loop::While(cond, bind.as_deref())),
-            Stmt::ForRange { ref var, start, end, ref body, filter, .. } => {
+            Stmt::While { ref bind, cond, ref invs, ref body } => {
+                self.loop_stmt(id, body, invs, None, Loop::While(cond, bind.as_deref()));
+            }
+            Stmt::ForRange { ref var, start, end, ref body, filter, inclusive, ref invs } => {
                 let lo = self.expr_value(start);
                 let hi = self.expr_value(end);
-                self.loop_stmt(id, body, filter, Loop::Range(lo, hi, var));
+                self.loop_stmt(id, body, invs, filter, Loop::Range(lo, hi, var, inclusive));
             }
-            Stmt::ForIter { iter, ref idx_var, ref var, ref body, filter, .. } => {
+            Stmt::ForIter { iter, ref idx_var, ref var, ref body, filter, ref invs } => {
                 let iv = self.expr_value(iter);
                 let it = self.temp();
                 self.stmt_op(id, op(SC_CALL).sub(3).data(it, iv, SC_NO).flag(self.facts.moves(self.var_ty(id))));
-                self.loop_stmt(id, body, filter, Loop::Iter(it, var, idx_var.as_deref()));
+                self.loop_stmt(id, body, invs, filter, Loop::Iter(it, var, idx_var.as_deref()));
             }
             Stmt::Match { scrut, ref arms } => self.match_arms(Err(id), scrut, arms, output),
             Stmt::Defer(ref body) => self.defers.push(Defer { stmt: id, start: self.cfg.ops.len(), body, bindings: self.bindings.clone() }),
@@ -495,4 +436,4 @@ impl<'a> Walker<'a> {
     }
 }
 
-enum Loop<'a> { While(ExprId, Option<&'a str>), Range(u32, u32, &'a str), Iter(u32, &'a str, Option<&'a str>) }
+enum Loop<'a> { While(ExprId, Option<&'a str>), Range(u32, u32, &'a str, bool), Iter(u32, &'a str, Option<&'a str>) }

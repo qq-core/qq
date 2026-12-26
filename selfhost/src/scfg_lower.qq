@@ -1,6 +1,7 @@
 /// Lower typed AST functions into the 12-op Safety CFG IR.
 import scfg_defer; import ast.*; import tys.*; import scfg_ir.*; import scfg_lower_util.*; import scfg_sum_util.*
 import sigs; import safety_flags; import safety_util; import drop_plan; import std/vec
+import scfg_lower_loop.*
 
 _init_value(w *LowerWalk, origin, dst, target_ty uint, move bool) uses alloc mem io:
  val=_expr(w,origin,move)
@@ -286,38 +287,35 @@ _match(w *LowerWalk, scrut,s,n,dst,eid,sid uint, take bool, returning bool=false
   probe_blk=nxt
  w.block=join
 
-_loop(w *LowerWalk, sid uint, cond_e, seed, range_hi, body_s, body_n, filter_e, mode uint) uses alloc mem io:
- st=w.sm.ctx.stmts[sid]; head=new_block(w); body=new_block(w); done=new_block(w)
+_invariants(w *LowerWalk,s,n uint) uses alloc mem io:
+ for i..n: _=_optional_value(w,w.sm.ctx.ids[s+i],false)
+
+_loop(w *LowerWalk,sid uint,seed uint=NO,range_hi uint=NO) uses alloc mem io:
+ st=w.sm.ctx.stmts[sid];head=new_block(w);body=new_block(w);done=new_block(w)
  stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,NO,NO,0,head,head,0)
  dm=w.defers.len;lm=w.locals.len;w.block=head;cond Lowered
- if mode==0: cond=_optional_value(w,cond_e,st.flag)
- else {cond.place=mk_temp(w);stmt_op(w,SC_CALL,if mode==1: 5 else: 4,sid,cond.place,seed,NO,range_hi,0,0,0)}
- if mode==0: test_branch(w,sid,cond_e,cond,body,done,stmt=true)
- else: stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,cond.place,NO,0,body,done,0)
- w.loops.push(LoopEntry{brk=done cont=head defer_mark=dm local_mark=lm})
- w.block=body
- if mode==0 && st.flag && sid<w.sm.sinfo.len:
-  si=w.sm.sinfo[sid]
-  bind_opt(w,si.var_id,si.var_ty,cond_e,cond.place)
- elif mode==2 && sid<w.sm.sinfo.len:
-  si=w.sm.sinfo[sid]
-  if si.var_id!=NO:
-   p=mk_root(w,SC_ROOT_LOCAL,si.var_id,0)
-   w.locals.push(LocalEntry{place=p ty=si.var_ty stmt=sid})
-   stmt_op(w,SC_COPY,0,sid,p,cond.place,NO,0,0,0,0)
- if w.temp_drops.len>0: flush_temp_drops(w,st.file,st.line,st.col,cond.place)
- if filter_e!=NO:
-  fv=_value(w,filter_e);pass=new_block(w);skip=new_block(w)
-  if w.temp_drops.len>0: flush_temp_drops(w,st.file,st.line,st.col,NO)
-  test_branch(w,sid,filter_e,fv,pass,skip,stmt=true)
-  w.block=skip; goto_blk(w,head,NO,st.file,st.line,st.col); w.block=pass
- _stmts(w,body_s,body_n)
- if !w.cfg.blocks[w.block].closed:
-  _cleanup(w,dm,lm,NO,st.file,st.line,st.col); goto_blk(w,head,NO,st.file,st.line,st.col)
- else:
-  if w.defers.len>dm: w.defers.truncate(dm)
-  if w.locals.len>lm: w.locals.truncate(lm)
- w.loops.truncate(w.loops.len-1); w.block=done
+ filter=if st.kind==SK_FOR_RANGE: st.filter elif st.kind==SK_FOR_ITER: st.b else: NO
+ paired=st.f>0&&(st.flag||st.kind==SK_FOR_ITER||filter!=NO)
+ if st.f>0&&!paired: _invariants(w,st.e,st.f)
+ if st.kind==SK_WHILE: cond=_optional_value(w,st.a,st.flag)
+ enter_iteration(w,sid,body,done,cond,seed,range_hi)
+ if filter!=NO:
+  v=_value(w,filter)
+  filter_iteration(w,sid,head,filter,v)
+ // Body defers and locals finish before the post-check. Keep the item live through it.
+ cont=if paired: new_block(w) else: head
+ keep=if paired: w.locals.len else: lm
+ w.loops.push(LoopEntry{brk=done =cont defer_mark=dm local_mark=lm cont_locals=keep})
+ if paired: _invariants(w,st.e,st.f)
+ if st.kind==SK_WHILE: _stmts(w,st.b,st.c)
+ else: _stmts(w,st.c,st.d)
+ if paired:
+  if !w.cfg.blocks[w.block].closed: goto_blk(w,cont,NO,st.file,st.line,st.col)
+  w.block=cont
+  _invariants(w,st.e,st.f)
+ _leave_scope(w,dm,lm,st.line,st.col)
+ if !w.cfg.blocks[w.block].closed: goto_blk(w,head,NO,st.file,st.line,st.col)
+ w.loops.truncate(w.loops.len-1);w.block=done
 
 _lvalue(w *LowerWalk, eid uint) uint uses alloc mem io:
  if eid==NO || eid>=w.sm.ctx.exprs.len: return NO
@@ -357,7 +355,8 @@ _assign(w *LowerWalk, sid uint, lhs, rhs uint, mode uint) uint uses alloc mem io
 _loop_jump(w *LowerWalk, sid uint, is_brk bool) uses alloc mem io:
  st=w.sm.ctx.stmts[sid]
  if w.loops.len==0 { w.cfg.failed=true; return }
- lp=w.loops[w.loops.len-1]; _cleanup(w,lp.defer_mark,lp.local_mark,NO,st.file,st.line,st.col,NO,false)
+ lp=w.loops[w.loops.len-1];lm=if is_brk: lp.local_mark else: lp.cont_locals
+ _cleanup(w,lp.defer_mark,lm,NO,st.file,st.line,st.col,NO,false)
  tgt=if is_brk: lp.brk else: lp.cont
  stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,NO,NO,0,tgt,tgt,0)
  w.cfg.blocks[w.block].closed=true
@@ -401,12 +400,12 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
    w.block=pass
   SK_BREAK,SK_CONT: _loop_jump(w,sid,k==SK_BREAK)
   SK_IF: _if(w,st.a,w.sm.ctx.ifs[st.a].cond,dst_out,eid,take,returning)
-  SK_WHILE: _loop(w,sid,st.a,NO,NO,st.b,st.c,NO,0)
+  SK_WHILE: _loop(w,sid)
   SK_FOR_RANGE:
-   lo=_expr(w,st.a); hi=_expr(w,st.b); _loop(w,sid,NO,lo,hi,st.c,st.d,st.filter,1)
+   lo=_expr(w,st.a);hi=_expr(w,st.b);_loop(w,sid,lo,hi)
   SK_FOR_ITER:
    it=_expr(w,st.a); iter=mk_temp(w); stmt_op(w,SC_CALL,3,sid,iter,it,NO,0,0,0,if is_move_ty(w.sm,si.var_ty): 1 else: 0)
-   _loop(w,sid,NO,iter,NO,st.c,st.d,st.b,2)
+   _loop(w,sid,iter)
   SK_MATCH: _match(w,st.a,st.b,st.c,dst_out,eid,sid,take,returning)
   SK_DEFER: w.defers.push(DeferEntry{s=st.a n=st.b stmt=sid start=w.cfg.ops.len})
   SK_WITH:
