@@ -313,12 +313,12 @@ View.field(name str) bool:
    for j..d.d: if fields[d.c+j].name==name: return true
  false
 
-View.available(name str) bool:
+View.available(name str,explicit_only bool=false) bool:
  with tree
- if known(name)||field(name): return false
+ if known(name)||!explicit_only&&field(name): return false
  for d in decls:
   if d.name==name&&d.kind!=DK_TEST&&(d.kind!=DK_FN||fndecls[d.a].recv.len==0): return false
- for m in imports: if m.kind==IK_ALL||import_alias(m)==name: return false
+ for m in imports: if !explicit_only&&m.kind==IK_ALL||import_alias(m)==name: return false
  for item in imp_items: if item.name==name: return false
  true
 

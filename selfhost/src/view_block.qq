@@ -230,21 +230,24 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
   v.put(v.style(" is None"," === null)"," == nil"))
   v.begin();_block(v,b.eb_s,b.eb_n,true,"",st.a);v.end_block()
  else: v.expr(st.c)
-_tuple_if_body(use v *View,start,count,targets,n uint):
- with tree
- if count==0 {raw=true;return}
- if count>1: _block(v,start,count-1)
- if raw: return
- last=stmts[ids[start+count-1]]
- if last.kind!=SK_EXPR {raw=true;return}
- value=exprs[last.a]
- if value.kind==EK_TRUST&&value.b>0:
-  if value.b>1: _block(v,value.a,value.b-1)
-  if raw: return
-  inner=stmts[ids[value.a+value.b-1]]
-  if inner.kind!=SK_EXPR {raw=true;return}
-  v.before(inner.line);v.line(inner.line);view_unpack.tuple_if_value(v,targets,n,inner.a)
- else {v.before(last.line);v.line(last.line);view_unpack.tuple_if_value(v,targets,n,last.a)}
+// Evaluate every tuple operand before leaving the branch that owns its resources.
+struct _Tuple: start,count uint
+
+_trust(use v *View,start,count uint,arena,tail bool,dest uint,tuple ?_Tuple=none):
+ if lang==GO {v.put(if arena: "{  // trust arena" else: "{  // trust");depth++}
+ else:
+  if lang==JS: v.put(if arena: "/* trust arena */" else: "/* trust */")
+  else: v.put(if arena: "with trust_arena()" else: "with trust()")
+  v.begin()
+ _block(v,start,count,tail,"",dest,tuple=tuple);v.end_block()
+
+_tuple_value(use v *View,st Stmt,t _Tuple):
+ if st.kind==SK_TRUST: return _trust(v,st.a,st.b,st.flag,false,NO,t)
+ if st.kind!=SK_EXPR {raw=true;return}
+ e=tree.exprs[st.a]
+ if e.kind==EK_TRUST: return _trust(v,e.a,e.b,e.flag,false,NO,t)
+ view_unpack.tuple_if_value(v,t.start,t.count,st.a)
+
 _tuple_if(use v *View,b IfData,targets,n,fresh uint) bool:
  with tree
  if b.has_bind||b.th_n==0||b.eb_n==0: return false
@@ -252,16 +255,17 @@ _tuple_if(use v *View,b IfData,targets,n,fresh uint) bool:
   view_unpack.declare_tuple_if(v,b.th_s,b.th_n,targets,n);if raw: return true
  if lang==GO {view_unpack.declare_tuple_error(v,b,n);if raw: return true}
  _=view_unpack.bind_targets(v,targets,n)
+ tuple=_Tuple{targets n}
  _condition(v,"if ",b.cond)
- _tuple_if_body(v,b.th_s,b.th_n,targets,n);v.end_block()
+ _block(v,b.th_s,b.th_n,tuple=tuple);v.end_block()
  for i..b.el_n:
   t=elifs[b.el_s+i];next_arm(v,exprs[t.cond].line)
   _condition(v,if lang==PY: "elif " else: "else if ",t.cond)
-  _tuple_if_body(v,t.b_s,t.b_n,targets,n);v.end_block()
+  _block(v,t.b_s,t.b_n,tuple=tuple);v.end_block()
  if b.eb_n>0:
   first=tree.stmts[tree.ids[b.eb_s]].line
   next_arm(v,else_at[first-1]);v.put("else");v.begin()
-  _tuple_if_body(v,b.eb_s,b.eb_n,targets,n);v.end_block()
+  _block(v,b.eb_s,b.eb_n,tuple=tuple);v.end_block()
  true
 _unpack(use v *View,st Stmt,written bool):
  with tree
@@ -330,8 +334,9 @@ _let_else(use v *View,st Stmt,written bool):
  _block(v,b.eb_s,b.eb_n);v.end_block()
  if !discard: names.push(_binding(v,name,st.b,NO))
 
-_block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_body bool=false):
+_block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_body bool=false,tuple ?_Tuple=none):
  with tree
+ if count==0&&tuple!=none {raw=true;return}
  mark=names.len;scope=view_scope.State{}
  cleanup=NO;level=depth
  tasks=py_tasks.len;defer py_tasks.truncate(tasks)
@@ -346,8 +351,9 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_
   written=lang==JS&&writes[id]<=ids[start+count-1]
   if lang==PY&&k==SK_DEFER&&i>0: v.gap(1)
   v.before(st.line);v.line(st.line)
-  if lang==JS: js_start=out.len
   if lang==PY&&py_task.len>0 {py_tasks.truncate(tasks);view_lit.prepare_task(v,st)}
+  if i+1==count: if t=tuple {_tuple_value(v,st,t);continue}
+  if lang==JS: js_start=out.len
   if k==SK_EXPR:
    e=exprs[st.a]
    target=if last: dest else: NO
@@ -406,13 +412,7 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_
   elif k==SK_MATCH: view_match.render(v,st.a,st.b,st.c,last,dest)
   elif k in SK_FOR_RANGE,SK_FOR_ITER,SK_WHILE: view_loop.render(v,st)
   elif k==SK_UNPACK: _unpack(v,st,written)
-  elif k==SK_TRUST:
-   if lang==GO {v.put(if st.flag: "{  // trust arena" else: "{  // trust");depth++}
-   else:
-    if lang==JS: v.put(if st.flag: "/* trust arena */" else: "/* trust */")
-    else: v.put(if st.flag: "with trust_arena()" else: "with trust()")
-    v.begin()
-   _block(v,st.a,st.b,last,"",dest);v.end_block()
+  elif k==SK_TRUST: _trust(v,st.a,st.b,st.flag,last,dest)
   elif k==SK_DEFER: view_cleanup.deferred(v,&cleanup,id,fn_body)
   elif k==SK_WITH: view_scope.open(v,st.a,i+1==count,&scope)
   elif k==SK_USE:

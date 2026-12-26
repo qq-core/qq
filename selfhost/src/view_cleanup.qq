@@ -42,7 +42,7 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body bool) uses allo
  st=stmts[id]
  // Python would overwrite the outer binding. A JS initializer would read an
  // uninitialized local when it uses the same name as its input.
- if lang!=GO&&(v.known(st.s)||has_name(globals.as_slice(),st.s)) {raw=true;return}
+ if lang!=GO&&!v.available(st.s,explicit_only=true) {raw=true;return}
  held=_acquire(v,id)
  if lang==PY:
   if *stack==NO&&has_cleanup(tree,start,count): _stack(v,stack,id)

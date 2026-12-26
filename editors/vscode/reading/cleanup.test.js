@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkCleanup(read, preview, style) {
+  require('./cleanup-scope.test')(read, preview, style)
   const src = `import std/fs
 import std/str
 _read(path str) int uses io alloc:
