@@ -329,7 +329,8 @@ pub(super) fn lhs_alias(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, dst:
     if lhs.len() == 1 && write::direct_reallocation(c, cfg, p, rhs) { return false; }
     let mut muts = Vec::new();
     nested_mutations(c, cfg, st, sum, rhs, &mut muts, 0);
-    lhs.iter().any(|a| muts.iter().any(|b| overlap(*a, *b)))
+    let hit = |a: &u64| muts.iter().any(|b| overlap(*a, *b));
+    lhs.iter().any(hit) && (hit(&key) || !write::inline_slot(c, cfg, st, p, root, key))
 }
 
 pub(super) fn check_alias(

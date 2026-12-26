@@ -39,6 +39,28 @@ parent(r *Row,b *uint): r.x=*b
     yield "nested_parent", nested + " parent(&p.a,&p.a.x)\n", True
     yield "other_parent", nested + " parent(&p.a,&p.b.x)\n", False
     yield "saved_slot", decl + "f(r Row):\n p=&r.x\n write(p,&r.x)\n", True
+    table = """import std/vec
+struct Row: n uint,label str
+struct Ctx: rows vec.Vec<Row>
+grow(c *Ctx,i uint) uint uses alloc:
+ c.rows.push(Row{i,""})
+ i+1
+write(p *uint) uint { *p=1; 1 }
+replace(r *Row) uint { r.n=2; 2 }
+Row.ptr() *Row: self
+f(c *Ctx) uses alloc:
+"""
+    for name, setup, assignment, conflict in (
+        ("local", "r=c.rows[0]", "r.n=grow(c,r.n)", False),
+        ("copy", "x=c.rows[0]\n r=x", "r.n=grow(c,x.n)", False),
+        ("pointer", "r=&c.rows[0]", "r.n=grow(c,r.n)", True),
+        ("indexed", "x=3", "c.rows[0].n=grow(c,x)", True),
+        ("direct", "r=c.rows[0]", "r.n=write(&r.n)", True),
+        ("parent", "r=c.rows[0]", "r.n=replace(&r)", True),
+        ("saved", "r=c.rows[0]\n p=&r.n", "r.n=write(p)", True),
+        ("method", "r=c.rows[0]\n a=r.ptr()", "r.n=replace(a)", True),
+    ):
+        yield "slot_" + name, table + f" {setup}\n {assignment}\n", conflict
     wide = ",".join(f"f{i}" for i in range(88))
     row = f"""struct Row: {wide} uint, x,y uint
 write(a,b *uint): *a=*b

@@ -4,6 +4,27 @@ import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_u
 
 pkg slice_call(sm *Sema,eid uint) bool: vec_op(sm,resolved_callee_fid(sm,eid))==SC_VEC_SLICE
 
+// The scalar slot lives in a local copy even when a sibling borrows a table.
+pkg inline_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,p const *ScfgPlace,root,key uint) bool:
+ if p.root_kind!=SC_ROOT_LOCAL||p.projection_n!=1||st.saturated||st.is_addressed(root): return false
+ if key==root||saturated_path(key)||p.projection_s>=cfg.projections.len: return false
+ for d in st.deps:
+  if dep_physical(d)&&(d.place==key||d.place==root&&(d.kind!=0||(d.flags & 1)!=0)): return false
+ pr=cfg.projections[p.projection_s];id=pr.origin_expr
+ if pr.kind!=SC_PROJ_FIELD||id>=sm.einfo.len: return false
+ e=sm.ctx.exprs[id];info=sm.einfo[id]
+ if e.kind!=EK_FIELD||info.rk!=RK_FIELD||info.r2!=pr.value||!is_scalar_ty(sm,info.ty): return false
+ if e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT||sm.einfo[e.a].rk!=RK_LOCAL: return false
+ t=sm.einfo[e.a].ty;budget=64
+ if t>=sm.tys.len||sm.tys[t].kind!=K_STRUCT||local_root_key(sm,cfg.fn_id,sm.einfo[e.a].r1)!=root: return false
+ if (_storage(sm,t,&budget) & (OWNED|EXTERNAL))!=0: return false
+ // Method receivers can produce a loan without an explicit address.
+ for op in cfg.ops:
+  if op.kind==SC_CALL&&root_key(cfg,op.place)==root: return false
+  if (op.kind in SC_COPY,SC_MOVE)&&(op.flags in SC_BIND_PAYLOAD,SC_BIND_INTERIOR)&&root_key(cfg,op.dst)==root:
+   return false
+ true
+
 _tail(sm *Sema,cfg const *Scfg,before,s,n uint,keys *Vec<uint>) uses alloc:
  if n==0: return
  last=sm.ctx.stmts[sm.ctx.ids[s+n-1]]

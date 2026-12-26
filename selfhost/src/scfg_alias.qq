@@ -470,14 +470,14 @@ check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const 
  use lkeys=vec.new<uint>()
  if key_root_kind(lrk)!=SC_ROOT_TEMP: lkeys.push(lpk)
  start=lkeys.len
- for di..st.deps.len:
-  d=st.deps[di]
+ for d in st.deps:
   if (d.place==lpk||d.place==lrk)&&dep_physical(d): lkeys.push(d.target)
  scfg_reach.extend(&st.deps,&lkeys,start,scfg_reach.EXACT)
  if lkeys.len==0||(lkeys.len==1&&direct_reallocation(sm,cfg,&p,rhs_eid)): return false
  use rmuts=vec.new<uint>()
  collect_nested_muts(sm,cfg,st,sum,rhs_eid,0,&rmuts)
- for i..lkeys.len {for j..rmuts.len {if keys_overlap(lkeys[i],rmuts[j]): return true}}
+ for i..lkeys.len: for key in rmuts:
+  if keys_overlap(lkeys[i],key): return i==0||!scfg_table.inline_slot(sm,cfg,st,&p,lrk,lpk)
  false
 
 check_index_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,

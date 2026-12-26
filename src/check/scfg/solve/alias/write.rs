@@ -1,6 +1,31 @@
 //! Storage affected while evaluating an operand of a call or literal.
 use super::*;
 
+// The left side names the local slot itself. A sibling string or slice
+// can borrow from a table without putting this scalar inside the table.
+pub(super) fn inline_slot(
+    c: &Checked, cfg: &Scfg, st: &State, dst: &ScfgPlace, root: u64, key: u64,
+) -> bool {
+    if dst.root_kind != SC_ROOT_LOCAL || dst.projection_len != 1 || st.saturated || st.is_addressed(root) {
+        return false;
+    }
+    if key == root || saturated_path(key) || st.deps.iter().any(|d| d.physical()
+        && (d.place == key || d.place == root && (d.kind != 0 || d.address))) { return false; }
+    let Some(pr) = cfg.projections.get(dst.projection_start as usize) else { return false };
+    if pr.kind != SC_PROJ_FIELD || pr.origin_expr == SC_NO { return false; }
+    let field = ExprId(pr.origin_expr);
+    let Expr::Field { base, .. } = *c.program.arena.get_expr(field).0 else { return false };
+    matches!(c.expr_res.get(&field), Some(ExprRes::FieldAccess(_, i)) if *i as u32 == pr.value)
+        && is_scalar_ty(c, c.ty_of(field)) && matches!(c.types.get(c.ty_of(base)), Ty::Struct(_))
+        && matches!(c.expr_res.get(&base), Some(ExprRes::Local(_)))
+        && matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) && expr_key(c, cfg, base, 0) == root
+        && storage(c, c.ty_of(base), &mut 64) & (OWNED | EXTERNAL) == 0
+        // Method receivers can produce a loan without an explicit address.
+        && !cfg.ops.iter().any(|op| op.kind == SC_CALL && root_key(cfg, op.place) == root
+            || matches!(op.kind, SC_COPY | SC_MOVE) && matches!(op.flags, SC_BIND_PAYLOAD | SC_BIND_INTERIOR)
+                && root_key(cfg, op.dst) == root)
+}
+
 // Only Vec and Buf have a checked storage pointer whose copies stay tied to the owner.
 // Their direct realloc replaces the backing without moving the receiver's pointer slot.
 pub(super) fn direct_reallocation(c: &Checked, cfg: &Scfg, dst: &ScfgPlace, rhs: ExprId) -> bool {
