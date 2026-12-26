@@ -26,8 +26,9 @@ main() int uses io mem net:
  p=str.parse_u64(arg(2)) !badint: return 41
  fd=dial(arg(1),p,arg(3))
  if fd<0: return 42
- b byte[1]=['Q']
- if write_fd(fd,&b[0],1)!=1: return 43
+ request=arg(4)
+ if write_fd(fd,request.ptr,request.len)!=request.len as int: return 43
+ b byte[1]=[0]
  if read_fd(fd,&b[0],1)!=1: return 44
  port=tcp_local_port(fd)
  _=close_fd(fd)

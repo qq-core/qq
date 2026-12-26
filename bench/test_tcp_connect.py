@@ -6,10 +6,13 @@ import errno
 import ipaddress
 import os
 from pathlib import Path
+import secrets
+import selectors
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """import std/net
@@ -20,8 +23,9 @@ dial(h str,p uint,mode str) net.TcpStream!net uses net:
 main() int uses net io:
  p=str.parse_u64(arg(2)) !badint: return 41
  c=dial(arg(1),p,arg(3)) !net: return 42
- n=c.write_str_timeout("Q",1000) !net: return 43
- if n!=1: return 44
+ request=arg(4)
+ n=c.write_str_timeout(request,1000) !net: return 43
+ if n!=request.len: return 44
  reply byte[1]=[0]
  c.read_exact_timeout(reply[..],1000) !_: return 45
  port=tcp_local_port(c.fd)
@@ -217,23 +221,78 @@ def ipv6_available():
         return False
 
 
+def child_outcome(child):
+    try:
+        out, err = child.communicate(timeout=5)
+        return child.returncode, out, err
+    except subprocess.TimeoutExpired:
+        child.kill()
+        out, err = child.communicate()
+        return f"child timed out (killed with status {child.returncode})", out, err
+
+
+def reply_to_client(listener, request, child):
+    deadline = time.monotonic() + 5
+    rejected = 0
+    last_request = None
+    peers = set()
+    listener.setblocking(False)
+    try:
+        with selectors.DefaultSelector() as ready:
+            ready.register(listener, selectors.EVENT_READ)
+            while child.poll() is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                for key, _ in ready.select(min(remaining, 0.05)):
+                    sock = key.fileobj
+                    if sock is listener:
+                        try:
+                            peer, remote = listener.accept()
+                        except BlockingIOError:
+                            continue
+                        peers.add(peer)
+                        peer.setblocking(False)
+                        ready.register(peer, selectors.EVENT_READ, (remote, bytearray()))
+                        continue
+                    remote, received = key.data
+                    try:
+                        chunk = sock.recv(len(request) - len(received))
+                    except BlockingIOError:
+                        continue
+                    except (ConnectionAbortedError, ConnectionResetError):
+                        chunk = b""
+                    received.extend(chunk)
+                    if chunk and request.startswith(received):
+                        if len(received) < len(request):
+                            continue
+                        sock.settimeout(5)
+                        sock.sendall(b"R")
+                        return remote
+                    rejected += 1
+                    last_request = bytes(received)
+                    ready.unregister(sock)
+                    peers.remove(sock)
+                    sock.close()
+    finally:
+        for peer in peers:
+            peer.close()
+    raise AssertionError(("no matching request", rejected, last_request))
+
+
 def exchange(command, listener, host, mode):
-    args = [*command, host, str(listener.getsockname()[1]), mode]
-    listener.settimeout(5)
+    # Another local test can connect before this child reaches the listener.
+    request = "Q" + secrets.token_hex(8)
+    args = [*command, host, str(listener.getsockname()[1]), mode, request]
     with subprocess.Popen(args, cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             try:
-                peer, remote = listener.accept()
-            except TimeoutError:
-                out, err = child.communicate(timeout=5)
-                raise AssertionError((args, "no connection", child.returncode, out, err)) from None
-            with peer:
-                peer.settimeout(5)
-                assert peer.recv(1) == b"Q", args
-                peer.sendall(b"R")
-            out, err = child.communicate(timeout=5)
-            assert (child.returncode, out, err) == (0, f"{remote[1]}\n".encode(), b""), (args, out, err)
+                remote = reply_to_client(listener, request.encode("ascii"), child)
+            except (OSError, AssertionError) as exc:
+                raise AssertionError((args, exc.args[0], child_outcome(child))) from exc
+            outcome = child_outcome(child)
+            assert outcome == (0, f"{remote[1]}\n".encode(), b""), (args, outcome)
         finally:
             if child.poll() is None:
                 child.kill()
@@ -252,9 +311,16 @@ def test_client(command, have_ipv6, have_dual_stack_name):
     for family, host in families:
         for mode in MODES:
             with bind_loopback(family, listen=True) as listener:
-                exchange(command, listener, host, mode)
+                if family == socket.AF_INET and mode == "timed-first":
+                    listener.listen(2)
+                    with socket.create_connection(listener.getsockname(), timeout=5) as other:
+                        # An earlier connection can send the same request prefix and then wait.
+                        other.sendall(b"Q")
+                        exchange(command, listener, host, mode)
+                else:
+                    exchange(command, listener, host, mode)
         with bind_loopback(family) as refused:
-            result = run([*command, host, str(refused.getsockname()[1]), "timed"], check=False)
+            result = run([*command, host, str(refused.getsockname()[1]), "timed", "Q"], check=False)
             assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
     if have_dual_stack_name:
         # Resolution order varies. The only listening candidate is IPv6.
