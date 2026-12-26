@@ -46,20 +46,56 @@ _named(use v *View,e Expr,name str) bool:
  b=v.binding(e.s) else return false
  b.ty<tys.len&&tys[b.ty].kind==TE_NAMED&&tys[b.ty].s==name
 
+// Alias inputs must see the names in scope at the initializer, before any shadow.
+_input(use v *View,e Expr) ?Binding:
+ pos=suggest.name_start(tree,e) else return none
+ for i..names.len:
+  b=names[names.len-1-i]
+  if b.name!=e.s: continue
+  at=suggest.name_start(tree,Expr{s=b.name}) else return none
+  if at<=pos: return b
+ none
+
+_byte_element(use v *View,ty uint) bool:
+ if ty>=tree.tys.len: return false
+ elem=tree.tys[ty]
+ elem.kind==TE_NAMED&&elem.s in "byte","u8"&&!view_names.type_parameter(v,elem.s)
+
 _bytes(use v *View,id uint) bool:
  with tree
- e=exprs[id]
- if e.kind!=EK_IDENT: return false
- b=v.binding(e.s) else return false
- if b.ty>=tys.len: return false
- t=tys[b.ty]
- if t.kind==TE_NAMED: return t.s=="bytes"
- t.kind==TE_SLICE&&tys[t.a].kind==TE_NAMED&&tys[t.a].s=="byte"
+ sliced=false;alias=false
+ for _..16:
+  e=exprs[id]
+  if e.kind==EK_SLICE {sliced=true;id=e.a;continue}
+  ty=NO
+  if e.kind==EK_IDENT:
+   binding=if alias: _input(v,e) else: v.binding(e.s)
+   b=binding else return false
+   ty=b.ty
+   if ty==NO&&b.has_initial&&b.initial<id:
+    id=b.initial;alias=true;continue
+  elif e.kind==EK_CAST: ty=e.a
+  elif sliced&&e.kind==EK_ARRAY&&e.b>0:
+   first=exprs[ids[e.a]]
+   return first.kind==EK_CHAR||first.kind==EK_CAST&&_byte_element(v,first.a)
+  else: return false
+  if ty>=tys.len: return false
+  t=tys[ty]
+  if t.kind==TE_NAMED: return t.s=="bytes"&&!view_names.type_parameter(v,t.s)
+  return (t.kind==TE_SLICE||sliced&&t.kind==TE_ARRAY)&&_byte_element(v,t.a)
+ false
+
+// Only ASCII characters have the same byte and Unicode encodings.
+_ascii(ctx const *Ctx,id uint) bool:
+ e=ctx.exprs[id]
+ if e.kind==EK_BINARY&&e.a==BO_AND: e=ctx.exprs[e.c]
+ e.kind in EK_INT,EK_CHAR&&e.ival<128
 
 _binary(use v *View,e Expr) bool:
  with tree
  for i..e.c:
   id=ids[e.a+i]
+  if id!=NO&&strs[e.b+i]=="c"&&!_ascii(tree,id): return true
   if id==NO:
    if !str.is_utf8(strs[e.b+i]): return true
   elif _bytes(v,id): return true

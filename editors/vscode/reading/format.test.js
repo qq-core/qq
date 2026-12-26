@@ -10,6 +10,26 @@ _bytes(c byte) str.Buf uses alloc: f"{c:c} \xff %"
 _packet(body bytes,pad []byte,n int) str.Buf uses alloc:
  f"{body}{pad}/{n:c}\xff{n}"
 _letter(n int) str.Buf uses alloc: f"{n:c}"
+_generic<bytes>(label bytes) str.Buf uses alloc: f"note={label}"
+_adjacent(hi,lo byte) str.Buf uses alloc: f"{hi:c}{lo:c}"
+_ascii(code uint) str.Buf uses alloc: f"{65:c}{code & 127:c}"
+_span(data []byte) str.Buf uses alloc:
+ tail=data[1..]
+ rest=tail
+ tag=['a','b']
+ f"π{data[..]}{rest}{tag[..]}"
+_shadow(data []u8) str.Buf uses alloc:
+ a=data[1..]
+ if data.len>1:
+  data str="text"
+  return f"{data}:{a}"
+ f""
+_other(data str,pad []byte) str.Buf uses alloc:
+ a=data[1..]
+ if data.len>1:
+  data []byte=pad
+  return f"{data}:{a}"
+ f""
 _ok(active bool) str.Buf!empty uses alloc:
  if !active: fail empty
  f"{{work}} {active}"
@@ -22,7 +42,10 @@ _plain(value uint) str.Buf uses alloc:
   assert.equal(lines.length, text.split('\n').length)
   assert.equal(preview(source, style).text, text)
   assert.deepEqual(preview(source, style).lines, lines)
-  for (const arg of ['n:04X', 'format:03', 'fmt:04', 'fmt1:x', 'c:c', 'body}', 'pad}', 'n:c', 'active}', 'value:04x']) {
+  for (const arg of [
+    'n:04X', 'format:03', 'fmt:04', 'fmt1:x', 'c:c', 'body}', 'pad}', 'n:c',
+    'active}', 'value:04x', 'hi:c', 'lo:c', 'code & 127', 'data[..]', 'rest}', 'label}'
+  ]) {
     const start = source.indexOf(arg)
     const site = sites.find(s => s.symbol && s.start === start)
     assert.ok(site, arg)
@@ -36,12 +59,24 @@ _plain(value uint) str.Buf uses alloc:
     assert.match(text, /\{value:04x\}/)
     assert.ok(text.includes(String.raw`(bytes([c]) + b" \xff %")`), text)
     assert.ok(text.includes(String.raw`bytes(body) + bytes(pad) + b"/" + bytes([n & 255]) + b"\xff" + f"{n}".encode()`), text)
-    assert.ok(text.includes('f"{n & 255:c}"'), text)
+    assert.ok(text.includes('return f"note={label}"'), text)
+    assert.ok(text.includes('(bytes([n & 255]))'), text)
+    assert.ok(text.includes('(bytes([hi]) + bytes([lo]))'), text)
+    assert.ok(text.includes('f"{65 & 255:c}{(code & 127) & 255:c}"'), text)
+    assert.ok(text.includes('bytes(data[:]) + bytes(rest) + bytes(tag[:])'), text)
+    assert.ok(text.includes('b":" + bytes(a)'), text)
+    assert.ok(text.includes('b":" + f"{a}".encode()'), text)
     assert.match(text, /'true' if active else 'false'/)
   } else if (style === 2) {
     assert.ok(text.includes('new Uint8Array([c, 0x20, 0xff, 0x20, 0x25])'), text)
     assert.ok(text.includes('...body, ...pad, 0x2f, n & 255, 0xff, ...new TextEncoder().encode(`${n}`)'), text)
-    assert.ok(text.includes('String.fromCharCode(n & 255)'), text)
+    assert.ok(text.includes('return `note=${label}`'), text)
+    assert.ok(text.includes('new Uint8Array([n & 255])'), text)
+    assert.ok(text.includes('new Uint8Array([hi, lo])'), text)
+    assert.ok(text.includes('String.fromCharCode((code & 127) & 255)'), text)
+    assert.ok(text.includes('...view(data), ...rest, ...view(tag)'), text)
+    assert.ok(text.includes('0x3a, ...a]'), text)
+    assert.ok(text.includes('0x3a, ...new TextEncoder().encode(`${a}`)'), text)
     assert.match(text, /\$\{qq\.format\(format, "03"\)\}/)
     assert.match(text, /\$\{format\(n, "04X"\)\}/)
   } else {
@@ -50,6 +85,10 @@ _plain(value uint) str.Buf uses alloc:
     assert.match(text, /fmt2\.Sprintf\("%s \\xff %%", \[\]byte\{c\}\)/)
     assert.match(text, /fmt2\.Sprintf\("%04x %04d %d", value, value, value\)/)
     assert.ok(text.includes(String.raw`"%s%s/%s\xff%v", body, pad, []byte{byte(n)}, n`), text)
+    assert.ok(text.includes('fmt2.Sprintf("note=%v", label)'), text)
+    assert.ok(text.includes('fmt2.Sprintf("π%s%s%s", data[:], rest, tag[:])'), text)
+    assert.ok(text.includes('fmt2.Sprintf("%v:%s", data, a)'), text)
+    assert.ok(text.includes('fmt2.Sprintf("%s:%v", data, a)'), text)
     assert.ok(!sites.some(s => s.value === 'fmt2'))
     const raw = read('_next() uint!read: 1\nf(n uint) bool!read:\n _=f"{n}"\n 0<_next()?<3\n', style)
     assert.ok(raw.mixed, raw.text)
