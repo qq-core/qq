@@ -45,6 +45,16 @@ test "XML 1.0 Fifth Edition name ranges apply to tags, attributes and PI targets
   good=f"<x{ch}/>"; bad=f"<{ch}x/>"
   assert(_accepts(good.as_str())&&!_accepts(bad.as_str()))
 
+test "XML distinguishes every ASCII name start from continuation":
+ for cp..128:
+  first=('A'<=cp<='Z')||('a'<=cp<='z')||cp==':'||cp=='_'
+  extra=('0'<=cp<='9')||cp=='-'||cp=='.'
+  b=str.buf_new();b.push_byte(cp as byte);ch=b.as_str()
+  start=f"<?{ch}a?><{ch}a {ch}a='x'></{ch}a>"
+  rest=f"<?a{ch}b?><a{ch}b a{ch}b='x'></a{ch}b>"
+  assert(_accepts(start.as_str())==first)
+  assert(_accepts(rest.as_str())==(first||extra))
+
 test "XML declaration trailing whitespace follows each optional field":
  for ws in [" ","\t","\r","\n"," \t\r\n"]:
   for fields in [""," encoding='UTF-8'"," standalone='no'"," encoding='UTF-8' standalone='yes'"]:

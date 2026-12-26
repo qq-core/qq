@@ -13,12 +13,16 @@ _extra(cp uint) bool:
 pkg scan_name(s str,start uint) uint:
  i=start
  while i<s.len:
-  cp=s[i] as uint; nxt=i+1
-  if cp>=0x80:
+  c=s[i] as uint
+  if c<0x80:
+   if !('a'<=(c|32)<='z'||c==':'||c=='_'):
+    if i==start||!(c=='-'||c=='.'||'0'<=c<='9'): break
+   i++
+  else:
    nxt=i
-   cp=(unicode.next(s,&nxt) !badutf8: break) ?? 0
-  if !_start(cp)&&(i==start||!_extra(cp)): break
-  i=nxt
+   cp=(unicode.next(s,&nxt) !badutf8: break) ??0
+   if !_start(cp)&&(i==start||!_extra(cp)): break
+   i=nxt
  i
 
 pkg is_name_char_at(s str,pos *uint) bool:
