@@ -58,10 +58,24 @@ run(s par.Shared<State>) uses alloc sync: _=par.go_void(read,s) !_: return"""),
     _check("sync_for_each_value", "import std/sync\n" + _CELL + """tick(a,b uint,c const *Cell): _=c.n
 run(p *sync.Pool) uses sync:
  each=par.for_each<Cell>
- each(p,8,make(1),tick)""", "err:E134", must_contain=("requires Sync",)),
+ each(p,8,make(1),tick)"""),
     _check("sync_reduce", "import std/sync\n" + _CELL + """part(a,b uint,c const *Cell) uint: c.n
-run(p *sync.Pool) uses sync: _=par.reduce(p,8,make(1),part,|a,b| a+b,0)""",
-           "err:E134", must_contain=("requires Sync",)),
+run(p *sync.Pool) uses sync: _=par.reduce(p,8,make(1),part,|a,b| a+b,0)"""),
+    _check("sync_for_each_stateful_close", """import std/sync
+mut g uint=0
+struct SCell: n uint
+SCell.close() uses state: g+=n
+tick(a,b uint,c const *SCell): _=c.n
+run(p *sync.Pool) uses sync state:
+ each=par.for_each<SCell>
+ each(p,8,SCell{n=1},tick)""", "err:E134"),
+    _check("sync_reduce_stateful_close", """import std/sync
+mut g uint=0
+struct SCell: n uint
+SCell.close() uses state: g+=n
+part(a,b uint,c const *SCell) uint: c.n
+run(p *sync.Pool) uses sync state:
+ _=par.reduce(p,8,SCell{n=1},part,|a,b| a+b,0)""", "err:E134"),
     _check("sync_map_result", "import std/sync\n" + _CELL + """run(p *sync.Pool,src const []uint,dst []Cell) uses sync panic:
  par.map(p,src,dst,make)"""),
     _check("shared_context", """import std/sync

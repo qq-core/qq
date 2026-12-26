@@ -1,6 +1,6 @@
 /// Split-slice range tracking and E134 Send/Sync checks for the Safety CFG solver.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
-import safety_flags; import safety_util; import lambda; import owned; import drop_plan
+import safety_flags; import safety_util; import lambda; import owned
 import std/vec; import std/str; import scfg_rel; import scfg_sum_util.*
 
 /// Check E134 Send/Sync requirements for a type in `mode` (0=ordinary, 1=local Chan, 2=Send, 3=Sync).
@@ -25,9 +25,8 @@ check_send_ty(sm *Sema, ty, mode uint, seen *Vec<uint>) uint uses alloc mem:
    nm=if name=="Shared": 3 elif mode==0 && name=="Chan": 1 else: 2
    diag=check_send_ty(sm, sm.tids[si.orig_s+i], nm, seen); if diag!=0: return diag
   return 0
- if k==K_STRUCT { vb=sm.vec_buf_elem(ty); if vb!=NO: return check_send_ty(sm, vb, mode, seen) }
+ if k==K_STRUCT { vb=sm.vec_buf_elem(ty); if vb==NO: vb=safety_flags.box_elem(sm, ty); if vb!=NO: return check_send_ty(sm, vb, mode, seen) }
  if shared && k==K_STRUCT && safety_flags.is_no_sync_struct(sm, t.a): return SC_DIAG_NON_SEND
- if shared && drop_plan.explicit_close(sm, ty): return SC_DIAG_NON_SEND
  if mode>=2 && safety_flags.close_uses_state(sm, ty): return SC_DIAG_NON_SEND
  if k==K_FNPTR:
   if mode>0 && safety_flags.fnptr_uses_state(sm, ty): return SC_DIAG_NON_SEND

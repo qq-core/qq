@@ -12,55 +12,55 @@ ROOT = Path(__file__).resolve().parents[1]
 ZONE = """import std/cell
 import std/owned_map
 import std/par
-struct Zone: idx owned_map.OwnedStrMap<uint>
+struct Zone: idx cell.Cell<uint>
 """
 MAIN = "main() int uses alloc sync:\n"
-SHARED = "par.shared(Zone{idx=owned_map.new<uint>()})"
+SHARED = "par.shared(Zone{idx=cell.new<uint>(0)})"
 LOCK_HINT = " (use par.shared_lock and read via .with)"
+STATE_ERR = "'Stateful' has a 'close()' method with 'uses state' and cannot run across threads (synchronize global state with atomics or a mutex)"
 
 
-def sync_error(ty, field="", close=False):
+def sync_error(ty, field=""):
     path = f" in field '{field}'" if field else ""
-    reason = " defines close() and" if close else ""
-    return f"'{ty}'{path}{reason} does not support shared reads (requires Sync)"
+    return f"'{ty}'{path} does not support shared reads (requires Sync)"
 
 
-MAP_ERROR = sync_error("OwnedStrMap<uint>", "idx")
+MAP_ERROR = sync_error("Cell<uint>", "idx")
 CELL_ERROR = sync_error("Cell<uint>")
 INNER_ERROR = sync_error("Cell<uint>", "inner")
 BOX = "struct Box: inner par.Shared<cell.Cell<uint>>\n"
 SHARE_BOX = " use b=par.shared(Box{inner=s})\n _=b.strong_count()\n"
 CASES = {
-    "bindings": (MAIN + f" a={SHARED}\n use b={SHARED}\n _=a.as_ref().idx.len()+b.as_ref().idx.len()\n 0\n",
+    "bindings": (MAIN + f" a={SHARED}\n use b={SHARED}\n _=a.as_ref().idx.get()+b.as_ref().idx.get()\n 0\n",
                  [(6, 4, MAP_ERROR + LOCK_HINT), (7, 8, MAP_ERROR + LOCK_HINT)]),
     "typed_optional": (MAIN + f" s ?par.Shared<Zone> = {SHARED}\n _=s\n 0\n", [(6, 24, MAP_ERROR + LOCK_HINT)]),
     "record": ("struct Box: s par.Shared<Zone>\n"
                "read(s par.Shared<Zone>) uint uses alloc sync:\n"
-               " use b=Box{s=s}\n b.s.as_ref().idx.len()\n",
-               [(6, 1, MAP_ERROR), (7, 8, sync_error("OwnedStrMap<uint>", "s.idx"))]),
+               " use b=Box{s=s}\n b.s.as_ref().idx.get()\n",
+               [(6, 1, MAP_ERROR), (7, 8, sync_error("Cell<uint>", "s.idx"))]),
     "non_send": ("struct Borrowed: p *uint\n" + MAIN + " n=1\n s=par.shared(Borrowed{p=&n})\n _=s\n 0\n",
                  [(8, 4, "'Shared<Borrowed>' requires a Send element type")]),
     "stateful_drop": ("mut count uint=0\nstruct Stateful: n uint\nStateful.close() uses state: count+=n\n"
                       "main() int uses alloc state sync:\n s=par.shared(Stateful{n=1})\n _=s\n 0\n",
-                      [(9, 4, sync_error("Stateful", close=True))]),
-    "declared_close": ("struct Job: n uint\nJob.close(): _=self.n\nstruct Box: task Job\n" + MAIN
-                       + " a=par.shared(Job{n=1})\n b=par.shared(Box{task=Job{n=1}})\n _=a\n _=b\n 0\n",
-                       [(9, 4, sync_error("Job", close=True) + LOCK_HINT),
-                        (10, 4, sync_error("Job", "task", close=True) + LOCK_HINT)]),
+                      [(9, 4, STATE_ERR)]),
+    "nosync_handle": ("struct Job: n uint, ns cell.NoSync\nJob.close(): _=self.n\nstruct Box: task Job\n" + MAIN
+                      + " a=par.shared(Job{n=1 ns=cell.NoSync{}})\n b=par.shared(Box{task=Job{n=1 ns=cell.NoSync{}}})\n _=a\n _=b\n 0\n",
+                      [(9, 4, sync_error("NoSync", "ns") + LOCK_HINT),
+                       (10, 4, sync_error("NoSync", "task.ns") + LOCK_HINT)]),
     "optional_field": ("struct Box<T>: options ?T\n" + MAIN
-                       + " s=par.shared(Box<Zone>{options=Zone{idx=owned_map.new<uint>()}})\n _=s\n 0\n",
-                       [(7, 4, sync_error("OwnedStrMap<uint>", "options.idx") + LOCK_HINT)]),
+                       + " s=par.shared(Box<Zone>{options=Zone{idx=cell.new<uint>(0)}})\n _=s\n 0\n",
+                       [(7, 4, sync_error("Cell<uint>", "options.idx") + LOCK_HINT)]),
     "vector_field": ("struct Box: rows Vec<Zone>\n" + MAIN
                      + " s=par.shared(Box{rows=vec.new<Zone>()})\n _=s\n 0\n",
-                     [(7, 4, sync_error("OwnedStrMap<uint>", "rows.idx") + LOCK_HINT)]),
-    "tuple_field": (MAIN + " s=par.shared((1, Zone{idx=owned_map.new<uint>()}))\n _=s\n 0\n",
-                    [(6, 4, sync_error("OwnedStrMap<uint>") + LOCK_HINT)]),
+                     [(7, 4, sync_error("Cell<uint>", "rows.idx") + LOCK_HINT)]),
+    "tuple_field": (MAIN + " s=par.shared((1, Zone{idx=cell.new<uint>(0)}))\n _=s\n 0\n",
+                    [(6, 4, sync_error("Cell<uint>") + LOCK_HINT)]),
     "cell_field": ("struct Options: counter cell.Cell<uint>\nstruct Box: options Options\n" + MAIN
                    + " s=par.shared(Box{options=Options{counter=cell.new<uint>(0)}})\n _=s\n 0\n",
                    [(8, 4, sync_error("Cell<uint>", "options.counter") + LOCK_HINT)]),
     "mixed_lock": ("struct Box:\n locked par.SharedLock<Zone>\n active Zone\n" + MAIN
-                   + " s=par.shared(Box{locked=par.shared_lock(Zone{idx=owned_map.new<uint>()}) active=Zone{idx=owned_map.new<uint>()}})\n _=s\n 0\n",
-                   [(9, 4, sync_error("OwnedStrMap<uint>", "active.idx") + LOCK_HINT)]),
+                   + " s=par.shared(Box{locked=par.shared_lock(Zone{idx=cell.new<uint>(0)}) active=Zone{idx=cell.new<uint>(0)}})\n _=s\n 0\n",
+                   [(9, 4, sync_error("Cell<uint>", "active.idx") + LOCK_HINT)]),
     "nested_share_cleanup": (BOX + "read(s par.Shared<cell.Cell<uint>>) uses alloc sync:\n" + SHARE_BOX,
                              [(6, 1, CELL_ERROR), (7, 8, INNER_ERROR), (7, 19, INNER_ERROR), (7, 2, INNER_ERROR)]),
     "sdk_only_cleanup": (BOX + "read(s par.Shared<cell.Cell<uint>>) uses alloc sync mem:\n" + SHARE_BOX,
@@ -81,15 +81,30 @@ CASES = {
 }
 LOCKED = {
     "locked_repair": """main() int uses alloc sync panic:
- s=par.shared_lock(Zone{idx=owned_map.new<uint>()})
- assert(s.with<uint>(|z| z.idx.len())==0)
+ s=par.shared_lock(Zone{idx=cell.new<uint>(0)})
+ assert(s.with<uint>(|z| z.idx.get())==0)
  0
 """,
     "nested_lock": """struct Box: wrapped par.SharedLock<Zone>
 main() int uses alloc sync panic:
- s=par.shared(Box{wrapped=par.shared_lock(Zone{idx=owned_map.new<uint>()})})
+ s=par.shared(Box{wrapped=par.shared_lock(Zone{idx=cell.new<uint>(0)})})
  copy=s.as_ref().wrapped.clone()
- assert(copy.with<uint>(|z| z.idx.len())==0)
+ assert(copy.with<uint>(|z| z.idx.get())==0)
+ 0
+""",
+    "shared_owned_map": """struct MapZone: idx owned_map.OwnedStrMap<uint>
+main() int uses alloc sync panic:
+ m=owned_map.new<uint>()
+ m.set("ok",7)
+ s=par.shared(MapZone{idx=m})
+ assert((s.as_ref().idx.get("ok")??0)==7)
+ 0
+""",
+    "shared_stateless_close": """struct Job: n uint
+Job.close(): _=self.n
+main() int uses alloc sync panic:
+ s=par.shared(Job{n=5})
+ assert(s.as_ref().n==5)
  0
 """,
 }

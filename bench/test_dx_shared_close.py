@@ -9,7 +9,43 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
-    "direct": ("""import std/par
+    "stateful_direct": ("""import std/par
+
+mut g uint=0
+enum Flag: On, Off
+Flag.close() uses state: g+=1
+
+main() int uses alloc state sync:
+ s=par.shared(Flag.On)
+ _=s.as_ref()
+ 0
+""", 8, "'Flag' has a 'close()' method with 'uses state' and cannot run across threads (synchronize global state with atomics or a mutex)"),
+    "stateful_nested": ("""import std/par
+
+mut g uint=0
+enum Flag: On, Off
+Flag.close() uses state: g+=1
+struct Box: flag Flag
+
+main() int uses alloc state sync:
+ s=par.shared(Box{flag=Flag.On})
+ _=s.as_ref()
+ 0
+""", 9, "'Flag' has a 'close()' method with 'uses state' and cannot run across threads (synchronize global state with atomics or a mutex)"),
+    "unsync_payload": ("""import std/cell
+import std/par
+
+enum Flag: On, Off(cell.NoSync)
+Flag.close(): _=0
+
+main() int uses alloc sync:
+ s=par.shared(Flag.On)
+ _=s.as_ref()
+ 0
+""", 8, "'NoSync' does not support shared reads (requires Sync) (use par.shared_lock and read via .with)"),
+}
+CONTROLS = {
+    "stateless_direct": """import std/par
 
 enum Flag: On, Off
 Flag.close(): _=0
@@ -18,8 +54,8 @@ main() int uses alloc sync:
  s=par.shared(Flag.On)
  _=s.as_ref()
  0
-""", 7, ""),
-    "nested": ("""import std/par
+""",
+    "stateless_nested": """import std/par
 
 enum Flag: On, Off
 Flag.close(): _=0
@@ -29,9 +65,7 @@ main() int uses alloc sync:
  s=par.shared(Box{flag=Flag.On})
  _=s.as_ref()
  0
-""", 8, " in field 'flag'"),
-}
-CONTROLS = {
+""",
     "plain": """import std/par
 
 enum Plain: On, Off
@@ -59,7 +93,6 @@ main() int uses alloc sync panic:
  0
 """,
 }
-HINT = "'Flag'{} does not support shared reads (requires Sync) (use par.shared_lock and read via .with)"
 
 
 def invoke(tool: Path, work: Path, name: str, source: str):
@@ -77,8 +110,8 @@ def invoke(tool: Path, work: Path, name: str, source: str):
 def check(qqc: Path, qq: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="qq-shared-close-") as tmp:
         work = Path(tmp)
-        for name, (source, line, field) in CASES.items():
-            expected = [("E134", name + ".qq", line, 4, HINT.format(field))]
+        for name, (source, line, msg) in CASES.items():
+            expected = [("E134", name + ".qq", line, 4, msg)]
             for tool in (qqc, qq):
                 result, report, rows = invoke(tool, work, name, source)
                 assert result.returncode == 1 and report["ok"] is False and rows == expected, (tool, report, expected)
@@ -94,4 +127,4 @@ if __name__ == "__main__":
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     check(args.qqc.resolve(), args.qq.resolve())
-    print("PASS two enum-close diagnostic pairs and three Sync controls")
+    print("PASS three enum-close diagnostic pairs and five Sync controls")

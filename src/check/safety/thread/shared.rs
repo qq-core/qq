@@ -2,7 +2,7 @@ use super::*;
 
 enum ThreadIssue<'a> {
     Text(String),
-    Sync { ty: TyId, close: bool, fields: Vec<&'a str> },
+    Sync { ty: TyId, fields: Vec<&'a str> },
 }
 
 impl<'a> ThreadIssue<'a> {
@@ -55,8 +55,7 @@ impl Checker<'_> {
     pub(super) fn thread_error(&self, ty: TyId, mode: u8, seen: &mut Vec<(TyId, u8)>) -> Option<String> {
         Some(match self.thread_issue(ty, mode, seen)? {
             ThreadIssue::Text(msg) => msg,
-            ThreadIssue::Sync { ty, close, fields } => {
-                let reason = if close { " defines close() and" } else { "" };
+            ThreadIssue::Sync { ty, fields } => {
                 let mut msg = format!("'{}'", self.diagnostic_type(ty));
                 if !fields.is_empty() {
                     msg.push_str(" in field '");
@@ -66,7 +65,6 @@ impl Checker<'_> {
                     }
                     msg.push('\'');
                 }
-                msg.push_str(reason);
                 msg.push_str(" does not support shared reads (requires Sync)");
                 msg
             }
@@ -88,30 +86,30 @@ impl Checker<'_> {
         seen.push((ty, mode));
         let shared = mode == 3;
         let mm = self.mod_meta();
-        let sync_error = |close| ThreadIssue::Sync { ty, close, fields: Vec::new() };
+        let sync_error = || ThreadIssue::Sync { ty, fields: Vec::new() };
         if let Some((name, args)) = send_container_args(&self.types, mm, ty) {
             if let Some(&bad) = args.iter().find(|&&t| !is_send_ty(&self.types, mm, t, &mut Vec::new())) {
                 return Some(ThreadIssue::Text(format!("'{name}<{}>' requires a Send element type", self.diagnostic_type(bad))));
             }
-            if shared && !matches!(name, "Shared" | "SharedLock" | "OneShot" | "SyncCell" | "Chan") { return Some(sync_error(false)); }
+            if shared && !matches!(name, "Shared" | "SharedLock" | "OneShot" | "SyncCell" | "Chan") { return Some(sync_error()); }
             // SharedLock, OneShot and Chan serialize access. SyncCell is an audited Sync boundary.
             let next = if name == "Shared" { 3 } else if mode == 0 && name == "Chan" { 1 } else { 2 };
             return args.iter().find_map(|&t| self.thread_issue(t, next, seen));
         }
-        if matches!(self.types.get(ty), Ty::Struct(_)) && let Some((_, _, elem)) = self.vec_buf_elem(ty) {
-            return self.thread_issue(elem, mode, seen);
+        if matches!(self.types.get(ty), Ty::Struct(_)) {
+            if let Some((_, _, elem)) = self.vec_buf_elem(ty) { return self.thread_issue(elem, mode, seen); }
+            if let Some(elem) = box_elem(&self.types, mm, ty) { return self.thread_issue(elem, mode, seen); }
         }
         if let Ty::Struct(sid) = *self.types.get(ty) && let Some(elem) = cell_generic_elem(&self.types, mm, sid, "Cell") {
             if !is_view_free_ty(&self.types, mm, elem, &mut Vec::new()) {
                 return Some(ThreadIssue::Text(format!("'Cell<{}>' requires a view-free element type (cannot hold borrowed views or pointers)", self.diagnostic_type(elem))));
             }
-            if shared { return Some(sync_error(false)); }
+            if shared { return Some(sync_error()); }
             return self.thread_issue(elem, mode, seen);
         }
         if shared && matches!(*self.types.get(ty), Ty::Struct(sid) if is_no_sync_struct(&self.types, mm, sid)) {
-            return Some(sync_error(false));
+            return Some(sync_error());
         }
-        if shared && self.explicit_close(ty) { return Some(sync_error(self.thread_source_field(ty))); }
         if mode >= 2 && self.close_uses_state(ty) {
             return Some(ThreadIssue::Text(format!("'{}' has a 'close()' method with 'uses state' and cannot run across threads (synchronize global state with atomics or a mutex)", self.diagnostic_type(ty))));
         }

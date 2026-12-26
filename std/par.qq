@@ -196,7 +196,7 @@ struct RwLock<T>: _h Shared<_RwBox<T>>
 /// Pins the value and holds a read lock until close or scope exit.
 struct ReadGuard<T>: _h Shared<_RwBox<T>>
 /// Pins the value and holds the write lock until close or scope exit.
-struct WriteGuard<T>: _h Shared<_RwBox<T>>
+struct WriteGuard<T>: _h Shared<_RwBox<T>>, _ns cell.NoSync
 /// Make a reader-writer lock. The value must support shared reads.
 rwlock<T>(v T) RwLock<T> uses alloc sync:
  gate=trust { cell.sync_cell(sync.rwlock()) }

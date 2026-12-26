@@ -99,12 +99,25 @@ main() uses alloc sync { th=par.go_void(work,mem.uninit<Window>()) !thread { ret
 import std/mem; import std/sync
 main() uses alloc sync panic { c=sync.chan<mem.Uninit<*uint>>(4); c.close() }
 ", "E134");
-    rejects(&dir, "not_sync_shared_uninit", "\
+    rejects(&dir, "not_sync_shared_uninit_nosync", "\
+import std/cell; import std/mem; import std/par
+struct Res: x uint, _ns cell.NoSync
+Res.close() { x=0 }
+main() uses alloc sync { s=par.shared(mem.init(Res{x=1 _ns=cell.NoSync{}})); s.close() }
+", "E134");
+    rejects(&dir, "not_sync_shared_uninit_stateful_close", "\
+import std/mem; import std/par
+mut g uint = 0
+struct Res: x uint
+Res.close() uses state { g+=x }
+main() uses alloc sync state { s=par.shared(mem.init(Res{x=1})); s.close() }
+", "E134");
+    accepts(&dir, "sync_shared_uninit_stateless_close", "\
 import std/mem; import std/par
 struct Res: x uint
 Res.close() { x=0 }
 main() uses alloc sync { s=par.shared(mem.init(Res{x=1})); s.close() }
-", "E134");
+");
 
     // Copy T stays Copy, Send owned T passes par.go cleanly.
     accepts(&dir, "copy_scalar_and_send_owned", "\

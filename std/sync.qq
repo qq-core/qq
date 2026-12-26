@@ -79,7 +79,7 @@ Cancel.is_canceled() bool uses sync: v.load()!=0
 /// Clears the cancellation flag for reuse.
 Cancel.reset() uses sync: v.store(0)
 
-struct Mutex: h uint
+struct Mutex: h uint, _ns cell.NoSync
 struct MutexGuard: mu *Mutex
 /// Unlocks the guarded mutex once and clears the guard.
 MutexGuard.close() uses sync: if (mu as uint)!=0 { mu.unlock(); mu=raw.empty<Mutex>() }
@@ -95,7 +95,7 @@ Mutex._live() bool uses sync: _aload(&h)!=0
 /// Frees the mutex handle after all users have finished.
 Mutex.close() uses alloc sync { trust { mh=atomic_xchg(&h,0); if mh!=0: mutex_free(mh) } }
 
-struct Cond: h uint
+struct Cond: h uint, _ns cell.NoSync
 /// Allocates a condition variable for use with a mutex.
 cond() Cond uses alloc sync: Cond{h=trust { cond_new() }}
 /// Releases the held mutex while waiting, then reacquires it. Recheck the condition on return.
@@ -214,7 +214,7 @@ Barrier.close() uses alloc sync:
  _drain(&ops,&mu,&cv)
  _finish_close(&closing,&mu,&cv)
 
-struct Thread: h uint
+struct Thread: h uint, _ns cell.NoSync
 /// Low-level thread entry point with a raw integer argument. Prefer `par.go` or `par.go_void`.
 spawn(f fn(uint),arg uint) Thread!thread uses mem sync { h=thread_spawn(f,arg); h!=0 else thread; Thread{=h} }
 /// Takes the handle and waits for the thread. Returns zero if the handle was already taken.

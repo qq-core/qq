@@ -5,7 +5,7 @@ import ast.*; import tys.*
 struct ThreadIssue:
  ty, container uint
  prefix, suffix str
- trace, shared, close_reason bool
+ trace, shared bool
  fields Vec<uint>
 
 ThreadIssue.typed(ty uint, prefix, suffix str) bool:
@@ -16,8 +16,8 @@ ThreadIssue.send_element(ty, container uint) bool:
  self.ty=ty; self.container=container
  true
 
-ThreadIssue.shared_failure(ty uint, close_reason bool) bool:
- self.ty=ty; self.shared=true; self.close_reason=close_reason
+ThreadIssue.shared_failure(ty uint) bool:
+ self.ty=ty; self.shared=true
  true
 
 // Collect names only as a failed check returns. An opaque field resets the path.
@@ -41,7 +41,6 @@ ThreadIssue.message(sm *Sema) str uses alloc mem:
   prefix=trust { pool.join3(&sm.ctx.sp,"'",sm.structs[container].orig_name,"<") }
   return _typed_message(sm,ty,prefix,">' requires a Send element type")
  if !shared: return _typed_message(sm,ty,prefix,suffix)
- reason=if close_reason: " defines close() and does not support shared reads (requires Sync)" else: " does not support shared reads (requires Sync)"
  use b=str.buf_from("'")
  b.push(owned.diagnostic_type(sm,ty))
  b.push("'")
@@ -51,7 +50,7 @@ ThreadIssue.message(sm *Sema) str uses alloc mem:
    if i>0: b.push_byte('.')
    b.push(sm.sfields[fields[fields.len-1-i]].name)
   b.push("'")
- b.push(reason)
+ b.push(" does not support shared reads (requires Sync)")
  sm.ctx.sp.dup(b.as_str())
 
 _fresh(sc *safety_state.SCtx, fi, ln, col uint) bool uses alloc mem:
@@ -77,7 +76,7 @@ _thread_type(sm *Sema, ty, mode uint, seen *Vec<uint>, issue *ThreadIssue) bool 
    et = sm.tids[si.orig_s + i]
    if !safety_util.is_send_ty0(sm,et): return issue.send_element(et,t.a)
   if shared && !(name in "Shared","SharedLock","OneShot","SyncCell","Chan"):
-   return issue.shared_failure(ty,false)
+   return issue.shared_failure(ty)
   // SharedLock, OneShot and Chan serialize access. SyncCell is an audited Sync boundary.
   next=if name=="Shared": 3 elif mode==0 && name=="Chan": 1 else: 2
   for i..si.orig_n:
@@ -85,14 +84,13 @@ _thread_type(sm *Sema, ty, mode uint, seen *Vec<uint>, issue *ThreadIssue) bool 
    if _thread_type(sm,et,next,seen,issue): return true
   return false
  if k == K_STRUCT:
-  vb = sm.vec_buf_elem(ty)
+  vb = sm.vec_buf_elem(ty); if vb == NO: vb = safety_flags.box_elem(sm, ty)
   if vb != NO: return _thread_type(sm,vb,mode,seen,issue)
   ce = safety_flags.cell_generic_elem(sm, t.a, "Cell")
   if ce != NO:
    if !safety_flags.is_view_free_ty0(sm, ce): return issue.typed(ce,"'Cell<",">' requires a view-free element type (cannot hold borrowed views or pointers)")
-   return if shared: issue.shared_failure(ty,false) else: _thread_type(sm,ce,mode,seen,issue)
- if shared && k==K_STRUCT && safety_flags.is_no_sync_struct(sm,t.a): return issue.shared_failure(ty,false)
- if shared && drop_plan.explicit_close(sm,ty): return issue.shared_failure(ty,issue.trace && _source_record(sm,ty))
+   return if shared: issue.shared_failure(ty) else: _thread_type(sm,ce,mode,seen,issue)
+ if shared && k==K_STRUCT && safety_flags.is_no_sync_struct(sm,t.a): return issue.shared_failure(ty)
  if mode >= 2 && safety_flags.close_uses_state(sm, ty):
   return issue.typed(ty,"'","' has a 'close()' method with 'uses state' and cannot run across threads (synchronize global state with atomics or a mutex)")
  if k == K_FNPTR:

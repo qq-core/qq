@@ -15,20 +15,21 @@ fn fnptr_state(c: &Checked, ty: TyId) -> bool {
             && f.params.len() == params.len() && f.params.iter().zip(params).all(|((_, t, _), p)| c.types.fn_param_accepts(*t, *p))
     })
 }
-fn closer(c: &Checked, ty: TyId) -> (bool, bool) {
+fn close_uses_state(c: &Checked, ty: TyId) -> bool {
+    if c.globals.is_empty() { return false; }
     let (sid, eid, origin, module, name) = match c.types.get(ty) {
         Ty::Struct(sid) => { let s = &c.types.structs[sid.0 as usize]; (Some(*sid), None, &s.generic_origin, s.module, &s.name) }
         Ty::Enum(eid) => { let e = &c.types.enums[eid.0 as usize]; (None, Some(*eid), &e.generic_origin, e.module, &e.name) }
-        _ => return (false, false),
+        _ => return false,
     };
     if let Some(f) = c.fns.iter().find(|f| f.name == "close" && f.params.is_empty() && ((sid.is_some() && f.recv == sid) || (eid.is_some() && f.recv_enum == eid))) {
-        return (true, !c.globals.is_empty() && uses_state(c, f.id));
+        return uses_state(c, f.id);
     }
     let (module, name) = origin.as_ref().map_or((module, name.as_str()), |(m, n, _)| (*m, n.as_str()));
-    c.program.modules[module].decls.iter().find_map(|d| {
-        let Decl::Fn(f) = d else { return None };
-        (f.name == "close" && f.params.is_empty() && f.recv.as_deref() == Some(name)).then(|| (true, !c.globals.is_empty() && f.effects.iter().any(|e| e == "state")))
-    }).unwrap_or((false, false))
+    c.program.modules[module].decls.iter().any(|d| {
+        let Decl::Fn(f) = d else { return false };
+        f.name == "close" && f.params.is_empty() && f.recv.as_deref() == Some(name) && f.effects.iter().any(|e| e == "state")
+    })
 }
 fn send_ty(c: &Checked, ty: TyId) -> bool { safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()) }
 fn check_ty(c: &Checked, facts: &Facts, ty: TyId, mode: u8, seen: &mut Vec<(TyId, u8)>) -> Option<u8> {
@@ -50,10 +51,12 @@ fn check_ty(c: &Checked, facts: &Facts, ty: TyId, mode: u8, seen: &mut Vec<(TyId
         let next = if name == "Shared" { 3 } else if mode == 0 && name == "Chan" { 1 } else { 2 };
         return args.iter().find_map(|t| check_ty(c, facts, *t, next, seen));
     }
-    if matches!(c.types.get(ty), Ty::Struct(_)) && let Some((_, _, elem)) = c.vec_buf_elem(ty) { return check_ty(c, facts, elem, mode, seen); }
+    if matches!(c.types.get(ty), Ty::Struct(_)) {
+        if let Some((_, _, elem)) = c.vec_buf_elem(ty) { return check_ty(c, facts, elem, mode, seen); }
+        if let Some(elem) = thread::box_elem(&c.types, &c.program.modules, ty) { return check_ty(c, facts, elem, mode, seen); }
+    }
     if shared && matches!(c.types.get(ty), Ty::Struct(s) if thread::is_no_sync_struct(&c.types, &c.program.modules, *s)) { return Some(DIAG_NON_SEND); }
-    let (close, state) = closer(c, ty);
-    if (shared && close) || (mode >= 2 && state) { return Some(DIAG_NON_SEND); }
+    if mode >= 2 && close_uses_state(c, ty) { return Some(DIAG_NON_SEND); }
     match c.types.get(ty) {
         Ty::FnPtr { .. } if mode > 0 && fnptr_state(c, ty) => Some(DIAG_NON_SEND),
         Ty::FnPtr { ret, .. } if mode >= 2 => check_ty(c, facts, *ret, 2, seen),
