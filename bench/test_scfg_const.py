@@ -182,6 +182,19 @@ example() uses alloc:
     yield "buffer_retains_source", retained, [("E130", 17, 9)]
 
 
+JSON_BUFFER_WRITES = """import std/html
+import std/json
+import std/str
+render(key,value str) str.Buf uses alloc:
+ out=str.buf_from("{")
+ json.push_kv_str(&out,true,key,value)
+ out.push_byte('}')
+ html.push_escaped(&out,key)
+ html.push_escaped(&out,value)
+ out
+"""
+
+
 CHAN_SLOTS = """import std/sync
 main() int uses alloc sync:
  q=sync.chan<uint>(1)
@@ -221,6 +234,9 @@ def main():
         chan = Path(folder) / "chan_slots.qq"
         chan.write_text(CHAN_SLOTS)
         paths.append((chan.relative_to(ROOT), []))
+        writer = Path(folder) / "json_buffer_writes.qq"
+        writer.write_text(JSON_BUFFER_WRITES)
+        paths.append((writer.relative_to(ROOT), []))
         failures = 0
         for path, positions in paths:
             expected = [(str(path), *location) for location in positions]
@@ -229,6 +245,9 @@ def main():
                 # The channel case scopes findings to its callers and std/sync.
                 files = {str(path), "std/sync.qq"}
                 actual = [[row for row in rows if row[0] in files] for rows in actual]
+            if path == writer.relative_to(ROOT) and actual[0] == actual[1]:
+                # Check the writer's callers and keep parity for imported diagnostics.
+                actual = [[row for row in rows if row[0] == str(path)] for rows in actual]
             if actual != [expected, expected]:
                 failures += 1
                 print("FAIL", path, expected, actual)

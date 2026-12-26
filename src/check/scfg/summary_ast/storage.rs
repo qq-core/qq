@@ -5,12 +5,17 @@ use crate::ast::{AssignOp, BinOp};
 struct Copy<'a> {
     c: &'a Checked,
     owner: &'a str,
-    input: &'a str,
+    sig: &'a FnSig,
     dst: &'a str,
     src: &'a str,
-    site: ExprId,
+    dest_site: ExprId,
+    source_site: ExprId,
     bound: bool,
     source: bool,
+    dst_seen: bool,
+    src_seen: bool,
+    in_trust: bool,
+    in_operand: bool,
     found: bool,
     budget: usize,
 }
@@ -35,6 +40,10 @@ impl Copy<'_> {
         None
     }
 
+    fn input(&self, name: &str) -> bool {
+        self.sig.params.iter().any(|(n, ty, _)| n == name && *ty == self.c.types.str_)
+    }
+
     fn init(&self, e: ExprId, input: bool) -> bool {
         let c = self.c;
         let e = match *c.program.arena.get_expr(e).0 {
@@ -44,7 +53,8 @@ impl Copy<'_> {
         let Expr::Field { base, ref name } = *c.program.arena.get_expr(e).0 else { return false };
         if name != "ptr" { return false; }
         if input {
-            Self::local(c, base) == Some(self.input) && matches!(c.expr_res.get(&e), Some(ExprRes::SlicePtr))
+            Self::local(c, base).is_some_and(|name| self.input(name))
+                && c.ty_of(base) == c.types.str_ && matches!(c.expr_res.get(&e), Some(ExprRes::SlicePtr))
         } else {
             Self::local(c, base) == Some(self.owner) && matches!(c.expr_res.get(&e), Some(ExprRes::FieldAccess(_, 0)))
         }
@@ -56,17 +66,29 @@ impl Copy<'_> {
         if Self::local(c, base) != Some(name) { return false; }
         while e != base {
             let Expr::Binary { lhs, rhs, .. } = *c.program.arena.get_expr(e).0 else { return false };
-            if !self.read(rhs, depth + 1) { return false; }
+            if !self.operand(rhs, depth + 1) { return false; }
             e = lhs;
         }
         true
     }
 
-    fn branches(&mut self, p: IfParts<'_>, depth: usize) -> bool {
-        p.cond_bind.is_none() && self.read(p.cond, depth)
-            && self.block(p.then_body, depth, false)
-            && p.elifs.iter().all(|(bind, cond, body)| bind.is_none() && self.read(*cond, depth) && self.block(body, depth, false))
-            && self.block(p.else_body, depth, false)
+    fn branches(&mut self, p: IfParts<'_>, depth: usize, seek_trust: bool) -> bool {
+        if p.cond_bind.is_some() || !self.read(p.cond, depth) || !self.block(p.then_body, depth, false, seek_trust) {
+            return false;
+        }
+        for (bind, cond, body) in p.elifs {
+            if seek_trust && self.found { return true; }
+            if bind.is_some() || !self.read(*cond, depth) || !self.block(body, depth, false, seek_trust) { return false; }
+        }
+        (seek_trust && self.found) || self.block(p.else_body, depth, false, seek_trust)
+    }
+
+    fn operand(&mut self, id: ExprId, depth: usize) -> bool {
+        let prev = self.in_operand;
+        self.in_operand = true;
+        let ok = self.read(id, depth);
+        self.in_operand = prev;
+        ok
     }
 
     fn read(&mut self, id: ExprId, depth: usize) -> bool {
@@ -81,9 +103,9 @@ impl Copy<'_> {
             Expr::Field { base, .. } | Expr::Unary { inner: base, .. } | Expr::Cast { inner: base, .. } => self.read(*base, next),
             Expr::Binary { lhs, rhs, .. } | Expr::Index { base: lhs, idx: rhs, .. } => self.read(*lhs, next) && self.read(*rhs, next),
             Expr::ChainedCmp { vals, .. } => vals.iter().all(|&e| self.read(e, next)),
-            Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } =>
-                self.branches(IfParts { cond_bind, cond: *cond, then_body, elifs, else_body }, next),
-            Expr::Call { args, .. } => matches!(resolved_call(c, id.0), Some(ExprRes::Fn(_) | ExprRes::Builtin(Builtin::Rt(crate::mir::RuntimeFn::Ctz))))
+            Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } if !self.in_operand =>
+                self.branches(IfParts { cond_bind, cond: *cond, then_body, elifs, else_body }, next, false),
+            Expr::Call { args, .. } if !self.in_operand => matches!(resolved_call(c, id.0), Some(ExprRes::Fn(_) | ExprRes::Builtin(Builtin::Rt(crate::mir::RuntimeFn::Ctz))))
                 && args.iter().all(|a| self.read(a.value, next)),
             _ => false,
         }
@@ -93,22 +115,28 @@ impl Copy<'_> {
         let c = self.c;
         match c.program.arena.get_expr(target).0 {
             Expr::Ident(n) if n == self.dst && (top || self.bound) => {
-                if op != AssignOp::Set || Self::local(c, target).is_none() || !self.init(value, false) { return false; }
+                if op != AssignOp::Set || (!self.bound && self.dst_seen)
+                    || Self::local(c, target).is_none() || !self.init(value, false) { return false; }
                 self.bound = true;
                 true
             }
-            Expr::Ident(n) if n == self.src && (top || self.source) => {
-                if op != AssignOp::Set || self.source || Self::local(c, target).is_none() || !self.init(value, true) { return false; }
+            Expr::Ident(n) if n == self.src && (self.source || top || (self.in_trust && self.init(value, true))) => {
+                if op != AssignOp::Set || self.source || self.src_seen
+                    || Self::local(c, target).is_none() || !self.init(value, true) { return false; }
                 self.source = true;
                 true
             }
-            // A name introduced in a sibling block does not bind this copy.
-            Expr::Ident(n) => (n == "_" || Self::local(c, target).is_some())
-                && n != self.owner && n != self.input && (depth != 1 || (n != self.dst && n != self.src))
-                && self.read(value, depth),
+            Expr::Ident(n) => {
+                if !((n == "_" || Self::local(c, target).is_some())
+                    && n != self.owner && !self.input(n) && (depth != 1 || (n != self.dst && n != self.src))
+                    && self.read(value, depth)) { return false; }
+                self.dst_seen |= n == self.dst;
+                self.src_seen |= n == self.src;
+                true
+            }
             Expr::Field { base, name } => name == "len" && Self::local(c, *base) == Some(self.owner) && self.read(value, depth),
             Expr::Index { base, idx, .. } => self.bound && Self::local(c, *base) == Some(self.dst)
-                && self.read(*idx, depth) && self.read(value, depth),
+                && self.operand(*idx, depth) && self.operand(value, depth),
             _ => false,
         }
     }
@@ -118,9 +146,13 @@ impl Copy<'_> {
         let Expr::Call { callee, args, .. } = c.program.arena.get_expr(id).0 else { return self.read(id, depth) };
         if matches!(resolved_call(c, id.0), Some(ExprRes::Builtin(Builtin::MemCopy))) {
             let [d, s, n] = args.as_slice() else { return false };
-            if !self.bound || !self.source || !self.offset(d.value, self.dst, depth)
-                || !self.offset(s.value, self.src, depth) || !self.read(n.value, depth) { return false; }
-            self.found |= d.value == self.site;
+            if !self.bound || !self.offset(d.value, self.dst, depth) || !self.operand(n.value, depth) { return false; }
+            if d.value != self.dest_site || s.value != self.source_site {
+                // Neighboring copies keep their own retained edges unless proved separately.
+                return Self::pointer(c, s.value).is_some() && self.operand(s.value, depth);
+            }
+            if !self.source || !self.offset(s.value, self.src, depth) { return false; }
+            self.found = true;
             return true;
         }
         if let Expr::Field { base, name } = c.program.arena.get_expr(*callee).0
@@ -136,7 +168,14 @@ impl Copy<'_> {
         self.read(id, depth)
     }
 
-    fn block(&mut self, body: &[StmtId], depth: usize, top: bool) -> bool {
+    fn block(&mut self, body: &[StmtId], depth: usize, top: bool, seek_trust: bool) -> bool {
+        let entry = (self.bound, self.source, self.dst_seen, self.src_seen);
+        let ok = self.walk_block(body, depth, top, seek_trust);
+        (self.bound, self.source, self.dst_seen, self.src_seen) = entry;
+        ok
+    }
+
+    fn walk_block(&mut self, body: &[StmtId], depth: usize, top: bool, seek_trust: bool) -> bool {
         if depth > 32 || body.len() > self.budget { return false; }
         self.budget -= body.len();
         let c = self.c;
@@ -148,13 +187,19 @@ impl Copy<'_> {
                 Stmt::Break | Stmt::Continue | Stmt::Return(None) => true,
                 Stmt::IncDec { target, .. } => is_scalar(c, c.ty_of(*target)) && self.read(*target, d),
                 Stmt::If { cond_bind, cond, then_body, elifs, else_body } =>
-                    self.branches(IfParts { cond_bind, cond: *cond, then_body, elifs, else_body }, d),
+                    self.branches(IfParts { cond_bind, cond: *cond, then_body, elifs, else_body }, d, seek_trust),
                 Stmt::While { bind: None, cond, invs, body } =>
-                    invs.is_empty() && self.read(*cond, d) && self.block(body, d, false),
-                Stmt::Trust { body, .. } if depth == 0 => return self.block(body, d, true) && self.found,
+                    invs.is_empty() && self.read(*cond, d) && self.block(body, d, false, false),
+                Stmt::Trust { body, .. } if seek_trust => {
+                    self.in_trust = true;
+                    let ok = self.block(body, d, true, false) && self.found;
+                    self.in_trust = false;
+                    return ok;
+                }
                 _ => false,
             };
             if !ok { return false; }
+            if seek_trust && self.found { return true; }
         }
         true
     }
@@ -169,15 +214,20 @@ pub(super) fn local_bytes(w: &Walk<'_>, dest: ExprId, source: ExprId) -> bool {
     if d == s || w.sig.recv.is_some() || w.sig.recv_enum.is_some() { return false; }
     let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(w.fid as usize) else { return false };
     if id.0 != w.fid || !reqs.is_empty() || !ensures.is_empty() { return false; }
-    let (mut owner, mut input) = (None, None);
+    let mut owner = None;
+    let mut has_input = false;
     for (name, ty, _) in &w.sig.params {
         if name == d || name == s { return false; }
-        if *ty == c.types.str_ && input.is_none() { input = Some(name.as_str()); }
+        if *ty == c.types.str_ { has_input = true; }
         else if owner.is_none() && c.is_str_buf_ty(*ty) && matches!(c.types.get(*ty), Ty::Ptr { is_const: false, .. }) {
             owner = Some(name.as_str());
         } else if !is_scalar(c, *ty) { return false; }
     }
-    let (Some(owner), Some(input)) = (owner, input) else { return false };
-    let mut proof = Copy { c, owner, input, dst: d, src: s, site: dest, bound: false, source: false, found: false, budget: 512 };
-    proof.block(body, 0, false) && proof.found
+    let Some(owner) = owner.filter(|_| has_input) else { return false };
+    let mut proof = Copy {
+        c, owner, sig: w.sig, dst: d, src: s, dest_site: dest, source_site: source,
+        bound: false, source: false, dst_seen: false, src_seen: false, in_trust: false, in_operand: false,
+        found: false, budget: 512,
+    };
+    proof.block(body, 0, false, true) && proof.found
 }
