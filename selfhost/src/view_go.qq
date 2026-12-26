@@ -5,9 +5,12 @@ import view_expr.*
 import view_trust
 
 unpack(use v *View,slot,n uint) uses alloc:
+ // A tuple can carry different types in each slot. A Go array cannot.
  for i..n:
   if i>0: v.put(", ")
-  v.put(names[slot].name);v.put("[");out.push_u64(i);v.put("]")
+  v.put(names[slot].name)
+  if n==2: v.put(if i==0: ".First" else: ".Second")
+  else {v.put(".V");out.push_u64(i+1)}
 
 tuple(use v *View,id uint,expected uint=NO) uses alloc:
  with tree

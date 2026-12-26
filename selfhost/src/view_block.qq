@@ -89,6 +89,11 @@ emit_invariants(use v *View,s Stmt) uses alloc:
 emit_body(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO) uses alloc: _block(v,start,count,tail,bind,dest)
 exits(ctx const *Ctx,start,count uint) bool:
  count>0&&(ctx.stmts[ctx.ids[start+count-1]].kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT)
+pkg optional_exit(ctx const *Ctx,e Expr) bool:
+ if e.kind!=EK_IF: return false
+ b=ctx.ifs[e.a]
+ b.bind=="$v"&&exits(ctx,b.eb_s,b.eb_n)
+
 // Only extract a value when the fallback exits the enclosing control flow.
 _operand(use v *View,id uint,direct bool=false,allow_inline bool=false) uint:
  with tree
@@ -99,7 +104,7 @@ _operand(use v *View,id uint,direct bool=false,allow_inline bool=false) uint:
    if !exits(tree,arm.b_s,arm.b_n):
     if !allow_inline: raw=true
     return NO
- elif e.kind!=EK_IF||ifs[e.a].bind!="$v"||!exits(tree,ifs[e.a].eb_s,ifs[e.a].eb_n): return NO
+ elif !optional_exit(tree,e): return NO
  if direct: return NO
  tmp=view_names.generated(v,"result",e.line)
  slot=names.len;names.push(Binding{name=tmp ty=NO})
@@ -241,16 +246,43 @@ _trust(use v *View,start,count uint,arena,tail bool,dest uint,tuple ?_Tuple=none
   v.begin()
  _block(v,start,count,tail,"",dest,tuple=tuple);v.end_block()
 
+_tuple_result(use v *View,slot,n uint):
+ if lang==GO: view_go.unpack(v,slot,n) else: v.put(names[slot].name)
+
 _tuple_value(use v *View,st Stmt,t _Tuple):
  if st.kind==SK_TRUST: return _trust(v,st.a,st.b,st.flag,false,NO,t)
  if st.kind!=SK_EXPR {raw=true;return}
  e=tree.exprs[st.a]
  if e.kind==EK_TRUST: return _trust(v,e.a,e.b,e.flag,false,NO,t)
- view_unpack.tuple_if_value(v,t.start,t.count,st.a)
+ if optional_exit(tree,e):
+  slot=_operand(v,st.a)
+  // The surrounding block already declared the targets.
+  view_unpack.targets(v,t.start,t.count);v.put(" = ");_tuple_result(v,slot,t.count)
+ else: view_unpack.tuple_if_value(v,t.start,t.count,st.a)
+
+// An early exit must stay in the chosen branch and in the enclosing loop or function.
+_guarded_arm(ctx const *Ctx,start,count uint) bool:
+ if count==0: return false
+ st=ctx.stmts[ctx.ids[start+count-1]]
+ st.kind==SK_EXPR&&optional_exit(ctx,ctx.exprs[st.a])
+
+_guarded_tuple(ctx const *Ctx,b IfData) bool:
+ if _guarded_arm(ctx,b.th_s,b.th_n)||_guarded_arm(ctx,b.eb_s,b.eb_n): return true
+ for i..b.el_n:
+  part=ctx.elifs[b.el_s+i]
+  if _guarded_arm(ctx,part.b_s,part.b_n): return true
+ false
 
 _tuple_if(use v *View,b IfData,targets,n,fresh uint) bool:
  with tree
  if b.has_bind||b.th_n==0||b.eb_n==0: return false
+ if _guarded_tuple(tree,b):
+  // Declaring the targets first must not change which inputs the branches see.
+  if !view_lit.value_arms(v,b)||fresh>0&&view_scope.implicit(v) {raw=true;return true}
+  for i..n:
+   name=strs[targets+i]
+   if name!="_"&&!v.known(name)&&!v.available(name) {raw=true;return true}
+ elif lang!=GO&&view_lit.value_arms(v,b): return false
  if lang==GO&&fresh>0:
   view_unpack.declare_tuple_if(v,b.th_s,b.th_n,targets,n);if raw: return true
  if lang==GO {view_unpack.declare_tuple_error(v,b,n);if raw: return true}
@@ -280,12 +312,11 @@ _unpack(use v *View,st Stmt,written bool):
   if view_unpack.target_known(v,name) {used++;continue}
   if lang==JS: for k..j: if strs[st.a+k]==name {raw=true;return}
   fresh++
- if e.kind==EK_IF&&(lang==GO||!view_lit.value_arms(v,ifs[e.a]))&&_tuple_if(v,ifs[e.a],st.a,st.b,fresh): return
+ if e.kind==EK_IF&&_tuple_if(v,ifs[e.a],st.a,st.b,fresh): return
  _=view_unpack.bind_targets(v,st.a,st.b,used>0)
  view_unpack.targets(v,st.a,st.b,if used>0||fresh==0: "" elif written: "let " else: "const ")
  v.put(if lang==GO&&fresh>0: " := " else: " = ")
- if tmp!=NO&&lang==GO: view_go.unpack(v,tmp,st.b)
- elif tmp!=NO: v.put(names[tmp].name) elif lang==GO: view_go.tuple(v,st.c) else: v.expr(st.c)
+ if tmp!=NO: _tuple_result(v,tmp,st.b) elif lang==GO: view_go.tuple(v,st.c) else: v.expr(st.c)
 range_body(use v *View,start,count uint,tail bool,dest uint) uses alloc: _block(v,start,count,tail,"",dest)
 _fail(use v *View,tag str):
  if lang==GO {view_go.failure(v,tag,true);return}

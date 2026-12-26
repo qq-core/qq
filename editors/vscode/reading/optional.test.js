@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkOptionals(read, style) {
+  require('./optional-tuple.test')(read, style)
   const source = `pick(x ?uint) ?uint: x
 fallback() uint: 7
 choose(previous uint, value ?uint) uint:
