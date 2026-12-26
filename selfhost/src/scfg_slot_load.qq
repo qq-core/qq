@@ -30,15 +30,17 @@ owned(sm *Sema, fid, arg, ty uint) bool uses alloc:
   return _owned_uninit_load(sm,fid,arg,ty,method) && safety_util.is_send_ty0(sm,ty)
  (name=="_exchange" || str.starts_with(name,"_exchange$")) && _owned_exchange_load(sm,fid,arg,ty) && safety_util.is_send_ty0(sm,ty)
 
-pkg call_summary_in(sm *Sema, sum const *ScfgSum, eid, caller uint) ScfgFnSum uses alloc:
+pkg call_summary_in(sm *Sema,sum const *ScfgSum,eid,caller uint,trusted bool=false) ScfgFnSum uses alloc:
  result=call_summary(sm,sum,eid)
- if result.ret_b!=2 || caller==NO || eid>=sm.einfo.len: return result
+ if result.ret_b!=2||caller>=sm.fns.len||eid>=sm.einfo.len: return result
  ex=sm.ctx.exprs[eid]
  if ex.kind!=EK_CALL || ex.ival!=1: return result
  ce=call_callee_expr(sm,eid)
  if ce==NO || ce>=sm.einfo.len: return result
  target=sm.einfo[ce]; ty=sm.einfo[eid].ty
- if target.rk==RK_BUILTIN && target.r1==BI_LOAD && ty!=T_ERR && ty<sm.ty_flags.len && owned(sm,caller,sm.ctx.cargs[ex.d].val,ty): return ScfgFnSum{}
+ if target.rk!=RK_BUILTIN||target.r1!=BI_LOAD||ty==T_ERR||ty>=sm.ty_flags.len: return result
+ arg=sm.ctx.cargs[ex.d].val
+ if owned(sm,caller,arg,ty)||(trusted&&_extracted(sm,caller,eid,arg,ty)): result.ret_b=0
  result
 
 // A moved Send payload or an additional SDK reference owns its result.
@@ -56,3 +58,52 @@ pkg owned_slot_result(sm *Sema, fid uint, result ScfgFnSum) ScfgFnSum uses alloc
  if independent:
   result.ret_b&=~1; result.ret_a&=~1; result.ret_self_fmask=0; result.ret_self_anchor=0
  result
+
+_local(sm *Sema,e uint) uint:
+ if e<sm.einfo.len&&sm.einfo[e].rk==RK_LOCAL&&sm.ctx.exprs[e].kind==EK_IDENT: sm.einfo[e].r1 else: NO
+
+_field(sm *Sema,e,sid,n uint) bool:
+ info=sm.einfo[e]
+ info.rk==RK_SELF_FIELD&&info.r1==sid&&info.r2==n
+
+_address(sm *Sema,e,sid uint) bool:
+ ex=sm.ctx.exprs[e]
+ ex.kind==EK_ADDROF&&_field(sm,ex.a,sid,0)
+
+// A returned slot value survives replacement of its old container. This applies only
+// inside the SDK body. Its callers still inherit the payload's backing dependencies.
+_extracted(sm *Sema,fid,eid,slot,ty uint) bool uses alloc:
+ f=sm.fns[fid]
+ if f.recv==NO||f.ret!=ty||f.fallible||f.err_n!=0||f.body_n==0||f.par_n!=1: return false
+ if !(f.name in "replace","swap_remove")||slot>=sm.einfo.len: return false
+ t=sm.einfo[slot].ty
+ if t>=sm.tys.len||sm.tys[t].kind!=K_PTR||sm.tys[t].flag||sm.tys[t].a!=ty: return false
+ block=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
+ if block.kind!=SK_TRUST||block.b<3: return false
+ pos=block.a+block.b-3
+ bind=sm.ctx.stmts[sm.ctx.ids[pos]];write=sm.ctx.stmts[sm.ctx.ids[pos+1]];tail=sm.ctx.stmts[sm.ctx.ids[pos+2]]
+ if bind.kind!=SK_ASSIGN||bind.b!=AO_SET||bind.c!=eid||tail.kind!=SK_EXPR: return false
+ if _local(sm,tail.a)==NO||_local(sm,bind.a)!=_local(sm,tail.a): return false
+ pt=sm.fparams[f.par_s].ty
+ if f.name=="replace":
+  if block.b!=3||pt!=ty||write.kind!=SK_EXPR||safety_flags.cell_method_elem(sm,fid,"Cell","replace")!=ty:
+   return false
+  call=sm.ctx.exprs[write.a]
+  if call.kind!=EK_CALL||call.ival!=2: return false
+  ce=sm.einfo[call.a]
+  if ce.rk!=RK_BUILTIN||ce.r1!=BI_STORE||!_address(sm,sm.ctx.cargs[call.d].val,f.recv): return false
+  return _address(sm,slot,f.recv)&&safety_util.is_send_ty0(sm,ty)
+ if block.b!=4||f.body_n<2||pt!=T_U64||_local(sm,slot)==NO||!safety_flags.std_owned_transfer(sm,fid,false):
+  return false
+ dec=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-2]]
+ if dec.kind!=SK_INCDEC||dec.flag||!_field(sm,dec.a,f.recv,1): return false
+ p=sm.ctx.stmts[sm.ctx.ids[block.a]]
+ if p.kind!=SK_ASSIGN||p.b!=AO_SET||_local(sm,p.a)!=_local(sm,slot): return false
+ init=sm.ctx.exprs[p.c]
+ if init.kind!=EK_BINARY||init.a!=BO_ADD||!_field(sm,init.b,f.recv,0)||write.kind!=SK_IF: return false
+ branch=sm.ctx.ifs[write.a]
+ if branch.has_bind||branch.th_n!=1||branch.el_n!=0||branch.eb_n!=0: return false
+ store=sm.ctx.stmts[sm.ctx.ids[branch.th_s]]
+ if store.kind!=SK_ASSIGN||store.b!=AO_SET: return false
+ dst=sm.ctx.exprs[store.a]
+ dst.kind==EK_DEREF&&_local(sm,dst.a)==_local(sm,slot)

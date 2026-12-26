@@ -15,6 +15,7 @@ pub(super) use slots::*;
 #[path = "summary_open_world.rs"] mod open_world;
 use open_world::*;
 mod slot_load; pub(crate) use slot_load::call_summary;
+pub(super) use slot_load::body_summary;
 #[path = "summary_invocation.rs"] mod invocation;
 pub(super) use invocation::{InvokeArg, call_invoke_args, shared_lock_callback_returns_arg, shared_lock_scoped_call};
 #[cfg(test)]

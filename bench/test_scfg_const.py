@@ -108,6 +108,48 @@ main(): _=0
 """, [("E122", 2, 1)]
 
 
+def extraction_cases():
+    yield "slot_results", """import std/cell
+import std/str
+import std/vec
+struct Row: name str
+read() uint uses alloc:
+ b=str.buf_from("x"); v=vec.new<Row>()
+ v.push(Row{b.as_str()})
+ r=v.swap_remove(0)
+ c=cell.new(vec.new<byte>())
+ bytes=c.replace(vec.new<byte>())
+ r.name.len+bytes.len
+stale() uint uses alloc:
+ b=str.buf_from("x"); v=vec.new<str>()
+ v.push(b.as_str())
+ s=v.swap_remove(0)
+ b.push("y")
+ s.len
+shared() uint uses alloc:
+ x uint=1; v=vec.new<*uint>()
+ v.push(&x)
+ p=v.swap_remove(0)
+ x++
+ *p
+owned() uint uses alloc:
+ c=cell.new(str.buf_from("old"))
+ b=c.replace(str.buf_from("new"))
+ saved=b.as_str()
+ b.clear()
+ saved.len
+""", [("E130", 17, 2), ("E130", 23, 3), ("E130", 29, 2)]
+    yield "slot_lookalikes", """struct Cell<T>: value T
+Cell<T>.replace(v T) T:
+ trust { old=load(&value); store(&value,v); old }
+struct Vec<T>: ptr *T, len uint
+Vec<T>.swap_remove(i uint) T:
+ assert(i<len); len--
+ trust { p=ptr+i*T.size; x=load(p); if i<len: *p=load(ptr+len*T.size); x }
+read(v *Vec<str>,c *Cell<str>) str: c.replace(v.swap_remove(0))
+""", [("E130", 2, 1), ("E130", 5, 1)]
+
+
 def copy_cases():
     yield from shared_clone_cases()
     yield "index_pointer", """struct Pool: data byte[1]
@@ -267,7 +309,7 @@ def main():
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_const_", dir=ROOT / "target") as folder:
         paths = [(Path("std/cell.qq"), [])]
-        for name, source, positions in (*cell_cases(), *copy_cases(), *buffer_copies()):
+        for name, source, positions in (*cell_cases(), *extraction_cases(), *copy_cases(), *buffer_copies()):
             path = Path(folder) / (name + ".qq")
             path.write_text(source)
             paths.append((path.relative_to(ROOT), positions))
