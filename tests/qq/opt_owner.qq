@@ -1,0 +1,49 @@
+import std/opt
+import std/str
+
+mut _closed uint=0
+
+struct _Owner:
+ id uint
+ label str.Buf
+
+_Owner.close() uses state alloc:
+ _closed=_closed*10+id
+ label.close()
+
+test "optional borrows read and edit the same owner until its single drop":
+ _closed=0
+ if true:
+  slot ?_Owner=none
+  assert(opt.as_ref(&slot)==none&&opt.as_mut(&slot)==none)
+  slot=_Owner{id=2 label=str.buf_from("first")}
+  if p=opt.as_ref(&slot): assert(p.id==2&&p.label.as_str()=="first") else: trap()
+  if p=opt.as_mut(&slot):
+   p.id=3
+   p.label.push(" grew beyond the original capacity")
+  else: trap()
+  if p=opt.as_ref(&slot):
+   assert(p.id==3&&p.label.as_str()=="first grew beyond the original capacity")
+  else: trap()
+  assert(_closed==0)
+ assert(_closed==3)
+
+struct _Empty:
+
+test "optional payload pointers leave the tag of small and empty values intact":
+ n ?byte=37 as byte
+ p=opt.as_mut(&n) else trap()
+ *p=0
+ q=opt.as_ref(&n) else trap()
+ assert(*q==0)
+ n=none
+ assert(opt.as_ref(&n)==none&&opt.as_mut(&n)==none)
+ u ?_Empty=_Empty{}
+ assert(opt.as_ref(&u)!=none&&opt.as_mut(&u)!=none)
+ inner ?byte=none
+ outer ? ?byte=inner
+ inner_ptr=opt.as_mut(&outer) else trap()
+ assert(*inner_ptr==none)
+ *inner_ptr=23 as byte
+ nested=opt.as_ref(&outer) else trap()
+ assert((*nested??0)==23)
