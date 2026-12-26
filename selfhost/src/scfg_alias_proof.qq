@@ -5,6 +5,7 @@ import scfg_ir.*
 import scfg_state.*
 import scfg_sum_util.*
 import scfg_ops
+import scfg_table
 import safety_util
 
 // An output may contain a descriptor. Only lengths and addresses are
@@ -101,3 +102,41 @@ pkg byte_windows(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool:
  key=local_root_key(sm,cfg.fn_id,sm.einfo[dst].r1);ty=sm.einfo[dst].ty
  // An incoming view cannot reach storage allocated in this frame.
  key_root_kind(key)==SC_ROOT_LOCAL&&ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY&&sm.tys[ty].a==T_U8
+
+_choice(sm *Sema,s,n,params uint) bool:
+ if n!=1: return false
+ st=sm.ctx.stmts[sm.ctx.ids[s]]
+ st.kind==SK_EXPR&&sm.einfo[st.a].rk==RK_LOCAL&&sm.einfo[st.a].r1<params
+
+// An all-literal string selector needs no extra receiver loan.
+pkg literal_choice(sm *Sema,sum const *ScfgSum,op ScfgOp,id uint) bool:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||!sum.converged||sm.einfo[id].ty!=T_STR||e.ival==0||e.ival>=64: return false
+ // A sibling write could conflict while the selector evaluates its receiver.
+ outer=sm.ctx.exprs[op.origin_expr];recv=sm.ctx.exprs[outer.a]
+ if op.place==NO||op.target>=64||recv.kind!=EK_FIELD||recv.a>=sm.einfo.len: return false
+ if sm.ctx.exprs[recv.a].kind!=EK_IDENT||!(sm.einfo[recv.a].rk in RK_LOCAL,RK_SELF): return false
+ for j..outer.ival:
+  arg=sm.ctx.cargs[outer.d+j].val
+  if arg!=id&&!(sm.ctx.exprs[arg].kind in EK_STR,EK_BOOL,EK_INT,EK_CHAR): return false
+ ce=sm.einfo[e.a];i=ce.r1
+ if ce.rk!=RK_METHOD||i>=sum.fns.len||i>=sm.fns.len: return false
+ method=sm.ctx.exprs[e.a]
+ if method.kind!=EK_FIELD||method.a>=sm.einfo.len||sm.ctx.exprs[method.a].kind!=EK_IDENT: return false
+ if !(sm.einfo[method.a].rk in RK_LOCAL,RK_SELF): return false
+ cs=sum.fns[i];f=sm.fns[i]
+ if cs.ret_all||cs.glob_all||cs.ret_b==0||(cs.ret_b & 1)!=0: return false
+ if (cs.mut_p|cs.scalar_mut|cs.ret_a|cs.glob_mut|cs.glob_p|cs.close_p|cs.invoke_p)!=0: return false
+ if f.fallible||f.has_trust||f.has_arena_trust||(f.decl_eff|f.inf_eff)!=0||f.par_n!=e.ival: return false
+ if f.req_n!=0||f.ens_n!=0||f.body_n!=1: return false
+ for j..e.ival:
+  p=sm.fparams[f.par_s+j]
+  if p.ty!=T_STR||p.has_def||sm.ctx.exprs[sm.ctx.cargs[e.d+j].val].kind!=EK_STR: return false
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]];if st.kind!=SK_IF: return false
+ b=sm.ctx.ifs[st.a];budget=384
+ if b.has_bind||!scfg_table.read_expr(sm,b.cond,0,&budget,true): return false
+ if !_choice(sm,b.th_s,b.th_n,f.par_n)||!_choice(sm,b.eb_s,b.eb_n,f.par_n): return false
+ for j..b.el_n:
+  x=sm.ctx.elifs[b.el_s+j]
+  if x.has_bind||!_choice(sm,x.b_s,x.b_n,f.par_n)||!scfg_table.read_expr(sm,x.cond,0,&budget,true): return false
+ true

@@ -129,3 +129,48 @@ pub(super) fn byte_windows(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> b
     root_kind(key) == SC_ROOT_LOCAL && key == root_only(key)
         && matches!(c.types.get(ty), Ty::Array { inner, .. } if *inner == c.types.u8_)
 }
+
+// A method that only chooses between string literals carries no loan
+// from its receiver. The evaluated result and nested writes stay in the check.
+pub(super) fn literal_choice(c: &Checked, facts: &Facts, sum: &Summary, op: ScfgOp, call: ExprId) -> bool {
+    use crate::ast::{Stmt, StmtId};
+    let arena = &c.program.arena;
+    let Expr::Call { callee, args, .. } = arena.get_expr(call).0 else { return false };
+    if !sum.converged || c.ty_of(call) != c.types.str_ || args.is_empty() || args.len() >= 64
+        || !args.iter().all(|a| matches!(arena.get_expr(a.value).0, Expr::Str(_))) { return false; }
+    // A sibling write could conflict while the selector evaluates its receiver.
+    if op.place == SC_NO || op.target >= 64 { return false; }
+    let Some(recv) = call::receiver(c, op) else { return false };
+    if !matches!(arena.get_expr(recv).0, Expr::Ident(_))
+        || !matches!(c.expr_res.get(&recv), Some(ExprRes::Local(_))) { return false; }
+    if actual_args(c, op.origin_expr).any(|a| a.expr != call && !matches!(arena.get_expr(a.expr).0,
+        Expr::Str(_) | Expr::Bool(_) | Expr::Int(_) | Expr::Char(_))) { return false; }
+    let Some(ExprRes::MethodCall { func, .. }) = c.expr_res.get(callee) else { return false };
+    let Expr::Field { base, .. } = *arena.get_expr(*callee).0 else { return false };
+    if !matches!(arena.get_expr(base).0, Expr::Ident(_))
+        || !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) { return false; }
+    let i = func.0 as usize;
+    let Some(cs) = sum.fns.get(i) else { return false };
+    if cs.ret_all || cs.glob_all || cs.ret_b == 0 || cs.ret_b & 1 != 0
+        || cs.mut_p | cs.scalar_mut | cs.ret_a | cs.glob_mut | cs.glob_p | cs.close_p | cs.invoke_p != 0 {
+        return false;
+    }
+    let f = &c.fns[i];
+    if f.fallible || f.has_trust || f.has_arena_trust || f.declared_effects.0 | f.inferred_effects.0 != 0
+        || f.params.len() != args.len() || f.defaults.iter().any(Option::is_some)
+        || f.params.iter().any(|p| p.1 != c.types.str_) { return false; }
+    let Some((fid, _, req, ens, body)) = c.fn_bodies.get(i) else { return false };
+    if fid != func || !req.is_empty() || !ens.is_empty() || body.len() != 1 { return false; }
+    let Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } = arena.get_stmt(body[0]).0 else {
+        return false;
+    };
+    let choice = |body: &[StmtId]| {
+        let [stmt] = body else { return false };
+        let Stmt::Expr(id) = *arena.get_stmt(*stmt).0 else { return false };
+        matches!(c.expr_res.get(&id), Some(ExprRes::Local(n)) if f.params.iter().any(|p| p.0 == *n))
+    };
+    let mut budget = 384;
+    choice(then_body) && choice(else_body) && write::read_expr(c, facts, *cond, 0, &mut budget, true)
+        && elifs.iter().all(|(n, id, body)| n.is_none() && choice(body)
+            && write::read_expr(c, facts, *id, 0, &mut budget, true))
+}

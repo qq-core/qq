@@ -442,7 +442,8 @@ pub(super) fn check_alias(
                 }
             }
         }
-        if matches!(expr, Expr::ArrayLit(_) | Expr::StructLit { .. } | Expr::Call { .. }) {
+        if matches!(expr, Expr::ArrayLit(_) | Expr::StructLit { .. } | Expr::Call { .. })
+            && (cs.glob_mut != 0 || !proof::literal_choice(c, facts, sum, op, arg.expr)) {
             push_expr_borrows(c, cfg, st, group, arg.expr, mutable, &mut vals, 0);
         }
         group += 1;

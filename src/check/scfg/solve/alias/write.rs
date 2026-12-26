@@ -362,9 +362,18 @@ pub(super) fn nested_mutations(
 // Summary bits alone cannot certify a read. In particular, a deferred
 // action or a write through an iterator binding may lack a parameter bit.
 fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usize) -> bool {
-    let Some(ExprRes::Fn(fid)) = super::super::super::summary::resolved_call(c, call.0) else { return false };
-    let Some(sig) = c.fns.get(fid.0 as usize) else { return false };
-    if sig.recv.is_some() || sig.recv_enum.is_some() || sig.has_trust || sig.has_arena_trust || sig.fallible
+    let Expr::Call { callee, .. } = *c.program.arena.get_expr(call).0 else { return false };
+    let Some(sig) = call_sig(c, callee) else { return false };
+    match c.expr_res.get(&callee) {
+        Some(ExprRes::Fn(_)) if sig.recv.is_none() && sig.recv_enum.is_none() => {}
+        Some(ExprRes::MethodCall { .. }) if sig.recv.is_some() => {
+            let Expr::Field { base, .. } = *c.program.arena.get_expr(callee).0 else { return false };
+            if !matches!(c.types.get(c.ty_of(base)), Ty::Ptr { .. }) { return false; }
+        }
+        _ => return false,
+    }
+    let fid = &sig.id;
+    if super::super::super::summary::is_close(sig) || sig.has_trust || sig.has_arena_trust || sig.fallible
         || sig.declared_effects.0 | sig.inferred_effects.0 != 0 || !is_scalar_ty(c, sig.ret)
         || sig.params.len() >= 64 || sig.defaults.iter().any(Option::is_some) { return false; }
     // A by-value owner can run its close method on exit.
@@ -394,8 +403,7 @@ pub(super) fn read_expr(
         Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } =>
             !caller && elifs.is_empty() && child(*cond)
                 && read_block(c, facts, then_body, n, budget) && read_block(c, facts, else_body, n, budget),
-        Expr::Call { callee, args, .. } => matches!(c.expr_res.get(callee), Some(ExprRes::Fn(_)))
-            && child(*callee) && args.iter().all(|a| child(a.value))
+        Expr::Call { callee, args, .. } => child(*callee) && args.iter().all(|a| child(a.value))
             && reads_only(c, facts, id, n, budget),
         _ => false,
     }
@@ -414,11 +422,20 @@ fn read_block(
             let ty = c.ty_of(*value);
             matches!(c.expr_res.get(target), Some(ExprRes::Local(_)))
                 && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_))
-                && !facts.moves(ty) && !facts.owns(ty) && read_expr(c, facts, *value, n, budget, false)
+                && !facts.moves(ty) && !facts.owns(ty)
+                && match *c.program.arena.get_expr(*value).0 {
+                    Expr::AddrOf(id) => read_expr(c, facts, id, n, budget, false),
+                    _ => read_expr(c, facts, *value, n, budget, false),
+                }
         }
         Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } =>
             elifs.is_empty() && read_expr(c, facts, *cond, n, budget, false)
                 && read_block(c, facts, then_body, n, budget) && read_block(c, facts, else_body, n, budget),
+        Stmt::IncDec { target, .. } => is_scalar_ty(c, c.ty_of(*target))
+            && matches!(c.expr_res.get(target), Some(ExprRes::Local(_)))
+            && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_)),
+        Stmt::While { bind: None, cond, invs, body } => invs.is_empty()
+            && read_expr(c, facts, *cond, n, budget, false) && read_block(c, facts, body, n, budget),
         Stmt::ForRange { start, end, filter: None, invs, body, .. } => invs.is_empty()
             && read_expr(c, facts, *start, n, budget, false) && read_expr(c, facts, *end, n, budget, false)
             && read_block(c, facts, body, n, budget),

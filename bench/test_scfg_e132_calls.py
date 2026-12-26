@@ -84,3 +84,109 @@ f(s str):
     generic += "f(s str):\n dst byte[16]\n _=(peek<byte>)(dst[..],s[..])\n"
     yield "generic_copy", generic + " (peek<byte>)(dst[1..],s[1..])\n", False
     yield "generic_overlap", generic + " (peek<byte>)(dst[1..],dst[..])\n", (2, ("E122", 2))
+
+
+def selectors():
+    record = """struct V: mode uint, text str
+V.put(s str): text=s
+"""
+    choose = "if mode==0: a elif mode==1: b else: c"
+    literals = '"a","b","c"'
+    for kind, args, body, conflict in (
+        ("basic", literals, choose, False),
+        ("reordered", 'c="c",a="a",b="b"', choose, False),
+        ("receiver", literals, choose[:-1] + "text", True),
+        ("first", literals, choose.replace("0: a", "0: text"), True),
+        ("middle", literals, choose.replace("1: b", "1: text"), True),
+        ("retained", '"a",v.text,"c"', choose, True),
+        ("change", literals, "\n mode++\n " + choose, True),
+        ("defer", literals, "\n defer { mode++ }\n " + choose, True),
+        ("iterator", literals, "\n if mode==3:\n  for s in [text]: return s\n " + choose, True),
+    ):
+        method = "V.pick(a,b,c str) str: " + body + "\n"
+        yield "selector_" + kind, record + method + f"f(v *V):\n v.put(v.pick({args}))\n", conflict
+    yield "selector_two", record + """V.pick(a,b str) str: if mode==0: a else: b
+f(v *V):
+ v.put(v.pick("a","b"))
+""", False
+    choice = record + """V.pick(a,b str) str: if mode==0: a else: b
+bump(v *V) uint { v.mode++; 1 }
+"""
+    yield "selector_sibling", choice + """use2(i uint,s str) uint: i+s.len
+f(v *V):
+ use2(bump(v),v.pick("a","b"))
+""", True
+    yield "selector_sibling_method", choice + """V.use2(s str,i uint): text=s
+f(v *V):
+ v.use2(v.pick("a","b"),bump(v))
+""", True
+    yield "selector_scalar_default", choice + """V.emit(s str,b bool=false): text=s
+f(v *V):
+ v.emit(v.pick("a","b"))
+""", False
+    yield "selector_default", record + """V.pick(a str,b str="b") str: if mode==0: a else: text
+f(v *V):
+ v.put(v.pick("a"))
+""", True
+    nested = record + """struct Root: slots V[2], text str
+Root.put(s str): text=s
+idx(v *Root) uint { v.text="x"; 0 }
+V.pick(a,b str) str: if mode==0: a else: b
+f(v *Root):
+"""
+    for depth in (0, 18):
+        ix = "idx(v)" + "+0" * depth
+        pos = 8 if depth == 0 else 2
+        yield f"selector_index_{depth}", nested + f' v.put(v.slots[{ix}].pick("a","b"))\n', (pos,)
+    yield "selector_operand", record + """V.pick(a,b str) str: if mode==0: a else: b
+bump(v *V) str:
+ v.mode++
+ "changed"
+f(v *V):
+ v.put(v.pick("a",bump(v)))
+""", (8,)
+
+
+def lookup_reads():
+    decl = """struct Item: tag str, n uint
+struct Table: rows Item[2],pos uint
+struct Scope: tab *Table, name str
+Table.find(i uint,n str) bool:
+ row=&rows[i]
+"""
+    method = """ row.tag==n
+"""
+    walk = """lookup(p *Scope,n str) uint:
+ i=2
+ while i>0:
+  i--
+  if p.tab.find(i,n): return i
+ 7
+f(p *Scope):
+ lookup(p,p.name)
+"""
+    for name, body, conflict in (
+        ("read", "", False),
+        ("store", " row.tag=n", True),
+        ("field", " row.n++", True),
+        ("self", " pos++", True),
+        ("index", " rows[i].tag=n", [("E130", 7, 2), ("E132", 15, 2)]),
+        ("defer", " defer { row.n++ }", True),
+        ("trust", " trust { _=row.n }", True),
+    ):
+        yield "pointer_method_" + name, decl + (body + "\n" if body else "") + method + walk, conflict
+    whole = decl + method + walk
+    for name, line, conflict in (
+        ("counter", "i-=1", False),
+        ("direct", "p.name=n", True),
+        ("indirect", "p.tab.pos++", True),
+        ("cleanup", "defer { p.tab.pos++ }", True),
+        ("retained", "p.tab.rows[i].tag=n", True),
+    ):
+        yield "lookup_loop_" + name, whole.replace("i--", line), conflict
+    yield "lookup_indirect", whole.replace(" lookup(p,p.name)", " op=lookup\n op(p,p.name)"), True
+
+    for kind, code, overlap in (("read", "i", False), ("write", "defer { pos++ }; i", True)):
+        mark = "Table.mark(i uint) uint { " + code + " }\n"
+        body = whole.replace("Table.find", mark + "Table.find").replace("&rows[i]", "&rows[self.mark(i)]")
+        yield "address_index_" + kind, body, overlap

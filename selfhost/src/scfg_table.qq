@@ -343,11 +343,15 @@ pkg read_pair(sm *Sema,fn_id,call,p,pg,r,rg uint) bool:
 // summary. Check the body before sharing a mutable pointer with a copy.
 _reads_only(sm *Sema,call,d uint,budget *uint) bool:
  ce=sm.ctx.exprs[call].a
- if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN: return false
+ if ce>=sm.einfo.len||!(sm.einfo[ce].rk in RK_FN,RK_METHOD): return false
  fid=sm.einfo[ce].r1
  if fid>=sm.fns.len: return false
  f=sm.fns[fid]
- if f.recv!=NO||f.has_trust||f.has_arena_trust||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
+ if sm.einfo[ce].rk==RK_METHOD:
+  e=sm.ctx.exprs[ce]
+  if f.recv>=sm.structs.len||e.kind!=EK_FIELD||!sm.is_ptr(sm.einfo[e.a].ty): return false
+ elif f.recv!=NO: return false
+ if is_close_fn(f)||f.has_trust||f.has_arena_trust||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
  if !is_scalar_ty(sm,f.ret)||f.par_n>=64||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
  // An owning parameter can run a close method on exit.
  for i..f.par_n:
@@ -394,7 +398,13 @@ _read_block(sm *Sema,s,n,d uint,budget *uint) bool:
   elif st.kind==SK_ASSIGN:
    ty=sm.einfo[st.c].ty
    if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT: return false
-   if is_move_ty(sm,ty)||is_owns_ty(sm,ty)||!read_expr(sm,st.c,d+1,budget): return false
+   value=ctx.exprs[st.c]
+   id=if value.kind==EK_ADDROF: value.a else: st.c
+   if is_move_ty(sm,ty)||is_owns_ty(sm,ty)||!read_expr(sm,id,d+1,budget): return false
+  elif st.kind==SK_INCDEC:
+   if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT||!is_scalar_ty(sm,sm.einfo[st.a].ty): return false
+  elif st.kind==SK_WHILE:
+   if st.flag||st.f!=0||!read_expr(sm,st.a,d+1,budget)||!_read_block(sm,st.b,st.c,d+1,budget): return false
   elif st.kind==SK_IF:
    if !_read_if(sm,st.a,d+1,budget): return false
   elif st.kind==SK_FOR_RANGE:
