@@ -151,7 +151,7 @@ pkg comment_end(s str,i uint) uint:
  n=s.len; ones=0x0101_0101_0101_0101; high=ones<<7
  while i<n:
   if n-i>=8:
-   w=str_scan.u64_at(s[i..i+8],0)
+   w=str_scan.u64_at(s,i)
    m=((w-32*ones)|((w&~high)+ones))&~w&high
    if m==0 { i+=8; continue }
    i+=ctz(m)>>3
@@ -166,7 +166,7 @@ pkg str_stop(s,classes str,i,quote,escape uint) uint:
  if n>=8:
   last=n-8
   while i<=last:
-   w=str_scan.u64_at(s[i..i+8],0)
+   w=str_scan.u64_at(s,i)
    m=((w-32*ones)|(w+ones)|((w^quote)-ones)|((w^escape)-ones))&(~w)&(ones<<7)
    if m!=0: return i+(ctz(m)>>3)
    i+=8
