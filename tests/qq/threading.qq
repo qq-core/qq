@@ -195,3 +195,13 @@ test "atomic std/log level is usable from worker threads without uses state":
  t=par.go_void(_worker_log,0)?
  _=t.join()
  log.set_level(log.DEBUG)
+
+test "a move closure can capture a shared channel cloned from a vector":
+ inboxes=vec.new<par.Shared<sync.Chan<uint>>>()
+ inboxes.push(par.shared(sync.chan<uint>(4)))
+ inbox=inboxes.ref(0).clone()
+ use sc=par.scope()
+ sc.spawn(move || { assert(inbox.as_ref().try_send(42)) }) !thread: trap()
+ sc.wait()
+ assert((inboxes.ref(0).as_ref().try_recv()??0)==42)
+ assert(inboxes.ref(0).strong_count()==1)

@@ -23,7 +23,7 @@ _capture_value(sm *Sema, ty uint, seen *Vec<uint>) bool uses alloc:
   elem = sm.vec_buf_elem(ty)
   if elem != NO: return _capture_value(sm, elem, seen)
   si = sm.structs[t.a]
-  if si.orig_n == 1 && (si.orig_name in "Shared", "SharedLock", "OneShot") && lambda.is_send_container(sm, ty):
+  if si.orig_n == 1 && (si.orig_name in "Shared", "SharedLock", "OneShot", "Chan") && lambda.is_send_container(sm, ty):
    return _capture_value(sm, sm.tids[si.orig_s], seen)
   for i..si.f_n:
    if !_capture_value(sm, sm.sfields[si.f_s + i].ty, seen): return false

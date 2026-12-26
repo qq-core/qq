@@ -165,6 +165,39 @@ bad() uint uses alloc:
  s="borrowed"
  f OwnedFn() uint=move || { s.len }
 """, "cannot capture borrowed"),
+    Case(
+        "owned_fn_channel_view_element", "temporal", "check", "err:E122",
+        """import std/sync
+probe() uses alloc sync:
+ ch=sync.chan<*uint>(4)
+ f=move || { ch.len_approx() }
+ _=f()
+""", must_contain=("cannot capture borrowed or arena-backed value 'ch'",),
+        allow_extra=("E134",), selfhost_strict=True,
+    ),
+    _check("channel_user_type", "E122", """struct Chan<T>: p ?*T
+probe() uses alloc:
+ ch=Chan<uint>{none}
+ f=move || { ch.p }
+ _=f()
+""", "cannot capture borrowed or arena-backed value 'ch'"),
+    _check("channel_consumed_capture", "E123", """import std/sync
+consume(ch sync.Chan<uint>) uint uses alloc sync: ch.len_approx()
+probe() uses alloc sync:
+ ch=sync.chan<uint>(4)
+ f=move || { consume(ch) }
+ _=f()
+""", "cannot move owning field out of struct"),
+    _check("channel_send_cleanup", "E134", """import std/par
+import std/sync
+mut seen=0
+struct Mark: n uint
+Mark.close() uses state: seen+=n
+probe() uses alloc sync state:
+ ch=sync.chan<Mark>(4)
+ t=par.spawn(move || { ch.len_approx() }) !thread: return
+ _=t.join()
+""", "has a 'close()' method with 'uses state'"),
     _check("capture_uninit", "E122", """import std/mem
 bad() uses alloc:
  slot=mem.uninit<OwnedFn() uint>()

@@ -95,7 +95,7 @@ pub(super) fn capture_value(types: &TypeArena, m: ModMeta<'_>, ty: TyId, seen: &
             if let Some((_, _, elem)) = vec_buf_elem_with(types, ty, |i| &m[i].name, |i| m[i].is_std) {
                 return capture_value(types, m, elem, seen);
             }
-            if let Some(("Shared" | "SharedLock" | "OneShot", [elem])) = send_container_args(types, m, ty) {
+            if let Some(("Shared" | "SharedLock" | "OneShot" | "Chan", [elem])) = send_container_args(types, m, ty) {
                 return capture_value(types, m, *elem, seen);
             }
             types.structs[s.0 as usize].fields.iter().all(|f| capture_value(types, m, f.ty, seen))
