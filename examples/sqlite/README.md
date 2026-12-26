@@ -2,7 +2,7 @@
 
 The demo creates `qq.sqlite`, commits two rows and rolls back an update when the next insert hits a duplicate key. It refuses to overwrite an existing file. The final query reads the same names as text and blobs, and the same amounts as integers and real numbers.
 
-Install a C compiler, `pkg-config` and SQLite's development files. From this directory in a Unix shell, build and run in a temporary directory. The demo files stay outside the package.
+Install Clang, `pkg-config` and SQLite's development files. From this directory in a Unix shell, build and run in a temporary directory. The demo files stay outside the package.
 
 ```sh
 work=$(mktemp -d)
