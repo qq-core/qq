@@ -30,7 +30,10 @@ Config._launch(argv const []str,phase str,iteration uint,elapsed *uint) int uses
  result=os.capture(argv) !limit {return _error(phase,"output exceeded 16 MiB per stream",iteration)} !exec {return _error(phase,"cannot run process",iteration)} !io {return _error(phase,"cannot capture output",iteration)}
  end=os.now_ns()
  if !result.ok():
-  if result.stderr.len>0: io.eprint(result.stderr.as_str())
+  if result.stderr.len>0:
+   stderr=result.stderr.as_str()
+   io.eprint(stderr)
+   if !as_json&&!str.ends_with(stderr,"\n"): io.eprintln("")
   message=if result.code<0: "process terminated by signal" else: "process failed"
   return _error(phase,message,iteration,result.code)
  if start==0||end<=start||end>0x7fff_ffff_ffff_ffff: return _error(phase,"monotonic clock unavailable",iteration)

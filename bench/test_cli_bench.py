@@ -84,10 +84,18 @@ def check(compiler: Path, root: Path) -> None:
     assert [json.loads(line) for line in log.read_text().splitlines()] == [sentinels] * 22
     log.unlink()
     for failure, phase, index in (("1", "warmup", 1), ("3", "run", 2)):
-        data = result(*cmd, failure, status=1)
-        assert (data["phase"], data["iteration"], data["exit_code"]) == (phase, index, 31)
+        proc = run("--json", *cmd, failure, status=1)
+        assert json.loads(proc.stdout) == {
+            "ok": False, "phase": phase, "iteration": index,
+            "err": "process failed", "exit_code": 31,
+        }
+        assert proc.stderr == b"stderr\0\xff", proc
         assert len(log.read_bytes().splitlines()) == int(failure)
         log.unlink()
+    failed_text = run("--warmup", "0", "--runs", "1", *cmd, "1", status=1)
+    assert not failed_text.stdout
+    assert failed_text.stderr == b"stderr\0\xff\nqq bench: run 1: process failed (31)\n", failed_text
+    log.unlink()
     text = run("--warmup", "0", "--runs", "1", *cmd, "0", "--json")
     assert b"warmup=0 runs=1 median=" in text.stdout and not text.stderr
     assert b"(nearest rank)" in text.stdout
