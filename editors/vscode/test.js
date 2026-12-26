@@ -208,6 +208,7 @@ _run() uint:
       assert.match(localCallback, /invoke\(func\(n uint\) uint \{\s+return n \+ 1/)
       assert.doesNotMatch(localCallback, /auto/)
     }
+    require('./reading/length.test')(read, preview, style)
     const localClosureResult = project(`_make() uint: 7
 _local():
  f = || { _make() }

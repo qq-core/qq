@@ -311,11 +311,11 @@ _insert_modules(use v *View,data *Buf,rows *Vec<uint>):
 
 _render(use v *View):
  with tree
- _modules(v)
+ _modules(v);view_length.collect(v)
  imp=0;mark=0;n=0;skip=0;old=0;owner=""
  for i..decls.len:
   if i<skip: continue
-  d=decls[i]
+  d=decls[i];current_fn=if d.kind==DK_FN: d.a else: NO
   if lang==PY:
    // Only nest consecutive methods of the immediately preceding record.
    if imp<imports.len&&imports[imp].line<=d.line||d.kind!=DK_FN||fndecls[d.a].recv!=owner: owner=""

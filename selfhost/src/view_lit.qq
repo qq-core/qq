@@ -99,10 +99,16 @@ record(use v *View,e Expr,outer uint) uses alloc:
     if !f.has_name: field_name=field.name
     if tys[e.a].kind==TE_NAMED: expected=field.ty
    elif mixed&&!f.has_name: field_name=view_names.generated(v,"qq_slot",i)
-  shorthand=lang==JS&&value.kind==EK_IDENT&&value.line==f.line&&value.col==f.col&&value.s!="self"&&!v.field(value.s)&&!view_names.js_reserved(value.s)&&(!mixed||value.s==field_name)
+  same=value.kind==EK_IDENT&&value.line==f.line&&value.col==f.col
+  shorthand=lang==JS&&same&&value.s!="self"&&(!mixed||value.s==field_name)
+  if shorthand: shorthand=!v.field(value.s)&&!view_names.js_reserved(value.s)
   if (f.has_name||mixed)&&!shorthand:
-   field_len=field_name.len;field_buf.clear();field_buf.push(field_name)
-   v.put(field_buf.as_str(),true)
+   field_len=field_name.len
+   if f.has_name&&!same: v.put(f.name,true)
+   else:
+    // Only a written key gets a site. A shorthand token belongs to its value.
+    field_buf.clear();field_buf.push(field_name)
+    if lang==PY: v.py_name(field_buf.as_str()) else: v.put(field_buf.as_str(),true)
    v.put(if lang==PY: "=" else: ": ");v.align(field_len,align)
   v.expr(f.val,expected=expected)
   if wide: v.put(",")

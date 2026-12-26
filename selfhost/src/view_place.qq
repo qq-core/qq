@@ -10,7 +10,7 @@ place(use v *View,id uint) uses alloc:
  if lang==PY&&e.kind==EK_IDENT:
   if has_name(py_captures.as_slice(),e.s): py_nonlocals.push(e.s)
   elif has_name(globals.as_slice(),e.s)&&!v.known(e.s)&&!v.field(e.s): py_writes.push(e.s)
- if e.kind==EK_FIELD&&e.s=="len"&&lang!=JS {v.expr(e.a,11);v.put(".len")}
+ if e.kind==EK_FIELD&&e.s=="len": view_length.write(v,e)
  elif lang!=GO&&e.kind==EK_DEREF {v.expr(e.a,11);v.put("[0]")}
  else: v.expr(id)
 

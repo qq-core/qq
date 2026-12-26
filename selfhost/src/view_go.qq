@@ -46,7 +46,7 @@ _string_constant(ctx const *Ctx,name str) bool:
  false
 
 // Use the declared type if available. Avoid evaluating either branch for type discovery.
-_infer(use v *View,id uint) bool:
+_infer(use v *View,id uint,start uint=0,count uint=0) bool:
  with tree
  e=exprs[id]
  if e.kind==EK_INT {v.put("uint");return true}
@@ -78,11 +78,11 @@ _infer(use v *View,id uint) bool:
   if t.kind in TE_SLICE,TE_ARRAY {v.ty(t.a);return true}
   if t.kind==TE_GENERIC&&t.s=="vec"&&t.s2=="Vec"&&t.b==1 {v.ty(ids[t.a]);return true}
  if e.kind==EK_BINARY&&e.a in BO_ADD,BO_SUB,BO_MUL:
-  if exprs[e.b].kind==EK_INT: return _infer(v,e.c)
-  if exprs[e.c].kind==EK_INT: return _infer(v,e.b)
+  if exprs[e.b].kind==EK_INT: return _infer(v,e.c,start,count)
+  if exprs[e.c].kind==EK_INT: return _infer(v,e.b,start,count)
  if e.kind==EK_STRUCT&&e.a!=NO {v.ty(e.a);return true}
  if e.kind==EK_CAST {v.ty(e.a);return true}
- if e.kind==EK_FIELD&&e.s=="len" {v.put("uint");return true}
+ if e.kind==EK_FIELD&&e.s=="len": return view_length.result(v,e,start,count)
  if e.kind==EK_FSTR {v.put("str.Buf");return true}
  if e.kind==EK_STR {v.put("str");return true}
  if predicate(e) {v.put("bool");return true}
@@ -91,16 +91,17 @@ _infer(use v *View,id uint) bool:
 pkg infer_block_value(use v *View,start,count,id uint) bool uses alloc:
  with tree
  e=exprs[id]
+ if e.kind==EK_FIELD: return _infer(v,id,start,count)
  if e.kind==EK_IDENT:
-  source=NO;declared=NO
+  source=NO;declared=NO;before=0
   for i..count:
    st=stmts[ids[start+i]]
    if st.kind==SK_ASSIGN&&exprs[st.a].kind==EK_IDENT&&exprs[st.a].s==e.s:
-    source=st.c;declared=NO
+    source=st.c;declared=NO;before=i
    elif st.kind==SK_DECL&&st.s==e.s:
-    source=st.b;declared=st.a
+    source=st.b;declared=st.a;before=i
   if declared!=NO {v.ty(declared);return true}
-  if source!=NO: return _infer(v,source)
+  if source!=NO: return _infer(v,source,start,before)
  if e.kind==EK_BINARY&&e.a in BO_ADD,BO_SUB,BO_MUL:
   if exprs[e.c].kind==EK_INT: return infer_block_value(v,start,count,e.b)
   if exprs[e.b].kind==EK_INT: return infer_block_value(v,start,count,e.c)

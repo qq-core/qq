@@ -53,6 +53,15 @@ local(use v *View,tokens const *Vec<tok.Tok>,name str) str uses alloc mem:
   i++;key=pool.join_u(&tree.sp,name,i)
  name
 
+// A type parameter can shadow a record or an explicitly imported type.
+pkg type_parameter(use v *View,name str) bool:
+ with tree
+ if current_fn>=fndecls.len: return false
+ f=fndecls[current_fn]
+ for i..f.tp_n: if strs[f.tp_s+i]==name: return true
+ for i..f.rtp_n: if strs[f.rtp_s+i]==name: return true
+ false
+
 // Implicit fields require a local declaration, never a guess about an import.
 record(ctx const *Ctx,ty uint) str:
  if ty>=ctx.tys.len: return ""

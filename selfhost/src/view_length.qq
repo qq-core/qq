@@ -1,0 +1,78 @@
+/// A declared len field can hold any type. Only a collection has a computed length.
+import ast.*
+import view_expr.*
+
+pkg struct Member: owner,ty uint
+
+pkg collect(use v *View) uses alloc:
+ with tree
+ for i..decls.len:
+  d=decls[i]
+  if d.kind!=DK_STRUCT: continue
+  for j..d.d:
+   f=fields[d.c+j]
+   if f.name=="len" {lengths.push(Member{i f.ty});break}
+
+_field(use v *View,owner str,t TyExpr) uint:
+ with tree
+ for slot in lengths:
+  d=decls[slot.owner]
+  if d.name!=owner: continue
+  ty=tys[slot.ty]
+  if t.kind==TE_GENERIC&&ty.kind==TE_NAMED:
+   for i..d.b: if strs[d.a+i]==ty.s: return if i<t.b: ids[t.a+i] else: NO
+  return slot.ty
+ NO-1
+
+// During Go return inference the statements have not yet populated the local bindings.
+_prior(use v *View,name str,start,count uint) uint:
+ with tree
+ key=name;value=NO
+ for j..count:
+  st=stmts[ids[start+count-1-j]]
+  if st.kind==SK_DECL&&st.s==key:
+   if st.a!=0&&st.a!=NO: return st.a
+   if st.b==NO: return NO
+   value=st.b
+  elif st.kind==SK_ASSIGN&&st.b==AO_SET&&exprs[st.a].kind==EK_IDENT&&exprs[st.a].s==key: value=st.c
+  else: continue
+  if exprs[value].kind!=EK_IDENT: break
+  key=exprs[value].s
+ view_names.expr_type(v,value)
+
+pkg resolve(use v *View,e Expr,start uint=0,count uint=0) uint:
+ with tree
+ if lengths.len==0: return NO-1
+ base=exprs[e.a]
+ if base.kind==EK_IDENT&&base.s=="self"&&receiver.len>0: return _field(v,receiver,TyExpr{})
+ ty=if count>0&&base.kind==EK_IDENT: _prior(v,base.s,start,count) else: NO
+ if ty==NO:
+  if base.kind==EK_FIELD&&base.s=="len": ty=resolve(v,base,start,count)
+  else: ty=view_names.expr_type(v,e.a)
+ if ty==NO&&base.kind==EK_IDENT&&!v.known(base.s):
+  for d in decls: if d.kind in DK_GLOBAL,DK_CONST&&d.name==base.s {ty=d.ty;break}
+ if ty==NO&&base.kind==EK_FIELD&&exprs[base.a].kind==EK_IDENT&&exprs[base.a].s=="self":
+  for d in decls if d.kind==DK_STRUCT&&d.name==receiver:
+   for i..d.d: if fields[d.c+i].name==base.s {ty=fields[d.c+i].ty;break}
+ if ty>=tys.len: return NO-1
+ t=tys[ty]
+ if t.kind==TE_PTR: t=tys[t.a]
+ if t.kind==TE_NAMED:
+  if !view_names.type_parameter(v,t.s): return _field(v,t.s,t)
+ elif t.kind==TE_GENERIC&&t.s.len==0: return _field(v,t.s2,t)
+ NO-1
+
+pkg result(use v *View,e Expr,start uint=0,count uint=0) bool uses alloc:
+ ty=resolve(v,e,start,count)
+ if ty==NO: return false
+ if ty==NO-1: v.put("uint")
+ else {mark=sites.len;v.ty(ty);sites.truncate(mark)}
+ true
+
+// A writable member is a field even when the receiver comes from another module.
+pkg write(use v *View,e Expr) uses alloc:
+ v.expr(e.a,11);v.put(".");v.put(e.s,true)
+
+pkg render(use v *View,e Expr) uses alloc:
+ if lang==JS {v.expr(e.a,11);v.put(".length");return}
+ v.put(e.s);v.put("(");v.expr(e.a);v.put(")")

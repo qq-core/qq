@@ -30,8 +30,8 @@ struct View:
  raw,go_fallible,optional_result,go_errors,go_errors_imported,in_test bool
  comments Vec<uint>
  else_at Vec<uint>
- writes Vec<uint>
- tests,block_start,js_start,return_ty,go_expected,py_suffix,go_prefix uint
+ writes Vec<uint>,lengths Vec<view_length.Member>
+ current_fn,tests,block_start,js_start,return_ty,go_expected,py_suffix,go_prefix uint
  names Vec<Binding>
  globals,py_writes,py_nonlocals,py_captures,source_names Vec<str>
  receiver,fields_of,go_err,go_result,js_err,go_error_pkg,place_slot,place_rhs,variant_ns str
@@ -183,8 +183,8 @@ const _LITERAL=1;const _UINT=2;const _INT=3;const _FLOAT=4
 View.bound_type(e Expr) uint:
  if e.kind in EK_CAST,EK_STRUCT: return e.a
  if lang==PY&&e.kind==EK_UNARY&&e.a==UO_NEG&&tree.exprs[e.b].kind==EK_INT: return NO-2
- if (e.kind==EK_FIELD&&e.s=="len")||e.kind==EK_INT: return NO-1
- NO
+ if e.kind==EK_FIELD&&e.s=="len": return view_length.resolve(self,e)
+ if e.kind==EK_INT: NO-1 else: NO
 
 View._numeric(id uint) uint:
  if id>=NO-2: return if id==NO: 0 elif id==NO-1: _UINT else: _INT
@@ -208,7 +208,7 @@ View._num_kind(id uint) uint:
  if e.kind==EK_CALL&&exprs[e.a].kind==EK_IDENT&&!known(exprs[e.a].s):
   for f in fndecls:
    if f.name==exprs[e.a].s&&f.recv.len==0&&f.tp_n==0&&f.ret!=NO: return _numeric(f.ret)
- if e.kind==EK_FIELD&&e.s=="len": return _UINT
+ if e.kind==EK_FIELD&&e.s=="len": return _numeric(bound_type(e))
  if e.kind==EK_IDENT||e.kind==EK_FIELD:
   recv=receiver
   if e.kind==EK_FIELD:
@@ -429,9 +429,9 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
  elif k==EK_FIELD:
   if exprs[e.a].kind==EK_IDENT: qualify(exprs[e.a].s,true)
   if e.s.len>1&&e.s[0]=='_'&&str.is_digit(e.s[1])&&suggest.name_start(tree,e)==none {expr(e.a,11);put("[");put(e.s[1..]);put("]")}
-  elif e.s=="len"&&lang!=JS {put("len(");expr(e.a);put(")")}
+  elif e.s=="len"&&bound_type(e)==NO-1: view_length.render(self,e)
   elif lang==GO: view_go.selector(self,e)
-  else {expr(e.a,11);put(".");put(if e.s=="len": "length" else: e.s,true)}
+  else {expr(e.a,11);put(".");put(e.s,true)}
  elif k==EK_INDEX&&!e.flag:
   expr(e.a,11);put("[");expr(e.b,0,lang==GO);put("]")
  elif k==EK_SLICE:
