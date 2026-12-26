@@ -395,6 +395,12 @@ _index_comments(use v *View,tokens const *Vec<tok.Tok>) uses alloc:
   while i<tokens.len&&tokens[i].start<hi:
    t=tokens[i];i++
    if t.kind==tok.TK_ELSE: alt=t.line
+   elif t.kind==tok.TK_TRUST: view_trust.start(v,tokens,i-1)
+   elif t.kind in tok.TK_LBRACK,tok.TK_QLBRACK: view_array.start(v,tokens,i-1)
+   elif t.kind==tok.TK_RBRACK&&array_ends.active>0: array_ends.finish(t.line)
+   elif trust_ends.active>0:
+    if t.kind==tok.TK_LBRACE: trust_ends.depth++
+    elif t.kind==tok.TK_RBRACE: trust_ends.finish(t.line)
    // A later declaration must not reuse an earlier result temporary.
    if t.kind==tok.TK_IDENT:
     name=src[t.start..t.start+t.len]

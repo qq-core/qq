@@ -18,6 +18,7 @@ struct View:
  sites Vec<Site>
  src str
  idx sigs.LineIdx
+ trust_ends,array_ends view_layout.Closings
  out Buf
  lines Vec<uint>
  hints Vec<view_layout.Hint>
@@ -432,8 +433,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
   elif e.s=="len"&&bound_type(e)==NO-1: view_length.render(self,e)
   elif lang==GO: view_go.selector(self,e)
   else {expr(e.a,11);put(".");put(e.s,true)}
- elif k==EK_INDEX&&!e.flag:
-  expr(e.a,11);put("[");expr(e.b,0,lang==GO);put("]")
+ elif k==EK_INDEX: view_array.index(self,e)
  elif k==EK_SLICE:
   if lang==JS:
    put("view(");expr(e.a)
@@ -488,12 +488,8 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
   else {helper("propagate");expr(e.a);put(")")}
  elif k==EK_CATCH: _recover(e)
  elif k==EK_COALESCE: view_optional.value(self,e.a,e.b,outer,expected)
- elif k==EK_TRUST:
-  inner=view_trust.inline_value(tree,e,in_test)
-  if inner==NO: view_trust.expression(self,e)
-  else {put(if e.flag: "trust_arena(" else: "trust(");expr(inner);put(")")}
+ elif k==EK_TRUST: view_trust.value(self,e)
  elif k==EK_DOTIDENT: view_names.variant(self,e.s,expected)
- elif k==EK_INDEX&&e.flag {helper("get_optional");expr(e.a);put(", ");expr(e.b);put(")")}
  elif k==EK_FSTR:
   saved=in_string;in_string=true
   view_format.render(self,e);in_string=saved

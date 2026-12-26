@@ -63,6 +63,69 @@ test "map references yield pairs":
   loop(maps, 'kv in m.items()', 'kv of m.entries()', 'kv := range m.iter()')
   loop(maps, 'a, b in n.items()', '[a, b] of n.entries()', 'a, b := range n')
 
+  if (style === 3) {
+    const table = 'const LOW uint[_] = [10, 20, 30]\n'
+    const view = read(table, style)
+    const ty = view.sites.filter(s => s.start === table.indexOf('uint'))
+    assert.equal(ty.length, 1, view.text)
+    assert.equal(ty[0].at, view.text.indexOf('uint'), view.text)
+  }
+  const grid = `_pick(index uint) uint:
+ [
+  [0x10,0x20], // top ]
+  [
+   0x30,0x40, // bottom
+  ],
+ ][index][0]
+`
+  const table = read(grid, style)
+  assert.match(table.text, /48, 64, +(?:#|\/\/) bottom\n/)
+  assert.match(table.text, /[\]}]\[index\]\[0\]/)
+  for (const token of ['0x10', '0x20', '0x30', '0x40', 'index']) {
+    const start = grid.lastIndexOf(token)
+    const site = table.sites.find(s => s.start === start)
+    assert.equal(site?.value, token === 'index' ? token : String(Number(token)))
+    const row = table.text.slice(0, site.at).split('\n').length - 1
+    assert.equal(table.lines[row], grid.slice(0, start).split('\n').length)
+  }
+
+  const contract = read('_pick(i uint) uint req [\n 1,2,\n 3,4,\n][0]==1:\n i\n', style)
+  const parts = contract.text.split('\n')
+  for (const n of [2, 3, 4]) {
+    const line = parts[contract.lines.indexOf(n)]
+    assert.ok(line?.trim().startsWith(style === 1 ? '# ' : '// '), contract.text)
+  }
+
+  const trustedContract = read('_pick(i uint) uint req trust {\n i<2\n}:\n i\n', style)
+  assert.ok(!trustedContract.paused && !trustedContract.mixed, trustedContract.text)
+  const operand = trustedContract.sites.find(site => site.value === 'i' && site.start > 20)
+  assert.equal(trustedContract.lines[trustedContract.text.slice(0, operand.at).split('\n').length - 1], 2)
+  for (const n of [2, 3]) {
+    const line = trustedContract.text.split('\n')[trustedContract.lines.indexOf(n)]
+    assert.ok(line?.trim().startsWith(style === 1 ? '# ' : '// '), trustedContract.text)
+  }
+
+  const lookup = `_at(xs []uint,i uint) uint:
+ a uint[1][1]=[
+  [xs?[
+   i
+  ]??42],
+ ]
+ a[0][
+  0
+ ]+1
+`
+  const subscript = read(lookup, style)
+  assert.ok(!subscript.paused && !subscript.mixed, subscript.text)
+  for (const [row, value] of [[4, 'i'], [5, '42'], [8, '0'], [9, '1']]) {
+    const pos = lookup.split('\n', row - 1).join('\n').length + 1
+    assert.ok(subscript.sites.some(s => s.start === lookup.indexOf(value, pos)), subscript.text)
+  }
+  for (const site of subscript.sites) {
+    const row = subscript.text.slice(0, site.at).split('\n').length - 1
+    assert.equal(subscript.lines[row], lookup.slice(0, site.start).split('\n').length, subscript.text)
+  }
+
   const contextual = project(`_vec() Vec<uint> uses alloc: [1,2]
 _first(xs Vec<uint>) uint uses alloc: xs[0]
 _values() Vec<uint>!empty: fail empty

@@ -47,17 +47,20 @@ array(use v *View,e Expr,expected uint=NO) uses alloc:
  while expected<tys.len&&tys[expected].kind==TE_OPT: expected=tys[expected].a
  if expected<tys.len&&(tys[expected].kind==TE_ARRAY||view_names.go_vector(tree,expected)):
   elem=if tys[expected].kind==TE_ARRAY: tys[expected].a else: ids[tys[expected].a]
- if lang==GO&&elem!=NO {v.ty(expected);v.put("{")}
+ if lang==GO&&elem!=NO:
+  // Only the initializer carries an inferred-size array's element type.
+  // A fixed size repeats an existing annotation on the declaration.
+  mark=sites.len;v.ty(expected)
+  if tys[expected].kind==TE_ARRAY&&tys[expected].s!="_": sites.truncate(mark)
+  v.put("{")
  elif lang==GO: v.put(if e.b>0&&exprs[ids[e.a]].kind==EK_INT: "[...]uint{" else: "[...]auto{")
  else: v.put("[")
- wide=lang==PY&&e.b>0&&exprs[ids[e.a+e.b-1]].line>e.line
- if wide: depth++
- else {v.hint(if e.b>0&&exprs[ids[e.a]].kind==EK_INT: view_layout.VALUES else: view_layout.ARGS)}
- for i..e.b:
-  if wide {v.before(exprs[ids[e.a+i]].line);v.line(seen)} elif i>0: v.comma()
-  v.expr(ids[e.a+i],expected=elem)
-  if wide: v.put(",")
- if wide {depth--;v.line(seen)} else: v.hint(view_layout.END)
+ if !view_array.rows(v,e,elem):
+  v.hint(if e.b>0&&exprs[ids[e.a]].kind==EK_INT: view_layout.VALUES else: view_layout.ARGS)
+  for i..e.b:
+   if i>0: v.comma()
+   v.expr(ids[e.a+i],expected=elem)
+  v.hint(view_layout.END)
  v.put(if lang==GO: "}" else: "]")
 
 record(use v *View,e Expr,outer uint) uses alloc:

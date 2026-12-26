@@ -1,0 +1,63 @@
+/// Keep array elements together on the source rows that own them.
+import ast.*
+import view_expr.*
+
+pkg start(use v *View,tokens const *Vec<tok.Tok>,at uint) uses alloc:
+ t=tokens[at]
+ // Skip common types and indexes like [] and [i]. Their brackets still
+ // count toward the depth of a surrounding array.
+ short=at+1<tokens.len&&tokens[at+1].kind==tok.TK_RBRACK&&tokens[at+1].line==t.line
+ if !short&&at+2<tokens.len&&!(tokens[at+1].kind in tok.TK_LBRACK,tok.TK_QLBRACK):
+  short=tokens[at+2].kind==tok.TK_RBRACK&&tokens[at+2].line==t.line
+ if !short:
+  next=at+1
+  while next<tokens.len&&tokens[next].kind<=tok.TK_DOC: next++
+  // An index shares its base's position. Its first operand identifies
+  // the enclosing bracket, even after another subscript on the same row.
+  array_ends.open(t.start,t.line,if next<tokens.len: tokens[next].start else: src.len)
+ if array_ends.active>0: array_ends.depth++
+
+pkg rows(use v *View,e Expr,elem uint) bool uses alloc:
+ if in_string||reordered||e.line==0||e.line>idx.offs.len||e.col==0: return false
+ close=array_ends.row(idx.offs[e.line-1]+e.col-1)
+ if close==NO||close<=seen: return false
+ prefix=view_layout.comment(v)
+ depth++
+ compact=false
+ for i..e.b:
+  id=tree.ids[e.a+i];item=tree.exprs[id]
+  simple=item.kind in EK_INT,EK_IDENT,EK_STR,EK_BOOL,EK_FLOAT,EK_NONE
+  if compact&&simple&&item.line==seen {v.hint(view_layout.CELL);v.put(" ")}
+  else:
+   v.before(item.line);v.line(seen)
+   v.put(prefix)
+  v.expr(id,expected=elem);v.put(",")
+  compact=simple
+ v.before(close)
+ view_layout.flush(v)
+ depth--;v.line(seen)
+ v.put(prefix)
+ true
+
+pkg index(use v *View,e Expr) uses alloc:
+ if e.flag {v.helper("get_optional");v.expr(e.a);v.put(",")}
+ else {v.expr(e.a,11);v.put("[")}
+ item=tree.exprs[e.b]
+ close=NO
+ continued=item.line>seen||seen>0&&comments[seen-1]!=NO
+ if continued&&!in_string&&!reordered&&item.line>0&&item.line<=idx.offs.len&&item.col>0:
+  close=array_ends.row(idx.offs[item.line-1]+item.col-1,true)
+ if close==NO||close<=seen:
+  if e.flag: v.put(" ")
+  v.expr(e.b,0,lang==GO&&!e.flag)
+ else:
+  prefix=view_layout.comment(v)
+  split=item.line>seen
+  if split {depth++;v.before(item.line);v.line(seen);v.put(prefix)}
+  elif e.flag: v.put(" ")
+  v.expr(e.b,0,lang==GO&&!e.flag)
+  if lang==GO||e.flag: v.put(",")
+  v.before(close)
+  if split: depth--
+  v.line(seen);v.put(prefix)
+ v.put(if e.flag: ")" else: "]")

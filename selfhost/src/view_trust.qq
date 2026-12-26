@@ -50,6 +50,20 @@ pkg inline_value(ctx const *Ctx,e Expr,in_test bool) uint:
  if k==EK_CATCH||(!in_test&&k==EK_TRY): return NO
  st.a
 
+pkg start(use v *View,tokens const *Vec<tok.Tok>,at uint) uses alloc:
+ i=at+1
+ if i<tokens.len&&tokens[i].kind==tok.TK_IDENT&&tokens[i].text=="arena": i++
+ if i<tokens.len&&tokens[i].kind==tok.TK_LBRACE: trust_ends.open(tokens[at].start,tokens[at].line)
+
+// Interpolation stays inside its surrounding string.
+pkg rows(use v *View,e Expr) (uint,uint):
+ if in_string||e.line==0||e.line>idx.offs.len||e.col==0: return (NO,NO)
+ row=tree.stmts[tree.ids[e.a]].line
+ close=trust_ends.row(idx.offs[e.line-1]+e.col-1)
+ if row<=e.line||row<=seen: row=NO
+ if (row==NO&&close==NO)||close<=seen: return (NO,NO)
+ (row,close)
+
 _Scope.block(start,count,loops uint) bool:
  for i..count:
   st=ctx.stmts[ctx.ids[start+i]]
@@ -182,3 +196,17 @@ expression(use v *View,e Expr) uses alloc:
   v.put("(() =>");v.begin()
   view_block.render(v,e.a,e.b,true)
   v.end_block();v.put(")())")
+
+pkg value(use v *View,e Expr) uses alloc:
+ inner=inline_value(tree,e,in_test)
+ if inner==NO: return expression(v,e)
+ v.put(if e.flag: "trust_arena(" else: "trust(")
+ row,close=rows(v,e)
+ if row==NO&&close==NO {v.expr(inner);v.put(")");return}
+ prefix=view_layout.comment(v)
+ if row!=NO {depth++;v.before(row);v.line(row);v.put(prefix)}
+ v.expr(inner)
+ if lang!=PY: v.put(",")
+ if close==NO: v.gap(0) else: v.before(close)
+ if row!=NO: depth--
+ v.line(seen);v.put(prefix);v.put(")")

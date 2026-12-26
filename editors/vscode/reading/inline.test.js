@@ -1,7 +1,31 @@
 const assert = require('node:assert/strict')
 
-// The same file can use the prelude Vec or a wildcard import with by-value callbacks.
 module.exports = function checkInline(read, preview, style) {
+  const scoped = `probe(base,extra,bias uint) uint:
+ value=trust { // header
+  // operand
+  trust { base+1 // inside }
+  }+extra // middle
+ }+bias // tail
+ value
+`
+  const { sites: tokens, ...rows } = read(scoped, style)
+  assert.ok(!rows.paused && !rows.mixed, rows.text)
+  assert.deepEqual(preview(scoped, style), rows)
+  const lines = rows.text.split('\n')
+  for (const [i, marker] of ['header', 'operand', 'inside', 'middle', 'tail'].entries()) {
+    const row = lines.findIndex(line => line.includes(marker))
+    assert.equal(rows.lines[row], i + 2, rows.text)
+  }
+  for (const name of ['base', 'extra', 'bias', 'value']) {
+    const token = tokens.find(t => t.start === scoped.lastIndexOf(name))
+    assert.equal(token?.value, name)
+    const row = rows.text.slice(0, token.at).split('\n').length - 1
+    assert.equal(rows.lines[row], scoped.slice(0, token.start).split('\n').length, rows.text)
+  }
+  assert.ok(lines.some(line => line.includes(style === 1 ? 'base + 1  # inside' : 'base + 1, // inside')), rows.text)
+
+  // The same file can use the prelude Vec or a wildcard import with by-value callbacks.
   const fragment = '|a, b| str.cmp(a.name, b.name)'
   const source = `import other.*
 struct Item: name str

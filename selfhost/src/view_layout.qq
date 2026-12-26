@@ -8,6 +8,7 @@ const CONDITION=3
 const END=4
 const COMMA=5
 const LOGIC=6
+const CELL=7
 
 struct Hint: at,kind,link uint
 struct Cut: at,skip,level uint,pre,post str
@@ -74,9 +75,17 @@ flush(use v *View) uses alloc:
  if str.starts_with(body,"//")||str.starts_with(body,"#") {hints.clear();return}
  indent=v.style("    ","  ","\t");unit=if lang==JS: 2 else: 4
  level=(row.len-body.len)/indent.len;first=out.len-body.len
- _match(v)
  cuts=vec.new<Cut>()
- _plan(hints.as_slice(),0,hints.len,first,out.len,level,unit,width,lang,&cuts)
+ if hints[0].kind==CELL:
+  // Split a row of simple array values at their rendered widths.
+  for i..hints.len:
+   next=if i+1<hints.len: hints[i+1].at else: out.len
+   if next-first+level*unit<=width: continue
+   cuts.push(Cut{at=hints[i].at skip=1 level=level})
+   first=hints[i].at+1
+ else:
+  _match(v)
+  _plan(hints.as_slice(),0,hints.len,first,out.len,level,unit,width,lang,&cuts)
  hints.clear()
  if cuts.len==0: return
  temp=Buf{};pos=row_start;delta=0;i=sites.len
@@ -91,6 +100,40 @@ flush(use v *View) uses alloc:
  while i<sites.len {sites[i].view+=delta;i++}
  temp.push(out.as_str()[pos..])
  out.truncate(row_start);out.push(temp.as_str())
+
+// Continuations of a contract or a default must stay inside the note.
+pkg comment(use v *View) str:
+ body=str.trim_left(out.as_str()[row_start..])
+ if str.starts_with(body,"#"): return "# "
+ if str.starts_with(body,"//"): return "// "
+ ""
+
+// Index only delimiters that cross source rows. The parent link keeps
+// nested entries in opening order without rescanning their contents.
+struct _Close: start,row,level,outer,operand uint
+pkg struct Closings: ends Vec<_Close>,active,depth uint
+
+pkg Closings.open(start,line uint,operand uint=0) uses alloc:
+ ends.push(_Close{start line depth active operand})
+ active=ends.len
+
+pkg Closings.finish(line uint):
+ depth--
+ i=active-1
+ if ends[i].level!=depth: return
+ active=ends[i].outer
+ if ends[i].row==line: ends.truncate(i)
+ else: ends[i].row=line
+
+pkg Closings.row(start uint,operand bool=false) uint:
+ lo=0;hi=ends.len
+ while lo<hi:
+  i=(lo+hi)/2
+  pos=if operand: ends[i].operand else: ends[i].start
+  if pos<start: lo=i+1
+  elif pos>start: hi=i
+  else: return ends[i].row
+ NO
 
 // Seek from the previous site, including when a reading reorders its arguments.
 pkg locate(tokens const *Vec<tok.Tok>,start,lo uint) uint:
