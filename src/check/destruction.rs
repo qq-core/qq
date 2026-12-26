@@ -4,6 +4,7 @@ use super::fx::FxSet;
 use super::safety_sum::SafetySummaries;
 use super::safety_state::{ClosedPath, SCtx, State, VarId, paths_overlap};
 use super::*;
+mod bindings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cleanup { Trivial, Needed, Call(FnId), Unbound, Limit }
@@ -270,8 +271,7 @@ impl Checker<'_> {
         let view = init.filter(|&e| matches!(arena.get_expr(e).0, Expr::Slice { .. })
             || matches!(arena.get_expr(e).0, Expr::Ident(_)) && self.is_ty(e, |t| matches!(t, Ty::Bytes | Ty::Slice { .. })));
         let range = view.and_then(|e| self.slice_arg(arena, sc, st, e, true));
-        let guard = init.filter(|&e| matches!(arena.get_expr(e).0, Expr::Call { .. }))
-            .and_then(|e| self.guard_receiver(sc, e));
+        let guard = init.and_then(|e| self.guard_binding(arena, sc, st, e));
         // A loop reuses the declaration ID even when the input proof no longer holds.
         if !sc.auto.string_records.is_empty() && let Some(&v) = sc.decl_vids.get(&key) { sc.forget_string_record(v); }
         let strings = init.is_some_and(|e| self.string_record_init(arena, sum, sc, st, e));
@@ -283,7 +283,8 @@ impl Checker<'_> {
         if view.is_some() { st.split_facts.forget(v); }
         if let Some(r) = range { sc.remember_split(st, v, sc.splits.depth_of(v), r); }
         if let Some(root) = root { sc.auto.pointees.insert(v, root); }
-        if let Some(g) = guard && !sc.auto.guard_views.contains(&(v, g)) { sc.auto.guard_views.push((v, g)); }
+        if !sc.auto.guard_views.is_empty() { sc.auto.guard_views.retain(|&(p, g)| p != v && g != v); }
+        if let Some(g) = guard { sc.auto.guard_views.push((v, g)); }
         v
     }
 

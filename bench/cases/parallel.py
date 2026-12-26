@@ -285,6 +285,18 @@ run() uint uses alloc sync panic state:
     _check("guard_write", _GUARD + "*p=99\n g.get()"),
     _check("guard_push", _GUARD_BUF + 'g.as_mut().push("ready")\n _=g.as_mut().as_str()'),
     _check("guard_named_push", _GUARD_BUF + 'p=g.as_mut()\n p.push("ready")\n _=p.as_str()'),
+    _check("guard_pointer_alias", _GUARD_BUF + 'p=g.as_mut()\n q=p\n q.push("ready")\n _=q.len'),
+    _check("guard_field_reborrow", """import std/str
+struct Data: b str.Buf
+main() uses alloc sync:
+ l=par.shared_lock(Data{b=str.buf_from("hi")})
+ g=l.lock()
+ p=&g.as_mut().b
+ q=&*p
+ q.push("!")
+ assert(q.as_str()=="hi!")"""),
+    _stale_guard("alias_close", _GUARD + "q=p\n *q=7\n g.close()\n *q", "q"),
+    _stale_guard("alias_view", _GUARD_BUF + 'p=g.as_mut()\n q=p\n old=p.as_str()\n q.push("!")\n _=old.len', "old"),
     _check("guard_vec_push", """import std/vec
 append(sl *par.SharedLock<vec.Vec<uint>>) uses alloc sync panic:
  g=sl.lock()

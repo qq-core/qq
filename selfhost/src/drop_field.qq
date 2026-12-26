@@ -148,6 +148,37 @@ _root(sc *SCtx, target uint) uint:
   if t.kind!=K_ARRAY && !_inline(sm,base.ty): return NO
  NO
 
+// A new pointer can inherit the guard without changing its borrow edges.
+// Addresses of inline fields stop at the first pointer in the projection.
+_bind_guard(sc *SCtx, st *State, lid, id uint) uses alloc:
+ sm=sc.sm
+ if sc.dl.guard_ptrs.len>0: safety_pointee.forget_guard(sc,lid)
+ if sc.in_trust || sc.defer_base!=0 || sm.einfo[id].ty==NO || !sm.is_ptr(sm.einfo[id].ty): return
+ while true:
+  e=sm.ctx.exprs[id]
+  if e.kind==EK_CALL { safety_pointee.bind_guard(sc,lid,id); return }
+  if e.kind==EK_IDENT && sm.einfo[id].rk==RK_LOCAL:
+   v=sm.einfo[id].r1
+   for i..sc.dl.guard_ptrs.len:
+    pair=sc.dl.guard_ptrs[i]
+    if pair.ptr!=v: continue
+    for b in st.borrows:
+     if b.src==v && b.own==pair.owner:
+      sc.dl.proof_uses++
+      sc.dl.guard_ptrs.push(safety_pointee.GuardPtr{lid pair.owner})
+      return
+    return
+   return
+  if e.kind==EK_CAST && sm.einfo[e.b].ty==sm.einfo[id].ty { id=e.b; continue }
+  if e.kind!=EK_ADDROF: return
+  place=e.a
+  while true:
+   p=sm.ctx.exprs[place]
+   if p.kind==EK_DEREF { id=p.a; break }
+   if p.kind!=EK_FIELD || sm.einfo[place].rk!=RK_FIELD: return
+   if sm.einfo[p.a].ty!=NO && sm.is_ptr(sm.einfo[p.a].ty) { id=p.a; break }
+   place=p.a
+
 bind_addr(sc *SCtx, st *State, lid, eid uint) uses alloc mem:
  e=sc.sm.ctx.exprs[eid]
  if e.kind==EK_SLICE: safety_split.bind(sc,st,lid,eid)
@@ -155,7 +186,7 @@ bind_addr(sc *SCtx, st *State, lid, eid uint) uses alloc mem:
   ty=sc.sm.einfo[eid].ty
   if ty!=NO && (sc.sm.tys[ty].kind in K_SLICE,K_BYTES): safety_split.bind(sc,st,lid,eid)
  if e.kind==EK_STRUCT: safety_projection.bind_slot(sc,lid,eid)
- if e.kind==EK_CALL: safety_pointee.bind_guard(sc,lid,eid)
+ _bind_guard(sc,st,lid,eid)
  if e.kind in EK_STRUCT,EK_CALL,EK_IF: safety_cursor.bind_record(sc,st,lid,eid)
  if e.kind!=EK_ADDROF: return
  v=if sc.sum.is_owning_expr(sc.sm,e.a): _root(sc,e.a) else: safety_projection.descriptor_local(sc,e.a)
