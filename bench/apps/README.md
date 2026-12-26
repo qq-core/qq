@@ -61,7 +61,7 @@ python3 -B bench/apps/data/run.py check --qq "$QQ_BIN"
 python3 -B bench/apps/rg/run.py check --qq "$QQ_BIN"
 ```
 
-With Python 3.11+, zlib, GNU gzip and Clang, check gzip on a generated input. The runner checks the length and SHA-256 of every decoded output. Omit `--runs 1` for three rounds. See the [pilot](gzip/PILOT.md) for measurements.
+With Python 3.11+, zlib, GNU gzip and Clang, check gzip on a generated input. The runner checks the length and SHA-256 of every decoded output. Use `--runs 3` for the [pilot](gzip/PILOT.md) round count.
 
 ```sh
 python3 -B bench/apps/gzip/run.py --qq-bin "$QQ_BIN" --runs 1
