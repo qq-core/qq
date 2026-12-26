@@ -175,6 +175,59 @@ test "Valid uncompressed SRV targets remain compression pointer sources":
  msg = dns.decode(w.as_str())?
  assert(msg.answers[1].name_str() == "s")
 
+test "RFC 2163 PX names remain compression pointer sources":
+ w=bytes.writer()
+ w.u16_be(0x1234);w.u16_be(0x8180);w.u16_be(1);w.u16_be(3);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_PX);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(17);w.u16_be(10)
+ map822=w.len();w.str("\x05first\x00")
+ mapx400=w.len();w.str("\x06second\x00")
+ first_owner=w.len()
+ w.u16_be(0xc000|map822);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ second_owner=w.len()
+ w.u16_be(0xc000|mapx400);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x05060708)
+ msg=dns.decode(w.as_str())?
+ assert(msg.answers.len==3&&msg.answers[1].name_str()=="first"&&msg.answers[2].name_str()=="second")
+ target=str.buf_new()
+ end=dns.decode_name(w.as_str(),first_owner,&target)?
+ assert(end==first_owner+2&&target.as_str()=="first")
+ target.clear()
+ end=dns.decode_name(w.as_str(),second_owner,&target)?
+ assert(end==second_owner+2&&target.as_str()=="second")
+ target.close()
+
+test "PX second field can decode its compressed first-field name standalone":
+ w=bytes.writer()
+ w.u16_be(0x1234);w.u16_be(0x8180);w.u16_be(1);w.u16_be(2);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_PX);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(11);w.u16_be(10)
+ first=w.len();w.str("\x05first\x00")
+ second=w.len();w.u16_be(0xc000|first)
+ w.u16_be(0xc000|second);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ msg=dns.decode(w.as_str())?
+ assert(msg.answers.len==2&&msg.answers[1].name_str()=="first")
+ target=str.buf_new()
+ end=dns.decode_name(w.as_str(),second,&target)?
+ assert(end==second+2&&target.as_str()=="first")
+ target.clear()
+ end=dns.decode_name(w.as_str(),second+2,&target)?
+ assert(end==second+4&&target.as_str()=="first")
+ target.close()
+
+test "DNS PX RDATA requires two bounded domain names":
+ assert(_bad_known_rdata(dns.TYPE_PX,"\x00\x0a\x05first\x00"))
+ assert(_bad_known_rdata(dns.TYPE_PX,"\x00\x0a\x00\x00\x00"))
+
+test "DNS preserves non-IN PX RDATA as opaque bytes":
+ opaque="\xff"
+ msg=dns.Message{}
+ msg.add_answer(dns.record("node.test",dns.TYPE_PX,3,60,opaque))
+ wire=dns.encode_message(&msg)?
+ decoded=dns.decode(wire)?
+ px=decoded.answer(0) else trap()
+ assert(px.rclass==3&&px.rtype==dns.TYPE_PX&&px.rdata_bytes()==opaque)
+
 test "DNS rejects malformed A and AAAA RDATA lengths":
  for typ in [dns.TYPE_A,dns.TYPE_AAAA]:
   good = if typ == dns.TYPE_A: 4 else: 16

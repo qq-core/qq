@@ -15,6 +15,7 @@ const TYPE_SOA uint=6
 const TYPE_PTR uint=12
 const TYPE_MX uint=15
 const TYPE_TXT uint=16
+const TYPE_PX uint=26
 const TYPE_AAAA uint=28
 const TYPE_SRV uint=33
 const TYPE_DNAME uint=39
@@ -221,8 +222,9 @@ _decode_rrs(pkt const []byte,off *uint,cnt uint,out *Vec<Record>,names *dns_name
   if rtype in TYPE_A,TYPE_AAAA:
    if rclass==CLASS_IN&&rdlen!=(if rtype==TYPE_A: 4 else: 16): fail bad_dns
   elif rtype==TYPE_OPT: _take_opt(&allow_opt,name.as_str(),pkt[p..p+rdlen] as str) else bad_dns
+  elif rtype==TYPE_PX&&rclass==CLASS_IN: names.validate_rdata(pkt,rtype,p,rdlen)?
   elif rtype in 2,3,4,5,6,7,8,9,12,14,15,16,33,39: names.validate_rdata(pkt,rtype,p,rdlen)?
-  else: names.mark_rdata(pkt,rtype,p,rdlen,pkt.len)
+  else: names.mark_rdata(pkt,rtype,rclass,p,rdlen,pkt.len)
   rdata=str.buf_from(pkt[p..p+rdlen] as str)
   out.push(Record{=name rtype rclass ttl rdata rdata_off=p})
   *off=p+rdlen

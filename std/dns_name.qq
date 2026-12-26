@@ -5,6 +5,7 @@ import std/bytes: read_u16_be
 import std/str
 import std/vec
 
+const CLASS_IN uint=1
 const MAX_NAME_LEN uint=255
 const MAX_LABEL_LEN uint=63
 const MAX_JUMPS uint=64
@@ -158,10 +159,10 @@ Names._clear_range(pkt const []byte,off,end uint):
   if b>=0xc0||b==0: break
   cur+=1+b
 
-pkg Names.mark_rdata(pkt const []byte,rtype,p,rdlen,limit uint) uses alloc:
+pkg Names.mark_rdata(pkt const []byte,rtype,rclass,p,rdlen,limit uint) uses alloc:
  if p>=limit||p>=0x4000||rdlen>pkt.len-p: return
  rd_end=p+rdlen
- if rd_end>limit&&rtype!=6&&rtype!=14: return
+ if rd_end>limit&&rtype!=6&&rtype!=14&&rtype!=26: return
  if rtype in 2,3,4,5,7,8,9,12:
   end=_walk(pkt,p,rd_end,none,false) !bad_dns: return
   if end==rd_end: _commit_range(pkt,p,end)
@@ -183,6 +184,13 @@ pkg Names.mark_rdata(pkt const []byte,rtype,p,rdlen,limit uint) uses alloc:
  elif rtype==15&&rdlen>=3:
   end=_walk(pkt,p+2,rd_end,none,false) !bad_dns: return
   if end==rd_end: _commit_range(pkt,p+2,end)
+ elif rtype==26&&rclass==CLASS_IN&&rdlen>=4:
+  first=_walk(pkt,p+2,rd_end,none,false) !bad_dns: return
+  if rd_end>limit&&first!=limit: return
+  _commit_range(pkt,p+2,first)
+  second=_walk(pkt,first,rd_end,none,false) !bad_dns {_clear_range(pkt,p+2,first);return}
+  if second!=rd_end: _clear_range(pkt,p+2,first)
+  elif rd_end<=limit: _commit_range(pkt,first,second)
  elif rtype==33&&rdlen>=7:
   end=_walk(pkt,p+6,rd_end,none,false,false) !bad_dns: return
   if end==rd_end: _commit_range(pkt,p+6,end)
@@ -199,6 +207,10 @@ pkg Names.validate_rdata(pkt const []byte,rtype,p,rdlen uint)!bad_dns uses alloc
  elif rtype==15:
   rdlen>=3 else bad_dns
   _walk(pkt,p+2,end)?==end else bad_dns
+ elif rtype==26:
+  rdlen>=4 else bad_dns
+  first=_walk(pkt,p+2,end,none)?
+  _walk(pkt,first,end,none)?==end else bad_dns
  elif rtype==33:
   rdlen>=7 else bad_dns
   _walk(pkt,p+6,end,none,true,false)?==end else bad_dns
@@ -240,8 +252,9 @@ Names._scan(pkt const []byte,limit uint) uses alloc:
   p=_walk(pkt,off,limit) !bad_dns: return
   if p > pkt.len||pkt.len - p < 10: return
   rtype=read_u16_be(pkt,p)
+  rclass=read_u16_be(pkt,p+2)
   rdlen=read_u16_be(pkt,p+8)
   p+=10
   if rdlen > pkt.len - p: return
-  mark_rdata(pkt,rtype,p,rdlen,limit)
+  mark_rdata(pkt,rtype,rclass,p,rdlen,limit)
   off=p+rdlen
