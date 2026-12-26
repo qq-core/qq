@@ -80,11 +80,11 @@ impl Checker<'_> {
         let (hints, result) = match hint.map(|t| self.types.get(t)) {
             Some(Ty::Closure { params, ret, .. }) => {
                 let result = (*ret != self.types.void && *ret != self.types.error && *ret != NO_TY).then_some(*ret);
-                (params.clone(), result)
+                (Some(params.clone()), result)
             }
-            _ => (Vec::new(), None),
+            _ => (None, None),
         };
-        let Some(ptys) = self.lambda_param_types(arena, ctx, params, &hints) else { return self.types.error };
+        let Some(ptys) = self.lambda_param_types(arena, ctx, params, hints.as_deref()) else { return self.types.error };
         let mut names = FxSet::default();
         for (p, &ty) in params.iter().zip(&ptys) {
             if p.name == "self" {

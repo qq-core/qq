@@ -68,14 +68,18 @@ impl Checker<'_> {
         self.instantiate_fn(arena, tmi, &name, &resolved, span, ctx.report)
     }
 
-    pub(super) fn lambda_param_types(&mut self, arena: &Arena, ctx: &FnCtx, params: &[LambdaParam], exp_params: &[TyId]) -> Option<Vec<TyId>> {
+    pub(super) fn lambda_param_types(&mut self, arena: &Arena, ctx: &FnCtx, params: &[LambdaParam], exp_params: Option<&[TyId]>) -> Option<Vec<TyId>> {
         let mut ptys = Vec::with_capacity(params.len());
-        let mut missing = false;
+        let (mut missing, mut report_arity) = (false, true);
         for (i, lp) in params.iter().enumerate() {
             let pt = if let Some(te) = &lp.ty {
                 self.resolve_type_ctx(arena, ctx, te, lp.span)
-            } else if let Some(&et) = exp_params.get(i).filter(|&&t| t != NO_TY && t != self.types.error) {
+            } else if let Some(&et) = exp_params.and_then(|ps| ps.get(i)).filter(|&&t| t != NO_TY && t != self.types.error) {
                 et
+            } else if ctx.report && let Some(want) = exp_params.map(|ps| ps.len()).filter(|&n| i >= n) {
+                missing = true;
+                if std::mem::take(&mut report_arity) { self.diags.error("E116", lp.span, format!("wrong number of closure parameters. Expected {want}, found {}", params.len())); }
+                self.types.error
             } else {
                 missing = true;
                 if ctx.report { self.diags.error("E116", lp.span, format!("cannot infer type for lambda parameter '{}'; add a type annotation", lp.name)); }
@@ -88,12 +92,12 @@ impl Checker<'_> {
 
     pub(super) fn check_lambda(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, params: &[LambdaParam], body: &[StmtId], expected: Option<TyId>) -> TyId {
         let span = arena.get_expr(id).1;
-        let (exp_params, exp_ret, exp_clos, exp_fnptr): (Vec<TyId>, Option<TyId>, Option<Effects>, bool) = match expected.map(|t| self.types.get(self.types.unwrap_opts(t)).clone()) {
-            Some(Ty::FnPtr { params: ep, ret: er }) => (ep, (er != NO_TY && er != self.types.error).then_some(er), None, true),
-            Some(Ty::Closure { params: ep, ret: er, effects }) => (ep, (er != NO_TY && er != self.types.error).then_some(er), Some(effects), false),
-            _ => (Vec::new(), None, None, false),
+        let (exp_params, exp_ret, exp_clos, exp_fnptr) = match expected.map(|t| self.types.get(self.types.unwrap_opts(t)).clone()) {
+            Some(Ty::FnPtr { params: ep, ret: er }) => (Some(ep), (er != NO_TY && er != self.types.error).then_some(er), None, true),
+            Some(Ty::Closure { params: ep, ret: er, effects }) => (Some(ep), (er != NO_TY && er != self.types.error).then_some(er), Some(effects), false),
+            _ => (None, None, None, false),
         };
-        let Some(ptys) = self.lambda_param_types(arena, ctx, params, &exp_params) else { return self.types.error };
+        let Some(ptys) = self.lambda_param_types(arena, ctx, params, exp_params.as_deref()) else { return self.types.error };
         if !exp_fnptr {
             let caps = self.find_lambda_captures(arena, ctx, params, body, false);
             if exp_clos.is_some() || !caps.is_empty() {

@@ -191,13 +191,19 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
   et = sm.tys[sm.unwrap_opts(hint)]
   if et.kind == K_FNPTR { ep_s = et.a; ep_n = et.b; is_fp_exp = true; if et.c != NO && et.c != T_ERR { er = et.c } }
   elif et.kind == K_CLOSURE { ep_s = et.a; ep_n = et.b; has_clos = true; ee = clos_eff(et); rt0 = clos_ret(et); if rt0 != NO && rt0 != T_ERR { er = rt0 } }
- ptys = vec.with_cap<uint>(ex.b); missing = false
+ ptys = vec.with_cap<uint>(ex.b); missing = false; report_arity = true
  for i..ex.b:
   lp = sm.ctx.lam_params[ex.a + i]; pt = T_ERR
   if lp.ty != NO:
    pt = mono.resolve_ty(sm, fc.module, lp.ty, fc.sub_s, fc.sub_n, ex.file, lp.line, lp.col, fc.report)
   elif i < ep_n && sm.tids[ep_s + i] != NO && sm.tids[ep_s + i] != T_ERR:
    pt = sm.tids[ep_s + i]
+  elif fc.report && (has_clos || is_fp_exp) && i >= ep_n:
+   missing = true
+   if report_arity:
+    msg = f"wrong number of closure parameters. Expected {ep_n}, found {ex.b}"
+    err_code(sm.ctx, "E116", ex.file, lp.line, lp.col, sm.ctx.sp.take(&msg))
+    report_arity = false
   else:
    missing = true
    if fc.report: err_code(sm.ctx, "E116", ex.file, lp.line, lp.col, pool.join3(&sm.ctx.sp, "cannot infer type for lambda parameter '", lp.name, "'; add a type annotation"))

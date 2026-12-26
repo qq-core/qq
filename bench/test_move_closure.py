@@ -28,6 +28,30 @@ main() uint uses alloc:
     ("scoped_callback", "E116", "expected 'Fn(*uint)', got 'owned closure'", """test "scoped and owned callbacks":
  f Fn(*uint)=move |x *uint| { *x+=1 }
 """),
+    ("scoped_extra_argument", "E116", "Expected 1, found 2", """take(f Fn(uint) uint) uint: f(2)
+main() uint: take(|x, extra| x)
+"""),
+    ("scoped_extra_initializer", "E116", "Expected 1, found 2", """main() uint:
+ f Fn(uint) uint=|x, extra| x
+ f(2)
+"""),
+    ("pointer_extra_parameter", "E116", "Expected 0, found 1", """take(f fn() uint) uint: f()
+main() uint: take(|extra| 3)
+"""),
+    ("owned_extra_argument", "E116", "Expected 1, found 2", """take(f OwnedFn(uint) uint) uint uses alloc: f(2)
+main() uint uses alloc: take(move |x, extra| { x })
+"""),
+    ("owned_extra_initializer", "E116", "Expected 1, found 3", """main() uint uses alloc:
+ f OwnedFn(uint) uint=move |x, extra, spare| { x }
+ f(2)
+"""),
+    ("untyped_without_context", "E116", "add a type annotation", """main() uint:
+ f=|x| x
+ f(2)
+"""),
+    ("annotated_extra_parameter", "E116", "got 'Fn(uint, uint) uint'", """take(f Fn(uint) uint) uint: f(2)
+main() uint: take(|x, extra uint| x)
+"""),
     ("void", "E116", "must have a value type", 'test "void": f=move |p void| { 1 }\n'),
     ("return_capture", "E122", "returned value refers to local", """bad() *uint:
  n=0
