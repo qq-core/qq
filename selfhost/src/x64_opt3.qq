@@ -95,6 +95,10 @@ try_emit_store_combine(g *XGen, s, idx, n uint) uint uses alloc mem:
  if !ok { w = 4; ok, b0, is_be, min_d, all_el = _match_store_run(g, s, idx, n, 4) }
  if !ok: return 0
  if b0.bkind == K_ARRAY && g.loc_off[b0.br1] > 0x7fff0000: return 0
+ // Keep dynamic stack-array indices on the scalar checked path. The verifier
+ // tracks the index bound directly there, while this fused path checks only
+ // the widened end expression and cannot retain the wrap proof for a stack write.
+ if b0.bkind == K_ARRAY && b0.ilid != NO: return 0
  need_chk = !g.unchecked && b0.bkind != K_PTR && !all_el
  if need_chk && b0.bkind == K_ARRAY && b0.ilid == NO && min_d + w <= b0.alen: need_chk = false
  ir = NO
