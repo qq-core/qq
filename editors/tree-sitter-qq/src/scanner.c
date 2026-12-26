@@ -7,7 +7,7 @@
 enum Token { INDENT, DEDENT, NEWLINE, BRACED_BLOCK_START, SEMICOLON_ELIF,
     CAST_TYPE_ARGUMENTS_START, GENERIC_TYPE_ARGUMENTS_START,
     IN_SEPARATOR, HARD_BRACED_BLOCK_START, MATCH_COLON_BLOCK_START,
-    MATCH_ARROW_BLOCK_START, IF_BRACED_BLOCK_START, CATCH_HEAD };
+    MATCH_ARROW_BLOCK_START, IF_BRACED_BLOCK_START, CATCH_HEAD, GROUPED_IF_HEAD };
 enum { MAX_LAYOUT_DEPTH = TREE_SITTER_SERIALIZATION_BUFFER_SIZE / sizeof(uint16_t) };
 typedef struct {
     uint16_t col[MAX_LAYOUT_DEPTH];
@@ -349,6 +349,7 @@ static bool ident_continue(int c) {
 }
 
 bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid) {
+    if (valid[GROUPED_IF_HEAD] && !valid[NEWLINE]) return grouped_if_head(l);
     Layout *s = p;
     bool spaced = false;
     if (valid[HARD_BRACED_BLOCK_START] || valid[MATCH_ARROW_BLOCK_START] ||

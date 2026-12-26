@@ -1,0 +1,127 @@
+==================
+Conditional branch lines in parentheses preserve the enclosing suite
+==================
+choose(a,b,c bool) uint:
+ if a:
+  result = (if b:
+   1
+   elif c: 2
+   else: 3)
+  if c:
+   result
+  else:
+   4
+ else:
+  5
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier))
+      (parameter
+        (identifier))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (if_expression
+        (identifier)
+        (block
+          (assignment
+            (identifier)
+            (parenthesized_expression
+              (if_expression
+                (identifier)
+                (block
+                  (integer))
+                (elif_clause
+                  (identifier)
+                  (block
+                    (integer)))
+                (else_clause
+                  (block
+                    (integer))))))
+          (if_expression
+            (identifier)
+            (block
+              (identifier))
+            (else_clause
+              (block
+                (integer)))))
+        (else_clause
+          (block
+            (integer)))))))
+
+==================
+Conditional branch lines in the first tuple field
+==================
+pair(a,b bool) (uint,uint):
+ (if a:
+  1
+  elif b: 2
+  else:
+   3,4)
+
+inline(a bool) (uint,uint):
+ (if a: 1 else: 2,3)
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (tuple_type
+      (named_type
+        (identifier))
+      (named_type
+        (identifier)))
+    (block
+      (tuple
+        (if_expression
+          (identifier)
+          (block
+            (integer))
+          (elif_clause
+            (identifier)
+            (block
+              (integer)))
+          (else_clause
+            (block
+              (integer))))
+        (integer))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (tuple_type
+      (named_type
+        (identifier))
+      (named_type
+        (identifier)))
+    (block
+      (tuple
+        (if_expression
+          (identifier)
+          (block
+            (integer))
+          (else_clause
+            (block
+              (integer))))
+        (integer)))))

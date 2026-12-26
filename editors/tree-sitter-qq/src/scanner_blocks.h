@@ -272,5 +272,34 @@ static bool if_braced_block_start(TSLexer *l, TSSymbol symbol) {
     return true;
 }
 
+// A grouped first branch can start on the line after its condition.
+static bool grouped_if_head(TSLexer *l) {
+    while (l->lookahead == ' ' || l->lookahead == '\t' ||
+           l->lookahead == '\r' || l->lookahead == '\n') l->advance(l, true);
+    if (!take(l, 'i') || !take(l, 'f') || ident_continue(l->lookahead)) return false;
+    l->mark_end(l);
+    unsigned nested = 0;
+    while (l->lookahead && l->lookahead != '\r' && l->lookahead != '\n') {
+        int c = l->lookahead;
+        if (c == ':' && !nested) {
+            step(l);
+            if (take(l, '=')) continue;
+            spaces(l);
+            if (l->lookahead == '/' && !skip_line_comment(l)) return false;
+            if (l->lookahead != '\r' && l->lookahead != '\n') return false;
+            l->result_symbol = GROUPED_IF_HEAD;
+            return true;
+        }
+        if (c == '/' && skip_line_comment(l)) return false;
+        if (c == '(' || c == '[' || c == '{') ++nested;
+        if (c == ')' || c == ']' || c == '}') {
+            if (!nested) return false;
+            --nested;
+        }
+        if (c == '"' || c == '\'') skip_quoted(l);
+        else if (c != '/') step(l);
+    }
+    return false;
+}
 
 #endif
