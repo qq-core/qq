@@ -1,11 +1,12 @@
 /// Standard library listings and lexical search with optional session reuse.
 import ast.*; import cli_aux.*; import pool.*; import sigs.*
+import cli_find_term: Term,search_term
 
 const LIMIT=20
 struct Hit: score,line uint, mod,name,sig,errs str
 
-// Keep one qualified spelling. Its middle slice includes any method receiver.
-struct Row: line,mod_n,leaf_n uint, full,sig,docs,errs str, prefixes uint
+// Keep one qualified spelling. A zero function-name length marks a non-callable declaration.
+struct Row: line,mod_n,fn_leaf_n uint,full,sig,docs,errs str,prefixes uint
 struct Index: files Vec<File>, rows Vec<Row>, wp Pool
 pkg struct ErrAliases: names map.StrMap, slots map.U64Map, decls,starts,lens,tags,mod_starts Vec<uint>
 
@@ -193,9 +194,16 @@ _abbr(q str) str:
  if str.eq_ignore_ascii(q,"destination"): return "dst"
  ""
 
-_score(terms const *Vec<str>,mod,leaf,name,full,sig,docs str) uint:
+_score(terms const *Vec<Term>,mod,leaf,name,full,sig,docs str,callable bool) uint:
  score=0; weak=false
- for q in *terms:
+ for t in *terms:
+  q=t.text
+  if t.call:
+   if !callable||(t.member&&name.len==leaf.len): return 0
+   short_match=!t.qualified&&(str.eq_ignore_ascii(leaf,q)||str.eq_ignore_ascii(name,q))
+   if !short_match&&!str.eq_ignore_ascii(full,q): return 0
+   score+=if full==q||(short_match&&(leaf==q||name==q)): 12 else: 11
+   continue
   if str.eq_ignore_ascii(leaf,q)||str.eq_ignore_ascii(name,q)||str.eq_ignore_ascii(full,q):
    score+=if leaf==q||name==q||full==q: 12 else: 11
   elif _prefix(name,q): score+=6
@@ -218,11 +226,11 @@ _score(terms const *Vec<str>,mod,leaf,name,full,sig,docs str) uint:
  if weak: score else: score+12*terms.len
 
 // Strict insertion keeps equal scores in module and source order.
-_offer(r Row,terms const *Vec<str>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool) uses alloc:
+_offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool) uses alloc:
  mod=r.full[..r.mod_n]
  name=r.full[r.mod_n+1..]
- leaf=name[name.len-r.leaf_n..]
- score=_score(terms,mod,leaf,name,r.full,r.sig,r.docs)
+ leaf=if r.fn_leaf_n==0: name else: name[name.len-r.fn_leaf_n..]
+ score=_score(terms,mod,leaf,name,r.full,r.sig,r.docs,r.fn_leaf_n!=0)
  if score==0: return
  *total=*total+1
  if limit!=NO && hits.len==limit && hits[limit-1].score>=score: return
@@ -231,44 +239,50 @@ _offer(r Row,terms const *Vec<str>,hits *Vec<Hit>,total *uint,limit uint,sp *Poo
  while j>0&&hits[j-1].score<score { hits[j]=hits[j-1]; j-- }
  hits[j]=Hit{score r.line sp.dup(mod) sp.dup(name) sp.dup(r.sig) sp.dup(r.errs)}
 
-Index.search_to(terms const *Vec<str>,sp *Pool,as_json bool,out *Buf,show_all bool=false) bool uses alloc:
+Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,show_all bool=false) bool uses alloc:
  hits=vec.new<Hit>(); total=0; limit=if show_all: NO else: LIMIT
  needed=0
- for q in *terms:
+ for t in *terms:
+  q=t.text
   if q.len<2: continue
   // Only require the pair when every accepted spelling shares it.
-  a=_abbr(q)
+  a=if t.call: "" else: _abbr(q)
   if a.len==0 || (a.len>=2 && str.eq_ignore_ascii(q[..2],a[..2])): needed|=_pair(q[0],q[1])
  for i..rows.len:
   if (rows[i].prefixes&needed)==needed: _offer(rows[i],terms,&hits,&total,limit,sp)
  render(&hits,total,as_json,out)
  hits.len>0
 
-Index.search(terms const *Vec<str>,sp *Pool,out *Buf) uses alloc:
+Index.search(terms const *Vec<Term>,sp *Pool,out *Buf) uses alloc:
  _=search_to(terms,sp,true,out)
 
-Index.collect(ctx *Ctx,mid uint,li *LineIdx,comments *doc_comments.Index,terms const *Vec<str>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool,as_json,keep bool) uses alloc mem io:
+Index.collect(ctx *Ctx,mid uint,li *LineIdx,comments *doc_comments.Index,
+ terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool,as_json,keep bool) uses alloc mem io:
  m=ctx.mods[mid]; src=ctx.files[m.file].src
  sig=str.buf_new(); docs=str.buf_new(); errs=str.buf_new()
  need_errs=as_json||keep
  use aliases=if need_errs: resolve_err_aliases(ctx,m) else: empty_err_aliases()
  for i..m.decl_n:
-  dl=ctx.decls[m.decl_s+i]; name=dl.name
+  dl=ctx.decls[m.decl_s+i];name=dl.name;fn_leaf_n=0
   sig.clear(); errs.clear()
   if dl.kind==DK_FN:
    f=ctx.fndecls[dl.a]
    if !doc.pub_fn(ctx,m,f): continue
    name=if f.recv.len==0: f.name else: join3(&ctx.sp,f.recv,".",f.name)
+   fn_leaf_n=f.name.len
    doc.fmt_ast_fn_to(ctx,f,&sig)
    if need_errs: push_ast_errs_json(ctx,&aliases,f,&errs)
   elif dl.kind==DK_TEST || !doc.pub_decl(dl) || !doc.fmt_ast_decl_to(ctx,dl,true,&sig): continue
   docs.clear(); _=doc.emit_doc_above(src,li,comments,dl.line,dl.col,&docs)
   full=join3(&ctx.sp,m.name,".",name)
+  ss=sig.as_str()
+  ds=docs.as_str()
+  es=errs.as_str()
   // Parser scratch and the signature buffers are reused before the next request.
   if keep:
-   mask=_prefixes(full)|_prefixes(sig.as_str())|_prefixes(docs.as_str())
-   rows.push(Row{dl.line m.name.len dl.name.len wp.dup(full) wp.dup(sig.as_str()) wp.dup(docs.as_str()) wp.dup(errs.as_str()) mask})
-  else: _offer(Row{dl.line m.name.len dl.name.len full sig.as_str() docs.as_str() errs.as_str()},terms,hits,total,limit,sp)
+   mask=_prefixes(full)|_prefixes(ss)|_prefixes(ds)
+   rows.push(Row{dl.line m.name.len fn_leaf_n wp.dup(full) wp.dup(ss) wp.dup(ds) wp.dup(es) mask})
+  else: _offer(Row{dl.line m.name.len fn_leaf_n full ss ds es},terms,hits,total,limit,sp)
 
 render(hits const *Vec<Hit>,total uint,json bool,sb *Buf) uses alloc:
  if json: sb.push_byte('[')
@@ -287,7 +301,8 @@ render(hits const *Vec<Hit>,total uint,json bool,sb *Buf) uses alloc:
   sb.push(f"... (+{total-hits.len} more of {total}, use --all or narrow query)\n")
 
 // Both commands stream the same public declarations. Only serve keeps an SDK snapshot.
-Index.scan(paths,terms const *Vec<str>,sp *Pool,sb *Buf,as_json,keep bool,load_only bool=false,show_all bool=false,hit_count ?*uint=none) (str,str) uses io alloc mem:
+Index.scan(paths const *Vec<str>,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json,keep bool,
+ load_only bool=false,show_all bool=false,hit_count ?*uint=none) (str,str) uses io alloc mem:
  finding=load_only || terms.len!=0; hits=vec.new<Hit>(); total=0; cnt=0
  limit=if show_all: NO else: LIMIT
  use li=LineIdx{}
@@ -334,13 +349,7 @@ Index.scan(paths,terms const *Vec<str>,sp *Pool,sb *Buf,as_json,keep bool,load_o
  elif as_json: sb.push_byte(']')
  ("","")
 
-// Normalize import paths before scoring. Keep batch labels intact and bare "std/" searchable.
-pkg search_term(s str) str:
- if s.len>4 && s[3]=='/' && str.is_alpha(s[4]) && str.eq_ignore_ascii(s[..3],"std"):
-  return str.strip_suffix(s[4..],".qq")
- s
-
-_push_words(s str,out *Vec<str>) uses alloc:
+_push_words(s str,out *Vec<Term>) uses alloc:
  pos=0
  while pos<s.len:
   if str.is_space(s[pos]) { pos++; continue }
@@ -350,7 +359,7 @@ _push_words(s str,out *Vec<str>) uses alloc:
 
 _render_batch(idx *Index,queries const *Vec<str>,sp *Pool,as_json,show_all bool,sb *Buf) uses alloc:
  if as_json: sb.push_byte('[')
- use qt=vec.new<str>()
+ use qt=vec.new<Term>()
  for i..queries.len:
   q=queries[i]; qt.clear(); _push_words(q,&qt)
   if as_json:
@@ -388,7 +397,7 @@ _dedup_queries(qs *Vec<str>) uses alloc:
 
 /// Runs single or batched `qq find` queries in one std scan.
 scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n uint) int uses io alloc mem:
- use queries=vec.new<str>(); use all_terms=vec.new<str>()
+ use queries=vec.new<str>();use all_terms=vec.new<Term>()
  multi_hint=false; spaced_args=0
  for a in *raw_args:
   q=str.trim(a)
@@ -410,7 +419,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
   if !as_json&&count==0&&raw_args.len==1: cli_sdk_hint.from_search((*raw_args)[0],&paths)
   return 0
  // Multi-arg or comma-separated batch: parse std once and score all queries.
- use no_terms=vec.new<str>()
+ use no_terms=vec.new<Term>()
  name,err=idx.scan(&paths,&no_terms,sp,&sb,as_json,true,true)
  if err.len>0: return query_error(name,err,as_json)
  if multi_hint && queries.len>1:
@@ -424,7 +433,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
    _dedup_queries(&queries)
    if queries.len>1:
     // Fall back to independent per-query hits only when at least two queries match.
-    use probe=str.buf_new(); use qt=vec.new<str>(); matched=0
+    use probe=str.buf_new();use qt=vec.new<Term>();matched=0
     for q in queries:
      qt.clear(); _push_words(q,&qt); probe.clear()
      if idx.search_to(&qt,sp,true,&probe): matched++
@@ -466,10 +475,10 @@ cmd_std(st, n uint) int uses io alloc mem:
   if !parse_files_only(&ctx, &fv): return 1
   use out = std_view.format_std_modules(&ctx, as_json, show_all)
   io.print(out.as_str()); return 0
- use terms=vec.new<str>()
+ use terms=vec.new<Term>()
  scan_std(&sp,sdir,as_json,&terms)
 
-scan_std(sp *Pool,sdir str,as_json bool,terms const *Vec<str>) int uses io alloc mem:
+scan_std(sp *Pool,sdir str,as_json bool,terms const *Vec<Term>) int uses io alloc mem:
  paths=modules(sp,sdir) !_:
   if terms.len>0: return query_error(sdir,"qq find: cannot list directory",as_json)
   return query_error("std","qq std: cannot read std/",as_json)

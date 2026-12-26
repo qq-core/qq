@@ -8,36 +8,11 @@ import tempfile
 from functools import partial
 from pathlib import Path
 
+from find_words import check_calls, check_words
 from query_session import same, session
 from seed_fixture import seed_copy
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def check_words(exe, wd):
-    sdk = wd / "words"
-    sdk.mkdir()
-    (sdk / "packet.qq").write_text("""/// Read a raw stream.
-raw() uint: 0
-/// Read a packet stream.
-read() uint: 1
-struct Buf: n uint
-send(src str, dst *Buf) uint: src.len
-destination() uint: 0
-other(outcome str) str: outcome
-""")
-    (sdk / "packet_io.qq").write_text("/// Stream 雪 with packet_io.write.\nwrite(out *uint) uint: *out\n")
-
-    with session(exe, wd, std=sdk) as query:
-        def names(terms):
-            return [r["name"] for r in same(query, "find " + terms)["out"]]
-
-        assert names("packet stream") == ["read", "write", "raw"]
-        assert names("std/packet_io.qq write") == names("STD/packet_io.write") == ["write"]
-        assert names("iO 雪") == ["write"]
-        assert names("destination") == ["destination", "send", "write"]
-        assert names("SOURCE destination buffer") == ["send"]
-        assert names("destination missing") == []
 
 
 def check_contracts(run, qqc, qq=None, expected_stderr=b""):
@@ -159,7 +134,8 @@ def check(qq, qqc, wd):
 
     forward = seed_copy(wd, qqc, forward_to=qq) if qqc else qq
     check_contracts(run, qqc, qq)
-    check_words(forward, wd)  # Forwarded serve and fresh find must agree.
+    check_words(forward, wd)
+    check_calls(forward, wd)
     # Reverse creation order, plus private names, private receivers and test bodies.
     for name in ("z", "a"):
         (wd / f"{name}.qq").write_text(r"""struct Box: _pad byte, size uint

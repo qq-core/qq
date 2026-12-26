@@ -1,0 +1,21 @@
+// Recognize a written call as a symbol query without an arity constraint.
+pkg struct Term: text str,call,member,qualified bool
+
+_call_name(s str,member bool) bool:
+ start=true
+ for b in s:
+  if start&&!str.is_alpha(b): return false
+  if b=='.'&&!member: start=true
+  elif str.is_alnum(b): start=false
+  else: return false
+ !start
+
+pkg search_term(s str) Term:
+ qualified=s.len>4&&s[3]=='/'&&str.is_alpha(s[4])&&str.eq_ignore_ascii(s[..3],"std")
+ q=if qualified: str.strip_suffix(s[4..],".qq") else: s
+ if str.ends_with(q,"()"):
+  name=q[..q.len-2]
+  member=name.len>0&&name[0]=='.'
+  if member: name=name[1..]
+  if _call_name(name,member): return Term{name true member qualified}
+ Term{text=q}

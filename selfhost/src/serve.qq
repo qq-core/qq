@@ -1,5 +1,6 @@
 /// Persistent, read-only project queries. One command and one JSON reply per line.
 import ast.*; import cli_aux.*
+import cli_find_term: Term,search_term
 import serve_watch: VerifyPool, Watch, VERIFY_BYTES, WATCH_SAME, WATCH_RELOAD, files_same
 
 _MAX_LINE=4096
@@ -143,7 +144,7 @@ _text(out *Buf,s str) uses alloc:
  out.push("}\n")
 
 // The project graph omits unimported std modules. Check the sorted file set too.
-Session._search_std(paths,terms const *Vec<str>,sp *pool.Pool,out *Buf) bool uses io alloc mem sync:
+Session._search_std(paths const *Vec<str>,terms const *Vec<Term>,sp *pool.Pool,out *Buf) bool uses io alloc mem sync:
  // file_same verifies each cached path is still regular. Check only extras here.
  n=0
  for p in *paths:
@@ -161,12 +162,12 @@ Session._search_std(paths,terms const *Vec<str>,sp *pool.Pool,out *Buf) bool use
  false
 
 Session._find(line str,pos *uint,sp *pool.Pool,out *Buf) uses alloc mem io sync:
- terms=vec.new<str>()
+ terms=vec.new<Term>()
  while true:
   term=_word(line,pos)
   if term.len==0: break
   if term[0]=='-' { terms.clear(); break }
-  terms.push(find.search_term(term))
+  terms.push(search_term(term))
  if terms.len==0 { _error(out,"expected find TERMS..."); return }
  sdir=find_cli_std_dir(sp)
  if sdir.len==0 { query_error_json("std","qq find: set QQ_STD",out); return }
