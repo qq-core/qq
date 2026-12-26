@@ -7,6 +7,18 @@
 
 import ast.*; import cgen.*; import cval.*; import tys.*
 
+// C groups equal precedence operators from the left. Keep the right operand
+// grouped, including the sign in a - (b - c). No casts change these widths.
+pkg unsigned_word(g *CGen,op,tmp,lhs,rhs uint,wrap bool) uses alloc mem:
+ if wrap: ewb(g,'(')
+ if tmp!=NO: ew_tm(g,tmp)
+ else:
+  l=&g.sm.ctx.exprs[lhs]
+  chain=l.kind==EK_BINARY&&(l.a==op||((op in BO_ADD,BO_SUB)&&(l.a in BO_ADD,BO_SUB)))
+  emit_expr(g,lhs,!chain)
+ ew(g,binary_op(op));ewb(g,'(');emit_expr(g,rhs);ewb(g,')')
+ if wrap: ewb(g,')')
+
 // Only two-field integer records qualify. Sibling arrays can implicitly
 // escape through slices, and skipped pointer reads could trap.
 _order_side(sm *Sema, key, same, tie uint) uint:
