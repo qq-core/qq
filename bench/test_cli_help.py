@@ -85,6 +85,16 @@ def check_help(qq, work, *, seed=False):
 
 
 def check_tooling_forwarding(pure, seed, root, run):
+    args = ("explain", "E123", "--json")
+    explanation = run(pure, *args)
+    assert explanation[0] == 0 and not explanation[2], explanation
+    assert run(seed, *args) == explanation
+    report = json.loads(explanation[1])
+    assert report["code"] == "E123" and report["level"] == "error", report
+    action = report["action"]
+    assert "'drop_val(&self.field)' then assign 'self.field = next'" in action, report
+    assert "'drop_val(p)' then assign '*p'" in action, report
+
     empty_path = dict(os.environ, PATH=str(root / "missing tools"))
     doctor = run(pure, "doctor", "--json", env=empty_path)
     assert doctor[0] == 1 and not doctor[2], doctor
