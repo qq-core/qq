@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Check workspace imports before and after a shared registry lock refresh."""
+"""Check imports before and after a shared workspace lock refresh."""
 import argparse
 import json
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 
 from pkg_test_cases import require_cases
 from test_pkg_mvs import package
@@ -106,14 +107,91 @@ def check(qq, qqc, root):
     load(app, "leaf", failure="E108")
 
 
+def check_local_changes(qq, qqc, root):
+    workspace, registry = root / "workspace", root / "registry"
+    app = workspace / "apps/app"
+    bridge, units = workspace / "libs/bridge", workspace / "libs/units"
+    for project in app, bridge, units:
+        (project / "src").mkdir(parents=True)
+        (project / "qq.toml").write_text(f'name="{project.name}"\nversion="1.0.0"\n')
+    (workspace / "qq.toml").write_text('[workspace]\nmembers=["apps/app","libs/bridge","libs/units"]\n')
+    (app / "qq.toml").write_text('name="app"\n[deps]\nbridge={path="../../libs/bridge"}\nextra="1.0.0"\n')
+    (app / "src/main.qq").write_text('import bridge\nimport extra\nmain() i32: bridge.value()+extra.value()\n')
+    manifest, lib = bridge / "qq.toml", bridge / "src/lib.qq"
+    original_manifest, original_lib = manifest.read_text(), 'value() i32: 41\n'
+    lib.write_text(original_lib)
+    (units / "src/lib.qq").write_text('value() i32: 72\n')
+    (registry / "index").mkdir(parents=True)
+    package(registry, "extra", "1.0.0", [])
+    (registry / "pkgs/extra-1.0.0/lib.qq").write_text('value() i32: 1\n')
+    cache, lock = root / "cache", workspace / "qq.lock"
+    config = dict(HOME=str(root), TMPDIR=str(root), QQ_HOME=str(root / "home"),
+                  QQ_CACHE=str(cache), QQ_CACHE_DIR=str(root / "checks"),
+                  QQ_STD=str(ROOT / "std"), QQ_REGISTRY=registry.as_uri())
+
+    def run(tool, cwd, *args, code=0):
+        result = subprocess.run([tool, *args], cwd=cwd, env=config, capture_output=True,
+                                text=True, timeout=30)
+        assert result.returncode == code and not result.stderr, result
+        return result.stdout
+
+    def sync(cwd, *args, failure=""):
+        report = json.loads(run(qq, cwd, "sync", "--json", *args, code=int(bool(failure))))
+        assert report["ok"] == (not failure) and report.get("err", "") == failure, report
+        return report
+
+    def load(value):
+        for tool in qq, qqc:
+            assert not run(tool, app, "run", "-t", "interp", code=value)
+
+    def pins():
+        return {row["name"]: row for row in tomllib.loads(lock.read_text())["pkg"]}
+
+    assert sync(app)["n"] == 2
+    assert json.loads(run(qq, workspace, "vendor", "--json"))["n"] == 2
+    original_lock, extra = lock.read_bytes(), pins()["extra"]
+    registry.rename(root / "offline-registry")
+    cache.rename(root / "offline-cache")
+    assert sync(workspace, "--locked")["cached"] == 2
+    load(42)
+
+    manifest.write_text(original_manifest + '[deps]\nunits={path="../units"}\n')
+    lib.write_text('import units\nvalue() i32: units.value()\n')
+    sync(bridge / "src", "--locked", failure="drift:bridge")
+    assert lock.read_bytes() == original_lock
+    assert sync(bridge / "src") == {"ok": True, "n": 3, "cached": 1, "fetched": 2}
+    assert pins()["bridge"]["deps"] == ["units"] and pins()["extra"] == extra
+    load(73)
+
+    # An unchanged local snapshot still has to match the recorded edge list.
+    refreshed = lock.read_text()
+    inconsistent = refreshed.replace('deps = ["units"]', 'deps = []', 1)
+    assert inconsistent != refreshed
+    lock.write_text(inconsistent)
+    sync(workspace, failure="lock_deps_mismatch:bridge")
+    assert lock.read_text() == inconsistent
+    lock.write_text(refreshed)
+    (workspace / "vendor/bridge").rename(root / "old-bridge")
+    assert sync(workspace, "--locked")["cached"] == 3
+
+    manifest.write_text(original_manifest)
+    lib.write_text(original_lib)
+    assert sync(workspace) == {"ok": True, "n": 2, "cached": 1, "fetched": 1}
+    assert lock.read_bytes() == original_lock
+    assert not (app / "qq.lock").exists() and not (bridge / "qq.lock").exists()
+    load(42)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-workspace-pin-") as tmp:
-        check(args.qq.resolve(), args.qqc.resolve(), Path(tmp).resolve())
-    print("PASS workspace registry pin refresh and transitive import scope")
+        root = Path(tmp).resolve()
+        check(args.qq.resolve(), args.qqc.resolve(), root / "registry-pins")
+        check_local_changes(args.qq.resolve(), args.qqc.resolve(), root / "local-pins")
+    print("PASS workspace registry pins, transitive import scope and offline local edge refresh")
 
 
 if __name__ == "__main__":

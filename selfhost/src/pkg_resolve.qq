@@ -318,7 +318,9 @@ _prepare(sp *Pool,root,registry str,plan *Plan,si uint,pins const *Vec<LockedPkg
   p.deps.push(sp.dup(cd.name))
  sort_strs(&p.deps); dedup_strs(&p.deps)
  if pi!=ast.NO && rel!="qq.toml" && !_same_edges(&p.deps,&pins[pi].deps):
-  *err=join2(sp,"lock_deps_mismatch:",it.name); return false
+  // Unlocked sync can refresh the dependencies of a changed local snapshot.
+  if locked||it.kind!=SPEC_PATH||edit!=none||p.sha==pins[pi].sha:
+   *err=join2(sp,"lock_deps_mismatch:",it.name); return false
  true
 
 _lookup(memo const *Vec<Prepared>,it QItem,ver str) uint:
