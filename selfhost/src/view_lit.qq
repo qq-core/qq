@@ -72,50 +72,7 @@ record(use v *View,e Expr,outer uint) uses alloc:
   if e.c==1&&lang==PY: v.put(",")
   v.put(if lang==JS: "]" else: ")")
   return
- positional=e.c>0&&!lfields[e.b].has_name
- mixed=false
- if e.c>1:
-  first=lfields[e.b].has_name
-  for i..e.c: if lfields[e.b+i].has_name!=first {mixed=true;break}
- if mixed: positional=false
- if lang==JS&&positional: v.put("new ")
- if lang!=JS||positional: v.ty(e.a)
- elif e.c==0 {v.put("zero<");v.ty(e.a);v.put(">()");return}
- elif outer>0: v.put("(")
- ctor=lang==PY||(lang==JS&&positional)
- v.put(if ctor: "(" else: "{")
- wide=e.c>2
- align=0
- if lang==GO&&wide&&!positional: for i..e.c: align max=lfields[e.b+i].name.len
- if wide: depth++ elif lang==JS&&!ctor: v.put(" ")
- field_buf=Buf{}
- for i..e.c:
-  f=lfields[e.b+i]
-  if wide {v.before(f.line);v.line(seen)} elif i>0: v.put(", ")
-  value=exprs[f.val]
-  field_name=f.name;expected=NO
-  if mixed&&!f.has_name||view_names.contextual(tree,value):
-   if field=view_names.local_field(tree,e.a,f.name,if f.has_name: NO else: i):
-    if !f.has_name: field_name=field.name
-    if tys[e.a].kind==TE_NAMED: expected=field.ty
-   elif mixed&&!f.has_name: field_name=view_names.generated(v,"qq_slot",i)
-  same=value.kind==EK_IDENT&&value.line==f.line&&value.col==f.col
-  shorthand=lang==JS&&same&&value.s!="self"&&(!mixed||value.s==field_name)
-  if shorthand: shorthand=!v.field(value.s)&&!view_names.js_reserved(value.s)
-  if (f.has_name||mixed)&&!shorthand:
-   field_len=field_name.len
-   if f.has_name&&!same: v.put(f.name,true)
-   else:
-    // Only a written key gets a site. A shorthand token belongs to its value.
-    field_buf.clear();field_buf.push(field_name)
-    if lang==PY: v.py_name(field_buf.as_str()) else: v.put(field_buf.as_str(),true)
-   v.put(if lang==PY: "=" else: ": ");v.align(field_len,align)
-  v.expr(f.val,expected=expected)
-  if wide: v.put(",")
- field_buf.close()
- if wide {depth--;v.line(seen)} elif lang==JS&&!ctor: v.put(" ")
- v.put(if ctor: ")" else: "}")
- if lang==JS&&!positional {v.put(" as ");v.ty(e.a);if outer>0: v.put(")")}
+ view_record.render(v,e,outer)
 
 pkg error_alias(use v *View,d Decl) uses alloc:
  with tree
@@ -243,6 +200,7 @@ _bound_inline(use v *View,b IfData,expected uint) bool uses alloc:
 
 pkg inline_if(use v *View,b IfData,expected uint=NO) uses alloc:
  with tree
+ prior=reordered;reordered=prior||lang==PY||lang==JS&&b.has_bind;defer {reordered=prior}
  if b.bind=="$v"&&b.eb_n==1:
   alt=stmts[ids[b.eb_s]]
   if alt.kind==SK_EXPR:

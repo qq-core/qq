@@ -14,7 +14,7 @@ struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 
 struct View:
  tree *Ctx
- inline_qq bool
+ inline_qq,reordered bool,record_ends Vec<uint>
  sites Vec<Site>
  src str
  idx sigs.LineIdx

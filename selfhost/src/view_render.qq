@@ -433,6 +433,7 @@ _go_import(prefix *Buf,path,name str) uses alloc:
 _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bool) Buf:
  v=View{tree=ctx src=src idx=sigs.build_lines(src) lang=lang go_expected=NO}
  _index_comments(&v,tokens)
+ if ctx.lfields.len>0: v.record_ends=view_record.index(ctx,&v.idx,tokens)
  v.track_sites=!plain&&!lines_only
  v.place_slot=view_names.local(&v,tokens,"slot")
  v.place_rhs=view_names.local(&v,tokens,"rhs")

@@ -177,6 +177,7 @@ on_text() uses io:
       assert.doesNotMatch(voidCallback, /auto/)
     }
     require('./reading/inline.test')(read, preview, style)
+    require('./reading/record-rows.test')(read, preview, style)
     const sortBy = project(`import std/vec
 _sort(v vec.Vec<uint>) uses alloc:
  v.sort_by(|a,b| if *a < *b: -1 elif *a > *b: 1 else: 0)`)
