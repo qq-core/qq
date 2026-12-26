@@ -106,6 +106,44 @@ mod unix {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
+    #[cfg(target_os = "linux")]
+    fn entry_stat(dir: i32, name: &CStr) -> io::Result<(u32, u64, u64)> {
+        let m = open(dir, name, PATH, 0)?.metadata()?;
+        Ok((m.mode(), m.dev(), m.ino()))
+    }
+
+    // Darwin has no O_PATH. Inspect the entry without requiring read access or following a link.
+    #[cfg(target_os = "macos")]
+    fn entry_stat(dir: i32, name: &CStr) -> io::Result<(u32, u64, u64)> {
+        // The Darwin INODE64 ABI starts with these four fields on both arm64 and x86_64.
+        #[repr(C)]
+        #[derive(Default)]
+        struct DarwinStat {
+            dev: i32,
+            mode: u16,
+            _nlink: u16,
+            ino: u64,
+            _rest: [u64; 16],
+        }
+        const _: () = {
+            use std::mem::offset_of;
+            assert!(size_of::<DarwinStat>() == 144 && align_of::<DarwinStat>() == 8);
+            assert!(offset_of!(DarwinStat, dev) == 0);
+            assert!(offset_of!(DarwinStat, mode) == 4);
+            assert!(offset_of!(DarwinStat, ino) == 8);
+        };
+        const AT_SYMLINK_NOFOLLOW: c_int = 0x20;
+        unsafe extern "C" {
+            #[cfg_attr(target_arch = "x86_64", link_name = "fstatat$INODE64")]
+            fn fstatat(dir: c_int, path: *const c_char, st: *mut DarwinStat, flags: c_int) -> c_int;
+        }
+        let mut st = DarwinStat::default();
+        // SAFETY: name is live and st has the size and alignment of the native struct stat.
+        let rc = unsafe { fstatat(dir, name.as_ptr(), &mut st, AT_SYMLINK_NOFOLLOW) };
+        if rc != 0 { return Err(io::Error::last_os_error()); }
+        Ok((u32::from(st.mode), st.dev as u64, st.ino))
+    }
+
     pub(super) fn entries(dir: &File, mut append: impl FnMut(u8, &[u8]) -> Option<()>) -> Option<()> {
         // Reopening "." gives each listing its own offset, even for an O_PATH handle.
         let child = open(dir.as_raw_fd(), c".", DIRECTORY, 0).ok()?;
@@ -182,18 +220,16 @@ mod unix {
             }
             7 | 8 => {
                 let parent = if act == 7 { dir } else if let Some(to) = fd(aux) { to } else { return -2 };
-                // O_PATH on Linux, O_EVTONLY | O_SYMLINK on Darwin. Inspect the entry itself.
-                let flags = if MAC { 0x8000 | 0x200000 } else { PATH };
-                let target = match open(parent, &n, flags, 0).and_then(|f| f.metadata()) {
+                let (mode, dev, ino) = match entry_stat(parent, &n) {
                     Ok(m) => m,
                     Err(e) if act == 7 && e.kind() == io::ErrorKind::NotFound => return -1,
                     Err(_) => return -2,
                 };
                 if act == 7 {
-                    return if target.is_file() { 1 } else if target.is_dir() { 2 } else if target.is_symlink() { 3 } else { 0 };
+                    return match mode & 0o170000 { 0o100000 => 1, 0o040000 => 2, 0o120000 => 3, _ => 0 };
                 }
                 let Some(src) = files.get(&guest).and_then(|f| f.metadata().ok()) else { return -2 };
-                return i64::from(src.dev() == target.dev() && src.ino() == target.ino());
+                return i64::from(src.dev() == dev && src.ino() == ino);
             }
             _ => return -2,
         };

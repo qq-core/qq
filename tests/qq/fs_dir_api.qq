@@ -28,6 +28,8 @@ test "fs.Dir pins child handles across parent rename":
  assert(data.as_str()=="pinned")
  data.close()
  inp.close_checked()?
+ payload=f"{moved.as_str()}/payload"
+ if os.exec(["chmod","000",payload.as_str()])==0: assert(child.kind("payload")?==fs.PK_FILE)
  child.close()
  base.close()
 
