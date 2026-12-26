@@ -98,7 +98,7 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  if has_rt(used, RT_SYS_RANDOM): rpos[RT_SYS_RANDOM] = _emit_sys_random(a)
  if has_rt(used, RT_SHA256_BLOCK): rpos[RT_SHA256_BLOCK] = rv64_sha2.emit_sha256_block(a, ro)
  if has_rt(used, RT_CRC32_SW): rpos[RT_CRC32_SW] = rv64_sha2.emit_crc32_rv64(a, ro)
- rv64_linux_sync.emit_sync(a, used, &rpos, alloc_pos, free_pos, oom_pos, need_cv_wait_timeout)
+ rv64_linux_sync.emit_sync(a,used,&rpos,alloc_pos,free_pos,oom_pos,need_cv_wait_timeout,need_signal)
  a.short_br = saved_short
  RtOut{ok=true err="" rt_pos=rpos}
 

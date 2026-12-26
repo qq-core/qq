@@ -34,6 +34,7 @@ pkg const SYS_CLOCK_GETTIME = 113
 pkg const SYS_SCHED_GETAFFINITY = 123
 pkg const SYS_GETPID = 172
 pkg const SYS_KILL = 129
+pkg const SYS_SIGALTSTACK=132
 pkg const SYS_RT_SIGACTION = 134
 pkg const SYS_SOCKET = 198
 pkg const SYS_BIND = 200
@@ -58,6 +59,8 @@ pkg const SYS_GETRANDOM = 278
 pkg const STACK_STEP = 4096
 pkg const THREAD_GUARD = 65536
 pkg const THREAD_MAP = 0x200000 + THREAD_GUARD
+pkg const THREAD_TCB_SIZE=64
+pkg const THREAD_TCB_OFF=THREAD_MAP-THREAD_TCB_SIZE
 
 pkg const F_DUPFD_CLOEXEC = 1030
 pkg const O_CLOEXEC = 1 << 19
@@ -70,7 +73,24 @@ pkg const SIGCHLD = 17
 // When a program can launch children, save its inherited SIGPIPE action just
 // before argc. The kernel writes 32 bytes on x64/A64 and 24 bytes on RV64.
 pkg const SIGACT_SLOT = 32
-pkg const SIG_STATE_SIZE = 2096
+// Leave room for the signal frame even with a 64 KiB matrix register save on AArch64.
+// The main thread uses BSS. Workers append their alternate stack after the TCB for join.
+pkg const SA_ONSTACK=0x08000000
+pkg const SIG_STACK_SIZE=128*1024
+// Failed setup keeps the poll waker inactive. Install state 3 implies a live pipe.
+pkg const SIG_STACK_ERROR=SIG_STATE_BUCKETS+8*SIG_BUCKET_COUNT
+pkg const SIG_STACK_OFF=SIG_STACK_ERROR+16
+pkg const SIG_STATE_SIZE=SIG_STACK_OFF+SIG_STACK_SIZE
+pkg const SIG_MASK=0x4003
+
+// CLONE_VM clears the child's alternate stack. Wait for setup on the existing ctid futex.
+// A successful child publishes -1 in the aligned 64-bit ctid and padding pair before running.
+// Kernel exit clears the low 32 bits only. A fast successful worker thus retains a negative
+// value while a failed startup becomes zero. Positive values are the initial Linux thread IDs.
+pkg const THREAD_STARTED=0xffffffffffffffff
+pkg const FUTEX_WAKE=1
+pkg thread_map(signals bool) uint: THREAD_MAP+(if signals: SIG_STACK_SIZE else: 0)
+
 pkg const SIG_STATE_INSTALL = 0
 pkg const SIG_STATE_PENDING = 8
 pkg const SIG_STATE_READ_FD = 16

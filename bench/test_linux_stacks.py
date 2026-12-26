@@ -2,15 +2,18 @@
 """Inspect live Linux worker stacks on the host or under QEMU user mode."""
 
 import argparse
+import ctypes
 import os
 from pathlib import Path
 import re
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 if __package__:
     from .direct_host import direct_runner
@@ -40,6 +43,27 @@ main() int uses io mem sync alloc:
  _pause("j")
  0
 """
+# The byte passed to read is in the bottom KiB of the live worker frame.
+# A worker can already exist when another thread installs process-wide handlers.
+SIGNAL_PROGRAM = """import std/signal
+import std/io
+
+_worker(n uint) uses io:
+ ack byte[SIZE]
+ _ = io.read_stdin_bytes(ack[..n]) !read { return }
+
+main() int uses io mem sync:
+ t = thread_spawn(_worker, 1)
+ if t == 0: return 92
+ if !signal.install(): return 91
+ puts("i")
+ if thread_join(t) != 0: return 93
+ if signal.take() != signal.SIGTERM: return 94
+ puts("j")
+ ack byte[1]
+ _ = io.read_stdin_bytes(ack[..]) !read { return 95 }
+ 0
+""".replace("SIZE", str(STACK - 768))
 PROBE_PROGRAM = """struct Pad4064: data byte[4064]
 struct Pad4080: data byte[4080]
 struct Pad5000: data byte[5000]
@@ -205,6 +229,49 @@ def check_near_guard(cmd):
                 child.kill()
 
 
+def signal_blocked_worker(child, proc):
+    # QEMU also starts helper threads. Find the one reading stdin at the edge
+    # of the guest's guarded mapping. Linux read is syscall 0 on x64, 63 on A64/RV64.
+    stacks = tuple(guarded_stacks(proc))
+    deadline = time.monotonic() + 5
+    while child.poll() is None and time.monotonic() < deadline:
+        for task in (proc / "task").iterdir():
+            if task.name == str(child.pid):
+                continue
+            try:
+                call = (task / "syscall").read_text().split()
+            except FileNotFoundError:
+                continue
+            if len(call) < 4 or call[0] not in ("0", "63") or int(call[1], 0) or int(call[3], 0) != 1:
+                continue
+            address = int(call[2], 0)
+            for base in stacks:
+                if base <= address < base + KIB:
+                    libc = ctypes.CDLL(None, use_errno=True)
+                    if libc.tgkill(child.pid, int(task.name), signal.SIGTERM):
+                        raise OSError(ctypes.get_errno(), "tgkill")
+                    return base
+        time.sleep(0.002)
+    raise AssertionError(f"{child.args} worker never blocked next to its guard")
+
+
+def check_signal_stack(cmd):
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
+        try:
+            proc = Path(f"/proc/{child.pid}")
+            wait_for(child, b"i")
+            base = signal_blocked_worker(child, proc)
+            child.stdin.write(b"1")
+            wait_tag(child, b"j")
+            # Include the first byte above the original mapping to catch a leaked alternate stack.
+            assert all(hi <= base - GUARD or lo > base + STACK for lo, hi, _ in mappings(proc)), cmd
+            child.stdin.write(b"2")
+            assert child.wait(timeout=5) == 0, cmd
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
 def check_probe_shape(binary, target, symbol):
     llvm_tools = ("llvm-objdump", "llvm-objdump-20", "llvm-objdump-19", "llvm-objdump-18", "llvm-objdump-17")
     tools = {
@@ -244,6 +311,15 @@ def check_probe_shape(binary, target, symbol):
             ), text
 
 
+def build(qq, directory, target, name, program, *flags):
+    source = directory / f"{name}.qq"
+    source.write_text(program)
+    binary = directory / f"{target}-{name}"
+    subprocess.run([qq, "build", *flags, "--verify-output", "-t", target, "-o", binary, source],
+                   env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
+    return binary
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -252,8 +328,8 @@ def main():
         print("SKIP Linux procfs required")
         return
     with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / "worker.qq"
-        src.write_text(PROGRAM)
+        directory = Path(tmp)
+        qq = args.qq.resolve()
         for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
             runner = direct_runner(target, ROOT)
             if target == "x86_64-linux" and runner != ():
@@ -262,31 +338,20 @@ def main():
             if runner is None:
                 print("SKIP no runner for", target)
                 continue
-            exe = Path(tmp) / target
             for flags in ([], ["--release"]):
-                subprocess.run([args.qq.resolve(), "build", *flags, "--verify-output", "-t", target,
-                                "-o", exe, src], env=dict(os.environ, QQ_STD=str(ROOT / "std")),
-                               check=True, timeout=60)
+                exe = build(qq, directory, target, "worker", PROGRAM, *flags)
                 check([*runner, exe])
+                signaled = build(qq, directory, target, "signal", SIGNAL_PROGRAM, *flags)
+                check_signal_stack([*runner, signaled])
             if target != "x86_64-linux":
-                probe_src = Path(tmp) / "probe_shapes.qq"
-                probe_src.write_text(PROBE_PROGRAM)
-                probe = Path(tmp) / f"{target}-probe"
-                subprocess.run([args.qq.resolve(), "build", "--release", "-g", "--verify-output",
-                                "-t", target, "-o", probe, probe_src],
-                               env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
+                probe = build(qq, directory, target, "probe", PROBE_PROGRAM, "--release", "-g")
                 subprocess.run([*runner, probe], check=True, timeout=30)
                 symbols = ("probe_5000", "probe_4064", "probe_4080", "probe_8128")
                 for symbol in symbols:
                     check_probe_shape(probe, target, symbol)
-                near_src = Path(tmp) / "near_guard.qq"
-                near_src.write_text(NEAR_GUARD_PROGRAM)
-                near = Path(tmp) / f"{target}-near-guard"
-                subprocess.run([args.qq.resolve(), "build", "--release", "-g", "--verify-output",
-                                "-t", target, "-o", near, near_src],
-                               env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
+                near = build(qq, directory, target, "near", NEAR_GUARD_PROGRAM, "--release", "-g")
                 check_near_guard([*runner, near])
-            print("PASS", target, "guard, probes and join in debug and release")
+            print("PASS", target, "guard, probes, join and low-stack signal delivery")
 
 
 if __name__ == "__main__":

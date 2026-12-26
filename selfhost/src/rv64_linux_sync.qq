@@ -110,18 +110,19 @@ _emit_cv_wake(a *Asm, cnt uint) uint uses alloc:
 
 /// `thread_spawn(fn_ptr, arg) -> handle`: maps a guarded 2 MiB stack with 64B TCB `{ctid u32, pad u32, base u64, len u64, fn u64, arg u64}`,
 /// calls RISC-V Linux `SYS_clone(flags, stack, ptid, tls=0, ctid)`, runs `fn_ptr(arg)` in child, and exits thread via `SYS_exit`.
-_emit_th_spawn(a *Asm) uint uses alloc:
+_emit_th_spawn(a *Asm,signals bool) uint uses alloc:
+ map_len=linux_abi.thread_map(signals)
  p = a.pos()
  j_fn0 = a.b_fwd(BR_EQ, A0, ZERO)
  a.addi(SP, SP, -32); a.sd(RA, SP, 24); a.sd(S1, SP, 16); a.sd(S2, SP, 8); a.sd(S3, SP, 0)
  a.mv(S1, A0); a.mv(S2, A1)
- a.li(A0, 0); a.li(A1, linux_abi.THREAD_MAP); a.li(A2, 3); a.li(A3, 0x22); a.li(A4, -1 as uint); a.li(A5, 0)
+ a.li(A0,0);a.li(A1,map_len);a.li(A2,3);a.li(A3,0x22);a.li(A4,-1 as uint);a.li(A5,0)
  _ecall(a, _SYS_MMAP)
  a.li(T0, -4095 as uint); j_nomem0 = a.b_fwd(BR_GEU, A0, T0); j_nomem1 = a.b_fwd(BR_EQ, A0, ZERO)
- a.li(T0, linux_abi.THREAD_MAP - 64); a.add(S3, A0, T0)
+ a.li(T0,linux_abi.THREAD_TCB_OFF);a.add(S3,A0,T0)
  a.li(T0, 1); a.sd(T0, S3, 0) // ctid = 1 (non-zero before clone), pad = 0
  a.sd(A0, S3, 8) // stack_base
- a.li(T0, linux_abi.THREAD_MAP); a.sd(T0, S3, 16) // stack_len
+ a.li(T0,map_len);a.sd(T0,S3,16)
  a.sd(S1, S3, 24); a.sd(S2, S3, 32) // [tcb+24] = fn_ptr, [tcb+32] = arg
  a.li(A1, linux_abi.THREAD_GUARD); a.li(A2, 0); _ecall(a, linux_abi.SYS_MPROTECT)
  j_guard = a.b_fwd(BR_NE, A0, ZERO)
@@ -130,7 +131,14 @@ _emit_th_spawn(a *Asm) uint uses alloc:
  _ecall(a, _SYS_CLONE)
  j_child = a.b_fwd(BR_EQ, A0, ZERO)
  j_cerr = a.b_fwd(BR_LT, A0, ZERO)
+ failed=ast.NO
+ if signals:
+  lp=a.pos();a.ld(T2,S3,0);fence(a)
+  failed=a.b_fwd(BR_EQ,T2,ZERO);started=a.b_fwd(BR_LT,T2,ZERO)
+  _futex_sys(a,S3,_FUTEX_WAIT,T2,false);a.j_pos(lp)
+  a.patch_j_here(started)
  a.mv(A0, S3); j_ok = a.j_fwd()
+ if signals: a.patch_j_here(failed)
  a.patch_j_here(j_guard); a.patch_j_here(j_cerr)
  a.ld(A0, S3, 8); a.ld(A1, S3, 16); _ecall(a, _SYS_MUNMAP)
  a.patch_j_here(j_nomem0); a.patch_j_here(j_nomem1); a.li(A0, 0)
@@ -140,7 +148,13 @@ _emit_th_spawn(a *Asm) uint uses alloc:
  // Child thread entry: SP = tcb (16B-aligned), [SP+24]=fn_ptr, [SP+32]=arg.
  a.patch_j_here(j_child)
  a.li(FP, 0); a.li(RA, 0)
+ if signals:
+  a.addi(A0,S3,linux_abi.THREAD_TCB_SIZE as int);rv64_signal.set_stack(a)
+  failed=a.b_fwd(BR_NE,A0,ZERO)
+  a.li(T0,linux_abi.THREAD_STARTED);fence(a);a.sd(T0,S3,0)
+  _futex_sys(a,S3,linux_abi.FUTEX_WAKE,1,true)
  a.ld(T0, SP, 24); a.ld(A0, SP, 32); a.jalr(RA, T0, 0)
+ if signals: a.patch_j_here(failed)
  a.li(A0, 0); _ecall(a, _SYS_EXIT); a.ebreak()
  p
 
@@ -173,7 +187,8 @@ _emit_sleep_ns(a *Asm) uint uses alloc:
  p
 
 /// Emits used zero-libc Linux RISC-V 64 threading & sync runtime thunks into `rpos`.
-emit_sync(a *Asm, used uint, rpos *Vec<uint>, alloc_pos, free_pos, trap_pos uint, need_cv_wait_timeout bool) uses alloc mem:
+emit_sync(a *Asm,used uint,rpos *Vec<uint>,alloc_pos,free_pos,trap_pos uint,
+ need_cv_wait_timeout,signals bool) uses alloc mem:
  need_new = has_rt(used, RT_MU_NEW) || has_rt(used, RT_CV_NEW)
  new_pos = if need_new: _emit_sync_new(a, alloc_pos) else: 0
  if has_rt(used, RT_MU_NEW): rpos[RT_MU_NEW] = new_pos
@@ -188,7 +203,7 @@ emit_sync(a *Asm, used uint, rpos *Vec<uint>, alloc_pos, free_pos, trap_pos uint
  if need_cv_wait_timeout: rpos[RT_CV_WAIT_TIMEOUT] = _emit_cv_wait_timeout(a, mlock, munlock, trap_pos)
  if has_rt(used, RT_CV_SIG): rpos[RT_CV_SIG] = _emit_cv_wake(a, 1)
  if has_rt(used, RT_CV_BCAST): rpos[RT_CV_BCAST] = _emit_cv_wake(a, 0x7fffffff)
- if has_rt(used, RT_TH_SPAWN): rpos[RT_TH_SPAWN] = _emit_th_spawn(a)
+ if has_rt(used,RT_TH_SPAWN): rpos[RT_TH_SPAWN]=_emit_th_spawn(a,signals)
  if has_rt(used, RT_TH_JOIN): rpos[RT_TH_JOIN] = _emit_th_join(a)
  if has_rt(used, RT_SLEEP_NS): rpos[RT_SLEEP_NS] = _emit_sleep_ns(a)
 

@@ -284,15 +284,16 @@ _emit_cv_wake(a *Asm, cnt uint) uint uses alloc:
 /// invokes `SYS_CLONE`, runs `fn_ptr(arg)` on 16B-aligned child stack, and exits thread via `SYS_EXIT`.
 _emit_th_spawn(a *Asm, mt_off, free_pos uint) uint uses alloc:
  p = prolog(a, 3, RBX, R12, R13, 0)
+ map_len=linux_abi.thread_map(a.need_signal)
  a.mov_rr(R12, RDI); a.mov_rr(R13, RSI)
  a.test_(R12, R12); j_null = a.jcc_rel32(CC_E)
- a.mov_ri64(RDI, 0); a.mov_ri64(RSI, linux_abi.THREAD_MAP); a.mov_ri64(RDX, 3)
+ a.mov_ri64(RDI,0);a.mov_ri64(RSI,map_len);a.mov_ri64(RDX,3)
  a.mov_ri64(R10, 0x22); a.mov_ri64(R8, U64_MAX); a.mov_ri64(R9, 0)
  sys(a, _SYS_MMAP); norm_sys(a, true); a.test_(RAX, RAX); j_nomem = a.jcc_rel32(CC_E)
- a.lea(RBX, RAX, (linux_abi.THREAD_MAP - 64) as int) // 16B-aligned TCB at top of stack mapping
+ a.lea(RBX,RAX,linux_abi.THREAD_TCB_OFF as int)
  a.mov_ri64(RCX, 1); a.store(RBX, 0, RCX, 8) // ctid = 1, pad = 0
  a.store(RBX, 8, RAX, 8) // stack_base
- a.mov_ri64(RCX, linux_abi.THREAD_MAP); a.store(RBX, 16, RCX, 8) // stack_len
+ a.mov_ri64(RCX,map_len);a.store(RBX,16,RCX,8)
  a.store(RBX, -16, R12, 8); a.store(RBX, -8, R13, 8) // stash fn_ptr & arg on child stack
  a.mov_rr(RDI, RAX); a.mov_ri64(RSI, linux_abi.THREAD_GUARD); a.mov_ri64(RDX, 0)
  sys(a, _SYS_MPROTECT); a.test_(RAX, RAX); j_guard = a.jcc_rel32(CC_NE)
@@ -305,18 +306,36 @@ _emit_th_spawn(a *Asm, mt_off, free_pos uint) uint uses alloc:
  a.mov_rr(RDX, RBX); a.mov_rr(R10, RBX); a.mov_ri64(R8, 0)
  sys(a, _SYS_CLONE)
  a.test_(RAX, RAX); j_child = a.jcc_rel32(CC_E); j_err = a.jcc_rel32(CC_S)
+ failed=ast.NO
+ if a.need_signal:
+  a.mov_rr(RDI,RBX);a.xor32(RSI,RSI);a.xor32(R10,R10)
+  lp=a.pos();a.load(RDX,RBX,0,8);a.test_(RDX,RDX)
+  failed=a.jcc_rel32(CC_E);started=a.jcc_rel32(CC_S)
+  sys(a,_SYS_FUTEX);a.jmp_pos(lp)
+  a.patch_here(started)
  a.mov_rr(RAX, RBX); j_ok = a.jmp_rel32()
+ if a.need_signal: a.patch_here(failed)
  a.patch_here(j_guard); a.patch_here(j_err)
  a.load(RDI, RBX, 8, 8); a.load(RSI, RBX, 16, 8); sys(a, _SYS_MUNMAP)
  a.patch_here(j_null); a.patch_here(j_nomem); a.mov_ri64(RAX, 0)
  a.patch_here(j_ok); epilog(a, 3, RBX, R12, R13)
  // Child thread entry: RSP = RBX - 16; pop fn_ptr & arg -> RSP = RBX (16B aligned before `call`)
  a.patch_here(j_child)
+ if a.need_signal:
+  a.lea(RDI,RBX,linux_abi.THREAD_TCB_SIZE);x64_linux_signal.set_stack(a)
+  a.test_(RAX,RAX);ok=a.jcc_rel32(CC_E)
+  _exit_child(a)
+  a.patch_here(ok)
+  a.mov_ri64(RAX,linux_abi.THREAD_STARTED);a.store(RBX,0,RAX,8)
+  a.mov_rr(RDI,RBX);a.mov_ri64(RSI,linux_abi.FUTEX_WAKE);a.mov_ri64(RDX,1);sys(a,_SYS_FUTEX)
  if free_pos != 0: x64_linux_alloc.cache_enter(a, mt_off)
  a.mov_ri64(RBP, 0); a.pop(RAX); a.pop(RDI); a.call_r(RAX)
  if free_pos != 0: x64_linux_alloc.cache_leave(a, mt_off, free_pos)
- a.mov_ri64(RDI, 0); sys(a, _SYS_EXIT); a.ud2()
+ _exit_child(a)
  p
+
+_exit_child(a *Asm) uses alloc:
+ a.mov_ri64(RDI,0);sys(a,_SYS_EXIT);a.ud2()
 
 /// `thread_join(handle) -> int`: waits on kernel `CLONE_CHILD_CLEARTID` via non-private `FUTEX_WAIT`, then unmaps stack.
 _emit_th_join(a *Asm) uint uses alloc:

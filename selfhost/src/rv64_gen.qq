@@ -222,6 +222,7 @@ _emit_start(g *RGen, entry uint, is_test bool, argc_off uint) uint:
  exit_pos = g.a.pos()
  if is_test: emit_exit(&g.a)
  pos = g.a.pos(); g.a.li(FP, 0)
+ if g.need_signal: rv64_signal.main_stack(&g.a,g.glob_sz-linux_abi.SIG_STATE_SIZE)
  if argc_off != NO:
   g.a.ld(A0, SP, 0); g.a.addi(A1, SP, 8)
   emit_glob_addr(&g.a, T0, argc_off); g.a.sd(A0, T0, 0); g.a.sd(A1, T0, 8)

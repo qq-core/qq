@@ -2,18 +2,25 @@
 import a64_asm.*; import a64_atomic.*; import std/vec
 import linux_abi: SYS_CLOSE, SYS_PIPE2, SYS_RT_SIGACTION, SYS_WRITE, O_CLOEXEC, O_NONBLOCK, SIG_STATE_INSTALL, SIG_STATE_PENDING, SIG_STATE_READ_FD, SIG_STATE_WRITE_FD
 
-_SIG_MASK = 0x4003
-
 _sys(a *Asm, nr uint) uses alloc:
  a.movz(8, nr, 0); a.emit(0xd4000001)
 
 _glob(a *Asm, rd, off uint) uses alloc:
  idx = a.reserve_pair(); a.add_fix(FX_GLOB, idx, off, rd, false)
 
+// X0 points at storage reserved for this thread. Pass {ss_sp, ss_flags, ss_size}.
+pkg set_stack(a *Asm) uses alloc:
+ a.stp_pre(0,31,SP,-32);a.mov_imm64(1,linux_abi.SIG_STACK_SIZE);a.str_uoff(1,SP,8,16)
+ a.mov_sp(0,SP);a.movz(1,0,0);_sys(a,linux_abi.SYS_SIGALTSTACK);a.add_imm(SP,SP,32)
+
+pkg main_stack(a *Asm,state uint) uses alloc:
+ _glob(a,0,state+linux_abi.SIG_STACK_OFF);set_stack(a)
+ _glob(a,9,state+linux_abi.SIG_STACK_ERROR);a.str_uoff(0,9,8,0)
+
 _action(a *Asm, sig, old_off uint, adr *Vec<uint>) uses alloc:
  p = a.pos(); a.adr(9, 0); adr.push(p); a.str_uoff(9, SP, 8, 16)
- a.movz(9, 0, 0); a.str_uoff(9, SP, 8, 24); a.str_uoff(9, SP, 8, 32)
- a.mov_imm64(9, _SIG_MASK); a.str_uoff(9, SP, 8, 40)
+ a.mov_imm64(9,linux_abi.SA_ONSTACK);a.stp_off(9,31,SP,24)
+ a.mov_imm64(9,linux_abi.SIG_MASK);a.str_uoff(9,SP,8,40)
  a.movz(0, sig, 0); a.add_imm(1, SP, 16); a.add_imm(2, SP, old_off); a.movz(3, 8, 0)
  _sys(a, SYS_RT_SIGACTION)
 
@@ -24,7 +31,9 @@ _restore(a *Asm, sig, old_off uint) uses alloc:
 /// Emits install/take thunks and the process-wide handler. Data is zero-filled by the linker.
 pkg emit(a *Asm, state uint) (uint, uint) uses alloc:
  use adr = vec.new<uint>()
- install = a.pos(); a.sub_imm(SP, SP, 160); _glob(a, 9, state + SIG_STATE_INSTALL)
+ install=a.pos();a.sub_imm(SP,SP,160)
+ _glob(a,9,state+linux_abi.SIG_STACK_ERROR);a.ldr_uoff(0,9,8,0);no_stack=a.reserve()
+ _glob(a,9,state+SIG_STATE_INSTALL)
  loop = a.pos(); a.ldaxr(0, 9); a.cmp_imm(0, 2); done = a.reserve(); a.cmp_imm(0, 3); partial = a.reserve()
  a.cmp_imm(0, 1); a.b_cc(CC_EQ, (loop as int) - (a.pos() as int)); a.cmp_imm(0, 0); a.b_cc(CC_NE, (loop as int) - (a.pos() as int))
  a.movz(10, 1, 0); a.stlxr(17, 10, 9); a.cbnz(17, (loop as int) - (a.pos() as int))
@@ -53,7 +62,7 @@ pkg emit(a *Asm, state uint) (uint, uint) uses alloc:
  a.patch_b_here(installed); a.patch_b_here(failed2); a.patch_b_here(failed15); a.patch_b_here(failed1); a.patch_b_here(retained); a.patch_b_here(reset)
  a.add_imm(SP, SP, 160); a.ret()
  a.patch_cc_here(done, CC_EQ); a.clrex(); a.movz(0, 1, 0); a.add_imm(SP, SP, 160); a.ret()
- a.patch_cc_here(partial, CC_EQ); a.clrex(); a.movz(0, 0, 0); a.add_imm(SP, SP, 160); a.ret()
+ a.patch_cbnz_here(no_stack,0);a.patch_cc_here(partial,CC_EQ);a.clrex();a.movz(0,0,0);a.add_imm(SP,SP,160);a.ret()
  take = a.pos(); _glob(a, 9, state + SIG_STATE_PENDING); a.movz(1, 0, 0); fetch(a, 1, 0, 9, true); a.ret()
  handler = a.pos(); a.sub_imm(SP, SP, 16); _glob(a, 9, state + SIG_STATE_PENDING); a.stlr(0, 9)
  a.str_uoff(0, SP, 1, 0); _glob(a, 9, state + SIG_STATE_WRITE_FD); a.ldr_uoff(0, 9, 8, 0); a.sub_imm(0, 0, 1)

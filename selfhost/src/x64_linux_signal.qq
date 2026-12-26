@@ -6,7 +6,7 @@ _SYS_WRITE = 1; _SYS_CLOSE = 3; _SYS_PIPE2 = 293
 _SYS_RT_SIGACTION = 13; _SYS_RT_SIGRETURN = 15
 _SA_RESTORER = 0x04000000
 _PIPE_FLAGS = 0x80800
-_SIG_MASK = 0x4003
+_SYS_SIGALTSTACK=131
 
 _glob(a *Asm, r, off uint) uses alloc:
  p = a.lea_rip(r); a.add_fix(FX_GLOB, p, off)
@@ -14,11 +14,21 @@ _glob(a *Asm, r, off uint) uses alloc:
 _sys(a *Asm, nr uint) uses alloc:
  a.mov_ri64(RAX, nr); a.syscall_()
 
+// RDI points at storage reserved for this thread. Pass {ss_sp, ss_flags, ss_size}.
+pkg set_stack(a *Asm) uses alloc:
+ a.mov_ri64(RAX,linux_abi.SIG_STACK_SIZE);a.push(RAX)
+ a.xor32(RSI,RSI);a.push(RSI);a.push(RDI);a.mov_rr(RDI,RSP)
+ _sys(a,_SYS_SIGALTSTACK);a.add_i(RSP,24)
+
+pkg main_stack(a *Asm,state uint) uses alloc:
+ _glob(a,RDI,state+linux_abi.SIG_STACK_OFF);set_stack(a)
+ _glob(a,R10,state+linux_abi.SIG_STACK_ERROR);a.store(R10,0,RAX,8)
+
 _action(a *Asm, sig, old_off uint, adr, rest *Vec<uint>) uses alloc:
  p = a.lea_rip(RAX); adr.push(p); a.store(RSP, 16, RAX, 8)
- a.mov_ri64(RAX, _SA_RESTORER); a.store(RSP, 24, RAX, 8)
+ a.mov_ri64(RAX,_SA_RESTORER|linux_abi.SA_ONSTACK);a.store(RSP,24,RAX,8)
  p = a.lea_rip(RAX); rest.push(p); a.store(RSP, 32, RAX, 8)
- a.mov_ri64(RAX, _SIG_MASK); a.store(RSP, 40, RAX, 8)
+ a.mov_ri64(RAX,linux_abi.SIG_MASK);a.store(RSP,40,RAX,8)
  a.mov_ri64(RDI, sig); a.lea(RSI, RSP, 16); a.lea(RDX, RSP, old_off as int); a.mov_ri64(R10, 8)
  _sys(a, _SYS_RT_SIGACTION)
 
@@ -30,6 +40,8 @@ _restore(a *Asm, sig, old_off uint) uses alloc:
 pkg emit(a *Asm, state uint) (uint, uint) uses alloc:
  use adr = vec.new<uint>(); use rest = vec.new<uint>()
  install = a.pos(); a.sub_i(RSP, 160)
+ _glob(a,R10,state+linux_abi.SIG_STACK_ERROR);a.load(RAX,R10,0,8);a.test_(RAX,RAX)
+ no_stack=a.jcc_rel32(CC_NE)
  _glob(a, R10, state + SIG_STATE_INSTALL)
  loop = a.pos(); a.load(RAX, R10, 0, 8)
  a.cmp_i(RAX, 2); done = a.jcc_rel32(CC_E)
@@ -65,7 +77,7 @@ pkg emit(a *Asm, state uint) (uint, uint) uses alloc:
  a.patch_here(keep_done); a.patch_here(success); a.patch_here(reset_done); a.add_i(RSP, 160); a.ret_()
  a.patch_here(waiting); a.jmp_pos(loop)
  a.patch_here(done); a.mov_ri64(RAX, 1); a.add_i(RSP, 160); a.ret_()
- a.patch_here(partial); a.xor32(RAX, RAX); a.add_i(RSP, 160); a.ret_()
+ a.patch_here(no_stack);a.patch_here(partial);a.xor32(RAX,RAX);a.add_i(RSP,160);a.ret_()
  take = a.pos(); _glob(a, R10, state + SIG_STATE_PENDING); a.xor32(RAX, RAX); a.xchg_m(R10, RAX); a.ret_()
  handler = a.pos(); a.sub_i(RSP, 8); a.store(RSP, 0, RDI, 1)
  _glob(a, R10, state + SIG_STATE_PENDING); a.mov_rr(RAX, RDI); a.xchg_m(R10, RAX)
