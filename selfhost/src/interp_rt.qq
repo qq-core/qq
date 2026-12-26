@@ -413,7 +413,7 @@ call_builtin_rt(vm *Vm, bid, a0, a1, a2, a3, dst, p0, p1, p2, p3 uint) uint uses
  if bid == BI_CPU_COUNT { if !req_os(vm) { return 0 }; return cpu_count() }
  if bid == BI_SLEEP_NS: return interp_mt.bi_sleep(vm, a0)
  if bid >= BI_AT_LOAD && bid <= BI_AT_CAS: return interp_mt.bi_atomic(vm, bid, a0, a1, a2, p0)
- if bid == BI_TH_SPAWN || bid == BI_TH_JOIN || (bid >= BI_MU_NEW && bid <= BI_CV_BCAST): return interp_mt.bi_sync(vm, bid, a0, a1)
+ if (bid in BI_TH_SPAWN, BI_TH_JOIN, BI_CV_WAIT_TIMEOUT) || (bid >= BI_MU_NEW && bid <= BI_CV_BCAST): return interp_mt.bi_sync(vm, bid, a0, a1, a2)
  if bid == BI_CRC32_U8: return crc32_u8(a0 as word, a1 as byte) as uint
  if bid == BI_CRC32_U32: return crc32_u32(a0 as word, a1 as word) as uint
  if bid == BI_CRC32_U64: return crc32_u64(a0 as word, a1) as uint

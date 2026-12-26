@@ -1,4 +1,7 @@
-//! Millisecond clocks. The signed wall clock must distinguish -1 ms from failure.
+//! Guest clocks and bounded waits.
+
+use crate::{interp::Vm, mir::RuntimeFn};
+use std::time::Duration;
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), target_pointer_width = "64"))]
 pub(crate) fn clock_ms(boot: bool) -> i64 {
@@ -33,4 +36,25 @@ pub(crate) fn clock_ms(boot: bool) -> i64 {
         Err(e) => -(e.duration().as_nanos() as i128),
     };
     i64::try_from(ns.div_euclid(1_000_000)).unwrap_or(i64::MIN)
+}
+
+impl Vm<'_> {
+    pub(crate) fn rt_wait(&mut self, op: RuntimeFn, args: [u64; 3], max_ns: u64) -> Option<u64> {
+        let [cond_or_ns, mutex, ms] = args;
+        let ns = if op == RuntimeFn::CondWaitTimeout {
+            if cond_or_ns == 0 || mutex == 0 || ms == 0 {
+                return Some(0);
+            }
+            // Stage 0 has no guest thread that can signal the condition.
+            ms.saturating_mul(1_000_000)
+        } else {
+            cond_or_ns
+        };
+        self.require_os()?;
+        if ns > max_ns {
+            return self.trap(0x22);
+        }
+        std::thread::sleep(Duration::from_nanos(ns));
+        Some(0)
+    }
 }

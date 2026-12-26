@@ -1,0 +1,42 @@
+struct _PollWait:
+ cv,mu,ready,elapsed uint
+
+_wait_during_poll(raw uint) uses mem sync io:
+ s=raw as *_PollWait
+ mutex_lock(s.mu)
+ atomic_store(&s.ready,1)
+ start=clock_ns()
+ signaled=cond_wait_timeout(s.cv,s.mu,50)
+ elapsed=clock_ns() - start
+ atomic_store(&s.elapsed,if signaled: 0 else: elapsed)
+ mutex_unlock(s.mu)
+
+test "condition wait returns false for each null handle":
+ cv=cond_new()
+ mu=mutex_new()
+ mutex_lock(mu)
+ assert(!cond_wait_timeout(0,mu,0xffff_ffff_ffff_ffff))
+ assert(!cond_wait_timeout(cv,0,0xffff_ffff_ffff_ffff))
+ assert(!cond_wait_timeout(0,0,0xffff_ffff_ffff_ffff))
+ mutex_unlock(mu)
+ cond_free(cv)
+ mutex_free(mu)
+
+test "condition timeout makes progress during a guest poll":
+ s=_PollWait{cv=cond_new() mu=mutex_new() ready=0 elapsed=0}
+ h=thread_spawn(_wait_during_poll,(&s) as uint)
+ assert(h!=0)
+ while atomic_load(&s.ready)==0:
+  _=0
+ // Lock once to ensure the waiter entered its condition wait.
+ mutex_lock(s.mu)
+ mutex_unlock(s.mu)
+ fds int[1]=[-1]
+ events uint[1]=[1]
+ received uint[1]=[0]
+ assert(poll_fds(&fds[0],&events[0],&received[0],1,500)==0)
+ assert(thread_join(h)==0)
+ elapsed=atomic_load(&s.elapsed)
+ assert(elapsed>=50_000_000&&elapsed < 350_000_000)
+ cond_free(s.cv)
+ mutex_free(s.mu)

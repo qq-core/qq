@@ -103,7 +103,7 @@ Cond.wait(m *Mutex) uses sync { assert(h!=0&&m.h!=0); trust { cond_wait(h,m.h) }
 /// Wait up to `timeout_ms` from call entry, then reacquire the held mutex. The caller must hold `m`.
 /// Returns false only when the deadline expires. Spurious wakes return true, so recheck the predicate in a loop.
 /// A zero timeout returns false without releasing the mutex. Timed waits require an OS synchronization runtime.
-/// They are unsupported in `interp`, WebAssembly, and freestanding targets.
+/// Interpreters limit waits to ten seconds. Guest signaling requires Selfhost. Timed waits are unavailable in WebAssembly and freestanding targets.
 Cond.wait_timeout(m *Mutex,timeout_ms uint) bool uses sync:
  assert(h!=0&&m.h!=0)
  if timeout_ms==0: return false

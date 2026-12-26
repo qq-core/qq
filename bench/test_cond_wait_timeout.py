@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -154,6 +155,19 @@ def assert_raw_rejects_timeout(compiler: Path, temp: Path) -> None:
     assert "unsupported builtin cond_wait_timeout" in result.stdout + result.stderr, (compiler, result.stdout, result.stderr)
 
 
+def check_interp(compiler: Path, threaded: bool) -> None:
+    fixtures = ROOT / "tests/qq"
+    result = run([
+        str(compiler), "test", "-t", "interp", "--json",
+        str(fixtures / "sync_cond_timeout.qq"),
+        str(fixtures / "sync_cond_timeout_interpreters.qq"),
+    ], ROOT)
+    assert result.returncode == 0, (compiler, result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    # Stage 0 runs both single-guest cases and skips the two worker cases.
+    assert report["failed"] == 0 and report["passed"] == (4 if threaded else 2), (compiler, report)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -165,8 +179,10 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="qq_cond_timeout_") as directory:
         temp = Path(directory)
         for compiler in compilers:
+            threaded = compiler == args.qq.resolve()
+            check_interp(compiler, threaded)
             build_c11(compiler, args.cc, temp)
-            if compiler == args.qq.resolve():
+            if threaded:
                 assert_wasi_rejects_timeout(compiler, temp)
                 assert_raw_rejects_timeout(compiler, temp)
                 for target in args.targets:
@@ -175,8 +191,10 @@ def main() -> None:
                         print(f"SKIP {compiler.name} {target}: no direct runner")
                         continue
                     build_direct(compiler, target, runner, temp)
-            targets = ", ".join(args.targets) or "none" if compiler == args.qq.resolve() else "SDK C11 only"
-            print(f"PASS {compiler.name}: C11, direct targets {targets}")
+                targets = ", ".join(args.targets) or "none"
+                print(f"PASS {compiler.name} interpreter, C11 and direct targets {targets}")
+            else:
+                print(f"PASS {compiler.name} interpreter and C11")
 
 
 if __name__ == "__main__":

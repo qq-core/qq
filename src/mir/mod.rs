@@ -185,7 +185,7 @@ impl RuntimeFn {
     }
 
     pub fn uses_threads_or_net(self) -> bool {
-        matches!(self, Self::ThreadSpawn | Self::ThreadJoin | Self::CondWait | Self::CondWaitTimeout) || self.is_net()
+        matches!(self, Self::ThreadSpawn | Self::ThreadJoin | Self::CondWait) || self.is_net()
     }
 
     pub fn arity(self) -> usize {

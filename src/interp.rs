@@ -157,7 +157,7 @@ impl<'a> Vm<'a> {
     }
 
     #[inline]
-    fn require_os(&mut self) -> Option<()> { if self.allow_os { Some(()) } else { self.trap(0x24) } }
+    pub(crate) fn require_os(&mut self) -> Option<()> { if self.allow_os { Some(()) } else { self.trap(0x24) } }
 
     pub(crate) fn tr<T>(&mut self, opt: Option<T>, code: u32) -> Option<T> { opt.or_else(|| self.trap(code)) }
 
@@ -444,7 +444,7 @@ impl<'a> Vm<'a> {
             MutexNew | CondNew => { let h = self.next_sync; self.next_sync += 1; Some(h) }
             MutexFree | MutexLock | MutexUnlock | CondFree | CondSignal | CondBroadcast => Some(0),
             CpuCount => { self.require_os()?; Some(std::thread::available_parallelism().map_or(1, |n| n.get() as u64)) }
-            SleepNs => { self.require_os()?; if arg(0) > MAX_SLEEP_NS { return self.trap(0x22); } std::thread::sleep(std::time::Duration::from_nanos(arg(0))); Some(0) }
+            SleepNs | CondWaitTimeout => self.rt_wait(func, [arg(0), arg(1), arg(2)], MAX_SLEEP_NS),
             Crc32U8 => Some(crate::interp_rt::rt_crc32(arg(0), arg(1), 8)),
             Crc32U32 => Some(crate::interp_rt::rt_crc32(arg(0), arg(1), 32)),
             Crc32U64 => Some(crate::interp_rt::rt_crc32(arg(0), arg(1), 64)),
@@ -465,7 +465,7 @@ impl<'a> Vm<'a> {
             FdSetNonblock => { self.require_os()?; Some(self.rt_fd_set_nonblock(arg(0) as i64, arg(1))) }
             Reactor => { self.require_os()?; Some(u64::MAX - 2) }
             PollFds => { self.require_os()?; self.rt_poll_fds(arg(0), arg(1), arg(2), arg(3), arg(4)) }
-            AsmU32 | ThreadSpawn | ThreadJoin | CondWait | CondWaitTimeout => self.trap(0x1f),
+            AsmU32 | ThreadSpawn | ThreadJoin | CondWait => self.trap(0x1f),
         }
     }
 

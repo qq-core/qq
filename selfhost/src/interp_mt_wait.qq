@@ -1,0 +1,77 @@
+// Timed waits use the host monotonic clock while the guest scheduler owns the VM.
+
+import interp_dpor.*
+import interp_mt.*
+
+pkg deadline_after(ns uint) uint uses io:
+ now=clock_ns()
+ max=0xffff_ffff_ffff_ffff
+ if ns>max-now: return max
+ now+ns
+
+pkg arm(mt *MtState,tid,deadline uint):
+ th=&mt.threads[tid]
+ th.wait_deadline=deadline
+ th.wait_expired=false
+ mt.timed_waiters++
+
+_unpark(mt *MtState,tid uint,expired bool):
+ th=&mt.threads[tid]
+ th.wait_obj=0
+ th.state=TH_RUNNABLE
+ if th.wait_deadline!=0:
+  th.wait_deadline=0
+  th.wait_expired=expired
+  mt.timed_waiters--
+
+// Make every expired waiter runnable and return the next outstanding deadline.
+_expire(mt *MtState) uint uses io:
+ if mt.timed_waiters==0: return 0
+ now=clock_ns()
+ next=0
+ for tid..mt.nthreads:
+  deadline=mt.threads[tid].wait_deadline
+  if deadline!=0:
+   if deadline<=now: _unpark(mt,tid,true)
+   elif next==0||deadline<next: next=deadline
+ next
+
+pkg collect_ready(mt *MtState,ready []byte) uint uses io sync:
+ while true:
+  next=_expire(mt)
+  count=0
+  for tid..mt.nthreads:
+   if mt.threads[tid].state==TH_RUNNABLE:
+    ready[tid]=1
+    count++
+  if count!=0||next==0: return count
+  now=clock_ns()
+  if now<next: sleep_ns(next-now)
+ 0
+
+_waits_on(mt const *MtState,tid,cv uint) bool:
+ th=&mt.threads[tid]
+ th.state==TH_BLOCKED_CV&&th.wait_obj==cv
+
+_signal(mt *MtState,tid,signaler uint):
+ // Only an actual signal contributes a condition clock to a timed waiter.
+ if mt.threads[tid].wait_deadline!=0:
+  clock=mt.threads[signaler].vc
+  vc_join(&mt.threads[tid].vc,&clock)
+ _unpark(mt,tid,false)
+
+pkg wake_cv(mt *MtState,cv,signaler uint,all bool) uses io:
+ _=_expire(mt)
+ if all:
+  for tid..mt.nthreads:
+   if _waits_on(mt,tid,cv): _signal(mt,tid,signaler)
+  return
+ cands uint[32]
+ count=0
+ for tid..mt.nthreads:
+  if _waits_on(mt,tid,cv):
+   cands[count]=tid
+   count++
+ if count!=0:
+  picked=sched_pick_waiter(&mt.sched,&cands[0],count)
+  _signal(mt,cands[picked],signaler)

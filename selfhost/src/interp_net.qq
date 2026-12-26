@@ -27,19 +27,21 @@ _is_nb(vm *Vm, gfd uint) bool:
  vm.sock_nb[gfd - SOCK_FD_BASE] != 0
 
 _wait_fd_ready(vm *Vm, hfd int, ev uint) bool uses alloc mem io sync net:
- if vm.mt == 0 || !interp_mt.has_other_runnable(vm): return true
+ if !interp_mt.should_yield_io(vm): return true
  fds int[1] = [hfd]; evs uint[1] = [ev]; revs uint[1] = [0]
  t0 = clock_ns(); spins = 0
  while vm.flow == FL_NONE:
   rc = poll_fds(&fds[0], &evs[0], &revs[0], 1, 0)
   if rc != 0: return true
-  if !interp_mt.has_other_runnable(vm): return true
+  if !interp_mt.should_yield_io(vm): return true
   interp_mt.yield_io(vm)
   if vm.flow != FL_NONE: return false
   spins++
   if (spins & 7) == 0:
    if poll_fds(&fds[0], &evs[0], &revs[0], 1, 1) != 0: return true
-   if clock_ns() - t0 >= (MAX_POLL_MS * 1000000): return true
+   now = clock_ns()
+   if interp_mt.has_wait_deadline(vm): t0 = now
+   elif now - t0 >= (MAX_POLL_MS * 1000000): return true
  false
 
 close_all_socks(vm *Vm) uses io:
@@ -86,14 +88,14 @@ _bi_poll(vm *Vm, fp, ep, rp, n, to, p0, p1, p2 uint) uint uses alloc mem io sync
  ti = to as int
  t int = if bad_cnt > 0: 0 elif ti < 0 || ti > (MAX_POLL_MS as int): MAX_POLL_MS as int else: ti
  rc int = 0
- if vm.mt != 0 && t > 0 && interp_mt.has_other_runnable(vm):
+ if t > 0 && interp_mt.should_yield_io(vm):
   t0 = clock_ns(); lim_ns = (t as uint) * 1000000; spins = 0
   while vm.flow == FL_NONE:
    rc = poll_fds(hf.ptr, he.ptr, hr.ptr, n, 0)
    if rc != 0: break
    el = clock_ns() - t0
    if el >= lim_ns: break
-   if !interp_mt.has_other_runnable(vm):
+   if !interp_mt.should_yield_io(vm):
     rem_ms = ((lim_ns - el) + 999999) / 1000000
     rc = poll_fds(hf.ptr, he.ptr, hr.ptr, n, rem_ms as int)
     break
