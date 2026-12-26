@@ -276,11 +276,11 @@ def add(p):
 
 def versions(p):
     build, other = "1.9.1+build.1", "1.9.1+build.2"
-    for version in ("1.0.0-rc.10", "1.0.0-rc.2", "0.3.0", "0.2.4", build):
+    for version in ("1.0.0-rc.10", "1.0.0-rc.2", "0.3.0", "0.2.4", "0.0.4", "0.0.4-rc.3", build):
         package(p.registry, "common", version)
-    cases = (("^0.2.0", "0.2.4"), ("1.5.x", "1.5.0"), ("~1.8.0", "1.8.0"),
-             (">=1.8.0 || 1.5.0", "1.5.0"), (">=1.0.0-rc.1 <1.0.0", "1.0.0-rc.2"),
-             ("=" + other, build), (">=" + other, build))
+    cases = (("^0.0.4-rc.2 <0.0.4", "0.0.4-rc.3"), ("^0.0.4-rc.4", "0.0.4"), ("^0.2.0", "0.2.4"),
+             ("1.5.x", "1.5.0"), ("~1.8.0", "1.8.0"), (">=1.8.0 || 1.5.0", "1.5.0"),
+             (">=1.0.0-rc.1 <1.0.0", "1.0.0-rc.2"), ("=" + other, build), (">=" + other, build))
     for i, (req, want) in enumerate(cases):
         p.select(f"app{i}", common=req)
         p.sync_checked(common=want)
