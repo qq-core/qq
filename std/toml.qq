@@ -297,7 +297,7 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
     else:
      parent=keys._ref(k.parent-1); iso=parent.joined; isl=cur_sl+(k.off-start)
      if iso==0:
-      if isl>plim||pool.len>plim-isl: fail badtoml
+      if isl>plim||pool.len>plim-isl: fail limit
       ps=pool.as_str(); joined.clear()
       joined.push(ps[cur_so..cur_so+cur_sl]); joined.push_byte('.'); joined.push(ps[start..k.off-1])
       iso=pool.len; parent.joined=iso; pool.push(joined)
@@ -315,10 +315,10 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
 
 /// Parses TOML with up to 64 nested arrays and inline tables. Multiline strings normalize CRLF to LF.
 /// Bare scalars are validated per TOML 1.0 and stored as raw text.
-/// Defaults cap input at 16 MiB and stored items at one million.
+/// Defaults cap input at 16 MiB and stored items at one million. The byte cap is checked before validation and allocation.
 /// Each table header or document key-value entry counts once. Dotted components and nested value entries add no items.
 /// A zero item cap allows only whitespace/comments. A zero byte cap allows only empty input.
-/// Exceeding a cap fails `limit`. Byte limits are checked before UTF-8 validation or input-sized allocation.
+/// Exceeding the input, item or dotted section storage budget fails `limit`.
 parse(src str,max_bytes uint=DEFAULT_MAX_BYTES,max_items uint=DEFAULT_MAX_ITEMS) Doc!badtoml|limit uses alloc:
  if src.len>max_bytes: fail limit
  str.is_utf8(src) else badtoml
@@ -474,11 +474,6 @@ test "toml compound syntax, nesting, and deferred text":
  a=vec.new<str>(); p=str.buf_with_cap(1); a.push("keep")
  parse_str_array("[\"\\t\", 'raw', \"0123456789012345678901234567890123456789012345678901234567890123456789\\n\"]",&a,&p)?
  assert(a.len==4&&a.get(0)=="keep"&&a.get(1)=="\t"&&a.get(2)=="raw"&&a.get(3).len==71&&a.get(3)[70]=='\n')
- section=str.repeat("a",512); src=str.buf_from(f"[{section}]\n")
- for j..20: src.push(f"b.k{j}=1\n")
- joined=parse(src)?; assert(joined.len()==21&&joined.section(20)==f"{section}.b")
- for j..20: src.push(f"p{j}.k=1\n")
- assert(_is_bad(src))
 
 /// A typed inline table entry. Strings are decoded and other values keep their source text.
 struct TypedKv: key,val str,val_kind ValKind

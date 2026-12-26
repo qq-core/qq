@@ -1,3 +1,4 @@
+import std/str
 import std/toml
 
 _limited(src str,nb,ni uint) bool uses alloc:
@@ -35,3 +36,13 @@ test "TOML byte limits precede UTF-8 validation and syntax failures stay distinc
   bad=false
   _=toml.parse(s,s.len,10) !badtoml { bad=true } !limit { assert(false) }
   assert(bad)
+
+test "TOML dotted section growth reports a storage limit":
+ section=str.repeat("a",512)
+ src=str.buf_from(f"[{section}]\n")
+ for j..20: src.push(f"b.k{j}=1\n")
+ joined=toml.parse(src)?
+ assert(joined.len()==21&&joined.section(20)==f"{section}.b")
+ for j..20: src.push(f"p{j}.k=1\n")
+ for max_items in [64,src.len]:
+  assert(_limited(src.as_str(),src.len,max_items))
