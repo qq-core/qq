@@ -21,17 +21,20 @@ pkg index(tree const *Ctx,idx const *sigs.LineIdx,tokens const *Vec<tok.Tok>) Ve
     break
  record_ends
 
-_close(use v *View,e Expr) uint:
- if in_string||reordered||e.c==0: return NO
- close=record_ends[e.b]
- if close<=e.line||close<=seen: return NO
+_can_break(use v *View) bool:
+ if in_string||reordered: return false
  body=str.trim_left(out.as_str()[row_start..])
- if str.starts_with(body,"#")||str.starts_with(body,"//"): return NO
+ !str.starts_with(body,"#")&&!str.starts_with(body,"//")
+
+_close(use v *View,e Expr) uint:
+ if e.c==0: return NO
+ close=record_ends[e.b]
+ if close<=e.line||close<=seen||!_can_break(v): return NO
  close
 
 // A variable annotation can carry the record type on its original row.
 pkg assign(use v *View,st Stmt,e Expr,written bool) bool uses alloc:
- if e.a==NO: return false
+ if e.a==NO||e.line>seen: return false
  for j..e.c:
   if tree.lfields[e.b+j].has_name:
    close=_close(v,e)
@@ -40,7 +43,19 @@ pkg assign(use v *View,st Stmt,e Expr,written bool) bool uses alloc:
    render(v,e,0,close);return true
  false
 
+// Keep the constructor and any intervening comments on their source rows.
+// Only Python needs parentheses to continue after an assignment operator.
 pkg render(use v *View,e Expr,outer uint,annotation uint=NO) uses alloc:
+ continued=e.line>seen&&_can_break(v)&&(str.ends_with(out.as_str()," = ")||str.ends_with(out.as_str()," := "))
+ if continued:
+  if lang==PY: v.put("(") else: out.truncate(out.len-1)
+  depth++;v.before(e.line);v.line(seen)
+ _body(v,e,outer,annotation)
+ if continued:
+  depth--
+  if lang==PY: v.put(")")
+
+_body(use v *View,e Expr,outer,annotation uint) uses alloc:
  with tree
  typed=annotation!=NO
  close=if typed: annotation else: _close(v,e)

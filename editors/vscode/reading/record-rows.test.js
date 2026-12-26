@@ -77,17 +77,34 @@ read(x uint) uint:
   __proto__=5
  }.__proto__
  d.cell.low+o
+next(x uint) uint:
+ pair= // bounds
+  // original order
+  Pair {
+   low:x,high:x+1
+  }
+ n=
+  Pair { low:pair.high,high:pair.low }.low
+ n
 `
   const { sites: links, ...result } = read(nested, style)
   assert.ok(!result.paused && !result.mixed, result.text)
   assert.deepEqual(preview(nested, style), result)
-  for (const name of ['Data{', 'Pair{', 'x+1', '__proto__=', '__proto__\n']) {
+  for (const name of ['Data{', 'Pair{', 'x+1', '__proto__=', '__proto__\n', 'Pair {\n', 'Pair { low:']) {
     assert.ok(links.some(s => s.start === nested.indexOf(name)), name)
   }
   for (const site of links) {
     const line = result.text.slice(0, site.at).split('\n').length - 1
     assert.equal(result.lines[line], nested.slice(0, site.start).split('\n').length, site.value)
   }
-  if (style === 2) assert.ok(result.text.includes('["__proto__"]: 5'), result.text)
+  assert.match(result.text, [
+    /pair = \(  # bounds\n +# original order\n +Pair\(/,
+    /const pair = \/\/ bounds\n +\/\/ original order\n +\/\*\* @type \{Pair\} \*\/ \(\{/,
+    /pair := \/\/ bounds\n\t+\/\/ original order\n\t+Pair\{/
+  ][style - 1])
+  if (style === 2) {
+    assert.ok(result.text.includes('["__proto__"]: 5'), result.text)
+    assert.match(result.text, /const n =\n +\(\{ low: pair\.high, high: pair\.low \} as Pair\)\.low/)
+  }
   if (style !== 3) assert.match(text, /Pair\(x, 4\)/)
 }
