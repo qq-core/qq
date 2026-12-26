@@ -90,7 +90,10 @@ fn path_prefix(a: &[StorageStep], b: &[StorageStep]) -> bool {
 pub(super) fn closed_target(st: &State, key: u64) -> Option<ScfgSpan> {
     if key == u64::MAX { return None; }
     let mut fields = Vec::new(); let mut tag = field_tag(key);
-    while tag != 0 { fields.push(StorageStep::Field(((tag - 1) % 31) as u32)); tag = (tag - 1) / 31; }
+    while tag != 0 {
+        fields.push(StorageStep::Field(last_field(tag) as u32));
+        tag = parent_tag(tag);
+    }
     fields.reverse();
     st.partial_closed.iter().find(|e| e.owner == root_only(key)
         && ((key & (1 << 52) != 0) || path_prefix(&fields, &e.path))).map(|e| e.span)

@@ -145,14 +145,13 @@ pub(in crate::check::scfg::solve) fn cleanup(c: &Checked, cfg: &Scfg, st: &State
     for dep in &st.deps {
         if root_only(dep.place) != key || !dep.lifetime() || dep.generation == 0 || root_kind(dep.target) != SC_ROOT_LOCAL { continue; }
         let Some(index) = event(&st.closed, root_only(dep.target)) else { continue };
-        let Some((fields, len)) = decode_path(field_tag(dep.place) as u32) else { continue };
         let ty = TyId(op.target);
         let Some(fid) = c.drops.call(ty).or_else(|| {
             let Ty::Struct(sid) = *c.types.get(ty) else { return None };
             c.fns.iter().find(|f| f.recv == Some(sid) && is_close(f)).map(|f| f.id)
         }) else { continue };
         let reads = sum.fns[fid.0 as usize].cleanup_reads;
-        if len == 0 || reads & (1 << fields[0].min(63)) == 0 { continue; }
+        if reads & first_field_bit(dep.place) == 0 { continue; }
         let origin = declaration(cfg, key).unwrap_or(dep.origin);
         emit(out, diag(DIAG_CLEANUP_MUT, cfg, root_only(dep.target), origin, origin, st.closed[index].span));
     }

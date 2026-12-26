@@ -133,7 +133,7 @@ pkg storage_closed_target(st const *ScfgState, key uint, out_sp *ScfgSpan) bool 
  if key==NO || st.partial_closed.len==0: return false
  use fields=vec.new<uint>()
  tag=key_field_tag(key); tmp uint[8]; n=0
- while tag!=0 && n<8 { tmp[n]=(tag - 1) % 31; tag=(tag - 1) / 31; n++ }
+ while tag!=0&&n<8 {tmp[n]=last_field(tag);tag=parent_tag(tag);n++}
  while n>0 { n--; fields.push(_STEP_FIELD | tmp[n]) }
  ro=key_root_only(key); wild=(key & (1 << 52))!=0
  for i..st.partial_closed.len:

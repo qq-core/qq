@@ -8,7 +8,58 @@ import tempfile
 from test_scfg_cutover_gate import ROOT, check
 
 
+def wide_projections():
+    def padding(n):
+        return ",".join(f"pad{i}" for i in range(n))
+
+    # With unrestricted base-31 digits, [62] and [0, 31] both encoded as 63.
+    def record(ty):
+        return (f"struct Leaf: {padding(31)} uint, p {ty}\n"
+                f"struct Box: child Leaf, {padding(61)} uint, slot {ty}\n")
+
+    owner = record("Item") + "struct Item: n uint\nItem.close(): n=0\nrun(b *Box):\n b.slot.close()\n"
+    yield "close_siblings", owner + " b.child.p.close()\n", []
+    yield "replace_sibling", owner + " b.child.p=Item{}\n _=b.slot.n\n", [("E123", 8, 4)]
+    yield "replace_closed", owner + " b.slot=Item{}\n _=b.slot.n\n", []
+    loan = record("uint") + "run(b *Box):\n q=&b.child.p\n"
+    yield "borrow_sibling", loan + " b.slot=7\n _=*q\n", []
+    yield "borrow_parent", loan + " b.child=Leaf{}\n _=*q\n", [("E130", 6, 5)]
+    call = record("uint") + "pair(a,b *uint): *a=*b\nrun(b *Box):\n"
+    yield "alias_sibling", call + " pair(&b.slot,&b.child.p)\n", []
+    yield "alias_same", call + " pair(&b.slot,&b.slot)\n", [("E132", 5, 2)]
+    copy = record("*uint") + """run():
+ x uint=7; y uint=3
+ z uint=3; w uint=4; b=Box{child=Leaf{p=&z} slot=&w}
+ b.slot=&x
+ b.child.p=&y
+ copy=b.child
+"""
+    yield "copy_sibling", copy + " x=5\n _=*copy.p\n", []
+    yield "copy_stale", copy + " y=5\n _=*copy.p\n", [("E130", 10, 5)]
+
+    group = record("Group") + """struct Item: n uint
+Item.close(): n=0
+struct Group: items Item[2]
+Group.close(): items[0].close()
+run():
+ b=Box{}
+ b.child.p.items[0].close()
+"""
+    yield "storage_sibling", group + " b.slot.close()\n", []
+    yield "storage_parent", group + " b.child.p.close()\n", [("E123", 10, 2)]
+
+    # A concrete field beyond bit 63 still participates in a summarized cleanup or write.
+    pad = padding(256)
+    watch = f"import std/vec\nstruct Watch: {pad} uint, p *vec.Vec<uint>\n"
+    use = "f() uses alloc:\n v=vec.new<uint>()\n use g=Watch{p=&v}\n v.close()\n"
+    yield "cleanup_reads_wide", watch + "Watch.close(): _=p.len\n" + use, [("E130", 6, 2)]
+    yield "cleanup_ignores_wide", watch + "Watch.close(): _=42\n" + use, []
+    write = f"struct Row: {pad} uint, n uint\nRow.reset(): n=0\n"
+    yield "summary_wide", write + "run(b *Row):\n p=&b.n\n b.reset()\n _=*p\n", [("E130", 6, 5)]
+
+
 def cases():
+    yield from wide_projections()
     head = """import std/vec
 struct Inner: n uint, text str
 struct Row: inner Inner

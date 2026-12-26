@@ -2,7 +2,6 @@ use super::*;
 
 pub(super) fn root_kind(k: u64) -> u8 { ((k >> 56) & 0xff) as u8 }
 pub(super) fn root_only(k: u64) -> u64 { k & 0xff00_0000_00ff_ffff }
-pub(super) fn field_tag(k: u64) -> u64 { (k >> 24) & 0x0fff_ffff }
 pub(super) fn invalidated(dep: Dep, target: u64) -> bool {
     if !overlap(dep.target, target) { return false; }
     // An address remains valid when a strictly nested field changes.
@@ -13,14 +12,13 @@ pub(super) fn overlap(a: u64, b: u64) -> bool {
     if a == u64::MAX || b == u64::MAX { return false; }
     if a == b { return true; }
     if root_only(a) != root_only(b) { return false; }
+    if (a | b) & (1 << 52) != 0 { return true; }
     let (fa, fb) = (field_tag(a), field_tag(b));
-    // Field digits are 1..31. Wider digits and saturated paths carry bit 52.
-    let prefix = |parent, mut child| {
-        while child > parent { child = (child - 1) / 31; }
-        child == parent
-    };
-    fa == 0 || fb == 0 || ((a >> 52) & 1) != 0 || ((b >> 52) & 1) != 0
-        || prefix(fa, fb) || prefix(fb, fa)
+    let parent = fa.min(fb);
+    if parent == 0 { return true; }
+    let mut child = fa.max(fb);
+    while child > parent { child = parent_tag(child); }
+    child == parent
 }
 pub(in crate::check::scfg) fn place_key(cfg: &Scfg, pid: u32) -> u64 {
     let Some(p) = cfg.places.get(pid as usize) else { return u64::MAX };
@@ -43,18 +41,10 @@ pub(super) fn root_key(cfg: &Scfg, pid: u32) -> u64 {
     cfg.places.get(pid as usize).map_or(u64::MAX, |p| ((p.root_kind as u64) << 56) | (p.root as u64 & 0x00ff_ffff))
 }
 pub(super) fn local_temp(k: u64) -> bool { matches!(root_kind(k), SC_ROOT_LOCAL | SC_ROOT_TEMP) }
-const SATURATED_PATH: u64 = 0x1fff_ffff << 24;
-pub(super) fn compose_field(base: u64, field: u64) -> u64 {
-    if base == u64::MAX { return base; }
-    let next = field_tag(base).saturating_mul(31).saturating_add(field).saturating_add(1);
-    // Further projections of an overflowed path must reach the same fixed point.
-    if next > 0x0fff_ffff { return root_only(base) | SATURATED_PATH; }
-    root_only(base) | (next << 24) | (base & (1 << 52)) | (u64::from(field >= 31) << 52)
-}
 pub(super) fn copy_dep_place(place: u64, dst: u64, src: u64) -> Option<u64> {
     if place == src {
         // Saturated paths may stand for different suffixes, even when their keys agree.
-        return Some(if place != u64::MAX && place & SATURATED_PATH == SATURATED_PATH { dst | (1 << 52) } else { dst });
+        return Some(if place != u64::MAX && saturated_path(place) { dst | (1 << 52) } else { dst });
     }
     if root_only(place) != root_only(src) { return None; }
     let (source, target, projected) = (field_tag(src), field_tag(dst), field_tag(place));
@@ -67,8 +57,8 @@ pub(super) fn copy_dep_place(place: u64, dst: u64, src: u64) -> Option<u64> {
     let mut suffix = [0; 6];
     while tag > source {
         if len == suffix.len() { return Some(dst | (1 << 52)); }
-        suffix[len] = (tag - 1) % 31;
-        tag = (tag - 1) / 31;
+        suffix[len] = last_field(tag);
+        tag = parent_tag(tag);
         len += 1;
     }
     if tag != source { return None; }
@@ -226,7 +216,23 @@ mod tests {
         let deep = compose_field(compose_field(a, 3), 5);
         assert!(overlap(a, deep) && overlap(deep, a));
         assert!(!overlap(b, deep));
-        assert!(overlap(a, compose_field(root, 31)));
+        let wide = compose_field(root, 62);
+        let nested = compose_field(a, 31);
+        assert!(!overlap(wide, nested) && overlap(a, nested));
+        assert!(!overlap(a, compose_field(root, 63)));
+        assert!(overlap(a, compose_field(root | (1 << 52), 63)));
+        assert_eq!(copy_dep_place(nested, wide, a), Some(compose_field(wide, 31)));
+        assert_eq!(copy_dep_place(compose_field(wide, 0), a, wide), Some(compose_field(a, 0)));
+        assert_eq!(copy_dep_place(wide, a, nested), None);
+        for field in [31, 32, 62, 63, 64, 255, 256, 4096, 65_535] {
+            for prefix in [root, a, wide] {
+                let key = compose_field(prefix, field);
+                assert_eq!(last_field(field_tag(key)), field);
+                assert_eq!(parent_tag(field_tag(key)), field_tag(prefix));
+                assert_eq!(first_field_bit(key), if prefix == root { slot_bit(field as usize) }
+                    else { first_field_bit(prefix) });
+            }
+        }
         let mut wrapped = root;
         for _ in 0..7 { wrapped = compose_field(wrapped, 30); }
         assert_ne!(wrapped & (1 << 52), 0);
@@ -251,7 +257,8 @@ mod tests {
         let field = compose_field(root, 0);
         assert!(!invalidated(dep, field));
         assert!(invalidated(dep, root));
-        assert!(invalidated(dep, compose_field(root, 31)));
+        assert!(!invalidated(dep, compose_field(root, 31)));
+        assert!(invalidated(dep, compose_field(root | (1 << 52), 63)));
         let mut st = State::default();
         let _ = add_dep(&mut st, dep);
         let _ = add_dep(&mut st, Dep { address: false, ..dep });

@@ -57,6 +57,71 @@ pub const SC_MAX_OPS: usize = 100_000;
 // Slot zero is the receiver. Slot 63 joins every remaining argument.
 pub fn slot_bit(slot: usize) -> u64 { 1u64 << slot.min(63) }
 
+// Bits 24..51 start with a summary-compatible base-31 path. From the first
+// wider field onward, store six bits per group with a continuation bit.
+// Bits 53..55 count suffix fields so a parent always sorts before its children.
+// Bit 52 marks uncertainty independently of the encoded field indices.
+const FIELD_DIGITS: u64 = 0x0fff_ffff;
+const SUFFIX_FIELD: u64 = 1 << 29;
+const SATURATED_PATH: u64 = 0xffff_ffff << 24;
+
+pub(super) fn saturated_path(key: u64) -> bool { key & SATURATED_PATH == SATURATED_PATH }
+pub(super) fn field_tag(key: u64) -> u64 { (key >> 24) & 0xefff_ffff }
+
+pub(super) fn parent_tag(tag: u64) -> u64 {
+    if tag < SUFFIX_FIELD { return (tag - 1) / 31; }
+    let mut digits = tag & FIELD_DIGITS;
+    while digits & 64 != 0 { digits >>= 7; }
+    ((tag & !FIELD_DIGITS) - SUFFIX_FIELD) | (digits >> 7)
+}
+
+pub(super) fn last_field(tag: u64) -> u64 {
+    if tag < SUFFIX_FIELD { return (tag - 1) % 31; }
+    let mut digits = tag & FIELD_DIGITS;
+    let mut field = digits & 63;
+    while digits & 64 != 0 {
+        digits >>= 7;
+        field = (field << 6) | (digits & 63);
+    }
+    field
+}
+
+pub(super) fn first_field_bit(key: u64) -> u64 {
+    let mut tag = field_tag(key);
+    if tag == 0 { return 0; }
+    if saturated_path(key) { return u64::MAX; }
+    loop {
+        let parent = parent_tag(tag);
+        if parent == 0 { return slot_bit(last_field(tag) as usize); }
+        tag = parent;
+    }
+}
+
+pub(super) fn compose_field(base: u64, field: u64) -> u64 {
+    if base == u64::MAX { return base; }
+    let tag = field_tag(base);
+    let root = base & !SATURATED_PATH;
+    let wild = base & (1 << 52);
+    let next = if tag < SUFFIX_FIELD && field < 31 {
+        let next = tag * 31 + field + 1;
+        if next > FIELD_DIGITS { return root | SATURATED_PATH; }
+        next
+    } else {
+        let mut digits = tag & FIELD_DIGITS;
+        let mut rest = field;
+        let mut more = 0;
+        loop {
+            if digits > FIELD_DIGITS >> 7 { return root | SATURATED_PATH; }
+            digits = (digits << 7) | (rest & 63) | more;
+            rest >>= 6;
+            if rest == 0 { break; }
+            more = 64;
+        }
+        ((tag & !FIELD_DIGITS) + SUFFIX_FIELD) | digits
+    };
+    root | wild | (next << 24)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScfgSpan {
     pub file: u32,

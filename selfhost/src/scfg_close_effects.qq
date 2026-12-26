@@ -123,10 +123,8 @@ pkg cleanup(sm *Sema, cfg const *Scfg, st const *ScfgState, sum const *ScfgSum, 
   if key_root_only(d.place)!=key || !dep_lifetime(d) || d.gen==0 || key_root_kind(d.target)!=SC_ROOT_LOCAL: continue
   index=st.find_closed(key_root_only(d.target))
   if index==NO: continue
-  pb=decode_path(key_field_tag(d.place))
-  if !pb.ok || pb.len==0: continue
   fid=drop_plan.known_close_fn(sm,op.target)
-  if fid>=sum.fns.len || (sum.fns[fid].cleanup_reads & (1<<pb.fields[0]))==0: continue
+  if fid>=sum.fns.len||(sum.fns[fid].cleanup_reads & first_field_bit(d.place))==0: continue
   origin=d.origin
   for o in cfg.ops:
    if (o.kind in SC_COPY,SC_MOVE,SC_BORROW) && place_key(cfg,o.dst)==key { origin=o.span; break }

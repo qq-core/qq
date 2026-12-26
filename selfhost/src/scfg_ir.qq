@@ -148,42 +148,78 @@ pkg root_key(c const *Scfg, pid uint) uint:
 
 pkg key_root_kind(k uint) byte: ((k >> 56) & 0xff) as byte
 pkg key_root_only(k uint) uint: k & 0xff00000000ffffff
-pkg key_field_tag(k uint) uint: (k >> 24) & 0x0fffffff
 pkg key_is_local_or_temp(k uint) bool: key_root_kind(k) in SC_ROOT_LOCAL,SC_ROOT_TEMP
 
-_tag_is_prefix(anc, desc uint) bool:
- if anc==0: return true
- cur=desc
- while cur>anc: cur=(cur - 1) / 31
- cur==anc
+// Bits 24..51 start with a summary-compatible base-31 path. From the first
+// wider field onward, store six bits per group with a continuation bit.
+// Bits 53..55 count suffix fields so a parent always sorts before its children.
+// Bit 52 marks uncertainty independently of the encoded field indices.
+const _FIELD_DIGITS=0x0fffffff
+const _SUFFIX_FIELD=1 <<29
+const _SATURATED_PATH=0xffffffff <<24
 
-/// Two place keys overlap iff they share the same root and either is whole-root (`field == 0`),
-/// is deref-tagged (`(k >> 52) & 1 != 0`), or one field path is a prefix of the other.
+pkg saturated_path(key uint) bool: (key & _SATURATED_PATH)==_SATURATED_PATH
+pkg key_field_tag(k uint) uint: (k>>24) & 0xefffffff
+
+pkg parent_tag(tag uint) uint:
+ if tag<_SUFFIX_FIELD: return (tag - 1)/31
+ digits=tag & _FIELD_DIGITS
+ while (digits & 64)!=0: digits>>=7
+ ((tag & ~_FIELD_DIGITS) - _SUFFIX_FIELD)|(digits>>7)
+
+pkg last_field(tag uint) uint:
+ if tag<_SUFFIX_FIELD: return (tag - 1)%31
+ digits=tag & _FIELD_DIGITS
+ field=digits & 63
+ while (digits & 64)!=0:
+  digits>>=7
+  field=(field <<6)|(digits & 63)
+ field
+
+pkg first_field_bit(key uint) uint:
+ tag=key_field_tag(key)
+ if tag==0: return 0
+ if saturated_path(key): return ~0
+ while true:
+  parent=parent_tag(tag)
+  if parent==0: return slot_bit(last_field(tag))
+  tag=parent
+
 pkg keys_overlap(a, b uint) bool:
  if a==NO || b==NO: return false
  if a==b: return true
  if key_root_only(a)!=key_root_only(b): return false
- fa=key_field_tag(a); fb=key_field_tag(b)
- if fa==0 || fb==0: return true
- ((a >> 52) & 1)!=0 || ((b >> 52) & 1)!=0 || fa==fb || _tag_is_prefix(fa, fb) || _tag_is_prefix(fb, fa)
+ if ((a|b) & (1<<52))!=0: return true
+ parent=key_field_tag(a);child=key_field_tag(b)
+ if parent>child {t=child;child=parent;parent=t}
+ if parent==0: return true
+ while child>parent: child=parent_tag(child)
+ child==parent
 
-const _SATURATED_PATH=0x1fffffff << 24
-
-/// Compose a projected place key by appending `fidx` onto `base` (`p = &n.a` then `p.p` -> `n.a.p`).
 pkg compose_field_key(base, fidx uint) uint:
  if base==NO: return NO
- tag=key_field_tag(base)
- next=(tag * 31) + fidx + 1
- // Further projections of an overflowed path must reach the same fixed point.
- if next>0x0fffffff: return key_root_only(base) | _SATURATED_PATH
- ov=if fidx>=31: 1 << 52 else: 0
- key_root_only(base) | (next << 24) | (base & (1 << 52)) | ov
+ tag=key_field_tag(base);root=key_root_only(base);wild=base & (1<<52)
+ next=0
+ if tag<_SUFFIX_FIELD&&fidx<31:
+  next=tag*31+fidx+1
+  if next>_FIELD_DIGITS: return root|_SATURATED_PATH
+ else:
+  digits=tag & _FIELD_DIGITS
+  rest=fidx;more=0
+  while true:
+   if digits>(_FIELD_DIGITS>>7): return root|_SATURATED_PATH
+   digits=(digits<<7)|(rest & 63)|more
+   rest>>=6
+   if rest==0: break
+   more=64
+  next=((tag & ~_FIELD_DIGITS)+_SUFFIX_FIELD)|digits
+ root|wild|(next<<24)
 
 /// Map a dependency place `place` from `src` (whole root or nested field) onto `dst`.
 pkg copy_dep_place(place, dst, src uint) uint:
  if place==src:
   // Saturated paths can stand for different suffixes.
-  return if place!=NO && (place & _SATURATED_PATH)==_SATURATED_PATH: dst | (1 << 52) else: dst
+  return if place!=NO&&saturated_path(place): dst|(1 <<52) else: dst
  sro=key_root_only(src); dro=key_root_only(dst)
  if key_root_only(place)!=sro: return NO
  st0=key_field_tag(src); dt0=key_field_tag(dst)
@@ -194,8 +230,8 @@ pkg copy_dep_place(place, dst, src uint) uint:
  sfx uint[8]; slen=0
  while pt>st0:
   if slen==8: return dst | (1 << 52)
-  sfx[slen]=(pt - 1) % 31
-  pt=(pt - 1) / 31
+  sfx[slen]=last_field(pt)
+  pt=parent_tag(pt)
   slen++
  if pt!=st0: return NO
  cur=dst; k=slen
