@@ -32,6 +32,8 @@ info(bid uint,cast str="") Info:
   BI_PREAD_FD: Info{"pread_fd" "fd uint, buf *byte, n uint, offset uint" "int" "Read at a byte offset without moving the cursor. Returns a count or a negative error."}
   BI_PWRITE_FD: Info{"pwrite_fd" "fd uint, buf const *byte, n uint, offset uint" "int" "Write at a byte offset without moving the cursor. Returns a count or a negative error."}
   BI_FILE_STAT: Info{"file_stat" "fd uint, out *uint[3]" "int" "Fill size, Unix modification seconds and mode. Prefer fs.File.stat()."}
+  BI_FS_LOCK_RANGE: Info{"sys_fs_lock_range" "fd int, op int, offset uint, len uint" "int"
+   "Try, query or release an advisory byte-range lock."}
   BI_FS_AT: Info{"sys_fs_at" "fd int, op uint, name str, other str" "int" "Open, inspect, create, rename or remove one descriptor-relative entry."}
   BI_PATH_STAT: Info{"path_stat" "path str, out *uint[3]" "int" "Follow symlinks and fill size, Unix modification seconds and mode. Prefer fs.stat(path)."}
   BI_FILE_EXISTS: Info{"file_exists" "path str" "bool" "Check whether the path exists."}

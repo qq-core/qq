@@ -88,7 +88,7 @@ pub(crate) fn rt_helper_name(func: RuntimeFn) -> &'static str {
         PollFds => "qq_poll", Reactor => "qq_reactor",
         PathKind => "qq_path_kind",
         ReadDir => "qq_read_dir",
-        FsAt => "qq_fs_at",
+        FsAt => "qq_fs_at", FsLockRange => "qq_fs_lock_range",
         Rename => "qq_rename",
         RemoveDir => "qq_rmdir",
         RealPath => "qq_realpath",

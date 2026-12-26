@@ -1,0 +1,128 @@
+/// Match the first byte and length before comparing builtin names.
+import tys.*
+
+pkg lookup(nm str) uint:
+ n=nm.len
+ if n < 3||n > 17: return 0
+ match nm[0]:
+  'a':
+   match n:
+    3: if nm=="arg": BI_ARG else: 0
+    5: if nm=="alloc": BI_ALLOC else: 0
+    6: if nm=="assert": BI_ASSERT else: 0
+    7: if nm=="alignof": BI_ALIGNOF elif nm=="asm_u32": BI_ASM_U32 else: 0
+    8: if nm=="align_up": BI_ALIGN_UP elif nm=="args_len": BI_ARGS_LEN else: 0
+    10: if nm=="atomic_add": BI_AT_ADD elif nm=="atomic_cas": BI_AT_CAS elif nm=="atomic_sub": BI_AT_SUB else: 0
+    11: if nm=="atomic_load": BI_AT_LOAD elif nm=="atomic_xchg": BI_AT_XCHG else: 0
+    12: if nm=="atomic_store": BI_AT_STORE else: 0
+    _: 0
+  'b':
+   match n:
+    7: if nm=="bswap32": BI_BSWAP32 elif nm=="bswap64": BI_BSWAP64 else: 0
+    _: 0
+  'c':
+   match n:
+    3: if nm=="clz": BI_CLZ elif nm=="ctz": BI_CTZ else: 0
+    8:
+     if nm=="clock_ns": BI_CLOCK_NS
+     elif nm=="close_fd": BI_CLOSE_FD
+     elif nm=="cond_new": BI_CV_NEW
+     elif nm=="crc32_u8": BI_CRC32_U8
+     else: 0
+    9:
+     if nm=="cond_free": BI_CV_FREE
+     elif nm=="cond_wait": BI_CV_WAIT
+     elif nm=="cpu_count": BI_CPU_COUNT
+     elif nm=="crc32_u32": BI_CRC32_U32
+     elif nm=="crc32_u64": BI_CRC32_U64
+     else: 0
+    10: if nm=="chmod_exec": BI_CHMOD_EXEC else: 0
+    11: if nm=="cond_signal": BI_CV_SIG else: 0
+    14: if nm=="cond_broadcast": BI_CV_BCAST elif nm=="comptime_error": BI_COMPTIME_ERR else: 0
+    17: if nm=="cond_wait_timeout": BI_CV_WAIT_TIMEOUT else: 0
+    _: 0
+  'd': if nm=="drop_val": BI_DROP_VAL else: 0
+  'e':
+   match n:
+    4: if nm=="exit": BI_EXIT else: 0
+    5: if nm=="eputs": BI_EPUTS else: 0
+    _: 0
+  'f':
+   match n:
+    4: if nm=="free": BI_FREE else: 0
+    9:
+     if nm=="file_size": BI_FILE_SIZE
+     elif nm=="file_sync": BI_FILE_SYNC
+     elif nm=="file_stat": BI_FILE_STAT
+     else: 0
+    11: if nm=="file_exists": BI_FILE_EXISTS else: 0
+    15: if nm=="fd_set_nonblock": BI_FD_NB else: 0
+    _: 0
+  'g': if nm=="getenv": BI_GETENV else: 0
+  'l': if nm=="load": BI_LOAD else: 0
+  'm':
+   match n:
+    5: if nm=="mkdir": BI_MKDIR else: 0
+    6: if nm=="memcpy": BI_MEMCPY else: 0
+    7: if nm=="memzero": BI_MEMZERO else: 0
+    9: if nm=="mutex_new": BI_MU_NEW else: 0
+    10: if nm=="mutex_free": BI_MU_FREE elif nm=="mutex_lock": BI_MU_LOCK else: 0
+    12: if nm=="mutex_unlock": BI_MU_UNLOCK else: 0
+    _: 0
+  'o': if nm=="open_fd": BI_OPEN_FD else: 0
+  'p':
+   match n:
+    4: if nm=="puts": BI_PUTS else: 0
+    6: if nm=="popcnt": BI_POPCNT else: 0
+    7: if nm=="print_u": BI_PRINT_U elif nm=="print_i": BI_PRINT_I elif nm=="print_f": BI_PRINT_F else: 0
+    8: if nm=="poll_fds": BI_POLL elif nm=="pread_fd": BI_PREAD_FD else: 0
+    9: if nm=="path_stat": BI_PATH_STAT elif nm=="pwrite_fd": BI_PWRITE_FD else: 0
+    _: 0
+  'r':
+   match n:
+    7: if nm=="realloc": BI_REALLOC elif nm=="read_fd": BI_READ_FD else: 0
+    8: if nm=="run_proc": BI_RUN_PROC else: 0
+    11: if nm=="remove_file": BI_REMOVE_FILE else: 0
+    _: 0
+  's':
+   match n:
+    5: if nm=="store": BI_STORE else: 0
+    6: if nm=="sizeof": BI_SIZEOF else: 0
+    7: if nm=="seek_fd": BI_SEEK_FD else: 0
+    8: if nm=="sleep_ns": BI_SLEEP_NS else: 0
+    9: if nm=="sys_fs_at": BI_FS_AT elif nm=="sys_rmdir": BI_REMOVE_DIR else: 0
+    10:
+     if nm=="sys_getpid": BI_GETPID
+     elif nm=="sys_random": BI_SYS_RANDOM
+     elif nm=="sys_rename": BI_RENAME
+     else: 0
+    11:
+     if nm=="signal_take": BI_SIGNAL_TAKE
+     elif nm=="sys_reactor": BI_REACTOR
+     elif nm=="sys_unix_ms": BI_UNIX_MS
+     else: 0
+    12:
+     if nm=="sys_clock_ms": BI_CLOCK_MS
+     elif nm=="sha256_block": BI_SHA256_BLOCK
+     elif nm=="sys_read_dir": BI_READ_DIR
+     elif nm=="sys_realpath": BI_REALPATH
+     else: 0
+    13: if nm=="sys_path_kind": BI_PATH_KIND elif nm=="sys_hash_seed": BI_HASH_SEED else: 0
+    14: if nm=="signal_install": BI_SIGNAL_INSTALL else: 0
+    17: if nm=="sys_fs_lock_range": BI_FS_LOCK_RANGE else: 0
+    _: 0
+  't':
+   match n:
+    4: if nm=="trap": BI_TRAP else: 0
+    10: if nm=="tcp_accept": BI_TCP_ACCEPT elif nm=="tcp_listen": BI_TCP_LISTEN else: 0
+    11:
+     if nm=="tcp_connect": BI_TCP_CONN
+     elif nm=="thread_join": BI_TH_JOIN
+     elif nm=="truncate_fd": BI_TRUNCATE_FD
+     else: 0
+    12: if nm=="thread_spawn": BI_TH_SPAWN else: 0
+    14: if nm=="tcp_local_port": BI_TCP_PORT else: 0
+    _: 0
+  'u': if nm=="umulh": BI_UMULH else: 0
+  'w': if nm=="write_fd": BI_WRITE_FD else: 0
+  _: 0
