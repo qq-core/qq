@@ -179,19 +179,16 @@ _https_once(address str,max_body,dl uint) (str.Buf,uint,str.Buf)!io|fetch|limit 
  body=str.buf_from(raw.as_str()[head.boff..])
  (body,head.status,location)
 
-_uri_scheme_end(s str) ?uint:
- if s.len==0||!('A'<=s[0]&&s[0]<='Z')&&!('a'<=s[0]&&s[0]<='z'): return none
- i=1
- while i<s.len:
-  c=s[i]
+// RFC 3986 §4.2 reserves a colon in the first path segment for a scheme.
+_first_segment_colon(s str) ?uint:
+ for i,c in s:
+  if c in '/','?','#': return none
   if c==':': return i
-  if !('A'<=c&&c<='Z')&&!('a'<=c&&c<='z')&&!('0'<=c&&c<='9')&&!(c in '+','-','.'): return none
-  i++
  none
 
 _resolve_https(base,location str) ?str.Buf uses alloc:
  if location.len==0||location[0]=='#': return none
- if scheme_end=_uri_scheme_end(location):
+ if scheme_end=_first_segment_colon(location):
   if !str.eq_ignore_ascii(location[..scheme_end],"https")||location.len<scheme_end+3||location[scheme_end+1..scheme_end+3]!="//": return none
   parsed,_=url.parse_target(location) !badurl { return none }
   if parsed.scheme=="https": return str.buf_from(location)
@@ -205,13 +202,12 @@ _resolve_https(base,location str) ?str.Buf uses alloc:
  while auth_end<base.len&&!(base[auth_end] in '/','?','#'): auth_end++
  out=str.buf_with_cap(base.len+location.len+8); out.push(base[..auth_end])
  if location[0]=='/' { out.push(location); return out }
- path=burl.0.path
+ // Resolve against the path sent by _https_once, including dot segment removal.
+ normalized=url.normalize_path(burl.0.path)
+ path=normalized.as_str()
  if location[0]=='?':
-  if path.len==0: out.push("/") else: out.push(path)
-  out.push(location); return out
- if path.len==0: out.push("/")
- else:
-  slash=0; for j,c in path: if c=='/': slash=j
+  out.push(path)
+ elif slash=str.last_index_of_byte(path,'/'):
   out.push(path[..slash+1])
  out.push(location); out
 
@@ -243,6 +239,21 @@ test "HTTPS redirects preserve the scheme and resolve relative locations":
  assert(_resolve_https("https://example.test/a","ftp://cdn.test/x")==none)
  assert(_resolve_https("https://example.test/a","mailto:ops@example.test")==none)
  assert(_resolve_https("https://example.test/a","https:relative")==none)
+
+test "Relative HTTPS redirects use the path sent in the request":
+ for base in ["https://example.test/a/b/..","https://example.test/a/b/%2e%2E?q=1"]:
+  next=_resolve_https(base,"next") else trap()
+  assert(next.as_str()=="https://example.test/a/next")
+  query=_resolve_https(base,"?x=2") else trap()
+  assert(query.as_str()=="https://example.test/a/?x=2")
+
+test "HTTPS relative redirect references obey the first segment colon rule":
+ base="https://example.test/a/b"
+ for invalid in ["1:next",":next","name%20:next"]: assert(_resolve_https(base,invalid)==none)
+ next=_resolve_https(base,"./1:next?x=a:b") else trap()
+ assert(next.as_str()=="https://example.test/a/./1:next?x=a:b")
+ nested=_resolve_https(base,"child/1:next") else trap()
+ assert(nested.as_str()=="https://example.test/a/child/1:next")
 
 test "wire bounds, numeric framing and line endings":
  assert((decimal("18446744073709551615") ?? 0)==0xffff_ffff_ffff_ffff)
