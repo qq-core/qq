@@ -1,0 +1,232 @@
+/// Coalesce parallel copies by exchanging two physical names throughout
+/// a connected set of blocks. Existing identity transfers tie their ends
+/// together. A bijection within a block preserves all live range conflicts.
+import mir_ir.*
+import mir_alloc.*
+import mir_locations
+import std/vec
+
+struct _Node:
+ head,seen uint
+ // Index by new name. Zero denotes an unchanged name.
+ origin byte[64]
+
+// A stack-to-stack copy takes two native operations. The temporary
+// lives in a scratch register, including when no general registers remain.
+struct _Cost: moves,ops uint
+
+_cost(moves const []Move,regs,n uint) _Cost:
+ ops=moves.len
+ if regs<n:
+  for v in moves:
+   if v.src>=regs&&v.src<n&&v.dst>=regs&&v.dst<n: ops++
+ _Cost{moves=moves.len =ops}
+
+struct _Arc:
+ src,dst,first,end uint
+ left,right,seen uint
+ cost,trial _Cost
+
+struct _Graph:
+ nodes Vec<_Node>
+ arcs Vec<_Arc>
+ pairs,trial Vec<Move>
+ region,touched Vec<uint>
+ epoch,budget,regs uint
+
+_Graph.close() uses alloc:
+ nodes.close();arcs.close();pairs.close();trial.close()
+ region.close();touched.close()
+
+// Recover the simultaneous assignments from the checked schedule. A split
+// may have changed a source's home since its definition. Include every
+// implicit identity, even on an edge with no scheduled moves.
+_Graph.link(m const *Mir,p const *Plan,i uint,e Edge,r Route) uses alloc:
+ j=e.target
+ cost=_cost(p.moves[r.first..r.end],regs,regs+p.slots)
+ a=_Arc{src=i dst=j first=pairs.len =cost left=nodes[i].head right=nodes[j].head}
+ at uint[65]
+ for k in r.first..r.end:
+  v=p.moves[k]
+  at[v.dst]=if at[v.src]==0: v.src+1 else: at[v.src]
+ base=m.blocks[j].first
+ for k..e.count:
+  dst=p.steps[base+k].dst
+  pairs.push(Move{=dst src=if at[dst]==0: dst else: at[dst]-1})
+ a.end=pairs.len
+ arcs.push(a)
+ nodes[i].head=arcs.len;nodes[j].head=arcs.len
+
+// A return is one last copy into the caller's chosen register. Link it
+// to entry so an existing identity stays fixed only where it matters.
+// Append these arcs after the real edges. They emit no plan moves.
+_Graph.result(i,src,home uint) uses alloc:
+ count=if src==home: 0 else: 1
+ cost=_Cost{moves=count ops=count}
+ arcs.push(_Arc{src=i dst=0 first=pairs.len end=pairs.len+1 =cost left=nodes[i].head right=nodes[0].head})
+ nodes[i].head=arcs.len;nodes[0].head=arcs.len
+ pairs.push(Move{=src dst=home})
+
+_swap(x,a,b uint) uint: if x==a: b elif x==b: a else: x
+
+// Count and emit with the same scheduler. The two masks track unfinished
+// destinations and sources with readers. Fanout needs a count as well.
+_schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint) uses alloc:
+ source byte[64];reads byte[64]
+ pending=0;used=0;stack=0
+ for v in pairs:
+  dst=_swap(v.dst,a,b)
+  if dst==v.src: continue
+  source[dst]=v.src as byte;reads[v.src]++
+  pending|=1<<dst;used|=1<<v.src
+  if dst>=regs&&v.src>=regs: stack|=1<<dst
+ saved=ABSENT
+ while pending!=0:
+  ready=pending & ~used
+  if ready==0:
+   // Every remaining component is a cycle. Saving one destination
+   // makes it writable and redirects its sole outstanding read.
+   // Prefer to break a stack-to-stack copy when one remains.
+   slow=stack&pending
+   saved=if slow==0: ctz(pending) else: source[ctz(slow)] as uint
+   ready=1<<saved
+   out.push(Move{src=saved dst=temp})
+  dst=ctz(ready);src=source[dst] as uint
+  out.push(Move{=dst src=if src==saved: temp else: src})
+  pending&=~(1<<dst)
+  reads[src]--
+  if reads[src]==0: used&=~(1<<src)
+
+// Follow just the identities involving either name, in both directions.
+// Reaching entry would change the ABI. Reaching the other endpoint
+// would exchange both ends of the candidate copy and save nothing.
+_Graph.collect(root,other,a,b uint) bool uses alloc:
+ if root==0||root==other: return false
+ epoch++
+ region.clear();touched.clear()
+ nodes[root].seen=epoch;region.push(root)
+ cursor=0
+ while cursor<region.len:
+  i=region[cursor];cursor++
+  link=nodes[i].head
+  while link!=0:
+   k=link-1;e=arcs[k]
+   j=if i==e.src: e.dst else: e.src
+   link=if i==e.src: e.left else: e.right
+   if e.seen==epoch: continue
+   work=e.end-e.first+1
+   if work>budget {budget=0;return false}
+   budget-=work
+   arcs[k].seen=epoch;touched.push(k)
+   if nodes[j].seen==epoch: continue
+   for h in e.first..e.end:
+    v=pairs[h]
+    if v.src!=v.dst||!(v.src in a,b): continue
+    if j==0||j==other: return false
+    nodes[j].seen=epoch;region.push(j)
+    break
+ true
+
+_Graph.exchange(root,other,a,b,temp uint) bool uses alloc:
+ if !collect(root,other,a,b): return false
+ better=false
+ for t..touched.len:
+  k=touched[t];e=arcs[k]
+  cost=e.cost
+  if nodes[e.src].seen!=nodes[e.dst].seen:
+   // Exchanging the source names instead yields the same schedule
+   // length up to renaming. Only crossing edges can change cost.
+   trial.clear()
+   _schedule(&trial,pairs[e.first..e.end],regs,temp,a,b)
+   cost=_cost(trial[..],regs,temp)
+   if cost.moves>e.cost.moves||cost.ops>e.cost.ops: return false
+   if cost.moves<e.cost.moves: better=true
+  arcs[k].trial=cost
+ if !better: return false
+ for t..region.len:
+  i=region[t]
+  x=nodes[i].origin[a];y=nodes[i].origin[b]
+  nodes[i].origin[a]=if y==0: (b+1) as byte else: y
+  nodes[i].origin[b]=if x==0: (a+1) as byte else: x
+ for t..touched.len:
+  k=touched[t];e=arcs[k]
+  arcs[k].cost=e.trial
+  for h in e.first..e.end:
+   if nodes[e.src].seen==epoch: pairs[h].src=_swap(pairs[h].src,a,b)
+   if nodes[e.dst].seen==epoch: pairs[h].dst=_swap(pairs[h].dst,a,b)
+ true
+
+_Graph.improve(fixed,n uint) bool uses alloc:
+ changed=false
+ for round..2:
+  gain=false
+  for k..arcs.len:
+   e=arcs[k]
+   if e.cost.moves==0||e.src==e.dst: continue
+   for h in e.first..e.end:
+    if budget==0: return changed
+    v=pairs[h];a=v.src;b=v.dst
+    if a==b||(a<regs)!=(b<regs)||fixed&((1<<a)|(1<<b))!=0: continue
+    if exchange(e.dst,e.src,a,b,n)||exchange(e.src,e.dst,a,b,n):
+     gain=true;changed=true
+  if !gain: break
+ changed
+
+// An independent allocator can break a cycle with a spare fanout
+// destination. Check the cost of every final route before publishing
+// any assignments, including routes outside the improved region.
+_Graph.routes(n uint) bool uses alloc:
+ trial.clear()
+ for i..arcs.len:
+  e=arcs[i]
+  if e.dst==0: break
+  first=trial.len
+  _schedule(&trial,pairs[e.first..e.end],regs,n,0,0)
+  cost=_cost(trial[first..],regs,n)
+  if cost.moves>e.cost.moves||cost.ops>e.cost.ops: return false
+  arcs[i].first=first;arcs[i].end=trial.len
+ true
+
+_Graph.rename(m const *Mir,p *Plan,n uint) uses alloc:
+ p.moves.clear()
+ p.moves.extend_slice(trial[..])
+ edge=0
+ for i,b in m.blocks:
+  name uint[64]
+  for j..n:
+   old=nodes[i].origin[j]
+   name[if old==0: j else: (old as uint)-1]=j
+  for id in b.first..b.end:
+   s=p.steps[id];k=arity(m.code[id].op)
+   s.dst=name[s.dst]
+   if k>0: s.x=name[s.x]
+   if k>1: s.y=name[s.y]
+   if s.save!=ABSENT: s.save=name[s.save]
+   p.steps[id]=s
+  if b.term.kind!=JUMP: p.tails[i].value=name[p.tails[i].value]
+  for arm..edges(b.term):
+   e=arcs[edge];edge++
+   r=Route{first=e.first end=e.end}
+   if arm==0: p.tails[i].yes=r
+   else: p.tails[i].no=r
+
+// Keep search work linear even on long chains of identical transfers.
+// Larger plans keep their original schedules without truncating names.
+// A set bit pins that logical register or spill slot. Pass the logical
+// return register as home if it participates in allocation. Discard the
+// plan if replay fails, including after renaming.
+pkg coalesce(m const *Mir,p *Plan,fixed uint=0,home uint=ABSENT) bool uses alloc:
+ if !mir_locations.valid(m,p): return false
+ n=p.regs+p.slots
+ if p.moves.len==0||n>64||(p.regs<2&&p.slots<2): return true
+ use g=_Graph{regs=p.regs nodes=vec.filled<_Node>(m.blocks.len,_Node{}) pairs=vec.with_cap<Move>(m.args.len)}
+ for i,b in m.blocks:
+  if b.term.kind!=RET: g.link(m,p,i,b.term.yes,p.tails[i].yes)
+  if b.term.kind==BRANCH: g.link(m,p,i,b.term.no,p.tails[i].no)
+ if home<p.regs:
+  for i,b in m.blocks:
+   if b.term.kind==RET: g.result(i,p.tails[i].value,home)
+ g.budget=(g.arcs.len+g.pairs.len)*32
+ if !g.improve(fixed,n)||!g.routes(n): return true
+ g.rename(m,p,n)
+ mir_locations.valid(m,p)

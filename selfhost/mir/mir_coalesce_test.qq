@@ -1,0 +1,180 @@
+import ast
+import mir_ir.*
+import mir_alloc.*
+import mir_coalesce
+import mir_locations
+import mir_opt
+import mir_source
+import mir_run.*
+import std/vec
+
+_ops(p const *Plan,r Route) uint:
+ n=p.regs+p.slots
+ count=r.end-r.first
+ for i in r.first..r.end:
+  mv=p.moves[i]
+  if mv.src>=p.regs&&mv.src<n&&mv.dst>=p.regs&&mv.dst<n: count++
+ count
+
+_check(m const *Mir,before,after const *Plan,fixed uint=0):
+ assert(mir_locations.valid(m,after))
+ assert(before.regs==after.regs&&before.slots==after.slots)
+ for i,s in before.steps:
+  z=after.steps[i]
+  if i<m.blocks[0].params||(s.dst<64&&(fixed>>s.dst)&1!=0): assert(z.dst==s.dst)
+  assert((s.dst<before.regs)==(z.dst<after.regs))
+  assert((s.save==ABSENT)==(z.save==ABSENT))
+ for i,b in m.blocks:
+  for arm..edges(b.term):
+   old=if arm==0: before.tails[i].yes else: before.tails[i].no
+   new=if arm==0: after.tails[i].yes else: after.tails[i].no
+   assert(new.end-new.first<=old.end-old.first)
+   assert(_ops(after,new)<=_ops(before,old))
+
+_compare(m const *Mir,p,q const *Plan,args const []uint):
+ texts=["abc","","x"]
+ a=run(m,p,args,texts,40)
+ b=run(m,q,args,texts,40)
+ assert(a.status!=BAD&&a.status==b.status&&a.value==b.value)
+
+// The swapped inputs meet an identity edge before either one is read.
+// A single-block exchange would just move the copies downstream.
+_chain(n uint) Mir uses alloc:
+ m=Mir{result=NUM}
+ use args=vec.new<uint>()
+ for i..3:
+  _=m.start()
+  args.clear()
+  for j..n: args.push(m.param(NUM))
+  if i<2:
+   if i==0 {args[0]=n-1;args[n-1]=0}
+   e=m.edge(i+1,args[..])
+   m.blocks[i].term=Exit{kind=JUMP yes=e}
+  else:
+   r=m.add(Inst{op=ast.BO_SUB ty=NUM x=args[0] y=args[n-1]})
+   m.blocks[i].term=Exit{kind=RET value=r}
+ m
+
+test "swap through an identity chain preserves fixed names, slot classes and the top mask bit":
+ for n in [2,64,65]:
+  use m=_chain(n)
+  use args=vec.zeros<uint>(n)
+  args[0]=3;args[n-1]=1
+  for regs in [0,1,64]:
+   original=allocate(&m,regs) else {assert(false);return}
+   for mask in [0,1,1<<63]:
+    p=allocate(&m,regs) else {assert(false);return}
+    assert(mir_coalesce.coalesce(&m,&p,mask))
+    _check(&m,&original,&p,mask)
+    _compare(&m,&original,&p,args[..])
+    r=run(&m,&p,args[..],[],3)
+    assert(r.status==DONE&&r.value==(~0)-1)
+    if n>64||regs==1||mask==1||(mask!=0&&n==64):
+     assert(p.moves.len==original.moves.len)
+    else: assert(p.moves.len==0)
+
+test "two arms at a shared target preserve fanout and independent cycles":
+ m=Mir{result=NUM}
+ _=m.start()
+ for i..7: _=m.param(NUM)
+ flag=m.param(BIT)
+ yes=m.edge(1,[1,0,3,4,2,2,5])
+ no=m.edge(1,[0,1,2,3,4,6,5])
+ m.blocks[0].term=Exit{kind=BRANCH value=flag =yes =no}
+ _=m.start()
+ for i..7: _=m.param(NUM)
+ v=8
+ for j in 9..15:
+  v=m.add(Inst{op=ast.BO_SUB ty=NUM x=j y=v})
+ m.blocks[1].term=Exit{kind=RET value=v}
+ for regs in [0,1,2,4,5,7,8]:
+  a=allocate(&m,regs) else {assert(false);return}
+  p=allocate(&m,regs) else {assert(false);return}
+  assert(mir_coalesce.coalesce(&m,&p))
+  _check(&m,&a,&p)
+  for bit..2: _compare(&m,&a,&p,[2,3,5,7,11,13,17,bit])
+  assert(p.moves.len>0)
+  p.moves[0].src=p.regs+p.slots+1
+  assert(!mir_coalesce.coalesce(&m,&p))
+
+test "rotating back edges and split saves preserve the first failing operation":
+ src="f(a,b,c,d,n uint,s str) uint:\n while n>0:\n  t=c+a;c=b;b=a;a=t^(s[n-1] as uint)\n  d+=a/n\n  n--\n d/(b^c)\n"
+ fs=mir_source.parse(src) else {assert(false);return}
+ m=mir_opt.optimize(&fs[0]) else {assert(false);return}
+ for regs in [0,1,2,3,4,6,8,12]:
+  a=allocate(&m,regs) else {assert(false);return}
+  p=allocate(&m,regs) else {assert(false);return}
+  assert(mir_coalesce.coalesce(&m,&p))
+  _check(&m,&a,&p)
+  for n..5:
+   for s..3:
+    _compare(&m,&a,&p,[~0,1,1,7,n,s])
+    _compare(&m,&a,&p,[4,0,3,~0,n,s])
+
+test "ownership transfers remain in source order after coalescing":
+ m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(OWN);b=m.param(OWN);port=m.param(PORT)
+ e=m.edge(1,[b,port,a])
+ m.blocks[0].term=Exit{kind=JUMP yes=e}
+ _=m.start()
+ x=m.param(OWN);out=m.param(PORT);y=m.param(OWN)
+ _=m.add(Inst{op=DROP ty=UNIT x=x})
+ v=m.add(Inst{op=VOLATILE_LOAD ty=NUM x=out})
+ _=m.add(Inst{op=DROP ty=UNIT x=y})
+ m.blocks[1].term=Exit{kind=RET value=v}
+ for regs..5:
+  p=allocate(&m,regs) else {assert(false);return}
+  assert(mir_coalesce.coalesce(&m,&p))
+  use events=vec.new<Event>()
+  r=trace(&m,&p,[17,29,42],[],2,&events)
+  assert(r.status==DONE&&r.value==42&&events.len==3)
+  assert(events[0].op==DROP&&events[0].value==29)
+  assert(events[1].op==VOLATILE_LOAD&&events[1].value==42)
+  assert(events[2].op==DROP&&events[2].value==17)
+
+test "return homes keep existing identities without pinning unrelated blocks":
+ m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(NUM);b=m.param(NUM);flag=m.param(BIT)
+ yes=m.edge(1,[b,a]);no=m.edge(2,[b,a])
+ m.blocks[0].term=Exit{kind=BRANCH value=flag =yes =no}
+ for i..2:
+  j=m.start()
+  x=m.param(NUM);y=m.param(NUM)
+  m.blocks[j].term=Exit{kind=RET value=if i==0: x else: y}
+ old=allocate(&m,3) else {assert(false);return}
+ p=allocate(&m,3) else {assert(false);return}
+ assert(mir_coalesce.coalesce(&m,&p,0,0))
+ _check(&m,&old,&p)
+ assert(p.tails[1].value==0&&p.tails[2].value==0)
+ assert(p.tails[0].yes.end==3&&p.tails[0].no.end==3)
+ for take..2: _compare(&m,&old,&p,[11,42,take])
+
+test "a cheaper supplied fanout schedule cannot regress when the other arm improves":
+ m=Mir{result=NUM}
+ _=m.start()
+ for i..5: _=m.param(NUM)
+ bit=m.param(BIT)
+ yes=m.edge(1,[1,0,0]);no=m.edge(2,[0,1,2,4,3])
+ m.blocks[0].term=Exit{kind=BRANCH value=bit =yes =no}
+ for i in [3,5]:
+  j=m.start()
+  for k..i: _=m.param(NUM)
+  m.blocks[j].term=Exit{kind=RET value=m.blocks[j].first+i-1}
+ p=allocate(&m,6) else {assert(false);return}
+ p.moves.clear()
+ // Reuse the first destination as a temporary after the fanout.
+ p.moves.push(Move{src=0 dst=2})
+ p.moves.push(Move{src=1 dst=0})
+ p.moves.push(Move{src=2 dst=1})
+ p.moves.push(Move{src=3 dst=6})
+ p.moves.push(Move{src=4 dst=3})
+ p.moves.push(Move{src=6 dst=4})
+ p.tails[0].yes=Route{end=3}
+ p.tails[0].no=Route{first=3 end=6}
+ assert(mir_coalesce.coalesce(&m,&p,7))
+ assert(p.tails[0].yes.end<=3)
+ for j..2:
+  got=run(&m,&p,[10,11,12,13,14,j],[],2)
+  assert(got.status==DONE&&got.value==(if j==0: 13 else: 10))
