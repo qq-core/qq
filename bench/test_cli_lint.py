@@ -157,6 +157,110 @@ def check(qq, cwd):
         assert root.read_bytes() == caller and dep.read_bytes() == broken
 
 
+def check_export_roots(qq, cwd, settings, *, jsonl=False):
+    cwd.mkdir(exist_ok=True)
+    app, other = "app.qq", "other.qq"
+    source = cwd / app
+    sample = (b"main(): _=0\n"
+              b"double(i word) word: _twice(i)\n"
+              b"_twice(i word) word: i*2\n"
+              b"ping() {}\n"
+              b"spare(): _=0\n"
+              b"pkg pkg_fn() {}\n"
+              b"generic<T>(x T) T: x\n"
+              b"maybe() uint!bad: fail bad\n"
+              b"struct Pair: a, b uint\n"
+              b"Pair.get() uint: a\n"
+              b"pair() Pair: Pair{1 2}\n"
+              b"sum_pair(p Pair) uint: p.a+p.b\n")
+    source.write_bytes(sample)
+    (cwd / other).write_text("main(): _=0\ndouble(i word) word: _triple(i)\n"
+                             "_triple(i word) word: i*3\nonly_other() {}\n", encoding="utf-8")
+
+    def call(code, *args):
+        result = subprocess.run([qq, *args], cwd=cwd, env=settings, capture_output=True, timeout=30)
+        assert result.returncode == code, result
+        return result
+
+    def report(code, *args):
+        result = call(code, *args)
+        assert not result.stderr, result
+        return json.loads(result.stdout)
+
+    def warnings(*args):
+        result = report(1, "lint", "--json", *args)
+        assert not result.get("errors"), result
+        return {(w["file"], w["msg"].split("'")[1]) for w in result["warnings"] if w["code"] == "L001"}
+
+    def dead(*args, output="--json"):
+        result = report(0, "check", "--dead", output, *args)
+        return set(result.get("dead", "").split()[1:])
+
+    old = warnings(app)
+    assert {(app, n) for n in ("double", "_twice", "ping", "spare")}.issubset(old), old
+    flags = ("--export", "double", "--export", "ping")
+    removed = {(app, n) for n in ("double", "_twice", "ping")}
+    assert warnings(app, *flags) == old - removed
+    full = dead(app)
+    remaining = full - {"app.double", "app._twice", "app.ping"}
+    assert {"app.double", "app._twice", "app.ping", "app.spare"} <= full
+    assert dead(*flags, app) == remaining
+    assert dead("--library", *flags, app) == remaining
+    if jsonl:
+        assert dead(*flags, app, output="--jsonl") == remaining
+
+    # An identical name in a later root must stay dead, along with its private callee.
+    for first, second, kept, drop in ((app, other, "_twice", "_triple"),
+                                      (other, app, "_triple", "_twice")):
+        rows = warnings("--export", "double", first, second)
+        assert {(second, "double"), (second, drop)} <= rows
+        assert not rows.intersection({(first, "double"), (first, kept)}), rows
+        rows = dead("--export", "double", first, second)
+        outer, inner = Path(first).stem, Path(second).stem
+        assert {f"{inner}.double", f"{inner}.{drop}"} <= rows
+        assert not rows.intersection({f"{outer}.double", f"{outer}.{kept}"}), rows
+        call(0, "build", "-t", "wasm32", "--export", "double", "-o", "app.wasm", first, second)
+
+    # Even a valid whitespace edit must wait until every explicit export resolves.
+    dirty = sample.rstrip(b"\n") + b"  "
+    source.write_bytes(dirty)
+    invalid = (
+        (("missing",), "expected a public non-fallible root function"),
+        (("only_other",), "expected a public non-fallible root function"),
+        (("_twice",), "expected a public non-fallible root function"),
+        (("pkg_fn",), "expected a public non-fallible root function"),
+        (("generic",), "expected a public non-fallible root function"),
+        (("maybe",), "expected a public non-fallible root function"),
+        (("Pair.get",), "expected a public non-fallible root function"),
+        (("double", "double"), "duplicate name"),
+        (("main",), "reserved name"),
+        (("pair",), "expected a scalar or void result"),
+        (("sum_pair",), "expected scalar parameters"),
+    )
+    for names, why in invalid:
+        exports = [word for name in names for word in ("--export", name)]
+        message = f"wasm export {names[-1]}: {why}"
+        for cmd in (("lint", "--fix"), ("check", "--dead")):
+            row = report(1, *cmd, "--json", *exports, app, other)
+            assert row["ok"] is False and not row.get("dead") and not row.get("fixed"), row
+            assert [(d["code"], d["msg"]) for d in row["errors"]] == [("E001", message)], row
+        build = call(1, "build", "-t", "wasm32", *exports, "-o", "invalid.wasm", app, other)
+        assert message.encode() in build.stderr and not (cwd / "invalid.wasm").exists(), build
+        assert source.read_bytes() == dirty
+
+    for cmd in (("lint",), ("check", "--dead")):
+        for rest in ((), ("",), ("--json",)):
+            row = report(2, *cmd, "--json", app, "--export", *rest)
+            assert "missing value for --export" in row["errors"][0]["msg"], row
+    row = report(2, "check", "--json", "--export", "double", app)
+    assert "--export requires --dead" in row["errors"][0]["msg"], row
+
+    (cwd / "qq.toml").write_text('name="export_roots"\nentry="app.qq"\n', encoding="utf-8")
+    fixed = report(1, "lint", "--fix", "--json", *flags)
+    assert fixed["fixed"] == 2 and source.read_bytes() == sample, fixed
+    assert dead(*flags) == remaining
+
+
 def check_stage0_forwarding(qq, qqc, cwd):
     install = cwd / "install"
     ext = ".exe" if os.name == "nt" else ""
@@ -197,9 +301,12 @@ def check_stage0_forwarding(qq, qqc, cwd):
     repaired = json.loads(compare(0, "--fix", "--json", raw.name, fixed=True))
     assert repaired == {"ok": True, "fixed": 2}, repaired
 
+    for cli, jsonl in ((pure, False), (seed, True)):
+        check_export_roots(cli, cwd / (cli.stem + "-exports"), settings, jsonl=jsonl)
+
     help_text = compare(0, "--help")
     usage = run(seed, "--help")
-    lint_usage = b"qq lint [--fix] [--json] [files...]"
+    lint_usage = b"qq lint [--fix] [--json] [--export Name]... [files...]"
     assert help_text.startswith(b"usage: " + lint_usage), help_text
     assert usage.returncode == 0 and not usage.stderr and lint_usage in usage.stdout, usage
 
@@ -221,5 +328,10 @@ if __name__ == "__main__":
         if args.qqc:
             check_stage0_forwarding(qq, args.qqc.resolve(), cwd / "forwarding")
             print("PASS Stage 0 lint forwarding, repairs and missing Selfhost")
+        else:
+            std = Path(os.environ.get("QQ_STD") or ROOT / "std").resolve()
+            settings = dict(os.environ, QQ_NO_CACHE="1", QQ_STD=str(std))
+            check_export_roots(qq, cwd / "exports", settings)
         check(qq, cwd)
     print("PASS lint root selection, diagnostics, literal preservation and repair boundaries")
+    print("PASS lint and dead code reports follow Wasm export roots")

@@ -1,4 +1,6 @@
 //! Source queries and transactional edits for the bootstrap CLI.
+mod exports;
+
 use super::loader::{self, Timings, load_and_check_timed};
 use super::{Output, cache, fix, parse_stack_limit};
 use crate::check::CheckOpts;
@@ -39,6 +41,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     let (mut json, mut jsonl, mut compact, mut dead) = (false, false, false, false);
     let (mut fix, mut show_t, mut warn_leaks, mut freestanding, mut safety_shadow, mut safety_cutover, mut library_mode) = (false, false, false, false, false, false, false);
     let (mut stack_limit, mut files, mut i) = (None, Vec::new(), 0);
+    let mut export_names = Vec::new();
     let mut batch = fix::Batch::default();
     let mut no_cache = false;
     while i < args.len() {
@@ -50,6 +53,13 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             "--dry-run" => batch.dry_run = true,
             "--atomic" => batch.atomic = true,
             "--dead" => dead = true,
+            "--export" => {
+                let Some(name) = args.get(i + 1).filter(|s| !s.is_empty() && !s.starts_with('-')) else {
+                    return usage("qq check: missing value for --export");
+                };
+                export_names.push(name.as_str());
+                i += 1;
+            }
             "--warn-leaks" => warn_leaks = true,
             "--freestanding" => freestanding = true,
             "--safety-cfg-shadow" => safety_shadow = true,
@@ -78,6 +88,9 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     if batch.atomic && (!fix || batch.dry_run) {
         return usage("qq check: --atomic requires --fix without --dry-run");
     }
+    if !dead && !export_names.is_empty() {
+        return usage("qq check: --export requires --dead");
+    }
     let mut given = (json || jsonl).then(|| files.iter().cloned().collect::<HashSet<_>>());
     let (files, manifest_src) = match loader::query_inputs(files, fix) { Ok(f) => f, Err(e) => return usage(&format!("qq check: {e}")) };
     if manifest_src.is_some() && let Some(paths) = &mut given { paths.extend(files.iter().cloned()); }
@@ -102,6 +115,16 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             let n = fix::apply_fixes(&mut sm, &diags, &files, manifest_src.as_deref(), &mut batch, json || jsonl);
             total_fixed += n;
             if n > 0 && !batch.dry_run { passes += 1; continue; }
+        }
+        let mut export_fids = Vec::new();
+        if let Some(c) = checked.as_ref().filter(|_| ok && !export_names.is_empty()) {
+            match exports::resolve(c, &export_names) {
+                Ok(fids) => export_fids = fids,
+                Err(msg) => {
+                    loader::input_error(&mut sm, &mut diags, msg);
+                    ok = false;
+                }
+            }
         }
         if !ok && !batch.edits.is_empty() {
             // Report against the actual source after discarding staged byte offsets.
@@ -142,7 +165,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             }
         }
         let dead_out = if ok && dead && !aborted {
-            checked.as_ref().map_or_else(String::new, |c| c.format_dead(&sm))
+            checked.as_ref().map_or_else(String::new, |c| c.format_dead(&export_fids))
         } else {
             String::new()
         };

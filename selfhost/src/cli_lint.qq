@@ -1,9 +1,9 @@
 /// Root-scoped diagnostics and checked whitespace edits.
 import ast.*; import cli_aux.*; import pool.*
 
-const USAGE="usage: qq lint [--fix] [--json] [files...]"
+const USAGE="usage: qq lint [--fix] [--json] [--export Name]... [files...]"
 
-_dead(sm *tys.Sema,roots const *map.StrMap) uses alloc mem:
+_dead(sm *tys.Sema,roots const *map.StrMap,exports const *Vec<uint>) uses alloc mem:
  ctx=sm.ctx
  // A dependency's main does not make a library into a program.
  use entries=vec.new<uint>()
@@ -16,6 +16,7 @@ _dead(sm *tys.Sema,roots const *map.StrMap) uses alloc mem:
   lib=safety_templates.library(sm,&keys,roots)
   entries.extend_slice(lib.fids[..])
  entry=entries.pop() ?? NO
+ entries.extend_slice((*exports)[..])
  use live=reach.compute(sm,entry,false,&entries,include_tests=true,lint_paths=true)
  for fid..sm.fns.len:
   if sm.fns[fid].decl==0 || !reach.is_dead_user(sm,&live,fid): continue
@@ -59,7 +60,7 @@ _layout(ctx *Ctx,fi uint,fix bool,edits *Vec<load.Edit>) uint uses alloc mem io:
   edits.push(load.Edit{str.buf_from(ctx.files[fi].path) str.buf_from(raw) out})
  count
 
-_check(ctx *Ctx,files *Vec<str>,edits *Vec<load.Edit>,fix bool) uint uses alloc mem io:
+_check(ctx *Ctx,files *Vec<str>,edits *Vec<load.Edit>,fix bool,names const []str) uint uses alloc mem io:
  if !load.load_edits(ctx,files,edits[..]): return 0
  use sp=pool_new()
  use roots=source_path.roots(&sp,files)
@@ -69,7 +70,11 @@ _check(ctx *Ctx,files *Vec<str>,edits *Vec<load.Edit>,fix bool) uint uses alloc 
   d=ctx.warnings[i]
   if d.file<ctx.files.len && roots.has(ctx.files[d.file].path) { ctx.warnings[n]=d; n++ }
  ctx.warnings.truncate(n)
- if ctx.errs==0: _dead(&sm,&roots)
+ if ctx.errs==0:
+  use exports=vec.with_cap<uint>(names.len)
+  use issue=wasm_abi.select_exports(&sm,names,&exports)
+  if issue.len>0: _=load.load_error(ctx,issue.as_str())
+  else: _dead(&sm,&roots,&exports)
  drop_val(&sm)
  if ctx.errs>0: return 0
  count=0
@@ -95,13 +100,20 @@ _report(ctx *Ctx,as_json bool,fixed,changed uint,literal const *map.StrMap) int 
 
 run(st,n uint) int uses alloc mem io:
  use files=vec.new<str>(); use given=vec.new<str>(); use sp=pool_new()
+ use exports=vec.new<str>()
  fix=false; as_json=false
- for i in st..n:
+ i=st
+ while i<n:
   a=os.argv(i)
   if a=="--json": as_json=true
   elif a=="--fix": fix=true
+  elif a=="--export":
+   name=export_arg(i,n) else return check_usage(st,n,"qq lint: missing value for --export")
+   exports.push(name)
+   i++
   elif str.starts_with(a,"-"): return check_usage(st,n,join2(&sp,"qq lint: unknown flag ",a))
   else { files.push(a); given.push(a) }
+  i++
  // A write must target a literal path. Shorthand SDK lookup is read-only.
  if files.len==0 || !fix:
   msg=resolve_inputs(&sp,&files)
@@ -119,7 +131,7 @@ run(st,n uint) int uses alloc mem io:
  while true:
   ctx=ctx_new(); defer close_ctx_srcs(&ctx)
   ctx.quiet=true
-  count=_check(&ctx,&files,&edits,fix && fixed==0)
+  count=_check(&ctx,&files,&edits,fix&&fixed==0,exports[..])
   if ctx.errs==0 && edits.len>0:
    if fixed==0 { fixed=count; continue }
    if count>0: err_code(&ctx,"E001",NO,1,1,"lint fix did not converge")

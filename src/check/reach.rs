@@ -1,12 +1,11 @@
 //! Whole-program reachability and unreachable user-function reporting (`check --dead`).
 use super::*;
-use crate::span::SourceMap;
 
-enum Roots<'a> { Report, Production, Tests(&'a str) }
+enum Roots<'a> { Report(&'a [FnId]), Production, Tests(&'a str) }
 
 impl Checked {
-    pub fn format_dead(&self, _sm: &SourceMap) -> String {
-        let live = self.reachable_fns(Roots::Report, &mut []);
+    pub(crate) fn format_dead(&self, exports: &[FnId]) -> String {
+        let live = self.reachable_fns(Roots::Report(exports), &mut []);
         let dead: Vec<_> = (0..self.fns.len())
             .filter(|&fid| !live[fid] && self.is_dead_user_fn(fid))
             .collect();
@@ -89,7 +88,7 @@ impl Checked {
             w.mark_fn(entry);
         }
         // Public declarations can be exported even when a file also has main().
-        if matches!(roots, Roots::Production) || (matches!(roots, Roots::Report) && main_fn.is_none()) {
+        if matches!(roots, Roots::Production) || (matches!(roots, Roots::Report(_)) && main_fn.is_none()) {
             for f in &self.fns {
                 if !f.is_test && !f.is_private && !self.is_std_mod(f.module)
                     && (!f.is_mono || matches!(roots, Roots::Production))
@@ -99,7 +98,8 @@ impl Checked {
                 }
             }
         }
-        if matches!(roots, Roots::Report) {
+        if let Roots::Report(exports) = roots {
+            for &id in exports { w.mark_fn(id); }
             for f in &self.fns {
                 if f.is_test && !self.is_std_mod(f.module) { w.mark_fn(f.id); }
             }

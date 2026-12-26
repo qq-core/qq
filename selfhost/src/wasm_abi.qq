@@ -68,29 +68,38 @@ _from_host(g *WGen, rt uint):
 
 pkg struct Export: fid, target uint
 
-_resolve(g *WGen, name str) (uint,str):
+_resolve(sm const *Sema,name str,seen const *map.U64Map,keys *pool.Pool) (uint,str):
  if name in "memory","main","qq_alloc","qq_free","qq_last_err": return (NO,"reserved name")
- sm=g.sm; key byte[128]
- fid=sm.fn_map.get(pool.key_mi_buf(key,0,name,&sm.ctx.sp)) ?? NO
+ key byte[128]
+ fid=sm.fn_map.get(pool.key_mi_buf(key,0,name,keys)) ??NO
  if fid==NO || !bk_util.exportable(&sm.fns[fid]): return (NO,"expected a public non-fallible root function")
- if g.fn_slot[fid]!=NO: return (NO,"duplicate name")
+ if seen.has(fid): return (NO,"duplicate name")
  f=sm.fns[fid]
  for i..f.par_n:
   if !(sm.tys[sm.fparams[f.par_s+i].ty].kind in K_BOOL,K_INT,K_FLOAT): return (NO,"expected scalar parameters")
  if !(sm.tys[f.ret].kind in K_VOID,K_BOOL,K_INT,K_FLOAT): return (NO,"expected a scalar or void result")
  (fid,"")
 
-// Register roots before walking any function bodies so only explicit names keep code live.
-pkg roots(g *WGen, names const []str) Vec<uint> uses alloc mem:
- items=vec.with_cap<uint>(names.len)
+// Resolve explicit names against the first input module for build and dead code reports.
+pkg select_exports(sm const *Sema,names const []str,items *Vec<uint>) Buf uses alloc mem:
+ if names.len==0: return str.buf_new()
+ use keys=pool.pool_new()
+ use seen=map.u64_new_fast()
  for name in names:
-  fid,msg=_resolve(g,name)
-  if msg.len>0:
-   b=f"wasm export {name}: {msg}"
-   fail_err(g,g.sm.ctx.sp.take(&b))
-   break
-  mark_fn(g,fid)
+  fid,msg=_resolve(sm,name,&seen,&keys)
+  if msg.len>0: return f"wasm export {name}: {msg}"
+  if names.len>1: seen.set(fid,1)
   items.push(fid)
+ str.buf_new()
+
+// Register roots before walking any function bodies.
+pkg roots(g *WGen,names const []str) Vec<uint> uses alloc mem:
+ items=vec.with_cap<uint>(names.len)
+ use issue=select_exports(g.sm,names,&items)
+ if issue.len>0:
+  msg=g.sm.ctx.sp.dup(issue.as_str())
+  fail_err(g,msg)
+ for fid in items: mark_fn(g,fid)
  items
 
 pkg bind(g *WGen, roots const *Vec<uint>, st *SigTab, tids *Vec<uint>, imports uint) Vec<Export> uses alloc mem:
