@@ -25,7 +25,26 @@ read() uint uses alloc:
 """
 
 
+RESET_OPTIONAL = """struct Leaf: n uint
+Leaf.close(): n=0
+struct Box: item ?Leaf
+reset(dst *?Leaf, flag bool) !bad:
+ if flag: fail bad
+ next=Leaf{2}
+ drop_val(dst)
+ *dst=next
+relay(dst *Box, flag bool) !bad: reset(&dst.item,flag)?
+run(flag bool) !bad:
+ box=Box{item=Leaf{1}}
+ relay(&box,flag)?
+ relay(&box,flag) !_: _=flag
+ relay(&box,flag)?
+"""
+
+
 def cases():
+    yield "optional_lift", RESET_OPTIONAL, ()
+    yield "optional_clear", RESET_OPTIONAL.replace(" next=Leaf{2}\n", "").replace("*dst=next", "*dst=none"), ()
     yield "loop", GROW, ()
     yield "conditional_call", """import std/vec
 reset(old *vec.Vec<uint>) uses alloc:

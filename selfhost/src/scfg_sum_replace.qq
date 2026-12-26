@@ -77,7 +77,9 @@ _replaces(w *SumWalk, base,next_pos,next_n uint) bool uses alloc:
    lhs=sm.ctx.exprs[st.a]
    if lhs.kind==EK_DEREF && _local(sm,lhs.a)==local:
     rhs=sm.ctx.exprs[st.c]
-    return sm.einfo[st.c].ty==inner && is_owns_ty(sm,inner) && (_local(sm,st.c)!=NO || rhs.kind==EK_CALL) && _value(&proof,st.c) && safety_util.is_send_ty0(sm,inner)
+    rhs_ty=sm.einfo[st.c].ty; optional=sm.tys[inner].kind==K_OPT
+    supported=if rhs.kind==EK_NONE: optional else: (rhs_ty==inner || (optional && rhs_ty==sm.tys[inner].a)) && (_local(sm,st.c)!=NO || rhs.kind==EK_CALL)
+    return supported && is_owns_ty(sm,inner) && _value(&proof,st.c) && safety_util.is_send_ty0(sm,inner)
   if !_reaches_next(&proof,st): return false
  false
 

@@ -108,8 +108,13 @@ impl Walk<'_> {
                 && proof.local(ptr) == Some(param)
             {
                 let rhs = c.program.arena.get_expr(value).0;
-                return c.ty_of(value) == inner && self.facts.owns(inner)
-                    && (proof.local(value).is_some() || matches!(rhs, Expr::Call { .. })) && proof.value(value)
+                let rhs_ty = c.ty_of(value);
+                let supported = match rhs {
+                    Expr::None => matches!(c.types.get(inner), Ty::Opt(_)),
+                    _ => (rhs_ty == inner || matches!(*c.types.get(inner), Ty::Opt(payload) if rhs_ty == payload))
+                        && (proof.local(value).is_some() || matches!(rhs, Expr::Call { .. })),
+                };
+                return supported && self.facts.owns(inner) && proof.value(value)
                     && crate::check::safety_util::is_send_ty(&c.types, &c.program.modules, inner, &mut Vec::new());
             }
             if !proof.reaches_next(st) { return false; }
