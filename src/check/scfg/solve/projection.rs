@@ -344,7 +344,9 @@ pub(super) fn drop_value(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, em
             d.lifetime() && root_only(d.target) == k && root_kind(d.place) != SC_ROOT_TEMP) {
             call::loans::escape(c, cfg, st, op, Some(ExprId(op.aux)), (k, d.origin), out);
         }
-        let _ = add_event(&mut st.closed, k, op.span); st.end_lifetime(k, op.span);
+        // Unpack records its whole move separately. Loans from discarded fields still expire here.
+        if op.src == SC_NO { let _ = add_event(&mut st.closed, k, op.span); }
+        st.end_lifetime(k, op.span);
     }
 }
 

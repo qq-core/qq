@@ -52,7 +52,8 @@ pkg discard_field(w *LowerWalk, sid, base, ty, index, eid uint) uses alloc:
  ft=w.sm.sfields[w.sm.structs[ty].f_s+index].ty
  if is_owns_ty(w.sm,ft):
   p=proj_place(w,base,SC_PROJ_FIELD,index,eid)
-  stmt_op(w,SC_DROP,2,sid,NO,NO,p,eid,ft,0,0)
+  // An ignored owner is still read by unpack before the tuple is consumed.
+  stmt_op(w,SC_DROP,2,sid,NO,p,p,eid,ft,0,0)
 
 pkg callback_field(sm *Sema, id uint) bool:
  id<sm.einfo.len && sm.einfo[id].rk==RK_METHOD && owned.is_invoke(sm,sm.einfo[id].r1)

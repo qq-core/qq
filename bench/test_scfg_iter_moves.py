@@ -46,7 +46,54 @@ def by_value():
     yield "borrowed", vector + " for x in v.iter_ref(): _=x.n\n", []
 
 
+def tuple_reentry():
+    # A consuming iterator unpacks a fresh hidden pair on every successful next().
+    yield "tuple_iterator", ITEM + """struct Pairs: left uint
+Pairs.next() ?(Item,Item):
+ if left==0: return none
+ left--
+ (Item{1},Item{2})
+f():
+ for a,b in Pairs{2}: _=a.n+b.n
+""", []
+    yield "tuple_alternating", ITEM + """f():
+ for i..2:
+  p=(Item{1},Item{2})
+  if i==0:
+   a,_=p
+   _=a.n
+  else:
+   _,b=p
+   _=b.n
+""", []
+    yield "tuple_discard_closed", ITEM + """f():
+ p=(Item{1},Item{2})
+ p.0.close()
+ _,b=p
+ _=b.n
+""", [("E123", 6, 2, "use of closed/freed value")]
+    yield "tuple_arena_reuse", """import std/mem
+f() uses alloc:
+ p=(mem.arena_new(64),1)
+ s=p.0.dup("abc") ?? ""
+ a,b=p
+ p=(mem.arena_new(64),b)
+ a.close()
+ _=s.len
+""", [("E130", 8, 4, VIEW_MESSAGE)]
+    yield "tuple_retained_view", """import std/str
+f() uses alloc:
+ p=(str.buf_from("a"),str.buf_from("b"))
+ s=p.0.as_str()
+ a,b=p
+ _=a.len+b.len
+ p=(str.buf_from("a"),str.buf_from("b"))
+ _=s.len
+""", [("E130", 8, 4, VIEW_MESSAGE)]
+
+
 def cases():
+    yield from tuple_reentry()
     for name, source, sites in by_value():
         yield name, source, [("E123", line, col, MESSAGE) for line, col in sites]
     fixtures = {c.name: c for c in build_cases()}

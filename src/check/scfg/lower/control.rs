@@ -470,7 +470,8 @@ impl<'a> Walker<'a> {
             if name == "_" {
                 if let Some(ft) = fields.and_then(|fs| fs.get(i)).map(|f| f.ty) && self.facts.owns(ft) {
                     let place = self.project(base, SC_PROJ_FIELD, i as u32, value);
-                    self.stmt_op(id, op(SC_DROP).sub(2).data(SC_NO, SC_NO, place).aux(value.0).targets(ft.0, 0));
+                    // An ignored owner is still read by unpack before the tuple is consumed.
+                    self.stmt_op(id, op(SC_DROP).sub(2).data(SC_NO, place, place).aux(value.0).targets(ft.0, 0));
                 }
                 continue;
             }

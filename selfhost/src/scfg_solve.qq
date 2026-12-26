@@ -241,9 +241,11 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
     if dk!=NO && dk==drk && key_root_kind(drk)==SC_ROOT_LOCAL && sk==srk: st.reparent_field_deps(srk, drk)
     if st.trust_depth!=0 && sk==srk && dk!=drk && key_root_kind(drk)==SC_ROOT_TEMP: carry_backing(sm,cfg,st,op,sk,dk)
     if sk==srk: st.vacate(sk)
-    st.mark_moved(sk, op.span)
-    if (sk==srk && (key_root_kind(drk)==SC_ROOT_TEMP || _is_owning_expr(sm, op.origin_expr))) || (op.subkind==1 && op.dst==NO):
-     st.invalidate_deps_on(sk, op.span)
+    // Unpack consumes the named tuple once, after transferring or dropping its fields.
+    if op.subkind!=1||op.dst==NO: st.mark_moved(sk,op.span)
+    unpack=op.subkind==1&&op.dst==NO
+    if unpack||sk==srk&&(key_root_kind(drk)==SC_ROOT_TEMP||_is_owning_expr(sm,op.origin_expr)):
+     st.invalidate_deps_on(sk,op.span,unpack)
   SC_BORROW: transfer_borrow(sm, cfg, st, sum, op, emit, out)
   SC_SWAP:
    if op.src!=NO: check_read(sm, cfg, st, op.src, op.span, emit, out)
@@ -262,6 +264,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
    mask=scfg_drop_mut.explicit(sm,cfg,st,sum,op)
    scfg_close_effects.transfer_close(sm,cfg,st,mask,op,emit,out)
   SC_DROP:
+   if op.src!=NO: check_read(sm,cfg,st,op.src,op.span,emit,out)
    scfg_drop_mut.apply(sm,cfg,st,sum,op,emit,out)
    if emit && st.trust_depth==0: scfg_close_effects.cleanup(sm,cfg,st,sum,op,out)
    if op.place!=NO:
@@ -282,7 +285,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
         scfg_call_loans.escape(sm,cfg,st,op,op.aux,k,d.origin,out); break
      // A slot vacant on every incoming path has no value to drop.
      if op.subkind!=0 || !st.is_vacant(k):
-      st.mark_closed(k, op.span)
+      if op.src==NO: st.mark_closed(k,op.span)
       st.end_lifetime(k, op.span)
   SC_UNINIT:
    tk=place_key(cfg, op.place)

@@ -421,10 +421,13 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                     projection::carry_backing(c, cfg, st, op, sk, dk);
                 }
                 if sk == srk { st.vacate(sk); }
-                let _ = add_event(&mut st.moved, sk, op.span);
-                if (sk == srk && (root_kind(drk) == SC_ROOT_TEMP || (op.origin_expr != SC_NO && c.expr_ty.get(&ExprId(op.origin_expr)).is_some_and(|t| facts.owns(*t)))))
-                    || (op.subkind == 1 && op.dst == SC_NO) {
-                    st.inval(sk, op.span, false);
+                // Unpack consumes the named tuple once, after transferring or dropping its fields.
+                if op.subkind != 1 || op.dst == SC_NO { let _ = add_event(&mut st.moved, sk, op.span); }
+                let unpack = op.subkind == 1 && op.dst == SC_NO;
+                if unpack || (sk == srk && (root_kind(drk) == SC_ROOT_TEMP
+                    || c.expr_ty.get(&ExprId(op.origin_expr)).is_some_and(|t| facts.owns(*t)))) {
+                    // An arena view survives writes, but its tuple slot has ended.
+                    st.inval(sk, op.span, unpack);
                 }
             }
         }
@@ -448,6 +451,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             projection::close(c, cfg, st, facts, mask, op, emit_it, out);
         }
         SC_DROP => {
+            if op.src != SC_NO { check_read(cfg, st, op.src, op.span, emit_it, out); }
             drop_mut::apply(c, cfg, st, sum, facts, op, emit_it.then_some(out));
             if emit_it && st.trust == 0 { call::close_effects::cleanup(c, cfg, st, sum, op, out); }
             projection::drop_value(c, cfg, st, op, emit_it, out);
