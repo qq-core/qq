@@ -26,7 +26,7 @@ Use `qq doc --compact std/bytes` for compact signatures and effects, `qq guide s
 
 Use `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FILE` and `qq d FILE`. Run the same acceptance tests when comparing another language. See [benchmarks](bench/README.md).
 
-For packages, use `qq sync --locked --json` with an existing lockfile and cache. Use `qq sync --json` to resolve and fill the cache.
+`qq sync --locked --json` checks `qq.lock` offline with cached or vendored packages. To resolve dependencies, run `qq sync --json` and review the lockfile diff.
 
 ## More
 
