@@ -67,9 +67,9 @@ _sibling_read(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint) bool:
  if p.projection_n!=0:
   if op.place!=pid || (op.kind!=SC_COPY && op.kind!=SC_CALL) || p.root_kind!=SC_ROOT_LOCAL: return false
   if p.projection_s+p.projection_n>cfg.projections.len: return false
-  for i..p.projection_n:
-   if cfg.projections[p.projection_s+i].kind!=SC_PROJ_FIELD: return false
-  return loans_on_siblings(st,place_key(cfg,pid))
+  for i..p.projection_n: if cfg.projections[p.projection_s+i].kind!=SC_PROJ_FIELD: return false
+  e=op.origin_expr;boolean=op.kind==SC_COPY&&op.subkind==1&&op.src==pid&&e<sm.einfo.len&&sm.einfo[e].ty==T_BOOL
+  return loans_on_siblings(st,place_key(cfg,pid),boolean)
  if op.kind!=SC_COPY || op.src!=pid: return false
  if op.src==op.place && p.root_kind==SC_ROOT_LOCAL:
   if st.current_op==cfg.ops.len: return false

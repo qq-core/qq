@@ -58,8 +58,40 @@ run():
     yield "summary_wide", write + "run(b *Row):\n p=&b.n\n b.reset()\n _=*p\n", [("E130", 6, 5)]
 
 
+def mixed_siblings():
+    head = """struct Row: text str, ok bool, p *uint
+Row.read() uint: *p
+run(text str) uint:
+ v=0
+ row=Row{text,true,&v}
+ v+=1
+"""
+    yield "mixed_bool", head + " if row.ok: return 1\n 0\n", []
+    yield "mixed_same_line", head + " _=row.ok; *row.p\n", [("E130", 7, 13)]
+    yield "mixed_receiver", head + " row.read()\n", [("E130", 7, 2)]
+    yield "mixed_value", head + " copy=row\n *copy.p\n", [("E130", 7, 7), ("E130", 8, 3)]
+    yield "mixed_deref", """struct Row: text str, ok bool, p *bool
+run(text str) bool:
+ v=true
+ row=Row{text,true,&v}
+ v=false
+ row.ok&&*row.p
+""", [("E130", 6, 11)]
+    # A uint field can be the address of the very same local.
+    yield "mixed_bits", """struct Row: text str, bits uint, p *uint
+run(text str) uint uses mem:
+ v=0
+ p=&v
+ row=Row{text,p as uint,p}
+ v+=1
+ q=row.bits as *uint
+ *q
+""", [("E130", 7, 4)]
+
+
 def cases():
     yield from wide_projections()
+    yield from mixed_siblings()
     head = """import std/vec
 struct Inner: n uint, text str
 struct Row: inner Inner

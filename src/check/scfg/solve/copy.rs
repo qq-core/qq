@@ -95,7 +95,9 @@ pub(super) fn incoming_parameter(c: &Checked, cfg: &Scfg, st: &State, base: Expr
 
 // A literal's field address is also carried on its root for whole-value reads.
 // Narrow only unambiguous copies with a matching loan on a disjoint field.
-pub(super) fn siblings(st: &State, key: u64) -> bool {
+pub(super) fn siblings(st: &State, key: u64) -> bool { sibling_loans(st, key, false) }
+
+fn sibling_loans(st: &State, key: u64, boolean: bool) -> bool {
     let root = root_only(key);
     if key == root || key & (1 << 52) != 0 || !local_temp(root) { return false; }
     let mut found = false;
@@ -105,10 +107,15 @@ pub(super) fn siblings(st: &State, key: u64) -> bool {
             if overlap(d.place, key) { return false; }
             continue;
         }
-        if !d.address || d.kind != 1 || d.conditional || d.epoch || d.carried || d.storage.is_some()
-            || !st.deps.iter().any(|p| p.place != root && root_only(p.place) == root
-                && *p == Dep { place: p.place, ..d }) { return false; }
-        found = true;
+        // A Boolean cannot carry an address. Only skip a parameter loan duplicated on a disjoint field.
+        let anchor = boolean && root_kind(d.target) == SC_ROOT_PARAM && root_only(d.target) == d.target
+            && d == Dep { place: root, target: d.target, origin: d.origin, ..Dep::default() };
+        if !anchor && (!d.address || d.kind != 1 || d.conditional || d.epoch || d.carried || d.storage.is_some()) {
+            return false;
+        }
+        if !st.deps.iter().any(|p| p.place != root && root_only(p.place) == root
+            && *p == Dep { place: p.place, ..d }) { return false; }
+        found |= !anchor;
     }
     found
 }
@@ -124,7 +131,9 @@ pub(super) fn sibling_read(select: Option<&Checked>, cfg: &Scfg, st: &State, pid
         if op.place != pid || !matches!(op.kind, SC_COPY | SC_CALL) || p.root_kind != SC_ROOT_LOCAL { return false; }
         let start = p.projection_start as usize;
         let Some(path) = cfg.projections.get(start..start + p.projection_len as usize) else { return false };
-        return path.iter().all(|pr| pr.kind == SC_PROJ_FIELD) && siblings(st, place_key(cfg, pid));
+        let boolean = op.kind == SC_COPY && op.subkind == 1 && op.src == pid
+            && select.is_some_and(|c| expr_ty(c, op.origin_expr) == Some(c.types.bool_));
+        return path.iter().all(|pr| pr.kind == SC_PROJ_FIELD) && sibling_loans(st, place_key(cfg, pid), boolean);
     }
     let Some(c) = select else { return false };
     if op.kind != SC_COPY || op.src != pid { return false; }
