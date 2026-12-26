@@ -359,6 +359,9 @@ Decimal.div(b Decimal, target byte, mode Round = Round.HalfEven) ?Decimal:
  ma, sa = _strip_zeros(_U128{=hi lo}, scale)
  mb, sb = _strip_zeros(_U128{hi=b.hi lo=b.lo}, b.scale)
  shift = (target as int) + sb - sa
+ // Scaling the numerator once keeps a small divisor on the short division path.
+ if shift > 0&&mb.hi==0&&mb.lo <=0xffff_ffff:
+  if scaled=_u_mul_pow10(ma,shift as uint) {ma=scaled;shift=0}
  q, r = _u_div(ma, mb)
  if shift >= 0:
   for _..(shift as uint):
@@ -372,9 +375,6 @@ Decimal.div(b Decimal, target byte, mode Round = Round.HalfEven) ?Decimal:
   rq = _round_mag(q, rn, !_u_zero(r), ch, mode)?
   return _make(rq, target, rn)
  k = (-shift) as uint
- if k >= 39:
-  rq = _round_mag(_U128{}, rn, true, -1, mode)?
-  return _make(rq, target, rn)
  p10 = _pow10_u128(k)
  fq, qr = _u_div(q, p10)
  half = _U128{hi=p10.hi >> 1 lo=(p10.lo >> 1) | (p10.hi << 63)}
@@ -488,6 +488,7 @@ test "decimal exact results despite intermediate overflow":
  assert(squared.hi == _UMAX - 1 && squared.lo == 1 && !squared.negative)
  assert(max64.mul(Decimal{lo=1 scale=39}) == none)
  two = from_int(2); four = from_int(4); tiny = from_scaled(1, 38)
+ assert((four.div(two,38) else trap())==(two.rescale(38) else trap()))
  above = two.add(tiny) else trap(); below = two.sub(tiny) else trap()
  assert((above.add(below) else trap()).eq(four))
  assert((four.sub(above) else trap()).eq(below) && (four.sub(below) else trap()).eq(above))
