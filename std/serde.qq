@@ -1,5 +1,6 @@
 /// Reflected JSON (RFC 8259), compact little-endian binary and structural equality.
 /// Both formats support nested structs, tuples, fixed arrays, optionals, booleans, all integer widths and `f32`/`f64`.
+/// JSON encodes `vec.Vec<T>` as arrays. Binary encoding and equality do not support vectors.
 /// `str` borrows the input and requires unescaped JSON. `str.Buf` owns decoded UTF-8, including escaped surrogate pairs.
 /// JSON uses case-sensitive variant names for plain enums without a destructor. Unknown names fail `badtype`.
 /// Enums with payloads or destructors and all binary enums are unsupported.
@@ -9,11 +10,13 @@
 import std/str
 import std/json
 import std/math
+import std/vec
 
 type SerdeErr = badjson | badtype | badnum | overflow | missing | trailing | badbin | eof | baddepth
 
 // Exact decoding gets its own specialization. A bool still selects required fields for legacy decoding.
 enum _ExactJson: checked
+struct _ObjectPolicy<P>: base P
 
 const _MAX_DEPTH uint = 64; const _U64_MAX uint = 0xffff_ffff_ffff_ffff
 
@@ -105,10 +108,32 @@ _bin_get_str(data const []byte, pos *uint) str!SerdeErr:
  if !str.is_utf8(s): fail badbin
  s
 
+_to_json_object<T>(v const *T,out *str.Buf) uses alloc:
+ out.push_byte('{')
+ for i,f in T.fields {if i > 0: out.push_byte(',');json.push_str(out,f.name);out.push_byte(':');to_json(f.ptr(v),out)}
+ out.push_byte('}')
+
+_const_witness<T>(p const *T) ?const *T: none
+
+// Use the first field as a type witness. The exact identity check also excludes same-name structs.
+_to_json_object_or_vec<T,E>(v const *T,out *str.Buf,shape ?const *E) uses alloc:
+ if T.type_id==vec.Vec<E>.type_id:
+  out.push_byte('[')
+  for i..v.len {if i > 0: out.push_byte(',');to_json(v.ref(i),out)}
+  out.push_byte(']')
+ else: _to_json_object(v,out)
+
 /// Appends RFC 8259 JSON encoding of `*v` to `out` using compile-time reflection.
 to_json<T>(v const *T, out *str.Buf) uses alloc:
  if T.type_id == str.Buf.type_id: json.push_str(out, v.as_str())
+ elif T.kind=="struct"&&T.has_close&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size:
+  for i,f in T.fields if i==0:
+   if f.name=="ptr"&&f.type.is_pointer:
+    shape ?f.type=none;witness=if p=shape: _const_witness(p) else: none
+    _to_json_object_or_vec(v,out,witness)
+   else: _to_json_object(v,out)
  elif T.kind == "struct":
+  // Keep ordinary records inline on direct backends.
   out.push_byte('{')
   for i, f in T.fields { if i > 0: out.push_byte(','); json.push_str(out, f.name); out.push_byte(':'); to_json(f.ptr(v), out) }
   out.push_byte('}')
@@ -143,12 +168,36 @@ _from_json_opt<U,P>(src str,pos *uint,dst *?U,policy P,remaining uint) !SerdeErr
  x U;_from_json_val(src,pos,&x,policy,remaining)?
  drop_val(dst); *dst = x
 
+_from_json_object_or_vec<T,P,E>(src str,pos *uint,dst *T,policy P,remaining uint,shape ?const *E) !SerdeErr uses alloc:
+ if T.type_id==vec.Vec<E>.type_id:
+  if remaining==0: fail baddepth
+  _expect_ch(src,pos,'[')?;*pos+=1
+  staged=vec.new<E>()
+  if (_peek(src,pos) else badjson)!=']':
+   while true:
+    item E
+    _from_json_val(src,pos,&item,policy,remaining-1)?
+    staged.push(item)
+    sep=_peek(src,pos) else badjson
+    if sep==']': break
+    if sep!=',': fail badjson
+    *pos+=1
+  *pos+=1
+  drop_val(dst);*dst=staged
+ else: _from_json_val(src,pos,dst,_ObjectPolicy<P>{base=policy},remaining)?
+
 _from_json_val<T,P>(src str,pos *uint,dst *T,policy P,remaining uint) !SerdeErr uses alloc:
  if T.type_id == str.Buf.type_id: _parse_buf_str(src, pos, dst)?
+ elif P.kind!="struct"&&T.kind=="struct"&&T.has_close&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size:
+  for i,f in T.fields if i==0:
+   if f.name=="ptr"&&f.type.is_pointer:
+    shape ?f.type=none;witness=if p=shape: _const_witness(p) else: none
+    _from_json_object_or_vec(src,pos,dst,policy,remaining,witness)?
+   else: _from_json_val(src,pos,dst,_ObjectPolicy<P>{base=policy},remaining)?
  elif T.kind == "struct":
   if remaining == 0: fail baddepth
   _expect_ch(src, pos, '{')?; *pos += 1
-  required=if P.type_id==_ExactJson.type_id: true else: policy
+  required=if P.type_id==_ExactJson.type_id||P.type_id==_ObjectPolicy<_ExactJson>.type_id: true elif P.kind=="struct": policy.base else: policy
   seen uint = 0
   seen_big=if required&&T.field_count > 64: str.repeat("\0",T.field_count) else: str.buf_new()
   if (_peek(src, pos) else badjson) == '}': *pos += 1
@@ -165,16 +214,16 @@ _from_json_val<T,P>(src str,pos *uint,dst *T,policy P,remaining uint) !SerdeErr 
     matched = false
     for i, f in T.fields:
      if key == f.name:
-      if P.type_id==_ExactJson.type_id:
+      if P.type_id==_ExactJson.type_id||P.type_id==_ObjectPolicy<_ExactJson>.type_id:
        if i < 64:
         if (seen & (1 <<i))!=0: fail badtype
        elif i < seen_big.len&&seen_big[i]!=0: fail badtype
-      _from_json_val(src,pos,f.ptr(dst),policy,remaining - 1)?
+      _from_json_val(src,pos,f.ptr(dst),if P.kind=="struct": policy.base else: policy,remaining - 1)?
       if i < 64: seen |= (1 << i)
       elif i < seen_big.len: seen_big[i] = 1
       matched = true; break
     if !matched:
-     if P.type_id==_ExactJson.type_id: fail badtype
+     if P.type_id==_ExactJson.type_id||P.type_id==_ObjectPolicy<_ExactJson>.type_id: fail badtype
      *pos=json.skip_at(src,*pos,remaining - 1)?
     sep = _peek(src, pos) else badjson
     if sep == '}' { *pos += 1; break }

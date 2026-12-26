@@ -1,0 +1,90 @@
+import std/serde
+import std/str
+import std/vec
+
+struct Row: id uint,note str.Buf
+struct Batch: rows vec.Vec<Row>,ver uint
+
+mut _drops=0 as uint
+
+struct Probe: id uint,text str.Buf
+Probe.close() uses alloc state:
+ if id!=0 {_drops+=id;id=0}
+ text.close()
+
+test "JSON vectors round trip nested owners and keep their order":
+ src="{\"rows\":[{\"id\":1,\"note\":\"line\\n\"},{\"id\":2,\"note\":\"λ\"}],\"ver\":3}"
+ back=serde.from_json_exact<Batch>(src)?
+ assert(back.rows.len==2&&back.rows.ref(0).note.as_str()=="line\n")
+ assert(back.rows.ref(1).id==2&&back.rows.ref(1).note.as_str()=="λ")
+ wire=serde.to_json_buf(&back)
+ assert(wire.as_str()==src)
+
+ src2="[null,\"a\",\"b\",null,\"c\",\"d\",\"e\",\"f\",\"g\"]"
+ items=serde.from_json<vec.Vec<?str.Buf>>(src2)?
+ assert(items.len==9)
+ assert(serde.to_json_buf(&items).as_str()==src2)
+
+test "JSON vector replacement is atomic and exact field policy reaches elements":
+ dst=serde.from_json<Batch>("{\"rows\":[{\"id\":1,\"note\":\"old\"}],\"ver\":0}")?
+ failed=false
+ serde.from_json_into("{\"ver\":9,\"rows\":[{\"id\":2,\"note\":\"discard\"},]}",&dst) !badjson {failed=true} !_ {assert(false)}
+ assert(failed&&dst.ver==0&&dst.rows.len==1&&dst.rows.ref(0).note.as_str()=="old")
+ serde.from_json_into("{\"rows\":[{\"note\":\"fresh\"}]}",&dst)?
+ assert(dst.ver==0&&dst.rows.len==1&&dst.rows.ref(0).id==0&&dst.rows.ref(0).note.as_str()=="fresh")
+ serde.from_json_into("{\"rows\":[]}",&dst)?
+ assert(dst.rows.len==0)
+ for doc in ["[{\"id\":1,\"i\\u0064\":2,\"note\":\"dup\"}]","[{\"id\":1,\"note\":\"extra\",\"unknown\":null}]"]:
+  bad=false
+  _=serde.from_json_exact<vec.Vec<Row>>(doc) !badtype {bad=true} !_ {assert(false)}
+  assert(bad)
+  compatible=serde.from_json<vec.Vec<Row>>(doc)?
+  assert(compatible.len==1)
+
+test "a failed JSON vector drops parsed and partial owners exactly once":
+ _drops=0
+ src="[{\"id\":1,\"text\":\"ok\"},{\"id\":4,\"text\":\"discard\",\"id\":false}]"
+ rejected=false
+ _=serde.from_json<vec.Vec<Probe>>(src) !badtype {rejected=true} !_ {assert(false)}
+ assert(rejected&&_drops==5)
+
+struct Tree: sub vec.Vec<Tree>
+
+test "recursive JSON vector decoding counts the array toward its depth limit":
+ doc=str.buf_new()
+ for _..31: doc.push("{\"sub\":[")
+ end=doc.len
+ doc.push("{\"sub\":[]}")
+ for _..31: doc.push("]}")
+ tree=serde.from_json_exact<Tree>(doc.as_str())?
+ assert(serde.to_json_buf(&tree).as_str()==doc.as_str())
+ doc.truncate(end)
+ doc.push("{\"sub\":[{\"sub\":[]}]}")
+ for _..31: doc.push("]}")
+ limit=false
+ _=serde.from_json_exact<Tree>(doc.as_str()) !baddepth {limit=true} !_ {assert(false)}
+ assert(limit)
+
+struct Vec<T>: ptr *T,len,cap uint
+Vec<T>.close(): len=0
+struct ConstPtr: ptr const *uint,len,cap uint
+ConstPtr.close(): len=0
+
+test "a same-name struct with a pointer field keeps object encoding":
+ x=0 as uint
+ data=Vec<uint>{ptr=&x len=2}
+ assert(serde.to_json_buf(&data).as_str()=="{\"ptr\":null,\"len\":2,\"cap\":0}")
+ readonly=ConstPtr{ptr=&x len=2}
+ assert(serde.to_json_buf(&readonly).as_str()=="{\"ptr\":null,\"len\":2,\"cap\":0}")
+
+struct Three: n,p,q uint
+Three.close(): n=0
+
+test "non-vector owning record of the same size retains decoding policy":
+ data=serde.from_json<Three>("{\"n\":1,\"p\":2,\"q\":3,\"n\":4}")?
+ assert(data.n==4&&data.p==2&&data.q==3)
+ excess=false
+ _=serde.from_json_exact<Three>("{\"n\":1,\"p\":2,\"q\":3,\"n\":4}") !badtype {excess=true} !_ {assert(false)}
+ assert(excess)
+ serde.from_json_into("{\"n\":6}",&data)?
+ assert(data.n==6&&data.p==2&&data.q==3)
