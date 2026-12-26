@@ -160,7 +160,7 @@ def check(binary, path):
         raise GateError("summaries did not converge")
     local = Counter((row["code"], row["line"], row["col"]) for row in rows
                     if row["level"] == "error" and (ROOT / row["file"]).resolve() == path)
-    return local, len(rows) - local.total(), signature(rows, path.parent)
+    return local, len(rows) - sum(local.values()), signature(rows, path.parent)
 
 
 def main():
