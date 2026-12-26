@@ -32,10 +32,9 @@ _queue_children(sp *Pool,q *Vec<QItem>,deps const *Vec<Dep>,it QItem,base str,er
   if !_queue_item(q,child,err): return false
  true
 
-_env_reg(sp *Pool) str uses io alloc:
- v = os.env("QQ_REGISTRY") else return ""
- t = strip_trail_slash(str.trim(v))
- if t.len > 0: sp.dup(t) else: ""
+_env_reg(sp *Pool,pins const []LockedPkg) str uses io alloc mem:
+ v=os.env("QQ_REGISTRY") else return ""
+ pkg_mvs.registry_origin(sp,strip_trail_slash(str.trim(v)),pins)
 
 _local_path(sp *Pool,it QItem) str: pkg_paths.join(sp,it.from_dir,it.val)
 
@@ -78,7 +77,9 @@ _same_registry_pkg(sp *Pool,name,source,reg_env str) bool uses alloc mem:
  pre=join2(sp,name,"@")
  str.starts_with(frag,pre) && (reg_env.len==0 || base==reg_env)
 
-pkg current_registry_pin(sp *Pool,pin const *LockedPkg) bool uses io alloc mem: _same_registry_pkg(sp,pin.name,pin.source,_env_reg(sp))
+pkg current_registry_pin(sp *Pool,pins const []LockedPkg,i uint) bool uses io alloc mem:
+ pin=&pins[i]
+ _same_registry_pkg(sp,pin.name,pin.source,_env_reg(sp,pins))
 
 _check_cycles(pkgs const *Vec<LockedPkg>, pm *map.StrMap, err *str) bool uses alloc:
  use col = vec.zeros<uint>(pkgs.len)
@@ -437,7 +438,7 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
  if ro.err.len>0: return ro
  // qq add prunes pins with swap_remove before passing them to the resolver.
  if use_pins: sort_locked(pins)
- registry=_env_reg(sp)
+ registry=_env_reg(sp,if use_pins: pins[..] else: [])
  active=map.str_new()
  memo=vec.new<Prepared>()
  plan=new_plan()

@@ -90,6 +90,24 @@ Plan.require(sp *Pool,name,req,base,pin str) uint uses alloc:
 _is_file_scheme(s str) bool:
  s.len >= 7 && (s[0] | 32) == 'f' && (s[1] | 32) == 'i' && (s[2] | 32) == 'l' && (s[3] | 32) == 'e' && s[4] == ':' && s[5] == '/' && s[6] == '/'
 
+// Preserve a literal legacy pin when the lock has no canonical origin.
+pkg registry_origin(sp *Pool,setting str,pins const []LockedPkg) str uses io alloc mem:
+ base=pkg_fetch.configured_registry(sp,setting)
+ if base==setting: return base
+ legacy=false
+ for i..pins.len:
+  src=pins[i].source
+  if !str.starts_with(src,"registry:"): continue
+  if h=str.last_index_of_byte(src,'#'):
+   pinned=strip_trail_slash(src[9..h])
+   if pinned==base: return base
+   if pinned==setting: legacy=true
+ if legacy: return sp.dup(setting)
+ // A cold client can still use an existing directory with literal percent escapes.
+ if str.contains(setting,"%")&&fs.path_kind(pkg_fetch.file_url_path(sp,base))==fs.PK_MISSING:
+  if fs.is_dir(pkg_fetch.file_url_path(sp,setting)): return sp.dup(setting)
+ base
+
 // Load an index at most once, and only for an unpinned choice or a missing cached tree.
 Plan.load_index(sp *Pool,i uint,registry str,err *str) bool uses io alloc mem state:
  if items[i].index_error.len>0 { *err=sp.dup(items[i].index_error); return false }

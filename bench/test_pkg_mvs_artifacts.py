@@ -1,7 +1,11 @@
 """Exercise provisional registry artifacts and index parsing during MVS."""
 
 import json
+import os
 import subprocess
+import tomllib
+
+from seed_fixture import seed_copy
 
 
 def _missing_artifact(project, directory):
@@ -12,6 +16,90 @@ def _missing_artifact(project, directory):
     error = json.loads(result.stdout)["err"]
     assert error.startswith("missing:") and error.replace("\\", "/").endswith(f"/{directory}"), error
     assert before == project.snapshot(), "failed sync changed the manifest or lock"
+
+
+def _repeat_exact(project, tool, name, sha=None):
+    before = project.snapshot()
+    result = subprocess.run([tool, "add", f"{name}@1.0.0", "--dry-run", "--json"], cwd=project.app,
+                            env=project.config, text=True, capture_output=True, timeout=30)
+    assert result.returncode == int(sha is None) and not result.stderr, result
+    row = json.loads(result.stdout)
+    if sha is None:
+        assert row["err"].startswith("missing:") and row["err"].replace("\\", "/").endswith(f"/index/{name}.toml"), row
+    else:
+        assert row["dry"] and row["pkgs"][0]["sha256"] == sha, row
+    assert project.snapshot() == before
+
+
+def _check_file_registry_uri(project, package):
+    name = "local registry #+ 50%20" if os.name == "nt" else "local registry #+ 50%20 é"
+    project.registry = project.registry.rename(project.base / name)
+    raw = f"file://{project.registry.as_posix()}"
+    encoded = project.registry.as_uri()
+    forward = seed_copy(project.base / "registry-forward", project.qqc, forward_to=project.qq)
+    routes = (("file-uri", encoded, project.qq), ("file-raw", raw, forward))
+    locks = []
+    for client, setting, tool in routes:
+        project.select(client, common="1.0.0")
+        project.config["QQ_REGISTRY"] = setting
+        project.cmd("sync", tool=tool)
+        project.expect_lock(common="1.0.0")
+        locks.append(project.lock.read_bytes())
+    assert locks[0] == locks[1], "equivalent registry spellings produced different pins"
+    common_sha = tomllib.loads(locks[0].decode())["pkg"][0]["sha256"]
+
+    original, legacy = project.registry, project.base / "registry%20literal"
+    project.registry = project.registry.rename(legacy)
+    package(project.registry, "obsolete")
+    legacy_origin = f"file://{legacy.as_posix()}"
+    project.select("file-legacy", obsolete="1.0.0")
+    project.config["QQ_REGISTRY"] = legacy_origin
+    project.sync(obsolete="1.0.0")
+    legacy_lock = project.lock.read_text(encoding="utf-8")
+    assert f"{legacy_origin}#obsolete@" in legacy_lock
+    legacy_sha = tomllib.loads(legacy_lock)["pkg"][0]["sha256"]
+
+    canonical = project.base / "registry literal"
+    project.registry = project.registry.rename(canonical)
+    legacy.mkdir()
+    project.select("file-canonical", common="^1.0.0")
+    assert project.config["QQ_REGISTRY"] == legacy_origin
+    project.sync(common="1.0.0")
+    canonical_lock = project.lock.read_bytes()
+    assert f"file://{canonical.as_posix()}#common@".encode() in canonical_lock
+    legacy.rmdir()
+    canonical.rename(project.base / "offline-registry")
+    project.registry = original
+    for client, setting, tool in routes:
+        project.select(client, common="1.0.0")
+        project.config["QQ_REGISTRY"] = raw if setting == encoded else encoded
+        project.cmd("sync", "--locked", tool=tool)
+        project.check()
+        _repeat_exact(project, tool, "common", common_sha)
+    project.registry = legacy
+    project.select("file-legacy", obsolete="1.0.0")
+    for setting in legacy_origin, legacy.as_uri():
+        project.config["QQ_REGISTRY"] = setting
+        for _, _, tool in routes:
+            project.cmd("sync", "--locked", tool=tool)
+            _repeat_exact(project, tool, "obsolete", legacy_sha)
+
+    project.registry = canonical
+    project.select("file-canonical", common="^1.0.0")
+    project.config["QQ_REGISTRY"] = (project.base / "another registry").as_uri()
+    project.cmd("sync", "--locked", fail="drift:common")
+    project.config["QQ_REGISTRY"] = canonical.as_uri()
+    # Simulate an obsolete origin with spelling equal to the configured URI.
+    obsolete = legacy_lock.split("[[pkg]]", 1)[1].replace(legacy_origin, canonical.as_uri(), 1)
+    project.lock.write_bytes(canonical_lock + ("\n[[pkg]]" + obsolete).encode())
+    project.cmd("sync", "--locked", fail="lock_extra_packages")
+    project.sync(common="1.0.0")
+    assert project.lock.read_bytes() == canonical_lock
+
+    # A different active pin establishes the canonical origin for exact add.
+    project.select("file-canonical", common="1.0.0", obsolete="1.0.0")
+    project.lock.write_bytes(canonical_lock + ("\n[[pkg]]" + obsolete).encode())
+    _repeat_exact(project, forward, "obsolete")
 
 
 def check_provisional_artifacts(project, package):
@@ -88,3 +176,5 @@ def check_provisional_artifacts(project, package):
         _missing_artifact(project, f"driver-{old}")
     project.select("sparse-retired", **deps)
     project.sync(blocker=new, driver=new, sparse_parent=old, target=new)
+
+    _check_file_registry_uri(project, package)

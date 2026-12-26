@@ -1,6 +1,7 @@
 /// Zero-subprocess `.tar.gz` extraction and hardened `curl`/`git`/`file://` fetchers.
 
 import pkg_cache.*; import pool.*
+import std/url
 MAX_GZ_BYTES = 64 * 1024 * 1024
 MAX_TAR_BYTES = 128 * 1024 * 1024
 MAX_TAR_ENTRIES = 50000
@@ -18,6 +19,24 @@ file_url_path(sp *Pool, u str) str uses alloc mem:
  if str.starts_with(u, "file://"):
   return sp.dup(u[7..])
  ""
+
+// Decode only the configured base. Locked sources already use filesystem spelling.
+pkg configured_registry(sp *Pool,base str) str uses io alloc mem:
+ if !str.starts_with(base,"file://"): return sp.dup(base)
+ path=base[7..]
+ if str.contains(path,"%"):
+  for b in path:
+   if b<=' '||b>=0x7f||b in '#','?','\\': return sp.dup(base)
+  decoded=url.decode(path) !_: return sp.dup(base)
+  s=decoded.as_str()
+  if !str.is_utf8(s)||str.count(s,"/")!=str.count(path,"/"): return sp.dup(base)
+  if str.contains(s,"\\")&&source_path.on_windows(): return sp.dup(base)
+  for b in s:
+   if b<0x20||b==0x7f: return sp.dup(base)
+  path=sp.take(&decoded)
+ if str.starts_with(path,"/")&&source_path.has_drive(path[1..])&&(path.len==3||path[3]=='/')&&source_path.on_windows():
+  path=path[1..]
+ join2(sp,"file://",path)
 
 _authority_ok(rest str) bool:
  auth = if sl = str.index_of_byte(rest, '/'): rest[..sl] else: rest

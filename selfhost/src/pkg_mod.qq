@@ -124,7 +124,7 @@ _repeats_exact_pin(sp *Pool,deps const *Vec<Dep>,pins const *Vec<LockedPkg>,d De
  old=find_pkg(deps,d.name)
  if old==ast.NO || deps[old].kind!=SPEC_VER || deps[old].val!=d.val: return false
  i=find_pkg(pins,d.name)
- i!=ast.NO && pkg_semver.satisfies(pins[i].ver,d.val) && pkg_resolve.current_registry_pin(sp,&pins[i])
+ i!=ast.NO&&pkg_semver.satisfies(pins[i].ver,d.val)&&pkg_resolve.current_registry_pin(sp,pins[..],i)
 
 _edit(sp *Pool,root,dir str,pos *Vec<str>,add,dev bool,alias str,dry,has_allow bool,allow_mask uint,as_json bool) int uses io alloc mem:
  if !add && pos.len!=1: return _print_err("usage: rm <name>",as_json)
