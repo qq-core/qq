@@ -1,7 +1,7 @@
 /// String inspection, RFC 3629 UTF-8 validation, overflow-checked parsing, hashing and a growable `Buf`.
 
 import std/vec; import std/mem; import std/str_float; import std/str_hex; import std/str_int; import std/str_scan
-
+import std/_core_unsafe as raw
 const _I64_MAX_U = 0x7fff_ffff_ffff_ffff
 const _U64_MAX = 0xffff_ffff_ffff_ffff
 const _SWAR_ONES = 0x0101_0101_0101_0101
@@ -379,7 +379,7 @@ Buf.clear(): len=0
 /// Releases storage and invalidates borrowed views.
 Buf.close() uses alloc { if (ptr as uint)!=0 { trust { if ((ptr as uint)&1)==0 { free(ptr) }; ptr=0 as *byte }; len=0; cap=0 } }
 /// Moves the buffer's storage out in O(1) without copying, leaving `self` empty.
-Buf.take() Buf { assert(((ptr as uint)&1)==0); out=Buf{=ptr len cap}; trust { memzero(self as *byte,Buf.size) }; out }
+Buf.take() Buf {p=ptr;assert((p as uint)&1==0);raw.clear(&ptr);n=len;c=cap;len=0;cap=0;Buf{ptr=p len=n cap=c}}
 _ascii_case(s str,low byte) Buf uses alloc:
  out=buf_with_cap(s.len); out.len=s.len
  for i,c in s: out[i]=c^(((c-low<26) as byte)<<5)
