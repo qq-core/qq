@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,7 +26,7 @@ type entry struct {
 }
 
 func (e *entry) scan(root string, buf []byte) error {
-	f, err := os.Open(filepath.Join(root, e.name))
+	f, err := os.Open(root + e.name)
 	if err != nil {
 		return err
 	}
@@ -119,25 +118,38 @@ func trimRootSlashes(root string) string {
 	return trimmed
 }
 
-func manifest(root, dst string, workers int, durable bool) error {
-	var entries []entry
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if path == root && !d.IsDir() {
-			return errors.New("expected a directory")
-		}
-		if d.Type().IsRegular() {
-			name, err := filepath.Rel(root, path)
-			if err != nil {
+// Keep the root spelling intact so the filesystem resolves each component in order.
+func collect(root, prefix string, entries *[]entry) error {
+	children, err := os.ReadDir(root + prefix)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		name := prefix + child.Name()
+		if child.IsDir() {
+			if err := collect(root, name+string(os.PathSeparator), entries); err != nil {
 				return err
 			}
-			entries = append(entries, entry{name: name})
+		} else if child.Type().IsRegular() {
+			*entries = append(*entries, entry{name: name})
 		}
-		return nil
-	})
+	}
+	return nil
+}
+
+func manifest(root, dst string, workers int, durable bool) error {
+	info, err := os.Lstat(root)
 	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("expected a directory")
+	}
+	if !strings.HasSuffix(root, string(os.PathSeparator)) {
+		root += string(os.PathSeparator)
+	}
+	var entries []entry
+	if err := collect(root, "", &entries); err != nil {
 		return err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })

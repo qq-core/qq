@@ -130,6 +130,29 @@ def check_path_controls(work, bins, modes):
             if len(permissions) != 1:
                 raise AssertionError((name, permissions, "publication modes differ"))
 
+    if "go" in bins:
+        _check_go_root_components(work, bins["go"], modes)
+
+
+def _check_go_root_components(work, binary, modes):
+    with tempfile.TemporaryDirectory(prefix="go-root-components-", dir=work) as td:
+        directory = Path(td)
+        (directory / "physical/inner").mkdir(parents=True)
+        for parent, data in (("physical/tree", b"physical"), ("tree", b"lexical")):
+            leaf = directory / parent / "nested/file"
+            leaf.parent.mkdir(parents=True)
+            leaf.write_bytes(data)
+        (directory / "link").symlink_to("physical/inner", target_is_directory=True)
+        expected, _, _ = reference(directory / "physical/tree")
+        output = directory / "manifest"
+        for mode in modes:
+            done = subprocess.run([binary, "link/../tree", output, "1", mode], cwd=directory,
+                                  capture_output=True, timeout=20)
+            if done.returncode or not output.is_file() or output.read_bytes() != expected:
+                raise AssertionError(("go", mode, "root components resolved out of order",
+                                      done.returncode, done.stderr))
+            output.unlink()
+
 
 def check_worker_count(workers, files):
     if type(files) is not int or files < 0:
