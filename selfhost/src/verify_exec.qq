@@ -23,7 +23,7 @@ _exec_if_assign(v *Ver,e *Env,if_id,lid,ty uint) uses alloc:
 
 // A checked read reaches its continuation only when the captured index fits the slice.
 _refine_checked_slice_read(v *Ver,e *Env,id uint) uses alloc:
- if !v.track_elid||v.div_only||v.peek||e.dead||id==NO: return
+ if (!v.track_elid&&!v.want_obs)||v.div_only||v.peek||e.dead||id==NO: return
  ex=&v.ctx.exprs[id]
  if ex.kind!=EK_INDEX||ex.flag: return
  ba=ex.a;ix=ex.b

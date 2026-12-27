@@ -255,9 +255,9 @@ check_stable_slice_reads() uses alloc mem io:
  src_buf.push("j(a []uint,i uint,b bool) uint:\n if b:\n  x=a[i]\n  x+a[i]\n a[i]\n")
  src_buf.push("take(p *[]uint) uses mem: _=p\n")
  src_buf.push("u(a []uint,i uint) uint uses mem:\n x=a[i]\n take(&a)\n x+a[i]\n")
- _check_stable_slice_marks(src_buf.as_str())
+ _check_stable_slice_marks(src_buf.as_str(),[3,11,13,29])
 
-_check_stable_slice_marks(src str) uses alloc mem io:
+_check_stable_slice_marks(src str,proved const []uint,bad uint=0) uses alloc mem io:
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="checked.qq" src=src})
  toks=lex.lex_vec(&ctx,0,src)
@@ -266,14 +266,20 @@ _check_stable_slice_marks(src str) uses alloc mem io:
  assert(ctx.errs==0)
  use live=vec.new<bool>()
  use marks=_elid_live(&sm,&live,false,false)
- seen=0
+ seen=0;checks=0
  for i..marks.len:
   ex=sm.ctx.exprs[i]
   if ex.kind==ast.EK_INDEX:
-   want=!ex.flag&&(ex.line in 3,11,13,29)
+   want=false
+   for line in proved: if ex.line==line: want=true
    assert(marks[i]==want)
    if want: seen++
- assert(seen==4)
+   if !ex.flag: checks++
+ assert(seen==proved.len)
+ r=verify.run_verify(&sm,verify.VerOpts{})
+ assert(r.proved==seen&&r.unknown+r.disproved==checks-seen&&r.disproved==((bad!=0) as uint))
+ for line in proved: assert(str.contains(r.text,f"[proved] checked.qq:{line} "))
+ if bad!=0: assert(str.contains(r.text,f"[disproved] checked.qq:{bad} "))
 
 test "checked slice reads handle narrow and signed indices": check_narrow_slice_reads()
 
@@ -284,22 +290,5 @@ check_narrow_slice_reads() uses alloc mem io:
  src_buf.push("narrow_index(a []uint,i u8) uint:\n x=a[i]\n x+a[i]\n")
  src_buf.push("signed_index(a []uint,i i8) uint:\n x=a[i]\n x+a[i]\n")
  src_buf.push("record_index(a []Cell,i uint) uint:\n x=a[i]\n x.n+a[i].n\n")
- _check_narrow_slice_marks(src_buf.as_str())
-
-_check_narrow_slice_marks(src str) uses alloc mem io:
- use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="narrow.qq" src=src})
- toks=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"narrow",0,toks)
- sm=chk.check(&ctx)
- assert(ctx.errs==0)
- use live=vec.new<bool>()
- use marks=_elid_live(&sm,&live,false,false)
- seen=0
- for i..marks.len:
-  ex=sm.ctx.exprs[i]
-  if ex.kind==ast.EK_INDEX:
-   want=!ex.flag&&(ex.line in 4,7,10,13)
-   assert(marks[i]==want)
-   if want: seen++
- assert(seen==4)
+ src_buf.push("bad(a []uint) uint:\n i=a.len\n x=a[i]\n x\n")
+ _check_stable_slice_marks(src_buf.as_str(),[4,7,10,13],bad=16)
