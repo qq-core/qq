@@ -18,6 +18,10 @@ SIGNATURES = {
         "lines(s str) Lines",
         "Lines.next() ?str",
     ),
+    "par": (
+        "SharedLock<T>.lock() LockGuard<T> uses sync",
+        "LockGuard<T>.as_mut() *T",
+    ),
     "fs": (
         "read_all(path str) str.Buf!open|read uses io alloc",
     ),
@@ -85,6 +89,8 @@ SIGNATURES = {
 }
 
 NOTES = {
+    "par": ("After v=guard.as_mut(), use for i..v.len and edit v[i] directly. "
+            "For nested vectors, use for j..v[i].items.len and edit v[i].items[j]."),
     "vec": ("get(i) copies a non-owning element. ref(i) borrows an element. Both trap out of bounds. "
             "at(i) returns an optional borrow. For non-owning elements, v?[i] returns an optional copy. "
             "Read v.len for the element count."),

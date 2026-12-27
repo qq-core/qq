@@ -210,6 +210,8 @@ run(n uint) int uses io alloc mem:
    r"shared Shared.as_ref shared_lock SharedLock.clone SharedLock.get
    SharedLock.lock LockGuard.as_mut LockGuard.close SharedLock.with_mut
    scope Scope.go Scope.spawn Scope.wait pool_submit"
+   r"After v=guard.as_mut(), use for i..v.len and edit v[i] directly.
+   For nested vectors, use for j..v[i].items.len and edit v[i].items[j]."
   }
   _Group{
    "net"
