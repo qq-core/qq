@@ -8,9 +8,52 @@ import tempfile
 from pathlib import Path
 
 from pkg_test_cases import require_cases
-from test_pkg_mvs import package
+from test_pkg_mvs import Project, V, manifest, package
+from test_pkg_vendor import command, execute
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def vendored_path_alias(p):
+    if os.name == "nt":
+        return
+    p.select("ws/app", bridge=V)
+    ws = p.app.parent
+    p.lock = ws / "qq.lock"
+    bridge, leaf = ws / "bridge", ws / "bridge/leaf"
+    leaf.mkdir(parents=True)
+    alias = ws / "alias"
+    alias.symlink_to(bridge, target_is_directory=True)
+    workspace = ws / "qq.toml"
+    workspace.write_text('[workspace]\nmembers = ["app", "bridge", "bridge/leaf"]\n')
+    bare = p.doc.read_text().split("[deps]\n", 1)[0]
+    p.doc.write_text(bare + '[deps]\nbridge = { path = "../bridge" }\n')
+    (bridge / "qq.toml").write_text(manifest("bridge", V, {}, '[deps]\nleaf = { path = "../alias/leaf" }\n'))
+    (bridge / "lib.qq").write_text("import leaf\nvalue() int: leaf.value()\n")
+    (leaf / "qq.toml").write_text(manifest("leaf", V, {}))
+    (leaf / "lib.qq").write_text("value() int: 7\n")
+
+    p.sync(bridge=V, leaf=V)
+    assert command(p, "vendor", cwd=ws) == {"ok": True, "n": 2}
+    p.cache.rename(p.base / "previous-cache")
+    p.doc.write_text(bare)
+    before = p.snapshot()
+    (leaf / "lib.qq").write_text("value() int: 9\n")
+    execute(p, cold=True)
+
+    workspace.write_text('[workspace]\nmembers = ["app", "bridge"]\n')
+    offline = leaf.rename(p.base / "offline-leaf")
+    execute(p, cold=True)
+    offline.rename(leaf)
+
+    replacement = ws / "replacement/leaf"
+    replacement.mkdir(parents=True)
+    (replacement / "qq.toml").write_text(manifest("leaf", V, {}))
+    (replacement / "lib.qq").write_text("value() int: 11\n")
+    alias.unlink()
+    alias.symlink_to(replacement.parent, target_is_directory=True)
+    p.check(fail="drift:leaf")
+    assert p.snapshot() == before and not p.cache.exists()
 
 
 def check(qq: Path, qqc: Path, root: Path):
@@ -260,6 +303,7 @@ def check(qq: Path, qqc: Path, root: Path):
     assert (scope / "qq.lock").read_bytes() == pin_bytes
     assert not (scope_app / "qq.lock").exists() and not cache.exists()
     assert not failures, "\n" + "\n".join(failures)
+    vendored_path_alias(Project(root / "vendor-alias", qq, qqc))
 
 
 if __name__ == "__main__":

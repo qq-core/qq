@@ -67,7 +67,9 @@ fn child_path(root: &Path, parent: &str, relative: &str, source: &str, live: boo
     let expected = root.join(parent).join(relative);
     let locked = root.join(pin);
     if live && let Some(matches) = same_live_dir(&expected, &locked) { return Ok(matches); }
-    Ok(normalized(&expected) == normalized(&locked))
+    // A vendored manifest can retain an alias that the lock recorded canonically.
+    Ok(normalized(&expected) == normalized(&locked)
+        || (!live && snapshot_path_matches(&expected, &locked)))
 }
 
 fn check_manifest(root: &Path, pins: &BTreeMap<String, Pin>, parent: &Pin, deps: &Dependencies, live: bool) -> Result<(), String> {

@@ -72,7 +72,9 @@ pkg path_pin_matches(sp *Pool,root,base,relative,source str,live bool,
   return actual.len>0&&actual==pkg_cache.canon(sp,locked)
  win=source_path.volume(root)>0
  if resolve_missing: return pkg_paths.snapshot_path_matches(sp,expected,locked,win)
- source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win)
+ if source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
+ // A vendored manifest can retain an alias that the lock recorded canonically.
+ !live&&pkg_paths.snapshot_path_matches(sp,expected,locked,win)
 
 // The first path in breadth-first name order supplies one shortest chain.
 // No checkout is opened until an import actually needs it.
