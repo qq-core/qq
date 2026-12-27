@@ -54,9 +54,8 @@ impl Checker<'_> {
     }
 
     pub(super) fn closes_borrow(&self, sum: &SafetySummaries, ty: TyId) -> bool {
-        if !sum.indirect_close || ty == super::fx::NO_TY { return false; }
-        let how = self.drops.by_type.get(&ty).copied().unwrap_or_else(|| self.declared_close(self.types.get(ty)));
-        matches!(how, Cleanup::Call(f) if sum.fn_closes_ptr.get(f.0 as usize).is_some_and(|bits| bits & 1 != 0))
+        sum.indirect_close && self.known_close_fn(ty).is_some_and(|f|
+            sum.fn_closes_ptr.get(f.0 as usize).is_some_and(|bits| bits & 1 != 0))
     }
 
     pub(super) fn known_close_fn(&self, ty: TyId) -> Option<FnId> {
