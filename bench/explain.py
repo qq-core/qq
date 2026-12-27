@@ -77,7 +77,7 @@ def check(qq, qqc, wd):
         assert "0..10" in answers["E011"]["action"]
         src.write_text("f(x int) int:\n match x:\n  -5..=5: return 0\n  _: return 1\n")
         assert run(*preview, exe=exe)["ok"]
-        src.write_text("f():\n tmp byte[4] = {}\n _=tmp\ng() uint[2]: {1,2}\n")
+        src.write_text("f():\n tmp byte[4] = .{}\n _=tmp\ng() uint[2]: .{1,2}\n")
         result = run(*preview, status=1, exe=exe)
         zero, values = result["errors"]
         assert zero["code"] == values["code"] == "E116" and not result.get("edits"), result
@@ -86,10 +86,10 @@ def check(qq, qqc, wd):
         result = run(*preview, status=1, exe=exe)
         assert result["errors"][0]["code"] == "E017" and "--dry-run" in answers["E017"]["action"], result
         assert result["edits"] == [{"file": src.name, "p": [8, 9], "s": ""}], result
-        src.write_text("struct R: n uint\nf() R: {n=7}\n")
+        src.write_text("struct R: n uint\nf() R: .{n=7}\n")
         result = run(*preview, exe=exe)
         assert result["ok"] and not result.get("edits"), result
-        src.write_text("f():\n {\n  g=1\n  assert(g==1)\n }\n _={g=1}\n")
+        src.write_text("f():\n {\n  g=1\n  assert(g==1)\n }\n _=.{g=1}\n")
         result = run(*preview, status=1, exe=exe)
         scope, value = result["errors"][0], result["errors"][-1]
         assert (scope["code"], scope["line"], scope["col"]) == ("E116", 2, 2) and "if true {" in scope["msg"], result

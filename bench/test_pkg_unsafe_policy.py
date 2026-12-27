@@ -315,7 +315,7 @@ _receiver(mem Compare) int: mem.cmp(0,0,0)
 struct Hooks: load fn(uint) uint, mem Compare
 _identity(n uint) uint: n
 mut hooks=Hooks{_identity,Compare{0}}
-mut typed Hooks={_identity,Compare{0}}
+mut typed Hooks=.{_identity,Compare{0}}
 _global(k bool) uint uses state:
  if k { with typed; return load(1) }
  with hooks

@@ -9,7 +9,7 @@ SUGGESTIONS = (
     ("enum E: Ready, Done\nf() E: .Raedy", "E107", "Raedy", "Ready"),
     ("enum E: Ready, Done\nf() E: E.Raedy", "E107", "Raedy", "Ready"),
     ("struct R: count uint\nf() R: R{coutn=3}", "E115", "coutn", "count"),
-    ("struct R<T>: count T\r\nf() R<uint>: {coutn:1}", "E115", "coutn", "count"),
+    ("struct R<T>: count T\r\nf() R<uint>: .{coutn:1}", "E115", "coutn", "count"),
     ("struct R: cat,car uint\nf() R: R{cap=1}", "E115", "cap", None),
     ("struct R: count uint\nf(coutn) R: R{=coutn}", "E115", "coutn", None),
     ("struct R: count uint\nf() R: R{coutn=1 count=2}", "E115", "coutn", None),

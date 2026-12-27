@@ -35,7 +35,7 @@ PRIVATE = (
     ("_value", "optional(x ?api.Row) ?uint: x?._value"),
     ("_value", "named() api.Row: api.Row{_value=2}"),
     ("_value", "positional() api.Row: api.Row{1,2}"),
-    ("_value", "short(_value uint) api.Row: {=_value}"),
+    ("_value", "short(_value uint) api.Row: .{=_value}"),
     ("_value", "copy(use x *api.Row) api.Row: api.Row{=_value}"),
     ("_run", "call(t api.Task) uint: t._run(1)"),
     ("_run", "bare(use t *api.Task) uint: _run(1)"),
@@ -71,7 +71,7 @@ PACKAGE_USES = (
     ("count", "write(x *api.Row): x.count+=1"),
     ("count", "named() api.Row: api.Row{count=1}"),
     ("stamp", "positional() api.Row: api.Row{1,2}"),
-    ("stamp", "short(use x *api.Row) api.Row: {=stamp}"),
+    ("stamp", "short(use x *api.Row) api.Row: .{=stamp}"),
     ("count", "implicit(x api.Row) uint:\n with x\n count"),
     ("item", "generic(x api.Box<uint>) uint: x.item"),
     ("item", "literal() api.Box<uint>: api.Box<uint>{item=2}"),
@@ -145,7 +145,7 @@ def main():
         # Same spelling on distinct selectors must survive shorthand deduplication.
         check("import api\nf(b api.Box<api.Box<uint>>) uint: (b\n ._item // first\n ._item)\n",
               ("E113", "E113"), "_item", sites=((3, 3), (4, 3)))
-        check("import api\nf(use x api.Row) api.Row: {=_value,_value}\n", ("E113", "E108", "E113"), "_value")
+        check("import api\nf(use x api.Row) api.Row: .{=_value,_value}\n", ("E113", "E108", "E113"), "_value")
         check("import api as other\nread() uint: other._hidden()\n", "E113", "_hidden")
         check("import api: _hidden\nread() uint: 1\n", "E113", "_hidden")
         # A package-private member is visible in its package. The diagnostic must distinguish it from a private field.
