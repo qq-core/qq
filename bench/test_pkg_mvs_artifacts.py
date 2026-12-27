@@ -209,6 +209,48 @@ def _receiver_range_choices(project, package):
         project.cmd("sync", fail=f"no_range:{receiver}")
 
 
+def _terminal_range_order(project, package):
+    old, new, high, broad = "1.0.0", "1.1.0", "1.2.0", "^1.0.0"
+    reg = project.registry
+    for i, held_prefix in enumerate(("aheld", "zheld")):
+        held, receiver, reporter, floor, blocker = (
+            f"{name}_held{i}" for name in (held_prefix, "receiver", "reporter", "floor", "blocker")
+        )
+        package(reg, held, old)
+        package(reg, held, new)
+        package(reg, receiver, old, **{blocker: old})
+        package(reg, receiver, new)
+        package(reg, blocker, **{held: old, receiver: old})
+        package(reg, floor, **{receiver: f">={new} <2.0.0"})
+        package(reg, reporter, **{floor: old})
+        # Changing the held package cannot retire the conflicting edge.
+        project.select(f"held-order-{i}", **{held: new, receiver: broad, reporter: old})
+        project.sync_checked(**{held: new, receiver: new, reporter: old, floor: old})
+
+    for i, (a_prefix, b_prefix) in enumerate((("alpha", "zbeta"), ("zalpha", "beta"))):
+        a, b, a_block, b_block, floor, reporter = (
+            f"{name}_trial{i}" for name in (a_prefix, b_prefix, "ablock", "bblock", "floor", "reporter")
+        )
+        package(reg, a, old, **{a_block: old})
+        package(reg, a, new)
+        unavailable = reg / "pkgs" / f"{a}-{new}"
+        unavailable.rename(project.base / f"trial-unavailable-{i}")
+        package(reg, a, high)
+        package(reg, b, old, **{b_block: old})
+        package(reg, b, new, **{a: f">={high} <2.0.0"})
+        package(reg, a_block, **{a: old})
+        package(reg, b_block, **{b: old})
+        package(reg, floor, **{a: f">={new} <2.0.0", b: f">={new} <2.0.0"})
+        package(reg, reporter, **{floor: old})
+
+        # Advancing b first introduces the bound that skips the unavailable a release.
+        project.select(f"trial-order-{i}", **{a: broad, b: broad, reporter: old})
+        project.sync_checked(**{a: high, b: new, reporter: old, floor: old})
+        lock = project.lock.read_bytes()
+        project.cmd("tidy")
+        assert project.lock.read_bytes() == lock
+
+
 def check_provisional_artifacts(project, package):
     old, new = "1.0.0", "1.1.0"
     registry = project.registry
@@ -286,4 +328,5 @@ def check_provisional_artifacts(project, package):
 
     _workspace_choices(project, package)
     _receiver_range_choices(project, package)
+    _terminal_range_order(project, package)
     _check_file_registry_uri(project, package)
