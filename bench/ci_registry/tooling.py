@@ -3,6 +3,7 @@ def suites(c):
         ("find", c.both),
         ("lsp_refs_workspace", c.sh),
         ("lsp_session", c.sh),
+        ("query_session", (*c.sh, "-j", "2")),
         ("test_cli_bench", c.sh),
         ("test_cli_help", c.both),
         ("test_cli_lint", c.both),

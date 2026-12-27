@@ -252,6 +252,7 @@ def check_import_membership(qq, cwd):
 
 def check_link_targets(qq, cwd):
     # Identical directory entries and source bytes can resolve to different roots.
+    # SDK construction requires the mem effect for a protected field even with an empty pointer.
     for name in ("a", "b"):
         d = cwd / name / "lib"
         d.mkdir(parents=True)
@@ -263,6 +264,11 @@ def check_link_targets(qq, cwd):
         link.unlink(missing_ok=True)
         link.symlink_to(name, target_is_directory=True)
 
+    def expect_construction(query, allowed):
+        result = same(query, "c")
+        codes = [error["code"] for error in result.get("errors", [])]
+        assert result["ok"] == allowed and codes == ([] if allowed else ["E105"]), result
+
     with session(qq, cwd, "via/lib/widget.qq", "b/lib/widget.qq") as query:
         for name, count in (("a", 2), ("b", 1), ("a", 2)):
             point(name)
@@ -272,12 +278,12 @@ def check_link_targets(qq, cwd):
         with session(qq, cwd, f"{entry}/lib/read.qq", std=cwd / std / "lib") as query:
             for name in ("a", "b", "a"):
                 point(name)
-                assert same(query, "c")["ok"] == (name == "b")
+                expect_construction(query, name == "b")
             if std == "via":
                 link.unlink()
-                assert same(query, "c")["ok"]
+                expect_construction(query, True)
                 point("a")
-                assert not same(query, "c")["ok"]
+                expect_construction(query, False)
 
     # A direct link as QQ_STD must follow installation changes, just like a linked parent.
     (cwd / "main.qq").write_text("import std/widget\nmain(): assert(widget.who()==1)\n")
@@ -288,9 +294,9 @@ def check_link_targets(qq, cwd):
     with session(qq, cwd, "a/lib/read.qq", std=link) as query:
         for name in ("a/lib", "b/lib", "a/lib"):
             point(name)
-            assert same(query, "c")["ok"] == (name == "b/lib")
+            expect_construction(query, name == "b/lib")
         link.unlink()
-        assert same(query, "c")["ok"]
+        expect_construction(query, True)
 
 
 def check_project_changes(qq, cwd):
