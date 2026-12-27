@@ -99,6 +99,13 @@ _run_proc_stderr(ptrs,lens *uint,n uint) int uses io mem: -2
 // returns 0 (with out=[out_ptr,out_len,err_ptr,err_len,code]), -1 (exec), -2 (limit), -3 (io).
 _capture_proc(ptrs,lens *uint,n,max_bytes uint,out *[5]uint) int uses io mem alloc: -4
 
+// The timed hook uses the same output layout and adds -4 (unsupported) and -5 (timeout).
+_capture_proc_timeout(ptrs,lens *uint,n,max_bytes,timeout_ms uint,out *[5]uint) int uses io mem alloc: -4
+
+struct _TimedCapture:
+ out *[5]uint
+ ms uint
+
 const _STACK_ARGC=24
 // Each argument occupies one address and one length in 64-bit slots, including on wasm32.
 const _MAX_ARGC=0x7fff_ffff_ffff_ffff/(2*uint.size)
@@ -115,34 +122,58 @@ _exec(argv_s const []str,redirect bool) int uses io alloc:
  _launch(large[..],argv_s,redirect)
 
 // The caller passes n>0 strings and keeps them and the 2*n scratch words live until the launch returns.
-// A bool selects the output stream. A capture buffer selects the pipe operation at compile time.
+// The argument type selects execution, capture, or timed capture at compile time.
 _launch<T>(words []uint,argv_s const []str,mode T,max_bytes uint=0) int uses io alloc:
  n=argv_s.len
  trust:
   for i,s in argv_s {words[i]=s.ptr as uint;words[n+i]=s.len}
   ptrs=words.ptr;lens=&words[n]
   if T.kind=="ptr": return _capture_proc(ptrs,lens,n,max_bytes,mode)
+  elif T.kind=="struct": return _capture_proc_timeout(ptrs,lens,n,max_bytes,mode.ms,mode.out)
   else:
    if mode: return _run_proc_stderr(ptrs,lens,n)
    return run_proc(ptrs,lens,n)
 
-/// Runs `argv_s` with explicit arguments (no shell expansion) and captures `stdout`, `stderr`, and exit code over pipes.
-/// The program name cannot start with `-`. Fails `exec` on invalid arguments or spawn failure, `limit` if either stream exceeds `max_bytes`, or `io` on capture setup failure.
-capture(argv_s const []str,max_bytes uint=16*1024*1024) Output!io|exec|limit uses io alloc:
+_capture_with<T>(argv_s const []str,mode T,max_bytes uint) int uses io alloc:
  n=argv_s.len
- if n==0||argv_s[0].len==0||argv_s[0][0]=='-'||n>_MAX_ARGC: fail exec
- for s in argv_s: if _has_nul(s): fail exec
- out uint[5]
- rc=if n<=_STACK_ARGC:
+ if n==0||argv_s[0].len==0||argv_s[0][0]=='-'||n>_MAX_ARGC: return -1
+ for s in argv_s: if _has_nul(s): return -1
+ if n<=_STACK_ARGC:
   small uint[2*_STACK_ARGC]
-  _launch(small,argv_s,&out,max_bytes)
+  _launch(small,argv_s,mode,max_bytes)
  else:
   large=vec.zeros<uint>(2*n)
-  _launch(large[..],argv_s,&out,max_bytes)
+  _launch(large[..],argv_s,mode,max_bytes)
+
+_capture_result(rc int,out const *[5]uint) Output!io|exec|limit uses alloc:
  if rc==-2: fail limit
  if rc==-3: fail io
  if rc!=0: fail exec
- Output{code=out[4] as int stdout=owned.adopt(out[0],out[1]) stderr=owned.adopt(out[2],out[3])}
+ a=*out
+ Output{code=a[4] as int stdout=owned.adopt(a[0],a[1]) stderr=owned.adopt(a[2],a[3])}
+
+/// Runs `argv_s` with explicit arguments. Captures `stdout`, `stderr`, and exit code over pipes.
+/// There is no shell expansion. The program name cannot start with `-`.
+/// Fails `exec` on invalid arguments or spawn failure.
+/// Fails `limit` if either stream exceeds `max_bytes`, or `io` on capture setup failure.
+capture(argv_s const []str,max_bytes uint=16*1024*1024) Output!io|exec|limit uses io alloc:
+ out uint[5]
+ rc=_capture_with(argv_s,&out,max_bytes)
+ _capture_result(rc,&out)?
+
+/// Like `capture`, with one monotonic deadline for both streams and child exit.
+/// Fails `timeout` at the deadline. A zero timeout starts no child.
+/// Fails `unsupported` before launching on builds without timed capture.
+/// On timeout, the runtime signals the child process group where supported. System calls may delay cleanup.
+capture_timeout(
+ argv_s const []str,timeout_ms uint,max_bytes uint=16*1024*1024
+) Output!io|exec|limit|timeout|unsupported uses io alloc:
+ if timeout_ms==0: fail timeout
+ out uint[5]
+ rc=_capture_with(argv_s,_TimedCapture{out=&out ms=timeout_ms},max_bytes)
+ if rc==-5: fail timeout
+ if rc==-4: fail unsupported
+ _capture_result(rc,&out)?
 
 /// Runs `argv_s`, requires exit status `0` (else fails `exec`), and returns captured `stdout`.
 exec_output(argv_s const []str,max_bytes uint=16*1024*1024) str.Buf!io|exec|limit uses io alloc:
@@ -176,6 +207,15 @@ test "os clock, args, env NUL guard, and exec NUL guard":
  assert(arg_at(av.len)==none&&arg_at(0xffff_ffff_ffff_ffff)==none)
  for i in [0x1_0000_0000,0x1_0000_0001,0xffff_ffff_ffff_ffff]:
   assert(argv(i)==""&&arg_at(i)==none)
+
+test "timed capture checks deadlines and arguments before spawning":
+ expired=false
+ _=capture_timeout(["qq"],0) !timeout {expired=true;Output{}} !_ {Output{}}
+ assert(expired)
+ for arg in ["","-c","x\x00y"]:
+  invalid=false
+  _=capture_timeout([arg],1) !exec {invalid=true;Output{}} !_ {Output{}}
+  assert(invalid)
 
 test "os home_dir, capture, and exec_output":
  if h=home_dir(): assert(h.len>0)
