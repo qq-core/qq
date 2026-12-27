@@ -30,6 +30,39 @@ Emit.bits(dst,x,n uint,low bool) uses alloc:
  elif n<32: a.and_i(dst,((1<<n)-1) as int)
  else {a.shl_i(dst,64-n);a.shr_i(dst,64-n)}
 
+// Arithmetic immediates sign-extend from 32 bits. Shifts consume
+// the low six bits and narrow masks can use a zero-extending move.
+Emit.imm_ok(op,n uint,branch bool) bool:
+ if ast.is_cmp(op): return x64_rt_linux.x64_i32(n as int)
+ if branch||!binary(op)||can_trap(op): return false
+ if op in ast.BO_SHL,ast.BO_SHR: return true
+ if op==ast.BO_AND&&n==0xffffffff: return true
+ x64_rt_linux.x64_i32(n as int)
+
+Emit.unless_imm(op,x,n uint) uint uses alloc:
+ a.cmp_i(x,n as int);a.jcc_rel32(x64_scalar.int_cc(op,false)^1)
+
+Emit.imm(op,dst,x,n uint) uint uses alloc:
+ v=n as int
+ if ast.is_cmp(op):
+  a.cmp_i(x,v);a.setcc(x64_scalar.int_cc(op,false),dst);a.movzx8(dst,dst)
+ elif op==ast.BO_MUL: a.imul_i(dst,x,v)
+ elif op==ast.BO_AND&&(n in 255,65535,0xffffffff): bits(dst,x,popcnt(n),true)
+ elif op==ast.BO_ADD&&dst!=x: a.lea(dst,x,v)
+ elif op==ast.BO_SUB&&dst!=x&&x64_rt_linux.x64_i32(0-v): a.lea(dst,x,0-v)
+ else:
+  a.mov_rr(dst,x)
+  match op:
+   ast.BO_SHL: a.shl_i(dst,n)
+   ast.BO_SHR: a.shr_i(dst,n)
+   ast.BO_ADD: a.add_i(dst,v)
+   ast.BO_SUB: a.sub_i(dst,v)
+   ast.BO_AND: a.and_i(dst,v)
+   ast.BO_OR: a.or_i(dst,v)
+   ast.BO_XOR: a.xor_i(dst,v)
+   _: return ABSENT
+ dst
+
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
  if ast.is_cmp(op):
   cc=compare(op,x,y);a.setcc(cc,dst);a.movzx8(dst,dst)

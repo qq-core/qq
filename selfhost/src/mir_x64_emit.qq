@@ -37,6 +37,9 @@ Cpu.patch(off,target uint) bool: core.patch(off,target)
 Cpu.literal(dst,n uint) uses alloc: core.literal(dst,n)
 Cpu.unless(op,x,y uint) uint uses alloc: core.unless(op,x,y)
 Cpu.bits(dst,x,n uint,low bool) uses alloc: core.bits(dst,x,n,low)
+Cpu.imm_ok(op,n uint,branch bool) bool: core.imm_ok(op,n,branch)
+Cpu.imm(op,dst,x,n uint) uint uses alloc: core.imm(op,dst,x,n)
+Cpu.unless_imm(op,x,n uint) uint uses alloc: core.unless_imm(op,x,n)
 Cpu.binary_op(op,dst,x,y uint) uint uses alloc: core.binary_op(op,dst,x,y)
 
 // Scalar and byte view arguments are immutable for the whole leaf.
