@@ -68,6 +68,18 @@ main() uint uses io:
   short[value]++
  full[255]
 """,
+    "checked_slice_width": """main() uint uses io:
+ s="abcdefghijklm"
+ p=args_len()
+ n=args_len()+2
+ same=s[p+2 .. n+(2+p)]
+ different=s[p+2 .. p+1+n]
+ total=0
+ for i..n:
+  total+=same[i] as uint
+  total+=different[i] as uint
+ total
+""",
 }
 
 EXPECTED = {
@@ -76,6 +88,7 @@ EXPECTED = {
     "range_break_unproved_inv": ((8, "bounds", "unknown"), (6, "inv", "unknown")),
     "range_call_mutates_inv_divisor": ((11, "div", "unknown"), (8, "inv", "unknown")),
     "iteration_element_bounds": ((6, "bounds", "proved"), (7, "bounds", "unknown"), (8, "bounds", "proved")),
+    "checked_slice_width": ((9, "bounds", "proved"), (10, "bounds", "unknown")),
 }
 
 

@@ -80,9 +80,32 @@ pkg slice_addend(sm *Sema,s Expr) uint:
  if is_local(sm,e.c,lo.r1) && sm.einfo[e.c].ty==T_U64: return e.b
  NO
 
+// Recognize a repeatable uint offset. In particular the immediate cannot evaluate a receiver.
+_slice_offset(sm *Sema,eid uint) (uint,uint):
+ e=sm.ctx.exprs[eid]
+ if e.kind!=EK_BINARY||e.a!=BO_ADD||sm.einfo[eid].ty!=T_U64: return (NO,0)
+ l=e.b;r=e.c
+ if sm.ctx.exprs[l].kind!=EK_IDENT||sm.einfo[l].rk!=RK_LOCAL {l=e.c;r=e.b}
+ li=sm.einfo[l]
+ if sm.ctx.exprs[l].kind!=EK_IDENT||li.rk!=RK_LOCAL||li.ty!=T_U64: return (NO,0)
+ c=const_u64(sm,r)
+ if c.ok&&is_trap_free(sm,eid): (li.r1,c.v) else: (NO,0)
+
+_offset_slice_addend(sm *Sema,s Expr) uint:
+ if s.b==NO||s.c==NO: return NO
+ hi=sm.ctx.exprs[s.c]
+ if hi.kind!=EK_BINARY||hi.a!=BO_ADD||sm.einfo[s.c].ty!=T_U64: return NO
+ lid,delta=_slice_offset(sm,s.b)
+ if lid==NO: return NO
+ bl,bd=_slice_offset(sm,hi.b)
+ if bl==lid&&bd==delta: return hi.c
+ cl,cd=_slice_offset(sm,hi.c)
+ if cl==lid&&cd==delta: hi.b else: NO
+
 // A completed checked s[o..o+n] has length n. Wrap would put hi below lo.
 slice_width_expr(sm *Sema, s Expr) ?uint:
  id=slice_addend(sm,s)
+ if id==NO: id=_offset_slice_addend(sm,s)
  if id==NO || sm.einfo[id].ty!=T_U64: return none
  bt=sm.einfo[s.a].ty
  if !is_seq_kind(sm.tys[bt].kind) && sm.vec_buf_elem(bt)==NO: return none
