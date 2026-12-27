@@ -78,4 +78,27 @@ widen(v ?uint,n byte) uint: v ?? small(n)
     assert.ok(site, token)
     assert.equal(lines[text.slice(0, site.at).split('\n').length - 1], source.slice(0, site.start).split('\n').length)
   }
+
+  // The success path unwraps exactly one layer, even for a present zero.
+  const exits = `get(n ?uint) uint: n ?? { return 7 }
+take(n ?uint) uint: return n else return 5
+nested(n ? ?uint) ?uint: n ?? { return none }
+promote(n ?uint) ?uint: n ?? { return none }
+pair(p ?(uint,uint)) (uint,uint): p else return (5,6)
+stop(n ?uint) uint!bad: n ?? { fail bad }
+`
+  const ret = read(exits, style)
+  assert.ok(!ret.paused && !ret.mixed, ret.text)
+  if (style === 3) {
+    assert.equal((ret.text.match(/return \*result\d+/g) || []).length, 4, ret.text)
+    assert.match(ret.text, /return (result\d+)\.First, \1\.Second/)
+    assert.match(ret.text, /return \*result\d+, nil/)
+    assert.match(ret.text, /func promote\([^{}]+\{[^{}]+\{[^{}]+\}\s+return result\d+\s*\}/)
+  }
+  for (const { index } of exits.matchAll(/(?:n|p) (?:\?\?|else)/g)) {
+    const sites = ret.sites.filter(s => s.start === index)
+    assert.equal(sites.length, 1, ret.text)
+    const row = ret.text.slice(0, sites[0].at).split('\n').length - 1
+    assert.equal(ret.lines[row], exits.slice(0, index).split('\n').length)
+  }
 }

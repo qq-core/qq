@@ -53,7 +53,7 @@ exit() uint:
   ][style - 1])
   assert.match(text, [/label = label\.__class__\.__name__/, /let label = err\.tag/, /label := err\.Error\(\)/][style - 1])
   assert.match(text, [/reason = reason\.args\[0\]/, /let reason = err\.payload/, /a, b, err := pair\(\)[\s\S]+reason := errorPayload\(err\)/][style - 1])
-  if (style === 3) assert.equal((text.match(/return result\d+, nil/g) || []).length, 2)
+  if (style === 3) assert.equal((text.match(/return \*result\d+, nil/g) || []).length, 2)
   // Keep the original expression when lowering it would drop a binder or force the failure argument.
   for (const line of [
     'expr(n uint) uint uses state: 1+(direct(n) !bad(code): code)',
