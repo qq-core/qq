@@ -83,12 +83,13 @@ def seed_database(path, page, journal, rows):
         db.commit()
 
 
-def read_only(path):
-    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+def connect(path, writable=False):
+    mode = "rw" if writable else "ro"
+    return sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)
 
 
 def snapshot(path):
-    with closing(read_only(path)) as db:
+    with closing(connect(path)) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("SQLite integrity check failed")
         queries = ("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY rowid",
@@ -99,12 +100,12 @@ def snapshot(path):
         return json.dumps(state, separators=(",", ":"), allow_nan=False).encode()
 
 
-def oracle(path, case, sql, keys):
+def oracle(path, case, sql, keys, writable=False):
     # Use the same width, integer fields and end marker as the native runner.
     expected = bytearray()
     remaining = MAX_WORDS - len(keys)  # Reserve one end marker per binding.
     write = CASES[case][0] == "write" or case == "wal"
-    with closing(sqlite3.connect(path) if write else read_only(path)) as db:
+    with closing(connect(path, write or writable)) as db:
         configure(db)
         if case == "wal":
             commit_frame(db)
@@ -235,12 +236,14 @@ def database_files(path):
 
 def benchmark(root, template, case, args, programs, providers):
     mode, sql = CASES[case]
+    operation = mode + "-rw" if args.read_write and mode != "write" else mode
+    flags = "READWRITE" if args.read_write or mode == "write" else "READONLY"
     keys = bindings(case, args.rows, args.batch, args.seed)
     data = "".join(f"{n}\n" for n in keys).encode()
     journal = "wal" if case == "wal" else args.journal
     with tempfile.TemporaryDirectory(dir=root) as work:
         reference = shutil.copyfile(template, Path(work) / "ref.db")
-        expected, files, state = oracle(reference, case, sql, keys)
+        expected, files, state = oracle(reference, case, sql, keys, args.read_write)
     different = {name: set() for name in programs}
 
     def run(name, exe):
@@ -254,7 +257,7 @@ def benchmark(root, template, case, args, programs, providers):
                 if mode == "reopen":
                     cache_state(path, case == "cold")
                 start = perf_counter_ns()
-                cmd = [exe, path, mode, str(args.page), journal, sql]
+                cmd = [exe, path, operation, str(args.page), journal, sql]
                 p = subprocess.run(cmd, input=data, capture_output=True, timeout=120)
                 wall = perf_counter_ns() - start
                 if p.returncode or p.stderr:
@@ -263,7 +266,7 @@ def benchmark(root, template, case, args, programs, providers):
                 ns, connection = map(int, row.split())
                 if not source or providers.setdefault(name, source.decode()) != source.decode():
                     raise ValueError(f"{name} changed provider")
-                if not 0 < ns <= connection <= wall:
+                if not 0 < ns <= connection <= wall or mode == "reopen" and ns != connection:
                     raise ValueError(f"{name} has invalid timing for {case}")
                 if results != expected:
                     raise ValueError(f"{name} returned different bytes for {case}")
@@ -284,7 +287,8 @@ def benchmark(root, template, case, args, programs, providers):
         result["different_files"] = sorted(different[name])
         for field in ("connection_ns", "batch_wall_ns"):
             result["median_" + field] = median(sample[field] for sample in result["samples"])
-    return dict(sql=sql, mode=mode, journal=journal, bindings=len(keys), bindings_sha256=sha256(data).hexdigest(),
+    return dict(sql=sql, mode=mode, open_flags=flags, journal=journal, bindings=len(keys),
+                bindings_sha256=sha256(data).hexdigest(),
                 input_sha256=sha256(template.read_bytes()).hexdigest(), state_sha256=sha256(state).hexdigest(),
                 output_sha256=sha256(expected).hexdigest(), programs=timings)
 
@@ -313,6 +317,8 @@ def main():
     parser.add_argument("--page", type=int, choices=[1 << n for n in range(9, 17)], default=4096)
     parser.add_argument("--journal", choices=("delete", "wal"), default="delete")
     parser.add_argument("--seed", type=int, default=13091)
+    parser.add_argument("--read-write", action="store_true",
+                        help="open reads and reopens with SQLITE_OPEN_READWRITE, keeping the same statements")
     parser.add_argument("--wal-spill", type=Path, metavar="LIBSQLITE3",
                         help="flush an uncommitted frame in the wal case with the reference SQLite shared library")
     parser.add_argument("--exact-files", action="store_true",

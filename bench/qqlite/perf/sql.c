@@ -82,10 +82,11 @@ static void execute(sqlite3_stmt *s, int64_t key, struct vector *result) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6) fail("usage: driver DB read|write|reopen PAGE_SIZE JOURNAL SQL");
+    if (argc != 6) fail("usage: driver DB read|read-rw|write|reopen|reopen-rw PAGE_SIZE JOURNAL SQL");
     int write = !strcmp(argv[2], "write");
-    int reopen = !strcmp(argv[2], "reopen");
-    if (!write && !reopen && strcmp(argv[2], "read")) fail("unknown operation");
+    int reopen = !strcmp(argv[2], "reopen") || !strcmp(argv[2], "reopen-rw");
+    int rw = write || !strcmp(argv[2], "read-rw") || !strcmp(argv[2], "reopen-rw");
+    if (!rw && !reopen && strcmp(argv[2], "read")) fail("unknown operation");
     struct vector keys = {0}, result = {0};
     int64_t key;
     while (scanf("%" SCNd64, &key) == 1) push(&keys, key);
@@ -93,7 +94,8 @@ int main(int argc, char **argv) {
 
     sqlite3 *db = NULL;
     uint64_t opened = now();
-    OK(sqlite3_open_v2(argv[1], &db, write ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY, NULL));
+    OK(sqlite3_open_v2(argv[1], &db, rw ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY, NULL));
+    check(sqlite3_db_readonly(db, "main"), !rw, "main open mode");
     exec(db, "PRAGMA synchronous=FULL");
     exec(db, "PRAGMA cache_size=-2048");
     pragma(db, "PRAGMA page_size", argv[3]);
