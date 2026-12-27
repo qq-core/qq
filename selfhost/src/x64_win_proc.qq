@@ -36,8 +36,9 @@ _snapshot(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint) uint:
 
 /// Initialize immutable argument and environment snapshots before running main.
 emit_startup(a *Asm, imps *Vec<str>, args_off, env_off uint, args, env bool, alloc_pos, free_pos uint) uint uses alloc:
+ if !args&&!env: return ast.NO
  snap = if env: _snapshot(a, imps, alloc_pos, free_pos) else: 0
- p = prolog(a, 3, RBX, RSI, RDI, 32)
+ p=prolog(a,3,RBX,RSI,RDI,if args: x64_win_args.ARG_FRAME else: 32)
  if args: x64_win_args.collect(a, imps, args_off, alloc_pos)
  if env:
   a.call_pos(snap); lea_glob(a, RCX, env_off); a.store(RCX, 0, RAX, 8)
@@ -94,8 +95,8 @@ _slashes(a *Asm) uint:
 // RCX points into the command buffer, RDX/R8 describe one argument,
 // R9 is the last byte reserved for NUL and R10 is the argument index.
 // Return the next output pointer or zero for invalid or oversized arguments.
-pkg quote_arg(a *Asm) uint uses alloc:
- p = prolog(a, 3, RBX, RSI, RDI, 0)
+pkg quote_arg(a *Asm,imps *Vec<str>) uint uses alloc:
+ p=prolog(a,3,RBX,RSI,RDI,x64_win_args.ARG_FRAME)
  a.mov_rr(RDI, RCX); a.mov_rr(RSI, RDX); a.mov_rr(RBX, R8)
  a.mov_rr(RAX, R9); a.sub(RAX, RDI); a.cmp(RBX, RAX); j_long = a.jcc_rel32(CC_A)
  a.xor32(R11, R11); a.xor32(RCX, RCX)
@@ -123,12 +124,14 @@ pkg quote_arg(a *Asm) uint uses alloc:
  lp = a.pos()
  a.cmp(RSI, R8); j_tail = a.jcc_rel32(CC_E)
  a.load(RAX, RSI, 0, 1); a.add_i(RSI, 1)
+ a.test32_i(RAX,128);j_high=a.jcc_rel32(CC_NE)
  a.cmp_i(RAX, 92); j_not_slash = a.jcc_rel32(CC_NE)
  a.add_i(RDX, 1); j_put = a.jmp_rel32()
  a.patch_here(j_not_slash); a.cmp_i(RAX, 34); j_reset = a.jcc_rel32(CC_NE)
  a.add_i(RDX, 1); j_full = _slashes(a)
  a.patch_here(j_reset); a.xor32(RDX, RDX)
  a.patch_here(j_put); a.store(RDI, 0, RAX, 1); a.add_i(RDI, 1); a.jmp_pos(lp)
+ a.patch_here(j_high);x64_win_args.copy_multibyte(a,imps,lp,false)
  a.patch_here(j_tail); a.test_(R11, R11); j_normal = a.jcc_rel32(CC_NE)
  a.xor32(RDX, RDX) // Backslashes in argv[0] are always literal.
  a.patch_here(j_normal); j_trailing = _slashes(a)
@@ -216,8 +219,7 @@ _close_handle(a *Asm, imps *Vec<str>):
  a.mov_rr32(RAX, RAX); a.test_(RAX, RAX); j_ok = a.jcc_rel32(CC_NE)
  a.mov_ri64(RBX, U64_MAX); a.patch_here(j_ok)
 
-emit_run_proc(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint) uint uses alloc:
- quote = quote_arg(a)
+emit_run_proc(a *Asm,imps *Vec<str>,alloc_pos,free_pos,quote uint) uint uses alloc:
  p = prolog(a, 3, RBX, RSI, RDI, _HANDLES+24)
  a.store(RSP, _EXIT as int, R9, 8) // Redirect flag until launch, then child exit status.
  a.test_(R8, R8); j_zero = a.jcc_rel32(CC_E)

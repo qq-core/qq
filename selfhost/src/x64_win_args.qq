@@ -1,10 +1,32 @@
 /// Decode GetCommandLineA once. The result stays borrowed for the process
-/// lifetime. Offsets fit in 16 bits because a command line is at most 32767 bytes.
+/// lifetime. The current ANSI input bound keeps packed offsets within 16 bits.
 import x64_asm.*; import x64_rt_linux.*; import x64_rt_win: k32
+
+pkg const ARG_FRAME=56
+
+// A DBCS trail byte can be 0x5c or itself look like a lead byte. Copy each
+// pair together so its second byte never counts as command-line punctuation.
+// The caller advanced the input cursor and reserved three slots above shadow space.
+pkg copy_multibyte(a *Asm,imps *Vec<str>,lp uint,parse bool) uses alloc:
+ src=if parse: RBX else: RSI
+ first=if parse: R11 else: RAX
+ slashes=if parse: R10 else: RDX
+ state=if parse: R9 else: R11
+ aux=if parse: RDX else: R10
+ a.store(RDI,0,first,1);a.add_i(RDI,1);a.xor32(slashes,slashes)
+ if !parse {a.cmp(src,R8);a.jcc_pos(CC_E,lp)}
+ // The parser stops at NUL. Never absorb a quote or a separator after a lone lead.
+ a.load(RCX,src,0,1);a.cmp_i(RCX,34);a.jcc_pos(CC_BE,lp)
+ a.store(RSP,32,R8,8);a.store(RSP,40,state,8);a.store(RSP,48,aux,8)
+ a.mov_rr(RCX,first);k32(a,imps,"IsDBCSLeadByte")
+ a.load(R8,RSP,32,8);a.load(state,RSP,40,8);a.load(aux,RSP,48,8)
+ a.xor32(slashes,slashes);a.test32_i(RAX,0xffffffff);a.jcc_pos(CC_E,lp)
+ a.load(RCX,src,0,1);a.add_i(src,1)
+ a.store(RDI,0,RCX,1);a.add_i(RDI,1);a.jmp_pos(lp)
 
 // RBX is the input cursor, RSI the output base, RDI the output cursor.
 // R8 counts arguments, R9 tracks quotation and R10 counts preceding backslashes.
-_parse(a *Asm):
+_parse(a *Asm,imps *Vec<str>):
  a.xor32(R8, R8); a.store(RDX, 0, R8, 2)
  skip = a.pos()
  a.load(R11, RBX, 0, 1); a.test_(R11, R11); j_end = a.jcc_rel32(CC_E)
@@ -15,6 +37,7 @@ _parse(a *Asm):
  lp = a.pos()
  a.load(R11, RBX, 0, 1); a.test_(R11, R11); j_nul = a.jcc_rel32(CC_E)
  a.add_i(RBX, 1)
+ a.test32_i(R11,128);j_high=a.jcc_rel32(CC_NE)
  a.cmp_i(R11, 92); j_other = a.jcc_rel32(CC_NE)
  a.add_i(R10, 1); j_literal = a.jmp_rel32()
  a.patch_here(j_other); a.cmp_i(R11, 34); j_plain = a.jcc_rel32(CC_NE)
@@ -33,6 +56,7 @@ _parse(a *Asm):
  a.cmp_i(R11, 9); j_tab = a.jcc_rel32(CC_E)
  a.patch_here(j_escaped); a.patch_here(j_doubled); a.patch_here(j_quoted); a.xor32(R10, R10)
  a.patch_here(j_literal); a.store(RDI, 0, R11, 1); a.add_i(RDI, 1); a.jmp_pos(lp)
+ a.patch_here(j_high);copy_multibyte(a,imps,lp,true)
  a.patch_here(j_nul); a.patch_here(j_delim); a.patch_here(j_tab)
  a.xor32(RAX, RAX); a.store(RDI, 0, RAX, 1); a.add_i(RDI, 1)
  a.mov_rr(RAX, RDI); a.sub(RAX, RSI); a.add_i(R8, 1)
@@ -51,7 +75,7 @@ collect(a *Asm, imps *Vec<str>, off, alloc_pos uint) uses alloc:
  // At most ceil(n/2) arguments, one extra offset and n+1 bytes of strings.
  a.patch_here(j_alloc); a.lea_idx(RCX, RSI, RSI, 0, 5); a.call_pos(alloc_pos)
  a.mov_rr(RDX, RAX); a.lea_idx(RSI, RDX, RSI, 0, 4); a.mov_rr(RDI, RSI)
- _parse(a)
+ _parse(a,imps)
  lea_glob(a, RCX, off); a.store(RCX, 0, RSI, 8)
  a.store(RCX, 8, RDX, 8); a.store(RCX, 16, R8, 8)
  a.patch_here(j_nil); a.patch_here(j_long)

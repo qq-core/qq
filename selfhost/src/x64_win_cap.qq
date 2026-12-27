@@ -105,9 +105,8 @@ _dup_stdin(a *Asm, imps *Vec<str>) uint:
  failed
 
 // Win64 ABI: RCX=ptrs, RDX=lens, R8=argc, R9=max_b, [RSP+40]=out_p (before prolog) -> RAX=rc.
-pkg emit_capture(a *Asm, imps *Vec<str>, alloc_pos, realloc_pos, free_pos uint) uint uses alloc:
+pkg emit_capture(a *Asm,imps *Vec<str>,alloc_pos,realloc_pos,free_pos,quote uint) uint uses alloc:
  drain = _emit_drain_stream(a, imps, realloc_pos)
- quote = x64_win_proc.quote_arg(a)
  // prolog saves 3 regs (24B) + RBP (8B) + ret (8B), then allocates 464B.
  // 5th Win64 arg is at [RBP + 48] (16+32).
  p = prolog(a, 3, RBX, RSI, RDI, 464)
