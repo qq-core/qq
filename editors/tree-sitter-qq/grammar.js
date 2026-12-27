@@ -55,7 +55,7 @@ module.exports = grammar({
     $.cast_type_arguments_start, $.generic_type_arguments_start, $._in_separator,
     $._hard_braced_block_start,
     $._match_colon_block_start, $._match_arrow_block_start,
-    $._if_braced_block_start, $._catch_head, $._grouped_if_head],
+    $._if_braced_block_start, $._catch_head, $._grouped_if_head, $.format_string],
   extras: $ => [/[ \t\n\r]/, $.comment],
   conflicts: $ => [
     [$._expr, $.error_binding],
@@ -141,7 +141,7 @@ module.exports = grammar({
     parameter: $ => prec.right(seq(optional('use'), named($._identifier), optional($._annotation),
       optional(seq('=', bound($._expr))))),
     effects: $ => seq('uses', repeat1(seq($.effect, optional(',')))),
-    effect: _ => choice('alloc', 'io', 'mem', 'net', 'mmio', 'panic', 'sync', 'state', 'div'),
+    effect: _ => choice('alloc', 'io', 'mem', 'net', 'mmio', 'panic', 'trap', 'sync', 'state', 'div'),
     contract: $ => prec.right(0, seq(choice('req', 'ens', 'inv'), $._expr)),
 
     type_parameters: $ => seq('<', separated($._identifier), optional(','), '>'),
@@ -308,6 +308,5 @@ module.exports = grammar({
     character: $ => seq("'", choice($.escape, token.immediate(/[^'\\\n\r]/)), token.immediate("'")),
     string: $ => seq('"', repeat(choice($.escape, token.immediate(prec(1, /[^"\\\n\r]+/)))), token.immediate('"')),
     raw_string: _ => /r"[^"]*"/,
-    format_string: _ => token(prec(1, /f"(?:[^"{}\\\r\n]|\\.|\{\{|\}\}|\{(?:[^{}"\\\r\n]|\\.|"(?:[^"\\\r\n]|\\.)*")*\})*"/)),
   },
 })

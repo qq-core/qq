@@ -7,7 +7,7 @@
 enum Token { INDENT, DEDENT, NEWLINE, BRACED_BLOCK_START, SEMICOLON_ELIF,
     CAST_TYPE_ARGUMENTS_START, GENERIC_TYPE_ARGUMENTS_START,
     IN_SEPARATOR, HARD_BRACED_BLOCK_START, MATCH_COLON_BLOCK_START,
-    MATCH_ARROW_BLOCK_START, IF_BRACED_BLOCK_START, CATCH_HEAD, GROUPED_IF_HEAD };
+    MATCH_ARROW_BLOCK_START, IF_BRACED_BLOCK_START, CATCH_HEAD, GROUPED_IF_HEAD, FORMAT_STRING };
 enum { MAX_LAYOUT_DEPTH = TREE_SITTER_SERIALIZATION_BUFFER_SIZE / sizeof(uint16_t) };
 typedef struct {
     uint16_t col[MAX_LAYOUT_DEPTH];
@@ -276,19 +276,7 @@ static bool type_arguments_start(TSLexer *l, const bool *valid) {
     return false;
 }
 
-static void skip_quoted(TSLexer *l) {
-    int quote = l->lookahead;
-    step(l);
-    bool escaped = false;
-    while (!l->eof(l) && l->lookahead != '\n' && l->lookahead != '\r') {
-        int c = l->lookahead;
-        step(l);
-        if (escaped) escaped = false;
-        else if (c == '\\') escaped = true;
-        else if (c == quote) return;
-    }
-}
-
+#include "scanner_strings.h"
 #include "scanner_blocks.h"
 
 static bool ident_start(int c) {
@@ -349,8 +337,15 @@ static bool ident_continue(int c) {
 }
 
 bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid) {
-    if (valid[GROUPED_IF_HEAD] && !valid[NEWLINE]) return grouped_if_head(l);
     Layout *s = p;
+    if (valid[FORMAT_STRING] && !s->pending_newline) {
+        bool layout = valid[INDENT] || valid[DEDENT] || valid[NEWLINE];
+        while (l->lookahead == ' ' || l->lookahead == '\t' ||
+               (!layout && (l->lookahead == '\n' || l->lookahead == '\r')))
+            l->advance(l, true);
+        if (l->lookahead == 'f') return format_string(l);
+    }
+    if (valid[GROUPED_IF_HEAD] && !valid[NEWLINE]) return grouped_if_head(l);
     bool spaced = false;
     if (valid[HARD_BRACED_BLOCK_START] || valid[MATCH_ARROW_BLOCK_START] ||
         valid[MATCH_COLON_BLOCK_START] || valid[IF_BRACED_BLOCK_START] ||

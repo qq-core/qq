@@ -1,6 +1,6 @@
 {
   "name": "tree-sitter-qq",
-  "version": "0.1.0",
+  "version": "0.2.5",
   "description": "Tree-sitter grammar for the qq programming language",
   "license": "Apache-2.0",
   "repository": {
@@ -13,6 +13,7 @@
     "queries",
     "src/parser.c",
     "src/scanner_blocks.h",
+    "src/scanner_strings.h",
     "src/scanner.c",
     "src/tree_sitter",
     "tree-sitter.json",

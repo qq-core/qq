@@ -1,0 +1,15 @@
+==================
+The trap effect and builtin share a name
+==================
+halt() uses trap:
+ trap()
+---
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (effects (effect))
+    (block
+      (call_expression
+        (identifier)
+        (arguments)))))

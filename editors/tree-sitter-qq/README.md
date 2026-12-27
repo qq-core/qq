@@ -1,15 +1,19 @@
-# tree-sitter-qq
+# Tree-sitter for qq
 
-A Tree-sitter grammar for qq source files. It is intended for syntax trees, editor highlighting, navigation and incremental parsing. It does not type-check code or replace the qq compiler.
+The grammar builds a syntax tree as you edit. Use `qq check` for type errors and ownership diagnostics.
 
 ## Build and test
 
-Install the Tree-sitter CLI 0.27.3, then run tree-sitter generate and tree-sitter test from this directory. Run tree-sitter parse path/to/file.qq to inspect a syntax tree. The test corpus lives in test/corpus.
+Run `npm ci` and `npm test` here. The tests generate the parser, check the corpus and exercise the scanner and editor queries.
 
-The external scanner recognises layout boundaries, context-sensitive braced-block starts, semicolon-separated `elif` clauses, type-argument starts and membership separators. Formatted strings are tokenized by grammar.js.
+To inspect a file, run `npx tree-sitter parse --grammar-path . path/to/file.qq`. Check the compiler and standard library from this directory with the command below.
+
+```sh
+npx tree-sitter parse --grammar-path . -qs ../../selfhost/src/*.qq ../../std/*.qq
+```
 
 ## Editor queries
 
-Neovim and Helix can load queries/highlights.scm for source.qq. Zed can load this grammar as a local language extension. GitHub syntax support requires the grammar to be added to its maintained Tree-sitter language registry.
+Edit the files in [queries](queries). They cover highlighting, symbols, brackets, indentation, folds, locals, text objects and runnable functions and tests.
 
-The grammar follows the qq syntax in SPEC.md. Error recovery is expected while a file is being edited. Use qq check for authoritative diagnostics.
+The scanner handles indentation, braced blocks, semicolon-separated `elif` clauses, type arguments, membership lists and nested braces in formatted strings.

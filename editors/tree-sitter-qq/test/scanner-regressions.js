@@ -149,6 +149,7 @@ try {
       .map(match => match[1]).sort()
     assert.deepEqual(calls, ['identity', 'min_u', 'new', 'plain', 'plain', 'read', 'read'])
     assert.match(highlights.stdout, / - property, start: \(11, 16\), end: \(11, 21\), text: `value`/)
+    require('./editor-queries')(parser, file)
   })
 } finally {
   fs.rmSync(file, { force: true })

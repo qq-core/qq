@@ -47,3 +47,23 @@ main() bool:
               (identifier)
               (integer))
             (integer)))))))
+
+==================
+Record braces inside format fields
+==================
+render(n uint) str:
+ f"{{ {Pair{left=Value{n=n}}.left.load():04x} {str.eq("}", "{")} {'}'} }}"
+raw(n uint) str: f"{Value{=n}}"
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters (parameter (identifier) (named_type (identifier))))
+    (named_type (identifier))
+    (block (format_string)))
+  (function_declaration
+    (identifier)
+    (parameters (parameter (identifier) (named_type (identifier))))
+    (named_type (identifier))
+    (block (format_string))))
