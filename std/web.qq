@@ -422,7 +422,7 @@ gpu_ready(e El) bool uses io:
 /// GPU validation completes asynchronously. A later device error clears readiness and allows software fallback.
 gpu_present_raw(e El, rects_ptr const *byte, count, w, h, clear_rgba word) bool uses io mem:
  if !e.valid() || w == 0 || h == 0: return false
- trust { _web_gpu_present(e.id, if count == 0: 0 else: (rects_ptr as uint) as word, count, w, h, clear_rgba) != 0 }
+ _web_gpu_present(e.id,if count==0: 0 else: (rects_ptr as uint) as word,count,w,h,clear_rgba)!=0
 
 /// Copies 64-byte SDF records to WebGPU. Managed surfaces avoid the rendered-bitmap presentation copy.
 /// Returns false when unavailable or still reacquiring a lost device. Callers can rasterize and blit on the same canvas.
