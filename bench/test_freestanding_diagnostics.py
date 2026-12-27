@@ -63,18 +63,22 @@ def check_case(compiler: Path, cwd: Path, env: dict[str, str],
                               capture_output=True, text=True, timeout=15)
 
     hosted = check()
-    assert hosted.returncode == 0, (compiler, args, hosted)
+    if hosted.returncode != 0:
+        raise RuntimeError(f"Hosted check failed with {hosted}")
     for mode in ((), ("--safety-cfg-cutover",)):
         flags = (*mode, "--freestanding")
         machine = check(*flags, "--json")
-        assert machine.returncode == 1 and not machine.stderr, (compiler, args, mode, machine)
+        if machine.returncode != 1 or machine.stderr:
+            raise RuntimeError(f"Unexpected freestanding JSON command result {machine}")
         data = json.loads(machine.stdout)
-        assert not data["ok"] and data["errors"] == expected, (compiler, args, mode, data)
+        if data["ok"] is not False or data["errors"] != expected:
+            raise RuntimeError(f"Unexpected freestanding JSON diagnostics from {machine.args!r} with {data!r}")
         human = check(*flags)
         # Stage 0 human output uses absolute paths for imported local files.
         rendered = [line.removeprefix(f"{cwd}{os.sep}") for line in human.stderr.splitlines()
                     if ": error[E" in line]
-        assert human.returncode == 1 and rendered == headers, (compiler, args, mode, human)
+        if human.returncode != 1 or rendered != headers:
+            raise RuntimeError(f"Unexpected freestanding text diagnostics from {human}")
 
 
 def main() -> None:
