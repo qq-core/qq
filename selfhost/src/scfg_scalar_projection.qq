@@ -6,21 +6,40 @@ _UNREAD=1 as byte
 _READ=2 as byte
 
 struct ScalarProjection: function_id,formal_index uint
+struct Forward: previous,function_id,formal_index uint
+struct Candidate: head uint,valid bool
 pkg struct ScalarProjections: entries Vec<ScalarProjection>
 pkg ScalarProjections.close() uses alloc: entries.close()
 
-pkg ScalarProjections.scalar_projection_only(function_id,formal_index uint) bool:
+ScalarProjections._index(function_id,formal_index uint) uint:
  lo=0;hi=entries.len
  while lo<hi:
   mid=lo+(hi-lo)/2;e=entries[mid]
   if e.function_id<function_id||(e.function_id==function_id&&e.formal_index<formal_index): lo=mid+1
   else: hi=mid
- lo<entries.len&&entries[lo].function_id==function_id&&entries[lo].formal_index==formal_index
+ if lo<entries.len&&entries[lo].function_id==function_id&&entries[lo].formal_index==formal_index: return lo
+ NO
+
+pkg ScalarProjections.scalar_projection_only(function_id,formal_index uint) bool:
+ _index(function_id,formal_index)!=NO
+
+// Every forwarded copy must reach another proven formal. Bound cycles and branching chains together.
+ScalarProjections._proven(all const *Vec<Candidate>,calls const *Vec<Forward>,i uint,budget *uint) bool:
+ head=all[i].head
+ while head!=0:
+  edge=calls[head-1];head=edge.previous
+  if *budget==0: return false
+  *budget-=1
+  k=_index(edge.function_id,edge.formal_index)
+  if k==NO||!_proven(all,calls,k,budget): return false
+ true
 
 _scalar(sm const *Sema,ty uint) bool: ty<sm.tys.len&&sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT
 _expr_scalar(sm const *Sema,eid uint) bool: eid<sm.einfo.len&&_scalar(sm,sm.einfo[eid].ty)
 
-struct Scan: sm const *Sema,par_s,ret uint,states *Vec<byte>,unsupported bool
+struct Scan:
+ sm const *Sema,par_s,ret uint
+ states *Vec<byte>,heads *Vec<uint>,calls *Vec<Forward>,unsupported bool
 
 _block_name(w *Scan,name str):
  for i..w.states.len:
@@ -41,7 +60,19 @@ _projection(w *Scan,eid uint) uint:
  if ei.rk!=RK_LOCAL||ei.r1>=w.states.len||sm.fparams[w.par_s+ei.r1].ty!=ei.ty: return NO
  ei.r1
 
-_expr(w *Scan,eid uint,observe bool,depth uint):
+_forward(w *Scan,id,fid,pi uint) bool uses alloc:
+ sm=w.sm
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
+ ei=sm.einfo[id];i=ei.r1
+ if ei.rk!=RK_LOCAL||i>=w.states.len||w.states[i]==_BLOCKED||sm.fparams[w.par_s+i].ty!=ei.ty: return false
+ p=sm.fparams[sm.fns[fid].par_s+pi]
+ if p.use_fields||p.ty!=ei.ty: return false
+ w.calls.push(Forward{w.heads[i],fid,pi})
+ w.heads[i]=w.calls.len
+ w.states[i]=_READ
+ true
+
+_expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
  if eid==NO||w.unsupported: return
  sm=w.sm
  if depth==128||eid>=sm.ctx.exprs.len||eid>=sm.einfo.len {w.unsupported=true;return}
@@ -76,10 +107,15 @@ _expr(w *Scan,eid uint,observe bool,depth uint):
   if e.a>=sm.einfo.len {w.unsupported=true;return}
   _expr(w,e.a,false,next)
   ce=sm.einfo[e.a];direct=(ce.rk in RK_FN,RK_METHOD)&&ce.r1<sm.fns.len
+  forward=direct&&ce.rk==RK_FN&&sm.fns[ce.r1].recv==NO&&sm.fns[ce.r1].par_n==e.ival
+  if forward:
+   f=sm.fns[ce.r1];forward=!f.has_arena_trust
+   for j..f.par_n: if sm.fparams[f.par_s+j].has_def: forward=false
   for i..e.ival:
-   pi=sm.arg_slot(ei.ord_s,ei.ord_n,i)
+   pi=sm.arg_slot(ei.ord_s,ei.ord_n,i);id=sm.ctx.cargs[e.d+i].val
    copied=direct&&pi<sm.fns[ce.r1].par_n&&_scalar(sm,sm.fparams[sm.fns[ce.r1].par_s+pi].ty)
-   _expr(w,sm.ctx.cargs[e.d+i].val,copied,next)
+   if !copied&&forward&&pi<e.ival&&_forward(w,id,ce.r1,pi): continue
+   _expr(w,id,copied,next)
  elif k==EK_STRUCT:
   for i..e.c: _expr(w,sm.ctx.lfields[e.b+i].val,false,next)
  elif k in EK_ARRAY,EK_FSTR:
@@ -88,7 +124,7 @@ _expr(w *Scan,eid uint,observe bool,depth uint):
  elif k==EK_IF: _branches(w,e.a,observed,next)
  else: w.unsupported=true
 
-_branches(w *Scan,idx uint,observed bool,depth uint):
+_branches(w *Scan,idx uint,observed bool,depth uint) uses alloc:
  sm=w.sm;d=sm.ctx.ifs[idx]
  if d.has_bind {w.unsupported=true;return}
  _expr(w,d.cond,true,depth)
@@ -100,7 +136,7 @@ _branches(w *Scan,idx uint,observed bool,depth uint):
   _block(w,el.b_s,el.b_n,observed,depth)
  _block(w,d.eb_s,d.eb_n,observed,depth)
 
-_block(w *Scan,s,n uint,observe_tail bool,depth uint):
+_block(w *Scan,s,n uint,observe_tail bool,depth uint) uses alloc:
  if depth==128 {w.unsupported=true;return}
  sm=w.sm;next=depth+1
  for i..n:
@@ -144,6 +180,9 @@ _eligible(sm const *Sema,f const *FnInfo,i uint) bool:
 pkg collect(sm const *Sema) ScalarProjections uses alloc:
  out=ScalarProjections{entries=vec.new<ScalarProjection>()}
  use states=vec.new<byte>()
+ use heads=vec.new<uint>()
+ use calls=vec.new<Forward>()
+ use all=vec.new<Candidate>()
  for fid..sm.fns.len:
   f const *FnInfo=&sm.fns[fid]
   if f.decl==0||f.cap_n!=0||f.body_n==0||f.req_n!=0||f.ens_n!=0||f.has_trust||f.erased_helper: continue
@@ -154,9 +193,20 @@ pkg collect(sm const *Sema) ScalarProjections uses alloc:
    states.push(if eligible: _UNREAD else: _BLOCKED)
    any=any||eligible
   if !any: continue
-  w=Scan{=sm =par_s =ret states=&states}
+  heads.clear();heads.grow_fill(par_n,0)
+  first=calls.len
+  w=Scan{=sm =par_s =ret states=&states heads=&heads calls=&calls}
   _block(&w,body_s,body_n,_scalar(sm,ret)||ret==T_VOID,0)
-  if w.unsupported: continue
+  if w.unsupported {calls.len=first;continue}
   for i..par_n:
-   if states[i]==_READ: out.entries.push(ScalarProjection{function_id=fid formal_index=i})
+   if states[i]!=_READ: continue
+   all.push(Candidate{head=heads[i]})
+   out.entries.push(ScalarProjection{function_id=fid formal_index=i})
+ for i..all.len:
+  budget=32;ok=out._proven(&all,&calls,i,&budget)
+  all[i].valid=ok
+ keep=0
+ for i..all.len:
+  if all[i].valid {out.entries[keep]=out.entries[i];keep++}
+ out.entries.len=keep
  out

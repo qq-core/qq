@@ -8,8 +8,37 @@ const BLOCKED: u8 = 0;
 const UNREAD: u8 = 1;
 const READ: u8 = 2;
 
+type Slot = (u32, usize);
+type Forward = (usize, Slot);
+
+struct Candidate {
+    slot: Slot,
+    head: usize,
+}
+
+// Forwarding copies the value only if every destination formal also qualifies.
+// The shared budget rejects cycles and bounds the work for branching chains.
+fn proven(all: &[Candidate], calls: &[Forward], c: &Candidate, budget: &mut usize) -> bool {
+    let mut head = c.head;
+    while head != 0 {
+        let (previous, target) = calls[head - 1];
+        head = previous;
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Ok(i) = all.binary_search_by_key(&target, |x| x.slot) else {
+            return false;
+        };
+        if !proven(all, calls, &all[i], budget) {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::check::scfg) struct ScalarProjections(Vec<(u32, usize)>);
+pub(in crate::check::scfg) struct ScalarProjections(Vec<Slot>);
 
 impl ScalarProjections {
     pub(super) fn collect(c: &Checked, facts: &Facts) -> Self {
@@ -25,8 +54,10 @@ impl ScalarProjections {
                 })
             })
             .collect();
-        let mut out = Self::default();
+        let mut candidates = Vec::new();
+        let mut calls = Vec::new();
         let mut states = Vec::new();
+        let mut heads = Vec::new();
         for (fid, _, req, ens, body) in &c.fn_bodies {
             if body.is_empty() || !req.is_empty() || !ens.is_empty() {
                 continue;
@@ -53,24 +84,39 @@ impl ScalarProjections {
             if !states.contains(&UNREAD) {
                 continue;
             }
+            heads.clear();
+            heads.resize(states.len(), 0);
+            let first = calls.len();
             let mut scan = Scan {
+                heads: &mut heads,
+                calls: &mut calls,
                 c,
                 sig,
                 states: &mut states,
                 unsupported: false,
             };
             scan.block(body, scalar(c, sig.ret) || sig.ret == c.types.void, 0);
-            if !scan.unsupported {
-                out.0.extend(
-                    scan.states
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, &state)| (state == READ).then_some((fid.0, i))),
-                );
+            if scan.unsupported {
+                calls.truncate(first);
+                continue;
+            }
+            for (i, &state) in states.iter().enumerate() {
+                if state == READ {
+                    candidates.push(Candidate {
+                        slot: (fid.0, i),
+                        head: heads[i],
+                    });
+                }
             }
         }
-        out.0.sort_unstable();
-        out
+        candidates.sort_unstable_by_key(|p| p.slot);
+        Self(
+            candidates
+                .iter()
+                .filter(|p| proven(&candidates, &calls, p, &mut 32))
+                .map(|p| p.slot)
+                .collect(),
+        )
     }
 }
 
@@ -82,6 +128,8 @@ struct Scan<'a> {
     c: &'a Checked,
     sig: &'a FnSig,
     states: &'a mut [u8],
+    heads: &'a mut [usize],
+    calls: &'a mut Vec<Forward>,
     unsupported: bool,
 }
 
@@ -122,6 +170,27 @@ impl Scan<'_> {
         };
         let i = self.formal(name)?;
         (self.sig.params[i].1 == self.c.ty_of(id)).then_some(i)
+    }
+
+    fn forward(&mut self, id: ExprId, f: &FnSig, pi: usize) -> bool {
+        let Some(ExprRes::Local(name)) = self.c.expr_res.get(&id) else {
+            return false;
+        };
+        let Some(i) = self.formal(name) else { return false };
+        let Some((_, ty, false)) = f.params.get(pi) else {
+            return false;
+        };
+        if self.states[i] == BLOCKED
+            || self.sig.params[i].1 != *ty
+            || self.c.ty_of(id) != *ty
+            || !matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_))
+        {
+            return false;
+        }
+        self.calls.push((self.heads[i], (f.id.0, pi)));
+        self.heads[i] = self.calls.len();
+        self.states[i] = READ;
+        true
     }
 
     fn expr(&mut self, id: ExprId, observe: bool, depth: usize) {
@@ -200,10 +269,21 @@ impl Scan<'_> {
                     Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) => self.c.fns.get(f.0 as usize),
                     _ => None,
                 };
+                let forward = sig.filter(|f| {
+                    matches!(self.c.expr_res.get(callee), Some(ExprRes::Fn(_)))
+                        && f.recv.is_none()
+                        && f.recv_enum.is_none()
+                        && !f.has_arena_trust
+                        && args.len() == f.params.len()
+                        && !f.defaults.iter().any(Option::is_some)
+                });
                 let order = self.c.call_arg_order.get(&id);
                 for (i, a) in args.iter().enumerate() {
                     let pi = order.and_then(|o| o.get(i)).copied().unwrap_or(i);
                     let copied = sig.and_then(|f| f.params.get(pi)).is_some_and(|p| scalar(self.c, p.1));
+                    if !copied && forward.is_some_and(|f| self.forward(a.value, f, pi)) {
+                        continue;
+                    }
                     self.expr(a.value, copied, depth);
                 }
             }

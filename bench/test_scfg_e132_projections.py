@@ -63,6 +63,25 @@ stamp(dst bytes,v,w View) uint:
     ):
         yield "projection_operand_" + name, operands + body + "\n" + values + " stamp(dst,r,safe)\n", conflict
 
+    forward = prelude + """scalar(v View) uint: v.n
+chain(v View) uint: later(v)
+later(v View) uint: scalar(v)+v.n
+read(v View) uint: v.data.len
+choose(a,b View) uint: scalar(a)+read(b)
+cycle(v View) uint: if v.n==0: 0 else: cycle(v)
+stamp(dst bytes,v,w View) uint:
+ dst[0]=65
+ """
+    for name, body, conflict in (
+        ("chain", "chain(v)+scalar(v)", False),
+        ("named", "choose(b=w,a=v)", False),
+        ("other", "choose(b=v,a=w)", True),
+        ("mixed", "chain(v)+read(v)", True),
+        ("cycle", "cycle(v)", True),
+        ("indirect", "cb fn(View) uint=scalar\n cb(v)", True),
+    ):
+        yield "projection_chain_" + name, forward + body + "\n" + values + " stamp(dst,r,safe)\n", conflict
+
     yield "projection_pointer", """struct Item: n uint
 struct View: ptr *Item,n uint
 stamp(dst *Item,v View) uint:
