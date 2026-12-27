@@ -40,12 +40,14 @@ Store.clear() {vals.clear();kids.clear();pairs.clear();text.clear()}
 Store.add_null() uint uses alloc {id=vals.len;vals.push(Val{kind=V_NULL});id}
 Store.add_bool(b bool) uint uses alloc {id=vals.len;vals.push(Val{kind=V_BOOL bval=b});id}
 Store.add_num(n f64) uint uses alloc {id=vals.len;vals.push(Val{kind=V_NUM fval=n});id}
-Store.add_str(s str) uint uses alloc {off=text.len;text.push(s);id=vals.len;vals.push(Val{kind=V_STR a=off b=s.len});id}
+Store._add_str_node(off,n uint) uint uses alloc:
+ id=vals.len
+ vals.push(Val{kind=V_STR a=off b=n})
+ id
+Store.add_str(s str) uint uses alloc {off=text.len;text.push(s);_add_str_node(off,s.len)}
 // The arena keeps text offsets valid when its backing buffer grows.
 pkg Store.add_str_slice(v Val,start,end uint) uint req v.kind==V_STR&&start<=end&&end<=v.b:
- id=vals.len
- vals.push(Val{kind=V_STR a=v.a+start b=end-start})
- id
+ _add_str_node(v.a+start,end-start)
 Store.add_arr(elems const []uint) uint uses alloc:
  start=kids.len
  for x in elems: kids.push(x)
@@ -239,6 +241,16 @@ _Cur.read_str(out *str.Buf) bool uses alloc:
  pos+=jp.pos
  true
 
+_Cur._read_str_value(st *Store) uint!bad_json uses alloc:
+ off=st.text.len
+ // Decoding cannot expand its input. Keep the arena capacity unchanged on failure.
+ if src.len-pos<=st.text.cap-off:
+  if !read_str(&st.text): fail bad_json
+  return st._add_str_node(off,st.text.len-off)
+ tmp=str.buf_new()
+ if !read_str(&tmp): fail bad_json
+ st.add_str(tmp)
+
 _Cur.parse_val(st *Store,depth uint) uint!bad_json uses alloc:
  if depth > MAX_DEPTH: fail bad_json
  skip_ws()
@@ -253,10 +265,7 @@ _Cur.parse_val(st *Store,depth uint) uint!bad_json uses alloc:
  if ch=='f':
   if !take_lit("false"): fail bad_json
   return st.add_bool(false)
- if ch=='"':
-  tmp=str.buf_new()
-  if !read_str(&tmp): fail bad_json
-  return st.add_str(tmp)
+ if ch=='"': return _read_str_value(st)?
  if ch=='[':
   pos++;skip_ws()
   elems=vec.new<uint>()
@@ -438,3 +447,43 @@ test "val arena parse, structural Shape ==, pure cmp, inline sort_by_key, and te
  ctx=to_tmpl_ctx(&st,obj_id)
  html=tmpl.render_html("<h1>{{ title }}</h1>{% for r in rows %}<p>{{ r.name }}</p>{% end %}",&ctx)?
  assert(html=="<h1>demo</h1><p>a</p><p>b</p>")
+
+_check_string_rollback(doc str,spare uint) uses alloc:
+ st=store_new()
+ old=st.add_str("hold")
+ st.text.reserve(spare)
+ cap=st.text.cap
+ c=_Cur{src=doc}
+ _=c.parse_val(&st,0) !bad_json:
+  assert(c.pos==3)
+  assert(st.text.cap==cap&&st.text=="hold"&&st.vals.len==1&&str_of(&st,old)=="hold")
+  return
+ assert(false)
+
+test "late malformed JSON string preserves cursor and arena across growth paths":
+ bad=str.buf_new()
+ bad.push(" \t \"")
+ for _..99624: bad.push_byte('a')
+ mark=bad.len
+ bad.push("\\q\"")
+ _check_string_rollback(bad,0)
+ _check_string_rollback(bad,bad.len)
+ bad.truncate(mark)
+ bad.push("\\ud834\\udd1e")
+ _check_string_rollback(bad,0)
+ _check_string_rollback(bad,bad.len)
+ bad.truncate(mark)
+ bad.push("\\ud834\"")
+ _check_string_rollback(bad,0)
+ _check_string_rollback(bad,bad.len)
+ bad.truncate(mark)
+ bad.push("\xff\"")
+ _check_string_rollback(bad,0)
+ _check_string_rollback(bad,bad.len)
+
+test "malformed second array value preserves the first parsed text and cursor":
+ st=store_new()
+ c=_Cur{src=" [\"before\", \"valid-prefix\\q\"]"}
+ _=c.parse_val(&st,0) !bad_json: 0
+ assert(c.pos==12&&st.text=="before"&&st.vals.len==1&&str_of(&st,0)=="before")
+ assert(st.kids.len==0&&st.pairs.len==0)
