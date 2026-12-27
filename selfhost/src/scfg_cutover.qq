@@ -249,21 +249,21 @@ run(sm *Sema) CutoverReport uses alloc mem io:
  use sources=scfg_global.GlobalLines{}
  for gi..sm.globals.len:
   g=sm.globals[gi]
-  file=g.file
+  fallback=SourceLoc{g.file g.line g.col}
   use cfg=sources.lower_global(sm,gi)
   if cfg.failed:
    rep.globals_failed++
-   msg=pool.join3(&sm.ctx.sp, "Safety CFG lowering failed for global '", g.name, "'")
-   err_code(sm.ctx, "E122", g.file, g.line, g.col, msg)
+   msg=pool.join3(&sm.ctx.sp,"Safety CFG lowering failed for global '",sm.globals[gi].name,"'")
+   err_code(sm.ctx,"E122",fallback.file,fallback.line,fallback.col,msg)
    continue
   use sr=solve_with_inputs(sm,&cfg,&sum,&inputs)
   rep.globals_checked++
-  rep.file_coverage[file].globals_checked++
+  rep.file_coverage[fallback.file].globals_checked++
   if !sr.converged:
    rep.globals_unconverged++
-   msg=pool.join3(&sm.ctx.sp, "Safety CFG solver did not converge for global '", g.name, "'")
-   err_code(sm.ctx, "E122", g.file, g.line, g.col, msg)
-  _promote_solved(sm,&cfg,&sr,SourceLoc{g.file g.line g.col},&pending,&reported)
+   msg=pool.join3(&sm.ctx.sp,"Safety CFG solver did not converge for global '",sm.globals[gi].name,"'")
+   err_code(sm.ctx,"E122",fallback.file,fallback.line,fallback.col,msg)
+  _promote_solved(sm,&cfg,&sr,fallback,&pending,&reported)
  for fid..sm.fns.len:
   f=sm.fns[fid]
   if f.erased_helper || drop_plan.is_helper(sm, fid): continue
