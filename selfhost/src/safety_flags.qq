@@ -298,8 +298,8 @@ pkg std_owned_transfer(sm *Sema, fi uint, req_send bool) bool uses alloc:
   elif f.name=="swap_remove": ok=f.par_n==1 && f.ret==t
  ok && (!req_send || safety_util.is_send_ty0(sm,t))
 
-pkg close_uses_state(sm *Sema, ty uint) bool uses alloc mem:
- if sm.globals.len == 0 || ty == NO || ty == T_ERR || ty >= sm.tys.len: return false
+pkg close_uses_state(sm *Sema, ty uint, check_decl bool = false) bool uses alloc mem:
+ if (!check_decl && sm.globals.len == 0) || ty == NO || ty == T_ERR || ty >= sm.tys.len: return false
  t = sm.tys[ty]
  rid = if t.kind == K_STRUCT: t.a elif t.kind == K_ENUM: RECV_ENUM | t.a else: NO
  if rid == NO: return false

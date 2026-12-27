@@ -1,0 +1,15 @@
+/// Display thread capabilities for concrete public type declarations.
+import ast.*;import tys.*
+
+pkg labels(sm *Sema,mi uint,dl Decl) str uses alloc mem:
+ if !(dl.kind in DK_STRUCT,DK_ENUM)||dl.b!=0||dl.is_opaque: return ""
+ ty=sm.lookup_user_ty(mi,dl.name)
+ send,shared=scfg_split.thread_capabilities(sm,ty)
+ if shared: "Send, Sync" elif send: "Send" else: ""
+
+pkg append(sm *Sema,mi uint,dl Decl,out *Buf) uses alloc mem:
+ badge=labels(sm,mi,dl)
+ if badge.len>0:
+  out.push(" [")
+  out.push(badge)
+  out.push_byte(']')

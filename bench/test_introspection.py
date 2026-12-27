@@ -52,7 +52,7 @@ test "test_only": assert(OFFSET==5)
         "Pair.get": "Pair<T>.get() T",
         "Pair.read": "Pair<T>.read() T",
         "read": "read() uint",
-        "State": "enum State: Ready Busy",
+        "State": "enum State: Ready Busy\nThread safety: Send, Sync",
         "Readable": "iface Readable: get() uint",
         "Trouble": "type Trouble=short|bad",
         "counter": "mut counter uint",

@@ -10,6 +10,7 @@ const MIXED_BUDGET=1480
 const NAME_BUDGET=1510
 
 struct _Group: recv str,row Buf,covered bool
+struct _TypeRow: index,start,end uint
 
 _phase(ctx const *Ctx,e doc_exports.Entry) uint:
  if ctx.decls[e.decl].kind in DK_FN,DK_EXTERN: (if e.recv.len==0: 1 else: 2) else: 0
@@ -17,29 +18,72 @@ _phase(ctx const *Ctx,e doc_exports.Entry) uint:
 _signature(sm *Sema,e doc_exports.Entry,line *Buf) bool uses alloc mem:
  ctx=sm.ctx
  dl=ctx.decls[e.decl]
- if dl.kind in DK_STRUCT,DK_ENUM,DK_IFACE:
-  line.push(if dl.kind==DK_STRUCT: "struct " elif dl.kind==DK_ENUM: "enum " else: "iface ")
-  line.push(dl.name)
-  if dl.kind!=DK_IFACE: sigs.push_targs(ctx,dl.a,dl.b,line)
-  return true
  if dl.kind==DK_FN: return doc.fmt_fn_decl(sm,e.owner,dl,line,true)
- doc.fmt_ast_decl_to(ctx,dl,true,line)
+ if dl.kind==DK_STRUCT:
+  if dl.is_opaque:
+   _type_heading(ctx,dl,line)
+   return true
+  _=sigs.fmt_ast_struct(ctx,dl,true,true,line)
+ elif !doc.fmt_ast_decl_to(ctx,dl,true,line): return false
+ doc_send_sync.append(sm,e.owner,dl,line)
+ true
 
 _push_line(body *Buf,line str) uses alloc:
  body.push("  ")
  body.push(line)
  body.push_byte('\n')
 
-_signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf) bool uses alloc mem:
+_type_heading(ctx const *Ctx,dl Decl,line *Buf) uses alloc:
+ prefix="iface "
+ if dl.is_opaque: prefix="extern struct "
+ elif dl.kind==DK_STRUCT: prefix="struct "
+ elif dl.kind==DK_ENUM: prefix="enum "
+ line.push(prefix)
+ line.push(dl.name)
+ if dl.kind!=DK_IFACE: sigs.push_targs(ctx,dl.a,dl.b,line)
+
+// Spend the remaining space on complete type declarations without dropping callable signatures.
+_expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,body,line *Buf) bool uses alloc mem:
+ if types.len==0: return false
+ use expanded=Buf{}
+ total=body.len
+ cursor=0
+ abbreviated=false
+ for row in types:
+  line.clear()
+  _=_signature(sm,entries[row.index],line)
+  size=total-(row.end-row.start)+line.len+3
+  if size>SIGNATURE_BYTES:
+   abbreviated=true
+   continue
+  expanded.push(body.as_str()[cursor..row.start])
+  _push_line(&expanded,line.as_str())
+  cursor=row.end
+  total=size
+ if cursor!=0:
+  expanded.push(body.as_str()[cursor..])
+  body.clear()
+  body.push(expanded.as_str())
+ abbreviated
+
+_signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf) (bool,bool) uses alloc mem:
  use line=Buf{}
+ use types=vec.new<_TypeRow>()
  for phase..3:
-  for e in entries:
+  for i..entries.len:
+   e=entries[i]
    if _phase(sm.ctx,e)!=phase: continue
    line.clear()
-   if !_signature(sm,e,&line): continue
-   if !show_all&&body.len+line.len+3>SIGNATURE_BYTES: return false
+   dl=sm.ctx.decls[e.decl]
+   heading=!show_all&&(dl.kind in DK_STRUCT,DK_ENUM,DK_IFACE)
+   if heading: _type_heading(sm.ctx,dl,&line)
+   elif !_signature(sm,e,&line): continue
+   end=body.len+line.len+3
+   if !show_all&&end>SIGNATURE_BYTES: return (false,false)
+   if heading: types.push(_TypeRow{i,body.len,end})
    _push_line(body,line.as_str())
- true
+ abbreviated=_expand_types(sm,entries,types[..],body,&line)
+ (true,abbreviated)
 
 // Allow more names built from lowercase words. Capitals and digits often split tokens.
 _name_cost(s str) uint:
@@ -149,7 +193,12 @@ _card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  out.push_byte('\n')
  use entries=doc_exports.entries(sm,mi)
  use body=Buf{}
- if _signatures(sm,entries[..],show_all,&body):
+ fits,abbreviated=_signatures(sm,entries[..],show_all,&body)
+ if fits:
+  if abbreviated:
+   body.push("Full type declarations via qq doc --compact --all ")
+   body.push(if m.is_std: out.as_str()[label..label_end] else: "<file>")
+   body.push_byte('\n')
   out.push(body.as_str())
   return
  body.clear()

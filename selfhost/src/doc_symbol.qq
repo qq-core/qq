@@ -319,6 +319,8 @@ _render(sm *tys.Sema,mi,di uint,facts const *validate_facts.ValidationFacts,comm
  elif dl.kind in DK_CONST,DK_GLOBAL: _=sigs.fmt_decl_sig_to(sm,mi,dl,true,true,&sig)
  else: _=doc.fmt_ast_decl_to(sm.ctx,dl,true,&sig)
  out.push(f"Signature: {sig.as_str()}\n")
+ badge=doc_send_sync.labels(sm,mi,dl)
+ if badge.len>0: out.push(f"Thread safety: {badge}\n")
  if effects.len>0: out.push(f"Effects: {effects.as_str()}\n")
  if errs.len>0: out.push(f"Error triggers: {errs.as_str()}\n")
  if dl.kind==DK_FN: doc_receiver.push(sm,mi,sm.ctx.fndecls[dl.a],&facts.constants,&out)

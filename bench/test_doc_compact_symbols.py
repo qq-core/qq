@@ -59,6 +59,65 @@ def check(qq, qqc, sdk, root):
         (local / '--compact').unlink()
         conflict = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', '--compact', cwd=local)
         assert conflict.returncode == 2 and not (local / '--compact').exists(), conflict
+        check_type_cards(compiler, sdk, local)
+
+
+def check_type_cards(compiler, sdk, local):
+    for args in ((), ("--all",)):
+        module = run(compiler, sdk, "doc", "--compact", *args, "std/alloc")
+        assert module.returncode == 0 and not module.stderr, module
+        assert "  iface Allocator: try_alloc(size, align) ?bytes\n" in module.stdout, module
+
+    types = local / "compact_types.qq"
+    types.write_text("""struct Scalar: n uint
+enum Event: Stop, Tick(n uint)
+struct Held: n uint, _view str
+enum Input: Empty, Text(value str)
+struct Callback: run fn()
+struct Cleanup: n uint
+Cleanup.close() uses state: _ = n
+extern struct Opaque
+struct Slot<T>: value T
+""", encoding="utf-8")
+    rows = (
+        "struct Scalar {n uint} [Send, Sync]",
+        "enum Event: Stop Tick(n uint) [Send, Sync]",
+        "struct Held {n uint}",
+        "enum Input: Empty Text(value str)",
+        "struct Callback {run fn()}",
+        "struct Cleanup {n uint}",
+        "extern struct Opaque",
+        "struct Slot<T> {value T}",
+    )
+    for args in ((), ("--all",)):
+        result = run(compiler, local, "doc", "--compact", *args, "std/compact_types")
+        assert result.returncode == 0 and not result.stderr, result
+        assert tuple(line.strip() for line in result.stdout.splitlines()[1:-1]) == rows, result
+        assert "_view" not in result.stdout, result
+
+    selectors = ("std/sync.Atomic", "std/cell.NoSync", "std/os.ThreadBound", "std/cell.Cell<uint>")
+    for args in ((), ("--compact",)):
+        result = run(compiler, sdk, "doc", *args, *selectors)
+        assert result.returncode == 0 and not result.stderr, result
+        snippets = result.stdout.split("\n\n")
+        assert len(snippets) == len(selectors) + 1, result
+        assert "Thread safety: Send, Sync\n" in snippets[0] + "\n", result
+        assert "Thread safety: Send\n" in snippets[1] + "\n", result
+        assert all("Thread safety:" not in snippet for snippet in snippets[2:]), result
+
+    params = ", ".join(f"argument_{i}" for i in range(70)) + " str"
+    signature = f"iface Wide: send({params}) bool uses io sync"
+    # The oversized type must leave the callable signature visible.
+    (local / "wide_iface.qq").write_text(signature + "\ncount(s str) uint: s.len\n", encoding="utf-8")
+    limited = run(compiler, local, "doc", "--compact", "std/wide_iface")
+    assert limited.returncode == 0 and not limited.stderr, limited
+    assert limited.stdout == (
+        "std/wide_iface\n  iface Wide\n  count(s str) uint\n"
+        "Full type declarations via qq doc --compact --all std/wide_iface\n"
+    ), limited
+    whole = run(compiler, local, "doc", "--compact", "--all", "std/wide_iface")
+    assert whole.returncode == 0 and not whole.stderr, whole
+    assert whole.stdout == f"std/wide_iface\n  {signature}\n  count(s str) uint\n", whole
 
 
 if __name__ == '__main__':
