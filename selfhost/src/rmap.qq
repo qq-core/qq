@@ -39,7 +39,7 @@ _bloom_has(bl const []uint,nm str) bool:
  h2=((nm[0] as uint) * 131^(nm.len * 7)^((nm[nm.len>>1] as uint) * 3)) & 255
  (bl[h2>>6] & (1 <<(h2 & 63)))!=0
 
-_add_ref(sp *Pool,f2m const *Vec<uint>,bl const []uint,abloom uint,known *map.StrMap,amap *map.StrMap,
+_add_ref(sp *Pool,f2m const *Vec<uint>,bl const []uint,abloom uint,known,amap const *map.StrMap,
  fi uint,nm str,words uint,bits *Vec<uint>,src_v *Vec<uint>,dst_v *Vec<uint>):
  if nm.len==0||is_upper(nm)||!_bloom_has(bl,nm)||nm=="self"||fi>=f2m.len: return
  mi=f2m[fi]
