@@ -146,8 +146,8 @@ def check(folder, qq, flags, name, source):
     # Only Arena copies a 24-byte descriptor. Keep smaller slot loops bounded
     # independently and require the unwinding assertion for every loop.
     unwind = "26" if name == "arena" else "18"
-    # SAT handles the symbolic owner length and heap copies within the proof limit.
-    solver = () if name == "owner_rotate" else ("--z3",)
+    # SAT avoids long array reasoning for symbolic permutations and heap copies.
+    solver = () if name in ("reverse", "rotate", "owner_rotate") else ("--z3",)
     data = json.loads(run("cbmc", "model.c", "--unwind", unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
                           "--div-by-zero-check", "--signed-overflow-check", *solver, "--json-ui"))
