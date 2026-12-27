@@ -104,3 +104,15 @@ test "error tag binding in catch and inline handlers":
   assert(cl() == 3)
   assert(f"failed with {e}".as_str() == "failed with dns")
   return
+
+_error_number(n uint) uint!number(uint): fail number(n)
+
+_error_with_defer(named bool) uint!number(uint):
+ defer:
+  if named: assert((_error_number(2) catch number(v): v)?==2)
+  else: assert((_error_number(3) catch _: 3)?==3)
+ _error_number(1)?
+
+test "deferred handlers preserve a pending error payload":
+ for named in [false,true]:
+  assert((_error_with_defer(named) catch number(v): v)==1)

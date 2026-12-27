@@ -390,9 +390,10 @@ impl Lowerer<'_> {
         &mut self, id: ExprId, inner: ExprId, arms: &[CatchArm], propagate: bool, flow: ErrorFlow, discard: bool,
     ) -> (Val, Option<CallError>) {
         let has_wild = arms.iter().any(|a| a.tags.is_empty());
-        let forwards = flow == ErrorFlow::Forward || (propagate && !has_wild && !self.payload_dst.is_empty()
+        // A defer can handle another error while a payload of the same type is waiting to return.
+        let forwards = (flow == ErrorFlow::Forward || propagate) && !has_wild && !self.payload_dst.is_empty()
             && self.c.expr_err.get(&inner).is_some_and(|set| set.iter().any(|tag|
-                set.payload(tag).is_some() && !arms.iter().any(|a| a.tags.contains(tag)))));
+                set.payload(tag).is_some() && !arms.iter().any(|a| a.tags.contains(tag))));
         let target = if forwards { ErrorFlow::Forward } else { ErrorFlow::Catch };
         let (iv, err_opt) = self.lower_expr_inner(inner, target, discard);
         if self.terminated { return (Val::Void, None); }
