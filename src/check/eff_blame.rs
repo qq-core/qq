@@ -2,11 +2,13 @@
 use super::collect::Checker;
 use super::effects::EdgeKind;
 use super::fx::*;
-use super::safety_util::std_short_name;
 use super::*;
 use crate::span::EffectOrigin;
 use std::cell::Cell;
 use std::collections::VecDeque;
+
+mod helpers;
+use helpers::strip_mono;
 
 const BIT_ORDER: [Effects; 8] = [
     Effects::MEM, Effects::ALLOC, Effects::IO, Effects::NET,
@@ -16,8 +18,6 @@ const BIT_ORDER: [Effects; 8] = [
 fn first_missing_bit(missing: Effects) -> Effects {
     BIT_ORDER.into_iter().find(|&b| missing.0 & b.0 != 0).unwrap_or(Effects::MEM)
 }
-
-fn strip_mono(name: &str) -> &str { name.find('$').map_or(name, |i| &name[..i]) }
 
 struct BlameScan<'a, 'b> {
     ck: &'a Checker<'b>,
@@ -31,42 +31,6 @@ struct BlameScan<'a, 'b> {
 }
 
 impl Checker<'_> {
-    fn clean_fn_label(&self, fi: usize) -> String {
-        let f = &self.fns[fi];
-        if f.is_test { return format!("test \"{}\"", f.name); }
-        if f.recv.is_some_and(|s| self.types.owned_invoke(s).is_some())
-            || self.fn_captures.contains_key(&f.id) || f.name.starts_with("__clos_") || f.name.starts_with("__lam_")
-        {
-            return "closure".into();
-        }
-        let nm = strip_mono(&f.name);
-        if let Some(s) = f.recv {
-            let si = &self.types.structs[s.0 as usize];
-            return format!("{}.{nm}", si.generic_origin.as_ref().map_or(strip_mono(&si.name), |o| o.1.as_str()));
-        }
-        if let Some(e) = f.recv_enum {
-            let ei = &self.types.enums[e.0 as usize];
-            return format!("{}.{nm}", ei.generic_origin.as_ref().map_or(strip_mono(&ei.name), |o| o.1.as_str()));
-        }
-        nm.into()
-    }
-
-    fn fmt_callee_name(&self, from_mod: usize, fid: FnId) -> String {
-        let fi = fid.0 as usize;
-        let base = self.clean_fn_label(fi);
-        let fmod = self.fns[fi].module;
-        if fmod == from_mod { return base; }
-        let mn = std_short_name(self.mod_meta(), fmod).unwrap_or(self.modules[fmod].name.as_str());
-        format!("{mn}.{base}")
-    }
-
-    fn fmt_std_struct(&self, sid: StructId) -> String {
-        let si = &self.types.structs[sid.0 as usize];
-        let mn = std_short_name(self.mod_meta(), si.module).unwrap_or(self.modules[si.module].name.as_str());
-        let base = si.generic_origin.as_ref().map_or(strip_mono(&si.name), |o| o.1.as_str());
-        format!("{mn}.{base}")
-    }
-
     fn build_chain(&self, root: usize, leaf: usize, parent: &FxMap<usize, usize>) -> Vec<String> {
         let mut nodes = Vec::new();
         let mut cur = leaf;
@@ -117,10 +81,11 @@ impl Checker<'_> {
         let (mut seen, mut parent, mut order, mut pending) = (FxSet::default(), FxMap::default(), Vec::new(), VecDeque::from([root]));
         seen.insert(root);
         while let Some(fi) = pending.pop_front() {
-            order.push(fi);
-            if let Some((span, reason)) = self.direct_fn_trigger(arena, fi, bit) {
+            let first_call = Cell::default();
+            if let Some((span, reason)) = self.direct_fn_trigger(arena, fi, bit, &first_call) {
                 return Some(EffectOrigin { span, reason, chain: self.build_chain(root, fi, &parent) });
             }
+            order.push((fi, first_call.get()));
             for &(ci, trusted, kind) in &self.eff_callees[fi] {
                 if self.can_follow_edge(fi, ci, trusted, kind, bit) && seen.insert(ci) {
                     parent.insert(ci, fi);
@@ -129,18 +94,25 @@ impl Checker<'_> {
             }
         }
         let eff_name = bit.names().first().copied().unwrap_or("mem");
-        for &fi in &order {
-            for &(ci, trusted, _) in &self.eff_callees[fi] {
-                if trusted && bit == Effects::MEM { continue; }
-                let cal = &self.fns[ci];
-                if cal.effective_effects().0 & bit.0 != 0 && !self.drops.helpers.contains_key(&cal.id) {
-                    let reason = format!("calling '{}' requires {eff_name}", self.fmt_callee_name(self.fns[fi].module, cal.id));
-                    let span = if self.drops.helpers.contains_key(&self.fns[fi].id) { cal.span } else { self.fns[fi].span };
-                    return Some(EffectOrigin { span, reason, chain: self.build_chain(root, fi, &parent) });
-                }
+        for (fi, site) in order {
+            let edge = site.or_else(|| self.fallback_edge_site(fi, bit));
+            if let Some((span, fid)) = edge {
+                let reason = format!("calling '{}' requires {eff_name}", self.fmt_callee_name(self.fns[fi].module, fid));
+                return Some(EffectOrigin { span, reason, chain: self.build_chain(root, fi, &parent) });
             }
         }
         None
+    }
+
+    fn fallback_edge_site(&self, fi: usize, bit: Effects) -> Option<(Span, FnId)> {
+        let caller = &self.fns[fi];
+        self.eff_callees[fi].iter().find_map(|&(ci, trusted, _)| {
+            let cal = &self.fns[ci];
+            if trusted && bit == Effects::MEM || cal.effective_effects().0 & bit.0 == 0
+                || self.drops.helpers.contains_key(&cal.id) { return None; }
+            let span = if self.drops.helpers.contains_key(&caller.id) { cal.span } else { caller.span };
+            Some((span, cal.id))
+        })
     }
 
     pub(super) fn blame_global_effect(&self, arena: &Arena, from_mod: usize, init: ExprId, eff: Effects) -> Option<EffectOrigin> {
@@ -164,14 +136,17 @@ impl Checker<'_> {
         scan.expr(init, false).map(|(span, reason)| EffectOrigin { span, reason, chain: Vec::new() })
     }
 
-    fn direct_fn_trigger(&self, arena: &Arena, fi: usize, bit: Effects) -> Option<(Span, String)> {
-        if self.drops.helpers.contains_key(&FnId(fi as u32)) { return None; }
+    fn direct_fn_trigger(&self, arena: &Arena, fi: usize, bit: Effects,
+                         first_call: &Cell<Option<(Span, FnId)>>) -> Option<(Span, String)> {
+        let fid = FnId(fi as u32);
+        // Lowered adapters have no written operation to blame.
+        if self.drops.helpers.contains_key(&fid) || self.erased.generated.contains(&fid) { return None; }
         let body = self.fn_bodies.get(fi).filter(|b| b.0.0 as usize == fi)
             .or_else(|| self.fn_bodies.iter().find(|b| b.0.0 as usize == fi))?;
         let from_mod = self.fns[fi].module;
         let eff_name = bit.names().first().copied().unwrap_or("mem");
         let scan = BlameScan { ck: self, arena, from_mod, bit, eff_name, recv_mem: self.std_recv_mem_sites.get(&fi).copied(),
-            plain: self.plain_effect(fi, bit), first_call: None };
+            plain: self.plain_effect(fi, bit), first_call: Some(first_call) };
         for &r in &body.2 { if let Some(hit) = scan.expr(r, false) { return Some(hit); } }
         if let Some(hit) = scan.stmts(&body.4, false) { return Some(hit); }
         for &e in &body.3 { if let Some(hit) = scan.expr(e, false) { return Some(hit); } }
@@ -451,7 +426,11 @@ impl BlameScan<'_, '_> {
                     }
                     let fi = fid.0 as usize;
                     let f = &self.ck.fns[fi];
-                    if let Some(first) = self.first_call && first.get().is_none() && f.effective_effects().0 & self.bit.0 != 0 { first.set(Some((span, fid))); }
+                    if let Some(first) = self.first_call && first.get().is_none()
+                        && f.effective_effects().0 & self.bit.0 != 0 && !self.ck.drops.helpers.contains_key(&fid)
+                    {
+                        first.set(Some((span, fid)));
+                    }
                     // An invoked callback has its own source body. Follow it to the actual operation.
                     let forwarded = !self.plain && self.ck.forwarded_effects(None, fi).0 & self.bit.0 != 0;
                     if !f.is_private && (forwarded || f.declared_effects.0 & self.bit.0 != 0 || (!f.is_mono && f.inferred_effects.0 & self.bit.0 != 0)) {

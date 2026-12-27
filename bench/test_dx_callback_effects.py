@@ -22,6 +22,24 @@ probe(path str) bool uses io:
  narrow(cb)
 _exists(path str) bool: fs.exists(path)
 """
+# The callback type supplies the effect without a callback body to point at.
+OPAQUE = """apply<F>(f *F) uint: (*f)()
+borrow(f *(OwnedFn() uint uses io)) uint: apply(f)
+main(): assert(true)
+"""
+RECEIVER = """struct Box<T>: ptr *T
+Box<T>.pull() uint: (*ptr)()
+wrap<F>(f *F, n uint) Box<F>:
+ _ = n
+ Box<F>{f}
+apply<F>(f *F) uint: (*f)()
+borrow(a *(OwnedFn() uint uses io), b *(OwnedFn() uint uses io)) uint:
+ wrap(a, apply(b)).pull()
+main(): assert(true)
+extra(n uint) uint:
+ cb=move || { n }
+ cb()
+"""
 # Cleanup adds io after the callback has flowed to two different bounds.
 SHARED = """struct Receipt: n uint
 Receipt.close() uses io: print_u(n)
@@ -37,7 +55,7 @@ probe(n uint) uint uses alloc io sync state:
 
 
 def run(driver, folder):
-    def check(source, expected=None, *, flags=(), code="E105"):
+    def check(source, expected=None, *, flags=(), code="E105", has_fix=None):
         (folder / "main.qq").write_text(source, encoding="utf-8")
         result = subprocess.run([driver, "check", "--json", *flags, "main.qq"], cwd=folder, text=True,
                                 env={"QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"},
@@ -57,7 +75,10 @@ def run(driver, folder):
         detail = (error["line"], error["col"], error["msg"], origin["line"], origin["col"], origin["reason"])
         assert detail == expected, (driver, error)
         assert error["file"] == origin["file"] == "main.qq", (driver, error)
-        assert ("fix" in error) == error["msg"].startswith("function "), (driver, error)
+        if has_fix is None:
+            has_fix = error["msg"].startswith("function ")
+        assert ("fix" in error) == has_fix, (driver, error)
+        return error
 
     check(LIMIT, (4, 6, "closure performs undeclared effect(s): sync (callback permits only alloc)",
                   4, 9, "calling 'par.OneShot.send' requires sync"))
@@ -78,7 +99,20 @@ def run(driver, folder):
             " cb=", " narrow=|f Fn() bool| f()\n cb=")
 
     indirect = local_callable(NAMED)
+    io_msg = "function 'borrow' performs undeclared effect(s): io"
+    mem_msg = "function 'borrow' performs undeclared effect(s): mem"
+    mem_trust = OPAQUE.replace("uses io", "uses mem").replace(
+        ": apply(f)\n", ":\n _ = trust { apply(f) }\n apply(f)\n")
+    origins = []
     for flags in ((), ("--safety-cfg-cutover",)):
+        origins += [
+            check(OPAQUE, (2, 1, io_msg, 2, 43, "calling 'apply' requires io"), flags=flags),
+            check(OPAQUE.replace("apply", "_apply"),
+                  (2, 1, io_msg, 2, 43, "calling '_apply' requires io"), flags=flags),
+            check(mem_trust, (2, 1, mem_msg, 4, 2, "calling 'apply' requires mem"), flags=flags, has_fix=False),
+            check(RECEIVER, (7, 1, io_msg, 8, 2, "calling 'Box.pull' requires io"), flags=flags),
+        ]
+        check(mem_trust.replace(" _ = trust { apply(f) }\n apply(f)", " trust { apply(f) }"), flags=flags)
         check(NAMED, (5, 9, msg, 6, 25, reason), flags=flags)
         check(indirect, (5, 9, msg, 6, 25, reason), flags=flags)
         check(local_callable(direct), (5, 9, msg, 4, 8, reason), flags=flags)
@@ -88,6 +122,7 @@ def run(driver, folder):
         check(NAMED.replace("f Fn() bool) bool: f()", "f Fn(uint) bool) bool: f(1)"),
               (5, 9), flags=flags, code="E116")
         check(NAMED.replace(" cb=|| _exists(path)", " exists=_exists(path)\n cb=|| exists"), flags=flags)
+    return origins
 
 
 def check_effect_fix_payload(stage0, selfhost, folder):
@@ -118,8 +153,8 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-callback-effects-") as td:
-        for driver in (args.qqc, args.qq):
-            run(driver.resolve(), Path(td))
+        stage0, selfhost = (run(driver.resolve(), Path(td)) for driver in (args.qqc, args.qq))
+        assert stage0 == selfhost, (stage0, selfhost)
         check_effect_fix_payload(args.qqc.resolve(), args.qq.resolve(), Path(td))
     print("PASS callback effect limits, origins and fix payloads in both compilers")
 

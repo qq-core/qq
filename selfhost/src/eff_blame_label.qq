@@ -1,0 +1,32 @@
+/// Source names used in effect diagnostics.
+import ast.*; import safety_util.*; import tys.*
+
+pkg strip_mono(s str) str:
+ if p = str.index_of_byte(s, '$'): return s[..p]
+ s
+
+pkg clean_fn_label(sm *Sema, fi uint) str uses alloc mem:
+ f = &sm.fns[fi]
+ if f.is_test: return pool.join3(&sm.ctx.sp, "test \"", f.name, "\"")
+ if (f.recv != NO && owned.invoke(sm, f.recv) != NO) || f.cap_n > 0 || str.starts_with(f.name, "__clos_") || str.starts_with(f.name, "__lam_"): return "closure"
+ nm = strip_mono(if f.is_mono && f.decl != 0: sm.ctx.fndecls[(f.decl as uint) - 1].name else: f.name)
+ if f.recv == NO: return nm
+ if f.recv >= RECV_ENUM:
+  en = &sm.enums[f.recv - RECV_ENUM]
+  return pool.join3(&sm.ctx.sp, if en.is_mono: en.orig_name else: strip_mono(en.name), ".", nm)
+ si = &sm.structs[f.recv]
+ pool.join3(&sm.ctx.sp, if si.is_mono: si.orig_name else: strip_mono(si.name), ".", nm)
+
+pkg callee_label(sm *Sema, from_mod, fid uint) str uses alloc mem:
+ fmod = sm.fns[fid].module; base = clean_fn_label(sm, fid)
+ if fmod == from_mod: return base
+ mn = std_short_name(sm.ctx, fmod)
+ if mn.len == 0: mn = sm.ctx.mods[fmod].name
+ pool.join3(&sm.ctx.sp, mn, ".", base)
+
+pkg std_struct_label(sm *Sema, sid uint) str uses alloc mem:
+ smod = sm.structs[sid].module; is_m = sm.structs[sid].is_mono
+ onm = sm.structs[sid].orig_name; nm = sm.structs[sid].name
+ mn = std_short_name(sm.ctx, smod)
+ if mn.len == 0: mn = sm.ctx.mods[smod].name
+ pool.join3(&sm.ctx.sp, mn, ".", if is_m: onm else: strip_mono(nm))
