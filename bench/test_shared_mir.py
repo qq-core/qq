@@ -6,11 +6,11 @@ import json
 import math
 from pathlib import Path
 import random
-import re
 import tempfile
 
 import mir_byte_view_cases
 import mir_inline_cases
+import mir_test_labels
 from seed_fixture import ROOT, seed_copy
 from torture_output import run_cmd
 
@@ -193,7 +193,7 @@ def run(*cmd, status=0):
 
 
 def case_names(path):
-    return re.findall(r'^test "([^"]+)"', (ROOT / path).read_text(), re.M)
+    return list(mir_test_labels.names((ROOT / path).read_bytes()))
 
 
 def tests(compiler, target, files):
