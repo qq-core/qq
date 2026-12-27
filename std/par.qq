@@ -29,8 +29,8 @@ _void_job<A>(f fn(A),arg A) *VoidJob<A> uses alloc:
 
 /// Handle to a spawned OS thread returning `R`.
 struct Future<R>: th sync.Thread,box *byte,res_ptr *mem.Uninit<R>
-/// Spawn a thread with a typed Send argument and result. Join once for the result.
-/// Dropping the future joins the worker and discards its result.
+/// Spawn a thread with a typed Send argument and result. The caller needs the worker's effects, such as `io`.
+/// Join once for the result. Dropping the future joins the worker and discards its result.
 go<A,R>(f fn(A) R,arg A) Future<R>!thread uses alloc sync:
  jb=trust {alloc(FnJob<A,R>.size) as *FnJob<A,R> };jb.f=f;jb.arg.write(arg);jb.slot.w=jb
  th=_start(&jb.slot) !thread {_discard(jb);fail thread}
@@ -69,6 +69,7 @@ struct Scope: threads vec.Vec<sync.Thread>
 /// Create an empty thread group that joins its workers on scope exit.
 scope() Scope uses alloc: Scope{threads=vec.new<sync.Thread>()}
 /// Spawn a worker with a typed Send argument. Join the group with `wait()` or on scope exit.
+/// The caller needs the worker's effects, such as `io`.
 Scope.go<A>(f fn(A),arg A)!thread uses alloc sync {th=go_void(f,arg)?;threads.push(th)}
 /// Run a zero-argument task in this group. Join with `wait()` or on scope exit.
 Scope.spawn<F>(task F)!thread uses alloc sync: self.go(|job|job(),task)?
