@@ -1,5 +1,5 @@
 import ast.*;import mir_ir.*;import mir_gvn;import mir_replay;import mir_alloc;import mir_run.*;import std/vec
-import mir_opt
+import mir_opt;import mir_source;import mir_locations
 
 _opt(m const *Mir) Mir uses alloc:
  o=mir_gvn.optimize(m) else {assert(false);return Mir{}}
@@ -340,3 +340,21 @@ test "avoid carrying a square through iterations that bypass its use":
  use o=_opt(&m)
  assert(_count(&o,BO_MUL)==2&&o.args.len==m.args.len)
  for key in [0,1,3,~0]: _compare(&m,&o,[key,7])
+
+test "reusing a materialized comparison preserves the indexed guard":
+ use cases=mir_source.parse(r"f(data str,i,fallback uint) uint:
+ n=data.len
+ in_range=i<n
+ check=n>i
+ if check:
+  if check: return data[i] as uint
+ if in_range: return fallback+1
+ fallback
+") else {assert(false);return}
+ m=&cases[0]
+ body,plan=mir_opt.optimize_and_allocate(m,9) else {assert(false);return}
+ assert(_count(&body,BO_LT)==1&&_count(&body,BO_GT)==0)
+ assert(mir_replay.verify(&body)!=none&&mir_locations.valid(&body,&plan))
+ for v in body.code: if v.op==INDEX: assert(v.proof==GUARD)
+ for text..2:
+  for i in [0,1,2,3,1<<63,~0]: _compare(m,&body,[text,i,5])

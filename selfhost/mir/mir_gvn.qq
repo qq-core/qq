@@ -212,11 +212,33 @@ Numbering.rewrite(m const *Mir) Mir uses alloc:
   out.blocks[bi].term=t
  out
 
+// A comparison forwarded on an edge, or followed by another instruction,
+// already needs a Boolean home. Fusing a branch with its own comparison
+// can be cheaper than branching on an earlier Boolean.
+_materialized(m const *Mir,b Block,id uint) bool:
+ if id+1!=b.end: return true
+ for arm..edges(b.term):
+  e=edge_at(b.term,arm)
+  for i in e.first..e.first+e.count:
+   if m.args[i]==id: return true
+ false
+
+_earlier_cmp(m const *Mir,b Block,id uint,op byte) uint:
+ v=m.code[id]
+ reverse=if v.op==BO_LT: BO_GT elif v.op==BO_LE: BO_GE else: op
+ for j in b.first+b.params..id:
+  old=m.code[j]
+  if old.op==reverse&&old.x==v.y&&old.y==v.x:
+   return if _materialized(m,b,id): j else: ABSENT
+ ABSENT
+
+struct Candidate: duplicate,earlier uint,all bool
+
 // Local numbering already merged exact duplicates in one block. Only
 // cancellation, reversed comparisons and cross-block pairs remain.
 // A return cannot supply an expression to a later block.
-_candidate(m const *Mir,folded bool) bool:
- prior=0
+_candidate(m const *Mir,folded bool) Candidate:
+ prior=0;local=Candidate{}
  for b in m.blocks:
   here=0
   for id in b.first+b.params..b.end:
@@ -226,24 +248,35 @@ _candidate(m const *Mir,folded bool) bool:
    elif op==BO_OR: op=BO_AND
    elif op==BO_GT: op=BO_LT
    elif op==BO_GE: op=BO_LE
-   if folded&&is_cmp(op)&&b.term.kind==BRANCH&&b.term.value==id: continue
    bit=1<<(op as uint)
-   if (prior&bit)!=0: return true
+   if folded&&is_cmp(op)&&b.term.kind==BRANCH&&b.term.value==id:
+    if local.duplicate==0&&(here&bit)!=0&&(op in BO_LT,BO_LE):
+     earlier=_earlier_cmp(m,b,id,op)
+     if earlier!=ABSENT: local=Candidate{duplicate=id =earlier}
+    continue
+   if (prior&bit)!=0: return Candidate{all=true}
    if (here&bit)!=0:
-    if !folded||is_cmp(op)||_simplify(m,v,[])!=ABSENT: return true
+    if !folded||is_cmp(op)||_simplify(m,v,[])!=ABSENT: return Candidate{all=true}
    here|=bit
   if !folded||b.term.kind!=RET: prior|=here
- false
+ local
 
 // Runs after local folding and before liveness and proof reconstruction.
 // Input is verified. The caller can retain the original on a miss.
 pkg transform(m const *Mir,folded bool=false) ?Mir uses alloc:
  n=m.blocks.len;size=m.code.len
- if n==0||size>(~0)/n||!_candidate(m,folded): return none
- use s=Numbering{
-  extra=Links{head=vec.zeros<uint>(n)}
+ if n==0||size>(~0)/n: return none
+ hint=_candidate(m,folded)
+ if !hint.all&&hint.duplicate==0: return none
+ use s=Numbering{extra=Links{head=vec.zeros<uint>(n)}
   table=map.u64_new_fast() names=map.u64_new_fast()
   =size budget=size+m.args.len+n}
+ // This one local alias needs no numbering or new live-ins. Leave the
+ // rest of the graph untouched unless the general scan also found a hit.
+ if !hint.all:
+  s.alias.reset_zeros(size)
+  s.alias[hint.duplicate]=hint.earlier+1
+  return s.rewrite(m)
  roots=_origins(m,&s.pred)
  s.root=roots
  for bi,b in m.blocks:
