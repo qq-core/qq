@@ -44,7 +44,7 @@ Box<T>.replace(v T) T:
 /// Move the inner value out of the box, freeing its heap storage and leaving the box empty.
 Box<T>.take() T uses alloc:
  assert((_p as uint) != 0)
- trust { out=load(_p); free(_p as *byte); _p=0 as *T; out }
+ trust {out=load(_p);free(_p);_p=0 as *T;out}
 
 /// Drop the inner value (if owning) and free the heap allocation. Safe to call after `take()` or `close()`.
 Box<T>.close() uses alloc:
@@ -54,7 +54,7 @@ Box<T>.close() uses alloc:
   raw.clear(&_p)
   q=p
   drop_val(q)
-  trust {free(p as *byte)}
+  trust {free(p)}
  else: raw.dispose(&_p)
 
 struct _BProbe: p, tag uint
