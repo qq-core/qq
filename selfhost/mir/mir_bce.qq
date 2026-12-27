@@ -46,7 +46,14 @@ _Facts.less(m const *Mir,x,y uint) bool:
  witness=if checks.len==0: 0 else: checks[x-first].witness_id
  if witness!=0:
   v=m.code[witness]
-  if v.op==INDEX&&v.x==b.x&&v.y==x: return true
+  if v.op==INDEX&&v.y==x:
+   if v.x==b.x: return true
+   // The latest read at this index can name a different view.
+   // The earlier exact read may still supply this view's lower bound.
+   site=checks[b.x-first].witness_id
+   if site!=0:
+    prior=m.code[site]
+    if prior.op==INDEX&&prior.x==b.x&&prior.y==x: return true
  probe=Inst{op=INDEX ty=NUM proof=GUARD x=b.x y=x}
  mir_replay.replay(m,probe,ranges[..],first)
 

@@ -323,3 +323,43 @@ test "branch witnesses can use later checks without discarding earlier proofs":
      divisor=if witness==2: xval^yval else: xval
      fails=late&&divisor==0
      _check(&m,&compact,[33,xval,yval],if fails: 0 else: want,if fails: DIV_ZERO else: DONE)
+
+test "alternating reads keep exact view and index witnesses":
+ for row..4:
+  cond=if row==1: "i>=t.len" elif row==3: "i>=u.len" else: "i>=s.len"
+  index=if row==2: "j" else: "i"
+  use src=f"f(s,t,u str,i,j uint) uint:\n a=s[{index}] as uint\n b=t[i] as uint\n if {cond}: return 251\n a+b\n"
+  use m=_lower(src.as_str())
+  n=m.code.len
+  for i..n: if m.code[i].op==INDEX: m.record_trap(i,i+20)
+  use b=_bce(&m)
+  folded=row<2
+  id=m.blocks[0].term.value
+  assert((b.code[id].op==LIT)==folded)
+  if folded: assert(b.code[id].x==0)
+  o,p=mir_opt.optimize_and_allocate(&m,8) else {assert(false);return}
+  assert(_branches(&o)==(if folded: 0 else: 1)&&mir_locations.valid(&o,&p))
+  assert(o.traps.len==2&&m.traps.len==2)
+  for i,t in o.traps:
+   assert(t.node==m.traps[i].node&&o.code[t.inst].op==INDEX&&o.code[t.inst].proof==CHECKED)
+  if row==2: _check(&m,&o,[1,3,2,3,2],251)
+  else: _check(&m,&o,[1,3,2,2,3],if folded: 189 else: 251)
+  _check(&m,&o,[1,3,1,1,0],if row==2: 352 else: 353)
+  _check(&m,&o,[0,3,2,0,0],0,BOUNDS)
+  _check(&m,&o,[1,0,2,0,0],0,BOUNDS)
+  _check(&m,&o,[1,3,2,~0,~0],0,BOUNDS)
+ // A successful read alone cannot transport a strict witness in replay.
+ use m=_lower(r"f(s,t str,i,k uint) uint:
+ x=s[i] as uint
+ y=t[i] as uint
+ if i<s.len: return (s[i] as uint)*k+x+y
+ 251
+")
+ use local=_fold(&m)
+ guarded=0
+ for v in local.code: if v.op==INDEX&&v.proof==GUARD: guarded++
+ assert(guarded==1)
+ use checked=_bce(&local)
+ assert(checked.code[local.blocks[0].term.value].op!=LIT)
+ _check(&m,&checked,[1,3,2,2],387)
+ _check(&m,&checked,[1,0,2,2],0,BOUNDS)
