@@ -44,7 +44,11 @@ test "block scalars keep content after the indentation even on all-space lines":
  d=yaml.parse("text: |\n  a\n     \n  b\nfold: >-\n  a\n  \tb\n  c\n")?
  assert(d.as_str(d.get_path("text") ??999)=="a\n   \nb\n")
  assert(d.as_str(d.get_path("fold") ??999)=="a\n\tb\nc")
- for src in ["v: |\n \t\n  x","v: >2\n \t\n  x"]:
+ auto=yaml.parse("- >\n \t\n detected\n")?
+ assert(auto.as_str(auto.at(auto.root(),0) ??999)=="\t\ndetected\n")
+ literal=yaml.parse("v: |\r\n  \tfirst\r\n  second\r\n")?
+ assert(literal.as_str(literal.get_path("v") ??999)=="\tfirst\nsecond\n")
+ for src in ["v: |\n\t\n  x","v: >2\n \t\n  x","v: |\n   \n  \tfirst\n","v: |\n  x\n \tbroken\n"]:
   _=yaml.parse(src) !bad_yaml: continue
   trap()
 
