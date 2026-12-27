@@ -466,7 +466,7 @@ def main():
     if args.expect_sqlite and args.expect_sqlite != sqlite3.sqlite_version:
         parser.error(f"expected SQLite {args.expect_sqlite}, found {sqlite3.sqlite_version}")
     if args.faults and args.target != "native":
-        parser.error("faults require C11")
+        parser.error("faults require the native C11 backend")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp).resolve()
         exe = args.exe.resolve() if args.exe else folder / "checkpoint"
