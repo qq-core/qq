@@ -303,6 +303,8 @@ pub(super) fn check_alias(
         let ty = c.ty_of(arg.expr);
         nested_mutations(c, cfg, st, sum, arg.expr, &mut nested, 0);
         if nested.merge(&mut vals, group) { return true; }
+        if i == 1 && total == 2 && contract && is_scalar_ty(c, ty)
+            && table::stable_slot(c, cfg, st, sum, eid, &vals) { return false; }
         if matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) { group += 1; continue; }
         let expected_ty = super::super::args::parameter_ty(c, op.origin_expr, Some(pi));
         let param_ty = expected_ty.unwrap_or(ty);

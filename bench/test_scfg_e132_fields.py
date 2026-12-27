@@ -6,11 +6,11 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .test_scfg_e132_calls import byte_windows, selectors, lookup_reads
+    from .test_scfg_e132_calls import byte_windows, selectors, lookup_reads, reservations, receiver_retention
     from .test_scfg_e132_projections import scalar_reads
     from .test_scfg_cutover_gate import ROOT, check
 else:
-    from test_scfg_e132_calls import byte_windows, selectors, lookup_reads
+    from test_scfg_e132_calls import byte_windows, selectors, lookup_reads, reservations, receiver_retention
     from test_scfg_e132_projections import scalar_reads
     from test_scfg_cutover_gate import ROOT, check
 
@@ -19,7 +19,9 @@ def cases():
     yield from indexed()
     yield from copied_reads()
     yield from nested_writes()
+    yield from reservations()
     yield from receiver_views()
+    yield from receiver_retention()
     yield from byte_windows()
     yield from scalar_reads()
     yield from selectors()

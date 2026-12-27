@@ -86,6 +86,54 @@ f(s str):
     yield "generic_overlap", generic + " (peek<byte>)(dst[1..],dst[..])\n", (2, ("E122", 2))
 
 
+def reservations():
+    decl = """bump(p *uint) uint { *p+=1; *p }
+take(p *uint,n uint): *p+=n
+"""
+    for name, header, call, conflict in (
+        ("local", "f():\n x=1", "take(&x,bump(&x))", False),
+        ("param", "f(p *uint):", "take(p,bump(p))", False),
+        ("named", "f(p *uint):", "take(p=p,n=bump(p))", False),
+        ("reverse", "f(p *uint):", "take(n=bump(p),p=p)", True),
+        ("saved", "f():\n x=1\n p=&x", "take(p,bump(p))", True),
+        ("rebound", "f(p *uint):\n x=1\n p=&x", "take(p,bump(p))", True),
+        ("addressed", "f(p *uint):\n q=&p", "take(p,bump(p))", True),
+        ("conditional", "f(p,q *uint,b bool):\n if b: p=q", "take(p,bump(p))", True),
+        ("projected", "struct R: x uint\nf(r *R):", "take(&r.x,bump(&r.x))", True),
+        ("wrapped", "f(p *uint):", "take(p,1+bump(p))", True),
+        ("callback", "f(p *uint,g fn(*uint) uint):", "take(p,g(p))", True),
+        ("indirect", "f(p *uint,g fn(*uint,uint)):", "g(p,bump(p))", True),
+    ):
+        yield "reserve_" + name, f"{decl}{header}\n {call}\n", conflict
+    yield "reserve_dispatch", decl + """pair(p *uint,n uint,q *uint): *p=*q+n
+f(p *uint):
+ pair(p,bump(p),p)
+""", True
+    yield "reserve_retained", """get(p *uint) *uint { *p+=1; p }
+take(p,q *uint): *p=*q
+f(p *uint):
+ take(p,get(p))
+""", True
+
+
+def receiver_retention():
+    for name, result, tail in (("store", "", "saved=data"), ("return", " const []uint", "data")):
+        decl = f"""struct P: a,b uint[2],saved const []uint
+P.take(data const []uint){result}:
+ a[0]=data[0]
+ {tail}
+"""
+        yield "implicit_" + name, decl + "P.copy():\n take(b[..])\n", True
+        yield "explicit_" + name, decl + "f(p *P):\n p.take(p.b[..])\n", True
+    frame = """struct Frame: pixels byte[8]
+Frame.present(src []byte): pixels[0]=src[0]
+Frame.read() []byte: pixels[..]
+f(win,other *Frame):
+"""
+    yield "frame_same", frame + " win.present(win.read())\n", True
+    yield "frame_other", frame + " win.present(other.read())\n", False
+
+
 def selectors():
     record = """struct V: mode uint, text str
 V.put(s str): text=s

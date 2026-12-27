@@ -214,6 +214,10 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   av=cfg.values[arg_s+i];ae=sm.ctx.cargs[ex.d+i].val
   at=if ae<sm.einfo.len: sm.einfo[ae].ty else: NO
   if nested.operand(sm,cfg,st,sum,ae,g,&vals): return true
+  if i==1&&total==2&&contract&&is_scalar_ty(sm,at)&&nested.writes.len==1&&vals.len>1:
+   key=nested.writes[0];first=sm.ctx.cargs[ex.d].val;exact=true
+   for j..vals.len-1 {v=vals[j];if v.group!=0||v.key!=key||v.expr!=first: exact=false}
+   if exact&&scfg_table.stable_slot(sm,cfg,st,sum,eid,key): return false
   if at==NO||(at>=T_BOOL&&at<=T_F64) {g++;continue}
   pi=safety_util.arg_to_param(sm,eid,i);effect=slot_facts(sum,cs,pi+1)
   pt0=call_param_ty(sm,eid,pi);pt=if pt0!=NO: pt0 else: at
