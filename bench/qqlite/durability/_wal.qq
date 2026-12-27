@@ -97,9 +97,8 @@ pkg scan(raw str,limit uint=_MAX) Snapshot!corrupt|unsupported:
 
 /// A shrink discards earlier pages even if a later transaction grows to the same size.
 pkg Snapshot.latest(base_len uint,raw str) Vec<word>!corrupt|toolarge uses alloc:
- _size_ok(size)&&raw.len>=32&&frames<=(raw.len-32)/(24+size) else corrupt
- frames!=0||base_len%size==0 else corrupt
- n=if frames==0: base_len/size else: pages
+ _size_ok(size)&&raw.len>=32&&0<frames<=(raw.len-32)/(24+size) else corrupt
+ n=pages
  n<=(1<<30)/size else toolarge
  n>0&&n<=base_len/size+frames else corrupt
  // Keep the newest surviving frame for each page and reject holes before allocating the image.
@@ -129,15 +128,17 @@ pkg page_size(first str) uint!corrupt:
 _base(base str) Buf!corrupt|toolarge uses alloc:
  size=page_size(base)?
  base.len<=1<<30 else toolarge
- base.len%size==0 else corrupt
  n=bytes.read_u32_be(base,28)
- if n>0&&bytes.read_u32_be(base,24)==bytes.read_u32_be(base,92): n==base.len/size else corrupt
+ // The committed count can exclude a physical tail after an interrupted shrink.
+ if n>0&&bytes.read_u32_be(base,24)==bytes.read_u32_be(base,92): n<=base.len/size else corrupt
+ else: base.len%size==0 else corrupt
  str.buf_from(base)
 
 /// Replay a pinned base file and its matching WAL through the last commit at or before limit.
 pkg replay(base,raw str,limit uint=_MAX) Buf!Err uses alloc:
  if raw.len<=32: return _base(base)?
  h=scan(raw,limit) catch {corrupt: return _base(base)?}?
+ if h.frames==0: return _base(base)?
  size=h.size
  latest=h.latest(base.len,raw)?
  n=latest.len
