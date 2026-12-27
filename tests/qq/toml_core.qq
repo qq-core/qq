@@ -1,0 +1,73 @@
+import std/str
+import std/toml
+import std/vec
+
+_is_bad(s str) bool {d=toml.parse(s) !badtoml: return true !limit: return false;false}
+
+test "toml manifest, lockfile, arrays, inline tables, and errors":
+ src=str.buf_from("# qq.toml\nname = \"qqc\"\nversion = '0.2.0' # lit\nport = 8080\nok = true\nmsg = \"hi\\n#notcomment\\t\\\"q\\\"\"\n")
+ src.push("\n[deps]\nhttp = { ver = \"1.0.0\", path = \"../x\", opt = true }\n\"quoted.k\" = \"v\"\n")
+ src.push("\n[[pkg]]\nname = \"net\"\ntags = [\"a\", \"b\\nc\", 'd',]\n")
+ d=toml.parse(src.as_str())?
+ assert((d.get("","name") ??"")=="qqc"&&(d.get("","version") ??"")=="0.2.0"&&(d.get("","port") ??"")=="8080"&&(d.get("","ok") ??"")=="true")
+ assert((d.get("","msg") ??"")=="hi\n#notcomment\t\"q\""&&(d.get("deps","quoted.k") ??"")=="v")
+ pool=str.buf_new();kvs=vec.new<toml.Kv>();toml.parse_inline_table(d.get("deps","http") ??"",&kvs,&pool)?
+ assert(kvs.len==3&&kvs.get(0).key=="ver"&&kvs.get(0).val=="1.0.0"&&kvs.get(1).key=="path"&&kvs.get(1).val=="../x"&&kvs.get(2).key=="opt"&&kvs.get(2).val=="true")
+ ap=str.buf_new();arr=vec.new<str>();toml.parse_str_array(d.get("pkg","tags") ??"",&arr,&ap)?
+ assert(arr.len==3&&arr.get(0)=="a"&&arr.get(1)=="b\nc"&&arr.get(2)=="d")
+ found_at=false;for i..d.len(): if d.kind(i)==toml.TK_ARRAY_TABLE&&d.section(i)=="pkg": found_at=true
+ assert(found_at)
+ assert(_is_bad("[]")&&_is_bad("[[]]")&&_is_bad("[a")&&_is_bad("[[a]")&&_is_bad("[a]]"))
+ assert(_is_bad("[a.]")&&_is_bad("[.a]")&&_is_bad("= 1")&&_is_bad("k")&&_is_bad("k ="))
+ assert(_is_bad("k = \"unterm")&&_is_bad("k = 'unterm")&&_is_bad("k = \"a\\xb\""))
+ assert(_is_bad("k = [1, 2")&&_is_bad("k = { a = 1")&&_is_bad("k = { a = 1\n}"))
+ assert(_is_bad("k = \"a\" junk")&&_is_bad("k = \"a\nb\""))
+ du=toml.parse("u = \"\\u0041\\u00e9\\u2603\\U0001F600\\u0000\"\n\"\\u006b\" = \"ok\"\n")?
+ wantu byte[11]=[0x41,0xc3,0xa9,0xe2,0x98,0x83,0xf0,0x9f,0x98,0x80,0x00]
+ assert((du.get("","u") ??"")==wantu[0..11] as str&&(du.get("","k") ??"")=="ok")
+ assert(_is_bad("k = \"\\uD800\"")&&_is_bad("k = \"\\uDFFF\"")&&_is_bad("k = \"\\U00110000\"")&&_is_bad("k = \"\\u12\"")&&_is_bad("k = \"\\u00GG\"")&&_is_bad("k = \"\\U0001F60\""))
+ assert(_is_bad("k = [\"\\x41\"]\n")&&_is_bad("k = [\"\\uD800\"]\n")&&_is_bad("k = { a = \"\\q\" }\n"))
+ assert(_is_bad("k = { a = \"\\U00110000\" }"))
+ assert(_is_bad("k = 1\r")&&_is_bad("k = 1\rname = 2\n")&&_is_bad("k = \"a\x7fb\"\n")&&_is_bad("k = 'a\x7fb'\n")&&_is_bad("# bad\x7f\nk = 1\n"))
+ dcrlf=toml.parse("k = \"ok\"\r\n[t]\r\nv = 1\r\n")?;assert((dcrlf.get("","k") ??"")=="ok"&&(dcrlf.get("t","v") ??"")=="1")
+ ip=str.buf_new();ik=vec.new<toml.Kv>();it_bad=false;ip.push("keep")
+ toml.parse_inline_table("{ a = 1, \"a\" = 2 }",&ik,&ip) !badtoml: it_bad=true
+ assert(it_bad&&ik.len==0&&ip.as_str()=="keep")
+
+test "toml scalars, UTF-8, and input validation":
+ assert(_is_bad("x='\xff'")&&_is_bad("#\xff"))
+ // Valid scalars: i64 bounds, underscores, radix ints, floats, inf/nan, RFC 3339 date/time.
+ values=str.buf_from("a=9223372036854775807\nb=-9223372036854775808\nc=1_000_000\nd=0xdead_beef\ne=0o755\nf=0b1010_0101\n")
+ values.push("g=3.14_15\nh=-1.5e-10\ni=+inf\nj=nan\n")
+ values.push("k=2026-12-20\nl=2026-12-20 07:28:27+02:00\nm=07:28:27.5\nn=[2026-12-20 07:28:27Z,0]\no=0x7fffffffffffffff\n")
+ ds=toml.parse(values.as_str())?
+ assert((ds.get("","a") ??"")=="9223372036854775807")
+ assert((ds.get("","b") ??"")=="-9223372036854775808")
+ assert((ds.get("","l") ??"")=="2026-12-20 07:28:27+02:00")
+ assert((ds.get("","o") ??"")=="0x7fffffffffffffff")
+ // Adversarial: integer overflow, bad underscores, leading zeros, bad floats, unclosed multiline, raw ctrl chars.
+ assert(_is_bad("x=9223372036854775808")&&_is_bad("x=-9223372036854775809")&&_is_bad("x=0x8000000000000000")&&_is_bad("x=0x1_0000_0000_0000_0000"))
+ assert(_is_bad("x=1__0")&&_is_bad("x=_1")&&_is_bad("x=1_")&&_is_bad("x=01")&&_is_bad("x=-01")&&_is_bad("x=0x_1")&&_is_bad("x=0x1_"))
+ assert(_is_bad("x=1._0")&&_is_bad("x=1_.0")&&_is_bad("x=1.")&&_is_bad("x=1e_2")&&_is_bad("x=true false")&&_is_bad("x=[1__0]"))
+ assert(_is_bad("x=\"\"\"unclosed")&&_is_bad("x='''unclosed")&&_is_bad("x=\"a\x00b\"")&&_is_bad("x=\"a\x08b\"")&&_is_bad("x='a\x00b'"))
+ assert(_is_bad("d=2025-02-29")&&_is_bad("d=2025-02-30")&&_is_bad("d=2025-04-31")&&_is_bad("d=1900-02-29")&&_is_bad("d=2025-02-29T12:00:00Z"))
+ _=toml.parse("a=2000-02-29\nb=2024-02-29T00:00:00Z\n")?
+
+test "toml compound syntax, nesting, and deferred text":
+ assert(_is_bad("v={a=1,a=2}")&&_is_bad("v=[{x=1,x.y=2}]")&&_is_bad("v={x={k=1,}}"))
+ assert(_is_bad("v=[{x=1\n}]")&&_is_bad("v=[1 2]")&&_is_bad("v=['x' 'y']")&&_is_bad("v=[1,,2]"))
+ d=toml.parse("k={a=[1,\r\n# ok\n2,],b='x'}\nother=3")?;assert(d.line(1)==4)
+ pool=str.buf_new();kv=vec.new<toml.Kv>();toml.parse_inline_table(d.val(0),&kv,&pool)?
+ assert(kv.len==2&&kv.get(0).val=="[1,\r\n# ok\n2,]"&&kv.get(1).val=="x")
+ nested=str.buf_new()
+ for n in 64..66:
+  nested.clear();nested.push("x=")
+  for _..n: nested.push_byte('[')
+  for _..n: nested.push_byte(']')
+  assert(_is_bad(nested.as_str())==(n==65))
+ old=vec.new<str>();prev=str.buf_new();old.push("keep");prev.push("x")
+ bad=false;toml.parse_str_array("[\"\\t\", \"a\\q\"]",&old,&prev) !badtoml: bad=true
+ assert(bad&&old.len==1&&prev.as_str()=="x")
+ a=vec.new<str>();p=str.buf_with_cap(1);a.push("keep")
+ toml.parse_str_array("[\"\\t\", 'raw', \"0123456789012345678901234567890123456789012345678901234567890123456789\\n\"]",&a,&p)?
+ assert(a.len==4&&a.get(0)=="keep"&&a.get(1)=="\t"&&a.get(2)=="raw"&&a.get(3).len==71&&a.get(3)[70]=='\n')
