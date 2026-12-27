@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from build import (LABEL, REFERENCE_MANIFEST, copy_reference, digest, fingerprints,
-                   inputs, prepare, read_references)
+                   go_toolchain, inputs, prepare, read_references)
 from run import verify
 
 
@@ -33,16 +33,41 @@ class ReferenceBuildTest(unittest.TestCase):
 
     def test_go_build_ignores_local_flags_and_workspace(self):
         overrides = {"GOFLAGS": "-gcflags=all=-N", "GOENV": str(self.path / "goenv"),
-                     "GOWORK": str(self.path / "go.work")}
-        expected = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off"}
+                     "GOWORK": str(self.path / "go.work"), "GOTOOLCHAIN": "go1.22.2"}
+        expected = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off", "GOTOOLCHAIN": "local"}
+        driver = self.path / "toolchain/bin/go"
         for name in ("nethttp", "fasthttp"):
             with self.subTest(name=name), patch.dict(os.environ, overrides):
-                _, argv, child, settings = prepare(self.path, name, None, [0, 1], None, {})
+                _, argv, child, settings = prepare(self.path, name, None, [0, 1], None, {}, go=driver)
+                self.assertEqual(argv[0], str(driver))
+                self.assertEqual(child["GOROOT"], str(driver.parent.parent))
                 self.assertEqual({key: child[key] for key in expected}, expected)
                 self.assertEqual(settings["go_environment"], expected)
                 self.assertEqual("-tags" in argv, name == "fasthttp")
                 if name == "fasthttp":
                     self.assertEqual(argv[argv.index("-tags") + 1], name)
+
+    def test_records_selected_go_toolchain_instead_of_its_launcher(self):
+        driver = self.path / "toolchain/bin/go"
+        driver.parent.mkdir(parents=True)
+        driver.write_bytes(b"the selected Go executable")
+        version = "go version go1.27.5 linux/amd64"
+        choice = dict(GOROOT=str(driver.parent.parent), GOVERSION="go1.27.5")
+        with patch("build.sp.check_output", side_effect=[json.dumps(choice), version]) as run_go:
+            self.assertEqual(go_toolchain(self.path), (driver, dict(version=version, sha256=digest(driver))))
+        launcher, selected = run_go.call_args_list
+        self.assertEqual(launcher.args[0], ["go", "env", "-json", "GOROOT", "GOVERSION"])
+        self.assertEqual(selected.args[0], [driver, "version"])
+        self.assertEqual(selected.kwargs["env"]["GOTOOLCHAIN"], "local")
+        self.assertEqual(selected.kwargs["env"]["GOROOT"], str(driver.parent.parent))
+        devel = "devel go1.28-ffb3e574 Thu Aug 29 20:16:26 2024 +0000"
+        devel_choice = dict(choice, GOVERSION=devel)
+        devel_version = f"go version {devel} linux/amd64"
+        with patch("build.sp.check_output", side_effect=[json.dumps(devel_choice), devel_version]):
+            self.assertEqual(go_toolchain(self.path), (driver, dict(version=devel_version, sha256=digest(driver))))
+        with patch("build.sp.check_output", side_effect=[json.dumps(dict(choice, GOVERSION="go1.27.4")), version]):
+            with self.assertRaisesRegex(ValueError, "Go toolchain version changed"):
+                go_toolchain(self.path)
 
     def test_rejects_changed_dependency_lock_and_executable(self):
         files = self.manifest["arms"]["nethttp"]["files"]

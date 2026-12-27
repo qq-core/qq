@@ -29,6 +29,7 @@ LABEL = {
 }
 GO = ("nethttp", "fasthttp")
 GO_BUILD_ENV = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
+GO_PINNED_ENV = dict(GO_BUILD_ENV, GOTOOLCHAIN="local")
 REFERENCE_MANIFEST = "reference-build.json"
 REFERENCE_TOOLS = {"hyper": ("rustc", "cargo"), "nethttp": ("go",), "fasthttp": ("go",),
                    "c": ("clang", "archives"), "blood": ("blood",)}
@@ -82,6 +83,23 @@ def tool(exe, flag="--version", *, cwd=None, env=None):
     return {"version": version, "sha256": digest(path)}
 
 
+def go_environment(driver):
+    return dict(os.environ, GOROOT=str(driver.parent.parent), **GO_PINNED_ENV)
+
+
+def go_toolchain(cwd):
+    chosen = sp.check_output(["go", "env", "-json", "GOROOT", "GOVERSION"], cwd=cwd,
+                             env=dict(os.environ, **GO_BUILD_ENV))
+    selected = json.loads(chosen)
+    root = Path(selected["GOROOT"])
+    require(root.is_absolute(), "Go did not identify its selected toolchain")
+    driver = root.resolve() / "bin/go"
+    identity = tool(driver, "version", cwd=cwd, env=go_environment(driver))
+    version, _, target = identity["version"].rpartition(" ")
+    require(target and version == f"go version {selected['GOVERSION']}", "Go toolchain version changed")
+    return driver, identity
+
+
 def display_arg(value, out, qq, prefix):
     text = str(value)
     labels = [(out, "OUT"), (qq, "QQ"), (HERE, "APP"), (ROOT, "ROOT")]
@@ -114,7 +132,7 @@ def archives(prefix):
     return result
 
 
-def prepare(out, name, qq, cpus, prefix, libs):
+def prepare(out, name, qq, cpus, prefix, libs, *, go=None):
     dest = out / name
     cwd = HERE
     child, settings = None, {}
@@ -127,9 +145,10 @@ def prepare(out, name, qq, cpus, prefix, libs):
         cmd += ["http.c", *[entry["path"] for entry in libs.values()], "-o", dest]
     elif name in GO:
         cwd /= "go"
-        child = dict(os.environ, GOCACHE=str(out / f"cache-{name}"), **GO_BUILD_ENV)
-        settings = {"go_environment": GO_BUILD_ENV}
-        cmd = ["go", "build", "-p", str(len(cpus)), "-trimpath", "-mod=readonly", "-buildvcs=false"]
+        require(go is not None, "Go toolchain is required")
+        child = dict(go_environment(go), GOCACHE=str(out / f"cache-{name}"))
+        settings = {"go_environment": GO_PINNED_ENV}
+        cmd = [str(go), "build", "-p", str(len(cpus)), "-trimpath", "-mod=readonly", "-buildvcs=false"]
         if name == "fasthttp":
             cmd += ["-tags", "fasthttp"]
         cmd += ["-o", dest, "."]
@@ -155,10 +174,10 @@ def prepare(out, name, qq, cpus, prefix, libs):
     return cwd, [str(arg) for arg in cmd], child, settings
 
 
-def build(out, name, args, tokens, libs):
+def build(out, name, args, tokens, libs, go):
     sources, deps = inputs(name)
     files = fingerprints(sources + deps)
-    cwd, cmd, child, settings = prepare(out, name, args.qq, args.cpus, args.c_prefix, libs)
+    cwd, cmd, child, settings = prepare(out, name, args.qq, args.cpus, args.c_prefix, libs, go=go)
     cpu_list = ",".join(map(str, args.cpus))
     print(f"Building {LABEL[name]}", flush=True)
     start = time.monotonic_ns()
@@ -261,8 +280,9 @@ def main():
         tools["qq"]["revision"] = args.compiler_revision
         tools["qq"]["safety"] = check_qq(args.qq, args.seed)
         tools["qq"]["std"] = fingerprints(sorted(p.name for p in (ROOT / "std").glob("*.qq")), ROOT / "std")
+    go = None
     if fresh.intersection(GO):
-        tools["go"] = tool("go", "version", cwd=HERE / "go", env=dict(os.environ, **GO_BUILD_ENV))
+        go, tools["go"] = go_toolchain(HERE / "go")
     if "hyper" in fresh:
         tools.update(rustc=tool(rust_tool("rustc"), "-V"), cargo=tool(rust_tool("cargo"), "-V"))
         tools["rustc"]["remap_path_prefix"] = ["ROOT=.", "OUT=./out", "CARGO_HOME=./cargo"]
@@ -277,7 +297,9 @@ def main():
         if name in references:
             rows[name] = copy_reference(reference_dir, out, name, references[name], tokens)
         else:
-            rows[name] = build(out, name, args, tokens, libs)
+            rows[name] = build(out, name, args, tokens, libs, go)
+            if name in GO:
+                require(digest(go) == tools["go"]["sha256"], "Go toolchain changed during build")
     if libs:
         require(libs == archives(args.c_prefix), "C archives changed during build")
     if "qq" in tools:
