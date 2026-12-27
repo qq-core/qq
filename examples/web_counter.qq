@@ -3,24 +3,24 @@
 
 import std/web
 
-struct App: count int, ctx web.Ctx2d
+struct App: count int,ctx web.Ctx2d
 
 render(app App) uses io alloc:
- n = app.count
- sb = f"Count: {n}"
- web.set_text(web.by_id("count"), sb)
- ctx = app.ctx
- web.clear_rect(ctx, 0.0, 0.0, 240.0, 28.0)
- web.fill_rect(ctx, 0.0, 0.0, 240.0, 28.0, web.rgb(26, 31, 43))
- clamped int = if n < 0: 0 elif n > 10: 10 else: n
+ n=app.count
+ sb=f"Count: {n}"
+ web.set_text(web.by_id("count"),sb)
+ ctx=app.ctx
+ web.clear_rect(ctx,0.0,0.0,240.0,28.0)
+ web.fill_rect(ctx,0.0,0.0,240.0,28.0,web.rgb(26,31,43))
+ clamped int=if n < 0: 0 elif n > 10: 10 else: n
  if clamped > 0:
-  web.fill_rect(ctx, 4.0, 4.0, (clamped as f64) * 23.2, 20.0, web.rgb(79, 140, 255))
- web.fill_text(ctx, sb, 8.0, 19.0, web.rgb(238, 242, 249))
+  web.fill_rect(ctx,4.0,4.0,(clamped as f64) * 23.2,20.0,web.rgb(79,140,255))
+ web.fill_text(ctx,sb,8.0,19.0,web.rgb(238,242,249))
  web.log(sb)
 
 change(delta int) uses io alloc state:
- app = web.load<App>() else { return }
- if delta == 0: app.count = 0 else: app.count += delta
+ app=web.load<App>() else {return}
+ if delta==0: app.count=0 else: app.count+=delta
  assert(web.save(&app))
  render(app)
 
@@ -28,32 +28,32 @@ on_inc() uses io alloc state: change(1)
 on_dec() uses io alloc state: change(-1)
 on_reset() uses io alloc state: change(0)
 
-mk_btn(parent web.El, id, label str, cb fn()) web.El uses io:
- b = web.button(parent, id, label, cb)
- web.set_style(b, "margin-right", "8px")
- web.set_style(b, "padding", "8px 14px")
+mk_btn(parent web.El,id,label str,cb fn()) web.El uses io:
+ b=web.button(parent,id,label,cb)
+ web.set_style(b,"margin-right","8px")
+ web.set_style(b,"padding","8px 14px")
  b
 
-_click(b web.El, want int) uses io:
+_click(b web.El,want int) uses io:
  web.dispatch_click(b)
- app = web.load<App>() else { assert(false); return }
- assert(app.count == want)
+ app=web.load<App>() else {assert(false);return}
+ assert(app.count==want)
 
 main() uses io alloc state:
- card = web.node(web.body(), "main")
- web.set_style(card, "max-width", "320px")
- web.set_style(card, "margin", "40px auto")
- web.set_style(card, "padding", "16px")
- _ = web.node(card, "h1", "count")
- row = web.node(card, "div")
- web.set_style(row, "margin", "12px 0")
- b_inc = mk_btn(row, "inc", "+1", on_inc)
- b_dec = mk_btn(row, "dec", "-1", on_dec)
- b_rst = mk_btn(row, "reset", "Reset", on_reset)
- cv = web.node(card, "canvas", "bar")
- app = App{ctx = web.canvas_ctx(cv, 240, 28)}
+ card=web.node(web.body(),"main")
+ web.set_style(card,"max-width","320px")
+ web.set_style(card,"margin","40px auto")
+ web.set_style(card,"padding","16px")
+ _=web.node(card,"h1","count")
+ row=web.node(card,"div")
+ web.set_style(row,"margin","12px 0")
+ b_inc=mk_btn(row,"inc","+1",on_inc)
+ b_dec=mk_btn(row,"dec","-1",on_dec)
+ b_rst=mk_btn(row,"reset","Reset",on_reset)
+ cv=web.node(card,"canvas","bar")
+ app=App{ctx=web.canvas_ctx(cv,240,28)}
  assert(web.save(&app))
  render(app)
- _click(b_inc, 1); _click(b_inc, 2)
- _click(b_dec, 1); _click(b_rst, 0)
+ _click(b_inc,1);_click(b_inc,2)
+ _click(b_dec,1);_click(b_rst,0)
  web.log("WEB_COUNTER_OK")
