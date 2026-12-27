@@ -2,6 +2,7 @@
 
 import std/bytes: read_u32_le,read_u64_le
 import std/math: rotl
+import std/str_scan as scan
 
 const _P1=0x9e3779b185ebca87
 const _P2=0xc2b2ae3d27d4eb4f
@@ -21,10 +22,10 @@ _round(acc,v uint) uint {x=acc+v*_P2;((x<<31)|(x>>33))*_P1}
 Hash._stripes(s str,i uint) uint:
  a=_a;b=_b;c=_c;d=_d
  while s.len-i>=32:
-  a=_round(a,read_u64_le(s,i))
-  b=_round(b,read_u64_le(s,i+8))
-  c=_round(c,read_u64_le(s,i+16))
-  d=_round(d,read_u64_le(s,i+24))
+  a=_round(a,scan.u64_at(s,i))
+  b=_round(b,scan.u64_at(s,i+8))
+  c=_round(c,scan.u64_at(s,i+16))
+  d=_round(d,scan.u64_at(s,i+24))
   i+=32
  _a=a;_b=b;_c=c;_d=d
  i

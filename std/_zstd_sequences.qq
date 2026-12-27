@@ -23,13 +23,12 @@ _transition(rows,next,shift uint) uint:
  t=rows>>((next>>shift)*16)
  t&(1023|(next<<10))
 
-_code(bases const []uint,n,lo uint) uint:
- hi=bases.len
- while lo+1<hi:
-  mid=(lo+hi)>>1
-  if bases[mid]>n: hi=mid
-  else: lo=mid
- lo
+// After the direct codes, four pairs are followed by groups that double every two codes.
+// From four times the direct range onward each new power of two starts a single code.
+_code(n,first,bias uint) uint:
+ if n>=4*first: return bias+(63-clz(n))
+ d=n-first;w=62-clz(d|4)
+ first+2*(w-1)+(d>>w)
 
 struct _Offsets: a,b,c uint
 
@@ -81,22 +80,30 @@ Sequences._stream(dst *str.Buf) uses alloc:
   i--
   token=_seq[i]
   n=token&0x3ffff;length=(token>>18)&0x3ffff;offset=token>>36
-  ll=if n<16: n else: _code(fse.LL_BASE[..],n,16)
-  ml=if length<35: length-3 else: _code(fse.ML_BASE[..],length,32)
+  ll=if n<16: n else: _code(n,16,19)
+  ml=if length<35: length-3 else: _code(length-3,32,36)
   of=63-clz(offset)
   lt=_transition(_ll[ll],l,4)
   ot=_transition(_of[of],o,3)
   mt=_transition(_ml[ml],m,4)
+  value=0;used=0
   if i+1<_seq.len:
    ow=(ot>>6)&15;mw=(mt>>6)&15;lw=(lt>>6)&15
-   bits.put(dst,(ot>>10)|((mt>>10)<<ow)|((lt>>10)<<(ow+mw)),ow+mw+lw)
+   value=(ot>>10)|((mt>>10)<<ow)|((lt>>10)<<(ow+mw))
+   used=ow+mw+lw
   l=lt&63;o=ot&63;m=mt&63
-  a=fse.LL_BITS[ll] as uint;b=fse.ML_BITS[ml] as uint
-  extra=(n-fse.LL_BASE[ll])|((length-fse.ML_BASE[ml])<<a)
-  if a+b+of<=32: bits.put(dst,extra|((offset-(1<<of))<<(a+b)),a+b+of)
-  else:
-   bits.put(dst,extra,a+b)
-   bits.put(dst,offset-(1<<of),of)
+  // Most sequences fit one 32-bit write. Spill the preceding fields before a wider group.
+  if ll>=16||ml>=32:
+   a=fse.LL_BITS[ll] as uint;b=fse.ML_BITS[ml] as uint
+   extra=(n-fse.LL_BASE[ll])|((length-fse.ML_BASE[ml])<<a)
+   if used+a+b>32:
+    bits.put(dst,value,used)
+    value=0;used=0
+   value|=extra<<used;used+=a+b
+  if used+of>32:
+   bits.put(dst,value,used)
+   value=0;used=0
+  bits.put(dst,value|((offset-(1<<of))<<used),used+of)
  bits.put(dst,m|(o<<6)|(l<<11),17)
  bits.end(dst)
 
@@ -117,3 +124,11 @@ pkg Sequences.write(dst *str.Buf,tail str,size uint) bool uses alloc:
  // Raw fallback leaves the previous block's offsets untouched.
  _last=_work
  true
+
+test "Zstandard length codes agree with every RFC interval at both edges":
+ for code in 16..36:
+  base=fse.LL_BASE[code]
+  assert(_code(base,16,19)==code&&_code(base+(1<<fse.LL_BITS[code])-1,16,19)==code)
+ for code in 32..53:
+  base=fse.ML_BASE[code]-3
+  assert(_code(base,32,36)==code&&_code(base+(1<<fse.ML_BITS[code])-1,32,36)==code)

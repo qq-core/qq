@@ -2,6 +2,7 @@
 
 import std/bytes
 import std/str
+import std/str_scan as scan
 import std/vec
 import std/_zstd_block as block
 import std/_zstd_frame as frame
@@ -31,7 +32,7 @@ _header(dst *str.Buf,id uint,known bool,n uint) uses alloc:
 _common(s str,p,q uint) uint:
  n=s.len-p;i=0
  while n-i>=8:
-  d=bytes.read_u64_le(s,p+i)^bytes.read_u64_le(s,q+i)
+  d=scan.u64_at(s,p+i)^scan.u64_at(s,q+i)
   if d!=0: return i+(ctz(d)>>3)
   i+=8
  while i<n&&s[p+i]==s[q+i]: i++
