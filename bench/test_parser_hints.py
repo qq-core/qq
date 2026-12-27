@@ -17,6 +17,23 @@ main() int:
  0
 """
 
+
+def tuple_binding_recovery(exe: Path, source: Path) -> None:
+    prefix = "_pair() (uint, uint): (1, 2)\nmain():\n"
+    suffix = " = _pair()\n _ = a + b\n"
+    message = "write tuple bindings without parentheses, as in 'a, b = value'"
+    for flags in ((), ("--safety-cfg-cutover",)):
+        source.write_text(prefix + " (a, b)" + suffix, encoding="utf-8")
+        rc, row = run(exe, source, *flags)
+        assert rc == 1 and diagnostic_signature(row) == [("E010", 3, 2, message)], (exe, row)
+        source.write_text(prefix + " a, b" + suffix, encoding="utf-8")
+        rc, row = run(exe, source, *flags)
+        assert rc == 0 and row["ok"], (exe, row)
+        source.write_text("pair(a, b uint) (uint, uint):\n (a, b)\n", encoding="utf-8")
+        rc, row = run(exe, source, *flags)
+        assert rc == 0 and row["ok"], (exe, row)
+
+
 ERR_MOD = """type FeedErr = bad_feed
 type FeedTyped = payload(uint)
 type _Hidden = hidden_err
@@ -38,9 +55,9 @@ excluded() int!Combined - feed.FeedErr:
 """
 
 
-def run(exe: Path, source: Path) -> tuple[int, dict]:
+def run(exe: Path, source: Path, *flags: str) -> tuple[int, dict]:
     result = subprocess.run(
-        [str(exe), "check", "--json", str(source)],
+        [str(exe), "check", "--json", *flags, str(source)],
         cwd=source.parent,
         env=dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1"),
         capture_output=True,
@@ -165,6 +182,7 @@ def main() -> None:
             alias_src.write_text(ALIASES, encoding="utf-8")
             rc, row = run(exe, alias_src)
             assert rc != 0 and diagnostic_signature(row)[0][0] == "E104", (exe, row)
+            tuple_binding_recovery(exe, root / "paren_tuple.qq")
         bad_aliases = (
             ("type Via = feed.NoSuch\n", "E108"),
             ("type Via = feed.NoSuch | feed.NoSuch\n", "E108"),

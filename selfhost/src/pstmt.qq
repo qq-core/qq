@@ -243,6 +243,7 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
   sid = diag_hints.strip_local_binding_prefix(p)
   if sid != NO: return sid
   if p.pos != before { ln = p.cur_line(); col = p.cur_col() }
+  if p.at(TK_LPAREN) { up = _try_unpack(p, ln, col, parens=true); if up != NO: return up }
  if !p.pending_eq && p.pos + 1 < p.toks.len && p.toks.ptr[p.pos].kind == TK_IDENT:
   t1 = &p.toks.ptr[p.pos + 1]
   if t1.kind == TK_COMMA { up = _try_unpack(p, ln, col); if up != NO: return up }
@@ -294,17 +295,18 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
  diag_hints.check_stmt_trailing_habit(p)
  _mk_s(p, SK_EXPR, ln, col, lhs, 0, 0)
 
-_try_unpack(p *Parser,ln,col uint,from_use bool=false) uint:
- if !p.at_id() || p.peek_kind(1) != TK_COMMA: return NO
- mk = p.save(); sm = p.sc.strs.len
- while true:
-  if !p.at_id() { p.sc.strs.truncate(sm); p.restore(mk); return NO }
-  s = p.bump_str(); p.sc.strs.push(s)
-  if !p.eat(TK_COMMA): break
- if p.sc.strs.len < sm + 2 || (!p.eat(TK_EQ) && !p.eat(TK_COLONEQ)):
-  p.sc.strs.truncate(sm); p.restore(mk); return NO
+_try_unpack(p *Parser,ln,col uint,from_use bool=false,parens bool=false) uint:
+ first = if parens: 1 else: 0; i = first
+ while p.peek_kind(i) == TK_IDENT && p.peek_kind(i + 1) == TK_COMMA: i += 2
+ if i == first || p.peek_kind(i) != TK_IDENT || (parens && p.peek_kind(i + 1) != TK_RPAREN): return NO
+ step = if parens: 2 else: 1
+ if !(p.peek_kind(i + step) in TK_EQ,TK_COLONEQ): return NO
+ sm = p.sc.strs.len; stop = p.pos + i + 1; p.pos += first
+ while p.pos < stop { s = p.bump_str(); p.sc.strs.push(s); p.pos++ }
+ p.pos = stop + step
  sp = commit<str>(&p.ctx.strs, &p.sc.strs, sm)
  if from_use: err_code(p.ctx,"E010",p.file,ln,col,"'use' binds one name. Remove 'use' to destructure multiple values.")
+ elif parens: err_code(p.ctx,"E010",p.file,ln,col,"write tuple bindings without parentheses, as in 'a, b = value'")
  if p.at(TK_COMMA): p.perr("expected a value before ',', as in 'a,b=(b,a)'","E010")
  rhs = if p.at(TK_COMMA): p.bad_e() else: _assigned_value(p)
  st = mk_s(SK_UNPACK, p.file, ln, col); st.a = sp.s; st.b = sp.n; st.c = rhs

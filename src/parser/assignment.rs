@@ -186,17 +186,33 @@ impl Parser<'_> {
     }
 
     pub(super) fn try_parse_unpack(&mut self, start: Span, from_use: bool) -> Option<StmtId> {
-        if !self.at_ident() || self.peek(1).kind != TokKind::Comma { return None; }
+        if self.pending_eq() { return None; }
+        let parens = match self.cur().kind {
+            TokKind::Ident(_) if self.peek(1).kind == TokKind::Comma => false,
+            TokKind::LParen if !from_use => {
+                let mut off = 1;
+                while matches!(self.peek(off).kind, TokKind::Ident(_))
+                    && self.peek(off + 1).kind == TokKind::Comma { off += 2; }
+                if off == 1 || !matches!(self.peek(off).kind, TokKind::Ident(_))
+                    || self.peek(off + 1).kind != TokKind::RParen
+                    || !matches!(self.peek(off + 2).kind, TokKind::Eq | TokKind::ColonEq) { return None; }
+                true
+            }
+            _ => return None,
+        };
         let mark = self.save();
+        if parens { self.bump(); }
         let mut names = Vec::new();
         while self.at_ident() {
             names.push(self.expect_ident("variable name").0);
             if !self.eat(&TokKind::Comma) { break; }
-            if from_use && !self.at_ident() { self.restore(mark); return None; }
+            if (from_use || parens) && !self.at_ident() { self.restore(mark); return None; }
         }
-        if names.len() >= 2 && (self.eat(&TokKind::Eq) || self.eat(&TokKind::ColonEq)) {
+        if names.len() >= 2 && (!parens || self.eat(&TokKind::RParen)) && (self.eat(&TokKind::Eq) || self.eat(&TokKind::ColonEq)) {
             if from_use {
                 self.diags.error("E010", start, "'use' binds one name. Remove 'use' to destructure multiple values.");
+            } else if parens {
+                self.diags.error("E010", start, "write tuple bindings without parentheses, as in 'a, b = value'");
             }
             let value = if self.at(&TokKind::Comma) {
                 let here = self.cur().span;
