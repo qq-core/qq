@@ -173,6 +173,33 @@ _while_exit(use v *View,s Stmt,id uint,kind uint) uses alloc:
  if lang==JS {v.put("(");v.put(skip);v.put(")")} else: v.put(skip)
  v.begin();v.line(seen);v.put(if kind==SK_CONT: "continue" else: "break");v.end_block()
 
+_bound_row(use v *View,id uint):
+ row=tree.exprs[id].line
+ if row>seen {depth++;v.before(row);v.line(seen);depth--}
+
+_start(use v *View,s Stmt,name str):
+ if name.len>0 {v.put(name);return}
+ lo=tree.exprs[s.a]
+ // Short range syntax supplies a synthetic zero at the loop name.
+ if lo.kind==EK_INT&&lo.ival==0&&lo.line==s.line:
+  if at=suggest.name_start(tree,Expr{s=s.s}):
+   if at==idx.offs[lo.line-1]+lo.col-1 {v.put("0");return}
+ _bound_row(v,s.a);v.expr(s.a)
+
+_uint(use v *View,id uint):
+ if !v.available("uint",true): v.put("qq.")
+ v.put("uint(");v.expr(id);v.put(")")
+
+// Go orders calls but can read an ordinary lower bound after an upper-bound call.
+_ordered_bounds(use v *View,s Stmt):
+ name=_generated(v,"qq_start",s.line)
+ v.put("func() (uint, uint)");v.begin()
+ v.before(tree.exprs[s.a].line);v.line(seen)
+ v.put(name);v.put(" := ");_uint(v,s.a)
+ v.before(tree.exprs[s.b].line);v.line(seen)
+ v.put("return ");v.put(name);v.put(", ");_uint(v,s.b)
+ v.end_block();v.put("()")
+
 render(use v *View,s Stmt) uses alloc:
  with tree
  saved=replacement
@@ -221,7 +248,8 @@ render(use v *View,s Stmt) uses alloc:
   zero=lo.kind==EK_INT&&lo.ival==0
   if lang==GO&&zero&&!s.flag:
    if s.s!="_" {v.put(s.s);v.put(" := ")}
-   v.put("range ");if s.s=="_": v.expr(s.b) else: view_go.initial(v,s.b)
+   v.put(if exprs[s.b].line>seen: "range" else: "range ");_bound_row(v,s.b)
+   if s.s=="_": v.expr(s.b) else: view_go.initial(v,s.b)
   // qq evaluates both bounds once. Inclusive iteration stops even at uint.max.
   elif lang==PY||s.flag||exprs[s.b].kind!=EK_INT||s.s=="_":
    if lang==GO:
@@ -231,14 +259,27 @@ render(use v *View,s Stmt) uses alloc:
     v.put(s.s);v.put(if lang==PY: " in " else: " of ")
    if s.flag: v.helper(if lang==PY: "range_inclusive" else: "rangeInclusive")
    else: v.helper(if lang==GO: "rangeFrom" else: "range")
-   v.hint(view_layout.ARGS)
-   if !zero||s.flag||lang==JS {if range_lo.len>0: v.put(range_lo) else: v.expr(s.a);v.comma()}
-   v.expr(s.b);v.hint(view_layout.END);v.put(")")
+   if lang==GO&&!zero&&range_lo.len==0&&!view_lit.constant(tree,s.a)&&reach.has_call(tree,s.b):
+    _ordered_bounds(v,s)
+   else:
+    v.hint(view_layout.ARGS)
+    if !zero||s.flag||lang==JS:
+     _start(v,s,range_lo)
+     if exprs[s.b].line>seen: v.put(",") else: v.comma()
+    _bound_row(v,s.b);v.expr(s.b);v.hint(view_layout.END)
+   v.put(")")
   else:
    if lang==JS: v.put("let ")
-   v.put(s.s);v.put(if lang==GO: " := " else: " = ");if range_lo.len>0: v.put(range_lo) elif lang==GO: view_go.initial(v,s.a) else: v.expr(s.a)
-   v.put("; ");v.put(s.s);v.put(" < ");v.expr(s.b)
-   v.put("; ");v.put(s.s);v.put("++")
+   v.put(s.s);v.put(if lang==GO: " :=" else: " =")
+   if range_lo.len>0||lo.line<=seen: v.put(" ")
+   if range_lo.len>0: v.put(range_lo)
+   else:
+    _bound_row(v,s.a)
+    if lang==GO: view_go.initial(v,s.a) else: v.expr(s.a)
+   v.put("; ");view_scope.synthetic(v,s.s);v.put(" <")
+   if exprs[s.b].line<=seen: v.put(" ")
+   _bound_row(v,s.b);v.expr(s.b)
+   v.put("; ");view_scope.synthetic(v,s.s);v.put("++")
  elif lang==GO:
   if s.flag||!structural {v.put(if s.flag: s.s2 else: "_");v.put(", ")}
   v.put(s.s);v.put(if s.s=="_"&&(!s.flag||s.s2=="_"): " = range " else: " := range ")
@@ -261,11 +302,12 @@ render(use v *View,s Stmt) uses alloc:
  names.push(Binding{name=s.s ty=item_ty})
  names.push(Binding{name=s.s2 ty=if lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO})
  if guard_exit!=NO:
+  v.before(exprs[guard].line)
   v.line(seen)
   _prepare_exit(v,guard_exit,_exit_kind(v,guard_exit),signal)
   if raw {names.truncate(mark);v.end_block();replacement=saved;return}
  if guard!=NO:
-  if guard_exit==NO: v.line(seen)
+  if guard_exit==NO {v.before(exprs[guard].line);v.line(seen)}
   view_block.emit_unless(v,guard);v.line(seen);v.put("continue");v.end_block()
  view_block.emit_invariants(v,s)
  view_block.emit_body(v,s.c,s.d)
