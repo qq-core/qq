@@ -92,6 +92,7 @@ _after_rcdata(s str,pos uint) str:
   if c in '\'','"':
    while k>0 { k--; if s[k]==c: break }
   elif c=='<':
+   if k+6>=pos||(s[k+1]|32)!='t': return ""
    if k+9<pos&&(s[k+9] in '>','/'||_space(s[k+9]))&&str.eq_ignore_ascii(s[k+1..k+9],"textarea"): return "textarea"
    if k+6<pos&&(s[k+6] in '>','/'||_space(s[k+6]))&&str.eq_ignore_ascii(s[k+1..k+6],"title"): return "title"
    return ""
@@ -133,8 +134,7 @@ Page.next(pos *uint,text ?*str.Buf=none) ?Tag uses alloc:
   if i<n&&s[i]!='>': i=hs.tag_end(s,i+1)
   if i>=n: break
   *pos=i+1
-  if is_rcdata(name): return Tag{name s[attrs..i]}
-  elif _is_skip_raw(name) { _=raw(pos,name); i=*pos }
+  if _is_skip_raw(name) { _=raw(pos,name); i=*pos }
   elif _is_plaintext(name) { i=n; break }
   else: return Tag{name s[attrs..i]}
  *pos=n; none
