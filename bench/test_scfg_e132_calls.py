@@ -1,7 +1,46 @@
 """Paired E132 controls for the argument checks in test_scfg_e132_fields."""
 
 
+def slice_contracts():
+    if __package__:
+        from .cases import slices, splits
+    else:
+        from cases import slices, splits
+    matrix = {c.name: c.code for c in (*slices.CASES, *splits.CASES)}
+    for name, conflict in (
+        ("indirect", True), ("retained", (4,)), ("dynamic_three", False),
+        ("correlated_branch_join", False), ("correlated_branch_reslice", True),
+    ):
+        yield "split_" + name, matrix["slice_" + name], conflict
+    pair = matrix["slice_correlated_branch_join"]
+    for name, expr in (("left", "l[..],r"), ("right", "l,r[1..]"), ("cast", "l,r as const []uint")):
+        yield "split_" + name, pair.replace("mix(l,r)", f"mix({expr})"), True
+    yield "split_known", pair.replace(" if c { l=b[..m]; r=b[m..] }\n", "").replace("mix(l,r)", "mix(l,r[..])"), False
+    array = """struct Pair: x,y bytes
+next() uint: 0
+write(x,y bytes,n uint): x[0]=y[n]
+run(m uint):
+ a byte[4]
+"""
+    yield "split_static", array + " write(a[..2],a[2..],next())\n", False
+    yield "split_dynamic", array + " write(a[..m],a[m..],next())\n", True
+    yield "split_record", array + " _=Pair{a[..2],a[2..]}\n", (4,)
+    yield "split_array", array + " _=[a[..2],a[2..]]\n", (4,)
+    method = """struct M: n uint
+M.put(x,y bytes,i uint): x[i]=y[0]
+M.touch(x,y bytes) { trust { n++ }; x[0]=y[0] }
+next() uint: 0
+run():
+ a byte[4]
+ m=M{}
+"""
+    yield "split_method", method + " m.put(a[..2],a[2..],0)\n", False
+    yield "split_method_call", method + " m.put(a[..2],a[2..],next())\n", True
+    yield "split_method_trust", method + " m.touch(a[..2],a[2..])\n", True
+
+
 def byte_windows():
+    yield from slice_contracts()
     imports = """import std/str
 import std/bytes
 """

@@ -68,7 +68,7 @@ fn mutable_ref_ty(c: &Checked, ty: crate::types::TyId) -> bool {
 
 #[derive(Default)]
 struct Checks {
-    dynamic: bool,
+    dynamic: Option<bool>, // None forbids a split, Some(false) allows only fixed array bounds.
     overlap_copy: bool,
     guarded: Option<u64>,
     writes: u64,
@@ -91,7 +91,7 @@ fn conflicts(
             // A guard on s[i] and s[j] says nothing about other dependency keys.
             && !(guarded == Some(a.key) && a.key == b.key && a.expr.is_some() && b.expr.is_some())
             && !(a.slot_address && b.slot_address && distinct_slots(c, cfg, a.expr, b.expr))
-            && !split::disjoint_exprs(c, cfg, st, a.expr, b.expr, dynamic)
+            && !dynamic.is_some_and(|allow| split::disjoint_exprs(c, cfg, st, a.expr, b.expr, allow))
             && !checks.read.is_some_and(|call| table::read_pair(c, cfg, facts, call, a, b, &mut verified))
     }))
 }
@@ -266,7 +266,8 @@ pub(super) fn check_alias(
     let total = op.target as usize + usize::from(op.place != SC_NO || implicit_self) + usize::from(cs.glob_mut != 0);
     if total < 2 { return false; }
     let contract = split_contract(c, sum, eid, *callee, cs);
-    let dynamic = contract && dynamic_split_ok(c, facts, eid, implicit_self);
+    let dynamic = contract.then(|| dynamic_split_ok(c, facts, eid, implicit_self))
+        .filter(|allowed| *allowed || matches!(resolved, Some(ExprRes::Fn(_))));
     let mut nested = Effects::operands();
     let mut vals = Vec::with_capacity(total * 3);
     let mut group = 0;

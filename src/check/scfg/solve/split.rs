@@ -180,7 +180,10 @@ fn resolve(c: &Checked, cfg: &Scfg, st: &State, eid: ExprId, dynamic: bool) -> O
 }
 pub(super) fn disjoint_exprs(c: &Checked, cfg: &Scfg, st: &State, a: Option<ExprId>, b: Option<ExprId>, dynamic: bool) -> bool {
     let (Some(a), Some(b)) = (a, b) else { return false };
-    if dynamic {
+    // A join can retain a pair without either interval. That fact names
+    // the two descriptors themselves. Resolve projections separately.
+    if dynamic && !st.split_pairs.is_empty() && [a, b].iter().all(|e| matches!(c.program.arena.get_expr(*e).0, Expr::Ident(_))
+        && matches!(c.expr_res.get(e), Some(ExprRes::Local(_)))) {
         let a = expr_key(c, cfg, a, 0); let b = expr_key(c, cfg, b, 0);
         if a != u64::MAX && b != u64::MAX && a != b && st.split_pairs.contains(&(a.min(b), a.max(b))) { return true; }
     }
