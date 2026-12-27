@@ -5,9 +5,9 @@ pkg scalar_tag(t Ty) str:
  match t.kind:
   K_BOOL: "bool"
   K_INT:
-   if t.flag: match t.a { 8: "i8", 16: "i16", 32: "i32", _: "i64" }
-   else: match t.a { 8: "u8", 16: "u16", 32: "u32", _: "u64" }
-  K_FLOAT: if t.a == 32: "f32" else: "f64"
+   if t.flag: match t.a {8: "i8",16: "i16",32: "i32",_: "i64"}
+   else: match t.a {8: "u8",16: "u16",32: "u32",_: "u64"}
+  K_FLOAT: if t.a==32: "f32" else: "f64"
   _: ""
 
 pkg prefix(ic bool) str: if ic: "qq_cslice_" else: "qq_slice_"
@@ -15,13 +15,13 @@ pkg prefix(ic bool) str: if ic: "qq_cslice_" else: "qq_slice_"
 pkg text(b *str.Buf) uses alloc:
  b.push("#ifndef QQ_STR_DEFINED\n#define QQ_STR_DEFINED\ntypedef struct {\n    const uint8_t *ptr;\n    uint64_t len;\n} qq_str;\n#endif\n\n")
 
-pkg begin(b *str.Buf, tag str, ic bool) uses alloc:
- gpf = if ic: "QQ_CSLICE_" else: "QQ_SLICE_"
- b.push("#ifndef "); b.push(gpf); b.push(tag); b.push("_DEFINED\n#define "); b.push(gpf); b.push(tag)
+pkg begin(b *str.Buf,tag str,ic bool) uses alloc:
+ gpf=if ic: "QQ_CSLICE_" else: "QQ_SLICE_"
+ b.push("#ifndef ");b.push(gpf);b.push(tag);b.push("_DEFINED\n#define ");b.push(gpf);b.push(tag)
  b.push("_DEFINED\ntypedef struct {\n    ")
  if ic: b.push("const ")
 
-pkg end(b *str.Buf, tag str, ic, byte_alias bool) uses alloc:
- b.push(" *ptr;\n    uint64_t len;\n} "); b.push(prefix(ic)); b.push(tag); b.push(";\n")
+pkg end(b *str.Buf,tag str,ic,byte_alias bool) uses alloc:
+ b.push(" *ptr;\n    uint64_t len;\n} ");b.push(prefix(ic));b.push(tag);b.push(";\n")
  if byte_alias: b.push("typedef qq_slice_u8 qq_bytes;\n")
  b.push("#endif\n\n")
