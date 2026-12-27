@@ -1,0 +1,129 @@
+import std/owned_map
+import std/serde_map
+import std/str
+import std/vec
+
+struct _Envelope: values owned_map.OwnedStrMap<str.Buf>,updated bool
+
+test "serde owned map keys and values preserve decoded escaping":
+ wire="{\"values\":{\"a\\u005fb\":\"one\\ntwo\",\"quote\\\"\":\"token\"},\"updated\":true}"
+ o=serde_map.from_json_exact<_Envelope>(wire)?
+ assert(o.updated&&o.values.len()==2)
+ v=o.values.get_ref("a_b") else trap()
+ assert(v.as_str()=="one\ntwo")
+ q=o.values.get_ref("quote\"") else trap()
+ assert(q.as_str()=="token")
+ enc=serde_map.to_json_buf(&o)
+ assert(enc.as_str()=="{\"values\":{\"a_b\":\"one\\ntwo\",\"quote\\\"\":\"token\"},\"updated\":true}")
+
+test "serde owned map duplicate keys obey the exact decoding policy":
+ src="{\"open\":1,\"\\u006fpen\":2}"
+ m=serde_map.from_json<owned_map.OwnedStrMap<uint>>(src)?
+ assert(m.len()==1&&m.get("open")==2)
+ rejected=false
+ _=serde_map.from_json_exact<owned_map.OwnedStrMap<uint>>(src) !badtype {rejected=true} !_ {assert(false)}
+ assert(rejected)
+
+test "non-string JSON map keys fail as malformed objects":
+ for src in ["{1:\"value\"}","{\"ok\":\"value\",true:\"bad\"}","{[]:\"value\"}"]:
+  rejected=false
+  _=serde_map.from_json_exact<owned_map.OwnedStrMap<str.Buf>>(src) !badjson {rejected=true} !_ {assert(false)}
+  assert(rejected)
+
+test "broken nested map values leave the destination unchanged":
+ base="{\"values\":{\"first\":\"old\"},\"updated\":false}"
+ dst=serde_map.from_json<_Envelope>(base)?
+ failed=false
+ serde_map.from_json_into("{\"updated\":true,\"values\":{\"new\":\"good\",\"unfinished\":",&dst) !badjson: failed=true
+ after=dst.values.get_ref("first") else trap()
+ assert(failed&&!dst.updated&&after.as_str()=="old")
+ serde_map.from_json_into("{\"values\":{\"next\":\"fresh\"}}",&dst)?
+ assert(!dst.updated&&dst.values.len()==1&&!dst.values.has("first"))
+ next=dst.values.get_ref("next") else trap()
+ assert(next.as_str()=="fresh")
+
+mut _drops uint
+struct _Owner: id uint,text str.Buf
+_Owner.close() uses alloc state:
+ if id!=0 {_drops+=id;id=0}
+ text.close()
+
+test "JSON map drops overwritten and partially decoded owners on rejection":
+ _drops=0
+ src="{\"same\":{\"id\":1,\"text\":\"first\"},\"same\":{\"id\":2,\"text\":\"second\"},\"late\":{\"id\":4,\"text\":false}}"
+ failed=false
+ _=serde_map.from_json<owned_map.OwnedStrMap<_Owner>>(src) !badtype {failed=true} !_ {assert(false)}
+ assert(failed&&_drops==7)
+ _drops=0
+ failed=false
+ _=serde_map.from_json_exact<owned_map.OwnedStrMap<_Owner>>(src) !badtype {failed=true} !_ {assert(false)}
+ assert(failed&&_drops==1)
+ _drops=0
+ partial=serde_map.from_json_partial<owned_map.OwnedStrMap<_Owner>>("{\"owner\":{\"id\":8}}")?
+ entry=partial.get_ref("owner") else trap()
+ assert(_drops==0&&entry.id==8&&entry.text.len==0)
+
+test "map keys and owned values survive closing the input":
+ input=str.buf_from("{\"\\uD83D\\uDE00\\u0000key\":\"owned\",\"other\\tkey\":\"two\"}")
+ out=serde_map.from_json_exact<owned_map.OwnedStrMap<str.Buf>>(input.as_str())?
+ input.close()
+ first=out.get_ref("😀\0key") else trap()
+ other=out.get_ref("other\tkey") else trap()
+ assert(first.as_str()=="owned"&&other.as_str()=="two")
+ wire=serde_map.to_json_buf(&out)
+ assert(wire.as_str()=="{\"😀\\u0000key\":\"owned\",\"other\\tkey\":\"two\"}")
+
+struct _Tree: children owned_map.OwnedStrMap<_Tree>
+
+test "recursive JSON maps contribute one object to the depth limit":
+ doc=str.buf_new()
+ for _..31: doc.push("{\"children\":{\"x\":")
+ end=doc.len
+ doc.push("{\"children\":{}}")
+ for _..31: doc.push("}}")
+ tree=serde_map.from_json_exact<_Tree>(doc.as_str())?
+ assert(serde_map.to_json_buf(&tree).as_str()==doc.as_str())
+ doc.truncate(end)
+ doc.push("{\"children\":{\"y\":{\"children\":{}}}}")
+ for _..31: doc.push("}}")
+ limit=false
+ _=serde_map.from_json_exact<_Tree>(doc.as_str()) !baddepth {limit=true} !_ {assert(false)}
+ assert(limit)
+
+struct _SameLayout<E>: pool str.Buf,entries E,groups vec.Vec<uint>,a,b,c,d uint
+
+test "records with map-like fields retain their JSON fields":
+ src="{\"pool\":\"field\",\"entries\":[2,3],\"groups\":[1],\"a\":4,\"b\":5,\"c\":6,\"d\":7}"
+ out=serde_map.from_json_exact<_SameLayout<vec.Vec<uint>>>(src)?
+ assert(out.a==4&&out.entries.len==2&&*out.entries.ref(1)==3)
+ assert(serde_map.to_json_buf(&out).as_str()==src)
+
+ pair_src="{\"pool\":\"field\",\"entries\":[[2,3]],\"groups\":[1],\"a\":4,\"b\":5,\"c\":6,\"d\":7}"
+ pairs=serde_map.from_json_exact<_SameLayout<vec.Vec<(uint,uint)>>>(pair_src)?
+ assert(pairs.entries.len==1&&pairs.entries.ref(0).1==3)
+ assert(serde_map.to_json_buf(&pairs).as_str()==pair_src)
+
+struct _Item: label str.Buf,active bool
+struct _Batch: rows vec.Vec<owned_map.OwnedStrMap<?_Item>>
+
+test "exact policy reaches maps and optional record values inside vectors":
+ src="{\"rows\":[{\"item\":{\"label\":\"one\",\"active\":true},\"empty\":null},{}]}"
+ out=serde_map.from_json_exact<_Batch>(src)?
+ assert(out.rows.len==2&&out.rows.ref(0).len()==2&&out.rows.ref(1).is_empty())
+ assert(serde_map.to_json_buf(&out).as_str()==src)
+ for bad in [
+  "{\"rows\":[{\"empty\":null,\"\\u0065mpty\":null}]}",
+  "{\"rows\":[{\"item\":{\"label\":\"one\",\"active\":true,\"extra\":0}}]}"
+ ]:
+  rejected=false
+  _=serde_map.from_json_exact<_Batch>(bad) !badtype {rejected=true} !_ {assert(false)}
+  assert(rejected)
+
+struct _VectorLookalike: ptr const *uint,len,cap uint
+_VectorLookalike.close(): len=0
+
+test "a const pointer in a map-shaped record uses ordinary record encoding":
+ value uint=1
+ row=_SameLayout<_VectorLookalike>{entries=_VectorLookalike{ptr=&value len=2 cap=5}}
+ wire=serde_map.to_json_buf(&row)
+ assert(wire.as_str()=="{\"pool\":\"\",\"entries\":{\"ptr\":null,\"len\":2,\"cap\":5},\"groups\":[],\"a\":0,\"b\":0,\"c\":0,\"d\":0}")

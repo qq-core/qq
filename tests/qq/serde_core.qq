@@ -1,0 +1,127 @@
+import std/json
+import std/math
+import std/serde
+import std/str
+
+struct _TOptBuf: s ?str.Buf
+struct _TAtomic: name str.Buf,count uint
+struct _TSub: host str,note str.Buf,port half,flag bool
+struct _TRec: b byte,h half,w word,u uint,s8 i8,s16 i16,s32 i32,s64 int,f4 f32,f8 f64,ok bool,tag str,pair (i16,bool),arr byte[3],opt ?int,sub _TSub
+
+_err_code<T>(src str) uint uses alloc:
+ _=serde.from_json<T>(src) catch {
+  badjson: return 1,
+  badtype: return 2,
+  badnum: return 3,
+  overflow: return 4,
+  missing: return 5,
+  trailing: return 6,
+  baddepth: return 9,
+  _: return 99
+ }
+ 0
+
+_bin_err<T>(data const []byte) uint uses alloc:
+ _=serde.from_bin<T>(data) catch {badbin: return 7,eof: return 8,trailing: return 6,_: return 99}
+ 0
+
+test "serde round trips nested records and rejects invalid input":
+ note=f"hi \"qq\"\nπ😀"
+ rec=_TRec{
+  b=255 h=65535 w=4294967295 u=0xffff_ffff_ffff_ffff
+  s8=-128 s16=-32768 s32=-2147483648 s64=(0x8000_0000_0000_0000 as int)
+  f4=-0.125 as f32 f8=3.141592653589793 ok=true tag="v1"
+  pair=(-42,true) arr=[1,2,3] opt=77
+  sub=_TSub{host="api.local" =note port=8443 flag=false}
+ }
+ jb=serde.to_json_buf(&rec)
+ assert(json.validate(jb.as_str()))
+ patched=serde.from_json<_TRec>(jb.as_str())?
+ assert(serde.eq(&rec,&patched)&&patched.sub.note.as_str()=="hi \"qq\"\nπ😀")
+ // Escaped keys, reordered keys, unknown nested fields skipped, partial patch preserving defaults.
+ serde.from_json_into("{\"extra\":{\"x\":[1,true,null]},\"sub\":{\"\\u0070ort\":9000,\"note\":\"line1\\n\\uD83D\\uDE00\"},\"opt\":null}",&patched)?
+ assert(patched.sub.port==9000&&patched.sub.host=="api.local"&&patched.sub.note.as_str()=="line1\n😀")
+ assert(patched.opt==none&&patched.s8==-128&&!serde.eq(&rec,&patched))
+ // Binary roundtrip including extreme signed/unsigned widths, subnormal f32, negative zero f64.
+ bb=serde.to_bin_buf(&rec)
+ // Signed minima follow the four unsigned maxima on the wire.
+ mins byte[15]=[128,0,128,0,0,0,128,0,0,0,0,0,0,0,128]
+ assert(bb[15..30]==mins[..])
+ bdec=serde.from_bin<_TRec>(bb.as_str())?
+ assert(serde.eq(&rec,&bdec)&&bdec.sub.note.as_str()=="hi \"qq\"\nπ😀")
+ sub_f32=serde.from_bin<f32>("\x01\0\0\0")?
+ assert(math.f64_bits(sub_f32 as f64)==0x36a0_0000_0000_0000)
+ assert(serde.to_bin_buf(&sub_f32).as_str()=="\x01\0\0\0")
+ nz=math.f64_from_bits(0x8000_0000_0000_0000);fb64=serde.to_bin_buf(&nz);jnz=serde.to_json_buf(&nz)
+ assert(math.f64_bits(serde.from_bin<f64>(fb64[..])?)==0x8000_0000_0000_0000&&math.f64_bits(serde.from_json<f64>(jnz.as_str())?)==0x8000_0000_0000_0000)
+ nf=math.inf();jnf=serde.to_json_buf(&nf);bnf=serde.to_bin_buf(&nf)
+ assert(jnf.as_str()=="null"&&math.is_inf(serde.from_bin<f64>(bnf[..])?))
+ // Width bounds & adversarial JSON rejections (incl. duplicate keys & depth 64 vs 65).
+ assert(_err_code<i8>("128")==4&&_err_code<i8>("-129")==4&&_err_code<i16>("32768")==4&&_err_code<i32>("2147483648")==4)
+ assert(_err_code<int>("9223372036854775808")==4&&_err_code<int>("-9223372036854775809")==4)
+ assert(_err_code<byte>("256")==4&&_err_code<half>("65536")==4&&_err_code<word>("4294967296")==4&&_err_code<uint>("18446744073709551616")==4)
+ assert(_err_code<uint>("-1")==3&&_err_code<byte>("-0")==3&&_err_code<int>("1.5")==3&&_err_code<int>("01")==3)
+ assert(_err_code<f32>("1e40")==4&&_err_code<f64>("1e999")==4&&_err_code<f64>("1.")==3)
+ assert(_err_code<int>("\"42\"")==2&&_err_code<bool>("1")==2&&_err_code<_TSub>("[]")==2&&_err_code<(int,bool)>("{}")==2)
+ assert(_err_code<_TSub>("{\"host\":\"a\"}")==5&&_err_code<_TSub>("{\"host\":\"a\",\"host\":\"b\",\"note\":\"x\",\"port\":1}")==5)
+ assert(_err_code<(int,bool)>("[1]")==5&&_err_code<byte[3]>("[1,2]")==5)
+ assert(_err_code<int>("42 extra")==6&&_err_code<_TSub>("{\"host\":\"a\",\"note\":\"b\",\"port\":1,\"flag\":true} 0")==6)
+ assert(_err_code<str>("\"a\\nb\"")==1&&_err_code<_TSub>("{\"host\":\"a\",}")==1)
+ dup=serde.from_json<_TSub>("{\"host\":\"a\",\"host\":\"b\",\"note\":\"old\",\"note\":\"new\",\"port\":1,\"flag\":true}")?
+ assert(dup.host=="b"&&dup.note.as_str()=="new")
+ part=serde.from_json_partial<_TSub>("{\"port\":443}")?
+ assert(part.port==443&&part.host==""&&part.note.as_str()==""&&!part.flag)
+ // Exact nesting depth boundary: 64 total (1 struct + 63 arrays) passes, 65 fails baddepth.
+ ok64=str.buf_new();ok64.push("{\"host\":\"a\",\"note\":\"b\",\"port\":1,\"flag\":true,\"x\":")
+ for _..63: ok64.push_byte('[')
+ for _..63: ok64.push_byte(']')
+ ok64.push_byte('}');assert(_err_code<_TSub>(ok64.as_str())==0)
+ deep=str.buf_new();deep.push("{\"host\":\"a\",\"note\":\"b\",\"port\":1,\"flag\":true,\"x\":")
+ for _..64: deep.push_byte('[')
+ for _..64: deep.push_byte(']')
+ deep.push_byte('}');assert(_err_code<_TSub>(deep.as_str())==9)
+ // A malformed skipped string precedes the depth error, even with deferred UTF-8 validation.
+ invalid=str.buf_from("{\"x\":[\"\x80\",")
+ for _..63: invalid.push_byte('[')
+ assert(_err_code<_TSub>(invalid.as_str())==1)
+ // Reject truncated binary, invalid bools, invalid UTF-8, and trailing bytes.
+ assert(_bin_err<_TRec>(bb[..bb.len - 1])==8)
+ bad_b byte[1]=[2];assert(_bin_err<bool>(bad_b[..])==7)
+ bad_u8 byte[6]=[2,0,0,0,0xc0,0xaf];assert(_bin_err<str>(bad_u8[..])==7)
+ bb2=serde.to_bin_buf(&rec);bb2.push_byte(0);assert(_bin_err<_TRec>(bb2[..])==6)
+
+test "serde reads and replaces optional buffers":
+ absent=_TOptBuf{s=none};other=_TOptBuf{s=none}
+ a=_TOptBuf{s=str.buf_from("x\n")};b=_TOptBuf{s=str.buf_from("x\n")}
+ c=_TOptBuf{s=str.buf_from("y\n")}
+ text=serde.to_json_buf(&a);wire=serde.to_bin_buf(&a)
+ assert(text.as_str()=="{\"s\":\"x\\n\"}"&&wire.as_str()=="\x01\x02\0\0\0x\n")
+ j=serde.from_json<_TOptBuf>(text.as_str())?
+ d=serde.from_bin<_TOptBuf>(wire[..])?
+ assert(serde.eq(&j,&a)&&serde.eq(&d,&a))
+ serde.from_json_into("{\"s\":\"y\\n\"}",&j)?
+ serde.from_bin_into("\x01\x02\0\0\0y\n",&d)?
+ assert(serde.eq(&j,&c)&&serde.eq(&d,&c))
+ failed=0
+ serde.from_json_into("{\"s\":\"x",&j) !_: failed++
+ serde.from_bin_into(wire[..wire.len-1],&d) !_: failed++
+ assert(failed==2&&serde.eq(&j,&c)&&serde.eq(&d,&c))
+ text.clear();wire.clear();serde.to_json(&absent,&text);serde.to_bin(&absent,&wire)
+ assert(text.as_str()=="{\"s\":null}"&&wire.as_str()=="\0")
+ serde.from_json_into(text.as_str(),&j)?;serde.from_bin_into(wire[..],&d)?
+ assert(serde.eq(&j,&absent)&&serde.eq(&d,&absent))
+ assert(serde.eq(&_TOptBuf{s=none},&absent)&&serde.eq(&absent,&other)&&!serde.eq(&absent,&a)&&!serde.eq(&a,&absent))
+ assert(serde.eq(&a,&a)&&serde.eq(&a,&b)&&!serde.eq(&a,&c))
+
+test "serde json update is atomic on parse failure":
+ j=_TAtomic{name=str.buf_from("old") count=5}
+ json_failed=false
+ serde.from_json_into("{\"name\":\"new\",\"count\":x}",&j) !_: json_failed=true
+ assert(json_failed&&j.name.as_str()=="old"&&j.count==5)
+
+test "serde binary update is atomic on parse failure":
+ j=_TAtomic{name=str.buf_from("old") count=5}
+ wire=str.buf_from("\x03\0\0\0new")
+ bin_failed=false
+ serde.from_bin_into(wire[..],&j) !_: bin_failed=true
+ assert(bin_failed&&j.name.as_str()=="old"&&j.count==5)

@@ -1,0 +1,109 @@
+/// JSON support for `owned_map.OwnedStrMap`, kept separate from core serde.
+import std/serde
+import std/owned_map
+import std/str
+import std/vec
+import std/json
+
+struct _MapJsonCodec:
+
+// Only an exact map match bypasses ordinary record reflection.
+_encode_map_or_record<T,E>(v const *T,out *str.Buf,shape ?const *E) uses alloc:
+ if E.kind=="tuple"&&E.field_count==2:
+  for i,f in E.fields if i==1:
+   if T.type_id==owned_map.OwnedStrMap<f.type>.type_id:
+    out.push_byte('{')
+    for j..v.len():
+     if j>0: out.push_byte(',')
+     json.push_str(out,v.key_at(j));out.push_byte(':')
+     serde.encode_json_value(v.val_at(j),out,_MapJsonCodec{})
+    out.push_byte('}')
+   else: serde.encode_json_record(v,out,_MapJsonCodec{})
+ else: serde.encode_json_record(v,out,_MapJsonCodec{})
+
+// The entries vector provides a type witness without reading a private field.
+_MapJsonCodec.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
+ if T.kind=="struct"&&T.has_close&&T.field_count==owned_map.OwnedStrMap<uint>.field_count&&T.size==owned_map.OwnedStrMap<uint>.size:
+  for i,f in T.fields if i==1:
+   if f.type.kind=="struct"&&f.type.field_count==vec.Vec<byte>.field_count:
+    for j,e in f.type.fields if j==0:
+     if e.name=="ptr"&&e.type.is_pointer:
+      shape ?e.type=none
+      witness=if p=shape: serde.json_type_witness(p) else: none
+      _encode_map_or_record(v,out,witness)
+     else: serde.encode_json_record(v,out,_MapJsonCodec{})
+   else: serde.encode_json_record(v,out,_MapJsonCodec{})
+ else: serde.encode_json_record(v,out,_MapJsonCodec{})
+
+_decode_map<V,P>(src str,pos *uint,dst *owned_map.OwnedStrMap<V>,policy P,remaining uint) !serde.SerdeErr uses alloc:
+ if remaining==0: fail baddepth
+ serde.expect_json_char(src,pos,'{')?;*pos+=1
+ staged=owned_map.new<V>()
+ if (serde.peek_json(src,pos) else badjson)!='}':
+  key_buf=str.buf_new()
+  while true:
+   key=serde.read_json_key(src,pos,&key_buf)?
+   if P.type_id==serde.ExactJson.type_id:
+    if staged.has(key): fail badtype
+   value V
+   serde.decode_json_value(src,pos,&value,policy,remaining-1,_MapJsonCodec{})?
+   staged.set(key,value)
+   sep=serde.peek_json(src,pos) else badjson
+   if sep=='}': break
+   if sep!=',': fail badjson
+   *pos+=1
+ *pos+=1
+ drop_val(dst);*dst=staged
+
+_decode_map_or_record<T,E,P>(src str,pos *uint,dst *T,shape ?const *E,policy P,remaining uint) !serde.SerdeErr uses alloc:
+ if E.kind=="tuple"&&E.field_count==2:
+  for i,f in E.fields if i==1:
+   if T.type_id==owned_map.OwnedStrMap<f.type>.type_id:
+    _decode_map(src,pos,dst,policy,remaining)?
+   else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
+ else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
+
+_MapJsonCodec.decode_struct<T,P>(src str,pos *uint,dst *T,policy P,remaining uint) !serde.SerdeErr uses alloc:
+ if T.kind=="struct"&&T.has_close&&T.field_count==owned_map.OwnedStrMap<uint>.field_count&&T.size==owned_map.OwnedStrMap<uint>.size:
+  for i,f in T.fields if i==1:
+   if f.type.kind=="struct"&&f.type.field_count==vec.Vec<byte>.field_count:
+    for j,e in f.type.fields if j==0:
+     if e.name=="ptr"&&e.type.is_pointer:
+      shape ?e.type=none
+      witness=if p=shape: serde.json_type_witness(p) else: none
+      _decode_map_or_record(src,pos,dst,witness,policy,remaining)?
+     else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
+   else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
+ else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
+
+/// Appends JSON for `*v`, encoding each `OwnedStrMap<V>` as an object in dense entry order.
+to_json<T>(v const *T,out *str.Buf) uses alloc:
+ serde.encode_json_value(v,out,_MapJsonCodec{})
+
+/// Encodes `*v` as JSON into a new owning buffer.
+to_json_buf<T>(v const *T) str.Buf uses alloc:
+ out=str.buf_with_cap(128);to_json(v,&out);out
+
+/// Decodes JSON, requiring all struct fields and letting the last value for a repeated map key win.
+/// Maps copy their keys. Values have the same borrowing and ownership rules as core serde.
+from_json<T>(src str) T!serde.SerdeErr uses alloc:
+ out T
+ serde.decode_json(src,&out,true,_MapJsonCodec{})?
+ out
+
+/// Decodes JSON and rejects unknown struct fields and duplicate object keys after unescaping.
+from_json_exact<T>(src str) T!serde.SerdeErr uses alloc:
+ out T
+ serde.decode_json(src,&out,serde.ExactJson.checked,_MapJsonCodec{})?
+ out
+
+/// Updates present struct fields and replaces any map supplied in the input.
+/// A parse error leaves `*dst` unchanged.
+from_json_into<T>(src str,dst *T) !serde.SerdeErr uses alloc:
+ serde.update_json(src,dst,_MapJsonCodec{})?
+
+/// Decodes JSON into a zero-initialized value without requiring omitted fields.
+from_json_partial<T>(src str) T!serde.SerdeErr uses alloc:
+ out T
+ serde.decode_json(src,&out,false,_MapJsonCodec{})?
+ out
