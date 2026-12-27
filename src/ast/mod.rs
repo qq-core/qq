@@ -372,7 +372,7 @@ pub struct CallArg {
 #[derive(Debug, Clone)]
 pub struct LitField {
     pub name: Option<String>,
-    /// Byte offset of the field name in the literal's file, excluding a shorthand '='.
+    /// Byte offset of the field name or positional value in the literal's file.
     pub name_start: u32,
     pub value: ExprId,
 }
@@ -380,7 +380,8 @@ pub struct LitField {
 impl LitField {
     pub(crate) fn key_span(&self, file: FileId, value: Span) -> Span {
         let start = self.name_start as usize;
-        self.name.as_ref().map_or(value, |n| Span::new(file, start, start + n.len()))
+        if let Some(n) = &self.name { return Span::new(file, start, start + n.len()); }
+        if start != 0 && file == value.file && self.name_start < value.start { Span::new(file, start, start + 1) } else { value }
     }
 }
 
