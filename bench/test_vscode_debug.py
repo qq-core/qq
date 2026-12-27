@@ -39,7 +39,6 @@ def run(opts, work):
         "home",
         "config",
         "data",
-        "runtime",
         "tmp",
     ):
         (work / name).mkdir(mode=0o700, parents=True)
@@ -60,7 +59,8 @@ def run(opts, work):
     with zipfile.ZipFile(opts.vsix) as archive:
         files = [path for path in archive.namelist() if path.startswith("extension/")]
         for name in ("qq_debug.py", "qq_lldb.py", "qq_gdb.py"):
-            assert f"extension/{name}" in files, name
+            if f"extension/{name}" not in files:
+                raise RuntimeError(f"VSIX is missing {name}")
         archive.extractall(work, files)
     child = dict(os.environ)
     for name, folder in {
@@ -69,10 +69,8 @@ def run(opts, work):
         "XDG_CONFIG_HOME": "config",
         "XDG_DATA_HOME": "data",
         "XDG_CACHE_HOME": "cache",
-        "XDG_RUNTIME_DIR": "runtime",
     }.items():
         child[name] = str(work / folder)
-    child["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={work}/runtime/no-dbus"
     child["QQ_STD"] = str(ROOT / "std")
     cmd = ["xvfb-run", "-a"] if opts.xvfb else []
     cmd.append(str(opts.code.resolve()))
@@ -95,15 +93,23 @@ def run(opts, work):
             str(work / "project"),
         ]
     )
-    with subprocess.Popen(cmd, start_new_session=True, env=child) as process:
+    with contextlib.ExitStack() as stack:
+        # Keep Unix socket paths short even when TMPDIR is deeply nested.
+        runtime = stack.enter_context(tempfile.TemporaryDirectory(prefix="qq-vscode-", dir="/tmp"))
+        child["XDG_RUNTIME_DIR"] = runtime
+        child["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime}/no-dbus"
+        process = stack.enter_context(subprocess.Popen(cmd, start_new_session=True, env=child))
         try:
-            assert process.wait(timeout=180) == 0
+            status = process.wait(timeout=180)
+            if status:
+                raise RuntimeError(f"VS Code tests exited with status {status}")
         finally:
             if process.poll() is None:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
-    assert not list((work / "tmp").glob("qq_dap_*")), "debug session files left behind"
+    if any((work / "tmp").glob("qq_dap_*")):
+        raise RuntimeError("Debug session files left behind")
 
 
 if __name__ == "__main__":
