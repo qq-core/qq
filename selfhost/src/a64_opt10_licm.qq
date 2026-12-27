@@ -12,32 +12,42 @@ _is_hoist_cold_stub(wp *word, mp *uint, top, back, k, tu uint) bool:
  w2 = trust { wp[tu - 2] as uint }
  (w2 & 0x7e000000) == 0x36000000 && br_tgt9(tu - 2, w2) == ((k - 7) as int) && (trust { mp[k - 3] } >> 56) == 5 && (trust { wp[k - 7] } as uint) == 0xa9bf7ffe && (trust { mp[k - 7] } & 0xffff) == (trust { mp[k] } & 0xffff)
 
-_licm10_check_nat(wp *word, mp *uint, br_m *uint, nbr, body, tot, top, back uint) bool:
+pkg sort_loops10(tops,backs *uint,n uint):
  trust:
-  if nbr <= 128:
-   for bi..nbr:
-    bm0 = br_m[bi]; k = bm0 & 0xffff; tu = (bm0 >> 16) & 0xffff
-    if (bm0 & (1 << 32)) != 0:
-     if tu >= top && tu <= back: return false
-     continue
-    if (k < top || k > back) && tu > top && tu <= back:
-     if !_is_hoist_cold_stub(wp, mp, top, back, k, tu): return false
-    if k >= top && k <= back && tu == top && (bm0 & (1 << 33)) != 0:
-     return false
-  else:
-   for k in body..tot:
-    w = wp[k] as uint
-    if w == 0 || (w & 0x1c000000) != 0x14000000: continue
-    if (w & 0xfc000000) == 0x94000000:
-     t = (k as int) + ((((w & 0x03ffffff) << 38) as int) >> 38)
-     if t >= (top as int) && (t as uint) <= back: return false
-     continue
-    t = br_tgt9(k, w); if t < 0 || (t as uint) >= tot: continue
-    tu = t as uint; while tu < tot && wp[tu] == 0: tu++
-    if (k < top || k > back) && tu > top && tu <= back:
-     if !_is_hoist_cold_stub(wp, mp, top, back, k, tu): return false
-    if k >= top && k <= back && (t as uint) < top && tu == top:
-     return false
+  for a..n:
+   for b in (a+1)..n:
+    if backs[b]-tops[b]<backs[a]-tops[a]:
+     t=tops[a];tops[a]=tops[b];tops[b]=t
+     t=backs[a];backs[a]=backs[b];backs[b]=t
+
+// Calls use the encoded target. Other branches may land on a deleted word before the header.
+pkg loop_entries_ok10(wp *word,mp *uint,body,tot,top,back uint,allow_cold bool) bool:
+ trust:
+  for k in body..tot:
+   w=wp[k] as uint
+   if (w&0x1c000000)!=0x14000000: continue
+   if (w&0xfc000000)==0x94000000:
+    t=(k as int)+((((w&0x03ffffff)<<38) as int)>>38)
+    if t>=(top as int)&&(t as uint)<=back: return false
+    continue
+   t=br_tgt9(k,w);if t<0||(t as uint)>=tot: continue
+   tu=t as uint;while tu<tot&&wp[tu]==0: tu++
+   if (k<top||k>back)&&tu>top&&tu<=back:
+    if !allow_cold||!_is_hoist_cold_stub(wp,mp,top,back,k,tu): return false
+   if k>=top&&k<=back&&(t as uint)<top&&tu==top: return false
+ true
+
+_licm10_check_nat(wp *word,mp *uint,br_m *uint,nbr,body,tot,top,back uint) bool:
+ if nbr>128: return loop_entries_ok10(wp,mp,body,tot,top,back,true)
+ trust:
+  for bi..nbr:
+   bm0=br_m[bi];k=bm0&0xffff;tu=(bm0>>16)&0xffff
+   if (bm0&(1<<32))!=0:
+    if tu>=top&&tu<=back: return false
+    continue
+   if (k<top||k>back)&&tu>top&&tu<=back:
+    if !_is_hoist_cold_stub(wp,mp,top,back,k,tu): return false
+   if k>=top&&k<=back&&tu==top&&(bm0&(1<<33))!=0: return false
  true
 
 _licm10_hoist_dup_alu(wp *word, mp *uint, o_ud, top, back, cand_m, l_wr uint, ret_x1 bool, ph *word, ph_n *uint):
@@ -169,10 +179,7 @@ pkg licm10_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *V
    nbr++
    if (t as uint) >= body && (t as uint) < k && wp[t as uint] != 0 && ben < 48:
     be_t[ben] = t as uint; be_b[ben] = k; ben++
-  for a..ln:
-   for b in (a + 1)..ln:
-    if l_bak[b] - l_top[b] < l_bak[a] - l_top[a]:
-     tt = l_top[a]; tb = l_bak[a]; l_top[a] = l_top[b]; l_bak[a] = l_bak[b]; l_top[b] = tt; l_bak[b] = tb
+ sort_loops10(l_top,l_bak,ln)
  for li..ln:
   top = trust { l_top[li] }; back = trust { l_bak[li] }
   nat = false; l_wr = 0; l_rw = 0; l_out = 0; lf_rw = 0; lf_out = 0

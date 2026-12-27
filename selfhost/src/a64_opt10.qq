@@ -94,32 +94,22 @@ pkg is_non_fp_store10(w uint) bool:
  else:
   true
 
-_is_safe_memset_bb(wp *word, mp *uint, fx_p *Fixup, sw, k, be, rd, sf, fx_n uint, ret_x1 bool) bool:
- cur = rd
+// The address must survive until memset takes it in X0. A copy leaves both registers live.
+_is_safe_memset_bb(wp *word,mp *uint,fx_p *Fixup,sw,k,be,rd,sf,fx_n uint,ret_x1 bool) bool:
+ if rd>=19: return false
+ live=1<<rd
  trust:
-  for p in (k + 1)..be:
-   w = wp[p] as uint; if w == 0: continue
-   if w == 0xd503201f:
-    if (mp[p] >> 56) == 9 && cur == 0:
-     want = sw + p
-     for fi in sf..fx_n:
-      fx = fx_p[fi]; if fx.idx == want: return fx.kind == FX_RT && fx.a == 25 && !fx.tail
+  for p in (k+1)..be:
+   w=wp[p] as uint;if w==0: continue
+   if w==0xd503201f:
+    if (live&1)==0||(mp[p]>>56)!=9: return false
+    for fi in sf..fx_n:
+     fx=fx_p[fi]
+     if fx.idx==sw+p: return fx.kind==FX_RT&&fx.a==a64_rt.RT_MEMSET&&!fx.tail
     return false
-   if cur != 0 && (w & 0xffe0ffe0) == 0xaa0003e0 && (w & 31) == 0 && ((w >> 16) & 31) == cur:
-    for q in (p + 1)..be:
-     wq = wp[q] as uint; if wq == 0: continue
-     if wq == 0xd503201f:
-      if (mp[q] >> 56) == 9:
-       want = sw + q
-       for fi in sf..fx_n:
-        fx = fx_p[fi]; if fx.idx == want: return fx.kind == FX_RT && fx.a == 25 && !fx.tail && cur < 19
-      return false
-     iu2, id2, _, _, _ = cls9(wq, mp[q] >> 32, ret_x1)
-     if (iu2 & (1 << cur)) != 0 || (iu2 & 1) != 0 || (id2 & 1) != 0: return false
-     if (id2 & (1 << cur)) != 0 { cur = 0; break }
-    return false
-   iug, idg, _, _, _ = cls9(w, mp[p] >> 32, ret_x1)
-   if (iug & (1 << cur)) != 0 || (idg & (1 << cur)) != 0: return false
+   if (live&1)==0&&w==(0xaa0003e0|(rd<<16)) {live|=1;continue}
+   reads,writes,_,_,_=cls9(w,mp[p]>>32,ret_x1)
+   if ((reads|writes)&live)!=0: return false
  false
 
 _bounded_idx_ub(wp *word, mp *uint, tr_p *uint, sw, bs, k, st_tr, tr_n, rb uint) uint:
@@ -157,28 +147,14 @@ _fp_prom_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec
  nb = if *cfg_nb != 0xffffffff: *cfg_nb else { n0 = build_cfg9(wp, fixups.ptr, trap_brs.ptr, pmp, sw, body, tot, sf, fixups.len, st_tr, trap_brs.len, ret_x1, trust { 0 as *uint }); *cfg_nb = n0; n0 }
  if nb == 0: return false
  mp = pmp.ptr; o_gi = tot + nb * 2; o_ud = tot + nb * 5
- trust:
-  for a..ln:
-   for b in (a + 1)..ln:
-    if l_bak[b] - l_top[b] < l_bak[a] - l_top[a]:
-     tt = l_top[a]; tb = l_bak[a]; l_top[a] = l_top[b]; l_bak[a] = l_bak[b]; l_top[b] = tt; l_bak[b] = tb
+ sort_loops10(l_top,l_bak,ln)
  for li..ln:
   top = trust { l_top[li] }; back = trust { l_bak[li] }; wb_ins = trust { wp[back] as uint }
   if !((wb_ins & 0xff000010) == 0x54000000 || (wb_ins & 0x7e000000) == 0x34000000 || (wb_ins & 0x7e000000) == 0x36000000) || back + 1 >= tot:
    continue
+  if !loop_entries_ok10(wp,mp,body,tot,top,back,false): continue
   nat = true; l_wr = 0; l_rw = 0; l_out = 0
   trust:
-   for k in body..tot:
-    w = wp[k] as uint; if w == 0 || (w & 0x1c000000) != 0x14000000: continue
-    if (w & 0xfc000000) == 0x94000000:
-     t = (k as int) + ((((w & 0x03ffffff) << 38) as int) >> 38)
-     if t >= (top as int) && (t as uint) <= back { nat = false; break }
-     continue
-    t = br_tgt9(k, w); if t < 0 || (t as uint) >= tot: continue
-    tu = t as uint; while tu < tot && wp[tu] == 0: tu++
-    if (k < top || k > back) && tu > top && tu <= back { nat = false; break }
-    if k >= top && k <= back && (t as uint) < top && tu == top { nat = false; break }
-   if !nat: continue
    for k in top..(back + 1):
     w = wp[k] as uint; if w == 0: continue
     tag = mp[k] >> 32; tk = tag >> 24
