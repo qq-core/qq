@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NATIVE = (*TARGETS, "x86_64-windows", "aarch64")
 PORTABLE = (*NATIVE, "wasm32")
 WASI = "wasm32-wasi"
+ATOMIC_SOURCE = "bench/sync_atomic.qq"
 # These cases use mutexes or directory operations missing from the WASI runtime.
 NO_WASI = {"fs_path_os_io_adversarial_w2", "context_chain_w3", "bufio_adversarial_w3", "glob_adversarial_w3"}
 HOSTED = (*PORTABLE, WASI)
@@ -120,6 +121,7 @@ def programs(tmp):
     folder.mkdir()
     (folder / "wide-seek-input").write_bytes(b"abcdefghijk")
     yield "std", "bench/fs_wide_seek.qq", (*NATIVE, WASI), (Sample((), cwd=folder),)
+    yield "std", ATOMIC_SOURCE, HOSTED, (Sample((), b"4\n7\n8\n8\n8\n11\n23\n"),)
     for suite in (cases_serde_containers, cases_core_data_gfx_ui, cases_parsers, cases_h2_hpack_ws,
                   cases_png_gzip_tar, cases_text_formats_w2, cases_wave3, cases_fs_path_time):
         cases = suite()
@@ -202,11 +204,12 @@ def kernel_data():
     return struct.pack("<16I", *table) + b"qq-os: hello NS16550A rv32\r\ncrc=0x\x00123456789\x00"
 
 
-def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=None, probe=None):
+def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=None, probe=None,
+           release=True):
     with tempfile.TemporaryDirectory() as td:
         checked = output if output is not None else Path(td) / "checked"
         plain = Path(td) / "plain"
-        cmd = [qq, "build", "--release", "-t", target, source]
+        cmd = [qq, "build", *(["--release"] if release else []), "-t", target, source]
         if target == "riscv32-raw":
             cmd += ["--freestanding", "--stack-limit", "4096"]
         if mir:
@@ -222,8 +225,8 @@ def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=N
         artifact = (checked / member).read_bytes()
         if target in NATIVE and not matches_target(artifact, target):
             raise ValueError(f"wrong executable format or CPU for {target}")
-        if proof["release"] is not True:
-            raise ValueError("expected release build")
+        if proof["release"] is not release:
+            raise ValueError("receipt has the wrong build profile")
         if probe is not None:
             data = kernel_data() if target == "riscv32-raw" else b""
             replay_counts(probe, target, checked / member, proof, raw_data=data)
@@ -233,7 +236,7 @@ def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=N
         # Exercise the normal command without timings, receipt or verification flags.
         subprocess.run([*cmd, "-o", plain], cwd=ROOT, timeout=30, check=True)
         if artifact != (plain / member).read_bytes():
-            raise ValueError("--verify-output changed the release artifact")
+            raise ValueError("--verify-output changed the artifact")
         for sample in samples:
             execute(checked, target, sample, wasmtime)
         return proof, selection(result.stderr) if mir else 0
@@ -273,7 +276,7 @@ def main():
             parser.error(f"missing Wasmtime executable {args.run_wasi!r}")
         wasmtime = Path(exe).resolve()
     live = (WASI,) if wasmtime else TARGETS if args.run_linux else ()
-    count = fallback = executed = runs = 0
+    count = fallback = executed = runs = atomic_dev = 0
     changed = set()
     exercised = set()
     with tempfile.TemporaryDirectory() as td:
@@ -295,6 +298,12 @@ def main():
             for target in targets:
                 samples = fixture if target in live else ()
                 try:
+                    if source == ATOMIC_SOURCE and target in ("aarch64-linux", "aarch64"):
+                        verify(qq, source, target, samples=samples, probe=probe, release=False)
+                        atomic_dev += 1
+                        if samples:
+                            executed += 1
+                            runs += len(samples)
                     proof, _ = verify(qq, source, target, samples=samples, wasmtime=wasmtime, probe=probe)
                     reference = source_facts(proof, reference, source, target)
                     if target == "x86_64-linux":
@@ -319,6 +328,10 @@ def main():
         if missing:
             raise ValueError(f"missing executions: {sorted(missing)}")
         print(f"PASS {runs} executions of {executed} verified binaries produced the expected output")
+    expected_atomic_dev = 1 if args.run_linux else 2
+    if atomic_dev != expected_atomic_dev:
+        raise ValueError(f"expected {expected_atomic_dev} AArch64 dev atomic builds, ran {atomic_dev}")
+    print(f"PASS {atomic_dev} AArch64 dev atomic artifacts match ordinary builds and verifier counts")
     detail = "" if wasmtime else f" including {fallback} MIR fallbacks"
     print(f"PASS {count} release artifacts match ordinary builds and verifier counts{detail}")
 

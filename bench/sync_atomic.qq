@@ -1,0 +1,12 @@
+import std/sync
+
+main() uses io sync:
+ a=sync.atomic(4)
+ print_u(a.add(3))
+ print_u(a.xchg(8))
+ print_u(a.cas(7,11))
+ print_u(a.load())
+ print_u(a.cas(8,11))
+ print_u(a.load())
+ a.store(23)
+ print_u(a.load())
