@@ -78,8 +78,11 @@ _Peer._drive() async.Step!TlsErr uses alloc io sync:
  if event=next:
   _=count.as_ref().inc()
   if event.opcode==ws.OP_BIN:
-   assert(!client&&event.payload.len==20000)
-   for c in event.payload.as_str(): assert(c=='a')
+   use data=event.take_payload()
+   assert(!client&&event.opcode==ws.OP_BIN&&event.payload.len==0&&event.payload.cap==0)
+   event.close()
+   assert(data.len==20000)
+   for c in data.as_str(): assert(c=='a')
    protocol.ping("alive")?
   elif event.opcode==ws.OP_PING:
    assert(client&&event.payload.as_str()=="alive")

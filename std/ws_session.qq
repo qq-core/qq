@@ -12,6 +12,8 @@ const _CHUNK=16_384
 struct Event: opcode byte,payload str.Buf
 
 Event.close() uses alloc: payload.close()
+/// Move the payload buffer out of the event. The opcode stays set and the payload becomes empty.
+Event.take_payload() str.Buf: payload.take()
 Event.close_code() ?half:
  if opcode!=ws.OP_CLOSE||payload.len<2: return none
  bytes.read_u16_be(payload[..],0) as half
