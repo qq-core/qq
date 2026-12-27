@@ -1,0 +1,20 @@
+/// Scalar condition codes and integer register instruction bases.
+import ast.*;import a64_asm.*
+
+int_cc(op uint,sg bool) uint:
+ if op==BO_EQ: CC_EQ
+ elif op==BO_NE: CC_NE
+ elif op==BO_LT: if sg: CC_LT else: CC_LO
+ elif op==BO_LE: if sg: CC_LE else: CC_LS
+ elif op==BO_GT: if sg: CC_GT else: CC_HI
+ else: if sg: CC_GE else: CC_HS
+
+shifted_enc(op uint) uint:
+ if op==BO_ADD: 0x8b000000
+ elif op==BO_SUB: 0xcb000000
+ elif op==BO_AND: 0x8a000000
+ elif op==BO_OR: 0xaa000000
+ elif op==BO_XOR: 0xca000000
+ else: 0
+
+register_enc(op uint) uint: if op==BO_MUL: 0x9b007c00 else: shifted_enc(op)

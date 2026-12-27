@@ -1,6 +1,6 @@
 /// AArch64 expression, lvalue, coercion, cast, and binary-op emission.
 
-import a64_gen.*; import a64_opt15; import ast.*; import tys.*; import a64_div_pair
+import a64_gen.*; import a64_opt15; import ast.*; import tys.*; import a64_div_pair; import a64_scalar
 is_addr(g *AGen, eid uint) bool uses mem:
  ex = g.sm.ctx.exprs[eid]; k = ex.kind; ei = g.sm.einfo[eid]
  if k == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty: return is_addr(g, ex.b)
@@ -318,19 +318,11 @@ emit_bin_op(g *AGen, op, ty uint) uses alloc:
  if is_cmp(op):
   g.a.cmp(0, 1)
   g.a.cset(0, a64_opt.int_cc(op, t.kind == K_INT && t.flag)); return
- if t.kind == K_INT && !t.flag && t.a == 32:
-  if op == BO_ADD { g.a.rrr(0x0b000000, 0, 0, 1); return }
-  if op == BO_SUB { g.a.rrr(0x4b000000, 0, 0, 1); return }
-  if op == BO_MUL { g.a.rrr(0x1b007c00, 0, 0, 1); return }
-  if op == BO_AND { g.a.rrr(0x0a000000, 0, 0, 1); return }
-  if op == BO_OR { g.a.rrr(0x2a000000, 0, 0, 1); return }
-  if op == BO_XOR { g.a.rrr(0x4a000000, 0, 0, 1); return }
- if op == BO_ADD: g.a.add(0, 0, 1)
- elif op == BO_SUB: g.a.sub(0, 0, 1)
- elif op == BO_MUL: g.a.mul(0, 0, 1)
- elif op == BO_AND: g.a.and_(0, 0, 1)
- elif op == BO_OR: g.a.orr(0, 0, 1)
- elif op == BO_XOR: g.a.eor(0, 0, 1)
+ enc = a64_scalar.register_enc(op)
+ if enc != 0:
+  is_w = t.kind == K_INT && !t.flag && t.a == 32
+  g.a.rrr(if is_w: enc & 0x7fffffff else: enc, 0, 0, 1)
+  if is_w: return
  elif op == BO_SHL: g.a.lslv(0, 0, 1)
  elif op == BO_SHR:
   if t.kind == K_INT && t.flag: g.a.asrv(0, 0, 1) else: g.a.lsrv(0, 0, 1)

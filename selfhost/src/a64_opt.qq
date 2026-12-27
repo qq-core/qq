@@ -1,7 +1,7 @@
 /// Direct-AArch64 optimization passes: magic div/rem, strength reduction, ror, cmp-branch fusion,
 /// loop inversion helpers, direct + additive tail-recursion elimination, indexed ldr/str, and (f)madd.
 
-import a64_gen.*; import a64_opt15; import a64_reg.*; import ast.*
+import a64_gen.*; import a64_opt15; import a64_reg.*; import ast.*; import a64_scalar
 struct BrFix: idx, cc, reg uint
 struct IdxRef: ok bool, br, ir uint
 
@@ -36,9 +36,9 @@ pkg lhs_reg(g *AGen, eid uint, reg uint=0) uint:
  a64_expr.emit_val(g,eid,0)
  0
 
-int_cc(op uint, sg bool) uint: if op == BO_EQ: a64_asm.CC_EQ elif op == BO_NE: a64_asm.CC_NE elif op == BO_LT: (if sg: a64_asm.CC_LT else: a64_asm.CC_LO) elif op == BO_LE: (if sg: a64_asm.CC_LE else: a64_asm.CC_LS) elif op == BO_GT: (if sg: a64_asm.CC_GT else: a64_asm.CC_HI) else: (if sg: a64_asm.CC_GE else: a64_asm.CC_HS)
+int_cc(op uint, sg bool) uint: a64_scalar.int_cc(op, sg)
 fp_cc(op uint) uint: if op == BO_EQ: a64_asm.CC_EQ elif op == BO_NE: a64_asm.CC_NE elif op == BO_LT: a64_asm.CC_MI elif op == BO_LE: a64_asm.CC_LS elif op == BO_GT: a64_asm.CC_GT else: a64_asm.CC_GE
-_alu_enc(op uint) uint: if op == BO_ADD: 0x8b000000 elif op == BO_SUB: 0xcb000000 elif op == BO_AND: 0x8a000000 elif op == BO_OR: 0xaa000000 elif op == BO_XOR: 0xca000000 else: 0
+_alu_enc(op uint) uint: a64_scalar.shifted_enc(op)
 
 _addr_call_free(sm *tys.Sema, cur_fn, id uint) bool uses mem:
  if id == NO: return true
@@ -219,7 +219,7 @@ emit_int_rr(g *AGen, op, cty, lr, rr uint) bool uses alloc:
  if is_cmp(op) { g.a.cmp(lr, rr); g.a.cset(0, int_cc(op, ct.kind == tys.K_INT && ct.flag)); return true }
  if op == BO_SHL { g.a.lslv(0, lr, rr); return true }
  if op == BO_SHR { if ct.flag: g.a.asrv(0, lr, rr) else: g.a.lsrv(0, lr, rr); return true }
- enc = if op == BO_MUL: 0x9b007c00 else: _alu_enc(op)
+ enc = a64_scalar.register_enc(op)
  g.a.rrr(if !ct.flag && ct.a == 32: enc & 0x7fffffff else: enc, 0, lr, rr); true
 
 // A computed right operand may use any scratch register. Protect the left one across it.
