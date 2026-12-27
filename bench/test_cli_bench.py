@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -41,6 +42,17 @@ if len(log.read_bytes().splitlines()) == int(sys.argv[1]):
     sys.exit(31)
 '''
 
+RUNNER = '''import json, sys
+from pathlib import Path
+
+binary = Path(sys.argv[1])
+with binary.open("rb") as program:
+    header = program.read(20)
+record = (header[:6].hex(), int.from_bytes(header[18:20], "little"), str(binary), sys.argv[2:])
+with Path("runner.jsonl").open("a", encoding="utf-8") as log:
+    log.write(json.dumps(record) + "\\n")
+'''
+
 
 def verify(stats: dict, warmup: int, runs: int) -> None:
     assert stats["ok"] and (stats["warmup"], stats["runs"]) == (warmup, runs), stats
@@ -50,6 +62,34 @@ def verify(stats: dict, warmup: int, runs: int) -> None:
     assert stats["min_ns"] == times[0] and stats["max_ns"] == times[-1]
     assert stats["median_ns"] == (times[(runs - 1) // 2] + times[runs // 2]) // 2
     assert stats["p95_ns"] == times[(runs * 95 - 1) // 100]
+
+
+def check_cross_runner(compiler, root, settings, result):
+    if sys.platform != "linux":
+        return
+    with compiler.open("rb") as binary:
+        header = binary.read(20)
+    if header[:6] != b"\x7fELF\x02\x01":
+        return
+    host = int.from_bytes(header[18:20], "little")
+    arch, machine = ("x86_64", 62) if host == 183 else ("aarch64", 183)
+    runner = f"qemu-{arch}"
+    tools = root / "cross tools"
+    tools.mkdir()
+    shim = tools / runner
+    shim.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I ./runner.py "$@"\n')
+    shim.chmod(0o755)
+    (root / "runner.py").write_text(RUNNER)
+    (root / "cross.qq").write_text("main() int: 0\n")
+    settings["PATH"] = os.pathsep.join((str(tools), settings["PATH"]))
+    sentinels = ["--help", "", "two words"]
+    target = f"{arch}-linux"
+    report = result("--runs", "2", "-t", target, "cross.qq", "--", *sentinels)
+    verify(report, 1, 2)
+    assert (report["target"], report.get("runner")) == (target, runner), report
+    rows = [json.loads(line) for line in (root / "runner.jsonl").read_text().splitlines()]
+    assert len(rows) == 3 and len({row[2] for row in rows}) == 1, rows
+    assert all((elf, actual, args) == (header[:6].hex(), machine, sentinels) for elf, actual, _, args in rows), rows
 
 
 def check(compiler: Path, root: Path) -> None:
@@ -80,7 +120,7 @@ def check(compiler: Path, root: Path) -> None:
     sentinels = ["--json", "--help", "", "$((1+2))", "two words", "--", "*.py"]
     report = result("--runs", "20", "--warmup", "2", *cmd, "0", *sentinels)
     verify(report, 2, 20)
-    assert report["target"] is None
+    assert report["target"] is None and "runner" not in report
     assert [json.loads(line) for line in log.read_text().splitlines()] == [sentinels] * 22
     log.unlink()
     for failure, phase, index in (("1", "warmup", 1), ("3", "run", 2)):
@@ -163,7 +203,8 @@ def check(compiler: Path, root: Path) -> None:
     (root / "explicit.qq").write_text("main(): _=1\n")
     explicit = result("--warmup", "0", "--runs", "1", "-t", "native", "explicit.qq")
     verify(explicit, 0, 1)
-    assert explicit["target"] == "native" and explicit["release"] is True, explicit
+    assert explicit["target"] == "native" and explicit["release"] is True and "runner" not in explicit, explicit
+    check_cross_runner(compiler, root, settings, result)
     assert not list(tmp.iterdir())
 
 

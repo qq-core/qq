@@ -40,13 +40,16 @@ Config._launch(argv const []str,phase str,iteration uint,elapsed *uint) int uses
  *elapsed=end-start
  0
 
-Config._report(samples []uint) uses io alloc:
+Config._report(samples []uint,runner str) uses io alloc:
  // Emit the original run order before sorting in place.
  out=Buf{}
  if as_json:
   out.push("{\"ok\":true,\"target\":")
   if target.len>0 { json.push_str(&out,target);out.push(",\"release\":true") }
   else: out.push("null")
+  if runner.len>0:
+   out.push(",\"runner\":")
+   json.push_str(&out,runner)
   out.push(f",\"warmup\":{warmup},\"runs\":{runs},\"samples_ns\":[")
   for i,v in samples:
    if i!=0: out.push_byte(',')
@@ -61,12 +64,15 @@ Config._report(samples []uint) uses io alloc:
  if as_json:
   out.push(f",\"min_ns\":{first},\"median_ns\":{median},\"p95_ns\":{p95},\"p95_method\":\"nearest_rank\",\"max_ns\":{last}}}")
  else:
-  if target.len>0: out.push(f"{target} --release ")
+  if target.len>0:
+   out.push(f"{target} --release ")
+   if runner.len>0: out.push(f"via {runner} ")
   out.push(f"warmup={warmup} runs={runs} median={median}ns p95={p95}ns (nearest rank) min={first}ns max={last}ns")
  io.println(out.as_str())
 
-Config._measure(cmd str,first,n uint) int uses io alloc:
- args=vec.with_cap<str>(n-first+1)
+Config._measure(cmd str,first,n uint,runner str="") int uses io alloc:
+ args=vec.with_cap<str>(n-first+(if runner.len>0: 2 else: 1))
+ if runner.len>0: args.push(runner)
  args.push(cmd)
  for j in first..n: args.push(os.argv(j))
  argv=args.as_slice()
@@ -77,7 +83,7 @@ Config._measure(cmd str,first,n uint) int uses io alloc:
  for i..runs:
   if _launch(argv,"run",i+1,&ns)!=0: return 1
   samples[i]=ns
- _report(samples[..])
+ _report(samples[..],pool.path_base(runner))
  0
 
 Config._build(file str,first,n uint) int uses io alloc mem:
@@ -108,7 +114,8 @@ Config._build(file str,first,n uint) int uses io alloc mem:
   selected=json.obj_get(receipt.as_str(),"target") ??""
   if selected=="\"native\"": target="native"
   elif selected!="\"aarch64\"": return _error("build","invalid target in build receipt")
- _measure(bin,first,n)
+ runner=if str.ends_with(target,"-linux"): source_path.linux_cross_runner(&sp,target,false,win) else: ""
+ _measure(bin,first,n,runner)
 
 run(st,n uint) int uses io alloc mem:
  cfg=Config{warmup=1 runs=9}
