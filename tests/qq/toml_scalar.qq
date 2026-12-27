@@ -118,7 +118,7 @@ test "failed typed inline tables preserve caller output and pool prefixes":
 
 test "toml dotted keys in named sections":
  d=toml.parse("[ui]\nmenu.icon=1\nnav.bar.size=2\n[theme]\n'link.color'.dark=true")?
- assert(d.section(1)=="ui.menu"&&d.section(2)=="ui.nav.bar"&&d.section(4)=="theme.link.color")
+ assert(d.section(1)=="ui.menu"&&d.section(2)=="ui.nav.bar"&&d.section(4)=="theme.\"link.color\""&&d.get(d.section(4),"dark")=="true")
 
 test "toml grouped dates before comments and quoted keys":
  d=toml.parse("days = [2024-02-29 #1: opening day\r\n]\nnext = [2024-03-01 09:30:00Z]")?

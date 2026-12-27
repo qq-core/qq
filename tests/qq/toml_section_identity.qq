@@ -1,0 +1,75 @@
+import std/str
+import std/toml
+
+_bad(src str) bool uses alloc:
+ _=toml.parse(src) !badtoml: return true !limit: return false
+ false
+
+_roundtrip(doc *toml.Doc):
+ for i..doc.len():
+  if doc.kind(i)==toml.TK_KV:
+   assert(doc.find(doc.section(i),doc.key(i))==i)
+   assert(doc.get(doc.section(i),doc.key(i))==doc.val(i))
+
+test "TOML section selectors distinguish flat dots, nested paths, and the root":
+ for pad in [0,20]:
+  src=str.buf_new()
+  for i..pad: src.push(f"pad{i}=0\n")
+  src.push("k=0\n\"m.n\"=9\nm.n=10\nx.\"y.z\".v=11\nx.y.z.v=12\n[\"a.b\"]\nk=1\n[a . b]\nk=2\n[\"\"]\nk=3\n[box]\n\"a.b\".x=4\n'a.b'.y=5\na.b.x=6\n\"\".x=7\n")
+  d=toml.parse(src.as_str())?
+  assert(d.get("a.b","k")=="2"&&d.get("\"a.b\"","k")=="1")
+  assert(d.get("","k")=="0"&&d.get("\"\"","k")=="3")
+  assert(d.get("","m.n")=="9"&&d.get("m","n")=="10")
+  assert(d.get("x.\"y.z\"","v")=="11"&&d.get("x.y.z","v")=="12")
+  assert(d.get("box.\"a.b\"","x")=="4"&&d.get("box.\"a.b\"","y")=="5")
+  assert(d.get("box.a.b","x")=="6"&&d.get("box.\"\"","x")=="7")
+  _roundtrip(&d)
+
+test "TOML selectors keep unambiguous spelling and escape reserved segments":
+ d=toml.parse("['a b']\nk=1\n['q\"x']\nk=2\n[\"\\\"start.name\\n\"]\nk=3\n['x.y'.'']\nk=4\n[\"\"]\nonly_empty=5\n")?
+ assert(d.get("a b","k")=="1"&&d.get("q\"x","k")=="2")
+ assert(d.get("\"\\\"start.name\\u000a\"","k")=="3")
+ assert(d.get("\"x.y\".\"\"","k")=="4"&&d.get("x.y","k")==none)
+ assert(d.get("\"\"","only_empty")=="5"&&d.get("","only_empty")==none)
+ _roundtrip(&d)
+
+test "TOML duplicate declarations compare decoded segment paths":
+ for pad in [0,20]:
+  for body in [
+   "[\"a.b\"]\nk=1\n['a.b']\nl=2",
+   "[a.b]\nk=1\n[\"a\".'b']\nl=2",
+   "[\"\"]\nk=1\n['']\nl=2",
+   "[\"a\\u002eb\"]\nk=1\n['a.b']\nl=2",
+   "a.\"b.c\".x=1\n[a.'b.c']\ny=2",
+   "a.\"b.c\".x=1\n\"a\".'b.c'.x=2",
+  ]:
+   src=str.buf_new()
+   for i..pad: src.push(f"pad{i}=0\n")
+   src.push(body)
+   assert(_bad(src.as_str()))
+ assert(_bad("k = 1\nk = 2\n")&&_bad("k = 1\n\"k\" = 2\n")&&_bad("a.b = 1\n[a]\nb = 2\n")&&_bad("a = 1\na.b = 2\n"))
+ assert(_bad("[a]\nk = 1\nk = 2\n")&&_bad("[[p]]\nk = 1\nk = 2\n")&&_bad("[a]\nx = 1\n[a]\ny = 2\n"))
+ assert(_bad("x=1\n[x]")&&_bad("[x]\n[[x]]")&&_bad("[[x]]\n[x]")&&_bad("x=[]\n[[x]]"))
+ assert(_bad("x.y=1\n[x]\nz=2")&&_bad("[x.y]\n[[x]]")&&_bad("x=1\n[x.y]"))
+
+ e=toml.parse("[a.b]\nc=1\n[a]\nx.y=2\nx.z=3\n[a.x.sub]\nv=4")?
+ assert(e.get("a.b","c")=="1"&&e.get("a.x","y")=="2"&&e.get("a.x","z")=="3")
+ _roundtrip(&e)
+
+test "TOML array elements reuse the first lookup within the exact selector":
+ d=toml.parse("[[\"a.b\"]]\nk=1\n[['a.b']]\nk=2\n[[a.b]]\nk=3\n[[x]]\n[x.y]\na=1\n[[x]]\n[x.y]\na=2")?
+ assert(d.get("\"a.b\"","k")=="1"&&d.get("a.b","k")=="3")
+ assert(d.section(1)=="\"a.b\""&&d.section(3)==d.section(1)&&d.val(3)=="2")
+ assert(d.len()==12&&d.get("x.y","a")=="1"&&d.val(11)=="2")
+
+test "quoted TOML selectors reuse a section span and report growth limits":
+ section=str.repeat("a",512)
+ src=str.buf_from(f"[{section}]\n")
+ for i..24: src.push(f"\"part.name\".k{i}=1\n")
+ d=toml.parse(src.as_str())?
+ selector=f"{section}.\"part.name\""
+ assert(d.len()==25&&d.section(24)==selector&&d.get(selector,"k23")=="1")
+ for i..80: src.push(f"\"part{i}.name\".v=2\n")
+ limited=false
+ _=toml.parse(src.as_str(),src.len,128) !limit {limited=true} !badtoml {assert(false)}
+ assert(limited)

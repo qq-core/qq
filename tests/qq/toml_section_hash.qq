@@ -24,5 +24,6 @@ test "TOML index keeps empty literal dotted and array-table sections distinct":
  for i..20: src.push(f"k{i} = {i}\n")
  src.push("[[array]]\nk0 = 99\n")
  d=toml.parse(src.as_str())?
- assert(d.get("","k0")==none&&d.get("literal.section","k0")=="0")
+ assert(d.get("","k0")==none&&d.get("\"\"","k0")=="0")
+ assert(d.get("literal.section","k0")==none&&d.get("\"literal.section\"","k0")=="0")
  assert(d.get("array","k0")=="0"&&d.get(name.as_str(),"k19")=="19")

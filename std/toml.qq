@@ -26,17 +26,18 @@ Doc.line(i uint) uint: items[i].line
 Doc.val_kind(i uint) ValKind: items[i].val_kind
 /// Returns the one-based UTF-8 byte column of the value's first character, or 0 for a table header.
 Doc.val_col(i uint) uint: items[i].val_col
-/// Borrows the dot-joined section name, empty for root keys.
+/// Borrows the dotted section selector, empty for root keys. `a.b` selects two segments and `"a.b"` selects one literal segment.
+/// Empty segments and segments starting with a double quote or containing a dot use TOML basic-string quoting.
 Doc.section(i uint) str { it=&items[i]; item_str(self,it.sec_off,it.sec_len) }
 /// Borrows the key of item `i`, empty for table headers.
 Doc.key(i uint) str { it=&items[i]; item_str(self,it.key_off,it.key_len) }
 /// Borrows the value of item `i`, with strings decoded and other values kept as text.
 Doc.val(i uint) str { it=&items[i]; item_str(self,it.val_off,it.val_len) }
 
-/// First matching key in a dot-joined section (empty for root). String values are already unquoted.
+/// First matching key in a section selector as returned by `section`. String values are already unquoted.
 Doc.get(sec,k str) ?str: _lookup<str>(sec,k)
 
-/// Returns the first matching item index for `val_kind`, `val`, `line` and `val_col`. Use `""` for the root section.
+/// First matching item index for a section selector as returned by `section`. The empty selector addresses the root.
 Doc.find(sec,k str) ?uint: _lookup<uint>(sec,k)
 
 Doc._lookup<T>(sec,k str) ?T:
@@ -183,12 +184,16 @@ _Keys._add(ps str,off,parent,kind uint) ?uint uses alloc:
   r=_merge_key(k,kind); if r==0: return none elif r==1: return id else: break
  parts.push(_Key{=parent off len=seg.len =kind}); ids.set(h,parts.len); parts.len
 
-_Keys._read(s str,p *uint,pool *str.Buf,parent,kind uint) ?uint uses alloc:
- id=parent; n=s.len
+_Keys._read(s str,p *uint,pool *str.Buf,parent,kind uint,selector ?*ti.Selector=none) ?uint uses alloc:
+ id=parent; n=s.len; start=pool.len
  while true:
   i=*p; if i>=n: return none
   off=pool.len; c=s[i]
-  if c=='"'||c=='\'' { _=_read_str(s,p,pool,_COPY)?; i=*p }
+  if c=='"'||c=='\'':
+   _=_read_str(s,p,pool,_COPY)?; i=*p
+   if sel=selector:
+    _skip_hws(s,&i)
+    if kind!=TK_KV||(i<n&&s[i]=='.'): sel.part(pool.as_str(),start,off)
   elif (_CH[c as uint]&2)!=0 { st=i; i++; while i<n&&(_CH[s[i] as uint]&2)!=0: i++; pool.push(s[st..i]) }
   else: return none
   while i<n&&(s[i]==' '||s[i]=='\t'): i++
@@ -267,7 +272,7 @@ struct _UnboundedItems:
 struct _BoundedItems: marker bool
 _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtoml|limit uses alloc:
  pos=0; ln=1; line_start=0; cur_so=0; cur_sl=0; section=0; sn=src.len
- joined=str.buf_new(); plim=if sn<=0x1fff_ffff_ffff_f000: sn*4+4096 else: sn
+ joined=str.buf_new(); selector=ti.selector(); plim=if sn<=0x1fff_ffff_ffff_f000: sn*4+4096 else: sn
  kest=sn>>5; kest min=4096; kest min=max_items
  keys=_keys(kest)
  while true:
@@ -282,18 +287,23 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
   if src[pos]=='[':
    pos++; arr=pos<sn&&src[pos]=='['; if arr: pos++
    _skip_hws(src,&pos); kind=if arr: TK_ARRAY_TABLE else: TK_TABLE
-   section=keys._read(src,&pos,pool,0,kind) else fail badtoml
+   section=keys._read(src,&pos,pool,0,kind,&selector) else fail badtoml
    if pos>=sn||src[pos]!=']': fail badtoml
    pos++; if arr { if pos>=sn||src[pos]!=']': fail badtoml; pos++ }
    cur_so=start; cur_sl=pool.len-start
-   items.push(Item{=kind sec_off=start sec_len=cur_sl line=start_ln has_sec=true})
+   if selector.active(): cur_so,cur_sl=selector.finish(pool,&joined,0,0,pool.len,0,plim) else fail limit
+   items.push(Item{=kind sec_off=cur_so sec_len=cur_sl line=start_ln has_sec=true})
   else:
-   id=keys._read(src,&pos,pool,section,TK_KV) else fail badtoml
+   id=keys._read(src,&pos,pool,section,TK_KV,&selector) else fail badtoml
    if pos>=sn||src[pos]!='=': fail badtoml
    pos++; _skip_hws(src,&pos); if pos>=sn: fail badtoml
    vc=src[pos]; k=*keys._ref(id-1); iso=cur_so; isl=cur_sl
    if k.parent!=section:
-    if section==0 { iso=start; isl=k.off-start-1 }
+    if selector.active():
+     parent=keys._ref(k.parent-1)
+     iso,isl=selector.finish(pool,&joined,cur_so,cur_sl,k.off-1,parent.joined,plim) else fail limit
+     parent.joined=iso
+    elif section==0 { iso=start; isl=k.off-start-1 }
     else:
      parent=keys._ref(k.parent-1); iso=parent.joined; isl=cur_sl+(k.off-start)
      if iso==0:
@@ -423,12 +433,6 @@ test "toml manifest, lockfile, arrays, inline tables, and errors":
  wantu byte[11] = [0x41,0xc3,0xa9,0xe2,0x98,0x83,0xf0,0x9f,0x98,0x80,0x00]
  assert((du.get("","u") ?? "")==wantu[0..11] as str&&(du.get("","k") ?? "")=="ok")
  assert(_is_bad("k = \"\\uD800\"")&&_is_bad("k = \"\\uDFFF\"")&&_is_bad("k = \"\\U00110000\"")&&_is_bad("k = \"\\u12\"")&&_is_bad("k = \"\\u00GG\"")&&_is_bad("k = \"\\U0001F60\""))
- de=parse("name = \"root\"\n\"a.b\" = \"q\"\na.b = \"d\"\n[\"\"]\nname = \"spoof\"\n")?
- assert((de.get("","name") ?? "")=="root"&&(de.get("","a.b") ?? "")=="q"&&(de.get("a","b") ?? "")=="d")
- de2=parse("[\"\"]\nk = \"v\"\n")?; if _=de2.get("","k") { assert(false) }
- da=parse("[[pkg]]\nname = \"a\"\n[[pkg]]\nname = \"b\"\n")?; assert(da.len()==4)
- assert(_is_bad("k = 1\nk = 2\n")&&_is_bad("k = 1\n\"k\" = 2\n")&&_is_bad("a.b = 1\n[a]\nb = 2\n")&&_is_bad("a = 1\na.b = 2\n"))
- assert(_is_bad("[a]\nk = 1\nk = 2\n")&&_is_bad("[[p]]\nk = 1\nk = 2\n")&&_is_bad("[a]\nx = 1\n[a]\ny = 2\n"))
  assert(_is_bad("k = [\"\\x41\"]\n")&&_is_bad("k = [\"\\uD800\"]\n")&&_is_bad("k = { a = \"\\q\" }\n"))
  assert(_is_bad("k = { a = \"\\U00110000\" }"))
  assert(_is_bad("k = 1\r")&&_is_bad("k = 1\rname = 2\n")&&_is_bad("k = \"a\x7fb\"\n")&&_is_bad("k = 'a\x7fb'\n")&&_is_bad("# bad\x7f\nk = 1\n"))
@@ -437,14 +441,8 @@ test "toml manifest, lockfile, arrays, inline tables, and errors":
  parse_inline_table("{ a = 1, \"a\" = 2 }",&ik,&ip) !badtoml: it_bad=true
  assert(it_bad&&ik.len==0&&ip.as_str()=="keep")
 
-test "toml key scopes, scalars, utf8, and adversarial hardening":
- assert(_is_bad("x=1\n[x]")&&_is_bad("[x]\n[[x]]")&&_is_bad("[[x]]\n[x]")&&_is_bad("x=[]\n[[x]]"))
- assert(_is_bad("x.y=1\n[x]\nz=2")&&_is_bad("[x.y]\n[[x]]")&&_is_bad("x=1\n[x.y]"))
+test "toml scalars, UTF-8, and input validation":
  assert(_is_bad("x='\xff'")&&_is_bad("#\xff"))
- d=parse("[[x]]\n[x.y]\na=1\n[[x]]\n[x.y]\na=2")?; assert(d.len()==6&&d.val(2)=="1"&&d.val(5)=="2")
- e=parse("[a.b]\nc=1\n[a]\nx.y=2\nx.z=3\n[a.x.sub]\nv=4")?
- assert((e.get("a.b","c") ?? "")=="1"&&(e.get("a.x","y") ?? "")=="2"&&(e.get("a.x","z") ?? "")=="3")
- f=parse("['a.b']\nk=1\n[a . b]\nk=2")?; assert(f.len()==4&&f.val(1)=="1"&&f.val(3)=="2")
  // Valid scalars: i64 bounds, underscores, radix ints, floats, inf/nan, RFC 3339 date/time.
  ds=parse("a=9223372036854775807\nb=-9223372036854775808\nc=1_000_000\nd=0xdead_beef\ne=0o755\nf=0b1010_0101\ng=3.14_15\nh=-1.5e-10\ni=+inf\nj=nan\nk=2026-12-20\nl=2026-12-20 07:28:27+02:00\nm=07:28:27.5\nn=[2026-12-20 07:28:27Z,0]\no=0x7fffffffffffffff\n")?
  assert((ds.get("","a") ?? "")=="9223372036854775807"&&(ds.get("","b") ?? "")=="-9223372036854775808"&&(ds.get("","l") ?? "")=="2026-12-20 07:28:27+02:00"&&(ds.get("","o") ?? "")=="0x7fffffffffffffff")

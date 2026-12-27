@@ -1,7 +1,46 @@
-/// Internal TOML document lookup hashing and section-span cache.
+/// Internal TOML section selectors and document lookup hashing.
 import std/map
 import std/str
 import std/vec
+
+// Plain segments already have an unambiguous spelling. Preserve their bytes.
+_needs_quoting(s str) bool:
+ if s.len==0||s[0]=='"': return true
+ for c in s: if c=='.': return true
+ false
+
+_quote_segment(out *str.Buf,s str) uses alloc:
+ digits="0123456789abcdef"; start=0; out.push_byte('"')
+ for i,c in s:
+  if c>=32&&!(c in '"','\\',0x7f): continue
+  out.push(s[start..i]); start=i+1
+  if c in '"','\\' {out.push_byte('\\');out.push_byte(c)}
+  else {out.push("\\u00");out.push_byte(digits[c>>4]);out.push_byte(digits[c&15])}
+ out.push(s[start..]); out.push_byte('"')
+
+pkg struct Selector: buf str.Buf,next uint
+pkg selector() Selector: Selector{buf=str.buf_new()}
+pkg Selector.active() bool: buf.len>0
+
+// Borrow flat runs from the original pool until a segment needs a different spelling.
+pkg Selector.part(ps str,start,off uint) uses alloc:
+ seg=ps[off..]; if !_needs_quoting(seg): return
+ at=if buf.len==0: start else: next
+ buf.push(ps[at..off]);_quote_segment(&buf,seg);next=ps.len
+
+pkg Selector.finish(pool,tmp *str.Buf,off,len,end,cached,limit uint) ?(uint,uint) uses alloc:
+ size=buf.len+(end-next)+(if len>0: len+1 else: 0); at=cached
+ if at==0:
+  buf.push(pool.as_str()[next..end])
+  at=_append_selector(pool,tmp,off,len,buf.as_str(),limit)?
+ buf.clear();(at,size)
+
+_append_selector(pool,tmp *str.Buf,off,len uint,tail str,limit uint) ?uint uses alloc:
+ at=pool.len; if at>limit||tail.len>limit-at: return none
+ if len==0 {pool.push(tail);return at}
+ if len>=limit-at-tail.len: return none
+ ps=pool.as_str(); tmp.clear();tmp.push(ps[off..off+len]);tmp.push_byte('.');tmp.push(tail)
+ pool.push(tmp.as_str()); at
 
 pkg hash(seed uint,sec,key str) uint:
  h=map.siphash13(seed,seed^0x646f_7261_6e64_6f6d,sec)
