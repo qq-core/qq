@@ -154,31 +154,30 @@ read_digits8(s str,i uint) ?uint:
  none
 /// Parses an unsigned decimal integer without allocation. Allows `_` separators and checks overflow.
 parse_u64(s str) uint!badint:
- n=s.len; n>0 else badint
+ n=s.len;n>0 else badint
  trust:
-  p=s.ptr; a=0; b=0; c=0
-  if n>20: return str_int.parse_slow(p,n)?
+  p=s.ptr
   if n<4:
-   a=(p[0]-'0') as uint; b=(p[(n-1)>>1]-'0') as uint; c=(p[n-1]-'0') as uint
-   if a>9||b>9||c>9:
-    a=='_'-'0'||b=='_'-'0'||c=='_'-'0' else badint
-    return str_int.parse_slow(p,n)?
-   return (if n==3: a*100 else: 0)+(if n>1: b*10 else: 0)+c
-  if n<=8:
+   a=(p[0] as uint)-'0';if n==1 {a<=9 else badint;return a}
+   b=(p[1] as uint)-'0';c=(p[n-1] as uint)-'0'
+   if a<=9&&b<=9&&c<=9 {a=a*10+b;return if n==2: a else: a*10+c}
+   p[0]=='_'||p[1]=='_'||p[n-1]=='_' else badint
+  elif n<=8:
    // Overlapping digits occupy identical lanes and leading lanes stay zero.
-   a=((str_int.read4(p,0)^0x3030_3030)<<((8-n)*8))|((str_int.read4(p,n-4)^0x3030_3030)<<32)
-   if str_int.nondigits(a)!=0: return str_int.parse_slow(p,n)?
-   return str_int.swar8(a)
-  a=_u64_le(p,0)^str_int.EIGHT_ZEROS; b=_u64_le(p,n-8)^str_int.EIGHT_ZEROS
-  if n<=16:
-   a<<=(16-n)*8
-   if str_int.nondigits(a)|str_int.nondigits(b)!=0: return str_int.parse_slow(p,n)?
-   return str_int.swar8(a)*str_int.SCALE8+str_int.swar8(b)
-  c=_u64_le(p,n-16)^str_int.EIGHT_ZEROS; a<<=(24-n)*8
-  if str_int.nondigits(a)|str_int.nondigits(c)|str_int.nondigits(b)!=0: return str_int.parse_slow(p,n)?
-  a=str_int.groups(a)>>48; b=str_int.swar8(c)*str_int.SCALE8+str_int.swar8(b)
-  a<str_int.LIMIT16||(a==str_int.LIMIT16&&b<=str_int.REM16) else badint
-  a*str_int.SCALE16+b
+   a=str_int.read4(p,0)^0x3030_3030;a<<=(8-n)*8;a|=(str_int.read4(p,n-4)^0x3030_3030)<<32
+   if str_int.nondigits(a)==0: return str_int.swar8(a)
+  elif n<=20:
+   a=_u64_le(p,0)^str_int.EIGHT_ZEROS;b=_u64_le(p,n-8)^str_int.EIGHT_ZEROS
+   if n<=16:
+    a<<=(16-n)*8
+    if str_int.nondigits(a)|str_int.nondigits(b)==0: return str_int.swar8(a)*str_int.SCALE8+str_int.swar8(b)
+   else:
+    c=_u64_le(p,n-16)^str_int.EIGHT_ZEROS;a<<=(24-n)*8
+    if str_int.nondigits(a)|str_int.nondigits(c)|str_int.nondigits(b)==0:
+     a=str_int.groups(a)>>48;b=str_int.swar8(c)*str_int.SCALE8+str_int.swar8(b)
+     a<str_int.LIMIT16||(a==str_int.LIMIT16&&b<=str_int.REM16) else badint
+     return a*str_int.SCALE16+b
+  str_int.parse_slow(p,n)?
 _signed(u uint,neg bool) int!badint:
  u<=_I64_MAX_U+(neg as uint) else badint
  (if neg: 0-u else: u) as int
@@ -188,19 +187,20 @@ parse_i64(s str) int!badint:
  _signed(u,neg)?
 /// Parses a strict unsigned decimal integer (digits `0-9` only, rejecting `_`, `+`, whitespace, and overflow).
 parse_u64_strict(s str) uint!badint:
- n=s.len; n>0 else badint
- v=(s[0]-'0') as uint; v<=9 else badint
- if n==1: return v
- i=1; top=0
+ n=s.len;n>0 else badint;if n<8:
+  v=(s[0] as uint)-'0';v<=9 else badint;if n==1: return v
+  for i in 1..n {d=(s[i] as uint)-'0';d<=9 else badint;v=v*10+d}
+  return v
+ top=0;i=0
  // Only zero padding and a single 0 or 1 can precede the low 19 digits, which always fit.
  if n>19:
-  while i<n-19 { v==0 else badint; v=(s[i]-'0') as uint; i++ }
-  v<=1 else badint; top=v; v=0
- while i<n:
-  d=(s[i]-'0') as uint; d<=9 else badint
-  v=v*10+d; i++
+  while i<n-20 {s[i]=='0' else badint;i++}
+  top=(s[i] as uint)-'0';top<=1 else badint;i++
+ d=str_scan.u64_at(s,i)^str_int.EIGHT_ZEROS;str_int.nondigits(d)==0 else badint;v=str_int.swar8(d);i+=8
+ if n-i>=8 {d=str_scan.u64_at(s,i)^str_int.EIGHT_ZEROS;str_int.nondigits(d)==0 else badint;v=v*str_int.SCALE8+str_int.swar8(d);i+=8}
+ while i<n {d=(s[i] as uint)-'0';d<=9 else badint;v=v*10+d;i++}
  if top==0: return v
- v<=str_int.REM19 else badint; v+str_int.SCALE19
+ v<=str_int.REM19 else badint;v+str_int.SCALE19
 /// Parses a strict signed decimal integer (optional leading `-` + digits `0-9` only, rejecting `_`, `+`, whitespace, and overflow).
 parse_i64_strict(s str) int!badint:
  s.len>0 else badint; neg=s[0]=='-'; u=parse_u64_strict(s[(neg as uint)..])?
