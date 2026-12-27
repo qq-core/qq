@@ -1,0 +1,168 @@
+/// Scalar optional payload and tag accesses on RISC-V.
+import ast.*;import tys.*;import rv_common.*
+
+// A pointer to a packed field can hide its displacement from later uses.
+pkg opt_frame_off(g *RGen,eid uint) uint:
+ ei=g.sm.einfo[eid]
+ if ei.rk==RK_WITH_FIELD&&ei.r3==0:
+  return g.loc_off[ei.r1] - g.sm.sfields[g.sm.structs[ei.r4].f_s+ei.r2].off
+ rv_inline_copy.frame_off(g,eid)
+
+_native_call(g *RGen,ex Expr) bool:
+ ci=g.sm.einfo[ex.a]
+ if ci.rk in RK_FN,RK_METHOD,RK_IFACE_CALL: return true
+ if ci.rk in RK_BUILTIN,RK_EXTERN,RK_ENUM_VAL||ci.ty>=g.sm.tys.len: return false
+ g.sm.tys[ci.ty].kind in K_FNPTR,K_CLOSURE
+
+// These expressions supply their own word-aligned result slot when dst is zero.
+pkg opt_value_off(g *RGen,eid uint) uint:
+ ex=g.sm.ctx.exprs[eid]
+ if ex.kind in EK_NONE,EK_IF,EK_MATCH,EK_TRUST||(ex.kind==EK_INDEX&&ex.flag): return 0
+ if ex.kind==EK_CALL&&_native_call(g,ex): return 0
+ opt_frame_off(g,eid)
+
+_val_width(g *RGen,ty uint) uint:
+ if is_pair(g,ty)||(!g.a.rv64&&is_ptr_like(g.sm,ty)): return 4
+ g.sm.ty_size(ty)
+
+_aligned(off,width uint) bool: off!=NO&&(off & (width - 1))==0
+
+_unaligned_branch(g *RGen,base,width uint) uint uses alloc:
+ mask=if base==T2: T3 else: T2
+ g.a.andi(mask,base,(width - 1) as int)
+ g.a.b_fwd(BR_NE,mask,ZERO)
+
+pkg ld_opt_addr(g *RGen,addr,ty,off uint) uses alloc:
+ width=_val_width(g,ty)
+ if width <=1||_aligned(off,width) {ld_val_addr(g,addr,ty);return}
+ done=NO
+ if off==NO:
+  slow=_unaligned_branch(g,addr,width)
+  ld_val_addr(g,addr,ty)
+  done=g.a.j_fwd();g.a.patch_j_here(slow)
+ base=if addr in A0,A1: T4 else: addr
+ if base!=addr: g.a.mv(base,addr)
+ _ld_bytes(g,A0,base,0,width)
+ if is_pair(g,ty): _ld_bytes(g,A1,base,4,4)
+ elif g.sm.is_signed(ty): norm_reg(g,A0,ty)
+ if done!=NO: g.a.patch_j_here(done)
+
+pkg st_opt_val_fp(g *RGen,off,ty uint) uses alloc:
+ width=_val_width(g,ty)
+ if width <=1||_aligned(off,width) {st_val_fp(g,off,ty);return}
+ if off <=2048 {g.used_fp=true;_st_val_bytes(g,FP,0 - (off as int),ty,width)}
+ else {fp_addr(g,T0,off);_st_val_bytes(g,T0,0,ty,width)}
+
+pkg st_opt_val_addr(g *RGen,base,ty,off uint) uses alloc:
+ width=_val_width(g,ty)
+ if width <=1||_aligned(off,width) {st_val_addr(g,base,ty);return}
+ done=NO
+ if off==NO:
+  slow=_unaligned_branch(g,base,width)
+  st_val_addr(g,base,ty)
+  done=g.a.j_fwd();g.a.patch_j_here(slow)
+ _st_val_bytes(g,base,0,ty,width)
+ if done!=NO: g.a.patch_j_here(done)
+
+pkg st_opt_tag(g *RGen,base,rs,isz,off uint) uses alloc:
+ if !g.a.rv64||(isz & 7)!=0 {g.a.store_sz(rs,base,isz as int,1);return}
+ if _aligned(off,8) {g.a.store_sz(rs,base,isz as int,8);return}
+ done=NO
+ if off==NO:
+  slow=_unaligned_branch(g,base,8)
+  g.a.store_sz(rs,base,isz as int,8)
+  done=g.a.j_fwd();g.a.patch_j_here(slow)
+ if isz <=2040: _st_tag_bytes(g,base,rs,isz)
+ else {g.a.add_imm(T6,base,isz as int);_st_tag_bytes(g,T6,rs,0)}
+ if done!=NO: g.a.patch_j_here(done)
+
+pkg bind_opt_cond(g *RGen,ct,lid,vt,cslot,eid uint) uses alloc:
+ if g.sm.is_opt(ct)&&is_scalar(g.sm,vt):
+  off=opt_value_off(g,eid);width=_val_width(g,vt)
+  if width>1&&!_aligned(off,width):
+   ld_w_fp(g,T0,cslot);ld_opt_addr(g,T0,vt,off);st_loc(g,lid,vt);return
+ bind_cond(g,ct,lid,vt,cslot)
+
+// Match the 8-byte payload and its second word for the tag and padding.
+_st_opt_pair(g *RGen,base,off uint) uses alloc:
+ g.a.li(T1,1)
+ if _aligned(off,8) {g.a.sd(A0,base,0);g.a.sd(T1,base,8);return}
+ done=NO
+ if off==NO:
+  slow=_unaligned_branch(g,base,8)
+  g.a.sd(A0,base,0);g.a.sd(T1,base,8)
+  done=g.a.j_fwd();g.a.patch_j_here(slow)
+ _st_bytes(g,base,A0,0,8)
+ _st_tag_bytes(g,base,T1,8)
+ if done!=NO: g.a.patch_j_here(done)
+
+// An RV64 scalar optional can use two word stores into its return slot.
+// Let the call allocate its usual aligned result before copying to a packed field.
+pkg emit_opt_call(g *RGen,eid uint,ex Expr,dst uint) uses alloc mem:
+ ty=g.sm.einfo[eid].ty
+ if (dst&7)==0||!g.sm.is_opt(ty) {rv64_call.emit_call(g,eid,ex,dst);return}
+ inn=g.sm.unwrap_opt(ty)
+ if !is_scalar(g.sm,inn)||g.sm.ty_size(inn)!=8||!_native_call(g,ex) {
+  rv64_call.emit_call(g,eid,ex,dst);return
+ }
+ rv64_call.emit_call(g,eid,ex,0)
+ fp_addr(g,T0,dst)
+ failed=NO
+ if g.sm.einfo[eid].fallible {g.a.slli(T2,A1,32);failed=g.a.b_fwd(BR_NE,T2,ZERO)}
+ rv_inline_copy.emit(&g.a,T0,A0,16,dst)
+ if failed!=NO: g.a.patch_j_here(failed)
+ g.a.mv(A0,T0)
+
+// A known frame address stays valid while evaluating the right-hand side.
+pkg try_opt_frame_set(g *RGen,st Stmt,ty uint) bool uses alloc mem:
+ if !g.is_raw||!g.sm.is_opt(ty)||g.sm.ty_size(ty)>inline_bytes(g): return false
+ off=opt_frame_off(g,st.a)
+ if off==0||off>2048: return false
+ al=g.sm.ty_align(ty)
+ if al>1&&(off & (al-1))==0: return false
+ tmp=alloc_tmp_ty(g,ty)
+ if g.a.rv64: rv64_expr.emit_coerce(g,st.c,ty,tmp) else: rv32_expr.emit_coerce(g,st.c,ty,tmp)
+ emit_copy_fp(g,off,tmp,g.sm.ty_size(ty))
+ true
+
+_st_tag_bytes(g *RGen,base,tag,off uint) uses alloc:
+ g.a.sb(tag,base,off as int)
+ for i in 1..8: g.a.sb(ZERO,base,(off+i) as int)
+
+pkg emit_opt_assign(g *RGen,st Stmt,ty,slot uint) uses alloc mem:
+ inn=g.sm.unwrap_opt(ty);isz=g.sm.ty_size(inn)
+ ld_w_fp(g,T0,slot);g.a.load_sz(A0,T0,isz as int,1,false)
+ done=g.a.b_fwd(BR_NE,A0,ZERO)
+ sc=is_scalar(g.sm,inn);tmp=if sc: 0 else: alloc_tmp_ty(g,inn)
+ if g.a.rv64: rv64_expr.emit_coerce(g,st.c,inn,tmp) else: rv32_expr.emit_coerce(g,st.c,inn,tmp)
+ ld_w_fp(g,T0,slot);off=opt_frame_off(g,st.a)
+ if g.a.rv64&&sc&&isz==8: _st_opt_pair(g,T0,off)
+ else:
+  if sc: st_opt_val_addr(g,T0,inn,off)
+  else {fp_addr(g,T1,tmp);emit_copy(g,T0,T1,isz)}
+  ld_w_fp(g,T0,slot);g.a.li(A0,1);st_opt_tag(g,T0,A0,isz,off)
+ g.a.patch_j_here(done)
+
+_ld_bytes(g *RGen,rd,base,off,n uint) uses alloc:
+ tmp=if base==T3: T2 else: T3
+ g.a.lbu(rd,base,off as int)
+ for i in 1..n:
+  g.a.lbu(tmp,base,(off+i) as int)
+  g.a.slli(tmp,tmp,i * 8);g.a.or_(rd,rd,tmp)
+
+_st_val_bytes(g *RGen,base uint,off int,ty,width uint) uses alloc:
+ if is_pair(g,ty) {
+  _st_bytes(g,base,A0,off,4,A1);_st_bytes(g,base,A1,off+4,4)
+ } elif !g.a.rv64&&is_ptr_like(g.sm,ty) {
+  _st_bytes(g,base,A0,off,4);_st_bytes(g,base,ZERO,off+4,4)
+ } else: _st_bytes(g,base,A0,off,width)
+
+_st_bytes(g *RGen,base,src uint,off int,n uint,keep uint=NO) uses alloc:
+ tmp=if T5!=base&&T5!=src&&T5!=keep: T5
+ elif T4!=base&&T4!=src&&T4!=keep: T4
+ elif T3!=base&&T3!=src&&T3!=keep: T3
+ else: T2
+ g.a.sb(src,base,off)
+ for i in 1..n:
+  if src!=ZERO: g.a.srli(tmp,src,i * 8)
+  g.a.sb(if src==ZERO: ZERO else: tmp,base,off+(i as int))

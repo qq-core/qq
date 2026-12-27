@@ -36,11 +36,13 @@ pkg _pair_frame_off(g *RGen,eid,depth uint) uint:
   return base-off
  NO
 
+pkg frame_off(g *RGen,eid uint) uint: _pair_frame_off(g,eid,0)
+
 pkg can_store_pair(g *RGen,eid,ty uint) bool:
  if g.sm.tys[ty].kind!=tys.K_STRUCT||g.sm.ty_size(ty)!=16: return false
  if !g.is_raw: return true
  if g.sm.ty_align(ty)<8: return false
- off=_pair_frame_off(g,eid,0)
+ off=frame_off(g,eid)
  off!=NO&&(off&7)==0
 
 // An aggregate store must allow overlap even below the normal inline threshold.
