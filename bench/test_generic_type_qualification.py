@@ -77,8 +77,8 @@ def check(work, compilers):
     expect('import variants\nf(x *variants.Variant<uint>) uint: 0\n')
     expect('import left\nf(x *Boxed<Missing>) uint: 0\n', ('E102', 'E102'),
            messages=("unknown type 'Missing'", hint('Boxed', 'left')))
-    expect('import left\nmain() uint:\n x Boxed<uint> = {value: 1}\n 0\n', ('E102',), (3, 2, hint('Boxed', 'left')))
-    forward = 'import left\nmain() uint: probe()\nprobe():\n x Boxed<uint> = {value: 1}\n x.value\n'
+    expect('import left\nmain() uint:\n x Boxed<uint> = .{value: 1}\n 0\n', ('E102',), (3, 2, hint('Boxed', 'left')))
+    forward = 'import left\nmain() uint: probe()\nprobe():\n x Boxed<uint> = .{value: 1}\n x.value\n'
     expect(forward, ('E116', 'E102'), messages=(
         "function 'main' must return a value on all paths (add a final value or return one explicitly)",
         hint('Boxed', 'left'),

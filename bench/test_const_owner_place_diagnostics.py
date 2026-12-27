@@ -63,7 +63,7 @@ _inspect(entries const []Entry) uint:
 
 main() uint uses io alloc:
     xs = vec.new<Entry>()
-    it Entry = {key: str.buf_from("hi")}
+    it Entry = .{key: str.buf_from("hi")}
     xs.push(it)
     io.println(f"{_inspect(xs.as_const_slice())}")
     0
@@ -101,7 +101,7 @@ struct Dep:
 
 main() uint uses io alloc:
     deps = vec.new<Dep>()
-    deps.push({name: str.buf_from("http")})
+    deps.push(.{name: str.buf_from("http")})
     dname = deps.ref(0).name
     io.println(dname)
     0
