@@ -2,7 +2,7 @@
 
 Compression reads files in 65,535-byte chunks and writes one gzip member with a rolling 32 KiB history. The level defaults to 6 and accepts 1, 6 or 9. The app rejects an output path that resolves to the input path and publishes through an atomic sibling file.
 
-Compress with `qq run bench/apps/gzip/main.qq -- INPUT OUTPUT.gz [LEVEL]`. Extract with `qq run bench/apps/gzip/main.qq -- -d INPUT.gz OUTPUT [MAX_BYTES]`. Extraction buffers the compressed input and decoded output in memory, and publishes only after successful decoding. The optional byte limit bounds decoded output. Verify a stream without writing it with `qq run bench/apps/gzip/main.qq -- -t INPUT|- [MAX_BYTES]`.
+Compress with `qq run bench/apps/gzip/main.qq -- INPUT OUTPUT.gz [LEVEL]`. Extract with `qq run bench/apps/gzip/main.qq -- -d INPUT.gz OUTPUT [MAX_BYTES]`. Extraction reads concatenated members and streams the decoded bytes to a temporary file. It publishes the file after all members pass verification. The optional byte limit applies to the total decoded output. Verify a stream without writing it with `qq run bench/apps/gzip/main.qq -- -t INPUT|- [MAX_BYTES]`.
 
 ## Check and measure
 
