@@ -447,6 +447,7 @@ try_sret_opt_guard(g *AGen, fid uint) uint uses alloc mem:
  sz = sm.ty_size(f.ret); if sz == 0 || sz > 128: return 0
  lst = sm.ctx.stmts[sm.ctx.ids[f.body_s + f.body_n - 1]]; wst = sm.ctx.stmts[sm.ctx.ids[f.body_s + f.body_n - 2]]
  if !((lst.kind == SK_EXPR || lst.kind == SK_RETURN) && lst.a != NO && sm.ctx.exprs[lst.a].kind == EK_NONE) || wst.kind != SK_WHILE || wst.flag: return 0
+ if !g.release&&wst.f > 0: return 0
  s_lid = NO; s_off = 0; blid uint[2]; breg uint[2]; boff uint[2]; nb = 0
  for k..(f.body_n - 2):
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]

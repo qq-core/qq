@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that a loop invariant can transfer to the enclosing loop."""
+"""Check when loop invariants run and where their control transfers go."""
 
 import argparse
 from pathlib import Path
@@ -37,6 +37,24 @@ BREAKS = """main() int:
 """
 
 
+SRET_INVARIANT = """struct Record {marker uint}
+struct Result {code, lo, hi uint}
+
+Record.find(lo,hi uint, checks *uint) ?Result:
+ while lo<hi inv (if lo==hi {*checks+=1;true} else {true}):
+  return Result{code=self.marker lo hi}
+ none
+
+main() int:
+ item=Record{marker=19}
+ checks=0
+ missed=item.find(4,4,&checks)
+ if missed!=none: return 90
+ if hit=item.find(3,4,&checks): return (hit.code+hit.lo+hit.hi+checks) as int
+ 99
+"""
+
+
 def expect(command, code):
     result = subprocess.run(command, capture_output=True, text=True, timeout=30)
     if result.returncode != code:
@@ -55,6 +73,8 @@ def main():
         source.write_text(PROGRAM, encoding="utf-8")
         breaks = root / "breaks.qq"
         breaks.write_text(BREAKS, encoding="utf-8")
+        optional = root / "optional.qq"
+        optional.write_text(SRET_INVARIANT, encoding="utf-8")
         for flags, expected, expected_breaks in (([], 7, 44), (["--release"], 66, 103)):
             for target in ("interp", "native"):
                 expect([qqc, "run", "-t", target, *flags, source], expected)
@@ -63,12 +83,15 @@ def main():
                 if runner is None:
                     continue
                 image = root / (target + (".exe" if target.endswith("windows") else ""))
-                for fixture, result in ((source, expected), (breaks, expected_breaks)):
+                fixtures = [(source, expected), (breaks, expected_breaks)]
+                if target.startswith("aarch64"):
+                    fixtures.append((optional, 26 if flags else 27))
+                for fixture, result in fixtures:
                     expect([qq, "build", "-t", target, "--verify-output", *flags, "-o", image, fixture], 0)
                     expect([*runner, image], result)
             if shutil.which("node"):
                 expect([qq, "run", "-t", "wasm32", *flags, source], expected)
-    print("Loop invariant transfers agree across available targets in dev and release")
+    print("Loop invariant behavior agrees across available targets in dev and release")
 
 
 if __name__ == "__main__":
