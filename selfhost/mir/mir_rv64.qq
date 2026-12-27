@@ -35,11 +35,48 @@ Emit.unless(op,x,y uint) uint uses alloc:
  f3,sw=rv_int.cmp_br_f3(op,false,false)
  a.b_fwd(f3,if sw: y else: x,if sw: x else: y)
 
+Emit.imm_ok(op,n uint,branch bool) bool:
+ if op==INDEX: return n<2048
+ if branch: return n==0
+ if op in ast.BO_SHL,ast.BO_SHR: return true
+ if op==ast.BO_MUL: return popcnt(n)==1
+ if op==ast.BO_SUB: return fits12((0-n) as int)
+ if op in ast.BO_GT,ast.BO_LE: return n!=~0&&fits12((n+1) as int)
+ fits12(n as int)
+
+Emit.unless_imm(op,x,n uint) uint uses alloc:
+ if op!=INDEX: return unless(op,x,ZERO)
+ r=limit()
+ if n==0: return if_zero(r)
+ a.li(T1,n);a.b_fwd(BR_GEU,T1,r)
+Emit.imm(op,dst,x,n uint) uint uses alloc:
+ v=n as int
+ match op:
+  INDEX {r=data();a.lbu(dst,r,n as int)}
+  ast.BO_SHL: a.slli(dst,x,n)
+  ast.BO_SHR: a.srli(dst,x,n)
+  ast.BO_ADD: a.addi(dst,x,v)
+  ast.BO_SUB: a.addi(dst,x,(0-n) as int)
+  ast.BO_MUL: a.slli(dst,x,ctz(n))
+  ast.BO_AND: a.andi(dst,x,v)
+  ast.BO_OR: a.ori(dst,x,v)
+  ast.BO_XOR: a.xori(dst,x,v)
+  ast.BO_EQ,ast.BO_NE:
+   if n!=0 {a.xori(dst,x,v);x=dst}
+   if op==ast.BO_EQ: a.seqz(dst,x)
+   else: a.snez(dst,x)
+  _:
+   if op in ast.BO_GT,ast.BO_LE: v=(n+1) as int
+   a.sltiu(dst,x,v)
+   if op in ast.BO_GT,ast.BO_GE: a.xori(dst,dst,1)
+ dst
+
 Emit.bits(dst,x,n uint,low bool) uses alloc:
  if !low: a.srli(dst,x,n)
  elif n<12: a.andi(dst,x,((1<<n)-1) as int)
  else {a.slli(dst,x,64-n);a.srli(dst,dst,64-n)}
 
+Emit.fuse(dst,x,y,add uint,k ?uint,sub bool) bool: false
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
  if op==ast.BO_EQ {a.xor_(dst,x,y);a.seqz(dst,dst)}
  elif op==ast.BO_NE {a.xor_(dst,x,y);a.snez(dst,dst)}
@@ -49,9 +86,24 @@ Emit.binary_op(op,dst,x,y uint) uint uses alloc:
 Emit.view(x uint) uses alloc:
  if entry.active: base=x
  else {base=T0;a.slli(T0,x,4);a.add(T0,A2,T0)}
-Emit.length(dst uint) uses alloc: a.ld(dst,base,8)
-Emit.outside(y uint) uint uses alloc {length(T2);a.b_fwd(BR_GEU,y,T2)}
-Emit.index_byte(dst,y uint) uses alloc {a.ld(T0,base,0);a.add(T0,T0,y);a.lbu(dst,T0,0)}
+Emit.length(dst uint) uses alloc:
+ if entry.ready {a.mv(dst,entry.bound);return}
+ a.ld(dst,base,8)
+ if entry.data: a.ld(base,base,0)
+Emit.limit() uint uses alloc:
+ r=if entry.pair: entry.bound else: T2
+ if !entry.ready: a.ld(r,base,8)
+ r
+Emit.outside(y uint) uint uses alloc:
+ r=limit();a.b_fwd(BR_GEU,y,r)
+Emit.data() uint uses alloc:
+ if entry.pair:
+  if !entry.ready {a.ld(entry.ptr,base,0);entry.ready=true}
+  return entry.ptr
+ if entry.data: return base
+ a.ld(T0,base,0);T0
+Emit.index_byte(dst,y uint) uses alloc:
+ r=data();a.add(T0,r,y);a.lbu(dst,T0,0)
 
 Emit.start(regs,slots,count uint) bool uses alloc:
  // The positive restore must fit in a signed 12-bit immediate.
@@ -65,7 +117,7 @@ Emit.argument(i,ty,dst uint) uint uses alloc:
  if ty==BIT {a.sltiu(T1,dst,2);return if_zero(T1)}
  if ty==TEXT: return a.b_fwd(BR_GEU,dst,A3)
  ABSENT
-Emit.begin_body() {}
+Emit.begin_body() uses alloc: mir_abi.begin(self)
 Emit.output(x uint) uses alloc:
  if entry.active: a.mv(A0,x)
  else: a.sd(x,A0,0)
@@ -81,8 +133,24 @@ Emit.finish(regs uint) bool uses alloc:
 Emit.assembly(out *str.Buf) uses alloc: mir_native.words(out,a.words[..])
 
 _new() Emit uses alloc: Emit{a=asm_new(true,128)}
+_abi() mir_abi.Target: mir_abi.Target{A0,(255<<A0)|(15<<T3),2048,12}
+
 // Append a checked leaf and its runtime fixups only on success.
 typed<G>(g *G,fid uint,regs uint=12) bool uses alloc:
- if !g.a.rv64||regs>12: return false
- mir_abi.leaf(g,fid,regs,Emit{a=Asm{rv64=true short_br=true}},A0,(255<<A0)|(15<<T3),2048)
+ if !g.a.rv64: return false
+ mir_abi.leaf(g,fid,regs,Emit{a=Asm{rv64=true short_br=true}},_abi())
+
+// Vector arithmetic, vector memory and the three high multiplies
+// have no equivalent in the scalar emitter.
+Emit.scalar(words const []word) bool:
+ for ins in words:
+  w=ins as uint
+  if (w&127) in 0x07,0x27,0x57: return false
+  if (w&0xfe00007f)==0x02000033&&((w>>12)&7) in 1,2,3: return false
+ true
+
+select<G>(g *G,fid uint,body mir_abi.Body) bool uses alloc:
+ if !g.a.rv64||g.err.len!=0: return false
+ return mir_abi.select(g,fid,Emit{a=Asm{rv64=true short_br=true}},_abi(),body,FX_FN,FX_TRAP)
+
 main() int uses io alloc mem: mir_native.driver<Emit>(8,_new)

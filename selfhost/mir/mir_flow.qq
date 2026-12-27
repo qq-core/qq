@@ -1,23 +1,45 @@
 /// All scalar consumers use the same verified plan. Each arm executes its
 /// own parallel copy schedule before transferring control to the target.
-import ast;import mir_ir.*;import mir_alloc.*;import mir_source;import mir_opt;import mir_locations
-import mir_lower;import mir_owner;import tys;import mir_entry
+import ast;import test_hooks;import mir_ir.*;import mir_alloc.*;import mir_source;import mir_opt;import mir_locations
+import mir_lower;import mir_owner;import tys;import mir_entry;import mir_coalesce
 import std/vec;import std/fs;import std/io;import std/os;import std/str
 
-// Only labels change. Instruction, tail and parallel copy indices stay
-// attached to the original blocks throughout emission.
-pkg struct Layout: ids,ranks Vec<uint>
-Layout.close() uses alloc {ids.close();ranks.close()}
+// Only labels change. Last uses, tails and parallel copies stay
+// attached to the original instructions throughout emission.
+pkg struct Layout: ids,ranks,last Vec<uint>
+Layout.close() uses alloc {ids.close();ranks.close();last.close()}
 pkg Layout.id(pos uint) uint: if ids.len==0: pos else: ids[pos]
 pkg Layout.rank(bi uint) uint: if ranks.len==0: bi else: ranks[bi]
+
+// Replay permits extra moves that do not supply an edge argument.
+// Preserve their source too. Otherwise an elided literal or spill can
+// leave a later copy reading an unwritten location.
+_copy_uses(m const *Mir,p const *Plan,last *Vec<uint>) uses alloc:
+ if p.moves.len==0&&(p.slots==0||p.regs==0): return
+ use at=vec.filled<uint>(p.regs+p.slots+1,ABSENT)
+ for bi,b in m.blocks:
+  for id in b.first..b.end:
+   s=p.steps[id]
+   if s.save!=ABSENT:
+    last[at[s.dst]] max=id
+    at[s.save]=at[s.dst]
+   at[s.dst]=id
+  t=p.tails[bi]
+  for arm..edges(b.term):
+   r=if arm==0: t.yes else: t.no
+   for i in r.first..r.end:
+    id=at[p.moves[i].src]
+    if id>=b.first&&id<b.end: last[id]=b.end
 
 // An iterative reverse postorder puts the false arm on the fallthrough
 // path and avoids mistaking forward joins for loop headers. A complemented
 // block ID on the stack marks the end of its visit.
-_layout(m const *Mir) Layout uses alloc:
+_layout(m const *Mir,p const *Plan) Layout uses alloc:
  n=m.blocks.len
- if n<3: return Layout{}
- layout=Layout{ids=vec.zeros<uint>(n) ranks=vec.filled<uint>(n,ABSENT)}
+ layout=Layout{last=last_uses(m)}
+ _copy_uses(m,p,&layout.last)
+ if n<3: return layout
+ layout.ids=vec.zeros<uint>(n);layout.ranks=vec.filled<uint>(n,ABSENT)
  use stack=vec.with_cap<uint>(n)
  stack.push(0)
  pos=n
@@ -42,7 +64,7 @@ _route<T>(g *T,p const *Plan,r Route,target,next uint) uses alloc:
 // A final comparison needs no Boolean destination when its only use
 // is the branch. Preserve it if either arm forwards the value, including
 // an identity transfer for which the allocation plan emits no move.
-_test(m const *Mir,p const *Plan,b Block,tail Tail) bool:
+pkg direct_test(m const *Mir,p const *Plan,b Block,tail Tail) bool:
  t=b.term
  if t.kind!=BRANCH||t.value+1!=b.end||!ast.is_cmp(m.code[t.value].op): return false
  for i in t.yes.first..t.no.first+t.no.count:
@@ -58,13 +80,53 @@ plan(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan) uses alloc:
  use m=mir_lower.lower(sm,fid,mir_owner.Shape{}) else return none
  mir_opt.optimize_and_allocate(&m,regs)
 
-// Keep each original parameter slot and field offset alongside its
-// optimized entry. Both scalar and record arguments retain their order.
-plan_entry(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan,Vec<mir_entry.Argument>) uses alloc:
- m,args=mir_lower.lower_entry(sm,fid) else return none
- o,p=mir_opt.optimize_and_allocate(&m,regs) else return none
- if o.blocks[0].params!=args.len: return none
- (o,p,args)
+// Limit the entry expansion before allocating a graph. Each projected
+// field adds one local, including at every control-flow join.
+eligible(sm const *tys.Sema,fid uint,limit uint=128) bool:
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.decl==0||f.is_test||f.body_n==0||test_hooks.is_thread(&f): return false
+ if !(f.ret in tys.T_U64,tys.T_BOOL)||f.nlocals>limit: return false
+ n=f.nlocals
+ for i..f.par_n:
+  t=sm.tys[sm.fparams[f.par_s+i].ty]
+  if t.kind==tys.K_STRUCT:
+   n+=sm.structs[t.a].f_n
+   if n>limit: return false
+ true
+
+// Lowering emits the first block of each loop before its back edges.
+has_loop(m const *Mir) bool:
+ for i,b in m.blocks:
+  for j..edges(b.term):
+   if edge_at(b.term,j).target<=i: return true
+ false
+
+// A call may hide a vector loop or a reciprocal multiply. Keep those
+// bodies even if the inlined scalar code would occupy fewer bytes.
+inline_ok(m const *Mir,loop ?bool=none) bool:
+ indexed=false
+ for v in m.code:
+  if v.op==INDEX: indexed=true
+  elif (v.op in ast.BO_DIV,ast.BO_REM)&&m.code[v.y].op==LIT: return false
+ if !indexed: return true
+ if cyclic=loop: return !cyclic
+ !has_loop(m)
+
+// Keep each surviving field paired with its original ABI slot and
+// byte offset while removing unused parameters from the typed entry.
+plan_entry(sm const *tys.Sema,fid,regs uint,locations bool=false,
+ elid ?const *Vec<bool>=none) ?(Mir,Plan,Vec<mir_entry.Argument>) uses alloc:
+ if e=elid: if e.len!=0: locations=true
+ m,args=mir_lower.lower_entry(sm,fid,locations) else return none
+ o,p,live=mir_opt.optimize_entry_and_allocate(&m,regs,args) else return none
+ // A smaller body can still put a proved check back inside a loop.
+ // Keep the original body until MIR proves that check independently.
+ if e=elid:
+  for t in o.traps:
+   id=t.node>>1
+   if (t.node&1)==0&&id<e.len&&e[id]&&o.code[t.inst].proof==CHECKED: return none
+ (o,p,live)
 
 // Translate the checked scalar failure to its runtime trap.
 trap_code(status uint) uint:
@@ -77,13 +139,51 @@ _arguments<T>(g *T,m const *Mir,p const *Plan,stack bool) uses alloc:
   dst=p.steps[i].dst
   if (dst>=p.regs)==stack: g.argument(i,m.code[i].ty,dst)
 
+// The last result may still be in a scratch register or on the Wasm
+// operand stack. Consume it first when the operation permits either order.
+pkg inputs(op uint,s Step,held uint) Step:
+ if held==s.y&&(op in ast.BO_ADD,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR,ast.BO_EQ,ast.BO_NE):
+  t=s.x;s.x=s.y;s.y=t
+ s
+
+// A single adjacent use can read its right operand as an immediate.
+// Keep the literal if it reaches an edge, both inputs or a later use.
+pkg right_literal<T>(g *T,m const *Mir,p const *Plan,order const *Layout,id uint,branch bool) ?uint:
+ v=m.code[id]
+ if v.op!=LIT||order.last[id]!=id+1: return none
+ w=m.code[id+1]
+ if w.op!=INDEX&&(!binary(w.op)||can_trap(w.op)): return none
+ if w.y!=id||w.x==id||p.steps[id+1].save!=ABSENT: return none
+ if g.imm_ok(w.op,v.x,branch): return v.x
+ none
+
+// Let a target consume a single-use product with the following sum.
+// The sum must not save an old register between the two instructions.
+_product<T>(g *T,id uint,op Inst,s,t Step,k ?uint) bool uses alloc:
+ if t.save!=ABSENT||op.x==op.y: return false
+ sub=op.op==ast.BO_SUB
+ if op.op!=ast.BO_ADD&&!sub: return false
+ if op.y==id: return g.product(t.dst,s,t.x,k,sub)
+ if !sub&&op.x==id: return g.product(t.dst,s,t.y,k,false)
+ false
+
 // Replay the allocation before any caller starts writing target code.
 emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  if !mir_locations.valid(m,p): return false
+ _emit(g,m,p)
+
+// Entry homes have already been bound. Coalescing keeps them fixed and
+// checks the plan before and after any changes to the parallel copies.
+emit_entry<T>(g *T,m const *Mir,p *Plan,home uint=ABSENT) bool uses alloc:
+ if p.moves.len==0: return emit(g,m,p)
+ if !mir_coalesce.coalesce(m,p,0,home): return false
+ _emit(g,m,p)
+
+_emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  for i..m.blocks[0].params:
   ty=m.code[i].ty
   if !(ty in NUM,BIT,TEXT): return false
- use order=_layout(m)
+ use order=_layout(m,p)
  if !g.start(m,p,&order): return false
  if p.slots!=0: _arguments(g,m,p,true)
  if p.regs!=0: _arguments(g,m,p,false)
@@ -91,19 +191,36 @@ emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  for pos..m.blocks.len:
   bi=order.id(pos);b=m.blocks[bi]
   g.block(pos)
-  tail=p.tails[bi];direct=_test(m,p,b,tail)
+  tail=p.tails[bi];direct=direct_test(m,p,b,tail)
+  // Track the last use of the previous emitted result. An inline
+  // literal leaves that result pending until its consumer runs.
+  literal ?uint=none;last=ABSENT;skip=false
   for id in b.first+b.params..b.end:
+   if skip {skip=false;continue}
    s=p.steps[id]
    if s.save!=ABSENT: g.move(s.dst,s.save)
    if direct&&id+1==b.end: break
-   if !g.step(m.code[id],s): return false
+   v=m.code[id]
+   if v.op==LIT&&id+1<b.end:
+    if n=right_literal(g,m,p,&order,id,direct&&id+2==b.end) {literal=n;continue}
+   if v.op==ast.BO_MUL&&id+1<b.end&&order.last[id]==id+1:
+    if _product(g,id,m.code[id+1],s,p.steps[id+1],literal):
+     literal=none;last=order.last[id+1];skip=true;continue
+   if !g.step(id,v,s,literal,id==last): return false
+   literal=none;last=order.last[id]
   t=b.term
   if t.kind==RET: g.result(tail.value)
   elif t.kind==JUMP: _route(g,p,tail.yes,order.rank(t.yes.target),pos+1)
   else:
-   mark=if direct: g.compare(m.code[t.value].op,p.steps[t.value]) else: g.condition(tail.value)
-   _route(g,p,tail.yes,order.rank(t.yes.target),ABSENT)
-   if !g.otherwise(mark): return false
+   // With no true-edge copies the target can take a single branch.
+   yes=order.rank(t.yes.target)
+   target=if tail.yes.first==tail.yes.end: yes else: ABSENT
+   mark=0
+   if direct: mark=g.compare(m.code[t.value].op,p.steps[t.value],target,literal,t.value==last)
+   else: mark=g.condition(tail.value,target)
+   if mark!=ABSENT:
+    _route(g,p,tail.yes,yes,ABSENT)
+    if !g.otherwise(mark): return false
    _route(g,p,tail.no,order.rank(t.no.target),pos+1)
  g.finish()
 

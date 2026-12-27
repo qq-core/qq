@@ -1,13 +1,44 @@
 /// Emit a checked scalar plan as leaf functions. Each encoder supplies
 /// register operations, branch fixups and a bounded ABI frame. All targets
 /// process the same edge moves and return the first failing check.
-import ast;import mir_ir.*;import mir_flow;import mir_alloc.*;import std/str;import std/vec
+import bk_util;import mir_ir.*;import mir_flow;import mir_alloc.*;import std/str;import std/vec
 
-struct Patch: off,label uint
+// With one entry view, every TEXT parameter is a copy of that value.
+// Unpack only when the entry reads its length once into a distinct
+// home and no later read needs a check. Edge moves then carry the data
+// pointer in place of the descriptor, including across spills.
+struct View: input,reads uint,unpack,checked,checked_entry bool
+view(m const *Mir,p const *Plan) ?View:
+ input=ABSENT
+ for i..m.blocks[0].params:
+  if m.code[i].ty!=TEXT: continue
+  if input!=ABSENT: return none
+  input=i
+ if input==ABSENT: return none
+ info=View{=input}
+ length=false
+ for i in m.blocks[0].params..m.code.len:
+  v=m.code[i]
+  if v.ty==TEXT&&v.op!=PARAM: return none
+  if v.op==LENGTH:
+   s=p.steps[i]
+   once=!length&&i<m.blocks[0].end&&v.x==input&&info.reads==0
+   info.unpack=once&&s.x<p.regs&&s.x!=s.dst
+   length=true
+  elif v.op==INDEX:
+   if v.proof==CHECKED:
+    info.checked=true;info.unpack=false
+    if !length&&info.reads==0&&i<m.blocks[0].end: info.checked_entry=true
+   info.reads++
+ if info.reads==0: return none
+ info
+
+struct Patch: off,label,inst uint
 struct Function<T>:
  cpu T
  regs,blocks,cycle,next,used,held uint
  external bool
+ loop Loop
  fix,traps Vec<Patch>
  labels Vec<uint>
 Function<T>.close() uses alloc {cpu.close();fix.close();traps.close();labels.close()}
@@ -23,15 +54,15 @@ Function<T>.write(loc,r uint) uses alloc:
 
 // Keep a spilled result in the first scratch register until the next
 // instruction. A left operand can read it directly. Only omit the store
-// if this instruction replaces its slot or returns the value.
+// at its final read, on return or when replacing its slot.
 Function<T>.flush() uses alloc:
  if held==ABSENT: return
  write(held,cpu.tmp(0))
  held=ABSENT
 
-Function<T>.left(src,dst uint=ABSENT) uint uses alloc:
+Function<T>.left(src,dst uint=ABSENT,dead bool=false) uint uses alloc:
  reuse=src==held
- if reuse&&src==dst: held=ABSENT
+ if reuse&&(src==dst||dead): held=ABSENT
  else: flush()
  r=cpu.tmp(0)
  if reuse: r else: read(src,r)
@@ -50,32 +81,56 @@ Function<T>.move(src,dst uint) uses alloc:
  x=read(src,reg)
  if dst>=regs||x!=reg: write(dst,x)
 
-Function<T>.exit(off,code uint) uses alloc:
+Function<T>.exit(off,code uint,inst uint=ABSENT) uses alloc:
  // Production targets bind these branches to their own trap handlers.
- if external {traps.push(Patch{=off label=code});return}
+ if external {traps.push(Patch{=off label=code =inst});return}
  used|=1<<code
  fix.push(Patch{=off label=blocks+code})
 
 Function<T>.jump(target,next uint) uses alloc:
  flush()
  if target==next: return
+ if next==loop.body:
+  // On zero iterations join the false edge before its copies.
+  off=compare(loop.op,loop.step,ABSENT,loop.literal,false)
+  fix.push(Patch{=off label=blocks+LOOP_EXIT})
+  return
  off=cpu.jump()
  fix.push(Patch{=off label=target})
 
-Function<T>.step(v Inst,s Step) bool uses alloc:
+Function<T>.imm_ok(op,n uint,branch bool) bool: cpu.imm_ok(op,n,branch)
+Function<T>.product(dst uint,s Step,add uint,k ?uint,sub bool) bool uses alloc:
+ if s.x>=regs||add>=regs: return false
+ y=ABSENT
+ if k==none:
+  if s.y>=regs: return false
+  y=cpu.reg(s.y)
+ flush()
+ r=if dst<regs: cpu.reg(dst) else: cpu.tmp(0)
+ if !cpu.fuse(r,cpu.reg(s.x),y,cpu.reg(add),k,sub): return false
+ if dst>=regs: held=dst
+ true
+
+Function<T>.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
  dst=if s.dst<regs: cpu.reg(s.dst) else: cpu.tmp(0)
  if v.op==LIT:
   flush();cpu.literal(dst,v.x)
+ elif n=literal:
+  x=left(s.x,s.dst,dead)
+  if v.op==INDEX:
+   cpu.view(x)
+   if v.proof==CHECKED:
+    off=cpu.unless_imm(INDEX,x,n);exit(off,BOUNDS,inst)
+  dst=cpu.imm(v.op,dst,x,n)
+  if dst==ABSENT: return false
  else:
-  // A commutative operation can also consume a held right operand.
-  if held==s.y&&(v.op in ast.BO_ADD,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR,ast.BO_EQ,ast.BO_NE):
-   t=s.x;s.x=s.y;s.y=t
-  x=left(s.x,s.dst)
+  s=mir_flow.inputs(v.op,s,held)
+  x=left(s.x,s.dst,dead)
   if immediate(v.op): cpu.bits(dst,x,v.y,v.op==LOW_BITS)
   elif binary(v.op):
    y=if s.x==s.y: x else: read(s.y,cpu.tmp(1))
    if can_trap(v.op)&&v.proof==CHECKED:
-    off=cpu.if_zero(y);exit(off,DIV_ZERO)
+    off=cpu.if_zero(y);exit(off,DIV_ZERO,inst)
    dst=cpu.binary_op(v.op,dst,x,y)
    if dst==ABSENT: return false
   elif v.op in LENGTH,INDEX:
@@ -84,17 +139,56 @@ Function<T>.step(v Inst,s Step) bool uses alloc:
    else:
     y=read(s.y,cpu.tmp(1))
     if v.proof==CHECKED:
-     off=cpu.outside(y);exit(off,BOUNDS)
+     off=cpu.outside(y);exit(off,BOUNDS,inst)
     cpu.index_byte(dst,y)
   else: return false
  if s.dst>=regs&&dst==cpu.tmp(0): held=s.dst
  else: write(s.dst,dst)
  true
 
-Function<T>.start(m const *Mir,p const *Plan,order const *mir_flow.Layout) bool uses alloc:
+// Put a terminal loop body immediately before its comparison. Entry
+// checks the same predicate after its copies. The latch falls through
+// to the original comparison and the exit falls through to cleanup.
+// A native function has status labels DONE through BAD.
+LOOP_EXIT=BAD+1
+struct Loop: body,exit,op uint,step Step,literal ?uint
+
+Function<T>.arrange(m const *Mir,p const *Plan,order *mir_flow.Layout) Loop:
+ n=m.blocks.len
+ // Keep the complete layout within a short RV64 branch. Allow up to
+ // 16 words per scalar step including spills, edge code and trap stubs.
+ if n<4||m.code.len+p.moves.len+n>=64: return Loop{}
+ end=m.blocks[order.id(n-1)].term
+ if end.kind!=JUMP: return Loop{}
+ bi=end.yes.target
+ h=order.rank(bi)
+ if h==0||h+2>=n: return Loop{}
+ pre=m.blocks[order.id(h-1)].term
+ if pre.kind!=JUMP||pre.yes.target!=bi: return Loop{}
+ b=m.blocks[bi];t=b.term;tail=p.tails[bi]
+ if !mir_flow.direct_test(m,p,b,tail)||order.rank(t.no.target)!=h+1: return Loop{}
+ if tail.yes.first!=tail.yes.end: return Loop{}
+ s=p.steps[t.value]
+ if s.save!=ABSENT||s.x>=p.regs: return Loop{}
+ first=b.first+b.params
+ literal ?uint=none
+ if t.value==first:
+  if s.y>=p.regs: return Loop{}
+ else:
+  if t.value!=first+1||p.steps[first].save!=ABSENT: return Loop{}
+  k=mir_flow.right_literal(self,m,p,order,first,true) else return Loop{}
+  literal=k
+ body=order.rank(t.yes.target)
+ if body<=h+1||m.blocks[order.id(body-1)].term.kind!=RET: return Loop{}
+ for i in h..n: order.ranks[order.ids[i]]=if i<body: i+(n-body) else: h+(i-body)
+ for i,pos in order.ranks: order.ids[pos]=i
+ Loop{body=h exit=order.rank(t.no.target) op=m.code[t.value].op step=s =literal}
+
+Function<T>.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
  regs=p.regs;blocks=m.blocks.len;cycle=p.regs+p.slots;held=ABSENT
  if !cpu.start(regs,p.slots,m.blocks[0].params): return false
- labels.reset_zeros(blocks+4)
+ loop=arrange(m,p,order)
+ labels.reset_zeros(blocks+LOOP_EXIT+(loop.body!=0) as uint)
  true
 
 Function<T>.argument(i,ty,dst uint) uses alloc:
@@ -112,10 +206,24 @@ Function<T>.result(src uint) uses alloc:
  held=ABSENT;cpu.output(x)
  // Status zero is the first exit. A final return falls through to it.
  used|=1<<DONE;jump(blocks+DONE,next)
-Function<T>.compare(op uint,s Step) uint uses alloc:
- x=left(s.x);y=if s.x==s.y: x else: read(s.y,cpu.tmp(1))
- cpu.unless(op,x,y)
-Function<T>.condition(src uint) uint uses alloc:
+Function<T>.compare(op uint,s Step,target uint,literal ?uint,dead bool) uint uses alloc:
+ if target!=ABSENT: op=bk_util.inv_cmp(op)
+ off=0
+ if n=literal:
+  x=left(s.x,ABSENT,dead);off=cpu.unless_imm(op,x,n)
+ else:
+  // Either operand can still occupy the first scratch register.
+  // Read it first, retaining the comparison's original order.
+  flip=s.y==held&&s.x!=s.y
+  if flip {r=s.x;s.x=s.y;s.y=r}
+  x=left(s.x,ABSENT,dead)
+  y=if s.x==s.y: x else: read(s.y,cpu.tmp(1))
+  off=if flip: cpu.unless(op,y,x) else: cpu.unless(op,x,y)
+ if target==ABSENT: return off
+ if next==loop.exit&&target==loop.body {at=cpu.pos();labels[blocks+LOOP_EXIT]=at}
+ fix.push(Patch{=off label=target})
+ ABSENT
+Function<T>.condition(src,target uint) uint uses alloc:
  x=left(src);cpu.if_zero(x)
 Function<T>.otherwise(off uint) bool:
  here=cpu.pos();cpu.patch(off,here)

@@ -29,6 +29,7 @@ Emit.patch(off,target uint) bool:
  elif d< -262144||d>=262144: return false
  elif w==encode_b_cond(u&15,0): a.words[off]=encode_b_cond(u&15,d)
  elif w==encode_cbz(u&31,0): a.words[off]=encode_cbz(u&31,d)
+ elif w==encode_cbnz(u&31,0): a.words[off]=encode_cbnz(u&31,d)
  else: return false
  true
 
@@ -36,9 +37,55 @@ Emit.compare(op,x,y uint) uint uses alloc:
  a.cmp(x,y);a64_scalar.int_cc(op,false)
 Emit.unless(op,x,y uint) uint uses alloc {cc=compare(op,x,y);when(cc^1)}
 
+Emit.imm_ok(op,n uint,branch bool) bool:
+ if op==INDEX: return n<4096
+ if ast.is_cmp(op): return encode_add_sub_imm(n)!=ast.NO
+ if op in ast.BO_ADD,ast.BO_SUB: return encode_add_sub_imm(n)!=ast.NO||encode_add_sub_imm(0-n)!=ast.NO
+ if op in ast.BO_AND,ast.BO_OR,ast.BO_XOR: return encode_logical_imm(n)!=ast.NO
+ if op==ast.BO_MUL: return popcnt(n)==1||popcnt(n-1)==1
+ op in ast.BO_SHL,ast.BO_SHR
+
+Emit.cmp_constant(op,x,n uint) uint uses alloc:
+ a.alu_imm(0xf1000000,31,x,encode_add_sub_imm(n))
+ a64_scalar.int_cc(op,false)
+Emit.unless_imm(op,x,n uint) uint uses alloc:
+ if op==INDEX:
+  r=limit()
+  if n==0: return if_zero(r)
+  a.cmp_imm(r,n);return when(CC_LS)
+ if n==0:
+  if op in ast.BO_NE,ast.BO_GT: return if_zero(x)
+  if op in ast.BO_EQ,ast.BO_LE {at=a.pos();a.cbnz(x,0);return at}
+ cc=cmp_constant(op,x,n);when(cc^1)
+
+Emit.imm(op,dst,x,n uint) uint uses alloc:
+ if op==INDEX {r=data();a.ldr_uoff(dst,r,1,n)}
+ elif ast.is_cmp(op) {cc=cmp_constant(op,x,n);a.cset(dst,cc)}
+ elif op in ast.BO_ADD,ast.BO_SUB:
+  sub=op==ast.BO_SUB
+  if encode_add_sub_imm(n)==ast.NO {n=0-n;sub=!sub}
+  a.add_sub_const(dst,x,n,TMP,sub)
+ elif op in ast.BO_AND,ast.BO_OR,ast.BO_XOR:
+  base=if op==ast.BO_AND: 0x92000000 elif op==ast.BO_OR: 0xb2000000 else: 0xd2000000
+  a.log_imm(base,dst,x,encode_logical_imm(n))
+ elif op==ast.BO_SHL: a.lsl_imm(dst,x,n)
+ elif op==ast.BO_SHR: a.lsr_imm(dst,x,n)
+ elif popcnt(n)==1: a.lsl_imm(dst,x,ctz(n))
+ else: a.add_lsl(dst,x,x,ctz(n-1))
+ dst
+
 Emit.bits(dst,x,n uint,low bool) uses alloc:
  if low: a.and_imm(dst,x,1,0,n-1)
  else: a.lsr_imm(dst,x,n)
+
+Emit.fuse(dst,x,y,add uint,k ?uint,sub bool) bool uses alloc:
+ if n=k:
+  if popcnt(n)!=1: return false
+  if sub: a.sub_lsl(dst,add,x,ctz(n))
+  else: a.add_lsl(dst,add,x,ctz(n))
+ elif sub: a.msub(dst,x,y,add)
+ else: a.madd(dst,x,y,add)
+ true
 
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
  if ast.is_cmp(op):
@@ -58,9 +105,27 @@ Emit.binary_op(op,dst,x,y uint) uint uses alloc:
 Emit.view(x uint) uses alloc:
  if entry.active: base=x
  else {base=TMP;a.add_lsl(TMP,VIEWS,x,4)}
-Emit.length(dst uint) uses alloc: a.ldr_uoff(dst,base,8,8)
-Emit.outside(y uint) uint uses alloc {r=aux();length(r);a.cmp(y,r);when(CC_HS)}
-Emit.index_byte(dst,y uint) uses alloc {a.ldr_uoff(TMP,base,8,0);a.ldr_reg(dst,TMP,y,1)}
+Emit.length(dst uint) uses alloc:
+ if entry.ready: a.mov_reg(dst,entry.bound)
+ elif entry.data: a.ldp_off(base,dst,base,0)
+ else: a.ldr_uoff(dst,base,8,8)
+Emit.limit() uint uses alloc:
+ // Load the descriptor together. Only the byte load follows the check.
+ r=aux()
+ if entry.pair:
+  r=entry.bound
+  if !entry.ready {a.ldp_off(entry.ptr,r,base,0);entry.ready=true}
+ else {a.ldp_off(TMP,r,base,0);base=ABSENT}
+ r
+Emit.outside(y uint) uint uses alloc:
+ r=limit();a.cmp(y,r);when(CC_HS)
+Emit.data() uint uses alloc:
+ if entry.ready: return entry.ptr
+ if entry.data: return base
+ if base!=ABSENT: a.ldr_uoff(TMP,base,8,0)
+ TMP
+Emit.index_byte(dst,y uint) uses alloc:
+ r=data();a.ldr_reg(dst,r,y,1)
 
 Emit.start(regs,slots,count uint) bool uses alloc:
  if regs>(if entry.active: 15 else: 12)||slots>480||count>4096: return false
@@ -73,7 +138,7 @@ Emit.argument(i,ty,dst uint) uint uses alloc:
  if ty==BIT {a.cmp_imm(dst,1);return when(CC_HI)}
  if ty==TEXT {a.cmp(dst,COUNT);return when(CC_HS)}
  ABSENT
-Emit.begin_body() {}
+Emit.begin_body() uses alloc: mir_abi.begin(self)
 Emit.output(x uint) uses alloc:
  if entry.active: a.mov_reg(X0,x)
  else: a.str_uoff(x,X0,8,0)
@@ -81,16 +146,32 @@ Emit.status(code uint) uses alloc:
  if !entry.active: a.movz(X0,code,0)
 Emit.field(dst,src,width,off uint) uses alloc: a.ldr_uoff(dst,src,width,off)
 Emit.trap(code uint) uses alloc:
- a.movz(X0,code,0)
- i=a.reserve();a.add_fix(FX_TRAP,i,0,0,false)
+ if code<256 {a.movz(X0,code,0);code=0}
+ i=a.reserve();a.add_fix(FX_TRAP,i,code,0,false)
 Emit.finish(regs uint) bool uses alloc:
  if frame!=0: a.add_imm(SP,SP,frame)
  a.ret();!a.overflow
 Emit.assembly(out *str.Buf) uses alloc: mir_native.words(out,a.words[..])
 
 _new() Emit uses alloc: Emit{a=asm_with_cap(128)}
+_abi() mir_abi.Target: mir_abi.Target{X0,(1<<X15)-1,32768,15}
+
 // Append a checked leaf and its runtime fixups only on success.
 typed<G>(g *G,fid uint,regs uint=15) bool uses alloc:
- if regs>15: return false
- mir_abi.leaf(g,fid,regs,Emit{},X0,(1<<X15)-1,32768)
+ mir_abi.leaf(g,fid,regs,Emit{},_abi())
+
+// Preserve SIMD code and high multiplies used by reciprocal division.
+Emit.scalar(words const []word) bool:
+ for ins in words:
+  w=ins as uint
+  if (w&0x0c000000)==0x0c000000||(w&0xff60fc00)==0x9b407c00: return false
+ true
+
+select<G>(g *G,fid uint,body mir_abi.Body,traps uint) bool uses alloc:
+ if g.has_err||traps>g.trap_brs.len: return false
+ if !mir_abi.select(g,fid,Emit{},_abi(),body,FX_FN,FX_TRAP): return false
+ g.trap_brs.truncate(traps)
+ g.a.no_retarget=g.a.words.len
+ true
+
 main() int uses io alloc mem: mir_native.driver<Emit>(12,_new)

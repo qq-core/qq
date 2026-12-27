@@ -1,9 +1,12 @@
 /// Typed leaf entry for targets with eight register arguments, one
 /// machine word per source parameter and a 16-byte stack alignment.
+import tys;import mir_diagnostics;import trap_table;import std/map
 import ast;import mir_ir.*;import mir_entry;import mir_flow;import mir_native;import mir_alloc
 
 pkg struct Entry:
- active,retry bool
+ active,retry,data,pair,ready bool
+ ptr,bound uint
+ preload ?uint
  first uint
  args Vec<mir_entry.Argument>
  home uint[15]
@@ -14,7 +17,7 @@ pkg frame(slots uint) uint: ((slots+1)&~1)*8
 // Spill inputs are copied first. Give each remaining incoming register
 // to its last field, or directly to the plain argument. All other homes
 // come from the unused caller-saved registers, so no shuffle is needed.
-Entry.bind(m const *Mir,p const *mir_alloc.Plan,pool,limit uint) bool:
+Entry.bind(m const *Mir,p const *mir_alloc.Plan,pool,limit,budget uint) bool:
  if p.regs>home.len: return false
  for i..p.regs: home[i]=ABSENT
  i=args.len
@@ -37,7 +40,24 @@ Entry.bind(m const *Mir,p const *mir_alloc.Plan,pool,limit uint) bool:
   if pool==0: return false
   home[j]=ctz(pool)
   pool&=pool-1
+ if v=mir_native.view(m,p):
+  data=v.unpack
+  // The first check in the entry dominates later reads. For a
+  // loop whose first read is conditional, cache the descriptor
+  // after all incoming registers have been consumed instead.
+  if v.checked&&v.reads>1&&p.regs+2<=budget&&popcnt(pool)>=2:
+   if !v.checked_entry:
+    src=p.steps[v.input].dst
+    if src>=p.regs||!mir_flow.has_loop(m): return true
+    preload=home[src]
+   pair=true;ptr=ctz(pool);bound=ctz(pool&(pool-1))
  true
+
+pkg begin<T>(cpu *T) uses alloc:
+ if r=cpu.entry.preload:
+  cpu.view(r)
+  _=cpu.limit()
+  _=cpu.data()
 
 pkg argument<T>(cpu *T,i,ty,dst uint) uses alloc:
  arg=cpu.entry.args[i]
@@ -48,37 +68,94 @@ pkg argument<T>(cpu *T,i,ty,dst uint) uses alloc:
  if arg.off!=ast.NO: cpu.field(dst,src,if ty==BIT: 1 else: 8,arg.off)
  elif dst!=src: cpu.copy(dst,src)
 
-// Merge each failure kind into one local stub. Only its runtime fixup
-// needs rebasing when the completed leaf is published to the caller.
-_body<T>(g *mir_native.Function<T>,m const *Mir,p const *mir_alloc.Plan) bool uses alloc:
- if !mir_flow.emit(g,m,p): return false
- stubs=[ABSENT,ABSENT,ABSENT]
+// Share stubs only for checks with the same runtime identity. A compact
+// key also identifies the original source file and line.
+_body<T>(g *mir_native.Function<T>,sm const *tys.Sema,m const *Mir,p *mir_alloc.Plan) bool uses alloc:
+ g.cpu.entry.ready=false
+ if g.cpu.entry.retry||p.moves.len==0:
+  if !mir_flow.emit(g,m,p): return false
+ else:
+  home=ABSENT
+  for i..p.regs: if g.cpu.entry.home[i]==g.cpu.entry.first {home=i;break}
+  if !mir_flow.emit_entry(g,m,p,home): return false
+ // Keep one stub per reason inline. Repeated inlined calls can
+ // interleave several sites with the same reason.
+ keys uint[3]
+ stubs uint[3]
+ use saved=map.u64_new_fast()
  for i..g.traps.len:
   f=g.traps[i]
   code=mir_flow.trap_code(f.label)
   if code==ABSENT: return false
-  if stubs[f.label]==ABSENT:
-   stubs[f.label]=g.cpu.pos()
-   g.cpu.trap(code)
+  if g.cpu.a.bt.compact:
+   file,line=mir_diagnostics.trap_location(sm,m,f.inst) else return false
+   bare=false
+   code=trap_table.key(code,file,line,&bare)
+   if bare: return false
+  if code!=keys[f.label]:
+   if keys[f.label]!=0: saved.set(keys[f.label],stubs[f.label])
+   keys[f.label]=code
+   if at=saved.get(code): stubs[f.label]=at
+   else:
+    stubs[f.label]=g.cpu.pos()
+    g.cpu.trap(code)
   if !g.cpu.patch(f.off,stubs[f.label]): return false
  !g.cpu.a.overflow
 
-pkg leaf<G,T>(gen *G,fid,regs uint,cpu T,first,pool,limit uint) bool uses alloc:
- if !gen.release||gen.unchecked||gen.a.bt.active||gen.a.overflow: return false
- m,p,args=mir_flow.plan_entry(gen.sm,fid,regs) else return false
- cpu.entry=Entry{active=true =first =args}
+// The old body and its fixups are a suffix. Only ordinary calls and
+// checked failures can disappear when a verified scalar leaf wins.
+struct Body: start,fixes uint,calls,traps,bare bool
+
+// A direct body can request signal setup or a bare trap runtime even
+// when all its checks disappear from the verified replacement.
+mark<G>(g const *G) Body:
+ Body{start=g.a.words.len fixes=g.a.fixups.len traps=g.has_trap bare=g.a.bt.bare}
+
+pkg prior<G>(g const *G,fid uint,b Body,call,trap uint) ?Body:
+ if !g.release||g.unchecked||g.is_raw||g.a.overflow||g.a.bt.active||g.a.bt.symbols: return none
+ if b.start>=g.a.words.len||b.fixes>g.a.fixups.len||!mir_flow.eligible(g.sm,fid): return none
+ if g.sm.fns[fid].is_mono: return none
+ for i in b.fixes..g.a.fixups.len:
+  f=g.a.fixups[i]
+  if f.idx<b.start||f.idx>=g.a.words.len: return none
+  if f.kind==call: b.calls=true
+  elif f.kind!=trap: return none
+ b
+
+pkg struct Target: first,pool,limit,regs uint
+
+pkg leaf<G,T>(gen *G,fid,regs uint,cpu T,abi Target) bool uses alloc:
+ if !gen.release||gen.unchecked||gen.a.bt.active||gen.a.bt.symbols||gen.a.overflow||regs>abi.regs: return false
+ m,p,args=mir_flow.plan_entry(gen.sm,fid,regs,gen.a.bt.compact) else return false
+ abi.regs=regs
+ _emit(gen,cpu,abi,m,p,args,none)
+
+pkg select<G,T>(gen *G,fid uint,cpu T,abi Target,b Body,call,trap uint) bool uses alloc:
+ old=prior(gen,fid,b,call,trap) else return false
+ m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,gen.a.bt.compact,&gen.elid) else return false
+ _emit(gen,cpu,abi,m,p,args,old)
+
+_emit<G,T>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Argument>,old ?Body) bool uses alloc:
+ cpu.a.bt.compact=gen.a.bt.compact
+ cpu.entry=Entry{active=true first=abi.first =args}
  use g=mir_native.Function<T>{=cpu external=true}
- if !g.cpu.entry.bind(&m,&p,pool,limit): return false
- if !_body(&g,&m,&p):
+ if !g.cpu.entry.bind(&m,&p,abi.pool,abi.limit,abi.regs): return false
+ if !_body(&g,gen.sm,&m,&p):
   // Only an out-of-range short branch requests one new encoding.
   // Retain the verified plan and bindings, discard the private emission.
   if !g.cpu.entry.retry: return false
   g.cpu.a.words.clear();g.cpu.a.fixups.clear()
   g.fix.clear();g.traps.clear();g.used=0
-  if !_body(&g,&m,&p): return false
+  if !_body(&g,gen.sm,&m,&p): return false
  out=&gen.a
+ if b=old:
+  if g.cpu.a.words.len>out.words.len-b.start||b.calls&&!mir_flow.inline_ok(&m): return false
+  if !g.cpu.scalar(out.words[b.start..]): return false
+  out.words.truncate(b.start);out.fixups.truncate(b.fixes)
+  out.bt.bare=b.bare
  base=out.pos()
  out.words.extend_slice(g.cpu.a.words[..])
  for f in g.cpu.a.fixups: out.add_fix(f.kind,base+f.idx,f.a,f.b,f.tail)
+ if b=old: gen.has_trap=b.traps
  if g.traps.len!=0: gen.has_trap=true
  true

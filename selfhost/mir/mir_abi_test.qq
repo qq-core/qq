@@ -1,9 +1,10 @@
-import ast;import lex;import prs;import chk;import tys;import std/str
+import cgen;import ast;import lex;import prs;import chk;import tys;import std/str
 import mir_a64;import mir_rv64;import mir_c11;import mir_wasm
-import a64_asm as arm;import rv_common as rv
+import a64_asm as arm;import rv_common as rv;import a64_gen;import std/map
+import mir_ir;import mir_alloc;import mir_flow;import mir_abi
+import wasm_enc as w;import wasm_gen
 
-struct Native<T>: sm const *tys.Sema,a T,release,unchecked,has_trap bool
-struct Writer: sm const *tys.Sema,out str.Buf,release,unchecked,debug,trace,need_div,need_idx bool
+struct Native<T>: sm const *tys.Sema,a T,release,unchecked,has_trap,is_raw bool,err str,elid Vec<bool>
 
 _checked(ctx *ast.Ctx,src str) tys.Sema uses alloc mem io:
  ctx.files.push(ast.File{path="input.qq" =src})
@@ -13,24 +14,32 @@ _checked(ctx *ast.Ctx,src str) tys.Sema uses alloc mem io:
  assert(ctx.errs==0)
  sm
 
-// All three fields share one incoming address. At one register the
+// All three live fields share one incoming address. At one register the
 // two spill loads must precede the load that consumes that address.
 test "native record spills preserve the pointer through the last field":
- src="struct Pair: x uint, ok bool, y uint\npick(v Pair) uint: if v.ok: v.x else: v.y\n"
+ src=r"struct Pair: spare,x uint, unused,ok bool, y uint
+pick(v Pair) uint: if v.ok: v.x else: v.y
+"
  use ctx=ast.ctx_new()
  sm=_checked(&ctx,src)
- a=Native<arm.Asm>{sm=&sm release=true}
- r=Native<rv.Asm>{sm=&sm release=true a=rv.Asm{rv64=true}}
+ _fields(&sm)
+
+_fields(sm *tys.Sema) uses alloc:
+ a=Native<arm.Asm>{sm=sm release=true}
+ r=Native<rv.Asm>{sm=sm release=true a=rv.Asm{rv64=true}}
  assert(mir_a64.typed(&a,0,1)&&mir_rv64.typed(&r,0,1))
  assert(!a.has_trap&&!r.has_trap)
+ c=cgen.CGen{sm=sm out=str.buf_new() release=true}
+ assert(mir_c11.typed(&c,0,1))
+ assert(!str.contains(c.out.as_str(),"qqm_spare")&&!str.contains(c.out.as_str(),"qqm_unused"))
  aa=arm.Asm{}
  rr=rv.Asm{rv64=true}
  for i..3:
   dst=if i==2: arm.X0 else: arm.X16
   rd=if i==2: rv.A0 else: rv.T0
-  for off in [0,8,16]:
-   aa.ldr_uoff(dst,arm.X0,if off==8: 1 else: 8,off)
-   if off==8: rr.lbu(rd,rv.A0,8)
+  for off in [8,17,24]:
+   aa.ldr_uoff(dst,arm.X0,if off==17: 1 else: 8,off)
+   if off==17: rr.lbu(rd,rv.A0,17)
    else: rr.ld(rd,rv.A0,off as int)
  mask=0
  for i..3:
@@ -68,7 +77,10 @@ get(s str,i uint) uint: s[i] as uint
 "
  use ctx=ast.ctx_new()
  sm=_checked(&ctx,src)
- c=Writer{sm=&sm out=str.buf_new() release=true}
+ _runtime(&sm)
+
+_runtime(sm *tys.Sema) uses alloc:
+ c=cgen.CGen{sm=sm out=str.buf_new() release=true}
  assert(mir_c11.typed(&c,0)&&!c.need_idx&&!c.need_div)
  assert(mir_c11.typed(&c,1)&&!c.need_idx&&c.need_div)
  n=c.out.len;c.trace=true
@@ -76,10 +88,10 @@ get(s str,i uint) uint: s[i] as uint
  c.trace=false
  assert(mir_c11.typed(&c,2)&&c.need_idx&&c.need_div)
  use sec=str.buf_new()
- assert(mir_wasm.typed(&sec,&sm,1,ast.NO))
+ assert(mir_wasm.typed(&sec,sm,1,ast.NO))
  n=sec.len
- assert(!mir_wasm.typed(&sec,&sm,1,ast.NO+1)&&sec.len==n)
- assert(mir_wasm.typed(&sec,&sm,1,0)&&sec.len>2*n)
+ assert(!mir_wasm.typed(&sec,sm,1,ast.NO+1)&&sec.len==n)
+ assert(mir_wasm.typed(&sec,sm,1,0)&&sec.len>2*n)
 
 test "RV64 retries a distant trap without publishing its short branch":
  use src=str.buf_new()
@@ -99,3 +111,275 @@ test "RV64 retries a distant trap without publishing its short branch":
   else:
    assert(f.idx>=1026&&r.a.words[1]==rv.enc_b(rv.BR_NE,rv.A1,rv.ZERO,8) as word)
    assert(r.a.words[2]==rv.enc_j(rv.ZERO,((f.idx-2)*4) as int) as word)
+
+test "compact traps distinguish optimized checks at different lines":
+ src=r"pair(x,y,d uint) uint:
+ q=x/d
+ q+y%x
+get(s str,i uint) uint: s[i] as uint
+safe(x,d uint) uint: x/(d|1)
+twice(s str,i,j,k uint) uint:
+ a=get(s,i)
+ b=s[j] as uint
+ a+b+get(s,k)
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ _compact(&sm)
+
+_compact(sm *tys.Sema) uses alloc:
+ a=Native<arm.Asm>{sm=sm release=true}
+ r=Native<rv.Asm>{sm=sm release=true a=rv.Asm{rv64=true}}
+ c=cgen.CGen{sm=sm out=str.buf_new() release=true}
+ a.a.bt.compact=true;r.a.bt.compact=true;c.traps.on=true
+ a.a.nop();r.a.nop();c.out.push("prefix")
+ for fid..3:
+  assert(mir_a64.typed(&a,fid)&&mir_rv64.typed(&r,fid)&&mir_c11.typed(&c,fid))
+ assert(c.need_idx&&c.need_div&&a.has_trap&&r.has_trap)
+ assert(a.a.fixups.len==3&&r.a.fixups.len==3&&c.traps.sites.len==3)
+ for i..3:
+  code=if i==2: 5 else: 16
+  key=((i+2)<<32)|code
+  assert(a.a.fixups[i].a==key&&r.a.fixups[i].a==key)
+  t=c.traps.sites[i]
+  assert(t.code==code&&t.file==0&&t.line==i+2)
+  op=if i==0: "udiv" elif i==1: "urem" else: "idx"
+  assert(str.contains(c.out.as_str(),f"qq_{op}({i},"))
+
+ // The inlined helper contributes the same key on both sides of a
+ // different bounds site. Both branches can reach one cold stub.
+ assert(mir_a64.typed(&a,3)&&mir_rv64.typed(&r,3)&&mir_c11.typed(&c,3))
+ assert(a.a.fixups.len==5&&r.a.fixups.len==5&&c.traps.sites.len==6)
+ for i in 3..6:
+  line=if i==4: 8 else: 4
+  t=c.traps.sites[i]
+  assert(t.code==5&&t.file==0&&t.line==line)
+  assert(str.contains(c.out.as_str(),f"qq_idx({i},"))
+  if i<5:
+   key=(line<<32)|5
+   assert(a.a.fixups[i].a==key&&r.a.fixups[i].a==key)
+
+test "missing late check location discards native and C output":
+ src=r"first(x,d uint) uint: x/d
+next(s str,x,d uint) uint:
+ a=s[x] as uint
+ a/d
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ for i..sm.ctx.exprs.len:
+  if sm.ctx.exprs[i].line==4: sm.ctx.exprs[i].line=0
+ _decline(&sm)
+
+_decline(sm *tys.Sema) uses alloc:
+ a=Native<arm.Asm>{sm=sm release=true}
+ r=Native<rv.Asm>{sm=sm release=true a=rv.Asm{rv64=true}}
+ c=cgen.CGen{sm=sm out=str.buf_new() release=true}
+ a.a.bt.compact=true;r.a.bt.compact=true;c.traps.on=true
+ for pass..2:
+  na=a.a.words.len;nr=r.a.words.len;nc=c.out.len
+  assert(!mir_a64.typed(&a,1)&&!mir_rv64.typed(&r,1)&&!mir_c11.typed(&c,1))
+  assert(a.a.words.len==na&&r.a.words.len==nr&&c.out.len==nc)
+  assert(a.a.fixups.len==pass&&r.a.fixups.len==pass&&c.traps.sites.len==pass)
+  assert(!a.a.bt.bare&&!r.a.bt.bare&&!c.need_idx)
+  assert(a.has_trap==(pass!=0)&&r.has_trap==(pass!=0)&&c.need_div==(pass!=0))
+  assert(mir_a64.typed(&a,0)&&mir_rv64.typed(&r,0)&&mir_c11.typed(&c,0))
+
+test "Wasm cycles preserve a second read of the temporary":
+ use m=mir_ir.Mir{result=mir_ir.NUM}
+ _=m.start()
+ x=m.param(mir_ir.NUM);y=m.param(mir_ir.NUM)
+ z=m.add(mir_ir.Inst{op=ast.BO_ADD ty=mir_ir.NUM =x =y})
+ e=m.edge(1,[y,z])
+ m.blocks[0].term=mir_ir.Exit{kind=mir_ir.JUMP yes=e}
+ _=m.start()
+ _=m.param(mir_ir.NUM);r=m.param(mir_ir.NUM)
+ m.blocks[1].term=mir_ir.Exit{kind=mir_ir.RET value=r}
+ p=mir_alloc.allocate(&m,2) else {assert(false);return}
+ wasm=mir_wasm.Target{}
+ for pass..2:
+  use g=wasm.function(0)
+  assert(mir_flow.emit(&g,&m,&p))
+  // The standalone ABI has one memory limit and two homes. A
+  // redundant second read requires the fourth i64 local.
+  assert(g.b.as_str()[1]==3+pass)
+  if pass==0:
+   last=p.moves[p.moves.len-1]
+   assert(last.src==2)
+   p.moves.push(last);p.tails[0].yes.end++
+
+test "a folded literal still supplies redundant saves and edge copies":
+ use m=mir_ir.Mir{result=mir_ir.NUM}
+ _=m.start()
+ x=m.param(mir_ir.NUM);k=m.lit(5)
+ z=m.add(mir_ir.Inst{op=ast.BO_ADD ty=mir_ir.NUM =x y=k})
+ r=m.add(mir_ir.Inst{op=ast.BO_ADD ty=mir_ir.NUM x=z y=z})
+ e=m.edge(1,[r])
+ m.blocks[0].term=mir_ir.Exit{kind=mir_ir.JUMP yes=e}
+ _=m.start()
+ y=m.param(mir_ir.NUM)
+ m.blocks[1].term=mir_ir.Exit{kind=mir_ir.RET value=y}
+ p=mir_alloc.allocate(&m,2) else {assert(false);return}
+ p.slots=1
+ c=mir_c11.Target{}
+ for pass..3:
+  if pass==1:
+   p.moves.push(mir_alloc.Move{src=1 dst=2});p.tails[0].yes.end=1
+  elif pass==2:
+   p.steps[r]=mir_alloc.Step{dst=1 save=2};p.moves[0].dst=0
+  use g=c.function(0)
+  assert(mir_flow.emit(&g,&m,&p))
+  assert(str.contains(g.out.as_str(),"r[1]=5ULL")==(pass!=0))
+
+test "replacing a leaf restores only the previous runtime requirements":
+ src=r"safe(x,d uint) uint: x/(d|1)
+checked(x,d uint) uint: x/d
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ g=Native<rv.Asm>{sm=&sm a=rv.Asm{rv64=true} release=true}
+ g.a.nop()
+ for i..3:
+  old=mir_abi.mark(&g)
+  g.a.nop()
+  g.a.add_fix(rv.FX_TRAP,old.start,16,0,true)
+  g.has_trap=true;g.a.bt.bare=true
+  // A single word is too short. Neither the failed offer nor its
+  // private branch patches may disturb the existing function.
+  g.a.a0_off=64;g.a.a0_sz=8
+  assert(!mir_rv64.select(&g,0,old))
+  assert(g.a.a0_off==64&&g.a.a0_sz==8)
+  assert(g.a.words.len==old.start+1&&g.a.fixups.len==old.fixes+1)
+  assert(g.a.words[old.start]==rv.NOP&&g.has_trap&&g.a.bt.bare)
+  for _..24: g.a.nop()
+  assert(mir_rv64.select(&g,if i==1: 1 else: 0,old))
+  assert(g.a.words[0]==rv.NOP&&g.has_trap==(i!=0)&&!g.a.bt.bare)
+  assert(g.a.fixups.len==(i!=0) as uint)
+  if i!=0: assert(g.a.fixups[0].a==16&&g.a.fixups[0].idx>0)
+
+test "AArch64 replacement keeps earlier branches and leaves raw bodies intact":
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,"ratio(x,d uint) uint: x/d\n")
+ _arm_body(&sm)
+
+_arm_body(sm *tys.Sema) uses alloc:
+ g=a64_gen.AGen{=sm ro_map=map.str_new() release=true is_raw=true}
+ g.a.nop();g.trap_brs.push(0);g.has_trap=true
+ old=mir_abi.mark(&g)
+ for _..24: g.a.nop()
+ g.trap_brs.push(1)
+ assert(!mir_a64.select(&g,0,old,1))
+ assert(g.a.words.len==25&&g.a.fixups.len==0&&g.trap_brs.len==2)
+ g.is_raw=false
+ assert(mir_a64.select(&g,0,old,1))
+ assert(g.trap_brs.len==1&&g.trap_brs[0]==0&&g.has_trap)
+ assert(g.a.words[0]==arm.NOP&&g.a.no_retarget==g.a.words.len)
+ assert(g.a.fixups.len==1&&g.a.fixups[0].idx>0&&g.a.fixups[0].kind==arm.FX_TRAP)
+
+// Both direct bodies add the arguments in reverse order. Replacing
+// just one shortens its encoding but loses the shared implementation.
+test "Wasm preserves folded siblings when one raw body shrinks":
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,"sum(x,y uint) uint: x+y\n")
+ g=wasm_gen.WGen{sm=&sm release=true imp_trap=ast.NO}
+ use out=str.buf_new();w.put_header(&out)
+ use sec=str.buf_new()
+ w.uleb(&sec,1);w.op(&sec,0x60);w.uleb(&sec,2)
+ w.op(&sec,w.I64);w.op(&sec,w.I64);w.uleb(&sec,1);w.op(&sec,w.I64)
+ w.section(&out,w.SEC_TYPE,&sec);sec.clear()
+ w.uleb(&sec,2);w.uleb(&sec,0);w.uleb(&sec,0);w.section(&out,w.SEC_FUNC,&sec);sec.clear()
+ w.uleb(&sec,2);w.put_exp(&sec,"a",0,0);w.put_exp(&sec,"b",0,1)
+ w.section(&out,w.SEC_EXPORT,&sec);sec.clear()
+ use body=str.buf_new()
+ w.uleb(&body,0);w.lget(&body,1);w.lget(&body,0);w.op(&body,w.I64_ADD);w.op(&body,w.RET);w.op(&body,w.END)
+ w.uleb(&sec,2);w.put_body(&sec,&body)
+ use pick=mir_wasm.Choice{}
+ pick.offer(&g,0,&sec,1,body.len-1)
+ assert(pick.count==0)
+ pick.offer(&g,0,&sec,1,body.len)
+ assert(pick.count==1&&pick.code.len<sec.len)
+ w.put_body(&sec,&body)
+ use direct=str.buf_from(out.as_str())
+ w.section(&direct,w.SEC_CODE,&sec)
+ n=7
+ pick.finish(&out,&sec,&n)
+ assert(n==7&&out.as_str()==direct.as_str())
+
+test "selection retains a proved check through a call without dropping other checks":
+ src=r"read(s str,i uint) uint: s[i] as uint
+via(s str,i,d uint) uint: read(s,i)/d
+direct(s str,i,d uint) uint: (s[i] as uint)/d
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ _elided(&sm)
+
+_elided(sm *tys.Sema) uses alloc:
+ c=cgen.CGen{sm=sm release=true}
+ c.elid.reset_zeros(sm.ctx.exprs.len)
+ for i,e in sm.ctx.exprs: if e.kind==ast.EK_INDEX&&e.line==1: c.elid[i]=true
+ assert(!mir_c11.select(&c,1)&&c.out.len==0&&!c.need_idx&&!c.need_div)
+ assert(mir_c11.select(&c,2)&&c.need_idx&&c.need_div)
+
+test "C11 retains stable view origins across edges":
+ src=r"swap(s,t str,q,r,n uint) uint:
+ x=0
+ for j..n:
+  x+=(s[q] as uint)+3*(t[r] as uint)
+  if (j&1)==0:
+   next=s
+   s=t
+   t=next
+ x
+choose(s,t str,on bool,q uint) uint:
+ u=if on: s else: t
+ u[q] as uint
+stable(s,t str,q,r,n uint) uint:
+ x=0
+ for j..n:
+  if (j&1)==0: x+=(s[q] as uint)+3*(t[r] as uint)
+  else: x+=(t[r] as uint)+3*(s[q] as uint)
+ x
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ _view_routes(&sm)
+
+_view_routes(sm *tys.Sema) uses alloc:
+ for mode..2:
+  c=cgen.CGen{sm=sm out=str.buf_new() release=true}
+  c.traps.on=mode!=0
+  c.out.push("body")
+  assert(!mir_c11.select(&c,0)&&!mir_c11.select(&c,1))
+  assert(c.out.as_str()=="body"&&!c.need_idx&&!c.need_div&&c.traps.sites.len==0)
+  assert(mir_c11.select(&c,2)&&c.out.len>4&&c.need_idx)
+  assert(c.traps.sites.len==4*mode)
+  for fid..2:
+   n=c.out.len
+   assert(mir_c11.typed(&c,fid)&&c.out.len>n)
+
+test "native loops load one descriptor before their checked reads":
+ src=r"fold(s str,x,y,count uint) uint:
+ sum=0
+ for i..count:
+  sum+=s[x] as uint
+  sum+=s[y] as uint
+ sum
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ a=Native<arm.Asm>{sm=&sm release=true}
+ r=Native<rv.Asm>{sm=&sm release=true a=rv.Asm{rv64=true}}
+ a.a.bt.compact=true;r.a.bt.compact=true
+ assert(mir_a64.typed(&a,0)&&mir_rv64.typed(&r,0))
+ assert(a.a.fixups.len==2&&r.a.fixups.len==2)
+ first=a.a.words[0] as uint
+ assert((first&0xffff8000)==0xa9400000&&((first>>5)&31)==arm.X0)
+ loads=0
+ for w in a.a.words: if (w&0xffc00000)==0xa9400000: loads++
+ assert(loads==1)
+ bound=r.a.words[0] as uint;ptr=r.a.words[1] as uint
+ assert((bound&0xfffff07f)==0x00853003&&(ptr&0xfffff07f)==0x00053003)
+ loads=0
+ for w in r.a.words: if (w&0x0000707f)==0x00003003: loads++
+ assert(loads==2)

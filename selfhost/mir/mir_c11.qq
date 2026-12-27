@@ -1,6 +1,6 @@
 /// C11 function bodies use the same checked scalar plan as standalone modules.
 import ast;import mir_flow;import mir_ir.*;import mir_alloc.*;import std/str
-import tys;import mir_entry
+import tys;import mir_entry;import mir_diagnostics;import cgen_release_traps;import cgen;import std/vec
 
 struct Binding: index uint,field str
 struct Emit:
@@ -8,35 +8,65 @@ struct Emit:
  latch,entry,split uint
  direct,need_idx,need_div bool
  bindings Vec<Binding>
-Emit.close() uses alloc {out.close();bindings.close()}
+ base uint
+ sites Vec<uint>
+Emit.close() uses alloc {out.close();bindings.close();sites.close()}
 Emit.move(src,dst uint) uses alloc: out.push(f"r[{dst}]=r[{src}];\n")
 Emit.jump(target,next uint) uses alloc: out.push(f"goto b{target};\n")
 
-Emit.compare(op uint,s Step) uint uses alloc:
+Emit.arm(target uint) uint uses alloc:
+ if target!=ABSENT {jump(target,ABSENT);return ABSENT}
+ out.push("{\n");0
+Emit.imm_ok(op,n uint,branch bool) bool: true
+Emit.compare(op uint,s Step,target uint,literal ?uint,dead bool) uint uses alloc:
  sym=ast.binary_op(op)
- out.push(f"if(r[{s.x}]{sym}r[{s.y}]){{\n")
- 0
+ if n=literal: out.push(f"if(r[{s.x}]{sym}{n}ULL)")
+ else: out.push(f"if(r[{s.x}]{sym}r[{s.y}])")
+ arm(target)
 
-Emit.failure(status uint) uses alloc:
- if direct:
-  if status==BOUNDS: need_idx=true
-  if status==DIV_ZERO: need_div=true
-  out.push(f"qq_trap({mir_flow.trap_code(status)});\n")
- else: out.push(f"return {status};\n")
+// Release helpers take the site before the operands. Only commit it
+// once the complete function has passed location replay.
+Emit.site(inst uint) uses alloc:
+ if base==ABSENT: return
+ out.push_u64(base+sites.len);out.push_byte(',')
+ sites.push(inst)
 
-Emit.step(v Inst,s Step) bool uses alloc:
+Emit.index(y uint,literal ?uint) uses alloc:
+ if n=literal: out.push(f"{n}ULL")
+ else: out.push(f"r[{y}]")
+
+Emit.product(dst uint,s Step,add uint,k ?uint,sub bool) bool: false
+Emit.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
  if v.op==LIT: out.push(f"r[{s.dst}]={v.x}ULL;\n")
  elif v.op==SHR_IMM: out.push(f"r[{s.dst}]=r[{s.x}]>>{v.y};\n")
  elif v.op==LOW_BITS: out.push(f"r[{s.dst}]=r[{s.x}]&{(1<<v.y)-1}ULL;\n")
  elif v.op==LENGTH: out.push(f"r[{s.dst}]=text[r[{s.x}]].len;\n")
  elif v.op==INDEX:
-  if v.proof==CHECKED {out.push(f"if(r[{s.y}]>=text[r[{s.x}]].len)");failure(BOUNDS)}
-  out.push(f"r[{s.dst}]=text[r[{s.x}]].data[r[{s.y}]];\n")
+  if !direct&&v.proof==CHECKED:
+   out.push("if(");index(s.y,literal);out.push(f">=text[r[{s.x}]].len)return {BOUNDS};\n")
+  out.push(f"r[{s.dst}]=text[r[{s.x}]].data[")
+  if direct&&v.proof==CHECKED:
+   need_idx=true
+   out.push("qq_idx(");site(inst);index(s.y,literal);out.push(f",text[r[{s.x}]].len)")
+  else: index(s.y,literal)
+  out.push("];\n")
  elif binary(v.op):
-  if can_trap(v.op)&&v.proof==CHECKED {out.push(f"if(!r[{s.y}])");failure(DIV_ZERO)}
+  if can_trap(v.op)&&v.proof==CHECKED:
+   if direct:
+    need_div=true
+    op=if v.op==ast.BO_DIV: "qq_udiv" else: "qq_urem"
+    out.push(f"r[{s.dst}]={op}(");site(inst)
+    out.push(f"r[{s.x}],r[{s.y}]);\n")
+    return true
+   out.push(f"if(!r[{s.y}])return {DIV_ZERO};\n")
   sym=ast.binary_op(v.op)
-  mask=if v.op in ast.BO_SHL,ast.BO_SHR: "&63" else: ""
-  out.push(f"r[{s.dst}]=r[{s.x}]{sym}(r[{s.y}]{mask});\n")
+  shift=v.op in ast.BO_SHL,ast.BO_SHR
+  if n=literal:
+   if shift: n&=63
+   out.push(f"r[{s.dst}]=r[{s.x}]{sym}{n}ULL;\n")
+  else:
+   mask=if shift: "&63" else: ""
+   out.push(f"r[{s.dst}]=r[{s.x}]{sym}(r[{s.y}]{mask});\n")
  else: return false
  true
 
@@ -65,7 +95,7 @@ Emit.block(bi uint) uses alloc:
 Emit.result(src uint) uses alloc:
  if direct: out.push(f"return r[{src}];\n")
  else: out.push(f"*out=r[{src}];return 0;\n")
-Emit.condition(src uint) uint uses alloc {out.push(f"if(r[{src}]){{\n");0}
+Emit.condition(src,target uint) uint uses alloc {out.push(f"if(r[{src}])");arm(target)}
 Emit.otherwise(mark uint) bool uses alloc {out.push("}\n");true}
 Emit.finish() bool: true
 Emit.append(buf *str.Buf,fid uint) uses alloc:
@@ -96,25 +126,72 @@ Emit.bind(sm const *tys.Sema,fid uint,m const *Mir,args const []mir_entry.Argume
    if i==0||args[i-1].slot!=a.slot: field=0
    ty=sm.fparams[sm.fns[fid].par_s+a.slot].ty
    record=sm.structs[sm.tys[ty].a]
-   if field>=record.f_n: return false
-   f=sm.sfields[record.f_s+field]
-   if f.off!=a.off: return false
-   b.field=f.name;field++
+   while field<record.f_n&&sm.sfields[record.f_s+field].off!=a.off: field++
+   if field==record.f_n: return false
+   b.field=sm.sfields[record.f_s+field].name;field++
   bindings.push(b)
  if views!=0: out.push("};\n")
  true
 
+struct ViewUse: dst,next uint
+
+// Mixing entry views across edges makes C index a descriptor table.
+// Equal incoming origins keep each access independent of the table
+// even when the view passes through multiple edges.
+_dynamic_views(m const *Mir) bool uses alloc:
+ n=m.blocks[0].params
+ views=0
+ for i..n: if m.code[i].ty==TEXT: views++
+ if views<2: return false
+ use heads=vec.zeros<uint>(m.code.len)
+ use uses_of=vec.new<ViewUse>()
+ for b in m.blocks:
+  for i..edges(b.term):
+   e=edge_at(b.term,i)
+   first=m.blocks[e.target].first
+   for j..e.count:
+    dst=first+j;src=m.args[e.first+j]
+    if m.code[dst].ty!=TEXT||src==dst: continue
+    uses_of.push(ViewUse{=dst next=heads[src]})
+    heads[src]=uses_of.len
+ use origins=vec.zeros<uint>(m.code.len)
+ use work=vec.new<uint>()
+ for i..n:
+  if m.code[i].ty!=TEXT: continue
+  origins[i]=i+1;work.push(i)
+ while id=work.pop():
+  value=origins[id];link=heads[id]
+  while link!=0:
+   u=uses_of[link-1];link=u.next
+   old=origins[u.dst]
+   if old==value||old==ABSENT: continue
+   origins[u.dst]=if old==0: value else: ABSENT
+   work.push(u.dst)
+ for v in m.code:
+  if (v.op in INDEX,LENGTH)&&origins[v.x]==ABSENT: return true
+ false
+
 // Append inside the caller's signature. Only surviving checks require
 // runtime support. Keep both the output and its flags intact on decline.
-typed<G>(g *G,fid uint,regs uint=8) bool uses alloc:
- if !g.release||g.unchecked||g.debug||g.trace: return false
- m,p,args=mir_flow.plan_entry(g.sm,fid,regs) else return false
- use e=Emit{out=str.buf_new() direct=true}
- if !e.bind(g.sm,fid,&m,args[..])||!mir_flow.emit(&e,&m,&p): return false
+_typed(g *cgen.CGen,fid,regs uint,screen_views bool) bool uses alloc:
+ if !g.release||g.unchecked||g.debug||g.trace||g.debug_paths.len!=0: return false
+ m,p,args=mir_flow.plan_entry(g.sm,fid,regs,g.traps.on,&g.elid) else return false
+ if screen_views&&_dynamic_views(&m): return false
+ use e=Emit{out=str.buf_new() direct=true base=if g.traps.on: g.traps.sites.len else: ABSENT}
+ if !e.bind(g.sm,fid,&m,args[..])||!mir_flow.emit_entry(&e,&m,&p): return false
+ for inst in e.sites:
+  file,line=mir_diagnostics.trap_location(g.sm,&m,inst) else {g.traps.sites.truncate(e.base);return false}
+  status=if m.code[inst].op==INDEX: BOUNDS else: DIV_ZERO
+  _=cgen_release_traps.add(&g.traps,mir_flow.trap_code(status),file,line)
  e.append(&g.out,fid)
  if e.need_idx: g.need_idx=true
  if e.need_div: g.need_div=true
  true
+
+typed(g *cgen.CGen,fid uint,regs uint=8) bool uses alloc: _typed(g,fid,regs,false)
+
+select(g *cgen.CGen,fid uint) bool uses alloc:
+ mir_flow.eligible(g.sm,fid)&&!g.sm.fns[fid].is_mono&&_typed(g,fid,8,true)
 
 struct Target:
 Target.header(out *str.Buf,n uint) uses alloc:

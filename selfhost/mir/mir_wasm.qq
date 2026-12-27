@@ -2,7 +2,7 @@
 /// address, argument address, view table address and view count. Each view
 /// is two little-endian u32 words. The result status matches the native ABI.
 import ast;import wasm_enc as w;import wasm_scalar;import mir_flow;import mir_ir.*;import mir_alloc.*
-import std/str;import std/vec;import mir_entry;import tys
+import std/str;import std/vec;import mir_entry;import tys;import wasm_peep: r_uleb
 
 OUT=0;ARGS=1;TABLE=2;COUNT=3;MEMORY=4
 // A loop covers its header up to, but not including, limit. Labels
@@ -15,7 +15,7 @@ struct Emit:
  blocks,current,nested,head uint
  labels Vec<Label>
  dispatch,direct bool
- params,pc,descriptor,first,trap uint
+ params,pc,descriptor,first,trap,held,cycle uint
  args Vec<mir_entry.Argument>
 Emit.close() uses alloc {b.close();labels.close();args.close()}
 
@@ -61,14 +61,36 @@ Emit.widen(id uint) uses alloc {w.lget(&b,id);w.op(&b,w.I64_ZEXT32)}
 Emit.range_end() uses alloc:
  w.op(&b,w.I64_ADD);w.lget(&b,MEMORY);w.op(&b,w.I64_GT_U);fail_if(BAD)
 
-// A Wasm parameter is already a mutable i64 local. Reuse its home
-// only when every incoming value is assigned to its own parameter.
-Emit.in_place(p const *Plan) bool:
- if args.len!=params: return false
- for i,a in args: if a.slot!=i||p.steps[i].dst!=i: return false
- true
+// With one argument pass, earlier writes must land below every
+// still-needed input. Mixed spill order requires exact identity.
+Emit.base(p const *Plan) uint:
+ if args.len==0: return 0
+ base=args[0].slot
+ split=p.regs!=0&&p.regs<args.len
+ for i,a in args:
+  if p.steps[i].dst!=i||a.slot<i||split&&a.slot!=base+i: return params
+  base min=a.slot-i
+ base
+
+// A cycle keeps one value below the intervening copies. The next
+// move must overwrite its old home without reading it first. Replay
+// resets the temporary on each edge, so a single read per write also
+// guarantees that the operand stack is empty before each transfer.
+stack_copies(p const *Plan,cycle uint) bool:
+ pending=false
+ for i,mv in p.moves:
+  if mv.src==cycle:
+   if !pending||mv.dst==cycle: return false
+   pending=false
+  elif mv.dst==cycle:
+   if pending||i+1==p.moves.len: return false
+   next=p.moves[i+1]
+   if next.dst!=mv.src||next.src==mv.src: return false
+   pending=true
+ !pending
 
 Emit.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
+ held=ABSENT
  blocks=m.blocks.len
  if blocks>10000: return false
  if blocks>1&&!structure(m,order):
@@ -80,13 +102,18 @@ Emit.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
    labels.clear()
    dispatch=true
  views=false
- for i..m.blocks[0].params: if m.code[i].ty==TEXT {views=true;break}
- if !direct: params=4
- first=if !direct: MEMORY+1 elif in_place(p): 0 else: params
- pc=first+p.regs+p.slots+(p.moves.len!=0) as uint
+ if !direct:
+  params=4
+  for i..m.blocks[0].params: if m.code[i].ty==TEXT {views=true;break}
+ first=if direct: base(p) else: MEMORY+1
+ // Redundant transfers may still need a local for the temporary.
+ cycle=p.regs+p.slots
+ pc=first+cycle
+ if !stack_copies(p,cycle) {pc++;cycle=ABSENT}
+ pc max=params
  descriptor=pc+dispatch as uint
  n32=(dispatch as uint)+(views as uint)
- if pc<params||pc+n32>50000: return false
+ if pc+n32>50000: return false
  w.uleb(&b,((pc!=params) as uint)+((n32!=0) as uint))
  if pc!=params {w.uleb(&b,pc-params);w.op(&b,w.I64)}
  if n32!=0 {w.uleb(&b,n32);w.op(&b,w.I32)}
@@ -98,20 +125,27 @@ Emit.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
  if views {widen(TABLE);widen(COUNT);w.i64c(&b,3);w.op(&b,w.I64_SHL);range_end()}
  true
 
-Emit.view(src uint) uses alloc:
- if !direct: w.lget(&b,TABLE)
- w.lget(&b,first+src);w.op(&b,w.I32_WRAP)
- if !direct {w.i32c(&b,3);w.op(&b,w.I32_SHL);w.op(&b,w.I32_ADD)}
- w.lset(&b,descriptor)
+// Keep one result on the operand stack inside a block. A local.tee
+// preserves its home unless this is the last read or the consumer
+// replaces the home. Transfers always leave the stack empty.
+Emit.flush() uses alloc:
+ if held!=ABSENT {w.lset(&b,first+held);held=ABSENT}
+Emit.take(src,dst uint=ABSENT,dead bool=false) uses alloc:
+ if held!=src {flush();w.lget(&b,first+src);return}
+ held=ABSENT
+ if dst!=src&&!dead: w.ltee(&b,first+src)
+
+Emit.view(src,dst uint=ABSENT) uses alloc:
+ take(src,dst);w.op(&b,w.I32_WRAP)
+ if !direct {w.i32c(&b,3);w.op(&b,w.I32_SHL);w.lget(&b,TABLE);w.op(&b,w.I32_ADD)}
 Emit.length() uses alloc:
- w.lget(&b,descriptor)
  if direct: w.mem_op(&b,w.I64_LD,3,8)
  else: w.mem_op(&b,w.I64_LD32_U,2,4)
 
 Emit.argument(i,ty,dst uint) uses alloc:
  if direct:
   a=args[i]
-  if first==0&&a.off==ast.NO: return
+  if first+dst==a.slot&&a.off==ast.NO: return
   w.lget(&b,a.slot)
   if a.off!=ast.NO:
    w.op(&b,w.I32_WRAP)
@@ -124,7 +158,8 @@ Emit.argument(i,ty,dst uint) uses alloc:
   w.lget(&b,first+dst);w.i64c(&b,1);w.op(&b,w.I64_GT_U);fail_if(BAD)
  elif ty==TEXT:
   w.lget(&b,first+dst);widen(COUNT);w.op(&b,w.I64_GE_U);fail_if(BAD)
-  view(dst);w.lget(&b,descriptor);w.mem_op(&b,w.I64_LD32_U,2,0);length();range_end()
+  view(dst);w.ltee(&b,descriptor);w.mem_op(&b,w.I64_LD32_U,2,0)
+  w.lget(&b,descriptor);length();range_end()
 
 Emit.open(n uint) uses alloc:
  for i..n {w.op(&b,w.BLOCK);w.op(&b,w.VOID)}
@@ -154,49 +189,85 @@ Emit.block(bi uint) uses alloc:
   head=bi
  open(l.count)
 
-Emit.operation(op uint,s Step) uses alloc:
- w.lget(&b,first+s.x);w.lget(&b,first+s.y);w.op(&b,wasm_scalar.i64_opcode(op,false))
-Emit.begin_if() uint uses alloc:
+Emit.imm_ok(op,n uint,branch bool) bool: op!=INDEX||n<=ast.NO
+Emit.operation(op uint,s Step,literal ?uint,dead bool,check bool=false) uses alloc:
+ if n=literal:
+  take(s.x,s.dst,dead)
+  if op==ast.BO_EQ&&n==0: w.op(&b,w.I64_EQZ)
+  else {w.i64c(&b,n);w.op(&b,wasm_scalar.i64_opcode(op,false))}
+  return
+ s=mir_flow.inputs(op,s,held)
+ // Repeated operands still need a local for the second read.
+ if s.x==s.y: take(s.x)
+ else: take(s.x,s.dst,dead)
+ if check {w.lget(&b,first+s.y);w.op(&b,w.I64_EQZ);fail_if(DIV_ZERO)}
+ w.lget(&b,first+s.y);w.op(&b,wasm_scalar.i64_opcode(op,false))
+Emit.depth(target uint) uint uses alloc:
+ if !dispatch: return labels[current].depth()-labels[target].base-1+nested
+ if target>current: return target-current-1+nested
+ // Only a backward transfer reads pc. It always sets pc here first.
+ w.i32c_u(&b,target);w.lset(&b,pc)
+ blocks-current-1+nested
+Emit.begin_if(target uint) uint uses alloc:
+ if target!=ABSENT {d=depth(target);w.br_if(&b,d);return ABSENT}
  w.op(&b,w.IF);w.op(&b,w.VOID);nested=1;0
-Emit.compare(op uint,s Step) uint uses alloc {operation(op,s);begin_if()}
-Emit.condition(src uint) uint uses alloc {w.lget(&b,first+src);w.op(&b,w.I32_WRAP);begin_if()}
+Emit.compare(op uint,s Step,target uint,literal ?uint,dead bool) uint uses alloc:
+ operation(op,s,literal,dead);begin_if(target)
+Emit.condition(src,target uint) uint uses alloc {take(src);w.op(&b,w.I32_WRAP);begin_if(target)}
 Emit.otherwise(mark uint) bool uses alloc {w.op(&b,w.END);nested=0;true}
 Emit.jump(target,next uint) uses alloc:
- if target==next: return
- if !dispatch: w.br(&b,labels[current].depth()-labels[target].base-1+nested)
- elif target>current: w.br(&b,target-current-1+nested)
- else:
-  w.i32c_u(&b,target);w.lset(&b,pc)
-  w.br(&b,blocks-current-1+nested)
+ flush()
+ if target!=next {d=depth(target);w.br(&b,d)}
 
-Emit.move(src,dst uint) uses alloc {w.lget(&b,first+src);w.lset(&b,first+dst)}
-Emit.step(v Inst,s Step) bool uses alloc:
- if v.op==LIT: w.i64c(&b,v.x)
+Emit.move(src,dst uint) uses alloc:
+ if dst==cycle {take(src,src);return}
+ if src!=cycle: take(src)
+ w.lset(&b,first+dst)
+
+Emit.product(dst uint,s Step,add uint,k ?uint,sub bool) bool: false
+Emit.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
+ if v.op==LIT {flush();w.i64c(&b,v.x)}
  elif v.op in LENGTH,INDEX:
-  view(s.x)
+  // A checked typed access reads the view home twice. Preserve it
+  // through the check even when the byte result takes the same home.
+  repeat=direct&&v.op==INDEX&&v.proof==CHECKED
+  view(s.x,if repeat: ABSENT else: s.dst)
   if v.op==LENGTH: length()
   else:
    if v.proof==CHECKED:
-    w.lget(&b,first+s.y);length();w.op(&b,w.I64_GE_U);fail_if(BOUNDS)
-   w.lget(&b,descriptor);w.mem_op(&b,w.I32_LD,2,0);w.lget(&b,first+s.y)
-   w.op(&b,w.I32_WRAP);w.op(&b,w.I32_ADD);w.mem_op(&b,w.I64_LD8_U,0,0)
+    if !direct: w.ltee(&b,descriptor)
+    length()
+    if n=literal:
+     if n==0: w.op(&b,w.I64_EQZ)
+     else {w.i64c(&b,n);w.op(&b,w.I64_LE_U)}
+    else {w.lget(&b,first+s.y);w.op(&b,w.I64_LE_U)}
+    fail_if(BOUNDS)
+    if direct: view(s.x)
+    else: w.lget(&b,descriptor)
+   w.mem_op(&b,w.I32_LD,2,0)
+   if n=literal: w.mem_op(&b,w.I64_LD8_U,0,n)
+   else:
+    w.lget(&b,first+s.y);w.op(&b,w.I32_WRAP);w.op(&b,w.I32_ADD)
+    w.mem_op(&b,w.I64_LD8_U,0,0)
  elif immediate(v.op):
-  w.lget(&b,first+s.x)
+  take(s.x,s.dst,dead)
   if v.op==SHR_IMM {w.i64c(&b,v.y);w.op(&b,w.I64_SHR_U)}
   else {w.i64c(&b,(1<<v.y)-1);w.op(&b,w.I64_AND)}
  elif binary(v.op):
-  if can_trap(v.op)&&v.proof==CHECKED:
-   w.lget(&b,first+s.y);w.op(&b,w.I64_EQZ);fail_if(DIV_ZERO)
-  operation(v.op,s)
+  operation(v.op,s,literal,dead,can_trap(v.op)&&v.proof==CHECKED)
   if ast.is_cmp(v.op): w.op(&b,w.I64_ZEXT32)
  else: return false
- w.lset(&b,first+s.dst)
+ held=s.dst
  true
 
 Emit.result(src uint) uses alloc:
- if direct {w.lget(&b,first+src);w.op(&b,w.RET);return}
- w.lget(&b,OUT);w.lget(&b,first+src);w.mem_op(&b,w.I64_ST,3,0)
- w.i32c(&b,0);w.op(&b,w.RET)
+ if direct: take(src,src)
+ else:
+  flush()
+  w.lget(&b,OUT);w.lget(&b,first+src);w.mem_op(&b,w.I64_ST,3,0)
+  w.i32c(&b,0)
+ // The outermost final result already falls through the function end.
+ if dispatch||head!=0||current+1!=blocks: w.op(&b,w.RET)
 Emit.finish() bool uses alloc:
  if dispatch||head!=0:
   if dispatch: w.op(&b,w.END)
@@ -208,15 +279,50 @@ Emit.append(out *str.Buf,fid uint) uses alloc mem: w.put_body(out,&b)
 
 // The production signature uses one i64 per parameter. Records and
 // views arrive by address, with two i64 words per view descriptor.
-typed(sec *str.Buf,sm const *tys.Sema,fid,trap uint,regs uint=64) bool uses alloc mem:
+_body(sm const *tys.Sema,fid,trap,regs uint,elid ?const *Vec<bool>=none) ?Emit uses alloc:
  // Respect the WebAssembly implementation limits before publishing.
- if trap>ast.NO||fid>=sm.fns.len||sm.fns[fid].par_n>1000: return false
- m,p,args=mir_flow.plan_entry(sm,fid,regs) else return false
- for a in args: if a.off>ast.NO: return false
- use g=Emit{b=str.buf_new() direct=true params=sm.fns[fid].par_n =trap =args}
- if !mir_flow.emit(&g,&m,&p): return false
+ if trap>ast.NO||fid>=sm.fns.len||sm.fns[fid].par_n>1000: return none
+ m,p,args=mir_flow.plan_entry(sm,fid,regs,elid=elid) else return none
+ for a in args: if a.off>ast.NO: return none
+ g=Emit{b=str.buf_new() direct=true params=sm.fns[fid].par_n =trap =args}
+ if !mir_flow.emit_entry(&g,&m,&p) {g.close();return none}
+ g
+
+typed(sec *str.Buf,sm const *tys.Sema,fid,trap uint,regs uint=64) bool uses alloc mem:
+ use g=_body(sm,fid,trap,regs) else return false
  g.append(sec,fid)
  true
+
+// Preserve the ordinary code section. Replacing even a shorter body
+// can prevent outlining or identical function folding across the module.
+struct Choice: code str.Buf,copied,count uint
+Choice.close() uses alloc: code.close()
+
+Choice.offer<G>(gen const *G,fid uint,sec const *str.Buf,start,size uint) uses alloc mem:
+ if !gen.release||gen.unchecked||gen.trace||gen.simd||gen.err.len!=0: return
+ if start<copied||start>=sec.len||size>=sec.len-start: return
+ pos=start
+ if r_uleb(sec.ptr,&pos,sec.len)!=size||pos!=sec.len-size: return
+ if !mir_flow.eligible(gen.sm,fid)||gen.sm.fns[fid].is_mono: return
+ use g=_body(gen.sm,fid,gen.imp_trap,64,&gen.elid) else return
+ if g.b.len>size||g.b.as_str()==sec.as_str()[sec.len-size..]: return
+ code.push(sec.as_str()[copied..start])
+ g.append(&code,fid)
+ copied=sec.len
+ count++
+
+// Code optimization can rewrite earlier sections too. Give both
+// variants the same prefix and publish only the winning counter.
+Choice.finish(out,sec *str.Buf,mir ?*uint) uses alloc mem:
+ if count==0||copied>sec.len||mir==none {w.section(out,w.SEC_CODE,sec);return}
+ code.push(sec.as_str()[copied..])
+ use alt=str.buf_with_cap(out.len+code.len)
+ alt.push(out.as_str())
+ w.section(&alt,w.SEC_CODE,&code)
+ w.section(out,w.SEC_CODE,sec)
+ if alt.len<=out.len&&alt.as_str()!=out.as_str():
+  out.close();*out=alt.take()
+  if n=mir: (*n)+=count
 
 struct Target: count uint
 Target.header(out *str.Buf,n uint) uses alloc {count=n;w.uleb(out,n)}
