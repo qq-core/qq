@@ -197,7 +197,7 @@ available() bool uses io state:
 
 /// Deterministically releases all retained Metal GPU objects owned by `self`.
 MetalCtx.close() uses alloc io state:
- if !objc_ensure(): return
+ if _dev==0||!objc_ensure(): return
  trust:
   pool = pool_push()
   release(_rpd); _rpd = 0
