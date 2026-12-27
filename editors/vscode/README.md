@@ -8,7 +8,14 @@ Opening a `.qq` file activates the extension (`onLanguage:qq`). You get syntax h
 
 Download the `.vsix` for your version of qq from [Releases](https://github.com/qq-core/qq/releases). In Extensions, choose **… → Install from VSIX…** and select the file.
 
-Repeat to update. Cursor and Windsurf can use the same file where they support VS Code extensions.
+Repeat to update. Cursor and [Windsurf](https://windsurf.com/download) use the same VSIX.
+
+On Linux, replace `qq.vsix` with the path to the file you downloaded.
+
+| Editor | Install |
+| --- | --- |
+| Cursor | `cursor --install-extension qq.vsix` |
+| Windsurf (Devin Desktop) | `devin-desktop --install-extension qq.vsix` |
 
 With Seti, `.qq` files show the qq mark. To mark `qq.toml` too, choose **qq File Icons** under **File Icon Theme**. This replaces your current file icon theme.
 
