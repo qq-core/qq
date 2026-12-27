@@ -45,7 +45,8 @@ def aarch64_linux_runnable(system: str, machine: str, binfmt_dir: Path,
     return enabled and bool(handler) and handler[0].strip() == "enabled"
 
 
-def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=EXPECTED) -> None:
+def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=EXPECTED,
+          *, timeout: int = 120) -> int:
     command = [str(compiler.resolve()), "test", "--json", "--release", "--warn-leaks",
                "-t", target]
     if strict:
@@ -54,7 +55,7 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
     env = dict(os.environ, QQ_STD=str(ROOT / "std"), PYTHONOPTIMIZE="0")
     try:
         result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True,
-                                timeout=120)
+                                timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise ValueError(f"{compiler.name} {target} timed out") from error
     if result.returncode or result.stderr:
@@ -70,7 +71,7 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
         failed = report["failed"]
         skipped = report.get("skipped", 0)
     except (KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"{compiler.name} {target} emitted malformed test JSON: {error}") from error
+        raise ValueError(f"{compiler.name} {target} emitted malformed test JSON: {error}\n{result.stdout}") from error
     if any(type(value) is not int for value in (total, passed, failed, skipped)):
         raise ValueError(f"{compiler.name} {target} emitted non-integer test counts: {report}")
     expected_total = sum(expected.values())
@@ -78,6 +79,7 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
             or failed != 0 or skipped != 0
             or any(case.get("ok") is not True or case.get("skipped") for case in cases)):
         raise ValueError(f"{compiler.name} {target} incomplete fixture report: {report}")
+    return expected_total
 
 
 def main() -> int:
@@ -99,10 +101,10 @@ def main() -> int:
         print("SKIP Selfhost AArch64 Linux inline tests without a native host or qemu binfmt handler",
               flush=True)
     for compiler, target, strict, label in runs:
-        check(compiler, target, strict)
-        print(f"PASS {label} {sum(EXPECTED.values())} cases", flush=True)
-    check(args.qqc, "interp", False, ("std/gzip_enc.qq", "std/crypto.qq"), INTERPRETER_EXPECTED)
-    print(f"PASS Stage 0 interpreter {sum(INTERPRETER_EXPECTED.values())} gzip and crypto cases", flush=True)
+        count = check(compiler, target, strict)
+        print(f"PASS {label} {count} cases", flush=True)
+    count = check(args.qqc, "interp", False, ("std/gzip_enc.qq", "std/crypto.qq"), INTERPRETER_EXPECTED)
+    print(f"PASS Stage 0 interpreter {count} gzip and crypto cases", flush=True)
     return 0
 
 

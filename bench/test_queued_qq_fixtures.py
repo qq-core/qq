@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .test_stdlib_inline import ROOT, check
+else:
+    from test_stdlib_inline import ROOT, check
 
 FIXTURES = {
     "json": (
@@ -46,34 +46,6 @@ FIXTURES = {
 }
 
 
-def check(compiler: Path, label: str, target: str, strict: bool,
-          sources: tuple[str, ...], expected: Counter) -> None:
-    command = [str(compiler.resolve()), "test", "--json", "--release", "--warn-leaks",
-               "-t", target]
-    if strict:
-        command.append("--strict-borrows")
-    command.extend(sources)
-    env = dict(os.environ, QQ_STD=str(ROOT / "std"), PYTHONOPTIMIZE="0")
-    try:
-        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True,
-                                timeout=120)
-    except subprocess.TimeoutExpired as error:
-        raise ValueError(f"{label} timed out") from error
-    if result.returncode or result.stderr:
-        raise ValueError(f"{label} failed\n{result.stdout}{result.stderr}")
-    try:
-        report = json.loads(result.stdout)
-        cases = report["cases"]
-        actual = Counter((case.get("file"), case.get("name")) for case in cases)
-    except (KeyError, TypeError, json.JSONDecodeError) as error:
-        raise ValueError(f"{label} emitted malformed test JSON\n{result.stdout}") from error
-    total = expected.total()
-    if (actual != expected or report.get("total") != total or report.get("passed") != total
-            or report.get("failed") != 0 or report.get("skipped", 0) != 0
-            or any(case.get("ok") is not True or case.get("skipped") for case in cases)):
-        raise ValueError(f"{label} incomplete fixture report: {report}")
-
-
 def run_fixture(fixture: str, cases: dict[str, tuple[str, ...]],
                 runs: tuple[tuple[str, str, str, bool], ...]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -84,8 +56,8 @@ def run_fixture(fixture: str, cases: dict[str, tuple[str, ...]],
         expected = Counter((source, name) for source, names in cases.items() for name in names)
         for label, compiler_kind, target, strict in runs:
             compiler = args.qqc if compiler_kind == "qqc" else args.qq
-            check(compiler, label, target, strict, tuple(cases), expected)
-            print(f"PASS {fixture} {label} {expected.total()} cases", flush=True)
+            count = check(compiler, target, strict, tuple(cases), expected)
+            print(f"PASS {fixture} {label} {count} cases", flush=True)
     except (KeyError, OSError, ValueError) as error:
         print(f"FAIL {fixture} {error}", file=sys.stderr)
         return 1

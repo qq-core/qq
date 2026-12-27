@@ -87,7 +87,7 @@ def verify_marks(qq: str, qqc: str, settings: dict[str, str]) -> str:
         passed = Counter((case["file"], case[key]) for case in cases
                          if case["ok"] is True and not case.get("skipped"))
         if not (passed == expected and not summary.get("skipped") and summary["failed"] == 0
-                and summary["total"] == summary["passed"] == len(cases) == expected.total()):
+                and summary["total"] == summary["passed"] == len(cases) == sum(expected.values())):
             raise ValueError(f"{name} incomplete compiler record tests\n{out}{err}")
         reports[name] = [(case["file"], case[key], case["ok"]) for case in cases]
     if reports["Stage 0"] != reports["Selfhost"]:
@@ -121,6 +121,7 @@ def main() -> int:
         registry = Registry(qq, qqc, tmp)
         sanitized = tmp / "ownership.json"
         expected = expected_test_cases(OWNERSHIP)
+        expected_total = sum(expected.values())
         if {path for path, _ in expected} != set(OWNERSHIP):
             raise ValueError("missing inline ownership tests")
         alias = tmp / "alias"
@@ -172,14 +173,15 @@ def main() -> int:
                 result = json.loads(out)
                 passed = Counter((row["file"], row["name"]) for row in result["cases"]
                                  if row.get("ok") is True and not row.get("skipped"))
-                if not (passed == expected and result["total"] == result["passed"] == len(result["cases"]) == expected.total()
+                if not (passed == expected
+                        and result["total"] == result["passed"] == len(result["cases"]) == expected_total
                         and not result["failed"] and not result.get("skipped")):
                     raise ValueError(f"incomplete {name}: {out}")
             elif name == "ownership_sanitizers":
                 data = json.loads(sanitized.read_text())
                 runs = 2 * len(OWNERSHIP)
                 if not (data["total_runs"] == data["passed_runs"] == runs and not data["failed_runs"]
-                        and data["total_subtests"] == 2 * expected.total() and not data["findings"]):
+                        and data["total_subtests"] == 2 * expected_total and not data["findings"]):
                     raise ValueError(f"incomplete ownership sanitizer run: {data}")
             elif name == "TMPDIR alias":
                 result = json.loads(out)

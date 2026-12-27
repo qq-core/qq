@@ -4,42 +4,16 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .test_stdlib_inline import ROOT, check
+else:
+    from test_stdlib_inline import ROOT, check
+
 SOURCE = "tests/qq/http_url_host_resolution.qq"
 EXPECTED = Counter(((SOURCE, "get_url resolves an unreserved percent escape in the URI host"),))
-
-
-def check(compiler: Path, target: str, strict: bool) -> None:
-    command = [str(compiler.resolve()), "test", "--json", "--release", "--warn-leaks",
-               "-t", target]
-    if strict:
-        command.append("--strict-borrows")
-    command.append(SOURCE)
-    env = dict(os.environ, QQ_STD=str(ROOT / "std"), PYTHONOPTIMIZE="0")
-    try:
-        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True,
-                                timeout=90)
-    except subprocess.TimeoutExpired as error:
-        raise ValueError(f"{compiler.name} {target} timed out") from error
-    if result.returncode or result.stderr:
-        raise ValueError(f"{compiler.name} {target} failed\n{result.stdout}{result.stderr}")
-    try:
-        report = json.loads(result.stdout)
-        cases = report["cases"]
-        actual = Counter((case.get("file"), case.get("name")) for case in cases)
-    except (KeyError, TypeError, json.JSONDecodeError) as error:
-        raise ValueError(f"{compiler.name} {target} emitted malformed test JSON") from error
-    total = EXPECTED.total()
-    if (actual != EXPECTED or report.get("total") != total or report.get("passed") != total
-            or report.get("failed") != 0 or report.get("skipped", 0) != 0
-            or any(case.get("ok") is not True or case.get("skipped") for case in cases)):
-        raise ValueError(f"{compiler.name} {target} incomplete HTTP URL report: {report}")
 
 
 def main() -> int:
@@ -53,8 +27,8 @@ def main() -> int:
             (args.qq, "x86_64-linux", False, "Selfhost x86-64"),
             (args.qq, "aarch64-linux", False, "Selfhost AArch64 QEMU"))
     for compiler, target, strict, label in runs:
-        check(compiler, target, strict)
-        print(f"PASS {label} {EXPECTED.total()} HTTP URL tests", flush=True)
+        count = check(compiler, target, strict, (SOURCE,), EXPECTED, timeout=90)
+        print(f"PASS {label} {count} HTTP URL tests", flush=True)
     return 0
 
 

@@ -5,7 +5,10 @@ from collections import Counter
 from pathlib import Path
 import sys
 
-from test_stdlib_inline import ROOT, check
+if __package__:
+    from .test_stdlib_inline import ROOT, check
+else:
+    from test_stdlib_inline import ROOT, check
 
 SOURCE = "tests/qq/json_obj_get_pair.qq"
 EXPECTED = Counter((SOURCE, name) for name in (
@@ -34,8 +37,8 @@ def main() -> int:
     )
     try:
         for compiler, label, target, strict in runs:
-            check(compiler, target, strict, (SOURCE,), EXPECTED)
-            print(f"PASS json_obj_get_pair {label} {EXPECTED.total()} cases", flush=True)
+            count = check(compiler, target, strict, (SOURCE,), EXPECTED)
+            print(f"PASS json_obj_get_pair {label} {count} cases", flush=True)
     except (OSError, ValueError) as error:
         print(f"FAIL json_obj_get_pair {error}", file=sys.stderr)
         return 1

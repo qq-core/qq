@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .test_stdlib_inline import ROOT, check
+else:
+    from test_stdlib_inline import ROOT, check
+
 FILES = (
     "tests/qq/map_fast_hash.qq",
     "tests/qq/dns_single_rr_compression.qq",
@@ -45,33 +46,6 @@ HTTP_EXPECTED = Counter({
 })
 
 
-def check(compiler: Path, target: str, strict: bool, files: tuple[str, ...],
-          expected: Counter) -> None:
-    command = [str(compiler.resolve()), "test", "--json", "--release", "--warn-leaks",
-               "-t", target]
-    if strict:
-        command.append("--strict-borrows")
-    command.extend(files)
-    env = dict(os.environ, QQ_STD=str(ROOT / "std"), PYTHONOPTIMIZE="0")
-    try:
-        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True,
-                                timeout=120)
-    except subprocess.TimeoutExpired as error:
-        raise ValueError(f"{compiler.name} {target} timed out") from error
-    if result.returncode or result.stderr:
-        raise ValueError(f"{compiler.name} {target} failed\n{result.stdout}{result.stderr}")
-    try:
-        report = json.loads(result.stdout)
-    except json.JSONDecodeError as error:
-        raise ValueError(f"{compiler.name} {target} emitted invalid JSON\n{result.stdout}") from error
-    cases = report.get("cases", [])
-    actual = Counter((case.get("file"), case.get("name")) for case in cases)
-    if (actual != expected or report.get("total") != expected.total()
-            or report.get("passed") != expected.total() or report.get("failed") != 0
-            or any(case.get("ok") is not True or case.get("skipped") for case in cases)):
-        raise ValueError(f"{compiler.name} {target} incomplete fixture report: {report}")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
@@ -89,8 +63,8 @@ def main() -> int:
     if args.aarch64_pool:
         runs += ((args.qq, "aarch64-linux", False, POOL_FILES + POOL_INTERNAL_FILES, POOL_EXPECTED),)
     for compiler, target, strict, files, expected in runs:
-        check(compiler, target, strict, files, expected)
-        print(f"PASS {compiler.name} {target} {expected.total()} fixtures", flush=True)
+        count = check(compiler, target, strict, files, expected)
+        print(f"PASS {compiler.name} {target} {count} fixtures", flush=True)
     return 0
 
 
