@@ -9,6 +9,8 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, native_args,
+                                python_codec)
 from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind, summary_rows
 from apps.runtime import validate_runtime
 
@@ -47,6 +49,43 @@ def check_release(report):
                               "ownership_errors", "possible_leaks", "disproved")), "qq safety check failed")
 
 
+def check_commands(report):
+    programs, hashes = report["programs"], report["sha256"]
+    decode, level = report["operation"] == "decompress", report["level"]
+    require((decode and level is None) or (type(level) is int and level in LEVELS), "invalid gzip level")
+    original, source = report["input"]["path"], report["timed_input"]["path"]
+    require(all(isinstance(path, str) and path for path in (original, source)), "invalid input path")
+    limit = report["input"]["bytes"] if decode else None
+    external_python = "zlib-ng-cli" in hashes
+    require(not external_python or (not decode and "python-zlib-ng" in programs
+                                    and is_sha256(hashes["zlib-ng-cli"])), "invalid zlib-ng command identity")
+    require("gzip" in programs and report["runner_fsync"] is False
+            and report["atomic_gnu"] is ("zlib-ng-native" in programs or external_python),
+            "gzip publication settings mismatch")
+    outputs = {original, source}
+    for name, job in programs.items():
+        output, argv = job["output"], job["argv"][1:]
+        require(output not in outputs, f"reused output path for {name}")
+        outputs.add(output)
+        require(job["stdout"] is (name == "gzip"), f"output mode mismatch for {name}")
+        expected = []
+        if name == "gzip":
+            expected.append(gnu_args(source, level, decode=decode))
+        elif name in NATIVE_PROGRAMS and (not decode or name in NATIVE_DECODERS):
+            expected.append(native_args(source, output, level, decoded_size=limit))
+        elif name == "python-zlib-ng" and external_python:
+            if len(argv) == 5:
+                expected.append(["-BI", argv[1], *native_args(source, output, level)])
+        elif name.startswith("python-") and (codec := name.removeprefix("python-")) in INLINE_CODECS:
+            script = python_codec(codec, level, decode)
+            expected.append(["-B", "-c", script, source, output])
+            if decode and codec != "cramjam":
+                # Archived runs can contain the earlier single-member Python decoder.
+                legacy = python_codec(codec, level, decode, legacy_decode=True)
+                expected.append(["-B", "-c", legacy, source, output])
+        require(argv in expected, f"benchmark command mismatch for {name}")
+
+
 def replay(report):
     schema = report["schema"]
     require(type(schema) is int and schema in (1, 2), "unknown report schema")
@@ -66,6 +105,7 @@ def replay(report):
                 and isinstance(job.get("output"), str) and job["output"] and is_sha256(hashes.get(name)),
                 f"invalid program record for {name}")
     check_release(report)
+    check_commands(report)
     if "runtime" in report:
         modules = {name for name in hashes if name.startswith("module-")}
         require(is_sha256(hashes.get("runtime")) and all(is_sha256(hashes[name]) for name in modules),

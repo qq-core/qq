@@ -23,6 +23,7 @@ CHUNK = MIB
 
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, source_revision
+from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, native_args, python_codec
 from apps.gzip.measurements import (ROUND_TRANSITIONS, balance_block, compare, schedule_kind, summarize,
                                     verify, write_report)
 from apps.runtime import capture_runtime
@@ -153,40 +154,6 @@ def build_qq(qq, binary, child_env):
                 safety={key: safety[key] for key in checks})
 
 
-def python_codec(codec, level, decode):
-    if codec == "cramjam":
-        method = "decompress_into(a,b)" if decode else f"compress_into(a,b,{level})"
-        return f"""import sys
-import cramjam
-a=cramjam.File(sys.argv[1])
-b=cramjam.File(sys.argv[2],write=True,truncate=True)
-cramjam.gzip.{method}
-"""
-    module = "import zlib" if codec == "zlib" else "from zlib_ng import zlib_ng as zlib"
-    if decode:
-        create = "decompressobj(31)"
-        body = """\
- while q:=a.read(65535):
-  while q:
-   if c.eof: c=zlib.decompressobj(31)
-   b.write(c.decompress(q))
-   q=c.unused_data
- if not c.eof: raise EOFError("incomplete gzip data")
-"""
-    else:
-        create = f"compressobj({level},zlib.DEFLATED,31)"
-        body = """\
- while q:=a.read(65535):
-  b.write(c.compress(q))
- b.write(c.flush())
-"""
-    return f"""import sys
-{module}
-c=zlib.{create}
-with open(sys.argv[1],'rb') as a,open(sys.argv[2],'wb') as b:
-{body}"""
-
-
 def python_jobs(args, source, temp, jobs, modules, child_env):
     # Resolve extensions exactly as the timed programs do, including their working directory.
     probes = {"zlib": "import zlib as native\nprint(native.ZLIB_RUNTIME_VERSION)"}
@@ -220,7 +187,7 @@ def zlib_ng_cli_job(cli, level, source, temp, jobs, modules, child_env):
     modules["zlib-ng"] = pathlib.Path(identity["extension"]).resolve(strict=True)
     print("python-zlib-ng", json.dumps(identity, sort_keys=True))
     output = temp / "zlib-ng.out"
-    jobs["python-zlib-ng"] = ([*command, source, output, level], output, False)
+    jobs["python-zlib-ng"] = ([*command, *native_args(source, output, level)], output, False)
     return identity
 
 
@@ -263,15 +230,10 @@ def main() -> int:
                     help="ndjson rounds the requested size up to a complete record")
     ap.add_argument("--input", type=pathlib.Path, help="use an existing file of at least 200 MiB")
     ap.add_argument("--runs", type=int, help="default to full balanced blocks covering at least nine rounds")
-    ap.add_argument("--level", type=int, choices=(1, 6, 9), default=6)
+    ap.add_argument("--level", type=int, choices=LEVELS, default=6)
     ap.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
     decode_reference = "flate2-rust"
-    references = {
-        decode_reference: "flate2-rust-backend",
-        "flate2-zng": "flate2-zlib-ng",
-        "klauspost": "klauspost-compress",
-        "zig": "zig-flate",
-    }
+    references = REFERENCE_ENCODERS
     for flag, label in references.items():
         interface = f"{label} gzip encoder accepting INPUT OUTPUT LEVEL"
         if flag == decode_reference:
@@ -334,7 +296,8 @@ def main() -> int:
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
         harness = {"app": APP, "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py",
-                   "measurements": APP.with_name("measurements.py"), "measure": ROOT / "bench/measure.py"}
+                   "commands": APP.with_name("commands.py"), "measurements": APP.with_name("measurements.py"),
+                   "measure": ROOT / "bench/measure.py"}
         if native:
             harness["included-adapter-source"] = APP.with_name("zlib_ng.c")
         if python_cli:
@@ -345,7 +308,7 @@ def main() -> int:
         pinned = {name: digest(path) for name, path in harness.items()}
         revision = source_revision() if args.json else None
         qq_build = build_qq(qq, binary, child_env)
-        level = str(args.level)
+        level = args.level
         if not args.input:
             make_corpus(corpus, args.size_mib, args.profile)
         expected_sha, expected_size = digest(corpus), corpus.stat().st_size
@@ -361,7 +324,7 @@ def main() -> int:
         print(f"host={host}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
         source = corpus
         source_sha, source_size = expected_sha, expected_size
-        gnu = [gzip, "-n", f"-{level}", "-c", "--", corpus]
+        gnu = [gzip, *gnu_args(corpus, level)]
         if args.decode:
             if args.decode_archive:
                 source = args.decode_archive.resolve()
@@ -372,11 +335,10 @@ def main() -> int:
             source_size = source.stat().st_size
             source_sha = verify(source, expected_sha, expected_size, concatenated=True)
             print(f"reference_gzip_bytes={source_size} reference_gzip_sha256={source_sha}")
-            qq_cmd = [binary, "-d", source, temp / "qq.out", str(expected_size)]
-            gnu = [gzip, "-dc", "--", source]
-        else:
-            qq_cmd = [binary, source, temp / "qq.out", level]
-        jobs = {"qq": (qq_cmd, temp / "qq.out", False)}
+            gnu = [gzip, *gnu_args(source, level, decode=True)]
+        decoded_size = expected_size if args.decode else None
+        output = temp / "qq.out"
+        jobs = {"qq": ([binary, *native_args(source, output, level, decoded_size=decoded_size)], output, False)}
         gnu_job = (gnu, temp / "gnu.out", True)
         if not python_cli:
             jobs["gzip"] = gnu_job
@@ -387,7 +349,7 @@ def main() -> int:
             versions["zlib-ng-native"] = version
             print(f"zlib-ng-native version={version} executable={native}")
             output = temp / "zlib-ng-native.out"
-            command = ["-d", source, output, str(expected_size)] if args.decode else [source, output, level]
+            command = native_args(source, output, level, decoded_size=decoded_size)
             jobs["zlib-ng-native"] = ([native, *command], output, False)
         elif not python_cli:
             versions.update(python_jobs(args, source, temp, jobs, modules, child_env))
@@ -397,7 +359,7 @@ def main() -> int:
                 binary_path = pathlib.Path(executable).resolve(strict=True)
                 suffix = "out" if args.decode else "gz"
                 output = temp / f"{label}.{suffix}"
-                command = ["-d", source, output, str(expected_size)] if args.decode else [corpus, output, level]
+                command = native_args(source, output, level, decoded_size=decoded_size)
                 jobs[label] = ([binary_path, *command], output, False)
         if python_cli:
             jobs["gzip"] = gnu_job

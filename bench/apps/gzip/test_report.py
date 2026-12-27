@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from apps.gzip.commands import python_codec
 from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind
 from apps.gzip.report import replay
 from apps.runtime import capture_runtime
@@ -45,10 +46,17 @@ def recorded(operation="decompress", rounds=12, *, schema=1, four_arms=False):
         rows.append(row)
     metrics = dict(output_bytes=240 if decode else 100, q1_wall_ns=111, median_wall_ns=122,
                    q3_wall_ns=133, bytes_per_second=1e9 * 240 / 122, vmhwm_kib=None)
-    programs = {name: dict(argv=[f"/{name}", original["path"]], output=f"/{name}.out", stdout=False)
-                for name in names}
-    report = dict(schema=schema, operation=operation, input=original, timed_input=compressed if decode else original,
-                  programs=programs, sha256=dict.fromkeys(names, "d" * 64),
+    timed = compressed if decode else original
+    programs = {}
+    for name in names:
+        output, path = f"/{name}.out", timed["path"]
+        if name == "gzip":
+            args = ["-dc", "--", path] if decode else ["-n", "-6", "-c", "--", path]
+        else:
+            args = ["-d", path, output, "240"] if decode else [path, output, "6"]
+        programs[name] = dict(argv=[f"/{name}", *args], output=output, stdout=name == "gzip")
+    report = dict(schema=schema, operation=operation, input=original, timed_input=timed, level=None if decode else 6,
+                  programs=programs, sha256=dict.fromkeys(names, "d" * 64), runner_fsync=False, atomic_gnu=four_arms,
                   block_size=block, balanced=rounds % block == 0, qq=build, warmup=rows[0], rounds=rows[1:],
                   summary={name: metrics.copy() for name in names} if rounds >= 9 else None)
     if schema == 2:
@@ -97,6 +105,51 @@ class GzipReportTest(unittest.TestCase):
         lib["path"] = "/original/host/libz.so.1"
         del libraries["module-zlib"]
         with self.assertRaisesRegex(ValueError, "Invalid recorded runtime"):
+            replay(report)
+
+    def test_archived_commands_match_the_workload_and_publication_mode(self):
+        original = recorded("compress", schema=2, four_arms=True)
+        for field, value, error in (("level", 9, "command mismatch"),
+                                    ("atomic_gnu", False, "publication settings"),
+                                    ("runner_fsync", True, "publication settings")):
+            with self.subTest(field=field):
+                report = copy.deepcopy(original)
+                report[field] = value
+                with self.assertRaisesRegex(ValueError, error):
+                    replay(report)
+        original["programs"]["flate2-rust-backend"]["argv"][-1] = "9"
+        with self.assertRaisesRegex(ValueError, "command mismatch for flate2-rust-backend"):
+            replay(original)
+        decoded = recorded(schema=1)
+        decoded["programs"]["qq"]["argv"][-1] = "241"
+        with self.assertRaisesRegex(ValueError, "command mismatch for qq"):
+            replay(decoded)
+
+    def test_python_commands_cover_inline_and_external_reference_modes(self):
+        report = recorded("compress", schema=2)
+        program = report["programs"].pop("flate2-rust-backend")
+        report["programs"]["python-zlib-ng"] = program
+        report["sha256"]["python-zlib-ng"] = report["sha256"].pop("flate2-rust-backend")
+        report["summary"]["python-zlib-ng"] = report["summary"].pop("flate2-rust-backend")
+        for row in [report["warmup"], *report["rounds"]]:
+            for sample in row:
+                if sample["program"] == "flate2-rust-backend":
+                    sample["program"] = "python-zlib-ng"
+        output = program["output"]
+        for level in (6, 9):
+            script = python_codec("zlib-ng", level, False)
+            program["argv"] = ["/python", "-B", "-c", script, "/corpus", output]
+            if level == 6:
+                self.assertEqual(replay(report)["summary"], report["summary"])
+            else:
+                with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
+                    replay(report)
+        report["sha256"]["zlib-ng-cli"] = "f" * 64
+        report["atomic_gnu"] = True
+        program["argv"] = ["/python", "-BI", "/zlib-ng.py", "/corpus", output, "6"]
+        self.assertEqual(replay(report)["summary"], report["summary"])
+        program["argv"][-2] = "/different.out"
+        with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
             replay(report)
 
     def test_dependency_probe_uses_the_timed_environment(self):
