@@ -20,6 +20,9 @@ mut drops uint[WIDTH]
 struct Owner: id byte, data byte[32]
 Owner.close() uses state: drops[id]++
 struct Zero:
+mut retired=0
+struct EmptyOwner:
+EmptyOwner.close() uses state: retired++
 
 mark(i,j uint) byte: (i*37+j*13+11) as byte
 
@@ -47,6 +50,10 @@ main() uses io alloc mem panic state:
  slot.swap_at(z,0,2)
  slot.rotate_right(z)
  slot.reverse(z)
+ unbacked=slot.storage<EmptyOwner>(7)
+ assert((unbacked as uint)==0)
+ slot.retire(&unbacked,2,7)
+ assert(retired==5&&(unbacked as uint)==0)
  assert(Owner.size==33&&Zero.size==0)
  v=vec.with_cap<Owner>(WIDTH)
  for i..WIDTH:
