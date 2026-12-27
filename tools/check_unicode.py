@@ -152,14 +152,27 @@ main()!read|badutf8|write uses io alloc:
 
 
 def folds(ucd):
+    mapping = {}
     for cp, _, fields in records(ucd, "CaseFolding"):
         if fields[0] in ("C", "F"):
-            yield chr(cp).encode(), sequence(fields[1])
+            mapping[cp] = sequence(fields[1])
+
+    for cp, folded in mapping.items():
+        src = chr(cp).encode()
+        yield src, b"+" + folded
+        yield src, b"-" + folded[:-1]
+        # A range that includes a neighbour by mistake can still pass every positive mapping.
+        for other in (cp - 1, cp + 1):
+            text = chr(other).encode()
+            if mapping.get(other, text) != folded:
+                yield src, b"-" + text
 
 
 def check_fold(args):
     check_vectors(args, "Default case folding", folds(args.ucd), """matches(a,b str) bool!badutf8:
- u.case_fold_eq(a,b)&&u.case_fold_eq(b,a)&&!u.case_fold_eq(a,b[..b.len-1])
+ equal=b[0]=='+'
+ b=b[1..]
+ u.case_fold_eq(a,b)==equal&&u.case_fold_eq(b,a)==equal
 """)
 
 
