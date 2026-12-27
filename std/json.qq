@@ -193,11 +193,11 @@ pkg integer_at(s str,pos *uint,signed bool) ?uint:
   v=v*10+d;p++
  if signed&&v>(if neg: _I64_MIN_MAG else: _I64_MAX_U): return none
  *pos=p;if neg: 0-v else: v
-/// Parses a strict RFC 8259 non-negative integer into `uint` (restores `pos` on error).
+/// Reads a JSON integer into `uint`. Returns `none` and keeps `pos` on failure. Use `parse_i64` for a minus sign and `parse_f64` for fractions or exponents.
 Parser.parse_u64() ?uint: integer_at(src,&pos,false)
 /// Parses a strict RFC 8259 signed integer into `int` (restores `pos` on error).
 Parser.parse_i64() ?int: integer_at(src,&pos,true)? as int
-/// Parses a strict RFC 8259 decimal float into `f64` (restores `pos` on error/overflow).
+/// Reads a JSON number into `f64`, including fractions and exponents. Returns `none` and keeps `pos` on failure or overflow.
 Parser.parse_f64() ?f64: float_at(src,&pos)
 pkg float_at(src str,pos *uint) ?f64 {p=_ws(src,*pos);v=jx.read_f64(src,&p)?;*pos=p;v}
 /// Reads `true` or `false` after whitespace. A mismatch restores the cursor and returns `none`.
