@@ -36,6 +36,18 @@ _can_forward_loc(ip const []WInsn,def,read uint) bool:
   if depth==0: return false
  depth==1
 
+// A straight suffix can finish this local's lifetime even when an older value was read.
+_ends_local(ip const []WInsn,read,loc uint) bool:
+ start=read+1;lim=start+12;lim min=ip.len
+ for i in start..lim:
+  v=ip[i];op=v.op as uint
+  if v.a==loc:
+   if op==LGET: return false
+   if op in LSET,LTEE: return true
+  if op in RET,UNREACHABLE: return true
+  if is_ctrl(op): return op==END&&i+1==ip.len
+ false
+
 _pass_dead_locs(ins *Vec<WInsn>, nloc uint, rcnt, ldef, act *Vec<uint>) bool uses alloc:
  rcnt.reset_zeros(nloc); _reset_map(ldef, nloc); act.clear()
  ip = ins.ptr; n = ins.len; ch = false
@@ -51,9 +63,10 @@ _pass_dead_locs(ins *Vec<WInsn>, nloc uint, rcnt, ldef, act *Vec<uint>) bool use
   if is_ctrl(op) { for k..act.len { ldef[act[k]] = ast.NO }; act.clear(); continue }
   if op==LGET&&loc < nloc:
    prev=ldef[loc]
-   if prev!=ast.NO&&rcnt[loc]==1&&_can_forward_loc(ins[..],prev,i):
-    trust {ip[prev].op=DEL;ip[i].op=DEL}
-    ch=true
+   if prev!=ast.NO&&_can_forward_loc(ins[..],prev,i):
+    if rcnt[loc]==1||_ends_local(ins[..],i,loc):
+     trust {ip[prev].op=DEL;ip[i].op=DEL}
+     ch=true
    ldef[loc]=ast.NO;continue
   if (op == LSET || op == LTEE) && loc < nloc:
    prev = ldef[loc]

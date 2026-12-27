@@ -7,16 +7,16 @@ _body(code *Buf,ins str,local bool) uses alloc:
  code.push(ins)
  code.push_byte(END as byte)
 
-_check(before,after str="") uses alloc mem:
+_check(before,after str="",local bool=true) uses alloc mem:
  use out=str.buf_new()
  out.push("\x00asm\x01\x00\x00\x00")
  out.push("\x01\x07\x01\x60\x02\x7e\x7e\x01\x7e") // One (i64, i64) -> i64 type.
  out.push("\x03\x02\x01\x00\x07\x05\x01\x01f\x00\x00") // Export the only function.
  use code=str.buf_new()
- _body(&code,before,true)
+ _body(&code,before,local)
  wasm_opt.opt_code_section(&out,&code)
  code.clear()
- _body(&code,if after.len==0: before else: after,after.len==0)
+ _body(&code,if after.len==0: before else: after,local&&after.len==0)
  use expected=str.buf_new()
  expected.push_byte(SEC_CODE as byte)
  uleb(&expected,code.len)
@@ -36,3 +36,14 @@ test "Wasm preserves locals required for stack depth, operand order, or control"
  _check("\x20\x00\x7a\x21\x02\x20\x01\x42\x01\x88\x20\x02\x7c\x20\x02\x85")
  // A typed if produces one operand, but the save must not cross its boundary.
  _check("\x20\x00\x7a\x21\x02\x20\x01\x50\x04\x7e\x42\x01\x05\x42\x02\x0b\x20\x02\x7c")
+
+test "Wasm forwards a reused parameter after its last read":
+ // The first read observes the argument. Only the second read observes the saved count.
+ _check("\x20\x01\x7a\x21\x01\x20\x00\x7a\x20\x01\x7c","\x20\x01\x7a\x20\x00\x7a\x7c",local=false)
+
+test "Wasm retains a local value that the loop can read again":
+ // The read before the save observes its result on the next iteration.
+ step="\x03\x40\x20\x01\x7a\x21\x01\x20\x00\x7a\x20\x01\x7c\x21\x02"
+ latch="\x20\x00\x42\x01\x7d\x22\x00\x50\x45\x0d\x00\x0b\x20\x02"
+ use body=f"{step}{latch}"
+ _check(body)
