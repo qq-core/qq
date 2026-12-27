@@ -3,14 +3,13 @@ import std/crypto
 import std/fs
 import std/io
 import std/par
+import std/path
 import std/str
 import std/sync
 import std/vec
 
-record(walked const *fs.DirList,i uint,chunk bytes,out *str.Buf) !io uses io alloc:
- path=walked.name(i)
- name=walked.relative(i)
- f=fs.open(path) !open: fail io
+record(walked const *fs.DirList,i uint,name str,chunk bytes,out *str.Buf) !io uses io alloc:
+ f=fs.open(walked.name(i)) !open: fail io
  sha=crypto.sha256_init()
  crc word=0
  size=0
@@ -27,7 +26,27 @@ record(walked const *fs.DirList,i uint,chunk bytes,out *str.Buf) !io uses io all
  out.push(digest[..] as str)
  bytes.push_u32_le(out,crc as uint)
 
-struct Input: walked fs.DirList,files vec.Vec<uint>,next sync.Atomic
+struct NameKey: file,lo,hi uint
+struct Names: data str.Buf,keys vec.Vec<NameKey>
+
+slash_names(walked const *fs.DirList,files *vec.Vec<uint>) Names uses alloc io:
+ data=str.buf_new()
+ keys=vec.with_cap<NameKey>(files.len)
+ for file in files.as_slice():
+  lo=data.len
+  path.append_slash_path(&data,walked.relative(file))
+  keys.push(NameKey{file lo hi=data.len})
+ text=data.as_str()
+ keys.sort_by(|a,b|str.cmp(text[a.lo..a.hi],text[b.lo..b.hi]))
+ for i..keys.len: files.set(i,keys.get(i).file)
+ Names{data keys}
+
+Names.relative(walked const *fs.DirList,i,file uint) str:
+ if keys.len==0: return walked.relative(file)
+ k=keys.get(i)
+ data.as_str()[k.lo..k.hi]
+
+struct Input: walked fs.DirList,files vec.Vec<uint>,names Names,next sync.Atomic
 struct Span: index,lo uint
 struct Part: records str.Buf,spans vec.Vec<Span>
 
@@ -42,7 +61,9 @@ scan(shared par.Shared<Input>) ?Part uses alloc io sync:
   i=input.next.add(1)
   if i>=files.len: break
   spans.push(Span{i records.len})
-  record(&input.walked,files[i],chunk[..],&records) !io: return none
+  file=files[i]
+  name=input.names.relative(&input.walked,i,file)
+  record(&input.walked,file,name,chunk[..],&records) !io: return none
  Part{records spans}
 
 merge(parts const []Part,n uint,out *str.Buf) uses alloc:
@@ -58,9 +79,9 @@ merge(parts const []Part,n uint,out *str.Buf) uses alloc:
   out.push(part.records[start..end])
   cursors[owner]=i+1
 
-scan_parallel(walked fs.DirList,files vec.Vec<uint>,workers uint,out *str.Buf)!io|thread uses alloc io sync:
+scan_parallel(walked fs.DirList,files vec.Vec<uint>,names Names,workers uint,out *str.Buf)!io|thread uses alloc io sync:
  n=files.len
- input=par.shared(Input{walked files next=sync.atomic(0)})
+ input=par.shared(Input{walked files names next=sync.atomic(0)})
  tasks=vec.with_cap<par.Future<?Part>>(workers-1)
  for _ in 1..workers: tasks.push(par.go(scan,input.clone())?)
  parts=vec.with_cap<Part>(workers)
@@ -74,10 +95,12 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
  while checked.len>1&&checked[checked.len-1]=='/'&&!(checked.len==3&&checked[1]==':'): checked=checked[..checked.len-1]
  if fs.path_kind(checked)!=fs.PK_DIR: fail io
  walked=fs.walk_dir(root)?
- walked.sort_names()
+ needs_keys=str.starts_with(root,"\\\\?\\")||str.starts_with(root,"\\\\.\\")
+ if !needs_keys: walked.sort_names()
  files=vec.with_cap<uint>(walked.len())
  for i..walked.len():
   if walked.kind(i)==fs.PK_FILE: files.push(i)
+ names=if needs_keys: slash_names(&walked,&files) else: Names{}
  n=files.len
  workers=if n==0: 1 elif n<requested: n else: requested
  block=str.buf_with_cap(44+n*80)
@@ -85,8 +108,10 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
  bytes.push_u32_le(&block,n)
  if workers==1:
   chunk byte[131072]
-  for i in files: record(&walked,i,chunk[..],&block)?
- else: scan_parallel(walked,files,workers,&block)?
+  for i..files.len:
+   file=files.get(i)
+   record(&walked,file,names.relative(&walked,i,file),chunk[..],&block)?
+ else: scan_parallel(walked,files,names,workers,&block)?
  mac=crypto.hmac_sha256_init("qq-hash benchmark key")
  mac.update_str(block.as_str())
  tag=mac.finish_bytes()

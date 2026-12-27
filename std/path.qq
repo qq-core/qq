@@ -104,6 +104,20 @@ _win_dot_name(name str) bool:
   if c!='.'&&c!=' ': return false
  true
 
+/// Appends `p`, replacing Windows path separators with `/`.
+/// On other targets, appends the original path bytes. Keep the original path for file operations.
+append_slash_path(out *str.Buf,p str) uses alloc io:
+ if !fs_at.windows():
+  out.push(p)
+  return
+ from=0;next=0
+ while off=str.index_of_byte(p[next..],'\\'):
+  i=next+off
+  if host_sep(p,i,true):
+   out.push(p[from..i]);out.push_byte('/');from=i+1
+  next=i+1
+ out.push(p[from..])
+
 // Keep the separator so a staging file stays on the destination drive or share.
 pkg sibling_prefix(p str,win bool) str uses io:
  if !win:
