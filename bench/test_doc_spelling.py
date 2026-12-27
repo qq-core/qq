@@ -30,6 +30,7 @@ def check(qq, std, root):
     miss('doc', 'std/fs.write_atomic', 'std/sync.Chan.sned', hint='Did you mean std/sync.Chan.send?')
     miss('doc', 'std/jsno.parse', hint='Did you mean std/json?', code=1)
     assert 'qq doc --compact <mod>' in miss('guide', 'std', 'jsno', hint='Did you mean std/json?')
+    miss('guide', 'std', 'std/uncode.qq', hint='Did you mean std/unicode?')
     for arg, module in [('glob', 'glob'), ('std/tls_net.qq', 'tls_net')]:
         note = miss('guide', 'std', arg)
         assert note == f"qq guide std: no selection for '{arg}'. Use qq doc --compact std/{module}.\n", note
@@ -81,6 +82,8 @@ def sdk_guide_roundtrip(qq, root):
     local.mkdir(parents=True)
     sdk_source = sdk / 'sdk_roundtrip.qq'
     sdk_source.write_text('sdk_choice() uint: 1\n', encoding='utf-8')
+    (sdk / 'sdk_roundtrp.qq').mkdir()
+    (sdk / '_sdk_roundtrp.qq').touch()
 
     def run(*args):
         return subprocess.run(
@@ -92,6 +95,13 @@ def sdk_guide_roundtrip(qq, root):
     assert hint.returncode == 2 and not hint.stdout, hint
     prefix = "qq guide std: no selection for 'sdk_roundtrip'. Use qq "
     assert hint.stderr == f'{prefix}doc --compact {alias}.\n', hint
+    typo = run('guide', 'std', 'sdk_roundtrp')
+    assert typo.returncode == 2 and not typo.stdout, typo
+    expected = (
+        f"qq guide std: no selection for 'sdk_roundtrp'. Did you mean {alias}? "
+        "Use qq doc --compact <mod> for an SDK module summary.\n"
+    )
+    assert typo.stderr == expected, typo
     card = hint.stderr.removeprefix(prefix).removesuffix('.\n').split()
     sdk_doc = run(*card)
     assert sdk_doc.returncode == 0 and not sdk_doc.stderr and 'sdk_choice() uint' in sdk_doc.stdout, sdk_doc

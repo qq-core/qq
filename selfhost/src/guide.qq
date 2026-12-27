@@ -4,16 +4,20 @@ import ast.*;import cli_aux.*;import pool.*
 struct _Group: name,keys,note str
 
 _miss(rows []_Group,arg,name str) int uses io alloc mem:
- if cli_sdk_hint.module_exists(name):
+ use sp=pool_new()
+ dir=find_cli_std_dir(&sp)
+ if cli_sdk_hint.module_exists(&sp,dir,name):
   io.eprintln(f"qq guide std: no selection for '{arg}'. Use qq doc --compact std/{name}.")
   return 2
  hints=cli_sdk_hint.Hints{}
  for i..rows.len: hints.offer(name,rows[i].name,i)
- names str[cli_sdk_hint.LIMIT]
- for i..hints.len: names[i]=rows[hints.ids[i]].name
  use msg=Buf{}
  msg.push(f"qq guide std: no selection for '{arg}'.")
- cli_sdk_hint.append(&msg,names[..hints.len])
+ if hints.len==0: cli_sdk_hint.append_from_dir(&msg,&sp,dir,name)
+ else:
+  names str[cli_sdk_hint.LIMIT]
+  for i..hints.len: names[i]=rows[hints.ids[i]].name
+  cli_sdk_hint.append(&msg,names[..hints.len])
  msg.push(" Use qq doc --compact <mod> for an SDK module summary.")
  io.eprintln(msg.as_str())
  2
