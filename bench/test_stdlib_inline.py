@@ -17,6 +17,7 @@ SOURCES = ("std/http_tls.qq", "std/gzip_enc.qq", "std/crypto.qq")
 EXPECTED = Counter({
     ("std/http_tls.qq", "invalid HTTPS fields are rejected before loading a CA or connecting"): 1,
     ("std/http_tls.qq", "a connection address must be numeric before CA loading"): 1,
+    ("std/http_tls.qq", "unsupported IPvFuture literals fail before CA loading"): 1,
     ("std/gzip_enc.qq", "deflate and gzip encoder basics"): 1,
     ("std/gzip_enc.qq", "dynamic Huffman is selected when skewed literals repay its header"): 1,
     ("std/gzip_enc.qq", "incremental gzip drains a block before finish and resets"): 1,

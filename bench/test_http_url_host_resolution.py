@@ -13,7 +13,10 @@ else:
     from test_stdlib_inline import ROOT, check
 
 SOURCE = "tests/qq/http_url_host_resolution.qq"
-EXPECTED = Counter(((SOURCE, "get_url resolves an unreserved percent escape in the URI host"),))
+EXPECTED = Counter((
+    (SOURCE, "get_url resolves an unreserved percent escape in the URI host"),
+    (SOURCE, "get_url rejects unsupported IPvFuture before dialing"),
+))
 
 
 def main() -> int:
