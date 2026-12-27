@@ -44,8 +44,8 @@ fmt_decl(sm *tys.Sema, dl Decl, fid uint, sb *Buf, mi uint=NO) uses alloc mem:
   checked=fid<sm.fns.len && sm.fns[fid].is_mono && (sm.fns[fid].decl as uint)==dl.a+1
   if !checked && fd.fallible && !fd.has_err: sb.push_byte('!')
   if fd.recv.len > 0 { sb.push(fd.recv); sigs.push_targs(ctx, fd.rtp_s, fd.rtp_n, sb); sb.push_byte('.') }
-  sb.push(fd.name); sigs.push_targs(ctx, fd.tp_s, fd.tp_n, sb)
-  sigs.fmt_ast_params_ex(ctx, fd.par_s, fd.par_n, true, true, true, ", ", "void", sb)
+  sb.push(fd.name);sigs.push_targs(ctx,fd.tp_s,fd.tp_n,sb)
+  sigs.fmt_ast_params_ex(ctx,fd.par_s,fd.par_n,true,true,true,", ","void",sb)
   if checked:
    f=sm.fns[fid]; mark=ctx.sp.mark()
    sigs.push_result(sm,f,safety_util.fn_eff(f),sb)
