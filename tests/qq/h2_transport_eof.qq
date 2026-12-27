@@ -1,0 +1,91 @@
+import std/h2
+import std/hpack
+import std/net
+import std/par
+import std/str
+
+struct _Peer: c net.TcpStream,dl,cut uint,upload bool
+
+_finish_peer(a _Peer) bool uses alloc io net:
+ f=h2.read_frame_deadline(&a.c,16384,a.dl) !_: return false
+ flags=h2.FL_END_HEADERS|(if a.upload: 0 else: h2.FL_END_STREAM)
+ if f.ftype!=h2.FT_HEADERS||f.sid!=3||f.flags!=flags: return false
+ if a.cut!=0:
+  block=str.buf_new()
+  hpack.enc_header(&block,":status","200",false)
+  hpack.enc_header(&block,"content-length","0",false)
+  wire=str.buf_new()
+  h2.encode_frame(&wire,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,3,block.as_str()) !badh2: return false
+  assert(a.cut < wire.len)
+  _=a.c.write_str_deadline(wire.as_str()[..a.cut],a.dl) !net: return false
+ true
+
+!_pair(cfg *h2.H2Config,settings str,dl uint) uses alloc io net:
+ ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,cfg,net.deadline_remaining(dl))?
+ srv=ln.accept()?
+ h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,settings,dl)?
+ h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x88",dl)?
+ get=h2.request("GET","one.test","http","/")
+ first=cli.send_timeout(cfg,&get,0,net.deadline_remaining(dl))?
+ assert(first.status==200)
+ preface byte[24]
+ srv.read_exact_deadline(preface[..],dl)?
+ for kind in [h2.FT_SETTINGS,h2.FT_WINUPD,h2.FT_HEADERS,h2.FT_SETTINGS]:
+  f=h2.read_frame_deadline(&srv,16384,dl)?
+  assert(f.ftype==kind)
+ (cli,srv)
+
+!_check_active_close(cut uint,upload bool) uses alloc io net sync:
+ cfg=h2.default_config()
+ dl=net.deadline_after(3000)?
+ // Zero credit keeps an upload waiting for the peer after its HEADERS.
+ settings=if upload: "\x00\x04\x00\x00\x00\x00" else: ""
+ cli,srv=_pair(&cfg,settings,dl)?
+ if upload: assert(cli.peer_init_win==0)
+ job=par.go(_finish_peer,_Peer{c=srv, =dl, =cut, =upload})?
+ req=h2.request(if upload: "POST" else: "GET","one.test","http","/")
+ if upload: req.set_body("x")
+ transport=false
+ truncated=false
+ _=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl)) !net {
+  transport=true
+  h2.H2Resp{}
+ } !badh2 {
+  truncated=true
+  h2.H2Resp{}
+ } !limit {h2.H2Resp{}}
+ assert(job.join())
+ assert(transport==(cut==0)&&truncated==(cut!=0))
+ assert(cli.dead&&!cli.c.open&&cli.next_sid==5)
+
+test "H2 retires an active connection on EOF between frames":
+ for upload in [false,true]: _check_active_close(0,upload)?
+
+test "H2 retires an active connection on EOF inside a frame":
+ for cut in [5,10]:
+  for upload in [false,true]: _check_active_close(cut,upload)?
+
+test "H2 reports a peer close as a transport failure before opening a stream":
+ cfg=h2.default_config()
+ dl=net.deadline_after(3000)?
+ for settings in ["","\x00\x03\x00\x00\x00\x00"]:
+  cli,srv=_pair(&cfg,settings,dl)?
+  srv.close()
+  assert(cli.c.poll_read(net.deadline_remaining(dl)))
+  get=h2.request("GET","one.test","http","/")
+  closed=false
+  _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !net {closed=true;h2.H2Resp{}} !_: h2.H2Resp{}
+  assert(closed&&cli.dead&&!cli.c.open&&cli.next_sid==3)
+
+test "H2 closes a truncated idle frame without allocating a stream ID":
+ cfg=h2.default_config()
+ dl=net.deadline_after(3000)?
+ for fragment in ["\x00\x00\x08","\x00\x00\x08\x06\x00\x00\x00\x00\x00p"]:
+  cli,srv=_pair(&cfg,"\x00\x03\x00\x00\x00\x00",dl)?
+  _=srv.write_str_deadline(fragment,dl)?
+  srv.close()
+  get=h2.request("GET","one.test","http","/")
+  truncated=false
+  _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {truncated=true;h2.H2Resp{}} !_: h2.H2Resp{}
+  assert(truncated&&cli.dead&&!cli.c.open&&cli.next_sid==3)

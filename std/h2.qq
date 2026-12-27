@@ -245,7 +245,11 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  nf=0;goaway=_MAX_WIN+1 // The maximum 31-bit ID is a valid graceful shutdown limit.
  // Apply buffered controls before reusing the connection. A zero limit waits for stream capacity.
  while nf<_MAX_RECV_FRAMES:
-  if f=_idle_frame(&nf,dl) !net {read_failed=true;fail net}:
+  if f=_idle_frame(&nf,dl) !net {read_failed=true;fail net} !eof {
+   read_failed=true
+   if _rx.partial(): fail badh2
+   fail net
+  }:
    _control(0,&conn_win,&stream_win,true,&f,&goaway,dl)?
    if f.ftype==FT_GOAWAY {goaway_last=goaway as word;got_goaway=true;fail badh2}
   else: break
@@ -291,6 +295,11 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
      read_failed=true
      if can_finish: break
      fail net
+    } !eof {
+     read_failed=true
+     if can_finish: break
+     if _rx.partial(): fail badh2
+     fail net
     } !badh2 {
      if !can_finish: fail badh2
      read_failed=true
@@ -300,7 +309,11 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
    if pending==none&&avail>0:
     _send_body_chunk(&c,sid,r.body,&bo,peer_max_frame as uint,avail as uint,&conn_win,&stream_win,dl)?;continue
   if pending==none&&can_finish: break
-  f=if p=pending {nf++;p} else: _next_frame(&nf,dl)?
+  f=if p=pending {nf++;p} else: _next_frame(&nf,dl) !eof {
+   read_failed=true
+   if _rx.partial(): fail badh2
+   fail net
+  }
   if sid==1&&nf==1&&(f.ftype!=FT_SETTINGS||(f.flags&FL_ACK)!=0): fail badh2
   if (in_hdr&&(f.ftype!=FT_CONT||f.sid!=sid))||(!in_hdr&&f.ftype==FT_CONT): fail badh2
   if f.ftype==FT_HEADERS&&200<=resp.status<300&&r.method=="CONNECT": fail badh2
@@ -333,7 +346,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  peer_conn_win=if conn_win>0: conn_win as word else: 0;dead=read_failed||goaway<=_MAX_WIN
  if rejected: fail badh2 else: resp
 
-H2Conn._idle_frame(n *uint,dl uint) ?Frame!net|badh2|limit uses alloc io net:
+H2Conn._idle_frame(n *uint,dl uint) ?Frame!net|badh2|limit|eof uses alloc io net:
  if _paused: return _next_frame(n,dl)?
  if next_sid==1: return none
  ty,id=_rx.try_head(&c,local_max_frame as uint,dl)? else return none
@@ -344,9 +357,9 @@ H2Conn._idle_frame(n *uint,dl uint) ?Frame!net|badh2|limit uses alloc io net:
  *n+=1
  Frame{kind fl sid pay}
 
-H2Conn._next_frame(n *uint,dl uint) Frame!net|badh2|limit uses alloc io net:
+H2Conn._next_frame(n *uint,dl uint) Frame!net|badh2|limit|eof uses alloc io net:
  *n<_MAX_RECV_FRAMES else limit;*n+=1
- ty,fl,id,pay=_rx.next(&c,local_max_frame as uint,dl) !eof: fail badh2
+ ty,fl,id,pay=_rx.next(&c,local_max_frame as uint,dl)?
  Frame{ty fl id pay}
 // sid is zero while waiting to open the next stream.
 H2Conn._control(sid word,conn_win,stream_win *int,track_stream_window bool,
