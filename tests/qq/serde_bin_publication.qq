@@ -1,0 +1,28 @@
+import std/serde
+import std/str
+
+mut _closes uint
+
+struct Packet:
+ name str.Buf
+ ok bool
+
+Packet.close() uses alloc state:
+ _closes++
+ name.close()
+
+test "binary decode closes only parsed and replaced packets":
+ _closes=0
+ wire="\x02\0\0\0ok\x01"
+ p=serde.from_bin<Packet>(wire)?
+ assert(p.name.as_str()=="ok"&&p.ok&&_closes==0)
+ rejected=false
+ _=serde.from_bin<Packet>("\x02\0\0\0ok\x01!") !trailing: rejected=true
+ assert(rejected&&_closes==1)
+ rejected=false
+ serde.from_bin_into(wire[..wire.len - 1],&p) !eof: rejected=true
+ assert(rejected&&p.name.as_str()=="ok"&&p.ok&&_closes==2)
+ serde.from_bin_into("\x03\0\0\0new\0",&p)?
+ assert(p.name.as_str()=="new"&&!p.ok&&_closes==3)
+ p.close()
+ assert(_closes==4)

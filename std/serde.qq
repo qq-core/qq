@@ -395,8 +395,13 @@ from_bin_into<T>(data const []byte,dst *T) !SerdeErr uses alloc:
  if pos!=data.len: fail trailing
  drop_val(dst);*dst=staged
 
-/// Decodes compact binary wire data into a new `T`.
-from_bin<T>(data const []byte) T!SerdeErr uses alloc {out T;from_bin_into(data,&out)?;out}
+/// Decodes compact binary wire data into a new `T`, rejecting truncation or trailing bytes.
+from_bin<T>(data const []byte) T!SerdeErr uses alloc:
+ out T
+ pos uint=0
+ _from_bin_at(data,&pos,&out)?
+ if pos!=data.len: fail trailing
+ out
 
 /// Compile-time reflected structural equality over structs, `str.Buf`, tuples, arrays, optionals, and scalars.
 eq<T>(a,b const *T) bool:
