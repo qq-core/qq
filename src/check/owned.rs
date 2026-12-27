@@ -109,7 +109,12 @@ impl Checker<'_> {
         }
         let caps = self.find_lambda_captures(arena, ctx, params, body, true);
         if caps.iter().any(|c| c.2.is_some() || c.3 == BindingKind::Receiver) {
-            if ctx.report { self.diags.error("E116", span, "owned closure cannot capture 'self' or an outer capture"); }
+            if ctx.report {
+                self.diags.error("E116", span, concat!(
+                    "owned closure cannot capture 'self' or a value already captured by an enclosing closure. ",
+                    "If the value is in scope and can be copied, bind a local copy in the scope that creates the move closure",
+                ));
+            }
             return self.types.error;
         }
         if caps.iter().any(|c| c.1 == self.types.error) { return self.types.error; }

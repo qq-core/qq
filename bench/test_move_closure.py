@@ -10,7 +10,52 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+CAPTURE_COPY = (
+    "owned closure cannot capture 'self' or a value already captured by an enclosing closure. "
+    "If the value is in scope and can be copied, bind a local copy in the scope that creates the move closure"
+)
 CASES = (
+    ("receiver_capture", "E116", CAPTURE_COPY, """struct Count: n uint
+Count.get() uint uses alloc:
+ cb=move || { self.n }
+ cb()
+"""),
+    ("unbound_receiver_capture", "E116", CAPTURE_COPY, """check() uint uses alloc:
+ cb=move || { self.n }
+ cb()
+"""),
+    ("parameter_named_self", "E116", CAPTURE_COPY, """check(self uint) uint uses alloc:
+ cb=move || { self }
+ cb()
+"""),
+    ("enclosing_capture", "E116", CAPTURE_COPY, """check() uint uses alloc:
+ limit=7
+ outer Fn() uint uses alloc=|| {
+  cb=move |n uint| {
+   if n>limit: fail over
+   limit-n
+  }
+  cb(3) !over: 0
+ }
+ outer()
+"""),
+    ("malformed_capture_alternative", "E116", CAPTURE_COPY, """enum Choice:
+ empty
+ item(value uint)
+struct Count: n uint
+Count.get(later uint) uint uses alloc:
+ outer Fn() uint uses alloc=|| {
+  cb=move |c Choice| {
+   match c {
+    .empty | .item(self): self.n
+    _: later
+   }
+  }
+  _=cb
+  0
+ }
+ outer()
+"""),
     ("annotated_call_expression", "E010", "move |x uint| { x+1 }", """apply<F>(f F) uint: f(4)
 main() uint uses alloc: apply(move |x: uint| x+1)
 """),
@@ -143,6 +188,32 @@ test "plain lambda parameters have separate scopes":
  f fn(uint,uint) uint=|_,_| 7
  g=|n uint| { h=|n uint| n+1; h(n) }
  assert(f(2,3)==7 && g(4)==5)
+
+struct Count: n uint
+Count.get() uint uses alloc:
+ saved=self.n
+ cb=move || { saved }
+ cb()
+
+_copy_self(self uint) uint uses alloc:
+ saved=self
+ cb=move || { saved }
+ cb()
+
+test "copy data before capturing from a receiver or an enclosing closure":
+ assert(Count{3}.get()==3 && _copy_self(9)==9)
+ limit=7
+ outer Fn() uint uses alloc=|| {
+  saved=limit
+  cb=move |n uint| {
+   if n>saved: fail over
+   saved-n
+  }
+  ok=cb(3) !over: 0
+  failed=cb(8) !over: 6
+  ok+failed
+ }
+ assert(outer()==10)
 
 test "braces keep closure syntax available":
  move=false

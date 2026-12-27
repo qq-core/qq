@@ -121,7 +121,12 @@ check_literal(fc *chk.FnCtx,id uint,ex Expr,ptys const []uint,ret uint) uint use
  for i..caps.len:
   cp=caps[i]
   if cp.is_self || cp.outer_cap!=NO:
-   return _error(fc,ex,"owned closure cannot capture 'self' or an outer capture")
+   if fc.report:
+    a="owned closure cannot capture 'self' or a value already captured by an enclosing closure. "
+    b="If the value is in scope and can be copied, bind a local copy in the scope that creates the move closure"
+    msg=pool.join2(&sm.ctx.sp,a,b)
+    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,msg)
+   return T_ERR
   if cp.ty==T_ERR: return T_ERR
   if cp.ty==NO || infer.contains_void(sm,cp.ty): return infer.value_error(fc,id)
  fid=sm.lam_map.get(id) ?? NO
