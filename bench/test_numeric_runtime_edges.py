@@ -13,6 +13,7 @@ import tempfile
 
 from direct_host import direct_runner
 from direct_linux import TARGETS, programs
+from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tests/qq/numeric_runtime_edges.qq"
@@ -169,6 +170,30 @@ def check_source(stage0, selfhost, source, expected, directory):
             check_scales(Path(command[-1]))
 
 
+def check_rv32_division(selfhost, directory):
+    directory.mkdir()
+    source = directory / "wide_division.qq"
+    source.write_text('''signed_ok(n, d, q, r int) bool: n / d == q && n % d == r
+unsigned_ok(n, d, q, r uint) bool: n / d == q && n % d == r
+
+main() int:
+ if !signed_ok(-3000000007, 7, -428571429, -4): return 1
+ if !signed_ok(7, -3000000007, 0, 7): return 2
+ if !signed_ok(-8, -3, 2, -2): return 3
+ low = -9223372036854775807 - 1
+ if !signed_ok(low, -1, low, 0): return 4
+ if !unsigned_ok(0xffff_ffff_ffff_ffff, 0x1_0000_0000, 0xffff_ffff, 0xffff_ffff): return 5
+ 0
+''', encoding="utf-8")
+    for flags in ([], ["--release"]):
+        image = directory / ("release.raw" if flags else "dev.raw")
+        subprocess.run([selfhost, "build", "-t", "riscv32-raw", "--freestanding",
+                        "--verify-output", *flags, "-o", image, source],
+                       check=True, timeout=30)
+        if HAS_UNICORN:
+            assert run_raw_rv32_kernel(image, aligned_reads=True, aligned_writes=True) == (b"", 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
@@ -182,6 +207,7 @@ def main():
     assert reference.count(b"\n") == 1000
     assert_bytes("Stage 0 interp Python .15g oracle", reference, python_g15_reference())
     with tempfile.TemporaryDirectory(prefix="qq-numeric-edges-") as temp:
+        check_rv32_division(selfhost, Path(temp) / "division")
         check_source(stage0, selfhost, SOURCE, EXPECTED, Path(temp) / "edges")
         check_source(stage0, selfhost, FUZZ_SOURCE, reference, Path(temp) / "patterns")
         check_rounding_payloads(selfhost, Path(temp) / "rounding")

@@ -197,9 +197,13 @@ emit_rt_thunks(a *Asm, used uint, rpos *Vec<uint>) uses alloc:
  if has_rt(used, RT_SHL64): rpos[RT_SHL64] = _rt_sh64(a, 0)
  if has_rt(used, RT_SHR64): rpos[RT_SHR64] = _rt_sh64(a, 1)
  if has_rt(used, RT_SAR64): rpos[RT_SAR64] = _rt_sh64(a, 2)
- if has_rt(used, RT_UDIV64) || has_rt(used, RT_SDIV64):
-  up = _rt_udiv64(a); rpos[RT_UDIV64] = up
-  if has_rt(used, RT_SDIV64): rpos[RT_SDIV64] = _rt_sdiv64(a, up)
+ if has_rt(used,RT_UDIV64): rpos[RT_UDIV64]=_rt_div64(a,false)
+ if has_rt(used,RT_SDIV64):
+  // Every local branch fits within the short branch range of this fixed-size thunk.
+  short=a.short_br
+  a.short_br=true
+  rpos[RT_SDIV64]=_rt_div64(a,true)
+  a.short_br=short
  if has_rt(used, RT_UMULH64): rpos[RT_UMULH64] = _rt_umulh64(a)
  if has_rt(used, RT_POPCNT64): rpos[RT_POPCNT64] = _rt_popcnt64(a)
  if has_rt(used, RT_CLZ64): rpos[RT_CLZ64] = _rt_clz64(a)
@@ -254,29 +258,43 @@ _rt_sh64(a *Asm, kind uint) uint:
  else { a.srl(A0, A0, A2); a.sll(T2, A1, T1); a.or_(A0, A0, T2); if kind == 1: a.srl(A1, A1, A2) else: a.sra(A1, A1, A2) }
  a.patch_j_here(j_z); a.ret(); p
 
-/// Unsigned 64-bit div/rem: `(A0,A1) / (A2,A3)` -> `q=(A0,A1), r=(A2,A3)`. Preserves `A6, A7, T5`.
-_rt_udiv64(a *Asm) uint:
- p = a.pos(); a.or_(T0, A1, A3); j_slow = a.b_fwd(BR_NE, T0, ZERO)
- a.divu(T1, A0, A2); a.remu(A2, A0, A2); a.mv(A0, T1); a.ret()
+_neg64_if(a *Asm,flag,lo,hi uint) uses alloc:
+ skip=a.b_fwd(BR_EQ,flag,ZERO)
+ neg64(a,lo,hi)
+ a.patch_j_here(skip)
+
+/// 64-bit leaf div/rem with quotient in `(A0,A1)` and remainder in `(A2,A3)`.
+_rt_div64(a *Asm,sg bool) uint:
+ p=a.pos()
+ if sg:
+  a.srli(A6,A1,31)
+  a.srli(A7,A3,31)
+  _neg64_if(a,A6,A0,A1)
+  _neg64_if(a,A7,A2,A3)
+  a.xor_(A7,A6,A7)
+ a.or_(T0,A1,A3)
+ j_slow=a.b_fwd(BR_NE,T0,ZERO)
+ a.divu(T1,A0,A2)
+ a.remu(A2,A0,A2)
+ a.mv(A0,T1)
+ fast=if sg: a.j_fwd() else: 0
+ if !sg: a.ret()
  a.patch_j_here(j_slow); a.mv(A4, A2); a.mv(A5, A3); a.li(T0, 0); a.li(T1, 0); a.li(T2, 64)
  lp = a.pos()
  a.srli(T3, A1, 31); a.srli(T4, A0, 31); a.slli(A1, A1, 1); a.or_(A1, A1, T4); a.slli(A0, A0, 1)
  a.srli(T4, T0, 31); a.slli(T1, T1, 1); a.or_(T1, T1, T4); a.slli(T0, T0, 1); a.or_(T0, T0, T3)
  j_sk1 = a.b_fwd(BR_LTU, T1, A5); j_sub = a.b_fwd(BR_NE, T1, A5); j_sk2 = a.b_fwd(BR_LTU, T0, A4)
  a.patch_j_here(j_sub); a.sltu(T4, T0, A4); a.sub(T0, T0, A4); a.sub(T1, T1, A5); a.sub(T1, T1, T4)
- a.emit(enc_i(0x13, A0, 6, A0, 1))
+ a.ori(A0,A0,1)
  a.patch_j_here(j_sk1); a.patch_j_here(j_sk2); a.addi(T2, T2, -1); a.b_pos(BR_NE, T2, ZERO, lp)
- a.mv(A2, T0); a.mv(A3, T1); a.ret(); p
-
-/// Signed 64-bit div/rem via `_rt_udiv64`: `q=(A0,A1), r=(A2,A3)`.
-_rt_sdiv64(a *Asm, up uint) uint:
- p = a.pos(); a.mv(T5, RA); a.srli(A6, A1, 31); a.srli(A7, A3, 31)
- j_p1 = a.b_fwd(BR_EQ, A6, ZERO); neg64(a, A0, A1); a.patch_j_here(j_p1)
- j_p2 = a.b_fwd(BR_EQ, A7, ZERO); neg64(a, A2, A3); a.patch_j_here(j_p2)
- a.xor_(A7, A6, A7); a.call_pos(up)
- j_q = a.b_fwd(BR_EQ, A7, ZERO); neg64(a, A0, A1); a.patch_j_here(j_q)
- j_r = a.b_fwd(BR_EQ, A6, ZERO); neg64(a, A2, A3); a.patch_j_here(j_r)
- a.jalr(ZERO, T5, 0); p
+ a.mv(A2,T0)
+ a.mv(A3,T1)
+ if sg:
+  a.patch_j_here(fast)
+  _neg64_if(a,A7,A0,A1)
+  _neg64_if(a,A6,A2,A3)
+ a.ret()
+ p
 
 _rt_umulh64(a *Asm) uint:
  p = a.pos()
