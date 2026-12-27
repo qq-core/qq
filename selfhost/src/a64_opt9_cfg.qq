@@ -163,41 +163,44 @@ _gpr_rw_fast9(w, r uint) uint:
   return if ((ud >> 32) & (1 << r)) != 0: 1 else: 0
  peep_rw_reg(w, r)
 
-_gpr_dead9_cfg(wp *word, tp *uint, tot, start, r uint, ret_x1 bool) bool:
- if tot > 2048: return false
- nw = (tot + 63) >> 6; vis uint[32]; wl uint[32]; wn = 1; wl[0] = start
+pkg enum Visit: entry,gpr,fp
+
+// Keep entry arguments live at calls. An import may also consume d0..d7.
+pkg dead_paths(wp *word,tp *uint,tot,start,r uint,mode Visit,ret_x1 bool=false,has_imp bool=false) bool:
+ if tot>2048: return false
+ fp=mode==.fp;entry=mode==.entry
+ ret_dead=if fp: r<8||r>=16 else: r!=0&&(r!=1||!ret_x1)&&r<19
+ call_dead=if fp: ret_dead else: !entry&&r>=9&&r<=17
+ fix_dead=if fp: r>=16||(!has_imp&&r<8) else: call_dead
+ nw=(tot+63)>>6;vis uint[32];wl uint[32];wn=1;wl[0]=start
  trust:
-  while wn > 0:
-   wn--; k = wl[wn]
-   while k < tot:
-    vi = k >> 6; vb = 1 << (k & 63)
-    if (vis[vi] & vb) != 0: break
-    vis[vi] |= vb
-    w = wp[k] as uint; if w == 0 { k++; continue }
-    if w == 0xd503201f:
-     if (tp[k >> 6] & (1 << (k & 63))) != 0:
-      if (tp[nw * 3 + (k >> 6)] & (1 << (k & 63))) != 0 { k += 2; continue }
-      if (tp[nw + (k >> 6)] & (1 << (k & 63))) != 0 && r >= 9 && r <= 17: break
-      return false
-     k++; continue
-    if w == 0xd65f03c0:
-     if r != 0 && (r != 1 || !ret_x1) && r < 19: break
-     else: return false
-    if (w & 0x1c000000) == 0x14000000:
-     if (w & 0xfc000000) == 0x94000000:
-      if r >= 9 && r <= 17: break
-      else: return false
-     if (w & 0xff9ffc1f) == 0xd61f0000 || (((w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000) && (w & 31) == r):
-      return false
-     bt = br_tgt9(k, w); if bt < 0 || (bt as uint) >= tot: return false
-     if (w & 0xfc000000) == 0x14000000 { k = bt as uint; continue }
-     if (vis[(bt as uint) >> 6] & (1 << ((bt as uint) & 63))) == 0:
-      if wn >= 32: return false
-      wl[wn] = bt as uint; wn++
-     k++; continue
-    rw = _gpr_rw_fast9(w, r)
-    if rw == 1: break
-    if rw == 2: return false
+  while wn>0:
+   wn--;k=wl[wn]
+   while k<tot:
+    vi=k>>6;vb=1<<(k&63)
+    if (vis[vi]&vb)!=0: break
+    vis[vi]|=vb;w=wp[k] as uint
+    if w==0 {k++;continue}
+    if w==0xd503201f:
+     if (tp[vi]&vb)==0 {k++;continue}
+     if (tp[nw*3+vi]&vb)!=0 {k+=2;continue}
+     if fix_dead&&(tp[nw+vi]&vb)!=0: break
+     return false
+    if w==0xd65f03c0 {if !ret_dead: return false;break}
+    if (w&0x1c000000)==0x14000000:
+     if (w&0xfc000000)==0x94000000 {if !call_dead: return false;break}
+     if !fp&&(w&0x7c000000)==0x34000000&&(w&31)==r: return false
+     bt=br_tgt9(k,w)
+     if bt<0||(bt as uint)>=tot||(entry&&(bt as uint)<start): return false
+     t=bt as uint
+     if (w&0xfc000000)==0x14000000 {k=t;continue}
+     if (vis[t>>6]&(1<<(t&63)))==0:
+      if wn>=32: return false
+      wl[wn]=t;wn++
+    else:
+     rw=if fp: a64_fp_peep.fp_rw(w,r) elif entry: peep_rw_reg(w,r) else: _gpr_rw_fast9(w,r)
+     if rw==1: break
+     if rw==2: return false
     k++
  true
 
@@ -224,13 +227,13 @@ pkg gpr_dead9_impl(wp *word, tp *uint, tot, start, r uint, ret_x1 bool) bool:
     if (w & 0xfc000000) == 0x14000000:
      bt = br_tgt9(k, w); if bt < 0 || (bt as uint) >= tot: return false
      if (bt as uint) > k { k = bt as uint; continue }
-    return _gpr_dead9_cfg(wp, tp, tot, k, r, ret_x1)
+    return dead_paths(wp,tp,tot,k,r,.gpr,ret_x1)
    rw = _gpr_rw_fast9(w, r)
    if rw == 1: return true
    if rw == 2: return false
    k++
  if k >= tot: return tot <= 2048
- _gpr_dead9_cfg(wp, tp, tot, k, r, ret_x1)
+ dead_paths(wp,tp,tot,k,r,.gpr,ret_x1)
 
 _latch_dup_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, sw, body, tot, sf, st_tr, sk uint, cfg_nb *uint) (bool, uint) uses alloc mem:
  wp = trust { (words.ptr as uint + sw * 4) as *word }; fx_b uint[32]

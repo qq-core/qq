@@ -38,9 +38,7 @@ _fp_used_mask(wp *word, tot, body uint) uint:
  u
 
 _fp_cbr_tgt(w, k uint) int:
- if (w & 0xff000010) == 0x54000000 || (w & 0x7e000000) == 0x34000000: return (k as int) + (((((w >> 5) & 0x7ffff) << 45) as int) >> 45)
- if (w & 0x7e000000) == 0x36000000: return (k as int) + (((((w >> 5) & 0x3fff) << 50) as int) >> 50)
- -1
+ if (w & 0xfc000000)==0x14000000: -1 else: a64_opt9.br_tgt9(k,w)
 
 _fp_sole_tgt(wp *word, tot, body, bi, t uint) bool:
  if t < bi + 2 || t > bi + 10 || t >= tot: return false

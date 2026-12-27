@@ -3,50 +3,15 @@
 import a64_asm.*; import a64_gen.*; import a64_opt9; import ast.*; import tys.*
 
 _br_tgt8(k, w uint) int:
- if (w & 0x7c000000) == 0x14000000: return (k as int) + ((((w & 0x03ffffff) << 38) as int) >> 38)
- if (w & 0xff000010) == 0x54000000 || (w & 0x7e000000) == 0x34000000: return (k as int) + (((((w >> 5) & 0x7ffff) << 45) as int) >> 45)
- if (w & 0x7e000000) == 0x36000000: return (k as int) + (((((w >> 5) & 0x3fff) << 50) as int) >> 50)
- -1
+ // Include local BL targets when checking for entries into the loop.
+ a64_opt9.br_tgt9(k,if (w&0xfc000000)==0x94000000: w&0x7fffffff else: w)
 
-/// Proves GPR `r` (`1 <= r <= 7`) is never read before being defined along any CFG path from `body`.
+/// Proves GPR `r` (1..7) is defined before use on every path from `body`.
 fp_not_live_in(wp *word, tp *uint, tot, body, r uint) bool:
- if r == 0 || r >= 8 || tot > 1024: return false
- nw = (tot + 63) >> 6; vis uint[16]; wl uint[32]; wn = 1; wl[0] = body
- trust:
-  for q..16: vis[q] = 0
-  while wn > 0:
-   wn--; k = wl[wn]
-   while k < tot:
-    vi = k >> 6; vb = 1 << (k & 63); if (vis[vi] & vb) != 0: break
-    vis[vi] |= vb; w = wp[k] as uint; if w == 0 { k++; continue }
-    if w == 0xd503201f { if (tp[k >> 6] & (1 << (k & 63))) != 0 { if (tp[nw * 3 + (k >> 6)] & (1 << (k & 63))) != 0 { k += 2; continue }; return false }; k++; continue }
-    if w == 0xd65f03c0: break
-    if (w & 0x1c000000) == 0x14000000:
-     if (w & 0xfc000000) == 0x94000000 || (w & 0xff9ffc1f) == 0xd61f0000: return false
-     if ((w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000) && (w & 31) == r: return false
-     t = _br_tgt8(k, w); if t < (body as int) || (t as uint) >= tot: return false
-     if (w & 0xfc000000) == 0x14000000 { k = t as uint; continue }
-     if (vis[(t as uint) >> 6] & (1 << ((t as uint) & 63))) == 0 { if wn >= 32: return false; wl[wn] = t as uint; wn++ }
-     k++; continue
-    rw = peep_rw_reg(w, r); if rw == 1 { break }; if rw == 2 { return false }; k++
- true
+ r>0&&r<8&&tot<=1024&&a64_opt9_cfg.dead_paths(wp,tp,tot,body,r,.entry)
 
-/// Proves FP reg `d` is dead from `start` along all reachable CFG paths (handling loops & internal calls).
 _fp_dead8(wp *word, tp *uint, tot, start, d uint, has_imp bool) bool:
- if tot > 2048: return false
- nw = (tot + 63) >> 6; vis uint[32]; wl uint[32]; wn = 1; wl[0] = start; cs_dead = d >= 16 || (!has_imp && d < 8)
- trust:
-  for q..32: vis[q] = 0
-  while wn > 0:
-   wn--; k = wl[wn]
-   while k < tot:
-    vi = k >> 6; vb = 1 << (k & 63); if (vis[vi] & vb) != 0 { break }; vis[vi] |= vb
-    w = wp[k] as uint; if w == 0 { k++; continue }
-    if w == 0xd503201f { if (tp[k >> 6] & (1 << (k & 63))) != 0 { if (tp[nw * 3 + (k >> 6)] & (1 << (k & 63))) != 0 { k += 2; continue }; if (tp[nw + (k >> 6)] & (1 << (k & 63))) != 0 && cs_dead { break }; return false }; k++; continue }
-    if w == 0xd65f03c0 { if d < 8 || d >= 16 { break } else { return false } }
-    if (w & 0x1c000000) == 0x14000000 { if (w & 0xfc000000) == 0x94000000 { if d < 8 || d >= 16 { break } else { return false } }; bt = _br_tgt8(k, w); if bt < 0 || (bt as uint) >= tot { return false }; if (w & 0xfc000000) == 0x14000000 { k = bt as uint; continue }; if (vis[(bt as uint) >> 6] & (1 << ((bt as uint) & 63))) == 0 { if wn >= 32 { return false }; wl[wn] = bt as uint; wn++ }; k++; continue }
-    rw = a64_fp_peep.fp_rw(w, d); if rw == 1 { break }; if rw == 2 { return false }; k++
- true
+ a64_opt9_cfg.dead_paths(wp,tp,tot,start,d,.fp,has_imp=has_imp)
 
 _nzcv_read8(wp *word, tp *uint, k uint) bool:
  w = trust { wp[k] as uint }
