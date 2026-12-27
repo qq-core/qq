@@ -1,0 +1,112 @@
+/// Infer a branch result when a bare none has no optional context.
+import ast.*;import tys.*
+
+DISABLED=0
+TRACK=1
+SEEN=2
+DEFAULTED=3
+LIFT=4
+
+pkg struct Join: arm safety_chk.ArmRes,mode,payload uint,live bool
+
+_bare_none(ctx *Ctx,bs,bn uint) uint:
+ if bn==0: return NO
+ st=ctx.stmts[ctx.ids[bs+bn - 1]]
+ if st.kind==SK_EXPR&&ctx.exprs[st.a].kind==EK_NONE: st.a else: NO
+
+pkg can_infer(fc *chk.FnCtx,hint uint) bool:
+ hint==NO||(fc.tail_mode&cexpr.MODE_PEER)!=0
+
+_live_tail(sm *Sema,bs,bn uint) bool: bn <=1||!safety_util.block_exits(sm,bs,bn)
+
+pkg start(sm *Sema,ty,bs,bn uint,infer bool) Join uses alloc:
+ bare=infer&&_bare_none(sm.ctx,bs,bn)!=NO
+ mode=if !infer: DISABLED elif bare: DEFAULTED else: TRACK
+ Join{arm=safety_chk.arm_init(sm,ty,bs,bn),mode,payload=NO live=bare&&_live_tail(sm,bs,bn)}
+
+pkg Join.seed(fallback uint) uint: if mode==LIFT: arm.ty else: fallback
+
+pkg Join.inferred_hint(fc *chk.FnCtx,required bool) uint:
+ // During reporting, an error hint suppresses follow-on diagnostics.
+ if required&&arm.ty!=T_VOID&&(arm.ty!=T_ERR||(fc.report&&!fc.in_fp)): arm.ty else: NO
+
+pkg tail_hint(sm *Sema,bs,bn,hint uint,infer bool) uint:
+ // A nonoptional hint does not type none, but an interface hint would try to box it.
+ strip=infer&&hint!=NO&&sm.is_iface(hint)&&_bare_none(sm.ctx,bs,bn)!=NO
+ if strip: NO else: hint
+
+pkg Join.check_block(fc *chk.FnCtx,bs,bn,hint uint) uint uses alloc mem io:
+ chk.check_block(fc,bs,bn,tail_hint(fc.sm,bs,bn,hint,mode!=DISABLED))
+
+pkg is_optional_peer(fc *chk.FnCtx,id,ty,hint uint) bool:
+ if (fc.tail_mode&cexpr.MODE_PEER)==0||!(fc.sm.ctx.exprs[id].kind in EK_IF,EK_MATCH): return false
+ fc.sm.is_opt(ty)&&fc.sm.can_widen(hint,ty)
+
+_compatible(sm *Sema,a,b uint) bool: sm.can_widen(a,b)||sm.can_widen(b,a)
+
+pkg include(fc *chk.FnCtx,result Join,arm_ty,bs,bn uint,rc,sv bool,fi,ln,col uint) Join uses alloc mem io:
+ j=result;sm=fc.sm;ty=arm_ty
+ if j.mode!=DISABLED:
+  if _bare_none(sm.ctx,bs,bn)!=NO:
+   if j.mode==LIFT: return j
+   live=_live_tail(sm,bs,bn)
+   if j.mode==TRACK: j.mode=SEEN
+   if j.arm.ty==T_ERR||(j.arm.ty==T_VOID&&j.arm.div):
+    j.mode=DEFAULTED
+    j.payload=NO
+    j.live=live
+   elif j.arm.ty!=T_VOID:
+    if !_compatible(sm,j.arm.ty,ty):
+     if live: j.mode=LIFT
+     return j
+    if !sm.is_opt(j.arm.ty):
+     j.mode=DEFAULTED
+     j.payload=j.arm.ty
+     j.live=live
+    elif j.mode==DEFAULTED: j.live=j.live||live
+  elif j.mode==DEFAULTED:
+   if ty==T_VOID&&!safety_util.block_exits(sm,bs,bn):
+    j.mode=SEEN
+   elif ty!=T_VOID&&ty!=T_ERR:
+    if !_compatible(sm,j.arm.ty,ty):
+     j.mode=if j.live: LIFT else: SEEN
+     j.arm.ty=if j.payload==NO: T_ERR else: j.payload
+    elif sm.is_opt(ty):
+     j.mode=SEEN
+    else:
+     j.payload=if j.payload==NO: ty else: sm.unify(j.payload,ty)
+ j.arm=safety_chk.unify_arm(fc,j.arm,ty,bs,bn,rc,sv,fi,ln,col)
+ j
+
+_result(sm *Sema,j Join) uint uses alloc:
+ ty=j.arm.ty
+ if j.mode==LIFT&&ty!=T_VOID&&ty!=T_ERR&&!sm.is_opt(ty): sm.mk_opt(ty) else: ty
+
+_retag(sm *Sema,bs,bn,ty uint):
+ id=_bare_none(sm.ctx,bs,bn)
+ if id!=NO: sm.einfo[id].ty=ty
+
+pkg finish_partial_if(fc *chk.FnCtx,cond,ty uint,is_expr bool) uint uses alloc mem io:
+ if fc.report&&is_expr&&safety_util.has_nonnull_default0(fc.sm,ty):
+  ex=fc.sm.ctx.exprs[cond]
+  err_code(fc.sm.ctx,"E116",ex.file,ex.line,ex.col,"missing 'else' branch producing non-null type")
+ T_VOID
+
+pkg finish_if(sm *Sema,j Join,d IfData) uint uses alloc:
+ ty=_result(sm,j)
+ if j.mode in DISABLED,TRACK||!sm.is_opt(ty): return ty
+ // A widened nested option still interprets a bare none as absent at the outer level.
+ _retag(sm,d.th_s,d.th_n,ty)
+ for i..d.el_n:
+  arm=sm.ctx.elifs[d.el_s+i]
+  _retag(sm,arm.b_s,arm.b_n,ty)
+ _retag(sm,d.eb_s,d.eb_n,ty)
+ ty
+
+pkg finish_match(sm *Sema,j Join,a_s,a_n uint) uint uses alloc:
+ ty=_result(sm,j)
+ if j.mode in DISABLED,TRACK||!sm.is_opt(ty): return ty
+ for i..a_n:
+  arm=sm.ctx.arms[a_s+i]
+  _retag(sm,arm.b_s,arm.b_n,ty)
+ ty

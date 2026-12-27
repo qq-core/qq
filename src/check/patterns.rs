@@ -125,9 +125,9 @@ impl Checker<'_> {
             ctx.push_scope();
             if best <= p.elifs.len() && let Some(bn) = &p.elifs[best - 1].0 { ctx.define(bn, self.types.unwrap_opt(ects[best - 1]).unwrap_or(ects[best - 1])); }
             let bt0 = self.check_block(arena, ctx, bbody, None);
-            let (mut res, mut res_ca, mut res_div) = (bt0, self.block_arr_flags(arena, bbody), bt0 == self.types.void && self.stmts_diverge(arena, bbody));
+            let mut res = optional_branch::Join::new(self, arena, bt0, bbody, true);
             ctx.pop_scope();
-            let seed = (res != self.types.void && res != self.types.error).then_some(res);
+            let seed = (res.ty != self.types.void && res.ty != self.types.error).then_some(res.ty);
             ctx.push_scope();
             if let Some(bn) = p.cond_bind {
                 let bt = self.types.unwrap_opt(ct).unwrap_or(ct);
@@ -135,26 +135,26 @@ impl Checker<'_> {
                 if ctx.report && let Some(sid) = stmt_id { self.stmt_var_ty.insert(sid, bt); }
             }
             let texp = seed.and_then(|s| self.arm_exp_block(arena, ctx, p.then_body, p.cond_bind.is_some(), s));
-            let th = self.check_block(arena, ctx, p.then_body, texp);
+            let th = self.check_block(arena, ctx, p.then_body, res.hint(self, arena, p.then_body, texp));
             ctx.pop_scope();
-            (res, res_ca, res_div) = self.unify_arm(arena, ctx, (res, res_ca, res_div), th, p.then_body, req_c, strict_void, bspan);
+            res = res.include(self, arena, ctx, th, p.then_body, (req_c, strict_void), bspan);
             for (i, ((eb, ec, ebody), ect)) in p.elifs.iter().zip(ects).enumerate() {
                 if i + 1 == best { continue; }
                 ctx.push_scope();
                 if let Some(bn) = eb { ctx.define(bn, self.types.unwrap_opt(ect).unwrap_or(ect)); }
-                let exp = seed.and_then(|s| self.arm_exp_block(arena, ctx, ebody, eb.is_some(), s));
-                let et = self.check_block(arena, ctx, ebody, exp);
+                let exp = res.seed(seed).and_then(|s| self.arm_exp_block(arena, ctx, ebody, eb.is_some(), s));
+                let et = self.check_block(arena, ctx, ebody, res.hint(self, arena, ebody, exp));
                 ctx.pop_scope();
-                (res, res_ca, res_div) = self.unify_arm(arena, ctx, (res, res_ca, res_div), et, ebody, req_c, strict_void, arena.get_expr(*ec).1);
+                res = res.include(self, arena, ctx, et, ebody, (req_c, strict_void), arena.get_expr(*ec).1);
             }
             if best <= p.elifs.len() {
                 ctx.push_scope();
-                let exp = seed.and_then(|s| self.arm_exp_block(arena, ctx, p.else_body, false, s));
-                let et = self.check_block(arena, ctx, p.else_body, exp);
+                let exp = res.seed(seed).and_then(|s| self.arm_exp_block(arena, ctx, p.else_body, false, s));
+                let et = self.check_block(arena, ctx, p.else_body, res.hint(self, arena, p.else_body, exp));
                 ctx.pop_scope();
-                res = self.unify_arm(arena, ctx, (res, res_ca, res_div), et, p.else_body, req_c, strict_void, arena.get_expr(p.cond).1).0;
+                res = res.include(self, arena, ctx, et, p.else_body, (req_c, strict_void), arena.get_expr(p.cond).1);
             }
-            return res;
+            return res.finish(self, arena, if_bodies(p));
         }
         ctx.push_scope();
         if let Some(bn) = p.cond_bind {
@@ -162,36 +162,42 @@ impl Checker<'_> {
             ctx.define(bn, bt);
             if ctx.report && let Some(sid) = stmt_id { self.stmt_var_ty.insert(sid, bt); }
         }
-        let mut res = self.check_block(arena, ctx, p.then_body, tail_exp);
-        let mut res_ca = self.block_arr_flags(arena, p.then_body);
-        let mut res_div = res == self.types.void && self.stmts_diverge(arena, p.then_body);
+        let infer = req_c && !p.else_body.is_empty() && optional_branch::can_infer(ctx, tail_exp);
+        let hint = optional_branch::tail_hint(self, arena, p.then_body, tail_exp, infer);
+        let th = self.check_block(arena, ctx, p.then_body, hint);
+        let mut res = optional_branch::Join::new(self, arena, th, p.then_body, infer);
         ctx.pop_scope();
-        let mut leading_exits = res_div;
+        let mut leading_exits = res.div;
         for (i, (eb, ec, ebody)) in p.elifs.iter().enumerate() {
             let ect = self.check_cond(arena, ctx, *ec, eb.as_deref(), None);
-            let exp = tail_exp.or_else(|| self.branch_inferred_hint(ctx, req_c, res));
+            let exp = tail_exp.or_else(|| self.branch_inferred_hint(ctx, req_c, res.ty));
             let exp = if exp.is_none() && req_c && leading_exits && !p.else_body.is_empty() {
                 let peers = p.elifs[i + 1..].iter().filter_map(|(bind, _, body)| bind.is_none().then_some(body.as_slice()));
                 self.enum_branch_hint(arena, ctx, ebody, peers.chain(std::iter::once(p.else_body)))
             } else { exp };
             ctx.push_scope();
             if let Some(bn) = eb { ctx.define(bn, self.types.unwrap_opt(ect).unwrap_or(ect)); }
-            let et = self.check_block(arena, ctx, ebody, exp);
+            let et = self.check_block(arena, ctx, ebody, res.hint(self, arena, ebody, exp));
             ctx.pop_scope();
-            (res, res_ca, res_div) = self.unify_arm(arena, ctx, (res, res_ca, res_div), et, ebody, req_c, strict_void, arena.get_expr(*ec).1);
-            leading_exits &= res_div;
+            res = res.include(self, arena, ctx, et, ebody, (req_c, strict_void), arena.get_expr(*ec).1);
+            leading_exits &= res.div;
         }
         if p.else_body.is_empty() {
-            if ctx.report && stmt_id.is_none() && self.check_nonnull_ty(res) {
-                self.diags.error("E116", arena.get_expr(p.cond).1, format!("'if' expression of non-null type '{}' requires an 'else' branch", self.types.display(res)));
+            if ctx.report && stmt_id.is_none() && self.check_nonnull_ty(res.ty) {
+                let msg = format!(
+                    "'if' expression of non-null type '{}' requires an 'else' branch",
+                    self.types.display(res.ty),
+                );
+                self.diags.error("E116", arena.get_expr(p.cond).1, msg);
             }
             self.types.void
         } else {
             ctx.push_scope();
-            let exp = tail_exp.or_else(|| self.branch_inferred_hint(ctx, req_c, res));
-            let et = self.check_block(arena, ctx, p.else_body, exp);
+            let exp = tail_exp.or_else(|| self.branch_inferred_hint(ctx, req_c, res.ty));
+            let et = self.check_block(arena, ctx, p.else_body, res.hint(self, arena, p.else_body, exp));
             ctx.pop_scope();
-            self.unify_arm(arena, ctx, (res, res_ca, res_div), et, p.else_body, req_c, strict_void, arena.get_expr(p.cond).1).0
+            res.include(self, arena, ctx, et, p.else_body, (req_c, strict_void), arena.get_expr(p.cond).1)
+                .finish(self, arena, if_bodies(p))
         }
     }
 
@@ -212,16 +218,18 @@ impl Checker<'_> {
                 }
             }
         }
-        let (mut res, mut res_ca, mut res_div) = (self.types.void, 0u8, true);
+        let infer = req_c && optional_branch::can_infer(ctx, tail_exp);
+        let mut res = optional_branch::Join::new(self, arena, self.types.void, &[], infer);
+        res.div = true;
         if best > 0 {
             let ba = &arms[best];
             ctx.push_scope();
             self.check_pattern(ctx, st, &ba.pat, ba.span, true);
             let at = self.check_block(arena, ctx, &ba.body, None);
             ctx.pop_scope();
-            (res, res_ca, res_div) = (at, self.block_arr_flags(arena, &ba.body), at == self.types.void && self.stmts_diverge(arena, &ba.body));
+            res = optional_branch::Join::new(self, arena, at, &ba.body, infer);
         }
-        let seed = (best > 0 && res != self.types.void && res != self.types.error).then_some(res);
+        let seed = (best > 0 && res.ty != self.types.void && res.ty != self.types.error).then_some(res.ty);
         let mut leading_exits = best == 0;
         for (i, arm) in arms.iter().enumerate() {
             if best > 0 && i == best { continue; }
@@ -231,13 +239,15 @@ impl Checker<'_> {
             } else { None };
             ctx.push_scope();
             self.check_pattern(ctx, st, &arm.pat, arm.span, true);
-            let exp = if let Some(s) = seed { self.arm_exp_block(arena, ctx, &arm.body, pat_binds(&arm.pat), s) }
-                else { tail_exp.or_else(|| self.branch_inferred_hint(ctx, req_c, res)).or(hint) };
-            let at = self.check_block(arena, ctx, &arm.body, exp);
+            let exp = if let Some(s) = res.seed(seed) {
+                self.arm_exp_block(arena, ctx, &arm.body, pat_binds(&arm.pat), s)
+            } else { tail_exp.or_else(|| self.branch_inferred_hint(ctx, req_c, res.ty)).or(hint) };
+            let at = self.check_block(arena, ctx, &arm.body, res.hint(self, arena, &arm.body, exp));
             ctx.pop_scope();
-            (res, res_ca, res_div) = self.unify_arm(arena, ctx, (res, res_ca, res_div), at, &arm.body, req_c, strict_void, arm.span);
-            leading_exits &= res_div;
+            res = res.include(self, arena, ctx, at, &arm.body, (req_c, strict_void), arm.span);
+            leading_exits &= res.div;
         }
+        let res = res.finish(self, arena, arms.iter().map(|arm| arm.body.as_slice()));
         if !ctx.report || self.diags.items[before..].iter().any(|d| d.level == crate::span::Level::Error) { return res; }
         if let Ty::Enum(eid) = *self.types.get(st) {
             let en = &self.types.enums[eid.0 as usize];
@@ -248,7 +258,7 @@ impl Checker<'_> {
                 return res;
             }
         }
-        let rt = tail_exp.unwrap_or(res);
+        let rt = if infer && self.types.is_opt(res) { res } else { tail_exp.unwrap_or(res) };
         let nonnull = req_c && self.check_nonnull_ty(rt);
         if (nonnull || matches!(self.types.get(st), Ty::Enum(_))) && !super::safety_util::match_is_exhaustive(&self.types, st, arms) {
             let msg = if nonnull {
@@ -467,4 +477,11 @@ pub(super) fn bindings(p: &Pattern, en: &EnumInfo, f: &mut impl FnMut(usize, &st
     // Equivalent bindings are installed once, just as in MIR lowering.
     let p = match p { Pattern::Or(ps) => ps.first().unwrap_or(p), _ => p };
     for (i, (b, ty)) in binding_layout(p, en).enumerate() { if b != "_" { f(i, b, ty); } }
+}
+
+mod optional_branch;
+
+fn if_bodies<'a>(p: &IfParts<'a>) -> impl Iterator<Item = &'a [StmtId]> {
+    std::iter::once(p.then_body).chain(p.elifs.iter().map(|(_, _, body)| body.as_slice()))
+        .chain(std::iter::once(p.else_body))
 }

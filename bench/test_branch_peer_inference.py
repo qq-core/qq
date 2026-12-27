@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Infer recursive branch results without losing established context."""
+"""Infer recursive and optional branch results without losing established context."""
 
 import argparse
 import json
@@ -77,6 +77,133 @@ probe(k uint) uint:
   _: 7
  n
 """
+OPTIONAL_RECORD = """struct Box<T>: item T
+
+pick_if(flag bool):
+ site = if flag:
+  marker = 7
+  Box<uint>{marker}
+ else: none
+ site
+
+pick_match(k uint):
+ site = match k:
+  0: return Box<uint>{9}
+  1: none
+  _: Box<uint>{7}
+ site
+
+pick_nested(k uint):
+ site = if k == 0:
+  assert(k == 0)
+  none
+ else: (if k == 1: Box<uint>{9} else: none)
+ site
+
+pick_exiting(flag bool):
+ site = if flag: Box<uint>{7} else:
+  return Box<uint>{9}
+  none
+ site
+
+main():
+ assert(pick_if(false) == none)
+ assert((pick_if(true) ?? Box<uint>{0}).item == 7)
+ assert((pick_match(0) ?? Box<uint>{0}).item == 9)
+ assert(pick_match(1) == none)
+ assert((pick_match(2) ?? Box<uint>{0}).item == 7)
+ assert(pick_nested(0) == none && pick_nested(2) == none)
+ assert((pick_nested(1) ?? Box<uint>{0}).item == 9)
+ assert(pick_exiting(true).item == 7 && pick_exiting(false).item == 9)
+"""
+OPTIONAL_NESTED = """mut closed uint = 0
+struct Box: bytes byte[96], digit uint
+Box.close() uses state: closed = 10*closed + digit
+make() Box:
+ bytes byte[96]
+ bytes[95] = 149
+ Box{bytes digit=7}
+
+pick(k uint) uses state:
+ local = make()
+ payload ?Box = none
+ nested ? ?Box = payload
+ site = if k == 0: local elif k == 1: none else: nested
+ if inner = site:
+  if item = inner:
+   assert(item.bytes[95] == 149)
+   return item.digit
+  return 2
+ 0
+
+already_optional(k uint):
+ payload ?uint = none
+ nested ? ?uint = payload
+ if k == 0: payload elif k == 1: none else: nested
+
+main() uses state:
+ assert(pick(0) == 7 && closed == 7)
+ closed = 0
+ assert(pick(1) == 0 && closed == 7)
+ closed = 0
+ assert(pick(2) == 2 && closed == 7)
+ assert(already_optional(1) == none)
+ if inner = already_optional(0): assert(inner == none)
+ else: assert(false)
+ if inner = already_optional(2): assert(inner == none)
+ else: assert(false)
+"""
+OPTIONAL_PEERS = """iface Meter: value() uint
+struct Box: n uint
+Box.value() uint: n
+pick(x Meter, k uint) uint:
+ v = if k == 0: x else: (if k == 1: none else: x)
+ if inner = v: return inner.value()
+ 0
+
+partial(k uint) uint:
+ n = 7
+ v = if k == 0: &n else: (match k {1: &n, 2: none})
+ if p = v: return *p
+ 0
+
+pick_signed(k uint, signed int):
+ if k == 0: 7 as byte elif k == 1: none else: signed
+
+old_unsigned(k uint):
+ if k == 0: 7 as byte elif k == 1: none else: 300
+
+old_exiting_if(flag bool) uint:
+ site = if flag:
+  return 9
+  none
+ else: 7
+ site ?? 0
+
+old_exiting_match(k uint) uint:
+ site = match k:
+  0:
+   return 9
+   none
+  _: 7
+ site ?? 0
+
+main():
+ b = Box{7}
+ assert(pick(&b, 0) == 7 && pick(&b, 1) == 0 && pick(&b, 2) == 7)
+ assert(partial(0) == 7 && partial(1) == 7 && partial(2) == 0 && partial(3) == 0)
+ assert((pick_signed(0, -7) ?? 0) == 7)
+ assert(pick_signed(1, -7) == none)
+ assert((pick_signed(2, -7) ?? 0) == -7)
+ assert((old_unsigned(2) ?? 0) == 300)
+ assert(old_exiting_if(true) == 9 && old_exiting_if(false) == 7)
+ assert(old_exiting_match(0) == 9 && old_exiting_match(1) == 7)
+"""
+MISMATCHED_OPTIONAL = """struct Box: n uint
+pick(k uint, number ?uint):
+ site = if k == 0: Box{7} elif k == 1: none else: number
+ site
+"""
 
 
 def run(exe: Path, source: Path, *args: str) -> subprocess.CompletedProcess:
@@ -97,7 +224,8 @@ def main() -> None:
         (project / "tags.qq").write_text("pub enum Tag: One, Two\n", encoding="utf-8")
         for exe in (args.qqc.resolve(), args.qq.resolve()):
             for name, text in (("recursive_if", RECURSIVE_IF), ("recursive_match", RECURSIVE_MATCH),
-                               ("known_hints", KNOWN_HINTS)):
+                               ("known_hints", KNOWN_HINTS), ("optional_record", OPTIONAL_RECORD),
+                               ("optional_nested", OPTIONAL_NESTED), ("optional_peers", OPTIONAL_PEERS)):
                 source = project / f"{name}.qq"
                 source.write_text(text, encoding="utf-8")
                 for target in ("interp", "native"):
@@ -105,7 +233,8 @@ def main() -> None:
                     assert proc.returncode == 0, (exe, name, target, proc)
 
             for name, text, expected in (("unknown", UNKNOWN, [("E108", 3)]),
-                                          ("fallthrough", FALLTHROUGH, [("E116", 6)])):
+                                         ("fallthrough", FALLTHROUGH, [("E116", 6)]),
+                                         ("mismatched_optional", MISMATCHED_OPTIONAL, [("E116", 3)])):
                 source = project / f"{name}.qq"
                 source.write_text(text, encoding="utf-8")
                 proc = run(exe, source, "check", "--json")
@@ -113,7 +242,13 @@ def main() -> None:
                 row = json.loads(proc.stdout)
                 actual = [(e["code"], e["line"]) for e in row["errors"]]
                 assert not row["ok"] and actual == expected, (exe, name, row)
-    print("PASS recursive branch hints in Stage 0 and Selfhost")
+                if name == "mismatched_optional":
+                    error, = row["errors"]
+                    assert error == {
+                        "level": "error", "code": "E116", "file": source.name, "line": 3, "col": 51,
+                        "msg": "type mismatch: expected 'Box', got '?uint'",
+                    }, (exe, error)
+    print("PASS recursive and optional branch inference in Stage 0 and Selfhost")
 
 
 if __name__ == "__main__":

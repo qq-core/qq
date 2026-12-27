@@ -120,27 +120,31 @@ check_if_ranked(fc *FnCtx, id, ct, best uint, rc, sv bool) uint uses alloc mem i
  if best <= d.el_n:
   eid = d.el_s + best - 1; el = fc.sm.ctx.elifs[eid]
   if el.has_bind { bt = fc.sm.unwrap_opt(ects[best - 1]); vid = fc.define(el.bind, bt); fc.sm.elif_var[eid] = vid; fc.sm.elif_ty[eid] = bt }
- bt0 = check_block(fc, b_s, b_n, NO); res = safety_chk.arm_init(fc.sm, bt0, b_s, b_n); fc.pop_scope()
- seed = if res.ty != T_VOID && res.ty != T_ERR: res.ty else: NO
+ bt0=check_block(fc,b_s,b_n,NO);res=optional_branch.start(fc.sm,bt0,b_s,b_n,true);fc.pop_scope()
+ seed=if res.arm.ty!=T_VOID&&res.arm.ty!=T_ERR: res.arm.ty else: NO
  fc.push_scope()
  if d.has_bind { bt = fc.sm.unwrap_opt(ct); vid = fc.define(d.bind, bt); fc.sm.if_var[id] = vid; fc.sm.if_ty[id] = bt }
  texp = if seed != NO: arm_exp_block(fc, d.th_s, d.th_n, d.has_bind, seed) else: NO
- th = check_block(fc, d.th_s, d.th_n, texp); fc.pop_scope()
+ th=res.check_block(fc,d.th_s,d.th_n,texp);fc.pop_scope()
  bcex = fc.sm.ctx.exprs[if best <= d.el_n: fc.sm.ctx.elifs[d.el_s + best - 1].cond else: d.cond]
- res = safety_chk.unify_arm(fc, res, th, d.th_s, d.th_n, rc, sv, bcex.file, bcex.line, bcex.col)
+ res=optional_branch.include(fc,res,th,d.th_s,d.th_n,rc,sv,bcex.file,bcex.line,bcex.col)
  for i..d.el_n:
   if i + 1 == best: continue
   eid = d.el_s + i; el = fc.sm.ctx.elifs[eid]; fc.push_scope()
   if el.has_bind { bt = fc.sm.unwrap_opt(ects[i]); vid = fc.define(el.bind, bt); fc.sm.elif_var[eid] = vid; fc.sm.elif_ty[eid] = bt }
-  eexp = if seed != NO: arm_exp_block(fc, el.b_s, el.b_n, el.has_bind, seed) else: NO
-  et = check_block(fc, el.b_s, el.b_n, eexp); fc.pop_scope()
-  cex = fc.sm.ctx.exprs[el.cond]; res = safety_chk.unify_arm(fc, res, et, el.b_s, el.b_n, rc, sv, cex.file, cex.line, cex.col)
+  peer=res.seed(seed)
+  eexp=if peer!=NO: arm_exp_block(fc,el.b_s,el.b_n,el.has_bind,peer) else: NO
+  et=res.check_block(fc,el.b_s,el.b_n,eexp);fc.pop_scope()
+  cex=fc.sm.ctx.exprs[el.cond]
+  res=optional_branch.include(fc,res,et,el.b_s,el.b_n,rc,sv,cex.file,cex.line,cex.col)
  if best <= d.el_n:
   fc.push_scope()
-  eexp = if seed != NO: arm_exp_block(fc, d.eb_s, d.eb_n, false, seed) else: NO
-  ebt = check_block(fc, d.eb_s, d.eb_n, eexp); fc.pop_scope()
-  cex0 = fc.sm.ctx.exprs[d.cond]; res = safety_chk.unify_arm(fc, res, ebt, d.eb_s, d.eb_n, rc, sv, cex0.file, cex0.line, cex0.col)
- res.ty
+  peer=res.seed(seed)
+  eexp=if peer!=NO: arm_exp_block(fc,d.eb_s,d.eb_n,false,peer) else: NO
+  ebt=res.check_block(fc,d.eb_s,d.eb_n,eexp);fc.pop_scope()
+  cex=fc.sm.ctx.exprs[d.cond]
+  res=optional_branch.include(fc,res,ebt,d.eb_s,d.eb_n,rc,sv,cex.file,cex.line,cex.col)
+ optional_branch.finish_if(fc.sm,res,d)
 
 arm_binds(ctx *Ctx, ar MatchArm) bool:
  for j..ar.p_n:

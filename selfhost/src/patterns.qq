@@ -86,16 +86,18 @@ pkg check_guard_exit(fc *chk.FnCtx, st Stmt, tail_exp uint) uint uses alloc mem 
 
 pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uint uses alloc mem io:
  before = fc.sm.ctx.errs
- st = cexpr.check_expr(fc, scrut, NO); res = safety_chk.ArmRes{ty=T_VOID}
+ st=cexpr.check_expr(fc,scrut,NO)
  if st != NO && st != T_ERR && fc.sm.is_ptr(st) && fc.sm.tys[fc.sm.tys[st].a].kind == K_ENUM: st = fc.sm.tys[st].a
  sv = is_expr || (tail_exp != NO && tail_exp != T_VOID); rc = sv || fc.in_inf_ret_tail
- best = if tail_exp == NO && rc && a_n > 1: numeric.best_match_arm(fc, a_s, a_n) else: 0
+ infer=rc&&optional_branch.can_infer(fc,tail_exp)
+ res=optional_branch.start(fc.sm,T_VOID,0,0,infer)
+ best=if tail_exp==NO&&infer&&a_n > 1: numeric.best_match_arm(fc,a_s,a_n) else: 0
  if best > 0:
   ba = fc.sm.ctx.arms[a_s + best]; fc.push_scope()
   check_arm(fc, st, ba, fc.sm.ctx.exprs[scrut].file)
   bat = chk.check_block(fc, ba.b_s, ba.b_n, NO); fc.pop_scope()
-  res = safety_chk.arm_init(fc.sm, bat, ba.b_s, ba.b_n)
- seed = if best > 0 && res.ty != T_VOID && res.ty != T_ERR: res.ty else: NO
+  res=optional_branch.start(fc.sm,bat,ba.b_s,ba.b_n,infer)
+ seed=if best > 0&&res.arm.ty!=T_VOID&&res.arm.ty!=T_ERR: res.arm.ty else: NO
  leading_exits = best == 0
  for i..a_n:
   if best > 0 && i == best: continue
@@ -103,21 +105,24 @@ pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uin
   hint = if leading_exits && i != 0 && tail_exp == NO && rc: _match_enum_hint(fc, a_s, a_n, i) else: NO
   fc.push_scope()
   check_arm(fc, st, ar, fc.sm.ctx.exprs[scrut].file)
-  eexp = (if seed != NO:
-   numeric.arm_exp_block(fc, ar.b_s, ar.b_n, numeric.arm_binds(fc.sm.ctx, ar), seed)
+  peer=res.seed(seed);inferred=res.inferred_hint(fc,rc)
+  eexp=(if peer!=NO:
+   numeric.arm_exp_block(fc,ar.b_s,ar.b_n,numeric.arm_binds(fc.sm.ctx,ar),peer)
    elif tail_exp != NO: tail_exp
-   elif chk.branch_inferred_hint(fc, rc, res.ty): res.ty
+   elif inferred!=NO: inferred
    else: hint)
-  at = chk.check_block(fc, ar.b_s, ar.b_n, eexp); fc.pop_scope()
+  at=res.check_block(fc,ar.b_s,ar.b_n,eexp);fc.pop_scope()
   if best == 0 && i == 0:
-   res = safety_chk.arm_init(fc.sm, at, ar.b_s, ar.b_n)
+   res=optional_branch.start(fc.sm,at,ar.b_s,ar.b_n,infer)
   else:
    file = fc.sm.ctx.exprs[scrut].file
-   res = safety_chk.unify_arm(fc, res, at, ar.b_s, ar.b_n, rc, sv, file, ar.line, ar.col)
-  leading_exits = leading_exits && res.div
+   res=optional_branch.include(fc,res,at,ar.b_s,ar.b_n,rc,sv,file,ar.line,ar.col)
+  leading_exits=leading_exits&&res.arm.div
+ result=optional_branch.finish_match(fc.sm,res,a_s,a_n)
  if fc.report && fc.sm.ctx.errs == before:
-  check_coverage(fc, scrut, st, a_s, a_n, if tail_exp != NO: tail_exp else: res.ty, rc)
- res.ty
+  rt=if tail_exp==NO||(infer&&fc.sm.is_opt(result)): result else: tail_exp
+  check_coverage(fc,scrut,st,a_s,a_n,rt,rc)
+ result
 
 check_coverage(fc *chk.FnCtx, scrut, st, a_s, a_n, rt uint, required bool) uses alloc mem io:
  sm=fc.sm

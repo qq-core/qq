@@ -178,7 +178,8 @@ impl Checker<'_> {
                 if !discard && t == self.types.void && ctx.pending_recursive_call == Some(*e) { return self.types.error; }
                 let Some(exp) = tail_exp.filter(|_| t != self.types.void && t != self.types.error) else { return t };
                 let inner = self.types.unwrap_opts(exp);
-                if self.types.is_iface(inner) && t != exp && t != inner {
+                if self.types.is_iface(inner) && t != exp && t != inner
+                    && !self.inferred_optional_tail(arena, *e, m, exp, t) {
                     self.check_compat_expr(arena, ctx, *e, t, exp, span);
                     return inner;
                 }
