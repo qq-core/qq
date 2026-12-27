@@ -62,7 +62,7 @@ MapIter<K,V>.next() ?(K,V):
     if gi>=ng: return none
     mask=ctrl[gi]&map_hash.SWAR_HIGH; gi++
    os=ctz(mask)>>3; mask&=mask-1
-   sp=(slots as *Slot<K,V>)+(((gi-1)<<3)+os)*Slot<K,V>.size
+   sp=slots+(((gi-1)<<3)+os)*Slot<K,V>.size
    (*sp.key.as_const_ptr(),*sp.val.as_const_ptr())
 
 /// Zero-alloc borrowing iterator over `(K, const *V)` pairs (supports owning `V`).
@@ -80,7 +80,7 @@ MapRefIter<K,V>.next() ?(K,const *V):
     if gi>=ng: return none
     mask=ctrl[gi]&map_hash.SWAR_HIGH; gi++
    os=ctz(mask)>>3; mask&=mask-1
-   sp=(slots as *Slot<K,V>)+(((gi-1)<<3)+os)*Slot<K,V>.size
+   sp=slots+(((gi-1)<<3)+os)*Slot<K,V>.size
    (*sp.key.as_const_ptr(),sp.val.as_const_ptr())
 
 /// Owning draining iterator over `(K, V)` pairs. Closes any unconsumed entries on drop.
