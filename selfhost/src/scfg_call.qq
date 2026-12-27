@@ -395,6 +395,7 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
      pi=safety_util.arg_to_param(sm, eid, i); sf=slot_facts(sum, cs, pi+1)
      if !sf.ret_b && !sf.ret_a: continue
      ae=sm.ctx.cargs[ex0.d+i].val
+     if sf.ret_b&&vw_ret&&!owns_ret: scfg_call_loans.returned_vector(sm,cfg,st,op,ae,cfg.values[arg_s+i],dk)
      pt=call_param_ty(sm, eid, pi)
      a_own=_is_owning_expr(sm, ae); a_vw=_is_view_expr(sm, ae) || _is_view_ty(sm, pt)
      if ae<sm.einfo.len && sm.einfo[ae].ty==T_U64:

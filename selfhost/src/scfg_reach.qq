@@ -58,6 +58,14 @@ _string_element(sm *Sema,elem uint,scalar_fields bool=false) bool:
   if !(t.kind in K_BOOL,K_INT,K_FLOAT) && !(t.kind==K_ENUM && !sm.enums[t.a].is_tagged): return false
  has_string || si.f_n==0
 
+// A direct slice carries a descriptor loan. A vector carries the incoming pointer.
+pkg table_loan(sm *Sema,base uint,d ScfgDep) bool:
+ if base>=sm.einfo.len: return false
+ ty=sm.einfo[base].ty
+ if ty>=sm.tys.len||!sm.is_ptr(ty): return d.kind==0&&d.flags==0
+ elem=sm.vec_buf_elem(ty)
+ d.kind==1&&d.flags==1&&!is_owns_ty(sm,elem)&&_string_element(sm,elem,true)
+
 // Earlier element stores retain input bytes on the argument temporary.
 // The direct address of the local vector still selects the destination.
 _direct_vector(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,key,expr uint) uint:

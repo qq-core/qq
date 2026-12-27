@@ -48,7 +48,7 @@ pub(super) fn targets(deps: &[Dep], key: u64, edges: Edges) -> Vec<u64> {
     keys
 }
 
-fn string_element(c: &Checked, elem: crate::types::TyId, scalar_fields: bool) -> bool {
+pub(super) fn string_element(c: &Checked, elem: crate::types::TyId, scalar_fields: bool) -> bool {
     if elem == c.types.str_ { return true; }
     let Ty::Struct(sid) = *c.types.get(elem) else { return false };
     let fields = &c.types.structs[sid.0 as usize].fields;
@@ -61,6 +61,27 @@ fn string_element(c: &Checked, elem: crate::types::TyId, scalar_fields: bool) ->
         }
     }
     has_string || fields.is_empty()
+}
+
+// Follow the unique view in an aggregate. A second view could occupy an unrelated field.
+pub(super) fn vector_payload(c: &Checked, source: crate::types::TyId, mut dst: crate::types::TyId,
+        returned: bool) -> bool {
+    let Some((_, true, elem)) = c.vec_buf_elem(source) else { return false };
+    if !is_view_ty(c, elem) { return false; }
+    if returned && dst == elem { return true; }
+    while dst != c.types.str_ {
+        match *c.types.get(dst) {
+            Ty::Opt(inner) | Ty::Array { inner, len: 1 } => dst = inner,
+            Ty::Struct(sid) => {
+                let mut fields = c.types.structs[sid.0 as usize].fields.iter().filter(|f| is_view_ty(c, f.ty));
+                let Some(f) = fields.next() else { return false };
+                if fields.next().is_some() { return false; }
+                dst = f.ty;
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 // For &local, earlier stores into the vector can also attach the input bytes

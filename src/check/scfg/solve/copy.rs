@@ -7,17 +7,36 @@ fn has_deps(st: &State, key: u64) -> bool {
     st.deps.iter().any(|d| d.place == key || (field_tag(key) == 0 && root_only(d.place) == root_only(key)))
 }
 
-// A direct slice parameter has a synthetic table dependency until it acquires real backing.
+// An incoming table carries only its synthetic slice or vector pointer loan until a store adds backing.
 fn table_anchor(c: &Checked, cfg: &Scfg, st: &State, src: u64, base: ExprId) -> bool {
     let (expr, span) = c.program.arena.get_expr(base);
     if !matches!(expr, Expr::Ident(_)) { return false; }
     let mut deps = st.source_deps(src);
     let Some(d) = deps.next() else { return false };
     let target = d.target;
+    let address = matches!(c.types.get(c.ty_of(base)), Ty::Ptr { .. });
+    let kind = u8::from(address);
     root_kind(target) == SC_ROOT_PARAM && target == root_only(target)
         && d.origin.file == span.file.0 && d.origin.start == span.start
-        && *d == Dep { place: src, target, origin: d.origin, ..Dep::default() }
+        && *d == Dep { place: src, target, origin: d.origin, kind, address, ..Dep::default() }
         && deps.next().is_none() && target == alias::expr_key(c, cfg, base, 0) && !has_deps(st, target)
+}
+
+// A named descriptor copy completes its table read before the next expression.
+// Keep the table loan on direct call operands, borrowed slots and stored backing.
+fn named_vector_copy(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, src: u64) -> bool {
+    if st.saturated || op.flags != 0 { return false; }
+    let Some((Expr::Index { base, .. }, _)) = c.program.arena.exprs.get(op.origin_expr as usize)
+        else { return false };
+    let Some(next) = cfg.ops.get(st.current_op as usize) else { return false };
+    if next.block != op.block || next.kind != SC_ASSIGN || next.subkind != 1 || next.flags != 0
+        || next.src != op.dst || next.origin_expr != op.origin_expr { return false; }
+    let Some(p) = cfg.places.get(next.dst as usize) else { return false };
+    if p.root_kind != SC_ROOT_LOCAL || p.projection_len != 0 { return false; }
+    let Some((_, true, elem)) = c.vec_buf_elem(c.ty_of(*base)) else { return false };
+    elem == c.ty_of(ExprId(op.origin_expr)) && !facts.owns(elem) && reach::string_element(c, elem, true)
+        && table_anchor(c, cfg, st, src, *base)
+        && incoming_parameter(c, cfg, st, *base, alias::expr_key(c, cfg, *base, 0))
 }
 
 // A read-only indexing getter copies the string descriptor out of the slot.
@@ -274,6 +293,10 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
     // A borrowed payload retains its slot even when its value contains only a scalar handle.
     let payload = matches!(op.flags, SC_BIND_PAYLOAD | SC_BIND_INTERIOR);
     let view = payload || ty.is_some_and(|t| is_view_ty(c, t));
+    if view && root_kind(dst) == SC_ROOT_TEMP && named_vector_copy(c, cfg, st, facts, op, src) {
+        st.clear_deps(dst);
+        return;
+    }
     let bits = address_bits(c, cfg, st, op, src);
     // A branch can write a new owned result to the same temporary on each iteration.
     let temp = root_kind(dst) == SC_ROOT_TEMP;

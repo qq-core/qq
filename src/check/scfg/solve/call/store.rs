@@ -170,10 +170,16 @@ pub(super) fn sibling(c: &Checked, cfg: &Scfg, st: &mut State, edge: StoreEdge, 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn install(c: &Checked, cfg: &Scfg, st: &mut State, old: &[Dep], edge: StoreEdge,
         op: ScfgOp, dst: u32, expression: Option<ExprId>, source: &Content) -> bool {
-    let Some((targets, _, definite)) = targets(c, cfg, old, dst, expression, edge.dst_path) else { return false };
+    let Some((targets, ty, definite)) = targets(c, cfg, old, dst, expression, edge.dst_path) else { return false };
     let replace = definite && unconditional_setter(c, edge, op);
+    // Indexed expressions have no field path. Keep the backing at the resolved output slot.
+    let elements = edge.src_path == SC_NO && edge.src_slot != 0 && !edge.arena_src && !edge.borrow_src
+        && direct_call_id(c, op.origin_expr) == Some(edge.fid)
+        && c.fns[edge.fid as usize].params.get(edge.src_slot as usize - 1)
+            .is_some_and(|p| reach::vector_payload(c, p.1, ty, false));
     for target in targets {
         if replace { st.clear_deps(target); }
+        if elements { receiver::addressed_tables(st, source.key, target, None); }
         if source.deps.is_empty() && !source.selected && root_kind(source.key) != SC_ROOT_TEMP {
             let _ = add_dep(st, Dep { place: target, target: source.key, origin: op.span, ..Dep::default() });
         } else {

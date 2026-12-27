@@ -10,7 +10,50 @@ from safety_cfg_parity import ROOT, compare, run
 from test_scfg_cutover_gate import check
 
 
+def payload_cases():
+    prefix = """import std/vec
+import std/str
+struct Box: item str
+struct View: box Box, n uint
+struct Pair: left,right str
+"""
+    caller = """read() uses alloc mem:
+ b=str.buf_from("owner")
+ v=vec.new<str>()
+ v.push(b.as_str())
+"""
+    for name, ty, value, read, kind in (
+        ("nested", "View", "View{Box{x},1}", "s.box.item.len", "write"),
+        ("scalar", "View", "View{Box{x},1}", "s.n", "pass"),
+        ("tuple", "(str,uint)", "(x,1)", "s.0.len", "write"),
+        ("optional", "?str", "x", 's ?? ""', "write"),
+        ("array", "str[1]", "[x]", "s[0].len", "write"),
+        ("sibling", "Pair", 'Pair{x,"z"}', "s.right.len", "legacy_write"),
+        ("other_index", "str[2]", '[x,"z"]', "s[1].len", "legacy_write"),
+    ):
+        get = f"get(v *Vec<str>) {ty} uses mem:\n x=v[0]\n {value}\n"
+        body = f" s=get(&v)\n b.clear()\n _={read}\n"
+        yield "wrapped_vector_" + name, prefix + get + caller + body, kind
+    pair = prefix + "struct Wrapped: row Pair\n"
+    caller_pair = caller.replace("new<str>", "new<Pair>").replace("b.as_str()", 'Pair{b.as_str(),"z"}')
+    for name, definition, call in (
+        ("return", "get(v *Vec<Pair>) Wrapped uses mem:\n Wrapped{v[0]}", "s=get(&v)"),
+        ("store", "get(v *Vec<Pair>,s *Wrapped) uses mem:\n s.row=v[0]", "s=Wrapped{}\n get(&v,&s)"),
+    ):
+        body = f" {call}\n b.clear()\n _=s.row.right.len\n"
+        yield "nested_sibling_" + name, pair + definition + "\n" + caller_pair + body, "legacy_write"
+    for name, store, field, kind in (
+        ("indexed", "out.left=v[0]", "left", "write"),
+        ("named", "x=v[0]\n out.left=x[..1]", "left", "write"),
+        ("sibling", "out.left=v[0]", "right", "legacy_write"),
+    ):
+        save = f"save(v *Vec<str>,out *Pair) uses mem:\n {store}\n"
+        body = f" p=Pair{{}}\n save(&v,&p)\n b.clear()\n _=p.{field}.len\n"
+        yield "stored_vector_" + name, prefix + save + caller + body, kind
+
+
 def cases():
+    yield from payload_cases()
     guarded = """import std/vec
 f(b bool) uses alloc:
  v=vec.new<uint>()
@@ -157,6 +200,25 @@ f(s str) uses alloc:
     yield "branch_copy", prefix + ' v.push(if s.len>0 { x=v.as_slice()[0]; x } else { "a" })\n', "pass"
     # The legacy checker still reports E132 for the named copy. Its table read has finished.
     yield "copied", prefix + " x=v.as_slice()[0]\n v.push(x[..1])\n", "legacy_alias"
+    indexed = """import std/vec
+append(v *Vec<str>,s str) uses alloc:
+ if s.len>0: v.push("x")
+read(v *Vec<str>) uses alloc mem:
+"""
+    yield "indexed_input_copy", indexed + " s=v[0]\n append(v,s)\n", "pass"
+    yield "indexed_input_call", indexed + " append(v,v[0])\n", "cutover_alias"
+    yield "indexed_input_address", indexed + ' p=&v[0]\n v.push("x")\n _=p\n', "write"
+    retained = indexed.replace("read(v *Vec<str>)", "read(v *Vec<str>,buf bytes)")
+    for operation, store in (("push", "v.push(buf as str)"), ("assign", "v[0]=buf as str")):
+        yield "indexed_input_" + operation, retained + f" {store}\n s=v[0]\n buf[0]=1\n _=s.len\n", "write"
+    yield "indexed_input_row", """import std/vec
+struct Row: name str, n uint
+append(v *Vec<Row>) uses alloc: v.push(Row{"new",1})
+read(v *Vec<Row>) uint uses alloc mem:
+ x=v[0]
+ append(v)
+ x.name.len
+""", "pass"
     incoming = """import std/vec
 emit(s str,out *vec.Vec<str>) uses alloc:
 """
@@ -207,6 +269,29 @@ emit(roots *vec.Vec<str>,entry str) uses alloc:
  b.close()
  _=out.get(0).key
 """, "write"
+    # A getter can return bytes retained by an element through any selected table address.
+    for name, elem, ret, stored, result, field in (
+        ("string", "str", "str", "b.as_str()", "x", ""),
+        ("row", "Row", "Row", "Row{b.as_str()}", "x", ".name"),
+        ("field", "Row", "str", "Row{b.as_str()}", "x.name", ""),
+    ):
+        table = f"""import std/vec
+import std/str
+struct Row: name str
+get(v *Vec<{elem}>) {ret} uses mem:
+ x=v[0]
+ {result}
+read(flag bool) uses alloc mem:
+ b=str.buf_from("key")
+ v=vec.new<{elem}>()
+ v.push({stored})
+"""
+        yield "returned_vector_" + name, table + f" s=get(&v)\n b.clear()\n _=s{field}.len\n", "write"
+        if name == "string":
+            join = " w=vec.new<str>()\n p=if flag: &v else: &w\n s=get(p)\n"
+            yield "returned_vector_join", table + join + " b.close()\n _=s.len\n", "write"
+            other = ' a=str.buf_from("a")\n s=get(&v)\n a.clear()\n _=s.len\n'
+            yield "returned_vector_other", table + other, "pass"
     pair = incoming.replace("emit(s str", "emit(key,value str") + " out.push(key)\n out.push(value)\n"
     for elem, helper, first, second in (
         ("str", pair, "out.get(0)", "out.get(1)"),
@@ -415,12 +500,13 @@ def main():
             path.write_text(source)
             last = len(source.splitlines())
             expected = Counter()
-            if kind in ("alias", "stale"):
+            if kind in ("alias", "cutover_alias", "stale"):
                 expected["E132", last - int(kind == "stale"), 2] += 1
             if kind in ("stale", "write", "stored"):
                 expected["E130", last, 4] += 1
             try:
-                reports = [run(b, path.relative_to(ROOT), kind in ("pass", "stored"))[0] for b in binaries]
+                legacy_ok = kind in ("pass", "stored", "cutover_alias")
+                reports = [run(b, path.relative_to(ROOT), legacy_ok)[0] for b in binaries]
                 compare(*reports)
                 assert reports[0]["fns_solved"] and not reports[0]["fns_widened"], reports[0]
                 shadow = Counter((r["code"], r["primary"]["line"], r["primary"]["col"])

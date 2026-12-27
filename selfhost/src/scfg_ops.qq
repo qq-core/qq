@@ -290,7 +290,7 @@ pkg check_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,emit bool,out *
  if is_esc || (proj && scfg_reach.external(&st.deps, dk, drk, direct)):
   emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, loc_tgt, op.span, loc_orig, op.span)
 
-/// Direct slice parameter synthetic table anchor check (mirrors Stage 0 `copy::table_anchor`).
+// An incoming table carries only a slice or vector pointer loan until a store adds backing.
 pkg table_anchor(sm *Sema, cfg const *Scfg, st const *ScfgState, src, base_eid uint) bool uses alloc:
  if base_eid==NO || base_eid>=sm.ctx.exprs.len || sm.ctx.exprs[base_eid].kind!=EK_IDENT: return false
  ex=sm.ctx.exprs[base_eid]
@@ -299,7 +299,7 @@ pkg table_anchor(sm *Sema, cfg const *Scfg, st const *ScfgState, src, base_eid u
  if sdeps.len!=1: return false
  d=sdeps[0]; tgt=d.target
  if key_root_kind(tgt)!=SC_ROOT_PARAM || tgt!=key_root_only(tgt): return false
- if d.place!=src || d.gen!=0 || d.kind!=0 || d.flags!=0 || d.storage_place!=0: return false
+ if d.place!=src||d.gen!=0||d.storage_place!=0||!scfg_reach.table_loan(sm,base_eid,d): return false
  if d.origin.file!=ex.file || d.origin.line!=ex.line || d.origin.col!=ex.col: return false
  tgt==expr_place_key(sm, cfg.fn_id, base_eid) && !has_any_place_dep(st, tgt)
 
@@ -369,6 +369,20 @@ _anchor_owner(sm *Sema, cfg const *Scfg, st *ScfgState, base, dk, sk uint, span 
  target=if bk!=NO && key_root_kind(bk)!=SC_ROOT_TEMP: bk else: sk
  _=st.add_dep(dk, target, 0, span, 0)
 
+// The table read ends at the local copy. Direct call operands and slot addresses retain it.
+_named_vector_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,src,base uint) bool uses alloc:
+ if st.saturated||op.flags!=0||base>=sm.einfo.len||st.current_op>=cfg.ops.len: return false
+ next=cfg.ops[st.current_op]
+ if next.block!=op.block||next.kind!=SC_ASSIGN||next.subkind!=1||next.flags!=0: return false
+ if next.src!=op.dst||next.origin_expr!=op.origin_expr||next.dst>=cfg.places.len: return false
+ p=cfg.places[next.dst]
+ if p.root_kind!=SC_ROOT_LOCAL||p.projection_n!=0: return false
+ ty=sm.einfo[base].ty
+ if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.vec_buf_elem(ty)!=sm.einfo[op.origin_expr].ty: return false
+ if !table_anchor(sm,cfg,st,src,base): return false
+ key=expr_place_key(sm,cfg.fn_id,base)
+ incoming_parameter(sm,cfg,st,base,key)
+
 /// Propagate non-scalar provenance when `SC_COPY` writes into a `SC_ROOT_TEMP` place.
 pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, drk uint) uses alloc:
  pk0=if op.place!=NO: place_key(cfg, op.place) else: NO
@@ -436,6 +450,8 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
  if oex.kind==EK_DEREF:
   scfg_ptr_copy.deref_load(sm,st,op,dk,sk);return
  if oex.kind==EK_INDEX:
+  if _is_view_ty(sm,oei.ty)&&_named_vector_copy(sm,cfg,st,op,sk,oex.a):
+   st.clear_deps_of(dk);return
   bty=if oex.a<sm.einfo.len: sm.einfo[oex.a].ty else: NO
   oty=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].ty else: NO
   if bty<sm.tys.len && sm.tys[bty].kind==K_PTR && oty<sm.tys.len && sm.tys[oty].kind==K_PTR:

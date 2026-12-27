@@ -122,10 +122,14 @@ pub(super) fn has_ptr_base(c: &Checked, mut eid: u32) -> bool {
 pub(super) fn joined_table(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u64, vec: VecOp, recv: Option<ExprId>) {
     let Some((_, true, elem)) = recv.and_then(|id| c.vec_buf_elem(c.ty_of(id))) else { return; };
     if !is_view_ty(c, elem) { return; }
-    let key = place_key(cfg, op.place);
+    let slice = (vec == VecOp::Slice).then_some(op.span);
+    addressed_tables(st, place_key(cfg, op.place), dst, slice);
+}
+
+pub(super) fn addressed_tables(st: &mut State, key: u64, dst: u64, slice: Option<ScfgSpan>) {
     let tables: Vec<_> = st.source_deps(key).filter(|d| d.physical() && d.address).map(|d| d.target).collect();
     for table in tables {
-        if vec == VecOp::Slice { projection::borrow_table(st, dst, table, op.span); }
+        if let Some(span) = slice { projection::borrow_table(st, dst, table, span); }
         else { projection::copy_elements(st, dst, table, false); }
     }
 }
