@@ -121,17 +121,18 @@ impl Checker<'_> {
     }
 
     pub(in super::super) fn check_iter_write(&mut self, sc: &mut SCtx, (owner, index): (VarId, WriteIndex), via: Option<TyId>, key: u32, span: Span) {
-        let site = {
+        let (site, ambiguous) = {
             let mut sites = sc.iter_sites(owner, index.slot, via);
             let Some(last) = sites.next_back() else { return };
             match index.blocked {
-                Some((root, field)) if root == owner => sc.iter_sites(owner, Some(field), via).next_back(),
-                _ if index.slot.is_some() || sites.all(|s| s.file == last.file && s.start == last.start) => Some(last),
-                _ => None,
+                Some((root, field)) if root == owner => (sc.iter_sites(owner, Some(field), via).next_back(), false),
+                _ if index.slot.is_some() || sites.all(|s| s.file == last.file && s.start == last.start) => (Some(last), false),
+                _ => (None, true),
             }
         };
         if sc.seen_e130.insert(key) {
-            self.diags.error("E130", span, format!("cannot mutate '{}' while iterating over it", sc.name_of(owner)));
+            let hint = if ambiguous { " (collect the updates and apply them after the loops finish)" } else { "" };
+            self.diags.error("E130", span, format!("cannot mutate '{}' while iterating over it{hint}", sc.name_of(owner)));
             self.diags.items.last_mut().unwrap().origin = site.map(|span| crate::span::EffectOrigin {
                 span, reason: "iteration starts here".into(), chain: Vec::new(),
             });

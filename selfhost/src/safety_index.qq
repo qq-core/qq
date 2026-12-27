@@ -55,7 +55,9 @@ iter_conflict(sc *SCtx,root,field,via uint) bool:
  false
 
 check_iter_write(sc *SCtx,root uint,write WriteIndex,via,key,fi,ln,col uint) uses alloc mem io:
- found=false; site=SourceLoc{}
+ found=false
+ site=SourceLoc{}
+ ambiguous=false
  field=if write.blocked_root==root && write.blocked_field!=0: write.blocked_field else: write.field
  for i..sc.iter_own.len:
   e=&sc.iter_own[sc.iter_own.len-1-i]
@@ -65,10 +67,16 @@ check_iter_write(sc *SCtx,root uint,write WriteIndex,via,key,fi,ln,col uint) use
    if !_iter_matches(e,root,field,via): continue
    site=e.site; break
   if site.line==0: site=e.site
-  elif site.file!=e.site.file || site.line!=e.site.line || site.col!=e.site.col { site=SourceLoc{}; break }
+  elif site.file!=e.site.file||site.line!=e.site.line||site.col!=e.site.col:
+   ambiguous=e.site.line!=0
+   site=SourceLoc{}
+   break
  if !found || !safety_util.set_has_add(&sc.seen_e130,key): return
  nm=lname(sc,root)
- msg=trust { pool.join3(&sc.sm.ctx.sp,"cannot mutate '",nm,"' while iterating over it") }
+ detail=if ambiguous:
+  "' while iterating over it (collect the updates and apply them after the loops finish)"
+ else: "' while iterating over it"
+ msg=trust {pool.join3(&sc.sm.ctx.sp,"cannot mutate '",nm,detail)}
  err_fix_at(sc.sm.ctx,"E130",fi,ln,col,msg,FX_NONE,0,"",origin=site,origin_reason="iteration starts here")
 
 // q=p can copy a parameter address without creating a borrow edge.

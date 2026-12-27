@@ -604,7 +604,8 @@ collect(g *Grid) uses alloc:
  for r in g.rows:
   for c in g.{inner}:
    emit(g,r,c)
-""", must_contain=("while iterating", f":{site}: note: iteration starts here") if site else (),
+""", must_contain=("cannot mutate 'g' while iterating over it (collect the updates and apply them after the loops finish)",)
+           if suffix == "_unknown_field" else ("while iterating", f":{site}: note: iteration starts here") if site else (),
            must_not_contain_re=None if site else r"note: iteration starts here", selfhost_strict=True)
       for field, inner, suffix, expected, site, guard in (
           ("keys", "cols", "", "pass", "", ""), ("rows", "cols", "", "err:E130", "7:2", ""),
