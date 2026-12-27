@@ -10,7 +10,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 ## Syntax
 
 - Import modules at file scope. `import std/fs` and `use f=fs.open(path)?` open a file and close it at scope exit. Functions start with their name, not `fn`. Write `add(x,y uint) uint: x+y`. Effects follow the result. Use `rc int=0` for signed exit codes.
-- `byte`, `half`, `word`, `uint` are unsigned. `int` is signed. `u as byte` truncates. `T[N]` is an array, `[]T` a writable slice and `const []T` read-only. `const []byte` accepts the read-only byte view `str`. Byte literals include `'a'`, `'\\'` and `'\n'`.
+- `byte`, `half`, `word`, `uint` are unsigned. `int` is signed. `u as byte` truncates. `T[N]` is an array, `[]T` a writable slice and `const []T` read-only. `str` and `const []byte` coerce to each other as read-only views. `bytes` is writable. Byte literals include `'a'`, `'\\'` and `'\n'`.
 - After `:` write one statement or indent one space. Brace blocks as `if ok { ... }`. Use `if true:` for a short scope and `v=if ok: a else: b` for a value. `x=opt else return 0` unwraps. Fields omit `pub`. A record literal is `Pt{1,2}` or `p Pt=.{1,2}`. `break` and `continue` need loops. Indent after `move ||:`. Brace multiline closure arguments.
 - Chain branches with `elif`. Use `pub import parse: decode` to re-export a public name. At statement start, `use name = value` declares an ownership binding.
 - File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
