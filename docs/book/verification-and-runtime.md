@@ -1,8 +1,8 @@
 # What the compiler checks and what the runtime checks
 
-You reserve space for 24 bytes, push one byte and read the second. There's room for it. Why does the program stop?
+Suppose you reserve space for 24 bytes, push one byte and try to read the second. There's room for it. Why does the program stop, even when the compiler has verified the executable?
 
-Save Listing 3.4a as `slots.qq`. We'll use the number of arguments you supply as the index. `args_len()` includes the program name, so we subtract one.
+Let's arrange to try two different reads without rebuilding the program. Save Listing 3.4a as `slots.qq`.
 
 ```qq run
 import std/vec
@@ -15,6 +15,12 @@ main() uses io alloc:
 ```
 
 *Listing 3.4a. Read one byte from a vector.*
+
+Follow the three numbers in `main` before you run it.
+
+1. `with_cap<byte>(24)` reserves space for 24 elements. The vector starts out empty.
+2. `push(7)` puts a single byte at index 0. The length is now 1.
+3. `args_len()` counts the program name too. Subtracting one gives us index 0 when you supply no arguments and index 1 when you supply one.
 
 ## Verify a build
 
@@ -54,11 +60,15 @@ You should see `7`. Before the program ran, two checks had already taken place. 
 
 For example, x86 instructions vary in length. A jump can land inside the code section and still be wrong. The verifier decodes instructions to find their boundaries, then checks that direct branches land on those boundaries. It also tracks the stack across branches and checks alignment at calls. A failure stops the [driver](../../selfhost/src/receipt.qq) before it writes the new executable.
 
-Open `slots.json` and look for `"backend_verified": true`. The receipt also records the target, the source and artifact hashes, the output size and counts of bounds checks proved or retained. Asking for a receipt alone doesn't run the verifier.
+Open `slots.json` and find two entries. The first, `"backend_verified": true`, tells you that the output passed verification. The second, [`bounds_retained`](../../selfhost/src/verify.qq), counts index and slice expressions in reachable functions whose bounds the compiler couldn't prove. Notice that it's greater than zero. This is a count of places in the code, so it stays the same however often you run the program.
+
+The receipt also records the target, the source and artifact hashes and the output size. Asking for a receipt alone doesn't run the verifier.
 
 The checks depend on the format. The Linux ELF, Arm macOS, x86-64 Windows and raw 32-bit RISC-V targets have machine-code checks. For Wasm, qq checks the structure of the module, including section order and lengths. Your Wasm engine still has to validate the module. You can't use `--verify-output` to check an executable linked by Clang through `-t native`.
 
 ## Run the same executable with one argument
+
+Think back to the length and index you worked out above. Which of them changes if we add an argument?
 
 ```sh
 ./slots extra
@@ -70,7 +80,7 @@ This time the program exits with status 1 and reports the line that read the vec
 qq trap 0x05 (bounds) at slots.qq:7
 ```
 
-Nothing changed in the file you verified. The index is now 1, which is equal to the length. Only index 0 is valid. Checking that a branch leads to a real instruction can't tell the compiler how many arguments you'll pass tomorrow.
+The index changed to 1. The length stayed at 1. An index has to be **less than** the length, so only index 0 is valid. Try `./slots` again and you'll get `7` back. Both runs used exactly the file you verified. Checking that a branch leads to a real instruction can't tell the compiler how many arguments you'll pass tomorrow.
 
 In a release build, bounds and integer division checks stay on. Where the compiler can prove a check will pass, it can leave out the branch. The [compact trap table](../../selfhost/src/trap_table.qq) lets checks share reporting code and keep a source location. Build again with `--strip-traps` and this failure still stops the program, with just `qq trap 0x05`.
 
@@ -115,7 +125,7 @@ Here's how [Vec](../../std/vec.qq) and the direct x86-64 Linux allocator see the
 </svg>
 ```
 
-The vector has three eight-byte fields on this target. The pointer leads to the elements. The length counts live elements and the capacity tells you how many will fit before the vector has to grow.
+Start at `ptr` and follow the arrow. It lands on the byte we pushed. Move one byte to the right and you're in the spare space. That's where `v[1]` tried to read. If we pushed another byte, the length would grow to 2 and that same index would be valid.
 
 For a 24-byte request the [allocator](../../selfhost/src/x64_linux_alloc.qq) picks the 32-byte size class. It groups slots of one size into a larger allocation called a slab. A 16-byte header before the payload records the size class and information about the slab. The whole slot takes 48 bytes. The eight extra bytes at the end belong to the allocator. They don't change the vector's capacity.
 
@@ -138,11 +148,18 @@ main() uses io alloc:
 
 *Listing 3.4b. Decide what to do when the index is outside the vector.*
 
-Run `qq run sample.qq -- extra`. The optional is `none`, so you see `no sample`. You still get `7` without the extra argument.
+Let's repeat the two reads. The `--` tells the driver to pass what follows to your program.
 
-## What about null pointers and overflow?
+```sh
+qq run sample.qq
+qq run sample.qq -- extra
+```
 
-You might expect a trap code for every bad pointer or overflowing sum. Try checking Listing 3.4c as `empty.qq`.
+The first run still prints `7`. In the second run, `v?[i]` gives you `none`, so the `else` branch prints `no sample`. The vector has exactly the same length and capacity as before. You've changed what a missing element means to the caller.
+
+## Represent an absent pointer
+
+Do we always have to wait until run time to find a bad read? Save Listing 3.4c as `empty.qq` and run `qq check empty.qq`.
 
 ```qq expect-error: E133
 main() uses io:
@@ -156,7 +173,7 @@ main() uses io:
 empty.qq:2:2: error[E133]: uninitialized variable 'p' contains non-null pointer, interface, or fn pointer '*int'
 ```
 
-The compiler rejects the declaration before any instruction can run. If a pointer may be absent, write that into its type.
+Look at the line number. The compiler rejects the declaration on line 2, before we even get to `*p` on line 3. The type `*int` promises a pointer to an integer and we haven't supplied one. If the pointer can be absent, we can use the same idea we used for the missing byte.
 
 ```qq run
 main() uses io:
@@ -168,9 +185,11 @@ main() uses io:
 
 *Listing 3.4d. Only dereference a pointer in the branch where it's present.*
 
-This prints `absent`. Raw pointer operations in trusted code still rely on the programmer to supply valid addresses. Don't rely on a universal null trap.
+Replace the contents of `empty.qq` with Listing 3.4d and run `qq run empty.qq`. This prints `absent`. The `if` would give us a `*int` called `value` only if we had a pointer. Raw pointer operations in trusted code still rely on the programmer to supply valid addresses. Don't rely on a universal null trap.
 
-Integer addition, subtraction and multiplication wrap. If overflow matters to your program, ask for a checked result.
+## Choose what happens at the largest integer
+
+In the last chapter you saw a subtraction wrap when a job count fell below zero. Addition can wrap at the other end of the range too. Save Listing 3.4e as `counter.qq` and try to predict the two results before you run `qq test counter.qq`.
 
 ```qq test
 import std/math
@@ -183,7 +202,7 @@ test "counter at its limit":
 
 *Listing 3.4e. Compare wrapping addition with the checked operation.*
 
-Both assertions pass. The [checked addition](../../std/math.qq) reports overflow with `none`. The vector makes a different choice. If a capacity calculation would request more bytes than it can represent safely, it takes the allocation failure path.
+Both assertions pass. Adding 1 to the largest unsigned 64-bit integer gives 0 with `+`. The [checked addition](../../std/math.qq) reports overflow with `none`. The vector makes a different choice. If a capacity calculation would request more bytes than it can represent safely, it takes the allocation failure path.
 
 ## Find the operating system boundary
 
@@ -209,7 +228,7 @@ Look for `crc=0xcbf43926` on the serial console. Press Ctrl+A, then `x` to leave
 
 ## Rules
 
-- Verify the emitted file and test the behaviour you depend on. They answer different questions.
+- Use `--verify-output` to check the emitted bytes. Test the inputs that reach each branch.
 - Use the length for indexing and the capacity for planning growth.
 - Handle an expected absence or overflow explicitly.
 

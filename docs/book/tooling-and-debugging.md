@@ -1,6 +1,6 @@
 # Tooling and debugging
 
-The middle field of `a,,c` is empty. Does a function that counts commas see both of them? Let's follow the question from a library search to a breakpoint inside the function.
+The middle field of `a,,c` is empty. Does a function that counts commas see both of them? Let's find the function, try it on this row and stop at the call in a debugger. At the end we'll measure how much work the call did.
 
 ## Find the operation
 
@@ -37,16 +37,20 @@ qq doc --no-deps row.qq
 
 The test passes and the program prints `2`. The last command shows the signature of `separators` with the sentence you wrote above it. The [documentation writer](../../selfhost/src/doc_pages.qq) uses the checked declarations. With `--no-deps` it leaves out the pages for imported modules.
 
-## Format a file without changing it
+## Preview a formatting change
 
-Try putting two spaces on either side of the `=` on line 7. Save the file and run these commands.
+Try putting two spaces on either side of the `=` on line 7. Save the file. Which of these commands do you think will remove the spaces from your file?
 
 ```sh
 qq fmt --check row.qq
 qq fmt row.qq
 ```
 
-The first command prints the filename and exits with status 1. The second prints the formatted program. Your extra spaces are still on disk. Run `qq fmt --write row.qq` to replace the file, then repeat the check. It succeeds quietly. All three commands use the same [formatter](../../selfhost/src/cli_fmt.qq).
+1. `qq fmt --check row.qq` prints the filename and exits with status 1. You can use that status to stop a build when a file needs formatting.
+2. `qq fmt row.qq` prints the formatted program. Open the file again. Your extra spaces are still there.
+3. Run `qq fmt --write row.qq` to save the formatted version. Repeat the check. It succeeds quietly.
+
+All three commands use the same [formatter](../../selfhost/src/cli_fmt.qq). You get to choose what to do with the result.
 
 ## Read the same file three ways
 
@@ -60,15 +64,39 @@ qq view --style go row.qq
 
 Find the call on line 7 of the original. In the Python view it starts with `n =`, in JavaScript with `const n =` and in Go with `n :=`. Each view keeps the call to `separators`. These are reading aids. Run the original qq file.
 
-Here's a way to see where the [view](../../selfhost/src/view_render.qq) stops. On line 4, change `str.count` to `str.cout` and save. The Python view still prints a call. The parser could read it. Now run `qq check row.qq`.
+## Find a call the parser accepts
 
-```text
-row.qq:4:31: error[E108]: undefined function 'cout' (try 'count')
+Suppose you've mistyped the name of the function. Will the [view](../../selfhost/src/view_render.qq) catch it? Let's try the call on its own. Keep `row.qq` for later and save Listing 3.5b as `typo.qq`.
+
+```qq expect-error: E108
+import std/str
+
+main() uses io:
+ print_u(str.cout("a,,c",","))
 ```
 
-Looking up the function takes a checker. Put the missing `n` back and check again.
+*Listing 3.5b. Leave one letter out of the function name.*
 
-## Ask about a call
+Run `qq view --style python typo.qq`. You'll see a call to `str.cout`. The parser can read that call. Now run `qq check typo.qq`.
+
+```text
+typo.qq:4:14: error[E108]: undefined function 'cout' (try 'count')
+```
+
+The checker looks up `cout` in `std/str` and can't find it. Notice the suggestion at the end of the message. It matches the name we found with `qq find`. Let's put the missing `n` back.
+
+```qq run
+import std/str
+
+main() uses io:
+ print_u(str.count("a,,c",","))
+```
+
+*Listing 3.5c. Call the function we found in the library.*
+
+With this change, `qq check typo.qq` succeeds and `qq run typo.qq` prints `2`. Let's return to `row.qq` and look inside that call.
+
+## See which code a call can reach
 
 You may have noticed `[trust]` beside `count`. Did our program run that trusted code?
 
@@ -78,7 +106,12 @@ qq safety --json row.qq
 
 Compare `root_unsafe_blocks` with `reachable_trust_sites`. The first is zero in our file. The second lists sites the program can reach through calls, including one in [str.count](../../std/str.qq).
 
-Follow that entry to the source. For a single-byte needle, `count` uses a `trust` block in a loop that reads eight bytes at a time. Our row is only four bytes long. It skips the loop and goes straight to the code that checks the remaining bytes one at a time. The report tells you what to inspect. You need the input to tell which path ran.
+Follow that entry to the source. For a single-byte needle, `count` uses a `trust` block in a loop that reads eight bytes at a time. Look at the loop condition, `hay.len-i>=8`. At the start, `i` is zero.
+
+- With `"a,,c"`, there are only four bytes. We skip the loop and count one byte at a time.
+- With `"abcd,,fg"`, there are exactly eight bytes. We go through the loop once.
+
+Try the longer row on line 7 of `row.qq`. Run `qq run row.qq` and `qq safety --json row.qq` again. You get the same count and the same entry for `str.count`. The report tells you which code you can reach. The input determines which code you run. Put `"a,,c"` back and save the file.
 
 In a project with a `qq.toml`, run `qq pkg-audit --json` from the project directory to see the capabilities reachable through packages and where they're used. A fresh project can have an empty package report and still call trusted code in the standard library.
 
@@ -86,7 +119,7 @@ In a project with a `qq.toml`, run `qq pkg-audit --json` from the project direct
 
 An editor can start `qq lsp` and talk to it over standard input and output using the Language Server Protocol. Open `row.qq` and hover over the call to `separators` in `main`. Look for the signature and the sentence about commas.
 
-Change all three occurrences of `separators` to `commas` in the editor. Leave the changes unsaved. Hover over the call again. The signature now starts with `commas`. In a terminal, `qq doc --no-deps row.qq` still shows `separators`. Undo the rename before continuing.
+If your editor saves files automatically, turn that off for a moment. Change all three occurrences of `separators` to `commas` in the editor. Leave the changes unsaved. Hover over the call again. The signature now starts with `commas`. In a terminal, `qq doc --no-deps row.qq` still shows `separators`. Undo the rename and restore your usual save setting before continuing.
 
 The [server](../../selfhost/src/lsp.qq) keeps a version of the open document in memory. It [applies a batch of edits](../../selfhost/src/lsp_sync.qq) before replacing its snapshot. There's a small translation even in a hover request. The editor gives a line and a position in UTF-16 code units. The compiler needs a byte offset into UTF-8 source.
 
@@ -94,9 +127,13 @@ The [server](../../selfhost/src/lsp.qq) keeps a version of the open document in 
 
 On Linux, install Clang and GDB 14 or later with Python and Debug Adapter Protocol support. The [debugging guide](../debugging.md) covers editor setup and LLDB too.
 
-In VS Code with the qq extension, open your own folder containing `row.qq` as a trusted workspace. Set a breakpoint on line 4. With `row.qq` active, press F5. When the debugger stops, look at the argument and the frame below `separators`. The argument is `"a,,c"`. Its caller is `main` on line 7. Continue to the end of the program.
+Look back at Listing 3.5a. Both `main` and the test call `separators`. If you stop inside that function, how can you tell who called it?
 
-Now add this entry to the `configurations` array in `.vscode/launch.json` and launch it with the same breakpoint.
+1. In VS Code with the qq extension, open your own folder containing `row.qq` as a trusted workspace. Click beside line 4 to set a breakpoint.
+2. With `row.qq` active, press F5. When the debugger stops, look at the argument to `separators`. It's `"a,,c"`.
+3. In the call stack, select the frame just below `separators`. A frame represents one call that's still in progress. This one takes you back to `main` on line 7. Continue to the end of the program.
+
+Now let's run just the test. If you don't have a `.vscode/launch.json` file, open the Run and Debug view and choose **create a launch.json file**. Add this entry to the `configurations` array and launch it with the same breakpoint.
 
 ```json
 {
@@ -109,7 +146,7 @@ Now add this entry to the `configurations` array in `.vscode/launch.json` and la
 }
 ```
 
-The argument is the same. This time the caller is the assertion on line 11. If a test and a program give you different counts, this is a good place to compare the strings they actually passed.
+The argument is the same. Select the caller's frame again. This time you're at the assertion on line 11. If a test and a program give you different counts, this is a good place to compare the strings they actually passed.
 
 With GDB selected, the [extension](../../editors/vscode/debug.js) starts `qq dap --adapter gdb` and passes the path to its value printers. The [debug adapter](../../selfhost/src/dap_build.qq) builds a temporary program or a driver for the named test. It leaves execution to the debugger so you can set breakpoints before the first call.
 
@@ -119,7 +156,24 @@ To keep a debug build of the program yourself, run this on Linux.
 qq build -g -O0 -t native -o app row.qq
 ```
 
-This path goes through C11 and Clang. The [C emitter](../../selfhost/src/cgen.qq) writes `#line` directives to identify the original file and line. That's how you can stop at `row.qq:4` even if the debugger shows a generated name such as `qqv_0` for the argument.
+This path goes through C11 and Clang. The [C emitter](../../selfhost/src/cgen.qq) writes `#line` directives to identify the original file and line. That's how you can stop at `row.qq:4` even though Clang compiled a C file.
+
+## Inspect a local variable
+
+We know what went into `separators`. Let's see what came out. On x86-64 Linux we can use the direct backend to inspect an integer in an unoptimised build.
+
+```sh
+qq build -g -O0 -t x86_64-linux -o row.direct row.qq
+gdb -q ./row.direct
+```
+
+At the GDB prompt, try these steps.
+
+1. Type `break row.qq:8`, then `run`. Why line 8? We want to stop just after the assignment to `n` on line 7.
+2. Type `print n`. You should see `$1 = 2`. GDB gives the result a number so you can refer to it again.
+3. Type `continue`. The program prints `2` and exits. Type `quit` to leave GDB.
+
+For this build the [debug information](../../selfhost/src/dap_dwarf.qq) tells GDB where to find `n`. Use the Clang build above when you want to inspect a string such as `row` or a collection.
 
 ## Find a source line from an address
 
@@ -139,7 +193,7 @@ Find `separators` in the output of `nm`. On one build it started at `0x4000f0`. 
 addr2line -f -e row.prof 0x4000f0
 ```
 
-You should get `separators` and a path ending in `row.qq:4`. Find the same address in the output of `readelf`. The [direct backend](../../selfhost/src/debug_elf.qq) records instruction offsets as it emits code. Its [DWARF line table](../../selfhost/src/dwarf_line.qq) maps ranges of addresses to source lines. A line table is enough for this lookup. It doesn't describe the values of all the local variables.
+You should get `separators` and a path ending in `row.qq:4`. Find the same address in the output of `readelf`. The [direct backend](../../selfhost/src/debug_elf.qq) records instruction offsets as it emits code. Its [DWARF line table](../../selfhost/src/dwarf_line.qq) maps ranges of addresses to source lines. That's enough for this lookup. The optimised direct build leaves out the variable locations we used to inspect `n`.
 
 ## Count the work inside a call
 
@@ -170,7 +224,7 @@ With qq 0.8.21 and Valgrind 3.22 on x86-64 Linux, `separators` accounted for 15 
 </svg>
 ```
 
-The difference, 80, is the count for `str.count` on this input. Adding 80 to 95 would count the same work twice.
+Try subtracting the first count from the second. The difference, 80, is the count for `str.count` on this input. Adding 80 to 95 would count the same work twice.
 
 Instruction counts don't tell you how long each instruction took. For a speed comparison, run the program outside the profiler on representative input and check that the output still agrees.
 

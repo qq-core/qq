@@ -2,7 +2,9 @@
 
 Suppose a worker reports that it has finished 19 out of 25 jobs. You want to display the six jobs left, both in a terminal and on a web page. How much of the program has to change?
 
-Let's start with the calculation. Save Listing 3.3a as `jobs.qq`.
+## Start with a calculation and a test
+
+Save Listing 3.3a as `jobs.qq`. Notice that the test supplies a different pair of numbers from the ones in `main`.
 
 ```qq test
 pending(total,done word) word:
@@ -23,7 +25,18 @@ qq test jobs.qq
 qq run jobs.qq
 ```
 
-The test passes and the program prints `6`. Try removing the guard in `pending`. The program still prints `6`, but the test fails. A `word` is an unsigned 32-bit integer. Subtracting 26 from 25 wraps to 4,294,967,295. Put the guard back before we change targets.
+The test passes and the program prints `6`. Why bother testing a subtraction? Imagine a late update arrives after the total has changed. Now the worker says it has finished 26 out of 25 jobs.
+
+1. Save a copy of `jobs.qq` as `late.qq`. In the copy, remove the line that starts with `if done>=total`.
+2. Run `qq run late.qq`. You still get `6`. Both versions subtract 19 from 25.
+3. Run `qq test late.qq`. This time the assertion fails. Look for these lines in the test report.
+
+```text
+  FAIL  late.qq :: "late updates"
+1 tests, 0 passed, 1 failed
+```
+
+A `word` is an unsigned 32-bit integer. Subtracting 26 from 25 wraps to 4,294,967,295. In `jobs.qq`, the early return gives us zero before we get to the subtraction. Run `qq test jobs.qq` again to check the fix. We'll use this version for every target.
 
 ## Choose where the program will run
 
@@ -44,7 +57,7 @@ On Linux, `qq build --release` defaults to `native`. On macOS the default is dir
 
 ## Cross-compile without a cross-linker
 
-From one machine you can write executables for two others.
+Suppose you're working on an x86-64 Linux laptop. You can build the program for an Arm server and a RISC-V board without moving the source to either machine. This is called **cross-compilation**.
 
 ```sh
 qq build --release -t aarch64-linux -o jobs.arm64 jobs.qq
@@ -60,9 +73,13 @@ qq run -t riscv64-linux jobs.qq
 
 Each prints `6`. The `run` commands build their own temporary executables. To run the exact files you kept on an x86-64 Linux machine, use `qemu-aarch64 jobs.arm64` and `qemu-riscv64 jobs.rv64`.
 
-The direct backends encode instructions themselves. For the calculation in Listing 3.3a, a backend needs an unsigned comparison, a choice of result and a subtraction. For `puts` it needs a way to write to standard output. It lays out the reachable functions, the runtime routines they call and the data they refer to. It fixes up addresses and writes the executable. Neither build above invokes LLVM or a system linker.
+How did we link two programs without installing a linker for either machine? The direct backends encode instructions themselves. For the calculation in Listing 3.3a, a backend needs an unsigned comparison, a choice of result and a subtraction. For `puts` it needs a way to write to standard output.
+
+The backend lays out the reachable functions, the runtime routines they call and the data they refer to. It fixes up addresses and writes the executable. Neither build above invokes LLVM or a system linker.
 
 ## Look at the C output
+
+You can see the same calculation one step before it becomes machine code by asking for C source.
 
 ```sh
 qq build --release -t c11 -o jobs.c jobs.qq
@@ -109,7 +126,45 @@ jobs.pending(25, 26)
 
 *Listing 3.3b. Call the same function on the instance the page already started.*
 
-You get `0`, just as the test predicted. You can stop the server with Ctrl+C. Open `app.abi.json` to see how the arguments cross the boundary. Here each `word` travels as a Wasm `i32` and a JavaScript `number`.
+The first two lines load the page's runtime and the functions that connect JavaScript to the module. The third line waits for the instance the page started. The last line calls `pending` with the numbers from our test. You get `0`, just as the test predicted.
+
+Stop the server with Ctrl+C. Open `browser/app.abi.json` to see how the arguments cross the boundary. Here each `word` travels as a Wasm `i32` and a JavaScript `number`.
+
+## Fit a count into a word
+
+What if the rest of your program stores job counts in a `uint`? Let's write a small function to turn one into a `word` before we call `pending`. Save Listing 3.3c as `wide.qq` and run `qq check wide.qq`.
+
+```qq expect-error: E116
+job_count(total uint) word: total
+
+test "small count":
+ assert(job_count(25)==25)
+```
+
+*Listing 3.3c. Return a 64-bit count where a 32-bit count is required.*
+
+```text
+wide.qq:1:29: error[E116]: type mismatch: expected 'word', got 'uint' (check 'total <= 4294967295' before 'total as word')
+```
+
+But 25 fits! Why does the compiler reject the program? Look at the function signature again. We've promised to return a `word` for **every** `uint` a caller might pass. A `uint` has 64 bits, so we can't keep that promise for all of them.
+
+Let's return an optional instead. Replace the contents of `wide.qq` with Listing 3.3d.
+
+```qq test
+job_count(total uint) ?word:
+ if total>0xffff_ffff: return none
+ total as word
+
+test "job counts":
+ assert(job_count(25)==25)
+ assert(job_count(0xffff_ffff)==0xffff_ffff)
+ assert(job_count(0x1_0000_0000)==none)
+```
+
+*Listing 3.3d. Test a small count and both sides of the limit.*
+
+Run `qq test wide.qq`. The first two counts fit, including `0xffff_ffff`, the largest `word`. The last count is just one larger. The function returns `none` before the conversion can discard the high bit.
 
 ## Account for the bytes
 
@@ -132,7 +187,11 @@ qq check jobs.qq
 qq check --no-cache jobs.qq
 ```
 
-The [check cache](../../selfhost/src/check_cache.qq) includes the compiler identity, checking options, root files, import graph and source contents in its key. Changing an imported file can turn a hit into a miss even if `jobs.qq` hasn't changed. The loader still reads the files. A previous clean result can save the checking work. A cached native test driver can save compilation work too. The tests still run.
+All three checks succeed quietly. What's different about the second one? The loader still reads the files, but the checker can reuse a previous clean result. The third command asks it to do the work again.
+
+The [check cache](../../selfhost/src/check_cache.qq) includes the compiler identity, checking options, root files, import graph and source contents in its key. Changing an imported file can turn a hit into a miss even if the file that imports it hasn't changed. For small programs, the compiler can skip caching when reading the compiler executable would cost more than checking the program.
+
+If you're curious about timing, try `qq check --timings jobs.qq`. The [driver](../../selfhost/src/cli_check.qq) disables this reuse when you ask for a timing report. A cached native test driver can save compilation work too. The tests still run.
 
 An editor can keep `qq serve` running between requests. It can [recheck an edit to a function body](../../selfhost/src/serve_inc.qq) while keeping information about unchanged declarations in memory. That's a different saving from reusing a result on disk.
 
@@ -140,8 +199,9 @@ An editor can keep `qq serve` running between requests. It can [recheck an edit 
 
 - Pick the processor and the operating system together for a direct executable.
 - For Wasm, pick the host that will supply the imports.
+- Check the range before narrowing a count to fit an interface.
 - When you measure build time, say what the compiler could reuse. When you measure file size, name the program and target.
 
 ## Summary
 
-You ran one calculation on different processors and called it from JavaScript. Next we'll look at what the compiler can check after it has written the instructions, and what the running program still has to check for itself.
+You ran one calculation on different processors and called it from JavaScript. The test told you whether it handled a late update. Next we'll see what the compiler can check about the instructions themselves and what the program still has to check while it runs.

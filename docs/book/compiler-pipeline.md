@@ -2,7 +2,11 @@
 
 A request arrives for `/orders?after=42`. The router only needs `/orders`. How does the compiler know it can give you that part of the string without copying the bytes?
 
-Let's follow one request through the compiler. Save Listing 3.1a as `route.qq`.
+In Part II you saw how a view lets you borrow part of a string. Let's follow one of those views through the compiler. By the end of this chapter, you'll be able to point to the step that checks the borrow and the step that puts the string in the executable.
+
+## Start with two requests
+
+Save Listing 3.1a as `route.qq`. Before you run it, try to predict which line of `route` returns each result.
 
 ```qq run playground
 import std/str
@@ -23,7 +27,17 @@ qq check route.qq
 qq run route.qq
 ```
 
-The first command succeeds quietly. The second prints `/orders` and `/health` on separate lines. Both commands need to work out what the program means. Only the second needs to run it.
+`qq check` succeeds quietly. `qq run` prints two lines.
+
+```text
+/orders
+/health
+```
+
+1. In the first call, the search finds `?` at byte offset 7. The slice includes bytes 0 through 6, so it leaves out the question mark.
+2. In the second call, there's no `?`. We skip the `return` inside the `if` and reach the last expression, `target`. We get the whole string back.
+
+We can explain the result by reading the source. Now let's see what the compiler needs to learn to produce it.
 
 On Linux, `qq run` normally goes through C11 and Clang. The diagram follows the direct x86-64 Linux build we'll try at the end of this chapter.
 
@@ -65,9 +79,11 @@ Parsing also reveals the import. The loader resolves `std/str` to [str.qq](../..
 
 ## Check both returns
 
-The [checker](../../selfhost/src/chk.qq) registers declarations before it checks function bodies. It can now look up `str.index_of_byte`. The result is a `?uint`. On success the `if` binds `end` to the enclosed `uint`. It's a byte offset, so the slice ends just before the question mark. On failure the last expression returns the whole string.
+We didn't tell the compiler the type of `end`. How does it know we can use `end` as a slice bound?
 
-Both paths return a `str`. Both borrow their bytes from `target`. You can ask the compiler how it arrived at the second answer.
+The [checker](../../selfhost/src/chk.qq) registers declarations before it checks function bodies. It can now look up `str.index_of_byte`. Its return type is `?uint`. Inside the `if`, the search has succeeded, so the checker infers that `end` has the enclosed type, `uint`. That's the type we need for a byte offset.
+
+Both paths return a `str`. Knowing its type still leaves a question for the caller. Whose bytes will it be reading? Ask the compiler for the ownership summary of `route`.
 
 ```sh
 qq ownership route --full route.qq
@@ -97,9 +113,13 @@ invalid.qq:6:2: note: borrow invalidated here
 invalid.qq:5:2: note: view declared here
 ```
 
-Read the three lines backwards. You borrowed the bytes on line 5. On line 6, `push` might have to move them to a larger allocation. Line 7 would then read from the old address. You don't have to wait for the buffer to outgrow its capacity to find out.
+Notice that the compiler points at `puts`, even though `puts` doesn't change the buffer. Read the messages from the bottom up to follow the lifetime of the view.
 
-If you want to print the original path, move its last use before the append.
+1. On line 5, `as_str` gives `path` a view of the bytes in `target`.
+2. On line 6, `push` changes `target`. It might have to move the bytes to a larger allocation.
+3. On line 7, `puts` tries to read through the old view. If the bytes moved, that view would still have the old address.
+
+We want to print the original path. Can we finish reading it before the buffer changes? Swap the last two lines of `invalid.qq` as in Listing 3.1c.
 
 ```qq run
 import std/str
@@ -113,7 +133,7 @@ main() uses io alloc:
 
 *Listing 3.1c. Finish reading the path while the view is valid.*
 
-This prints `/orders`. The name `path` is still in scope at the append, but you no longer read through it.
+Run `qq run invalid.qq` with your fix. This time you get `/orders`. The name `path` is still in scope at the append. What mattered was where you last read through it.
 
 Notice the change in effects too. Creating a growable buffer needs `alloc`. In Listing 3.1a, searching and slicing need no I/O. Calling `puts` is why `main` declares `uses io`. The checker includes calls made by implicit cleanup when it checks the effects a function needs.
 
@@ -123,7 +143,9 @@ Lowering makes the work behind an expression explicit. For `route`, think of a t
 
 The self-hosted compiler can emit code straight from the checked tree. An optional path in the x86-64 Linux backend tries a static single assignment (SSA) intermediate representation for selected functions. Each instruction gets its own result number. A block of instructions can take parameters, supplied by the branches that lead to it.
 
-Imagine sharing one return block between our two paths. It needs a length. One branch could pass `end` and the other `target.len`. The block uses its length parameter without having to ask which branch ran. If a function can't be lowered this way, the backend can keep the code it generated directly. The command below uses the checked tree.
+Imagine sharing one return block between our two paths. It needs a length. One branch could pass `end` and the other `target.len`. Both happen to be 7 in our example. If the second request were `"/"`, the second branch would pass 1. The block uses the length it receives without having to ask which branch ran.
+
+If a function can't be lowered this way, the backend can keep the code it generated directly. The command below uses the checked tree.
 
 ## Find the link step
 
@@ -148,4 +170,4 @@ The executable's entry point runs startup code and hands control to the program.
 
 ## Summary
 
-You followed one slice from a pair of brackets to a pointer and a length. Now we'll give the compiler a larger input, its own source, and see how to check the result.
+You followed one slice from a pair of brackets to a pointer and a length. You also used the compiler's ownership summary to find out why the bytes stay valid. Next we'll give the compiler its own source and see how we can check the result.
