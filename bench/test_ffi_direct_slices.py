@@ -88,6 +88,53 @@ SYMBOL_TYPES = {
     "read_float": "float (*)(qq_cslice_f32)",
 }
 
+TEXT_API = """\
+tail_text(items const []str) const []str:
+ if items.len == 0: return items
+ items[1..]
+replace_first(items []str) uint uses mem:
+ if items.len == 2: items[0] = items[1]
+ items.len
+"""
+TEXT_PROGRAM = """\
+extern tail_text(items const []str) const []str
+extern replace_first(items []str) uint
+main() int uses mem:
+ items = ["two", "words"]
+ tail = tail_text(items[..])
+ if tail.len != 1 || tail[0] != "words": return 1
+ if replace_first(items[..]) != 2 || items[0] != "words": return 2
+ 0
+"""
+TEXT_COMPANION = """\
+#include "libapi.h"
+
+qq_cslice_str tail_text(qq_cslice_str items) {
+    if (items.len != 2 || items.ptr[0].len != 3 || items.ptr[0].ptr[0] != 't') return (qq_cslice_str){0};
+    return (qq_cslice_str){items.ptr + 1, 1};
+}
+uint64_t replace_first(qq_slice_str items) {
+    if (items.len == 2) items.ptr[0] = items.ptr[1];
+    return items.len;
+}
+"""
+TEXT_SYMBOL_TYPES = {
+    "tail_text": "qq_cslice_str (*)(qq_cslice_str)",
+    "replace_first": "uint64_t (*)(qq_slice_str)",
+}
+TEXT_CALLER = """\
+#include "libapi.h"
+
+int main(void) {
+    const uint8_t first[] = {'t', 'w', 'o'}, last[] = {'w', 'o', 'r', 'd', 's'};
+    qq_str items[] = {{first, sizeof(first)}, {last, sizeof(last)}};
+    qq_cslice_str tail = tail_text((qq_cslice_str){items, 2});
+    if (tail.ptr != items + 1 || tail.len != 1) return 1;
+    if (replace_first((qq_slice_str){items, 2}) != 2) return 2;
+    return items[0].ptr != last || items[0].len != sizeof(last);
+}
+"""
+
 
 def run(command, root, settings):
     result = subprocess.run(command, cwd=root, env=settings, capture_output=True, text=True, timeout=30)
@@ -97,24 +144,39 @@ def run(command, root, settings):
 
 def check(root, qq, seed, compilers):
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
-    (root / "api.qq").write_text(API, encoding="utf-8")
-    (root / "program.qq").write_text(PROGRAM, encoding="utf-8")
-    (root / "companion.c").write_text(COMPANION, encoding="utf-8")
-    run([qq, "build", "-t", "staticlib", "--emit-header", "-o", "libapi.a", "api.qq"], root, settings)
-    for stage, compiler in (("stage0", seed), ("selfhost", qq)):
-        check_stage(root, stage, compiler, compilers, settings)
+    fixtures = (
+        ("scalar", API, PROGRAM, COMPANION, SYMBOL_TYPES),
+        ("string", TEXT_API, TEXT_PROGRAM, TEXT_COMPANION, TEXT_SYMBOL_TYPES),
+    )
+    for kind, api, program, companion, symbol_types in fixtures:
+        folder = root / kind
+        folder.mkdir()
+        (folder / "api.qq").write_text(api, encoding="utf-8")
+        (folder / "program.qq").write_text(program, encoding="utf-8")
+        (folder / "companion.c").write_text(companion, encoding="utf-8")
+        run([qq, "build", "-t", "staticlib", "--emit-header", "-o", "libapi.a", "api.qq"], folder, settings)
+        stages = (("stage0", seed), ("selfhost", qq)) if kind == "scalar" else (("stage0", seed),)
+        for stage, compiler in stages:
+            check_stage(folder, stage, compiler, compilers, settings, symbol_types)
+        if kind == "string":
+            (folder / "caller.c").write_text(TEXT_CALLER, encoding="utf-8")
+            for cc, flags, runner in compilers:
+                binary = folder / "caller.exe"
+                run([cc, *flags, "-std=c11", "-pedantic-errors", "caller.c", "libapi.a", "-o", binary], folder, settings)
+                run([*runner, binary], folder, settings)
+                print(f"PASS selfhost {cc}: exported string slice borrow and mutation")
 
 
-def check_stage(root, stage, compiler, compilers, settings):
+def check_stage(root, stage, compiler, compilers, settings, symbol_types):
     run([compiler, "build", "-t", "c11", "-o", "program.c", "program.qq"], root, settings)
     aliases = {symbol: name for name, symbol in re.findall(
         r'\b((?:qq_ext|qqx_)\d+)\([^\n;]*\)\s+QQ_SYM\("([^"]+)"\);',
         (root / "program.c").read_text(encoding="utf-8"),
     )}
-    assert aliases.keys() == SYMBOL_TYPES.keys(), aliases
+    assert aliases.keys() == symbol_types.keys(), aliases
     assertions = "".join(
         f'_Static_assert(_Generic(&{aliases[name]}, {typ}:1, default:0), "{name} C type");\n'
-        for name, typ in SYMBOL_TYPES.items()
+        for name, typ in symbol_types.items()
     )
     for first, second in (("program.c", "libapi.h"), ("libapi.h", "program.c")):
         source = f"with-{first}.c"

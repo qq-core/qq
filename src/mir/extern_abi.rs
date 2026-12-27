@@ -147,7 +147,9 @@ impl Records {
         let (inner, is_const, is_str) = match *types.get(id) {
             Ty::Str => (types.u8_, true, true),
             Ty::Bytes => (types.u8_, false, false),
-            Ty::Slice { inner, is_const } if matches!(types.get(inner), Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) => {
+            Ty::Slice { inner, is_const }
+                if matches!(types.get(inner), Ty::Bool | Ty::Int { .. } | Ty::Float { .. } | Ty::Str) =>
+            {
                 (inner, is_const, false)
             }
             _ => return self.ty(types, id),
@@ -155,7 +157,7 @@ impl Records {
         // bytes and mutable []byte use the same C typedef.
         let key = if !is_const && inner == types.u8_ { types.bytes } else { id };
         if let Some(&n) = self.direct_slices.get(&key) { return Ok(ExternTy::Record(n)); }
-        let element = self.known(types, inner).expect("scalar slice element");
+        let element = self.direct_ty(types, inner)?;
         let n = self.defs.len();
         self.defs.push(ExternRecord {
             name: None,
