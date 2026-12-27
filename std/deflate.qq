@@ -33,7 +33,7 @@ struct Inflater:
  _pending str.Buf
  _failed bool
 
-/// Reads one zlib stream, or raw DEFLATE with raw=true. The limit applies across all writes through finish.
+/// Reads one zlib stream, or raw DEFLATE with raw=true. By default max_out covers all writes through finish.
 inflater(max_out uint,raw bool=false) Inflater:
  Inflater{_reader=_Reader{limit=max_out =raw}}
 
@@ -120,6 +120,10 @@ Inflater.write(s str,dst *str.Buf)!InflateErr uses alloc:
   _pending.close();_pending=input
  _failed=false
 
+/// Restore the original max_out after a caller-verified message boundary.
+/// Keeps the window, partial input, checksum and any error.
+Inflater.reset_budget(): _reader.total=0
+
 /// Checks the final block and zlib trailer, then resets the limit and history for a new stream.
 /// For a live stream, keep calling write across message boundaries. Call finish only at end of input.
 Inflater.finish(dst *str.Buf)!baddeflate uses alloc:
@@ -128,7 +132,7 @@ Inflater.finish(dst *str.Buf)!baddeflate uses alloc:
   fail baddeflate
  _reader.history.clear()
  _reader.blocks=gzip.blocks()
- _reader.phase=_Phase.header;_reader.total=0
+ _reader.phase=_Phase.header;reset_budget()
 
 /// Releases the input buffer and window, including any unfinished stream.
 Inflater.close() uses alloc:

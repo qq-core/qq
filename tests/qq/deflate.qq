@@ -15,7 +15,7 @@ _split(dec *deflate.Inflater,s str,dst *str.Buf)!deflate.InflateErr uses alloc:
 test "zlib and raw sync flushes preserve history across drains and split markers":
  use dst=str.buf_new()
  for raw in [false,true]:
-  use dec=deflate.inflater(42,raw)
+  use dec=deflate.inflater(14,raw)
   if !raw: _split(&dec,"\x78\x9c",&dst)?
   _split(&dec,_FLUSH,&dst)?
   _split(&dec,_FLUSH,&dst)?
@@ -24,10 +24,13 @@ test "zlib and raw sync flushes preserve history across drains and split markers
   assert(dst=="{\"op\":1,\"d\":7}")
   dst.clear()
   // RFC 7692 removes the last four bytes on the wire. Restore them before the next message.
-  dec.write(_NEXT[.._NEXT.len-4],&dst)?
+  dec.write(_NEXT[..1],&dst)?
+  dec.reset_budget()
+  dec.write(_NEXT[1.._NEXT.len-4],&dst)?
   dec.write("\x00\x00\xff\xff",&dst)?
   assert(dst=="{\"op\":1,\"d\":8}")
   dst.clear()
+  dec.reset_budget()
   _split(&dec,_LAST,&dst)?
   _split(&dec,if raw: _END[..2] else: _END,&dst)?
   dec.finish(&dst)?
@@ -45,6 +48,7 @@ test "a sync flush is not EOF and draining output does not restore the byte budg
  hit=false
  dec.write(_NEXT,&dst) !bomb: hit=true
  assert(hit&&dst=="prefix")
+ dec.reset_budget()
  closed=false
  dec.write("",&dst) !baddeflate: closed=true
  assert(closed)
