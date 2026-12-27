@@ -1,0 +1,104 @@
+/// Consecutive byte stores of the same scalar through a stable local base and index.
+import ast.*
+import tys.*
+
+pkg enum Target: x64,a64
+pkg struct Store:
+ bkind,br1,bty,alen,ilid,vlid,vty,delta,lane,width uint
+ checked,big bool
+
+_const(sm *Sema,id uint,target Target) bk_util.OptU:
+ if target==.a64: a64_opt.const_u64(sm,id) else: bk_util.const_u64(sm,id)
+
+_local_index(sm *Sema,id uint) uint:
+ ei=sm.einfo[id]
+ if sm.ctx.exprs[id].kind==EK_IDENT&&ei.rk==RK_LOCAL&&ei.ty==T_U64: ei.r1 else: NO
+
+_index(sm *Sema,id uint,target Target) (bool,uint,uint):
+ i=_local_index(sm,id)
+ if i!=NO: return (true,i,0)
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_BINARY||ex.a!=BO_ADD:
+  c=_const(sm,id,target)
+  return (c.ok,NO,c.v)
+ if sm.einfo[id].ty!=T_U64: return (false,NO,0)
+ i=_local_index(sm,ex.b)
+ if i!=NO:
+  c=_const(sm,ex.c,target)
+  return (c.ok,i,c.v)
+ if target==.x64:
+  i=_local_index(sm,ex.c)
+  c=_const(sm,ex.b,target)
+  return (i!=NO&&c.ok,i,c.v)
+ (false,NO,0)
+
+_store(sm *Sema,sid uint,elid const *Vec<bool>,unchecked bool,target Target) Store:
+ st=sm.ctx.stmts[sid]
+ if st.kind!=SK_ASSIGN||sm.sinfo[sid].is_new||st.b!=AO_SET: return Store{}
+ ix=sm.ctx.exprs[st.a]
+ if ix.kind!=EK_INDEX||ix.flag: return Store{}
+ ty=sm.einfo[st.a].ty
+ if ty!=T_U8&&(target!=.x64||ty!=T_I8): return Store{}
+ bi=sm.einfo[ix.a]
+ if sm.ctx.exprs[ix.a].kind!=EK_IDENT||bi.rk!=RK_LOCAL||sm.vec_buf_elem(bi.ty)!=NO: return Store{}
+ bt=sm.tys[bi.ty]
+ if !(bt.kind in K_PTR,K_SLICE,K_BYTES,K_ARRAY): return Store{}
+ if drop_plan.stmt_acts(sm,sid).1!=0||drop_plan.has_temp(sm,st.a)||drop_plan.has_temp(sm,st.c): return Store{}
+ if drop_plan.expr_acts(sm,st.a).1!=0||drop_plan.expr_acts(sm,st.c).1!=0: return Store{}
+ ok,ilid,delta=_index(sm,ix.b,target)
+ if !ok: return Store{}
+ id=st.c;ex=sm.ctx.exprs[id]
+ if ex.kind==EK_CAST&&(sm.einfo[id].ty in T_U8,T_I8) {id=ex.b;ex=sm.ctx.exprs[id]}
+ if ex.kind==EK_BINARY&&ex.a==BO_AND:
+  c=_const(sm,ex.c,target)
+  if c.ok&&c.v==255 {id=ex.b;ex=sm.ctx.exprs[id]}
+ sh=0
+ if ex.kind==EK_BINARY&&ex.a==BO_SHR:
+  c=_const(sm,ex.c,target)
+  if !c.ok||(c.v&7)!=0||c.v>=64: return Store{}
+  sh=c.v;id=ex.b;ex=sm.ctx.exprs[id]
+ // A conversion may be skipped only when it preserves the entire selected byte.
+ while target==.x64&&ex.kind==EK_CAST:
+  ft=sm.tys[sm.einfo[ex.b].ty];tt=sm.tys[sm.einfo[id].ty]
+  if ft.kind!=K_INT||tt.kind!=K_INT||ft.a<tt.a||sh+8>tt.a: return Store{}
+  id=ex.b;ex=sm.ctx.exprs[id]
+ vi=sm.einfo[id];vt=sm.tys[vi.ty]
+ if ex.kind!=EK_IDENT||vi.rk!=RK_LOCAL||vt.kind!=K_INT||!(vt.a in 16,32,64)||sh+8>vt.a: return Store{}
+ chk=!unchecked&&bt.kind!=K_PTR&&(st.a>=elid.len||!elid[st.a])
+ if chk&&bt.kind==K_ARRAY&&bk_util.idx_const_ok(sm,ix.b,bt.b): chk=false
+ Store{bkind=bt.kind br1=bi.r1 bty=bi.ty alen=bt.b =ilid vlid=vi.r1 vty=vi.ty =delta lane=sh>>3 width=1 checked=chk}
+
+// The mask requires every offset once, including when stores appear out of order.
+pkg order(deltas,lanes []uint,width,low uint) (bool,bool):
+ mask=0;le=true;be=true
+ for i..width:
+  off=deltas[i]-low
+  if off>=width: return (false,false)
+  mask|=1<<off
+  if lanes[i]!=off: le=false
+  if lanes[i]!=width-1-off: be=false
+ (mask==(1<<width)-1&&(le||be),be)
+
+/// Return the longest encodable prefix. The emitter checks address-taking for its own local layout.
+pkg stores(sm *Sema,start,n uint,elid const *Vec<bool>,unchecked bool,target Target) Store:
+ min_width=if target==.x64: 4 else: 2
+ if n<min_width: return Store{}
+ first=_store(sm,sm.ctx.ids[start],elid,unchecked,target)
+ if first.width==0: return Store{}
+ cap=sm.tys[first.vty].a>>3
+ if cap<min_width||first.lane>=cap: return Store{}
+ offsets uint[8];lanes uint[8];offsets[0]=first.delta;lanes[0]=first.lane
+ low=first.delta;chk=first.checked;best=Store{}
+ for i in 1..(if n<cap: n else: cap):
+  x=_store(sm,sm.ctx.ids[start+i],elid,unchecked,target)
+  if x.width==0||x.br1!=first.br1||x.ilid!=first.ilid||x.vlid!=first.vlid: break
+  offsets[i]=x.delta;lanes[i]=x.lane
+  if x.delta<low: low=x.delta
+  chk=chk||x.checked
+  w=i+1
+  if w<min_width||!(w in 2,4,8): continue
+  if target==.x64&&low>0x7ffffff0: continue
+  if target==.a64&&chk&&first.bkind==K_ARRAY&&(first.alen<w||(first.ilid==NO&&low>first.alen-w)): continue
+  ok,big=order(offsets,lanes,w,low)
+  if ok {best=first;best.delta=low;best.width=w;best.big=big;best.checked=chk}
+ best

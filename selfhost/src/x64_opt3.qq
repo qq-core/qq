@@ -9,93 +9,20 @@
 import bk_scan;import x64_narrow_logic
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*
 
-// --- 1. Alias-safe 4B/8B LE/BE consecutive byte-store combining ---
-struct ByteStore: ok bool, bkind, br1, ilid, vlid, vty, alen, delta, shift uint, elid bool
-
-_peel_byte_rhs(sm *Sema, eid uint) (bool, uint, uint, uint):
- cur = eid; ex = sm.ctx.exprs[cur]
- if ex.kind == EK_CAST && (sm.einfo[cur].ty == T_U8 || sm.einfo[cur].ty == T_I8) { cur = ex.b; ex = sm.ctx.exprs[cur] }
- if ex.kind == EK_BINARY && ex.a == BO_AND:
-  c = const_u64(sm, ex.c)
-  if c.ok && c.v == 0xff { cur = ex.b; ex = sm.ctx.exprs[cur] }
- sh = 0
- if ex.kind == EK_BINARY && ex.a == BO_SHR:
-  c = const_u64(sm, ex.c)
-  if !c.ok || (c.v & 7) != 0 || c.v > 56: return (false, NO, 0, 0)
-  sh = c.v; cur = ex.b; ex = sm.ctx.exprs[cur]
- while ex.kind == EK_CAST:
-  ft = sm.tys[sm.einfo[ex.b].ty]; tt = sm.tys[sm.einfo[cur].ty]
-  if ft.kind != K_INT || tt.kind != K_INT || ft.a < tt.a || sh >= tt.a: break
-  cur = ex.b; ex = sm.ctx.exprs[cur]
- ei = sm.einfo[cur]
- if ex.kind != EK_IDENT || ei.rk != RK_LOCAL || sm.tys[ei.ty].kind != K_INT: return (false, NO, 0, 0)
- (true, ei.r1, ei.ty, sh)
-
-_parse_byte_store(g *XGen, sid uint) ByteStore:
- sm = g.sm; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
- if st.kind != SK_ASSIGN || si.is_new || st.b != AO_SET: return ByteStore{}
- if drop_plan.stmt_acts(sm, sid).1 > 0 || drop_plan.expr_acts(sm, st.a).1 > 0 || drop_plan.expr_acts(sm, st.c).1 > 0 || drop_plan.has_temp(sm, st.a) || drop_plan.has_temp(sm, st.c): return ByteStore{}
- ax = sm.ctx.exprs[st.a]; aei = sm.einfo[st.a]
- if ax.kind != EK_INDEX || ax.flag || (aei.ty != T_U8 && aei.ty != T_I8): return ByteStore{}
- be = sm.ctx.exprs[ax.a]; bei = sm.einfo[ax.a]
- if be.kind != EK_IDENT || bei.rk != RK_LOCAL || sm.vec_buf_elem(bei.ty) != NO: return ByteStore{}
- br1 = bei.r1; bty = sm.tys[bei.ty]; bk = bty.kind
- // CRITICAL ALIAS SAFETY: reject address-taken base (`loc_nopin == 1` for slice/bytes, `!= 0` for K_PTR).
- if bk == K_PTR { if br1 >= g.loc_nopin.len || g.loc_nopin[br1] != 0: return ByteStore{} }
- elif bk == K_SLICE || bk == K_BYTES { if br1 >= g.loc_nopin.len || g.loc_nopin[br1] == 1: return ByteStore{} }
- elif bk != K_ARRAY: return ByteStore{}
- ilid = NO; delta = 0
- ic = const_u64(sm, ax.b)
- if ic.ok { delta = ic.v }
- else:
-  ix = sm.ctx.exprs[ax.b]; ixi = sm.einfo[ax.b]
-  if ix.kind == EK_IDENT && ixi.rk == RK_LOCAL && ixi.ty == T_U64: ilid = ixi.r1
-  elif ix.kind == EK_BINARY && ix.a == BO_ADD && ixi.ty == T_U64:
-   c1 = const_u64(sm, ix.c); c0 = const_u64(sm, ix.b)
-   if c1.ok && sm.ctx.exprs[ix.b].kind == EK_IDENT && sm.einfo[ix.b].rk == RK_LOCAL && sm.einfo[ix.b].ty == T_U64 { ilid = sm.einfo[ix.b].r1; delta = c1.v }
-   elif c0.ok && sm.ctx.exprs[ix.c].kind == EK_IDENT && sm.einfo[ix.c].rk == RK_LOCAL && sm.einfo[ix.c].ty == T_U64 { ilid = sm.einfo[ix.c].r1; delta = c0.v }
-   else: return ByteStore{}
-  else: return ByteStore{}
- // CRITICAL ALIAS SAFETY: reject address-taken offset local `ilid`.
- if ilid != NO && (ilid >= g.loc_nopin.len || g.loc_nopin[ilid] != 0): return ByteStore{}
- rok, vlid, vty, sh = _peel_byte_rhs(sm, st.c)
- // CRITICAL ALIAS SAFETY: reject address-taken value local `vlid` (blocks `_be32_self` / `_be64_self`).
- if !rok || vlid >= g.loc_nopin.len || g.loc_nopin[vlid] != 0: return ByteStore{}
- ByteStore{ok=true bkind=bk br1=br1 ilid=ilid vlid=vlid vty=vty alen=bty.b delta=delta shift=sh elid=is_elid(g, st.a)}
-
-_match_store_run(g *XGen, s, idx, n, w uint) (bool, ByteStore, bool, uint, bool):
- if w > 8 || idx + w > n: return (false, ByteStore{}, false, 0, false)
- b0 = _parse_byte_store(g, g.sm.ctx.ids[s + idx])
- if !b0.ok || g.sm.tys[b0.vty].a < w * 8: return (false, ByteStore{}, false, 0, false)
- ds uint[8]; shs uint[8]; ds[0] = b0.delta; shs[0] = b0.shift
- min_d = b0.delta; max_d = b0.delta; all_el = b0.elid
- for k in 1..w:
-  bk = _parse_byte_store(g, g.sm.ctx.ids[s + idx + k])
-  if !bk.ok || bk.bkind != b0.bkind || bk.br1 != b0.br1 || bk.ilid != b0.ilid || bk.vlid != b0.vlid || g.sm.tys[bk.vty].a < w * 8: return (false, ByteStore{}, false, 0, false)
-  ds[k] = bk.delta; shs[k] = bk.shift
-  if bk.delta < min_d: min_d = bk.delta
-  if bk.delta > max_d: max_d = bk.delta
-  if !bk.elid: all_el = false
- if max_d - min_d != w - 1 || min_d > 0x7ffffff0: return (false, ByteStore{}, false, 0, false)
- seen = 0; le_ok = true; be_ok = true
- for k..w:
-  o = ds[k] - min_d; bit = 1 << o
-  if (seen & bit) != 0: return (false, ByteStore{}, false, 0, false)
-  seen |= bit
-  if shs[k] != o * 8: le_ok = false
-  if shs[k] != (w - 1 - o) * 8: be_ok = false
- if !le_ok && !be_ok: return (false, ByteStore{}, false, 0, false)
- (true, b0, be_ok, min_d, all_el)
-
-/// Coalesces 4 or 8 consecutive alias-safe LE/BE byte stores into one `mov` (+ `bswap`).
-/// Returns `w` (4 or 8) if emitted, else `0`.
+/// Coalesce consecutive bytes only when a preceding store cannot change the base, index or source.
 try_emit_store_combine(g *XGen, s, idx, n uint) uint uses alloc mem:
- w = 8; ok, b0, is_be, min_d, all_el = _match_store_run(g, s, idx, n, 8)
- if !ok { w = 4; ok, b0, is_be, min_d, all_el = _match_store_run(g, s, idx, n, 4) }
- if !ok: return 0
+ b0=byte_lane.stores(g.sm,s+idx,n-idx,&g.elid,g.unchecked,.x64)
+ if b0.width==0: return 0
+ w=b0.width;min_d=b0.delta;is_be=b0.big
+ if b0.vlid>=g.loc_nopin.len||g.loc_nopin[b0.vlid]!=0: return 0
+ if b0.ilid!=NO&&(b0.ilid>=g.loc_nopin.len||g.loc_nopin[b0.ilid]!=0): return 0
+ if b0.bkind!=K_ARRAY:
+  if b0.br1>=g.loc_nopin.len: return 0
+  flag=g.loc_nopin[b0.br1]
+  if flag==1||(b0.bkind==K_PTR&&flag!=0): return 0
  if b0.bkind == K_ARRAY && g.loc_off[b0.br1] > 0x7fff0000: return 0
  if b0.bkind == K_ARRAY && b0.ilid != NO: return 0
- need_chk = !g.unchecked && b0.bkind != K_PTR && !all_el
+ need_chk=b0.checked
  if need_chk && b0.bkind == K_ARRAY && b0.ilid == NO && min_d + w <= b0.alen: need_chk = false
  ir = NO
  if b0.ilid != NO:
