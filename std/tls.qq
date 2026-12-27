@@ -21,10 +21,10 @@ const GROUP_X25519 = 0x001d; const GROUP_X25519_MLKEM768 = 0x11ec
 struct RawExt: id half, off, len uint
 /// TLS `ClientHello` configuration (`sni` and `alpn` borrow caller strings).
 struct TlsConfig:
- record_ver, client_ver half; sni str
- versions, ciphers, ext_order, groups, sig_algs, key_share_groups, cert_comp vec.Vec<half>
- ec_formats, psk_modes vec.Vec<byte>; alpn vec.Vec<str>; raw_exts vec.Vec<RawExt>; raw_buf str.Buf; raw_idx tls_hs.RawIdx
- session_id_len, pad_to uint; grease bool, grease_seed word
+ record_ver,client_ver half;sni str
+ versions,ciphers,ext_order,groups,sig_algs,key_share_groups,cert_comp vec.Vec<half>
+ ec_formats,psk_modes vec.Vec<byte>;alpn vec.Vec<str>;raw_exts vec.Vec<RawExt>;raw_buf str.Buf;raw_idx tls_hs.RawIdx
+ session_id_len,pad_to uint;grease bool,grease_seed word
 /// True iff `v` is an RFC 8701 GREASE codepoint (`0x?a?a` with equal bytes).
 is_grease(v half) bool: (v&0x0f0f)==0x0a0a&&((v>>8)==(v&0xff))
 _grease_at(seed word,slot uint) half: ((((((seed as uint)+slot*3)&0x0f)<<4)|0x0a)*0x0101) as half
@@ -65,11 +65,11 @@ TlsConfig.set_grease(on bool,seed word) { grease=on; grease_seed=seed }
 TlsConfig.set_padding(target uint): pad_to=target
 /// Copies a custom extension payload, replacing any previous value for the same ID.
 TlsConfig.add_raw_ext(id half,data str) uses alloc:
- off=raw_buf.len; raw_buf.push(data); r=RawExt{=id off len=data.len}
- if raw_idx.active() { if i=raw_idx.get(id) { raw_exts.set(i,r); return }; raw_idx.set(id,raw_exts.len); raw_exts.push(r); return }
- found=raw_exts.len; for i,x in raw_exts { if x.id==id { found=i; break } }
- if found<raw_exts.len { raw_exts.set(found,r); return }
- if raw_exts.len>=16 { for i..raw_exts.len { raw_idx.set(raw_exts[i].id,i) }; raw_idx.set(id,raw_exts.len) }
+ off=raw_buf.len;raw_buf.push(data);r=RawExt{=id off len=data.len}
+ if raw_idx.active() {if i=raw_idx.get(id) {raw_exts.set(i,r);return};raw_idx.set(id,raw_exts.len);raw_exts.push(r);return}
+ found=raw_exts.len;for i,x in raw_exts {if x.id==id {found=i;break}}
+ if found<raw_exts.len {raw_exts.set(found,r);return}
+ if raw_exts.len>=16 {for i..raw_exts.len {raw_idx.set(raw_exts[i].id,i)};raw_idx.set(id,raw_exts.len)}
  raw_exts.push(r)
 /// Returns true if `g` is present in `groups`.
 TlsConfig.has_group(g half) bool:
@@ -99,13 +99,13 @@ TlsConfig.first_alpn() str:
  ""
 /// Releases the configuration's owned lists and extension storage.
 TlsConfig.close() uses alloc:
- versions.close(); ciphers.close(); ext_order.close(); groups.close(); sig_algs.close()
- key_share_groups.close(); cert_comp.close(); ec_formats.close(); psk_modes.close()
- alpn.close(); raw_exts.close(); raw_buf.close(); raw_idx.close()
+ versions.close();ciphers.close();ext_order.close();groups.close();sig_algs.close()
+ key_share_groups.close();cert_comp.close();ec_formats.close();psk_modes.close()
+ alpn.close();raw_exts.close();raw_buf.close();raw_idx.close()
 
 _raw_ext(cfg const *TlsConfig,id half) ?str:
  if cfg.raw_idx.active():
-  if i=cfg.raw_idx.get(id) { if i<cfg.raw_exts.len { r=cfg.raw_exts[i]; if r.id==id: return if r.len==0: "" else: cfg.raw_buf.as_str()[r.off..r.off+r.len] } }
+  if i=cfg.raw_idx.get(id) {if i<cfg.raw_exts.len {r=cfg.raw_exts[i];if r.id==id: return if r.len==0: "" else: cfg.raw_buf.as_str()[r.off..r.off+r.len]}}
   return none
  for r in cfg.raw_exts: if r.id==id: return if r.len==0: "" else: cfg.raw_buf.as_str()[r.off..r.off+r.len]
  none
@@ -290,8 +290,8 @@ _parse_ch_body(b str,cfg *TlsConfig) bool uses alloc:
  o=_parse_ch_head(b,cfg) else return false
  if !tls_hs.exts_ok(b,o,b.len): return false
  while o<b.len:
-  eid=read_u16_be(b,o) as half; xn=read_u16_be(b,o+2); o+=4
-  ed=if xn==0: "" else: b[o..o+xn]; o+=xn; cfg.ext_order.push(eid)
+  eid=read_u16_be(b,o) as half;xn=read_u16_be(b,o+2);o+=4
+  ed=if xn==0: "" else: b[o..o+xn];o+=xn;cfg.ext_order.push(eid)
   if eid==EXT_SNI:
    if ed.len<5||read_u16_be(ed,0)!=ed.len-2||ed[2]!=0: return false
    nl=read_u16_be(ed,3); if nl==0||nl!=ed.len-5||!_sni_ok(ed[5..5+nl]) { return false }; cfg.sni=ed[5..5+nl]
@@ -305,8 +305,8 @@ _parse_ch_multi(b str,cfg *TlsConfig,rec str) bool uses alloc:
  o=_parse_ch_head(b,cfg) else return false
  if !tls_hs.exts_ok(b,o,b.len): return false
  while o<b.len:
-  eid=read_u16_be(b,o) as half; xn=read_u16_be(b,o+2); o+=4
-  ed=if xn==0: "" else: b[o..o+xn]; o+=xn; cfg.ext_order.push(eid)
+  eid=read_u16_be(b,o) as half;xn=read_u16_be(b,o+2);o+=4
+  ed=if xn==0: "" else: b[o..o+xn];o+=xn;cfg.ext_order.push(eid)
   if eid==EXT_SNI:
    if ed.len<5||read_u16_be(ed,0)!=ed.len-2||ed[2]!=0: return false
    nl=read_u16_be(ed,3); if nl==0||nl!=ed.len-5||!_sni_ok(ed[5..5+nl]): return false
