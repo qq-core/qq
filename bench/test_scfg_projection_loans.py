@@ -114,6 +114,110 @@ f(p,q *R) uint:
 
 
 def prefix_cases():
+    # A wrapper's method call keeps the field written by the original receiver.
+    for kind, imports, ty, suffix, edit, uses in (
+        ("vec", "import std/vec\n", "Vec<uint>", ".as_slice()", "first.push(3)", " uses alloc"),
+        ("buf", "import std/str\n", "str.Buf", ".as_str()", 'first.push("x")', " uses alloc"),
+        ("array", "", "uint[2]", "[:]", "first=[1,2]", ""),
+    ):
+        relay = f"relay(p *Pair){uses}: p.edit()\n"
+        if kind == "vec":
+            relay += f"hop(p *Pair){uses}: relay(p)\n"
+        call = "hop" if kind == "vec" else "relay"
+        for field in ("first", "second"):
+            source = f"""{imports}struct Pair: first,second {ty}
+Pair.edit(){uses}: {edit}
+{relay}read(p *Pair) uint{uses}:
+ saved=p.{field}{suffix}
+ {call}(p)
+ saved.len
+"""
+            last = len(source.splitlines())
+            expected = [("E130", (last, 2), (last - 2, 8), (last - 1, 2))] if field == "first" else []
+            yield f"receiver_relay_{kind}_{field}", source, expected
+    # Pointer fields may reach the same table even when the field slots differ.
+    yield "receiver_relay_borrowed_table", """import std/vec
+struct Pair: first,second *Vec<uint>
+Pair.edit() uses alloc: first.push(3)
+relay(p *Pair) uses alloc: p.edit()
+read() uint uses alloc:
+ use a=vec.new<uint>()
+ use b=vec.new<uint>()
+ p=Pair{&a,&b}
+ p.second=p.first
+ saved=p.second.as_slice()
+ relay(&p)
+ saved.len
+""", [("E130", (12, 2), (8, 9), (11, 2))]
+    # A mixed method write can also invalidate the address of a scalar field.
+    yield "receiver_relay_mixed_write", """import std/vec
+struct Pair: items Vec<uint>, count,spare uint
+Pair.edit() uses alloc:
+ items.push(3)
+ count=7
+relay(p *Pair) uses alloc: p.edit()
+read(p *Pair) uint uses alloc:
+ saved=&p.count
+ relay(p)
+ *saved
+""", [("E130", (10, 3), (8, 8), (9, 2))]
+    # A disjoint write still leaves the view tied to the local owner.
+    yield "receiver_relay_escape", """import std/vec
+struct Pair: first,second Vec<uint>
+Pair.edit() uses alloc: first.push(3)
+relay(p *Pair) uses alloc: p.edit()
+read() []uint uses alloc:
+ use p=Pair{vec.new<uint>(),vec.new<uint>()}
+ saved=p.second.as_slice()
+ relay(&p)
+ saved
+""", [("E130", (5, 1), (7, 8), (5, 1)), ("E122", (5, 1), (7, 8), (5, 1))]
+
+    # A store keeps the receiver loan even if the getter may return a global view.
+    yield "receiver_relay_mixed_global", """import std/vec
+mut foreign uint[2]=[7,8]
+struct Source: items Vec<uint>
+Source.pick(flag bool) []uint uses alloc state:
+ if flag: return foreign[..]
+ items.as_slice()
+struct Pair: out []uint, src Source
+Pair.route(flag bool) uses alloc state: out=src.pick(flag)
+run(flag bool) uint uses alloc state:
+ use items=vec.from([1,2])
+ p=Pair{foreign[..],Source{items}}
+ p.route(flag)
+ p.src.items.push(3)
+ p.out[0]
+""", [("E130", (14, 2), (12, 2), (13, 2))]
+
+    # A global-only getter has no receiver origin to transfer to the destination field.
+    yield "receiver_relay_global_only", """import std/vec
+mut foreign uint[2]=[7,8]
+struct Source: items Vec<uint>
+Source.global() []uint uses alloc state: foreign[..]
+struct Pair: out []uint, src Source
+Pair.route() uses alloc state: out=src.global()
+run() uint uses alloc state:
+ use items=vec.from([1,2])
+ p=Pair{foreign[..],Source{items}}
+ p.route()
+ p.src.items.push(3)
+ p.out[0]
+""", []
+
+    # A receiver call may return an explicit argument, so its write cannot inherit the receiver field path.
+    yield "receiver_relay_returned_argument", """struct Part: data uint[2]
+Part.choose(other *Part) *Part: other
+struct Pair: first,second Part
+Pair.edit(): first.choose(&second).data=[3,4]
+relay(p *Pair): p.edit()
+f() uint:
+ p=Pair{Part{[1,2]},Part{[3,4]}}
+ v=p.second.data[:]
+ relay(&p)
+ v[0]
+""", [("E130", (10, 2), (8, 4), (9, 2))]
+
     # A handler can fall through without producing a result. Its writes still affect live loans.
     catch = """get(p *uint,i uint) *uint!bad:
  i!=0 else bad

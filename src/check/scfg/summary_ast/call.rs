@@ -282,8 +282,15 @@ impl Walk<'_> {
                 else { self.cur.mut_self_fmask |= if cs.mut_self_fmask != 0 { cs.mut_self_fmask } else { 1 << 63 }; }
             }
             if rm & 2 != 0 {
-                if let Expr::Field { base, .. } = ce { self.mark_param0_mut(*base); }
-                else { self.cur.mut_p0_fmask |= 1 << 63; }
+                if let Expr::Field { base, .. } = ce {
+                    let fields = cs.mut_self_fmask;
+                    let ordinary = (cs.scalar_mut | cs.close_p | cs.reset_p) & 1 == 0
+                        && (cs.close_borrow | cs.invoke_p) == 0;
+                    if ordinary && self.receiver_writes(*base, direct_call_id(c, id.0), fields)
+                        && self.stable_param0() {
+                        self.cur.mut_p0_fmask |= fields;
+                    } else { self.mark_param0_mut(*base); }
+                } else { self.cur.mut_p0_fmask |= 1 << 63; }
             }
         }
         if cs.scalar_mut & 1 != 0 {

@@ -19,6 +19,27 @@ impl Walk<'_> {
                 && self.locals.parameter(name))
     }
 
+    // Forward writes only through inline storage of the resolved receiver.
+    pub(super) fn receiver_writes(&self, id: ExprId, fid: Option<u32>, mut fields: u64) -> bool {
+        if fields == 0 || fields >> 31 != 0 || !self.param0_ident(id) { return false; }
+        let c = self.c;
+        let Some((sid, true)) = c.types.struct_id_of(c.ty_of(id)) else { return false };
+        if fid.and_then(|f| c.fns.get(f as usize)).and_then(|f| f.recv) != Some(sid) { return false; }
+        let record = &c.types.structs[sid.0 as usize];
+        while fields != 0 {
+            let i = fields.trailing_zeros() as usize;
+            let Some(field) = record.fields.get(i) else { return false };
+            let ty = field.ty;
+            if ty == c.types.error || matches!(c.types.get(ty), Ty::Ptr { .. }) { return false; }
+            if (self.facts.escape(ty) || self.facts.moves(ty)) && !c.vec_buf_elem(ty).is_some_and(|(_, ptr, elem)|
+                !ptr && !self.facts.escape(elem) && !self.facts.moves(elem)) {
+                return false;
+            }
+            fields &= fields - 1;
+        }
+        true
+    }
+
     // A direct receiver call can forward bytes selected from the first parameter.
     pub(super) fn param0_strings(&self, id: ExprId, fields: u64) -> bool {
         if fields == 0 || fields >> 31 != 0 || !self.param0_ident(id) { return false; }

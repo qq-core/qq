@@ -27,7 +27,7 @@ impl Walk<'_> {
             && self.receiver() && self.locals.binding("self").is_none()
     }
 
-    fn self_field_root(&self, mut id: ExprId) -> Option<u32> {
+    fn self_field_root(&self, mut id: ExprId, for_write: bool) -> Option<u32> {
         for _ in 0..12 {
             match self.c.program.arena.get_expr(id).0 {
                 Expr::Ident(_) => return match self.c.expr_res.get(&id) {
@@ -42,9 +42,25 @@ impl Walk<'_> {
                 Expr::Field { base, .. } | Expr::Deref(base) | Expr::AddrOf(base)
                 | Expr::Index { base, .. } | Expr::Slice { base, .. } | Expr::Try(base)
                 | Expr::Cast { inner: base, .. } => id = *base,
-                Expr::Call { callee, .. } => match self.c.program.arena.get_expr(*callee).0 {
-                    Expr::Field { base, .. } => id = *base,
-                    _ => return None,
+                Expr::Call { callee, .. } => {
+                    let Expr::Field { base, .. } = self.c.program.arena.get_expr(*callee).0 else { return None };
+                    if for_write {
+                        use super::super::summary::{call_summary, direct_call_id, resolved_call};
+                        let summary = call_summary(self.c, self.sum, id.0);
+                        let origins = summary.ret_b | summary.ret_a;
+                        let returned_global = direct_call_id(self.c, id.0).map_or_else(
+                            || matches!(resolved_call(self.c, id.0), Some(ExprRes::IfaceCall { .. })),
+                            |fid| self.sum.returned_global_count(fid) != 0,
+                        );
+                        if summary.ret_all || origins != 1 || returned_global
+                            || super::super::args::actual_args(self.c, id.0).enumerate().any(|(i, arg)| {
+                                let facts = self.sum.slot_facts(summary, arg.param.unwrap_or(i) + 1);
+                                facts.ret_b || facts.ret_a
+                            }) {
+                            return None;
+                        }
+                    }
+                    id = *base;
                 },
                 _ => return None,
             }
@@ -53,11 +69,11 @@ impl Walk<'_> {
     }
 
     pub(super) fn mark_self_mut(&mut self, id: ExprId) {
-        self.cur.mut_self_fmask |= 1 << self.self_field_root(id).unwrap_or(63).min(63);
+        self.cur.mut_self_fmask |= 1 << self.self_field_root(id, true).unwrap_or(63).min(63);
     }
 
     pub(super) fn mark_self_scalar(&mut self, id: ExprId) {
-        self.cur.scalar_self_fmask |= 1 << self.self_field_root(id).unwrap_or(63).min(63);
+        self.cur.scalar_self_fmask |= 1 << self.self_field_root(id, true).unwrap_or(63).min(63);
     }
 
     pub(super) fn field_mask(&self, mut value: Mask, field: usize) -> Mask {
@@ -175,8 +191,8 @@ impl Walk<'_> {
         };
         let direct = matches!(res, Some(ExprRes::SelfField(..))) && matches!(expr, Expr::Ident(_))
             || matches!(expr, Expr::Field { base, .. } if self.receiver_ident(*base));
-        let dst = (view_field && direct).then(|| self.self_field_root(lhs)).flatten();
-        let src = dst.filter(|_| (r.0 | r.1) & 1 != 0).and_then(|_| self.self_field_root(rhs));
+        let dst = (view_field && direct).then(|| self.self_field_root(lhs, false)).flatten();
+        let src = dst.filter(|_| (r.0 | r.1) & 1 != 0).and_then(|_| self.self_field_root(rhs, false));
         if let Some((dst_fidx, src_fidx)) = dst.zip(src).filter(|(d, s)| d != s) {
             let edge = IntraEdge { fid: self.fid, dst_fidx, src_fidx, kind: if r.0 & 1 == 0 && r.1 & 1 != 0 { 3 } else { 0 } };
             if !self.sum.intra_edges.contains(&edge) { self.sum.intra_edges.push(edge); }

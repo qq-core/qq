@@ -176,7 +176,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
    if ce.kind==EK_FIELD: mark_self_mut(w, ce.a)
    else: w.cur.mut_self_fmask|=if cs.mut_self_fmask!=0: cs.mut_self_fmask else: 1<<63
   if (rm&2)!=0:
-   if ce.kind==EK_FIELD: mark_param0_mut(w, ce.a)
+   if ce.kind==EK_FIELD: mark_receiver_write(w,ce.a,efid,cs)
    else: w.cur.mut_p0_fmask|=1<<63
  if (cs.scalar_mut & 1)!=0:
   mark_effect(w, recv, SLOT_SCALAR, recv_base); w.cur.glob_mut|=recv_glob

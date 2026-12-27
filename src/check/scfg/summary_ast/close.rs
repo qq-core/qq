@@ -32,7 +32,11 @@ impl Closed {
 }
 
 #[derive(Default)]
-pub(super) struct Flow { pub current: Closed, exits: Option<Closed> }
+pub(super) struct Flow {
+    pub current: Closed,
+    exits: Option<Closed>,
+    param0_stable: Option<bool>,
+}
 
 impl Flow {
     fn at_exit(&self, origins: &mut Origins) -> Closed {
@@ -53,6 +57,13 @@ fn add(sum: &mut Summary, fid: u32, edge: ClosePath) {
 }
 
 impl Walk<'_> {
+    pub(super) fn stable_param0(&mut self) -> bool {
+        if let Some(stable) = self.close.param0_stable { return stable; }
+        let stable = stability::stable(self, 1);
+        self.close.param0_stable = Some(stable);
+        stable
+    }
+
     pub(super) fn failure_payload(&mut self, sid: StmtId) {
         if let Some(&value) = self.c.program.arena.fail_payloads.get(&sid) {
             self.expr(value);

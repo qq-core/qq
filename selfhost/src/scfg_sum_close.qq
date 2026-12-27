@@ -313,3 +313,37 @@ _exposes_receiver(sm const *Sema, target uint, arg ScfgInvokeArg) bool:
  if ty>=sm.tys.len || sm.tys[ty].kind!=K_CLOSURE: return false
  cb=&sm.tys[ty]
  arg.callback_arg!=0 && arg.callback_arg<=cb.b && is_view_ty(sm,sm.tids[cb.a+arg.callback_arg-1])
+
+// Forward writes only through inline storage of the resolved receiver.
+_receiver_writes(w *SumWalk,eid,fid,fields uint) bool:
+ sm=w.sm
+ if fields==0||fields>>31!=0||fid>=sm.fns.len||!is_param0_ident(w,eid): return false
+ ty=sm.einfo[eid].ty
+ if !sm.is_ptr(ty): return false
+ inner=sm.tys[ty].a
+ if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT: return false
+ sid=sm.tys[inner].a
+ if sid>=sm.structs.len||sm.fns[fid].recv!=sid: return false
+ record=sm.structs[sid]
+ bits=fields
+ while bits!=0:
+  i=ctz(bits)
+  if i>=record.f_n: return false
+  ft=sm.sfields[record.f_s+i].ty
+  if ft==T_ERR||ft>=sm.tys.len||sm.is_ptr(ft): return false
+  if is_view_ty(sm,ft)||is_move_ty(sm,ft):
+   elem=sm.vec_buf_elem(ft)
+   if elem==NO||is_view_ty(sm,elem)||is_move_ty(sm,elem): return false
+  bits&=bits - 1
+ true
+
+_stable_param0(w *SumWalk) bool:
+ if w.param0_stability==0:
+  w.param0_stability=if scfg_sum_stability.stable(w.sm,w.fid,1): 2 else: 1
+ w.param0_stability==2
+
+pkg mark_receiver_write(w *SumWalk,eid,fid uint,cs ScfgFnSum):
+ ordinary=((cs.scalar_mut|cs.close_p|cs.reset_p)&1)==0&&(cs.close_borrow|cs.invoke_p)==0
+ if ordinary&&_receiver_writes(w,eid,fid,cs.mut_self_fmask)&&_stable_param0(w):
+  w.cur.mut_p0_fmask|=cs.mut_self_fmask
+ else: mark_param0_mut(w,eid)

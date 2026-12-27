@@ -44,6 +44,7 @@ pkg struct SumWalk:
  sum *ScfgSum
  non_own_recv const *Vec<byte>
  fid,depth uint
+ param0_stability byte
  closed,exits Closed
  had_exit bool
  origins Vec<SlotSource>
@@ -127,7 +128,7 @@ pkg global_root_bit(sm *Sema, eid uint) uint:
   return 0
  0
 
-pkg self_field_root(w *SumWalk, eid uint) uint:
+pkg self_field_root(w *SumWalk,eid uint,for_write bool=false) uint:
  sm=w.sm; cur=eid
  for _..12:
   if cur==NO || cur>=sm.ctx.exprs.len || cur>=sm.einfo.len: return NO
@@ -138,16 +139,29 @@ pkg self_field_root(w *SumWalk, eid uint) uint:
    cur=ex.a; continue
   if k in EK_ADDROF,EK_DEREF,EK_INDEX,EK_SLICE,EK_TRY { cur=ex.a; continue }
   if k==EK_CAST { cur=ex.b; continue }
-  if k==EK_CALL && ex.a<sm.ctx.exprs.len && sm.ctx.exprs[ex.a].kind==EK_FIELD { cur=sm.ctx.exprs[ex.a].a; continue }
+  if k==EK_CALL:
+   ce=if for_write: call_callee_expr(sm,cur) else: ex.a
+   if ce==NO||ce>=sm.ctx.exprs.len||sm.ctx.exprs[ce].kind!=EK_FIELD: return NO
+   if for_write:
+    cs=call_summary(sm,w.sum,cur)
+    if cs.ret_all||(cs.ret_b|cs.ret_a)!=1: return NO
+    fid=resolved_callee_fid(sm,cur)
+    if fid==NO&&sm.einfo[ce].rk==RK_IFACE_CALL: return NO
+    if fid<w.sum.return_globals.len&&w.sum.return_globals[fid].len!=0: return NO
+    for i..ex.ival:
+     effect=slot_facts(w.sum,cs,safety_util.arg_to_param(sm,cur,i)+1)
+     if effect.ret_b||effect.ret_a: return NO
+   cur=sm.ctx.exprs[ce].a
+   continue
   return NO
  NO
 
 pkg mark_self_mut(w *SumWalk, eid uint):
- sf=self_field_root(w, eid)
+ sf=self_field_root(w,eid,true)
  w.cur.mut_self_fmask|=if sf!=NO && sf<63: 1<<sf else: 1<<63
 
 pkg mark_self_scalar(w *SumWalk, eid uint):
- sf=self_field_root(w, eid)
+ sf=self_field_root(w,eid,true)
  w.cur.scalar_self_fmask|=if sf!=NO && sf<63: 1<<sf else: 1<<63
 
 pkg field_mask(val SumMask, field uint) SumMask:
