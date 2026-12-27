@@ -237,11 +237,11 @@ Buf.reserve(extra uint) uses alloc:
  nc=if cap<64: 64 elif cap>_I64_MAX_U: need else: cap*2
  nc max=need
  if nc>_I64_MAX_U: vec.oom()
- if ((ptr as uint)&1)!=0:
-  np=trust { alloc(nc) }
-  if len>0: trust { memcpy(np,ptr,len) }
-  ptr=np; cap=nc; return
- ptr=trust { realloc(ptr,nc) }; cap=nc
+ trust:
+  if ((ptr as uint)&1)!=0: // Odd pointers borrow storage and cannot be reallocated.
+   np=alloc(nc);if len>0: memcpy(np,ptr,len)
+   ptr=np;cap=nc;return
+  ptr=realloc(ptr,nc);cap=nc
 /// Appends a single byte without interpreting it as a Unicode code point.
 Buf.push_byte(b byte) uses alloc { if len==cap: reserve(1); trust { ptr[len]=b }; len++ }
 /// Appends a copy of `s` without a terminator.
