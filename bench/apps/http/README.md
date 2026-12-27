@@ -23,7 +23,7 @@ python3 -B bench/apps/http/report.py "$work/build" "$work/run"
 
 For all six servers, add Rust 2024 with Cargo, Go 1.27.5 or later, Blood and the development files for libevent and Jansson, including their static archives. Cache the locked Rust and Blood dependencies first. The builder uses `cargo build --frozen` and `blood pkg fetch --offline`.
 
-The full comparison requires at least nine rounds and 100,000 requests per sample. The commands below use 64, 512 and 4,096 connections with one and two server workers. The report includes throughput, p50, p99, p99.9 and p99.99 latencies, startup fraction, average requests in flight and two memory readings.
+The full comparison requires at least nine rounds and 100,000 requests per sample. With six servers, the default is 12 rounds so each server runs twice in each position. The example repeats the nine-round pilot with 64, 512 and 4,096 connections and one and two server workers. The report includes throughput, p50, p99, p99.9 and p99.99 latencies, startup fraction, average requests in flight and three memory readings.
 
 ```sh
 work=$(mktemp -d)
@@ -34,14 +34,14 @@ python3 -B bench/apps/http/report.py "$work/build" "$work/run"
 
 The runner records the CPU topology, kernel, load generator version and SHA-256, source and binary hashes, the qq receipt, safety counts, build commands and token counts. Use [report.py](report.py) to replay a completed run with the same sources and binaries.
 
-The static `measure.c` launcher forks each server and records Linux `wait4` peak RSS after the final state check. It also takes a final `/proc/<pid>/smaps_rollup` RSS snapshot before termination. A small process can report zero or a lower `wait4` peak, so the report preserves both columns and counts unavailable readings. The final snapshot is sampled after the checks and is not a replacement for the peak reading.
+After the final state check, the launcher reads `VmHWM` from `/proc/<pid>/status` and takes the current RSS from `/proc/<pid>/smaps_rollup`. It also records the `wait4` peak after the server exits. The report shows all three readings and counts missing peaks and peaks below the final snapshot.
 
 The load is closed loop and includes connection establishment. `oha` runs on the load CPUs and the server runs under `taskset` on the server CPUs. Throughput spans the first request start to the last response completion. Latencies are zero-based order statistics over the complete batch. These measurements are host-specific and should be compared only with rows from the same run and recorded configuration.
 
 ## Replay the spread pilot
 
-The independent [replay](audit_spread.py) expects all six servers in the default order, exactly nine spread rounds and 324 samples. It checks that the run used CPUs 28 and 29 for the build and server and 30 and 31 for the load generator. Use the original sources, binaries and `oha` executable. It checks the schedule, hashes, inputs, response status and bytes, latency quantiles, connection counts and timing span. The CSV files contain no RSS readings.
+The pilot ran all six servers in the default order for nine rounds, giving 324 samples. The independent [replay](audit_spread.py) checks that the run used CPUs 28 and 29 for the build and server and 30 and 31 for the load generator. Use the original sources, binaries and `oha` executable. It checks the schedule, hashes, inputs, response status and bytes, latency quantiles, connection counts and timing span. The CSV files contain no RSS readings.
 
 ```sh
-python3 -B bench/apps/http/audit_spread.py "$work/build" "$work/run" --oha oha
+python3 -B bench/apps/http/audit_spread.py "$work/build" "$work/run" --oha oha --rounds 9
 ```
