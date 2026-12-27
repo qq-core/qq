@@ -393,6 +393,7 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
     w.cur.mut_p &= ~shared
     w.cur.scalar_mut &= ~shared
    if f.erased_helper && f.recv!=NO: dispatch_summary(&w)
+   finish_param0_mut(&w,sum.fns[fid].mut_p0_fmask)
    sum.fns[fid].wide=w.cur.wide
    result=w.cur; changed=w.changed; w.close()
    if merge_fn_sum(&sum.fns[fid], scfg_slot_load.owned_slot_result(sm,fid,result)) || changed: chg=true

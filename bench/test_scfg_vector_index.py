@@ -511,6 +511,55 @@ f(p *vec.Vec<str>) uses alloc:
  p.push(p.as_slice()[0])
 """, "alias"
 
+    edit = """import std/vec
+struct State: values Vec<uint>
+struct Generator: sm *State, slots,reach Vec<uint>
+mark(g *Generator, i uint) uses alloc:
+ if i<g.sm.values.len && g.slots[i]==0:
+  g.slots[i]=g.reach.len+1
+  g.reach.push(i)
+"""
+    body = """run(sm *State) uses alloc:
+ g=Generator{=sm slots=vec.filled<uint>(sm.values.len,0) reach=vec.new<uint>()}
+"""
+    read = "read(s *State) uint: s.values.len\n"
+    call = " mark(&g,0)\n"
+    yield "param0_vec_sibling", edit + read + body + call + " _=read(g.sm)\n", "pass"
+    yield "param0_vec_same", edit + body + " v=g.slots[..]\n" + call + " _=v[0]\n", "write"
+    yield "param0_vec_pointer", """import std/vec
+struct Generator: slots Vec<uint>, forwarded *Vec<uint>
+mark(g *Generator, i uint) uses alloc:
+ if i<g.forwarded.len && g.slots[i]==0:
+  g.slots[i]=1
+  g.forwarded[i]=i+1
+run(values *Vec<uint>) uses alloc:
+ g=Generator{vec.filled<uint>(values.len,0),values}
+ v=values[..]
+ mark(&g,0)
+ _=v[0]
+""", "cutover_write"
+    yield "param0_vec_escape", (
+        edit + body.replace(") uses", ") []uint uses") + call + " g.slots[..]\n"
+    ), "escape"
+
+
+    rebound = """import std/vec
+struct Data: slots Vec<uint>, next ?*Data
+edit(g *Data) uses alloc: g.slots[0]=1
+change(g *Data,b bool) uses alloc:
+ if b:
+  if next=g.next: g=next
+"""
+    caller = """run(b bool) uses alloc:
+ target=Data{slots=vec.filled<uint>(1,1)}
+ first=Data{slots=vec.filled<uint>(1,1) next=&target}
+ saved=target.slots[..]
+ change(&first,b)
+ _=saved[0]
+"""
+    yield "param0_vec_rebound_index", rebound + " g.slots[0]=1\n" + caller, "rebound_index"
+    yield "param0_vec_rebound_forward", rebound + " edit(g)\n" + caller, "rebound_forward"
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -531,10 +580,15 @@ def main():
             expected = Counter()
             if kind in ("alias", "cutover_alias", "stale"):
                 expected["E132", last - int(kind == "stale"), 2] += 1
-            if kind in ("stale", "write", "stored"):
+            if kind in ("stale", "write", "stored", "cutover_write"):
+                expected["E130", last, 4] += 1
+            if kind == "escape":
+                expected["E122", last - 3, 1] += 1
+            if kind in ("rebound_index", "rebound_forward"):
+                expected["E130", last - 6, 2 if kind == "rebound_index" else 7] += 1
                 expected["E130", last, 4] += 1
             try:
-                legacy_ok = kind in ("pass", "stored", "cutover_alias")
+                legacy_ok = kind in ("pass", "stored", "cutover_alias", "cutover_write")
                 reports = [run(b, path.relative_to(ROOT), legacy_ok)[0] for b in binaries]
                 compare(*reports)
                 assert reports[0]["fns_solved"] and not reports[0]["fns_widened"], reports[0]

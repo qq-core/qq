@@ -328,13 +328,22 @@ pkg mark_param0_mut(w *SumWalk, eid uint):
   if ex.kind==EK_CALL:
    ce=sm.ctx.exprs[ex.a]
    if ce.kind==EK_FIELD { cur=ce.a; continue }
-  // An element of an inline array occupies storage inside its field.
+  // Inline arrays and scalar vectors write through their own field.
   if ex.kind==EK_INDEX&&scalar&&ex.a<sm.einfo.len:
    ty=sm.einfo[ex.a].ty
-   if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY {cur=ex.a;continue}
+   if ty<sm.tys.len:
+    t=sm.tys[ty]
+    vector=t.kind==K_STRUCT&&sm.structs[t.a].is_mono&&is_scalar_ty(sm,sm.vec_buf_record(t.a))
+    if t.kind==K_ARRAY||vector {cur=ex.a;continue}
   break
  pf=param0_fields(w, cur)
  w.cur.mut_p0_fmask|=if pf!=0: pf else: 1<<63
+
+// A precise field mask must name the original first parameter.
+pkg finish_param0_mut(w *SumWalk,prior uint):
+ fields=w.cur.mut_p0_fmask
+ if prior==0&&fields!=0&&fields>>63==0&&!scfg_sum_stability.stable_binding(w.sm,w.fid,1):
+  w.cur.mut_p0_fmask|=1<<63
 
 pkg param0_address(w *SumWalk, eid uint) uint:
  sm=w.sm

@@ -62,8 +62,16 @@ impl Walk<'_> {
                     let Expr::Field { base, .. } = self.c.program.arena.get_expr(*callee).0 else { break };
                     id = *base;
                 }
-                // An element of an inline array occupies storage inside its field.
-                Expr::Index { base, .. } if scalar && matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Array { .. }) => id = *base,
+                // Inline arrays and scalar vectors write through their own field.
+                Expr::Index { base, .. } if scalar => {
+                    let ty = self.c.ty_of(*base);
+                    let vector = self.c.vec_buf_elem(ty).is_some_and(|(sid, pointer, elem)| {
+                        !pointer && is_scalar(self.c, elem)
+                            && self.c.types.structs[sid.0 as usize].generic_origin.is_some()
+                    });
+                    if !vector && !matches!(self.c.types.get(ty), Ty::Array { .. }) { break; }
+                    id = *base;
+                }
                 _ => break,
             }
         }
