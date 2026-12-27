@@ -30,8 +30,8 @@ struct _Graph:
  pairs,trial Vec<Move>
  region,touched Vec<uint>
  places Vec<_Placement>
- epoch,budget,regs uint
- cycle bool
+ epoch,budget,regs,mask,ret uint
+ cycle,arithmetic bool
 
 _Graph.close() uses alloc:
  nodes.close();arcs.close();pairs.close();trial.close()
@@ -314,22 +314,23 @@ _Graph.rename(m const *Mir,p *Plan,n uint) uses alloc:
 // placement only when the target can write integer arithmetic into any register
 // at the same cost. Discard the plan if replay fails, including after renaming.
 pkg coalesce(m const *Mir,p *Plan,fixed uint=0,home uint=ABSENT,three_address bool=false) bool uses alloc:
- if !mir_locations.valid(m,p): return false
- n=p.regs+p.slots
- if p.moves.len==0||n>64||(p.regs<2&&p.slots<2): return true
- blocks=m.blocks.len
- use g=_Graph{regs=p.regs nodes=vec.filled<_Node>(blocks,_Node{})
-  pairs=vec.with_cap<Move>(m.args.len+(if home<p.regs: blocks else: 0)) arcs=vec.with_cap<_Arc>(blocks*2)}
+ if p.moves.len==0||(p.regs<2&&p.slots<2): return mir_locations.valid(m,p)
+ use g=_Graph{mask=fixed ret=home arithmetic=three_address}
+ mir_locations.adjust(m,p,&g)
+
+_Graph.prepare(m const *Mir,p const *Plan,n uint) bool uses alloc:
+ if n>64: return false
+ blocks=m.blocks.len;regs=p.regs
+ nodes.grow_fill(blocks,_Node{})
+ pairs.reserve(m.args.len+(if ret<regs: blocks else: 0));arcs.reserve(blocks*2)
  for i,b in m.blocks:
-  if b.term.kind!=RET: g.link(m,p,i,b.term.yes,p.tails[i].yes)
-  if b.term.kind==BRANCH: g.link(m,p,i,b.term.no,p.tails[i].no)
- if home<p.regs:
+  if b.term.kind!=RET: link(m,p,i,b.term.yes,p.tails[i].yes)
+  if b.term.kind==BRANCH: link(m,p,i,b.term.no,p.tails[i].no)
+ if ret<regs:
   for i,b in m.blocks:
-   if b.term.kind==RET: g.result(i,p.tails[i].value,home)
- g.budget=(g.arcs.len+g.pairs.len)*32
- changed=g.improve(fixed,n)
- if !changed&&!g.cycle: return true
- g.trial.reserve(p.moves.len)
- if !g.routes(m,p,n,fixed,changed,three_address): return true
- g.rename(m,p,n)
- mir_locations.valid(m,p)
+   if b.term.kind==RET: result(i,p.tails[i].value,ret)
+ budget=(arcs.len+pairs.len)*32
+ changed=improve(mask,n)
+ if !changed&&!cycle: return false
+ trial.reserve(p.moves.len)
+ routes(m,p,n,mask,changed,arithmetic)

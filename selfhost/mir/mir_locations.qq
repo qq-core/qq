@@ -32,35 +32,52 @@ _empty(r Route) bool: r.first==0&&r.end==0
 
 valid(m const *Mir,p const *Plan,transfer bool=false,abi uint=0) bool uses alloc:
  input=mir_replay.input(m,transfer,abi) else return false
+ _plan(input,p,transfer,abi)
+
+// Planning can only read the checked body and assignments. A rename can
+// change the plan alone. Replay its locations from empty cells each time.
+pkg adjust<T>(m const *Mir,p *Plan,edit *T,abi uint=0) bool uses alloc:
+ input=mir_replay.input(m,false,abi) else return false
+ if !_plan(input,p,false,abi): return false
+ n=p.regs+p.slots
+ view const *Plan=p
+ if !edit.prepare(input.body,view,n): return true
+ edit.rename(input.body,p,n)
+ _plan(input,p,false,abi)
+
+_plan(input mir_replay.VerifiedMir,p const *Plan,transfer bool,abi uint) bool uses alloc:
+ m=input.body
  if p.regs>64||p.slots>m.code.len||p.steps.len!=m.code.len||p.tails.len!=m.blocks.len: return false
  if abi!=0&&(p.regs<abi||p.slots!=0): return false
  n=p.regs+p.slots
  use cells=Cells{at=vec.zeros<uint>(n+1)}
- for bi,b in input.body.blocks:
-  args=b.params;call=false
+ for bi,b in m.blocks:
+  site=b.first+b.params;args=b.params;call=false
   if abi!=0:
-   site=b.first+b.params
    call=site<b.end&&m.code[site].op==CALL
    if call: args=m.code[site].y
    if (transfer||bi==0||call)&&args>abi: return false
-  for id in b.first..b.end:
+  // Parameters arrive together. They have distinct homes and no operands or saves.
+  for id in b.first..site:
+   s=p.steps[id]
+   if s.dst>=n||s.x!=0||s.y!=0||s.save!=ABSENT||cells.at[s.dst]>b.first: return false
+   slot=id-b.first
+   if transfer:
+    if slot>=args: slot=abi+(slot-args)
+    if s.dst!=slot: return false
+   elif abi!=0:
+    if bi==0||call&&slot<args:
+     if s.dst!=slot: return false
+    elif call&&s.dst<abi: return false
+   cells.at[s.dst]=id+1
+  for id in site..b.end:
    v=m.code[id];s=p.steps[id];k=arity(v.op)
    if s.dst>=n||(k==0&&s.x!=0)||(k<2&&s.y!=0): return false
-   if v.op==PARAM:
-    if cells.at[s.dst]>b.first: return false
-    slot=id-b.first
-    if transfer:
-     if slot>=args: slot=abi+(slot-args)
-     if s.dst!=slot: return false
-    elif abi!=0:
-     if bi==0||call&&slot<args:
-      if s.dst!=slot: return false
-     elif call&&s.dst<abi: return false
    if v.op==CALL:
     for r..abi: cells.at[r]=0
     if s.dst>=abi: return false
    if s.save!=ABSENT:
-    if v.op==PARAM||s.dst>=p.regs||s.save<p.regs||s.save>=n||cells.at[s.dst]<=b.first: return false
+    if s.dst>=p.regs||s.save<p.regs||s.save>=n||cells.at[s.dst]<=b.first: return false
     cells.at[s.save]=cells.at[s.dst]
    if k>0&&(s.x>=n||cells.at[s.x]!=v.x+1): return false
    if k>1&&(s.y>=n||cells.at[s.y]!=v.y+1): return false
