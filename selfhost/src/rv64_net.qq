@@ -200,7 +200,8 @@ pkg accept(a *Asm, signal_off, wait_pos, gate_acquire, gate_release uint) uses a
  a.mv(A0, SP); a.li(A1, 1); a.li(A2, -1 as uint); a.li(A3, 0); a.call_pos(wait_pos)
  failed1 = a.b_fwd(BR_LT, A0, ZERO); a.lhu(T0, SP, 14); signal_fd = a.b_fwd(BR_NE, T0, ZERO); signal_only = a.b_fwd(BR_EQ, A0, ZERO)
  emit_glob_addr(a, T0, signal_off + SIG_STATE_PENDING); a.ld(T1, T0, 0); fence(a); signal1 = a.b_fwd(BR_NE, T1, ZERO)
- a.lhu(T0, SP, 6); a.andi(T0, T0, 1); a.b_pos(BR_EQ, T0, ZERO, loop)
+ // Terminal poll events also need an accept attempt to report the socket error.
+ a.lhu(T0, SP, 6); a.b_pos(BR_EQ, T0, ZERO, loop)
  a.mv(A0, S1); a.li(A1, 0); a.li(A2, 0); a.li(A3, O_CLOEXEC | O_NONBLOCK); syscall(a, SYS_ACCEPT4)
  a.li(T0, -11 as uint); a.b_pos(BR_EQ, A0, T0, loop); a.li(T0, -4 as uint); a.b_pos(BR_EQ, A0, T0, loop)
  failed2 = a.b_fwd(BR_LT, A0, ZERO); a.mv(T6, A0)

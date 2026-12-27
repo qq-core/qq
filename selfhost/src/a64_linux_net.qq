@@ -261,7 +261,9 @@ _accept(a *Asm, signal_off, wait, gate_acquire, gate_release uint) uint:
  loop = a.pos(); a.str_uoff(19, SP, 4, 0); a.movz(9, 1, 0); a.str_uoff(9, SP, 2, 4); a.str_uoff(31, SP, 2, 6)
  a.mov_sp(0, SP); a.movz(1, 1, 0); a.mov_imm64(2, 0xffffffffffffffff); a.movz(3, 0, 0); a.bl_pos(wait)
  a.cmp_imm(0, 0); wait_err = a.reserve(); a.ldr_uoff(9, SP, 2, 14); a.cmp_imm(9, 0); signal_fd = a.reserve(); no_ready = a.reserve(); a.patch_cbz_here(no_ready, 0)
- emit_glob_addr(a, 9, signal_off + SIG_STATE_PENDING); a.ldar(9, 9); signaled = a.reserve(); a.ldr_uoff(9, SP, 2, 6); a.tbz(9, 0, (loop as int) - (a.pos() as int))
+ emit_glob_addr(a, 9, signal_off + SIG_STATE_PENDING); a.ldar(9, 9); signaled = a.reserve()
+ // Terminal poll events also need an accept attempt to report the socket error.
+ a.ldr_uoff(9, SP, 2, 6); a.cbz(9, (loop as int) - (a.pos() as int))
  a.mov_reg(0, 19); a.mov_reg(1, 31); a.mov_reg(2, 31); a.mov_imm64(3, O_CLOEXEC); svc(a, SYS_ACCEPT4)
  a.mov_imm64(9, -11 as uint); a.cmp(0, 9); a.b_cc(CC_EQ, (loop as int) - (a.pos() as int)); a.mov_imm64(9, -4 as uint); a.cmp(0, 9); a.b_cc(CC_EQ, (loop as int) - (a.pos() as int))
  a.mov_reg(19, 0); a.cmp_imm(0, 0); bad = a.reserve(); _nodelay(a, 19, 0)

@@ -2,8 +2,10 @@
 """Exercise direct Linux signal installation, poll wakeups and interrupted sleep."""
 import argparse
 import platform
+import select
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -12,7 +14,26 @@ from pathlib import Path
 
 from direct_linux import programs, started
 
-CASES = ("signal_linux", "signal_waiters_linux", "signal_accept_linux", "signal_sleep_linux")
+ACCEPT_TERMINAL = "signal_accept_terminal_linux"
+CASES = ("signal_linux", "signal_waiters_linux", "signal_accept_linux", ACCEPT_TERMINAL, "signal_sleep_linux")
+
+
+def check_accept_terminal(command):
+    import fcntl
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.shutdown(socket.SHUT_RDWR)
+        poller = select.poll()
+        poller.register(listener, select.POLLIN)
+        events = poller.poll(0)
+        if events != [(listener.fileno(), select.POLLHUP)]:
+            raise RuntimeError(f"shut-down listener returned unexpected poll events {events}")
+        flags = fcntl.fcntl(listener, fcntl.F_GETFL)
+        subprocess.run(command, stdin=listener, timeout=5, check=True)
+        if fcntl.fcntl(listener, fcntl.F_GETFL) != flags:
+            raise RuntimeError("accept did not restore the listener flags")
 
 
 def check_sleep(command):
@@ -39,6 +60,14 @@ def check(commands) -> int:
     for command in commands:
         executable = command[-1]
         name = Path(executable).stem
+        if name == ACCEPT_TERMINAL:
+            try:
+                check_accept_terminal(command)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                print(f"{executable}: accept after shutdown failed: {error}", file=sys.stderr)
+                return 1
+            print(f"{executable}: accept returned on POLLHUP and restored listener flags")
+            continue
         if name.startswith("signal_sleep"):
             try:
                 status = check_sleep(command)

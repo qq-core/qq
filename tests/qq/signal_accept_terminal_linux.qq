@@ -1,0 +1,7 @@
+import std/signal
+
+main() int uses io net sync:
+ if !signal.install(): return 90
+ if tcp_accept(0) != -1: return 91
+ if signal.take() != 0: return 92
+ 0
