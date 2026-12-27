@@ -1,0 +1,61 @@
+/// Diagnostic text and suggested edits for typed errors.
+import ast.*
+import tys.*
+import chk: FnCtx
+import err_payload
+import ty_text
+
+pkg write_member(sb *Buf,tag,label str):
+ sb.push(tag)
+ if label.len>0 {sb.push_byte('(');sb.push(label);sb.push_byte(')')}
+
+_display_member(sm *Sema,t uint,qualified bool=false) Buf:
+ if t==NO: return Buf{}
+ str.buf_from(ty_text.format(sm,t,none,none,qualified))
+
+pkg conflict(sm *Sema,prev err_payload.Raised,t uint,at SourceLoc):
+ if prev.ty==t||prev.ty==T_ERR||t==T_ERR: return
+ actual=_display_member(sm,t)
+ previous=_display_member(sm,prev.ty)
+ if t!=NO&&prev.ty!=NO&&actual.as_str()==previous.as_str():
+  a=_display_member(sm,t,qualified=true)
+  b=_display_member(sm,prev.ty,qualified=true)
+  if a.as_str()!=b.as_str() {actual=a;previous=b}
+ msg=Buf{};msg.push("error '");write_member(&msg,prev.tag,actual.as_str())
+ msg.push("' conflicts with '");write_member(&msg,prev.tag,previous.as_str())
+ msg.push("' at ");msg.push(sm.ctx.files[prev.origin.file].path);msg.push_byte(':');msg.push_u64(prev.origin.line)
+ msg.push(". Use a different tag or remap the error in a handler")
+ err_code(sm.ctx,"E116",at.file,at.line,at.col,sm.ctx.sp.take(&msg))
+
+pkg missing(fc *FnCtx,fid uint) bool uses alloc mem io:
+ sm=fc.sm;raised=err_payload.Set{fc.raised[..] fc.raised_types[..]}
+ f=sm.fns[fid];sb=str.buf_new();may_fix=true
+ for tg in raised.tags:
+  if err_payload.find_slot(sm,f.exp_e_s,f.exp_e_n,tg)!=NO: continue
+  if fc.in_fp: return true
+  if sb.len>0: sb.push_byte('|')
+  t=err_payload.member_ty(&raised,tg)
+  if t==NO:
+   if !imports.bare_error_tag(sm,f.module,tg): may_fix=false
+   sb.push(tg)
+   continue
+  spelling=if f.is_mono: none else: ty_text.format_for_edit(sm,t,f.module)
+  if spelling==none: may_fix=false
+  label=spelling ??sm.fmt_ty(t)
+  bad_type=str.contains(label,"<err>")
+  if bad_type: may_fix=false
+  write_member(&sb,tg,if bad_type: "" else: label)
+ if sb.len==0: return false
+ ms=sm.ctx.sp.take(&sb)
+ prefix=pool.join3(&sm.ctx.sp,"function '",safety_util.fn_disp(sm,f),"' raises undeclared error(s): ")
+ msg=pool.join2(&sm.ctx.sp,prefix,ms)
+ if may_fix&&f.decl!=0:
+  fd=sm.ctx.fndecls[(f.decl as uint)-1]
+  if fd.es_n>0:
+   use excluded=err_payload.resolve_tags(sm,f.module,fd.es_s,fd.es_n,0,0)
+   for tag in excluded:
+    for tg in raised.tags:
+     if tag==tg {err_code(sm.ctx,"E104",f.file,f.line,f.col,msg);return true}
+  err_fix_at(sm.ctx,"E104",f.file,f.line,f.col,msg,FX_ADD_ERR,fd.err_at as uint,ms)
+ else: err_code(sm.ctx,"E104",f.file,f.line,f.col,msg)
+ true
