@@ -63,6 +63,18 @@ pkg emit_chmod_exec(g *CGen) uses alloc mem:
  w(g, "   if(fchmod(fd,m)==0)rc=0;\n  }\n  close(fd);\n }\n")
  w(g, "#endif\n free(r);return rc;\n}\n")
 
+pkg emit_run_proc(g *CGen) uses alloc mem:
+ w(g,r"static int64_t qq_run_proc(uint64_t *ptrs, uint64_t *lens, uint64_t argc) {
+ if (!argc) return -1;
+ if (QQ_UNLIKELY(argc >= SIZE_MAX / sizeof(char*) - 1)) qq_trap(0x12);
+ char **av = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
+ if (QQ_UNLIKELY(!av)) qq_trap(0x12);
+ for (uint64_t i = 0; i < argc; i++) av[i] = qq_cstr((qqt_str){(uint8_t*)(uintptr_t)ptrs[i], lens[i]});
+ av[argc] = NULL;
+ return qq_run_argv(av, argc);
+}
+")
+
 pkg emit_capture_proc(g *CGen) uses alloc mem:
  cgen_capture.emit(g)
  w(g, "static int64_t qq_capture_proc(uint64_t *ptrs,uint64_t *lens,uint64_t argc,uint64_t max_b,void *out_p){\n")

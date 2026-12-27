@@ -108,7 +108,25 @@ static int64_t qq_chmod_exec(uint64_t p, uint64_t n) {
 ";
 
 /// Adapt integer guest addresses to the shared POSIX runner.
-pub(super) fn emit_capture_runtime(s: &mut String) {
+pub(super) fn emit_process_runtime(s: &mut String, run: bool, capture: bool) {
+    if run {
+        s.push_str(r"static uint64_t qq_run_proc(uint64_t ptrs, uint64_t lens, uint64_t argc) {
+ if (!argc) return UINT64_MAX;
+ if (QQ_UNLIKELY(argc >= SIZE_MAX / sizeof(char*) - 1)) qq_trap(0x12);
+ char **av = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
+ if (QQ_UNLIKELY(!av)) qq_trap(0x12);
+ for (uint64_t i = 0; i < argc; i++) {
+  uint64_t pi, li;
+  memcpy(&pi, (const uint8_t*)(uintptr_t)ptrs + i * 8, 8);
+  memcpy(&li, (const uint8_t*)(uintptr_t)lens + i * 8, 8);
+  av[i] = qq_cstr(pi, li);
+ }
+ av[argc] = NULL;
+ return (uint64_t)qq_run_argv(av, argc);
+}
+");
+    }
+    if !capture { return; }
     s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_capture.qq")));
     s.push_str("\
 static int64_t qq_capture_proc(uint64_t ptrs, uint64_t lens, uint64_t argc, uint64_t max_b, uint64_t out_p) {

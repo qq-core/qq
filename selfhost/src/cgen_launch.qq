@@ -1,0 +1,172 @@
+import cgen.*
+
+/// Shared POSIX launch rules for os.exec and os.capture in both C11 emitters.
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#include <fcntl.h>
+#include <limits.h>
+#include <paths.h>
+#include <signal.h>
+#include <unistd.h>
+
+static inline int qq_pipe_cloexec(int fds[2]) {
+#if defined(__linux__) || defined(__FreeBSD__)
+ if (pipe2(fds, O_CLOEXEC) != 0) { fds[0] = -1; fds[1] = -1; return -1; }
+#else
+ if (pipe(fds) != 0) { fds[0] = -1; fds[1] = -1; return -1; }
+ if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+  close(fds[0]); close(fds[1]); fds[0] = -1; fds[1] = -1; return -1;
+ }
+#endif
+ // Keep sources above the standard streams even if stdout or stderr started closed.
+ if (fds[1] <= 2) {
+  int fd = fcntl(fds[1], F_DUPFD_CLOEXEC, 3);
+  if (fd < 0) { close(fds[0]); close(fds[1]); fds[0] = fds[1] = -1; return -1; }
+  close(fds[1]); fds[1] = fd;
+ }
+ return 0;
+}
+
+// glibc 2.24+ and musl reject executable text without retrying through a shell.
+// Recognize musl by its alltypes.h guards. Unknown libcs use explicit execv.
+#if defined(__linux__) && defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 24))
+#define QQ_SPAWNP 1
+#elif defined(__linux__) && !defined(__GLIBC__) && defined(__DEFINED_pid_t) && defined(__DEFINED_size_t)
+#define QQ_SPAWNP 1
+#endif
+#if defined(QQ_SPAWNP) || defined(__APPLE__)
+#define QQ_SPAWN 1
+#include <spawn.h>
+extern char **environ;
+#endif
+static int qq_try_path(pid_t *pid, char **av, const char *file, const void *actions) {
+#ifdef QQ_SPAWN
+ return posix_spawn(pid, file, actions, NULL, av, environ);
+#else
+ (void)pid;
+ (void)actions;
+ execv(file, av);
+ return errno;
+#endif
+}
+// A slash bypasses PATH. Empty components use the current directory.
+// On the fork path only async-signal-safe operations run in the child.
+static int qq_search_path(pid_t *pid, char **av, const char *path, const void *actions) {
+#ifdef QQ_SPAWNP
+ if (!path) return posix_spawnp(pid, av[0], actions, NULL, av, environ);
+#else
+ if (!path) return qq_try_path(pid, av, av[0], actions);
+#endif
+ size_t name = strlen(av[0]) + 1;
+ char candidate[PATH_MAX];
+ for (;;) {
+  const char *end = strchr(path, ':');
+  size_t len = end ? (size_t)(end - path) : strlen(path);
+  const char *file = av[0];
+  if (len) {
+   if (len >= sizeof(candidate) || name > sizeof(candidate) - len - 1) return ENAMETOOLONG;
+   memcpy(candidate, path, len);
+   candidate[len] = '/';
+   memcpy(candidate + len + 1, av[0], name);
+   file = candidate;
+  }
+  int rc = qq_try_path(pid, av, file, actions);
+  if (!end || (rc != ENOENT && rc != EACCES && rc != ENOTDIR)) return rc;
+  path = end + 1;
+ }
+}
+#ifndef QQ_SPAWN
+static int qq_launch_dup(int fd, int out) {
+ int rc;
+ do { rc = dup2(fd, out); } while (rc < 0 && errno == EINTR);
+ return rc;
+}
+#endif
+static int qq_launch(pid_t *pid, char **av, int out, int err) {
+ if (!av[0][0]) return -1;
+ const char *path = NULL;
+#ifdef __linux__
+ char standard[64];
+#endif
+ if (!strchr(av[0], '/')) {
+  static const char key[] = {'P', 'A', 'T', 'H', 0};
+  path = getenv(key);
+  if (!path) {
+#ifdef __linux__
+   size_t n = confstr(_CS_PATH, standard, sizeof(standard));
+   if (!n || n > sizeof(standard)) return -1;
+   path = standard;
+#else
+   path = _PATH_DEFPATH;
+#endif
+  }
+#ifdef QQ_SPAWNP
+  // Search ordinary lists in one child. A missing PATH or an oversized
+  // component can change which program libc selects.
+  else if (strnlen(path, PATH_MAX) < PATH_MAX) path = NULL;
+  else {
+   const char *p = path;
+   for (;;) {
+    const char *end = strchr(p, ':');
+    if ((end ? (size_t)(end - p) : strlen(p)) >= PATH_MAX) break;
+    if (!end) { path = NULL; break; }
+    p = end + 1;
+   }
+  }
+#endif
+ }
+ fflush(stdout);
+ fflush(stderr);
+#ifdef QQ_SPAWN
+ if (out < 0) return qq_search_path(pid, av, path, NULL) ? -1 : 0;
+ posix_spawn_file_actions_t actions;
+ if (posix_spawn_file_actions_init(&actions) != 0) return -3;
+ int rc = -3;
+ if (posix_spawn_file_actions_adddup2(&actions, out, 1) == 0 &&
+     posix_spawn_file_actions_adddup2(&actions, err, 2) == 0) {
+  int status = qq_search_path(pid, av, path, &actions);
+  // Some implementations allocate a status pipe inside posix_spawn.
+  if (status != EMFILE && status != ENFILE) rc = status ? -1 : 0;
+ }
+ posix_spawn_file_actions_destroy(&actions);
+ return rc;
+#else
+ // A closed pipe means exec succeeded. A child may legitimately exit 127.
+ int xp[2];
+ if (qq_pipe_cloexec(xp) != 0) return -3;
+ *pid = fork();
+ if (*pid == 0) {
+  if (out < 0 || (qq_launch_dup(out, 1) >= 0 && qq_launch_dup(err, 2) >= 0))
+   qq_search_path(NULL, av, path, NULL);
+  char byte = 1;
+  ssize_t n;
+  do { n = write(xp[1], &byte, 1); } while (n < 0 && errno == EINTR);
+  _exit(127);
+ }
+ close(xp[1]);
+ if (*pid < 0) { close(xp[0]); return -1; }
+ char byte;
+ ssize_t n;
+ do { n = read(xp[0], &byte, 1); } while (n < 0 && errno == EINTR);
+ close(xp[0]);
+ if (n == 0) return 0;
+ if (n < 0) kill(*pid, SIGKILL);
+ while (waitpid(*pid, NULL, 0) < 0 && errno == EINTR) {}
+ return -1;
+#endif
+}
+static void qq_free_argv(char **av, uint64_t argc) {
+ for (uint64_t i = 0; i < argc; i++) free(av[i]);
+ free(av);
+}
+static inline int64_t qq_run_argv(char **av, uint64_t argc) {
+ pid_t pid;
+ int rc = qq_launch(&pid, av, -1, -1);
+ qq_free_argv(av, argc);
+ if (rc) return -1;
+ int st;
+ pid_t wr;
+ do { wr = waitpid(pid, &st, 0); } while (wr < 0 && errno == EINTR);
+ if (wr != pid || !WIFEXITED(st)) return -1;
+ return WEXITSTATUS(st);
+}
+")

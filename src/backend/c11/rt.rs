@@ -212,7 +212,7 @@ bad:
         (u.need_args(), "static int qq_argc; static char **qq_argv;\n"),
         (u.has(ArgPtr), "static inline uint64_t qq_arg_ptr(uint64_t i) { return i < (uint64_t)qq_argc ? (uint64_t)(uintptr_t)qq_argv[i] : 0; }\n"),
         (u.has(ArgLen), "static inline uint64_t qq_arg_len(uint64_t i) { return i < (uint64_t)qq_argc ? (uint64_t)strlen(qq_argv[i]) : 0; }\n"),
-        (u.has(RunProc), "static uint64_t qq_run_proc(uint64_t ptrs, uint64_t lens, uint64_t argc) { if (!argc) return UINT64_MAX; if (QQ_UNLIKELY(argc >= (UINT64_MAX / sizeof(char*)) - 1)) qq_trap(0x12); char **av = (char**)malloc(((size_t)argc + 1) * sizeof(char*)); if (QQ_UNLIKELY(!av)) qq_trap(0x12); for (uint64_t i = 0; i < argc; i++) { uint64_t pi, li; memcpy(&pi, (const uint8_t*)(uintptr_t)ptrs + i * 8, 8); memcpy(&li, (const uint8_t*)(uintptr_t)lens + i * 8, 8); av[i] = qq_cstr(pi, li); } av[argc] = NULL; fflush(stdout); fflush(stderr); pid_t pid = 0; int rc = posix_spawnp(&pid, av[0], NULL, NULL, av, environ); for (uint64_t i = 0; i < argc; i++) free(av[i]); free(av); if (rc != 0) return UINT64_MAX; int st = 0; pid_t wr; do { wr = waitpid(pid, &st, 0); } while (wr < 0 && errno == EINTR); if (wr < 0) return UINT64_MAX; return WIFEXITED(st) ? (uint64_t)(int64_t)WEXITSTATUS(st) : UINT64_MAX; }\n"),
+        (u.has_capture || u.has(RunProc), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_launch.qq"))),
         (u.has(Getenv), "static uint64_t qq_getenv(uint64_t p, uint64_t n, uint64_t ol) { char *r = qq_cstr(p, n); const char *v = getenv(r); free(r); uint64_t len = v ? (uint64_t)strlen(v) : 0; if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return v ? (uint64_t)(uintptr_t)v : 0; }\n"),
         (u.any(&[ClockNs, TcpConnect, PollFds]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_clock_ns.qq"))),
         (u.has(ClockNs), "static inline uint64_t qq_clock_ns(void) { uint64_t ns; return qq_read_clock_ns(&ns) == 0 ? ns : 0; }\n"),
@@ -225,7 +225,7 @@ bad:
     for (cond, code) in table {
         if cond { s.push_str(code); }
     }
-    if u.has_capture { super::rt_proc::emit_capture_runtime(s); }
+    super::rt_proc::emit_process_runtime(s, u.has(RunProc), u.has_capture);
     for (op, name, qual) in [(PreadFd, "pread", ""), (PwriteFd, "pwrite", "const ")] {
         if !u.has(op) { continue; }
         use std::fmt::Write;

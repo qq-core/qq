@@ -15,7 +15,7 @@ CASES = {
     *(f"cloexec_{k}" for k in ("open", "open_rw", "create", "append", "exclusive", "closed")),
     "oracle_clean", "oracle_inherited",
 }
-PATH_CASES = {"path_exact_limit", "path_overlong_stops"}
+PATH_CASES = {"path_exact_limit", "path_overlong_stops", "path_component_limit"}
 
 
 def suites(c):

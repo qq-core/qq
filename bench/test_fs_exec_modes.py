@@ -220,7 +220,7 @@ def exec_path_cases(prefix: list, work: Path, settings: dict) -> list[dict]:
         raise RuntimeError(f"bad exact PATH component length {len(str(component))}")
     fallback = work / "path_fallback"
     fallback.mkdir()
-    for directory, status in ((component, 41), (fallback, 42)):
+    for directory, status in ((component, 41), (fallback, 42), (work, 43)):
         executable = directory / "qq_probe"
         executable.write_text(f"#!/bin/sh\nexit {status}\n", encoding="utf-8")
         executable.chmod(0o755)
@@ -235,7 +235,9 @@ def exec_path_cases(prefix: list, work: Path, settings: dict) -> list[dict]:
     results = []
     for name, first, old_status, fixed_status in (
             ("path_exact_limit", str(component), 41, 41),
-            ("path_overlong_stops", "x" * 4087, 42, 255)):
+            ("path_overlong_stops", "x" * 4087, 42, 255),
+            # A component as long as the entire search buffer can select the cwd instead.
+            ("path_component_limit", "x" * 4096, 43, 255)):
         environment = dict(settings, PATH=first + os.pathsep + str(fallback))
         run = command([*prefix, "exec_path", "unused"], work, environment)
         results.append(observed(name, run, run["code"] == fixed_status,
