@@ -1,0 +1,22 @@
+mut trace=0
+struct Mark: digit uint
+Mark.close() uses state: trace=trace*10+digit
+
+retry<F>(f F,n uint) uint!stop(uint) uses io state:
+ first=f(0) !stop(payload): payload&255
+ print_u(trace)
+ first+f(n)?
+
+main() int uses io state:
+ cap=Mark{3}
+ f=move|n uint| {
+  local=Mark{2}
+  if n!=1: fail stop(0x8000_0000_0000_0004+cap.digit+n)
+  cap.digit+local.digit
+ }
+ result=retry(f,args_len()) !stop(payload):
+  print_u(payload)
+  19
+ print_u(result)
+ print_u(trace)
+ 47

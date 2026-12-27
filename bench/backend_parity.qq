@@ -84,6 +84,21 @@ loop_cleanup(k uint) uint uses state:
   _=record(9)
  trace
 
+accept_named(left,right,tail Owner,value uint) uses state:
+ _=record(left.tag)
+ _=record(right.tag)
+ _=record(tail.tag)
+ _=record(value)
+
+dispatch_named(n uint) !missing uses state:
+ defer: _=record(8)
+ accept_named(right=make(2),left=make(1),value=index(n)?,tail=make(7))
+
+named_owner_cleanup(n uint) uint uses state:
+ trace=0
+ dispatch_named(n) !missing: _=record(9)
+ trace
+
 maybe(n uint) ?uint:
  if n==1: return none
  7
@@ -193,4 +208,5 @@ main() int!missing uses io state panic:
  print_u(pair(xs[..3],n,n))
  for k in n..2*n: projection(k)
  print_u(loop_cleanup(n))
+ print_u(named_owner_cleanup(n))
  47

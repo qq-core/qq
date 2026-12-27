@@ -1,0 +1,36 @@
+read_case(n uint) ?uint!bad(uint)|absent:
+ if n==1: return 0
+ if n==2: return none
+ if n==3: fail bad(0x8000_0000_0000_0005+n)
+ fail absent
+
+relay_case(n uint) ?uint!bad(uint):
+ read_case(n) catch {absent: 19}?
+
+struct Row: a,b,c uint
+
+read_row(n uint) ?Row!bad(uint):
+ if n==2: return none
+ if n==3: fail bad(0x8000_0000_0000_0009+n)
+ Row{n,0x0000_0001_0000_0003+n,7*n}
+
+relay_row(n uint) ?Row!bad(uint):
+ maybe=read_row(n)?
+ row=maybe?
+ Row{row.c,row.b,row.a+10}
+
+hop_row(n uint) ?Row!bad(uint): relay_row(n)?
+
+main() int uses io:
+ n=args_len()
+ value ?uint=relay_case(n) !bad(payload): payload
+ print_u(value ??23)
+ item=hop_row(n) !bad(payload):
+  print_u(payload)
+  return 47
+ if row=item:
+  print_u(row.a)
+  print_u(row.b)
+  print_u(row.c)
+ else: print_u(31)
+ 47

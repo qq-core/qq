@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise one release program through both interpreters, both C11 compilers, direct targets and MIR."""
+"""Compare both interpreters, both C11 compilers, direct targets and MIR."""
 
 import argparse
 from dataclasses import dataclass
@@ -20,6 +20,8 @@ from wasm_parity import function_count, hosted
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "bench/backend_parity.qq"
+TYPED_OPTIONAL = "bench/fixtures/backend_typed_optional.qq"
+FALLIBLE_MOVE = "bench/fixtures/backend_fallible_move.qq"
 # Match both production C linkers even on hosts with fused multiply-add.
 C11_FLAGS = ("-std=c11", "-O2", "-fno-strict-aliasing", "-ffp-contract=off")
 # The oracle is independent of the interpreter. A shared cleanup bug can affect every path.
@@ -39,9 +41,12 @@ LEFT = b"368\n399\n4\n147\n123\n28\n5323145\n459\n541165879296\n"
 RIGHT = b"369\n398\n4\n31\n123\n31\n5323456\n388\n708669603841\n"
 # Each iteration records its opening tag, 9 on fallthrough, then deferred 8 and the closing tag.
 CLEANUP = (b"1981282383\n", b"19812982383484\n")
+# Evaluate arguments in source order (2127), read them in parameter order (1270), then close (721).
+# If the index fails, close only the earlier arguments (12) before defer (8) and the catch (9).
+NAMED = (b"212712707218\n", b"2121289\n")
 CASES = (
-    ("success", LEFT + b"-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS + CLEANUP[0], None),
-    ("early return", RIGHT + b"4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED + CLEANUP[1], None),
+    ("success", LEFT + b"-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS + CLEANUP[0] + NAMED[0], None),
+    ("early return", RIGHT + b"4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED + CLEANUP[1] + NAMED[1], None),
     ("assert", b"", 1),
     ("index", b"", 5),
     ("division", b"", 16),
@@ -59,8 +64,8 @@ CASES = (
 )
 
 
-def cutover(compiler):
-    result = subprocess.run([compiler, "check", "--json", "--no-cache", "--safety-cfg-cutover", SOURCE],
+def cutover(compiler, path, min_functions, expected_globals):
+    result = subprocess.run([compiler, "check", "--json", "--no-cache", "--safety-cfg-cutover", path],
                             cwd=ROOT, capture_output=True, timeout=30)
     if result.returncode or result.stderr:
         raise ValueError(f"{compiler} cutover failed: {result.stdout!r} {result.stderr!r}")
@@ -68,24 +73,29 @@ def cutover(compiler):
     if rows := check_report(report, result.returncode, require_solver_work=True):
         raise ValueError(f"{compiler} unexpected cutover diagnostics: {rows}")
     marker = report["safety_cfg_cutover"]
-    source = (ROOT / SOURCE).resolve()
+    source = (ROOT / path).resolve()
     functions = function_coverage(marker, source, ROOT)
     globals_ = global_coverage(marker, source, ROOT)
     math = (ROOT / "std/math.qq").resolve()
-    if functions.keys() != globals_.keys() or math not in functions or not functions[math][2]:
-        raise ValueError(f"{compiler} incomplete file coverage for {SOURCE} and its imports")
+    if functions.keys() != globals_.keys() or (path == SOURCE and (math not in functions or not functions[math][2])):
+        raise ValueError(f"{compiler} incomplete file coverage for {path} and its imports")
     # Imported math functions alone would satisfy the nonzero solver count.
-    if functions[source][1] or functions[source][2] < 18 or globals_[source] != 2:
-        raise ValueError(f"{compiler} incomplete coverage of {SOURCE}")
+    _, empty, checked = functions[source]
+    if empty or checked < min_functions or globals_[source] != expected_globals:
+        raise ValueError(f"{compiler} incomplete coverage of {path}: {functions[source]}, {globals_[source]} globals")
+    # The instantiated retry and its closure are checked in addition to the declared functions.
+    if path == FALLIBLE_MOVE and marker["fns_checked"] < checked + 2:
+        raise ValueError(f"{compiler} missing closure or generic coverage for {path}")
     return functions, globals_, marker["fns_checked"]
 
 
-def commands(stage0, selfhost, wasmtime, tmp, reference, probe):
+def commands(stage0, selfhost, wasmtime, tmp, reference, probe, *, source, release, mir):
+    flags = ("--release",) if release else ()
     for label, compiler in (("stage0-interp", stage0), ("interp", selfhost)):
-        yield label, [compiler, "run", "--release", "-t", "interp", SOURCE, "--"]
+        yield label, [compiler, "run", *flags, "-t", "interp", source, "--"]
     for label, compiler in (("stage0-c11", stage0), ("selfhost-c11", selfhost)):
         c_file, binary = tmp / f"{label}.c", tmp / label
-        subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", c_file, SOURCE],
+        subprocess.run([compiler, "build", *flags, "-t", "c11", "-o", c_file, source],
                        cwd=ROOT, timeout=30, check=True)
         subprocess.run([shutil.which("clang") or "cc", *C11_FLAGS, c_file, "-lm", "-pthread", "-o", binary],
                        cwd=ROOT, timeout=30, check=True)
@@ -96,16 +106,16 @@ def commands(stage0, selfhost, wasmtime, tmp, reference, probe):
         if runner is None:
             raise RuntimeError(f"no runner for {target}")
         binary = tmp / target
-        proof, _ = verify(selfhost, SOURCE, target, output=binary, probe=probe)
-        reference = source_facts(proof, reference, SOURCE, target)
+        proof, _ = verify(selfhost, source, target, output=binary, probe=probe, release=release)
+        reference = source_facts(proof, reference, source, target)
         yield target, [*runner, binary]
-        if target == "x86_64-linux":
-            mir = tmp / f"{target}-mir"
-            selected, changed = check_mir(selfhost, SOURCE, target, proof, output=mir, probe=probe)
+        if mir and target == "x86_64-linux":
+            output = tmp / f"{target}-mir"
+            selected, changed = check_mir(selfhost, source, target, proof, output=output, probe=probe)
             # Keep a witness that the second run exercises different code.
             if not selected or not changed:
                 raise ValueError("parity program did not exercise distinct MIR code")
-            yield mir.name, [*runner, mir]
+            yield output.name, [*runner, output]
 
 
 def diagnostics(target, argc, code, lines):
@@ -163,6 +173,53 @@ def outcomes(target, lines=None):
     ]
 
 
+def release_cases(target):
+    return list(zip((case[0] for case in CASES), outcomes(target)))
+
+
+def typed_optional_cases(_target):
+    # Check scalar and aggregate return areas and distinct payloads across consecutive handlers.
+    return [
+        ("present zero and row", Outcome(47, b"0\n7\n4294967300\n11\n")),
+        ("absent scalar and row", Outcome(47, b"23\n31\n")),
+        ("propagated scalar and row errors", Outcome(47, b"9223372036854775816\n9223372036854775820\n")),
+        ("locally handled scalar error and row", Outcome(47, b"19\n28\n4294967303\n14\n")),
+    ]
+
+
+def fallible_move_cases(_target):
+    # Each call closes its local. The capture closes once after the retry releases it.
+    return [
+        ("caught error followed by success", Outcome(47, b"2\n12\n223\n")),
+        ("caught error followed by propagation", Outcome(47, b"2\n9223372036854775817\n19\n223\n")),
+    ]
+
+
+def exercise_matrix(stage0, selfhost, wasmtime, tmp, probe, source, cases, *, release, mir=False):
+    tmp.mkdir()
+    wasm = tmp / "wasm32"
+    proof, _ = verify(selfhost, source, "wasm32", output=wasm, probe=probe, release=release)
+    data = wasm.read_bytes()
+    if function_count(data) != proof["verified_functions"]:
+        raise ValueError("standalone Wasm function count disagrees with receipt")
+    standalone = [outcome for _, outcome in cases("wasm32")]
+    hosted(wasm, data, standalone, wasmtime)
+    runs, failures = len(standalone), 0
+    reference = source_facts(proof, None, source, "wasm32")
+    paths = commands(stage0, selfhost, wasmtime, tmp, reference, probe, source=source, release=release, mir=mir)
+    for target, command in paths:
+        for count, (label, outcome) in enumerate(cases(target)):
+            result = subprocess.run([*command, *(["x"] * count)], cwd=ROOT, capture_output=True, timeout=15)
+            actual = result.returncode, result.stdout, result.stderr
+            expected = outcome.status, outcome.output, outcome.diagnostic
+            runs += 1
+            if actual != expected:
+                failures += 1
+                print(f"FAIL {tmp.name} {target} {label} (argc={count + 1}) expected {expected!r}, got {actual!r}",
+                      file=sys.stderr)
+    return runs - failures, runs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
@@ -175,35 +232,29 @@ def main():
         parser.error("pass distinct Stage 0 and Selfhost compilers")
     os.environ["QQ_STD"] = str(ROOT / "std")
     stage0, selfhost = args.stage0.resolve(), args.selfhost.resolve()
-    if cutover(stage0) != cutover(selfhost):
-        raise ValueError(f"compilers disagree on SCFG coverage of {SOURCE} and its imports")
-    lines = (ROOT / SOURCE).read_text(encoding="utf-8").splitlines()
-    failures = 0
+    passed = total = 0
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
         direct = direct_runner("x86_64-linux", ROOT) == ()
         probe = build_probe(selfhost, ROOT, tmp, os.environ, direct=direct)
-        wasm = tmp / "wasm32"
-        proof, _ = verify(selfhost, SOURCE, "wasm32", output=wasm, probe=probe)
-        data = wasm.read_bytes()
-        if function_count(data) != proof["verified_functions"]:
-            raise ValueError("standalone Wasm function count disagrees with receipt")
-        hosted(wasm, data, outcomes("wasm32", lines), args.wasmtime)
-        runs = len(CASES)
-        reference = source_facts(proof, None, SOURCE, "wasm32")
-        for target, command in commands(stage0, selfhost, args.wasmtime, tmp, reference, probe):
-            for count, outcome in enumerate(outcomes(target, lines)):
-                result = subprocess.run([*command, *(["x"] * count)], cwd=ROOT, capture_output=True, timeout=15)
-                actual = result.returncode, result.stdout, result.stderr
-                expected = outcome.status, outcome.output, outcome.diagnostic
-                runs += 1
-                if actual != expected:
-                    failures += 1
-                    label = CASES[count][0]
-                    print(f"FAIL {target} {label} (argc={count + 1}) expected {expected!r}, got {actual!r}",
-                          file=sys.stderr)
-    print(f"{runs - failures}/{runs} backend parity checks passed")
-    return int(failures != 0)
+        for label, source, cases, functions, globals_ in (
+            ("primary", SOURCE, release_cases, 26, 2),
+            ("typed", TYPED_OPTIONAL, typed_optional_cases, 6, 0),
+            ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 2, 1),
+        ):
+            coverage = cutover(stage0, source, functions, globals_)
+            if coverage != cutover(selfhost, source, functions, globals_):
+                raise ValueError(f"compilers disagree on SCFG coverage of {source} and its imports")
+            primary = source == SOURCE
+            for release in ((True,) if primary else (False, True)):
+                profile = label + ("-release" if release else "-dev")
+                ok, runs = exercise_matrix(stage0, selfhost, args.wasmtime, tmp / profile, probe, source, cases,
+                                           release=release, mir=primary)
+                print(f"{ok}/{runs} {profile} parity checks passed", flush=True)
+                total += runs
+                passed += ok
+    print(f"{passed}/{total} backend parity checks passed")
+    return int(passed != total)
 
 
 if __name__ == "__main__":
