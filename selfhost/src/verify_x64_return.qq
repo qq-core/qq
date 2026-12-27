@@ -1,0 +1,64 @@
+/// Return bounds for direct calls to unsigned minimum leaves.
+import verify_x64_decode.*
+import verify_x64_loops: X_TARGET
+import verify_x64_state: XSt
+
+pkg const X_MIN=1<<63
+
+_kind(info uint) uint: (info>>4)&31
+
+_frame_word(info uint) bool:
+ ((info>>46)&31)==5&&((info>>51)&31)==8&&((info>>57)&1)==0
+
+// A debug frame spills both arguments, then reloads them for the comparison
+// and the two arms of a conditional move. Track origins through full words
+// only. Reject partial overlaps, other effects and any intervening branches.
+pkg min_leaf(text str,pc,start uint,pe bool,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>) bool:
+ if start+10>ops.len||_kind(ops[start])!=XK_PUSH||((ops[start]>>9)&31)!=5: return false
+ if _kind(ops[start+1])!=XK_BP_SP||_kind(ops[start+2])!=XK_SUB_SP: return false
+ frame=imm[start+2] as int
+ if frame<16: return false
+ i=start+3
+ for j in start..i: pc+=ops[j]&15
+ // A short frame adjustment can leave one padding instruction.
+ size=ops[i]&15
+ if size==3&&text[pc..pc+size]=="\x0f\x1f\x00": i++
+ elif pe&&size==6&&text[pc..pc+size]=="\x66\x0f\x1f\x44\x00\x00": i++
+ args=if pe: 6 else: 0xc0
+ origins=0
+ for j in i..(i+2):
+  if !_frame_word(ops[j])||meta[j].mem_value_kind!=1: return false
+  slot=imm[j] as int
+  if slot<0-frame||slot> -8||(slot&7)!=0: return false
+  origins|=1<<(meta[j].mem_value_reg as uint)
+ if origins!=args||imm[i]==imm[i+1]: return false
+ a=1<<(meta[i].mem_value_reg as uint);b=args^a
+ j=i+2
+ while j<ops.len&&meta[j].mem_value_kind==3:
+  if j>=i+6||!_frame_word(ops[j]): return false
+  bit=1<<(meta[j].mem_value_reg as uint)
+  if (bit&0x30)!=0: return false
+  a&=~bit;b&=~bit
+  if imm[j]==imm[i]: a|=bit
+  elif imm[j]==imm[i+1]: b|=bit
+  else: return false
+  j++
+ if j+5>ops.len||_kind(ops[j+3])!=XK_LEAVE||_kind(ops[j+4])!=XK_RET||imm[j+4]!=0: return false
+ for k in (start+1)..(j+5): if (ops[k]&X_TARGET)!=0: return false
+ cmp=meta[j].cmp as uint
+ if (cmp&7)!=2: return false
+ left=1<<((cmp>>3)&15);right=1<<((cmp>>7)&15)
+ if (left&b)!=0 {tmp=a;a=b;b=tmp}
+ if (left&a)==0||(right&b)==0: return false
+ // CMP a,b then MOV RAX,b and CMOVB RAX,a. RAX no longer holds a.
+ mov=meta[j+1].val as uint;pick=meta[j+2].val as uint
+ if !meta[j+1].val_equal||(mov&127)!=2||(pick&127)!=7||imm[j+2]!=2: return false
+ (b&(1<<((mov>>7)&15)))!=0&&((a&~1)&(1<<((pick>>7)&15)))!=0
+
+pkg min_bound(st const *XSt,pe bool) int:
+ regs=st.range_valid&(if pe: 6 else: 0xc0)
+ hi=-1 as int
+ while regs!=0:
+  r=ctz(regs);regs&=regs-1
+  if hi<0||st.range_hi[r]<hi: hi=st.range_hi[r]
+ hi

@@ -1,7 +1,7 @@
 /// Narrow loop facts whose bound follows from the full-width unsigned instruction sequence.
 import verify_x64_decode.*
 import verify_x64_state: range_apply,range_cap,range_floor
-import verify_x64_scalar: XV_AVG
+import verify_x64_scalar: XV_AVG,XV_CONST
 import verify_x64_state: XSt,XMem,XJoin,XGrowth,XMEM_N,mem_find,range_drop
 
 pkg struct XBr:
@@ -17,6 +17,24 @@ pkg const X_TRAP_END=1 <<62
 _kind(info uint) uint: (info>>4)&31
 _reg(info uint) uint: (info>>9)&31
 _move(m XMeta,dst,src uint) bool: m.val_equal&&(m.val as uint)==(2|(dst<<3)|(src<<7))
+
+// Debug code may reload a spilled value for CMP after loading a CMOV operand.
+// Only a constant into an unrelated register can separate the two loads.
+pkg reload_peer(ix uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>) uint:
+ if ix==0||(ops[ix]&X_TARGET)!=0: return 16
+ base=(ops[ix]>>46)&31;dst=meta[ix].mem_value_reg as uint
+ if !(base in 4,5)||dst in 4,5||((ops[ix]>>57)&1)!=0: return 16
+ prev=ix-1
+ writes=0
+ if ((meta[prev].val as uint)&~(15<<3))==XV_CONST:
+  if prev==0||(ops[prev]&X_TARGET)!=0: return 16
+  writes=(ops[prev]>>14)&0xffff
+  prev--
+ if meta[prev].mem_value_kind!=3||imm[prev]!=imm[ix]: return 16
+ if ((ops[prev]>>46)&31)!=base||((ops[prev]>>57)&1)!=0: return 16
+ src=meta[prev].mem_value_reg as uint
+ if src in 4,5||(writes&((1<<src)|0x30))!=0: return 16
+ src
 
 // An unsigned interval test can compare a biased copy and then index with the original.
 // If copy = base - bias modulo 2^64 and copy <= hi, base is in [bias,hi+bias]
@@ -38,7 +56,7 @@ pkg apply_branch(st *XSt,cond uint,taken bool,ix uint,ops *Vec<uint>,imm *Vec<i3
  range_cap(st,base,hi)&&range_floor(st,base,lo)
 
 // Recognize the unsigned decimal loop by dataflow, independent of register
-// allocation. The last six instructions compute q = high(n * M) >> 3,
+// allocation. The loop tail must compute q = high(n * M) >> 3,
 // replace n by q, increment the digit index and test q for the backedge.
 // With M = ceil(2^67 / 10), q = floor(n / 10) and a uint has at most 20 digits.
 _digit_loop(head,end uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>) byte:
@@ -50,22 +68,31 @@ _digit_loop(head,end uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>) byte:
  inc=meta[end-2].val as uint
  if (inc&7)!=4||imm[end-2]!=1: return 0
  index=(inc>>3)&15
- if !_move(meta[end-3],n,2): return 0
- if _kind(ops[end-4])!=XK_SHR||_reg(ops[end-4])!=2||imm[end-4]!=3: return 0
- if _kind(ops[end-5])!=XK_MUL||!_move(meta[end-6],0,n): return 0
- factor=_reg(ops[end-5])
+ q=end-3
+ if _move(meta[q],n,0):
+  if end<head+7||!_move(meta[q-1],0,2): return 0
+  q--
+ elif !_move(meta[q],n,2): return 0
+ if _kind(ops[q-1])!=XK_SHR||_reg(ops[q-1])!=2||imm[q-1]!=3: return 0
+ if _kind(ops[q-2])!=XK_MUL||!_move(meta[q-3],0,n): return 0
+ factor=_reg(ops[q-2])
  keep=(1<<factor)|(1<<index)|(1<<n)
  if popcnt(keep)!=3||(keep&0x15)!=0: return 0
  // Every path enters at the zeroing instruction. The body cannot change
  // the index, numerator or multiplier before the quotient step.
  if _kind(ops[head-1])!=XK_JCC||_reg(ops[head-1])!=6||meta[head-2].cmp!=guard: return 0
  init=head-3
- if _move(meta[init],n,((meta[init].val as uint)>>7)&15)&&init!=0: init--
+ src=((meta[init].val as uint)>>7)&15
+ if _move(meta[init],n,src)&&init!=0:
+  init--
+  if init!=0&&src!=index&&meta[init].mem_value_kind==3&&meta[init].mem_value_reg==src: init--
  if meta[init].val!=(3|(index<<3)): return 0
  for i in (init+1)..(end+1):
   if i!=head&&(ops[i]&X_TARGET)!=0: return 0
-  if i>=head&&i<end-6:
-   if !(_kind(ops[i]) in XK_OTHER,XK_MUL,XK_SHR,XK_SCALE)||((ops[i]>>14)&keep)!=0: return 0
+  if i>=head&&i<q-3:
+   kind=_kind(ops[i])
+   if !(kind in XK_OTHER,XK_MUL,XK_SHR,XK_SCALE)||((ops[i]>>14)&keep)!=0: return 0
+   if kind==XK_OTHER&&meta[i].val==0&&(!meta[i].keep_flags||((ops[i]>>56)&1)==0): return 0
  ((factor<<4)|index) as byte
 
 // BSF and BSR leave their destination undefined on zero. CMOVNE selects the scan
@@ -187,14 +214,10 @@ _join_mem(a *XMem,incoming const *XSt,growth *XGrowth) bool:
    if (b.known&(1<<j))==0 {a.known&=~bit;changed=true}
    elif b.hi[j]>a.hi[i]:
     slot=bit<<16
-    if incoming.backedge&&(growth.seen&slot)!=0:
-     // A spilled counter may still equal the checked register.
-     if (b.alias[j]&incoming.edge_mask)!=0&&b.hi[j]<=incoming.edge_hi&&_clip(growth,slot,incoming.edge_fixed):
-      a.hi[i]=incoming.edge_hi
-     else: a.known&=~bit
-    else:
-     a.hi[i]=b.hi[j]
-     if incoming.backedge: growth.seen|=slot
+    // Different entry paths can increase an invariant spill's bound.
+    // Widen like a register, clipping only to a live comparison operand.
+    limit=if (b.alias[j]&incoming.edge_mask)!=0: incoming.edge_hi else: -1
+    a.hi[i]=if incoming.backedge: _widen(b.hi[j],limit,slot,growth,incoming.edge_fixed) else: b.hi[j]
     changed=true
   if peers==0&&(a.known&bit)==0: a.valid&=~bit
  changed

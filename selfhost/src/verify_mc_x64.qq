@@ -4,6 +4,7 @@ import verify_mc_a64: McVerifyRes
 import verify_x64_decode.*
 import verify_x64_state.*
 import verify_x64_loops.*
+import verify_x64_return: X_MIN,min_leaf,min_bound
 
 _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
 
@@ -169,6 +170,7 @@ _check_fn(
     pc=nx;continue
    if k==XK_CALL||k==XK_CALL_RIP||k==XK_CALL_IND:
     direct=k==XK_CALL
+    result_hi=-1 as int
     t=((nx as int)+imm) as uint
     if direct&&_bget(is_chk,t):
      if !st.eax_ok: return (false,"chkstk call with unknown frame size",text_off+pc)
@@ -179,6 +181,7 @@ _check_fn(
      if direct:
       if _bget(is_nr,t): break
       target=op_info[(idx_of[t] as uint) - 1]
+      if track&&(target&X_MIN)!=0: result_hi=min_bound(&st,is_pe)
       // Only the trap thunk can use this complete handler proof at a call.
       if ((target>>4) & 31)==XK_LEA_RIP&&((target>>9) & 31)==trap_reg:
        ht=_trap_target(t+(target & 15),text_sz,idx_of,op_info,op_imm)
@@ -187,6 +190,7 @@ _check_fn(
     if track {eq_kill(&st,volatile);mem_kill_mask(&st,volatile);mem_invalidate_below(&st,st.sp)}
     st.eax_ok=false;st.divisors&=cs_mask;st.aliases&=cs_mask
     st.alias_unknown&=cs_mask;st.range_floor_valid&=cs_mask;st.range_valid&=cs_mask
+    if result_hi>=0: range_set(&st,0,result_hi)
     pc=nx;continue
    if k==XK_JMP:
     t=((nx as int)+imm) as uint
@@ -215,7 +219,11 @@ _check_fn(
      return (false,"unbalanced frame at indirect jmp",text_off+pc)
     break
    if (wm & (1 <<4))!=0: return (false,"untracked RSP modification",text_off+pc)
-   if track: transfer(&st,meta,k,reg,wm,mb,imm,mem_indexed)
+   if track:
+    transfer(&st,meta,k,reg,wm,mb,imm,mem_indexed)
+    if meta.mem_value_kind==3&&((mb==5&&st.bp_ok)||(mb==4&&!st.did_and)):
+     peer=reload_peer(ix,op_info,op_imm,op_meta)
+     if peer<16: eq_copy(&st,meta.mem_value_reg as uint,peer)
    alias_ok=false;alias_unknown=false;alias_value=0 as int
    if ak!=0:
     if ab==4&&!st.did_and {alias_ok=true;alias_value=st.sp}
@@ -330,10 +338,11 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
   if is_pe&&is_chkstk_fn(p,text_off,f,text_sz): _bset(&is_chk,f)
   elif !_bget(&is_nr,f)&&is_noreturn_fn(f,text_sz,&idx_of,&op_info,&op_imm,&is_fn,&vgen,(ng+fi) as word,&nq):
    _bset(&is_nr,f)
- for fi..fn_list.len:
-  ix=(idx_of[fn_list[fi]] as uint)-1
-  op_info[ix]|=X_TARGET|X_MULTI
+ for f in fn_list: op_info[(idx_of[f] as uint)-1]|=X_TARGET|X_MULTI
  text=data[text_off..text_off+text_sz]
+ for fi..fn_list.len:
+  pc=fn_list[fi];ix=(idx_of[pc] as uint)-1
+  if min_leaf(text,pc,ix,is_pe,&op_info,&op_imm,&op_meta): op_info[ix]|=X_MIN
  for pc in muls: mark_remainder(text,pc,(idx_of[pc] as uint)-1,&op_info,&op_imm,&op_meta)
  mark_decimal_loops(&brs,&idx_of,&op_info,&op_imm,&op_meta)
  join_idx=vec.zeros<word>(insns);joins=vec.with_cap<XJoin>(64)

@@ -1,6 +1,25 @@
 import verify_x64_decode: XV_LEA64,XMeta
-import verify_x64_loops: apply_branch,X_TARGET
-import verify_x64_state: XSt,eq_copy,range_exact,range_set
+import verify_x64_loops: apply_branch,visit,X_TARGET
+import verify_x64_state: XJoin,XSt,eq_copy,mem_load,mem_store,range_exact,range_set
+
+test "x64 loop joins widen a growing spill without borrowing an unrelated comparison":
+ for checked in [true,false]:
+  slots=vec.zeros<word>(1)
+  joins=vec.with_cap<XJoin>(1)
+  for n in [3,6,8,5]:
+   st=XSt{backedge=n!=3,edge_mask=if checked: 1 else: 2,edge_hi=11}
+   range_set(&st,0,n as int)
+   mem_store(&st,-48,0,0)
+   changed=visit(&st,1,0,&slots,&joins)
+   if n==5 {assert(changed==0);continue}
+   assert(changed==1)
+   mem_load(&st,-48,10)
+   hi=if n!=8: n as int elif checked: 11 else: 15
+   assert((st.range_valid&(1<<10))!=0&&st.range_hi[10]==hi&&st.mem.exact==0)
+  absent=XSt{backedge=true}
+  assert(visit(&absent,1,0,&slots,&joins)==1)
+  mem_load(&absent,-48,10)
+  assert(absent.range_valid==0)
 
 test "x64 biased comparisons refine only an uninterrupted full width copy":
  ops=vec.zeros<uint>(3)
