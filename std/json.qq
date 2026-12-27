@@ -266,15 +266,26 @@ obj_get_str(json,key str) ?str.Buf uses alloc:
 /// (`key` is unquoted raw interior, `val` is raw JSON slice).
 struct ObjIter: _src str,_pos,_ks,_ke,_vs,_ve uint,_special,_done,_err bool
 ObjIter._fail() bool {_done=true;_err=true;false}
+const _ITER_WS_BITS u64=(1<<'\t')|(1<<'\n')|(1<<'\r')|(1<<' ')
+
 /// Creates a pull iterator over a top-level JSON object. Check `.ok()` after exhaustion for syntax validity.
 obj_iter(s str) ObjIter:
- p=0;n=s.len
- trust:
-  ptr=s.ptr as const *byte
-  if p<n&&ptr[p]<=0x20: p=_ws(s,p)
-  if p>=n||ptr[p]!='{': return ObjIter{_src=s _done=true _err=true}
-  p++;if p<n&&ptr[p]<=0x20: p=_ws(s,p)
-  if p<n&&ptr[p]=='}' {p++;if p<n&&ptr[p]<=0x20 {p=_ws(s,p)};return ObjIter{_src=s _pos=p _done=true _err=p!=n}}
+ p=0;n=s.len;c=if n>0: s[0] else: 255
+ while c<=0x20&&(_ITER_WS_BITS & ((1 as u64)<<c))!=0:
+  p++
+  if p>=n: break
+  c=s[p]
+ if c!='{': return ObjIter{_src=s _done=true _err=true}
+ p++
+ if p<n:
+  c=s[p]
+  while c<=0x20&&(_ITER_WS_BITS & ((1 as u64)<<c))!=0:
+   p++
+   if p>=n: break
+   c=s[p]
+  if c=='}':
+   p++;if p<n&&s[p]<=0x20: p=_ws(s,p)
+   return ObjIter{_src=s _pos=p _done=true _err=p!=n}
  ObjIter{_src=s _pos=p}
 /// Returns `true` if no syntax error has been encountered by this iterator.
 ObjIter.ok() bool: !_err
@@ -381,13 +392,22 @@ struct ArrIter: _src str,_pos uint,_done,_err bool
 ArrIter._fail() ?str {_done=true;_err=true;none}
 /// Creates a pull iterator over a top-level JSON array. Check `.ok()` after exhaustion for syntax validity.
 arr_iter(s str) ArrIter:
- p=0;n=s.len
- trust:
-  ptr=s.ptr as const *byte
-  if p<n&&ptr[p]<=0x20: p=_ws(s,p)
-  if p>=n||ptr[p]!='[': return ArrIter{_src=s _done=true _err=true}
-  p++;if p<n&&ptr[p]<=0x20: p=_ws(s,p)
-  if p<n&&ptr[p]==']' {p++;if p<n&&ptr[p]<=0x20 {p=_ws(s,p)};return ArrIter{_src=s _pos=p _done=true _err=p!=n}}
+ p=0;n=s.len;c=if n>0: s[0] else: 255
+ while c<=0x20&&(_ITER_WS_BITS & ((1 as u64)<<c))!=0:
+  p++
+  if p>=n: break
+  c=s[p]
+ if c!='[': return ArrIter{_src=s _done=true _err=true}
+ p++
+ if p<n:
+  c=s[p]
+  while c<=0x20&&(_ITER_WS_BITS & ((1 as u64)<<c))!=0:
+   p++
+   if p>=n: break
+   c=s[p]
+  if c==']':
+   p++;if p<n&&s[p]<=0x20: p=_ws(s,p)
+   return ArrIter{_src=s _pos=p _done=true _err=p!=n}
  ArrIter{_src=s _pos=p}
 /// Returns `true` if no syntax error has been encountered by this iterator.
 ArrIter.ok() bool: !_err
