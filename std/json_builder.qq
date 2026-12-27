@@ -1,12 +1,12 @@
 /// Reusable JSON object and array writers with typed members and no per-item flag.
-import std/_bit_repr: bitcast, r_u64_le
+import std/_bit_repr: bitcast,r_u64_le
 import std/json_ext as jx
 import std/str
 import std/unicode
 
-const _SWAR_HIGH = 0x8080_8080_8080_8080
+const _SWAR_HIGH=0x8080_8080_8080_8080
 
-pkg simple_escape(c byte) byte: match c { '"'|'\\'|'/': c, 'n': 10, 'r': 13, 't': 9, 'b': 8, 'f': 12, _: 0 }
+pkg simple_escape(c byte) byte: match c {'"'|'\\'|'/': c,'n': 10,'r': 13,'t': 9,'b': 8,'f': 12,_: 0}
 pkg surrogate_pair(ptr const *byte,n,p,hi uint) ?uint uses mem:
  if hi>=0xdc00||n-p<10||ptr[p+4]!='\\'||ptr[p+5]!='u': return none
  lo=jx.hex4(ptr,n,p+6)?
@@ -14,8 +14,8 @@ pkg surrogate_pair(ptr const *byte,n,p,hi uint) ?uint uses mem:
  0x10000+((hi-0xd800)<<10)+(lo-0xdc00)
 pkg escape(ptr const *byte,n,p uint) ?uint uses mem:
  if p>=n: return none
- c=ptr[p]; p++
- if c!='u' { d=simple_escape(c); if d==0: return none; return d as uint }
+ c=ptr[p];p++
+ if c!='u' {d=simple_escape(c);if d==0: return none;return d as uint}
  hi=jx.hex4(ptr,n,p)?
  if hi-0xd800>=0x800: return hi
  surrogate_pair(ptr,n,p,hi)
@@ -23,145 +23,145 @@ pkg esc_len(c byte,cp uint) uint: if c!='u': 2 elif cp<0x10000: 6 else: 12
 pkg scan_inner(ptr const *byte,n,p uint,wide bool) uint uses mem:
  mask=if wide: 0 else: _SWAR_HIGH
  while n-p>=8:
-  w=r_u64_le(ptr,p); m=jx.str_marks(w)|(w&mask)
+  w=r_u64_le(ptr,p);m=jx.str_marks(w)|(w&mask)
   if m!=0: return p+(ctz(m)>>3)
   p+=8
- while p<n { c=ptr[p]; if c=='"'||c=='\\'||c<0x20||(!wide&&c>=0x80): break; p++ }
+ while p<n {c=ptr[p];if c=='"'||c=='\\'||c<0x20||(!wide&&c>=0x80): break;p++}
  p
 pkg unescape_inner(src str,p0 uint,quoted bool,out *str.Buf) uint uses alloc:
- out_saved=out.len; p=p0; n=src.len; run=p; has_hi=false
+ out_saved=out.len;p=p0;n=src.len;run=p;has_hi=false
  trust:
   ptr=src.ptr as const *byte
   while p<n:
    if ptr[p]!='\\': p=scan_inner(ptr,n,p,has_hi)
    if p>=n: break
    c=ptr[p]
-   if c<0x20 { out.truncate(out_saved); return 0 }
-   if c>=0x80 { has_hi=true; p++; continue }
-   if p>run { chunk=src[run..p]; if has_hi&&!str.is_utf8(chunk) { out.truncate(out_saved); return 0 }; out.push(chunk) }
-   if c=='"' { if quoted { return p+1 }; out.truncate(out_saved); return 0 }
-   cp=escape(ptr,n,p+1) else { out.truncate(out_saved); return 0 }
-   if cp<128: out.push_byte(cp as byte) else: unicode.push(out,cp) !_: { out.truncate(out_saved); return 0 }
-   p+=esc_len(ptr[p+1],cp); run=p; has_hi=false
+   if c<0x20 {out.truncate(out_saved);return 0}
+   if c>=0x80 {has_hi=true;p++;continue}
+   if p>run {chunk=src[run..p];if has_hi&&!str.is_utf8(chunk) {out.truncate(out_saved);return 0};out.push(chunk)}
+   if c=='"' {if quoted {return p+1};out.truncate(out_saved);return 0}
+   cp=escape(ptr,n,p+1) else {out.truncate(out_saved);return 0}
+   if cp<128: out.push_byte(cp as byte) else: unicode.push(out,cp) !_: {out.truncate(out_saved);return 0}
+   p+=esc_len(ptr[p+1],cp);run=p;has_hi=false
  if !quoted:
-  if n>run { chunk=src[run..n]; if has_hi&&!str.is_utf8(chunk) { out.truncate(out_saved); return 0 }; out.push(chunk) }
+  if n>run {chunk=src[run..n];if has_hi&&!str.is_utf8(chunk) {out.truncate(out_saved);return 0};out.push(chunk)}
   return n+1
- out.truncate(out_saved); 0
+ out.truncate(out_saved);0
 
 /// Incrementally encoded JSON object. The writer owns its storage.
-struct Obj: buf str.Buf, first bool, done bool
+struct Obj: buf str.Buf,first bool,done bool
 
 /// Creates an object writer with an optional initial capacity.
-new(cap uint = 128) Obj uses alloc:
- b = str.buf_with_cap(cap); b.push_byte('{'); Obj{buf=b first=true done=false}
+new(cap uint=128) Obj uses alloc:
+ b=str.buf_with_cap(cap);b.push_byte('{');Obj{buf=b first=true done=false}
 
 Obj._key(k str) bool uses alloc:
  if done: return false
  if !first: buf.push_byte(',')
- jx.push_str(&buf,k); buf.push_byte(':'); first=false; true
+ jx.push_str(&buf,k);buf.push_byte(':');first=false;true
 
 /// Adds a string member, escaping the key and value per RFC 8259.
 Obj.add_str(k,v str) uses alloc:
  if done: return
- jx.push_kv_str(&buf,first,k,v); first=false
+ jx.push_kv_str(&buf,first,k,v);first=false
 /// Adds an unsigned integer member.
-Obj.add_u64(k str,v uint) uses alloc { if _key(k): buf.push_u64(v) }
+Obj.add_u64(k str,v uint) uses alloc {if _key(k): buf.push_u64(v)}
 /// Adds a signed integer member.
-Obj.add_i64(k str,v int) uses alloc { if _key(k): buf.push_i64(v) }
+Obj.add_i64(k str,v int) uses alloc {if _key(k): buf.push_i64(v)}
 /// Adds a boolean member.
-Obj.add_bool(k str,v bool) uses alloc { if _key(k): buf.push(if v: "true" else: "false") }
+Obj.add_bool(k str,v bool) uses alloc {if _key(k): buf.push(if v: "true" else: "false")}
 /// Adds a finite floating-point member. Returns false for NaN and infinity.
 Obj.add_f64(k str,v f64) bool uses alloc:
  if ((bitcast<f64,uint>(v)>>52)&2047)==2047: return false
  if !_key(k): return false
  jx.write_f64(&buf,v)
 /// Adds a JSON null member.
-Obj.add_null(k str) uses alloc { if _key(k): buf.push("null") }
+Obj.add_null(k str) uses alloc {if _key(k): buf.push("null")}
 /// Adds a pre-encoded JSON member value without validation.
-Obj.add_raw(k,raw str) uses alloc { if _key(k): buf.push(raw) }
+Obj.add_raw(k,raw str) uses alloc {if _key(k): buf.push(raw)}
 
 /// Resets the writer to an empty object while retaining its capacity.
-Obj.reset() uses alloc { buf.clear(); buf.push_byte('{'); first=true; done=false }
+Obj.reset() uses alloc {buf.clear();buf.push_byte('{');first=true;done=false}
 /// Closes the writer and releases its storage.
-Obj.close() uses alloc { buf.close(); first=true; done=true }
+Obj.close() uses alloc {buf.close();first=true;done=true}
 /// Appends the closing brace once and returns a borrowed complete JSON view.
 /// Call `reset` before adding more members after `finish`.
 Obj.finish() str uses alloc:
- if !done { buf.push_byte('}'); done=true }
+ if !done {buf.push_byte('}');done=true}
  buf.as_str()
 /// Returns an owned buffer in O(1) without copying and empties this writer (call `reset` to reuse).
 /// The returned buffer remains valid after this writer is dropped.
 Obj.into_buf() str.Buf uses alloc:
- if !done { buf.push_byte('}'); done=true }
- first=true; buf.take()
+ if !done {buf.push_byte('}');done=true}
+ first=true;buf.take()
 
 /// Incrementally encoded JSON array. The writer owns its storage.
-struct Arr: buf str.Buf, first bool, done bool
+struct Arr: buf str.Buf,first bool,done bool
 
 /// Creates an array writer with an optional initial capacity.
-array(cap uint = 128) Arr uses alloc:
- b = str.buf_with_cap(cap); b.push_byte('['); Arr{buf=b first=true done=false}
+array(cap uint=128) Arr uses alloc:
+ b=str.buf_with_cap(cap);b.push_byte('[');Arr{buf=b first=true done=false}
 
 Arr._sep() bool uses alloc:
  if done: return false
  if !first: buf.push_byte(',')
- first=false; true
+ first=false;true
 
 /// Appends a string element, escaping it per RFC 8259.
-Arr.add_str(v str) uses alloc { if _sep(): jx.push_str(&buf,v) }
+Arr.add_str(v str) uses alloc {if _sep(): jx.push_str(&buf,v)}
 /// Appends an unsigned integer element.
-Arr.add_u64(v uint) uses alloc { if _sep(): buf.push_u64(v) }
+Arr.add_u64(v uint) uses alloc {if _sep(): buf.push_u64(v)}
 /// Appends a signed integer element.
-Arr.add_i64(v int) uses alloc { if _sep(): buf.push_i64(v) }
+Arr.add_i64(v int) uses alloc {if _sep(): buf.push_i64(v)}
 /// Appends a boolean element.
-Arr.add_bool(v bool) uses alloc { if _sep(): buf.push(if v: "true" else: "false") }
+Arr.add_bool(v bool) uses alloc {if _sep(): buf.push(if v: "true" else: "false")}
 /// Appends a finite floating-point element. Returns false for NaN and infinity.
 Arr.add_f64(v f64) bool uses alloc:
  if ((bitcast<f64,uint>(v)>>52)&2047)==2047: return false
  if !_sep(): return false
  jx.write_f64(&buf,v)
 /// Appends a JSON null element.
-Arr.add_null() uses alloc { if _sep(): buf.push("null") }
+Arr.add_null() uses alloc {if _sep(): buf.push("null")}
 /// Appends a pre-encoded JSON element without validation.
-Arr.add_raw(raw str) uses alloc { if _sep(): buf.push(raw) }
+Arr.add_raw(raw str) uses alloc {if _sep(): buf.push(raw)}
 
 /// Resets the writer to an empty array while retaining its capacity.
-Arr.reset() uses alloc { buf.clear(); buf.push_byte('['); first=true; done=false }
+Arr.reset() uses alloc {buf.clear();buf.push_byte('[');first=true;done=false}
 /// Closes the writer and releases its storage.
-Arr.close() uses alloc { buf.close(); first=true; done=true }
+Arr.close() uses alloc {buf.close();first=true;done=true}
 /// Appends the closing bracket once and returns a borrowed complete JSON view.
 /// Call `reset` before adding more elements after `finish`.
 Arr.finish() str uses alloc:
- if !done { buf.push_byte(']'); done=true }
+ if !done {buf.push_byte(']');done=true}
  buf.as_str()
 /// Returns an owned buffer in O(1) without copying and empties this writer (call `reset` to reuse).
 /// The returned buffer remains valid after this writer is dropped.
 Arr.into_buf() str.Buf uses alloc:
- if !done { buf.push_byte(']'); done=true }
- first=true; buf.take()
+ if !done {buf.push_byte(']');done=true}
+ first=true;buf.take()
 
 _make_json() str.Buf uses alloc:
- o=new(0); o.add_str("name","qq"); o.add_null("missing"); o.add_raw("items","[1,2]"); o.into_buf()
+ o=new(0);o.add_str("name","qq");o.add_null("missing");o.add_raw("items","[1,2]");o.into_buf()
 
 test "json object writer composes and reuses storage":
  o=new(32)
- o.add_str("s","a\"b"); o.add_u64("u",7); o.add_i64("i",-3); o.add_bool("ok",true)
+ o.add_str("s","a\"b");o.add_u64("u",7);o.add_i64("i",-3);o.add_bool("ok",true)
  assert(o.add_f64("f",1.25)&&o.finish()=="{\"s\":\"a\\\"b\",\"u\":7,\"i\":-3,\"ok\":true,\"f\":1.25}")
  assert(o.finish()=="{\"s\":\"a\\\"b\",\"u\":7,\"i\":-3,\"ok\":true,\"f\":1.25}")
- o.reset(); o.add_null("n"); o.add_raw("a","[1,2]"); assert(o.finish()=="{\"n\":null,\"a\":[1,2]}"); o.close()
- z=new(0); assert(!z.add_f64("bad",bitcast<uint,f64>(0x7ff0_0000_0000_0000))&&z.finish()=="{}"); z.close()
- b=_make_json(); assert(b.as_str()=="{\"name\":\"qq\",\"missing\":null,\"items\":[1,2]}"); b.close()
- o2=new(32); o2.add_str("k","v"); p0=o2.buf.ptr as uint; b2=o2.into_buf()
+ o.reset();o.add_null("n");o.add_raw("a","[1,2]");assert(o.finish()=="{\"n\":null,\"a\":[1,2]}");o.close()
+ z=new(0);assert(!z.add_f64("bad",bitcast<uint,f64>(0x7ff0_0000_0000_0000))&&z.finish()=="{}");z.close()
+ b=_make_json();assert(b.as_str()=="{\"name\":\"qq\",\"missing\":null,\"items\":[1,2]}");b.close()
+ o2=new(32);o2.add_str("k","v");p0=o2.buf.ptr as uint;b2=o2.into_buf()
  assert((b2.ptr as uint)==p0&&b2.as_str()=="{\"k\":\"v\"}"&&o2.buf.len==0)
- o2.reset(); o2.add_u64("n",1); assert(o2.finish()=="{\"n\":1}")
+ o2.reset();o2.add_u64("n",1);assert(o2.finish()=="{\"n\":1}")
 
 test "json array writer composes and transfers storage":
  a=array(32)
- a.add_str("a\"b"); a.add_u64(7); a.add_i64(-3); a.add_bool(true)
+ a.add_str("a\"b");a.add_u64(7);a.add_i64(-3);a.add_bool(true)
  assert(a.add_f64(1.25)&&a.finish()=="[\"a\\\"b\",7,-3,true,1.25]")
  assert(a.finish()=="[\"a\\\"b\",7,-3,true,1.25]")
- a.reset(); a.add_null(); a.add_raw("{\"k\":1}"); assert(a.finish()=="[null,{\"k\":1}]"); a.close()
- z=array(0); assert(!z.add_f64(bitcast<uint,f64>(0x7ff0_0000_0000_0000))&&z.finish()=="[]"); z.close()
- a2=array(32); a2.add_u64(1); a2.add_u64(2); p0=a2.buf.ptr as uint; b2=a2.into_buf()
+ a.reset();a.add_null();a.add_raw("{\"k\":1}");assert(a.finish()=="[null,{\"k\":1}]");a.close()
+ z=array(0);assert(!z.add_f64(bitcast<uint,f64>(0x7ff0_0000_0000_0000))&&z.finish()=="[]");z.close()
+ a2=array(32);a2.add_u64(1);a2.add_u64(2);p0=a2.buf.ptr as uint;b2=a2.into_buf()
  assert((b2.ptr as uint)==p0&&b2.as_str()=="[1,2]"&&a2.buf.len==0)
- a2.reset(); a2.add_bool(false); assert(a2.finish()=="[false]")
+ a2.reset();a2.add_bool(false);assert(a2.finish()=="[false]")
