@@ -429,6 +429,9 @@ pub(super) fn check_alias(
         .then_some((eid, sum));
     let checks = Checks { dynamic, overlap_copy, guarded, writes, returns, read, read_fields };
     if !conflicts(c, cfg, st, facts, &vals, checks) { return false; }
+    if read_fields.is_some() && total == 2 && reservation::completed_scalar(c, cfg, st, facts, eid) {
+        return false;
+    }
     if contract && !st.saturated && total == 2 && table::inline_projection(c, facts, eid, cs, &vals) {
         return false;
     }

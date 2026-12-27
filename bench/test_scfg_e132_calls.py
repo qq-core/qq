@@ -143,6 +143,12 @@ f(s str):
 
 
 def reservations():
+    if __package__:
+        from .test_scfg_e132_reservations import argument_evaluations
+    else:
+        from test_scfg_e132_reservations import argument_evaluations
+    yield from argument_evaluations()
+
     record = """struct Row: n uint
 struct Pair: a,b Row
 store(dst *Row,src const *Row): dst.n=src.n

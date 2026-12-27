@@ -1,6 +1,9 @@
 /// Check that a nested scalar write finishes before the outer call uses the same slot.
-import scfg_ops;import scfg_split;import safety_util
+import scfg_read;import scfg_ops;import scfg_split;import safety_util
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
+
+_scalar_body(f FnInfo) bool:
+ !f.has_trust&&!f.has_arena_trust&&!f.fallible&&(f.decl_eff|f.inf_eff)==0&&f.req_n==0&&f.ens_n==0&&f.body_n!=0
 
 _reservation_call(sm *Sema,sum const *ScfgSum,id,count uint) bool:
  e=sm.ctx.exprs[id]
@@ -9,8 +12,7 @@ _reservation_call(sm *Sema,sum const *ScfgSum,id,count uint) bool:
  cs=call_summary(sm,sum,id)
  if !scfg_split.split_contract(sm,sum,ce,cs)||cs.ret_all||cs.glob_all||cs.is_arena: return false
  f=sm.fns[ce.r1]
- if f.recv!=NO||f.par_n!=count||f.fallible||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
- if f.has_trust||f.has_arena_trust||(f.decl_eff|f.inf_eff)!=0: return false
+ if f.recv!=NO||f.par_n!=count||!_scalar_body(f): return false
  for i..count:
   p=sm.fparams[f.par_s+i];a=sm.ctx.cargs[e.d+i].val
   if p.has_def||p.use_fields||safety_util.arg_to_param(sm,id,i)!=i||sm.einfo[a].ty!=p.ty: return false
@@ -34,3 +36,79 @@ pkg stable_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  for d in st.deps: if d.place==key: return false
  if key_root_kind(key)==SC_ROOT_PARAM&&!scfg_ops.incoming_parameter(sm,cfg,st,first,key): return false
  _reservation_call(sm,sum,call,2)&&_reservation_call(sm,sum,id,1)
+
+// A stable incoming pointer is evaluated first. The method returns
+// a scalar before the outer call starts, so no second loan survives.
+pkg completed_scalar(sm *Sema,cfg const *Scfg,st const *ScfgState,ex Expr) bool:
+ fn_id=sm.einfo[ex.a].r1
+ if fn_id>=sm.fns.len||ex.ival!=2: return false
+ f=sm.fns[fn_id]
+ if f.par_n!=2||f.recv!=NO||!_scalar_body(f)||(!is_scalar_ty(sm,f.ret)&&f.ret!=T_VOID): return false
+ for i..2:
+  a=sm.ctx.cargs[ex.d+i];p=sm.fparams[f.par_s+i]
+  if p.has_def||p.use_fields||a.has_name||a.val>=sm.einfo.len||p.ty!=sm.einfo[a.val].ty: return false
+ first=sm.ctx.cargs[ex.d].val;id=sm.ctx.cargs[ex.d+1].val
+ ty=sm.einfo[first].ty
+ if !sm.is_ptr(ty)||sm.tys[ty].flag||sm.tys[sm.tys[ty].a].kind!=K_STRUCT||!is_scalar_ty(sm,sm.einfo[id].ty):
+  return false
+ a=sm.einfo[first];if a.rk!=RK_LOCAL: return false
+ key=local_root_key(sm,cfg.fn_id,a.r1)
+ if !scfg_ops.incoming_parameter(sm,cfg,st,first,key): return false
+ for x in st.deps {if key_root_only(x.place)==key&&dep_physical(x): return false}
+ call=sm.ctx.exprs[id]
+ if call.kind!=EK_CALL||call.a>=sm.einfo.len: return false
+ ce=sm.ctx.exprs[call.a]
+ if ce.kind!=EK_FIELD||ce.a>=sm.einfo.len||sm.ctx.exprs[ce.a].kind!=EK_IDENT: return false
+ r=sm.einfo[ce.a]
+ if r.ty!=ty||r.rk!=RK_LOCAL||r.r1!=a.r1: return false
+ budget=256
+ _scalar_method(sm,id,0,&budget)
+
+// Check the body, including implicit helpers. Summary bits alone can
+// miss a deferred action, an indirect store or a write through a view.
+_scalar_method(sm *Sema,id,d uint,budget *uint) bool:
+ call=sm.ctx.exprs[id];ce=sm.einfo[call.a]
+ if d>12||ce.rk!=RK_METHOD||ce.r1>=sm.fns.len: return false
+ f=sm.fns[ce.r1]
+ if f.recv>=sm.structs.len||is_close_fn(f)||!_scalar_body(f): return false
+ if f.par_n!=call.ival||f.par_n>=63||!is_scalar_ty(sm,f.ret): return false
+ for i..f.par_n:
+  p=sm.fparams[f.par_s+i];a=sm.ctx.cargs[call.d+i].val
+  if p.has_def||!is_scalar_ty(sm,p.ty)||!scfg_read.read_expr(sm,a,d,budget,true): return false
+ _scalar_effects(sm,f.body_s,f.body_n,d+1,budget)
+
+_scalar_effects(sm *Sema,s,n,d uint,budget *uint) bool:
+ if d>12||n>*budget: return false
+ *budget-=n;ctx=sm.ctx
+ for i..n:
+  st=ctx.stmts[ctx.ids[s+i]];id=st.a
+  if st.kind==SK_IF:
+   b=ctx.ifs[id]
+   if b.has_bind||!scfg_read.read_expr(sm,b.cond,d,budget,true): return false
+   if !_scalar_effects(sm,b.th_s,b.th_n,d+1,budget)||!_scalar_effects(sm,b.eb_s,b.eb_n,d+1,budget): return false
+   for j..b.el_n:
+    arm=ctx.elifs[b.el_s+j]
+    if arm.has_bind||!scfg_read.read_expr(sm,arm.cond,d,budget,true): return false
+    if !_scalar_effects(sm,arm.b_s,arm.b_n,d+1,budget): return false
+   continue
+  if st.kind in SK_ASSIGN,SK_INCDEC:
+   lhs=ctx.exprs[id];info=sm.einfo[id]
+   if lhs.kind==EK_INDEX:
+    if ctx.exprs[lhs.a].kind!=EK_IDENT||sm.einfo[lhs.a].rk!=RK_SELF_FIELD||!is_scalar_ty(sm,info.ty): return false
+    ty=sm.einfo[lhs.a].ty
+    if sm.tys[ty].kind!=K_STRUCT||sm.vec_buf_elem(ty)!=info.ty||!scfg_read.read_expr(sm,lhs.b,d,budget,true):
+     return false
+   elif lhs.kind!=EK_IDENT||(info.rk!=RK_LOCAL&&!(info.rk==RK_SELF_FIELD&&is_scalar_ty(sm,info.ty))): return false
+   if st.kind==SK_INCDEC:
+    if !is_scalar_ty(sm,info.ty): return false
+    continue
+   id=st.c;ty=sm.einfo[id].ty
+   if is_move_ty(sm,ty)||is_owns_ty(sm,ty): return false
+   if ctx.exprs[id].kind==EK_ADDROF: id=ctx.exprs[id].a
+  elif !(st.kind in SK_RETURN,SK_EXPR): return false
+  if id>=ctx.exprs.len: return false
+  e=ctx.exprs[id]
+  if e.kind==EK_CALL&&ctx.exprs[e.a].kind==EK_IDENT&&sm.einfo[e.a].rk==RK_METHOD:
+   if !_scalar_method(sm,id,d+1,budget): return false
+  elif !scfg_read.read_expr(sm,id,d,budget,true): return false
+ true

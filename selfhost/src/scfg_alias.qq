@@ -379,6 +379,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  if contract&&!st.saturated&&!returns&&!cs.glob_all&&!cs.is_arena&&op.place==NO&&!impl_self&&cei.rk==RK_FN:
   if (cs.close_p|cs.reset_p|cs.invoke_p|cs.glob_mut|cs.must_close|cs.close_borrow)==0: fields_call=eid
  if !_has_conflict(sm,cfg,st,dynamic,overlap_copy,guarded,writes,returns,read,fields_call,sum,&vals): return false
+ if fields_call!=NO&&total==2&&scfg_reservation.completed_scalar(sm,cfg,st,ex): return false
  if contract&&!st.saturated&&total==2&&vals.len>1:
   l=vals[0];r=vals[vals.len-1];exact=l.group==0&&r.group==1;dst=if l.write: 0 else: 1
   for v in vals {x=if v.group==0: l else: r;if v.key!=x.key||v.expr!=x.expr||v.write&&v.group!=dst: exact=false}
