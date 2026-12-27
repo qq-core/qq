@@ -349,7 +349,9 @@ _anchor_owner(sm *Sema, cfg const *Scfg, st *ScfgState, base, dk, sk uint, span 
 _named_vector_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,src,base uint) bool uses alloc:
  if st.saturated||op.flags!=0||base>=sm.einfo.len||st.current_op>=cfg.ops.len: return false
  next=cfg.ops[st.current_op]
- if next.block!=op.block||next.kind!=SC_ASSIGN||next.subkind!=1||next.flags!=0: return false
+ assigned=next.kind==SC_ASSIGN&&next.subkind==AO_SET
+ declared=next.kind==SC_COPY&&next.subkind==0&&next.place==NO&&sm.einfo[op.origin_expr].ty==T_STR
+ if next.block!=op.block||!(assigned||declared)||next.flags!=0: return false
  if next.src!=op.dst||next.origin_expr!=op.origin_expr||next.dst>=cfg.places.len: return false
  p=cfg.places[next.dst]
  if p.root_kind!=SC_ROOT_LOCAL||p.projection_n!=0: return false

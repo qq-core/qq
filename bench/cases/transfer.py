@@ -306,6 +306,32 @@ f(n uint)!three uses state:
 ]
 
 CASES += [
+    *[
+        Case("transfer_typed_vector_" + kind, "temporal", "check", "pass", f"""import std/vec
+
+expand(v *Vec<str>) uses alloc: v.reserve(4096)
+read(v *Vec<str>) bool uses alloc mem:
+ x {ty}=v[0]
+ expand(v)
+ {value}=="saved"
+
+main() uses alloc mem:
+ v=vec.new<str>()
+ v.push("saved")
+ assert(read(&v))
+""",
+             check_flags=("--safety-cfg-cutover",), selfhost_strict=True)
+        for kind, ty, value in (("copy", "str", "x"), ("optional", "?str", '(x??"")'))
+    ],
+    Case("transfer_typed_vector_retained", "temporal", "check", "err:E130", """import std/vec
+
+read(v *Vec<str>,buf bytes) uses alloc mem:
+ v.push(buf as str)
+ x str=v[0]
+ buf[0]=1
+ _=x.len
+""",
+         check_flags=("--safety-cfg-cutover",), selfhost_strict=True),
     Case("transfer_vec_owned", "temporal", "run", "pass", """struct Row: n uint
 struct Block: rows Vec<Row>
 struct Item: block Block,label Buf

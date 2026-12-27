@@ -29,7 +29,10 @@ fn named_vector_copy(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: Scf
     let Some((Expr::Index { base, .. }, _)) = c.program.arena.exprs.get(op.origin_expr as usize)
         else { return false };
     let Some(next) = cfg.ops.get(st.current_op as usize) else { return false };
-    if next.block != op.block || next.kind != SC_ASSIGN || next.subkind != 1 || next.flags != 0
+    let assigned = next.kind == SC_ASSIGN && next.subkind == 1;
+    let declared = next.kind == SC_COPY && next.subkind == 0 && next.place == SC_NO
+        && c.ty_of(ExprId(op.origin_expr)) == c.types.str_;
+    if next.block != op.block || !(assigned || declared) || next.flags != 0
         || next.src != op.dst || next.origin_expr != op.origin_expr { return false; }
     let Some(p) = cfg.places.get(next.dst as usize) else { return false };
     if p.root_kind != SC_ROOT_LOCAL || p.projection_len != 0 { return false; }
