@@ -180,10 +180,13 @@ pub(super) fn mutate_incoming_fields(c: &Checked, cfg: &Scfg, st: &mut State, op
         let exact = key != root && st.deps.iter().any(|d| d.place == key);
         // Existing selectors describe the current pointer after a replacement.
         if st.deps.iter().any(|d| d.physical() && (d.place == key || (!exact && d.place == root))) { continue; }
+        let saved = if key == except {
+            assign::field_pointer::vector_header_copies(c, cfg, st, op, expression, key, arena)
+        } else { Vec::new() };
         // Exact field keys preserve ancestor address loans. Wider loans overlap these fields.
         for i in 0..c.types.structs[sid.0 as usize].fields.len() {
             let field = compose_field(key, i as u64);
-            if field & (1 << 52) == 0 { st.inval_except(field, except, op.span, arena); }
+            if field & (1 << 52) == 0 { st.inval_preserving(field, except, u64::MAX, op.span, arena, &saved); }
         }
     }
 }

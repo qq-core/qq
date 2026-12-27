@@ -131,6 +131,10 @@ pkg mutate_incoming_fields(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, 
  if efid==NO || efid>=sm.fns.len || sm.fns[efid].recv!=sid: return
  ek=expr_place_key(sm, cfg.fn_id, re)
  exc=if ek!=NO: ek else: place_key(cfg, op.place)
+ keep_header=(!arena&&sm.fns[efid].module==sm.structs[sid].module
+  &&safety_util.std_short_name(sm.ctx,sm.fns[efid].module)=="vec"
+  &&sm.vec_buf_elem(rty)!=NO&&scfg_assign.incoming_field(sm,cfg,st,re,ek))
+ use saved=if keep_header: scfg_assign.copied_field_pointers(sm,cfg,st,ek,rty) else: vec.new<uint>()
  use rks=vec.new<uint>(); receiver_keys(sm, cfg, st, op, &rks)
  nf=sm.structs[sid].f_n; lim=nf
  for ri..rks.len:
@@ -147,7 +151,7 @@ pkg mutate_incoming_fields(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, 
   if has_sel: continue
   for fi..lim:
    fk=compose_field_key(k, fi)
-   if (fk & (1<<52))==0: st.invalidate_deps_on_except(fk, exc, op.span, arena)
+   if (fk & (1<<52))==0: st.invalidate_deps_on_except(fk,exc,op.span,arena,NO,if k==exc: &saved else: none)
 
 // Resolve the selected vector field while keeping the receiver loan.
 _vector_field(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dst uint) bool uses alloc:

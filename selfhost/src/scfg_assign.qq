@@ -1,5 +1,5 @@
 /// Physical addresses and frame-backed assignments in the Safety CFG.
-import scfg_sum_util;import safety_util;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import std/vec
+import scfg_sum_util;import scfg_alias;import scfg_ops;import safety_util;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import std/vec
 
 pkg same_site(a,b ScfgSpan) bool: a.file==b.file&&a.line==b.line&&a.col==b.col
 
@@ -50,17 +50,35 @@ _saved_pointer(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uin
  NO
 
 // Indexed stores change entries. A direct copy of the table pointer stays live.
-_indexed_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uint) uint:
- if key_root_only(target)!=((SC_ROOT_PARAM as uint)<<56)||(target & (1<<52))!=0||op.dst>=cfg.places.len: return NO
+_indexed_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uint) Vec<uint> uses alloc:
+ if key_root_only(target)!=((SC_ROOT_PARAM as uint)<<56)||(target & (1<<52))!=0||op.dst>=cfg.places.len: return vec.new<uint>()
  p=cfg.places[op.dst];start=p.projection_s
- if p.projection_n!=3||start+3>cfg.projections.len: return NO
+ if p.projection_n!=3||start+3>cfg.projections.len: return vec.new<uint>()
  field=cfg.projections[start]
- if field.kind!=SC_PROJ_FIELD||cfg.projections[start+1].kind!=SC_PROJ_INDEX: return NO
- if cfg.projections[start+2].kind!=SC_PROJ_FIELD: return NO
- if field.origin_expr>=sm.einfo.len: return NO
- ty=sm.einfo[field.origin_expr].ty
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return NO
- saved=NO
+ if field.kind!=SC_PROJ_FIELD||cfg.projections[start+1].kind!=SC_PROJ_INDEX||cfg.projections[start+2].kind!=SC_PROJ_FIELD: return vec.new<uint>()
+ if field.origin_expr>=sm.einfo.len: return vec.new<uint>()
+ _find_field_pointers(sm,cfg,st,target,sm.einfo[field.origin_expr].ty,true)
+
+_direct_field_base(sm *Sema,cfg const *Scfg,expr,key uint) uint uses alloc:
+ if expr>=sm.ctx.exprs.len||expr>=sm.einfo.len: return NO
+ e=sm.ctx.exprs[expr]
+ if e.kind!=EK_FIELD||sm.einfo[expr].rk!=RK_FIELD||scfg_alias.expr_place_key(sm,cfg.fn_id,expr)!=key: return NO
+ if e.a>=sm.ctx.exprs.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return NO
+ if scfg_alias.expr_place_key(sm,cfg.fn_id,e.a)==key_root_only(key): e.a else: NO
+
+pkg incoming_field(sm *Sema,cfg const *Scfg,st const *ScfgState,expr,key uint) bool uses alloc:
+ if key_root_kind(key)!=SC_ROOT_PARAM||key_field_tag(key)==0||key_field_tag(key)>31||(key & (1<<52))!=0: return false
+ base=_direct_field_base(sm,cfg,expr,key)
+ base!=NO&&scfg_ops.incoming_parameter(sm,cfg,st,base,key_root_only(key))
+
+// A load of a pointer has different effects from borrowing its slot or backing.
+pkg copied_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty uint) Vec<uint> uses alloc:
+ _find_field_pointers(sm,cfg,st,target,ty,false)
+
+// Indexed writes preserve each proven table-pointer copy and may follow a cast.
+_find_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty uint,indexed bool) Vec<uint> uses alloc:
+ if st.saturated||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return vec.new<uint>()
+ saved=vec.new<uint>()
  for j..st.deps.len:
   d=st.deps[j];k=d.place
   if key_root_kind(k)!=SC_ROOT_LOCAL||key_root_only(k)!=k||d.target!=target||d.kind>1: continue
@@ -71,29 +89,45 @@ _indexed_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uin
   idx=NO
   for i..cfg.ops.len:
    o=cfg.ops[i]
-   if o.kind==SC_SWAP&&(root_key(cfg,o.src)==k||root_key(cfg,o.place)==k): return NO
+   if o.kind==SC_SWAP&&(root_key(cfg,o.src)==k||root_key(cfg,o.place)==k) {idx=NO;break}
    if root_key(cfg,o.dst)!=k||cfg.places[o.dst].projection_n!=0: continue
-   if idx!=NO: return NO
+   if idx!=NO {idx=NO;break}
    idx=i
   if idx==NO||idx==0: continue
   bind=cfg.ops[idx]
   if bind.kind!=SC_ASSIGN||bind.subkind!=AO_SET: continue
-  src=bind.src;read=cfg.ops[idx-1];eid=read.origin_expr
-  if (read.kind==SC_ASSIGN&&read.subkind==0&&read.dst==src&&idx>=2
-   &&eid<sm.ctx.exprs.len&&sm.ctx.exprs[eid].kind==EK_CAST):
+  src=bind.src;read=cfg.ops[idx-1]
+  if indexed&&read.kind==SC_ASSIGN&&read.subkind==0&&read.dst==src&&idx>=2&&read.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[read.origin_expr].kind==EK_CAST:
+   eid=read.origin_expr
    if eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_PTR:
     src=read.src;read=cfg.ops[idx-2]
   if read.kind!=SC_COPY||read.dst!=src||read.span!=d.origin||place_key(cfg,read.place)!=target: continue
   if cfg.places[read.place].projection_n!=1||read.origin_expr>=sm.einfo.len||sm.einfo[read.origin_expr].ty!=ty: continue
-  if saved!=NO: return NO
-  saved=k
+  if !indexed&&((d.flags & 1)!=0||_direct_field_base(sm,cfg,read.origin_expr,target)==NO): continue
+  saved.push(k)
  saved
 
 pkg invalidate_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,target uint) uses alloc:
  if _slice_rebind(sm,cfg,st,op.dst,target): return
- saved=_saved_pointer(sm,cfg,st,op,target)
- if saved==NO: saved=_indexed_field(sm,cfg,st,op,target)
- st.invalidate_deps_on_except(target,saved,op.span,false)
+ direct=_saved_pointer(sm,cfg,st,op,target)
+ if direct!=NO:
+  st.invalidate_deps_on_except(target,direct,op.span,false)
+  return
+ use indexed=_indexed_field(sm,cfg,st,op,target)
+ if indexed.len==0:
+  use copies=_rebound_field(sm,cfg,st,op,target)
+  st.invalidate_deps_on_except(target,NO,op.span,false,NO,&copies)
+ else:
+  except=if indexed.len==1: indexed[0] else: NO
+  st.invalidate_deps_on_except(target,except,op.span,false,NO,&indexed)
+
+_rebound_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uint) Vec<uint> uses alloc:
+ if op.dst>=cfg.places.len: return vec.new<uint>()
+ p=cfg.places[op.dst]
+ if p.projection_n!=1||p.projection_s>=cfg.projections.len: return vec.new<uint>()
+ field=cfg.projections[p.projection_s]
+ if field.kind!=SC_PROJ_FIELD||!incoming_field(sm,cfg,st,field.origin_expr,target): return vec.new<uint>()
+ copied_field_pointers(sm,cfg,st,target,sm.einfo[field.origin_expr].ty)
 
 // Keep address identity separate from loans carried by the stored value.
 pkg local_address(deps const *Vec<ScfgDep>,key uint) uint:
