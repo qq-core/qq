@@ -7,6 +7,16 @@ local function clear(buf)
   vim.b[buf].qq_lsp_id = nil
 end
 
+-- Neovim 0.12 can send :saveas to clients attached to other projects.
+-- Keep clears and diagnostics for files without their own qq client.
+local function publish(err, result, ctx, ...)
+  if result and #result.diagnostics > 0 then
+    local owner = vim.b[vim.uri_to_bufnr(result.uri)].qq_lsp_id
+    if owner and owner ~= ctx.client_id then return end
+  end
+  return vim.lsp.handlers[ctx.method](err, result, ctx, ...)
+end
+
 function M.start(cmd, root)
   -- Leave user-managed clients alone, even during initialization.
   if vim.lsp.is_enabled and vim.lsp.is_enabled('qq') then return end
@@ -18,6 +28,7 @@ function M.start(cmd, root)
     cmd = { cmd, 'lsp' },
     root_dir = dir,
     cmd_cwd = dir,
+    handlers = { ['textDocument/publishDiagnostics'] = publish },
     -- Neovim 0.11 and 0.12 apply versioned edits but omit this flag.
     -- qq needs it to offer rename and quick fixes.
     capabilities = { workspace = { workspaceEdit = { documentChanges = true } } },

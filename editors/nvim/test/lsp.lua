@@ -65,6 +65,16 @@ local function test()
   local moved = attached(other)
   assert(moved.id ~= client.id and not vim.lsp.buf_is_attached(0, client.id))
   assert(vim.lsp.buf_is_attached(first, client.id), 'moving a buffer detached a sibling')
+
+  -- A second :saveas can leave a diagnostic from the first workspace after the edit is fixed.
+  vim.fn.setline(2, 'main() uint: doublz(2)')
+  save_as(other .. '/checked.qq')
+  local ns = vim.lsp.diagnostic.get_namespace(moved.id)
+  assert(vim.wait(5000, function() return #vim.diagnostic.get(0, { namespace = ns }) == 1 end))
+  vim.fn.setline(2, lines[2])
+  assert(vim.wait(5000, function() return #vim.diagnostic.get(0) == 0 end), 'stale diagnostic from another workspace')
+  vim.cmd('silent write')
+
   vim.lsp.buf_detach_client(0, moved.id)
   save_as(dir .. '/detached.qq')
   assert(not vim.b.qq_lsp_id, 'saving restarted a detached client')
