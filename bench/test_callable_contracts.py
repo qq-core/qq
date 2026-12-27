@@ -274,7 +274,7 @@ def committed_sites(compilers):
     fixture = "selfhost/tests/callable_sites.qq"
     expected = Counter([(fixture, "callable contracts keep only committed source sites")])
     for exe in compilers:
-        check_fixture(exe, exe.name, "native", False, (fixture,), expected)
+        check_fixture(exe, "native", False, (fixture,), expected)
 
 
 def doc_gates(qq, source):
