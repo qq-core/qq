@@ -187,6 +187,26 @@ main() uses mem panic alloc:
  else: assert(got==0&&a.used==used)
  a.close()
 """
+# One live prefix byte makes the write unaligned. Check the actual writer
+# with exactly enough room and with a previously allocated buffer one byte short.
+# A symbolic index checks every byte without a verification loop.
+FIXED_APPEND = """import std/bytes
+extern nondet_uint() uint uses mem
+main() uses mem panic alloc:
+ cap={cap}
+ prefix=nondet_uint() as byte
+ value=nondet_uint()
+ use w=bytes.writer_with_cap(cap)
+ w.u8(prefix)
+ original=w.buf.ptr as uint
+ w.u{bits}_le(value)
+ assert(w.len()=={width}+1&&w.buf.cap>=w.len())
+ {capacity_check}
+ contents=w.as_str()
+ assert(contents[0]==prefix)
+ i=nondet_uint()&({width}-1)
+ assert(contents[1+i]==(value>>(8*i)) as byte)
+"""
 # The host builtins are opaque to some CBMC releases. Snapshot before
 # storing to model rotation. Stage 0 also moves 24-byte arena descriptors.
 COPY = """static void *slot_move(void *dst, const void *src, size_t n) {
@@ -230,12 +250,16 @@ def check(folder, qq, flags, name, source):
     run(qq, "build", "-t", "c11", "--release", *flags, "-o", "driver.c", "main.qq")
     c = model((folder / "driver.c").read_text(encoding="utf-8"))
     (folder / "model.c").write_text(c, encoding="utf-8")
-    # Only Arena copies a 24-byte descriptor. Keep smaller slot loops bounded
-    # independently and require the unwinding assertion for every loop.
-    unwind = "26" if name == "arena" else "18"
+    # Arena and writer setup can copy 24-byte descriptors.
+    # Require the unwinding assertion for every loop.
+    unwind = ("--unwind", "26" if name == "arena" else "18")
+    append = name.startswith("append_")
+    if append:
+        unwind = ("--unwind", "10", "--unwindset", "slot_move.0:26,slot_move.1:26")
     # SAT avoids long array reasoning for symbolic permutations and heap copies.
-    solver = () if name in ("reverse", "rotate", "owner_rotate", "keys_f32", "keys_f64", "arena") else ("--z3",)
-    data = json.loads(run("cbmc", "model.c", "--unwind", unwind, "--unwinding-assertions",
+    sat = append or name in ("reverse", "rotate", "owner_rotate", "keys_f32", "keys_f64", "arena")
+    solver = () if sat else ("--z3",)
+    data = json.loads(run("cbmc", "model.c", *unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
                           "--div-by-zero-check", "--signed-overflow-check", *solver, "--json-ui"))
     results = [p for row in data for p in row.get("result", [])]
@@ -268,6 +292,14 @@ def main():
             check(folder, compiler, flags, "zero_owner", ZERO_OWNER)
             check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
             check(folder, compiler, flags, "arena", ARENA)
+            for width in (2, 4, 8):
+                bits = width * 8
+                for cap, capacity_check in (
+                    (width, "assert(w.buf.cap>cap)"),
+                    (width + 1, "assert(w.buf.cap==cap&&(w.buf.ptr as uint)==original)"),
+                ):
+                    source = FIXED_APPEND.format(width=width, bits=bits, cap=cap, capacity_check=capacity_check)
+                    check(folder, compiler, flags, f"append_u{bits}_cap{cap}", source)
 
 
 if __name__ == "__main__":
