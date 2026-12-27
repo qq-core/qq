@@ -440,45 +440,4 @@ emit_if_val(g *RGen, id, rslot, rty uint) uses alloc mem:
  if d.eb_n > 0: emit_block_val(g, d.eb_s, d.eb_n, rslot, rty) elif rslot == VAL_A0: g.a.li(A0, 0)
  for e in ends: g.a.patch_j_here(e)
 
-emit_match_val(g *RGen, scrut, a_s, a_n, rslot, rty uint) uses alloc mem:
- sty,is_pe = match_value(g,scrut)
- sc = is_scalar(g.sm, sty); sslot = alloc_tmp_ty(g, sty)
- if is_pe { rv64_expr.emit_val(g, scrut, 0); if sc { ld_sc_addr(g, A0, A0, sty); st_w_fp(g, A0, sslot) } else { fp_addr(g, T0, sslot); emit_copy(g, T0, A0, g.sm.ty_size(sty)) } }
- else { rv64_expr.emit_val(g, scrut, if sc: 0 else: sslot); if sc: st_w_fp(g, A0, sslot) }
- tagged = g.sm.tys[sty].kind == K_ENUM && g.sm.enums[g.sm.tys[sty].a].is_tagged
- ends = vec.new<uint>(); last_miss = a_n == 0
- for i..a_n:
-  ar = g.sm.ctx.arms[a_s + i]
-  if ar.p_n == 0 { if i + 1 == a_n: last_miss = true; continue }
-  hits = vec.new<uint>(); miss = NO; bind = tagged && g.sm.pinfo[ar.p_s].b_n != 0
-  for j..ar.p_n:
-   pid = ar.p_s + j; more = j + 1 < ar.p_n
-   if more && !bind { hit = _pat_branch(g, sslot, sty, pid, tagged, true); if hit != NO { hits.push(hit) }; continue }
-   miss = _pat_branch(g, sslot, sty, pid, tagged, false)
-   if bind: bind_match(g, sslot, sty, ar.p_s, pid)
-   if more { hits.push(g.a.j_fwd()); if miss != NO: g.a.patch_j_here(miss) }
-  for h in hits: g.a.patch_j_here(h)
-  mb = g.clean.len; ba = drop_plan.branch_act(g.sm, drop_plan.BR_MATCH, a_s + i); if ba != NO { set_drop_flag(g, ba, 0) }
-  if bind { bp = g.sm.pinfo[ar.p_s]; for bi..bp.b_n { pb = g.sm.pbinds[bp.b_s + bi]; if pb.var_id != NO { push_imp(g, pb.var_id, true) } } }
-  if tagged: emit_match_drops(g, a_s + i, sslot, sty, ar.p_n)
-  emit_block_val(g, ar.b_s, ar.b_n, rslot, rty, mb)
-  if i + 1 < a_n || (rslot == VAL_A0 && miss != NO): ends.push(g.a.j_fwd())
-  if miss != NO: g.a.patch_j_here(miss)
-  if i + 1 == a_n: last_miss = miss != NO
- if rslot == VAL_A0 && last_miss: g.a.li(A0, 0)
- for e in ends: g.a.patch_j_here(e)
-
-_pat_branch(g *RGen, sslot, sty, pid uint, tagged, hit bool) uint:
- pt = g.sm.ctx.pats[pid]; k = pt.kind
- if k == PK_WILD: return if hit: g.a.j_fwd() else: NO
- if k == PK_RANGE:
-  lo_u, span_u, md = pt.range_bounds(g.sm.is_signed(sty))
-  if md != 1: return if (md == 2) == hit: g.a.j_fwd() else: NO
-  ld_fp_sc(g, A0, sslot, sty); if lo_u != 0 { g.a.li(T0, lo_u); g.a.sub(A0, A0, T0) }
-  g.a.li(T0, span_u); return g.a.b_fwd(if hit: BR_GEU else: BR_LTU, T0, A0)
- ps = ""; if bk_util.pat_str(g.sm, pid, &ps): return emit_pat_str(g, sslot, ps, hit)
- want = 0
- if k == PK_INT: want = if pt.neg: 0 - pt.ival else: pt.ival
- elif k == PK_CHAR: want = pt.ival
- else { pi = g.sm.pinfo[pid]; want = pi.vid; if want == NO && !pi.is_const: return if hit: NO else: g.a.j_fwd() }
- ld_fp_sc(g, A0, sslot, if tagged: g.sm.enums[g.sm.tys[sty].a].tag_ty() else: sty); g.a.li(T0, want); g.a.b_fwd(if hit: BR_EQ else: BR_NE, A0, T0)
+emit_match_val(g *RGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem {rv_match.emit(g,scrut,a_s,a_n,rslot,rty)}
