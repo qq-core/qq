@@ -87,24 +87,16 @@ is_call_free(sm *tys.Sema, cur_fn, id uint) bool uses mem:
  if k == EK_TRUST && sm.ctx.exprs[id].b == 1 { ts = sm.ctx.stmts[sm.ctx.ids[sm.ctx.exprs[id].a]]; return ts.kind == SK_EXPR && is_call_free(sm, cur_fn, ts.a) }
  false
 
-_match_ror(sm *tys.Sema, lhs, rhs, bits uint) bk_util.OptU:
- le = sm.ctx.exprs[lhs]; re = sm.ctx.exprs[rhs]
- if le.kind != EK_BINARY || re.kind != EK_BINARY: return bk_util.OptU{}
- sr = if le.a == BO_SHR && re.a == BO_SHL: lhs elif le.a == BO_SHL && re.a == BO_SHR: rhs else: NO
- sl = if sr == lhs: rhs else: lhs; if sr == NO: return bk_util.OptU{}
- sre = sm.ctx.exprs[sr]; sle = sm.ctx.exprs[sl]
- xe = sm.ctx.exprs[sre.b]; ye = sm.ctx.exprs[sle.b]
- xei = sm.einfo[sre.b]; yei = sm.einfo[sle.b]
- if xe.kind != EK_IDENT || ye.kind != EK_IDENT || xei.rk != tys.RK_LOCAL || yei.rk != tys.RK_LOCAL || xei.r1 != yei.r1: return bk_util.OptU{}
- c1 = const_u64(sm, sre.c); c2 = const_u64(sm, sle.c)
- if !bk_util.rotation_counts(c1, c2, bits): return bk_util.OptU{}
- bk_util.OptU{ok=true v=(sre.b << 8) | c1.v}
+_match_ror(sm *tys.Sema,lhs,rhs,bits uint) (uint,uint):
+ p=bk_rotate.shifts(sm,lhs,rhs,bits) else return (NO,0)
+ r=const_u64(sm,p.right)
+ if !bk_util.rotation_counts(r,const_u64(sm,p.left),bits): return (NO,0)
+ (p.value,r.v)
 
-_try_ror(g *AGen, lhs, rhs, bits uint) bool:
- rm = _match_ror(g.sm, lhs, rhs, bits)
- if !rm.ok: return false
- lr = lhs_reg(g, rm.v >> 8)
- if bits == 32: g.a.ror32(0, lr, rm.v & 0xff) else: g.a.ror64(0, lr, rm.v & 0xff)
+_try_ror(g *AGen,lhs,rhs,bits uint) bool:
+ value,n=_match_ror(g.sm,lhs,rhs,bits);if value==NO: return false
+ lr=lhs_reg(g,value)
+ if bits==32: g.a.ror32(0,lr,n) else: g.a.ror64(0,lr,n)
  true
 
 _can_shift_rhs(g *AGen, op, rhs, cty uint) bool:
@@ -113,8 +105,8 @@ _can_shift_rhs(g *AGen, op, rhs, cty uint) bool:
  is_log = op == BO_AND || op == BO_OR || op == BO_XOR
  ra = sm.ctx.exprs[rhs].a
  if is_log && ra == BO_OR && !ct_f && (ct_a == 32 || ct_a == 64):
-  rm = _match_ror(sm, sm.ctx.exprs[rhs].b, sm.ctx.exprs[rhs].c, ct_a)
-  return rm.ok && pinned_of(g, rm.v >> 8) != 0
+  value,_=_match_ror(sm,sm.ctx.exprs[rhs].b,sm.ctx.exprs[rhs].c,ct_a)
+  return value!=NO&&pinned_of(g,value)!=0
  if (ra != BO_SHL && ra != BO_SHR) || pinned_read(g, sm.ctx.exprs[rhs].b) == 0: return false
  if ct_a != 64 && !(ct_a == 32 && !ct_f) && !(is_log && ct_a == 8 && !ct_f): return false
  c = const_u64(sm, sm.ctx.exprs[rhs].c)
@@ -126,8 +118,8 @@ _try_shift_rhs(g *AGen, op, enc, rd, lr, rhs, cty uint) bool:
  ra = sm.ctx.exprs[rhs].a; rb = sm.ctx.exprs[rhs].b; rc = sm.ctx.exprs[rhs].c
  wenc = if ct_a == 64: enc else: enc & 0x7fffffff
  if ra == BO_OR:
-  rm = _match_ror(sm, rb, rc, ct_a)
-  g.a.rrr_shift(wenc, rd, lr, pinned_of(g, rm.v >> 8), 3, rm.v & 0xff)
+  value,n=_match_ror(sm,rb,rc,ct_a)
+  g.a.rrr_shift(wenc,rd,lr,pinned_of(g,value),3,n)
  else:
   sk = if ra == BO_SHL: 0 elif ct_f: 2 else: 1
   g.a.rrr_shift(wenc, rd, lr, pinned_read(g, rb), sk, const_u64(sm, rc).v)
