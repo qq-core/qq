@@ -285,7 +285,7 @@ split_literal(s,sep str) vec.Vec<str> uses alloc: rg.split_literal(s,sep)
 /// Escapes all regex metacharacters in `s` with a leading backslash.
 escape(s str) str.Buf uses alloc: rg.escape(s)
 
-/// Zero-alloc linear-time wildcard glob (`*` matches 0+ bytes, `?` matches any 1 byte).
+/// Zero-alloc wildcard glob (`*` matches 0+ bytes, `?` matches any 1 byte).
 glob(pat,s str) bool: rg.glob(pat,s)
 
 /// Returns the first index of `b0` at or after `pos`, or `s.len` on a miss.

@@ -62,7 +62,7 @@ test "xml enforces tag matching, escape sanitization, Unicode names, and phases 
  assert(sc_ok.next()?.name == "é" && sc_ok.next()?.name == "文" && sc_ok.next()?.name == "é")
  assert(sc_ok.next()?.kind == xml.TokKind.comment && sc_ok.next()?.kind == xml.TokKind.eof)
 
-test "regex glob linear time on adversarial patterns (#47)":
+test "regex glob matches long and mixed wildcard patterns":
  use s = str.repeat("a", 40_000)
  use p1 = str.buf_from("*")
  for _..20_000: p1.push_byte('a')

@@ -45,7 +45,7 @@ _find_wild_seg(hay, seg str) ?uint:
   pos++
  none
 
-/// Zero-alloc linear-time wildcard glob (`*` matches 0+ bytes, `?` matches any 1 byte).
+/// Zero-alloc wildcard glob (`*` matches 0+ bytes, `?` matches any 1 byte).
 pkg glob(pat, s str) bool:
  pn = pat.len; sn = s.len; pi = 0; si = 0
  while pi < pn && pat[pi] != '*':

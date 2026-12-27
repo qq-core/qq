@@ -463,4 +463,5 @@ escape(s str) str.Buf uses alloc: re.escape(s)
 /// One-shot compile and match.
 is_match(pat,s str) bool!badregex uses alloc {r=compile(pat)?;r.is_match(s)}
 /// Zero-alloc wildcard glob (`*` matches 0+ bytes, `?` matches any 1 byte).
+/// Segments mixing literals and `?` can recheck overlapping text ranges.
 glob(pat,s str) bool: re.glob(pat,s)
