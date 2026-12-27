@@ -16,13 +16,14 @@ function fixture() {
     languageId: 'qq', uri: { scheme: 'file' },
     isDirty: true, save() { this.isDirty = false; return true }
   }
-  let provider, factory, launched
+  let provider, factory, tracker, launched
   const vscode = {
     workspace: { isTrusted: true, textDocuments: [doc], getWorkspaceFolder: () => folder },
     window: { activeTextEditor: { document: doc, selection: { active: 13 } } },
     debug: {
       registerDebugConfigurationProvider(_type, p) { provider = p },
       registerDebugAdapterDescriptorFactory(_type, f) { factory = f },
+      registerDebugAdapterTrackerFactory(_type, f) { tracker = f },
       startDebugging(root, configuration) { launched = { root, configuration } }
     },
     commands: { registerCommand(name, callback) { commands.set(name, callback) } },
@@ -34,7 +35,7 @@ function fixture() {
   load(id => id === 'vscode' ? vscode : require(id), module)
   const extensionPath = path.resolve('installed extension')
   module.exports.activate({ subscriptions: [], extensionPath }, () => 'custom qq')
-  return { provider, factory, vscode, commands, folder, doc, extensionPath, session: () => launched }
+  return { provider, factory, tracker, vscode, commands, folder, doc, extensionPath, session: () => launched }
 }
 
 test('F5 resolves the saved local source and separate arguments with a workspace cwd', async () => {
@@ -102,4 +103,52 @@ test('Debug Test respects a cancelled picker and asks for an exact name without 
   await run()
   assert.equal(session().configuration.test, 'a \\"quoted\\" name')
   assert.equal(session().configuration.testLine, undefined)
+})
+
+test('Debug Test keeps the starting cursor when an asynchronous save changes focus', async () => {
+  const { vscode, commands, doc, session } = fixture()
+  doc.save = async () => {
+    vscode.window.activeTextEditor = { document: {}, selection: { active: 5 } }
+    doc.isDirty = false
+    return true
+  }
+  vscode.commands.executeCommand = async () => [5, 13].map(line => ({
+    name: 'test "case ' + line + '"', range: { contains: p => p === line, start: { line } }
+  }))
+  await commands.get('qq.debugTest')()
+  assert.equal(session().configuration.testLine, 14)
+  assert.equal(session().configuration.program, doc.fileName)
+})
+
+test('a stale test location cannot select a different test after the picker opens', async () => {
+  const { vscode, commands, doc, session } = fixture()
+  const notices = []
+  doc.version = 1
+  vscode.window.showWarningMessage = message => notices.push(message)
+  vscode.commands.executeCommand = async () => [2, 6].map(line => ({
+    name: 'test "case ' + line + '"', range: { contains: () => false, start: { line } }
+  }))
+  vscode.window.showQuickPick = async items => {
+    doc.version++
+    return items[0]
+  }
+  await commands.get('qq.debugTest')()
+  assert.equal(session(), undefined)
+  assert.match(notices[0], /changed/)
+})
+
+test('only a compiler usage exit before initialization suggests checking for qq dap', () => {
+  const { vscode, tracker } = fixture()
+  const notices = []
+  vscode.window.showErrorMessage = message => notices.push(message)
+  const initialized = tracker.createDebugAdapterTracker()
+  initialized.onDidSendMessage({ type: 'response', command: 'initialize', success: false })
+  initialized.onExit(2)
+  tracker.createDebugAdapterTracker().onExit(1)
+  tracker.createDebugAdapterTracker().onExit(0)
+  assert.deepEqual(notices, [])
+  tracker.createDebugAdapterTracker().onExit(2)
+  assert.equal(notices.length, 1)
+  assert.match(notices[0], /qq help dap/)
+  assert.match(notices[0], /qq\.executablePath/)
 })

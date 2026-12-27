@@ -10,8 +10,7 @@ function launch(doc) {
   return { type: 'qq', request: 'launch', name: 'Debug ' + path.basename(doc.fileName), program: doc.fileName }
 }
 
-async function testAtCursor(doc) {
-  const cursor = vscode.window.activeTextEditor.selection.active
+async function testAtCursor(doc, cursor) {
   // The language server knows where each declaration ends, including multiline tests.
   const symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', doc.uri)
   const tests = (symbols ?? []).filter(symbol => symbol.name.startsWith('test "'))
@@ -34,12 +33,18 @@ async function testAtCursor(doc) {
 }
 
 async function start(test) {
+  const editor = vscode.window.activeTextEditor
   const doc = activeSource()
   if (!vscode.workspace.isTrusted || !doc || (doc.isDirty && !await doc.save())) return
   const config = launch(doc)
   if (test) {
-    const selection = await testAtCursor(doc)
+    const version = doc.version
+    const selection = await testAtCursor(doc, editor.selection.active)
     if (!selection) return
+    if (doc.isClosed || doc.version !== version) {
+      vscode.window.showWarningMessage('The file changed. Run qq: Debug Test again to select the test.')
+      return
+    }
     Object.assign(config, selection)
   }
   return vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(doc.uri), config)
@@ -83,6 +88,21 @@ const provider = {
 
 function activate(context, executable) {
   const factory = {
+    createDebugAdapterTracker() {
+      // An older compiler exits with a CLI usage error before it can speak DAP.
+      // A server that answered initialize already supplied its own diagnostic.
+      let answered = false
+      return {
+        onDidSendMessage(message) {
+          if (message.type === 'response' && message.command === 'initialize') answered = true
+        },
+        onExit(code) {
+          if (!answered && code === 2) {
+            vscode.window.showErrorMessage('Check qq.executablePath and run qq help dap to verify debugger support.')
+          }
+        }
+      }
+    },
     createDebugAdapterDescriptor(session) {
       if (!vscode.workspace.isTrusted) return
       const { adapter = 'auto', program } = session.configuration
@@ -97,6 +117,7 @@ function activate(context, executable) {
   context.subscriptions.push(
     vscode.debug.registerDebugConfigurationProvider('qq', provider),
     vscode.debug.registerDebugAdapterDescriptorFactory('qq', factory),
+    vscode.debug.registerDebugAdapterTrackerFactory('qq', factory),
     vscode.commands.registerCommand('qq.debugFile', () => start(false)),
     vscode.commands.registerCommand('qq.debugTest', () => start(true))
   )
