@@ -1,39 +1,85 @@
-# Native QQ profiles
+# Profile a qq program
 
-Find hot functions, stacks and instruction offsets in a release build. Capture runs locally on macOS with Python 3.9 or later, the Xcode command line tools and a self-hosted QQ compiler. Read saved captures on any host with Python.
+Where does the time go when you read eight million rows? On x86-64 or ARM64 Linux, `qq profile` builds an optimized executable, runs it once and shows where it spent CPU time.
 
-## Capture once
+## Save a run
 
-The example profiles the compiler checking its own sources. Run from the repository root.
+Try the [stack counter](../apps/stacks/) from the repository root. The input repeats one stack so the program does plenty of work and prints one row.
 
 ```sh
 out=$(mktemp -d)
-python3 -B bench/qq_profile/run.py --save "$out/qq.json" selfhost/src/main.qq check --no-cache selfhost/src/main.qq
+awk 'BEGIN { while (++i<=8000000) print "app 1" }' > "$out/input"
+src=bench/apps/stacks/stacks.qq
+qq profile --save "$out/before.json" "$src" -- "$out/input"
 ```
 
-All profiler flags precede the entry file. Remaining arguments go to the program. The default compiler is `bin/qq`. Use `--qq PATH` or `QQ_BIN` to select another compiler and `QQ_STD` for its standard library.
+Put program arguments after `--`. A program can change files even if it finishes too quickly to collect a sample. The profiler never retries it.
 
-The profiler runs the target once. The program can have side effects and still finish before the sampler attaches. A capture failure never triggers another run. The child inherits the current directory, standard input and standard error. The profiler measures the byte count and SHA-256 digest of stdout in a temporary file.
+`--save` writes the full `qq.profile.v1` capture. Add `--json` to print a ranked report. Use a new path for each capture and each folded file.
 
-`--interval-ms` defaults to 1. `--seconds` defaults to 10 and limits sampling. The target runs to completion. The native executable uses `-t native --release -O3` and contains no added counters. Profiling affects execution, so measure speed separately.
+The profiler records a byte count and SHA-256 digest for stdout. The compiler forwards stderr after the run. The built-in recorder accepts up to 16 MiB per stream.
 
 ## Inspect offline
 
 ```sh
-python3 -B bench/qq_profile/run.py --report "$out/qq.json" --top 4 --json
-python3 -B bench/qq_profile/run.py --report "$out/qq.json" --focus lex.qq --folded "$out/lexer.folded"
+qq profile --report "$out/before.json" --focus stacks.qq --top 5 --json
+qq profile --report "$out/before.json" --folded "$out/stacks.folded"
 ```
 
-Use `--json` for ranked data and `--save` for the full `qq.profile.v1` capture. Reports contain build identities and may contain local paths. Replay reads only the named capture. No recorded path is opened. `--save` and `--folded` require new files. The [QQ flame graph](../../examples/flamegraph/main.qq) reads caller-first folded stacks.
+Paste `stacks.folded` into the [flame graph](https://qq-lang.com/flame/). Each line lists callers first and ends with the sample count. Use `--focus` to export a smaller slice.
 
-## Read the numbers
+Replay reads only the named capture. It works without the program or its sources. Recorded paths can be local to the build machine. Check them before sharing the file.
 
-- Self counts a sample only at its leaf. Inclusive counts it once per distinct function on its stack, even in recursion. The denominator includes all recorded thread samples, including waits, startup, outside libraries and missing stacks. Missing frames can hide intermediate calls.
-- `--focus TEXT` selects stacks by symbol, function name or source path. Descendants show where work ends inside the selection. Shared bodies have one identity. `possible_shared_samples` counts additional ambiguous matches separately.
-- `sites` ranks exact leaf PCs. `image_offset` is a byte offset from the loaded image base. `symbol_offset` starts at the native symbol. Some rows combine several PCs. `grouped_samples` keeps the total without assigning individual weights.
-- The child reports elapsed time including startup, user and system CPU time, and peak RSS. Check `run.stdout_sha256` for equivalent output. Use `build.artifact_sha256` to identify a specific binary when inspecting offsets.
-- Sampling verifies the PID and executable name. Some captures begin before the loader exposes its image list. The report flags that case with `sample_uuid_verified=false`. Check warnings and source coverage before drawing conclusions.
+- **Self** counts samples that end in the function. **Inclusive** counts each stack containing it once, even for a recursive call.
+- `--focus TEXT` matches a function, symbol or source path. Percentages still use all samples. Descendants show where work ends inside the selection.
+- `sites` ranks leaf instructions. `image_offset` counts bytes from the image base and `symbol_offset` from the function start. Check `build.artifact_sha256` before using offsets.
+- The run includes wall time, user and system CPU time, and peak resident memory. Linux peak RSS can include pages inherited from the launcher before the program starts.
 
-The profiler compares compiler and source receipts for the native build and two generated C files. The optimized and debug C declarations must agree. Source locations indicate the captured function declaration. Optimizations can attribute inline work to its caller, combine functions or split off cold paths. Unresolved symbols retain their weight. C11 receipts can have `backend_verified=false` even with matching artifact hashes.
+The built-in sampler uses a 1 ms process CPU timer, frame pointers and DWARF line tables. It needs no external profiler. Signals can merge or reach another thread.
 
-Run the portable regression suite with `python3 -B bench/test_qq_profile.py`.
+Stacks stop at 128 frames. Some worker frames can be missing. Inlined calls can appear in their caller. Unresolved samples keep their weight.
+
+## Compare two runs
+
+Change the program or repeat the same run to see how much the samples move.
+
+```sh
+qq profile --save "$out/after.json" "$src" -- "$out/input"
+qq profile --compare "$out/before.json" "$out/after.json" --json
+```
+
+Each delta is after minus before. `delta_pp` measures the change in a function’s share of samples in percentage points. `run.max_rss_bytes.delta` is in bytes.
+
+The profiler checks the target, machine, recorder, settings and stdout length and digest. It rejects a mismatch. Check other results, such as files written, separately.
+
+One pair has `"variance": null`. Repeat the workload on ordinary release builds to measure speed. Profiling changes execution.
+
+## Count allocation requests
+
+```sh
+qq profile --allocations --save "$out/requests.json" "$src" -- "$out/input"
+qq profile --allocations --save "$out/second.json" "$src" -- "$out/input"
+qq profile --compare "$out/requests.json" "$out/second.json" --json
+```
+
+This separate build counts emitted function entries and direct allocation and reallocation requests. Inlined work counts toward the caller. Regular builds have no counters.
+
+`requested_bytes` adds each requested size. It excludes allocator overhead and internal runtime work. Peak RSS covers the process. Request counts have no sampled stacks.
+
+## Other recorders
+
+The Python 3.9+ driver uses the same capture format. Put flags before the source and program arguments immediately after it. Set `--qq PATH` or `QQ_BIN` to override `bin/qq`.
+
+```sh
+python3 -B bench/qq_profile/run.py --save "$out/other.json" "$src" "$out/input"
+python3 -B bench/qq_profile/run.py --report "$out/other.json" --top 4 --json
+qq profile --report "$out/other.json" --top 4
+```
+
+- Linux x86-64 and ARM64 use `perf_event_open` and the direct `--profile` build. This needs pidfd support, `addr2line` and permission to sample user CPU time.
+- macOS uses `sample`, Xcode command line tools and `-t native --release -O3`. Thread samples include waits. The driver checks the binary and two C11 builds to map declarations.
+- `--allocations` uses Clang to build a separate C11 executable with counters. Compare it with another capture made by the same recorder.
+
+The Python sampler defaults to `--interval-ms 1 --seconds 10`. The program runs to completion even if sampling ends earlier. Check the warnings for missing frames or partial runs.
+
+Shared code can have several names. `possible_shared_samples` reports ambiguous matches. `grouped_samples` counts samples grouped across several instruction offsets.

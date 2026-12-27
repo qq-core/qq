@@ -116,9 +116,10 @@ test "each worker increments once":
 
 ## Verify a change
 
-- Run `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FILE`, `qq d FILE`. Filter recursively with `qq test specs -k NAME`.
+- Run `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FILE`, `qq d FILE`. `qq test specs -k NAME` filters recursively.
 - Expect `invalid` with `_=parse("bad") catch { invalid: return }?` then `assert(false)`. Other tags fail via `?`.
-- Use `qq fmt --check FILE` or `qq fmt -w FILE`. Rebuild with `--no-cache`. Check obligations with `qq safety --json FILE`.
+- `qq fmt --check FILE` checks, `-w` writes. Rebuild with `--no-cache`. `qq safety --json FILE` lists obligations.
+- `qq profile --json FILE` samples Linux x64 and ARM64 programs.
 - Use F5 or **qq: Debug Test** in VS Code. `qq dap` takes a `program` path and optional exact `test` name.
 - Run `qq add SOURCE --dry-run --json` and `qq pkg-verify --json`. Minimize `[allow-unsafe]` grants.
 

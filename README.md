@@ -51,6 +51,8 @@ We counted production code with `o200k_base`, excluding tests and libraries. We 
 
 The [qq-data benchmark](bench/apps/data/) streams seven million synthetic requests from CSV and NDJSON, then checks every output byte against a reference. Try it alongside [qq-http](bench/apps/http/) over loopback, [qq-rg](bench/apps/rg/) on a Linux source tree, [qq-gzip](bench/apps/gzip/) on a 200 MiB file or [qq-hash](bench/apps/hash/) across 1 GiB of file data.
 
+On x86-64 or ARM64 Linux, `qq profile app.qq` shows where a run spends CPU time. [Save a run, draw a flame graph or compare two builds](bench/qq_profile/).
+
 ## Try it
 
 [Try qq in your browser](https://qq-lang.com/play/) or [install qq](https://qq-lang.com/install/) on macOS, Linux or Windows. You get the compiler, standard library and language server together.

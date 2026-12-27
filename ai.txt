@@ -95,6 +95,9 @@ main() uses io alloc:
 - Add `--no-cache` to `qq check` or `qq test` for a fresh compile, or set `QQ_NO_CACHE=1`. Tests always run. `QQ_CACHE_DIR` selects a private absolute directory for clean check results and native test drivers.
 - `qq fmt FILE` prints, `-w` writes and `--check` lists changes. `qq v --json FILE` reports proof status. Check `qq safety --json FILE` for unresolved or assumed obligations.
 - `qq cost --json FILE` reports effects and direct allocation sites. Add `--fn NAME` to select a declaration, including imports. For generics, quote a checked `name` from that result, e.g. `qq ownership 'main.id<uint>' --full --json main.qq`.
+- On x86-64 or ARM64 Linux, `qq profile --save run.json FILE -- args` samples CPU use. Use `--allocations` for a separate count of calls and requested bytes.
+- `qq profile --report run.json --focus NAME --top 5 --folded stacks.folded` reads saved stacks. Use new paths for both `--save` and `--folded`.
+- `qq profile --compare before.json after.json --json` needs matching settings and identical stdout. One pair gives no variance estimate. [Examples](bench/qq_profile/).
 - In VS Code, press F5 or run **qq: Debug Test**. Other editors can run `qq dap` over stdio. Launch a `.qq` file with `program`. Add `test` for one exact test name.
 - `qq serve FILE` reuses compiler state. Send one UTF-8 request per line (≤4096 bytes before LF). Read one JSON reply per line. Use `c`, `s`, `x NAME -b 512`, `safety`, `cost [--fn NAME]`, `refs NAME`, `impact NAME --tests`, `ownership NAME [--full]` or `find WORDS`. Paste names without shell quotes. Close stdin to finish.
 - `qq build -t native --release -o app FILE` uses Clang. C-linked targets accept `-L DIR` and `-l LIB` for linker paths and libraries. `--release` keeps unproved bounds, `req` and `ens` checks. It skips loop invariants (`inv`). `qq help build` covers direct targets, Wasm and C libraries. [Rules](SPEC.md) · [Tool contracts](STABILITY.md).
