@@ -84,6 +84,14 @@ def _array_lengths():
                               ("const", f"const A byte[{bound}]=[1]")):
                 yield _check(f"array_len_{tag}_{form}_{site}", prefix + use, expected, extra_files=extra)
     yield _check("array_len_unsigned_high_bit", "const N uint=9223372036854775808\nstruct A: data byte[N]", "err:E117")
+    hint = ("array length must be a compile-time constant",)
+    yield _check("array_len_closure_param_shadow", """main() uint:
+ f=|a byte[|a uint| 1]| { a.len }
+ f([])""", "err:E124", must_contain=hint, must_not_contain_re=r"(?s)error\[E124\].*error\[E124\]")
+    yield _check("array_len_move_grouped_params", """main() uint:
+ f=move |x,y uint, a byte[|n uint| 1], b byte[|x uint| 1], z uint| { x+y+a.len+b.len+z }
+ f(1,2,[],[],4)""", "err:E124", min_count=2, must_contain=hint,
+                 must_not_contain_re=r"(?s)(?:error\[E124\].*?){3}")
 
 
 CASES = [

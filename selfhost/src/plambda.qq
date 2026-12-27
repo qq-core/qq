@@ -66,6 +66,7 @@ pkg parse(p *Parser, ln, col uint, moved bool = false) uint:
  if !p.eat(TK_OROR):
   p.bump()
   pm = lm
+  use spans=vec.new<Span>()
   while !p.at(TK_PIPE) && !p.at(TK_EOF):
    bef = p.pos; pl = p.cur_line(); pc = p.cur_col(); nm = p.expect_id("lambda parameter")
    p.ctx.lam_params.push(LamParam{name=nm ty=NO line=pl col=pc})
@@ -73,11 +74,21 @@ pkg parse(p *Parser, ln, col uint, moved bool = false) uint:
    if !p.at(TK_PIPE):
     _=p.eat(TK_COLON)
     if !moved || !_missing_move_type(p):
+     end = p.ctx.lam_params.len
      ty = p.parse_ty()
-     for i in pm..p.ctx.lam_params.len: p.ctx.lam_params[i].ty = ty
+     for i in pm..end: p.ctx.lam_params[i].ty = ty
+     // An array length can parse another closure while parsing the parameter type.
+     if p.ctx.lam_params.len != end:
+      spans.push(Span{s=lm n=end-lm})
+      lm = p.ctx.lam_params.len
    pm = p.ctx.lam_params.len
    if !p.eat(TK_COMMA) && p.pos == bef: p.bump()
   _=p.expect(TK_PIPE, "`|`")
+  if spans.len != 0:
+   spans.push(Span{s=lm n=p.ctx.lam_params.len-lm})
+   lm = p.ctx.lam_params.len
+   for span in spans:
+    p.ctx.lam_params.extend_from_within(span.s,span.s+span.n)
  n = p.ctx.lam_params.len - lm
  if !moved && n>1 && p.ctx.errs==errors: _plain_parameter_names(p,lm,n)
  if moved && !p.depth_hit && !p.at(TK_LBRACE) && !p.at(TK_COLON):
