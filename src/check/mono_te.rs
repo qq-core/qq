@@ -10,19 +10,16 @@ fn map_err_payload_types(es: &ErrSetExpr, mut map: impl FnMut(&TypeExpr) -> Type
 }
 
 impl Checker<'_> {
-    fn ty_to_type_expr(&self, ty: TyId, from_mod: usize) -> TypeExpr {
-        let mut budget = 4096u32;
-        self.ty_to_te(ty, from_mod, &mut budget)
-    }
-
-    fn ty_to_te(&self, ty: TyId, from_mod: usize, budget: &mut u32) -> TypeExpr {
+    fn ty_to_te(&self, ty: TyId, from_mod: (usize, &FxMap<String, TyId>), budget: &mut u32) -> TypeExpr {
         if *budget == 0 { return TypeExpr::Void; }
         *budget -= 1;
+        let (module, subst) = from_mod;
+        let resolved = || format!("__rf${}", ty.0);
         // Local specializations can share a mangled name when their arguments come from different modules.
-        let qual = |m: usize, n: &str| TypeExpr::Named(if m == from_mod && !n.contains('$') {
+        let qual = |m: usize, n: &str| TypeExpr::Named(if m == module && !n.contains('$') {
             n.to_owned()
-        } else { format!("__rf${}", ty.0) });
-        match self.types.get(ty) {
+        } else { resolved() });
+        let te = match self.types.get(ty) {
             Ty::Void | Ty::Error => TypeExpr::Void,
             Ty::Bool => TypeExpr::Named("bool".into()),
             Ty::Int { bits, signed: false } => TypeExpr::Named(format!("u{bits}")),
@@ -42,13 +39,14 @@ impl Checker<'_> {
             }
             Ty::Enum(eid) => { let ei = &self.types.enums[eid.0 as usize]; qual(ei.module, &ei.name) }
             Ty::Iface(iid) => { let ii = &self.types.ifaces[iid.0 as usize]; qual(ii.module, &ii.name) }
-            Ty::FnPtr { errors: Some(_), .. } => TypeExpr::Named(format!("__rf${}", ty.0)),
+            Ty::FnPtr { errors: Some(_), .. } | Ty::Closure { errors: Some(_), .. } => {
+                return TypeExpr::Named(resolved());
+            }
             Ty::FnPtr { params, ret, .. } => TypeExpr::FnPtr {
                 fallible: false, err_set: None,
                 params: params.iter().map(|&p| self.ty_to_te(p, from_mod, budget)).collect(),
                 ret: (*ret != self.types.void).then(|| Box::new(self.ty_to_te(*ret, from_mod, budget))),
             },
-            Ty::Closure { errors: Some(_), .. } => TypeExpr::Named(format!("__rf${}", ty.0)),
             Ty::Closure { params, ret, effects, .. } => TypeExpr::Closure {
                 owned: false,
                 params: params.iter().map(|&p| self.ty_to_te(p, from_mod, budget)).collect(),
@@ -57,12 +55,14 @@ impl Checker<'_> {
                 fallible: false,
                 err_set: None,
             },
-        }
+        };
+        // A reified leaf may share its spelling with another parameter in the cloned body.
+        if let TypeExpr::Named(n) = &te && subst.contains_key(n) { TypeExpr::Named(resolved()) } else { te }
     }
 
     pub(super) fn subst_te(&self, te: &TypeExpr, mi: usize, s: &FxMap<String, TyId>) -> TypeExpr {
         match te {
-            TypeExpr::Named(n) => s.get(n).map_or_else(|| TypeExpr::Named(n.clone()), |&t| self.ty_to_type_expr(t, mi)),
+            TypeExpr::Named(n) => s.get(n).map_or_else(|| te.clone(), |&t| self.ty_to_te(t, (mi, s), &mut 4096)),
             _ => te.map_children(|child| self.subst_te(child, mi, s)),
         }
     }

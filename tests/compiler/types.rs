@@ -58,6 +58,14 @@ fn catch_and_constant_array_coercions() {
 }
 
 #[test]
+fn substituted_types_are_not_rebound_by_name() {
+    let dir = TempDir::with_std();
+    let src = "struct A: x int\nid<T>(x T) T: x\nf<T,A>(x T,y A): _=id<T>(x)\nmain(): f<A,int>(A{5},9)\n";
+    dir.accepts("shadow", src);
+    dir.rejects("wrong_argument", &src.replace("id<T>(x)", "id<T>(y)"), "E116");
+}
+
+#[test]
 fn inferred_returns_and_generic_layout() {
     let dir = TempDir::with_std();
     // Inferred-return non-null & void-arm unification
