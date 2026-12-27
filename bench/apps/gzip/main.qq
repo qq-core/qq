@@ -55,10 +55,17 @@ _run() int!read|write|badgzip|bomb|crc|badint uses io alloc:
  target=arg(last-1)
  use src=fs.open(source) !open: return _error("qq-gzip: cannot open input")
  src_path=fs.real_path(source) !io: return _error("qq-gzip: cannot resolve input path")
- if fs.path_kind(target)!=fs.PK_MISSING:
+ kind=fs.path_kind(target)
+ mode=0o644
+ if kind!=fs.PK_MISSING:
   dst_path=fs.real_path(target) !io: return _error("qq-gzip: cannot resolve output path")
   if src_path.as_str()==dst_path.as_str(): return _error("qq-gzip: output aliases input")
- use dst=fs.atomic_file(target,0o644) !open|io: return _error("qq-gzip: cannot create output")
+  if kind==fs.PK_FILE:
+   info=fs.stat(target) !io: return _error("qq-gzip: cannot read output permissions")
+   mode=info.mode&0o777
+ // Atomic creation requires a nonzero mode. A staged file can be set to zero after opening.
+ use dst=fs.atomic_file(target,if mode==0: 0o600 else: mode) !open|io: return _error("qq-gzip: cannot create output")
+ if mode==0: dst.set_mode(0) !io|unsupported: return _error("qq-gzip: cannot set output permissions")
  if decode:
   _=gzip.decompress_to(&src,&dst,limit)?
  else: _compress(&src,&dst,level)?

@@ -8,6 +8,7 @@ import gzip
 import json
 import os
 import pathlib
+import stat
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,45 @@ def check_streaming(binary, source, block, env):
             raise AssertionError("bounded extraction changed the decoded bytes")
 
 
+def check_output_modes(binary, root, env):
+    if os.name != "posix":
+        return
+    plain = b"previous access permissions\n" * 8
+    source, archive, output = (root / name for name in ("source", "archive.gz", "output"))
+    root.mkdir()
+    source.write_bytes(plain)
+    archive.write_bytes(gzip.compress(plain, mtime=0))
+    for mode, mask in ((None, 0o022), (0o600, 0o022), (0o640, 0o077), (0o750, 0o022), (0, 0o022)):
+        requested = 0o644 if mode is None else mode
+        probe = root / "mode-probe"
+        # A directory's default ACL can affect creation instead of umask alone.
+        original_mask = os.umask(mask)
+        try:
+            os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, requested))
+        finally:
+            os.umask(original_mask)
+        expected_mode = 0 if requested == 0 else stat.S_IMODE(probe.stat().st_mode)
+        probe.unlink()
+        for decode in (False, True):
+            if mode is not None:
+                output.write_bytes(b"previous")
+                output.chmod(mode)
+            command = [binary, "-d", archive, output] if decode else [binary, source, output]
+            done = subprocess.run(command, capture_output=True, env=env, umask=mask)
+            if done.returncode or done.stdout or done.stderr:
+                raise AssertionError(f"output mode case failed: {done}")
+            mode_now = stat.S_IMODE(output.stat().st_mode)
+            if mode_now != expected_mode:
+                raise AssertionError(f"output mode {mode_now:#05o}, expected {expected_mode:#05o}: {command[1:]}")
+            output.chmod(0o600)
+            data = output.read_bytes()
+            if (data if decode else decode_single_member(data)) != plain:
+                raise AssertionError("permission handling changed the output bytes")
+            output.unlink()
+            if set(root.iterdir()) != {source, archive}:
+                raise AssertionError("permission handling left a staged file")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
@@ -83,6 +123,7 @@ def main() -> int:
             if (proof.get("target") != "x86_64-linux" or proof.get("release") is not True
                     or proof.get("backend_verified") is not True):
                 raise AssertionError(f"missing x86-64 release verification: {proof}")
+        check_output_modes(binary, root / "modes", child_env)
         source = root / "input.bin"
         original = b"qq-gzip alias protection regression\n" * 5000
         source.write_bytes(original)
