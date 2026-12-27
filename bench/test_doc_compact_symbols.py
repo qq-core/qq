@@ -32,9 +32,12 @@ def check(qq, qqc, sdk, root):
         compact = run(compiler, sdk, 'doc', queries[0], missing, '--compact')
         assert plain.returncode == compact.returncode == 2 and not compact.stdout, compact
         assert plain.stderr == compact.stderr and missing in compact.stderr, compact
-        for args in (('std/regex', queries[0]), (queries[0], 'std/regex')):
-            mixed = run(compiler, sdk, 'doc', '--compact', *args)
-            assert mixed.returncode == 2 and not mixed.stdout and 'use separate commands' in mixed.stderr, mixed
+        module, symbol = 'std/json_builder', 'std/owned_map.OwnedStrMap.set'
+        for flags in ((), ('--compact',)):
+            for args in ((module, symbol), (symbol, module)):
+                mixed = run(compiler, sdk, 'doc', *flags, *args)
+                assert mixed.returncode == 2 and not mixed.stdout, mixed
+                assert 'separate commands for symbol lookups and module or file documentation' in mixed.stderr, mixed
         for args in (('--all', queries[0]), (queries[0], '--all')):
             invalid = run(compiler, sdk, 'doc', '--compact', *args)
             assert invalid.returncode == 2 and not invalid.stdout and 'expands module cards' in invalid.stderr, invalid

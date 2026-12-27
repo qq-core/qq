@@ -344,6 +344,6 @@ pkg run_args(args const []str,compact bool=false) ?int uses io alloc mem:
   if is_query_arg(&sp,a,single): count++
  if count==0: return none
  if count!=args.len:
-  io.eprintln(if compact: "qq doc: use separate commands for SDK symbols and module cards" else: "qq doc: use separate commands for SDK symbols and source files")
+  io.eprintln("qq doc: use separate commands for symbol lookups and module or file documentation")
   return 2
  _run_batch(&sp,args)
