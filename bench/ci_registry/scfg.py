@@ -4,6 +4,7 @@ def suites(c):
         ("test_safety_cfg_cutover", []),
         ("test_scfg_callback_closes", c.pair),
         ("test_scfg_callback_invocation", c.pair),
+        ("test_scfg_call_postconditions", c.pair),
         ("test_scfg_captured_close", c.pair),
         ("test_scfg_cell_constructor", c.pair),
         ("test_scfg_captures", c.pair),
