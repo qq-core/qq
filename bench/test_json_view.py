@@ -10,9 +10,9 @@ import sys
 import tempfile
 
 if __package__:
-    from .test_stdlib_inline import ROOT, check
+    from .test_stdlib_inline import ROOT, check, check_linux
 else:
-    from test_stdlib_inline import ROOT, check
+    from test_stdlib_inline import ROOT, check, check_linux
 
 SOURCES = ("tests/qq/json_view.qq", "tests/qq/json_view_serde.qq", "tests/qq/json_view_patch.qq")
 EXPECTED = Counter({
@@ -115,10 +115,10 @@ def main() -> None:
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
     for compiler, target, strict in ((args.qqc, "interp", False), (args.qqc, "native", False),
-                                     (args.qq, "interp", True), (args.qq, "native", False),
-                                     (args.qq, "x86_64-linux", False)):
+                                     (args.qq, "interp", True), (args.qq, "native", False)):
         count = check(compiler, target, strict, SOURCES, EXPECTED)
         print(f"PASS {compiler.name} {target} {count} JSON view cases", flush=True)
+    check_linux(args.qq, "JSON view cases", SOURCES, EXPECTED)
     if not sys.platform.startswith("linux"):
         print("SKIP JSON allocation probe needs Linux linker wrapping")
         return

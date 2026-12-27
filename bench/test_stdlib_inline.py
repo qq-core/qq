@@ -131,6 +131,17 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
     return expected_total
 
 
+def check_linux(compiler: Path, label: str, sources, expected, *, required=("x86_64-linux",)) -> None:
+    for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
+        if not linux_runnable(target):
+            if target in required:
+                raise ValueError(f"missing native host or emulator for {target}")
+            print(f"SKIP {target} {label} without a native host or emulator", flush=True)
+            continue
+        count = check(compiler, target, False, sources, expected, verify=True)
+        print(f"PASS Selfhost {target} {count} verified {label}", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
@@ -143,12 +154,7 @@ def main() -> int:
     for compiler, target, strict, label in runs:
         count = check(compiler, target, strict)
         print(f"PASS {label} {count} cases", flush=True)
-    for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
-        if not linux_runnable(target):
-            print(f"SKIP {target} inline tests without a native host or emulator", flush=True)
-            continue
-        count = check(args.qq, target, False, verify=True)
-        print(f"PASS Selfhost {target} {count} verified cases", flush=True)
+    check_linux(args.qq, "inline cases", SOURCES, EXPECTED, required=())
     count = check(args.qqc, "interp", False, INTERPRETER_SOURCES, INTERPRETER_EXPECTED)
     print(f"PASS Stage 0 interpreter {count} cases", flush=True)
     return 0

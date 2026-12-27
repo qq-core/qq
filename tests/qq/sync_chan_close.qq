@@ -1,10 +1,30 @@
 import std/sync
 
 struct _DropProbe: count uint
-_DropProbe.close() uses mem: trust { (count as *uint)[0]+=1 }
+_DropProbe.close() uses mem: trust { (count as *uint)[0]+=1}
 
 test "Chan closes rejected and unread values once":
- n=0; p=(&n) as uint; q=sync.chan<_DropProbe>(2)
+ n=0
+ p=(&n) as uint
+ q=sync.chan<_DropProbe>(2)
  assert(q.send(_DropProbe{count=p})&&q.try_send(_DropProbe{count=p})&&n==0&&!q.try_send(_DropProbe{count=p})&&n==1)
- q.shutdown(); assert(!q.send(_DropProbe{count=p})&&n==2&&!q.try_send(_DropProbe{count=p})&&n==3)
- v=q.recv() else trap(); assert(n==3); v.close(); assert(n==4); q.close(); assert(n==5)
+ q.shutdown()
+ assert(!q.send(_DropProbe{count=p})&&n==2&&!q.try_send(_DropProbe{count=p})&&n==3)
+ v=q.recv() else trap()
+ assert(n==3)
+ v.close()
+ assert(n==4)
+ q.close()
+ assert(n==5)
+
+test "Chan closes unread values after slot reuse without closing a received owner":
+ dropped uint[4]
+ q=sync.chan<_DropProbe>(3)
+ for i..3: assert(q.try_send(_DropProbe{count=(&dropped[i]) as uint}))
+ first=q.try_recv() else trap()
+ // Slot zero now holds a different owner. Close visits the other two slots before it wraps.
+ assert(q.try_send(_DropProbe{count=(&dropped[3]) as uint}))
+ q.close()
+ assert(dropped[0]==0&&dropped[1]==1&&dropped[2]==1&&dropped[3]==1)
+ first.close()
+ assert(dropped[0]==1)

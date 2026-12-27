@@ -8,9 +8,9 @@ from pathlib import Path
 import sys
 
 if __package__:
-    from .test_stdlib_inline import ROOT, check
+    from .test_stdlib_inline import ROOT, check, check_linux
 else:
-    from test_stdlib_inline import ROOT, check
+    from test_stdlib_inline import ROOT, check, check_linux
 
 FILES = (
     "tests/qq/map_fast_hash.qq",
@@ -35,6 +35,7 @@ POOL_EXPECTED = Counter({
     (POOL_FILES[0], "Pool zero value operations are inert"): 1,
     (POOL_FILES[1], "Pool.wait after close seal still waits for pending work"): 1,
     (POOL_FILES[2], "Chan closes rejected and unread values once"): 1,
+    (POOL_FILES[2], "Chan closes unread values after slot reuse without closing a received owner"): 1,
     (POOL_INTERNAL_FILES[0], "Pool.close wakes a submit blocked on a full queue"): 1,
     (POOL_INTERNAL_FILES[0], "Pool.close releases wait_flag callers"): 1,
     (POOL_INTERNAL_FILES[0], "Pool rejects new references while close waits for an admitted caller"): 1,
@@ -53,20 +54,19 @@ def main() -> int:
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target" / "release" / "qqc")
     parser.add_argument("--aarch64-pool", action="store_true",
-                        help="run Pool and Chan fixtures on Linux AArch64")
+                        help="require the Linux AArch64 run including Pool and Chan")
     args = parser.parse_args()
     base = (FILES, EXPECTED)
     pool = (FILES + POOL_FILES + POOL_INTERNAL_FILES, EXPECTED + POOL_EXPECTED)
     with_http = (pool[0] + HTTP_FILES, pool[1] + HTTP_EXPECTED)
     runs = ((args.qqc, "interp", False, *base),
             (args.qqc, "native", False, *with_http),
-            (args.qq, "interp", True, *pool),
-            (args.qq, "x86_64-linux", False, *with_http))
-    if args.aarch64_pool:
-        runs += ((args.qq, "aarch64-linux", False, POOL_FILES + POOL_INTERNAL_FILES, POOL_EXPECTED),)
+            (args.qq, "interp", True, *pool))
     for compiler, target, strict, files, expected in runs:
         count = check(compiler, target, strict, files, expected)
         print(f"PASS {compiler.name} {target} {count} fixtures", flush=True)
+    required = ("x86_64-linux", "aarch64-linux") if args.aarch64_pool else ("x86_64-linux",)
+    check_linux(args.qq, "fixtures", *with_http, required=required)
     return 0
 
 

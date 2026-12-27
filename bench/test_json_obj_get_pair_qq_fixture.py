@@ -6,9 +6,9 @@ from pathlib import Path
 import sys
 
 if __package__:
-    from .test_stdlib_inline import ROOT, check
+    from .test_stdlib_inline import ROOT, check, check_linux
 else:
-    from test_stdlib_inline import ROOT, check
+    from test_stdlib_inline import ROOT, check, check_linux
 
 SOURCE = "tests/qq/json_obj_get_pair.qq"
 EXPECTED = Counter((SOURCE, name) for name in (
@@ -33,12 +33,12 @@ def main() -> int:
         (args.qqc, "Stage 0 native", "native", False),
         (args.qq, "Selfhost strict interp", "interp", True),
         (args.qq, "Selfhost native", "native", False),
-        (args.qq, "Selfhost x86_64-linux", "x86_64-linux", False),
     )
     try:
         for compiler, label, target, strict in runs:
             count = check(compiler, target, strict, (SOURCE,), EXPECTED)
             print(f"PASS json_obj_get_pair {label} {count} cases", flush=True)
+        check_linux(args.qq, "paired JSON lookup cases", (SOURCE,), EXPECTED)
     except (OSError, ValueError) as error:
         print(f"FAIL json_obj_get_pair {error}", file=sys.stderr)
         return 1
