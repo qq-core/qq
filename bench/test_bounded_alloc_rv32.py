@@ -18,6 +18,31 @@ ROOT = Path(__file__).resolve().parents[1]
 DIRECT = """import std/alloc
 import board
 
+struct Marker:
+
+_counted(s const []Marker,calls *uint) const []Marker:
+ *calls+=1
+ s
+
+_zero_sized(n uint) bool:
+ if Marker.size!=0: return false
+ storage Marker[2]=[Marker{},Marker{}]
+ src Marker[2]=[Marker{},Marker{}]
+ v=alloc.fixed(storage[..n])
+ calls=0
+ v.try_extend(_counted(src[..n],&calls)) !oom: return false
+ if v.len!=n||v.slice().len!=n: return false
+ v.try_extend(_counted(src[..0],&calls)) !oom: return false
+ rejected=false
+ v.try_extend(_counted(src[..1],&calls)) !oom: rejected=true
+ if !rejected||v.len!=n||calls!=3: return false
+ for i..n:
+  if _=v.pop():
+   if v.len!=n-i-1: return false
+  else: return false
+ if _=v.pop(): return false
+ true
+
 _fixed(n uint) byte:
  data byte[2]=[0x36,0x37]
  v=alloc.fixed(data)
@@ -99,7 +124,7 @@ _probe(n uint) byte:
 
 main() int uses mem mmio:
  board.init()
- for n..3: board.put(_probe(n))
+ for n..3: board.put(if _zero_sized(n): _probe(n) else: 'Z')
  board.put('\\n')
 """
 DISPATCH = """import std/alloc

@@ -53,6 +53,9 @@ Fixed<T>.try_push(v T)!oom:
 /// Append the entire slice or leave the vector unchanged.
 Fixed<T>.try_extend(s const []T)!oom:
  try_reserve(s.len)?
+ if T.size==0:
+  len+=s.len
+  return
  for i..s.len: data[len+i]=s[i]
  len+=s.len
 
