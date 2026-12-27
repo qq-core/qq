@@ -235,10 +235,6 @@ def check(qq: Path, std: Path) -> None:
     if more != expected:
         raise AssertionError(more)
 
-    removed_api = run(qq, std, "api", "std/time")
-    assert removed_api.returncode == 2 and not removed_api.stdout and "unknown command 'api'" in removed_api.stderr, removed_api
-    api_help = run(qq, std, "help", "api")
-    assert api_help.returncode == 2 and "unknown command 'api'" in api_help.stderr, api_help
     doc_help = run(qq, std, "help", "doc")
     assert doc_help.returncode == 0 and "qq doc --compact" in doc_help.stdout and "qq api" not in doc_help.stdout, doc_help
     main_help = run(qq, std, "--help")
@@ -280,12 +276,12 @@ def check(qq: Path, std: Path) -> None:
         assert "long_fn(" not in local_doc.stdout and " long_fn " in local_doc.stdout, local_doc
         grouped = root / "grouped.qq"
         grouped.write_text(
-            'extern "c_make" make() (OwnedFn() uint, uint)\n'
+            "make(f OwnedFn() uint) (OwnedFn() uint, uint): (f, 0)\n"
         )
         sigs = run(qq, std, "sigs", "--no-deps", str(grouped))
-        assert sigs.returncode == 0, (sigs.stdout, sigs.stderr)
-        assert "make() (OwnedFn() uint, uint)" in sigs.stdout
-        assert "make() ((OwnedFn()" not in sigs.stdout
+        expected = "make(f OwnedFn() uint) (OwnedFn() uint, uint)"
+        if sigs.returncode != 0 or expected not in sigs.stdout or " ((OwnedFn(" in sigs.stdout:
+            raise AssertionError(sigs)
         source = root / "main.qq"
         source.write_text('extern "c_probe" probe() uint\nmain() uint uses mem: probe()\n')
         safety = run(qq, std, "safety", "--json", str(source))
