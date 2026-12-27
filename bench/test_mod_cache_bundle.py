@@ -148,17 +148,39 @@ def exercise(qq, base):
     same_stamp_edit(clone, b"version one", b"version two")
     check_edit(40, compiler=clone, count=len(BUNDLE))
 
-    # Missing siblings can resolve to a search directory. These sources stay on the driver path.
-    prior = rows()
+    # Search order and the contents of the chosen header both affect the object.
     header.unlink()
-    test(28)
-    assert rows() == prior
-    write("other/answer.h", "enum { ANSWER = 18 };\n")
-    test(29)
-    assert rows() == prior
+    check_edit(28)
+    write("other/answer.h", '#include "nested/value.h"\n')
+    nested = write("other/nested/value.h", "enum { ANSWER = 18 };\n")
+    write("extra/answer.h", "enum { ANSWER = 26 };\n")
+    check_edit(29)
+    same_stamp_edit(nested, b"18", b"31")
+    check_edit(42)
+
+    write("answer.h", "enum { ANSWER = 37 };\n")
+    check_edit(48)
+    prior = rows()
+    same_stamp_edit(nested, b"31", b"32")
+    assert test(48) == test(48, "--no-cache") and rows() == prior
+    left.write_text(LEFT.replace('"answer.h"', "<answer.h>"))
+    check_edit(43)
+    left.write_text(LEFT)
+    same_stamp_edit(manifest, b'"other","extra"', b'"extra","other"')
+    header.unlink()
+    check_edit(37, count=len(BUNDLE))
+    (root / "extra/answer.h").unlink()
+    check_edit(43)
+
+    prior = rows()
     write("other/answer.h", '#error header_changed\n')
     test(None, diagnostic=b"header_changed")
     assert rows() == prior
+
+    # Includes outside the private search path stay on the driver path.
+    left.write_text("#include <limits.h>\nint left(void) { return CHAR_BIT; }\n")
+    assert test(19) == test(19, "--no-cache") and rows() == prior
+    left.write_text(LEFT)
 
     # Header pragmas can depend on file identity. Use the ordinary compiler for them.
     write("answer.h", "#pragma once\nenum { ANSWER = 61 };\n")
