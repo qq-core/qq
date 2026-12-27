@@ -330,8 +330,7 @@ _guard_scalar(sm *Sema,id,ty uint) ?uint:
  if ei.rk==RK_CONST:
   if ei.r2!=0||(ty==T_BOOL&&ei.r1>1): return none
   return ei.r1
- if ei.rk==RK_SLICE_LEN&&ty==T_U64&&ei.r1!=NO&&ex.kind==EK_FIELD&&ex.a<sm.einfo.len:
-  if sm.einfo[ex.a].rk==RK_CONST_STR: return ei.r1
+ if ei.rk in RK_SLICE_LEN,RK_ARRAY_LEN && ty==T_U64 && ei.r1!=NO: return ei.r1
  if ei.rk!=RK_NONE: return none
  if ex.kind==EK_BOOL: return if ex.flag: 1 else: 0
  if ex.kind==EK_INT&&ty==T_U64: return ex.ival

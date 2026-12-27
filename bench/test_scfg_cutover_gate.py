@@ -15,6 +15,36 @@ else:
 
 
 def cases():
+    yield "literal_length_dead", [], """f(p *uint) *uint:
+ v=1
+ if "abc".len!=3: return &v
+ p
+"""
+    yield "literal_length_live", [('E122', 3, 19)], """f(p *uint) *uint:
+ v=1
+ if "abc".len==3: return &v
+ p
+"""
+    yield "fixed_array_length_dead", [], """f(a uint[2],p *uint) *uint:
+ v=1
+ if a.len!=2: return &v
+ p
+"""
+    yield "dynamic_length_live", [('E122', 3, 15)], """f(s str,p *uint) *uint:
+ v=1
+ if s.len!=3: return &v
+ p
+"""
+    yield "fixed_array_length_operand_effect", [('E130', 9, 2)], """import std/str
+resize(b *str.Buf) uint[2] uses alloc:
+ b.push("more")
+ [1,2]
+f() byte uses alloc:
+ use b=str.buf_from("hello")
+ view=b.as_str()
+ if resize(&b).len!=2: return 0
+ view[0]
+"""
     cell = """import std/cell
 eat(c cell.Cell<uint>) uint: c.get()
 """

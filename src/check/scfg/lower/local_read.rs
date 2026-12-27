@@ -35,6 +35,13 @@ impl Walker<'_> {
         let value = match (self.expr(id), self.c.expr_res.get(&id)) {
             (_, Some(ExprRes::Const(n))) => *n,
             (_, Some(ExprRes::TypeSize(n) | ExprRes::TypeAlign(n))) if ty == self.c.types.u64_ => *n,
+            (Expr::Field { base, .. }, Some(ExprRes::SliceLen)) if ty == self.c.types.u64_ => {
+                match (self.c.types.get(self.c.ty_of(*base)), self.expr(*base)) {
+                    (Ty::Array { len, .. }, _) => *len,
+                    (Ty::Str, Expr::Str(bytes)) => bytes.len() as u64,
+                    _ => return None,
+                }
+            }
             (Expr::Bool(b), None) => u64::from(*b),
             (Expr::Int(n), None) if ty == self.c.types.u64_ => *n,
             _ => return None,
