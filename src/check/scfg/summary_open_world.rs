@@ -1,6 +1,7 @@
 //! Open-world interface dispatch and conservative summary budget fallback.
 use super::*;
 use crate::check::safety_util;
+use crate::ast::{ExprId, StmtId};
 
 pub(super) fn top() -> FnSummary {
     FnSummary { ret_b: u64::MAX, mut_p: u64::MAX, invoke_p: u64::MAX, glob_p: u64::MAX, glob_mut: u64::MAX, ..FnSummary::default() }
@@ -131,22 +132,75 @@ pub(super) fn readonly_callback(c: &Checked, t: &Ty, params: &[TyId], scalar_glo
     })
 }
 
+// Solve each record callback once after stores and method effects have converged.
+// An absent target gives no evidence that the incoming view stays local.
+pub(super) fn collect_read_records(c: &Checked, sum: &mut Summary, thunks: &[(FnId, bool)]) {
+    if thunks.is_empty() { return; }
+    for (i, ty) in c.types.tys.iter().enumerate() {
+        let Ty::Closure { params, ret, effects, .. } = ty else { continue };
+        let [arg] = params.as_slice() else { continue };
+        if *ret != c.types.void || effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0
+            || sum.fnptr[i].glob_p != 0 { continue; }
+        let Ty::Ptr { inner, is_const: true } = *c.types.get(*arg) else { continue };
+        if !matches!(c.types.get(inner), Ty::Struct(_)) { continue; }
+        let mut found = false;
+        for &(fid, _) in thunks {
+            let j = fid.0 as usize;
+            let f = &c.fns[j];
+            if f.fallible || !f.errs.is_empty() || f.recv.is_some() || f.recv_enum.is_some()
+                || f.params.len() != 2 || f.params[1].1 != *arg || f.ret != *ret { continue; }
+            let x = sum.fns[j];
+            let start = sum.stores.partition_point(|e| e.fid < fid.0);
+            if x.has_defer || x.glob_p != 0 || !sum.invoke_args[j].is_empty()
+                || sum.stores.get(start).is_some_and(|e| e.fid == fid.0)
+                || f.effective_effects().0 & (Effects::MEM.0 | Effects::STATE.0) != 0
+                || capture_retains(c, fid, Some(sum)) {
+                found = false;
+                break;
+            }
+            found = true;
+        }
+        if found { sum.read_records.push(TyId(i as u32)); }
+    }
+}
+
+// Receiver methods may read the record. Check their growing summaries too.
+fn read_method(c: &Checked, sum: &Summary, fid: FnId, base: ExprId) -> bool {
+    let Ty::Ptr { inner, is_const: true } = *c.types.get(c.ty_of(base)) else { return false };
+    let Ty::Struct(sid) = *c.types.get(inner) else { return false };
+    let i = fid.0 as usize;
+    let f = &c.fns[i];
+    if !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) || f.recv != Some(sid)
+        || f.has_trust || f.has_arena_trust || f.effective_effects().0 != 0 { return false; }
+    if f.ret != c.types.str_ && !scalar(c, f.ret) || f.params.iter().any(|p| !scalar(c, p.1)) { return false; }
+    let start = sum.stores.partition_point(|e| e.fid < fid.0);
+    if !sum.invoke_args[i].is_empty() || sum.stores.get(start).is_some_and(|e| e.fid == fid.0) { return false; }
+    let x = sum.fns[i];
+    !x.has_defer && (x.mut_p | x.scalar_mut | x.close_p | x.reset_p | x.glob_p | x.glob_mut | x.invoke_p) == 0
+}
+
+type Branch = (Option<String>, ExprId, Vec<StmtId>);
+fn capture_if(c: &Checked, record: Option<&Summary>, depth: u8, cond: ExprId,
+              yes: &[StmtId], elifs: &[Branch], no: &[StmtId]) -> bool {
+    let safe = |b: &[StmtId]| capture_block(c, record, b, depth, false);
+    let read = |e| capture_use(c, record, e, depth, false);
+    read(cond) && safe(yes) && safe(no)
+        && elifs.iter().all(|(bind, test, body)| bind.is_none() && read(*test) && safe(body))
+}
+
 // A thunk may read borrowed text or call a captured function with owned arguments.
 // Check writes inside deferred blocks too. A second closure can outlive this call.
-fn capture_use(c: &Checked, id: crate::ast::ExprId, depth: u8, forward: bool) -> bool {
+fn capture_use(c: &Checked, record: Option<&Summary>, id: ExprId, depth: u8, forward: bool) -> bool {
     if depth == 0 { return false; }
-    let read = |e| capture_use(c, e, depth - 1, false);
+    let read = |e| capture_use(c, record, e, depth - 1, false);
     match c.program.arena.get_expr(id).0 {
         Expr::Ident(_) => !matches!(c.expr_res.get(&id), Some(ExprRes::Capture(..)))
             || c.ty_of(id) == c.types.str_ || independent_value(c, c.ty_of(id)),
         Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_) => true,
         Expr::Cast { inner, .. } => scalar(c, c.ty_of(*inner)) && scalar(c, c.ty_of(id)) && read(*inner),
         Expr::Field { base, .. } | Expr::Deref(base) | Expr::Unary { inner: base, .. } => read(*base),
-        Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } => {
-            let safe = |b: &[crate::ast::StmtId]| capture_block(c, b, depth - 1, false);
-            read(*cond) && safe(then_body) && safe(else_body)
-                && elifs.iter().all(|(bind, test, body)| bind.is_none() && read(*test) && safe(body))
-        }
+        Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } =>
+            capture_if(c, record, depth - 1, *cond, then_body, elifs, else_body),
         Expr::Binary { lhs, rhs, .. } | Expr::Index { base: lhs, idx: rhs, .. } => read(*lhs) && read(*rhs),
         Expr::Slice { base, start, end } => read(*base) && start.is_none_or(read) && end.is_none_or(read),
         Expr::StructLit { fields, .. } => fields.iter().all(|f| read(f.value)),
@@ -170,7 +224,8 @@ fn capture_use(c: &Checked, id: crate::ast::ExprId, depth: u8, forward: bool) ->
                 if !text && f.recv.is_some() {
                     let Expr::Field { base, .. } = *c.program.arena.get_expr(*callee).0 else { return false };
                     if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
-                        || !independent_value(c, c.ty_of(base)) { return false; }
+                        || !independent_value(c, c.ty_of(base))
+                        && !record.is_some_and(|sum| read_method(c, sum, *fid, base)) { return false; }
                 }
             }
             args.iter().all(|a| read(a.value) && (text || independent_value(c, c.ty_of(a.value))))
@@ -179,25 +234,27 @@ fn capture_use(c: &Checked, id: crate::ast::ExprId, depth: u8, forward: bool) ->
     }
 }
 
-fn capture_block(c: &Checked, body: &[crate::ast::StmtId], depth: u8, forward: bool) -> bool {
+fn capture_block(c: &Checked, record: Option<&Summary>, body: &[StmtId], depth: u8, forward: bool) -> bool {
     use crate::ast::Stmt;
     if depth == 0 { return false; }
-    let read = |id| capture_use(c, id, depth - 1, false);
+    let read = |id| capture_use(c, record, id, depth - 1, false);
     body.iter().all(|&stmt| match c.program.arena.get_stmt(stmt).0 {
-        Stmt::Expr(e) => capture_use(c, *e, depth - 1, forward && body.len() == 1),
+        Stmt::Expr(e) => capture_use(c, record, *e, depth - 1, forward && body.len() == 1),
         Stmt::IncDec { target, .. } => scalar(c, c.ty_of(*target)) && read(*target),
         Stmt::Assign { target, value, .. } => {
             let discard = matches!(c.program.arena.get_expr(*target).0, Expr::Ident(n) if n == "_");
             (discard || independent_value(c, c.ty_of(*target)) && read(*target)) && read(*value)
         }
-        Stmt::Defer(block) => capture_block(c, block, depth - 1, false),
+        Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } if record.is_some() =>
+            capture_if(c, record, depth - 1, *cond, then_body, elifs, else_body),
+        Stmt::Defer(block) => capture_block(c, record, block, depth - 1, false),
         _ => false,
     })
 }
 
-pub(super) fn capture_retains(c: &Checked, fid: FnId) -> bool {
+pub(super) fn capture_retains(c: &Checked, fid: FnId, record: Option<&Summary>) -> bool {
     let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(fid.0 as usize) else { return true };
     if *id != fid || !reqs.is_empty() || !ensures.is_empty() || body.is_empty() { return true; }
     // Only a direct forwarding expression has no intervening capture writes.
-    !capture_block(c, body, 24, true)
+    !capture_block(c, record, body, 24, record.is_none())
 }

@@ -258,3 +258,33 @@ pkg retained_table(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, re
  if p=str.index_of_byte(name,'$'): name=name[0..p]
  if name!="push" || sm.einfo[recv].rk!=RK_LOCAL || local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)!=key || !scfg_ops.incoming_parameter(sm,cfg,st,recv,key): return false
  _string_element(sm,sm.vec_buf_elem(sm.einfo[recv].ty)) || (!st.saturated && _write_only_vector(sm,cfg,key,sid))
+
+// Accept only the address of a single record with the exact callback parameter type.
+pkg record_arg(sm *Sema,expr uint,t Ty) uint:
+ if t.b!=1||!sm.is_const_ptr(sm.tids[t.a])||expr>=sm.einfo.len: return NO
+ ptr=sm.tids[t.a]
+ addr=if sm.ctx.exprs[expr].kind==EK_CAST&&sm.einfo[expr].ty==ptr: sm.ctx.exprs[expr].b else: expr
+ if addr>=sm.ctx.exprs.len||sm.ctx.exprs[addr].kind!=EK_ADDROF: return NO
+ base=sm.ctx.exprs[addr].a
+ if sm.ctx.exprs[base].kind!=EK_IDENT||sm.tys[sm.einfo[base].ty].kind!=K_STRUCT: return NO
+ if sm.einfo[base].ty==sm.tys[ptr].a: base else: NO
+
+// A matching callback can retain the view even without global writes.
+pkg input_record(sm *Sema,sum const *scfg_sum_util.ScfgSum,callee,e uint) uint:
+ if callee>=sm.einfo.len||sm.einfo[callee].ty>=sm.tys.len: return NO
+ ty=sm.einfo[callee].ty
+ for allowed in sum.read_records:
+  if ty!=allowed: continue
+  base=record_arg(sm,e,sm.tys[ty])
+  if base!=NO: return sm.tys[sm.einfo[base].ty].a
+  break
+ NO
+
+// A copied string field retains bytes without exposing the caller's descriptor.
+pkg input_string_field(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,key uint,d ScfgDep) bool:
+ field=key_field_tag(d.place)
+ if d.kind!=0||d.gen!=0||(d.flags & 12)!=0||st.saturated||field==0||field>31: return false
+ if (d.place & (1<<52))!=0||key_root_only(d.place)!=key||key_root_kind(key)!=SC_ROOT_LOCAL: return false
+ if !input_string(sm,cfg,d)||st.is_addressed(d.target): return false
+ si=sm.structs[sid]
+ field<=si.f_n&&sm.sfields[si.f_s+field-1].ty==T_STR

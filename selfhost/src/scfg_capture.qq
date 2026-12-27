@@ -1,6 +1,6 @@
 /// Effects of a closure's hidden arguments at invocation.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_ops.*; import scfg_alias.*
-import scfg_call_loans
+import scfg_call_loans;import scfg_call_util
 import safety_util; import std/vec; import scfg_slots.*; import scfg_reach; import owned
 
 // This identity follows the closure through rebindings and joins. It has no storage lifetime.
@@ -53,6 +53,26 @@ _static_binding(cfg const *Scfg, id, index uint) ScfgBinding:
  if op.kind==SC_ASSIGN && index==0: return ScfgBinding{origin_expr=op.origin_expr span=op.span key=NO}
  if op.kind!=SC_BORROW || op.subkind!=3 || op.aux!=index: return ScfgBinding{origin_expr=NO}
  ScfgBinding{origin_expr=op.origin_expr span=op.span key=place_key(cfg,op.place)}
+
+// A captured slot can be rebound. Require a local marker for each direct definition.
+_local_bindings(sm *Sema,cfg const *Scfg,st const *ScfgState,callee,active uint) bool:
+ if st.saturated||sm.ctx.exprs[callee].kind!=EK_IDENT: return false
+ key=expr_place_key(sm,cfg.fn_id,callee)
+ if key_root_kind(key)!=SC_ROOT_LOCAL||key_root_only(key)!=key||st.is_addressed(key): return false
+ found=false
+ for o in cfg.ops:
+  if o.kind==SC_BORROW&&root_key(cfg,o.place)==key: return false
+  if o.kind==SC_SWAP&&(root_key(cfg,o.src)==key||root_key(cfg,o.place)==key): return false
+  if root_key(cfg,o.dst)!=key: continue
+  bind=(o.kind==SC_COPY&&o.place==NO)||(o.kind==SC_ASSIGN&&o.subkind==1)
+  if !bind||o.flags!=0||place_key(cfg,o.dst)!=key: return false
+  if o.origin_expr>=sm.einfo.len||sm.einfo[o.origin_expr].rk!=RK_CLOSURE: return false
+  found=false
+  for d in st.deps:
+   if d.place==active&&key_root_kind(d.target)==_CLOSURE&&_static_binding(cfg,d.target,0).origin_expr==o.origin_expr:
+    found=true;break
+  if !found: return false
+ found
 
 // A closure built here still has a frame-bound environment inside trust.
 pkg check_return(cfg const *Scfg, st const *ScfgState, op ScfgOp, out *Vec<ScfgDiag>) uses alloc:
@@ -245,14 +265,10 @@ _Call.slot(keys const *Vec<uint>, base, i uint, indirect bool, callback_args con
  place_key(cfg,cfg.values[op.aux+i-2])
 
 _Call.argument_place(slot uint) uint:
- if slot==0: return if op.place!=NO: place_key(cfg,op.place) else: NO
- if op.origin_expr>=sm.ctx.exprs.len: return NO
- ex=sm.ctx.exprs[op.origin_expr]
- if ex.kind!=EK_CALL: return NO
- for i..op.target:
-  if i>=ex.ival || op.aux+i>=cfg.values.len: break
-  if safety_util.arg_to_param(sm,op.origin_expr,i)+1==slot: return place_key(cfg,cfg.values[op.aux+i])
- NO
+ if slot==0: return place_key(cfg,op.place)
+ if op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_CALL: return NO
+ i=scfg_call_loans.argument_index(sm,op.origin_expr,op.target,slot) else return NO
+ if op.aux+i<cfg.values.len: place_key(cfg,cfg.values[op.aux+i]) else: NO
 
 _closure_result(sm *Sema, op ScfgOp) bool:
  if op.dst==NO || op.origin_expr>=sm.einfo.len: return false
@@ -284,6 +300,65 @@ _Call.install_return(returned *Returned, fid uint, keys const *Vec<uint>) uses a
   target=returned._intern(&row)
   if target==NO { st.saturated=true; return }
   _=st.add_dep(place,target,0,span,0,4)
+
+// A root loan may belong to a sibling of a literal string in a fresh record.
+_static_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,expr,path uint,t Ty) bool:
+ if path==0||path>31||op.target!=1||st.saturated||expr>=sm.ctx.exprs.len: return false
+ base=scfg_reach.record_arg(sm,expr,t)
+ if base==NO: return false
+ root=expr_place_key(sm,cfg.fn_id,base)
+ if key_root_kind(root)!=SC_ROOT_LOCAL||key_root_only(root)!=root||st.current_op==0: return false
+ at=st.current_op-1
+ while at>0:
+  at--
+  init=cfg.ops[at]
+  if init.kind==SC_BORROW||(init.kind==SC_COPY&&root_key(cfg,init.dst)!=root): continue
+  if init.kind==SC_ASSIGN&&sm.ctx.exprs[expr].kind==EK_CAST&&init.origin_expr==expr: continue
+  bind=(init.kind==SC_COPY&&init.place==NO)||(init.kind==SC_ASSIGN&&init.subkind==1)
+  if init.block!=op.block||!bind||init.flags!=0||place_key(cfg,init.dst)!=root: return false
+  id=init.origin_expr
+  if id>=sm.einfo.len||sm.einfo[id].ty!=sm.einfo[base].ty||sm.ctx.exprs[id].kind!=EK_STRUCT: return false
+  for j..at:
+   o=cfg.ops[j]
+   if root_key(cfg,o.dst)==root||(o.kind==SC_BORROW&&root_key(cfg,o.place)==root): return false
+  rec=sm.ctx.exprs[id]
+  for i..rec.c:
+   f=sm.ctx.lfields[rec.b+i]
+   if struct_field_idx(sm,sm.einfo[id].ty,f,i)+1==path: return sm.ctx.exprs[f.val].kind==EK_STR
+  return false
+ false
+
+// A known environment has concrete bindings. An open one can outlive the caller.
+pkg hidden_store(sm *Sema,cfg const *Scfg,st const *ScfgState,edge ScfgStoreEdge,op ScfgOp,
+ src,expr uint,out *Vec<ScfgDiag>) uses alloc:
+ if src==NO||op.origin_expr>=sm.ctx.exprs.len: return
+ ex=sm.ctx.exprs[op.origin_expr]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return
+ ty=sm.einfo[ex.a].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_CLOSURE: return
+ if _local_bindings(sm,cfg,st,ex.a,place_key(cfg,op.src)): return
+ use content=scfg_call_util.store_source(sm,cfg,&st.deps,src,expr,edge.src_path,op.span)
+ for d in content.deps:
+  if dep_lifetime(d)&&key_is_local_or_temp(d.target):
+   if content.selected&&!edge.arena_src&&!edge.borrow_src:
+    if _static_field(sm,cfg,st,op,expr,edge.src_path,sm.tys[ty]): return
+   scfg_call_loans.escape(sm,cfg,st,op,expr,d.target,d.origin,out)
+   return
+ if content.selected||content.deps.len!=0||!key_is_local_or_temp(content.key): return
+ local=edge.arena_src||(expr<sm.ctx.exprs.len&&sm.ctx.exprs[expr].kind==EK_FSTR)
+ if !local:
+  for o in cfg.ops: if o.kind==SC_MOVE&&place_key(cfg,o.dst)==content.key {local=true;break}
+ if local: scfg_call_loans.escape(sm,cfg,st,op,expr,content.key,op.span,out)
+
+// A captured local can hold an output pointer. Resolve the actual write.
+_Call.external_store(edge ScfgStoreEdge,key uint) bool uses alloc:
+ for w in sum.capture_writes[edge.fid]:
+  if w.slot!=edge.dst_slot||(w.flags & (SLOT_MUTATE|SLOT_SCALAR))==0: continue
+  k=key
+  use ks=vec.new<uint>()
+  if targets(&k,&ks,w):
+   for t in ks: if key_root_kind(t) in SC_ROOT_GLOBAL,SC_ROOT_PARAM: return true
+ false
 
 _Call.apply(returned *Returned, active uint, indirect bool, callback_args const *Vec<_InvokeArgVal>) uses alloc:
  use ids=vec.new<uint>()
@@ -318,7 +393,11 @@ _Call.apply(returned *Returned, active uint, indirect bool, callback_args const 
    if edge.dst_slot<base && edge.src_slot<base: continue
    if nested && (edge.dst_slot<base || edge.src_slot<base): continue
    d=slot(&keys,base,edge.dst_slot,indirect,callback_args); s=slot(&keys,base,edge.src_slot,indirect,callback_args)
-   if d!=NO && s!=NO: forward(_project(d,edge.dst_path),_project(s,edge.src_path),edge.arena_src,false)
+   if d==NO||s==NO: continue
+   source=_project(s,edge.src_path)
+   if emit&&edge.dst_slot>=base&&key_is_local_or_temp(d)&&external_store(edge,d):
+    forward(NO,source,edge.arena_src,false)
+   forward(_project(d,edge.dst_path),source,edge.arena_src,false)
   if !indirect && !nested: install_return(returned,fid,&keys)
   // Only refresh the closure's own handles. A captured view may still be stale.
   use handles=vec.new<uint>()

@@ -51,6 +51,27 @@ fn static_binding(cfg: &Scfg, id: u64, index: usize) -> Option<ScfgBinding> {
     Some(ScfgBinding { origin_expr: op.origin_expr, span: op.span, key: place_key(cfg, op.place) })
 }
 
+// Markers alone do not cover every arm of a join. A captured slot can also
+// be rebound by another closure. Only trust direct, unaliased definitions.
+pub(super) fn local_bindings(c: &Checked, cfg: &Scfg, st: &State, callee: ExprId, active: u64) -> bool {
+    if st.saturated || !matches!(c.program.arena.get_expr(callee).0, Expr::Ident(_)) { return false; }
+    let key = alias::expr_key(c, cfg, callee, 0);
+    if root_kind(key) != SC_ROOT_LOCAL || key != root_only(key) || st.is_addressed(key) { return false; }
+    let mut found = false;
+    for o in &cfg.ops {
+        if o.kind == SC_BORROW && root_key(cfg, o.place) == key
+            || o.kind == SC_SWAP && (root_key(cfg, o.src) == key || root_key(cfg, o.place) == key) { return false; }
+        if root_key(cfg, o.dst) != key { continue; }
+        let binding = o.kind == SC_COPY && o.place == SC_NO || o.kind == SC_ASSIGN && o.subkind == 1;
+        if !binding || o.flags != 0 || place_key(cfg, o.dst) != key
+            || !matches!(c.expr_res.get(&ExprId(o.origin_expr)), Some(ExprRes::Closure { .. }))
+            || !st.deps.iter().any(|d| d.place == active && root_kind(d.target) == CLOSURE
+                && static_binding(cfg, d.target, 0).is_some_and(|b| b.origin_expr == o.origin_expr)) { return false; }
+        found = true;
+    }
+    found
+}
+
 // A closure built here still has a frame-bound environment inside trust.
 pub(super) fn check_return(cfg: &Scfg, st: &State, op: ScfgOp, out: &mut Vec<Diag>) {
     let key = place_key(cfg, op.src);
@@ -344,17 +365,28 @@ impl Call<'_> {
         };
         let Some(d) = slot(dst) else { return };
         let Some(s) = slot(src) else { return };
-        self.forward(project(d, edge.dst_path), project(s, edge.src_path), edge.arena_src, false);
+        let source = project(s, edge.src_path);
+        if self.emit && dst >= base && local_temp(d) && self.external_store(edge, d) {
+            self.forward(u64::MAX, source, edge.arena_src, false);
+        }
+        self.forward(project(d, edge.dst_path), source, edge.arena_src, false);
+    }
+
+    // A copied output pointer can still write into its caller. Rebinding
+    // the captured local itself does not write through its old contents.
+    fn external_store(&self, edge: StoreEdge, key: u64) -> bool {
+        self.sum.capture_writes[edge.fid as usize].iter().any(|&w| {
+            let mut k = key;
+            w.slot == edge.dst_slot && w.flags & (MUTATE | SCALAR) != 0
+                && self.targets(&mut k, w).is_some_and(|targets| {
+                    targets.iter().any(|&t| matches!(root_kind(t), SC_ROOT_GLOBAL | SC_ROOT_PARAM))
+                })
+        })
     }
 
     fn argument_place(&self, slot: u32) -> Option<u64> {
-        if slot == 0 { return (self.op.place != SC_NO).then(|| place_key(self.cfg, self.op.place)); }
-        for (i, arg) in actual_args(self.c, self.op.origin_expr).enumerate() {
-            if arg.param.unwrap_or(i) + 1 == slot as usize {
-                return self.cfg.values.get(self.op.aux as usize + i).map(|&p| place_key(self.cfg, p));
-            }
-        }
-        None
+        let (pid, _) = call::slot(self.c, self.cfg, self.op, slot);
+        (pid != SC_NO).then(|| place_key(self.cfg, pid))
     }
 }
 

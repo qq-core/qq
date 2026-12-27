@@ -348,3 +348,33 @@ pkg scalar_write(st *ScfgState,target uint,sp ScfgSpan,handle uint=NO) uses allo
    if d.gen==0: st.deps[i].gen=st.current_op+1
    had=true
  if had: st.record_inval(key_root_only(target),sp)
+
+// Stores and forwarded callbacks use the formal slot, even for named arguments.
+pkg argument_index(sm *Sema,eid,count,slot uint) ?uint:
+ for i..count:
+  if i>=sm.ctx.exprs[eid].ival: break
+  if safety_util.arg_to_param(sm,eid,i)+1==slot: return i
+ none
+
+// Replacing the contents of a cell also replaces the backing loans.
+_swap_escape(cfg const *Scfg,key uint,deps const *Vec<ScfgDep>,sp ScfgSpan,out *Vec<ScfgDiag>) uses alloc:
+ if !(key_root_kind(key) in SC_ROOT_PARAM,SC_ROOT_GLOBAL): return
+ for d in deps:
+  if dep_lifetime(d)&&key_is_local_or_temp(d.target):
+   emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,d.target,sp,d.origin,sp)
+   return
+
+pkg swap_cell_deps(cfg const *Scfg,st *ScfgState,op ScfgOp,emit bool,out *Vec<ScfgDiag>) uses alloc:
+ rk0=place_key(cfg,op.place);ak0=place_key(cfg,cfg.values[op.aux])
+ at0=ak0
+ for d in st.deps: if d.place==ak0&&dep_physical(d) {at0=d.target;break}
+ use tmp_r=vec.new<ScfgDep>();use tmp_a=vec.new<ScfgDep>()
+ for d in st.deps:
+  if d.place==rk0: tmp_r.push(d)
+  if d.place==at0: tmp_a.push(d)
+ st.clear_deps_of(rk0);st.clear_deps_of(at0)
+ for d in tmp_a: _=st.add_dep(rk0,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+ for d in tmp_r: _=st.add_dep(at0,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+ if emit&&st.trust_depth==0:
+  _swap_escape(cfg,at0,&tmp_r,op.span,out)
+  _swap_escape(cfg,rk0,&tmp_a,op.span,out)

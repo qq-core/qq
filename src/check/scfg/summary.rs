@@ -43,6 +43,7 @@ pub(crate) struct FnSummary {
     pub wide: u32,
     pub is_arena: bool,
     pub ret_all: bool, pub glob_all: bool,
+    pub has_defer: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +89,7 @@ pub(crate) struct Summary {
     pub intra_edges: Vec<IntraEdge>,
     // Calls propagate the sorted store prefix completed in the previous round.
     pub(super) indexed_stores: usize,
+    pub read_records: Vec<TyId>,
     fnptr: Vec<FnSummary>,
     pub fnptr_stores: Vec<Vec<StoreEdge>>,
 }
@@ -113,6 +115,7 @@ fn merge(dst: &mut FnSummary, src: FnSummary) -> bool {
     dst.cleanup_reads |= src.cleanup_reads; dst.must_close |= src.must_close;
     dst.ret_all |= src.ret_all;
     dst.glob_all |= src.glob_all;
+    dst.has_defer |= src.has_defer;
     *dst != old
 }
 
@@ -323,7 +326,7 @@ fn update_indirect(
                     || f.effective_effects().0 & (Effects::MEM.0 | Effects::STATE.0) != 0;
                 // The capture types and bodies are fixed. Store edges can grow on later rounds.
                 if captures && !retains && !c.globals.is_empty() && sum.fnptr[ti].ret_b != u64::MAX {
-                    retains |= capture_retains(c, fid);
+                    retains |= capture_retains(c, fid, None);
                 }
             }
             let shift = shift as u32;
@@ -401,6 +404,7 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
         iface_stores: c.types.ifaces.iter().map(|i| vec![Vec::new(); i.methods.len()]).collect(), invoke_args: vec![Vec::new(); c.fns.len()],
         capture_writes: vec![Vec::new(); c.fns.len()], return_closures: Vec::new(),
         stores: Vec::new(), intra_edges: Vec::new(), indexed_stores: 0, close_paths: vec![Vec::new(); c.fns.len()],
+        read_records: Vec::new(),
         fnptr: vec![FnSummary::default(); c.types.tys.len()],
         fnptr_stores: vec![Vec::new(); c.types.tys.len()],
     };
@@ -462,5 +466,6 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
     }
     sum.intra_edges.sort_by_key(|e| e.fid);
     if !sum.converged { widen_summaries(&mut sum); sum.close_paths.clear(); sum.capture_writes.clear(); }
+    else if !facts.const_validation { collect_read_records(c, &mut sum, &targets[1]); }
     sum
 }

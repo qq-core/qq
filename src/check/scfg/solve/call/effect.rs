@@ -1,5 +1,6 @@
 //! Conservative mutation and close effects for call operands.
 use super::*;
+use crate::types::{StructId, TyId};
 
 fn scalar_ptr(c: &Checked, eid: u32) -> bool {
     let Some(&ty) = c.expr_ty.get(&ExprId(eid)) else { return false };
@@ -7,7 +8,8 @@ fn scalar_ptr(c: &Checked, eid: u32) -> bool {
 }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid: u32, eid: u32, span: ScfgSpan,
-          mutates: bool, closes: bool, arena: bool, direct_write: bool, emit_it: bool, out: &mut Vec<Diag>) {
+          mutates: bool, closes: bool, arena: bool, direct_write: bool,
+          record: Option<StructId>, emit_it: bool, out: &mut Vec<Diag>) {
     if pid == SC_NO || pid as usize >= cfg.places.len() || (!closes && scalar_ptr(c, eid)) { return; }
     let pk = place_key(cfg, pid); let rk = root_key(cfg, pid);
     let ek = if eid == SC_NO { u64::MAX } else { expr_key(c, cfg, ExprId(eid), 0) };
@@ -41,6 +43,9 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
         let base = receiver::slot_base(&st.deps, current);
         for j in 0..st.deps.len() {
             let d = st.deps[j];
+            if current == ek && record.is_some_and(|sid| input_string_field(c, cfg, st, sid, current, d)) {
+                continue;
+            }
             if d.target == current || d.target == pk || d.target == rk
                 || (!pointer && !owner_slice && d.kind == 0) { continue; }
             if vector && index <= initial && root_only(d.place) == rk && string_field(c, cfg, d) { continue; }
@@ -53,4 +58,35 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
             }
         }
     }
+}
+
+// Accept only the address of a single record with the exact callback parameter type.
+pub(super) fn record_arg(c: &Checked, id: ExprId, ty: TyId) -> Option<(ExprId, StructId)> {
+    let Ty::Closure { params, .. } = c.types.get(ty) else { return None };
+    let [param] = params.as_slice() else { return None };
+    let Ty::Ptr { is_const: true, inner } = *c.types.get(*param) else { return None };
+    let Ty::Struct(sid) = *c.types.get(inner) else { return None };
+    let addr = match *c.program.arena.get_expr(id).0 {
+        Expr::Cast { inner, .. } if c.ty_of(id) == *param => inner,
+        _ => id,
+    };
+    let Expr::AddrOf(base) = *c.program.arena.get_expr(addr).0 else { return None };
+    (matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) && c.ty_of(base) == inner).then_some((base, sid))
+}
+
+// A matching callback can retain the view even without global writes.
+pub(super) fn input_record(c: &Checked, sum: &Summary, op: ScfgOp, expr: ExprId) -> Option<StructId> {
+    let Expr::Call { callee, .. } = c.program.arena.get_expr(ExprId(op.origin_expr)).0 else { return None };
+    let ty = c.ty_of(*callee);
+    if !sum.read_records.contains(&ty) { return None; }
+    record_arg(c, expr, ty).map(|(_, sid)| sid)
+}
+
+// A copied string field retains bytes without exposing the caller's descriptor.
+fn input_string_field(c: &Checked, cfg: &Scfg, st: &State, sid: StructId, key: u64, d: Dep) -> bool {
+    let field = field_tag(d.place);
+    d.kind == 0 && d.generation == 0 && !d.epoch && !d.carried && !st.saturated
+        && (1..=31).contains(&field) && d.place & (1 << 52) == 0 && root_only(d.place) == key
+        && root_kind(key) == SC_ROOT_LOCAL && input_string(c, cfg, d) && !st.is_addressed(d.target)
+        && c.types.structs[sid.0 as usize].fields.get(field as usize - 1).is_some_and(|f| f.ty == c.types.str_)
 }

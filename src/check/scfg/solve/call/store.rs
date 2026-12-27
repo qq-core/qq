@@ -152,6 +152,61 @@ pub(super) fn source(c: &Checked, cfg: &Scfg, old: &[Dep], src: u32, expression:
     content
 }
 
+// A root loan on a fresh record can belong to a sibling. Only use the
+// initializer when a single const pointer follows it with no intervening write.
+fn static_field(
+    c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, expr: ExprId, path: u32, ty: crate::types::TyId,
+) -> bool {
+    if !(1..=31).contains(&path) || op.target != 1 || st.saturated { return false; }
+    let Some((base, sid)) = effect::record_arg(c, expr, ty) else { return false };
+    let root = expr_key(c, cfg, base, 0);
+    if root_kind(root) != SC_ROOT_LOCAL || root != root_only(root) { return false; }
+    let cast = matches!(c.program.arena.get_expr(expr).0, Expr::Cast { .. });
+    let end = (st.current_op as usize).saturating_sub(1);
+    let mut prev = cfg.ops[..end].iter().rev();
+    let Some(init) = prev.find(|o| match o.kind {
+        SC_BORROW => false,
+        SC_COPY => root_key(cfg, o.dst) == root,
+        SC_ASSIGN if cast && o.origin_expr == expr.0 => false,
+        _ => true,
+    }) else { return false };
+    let binding = init.kind == SC_COPY && init.place == SC_NO || init.kind == SC_ASSIGN && init.subkind == 1;
+    if init.block != op.block || !binding || init.flags != 0 || place_key(cfg, init.dst) != root
+        || init.origin_expr == SC_NO || c.ty_of(ExprId(init.origin_expr)) != c.ty_of(base)
+        || prev.any(|o| root_key(cfg, o.dst) == root || o.kind == SC_BORROW && root_key(cfg, o.place) == root) {
+        return false;
+    }
+    let Expr::StructLit { fields, .. } = c.program.arena.get_expr(ExprId(init.origin_expr)).0 else { return false };
+    let info = &c.types.structs[sid.0 as usize];
+    fields.iter().enumerate().any(|(i, f)| {
+        let idx = f.name.as_deref().and_then(|name| info.field_index(name)).unwrap_or(i);
+        idx + 1 == path as usize && matches!(c.program.arena.get_expr(f.value).0, Expr::Str(_))
+    })
+}
+
+// Slot zero of a closure store names the environment. A known binding
+// is handled by capture::invoke. An open one may outlive this call.
+pub(super) fn hidden_store(
+    c: &Checked, cfg: &Scfg, st: &State, edge: StoreEdge, op: ScfgOp,
+    (src, expr): (u32, Option<ExprId>), out: &mut Vec<Diag>,
+) {
+    let Some((Expr::Call { callee, .. }, _)) = c.program.arena.exprs.get(op.origin_expr as usize) else { return };
+    if !matches!(c.types.get(c.ty_of(*callee)), Ty::Closure { .. }) { return; }
+    if capture::local_bindings(c, cfg, st, *callee, place_key(cfg, op.src)) { return; }
+    let content = source(c, cfg, &st.deps, src, expr, edge.src_path, op.span);
+    if let Some(d) = content.deps.iter().find(|d| d.lifetime() && local_temp(d.target)) {
+        if content.selected && !edge.arena_src && !edge.borrow_src
+            && expr.is_some_and(|id| static_field(c, cfg, st, op, id, edge.src_path, c.ty_of(*callee))) {
+            return;
+        }
+        loans::escape(c, cfg, st, op, expr, (d.target, d.origin), out);
+    } else if !content.selected && content.deps.is_empty() && local_temp(content.key)
+        && (edge.arena_src || expr.is_some_and(|id| matches!(c.program.arena.get_expr(id).0, Expr::FStr(_)))
+            || cfg.ops.iter().any(|o| o.kind == SC_MOVE && place_key(cfg, o.dst) == content.key)) {
+        loans::escape(c, cfg, st, op, expr, (content.key, op.span), out);
+    }
+}
+
 pub(super) fn sibling(c: &Checked, cfg: &Scfg, st: &mut State, edge: StoreEdge, op: ScfgOp, slot: u32, expr: Option<ExprId>) {
     let Some((destinations, _, _)) = targets(c, cfg, &st.deps, slot, expr, edge.dst_path) else { return };
     let content = if edge.borrow_src {

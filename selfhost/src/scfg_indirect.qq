@@ -1,7 +1,7 @@
 /// Distinguish possible aliasing from storage that can retain an incoming view.
 import tys.*
 import ast.*
-import safety_util
+import safety_util;import safety_arena
 import safety_flags
 import scfg_sum_util.*
 
@@ -27,9 +27,31 @@ pkg readonly_inputs(sm *Sema,t Ty) bool uses alloc:
   if !readonly_param(sm,ty)||!_independent(sm,p.a): return false
  true
 
+// A method on the callback input must have no writes or outgoing stores.
+// Recheck its summary as effects propagate, including calls through helpers.
+_read_method(sm *Sema,sum const *ScfgSum,fid,base uint) bool:
+ info=sm.einfo[base]
+ if info.rk!=RK_LOCAL||!sm.is_const_ptr(info.ty): return false
+ t=sm.tys[sm.tys[info.ty].a];f=sm.fns[fid]
+ if t.kind!=K_STRUCT||f.recv!=t.a||f.has_trust||f.has_arena_trust||safety_util.fn_eff(f)!=0: return false
+ if f.ret!=T_STR&&!is_scalar_ty(sm,f.ret): return false
+ for i..f.par_n: if !is_scalar_ty(sm,sm.fparams[f.par_s+i].ty): return false
+ if sum.store_n[fid]!=0||sum.invoke_args[fid].len!=0: return false
+ x=sum.fns[fid]
+ !x.has_defer&&(x.mut_p|x.scalar_mut|x.close_p|x.reset_p|x.glob_p|x.glob_mut|x.invoke_p)==0
+
+_capture_if(sm *Sema,sum ?const *ScfgSum,idx,d uint) bool uses alloc:
+ h=sm.ctx.ifs[idx]
+ if h.has_bind||!_capture_use(sm,sum,h.cond,d): return false
+ if !_capture_block(sm,sum,h.th_s,h.th_n,d)||!_capture_block(sm,sum,h.eb_s,h.eb_n,d): return false
+ for i..h.el_n:
+  el=sm.ctx.elifs[h.el_s+i]
+  if el.has_bind||!_capture_use(sm,sum,el.cond,d)||!_capture_block(sm,sum,el.b_s,el.b_n,d): return false
+ return true
+
 // A thunk may read borrowed text or call a captured function with owned arguments.
 // Check writes inside deferred blocks too. A second closure can outlive this call.
-_capture_use(sm *Sema,id,depth uint,forward bool=false) bool uses alloc:
+_capture_use(sm *Sema,sum ?const *ScfgSum,id,depth uint,forward bool=false) bool uses alloc:
  if depth==0||id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
  e=sm.ctx.exprs[id]
  k=e.kind
@@ -39,24 +61,17 @@ _capture_use(sm *Sema,id,depth uint,forward bool=false) bool uses alloc:
   return info.rk!=RK_CAPTURE||info.ty==T_STR||_independent(sm,info.ty)
  if k in EK_INT,EK_BOOL,EK_STR,EK_CHAR: return true
  if k==EK_CAST:
-  return is_scalar_ty(sm,sm.einfo[e.b].ty)&&is_scalar_ty(sm,sm.einfo[id].ty)&&_capture_use(sm,e.b,d)
- if k in EK_FIELD,EK_DEREF: return _capture_use(sm,e.a,d)
- if k==EK_UNARY: return _capture_use(sm,e.b,d)
- if k==EK_IF:
-  h=sm.ctx.ifs[e.a]
-  if h.has_bind||!_capture_use(sm,h.cond,d): return false
-  if !_capture_block(sm,h.th_s,h.th_n,d)||!_capture_block(sm,h.eb_s,h.eb_n,d): return false
-  for i..h.el_n:
-   el=sm.ctx.elifs[h.el_s+i]
-   if el.has_bind||!_capture_use(sm,el.cond,d)||!_capture_block(sm,el.b_s,el.b_n,d): return false
-  return true
- if k==EK_BINARY: return _capture_use(sm,e.b,d)&&_capture_use(sm,e.c,d)
- if k==EK_INDEX: return _capture_use(sm,e.a,d)&&_capture_use(sm,e.b,d)
+  return is_scalar_ty(sm,sm.einfo[e.b].ty)&&is_scalar_ty(sm,sm.einfo[id].ty)&&_capture_use(sm,sum,e.b,d)
+ if k in EK_FIELD,EK_DEREF: return _capture_use(sm,sum,e.a,d)
+ if k==EK_UNARY: return _capture_use(sm,sum,e.b,d)
+ if k==EK_IF: return _capture_if(sm,sum,e.a,d)
+ if k==EK_BINARY: return _capture_use(sm,sum,e.b,d)&&_capture_use(sm,sum,e.c,d)
+ if k==EK_INDEX: return _capture_use(sm,sum,e.a,d)&&_capture_use(sm,sum,e.b,d)
  if k==EK_SLICE:
-  if !_capture_use(sm,e.a,d)||e.b!=NO&&!_capture_use(sm,e.b,d): return false
-  return e.c==NO||_capture_use(sm,e.c,d)
+  if !_capture_use(sm,sum,e.a,d)||e.b!=NO&&!_capture_use(sm,sum,e.b,d): return false
+  return e.c==NO||_capture_use(sm,sum,e.c,d)
  if k==EK_STRUCT:
-  for i..e.c: if !_capture_use(sm,sm.ctx.lfields[e.b+i].val,d): return false
+  for i..e.c: if !_capture_use(sm,sum,sm.ctx.lfields[e.b+i].val,d): return false
   return true
  if k!=EK_CALL||e.a>=sm.einfo.len: return false
  ce=sm.einfo[e.a]
@@ -66,7 +81,7 @@ _capture_use(sm *Sema,id,depth uint,forward bool=false) bool uses alloc:
   if t.kind!=K_CLOSURE||(clos_eff(t) & (EFF_MEM|EFF_STATE))!=0: return false
   if !_independent(sm,clos_ret(t)): return false
   for i..t.b: if !_independent(sm,sm.tids[t.a+i]): return false
- elif !_capture_use(sm,e.a,d): return false
+ elif !_capture_use(sm,sum,e.a,d): return false
  // A helper can encode a pointer as a scalar even without a store edge.
  // Only known text copies and comparisons may consume a borrowed argument.
  text=false
@@ -79,32 +94,58 @@ _capture_use(sm *Sema,id,depth uint,forward bool=false) bool uses alloc:
   if !text&&f.recv!=NO:
    if sm.ctx.exprs[e.a].kind!=EK_FIELD: return false
    recv=sm.ctx.exprs[e.a].a
-   if sm.ctx.exprs[recv].kind!=EK_IDENT||!_independent(sm,sm.einfo[recv].ty): return false
+   if sm.ctx.exprs[recv].kind!=EK_IDENT: return false
+   if !_independent(sm,sm.einfo[recv].ty):
+    facts=sum else return false
+    if !_read_method(sm,facts,ce.r1,recv): return false
  for i..n:
   v=sm.ctx.cargs[e.d+i].val
-  if !_capture_use(sm,v,d)||!text&&!_independent(sm,sm.einfo[v].ty): return false
+  if !_capture_use(sm,sum,v,d)||!text&&!_independent(sm,sm.einfo[v].ty): return false
  true
 
-_capture_block(sm *Sema,start,n,depth uint,forward bool=false) bool uses alloc:
+_capture_block(sm *Sema,sum ?const *ScfgSum,start,n,depth uint,forward bool=false) bool uses alloc:
  if depth==0: return false
  d=depth-1
  for i..n:
   st=sm.ctx.stmts[sm.ctx.ids[start+i]]
   if st.kind==SK_EXPR:
-   if !_capture_use(sm,st.a,d,forward&&n==1): return false
+   if !_capture_use(sm,sum,st.a,d,forward&&n==1): return false
   elif st.kind==SK_INCDEC:
-   if !is_scalar_ty(sm,sm.einfo[st.a].ty)||!_capture_use(sm,st.a,d): return false
+   if !is_scalar_ty(sm,sm.einfo[st.a].ty)||!_capture_use(sm,sum,st.a,d): return false
   elif st.kind==SK_ASSIGN:
    lhs=sm.ctx.exprs[st.a]
    if lhs.kind!=EK_IDENT||lhs.s!="_":
-    if !_independent(sm,sm.einfo[st.a].ty)||!_capture_use(sm,st.a,d): return false
-   if !_capture_use(sm,st.c,d): return false
+    if !_independent(sm,sm.einfo[st.a].ty)||!_capture_use(sm,sum,st.a,d): return false
+   if !_capture_use(sm,sum,st.c,d): return false
+  elif st.kind==SK_IF&&sum!=none:
+   if !_capture_if(sm,sum,st.a,d): return false
   elif st.kind==SK_DEFER:
-   if !_capture_block(sm,st.a,st.b,d): return false
+   if !_capture_block(sm,sum,st.a,st.b,d): return false
   else: return false
  true
 
-pkg capture_retains(sm *Sema,f FnInfo) bool uses alloc:
+pkg capture_retains(sm *Sema,f FnInfo,sum ?const *ScfgSum=none) bool uses alloc:
  if f.req_n!=0||f.ens_n!=0||f.body_n==0: return true
  // Only a direct forwarding expression has no intervening capture writes.
- !_capture_block(sm,f.body_s,f.body_n,24,true)
+ !_capture_block(sm,sum,f.body_s,f.body_n,24,sum==none)
+
+// Solve each record callback once after stores and method effects have converged.
+// An absent target gives no evidence that the incoming view stays local.
+pkg collect_read_records(sm *Sema,sum *ScfgSum,targets const *safety_arena.FnPtrCache) uses alloc:
+ if targets.clos.len==0: return
+ for i..sum.fnptr_tys.len:
+  ty=sum.fnptr_tys[i];t=sm.tys[ty]
+  if t.kind!=K_CLOSURE||clos_ret(t)!=T_VOID||t.b!=1||(clos_eff(t) & (EFF_MEM|EFF_STATE))!=0: continue
+  arg=sm.tids[t.a]
+  if !sm.is_const_ptr(arg)||sm.tys[sm.tys[arg].a].kind!=K_STRUCT||sum.fnptr_sums[i].glob_p!=0: continue
+  found=false
+  for fid in targets.clos:
+   f=sm.fns[fid]
+   if f.fallible||f.err_n>0||f.recv!=NO||f.par_n!=2||f.ret!=T_VOID||sm.fparams[f.par_s+1].ty!=arg: continue
+   x=sum.fns[fid]
+   effect=(safety_util.fn_eff(f) & (EFF_MEM|EFF_STATE))!=0
+   if x.has_defer||x.glob_p!=0||sum.store_n[fid]!=0||sum.invoke_args[fid].len!=0||effect||capture_retains(sm,f,sum):
+    found=false
+    break
+   found=true
+  if found: sum.read_records.push(ty)

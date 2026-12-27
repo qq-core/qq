@@ -100,6 +100,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
    _=stmts_scan(w,st.c,st.d,NO,if k==SK_FOR_RANGE: st.filter else: st.b)
   elif k==SK_MATCH:
    last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,if i>0: sm.ctx.ids[s+i-1] else: NO)
+  elif k==SK_DEFER: w.cur.has_defer=true
   elif k==SK_TRUST:
    m=stmts_scan(w,st.a,st.b,if is_t: res_ty else: NO)
    if is_t: last=m

@@ -163,6 +163,121 @@ read() uint:
  saved
 """
     yield "import_reader", True, (), "import std/fs\nmut spare uint\ncount() uint: 0\n"
+    local = walk.removeprefix("mut count=0\n")
+    save = "retain(dst *str) bool: walk(|s| { *dst=s; true })\n"
+    yield "captured_output", False, ("E122",), local + save
+    yield "captured_output_copy", False, ("E122",), local.replace(" visit(name)", " cb=visit\n cb(name)") + save
+    mixed = """walk(visit Fn(str) bool,flag bool) bool:
+ lower=0
+ cb=visit
+ if flag: cb=|s| s.len>lower
+ bytes byte[1]=[65]
+ cb(bytes as str)
+write(out *str) bool: walk(|s| { *out=s; true },false)
+"""
+    yield "captured_output_join", False, ("E122",), mixed
+    direct = "cb=visit\n if flag: cb=|s| s.len>lower"
+    reverse = mixed.replace(direct, "cb Fn(str) bool=|s| s.len>lower\n if flag: cb=visit")
+    yield "captured_output_reverse", False, ("E122",), reverse.replace("false)", "true)")
+    choose = """choose(f Fn(str) bool,b bool) Fn(str) bool:
+ if b: return |s| s.len>0
+ f
+"""
+    returned = mixed.replace("lower=0\n " + direct, "cb=choose(visit,flag)")
+    yield "captured_output_returned", False, ("E122",), choose + returned
+    yield "captured_output_rebound", True, ("E122",), """walk(visit Fn(str) bool) bool:
+ limit=0
+ cb Fn(str) bool=|s| s.len>limit
+ set Fn() bool=|| { cb=visit; true }
+ _=set()
+ bytes byte[1]=[65]
+ cb(bytes as str)
+write(out *str) bool: walk(|s| { *out=s; true })
+"""
+    yield "captured_output_forward", False, ("E122",), """observe(cb Fn(const *uint) int) int:
+ n uint=1
+ cb(&n)
+save(out *?const *uint,p const *uint): *out=p
+retain(out *?const *uint) int: observe(|p| { save(out,p); 0 })
+"""
+    yield "captured_output_buffer", False, ("E122",), """import std/str
+struct Row: text str.Buf
+Row.view() str: text.as_str()
+Row.close() uses alloc: text.close()
+visit(f Fn(const *Row) void) uses alloc:
+ row = Row{text=str.buf_from("row")}
+ f(&row)
+read() str uses alloc:
+ view = ""
+ visit(|r| { view = r.view() })
+ view
+"""
+    yield "captured_output_second", False, ("E122",), """observe(cb Fn(const *uint,const *uint) int) int:
+ n uint=1
+ m uint=2
+ cb(&n,&m)
+retain(out *?const *uint) int: observe(|_,p| { *out=p; 0 })
+"""
+    pair = """observe(cb Fn(str,str) int) int:
+ bytes byte[1]=[65]
+ cb(bytes as str,"x")
+retain(out *str) int: observe(|_,x| { *out=x; 0 })
+"""
+    yield "captured_output_other", True, (), pair
+    yield "captured_output_local", False, ("E122",), pair.replace('bytes as str,"x"', '"x",bytes as str')
+    fields = """struct Pair: x,y str
+visit_one(visit Fn(const *Pair) bool) bool:
+ bytes byte[1]=[65]
+ item=Pair{bytes as str,"ok"}
+ visit(&item)
+retain(dst *str) bool: visit_one(|p| { *dst=p.y; true })
+"""
+    yield "captured_field_literal", False, (), fields
+    yield "captured_field_local", False, ("E122",), fields.replace('bytes as str,"ok"', '"ok",bytes as str')
+    named = fields.replace('bytes as str,"ok"', 'y="ok" x=bytes as str')
+    yield "captured_field_named", False, (), named
+    changed = named.replace(' visit(&item)', ' item.y=bytes as str\n visit(&item)')
+    yield "captured_field_changed", False, ("E122",), changed
+    typed = fields.replace("item=Pair", "item Pair=Pair").replace("&item)", "&item as const *Pair)")
+    yield "captured_field_typed", False, (), typed
+    yield "captured_field_address", False, ("E122",), fields.replace("dst *str", "dst *?const *str").replace(
+        "*dst=p.y", "*dst=&p.y"
+    )
+    helper = "replace(p *Pair,x str): p.y=x\n" + fields.replace(
+        " visit(&item)", " replace(&item,bytes as str)\n visit(&item)"
+    )
+    yield "captured_field_helper", False, ("E122",), helper
+    yield "copied_output", False, ("E122",), """keep(dst *?const *uint):
+ n uint=1
+ out=dst
+ cb Fn(const *uint)=|p| { *out=p }
+ cb(&n)
+"""
+    yield "copied_field_output", False, ("E122",), """struct Pair: x,y str
+field(dst *str):
+ bytes byte[1]=[65]
+ out=dst
+ cb Fn(const *Pair)=|p| { *out=p.y }
+ item=Pair{"ok",bytes as str}
+ cb(&item)
+"""
+    yield "captured_same_frame", True, (), """observe() uint:
+ n=1
+ saved ?const *uint=none
+ cb Fn(const *uint)=|p| { saved=p }
+ cb(&n)
+ if p=saved: *p else: 0
+"""
+    yield "captured_join_local", True, (), """observe(flag bool) uint:
+ n=1
+ saved ?const *uint=none
+ also ?const *uint=none
+ cb Fn(const *uint)=|p| { saved=p }
+ if flag: cb=|p| { also=p }
+ cb(&n)
+ if p=saved: *p else: 0
+"""
+    yield from input_row()
     yield "unknown_target", False, ("E122",), walk
     yield "reference_global", True, ("E122",), 'mut saved=""\n' + walk + reader
     for effect in ("mem", "state"):
@@ -172,6 +287,51 @@ read() uint:
 save(out *str,s str): *out=s
 """
     yield "forwarded", True, ("E122",), walk + """forward(cb Fn(str) bool) bool: walk(|s| cb(s))
+"""
+
+
+def input_row():
+    rows = """struct Reader: src str,pos uint
+struct Row: src str
+Reader.next(out *Row) bool { if pos>=src.len: return false; out.src=src; pos++; true }
+read(src str,f Fn(const *Row) void):
+ r=Reader{src}; row=Row{}
+ while r.next(&row): f(&row as const *Row)
+"""
+    observe = """Row.width() uint: src.len
+Row.value() str: src
+check() uint:
+ seen=0
+ read("abc",|row| { if row.width()!=0: seen+=row.value().len })
+ seen
+"""
+    yield "input_row", True, (), rows + observe
+    keep = """test "stored row":
+ saved ?const *Row=none
+ read("abc",|row| { saved=row })
+ assert(saved!=none)
+"""
+    yield "input_row_nonloop", False, ("E122",), rows.replace("while r.next", "if r.next") + keep
+    yield "input_row_nostore", False, ("E122",), rows.replace("out.src=src; ", "") + keep
+    change = 'Row.replace() { defer { src="" } }\n'
+    mutating = observe.replace("uint: src.len", "uint { replace(); src.len }")
+    yield "input_row_deferred_method", False, ("E130",), rows + change + mutating
+    returned = """make() str:
+ a byte[1]=[65]
+ saved=""
+ read(a as str,|row| { defer {saved=row.src} })
+ saved
+"""
+    yield "input_row_defer", False, ("E130",), rows + observe + returned
+    relay = """relay(s str,to Fn(str) void): to(s)
+save(dst *str,s str): *dst=s
+"""
+    indirect = returned.replace("defer {saved=row.src}", "relay(row.src,|s| { save(&saved,s) })")
+    yield "input_row_relay", True, ("E130",), rows + relay + indirect
+    owned = rows.replace("void):", "void uses alloc) uses alloc:")
+    yield "input_row_owner", False, ("E132",), "import std/str\n" + owned + """test "owner":
+ b=str.buf_from("row")
+ read(b.as_str(),|row| { b.push("grow the buffer to replace the owner"); assert(row.src.len==3) })
 """
 
 

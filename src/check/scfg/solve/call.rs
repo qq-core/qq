@@ -33,7 +33,7 @@ pub(super) fn prop_slot(cfg: &Scfg, st: &mut State, dst: u64, src_pid: u32, span
 mod effect;
 use effect::effect;
 
-fn slot(c: &Checked, cfg: &Scfg, op: ScfgOp, wanted: u32) -> (u32, Option<ExprId>) {
+pub(super) fn slot(c: &Checked, cfg: &Scfg, op: ScfgOp, wanted: u32) -> (u32, Option<ExprId>) {
     if wanted == 0 { return (op.place, receiver(c, op)); }
     for (i, arg) in actual_args(c, op.origin_expr).enumerate().take(op.target as usize) {
         if arg.param.unwrap_or(i) + 1 == wanted as usize {
@@ -50,7 +50,13 @@ fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, edge: super::super::summa
         return;
     }
     let (src, src_expr) = slot(c, cfg, op, edge.src_slot);
-    if dst == SC_NO || src == SC_NO { return; }
+    if src == SC_NO { return; }
+    if dst == SC_NO {
+        if emit_it && st.trust == 0 && edge.dst_slot == 0 {
+            store::hidden_store(c, cfg, st, edge, op, (src, src_expr), out);
+        }
+        return;
+    }
     let dk = place_key(cfg, dst); let sk = place_key(cfg, src);
     if edge.src_slot == 0 && edge.dst_slot == 1 && !edge.arena_src && !edge.borrow_src
         && dst_expr.is_some_and(|id| store::byte_sink::isolated(c, cfg, st, op, edge.fid, id, dk)) { return; }
@@ -232,7 +238,10 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
             } else if cs.close_p & 1 == 0 && recv.is_some_and(|id| reach::retained_table(c, cfg, st, op, id, place_key(cfg, op.place), true)) {
                 let k = place_key(cfg, op.place);
                 st.inval_except(k, k, op.span, inc_ar);
-            } else { effect(c, cfg, st, facts, op.place, recv.map_or(SC_NO, |id| id.0), op.span, cs.mut_p & 1 != 0, cs.close_p & 1 != 0, inc_ar, false, emit_it, out); }
+            } else {
+                effect(c, cfg, st, facts, op.place, recv.map_or(SC_NO, |id| id.0), op.span, cs.mut_p & 1 != 0,
+                    cs.close_p & 1 != 0, inc_ar, false, None, emit_it, out);
+            }
         }
     }
     if vec == VecOp::Clear && let Some(key) = table
@@ -261,7 +270,12 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 if fields != 0 && fields & (1 << 63) == 0 && parameter::precise(c, cfg, st, arg_place(i), arg.expr) {
                     parameter::mutated(cfg, st, arg_place(i), fields, op.span, shared && swap, expr_key(c, cfg, arg.expr, 0));
                 } else if slot.close_p || !parameter::retained_write(c, cfg, st, arg_place(i), arg.expr, fields, op.span) {
-                    effect(c, cfg, st, facts, arg_place(i), arg.expr.0, op.span, slot.mut_p, slot.close_p, false, before_result, emit_it, out);
+                    let record = if !sum.read_records.is_empty() && !slot.glob_p && !slot.close_p
+                        && op.target == 1 {
+                        effect::input_record(c, sum, op, arg.expr)
+                    } else { None };
+                    effect(c, cfg, st, facts, arg_place(i), arg.expr.0, op.span, slot.mut_p, slot.close_p,
+                        false, before_result, record, emit_it, out);
                 }
             }
             if slot.mut_p || slot.scalar_mut || slot.close_p { st.kill_splits(place_key(cfg, arg_place(i))); }

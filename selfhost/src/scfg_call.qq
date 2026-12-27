@@ -36,8 +36,8 @@ _preserve_pointer_return(sm *Sema, eid uint) bool:
 _copy_backing(cfg const *Scfg, st *ScfgState, dst, src_pid uint, kind byte) uses alloc:
  scfg_call_loans.copy_backing_at(st,dst,place_key(cfg,src_pid),kind)
 
-_apply_slot_effect(sm *Sema, cfg const *Scfg, st *ScfgState, pid, arg_eid uint, sp ScfgSpan,
- do_mut, do_close, inc_ar bool, direct_write bool, emit bool, out *Vec<ScfgDiag>) uses alloc:
+_apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp ScfgSpan,
+ do_mut,do_close,inc_ar bool,direct_write bool,emit bool,out *Vec<ScfgDiag>,record uint=NO) uses alloc:
  if pid==NO || pid>=cfg.places.len: return
  if !do_close && arg_eid!=NO && arg_eid<sm.einfo.len:
   ty=sm.einfo[arg_eid].ty
@@ -67,6 +67,7 @@ _apply_slot_effect(sm *Sema, cfg const *Scfg, st *ScfgState, pid, arg_eid uint, 
   base=slot_base(&st.deps,current)
   for j..st.deps.len:
    d=st.deps[j]
+   if record!=NO&&current==epk&&scfg_reach.input_string_field(sm,cfg,st,record,current,d): continue
    if d.target==current || d.target==pk || d.target==rk || (!is_ptr && !owner_slice && d.kind==0): continue
    if vector && fi<=initial && key_root_only(d.place)==rk && string_field(sm,cfg,d): continue
    tgt=slot_target(current,d,base)
@@ -100,17 +101,18 @@ _slot_lookup(sm *Sema, cfg const *Scfg, op ScfgOp, wanted uint, out_expr *uint) 
  eid=op.origin_expr; arg_s=op.aux; arg_n=op.target
  if eid==NO || eid>=sm.ctx.exprs.len || sm.ctx.exprs[eid].kind!=EK_CALL: return NO
  ex=sm.ctx.exprs[eid]
- for ai..arg_n:
-  if arg_s+ai>=cfg.values.len || ai>=ex.ival: break
-  sl=safety_util.arg_to_param(sm, eid, ai)+1
-  if sl==wanted { *out_expr=sm.ctx.cargs[ex.d+ai].val; return cfg.values[arg_s+ai] }
- NO
+ ai=scfg_call_loans.argument_index(sm,eid,arg_n,wanted) else return NO
+ if arg_s+ai>=cfg.values.len: return NO
+ *out_expr=sm.ctx.cargs[ex.d+ai].val
+ cfg.values[arg_s+ai]
 
 _apply_store_edge(sm *Sema, cfg const *Scfg, st *ScfgState, edge ScfgStoreEdge, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc:
  dst_e=NO; dst_pid=_slot_lookup(sm, cfg, op, edge.dst_slot, &dst_e)
  if edge.dst_slot==edge.src_slot { store_sibling(sm, cfg, st, edge, op, dst_pid, dst_e); return }
  src_e=NO; src_pid=_slot_lookup(sm, cfg, op, edge.src_slot, &src_e)
- if dst_pid==NO || src_pid==NO: return
+ if dst_pid==NO||src_pid==NO:
+  if emit&&st.trust_depth==0&&edge.dst_slot==0: scfg_capture.hidden_store(sm,cfg,st,edge,op,src_pid,src_e,out)
+  return
  dk=place_key(cfg, dst_pid); sk=place_key(cfg, src_pid)
  if edge.src_slot==0&&edge.dst_slot==1&&!edge.arena_src&&!edge.borrow_src:
   if scfg_byte_sink.isolated(sm,cfg,st,op,edge.fid,dst_e,dk): return
@@ -155,28 +157,6 @@ _apply_store_edge(sm *Sema, cfg const *Scfg, st *ScfgState, edge ScfgStoreEdge, 
    break
  use keys=scfg_reach.store_targets(sm,cfg,&old,dk,dst_e)
  for i..keys.len: content_propagate(&cont, st, keys[i], op.span)
-
-_swap_cell_deps(cfg const *Scfg, st *ScfgState, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc:
- rk0=place_key(cfg, op.place); ak0=place_key(cfg, cfg.values[op.aux])
- at0=ak0
- for di..st.deps.len { if st.deps[di].place==ak0 && dep_physical(st.deps[di]) { at0=st.deps[di].target; break } }
- use tmp_r=vec.new<ScfgDep>(); use tmp_a=vec.new<ScfgDep>()
- for di..st.deps.len:
-  d=st.deps[di]
-  if d.place==rk0: tmp_r.push(d)
-  elif d.place==at0: tmp_a.push(d)
- st.clear_deps_of(rk0); st.clear_deps_of(at0)
- for i..tmp_a.len { d=tmp_a[i]; _=st.add_dep(rk0, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
- for i..tmp_r.len { d=tmp_r[i]; _=st.add_dep(at0, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
- if emit && st.trust_depth==0:
-  if key_root_kind(at0)==SC_ROOT_PARAM || key_root_kind(at0)==SC_ROOT_GLOBAL:
-   for i..tmp_r.len:
-    d=tmp_r[i]
-    if dep_lifetime(d) && key_is_local_or_temp(d.target) { emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, d.target, op.span, d.origin, op.span); break }
-  if key_root_kind(rk0)==SC_ROOT_PARAM || key_root_kind(rk0)==SC_ROOT_GLOBAL:
-   for i..tmp_a.len:
-    d=tmp_a[i]
-    if dep_lifetime(d) && key_is_local_or_temp(d.target) { emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, d.target, op.span, d.origin, op.span); break }
 
 _thunk_escapes_param(sm *Sema, sum const *ScfgSum, fid uint, is_fn bool) bool:
  par_n=if fid<sm.fns.len: sm.fns[fid].par_n else: 0
@@ -241,7 +221,11 @@ _argument_effects(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
   if sf.close_p || (sf.mut_p && !(ae0<sm.einfo.len && is_arena_ty(sm, sm.einfo[ae0].ty))):
    src=cfg.values[arg_s+i]; fields=if sf.close_p || efid==NO: 0 elif pi==0: cs.mut_p0_fmask else: pushed_field(sm,ex.a,pi)
    if fields!=0 && (fields & (1<<63))==0 && param_precise(sm,cfg,st,src,ae0): param_mutated(cfg,st,src,fields,op.span,shared_swap,expr_place_key(sm,cfg.fn_id,ae0))
-   elif sf.close_p || !retained_write(sm,cfg,st,src,ae0,fields,op.span): _apply_slot_effect(sm,cfg,st,src,ae0,op.span,sf.mut_p,sf.close_p,false,direct_write,emit,out)
+   elif sf.close_p||!retained_write(sm,cfg,st,src,ae0,fields,op.span):
+    rec=NO
+    if sum.read_records.len!=0&&!sf.glob_p&&!sf.close_p&&op.target==1:
+     rec=scfg_reach.input_record(sm,sum,ex.a,ae0)
+    _apply_slot_effect(sm,cfg,st,src,ae0,op.span,sf.mut_p,sf.close_p,false,direct_write,emit,out,rec)
   if sf.mut_p || sf.scalar_mut || sf.close_p: st.kill_splits_touching(place_key(cfg, cfg.values[arg_s+i]))
 
 pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, returned *scfg_capture.Returned, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc mem:
@@ -480,7 +464,7 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
      if ie.fid!=dispatch_fid: continue
      _=st.add_dep(compose_field_key(rk0, ie.dst_fidx), compose_field_key(rk0, ie.src_fidx), 0, op.span, ie.kind)
  if swap && op.place!=NO && arg_n>0 && arg_s<cfg.values.len:
-  if !shared: _swap_cell_deps(cfg, st, op, emit, out)
+  if !shared: scfg_call_loans.swap_cell_deps(cfg,st,op,emit,out)
  elif has_call:
   cei_id=call_callee_expr(sm,eid)
   cei_st=if cei_id<sm.einfo.len: sm.einfo[cei_id] else: ExprInfo{}

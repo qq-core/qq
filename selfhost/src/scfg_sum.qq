@@ -3,7 +3,7 @@ import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_s
 import safety_flags; import safety_util; import safety_arena; import drop_plan; import scfg_slot_load
 import scfg_return_globals; import scfg_sum_close.*; import scfg_drop_mut; import std/vec; import scfg_slots.*; import scfg_nested
 import scfg_sum_match;import scfg_scalar_projection
-import scfg_sum_cleanup
+import scfg_sum_cleanup;import scfg_indirect
 _returned(w *SumWalk, m SumMask) uses alloc:
  scfg_nested.record_returns(w,m.lambdas)
  if m.globals.end!=0: scfg_return_globals.record(w,m.globals)
@@ -133,6 +133,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   return SumMask{}
  w.has_calls=true
  cs=scfg_slot_load.call_summary_in(sm, w.sum, eid, w.fid)
+ if cs.has_defer: w.cur.has_defer=true
  callee_m=if cei0.ty!=NO && cei0.ty<sm.tys.len && sm.tys[cei0.ty].kind==K_CLOSURE: _expr_masks(w, ex.a) else: SumMask{}
  // Closure parameters contribute writes at their binding sites. Literal thunks are handled below.
  if !indirect || sm.tys[cei0.ty].kind!=K_CLOSURE || ((invoked.b | invoked.a)==0 && invoked.lambdas.end==0): w.cur.glob_mut|=cs.glob_mut
@@ -414,5 +415,7 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
   sum.stores.clear(); sum.iface_stores.clear(); sum.fnptr_stores.clear(); sum.intra_edges.clear()
   sum.invoke_args.clear(); sum.close_paths.clear(); sum.capture_writes.clear(); sum.return_closures.clear()
   rebuild_store_index(&sum, nf)
- elif !const_validation: sum.scalar_projections=scfg_scalar_projection.collect(sm)
+ elif !const_validation:
+  scfg_indirect.collect_read_records(sm,&sum,&targets)
+  sum.scalar_projections=scfg_scalar_projection.collect(sm)
  sum

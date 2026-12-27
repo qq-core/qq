@@ -205,6 +205,7 @@ impl Walk<'_> {
         let mut recv_param = recv_expr.is_some_and(|base| self.direct_param(base)) || implicit_receiver;
         let recv_global = recv_expr.map_or(0, |base| self.global_root(base));
         let cs = call_summary_in(self.c, self.sum, id.0, Some(self.sig));
+        self.cur.has_defer |= cs.has_defer;
         let callee_m = if matches!(self.c.types.get(self.c.ty_of(callee)), Ty::Closure { .. }) { self.expr(callee) } else { EMPTY };
         // An invoked closure parameter contributes writes at its binding site.
         // Literal thunks supply their own writes through nested().

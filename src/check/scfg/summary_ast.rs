@@ -404,7 +404,7 @@ impl Walk<'_> {
                     let previous = i.checked_sub(1).map(|j| body[j]);
                     self.scan_match(scrut, arms, result.filter(|_| is_tail), previous)
                 }
-                Stmt::Defer(_) => EMPTY,
+                Stmt::Defer(_) => { self.cur.has_defer = true; EMPTY }
                 Stmt::Trust { ref body, .. } => {
                     let m = self.stmts(body, result.filter(|_| is_tail));
                     if is_tail { m } else { EMPTY }
