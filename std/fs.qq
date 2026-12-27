@@ -37,7 +37,7 @@ struct Stat: size uint, mtime int, mode uint
 struct _DirEnt: off, len uint, kind byte
 /// Directory listing owning its raw buffer and entry spans.
 /// `kind(i)` is `PK_FILE`, `PK_DIR`, `PK_LINK`, or `PK_OTHER` for an unknown or other kind.
-struct DirList: _raw str.Buf, _entries vec.Vec<_DirEnt>
+struct DirList: _raw str.Buf, _entries vec.Vec<_DirEnt>, _root_prefix uint
 /// Borrowing iterator over `(name, kind)` entries of a `DirList`.
 struct DirIter: _d const *DirList, _i uint
 
@@ -45,6 +45,8 @@ struct DirIter: _d const *DirList, _i uint
 DirList.len() uint: _entries.len
 /// Borrows the name of entry `i` (`0 <= i < len()`).
 DirList.name(i uint) str { e=_entries.get(i); if e.len==0: "" else: _raw.as_str()[e.off..e.off+e.len] }
+/// Borrows entry `i` without the walk root prefix, preserving its separators. For `list_dir`, this is the same as `name(i)`.
+DirList.relative(i uint) str: name(i)[_root_prefix..]
 /// Returns the kind (`PK_FILE`, `PK_DIR`, `PK_LINK`, or `PK_OTHER`) of entry `i`.
 DirList.kind(i uint) int: _entries.get(i).kind as int
 /// Sorts entries by name in byte order in place. Borrow entries after sorting.
@@ -326,7 +328,7 @@ read_limit(path str,max_bytes uint) str.Buf!open|read|limit uses io alloc:
 mmap_ro(path str,max_bytes uint) MmapRo!open|read|limit uses io alloc:
  MmapRo{_bytes=read_limit(path,max_bytes)?}
 
-_listing(_raw str.Buf,fd int= -1) DirList uses alloc io:
+_listing(_raw str.Buf,fd int= -1,_root_prefix uint=0) DirList uses alloc io:
  if _raw.len==0: return DirList{}
  s=_raw.as_str(); _entries=vec.new<_DirEnt>(); i=0
  while i<s.len:
@@ -337,7 +339,7 @@ _listing(_raw str.Buf,fd int= -1) DirList uses alloc io:
    k=fs_at.kind_at(fd,s[start..i])
    if k>0: kind=k as byte
   _entries.push(_DirEnt{off=start len=i-start =kind}); if i<s.len: i++
- DirList{=_raw _entries}
+ DirList{=_raw _entries _root_prefix}
 
 /// Reads up to `max_bytes` bytes and `max_lines` lines, failing `limit` before exceeding either cap. Strips `\r\n` or `\n` and omits a trailing empty line.
 read_lines(path str,max_bytes uint=16_777_216,max_lines uint=1_000_000) Lines!open|read|limit uses io alloc:
@@ -483,12 +485,12 @@ walk_each(root str,max_depth uint,visit Fn(WalkEntry) bool uses alloc io)!io use
  fs_walk.walk_each_impl(root,max_depth,fs_walk.STREAM,|p,r,k| visit(WalkEntry{_path=str.buf_from(p) _base=p.len-r.len kind=k as int}))?
 /// Lists directory entries in lexicographic pre-order without following symlinks.
 /// Each `DirList.name` includes the root prefix. Walking `src` can return `src/lib.qq`. The root itself is omitted.
-/// Use `walk_each` and `WalkEntry.relative` for names relative to the root.
+/// Use `DirList.relative` for names relative to the root.
 /// Returns `io` past 128 levels, 1,000,000 entries or 16 MiB of joined paths including two bytes per entry.
 walk_dir(root str) DirList!io uses io alloc:
  pool=str.buf_new()
- fs_walk.walk_each_impl(root,128,fs_walk.COMPLETE,|path,_,kind| { pool.push_byte(kind); pool.push(path); pool.push_byte(0); true })?
- _listing(pool)
+ prefix=fs_walk.walk_each_impl(root,128,fs_walk.COMPLETE,|path,_,kind| { pool.push_byte(kind); pool.push(path); pool.push_byte(0); true })?
+ _listing(pool,-1,prefix)
 
 test "fs directory sorting preserves duplicate-name kinds":
  dup_raw=str.buf_new()

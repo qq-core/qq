@@ -131,12 +131,16 @@ check_walk() int uses io alloc:
  if rel.len!=1||rel[0].as_str()!=f"{drive}src": return 13
  data=fs.read_all(rel[0].as_str()) !_: return 14
  if data.as_str()!="same": return 15
+ local=fs.walk_dir(drive) !io: return 22
+ for i..local.len():
+  if local.name(i)==f"{drive}src"&&local.relative(i)!="src": return 23
  ns=str.buf_from("\\\\?\\")
  for c in here: ns.push_byte(if c=='/': '\\' else: c)
- ns.push("\\tree")
+ ns.push("\\tree\\")
  paths=fs.walk_dir(ns.as_str()) !io: return 16
  matches=glob.walk(ns.as_str(),"sub/leaf",2) !io: return 17
  if paths.len()!=2||matches.len!=1||paths.name(1)!=matches[0].as_str(): return 18
+ if paths.relative(0)!="sub"||paths.relative(1)!="sub\\leaf": return 21
  leaf=fs.read_all(matches[0].as_str()) !_: return 19
  if leaf.as_str()!="nested": return 20
  0

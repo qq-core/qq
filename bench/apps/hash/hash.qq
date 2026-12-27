@@ -7,7 +7,9 @@ import std/str
 import std/sync
 import std/vec
 
-record(path str,base uint,chunk bytes,out *str.Buf) !io uses io alloc:
+record(walked const *fs.DirList,i uint,chunk bytes,out *str.Buf) !io uses io alloc:
+ path=walked.name(i)
+ name=walked.relative(i)
  f=fs.open(path) !open: fail io
  sha=crypto.sha256_init()
  crc word=0
@@ -18,7 +20,6 @@ record(path str,base uint,chunk bytes,out *str.Buf) !io uses io alloc:
   sha.update_bytes(chunk[..n])
   crc=bytes.crc32_bytes(chunk[..n],crc)
   size+=n
- name=path[base..]
  bytes.push_u32_le(out,name.len)
  out.push(name)
  bytes.push_u64_le(out,size)
@@ -27,12 +28,11 @@ record(path str,base uint,chunk bytes,out *str.Buf) !io uses io alloc:
  bytes.push_u32_le(out,crc as uint)
 
 struct Input: walked fs.DirList,files vec.Vec<uint>,next sync.Atomic
-struct Work: input par.Shared<Input>,base uint
 struct Span: index,lo uint
 struct Part: records str.Buf,spans vec.Vec<Span>
 
-scan(work Work) ?Part uses alloc io sync:
- input=work.input.as_ref()
+scan(shared par.Shared<Input>) ?Part uses alloc io sync:
+ input=shared.as_ref()
  files=input.files[..]
  chunk byte[131072]
  records=str.buf_with_cap(80)
@@ -40,9 +40,8 @@ scan(work Work) ?Part uses alloc io sync:
  while true:
   i=input.next.add(1)
   if i>=files.len: break
-  path=input.walked.name(files[i])
   spans.push(Span{i records.len})
-  record(path,work.base,chunk[..],&records) !io: return none
+  record(&input.walked,files[i],chunk[..],&records) !io: return none
  Part{records spans}
 
 merge(parts const []Part,n uint,out *str.Buf) uses alloc:
@@ -58,20 +57,21 @@ merge(parts const []Part,n uint,out *str.Buf) uses alloc:
   out.push(part.records[start..end])
   cursors[owner]=i+1
 
-scan_parallel(walked fs.DirList,files vec.Vec<uint>,base,workers uint,out *str.Buf)!io|thread uses alloc io sync:
+scan_parallel(walked fs.DirList,files vec.Vec<uint>,workers uint,out *str.Buf)!io|thread uses alloc io sync:
  n=files.len
  input=par.shared(Input{walked files next=sync.atomic(0)})
  tasks=vec.with_cap<par.Future<?Part>>(workers-1)
- for _ in 1..workers: tasks.push(par.go(scan,Work{input.clone() base})?)
+ for _ in 1..workers: tasks.push(par.go(scan,input.clone())?)
  parts=vec.with_cap<Part>(workers)
- parts.push(scan(Work{input base}) else io)
+ parts.push(scan(input) else io)
  for i..tasks.len: parts.push(tasks[i].join() else io)
  merge(parts[..],n,out)
 
 manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses alloc io sync:
- while root.len>1&&root[root.len-1]=='/': root=root[..root.len-1]
- if fs.path_kind(root)!=fs.PK_DIR: fail io
- base=if root=="/": 1 else: root.len+1
+ // Check the final entry even when the walker recognizes a system root alias.
+ checked=root
+ while checked.len>1&&checked[checked.len-1]=='/'&&!(checked.len==3&&checked[1]==':'): checked=checked[..checked.len-1]
+ if fs.path_kind(checked)!=fs.PK_DIR: fail io
  walked=fs.walk_dir(root)?
  walked.sort_names()
  files=vec.with_cap<uint>(walked.len())
@@ -84,8 +84,8 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
  bytes.push_u32_le(&block,n)
  if workers==1:
   chunk byte[131072]
-  for i in files: record(walked.name(i),base,chunk[..],&block)?
- else: scan_parallel(walked,files,base,workers,&block)?
+  for i in files: record(&walked,i,chunk[..],&block)?
+ else: scan_parallel(walked,files,workers,&block)?
  mac=crypto.hmac_sha256_init("qq-hash benchmark key")
  mac.update_str(block.as_str())
  tag=mac.finish_bytes()

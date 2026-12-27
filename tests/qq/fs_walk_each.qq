@@ -18,3 +18,11 @@ test "walk_each can stop early and keep entries after traversal":
  fs.walk_each(root,1,|e| { assert((e.relative() in "a","b")); count++; true })?
  assert(count==2)
  fs.walk_each(root,0,|_| { assert(false); true })?
+ listing=fs.list_dir(root)?
+ listing.sort_names()
+ assert(listing.len()==2&&listing.relative(0)=="a"&&listing.relative(1)=="b")
+ with_slashes=f"{root}///"
+ walked=fs.walk_dir(with_slashes.as_str())?
+ walked.sort_names()
+ assert(walked.len()==3&&walked.relative(0)=="a"&&walked.relative(2)=="b")
+ assert(walked.relative(1)=="a/data"&&walked.name(1)==a.as_str())

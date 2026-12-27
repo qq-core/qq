@@ -22,7 +22,7 @@ _glob_suffix(out *str.Buf,full str,prefixes const []uint) str uses alloc:
 
 // Collectors charge full joined paths, streaming visitors only keep pending names.
 // Pending siblings share an open parent, so the handle count scales with depth.
-pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses alloc io)!io uses io alloc:
+pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses alloc io) uint!io uses io alloc:
  at=fs_at.supported()
  win=!at&&(fs_at.windows()||(ops.windows_path(root) !io: false))
  trimmed=ops.trim_slash(root)
@@ -32,7 +32,7 @@ pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses all
  if !at&&!fs.is_dir(r): fail io
  rootfd=if at: fs_at.open_dir(r)? else: -1
  defer fs_at.close(rootfd)
- if limit==0&&mode!=COMPLETE: return
+ if limit==0&&mode!=COMPLETE: return 0
  r.len<_MAX_BYTES else io
  stk=str.buf_new(); cur=str.buf_new(); rel=str.buf_new()
  ops.push_child_prefix(&cur,r,win,sep)
@@ -49,7 +49,7 @@ pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses all
    cur.truncate(prefixes[dep-1]); cur.push(stk.as_str()[off..]); stk.truncate(off)
    cs=cur.as_str()
    suffix=if namespace&&mode==FILTER&&dep>1: _glob_suffix(&rel,cs,prefixes.as_slice()[..dep]) else: cs[base..]
-   if !visit(cs,suffix,kind): return
+   if !visit(cs,suffix,kind): return base
   // A complete walk must check the last directory even at the depth limit.
   if kind!=fs.PK_DIR as byte||(mode!=COMPLETE&&dep>=limit): continue
   fd=rootfd
@@ -81,6 +81,7 @@ pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses all
     old=cur.len; cur.push(name); found=sys_path_kind(cur.as_str()); cur.truncate(old)
     if found>0: k=found as byte
    todo.push((stk.len,dep+1,k)); stk.push(name)
+ base
 
 test "glob normalizes inserted separators in Windows names":
  full="x:\\sub\x83\x5cdir\\leaf\x95\x5c.txt"
