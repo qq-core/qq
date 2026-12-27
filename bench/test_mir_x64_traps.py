@@ -128,6 +128,40 @@ main() int uses io:
 """
 
 
+# Initialization stores method addresses in both vtables while MIR changes the linked layout.
+VTABLE = """import std/io.*
+
+iface Route:
+ transform(x uint) uint
+ tag() uint
+
+struct Offset: n uint
+struct Scale: n uint
+Offset.transform(x uint) uint: x+n
+Offset.tag() uint: 37
+Scale.transform(x uint) uint: x*n
+Scale.tag() uint: 193
+
+apply(m Route,x uint) uint: m.transform(x)^m.tag()
+choose(s str,i,seed uint) uint:
+ x=s[i] as uint
+ if seed<129: return (x^seed)*3
+ (x+seed)*5
+
+main() int uses io alloc:
+ a=Offset{39};b=Scale{11}
+ dynamic fn(Route,uint) uint=apply
+ run fn(str,uint,uint) uint=choose
+ s="qq native bridge"
+ if arg(1)=="oob": return run(s,s.len,0) as int
+ for i..256:
+  v=if i&1==0: dynamic(&a as Route,i) else: dynamic(&b as Route,i)
+  w=run(s,i%s.len,i)
+  println(f"{i} {v} {w}")
+ 0
+"""
+
+
 # Either check can fail first depending on the selected function.
 ORDER = """bounds_first(s str,i,d uint) uint:
  x=s[i] as uint
@@ -180,6 +214,8 @@ def check(qq, base, name, source, runner, cases, trap=("05", "bounds"), imports=
             p = subprocess.run([*runner, exe, *argv], capture_output=True, timeout=15)
             if isinstance(result, int):
                 expected = (0, f"{result}\n".encode(), b"")
+            elif isinstance(result, bytes):
+                expected = (0, result, b"")
             else:
                 code, reason, location = (*trap, result) if isinstance(result, str) else result
                 where = "" if mode == "stripped" else f" ({reason}) at {location}"
@@ -188,14 +224,37 @@ def check(qq, base, name, source, runner, cases, trap=("05", "bounds"), imports=
     return counts
 
 
+def check_vtable(qq, base, runner):
+    text = b"qq native bridge"
+    reference = []
+    for i in range(256):
+        value = ((i * 11) ^ 193) if i & 1 else ((i + 39) ^ 37)
+        byte = text[i % len(text)]
+        scalar = (byte ^ i) * 3 if i < 129 else (byte + i) * 5
+        reference.append(f"{i} {value} {scalar}\n")
+    counts = check(qq, base, "vtable", VTABLE, runner, [
+        ((), "".join(reference).encode()),
+        (("oob",), "main.qq:16"),
+    ])
+    assert counts[0] == 0 and min(counts[1:]) > 0, counts
+    folder = base / "vtable"
+    assert (folder / "direct").read_bytes() != (folder / "mir").read_bytes()
+    for mode in ("direct", "mir", "stripped"):
+        receipt = json.loads((folder / f"{mode}.json").read_text())
+        assert receipt["verified_indirect_calls"] >= 2, (mode, receipt)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    if not __debug__:
+        parser.error("MIR trap checks require Python assertions")
     qq = parser.parse_args().qq.resolve()
     os.environ["QQ_STD"] = str(ROOT / "std")
     runner = direct_runner(TARGET, ROOT)
     with tempfile.TemporaryDirectory(prefix="qq_mir_x64_traps_") as tmp:
         base = Path(tmp)
+        check_vtable(qq, base, runner)
         collision = check(qq, base, "collision", COLLISION, runner, [
             (("x", "", "b"), "main.qq:3"),
             (("ab", "", "b"), 97 * 211 + 98 * 74),
