@@ -36,7 +36,8 @@ Reassembler._reset() {active=false;opcode=0;buf.clear()}
 Reassembler.push(fr const *Frame) ?(byte,str.Buf)!WsErr uses alloc:
  if !_valid_opcode(fr.opcode) {_reset();fail badframe}
  if fr.opcode>=8:
-  if !fr.fin||fr.payload.len > 125||(fr.opcode==OP_CLOSE&&!_valid_close_payload(fr.payload[..],fr.masked)) {_reset();fail badctrl}
+  if !fr.fin||fr.payload.len > 125||(fr.opcode==OP_CLOSE&&!_valid_close_payload(fr.payload[..],fr.masked)):
+   _reset();fail badctrl
   return none
  if (fr.opcode==OP_CONT)!=active {_reset();fail badframe}
  if fr.payload.len > max_len - buf.len {_reset();fail toolarge}
@@ -104,7 +105,8 @@ verify_accept(client_key,server_accept str) bool uses alloc: ws_wire.verify_acce
 
 /// Checks the parsed status and combined required fields in an RFC 6455 server response.
 verify_server_handshake(key str,status uint,connection,upgrade,accept str) bool uses alloc:
- status==101&&ws_wire.has_connection_upgrade(connection)&&ws_wire.has_websocket_upgrade(upgrade)&&verify_accept(key,accept)
+ (status==101&&ws_wire.has_connection_upgrade(connection)&&ws_wire.has_websocket_upgrade(upgrade)&&
+  verify_accept(key,accept))
 
 /// Fast in-place RFC 6455 §5.3 XOR masking (8 bytes/iter via LE u64 words).
 mask_bytes(buf []byte,mask byte[4]):
@@ -172,7 +174,8 @@ encode_server_frame(fin bool,opcode byte,payload const []byte,out *str.Buf) uses
 _valid_opcode(op byte) bool: op<=OP_BIN||op>=OP_CLOSE&&op<=OP_PONG
 
 _valid_close_code(code uint,client bool=true) bool:
- (code>=1000&&code <=1003)||(code>=1007&&code <=1009)||(client&&code==1010)||(code>=1011&&code <=1014)||(code>=3000&&code <=4999)
+ ((code>=1000&&code <=1003)||(code>=1007&&code <=1009)||(client&&code==1010)||
+  (code>=1011&&code <=1014)||(code>=3000&&code <=4999))
 
 _valid_close_payload(payload const []byte,client bool=true) bool:
  if payload.len<2: return payload.len==0
@@ -180,7 +183,8 @@ _valid_close_payload(payload const []byte,client bool=true) bool:
 
 // Validate the advertised length and role before buffering any payload.
 _matches(role,b1 byte) bool: role==ROLE_ANY||role==(if b1>=128: ROLE_SERVER else: ROLE_CLIENT)
-pkg frame_header(data const []byte,max_len uint,role byte) (uint,uint)!WsErr {p=0;n=_header(data,max_len,role,&p)?;(p,n)}
+pkg frame_header(data const []byte,max_len uint,role byte) (uint,uint)!WsErr:
+ p=0;n=_header(data,max_len,role,&p)?;(p,n)
 _header(data const []byte,max_len uint,role byte,offset *uint) uint!WsErr:
  if data.len<2: fail incomplete
  b0=data[0];b1=data[1]
@@ -235,12 +239,15 @@ decode_frame(data const []byte,max_len uint=16_777_216,role byte=ROLE_ANY) (Fram
  (fr,end)
 
 /// Decodes a client->server frame, requiring `masked == true` per RFC 6455 §5.1.
-decode_client_frame(data const []byte,max_len uint=16_777_216) (Frame,uint)!WsErr uses alloc: decode_frame(data,max_len,ROLE_SERVER)?
+decode_client_frame(data const []byte,max_len uint=16_777_216) (Frame,uint)!WsErr uses alloc:
+ decode_frame(data,max_len,ROLE_SERVER)?
 
 /// Decodes a server->client frame, requiring `masked == false` per RFC 6455 §5.1.
-decode_server_frame(data const []byte,max_len uint=16_777_216) (Frame,uint)!WsErr uses alloc: decode_frame(data,max_len,ROLE_CLIENT)?
+decode_server_frame(data const []byte,max_len uint=16_777_216) (Frame,uint)!WsErr uses alloc:
+ decode_frame(data,max_len,ROLE_CLIENT)?
 
-/// Encodes an RFC 6455 §5.5.1 Close frame with a valid status code and UTF-8 reason, capped at 123B without splitting UTF-8.
+/// Encodes an RFC 6455 §5.5.1 Close frame with a valid status code and UTF-8 reason,
+/// capped at 123B without splitting UTF-8.
 /// Appends nothing if the status code is invalid or `reason` is not valid UTF-8.
 build_close(code half,reason str,masked bool,mask byte[4],out *str.Buf) uses alloc:
  if !_valid_close_code(code as uint,masked)||!str.is_utf8(reason): return
@@ -362,7 +369,8 @@ test "ws rfc6455 handshake, framing, masking, and adversarial checks":
  build_close(1000,"normal",true,m,&ctrl)
  build_pong(hello_b[..],false,z,&ctrl)
  fc,uc=decode_frame(ctrl[..])?
- assert(fc.fin&&fc.opcode==OP_CLOSE&&fc.payload.len==8&&bytes.read_u16_be(fc.payload[..],0)==1000&&fc.payload.as_str()[2..]=="normal")
+ assert(fc.fin&&fc.opcode==OP_CLOSE&&fc.payload.len==8&&bytes.read_u16_be(fc.payload[..],0)==1000&&
+  fc.payload.as_str()[2..]=="normal")
  fp,up=decode_frame(ctrl[uc..])?
  assert(uc+up==ctrl.len&&fp.fin&&fp.opcode==OP_PONG&&!fp.masked&&fp.payload.as_str()=="Hello")
  // Long close reason (>123B) caps cleanly to 125B control frame.
@@ -401,35 +409,12 @@ test "ws rfc6455 handshake, framing, masking, and adversarial checks":
  cbad byte[6]=[0x88,0x04,0x03,0xed,0x41,0x42]
  cbadu byte[6]=[0x88,0x04,0x03,0xe8,0xff,0xfe]
  bad_text byte[4]=[0x81,0x02,0xc3,0x28]
- assert(_ws_err(c1b[..2])==6&&_ws_err(c1b[..])==6&&_ws_err(cbad[..])==6&&_ws_err(cbadu[..])==6&&_ws_err(bad_text[..])==8)
+ assert(_ws_err(c1b[..2])==6&&_ws_err(c1b[..])==6&&_ws_err(cbad[..])==6&&
+  _ws_err(cbadu[..])==6&&_ws_err(bad_text[..])==8)
  inj=str.buf_new();client_handshake_req("a.com\r\nX: 1","/ws",key,&inj);assert(inj.len==0)
  bad_req=str.buf_new();client_handshake_req("server.example.com","/chat","short",&bad_req);assert(bad_req.len==0)
  u_r=str.repeat("é",70);ub=str.buf_new();build_close(1000,u_r.as_str(),false,z,&ub)
  fu,_=decode_frame(ub[..])?;assert(fu.payload.len==124&&str.is_utf8(fu.payload.as_str()[2..]))
-
-test "ws encoder rejects invalid opcodes, control payloads, close codes, and text":
- z byte[4]=[0,0,0,0]
- out=str.buf_from("prefix")
- encode_frame(true,3,"",false,z,&out)
- encode_frame(false,OP_PING,"x",false,z,&out)
- encode_frame(true,OP_PING,str.repeat("x",126),false,z,&out)
- encode_frame(true,OP_CLOSE,"\x03\xed",false,z,&out)
- encode_frame(true,OP_TEXT,"\xff",false,z,&out)
- assert(out.as_str()=="prefix")
-
-test "ws close status registry roundtrip":
- z byte[4]=[0,0,0,0]
- for status in [1012,1013,1014]:
-  cw=str.buf_new();build_close(status as half,"registered",false,z,&cw)
-  fcw,_=decode_frame(cw[..])?
-  assert(bytes.read_u16_be(fcw.payload[..],0)==status)
-
-test "ws close builder rejects invalid status and UTF-8":
- z byte[4]=[0,0,0,0]
- for status in [1004,1005,1006,1015,2000,5000]:
-  invalid=str.buf_new();build_close(status as half,"",false,z,&invalid);assert(invalid.len==0)
- bad_reason byte[2]=[0xc3,0x28]
- invalid=str.buf_new();build_close(1000,bad_reason[..] as str,false,z,&invalid);assert(invalid.len==0)
 
 test "ws fragment UTF-8, Host/Key validation, and role masking":
  key="dGhlIHNhbXBsZSBub25jZQ=="
@@ -439,7 +424,8 @@ test "ws fragment UTF-8, Host/Key validation, and role masking":
  empty_port=str.buf_new();client_handshake_req("a.com:","/ws",key,&empty_port);assert(empty_port.len > 0)
  ok_h=str.buf_new();client_handshake_req("[::1]:8080","/ws",key,&ok_h);assert(ok_h.len > 0)
  // #77: accept_key, server_handshake_resp, and verify_accept validate Sec-WebSocket-Key.
- for bad_k in ["","short","not-base64-24-bytes!!!!!","AAAAAAAAAAAAAAAAAAAAAA=A","AAAAAAAAAAAAAAAAAAAAAB==","AAAAAAAAAAAAAAAAAAAA_Q=="]:
+ for bad_k in ["","short","not-base64-24-bytes!!!!!","AAAAAAAAAAAAAAAAAAAAAA=A",
+  "AAAAAAAAAAAAAAAAAAAAAB==","AAAAAAAAAAAAAAAAAAAA_Q=="]:
   ka=str.buf_new();accept_key(bad_k,&ka);assert(ka.len==0)
   sr=str.buf_new();server_handshake_resp(bad_k,&sr);assert(sr.len==0)
   assert(!verify_accept(bad_k,""))
@@ -447,7 +433,8 @@ test "ws fragment UTF-8, Host/Key validation, and role masking":
  m byte[4]=[1,2,3,4];z byte[4]=[0,0,0,0]
  wm=str.buf_new();encode_frame(true,OP_TEXT,"hi",true,m,&wm)
  wu=str.buf_new();encode_frame(true,OP_TEXT,"hi",false,z,&wu)
- assert(_ws_err(wu[..],1024,ROLE_SERVER)==9&&_ws_err(wm[..],1024,ROLE_CLIENT)==9&&_ws_err(wu[..],1024,3)==9&&_ws_err(wm[..],1024,255)==9)
+ assert(_ws_err(wu[..],1024,ROLE_SERVER)==9&&_ws_err(wm[..],1024,ROLE_CLIENT)==9&&
+  _ws_err(wu[..],1024,3)==9&&_ws_err(wm[..],1024,255)==9)
  fm,_=decode_client_frame(wm.as_str())?;fu,_=decode_server_frame(wu.as_str())?
  assert(fm.payload.as_str()=="hi"&&fu.payload.as_str()=="hi")
  // #75: fragmented OP_TEXT + OP_CONT UTF-8 validation (split multi-byte ok, invalid rejected).
@@ -471,30 +458,3 @@ test "ws fragment UTF-8, Host/Key validation, and role masking":
  got_bt=false;_=rx.push(&dt2) !badtext {got_bt=true;none} !_: none
  got_bf=false;_=rx.push(&dt2) !badframe {got_bf=true;none} !_: none
  assert(got_bt&&got_bf)
-
-test "ws split text survives empty continuations and interleaved control frames":
- text="xé水🚀"
- rx=reassembler(text.len)
- ping=Frame{fin=true,opcode=OP_PING}
- empty=Frame{opcode=OP_CONT}
- for i..text.len:
-  part=Frame{opcode=(if i==0: OP_TEXT else: OP_CONT),payload=str.buf_from(text[i..i+1])}
-  assert(rx.push(&part)? ==none)
-  assert(rx.push(&ping)? ==none&&rx.push(&empty)? ==none)
- end=Frame{fin=true,opcode=OP_CONT}
- op,msg=rx.push(&end)? else trap()
- assert(op==OP_TEXT&&msg.as_str()==text)
-
-test "ws push_owned keeps complete payload storage and validates text across both push modes":
- rx=reassembler(4)
- f=Frame{fin=true,opcode=OP_BIN,payload=str.buf_with_cap(32)}
- f.payload.push("data")
- kind,body=rx.push_owned(f)? else trap()
- assert(kind==OP_BIN&&body.cap==32)
- bad=false
- _=rx.push_owned(Frame{fin=true,opcode=OP_TEXT,payload=str.buf_from("\xff")}) !badtext {bad=true;none} !_: none
- assert(bad)
- assert(rx.push_owned(Frame{opcode=OP_TEXT,payload=str.buf_from("\xf0\x9f")})? ==none)
- last=Frame{fin=true,opcode=OP_CONT,payload=str.buf_from("\x98\x80")}
- op,text=rx.push(&last)? else trap()
- assert(op==OP_TEXT&&text.as_str()=="\xf0\x9f\x98\x80"&&body.as_str()=="data")

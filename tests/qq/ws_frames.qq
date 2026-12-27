@@ -1,0 +1,54 @@
+import std/bytes
+import std/str
+import std/ws: Frame,OP_BIN,OP_CLOSE,OP_CONT,OP_PING,OP_TEXT,build_close,decode_frame,encode_frame,reassembler
+
+test "ws encoder rejects invalid opcodes, control payloads, close codes, and text":
+ z byte[4]=[0,0,0,0]
+ out=str.buf_from("prefix")
+ encode_frame(true,3,"",false,z,&out)
+ encode_frame(false,OP_PING,"x",false,z,&out)
+ encode_frame(true,OP_PING,str.repeat("x",126),false,z,&out)
+ encode_frame(true,OP_CLOSE,"\x03\xed",false,z,&out)
+ encode_frame(true,OP_TEXT,"\xff",false,z,&out)
+ assert(out.as_str()=="prefix")
+
+test "ws close status registry roundtrip":
+ z byte[4]=[0,0,0,0]
+ for status in [1012,1013,1014]:
+  cw=str.buf_new();build_close(status as half,"registered",false,z,&cw)
+  fcw,_=decode_frame(cw[..])?
+  assert(bytes.read_u16_be(fcw.payload[..],0)==status)
+
+test "ws close builder rejects invalid status and UTF-8":
+ z byte[4]=[0,0,0,0]
+ for status in [1004,1005,1006,1015,2000,5000]:
+  invalid=str.buf_new();build_close(status as half,"",false,z,&invalid);assert(invalid.len==0)
+ bad_reason byte[2]=[0xc3,0x28]
+ invalid=str.buf_new();build_close(1000,bad_reason[..] as str,false,z,&invalid);assert(invalid.len==0)
+
+test "ws split text survives empty continuations and interleaved control frames":
+ text="xé水🚀"
+ rx=reassembler(text.len)
+ ping=Frame{fin=true,opcode=OP_PING}
+ empty=Frame{opcode=OP_CONT}
+ for i..text.len:
+  part=Frame{opcode=(if i==0: OP_TEXT else: OP_CONT),payload=str.buf_from(text[i..i+1])}
+  assert(rx.push(&part)? ==none)
+  assert(rx.push(&ping)? ==none&&rx.push(&empty)? ==none)
+ end=Frame{fin=true,opcode=OP_CONT}
+ op,msg=rx.push(&end)? else trap()
+ assert(op==OP_TEXT&&msg.as_str()==text)
+
+test "ws push_owned keeps complete payload storage and validates text across both push modes":
+ rx=reassembler(4)
+ f=Frame{fin=true,opcode=OP_BIN,payload=str.buf_with_cap(32)}
+ f.payload.push("data")
+ kind,body=rx.push_owned(f)? else trap()
+ assert(kind==OP_BIN&&body.cap==32)
+ bad=false
+ _=rx.push_owned(Frame{fin=true,opcode=OP_TEXT,payload=str.buf_from("\xff")}) !badtext {bad=true;none} !_: none
+ assert(bad)
+ assert(rx.push_owned(Frame{opcode=OP_TEXT,payload=str.buf_from("\xf0\x9f")})? ==none)
+ last=Frame{fin=true,opcode=OP_CONT,payload=str.buf_from("\x98\x80")}
+ op,text=rx.push(&last)? else trap()
+ assert(op==OP_TEXT&&text.as_str()=="\xf0\x9f\x98\x80"&&body.as_str()=="data")
