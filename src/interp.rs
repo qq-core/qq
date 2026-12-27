@@ -1,5 +1,5 @@
 use crate::interp_rt::{GuestSock, fmt_f64_g15};
-use crate::mir::{Inst, Local, MirProgram, RuntimeFn, TRAP_DIV0, TRAP_OOM, Term, eval_bin, eval_un};
+use crate::mir::{Local, MirProgram, RuntimeFn, TRAP_OOM, Term};
 use crate::types::FnId;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Instant;
 
 mod atomics;
+mod step;
 mod fs_ops;
 mod proc_cap;
 mod fs_at;
@@ -64,7 +65,9 @@ pub(crate) fn run_cli(prog: &MirProgram, entry: FnId, args: &[String]) -> RunRes
     run_bytes(prog, entry, args, true, true).0
 }
 
-fn run_bytes(prog: &MirProgram, entry: FnId, args: &[String], allow_os: bool, stream: bool) -> (RunResult, [Vec<u8>; 2]) {
+fn run_bytes(
+    prog: &MirProgram, entry: FnId, args: &[String], allow_os: bool, stream: bool,
+) -> (RunResult, [Vec<u8>; 2]) {
     let mut vm = match Vm::new(prog, args, allow_os) {
         Ok(vm) => vm,
         Err(code) => return (RunResult { trapped: Some(code), ..Default::default() }, Default::default()),
@@ -125,7 +128,9 @@ impl<'a> Vm<'a> {
         let ro_start = RODATA_OFF as usize;
         let data_end = ro_start.checked_add(prog.rodata.len()).ok_or(TRAP_OOM)?;
         let mut cur = data_end.checked_next_multiple_of(8).ok_or(TRAP_OOM)?;
-        let argv_bytes = args.iter().try_fold(0usize, |acc, s| acc.checked_add(s.len())?.checked_add(1)).ok_or(TRAP_OOM)?;
+        let argv_bytes = args.iter().try_fold(0usize, |acc, s| {
+            acc.checked_add(s.len())?.checked_add(1)
+        }).ok_or(TRAP_OOM)?;
         let ro_end = cur.checked_add(argv_bytes).ok_or(TRAP_OOM)?;
         let globals_off = ro_end.checked_next_multiple_of(16).ok_or(TRAP_OOM)?;
         let globals_end = globals_off.checked_add(prog.globals_size as usize).ok_or(TRAP_OOM)?;
@@ -210,7 +215,9 @@ impl<'a> Vm<'a> {
         Some(())
     }
 
-    fn push_frame(&mut self, stack: &mut Vec<Frame>, fn_idx: usize, args: &[u64], ret_dst: Option<Local>, ret_err: Option<Local>) -> Option<()> {
+    fn push_frame(
+        &mut self, stack: &mut Vec<Frame>, fn_idx: usize, args: &[u64], ret_dst: Option<Local>, ret_err: Option<Local>,
+    ) -> Option<()> {
         if stack.len() as u32 >= MAX_CALL_DEPTH { return self.trap(0x21); }
         let Some(f) = self.prog.fns.get(fn_idx) else { return self.trap(0x23) };
         let prev_sp = self.sp;
@@ -274,97 +281,6 @@ impl<'a> Vm<'a> {
         }
     }
 
-    fn exec_inst(&mut self, inst: &Inst, fp: u64, regs: &mut [u64]) -> Option<StepAct> {
-        match inst {
-            Inst::Const(d, v) => regs[d.0 as usize] = *v,
-            Inst::Copy(d, a) => regs[d.0 as usize] = regs[a.0 as usize],
-            Inst::GlobalAddr(d, off) => regs[d.0 as usize] = MEM_BASE + RODATA_OFF + u64::from(*off),
-            Inst::GlobalDataAddr(d, off) => regs[d.0 as usize] = self.globals_base + u64::from(*off),
-            Inst::StackAddr(d, off) => regs[d.0 as usize] = fp + u64::from(*off),
-            Inst::FnAddr(d, fid) => regs[d.0 as usize] = u64::from(fid.0) + 1,
-            Inst::Bin { dst, op, a, b } => {
-                regs[dst.0 as usize] = self.tr(eval_bin(*op, regs[a.0 as usize], regs[b.0 as usize]), TRAP_DIV0)?;
-            }
-            Inst::Un { dst, op, a } => regs[dst.0 as usize] = eval_un(*op, regs[a.0 as usize]),
-            Inst::Load { dst, addr, bytes, .. } => {
-                let n = usize::from(*bytes);
-                let off = self.tr(addr_to_off(regs[addr.0 as usize], n), 0x20)?;
-                self.check_live(off, n)?;
-                regs[dst.0 as usize] = match bytes {
-                    1 => u64::from(self.mem[off]),
-                    2 => u64::from(u16::from_le_bytes([self.mem[off], self.mem[off + 1]])),
-                    4 => u64::from(u32::from_le_bytes([
-                        self.mem[off], self.mem[off + 1], self.mem[off + 2], self.mem[off + 3],
-                    ])),
-                    8 => self.read_u64_at(off),
-                    _ => return self.trap(0x21),
-                };
-            }
-            Inst::Store { addr, val, bytes, .. } => {
-                let n = usize::from(*bytes);
-                let off = self.tr(addr_to_off(regs[addr.0 as usize], n), 0x20)?;
-                self.check_live(off, n)?;
-                self.check_write(off, n)?;
-                let v = regs[val.0 as usize];
-                match bytes {
-                    1 => self.mem[off] = v as u8,
-                    2 => self.mem[off..off + 2].copy_from_slice(&(v as u16).to_le_bytes()),
-                    4 => self.mem[off..off + 4].copy_from_slice(&(v as u32).to_le_bytes()),
-                    8 => self.mem[off..off + 8].copy_from_slice(&v.to_le_bytes()),
-                    _ => return self.trap(0x21),
-                }
-            }
-            Inst::MemCopy { dst, src, len } => {
-                let n = regs[len.0 as usize];
-                self.charge(1 + (n >> 6))?;
-                let d = self.slice_range(regs[dst.0 as usize], n)?;
-                self.check_write(d.start, d.len())?;
-                let s = self.slice_range(regs[src.0 as usize], n)?;
-                if !s.is_empty() {
-                    self.mem.copy_within(s, d.start);
-                }
-            }
-            Inst::MemZero { dst, len } => {
-                let n = regs[len.0 as usize];
-                self.charge(1 + (n >> 6))?;
-                let d = self.slice_range(regs[dst.0 as usize], n)?;
-                self.check_write(d.start, d.len())?;
-                if !d.is_empty() {
-                    self.mem[d].fill(0);
-                }
-            }
-            Inst::Call { dst, err, func, args } => {
-                let av: Vec<u64> = args.iter().map(|a| regs[a.0 as usize]).collect();
-                return Some(StepAct::Call { fn_idx: func.0 as usize, args: av, dst: *dst, err: *err, ret_val: self.prog.fns[func.0 as usize].returns_val });
-            }
-            Inst::CallIndirect { dst, callee, sig, args } => {
-                let raw = regs[callee.0 as usize];
-                if raw == 0 { return self.trap(0x23); }
-                let cid = self.tr(usize::try_from(raw - 1).ok(), 0x23)?;
-                let Some(cf) = self.prog.fns.get(cid) else { return self.trap(0x23) };
-                if cf.fallible || cf.params.len() != args.len() || cf.params.len() != sig.params as usize
-                    || cf.returns_val != sig.returns_val || cf.has_sret != sig.has_sret || (sig.has_sret && cf.sret_size != sig.sret_size)
-                    || self.prog.addr_taken_fns.binary_search_by_key(&(cid as u32), |f| f.0).is_err()
-                {
-                    return self.trap(0x23);
-                }
-                let av: Vec<u64> = args.iter().map(|a| regs[a.0 as usize]).collect();
-                return Some(StepAct::Call { fn_idx: cid, args: av, dst: *dst, err: None, ret_val: sig.returns_val });
-            }
-            Inst::ExternCall { .. } => return self.trap(TRAP_EXTERN_CALL),
-            Inst::Runtime { dst, func, args } => {
-                let av: Vec<u64> = args.iter().map(|a| regs[a.0 as usize]).collect();
-                let rv = self.call_runtime(*func, &av)?;
-                if func.returns_val() && let Some(d) = dst {
-                    regs[d.0 as usize] = rv;
-                }
-            }
-            Inst::Site { .. } => {}
-            Inst::Trap { code } => return self.trap(*code),
-        }
-        Some(StepAct::Next)
-    }
-
     fn path_op(&mut self, ptr: u64, len: u64, f: fn(&Path) -> bool) -> Option<u64> {
         let p = self.read_path(ptr, len)?;
         Some(ok_i64(f(p.as_ref())))
@@ -384,7 +300,8 @@ impl<'a> Vm<'a> {
                     self.require_os()?;
                     let r = self.slice_range(arg(1), arg(2))?;
                     if fd >= SOCK_FD_BASE { return Some(self.rt_sock_write(fd, r)); }
-                    Some(self.files.get_mut(&fd).and_then(|f| f.write(&self.mem[r]).ok()).map_or(u64::MAX, |k| k as u64))
+                    Some(self.files.get_mut(&fd).and_then(|f| f.write(&self.mem[r]).ok())
+                        .map_or(u64::MAX, |k| k as u64))
                 }
             },
             ReadFd => {
@@ -400,9 +317,18 @@ impl<'a> Vm<'a> {
             CloseFd => {
                 self.require_os()?;
                 let fd = arg(0) as i64;
-                Some(ok_i64(if fd >= SOCK_FD_BASE { self.socks.remove(&fd).is_some() } else { self.files.remove(&fd).is_some() }))
+                let closed = if fd >= SOCK_FD_BASE {
+                    self.socks.remove(&fd).is_some()
+                } else {
+                    self.files.remove(&fd).is_some()
+                };
+                Some(ok_i64(closed))
             }
-            FileSize => { self.require_os()?; Some(self.files.get(&(arg(0) as i64)).and_then(|f| f.metadata().ok()).filter(|m| m.is_file()).map_or(u64::MAX, |m| m.len())) }
+            FileSize => {
+                self.require_os()?;
+                let meta = self.files.get(&(arg(0) as i64)).and_then(|f| f.metadata().ok());
+                Some(meta.filter(|m| m.is_file()).map_or(u64::MAX, |m| m.len()))
+            }
             FsLockRange => { self.require_os()?; Some((-3_i64) as u64) }
             TruncateFd | FileSync | SeekFd | PreadFd | PwriteFd | Stat => {
                 self.require_os()?;
@@ -443,7 +369,9 @@ impl<'a> Vm<'a> {
             PrintU => { self.push_out(false, arg(0).to_string(), true)?; Some(0) }
             PrintI => { self.push_out(false, (arg(0) as i64).to_string(), true)?; Some(0) }
             PrintF => { self.push_out(false, fmt_f64_g15(f64::from_bits(arg(0))), true)?; Some(0) }
-            AtomicLoad | AtomicStore | AtomicAdd | AtomicSub | AtomicXchg | AtomicCas => self.rt_atomic(func, arg(0), arg(1), arg(2)),
+            AtomicLoad | AtomicStore | AtomicAdd | AtomicSub | AtomicXchg | AtomicCas => {
+                self.rt_atomic(func, arg(0), arg(1), arg(2))
+            }
             MutexNew | CondNew => { let h = self.next_sync; self.next_sync += 1; Some(h) }
             MutexFree | MutexLock | MutexUnlock | CondFree | CondSignal | CondBroadcast => Some(0),
             CpuCount => { self.require_os()?; Some(std::thread::available_parallelism().map_or(1, |n| n.get() as u64)) }
