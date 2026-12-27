@@ -4,16 +4,29 @@ import ast;import a64_asm.*;import a64_scalar;import mir_ir.*;import mir_native;
 import mir_abi
 
 ARGS=1;VIEWS=2;COUNT=3;TMP=16
-struct Emit: a Asm,frame,base uint,entry mir_abi.Entry
+struct Emit: a Asm,frame,base,zeroed,zero_end uint,entry mir_abi.Entry
 Emit.close() uses alloc {a.close();entry.close()}
 Emit.reg(i uint) uint: if entry.active: entry.home[i] else: i+4
 Emit.aux() uint: if entry.active: X15 else: ARGS
 Emit.tmp(i uint) uint: i+TMP
 Emit.reload(r,off uint) uses alloc: a.ldr_uoff(r,SP,8,off)
 Emit.spill(r,off uint) uses alloc: a.str_uoff(r,SP,8,off)
-Emit.copy(dst,src uint) uses alloc: a.mov_reg(dst,src)
-Emit.pos() uint: a.pos()
-Emit.literal(dst,n uint) uses alloc: a.mov_imm64(dst,n)
+// Track explicit zeros through adjacent literals and copies. Any
+// other emitted instruction or control-flow label ends the proof.
+Emit.is_zero(r uint) bool: r<SP&&zero_end==a.pos()&&(zeroed&(1<<r))!=0
+Emit.note_zero(dst uint,zero bool):
+ if zero_end!=a.pos(): zeroed=0
+ if dst>=SP: return
+ zeroed=(zeroed&~(1<<dst))|((zero as uint)<<dst)
+Emit.copy(dst,src uint) uses alloc:
+ note_zero(dst,is_zero(src))
+ a.mov_reg(dst,src)
+ zero_end=a.pos()
+Emit.pos() uint {zeroed=0;a.pos()}
+Emit.literal(dst,n uint) uses alloc:
+ note_zero(dst,n==0)
+ a.mov_imm64(dst,n)
+ zero_end=a.pos()
 
 // Offsets are word indices. Keep the condition in the placeholder and
 // decline a displacement that cannot be encoded by the original branch.
@@ -34,6 +47,11 @@ Emit.patch(off,target uint) bool:
  true
 
 Emit.unless(op,x,y uint) uint uses alloc:
+ // These unsigned comparisons with zero are exact equality tests.
+ if op in ast.BO_LT,ast.BO_GE:
+  if is_zero(x): return unless_imm(if op==ast.BO_LT: ast.BO_GT else: ast.BO_LE,y,0)
+ elif op in ast.BO_GT,ast.BO_LE:
+  if is_zero(y): return unless_imm(op,x,0)
  a.cmp(x,y);when(a64_scalar.int_cc(op,false)^1)
 
 Emit.imm_ok(op,n uint,branch bool) bool:

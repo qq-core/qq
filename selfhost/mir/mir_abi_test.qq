@@ -386,3 +386,27 @@ test "native loops load one descriptor before their checked reads":
  loads=0
  for w in r.a.words: if (w&0x0000707f)==0x00003003: loads++
  assert(loads==2)
+
+test "aarch64 counted loop tests the unsigned bound directly":
+ src=r"fold(k,a,b uint) uint:
+ x=a|0xfedcba9800000000
+ y=b
+ for i..k:
+  q=(a+i)*(b+i)
+  r=(a+i)*(b+i)
+  x+=q
+  y^=r
+ (x^((y<<17)|y))+a
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ a=Native<arm.Asm>{sm=&sm release=true}
+ assert(mir_a64.typed(&a,0))
+ // A forward 64-bit CBZ on the bound skips the loop body.
+ branches=0
+ for i,w in a.a.words:
+  if (w&0xff00001f)!=arm.encode_cbz(arm.X0,0): continue
+  d=((w as uint)>>5)&0x7ffff
+  assert(d>0&&i+d<a.a.words.len)
+  branches++
+ assert(branches==1)
