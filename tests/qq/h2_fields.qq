@@ -367,3 +367,36 @@ test "HTTP/2 sends a TE list containing only trailers":
  assert(fields.len==5&&h2.validate_req_headers(pool.as_str(),&fields))
  assert(hpack.hdr_name(pool.as_str(),fields[4])=="te")
  assert(hpack.hdr_val(pool.as_str(),fields[4])==value)
+
+test "HTTP/2 preserves an empty first path segment":
+ cfg=h2.default_config()
+ cfg.set_window_update(0)
+ ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,2000)?
+ srv=ln.accept()?
+ h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
+ h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x89")?
+ target="//catalog/items?sort=name"
+ rq=h2.request("GET","example.test","http",target)
+ resp=cli.send_timeout(&cfg,&rq,0,2000)?
+ assert(resp.status==204)
+ dl=net.deadline_after(2000)?
+ pre byte[24]
+ srv.read_exact_deadline(pre[..],dl)?
+ _=h2.read_frame_deadline(&srv,16384,dl)?
+ req=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(req.ftype==h2.FT_HEADERS&&req.sid==1)
+ pool=str.buf_new()
+ fields=vec.new<hpack.Hdr>()
+ hpack.decode_block(req.payload.as_str(),8,&pool,&fields)?
+ p=pool.as_str()
+ assert(h2.validate_req_headers(p,&fields))
+ got_path=false
+ got_authority=false
+ for field in fields:
+  name=hpack.hdr_name(p,field)
+  value=hpack.hdr_val(p,field)
+  if name==":path": got_path=value==target
+  if name==":authority": got_authority=value=="example.test"
+ assert(got_path&&got_authority)
+ cli.close();srv.close();ln.close()

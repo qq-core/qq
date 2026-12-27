@@ -5,6 +5,7 @@ import std/hpack
 import std/http_host
 import std/http_wire
 import std/str
+import std/url
 import std/vec
 
 pkg enc_lower_hdr(out *str.Buf,name,val str) uses alloc:
@@ -73,7 +74,9 @@ pkg valid_scheme(s str) bool:
 
 _method(s str) bool: s.len>0&&(http_wire.token(s,0,s.len)??0)==s.len
 _path(method,path str) bool:
- path.len>0&&(path[0]=='/'||path=="*")&&http_host.valid_target(method,path)
+ if path=="*": return method=="OPTIONS"
+ // The authority is separate. Preserve leading empty path segments.
+ path.len>0&&path[0]=='/'&&url.valid_target_chars(path[1..])
 
 pkg parse_status3(s str) ?uint:
  if s.len!=3: return none
