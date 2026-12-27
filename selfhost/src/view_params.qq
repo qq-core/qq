@@ -61,7 +61,15 @@ pkg render(use v *View,f FnDecl,leading bool,close uint) uses alloc:
   if split {v.before(p.line);v.line(seen)}
   elif i>0: v.comma()
   names.push(Binding{name=p.name ty=p.ty})
-  v.typed(p.name,p.ty)
+  // Only the final parameter owns the written annotation of a group.
+  shared=i+1<f.par_n&&p.def_e==NO&&params[f.par_s+i+1].ty==p.ty
+  if !shared: v.typed(p.name,p.ty)
+  else:
+   v.put(p.name)
+   if lang!=GO:
+    v.put(": ")
+    linked=track_sites;track_sites=false
+    v.ty(p.ty);track_sites=linked
   if p.def_e!=NO&&lang!=GO: _default(v,p,split)
   if split:
    v.put(",")
