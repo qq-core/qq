@@ -42,6 +42,15 @@ pkg SlotTable.merge(dst *uint, src uint) uses alloc:
   flags=(rows[src-1][i] as uint) & ~SLOT_MUST_CLOSE
   record(dst, i+63, flags)
 
+// Bit 63 can describe two different formals. Check for a write and a return from the same slot.
+pkg SlotTable.returned_write(row,writes,borrows uint) bool:
+ common=writes & borrows & ~1
+ if common!=1<<63: return common!=0
+ if row==0: return false
+ mask=SLOT_MUTATE|SLOT_BORROW
+ for f in rows[row-1]: if ((f as uint)&mask)==mask: return true
+ false
+
 pkg SlotTable.must_close(row, slot uint) bool:
  row!=0 && slot-63<rows[row-1].len && ((rows[row-1][slot-63] as uint) & SLOT_MUST_CLOSE)!=0
 

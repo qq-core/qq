@@ -17,6 +17,41 @@ def cases(padding):
     prefix = names + " uint,"
     zeros = "0," * padding
     params = prefix + "x,y,z str"
+    grow = f"""import std/str
+grow({prefix}buf *str.Buf) str uses alloc:
+ buf.push("after")
+ buf.as_str()
+f() uint uses alloc:
+ buf=str.buf_from("before")
+"""
+    call = f" fresh=grow({zeros}&buf)\n"
+    yield "returned_write", [], grow + call + " fresh.len\n"
+    yield "repeat_write", ["E130"], grow + call.replace("fresh", "old") + call + " old.len+fresh.len\n"
+    yield "prior_view", ["E130"], grow + " old=buf.as_str()\n" + call + " old.len+fresh.len\n"
+    yield "later_write", ["E130"], grow + call + ' buf.push("later")\n fresh.len\n'
+    # Two slots share the presence bit. Reverse the named arguments at the call.
+    separate = f"""import std/str
+pick({prefix}dst,src *str.Buf) str uses alloc:
+ dst.push("after")
+ src.as_str()
+f() uint uses alloc:
+ a=str.buf_from("a")
+ b=str.buf_from("b")
+ v=pick({zeros}src=&b,dst=&a)
+"""
+    yield "sibling_write", [], separate + ' a.push("later")\n v.len\n'
+    yield "source_write", ["E130"], separate + ' b.push("later")\n v.len\n'
+    yield "mixed_write", [], f"""import std/str
+both(a *str.Buf,{prefix}b *str.Buf) str uses alloc:
+ a.push("aa")
+ b.push("bb")
+ a.as_str()
+f() uint uses alloc:
+ a=str.buf_from("a")
+ b=str.buf_from("b")
+ v=both(&a,{zeros}&b)
+ v.len
+"""
     for owner in "xyz":
         # Only one argument aliases the growing buffer. The middle one never escapes.
         args = zeros + ",".join("buf.as_str()" if owner == item else '"safe"' for item in "xyz")

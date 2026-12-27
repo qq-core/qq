@@ -372,7 +372,7 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
     else: i++
  // The callee checks its returned value at exit. Keep retained stores conservative.
  writes_arg=has_call && ((cs.mut_p | cs.scalar_mut | cs.close_p) & ~1)!=0
- before_result=(cs.mut_p & cs.ret_b & ~1)!=0 && !cs.ret_all && cs.wide==0 && (cs.close_p | cs.close_borrow | cs.reset_p | cs.invoke_p)==0
+ before_result=!cs.ret_all && sum.slots.returned_write(cs.wide,cs.mut_p,cs.ret_b) && (cs.close_p | cs.close_borrow | cs.reset_p | cs.invoke_p)==0
  before_result=before_result && efid<sum.close_paths.len && sum.close_paths[efid].len==0 && efid<sum.store_n.len && sum.store_n[efid]==0
  if writes_arg && before_result: _argument_effects(sm,cfg,st,sum,op,cs,efid,shared && swap,before_result,emit,out)
  // 2. Return provenance propagation

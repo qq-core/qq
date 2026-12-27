@@ -76,6 +76,15 @@ pub(super) fn extern_flags(c: &Checked, ty: TyId, ret_view: bool) -> u16 {
 }
 
 impl SlotTable {
+    // Bit 63 can describe two different formals. Only a write and a return
+    // from the same slot establish the order at the call boundary.
+    pub(in crate::check::scfg) fn returned_write(&self, row: u32, writes: u64, borrows: u64) -> bool {
+        let common = writes & borrows & !1;
+        if common != 1 << 63 { return common != 0; }
+        let mask = MUTATE | BORROW;
+        row != 0 && self.rows[row as usize - 1].iter().any(|f| f & mask == mask)
+    }
+
     pub(super) fn open(&mut self, c: &Checked, out: &mut FnSummary, params: impl Iterator<Item = TyId>) {
         let flags = BORROW | INVOKE | if out.glob_p != 0 { GLOBAL } else { 0 };
         for (i, ty) in params.enumerate().skip(62) {
@@ -108,6 +117,18 @@ impl SlotTable {
             self.record(dst, i as u32 + 63, self.rows[row][i] & !MUST_CLOSE);
         }
     }
+}
+
+#[test]
+fn returned_write_requires_the_same_overflow_slot() {
+    let mut slots = SlotTable::default();
+    let mut summary = FnSummary::default();
+    let high = 1 << 63;
+    slots.record(&mut summary, 63, MUTATE);
+    slots.record(&mut summary, 256, BORROW);
+    assert!(!slots.returned_write(summary.wide, high, high));
+    slots.record(&mut summary, 256, MUTATE);
+    assert!(slots.returned_write(summary.wide, high, high));
 }
 
 impl Summary {

@@ -243,7 +243,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
     }
     // The callee checks the returned value at its exit. Apply its writes before
     // copying that value. Retained stores have no such ordering guarantee.
-    let before_result = cs.mut_p & cs.ret_b & !1 != 0 && !cs.ret_all && cs.wide == 0
+    let before_result = !cs.ret_all && sum.slots.returned_write(cs.wide, cs.mut_p, cs.ret_b)
         && (cs.close_p | cs.close_borrow | cs.reset_p | cs.invoke_p) == 0
         && callee.is_some_and(|f| sum.close_paths.get(f as usize).is_some_and(Vec::is_empty))
         && super::super::summary::call_store_edges(c, sum, op.origin_expr).is_empty();
