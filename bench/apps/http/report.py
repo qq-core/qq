@@ -1,6 +1,8 @@
 """Verify and summarize a completed Linux qq-http run."""
 
 import argparse
+import gzip
+from hashlib import sha256
 import json
 from pathlib import Path
 from statistics import median, quantiles
@@ -8,7 +10,40 @@ from statistics import median, quantiles
 from build import digest
 from check import require
 from load import PERCENTILES, RSS
-from run import block_size, read, read_settings, schedule, seal, verify, verify_controls, verify_rows
+from run import (block_size, checkpoint, raw_file, read, read_settings, schedule, seal, verify, verify_controls,
+                 verify_rows)
+
+AFTER_FIRST_REPLIES = "p999_after_first_replies_us"
+MIN_AFTER_FIRST_REPLIES = 10_000
+
+
+def p999_after_first_replies(data, count):
+    # Require at least ten observations in the upper 0.1% of the retained requests.
+    if count < MIN_AFTER_FIRST_REPLIES:
+        return None
+    requests = []
+    last_first = 0.0
+    for line in data.splitlines()[1:]:
+        start, _, dial, _, duration, _, _ = line.split(b",")
+        start, duration = float(start), float(duration)
+        if float(dial):
+            last_first = max(last_first, start + duration)
+        requests.append((start, duration))
+    remaining = sorted(duration for start, duration in requests if start >= last_first)
+    require(len(remaining) == count, "request count after first replies changed")
+    return remaining[count * PERCENTILES["p99.9"] // 10_000] * 1e6
+
+
+def add_after_first_replies(out, rows, pause):
+    for index, row in enumerate(rows):
+        checkpoint(pause)
+        count = row["after_first_wave"]
+        tail = None
+        if count >= MIN_AFTER_FIRST_REPLIES:
+            compressed = raw_file(out, index).read_bytes()
+            require(sha256(compressed).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
+            tail = p999_after_first_replies(gzip.decompress(compressed), count)
+        row[AFTER_FIRST_REPLIES] = tail
 
 
 def spread(values):
@@ -19,7 +54,7 @@ def spread(values):
     return dict(n=len(available), median=median(available), q1=q1, q3=q3, low=min(available), high=max(available))
 
 
-def summarize(manifest, cfg, rows):
+def summarize(manifest, cfg, rows, *, after_first_replies=False):
     for n in cfg["workers"]:
         for c in cfg["connections"]:
             for name, arm in manifest["arms"].items():
@@ -31,6 +66,8 @@ def summarize(manifest, cfg, rows):
                     result[k] = spread([row[k] for row in selected])
                 for p in PERCENTILES:
                     result[p] = spread([row["latency_us"][p] for row in selected])
+                if after_first_replies:
+                    result[AFTER_FIRST_REPLIES] = spread([row[AFTER_FIRST_REPLIES] for row in selected])
                 yield result
 
 
@@ -44,7 +81,7 @@ def fmt(group, key, precision=0, scale=1):
     return f"{mid:,.{precision}f} [{lo:,.{precision}f}–{hi:,.{precision}f}]"
 
 
-def markdown(manifest, cfg, rows, results, control, sample_hash, note=""):
+def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, after_first_replies=False):
     hw = cfg["hardware"]
     arms = manifest["arms"]
     tools = manifest["tools"]
@@ -93,10 +130,18 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note=""):
     line()
     line("Closed-loop batches include connection establishment. Throughput uses the span from the first request start to the last response completion. Each latency is the complete batch’s zero-based order statistic at floor(p × N), in microseconds. Cells show the median across batches and the inclusive 25th–75th percentiles in brackets.")
     line()
-    table(["Server", "Workers", "C", "Requests/s"] + [p + " µs" for p in PERCENTILES])
+    if after_first_replies:
+        line("The last column includes requests that start at or after the last connection receives its first reply. "
+             f"It requires at least {MIN_AFTER_FIRST_REPLIES:,} such requests per batch. "
+             "Parentheses give the number of qualifying batches.")
+        line()
+    table(["Server", "Workers", "C", "Requests/s"] + [p + " µs" for p in PERCENTILES] +
+          (["p99.9 µs after first replies (n)"] if after_first_replies else []))
     for row in results:
+        tail = ([f'{fmt(row, AFTER_FIRST_REPLIES, 1)} ({row[AFTER_FIRST_REPLIES]["n"]})']
+                if after_first_replies else [])
         item([labels[row["name"]], row["workers"], row["connections"], fmt(row, "rps")] +
-             [fmt(row, p, 1) for p in PERCENTILES])
+             [fmt(row, p, 1) for p in PERCENTILES] + tail)
     line()
     line("## Connections and memory")
     line()
@@ -160,6 +205,8 @@ def main():
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--json", action="store_true", help="show per-condition statistics as JSON")
+    parser.add_argument("--after-first-replies", action="store_true",
+                        help="also show p99.9 for requests after all connections receive their first reply")
     parser.add_argument("--pause-file", type=Path)
     args = parser.parse_args()
     build, out = args.build, args.out
@@ -179,12 +226,15 @@ def main():
     require(final == seal(out, len(jobs)), "completion record mismatch")
     controls = verify_controls(out, names, cfg["workers"])
     rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file)
+    if args.after_first_replies:
+        add_after_first_replies(out, rows, args.pause_file)
     require(final == seal(out, len(jobs)), "sample log changed during replay")
-    results = list(summarize(manifest, cfg, rows))
+    results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies))
     if args.json:
         print(json.dumps(results, sort_keys=True))
     else:
-        print(markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"]), end="")
+        print(markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"],
+                       after_first_replies=args.after_first_replies), end="")
 
 
 if __name__ == "__main__":
