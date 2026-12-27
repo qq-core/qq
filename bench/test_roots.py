@@ -279,7 +279,7 @@ test "selected": assert(true)
         entry = str((cwd/'root.qq').resolve()) if rust else 'root.qq'
         check(exe, cwd, 'test', flags, [(entry, 'same', True)]*2)
 
-    # Failing tests report assert location and error tag names in interp (human + --json) and native.
+    # Failing tests report assert location and error tag names in interp (human + --json) and compiled tests.
     (cwd/'diag_fail.qq').write_text(
         'import std/str\n'
         'test "assert fail":\n'
@@ -303,9 +303,12 @@ test "selected": assert(true)
         'err=badint at diag_fail.qq:6',
         'err=none at diag_fail.qq:8',
     ], cases
-    pn = subprocess.run([qq, 'test', '-t', 'native', 'diag_fail.qq'], cwd=cwd, capture_output=True, text=True, timeout=30)
-    assert pn.returncode == 1, pn
-    assert 'qq error: badint' in pn.stderr and 'qq error: none' in pn.stderr, pn.stderr
+    for target in ['native'] + [t for t in direct if t.startswith('aarch64')]:
+        pn = subprocess.run([qq, 'test', '-t', target, 'diag_fail.qq'], cwd=cwd,
+                            capture_output=True, text=True, timeout=30)
+        assert pn.returncode == 1, pn
+        diagnostics = [line for line in pn.stderr.splitlines() if line.startswith('qq error')]
+        assert diagnostics == ['qq error: badint', 'qq error: none'], pn.stderr
 
 
 if __name__ == '__main__':

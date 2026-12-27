@@ -12,17 +12,29 @@ _write_tag(g *AGen, fmt_pos uint, imps *Vec<str>):
  if g.is_linux: a64_linux.svc(a, linux_abi.SYS_WRITE)
  else: a64_rt.call_imp(a, imps, "_write")
 
-_write_error(g *AGen, entry, fmt_pos uint, imps *Vec<str>):
- base=g.sm.fns[entry].err_s
- start=g.scr.len
- for i..g.sm.fns[entry].err_n:
-  code,off=bk_util.error_literal(&g.ro,g.sm.strs[base+i])
+_write_named(g *AGen,fi uint,seen ?*map.StrMap=none):
+ base=g.sm.fns[fi].err_s
+ for i..g.sm.fns[fi].err_n:
+  name=g.sm.strs[base+i]
+  if tags=seen:
+   if tags.has(name): continue
+   tags.set(name,0)
+  code,off=bk_util.error_literal(&g.ro,name)
   g.a.mov_imm64(2,code); g.a.cmp(1,2)
   skip=g.a.reserve()
   a64_rt.emit_ro_addr(&g.a,0,off); g.a.mov_imm64(1,g.ro.len-off)
   call_rt(g,a64_rt.RT_EPUTS)
   g.scr.push(g.a.reserve())
   g.a.patch_cc_here(skip,CC_NE)
+
+_write_error(g *AGen,entry,fmt_pos uint,imps *Vec<str>):
+ start=g.scr.len
+ if entry==NO:
+  // E120 makes error tags unique across all tests in the executable.
+  use seen=map.str_new()
+  for fi..g.sm.fns.len:
+   if g.sm.fns[fi].is_test: _write_named(g,fi,&seen)
+ else: _write_named(g,entry)
  _write_tag(g,fmt_pos,imps)
  for i in start..g.scr.len: g.a.patch_b_here(g.scr[i])
  g.scr.len=start
@@ -64,10 +76,11 @@ pkg emit_main(g *AGen, entry uint, is_test bool, argc_off, fmt_pos, init_hwc_pos
   g.a.mov_sp(31, 29)
   j_err = NO
   if ef.fallible:
-   g.a.mov32(1, 1); j_ok = g.a.reserve()
+   // The diagnostic for a large error union can exceed the conditional branch range.
+   g.a.mov32(1,1);g.a.cbnz(1,2);j_ok=g.a.reserve()
    _write_error(g,entry,fmt_pos,imps)
    g.a.movz(0, 1, 0); j_err = g.a.reserve()
-   g.a.patch_cbz_here(j_ok, 1)
+   g.a.patch_b_here(j_ok)
   if g.sm.is_int(ef.ret) { g.a.movz(2, 0xff, 0); g.a.and_(0, 0, 2) } else { g.a.movz(0, 0, 0) }
   if j_err != NO: g.a.patch_b_here(j_err)
  else:
@@ -84,6 +97,7 @@ pkg emit_main(g *AGen, entry uint, is_test bool, argc_off, fmt_pos, init_hwc_pos
   g.a.patch_cbz_here(j_end, 10)
   g.a.patch_cc_here(j_all, CC_LT)
   db = g.scr.len
+  use failures=vec.new<uint>()
   ti = 0
   for fi..g.sm.fns.len:
    if !g.sm.fns[fi].is_test: continue
@@ -92,10 +106,7 @@ pkg emit_main(g *AGen, entry uint, is_test bool, argc_off, fmt_pos, init_hwc_pos
    g.a.patch_cc_here(j_run, CC_LT)
    g.a.bl_pos(g.init_pos)
    ci = g.a.reserve(); g.a.add_fix(FX_FN, ci, fi, 0, false)
-   g.a.mov32(1, 1); j_ok = g.a.reserve()
-   _write_tag(g,fmt_pos,imps)
-   g.a.movz(0, 1, 0); g.scr.push(g.a.reserve())
-   g.a.patch_cbz_here(j_ok, 1)
+   g.a.mov32(1,1);g.a.cbz(1,2);failures.push(g.a.reserve())
    g.a.cmp_imm(21, 0); j_cont = g.a.reserve()
    g.a.movz(0, 0, 0); g.scr.push(g.a.reserve())
    g.a.patch_cc_here(j_cont, CC_LT)
@@ -104,6 +115,10 @@ pkg emit_main(g *AGen, entry uint, is_test bool, argc_off, fmt_pos, init_hwc_pos
   g.a.cmp_imm(21, 0); j_z = g.a.reserve()
   g.a.movz(0, 3, 0); g.scr.push(g.a.reserve())
   g.a.patch_cc_here(j_z, CC_LT); g.a.movz(0, 0, 0)
+  g.scr.push(g.a.reserve())
+  for i..failures.len: g.a.patch_b_here(failures[i])
+  _write_error(g,NO,fmt_pos,imps)
+  g.a.movz(0,1,0)
   for i in db..g.scr.len: g.a.patch_b_here(g.scr[i])
   g.scr.len = db
  g.a.ldp_off(21, 22, 29, 32); g.a.ldp_off(19, 20, 29, 16)

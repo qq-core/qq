@@ -305,6 +305,7 @@ patch_frame(g *AGen,p uint) uses alloc mem: a64_cfi.patch(g,p)
 
 _emit_fn(g *AGen, fid uint, fallback bool = false) uint:
  f = g.sm.fns[fid]
+ if f.is_test&&!g.is_raw&&f.err_n > 0: g.rt_used|=1 <<a64_rt.RT_EPUTS
  if !g.is_raw && test_hooks.is_thread(&f):
   if g.is_linux: svc(&g.a,178) // gettid
   else: g.a.emit(0xd53bd060) // mrs x0, TPIDRRO_EL0 on Darwin
