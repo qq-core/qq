@@ -1,0 +1,20 @@
+import prs.*;import tok.*
+
+// Call only after the parser has rejected the colon as a delimiter.
+pkg mixed_catch_group(p const *Parser) ?str:
+ if !p.at(TK_COLON): return none
+ i=p.pos;limit=if i>MAX_CHAIN: i-MAX_CHAIN else: 0
+ saw_payload=false
+ while i>limit:
+  bound=i-limit>=4&&(p.toks[i-4].kind==TK_IDENT&&p.toks[i-3].kind==TK_LPAREN&&!p.toks[i-3].ws
+   &&p.toks[i-2].kind==TK_IDENT&&p.toks[i-1].kind==TK_RPAREN)
+  if bound: i-=4
+  elif p.toks[i-1].kind==TK_IDENT: i--
+  else: return none
+  if i==limit: return none
+  k=p.toks[i-1].kind
+  if k==TK_CATCH&&!bound&&saw_payload:
+   return " (if these are catch tags, use separate arms when only some bind a payload, as in 'catch { end: 0, bad(n): n }')"
+  if k!=TK_PIPE: return none
+  saw_payload=saw_payload||bound;i--
+ none

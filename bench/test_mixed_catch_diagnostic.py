@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Check that mixed catch guidance preserves the meaning of existing colons."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+COMMON = """read0() uint!bad: fail bad
+read_bool() bool!bad: fail bad
+fallback(n uint) uint: n
+fallback_bool(n bool) bool: n
+take(x uint) uint: x
+struct Row {x uint}
+MASK = 1
+FALSE = false
+"""
+WITH_PAYLOAD = "read() uint!end|bad(uint): fail bad(4)\n" + COMMON
+MIXED = "read() catch end|bad(n)"
+CONDITION = "read_bool() catch FALSE | fallback_bool(n)"
+FALLBACK = "read0() catch MASK | fallback(n)"
+TOP = "unexpected ':' at top level"
+STMT = "unexpected ':' in statement"
+EXPR = "expected expression, found ':'"
+HINT = (
+    " (if these are catch tags, use separate arms when only some bind a payload, "
+    "as in 'catch { end: 0, bad(n): n }')"
+)
+CONSISTENT = "every grouped tag must bind the same payload name"
+CONTROL = f"""if_header(n bool) uint:
+ if {CONDITION}: return 10
+ 20
+
+while_header(n bool) uint:
+ while {CONDITION}: return 10
+ 20
+
+slice_bound(n,end uint) uint:
+ nums=[0,1,2,3,4]
+ nums[{FALLBACK}:end].len
+
+format_suffix(n uint) bool uses alloc:
+ use rendered = f"{{{FALLBACK}:x}}"
+ rendered.as_str() == "1b"
+
+main() uint uses alloc:
+ if if_header(true)!=10 || if_header(false)!=20: return 1
+ if while_header(true)!=10 || while_header(false)!=20: return 2
+ if slice_bound(0,5)!=4 || slice_bound(2,5)!=2: return 3
+ if !format_suffix(26): return 4
+ 0
+"""
+
+
+def run(exe, path, *args):
+    return subprocess.run(
+        [str(exe), *args, path.name], cwd=path.parent,
+        capture_output=True, text=True, timeout=25, check=False,
+    )
+
+
+def site(body, marker, code, msg):
+    source = WITH_PAYLOAD + body
+    at = source.index(marker, len(WITH_PAYLOAD))
+    return code, 1 + source.count("\n", 0, at), at - source.rfind("\n", 0, at), msg
+
+
+def check(compilers, path, body, expected):
+    path.write_text(WITH_PAYLOAD + body + "\n", encoding="utf-8")
+    for exe in compilers:
+        result = run(exe, path, "check", "--json", "--no-cache")
+        assert (result.returncode, result.stderr) == (1, ""), (exe, body, result)
+        row = json.loads(result.stdout)
+        actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
+        assert not row["ok"] and actual == expected, (exe, body, actual, expected)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    args = parser.parse_args()
+    compilers = args.qqc.resolve(), args.qq.resolve()
+    os.environ["QQ_STD"] = str(ROOT / "std")
+    with tempfile.TemporaryDirectory(prefix="qq-mixed-catch-") as raw:
+        path = Path(raw) / "main.qq"
+        cases = (
+            (f"probe() uint: {MIXED}: n", "E012", TOP),
+            (f"probe() uint:\n value={MIXED}: n\n value", "E010", STMT),
+            (f"probe() uint {{ {MIXED}: n }}", "E010", EXPR),
+            (f"probe() uint: take(x={MIXED}: n)", "E010", EXPR),
+            (f"probe() uint: [{MIXED}: n].len", "E010", EXPR),
+            (f"probe() Row: Row{{x={MIXED}: n}}", "E010", EXPR),
+            ("probe() uint: read() catch end|other|bad(n)|last: n", "E012", TOP),
+        )
+        for body, code, message in cases:
+            check(compilers, path, body, [site(body, ": n", code, message + HINT)])
+
+        body = f"probe() uint:\n a={MIXED}: n\n b=read() catch end|bad(m): m\n a + b"
+        check(compilers, path, body, [
+            site(body, ": n", "E010", STMT + HINT),
+            site(body, ": m", "E010", STMT + HINT),
+        ])
+
+        for body, delimiter in (
+            (f"probe() uint: ({MIXED}: n)", ")"),
+            (f"probe() ?uint: [0,1]?[{MIXED}: n]", "]"),
+        ):
+            check(compilers, path, body, [
+                site(body, ": n", "E010", f"expected `{delimiter}`, found ':'"),
+                site(body, ": n", "E012", TOP + HINT),
+            ])
+
+        # An ordinary missing parenthesis must keep its delimiter diagnostic.
+        body = f"probe(n,end uint) uint: [0,1,2][({FALLBACK}:end].len"
+        check(compilers, path, body, [site(body, ":end]", "E010", "expected `)`, found ':'")])
+        for body, marker, code, message in (
+            ("probe() uint: read() catch {end|bad(n): n}", "bad(n)", "E116", CONSISTENT),
+            ("probe() uint: read() catch bad(n)|end: n", "end:", "E116", CONSISTENT),
+            ("probe() uint: read() catch end|other: n", ": n", "E012", TOP),
+            ("probe() uint: read() catch end|take(a,b): n", ": n", "E012", TOP),
+            ("probe(n uint) uint: MASK | fallback(n): n", ": n", "E012", TOP),
+        ):
+            check(compilers, path, body, [site(body, marker, code, message)])
+
+        split = "probe() uint: read() catch {end: 0,bad(n): n}\n"
+        for source in (WITH_PAYLOAD + split, COMMON + CONTROL):
+            path.write_text(source, encoding="utf-8")
+            for exe in compilers:
+                result = run(exe, path, "check", "--json", "--no-cache")
+                assert (result.returncode, result.stderr) == (0, ""), (exe, result)
+                assert json.loads(result.stdout) == {"ok": True}, (exe, result)
+        for exe in compilers:
+            result = run(exe, path, "run", "-t", "interp")
+            assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), (exe, result)
+    print("PASS mixed catch diagnostic and delimiter controls in both compilers")
+
+
+if __name__ == "__main__":
+    main()

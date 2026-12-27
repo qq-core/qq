@@ -2,6 +2,7 @@ use crate::lexer::TokKind;
 use crate::span::{Fix, Span};
 
 use super::Parser;
+mod catch_group;
 
 impl Parser<'_> {
     pub(super) fn recover_quoted_import_selector(&mut self, dot: Span) {
@@ -305,6 +306,8 @@ impl Parser<'_> {
         let hint = if code == "E012" && matches!(self.cur().kind, TokKind::If | TokKind::While | TokKind::For
             | TokKind::Return | TokKind::Fail | TokKind::Defer | TokKind::Match) {
             " (put statements inside a function)"
+        } else if matches!(code, "E010" | "E012") {
+            catch_group::mixed_catch_group(self).unwrap_or_default()
         } else { "" };
         self.diags.error(code, self.cur().span, format!("unexpected {desc} {context}{hint}"));
     }
@@ -486,6 +489,7 @@ impl Parser<'_> {
                 _ => (format!("expected expression, found {desc}"), false, false),
             }
         };
+        let msg = catch_group::mixed_catch_group(self).map_or(msg, |hint| format!("expected expression, found {desc}{hint}"));
         self.diags.error("E010", if sp.start != 0 || sp.end != 0 { sp } else { start }, msg);
         let was_ind = !self.pending_eq() && self.cur().kind == TokKind::Indent;
         self.bump();
