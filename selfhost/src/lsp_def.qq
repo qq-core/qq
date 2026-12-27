@@ -193,7 +193,7 @@ _label(sm *Sema,root,callee uint,name str) ?Location:
   if p==name: return _loc(ctx,f.file,p)
  none
 
-_field(sm *Sema,root,id uint,name str) ?Location:
+_field(sm const *Sema,root,id uint,name str) ?Location:
  if id>=sm.einfo.len||sm.einfo[id].ty>=sm.tys.len: return none
  sid=sm.source_record(sm.einfo[id].ty)
  if sid==NO: return none
