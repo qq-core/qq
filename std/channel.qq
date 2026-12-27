@@ -1,5 +1,6 @@
 /// Bounded channels with separate sending and receiving handles and a blocking receive selector.
 
+import std/context
 import std/par
 import std/sync
 import std/vec
@@ -119,6 +120,25 @@ Selector<T>.recv() ?Selected<T> uses sync:
   _=_ready.as_ref().recv()
  none
 
+/// Waits for a value or for `ctx` to be canceled. The context deadline does not end this wait.
+/// Returns none when no inputs remain open or have buffered values.
+/// Checks cancellation before each scan. A value already taken during cancellation is returned.
+Selector<T>.recv_cancel(ctx const *context.Context) ?Selected<T>!canceled uses alloc sync:
+ !ctx.is_canceled() else canceled
+ live=false
+ if item=_scan(&live): return item
+ if !live: return none
+ use watch=ctx.watch_cancel(_ready.clone())
+ // A channel change since the first scan leaves a token in the queue.
+ !ctx.is_canceled() else canceled
+ while true:
+  _=_ready.as_ref().recv()
+  !ctx.is_canceled() else canceled
+  live=false
+  if item=_scan(&live): return item
+  if !live: return none
+ none
+
 /// Close the group's receivers and wake blocked senders.
 Selector<T>.close() uses alloc sync { _inputs.close(); _ready.close() }
 
@@ -187,3 +207,53 @@ test "blocked selector wakes on a value and again when the last sender closes":
  assert(item.index==0&&reply.send(item.value))
  if extra=set.recv(): trap()
  _=th.join()
+
+test "a canceled selector leaves buffered values for the next receive":
+ use sel=selector<uint>()
+ tx=sel.add(1)
+ use root=context.with_cancel(none)
+ use waiting=context.with_cancel(&root)
+ use stopped=context.with_cancel(&root)
+ stopped.cancel()
+ assert(tx.send(7))
+ canceled=false
+ _=sel.recv_cancel(&stopped) !canceled {canceled=true;none}
+ assert(canceled&&sel._ready.strong_count()==2)
+ result=sel.recv_cancel(&waiting)? else trap()
+ assert(result.index==0&&result.value==7&&sel._ready.strong_count()==2)
+ tx.close()
+ assert(sel.recv_cancel(&waiting)? ==none&&sel._ready.strong_count()==1)
+ _=sel._ready.as_ref().try_recv()
+ waiting.cancel()
+ assert(sel._ready.as_ref().try_recv()==none)
+
+struct _CancelSelect:
+ sel Selector<uint>
+ ctx context.Context
+
+_await_cancel(job _CancelSelect) bool uses alloc sync:
+ _=job.sel.recv_cancel(&job.ctx) !canceled {return true}
+ false
+
+_wait_for_ready(q const *sync.Chan<byte>,head uint,parked bool) bool uses io sync:
+ until=clock_ns()+3_000_000_000
+ while q.head.load() < head||(parked&&q.wait_empty.load()==0):
+  if clock_ns()>=until: return false
+  sleep_ns(50_000)
+ true
+
+test "sibling cancellation wakes a blocked selector without canceling it":
+ use root=context.with_cancel(none)
+ use child=context.with_cancel(&root)
+ use sibling=context.with_cancel(&root)
+ sel=selector<uint>()
+ use sender=sel.add(1)
+ use ready=sel._ready.clone()
+ worker=par.go(_await_cancel,_CancelSelect{=sel ctx=child.clone()})?
+ parked=_wait_for_ready(ready.as_ref(),0,true)
+ sibling.cancel()
+ parked_again=parked&&_wait_for_ready(ready.as_ref(),1,true)
+ root.cancel()
+ root_wake=parked_again&&_wait_for_ready(ready.as_ref(),2,false)
+ if !root_wake: _=sender.try_send(99)
+ assert(worker.join()&&root_wake&&ready.strong_count()==2)
