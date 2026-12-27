@@ -619,43 +619,47 @@ make_tagged_buf(x uint) str.Buf uses alloc:
  b
 
 struct VoidArg:
- ctr *sync.Atomic
+ ctr par.Shared<sync.Atomic>
  out par.OneShot<uint>
 
-void_worker(a VoidArg) uses alloc mem sync panic:
- _ = a.ctr.add(7)
+void_worker(a VoidArg) uses alloc sync panic:
+ _ = a.ctr.as_ref().add(7)
  _ = a.out.send(42)
 
 struct ScopeArg:
- ctr *sync.Atomic
+ ctr par.Shared<sync.Atomic>
  n uint
 
-scope_worker(a ScopeArg) uses mem sync:
- for _..a.n: _ = a.ctr.inc()
+scope_worker(a ScopeArg) uses alloc sync:
+ for _..a.n: _ = a.ctr.as_ref().inc()
 
 struct ShReadArg:
  sh par.Shared<vec.Vec<uint>>
- sum *sync.Atomic
+ sum par.Shared<sync.Atomic>
 
-sh_read_worker(a ShReadArg) uses alloc mem sync panic:
+sh_read_worker(a ShReadArg) uses alloc sync panic:
  acc uint = 0
  for i..600:
   c1 = a.sh.clone()
   c2 = c1.clone()
   acc += c1.as_ref().get(i & 31)
   acc += c2.as_ref().get((i + 7) & 31)
- _ = a.sum.add(acc)
+ _ = a.sum.as_ref().add(acc)
 
 struct TakeArg:
- bar *sync.Barrier
+ bar par.SharedLock<uint>
  sh par.Shared<str.Buf>
- winners *sync.Atomic
+ winners par.Shared<sync.Atomic>
 
-take_last_worker(a TakeArg) uses alloc mem sync panic:
- a.bar.wait()
+wait_for_four(bar *par.SharedLock<uint>) uses alloc sync:
+ bar.mutate(|n| { *n += 1 })
+ bar.wait_while(|n| *n < 4)
+
+take_last_worker(a TakeArg) uses alloc sync panic:
+ wait_for_four(&a.bar)
  if v = a.sh.take_last():
   assert(v.as_str() == "last-owner-payload")
-  _ = a.winners.inc()
+  _ = a.winners.as_ref().inc()
 
 struct ShLockArg:
  buf_lk par.SharedLock<str.Buf>
@@ -681,15 +685,15 @@ shlock_worker(a ShLockArg) uses alloc sync panic:
 
 struct OsRecvArg:
  os par.OneShot<str.Buf>
- wins *sync.Atomic
- nones *sync.Atomic
+ wins par.Shared<sync.Atomic>
+ nones par.Shared<sync.Atomic>
 
-os_recv_worker(a OsRecvArg) uses alloc mem sync panic:
+os_recv_worker(a OsRecvArg) uses alloc sync panic:
  if msg = a.os.recv():
   assert(msg.as_str() == "oneshot-winner")
-  _ = a.wins.inc()
+  _ = a.wins.as_ref().inc()
  else:
-  _ = a.nones.inc()
+  _ = a.nones.as_ref().inc()
 
 os_send_worker(os par.OneShot<str.Buf>) uses alloc sync panic:
  b = str.buf_new()
@@ -698,29 +702,29 @@ os_send_worker(os par.OneShot<str.Buf>) uses alloc sync panic:
 
 sq_plus1(x uint) uint: x * x + 1
 
-main() uses alloc io mem sync panic:
+main() uses alloc io sync panic:
  // 1. par.go (claimed + unclaimed owner drop) and par.go_void
  f = par.go(make_tagged_buf, 1234) !_: trap()
  res = f.join()
  assert(res.as_str() == "go:1234")
  if true:
   _unclaimed = par.go(make_tagged_buf, 5678) !_: trap()
- vctr = sync.atomic(0)
+ vctr = par.shared(sync.atomic(0))
  vos = par.oneshot<uint>()
- tv = par.go_void(void_worker, VoidArg{ctr=&vctr out=vos.clone()}) !_: trap()
+ tv = par.go_void(void_worker, VoidArg{ctr=vctr.clone() out=vos.clone()}) !_: trap()
  assert((vos.recv() ?? 0) == 42)
  _ = tv.join()
- assert(vctr.load() == 7)
+ assert(vctr.as_ref().load() == 7)
 
  // 2. Scope.go + Scope.wait + reuse + scope-exit join
- sctr = sync.atomic(0)
+ sctr = par.shared(sync.atomic(0))
  if true:
   sc = par.scope()
-  for _..4: sc.go(scope_worker, ScopeArg{ctr=&sctr n=250}) !_: trap()
+  for _..4: sc.go(scope_worker, ScopeArg{ctr=sctr.clone() n=250}) !_: trap()
   sc.wait()
-  assert(sctr.load() == 1000)
-  for _..4: sc.go(scope_worker, ScopeArg{ctr=&sctr n=250}) !_: trap()
- assert(sctr.load() == 2000)
+  assert(sctr.as_ref().load() == 1000)
+  for _..4: sc.go(scope_worker, ScopeArg{ctr=sctr.clone() n=250}) !_: trap()
+ assert(sctr.as_ref().load() == 2000)
 
  // 3. par.map over const []T (scalar + owning str.Buf overwrite)
  p = sync.pool_new(4) !_: trap()
@@ -746,25 +750,25 @@ main() uses alloc io mem sync panic:
  v = vec.with_cap<uint>(32)
  for i..32: v.push(i + 1)
  sh = par.shared(v)
- rsum = sync.atomic(0)
+ rsum = par.shared(sync.atomic(0))
  if true:
   sc = par.scope()
-  for _..4: sc.go(sh_read_worker, ShReadArg{sh=sh.clone() sum=&rsum}) !_: trap()
- assert(sh.strong_count() == 1 && rsum.load() > 0)
+  for _..4: sc.go(sh_read_worker, ShReadArg{sh=sh.clone() sum=rsum.clone()}) !_: trap()
+ assert(sh.strong_count() == 1 && rsum.as_ref().load() > 0)
 
  lb = str.buf_new()
  lb.push("last-owner-payload")
  sh_last = par.shared(lb)
- bar = sync.barrier(4)
- lwins = sync.atomic(0)
+ bar = par.shared_lock<uint>(0)
+ lwins = par.shared(sync.atomic(0))
  if true:
   sc = par.scope()
-  for _..3: sc.go(take_last_worker, TakeArg{bar=&bar sh=sh_last.clone() winners=&lwins}) !_: trap()
-  bar.wait()
+  for _..3: sc.go(take_last_worker, TakeArg{bar=bar.clone() sh=sh_last.clone() winners=lwins.clone()}) !_: trap()
+  wait_for_four(&bar)
   if last = sh_last.take_last():
    assert(last.as_str() == "last-owner-payload")
-   _ = lwins.inc()
- assert(lwins.load() == 1 && sh_last.strong_count() == 0)
+   _ = lwins.as_ref().inc()
+ assert(lwins.as_ref().load() == 1 && sh_last.strong_count() == 0)
 
  // 5. SharedLock<T> concurrent writes & owning set() swaps
  blk = par.shared_lock(str.buf_new())
@@ -785,23 +789,23 @@ main() uses alloc io mem sync panic:
  // 6. OneShot<str.Buf> multi-receiver wake/transfer + multi-receiver close wakeup
  for _..20:
   os = par.oneshot<str.Buf>()
-  wins = sync.atomic(0)
-  nones = sync.atomic(0)
+  wins = par.shared(sync.atomic(0))
+  nones = par.shared(sync.atomic(0))
   if true:
    sc = par.scope()
-   for _..3: sc.go(os_recv_worker, OsRecvArg{os=os.clone() wins=&wins nones=&nones}) !_: trap()
+   for _..3: sc.go(os_recv_worker, OsRecvArg{os=os.clone() wins=wins.clone() nones=nones.clone()}) !_: trap()
    sc.go(os_send_worker, os) !_: trap()
-  assert(wins.load() == 1 && nones.load() == 2)
+  assert(wins.as_ref().load() == 1 && nones.as_ref().load() == 2)
 
  for _..20:
   os = par.oneshot<str.Buf>()
-  wins = sync.atomic(0)
-  nones = sync.atomic(0)
+  wins = par.shared(sync.atomic(0))
+  nones = par.shared(sync.atomic(0))
   if true:
    sc = par.scope()
-   for _..3: sc.go(os_recv_worker, OsRecvArg{os=os.clone() wins=&wins nones=&nones}) !_: trap()
+   for _..3: sc.go(os_recv_worker, OsRecvArg{os=os.clone() wins=wins.clone() nones=nones.clone()}) !_: trap()
    os.close()
-  assert(wins.load() == 0 && nones.load() == 3)
+  assert(wins.as_ref().load() == 0 && nones.as_ref().load() == 3)
  puts("OK")
 """,
     ),
@@ -829,9 +833,9 @@ handle_client(conn net.TcpStream) uses alloc io net sync panic:
 struct ClientArg:
  port uint
  cid uint
- ok_frames *sync.Atomic
+ ok_frames par.Shared<sync.Atomic>
 
-client_worker(a ClientArg) uses alloc io mem net sync panic:
+client_worker(a ClientArg) uses alloc io net sync panic:
  c = if a.cid == 0:
   net.connect("127.0.0.1", a.port) !_: trap()
  elif a.cid == 1:
@@ -850,19 +854,19 @@ client_worker(a ClientArg) uses alloc io mem net sync panic:
   c.read_exact(rep[..]) !_: trap()
   for i..16:
    assert(rep[i] == (req[i] ^ 0x20))
-  _ = a.ok_frames.inc()
+  _ = a.ok_frames.as_ref().inc()
 
-main() uses alloc io mem net sync panic:
+main() uses alloc io net sync panic:
  ln = net.listen("127.0.0.1", 0) !_: trap()
  port = ln.port() !_: trap()
  assert(port > 0)
- ok_frames = sync.atomic(0)
+ ok_frames = par.shared(sync.atomic(0))
  // 4 concurrent client threads + 2 server worker threads = 6 worker threads total
  if true:
   srv_pool = sync.pool_new(2) !_: trap()
   clients = par.scope()
   for cid..N_CLIENTS:
-   clients.go(client_worker, ClientArg{port=port cid=cid ok_frames=&ok_frames}) !_: trap()
+   clients.go(client_worker, ClientArg{port=port cid=cid ok_frames=ok_frames.clone()}) !_: trap()
   pl = net.poller()
   pl.add(ln.fd, net.POLL_IN)
   for _..N_CLIENTS:
@@ -873,7 +877,7 @@ main() uses alloc io mem net sync panic:
   clients.wait()
   srv_pool.wait()
  ln.close()
- assert(ok_frames.load() == N_CLIENTS * N_FRAMES)
+ assert(ok_frames.as_ref().load() == N_CLIENTS * N_FRAMES)
  puts("OK")
 """,
     ),
