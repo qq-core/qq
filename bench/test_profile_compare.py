@@ -28,6 +28,16 @@ def capture(n, new):
                 threads=1, samples=n)
 
 
+def elf_capture(name, digest):
+    target = "x86_64-linux"
+    binary = dict(receipt(target, digest), flags=["-t", target, "--profile"])
+    key = f"{name}@0x40"
+    frame = dict(image="qq-profiled", name=name, symbol=name, file="std/vec.qq", line=96, image_start=64, image_end=80)
+    return dict(schema=report.SCHEMA, method="linux.sigprof", unit="cpu_samples", machine="x86_64",
+                warnings=[], interval_ms=1, build=binary, map_builds=[], run=capture(10, False)["run"],
+                frames={key: frame}, stacks=[[[key, key], 10]], leaf_sites=[[0, 71, 10]], threads=1, samples=10)
+
+
 def direct(*records, digest="a", machine="x86_64"):
     data = events_capture(False)
     target = machine + "-linux"
@@ -56,6 +66,15 @@ class Compare(unittest.TestCase):
         self.assertEqual(result["run"]["max_rss_bytes"]["delta"], -10)
         self.assertIsNone(result["variance"])
         self.assertIsNone(result["allocations"])
+
+    def test_direct_generic_number_is_local_to_one_build(self):
+        name = "vec.Vec$u64.push"
+        a, b = elf_capture(name + "$127", "a"), elf_capture(name + "$145", "b")
+        same, = compare.compare(a, a, 2)["hotspots"]
+        self.assertEqual(same["name"], name + "$127")
+        row, = compare.compare(a, b, 2, "$145")["hotspots"]
+        self.assertEqual(row["name"], name)
+        self.assertEqual(row["inclusive"], dict(before=10, after=10, delta=0, delta_pp=0))
 
     def test_exact_deltas_and_missing_counters(self):
         self.a["allocations"] = dict(calls=40, alloc_calls=6, realloc_calls=1, requested_bytes=2**60+1)

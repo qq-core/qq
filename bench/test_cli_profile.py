@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from qq_profile import compare
-from test_profile_compare import capture, direct, events_capture
+from test_profile_compare import capture, direct, elf_capture, events_capture
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = r'''import std/fs
@@ -85,6 +85,25 @@ def check(compiler, root):
     assert changes["run"]["max_rss_bytes"]["delta"] == -10 and changes["variance"] is None
     walk, = diff(a, b, "--focus", "walk", "--top", "1")["hotspots"]
     assert walk["inclusive"]["delta_pp"] == 0 and walk["self"]["delta_pp"] == -50
+    # Two C11 symbols at one source location exchange work. Count recursion once per identity.
+    twins = copy.deepcopy(a)
+    twins["frames"]["qqf_2"] = dict(twins["frames"]["qqf_1"], symbol="qqf_2")
+    twins["stacks"] = [[["qqf_1", "qqf_1"], 8], [["qqf_2"], 2]]
+    swapped = dict(twins, stacks=[[["qqf_2"], 8], [["qqf_1"], 2]])
+    changes = diff(twins, swapped, "--focus", "qqf_1")
+    assert changes == compare.compare(twins, swapped, 5, "qqf_1")
+    row, = changes["hotspots"]
+    assert row["id"] == "qqf_1" and row["self"] == row["inclusive"] == dict(before=8, after=2, delta=-6, delta_pp=-60)
+    # Sharing walk's native address changes attribution even when the recursive stack is unchanged.
+    shared = copy.deepcopy(a)
+    shared["build"]["artifact_sha256"] = "d"*64
+    walk = shared["frames"]["qqf_1"]
+    shared["shared_symbols"] = {"qqf_1": [walk, dict(walk, symbol="qqf_9", name="sibling")]}
+    shared["frames"]["qqf_1"] = dict(name="shared", symbol="qqf_1", image="qq-profiled", alias_count=2)
+    changes = diff(a, shared, "--focus", "walk")
+    assert changes == compare.compare(a, shared, 5, "walk")
+    assert changes["possible_shared_samples"] == dict(before=0, after=10, delta=10)
+    assert any("after 10 additional samples" in message for message in changes["warnings"])
     for invalid in (dict(b, interval_ms=2), dict(b, run=dict(b["run"], stdout_sha256="0"*64)),
                     dict(b, build=dict(b["build"], flags=[])), dict(b, samples=21), dict(b, schema="qq.profile.v2")):
         diff(a, invalid, status=1)
@@ -95,26 +114,52 @@ def check(compiler, root):
     bad = json.dumps(b).replace('"samples": 20', '"samples": 20, "s\\u0061mples": 20')
     result("--report", write("bad.json", bad), status=1)
     result("--report", write("bad.json", dict(b, stacks=[[["unknown"], 20]])), status=1)
+    first, second = elf_capture("vec.Vec$u64.push$127", "a"), elf_capture("vec.Vec$u64.push$145", "b")
+    assert diff(first, second) == compare.compare(first, second, 5)
+    generic, = diff(first, second, "--focus", "$145")["hotspots"]
+    assert generic["self"]["delta_pp"] == 0 and generic["name"] == "vec.Vec$u64.push"
+    first, second = elf_capture("qqf_work", "a"), elf_capture("qqf_work", "b")
+    assert diff(first, second)["hotspots"][0]["name"] == "qqf_work"
     inclusive = events_capture(False)
     text = run("--report", write("events.json", inclusive)).stdout
     assert b"inclusive bytes" in text and b"2   0   0   0   16" in text, text
     updated = copy.deepcopy(inclusive)
     updated["build"]["clang_sha256"] = "b"*64
     assert diff(inclusive, updated) == compare.compare(inclusive, updated, 5)
+    # The two helpers have identical source coordinates and exchange bytes without changing the total.
+    def helpers(x, y):
+        return direct(("qqf_11", "work.<lambda@37:2>", 37, 2, 1, x), ("qqf_22", "work.<lambda@37:2>", 37, 2, 5, y))
+
+    first, second = helpers(64, 16), helpers(16, 64)
+    changes = diff(first, second, "--focus", "qqf_11")
+    assert changes == compare.compare(first, second, 5, "qqf_11")
+    row, = changes["hotspots"]
+    assert row["id"] == "qqf_11" and row["requested_bytes"] == dict(before=64, after=16, delta=-48)
+    assert changes["allocations"]["requested_bytes"]["delta"] == 0
     high = direct(("qqf_1", "parse", 3, 2, 1, 2**64-1))
     low = direct(("qqf_9", "parse", 4, 2, 1, 0), digest="b")
     for first, second in [(high, low), (low, high)]:
         assert diff(first, second) == compare.compare(first, second, 5)
     diff(low, direct(("qqf_9", "parse", 4, 2, 1, 0), machine="aarch64"), status=1)
     # Two functions exchange alloc and realloc. Calls, sizes and global totals stay the same.
-    start = direct(("qqf_1", "cache", 3, 2, 1, 16), ("qqf_2", "parse", 4, 2, 1, 16))
+    start = direct(("qqf_1", "cache", 3, 2, 1, 16), ("qqf_2", "parse", 4, 2, 1, 16),
+                   ("qqf_3", "append", 5, 2, 1, 16))
     end = copy.deepcopy(start)
     for recording, key in [(start, "qqf_1"), (end, "qqf_2")]:
         recording["records"][key].update(alloc_calls=0, realloc_calls=1)
-        recording["allocations"].update(alloc_calls=1, realloc_calls=1)
+        recording["allocations"].update(alloc_calls=2, realloc_calls=1)
     assert diff(start, end) == compare.compare(start, end, 5)
+    assert [r["name"] for r in diff(start, end, "--top", "2")["hotspots"]] == ["cache", "parse"]
     rows = run("--compare", "a.json", "b.json").stdout
     assert b"+0   +1   -1   +0   cache" in rows and b"+0   -1   +1   +0   parse" in rows, rows
+    # Later batches displace the initial leaders, with ties across the cutoff.
+    def batch(sizes):
+        return direct(*[(f"qqf_{i}", f"row{i}", i+1, 1, 1, n) for i, n in enumerate(sizes)])
+
+    start, end = batch([1]*11), batch([3, 1, 1, 4, 8, 9, 1, 11, 12, 12, 12])
+    for top in [1, 2, 5, 2**64-1]:
+        assert diff(start, end, "--top", str(top)) == compare.compare(start, end, top)
+    assert not diff(start, end, "--focus", "absent")["hotspots"]
     high["records"]["qqf_1"]["requested_bytes"] -= 1
     diff(low, high, "--focus", "absent", status=1)
     if sys.platform == "linux" and Path("/dev/full").exists():

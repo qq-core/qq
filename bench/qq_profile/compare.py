@@ -13,21 +13,35 @@ def _delta(before, after):
     return dict(before=before, after=after, delta=after-before)
 
 
-def _source(f):
-    return f.get("file") or "", f["name"]
+def _source(f, same):
+    name = f["name"]
+    # ELF appends the local function number to generic and colliding symbols.
+    # Keep the type arguments and preserve the full symbol within one artifact.
+    if not same and f.get("file") and "image_start" in f and name == f.get("symbol"):
+        stem, _, number = name.rpartition("$")
+        if stem and number.isascii() and number.isdecimal():
+            name = stem
+    return f.get("file") or "", name
 
 
-def _duplicates(frames):
-    names = Counter(_source(f) for f in frames.values() if f.get("file"))
+def _duplicates(frames, same):
+    names = Counter(_source(f, same) for f in frames.values() if f.get("file"))
     return {name for name, occurrences in names.items() if occurrences > 1}
 
 
-def _identities(frames, duplicates, same_binary, focus):
-    # Compiler-generated numeric names and image offsets are local to one build.
+def _identities(profile, duplicates, same_binary, focus, local):
+    counters = profile["method"] in events.ALLOCATION_METHODS
+    frames = profile["records" if counters else "frames"]
+    elf = profile["unit"] == "cpu_samples"
     keys = {}
     for key, frame in frames.items():
-        file, name = _source(frame)
-        if file and (name != frame.get("symbol", key) or not name.startswith("qqf_")):
+        file, name = _source(frame, same_binary)
+        if local is not None and (counters or file):
+            # Several generated helpers can share a source location. Keep the ID for the same binary.
+            symbol = key if counters else frame["symbol"]
+            row = file, name, frame.get("line", 0), frame.get("column", 0), "", symbol
+            keys[key] = local.setdefault(symbol, row)
+        elif file and (elf or name != frame.get("symbol", key) or not name.startswith("qqf_")):
             line = frame.get("line", 0) if (file, name) in duplicates else 0
             col = frame.get("column", 0) if line else 0
             keys[key] = file, name, line, col, ""
@@ -39,8 +53,15 @@ def _identities(frames, duplicates, same_binary, focus):
     return keys, matched
 
 
-def _counts(profile, duplicates, same_binary, focus):
-    keys, matched = _identities(profile["frames"], duplicates, same_binary, focus)
+def _row(key, **fields):
+    file, name, line, column, image = key[:5]
+    if len(key) == 6:
+        fields["id"] = key[5]
+    return dict(name=name, file=file, line=line, column=column, image=image, **fields)
+
+
+def _counts(profile, identities):
+    keys, matched = identities
     own, inclusive = Counter(), Counter()
     for stack, n in profile["stacks"]:
         own[keys[stack[-1]]] += n
@@ -49,32 +70,32 @@ def _counts(profile, duplicates, same_binary, focus):
     return own, inclusive, matched
 
 
-def _requests(before, after, duplicates, same, focus, top):
-    def totals(records):
-        keys, matches = _identities(records, duplicates, same, focus)
+def _requests(before, after, left, right, top):
+    def totals(records, identities):
+        keys, matches = identities
         counts = {field: Counter() for field in build.COUNTERS}
         for key, row in records.items():
             for field in build.COUNTERS:
                 counts[field][keys[key]] += row[field]
         return counts, matches
 
-    a, ma = totals(before["records"])
-    b, mb = totals(after["records"])
+    a, ma = totals(before["records"], left)
+    b, mb = totals(after["records"], right)
 
     def weight(key):
-        return (-abs(b["requested_bytes"][key]-a["requested_bytes"][key]),
-                -abs(b["calls"][key]-a["calls"][key]), key)
+        fields = ("requested_bytes", "calls", "alloc_calls", "realloc_calls")
+        return tuple(-abs(b[k][key]-a[k][key]) for k in fields), key
 
     rows = []
     for key in sorted(ma | mb, key=weight)[:top]:
-        file, name, line, column, image = key
         fields = {field: _delta(a[field][key], b[field][key]) for field in build.COUNTERS}
-        rows.append(dict(name=name, file=file, line=line, column=column, image=image, **fields))
+        rows.append(_row(key, **fields))
     return rows
 
 
 def compare(before, after, top, focus=""):
     warnings = ["One run per capture. Run-to-run variance is unknown."]
+    possible = []
     for side, p in (("before", before), ("after", after)):
         if p["method"] in events.ALLOCATION_METHODS:
             events.validate(p)
@@ -82,7 +103,9 @@ def compare(before, after, top, focus=""):
         else:
             build.validate(p)
             # Validate every weight and native site before matching identities.
-            summary = report.rank(p, 1)
+            summary = report.rank(p, 1, focus)
+            if focus:
+                possible.append(summary["possible_shared_samples"])
         warnings.extend(f"{side} {s}" for s in summary["warnings"])
     for key in ("method", "unit", "machine", "interval_ms", "requested_seconds", "instrument"):
         if before.get(key) != after.get(key):
@@ -109,18 +132,23 @@ def compare(before, after, top, focus=""):
     elif "allocations" in before or "allocations" in after:
         raise ValueError("different allocation instrumentation, use matching profile settings")
     table = "records" if diagnostic else "frames"
-    duplicates = _duplicates(before[table]) | _duplicates(after[table])
     same = before["build"]["artifact_sha256"] == after["build"]["artifact_sha256"]
+    local = {} if same and before["unit"] != "cpu_samples" else None
+    duplicates = set() if local is not None else _duplicates(before[table], same) | _duplicates(after[table], same)
+    left = _identities(before, duplicates, same, focus, local)
+    right = _identities(after, duplicates, same, focus, local)
     result = dict(schema="qq.profile.compare.v1", method=before["method"], unit=before["unit"],
                   samples=None, stdout_equal=output, run=run, allocations=allocations,
                   before=before["build"], after=after["build"], stdout_sha256=a["stdout_sha256"],
                   variance=None, warnings=warnings)
     if diagnostic:
-        result["hotspots"] = _requests(before, after, duplicates, same, focus, top)
+        result["hotspots"] = _requests(before, after, left, right, top)
         return result
+    if focus:
+        result["possible_shared_samples"] = _delta(*possible)
     na, nb = before["samples"], after["samples"]
-    sa, ia, ma = _counts(before, duplicates, same, focus)
-    sb, ib, mb = _counts(after, duplicates, same, focus)
+    sa, ia, ma = _counts(before, left)
+    sb, ib, mb = _counts(after, right)
 
     def weight(k):
         # Use the common denominator for sorting, even if displayed changes round to zero.
@@ -131,9 +159,7 @@ def compare(before, after, top, focus=""):
 
     rows = []
     for k in sorted((ia.keys() | ib.keys()) & (ma | mb), key=weight)[:top]:
-        file, name, line, column, image = k
-        rows.append(dict(name=name, file=file, line=line, column=column, image=image,
-                         self=change(sa[k], sb[k]), inclusive=change(ia[k], ib[k])))
+        rows.append(_row(k, self=change(sa[k], sb[k]), inclusive=change(ia[k], ib[k])))
     result.update(samples=_delta(na, nb), hotspots=rows)
     return result
 
@@ -142,15 +168,20 @@ def display(result):
     samples = result["samples"]
     suffix = f'   {samples["before"]} → {samples["after"]} samples' if samples else ""
     print(f'{result["method"]}   after minus before{suffix}')
-    for k, v in {**result["run"], **(result["allocations"] or {})}.items():
+    metrics = {**result["run"], **(result["allocations"] or {})}
+    shared = result.get("possible_shared_samples")
+    if shared and (shared["before"] or shared["after"]):
+        metrics["possible_shared_samples"] = shared
+    for k, v in metrics.items():
         print(f'{k:<20} {v["before"]} → {v["after"]}   {v["delta"]:+}')
     print("   self pp    incl pp   function" if samples else
           "       calls       alloc   realloc     delta bytes   function")
     for row in result["hotspots"]:
+        tag = f' [{row["id"]}]' if "id" in row else ""
         if samples:
-            print(f'{row["self"]["delta_pp"]:+10.3f} {row["inclusive"]["delta_pp"]:+10.3f}   {report.label(row)}')
+            print(f'{row["self"]["delta_pp"]:+10.3f} {row["inclusive"]["delta_pp"]:+10.3f}   {report.label(row)}{tag}')
         else:
             print(f'{row["calls"]["delta"]:+12} {row["alloc_calls"]["delta"]:+11} {row["realloc_calls"]["delta"]:+9} '
-                  f'{row["requested_bytes"]["delta"]:+15}   {report.label(row)}')
+                  f'{row["requested_bytes"]["delta"]:+15}   {report.label(row)}{tag}')
     for message in result["warnings"]:
         print(f"Warning   {message}")

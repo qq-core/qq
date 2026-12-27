@@ -70,6 +70,15 @@ _select(p const *Profile,focus str) _Summary uses alloc:
   s.sites.push(_Rank{p.frames[loc.frame].id i n loc.pc})
  s
 
+// Only captures with aliases need a second pass for a focused comparison.
+pkg possible_samples(p const *Profile,focus str) uint uses alloc:
+ if focus==""||p.aliases.len==0: return 0
+ use s=_select(p,focus)
+ s.possible
+
+pkg shared_warning(b *Buf,n uint) uses alloc:
+ b.push(f"{n} additional samples may match shared code. Attribution is ambiguous.")
+
 _path_cmp(p const *Profile,a,b Path) int:
  n=a.len
  n min=b.len
@@ -286,7 +295,7 @@ _warnings(p const *Profile,s const *_Summary,b *Buf,as_json bool) uses alloc:
   first=false
  if s.possible>0:
   msg.clear()
-  msg.push(f"{s.possible} additional samples may match shared code. Attribution is ambiguous.")
+  shared_warning(&msg,s.possible)
   _warning(b,msg.as_str(),first,as_json)
  if as_json: b.push_byte(']')
 

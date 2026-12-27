@@ -2,13 +2,12 @@
 import prof_data: Profile,Frame
 import prof_events: Counts
 
-struct _Key: file,name str,line,column uint,image str
+struct _Key: file,name str,line,column uint,image,id str
 struct _Value: own,inclusive,seen uint,events Counts
 struct _Change: hi,lo uint,negative bool
 struct _Row:
  key _Key
  values _Value[2]
- own,inclusive _Change
  matched bool
 
 // Both shares have the same denominator after scaling. Subtract as two
@@ -27,34 +26,51 @@ _Change.pp(na,nb uint) f64:
 
 _order(a,b uint) int: if a<b: -1 elif a>b: 1 else: 0
 
-_cmp(a,b const *_Row) int:
- if a.own.hi!=b.own.hi: return _order(b.own.hi,a.own.hi)
- if a.own.lo!=b.own.lo: return _order(b.own.lo,a.own.lo)
- if a.inclusive.hi!=b.inclusive.hi: return _order(b.inclusive.hi,a.inclusive.hi)
- if a.inclusive.lo!=b.inclusive.lo: return _order(b.inclusive.lo,a.inclusive.lo)
- if a.key.file!=b.key.file: return str.cmp(a.key.file,b.key.file)
- if a.key.name!=b.key.name: return str.cmp(a.key.name,b.key.name)
- if a.key.line!=b.key.line: return _order(a.key.line,b.key.line)
- if a.key.column!=b.key.column: return _order(a.key.column,b.key.column)
- str.cmp(a.key.image,b.key.image)
+_distance(a,b uint) uint: if a<b: b-a else: a-b
+
+// Sort indices and weights. Leave labels and counters in place.
+struct _Rank: row uint,weight uint[4]
+
+_cmp(a,b const *_Rank,rows const []_Row) int:
+ for i..4:
+  if a.weight[i]!=b.weight[i]: return _order(b.weight[i],a.weight[i])
+ x=rows[a.row].key
+ y=rows[b.row].key
+ if x.file!=y.file: return str.cmp(x.file,y.file)
+ if x.name!=y.name: return str.cmp(x.name,y.name)
+ if x.line!=y.line: return _order(x.line,y.line)
+ if x.column!=y.column: return _order(x.column,y.column)
+ if x.image!=y.image: return str.cmp(x.image,y.image)
+ str.cmp(x.id,y.id)
 
 _source(b *Buf,file,name str) uses alloc:
  b.clear()
  b.push(f"{file.len}:{file}{name.len}:{name}")
 
-_duplicates(sp *pool.Pool,p const *Profile,dup *map.StrMap) uses alloc:
+// elf64.collect_fn_syms appends a build-local function number. Keep type
+// arguments, and keep the complete symbol when comparing the same binary.
+_name(f Frame,same bool) str:
+ if same||f.start==0||f.name!=f.symbol: return f.name
+ pos=str.last_index_of_byte(f.name,'$') else return f.name
+ if pos==0||pos+1==f.name.len: return f.name
+ for c in f.name[pos+1..]: if c<'0'||c>'9': return f.name
+ f.name[..pos]
+
+_duplicates(sp *pool.Pool,p const *Profile,dup *map.StrMap,same bool) uses alloc:
  use local=map.str_new()
  use b=str.buf_new()
  for f in p.frames:
   if f.file=="": continue
-  _source(&b,f.file,f.name)
+  _source(&b,f.file,_name(f,same))
   if local.has(b.as_str()): dup.set(sp.dup(b.as_str()),1)
   else: local.set(sp.dup(b.as_str()),1)
 
-_key(f Frame,dup const *map.StrMap,same bool,b *Buf) _Key uses alloc:
- if f.file!=""&&(f.name!=f.symbol||!str.starts_with(f.name,"qqf_")):
-  _source(b,f.file,f.name)
-  k=_Key{file=f.file name=f.name}
+_key(f Frame,dup const *map.StrMap,same,elf bool,b *Buf) _Key uses alloc:
+ // Direct symbols can themselves be named qqf_*. In C11 the same prefix can be a generated id.
+ if f.file!=""&&(elf||f.name!=f.symbol||!str.starts_with(f.name,"qqf_")):
+  name=_name(f,same)
+  _source(b,f.file,name)
+  k=_Key{file=f.file =name}
   if dup.has(b.as_str()) {k.line=f.line;k.column=f.column}
   return k
  // An offset or a compiler-generated number identifies only one artifact.
@@ -66,20 +82,32 @@ _merge(sp *pool.Pool,left,right const *Profile,first,second const []Counts,focus
  use dup=map.str_new()
  use keys=map.str_new()
  rows=vec.new<_Row>()
- _duplicates(sp,left,&dup)
- _duplicates(sp,right,&dup)
  same=_equal(left.build,right.build,"artifact_sha256")
+ local=same&&left.unit!="cpu_samples"
+ if !local:
+  _duplicates(sp,left,&dup,same)
+  _duplicates(sp,right,&dup,same)
  for side,p in [left,right]:
   events=if side==0: first else: second
   use ids=vec.with_cap<uint>(p.frames.len)
   use b=str.buf_new()
   for i,f in p.frames:
-   key=_key(f,&dup,same,&b)
-   _source(&b,key.file,key.name)
-   b.push(f":{key.line}:{key.column}:{key.image}")
-   j=keys.get(b.as_str())??rows.len
+   // A source location may describe several helpers. Counter IDs and C11 symbols identify them in one binary.
+   id=""
+   if local:
+    if events.len!=0: id=f.id
+    elif f.file!="": id=f.symbol
+   key=_Key{}
+   token=id
+   if id!="": key=_Key{file=f.file name=f.name line=f.line column=f.column =id}
+   else:
+    key=_key(f,&dup,same,p.unit=="cpu_samples",&b)
+    _source(&b,key.file,key.name)
+    b.push(f":{key.line}:{key.column}:{key.image}")
+    token=b.as_str()
+   j=keys.get(token)??rows.len
    if j==rows.len:
-    keys.set(sp.dup(b.as_str()),j)
+    keys.set(if id!="": id else: sp.dup(token),j)
     rows.push(_Row{=key})
    ids.push(j)
    if focus==""||str.contains(f.label,focus)||str.contains(f.id,focus): rows[j].matched=true
@@ -128,6 +156,8 @@ _event_deltas(out *Buf,a,b Counts,as_json bool,comma bool) uses alloc:
 _row(out *Buf,r const *_Row,na,nb uint,as_json bool) uses alloc:
  k=r.key
  a=r.values[0];b=r.values[1]
+ own=_change(a.own,b.own,na,nb)
+ inclusive=_change(a.inclusive,b.inclusive,na,nb)
  if as_json:
   out.push_byte('{')
   json.push_kv_str(out,true,"name",k.name)
@@ -135,10 +165,11 @@ _row(out *Buf,r const *_Row,na,nb uint,as_json bool) uses alloc:
   json.push_kv_u64(out,false,"line",k.line)
   json.push_kv_u64(out,false,"column",k.column)
   json.push_kv_str(out,false,"image",k.image)
+  if k.id!="": json.push_kv_str(out,false,"id",k.id)
   if na==0: _event_deltas(out,a.events,b.events,true,true)
   else:
-   _share(out,"self",a.own,b.own,r.own,na,nb)
-   _share(out,"inclusive",a.inclusive,b.inclusive,r.inclusive,na,nb)
+   _share(out,"self",a.own,b.own,own,na,nb)
+   _share(out,"inclusive",a.inclusive,b.inclusive,inclusive,na,nb)
   out.push_byte('}')
  else:
   if na==0:
@@ -146,14 +177,15 @@ _row(out *Buf,r const *_Row,na,nb uint,as_json bool) uses alloc:
     if i!=0: out.push("   ")
     _signed(out,a.events.get(i),b.events.get(i),true)
   else:
-   out.push_fixed(r.own.pp(na,nb),3)
+   out.push_fixed(own.pp(na,nb),3)
    out.push("   ")
-   out.push_fixed(r.inclusive.pp(na,nb),3)
+   out.push_fixed(inclusive.pp(na,nb),3)
   out.push("   ")
   if !(k.image in "","?","qq-profiled"):
    pool.push_term_esc(out,k.image)
    out.push_byte('!')
   pool.push_term_esc(out,k.name)
+  if k.id!="": out.push(f" [{k.id}]")
   if k.file!="":
    out.push(" (")
    pool.push_term_esc(out,k.file)
@@ -162,28 +194,44 @@ _row(out *Buf,r const *_Row,na,nb uint,as_json bool) uses alloc:
    out.push_byte(')')
   out.push_byte('\n')
 
-_hotspots(out *Buf,rows *Vec<_Row>,na,nb,top uint,as_json bool) uses alloc:
- for i..rows.len:
-  r=&rows[i]
-  a=r.values[0];b=r.values[1]
-  if na==0:
-   r.own=_change(a.events.requested,b.events.requested,1,1)
-   r.inclusive=_change(a.events.calls,b.events.calls,1,1)
-  else:
-   r.own=_change(a.own,b.own,na,nb)
-   r.inclusive=_change(a.inclusive,b.inclusive,na,nb)
-   if a.inclusive==0&&b.inclusive==0: r.matched=false
- rows.sort_by(|a,b|_cmp(a,b))
+_hotspots(out *Buf,rows const []_Row,na,nb,top uint,as_json bool) uses alloc:
+ limit=rows.len
+ limit min=top
+ cap=2*limit
+ cap min=rows.len
+ use order=vec.with_cap<_Rank>(cap)
+ i=0
+ batch=limit
+ while i<rows.len&&batch!=0:
+  while i<rows.len&&order.len<batch:
+   k=_Rank{row=i}
+   r=&rows[i]
+   i++
+   if !r.matched: continue
+   a=r.values[0];b=r.values[1]
+   if na==0:
+    // Request counts can change even when bytes and calls stay fixed.
+    for j,field in [3,0,1,2]:
+     k.weight[j]=_distance(a.events.get(field),b.events.get(field))
+   else:
+    if a.inclusive==0&&b.inclusive==0: continue
+    x=_change(a.own,b.own,na,nb)
+    y=_change(a.inclusive,b.inclusive,na,nb)
+    k.weight[0]=x.hi;k.weight[1]=x.lo
+    k.weight[2]=y.hi;k.weight[3]=y.lo
+   // The first limit entries are sorted. Keep that cutoff until the next
+   // batch is full. A candidate below it cannot reach the final result.
+   if order.len>=limit&&_cmp(&k,&order[limit-1],rows)>=0: continue
+   order.push(k)
+  order.sort_by(|a,b|_cmp(a,b,rows))
+  if order.len>limit: order.truncate(limit)
+  batch=cap
  if as_json: out.push(",\"hotspots\":[")
  elif na==0: out.push("calls   alloc   realloc   requested bytes   function\n")
  else: out.push("self pp   inclusive pp   function\n")
- n=0
- for i..rows.len:
-  if !rows[i].matched: continue
-  if n==top: break
+ for n,k in order:
   if n>0&&as_json: out.push_byte(',')
-  _row(out,&rows[i],na,nb,as_json)
-  n++
+  _row(out,&rows[k.row],na,nb,as_json)
  if as_json: out.push_byte(']')
 
 _warn(out *Buf,text str,as_json bool) uses alloc:
@@ -195,7 +243,7 @@ _warn(out *Buf,text str,as_json bool) uses alloc:
   pool.push_term_esc(out,text)
   out.push_byte('\n')
 
-_notes(out *Buf,p const *Profile,side str,as_json bool) uses alloc:
+_notes(out *Buf,p const *Profile,side str,possible uint,as_json bool) uses alloc:
  use b=str.buf_new()
  it=json.arr_iter(p.warnings)
  while it.next() as raw:
@@ -208,6 +256,11 @@ _notes(out *Buf,p const *Profile,side str,as_json bool) uses alloc:
   b.clear()
   b.push(side)
   b.push(msg)
+  _warn(out,b.as_str(),as_json)
+ if possible!=0:
+  b.clear()
+  b.push(side)
+  prof_report.shared_warning(&b,possible)
   _warn(out,b.as_str(),as_json)
 
 _get(raw,key str) uint:
@@ -231,6 +284,8 @@ pkg render(p,q const *Profile,first,second const []Counts,top uint,focus str,as_
   return "program output differs. Compare runs with identical stdout"
  use sp=pool.pool_new()
  use rows=_merge(&sp,p,q,first,second,focus) !_: return "counter overflow"
+ a_shared=prof_report.possible_samples(p,focus)
+ b_shared=prof_report.possible_samples(q,focus)
  if as_json:
   out.push("{\"schema\":\"qq.profile.compare.v1\",\"variance\":null,\"stdout_equal\":true")
   json.push_kv_str(out,false,"method",p.method)
@@ -239,10 +294,12 @@ pkg render(p,q const *Profile,first,second const []Counts,top uint,focus str,as_
   out.push(json.obj_get(p.run,"stdout_sha256")??"null")
   if p.samples==0: out.push(",\"samples\":null")
   else: _delta(out,"samples",p.samples,q.samples,true)
+  if p.samples!=0&&focus!="": _delta(out,"possible_shared_samples",a_shared,b_shared,true)
   out.push(",\"run\":{")
  else:
   out.push(f"{p.method}   after minus before\n")
   if p.samples!=0: _delta(out,"samples",p.samples,q.samples,false)
+  if a_shared!=0||b_shared!=0: _delta(out,"possible_shared_samples",a_shared,b_shared,false)
  for i,key in ["elapsed_ns","user_ns","system_ns","max_rss_bytes","cpu_ns"]:
   _delta(out,key,_metric(p.run,key),_metric(q.run,key),as_json,i!=0)
  if as_json: out.push("},\"allocations\":")
@@ -253,14 +310,14 @@ pkg render(p,q const *Profile,first,second const []Counts,top uint,focus str,as_
   _event_deltas(out,a,b,as_json,false)
   if as_json: out.push_byte('}')
  elif as_json: out.push("null")
- _hotspots(out,&rows,p.samples,q.samples,top,as_json)
+ _hotspots(out,rows[..],p.samples,q.samples,top,as_json)
  warning="One run per capture. Run-to-run variance is unknown."
  if as_json:
   out.push(",\"warnings\":[")
   json.push_str(out,warning)
  else: _warn(out,warning,false)
- _notes(out,p,"before ",as_json)
- _notes(out,q,"after ",as_json)
+ _notes(out,p,"before ",a_shared,as_json)
+ _notes(out,q,"after ",b_shared,as_json)
  if p.samples!=0&&(p.samples<100||q.samples<100):
   _warn(out,"Few samples. Small differences can change with one observation.",as_json)
  if !_equal(p.build,q.build,"source_sha256"): _warn(out,"Different build source_sha256.",as_json)
