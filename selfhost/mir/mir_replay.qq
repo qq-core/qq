@@ -288,6 +288,13 @@ pkg replay(m const *Mir,v Inst,rs const []Range,first uint=0) bool:
  if v.op in BO_DIV,BO_REM: return rs[v.y-first].lo!=0
  (v.op in BO_ADD,BO_SUB,BO_MUL)&&_no_wrap(v.op,rs[v.x-first],rs[v.y-first])
 
+// Extend only to the instruction preceding the current check. The
+// caller clears this table before changing blocks.
+pkg fill_prefix(m const *Mir,rs *Vec<Range>,first,id uint) uses alloc:
+ limit=id-first
+ if rs.cap<limit: rs.reserve(limit-rs.len)
+ while rs.len<limit: advance(rs,m.code[first+rs.len],first)
+
 // A local witness reads only validated instructions from its block.
 // Incoming claims and ownership still have to pass their separate checks.
 pkg verify(m const *Mir) ?VerifiedMir uses alloc:
@@ -304,12 +311,7 @@ pkg verify(m const *Mir) ?VerifiedMir uses alloc:
    if (id<entry&&v.ty==PENDING)||!_inst(m,b,id): return none
    if linear(v.ty): has_owners=true
    if v.op==PARAM||v.proof==CHECKED: continue
-   if v.proof==RANGE:
-    // Only the current block's validated prefix needs intervals.
-    // Incoming claims and guard witnesses still use absolute IDs.
-    limit=id-b.first
-    if rs.cap<limit: rs.reserve(limit-rs.len)
-    while rs.len<limit: advance(&rs,m.code[b.first+rs.len],b.first)
+   if v.proof==RANGE: fill_prefix(m,&rs,b.first,id)
    if !replay(m,v,rs[..],b.first): return none
   t=b.term
   if t.kind==RET:

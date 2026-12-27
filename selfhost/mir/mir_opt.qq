@@ -1,7 +1,7 @@
 /// Local value numbering, sparse liveness through edge arguments and
 /// check elimination. Both inputs and outputs pass the same verifier.
 import mir_alloc; import mir_forward; import mir_constants; import ast.*; import mir_ir.*; import mir_replay.*; import std/vec; import std/map
-import mir_entry
+import mir_entry;import mir_bce
 
 _same(a,b Inst) bool: a.op==b.op && a.ty==b.ty && a.x==b.x && a.y==b.y
 
@@ -51,7 +51,7 @@ _mark(work *Vec<uint>,live *Vec<bool>,id uint) uses alloc:
 _live(m const *Mir,keep_entry bool) Vec<bool> uses alloc:
  live=vec.zeros<bool>(m.code.len)
  use work=vec.new<uint>()
- use head=vec.zeros<uint>(m.code.len)
+ use head=vec.zeros<uint>(if m.args.len==0: 0 else: m.code.len)
  use prev=vec.zeros<uint>(m.args.len)
  if keep_entry:
   for i..m.blocks[0].params: live[i]=true
@@ -67,6 +67,7 @@ _live(m const *Mir,keep_entry bool) Vec<bool> uses alloc:
  while id=work.pop():
   v=m.code[id]
   if v.op==PARAM:
+   if head.len==0: continue
    p=head[id]
    while p!=0 { _mark(&work,&live,m.args[p-1]); p=prev[p-1] }
   else:
@@ -76,7 +77,8 @@ _live(m const *Mir,keep_entry bool) Vec<bool> uses alloc:
  live
 
 _rewrite(src const *Mir,live const []bool,paths *mir_forward.Paths) Mir uses alloc:
- dst=Mir{result=src.result}
+ dst=Mir{result=src.result code=vec.with_cap<Inst>(src.code.len)
+  blocks=vec.with_cap<Block>(src.blocks.len) args=vec.with_cap<uint>(src.args.len)}
  use ids=vec.zeros<uint>(src.code.len)
  use table=map.u64_new_fast()
  use flow=if live.len==0: mir_constants.solve(src) else: mir_constants.Flow{}
@@ -205,24 +207,31 @@ _facts(m *Mir,kind uint) uses alloc:
   d.revoke(id)
 
 _prove(m *Mir) uses alloc:
- indices=false; divisors=false
- for v in m.code:
-  if v.op==INDEX: indices=true
-  if v.op in BO_DIV,BO_REM: divisors=true
- // Strict comparisons can use a transported length only after its
- // dependencies have settled, including every incoming back edge.
- if indices { _facts(m,LE_LEN); _facts(m,LT_LEN) }
- if divisors: _facts(m,NONZERO)
- use rs=vec.with_cap<Range>(m.code.len)
- for id..m.code.len:
-  v=m.code[id]
-  if can_trap(v.op) || (v.op in BO_ADD,BO_SUB,BO_MUL):
-   v.proof=RANGE
-   if !replay(m,v,rs[..]):
+ if m.args.len!=0:
+  indices=false;divisors=false
+  for v in m.code:
+   if v.op==INDEX: indices=true
+   if v.op in BO_DIV,BO_REM: divisors=true
+  // A transported length must settle before strict comparisons use it.
+  if indices {_facts(m,LE_LEN);_facts(m,LT_LEN)}
+  if divisors: _facts(m,NONZERO)
+ use rs=vec.new<Range>()
+ for bi..m.blocks.len:
+  b=m.blocks[bi]
+  if rs.len!=0: rs.clear()
+  for id in b.first+b.params..b.end:
+   v=m.code[id]
+   if v.op==INDEX:
     v.proof=GUARD
-    if !replay(m,v,rs[..]): v.proof=CHECKED
-   m.code[id].proof=v.proof
-  advance(&rs,v)
+   elif v.op in BO_ADD,BO_SUB,BO_MUL,BO_DIV,BO_REM:
+    // A check needs only preceding instructions in the same block.
+    fill_prefix(m,&rs,b.first,id)
+    v.proof=RANGE
+   else: continue
+   if replay(m,v,rs[..],b.first): m.code[id].proof=v.proof
+   elif v.op in BO_DIV,BO_REM:
+    v.proof=GUARD
+    if replay(m,v,rs[..],b.first): m.code[id].proof=GUARD
 
 // The map is in entry order. Keep the source slot and byte offset intact.
 _compact_entry(args *Vec<mir_entry.Argument>,live const []bool):
@@ -231,11 +240,20 @@ _compact_entry(args *Vec<mir_entry.Argument>,live const []bool):
   if live[i] { args[n]=args[i]; n++ }
  args.truncate(n)
 
-_compact(m const *Mir,entry ?*Vec<mir_entry.Argument>) Mir uses alloc:
- use needed=_live(m,entry==none)
+// Numbering has already merged equal branch arms. If every value
+// survives, only an empty forward jump could change the block map.
+_rewrite_needed(m const *Mir,live const []bool) bool:
+ for v in live: if !v: return true
+ for i,b in m.blocks:
+  if i!=0&&b.term.kind==JUMP&&b.term.yes.target>i&&b.end==b.first+b.params: return true
+ false
+
+_compact(m Mir,entry ?*Vec<mir_entry.Argument>) Mir uses alloc:
+ use needed=_live(&m,entry==none)
+ if !_rewrite_needed(&m,needed[..]): return m
  if args=entry: _compact_entry(args,needed[..])
- use paths=mir_forward.paths(m,needed[..])
- out=_rewrite(m,needed[..],&paths)
+ use paths=mir_forward.paths(&m,needed[..])
+ out=_rewrite(&m,needed[..],&paths)
  if !paths.collapsed: return out
  // A redundant comparison may disappear. Its operands still have their
  // own effect and trap obligations, even when both arms agree.
@@ -244,28 +262,78 @@ _compact(m const *Mir,entry ?*Vec<mir_entry.Argument>) Mir uses alloc:
  use again=mir_forward.paths(&out,live[..])
  _rewrite(&out,live[..],&again)
 
+_fold(m const *Mir,entry ?*Vec<mir_entry.Argument>) Mir uses alloc:
+ use empty=vec.new<bool>()
+ use paths=mir_forward.Paths{}
+ out=_compact(_rewrite(m,empty[..],&paths),entry)
+ _prove(&out)
+ out
+
 _propose(m const *Mir,entry ?*Vec<mir_entry.Argument>=none) ?Mir uses alloc:
  input=verify(m) else return none
  if args=entry:
   if args.len!=input.body.blocks[0].params: return none
   for i..args.len:
    if !(input.body.code[i].ty in NUM,BIT,TEXT): return none
- use empty=vec.new<bool>()
- use paths=mir_forward.Paths{}
- use folded=_rewrite(input.body,empty[..],&paths)
- out=_compact(&folded,entry)
- _prove(&out)
- out
+ _fold(input.body,entry)
 
 optimize(m const *Mir) ?Mir uses alloc:
  out=_propose(m) else return none
  if checked=verify(&out): return out
  none
 
+_work(m const *Mir) (uint,uint,uint):
+ steps=0;checks=0;branches=0
+ for b in m.blocks:
+  steps+=b.end-b.first-b.params
+  if b.term.kind==BRANCH: branches++
+  for id in b.first+b.params..b.end:
+   v=m.code[id]
+   if can_trap(v.op)&&v.proof==CHECKED: checks++
+ (steps,checks,branches)
+
+_improves(m,n const *Mir) bool:
+ a,b,c=_work(m);x,y,z=_work(n)
+ x<=a&&y<=b&&z<=c&&(x<a||y<b||z<c)
+
+// Count abstract plan accesses before target-specific instruction fusion.
+_stack_traffic(m const *Mir,p const *mir_alloc.Plan) uint:
+ if p.slots==0: return 0
+ n=0;r=p.regs
+ for id..m.blocks[0].params: n+=(p.steps[id].dst>=r) as uint
+ for id,v in m.code:
+  if v.op==PARAM: continue
+  s=p.steps[id];a=arity(v.op)
+  n+=(s.dst>=r) as uint+(s.save!=ABSENT) as uint
+  if a>0&&s.x>=r: n++
+  if a>1&&s.y>=r&&s.y!=s.x: n++
+ for i,b in m.blocks:
+  if b.term.kind!=JUMP&&p.tails[i].value>=r: n++
+ // The edge cycle temporary follows the stack slots.
+ end=r+p.slots
+ for mv in p.moves: n+=(r<=mv.src<end) as uint+(r<=mv.dst<end) as uint
+ n
+
+_advance_bce(m const *Mir,p const *mir_alloc.Plan,regs uint,
+ entry ?*Vec<mir_entry.Argument>) ?(Mir,mir_alloc.Plan) uses alloc:
+ proposed=mir_bce.transform(m) else return none
+ use names=vec.new<mir_entry.Argument>()
+ alternate ?*Vec<mir_entry.Argument>=none
+ if args=entry {names.extend_slice(args[..]);alternate=&names}
+ candidate=_fold(&proposed,alternate)
+ if candidate.blocks.len>m.blocks.len||!_improves(m,&candidate): return none
+ q=mir_alloc.allocate(&candidate,regs) else return none
+ if q.slots>p.slots||q.regs>p.regs||q.moves.len>p.moves.len: return none
+ if q.slots!=0&&_stack_traffic(&candidate,&q)>_stack_traffic(m,p): return none
+ // Publish the source entry map with the selected body and plan.
+ if args=entry {args.clear();args.extend_slice(names[..])}
+ (candidate,q)
+
 _allocate(m const *Mir,regs uint,entry ?*Vec<mir_entry.Argument>) ?(Mir,mir_alloc.Plan) uses alloc:
  out=_propose(m,entry) else return none
- // The allocator replays the optimized body before scanning it.
+ // Allocation replays the baseline before the BCE pass can use its claims.
  p=mir_alloc.allocate(&out,regs) else return none
+ if better=_advance_bce(&out,&p,regs,entry): return better
  (out,p)
 
 pkg optimize_and_allocate(m const *Mir,regs uint) ?(Mir,mir_alloc.Plan) uses alloc:

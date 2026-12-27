@@ -1,5 +1,6 @@
 import ast.*;import mir_ir.*;import mir_replay;import mir_bce;import mir_opt;import mir_source
 import mir_alloc;import mir_locations;import mir_run.*;import std/vec
+import lex;import tys;import prs;import chk;import mir_entry;import mir_lower;import mir_diagnostics
 
 _lower(src str) Mir uses alloc mem io:
  fs=mir_source.parse(src) else {assert(false);return Mir{}}
@@ -216,3 +217,52 @@ test "first failure and volatile and cleanup order survive a folded result":
  _check(&m,&o,[17,6,1,2,0],0,DIV_ZERO)
  m.code[q].proof=RANGE
  assert(mir_bce.optimize(&m)==none)
+
+test "allocated bounds elimination keeps typed slots and the first division trap":
+ src=r"struct Input: unused uint, k uint, d uint
+f(fallback uint,s str,i uint,a Input) uint:
+ if i>=s.len: return 13
+ q=a.k/a.d
+ value=s[i+((q&2)>>3)] as uint
+ if value>255: return fallback
+ value
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="bounds.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"bounds",0,tokens)
+ sm=tys.sema_new(&ctx)
+ chk.check_into(&sm,false,false,false,0)
+ assert(sm.ctx.errs==0&&sm.fns.len==1)
+ m,args=mir_lower.lower_entry(&sm,0,locations=true) else {assert(false);return}
+ for width in [0,1,4,8]:
+  o,p,kept=mir_opt.optimize_entry_and_allocate(&m,width,vec.from(args[..])) else {assert(false);return}
+  assert(kept.len==4)
+  for i,arg in kept:
+   assert(arg.slot==[1,2,3,3][i]&&arg.off==[NO,NO,8,16][i])
+  idx=_find(&o,INDEX);div=_find(&o,BO_DIV)
+  assert(o.code[idx].proof==GUARD&&o.code[div].proof==CHECKED)
+  assert(mir_diagnostics.trap_location(&sm,&o,idx)==none)
+  file,line=mir_diagnostics.trap_location(&sm,&o,div) else {assert(false);return}
+  assert(file==0&&line==4)
+  assert(run(&o,&p,[1,2,~0,1],["","abc"],64).value==99)
+  assert(run(&o,&p,[0,0,0,0],["","abc"],64).value==13)
+  assert(run(&o,&p,[1,1,1,0],["","abc"],64).status==DIV_ZERO)
+
+test "an equal cost fold leaves the original field map and checked read intact":
+ use m=Mir{result=BIT}
+ _=m.start()
+ x=m.param(NUM);s=m.param(TEXT);z=m.lit(0)
+ _=m.add(Inst{op=INDEX ty=NUM x=s y=z})
+ result=m.add(Inst{op=BO_GE ty=BIT x=x y=z})
+ m.blocks[0].term=Exit{kind=RET value=result}
+ use folded=_bce(&m)
+ assert(folded.code[result].op==LIT)
+ args=vec.new<mir_entry.Argument>()
+ args.push(mir_entry.Argument{slot=1 off=8})
+ args.push(mir_entry.Argument{slot=2 off=NO})
+ o,p,kept=mir_opt.optimize_entry_and_allocate(&m,0,args) else {assert(false);return}
+ assert(kept.len==2&&kept[0].slot==1&&kept[0].off==8&&kept[1].slot==2&&kept[1].off==NO)
+ assert(o.code[o.blocks[0].term.value].op==BO_GE)
+ assert(run(&o,&p,[42,0],["a"],32).value==1)
+ assert(run(&o,&p,[42,0],[""],32).status==BOUNDS)
