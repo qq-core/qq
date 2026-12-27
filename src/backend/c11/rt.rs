@@ -285,9 +285,10 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         (u.has(MutexFree), "static void qq_mfree(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t o=qq_mu_ld(p);if(o?o!=qq_tid():pthread_mutex_trylock(&p->m)!=0)return;unsigned busy=p->sleepers;if(qq_mu_release(p)&&!busy&&pthread_mutex_destroy(&p->m)==0)free(p);}\n"),
         (u.has(MutexLock), "static inline void qq_mlock(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;if(!pthread_mutex_lock(&p->m))qq_mu_st(p,qq_tid());}\n"),
         (u.has(MutexUnlock), "static inline void qq_munlock(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;if(qq_mu_ld(p)==qq_tid())qq_mu_release(p);}\n"),
-        (u.has(CondNew), "static uint64_t qq_cnew(void) { pthread_cond_t *c = (pthread_cond_t*)malloc(sizeof(*c)); int ok; if (QQ_UNLIKELY(!c)) qq_trap(0x12);\n#if defined(__APPLE__)\nok=pthread_cond_init(c,NULL);\n#else\npthread_condattr_t a;ok=pthread_condattr_init(&a);if(!ok){ok=pthread_condattr_setclock(&a,CLOCK_MONOTONIC);if(!ok)ok=pthread_cond_init(c,&a);pthread_condattr_destroy(&a);}\n#endif\nif (QQ_UNLIKELY(ok)) { free(c); qq_trap(0x12); } return (uint64_t)(uintptr_t)c; }\n"),
+        (u.has(CondNew), "#define QQ_COND_NEW 1\n"),
+        (u.has(CondWaitTimeout), "#define QQ_COND_WAIT_TIMEOUT 1\n"),
+        (u.any(&[CondNew, CondWaitTimeout]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_cond.qq"))),
         (u.has(CondFree), "static void qq_cfree(uint64_t c) { if (!c) return; pthread_cond_t *p = (pthread_cond_t*)(uintptr_t)c; if (!pthread_cond_destroy(p)) free(p); }\n"),
-        (u.has(CondWaitTimeout), "static inline uint64_t qq_cwait_timeout(uint64_t c,uint64_t m,uint64_t ms){if(!c||!m)return 0;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return 0;struct timespec ts;uint64_t add_s=ms/1000ULL;uint64_t add_ns=(ms%1000ULL)*1000000ULL;int rc;\n#if defined(__APPLE__)\nif(add_s>0x7fffffffULL){ts.tv_sec=(time_t)0x7fffffff;ts.tv_nsec=999999999L;}else{ts.tv_sec=(time_t)add_s;ts.tv_nsec=(long)add_ns;}\np->sleepers++;qq_mu_st(p,0);rc=pthread_cond_timedwait_relative_np((pthread_cond_t*)(uintptr_t)c,&p->m,&ts);\n#else\nuint64_t max_sec=sizeof(time_t)>=8?0x7fffffffffffffffULL:0x7fffffffULL;if(clock_gettime(CLOCK_MONOTONIC,&ts)!=0)qq_trap(0x12);if((uint64_t)ts.tv_sec>=max_sec||add_s>max_sec-(uint64_t)ts.tv_sec||(add_s==max_sec-(uint64_t)ts.tv_sec&&(uint64_t)ts.tv_nsec+add_ns>=1000000000ULL)){ts.tv_sec=(time_t)max_sec;ts.tv_nsec=999999999L;}else{ts.tv_sec+=(time_t)add_s;ts.tv_nsec+=(long)add_ns;if(ts.tv_nsec>=1000000000L){ts.tv_sec++;ts.tv_nsec-=1000000000L;}}\np->sleepers++;qq_mu_st(p,0);rc=pthread_cond_timedwait((pthread_cond_t*)(uintptr_t)c,&p->m,&ts);\n#endif\nqq_mu_st(p,me);p->sleepers--;if(rc==0)return 1;if(rc==ETIMEDOUT)return 0;qq_trap(0x12);return 0;}\n"),
         (u.has(CondSignal), "static inline void qq_csig(uint64_t c) { if (c) pthread_cond_signal((pthread_cond_t*)(uintptr_t)c); }\n"),
         (u.has(CondBroadcast), "static inline void qq_cbcast(uint64_t c) { if (c) pthread_cond_broadcast((pthread_cond_t*)(uintptr_t)c); }\n"),
         (u.any(&[TcpAccept, TcpConnect]), "static void qq_nosigpipe(int fd) {\n int one = 1; (void)one; (void)fd;\n#ifdef SO_NOSIGPIPE\n setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));\n#endif\n#ifdef TCP_NODELAY\n setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));\n#endif\n}\n"),
@@ -341,7 +342,6 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_poll.qq")));
     }
 }
-
 fn emit_crc32_helper(s: &mut String, u: &Used) {
     use RuntimeFn::*;
     use std::fmt::Write;

@@ -1,0 +1,80 @@
+/// Stage 0 and Selfhost share condition initialization and timed waits.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef QQ_COND_NEW
+static uint64_t qq_cnew(void) {
+    pthread_cond_t *c=(pthread_cond_t*)malloc(sizeof(*c));
+    if(QQ_UNLIKELY(!c)) qq_trap(0x12);
+#if defined(__APPLE__) || defined(_WIN32)
+    int rc=pthread_cond_init(c,NULL);
+#else
+    pthread_condattr_t attr;
+    int rc=pthread_condattr_init(&attr);
+    if(!rc) {
+        rc=pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);
+        if(!rc) rc=pthread_cond_init(c,&attr);
+        pthread_condattr_destroy(&attr);
+    }
+#endif
+    if(QQ_UNLIKELY(rc)) { free(c); qq_trap(0x12); }
+    return (uint64_t)(uintptr_t)c;
+}
+#undef QQ_COND_NEW
+#endif
+#ifdef QQ_COND_WAIT_TIMEOUT
+static inline uint64_t qq_cwait_timeout(uint64_t c,uint64_t m,uint64_t ms) {
+    if(!c || !m) return 0;
+    qq_mu *p=(qq_mu*)(uintptr_t)m;
+    uint64_t me=qq_tid();
+    if(qq_mu_ld(p)!=me) return 0;
+    pthread_cond_t *cv=(pthread_cond_t*)(uintptr_t)c;
+    struct timespec ts;
+#if !defined(_WIN32)
+    uint64_t add_s=ms/1000ULL, add_ns=(ms%1000ULL)*1000000ULL;
+#if defined(__APPLE__)
+    if(add_s>0x7fffffffULL) { ts.tv_sec=(time_t)0x7fffffff; ts.tv_nsec=999999999L; }
+    else { ts.tv_sec=(time_t)add_s; ts.tv_nsec=(long)add_ns; }
+#else
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)!=0) qq_trap(0x12);
+    uint64_t max_sec=sizeof(time_t)>=8?0x7fffffffffffffffULL:0x7fffffffULL;
+    uint64_t ns=(uint64_t)ts.tv_nsec+add_ns;
+    add_s+=ns/1000000000ULL;
+    if((uint64_t)ts.tv_sec>=max_sec || add_s>max_sec-(uint64_t)ts.tv_sec) {
+        ts.tv_sec=(time_t)max_sec;
+        ts.tv_nsec=999999999L;
+    } else {
+        ts.tv_sec+=(time_t)add_s;
+        ts.tv_nsec=(long)(ns%1000000000ULL);
+    }
+#endif
+#endif
+    p->sleepers++;
+    qq_mu_st(p,0);
+    int rc;
+#if defined(_WIN32)
+    /* WinPthreads reserves the largest DWORD timeout for an indefinite wait. */
+    const uint64_t limit=0xfffffffeULL;
+    for(;;) {
+        uint64_t chunk=ms>limit?limit:ms;
+        ts.tv_sec=(time_t)(chunk/1000ULL);
+        ts.tv_nsec=(long)((chunk%1000ULL)*1000000ULL);
+        rc=pthread_cond_timedwait_relative_np(cv,&p->m,&ts);
+        if(rc!=ETIMEDOUT || ms<=limit) break;
+        ms-=limit;
+    }
+#elif defined(__APPLE__)
+    rc=pthread_cond_timedwait_relative_np(cv,&p->m,&ts);
+#else
+    rc=pthread_cond_timedwait(cv,&p->m,&ts);
+#endif
+    qq_mu_st(p,me);
+    p->sleepers--;
+    if(rc==0) return 1;
+    if(rc==ETIMEDOUT) return 0;
+    qq_trap(0x12);
+    return 0;
+}
+#undef QQ_COND_WAIT_TIMEOUT
+#endif
+")
