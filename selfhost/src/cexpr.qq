@@ -14,7 +14,7 @@ check_expr(fc *FnCtx, id uint, exp uint) uint uses alloc mem io:
 check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
  ctx = fc.sm.ctx; k = ctx.exprs[id].kind
  if mode==MODE_WRITE && k!=EK_IDENT: closure.retire_place(fc,id)
- fc.sm.einfo[id].fallible = false; fc.sm.einfo[id].err_n = 0; fc.sm.einfo[id].arr_flags = 0
+ fc.sm.einfo[id].fallible = false; fc.sm.einfo[id].err_n = 0; fc.sm.einfo[id].arr_flags = 0; fc.sm.einfo[id].mem_ops&=~MEM_READONLY
  if k == EK_IDENT:
   idx = fc.lookup(ctx.exprs[id].s)
   if idx != NO:
@@ -369,7 +369,7 @@ _check_field(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
   fi = fc.sm.field_idx(sid, ex.s)
   if fi != NO:
    fc.sm.einfo[id].rk = RK_FIELD; fc.sm.einfo[id].r1 = sid; fc.sm.einfo[id].r2 = fi; fc.sm.einfo[id].r3 = if fc.sm.is_ptr(bt): 1 else: 0
-   ft = fc.sm.sfields[fc.sm.structs[sid].f_s + fi].ty; safety_chk.check_field_access(fc,sid,fi,ft,ex)
+   ft = fc.sm.sfields[fc.sm.structs[sid].f_s + fi].ty; safety_chk.check_field_access(fc,sid,fi,ft,id)
    if as_cal && fc.sm.tys[ft].kind==K_FNPTR: closure.note_callee(fc,id,closure.binding_init(fc,id))
    return ft
   fc.sm.mono_limit_hit = false
@@ -415,7 +415,9 @@ _check_struct_lit(fc *FnCtx, id uint, ex Expr, ein uint, stmt bool) uint:
     for j..i:
      if fc.sm.tids[os + j] == fi { err_code(fc.sm.ctx, "E108", ex.file, lf.line, lf.col, pool.join3(&fc.sm.ctx.sp, "duplicate struct field '", fc.sm.sfields[si.f_s + fi].name, "'")); break }
    seen |= bit
-   safety_chk.check_field_privacy(fc,sid,fi,ex.file,lf.line,lf.col)
+   if safety_chk.check_field_privacy(fc,sid,fi,ex.file,lf.line,lf.col):
+    msg=f"cannot initialize readonly field '{fc.sm.sfields[si.f_s+fi].name}' outside its defining module"
+    err_code(fc.sm.ctx,"E114",ex.file,lf.line,lf.col,fc.sm.ctx.sp.take(&msg))
   elif fc.report: suggest.literal_field(fc, st, &ex, i)
   ft = if fi != NO: fc.sm.sfields[si.f_s + fi].ty else: T_ERR
   value=fc.sm.ctx.exprs[lf.val]

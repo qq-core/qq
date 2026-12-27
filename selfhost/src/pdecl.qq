@@ -374,28 +374,33 @@ _parse_def_e(p *Parser) uint:
  p.in_arg = pc; p.stop_as = pa
  e
 
+// A spaced bracket starts the type of the preceding names. A suffix array
+// attaches to its element type without a space.
+_starts_group_type(p *Parser, off uint=0) bool:
+ if p.pending_gt || p.pending_eq || !p.starts_ty_at(p.pos+off): return false
+ !(p.peek_kind(off)==TK_IDENT && p.peek_kind(off+1)==TK_LBRACK && (p.peek(off+1).ws || p.peek_kind(off+2)==TK_RBRACK))
+
+// A modifier followed by an explicit type is still an ordinary field name.
+_field_modifier(p *Parser, name str) bool:
+ p.at_clause_kw(name,false) && p.peek_kind(1)==TK_IDENT && (p.peek_kind(2)==TK_COLON || !_starts_group_type(p,1))
+
 _parse_field_grp(p *Parser, stop_rp bool):
- fm = p.ctx.fields.len; typed = false; is_pkg = false
+ fm = p.ctx.fields.len; typed = false; is_pkg = false; readonly = false
  while !p.at_stmt_end() && !p.at(TK_RBRACE) && !(stop_rp && p.at(TK_RPAREN)):
-  if p.ctx.fields.len > fm && (p.eat(TK_COLON) || p.starts_ty()) { typed = true; break }
+  if p.ctx.fields.len > fm && (p.eat(TK_COLON) || _starts_group_type(p)) { typed = true; break }
   if !p.at_id():
    if p.ctx.fields.len == fm: diag_hints.expected(p,"field name","E011")
    break
-  // An explicit type after `pkg` keeps it a field name. A modifier lasts through this group.
-  if !stop_rp && p.at_clause_kw("pkg",false) && p.peek_kind(1)==TK_IDENT:
-   if p.peek_kind(2)==TK_COLON || !p.starts_ty_at(p.pos+1) || (p.peek_kind(2)==TK_LBRACK && p.peek_kind(3)==TK_RBRACK):
-    p.bump(); is_pkg=true
+  if !stop_rp:
+   if _field_modifier(p,"pkg") { p.bump(); is_pkg=true }
+   if _field_modifier(p,"readonly") { p.bump(); readonly=true }
   line = p.cur_line(); col = p.cur_col(); name = p.bump_str()
-  p.ctx.fields.push(Field{=name line col is_pkg})
+  p.ctx.fields.push(Field{=name line col is_pkg readonly})
   _=p.eat(TK_COMMA)
  if p.ctx.fields.len == fm: return
  ty = if typed: p.parse_ty(true) else: p.def_uint()
  for i in fm..p.ctx.fields.len: p.ctx.fields[i].ty = ty
  if typed: _=p.eat(TK_COMMA)
-
-// In a parameter group, the name before a spaced `[]` belongs to the group.
-_starts_param_type(p *Parser) bool:
- p.starts_ty() && !(p.at_id() && p.peek_kind(1)==TK_LBRACK && p.peek(1).ws && p.peek_kind(2)==TK_RBRACK)
 
 _parse_params(p *Parser, allow_def bool) Span:
  _=p.expect(TK_LPAREN, "`(`")
@@ -407,12 +412,12 @@ _parse_params(p *Parser, allow_def bool) Span:
   uf = p.at_use_param()
   if uf: p.bump()
   if uf && p.ctx.params.len > pm { dt = p.def_uint(); pm = _param_group(p, pm, dt) }
-  typed = p.ctx.params.len > pm && (p.eat(TK_COLON) || _starts_param_type(p))
+  typed = p.ctx.params.len > pm && (p.eat(TK_COLON) || _starts_group_type(p))
   if !typed:
    if !p.at_id() { diag_hints.unexpected_token(p,"E014","in parameter list"); p.bump(); continue }
    line = p.cur_line(); col = p.cur_col(); name = p.bump_str()
    p.ctx.params.push(Param{=name line col def_e=NO use_fields=uf})
-   typed = p.eat(TK_COLON) || _starts_param_type(p)
+   typed = p.eat(TK_COLON) || _starts_group_type(p)
   if typed || p.at(TK_EQ):
    ty = if typed: p.parse_ty(true) else: p.def_uint()
    pm = _param_group(p, pm, ty)

@@ -75,8 +75,8 @@ struct GenTmpl: module, decl_idx uint, alias_checked bool
 GenTmpl.claim_alias() bool:
  first=!self.alias_checked; self.alias_checked=true; first
 // A cast can consume a packed address. Count both operations on that operand.
-MEM_CAST=1 as byte
-MEM_UNALIGNED=2 as byte
+MEM_CAST=1 as byte; MEM_UNALIGNED=2 as byte
+MEM_READONLY=4 as byte
 ARR_CONST=1 as byte
 ARR_PACKED=2 as byte
 struct ExprInfo: ty uint, rk, iface_impl word, r1, r2, r3, r4 uint, fallible bool, arr_flags, mem_ops, array_slot byte, closure_arm word, err_s, err_n, ord_s, ord_n uint

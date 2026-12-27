@@ -60,7 +60,7 @@ impl Checker<'_> {
         if let Some((s, _)) = self.types.source_record(bt) {
             if let Some(idx) = self.types.structs[s.0 as usize].field_index(name) {
                 let ft = self.types.structs[s.0 as usize].fields[idx].ty;
-                self.check_field_access(ctx, s, idx, ft, span);
+                self.check_field_access(ctx, s, idx, ft, id, span);
                 if ctx.report { self.expr_res.insert(id, ExprRes::FieldAccess(s, idx)); }
                 return ft;
             }
@@ -139,7 +139,10 @@ impl Checker<'_> {
                 if let Some(k) = slot {
                     if used[k] { self.diags.error("E108", lf.key_span(span.file, fspan), format!("duplicate struct field '{}'", info.fields[k].name)); }
                     used[k] = true;
-                    self.check_field_privacy(ctx, sid, k, lf.key_span(span.file, fspan));
+                    let key = lf.key_span(span.file, fspan);
+                    if self.check_field_privacy(ctx, sid, k, key) {
+                        self.diags.error("E114", key, format!("cannot initialize readonly field '{}' outside its defining module", self.types.structs[si].fields[k].name));
+                    }
                 } else {
                     self.suggest_literal_field(ctx, lf.key_span(span.file, fspan), st, fields, i, fspan);
                 }
@@ -213,10 +216,14 @@ impl Checker<'_> {
                 || self.pkg_fields.contains(&(sid, idx)) && self.modules[si.module].outside(&self.modules[from]))
     }
 
-    // Resolve the slot before checking visibility. Positional literals have no field name.
-    fn check_field_privacy(&mut self, ctx: &FnCtx, sid: StructId, idx: usize, span: Span) {
+    // Report visibility errors first. Only a visible field can impose readonly access.
+    fn check_field_privacy(&mut self, ctx: &FnCtx, sid: StructId, idx: usize, span: Span) -> bool {
         let si = &self.types.structs[sid.0 as usize];
-        if ctx.report && self.field_hidden(ctx.module, sid, idx) {
+        if si.module == ctx.module { return false; }
+        if !self.field_hidden(ctx.module, sid, idx) {
+            return !self.readonly_fields.is_empty() && self.readonly_fields.contains(&(sid, idx));
+        }
+        if ctx.report {
             self.privacy_error(si.module, &si.fields[idx].name.clone(), span);
             // A shorthand key and its implicit read share a token.
             if let [.., prev, last] = self.diags.items.as_slice()
@@ -224,10 +231,11 @@ impl Checker<'_> {
                 self.diags.items.pop();
             }
         }
+        false
     }
 
-    pub(in crate::check) fn check_field_access(&mut self, ctx: &mut FnCtx, sid: StructId, idx: usize, fty: TyId, span: Span) {
-        self.check_field_privacy(ctx, sid, idx, span);
+    pub(in crate::check) fn check_field_access(&mut self, ctx: &mut FnCtx, sid: StructId, idx: usize, fty: TyId, id: ExprId, span: Span) {
+        if self.check_field_privacy(ctx, sid, idx, span) { self.readonly_places.insert(id); }
         let si = &self.types.structs[sid.0 as usize];
         if !si.name.starts_with("__tup$") && si.module != ctx.module && self.modules[si.module].is_std
             && (matches!(self.types.get(fty), Ty::Ptr { .. }) || crate::check::safety::thread::is_uninit_struct(&self.types, self.mod_meta(), sid)
@@ -249,7 +257,7 @@ impl Checker<'_> {
     }
 
     #[inline]
-    pub(in crate::check) fn check_implicit_field(&mut self, ctx: &mut FnCtx, im: ImplicitField, fty: TyId, span: Span) {
-        if let ImplicitField::WithField(_, sid, i) = im { self.check_field_access(ctx, sid, i, fty, span); }
+    pub(in crate::check) fn check_implicit_field(&mut self, ctx: &mut FnCtx, im: ImplicitField, fty: TyId, id: ExprId, span: Span) {
+        if let ImplicitField::WithField(_, sid, i) = im { self.check_field_access(ctx, sid, i, fty, id, span); }
     }
 }

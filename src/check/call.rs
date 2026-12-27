@@ -99,7 +99,7 @@ impl Checker<'_> {
         if let Some(im) = self.lookup_implicit_field(ctx, name) {
             let ft = self.implicit_field_ty(im);
             if self.callable_field(ft) || matches!(im, ImplicitField::SelfField(s, _) if self.types.owned_invoke(s).is_some()) {
-                self.check_implicit_field(ctx, im, ft, call.arena.get_expr(call.callee).1);
+                self.check_implicit_field(ctx, im, ft, call.callee, call.arena.get_expr(call.callee).1);
                 if ctx.report { self.expr_res.insert(call.callee, self.implicit_to_res(ctx, im)); }
                 self.expr_ty[call.callee.0 as usize] = ft;
                 return self.check_fn_ptr_call(ctx, ft, call);
@@ -168,14 +168,14 @@ impl Checker<'_> {
         if let Some((sid, _)) = self.types.source_record(bt) {
             let field = self.types.structs[sid.0 as usize].field_index(name).map(|i| (i, self.types.structs[sid.0 as usize].fields[i].ty));
             if let Some((i, ft)) = field && self.callable_field(ft) {
-                self.check_field_access(ctx, sid, i, ft, call.arena.get_expr(call.callee).1);
+                self.check_field_access(ctx, sid, i, ft, call.callee, call.arena.get_expr(call.callee).1);
                 if ctx.report { self.expr_res.insert(call.callee, ExprRes::FieldAccess(sid, i)); }
                 self.expr_ty[call.callee.0 as usize] = ft;
                 return self.check_fn_ptr_call(ctx, ft, call);
             }
             if let Some(rt) = self.try_method_call(ctx, Some(base), sid, name, call) { return rt; }
             if let Some((i, ft)) = field {
-                self.check_field_access(ctx, sid, i, ft, call.arena.get_expr(call.callee).1);
+                self.check_field_access(ctx, sid, i, ft, call.callee, call.arena.get_expr(call.callee).1);
                 return self.check_fn_ptr_call(ctx, ft, call);
             }
         }

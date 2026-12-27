@@ -176,8 +176,9 @@ fn json_fields<'a>(arena: &Arena, fields: impl IntoIterator<Item = &'a FieldDecl
 
 fn json_field(f: &FieldDecl, ty: &str, offset: Option<u64>) -> String {
     let scope = if f.is_pkg { ",\"pkg\":true" } else { "" };
+    let readonly = if f.readonly { ",\"readonly\":true" } else { "" };
     let off = offset.map(|n| format!(",\"offset\":{n}")).unwrap_or_default();
-    format!("{{{}{scope}{off},{}}}", json_kv("name", &f.name), json_kv("ty", ty))
+    format!("{{{}{scope}{readonly}{off},{}}}", json_kv("name", &f.name), json_kv("ty", ty))
 }
 
 fn json_param(name: &str, ty: &str, uf: bool, default: Option<String>) -> String {

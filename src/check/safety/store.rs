@@ -366,7 +366,7 @@ impl Checker<'_> {
             matches!(arena.get_stmt(s).0, Stmt::Expr(e) if rooted(*e)));
         let mut addr = false;
         loop {
-            if self.const_arr_exprs.contains(&id) || (!addr && self.is_ty(id, |t| matches!(t, Ty::Ptr { is_const: true, .. } | Ty::Slice { is_const: true, .. } | Ty::Str))) { return true; }
+            if self.directly_const(id, addr) { return true; }
             addr = false;
             match self.expr_res.get(&id) {
                 Some(ExprRes::ConstArray(_)) => return true,

@@ -1,0 +1,14 @@
+/// Effect lists shared by text and JSON signatures.
+import tys.*
+
+pkg push(sb *Buf,eff uint,sep byte,q bool):
+ bits uint[8]=[EFF_MEM,EFF_ALLOC,EFF_IO,EFF_NET,EFF_MMIO,EFF_PANIC,EFF_SYNC,EFF_STATE]
+ nms str[8]=["mem","alloc","io","net","mmio","panic","sync","state"]
+ first=true
+ for i..8:
+  if (eff & bits[i])!=0:
+   if !first: sb.push_byte(sep)
+   if q: sb.push_byte('"')
+   sb.push(nms[i])
+   if q: sb.push_byte('"')
+   first=false

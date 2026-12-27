@@ -5,6 +5,7 @@ pub struct FieldDecl {
     pub name: String,
     pub ty: TypeExpr,
     pub is_pkg: bool,
+    pub readonly: bool,
     pub span: Span,
 }
 

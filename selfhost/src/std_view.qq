@@ -177,17 +177,19 @@ _fmt_std_struct(ctx const *Ctx, dl Decl, show_all bool, sb *Buf) bool uses alloc
  for i..dl.d:
   if !_is_hidden_field(ctx, ctx.fields[dl.c + i]): vis++
  if vis == 0: return true
- sb.push(" {"); first = true
+ sb.push(" {"); first = true; grouped_field=false
  for i..dl.d:
   fl = ctx.fields[dl.c + i]
   if _is_hidden_field(ctx, fl): continue
   if !first: sb.push(", ")
+  if fl.readonly && !grouped_field: sb.push("readonly ")
   first = false; sb.push(fl.name)
   ni = i + 1
   while ni < dl.d && _is_hidden_field(ctx, ctx.fields[dl.c + ni]): ni++
   has_nx = ni < dl.d
-  same_nx = has_nx && _te_same(ctx, fl.ty, ctx.fields[dl.c + ni].ty)
-  if !same_nx && (!is_uint_te(ctx, fl.ty) || has_nx): ast_field_type(ctx, fl.ty, sb)
+  colon=field_colon(fl)
+  grouped_field = !colon && has_nx && same_field_scope(ctx.fields[dl.c+ni],fl) && _te_same(ctx, fl.ty, ctx.fields[dl.c + ni].ty)
+  if colon || !grouped_field && (!is_uint_te(ctx, fl.ty) || has_nx): ast_field_type(ctx, fl.ty, sb, colon)
  sb.push_byte('}'); true
 
 _te_same(ctx const *Ctx, a, b uint) bool:
@@ -316,6 +318,7 @@ _fmt_std_json(ctx *Ctx, show_all bool, sb *Buf) uses alloc mem io:
       fl = ctx.fields[dl.c + fi]
       if _is_hidden_field(ctx, fl): continue
       j_open(sb, &ff, "fields"); sb.push("{\"name\":"); push_jstr(sb, fl.name)
+      if fl.readonly: sb.push(",\"readonly\":true")
       sb.push(",\"ty\":\""); fmt_te_to(ctx, fl.ty, sb); sb.push("\"}")
     if ff: sb.push_byte(']')
     elif dl.d > 0: sb.push(",\"opaque\":true")

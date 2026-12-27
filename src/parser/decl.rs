@@ -11,19 +11,21 @@ fn default_uint() -> TypeExpr {
     TypeExpr::Named("uint".into())
 }
 
-fn drain_typed<T>(
-    pending: &mut Vec<(String, bool, Span)>,
+mod fields;
+
+fn drain_typed<T, F>(
+    pending: &mut Vec<(String, F, Span)>,
     ty: TypeExpr,
     out: &mut Vec<T>,
-    mut mk: impl FnMut(String, TypeExpr, bool, Span) -> T,
+    mut mk: impl FnMut(String, TypeExpr, F, Span) -> T,
 ) {
     for (name, flag, span) in pending.drain(..) {
         out.push(mk(name, ty.clone(), flag, span));
     }
 }
 
-fn mk_field(name: String, ty: TypeExpr, is_pkg: bool, span: Span) -> FieldDecl {
-    FieldDecl { name, ty, is_pkg, span }
+fn mk_field(name: String, ty: TypeExpr, (is_pkg, readonly): (bool, bool), span: Span) -> FieldDecl {
+    FieldDecl { name, ty, is_pkg, readonly, span }
 }
 
 fn mk_param(name: String, ty: TypeExpr, use_fields: bool, span: Span) -> Param {
@@ -167,7 +169,7 @@ impl Parser<'_> {
                 {
                     let fsp = self.cur().span;
                     let ty = self.parse_type();
-                    fields.push(mk_field(format!("_{}", fields.len()), ty, false, self.span_from(fsp)));
+                    fields.push(mk_field(format!("_{}", fields.len()), ty, (false, false), self.span_from(fsp)));
                     self.eat(&TokKind::Comma);
                 } else {
                     self.parse_field_group(&mut fields, true);
@@ -299,32 +301,6 @@ impl Parser<'_> {
         Decl::Struct { is_pkg: false, name, type_params, packed, opaque: false, fields, doc, span: self.span_from(start) }
     }
 
-    /// Parses `a b c` (default uint), `a b c u16`, `a: u16`, `ident byte[16]`, or `p *Task`.
-    fn parse_field_group(&mut self, out: &mut Vec<FieldDecl>, stop_at_rparen: bool) {
-        let mut pending = Vec::new();
-        let mut is_pkg = false;
-        while !self.at_stmt_end() && !self.at(&TokKind::RBrace) && !(stop_at_rparen && self.at(&TokKind::RParen)) {
-            if !pending.is_empty() && (self.eat(&TokKind::Colon) || self.starts_explicit_type()) {
-                let ty = self.parse_type_in(true, false);
-                drain_typed(&mut pending, ty, out, mk_field);
-                self.eat(&TokKind::Comma);
-                return;
-            }
-            if !self.at_ident() {
-                if pending.is_empty() { self.expected("E011", "field name"); }
-                break;
-            }
-            // An explicit type after `pkg` keeps it a field name. A modifier lasts through this group.
-            if !stop_at_rparen && self.at_clause_kw("pkg", false) && matches!(self.peek(1).kind, TokKind::Ident(_))
-                && (self.peek(2).kind == TokKind::Colon || !self.starts_type_at(self.pos + 1)
-                    || self.peek(2).kind == TokKind::LBrack && self.peek(3).kind == TokKind::RBrack) { self.bump(); is_pkg = true; }
-            let (n, sp) = self.expect_ident("field name");
-            pending.push((n, is_pkg, sp));
-            self.eat(&TokKind::Comma);
-        }
-        drain_typed(&mut pending, default_uint(), out, mk_field);
-    }
-
     pub(super) fn parse_opt_ret(&mut self, named: bool) -> Option<TypeExpr> {
         if self.pending_gt || self.pending_eq() { return None; }
         let arrow = self.eat(&TokKind::Arrow);
@@ -443,10 +419,12 @@ impl Parser<'_> {
         self.at_clause_kw("use", false) && matches!(self.peek(1).kind, TokKind::Ident(_))
     }
 
-    // In a parameter group, the name before a spaced `[]` belongs to the group.
-    fn starts_param_type(&self) -> bool {
-        self.starts_explicit_type() && !(self.at_ident() && self.peek(1).kind == TokKind::LBrack
-            && self.peek(1).ws_before && self.peek(2).kind == TokKind::RBrack)
+    // A spaced bracket starts the type of the preceding names. A suffix array
+    // attaches to its element type without a space.
+    fn starts_group_type(&self, off: usize) -> bool {
+        !self.pending_gt && !self.pending_eq() && self.starts_type_at(self.pos + off)
+            && !(matches!(self.peek(off).kind, TokKind::Ident(_)) && self.peek(off + 1).kind == TokKind::LBrack
+                && (self.peek(off + 1).ws_before || self.peek(off + 2).kind == TokKind::RBrack))
     }
 
     fn parse_paren_params(&mut self, allow_defaults: bool) -> Vec<Param> {
@@ -460,7 +438,7 @@ impl Parser<'_> {
             if use_fields && !pending.is_empty() {
                 drain_typed(&mut pending, default_uint(), &mut out, mk_param);
             }
-            if !pending.is_empty() && !use_fields && (self.eat(&TokKind::Colon) || self.starts_param_type()) {
+            if !pending.is_empty() && !use_fields && (self.eat(&TokKind::Colon) || self.starts_group_type(0)) {
                 let ty = self.parse_type_in(true, false);
                 drain_typed(&mut pending, ty, &mut out, mk_param);
                 self.maybe_parse_default(allow_defaults, &mut out);
@@ -470,7 +448,7 @@ impl Parser<'_> {
             if self.at_ident() {
                 let (n, sp) = self.expect_ident("parameter name");
                 pending.push((n, use_fields, sp));
-                if self.eat(&TokKind::Colon) || self.starts_param_type() {
+                if self.eat(&TokKind::Colon) || self.starts_group_type(0) {
                     let ty = self.parse_type_in(true, false);
                     drain_typed(&mut pending, ty, &mut out, mk_param);
                     self.maybe_parse_default(allow_defaults, &mut out);

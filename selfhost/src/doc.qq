@@ -308,7 +308,7 @@ _j_fields(ctx *Ctx, start, n uint, only_pub bool, sb *Buf):
   fl = ctx.fields[start + i]
   if only_pub && !fl.is_public(): continue
   j_open(sb, &ff, "fields"); sb.push("{\"name\":"); push_jstr(sb, fl.name)
-  if fl.is_pkg: sb.push(",\"pkg\":true")
+  field_json_scope(fl,sb)
   sb.push(",\"ty\":"); _j_te(ctx, fl.ty, sb); sb.push_byte('}')
  if ff: sb.push_byte(']')
 

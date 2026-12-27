@@ -106,14 +106,19 @@ impl Checker<'_> {
         }
     }
 
+    #[inline]
+    pub(super) fn directly_const(&self, id: ExprId, addr: bool) -> bool {
+        self.readonly_places.contains(&id) || self.const_arr_exprs.contains(&id)
+            || (!addr && self.is_ty(id, |t| matches!(t, Ty::Ptr { is_const: true, .. } | Ty::Slice { is_const: true, .. } | Ty::Str)))
+    }
+
     // Follow result paths. A method may return fresh storage from a const receiver.
     pub(super) fn const_rooted(&self, arena: &Arena, mut id: ExprId, facts: &ConstFacts, cx: &ConstCtx) -> bool {
         let rooted = |e| self.const_rooted(arena, e, facts, cx);
         let tail = |body: &[StmtId]| self.const_tail_rooted(arena, body, facts, cx);
         let mut addr = false;
         loop {
-            if self.const_arr_exprs.contains(&id) || (!addr && self.is_ty(id, |t|
-                matches!(t, Ty::Ptr { is_const: true, .. } | Ty::Slice { is_const: true, .. } | Ty::Str))) { return true; }
+            if self.directly_const(id, addr) { return true; }
             addr = false;
             match self.expr_res.get(&id) {
                 Some(ExprRes::ConstArray(_)) => return true,

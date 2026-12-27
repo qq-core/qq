@@ -347,9 +347,9 @@ impl Checker<'_> {
     // Binding immutability and packed layout follow inline storage. Deep const
     // still applies after crossing a pointer or a view into separate storage.
     pub(super) fn place_qualifiers(&self, arena: &Arena, ctx: &FnCtx, mut id: ExprId) -> (bool, bool) {
-        let mut root = id;
-        let (mut inline, mut packed) = (true, false);
+        let (mut root, mut inline, mut packed) = (id, true, false);
         let read_only = loop {
+            if !self.readonly_places.is_empty() && self.readonly_places.contains(&id) { break true; }
             // A slice's .ptr is read-only. Its pointee follows the pointer type.
             if ctx.read_only.contains(&id) && (id == root || !self.is_ty(id, |t| matches!(t, Ty::Ptr { .. }))) { break true; }
             let base = match arena.get_expr(id).0 {
@@ -438,7 +438,7 @@ impl Checker<'_> {
         if let Some((ci, t, is_s)) = ctx.lookup_capture(name) { if ctx.report { self.expr_res.insert(id, ExprRes::Capture(ci, is_s)); } return t; }
         if let Some(im) = self.lookup_implicit_field(ctx, name) {
             let t = self.implicit_field_ty(im);
-            self.check_implicit_field(ctx, im, t, span);
+            self.check_implicit_field(ctx, im, t, id, span);
             if ctx.report { self.expr_res.insert(id, self.implicit_to_res(ctx, im)); }
             return t;
         }

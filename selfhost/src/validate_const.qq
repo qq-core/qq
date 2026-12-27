@@ -73,15 +73,18 @@ _sync_call(sm *Sema,fid uint,result bool) bool:
  if sn!="sync" || orig!="Chan": return false
  (name in "recv","try_recv") || (!result && (name in "send","try_send","shutdown"))
 
+pkg directly_const(sm const *Sema,ei const *ExprInfo,addr bool) bool:
+ if (ei.mem_ops&MEM_READONLY)!=0 || (ei.arr_flags&ARR_CONST)!=0 || ei.rk==RK_CONST_ARR: return true
+ if addr || ei.ty==NO: return false
+ t const *Ty=&sm.tys[ei.ty]
+ t.kind==K_STR || (t.flag && (t.kind in K_PTR,K_SLICE))
+
 // Follow result paths. Methods may return fresh storage from a const receiver.
 rooted(sm *Sema,id uint,facts const *ConstFacts,cx const *ConstCtx) bool uses alloc mem:
  ctx=sm.ctx; addr=false
  while id!=NO && id<sm.einfo.len:
-  ei const *ExprInfo=&sm.einfo[id]; ty=ei.ty
-  if (ei.arr_flags&ARR_CONST)!=0 || ei.rk==RK_CONST_ARR: return true
-  if !addr && ty!=NO:
-   t const *Ty=&sm.tys[ty]
-   if t.kind==K_STR || (t.flag && (t.kind in K_PTR,K_SLICE)): return true
+  ei const *ExprInfo=&sm.einfo[id]
+  if directly_const(sm,ei,addr): return true
   addr=false
   if ei.rk==RK_WITH_FIELD:
    // A use parameter keeps its own local id, even for an anonymous parameter.

@@ -76,6 +76,14 @@ pkg privacy_message(ctx *Ctx,target uint,name str) str uses alloc mem:
  msg=f"'{name}' is private to {scope} '{ctx.mods[target].name}'"
  ctx.sp.take(&msg)
 
+pkg field_privacy_error(ctx *Ctx,target uint,name str,file,ln,col uint) uses alloc mem io:
+ msg=privacy_message(ctx,target,name)
+ // A shorthand key and its implicit read share a token.
+ if ctx.diags.len!=0:
+  d=&ctx.diags[ctx.diags.len-1]
+  if d.file==file && d.line==ln && d.col==col && d.code=="E113" && d.msg==msg: return
+ err_code(ctx,"E113",file,ln,col,msg)
+
 hidden_fn(sm const *Sema,from,fid uint,name str) bool:
  f=&sm.fns[fid]
  f.is_priv && f.module!=from && (is_priv(name) || outside(sm.ctx,from,f.module))
