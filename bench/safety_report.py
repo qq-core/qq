@@ -216,7 +216,7 @@ test "private": trust {_=unused()}
     d = report('import std/vec\nmain() uses alloc:\n use v=vec.new<uint>()\n v.push(1)\n x=v.pop()??0\n assert(v.len==0&&x==1)\n')
     assert d["ok"] and d["root_unsafe_blocks"] == 0 and d["reachable_extern_count"] == 0, d
     v_fns = {r["fn"] for r in d["reachable_trust_sites"]}
-    assert v_fns == {"vec.oom", "vec.Vec._grow", "vec.Vec._write_slot", "vec.Vec._take_slot",
+    assert v_fns == {"vec.oom", "vec.Vec._grow", "vec.Vec.push", "vec.Vec._take_slot",
                      "_core_unsafe.empty", "_core_unsafe.dispose"}, v_fns
     assert all(r["is_std"] and r["file"] == "std/" + r["fn"].split(".")[0] + ".qq"
                for r in d["reachable_trust_sites"]), d["reachable_trust_sites"]
@@ -234,7 +234,7 @@ test "private": trust {_=unused()}
     assert {(r["file"], r["fn"], r["trust_blocks"]) for r in sites} == {
         ("std/vec.qq", "vec.oom", 1),
         ("std/vec.qq", "vec.Vec._grow", 1),
-        ("std/vec.qq", "vec.Vec._write_slot", 1),
+        ("std/vec.qq", "vec.Vec.push", 1),
         ("std/_core_unsafe.qq", "_core_unsafe.empty", 1),
         ("std/_core_unsafe.qq", "_core_unsafe.dispose", 1),
         ("std/_core_unsafe.qq", "_core_unsafe.swap_at", 1),
