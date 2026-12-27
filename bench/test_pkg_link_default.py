@@ -17,15 +17,18 @@ def check(qq: Path, root: Path, std: Path) -> None:
     ws = root / "workspace"
     ws.mkdir()
     (ws / "qq.toml").write_text('[workspace]\nmembers = ["linked", "devonly", "plain"]\n')
-    (root / "bridge" / "src").mkdir(parents=True)
-    bridge = root / "bridge"
-    (bridge / "qq.toml").write_text(
-        'name = "bridge"\n[link]\nc_sources = ["support.c"]\npkg_config = ["qq-default-test"]\n'
-    )
-    (bridge / "support.c").write_text("int qq_default_answer(void) { return 17; }\n")
-    (bridge / "src/lib.qq").write_text(
-        'extern "qq_default_answer" c_answer() i32\npub answer() i32 uses mem: c_answer()\n'
-    )
+
+    def bundle(name, value):
+        path = root / name
+        (path / "src").mkdir(parents=True)
+        (path / "qq.toml").write_text(
+            f'name = "{name}"\n[link]\nc_sources = ["support.c"]\npkg_config = ["qq-default-{name}"]\n'
+        )
+        (path / "support.c").write_text(f"int qq_default_answer(void) {{ return {value}; }}\n")
+        (path / "src/lib.qq").write_text(
+            'extern "qq_default_answer" c_answer() i32\npub answer() i32 uses mem: c_answer()\n'
+        )
+        return path, f'{name} = {{ path = "../../{name}" }}\n[allow-unsafe]\n{name} = ["mem", "extern"]\n'
 
     def member(name, manifest, entry):
         project = ws / name
@@ -34,14 +37,15 @@ def check(qq: Path, root: Path, std: Path) -> None:
         (project / "src/main.qq").write_text(entry)
         return project
 
-    dep = 'bridge = { path = "../../bridge" }\n[allow-unsafe]\nbridge = ["mem", "extern"]\n'
+    bridge, dep = bundle("bridge", 17)
     linked = member(
         "linked", "[deps]\n" + dep,
         'import bridge\nmain() int uses mem: if bridge.answer()==17: 0 else: 1\n'
         'test "linked": assert(bridge.answer()==17)\n',
     )
-    dev = member("devonly", "[dev-deps]\n" + dep, "main():\n _=0\n")
-    (dev / "src/dev_test.qq").write_text('import bridge\ntest "dev link": assert(bridge.answer()==17)\n')
+    _, dev_dep = bundle("devbridge", 23)
+    dev = member("devonly", "[dev-deps]\n" + dev_dep, "main():\n _=0\n")
+    (dev / "src/dev_test.qq").write_text('import devbridge\ntest "dev link": assert(devbridge.answer()==23)\n')
     plain = member("plain", "", 'main():\n _=0\ntest "plain": assert(2+2==4)\n')
 
     tools = root / "tools"
@@ -68,6 +72,7 @@ def check(qq: Path, root: Path, std: Path) -> None:
         return receipt["target"]
 
     run("sync", "--json")
+    lock = (ws / "qq.lock").read_bytes()
     plain_target = build_target(plain, root / "plain-out")
     if sys.platform == "darwin":
         assert plain_target == "aarch64", plain_target
@@ -124,8 +129,13 @@ def check(qq: Path, root: Path, std: Path) -> None:
     assert tests["passed"] == 1 and tests["cases"][0]["name"] == "dev link", tests
     assert calls.read_text() != before, "test did not process its link declaration"
     if sys.platform == "darwin" or plain_target == "native":
+        before = calls.read_text()
         tests = json.loads(run("test", "--workspace", "--json").stdout)
         assert {c["name"] for c in tests["cases"] if c["ok"]} == {"linked", "dev link", "plain"}, tests
+        assert set(calls.read_text()[len(before):].splitlines()) == {
+            "--libs qq-default-bridge", "--libs qq-default-devbridge",
+        }
+        assert (ws / "qq.lock").read_bytes() == lock, "workspace test rewrote the shared lock"
     bench = json.loads(run("bench", "--json", "--warmup", "0", "--runs", "1", "src/main.qq", cwd=linked).stdout)
     assert bench["ok"] and bench["target"] == "native", bench
 
