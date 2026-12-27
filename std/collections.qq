@@ -6,15 +6,15 @@ import std/map
 import std/vec
 
 _pow2_cap(cap uint) uint uses alloc:
- if cap == 0: return 0
- if cap <= 8: return 8
- if cap > (1 << 63): vec.oom()
- 1 << (64 - clz(cap - 1))
+ if cap==0: return 0
+ if cap <=8: return 8
+ if cap > (1 <<63): vec.oom()
+ 1 <<(64 - clz(cap - 1))
 
 /// Ring-buffer double-ended queue for non-owning `T` (O(1) push/pop on both ends, power-of-2 mask).
 struct Deque<T>:
  _buf vec.Vec<T>
- _head, _len uint
+ _head,_len uint
 
 /// Creates an empty `Deque<T>` without allocating.
 deque_new<T>() Deque<T>:
@@ -27,117 +27,121 @@ deque_with_cap<T>(cap uint) Deque<T> uses alloc:
 /// Return the number of elements currently in the deque.
 Deque<T>.len() uint: _len
 /// Return `true` when the deque contains no elements.
-Deque<T>.is_empty() bool: _len == 0
+Deque<T>.is_empty() bool: _len==0
 /// Return the ring capacity in elements, including space reserved before the first push.
 Deque<T>.cap() uint: if _buf.len > 0: _buf.len else: _buf.cap
 /// Remove all elements and keep the ring storage for reuse.
-Deque<T>.clear() { _head = 0; _len = 0 }
+Deque<T>.clear() {_head=0;_len=0}
 /// Free the ring storage and reset the deque to empty.
-Deque<T>.close() uses alloc { _buf.close(); _head = 0; _len = 0 }
+Deque<T>.close() uses alloc {_buf.close();_head=0;_len=0}
 
 Deque<T>._grow(fill T) uses alloc:
- if _buf.len == 0:
-  nc = if _buf.cap >= 8 && (_buf.cap & (_buf.cap - 1)) == 0: _buf.cap else: 8
-  _buf.grow_fill(nc, fill)
+ if _buf.len==0:
+  nc=if _buf.cap>=8&&(_buf.cap & (_buf.cap - 1))==0: _buf.cap else: 8
+  _buf.grow_fill(nc,fill)
  else:
   // Duplicating a full ring makes its logical range contiguous at the same head.
-  _buf.extend_from_within(0, _buf.len)
+  _buf.extend_from_within(0,_buf.len)
 
 /// Appends `v` to the back of the deque in amortized O(1).
 Deque<T>.push_back(v T) uses alloc:
  if T.has_close: comptime_error("Deque does not support owning element types")
- if _len == _buf.len: _grow(v)
- mask = _buf.len - 1
- _buf.set((_head + _len) & mask, v)
+ if _len==_buf.len: _grow(v)
+ mask=_buf.len - 1
+ _buf.set((_head+_len) & mask,v)
  _len++
 
 /// Prepends `v` to the front of the deque in amortized O(1).
 Deque<T>.push_front(v T) uses alloc:
  if T.has_close: comptime_error("Deque does not support owning element types")
- if _len == _buf.len: _grow(v)
- mask = _buf.len - 1
- _head = (_head + mask) & mask
- _buf.set(_head, v)
+ if _len==_buf.len: _grow(v)
+ mask=_buf.len - 1
+ _head=(_head+mask) & mask
+ _buf.set(_head,v)
  _len++
 
 /// Removes and returns the back element, or `none` if empty.
 Deque<T>.pop_back() ?T:
- if _len == 0: return none
+ if _len==0: return none
  _len--
- _buf[(_head + _len) & (_buf.len - 1)]
+ _buf[(_head+_len) & (_buf.len - 1)]
 
 /// Removes and returns the front element, or `none` if empty.
 Deque<T>.pop_front() ?T:
- if _len == 0: return none
- i = _head
- _head = (i + 1) & (_buf.len - 1)
+ if _len==0: return none
+ i=_head
+ _head=(i+1) & (_buf.len - 1)
  _len--
  _buf[i]
 
 /// Return the front element without removing it, or `none` if empty.
-Deque<T>.front() ?T: if _len == 0: none else: _buf[_head]
+Deque<T>.front() ?T: if _len==0: none else: _buf[_head]
 /// Return the back element without removing it, or `none` if empty.
-Deque<T>.back() ?T: if _len == 0: none else: _buf[(_head + _len - 1) & (_buf.len - 1)]
+Deque<T>.back() ?T: if _len==0: none else: _buf[(_head+_len - 1) & (_buf.len - 1)]
 /// Return element at logical index `i`, or `none` if out of bounds.
-Deque<T>.get(i uint) ?T: if i >= _len: none else: _buf[(_head + i) & (_buf.len - 1)]
+Deque<T>.get(i uint) ?T: if i>=_len: none else: _buf[(_head+i) & (_buf.len - 1)]
 /// Replace element at logical index `i`. Returns `false` if out of bounds.
-Deque<T>.set(i uint, v T) bool:
- if i >= _len: return false
- _buf.set((_head + i) & (_buf.len - 1), v)
+Deque<T>.set(i uint,v T) bool:
+ if i>=_len: return false
+ _buf.set((_head+i) & (_buf.len - 1),v)
  true
 
 /// Copies all elements in logical front-to-back order into a new `Vec<T>`.
 Deque<T>.to_vec() vec.Vec<T> uses alloc:
  if T.has_close: comptime_error("Deque does not support owning element types")
- out = vec.with_cap<T>(_len)
- if _len == 0: return out
- c = _buf.len; sl = _buf.as_slice(); tail = c - _head
- if _len <= tail: out.extend_slice(sl[_head.._head + _len])
- else { out.extend_slice(sl[_head..c]); out.extend_slice(sl[.._len - tail]) }
+ out=vec.with_cap<T>(_len)
+ if _len==0: return out
+ c=_buf.len;sl=_buf.as_slice();tail=c - _head
+ if _len <=tail: out.extend_slice(sl[_head.._head+_len])
+ else {out.extend_slice(sl[_head..c]);out.extend_slice(sl[.._len - tail])}
  out
 /// Zero-alloc borrowing iterator over logical front-to-back elements of a `Deque<T>`.
-struct DequeIter<T>: _src const []T, _head, _pos, _len uint
+struct DequeIter<T>: _src const []T,_head,_pos,_len uint
 /// Return the next logical element copy, or `none` when exhausted.
 DequeIter<T>.next() ?T:
  if T.has_close: comptime_error("Deque does not support owning element types")
  else:
-  if _pos >= _len: return none
-  i = (_head + _pos) & (_src.len - 1); _pos++; _src[i]
+  if _pos>=_len: return none
+  i=(_head+_pos) & (_src.len - 1);_pos++;_src[i]
 /// Yields logical front-to-back elements without allocating. Keep the deque unchanged during iteration.
 Deque<T>.iter() DequeIter<T>: DequeIter<T>{_src=_buf.as_slice() _head=_head _len=_len}
 
 /// Binary heap for non-owning `T`. The least element under `less(a, b)` is at the root.
 struct Heap<T>:
  _data vec.Vec<T>
- _less fn(T, T) bool
-_lt_u64(a, b uint) bool: a < b
-_gt_u64(a, b uint) bool: a > b
-_lt_i64(a, b int) bool: a < b
-_gt_i64(a, b int) bool: a > b
+ _less fn(T,T) bool
+_lt_u64(a,b uint) bool: a < b
+_gt_u64(a,b uint) bool: a > b
+_lt_i64(a,b int) bool: a < b
+_gt_i64(a,b int) bool: a > b
 /// Creates an empty `Heap<T>` for non-owning `T`, ordered by `less`.
-heap_new<T>(less fn(T, T) bool) Heap<T> { if T.has_close: comptime_error("Heap does not support owning element types") else: Heap<T>{_data=vec.new() _less=less} }
-/// Creates an empty `Heap<T>` for non-owning `T` with room for `cap` elements.
-heap_with_cap<T>(cap uint, less fn(T, T) bool) Heap<T> uses alloc { if T.has_close: comptime_error("Heap does not support owning element types") else: Heap<T>{_data=vec.with_cap(cap) _less=less} }
-_heap_sift_down<T>(s []T, idx uint, less fn(T, T) bool, pop bool = false):
- // On removal, save the old root outside the active prefix and sift the last value.
- stop = s.len - pop as uint; v = s[if pop: stop else: idx]
- if pop: s[stop] = s[0]
- i = idx; half = stop >> 1
- while i < half:
-  c = (i << 1) + 1
-  if c + 1 < stop: c += less(s[c + 1], s[c]) as uint
-  child = s[c]
-  if !less(child, v): break
-  s[i] = child; i = c
- s[i] = v
-/// Builds a `Heap<T>` from non-owning values in O(n) time using Floyd's heapify.
-heapify<T>(xs const []T, less fn(T, T) bool) Heap<T> uses alloc:
+heap_new<T>(less fn(T,T) bool) Heap<T>:
  if T.has_close: comptime_error("Heap does not support owning element types")
- d = vec.with_cap<T>(xs.len)
+ else: Heap<T>{_data=vec.new() _less=less}
+/// Creates an empty `Heap<T>` for non-owning `T` with room for `cap` elements.
+heap_with_cap<T>(cap uint,less fn(T,T) bool) Heap<T> uses alloc:
+ if T.has_close: comptime_error("Heap does not support owning element types")
+ else: Heap<T>{_data=vec.with_cap(cap) _less=less}
+_heap_sift_down<T>(s []T,idx uint,less fn(T,T) bool,pop bool=false):
+ // On removal, save the old root outside the active prefix and sift the last value.
+ stop=s.len - pop as uint;v=s[if pop: stop else: idx]
+ if pop: s[stop]=s[0]
+ i=idx;half=stop>>1
+ while i < half:
+  c=(i <<1)+1
+  if c+1 < stop: c+=less(s[c+1],s[c]) as uint
+  child=s[c]
+  if !less(child,v): break
+  s[i]=child;i=c
+ s[i]=v
+/// Builds a `Heap<T>` from non-owning values in O(n) time using Floyd's heapify.
+heapify<T>(xs const []T,less fn(T,T) bool) Heap<T> uses alloc:
+ if T.has_close: comptime_error("Heap does not support owning element types")
+ d=vec.with_cap<T>(xs.len)
  d.extend_slice(xs)
- sl = d.as_slice()
- i = sl.len >> 1
- while i > 0 { i--; _heap_sift_down(sl, i, less) }
+ sl=d.as_slice()
+ i=sl.len>>1
+ while i > 0 {i--;_heap_sift_down(sl,i,less)}
  Heap<T>{_data=d _less=less}
 /// Convenience min/max heaps for `uint` and `int`.
 min_heap_u64() Heap<uint>: heap_new(_lt_u64)
@@ -150,9 +154,9 @@ max_heap_i64() Heap<int>: heap_new(_gt_i64)
 /// Return the number of elements in the heap, counting duplicates.
 Heap<T>.len() uint: _data.len
 /// Return `true` when the heap contains no elements.
-Heap<T>.is_empty() bool: _data.len == 0
+Heap<T>.is_empty() bool: _data.len==0
 /// Copy the highest-priority element without removing it, or return `none` if empty.
-Heap<T>.peek() ?T: if _data.len == 0: none else: _data[0]
+Heap<T>.peek() ?T: if _data.len==0: none else: _data[0]
 /// Remove all elements and keep the capacity and comparator for reuse.
 Heap<T>.clear(): _data.clear()
 /// Empty the heap and free its backing storage.
@@ -161,16 +165,16 @@ Heap<T>.close() uses alloc: _data.close()
 Heap<T>.push(v T) uses alloc:
  if T.has_close: comptime_error("Heap does not support owning element types")
  _data.push(v)
- s = _data.as_slice(); less = _less
- i = s.len - 1
+ s=_data.as_slice();less=_less
+ i=s.len - 1
  while i > 0:
-  p = (i - 1) >> 1
-  if !less(v, s[p]): break
-  s[i] = s[p]; i = p
- if i != s.len - 1: s[i] = v
+  p=(i - 1)>>1
+  if !less(v,s[p]): break
+  s[i]=s[p];i=p
+ if i!=s.len - 1: s[i]=v
 /// Removes and returns the root element in O(log n), or `none` if empty.
 Heap<T>.pop() ?T:
- if _data.len > 1: _heap_sift_down(_data.as_slice(), 0, _less, pop=true)
+ if _data.len > 1: _heap_sift_down(_data.as_slice(),0,_less,pop=true)
  _data.pop()
 
 /// Hash set of borrowed `str` keys with O(1) lookup, OS-seeded SipHash-1-3, backward-shift delete, and dense iteration.
@@ -178,22 +182,22 @@ struct StrSet:
  _keys vec.Vec<str>
  _hashes vec.Vec<uint>
  _slots vec.Vec<uint>
- _k0, _k1 uint
+ _k0,_k1 uint
 
 /// Create an empty set without allocating. Keep borrowed key bytes alive and unchanged while stored.
-str_set() StrSet: str_set_keyed(sys_hash_seed(), sys_hash_seed())
+str_set() StrSet: str_set_keyed(sys_hash_seed(),sys_hash_seed())
 /// Create an empty set using explicit SipHash-1-3 keys `(k0, k1)`.
-str_set_keyed(k0, k1 uint) StrSet: StrSet{_keys=vec.new() _hashes=vec.new() _slots=vec.new() _k0=k0 _k1=k1}
+str_set_keyed(k0,k1 uint) StrSet: StrSet{_keys=vec.new() _hashes=vec.new() _slots=vec.new() _k0=k0 _k1=k1}
 /// Create an empty set with room for `cap` borrowed string keys.
 str_set_with_cap(cap uint) StrSet uses alloc:
- if cap == 0: return str_set()
- sc = _pow2_cap(cap + cap/3 + 1)
+ if cap==0: return str_set()
+ sc=_pow2_cap(cap+cap/3+1)
  StrSet{_keys=vec.with_cap(cap) _hashes=vec.with_cap(cap) _slots=vec.zeros(sc) _k0=sys_hash_seed() _k1=sys_hash_seed()}
 
 /// Return the number of distinct string keys.
 StrSet.len() uint: _keys.len
 /// Return `true` when the set contains no strings.
-StrSet.is_empty() bool: _keys.len == 0
+StrSet.is_empty() bool: _keys.len==0
 /// Borrow all keys until the next set mutation. Removal can change their order.
 StrSet.as_slice() const []str: _keys.as_slice()
 /// Yields borrowed keys without allocating. Keep the set unchanged during iteration.
@@ -201,95 +205,95 @@ StrSet.iter() iter.Items<str>: iter.items(_keys.as_slice())
 
 /// Forget all keys and retain the lookup table and key storage for reuse.
 StrSet.clear():
- _keys.clear(); _hashes.clear()
- for i.._slots.len: _slots[i] = 0
+ _keys.clear();_hashes.clear()
+ for i.._slots.len: _slots[i]=0
 
 /// Free the set's storage. The borrowed string bytes remain with their owners.
-StrSet.close() uses alloc { _keys.close(); _hashes.close(); _slots.close() }
+StrSet.close() uses alloc {_keys.close();_hashes.close();_slots.close()}
 
 StrSet._rehash(nc uint) uses alloc:
- ns = vec.zeros<uint>(nc)
- mask = nc - 1
+ ns=vec.zeros<uint>(nc)
+ mask=nc - 1
  for i,h in _hashes:
-  p = h & mask
-  while ns[p] != 0: p = (p + 1) & mask
-  ns[p] = i + 1
+  p=h & mask
+  while ns[p]!=0: p=(p+1) & mask
+  ns[p]=i+1
  _slots.close()
- _slots = ns
+ _slots=ns
 
 /// Returns true iff `k` is in the set.
 StrSet.has(k str) bool:
- n = _slots.len
- if n == 0 || _keys.len == 0: return false
- h = map.siphash13(_k0, _k1, k); mask = n - 1; p = h & mask
+ n=_slots.len
+ if n==0||_keys.len==0: return false
+ h=map.siphash13(_k0,_k1,k);mask=n - 1;p=h & mask
  while true:
-  sv = _slots[p]
-  if sv == 0: return false
-  idx = sv - 1
-  if _hashes[idx] == h && _keys[idx] == k: return true
-  p = (p + 1) & mask
+  sv=_slots[p]
+  if sv==0: return false
+  idx=sv - 1
+  if _hashes[idx]==h&&_keys[idx]==k: return true
+  p=(p+1) & mask
  false
 
 /// Inserts `k`. Returns `true` if newly added, `false` if already present.
 StrSet.add(k str) bool uses alloc:
- if _slots.len == 0: _slots.reset_zeros(16)
- h = map.siphash13(_k0, _k1, k); mask = _slots.len - 1; p = h & mask
+ if _slots.len==0: _slots.reset_zeros(16)
+ h=map.siphash13(_k0,_k1,k);mask=_slots.len - 1;p=h & mask
  while true:
-  sv = _slots[p]
-  if sv == 0:
-   _keys.push(k); _hashes.push(h)
-   if _keys.len * 4 >= _slots.len * 3: _rehash(_slots.len * 2)
-   else: _slots[p] = _keys.len
+  sv=_slots[p]
+  if sv==0:
+   _keys.push(k);_hashes.push(h)
+   if _keys.len * 4>=_slots.len * 3: _rehash(_slots.len * 2)
+   else: _slots[p]=_keys.len
    return true
-  idx = sv - 1
-  if _hashes[idx] == h && _keys[idx] == k: return false
-  p = (p + 1) & mask
+  idx=sv - 1
+  if _hashes[idx]==h&&_keys[idx]==k: return false
+  p=(p+1) & mask
  false
 
 /// Removes `k` using tombstone-free backward shift. Returns `true` if present.
 StrSet.remove(k str) bool:
- n = _slots.len
- if n == 0 || _keys.len == 0: return false
- h = map.siphash13(_k0, _k1, k); mask = n - 1; p = h & mask
+ n=_slots.len
+ if n==0||_keys.len==0: return false
+ h=map.siphash13(_k0,_k1,k);mask=n - 1;p=h & mask
  while true:
-  sv = _slots[p]
-  if sv == 0: return false
-  idx = sv - 1
-  if _hashes[idx] == h && _keys[idx] == k:
-   hole = p; j = (p + 1) & mask
+  sv=_slots[p]
+  if sv==0: return false
+  idx=sv - 1
+  if _hashes[idx]==h&&_keys[idx]==k:
+   hole=p;j=(p+1) & mask
    while true:
-    jv = _slots[j]
-    if jv == 0: break
-    ideal = _hashes[jv - 1] & mask
-    if ((j - ideal) & mask) >= ((j - hole) & mask) { _slots[hole] = jv; hole = j }
-    j = (j + 1) & mask
-   _slots[hole] = 0
-   last_idx = _keys.len - 1
-   _ = _keys.swap_remove(idx); _ = _hashes.swap_remove(idx)
+    jv=_slots[j]
+    if jv==0: break
+    ideal=_hashes[jv - 1] & mask
+    if ((j - ideal) & mask)>=((j - hole) & mask) {_slots[hole]=jv;hole=j}
+    j=(j+1) & mask
+   _slots[hole]=0
+   last_idx=_keys.len - 1
+   _=_keys.swap_remove(idx);_=_hashes.swap_remove(idx)
    if idx < last_idx:
-    q = _hashes[idx] & mask
-    while _slots[q] != last_idx + 1: q = (q + 1) & mask
-    _slots[q] = idx + 1
+    q=_hashes[idx] & mask
+    while _slots[q]!=last_idx+1: q=(q+1) & mask
+    _slots[q]=idx+1
    return true
-  p = (p + 1) & mask
+  p=(p+1) & mask
  false
 
 StrSet._append_keys(keys const []str) uses alloc:
- for i..keys.len: _ = add(keys[i])
-StrSet._intersect_keys(keys const []str, other const *StrSet) uses alloc:
- for i..keys.len { k = keys[i]; if other.has(k): _ = add(k) }
-StrSet._diff_keys(keys const []str, other const *StrSet) uses alloc:
- for i..keys.len { k = keys[i]; if !other.has(k): _ = add(k) }
+ for i..keys.len: _=add(keys[i])
+StrSet._intersect_keys(keys const []str,other const *StrSet) uses alloc:
+ for i..keys.len {k=keys[i];if other.has(k): _=add(k)}
+StrSet._diff_keys(keys const []str,other const *StrSet) uses alloc:
+ for i..keys.len {k=keys[i];if !other.has(k): _=add(k)}
 /// Adds every element of `self` and `other` into `out`.
-StrSet.union_into(other const *StrSet, out *StrSet) uses alloc:
+StrSet.union_into(other const *StrSet,out *StrSet) uses alloc:
  out._append_keys(_keys.as_slice())
  out._append_keys(other._keys.as_slice())
 /// Adds elements present in both `self` and `other` into `out`.
-StrSet.intersect_into(other const *StrSet, out *StrSet) uses alloc:
- if _keys.len <= other._keys.len: out._intersect_keys(_keys.as_slice(), other)
- else: out._intersect_keys(other._keys.as_slice(), self)
+StrSet.intersect_into(other const *StrSet,out *StrSet) uses alloc:
+ if _keys.len <=other._keys.len: out._intersect_keys(_keys.as_slice(),other)
+ else: out._intersect_keys(other._keys.as_slice(),self)
 /// Adds elements present in `self` but not `other` into `out`.
-StrSet.diff_into(other const *StrSet, out *StrSet) uses alloc: out._diff_keys(_keys.as_slice(), other)
+StrSet.diff_into(other const *StrSet,out *StrSet) uses alloc: out._diff_keys(_keys.as_slice(),other)
 
 /// Returns true iff every element of `self` is in `other`.
 StrSet.is_subset(other const *StrSet) bool:
@@ -310,7 +314,7 @@ u64_set_with_cap(cap uint) U64Set uses alloc: U64Set{_idx=map.u64_with_cap(cap) 
 /// Return the number of distinct integer keys.
 U64Set.len() uint: _keys.len
 /// Return `true` when the set contains no keys.
-U64Set.is_empty() bool: _keys.len == 0
+U64Set.is_empty() bool: _keys.len==0
 /// Borrow all keys until the next set mutation. Removal can change their order.
 U64Set.as_slice() const []uint: _keys.as_slice()
 /// Yields keys without allocating. Keep the set unchanged during iteration.
@@ -318,38 +322,38 @@ U64Set.iter() iter.Items<uint>: iter.items(_keys.as_slice())
 /// Return `true` if the set contains `k`.
 U64Set.has(k uint) bool: _idx.has(k)
 /// Remove all keys and retain storage for reuse.
-U64Set.clear() { _idx.clear(); _keys.clear() }
+U64Set.clear() {_idx.clear();_keys.clear()}
 /// Empty the set and free both the index and the key storage.
-U64Set.close() uses alloc { _idx.close(); _keys.close() }
+U64Set.close() uses alloc {_idx.close();_keys.close()}
 
 /// Inserts `k`. Returns `true` if newly added, `false` if already present.
 U64Set.add(k uint) bool uses alloc:
  if _idx.has(k): return false
- _idx.set(k, _keys.len); _keys.push(k); true
+ _idx.set(k,_keys.len);_keys.push(k);true
 
 /// Removes `k` in O(1). Returns `true` if present.
 U64Set.remove(k uint) bool uses alloc:
- i = _idx.get(k) else return false
- _ = _idx.remove(k)
- _ = _keys.swap_remove(i)
- if i < _keys.len: _idx.set(_keys[i], i)
+ i=_idx.get(k) else return false
+ _=_idx.remove(k)
+ _=_keys.swap_remove(i)
+ if i < _keys.len: _idx.set(_keys[i],i)
  true
 
 /// Add keys from either set to `out`, preserving its existing keys.
-U64Set.union_into(other const *U64Set, out *U64Set) uses alloc:
- for i.._keys.len: _ = out.add(_keys[i])
- for i..other._keys.len: _ = out.add(other._keys[i])
+U64Set.union_into(other const *U64Set,out *U64Set) uses alloc:
+ for i.._keys.len: _=out.add(_keys[i])
+ for i..other._keys.len: _=out.add(other._keys[i])
 
 /// Add keys common to both sets to `out`, preserving its existing keys.
-U64Set.intersect_into(other const *U64Set, out *U64Set) uses alloc:
- if _keys.len <= other._keys.len:
-  for i.._keys.len { k = _keys[i]; if other.has(k): _ = out.add(k) }
+U64Set.intersect_into(other const *U64Set,out *U64Set) uses alloc:
+ if _keys.len <=other._keys.len:
+  for i.._keys.len {k=_keys[i];if other.has(k): _=out.add(k)}
  else:
-  for i..other._keys.len { k = other._keys[i]; if has(k): _ = out.add(k) }
+  for i..other._keys.len {k=other._keys[i];if has(k): _=out.add(k)}
 
 /// Add keys in `self` absent from `other` to `out`, preserving its existing keys.
-U64Set.diff_into(other const *U64Set, out *U64Set) uses alloc:
- for i.._keys.len { k = _keys[i]; if !other.has(k): _ = out.add(k) }
+U64Set.diff_into(other const *U64Set,out *U64Set) uses alloc:
+ for i.._keys.len {k=_keys[i];if !other.has(k): _=out.add(k)}
 
 /// Return `true` if every key in this set is in `other`, including when the sets are equal.
 U64Set.is_subset(other const *U64Set) bool:
@@ -357,144 +361,97 @@ U64Set.is_subset(other const *U64Set) bool:
  for i.._keys.len: if !other.has(_keys[i]): return false
  true
 
-struct _Job: prio uint, tag str
-_job_less(a, b _Job) bool: a.prio < b.prio
+struct _Job: prio uint,tag str
+_job_less(a,b _Job) bool: a.prio < b.prio
 
 test "Deque ring wraparound, growth, indexing, str and struct types":
- d = deque_new<uint>()
- assert(d.is_empty() && d.len() == 0 && d.front() == none && d.back() == none && d.pop_front() == none && d.pop_back() == none && d.get(0) == none && !d.set(0, 1))
+ d=deque_new<uint>()
+ assert(d.is_empty()&&d.len()==0&&d.front()==none&&d.back()==none&&d.pop_front()==none&&
+  d.pop_back()==none&&d.get(0)==none&&!d.set(0,1))
  // Wrap around head before growing across multiple doublings.
  for i..5: d.push_front(100 - i)
- for i..5: d.push_back(200 + i)
- assert(d.len() == 10 && d.cap() == 16 && (d.front() ?? 0) == 96 && (d.back() ?? 0) == 204)
- assert((d.get(0) ?? 0) == 96 && (d.get(4) ?? 0) == 100 && (d.get(5) ?? 0) == 200 && (d.get(9) ?? 0) == 204 && d.get(10) == none)
- assert(d.set(4, 777) && (d.get(4) ?? 0) == 777 && !d.set(10, 1))
- v = d.to_vec()
- assert(v.len == 10 && v[0] == 96 && v[4] == 777 && v[9] == 204)
+ for i..5: d.push_back(200+i)
+ assert(d.len()==10&&d.cap()==16&&(d.front() ??0)==96&&(d.back() ??0)==204)
+ assert((d.get(0) ??0)==96&&(d.get(4) ??0)==100&&(d.get(5) ??0)==200&&(d.get(9) ??0)==204&&
+  d.get(10)==none)
+ assert(d.set(4,777)&&(d.get(4) ??0)==777&&!d.set(10,1))
+ v=d.to_vec()
+ assert(v.len==10&&v[0]==96&&v[4]==777&&v[9]==204)
  // Exercise steady-state wraparound without growing, then push past growth.
- d2 = deque_with_cap<uint>(8); assert(d2.cap() == 8)
+ d2=deque_with_cap<uint>(8);assert(d2.cap()==8)
  for i..64:
   d2.push_back(i)
-  if i >= 5: assert((d2.pop_front() ?? 999) == i - 5)
- assert(d2.len() == 5 && d2.cap() == 8)
- for i..30: d2.push_front(1000 + i)
- assert(d2.len() == 35 && d2.cap() == 64 && (d2.front() ?? 0) == 1029 && (d2.back() ?? 0) == 63)
- d2.clear(); assert(d2.is_empty() && d2.cap() == 64 && d2.pop_back() == none)
- ds = deque_new<str>(); ds.push_back("mid"); ds.push_front("first"); ds.push_back("last")
- assert((ds.pop_front() ?? "") == "first" && (ds.pop_back() ?? "") == "last" && (ds.pop_front() ?? "") == "mid" && ds.is_empty())
- dj = deque_new<_Job>(); dj.push_front(_Job{prio=2 tag="b"}); dj.push_front(_Job{prio=1 tag="a"})
- j0 = dj.pop_front() else trap(); assert(j0.prio == 1 && j0.tag == "a")
-
-test "Deque doubling at every possible head keeps the logical order":
- for skip..8:
-  d = deque_with_cap<uint>(8)
-  for i..(8 + skip):
-   if i >= 8: _ = d.pop_front()
-   d.push_back(i)
-  d.push_front(91); d.push_back(92)
-  v = d.to_vec()
-  assert(d.cap() == 16 && v.len == 10 && v[0] == 91 && v[9] == 92)
-  for i..8: assert(v[i+1] == skip+i)
-
-test "Deque pop_front distinguishes an inner none from exhaustion across wraparound":
- d = deque_new<?str>()
- d.push_back(""); d.push_front(none); d.push_back("tail")
- n = 0
- while d.pop_front() as v:
-  if n == 0: assert(v == none)
-  else: assert((v ?? "!") == (if n == 1: "" else: "tail"))
-  n++
- assert(n == 3 && d.pop_front() == none)
-
-test "Deque preserves optional values at both ends across growth and reuse":
- d = deque_with_cap<?uint>(8)
- d.push_front(none)
- for i..7: d.push_back(i + 1)
- d.push_back(none)
- head = d.front() else trap()
- tail = d.back() else trap()
- assert(head == none && tail == none && d.len() == 9)
- last = d.pop_back() else trap()
- n = d.pop_back() else trap()
- assert(last == none && (n ?? 0) == 7)
- d.clear()
- d.push_front(11)
- only = d.pop_back() else trap()
- assert((only ?? 0) == 11 && d.pop_back() == none)
-
-test "Deque moves out of a grown Vec and survives clearing its siblings":
- queues = vec.with_cap<Deque<uint>>(1)
- for i..2:
-  d = deque_new<uint>()
-  d.push_front(i + 10)
-  d.push_back(i + 20)
-  queues.push(d)
- first = queues.swap_remove(0)
- queues.clear()
- assert((first.pop_back() ?? 0) == 20 && (first.pop_front() ?? 0) == 10)
- first.push_back(30)
- queues.push(first)
- again = queues.pop() else trap()
- assert(queues.is_empty() && (again.front() ?? 0) == 30 && again.len() == 1)
+  if i>=5: assert((d2.pop_front() ??999)==i - 5)
+ assert(d2.len()==5&&d2.cap()==8)
+ for i..30: d2.push_front(1000+i)
+ assert(d2.len()==35&&d2.cap()==64&&(d2.front() ??0)==1029&&(d2.back() ??0)==63)
+ d2.clear();assert(d2.is_empty()&&d2.cap()==64&&d2.pop_back()==none)
+ ds=deque_new<str>();ds.push_back("mid");ds.push_front("first");ds.push_back("last")
+ assert((ds.pop_front() ??"")=="first"&&(ds.pop_back() ??"")=="last"&&(ds.pop_front() ??"")=="mid"&&
+  ds.is_empty())
+ dj=deque_new<_Job>();dj.push_front(_Job{prio=2 tag="b"});dj.push_front(_Job{prio=1 tag="a"})
+ j0=dj.pop_front() else trap();assert(j0.prio==1&&j0.tag=="a")
 
 test "Heap ordering, duplicates, Floyd heapify, and custom structs":
- h = min_heap_u64()
- assert(h.is_empty() && h.peek() == none && h.pop() == none)
- for i..120: h.push((i * 37 + 13) % 40)
- assert(h.len() == 120)
- for i..120: assert((h.pop() ?? 99) == i / 3)
- assert(h.is_empty() && h.pop() == none)
- mx = max_heap_i64()
- for x in [-50, 0, 99, -50, 42, -1, 99, 7]: mx.push(x)
- assert((mx.peek() ?? 0) == 99 && (mx.pop() ?? 0) == 99 && (mx.pop() ?? 0) == 99 && (mx.pop() ?? 0) == 42)
- mx.clear(); assert(mx.is_empty())
- raw = [9, 1, 8, 2, 7, 3, 6, 4, 5, 0, 9, 1, 5, 2, 8, 3]
- fh = heapify(raw, _lt_u64)
- assert(fh.len() == 16 && (fh.peek() ?? 99) == 0)
- for x in [0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 7, 8, 8, 9, 9]: assert((fh.pop() ?? 99) == x)
- jobs = [_Job{prio=9 tag="idle"}, _Job{prio=1 tag="hi"}, _Job{prio=5 tag="low"}, _Job{prio=3 tag="mid"}]
- jh = heap_with_cap(jobs.len, _job_less)
+ h=min_heap_u64()
+ assert(h.is_empty()&&h.peek()==none&&h.pop()==none)
+ for i..120: h.push((i * 37+13)%40)
+ assert(h.len()==120)
+ for i..120: assert((h.pop() ??99)==i/3)
+ assert(h.is_empty()&&h.pop()==none)
+ mx=max_heap_i64()
+ for x in [-50,0,99,-50,42,-1,99,7]: mx.push(x)
+ assert((mx.peek() ??0)==99&&(mx.pop() ??0)==99&&(mx.pop() ??0)==99&&(mx.pop() ??0)==42)
+ mx.clear();assert(mx.is_empty())
+ raw=[9,1,8,2,7,3,6,4,5,0,9,1,5,2,8,3]
+ fh=heapify(raw,_lt_u64)
+ assert(fh.len()==16&&(fh.peek() ??99)==0)
+ for x in [0,1,1,2,2,3,3,4,5,5,6,7,8,8,9,9]: assert((fh.pop() ??99)==x)
+ jobs=[_Job{prio=9 tag="idle"},_Job{prio=1 tag="hi"},_Job{prio=5 tag="low"},_Job{prio=3 tag="mid"}]
+ jh=heap_with_cap(jobs.len,_job_less)
  for job in jobs: jh.push(job)
- ready = heapify(jobs, _job_less)
- for tag in ["hi", "mid", "low", "idle"]:
-  a = jh.pop() else trap()
-  b = ready.pop() else trap()
-  assert(a.tag == tag && b.tag == tag)
- assert(ready.is_empty() && jobs[0].tag == "idle")
+ ready=heapify(jobs,_job_less)
+ for tag in ["hi","mid","low","idle"]:
+  a=jh.pop() else trap()
+  b=ready.pop() else trap()
+  assert(a.tag==tag&&b.tag==tag)
+ assert(ready.is_empty()&&jobs[0].tag=="idle")
 
 test "StrSet and U64Set operations, backward-shift churn, and subsets":
- sa = str_set_with_cap(4); sb = str_set(); sk = str_set_keyed(7, 11)
- assert(sa._k0 != 0 && (sa._k0 != sb._k0 || sa._k1 != sb._k1) && sk._k0 == 7 && sk._k1 == 11 && sk.add("k") && sk.has("k"))
- assert(sa.is_empty() && !sa.has("a") && !sa.remove("a"))
- assert(sa.add("alpha") && !sa.add("alpha") && sa.add("beta") && sa.add("gamma") && sa.add(""))
- assert(sa.len() == 4 && sa.has("") && sa.has("beta") && !sa.has("delta"))
- assert(sb.add("beta") && sb.add("gamma") && sb.add("delta"))
- su = str_set(); sa.union_into(&sb, &su); assert(su.len() == 5 && su.has("alpha") && su.has("delta") && su.has(""))
- si = str_set(); sa.intersect_into(&sb, &si); assert(si.len() == 2 && si.has("beta") && si.has("gamma"))
- sd = str_set(); sa.diff_into(&sb, &sd); assert(sd.len() == 2 && sd.has("alpha") && sd.has(""))
- assert(si.is_subset(&sa) && si.is_subset(&sb) && !sa.is_subset(&sb) && sa.is_subset(&su))
- assert(sa.remove("beta") && !sa.remove("beta") && sa.len() == 3 && !sa.has("beta") && sa.has("gamma") && sa.has(""))
+ sa=str_set_with_cap(4);sb=str_set();sk=str_set_keyed(7,11)
+ assert(sa._k0!=0&&(sa._k0!=sb._k0||sa._k1!=sb._k1)&&sk._k0==7&&sk._k1==11&&sk.add("k")&&
+  sk.has("k"))
+ assert(sa.is_empty()&&!sa.has("a")&&!sa.remove("a"))
+ assert(sa.add("alpha")&&!sa.add("alpha")&&sa.add("beta")&&sa.add("gamma")&&sa.add(""))
+ assert(sa.len()==4&&sa.has("")&&sa.has("beta")&&!sa.has("delta"))
+ assert(sb.add("beta")&&sb.add("gamma")&&sb.add("delta"))
+ su=str_set();sa.union_into(&sb,&su);assert(su.len()==5&&su.has("alpha")&&su.has("delta")&&su.has(""))
+ si=str_set();sa.intersect_into(&sb,&si);assert(si.len()==2&&si.has("beta")&&si.has("gamma"))
+ sd=str_set();sa.diff_into(&sb,&sd);assert(sd.len()==2&&sd.has("alpha")&&sd.has(""))
+ assert(si.is_subset(&sa)&&si.is_subset(&sb)&&!sa.is_subset(&sb)&&sa.is_subset(&su))
+ assert(sa.remove("beta")&&!sa.remove("beta")&&sa.len()==3&&!sa.has("beta")&&sa.has("gamma")&&sa.has(""))
  // Heavy insert/delete churn tests backward-shift slot relocation.
- sc = str_set(); pool = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+ sc=str_set();pool="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
  for i..40: assert(sc.add(pool[i..i+4]))
  for i..25: assert(sc.remove(pool[i..i+4]))
  for i in 25..40: assert(sc.has(pool[i..i+4]))
- for i..25: assert(!sc.has(pool[i..i+4]) && sc.add(pool[i..i+4]))
- assert(sc.len() == 40)
- sc.clear(); assert(sc.is_empty() && !sc.has(pool[..4]))
+ for i..25: assert(!sc.has(pool[i..i+4])&&sc.add(pool[i..i+4]))
+ assert(sc.len()==40)
+ sc.clear();assert(sc.is_empty()&&!sc.has(pool[..4]))
  // A duplicate at the growth threshold must not resize the table.
- tied = str_set_with_cap(11)
+ tied=str_set_with_cap(11)
  for i..11: assert(tied.add(pool[i..i+4]))
- assert(!tied.add(pool[..4]) && tied._slots.len==16)
- assert(tied.add(pool[11..15]) && tied.len()==12)
+ assert(!tied.add(pool[..4])&&tied._slots.len==16)
+ assert(tied.add(pool[11..15])&&tied.len()==12)
  for i..12: assert(tied.has(pool[i..i+4]))
- ua = u64_set_with_cap(8); ub = u64_set()
+ ua=u64_set_with_cap(8);ub=u64_set()
  for i..60: assert(ua.add(i * 3))
  for i..40: assert(ub.add(i * 6))
- assert(ua.len() == 60 && ub.len() == 40 && !ua.add(0) && ua.has(0) && ua.has(177))
- uu = u64_set(); ui = u64_set(); ud = u64_set()
- ua.union_into(&ub, &uu); ua.intersect_into(&ub, &ui); ua.diff_into(&ub, &ud)
- assert(ui.len() == 30 && ud.len() == 30 && uu.len() == 70 && ui.is_subset(&ua) && ui.is_subset(&ub) && !ua.is_subset(&ub))
+ assert(ua.len()==60&&ub.len()==40&&!ua.add(0)&&ua.has(0)&&ua.has(177))
+ uu=u64_set();ui=u64_set();ud=u64_set()
+ ua.union_into(&ub,&uu);ua.intersect_into(&ub,&ui);ua.diff_into(&ub,&ud)
+ assert(ui.len()==30&&ud.len()==30&&uu.len()==70&&ui.is_subset(&ua)&&ui.is_subset(&ub)&&
+  !ua.is_subset(&ub))
  for i..30: assert(ua.remove(i * 3))
- assert(ua.len() == 30 && !ua.has(0) && ua.has(90))
- ua.clear(); assert(ua.is_empty() && !ua.has(90))
+ assert(ua.len()==30&&!ua.has(0)&&ua.has(90))
+ ua.clear();assert(ua.is_empty()&&!ua.has(90))

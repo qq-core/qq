@@ -1,10 +1,64 @@
-import std/collections
+import std/collections: Deque,deque_new,deque_with_cap
+import std/vec
+
 struct Z:
 
 test "large zero sized deque keeps requested capacity after first push":
- want = (1 << 60) + 1
- d = collections.deque_with_cap<Z>(want)
- assert(d.cap() >= want)
+ want=(1 <<60)+1
+ d=deque_with_cap<Z>(want)
+ assert(d.cap()>=want)
  d.push_back(Z{})
- assert(d.cap() >= want)
- assert(d.len() == 1)
+ assert(d.cap()>=want)
+ assert(d.len()==1)
+
+test "Deque doubling at every possible head keeps the logical order":
+ for skip..8:
+  d=deque_with_cap<uint>(8)
+  for i..(8+skip):
+   if i>=8: _=d.pop_front()
+   d.push_back(i)
+  d.push_front(91);d.push_back(92)
+  v=d.to_vec()
+  assert(d.cap()==16&&v.len==10&&v[0]==91&&v[9]==92)
+  for i..8: assert(v[i+1]==skip+i)
+
+test "Deque pop_front distinguishes an inner none from exhaustion across wraparound":
+ d=deque_new<?str>()
+ d.push_back("");d.push_front(none);d.push_back("tail")
+ n=0
+ while d.pop_front() as v:
+  if n==0: assert(v==none)
+  else: assert((v ??"!")==(if n==1: "" else: "tail"))
+  n++
+ assert(n==3&&d.pop_front()==none)
+
+test "Deque preserves optional values at both ends across growth and reuse":
+ d=deque_with_cap<?uint>(8)
+ d.push_front(none)
+ for i..7: d.push_back(i+1)
+ d.push_back(none)
+ head=d.front() else trap()
+ tail=d.back() else trap()
+ assert(head==none&&tail==none&&d.len()==9)
+ last=d.pop_back() else trap()
+ n=d.pop_back() else trap()
+ assert(last==none&&(n ??0)==7)
+ d.clear()
+ d.push_front(11)
+ only=d.pop_back() else trap()
+ assert((only ??0)==11&&d.pop_back()==none)
+
+test "Deque moves out of a grown Vec and survives clearing its siblings":
+ queues=vec.with_cap<Deque<uint>>(1)
+ for i..2:
+  d=deque_new<uint>()
+  d.push_front(i+10)
+  d.push_back(i+20)
+  queues.push(d)
+ first=queues.swap_remove(0)
+ queues.clear()
+ assert((first.pop_back() ??0)==20&&(first.pop_front() ??0)==10)
+ first.push_back(30)
+ queues.push(first)
+ again=queues.pop() else trap()
+ assert(queues.is_empty()&&(again.front() ??0)==30&&again.len()==1)
