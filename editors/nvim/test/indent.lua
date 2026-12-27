@@ -103,6 +103,58 @@ local function reindent(lines)
   check(lines)
 end
 reindent(source)
+
+-- A quote inside a format field can hide a brace or a comment marker.
+-- Only the field's own delimiters can open a continuation.
+local formatted = {
+  'main() uses alloc io {',
+  ' puts(f"{str.eq("{", "ok")}")',
+  ' _=f"{{ {str.eq(',
+  [[  \"}\", \"//\"]],
+  ' )} }}"',
+  ' assert(true)',
+  '}',
+}
+type_lines(formatted)
+reindent(formatted)
+-- The three spaces before the brace are bytes in the raw string.
+reindent({
+  'main() uses alloc io:',
+  [[ puts(f"{r\"abc]],
+  [[   }xyz\"}")]],
+  ' _=f"abc {',
+  '  1',
+  '} tail"',
+})
+reindent({
+  'nested(a bool,b bool):',
+  ' if a {if b {',
+  '  return',
+  '  } else {return}}',
+})
+type_lines({
+  'show(ok bool) uses alloc:',
+  ' if ok:',
+  '  _=f"{str.eq("if", r"[")}"',
+  ' else:',
+  '  return',
+})
+
+-- The first else belongs to the expression inside the field. Leading
+-- spaces on the next line of a raw literal would change its value.
+type_lines({
+  'message(ok bool) uses alloc:',
+  ' if ok:',
+  '  _=f"{if ok:',
+  '   "yes"',
+  'else:',
+  '   "no"}"',
+  '  _=f"{r"head',
+  'tail"}"',
+  ' else:',
+  '  return',
+})
+
 -- Reindentation must keep the carets under the return type.
 table.insert(condition, 2, '//                                  ^^^^ return type')
 reindent(condition)

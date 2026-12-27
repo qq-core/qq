@@ -11,19 +11,32 @@ local function scan(text, row, prev)
   local quote, pending, i = nil, raw and prev.pending or 0, 1
   while i <= #text do
     local ch = text:sub(i, i)
+    local formatted = quote == 'f"' or quote == 'f\\"'
     if raw then
       if ch == '"' then raw = nil end
+    elseif quote and ch == '\\' then
+      if quote:sub(-2) == '\\"' and text:sub(i + 1, i + 1) == '"' then quote = nil end
+      i = i + 1
+    elseif formatted and text:sub(i, i + 1) == '{{' then
+      i = i + 1
+    elseif closing[ch] and (not quote or (formatted and ch == '{')) then
+      -- A format field suspends its outer string. Its expression can have
+      -- strings, nested groups and line breaks of its own.
+      stack = { close = closing[ch], row = first, outer = stack, pending = pending, quote = quote }
+      quote = nil
     elseif quote then
-      if ch == '\\' then
-        i = i + 1
-      elseif ch == quote then
-        quote = nil
-      end
+      if ch == quote or (quote == 'f"' and ch == '"') then quote = nil end
     elseif ch == '/' and text:sub(i + 1, i + 1) == '/' then
       text = text:sub(1, i - 1)
       break
-    elseif ch == 'r' and text:sub(i + 1, i + 1) == '"' then
-      raw = row
+    elseif ch == 'r' or ch == 'f' then
+      local prefix = text:match('^%f[%w_][rf]\\?"', i)
+      if prefix then
+        if ch == 'r' then raw = row else quote = prefix end
+        i = i + #prefix - 1
+      end
+    elseif ch == '\\' and text:sub(i + 1, i + 1) == '"' then
+      quote = '\\"'
       i = i + 1
     elseif ch == '"' or ch == "'" then
       quote = ch
@@ -36,11 +49,10 @@ local function scan(text, row, prev)
       elseif word == 'else' and pending > 0 and text:find('^%s*[:{]', i + #word) then
         pending = pending - 1
       end
-    elseif closing[ch] then
-      -- A row like "b)||(" continues the group that just closed.
-      stack = { close = closing[ch], row = first, outer = stack, pending = pending }
     elseif stack and ch == stack.close then
-      first, pending, stack = math.min(first, stack.row), stack.pending, stack.outer
+      -- A row like "b)||(" continues the group that just closed.
+      first, pending = math.min(first, stack.row), stack.pending
+      quote, stack = stack.quote, stack.outer
     end
     i = i + 1
   end
@@ -50,7 +62,7 @@ local function scan(text, row, prev)
     row = first,
     raw = raw,
     stack = stack,
-    open = (stack and stack.row == first) or code:find(':$') or code:find('[^=<>!]=$'),
+    open = (stack and not stack.quote and stack.row == first) or code:find(':$') or code:find('[^=<>!]=$'),
     empty_struct = code:find('%f[%w_]struct%f[^%w_]'),
     pending = pending,
   }
@@ -82,6 +94,9 @@ end
 local function clause_indent(prev, state, base, step)
   local fallback = math.max(0, base - step)
   while true do
+    -- The compiler lexes each format field as a separate expression.
+    -- Its first line starts at column zero even inside an indented call.
+    if prev.stack and prev.stack.quote and prev.stack.row == prev.row then return 0 end
     -- A loop filter uses if but cannot take an else.
     if prev.pending > 0 and not vim.fn.getline(prev.row):find('^%s*for%f[^%w_]') then return base end
     if base == 0 then return fallback end
@@ -101,17 +116,27 @@ function M.get(row)
   if line:sub(1, 2) == '//' then return -1 end
   local prev, state = preceding(row)
   if not prev then return 0 end
-  if prev.raw then return -1 end
+  -- Don't insert spaces into a raw string on Enter or remove them on =.
+  if prev.raw then return line == '' and vim.fn.mode() == 'i' and 0 or -1 end
 
   local step, base = vim.fn.shiftwidth(), vim.fn.indent(prev.row)
   local close = line:sub(1, 1)
-  if prev.stack and close == prev.stack.close then return vim.fn.indent(prev.stack.row) end
+  local group = prev.stack
+  local field = group and group.quote
+  if field and vim.fn.mode() ~= 'i' then return -1 end
+  if group and close == group.close then
+    if field then return 0 end
+    -- Two groups opened on one line can have different alignments.
+    if group.outer and group.outer.row == group.row and vim.fn.mode() ~= 'i' then return -1 end
+    return vim.fn.indent(group.row)
+  end
   -- Preserve existing dedents and hand-aligned continuations during =.
   -- Reindenting a nested branch can change which 'if' owns the 'else'.
-  if line ~= '' and (vim.fn.indent(row) ~= base or prev.stack or prev.empty_struct) then return -1 end
+  if line ~= '' and (vim.fn.indent(row) ~= base or prev.empty_struct or (group and not field)) then return -1 end
   if line == 'else' or line == 'elif' then
     return clause_indent(prev, state, base, step)
   end
+  if field and prev.open then base = math.max(base, vim.fn.indent(group.row)) end
   return prev.open and base + step or base
 end
 
