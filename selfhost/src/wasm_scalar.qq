@@ -1,7 +1,11 @@
 /// WebAssembly opcodes for checked integer binary operators.
 import ast.*;import wasm_enc.*
 
-const _I64_UNSIGNED byte[16]=[I64_EQ,I64_NE,I64_LT_U,I64_LE_U,I64_GT_U,I64_GE_U,I64_OR,I64_XOR,I64_AND,I64_SHL,I64_SHR_U,I64_ADD,I64_SUB,I64_MUL,I64_DIV_U,I64_REM_U]
+const _I64_UNSIGNED byte[16]=[
+ I64_EQ,I64_NE,I64_LT_U,I64_LE_U,I64_GT_U,I64_GE_U,
+ I64_OR,I64_XOR,I64_AND,I64_SHL,I64_SHR_U,
+ I64_ADD,I64_SUB,I64_MUL,I64_DIV_U,I64_REM_U
+]
 
 i64_opcode(op uint,sg bool) uint:
  code=_I64_UNSIGNED[op-BO_EQ] as uint
