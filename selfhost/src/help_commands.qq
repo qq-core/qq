@@ -1,5 +1,5 @@
 /// Resolve only the selected row. Command aliases share a handler and help.
-import cli_aux.*; import cli_verify
+import cli_aux.*; import cli_verify; import help_codegen
 
 /// A command with a shared usage constant supplies it as a prefix.
 pkg struct Entry:
@@ -43,10 +43,8 @@ It reports the first divergence and accepts standalone main() files.
 --interleave[=N] explores thread interleavings and --strict-borrows checks pointer aliasing in -t interp.
   ex: qq d --trace src/main.qq
 "}
- elif cmd=="build": Entry{main.cmd_compile,
-  "usage: qq build [-t aarch64|aarch64-linux|aarch64-raw|x86_64-linux|x86_64-windows|x86_64-raw|riscv64-linux|riscv64-raw|riscv32-raw|wasm32|wasm32-wasi|web|c11|native|dylib|so|dll|staticlib] [-g|--debug] [-L dir] [-l lib] [--verify-output] [--receipt <path|->] [--export Name] [--emit-header[=out.h]] [--emit-def[=out.def]] [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--timings] [-o out] [files...]\nBuild a program, C source, a web bundle or a library. -g/--debug emits C11 #line directives, DWARF debug info on native targets (defaulting to -O0), and ELF64 .symtab/.strtab function symbols on x86_64-linux, aarch64-linux and riscv64-linux. -L dir and -l lib pass linker search paths and libraries on C-linked targets (native, dylib, so, dll). --verify-output independently verifies emitted machine code/Wasm bytes before writing. --receipt writes canonical JSON verification metadata (or - for stdout). With --release, --wasm-simd permits SIMD128 instructions on Wasm targets. Repeat --export Name for wasm32, wasm32-wasi or web. wasm32-wasi emits a standalone Preview1 command for wasmtime with stdio, integers, arguments, environment, fd I/O and clocks. Unsupported runtime operations are compile errors. Library targets accept --emit-header. Only -t dll accepts --emit-def.\n  ex: qq build --release -t aarch64 --verify-output --receipt build.json -o app src/main.qq\n"}
- elif cmd=="run": Entry{main.cmd_compile,
-  "usage: qq run [-t aarch64|aarch64-linux|x86_64-linux|native|wasm32|web|interp] [-g|--debug] [-L dir] [-l lib] [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--interleave[=N]] [--strict-borrows] [--timings] [files...] [-- args...]\nRun a program. -g/--debug emits debug info or function symbols on supported targets. -L dir and -l lib pass linker flags on -t native. wasm32 and web use Node.js. --interleave[=N] explores deterministic thread interleavings and --strict-borrows enables Tree-Borrows aliasing/provenance checks in -t interp.\n  ex: qq run -t interp --strict-borrows src/main.qq -- arg1\n"}
+ elif cmd=="build": Entry{main.cmd_compile,help_codegen.DEBUG,prefix=help_codegen.BUILD}
+ elif cmd=="run": Entry{main.cmd_compile,help_codegen.DEBUG,prefix=help_codegen.RUN}
  elif cmd in "sigs","s": Entry{_sigs,
   "usage: qq sigs [--no-deps] [--no-std] [--pub] [--layout] [--lines] [--json] [--timings] [files...]   s=--no-deps --lines\nList signatures. --pub hides private members. --no-std omits std modules. --no-deps lists only named roots and skips type checking unless paired with --layout.\n  ex: qq sigs --no-deps --layout --json std/bufio std/bytes\n"}
  elif cmd in "map","m": Entry{_map,

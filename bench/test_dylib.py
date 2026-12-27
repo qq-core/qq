@@ -960,9 +960,9 @@ def main() -> int:
 
     build_help = run([qq, "help", "build"])
     check_ok(build_help, "qq help build")
-    usage = build_help.stdout.splitlines()[0].translate(str.maketrans("[]|", "   ")).split()
+    help_words = set(re.split(r"[\s\[\]|,.=]+", build_help.stdout))
     for item in ("dylib", "so", "dll", "staticlib", "--emit-header", "--emit-def"):
-        assert item in usage, f"qq help build omitted {item}"
+        assert item in help_words, f"qq help build omitted {item}"
 
     tmp = tempfile.mkdtemp(prefix="qq_dylib_test_")
     try:

@@ -12,6 +12,23 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_codegen_help(pages):
+    blocks = []
+    for cmd in ("build", "run"):
+        page = pages[cmd]
+        synopsis = page.splitlines()[0]
+        for flag in (b"-g", b"--debug", b"--profile", b"--strip-traps"):
+            assert flag in synopsis, (cmd, flag, synopsis)
+        blocks.append(page.split(b"\nDebug and profiling\n", 1)[1])
+    build, run = blocks
+    assert build == run and b"defaults to -O2, or -O3 in release mode" in build, blocks
+    assert b"An explicit -O level takes precedence" in build and b"-O0" not in build, build
+    profile, = (line for line in pages["run"].splitlines() if line.startswith(b"--profile supports "))
+    assert b"riscv64-linux" in profile and b"x86_64-windows" not in profile, profile
+    for name in (b"rv64-linux", b"x86_64-windows", b"x64-windows", b" pe ", b"requires Windows"):
+        assert name in pages["run"], name
+
+
 def check_help(qq, work, *, seed=False):
     """Check successful help on stdout and usage errors on stderr."""
     env = dict(os.environ, HOME=str(work), USERPROFILE=str(work),
@@ -58,6 +75,7 @@ def check_help(qq, work, *, seed=False):
             advertised[first] = advertised[target] = target
     assert set(commands) <= advertised.keys(), set(commands) - advertised.keys()
     pages = {cmd: run("help", cmd).stdout for cmd in advertised}
+    check_codegen_help(pages)
     for cmd, canonical in advertised.items():
         explicit = pages[cmd]
         if canonical == "get":
@@ -143,6 +161,11 @@ def check_stage0_topics(qq, qqc, root):
         assert direct[1].startswith(f"usage: qq {command} ".encode()), direct
         forwarded = run(seed, "help", topic)
         assert forwarded == direct, (topic, forwarded)
+
+    for cmd in ("build", "run"):
+        page = run(pure, "help", cmd)
+        for target in ("rv64-linux", "x86_64-windows"):
+            assert run(seed, cmd, "-t", target, "--help") == page, (cmd, target)
 
     check_tooling_forwarding(pure, seed, root, run)
     pure.unlink()

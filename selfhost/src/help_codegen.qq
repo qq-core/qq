@@ -1,0 +1,40 @@
+/// Usage for build and run with a shared description of debug flags.
+pkg const BUILD=r"usage: qq build [-t target] [-g|--debug] [--profile] [--strip-traps] [-L dir] [-l lib]
+  [--verify-output] [--receipt path|-] [--export Name] [--emit-header[=out.h]] [--emit-def[=out.def]]
+  [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks]
+  [--timings] [-o out] [files...]
+Build a program, C source, a web bundle or a library.
+Targets
+  aarch64, aarch64-linux, aarch64-raw, x86_64-linux, x86_64-windows, x86_64-raw,
+  riscv64-linux, riscv64-raw, riscv32-raw, wasm32, wasm32-wasi, web, c11, native, dylib, so, dll, staticlib
+-L dir and -l lib pass linker search paths and libraries on native, dylib, so and dll targets.
+--verify-output checks supported machine code or Wasm before writing. --receipt - writes JSON to stdout.
+With --release, --wasm-simd permits SIMD128 instructions. Repeat --export Name for wasm32, wasm32-wasi or web.
+wasm32-wasi emits a Preview1 command with stdio, integers, arguments, environment, fd I/O and clocks.
+Unsupported runtime operations are compile errors. Run the resulting file with wasmtime.
+Library targets accept --emit-header. Only dll accepts --emit-def.
+--profile supports native, C ABI libraries, C11, Linux ELF and ARM64 macOS. C11 gets source line directives.
+  qq build --release -t aarch64 --verify-output --receipt build.json -o app src/main.qq
+"
+
+pkg const RUN=r"usage: qq run [-t target] [-g|--debug] [--profile] [--strip-traps] [-L dir] [-l lib]
+  [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks]
+  [--interleave[=N]] [--strict-borrows] [--timings] [files...] [-- args...]
+Run a program.
+Targets
+  aarch64 (ARM64 macOS), aarch64-linux, x86_64-linux, riscv64-linux, x86_64-windows, native, wasm32, web, interp
+riscv64-linux also accepts rv64-linux. x86_64-windows also accepts x64-windows and pe and requires Windows.
+On Linux, cross-architecture runs can use QEMU from PATH. wasm32 and web use Node.js.
+-L dir and -l lib pass linker flags on native.
+--interleave[=N] explores thread interleavings. --strict-borrows checks pointer aliasing on interp.
+--profile supports native, x86_64-linux, aarch64-linux, riscv64-linux and aarch64 (ARM64 macOS).
+  qq run -t interp --strict-borrows src/main.qq -- arg1
+"
+
+pkg const DEBUG=r"
+Debug and profiling
+  -g, --debug   Emit debug information or function symbols and request detailed traps where supported.
+  --profile     Enable release mode with profiling symbols and frame pointers on supported binary targets.
+  --strip-traps Omit trap locations and backtraces on C11 and Linux ELF. Keep runtime checks and symbols.
+C compilation defaults to -O2, or -O3 in release mode. An explicit -O level takes precedence.
+"
