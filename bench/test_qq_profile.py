@@ -68,9 +68,14 @@ class Mapping(unittest.TestCase):
 
     def test_capture_relative_paths_keep_boundaries(self):
         original = r"dir/caf\303\251.qq"
-        for source, expected in (("/work/dir/café.qq", "dir/café.qq"), ("/worktree/dir/café.qq", "/worktree/dir/café.qq"),
-                                 ("/work/dir/../dir/café.qq", "/work/dir/../dir/café.qq"),
-                                 ("/work/std/café.qq", "/work/std/café.qq"), ("std/café.qq", "std/café.qq")):
+        cases = (
+            ("/work/dir/café.qq", "dir/café.qq"),
+            ("/worktree/dir/café.qq", "/worktree/dir/café.qq"),
+            ("/work/dir/../dir/café.qq", "/work/dir/../dir/café.qq"),
+            ("/work/std/café.qq", "/work/std/café.qq"),
+            ("std/café.qq", "std/café.qq"),
+        )
+        for source, expected in cases:
             debug = DEBUG.replace(original, source)
             mapped = build.symbols(debug.splitlines(), C11.splitlines(), cwd="/work")
             self.assertEqual(mapped["qqf_1"]["file"], expected)
