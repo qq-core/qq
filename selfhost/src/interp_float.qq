@@ -109,13 +109,13 @@ _format_g15(b uint,out []byte) uint:
  len
 
 pkg fmt_g15(v f64,out []byte) str req out.len>=64:
- bits=math.f64_bits(v); exp=(bits>>52)&2047
+ bits=math.f64_bits(v);exp=(bits>>52)&2047
  // Exact integers below 10^15 need no rounding or exponent notation.
  if exp-1023<50:
-  shift=1075-exp; m=(bits&0x000f_ffff_ffff_ffff)|(1<<52); whole=m>>shift
+  shift=1075-exp;m=(bits&0x000f_ffff_ffff_ffff)|(1<<52);whole=m>>shift
   if whole<1_000_000_000_000_000&&(whole<<shift)==m:
-   n=str.fmt_u64(whole,out).len; start=out.len-n
-   if bits>>63!=0 { start--; out[start]='-' }
+   n=str.fmt_u64(whole,out).len;start=out.len-n
+   if bits>>63!=0 {start--;out[start]='-'}
    return out[start..] as str
  n=_format_g15(bits,out)
  out[..n] as str
