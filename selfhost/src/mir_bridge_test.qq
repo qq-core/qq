@@ -189,8 +189,8 @@ _fold_entry(text str) uint:
  assert(entry!=ast.NO)
  entry
 
-_check_latch(src str,jumps uint) uses alloc mem io:
- use out=_build(src,none)
+_check_latch(src str,jumps uint,count ?uint=none,allow_wide_loads bool=true) uses alloc mem io:
+ use out=_build(src,count)
  data=out.as_str()
  // The ELF writer emits .text as section 1, after the null header.
  sh=read_u64(data.ptr,40)+read_u16(data.ptr,58)
@@ -206,10 +206,29 @@ _check_latch(src str,jumps uint) uses alloc mem io:
    return
   target=((pc+d.len) as int)+d.imm
   if (d.kind in XK_JCC,XK_JMP)&&(first as int)<=target&&target<=pc as int:
-   if d.kind==XK_JCC: conditional=true
+   if d.kind==XK_JCC:
+    conditional=true
+    if !allow_wide_loads:
+     i=target as uint
+     while i<pc:
+      ins=decode(text.ptr,i,pc)
+      assert(ins.ok&&ins.len!=0&&ins.mem_width!=8)
+      i+=ins.len
    else: unconditional++
   pc+=d.len
  assert(false)
+
+test "MIR reads the data pointer before a filtered byte loop":
+ _check_latch(r"weighted(s,t str,k uint) uint:
+ a=0
+ for i..s.len:
+  b=s[i]
+  if b!='?': a+=(b as uint)*13+i
+ a
+main() int uses io:
+ f fn(str,str,uint) uint=weighted
+ f(arg(1),arg(2),arg(3).len) as int
+",0,count=1,allow_wide_loads=false)
 
 test "MIR keeps a conditional back edge in a branched byte loop":
  _check_latch(r"struct Weight: x uint,on bool,y uint

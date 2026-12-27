@@ -12,7 +12,7 @@ struct Cpu:
  inputs Vec<mir_entry.Argument>
  home uint[REGS]
  stack uint
- failed,option bool
+ failed,option,unpack_text bool
 
 Cpu.close() uses alloc {inputs.close();core.close()}
 Cpu.reg(i uint) uint: home[i]
@@ -37,9 +37,17 @@ Cpu.binary_op(op,dst,x,y uint) uint uses alloc: core.binary_op(op,dst,x,y)
 
 // Scalar and byte view arguments are immutable for the whole leaf.
 Cpu.view(x uint): core.descriptor=x
-Cpu.length(dst uint) uses alloc: core.length(dst)
+Cpu.length(dst uint) uses alloc:
+ core.length(dst)
+ if unpack_text: core.a.load(core.descriptor,core.descriptor,0,8)
 Cpu.outside(y uint) uint uses alloc: core.outside(y)
-Cpu.index_byte(dst,y uint) uses alloc: core.index_byte(dst,y)
+Cpu.index_byte(dst,y uint) uses alloc:
+ if unpack_text: core.a.load_idx(dst,core.descriptor,y,0,0,1)
+ else: core.index_byte(dst,y)
+
+pkg Cpu.text_loop(m const *Mir,p *mir_alloc.Plan) bool uses alloc:
+ unpack_text=mir_x64.text_loop(m,p) else return false
+ true
 
 // Spills load first. Give each incoming register to the last field
 // read from it, or the plain argument. Permuting all locations once

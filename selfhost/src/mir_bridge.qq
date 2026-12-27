@@ -55,9 +55,12 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool,
  use fnc=mir_native.Function<mir_x64_emit.Cpu>{external=true}
  fnc.cpu.inputs=args.take()
  fnc.cpu.option=option
+ if !calls&&!option&&!fnc.cpu.text_loop(&m,&p): return none
  if !fnc.cpu.bind(&p): return none
- // Keep the existing loop homes. Fewer edge copies can cost a descriptor reload on each iteration.
- if !mir_flow.emit_bound(&fnc,&m,&p,mir_x64_pack.Selector{},mir_x64_emit.Words{},
+ if fnc.cpu.unpack_text:
+  if !mir_flow.emit_ordered(&fnc,&m,&p,mir_x64_pack.Selector{},mir_x64_emit.Words{}): return none
+ // Keep the existing homes when the loop still needs its descriptor.
+ elif !mir_flow.emit_bound(&fnc,&m,&p,mir_x64_pack.Selector{},mir_x64_emit.Words{},
   coalesce_loops=false,calls=calls): return none
  use traps=fnc.traps.take()
  // A call can hide another occurrence of a locally inlined check.

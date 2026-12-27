@@ -1,6 +1,7 @@
 /// System V x86-64 scalar instructions using the production encoder.
 /// After argument placement rsi holds the read-only view table.
 import ast;import x64_asm.*;import mir_ir.*;import mir_native;import x64_scalar;import std/str
+import mir_alloc;import mir_coalesce;import mir_flow
 
 checked_index_node(m const *Mir,inst uint) ?uint:
  if inst>=m.code.len: return none
@@ -140,6 +141,22 @@ Emit.assembly(out *str.Buf) uses alloc:
   else: out.push_byte(',')
   out.push_u64(b)
   if i%16==15||i+1==code.len: out.push_byte('\n')
+
+// The data pointer can replace an immutable descriptor after its entry length read.
+// Multiple byte reads can change branch costs, so leave those loops alone.
+text_loop(m const *Mir,p *mir_alloc.Plan) ?bool uses alloc:
+ if p.slots!=0||!mir_flow.has_loop(m): return false
+ v=mir_native.view(m,p) else return false
+ if !v.unpack||v.reads!=1: return false
+ fixed=0
+ for i,w in m.code:
+  if effect(w.op): return false
+  if w.ty==TEXT: fixed|=1<<p.steps[i].dst
+ cycle=false
+ for mv in p.moves:
+  if mv.src==p.regs {cycle=true;break}
+ if cycle&&!mir_coalesce.coalesce(m,p,fixed): return none
+ true
 
 _new() Emit uses alloc: Emit{a=asm_new()}
 main() int uses io alloc mem: mir_native.driver<Emit>(9,_new)
