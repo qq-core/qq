@@ -34,6 +34,11 @@ Doc.key(i uint) str { it=&items[i]; item_str(self,it.key_off,it.key_len) }
 /// Borrows the value of item `i`, with strings decoded and other values kept as text.
 Doc.val(i uint) str { it=&items[i]; item_str(self,it.val_off,it.val_len) }
 
+/// Returns a signed integer in any TOML base, or `none` for a different kind or missing item.
+Doc.as_int(i uint) ?int:
+ if i>=items.len||items[i].val_kind!=.int_: return none
+ scalar.integer(val(i))
+
 /// First matching key in a section selector as returned by `section`. String values are already unquoted.
 Doc.get(sec,k str) ?str: _lookup<str>(sec,k)
 

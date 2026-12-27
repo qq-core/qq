@@ -1,0 +1,26 @@
+import std/toml
+
+test "TOML integer access keeps spelling separate from numeric value":
+ d=toml.parse("n=+1_024\nm=-9_223_372_036_854_775_808\nz=-0\n[net]\nh=0x7fFf_ffff_FFFF_ffff\no=0o000_755\nb=0b1010_1100\nv='0o755'\nf=2e3\na=[0]\nflag=true\n")?
+ assert(d.as_int(0)==1024&&d.val(0)=="+1_024")
+ assert(d.as_int(1)==(-9_223_372_036_854_775_807-1)&&d.as_int(2)==0)
+ h=d.find("net","h") else trap()
+ assert(d.as_int(h)==9_223_372_036_854_775_807)
+ assert(d.as_int(h+1)==493&&d.as_int(h+2)==172)
+ for i in [h-1,h+3,h+4,h+5,h+6,d.len(),0xffff_ffff_ffff_ffff]:
+  assert(d.as_int(i)==none)
+
+test "TOML prefixed integers require digits and respect the signed ceiling":
+ for raw in ["0x","0x1__0","0b2","0o8","0xg","0o1000000000000000000000"]:
+  src=f"x={raw}"
+  _=toml.parse(src.as_str()) !badtoml: continue !limit: trap()
+  trap()
+
+test "TOML integer accessor enforces decimal signed limits":
+ d=toml.parse("hi=9_223_372_036_854_775_807\nlo=-9_223_372_036_854_775_808\n")?
+ assert(d.as_int(0)==9_223_372_036_854_775_807)
+ assert(d.as_int(1)==(-9_223_372_036_854_775_807-1))
+ for raw in ["9_223_372_036_854_775_808","-9_223_372_036_854_775_809"]:
+  src=f"x={raw}\n"
+  _=toml.parse(src.as_str()) !badtoml: continue !limit: trap()
+  trap()

@@ -1,5 +1,6 @@
 /// Internal TOML scalar validation shared by the main and grouped-value scanners.
 import std/str
+import std/str_hex
 import std/str_scan
 import std/toml
 import std/unicode
@@ -59,17 +60,37 @@ _days_in_month(y, m uint) uint:
  elif m == 2: if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0): 29 else: 28
  else: 31
 
+// Decimal syntax is checked by _dec_end. All bases share signed bounds.
+pkg integer(v str) ?int:
+ if v.len==0: return none
+ neg=v[0]=='-'
+ start=(neg||v[0]=='+') as uint
+ base=10
+ if v.len>1&&v[0]=='0':
+  start=2
+  base=match v[1]:
+   'x': 16
+   'o': 8
+   'b': 2
+   _: return none
+ limit=0x7fff_ffff_ffff_ffff+(neg as uint)
+ cutoff=limit/base;last=limit%base
+ value=0;need_digit=true
+ for c in v[start..]:
+  if c=='_':
+   if need_digit: return none
+   need_digit=true
+   continue
+  d=(str_hex.digit(c)-16) as uint
+  if d>=base||value>cutoff||(value==cutoff&&d>last): return none
+  value=value*base+d;need_digit=false
+ if need_digit: return none
+ (if neg: 0-value else: value) as int
+
 _bare_slow(v str) toml.ValKind:
  n=v.len
  if n>=3&&v[0]=='0'&&(v[1] in 'x','o','b'):
-  base=if v[1]=='x': 16 elif v[1]=='o': 8 else: 2
-  lim=0x7fff_ffff_ffff_ffff; lq=lim/base; lr=lim%base; u=0; pu=true
-  for c in v[2..]:
-   if c=='_' { if pu: return .none_; pu=true; continue }
-   d=if '0'<=c<='9': (c-'0') as uint elif 'a'<=c<='f': (c-'a'+10) as uint elif 'A'<=c<='F': (c-'A'+10) as uint else: return .none_
-   if d>=base||u>lq||(u==lq&&d>lr): return .none_
-   u=u*base+d; pu=false
-  return if pu: .none_ else: .int_
+  return if integer(v)!=none: .int_ else: .none_
  if n>=10&&v[4]=='-'&&v[7]=='-':
   y=0
   for k..4 { if v[k]<'0'||v[k]>'9': return .none_; y=y*10+((v[k]-'0') as uint) }
@@ -79,7 +100,7 @@ _bare_slow(v str) toml.ValKind:
   if day==0||day>last: return .none_
   return if n==10: .date elif v[10] in 'T','t',' ': _time_kind(v[11..],day,last,mo) else: .none_
  if n>=8&&v[2]==':': return _time_kind(v,0,0,0)
- neg=v[0]=='-'; r=v[(if v[0]=='+'||neg: 1 else: 0)..]
+ r=v[((v[0] in '+','-') as uint)..]
  if r.len==0: return .none_
  if r=="inf"||r=="nan": return .float_
  p=_dec_end(r,0,false)
@@ -94,11 +115,7 @@ _bare_slow(v str) toml.ValKind:
    if p<r.len&&(r[p]=='+'||r[p]=='-'): p++
    if _dec_end(r,p,true)!=r.len: return .none_
   return .float_
- if p<19: return .int_
- lim=if neg: 0x8000_0000_0000_0000 else: 0x7fff_ffff_ffff_ffff
- lq=lim/10; lr=lim%10; u=0
- for c in r { if c=='_': continue; d=(c-'0') as uint; if u>lq||(u==lq&&d>lr): return .none_; u=u*10+d }
- .int_
+ if p<19||integer(v)!=none: .int_ else: .none_
 
 pkg bare_kind(v str) toml.ValKind:
  n=v.len; if n==0: return .none_
@@ -113,7 +130,8 @@ _parse_hex_cp(s str,i,cnt uint) ?uint:
  if i>s.len||cnt>s.len-i: return none
  cp=0
  for c in s[i..i+cnt]:
-  d=if '0'<=c<='9': (c-'0') as uint elif 'a'<=c<='f': (c-'a'+10) as uint elif 'A'<=c<='F': (c-'A'+10) as uint else: return none
+  d=(str_hex.digit(c)-16) as uint
+  if d>15: return none
   cp=(cp<<4)|d
  cp
 
