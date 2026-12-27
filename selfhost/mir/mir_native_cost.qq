@@ -11,9 +11,13 @@ Code.terminal(i uint) bool: i<exits.len&&exits[i]!=0
 // A recorded trap transfer cannot return to the loop. Its word may
 // still be a NOP in the ordinary or MIR emission.
 _exits<F>(n,base,trap,width uint,fixes const []F) Vec<byte> uses alloc:
- if fixes.len==0: return vec.new<byte>()
+ if width==0: return vec.new<byte>()
+ first=fixes.len
+ for i,f in fixes:
+  if f.kind==trap&&f.idx>=base&&f.idx-base<n {first=i;break}
+ if first==fixes.len: return vec.new<byte>()
  out=vec.zeros<byte>(n)
- for f in fixes:
+ for f in fixes[first..]:
   if f.kind!=trap||f.idx<base: continue
   for j in f.idx-base..f.idx-base+width:
    if j<n: out[j]=1
