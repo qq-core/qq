@@ -151,19 +151,7 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
   if !fallible && fc.sm.is_opt(ty): ty = tuple_chk.check_opt_try(fc, id, ex, ty)
   else: err_payload.propagate(fc,fc.sm.einfo[ex.a],ex)
  elif k == EK_COALESCE:
-  if fc.sm.ctx.exprs[ex.a].kind == EK_NONE && exp == NO:
-   rt = check_expr_m(fc, ex.b, NO, mode & MODE_CAUGHT)
-   ot = fc.sm.mk_opt(rt); _=check_expr(fc, ex.a, ot)
-   ty = rt
-  else:
-   lexp = if exp == NO: NO elif fc.sm.is_opt(exp): exp else: fc.sm.mk_opt(exp)
-   lt = check_expr_m(fc, ex.a, lexp, _peer(mode))
-   uw = fc.sm.unwrap_opt(lt)
-   rt = check_expr_m(fc, ex.b, uw, mode & MODE_CAUGHT)
-   rex = fc.sm.ctx.exprs[ex.b]
-   if rt != T_VOID || !fc.sm.is_opt(lt) || !return_flow.coalesce_operand_exits(fc.sm, ex.b):
-    _=ccall.check_iface_box(fc, ex.b, rt, uw, rex.file, rex.line, rex.col)
-   ty = uw
+  ty=coalesce_chk.check(fc,ex,exp,mode & MODE_CAUGHT,_peer(mode))
   fc.sm.einfo[id].arr_flags |= fc.sm.einfo[ex.a].arr_flags | fc.sm.einfo[ex.b].arr_flags
  if fc.sm.erased.types.len!=0: ty=erased.convert(fc,id,ty,ein,mode)
  fc.sm.einfo[id].ty = ty

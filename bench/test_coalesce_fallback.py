@@ -66,6 +66,7 @@ read(out *uint, yes bool) uint:
 fail_read(n ?uint) uint!missing: add(n ?? fail missing,1)
 choose(n ?uint) uint: (n ?? return 2+3)*2
 normal(n ?uint) bool: n ?? 3 == 3
+zero(n ?uint) uint: n ?? 41
 guard(n ?bool, out *uint):
  if n ?? return:
   *out=8
@@ -110,6 +111,7 @@ main() uint uses alloc panic:
  assert((fail_read(6) !missing: 8)==7)
  assert(choose(3)==6 && choose(none)==5)
  assert(normal(none) && !normal(4))
+ assert(zero(0)==0 && zero(none)==41)
  out=0
  guard(none,&out)
  assert(out==0)
@@ -234,7 +236,12 @@ INVALID = (
     ("conditional_nested_match", "struct Row: a,b,c uint\nf(x ?Row, yes,key bool) Row uses panic:\n"
      " x ?? (if yes { match key {\n  true => trap()\n  false => assert(false)\n } } else { trap() })\n",
      "E116", "got 'void'"),
-    ("non_optional", "f(x uint) uint uses io: x ?? exit(23)\n", "E116", "got 'void'"),
+    ("non_optional", "f(x uint) uint: x ?? 41\n", "E116", "left operand of '??' must be optional"),
+    ("non_optional_inferred_return", "f<T>(n T): n ?? 41\nmain() uint: f(0)\n",
+     "E116", "left operand of '??' must be optional"),
+    ("non_optional_global", "mut a=0 ?? 41\nmain() uint uses state: a\n", "E116", "left operand of '??' must be optional"),
+    ("non_optional_exit", "f(x uint) uint uses io: x ?? exit(23)\n", "E116", "left operand of '??' must be optional"),
+    ("unresolved_left", "f() uint: missing ?? 41\n", "E108", "undefined identifier 'missing'"),
     ("builtin_effect", "f(x ?uint) uint: x ?? exit(23)\n", "E105", "undeclared effect(s): io"),
     ("builtin_argument", 'f(x ?uint) uint uses io: x ?? exit("bad")\n', "E116", "argument 1 of 'exit'"),
     ("builtin_compile_error", 'f(x ?uint) uint: x ?? comptime_error("missing value")\n', "E116", "missing value"),

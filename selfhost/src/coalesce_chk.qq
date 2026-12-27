@@ -1,0 +1,23 @@
+import ast.*;import chk.*;import tys.*
+
+pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
+ sm=fc.sm;ctx=sm.ctx
+ if ctx.exprs[ex.a].kind==EK_NONE&&exp==NO:
+  fallback=cexpr.check_expr_m(fc,ex.b,NO,mode)
+  _=cexpr.check_expr(fc,ex.a,sm.mk_opt(fallback))
+  return fallback
+ hint=if exp==NO: NO elif sm.is_opt(exp): exp else: sm.mk_opt(exp)
+ left=cexpr.check_expr_m(fc,ex.a,hint,peer)
+ inner=sm.unwrap_opt(left)
+ fallback=cexpr.check_expr_m(fc,ex.b,inner,mode)
+ has_payload=sm.is_opt(left)
+ if fc.report&&!has_payload:
+  if left!=T_ERR&&left!=NO:
+   e=ctx.exprs[ex.a]
+   err_code(ctx,"E116",e.file,e.line,e.col,"left operand of '??' must be optional")
+  // Keep type evidence during silent inference for the reporting pass.
+  return if fc.in_fp: inner else: T_ERR
+ if fallback!=T_VOID||!has_payload||!return_flow.coalesce_operand_exits(sm,ex.b):
+  e=ctx.exprs[ex.b]
+  _=ccall.check_iface_box(fc,ex.b,fallback,inner,e.file,e.line,e.col)
+ inner

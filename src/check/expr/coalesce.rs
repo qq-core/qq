@@ -13,10 +13,16 @@ impl Checker<'_> {
             let inner = self.types.unwrap_opt(left);
             let ty = inner.unwrap_or(left);
             let fallback = self.check_expr_inner(arena, ctx, rhs, Some(ty), mode);
-            let exits = fallback == self.types.void && inner.is_some()
-                && self.coalesce_operand_exits(arena, rhs);
-            if !exits { self.check_compat_expr(arena, ctx, rhs, fallback, ty, arena.get_expr(rhs).1); }
-            ty
+            if ctx.report && inner.is_none() {
+                if left != self.types.error && left != NO_TY {
+                    self.diags.error("E116", arena.get_expr(lhs).1, "left operand of '??' must be optional");
+                }
+                self.types.error
+            } else {
+                let exits = fallback == self.types.void && inner.is_some() && self.coalesce_operand_exits(arena, rhs);
+                if !exits { self.check_compat_expr(arena, ctx, rhs, fallback, ty, arena.get_expr(rhs).1); }
+                ty
+            }
         };
         if self.const_arr_exprs.contains(&lhs) || self.const_arr_exprs.contains(&rhs) { self.const_arr_exprs.insert(id); }
         if self.packed_arr_exprs.contains(&lhs) || self.packed_arr_exprs.contains(&rhs) { self.packed_arr_exprs.insert(id); }
