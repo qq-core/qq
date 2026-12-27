@@ -115,7 +115,7 @@ _parse_import(p *Parser,reexport bool) Import:
   if quoted:
    diag_hints.recover_quoted_import_selector(p, dt.line, dt.col, dt.start)
    return Import{}
-  ip = diag_hints.parse_dotted_import(p, ip, dt.line, dt.col, dt.start)
+  ip = diag_hints.parse_dotted_import(p, ip, dt.line, dt.col, dt.start, if reexport: _PUBLIC_IMPORT_HINT else: "")
  if p.eat(TK_DOT):
   _=p.expect(TK_STAR, "`*`")
   return Import{target=NO path=ip kind=IK_ALL line=t.line col=t.col}

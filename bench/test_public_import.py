@@ -59,6 +59,41 @@ def run(exe, cwd, *args, status=0):
     return p.stdout
 
 
+def dotted_import_repairs(compilers, cwd):
+    (cwd / "dir/child").mkdir(parents=True)
+    write(cwd, "dir/child/leaf", "value() uint: 7\n")
+    public = "write 'pub import a/b: c' to re-export a symbol"
+    path_hint = "use '/' in module import paths: 'import a/b'"
+    cases = (
+        ("pub import leaf.count", "pub import leaf: count", False),
+        ("pub import dir.child.leaf", "pub import dir/child/leaf: value", False),
+        ("pub import dir.child/leaf: value", "pub import dir/child/leaf: value", True),
+        ("import dir.child/leaf.*", "import dir/child/leaf.*", True),
+    )
+    for exe in compilers:
+        for broken, repaired, slash in cases:
+            at = broken.index(".")
+            write(cwd, "main", broken + "\nmain(): _=1\n")
+            report = json.loads(run(exe, cwd, "check", "--fix", "--dry-run", "--json", status=1))
+            row, = report["errors"]
+            assert (row["code"], row["line"], row["col"], row["msg"]) == (
+                "E010", 1, at + 1, path_hint if slash else public), row
+            if slash:
+                assert report["edits"] == [{"file": "main.qq", "p": [at, at + 1], "s": "/"}], report
+                assert repaired == broken[:at] + "/" + broken[at + 1:]
+            else:
+                assert "fix" not in row and not report.get("edits"), report
+            write(cwd, "main", repaired + "\nmain(): _=1\n")
+            run(exe, cwd, "check")
+
+        malformed = "pub import leaf.count { a; b }; bad(+): _=1"
+        write(cwd, "main", malformed + "\n")
+        report = json.loads(run(exe, cwd, "check", "--fix", "--dry-run", "--json", status=1))
+        assert [(e["code"], e["col"]) for e in report["errors"]] == [
+            ("E010", malformed.index(".") + 1), ("E014", malformed.index("+") + 1)], report
+        assert not report.get("edits"), report
+
+
 def field_signatures(compilers, cwd):
     # These names resolve to one declaration. Grouping by resolved type would erase the first spelling.
     imports = "import surface as api\nimport leaf\n"
@@ -96,6 +131,7 @@ def check(compilers, cwd):
             run(exe, cwd, "run", "-t", target)
 
     field_signatures(compilers, cwd)
+    dotted_import_repairs(compilers, cwd)
     write(cwd, "other", "count() uint: 12\n")
     write(cwd, "main", "import surface\nmain(): return\n")
     for text, code in (

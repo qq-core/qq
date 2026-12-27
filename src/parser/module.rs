@@ -185,7 +185,7 @@ impl Parser<'_> {
                 self.recover_quoted_import_selector(dot_sp);
                 return ImportDecl { path, alias: None, items: ImportItems::None, reexport, target: None, span: self.span_from(start) };
             }
-            self.parse_dotted_import(&mut path, dot_sp);
+            self.parse_dotted_import(&mut path, dot_sp, reexport.then_some(PUB_HINT));
         }
         let (alias, items) = if self.eat(&TokKind::Dot) {
             self.expect(&TokKind::Star, "`*`");

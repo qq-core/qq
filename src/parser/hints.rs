@@ -18,14 +18,24 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn parse_dotted_import(&mut self, path: &mut String, dot_sp: crate::span::Span) {
-        self.diags.error_fix(
-            "E010",
-            dot_sp,
-            "use '/' in module import paths: 'import a/b'",
-            Fix { line: 0, at: dot_sp.start as usize, old: ".".into(), new: "/".into() },
-        );
+    pub(super) fn parse_dotted_import(&mut self, path: &mut String, mut dot_sp: Span, public_hint: Option<&str>) {
+        if let Some(hint) = public_hint {
+            let mut next = 1;
+            while matches!(self.peek(next).kind, TokKind::Dot | TokKind::Slash)
+                && matches!(self.peek(next + 1).kind, TokKind::Ident(_)) { next += 2; }
+            if self.peek(next).kind != TokKind::Colon {
+                self.diags.error("E010", dot_sp, hint);
+                self.pos += next;
+                return;
+            }
+        }
         loop {
+            self.diags.error_fix(
+                "E010",
+                dot_sp,
+                "use '/' in module import paths: 'import a/b'",
+                Fix { line: 0, at: dot_sp.start as usize, old: ".".into(), new: "/".into() },
+            );
             let (seg, _) = self.expect_ident("module path segment");
             if !seg.is_empty() {
                 path.push('/');
@@ -34,13 +44,7 @@ impl Parser<'_> {
             if !self.at(&TokKind::Dot) || !matches!(self.peek(1).kind, TokKind::Ident(_)) {
                 break;
             }
-            let sp = self.bump().span;
-            self.diags.error_fix(
-                "E010",
-                sp,
-                "use '/' in module import paths: 'import a/b'",
-                Fix { line: 0, at: sp.start as usize, old: ".".into(), new: "/".into() },
-            );
+            dot_sp = self.bump().span;
         }
     }
 

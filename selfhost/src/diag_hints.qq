@@ -12,15 +12,22 @@ recover_quoted_import_selector(p *Parser, ln, col, at uint) uses alloc mem io:
  else:
   err_code(p.ctx, "E010", p.file, ln, col, msg)
 
-parse_dotted_import(p *Parser, ip str, dt_line, dt_col, dt_start uint) str uses alloc mem io:
- err_fix_at(p.ctx, "E010", p.file, dt_line, dt_col, "use '/' in module import paths: 'import a/b'", FX_REPLACE, dt_start, "/", dt_start + 1)
+parse_dotted_import(p *Parser, ip str, dt_line, dt_col, dt_start uint, public_hint str) str uses alloc mem io:
+ if public_hint.len>0:
+  next=1
+  while (p.peek_kind(next) in TK_DOT,TK_SLASH) && p.peek_kind(next+1)==TK_IDENT: next+=2
+  if p.peek_kind(next)!=TK_COLON:
+   err_code(p.ctx,"E010",p.file,dt_line,dt_col,public_hint)
+   p.pos+=next
+   return ip
  use sb = str.buf_from(ip)
  while true:
+  err_fix_at(p.ctx, "E010", p.file, dt_line, dt_col, "use '/' in module import paths: 'import a/b'", FX_REPLACE, dt_start, "/", dt_start + 1)
   seg = p.expect_id("module path segment")
   if seg.len > 0 { sb.push_byte('/'); sb.push(seg) }
   if !p.at(TK_DOT) || p.peek_kind(1) != TK_IDENT: break
   dt = p.bump()
-  err_fix_at(p.ctx, "E010", p.file, dt.line, dt.col, "use '/' in module import paths: 'import a/b'", FX_REPLACE, dt.start, "/", dt.start + 1)
+  dt_line=dt.line; dt_col=dt.col; dt_start=dt.start
  p.ctx.sp.dup(sb.as_str())
 
 // Returns 0 for normal decl, 1 if top-level `use` consumed, 2 if `def` skipped before fn decl.
