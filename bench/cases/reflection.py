@@ -534,7 +534,12 @@ main() uses alloc:
     _check("comptime_error_vec_zeros_str_e116", "err:E116", """import std/vec
 main() uses alloc:
  _ = vec.zeros<str>(4)
-""", must_contain=("Vec.zeros", ".qq:3:6:")),
+""", must_contain=("vec.zeros", "vec.filled(n, value)", ".qq:3:6:")),
+    _check("comptime_error_vec_zeros_owner_e116", "err:E116", """import std/str
+import std/vec
+main() uses alloc:
+ _ = vec.zeros<Buf>(4)
+""", must_contain=("vec.zeros", "vec.with_cap", "push each value", ".qq:4:6:")),
     _check("comptime_error_vec_filled_owner_e116", "err:E116", """import std/str
 import std/vec
 main() uses alloc:
