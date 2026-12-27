@@ -77,7 +77,7 @@ Config._report(samples []uint,runner str) uses io alloc:
   out.push(f"warmup={warmup} runs={runs} median={median}ns p95={p95}ns (nearest rank) min={first}ns max={last}ns")
  io.println(out.as_str())
 
-Config._measure(cmd str,first,n uint,runner str="") int uses io alloc:
+Config._measure(cmd str,first,n uint,runner str="",label str="") int uses io alloc:
  args=vec.with_cap<str>(n-first+(if runner.len>0: 2 else: 1))
  if runner.len>0: args.push(runner)
  args.push(cmd)
@@ -90,8 +90,20 @@ Config._measure(cmd str,first,n uint,runner str="") int uses io alloc:
  for i..runs:
   if _launch(argv,"run",i+1,&ns)!=0: return 1
   samples[i]=ns
- _report(samples[..],pool.path_base(runner))
+ _report(samples[..],label)
  0
+
+_execution_label(bin,runner str) str uses io alloc mem:
+ if runner.len>0: return pool.path_base(runner)
+ host=source_path.linux_machine()
+ if host==0: return ""
+ // A foreign ELF can run through the kernel even without an emulator on PATH.
+ use f=fs.open(bin) !_: return ""
+ hdr byte[20]
+ f.read_exact(hdr[..]) !_: return ""
+ if hdr[..4] as str!="\x7fELF"||hdr[4]!=2||hdr[5]!=1: return ""
+ machine=(hdr[18] as uint)|((hdr[19] as uint)<<8)
+ if machine!=0&&machine!=host: "binfmt_misc" else: ""
 
 Config._build(file str,first,n uint) int uses io alloc mem:
  sp=pool.pool_new()
@@ -121,8 +133,10 @@ Config._build(file str,first,n uint) int uses io alloc mem:
   selected=json.obj_get(receipt.as_str(),"target") ??""
   if selected=="\"native\"": target="native"
   elif selected!="\"aarch64\"": return _error("build","invalid target in build receipt")
- runner=if str.ends_with(target,"-linux"): source_path.linux_cross_runner(&sp,target,false,win) else: ""
- _measure(bin,first,n,runner)
+ linux=str.ends_with(target,"-linux")
+ runner=if linux: source_path.linux_cross_runner(&sp,target,false,win) else: ""
+ label=if linux: _execution_label(bin,runner) else: ""
+ _measure(bin,first,n,runner,label)
 
 run(st,n uint) int uses io alloc mem:
  cfg=Config{warmup=1 runs=9}

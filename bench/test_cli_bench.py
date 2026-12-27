@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import shlex
@@ -90,6 +91,30 @@ def check_cross_runner(compiler, root, settings, result):
     rows = [json.loads(line) for line in (root / "runner.jsonl").read_text().splitlines()]
     assert len(rows) == 3 and len({row[2] for row in rows}) == 1, rows
     assert all((elf, actual, args) == (header[:6].hex(), machine, sentinels) for elf, actual, _, args in rows), rows
+    native = {62: "x86_64-linux", 183: "aarch64-linux", 243: "riscv64-linux"}.get(host)
+    if native is None:
+        return
+    settings["PATH"] = ""
+    report = result("--warmup", "0", "--runs", "1", "-t", native, "cross.qq")
+    verify(report, 0, 1)
+    assert report["target"] == native and "runner" not in report, report
+    artifact = root / "cross-direct"
+    subprocess.run(
+        [compiler, "build", "--release", "-t", target, "-o", artifact, "cross.qq"],
+        capture_output=True, cwd=root, env=settings, timeout=30, check=True,
+    )
+    # Check kernel support independently before requiring the binfmt result.
+    try:
+        direct = subprocess.run([artifact], capture_output=True, cwd=root, env=settings, timeout=10)
+    except OSError as exc:
+        if exc.errno in (errno.ENOEXEC, errno.ENOENT):
+            return
+        raise
+    if direct.returncode != 0:
+        return
+    report = result("--warmup", "0", "--runs", "1", "-t", target, "cross.qq")
+    verify(report, 0, 1)
+    assert (report["target"], report.get("runner")) == (target, "binfmt_misc"), report
 
 
 def check(compiler: Path, root: Path) -> None:
@@ -209,6 +234,8 @@ def check(compiler: Path, root: Path) -> None:
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        sys.exit("Run this benchmark check without Python optimization")
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     with tempfile.TemporaryDirectory(prefix="qq-bench-") as directory:
