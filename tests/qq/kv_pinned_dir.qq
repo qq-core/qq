@@ -1,0 +1,166 @@
+import std/fs
+import std/kv
+import std/os
+import std/str
+
+_open_err(path str,strict bool) uint uses alloc io:
+ if strict {_=kv.open_strict(path) !badmagic: return 1 !corrupt: return 2 !_: return 3;return 0}
+ _=kv.open(path) !badmagic: return 1 !corrupt: return 2 !_: return 3
+ 0
+
+test "kv pinned directory operations survive parent rename across open, put, overwrite, compact and reopen":
+ td=fs.temp_dir_new("qq_kv_pin_")?
+ defer _=fs.remove_all(td.as_str())
+ dir1=f"{td.as_str()}/store_a"
+ dir2=f"{td.as_str()}/store_b"
+ fs.make_dir(dir1.as_str())?
+ wal1=f"{dir1.as_str()}/data.wal"
+ wal2=f"{dir2.as_str()}/data.wal"
+ db=kv.open(wal1.as_str())?
+ db.put("k1","v1")?
+ db.put("k2","v2")?
+ db.put("k1","v1-updated")?
+ assert(db.len()==2&&(db.get("k1") ??"")=="v1-updated")
+ if fs.dir_ops_supported():
+  fs.rename(dir1.as_str(),dir2.as_str())?
+  // Compact and subsequent writes still target the pinned directory handle.
+  db.put("k3","v3")?
+  db.compact()?
+  db.put("k2","v2-after-compact")?
+  assert(db.len()==3&&(db.get("k2") ??"")=="v2-after-compact")
+  db.close()
+  assert(!fs.exists(wal1.as_str()))
+  db2=kv.open_strict(wal2.as_str())?
+  assert(db2.len()==3&&(db2.get("k1") ??"")=="v1-updated")
+  assert((db2.get("k2") ??"")=="v2-after-compact"&&(db2.get("k3") ??"")=="v3")
+  db2.close()
+ else:
+  db.compact()?
+  db.close()
+  db2=kv.open_strict(wal1.as_str())?
+  assert(db2.len()==2&&(db2.get("k1") ??"")=="v1-updated"&&(db2.get("k2") ??"")=="v2")
+  db2.close()
+
+test "kv refuses symlinked final file and symlinked parent directory":
+ if !fs.dir_ops_supported(): return
+ td=fs.temp_dir_new("qq_kv_pin_sym_")?
+ defer _=fs.remove_all(td.as_str())
+ real_dir=f"{td.as_str()}/real_dir"
+ link_dir=f"{td.as_str()}/link_dir"
+ fs.make_dir(real_dir.as_str())?
+ if os.exec(["/bin/ln","-s",real_dir.as_str(),link_dir.as_str()])!=0: return
+ via_link_dir=f"{link_dir.as_str()}/db.wal"
+ assert(_open_err(via_link_dir.as_str(),false)==3&&_open_err(via_link_dir.as_str(),true)==3)
+ assert(!fs.exists(f"{real_dir.as_str()}/db.wal".as_str()))
+ real_wal=f"{real_dir.as_str()}/real.wal"
+ link_wal=f"{real_dir.as_str()}/link.wal"
+ fs.write_all(real_wal.as_str(),"QQKV0001")?
+ assert(os.exec(["/bin/ln","-s",real_wal.as_str(),link_wal.as_str()])==0)
+ assert(_open_err(link_wal.as_str(),false)==3&&_open_err(link_wal.as_str(),true)==3)
+
+test "kv WAL caps preserve state and compaction releases frame budget":
+ td=fs.temp_dir_new("qq_kv_caps_")?
+ defer _=fs.remove_all(td.as_str())
+ p=f"{td.as_str()}/cap.wal"
+ d=kv.open(p.as_str(),23,1)?
+ d.put("a","v")?
+ saved=fs.read_buf(p.as_str())?
+ limited=false;d.put("b","w") !toolarge {limited=true} !_ {assert(false)}
+ assert(limited&&d.len()==1&&!d.has("b"))
+ limited=false;_=d.del("a") !toolarge {limited=true;false} !_ {assert(false);false}
+ assert(limited&&d.has("a"))
+ limited=false;d.put_batch(["a"],["x"]) !toolarge {limited=true} !_ {assert(false)}
+ assert(limited&&(d.get("a") ??"")=="v"&&fs.read_buf(p.as_str())?.as_str()==saved.as_str())
+ d.close()
+ exact=kv.open_strict(p.as_str(),23,1)?;assert(exact.len()==1);exact.close()
+ for caps in [[22 as uint,1],[23,0]]:
+  limited=false
+  rejected=kv.open(p.as_str(),caps[0],caps[1]) !toolarge {limited=true;kv.Db{}} !_ {assert(false);kv.Db{}}
+  assert(limited&&fs.read_buf(p.as_str())?.as_str()==saved.as_str())
+ empty=f"{td.as_str()}/empty.wal"
+ z=kv.open(empty.as_str(),8,0)?;assert(z.len()==0)
+ limited=false;z.put("a","v") !toolarge {limited=true} !_ {assert(false)}
+ assert(limited&&fs.size(empty.as_str())? ==8);z.close()
+ absent=f"{td.as_str()}/absent.wal"
+ limited=false
+ rejected=kv.open(absent.as_str(),7,0) !toolarge {limited=true;kv.Db{}} !_ {assert(false);kv.Db{}}
+ assert(limited&&!fs.exists(absent.as_str()))
+ again=kv.open(p.as_str(),128,3)?
+ again.put("a","w")?;again.put("a","x")?
+ limited=false;again.put("a","y") !toolarge {limited=true} !_ {assert(false)}
+ assert(limited)
+ again.compact()?;again.put("a","y")?;again.close()
+ after=kv.open_strict(p.as_str(),128,3)?
+ assert((after.get("a") ??"")=="y"&&after.stats().recovered_frames==2)
+
+test "kv crash recovery, bitflip detection, bad magic and validation":
+ td=fs.temp_dir_new("qq_kv_rec_")?
+ defer _=fs.remove_all(td.as_str())
+ tf_tr=f"{td.as_str()}/trunc.wal";pt=tf_tr.as_str()
+ if true {d=kv.open(pt)?;d.put("k1","v1")?;d.put("k2","v2")?;d.put("k3","will-be-torn")?;d.close()}
+ raw_tr=fs.read_buf(pt)?;assert(raw_tr.len > 10)
+ fs.write_all(pt,raw_tr.as_str()[..raw_tr.len - 5])?
+ assert(_open_err(pt,true)==2)
+ if true:
+  dr=kv.open(pt)?
+  assert(dr.len()==2&&(dr.get("k1") ??"")=="v1"&&(dr.get("k2") ??"")=="v2"&&!dr.has("k3"))
+  assert(dr.stats().recovered_frames==2&&dr.stats().truncated_tail_bytes > 0)
+  dr.put("k4","healed")?;dr.close()
+ if true {dh=kv.open_strict(pt)?;assert(dh.len()==3&&(dh.get("k4") ??"")=="healed"&&dh.stats().truncated_tail_bytes==0);dh.close()}
+ tf_fl=f"{td.as_str()}/flip.wal";pf=tf_fl.as_str()
+ if true {d=kv.open(pf)?;d.put("good1","aaa")?;d.put("good2","bbb")?;d.put("victim","payload123")?;d.close()}
+ raw_fl=fs.read_buf(pf)?;assert(raw_fl.len > 8);raw_fl[raw_fl.len - 6]^=1
+ fs.write_all(pf,raw_fl.as_str())?;assert(_open_err(pf,true)==2)
+ if true:
+  df=kv.open(pf)?
+  assert(df.len()==2&&(df.get("good1") ??"")=="aaa"&&(df.get("good2") ??"")=="bbb"&&!df.has("victim"))
+  assert(df.stats().truncated_tail_bytes > 0)
+  df.put("victim2","crcflip")?;df.close()
+ raw_fc=fs.read_buf(pf)?;assert(raw_fc.len > 8);raw_fc[raw_fc.len - 1]^=0x80
+ fs.write_all(pf,raw_fc.as_str())?;assert(_open_err(pf,true)==2)
+ if true {df2=kv.open(pf)?;assert(df2.len()==2&&!df2.has("victim2")&&df2.stats().truncated_tail_bytes > 0);df2.close()}
+ tf_bm=f"{td.as_str()}/badmagic.wal";pb=tf_bm.as_str()
+ fs.write_all(pb,"NOT_QQKV_HEADER")?;assert(_open_err(pb,false)==1)
+ fs.write_all(pb,"QQK")?;assert(_open_err(pb,false)==1)
+ fs.write_all(pb,"")?;assert(_open_err(pb,true)==2)
+ if true:
+  de=kv.open(pb)?;assert(de.len()==0&&de.stats().wal_bytes==8)
+  got_bk=false;de.put("","v") !badkey {got_bk=true} !_ {assert(false)};assert(got_bk)
+  got_dk=false;_=de.del("") !badkey {got_dk=true;false} !_ {assert(false);false};assert(got_dk)
+  m1 str[1]=["a"];m2 str[2]=["1","2"]
+  got_mm=false;de.put_batch(m1,m2) !badkey {got_mm=true} !_ {assert(false)};assert(got_mm)
+  big_k=str.repeat("k",kv.MAX_KEY_LEN+1)
+  got_tl=false;de.put(big_k.as_str(),"v") !toolarge {got_tl=true} !_ {assert(false)};assert(got_tl)
+
+test "kv rejects symlink targets including dangling and zero-byte links":
+ if os.is_windows(): return
+ td=fs.temp_dir_new("qq_kv_sym_")?;defer _=fs.remove_all(td.as_str())
+ tz=f"{td.as_str()}/zero.wal";lz=f"{td.as_str()}/link_zero.wal";fs.write_all(tz.as_str(),"")?
+ if os.exec(["/bin/ln","-s",tz.as_str(),lz.as_str()])!=0: return
+ assert(_open_err(lz.as_str(),false)==3&&_open_err(lz.as_str(),true)==3&&fs.size(tz.as_str())? ==0)
+ tw=f"{td.as_str()}/real.wal";lw=f"{td.as_str()}/link_real.wal";fs.write_all(tw.as_str(),"QQKV0001torn")?
+ ld=f"{td.as_str()}/link_dangling.wal";miss=f"{td.as_str()}/missing.wal"
+ assert(os.exec(["/bin/ln","-s",tw.as_str(),lw.as_str()])==0&&os.exec(["/bin/ln","-s",miss.as_str(),ld.as_str()])==0)
+ assert(_open_err(lw.as_str(),false)==3&&_open_err(lw.as_str(),true)==3&&fs.read_buf(tw.as_str())?.as_str()=="QQKV0001torn")
+ assert(_open_err(ld.as_str(),false)==3&&_open_err(ld.as_str(),true)==3&&!fs.exists(miss.as_str()))
+
+test "kv bulk compaction and batch rollback preserve state across reopen":
+ td=fs.temp_dir_new("qq_kv_bulk_")?
+ defer _=fs.remove_all(td.as_str())
+ tf=f"{td.as_str()}/bulk.wal";p=tf.as_str()
+ if true:
+  db=kv.open(p)?
+  bad_k str[2]=["ok_should_rollback",""];bad_v str[2]=["v","v"]
+  got_bb=false;db.put_batch(bad_k,bad_v) !badkey {got_bb=true} !_ {assert(false)}
+  assert(got_bb&&!db.has("ok_should_rollback"))
+  kb=str.buf_new();vb=str.buf_new()
+  for i..40 {kb.clear();kb.push("bulk:");kb.push_u64(i);vb.clear();vb.push("val:");vb.push_u64(i * 7);db.put(kb.as_str(),vb.as_str())? }
+  for i..20 {kb.clear();kb.push("bulk:");kb.push_u64(i * 2);assert(db.del(kb.as_str())?)}
+  before_sz=db.stats().wal_bytes;assert(db.stats().dead_bytes > 400)
+  db.compact()?
+  after_st=db.stats();assert(after_st.entries==20&&after_st.dead_bytes==0&&after_st.wal_bytes < before_sz)
+  for i..20 {kb.clear();kb.push("bulk:");kb.push_u64(i * 2+1);vb.clear();vb.push("val:");vb.push_u64((i * 2+1) * 7);assert((db.get(kb.as_str()) ??"")==vb.as_str())}
+  db.put("after_compact","ok")?;db.close()
+ db2=kv.open_strict(p)?
+ assert(db2.len()==21&&(db2.get("after_compact") ??"")=="ok"&&db2.stats().dead_bytes==0&&db2.stats().recovered_frames==21)
+ db2.close()
