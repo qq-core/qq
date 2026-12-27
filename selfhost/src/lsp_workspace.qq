@@ -5,7 +5,7 @@ struct Document:
  uri,path,text str
  original Buf
  version int
- deps,packages Vec<str>
+ deps,physical,packages Vec<str>
  names pool.Pool
 
 _dup(s str) str uses alloc mem:
@@ -29,18 +29,23 @@ Document.replace(src str) uses alloc mem:
 
 Document.close() uses alloc mem:
  _free(uri); _free(path); _free(text)
- original.close(); deps.close(); packages.close(); names.close()
+ original.close(); deps.close(); physical.close(); packages.close(); names.close()
 
 Document.depends(p str) bool:
  if p.len==0: return false
  for d in deps: if d==p: return true
  false
 
-Document._record(ctx const *Ctx,peers const *Vec<str>) uses alloc:
- deps.clear(); packages.clear(); names.rewind(pool.PoolMark{})
+Document._record(ctx const *Ctx,peers const *Vec<str>,snap const *load_overlay.Snapshot) uses alloc:
+ deps.clear()
+ physical.clear()
+ packages.clear()
+ names.rewind(pool.PoolMark{})
  for r in ctx.editor_roots: packages.push(names.dup(r.local))
  for i in 1..ctx.files.len: deps.push(names.dup(ctx.files[i].path))
  for path in *peers: deps.push(names.dup(path))
+ for i,path in snap.paths:
+  if i<ctx.files.len&&path!=ctx.files[i].path: physical.push(names.dup(path))
 
 // Virtual documents have no local directory for resolving imports.
 _virtual(ctx *Ctx,d const *Document) uses alloc mem io:
@@ -63,7 +68,7 @@ load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool,plan 
   return
  peers=vec.new<str>()
  load_root(ctx,entries,p,i,&peers,plan,snap)
- entries[i]._record(ctx,&peers)
+ entries[i]._record(ctx,&peers,snap)
 
 _sources(entries const *Vec<Document>,p str,i uint) Vec<load_overlay.Source> uses alloc:
  src=vec.new<load_overlay.Source>()

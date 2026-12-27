@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Check save synchronization against disk resolution and editor overlays."""
+"""Check save and file watcher synchronization against disk and editor overlays."""
 import argparse
 from contextlib import contextmanager
 import errno
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,15 +15,25 @@ else:
 
 
 @contextmanager
-def _server(qq, root):
+def _server(qq, root, watch=None):
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(root / "cache"))
     with stdio_process([qq, "lsp"], cwd=root, env=settings) as proc:
         c = Client(proc)
         options = {"rootUri": root.as_uri(), "capabilities": {"textDocument": {
             "synchronization": {"didSave": True},
         }}}
+        if watch is not None:
+            options["capabilities"]["workspace"] = {"didChangeWatchedFiles": {"dynamicRegistration": watch}}
         sync = c.call("initialize", options)["capabilities"]["textDocumentSync"]
         c.send("initialized", {})
+        if watch:
+            request = c.receive()
+            assert request.get("method") == "client/registerCapability" and request.get("id") is not None, request
+            registration, = request["params"]["registrations"]
+            assert registration["method"] == "workspace/didChangeWatchedFiles", registration
+            watchers = registration["registerOptions"]["watchers"]
+            assert sorted(w["globPattern"] for w in watchers) == ["**/*.qq", "**/qq.lock", "**/qq.toml"], watchers
+            c.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": None}).encode())
         yield c, sync
         assert c.call("shutdown", None) is None
         c.send("exit", None)
@@ -91,6 +102,67 @@ def _closed_import(qq):
             assert c.definition(3, col, uri) == target(0)
 
 
+def _watch(c, unopened, *changes):
+    c.send("workspace/didChangeWatchedFiles", {"changes": [
+        {"uri": path.as_uri(), "type": kind} for path, kind in changes
+    ]})
+    # Count every publication before a request that needs no checked document.
+    c.request += 1
+    c.send("textDocument/documentSymbol", {"textDocument": {"uri": unopened.as_uri()}}, c.request)
+    reports = []
+    while True:
+        msg = c._message()
+        if msg.get("id") == c.request:
+            assert msg["result"] == [], msg
+            return reports
+        assert msg.get("method") == "textDocument/publishDiagnostics", msg
+        reports.append(msg["params"])
+
+
+def _watched_changes(qq):
+    with TemporaryDirectory(prefix="qq-lsp-watch-") as temp:
+        root = Path(temp).resolve()
+        main, sibling, helper = (root / name for name in ("main.qq", "sibling.qq", "helper.qq"))
+        uri, other = main.as_uri(), sibling.as_uri()
+        disk = b"run() uint: 0\n"
+        overlay = "import helper\r\nrun() uint: helper.increment(1)\r\n"
+        col = len("run() uint: helper.")
+        decl, comment = b"increment(x uint) uint: x+1\n", b"// moved on disk\n"
+        initial, moved = decl + comment, comment + decl
+        for path in main, sibling:
+            path.write_bytes(disk)
+        helper.write_bytes(initial)
+
+        def target(line):
+            return {"uri": helper.as_uri(), "range": span(line, 0, len("increment"))}
+
+        with _server(qq, root, watch=False) as (c, _):
+            assert not c.edit("Open", overlay, 3, uri)
+            assert not c.edit("Open", overlay, 8, other)
+            assert not c.edit("Change", "\r\n" + overlay, 4, uri)
+            assert c.definition(2, col, uri) == target(0)
+            unrelated = root / "unrelated.qq"
+            unrelated.write_bytes(disk)
+            assert not _watch(c, unrelated, (unrelated, 1))
+
+            stamp = helper.stat()
+            helper.write_bytes(moved)
+            os.utime(helper, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            updated = helper.stat()
+            assert (updated.st_size, updated.st_mtime_ns) == (stamp.st_size, stamp.st_mtime_ns)
+            reports = _watch(c, unrelated, (helper, 2), (unrelated, 2), (helper, 2))
+            actual = c.definition(2, col, uri)
+            assert actual == target(1), actual
+            assert c.definition(1, col, other) == target(1)
+            expected = [{"uri": doc, "version": v, "diagnostics": []} for doc, v in ((uri, 4), (other, 8))]
+            assert sorted(reports, key=lambda row: row["uri"]) == expected, reports
+            assert main.read_bytes() == sibling.read_bytes() == disk
+
+        with _server(qq, root, watch=True) as (c, _):
+            assert not c.edit("Open", overlay, 3, uri)
+            assert c.definition(1, col, uri) == target(1)
+
+
 def _local_shadow(qq):
     with TemporaryDirectory(prefix="qq-lsp-shadow-") as temp:
         root = Path(temp).resolve()
@@ -113,7 +185,7 @@ def _local_shadow(qq):
             assert c.definition(1, col, uri) == sdk
 
 
-def _project(qq, change_manifest):
+def _project(qq, change_manifest, watched=False):
     with TemporaryDirectory(prefix="qq-lsp-project-") as temp:
         root = Path(temp).resolve()
         manifest, lock = root / "qq.toml", root / "qq.lock"
@@ -134,12 +206,20 @@ def _project(qq, change_manifest):
             left_target = {"uri": left.as_uri(), "range": span(0, 0, 5)}
             assert c.definition(1, col, uri) == left_target
             path = manifest if change_manifest else lock
+
+            def refresh():
+                if not watched:
+                    return c.edit("Save", v=1, uri=uri)
+                report, = _watch(c, path, (path, 2))
+                assert report["uri"] == uri and report["version"] == 1, report
+                return report["diagnostics"]
+
             initial = path.read_bytes()
             updated = initial.replace(b'"left"', b'"next"') if change_manifest else b"[" + initial[1:]
             stamp = path.stat()
             path.write_bytes(updated)
             os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-            diagnostics = c.edit("Save", v=1, uri=uri)
+            diagnostics = refresh()
             if change_manifest:
                 assert not diagnostics, diagnostics
                 actual = c.definition(1, col, uri)
@@ -148,7 +228,7 @@ def _project(qq, change_manifest):
                 assert [d["code"] for d in diagnostics] == ["E001"], diagnostics
                 assert "lock_bad_line" in diagnostics[0]["message"], diagnostics
             path.write_bytes(initial)
-            assert not c.edit("Save", v=1, uri=uri)
+            assert not refresh()
             assert c.definition(1, col, uri) == left_target
 
 
@@ -288,9 +368,12 @@ def _changed_package_origin(qq):
 
 def check_save(qq):
     _closed_import(qq)
+    _watched_changes(qq)
     _local_shadow(qq)
     _project(qq, change_manifest=True)
     _project(qq, change_manifest=False)
+    _project(qq, change_manifest=True, watched=True)
+    _project(qq, change_manifest=False, watched=True)
     _changed_binding(qq)
     _changed_package_origin(qq)
     _newly_missing_peer(qq)

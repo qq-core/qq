@@ -101,3 +101,11 @@ publish(uri str,v int,diagnostics str) uses alloc io:
  if v!=NO: sb.push(f",\"version\":{v}")
  sb.push(f",\"diagnostics\":{diagnostics}}}}}")
  _send_msg(sb.as_str())
+
+pkg watch_files() uses io alloc:
+ use sb=Buf{}
+ sb.push("{\"jsonrpc\":\"2.0\",\"id\":\"qq/watchFiles\",\"method\":\"client/registerCapability\",")
+ sb.push("\"params\":{\"registrations\":[")
+ sb.push("{\"id\":\"qq/watchFiles\",\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":{\"watchers\":[")
+ sb.push("{\"globPattern\":\"**/*.qq\"},{\"globPattern\":\"**/qq.toml\"},{\"globPattern\":\"**/qq.lock\"}]}}]}}")
+ _send_msg(sb.as_str())

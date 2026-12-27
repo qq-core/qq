@@ -1,0 +1,60 @@
+/// Invalidate editor snapshots when a client reports a source or package file change.
+import pool.*
+
+pkg supported(params str) bool:
+ caps=json.obj_get(params,"capabilities") else return false
+ workspace=json.obj_get(caps,"workspace") else return false
+ watched=json.obj_get(workspace,"didChangeWatchedFiles") else return false
+ (json.obj_get(watched,"dynamicRegistration") ??"")=="true"
+
+pkg struct Changes:
+ paths map.StrMap
+ projects Vec<str>
+ names Pool
+
+Changes.close() uses alloc:
+ paths.close()
+ projects.close()
+ names.close()
+
+Changes._add(path str,project,win bool) uses io alloc mem:
+ if paths.has(path): return
+ paths.set(path,1)
+ if project: projects.push(source_path.parent(path,win))
+ alias=load_overlay.phys_path(&names,path,win)
+ if alias.len==0||paths.has(alias): return
+ paths.set(alias,1)
+ if project: projects.push(source_path.parent(alias,win))
+
+pkg changes() Changes uses alloc: Changes{paths=map.str_new() names=pool_new()}
+
+pkg Changes.read(params str,win bool) uses io alloc mem:
+ raw=json.obj_get(params,"changes") else return
+ it=json.arr_iter(raw)
+ use uri=Buf{}
+ use decoded=Buf{}
+ while it.next() as event:
+  kind=json.obj_get(event,"type") else continue
+  if !(kind in "1","2","3"): continue
+  raw_uri=json.obj_get(event,"uri") else continue
+  uri.clear()
+  if !json.parser(raw_uri).parse_str(&uri)||!lsp_uri.decode(uri.as_str(),&decoded,win): continue
+  path=source_path.logical(&names,decoded.as_str(),win)
+  base=path_base(path)
+  project=base in "qq.toml","qq.lock"
+  if project||str.ends_with(base,".qq"): _add(path,project,win)
+
+Changes._affects_path(path str) bool:
+ if paths.has(path): return true
+ for project in projects:
+  if pkg_cache.path_within(path,project): return true
+ false
+
+pkg Changes.affects(d const *lsp_workspace.Document) bool:
+ if d.path.len==0: return false
+ if _affects_path(d.path): return true
+ for path in d.deps:
+  if _affects_path(path): return true
+ for path in d.physical:
+  if _affects_path(path): return true
+ false

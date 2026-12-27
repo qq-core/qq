@@ -234,6 +234,15 @@ Docs.publish(i uint) uses io alloc mem:
  _load(i); _ensure_diag()
  lsp_wire.publish(entries[i].uri,entries[i].version,reply.as_str())
 
+Docs._watch(params str) uses io alloc mem:
+ if entries.len==0: return
+ use changes=lsp_watch.changes()
+ changes.read(params,win)
+ for i..entries.len:
+  if !changes.affects(&entries[i]): continue
+  if current==i: _reset()
+  publish(i)
+
 Docs._select_uri(uri str) bool uses alloc mem io:
  i=idx.get(uri) else return false
  _load(i); true
@@ -385,12 +394,16 @@ run_lsp() int uses io alloc mem:
  symbols=lsp_symbols.Options{}
  msg = str.buf_new(); meth = str.buf_new(); ub = str.buf_new(); tb = str.buf_new()
  shutdown = false; fixes=false; renames=false; code int = 0
+ watch=false
  while rd.read_msg(&msg):
   ms = msg.as_str()
   if !json.validate(ms) || !_get_str(ms, "method", &meth): continue
   m = meth.as_str()
   params=json.obj_get(ms,"params") ?? ""
-  if m=="initialized": continue
+  if m=="initialized":
+   if watch:
+    lsp_wire.watch_files()
+    watch=false
   elif m == "exit" { code = if shutdown: 0 else: 1; break }
   elif m in "textDocument/didOpen","textDocument/didChange":
    td = json.obj_get(params,"textDocument") else continue
@@ -400,6 +413,7 @@ run_lsp() int uses io alloc mem:
    elif _get_str(td,"text",&tb): docs.set(ub.as_str(),&tb,v,true)
   elif m=="workspace/didChangeWorkspaceFolders":
    if lsp_rename_graph.change_roots(params,&docs.roots,docs.win): docs.folders_explicit=true
+  elif m=="workspace/didChangeWatchedFiles": docs._watch(params)
   elif m == "textDocument/didSave":
    if _get_uri(params,&ub):
     if i=docs.idx.get(ub.as_str()):
@@ -423,6 +437,7 @@ run_lsp() int uses io alloc mem:
      docs.related_info=lsp_actions.supports_related(params)
      fixes=lsp_actions.supported(params)
      renames=lsp_rename.supported(params)
+     watch=lsp_watch.supported(params)
      if renames: tb.push(",\"renameProvider\":{\"prepareProvider\":true}")
      if fixes: tb.push(",\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}")
      tb.push("},\"serverInfo\":{\"name\":\"qqc-lsp\",\"version\":\"")
