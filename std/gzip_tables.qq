@@ -1,5 +1,6 @@
 /// Compact and paired Huffman entries for RFC 1951 DEFLATE decoding.
 
+import std/mem
 import std/vec
 
 pkg const FBITS = 10
@@ -66,3 +67,32 @@ pkg pair_table(root,df const []u32) vec.Vec<uint> uses alloc:
    joined=de+add
    lf[j]=if de!=0&&end<=PAIR_BITS: joined else: e
  table
+
+// Longer codes produce the same entries as the tables. Invalid codes return zero.
+pkg long(buf uint,cnt const []uint,sym const []half,distance bool) uint:
+ if cnt.len<16: return 0
+ code=0; first=0; idx=0
+ for b in 1..16:
+  code=(code<<1)|(buf&1); buf>>=1
+  c=cnt[b]
+  if code>=first&&code-first<c:
+   si=idx+(code-first)
+   if si>=sym.len: return 0
+   s=sym[si] as uint
+   return if distance: dist_entry(b,s) else: lit_entry(b,s)
+  idx+=c; first=(first+c)<<1
+ 0
+
+// The first byte picks a fixed code. Only literals 144-255 use bit nine.
+pkg fixed(l,d []u32):
+ if l.len<FSIZE||d.len<DSIZE: return
+ rev uint[16]=[0,8,4,12,2,10,6,14,1,9,5,13,3,11,7,15]
+ for i..256:
+  r=(rev[i&15]<<4)|rev[i>>4]
+  e=if r<48: lit_entry(7,256+(r>>1)) elif r<192: LIT|((r-48)<<8)|8 else: lit_entry(8,r+88)
+  if r>=200: e=LIT|((r-128)<<9)|9
+  l[i]=e as u32; l[i+256]=(if r<200: e else: e+256) as u32
+ // Only five bits select a fixed distance. Replicate the 32 entries across the table.
+ for i..32: d[i]=dist_entry(5,(rev[i&15]<<1)|(i>>4)) as u32
+ for i in 1..8: mem.copy_within(d,i*32,0,32)
+ mem.copy_within(l,512,0,512)

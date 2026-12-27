@@ -1,0 +1,137 @@
+/// Incremental RFC 1950 zlib and raw RFC 1951 DEFLATE streams.
+
+import std/_deflate_zlib as zlib
+import std/_gzip_verify as frame
+import std/bytes
+import std/gzip
+import std/gzip_tables as huff
+import std/str
+import std/vec
+
+const _WINDOW=32768
+// The longest dynamic header fits in 3+14+19*3+316*14 bits, even with a partial first byte.
+const _CARRY=1024
+enum _Phase: header,body,trailer,done
+
+/// Invalid or truncated input, cumulative output limit, Adler-32 mismatch or a preset dictionary.
+type InflateErr=baddeflate|bomb|crc|dictionary
+
+struct _Reader:
+ blocks gzip.Blocks
+ history str.Buf
+ phase _Phase
+ total,limit uint
+ raw bool
+ sum word
+ lf,df vec.Vec<u32>
+ lc,dc vec.Vec<uint>
+ ls,ds vec.Vec<half>
+
+/// Owns a sliding window, the current Huffman tables and at most one partial header or symbol.
+struct Inflater:
+ _reader _Reader
+ _pending str.Buf
+ _failed bool
+
+/// Reads one zlib stream, or raw DEFLATE with raw=true. The limit applies across all writes through finish.
+inflater(max_out uint,raw bool=false) Inflater:
+ Inflater{_reader=_Reader{limit=max_out =raw}}
+
+_Reader._drain(s str,p *uint,lit,dist *gzip.HT,dst *str.Buf) uint uses alloc:
+ while true:
+  start=history.len
+  state=blocks
+  end=frame.end_limit(start,limit-total)
+  rc=gzip.inflate_chunk(s,p,&history,end,lit,dist,&state,true,false)
+  blocks=state
+  if rc!=frame.OK&&rc!=frame.MORE: return rc
+  if history.len>start:
+   part=history.as_str()[start..]
+   if !raw: sum=zlib.adler32(part,sum)
+   dst.push(part);total+=part.len
+  if rc==frame.OK:
+   phase=if raw: _Phase.done else: _Phase.trailer
+   return frame.OK
+  if history.len<frame.DRAIN: return frame.MORE
+  bytes.copy_within(history[..],0,history.len-_WINDOW,_WINDOW)
+  history.truncate(_WINDOW)
+ frame.BAD
+
+_Reader._body(s str,p *uint,dst *str.Buf) uint uses alloc:
+ // Borrow the tables independently of the rolling window. Allocate once per inflater.
+ lits=lf.take();dists=df.take()
+ counts=lc.take();dcnt=dc.take()
+ syms=ls.take();dsym=ds.take()
+ if lits.len==0:
+  lits.reset_zeros(huff.FSIZE);dists.reset_zeros(huff.DSIZE)
+  counts.reset_zeros(16);dcnt.reset_zeros(16)
+  syms.reset_zeros(288);dsym.reset_zeros(32)
+ lit=gzip.table(lits[..],counts[..],syms[..])
+ dist=gzip.table(dists[..],dcnt[..],dsym[..])
+ rc=_drain(s,p,&lit,&dist,dst)
+ lf.close();df.close();lc.close();dc.close();ls.close();ds.close()
+ lf=lits;df=dists;lc=counts;dc=dcnt;ls=syms;ds=dsym
+ rc
+
+_Reader.read(s str,dst *str.Buf) uint!InflateErr uses alloc:
+ p=0
+ if phase==_Phase.header:
+  if !raw:
+   if s.len<2: return 0
+   if (s[0]&15)!=8||s[0]>0x78||bytes.read_u16_be(s,0)%31!=0: fail baddeflate
+   if (s[1]&32)!=0: fail dictionary
+   blocks=gzip.blocks(256<<(s[0]>>4))
+   sum=1;p=2
+  phase=_Phase.body
+ if phase==_Phase.body:
+  rc=_body(s,&p,dst)
+  if rc==frame.MORE: return p
+  if rc==frame.BOMB: fail bomb
+  if rc!=frame.OK: fail baddeflate
+ if phase==_Phase.trailer:
+  if s.len-p<4: return p
+  if bytes.read_u32_be(s,p)!=sum: fail crc
+  p+=4;phase=_Phase.done
+ if p!=s.len: fail baddeflate
+ p
+
+/// Appends decoded bytes to dst. Drain dst between calls if needed. A sync flush keeps the history.
+/// On error, this call appends nothing. Close the inflater and discard earlier unverified bytes.
+Inflater.write(s str,dst *str.Buf)!InflateErr uses alloc:
+ if _failed: fail baddeflate
+ _failed=true
+ start=dst.len
+ defer: if _failed: dst.truncate(start)
+ i=0
+ while i<s.len:
+  if _pending.len==0:
+   i+=_reader.read(s[i..],dst)?
+   if s.len-i>=_CARRY: fail baddeflate
+   _pending.push(s[i..])
+   break
+  n=_CARRY-_pending.len;n min=s.len-i
+  _pending.push(s[i..i+n]);i+=n
+  input=_pending.take()
+  p=_reader.read(input.as_str(),dst)?
+  left=input.len-p
+  if left>=_CARRY: fail baddeflate
+  if left>0&&p>0: bytes.copy_within(input[..],0,p,left)
+  input.truncate(left)
+  _pending.close();_pending=input
+ _failed=false
+
+/// Checks the final block and zlib trailer, then resets the limit and history for a new stream.
+/// For a live stream, keep calling write across message boundaries. Call finish only at end of input.
+Inflater.finish(dst *str.Buf)!baddeflate uses alloc:
+ if _failed||_reader.phase!=_Phase.done:
+  _failed=true
+  fail baddeflate
+ _reader.history.clear()
+ _reader.blocks=gzip.blocks()
+ _reader.phase=_Phase.header;_reader.total=0
+
+/// Releases the input buffer and window, including any unfinished stream.
+Inflater.close() uses alloc:
+ _pending.close();_reader.history.close();_failed=true
+ _reader.lf.close();_reader.df.close();_reader.lc.close();_reader.dc.close()
+ _reader.ls.close();_reader.ds.close()

@@ -3,6 +3,7 @@
 
 import std/bytes
 import std/gzip
+import std/_deflate_zlib as zlib
 import std/str
 import std/vec
 
@@ -26,15 +27,6 @@ struct Image:
 Image.as_bytes() []byte: px.as_slice()
 /// Releases pixel storage and invalidates borrowed pixel slices.
 Image.close() uses alloc: px.close()
-
-_adler32(data const []byte) word:
- s1 uint = 1; s2 uint = 0; i uint = 0; n = data.len
- while i < n:
-  rem = n - i
-  blk = if rem > 5552: 5552 else: rem
-  for b in data[i..i + blk] { s1 += b as uint; s2 += s1 }
-  s1 %= 65521; s2 %= 65521; i += blk
- ((s2 << 16) | s1) as word
 
 _paeth(a, b, c byte) byte:
  // At the midpoint p=(hi+c)/2, p=a+b-c gives t=lo. At (lo+c)/2 it gives t=hi.
@@ -107,7 +99,7 @@ _encode_raw(w, h, bpp uint, ctype byte, src const []byte, out *str.Buf)!PngErr u
   elif best_f == 2: filt.push(c2)
   else: filt.push(c4)
  defl = gzip.deflate_str(filt.as_str())
- adler = _adler32(filt[..])
+ adler = zlib.adler32(filt[..])
  ihdr byte[13]
  bytes.write_u32_be(ihdr[..], 0, w); bytes.write_u32_be(ihdr[..], 4, h)
  ihdr[8] = 8; ihdr[9] = ctype
@@ -296,7 +288,7 @@ decode_limited(data const []byte, max_pixels uint) Image!PngErr uses alloc:
  if (cmf & 0x0f) != 8 || (cmf >> 4) > 7 || ((cmf << 8) | flg) % 31 != 0 || (flg & 0x20) != 0: fail deflate
  raw = gzip.inflate(z[2..z.len - 4], raw_len) !baddeflate: fail deflate !bomb: fail deflate
  if raw.len != raw_len: fail deflate
- if _adler32(raw[..]) != (bytes.read_u32_be(z, z.len - 4) as word): fail crc
+ if zlib.adler32(raw[..]) != (bytes.read_u32_be(z, z.len - 4) as word): fail crc
  idat.close()
  _unfilter(raw[..], h, stride, bpp)?
  px = if seen_trns: _expand_rgba(raw[..], w, h, bpp, ctype, key) else: _expand_rgba(raw[..], w, h, bpp, ctype, _Opaque{})
@@ -318,7 +310,7 @@ _dec_lim_err(d const []byte, max_pixels uint) uint uses alloc:
 _build_raw_png(w, h uint, ctype byte, filt_rows const []byte, split_idat bool, out *str.Buf) uses alloc:
  ihdr byte[13]; bytes.write_u32_be(ihdr[..], 0, w); bytes.write_u32_be(ihdr[..], 4, h)
  ihdr[8] = 8; ihdr[9] = ctype
- defl = gzip.deflate(filt_rows); adler = _adler32(filt_rows)
+ defl = gzip.deflate(filt_rows); adler = zlib.adler32(filt_rows)
  z = str.buf_with_cap(defl.len + 6)
  z.push_byte(0x78); z.push_byte(0x01); z.push(defl.as_str()); _push_be32(&z, adler as uint)
  out.push(_PNG_SIG); _write_chunk(out, "IHDR", ihdr[..])

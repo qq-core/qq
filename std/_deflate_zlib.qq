@@ -1,0 +1,10 @@
+/// RFC 1950 checks shared by PNG and streaming zlib.
+
+pkg adler32(data const []byte,initial word=1) word:
+ a=(initial as uint)&65535;b=(initial as uint)>>16;i=0
+ // At most 5552 bytes fit before a 32-bit sum needs reduction.
+ while i<data.len:
+  n=data.len-i;n min=5552
+  for x in data[i..i+n] {a+=x as uint;b+=a}
+  a%=65521;b%=65521;i+=n
+ ((b<<16)|a) as word
