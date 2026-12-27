@@ -5,40 +5,40 @@ import std/par
 import std/sync
 import std/async
 
-const _MSG = "ping-qq"
+const _MSG="ping-qq"
 
 // The worker owns the listener. The client gets its result from join().
 _echo_server(ln net.TcpListener) bool uses io net:
- c = ln.accept() !net: return false
+ c=ln.accept() !net: return false
  frame byte[_MSG.len]
  c.read_exact(frame) !_: return false
- n = c.write_bytes(frame) !net: return false
- n == frame.len
+ n=c.write_bytes(frame) !net: return false
+ n==frame.len
 
 test "tcp loopback echo":
- ln = net.listen("127.0.0.1", 0)?
- port = ln.port()?
+ ln=net.listen("127.0.0.1",0)?
+ port=ln.port()?
  assert(port > 0)
- cli = net.connect("127.0.0.1", port)?
- _ = cli.write_str(_MSG)?
- server = par.go(_echo_server, ln)?
+ cli=net.connect("127.0.0.1",port)?
+ _=cli.write_str(_MSG)?
+ server=par.go(_echo_server,ln)?
  echo byte[_MSG.len]
  cli.read_exact(echo)?
- assert(echo[..] as str == _MSG)
+ assert(echo[..] as str==_MSG)
  assert(server.join())
 
-struct AsyncCnt: step uint, sum par.Shared<sync.Atomic>
+struct AsyncCnt: step uint,sum par.Shared<sync.Atomic>
 
 AsyncCnt.poll(_ async.Turn<AsyncCnt>) async.Step uses sync:
- _ = sum.as_ref().add(step)
+ _=sum.as_ref().add(step)
  step++
- if step <= 5: async.ready() else: async.done()
+ if step <=5: async.ready() else: async.done()
 
 test "async cooperative runtime":
- rt = async.runtime<AsyncCnt>()
- a = par.shared(sync.atomic(0))
- b = par.shared(sync.atomic(0))
+ rt=async.runtime<AsyncCnt>()
+ a=par.shared(sync.atomic(0))
+ b=par.shared(sync.atomic(0))
  rt.spawn(AsyncCnt{step=1 sum=a.clone()})
  rt.spawn(AsyncCnt{step=1 sum=b.clone()})
  rt.run()?
- assert(a.as_ref().load() == 15 && b.as_ref().load() == 15)
+ assert(a.as_ref().load()==15&&b.as_ref().load()==15)
