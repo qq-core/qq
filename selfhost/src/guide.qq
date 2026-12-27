@@ -118,10 +118,11 @@ run(n uint) int uses io alloc mem:
   }
   _Group{
    "vec"
-   r"new with_cap zeros filled Vec.push Vec.pop Vec.get Vec.ref Vec.at Vec.at_mut
+   r"new with_cap zeros filled Vec.len Vec.push Vec.pop Vec.get Vec.ref Vec.at Vec.at_mut
    Vec.as_slice Vec.as_const_slice Vec.extend_slice Vec.sort_by Vec.sort_by_key Vec.take"
    r"get(i) copies a non-owning element. ref(i) borrows an element. Both trap out of bounds.
-   at(i) returns an optional borrow. For non-owning elements, v?[i] returns an optional copy."
+   at(i) returns an optional borrow. For non-owning elements, v?[i] returns an optional copy.
+   Read v.len for the element count."
   }
   _Group{"iter" "refs Refs.next"}
   _Group{"map" "new Map.get Map.set Map.get_or_put"}
