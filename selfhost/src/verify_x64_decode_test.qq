@@ -1,4 +1,5 @@
 import verify_x64_decode: decode,XK_OTHER,XK_SHR,XMeta,XV_SHR_CL
+import verify_x64_state: mem_invalidate_span,mem_store,range_set
 import verify_x64_state: XSt,eq_copy,range_add,range_exact,range_floor_one,transfer
 
 test "Win64 thread identity consumes exactly one GS load into RAX":
@@ -35,3 +36,71 @@ test "x64 variable shift range proof is specific to a full width logical registe
   assert(d.ok&&d.len==3&&d.val_kind!=XV_SHR_CL)
  fixed=decode(code.ptr,12,code.len)
  assert(fixed.ok&&fixed.kind==XK_SHR&&fixed.imm==1)
+
+_step(st *XSt,code str):
+ d=decode(code.ptr,0,code.len)
+ assert(d.ok&&d.len==code.len)
+ m=XMeta{val=(d.val_kind|(d.val_dst<<3)|(d.val_src<<7)) as u16,keep_flags=d.keep_flags}
+ transfer(st,m,d.kind,d.reg,d.wmask,d.mem_base,d.imm,d.mem_indexed)
+
+test "x64 accumulator offsets retain bounds only without wrap":
+ code="\x48\x2d\x89\x00\x00\x00\x05\x89\x00\x00\x00\x48\x2d\xff\xff\xff\xff"
+ st=XSt{}
+ range_exact(&st,0,512)
+ pc=0
+ for bound in [375,512,513]:
+  d=decode(code.ptr,pc,code.len)
+  assert(d.ok&&d.wmask==1&&!d.keep_flags&&d.val_dst==0)
+  transfer(&st,XMeta{val=d.val_kind as u16},d.kind,d.reg,d.wmask,d.mem_base,d.imm,false)
+  assert(st.range_valid==1&&st.range_floor_valid==1&&st.range_hi[0]==bound as int&&st.range_lo[0]==bound as int)
+  pc+=d.len
+ assert(pc==code.len)
+ st=XSt{}
+ range_exact(&st,0,136)
+ assert(st.range_valid==1&&st.range_floor_valid==1)
+ d=decode(code.ptr,0,code.len)
+ transfer(&st,XMeta{val=d.val_kind as u16},d.kind,d.reg,d.wmask,d.mem_base,d.imm,false)
+ assert(st.range_valid==0&&st.range_floor_valid==0)
+ // Partial writes and a negated delta outside the signed 32-bit metadata lose the proof.
+ for partial in ["\x2c\x01","\x66\x05\x89\x00","\x48\x2d\x00\x00\x00\x80"]:
+  p=decode(partial.ptr,0,partial.len)
+  assert(p.ok&&p.len==partial.len&&p.wmask==1&&p.val_kind==0)
+
+test "x64 zero extension retains intervals only within one byte or word window":
+ half="\x66\x8d\x46\x01"
+ lea=decode(half.ptr,0,half.len)
+ assert(lea.ok&&lea.val_kind==0)
+ st=XSt{}
+ range_set(&st,0,257)
+ assert(range_floor_one(&st,0,256))
+ _step(&st,"\x44\x0f\xb6\xd0")
+ assert(st.range_hi[10]==1&&st.range_lo[10]==0&&(st.range_floor_valid&(1<<10))!=0)
+ st=XSt{}
+ range_set(&st,0,256)
+ assert(range_floor_one(&st,0,255))
+ _step(&st,"\x0f\xb6\xc0")
+ assert(st.range_hi[0]==255&&st.range_floor_valid==0)
+ // Without REX the register source is AH, not the low byte of RSP.
+ range_exact(&st,4,1)
+ _step(&st,"\x0f\xb6\xc4")
+ assert(st.range_hi[0]==255)
+ range_exact(&st,1,65539)
+ _step(&st,"\x48\x0f\xb7\xc9")
+ assert(st.range_hi[1]==3&&st.range_lo[1]==3)
+
+test "x64 frame arithmetic requires an intact full word at a fixed address":
+ for op in ["\x48\x03\x45\xf8","\x48\x2b\x45\xf8","\x48\x0b\x45\xf8","\x48\x33\x45\xf8"]:
+  st=XSt{bp_ok=true,bp=-8}
+  range_exact(&st,0,2)
+  mem_store(&st,-16,16,1)
+  _step(&st,op)
+  assert(st.range_valid==1&&st.range_hi[0]==(if op[1]==0x2b: 1 else: 3))
+  mem_invalidate_span(&st,-12,-11)
+  _step(&st,op)
+  assert(st.range_valid==0)
+ st=XSt{bp_ok=true,bp=-8}
+ mem_store(&st,-16,16,1)
+ for op in ["\x48\x03\x44\x0d\xf8","\x03\x45\xf8"]:
+  range_exact(&st,0,2)
+  _step(&st,op)
+  assert(st.range_valid==0)

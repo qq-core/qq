@@ -202,12 +202,12 @@ _check_fn(
     pc=t;continue
    if k==XK_JCC:
     t=((nx as int)+imm) as uint
-    if !_bget(is_nr,t) {
+    if !_bget(is_nr,t):
      ns=st
      ns.backedge=t<=pc
-     if !track||range_apply(&ns,reg,true) {ns.cmp_kind=0;ns.pc=t;wl.push(ns)}
-    }
-    if track&&!range_apply(&st,reg,false): break
+     if !track||apply_branch(&ns,reg,true,ix,op_info,op_imm,op_meta):
+      ns.cmp_kind=0;ns.pc=t;wl.push(ns)
+    if track&&!apply_branch(&st,reg,false,ix,op_info,op_imm,op_meta): break
     st.cmp_kind=0;pc=nx
     continue
    if k==XK_JMP_IND:

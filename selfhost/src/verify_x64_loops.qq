@@ -1,5 +1,7 @@
 /// Narrow loop facts whose bound follows from the full-width unsigned instruction sequence.
 import verify_x64_decode.*
+import verify_x64_state: range_apply,range_cap,range_floor
+import verify_x64_scalar: XV_AVG
 import verify_x64_state: XSt,XMem,XJoin,XGrowth,XMEM_N,mem_find,range_drop
 
 pkg struct XBr:
@@ -15,6 +17,25 @@ pkg const X_TRAP_END=1 <<62
 _kind(info uint) uint: (info>>4)&31
 _reg(info uint) uint: (info>>9)&31
 _move(m XMeta,dst,src uint) bool: m.val_equal&&(m.val as uint)==(2|(dst<<3)|(src<<7))
+
+// An unsigned interval test can compare a biased copy and then index with the original.
+// If copy = base - bias modulo 2^64 and copy <= hi, base is in [bias,hi+bias]
+// provided the sum fits. A target at CMP or Jcc could skip a defining instruction.
+pkg apply_branch(st *XSt,cond uint,taken bool,ix uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>) bool:
+ if !range_apply(st,cond,taken): return false
+ if st.cmp_kind!=1||ix<2||st.backedge: return true
+ r=st.cmp_left
+ if (st.range_valid&(1<<r))==0||meta[ix-1].cmp!=(1|(r<<3)): return true
+ if ((ops[ix-1]|ops[ix])&X_TARGET)!=0||imm[ix-2]>=0: return true
+ m=meta[ix-2]
+ base=((m.val as uint)>>7)&31
+ if base>=16||base==r||base==4||base==5||m.mem_index!=16: return true
+ if m.val!=(XV_LEA64|(r<<3)|(base<<7)): return true
+ bias=0-(imm[ix-2] as int)
+ hi=st.range_hi[r]+bias
+ if hi>0x7fff_ffff: return true
+ lo=if (st.range_floor_valid&(1<<r))!=0: bias+st.range_lo[r] else: bias
+ range_cap(st,base,hi)&&range_floor(st,base,lo)
 
 // Recognize the unsigned decimal loop by dataflow, independent of register
 // allocation. The last six instructions compute q = high(n * M) >> 3,

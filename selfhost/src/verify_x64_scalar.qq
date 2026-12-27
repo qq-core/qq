@@ -1,0 +1,44 @@
+/// Unsigned register ranges for the x86-64 frame verifier.
+
+// XMeta.val packs a three-bit operation and two four-bit registers.
+// Higher bits distinguish transfers that use the same operand layout.
+pkg const XV_CONST=1|(1<<11)
+pkg const XV_LOW=1|(2<<11)
+pkg const XV_ADD=5
+pkg const XV_SUB=XV_ADD|(1<<11)
+pkg const XV_BITS=XV_ADD|(2<<11)
+pkg const XV_IMUL=XV_ADD|(3<<11)
+pkg const XV_AVG=XV_ADD|(4<<11)
+pkg const XV_FRAME=1<<14
+
+pkg binary(op,md,reg,rm uint,wide,p66 bool) (uint,uint,uint):
+ add=op in 0x01,0x03
+ if !wide&&(p66||!add||md!=3): return (0,0,0)
+ kind=if add: XV_ADD elif op in 0x29,0x2b: XV_SUB else: XV_BITS
+ if md==3:
+  if (op&2)==0: return (kind,rm,reg)
+  return (kind,reg,rm)
+ if (op&2)==0: return (0,0,0)
+ (kind|XV_FRAME,reg,0)
+
+// Endpoints fit 31 bits, so even the product fits in a signed 64-bit intermediate.
+// A missing lower bound is zero for arithmetic, but stays unknown in the result.
+pkg combine(op uint,a,b,c,d int) (int,int):
+ if b<0||d<0: return (-1,-1)
+ have=a>=0&&c>=0
+ if op==XV_SUB:
+  lo=if a>=0: a else: 0
+  if lo<d: return (-1,-1)
+  return (lo-d,if c>=0: b-c else: b)
+ if op==XV_BITS: return (-1,((1<<(64-clz((b|d) as uint)))-1) as int)
+ if op==XV_AVG: return (if have: (a+c)>>1 else: -1,(b+d)>>1)
+ if op==XV_IMUL: return (if have: a*c else: -1,b*d)
+ if op==XV_ADD: return (if have: a+c else: -1,b+d)
+ (-1,-1)
+
+// Masking preserves order when both endpoints discard the same high bits.
+pkg low_bits(lo,hi,mask int) (int,int):
+ if hi<0: return (-1,mask)
+ if lo<0: return (-1,if hi<mask: hi else: mask)
+ if (lo&~mask)!=(hi&~mask): return (-1,mask)
+ (lo&mask,hi&mask)

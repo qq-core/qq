@@ -1,4 +1,5 @@
 /// Independent x86-64 instruction decoder and byte readers for artifact verification.
+import verify_x64_scalar: XV_IMUL,XV_CONST,XV_LOW,XV_FRAME
 
 pkg const XK_OTHER=0
 pkg const XK_RET=1
@@ -30,13 +31,6 @@ pkg const XK_SHR=26
 pkg const XK_MUL=27
 pkg const XK_SCALE=28
 
-// XMeta.val packs a 3-bit kind and two 4-bit registers. Arithmetic extends
-// the ADD kind above the register fields. MULHI reads RAX with both fields zero.
-pkg const XV_ADD=5
-pkg const XV_SUB=XV_ADD|(1<<11)
-pkg const XV_BITS=XV_ADD|(2<<11)
-pkg const XV_IMUL=XV_ADD|(3<<11)
-pkg const XV_AVG=XV_ADD|(4<<11)
 pkg const XV_MULHI=1<<15
 pkg const XV_SCAN=1<<11
 pkg const XV_AND=2<<11
@@ -258,7 +252,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   if op2==0xd6&&p66:
    if m.md!=3: return _store(&m,off,8,xmm=true)
    return XDec{ok=true len=m.next - off kind=XK_OTHER xmask=1 <<m.rm}
-  wm=0;xw=0;vk=0;vd=0;vi=0
+  wm=0;xw=0;vk=0;vd=0;vi=0;vs=0
   if (op2>=0x40&&op2 <=0x4f)||(op2 in 0xaf,0xb6,0xb7,0xb8,0xbc,0xbd,0xbe,0xbf,0x2c,0x2d,0x50,0xd7): wm=1 <<m.reg
   elif op2>=0x90&&op2 <=0x9f: (if m.md==3: wm=1 <<m.rm)
   elif op2==0x7e&&p66&&m.md==3: wm=1 <<m.rm
@@ -266,7 +260,10 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   elif op2==0xc0||op2==0xc1: wm=(1 <<m.reg)|(if m.md==3: (1 <<m.rm) else: 0)
   elif (op2==0xa5||op2==0xad||op2==0xab||op2==0xb3||op2==0xbb)&&m.md==3: wm=1 <<m.rm
   if (op2 in 0xbc,0xbd)&&rex_w&&pfx==0&&m.md==3 {vk=XV_SCAN;vd=m.reg}
-  if (op2==0xb6||op2==0xb7)&&(rex_w||!p66) {vk=1;vd=m.reg;vi=if op2==0xb6: 255 else: 65535}
+  if (op2==0xb6||op2==0xb7)&&(rex_w||!p66):
+   vk=1;vd=m.reg;vi=if op2==0xb6: 255 else: 65535
+   // Without REX, byte encodings 4..7 name the high byte of a different register.
+   if m.md==3&&(op2==0xb7||rx!=0||m.rm<4) {vk=XV_LOW;vs=m.rm}
   if op2==0x10||op2==0x12||op2==0x14||op2==0x16||op2==0x28||op2==0x2a||(op2>=0x51&&op2 <=0x5f): xw=1 <<m.reg
   elif op2==0x11||op2==0x13||op2==0x15||op2==0x17||op2==0x29:
    if m.md==3: xw=1 <<m.rm
@@ -298,7 +295,9 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
    return _store(&m,off,width)
   if op2==0xba&&m.md!=3&&(m.reg & 7)>=5: return _store(&m,off,if rex_w: 8 else: 4,1)
   keep=op2==0xb6||op2==0xb7||(op2>=0x40&&op2 <=0x4f)
-  return XDec{ok=true len=m.next - off wmask=wm xmask=xw val_kind=vk val_dst=vd keep_flags=keep imm=vi as int}
+  return XDec{
+   ok=true len=m.next-off wmask=wm xmask=xw val_kind=vk val_dst=vd val_src=vs keep_flags=keep imm=vi as int
+  }
  // 1-byte opcodes
  if op>=0x50&&op <=0x57: return XDec{ok=true len=cur - off kind=XK_PUSH reg=(op & 7)|((rx & 1) <<3)}
  if op>=0x58&&op <=0x5f:
@@ -342,13 +341,16 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   r=(op & 7)|((rx & 1) <<3)
   v=if il==2: read_u16(p,cur) as int elif il==4: read_u32(p,cur) as int else: read_u64(p,cur) as int
   kind=if r==0&&il!=2: XK_EAX_IMM else: XK_OTHER
-  return XDec{ok=true len=cur+il - off =kind wmask=1 <<r val_kind=if il==4: 1 else: 0 val_dst=r keep_flags=true imm=v}
+  vk=if il!=4: 0 elif r==0: 1 else: XV_CONST
+  return XDec{ok=true len=cur+il - off =kind wmask=1 <<r val_kind=vk val_dst=r keep_flags=true imm=v}
  if (op & 0xc6)==0x04||op==0xa8||op==0xa9:
   il=if (op & 1)==0: 1 elif p66&&!rex_w: 2 else: 4
   if cur+il > end: return XDec{ok=false}
   iv=if il==1: read_i8(p,cur) elif il==2: read_u16(p,cur) as int else: read_i32(p,cur)
   wm=if op==0x3c||op==0x3d||op==0xa8||op==0xa9: 0 else: 1
   vk=if op==0x25&&iv>=0&&(rex_w||!p66): 1 else: 0
+  if il==4&&op==0x05: vk=4
+  elif il==4&&op==0x2d&&iv!=-0x8000_0000 {vk=4;iv=0-iv}
   ck=if op==0x3d&&(rex_w||!p66): (if rex_w: 1 else: 5) else: 0
   return XDec{ok=true len=cur+il - off kind=XK_OTHER wmask=wm val_kind=vk cmp_kind=ck imm=iv}
  // Standard ModRM 1-byte opcodes
@@ -371,7 +373,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
    return XDec{
     ok=true len=m.next - off wmask=1 <<m.reg mem_base=m.base mem_index=m.index mem_scale=m.scale
     alias_kind=if m.has_index: 0 else: 2 alias_dst=m.reg alias_src=m.base
-    val_kind=if rex_w: XV_LEA64 else: 6 val_dst=m.reg val_src=m.base imm=m.disp
+    val_kind=if rex_w: XV_LEA64 elif p66: 0 else: 6 val_dst=m.reg val_src=m.base imm=m.disp
    }
   wm=0
   if op==0x84||op==0x85||op==0x38||op==0x39||op==0x3a||op==0x3b: wm=0
@@ -388,12 +390,8 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   elif m.md==3&&(rex_w||!p66)&&op==0x8b {vk=2;vd=m.reg;vs=m.rm}
   elif m.md==3&&(rex_w||!p66)&&op==0x31&&m.reg==m.rm {vk=3;vd=m.rm}
   elif m.md==3&&rex_w&&op==0x21 {vk=XV_AND;vd=m.rm;vs=m.reg}
-  elif m.md==3&&(rex_w||!p66)&&(op in 0x01,0x03,0x09,0x0b,0x29,0x2b,0x31,0x33):
-   if op in 0x01,0x03: vk=XV_ADD
-   elif rex_w: vk=if op in 0x29,0x2b: XV_SUB else: XV_BITS
-   if vk!=0:
-    vd=if (op&2)==0: m.rm else: m.reg
-    vs=if (op&2)==0: m.reg else: m.rm
+  elif op in 0x01,0x03,0x09,0x0b,0x29,0x2b,0x31,0x33:
+   vk,vd,vs=verify_x64_scalar.binary(op,m.md,m.reg,m.rm,rex_w,p66)
   if m.md==3&&(rex_w||!p66)&&(op==0x39||op==0x3b):
    ck=if rex_w: 2 else: 6
    cl=if op==0x39: m.rm else: m.reg
@@ -405,7 +403,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   elif m.md!=3&&rex_w&&op==0x8b {mem_vk=3;mem_vr=m.reg}
   return XDec{
    ok=true len=m.next - off kind=XK_OTHER wmask=wm mem_base=m.base
-   mem_width=if store: width elif rex_w&&op==0x8b: 8 elif ck==3: 8 else: 0
+   mem_width=if store: width elif (vk&XV_FRAME)!=0||ck==3||(rex_w&&op==0x8b): 8 else: 0
    mem_write=store mem_indexed=m.has_index mem_index=m.index mem_scale=m.scale
    alias_kind=ak alias_dst=ad alias_src=src_alias
    val_kind=vk val_dst=vd val_src=vs val_equal=vk==2&&rex_w

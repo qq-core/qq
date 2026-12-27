@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check x86-64 slice scan latches and bounds on shrinking inner loops."""
+"""Check x86-64 slice scan latches, shrinking loops and tail offsets."""
 import argparse
 from hashlib import sha256
 import json
@@ -31,6 +31,24 @@ mutate(a []uint, start, key uint) uint:
   i++
  i
 
+wrapped(x uint) uint:
+ a byte[16]
+ i byte=255
+ a[i+1]=x as byte
+ a[i+2]=(x>>8) as byte
+ (a[0] as uint)|((a[1] as uint)<<8)
+
+hist(s str) uint:
+ offs uint[16]
+ for ch in s:
+  l=ch as uint
+  if 0<l<16:
+   oi=offs[l]
+   offs[l]=oi+1
+ offs[1]*10+offs[15]
+
+const N=512
+
 main() uses io:
  a uint[4] = [2, 3, 5, 8]
  if args_len() > 1:
@@ -48,8 +66,17 @@ main() uses io:
  for k..4:
   for i..(8>>k): row[i]=(k+1) as byte
  for i..8: print_u(row[i] as uint)
+ tail byte[N]
+ for j..137:
+  v=(j+1) as byte
+  tail[j]=v
+  tail[N-137+j]=v
+ for i in 374..376: print_u(tail[i] as uint)
+ print_u(tail[511] as uint)
+ print_u(wrapped(0xdef0))
+ print_u(hist("\\x00\\x01\\x02\\x0f\\x10\\xff\\x01"))
 """
-NORMAL = b"2\n1\n2\n14\n4\n3\n2\n2\n1\n1\n1\n1\n"
+NORMAL = b"2\n1\n2\n14\n4\n3\n2\n2\n1\n1\n1\n1\n0\n1\n137\n57072\n21\n"
 INSN = re.compile(r"^\s*([0-9a-f]+):\s+(?:[0-9a-f]{2}\s+)*([a-z][a-z0-9]*)\s*(.*)$", re.I)
 
 
@@ -128,9 +155,10 @@ def main():
                 assert (result.returncode, result.stdout, result.stderr) == (status, stdout, stderr), (mode, result)
             if release:
                 check_shape(exe, args.objdump)
-    subprocess.run([args.qq, "test", "-t", "native", "selfhost/src/verify_x64_decode_test.qq"],
+    subprocess.run([args.qq, "test", "-t", TARGET, "--verify-output",
+                    "selfhost/src/verify_x64_decode_test.qq", "selfhost/src/verify_x64_loops_test.qq"],
                    cwd=ROOT, check=True, timeout=60)
-    print("PASS x86-64 checked slice scans, wraparound trap and shifted loop bounds")
+    print("PASS x86-64 checked slice scans, wraparound trap, shifted bounds and tail offsets")
 
 
 if __name__ == "__main__":

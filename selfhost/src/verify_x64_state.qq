@@ -1,5 +1,5 @@
-import verify_x64_decode: read_i32,XMeta,XK_XMM_LOAD,XK_SHR,XK_SCALE,XV_ADD,XV_SUB,XV_BITS,XV_IMUL,XV_AVG,XV_MULHI
-import verify_x64_decode: XV_SHR_CL
+import verify_x64_decode: read_i32,XMeta,XK_XMM_LOAD,XK_SHR,XK_SCALE,XV_MULHI,XV_SHR_CL
+import verify_x64_scalar.*
 
 pkg const XMEM_N=32
 
@@ -136,30 +136,26 @@ pkg range_add(st *XSt,reg uint,amount int):
  st.range_hi[reg]+=amount
  if (st.range_floor_valid&bit)!=0: st.range_lo[reg]+=amount
 
-// Register bounds fit 31 bits, so even the product fits in a signed 64-bit intermediate.
-_range_reg(st *XSt,dst,src,op uint):
- x=1<<dst;y=1<<src
- if (st.range_valid&(x|y))!=(x|y) {range_drop(st,x);return}
- have_floor=(st.range_floor_valid&(x|y))==(x|y)
- a=if (st.range_floor_valid&x)!=0: st.range_lo[dst] else: 0
- b=st.range_hi[dst]
- c=if (st.range_floor_valid&y)!=0: st.range_lo[src] else: 0
- d=st.range_hi[src]
- range_drop(st,x)
- lo=0 as int;hi=0 as int
- if op==XV_SUB:
-  if a<d: return
-  lo=a-d;hi=b-c;have_floor=true
- elif op==XV_BITS:
-  // OR and XOR can set every bit up to the highest possible bit of either operand.
-  have_floor=false
-  hi=((1<<(64-clz((b|d) as uint)))-1) as int
- elif op==XV_AVG {lo=(a+c)>>1;hi=(b+d)>>1}
- elif op==XV_IMUL {lo=a*c;hi=b*d}
- elif op==XV_ADD {lo=a+c;hi=b+d}
- else: return
+// A negative endpoint means the corresponding bound was not proved.
+_reg(st const *XSt,r uint) (int,int):
+ bit=1<<r
+ if (st.range_valid&bit)==0: return (-1,-1)
+ (if (st.range_floor_valid&bit)!=0: st.range_lo[r] else: -1,st.range_hi[r])
+
+_operand(st const *XSt,op,src,mb uint,disp int,indexed bool) (int,int):
+ if (op&XV_FRAME)==0: return _reg(st,src)
+ local,addr=stack_addr(st,mb,disp)
+ if indexed||!local: return (-1,-1)
+ i=mem_find(&st.mem,addr)
+ if i==XMEM_N||(st.mem.known&(1<<i))==0: return (-1,-1)
+ hi=st.mem.hi[i]
+ (if (st.mem.exact&(1<<i))!=0: hi else: -1,hi)
+
+_put(st *XSt,dst uint,lo,hi int):
+ bit=1<<dst
+ range_drop(st,bit)
  range_set(st,dst,hi)
- if have_floor&&(st.range_valid&x)!=0 {st.range_floor_valid|=x;st.range_lo[dst]=lo}
+ if lo>=0&&(st.range_valid&bit)!=0 {st.range_floor_valid|=bit;st.range_lo[dst]=lo}
 
 pkg range_lea(st *XSt,dst,base,index,scale uint,disp int):
  if dst>=16||disp<0 {if dst<16: range_drop(st,1<<dst);return}
@@ -175,9 +171,7 @@ pkg range_lea(st *XSt,dst,base,index,scale uint,disp int):
   if st.range_hi[index]>(0x7fff_ffff-hi)/mul {range_drop(st,1<<dst);return}
   hi+=st.range_hi[index]*mul
   if (st.range_floor_valid&(1<<index))!=0: lo+=st.range_lo[index]*mul else: have_floor=false
- range_drop(st,1<<dst)
- range_set(st,dst,hi)
- if have_floor&&lo<=hi {st.range_floor_valid|=1<<dst;st.range_lo[dst]=lo}
+ _put(st,dst,if have_floor: lo else: -1,hi)
 
 pkg mem_kill_mask(st *XSt,mask uint):
  if mask==0: return
@@ -250,7 +244,7 @@ _mem_cap(st *XSt,addr,hi int):
   reg=ctz(peers);peers&=peers-1
   range_cap(st,reg,st.mem.hi[i])
 
-range_cap(st *XSt,reg uint,hi int) bool:
+pkg range_cap(st *XSt,reg uint,hi int) bool:
  if reg>=16||hi < 0: return false
  if hi > 0x7fff_ffff: return true
  if st.backedge {st.edge_mask=st.equal[reg]|(1<<reg);st.edge_hi=hi}
@@ -390,7 +384,7 @@ pkg check_store(st *XSt,saves *Vec<XSave>,addr int,width,xmm uint,m XMeta,indexe
 
 // Transfer a decoded scalar instruction, then retain only live flag operands.
 pkg transfer(st *XSt,meta XMeta,k,reg,wm,mb uint,imm int,mem_indexed bool):
- val=meta.val as uint;vk=val&7;vd=(val>>3)&15;vs=(val>>7)&15
+ val=meta.val as uint;vk=val&7;vd=(val>>3)&15;vs=(val>>7)&15;op=val&~(255<<3)
  eq_kill(st,wm)
  src_known=(vk==2||k==XK_SCALE||val==XV_MULHI)&&vs<16&&(st.range_valid&(1<<vs))!=0
  src_hi=if src_known: st.range_hi[vs] else: 0 as int
@@ -443,7 +437,13 @@ pkg transfer(st *XSt,meta XMeta,k,reg,wm,mb uint,imm int,mem_indexed bool):
  elif vk==4:
   range_add(st,vd,imm)
  elif vk==XV_ADD:
-  _range_reg(st,vd,vs,val&~(255<<3))
+  a,b=_reg(st,vd);c,d=_operand(st,op,vs,mb,imm,mem_indexed)
+  lo,hi=combine(op&~XV_FRAME,a,b,c,d)
+  _put(st,vd,lo,hi)
+ elif op==XV_LOW:
+  a,b=_reg(st,vs);lo,hi=low_bits(a,b,imm)
+  _put(st,vd,lo,hi)
+ elif op==XV_CONST: _put(st,vd,imm,imm)
  elif vk==6:
   range_lea(st,vd,mb,meta.mem_index as uint,meta.mem_scale as uint,imm)
  else:

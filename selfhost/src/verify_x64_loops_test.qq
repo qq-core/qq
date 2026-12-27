@@ -1,0 +1,42 @@
+import verify_x64_decode: XV_LEA64,XMeta
+import verify_x64_loops: apply_branch,X_TARGET
+import verify_x64_state: XSt,eq_copy,range_exact,range_set
+
+test "x64 biased comparisons refine only an uninterrupted full width copy":
+ ops=vec.zeros<uint>(3)
+ imm=vec.zeros<i32>(3)
+ meta=vec.filled(3,XMeta{})
+ // lea r10,[rdi-1], cmp r10,14, ja outside
+ lea=XV_LEA64|(10<<3)|(7<<7)
+ imm[0]=-1;imm[1]=14
+ meta[0]=XMeta{val=lea as u16,mem_index=16}
+ meta[1]=XMeta{cmp=1|(10<<3)}
+ start=XSt{cmp_kind=1,cmp_left=10,cmp_imm=14}
+ range_set(&start,7,255)
+ for taken in [false,true]:
+  st=start
+  assert(apply_branch(&st,if taken: 6 else: 7,taken,2,&ops,&imm,&meta))
+  assert((st.range_valid&(1<<7))!=0&&st.range_hi[7]==15&&st.range_floor_valid==1<<7&&st.range_lo[7]==1)
+  st=start
+  assert(apply_branch(&st,if taken: 7 else: 6,taken,2,&ops,&imm,&meta))
+  assert((st.range_valid&(1<<7))!=0&&st.range_hi[7]==255&&st.range_floor_valid==0)
+ st=start
+ range_exact(&st,7,16)
+ assert(!apply_branch(&st,7,false,2,&ops,&imm,&meta))
+ st=start
+ eq_copy(&st,2,7)
+ assert(apply_branch(&st,4,true,2,&ops,&imm,&meta))
+ for r in [2,7,10]:
+  assert((st.range_valid&st.range_floor_valid&(1<<r))!=0)
+  assert(st.range_hi[r]==st.range_lo[r]&&st.range_lo[r]==(if r==10: 14 else: 15))
+ for mode..8:
+  st=start
+  ops[1]=if mode==0: X_TARGET else: 0
+  ops[2]=if mode==1: X_TARGET else: 0
+  imm[0]=if mode==2: -0x8000_0000 else: -1
+  meta[0].mem_index=if mode==3: 2 else: 16
+  meta[0].val=(if mode==4: lea&0xfff elif mode==5: lea^8 else: lea) as u16
+  meta[1].cmp=if mode==6: 3|(10<<3) else: 1|(10<<3)
+  if mode==7: st.cmp_kind=5
+  assert(apply_branch(&st,7,false,2,&ops,&imm,&meta))
+  assert((st.range_valid&(1<<7))!=0&&st.range_hi[7]==255&&st.range_floor_valid==0)
