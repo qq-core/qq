@@ -4,15 +4,24 @@ The grammar builds a syntax tree as you edit. Use `qq check` for type errors and
 
 ## Build and test
 
-The npm package includes the generated parser. With a C compiler and the Tree-sitter CLI, run `tree-sitter build` in the unpacked directory.
+The npm package includes the generated parser. Use a C compiler and the [Tree-sitter CLI][cli] version in [package.json](package.json) under `devDependencies`.
 
-To run the tests, open `editors/tree-sitter-qq` in a [qq checkout](https://github.com/qq-core/qq). Run `npm ci` and `npm test`.
+On Linux, run `tree-sitter build -o qq.so` in the unpacked `package` directory.
 
-The tests generate the parser, check the corpus and exercise the scanner and editor queries. To inspect a file or check the compiler and standard library, run the following.
+To build from source, install Node.js and a C compiler. From the root of a [qq checkout](https://github.com/qq-core/qq), run these commands.
 
 ```sh
-npx tree-sitter parse --grammar-path . path/to/file.qq
-npx tree-sitter parse --grammar-path . -qs ../../selfhost/src/*.qq ../../std/*.qq
+cd editors/tree-sitter-qq
+npm ci
+npm test
+```
+
+The tests generate the parser, check the corpus, scanner and editor queries, then parse every `.qq` file in `selfhost/src` and `std`.
+
+To see the syntax tree for a single file, use the local CLI.
+
+```sh
+npx tree-sitter parse --grammar-path . ../../examples/latency/main.qq
 ```
 
 ## Editor queries
@@ -26,3 +35,5 @@ In `struct Point: x y uint`, both `x` and `y` are field names. In `struct Option
 Use parentheses to return a fallible function. In `make() (fn() uint!empty)`, the callback can fail. In `make() fn() uint!empty`, `make` can fail.
 
 The scanner handles indentation, braced blocks, semicolon-separated `elif` clauses, type arguments, membership lists and nested braces in formatted strings.
+
+[cli]: https://github.com/tree-sitter/tree-sitter/releases
