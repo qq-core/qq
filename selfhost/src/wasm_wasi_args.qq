@@ -12,16 +12,19 @@ pkg emit_init(g *WGen, sec *Buf, env bool):
  cache=if env: wasm_wasi.ENV_CACHE else: wasm_wasi.ARGS_CACHE
  sizes=if env: wasm_wasi.W_ENV_SIZE else: wasm_wasi.W_ARGS_SIZE
  get=if env: wasm_wasi.W_ENV_GET else: wasm_wasi.W_ARGS_GET
- b=str.buf_with_cap(192); op(&b,1); op(&b,2); op(&b,I32)
+ load_values=env || (g.wasi.used&(1<<wasm_wasi.W_ARGS_GET))!=0
+ b=str.buf_with_cap(192); op(&b,if load_values: 1 else: 0)
+ if load_values { op(&b,2); op(&b,I32) }
  _load(&b,cache); op(&b,IF); op(&b,VOID); op(&b,RET); op(&b,END)
  i32c_u(&b,cache+4); i32c_u(&b,cache+16); call(&b,g.wasi.ids[sizes]); _fail(&b)
  _load(&b,cache+4); i32c_u(&b,0x1fff_fff0); op(&b,I32_GT_U); _fail(&b)
  _load(&b,cache+16); i32c_u(&b,0x7fff_ffde); op(&b,I32_GT_U); _fail(&b)
- _load(&b,cache+4); i32c(&b,2); op(&b,I32_SHL); call(&b,g.alloc_fn); lset(&b,0)
- _store(&b,cache+8,0)
- _load(&b,cache+16); i32c(&b,1); op(&b,I32_ADD); call(&b,g.alloc_fn); lset(&b,1)
- _store(&b,cache+12,1)
- lget(&b,0); lget(&b,1); call(&b,g.wasi.ids[get]); _fail(&b)
+ if load_values:
+  _load(&b,cache+4); i32c(&b,2); op(&b,I32_SHL); call(&b,g.alloc_fn); lset(&b,0)
+  _store(&b,cache+8,0)
+  _load(&b,cache+16); i32c(&b,1); op(&b,I32_ADD); call(&b,g.alloc_fn); lset(&b,1)
+  _store(&b,cache+12,1)
+  lget(&b,0); lget(&b,1); call(&b,g.wasi.ids[get]); _fail(&b)
  i32c_u(&b,cache); i32c(&b,1); mem_op(&b,I32_ST,2,0)
  op(&b,END); put_body(sec,&b); b.close()
 

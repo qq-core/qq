@@ -36,7 +36,8 @@ pkg prepare(g *WGen):
   elif rt==RT_SEEK_FD: _need(g,W_SEEK)
   elif rt==RT_PREAD_FD: _need(g,W_PREAD)
   elif rt==RT_PWRITE_FD: _need(g,W_PWRITE)
-  elif rt in RT_ARGS_LEN,RT_ARG_PTR,RT_ARG_LEN:
+  elif rt==RT_ARGS_LEN: _need(g,W_ARGS_SIZE)
+  elif rt in RT_ARG_PTR,RT_ARG_LEN:
    _need(g,W_ARGS_SIZE); _need(g,W_ARGS_GET); g.need_alloc=true
   elif rt==RT_GETENV:
    _need(g,W_ENV_SIZE); _need(g,W_ENV_GET); g.need_alloc=true
@@ -112,7 +113,7 @@ pkg functions(g *WGen, st *SigTab, tids *Vec<uint>, imports uint):
   if _uses(g,RT_PUTS)||_uses(g,RT_EPUTS): g.wasi.write_line=_function(st,tids,imports,13)
  if g.has_trap || g.sm.fns[g.sm.main_fn].fallible:
   g.wasi.print_hex=_function(st,tids,imports,10)
- if (g.wasi.used&(1<<W_ARGS_GET))!=0:
+ if (g.wasi.used&(1<<W_ARGS_SIZE))!=0:
   g.wasi.args_init=imports+tids.len; tids.push(sig_i64(st,0,false))
  if (g.wasi.used&(1<<W_ENV_GET))!=0:
   g.wasi.env_init=imports+tids.len; tids.push(sig_i64(st,0,false))
@@ -197,7 +198,7 @@ pkg bodies(g *WGen, sec *Buf):
  if (g.wasi.used&(1<<W_WRITE))!=0: wasm_wasi_io.emit_write_all(g,sec)
  if g.wasi.write_line!=0: wasm_wasi_io.emit_write_line(g,sec)
  if g.has_trap || g.sm.fns[g.sm.main_fn].fallible: wasm_wasi_io.emit_hex(g,sec)
- if (g.wasi.used&(1<<W_ARGS_GET))!=0: wasm_wasi_args.emit_init(g,sec,false)
+ if (g.wasi.used&(1<<W_ARGS_SIZE))!=0: wasm_wasi_args.emit_init(g,sec,false)
  if (g.wasi.used&(1<<W_ENV_GET))!=0: wasm_wasi_args.emit_init(g,sec,true)
 
 pkg entry(g *WGen, main uint, sec *Buf):
