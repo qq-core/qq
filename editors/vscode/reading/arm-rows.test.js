@@ -45,6 +45,13 @@ bind(ok bool,val ?uint) uint:
     const row = view.text.slice(0, at).split('\n').length - 1
     if (view.lines[row] === source.slice(0, start).split('\n').length) aligned.add(start)
   }
+  // A quoted error tag retains its own link to the failure.
+  const failure = source.indexOf('fail bad') + 'fail '.length
+  const hits = sites.filter(s => s.start === failure)
+  assert.equal(hits.length, 1, view.text)
+  assert.ok(hits[0].symbol && hits[0].value === 'bad')
+  const form = ['raise bad', 'throw { tag: "bad"', 'errors.New("bad")'][style - 1]
+  assert.equal(hits[0].at, view.text.indexOf(form) + form.indexOf('bad'))
   // Tuple assignments can render the same source names in several branches.
   for (const site of sites) assert.ok(aligned.has(site.start), site.value)
   for (const token of ['x==1', 'x==2', 'x==3', '3,4', 'item=val']) {

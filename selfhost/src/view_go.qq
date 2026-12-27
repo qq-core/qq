@@ -1,6 +1,5 @@
 /// Go reading conventions. The auto marker preserves an inferred type across module boundaries.
 import ast.*
-import std/json
 import view_expr.*
 import view_trust
 
@@ -286,7 +285,9 @@ failure(use v *View,tag str,is_tag bool=false,payload uint=NO) uses alloc:
   else: _zero(v,return_ty)
  if payload!=NO:
   v.helper("errorWithPayload");view_error.quoted(v,tag);v.put(", ");v.expr(payload);v.put(")")
- elif is_tag {v.go_errors=true;v.put(v.go_error_pkg);v.put(".New(");json.push_str(&out,tag);v.put(")")} else: v.put(tag)
+ elif is_tag:
+  v.go_errors=true;v.put(v.go_error_pkg);v.put(".New(");view_error.quoted(v,tag);v.put(")")
+ else: v.put(tag)
 
 pattern(use v *View,name str) uses alloc:
  if at=str.index_of_byte(name,'.'):
