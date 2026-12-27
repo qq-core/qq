@@ -41,6 +41,16 @@ octal(v uint) byte:
  h[134]
 main() int uses io:
  if octal(538) != '2': return 1
+ n=args_len()
+ a byte[16]
+ if n>0&&n<16: a[16-n]=55
+ if a[15]!=55: return 2
+ a[(n&7)|(n>>61)]=21
+ if a[1]!=21: return 3
+ a[(n&15)^(n>>60)]=23
+ if a[1]!=23: return 4
+ a[(n&3)*(n>>62)]=42
+ if a[0]!=42: return 5
  print_f(123456789012345.0)
  print_f(-0.03125)
  print_f(1.25e-8)
@@ -924,6 +934,53 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
         "53 48 83 ec 10 31 db 48 83 eb 01 c6 04 1c 01 48 83 c4 10 5b c3"
     )
     elf("lower_bound_zero_then_subtract_one", floor_zero_underflow, "untracked indexed stack write")
+    # The zero guard narrows RCX to [1, 15]. Both SUB encodings must turn 16 - RCX
+    # into [1, 15], preserving the floor for a subsequent decrement.
+    def reverse_index(start, op="48 29 c8", guard=True):
+        body = b"\xb8" + struct.pack("<I", start) + bytes.fromhex(op + " 88 04 04")
+        skip_zero = bytes.fromhex("48 85 c9 74") + bytes([len(body)]) if guard else b""
+        return bytes.fromhex("48 83 ec 10 48 83 e1 0f") + skip_zero + body + bytes.fromhex("48 83 c4 10 c3")
+
+    elf("index_sub_rm", reverse_index(16))
+    elf("index_sub_reg", reverse_index(16, "48 2b c1"))
+    elf("index_sub_then_decrement", reverse_index(16, "48 29 c8 48 ff c8"))
+    elf("index_sub_no_floor", reverse_index(16, guard=False), "write overlaps return address")
+    elf("index_sub_wrap", reverse_index(14), "untracked indexed stack write")
+    elf("index_sub_partial", reverse_index(16, "66 29 c8"), "untracked indexed stack write")
+
+    # TEST can precede the unsigned upper guard. A shift or a wrapping
+    # increment between the two guards can turn a nonzero input into zero.
+    def guarded_index(change=""):
+        body = bytes.fromhex("b8 10 00 00 00 48 29 c8 88 04 04")
+        bound = bytes.fromhex(change + " 48 83 f9 10 73") + bytes([len(body)]) + body
+        return (bytes.fromhex("48 83 ec 10 48 85 c9 76") + bytes([len(bound)]) + bound
+                + bytes.fromhex("48 83 c4 10 c3"))
+
+    overlap = "write overlaps return address"
+    unknown = "untracked indexed stack write"
+    elf("index_guard_before_bound", guarded_index())
+    elf("index_guard_then_shr", guarded_index("48 d1 e9"), overlap)
+    elf("index_guard_then_inc", guarded_index("48 ff c1"), overlap)
+
+    def reg_index(code, size=16):
+        return (bytes.fromhex("48 83 ec") + bytes([size]) + bytes.fromhex(code + " 88 04 04 48 83 c4")
+                + bytes([size, 0xc3]))
+
+    # Both ceilings are 8, but 7 combined with 8 can set all four low bits.
+    operands = "83 e0 07 48 ff c0 b9 08 00 00 00 "
+    for name, op in (("or_rm", "09 c8"), ("or_reg", "0b c1"), ("xor_rm", "31 c8"), ("xor_reg", "33 c1")):
+        elf("index_" + name, reg_index(operands + "48 " + op))
+        elf("index_" + name + "_high", reg_index(operands + "48 " + op, 15), overlap)
+        elf("index_" + name + "_partial", reg_index(operands + "66 " + op), unknown)
+    elf("index_xor_clears_floor", reg_index("b8 08 00 00 00 b9 08 00 00 00 48 31 c8 48 ff c8"), unknown)
+    elf("index_or_unknown", reg_index("83 e0 07 48 09 c8"), unknown)
+    product = "b8 05 00 00 00 b9 03 00 00 00 "
+    elf("index_imul", reg_index(product + "48 0f af c1"))
+    elf("index_imul_high", reg_index(product + "48 0f af c1", 15), overlap)
+    elf("index_imul_partial", reg_index(product + "66 0f af c1"), unknown)
+    elf("index_imul_unknown", reg_index("83 e0 07 48 0f af c1"), unknown)
+    elf("index_imul_oversize", reg_index("b8 ff ff ff 7f b9 03 00 00 00 48 0f af c1"), unknown)
+
     signed_upper_guard = bytes.fromhex(
         "53 48 83 ec 10 48 89 fb 48 83 fb 08 7f 08 48 83 eb 01 "
         "c6 04 1c 01 48 83 c4 10 5b c3"
@@ -1720,7 +1777,7 @@ def main():
             if tgt == "x86_64-linux":
                 output = subprocess.check_output([str(exe)], env=env, timeout=10)
                 assert output == b"123456789012345\n-0.03125\n1.25e-08\n", output
-            print(f"  PASS {tgt} descending stack writes in octal and print_f")
+            print(f"  PASS {tgt} bounded register indices and descending stack writes")
 
     print("ALL adversarial verification & receipt checks PASSED!")
 

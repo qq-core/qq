@@ -1,24 +1,24 @@
-import verify_x64_decode: read_i32, XMeta, XK_XMM_LOAD, XK_SHR, XK_SCALE
+import verify_x64_decode: read_i32,XMeta,XK_XMM_LOAD,XK_SHR,XK_SCALE,XV_ADD,XV_SUB,XV_BITS,XV_IMUL
 
-pkg const XMEM_N = 32
+pkg const XMEM_N=32
 
 // A live slot has an unsigned upper bound, equal registers or both.
 // Only exact bounds can be used for both sides of a comparison.
 pkg struct XMem:
- valid, known, exact uint
+ valid,known,exact uint
  addr int[XMEM_N]
  hi int[XMEM_N]
  alias uint[XMEM_N]
 
 pkg struct XSt:
  pc uint
- sp, bp int
- bp_ok, eax_ok, did_and bool
- backedge, edge_fixed bool
- edge_mask, floor_mask, divisors uint
- edge_hi, edge_lo int
- sv, dirty, rem, layout uint
- xsv, xdirty uint
+ sp,bp int
+ bp_ok,eax_ok,did_and bool
+ backedge,edge_fixed bool
+ edge_mask,floor_mask,divisors uint
+ edge_hi,edge_lo int
+ sv,dirty,rem,layout uint
+ xsv,xdirty uint
  xfloor int
  xslot int[16]
  aliases uint
@@ -30,446 +30,463 @@ pkg struct XSt:
  range_floor_valid uint
  range_lo int[16]
  range_hi int[16]
- cmp_kind, cmp_left, cmp_right uint
+ cmp_kind,cmp_left,cmp_right uint
  cmp_imm int
  mem XMem
 
 // Bits 0..15 track register ceilings, 16..47 spills and 48..63 floors.
-pkg struct XGrowth: seen, clipped uint
-pkg struct XJoin: st XSt, growth XGrowth, next uint
+pkg struct XGrowth: seen,clipped uint
+pkg struct XJoin: st XSt,growth XGrowth,next uint
 
-pkg struct XSave: parent, reg uint, off, floor int, saved bool
+pkg struct XSave: parent,reg uint,off,floor int,saved bool
 
-pkg save_slot(saves *Vec<XSave>, parent, reg uint, off int, saved bool) uint uses alloc:
+pkg save_slot(saves *Vec<XSave>,parent,reg uint,off int,saved bool) uint uses alloc:
  for i..saves.len:
   v=saves[i]
-  if v.parent==parent && v.reg==reg && v.off==off && v.saved==saved: return i+1
+  if v.parent==parent&&v.reg==reg&&v.off==off&&v.saved==saved: return i+1
  floor=if parent==0: 0 else: saves[parent-1].floor
  saves.push(XSave{parent reg off floor=if off<floor: off else: floor saved})
  saves.len
 
-pkg shadow_ok(st const *XSt, saves *Vec<XSave>) bool:
+pkg shadow_ok(st const *XSt,saves *Vec<XSave>) bool:
  floor=if st.layout==0: 0 else: saves[st.layout-1].floor
  if st.xfloor<floor: floor=st.xfloor
  floor-st.sp>=32
 
-pkg stack_addr(st const *XSt, mb uint, disp int) (bool, int):
- if mb == 4 && !st.did_and: return (true, st.sp + disp)
- if mb == 5 && st.bp_ok: return (true, st.bp + disp)
- if mb < 16 && (st.aliases & (1 << mb)) != 0: return (true, st.alias_off[mb] + disp)
- (false, 0)
+pkg stack_addr(st const *XSt,mb uint,disp int) (bool,int):
+ if mb==4&&!st.did_and: return (true,st.sp+disp)
+ if mb==5&&st.bp_ok: return (true,st.bp+disp)
+ if mb < 16&&(st.aliases & (1 <<mb))!=0: return (true,st.alias_off[mb]+disp)
+ (false,0)
 
-pkg eq_kill(st *XSt, mask uint):
+pkg eq_kill(st *XSt,mask uint):
  bits=mask
  while bits!=0:
-  r=ctz(bits); bits&=bits-1
-  peers=st.equal[r]; st.equal[r]=0
+  r=ctz(bits);bits&=bits-1
+  peers=st.equal[r];st.equal[r]=0
   while peers!=0:
-   i=ctz(peers); peers&=peers-1
+   i=ctz(peers);peers&=peers-1
    st.equal[i]&=~mask
 
-pkg eq_copy(st *XSt, dst, src uint):
- if dst>=16 || src>=16 || dst==src: return
+pkg eq_copy(st *XSt,dst,src uint):
+ if dst>=16||src>=16||dst==src: return
  group=(st.equal[src]|(1<<src))&~(1<<dst)
  st.equal[dst]=group
  for reg..16: if (group&(1<<reg))!=0: st.equal[reg]|=1<<dst
 
-pkg range_drop(st *XSt, mask uint):
- st.range_valid&=~mask; st.range_floor_valid&=~mask
+pkg range_drop(st *XSt,mask uint):
+ st.range_valid&=~mask;st.range_floor_valid&=~mask
 
-pkg range_set(st *XSt, reg uint, hi int):
+pkg range_set(st *XSt,reg uint,hi int):
  if reg>=16: return
  bit=1<<reg
- if hi<0 || hi>0x7fff_ffff { range_drop(st,bit); return }
- st.range_valid|=bit; st.range_hi[reg]=hi
- if (st.range_floor_valid&bit)!=0 && st.range_lo[reg]>hi: range_drop(st,bit)
+ if hi<0||hi>0x7fff_ffff {range_drop(st,bit);return}
+ st.range_valid|=bit;st.range_hi[reg]=hi
+ if (st.range_floor_valid&bit)!=0&&st.range_lo[reg]>hi: range_drop(st,bit)
 
-pkg range_exact(st *XSt, reg uint, value int):
+pkg range_exact(st *XSt,reg uint,value int):
  range_set(st,reg,value)
- if reg<16 && (st.range_valid&(1<<reg))!=0:
-  st.range_floor_valid|=1<<reg; st.range_lo[reg]=value
+ if reg<16&&(st.range_valid&(1<<reg))!=0:
+  st.range_floor_valid|=1<<reg;st.range_lo[reg]=value
 
-pkg range_floor_one(st *XSt, reg uint, lo int) bool:
- if reg>=16 || lo<0 || lo>0x7fff_ffff: return false
+pkg range_floor_one(st *XSt,reg uint,lo int) bool:
+ if reg>=16||lo<0||lo>0x7fff_ffff: return false
  bit=1<<reg
- if (st.range_valid&bit)==0: return true
- if (st.range_floor_valid&bit)==0 || st.range_lo[reg]<lo: st.range_lo[reg]=lo
+ // The lower guard may precede the upper guard. Stack adjustments track RSP separately.
+ if (st.range_valid&bit)==0&&reg==4: return true
+ if (st.range_floor_valid&bit)==0||st.range_lo[reg]<lo: st.range_lo[reg]=lo
  if (st.range_floor_valid&bit)==0: st.range_floor_valid|=bit
- if st.range_lo[reg]>st.range_hi[reg] { range_drop(st,bit); return false }
+ if (st.range_valid&bit)!=0&&st.range_lo[reg]>st.range_hi[reg] {range_drop(st,bit);return false}
  true
 
-pkg range_floor(st *XSt, reg uint, lo int) bool:
- if reg>=16 || lo<0: return false
- if st.backedge { st.floor_mask=st.equal[reg]|(1<<reg); st.edge_lo=lo }
+pkg range_floor(st *XSt,reg uint,lo int) bool:
+ if reg>=16||lo<0: return false
+ if st.backedge {st.floor_mask=st.equal[reg]|(1<<reg);st.edge_lo=lo}
  if !range_floor_one(st,reg,lo): return false
  peers=st.equal[reg]
  while peers!=0:
-  peer=ctz(peers); peers&=peers-1
+  peer=ctz(peers);peers&=peers-1
   if !range_floor_one(st,peer,lo): return false
  true
 
-XMem._cap(i uint, limit int):
+XMem._cap(i uint,limit int):
  bit=1<<i
- if (known&bit)==0 || hi[i]>limit:
-  known|=bit; hi[i]=limit; exact&=~bit
+ if (known&bit)==0||hi[i]>limit:
+  known|=bit;hi[i]=limit;exact&=~bit
 
-range_cap_one(st *XSt, reg uint, hi int) bool:
+range_cap_one(st *XSt,reg uint,hi int) bool:
  bit=1<<reg
- if (st.range_valid&bit)!=0 && (st.range_floor_valid&bit)!=0 && st.range_lo[reg]>hi { range_drop(st,bit); return false }
- if (st.range_valid&bit)==0 || st.range_hi[reg]>hi: range_set(st,reg,hi)
+ if (st.range_valid&bit)!=0&&(st.range_floor_valid&bit)!=0&&st.range_lo[reg]>hi {range_drop(st,bit);return false}
+ if (st.range_valid&bit)==0||st.range_hi[reg]>hi: range_set(st,reg,hi)
  slots=st.mem.valid
  while slots!=0:
-  i=ctz(slots); slots&=slots-1
+  i=ctz(slots);slots&=slots-1
   if (st.mem.alias[i]&bit)!=0: st.mem._cap(i,hi)
  true
 
-pkg range_add(st *XSt, reg uint, amount int):
- if reg >= 16: return
+pkg range_add(st *XSt,reg uint,amount int):
+ if reg>=16: return
  bit=1<<reg
- if (st.range_valid&bit)==0: return
+ if (st.range_valid&bit)==0 {range_drop(st,bit);return}
  if amount<0:
-  if (st.range_floor_valid&bit)==0 || st.range_lo[reg] < 0-amount { range_drop(st,bit); return }
-  st.range_lo[reg]+=amount; st.range_hi[reg]+=amount; return
- if st.range_hi[reg] > 0x7fff_ffff-amount { range_drop(st,bit); return }
- st.range_hi[reg] += amount
+  if (st.range_floor_valid&bit)==0||st.range_lo[reg] < 0-amount {range_drop(st,bit);return}
+  st.range_lo[reg]+=amount;st.range_hi[reg]+=amount;return
+ if st.range_hi[reg] > 0x7fff_ffff-amount {range_drop(st,bit);return}
+ st.range_hi[reg]+=amount
  if (st.range_floor_valid&bit)!=0: st.range_lo[reg]+=amount
 
-pkg range_add_reg(st *XSt, dst, src uint):
- if dst >= 16 || src >= 16: return
- a=1<<dst; b=1<<src
- if (st.range_valid&a)==0 || (st.range_valid&b)==0 || st.range_hi[dst] > 0x7fff_ffff-st.range_hi[src]:
-  range_drop(st,a)
-  return
- have_floor=(st.range_floor_valid&a)!=0 && (st.range_floor_valid&b)!=0
- lo=if have_floor: st.range_lo[dst]+st.range_lo[src] else: 0
- st.range_hi[dst] += st.range_hi[src]
- if have_floor { st.range_floor_valid|=a; st.range_lo[dst]=lo } else { st.range_floor_valid&=~a }
+// Register bounds fit 31 bits, so even the product fits in a signed 64-bit intermediate.
+_range_reg(st *XSt,dst,src,op uint):
+ x=1<<dst;y=1<<src
+ if (st.range_valid&(x|y))!=(x|y) {range_drop(st,x);return}
+ have_floor=(st.range_floor_valid&(x|y))==(x|y)
+ a=if (st.range_floor_valid&x)!=0: st.range_lo[dst] else: 0
+ b=st.range_hi[dst]
+ c=if (st.range_floor_valid&y)!=0: st.range_lo[src] else: 0
+ d=st.range_hi[src]
+ range_drop(st,x)
+ lo=0 as int;hi=0 as int
+ if op==XV_SUB:
+  if a<d: return
+  lo=a-d;hi=b-c;have_floor=true
+ elif op==XV_BITS:
+  // OR and XOR can set every bit up to the highest possible bit of either operand.
+  have_floor=false
+  hi=((1<<(64-clz((b|d) as uint)))-1) as int
+ elif op==XV_IMUL {lo=a*c;hi=b*d}
+ elif op==XV_ADD {lo=a+c;hi=b+d}
+ else: return
+ range_set(st,dst,hi)
+ if have_floor&&(st.range_valid&x)!=0 {st.range_floor_valid|=x;st.range_lo[dst]=lo}
 
-pkg range_lea(st *XSt, dst, base, index, scale uint, disp int):
- if dst>=16 || disp<0 { if dst<16: range_drop(st,1<<dst); return }
+pkg range_lea(st *XSt,dst,base,index,scale uint,disp int):
+ if dst>=16||disp<0 {if dst<16: range_drop(st,1<<dst);return}
  hi=disp
- lo=disp; have_floor=true
+ lo=disp;have_floor=true
  if base<16:
-  if (st.range_valid&(1<<base))==0 { range_drop(st,1<<dst); return }
+  if (st.range_valid&(1<<base))==0 {range_drop(st,1<<dst);return}
   hi+=st.range_hi[base]
   if (st.range_floor_valid&(1<<base))!=0: lo+=st.range_lo[base] else: have_floor=false
  if index<16:
-  if (st.range_valid&(1<<index))==0 { range_drop(st,1<<dst); return }
+  if (st.range_valid&(1<<index))==0 {range_drop(st,1<<dst);return}
   mul=1<<scale
-  if st.range_hi[index]>(0x7fff_ffff-hi)/mul { range_drop(st,1<<dst); return }
+  if st.range_hi[index]>(0x7fff_ffff-hi)/mul {range_drop(st,1<<dst);return}
   hi+=st.range_hi[index]*mul
   if (st.range_floor_valid&(1<<index))!=0: lo+=st.range_lo[index]*mul else: have_floor=false
  range_drop(st,1<<dst)
  range_set(st,dst,hi)
- if have_floor && lo<=hi { st.range_floor_valid|=1<<dst; st.range_lo[dst]=lo }
+ if have_floor&&lo<=hi {st.range_floor_valid|=1<<dst;st.range_lo[dst]=lo}
 
-pkg mem_kill_mask(st *XSt, mask uint):
+pkg mem_kill_mask(st *XSt,mask uint):
  if mask==0: return
  slots=st.mem.valid
  while slots!=0:
-  i=ctz(slots); slots&=slots-1
+  i=ctz(slots);slots&=slots-1
   st.mem.alias[i]&=~mask
-  if st.mem.alias[i]==0 && (st.mem.known&(1<<i))==0: st.mem.valid&=~(1<<i)
+  if st.mem.alias[i]==0&&(st.mem.known&(1<<i))==0: st.mem.valid&=~(1<<i)
 
-pkg mem_find(m const *XMem, addr int) uint:
+pkg mem_find(m const *XMem,addr int) uint:
  slots=m.valid
  while slots!=0:
-  i=ctz(slots); slots&=slots-1
+  i=ctz(slots);slots&=slots-1
   if m.addr[i]==addr: return i
  XMEM_N
 
-_mem_slot(m *XMem, addr int) uint:
+_mem_slot(m *XMem,addr int) uint:
  i=mem_find(m,addr)
  if i<XMEM_N: return i
  free=(~m.valid)&((1<<XMEM_N)-1)
  if free==0: return XMEM_N
  i=ctz(free)
- m.valid|=1<<i; m.exact&=~(1<<i); m.addr[i]=addr; m.alias[i]=0
+ m.valid|=1<<i;m.exact&=~(1<<i);m.addr[i]=addr;m.alias[i]=0
  i
 
-pkg mem_load(st *XSt, addr int, dst uint):
+pkg mem_load(st *XSt,addr int,dst uint):
  range_drop(st,1<<dst)
  i=_mem_slot(&st.mem,addr)
  if i==XMEM_N: return
  if (st.mem.known&(1<<i))!=0: range_set(st,dst,st.mem.hi[i])
  st.mem.alias[i]|=1<<dst
 
-pkg mem_invalidate_span(st *XSt, addr, end int):
- if st.cmp_kind==7 && addr<(st.cmp_left as int)+8 && (st.cmp_left as int)<end: st.cmp_kind=0
+pkg mem_invalidate_span(st *XSt,addr,end int):
+ if st.cmp_kind==7&&addr<(st.cmp_left as int)+8&&(st.cmp_left as int)<end: st.cmp_kind=0
  slots=st.mem.valid
  while slots!=0:
-  i=ctz(slots); slots&=slots-1
-  if addr<st.mem.addr[i]+8 && st.mem.addr[i]<end:
-   st.mem.valid&=~(1<<i); st.mem.known&=~(1<<i)
+  i=ctz(slots);slots&=slots-1
+  if addr<st.mem.addr[i]+8&&st.mem.addr[i]<end:
+   st.mem.valid&=~(1<<i);st.mem.known&=~(1<<i)
 
-pkg mem_invalidate_below(st *XSt, sp int):
- if st.cmp_kind==7 && (st.cmp_left as int)<sp: st.cmp_kind=0
+pkg mem_invalidate_below(st *XSt,sp int):
+ if st.cmp_kind==7&&(st.cmp_left as int)<sp: st.cmp_kind=0
  slots=st.mem.valid
  while slots!=0:
-  i=ctz(slots); slots&=slots-1
+  i=ctz(slots);slots&=slots-1
   if st.mem.addr[i]<sp:
-   st.mem.valid&=~(1<<i); st.mem.known&=~(1<<i)
+   st.mem.valid&=~(1<<i);st.mem.known&=~(1<<i)
 
-pkg mem_store(st *XSt, addr int, src uint, value int, exact bool=true):
+pkg mem_store(st *XSt,addr int,src uint,value int,exact bool=true):
  i=_mem_slot(&st.mem,addr)
  if i==XMEM_N: return
  bit=1<<i
- st.mem.known&=~bit; st.mem.exact&=~bit; st.mem.alias[i]=0
+ st.mem.known&=~bit;st.mem.exact&=~bit;st.mem.alias[i]=0
  if src<16:
   st.mem.alias[i]=1<<src
   if (st.range_valid&(1<<src))==0: return
   value=st.range_hi[src]
-  exact=(st.range_floor_valid&(1<<src))!=0 && st.range_lo[src]==value
- if value>=0 && value<=0x7fff_ffff:
-  st.mem.known|=bit; st.mem.hi[i]=value
+  exact=(st.range_floor_valid&(1<<src))!=0&&st.range_lo[src]==value
+ if value>=0&&value<=0x7fff_ffff:
+  st.mem.known|=bit;st.mem.hi[i]=value
   if exact: st.mem.exact|=bit
  elif src>=16: st.mem.valid&=~bit
 
-_mem_cap(st *XSt, addr, hi int):
+_mem_cap(st *XSt,addr,hi int):
  i=_mem_slot(&st.mem,addr)
  if i==XMEM_N: return
  st.mem._cap(i,hi)
  peers=st.mem.alias[i]
  while peers!=0:
-  reg=ctz(peers); peers&=peers-1
+  reg=ctz(peers);peers&=peers-1
   range_cap(st,reg,st.mem.hi[i])
 
-range_cap(st *XSt, reg uint, hi int) bool:
- if reg >= 16 || hi < 0: return false
+range_cap(st *XSt,reg uint,hi int) bool:
+ if reg>=16||hi < 0: return false
  if hi > 0x7fff_ffff: return true
- if st.backedge { st.edge_mask=st.equal[reg]|(1<<reg); st.edge_hi=hi }
+ if st.backedge {st.edge_mask=st.equal[reg]|(1<<reg);st.edge_hi=hi}
  if !range_cap_one(st,reg,hi): return false
  peers=st.equal[reg]
  while peers!=0:
-  peer=ctz(peers); peers&=peers-1
+  peer=ctz(peers);peers&=peers-1
   if !range_cap_one(st,peer,hi): return false
  true
 
-pkg cmp_written(st *XSt, mask uint) bool:
- if st.cmp_kind==0 || st.cmp_kind==7: return false
- if st.cmp_left<16 && (mask&(1<<st.cmp_left))!=0: return true
- (st.cmp_kind==2 || st.cmp_kind==6) && st.cmp_right<16 && (mask&(1<<st.cmp_right))!=0
+pkg cmp_written(st *XSt,mask uint) bool:
+ if st.cmp_kind==0||st.cmp_kind==7: return false
+ if st.cmp_left<16&&(mask&(1<<st.cmp_left))!=0: return true
+ (st.cmp_kind==2||st.cmp_kind==6)&&st.cmp_right<16&&(mask&(1<<st.cmp_right))!=0
 
 /// Retargets a live comparison operand onto a surviving equal register before `mask` overwrites it.
-pkg cmp_redirect(st *XSt, mask uint) bool:
- if st.cmp_kind==0 || st.cmp_kind==7: return true
- if st.cmp_left<16 && (mask&(1<<st.cmp_left))!=0:
+pkg cmp_redirect(st *XSt,mask uint) bool:
+ if st.cmp_kind==0||st.cmp_kind==7: return true
+ if st.cmp_left<16&&(mask&(1<<st.cmp_left))!=0:
   peers=st.equal[st.cmp_left]&~mask
   if peers==0: return false
   st.cmp_left=ctz(peers)
- if (st.cmp_kind==2 || st.cmp_kind==6) && st.cmp_right<16 && (mask&(1<<st.cmp_right))!=0:
+ if (st.cmp_kind==2||st.cmp_kind==6)&&st.cmp_right<16&&(mask&(1<<st.cmp_right))!=0:
   peers=st.equal[st.cmp_right]&~mask
   if peers==0: return false
   st.cmp_right=ctz(peers)
  true
 
-pkg range_apply(st *XSt, cond uint, taken bool) bool:
+pkg range_apply(st *XSt,cond uint,taken bool) bool:
  if st.backedge: st.edge_fixed=st.cmp_kind in 1,4,5
  if st.cmp_kind==7:
   hi=st.cmp_imm
-  if hi<0 || hi>0x7fff_ffff: return true
-  if (cond==2 && taken) || (cond==3 && !taken):
+  if hi<0||hi>0x7fff_ffff: return true
+  if (cond==2&&taken)||(cond==3&&!taken):
    if hi==0: return false
    _mem_cap(st,st.cmp_left as int,hi-1)
-  elif (cond==6 && taken) || (cond==7 && !taken) || (cond==4 && taken) || (cond==5 && !taken): _mem_cap(st,st.cmp_left as int,hi)
+  elif (cond==6&&taken)||(cond==7&&!taken)||(cond==4&&taken)||(cond==5&&!taken): _mem_cap(st,st.cmp_left as int,hi)
   return true
- left=st.cmp_left; right=st.cmp_right; right_known=false; right_hi=0 as int
- left_known=left<16 && (st.range_valid&(1<<left))!=0
+ left=st.cmp_left;right=st.cmp_right;right_known=false;right_hi=0 as int
+ left_known=left<16&&(st.range_valid&(1<<left))!=0
  left_hi=if left_known: st.range_hi[left] else: 0 as int
- if st.cmp_kind == 4 || ((st.cmp_kind in 1,3) && st.cmp_imm == 0):
-  if ((cond == 4 && taken) || (cond == 5 && !taken)):
+ if st.cmp_kind==4||((st.cmp_kind in 1,3)&&st.cmp_imm==0):
+  // TEST against itself and CMP against zero clear CF, so JBE and JA also test ZF.
+  if ((cond in 4,6)&&taken)||((cond in 5,7)&&!taken):
    if !range_cap(st,left,0): return false
-  elif (cond == 5 && taken) || (cond == 4 && !taken):
-   if left_known && !range_floor(st,left,1): return false
+  elif ((cond in 5,7)&&taken)||((cond in 4,6)&&!taken):
+   if !range_floor(st,left,1): return false
   return true
  right_lo=0 as int
  if st.cmp_kind in 1,3:
-  right_known=st.cmp_imm >= 0 && st.cmp_imm <= 0x7fff_ffff; right_hi=st.cmp_imm
+  right_known=st.cmp_imm>=0&&st.cmp_imm <=0x7fff_ffff;right_hi=st.cmp_imm
   // Only an immediate or a proven single value also establishes a floor.
   if st.cmp_kind==1: right_lo=st.cmp_imm
- elif st.cmp_kind == 5 && left_known && left_hi<=0x7fff_ffff:
-  right_known=st.cmp_imm >= 0 && st.cmp_imm <= 0x7fff_ffff; right_hi=st.cmp_imm; right_lo=st.cmp_imm
- elif st.cmp_kind == 2 && right < 16 && (st.range_valid&(1<<right)) != 0:
-  right_known=true; right_hi=st.range_hi[right]; if (st.range_floor_valid&(1<<right))!=0: right_lo=st.range_lo[right]
- elif st.cmp_kind == 6 && left_known && left_hi<=0x7fff_ffff && right < 16 && (st.range_valid&(1<<right)) != 0 && st.range_hi[right]<=0x7fff_ffff:
-  right_known=true; right_hi=st.range_hi[right]; if (st.range_floor_valid&(1<<right))!=0: right_lo=st.range_lo[right]
+ elif st.cmp_kind==5&&left_known&&left_hi<=0x7fff_ffff:
+  right_known=st.cmp_imm>=0&&st.cmp_imm <=0x7fff_ffff;right_hi=st.cmp_imm;right_lo=st.cmp_imm
+ elif (st.cmp_kind in 2,6)&&right<16&&(st.range_valid&(1<<right))!=0:
+  right_hi=st.range_hi[right]
+  right_known=st.cmp_kind==2||(left_known&&left_hi<=0x7fff_ffff&&right_hi<=0x7fff_ffff)
+  if (st.range_floor_valid&(1<<right))!=0: right_lo=st.range_lo[right]
  if right_known:
-  if (cond == 2 && taken) || (cond == 3 && !taken):
-   if right_hi == 0: return false
+  if (cond==2&&taken)||(cond==3&&!taken):
+   if right_hi==0: return false
    if !range_cap(st,left,right_hi-1): return false
-  elif (cond == 6 && taken) || (cond == 7 && !taken):
+  elif (cond==6&&taken)||(cond==7&&!taken):
    if !range_cap(st,left,right_hi): return false
-  elif (cond == 4 && taken) || (cond == 5 && !taken):
+  elif (cond==4&&taken)||(cond==5&&!taken):
    if !range_cap(st,left,right_hi): return false
-   if right_lo > 0 && !range_floor(st,left,right_lo): return false
-  if (cond == 2 && !taken) || (cond == 3 && taken):
-   if left_known && !range_floor(st,left,right_lo): return false
-  elif (cond == 6 && !taken) || (cond == 7 && taken):
-   if left_known && right_lo < 0x7fff_ffff && !range_floor(st,left,right_lo+1): return false
- if left_known && (st.cmp_kind == 2 || (st.cmp_kind == 6 && right_known)):
-  if (cond == 3 && taken) || (cond == 2 && !taken):
+   if right_lo > 0&&!range_floor(st,left,right_lo): return false
+  if (cond==2&&!taken)||(cond==3&&taken):
+   if left_known&&!range_floor(st,left,right_lo): return false
+  elif (cond==6&&!taken)||(cond==7&&taken):
+   if left_known&&right_lo < 0x7fff_ffff&&!range_floor(st,left,right_lo+1): return false
+ if left_known&&(st.cmp_kind==2||(st.cmp_kind==6&&right_known)):
+  if (cond==3&&taken)||(cond==2&&!taken):
    if !range_cap(st,right,left_hi): return false
-  elif (cond == 7 && taken) || (cond == 6 && !taken):
-   if left_hi == 0: return false
+  elif (cond==7&&taken)||(cond==6&&!taken):
+   if left_hi==0: return false
    if !range_cap(st,right,left_hi-1): return false
-  elif (cond == 4 && taken) || (cond == 5 && !taken):
+  elif (cond==4&&taken)||(cond==5&&!taken):
    if !range_cap(st,right,left_hi): return false
-   if (st.range_floor_valid&(1<<left)) != 0 && st.range_lo[left] > 0 && !range_floor(st,right,st.range_lo[left]): return false
+   if (st.range_floor_valid&(1<<left))!=0&&st.range_lo[left] > 0&&!range_floor(st,right,st.range_lo[left]): return false
  true
 
 // A full vector copy of a pair (such as a pointer and a checked length)
 // preserves bounds when the store is reached only from the matching load.
-pkg copy_pair(st *XSt, addr int, prev, reg uint, disp int):
- if ((prev>>4)&31)!=XK_XMM_LOAD || ((prev>>9)&31)!=reg: return
- if ((prev>>51)&31)!=16 || ((prev>>57)&1)!=0: return
- local, src=stack_addr(st,(prev>>46)&31,disp)
- if !local || (src<addr+16 && addr<src+16): return
+pkg copy_pair(st *XSt,addr int,prev,reg uint,disp int):
+ if ((prev>>4)&31)!=XK_XMM_LOAD||((prev>>9)&31)!=reg: return
+ if ((prev>>51)&31)!=16||((prev>>57)&1)!=0: return
+ local,src=stack_addr(st,(prev>>46)&31,disp)
+ if !local||(src<addr+16&&addr<src+16): return
  for i..2:
   off=(i*8) as int
   j=mem_find(&st.mem,src+off)
-  if j<XMEM_N && (st.mem.known&(1<<j))!=0:
+  if j<XMEM_N&&(st.mem.known&(1<<j))!=0:
    mem_store(st,addr+off,16,st.mem.hi[j],(st.mem.exact&(1<<j))!=0)
 
-pkg restore_xmm(st *XSt, reg uint, addr int, full bool):
- if reg<6 || reg>=16: return
+pkg restore_xmm(st *XSt,reg uint,addr int,full bool):
+ if reg<6||reg>=16: return
  bit=1<<reg
- if !full || (st.xsv&bit)==0 || st.xslot[reg]!=addr:
+ if !full||(st.xsv&bit)==0||st.xslot[reg]!=addr:
   st.xdirty|=bit
   return
- st.xsv&=~bit; st.xdirty&=~bit; st.xfloor=0
+ st.xsv&=~bit;st.xdirty&=~bit;st.xfloor=0
  bits=st.xsv
  while bits!=0:
-  r=ctz(bits); bits&=bits-1
+  r=ctz(bits);bits&=bits-1
   if st.xslot[r]<st.xfloor: st.xfloor=st.xslot[r]
 
-pkg check_store(st *XSt, saves *Vec<XSave>, addr int, width, xmm uint, m XMeta, indexed, is_pe, track bool) str:
+pkg check_store(st *XSt,saves *Vec<XSave>,addr int,width,xmm uint,m XMeta,indexed,is_pe,track bool) str:
  end=addr+(width as int)
  if indexed:
   r=m.mem_index as uint
-  if r>=16 || (st.range_valid&(1<<r))==0: return "untracked indexed stack write"
+  if r>=16||(st.range_valid&(1<<r))==0: return "untracked indexed stack write"
   end+=st.range_hi[r]<<(m.mem_scale as uint)
- if addr<8 && 0<end: return "write overlaps return address"
+ if addr<8&&0<end: return "write overlaps return address"
  si=st.layout
  while si!=0:
   slot=saves[si-1]
-  if addr<slot.off+8 && slot.off<end: return "write overlaps saved register slot"
+  if addr<slot.off+8&&slot.off<end: return "write overlaps saved register slot"
   si=slot.parent
  if is_pe:
   bits=st.xsv
   while bits!=0:
-   r=ctz(bits); bits&=bits-1
+   r=ctz(bits);bits&=bits-1
    off=st.xslot[r]
-   if addr<off+16 && off<end:
-    if indexed || xmm!=r || addr!=off || (st.xdirty&(1<<r))!=0: return "write overlaps saved XMM register slot"
-  if !indexed && xmm>=6 && xmm<16 && width==16 && ((st.xsv|st.xdirty)&(1<<xmm))==0:
-   st.xsv|=1<<xmm; st.xslot[xmm]=addr
+   if addr<off+16&&off<end:
+    if indexed||xmm!=r||addr!=off||(st.xdirty&(1<<r))!=0: return "write overlaps saved XMM register slot"
+  if !indexed&&xmm>=6&&xmm<16&&width==16&&((st.xsv|st.xdirty)&(1<<xmm))==0:
+   st.xsv|=1<<xmm;st.xslot[xmm]=addr
    if addr<st.xfloor: st.xfloor=addr
  if !track: return ""
  mem_invalidate_span(st,addr,end)
- if !indexed && width==8:
+ if !indexed&&width==8:
   if m.mem_value_kind==1: mem_store(st,addr,m.mem_value_reg as uint,0)
   elif m.mem_value_kind==2: mem_store(st,addr,16,m.extra as int)
  ""
 
 // Transfer a decoded scalar instruction, then retain only live flag operands.
-pkg transfer(st *XSt, meta XMeta, k, reg, wm, mb uint, imm int, mem_indexed bool):
- val=meta.val as uint; vk=val&7; vd=(val>>3)&15; vs=(val>>7)&15
+pkg transfer(st *XSt,meta XMeta,k,reg,wm,mb uint,imm int,mem_indexed bool):
+ val=meta.val as uint;vk=val&7;vd=(val>>3)&15;vs=(val>>7)&15
  eq_kill(st,wm)
- src_known=vk==2 && vs<16 && (st.range_valid&(1<<vs))!=0
+ src_known=vk==2&&vs<16&&(st.range_valid&(1<<vs))!=0
  src_hi=if src_known: st.range_hi[vs] else: 0 as int
- src_floor=src_known && (st.range_floor_valid&(1<<vs))!=0
+ src_floor=src_known&&(st.range_floor_valid&(1<<vs))!=0
  src_lo=if src_floor: st.range_lo[vs] else: 0 as int
  if k==XK_SHR:
   if (st.range_valid&(1<<reg))!=0:
    st.range_hi[reg]>>=imm as uint
    if (st.range_floor_valid&(1<<reg))!=0: st.range_lo[reg]>>=imm as uint
-  elif imm>=33: range_set(st,reg,((0xffff_ffff_ffff_ffff as uint)>>(imm as uint)) as int)
+  else:
+   range_drop(st,wm)
+   if imm>=33: range_set(st,reg,((0xffff_ffff_ffff_ffff as uint)>>(imm as uint)) as int)
  elif k==XK_SCALE:
   // Both the input bound and the positive scale fit 31 bits. The product
   // cannot wrap and range_set discards it if it exceeds the tracking limit.
   src_known=(st.range_valid&(1<<vs))!=0
   src_hi=if src_known: st.range_hi[vs] else: 0 as int
-  src_floor=src_known && (st.range_floor_valid&(1<<vs))!=0
+  src_floor=src_known&&(st.range_floor_valid&(1<<vs))!=0
   src_lo=if src_floor: st.range_lo[vs] else: 0 as int
   range_drop(st,wm)
   if src_known:
    range_set(st,reg,src_hi*imm)
-   if src_floor && (st.range_valid&(1<<reg))!=0 { st.range_floor_valid|=1<<reg; st.range_lo[reg]=src_lo*imm }
+   if src_floor&&(st.range_valid&(1<<reg))!=0 {st.range_floor_valid|=1<<reg;st.range_lo[reg]=src_lo*imm}
  elif vk==7:
   // Refine each outcome with the flags from before the move. Only the
   // selected operand's range survives when the two outcomes rejoin.
   arm=*st
   can_take=range_apply(&arm,imm as uint,true)
-  src_known=can_take && (arm.range_valid&(1<<vs))!=0
+  src_known=can_take&&(arm.range_valid&(1<<vs))!=0
   src_hi=if src_known: arm.range_hi[vs] else: 0 as int
-  src_floor=src_known && (arm.range_floor_valid&(1<<vs))!=0
+  src_floor=src_known&&(arm.range_floor_valid&(1<<vs))!=0
   src_lo=if src_floor: arm.range_lo[vs] else: 0 as int
   arm=*st
   can_skip=range_apply(&arm,imm as uint,false)
-  dst_known=can_skip && (arm.range_valid&(1<<vd))!=0
+  dst_known=can_skip&&(arm.range_valid&(1<<vd))!=0
   dst_hi=if dst_known: arm.range_hi[vd] else: 0 as int
-  dst_floor=dst_known && (arm.range_floor_valid&(1<<vd))!=0
+  dst_floor=dst_known&&(arm.range_floor_valid&(1<<vd))!=0
   dst_lo=if dst_floor: arm.range_lo[vd] else: 0 as int
   range_drop(st,1<<vd)
-  if (src_known || !can_take) && (dst_known || !can_skip) && (can_take || can_skip):
+  if (src_known||!can_take)&&(dst_known||!can_skip)&&(can_take||can_skip):
    range_set(st,vd,if src_hi>dst_hi: src_hi else: dst_hi)
-   if (src_floor || !can_take) && (dst_floor || !can_skip):
+   if (src_floor||!can_take)&&(dst_floor||!can_skip):
     st.range_floor_valid|=1<<vd
-    st.range_lo[vd]=if !can_skip || (can_take && src_lo<dst_lo): src_lo else: dst_lo
+    st.range_lo[vd]=if !can_skip||(can_take&&src_lo<dst_lo): src_lo else: dst_lo
  elif vk==4:
   range_add(st,vd,imm)
- elif vk==5:
-  range_add_reg(st,vd,vs)
+ elif vk==XV_ADD:
+  _range_reg(st,vd,vs,val&~(255<<3))
  elif vk==6:
   range_lea(st,vd,mb,meta.mem_index as uint,meta.mem_scale as uint,imm)
  else:
   range_drop(st,wm)
   if vk==1: range_set(st,vd,imm)
-  elif vk==2 && src_known:
+  elif vk==2&&src_known:
    range_set(st,vd,src_hi)
-   if src_floor && (st.range_valid&(1<<vd))!=0 { st.range_floor_valid|=1<<vd; st.range_lo[vd]=src_lo }
+   if src_floor&&(st.range_valid&(1<<vd))!=0 {st.range_floor_valid|=1<<vd;st.range_lo[vd]=src_lo}
   elif vk==3: range_exact(st,vd,0)
- if vk==2 && meta.val_equal: eq_copy(st,vd,vs)
- if meta.mem_value_kind==3 && !mem_indexed:
+ if vk==2&&meta.val_equal: eq_copy(st,vd,vs)
+ if meta.mem_value_kind==3&&!mem_indexed:
   local,addr=stack_addr(st,mb,imm)
   if local: mem_load(st,addr,meta.mem_value_reg as uint)
- cmp=meta.cmp as uint; ck=cmp&7; cmp_left=(cmp>>3)&15; cmp_right=(cmp>>7)&15; cmp_imm=if ck==7: meta.extra as int else: imm
- if meta.keep_flags && ck==0:
-  ck=st.cmp_kind; cmp_left=st.cmp_left; cmp_right=st.cmp_right; cmp_imm=st.cmp_imm
+ cmp=meta.cmp as uint;ck=cmp&7;cmp_left=(cmp>>3)&15;cmp_right=(cmp>>7)&15;cmp_imm=if ck==7: meta.extra as int else: imm
+ if meta.keep_flags&&ck==0:
+  ck=st.cmp_kind;cmp_left=st.cmp_left;cmp_right=st.cmp_right;cmp_imm=st.cmp_imm
   if cmp_written(st,wm): ck=0
  elif ck==3:
   stack_mem,cmp_addr=stack_addr(st,mb,imm)
-  mi=if stack_mem && !mem_indexed: mem_find(&st.mem,cmp_addr) else: XMEM_N
+  mi=if stack_mem&&!mem_indexed: mem_find(&st.mem,cmp_addr) else: XMEM_N
   if mi<XMEM_N:
    bit=1<<mi
    if (st.mem.known&bit)!=0:
     cmp_imm=st.mem.hi[mi]
     if (st.mem.exact&bit)!=0: ck=1
    elif st.mem.alias[mi]!=0:
-    ck=2; cmp_right=0
-    while cmp_right<16 && (st.mem.alias[mi]&(1<<cmp_right))==0: cmp_right++
+    ck=2;cmp_right=0
+    while cmp_right<16&&(st.mem.alias[mi]&(1<<cmp_right))==0: cmp_right++
     if cmp_right>=16: ck=0
    else: ck=0
   else: ck=0
  elif ck==7:
   stack_mem,cmp_addr=stack_addr(st,mb,imm)
-  if stack_mem && !mem_indexed: cmp_left=cmp_addr as uint
+  if stack_mem&&!mem_indexed: cmp_left=cmp_addr as uint
   else: ck=0
- st.cmp_kind=ck; st.cmp_left=cmp_left; st.cmp_right=cmp_right; st.cmp_imm=cmp_imm
+ st.cmp_kind=ck;st.cmp_left=cmp_left;st.cmp_right=cmp_right;st.cmp_imm=cmp_imm
 
 /// Matches the emitted Win64 stack probe, proving its loop reaches the final RSP subtraction.
-pkg is_chkstk_fn(p const *byte, text_off, f, text_sz uint) bool:
- if f > text_sz || text_sz - f < 43: return false
- o = text_off + f
+pkg is_chkstk_fn(p const *byte,text_off,f,text_sz uint) bool:
+ if f > text_sz||text_sz - f < 43: return false
+ o=text_off+f
  trust:
-  if p[o] != 0x41 || p[o + 1] != 0x5a: return false
-  if p[o + 2] != 0x48 || p[o + 3] != 0x3d || p[o + 4] != 0 || p[o + 5] != 0x10 || p[o + 6] != 0 || p[o + 7] != 0: return false
-  if p[o + 8] != 0x0f || p[o + 9] != 0x82 || ((read_i32(p, o + 10) + 14) as int) != 33: return false
-  if p[o + 14] != 0x48 || p[o + 15] != 0x81 || p[o + 16] != 0xec || p[o + 17] != 0 || p[o + 18] != 0x10 || p[o + 19] != 0 || p[o + 20] != 0: return false
-  if p[o + 21] != 0x48 || p[o + 22] != 0x89 || p[o + 23] != 0x04 || p[o + 24] != 0x24: return false
-  if p[o + 25] != 0x48 || p[o + 26] != 0x2d || p[o + 27] != 0 || p[o + 28] != 0x10 || p[o + 29] != 0 || p[o + 30] != 0: return false
-  if p[o + 31] != 0xeb || p[o + 32] != 0xe1: return false
-  if p[o + 33] != 0x48 || p[o + 34] != 0x29 || p[o + 35] != 0xc4: return false
-  if p[o + 36] != 0x48 || p[o + 37] != 0x89 || p[o + 38] != 0x04 || p[o + 39] != 0x24: return false
-  if p[o + 40] != 0x41 || p[o + 41] != 0xff || p[o + 42] != 0xe2: return false
+  if p[o]!=0x41||p[o+1]!=0x5a: return false
+  if p[o+2]!=0x48||p[o+3]!=0x3d||p[o+4]!=0||p[o+5]!=0x10||p[o+6]!=0||p[o+7]!=0: return false
+  if p[o+8]!=0x0f||p[o+9]!=0x82||((read_i32(p,o+10)+14) as int)!=33: return false
+  if p[o+14]!=0x48||p[o+15]!=0x81||p[o+16]!=0xec||p[o+17]!=0||p[o+18]!=0x10||p[o+19]!=0||p[o+20]!=0: return false
+  if p[o+21]!=0x48||p[o+22]!=0x89||p[o+23]!=0x04||p[o+24]!=0x24: return false
+  if p[o+25]!=0x48||p[o+26]!=0x2d||p[o+27]!=0||p[o+28]!=0x10||p[o+29]!=0||p[o+30]!=0: return false
+  if p[o+31]!=0xeb||p[o+32]!=0xe1: return false
+  if p[o+33]!=0x48||p[o+34]!=0x29||p[o+35]!=0xc4: return false
+  if p[o+36]!=0x48||p[o+37]!=0x89||p[o+38]!=0x04||p[o+39]!=0x24: return false
+  if p[o+40]!=0x41||p[o+41]!=0xff||p[o+42]!=0xe2: return false
  true
