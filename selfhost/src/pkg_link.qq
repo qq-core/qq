@@ -348,11 +348,6 @@ _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs
 
 pkg struct Plan: specs Vec<LinkSpec>
 
-pkg Plan.has_inputs() bool:
- for spec in specs.iter_ref():
-  if _needs_c(spec): return true
- false
-
 _link_error(file,err str) bool uses io:
  io.eprint("qq link: ");io.eprint(file);io.eprint(": ");io.eprintln(err)
  false

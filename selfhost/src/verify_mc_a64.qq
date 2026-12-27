@@ -450,6 +450,8 @@ verify_macho(data str) McVerifyRes uses alloc mem:
    if (w0 & 0x9f00001f) != 0x90000010 || (w1 & 0xffc003ff) != 0xf9400210 || w2 != 0xd61f0200:
     return _fail("invalid Mach-O ARM64 stub sequence", so)
   stubs_s = (stubs_va - text_va) / 4; stubs_e = (stubs_va + stubs_sz - text_va) / 4
+ dyn=verify_macho_dyn.check(data,stubs_off,stubs_sz,stubs_va)
+ if !dyn.ok: return dyn
  _verify_text(p, text_off, text_sz, text_va, (entry_off - text_off) / 4, stubs_s, stubs_e, has_stubs && stubs_sz > 0)
 
 /// Independently verifies an ELF64 AArch64 (`aarch64-linux`) binary from raw artifact bytes.

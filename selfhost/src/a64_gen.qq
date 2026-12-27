@@ -111,48 +111,18 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
  if init_fix != NO: g.a.words[init_fix] = encode_bl((g.init_pos as int) - (init_fix as int))
  g
 
-emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,frames bool=false) Buf uses alloc mem:
- g=_emit_body(sm,entry,release,is_test,false,unchecked,false,frames)
- if g.has_err || g.a.overflow { drop_val(&g); return str.buf_new() }
- imps=g.a.runtime_imports.take();need_fmt=is_test||(entry!=NO&&sm.fns[entry].fallible)
- rt=a64_rt.emit_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.has_trap,need_fmt,g.need_cap,g.need_fs_at,
+emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,
+ link ?const *pkg_link.Direct,frames bool=false) LinkOut uses alloc mem:
+ use g=_emit_body(sm,entry,release,is_test,false,unchecked,false,frames)
+ if g.has_err||g.a.overflow: return LinkOut{err="aarch64: frame/branch out of range"}
+ use adapters=vec.new<uint>()
+ if !macho_dyn.callbacks(&g,&adapters): return LinkOut{err=macho_dyn.CALLBACK_ERROR}
+ use imps=g.a.runtime_imports.take()
+ need_fmt=is_test||(entry!=NO&&sm.fns[entry].fallible)
+ use rt=a64_rt.emit_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.has_trap,need_fmt,g.need_cap,g.need_fs_at,
   g.need_signal,g.need_reactor,g.need_cv_wait_timeout,&imps,&g.ro)
- main_pos = a64_entry.emit_main(&g, entry, is_test, rt.argc_off, rt.fmt_pos, rt.init_hwc_pos, &imps)
- // 5. Intern used externs & sort imports deterministically
- for fi..g.a.fixups.len:
-  fx = g.a.fixups[fi]
-  if fx.kind == FX_EXT:
-   _=a64_rt.intern_imp(&imps, _ext_sym(sm, fx.a))
- sorted=macho_symbols.sorted_imports(&imps)
- sym_map = map.str_new()
- for i..sorted.len: sym_map.set(sorted[i], i)
- // 6. Compute Mach-O layout & patch fixups
- code_len = g.a.words.len * 4
- lay = a64_macho.compute_layout(code_len, sorted.len, g.ro.len, rt.data_sz)
- code_vm = a64_macho.TEXT_VMADDR + lay.code_off
- stubs_vm = a64_macho.TEXT_VMADDR + lay.stubs_off
- ro_vm = a64_macho.TEXT_VMADDR + lay.ro_off
- fx_n = g.a.fixups.len
- for fi..fx_n:
-  fx = trust { g.a.fixups.ptr[fi] }; idx = fx.idx
-  if fx.kind == FX_FN:
-   d = (trust { g.fn_pos.ptr[fx.a] } as int) - (idx as int)
-   if d < -33554432 || d > 33554431: g.a.overflow = true
-   trust { g.a.words.ptr[idx] = ((if fx.tail: 0x14000000 else: 0x94000000) | ((d as uint) & 0x03ffffff)) as word }
-  elif fx.kind == FX_RO: g.a.patch_adrp_add(idx, fx.b, code_vm + idx * 4, ro_vm + fx.a)
-  elif fx.kind == FX_TRAP: trust { g.a.words.ptr[idx] = (0x94000000 | ((((rt.trap_pos as int) - (idx as int)) as uint) & 0x03ffffff)) as word }
-  elif fx.kind == FX_GLOB: g.a.patch_adrp_add(idx, fx.b, code_vm + idx * 4, lay.data_vm + fx.a)
-  elif fx.kind == FX_RT:
-   rp = rt.rt_pos[fx.a]
-   if rp != NO: trust { g.a.words.ptr[idx] = if fx.tail: encode_b((rp as int) - (idx as int)) else: encode_bl((rp as int) - (idx as int)) }
-   else { si = sym_map.get(imps[rt.rt_imp[fx.a]]) ?? 0; _patch_stub(&g.a, idx, code_vm + idx * 4, stubs_vm, si, fx.tail) }
-  elif fx.kind == FX_EXT { si = sym_map.get(_ext_sym(sm, fx.a)) ?? 0; _patch_stub(&g.a, idx, code_vm + idx * 4, stubs_vm, si, false) }
-  elif fx.kind == FX_IMP { si = sym_map.get(imps[fx.a]) ?? 0; _patch_stub(&g.a, idx, code_vm + idx * 4, stubs_vm, si, fx.tail) }
-  elif fx.kind == FX_FNADDR: g.a.patch_adrp_add(idx, fx.b, code_vm + idx * 4, code_vm + trust { g.fn_pos.ptr[fx.a] } * 4)
- out=macho_symbols.link(&g,&lay,&sorted,rt.data_sz,main_pos)
- sym_map.close(); sorted.close(); imps.close()
- drop_val(&rt); drop_val(&g)
- out
+ main_pos=a64_entry.emit_main(&g,entry,is_test,rt.argc_off,rt.fmt_pos,rt.init_hwc_pos,&imps)
+ macho_dyn.link_image(&g,&rt,&imps,main_pos,link,adapters[..])
 
 emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt trap_table.Options) LinkOut uses alloc mem:
  g=_emit_body(sm,entry,release,is_test,false,unchecked,true,opt.symbols(),opt.compact(release),opt.detailed())
@@ -174,14 +144,6 @@ emit_raw_ex(sm *tys.Sema, entry uint, release, unchecked bool) LinkOut uses allo
  g = _emit_body(sm, entry, release, false, true, unchecked, false)
  if g.has_err || g.a.overflow { drop_val(&g); return LinkOut{ok=false err="aarch64: frame/branch out of range" buf=str.buf_new()} }
  if g.need_signal || g.need_reactor || g.need_cv_wait_timeout { drop_val(&g); return LinkOut{ok=false err="aarch64-raw does not support OS runtime op" buf=str.buf_new()} }; out = link_raw(&g.a, &g.fn_pos, &g.ro, g.glob_sz); drop_val(&g); out
-
-_ext_sym(sm *tys.Sema, xid uint) str:
- // Keep the Mach-O prefix consistent with the C11 QQ_SYM declaration.
- trust {pool.join2(&sm.ctx.sp,"_",sm.externs[xid].link)}
-
-_patch_stub(a *Asm, idx, pc, stubs_vm, stub uint, tail bool):
- diff = (((stubs_vm + stub * 12) as int) - (pc as int)) >> 2
- a.words[idx] = if tail: encode_b(diff) else: encode_bl(diff)
 
 // --- Shared helpers ---
 alloc_tmp(g *AGen, sz uint) uint:

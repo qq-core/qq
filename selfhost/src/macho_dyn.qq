@@ -1,0 +1,220 @@
+/// Darwin two-level imports for the runtime and system SQLite.
+/// Unqualified C names in sibling dylibs use dyld's flat lookup.
+
+import a64_asm.*;import a64_gen: AGen,is_scalar,norm_reg
+
+_LOAD_DYLIB=0x0c
+_FLAT=0xfffe
+
+_branch(a *Asm,idx,target uint,tail bool):
+ diff=(target as int)-(idx as int)
+ a.chk26(diff)
+ a.words[idx]=if tail: encode_b(diff) else: encode_bl(diff)
+
+_stub(a *Asm,idx,stubs uint,slot ?uint,tail bool):
+ si=slot else {a.overflow=true;return}
+ _branch(a,idx,stubs+si*3,tail)
+
+struct Dylibs:
+ cmds Buf
+ count uint
+ ordinals Vec<uint>
+ err str
+
+Dylibs.close() uses alloc {cmds.close();ordinals.close()}
+
+Dylibs._load(name str,sibling bool):
+ prefix=if sibling: "@executable_path/lib" else: ""
+ suffix=if sibling: ".dylib" else: ""
+ size=align_up(24+prefix.len+name.len+suffix.len+1,8)
+ version=if sibling: 0 else: 0x10000
+ put32(&cmds,_LOAD_DYLIB);put32(&cmds,size)
+ put32(&cmds,24);put32(&cmds,2);put32(&cmds,version);put32(&cmds,version)
+ cmds.push(prefix);cmds.push(name);cmds.push(suffix);cmds.push_byte(0);pad_to(&cmds,8)
+ count++
+
+_system(lib str) bool: lib in "c","m","dl","pthread","System","System.B"
+_sqlite(lib str) bool: lib in "sqlite3","sqlite3.0"
+
+// The implicit target can use system dylibs without bundle layout or C build inputs.
+pkg needs_c_driver(link const *pkg_link.Direct) bool:
+ if link.blocked||link.search: return true
+ for lib in link.requested:
+  if !_system(lib)&&!_sqlite(lib): return true
+ for lib in link.libs:
+  if !_system(lib)&&!_sqlite(lib): return true
+ false
+
+Dylibs._add(libs const []str,seen *map.StrMap,sqlite *uint):
+ for i..libs.len:
+  lib=libs[i]
+  if _system(lib): continue
+  if _sqlite(lib):
+   if *sqlite!=0: continue
+   _load("/usr/lib/libsqlite3.dylib",false)
+   *sqlite=count
+  elif !seen.has(lib):
+   _load(lib,true)
+   seen.set(lib,1)
+
+_plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dylibs uses alloc:
+ d=Dylibs{cmds=str.buf_with_cap(64) ordinals=vec.new<uint>()}
+ d._load("/usr/lib/libSystem.B.dylib",false)
+ inputs=link else: return d
+ d.err=inputs.issue(imports)
+ if d.err.len!=0||inputs.blocked: return d
+ requested=if imports||!inputs.mixed: inputs.requested[..] else: []
+ if requested.len==0&&inputs.libs.len==0: return d
+ use seen=map.str_new()
+ sqlite=0
+ d._add(requested,&seen,&sqlite)
+ d._add(inputs.libs[..],&seen,&sqlite)
+ siblings=seen.len!=0
+ if d.count==1: return d
+ // Never allow an unqualified external symbol to change a runtime binding.
+ use system=map.str_new()
+ if siblings: for name in runtime: system.set(name,1)
+ for name in symbols:
+  if sqlite>0&&sqlite_imports.owns(name[1..],siblings,darwin=true): d.ordinals.push(sqlite)
+  elif siblings&&!system.has(name): d.ordinals.push(_FLAT)
+  else: d.ordinals.push(1)
+ d
+
+pkg fixups(n_pages,seg_off uint,imps const []str,libs const *Dylibs) Buf uses alloc:
+ // The GOT lives in __DATA_CONST after __PAGEZERO and __TEXT.
+ seg_cnt=5
+ got_seg=2
+ sii_hdr=align_up(4+4*seg_cnt,8)
+ use sii=str.buf_new()
+ put32(&sii,seg_cnt)
+ for i..seg_cnt: put32(&sii,if i==got_seg: sii_hdr else: 0)
+ pad_to(&sii,8)
+ put32(&sii,align_up(22+2*n_pages,4))
+ put16(&sii,a64_macho.PAGE)
+ put16(&sii,6)
+ put64(&sii,seg_off)
+ put32(&sii,0)
+ put16(&sii,n_pages)
+ for _i..n_pages: put16(&sii,0)
+ pad_to(&sii,8)
+
+ // Compact imports use a 23-bit name offset and reserve ordinals above 0xf0.
+ names=1
+ for name in imps: names+=name.len+1
+ wide=names>1<<23||libs.count>0xf0
+ use spool=str.buf_with_cap(names+7)
+ spool.push_byte(0)
+ use itab=str.buf_with_cap(imps.len*(if wide: 16 else: 4))
+ for i..imps.len:
+  off=spool.len
+  spool.push(imps[i]);spool.push_byte(0)
+  ordinal=if libs.ordinals.len==0: 1 else: libs.ordinals[i]
+  if wide:
+   put64(&itab,ordinal|(off<<32));put64(&itab,0)
+  else: put32(&itab,(ordinal&255)|(off<<9))
+ imp_off=0x20+sii.len
+ sym_off=imp_off+itab.len
+ pad_to(&spool,8)
+ out=str.buf_with_cap(sym_off+spool.len)
+ put32(&out,0);put32(&out,0x20);put32(&out,imp_off);put32(&out,sym_off)
+ put32(&out,imps.len);put32(&out,if wide: 3 else: 1);put32(&out,0);put32(&out,0)
+ out.push(sii.as_str());out.push(itab.as_str());out.push(spool.as_str())
+ out
+
+// Darwin uses packed narrow stack arguments. The direct callback path uses
+// integer slots, so accept narrow arguments in the first eight slots only.
+_callback_type(sm *tys.Sema,t tys.Ty) bool:
+ if !(sm.tys[t.c].kind in tys.K_VOID,tys.K_INT,tys.K_PTR): return false
+ for i..t.b:
+  p=sm.tys[sm.tids[t.a+i]]
+  if !(p.kind in tys.K_INT,tys.K_PTR)||(i>=8&&p.kind==tys.K_INT&&p.a<64): return false
+ true
+
+// C callers need only set the low bits. Keep one adapter per callback address.
+_callback(g *AGen,fid uint) uint:
+ f=g.sm.fns[fid]
+ orig=g.fn_pos[fid]
+ if f.recv!=ast.NO||f.fallible||f.cap_n!=0||!is_scalar(g.sm,f.ret): return orig
+ for i..f.par_n:
+  if !(g.sm.tys[g.sm.fparams[f.par_s+i].ty].kind in tys.K_INT,tys.K_PTR): return orig
+ at=g.a.pos()
+ for i..f.par_n:
+  if i>=8: break
+  norm_reg(g,i,g.sm.fparams[f.par_s+i].ty)
+ if g.a.pos()==at: return orig
+ g.a.b((orig as int)-(g.a.pos() as int))
+ at
+
+pkg const CALLBACK_ERROR="aarch64 extern callbacks require integer or pointer slots compatible with the target ABI"
+
+pkg callbacks(g *AGen,adapters *Vec<uint>) bool uses alloc mem:
+ sm=g.sm
+ if sm.externs.len==0: return true
+ use types=ffi_ty.types(sm,false)
+ for fx in g.a.fixups:
+  if fx.kind!=FX_EXT: continue
+  x=sm.externs[fx.a]
+  if !types.ok(sm,x.ret,true): return false
+  for i..x.par_n:
+   if !types.ok(sm,sm.tids[x.par_s+i],false): return false
+ has=false
+ for i..types.seen.len:
+  if types.seen[i]==0||sm.tys[i].kind!=tys.K_FNPTR: continue
+  if !_callback_type(sm,sm.tys[i]): return false
+  has=true
+ if !has: return true
+ // Function positions also hold fixed runtime slots. Keep callback addresses separate.
+ adapters.grow_fill(sm.fns.len,ast.NO)
+ for i..g.a.fixups.len:
+  fx=g.a.fixups[i]
+  if fx.kind==FX_FNADDR&&fx.a<adapters.len&&adapters[fx.a]==ast.NO: adapters[fx.a]=_callback(g,fx.a)
+ true
+
+_symbol(sm *tys.Sema,xid uint) str:
+ // Keep the Mach-O prefix consistent with the C11 QQ_SYM declaration.
+ trust {pool.join2(&sm.ctx.sp,"_",sm.externs[xid].link)}
+
+pkg link_image(g *AGen,rt *a64_rt.RtOut,imps *Vec<str>,entry uint,
+ link ?const *pkg_link.Direct,adapters const []uint) a64_linux.LinkOut uses alloc mem:
+ use names=vec.filled<str>(g.sm.externs.len,"")
+ imports=false
+ for i..g.a.fixups.len:
+  fx=g.a.fixups[i]
+  if fx.kind!=FX_EXT||names[fx.a].len!=0: continue
+  names[fx.a]=_symbol(g.sm,fx.a);imports=true
+ use sorted=macho_symbols.sorted_imports(imps[..],names[..])
+ dylibs=_plan(link,imps[..],sorted[..],imports)
+ if dylibs.err.len>0:
+  err=dylibs.err
+  dylibs.close()
+  return a64_linux.LinkOut{=err}
+ code_len=g.a.words.len*4
+ use lay=a64_macho.compute_layout(code_len,sorted.len,g.ro.len,rt.data_sz,dylibs)
+ _patch_fixups(g,rt,&lay,imps[..],names[..],sorted[..],adapters)
+ out=macho_symbols.link(g,&lay,&sorted,rt.data_sz,entry)
+ a64_linux.LinkOut{ok=out.len>0 err="aarch64: branch or import table out of range" buf=out}
+
+_patch_fixups(g *AGen,rt *a64_rt.RtOut,lay *a64_macho.MachoLayout,
+ imps,names,sorted const []str,adapters const []uint) uses alloc:
+ use sym_map=map.str_new()
+ for i..sorted.len: sym_map.set(sorted[i],i)
+ code_vm=a64_macho.TEXT_VMADDR+lay.code_off
+ stubs=(lay.stubs_off-lay.code_off)/4
+ ro_vm=a64_macho.TEXT_VMADDR+lay.ro_off
+ for i..g.a.fixups.len:
+  fx=trust {g.a.fixups.ptr[i]};idx=fx.idx
+  if fx.kind==FX_FN: _branch(&g.a,idx,trust {g.fn_pos.ptr[fx.a]},fx.tail)
+  elif fx.kind==FX_TRAP: _branch(&g.a,idx,rt.trap_pos,false)
+  elif fx.kind==FX_RT:
+   rp=rt.rt_pos[fx.a]
+   if rp!=ast.NO: _branch(&g.a,idx,rp,fx.tail)
+   else: _stub(&g.a,idx,stubs,sym_map.get(imps[rt.rt_imp[fx.a]]),fx.tail)
+  elif fx.kind==FX_EXT: _stub(&g.a,idx,stubs,sym_map.get(names[fx.a]),false)
+  elif fx.kind==FX_IMP: _stub(&g.a,idx,stubs,sym_map.get(imps[fx.a]),fx.tail)
+  else:
+   pc=code_vm+idx*4
+   if fx.kind==FX_RO: g.a.patch_adrp_add(idx,fx.b,pc,ro_vm+fx.a)
+   elif fx.kind==FX_GLOB: g.a.patch_adrp_add(idx,fx.b,pc,lay.data_vm+fx.a)
+   elif fx.kind==FX_FNADDR:
+    at=if fx.a<adapters.len&&adapters[fx.a]!=ast.NO: adapters[fx.a] else: g.fn_pos[fx.a]
+    g.a.patch_adrp_add(idx,fx.b,pc,code_vm+at*4)

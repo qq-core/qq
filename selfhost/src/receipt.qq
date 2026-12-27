@@ -13,7 +13,7 @@ _is_rv32_raw(t str) bool: t in "riscv32-raw","rv32-raw"
 pkg is_native(t str) bool:
  _is_a64(t)||t=="aarch64-linux"||_is_x64_lin(t)||_is_x64_win(t)||_is_rv64_linux(t)
 
-pkg has_direct_link(t str) bool: _is_x64_win(t)
+pkg has_direct_link(t str) bool: _is_a64(t)||_is_x64_win(t)
 
 pkg can_profile(t str) bool: is_native(t)&&!_is_x64_win(t)
 
@@ -232,9 +232,8 @@ _emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,unchecked 
   use r=rv64_gen.emit_linux_elf_ex(sm,entry,release,is_test,unchecked,debug)
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.data,true)
  if _is_a64(tgt):
-  use b=a64_gen.emit_macho_ex(sm,entry,release,is_test,unchecked,debug.symbols())
-  return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,b.len>0,
-   "aarch64: frame/branch out of range",&b,true)
+  use r=a64_gen.emit_macho_ex(sm,entry,release,is_test,unchecked,link,debug.symbols())
+  return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.buf,true)
  if tgt=="aarch64-linux":
   use r=a64_gen.emit_linux_elf_ex(sm,entry,release,is_test,unchecked,debug)
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.buf,true)

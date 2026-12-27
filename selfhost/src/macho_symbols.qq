@@ -3,9 +3,11 @@
 import a64_asm: put32,put64
 
 // Preserve the original import indices used by runtime and stub fixups.
-pkg sorted_imports(imps const *Vec<str>) Vec<str> uses alloc:
- sorted=vec.with_cap<str>(imps.len)
- for i..imps.len: sorted.push(imps[i])
+pkg sorted_imports(runtime,names const []str) Vec<str> uses alloc:
+ sorted=vec.with_cap<str>(runtime.len+names.len)
+ sorted.extend_slice(runtime)
+ for name in names:
+  if name.len!=0: sorted.push(name)
  pool.sort_strs(&sorted)
  pool.dedup_strs(&sorted)
  sorted

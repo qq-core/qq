@@ -61,7 +61,9 @@ emit_call(g *AGen, eid uint, ex ast.Expr, dst uint) uses alloc mem:
  elif ci.rk==RK_EXTERN: a64_ext_call.emit(g,ex,ei,ci.r1,dst)
  elif ci.rk == RK_BUILTIN: _emit_bi(g, ex, ei.ty, ci.r1, ci.r2, dst)
  elif ci.rk == RK_ENUM_VAL: _emit_enum_call(g, ex, ei, ci.r1, ci.r2, dst)
- else: _emit_ind_call(g, ex, ei, ci.ty, dst, false)
+ else:
+  _emit_ind_call(g,ex,ei,ci.ty,dst,false)
+  if !g.is_linux&&!g.is_raw&&g.sm.externs.len!=0&&g.sm.tys[ci.ty].kind==K_FNPTR: norm_reg(g,0,ei.ty)
  if g.clean.len > cb: drop_temp.a64_finish_call(g, ex, cb, ei.fallible)
  emit_expr_acts(g, eid)
 

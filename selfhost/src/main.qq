@@ -274,11 +274,11 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
   diff_trace.print_trap(&sm,&ir); return 1
  auto_link=_auto_c_link(fl);direct_target=receipt.has_direct_link(fl.target)
  use direct=pkg_link.Direct{}
- if _has_c_inputs(fl.target)||auto_link||direct_target:
+ if _has_c_inputs(fl.target)||direct_target:
   plan=pkg_link.Plan{}
-  if !plan.read(paths,fl.files[0],false,ctx.grants[..],allow_direct=auto_link||direct_target): return 1
+  if !plan.read(paths,fl.files[0],false,ctx.grants[..],allow_direct=direct_target): return 1
   if direct_target: plan.direct(paths,fl.link_libs[..],&direct,false,false)
-  if auto_link&&plan.has_inputs():
+  if auto_link&&macho_dyn.needs_c_driver(&direct):
    if fl.verify_out:
     io.eprintln("qq build: --verify-output cannot use package C link inputs")
     return 2
@@ -433,12 +433,12 @@ _cmd_test(st,n uint,cmd str) int:
   stage_root=""
   target=fl.target;compare=if fl.diff: diff_tgt else: ""
   direct_target=receipt.has_direct_link(target)||receipt.has_direct_link(compare);use direct=pkg_link.Direct{}
-  if _is_clink(link_target)||auto_link||direct_target:
+  if _is_clink(link_target)||direct_target:
    dirs.extend_slice(fl.link_dirs[..]);libs.extend_slice(fl.link_libs[..])
    plan=pkg_link.Plan{}
-   ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=(auto_link||direct_target)&&!_is_clink(link_target))
+   ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=direct_target&&!_is_clink(link_target))
    if ready&&direct_target: plan.direct(&sp,fl.link_libs[..],&direct,compare.len!=0,fl.link_dirs.len!=0)
-   if ready&&(auto_link||compare=="aarch64")&&(plan.has_inputs()||libs.len>0):
+   if ready&&(auto_link||compare=="aarch64")&&macho_dyn.needs_c_driver(&direct):
     target="native";compare=""
    if ready&&(_is_clink(link_target)||_is_clink(target)):
     ready=plan.collect(&sp,fpath,&dirs,&libs,&groups,&stage_root)

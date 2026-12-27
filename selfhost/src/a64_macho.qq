@@ -8,7 +8,7 @@ MH_MAGIC_64 = 0xfeedfacf
 CPU_TYPE_ARM64 = 0x0100000c
 MH_FLAGS = 0x00200085
 
-LC_SYMTAB = 0x02; LC_DYSYMTAB = 0x0b; LC_LOAD_DYLIB = 0x0c; LC_LOAD_DYLINKER = 0x0e
+LC_SYMTAB=0x02;LC_DYSYMTAB=0x0b;LC_LOAD_DYLINKER=0x0e
 LC_SEGMENT_64 = 0x19; LC_UUID = 0x1b; LC_CODE_SIGNATURE = 0x1d; LC_BUILD_VERSION = 0x32
 LC_MAIN = 0x80000028; LC_DYLD_CHAINED_FIXUPS = 0x80000034
 
@@ -19,13 +19,16 @@ CS_PAGE_SHIFT = 14
 struct MachoLayout:
  code_off, stubs_off, ro_off, text_size, dc_off, dc_size, data_vm, data_vmsize, le_vm, le_fileoff uint
  has_imports, has_rodata bool
+ dylibs macho_dyn.Dylibs
 
-compute_layout(code_len, n_imp, ro_len, data_sz uint) MachoLayout:
+MachoLayout.close() uses alloc: dylibs.close()
+
+compute_layout(code_len,n_imp,ro_len,data_sz uint,dylibs macho_dyn.Dylibs) MachoLayout:
  hi = n_imp > 0
  hr = ro_len > 0
  nts = 1 + (if hi: 1 else: 0) + (if hr: 1 else: 0)
  dyld_len = align_up(12 + 14, 8)
- lib_len = align_up(24 + 27, 8)
+ lib_len=dylibs.cmds.len
  cmds_sz = 72 + (72 + 80 * nts) + (if hi: 152 + 16 else: 0) + 152 + 72 + 24 + 80 + dyld_len + 24 + 24 + 24 + lib_len + 16
  code_off = align_up(32 + cmds_sz, 16)
  stubs_off = align_up(code_off + code_len, 4)
@@ -39,7 +42,7 @@ compute_layout(code_len, n_imp, ro_len, data_sz uint) MachoLayout:
  MachoLayout{
   code_off=code_off stubs_off=stubs_off ro_off=ro_off text_size=text_size
   dc_off=dc_off dc_size=dc_size data_vm=data_vm data_vmsize=data_vmsize
-  le_vm=data_vm + data_vmsize le_fileoff=dc_off + dc_size has_imports=hi has_rodata=hr
+  le_vm=data_vm+data_vmsize le_fileoff=dc_off+dc_size has_imports=hi has_rodata=hr =dylibs
  }
 
 _put16_str(b *Buf, s str):
@@ -60,39 +63,6 @@ _push_seg(cmds *Buf, nm str, vm, vmsz, foff, fsz, prot uint, sects *Buf, flags u
  put64(cmds, vm); put64(cmds, vmsz); put64(cmds, foff); put64(cmds, fsz)
  put32(cmds, prot); put32(cmds, prot); put32(cmds, n); put32(cmds, flags)
  if sects.len > 0: cmds.push(sects.as_str())
-
-_build_fixups(n_pages, seg_off uint, imps *Vec<str>) Buf:
- seg_cnt = 5
- got_seg = 2
- sii_hdr = align_up(4 + 4 * seg_cnt, 8)
- sii = str.buf_new()
- put32(&sii, seg_cnt)
- for i..seg_cnt: put32(&sii, if i == got_seg: sii_hdr else: 0)
- pad_to(&sii, 8)
- put32(&sii, align_up(22 + 2 * n_pages, 4))
- put16(&sii, PAGE)
- put16(&sii, 6)
- put64(&sii, seg_off)
- put32(&sii, 0)
- put16(&sii, n_pages)
- for _i..n_pages: put16(&sii, 0)
- pad_to(&sii, 8)
- spool = str.buf_new()
- spool.push_byte(0)
- itab = str.buf_with_cap(imps.len * 4)
- for i..imps.len:
-  off = spool.len
-  spool.push(imps[i]); spool.push_byte(0)
-  put32(&itab, 1 | (off << 9))
- imp_off = 0x20 + sii.len
- sym_off = imp_off + itab.len
- pad_to(&spool, 8)
- out = str.buf_with_cap(sym_off + spool.len)
- put32(&out, 0); put32(&out, 0x20); put32(&out, imp_off); put32(&out, sym_off)
- put32(&out, imps.len); put32(&out, 1); put32(&out, 0); put32(&out, 0)
- out.push(sii.as_str()); out.push(itab.as_str()); out.push(spool.as_str())
- sii.close(); itab.close(); spool.close()
- out
 
 _build_sig(payload const *byte, plen, exec_lim uint) Buf:
  cpg = 1 << CS_PAGE_SHIFT
@@ -125,6 +95,8 @@ _put_at(base uint, end *uint, off uint, src const *byte, n uint):
 
 pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,imps *Vec<str>,
  data_sz,entry_off uint,syms const []elf64.Sym) Buf uses alloc mem:
+ // Wide ordinals above 0xfff0 are reserved. Each chained bind has a 24-bit import index.
+ if l.dylibs.count>0xfff0||imps.len>=0xffffff: return str.buf_new()
  // 1. 12-byte ARM64 GOT stubs
  stubs = str.buf_with_cap(imps.len * 12)
  mask = ~0xfff
@@ -149,7 +121,7 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
     nx = if i + 1 < last: 2 else: 0
     put64(&got, (1 << 63) | (nx << 51) | (i & 0xffffff))
   fixups.close()
-  fixups = _build_fixups(np, l.dc_off, imps)
+  fixups=macho_dyn.fixups(np,l.dc_off,imps[..],&l.dylibs)
  le_pre = str.buf_with_cap(fixups.len + 16)
  le_pre.push(fixups.as_str())
  pad_to(&le_pre, 16)
@@ -202,10 +174,7 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  put32(&cmds, 1); put32(&cmds, 0x000b0000); put32(&cmds, 0x001b0200); put32(&cmds, 0); ncmds++
  put32(&cmds, LC_MAIN); put32(&cmds, 24)
  put64(&cmds, entry_off); put64(&cmds, 0); ncmds++
- llen = align_up(24 + 27, 8)
- put32(&cmds, LC_LOAD_DYLIB); put32(&cmds, llen)
- put32(&cmds, 24); put32(&cmds, 2); put32(&cmds, 0x00010000); put32(&cmds, 0x00010000)
- cmds.push("/usr/lib/libSystem.B.dylib"); cmds.push_byte(0); pad_to(&cmds, 8); ncmds++
+ cmds.push(l.dylibs.cmds.as_str());ncmds+=l.dylibs.count
  put32(&cmds, LC_CODE_SIGNATURE); put32(&cmds, 16)
  put32(&cmds, cs_off); put32(&cmds, cs_sz); ncmds++
  // 5. Assemble final image (zeroing only inter-section gaps) + code signature
