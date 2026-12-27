@@ -56,7 +56,13 @@ def plugin_loaded():
             source = configuration.get("program", "")
             if not isinstance(source, str) or not os.path.isabs(source) or not source.endswith(".qq"):
                 raise dap.Error("Set program to the absolute path of a saved .qq file")
-            cwd = configuration.get("cwd") or os.path.dirname(source)
+            cwd = configuration.get("cwd", "")
+            if not isinstance(cwd, str) or "\0" in cwd:
+                raise dap.Error("Set cwd to a directory path")
+            if not os.path.isabs(cwd):
+                cwd = os.path.normpath(os.path.join(os.path.dirname(source), cwd))
+            # Debugger sends this configuration again in the launch request.
+            configuration["cwd"] = cwd
             return dap.StdioTransport(["qq", "dap"], cwd=cwd)
 
     # Debugger registers subclasses at definition time.

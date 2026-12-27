@@ -22,7 +22,7 @@ Save your project and choose **Debugger: Add Configuration** → **qq** → **qq
 
 Switch to your saved source and set a breakpoint. The [template](qq.sublime-project) expands `${file}` at launch.
 
-You can also set `args`, `cwd` or an exact `test` name.
+You can also set `args`, `cwd` or an exact `test` name. Relative `cwd` paths start in the saved file's directory.
 
 ## Check highlighting
 
