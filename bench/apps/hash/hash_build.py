@@ -16,7 +16,7 @@ from hash_report import digest
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / "bench"))
-from apps.flagship import cargo_release, cargo_release_env
+from apps.flagship import cargo_release, cargo_release_env, linked_libraries
 
 ROOT_CHECKS = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
 GRAPH_COUNTS = ("reachable_trust_count", "reachable_extern_count")
@@ -140,31 +140,8 @@ def host_info(programs):
 
 
 def runtime_libraries(binary):
-    done = subprocess.run(["ldd", str(binary)], capture_output=True, text=True, timeout=20)
-    output = done.stdout + done.stderr
-    if done.returncode and "not a dynamic executable" in output:
-        return {}
-    if done.returncode:
-        raise RuntimeError(f"ldd failed for {binary}: {output[-2000:]}")
-    libraries = {}
-    for line in output.splitlines():
-        fields = line.split()
-        if not fields:
-            continue
-        if "=>" in fields:
-            index = fields.index("=>")
-            if index + 1 >= len(fields) or not fields[index + 1].startswith("/"):
-                continue
-            name, path_text = fields[0], fields[index + 1]
-        elif fields[0].startswith("/"):
-            path_text = fields[0]
-            name = Path(path_text).name
-        else:
-            continue
-        path = Path(path_text).resolve()
-        if path.is_file():
-            libraries[name] = {"sha256": digest(path), "bytes": path.stat().st_size}
-    return libraries
+    return {lib["name"]: {key: lib[key] for key in ("sha256", "bytes")}
+            for lib in linked_libraries(binary)}
 
 
 def build_all(work, qq, programs):

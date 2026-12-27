@@ -33,6 +33,32 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def linked_libraries(binary, *, cwd=None):
+    """Read the dynamic loader and library identities outside timed execution."""
+    directory = Path(cwd) if cwd is not None else Path.cwd()
+    result = subprocess.run(["ldd", binary], cwd=directory, text=True, capture_output=True, timeout=20,
+                            env=dict(os.environ, LC_ALL="C"))
+    output = result.stdout + result.stderr
+    if result.returncode:
+        if "not a dynamic executable" in output:
+            return []
+        raise RuntimeError(f"Could not inspect linked libraries for {binary}\n{output[-2000:]}")
+    libraries = []
+    for line in result.stdout.splitlines():
+        name, arrow, target = line.strip().partition(" => ")
+        location, address, _ = (target if arrow else name).rpartition(" (0x")
+        if not address:
+            if arrow:
+                raise ValueError(f"Could not resolve {name} for {binary}")
+            continue
+        if not arrow and location in ("linux-vdso.so.1", "linux-gate.so.1"):
+            continue
+        path = (directory / location).resolve(strict=True)
+        libraries.append(dict(name=name if arrow else Path(location).name, path=str(path),
+                              sha256=digest(path), bytes=path.stat().st_size))
+    return libraries
+
+
 def source_revision():
     # A source archive can be unpacked inside someone else's Git checkout.
     git_dir = ROOT / ".git"

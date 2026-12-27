@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import statistics
 import subprocess
 import tempfile
@@ -12,7 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot
-from apps.flagship import order, verify_receipts
+from apps.flagship import linked_libraries, order, verify_receipts
 import checks
 import fixtures
 
@@ -53,7 +54,7 @@ def read_prepared(path):
     return json.loads(data), sha256(data).hexdigest()
 
 
-def verify(work, info):
+def verify(work, info, *, check_link_inputs=True):
     selected = tiers(info)
     if set(info["programs"]) != set(selected["byte"]):
         raise ValueError("Incomplete program set")
@@ -64,7 +65,8 @@ def verify(work, info):
     verify_receipts(work, info, HERE / SOURCES["qq"][0])
     if snapshot(info["vs_rg"]) != info["sources"] or digest(work / "sample") != info["launcher_sha256"]:
         raise ValueError("Source or timing launcher changed")
-    if not info["vs_rg"] and digest(Path(info["pcre2"]["path"])) != info["pcre2"]["sha256"]:
+    if (check_link_inputs and not info["vs_rg"]
+            and digest(Path(info["pcre2"]["path"])) != info["pcre2"]["sha256"]):
         raise ValueError("PCRE2 library changed")
     for name, exe in executables(work, info["programs"]).items():
         if digest(exe) != info["programs"][name]["sha256"]:
@@ -101,24 +103,36 @@ def host(cpus, work):
                 machine=platform.machine(), siblings=siblings, pagesize=os.sysconf("SC_PAGE_SIZE"))
 
 
-def pcre2_runtime(work, info):
-    """Resolve the dynamic dependency from the same directory as the samples."""
-    if info["vs_rg"]:
-        return {}
+def check_runtime(runtime, info):
+    def is_sha256(value):
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+
+    def is_library(lib):
+        return (isinstance(lib, dict) and isinstance(lib.get("name"), str) and bool(lib["name"])
+                and isinstance(lib.get("path"), str) and Path(lib["path"]).is_absolute()
+                and is_sha256(lib.get("sha256")) and type(lib.get("bytes")) is int and lib["bytes"] > 0)
+
+    libraries = runtime.get("libraries") if isinstance(runtime, dict) else None
+    if (not isinstance(libraries, dict) or set(libraries) != {"sample", *info["programs"]}
+            or not is_sha256(runtime.get("settings_sha256"))
+            or any(not isinstance(group, list) or not all(map(is_library, group)) for group in libraries.values())):
+        raise ValueError("Invalid recorded runtime libraries or loader settings")
+    if not info["vs_rg"]:
+        for name in ("c", "zig"):
+            if not any(lib["name"] == "libpcre2-8.so.0" for lib in libraries[name]):
+                raise ValueError(f"Missing runtime PCRE2 library for {name}")
+
+
+def runtime_identity(work, info):
     cwd = work / "linux"
-    prefix = "libpcre2-8.so.0 => "
-    libraries = {}
-    for name in ("c", "zig"):
-        exe = work / "bin" / name
-        lines = subprocess.check_output(["ldd", exe], cwd=cwd, text=True,
-                                        env=dict(os.environ, LC_ALL="C"), timeout=15).splitlines()
-        paths = [line.strip()[len(prefix):].rpartition(" (0x")[0]
-                 for line in lines if line.strip().startswith(prefix)]
-        if len(paths) != 1 or not paths[0]:
-            raise ValueError(f"Cannot resolve the runtime PCRE2 library for {name}")
-        path = (cwd / paths[0]).resolve(strict=True)
-        libraries[name] = dict(path=str(path), sha256=digest(path))
-    return libraries
+    programs = {"sample": work / "sample", **executables(work, info["programs"])}
+    libraries = {name: linked_libraries(binary, cwd=cwd) for name, binary in programs.items()}
+    loader_variables = ("GLIBC_TUNABLES", "LD_AUDIT", "LD_BIND_NOW", "LD_DYNAMIC_WEAK",
+                        "LD_HWCAP_MASK", "LD_LIBRARY_PATH", "LD_PRELOAD")
+    settings = json.dumps({key: os.environ.get(key) for key in loader_variables})
+    runtime = dict(libraries=libraries, settings_sha256=sha256(settings.encode()).hexdigest())
+    check_runtime(runtime, info)
+    return runtime
 
 
 def sample(work, name, mode, query, cache, cpus, expected, file_count, cache_pages):
@@ -267,7 +281,7 @@ def measure(args):
     cache_pages = info["corpus"]["cache_pages"]
     if cohort["host"]["pagesize"] != cache_pages["page_size"]:
         raise ValueError("Host page size differs from prepare. Run prepare again.")
-    cohort["pcre2_runtime"] = pcre2_runtime(work, info)
+    cohort["runtime"] = runtime_identity(work, info)
     os.environ.update(GOMAXPROCS=str(len(cpus)), BLOOD_THREADS=str(len(cpus)))
     (work / "runs").mkdir(exist_ok=True)
     for path in (work / "runs").glob("*.jsonl"):
@@ -279,8 +293,8 @@ def measure(args):
     verify(work, info)
     if digest(prepared) != cohort["prepared_sha256"]:
         raise ValueError("Prepared manifest changed during measurement")
-    if pcre2_runtime(work, info) != cohort["pcre2_runtime"]:
-        raise ValueError("Runtime PCRE2 libraries changed during measurement")
+    if runtime_identity(work, info) != cohort["runtime"]:
+        raise ValueError("Runtime libraries or loader settings changed during measurement")
     for dest, done, pending in records:
         if not pending:
             continue
@@ -291,7 +305,7 @@ def report(args):
     work = args.work.resolve()
     prepared = work / "prepared.json"
     info, prepared_sha256 = read_prepared(prepared)
-    verify(work, info)
+    verify(work, info, check_link_inputs=False)
     cache_pages = info["corpus"]["cache_pages"]
     selected = list(cases(args))
     first = work / "runs" / ("-".join(selected[0]) + ".jsonl")
@@ -303,8 +317,7 @@ def report(args):
             or cohort["rounds"] != dict.fromkeys(TIERS, rounds)
             or cohort["host"]["pagesize"] != cache_pages["page_size"]):
         raise ValueError("Incompatible measurements")
-    if cohort.get("pcre2_runtime") != pcre2_runtime(work, info):
-        raise ValueError("Runtime PCRE2 libraries differ from the measurement cohort")
+    check_runtime(cohort.get("runtime"), info)
     results = []
     lines = []
     for mode, k, cache in selected:
