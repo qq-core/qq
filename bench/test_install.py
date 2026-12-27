@@ -24,6 +24,7 @@ PREFIX = Path(SANDBOX.name) / "install directory"
 WORK = Path(SANDBOX.name) / "work"
 FAKE_HOME = Path(SANDBOX.name) / "home"
 NON_QQ_DIR = Path(SANDBOX.name) / "unrelated"
+DEBUG_FORMATTERS = ("qq_debug.py", "qq_lldb.py", "qq_gdb.py")
 
 
 def run(
@@ -91,6 +92,14 @@ exit 37
     assert run(cmd, cwd=WORK, env=env, expect_rc=37).stdout == "custom"
 
 
+def check_debug_formatters(sdk: Path) -> None:
+    printers = sdk / "share/qq/debug"
+    assert printers.is_dir(), printers
+    assert {file.name for file in printers.iterdir()} == set(DEBUG_FORMATTERS), printers
+    for name in DEBUG_FORMATTERS:
+        assert (printers / name).read_bytes() == (ROOT / "editors/vscode" / name).read_bytes(), name
+
+
 def check_update(version: str, env: dict[str, str]) -> Path:
     target = {("Darwin", "arm64"): "aarch64-macos", ("Linux", "x86_64"): "x86_64-linux",
               ("Linux", "aarch64"): "aarch64-linux"}[(platform.system(), platform.machine())]
@@ -122,6 +131,7 @@ esac
     # A healthy QQ_STD must not hide an incompatible library in the staged SDK.
     shutil.unpack_archive(archive, WORK)
     bundle = WORK / f"qq-{tag}-{target}"
+    check_debug_formatters(bundle)
     for doc in (*bundle.glob("*.md"), *bundle.glob("*.txt")):
         for rel in re.findall(r"\]\(([^#):\s]+)(?=[#)])", doc.read_text(encoding="utf-8")):
             assert (bundle / rel).exists(), f"{doc.name} links outside the archive: {rel}"
@@ -130,15 +140,38 @@ esac
                  cwd=WORK, env=dict(env, QQ_STD=str(ROOT / "std")), expect_rc=1)
     assert not json.loads(failed.stdout)["ok"] and "incompatible stdlib" in failed.stderr
     assert (PREFIX / "current").resolve(strict=True) == old
+    shutil.copyfile(ROOT / "std/_sdk.qq", bundle / "std/_sdk.qq")
+
+    bundle_installer = ["sh", str(bundle / "scripts/install.sh"), "--prefix"]
+    printers = bundle / "share/qq/debug"
+    (printers / "qq_debug.py").unlink()
+    failed = run([*bundle_installer, str(PREFIX)], cwd=WORK, env=env, expect_rc=1)
+    assert "invalid formatter" in failed.stderr
+    assert (PREFIX / "current").resolve(strict=True) == old
+    shutil.rmtree(printers)
+    legacy = WORK / "legacy SDK"
+    run([*bundle_installer, str(legacy)], cwd=WORK, env=env)
+    assert not (legacy / "current/share/qq/debug").exists()
 
     sums.write_text(f"{'0' * 64}  {archive.name}\n")
     assert update(rc=1)["ok"] is False
     assert (PREFIX / "current").resolve(strict=True) == old
-    sums.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    sums.write_text(f"{digest}  {archive.name}\n")
     assert update("--check") == dict(ok=True, version=version, available=version, changed=False)
     assert (PREFIX / "current").resolve(strict=True) == old
     assert update("--version", version) == dict(ok=True, version=version, changed=True)
     assert not old.exists() and not (PREFIX / "bin/qq-a64").exists()
+    current = (PREFIX / "current").resolve(strict=True)
+    check_debug_formatters(current)
+    # An older updater skipped share/ but installed the new updater and saved the bare checksum.
+    shutil.rmtree(current / "share")
+    (current / ".qq-installed").write_text(f"{digest}\n")
+    assert update("--check") == dict(ok=True, version=version, available=version, changed=False)
+    assert (PREFIX / "current").resolve(strict=True) == current
+    assert update() == dict(ok=True, version=version, changed=True)
+    assert not current.exists()
+    check_debug_formatters(PREFIX / "current")
     archive.unlink()
     assert update() == dict(ok=True, version=version, changed=False)
     return archive_copy
@@ -287,6 +320,7 @@ def main() -> None:
     assert f'export PATH="{PREFIX}/bin:$PATH"' in install()
     assert list(FAKE_HOME.iterdir()) == [rc] and rc.read_text() == "export FOO=bar\n"
     assert (PREFIX / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
+    check_debug_formatters(PREFIX / "current")
     assert not list((PREFIX / "std").rglob(".DS_Store"))
     assert "OK:" in install("--check")
     link = WORK / "qq_symlink"
