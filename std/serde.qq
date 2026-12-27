@@ -334,7 +334,7 @@ from_json_into<T>(src str,dst *T) !SerdeErr uses alloc:
 
 /// Decodes RFC 8259 JSON into zero-initialized `T`, leaving omitted struct fields zeroed.
 from_json_partial<T>(src str) T!SerdeErr uses alloc:
- out T;from_json_into(src,&out)?;out
+ out T;decode_json(src,&out,false,_PlainJsonCodec{})?;out
 
 /// Appends deterministic compact little-endian binary encoding of `*v` to `out`.
 to_bin<T>(v const *T,out *str.Buf) uses alloc:

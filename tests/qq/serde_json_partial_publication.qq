@@ -1,0 +1,22 @@
+import std/serde
+import std/str
+
+mut _closed uint
+struct _Partial: id uint,note str.Buf,enabled bool
+_Partial.close() uses alloc state:
+ if id!=0:
+  _closed+=id
+  id=0
+ note.close()
+
+test "fresh partial JSON publishes one owner and cleans up a rejected result":
+ _closed=0
+ item=serde.from_json_partial<_Partial>("{\"id\":3,\"note\":\"line\\nline\"}")?
+ assert(item.id==3&&item.note.as_str()=="line\nline"&&!item.enabled)
+ assert(_closed==0)
+ item.close()
+ assert(_closed==3)
+
+ trailing=false
+ _=serde.from_json_partial<_Partial>("{\"id\":5,\"note\":\"staged\"}[]") !trailing {trailing=true} !_ {assert(false)}
+ assert(trailing&&_closed==8)
