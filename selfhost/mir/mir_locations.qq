@@ -32,18 +32,29 @@ Cells.edge(m const *Mir,p const *Plan,b Block,e Edge,r Route) bool uses alloc:
 
 _empty(r Route) bool: r.first==0&&r.end==0
 
-valid(m const *Mir,p const *Plan,transfer bool=false) bool uses alloc:
- input=mir_replay.input(m,transfer) else return false
+valid(m const *Mir,p const *Plan,transfer bool=false,abi uint=0) bool uses alloc:
+ input=mir_replay.input(m,transfer,abi) else return false
  if p.regs>64||p.slots>m.code.len||p.steps.len!=m.code.len||p.tails.len!=m.blocks.len: return false
+ if abi!=0&&(!transfer||p.regs<abi||p.slots!=0): return false
  n=p.regs+p.slots
  use cells=Cells{at=vec.zeros<uint>(n+1)}
  for bi,b in input.body.blocks:
+  args=b.params
+  if abi!=0:
+   if bi!=0&&b.term.kind==JUMP: args=m.code[b.first+b.params].y
+   if args>abi: return false
   for id in b.first..b.end:
    v=m.code[id];s=p.steps[id];k=arity(v.op)
    if s.dst>=n||(k==0&&s.x!=0)||(k<2&&s.y!=0): return false
    if v.op==PARAM:
     if cells.at[s.dst]>b.first: return false
-    if transfer&&s.dst!=id-b.first: return false
+    if transfer:
+     slot=id-b.first
+     if slot>=args: slot=abi+(slot-args)
+     if s.dst!=slot: return false
+   if v.op==CALL:
+    for r..abi: cells.at[r]=0
+    if s.dst>=abi: return false
    if s.save!=ABSENT:
     if v.op==PARAM||s.dst>=p.regs||s.save<p.regs||s.save>=n||cells.at[s.dst]<=b.first: return false
     cells.at[s.save]=cells.at[s.dst]

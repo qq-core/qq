@@ -57,6 +57,23 @@ main() int uses io:
  p.n as int
 ",1)
 
+test "MIR keeps one late pointer live across a six-input call sequence":
+ _check(r"struct State: bits uint
+State.bump(a,b,c,d uint):
+ for j..3: bits=(bits^a)*11+b*13+c*17+d*19+j
+State.total(a,b,c,d,e uint) uint:
+ x=bits
+ for j..2: x=((x+a*3+b*5+c*7+d*11)^e)+j
+ x
+one(x,y,z,w,v uint,p *State) uint:
+ p.bump(z,w,v,x)
+ p.total(1,2,3,4,5)
+main() int uses io:
+ f fn(uint,uint,uint,uint,uint,*State) uint=one
+ p=State{}
+ f(1,2,3,arg(1).len,4,&p) as int
+",1)
+
 test "MIR projects fields from a concrete generic record":
  _check(r"struct Cell<T>: spare,x,y T
 weight<T>(p Cell<T>,scale T) T: p.x*scale+p.y

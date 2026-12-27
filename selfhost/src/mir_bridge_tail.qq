@@ -26,9 +26,18 @@ _abi(sm const *Sema,f FnInfo,limit uint) bool:
 // Replay the terminal signature against the callee after allocation.
 // The builder separately requires exact source types for pointer operands.
 matches(sm const *Sema,m const *Mir,target uint) bool:
- if target>=sm.fns.len||m.blocks.len!=2: return false
- b=m.blocks[1];g=sm.fns[target]
- if b.term.value!=target||b.params!=_slots(g)||m.result!=_result(g.ret): return false
+ m.blocks.len==2&&signature(sm,m,1,target)
+
+signature(sm const *Sema,m const *Mir,bi,target uint) bool:
+ if bi>=m.blocks.len||target>=sm.fns.len: return false
+ b=m.blocks[bi];g=sm.fns[target]
+ if b.first>m.code.len||b.end>m.code.len||b.end<b.first||b.params>b.end-b.first: return false
+ if b.term.kind==TAIL:
+  if b.term.value!=target||b.params!=_slots(g)||m.result!=_result(g.ret): return false
+ else:
+  if b.term.kind!=JUMP||b.first+b.params>=b.end: return false
+  site=m.code[b.first+b.params]
+  if site.op!=CALL||site.y>b.params||site.x!=target||site.y!=_slots(g)||g.ret!=T_VOID: return false
  start=b.first
  if g.recv!=NO:
   if m.code[start].ty!=PORT: return false
@@ -57,10 +66,37 @@ _receiver(sm const *Sema,f FnInfo,id,recv uint) ?uint:
  if !sm.is_ptr(ty)||sm.source_record(ty)!=recv: return none
  _parameter(sm,f,base)
 
-_operand(sm const *Sema,f FnInfo,m *Mir,id,ty uint) ?uint uses alloc:
+struct Inputs: base,mask uint
+Inputs.slot(i uint) uint:
+ if i>=64||mask&(1<<i)==0: return ABSENT
+ base+popcnt(mask&((1<<i)-1))
+
+// Only a use after this call requires a saved register. Operands are
+// restricted to incoming parameters and literals by the builder below.
+_live(sm const *Sema,f FnInfo,needed *Vec<uint>) bool uses alloc:
+ needed.reset_zeros(f.body_n)
+ i=f.body_n
+ while i>1:
+  i--
+  st=sm.ctx.stmts[sm.ctx.ids[f.body_s+i]]
+  if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return false
+  ex=sm.ctx.exprs[st.a]
+  if ex.kind!=EK_CALL||ex.ival>64: return false
+  ref=sm.einfo[ex.a]
+  mask=needed[i]
+  if ref.rk==RK_METHOD:
+   if ref.r1>=sm.fns.len: return false
+   slot=_receiver(sm,f,ex.a,sm.fns[ref.r1].recv) else return false
+   mask|=1<<slot
+  for j..ex.ival:
+   if slot=_parameter(sm,f,sm.ctx.cargs[ex.d+j].val): mask|=1<<slot
+  needed[i-1]=mask
+ true
+
+_operand(sm const *Sema,f FnInfo,m *Mir,inputs Inputs,id,ty uint) ?uint uses alloc:
  a=sm.einfo[id]
  if a.ty!=ty||a.fallible: return none
- if slot=_parameter(sm,f,id): return slot
+ if slot=_parameter(sm,f,id): return inputs.slot(slot)
  if !(ty in T_U64,T_BOOL): return none
  ex=sm.ctx.exprs[id]
  if a.rk==RK_CONST&&a.r2==0: return m.lit(a.r1,_word(sm,ty))
@@ -72,31 +108,58 @@ _operand(sm const *Sema,f FnInfo,m *Mir,id,ty uint) ?uint uses alloc:
 // Literal and parameter operands have no effects, so named arguments can
 // be visited in parameter order without changing evaluation order.
 lower(sm const *Sema,fid,target,limit uint) ?Mir uses alloc:
- if sm.ctx.errs!=0||fid>=sm.fns.len||target>=sm.fns.len||fid==target: return none
- f=sm.fns[fid]
- if f.body_n!=1||f.has_trust||_result(f.ret)==0||!_abi(sm,f,limit): return none
- if fid>=sm.drops.fn_has_drop.len||sm.drops.fn_has_drop[fid]!=0: return none
- st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
- if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return none
- ex=sm.ctx.exprs[st.a];info=sm.einfo[st.a]
- if ex.kind!=EK_CALL||info.fallible||info.ty!=f.ret: return none
- ref=sm.einfo[ex.a];g=sm.fns[target]
- if ref.r1!=target||ref.rk!=(if g.recv==NO: RK_FN else: RK_METHOD): return none
- if g.ret!=f.ret||ex.ival!=g.par_n||!_abi(sm,g,limit): return none
- if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
- m=Mir{result=_result(f.ret)}
- _=m.start()
+ chain(sm,fid,[target],limit)
+
+_inputs(sm const *Sema,f FnInfo,m *Mir) uses alloc:
  if f.recv!=NO: _=m.param(PORT)
  for i..f.par_n: _=m.param(_word(sm,sm.fparams[f.par_s+i].ty))
- if g.recv!=NO:
-  slot=_receiver(sm,f,ex.a,g.recv) else return none
-  m.args.push(slot)
- for i..g.par_n:
-  arg=_operand(sm,f,&m,sm.call_arg(st.a,i),sm.fparams[g.par_s+i].ty) else return none
-  m.args.push(arg)
- m.blocks[0].term=Exit{kind=JUMP yes=Edge{target=1 count=m.args.len}}
- _=m.start()
- if g.recv!=NO: _=m.param(PORT)
- for i..g.par_n: _=m.param(_word(sm,sm.fparams[g.par_s+i].ty))
- m.blocks[1].term=Exit{kind=TAIL value=target}
+
+chain(sm const *Sema,fid uint,targets const []uint,limit uint) ?Mir uses alloc:
+ if sm.ctx.errs!=0||fid>=sm.fns.len: return none
+ f=sm.fns[fid]
+ if f.body_n!=targets.len||f.has_trust||_result(f.ret)==0||!_abi(sm,f,limit): return none
+ if fid>=sm.drops.fn_has_drop.len||sm.drops.fn_has_drop[fid]!=0: return none
+ m=Mir{result=_result(f.ret)}
+ _=m.start();_inputs(sm,f,&m)
+ if limit>64: return none
+ use needed=vec.new<uint>()
+ if targets.len>1&&!_live(sm,f,&needed): return none
+ inputs=Inputs{mask=~0}
+ for i,target in targets:
+  if target>=sm.fns.len||target==fid: return none
+  last=i+1==targets.len
+  st=sm.ctx.stmts[sm.ctx.ids[f.body_s+i]]
+  if (st.kind!=SK_EXPR&&!(last&&st.kind==SK_RETURN))||st.a==NO: return none
+  ex=sm.ctx.exprs[st.a];info=sm.einfo[st.a]
+  if ex.kind!=EK_CALL||info.fallible||info.ty!=(if last: f.ret else: T_VOID): return none
+  ref=sm.einfo[ex.a];g=sm.fns[target]
+  if ref.r1!=target||ref.rk!=(if g.recv==NO: RK_FN else: RK_METHOD): return none
+  if g.ret!=info.ty||ex.ival!=g.par_n||!_abi(sm,g,limit): return none
+  if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
+  first=m.args.len
+  if g.recv!=NO:
+   slot=_receiver(sm,f,ex.a,g.recv) else return none
+   src=inputs.slot(slot)
+   if src==ABSENT: return none
+   m.args.push(src)
+  for j..g.par_n:
+   arg=_operand(sm,f,&m,inputs,sm.call_arg(st.a,j),sm.fparams[g.par_s+j].ty) else return none
+   if arg==ABSENT: return none
+   m.args.push(arg)
+  if !last:
+   for j.._slots(f):
+    if needed[i]&(1<<j)==0: continue
+    src=inputs.slot(j)
+    if src==ABSENT: return none
+    m.args.push(src)
+  m.blocks[i].term=Exit{kind=JUMP yes=Edge{target=i+1 =first count=m.args.len-first}}
+  _=m.start();_inputs(sm,g,&m)
+  if last: m.blocks[i+1].term=Exit{kind=TAIL value=target}
+  else:
+   inputs=Inputs{base=m.code.len mask=needed[i]}
+   for j.._slots(f):
+    if needed[i]&(1<<j)!=0:
+     ty=m.code[j].ty
+     _=m.param(ty)
+   _=m.add(Inst{op=CALL ty=UNIT x=target y=_slots(g)})
  m

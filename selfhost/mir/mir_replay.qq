@@ -142,22 +142,37 @@ _incoming(m const *Mir) bool uses alloc:
    seen[e.target]=true
  next==m.args.len
 
-// A terminal call consumes its whole block in ABI order. No value or
-// effect crosses the call. Keep it outside scalar optimizations until
-// they can also replay the checked target and signature.
-pkg input(m const *Mir,transfer bool) ?VerifiedMir uses alloc:
+// An intermediate call consumes a prefix of its block parameters.
+// Only the remaining saved inputs and fresh literals reach the next
+// block. The final transfer consumes all its inputs and has no successor.
+pkg input(m const *Mir,transfer bool,abi uint=0) ?VerifiedMir uses alloc:
  if !transfer: return verify(m)
- if m.blocks.len!=2||!(m.result in NUM,BIT,UNIT)||m.traps.len!=0: return none
- a=m.blocks[0];b=m.blocks[1]
- if a.first!=0||a.params>a.end||a.end!=b.first||b.first>b.end||b.end!=m.code.len: return none
- if a.term.kind!=JUMP||a.term.value!=0||a.term.yes.target!=1||!_empty(a.term.no): return none
- if b.term.kind!=TAIL||b.term.value==ABSENT||b.params!=b.end-b.first: return none
- if !_empty(b.term.yes)||!_empty(b.term.no): return none
- for block in m.blocks:
-  for id in block.first..block.end:
+ if m.blocks.len<2||!(m.result in NUM,BIT,UNIT)||m.traps.len!=0: return none
+ if m.blocks.len>2&&abi==0: return none
+ next=0
+ for i,b in m.blocks:
+  if b.first!=next||b.end<next||b.end>m.code.len||b.params>b.end-next: return none
+  t=b.term;last=i+1==m.blocks.len
+  if !_empty(t.no): return none
+  if last:
+   if t.kind!=TAIL||t.value==ABSENT||b.params!=b.end-next||!_empty(t.yes): return none
+  elif t.kind!=JUMP||t.value!=0||t.yes.target!=i+1: return none
+  call=i!=0&&!last
+  site=b.first+b.params
+  if call:
+   if site>=b.end: return none
+   c=m.code[site]
+   if c.op!=CALL||c.ty!=UNIT||c.x==ABSENT||c.y>b.params||c.y>abi: return none
+   if c.proof!=CHECKED||c.nonzero||c.offset_limit!=0: return none
+   if t.yes.first>m.args.len||t.yes.count>m.args.len-t.yes.first: return none
+   for j..t.yes.count:
+    if m.args[t.yes.first+j]<b.first+c.y: return none
+  for id in b.first..b.end:
+   if call&&id==site: continue
    v=m.code[id]
-   if !(v.ty in NUM,BIT,PORT)||!(v.op in PARAM,LIT)||_has_claims(v)||!_inst(m,block,id): return none
- if !_incoming(m): return none
+   if !(v.ty in NUM,BIT,PORT)||!(v.op in PARAM,LIT)||_has_claims(v)||!_inst(m,b,id): return none
+  next=b.end
+ if next!=m.code.len||!_incoming(m): return none
  VerifiedMir{body=m}
 
 // The interval and the known bits are simultaneous constraints. Keep the

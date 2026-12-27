@@ -1,18 +1,47 @@
-/// Register-only System V tail transfers use a single direct relocation.
-import mir/mir_transfer;import x64_asm.*;import mir_bridge: Body
+/// System V transfers use the first six argument registers. Calls with
+/// continuations preserve the nonvolatile homes before the first move.
+import mir/mir_transfer;import mir/mir_sequence;import x64_asm.*;import mir_bridge: Body
 
-struct Out: a Asm
+struct Out: a Asm,kept uint
 Out.close() uses alloc: a.close()
-_reg(i uint) uint: if i==6: RAX else: x64_rt_linux.arg_reg(false,i)
-Out.copy(dst,src uint) uses alloc: a.mov_rr(_reg(dst),_reg(src))
-Out.literal(dst,n uint) uses alloc: a.mov_ri64(_reg(dst),n)
+_saved(i uint) uint: [RBX,R12,R13,R14,R15][i]
+Out.reg(i uint) uint:
+ if i<6: return x64_rt_linux.arg_reg(false,i)
+ if i==6+kept: return RAX
+ _saved(i-6)
+
+Out.copy(dst,src uint) uses alloc: a.mov_rr(reg(dst),reg(src))
+Out.literal(dst,n uint) uses alloc: a.mov_ri64(reg(dst),n)
+Out.preserve(n uint) uses alloc:
+ kept=n
+ for i..n: a.push(_saved(i))
+ // The return address occupies one word on entry.
+ if n&1==0: a.push(R11)
+
+Out.restore() uses alloc:
+ if kept&1==0: a.pop(R11)
+ i=kept
+ while i!=0 {i--;a.pop(_saved(i))}
+
+Out.call(fid uint) uses alloc:
+ pos=a.call_rel32()
+ a.add_fix(FX_FN,pos,fid)
+
 Out.transfer(fid uint) uses alloc:
  a.u8(0xe9)
  pos=a.rel32_slot()
  a.add_fix(FX_FN,pos,fid)
 
 pkg select(sm const *tys.Sema,fid,size uint,fixes const []Fix) ?Body uses alloc:
- if fixes.len!=1||fixes[0].kind!=FX_FN: return none
+ if fixes.len==0||fixes[0].kind!=FX_FN||fixes.len!=sm.fns[fid].body_n: return none
  use out=Out{}
- if !mir_transfer.select(&out,sm,fid,fixes[0].a,6)||out.a.code.len>size: return none
+ if fixes.len==1:
+  if !mir_transfer.select(&out,sm,fid,fixes[0].a,6): return none
+ else:
+  use targets=vec.with_cap<uint>(fixes.len)
+  for fx in fixes:
+   if fx.kind!=FX_FN: return none
+   targets.push(fx.a)
+  if !mir_sequence.select(&out,sm,fid,targets[..],6,5): return none
+ if out.a.code.len>size: return none
  Body{=fid code=out.a.code.take() fixes=out.a.fixes.take()}

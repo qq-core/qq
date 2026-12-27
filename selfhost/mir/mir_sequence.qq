@@ -1,0 +1,63 @@
+/// Keep values needed across calls in the nonvolatile register bank.
+/// The argument prefix is dead immediately after each call.
+import mir_ir.*;import mir_alloc.*;import mir_replay;import mir_locations;import tys;import std/vec
+
+pkg plan(m const *Mir,abi,saved uint) ?Plan uses alloc:
+ if abi==0||abi>64||saved>64-abi||m.blocks.len<3: return none
+ input=mir_replay.input(m,true,abi) else return none
+ p=Plan{regs=abi tails=vec.filled<Tail>(m.blocks.len,Tail{})}
+ use home=vec.zeros<uint>(m.code.len)
+ for i,b in input.body.blocks:
+  argc=b.params
+  if i!=0&&b.term.kind!=TAIL: argc=m.code[b.first+b.params].y
+  if argc>abi||b.params-argc>saved: return none
+  p.regs max=abi+(b.params-argc)
+  if i==0:
+   first=m.blocks[1]
+   p.regs max=abi+(first.params-m.code[first.first+first.params].y)
+   if p.regs-abi>saved: return none
+  // Only first-block literals can compete with incoming arguments.
+  live=0;limit=abi
+  if i==0:
+   limit=p.regs
+   for j..b.term.yes.count:
+    slot=m.args[j]
+    if slot<argc: live|=1<<slot
+  next=0
+  for id in b.first..b.end:
+   v=m.code[id]
+   dst=0
+   if v.op==PARAM:
+    k=id-b.first
+    dst=if k<argc: k else: abi+(k-argc)
+   elif v.op==LIT:
+    while next<limit&&live&(1<<next)!=0: next++
+    if next==limit: return none
+    dst=next;next++
+   home[id]=dst
+   p.steps.push(Step{=dst save=ABSENT})
+ routes(m,&p,home[..])
+ p
+
+pkg emit<T>(g *T,sm const *tys.Sema,m const *Mir,p const *Plan,targets const []uint,abi,saved uint) bool uses alloc:
+ if targets.len<2||m.blocks.len!=targets.len+1||abi==0||p.regs<abi||p.regs-abi>saved: return false
+ if !mir_locations.valid(m,p,true,abi): return false
+ for i,target in targets:
+  if !mir_bridge_tail.signature(sm,m,i+1,target): return false
+ g.preserve(p.regs-abi)
+ for i,target in targets:
+  b=m.blocks[i]
+  for id in b.first+b.params..b.end:
+   if m.code[id].op==LIT: g.literal(p.steps[id].dst,m.code[id].x)
+  r=p.tails[i].yes
+  for j in r.first..r.end: g.copy(p.moves[j].dst,p.moves[j].src)
+  if i+1<targets.len: g.call(target)
+  else:
+   g.restore()
+   g.transfer(target)
+ true
+
+select<T>(g *T,sm const *tys.Sema,fid uint,targets const []uint,abi,saved uint) bool uses alloc:
+ use m=mir_bridge_tail.chain(sm,fid,targets,abi) else return false
+ use p=plan(&m,abi,saved) else return false
+ emit(g,sm,&m,&p,targets,abi,saved)

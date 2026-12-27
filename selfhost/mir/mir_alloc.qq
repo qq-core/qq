@@ -136,14 +136,17 @@ allocate(m const *Mir,regs uint,transfer bool=false) ?Plan uses alloc:
  if p.slots==0:
   p.regs=0
   for step in p.steps: p.regs max=step.dst+1
+ routes(m,&p,s.home[..])
+ p
+
+pkg routes(m const *Mir,p *Plan,home const []uint) uses alloc:
  n=p.regs+p.slots
  use c=Copies{source=vec.filled<uint>(n,ABSENT) reads=vec.zeros<uint>(n)}
  for i,b in m.blocks:
   t=b.term
   if edges(t)!=0:
-   yes=_route(m,s.home[..],&p,&c,t.yes)
+   yes=_route(m,home,p,&c,t.yes)
    p.tails[i].yes=yes
   if t.kind==BRANCH:
-   no=_route(m,s.home[..],&p,&c,t.no)
+   no=_route(m,home,p,&c,t.no)
    p.tails[i].no=no
- p

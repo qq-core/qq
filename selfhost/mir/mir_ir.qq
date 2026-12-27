@@ -9,6 +9,8 @@ READ=41;WRITE=42;ARM=43;DISARMED=44;PEND_DROP=45
 VOLATILE_LOAD=46;VOLATILE_STORE=47
 // Unary unsigned operations. The immediate y counts low bits to discard or keep.
 SHR_IMM=48;LOW_BITS=49
+// A call consumes the first y parameters in ABI order and names callee x.
+CALL=50
 NUM=1;BIT=2;TEXT=3;OWN=4;PENDING=5;SHARED=6;EXCLUSIVE=7;PORT=8;UNIT=9
 RET=1;JUMP=2;BRANCH=3;TAIL=4
 CHECKED=0;RANGE=1;GUARD=2;LEN_OF=3;LE_LEN=4;LT_LEN=5;NONZERO=6
@@ -80,11 +82,11 @@ binary(op uint) bool: op>=BO_EQ&&op<=BO_REM
 immediate(op uint) bool: op in SHR_IMM,LOW_BITS
 can_trap(op uint) bool: op in BO_DIV,BO_REM,INDEX
 
-effect(op uint) bool: op>=MOVE&&op<=VOLATILE_STORE
+effect(op uint) bool: op==CALL||op>=MOVE&&op<=VOLATILE_STORE
 linear(ty uint) bool: ty in OWN,PENDING
 
 arity(op uint) uint:
- if op in PARAM,LIT,DISARMED: 0
+ if op in PARAM,LIT,DISARMED,CALL: 0
  elif op in LENGTH,MOVE,DROP,BORROW,END_BORROW,READ,ARM,PEND_DROP,VOLATILE_LOAD,SHR_IMM,LOW_BITS: 1
  else: 2
 

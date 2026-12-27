@@ -1,0 +1,60 @@
+import ast;import lex;import prs;import chk;import mir_ir.*;import mir_sequence;import mir_locations
+
+struct Cpu: regs uint[12],entered,saved,events uint
+Cpu.literal(dst,n uint): regs[dst]=n
+Cpu.copy(dst,src uint): regs[dst]=regs[src]
+Cpu.preserve(n uint) {entered=n;saved=n}
+Cpu.restore(): saved=0
+Cpu.call(target uint):
+ assert(saved!=0&&target==0)
+ assert(regs[0]==97)
+ if events==0: assert(regs[1]==31&&regs[2]==41)
+ else: assert(regs[1]==41&&regs[2]==31)
+ events++
+ for i..6: regs[i]=ABSENT
+Cpu.transfer(target uint):
+ assert(target==1&&saved==0&&events==2)
+ assert(regs[0]==97&&regs[1]==7&&regs[2]==31)
+ events++
+
+test "call continuations survive complete argument clobbers":
+ src=r"struct Counter: n uint
+Counter.add(a,b uint): n+=a+b
+Counter.total(a,b uint) uint: n+a+b
+work(x uint,p *Counter,y uint) uint:
+ p.add(x,y)
+ p.add(y,x)
+ p.total(7,x)
+sparse(x,y,z,w,v uint,p *Counter) uint:
+ p.add(w,v)
+ p.total(97,23)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="chain.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"chain",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==4)
+ calls=[0,0,1]
+ use m=mir_bridge_tail.chain(&sm,2,calls[..],6) else {assert(false);return}
+ use p=mir_sequence.plan(&m,6,5) else {assert(false);return}
+ assert(mir_sequence.plan(&m,6,2)==none)
+ assert(!mir_locations.valid(&m,&p))
+ assert(mir_bridge_tail.chain(&sm,2,[0,1],6)==none)
+ assert(mir_bridge_tail.chain(&sm,2,[1,0,0],6)==none)
+ assert(mir_bridge_tail.chain(&sm,2,[0,0,1,1],6)==none)
+ a=Cpu{}
+ a.regs[0]=31;a.regs[1]=97;a.regs[2]=41
+ assert(mir_sequence.emit(&a,&sm,&m,&p,calls[..],6,5))
+ assert(a.events==3&&a.entered==3)
+ b=Cpu{}
+ assert(!mir_sequence.emit(&b,&sm,&m,&p,[0,1,1],6,5))
+ head=m.blocks[1]
+ p.steps[head.first+3].dst=5
+ assert(!mir_sequence.emit(&b,&sm,&m,&p,calls[..],6,5)&&b.entered==0)
+ m.args[head.term.yes.first]=head.first
+ assert(mir_sequence.plan(&m,6,5)==none)
+ use sparse=mir_bridge_tail.chain(&sm,3,[0,1],6) else {assert(false);return}
+ use minimal=mir_sequence.plan(&sparse,6,1) else {assert(false);return}
+ assert(minimal.regs==7&&mir_locations.valid(&sparse,&minimal,true,6))
+ assert(mir_sequence.plan(&sparse,6,0)==none)
