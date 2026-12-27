@@ -28,6 +28,7 @@ LABEL = {
     "blood": "Blood http",
 }
 GO = ("nethttp", "fasthttp")
+GO_BUILD_ENV = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
 REFERENCE_MANIFEST = "reference-build.json"
 REFERENCE_TOOLS = {"hyper": ("rustc", "cargo"), "nethttp": ("go",), "fasthttp": ("go",),
                    "c": ("clang", "archives"), "blood": ("blood",)}
@@ -75,9 +76,9 @@ def token_counts(qq, names):
     return {k: v["o200k"] for k, v in counts.items()}
 
 
-def tool(exe, flag="--version"):
+def tool(exe, flag="--version", *, cwd=None, env=None):
     path = Path(shutil.which(exe) or exe).absolute()
-    version = sp.check_output([path, flag], text=True).splitlines()[0]
+    version = sp.check_output([path, flag], cwd=cwd, env=env, text=True).splitlines()[0]
     return {"version": version, "sha256": digest(path)}
 
 
@@ -126,7 +127,8 @@ def prepare(out, name, qq, cpus, prefix, libs):
         cmd += ["http.c", *[entry["path"] for entry in libs.values()], "-o", dest]
     elif name in GO:
         cwd /= "go"
-        child = dict(os.environ, GOCACHE=str(out / f"cache-{name}"))
+        child = dict(os.environ, GOCACHE=str(out / f"cache-{name}"), **GO_BUILD_ENV)
+        settings = {"go_environment": GO_BUILD_ENV}
         cmd = ["go", "build", "-p", str(len(cpus)), "-trimpath", "-mod=readonly", "-buildvcs=false"]
         if name == "fasthttp":
             cmd += ["-tags", "fasthttp"]
@@ -260,7 +262,7 @@ def main():
         tools["qq"]["safety"] = check_qq(args.qq, args.seed)
         tools["qq"]["std"] = fingerprints(sorted(p.name for p in (ROOT / "std").glob("*.qq")), ROOT / "std")
     if fresh.intersection(GO):
-        tools["go"] = tool("go", "version")
+        tools["go"] = tool("go", "version", cwd=HERE / "go", env=dict(os.environ, **GO_BUILD_ENV))
     if "hyper" in fresh:
         tools.update(rustc=tool(rust_tool("rustc"), "-V"), cargo=tool(rust_tool("cargo"), "-V"))
         tools["rustc"]["remap_path_prefix"] = ["ROOT=.", "OUT=./out", "CARGO_HOME=./cargo"]

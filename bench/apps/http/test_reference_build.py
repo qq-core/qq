@@ -1,12 +1,14 @@
 """Check that a reused server stays bound to its source and build receipts."""
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from build import (LABEL, REFERENCE_MANIFEST, copy_reference, digest, fingerprints,
-                   inputs, read_references)
+                   inputs, prepare, read_references)
 from run import verify
 
 
@@ -28,6 +30,19 @@ class ReferenceBuildTest(unittest.TestCase):
 
     def save_manifest(self):
         self.original.write_text(json.dumps(self.manifest))
+
+    def test_go_build_ignores_local_flags_and_workspace(self):
+        overrides = {"GOFLAGS": "-gcflags=all=-N", "GOENV": str(self.path / "goenv"),
+                     "GOWORK": str(self.path / "go.work")}
+        expected = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off"}
+        for name in ("nethttp", "fasthttp"):
+            with self.subTest(name=name), patch.dict(os.environ, overrides):
+                _, argv, child, settings = prepare(self.path, name, None, [0, 1], None, {})
+                self.assertEqual({key: child[key] for key in expected}, expected)
+                self.assertEqual(settings["go_environment"], expected)
+                self.assertEqual("-tags" in argv, name == "fasthttp")
+                if name == "fasthttp":
+                    self.assertEqual(argv[argv.index("-tags") + 1], name)
 
     def test_rejects_changed_dependency_lock_and_executable(self):
         files = self.manifest["arms"]["nethttp"]["files"]
