@@ -31,6 +31,16 @@ SIGNATURES = {
         "parse_inline_table_typed(raw str, out *vec.Vec<TypedKv>, pool *str.Buf)!badtoml uses alloc",
         "Doc.close() uses alloc",
     ),
+    "xml": (
+        "scanner(src str, max_depth uint = 128) Scanner",
+        "Scanner.next() Tok!bad_xml",
+        "Tok.raw str",
+        "Tok.attr_iter() AttrIter",
+        "AttrIter.next() ?Attr!bad_xml",
+        "Attr.val str",
+        "normalize_text(s str) Buf!bad_xml uses alloc",
+        "unescape_attr(s str) Buf!bad_xml uses alloc",
+    ),
     "regex": (
         "compile(pat str) Regex!badregex uses alloc",
         "Regex.find_from(s str, pos uint) ?Match uses alloc",
@@ -62,6 +72,9 @@ SIGNATURES = {
 }
 
 NOTES = {
+    "xml": ("Tokens and attributes borrow the input. Use normalize_text for text and unescape_attr for attributes. "
+            "Both decode predefined entities and character references. "
+            "The scanner validates DOCTYPE without expanding its entities."),
     "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
     "json": ("ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str. "
              "For JSON Lines, validate each line from str.lines."),
@@ -88,10 +101,10 @@ def check(qq: Path, std: Path) -> None:
         assert len(row.encode()) <= 1200, p
         singles[name] = p.stdout
 
-    order = ("csv", "gzip_enc", "yaml", "toml", "regex", "gzip", "json")
+    order = ("csv", "gzip_enc", "yaml", "toml", "xml", "regex", "gzip", "json")
     batch = guide(
-        "std/csv.qq", "std/gzip_enc.qq", "yaml", "std/toml.qq", "csv", "std/regex",
-        "toml.qq", "std/toml", "toml", "std/yaml.qq", "gzip", "json",
+        "std/csv.qq", "std/gzip_enc.qq", "yaml", "std/toml.qq", "csv",
+        "toml.qq", "std/toml", "toml", "std/xml.qq", "std/regex", "xml", "std/yaml.qq", "gzip", "json",
     )
     assert batch.returncode == 0 and not batch.stderr, batch
     assert batch.stdout == "".join(singles[name] for name in order), batch
@@ -111,7 +124,7 @@ def check(qq: Path, std: Path) -> None:
         row, = (line for line in all_rows.stdout.splitlines() if line.startswith(f"std/{name}  "))
         assert singles[name] == f"{row}  {note}\n", all_rows
 
-    for typo, module in (("yml", "yaml"), ("tomll", "toml"), ("regx", "regex"), ("cv", "csv")):
+    for typo, module in (("yml", "yaml"), ("tomll", "toml"), ("regx", "regex"), ("xmll", "xml"), ("cv", "csv")):
         p = guide("yaml", typo)
         assert p.returncode == 2 and p.stdout == singles["yaml"], p
         assert f"Did you mean std/{module}" in p.stderr, p

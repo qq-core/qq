@@ -120,6 +120,14 @@ run(n uint) int uses io alloc mem:
    "parse Doc.get Doc.find Doc.val_kind Doc.val Doc.len Doc.key parse_str_array parse_inline_table_typed Doc.close"
    "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text."
   }
+  _Group{
+   "xml"
+   r"scanner Scanner.next Tok.kind Tok.name Tok.raw Tok.attr_iter AttrIter.next Attr.name Attr.val
+   normalize_text unescape_attr"
+   r"Tokens and attributes borrow the input. Use normalize_text for text and unescape_attr for attributes.
+   Both decode predefined entities and character references.
+   The scanner validates DOCTYPE without expanding its entities."
+  }
   _Group{"regex" "compile is_match Regex.find Regex.find_from Match.start Match.end Regex.captures Captures.get Regex.replace_all Regex.split"}
   _Group{"csv" "reader row_new Reader.next_row Row.len Row.at Reader.next_field Field.val Field.end_row parse_all Table.rows Table.at writer Writer.field Writer.end"}
   _Group{"gzip" "compress_str decompress_str verify" "Use for bounded decompression or verification. For compression levels or incremental writes, use std/gzip_enc."}
