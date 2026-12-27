@@ -69,8 +69,13 @@ test "TLS 1.3 #67 multi-record and >16380B fragmented handshake parsing and hand
  ln = net.listen("127.0.0.1", 0)?; port = ln.port()?
  seed byte[32]; pk byte[32]; ed25519.keygen(seed[..], pk[..])?
  c_tcp = net.connect("127.0.0.1", port)?; s_tcp = ln.accept()?
- c2 = tls13.client_new("netfrag.local", tls13.GROUP_X25519)
- ch2 = c2.start()?
+ cfg2=tls.default_config("netfrag.local")
+ sigs2 half[1]=[tls_net.SIG_ED25519]
+ cfg2.set_sig_algs(sigs2[..])
+ dk2 byte[32]
+ pk2 byte[32]
+ x25519.x25519_keygen(dk2[..],pk2[..])?
+ ch2=tls.encode_client_hello(&cfg2,rnd[..],sid[..],pk2[..])?
  fch2 = _split_hs_records(ch2.as_str()[5..], 23)
  _ = c_tcp.write_str(fch2.as_str())?
  sh2 = tls_net.server_start(&s_tcp, seed[..] as str, pk[..] as str, tls13.GROUP_X25519)?
