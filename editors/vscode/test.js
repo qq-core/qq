@@ -487,6 +487,7 @@ exports.checkRename = async function () {
 }
 
 exports.run = async function () {
+  await require('./test_extension')()
   const wasm = require('node:path').join(__dirname, 'dist/reader/app.wasm')
   await exports.checkReader(await require('node:fs/promises').readFile(wasm))
   await require('./reading/editor.test')(exports.checkRename)

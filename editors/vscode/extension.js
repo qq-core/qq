@@ -33,9 +33,10 @@ function activate(context) {
   require('./reading').activate(context)
   const { LanguageClient } = require('vscode-languageclient/node')
   const outputChannel = vscode.window.createOutputChannel('qq', { log: true })
-  async function start() {
+  let requestedPath
+  async function start(command) {
     await client?.dispose()
-    const server = { command: executable(), args: ['lsp'] }
+    const server = { command, args: ['lsp'] }
     client = new LanguageClient('qq', 'qq', server, {
       outputChannel,
       documentSelector: [{ language: 'qq', scheme: 'file' }, { language: 'qq', scheme: 'untitled' }]
@@ -48,7 +49,23 @@ function activate(context) {
       outputChannel.warn('Check qq.executablePath in User Settings, then run qq: Restart Language Server.')
     }
   }
-  const restart = () => starting ??= start().finally(() => { starting = undefined })
+  async function drainRestarts() {
+    // Assign the shared promise before calling any client methods.
+    await Promise.resolve()
+    try {
+      let command
+      do {
+        command = requestedPath
+        await start(command)
+      } while (command !== requestedPath)
+    } finally {
+      starting = undefined
+    }
+  }
+  function restart() {
+    requestedPath = executable()
+    return starting ??= drainRestarts()
+  }
 
   context.subscriptions.push(
     outputChannel,
