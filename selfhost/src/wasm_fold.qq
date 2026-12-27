@@ -1,0 +1,152 @@
+// Integer constant folding for the Wasm peephole pass.
+import wasm_enc.*
+import wasm_peep: DEL,WInsn,is_bool_op,inv_icmp,is_pure_push,is_load_op,is_unary_num
+
+_fold_i32_bin(op,a,b uint,out *uint) bool:
+ a32=(a as i32) as int;b32=(b as i32) as int;au=a & 0xffffffff;bu=b & 0xffffffff;sh=bu & 31
+ if op==I32_ADD { *out=(((a32+b32) as i32) as int) as uint;return true}
+ if op==I32_SUB { *out=(((a32 - b32) as i32) as int) as uint;return true}
+ if op==I32_MUL { *out=(((a32 * b32) as i32) as int) as uint;return true}
+ if op==I32_AND { *out=(((au & bu) as i32) as int) as uint;return true}
+ if op==I32_OR { *out=(((au|bu) as i32) as int) as uint;return true}
+ if op==0x73 { *out=(((au^bu) as i32) as int) as uint;return true}
+ if op==I32_SHL { *out=(((au <<sh) as i32) as int) as uint;return true}
+ if op==0x75 { *out=(((a32>>(sh as int)) as i32) as int) as uint;return true}
+ if op==I32_SHR_U { *out=(((au>>sh) as i32) as int) as uint;return true}
+ if op==I32_EQ { *out=if au==bu: 1 else: 0;return true}
+ if op==I32_NE { *out=if au!=bu: 1 else: 0;return true}
+ if op==I32_LT_S { *out=if a32 < b32: 1 else: 0;return true}
+ if op==I32_LT_U { *out=if au < bu: 1 else: 0;return true}
+ if op==0x4a { *out=if a32 > b32: 1 else: 0;return true}
+ if op==I32_GT_U { *out=if au > bu: 1 else: 0;return true}
+ if op==0x4c { *out=if a32 <=b32: 1 else: 0;return true}
+ if op==0x4d { *out=if au <=bu: 1 else: 0;return true}
+ if op==I32_GE_S { *out=if a32>=b32: 1 else: 0;return true}
+ if op==I32_GE_U { *out=if au>=bu: 1 else: 0;return true}
+ false
+
+_fold_i64_bin(op,a,b uint,out *uint,is_i32 *bool) bool:
+ *is_i32=false;as_=a as int;bs=b as int;sh=b & 63
+ if op==I64_ADD { *out=a+b;return true}
+ if op==I64_SUB { *out=a - b;return true}
+ if op==I64_MUL { *out=a * b;return true}
+ if op==I64_AND { *out=a & b;return true}
+ if op==I64_OR { *out=a|b;return true}
+ if op==I64_XOR { *out=a^b;return true}
+ if op==I64_SHL { *out=a <<sh;return true}
+ if op==I64_SHR_S { *out=(as_>>(sh as int)) as uint;return true}
+ if op==I64_SHR_U { *out=a>>sh;return true}
+ *is_i32=true
+ if op==I64_EQ { *out=if a==b: 1 else: 0;return true}
+ if op==I64_NE { *out=if a!=b: 1 else: 0;return true}
+ if op==I64_LT_S { *out=if as_ < bs: 1 else: 0;return true}
+ if op==I64_LT_U { *out=if a < b: 1 else: 0;return true}
+ if op==I64_GT_S { *out=if as_ > bs: 1 else: 0;return true}
+ if op==I64_GT_U { *out=if a > b: 1 else: 0;return true}
+ if op==I64_LE_S { *out=if as_ <=bs: 1 else: 0;return true}
+ if op==I64_LE_U { *out=if a <=b: 1 else: 0;return true}
+ if op==I64_GE_S { *out=if as_>=bs: 1 else: 0;return true}
+ if op==I64_GE_U { *out=if a>=b: 1 else: 0;return true}
+ false
+
+_try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
+ v0=ip[i].a;v1=ip[i+1].a
+ if is64 {if !((v0==1&&v1==0)||(v0==0&&v1==1)): return false}
+ else {a0=v0 as i32;a1=v1 as i32;if !((a0==1&&a1==0)||(a0==0&&a1==1)): return false}
+ inv=v0==0;lim=if i+12 < ip.len: i+12 else: ip.len;d=0 as int;k=i+2
+ while k < lim:
+  ok=ip[k].op as uint
+  if ok==SELECT:
+   if d!=1||k <=i+2: return false
+   prev=ip[k - 1].op as uint
+   if !is_bool_op(prev): return false
+   if inv:
+    ic=inv_icmp(prev)
+    if ic!=0: ip[k - 1].op=ic as byte
+    elif prev==I32_EQZ&&k > i+3&&ip[k - 2].op==(I64_EQZ as byte): ip[k - 1].op=DEL
+    else: return false
+   ip[i].op=DEL;ip[i+1].op=DEL
+   ip[k].op=if is64: I64_ZEXT32 as byte else: DEL
+   return true
+  if is_pure_push(ok) {d++}
+  elif is_load_op(ok)||is_unary_num(ok): _=0
+  elif (0x46 <=ok <=0x4f||0x51 <=ok <=0x66||0x6a <=ok <=0x78||0x7c <=ok <=0x8a||
+   0x92 <=ok <=0x95||0xa0 <=ok <=0xa3): d--
+  else: return false
+  if d < 1: return false
+  k++
+ false
+
+_two_constants(ip []WInsn,i uint,is64 bool) uint:
+ if i+2>=ip.len: return 0
+ op=ip[i+2].op as uint;a=ip[i].a;b=ip[i+1].a;res=0;r32=false
+ ok=if is64: _fold_i64_bin(op,a,b,&res,&r32) else: _fold_i32_bin(op,a,b,&res)
+ if ok:
+  if r32: ip[i].op=I32_CONST as byte
+  ip[i].a=res;ip[i+1].op=DEL;ip[i+2].op=DEL
+  return 3
+ if _try_fold_select01(ip,i,is64): return 2
+ 0
+
+_narrow(op,c uint) uint:
+ if op==I64_ADD: I32_ADD elif op==I64_SUB: I32_SUB elif op==I64_AND: I32_AND
+ elif op==I64_OR: I32_OR elif op==I64_XOR: 0x73 elif op==I64_SHL&&(c & 63) < 32: I32_SHL
+ else: 0
+
+// Start at an integer constant with a following instruction.
+// Return zero on a miss or the number of instructions to skip after rewriting.
+pkg apply(ip []WInsn,i uint) uint:
+ op=ip[i+1].op as uint;is64=ip[i].op==(I64_CONST as byte)
+ if ip[i].op==ip[i+1].op: return _two_constants(ip,i,is64)
+ c=if is64: ip[i].a else: ip[i].a & 0xffffffff
+ if !is64&&op==BR_IF:
+  ip[i].op=DEL;ip[i+1].op=if c==0: DEL else: BR as byte
+  return 2
+ if (is64&&op==I64_EQZ)||(!is64&&op==I32_EQZ):
+  ip[i].op=I32_CONST as byte;ip[i].a=if c==0: 1 else: 0;ip[i+1].op=DEL
+  return 2
+ if c==0:
+  eq=if is64: op==I64_EQ||op==I64_LE_U else: op==I32_EQ||op==0x4d
+  ne=if is64: op==I64_NE||op==I64_GT_U else: op==I32_NE||op==I32_GT_U
+  if eq||ne:
+   ip[i].op=if is64: I64_EQZ as byte else: I32_EQZ as byte
+   ip[i+1].op=if eq: DEL else: I32_EQZ as byte
+   return 2
+ if is64:
+  if c==0xffffffff&&op==I64_AND:
+   ip[i].op=I32_WRAP as byte;ip[i].a=0;ip[i+1].op=I64_ZEXT32 as byte
+   return 2
+  if op==I32_WRAP:
+   ip[i].op=I32_CONST as byte;ip[i].a=((c as i32) as int) as uint;ip[i+1].op=DEL
+   return 2
+  if i+2 < ip.len&&ip[i+2].op==(I32_WRAP as byte):
+   no=_narrow(op,c)
+   if no!=0:
+    ip[i].op=I32_WRAP as byte;ip[i].a=0
+    ip[i+1].op=I32_CONST as byte;ip[i+1].a=((c as i32) as int) as uint
+    ip[i+2].op=no as byte
+    return 3
+ elif op==I64_ZEXT32||op==I64_SEXT32:
+  ip[i].op=I64_CONST as byte;ip[i].a=if op==I64_ZEXT32: c else: ((c as i32) as int) as uint
+  ip[i+1].op=DEL
+  return 2
+ if (is64&&op==F64_REINT_I64)||(!is64&&op==F32_REINT_I32):
+  ip[i].op=if is64: 0x44 as byte else: 0x43 as byte
+  ip[i].a=c;ip[i+1].op=DEL
+  return 2
+ mul=if is64: op==I64_MUL else: op==I32_MUL
+ if mul&&c > 1&&(c & (c - 1))==0:
+  ip[i].a=ctz(c);ip[i+1].op=if is64: I64_SHL as byte else: I32_SHL as byte
+  return 2
+ add_sub=if is64: op==I64_ADD||op==I64_SUB else: op==I32_ADD||op==I32_SUB
+ if c==0:
+  clear=if is64: op in I64_OR,I64_XOR,I64_SHL,I64_SHR_S,I64_SHR_U else: op in I32_OR,0x73,I32_SHL,0x75,I32_SHR_U
+  if add_sub||clear {ip[i].op=DEL;ip[i+1].op=DEL;return 2}
+ mask=if is64: c==(0 - 1)&&op==I64_AND else: c==0xffffffff&&op==I32_AND
+ if (c==1&&mul)||mask {ip[i].op=DEL;ip[i+1].op=DEL;return 2}
+ if add_sub&&i+3 < ip.len&&ip[i+2].op==ip[i].op&&ip[i+3].op==ip[i+1].op:
+  sum=c+ip[i+2].a
+  ip[i].a=if is64: sum else: ((sum as i32) as int) as uint
+  ip[i+2].op=DEL;ip[i+3].op=DEL
+  return 4
+ 0
