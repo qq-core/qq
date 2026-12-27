@@ -1,5 +1,5 @@
 /// Callable imports from Win64 system DLLs.
-// Source: callable entries in the MinGW-w64 11.0.1 x64 import libraries.
+// Source: callable entries in the MinGW-w64 11.0.1 x64 import libraries, excluding the x86-only Winsock export.
 // The catalog identifies providers when using several -l names without a target SDK.
 
 // The search range always starts at an export name and ends at a separator.
@@ -390,7 +390,7 @@ WSCDeinstallProviderEx WSCEnableNSProvider WSCEnableNSProvider32 WSCEnumNameSpac
 WSCEnumNameSpaceProvidersEx32 WSCEnumProtocols WSCEnumProtocols32 WSCEnumProtocolsEx WSCGetApplicationCategory
 WSCGetApplicationCategoryEx WSCGetProviderInfo WSCGetProviderInfo32 WSCGetProviderPath WSCGetProviderPath32
 WSCInstallNameSpace WSCInstallNameSpace32 WSCInstallNameSpaceEx WSCInstallNameSpaceEx2 WSCInstallNameSpaceEx32
-WSCInstallProvider WSCInstallProvider64_32 WSCInstallProviderAndChains WSCInstallProviderAndChains64_32
+WSCInstallProvider WSCInstallProvider64_32 WSCInstallProviderAndChains64_32
 WSCInstallProviderEx WSCSetApplicationCategory WSCSetApplicationCategoryEx WSCSetProviderInfo
 WSCSetProviderInfo32 WSCUnInstallNameSpace WSCUnInstallNameSpace32 WSCUnInstallNameSpaceEx2 WSCUpdateProvider
 WSCUpdateProvider32 WSCUpdateProviderEx WSCWriteNameSpaceOrder WSCWriteNameSpaceOrder32 WSCWriteProviderOrder

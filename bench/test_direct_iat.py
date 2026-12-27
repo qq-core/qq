@@ -179,12 +179,14 @@ def check(args, directory):
     assert res.returncode and not out.exists() and b"unknown_provider" in res.stderr, res.stderr
 
     # A linker alias, a data export and an x86 export cannot resolve a Win64 call.
-    for symbol in ("getpid", "_wctype", "_o__CIacos", "_NLG_Dispatch2"):
-        source.write_text(f"extern {symbol}() i32\nmain() int uses mem: {symbol}() as int\n")
-        res = subprocess.run([*build, "-lucrt", "-lshlwapi", "-o", out, source], cwd=directory,
-                             env=settings, capture_output=True, timeout=30)
-        diagnostic = f"cannot select a Windows DLL for '{symbol}'".encode()
-        assert res.returncode and not out.exists() and diagnostic in res.stderr, res.stderr
+    ucrt_names = ("getpid", "_wctype", "_o__CIacos", "_NLG_Dispatch2")
+    for library, names in (("ucrt", ucrt_names), ("ws2_32", ("WSCInstallProviderAndChains",))):
+        for symbol in names:
+            source.write_text(f"extern {symbol}() i32\nmain() int uses mem: {symbol}() as int\n")
+            res = subprocess.run([*build, "-l" + library, "-lshlwapi", "-o", out, source], cwd=directory,
+                                 env=settings, capture_output=True, timeout=30)
+            diagnostic = f"cannot select a Windows DLL for '{symbol}'".encode()
+            assert res.returncode and not out.exists() and diagnostic in res.stderr, res.stderr
 
     # No builtins use these imports. The providers must still be unambiguous.
     source.write_text(r'''extern GetModuleHandleW(name uint) uint
