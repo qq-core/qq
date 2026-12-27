@@ -2,7 +2,6 @@
 """Run standalone WASI Preview1 commands and check their runtime contracts."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -12,8 +11,12 @@ import time
 
 if __package__:
     from .torture_output import compiler_env
+    from .verify_receipts import verified_wasm
+    from .wasm_sections import imports, leb, name, sections
 else:
     from torture_output import compiler_env
+    from verify_receipts import verified_wasm
+    from wasm_sections import imports, leb, name, sections
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,50 +25,6 @@ def run(command, **kwargs):
     if "env" not in kwargs:
         kwargs["env"] = compiler_env()
     return subprocess.run(command, cwd=ROOT, capture_output=True, timeout=60, **kwargs)
-
-
-def leb(data, pos):
-    value = shift = 0
-    while True:
-        byte = data[pos]
-        pos += 1
-        value |= (byte & 127) << shift
-        if byte < 128:
-            return value, pos
-        shift += 7
-
-
-def name(data, pos):
-    size, pos = leb(data, pos)
-    return data[pos:pos + size].decode(), pos + size
-
-
-def sections(data):
-    assert data[:8] == b"\0asm\1\0\0\0"
-    pos = 8
-    while pos < len(data):
-        section = data[pos]
-        size, start = leb(data, pos + 1)
-        pos = start + size
-        assert pos <= len(data), "truncated Wasm section"
-        yield section, start, pos
-
-
-def imports(data, module="wasi_snapshot_preview1"):
-    result = set()
-    for section, start, pos in sections(data):
-        if section != 2:
-            continue
-        count, cursor = leb(data, start)
-        for _ in range(count):
-            namespace, cursor = name(data, cursor)
-            symbol, cursor = name(data, cursor)
-            assert data[cursor] == 0, "only function imports are expected"
-            _, cursor = leb(data, cursor + 1)
-            assert namespace == module, (namespace, symbol)
-            result.add(symbol)
-        assert cursor == pos
-    return result
 
 
 def build(qq, root, stem, source, release, exports=()):
@@ -81,13 +40,8 @@ def build(qq, root, stem, source, release, exports=()):
         command += ["--export", export]
     result = run(command)
     assert result.returncode == 0, (stem, result.stderr.decode())
-    data = output.read_bytes()
-    metadata = json.loads(receipt.read_text())
-    assert metadata["target"] == "wasm32-wasi"
-    assert metadata["backend_verified"] is True
-    assert metadata["artifact_sha256"] == hashlib.sha256(data).hexdigest()
-    assert metadata["artifact_bytes"] == len(data)
-    imports(data)
+    verified_wasm(receipt.read_bytes(), output, "wasm32-wasi", release)
+    imports(output.read_bytes())
     return output, command
 
 

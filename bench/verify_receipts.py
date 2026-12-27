@@ -5,7 +5,12 @@ from pathlib import Path
 import re
 import subprocess
 
-from direct_host import unique_fields
+if __package__:
+    from .direct_host import unique_fields
+    from .wasm_sections import receipt_counts
+else:
+    from direct_host import unique_fields
+    from wasm_sections import receipt_counts
 
 PROBE_QQ = """\
 import receipt
@@ -94,8 +99,29 @@ def build_receipt(qq, probe, target, source, path, env, *, release=True, debug=F
     return proof
 
 
+def check_wasm_counts(data, checked):
+    # A replay uses the compiler's verifier. Also count directly from the module
+    # so that a shared accounting error cannot make the two reports agree.
+    actual = tuple(checked[key] for key in COUNTERS)
+    expected = receipt_counts(data)
+    if actual != expected:
+        raise ValueError(f"Wasm receipt counts {actual} differ from module counts {expected}")
+
+
+def verified_wasm(raw, output, target, release):
+    if not __debug__:
+        raise RuntimeError("receipt checks require Python assertions")
+    proof = json.loads(raw, object_pairs_hook=unique_fields)
+    check_receipt_schema(proof, output, target, True)
+    assert proof["release"] is release
+    check_wasm_counts(output.read_bytes(), proof)
+    return proof
+
+
 def replay_counts(probe, target, output, checked, *, raw_data=b""):
     size = 0
+    if target in ("wasm32", "wasm32-wasi", "web"):
+        check_wasm_counts(output.read_bytes(), checked)
     if target == "riscv32-raw":
         # Recover the code boundary from the fixture's known data suffix so
         # a truncated instruction count cannot shorten the replay.

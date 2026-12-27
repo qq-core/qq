@@ -10,8 +10,10 @@ import subprocess
 import tempfile
 
 if __package__:
+    from .verify_receipts import verified_wasm
     from .wasm_abi_bindings import DOC_SOURCE, check_binding_docs, typescript_check
 else:
+    from verify_receipts import verified_wasm
     from wasm_abi_bindings import DOC_SOURCE, check_binding_docs, typescript_check
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,12 +43,15 @@ def build(qq: Path, target: str, release: bool, out: Path, source: Path, exports
     if release:
         command.append("--release")
     if verify:
-        command.append("--verify-output")
+        command += ["--verify-output", "--receipt", "-"]
     if simd:
         command.append("--wasm-simd")
     for name in exports:
         command += ["--export", name]
     command += ["-o", str(out), str(source)]
+    if verify:
+        raw = subprocess.check_output(command, cwd=ROOT, timeout=60)
+        return verified_wasm(raw, out / "app.wasm" if target == "web" else out, target, release)
     subprocess.run(command, cwd=ROOT, check=True, timeout=60)
 
 
@@ -63,11 +68,8 @@ unused() uses io: web.log("dead")
 main() {}
 """)
         for enabled in (False, True):
-            exports = ["--export", "read"] if enabled else []
-            raw = subprocess.check_output([qq, "build", "-t", target, "--release", "--verify-output",
-                                           "--receipt", "-", *exports, "-o", root / "app", source],
-                                          cwd=ROOT, timeout=60)
-            receipt = json.loads(raw)
+            exports = ["read"] if enabled else []
+            receipt = build(qq, target, True, root / "app", source, exports, verify=True)
             assert receipt["reachable_extern_count"] == int(enabled), receipt
             assert (receipt["reachable_trust_count"] > 0) == enabled, receipt
             assert receipt["bounds_retained"] == int(enabled), receipt
@@ -81,14 +83,10 @@ read(i uint) uint: at(i) + (trust { host() }) as uint
 mut entry fn(uint) uint = read
 main(): assert(at(0)==11)
 """)
-        raw = subprocess.check_output([qq, "build", "-t", target, "--release", "--verify-output",
-                                       "--receipt", "-", "-o", root / "callback", source], cwd=ROOT, timeout=60)
-        receipt = json.loads(raw)
+        receipt = build(qq, target, True, root / "callback", source, [], verify=True)
         assert receipt["reachable_extern_count"] == 1 and receipt["reachable_trust_count"] == 1, receipt
         assert receipt["bounds_retained"] == 1, receipt
-        wasm = root / "callback"
-        if target == "web":
-            wasm /= "app.wasm"
+        wasm = root / ("callback/app.wasm" if target == "web" else "callback")
         subprocess.run([node, "-e", """
 const assert = require("node:assert/strict");
 const mod = new WebAssembly.Module(require("node:fs").readFileSync(process.argv[1]));
