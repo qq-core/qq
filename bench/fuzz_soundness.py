@@ -288,7 +288,7 @@ _fz_call_fp_m(f fn(*str.Buf), b *str.Buf) uses alloc: f(b)
 _fz_read_iface(r FzReader) uint: _fz_touch_str(r.fz_peek()) + r.fz_score()
 _fz_mut_iface(m FzMut) uint uses alloc: m.fz_mutate()
 _fz_swap_cells_u(a const *cell.Cell<uint>, b const *cell.Cell<uint>): a.swap(b)
-_fz_swap_cells_b(a const *cell.Cell<str.Buf>, b const *cell.Cell<str.Buf>): a.swap(b)
+_fz_swap_cells_b<T>(a const *cell.Cell<T>, b const *cell.Cell<T>): a.swap(b)
 _fz_pair_str(a, b str) (str, str): (a, b)
 _fz_wrap_view(s str, tag uint) FzView: FzView{=s alt="lit" tag=tag}
 _fz_buf_view(b const *str.Buf) str: b.as_str()
