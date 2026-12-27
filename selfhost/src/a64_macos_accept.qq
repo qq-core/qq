@@ -1,0 +1,66 @@
+/// Darwin has no per-call nonblocking accept. Serialize the temporary flag change
+/// and restore it before waiting, even if two descriptors alias one listener.
+import a64_asm.*
+import a64_rt: call_imp,emit_glob_addr,cmp_eintr
+
+pkg gate(a *Asm,imps *Vec<str>,state uint,acquire bool) uses alloc:
+ emit_glob_addr(a,0,state+a64_macos_signal.ACCEPT_LOCK)
+ call_imp(a,imps,if acquire: "_os_unfair_lock_lock" else: "_os_unfair_lock_unlock")
+
+_set_flags(a *Asm,imps *Vec<str>,flags uint) uses alloc:
+ a.str_uoff(flags,SP,8,0);a.mov_reg(0,19);a.movz(1,4,0)
+ call_imp(a,imps,"_fcntl");a.cmp32(0,31)
+
+_leave(a *Asm) uses alloc:
+ a.ldp_off(19,20,SP,16);a.ldp_off(21,22,SP,32);a.ldp_off(23,24,SP,48)
+ a.ldp_off(FP,LR,SP,64);a.add_imm(SP,SP,80);a.ret()
+
+// Never hold the lock across poll. A competing accept may drain a ready
+// listener, so retry EAGAIN only if the caller expects a blocking socket.
+pkg emit(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
+ failed=a.pos()
+ a.movn(0,0,0);_leave(a)
+ unlock_failed=a.pos()
+ gate(a,imps,state,false);a.b((failed as int)-(a.pos() as int))
+ p=a.pos()
+ a.sub_imm(SP,SP,80);a.stp_off(FP,LR,SP,64)
+ a.stp_off(19,20,SP,16);a.stp_off(21,22,SP,32);a.stp_off(23,24,SP,48)
+ a.mov_reg(19,0);a.mov_reg(23,31)
+ first=a.reserve()
+ wait=a.pos()
+ a.movz(12,1,2);a.orr(10,19,12);a.str_uoff(10,SP,8,0)
+ a64_macos_signal.read_fd(a,state,11);a.mov32(11,11);a.orr(11,11,12);a.str_uoff(11,SP,8,8)
+ a.mov_sp(0,SP);a.movz(1,2,0);a.movn(2,0,0);call_imp(a,imps,"_poll")
+ a.cmp32(0,31);ready=a.reserve()
+ cmp_eintr(a,imps);a.b_cc(CC_EQ,(wait as int)-(a.pos() as int));a.b((failed as int)-(a.pos() as int))
+ a.patch_cc_here(ready,CC_GT);a.ldr_uoff(9,SP,2,14);a.cbnz(9,(failed as int)-(a.pos() as int))
+ a.movz(23,1,0)
+ a.patch_b_here(first)
+ gate(a,imps,state,true)
+ a.mov_reg(0,19);a.movz(1,3,0);call_imp(a,imps,"_fcntl")
+ a.cmp32(0,31);a.b_cc(CC_LT,(unlock_failed as int)-(a.pos() as int))
+ a.mov32(20,0);direct=a.reserve();checked=a.reserve()
+ gate(a,imps,state,false);a.b((wait as int)-(a.pos() as int))
+ a.patch_cbnz_here(checked,23)
+ a.movz(9,4,0);a.orr(9,20,9);_set_flags(a,imps,9)
+ a.b_cc(CC_NE,(unlock_failed as int)-(a.pos() as int))
+ a.patch_tbnz_here(direct,20,2)
+ attempt=a.pos()
+ a.mov_reg(0,19);a.mov_reg(1,31);a.mov_reg(2,31);call_imp(a,imps,"_accept")
+ a.sxtw(21,0);accepted=a.reserve()
+ cmp_eintr(a,imps);a.mov_reg(22,0)
+ a.patch_tbz_here(accepted,21,63)
+ unchanged=a.reserve()
+ _set_flags(a,imps,20);restored=a.reserve()
+ a.tbz(21,63,2);a.b((unlock_failed as int)-(a.pos() as int))
+ a.mov_reg(0,21);call_imp(a,imps,"_close");a.b((unlock_failed as int)-(a.pos() as int))
+ a.patch_cc_here(restored,CC_EQ)
+ gate(a,imps,state,false);success=a.reserve()
+ a.cmp_imm(22,4);a.b_cc(CC_EQ,(wait as int)-(a.pos() as int))
+ a.cmp_imm(22,35);a.b_cc(CC_EQ,(wait as int)-(a.pos() as int))
+ a.b((failed as int)-(a.pos() as int))
+ a.patch_tbnz_here(unchanged,20,2);finished=a.reserve()
+ a.cmp_imm(22,4);a.b_cc(CC_EQ,(attempt as int)-(a.pos() as int))
+ a.patch_tbz_here(finished,21,63);gate(a,imps,state,false)
+ a.patch_tbz_here(success,21,63);a.mov_reg(0,21);_leave(a)
+ p

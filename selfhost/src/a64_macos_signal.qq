@@ -1,0 +1,80 @@
+/// Darwin process signals. All waiters share a pipe which stays readable after delivery.
+import a64_asm.*
+import a64_rt: call_imp,emit_glob_addr,RT_SIGNAL_INSTALL,RT_SIGNAL_TAKE
+import a64_macos_reactor: open_pipe,rollback_pipe
+
+_PENDING=8
+_READ=16
+_WRITE=24
+pkg const ACCEPT_LOCK=32
+_SIZE=40
+
+// Acquire the install state before reading the descriptor. A failed rollback
+// can leave a handler in place, in which case the pipe must remain live.
+pkg read_fd(a *Asm,state,dst uint) uses alloc:
+ emit_glob_addr(a,9,state);a.ldar(10,9);a.cmp_imm(10,2)
+ a.ldr_uoff(dst,9,8,_READ);a.movn(10,0,0);a.csel(dst,dst,10,CC_HS)
+
+_handler(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
+ p=a.pos()
+ a.stp_pre(FP,LR,SP,-48);a.stp_off(19,20,SP,16)
+ a.mov32(0,0);a.str_uoff(0,SP,1,32)
+ emit_glob_addr(a,9,state+_PENDING);a.stlr(0,9)
+ call_imp(a,imps,"___error");a.mov_reg(19,0);a.ldr_uoff(20,19,4,0)
+ retry=a.pos()
+ emit_glob_addr(a,9,state+_WRITE);a.ldar(0,9);a.sub_imm(0,0,1)
+ a.add_imm(1,SP,32);a.movz(2,1,0);call_imp(a,imps,"_write")
+ sent=a.reserve();a.ldr_uoff(9,19,4,0);a.cmp_imm(9,4)
+ a.b_cc(CC_EQ,(retry as int)-(a.pos() as int))
+ a.patch_tbz_here(sent,0,63)
+ a.str_uoff(20,19,4,0);a.ldp_off(19,20,SP,16);a.ldp_post(FP,LR,SP,48);a.ret()
+ p
+
+_action(a *Asm,imps *Vec<str>,sig,old uint) uint uses alloc:
+ a.movz(0,sig,0);a.add_imm(1,SP,32);a.add_imm(2,SP,old)
+ call_imp(a,imps,"_sigaction");a.cmp32(0,31);a.reserve()
+
+_restore(a *Asm,imps *Vec<str>,sig,old uint) uses alloc:
+ a.movz(0,sig,0);a.add_imm(1,SP,old);a.mov_reg(2,31)
+ call_imp(a,imps,"_sigaction");a.cmp32(0,31)
+ a.movz(9,3,0);a.csel(22,9,22,CC_NE)
+
+_leave(a *Asm) uses alloc:
+ a.ldp_off(19,20,SP,96);a.ldp_off(21,22,SP,112)
+ a.ldp_off(FP,LR,SP,128);a.add_imm(SP,SP,144);a.ret()
+
+// State 0 allows installation, 1 is busy, 2 is installed and 3 is a partial rollback.
+_install(a *Asm,imps *Vec<str>,state,handler uint) uint uses alloc:
+ reject=a.pos()
+ a.stlr(22,19);a.mov_reg(0,31);_leave(a)
+ rollback=rollback_pipe(a,imps,reject)
+ p=a.pos()
+ a.sub_imm(SP,SP,144);a.stp_off(FP,LR,SP,128)
+ a.stp_off(19,20,SP,96);a.stp_off(21,22,SP,112)
+ emit_glob_addr(a,19,state);a.mov_reg(22,31)
+ loop=a.pos()
+ a.ldaxr(9,19);a.cmp_imm(9,2);ready=a.reserve()
+ a.cbnz(9,(loop as int)-(a.pos() as int))
+ a.movz(10,1,0);a.stlxr(11,10,19);a.cbnz(11,(loop as int)-(a.pos() as int))
+ // Keep the pipe across retries since a previously installed handler may be in flight.
+ a.ldr_uoff(9,19,8,_WRITE);reuse=a.reserve()
+ open_pipe(a,imps,reject,rollback)
+ a.str_uoff(20,19,8,_READ);a.add_imm(21,21,1);a.add_imm(9,19,_WRITE);a.stlr(21,9)
+ a.patch_cbnz_here(reuse,9)
+ // struct sigaction has a function pointer, a 32-bit mask and 32-bit flags.
+ a.adr(9,((handler as int)-(a.pos() as int))*4);a.movz(10,0x4003,0)
+ a.stp_off(9,10,SP,32)
+ bad_int=_action(a,imps,2,48);bad_term=_action(a,imps,15,64);bad_hup=_action(a,imps,1,80)
+ a.movz(9,2,0);a.stlr(9,19)
+ a.patch_cc_here(ready,CC_HS);a.clrex();a.cmp_imm(9,2);a.cset(0,CC_EQ);_leave(a)
+ a.patch_cc_here(bad_hup,CC_NE);_restore(a,imps,15,64)
+ a.patch_cc_here(bad_term,CC_NE);_restore(a,imps,2,48)
+ a.patch_cc_here(bad_int,CC_NE);a.b((reject as int)-(a.pos() as int))
+ p
+
+pkg emit(a *Asm,imps *Vec<str>,state uint,rpos *Vec<uint>) uint uses alloc:
+ handler=_handler(a,imps,state)
+ rpos[RT_SIGNAL_INSTALL]=_install(a,imps,state,handler)
+ rpos[RT_SIGNAL_TAKE]=a.pos()
+ emit_glob_addr(a,9,state+_PENDING);a.mov_reg(1,31);a64_atomic.fetch(a,1,0,9,true);a.ret()
+ state+_SIZE

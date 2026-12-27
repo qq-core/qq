@@ -8,18 +8,21 @@ _FRAME=_SAVED+_INLINE * (8+4+8)
 
 // X24 is the allocation base. X25 and X26 address the slot map and the hash table.
 // X27 shifts the multiplicative hash to the table width. X28 is the bucket mask.
-_storage(a *Asm,imps *Vec<str>,trap_pos uint) uses alloc:
+_storage(a *Asm,imps *Vec<str>,trap_pos uint,signals bool) uses alloc:
  a.lsl_imm(9,22,1);a.sub_imm(9,9,1);a.clz(27,9)
  a.movz(9,64,0);a.sub(9,9,27)
  a.movz(28,1,0);a.lslv(28,28,9) // power of two with at least twice as many buckets as watches
  a.cmp_imm(22,_INLINE);inline_buf=a.reserve()
  a.lsl_imm(0,22,3);a.add_lsl(0,0,22,2);a.add_lsl(0,0,28,2)
+ if signals: a.add_imm(0,0,8)
  a64_rt.call_imp(a,imps,"_malloc");a.mov_reg(24,0)
  allocated=a.reserve()
  a.movz(0,0x12,0);a.bl_pos(trap_pos);a.brk(0)
  a.patch_cbnz_here(allocated,24)
  a.patch_cc_here(inline_buf,CC_LS)
- a.add_lsl(25,24,22,3);a.add_lsl(26,25,22,2)
+ a.add_lsl(25,24,22,3)
+ if signals: a.add_imm(25,25,8)
+ a.add_lsl(26,25,22,2)
  a.mov_reg(9,31)
  clear=a.pos()
  a.str_reg(31,26,9,4);a.add_imm(9,9,1)
@@ -27,7 +30,7 @@ _storage(a *Asm,imps *Vec<str>,trap_pos uint) uses alloc:
  a.sub_imm(28,28,1)
 
 // Zero marks an ignored slot. Other slots pack a one-based group and the original native mask.
-_group(a *Asm) uses alloc:
+_group(a *Asm,signals bool) uses alloc:
  a.mov_reg(2,31);a.mov_reg(3,31) // guest index and number of unique descriptors
  a.mov_imm64(8,11400714819323198485)
  a.mov_imm64(9,0x7fff_ffff)
@@ -51,6 +54,7 @@ _group(a *Asm) uses alloc:
  a.str_uoff(0,6,4,0);a.str_uoff(1,6,4,4)
  a.add_imm(3,3,1);a.mov_reg(5,3);a.str_reg(5,26,4,4)
  a.patch_b_here(mapped)
+ if signals {a.cmp(0,15);a.csel(14,5,14,CC_EQ)}
  a.lsl_imm(1,1,29);a.orr(5,5,1)
  a.patch_tbnz_here(ignored,0,63)
  a.str_reg(5,25,2,4)
@@ -62,6 +66,18 @@ _group(a *Asm) uses alloc:
  a.str_reg_lsl3(7,24,3);a.add_imm(3,3,1)
  a.b((pad as int) - (a.pos() as int))
  a.patch_cc_here(done,CC_HS)
+
+// The reactor fallback already requests the wake descriptor. Reuse its group
+// when present so Darwin never sees the same read filter twice.
+_wake(a *Asm) uses alloc:
+ absent=a.reserve()
+ separate=a.reserve()
+ a.sub_imm(14,14,1);a.add_lsl(9,24,14,3)
+ a.ldr_uoff(10,9,2,4);a.movz(11,1,0);a.orr(10,10,11);a.str_uoff(10,9,2,4)
+ merged=a.reserve()
+ a.patch_cbz_here(separate,14)
+ a.movz(10,1,2);a.orr(10,10,15);a.str_reg_lsl3(10,24,22);a.add_imm(1,1,1)
+ a.patch_b_here(merged);a.patch_tbnz_here(absent,15,63)
 
 _results(a *Asm) uses alloc:
  a.mov_reg(23,31);a.mov_reg(2,31)
@@ -82,29 +98,36 @@ _results(a *Asm) uses alloc:
  a.cmp_imm(12,0);a.cset(9,CC_NE);a.add(23,23,9)
  a.add_imm(2,2,1);a.cmp(2,22);a.b_cc(CC_LO,(loop as int) - (a.pos() as int))
 
-pkg emit(a *Asm,imps *Vec<str>,trap_pos,wait uint) uint uses alloc:
+pkg emit(a *Asm,imps *Vec<str>,trap_pos,wait,state uint) uint uses alloc:
+ signals=state!=ast.NO;frame=if signals: _FRAME+16 else: _FRAME
  p=a.pos()
  a.movz(9,0x1000,1);a.cmp(3,9) // reject count > (1 << 28)
  within_limit=a.reserve()
  a.movn(0,0,0);a.ret()
  a.patch_cc_here(within_limit,CC_LS)
- a.sub_imm(SP,SP,_FRAME)
+ a.sub_imm(SP,SP,frame)
  a.stp_off(FP,LR,SP,0)
  for i..5: a.stp_off(19+2 * i,20+2 * i,SP,((i+1) * 16) as int)
  a.mov_reg(19,0);a.mov_reg(20,1);a.mov_reg(21,2);a.mov_reg(22,3);a.mov_reg(23,4)
  a.add_imm(24,SP,_SAVED)
  empty=a.reserve()
- _storage(a,imps,trap_pos)
- _group(a)
+ _storage(a,imps,trap_pos,signals)
+ if signals:
+  a.patch_cbz_here(empty,22);a.mov_reg(14,31);a64_macos_signal.read_fd(a,state,15);empty=a.reserve()
+ _group(a,signals)
  a.patch_cbz_here(empty,22)
- a.mov_reg(0,24);a.mov_reg(1,22);a.mov_reg(2,23);a.mov_reg(3,31);a.bl_pos(wait)
+ a.mov_reg(0,24);a.mov_reg(1,22)
+ if signals: _wake(a)
+ a.mov_reg(2,23);a.mov_reg(3,31);a.bl_pos(wait)
  a.mov_reg(23,0);failed=a.reserve();no_slots=a.reserve()
  _results(a)
- a.patch_tbnz_here(failed,23,63);a.patch_cbz_here(no_slots,22)
+ a.patch_cbz_here(no_slots,22)
+ if signals {a.cmp_imm(22,0);a.csel(23,31,23,CC_EQ)}
+ a.patch_tbnz_here(failed,23,63)
  a.cmp_imm(22,_INLINE);inline_buf=a.reserve()
  a.mov_reg(0,24);a64_rt.call_imp(a,imps,"_free")
  a.patch_cc_here(inline_buf,CC_LS)
  a.mov_reg(0,23)
  for i..5: a.ldp_off(19+2 * i,20+2 * i,SP,((i+1) * 16) as int)
- a.ldp_off(FP,LR,SP,0);a.add_imm(SP,SP,_FRAME);a.ret()
+ a.ldp_off(FP,LR,SP,0);a.add_imm(SP,SP,frame);a.ret()
  p

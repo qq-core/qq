@@ -37,16 +37,24 @@ _flags(a *Asm,imps *Vec<str>,fd,rollback uint) uses alloc:
  _cloexec(a,imps,fd)
  a.b_cc(CC_NE,(rollback as int)-(a.pos() as int))
 
-_pair(a *Asm,imps *Vec<str>,done,reject uint) uint uses alloc:
+pkg rollback_pipe(a *Asm,imps *Vec<str>,reject uint) uint uses alloc:
  rollback=a.pos()
  for fd in 20..22 { a.mov_reg(0,fd); call_imp(a,imps,"_close") }
  a.b((reject as int)-(a.pos() as int))
- p=a.pos()
- a.cbz(2,(reject as int)-(a.pos() as int)); a.mov_reg(19,2)
+ rollback
+
+// Return a nonblocking, close-on-exec pair in X20 and X21.
+pkg open_pipe(a *Asm,imps *Vec<str>,reject,rollback uint) uses alloc:
  a.add_imm(0,SP,16); call_imp(a,imps,"_pipe")
  a.cmp32(0,31); a.b_cc(CC_LT,(reject as int)-(a.pos() as int))
  a.ldr_uoff(20,SP,4,16); a.ldr_uoff(21,SP,4,20)
  for fd in 20..22: _flags(a,imps,fd,rollback)
+
+_pair(a *Asm,imps *Vec<str>,done,reject uint) uint uses alloc:
+ rollback=rollback_pipe(a,imps,reject)
+ p=a.pos()
+ a.cbz(2,(reject as int)-(a.pos() as int));a.mov_reg(19,2)
+ open_pipe(a,imps,reject,rollback)
  a.str_uoff(21,19,8,0); a.mov_reg(0,20)
  a.b((done as int)-(a.pos() as int))
  p
@@ -116,7 +124,7 @@ _clock(a *Asm,imps *Vec<str>,done uint) uint uses alloc:
  a.patch_cbz_here(missing,2); a.movn(0,1,0); a.b((done as int)-(a.pos() as int))
  p
 
-pkg emit(a *Asm,imps *Vec<str>) uint uses alloc:
+pkg emit(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
  done=_return(a); reject=a.pos()
  a.movn(0,0,0); a.b((done as int)-(a.pos() as int))
  open=_open(a,imps,done,reject); pair=_pair(a,imps,done,reject)
@@ -126,6 +134,10 @@ pkg emit(a *Asm,imps *Vec<str>) uint uses alloc:
  a.stp_off(19,20,SP,48); a.stp_off(21,22,SP,64)
  a.cbz(0,(open as int)-(a.pos() as int)); a.cmp_imm(0,4)
  a.b_cc(CC_EQ,(pair as int)-(a.pos() as int))
+ if state!=ast.NO:
+  a.cmp_imm(0,5);other=a.reserve()
+  a64_macos_signal.read_fd(a,state,0);a.b((done as int)-(a.pos() as int))
+  a.patch_cc_here(other,CC_NE)
  a.cmp_imm(0,6); a.b_cc(CC_EQ,(clock as int)-(a.pos() as int))
  a.lsr_imm(9,1,31); a.cbnz(9,(reject as int)-(a.pos() as int))
  a.cmp_imm(0,3); a.b_cc(CC_HI,(reject as int)-(a.pos() as int))

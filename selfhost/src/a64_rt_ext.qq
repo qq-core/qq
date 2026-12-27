@@ -89,7 +89,8 @@ _emit_stat(a *Asm, imps *Vec<str>, cstr_pos uint) uint:
  p
 
 /// Emits used v0.3 sync/thread/net thunks and direct import forwards into `rpos`/`rimp`.
-emit_ext(a *Asm, used uint, need_fs_at, need_cv_wait_timeout bool, cstr_pos, trap_pos uint, imps *Vec<str>, rpos *Vec<uint>, rimp *Vec<uint>) uses alloc mem:
+emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,trap_pos uint,imps *Vec<str>,
+ rpos,rimp *Vec<uint>,state uint) uses alloc mem:
  if _has(used, RT_TRUNCATE): rpos[RT_TRUNCATE] = emit_fd(a, imps, "_ftruncate")
  if need_fs_at: rpos[RT_FS_AT] = a64_fs_at.emit_mac(a, imps)
  if _has(used, RT_FILE_SYNC): rpos[RT_FILE_SYNC] = emit_fd(a, imps, "_fsync")
@@ -111,7 +112,7 @@ emit_ext(a *Asm, used uint, need_fs_at, need_cv_wait_timeout bool, cstr_pos, tra
   a.patch_b_here(j_done)
   _rest1(a, 16, 0)
   rpos[RT_TH_JOIN] = p
- if _has(used, RT_SLEEP_NS): rpos[RT_SLEEP_NS] = _emit_sleep_ns(a, imps)
+ if _has(used,RT_SLEEP_NS): rpos[RT_SLEEP_NS]=_emit_sleep_ns(a,imps,state!=ast.NO)
  if _has(used, RT_CPU_COUNT):
   p = _save1(a, 16, 0)
   a.movz(0, 58, 0) // _SC_NPROCESSORS_ONLN on macOS
@@ -131,16 +132,17 @@ emit_ext(a *Asm, used uint, need_fs_at, need_cv_wait_timeout bool, cstr_pos, tra
  if _has(used, RT_CV_BCAST): rpos[RT_CV_BCAST] = _emit_sync_op(a, imps, "_pthread_cond_broadcast", false)
  if _has(used, RT_TCP_LISTEN): rpos[RT_TCP_LISTEN] = _emit_tcp_listen(a, imps, cstr_pos)
  if _has(used, RT_TCP_PORT): rpos[RT_TCP_PORT] = _emit_tcp_local_port(a, imps)
- if _has(used, RT_TCP_ACCEPT): rpos[RT_TCP_ACCEPT] = _emit_tcp_accept(a, imps)
+ if _has(used,RT_TCP_ACCEPT): rpos[RT_TCP_ACCEPT]=_emit_tcp_accept(a,imps,state)
  timed=_has(used,RT_TCP_TIMED)
- if timed || _has(used,RT_FD_NB): rpos[RT_FD_NB]=_emit_fd_set_nonblock(a,imps)
+ gate=if _has(used,RT_TCP_ACCEPT): state else: ast.NO
+ if timed||_has(used,RT_FD_NB): rpos[RT_FD_NB]=_emit_fd_set_nonblock(a,imps,gate)
  wait=if timed || _has(used,RT_POLL): _emit_wait(a,imps) else: 0
  if timed:
   dial=_emit_dial(a,imps,rpos[RT_FD_NB],wait)
   if _has(used,RT_TCP_CONN) { rpos[RT_TCP_CONN]=a.pos(); a.mov_reg(4,31) }
   rpos[RT_TCP_TIMED]=_emit_tcp_connect(a,imps,cstr_pos,dial)
  elif _has(used,RT_TCP_CONN): rpos[RT_TCP_CONN]=_emit_tcp_connect(a,imps,cstr_pos,0)
- if _has(used,RT_POLL): rpos[RT_POLL]=a64_poll.emit(a,imps,trap_pos,wait)
+ if _has(used,RT_POLL): rpos[RT_POLL]=a64_poll.emit(a,imps,trap_pos,wait,state)
  if _has(used, RT_SYS_RANDOM): rpos[RT_SYS_RANDOM] = _emit_sys_random(a, imps)
 
 _emit_thread_spawn(a *Asm, imps *Vec<str>, trap_pos uint) uint:
@@ -170,13 +172,20 @@ _emit_thread_spawn(a *Asm, imps *Vec<str>, trap_pos uint) uint:
  _oom(a, j_oom, 21, trap_pos)
  p
 
-_emit_sleep_ns(a *Asm, imps *Vec<str>) uint:
- p = _save1(a, 32, 16) // [0..16]=timespec
+_emit_sleep_ns(a *Asm,imps *Vec<str>,signals bool) uint:
+ size=if signals: 32 else: 16
+ p=_save1(a,size+16,size)
  a.mov_imm64(1, 1_000_000_000)
  a.udiv(2, 0, 1); a.msub(3, 2, 1, 0)
- a.stp_off(2, 3, 31, 0)
- a.mov_sp(0, 31); a.movz(1, 0, 0); call_imp(a, imps, "_nanosleep")
- _rest1(a, 32, 16)
+ retry=a.pos();a.stp_off(2,3,SP,0)
+ a.mov_sp(0,SP)
+ if signals: a.add_imm(1,SP,16) else: a.movz(1,0,0)
+ call_imp(a,imps,"_nanosleep")
+ if signals:
+  slept=a.reserve();cmp_eintr(a,imps);failed=a.reserve()
+  a.ldp_off(2,3,SP,16);a.b((retry as int)-(a.pos() as int))
+  a.patch_cbz_w_here(slept,0);a.patch_cc_here(failed,CC_NE)
+ _rest1(a,size+16,size)
  p
 
 _emit_sync_new(a *Asm, imps *Vec<str>, trap_pos uint, sym str) uint:
@@ -233,14 +242,17 @@ _ioctl_nonblock(a *Asm, imps *Vec<str>):
  a.str_uoff(1, SP, 4, 8); a.add_imm(2, SP, 8); a.str_uoff(2, SP, 8, 0)
  a.mov_imm64(1, 0x8004667e); call_imp(a, imps, "_ioctl")
 
-_emit_tcp_accept(a *Asm, imps *Vec<str>) uint:
+_emit_tcp_accept(a *Asm,imps *Vec<str>,state uint) uint:
+ checked=if state!=ast.NO: a64_macos_accept.emit(a,imps,state) else: ast.NO
  p = a.pos(); a.lsr_imm(9, 0, 31); a.cbz(9, 3); a.movn(0, 0, 0); a.ret()
  _ = _save2(a, 48, 16) // [0]=one
- a.mov_reg(20, 0); retry = a.pos()
- a.movz(1, 0, 0); a.movz(2, 0, 0); call_imp(a, imps, "_accept")
- a.sxtw(19, 0); ok = a.reserve()
- cmp_eintr(a, imps)
- a.mov_reg(0, 20); a.b_cc(CC_EQ, (retry as int) - (a.pos() as int))
+ a.mov_reg(20,0);retry=a.pos()
+ if checked==ast.NO {a.movz(1,0,0);a.movz(2,0,0);call_imp(a,imps,"_accept")}
+ else: a.bl_pos(checked)
+ a.sxtw(19,0);ok=a.reserve()
+ if checked==ast.NO:
+  cmp_eintr(a,imps)
+  a.mov_reg(0,20);a.b_cc(CC_EQ,(retry as int)-(a.pos() as int))
  j_bad = a.reserve()
  a.patch_tbz_here(ok, 19, 63)
  _set_cloexec(a, imps, 19); a.cmp32(0, 31); bad_cloexec = a.reserve()
@@ -420,10 +432,12 @@ _emit_tcp_connect(a *Asm, imps *Vec<str>, cstr_pos, dial uint) uint:
  _rest3(a, 128, 80)
  p
 
-_emit_fd_set_nonblock(a *Asm, imps *Vec<str>) uint:
+_emit_fd_set_nonblock(a *Asm,imps *Vec<str>,gate uint) uint:
  p = a.pos(); a.lsr_imm(9, 0, 31); a.cbz(9, 3); a.movn(0, 0, 0); a.ret()
  _ = _save2(a, 48, 16)
  a.mov_reg(19, 0); a.mov_reg(20, 1)
+ if gate!=ast.NO:
+  a64_macos_accept.gate(a,imps,gate,true);a.mov_reg(0,19);a.mov_reg(1,20)
  _ioctl_nonblock(a, imps); j_ok = a.reserve()
  // Keep fcntl for descriptors without FIONBIO support.
  a.mov_reg(0, 19); a.str_uoff(31, SP, 8, 0); a.movz(1, 3, 0); call_imp(a, imps, "_fcntl")
@@ -432,6 +446,8 @@ _emit_fd_set_nonblock(a *Asm, imps *Vec<str>) uint:
  a.cmp_imm(20, 0); a.csel(2, 4, 5, CC_NE)
  a.str_uoff(2, SP, 8, 0); a.mov_reg(0, 19); a.movz(1, 4, 0); call_imp(a, imps, "_fcntl")
  a.patch_cbz_w_here(j_ok, 0); a.patch_cc_here(j_fail, CC_LT); a.sxtw(0, 0)
+ if gate!=ast.NO:
+  a.mov_reg(19,0);a64_macos_accept.gate(a,imps,gate,false);a.mov_reg(0,19)
  _rest2(a, 48, 16)
  p
 
