@@ -42,6 +42,8 @@ DETAILED = ("qq trap 0x01 (assert)\n  in walk (worker.qq:3)\n"
 
 
 def run(*args, cwd=None, status=0):
+    if not __debug__:
+        raise SystemExit("ELF debug checks require Python assertions")
     result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=45)
     assert result.returncode == status, result
     return result
