@@ -408,7 +408,7 @@ impl Walker<'_> {
             None | Some(ExprRes::None | ExprRes::Fn(_) | ExprRes::MethodCall { .. } | ExprRes::Builtin(_)
                 | ExprRes::ExternFn(_) | ExprRes::EnumVal(..) | ExprRes::Const(_) | ExprRes::FloatConst(_)
                 | ExprRes::ConstStr(_) | ExprRes::ConstArray(_)) => SC_NO,
-            _ => self.place(base),
+            _ => self.receiver_place(base),
         }
     }
 

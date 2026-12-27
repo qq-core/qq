@@ -109,6 +109,36 @@ main(): _=0
 
 
 def extraction_cases():
+    field = """import std/str
+struct Slot: data str.Buf
+"""
+    yield "addressed_store", """struct Row: x uint
+bad(a []Row) *Row:
+ tmp Row[1]
+ tmp[0]=Row{1}
+ a=tmp[..]
+ (&a[0]).x=2
+ &a[0]
+""", [("E122", 2, 1)]
+    yield "addressed_element", field + "read(a []Slot,i uint) str: (&a[i]).data.as_str()\n", []
+    yield "addressed_local", field + """read() str uses alloc:
+ b=Slot{str.buf_from("owned")}
+ (&b).data.as_str()
+""", [("E122", 3, 1)]
+    yield "addressed_stale", field + """read(a []Slot,i uint) uint:
+ x=(&a[i]).data.as_str()
+ a[i].data.clear()
+ x.len
+""", [("E130", 6, 2)]
+    vector = "import std/vec\n" + field + "struct Box: slots vec.Vec<Slot>\n"
+    yield "addressed_owner", vector + """owned(b Box,i uint) str uses alloc: (&b.slots[i]).data.as_str()
+""", [("E122", 5, 1)]
+    yield "addressed_table", vector + """Box.read(i uint) str: (&slots[i]).data.as_str()
+Box.removed(i uint) uint uses alloc:
+ x=(&slots[i]).data.as_str()
+ slots.clear()
+ x.len
+""", [("E130", 9, 2)]
     yield "slot_results", """import std/cell
 import std/str
 import std/vec

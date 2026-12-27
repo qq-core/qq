@@ -208,6 +208,26 @@ pkg proj_place(w *LowerWalk, base uint, pk byte, value, origin uint) uint uses a
  w.cfg.projections.push(ScfgProjection{kind=pk =value origin_expr=origin})
  w.cfg.add_place(ScfgPlace{root_kind=bp.root_kind root=bp.root generation=bp.generation projection_s=ps projection_n=bp.projection_n+1})
 
+_external_elements(sm *Sema,fid,base uint) bool:
+ if base>=sm.einfo.len: return false
+ b=sm.einfo[base]
+ if b.ty>=sm.tys.len: return false
+ if b.rk==RK_LOCAL: return sm.tys[b.ty].kind==K_SLICE&&local_root_kind(sm,fid,b.r1)==SC_ROOT_PARAM
+ b.rk==RK_SELF_FIELD&&sm.tys[b.ty].kind==K_STRUCT&&sm.vec_buf_elem(b.ty)!=NO
+
+// Keep the backing place for an owner selected through an element address.
+// Stores must keep the address as their base.
+pkg receiver_place(w *LowerWalk,id uint) uint uses alloc:
+ sm=w.sm
+ if id<sm.einfo.len&&sm.einfo[id].rk==RK_FIELD&&sm.ctx.exprs[id].kind==EK_FIELD:
+  ptr=sm.ctx.exprs[id].a
+  if sm.ctx.exprs[ptr].kind==EK_ADDROF&&is_owns_ty(sm,sm.einfo[id].ty):
+   record=sm.ctx.exprs[ptr].a;e=sm.ctx.exprs[record]
+   if e.kind==EK_INDEX&&_external_elements(sm,w.cfg.fn_id,e.a):
+    p=lower_place(w,record)
+    return if p==NO: NO else: proj_place(w,p,SC_PROJ_FIELD,sm.einfo[id].r2,id)
+ lower_place(w,id)
+
 pkg lower_place(w *LowerWalk, eid uint) uint uses alloc:
  if eid==NO || eid>=w.sm.ctx.exprs.len || eid>=w.sm.einfo.len { w.cfg.failed=true; return NO }
  ex=w.sm.ctx.exprs[eid]; ei=w.sm.einfo[eid]

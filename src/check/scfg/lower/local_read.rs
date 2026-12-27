@@ -29,4 +29,30 @@ impl Walker<'_> {
         self.cfg.expr_seen |= 1 << expr_kind(self.expr(base));
         Some(p)
     }
+
+    // The owner behind (&items[i]).field belongs to the backing storage. Only
+    // use that root for receivers. Stores must keep the address as their base.
+    pub(in crate::check::scfg) fn receiver_place(&mut self, id: ExprId) -> u32 {
+        if let Some(ExprRes::FieldAccess(_, field)) = self.c.expr_res.get(&id)
+            && let Expr::Field { base: ptr, .. } = *self.expr(id)
+            && let Expr::AddrOf(record) = *self.expr(ptr)
+            && let Expr::Index { base, .. } = *self.expr(record)
+            && self.facts.owns(self.c.ty_of(id)) && self.external_elements(base)
+        {
+            let p = self.place(record);
+            return self.project(p, SC_PROJ_FIELD, *field as u32, id);
+        }
+        self.place(id)
+    }
+
+    fn external_elements(&self, base: ExprId) -> bool {
+        let ty = self.c.ty_of(base);
+        match self.c.expr_res.get(&base) {
+            Some(ExprRes::Local(name)) => matches!(self.c.types.get(ty), Ty::Slice { .. })
+                && self.params().iter().any(|p| p.0 == *name)
+                && !self.bindings.iter().any(|(n, _)| *n == name),
+            Some(ExprRes::SelfField(..)) => self.c.vec_buf_elem(ty).is_some_and(|(_, ptr, _)| !ptr),
+            _ => false,
+        }
+    }
 }

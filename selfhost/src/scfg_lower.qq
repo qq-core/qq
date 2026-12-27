@@ -36,7 +36,7 @@ _args(w *LowerWalk, eid uint) uint uses alloc mem io:
 _call(w *LowerWalk, eid uint) uint uses alloc mem io:
  ex=w.sm.ctx.exprs[eid]; ce_id=call_callee_expr(w.sm, eid); ce=w.sm.ctx.exprs[ce_id]
  recv_p=NO
- if ce.kind==EK_FIELD && is_recv_expr(w.sm,ce.a): recv_p=lower_place(w,ce.a)
+ if ce.kind==EK_FIELD&&is_recv_expr(w.sm,ce.a): recv_p=receiver_place(w,ce.a)
  elif ex.a<w.sm.einfo.len && ((w.sm.einfo[ex.a].rk==RK_METHOD && w.sm.einfo[ex.a].r2==1) || (w.sm.einfo[ex.a].rk==RK_FN && w.sm.einfo[ex.a].r1<w.sm.fns.len && w.sm.fns[w.sm.einfo[ex.a].r1].recv!=NO)):
   recv_p=mk_root(w,SC_ROOT_PARAM,0,0)
  cal=_expr(w,ex.a); arg_s=_args(w,eid); dst=mk_temp(w); nm=callee_name(w.sm,ce_id)
