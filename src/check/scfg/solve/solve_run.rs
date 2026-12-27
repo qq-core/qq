@@ -25,6 +25,24 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
         }
         return Some(format!("use of view invalidated by mutation of '{global}'"));
     }
+    // Partial transfers carry both the binding and the field close.
+    if matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE) && d.origin.line != 0 {
+        if d.place != root_only(d.place) {
+            return Some("cannot replace a field with a closed subfield".into());
+        }
+        let name = close_effects::name(c, cfg, d.place)?;
+        let action = if d.kind == DIAG_DBL_CLOSE {
+            if cfg.ops.iter().any(|o| o.kind == SC_DROP && o.subkind == 0 && o.flags != 0
+                && place_key(cfg, o.place) == d.place) {
+                return Some(format!("double-close of a field during cleanup of '{name}'"));
+            }
+            "implicitly close"
+        } else if cfg.ops.iter().any(|o| o.kind == SC_MOVE && o.span == d.primary
+            && matches!(c.expr_res.get(&ExprId(o.origin_expr)), Some(ExprRes::Closure { .. }))) {
+            "capture"
+        } else { "move" };
+        return Some(format!("cannot {action} '{name}' with a closed field"));
+    }
     if matches!(d.kind, DIAG_CONDITIONAL_CLOSE | DIAG_CLEANUP_MUT | DIAG_MANAGED_CLOSE)
         || (d.kind == DIAG_DBL_CLOSE && cfg.ops.iter().any(|o| o.kind == SC_CALL && o.span == d.primary)) {
         return close_effects::message(c, cfg, d);

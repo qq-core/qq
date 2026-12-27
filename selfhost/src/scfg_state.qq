@@ -159,7 +159,6 @@ _remove_event(xs *Vec<ScfgEvent>, key uint):
  while i<xs.len:
   if xs[i].place==key { last=xs.len-1; xs[i]=xs[last]; xs.truncate(last) }
   else: i++
-
 ScfgState.find_moved(key uint) uint: _find_event(&moved, key)
 ScfgState.find_closed(key uint) uint: _find_event(&closed, key)
 ScfgState.find_inval(key uint) uint: _find_event(&inval_spans, key)
@@ -170,6 +169,7 @@ ScfgState.is_vacant(key uint) bool: _find_uint(&vacant,key)!=NO
 ScfgState.vacate(key uint) uses alloc { if key!=NO && !is_vacant(key): vacant.push(key) }
 ScfgState.clear_moved_closed(key uint):
  if saturated_path(key): return
+ if key_root_kind(key)==SC_ROOT_LOCAL&&key!=key_root_only(key): _remove_uint(&vacant,key_root_only(key))
  _remove_event(&moved,key);_remove_event(&closed,key);_remove_uint(&vacant,key)
 ScfgState.record_inval(key uint, sp ScfgSpan) uses alloc { if key!=NO && _find_event(&inval_spans, key)==NO: inval_spans.push(ScfgEvent{place=key span=sp}) }
 ScfgState.track_uninit(key uint) uses alloc { if key!=NO && _find_uint(&uninit_tracked, key)==NO: uninit_tracked.push(key) }

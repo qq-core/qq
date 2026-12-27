@@ -31,6 +31,21 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
     name=sm.ctx.exprs[op.origin_expr].s
     msg=f"use of '{name}' invalidated by mutation of '{glob}'"; return sm.ctx.sp.take(&msg)
   return pool.join3(&sm.ctx.sp,"use of view invalidated by mutation of '",glob,"'")
+ // Partial transfers carry both the binding and the field close.
+ if (k in SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE)&&d.origin.line!=0:
+  if d.place!=key_root_only(d.place): return "cannot replace a field with a closed subfield"
+  name=scfg_close_effects.owner_name(sm,cfg,d.place)
+  if name.len==0: return diag_msg(k)
+  action=if k==SC_DIAG_CLOSED: "move" else: "implicitly close"
+  for o in cfg.ops:
+   if k==SC_DIAG_DBL_CLOSE:
+    if o.kind==SC_DROP&&o.subkind==0&&o.flags!=0&&place_key(cfg,o.place)==d.place:
+     return pool.join3(&sm.ctx.sp,"double-close of a field during cleanup of '",name,"'")
+   elif o.kind==SC_MOVE&&o.span==d.primary&&o.origin_expr<sm.einfo.len&&sm.einfo[o.origin_expr].rk==RK_CLOSURE:
+    action="capture"
+    break
+  msg=f"cannot {action} '{name}' with a closed field"
+  return sm.ctx.sp.take(&msg)
  if k in SC_DIAG_CONDITIONAL_CLOSE,SC_DIAG_CLEANUP_MUT,SC_DIAG_MANAGED_CLOSE: return scfg_close_effects.message(sm,cfg,d)
  if k==SC_DIAG_DBL_CLOSE:
   for o in cfg.ops { if o.kind==SC_CALL && o.span==d.primary: return scfg_close_effects.message(sm,cfg,d) }

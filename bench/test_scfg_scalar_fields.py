@@ -45,8 +45,11 @@ run():
  b=Box{}
  b.child.p.items[0].close()
 """
-    yield "storage_sibling", group + " b.slot.close()\n", []
-    yield "storage_parent", group + " b.child.p.close()\n", [("E123", 10, 2)]
+    # Each local needs cleanup. Only the parent close also repeats the indexed close.
+    cleanup = [("E123", 8, 2)]
+    yield "storage_index", group, cleanup
+    yield "storage_sibling", group + " b.slot.close()\n", cleanup
+    yield "storage_parent", group + " b.child.p.close()\n", [("E123", 10, 2), *cleanup]
 
     # A concrete field beyond bit 63 still participates in a summarized cleanup or write.
     pad = padding(256)

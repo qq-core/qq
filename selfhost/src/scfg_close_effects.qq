@@ -91,7 +91,7 @@ pkg apply(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgO
     if di!=NO && cfg.ops[di].flags==0: emit_diag(out,SC_DIAG_CONDITIONAL_CLOSE as byte,cfg.fn_id,key,op.span,ScfgSpan{},op.span)
   _record_close(st,key,op.span,reported)
 
-_name(sm *Sema, cfg const *Scfg, owner uint) str:
+pkg owner_name(sm *Sema,cfg const *Scfg,owner uint) str:
  i=_drop(cfg,owner)
  if i==NO || cfg.ops[i].aux>=sm.ctx.stmts.len: return ""
  s=sm.ctx.stmts[cfg.ops[i].aux]
@@ -100,7 +100,7 @@ _name(sm *Sema, cfg const *Scfg, owner uint) str:
  ""
 
 pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
- owner=_name(sm,cfg,d.place)
+ owner=owner_name(sm,cfg,d.place)
  if owner.len==0: return diag_msg(d.kind)
  if d.kind==SC_DIAG_MANAGED_CLOSE:
   msg=f"cannot manually close 'use' variable '{owner}' (closed automatically at scope exit)"; return sm.ctx.sp.take(&msg)
@@ -110,7 +110,7 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   msg=f"double-close of already-closed '{owner}'"; return sm.ctx.sp.take(&msg)
  for o in cfg.ops:
   if o.span!=d.origin || !(o.kind in SC_MOVE,SC_COPY) || key_root_kind(root_key(cfg,o.dst))!=SC_ROOT_LOCAL: continue
-  guard_name=_name(sm,cfg,root_key(cfg,o.dst))
+  guard_name=owner_name(sm,cfg,root_key(cfg,o.dst))
   if guard_name.len==0: break
   msg=f"cleanup of '{guard_name}' invalidated by mutation of '{owner}'"; return sm.ctx.sp.take(&msg)
  diag_msg(d.kind)

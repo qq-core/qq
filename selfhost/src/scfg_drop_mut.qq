@@ -1,4 +1,5 @@
 /// Writes to globals and closes through borrowed fields during cleanup.
+import scfg_partial
 import safety_flags; import safety_util; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
 import scfg_sum_path.*; import drop_plan; import scfg_alias.*; import std/vec
 
@@ -224,6 +225,7 @@ _indirect_store(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, emit bool, 
    st.kill_splits_touching(d.target)
 
 pkg apply(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc mem:
+ if emit&&st.trust_depth==0: scfg_partial.check(sm,cfg,st,op,out)
  if op.kind==SC_MOVE && op.target!=0 && op.target<sm.ty_flags.len && (sm.ty_flags[op.target] & safety_flags.OWN)!=0:
   _indirect_store(sm,cfg,st,op,emit,out)
  if sm.globals.len==0 && (!emit || st.deps.len==0): return
@@ -245,8 +247,7 @@ pkg apply(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgO
   if owner!=NO:
    site=_cleanup_site(cfg,op)
    if op.kind==SC_DROP && op.subkind==0:
-    for o in cfg.ops:
-     if (o.kind in SC_UNINIT,SC_MOVE) && place_key(cfg,o.dst)==key { site=o.span; break }
+    site=scfg_partial.binding(cfg,key,op.span)
    emit_diag(out,SC_DIAG_BORROW_CLEANUP as byte,cfg.fn_id,owner,site,ScfgSpan{},ScfgSpan{})
  writes(st,cs.glob_mut)
 

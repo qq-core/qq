@@ -168,7 +168,92 @@ fn indirect_store(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, out: Opti
     }
 }
 
+// A structural cleanup visits inline owners. An explicit close method can
+// inspect any field, including a borrowed pointer.
+fn drops_field(c: &Checked, facts: &Facts, mut ty: TyId, path: u64) -> bool {
+    use super::super::EXPLICIT_CLOSE;
+    if !facts.owns(ty) { return false; }
+    if path & (1 << 52) != 0 { return true; }
+    let mut tag = field_tag(path);
+    let mut fields = [0; 6];
+    let mut n = 0;
+    while tag != 0 {
+        if n == fields.len() { return true; }
+        fields[n] = last_field(tag);
+        tag = parent_tag(tag);
+        n += 1;
+    }
+    for &i in fields[..n].iter().rev() {
+        let Ty::Struct(s) = *c.types.get(ty) else { return facts.owns(ty) };
+        if facts.flags[ty.0 as usize] & EXPLICIT_CLOSE != 0 { return true; }
+        let Some(field) = c.types.structs[s.0 as usize].fields.get(i as usize) else { return true };
+        ty = field.ty;
+    }
+    facts.owns(ty)
+}
+
+fn binding(cfg: &Scfg, key: u64, fallback: ScfgSpan) -> ScfgSpan {
+    cfg.ops.iter().find(|o| matches!(o.kind, SC_UNINIT | SC_MOVE) && place_key(cfg, o.dst) == key)
+        .map_or(fallback, |o| o.span)
+}
+
+fn partial_ty(c: &Checked, cfg: &Scfg, op: ScfgOp, key: u64, source: bool) -> Option<TyId> {
+    if op.kind == SC_MOVE && op.subkind == 1 && op.aux != SC_NO { return unpack_ty(c, op); }
+    if !source { return (op.target != 0 && op.target != SC_NO).then_some(TyId(op.target)); }
+    // A capture's expression type describes the closure, not its individual owners.
+    if key == root_only(key) && let Some(drop) = cfg.ops.iter().find(|o|
+        o.kind == SC_DROP && o.subkind == 0 && place_key(cfg, o.place) == key) {
+        return Some(TyId(drop.target));
+    }
+    expr_ty(c, op.origin_expr)
+}
+
+fn move_site(cfg: &Scfg, op: ScfgOp, key: u64) -> ScfgSpan {
+    cfg.ops.iter().find(|o| o.kind == SC_COPY && o.origin_expr == op.origin_expr && place_key(cfg, o.src) == key)
+        .map_or(op.span, |o| o.span)
+}
+
+// A callee can close and restore the same slot. Its close effect alone
+// does not prove that the slot is still empty when it returns.
+fn confirmed(cfg: &Scfg, at: ScfgSpan) -> bool {
+    cfg.ops.iter().any(|o| o.kind == SC_CLOSE && o.span == at)
+}
+
+fn partial(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, out: &mut Vec<Diag>) {
+    if st.closed.is_empty() && st.partial_closed.is_empty() || op.kind == SC_DROP && op.subkind != 0 { return; }
+    let moving = op.kind == SC_MOVE;
+    let src = if moving { place_key(cfg, op.src) } else { u64::MAX };
+    let dst = place_key(cfg, op.place);
+    if moving && src == dst { return; }
+    for key in [src, dst] {
+        let root = root_only(key);
+        if !matches!(root_kind(key), SC_ROOT_LOCAL | SC_ROOT_PARAM) { continue; }
+        if has(&st.vacant, key) { continue; }
+        if key == dst && moving && op.target == 0 && op.subkind != 1 { continue; }
+        let field = st.closed.iter().find_map(|e| {
+            if e.key == key || field_tag(e.key) == 0 || root_only(e.key) != root { return None; }
+            let path = copy_dep_place(e.key, 0, key)?;
+            let ty = partial_ty(c, cfg, op, key, key == src)?;
+            (drops_field(c, facts, ty, path) && confirmed(cfg, e.span)).then_some(e.span)
+        });
+        // Managed slots already check indexed storage in drop_value.
+        let field = field.or_else(|| {
+            if st.partial_closed.is_empty() || !moving && op.flags != 0 { return None; }
+            storage::closed_target(st, key)
+        });
+        let Some(close) = field else { continue };
+        // Prefer a read or replacement that already identified this close.
+        if !moving && out.iter().any(|d| matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE)
+            && root_only(d.place) == root && d.invalidation == close) { continue; }
+        let origin = binding(cfg, root, op.span);
+        let (kind, site) = if key == src { (DIAG_CLOSED, move_site(cfg, op, key)) }
+            else { (DIAG_DBL_CLOSE, if key == root { origin } else { op.span }) };
+        emit(out, diag(kind, cfg, key, site, origin, close));
+    }
+}
+
 pub(super) fn apply(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, facts: &Facts, op: ScfgOp, mut out: Option<&mut Vec<Diag>>) {
+    if st.trust == 0 && let Some(out) = out.as_deref_mut() { partial(c, cfg, st, facts, op, out); }
     if op.kind == SC_MOVE && op.target != 0 && op.target != SC_NO && facts.owns(TyId(op.target)) {
         indirect_store(c, cfg, st, op, out.as_deref_mut());
     }
@@ -185,8 +270,7 @@ pub(super) fn apply(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, fact
         let key = if discard { place_key(cfg, op.src) } else { key };
         if let Some(owner) = targets(cfg, st, key, effects.close_borrow, &mut Vec::new()) {
             let site = if op.kind == SC_DROP && op.subkind == 0 {
-                cfg.ops.iter().find(|o| matches!(o.kind, SC_UNINIT | SC_MOVE) && place_key(cfg, o.dst) == key)
-                    .map_or(op.span, |o| o.span)
+                binding(cfg, key, op.span)
             } else { cleanup_site(cfg, op) };
             emit(out, diag(DIAG_BORROW_CLEANUP, cfg, owner, site, ScfgSpan::default(), ScfgSpan::default()));
         }

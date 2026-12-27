@@ -1,0 +1,101 @@
+/// Check the live fields required by a move, replacement or implicit close.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_alias
+import scfg_storage
+import drop_plan
+import std/vec
+
+// A structural cleanup visits inline owners. An explicit close method can
+// inspect any field, including a borrowed pointer.
+_drops_field(sm *Sema,ty,path uint) bool uses alloc mem:
+ if ty>=sm.tys.len||!is_owns_ty(sm,ty): return false
+ if (path & (1<<52))!=0: return true
+ tag=key_field_tag(path)
+ fields uint[6]
+ n=0
+ while tag!=0:
+  if n==fields.len: return true
+  fields[n]=last_field(tag)
+  tag=parent_tag(tag)
+  n++
+ while n>0:
+  n--
+  t=sm.tys[ty]
+  if t.kind!=K_STRUCT: return is_owns_ty(sm,ty)
+  if drop_plan.explicit_close(sm,ty): return true
+  s=sm.structs[t.a]
+  if fields[n]>=s.f_n: return true
+  ty=sm.sfields[s.f_s+fields[n]].ty
+ is_owns_ty(sm,ty)
+
+pkg binding(cfg const *Scfg,key uint,fallback ScfgSpan) ScfgSpan:
+ for o in cfg.ops:
+  if (o.kind in SC_UNINIT,SC_MOVE)&&place_key(cfg,o.dst)==key: return o.span
+ fallback
+
+_partial_ty(sm *Sema,cfg const *Scfg,op ScfgOp,key uint,source bool) uint:
+ if op.kind==SC_MOVE&&op.subkind==1&&op.aux!=NO:
+  if op.origin_expr>=sm.einfo.len: return NO
+  ty=sm.einfo[op.origin_expr].ty
+  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return NO
+  s=sm.structs[sm.tys[ty].a]
+  if op.aux>=s.f_n: return NO
+  return sm.sfields[s.f_s+op.aux].ty
+ if !source: return op.target
+ // A capture's expression type describes the closure, not its individual owners.
+ if key==key_root_only(key):
+  for o in cfg.ops:
+   if o.kind==SC_DROP&&o.subkind==0&&place_key(cfg,o.place)==key: return o.target
+ if op.origin_expr<sm.einfo.len: return sm.einfo[op.origin_expr].ty
+ NO
+
+_reported(out const *Vec<ScfgDiag>,key uint,at ScfgSpan) bool:
+ for d in *out:
+  if !(d.kind in SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE): continue
+  if key_root_only(d.place)==key&&d.invalidation==at: return true
+ false
+
+_move_site(cfg const *Scfg,op ScfgOp,key uint) ScfgSpan:
+ for o in cfg.ops:
+  if o.kind==SC_COPY&&o.origin_expr==op.origin_expr&&place_key(cfg,o.src)==key: return o.span
+ op.span
+
+// A callee can close and restore the same slot. Its close effect alone
+// does not prove that the slot is still empty when it returns.
+_confirmed(cfg const *Scfg,at ScfgSpan) bool:
+ for o in cfg.ops:
+  if o.kind==SC_CLOSE&&o.span==at: return true
+ false
+
+pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc mem:
+ if (st.closed.len==0&&st.partial_closed.len==0)||(op.kind==SC_DROP&&op.subkind!=0): return
+ moving=op.kind==SC_MOVE
+ src=if moving: place_key(cfg,op.src) else: NO
+ dst=place_key(cfg,op.place)
+ if moving&&src==dst: return
+ for key in [src,dst]:
+  root=key_root_only(key)
+  if !(key_root_kind(key) in SC_ROOT_LOCAL,SC_ROOT_PARAM): continue
+  if st.is_vacant(key): continue
+  if key==dst&&moving&&op.target==0&&op.subkind!=1: continue
+  at=ScfgSpan{}
+  found=false
+  for e in st.closed:
+   if e.place==key||key_field_tag(e.place)==0||key_root_only(e.place)!=root: continue
+   path=copy_dep_place(e.place,0,key)
+   if path==NO: continue
+   ty=_partial_ty(sm,cfg,op,key,key==src)
+   if !_drops_field(sm,ty,path)||!_confirmed(cfg,e.span): continue
+   at=e.span
+   found=true
+   break
+  // Managed slots already check indexed storage in the drop transfer.
+  if !found&&(moving||op.flags==0): found=scfg_storage.storage_closed_target(st,key,&at)
+  if !found||(!moving&&_reported(out,root,at)): continue
+  kind=if key==src: SC_DIAG_CLOSED else: SC_DIAG_DBL_CLOSE
+  origin=binding(cfg,root,op.span)
+  site=if key==src: _move_site(cfg,op,key) elif key==root: origin else: op.span
+  scfg_alias.emit_diag(out,kind as byte,cfg.fn_id,key,site,origin,at)

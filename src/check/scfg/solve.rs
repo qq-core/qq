@@ -148,7 +148,9 @@ impl State {
     fn clear_moved_closed(&mut self, key: u64) {
         // Equal saturated keys can name distinct siblings. Only a definite replacement reopens a place.
         if saturated_path(key) { return; }
-        swap_retain(&mut self.vacant, |k| *k != key);
+        // A field write starts the cleanup of an uninitialized local.
+        let owner = if root_kind(key) == SC_ROOT_LOCAL { root_only(key) } else { key };
+        swap_retain(&mut self.vacant, |k| *k != key && *k != owner);
         swap_retain(&mut self.moved, |e| e.key != key);
         swap_retain(&mut self.closed, |e| e.key != key);
     }

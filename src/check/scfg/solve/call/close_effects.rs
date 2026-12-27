@@ -116,7 +116,7 @@ fn declaration(cfg: &Scfg, owner: u64) -> Option<ScfgSpan> {
     cfg.ops.iter().find(|o| matches!(o.kind, SC_COPY | SC_MOVE | SC_BORROW) && place_key(cfg, o.dst) == owner).map(|o| o.span)
 }
 
-fn name<'a>(c: &'a Checked, cfg: &Scfg, owner: u64) -> Option<&'a str> {
+pub(in crate::check::scfg::solve) fn name<'a>(c: &'a Checked, cfg: &Scfg, owner: u64) -> Option<&'a str> {
     let drop = cfg.ops.iter().find(|o| o.kind == SC_DROP && o.subkind == 0 && root_key(cfg, o.place) == owner)?;
     match &c.program.arena.stmts.get(drop.aux as usize)?.0 {
         Stmt::DeclVar { name, .. } | Stmt::UseBind { name, .. } => Some(name),
