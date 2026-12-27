@@ -4,10 +4,10 @@ import mir_ir.*; import std/vec
 
 pkg struct Paths:
  via Vec<Edge>
- slots, rank Vec<uint>
+ slots Vec<uint>
  collapsed bool
 
-Paths.close() uses alloc { via.close(); slots.close(); rank.close() }
+Paths.close() uses alloc {via.close();slots.close()}
 
 _empty(m const *Mir,i uint,live const []bool) bool:
  b=m.blocks[i]
@@ -16,14 +16,11 @@ _empty(m const *Mir,i uint,live const []bool) bool:
   if live[id]: return false
  true
 
-// via[i] selects the incoming arguments needed at the final destination.
-// Never expand an incoming edge. This also bounds the total slot table by
-// the number of original parameters, including in fan-out graphs.
+// Compose slot maps backwards without expanding any incoming edge.
 pkg paths(m const *Mir,live const []bool) Paths uses alloc:
  if live.len==0: return Paths{}
- n=m.blocks.len
- p=Paths{via=vec.filled<Edge>(n,Edge{}) rank=vec.zeros<uint>(n)}
- i=n
+ i=m.blocks.len
+ p=Paths{via=vec.filled<Edge>(i,Edge{})}
  while i>0:
   i--; b=m.blocks[i]; first=p.slots.len
   target=i
@@ -37,12 +34,14 @@ pkg paths(m const *Mir,live const []bool) Paths uses alloc:
   if target==i:
    for j..b.params: if live[b.first+j]: p.slots.push(j)
   p.via[i]=Edge{=target first count=p.slots.len-first}
+ // Skipped blocks name a later survivor. A survivor's compacted rank
+ // never exceeds its original ID, so the two cases stay distinct.
  next=0
- for id,v in p.via:
-  if v.target==id { p.rank[id]=next; next++ }
+ for id..p.via.len:
+  if p.via[id].target==id {p.via[id].target=next;next++}
  p
 
-pkg Paths.skips(i uint) bool: via.len!=0 && via[i].target!=i
+pkg Paths.skips(i uint) bool: via.len!=0&&via[i].target>i
 
 pkg Paths.edge(src const *Mir,dst *Mir,e Edge,ids const []uint) Edge uses alloc:
  first=dst.args.len
@@ -53,7 +52,7 @@ pkg Paths.edge(src const *Mir,dst *Mir,e Edge,ids const []uint) Edge uses alloc:
  for j..v.count:
   pos=slots[v.first+j]
   dst.args.push(ids[src.args[e.first+pos]])
- Edge{target=rank[v.target] =first count=v.count}
+ Edge{=first count=v.count target=if v.target>e.target: via[v.target].target else: v.target}
 
 pkg Paths.finish(dst *Mir,t Exit) Exit uses alloc:
  if t.kind!=BRANCH || t.yes.target!=t.no.target || t.yes.count!=t.no.count: return t
