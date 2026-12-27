@@ -237,7 +237,15 @@ impl Checker<'_> {
             leading_exits &= res.div;
         }
         let res = res.finish(self, arena, arms.iter().map(|arm| arm.body.as_slice()));
-        if !ctx.report || self.diags.items[before..].iter().any(|d| d.level == crate::span::Level::Error) { return res; }
+        if !ctx.report { return res; }
+        let diags = &mut self.diags.items[before..];
+        if diags.iter().any(|d| d.level == Level::Error) {
+            let void_or_error = [self.types.void, self.types.error];
+            if !strict_void && (!req_c || void_or_error.contains(&res)
+                && ctx.inferred_ret.is_none_or(|ty| void_or_error.contains(&ty)))
+            { Self::hint_empty_match_arms(arena, arms, diags); }
+            return res;
+        }
         if let Ty::Enum(eid) = *self.types.get(st) {
             let en = &self.types.enums[eid.0 as usize];
             if en.non_exhaustive && en.module != ctx.module {
@@ -258,6 +266,20 @@ impl Checker<'_> {
             self.diags.error("E116", arena.get_expr(scrut).1, msg);
         }
         res
+    }
+
+    fn hint_empty_match_arms(arena: &Arena, arms: &[MatchArm], diags: &mut [crate::span::Diag]) {
+        for arm in arms {
+            let [stmt] = arm.body.as_slice() else { continue; };
+            let (Stmt::Expr(e), _) = arena.get_stmt(*stmt) else { continue; };
+            let (Expr::Ident(name), span) = arena.get_expr(*e) else { continue; };
+            if name != "_" { continue; }
+            for d in diags.iter_mut().filter(|d| {
+                d.code == "E108" && d.span == span && d.msg == "undefined identifier '_'"
+            }) {
+                d.msg.push_str(" (replace the whole arm body with '{}' on the header line)");
+            }
+        }
     }
 
     // Only a plain constant can stand in for a missing variant. A leading dot

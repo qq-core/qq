@@ -85,10 +85,14 @@ pkg check_guard_exit(fc *chk.FnCtx, st Stmt, tail_exp uint) uint uses alloc mem 
  ty
 
 pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uint uses alloc mem io:
- before = fc.sm.ctx.errs
+ ctx=fc.sm.ctx; before=ctx.errs
  st=cexpr.check_expr(fc,scrut,NO)
  if st != NO && st != T_ERR && fc.sm.is_ptr(st) && fc.sm.tys[fc.sm.tys[st].a].kind == K_ENUM: st = fc.sm.tys[st].a
  sv = is_expr || (tail_exp != NO && tail_exp != T_VOID); rc = sv || fc.in_inf_ret_tail
+ mark=ctx.diags.len
+ // Terminal output must wait until the arm result tells us whether the empty body is valid.
+ buffer=fc.report && !sv && !ctx.quiet
+ if buffer: ctx.quiet=true
  infer=rc&&optional_branch.can_infer(fc,tail_exp)
  res=optional_branch.start(fc.sm,T_VOID,0,0,infer)
  best=if tail_exp==NO&&infer&&a_n > 1: numeric.best_match_arm(fc,a_s,a_n) else: 0
@@ -121,10 +125,27 @@ pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uin
    res=optional_branch.include(fc,res,at,ar.b_s,ar.b_n,rc,sv,file,ar.line,ar.col)
   leading_exits=leading_exits&&res.arm.div
  result=optional_branch.finish_match(fc.sm,res,a_s,a_n)
- if fc.report && fc.sm.ctx.errs == before:
-  rt=if tail_exp==NO||(infer&&fc.sm.is_opt(result)): result else: tail_exp
-  check_coverage(fc,scrut,st,a_s,a_n,rt,rc)
+ if fc.report:
+  if ctx.errs==before:
+   rt=if tail_exp==NO||(infer&&fc.sm.is_opt(result)): result else: tail_exp
+   check_coverage(fc,scrut,st,a_s,a_n,rt,rc)
+  elif !sv && (!rc || (result in T_VOID,T_ERR) && (!fc.has_inf || fc.inf_ret in T_VOID,T_ERR)):
+   _hint_empty_match_arms(ctx,a_s,a_n,mark)
+ if buffer:
+  ctx.quiet=false
+  for i in mark..ctx.diags.len: diag_columns.print_error(ctx,i)
  result
+
+_hint_empty_match_arms(ctx *Ctx,s,n,mark uint):
+ for i..n:
+  arm=ctx.arms[s+i]; id=_single_expr(ctx,arm.b_s,arm.b_n)
+  if id==NO: continue
+  e=ctx.exprs[id]
+  if e.kind!=EK_IDENT || e.s!="_": continue
+  for j in mark..ctx.diags.len:
+   d=&ctx.diags[j]
+   if d.code=="E108" && d.file==e.file && d.line==e.line && d.col==e.col && d.msg=="undefined identifier '_'":
+    d.msg="undefined identifier '_' (replace the whole arm body with '{}' on the header line)"
 
 check_coverage(fc *chk.FnCtx, scrut, st, a_s, a_n, rt uint, required bool) uses alloc mem io:
  sm=fc.sm

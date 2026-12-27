@@ -91,12 +91,49 @@ f(v V) int:
     yield "empty", WILD, [("E016", 3, 4)]
     yield "literal", WILD.replace("  .Other: return", "   0"), [("E016", 4, 4), ("E010", 4, 5)]
     yield "nonempty", WILD.replace("  .Other: return", "   report((1+2),3)"), [("E016", 3, 4)]
+    bare = "main():\n match 1:\n  0: _\n  _: _\n"
+    yield "bare_underscore", bare, [("E108", 3, 6), ("E108", 4, 6)]
+    yield "empty_braces", bare.replace(": _", ": {}"), []
+    for name, arm, repaired in (("braced", "0 { _ }", "0 {}"), ("arrow", "0 => { _ }", "0 => {}")):
+        match = f"main(): match 1 {{ {arm}, _ {{}} }}\n"
+        yield f"{name}_underscore", match, [("E108", 1, match.index("_") + 1)]
+        yield f"{name}_empty", match.replace(arm, repaired), []
+    indented = "main():\n match 1:\n  0:\n   _\n  _: {}\n"
+    yield "indented_underscore", indented, [("E108", 4, 4)]
+    yield "indented_empty", indented.replace("0:\n   _", "0: {}"), []
+    yield "bound_underscore", "const _ uint = 9\n" + bare, []
+    yield "value_underscore", "calc(v uint) uint:\n match v:\n  0: _\n  _: 1\n", [("E108", 3, 6)]
+    yield "nested_underscore", bare.replace("0: _", "0: _ + 3").replace("_: _", "_: {}"), [("E108", 3, 6)]
+    yield "nested_match_underscore", """main():
+ match 1:
+  0:
+   match 2:
+    0: _
+    _: _
+  _: _
+""", [("E108", 5, 8), ("E108", 6, 8), ("E108", 7, 6)]
+    inferred = bare.replace("main():", "main():\n if false: return 7")
+    yield "inferred_underscore", inferred, [("E108", 4, 6), ("E108", 5, 6)]
+    yield "peer_underscore", bare.replace("_: _", "_: 7"), [("E108", 3, 6)]
     check = "\nmain() uses panic: assert(value(0)==1 && value(7)==2)\n"
     yield "else_indent", "value(x uint) uint:\n match x:\n  0: return 1\n  else: return 2" + check, [("E011", 4, 3)]
     yield "else_inline", "value(x uint) uint: match x { 0: 1, else: 2 }" + check, [("E011", 1, 37)]
     yield "else_arrow", "value(x uint) uint: match x { 0 => 1, else => 2 }" + check, [("E011", 1, 39)]
     yield "else_block", "value(x uint) uint: match x { 0 { 1 }, else { 2 } }" + check, [("E011", 1, 40)]
     yield "or_keyword", "value(x uint) uint: match x { 0 | else: 1, _: 2 }\n", [("E011", 1, 35)]
+
+
+EMPTY_ARM_HINTS = {"bare_underscore", "braced_underscore", "arrow_underscore", "indented_underscore",
+                   "nested_match_underscore"}
+
+
+def check_empty_arm_output(exe, source, sites, message, env):
+    expected = [f"{source.name}:{line}:{col}: error[{code}]: {message}" for code, line, col in sites]
+    for cmd in (["check"], ["check", "--safety-cfg-cutover"], ["build"]):
+        result = subprocess.run([exe, *cmd, source.name], cwd=source.parent,
+                                env=env, capture_output=True, text=True, timeout=20)
+        lines = [line for line in (result.stderr + result.stdout).splitlines() if ": error[E108]: " in line]
+        assert result.returncode == 1 and lines == expected, (exe, cmd, result)
 
 
 def main():
@@ -126,6 +163,12 @@ def main():
                 sites = [(d["code"], d["line"], d["col"]) for d in rows]
                 fixes = [(e["p"], e["s"]) for e in report.get("edits", [])]
                 assert (sites, fixes) == (expected, edits), (exe, name, sites, fixes)
+                if name.endswith("_underscore") and rows:
+                    message = "undefined identifier '_'"
+                    if name in EMPTY_ARM_HINTS:
+                        message += " (replace the whole arm body with '{}' on the header line)"
+                    assert all(row["msg"] == message for row in rows), (exe, name, rows)
+                    check_empty_arm_output(exe, source, sites, message, env)
                 if wildcard_edit:
                     row, = rows
                     assert row["msg"] == "use '_' for the catch-all match arm", (exe, name, row)
