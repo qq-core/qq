@@ -1,14 +1,14 @@
 /// Strict `qq.lock` and sparse registry index parsers, plus deterministic `qq.lock` serializer.
 
-import pkg_manifest.*; import pool.*
+import pkg_manifest.*;import pool.*
 struct LockedPkg:
  name str
  ver str
- source, commit str
+ source,commit str
  // hash_dir includes regular bundled C sources and headers under non-ignored paths.
  sha str
  effects str
- deps, index_deps Vec<str>
+ deps,index_deps Vec<str>
  index_known bool
 
 LockedPkg.close() uses alloc:
@@ -24,61 +24,61 @@ struct IdxVer:
 IdxVer.close() uses alloc: deps.close()
 
 _semver_digits(s str) bool:
- if s.len == 0 || s[0] == '.' || s[s.len - 1] == '.': return false
- i = 0
+ if s.len==0||s[0]=='.'||s[s.len - 1]=='.': return false
+ i=0
  while i < s.len:
-  start = i
-  while i < s.len && s[i] != '.':
-   if !('0' <= s[i] <= '9'): return false
+  start=i
+  while i < s.len&&s[i]!='.':
+   if !('0' <=s[i] <='9'): return false
    i++
-  if i - start > 1 && s[start] == '0': return false
+  if i - start > 1&&s[start]=='0': return false
   if i < s.len: i++
  true
 
-_semver_ident(s str, no_zero bool) bool:
- if s.len == 0: return false
- digits = true
+_semver_ident(s str,no_zero bool) bool:
+ if s.len==0: return false
+ digits=true
  for b in s:
-  if '0' <= b <= '9': continue
-  digits = false
-  if !('a' <= b <= 'z' || 'A' <= b <= 'Z' || b == '-'): return false
- !(no_zero && digits && s.len > 1 && s[0] == '0')
+  if '0' <=b <='9': continue
+  digits=false
+  if !('a' <=b <='z'||'A' <=b <='Z'||b=='-'): return false
+ !(no_zero&&digits&&s.len > 1&&s[0]=='0')
 
-_semver_ids(s str, no_zero bool) bool:
- if s.len == 0 || s[0] == '.' || s[s.len - 1] == '.': return false
- i = 0
+_semver_ids(s str,no_zero bool) bool:
+ if s.len==0||s[0]=='.'||s[s.len - 1]=='.': return false
+ i=0
  while i < s.len:
-  start = i
-  while i < s.len && s[i] != '.': i++
-  if !_semver_ident(s[start..i], no_zero): return false
+  start=i
+  while i < s.len&&s[i]!='.': i++
+  if !_semver_ident(s[start..i],no_zero): return false
   if i < s.len: i++
  true
 
 pkg valid_semver(s str) bool:
- if s.len > 0 && s[0] == 'v': s = s[1..]
- if i = str.index_of_byte(s, '+'):
-  if !_semver_ids(s[i + 1..], false): return false
-  s = s[..i]
- if i = str.index_of_byte(s, '-'):
-  if !_semver_ids(s[i + 1..], true): return false
-  s = s[..i]
- if s.len == 0 || s[0] == '.' || s[s.len - 1] == '.': return false
- count = 0; i = 0
+ if s.len > 0&&s[0]=='v': s=s[1..]
+ if i=str.index_of_byte(s,'+'):
+  if !_semver_ids(s[i+1..],false): return false
+  s=s[..i]
+ if i=str.index_of_byte(s,'-'):
+  if !_semver_ids(s[i+1..],true): return false
+  s=s[..i]
+ if s.len==0||s[0]=='.'||s[s.len - 1]=='.': return false
+ count=0;i=0
  while i < s.len:
-  start = i
-  while i < s.len && s[i] != '.': i++
+  start=i
+  while i < s.len&&s[i]!='.': i++
   if !_semver_digits(s[start..i]): return false
   count++
   if i < s.len: i++
- count == 3
+ count==3
 
 // Build metadata does not affect SemVer precedence.
 _index_version_key(s str) str:
- if i = str.index_of_byte(s, '+'): s = s[..i]
- if s.len > 0 && s[0] == 'v': s = s[1..]
+ if i=str.index_of_byte(s,'+'): s=s[..i]
+ if s.len > 0&&s[0]=='v': s=s[1..]
  s
 
-sort_locked(v *Vec<LockedPkg>): v.sort_by(|a, b| str.cmp(a.name, b.name))
+sort_locked(v *Vec<LockedPkg>): v.sort_by(|a,b|str.cmp(a.name,b.name))
 
 _empty_pkg() LockedPkg: LockedPkg{deps=vec.new<str>() index_deps=vec.new<str>()}
 _empty_idx() IdxVer: IdxVer{deps=vec.new<str>()}
@@ -97,120 +97,120 @@ _registry_version(cur *LockedPkg) bool:
 
 _check_requirement(sp *Pool,pins const *Vec<LockedPkg>,name,req str,err *str) bool uses alloc:
  child=find_pkg(pins,name)
- if child==ast.NO { *err=join2(sp,"lock_missing_dep:",name); return false }
+ if child==ast.NO { *err=join2(sp,"lock_missing_dep:",name);return false}
  pin=&pins[child]
- if !str.starts_with(pin.source,"registry:") || !pkg_semver.satisfies(pin.ver,req):
-  *err=join2(sp,"lock_mvs_conflict:",name); return false
+ if !str.starts_with(pin.source,"registry:")||!pkg_semver.satisfies(pin.ver,req):
+  *err=join2(sp,"lock_mvs_conflict:",name);return false
  true
 
 // Validate after sorting the complete lock so forward references are equivalent.
-_check_index(sp *Pool, pins const *Vec<LockedPkg>, err *str) bool uses alloc:
+_check_index(sp *Pool,pins const *Vec<LockedPkg>,err *str) bool uses alloc:
  names=map.str_new()
  for i..pins.len:
   parent=&pins[i]
   if !parent.index_known: continue
-  if !str.starts_with(parent.source,"registry:") || parent.deps.len==0:
-   *err="lock_bad_index_deps"; return false
+  if !str.starts_with(parent.source,"registry:")||parent.deps.len==0:
+   *err="lock_bad_index_deps";return false
   names.clear()
   for name in parent.deps: names.set(name,1)
   for edge in parent.index_deps:
-   at=str.index_of_byte(edge,'@') else { *err="lock_bad_index_deps"; return false }
-   name=edge[..at]; req=edge[at+1..]
-   if !names.has(name) || !pkg_semver.valid_range(req) { *err="lock_bad_index_deps"; return false }
+   at=str.index_of_byte(edge,'@') else { *err="lock_bad_index_deps";return false}
+   name=edge[..at];req=edge[at+1..]
+   if !names.has(name)||!pkg_semver.valid_range(req) { *err="lock_bad_index_deps";return false}
    if !_check_requirement(sp,pins,name,req,err): return false
  true
 
-_check_pkg(sp *Pool, cur *LockedPkg, err *str) bool uses io alloc mem:
- if !is_valid_pkg_name(cur.name) { *err = join2(sp, "lock_bad_pkg:", cur.name); return false }
- if cur.source.len == 0 { *err = join2(sp, "lock_no_src:", cur.name); return false }
- if str.starts_with(cur.source,"path:") && pkg_paths.drive_relative(cur.source[5..]):
-  *err=join2(sp,"lock_bad_path:",cur.name); return false
- if cur.commit.len>0 && (!str.starts_with(cur.source,"git:") || !pkg_cache.is_git_oid(cur.commit)):
-  *err=join2(sp,"lock_bad_commit:",cur.name); return false
+_check_pkg(sp *Pool,cur *LockedPkg,err *str) bool uses io alloc mem:
+ if !is_valid_pkg_name(cur.name) { *err=join2(sp,"lock_bad_pkg:",cur.name);return false}
+ if cur.source.len==0 { *err=join2(sp,"lock_no_src:",cur.name);return false}
+ if str.starts_with(cur.source,"path:")&&pkg_paths.drive_relative(cur.source[5..]):
+  *err=join2(sp,"lock_bad_path:",cur.name);return false
+ if cur.commit.len>0&&(!str.starts_with(cur.source,"git:")||!pkg_cache.is_git_oid(cur.commit)):
+  *err=join2(sp,"lock_bad_commit:",cur.name);return false
  if cur.commit.len>0:
   if h=str.last_index_of_byte(cur.source,'#'):
    rev=cur.source[h+1..]
-   if pkg_cache.is_git_oid(rev) && rev!=cur.commit:
-    *err=join2(sp,"lock_commit_mismatch:",cur.name); return false
- if !pkg_cache.is_valid_sha256(cur.sha) { *err = join2(sp, "lock_bad_sha:", cur.name); return false }
+   if pkg_cache.is_git_oid(rev)&&rev!=cur.commit:
+    *err=join2(sp,"lock_commit_mismatch:",cur.name);return false
+ if !pkg_cache.is_valid_sha256(cur.sha) { *err=join2(sp,"lock_bad_sha:",cur.name);return false}
  for d in cur.deps:
-  if !is_valid_pkg_name(d) { *err = "lock_bad_dep"; return false }
- sort_strs(&cur.deps); dedup_strs(&cur.deps)
- sort_strs(&cur.index_deps); dedup_strs(&cur.index_deps)
- if str.starts_with(cur.source,"registry:") && !_registry_version(cur):
-  *err=join2(sp,"lock_version_mismatch:",cur.name); return false
- if cur.ver.len == 0: cur.ver = "0.0.0"
- if cur.effects.len == 0: cur.effects = "pure"
+  if !is_valid_pkg_name(d) { *err="lock_bad_dep";return false}
+ sort_strs(&cur.deps);dedup_strs(&cur.deps)
+ sort_strs(&cur.index_deps);dedup_strs(&cur.index_deps)
+ if str.starts_with(cur.source,"registry:")&&!_registry_version(cur):
+  *err=join2(sp,"lock_version_mismatch:",cur.name);return false
+ if cur.ver.len==0: cur.ver="0.0.0"
+ if cur.effects.len==0: cur.effects="pure"
  true
 
-_check_idx(cur const *IdxVer, err *str) bool:
- if cur.num.len == 0 || cur.source.len == 0 { *err = "idx_missing_field"; return false }
- if !valid_semver(cur.num) { *err = "idx_bad_version"; return false }
+_check_idx(cur const *IdxVer,err *str) bool:
+ if cur.num.len==0||cur.source.len==0 { *err="idx_missing_field";return false}
+ if !valid_semver(cur.num) { *err="idx_bad_version";return false}
  true
 
-struct _ArrIter: text, hdr str, strict, active bool, i uint, keys map.StrMap
+struct _ArrIter: text,hdr str,strict,active bool,i uint,keys map.StrMap
 
 // Steps a TOML `[[hdr]]` stream: 0=EOF, 1=flush active section, 2=kv in (*k,*v), 3=err.
-_ArrIter.step(sp *Pool, k *str, v *str, err *str, dup_key str = "") uint uses alloc mem:
+_ArrIter.step(sp *Pool,k *str,v *str,err *str,dup_key str="") uint uses alloc mem:
  while true:
-  ln = next_toml_line(text, &i)
-  if ln.len == 0:
-   if active { active = false; return 1 }
+  ln=next_toml_line(text,&i)
+  if ln.len==0:
+   if active {active=false;return 1}
    return 0
-  if ln[0] == '[' && ln[ln.len - 1] == ']':
-   was = active; active = arr_hdr_name(ln) == hdr; keys.clear()
+  if ln[0]=='['&&ln[ln.len - 1]==']':
+   was=active;active=arr_hdr_name(ln)==hdr;keys.clear()
    if was: return 1
    continue
   if !active: continue
-  if eq = find_eq(ln):
-   ko = true; key = unquote_checked(sp, ln[..eq], &ko)
-   if !ko { *err = "bad_escape"; return 3 }
-   if keys.has(key) { *err = if dup_key.len > 0: dup_key else: join2(sp, "lock_dup_key:", key); return 3 }
-   keys.set(key, 1); *k = key; *v = ln[eq + 1..]
+  if eq=find_eq(ln):
+   ko=true;key=unquote_checked(sp,ln[..eq],&ko)
+   if !ko { *err="bad_escape";return 3}
+   if keys.has(key) { *err=if dup_key.len > 0: dup_key else: join2(sp,"lock_dup_key:",key);return 3}
+   keys.set(key,1);*k=key;*v=ln[eq+1..]
    return 2
-  elif strict { *err = "lock_bad_line"; return 3 }
+  elif strict { *err="lock_bad_line";return 3}
  0
 
-read_lockfile(sp *Pool, root str, out *Vec<LockedPkg>, has_lock *bool, err *str, raw ?*str=none) bool uses io alloc mem:
- p = pkg_cache.join_raw(sp, root, "qq.lock")
- if fs.path_kind(p) == fs.PK_MISSING { *has_lock = false; return true }
- *has_lock = true
- text = read_text(sp, p, err)
+read_lockfile(sp *Pool,root str,out *Vec<LockedPkg>,has_lock *bool,err *str,raw ?*str=none) bool uses io alloc mem:
+ p=pkg_cache.join_raw(sp,root,"qq.lock")
+ if fs.path_kind(p)==fs.PK_MISSING { *has_lock=false;return true}
+ *has_lock=true
+ text=read_text(sp,p,err)
  if (*err).len > 0: return false
  if dest=raw: *dest=text
- seen = map.str_new()
- it = _ArrIter{=text hdr="pkg" strict=true keys=map.str_new()}
- cur = _empty_pkg(); k = ""; v = ""; edges = 0; index_edges = 0
+ seen=map.str_new()
+ it=_ArrIter{=text hdr="pkg" strict=true keys=map.str_new()}
+ cur=_empty_pkg();k="";v="";edges=0;index_edges=0
  while true:
-  st = it.step(sp, &k, &v, err)
-  if st == 0 { sort_locked(out); return _check_index(sp,out,err) }
-  if st == 3: break
-  if st == 1:
-   if !_check_pkg(sp, &cur, err): break
-   nm = cur.name
-   if seen.has(nm) { *err = join2(sp, "lock_dup_pkg:", nm); break }
-   seen.set(nm, 1)
-   if out.len >= MAX_RESOLVE_PACKAGES { *err = "resolve_limit_packages"; break }
-   if cur.deps.len > MAX_RESOLVE_EDGES - edges { *err = "resolve_limit_edges"; break }
-   edges += cur.deps.len
+  st=it.step(sp,&k,&v,err)
+  if st==0 {sort_locked(out);return _check_index(sp,out,err)}
+  if st==3: break
+  if st==1:
+   if !_check_pkg(sp,&cur,err): break
+   nm=cur.name
+   if seen.has(nm) { *err=join2(sp,"lock_dup_pkg:",nm);break}
+   seen.set(nm,1)
+   if out.len>=MAX_RESOLVE_PACKAGES { *err="resolve_limit_packages";break}
+   if cur.deps.len > MAX_RESOLVE_EDGES - edges { *err="resolve_limit_edges";break}
+   edges+=cur.deps.len
    out.push(cur)
-   cur = _empty_pkg()
+   cur=_empty_pkg()
    continue
-  vo = true
-  if k == "name": cur.name = unquote_checked(sp, v, &vo)
-  elif k == "version": cur.ver = unquote_checked(sp, v, &vo)
-  elif k == "source": cur.source = unquote_checked(sp, v, &vo)
-  elif k == "commit": cur.commit = unquote_checked(sp, v, &vo)
-  elif k == "sha256": cur.sha = unquote_checked(sp, v, &vo)
-  elif k == "effects": cur.effects = unquote_checked(sp, v, &vo)
-  elif k == "deps":
-   if !parse_str_arr(sp, v, &cur.deps) { *err = "lock_bad_deps"; break }
+  vo=true
+  if k=="name": cur.name=unquote_checked(sp,v,&vo)
+  elif k=="version": cur.ver=unquote_checked(sp,v,&vo)
+  elif k=="source": cur.source=unquote_checked(sp,v,&vo)
+  elif k=="commit": cur.commit=unquote_checked(sp,v,&vo)
+  elif k=="sha256": cur.sha=unquote_checked(sp,v,&vo)
+  elif k=="effects": cur.effects=unquote_checked(sp,v,&vo)
+  elif k=="deps":
+   if !parse_str_arr(sp,v,&cur.deps) { *err="lock_bad_deps";break}
   elif k=="index_deps":
-   if !parse_str_arr(sp,v,&cur.index_deps) { *err="lock_bad_index_deps"; break }
-   if cur.index_deps.len>MAX_RESOLVE_EDGES-index_edges { *err="resolve_limit_edges"; break }
+   if !parse_str_arr(sp,v,&cur.index_deps) { *err="lock_bad_index_deps";break}
+   if cur.index_deps.len>MAX_RESOLVE_EDGES-index_edges { *err="resolve_limit_edges";break}
    index_edges+=cur.index_deps.len
    cur.index_known=true
-  if !vo { *err = "bad_escape"; break }
+  if !vo { *err="bad_escape";break}
  false
 
 lockfile_edit(sp *Pool,root str,pkgs *Vec<LockedPkg>,before str,present bool) pkg_publish.Edit uses alloc mem:
@@ -219,96 +219,95 @@ lockfile_edit(sp *Pool,root str,pkgs *Vec<LockedPkg>,before str,present bool) pk
  pkg_publish.Edit{path before after=render_lockfile(sp,pkgs) present=present}
 
 write_lockfile(sp *Pool,root str,pkgs *Vec<LockedPkg>,before str,has_lock,snapshot_ready bool,
-               err *str) bool uses io alloc mem state:
- path=pkg_cache.join_raw(sp,root,"qq.lock")
- if pkgs.len>0: return pkg_cache.write_atomic(sp,path,render_lockfile(sp,pkgs),err)
- present=has_lock; prior=before
+ err *str) bool uses io alloc mem state:
+ edit=lockfile_edit(sp,root,pkgs,before,has_lock)
+ if !edit.remove: return pkg_cache.write_atomic(sp,edit.path,edit.after,err)
  if !snapshot_ready:
-  present=fs.path_kind(path)!=fs.PK_MISSING
-  if present:
-   prior=read_text(sp,path,err)
+  edit.present=fs.path_kind(edit.path)!=fs.PK_MISSING
+  if edit.present:
+   edit.before=read_text(sp,edit.path,err)
    if (*err).len>0: return false
- if !present: return true
- edits=[lockfile_edit(sp,root,pkgs,prior,present)]
+ if !edit.present: return true
+ edits=[edit]
  pkg_publish.write(sp,edits[..],err)
 
-render_lockfile(sp *Pool, pkgs *Vec<LockedPkg>) str uses alloc mem:
+render_lockfile(sp *Pool,pkgs *Vec<LockedPkg>) str uses alloc mem:
  sort_locked(pkgs)
- sb = str.buf_new()
+ sb=str.buf_new()
  sb.push("# This file is automatically generated by qq.\n")
  sb.push("# It is not intended for manual editing.\nversion = 1\n")
  for i..pkgs.len:
-  p = &pkgs[i]
-  sb.push("\n[[pkg]]\nname = "); json.push_str(&sb, p.name)
-  sb.push("\nversion = "); json.push_str(&sb, p.ver)
-  sb.push("\nsource = "); json.push_str(&sb, p.source)
-  if p.commit.len>0 { sb.push("\ncommit = "); json.push_str(&sb,p.commit) }
-  sb.push("\nsha256 = "); json.push_str(&sb, p.sha)
-  sb.push("\neffects = "); json.push_str(&sb, p.effects)
-  sb.push("\ndeps = "); _lock_edges(&sb,&p.deps)
-  if p.index_known && p.deps.len>0 && str.starts_with(p.source,"registry:"):
-   sb.push("index_deps = "); _lock_edges(&sb,&p.index_deps)
- take_toml(sp, &sb)
+  p=&pkgs[i]
+  sb.push("\n[[pkg]]\nname = ");json.push_str(&sb,p.name)
+  sb.push("\nversion = ");json.push_str(&sb,p.ver)
+  sb.push("\nsource = ");json.push_str(&sb,p.source)
+  if p.commit.len>0 {sb.push("\ncommit = ");json.push_str(&sb,p.commit)}
+  sb.push("\nsha256 = ");json.push_str(&sb,p.sha)
+  sb.push("\neffects = ");json.push_str(&sb,p.effects)
+  sb.push("\ndeps = ");_lock_edges(&sb,&p.deps)
+  if p.index_known&&p.deps.len>0&&str.starts_with(p.source,"registry:"):
+   sb.push("index_deps = ");_lock_edges(&sb,&p.index_deps)
+ take_toml(sp,&sb)
 
-_lock_edges(sb *Buf, edges *Vec<str>):
- sort_strs(edges); dedup_strs(edges)
+_lock_edges(sb *Buf,edges *Vec<str>):
+ sort_strs(edges);dedup_strs(edges)
  _strings(sb,edges,", ")
  sb.push_byte(10)
 
-parse_index(sp *Pool, text str, out *Vec<IdxVer>, err *str) bool uses alloc mem:
- seen = map.str_new()
- it = _ArrIter{=text hdr="version" keys=map.str_new()}
- cur = _empty_idx(); k = ""; v = ""
+parse_index(sp *Pool,text str,out *Vec<IdxVer>,err *str) bool uses alloc mem:
+ seen=map.str_new()
+ it=_ArrIter{=text hdr="version" keys=map.str_new()}
+ cur=_empty_idx();k="";v=""
  while true:
-  st = it.step(sp, &k, &v, err, "idx_dup_key")
-  if st == 0: return true
-  if st == 3: break
-  if st == 1:
-   if !_check_idx(&cur, err): break
-   num = cur.num
-   key = _index_version_key(num)
-   if seen.has(key) { *err = join2(sp, "idx_dup_ver:", num); break }
-   seen.set(key, 1)
+  st=it.step(sp,&k,&v,err,"idx_dup_key")
+  if st==0: return true
+  if st==3: break
+  if st==1:
+   if !_check_idx(&cur,err): break
+   num=cur.num
+   key=_index_version_key(num)
+   if seen.has(key) { *err=join2(sp,"idx_dup_ver:",num);break}
+   seen.set(key,1)
    out.push(cur)
-   cur = _empty_idx()
+   cur=_empty_idx()
    continue
-  vo = true
-  if k == "num": cur.num = unquote_checked(sp, v, &vo)
-  elif k == "source": cur.source = unquote_checked(sp, v, &vo)
-  elif k == "sha256":
-   s = unquote_checked(sp, v, &vo)
-   if vo && s.len > 0 && !pkg_cache.is_valid_sha256(s) { *err = "idx_bad_sha"; break }
-   cur.sha = s
-  elif k == "deps":
-   if !parse_str_arr(sp, v, &cur.deps) { *err = "idx_bad_deps"; break }
-  if !vo { *err = "bad_escape"; break }
+  vo=true
+  if k=="num": cur.num=unquote_checked(sp,v,&vo)
+  elif k=="source": cur.source=unquote_checked(sp,v,&vo)
+  elif k=="sha256":
+   s=unquote_checked(sp,v,&vo)
+   if vo&&s.len > 0&&!pkg_cache.is_valid_sha256(s) { *err="idx_bad_sha";break}
+   cur.sha=s
+  elif k=="deps":
+   if !parse_str_arr(sp,v,&cur.deps) { *err="idx_bad_deps";break}
+  if !vo { *err="bad_escape";break}
  false
 
 // Both parsed manifests and lockfiles are sorted by name.
-find_pkg<T>(rows const *Vec<T>, name str) uint:
- lo=0; hi=rows.len
+find_pkg<T>(rows const *Vec<T>,name str) uint:
+ lo=0;hi=rows.len
  while lo<hi:
   mid=lo+(hi-lo)/2
   order=str.cmp(rows[mid].name,name)
   if order<0: lo=mid+1 elif order>0: hi=mid else: return mid
  ast.NO
 
-push_pkg_json(sb *Buf, p const *LockedPkg, full bool=false, sigs ?const *Vec<str>=none, cached bool=true) uses alloc:
- sb.push("{\"name\":"); json.push_str(sb, p.name)
- sb.push(",\"ver\":"); json.push_str(sb, p.ver)
- sb.push(",\"sha\":"); json.push_str(sb, p.sha[..12])
+push_pkg_json(sb *Buf,p const *LockedPkg,full bool=false,sigs ?const *Vec<str>=none,cached bool=true) uses alloc:
+ sb.push("{\"name\":");json.push_str(sb,p.name)
+ sb.push(",\"ver\":");json.push_str(sb,p.ver)
+ sb.push(",\"sha\":");json.push_str(sb,p.sha[..12])
  if full:
-  sb.push(",\"sha256\":"); json.push_str(sb, p.sha)
-  if p.commit.len>0 { sb.push(",\"commit\":"); json.push_str(sb, p.commit) }
- sb.push(",\"uses\":"); json.push_str(sb, p.effects)
+  sb.push(",\"sha256\":");json.push_str(sb,p.sha)
+  if p.commit.len>0 {sb.push(",\"commit\":");json.push_str(sb,p.commit)}
+ sb.push(",\"uses\":");json.push_str(sb,p.effects)
  if !cached: sb.push(",\"cached\":false")
  if p.deps.len>0:
-  sb.push(",\"deps\":"); _strings(sb,&p.deps)
+  sb.push(",\"deps\":");_strings(sb,&p.deps)
  if names=sigs:
-  if names.len>0 { sb.push(",\"sigs\":"); _strings(sb,names) }
+  if names.len>0 {sb.push(",\"sigs\":");_strings(sb,names)}
  sb.push_byte('}')
 
-_strings(sb *Buf, names const *Vec<str>, sep str=","):
+_strings(sb *Buf,names const *Vec<str>,sep str=","):
  sb.push_byte('[')
  for i..names.len:
   if i>0: sb.push(sep)
