@@ -177,7 +177,7 @@ fmt_te_ex(ctx const *Ctx, tid uint, sep, no_str str, sb *Buf,view ?*doc_sigs_err
   for i..te.b { if i > 0: sb.push(sep); fmt_te_ex(ctx, ctx.ids[te.a + i], sep, no_str, sb,view) }
   sb.push_byte(')')
   if te.c!=NO:
-   group=_ast_callable_ret(ctx,te.c)
+   group=_ast_callable_ret(ctx,te.c,te.error_contract!=0||(k==TE_CLOSURE&&te.s.len>0))
    sb.push_byte(' ')
    if group: sb.push_byte('(')
    fmt_te_ex(ctx,te.c,sep,no_str,sb,view)
@@ -186,10 +186,11 @@ fmt_te_ex(ctx const *Ctx, tid uint, sep, no_str str, sb *Buf,view ?*doc_sigs_err
   if k == TE_CLOSURE && te.s.len > 0 { sb.push(" uses "); sb.push(te.s) }
  elif k == TE_TUPLE { sb.push_byte('('); for i..te.b { if i > 0: sb.push(sep); fmt_te_ex(ctx, ctx.ids[te.a + i], sep, no_str, sb,view) }; sb.push_byte(')') }
 
-_ast_callable_ret(ctx const *Ctx,id uint) bool:
+_ast_callable_ret(ctx const *Ctx,id uint,outer_suffix bool) bool:
  cur=id
  while ctx.tys[cur].kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: cur=ctx.tys[cur].a
- ctx.tys[cur].error_contract!=0
+ t=ctx.tys[cur]
+ t.error_contract!=0||(outer_suffix&&(t.kind in TE_FNPTR,TE_CLOSURE))
 
 _fmt_callable_errors(ctx const *Ctx,source word,sep,no_str str,sb *Buf,view ?*doc_sigs_errors.Cursor) uses alloc:
  ec=ctx.callable_errors[(source as uint)-1]

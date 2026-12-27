@@ -322,13 +322,16 @@ fn fmt_ast_variant(arena: &Arena, v: &EnumVariant) -> String {
     format!("{}({})", v.name, fs)
 }
 
-fn fmt_callable_result(arena: &Arena, te: &TypeExpr) -> String {
+fn fmt_callable_result(arena: &Arena, te: &TypeExpr, outer_suffix: bool) -> String {
     let label = fmt_type_expr(arena, te);
     let mut inner = te;
     while let TypeExpr::Ptr { inner: t, .. } | TypeExpr::Slice { inner: t, .. } | TypeExpr::Array { inner: t, .. } | TypeExpr::Opt(t) = inner {
         inner = t;
     }
-    if matches!(inner, TypeExpr::Closure { fallible: true, .. } | TypeExpr::FnPtr { fallible: true, .. } | TypeExpr::Closure { err_set: Some(_), .. }) {
+    if matches!(inner, TypeExpr::Closure { fallible: true, .. } | TypeExpr::FnPtr { fallible: true, .. }
+        | TypeExpr::Closure { err_set: Some(_), .. } | TypeExpr::FnPtr { err_set: Some(_), .. })
+        || outer_suffix && matches!(inner, TypeExpr::Closure { .. } | TypeExpr::FnPtr { .. })
+    {
         format!("({label})")
     } else { label }
 }
@@ -369,7 +372,11 @@ pub(super) fn fmt_type_expr(arena: &Arena, te: &TypeExpr) -> String {
                 TypeExpr::Closure { owned: true, .. } => "OwnedFn",
                 _ => "Fn",
             };
-            let mut s = ret.as_ref().map_or_else(|| format!("{kind}({ps})"), |r| format!("{kind}({ps}) {}", fmt_callable_result(arena, r)));
+            let outer_suffix = *fallible
+                || err_set.is_some()
+                || matches!(te, TypeExpr::Closure { effects, .. } if !effects.is_empty());
+            let mut s = ret.as_ref().map_or_else(|| format!("{kind}({ps})"),
+                |r| format!("{kind}({ps}) {}", fmt_callable_result(arena, r, outer_suffix)));
             if *fallible || err_set.is_some() {
                 s.push('!');
                 if let Some(es) = err_set {
