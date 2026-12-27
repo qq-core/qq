@@ -3,10 +3,15 @@ import std/str
 import std/vec
 
 test "TOML preserves types when decoded text matches a bare value":
- d=toml.parse("priority = 10\r\nlabel = \"\\u00310\"\r\nstop=true\r\ntext='true'")?
+ d=toml.parse("priority = 10\r\nlabel = \"\\u00310\"\r\nstop=true\r\ntext='true'\r\n[policy]\r\nallow=false\r\nlabel=\"false\"")?
  i=d.find("","priority") else trap()
  assert(d.val(i)==d.val(1)&&d.val_kind(i)==.int_&&d.val_kind(1)==.str_)
  assert(d.val(2)==d.val(3)&&d.val_kind(2)==.bool_&&d.val_kind(3)==.str_)
+ assert(d.as_bool(2)==true&&d.as_bool(3)==none)
+ allow=d.find("policy","allow") else trap()
+ value=d.as_bool(allow) else trap()
+ assert(!value&&d.val(allow)==d.val(allow+1))
+ for j in [i, allow-1, allow+1, d.len(), 0xffff_ffff_ffff_ffff]: assert(d.as_bool(j)==none)
  assert(d.line(i)==1&&d.val_col(i)==12&&d.find("","missing")==none)
 
 test "TOML indexed lookup keeps source columns and the first matching array table":

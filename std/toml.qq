@@ -44,6 +44,11 @@ Doc.as_int(i uint) ?int:
  if i>=items.len||items[i].val_kind!=.int_: return none
  scalar.integer<int>(val(i))
 
+/// Returns a boolean, or `none` for a different kind or missing item.
+Doc.as_bool(i uint) ?bool:
+ if i>=items.len||items[i].val_kind!=.bool_: return none
+ val(i)=="true"
+
 /// Parses a complete signed TOML integer token in decimal, hexadecimal, octal or binary.
 /// Signs are decimal only. Fails `badtoml` on invalid syntax or signed 64-bit overflow.
 parse_i64(raw str) int!badtoml: scalar.raw_integer<int>(raw) else fail badtoml
