@@ -91,12 +91,7 @@ pkg cap_for(need,sh uint) uint:
 
 pkg memeq(a const *byte,b const *byte,n uint) bool uses mem:
  if a==b||n==0: return true
- if n>=8:
-  if u64_le(a,0)!=u64_le(b,0)||u64_le(a,n-8)!=u64_le(b,n-8): return false
-  i=8; while n-i>8 { if u64_le(a,i)!=u64_le(b,i): return false; i+=8 }
-  return true
- if n>=4: return u32_le(a,0)==u32_le(b,0)&&u32_le(a,n-4)==u32_le(b,n-4)
- a[0]==b[0]&&a[n>>1]==b[n>>1]&&a[n-1]==b[n-1]
+ a[..n]==b[..n]
 
 // Group tg has a tombstone and no empty slots. Callers first check later groups for the key.
 pkg reuse_tomb(c *uint,tg,tag uint) uint uses mem:
