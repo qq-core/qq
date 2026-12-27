@@ -156,6 +156,8 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      vgen[pc]=gen;vidx[pc]=states.len;states.push(st)
     w=_u32(p,off+pc * 4);op=w & 0x7f
     old_t6_imm_ok=st.t6_imm_ok;old_t6_imm=st.t6_imm
+    andi=st.andi
+    st.andi=rv_next_andi(andi,w)
     rv_t6_step(&st,w)
     if op==0x63:
      t=((pc * 4) as int)+_bimm(w)
@@ -213,7 +215,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
     if op==0x73&&w==0x00100073: break
     if w==0x00000073:
      if st.sp > 0||(st.sp & 15)!=0: return _fail("misaligned RV64 stack at syscall",off+pc * 4)
-     st.incoming=0;st.incoming_slot=0
+     st.incoming=0;st.incoming_slot=0;st.store_ranges=0
     // ADD with a known t6 has the same address and frame effects as ADDI.
     add_t6=(w & 0xfff0707f)==0x01f00033 // add rd, rs1, t6
     wide_sp=w==0x01f10133 // add sp, sp, t6
@@ -234,7 +236,9 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       elif k==3:
        ok1,nlo=rv_add_off(lo,imm);ok2,nhi=rv_add_off(hi,imm)
        if ok1&&ok2: rv_set_reg(&st,rd,3,nlo,nhi) else: rv_set_reg(&st,rd,2,0,0)
-      elif k==2: rv_set_reg(&st,rd,2,0,0)
+      elif k==2:
+       if imm==0&&(st.store_ranges&(1<<rs1))!=0: rv_store_range(&st,rd,st.addr_lo[rs1],st.addr_hi[rs1])
+       else: rv_set_reg(&st,rd,2,0,0)
       else: rv_set_reg(&st,rd,0,0,0,!add_t6&&imm==0&&rv_incoming(&st,rs1))
      pc++;st.pc=pc;continue
     if w==0x41f10133: // sub sp, sp, t6
@@ -273,7 +277,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      f3=(w>>12) & 7;rs1=(w>>15) & 31;rs2=(w>>20) & 31
      imm=rv_sext(((w>>25) <<5)|((w>>7) & 31),12)
      width=(1 <<f3) as int
-     k,lo,hi=rv_reg_info(&st,rs1)
+     k,lo,hi=rv_store_base(&st,rs1)
      if k==1:
       addr=lo+imm;idx=if op==0x23: rv_cs_idx(rs2) else: 32
       if addr < st.sp||addr+width > 0: return _fail("RV64 store outside allocated stack frame",off+pc * 4)
@@ -327,6 +331,8 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
     if rd < 32:
      if rd==2: return _fail("untracked RV64 stack pointer write",off+pc * 4)
      op1=(w>>15) & 31;op2=(w>>20) & 31;f3=(w>>12) & 7
+     if f3==6&&rv_bounded_or(&st,w,andi):
+      pc++;st.pc=pc;continue
      k1,l1,h1=rv_reg_info(&st,op1);k2,l2,h2=rv_reg_info(&st,op2)
      m1=k1==2||(k1!=0&&rv_overlaps_saved(&st,l1,h1,1))
      m2=k2==2||(k2!=0&&rv_overlaps_saved(&st,l2,h2,1))

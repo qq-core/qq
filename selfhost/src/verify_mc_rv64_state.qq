@@ -9,12 +9,11 @@ pkg struct RvState:
  ra_pc uint
  sp,fp,t6 int
  t6_imm int
+ andi uint
  ra_ok,fp_ok,t6_ok,t6_imm_ok bool
  sv,dirty uint
  slots int[13]
- addr_valid uint
- addr_bound uint
- addr_maybe uint
+ addr_valid,addr_bound,addr_maybe,store_ranges uint
  addr_lo int[32]
  addr_hi int[32]
  addr_uncertain bool
@@ -79,6 +78,7 @@ pkg rv_set_reg(st *RvState,rd uint,kind byte,lo,hi int,incoming bool=false):
  if rd==0: return
  bit=1 <<rd
  st.incoming&=~bit
+ st.store_ranges&=~bit
  if incoming&&kind==0: st.incoming|=bit
  st.addr_valid&=~bit;st.addr_bound&=~bit;st.addr_maybe&=~bit
  if rd==8: st.fp_ok=false
@@ -97,6 +97,47 @@ pkg rv_add_off(base,imm int) (bool,int):
  if imm > 0&&base > max - imm: return (false,0)
  if imm < 0&&base < min - imm: return (false,0)
  (true,base+imm)
+
+// Use this interval only for a store through the register itself. Other arithmetic
+// or a spill still sees an unknown stack address, including an indexed ADD.
+pkg rv_store_range(st *RvState,r uint,lo,hi int):
+ rv_set_reg(st,r,2,0,0)
+ if r==0: return
+ st.store_ranges|=1<<r
+ st.addr_lo[r]=lo;st.addr_hi[r]=hi
+
+pkg rv_store_base(st *RvState,r uint) (byte,int,int):
+ if (st.store_ranges&(1<<r))!=0: return (3,st.addr_lo[r],st.addr_hi[r])
+ rv_reg_info(st,r)
+
+// Either operand can be evaluated first. Keep the mask across ADDI forming
+// the base address only when its destination differs from the mask register.
+pkg rv_next_andi(prev,w uint) uint:
+ if (w&0x8000_707f)==0x7013: w
+ elif (w&0x707f)==0x13&&((w^prev)&0xf80)!=0: prev
+ else: 0
+
+// OR with a nonnegative mask can only increase the address, by at most the mask.
+// A register operand must come from ANDI on every path to this instruction.
+pkg rv_bounded_or(st *RvState,w,andi uint) bool:
+ base=(w>>15)&31
+ mask=w>>20
+ if (w&0xfe00_707f)==0x6033:
+  tag=(andi>>7)&31
+  if tag==0: return false
+  other=(w>>20)&31
+  if base==tag: base=other
+  elif other!=tag: return false
+  mask=andi>>20
+ elif (w&0x8000_707f)!=0x6013: return false
+ ok,lo=rv_addr(st,base)
+ if !ok: return false
+ valid,hi=rv_add_off(lo,mask as int)
+ if !valid: return false
+ rd=(w>>7)&31
+ rv_write(st,rd)
+ rv_store_range(st,rd,lo,hi)
+ true
 
 pkg rv_overlaps_saved(st *RvState,lo,hi,width int) bool:
  for i..13:
@@ -290,9 +331,9 @@ pkg rv_t6_step(st *RvState,w uint):
 pkg rv_call(st *RvState):
  st.incoming&=0x0ffc_0300 // s0..s11
  st.incoming_slot=0
- st.addr_valid&=~0xf003fce2
- st.addr_bound&=~0xf003fce2
- st.addr_maybe&=~0xf003fce2
+ keep=~0xf003_fce2
+ st.addr_valid&=keep;st.addr_bound&=keep
+ st.addr_maybe&=keep;st.store_ranges&=keep
  st.t6_ok=false
  st.t6_imm_ok=false
  st.fp_ptr_maybe=false;st.fp_scalar=0
@@ -387,6 +428,8 @@ pkg rv_join_state(prev,st *RvState) (int,str):
   if (st.sv & (1 <<i))!=0&&prev.slots[i]!=st.slots[i]: return (-1,"inconsistent RV64 frame state at control-flow merge")
  if prev.t6_imm_ok!=st.t6_imm_ok||(prev.t6_imm_ok&&prev.t6_imm!=st.t6_imm): st.t6_imm_ok=false
  alias_changed=prev.t6_imm_ok&&!st.t6_imm_ok
+ if prev.andi!=st.andi: st.andi=0
+ if prev.andi!=st.andi: alias_changed=true
  floor=rv_save_floor(st)
  pok=prev.ovf_kind;pol=prev.ovf_lo;poh=prev.ovf_hi;poal=prev.ovf_alo;poah=prev.ovf_ahi
  iok=st.ovf_kind;iol=st.ovf_lo;ioh=st.ovf_hi;ioal=st.ovf_alo;ioah=st.ovf_ahi
@@ -435,14 +478,17 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  if st.incoming_slot!=prev.incoming_slot: st.incoming_slot=0
  if prev.incoming_slot!=st.incoming_slot: alias_changed=true
  args=prev.incoming&st.incoming
+ ranges=prev.store_ranges&st.store_ranges
  for r in 1..32:
   if r==2: continue
+  if (ranges&(1<<r))!=0&&(prev.addr_lo[r]!=st.addr_lo[r]||prev.addr_hi[r]!=st.addr_hi[r]): ranges&=~(1<<r)
   pk,pl,ph=rv_reg_info(prev,r)
   ck,cl,ch=rv_reg_info(st,r)
   jk,jl,jh=rv_join_kind(st.sp,floor,pk,pl,ph,ck,cl,ch)
   if jk!=pk||(jk!=0&&jk!=2&&(jl!=pl||jh!=ph)): alias_changed=true
   rv_set_reg(st,r,jk,jl,jh,(args&(1<<r))!=0)
- if prev.incoming!=st.incoming: alias_changed=true
+ st.store_ranges=ranges
+ if prev.store_ranges!=ranges||prev.incoming!=st.incoming: alias_changed=true
  ra_same=prev.ra_ok==st.ra_ok&&(!st.ra_ok||prev.ra_pc==st.ra_pc)
  if ra_same&&!alias_changed: return (0,"")
  // A join can follow different calls. Their RA values differ, but frame state is unchanged.

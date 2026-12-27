@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check RV64 frame restoration, float spills and incoming pointers across calls."""
+"""Check RV64 frame restoration, float spills, masked offsets and incoming pointers."""
 
 import argparse
 import json
@@ -68,18 +68,38 @@ main() uses io:
 """
 
 
+# OR can advance the pointer by at most one extra word regardless of the array's alignment.
+MASKED = """\
+write(tag uint) uses io mem:
+ b uint[8]
+ trust:
+  p=b.ptr
+  c=({expr}) as *uint
+  c[0]=42
+ print_u(b[1]+b[2])
+
+main() uses io mem:
+ write(0)
+ write(8)
+"""
+
+
 def cases():
-    yield SOURCE, True, b"931\n"
+    yield SOURCE, "--release", b"931\n"
+    base = "((p as uint)+8)"
+    for expr in (f"{base}|(tag&8)", f"(tag&8)|{base}", f"{base}|8"):
+        for mode in ("--debug", "--release"):
+            yield MASKED.format(expr=expr), mode, b"42\n42\n"
     for ty in ("f32", "f64"):
-        for release in (False, True):
-            yield SPILLS.format(ty=ty), release, b"4\n3\n1\n"
+        for mode in (None, "--release"):
+            yield SPILLS.format(ty=ty), mode, b"4\n3\n1\n"
     for ty, read, body in (
         ("", "*item.p==5", "item=Record{p=&b}\n value=read(item)"),
         ("", "*item.p==5", "value=read(Record{p=&b})"),
         ("?", "if p=item.p: *p==5 else: false", "value=read(Record{p=&b})"),
     ):
-        for release in (False, True):
-            yield PACKED.format(ty=ty, read=read, body=body), release, b"1\n"
+        for mode in (None, "--release"):
+            yield PACKED.format(ty=ty, read=read, body=body), mode, b"1\n"
 
 
 def main() -> int:
@@ -98,9 +118,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="qq_rv64_callee_restore_") as tmp:
         work = Path(tmp)
         source, binary, plain = work / "restore.qq", work / "restore", work / "plain"
-        for program, release, expected in cases():
+        for program, mode, expected in cases():
             source.write_text(program, encoding="utf-8")
-            flags = ["--release"] if release else []
+            flags = [mode] if mode else []
             build = [args.qq.resolve(), "build", *flags, "-t", TARGET, source]
             subprocess.run([*build, "-o", plain], cwd=ROOT, env=settings, check=True, timeout=60)
             receipt = subprocess.check_output(
@@ -108,11 +128,11 @@ def main() -> int:
             )
             proof = json.loads(receipt)
             check_receipt_schema(proof, binary, TARGET, True)
-            assert proof["release"] is release, proof
+            assert proof["release"] is (mode == "--release"), proof
             assert binary.read_bytes() == plain.read_bytes(), "--verify-output changed the RV64 artifact"
             result = subprocess.run([*runner, binary], capture_output=True, check=True, timeout=15)
-            assert (result.stdout, result.stderr) == (expected, b""), (program, release, result)
-    print("PASS verified RV64 early return, float spills and incoming pointers across calls")
+            assert (result.stdout, result.stderr) == (expected, b""), (program, mode, result)
+    print("PASS verified RV64 early return, float spills, masked offsets and incoming pointers")
     return 0
 
 

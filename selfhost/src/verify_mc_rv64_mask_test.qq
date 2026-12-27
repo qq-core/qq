@@ -1,0 +1,47 @@
+import verify_mc_rv64_state.*
+
+test "a masked address has a store interval but cannot become an unchecked index":
+ s=RvState{sp=-96 sv=1}
+ s.slots[0]=-24
+ rv_set_reg(&s,10,1,-40,-40)
+ // ANDI t0,s1,8 followed by OR a0,a0,t0. The upper store ends just below the save.
+ assert(rv_bounded_or(&s,0x00556533,0x0084f293))
+ k,lo,hi=rv_store_base(&s,10)
+ assert(k==3&&lo==-40&&hi==-32&&!rv_overlaps_saved(&s,lo,hi,8))
+ assert(rv_overlaps_saved(&s,lo+1,hi+1,8))
+ k,_,_=rv_reg_info(&s,10)
+ assert(k==2)
+ rv_call(&s)
+ k,_,_=rv_store_base(&s,10)
+ assert(k==0)
+
+test "a skipped mask or a different base invalidates the store interval at a join":
+ a=RvState{sp=-96 andi=0x0084f293}
+ b=a
+ b.andi=0
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==1&&a.andi==0)
+ rv_set_reg(&a,10,1,-64,-64)
+ assert(!rv_bounded_or(&a,0x00556533,a.andi))
+ // ORI with a negative immediate sets high bits and gives no upper bound.
+ assert(!rv_bounded_or(&a,0xff856513,0))
+ assert(rv_bounded_or(&a,0x00856513,0))
+ b=a
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==0)
+ saved=a
+ rv_store_range(&b,10,-48,-40)
+ changed,_=rv_join_state(&a,&b)
+ k,_,_=rv_store_base(&a,10)
+ assert(changed==1&&k==2)
+ // The underlying address kind is unchanged when only one arm loses the interval.
+ rv_set_reg(&b,10,2,0,0)
+ changed,_=rv_join_state(&saved,&b)
+ k,_,_=rv_store_base(&saved,10)
+ assert(changed==1&&k==2)
+
+test "forming the base may preserve the masked operand but never replace it":
+ mask=rv_next_andi(0,0x0084f513) // andi a0,s1,8
+ assert(mask!=0&&rv_next_andi(mask,0x00888293)==mask) // addi t0,a7,8
+ assert(rv_next_andi(mask,0x00888513)==0) // addi a0,a7,8
+ assert(rv_next_andi(mask,0xff84f513)==0) // andi a0,s1,-8
