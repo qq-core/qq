@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Adversarial soundness & verification receipt test suite for `qq build --verify-output --receipt`."""
+from __future__ import annotations
 import argparse
 import hashlib
 import json
@@ -1616,9 +1617,11 @@ def main():
         probe_src.write_text(PROBE_QQ)
         probe_exe = td / "probe"
         sh_src = ROOT / "selfhost/src"
+        # The first source sets the package root for transitive imports such as mir/mir_ir.
         subprocess.run(
-            [qq, "build", "--release", "-t", "native", "-O2", "-o", str(probe_exe),
-             str(probe_src), str(sh_src / "receipt.qq"), str(sh_src / "verify_mc_a64.qq"), str(sh_src / "verify_mc_x64.qq"), str(sh_src / "verify_mc_rv64.qq"), str(sh_src / "verify_mc_rv32.qq")],
+            [qq, "build", "--release", "-t", "native", "-O2", "-o", probe_exe,
+             sh_src / "receipt.qq", probe_src, sh_src / "verify_mc_a64.qq", sh_src / "verify_mc_x64.qq",
+             sh_src / "verify_mc_rv64.qq", sh_src / "verify_mc_rv32.qq"],
             cwd=ROOT, env=env, check=True,
         )
 
