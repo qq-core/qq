@@ -280,15 +280,15 @@ name(fc *chk.FnCtx,ex Expr,mi uint,call bool) uses io mem alloc:
    if safety_chk.field_hidden(fc.sm,fc.module,sid,fc.sm.field_idx(sid,c.hit)): c.hit=""
  if mi==NO && !call && ex.s=="move" && c.hit.len==0:
   if start=name_start(fc.sm.ctx,ex):
-   tail=fc.sm.ctx.files[ex.file].src[start+ex.s.len..]
-   i=0
+   tail=fc.sm.ctx.files[ex.file].src[start+ex.s.len..];i=0
    while i<tail.len && (tail[i] in ' ','\t'): i++
    if i<tail.len && tail[i]=='|':
-    i++
-    while i<tail.len && tail[i]!='\n' && tail[i]!='|': i++
-    if i<tail.len && tail[i]=='|':
-     err_code(fc.sm.ctx,"E108",ex.file,ex.line,ex.col,"undefined identifier 'move'. Use 'move || { x+1 }' or indent the body after 'move ||:'")
-     return
+    i++;empty=true
+    while i<tail.len&&tail[i]!='\n'&&tail[i]!='|' {empty=empty&&(tail[i] in ' ','\t','\r');i++}
+    if i<tail.len&&tail[i]=='|':
+     msg=if empty: "undefined identifier 'move'. Use 'move || { x+1 }' or indent the body after 'move ||:'"
+     else: "undefined identifier 'move'. Add a block after the closing '|', as in 'move |x uint| { x+1 }'"
+     err_code(fc.sm.ctx,"E108",ex.file,ex.line,ex.col,msg);return
  if mi==NO && !call && ex.s=="null" && c.hit.len==0 && !c.ambiguous:
   msg="undefined identifier 'null' (use 'none' for empty optionals)"
   if start=name_start(fc.sm.ctx,ex):

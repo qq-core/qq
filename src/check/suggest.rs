@@ -260,9 +260,14 @@ impl Checker<'_> {
         if module.is_none() && !call && name == "move" && choice.hit.is_none()
             && let Some(tail) = self.sm.files.get(span.file.0 as usize).and_then(|f| f.src.get(span.end as usize..))
             && let Some(header) = tail.trim_start_matches([' ', '\t']).strip_prefix('|')
-            && header.lines().next().is_some_and(|line| line.contains('|'))
+            && let Some((params, _)) = header.lines().next().and_then(|line| line.split_once('|'))
         {
-            self.diags.error("E108", span, "undefined identifier 'move'. Use 'move || { x+1 }' or indent the body after 'move ||:'");
+            let msg = if params.trim_matches([' ', '\t', '\r']).is_empty() {
+                "undefined identifier 'move'. Use 'move || { x+1 }' or indent the body after 'move ||:'"
+            } else {
+                "undefined identifier 'move'. Add a block after the closing '|', as in 'move |x uint| { x+1 }'"
+            };
+            self.diags.error("E108", span, msg);
             return;
         }
         if module.is_none() && !call && name == "null" && choice.hit.is_none() && !choice.ambiguous {

@@ -11,6 +11,15 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = (
+    ("annotated_call_expression", "E010", "move |x uint| { x+1 }", """apply<F>(f F) uint: f(4)
+main() uint uses alloc: apply(move |x: uint| x+1)
+"""),
+    ("typed_call_hint", "E108", "Add a block after the closing '|'", """sum(a,b uint) uint: a+b
+main() uint:
+ x=2
+ uint=4
+ sum(move |x uint| x+1)
+"""),
     ("fallible_literal", "E116", "fallible move", """main() uint uses alloc:
  f OwnedFn()=move || { fail bad }
  0
@@ -105,6 +114,12 @@ mask(move, a, b, c uint) uint: move | a + b | c
 product(move, a, b, c uint) uint: move | a * b | c
 sum(x,y uint) uint: x+y
 
+test "spaces in an empty move closure header":
+ braced=move | | { 3 }
+ indented=move | |:
+  7
+ assert(braced()==3 && indented()==7)
+
 test "logical and bitwise operators on a binding named move":
  assert(logic(false,true) && Flag{false}.read(true) && read(Flag{false},true))
  assert(mask(1,3,3,8)==15 && product(1,2,3,8)==15)
@@ -126,6 +141,24 @@ test "braces keep closure syntax available":
  f=move || { 42 }
  g=move |x,y uint| { x+y }
  assert(f()==42 && g(1,2)==3)
+
+apply<F>(f F) uint: f(4)
+
+test "typed closure body and bitwise call arguments":
+ assert(apply(move |x: uint| { x+1 })==5)
+ assert(apply(move |x: uint|: x+1)==5)
+ move=1
+ x=2
+ uint=4
+ y=4
+ assert(sum(move |x uint| x+1)==10)
+ assert(sum(move |x, y: y| x+1)==10)
+
+test "typed pointer closure parameter":
+ n=4
+ f=move |p *uint| { *p+=1 }
+ f(&n)
+ assert(n==5)
 '''
 
 

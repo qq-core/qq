@@ -3,8 +3,16 @@ import ast.*; import prs.*; import tok.*
 
 // Scan delimiters without parsing types. An array index can contain another move | a[i].
 pkg move_header(p *Parser) bool:
- if p.peek_kind(1)==TK_OROR: return p.peek_kind(2)==TK_COLON || !p.in_list_item && p.peek_kind(2)==TK_LBRACE
- if p.peek_kind(1)!=TK_PIPE || p.peek_kind(2)!=TK_IDENT: return false
+ k=p.peek_kind(1);empty_end=0
+ if k==TK_OROR: empty_end=2
+ elif k==TK_PIPE:
+  next=p.peek_kind(2)
+  if next==TK_PIPE: empty_end=3
+  elif next!=TK_IDENT: return false
+ else: return false
+ if empty_end!=0:
+  body=p.peek_kind(empty_end)
+  return body==TK_COLON||!p.in_list_item&&body==TK_LBRACE
  i=3; depth=0
  while true:
   k=p.peek_kind(i)
@@ -12,8 +20,8 @@ pkg move_header(p *Parser) bool:
   if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK: depth++
   elif depth>0:
    if k in TK_RPAREN,TK_RBRACK: depth--
-  // In a call, move | x y | z can be two arguments.
-  elif k==TK_PIPE: return (p.peek_kind(i+1) in TK_LBRACE,TK_COLON) || (!p.in_arg && !p.in_list_item && (p.peek_kind(3) in TK_IDENT,TK_COLON))
+  // In a call, move | x y | z can be two arguments. A colon after x rules that out.
+  elif k==TK_PIPE: return (p.peek_kind(i+1) in TK_LBRACE,TK_COLON)||(!p.in_list_item&&(p.peek_kind(3)==TK_COLON||!p.in_arg&&p.peek_kind(3)==TK_IDENT))
   elif !(k in TK_IDENT,TK_STAR,TK_COLON,TK_COMMA,TK_DOT,TK_LT,TK_GT,TK_SHR,TK_FN,TK_ARROW,TK_USES,TK_CONST,TK_QUESTION,TK_TYPE): return false
   i++
  false
