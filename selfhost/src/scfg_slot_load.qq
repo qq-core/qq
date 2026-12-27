@@ -25,7 +25,7 @@ owned(sm *Sema,fid,load,arg,ty uint) bool uses alloc:
  f const *FnInfo=&sm.fns[fid]
  if f.ret!=ty||f.fallible||f.err_n!=0: return false
  name=f.name
- if name in "take","replace" && f.recv<sm.structs.len && _field(sm,arg,f.recv,0):
+ if name in "take","replace"&&f.recv<sm.structs.len&&_field(sm,arg,f.recv,0):
   return _box_move(sm,fid,load,arg,ty)&&safety_util.is_send_ty0(sm,ty)
  if name in "take","_take_live_owned":
   method=if name=="take": "take" else: "_take_live_owned"
