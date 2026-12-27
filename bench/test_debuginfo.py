@@ -139,6 +139,31 @@ def test_trap_backtraces(qq: str, td: Path):
         assert trace.stderr.endswith("  ... (stack truncated)\n"), trace.stderr
 
 
+def test_interp_division_sites(qq: str, td: Path):
+    p = td / "division_sites.qq"
+    p.write_text(
+        "read(n,d uint,rem bool) uint:\n"
+        " if rem: return (\n"
+        "  (n%d)*2\n"
+        " )\n"
+        " return (\n"
+        "  1+n/d\n"
+        " )\n"
+        "main() uses io:\n"
+        " n=args_len()\n"
+        " print_u(read(11,n>>2,n==2))\n"
+    )
+    for args, line in (([], 6), (["remainder"], 3)):
+        r = run([qq, "run", "-t", "interp", str(p), "--", *args])
+        assert (r.returncode, r.stdout, r.stderr) == (
+            1,
+            "",
+            f"qq trap 16 (div0) at {p}:{line}\n  in read ({p}:{line})\n  in main ({p}:10)\n",
+        ), r
+    ok = run([qq, "run", "-t", "interp", str(p), "--", "one", "two", "three"])
+    assert (ok.returncode, ok.stdout, ok.stderr) == (0, "12\n", ""), ok
+
+
 def build_elf_pair(qq: str, p: Path, target: str):
     td = p.parent
     plain, g1, g2 = (td / (target + suffix) for suffix in ("_plain", "_g1", "_g2"))
@@ -364,7 +389,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_dbg_") as d:
         td = Path(d)
         test_trap_backtraces(args.qq, td)
-        print("PASS: trap backtraces (nested frames, bounds operands and truncation)")
+        test_interp_division_sites(args.qq, td)
+        print("PASS: trap backtraces (nested frames, bounds operands, division and truncation)")
         runner = direct_runner("x86_64-linux", ROOT)
         if runner is not None:
             test_x64_oom_sites(args.qq, td, runner)

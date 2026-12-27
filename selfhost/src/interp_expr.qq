@@ -171,10 +171,15 @@ float_op(op,lv,rv,ty uint) uint uses mem:
  a=float_value(lv,ty); b=float_value(rv,ty)
  if is_cmp(op): return (match op { BO_EQ: a==b, BO_NE: a!=b, BO_LT: a<b, BO_LE: a<=b, BO_GT: a>b, _: a>=b }) as uint
  f64_to_u(match op { BO_ADD: a+b, BO_SUB: a-b, BO_MUL: a*b, _: a/b })
-eval_bin_op(vm *Vm, op, lv, rv, ty uint) uint uses mem:
+eval_bin_op(vm *Vm,op,lv,rv,ty uint,source ?const *Expr=none) uint uses mem:
  if vm.sm.is_float(ty): return float_op(op,lv,rv,ty)
- if (op == BO_DIV || op == BO_REM) && rv == 0 { interp_rt.trap(vm, TRAP_DIV0); return 0 }
- consts.eval_int_op(vm.sm, op, lv, rv, ty)
+ if (op==BO_DIV||op==BO_REM)&&rv==0:
+  caller_line=vm.cur_line
+  if ex=source: vm.cur_line=ex.line
+  interp_rt.trap(vm,TRAP_DIV0)
+  vm.cur_line=caller_line
+  return 0
+ consts.eval_int_op(vm.sm,op,lv,rv,ty)
 
 _eval_bin(vm *Vm, ex const *Expr, ty uint) uint uses alloc mem io sync net:
  op = ex.a
@@ -196,7 +201,7 @@ _eval_bin(vm *Vm, ex const *Expr, ty uint) uint uses alloc mem io sync net:
  lp = vm.last_prov; if vm.flow != FL_NONE: return 0
  rv = if vm.sm.is_float(cty): eval_coerce(vm, ex.c, cty, NO) else: eval_val(vm, ex.c, NO)
  rp = vm.last_prov; if vm.flow != FL_NONE: return 0
- res = eval_bin_op(vm, op, lv, rv, cty)
+ res=eval_bin_op(vm,op,lv,rv,cty,ex)
  if vm.borrows != 0 { vm.last_prov = if vm.sm.is_ptr(ty): (if vm.sm.is_ptr(lt): lp elif vm.sm.is_ptr(rt): rp else: 0) else: 0 }; res
 
 _can_tail_call(vm *Vm, cfid, self_v, ab uint) bool:
