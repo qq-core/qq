@@ -1,0 +1,54 @@
+import std/regex
+import std/str
+
+_posix_expected(name str,b byte) bool:
+ digit='0'<=b<='9'
+ lower='a'<=b<='z';upper='A'<=b<='Z';alnum=digit||lower||upper
+ graph='!'<=b<='~'
+ match name:
+  "alnum": alnum
+  "alpha": lower||upper
+  "ascii": b<=127
+  "blank": b in '\t',' '
+  "cntrl": b<32||b==127
+  "digit": digit
+  "graph": graph
+  "lower": lower
+  "print": ' '<=b<='~'
+  "punct": graph&&!alnum
+  "space": 9<=b<=13||b==' '
+  "upper": upper
+  "word": alnum||b=='_'
+  "xdigit": digit||'a'<=b<='f'||'A'<=b<='F'
+  _: false
+
+_bad_class(pat str) bool:
+ r=regex.compile(pat) !badregex: return true
+ false
+
+test "ASCII named regex classes agree with their byte sets and complements":
+ for name in ["alnum","alpha","ascii","blank","cntrl","digit","graph","lower","print","punct","space","upper","word","xdigit"]:
+  term=str.join(["^[[:",name,":]]$"],"")
+  neg=str.join(["^[[:^",name,":]]$"],"")
+  r=regex.compile(term.as_str())?;rn=regex.compile(neg.as_str())?
+  for n..256:
+   b byte[1];b[0]=n as byte;s=b[..] as str
+   present=_posix_expected(name,b[0])
+   assert(r.is_match(s)==present)
+   assert(rn.is_match(s)!=present)
+
+test "ASCII named regex classes compose with literals, flags and ranges":
+ r=regex.compile("^[[:blank:]]*union")?
+ m=r.find("\t union item") else trap()
+ assert(m.start==0&&m.end==7&&!r.is_match("\nunion item"))
+ assert(regex.is_match("^[7[:^digit:]]$","7")?&&!regex.is_match("^[7[:^digit:]]$","8")?)
+ assert(regex.is_match("^[^[:^digit:]]$","8")?&&!regex.is_match("^[^[:^digit:]]$","a")?)
+ assert(regex.is_match("(?i)^[[:upper:]]$","a")?&&regex.is_match("(?i)^[[:lower:]]$","A")?)
+ assert(regex.is_match("(?i)^[[:^lower:]z]$","Z")?&&!regex.is_match("(?i)^[[:^lower:]z]$","A")?)
+ assert(regex.is_match("^[][:digit:]]+$","]9")?&&regex.is_match("^[[:digit:]-z]+$","9-z")?)
+ assert(regex.is_match("^[A-[:digit:]]$","X]")?&&!regex.is_match("^[A-[:digit:]]$","9]")?)
+ assert(regex.is_match("^[\\[:digit:]]$","d]")?&&regex.is_match("^[[:digit]$","[")?)
+ assert(regex.is_match("^[:digit:]$",":")?&&!regex.is_match("^[:digit:]$","2")?)
+ assert(regex.is_match("^[[:[:digit:]]+$","[:9")?&&!regex.is_match("^[[:[:digit:]]+$","d")?)
+ assert(_bad_class("[[:bogus:]]")&&_bad_class("[[:DIGIT:]]")&&_bad_class("[[::]]"))
+ assert(_bad_class("[[:digit:]")&&_bad_class("[a-[:digit:]]"))

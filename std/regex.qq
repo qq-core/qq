@@ -1,7 +1,7 @@
 /// Leftmost-first byte regexes with ASCII case folding, linear-time searches and allocation-free `glob`.
 /// Supports `^`, `$`, `\A`, `\z`, `\b`, `\B`, `.`, `*`, `+`, `?`, `{m,n}`, lazy `*?`/`+?`/`??`/`{m,n}?`, `|`,
 /// `(...)`, `(?:...)`, `(?ims)`, `[...]`, `[^...]`, `\d`, `\w`, `\s`, `\D`, `\W`, `\S`, `\n`, `\r`, `\t`,
-/// two-digit hex byte escapes `\xHH`, and escaped literals.
+/// ASCII named classes such as `[[:alpha:]_]` and `[[:^digit:]]`, two-digit hex byte escapes `\xHH`, and escaped literals.
 
 import std/regex_glob as rg
 import std/str
@@ -71,6 +71,11 @@ Comp._parse_class() bool:
    ops.push(re.Op{kind=re.OP_CLASS a=id})
    return ops.len<=_MAX_OPS
   first=false;lo byte=0
+  if c=='[':
+   end=re.cls_named_end(pat,pos)
+   if end!=0:
+    if !re.cls_add_named(classes,id,pat[pos+2..end-2],ci): return false
+    pos=end;continue
   if c=='\\':
    pos++;if pos>=pat.len: return false
    if re.cls_add_shorthand(classes,id,pat[pos]):

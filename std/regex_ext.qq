@@ -144,18 +144,64 @@ cls_inv(cs *vec.Vec<uint>,id uint):
   sl[base]^=0xffff_ffff_ffff_ffff;sl[base+1]^=0xffff_ffff_ffff_ffff
   sl[base+2]^=0xffff_ffff_ffff_ffff;sl[base+3]^=0xffff_ffff_ffff_ffff
 
+// ASCII membership occupies the first two words of a byte class.
+const _ASCII_DIGITS=0x03ff_0000_0000_0000
+const _ASCII_SPACE=0x0000_0001_0000_3e00
+const _ASCII_UPPER=0x0000_0000_07ff_fffe
+const _ASCII_LOWER=_ASCII_UPPER<<32
+const _ASCII_LETTERS=_ASCII_UPPER|_ASCII_LOWER
+const _ASCII_WORD=_ASCII_LETTERS|(1<<31)
+
 /// Adds `d`, `w`, `s` or their uppercase complements. Returns false for unknown codes.
 cls_add_shorthand(cs *vec.Vec<uint>,id uint,ch byte) bool:
  neg=ch in 'D','W','S'
  lc=if neg: ch+32 else: ch
  if lc!='d'&&lc!='w'&&lc!='s': return false
- inv_mask=if neg: ~0 else: 0
- lo=if lc=='s': 0x0000_0001_0000_3e00 else: 0x03ff_0000_0000_0000
- hi=if lc=='w': 0x07ff_fffe_87ff_fffe else: 0
+ lo=if lc=='s': _ASCII_SPACE else: _ASCII_DIGITS
+ hi=if lc=='w': _ASCII_WORD else: 0
+ _cls_add_ascii(cs,id,lo,hi,neg)
+ true
+
+_cls_add_ascii(cs *vec.Vec<uint>,id,lo,hi uint,neg bool):
+ inv=if neg: ~0 else: 0
  sl=cs.as_slice();i=id<<2
  if i<=sl.len&&sl.len-i>=4:
-  sl[i]|=lo^inv_mask;sl[i+1]|=hi^inv_mask
-  sl[i+2]|=inv_mask;sl[i+3]|=inv_mask
+  sl[i]|=lo^inv;sl[i+1]|=hi^inv
+  sl[i+2]|=inv;sl[i+3]|=inv
+
+// Return the end of an inner [:name:] token, or zero for a literal bracket.
+pkg cls_named_end(pat str,pos uint) uint:
+ if pos>=pat.len||pat.len-pos<4||pat[pos+1]!=':': return 0
+ i=pos+2
+ while i<pat.len:
+  c=pat[i]
+  if c==']': return if i>pos+2&&pat[i-1]==':': i+1 else: 0
+  if c=='[': return 0
+  i++
+ 0
+
+pkg cls_add_named(cs *vec.Vec<uint>,id uint,name str,ci bool) bool:
+ neg=name.len>0&&name[0]=='^'
+ n=if neg: name[1..] else: name
+ graphic_lo=0xffff_fffe_0000_0000
+ graphic_hi=0x7fff_ffff_ffff_ffff
+ lo,hi=match n:
+  "alnum": (_ASCII_DIGITS,_ASCII_LETTERS)
+  "alpha": (0,_ASCII_LETTERS)
+  "ascii": (~0,~0)
+  "blank": (0x0000_0001_0000_0200,0)
+  "cntrl": (0xffff_ffff,1<<63)
+  "digit": (_ASCII_DIGITS,0)
+  "graph": (graphic_lo,graphic_hi)
+  "lower": (0,if ci: _ASCII_LETTERS else: _ASCII_LOWER)
+  "print": (graphic_lo|(1<<32),graphic_hi)
+  "punct": (graphic_lo&(~_ASCII_DIGITS),graphic_hi&(~_ASCII_LETTERS))
+  "space": (_ASCII_SPACE,0)
+  "upper": (0,if ci: _ASCII_LETTERS else: _ASCII_UPPER)
+  "word": (_ASCII_DIGITS,_ASCII_WORD)
+  "xdigit": (_ASCII_DIGITS,(0x7e<<32)|0x7e)
+  _: return false
+ _cls_add_ascii(cs,id,lo,hi,neg)
  true
 
 /// Inserts `op` at `idx` and adjusts existing jump and split targets.
