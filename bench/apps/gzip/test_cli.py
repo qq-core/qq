@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import json
 import os
 import pathlib
 import subprocess
@@ -58,6 +59,8 @@ def check_streaming(binary, source, block, env):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
+    parser.add_argument("--verify-output", action="store_true",
+                        help="Verify the direct x86-64 Linux executable before running it")
     args = parser.parse_args()
     qq = pathlib.Path(args.qq_bin)
     if not qq.is_file():
@@ -68,10 +71,18 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="qq-gzip-cli-") as tmp:
         root = pathlib.Path(tmp)
         binary = root / "qq-gzip"
-        build = subprocess.run([qq, "build", "--release", APP, "-o", binary],
-                               capture_output=True, text=True, env=child_env)
+        command = [qq, "build", "--release", APP, "-o", binary]
+        if args.verify_output:
+            receipt = root / "qq-gzip.json"
+            command.extend(["-t", "x86_64-linux", "--verify-output", "--receipt", receipt])
+        build = subprocess.run(command, capture_output=True, text=True, env=child_env)
         if build.returncode:
             raise RuntimeError(build.stderr or build.stdout)
+        if args.verify_output:
+            proof = json.loads(receipt.read_text(encoding="utf-8"))
+            if (proof.get("target") != "x86_64-linux" or proof.get("release") is not True
+                    or proof.get("backend_verified") is not True):
+                raise AssertionError(f"missing x86-64 release verification: {proof}")
         source = root / "input.bin"
         original = b"qq-gzip alias protection regression\n" * 5000
         source.write_bytes(original)
@@ -149,6 +160,8 @@ def main() -> int:
         bad = run(binary, source, root / "bad-level.gz", child_env, "2")
         if bad.returncode == 0:
             raise AssertionError("unsupported compression level was accepted")
+    if args.verify_output:
+        print("qq-gzip direct x86-64 executable verified")
     print("qq-gzip alias, compression, extraction and streaming verification checks PASS")
     return 0
 
