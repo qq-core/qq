@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check C11 types for string and slice fields in records passed by value."""
+"""Check C11 record views passed by value and pointer-only forward declarations."""
 
 import argparse
 import os
@@ -52,6 +52,21 @@ _Static_assert(_Generic(FIELD(words[0]), const uint32_t *:1, default:0), "read-o
 _Static_assert(_Generic(FIELD(data), uint8_t *:1, default:0), "writable byte slice field C type");
 """
 
+POINTER = """\
+struct PointerViews: title str, tags const []str, payload []byte
+extern retain_view(p const *PointerViews) const *PointerViews
+main() int uses mem:
+ tags=["heading"]
+ payload=[17 as byte]
+ item=PointerViews{title="pointer", tags=tags[..], payload=payload[..]}
+ if retain_view(&item)!=&item: return 1
+ 0
+"""
+POINTER_COMPANION = """\
+struct PointerViews;
+const struct PointerViews *retain_view(const struct PointerViews *p) { return p; }
+"""
+
 
 def run(args, cwd, settings, source=None):
     result = subprocess.run(args, cwd=cwd, env=settings, input=source, capture_output=True, text=True, timeout=45)
@@ -72,22 +87,32 @@ def main():
     settings = dict(os.environ, QQ_STD=str(args.std.resolve()))
     with tempfile.TemporaryDirectory(prefix="qq-ffi-record-slices-") as temp:
         root = Path(temp)
-        sources = {"api.qq": API, "program.qq": PROGRAM, "companion.c": COMPANION, "checked.c": CHECKED}
+        sources = {"api.qq": API, "program.qq": PROGRAM, "companion.c": COMPANION, "checked.c": CHECKED,
+                   "pointer.qq": POINTER, "pointer_companion.c": POINTER_COMPANION}
         for name, source in sources.items():
             (root / name).write_text(source, encoding="utf-8")
         run([args.qq.resolve(), "build", "-t", "staticlib", "--emit-header", "-o", "libapi.a", "api.qq"],
             root, settings)
         seed = seed_copy(root, args.seed.resolve())
-        run([seed, "build", "-t", "c11", "-o", "program.c", "program.qq"], root, settings)
-        for cc in compilers:
-            exe = root / f"check-{cc}.exe"
-            flags = ["-std=c11", "-O2", "-pedantic-errors", "-Werror=incompatible-pointer-types"]
-            macros = run([cc, "-dM", "-E", "-x", "c", "-"], root, settings, source="")
-            if "#define __GNUC__ " in macros and "#define __clang__ " not in macros:
-                flags += ["-flto", "-Werror=lto-type-mismatch"]
-            run([cc, *flags, "checked.c", "companion.c", "-o", exe], root, settings)
-            run([exe], root, settings)
-            print(f"PASS Stage 0 {cc} C record slice field types and by-value callback round trip")
+        for stage, compiler in (("Stage 0", seed), ("Selfhost", args.qq.resolve())):
+            run([compiler, "build", "-t", "c11", "-o", "program.c", "program.qq"], root, settings)
+            run([compiler, "build", "-t", "c11", "-o", "pointer.c", "pointer.qq"], root, settings)
+            pointer = (root / "pointer.c").read_text(encoding="utf-8")
+            if "typedef struct PointerViews " not in pointer or "struct PointerViews {" in pointer:
+                raise SystemExit(f"{stage} must keep the pointer-only C record incomplete")
+            for cc in compilers:
+                exe = root / f"check-{cc}.exe"
+                flags = ["-std=c11", "-O2", "-fno-strict-aliasing", "-pedantic-errors",
+                         "-Werror=incompatible-pointer-types"]
+                macros = run([cc, "-dM", "-E", "-x", "c", "-"], root, settings, source="")
+                if "#define __GNUC__ " in macros and "#define __clang__ " not in macros:
+                    flags += ["-flto", "-Werror=lto-type-mismatch"]
+                run([cc, *flags, "checked.c", "companion.c", "-o", exe], root, settings)
+                run([exe], root, settings)
+                print(f"PASS {stage} {cc} C record slice field types and by-value callback round trip")
+                run([cc, *flags, "pointer.c", "pointer_companion.c", "-o", exe], root, settings)
+                run([exe], root, settings)
+                print(f"PASS {stage} {cc} pointer-only record with view fields")
 
 
 if __name__ == "__main__":

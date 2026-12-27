@@ -155,8 +155,7 @@ def check(root, qq, seed, compilers):
         (folder / "program.qq").write_text(program, encoding="utf-8")
         (folder / "companion.c").write_text(companion, encoding="utf-8")
         run([qq, "build", "-t", "staticlib", "--emit-header", "-o", "libapi.a", "api.qq"], folder, settings)
-        stages = (("stage0", seed), ("selfhost", qq)) if kind == "scalar" else (("stage0", seed),)
-        for stage, compiler in stages:
+        for stage, compiler in (("stage0", seed), ("selfhost", qq)):
             check_stage(folder, stage, compiler, compilers, settings, symbol_types)
         if kind == "string":
             (folder / "caller.c").write_text(TEXT_CALLER, encoding="utf-8")
@@ -173,7 +172,8 @@ def check_stage(root, stage, compiler, compilers, settings, symbol_types):
         r'\b((?:qq_ext|qqx_)\d+)\([^\n;]*\)\s+QQ_SYM\("([^"]+)"\);',
         (root / "program.c").read_text(encoding="utf-8"),
     )}
-    assert aliases.keys() == symbol_types.keys(), aliases
+    if aliases.keys() != symbol_types.keys():
+        raise SystemExit(f"{stage} C declarations {sorted(aliases)} != {sorted(symbol_types)}")
     assertions = "".join(
         f'_Static_assert(_Generic(&{aliases[name]}, {typ}:1, default:0), "{name} C type");\n'
         for name, typ in symbol_types.items()

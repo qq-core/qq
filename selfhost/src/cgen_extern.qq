@@ -146,6 +146,7 @@ pkg declare(g *CGen) uses alloc mem:
   _macro(g, nm, true)
   w(g, "typedef struct "); w(g, nm); wb(g,' '); w(g, g.abi[sid]); w(g, ";\n")
   _macro(g, nm, false)
+ _declare_views(g)
 
 _copy(g *CGen, sid uint, into_c bool):
  c = g.abi[sid]; q = pool.join_u(&g.sm.ctx.sp, "qqs_", sid)
@@ -154,16 +155,25 @@ _copy(g *CGen, sid uint, into_c bool):
  w(g, if into_c: q else: c); w(g, " v){"); w(g, if into_c: c else: q)
  w(g, " r;memcpy(&r,&v,sizeof(r));return r;}\n")
 
+_defines_value_tag(g const *CGen,sid uint) bool:
+ name=g.abi[sid]
+ _value_alias(name)&&name!=g.sm.structs[sid].name
+
+_field_base(sm const *Sema,id uint) uint:
+ base=id
+ while sm.tys[base].kind==K_ARRAY: base=sm.tys[base].a
+ base
+
 _define_tag(g *CGen, sid uint) uses alloc mem:
+ if !_defines_value_tag(g,sid): return
  s = g.sm.structs[sid]; name = g.abi[sid]
  _macro(g,s.name,true)
  for i..s.f_n: _macro(g,g.sm.sfields[s.f_s+i].name,true)
  w(g, if s.is_packed: "struct QQ_PACKED " else: "struct ")
  w(g, s.name); w(g, " {")
  for i..s.f_n:
-  f = g.sm.sfields[s.f_s+i]; id = f.ty
-  while g.sm.tys[id].kind == K_ARRAY: id = g.sm.tys[id].a
-  w(g, ty(g,id)); wb(g,' '); w(g,f.name)
+  f=g.sm.sfields[s.f_s+i]
+  _direct_ty(g,_field_base(g.sm,f.ty));wb(g,' ');w(g,f.name)
   id = f.ty
   while g.sm.tys[id].kind == K_ARRAY:
    t = g.sm.tys[id]; wb(g,'['); wu(g,t.b); wb(g,']'); id = t.a
@@ -179,7 +189,7 @@ _define_tag(g *CGen, sid uint) uses alloc mem:
 
 pkg define(g *CGen, sid uint) uses alloc mem:
  if sid >= g.abi.len || !_value_alias(g.abi[sid]): return
- if g.abi[sid] != g.sm.structs[sid].name: _define_tag(g,sid)
+ _define_tag(g,sid)
  _copy(g,sid,true); _copy(g,sid,false)
 
 pkg convert(g *CGen, tid uint, into_c bool) bool uses alloc mem:
@@ -199,16 +209,18 @@ pkg argument(g *CGen, tid, index uint, direct bool=false) uses alloc mem:
 _slice_elem(sm const *Sema, id uint) uint:
  if id in T_STR,T_BYTES: return T_U8
  t = sm.tys[id]
- if t.kind == K_SLICE && sm.tys[t.a].kind in K_BOOL,K_INT,K_FLOAT: return t.a
+ if t.kind==K_SLICE&&sm.tys[t.a].kind in K_BOOL,K_INT,K_FLOAT,K_STR: return t.a
  NO
 
 _slice_const(sm const *Sema, id uint) bool: id == T_STR || (sm.tys[id].kind == K_SLICE && sm.tys[id].flag)
+
+_slice_tag(sm const *Sema,el uint) str: if el==T_STR: "str" else: c_hdr_slice.scalar_tag(sm.tys[el])
 
 _slice_ty(g *CGen, id, el uint):
  if id == T_STR: w(g,"qq_str")
  else:
   w(g,c_hdr_slice.prefix(_slice_const(g.sm,id)))
-  w(g,c_hdr_slice.scalar_tag(g.sm.tys[el]))
+  w(g,_slice_tag(g.sm,el))
 
 _direct_ty(g *CGen, id uint) uses alloc mem:
  el = _slice_elem(g.sm,id)
@@ -218,18 +230,41 @@ _direct_ty(g *CGen, id uint) uses alloc mem:
 _slice_adapter(g *CGen, id uint, into_c bool):
  w(g,if into_c: "qqf_slice_out_" else: "qqf_slice_in_"); wu(g,id)
 
-// Direct externs use the public slice type at the call boundary.
-// Callback and record types keep their existing representations.
+_declare_view(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
+ el=_slice_elem(g.sm,id)
+ if el==NO||seen[id]: return
+ if (id==T_STR||el==T_STR)&&!seen[T_STR]:
+  seen[T_STR]=true
+  c_hdr_slice.text(&g.out)
+  w(g,"_Static_assert(sizeof(qq_str)==sizeof(qqt_str)&&_Alignof(qq_str)==_Alignof(qqt_str),")
+  w(g,"\"extern string layout\");\n")
+ seen[id]=true
+ if id==T_STR: return
+ ic=_slice_const(g.sm,id)
+ tag=_slice_tag(g.sm,el)
+ c_hdr_slice.begin(&g.out,tag,ic)
+ w(g,if el==T_STR: "qq_str" else: cty(g,el))
+ c_hdr_slice.end(&g.out,tag,ic,el==T_U8&&!ic)
+
+// Record fields and extern prototypes share the public view declarations.
+_declare_views(g *CGen) uses alloc mem:
+ sm=g.sm
+ if sm.externs.len==0: return
+ use seen=vec.zeros<bool>(sm.tys.len)
+ for x in sm.externs:
+  _declare_view(g,&seen,x.ret)
+  for i..x.par_n: _declare_view(g,&seen,sm.tids[x.par_s+i])
+ for sid..g.abi.len:
+  if !_defines_value_tag(g,sid): continue
+  s=sm.structs[sid]
+  for i..s.f_n: _declare_view(g,&seen,_field_base(sm,sm.sfields[s.f_s+i].ty))
+
 _define_direct_slice(g *CGen, seen *Vec<bool>, id uint) uses alloc mem:
  if seen[id]: return
  seen[id] = true
  el = _slice_elem(g.sm,id)
  if el == NO: return
  ic = _slice_const(g.sm,id)
- if id == T_STR: c_hdr_slice.text(&g.out)
- else:
-  tag = c_hdr_slice.scalar_tag(g.sm.tys[el])
-  c_hdr_slice.begin(&g.out,tag,ic); w(g,cty(g,el)); c_hdr_slice.end(&g.out,tag,ic,el == T_U8 && !ic)
  for into_c in [true,false]:
   w(g,"static inline ")
   if into_c: _slice_ty(g,id,el) else: w(g,cty(g,id))
@@ -238,8 +273,10 @@ _define_direct_slice(g *CGen, seen *Vec<bool>, id uint) uses alloc mem:
   w(g," v){return (")
   if into_c: _slice_ty(g,id,el) else: w(g,cty(g,id))
   w(g,"){")
-  // The internal C slice representation shares one pointer type across qualifiers.
-  if !into_c && ic { wb(g,'('); w(g,cty(g,el)); w(g,"*)") }
+  // The C backend compiles with aliasing optimizations disabled.
+  if el==T_STR:
+   w(g,if !into_c: "(qqt_str*)" elif ic: "(const qq_str*)" else: "(qq_str*)")
+  elif !into_c&&ic {wb(g,'(');w(g,cty(g,el));w(g,"*)")}
   w(g,"v.ptr,v.len};}\n")
 
 pkg direct_convert(g *CGen, id uint, into_c bool) bool uses alloc mem:
