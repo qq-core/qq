@@ -33,6 +33,9 @@ MERGE = "merge(s[..i],s[j..])"
 CHAIN = "a<=b<=c<=d<=e<=f<=g && g<=h && a!=b"
 PRESSURE = "(((i<=s.len && i!=s.len) && (j<=s.len && j!=s.len)) && ((i<=k && j<=k) && (i<k && i==j)))"
 ACCEPT = (
+    f"if i<j<s.len:\n  if s[i]>=s[j]: {SWAP}",
+    f"if i<j<s.len && s[i]>s[j]: {SWAP}",
+    "for i in 1..s.len:\n  if s[i]<s[0]: swap(&s[i],&s[0])",
     f"if flag && i<j: {SWAP}",
     f"if i<j && !flag: {SWAP}",
     "if flag || i>s.len: return\n merge(s[..i],s[i..])",
@@ -115,6 +118,10 @@ ACCEPT = (
     "for t..j: swap(&s[t],&s[j])\n j=0",
 )
 REJECT = (
+    f"if i<j<s.len:\n  if s[set(&i,j)]>=s[j]: {SWAP}",
+    f"if i<=j<s.len:\n  if s[i]>=s[j]: {SWAP}",
+    f"if i<j || s[i]>=s[j]: {SWAP}",
+    "for i..s.len:\n  if s[i]<=s[0]: swap(&s[i],&s[0])",
     f"if flag || i<j: {SWAP}",
     f"if i<j || !flag: {SWAP}",
     f"if flag && i<=j: {SWAP}",

@@ -87,6 +87,16 @@ Guard._stable_limit(key,done,at uint) bool:
 Guard._stable(bound ScfgBound,edge ScfgOp,at uint) bool:
  !bound.is_var||(!st.is_addressed(bound.val)&&_stable_limit(bound.val,edge.target2,at))
 
+// The pair already identifies a built-in scalar sequence. Reading two
+// elements cannot change an index and says nothing about their order.
+Guard._element(id uint) bool:
+ if id>=sm.ctx.exprs.len: return false
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_INDEX||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return false
+ b=sm.einfo[e.a]
+ if b.rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,b.r1)!=root||!_unchanged(root): return false
+ _operand(e.b)!=none
+
 // Require every leaf to be pure, even on the right of a short circuit.
 Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
  if depth==0 || id>=sm.ctx.exprs.len: return false
@@ -111,6 +121,7 @@ Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
   if p.forked: return false
   p.forked=true
   return _assume(p,if right: e.c else: e.b,truth,depth-1,right)
+ if is_cmp(e.a)&&_element(e.b)&&_element(e.c): return true
  _compare(p,e.a,e.b,e.c,truth)
 
 // Cross only a pure guard's own short-circuit joins. Each left edge

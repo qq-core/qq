@@ -132,6 +132,13 @@ impl Guard<'_> {
         true
     }
 
+    // Comparing elements preserves a known index order without establishing one.
+    fn element(&self, id: ExprId) -> bool {
+        let Expr::Index { base, idx, .. } = *self.c.program.arena.get_expr(id).0 else { return false };
+        scalar_base(self.c, self.cfg, base, true).is_some_and(|(k, _)| k == self.root && self.unchanged(k))
+            && self.operand(idx).is_some()
+    }
+
     // Every leaf must be pure, including the right operand of a short circuit.
     fn assume(&self, proof: &mut Proof, id: ExprId, truth: bool, depth: u8, right: bool) -> Option<()> {
         if depth == 0 { return None; }
@@ -167,6 +174,7 @@ impl Guard<'_> {
             proof.forked = true;
             return self.assume(proof, if right { rhs } else { lhs }, truth, depth - 1, right);
         }
+        if op.is_cmp() && self.element(lhs) && self.element(rhs) { return Some(()); }
         self.compare(proof, op, lhs, rhs, truth)
     }
 
