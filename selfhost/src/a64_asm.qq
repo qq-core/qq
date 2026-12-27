@@ -9,16 +9,16 @@ CC_HI = 0x8; CC_LS = 0x9; CC_GE = 0xa; CC_LT = 0xb; CC_GT = 0xc; CC_LE = 0xd
 NOP word = 0xd503201f
 FP_MUL = 0x1e200800; FP_DIV = 0x1e201800; FP_ADD = 0x1e202800; FP_SUB = 0x1e203800
 
-// Fixup kinds
-FX_FN = 1; FX_RT = 2; FX_EXT = 3; FX_IMP = 4; FX_TRAP = 5; FX_RO = 6; FX_GLOB = 7; FX_FNADDR = 8
+FX_FN=1;FX_RT=2;FX_EXT=3;FX_IMP=4;FX_TRAP=5;FX_RO=6;FX_GLOB=7;FX_FNADDR=8;FX_INLINE=0x100
 
 struct Fixup: kind, idx, a, b uint, tail bool
+pkg addr_pair(kind uint) bool: FX_RO<=kind<=FX_FNADDR
 
 struct Asm:
  words Vec<word>
  fixups Vec<Fixup>
  no_retarget uint
- overflow bool
+ overflow,has_inline bool
  bt a64_trap.Debug
 
 asm_with_cap(wcap uint) Asm uses alloc:

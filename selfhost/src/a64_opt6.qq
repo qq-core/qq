@@ -95,7 +95,7 @@ _mark_fx(tp *uint, fx_p *Fixup, tr_p *uint, sw, tot, nw, sf, fx_n, st_tr, tr_n u
     u = fidx - sw; fk = fx_p[fi].kind
     tp[u >> 6] |= 1 << (u & 63)
     if fk <= FX_TRAP && (fk != FX_RT || fx_p[fi].a != 54): tp[nw + (u >> 6)] |= 1 << (u & 63)
-    if fk >= FX_RO && u + 1 < tot:
+    if addr_pair(fk)&&u+1 < tot:
      u2 = u + 1
      tp[u2 >> 6] |= 1 << (u2 & 63)
      tp[nw * 3 + (u >> 6)] |= 1 << (u & 63)
@@ -115,6 +115,24 @@ _grow_ts(ts *Vec<uint>, tot uint) uint uses alloc mem:
  if ts.cap < need: ts.reserve(need - ts.len)
  ts.len = need
  nw
+
+// Inline words can look like branch fixups or the zero deletion marker. Keep a barrier until layout is final.
+pkg emit_inline(g *a64_gen.AGen,bits uint) uses alloc:
+ g.raw_mem=true
+ g.a.has_inline=true
+ g.a.emit(if bits==NOP: NOP as uint else: 0xd5033f9f) // dsb sy
+ g.a.add_fix(FX_INLINE,g.a.words.len-1,bits,0,false)
+
+// Keep inline values in the fixup key until identical functions have been folded.
+pkg resolve_inline(a *Asm):
+ n=0
+ for i..a.fixups.len:
+  fx=a.fixups[i]
+  if fx.kind==FX_INLINE: a.words[fx.idx]=fx.a as word
+  else:
+   if n!=i: a.fixups[n]=fx
+   n++
+ a.fixups.len=n
 
 PEEP_RAW_MEM = 2048
 
@@ -169,7 +187,7 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
      if fx.kind <= FX_IMP:
       if fx.kind == FX_FN && fx.tail: fp_bad |= 0xff
       else { fp_bad = 0xffffffff; break }
-     elif fx.kind >= FX_RO: fp_bad |= 1 << (fx.b & 31)
+     elif addr_pair(fx.kind): fp_bad|=1 <<(fx.b & 31)
     if fp_bad != 0xffffffff:
      for ti in st_tr..trap_brs.len:
       tw = trap_brs.ptr[ti]

@@ -124,7 +124,7 @@ pkg peep_p1(wp *word, tp *uint, sb *byte, fx_p *Fixup, tr_p *uint, sw_sf, body_r
     while fi_cur < fx_n && fx_p[fi_cur].idx < sw + i: fi_cur++
     if w == 0xd503201f && (tp[(nw << 1) + (i >> 6)] & (1 << (i & 63))) == 0 && fi_cur < fx_n && fx_p[fi_cur].idx == sw + i:
      fk = fx_p[fi_cur].kind
-     if fk >= FX_RO:
+     if addr_pair(fk):
       rd_fx = fx_p[fi_cur].b
       if rd_fx == 29: p1_clr_all(&st, ax)
       elif rd_fx < 31: p1_kill_reg(&st, sb, sc, ax, rd_fx, true)

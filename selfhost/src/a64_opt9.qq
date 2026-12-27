@@ -128,7 +128,8 @@ _mark_cfg_fx(wp *word, fx_p *Fixup, tr_p *uint, mp *uint, sw, body, tot, sf, fx_
    fidx = fx_p[fi].idx; if fidx < sw + body || fidx >= sw + tot: continue
    fk = fx_p[fi].kind; u = fidx - sw
    t = 0
-   if fk >= FX_RO:
+   if fk==FX_INLINE: continue
+   if addr_pair(fk):
     if u + 1 < tot: mp[u + 1] = 2 << 56
     t = (1 << 24) | (fx_p[fi].b & 31)
    elif fk == FX_TRAP: t = 10 << 24

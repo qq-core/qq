@@ -106,6 +106,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
    g.a.add_fix(FX_FN, wi, sm.tids[imp.fids_s + j], 0, true)
  // Reserve the first slot after the vtables for the shared UTF-8 validator.
  if g.need_utf8: a64_utf8.emit_slow(&g)
+ if g.a.has_inline&&!g.has_err&&!g.a.overflow: a64_opt6.resolve_inline(&g.a)
  r.close()
  if init_fix != NO: g.a.words[init_fix] = encode_bl((g.init_pos as int) - (init_fix as int))
  g

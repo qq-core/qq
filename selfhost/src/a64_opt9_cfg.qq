@@ -242,7 +242,7 @@ _latch_dup_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, sw, bo
    fidx = fixups.ptr[fi].idx
    if fidx >= sw && fidx < sw + tot:
     u = fidx - sw; fx_b[u >> 6] |= 1 << (u & 63)
-    if fixups.ptr[fi].kind >= FX_RO && u + 1 < tot { u2 = u + 1; fx_b[u2 >> 6] |= 1 << (u2 & 63) }
+    if addr_pair(fixups.ptr[fi].kind)&&u+1<tot {u2=u+1;fx_b[u2>>6]|=1<<(u2 & 63)}
   for ti in st_tr..trap_brs.len:
    oi = trap_brs.ptr[ti] >> 16
    if oi >= sw && oi < sw + tot && wp[oi - sw] == 0xd503201f:
