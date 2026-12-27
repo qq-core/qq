@@ -35,6 +35,41 @@ type_lines({
   '  ]',
 })
 type_lines({ 'value() uint:', ' n :=', '  if ok: 2', '  elif slow: 1', '  else: 0' })
+-- The next clause can close more than one suite, including a catch list
+-- whose last arm ends with a brace on a line of its own.
+type_lines({
+  'recover(flag bool) uint:',
+  ' if flag:',
+  '  return read() catch:',
+  '   limit: 1',
+  '   _: {return 0} // if',
+  ' elif !flag:',
+  '  return read() catch:',
+  '   limit: 1',
+  '   _: {',
+  '    return 2',
+  '   }',
+  ' else:',
+  '  return 4',
+})
+type_lines({
+  'check(a bool,b bool):',
+  ' if a:',
+  '  if b:',
+  '   return',
+  '  else:',
+  '   for i..3 if i>0:',
+  '    return',
+  ' else:',
+  '  return',
+})
+type_lines({ 'value(a bool,b bool) uint:', ' if a: return if b: 1 else: 2', ' else: return 0' })
+type_lines({
+  'validate(flag bool,x uint)!bad:',
+  ' if flag: x>0 else bad',
+  ' elif x>2: x<8 else return',
+  ' else: x==0 else bad',
+})
 -- Each new group in a split condition still belongs to the same if.
 local condition = {
   'either(a bool,b bool,c bool,d bool) uint:',

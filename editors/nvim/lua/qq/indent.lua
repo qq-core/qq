@@ -8,7 +8,7 @@ local function scan(text, row, prev)
   local raw = prev and prev.raw
   local stack = prev and prev.stack
   local first = raw or row
-  local quote, inline, i = nil, false, 1
+  local quote, pending, i = nil, raw and prev.pending or 0, 1
   while i <= #text do
     local ch = text:sub(i, i)
     if raw then
@@ -27,13 +27,20 @@ local function scan(text, row, prev)
       i = i + 1
     elseif ch == '"' or ch == "'" then
       quote = ch
-    elseif ch == 'i' and text:find('^%f[%w_]if%f[^%w_]', i) then
-      inline = true
+    elseif ch == 'i' or ch == 'e' then
+      -- An inline "else:" can close an inner if while the outer if stays open.
+      -- Guards like "else return" and "else io" close neither.
+      local word = text:match('^%f[%w_][%w_]+', i)
+      if word == 'if' or (word == 'elif' and pending == 0) then
+        pending = pending + 1
+      elseif word == 'else' and pending > 0 and text:find('^%s*[:{]', i + #word) then
+        pending = pending - 1
+      end
     elseif closing[ch] then
       -- A row like "b)||(" continues the group that just closed.
-      stack = { close = closing[ch], row = first, outer = stack }
+      stack = { close = closing[ch], row = first, outer = stack, pending = pending }
     elseif stack and ch == stack.close then
-      first, stack = math.min(first, stack.row), stack.outer
+      first, pending, stack = math.min(first, stack.row), stack.pending, stack.outer
     end
     i = i + 1
   end
@@ -45,7 +52,7 @@ local function scan(text, row, prev)
     stack = stack,
     open = (stack and stack.row == first) or code:find(':$') or code:find('[^=<>!]=$'),
     empty_struct = code:find('%f[%w_]struct%f[^%w_]'),
-    inline = inline or code:find('^}') or code:find('^elif%f[^%w_]'),
+    pending = pending,
   }
 end
 
@@ -67,13 +74,32 @@ local function preceding(row)
     state[i] = scan(vim.fn.getline(i), i, state[i - 1])
     state.count = i
   end
-  return state[row - 1]
+  return state[row - 1], state
+end
+
+-- An else can follow several nested suites, such as a catch list in a
+-- return. Skip siblings at each level to find the nearest enclosing if.
+local function clause_indent(prev, state, base, step)
+  local fallback = math.max(0, base - step)
+  while true do
+    -- A loop filter uses if but cannot take an else.
+    if prev.pending > 0 and not vim.fn.getline(prev.row):find('^%s*for%f[^%w_]') then return base end
+    if base == 0 then return fallback end
+    local indent
+    repeat
+      prev = state[prev.row - 1]
+      if not prev then return fallback end
+      indent = vim.fn.indent(prev.row)
+    until indent < base
+    if not prev.open then return fallback end
+    base = indent
+  end
 end
 
 function M.get(row)
   local line = vim.trim(vim.fn.getline(row))
   if line:sub(1, 2) == '//' then return -1 end
-  local prev = preceding(row)
+  local prev, state = preceding(row)
   if not prev then return 0 end
   if prev.raw then return -1 end
 
@@ -84,7 +110,7 @@ function M.get(row)
   -- Reindenting a nested branch can change which 'if' owns the 'else'.
   if line ~= '' and (vim.fn.indent(row) ~= base or prev.stack or prev.empty_struct) then return -1 end
   if line == 'else' or line == 'elif' then
-    return prev.inline and base or math.max(0, base - step)
+    return clause_indent(prev, state, base, step)
   end
   return prev.open and base + step or base
 end
