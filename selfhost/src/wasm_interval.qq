@@ -56,11 +56,7 @@ pkg recognize(g *WGen,cond,s uint,single bool) IvalArm:
   t=sm.tys[c1];if t.kind!=K_INT: return IvalArm{}
   ca=wasm_reg.const_u64(sm,a);cb=wasm_reg.const_u64(sm,b)
   if !ca.ok||!cb.ok: return IvalArm{}
-  lo=wasm_reg.norm_const(ca.v,t);hi=wasm_reg.norm_const(cb.v,t);sg=t.flag
-  min_v=if sg: 0x8000000000000000 else: 0;max_v=if sg: 0x7fffffffffffffff else: 0xffffffffffffffff
-  if (lt1&&lo==max_v)||(lt2&&hi==min_v): return IvalArm{}
-  if lt1: lo++
-  if lt2: hi--
-  if (if sg: (lo as int) > (hi as int) else: lo > hi)||hi - lo==0xffffffffffffffff: return IvalArm{}
-  return IvalArm{ok=true sg=sg inc=inc xlid=x dst_wl=dst_wl lo=lo hi=hi}
+  lo=wasm_reg.norm_const(ca.v,t);span=wasm_reg.norm_const(cb.v,t);sg=t.flag
+  if interval_bounds(&lo,&span,lt1,lt2,sg)!=1: return IvalArm{}
+  return IvalArm{ok=true sg=sg inc=inc xlid=x dst_wl=dst_wl lo=lo hi=lo+span}
  IvalArm{}
