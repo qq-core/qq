@@ -175,7 +175,7 @@ qq build --release -t x86_64-linux -o flexgrep examples/flexgrep/main.qq
 wc -c flexgrep
 ```
 
-With qq 0.8.21 on x86-64 Linux this produced a standalone 100,112-byte executable. That's one example in the 100–150 KB range. A program that only prints a string can be much smaller. Adding a parser or keeping debug information can make a program much larger.
+On x86-64 Linux, `wc` printed `100112 flexgrep`. We used [the same revision](https://github.com/qq-core/qq/tree/ce1136c771e338f5000e4327839405b54d107419/examples/flexgrep) for the compiler, standard library and example. That's one standalone executable in the 100–150 KB range. If your count differs, check which sources you built and whether you kept debug information.
 
 ## Know what the next run reuses
 

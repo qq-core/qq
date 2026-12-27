@@ -113,7 +113,7 @@ Follow that entry to the source. For a single-byte needle, `count` uses a `trust
 
 Try the longer row on line 7 of `row.qq`. Run `qq run row.qq` and `qq safety --json row.qq` again. You get the same count and the same entry for `str.count`. The report tells you which code you can reach. The input determines which code you run. Put `"a,,c"` back and save the file.
 
-In a project with a `qq.toml`, run `qq pkg-audit --json` from the project directory to see the capabilities reachable through packages and where they're used. A fresh project can have an empty package report and still call trusted code in the standard library.
+In a project with a `qq.toml`, you can also ask which capabilities your dependencies need. Try `qq pkg-audit --help`. If your compiler recognises the command, run `qq pkg-audit --json` from the project directory. A fresh project can have an empty package report and still call trusted code in the standard library.
 
 ## Hover before you save
 
@@ -125,7 +125,7 @@ The [server](../../selfhost/src/lsp.qq) keeps a version of the open document in 
 
 ## Stop at the same line twice
 
-On Linux, install Clang and GDB 14 or later with Python and Debug Adapter Protocol support. The [debugging guide](../debugging.md) covers editor setup and LLDB too.
+On Linux, install Clang and GDB 14 or later with Python and Debug Adapter Protocol support. Run `qq dap --help`. If you see `unknown command`, you can [use GDB directly](#follow-the-return-value). The [debugging guide](../debugging.md) covers editor setup and LLDB too.
 
 Look back at Listing 3.5a. Both `main` and the test call `separators`. If you stop inside that function, how can you tell who called it?
 
@@ -150,7 +150,9 @@ The argument is the same. Select the caller's frame again. This time you're at t
 
 With GDB selected, the [extension](../../editors/vscode/debug.js) starts `qq dap --adapter gdb` and passes the path to its value printers. The [debug adapter](../../selfhost/src/dap_build.qq) builds a temporary program or a driver for the named test. It leaves execution to the debugger so you can set breakpoints before the first call.
 
-To keep a debug build of the program yourself, run this on Linux.
+## Follow the return value
+
+What did `separators` return? Let's find out with GDB in a terminal. First, build the program on Linux.
 
 ```sh
 qq build -g -O0 -t native -o app row.qq
@@ -158,9 +160,11 @@ qq build -g -O0 -t native -o app row.qq
 
 This path goes through C11 and Clang. The [C emitter](../../selfhost/src/cgen.qq) writes `#line` directives to identify the original file and line. That's how you can stop at `row.qq:4` even though Clang compiled a C file.
 
+Start GDB with `gdb -q ./app`. At its prompt, type `break row.qq:4`, then `run`. When GDB stops in `separators`, type `finish`. GDB runs until the function returns. Look for `Value returned is $1 = 2`. Type `continue`, then `quit`.
+
 ## Inspect a local variable
 
-We know what went into `separators`. Let's see what came out. On x86-64 Linux we can use the direct backend to inspect an integer in an unoptimised build.
+Can we see the same value in the caller? On x86-64 Linux we can ask the direct backend to record where it stores `n`. If you're using the 0.8.21 release, stay with `finish` above. Its direct backend records line numbers but leaves out local variable locations.
 
 ```sh
 qq build -g -O0 -t x86_64-linux -o row.direct row.qq
