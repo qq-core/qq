@@ -1,0 +1,14 @@
+/// Test driver for statement boundaries and the largest parameter slot.
+/// A zero byte separates records and is illegal in SQL source.
+import _qqlite_lex as lex
+import _qqlite_parse as parser
+import std/io
+
+main() int uses alloc io:
+ src=io.read_stdin_limit(4<<20) !_: return 2
+ spans=lex.split(src.as_str()) !_: return 3
+ while spans.next() as sql:
+  p=parser.parse(sql) !_: return 3
+  line=f"{p.params}\t{sql}\x00"
+  io.write_stdout(line.as_str()) !write: return 4
+ 0

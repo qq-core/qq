@@ -1,0 +1,123 @@
+/// SQLite window definitions, reference resolution and frame syntax.
+import _qqlite_parse as q
+import std/str
+
+pkg enum Mode: range rows groups
+pkg enum Kind: first preceding current following last
+pkg enum Exclude: implicit no_others current group ties
+pkg struct Bound: kind Kind,id uint
+
+pkg struct Window:
+ parts Vec<uint>
+ order Vec<q.OrderTerm>
+ start,stop Bound
+ mode Mode
+ exclude Exclude
+ _name Buf
+ _named,_direct,_explicit bool
+
+pkg struct Definition: first uint,name Buf,spec Window
+pkg definition(first uint,name Buf,spec Window) Definition: Definition{=first =name =spec}
+
+_bound(p *q.Parser,depth uint) Bound!q.Err uses alloc:
+ if p.eat("unbounded"):
+  if p.eat("preceding"): return Bound{kind=.first}
+  p.need("following")?
+  return Bound{kind=.last}
+ if p.eat("current"):
+  p.need("row")?
+  return Bound{kind=.current}
+ // SQLite discards nonconstant bounds before window name resolution.
+ prior=p.swap_frame_offset(true)
+ defer: _=p.swap_frame_offset(prior)
+ id=p.nested(depth)?
+ if p.eat("preceding"): return Bound{kind=.preceding =id}
+ p.need("following")?
+ Bound{kind=.following =id}
+
+_frame(p *q.Parser,w *Window,depth uint)!q.Err uses alloc:
+ if p.eat("rows"): w.mode=.rows
+ elif p.eat("groups"): w.mode=.groups
+ elif !p.eat("range"): return
+ w._explicit=true
+ between=p.eat("between")
+ w.start=_bound(p,depth)?
+ if between:
+  p.need("and")?
+  w.stop=_bound(p,depth)?
+ if w.start.kind==.last||w.stop.kind==.first||w.stop.kind as uint<w.start.kind as uint: fail syntax
+ if !p.eat("exclude"): return
+ if p.eat("current") {p.need("row")?;w.exclude=.current}
+ elif p.eat("group"): w.exclude=.group
+ elif p.eat("ties"): w.exclude=.ties
+ else {p.need("no")?;p.need("others")?;w.exclude=.no_others}
+
+pkg read(p *q.Parser,depth uint,definition bool=false) Window!q.Err uses alloc:
+ w=Window{stop=Bound{kind=.current}}
+ if !p.eat("("):
+  if definition: fail syntax
+  return Window{_name=p.name()? _named=true _direct=true}
+ if p.identifier()&&!p.is("partition")&&!p.is("range")&&!p.is("rows")&&!p.is("groups"):
+  name=p.name()?
+  w=Window{_name=name _named=true stop=Bound{kind=.current}}
+ if p.eat("partition"):
+  p.need("by")?
+  while true:
+   w.parts.push(p.nested(depth)?)
+   if w.parts.len>2000: fail toolarge
+   if !p.eat(","): break
+ if p.eat("order"):
+  terms=p.order_terms(depth)?
+  w.order.close();w.order=terms
+ _frame(p,&w,depth)?
+ p.need(")")?
+ w
+
+pkg resolve_all(specs *Vec<Window>,defs const *Vec<Definition>,
+ nodes const *Vec<q.Node>,first uint) bool!syntax|toolarge uses alloc:
+ changed=false
+ for id in first..nodes.len:
+  n=nodes[id]
+  if n.op==.call&&n.right!=0&&specs[n.right-1]._named:
+   specs[n.right-1].resolve(defs[..],first)?
+   changed=true
+ changed
+
+pkg Window.resolve(defs const []Definition,first uint)!syntax|toolarge uses alloc:
+ if !_named: return
+ // A direct reference inherits the frame. Chaining may only add a new frame.
+ i=defs.len
+ while i>0:
+  i--
+  d=&defs[i]
+  if d.first!=first||!str.eq_ignore_ascii(_name.as_str(),d.name.as_str()): continue
+  base=&d.spec
+  if parts.len!=0||(order.len!=0&&base.order.len!=0): fail syntax
+  if _direct:
+   mode=base.mode;start=base.start;stop=base.stop;exclude=base.exclude;_explicit=base._explicit
+  elif base._explicit: fail syntax
+  parts.extend_slice(base.parts[..])
+  order.extend_slice(base.order[..])
+  _named=false
+  return
+ fail syntax
+
+test "qqlite resolves named windows, frame chaining and exclusions":
+ text=str.buf_from("sum(x) OVER (w ROWS BETWEEN 2 PRECEDING AND CURRENT ROW EXCLUDE TIES)")
+ text.push(" WINDOW base AS (PARTITION BY a), w AS (base ORDER BY b DESC)")
+ p=q.parse(text.as_str())?
+ id=p.expr()?
+ p.windows(1)?
+ assert(p.done())
+ w=p.window(id) else {assert(false);return}
+ assert(w.parts.len==1&&w.order.len==1&&w.order[0].desc)
+ assert(w.mode==.rows&&w.exclude==.ties&&w.start.kind==.preceding&&w.stop.kind==.current)
+ assert(p.raw(p.nodes[w.start.id].tok)=="2")
+
+test "qqlite rejects invalid frame specifications and nested windows":
+ for s in ["sum(x) OVER (ROWS 1 FOLLOWING)","sum(x) OVER (GROUPS BETWEEN CURRENT ROW AND 1 PRECEDING)",
+  "sum(x) OVER (RANGE UNBOUNDED FOLLOWING)","sum(DISTINCT x) OVER ()",
+  "sum(rank() OVER ()) OVER ()","rank() OVER (ORDER BY rank() OVER ())"]:
+  p=q.parse(s)?
+  _=p.expr() !syntax: continue
+  assert(false)

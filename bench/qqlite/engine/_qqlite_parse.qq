@@ -1,0 +1,430 @@
+/// Cursor for SQLite statements and a shared, offset-based expression tree.
+import _qqlite_lex as lex
+import _qqlite_parse_window as wi
+import std/str
+import std/vec
+
+type Err=syntax|toolarge|unsupported
+pkg const JOIN_AND uint=0xffff_ffff_ffff_fffe
+
+enum Op:
+ null_lit number string blob param column star unary binary call
+ between in_list pattern collate cast_expr case_expr subquery exists_expr row_expr
+
+// Qualifiers use token+1. A column's left field names the table, aux the schema.
+struct Node:
+ op Op
+ neg,distinct bool
+ _height,_shape byte // Bit 0 marks an integer zero. Bit 1 retains a call requiring resolution.
+ tok,left,right,aux uint
+ _offset,_count word
+
+pkg Node.zero() bool: _shape==1
+pkg Node.retained() bool: _shape&2!=0
+struct OrderTerm: id uint,desc,nulls_last bool
+
+struct Parser:
+ sql str
+ pos,params uint
+ nodes Vec<Node>
+ _tokens Vec<lex.Token>
+ _args,_pending Vec<uint>
+ _orders Vec<OrderTerm>
+ _windows Vec<wi.Window>
+ _defs Vec<wi.Definition>
+ _frame_offset bool
+
+parse(sql str) Parser!Err uses alloc:
+ tokens=vec.new<lex.Token>()
+ params=lex.scan(sql,&tokens)?
+ p=Parser{=sql =params _tokens=tokens}
+ p.nodes.push(Node{})
+ p
+
+/// Reuse the token stream and allocations for another execution of the same SQL.
+Parser.rewind() uses alloc:
+ pos=0;nodes.truncate(1)
+ _args.clear();_pending.clear();_orders.clear()
+ _windows.clear();_defs.clear()
+
+Parser.end() uint: _tokens.len
+pkg Parser.token(i uint) lex.Token: _tokens[i]
+Parser.done() bool: pos>=_tokens.len
+Parser.seek(offset uint): pos=if offset<_tokens.len: offset else: _tokens.len
+
+/// Keep parameter slots and source offsets stable when compiling a nested SELECT.
+Parser.subquery(start,stop uint) Parser uses alloc:
+ sub=Parser{=params}
+ copy_tokens(start,stop,&sub)
+ sub.sql=sql
+ sub
+
+pkg Parser.copy_tokens(start,stop uint,sub *Parser) uses alloc:
+ if start<stop&&stop<=_tokens.len: sub._tokens.extend_slice(_tokens[start..stop])
+ sub.nodes.push(Node{})
+
+// "IN tab" has the same bindings as "IN (SELECT * FROM tab)".
+pkg Parser.table_slots(start uint,nested *Parser):
+ nested.params=params
+ for i in 3..nested.end(): nested._tokens[i].arg=_tokens[start+i-3].arg
+
+Parser.raw(token uint) str:
+ if token>=_tokens.len: return if token==JOIN_AND: "and" else: ""
+ t=_tokens[token]
+ sql[t.lo as uint..t.hi as uint]
+
+/// Original spelling between two token positions, excluding the token at stop.
+Parser.span(start,stop uint) str:
+ if start>=stop||stop>_tokens.len: return ""
+ sql[_tokens[start].lo as uint.._tokens[stop-1].hi as uint]
+
+Parser.peek() str: raw(pos)
+Parser.is(s str) bool: !done()&&str.eq_ignore_ascii(peek(),s)
+Parser.eat(s str) bool:
+ if !is(s): return false
+ pos++;true
+
+Parser.need(s str)!syntax: eat(s) else syntax
+Parser.bind(token uint) uint: if token<_tokens.len: _tokens[token].arg as uint else: 0
+
+Parser.quoted(token uint) bool:
+ s=raw(token)
+ s.len>0&&(s[0] in '"','\'','[','`')
+
+Parser.unquote(token uint) Buf uses alloc: lex.unquote(raw(token))
+Parser.identifier() bool: !done()&&(_tokens[pos].kind in lex.ID,lex.STRING)
+pkg Parser.literal() bool:
+ if done(): return false
+ if _tokens[pos].kind in lex.NUMBER,lex.BLOB,lex.STRING: return true
+ is("null")||is("current_time")||is("current_date")||is("current_timestamp")
+
+Parser.name() Buf!syntax uses alloc:
+ identifier() else syntax
+ pos++;unquote(pos-1)
+
+/// Function arguments, row elements, IN items or alternating WHEN/THEN expressions.
+Parser.args(id uint) const []uint:
+ n=nodes[id]
+ start=n._offset as uint
+ _args[start..start+(n._count as uint)]
+
+Parser.order(id uint) const []OrderTerm:
+ n=nodes[id]
+ if n.op!=.call||n.aux==0: return _orders[..0]
+ start=n.aux
+ _orders[start..start+_orders[start-1].id]
+
+Parser._list(n *Node,base uint) uses alloc:
+ n._offset=_args.len as word;n._count=(_pending.len-base) as word
+ _args.extend_slice(_pending[base..])
+ _pending.truncate(base)
+
+// Both syntactic nesting and the height of left-associative chains must be bounded.
+const _MAX_HEIGHT=128
+Parser._measure(n *Node)!toolarge:
+ h byte=0
+ match n.op:
+  .unary|.collate|.cast_expr|.call:
+   h=nodes[n.left]._height;n._shape|=nodes[n.left]._shape&2
+  .binary|.in_list|.case_expr|.between|.pattern:
+   h=nodes[n.left]._height;h max=nodes[n.right]._height
+   n._shape|=(nodes[n.left]._shape|nodes[n.right]._shape)&2
+   if n.op==.between||n.op==.pattern:
+    h max=nodes[n.aux]._height;n._shape|=nodes[n.aux]._shape&2
+  _: {}
+ if n._count!=0:
+  start=n._offset as uint
+  for i in start..start+(n._count as uint):
+   h max=nodes[_args[i]]._height;n._shape|=nodes[_args[i]]._shape&2
+ if n.op==.call:
+  if n.aux!=0:
+   for i in n.aux..n.aux+_orders[n.aux-1].id: h max=nodes[_orders[i].id]._height
+  if n.right!=0:
+   w=&_windows[n.right-1]
+   for id in w.parts: h max=nodes[id]._height
+   for term in w.order: h max=nodes[term.id]._height
+   h max=nodes[w.start.id]._height
+   h max=nodes[w.stop.id]._height
+ if h>=_MAX_HEIGHT: fail toolarge
+ n._height=h+1
+
+Parser._node(n Node) uint!toolarge uses alloc:
+ if nodes.len>lex.MAX_TOKENS: fail toolarge
+ _measure(&n)?
+ nodes.push(n)
+ nodes.len-1
+
+Parser._query() bool: is("select")||is("values")||is("with")
+
+// The statement parser consumes the inner query later, sharing this parameter numbering.
+Parser._query_node(tok uint,op Op) uint!Err uses alloc:
+ _query() else syntax
+ start=pos;_skip_group()?
+ _node(Node{=tok =op left=start right=pos-1})?
+
+Parser._skip_group()!Err:
+ level=1
+ while !done():
+  if eat(")"):
+   level--
+   if level==0: return
+  elif eat("("):
+   level++
+   if level>_MAX_HEIGHT: fail toolarge
+  elif is(";"): fail syntax
+  else: pos++
+ fail syntax
+
+Parser._case(tok,depth uint) uint!Err uses alloc:
+ n=Node{op=.case_expr =tok}
+ if !is("when"): n.left=_expr(1,depth)?
+ base=_pending.len
+ while eat("when"):
+  cond=_expr(1,depth)?;need("then")?
+  val=_expr(1,depth)?
+  _pending.push(cond);_pending.push(val)
+ if _pending.len==base: fail syntax
+ if eat("else"): n.right=_expr(1,depth)?
+ need("end")?;_list(&n,base)
+ _node(n)?
+
+pkg Parser.type_number()!syntax:
+ if !eat("+"): _=eat("-")
+ if done()||_tokens[pos].kind!=lex.NUMBER||str.index_of_byte(raw(pos),'_')!=none: fail syntax
+ pos++
+
+Parser._cast(tok,depth uint) uint!Err uses alloc:
+ need("(")?
+ left=_expr(1,depth)?
+ need("as")?
+ start=pos
+ while identifier(): pos++
+ if pos!=start&&eat("("):
+  type_number()?
+  if eat(","): type_number()?
+  need(")")?
+ stop=pos;need(")")?
+ _node(Node{op=.cast_expr =tok =left right=start aux=stop})?
+
+pkg Parser.order_terms(depth uint) Vec<OrderTerm>!Err uses alloc:
+ need("by")?
+ terms=vec.new<OrderTerm>()
+ while true:
+  id=_expr(1,depth)?
+  desc=eat("desc")
+  if !desc: _=eat("asc")
+  last=desc
+  if eat("nulls"):
+   last=eat("last")
+   if !last: need("first")?
+  terms.push(OrderTerm{=id =desc nulls_last=last})
+  if terms.len>2000: fail toolarge
+  if !eat(","): break
+ terms
+
+pkg Parser.nested(depth uint) uint!Err uses alloc: _expr(1,depth)?
+pkg Parser.swap_frame_offset(value bool) bool {prior=_frame_offset;_frame_offset=value;prior}
+
+pkg Parser.call_at(token uint) uint!Err uses alloc:
+ saved=pos
+ defer: seek(saved)
+ seek(token+1);need("(")?
+ _call(token,1)?
+
+Parser.window(id uint) ?const *wi.Window:
+ n=nodes[id]
+ if n.op!=.call||n.right==0: return none
+ &_windows[n.right-1]
+
+Parser.resolve_windows(first uint)!syntax|toolarge uses alloc:
+ if _windows.len==0: return
+ if wi.resolve_all(&_windows,&_defs,&nodes,first)?:
+  // Named windows acquire children after their call and its ancestors
+  // have been parsed. Recheck the affected expression trees in node order.
+  for id in first..nodes.len:
+   n=nodes[id]
+   _measure(&n)?
+   nodes[id]=n
+
+Parser.windows(first uint)!Err uses alloc:
+ if eat("window"):
+  while true:
+   name=name()?;need("as")?
+   count=_windows.len
+   spec=wi.read(self,0,true)?
+   if _windows.len!=count: fail syntax
+   spec.resolve(_defs[..],first)?
+   _defs.push(wi.definition(first,name,spec))
+   if !eat(","): break
+ resolve_windows(first)?
+
+Parser._call(tok,depth uint) uint!Err uses alloc:
+ nw=_windows.len
+ n=Node{op=.call =tok _shape=2}
+ base=_pending.len
+ // SQLite binds f(*) with the same empty argument list as f().
+ if !eat("*"):
+  n.distinct=eat("distinct")
+  if !n.distinct: _=eat("all")
+  if !is(")")&&!is("order"):
+   while true:
+    arg=_expr(1,depth)?
+    _pending.push(arg)
+    if _pending.len-base>1000: fail toolarge
+    if !eat(","): break
+  if eat("order"):
+   if _pending.len==base:
+    // SQLite parses but discards a zero-argument call's sort list.
+    // Keep token and parameter positions while dropping detached nodes.
+    mark=nodes.len;args=_args.len;orders=_orders.len
+    _=order_terms(depth)?
+    nodes.truncate(mark);_args.truncate(args);_orders.truncate(orders);_windows.truncate(nw)
+   else:
+    terms=order_terms(depth)?
+    _orders.push(OrderTerm{id=terms.len})
+    n.aux=_orders.len
+    _orders.extend_slice(terms[..])
+ need(")")?
+ if is("filter")&&raw(pos+1)=="(":
+  pos+=2;need("where")?
+  n.left=_expr(1,depth)?
+  need(")")?
+ if is("over")&&pos+1<_tokens.len&&(raw(pos+1)=="("||(_tokens[pos+1].kind in lex.ID,lex.STRING)):
+  if n.distinct||n.aux!=0: fail syntax
+  pos++
+  win=wi.read(self,depth)?
+  if nw!=_windows.len: fail syntax
+  if !_frame_offset {_windows.push(win);n.right=_windows.len}
+ _list(&n,base)
+ _node(n)?
+
+Parser._prefix(depth uint) uint!Err uses alloc:
+ if done(): fail syntax
+ tok=pos;t=_tokens[pos];pos++
+ match t.kind:
+  lex.NUMBER: return _node(Node{op=.number =tok _shape=lex.zero(raw(tok)) as byte})?
+  lex.STRING: if !is("."): return _node(Node{op=.string =tok})?
+  lex.BLOB: return _node(Node{op=.blob =tok})?
+  lex.PARAM: return _node(Node{op=.param =tok aux=t.arg as uint})?
+  lex.SYMBOL:
+   s=raw(tok)
+   if s=="(":
+    if _query(): return _query_node(tok,.subquery)?
+    id=_expr(1,depth)?
+    if is(","):
+     base=_pending.len
+     _pending.push(id)
+     while eat(","):
+      if _pending.len-base>=2000: fail toolarge
+      item=_expr(1,depth)?
+      _pending.push(item)
+     need(")")?
+     n=Node{op=.row_expr =tok}
+     _list(&n,base)
+     return _node(n)?
+    need(")")?
+    return id
+   if s=="+"||s=="-"||s=="~":
+    child=_expr(12,depth)?
+    return _node(Node{op=.unary =tok left=child})?
+   if s=="*"&&depth==1: return _node(Node{op=.star =tok})?
+   fail syntax
+  lex.RESERVED:
+   s=raw(tok)
+   if str.eq_ignore_ascii(s,"null"): return _node(Node{op=.null_lit =tok})?
+   if str.eq_ignore_ascii(s,"not"):
+    child=_expr(3,depth)?
+    return _node(Node{op=.unary =tok left=child})?
+   if str.eq_ignore_ascii(s,"case"): return _case(tok,depth)?
+   if str.eq_ignore_ascii(s,"exists"):
+    need("(")?
+    return _query_node(tok,.exists_expr)?
+   fail syntax
+  _: {}
+ if str.eq_ignore_ascii(raw(tok),"cast"): return _cast(tok,depth)?
+ if eat("("): return _call(tok,depth)?
+ if !eat("."): return _node(Node{op=.column =tok})?
+ if depth==1&&eat("*"): return _node(Node{op=.star tok=pos-1 left=tok+1})?
+ identifier() else syntax
+ pos++
+ if eat("."):
+  qualifier=pos-1
+  identifier() else syntax
+  pos++
+  return _node(Node{op=.column tok=pos-1 left=qualifier aux=tok+1})?
+ _node(Node{op=.column tok=pos-1 left=tok+1})?
+
+Parser._in(n *Node,depth uint)!Err uses alloc:
+ n.op=.in_list
+ if !eat("("):
+  start=pos
+  identifier() else syntax
+  pos++
+  if eat("."):
+   identifier() else syntax
+   pos++
+  if eat("("): _skip_group()?
+  n.right=_node(Node{op=.subquery tok=start left=start right=pos aux=1})?
+  return
+ if _query():
+  n.right=_query_node(pos-1,.subquery)?
+ elif !eat(")"):
+  base=_pending.len
+  while true:
+   item=_expr(1,depth)?
+   _pending.push(item)
+   if !eat(","): break
+  need(")")?
+  if _pending.len==base+1&&nodes[_pending[base]].op==.subquery:
+   n.right=_pending[base];_pending.truncate(base)
+  else: _list(n,base)
+  return
+ n._shape=(!n.neg&&n.right==0) as byte
+
+Parser._comparison(left,depth uint) uint!Err uses alloc:
+ neg=eat("not")
+ n=Node{op=.binary tok=pos =left =neg}
+ if eat("between"):
+  n.op=.between
+  n.right=_expr(3,depth)?
+  need("and")?;n.aux=_expr(5,depth)?
+ elif eat("in"): _in(&n,depth)?
+ elif !done()&&_tokens[pos].kind==lex.ID&&_tokens[pos].prec==4:
+  pos++;n.op=.pattern;n._shape=2
+  n.right=_expr(5,depth)?
+  if eat("escape"): n.aux=_expr(6,depth)?
+ elif neg:
+  need("null")?;n.op=.unary
+ elif eat("isnull"): n.op=.unary
+ elif eat("notnull"):
+  n.op=.unary;n.neg=true
+ else:
+  need("is")?
+  n.neg=eat("not")
+  if eat("distinct"):
+   need("from")?;n.neg=!n.neg
+  n.right=_expr(5,depth)?
+ _node(n)?
+
+Parser._expr(min,depth uint) uint!Err uses alloc:
+ if depth>=_MAX_HEIGHT: fail toolarge
+ depth++
+ left=_prefix(depth)?
+ while !done():
+  t=_tokens[pos];prec=t.prec as uint
+  if prec<min: break
+  if nodes[left].op==.star: fail syntax
+  if prec==11:
+   pos++
+   identifier() else syntax
+   pos++
+   left=_node(Node{op=.collate tok=pos-1 =left})?
+  elif prec==4&&t.kind!=lex.SYMBOL:
+   left=_comparison(left,depth)?
+  else:
+   tok=pos;pos++;right=_expr(prec+1,depth)?
+   zero=prec==2&&(nodes[left].zero()||nodes[right].zero())
+   left=_node(Node{op=.binary =tok =left =right _shape=zero as byte})?
+ left
+
+Parser.expr() uint!Err uses alloc: _expr(1,0)?

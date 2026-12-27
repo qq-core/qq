@@ -1,0 +1,144 @@
+import _qqlite_parse: parse
+import std/str
+
+test "qqlite cursor keeps quoted keywords distinct and retains source spans":
+ p=parse(" -- test\n Select \"NULL\" /* c */ AS `or``1`, [and], :name, ?2 ; -- tail")?
+ assert(p.is("select")&&!p.identifier())
+ p.need("select")?
+ start=p.pos
+ assert(!p.is("null")&&p.quoted(start)&&p.identifier())
+ id=p.expr()?
+ assert(p.nodes[id].op==.column&&p.unquote(p.nodes[id].tok).as_str()=="NULL")
+ p.need("as")?
+ alias=p.name()?
+ assert(alias.as_str()=="or`1")
+ assert(p.span(start,p.pos)=="\"NULL\" /* c */ AS `or``1`")
+ p.need(",")?
+ assert(!p.is("and")&&p.name()?.as_str()=="and")
+ p.need(",")?
+ x=p.expr()?
+ assert(p.nodes[x].op==.param&&p.nodes[x].aux==1)
+ p.need(",")?
+ y=p.expr()?
+ assert(p.nodes[y].op==.param&&p.nodes[y].aux==2)
+ p.need(";")?
+ assert(p.done()&&p.pos==p.end()&&p.peek()=="")
+ p.rewind()
+ assert(p.params==2&&p.nodes.len==1&&p.is("select"))
+ p.seek(start)
+ assert(p.expr()? ==id)
+
+test "qqlite nested SELECT keeps outer parameter indices":
+ p=parse("?4 IN (SELECT :x WHERE ?=:x)")?
+ id=p.expr()?
+ n=p.nodes[p.nodes[id].right]
+ sub=p.subquery(n.left,n.right)
+ assert(sub.params==6&&sub.bind(1)==5&&sub.bind(3)==6&&sub.bind(5)==5)
+ assert(sub.span(0,sub.end())=="SELECT :x WHERE ?=:x")
+ sub.seek(1)
+ arg=sub.expr()?
+ assert(sub.nodes[arg].aux==5&&sub.is("where"))
+
+test "qqlite precedence follows SQLite across logical, comparison and arithmetic operators":
+ p=parse("NOT a.b = -1+2*3||4 COLLATE binary AND x IS NOT DISTINCT FROM 9 OR y NOT BETWEEN 1+2 AND 5")?
+ top=p.expr()?
+ assert(p.done())
+ root=p.nodes[top];assert(p.raw(root.tok)=="OR")
+ a=p.nodes[root.left];assert(p.raw(a.tok)=="AND")
+ lo=p.nodes[a.left];assert(lo.op==.unary&&p.raw(lo.tok)=="NOT")
+ eq=p.nodes[lo.left];assert(p.raw(eq.tok)=="=")
+ col=p.nodes[eq.left];assert(col.op==.column&&p.raw(col.left-1)=="a"&&p.raw(col.tok)=="b")
+ add=p.nodes[eq.right];assert(p.raw(add.tok)=="+"&&p.nodes[add.left].op==.unary)
+ mul=p.nodes[add.right];assert(p.raw(mul.tok)=="*")
+ concat=p.nodes[mul.right];assert(p.raw(concat.tok)=="||"&&p.nodes[concat.right].op==.collate)
+ is_op=p.nodes[a.right];assert(p.raw(is_op.tok)=="IS"&&!is_op.neg)
+ between=p.nodes[root.right];assert(between.op==.between&&between.neg&&p.raw(p.nodes[between.right].tok)=="+")
+
+test "qqlite nested argument lists, ORDER BY and FILTER":
+ text=str.buf_from("group_concat(DISTINCT upper(x) ORDER BY lower(y) DESC NULLS")
+ text.push(" FIRST, z) FILTER (WHERE a IN (1, abs(-2), 3)) as out")
+ p=parse(text.as_str())?
+ id=p.expr()?
+ n=p.nodes[id]
+ assert(n.op==.call&&n.distinct&&p.is("as")&&p.args(id).len==1)
+ nested=p.args(id)[0];assert(p.nodes[nested].op==.call&&p.args(nested).len==1)
+ terms=p.order(id)
+ assert(terms.len==2&&terms[0].desc&&!terms[0].nulls_last&&!terms[1].desc&&!terms[1].nulls_last)
+ assert(p.nodes[n.left].op==.in_list&&p.args(n.left).len==3)
+ assert(p.args(p.args(n.left)[1]).len==1)
+
+test "qqlite CASE, CAST, subqueries, escaped patterns and aliases":
+ text=str.buf_from("CASE id WHEN 1 THEN CAST(x AS decimal(10, 2)) WHEN 2 THEN EXISTS")
+ text.push(" (SELECT f(?1)) ELSE col NOT LIKE 'a!' ESCAPE '!' END alias")
+ p=parse(text.as_str())?
+ id=p.expr()?
+ n=p.nodes[id]
+ assert(n.op==.case_expr&&p.args(id).len==4&&p.is("alias"))
+ cast=p.nodes[p.args(id)[1]]
+ assert(cast.op==.cast_expr&&p.span(cast.right,cast.aux)=="decimal(10, 2)")
+ sub=p.nodes[p.args(id)[3]]
+ assert(sub.op==.exists_expr&&p.span(sub.left,sub.right)=="SELECT f(?1)"&&p.params==1)
+ pat=p.nodes[n.right];assert(pat.op==.pattern&&pat.neg&&pat.aux!=0)
+
+test "qqlite precedence protects BETWEEN from a trailing equality":
+ p=parse("0 BETWEEN 0 AND 0=1")?
+ id=p.expr()?
+ assert(p.raw(p.nodes[id].tok)=="="&&p.nodes[p.nodes[id].left].op==.between)
+
+test "qqlite parenthesized rows keep their own argument ranges and height":
+ p=parse("((a),coalesce(b,0)) IN ((1,2),(3,4))")?
+ id=p.expr()?
+ n=p.nodes[id]
+ assert(n.op==.in_list&&p.nodes[n.left].op==.row_expr&&p.args(n.left).len==2)
+ assert(p.nodes[p.args(n.left)[0]].op==.column)
+ assert(p.args(id).len==2&&p.args(p.args(id)[0]).len==2&&p.done())
+
+test "qqlite bounds syntax depth as well as left associative chains":
+ for s in ["+","(3","a.","1 is distinct 2","NOT","FROM","1 between and 2","x in (,1)","case end","f(1,)",
+  "a collate","cast(1 as int(1,2,3))","exists (select 1; select 2)"]:
+  p=parse(s)?
+  _=p.expr() !syntax: continue
+  assert(false)
+ for s in ["(","~","1+"]:
+  long=str.repeat(s,200)
+  long.push("0")
+  p=parse(long.as_str())?
+  _=p.expr() !toolarge: continue
+  assert(false)
+
+test "qqlite an empty call ignores ORDER BY expressions but checks syntax and reserves bindings":
+ sql="coalesce(?1,count(ORDER BY ?7,rank() OVER unknown) OVER (),abs(?))"
+ p=parse(sql)?
+ id=p.expr()?
+ p.windows(1)?
+ assert(p.done()&&p.params==8&&p.args(id).len==3)
+ call=p.args(id)[1]
+ assert(p.args(call).len==0&&p.order(call).len==0&&p.window(call)!=none)
+ assert(p.nodes[p.args(p.args(id)[2])[0]].aux==8)
+ p.rewind()
+ assert(p.expr()? ==id&&p.done())
+ for bad in ["count(ORDER BY)","count(ORDER BY 1,)","count(ORDER BY x NULLS)","count(x ORDER BY x) OVER ()"]:
+  broken=parse(bad)?
+  _=broken.expr() !syntax: continue
+  assert(false)
+
+test "qqlite the expression depth bound includes aggregate ordering and window clauses":
+ deep=str.repeat("1+",127)
+ for prefix in ["f(","f(1 ORDER BY ","f(1) FILTER(WHERE ","f(1) OVER (ORDER BY ","f(1) OVER (PARTITION BY "]:
+  sql=f"{prefix}{deep}1)"
+  p=parse(sql.as_str())?
+  _=p.expr() !toolarge: continue
+  assert(false)
+ for key in ["ORDER BY","PARTITION BY"]:
+  prefix=str.repeat("1+",126)
+  sql=f"1+f(x) OVER w WINDOW w AS ({key} {prefix}1)"
+  p=parse(sql.as_str())?
+  _=p.expr()?
+  _=p.windows(1) !toolarge: continue
+  assert(false)
+ allowed=str.repeat("1+",126)
+ sql=f"f(x) OVER w WINDOW w AS (ORDER BY {allowed}1)"
+ p=parse(sql.as_str())?
+ _=p.expr()?
+ p.windows(1)?
+ assert(p.done())

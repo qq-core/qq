@@ -1,0 +1,392 @@
+/// SQLite token boundaries and parameter numbering. The source stays in the caller.
+import std/map
+import std/str
+import std/vec
+
+pkg const ID=1
+pkg const STRING=2
+pkg const NUMBER=3
+pkg const BLOB=4
+pkg const PARAM=5
+pkg const RESERVED=6
+pkg const SYMBOL=7
+pkg const MAX_TOKENS=1_048_576
+const _MAX_BIND=32_766
+
+// Each token needs twelve bytes. Offsets refer to the unmodified SQL.
+pkg struct Token:
+ lo,hi word
+ arg half
+ kind,prec byte
+
+_space(c byte) bool: c in ' ','\t','\n','\r','\x0c'
+_id(c byte) bool: str.is_alnum(c)||c>=128||c=='$'
+
+// An unsigned integer token equal to zero can erase a conjunction
+// before name resolution. Signs, separators and real literals cannot.
+pkg zero(s str) bool:
+ for i,c in s: if c!='0'&&(i!=1||(c|32)!='x'): return false
+ true
+
+// Return the token class and left binding power. Contextual keywords remain identifiers.
+_word(s str) (byte,byte):
+ if s.len<2||s.len>13: return (ID,0)
+ lower byte[13]
+ for i..s.len: lower[i]=s[i]|32
+ key=lower[..s.len] as str
+ match s.len:
+  2:
+   if key=="or": return (RESERVED,1)
+   if key in "is","in": return (RESERVED,4)
+   if key in "as","on","to": return (RESERVED,0)
+  3:
+   if key=="and": return (RESERVED,2)
+   if key=="not": return (RESERVED,4)
+   if key in "add","all","set": return (RESERVED,0)
+  4:
+   if key in "like","glob": return (ID,4)
+   if key in "case","drop","else","from","into","join","null","then","when": return (RESERVED,0)
+  5:
+   if key=="match": return (ID,4)
+   if key in "alter","check","group","index","limit","order","table","union","using","where": return (RESERVED,0)
+  6:
+   if key=="isnull": return (RESERVED,4)
+   if key=="regexp": return (ID,4)
+   if key in "commit","create","delete","escape","except","exists": return (RESERVED,0)
+   if key in "having","insert","select","unique","update","values": return (RESERVED,0)
+  7:
+   if key in "notnull","between": return (RESERVED,4)
+   if key=="collate": return (RESERVED,11)
+   if key in "default","foreign","nothing","primary": return (RESERVED,0)
+  8:
+   if key=="distinct": return (RESERVED,0)
+  9:
+   if key in "intersect","returning": return (RESERVED,0)
+  10:
+   if key in "constraint","deferrable","references": return (RESERVED,0)
+  11:
+   if key=="transaction": return (RESERVED,0)
+  13:
+   if key=="autoincrement": return (RESERVED,0)
+  _: {}
+ (ID,0)
+
+_quote(s str,start uint) uint!syntax:
+ q=s[start];end=if q=='[': ']' else: q
+ i=start+1
+ while i<s.len:
+  off=str.index_of_byte(s[i..],end) else fail syntax
+  i+=off+1
+  if q=='['||i==s.len||s[i]!=q: return i
+  i++
+ fail syntax
+
+pkg spelling(s str,out *Buf) str uses alloc:
+ if s.len<2||!(s[0] in '"','\'','[','`'): return s
+ inner=s[1..s.len-1]
+ if s[0]=='[': return inner
+ i=0
+ while i<inner.len:
+  off=str.index_of_byte(inner[i..],s[0]) else break
+  out.push(inner[i..i+off+1]);i+=off+2
+ if i==0: return inner
+ if i<inner.len: out.push(inner[i..])
+ out.as_str()
+
+pkg unquote(s str) Buf uses alloc:
+ out=Buf{}
+ name=spelling(s,&out)
+ if out.len==0: return str.buf_from(name)
+ out
+
+_digits(s str,i uint,hex bool) uint!syntax:
+ // The binder checks numeric range. SQLite permits a wider literal in
+ // stored SQL such as a trigger body until the statement is compiled.
+ start=i
+ while i<s.len:
+  c=s[i]
+  if !str.is_digit(c)&&!(hex&&str.is_hex(c)):
+   if c!='_': break
+   if i==start||s[i-1]=='_': fail syntax
+  i++
+ if i>start&&s[i-1]=='_': fail syntax
+ i
+
+_number(s str,i uint) uint!syntax:
+ n=s.len
+ if s[i]=='0'&&i+1<n&&(s[i+1] in 'x','X'):
+  start=i+2;i=_digits(s,start,true)?
+  if start==i: fail syntax
+ else:
+  i=_digits(s,i,false)?
+  if i<n&&s[i]=='.': i=_digits(s,i+1,false)?
+  if i<n&&(s[i] in 'e','E'):
+   i++
+   if i<n&&(s[i] in '+','-'): i++
+   exp=i;i=_digits(s,i,false)?
+   if i==exp: fail syntax
+ if i<n&&_id(s[i]): fail syntax
+ i
+
+_named(s str,i uint) uint!syntax:
+ part=false
+ while i<s.len:
+  if _id(s[i]) {part=true;i++}
+  elif s[i]==':'&&i+1<s.len&&s[i+1]==':': i+=2
+  elif s[i]=='('&&part:
+   i++
+   while i<s.len&&s[i]!=')'&&!_space(s[i]): i++
+   if i>=s.len||s[i]!=')': fail syntax
+   return i+1
+  else: break
+ if !part: fail syntax
+ i
+
+_symbol(s str,i uint) (uint,byte)!syntax:
+ c=s[i];j=i+1
+ b=if j<s.len: s[j] else: 0
+ match c:
+  '('|')'|','|';'|'.'|'~': return (j,0)
+  '!'|'=':
+   if c=='!'&&b!='=': fail syntax
+   return (j+(b=='=') as uint,4)
+  '<'|'>':
+   if c=='<'&&b=='>': return (j+1,4)
+   if c==b: return (j+1,7)
+   return (j+(b=='=') as uint,5)
+  '&'|'|':
+   if c=='|'&&b=='|': return (j+1,10)
+   return (j,7)
+  '+'|'-':
+   if c=='-'&&b=='>': return (j+1+(j+1<s.len&&s[j+1]=='>') as uint,10)
+   return (j,8)
+  '*'|'/'|'%': return (j,9)
+  _: fail syntax
+
+// Scripts keep only (lo,hi) word pairs. Parameter slots and the token limit
+// restart at each boundary, including the final END of a trigger body.
+pkg struct Spans:
+ _sql str
+ _ends Vec<word>
+ _at uint
+
+pkg Spans.next() ?str:
+ if _at>=_ends.len: return none
+ _at+=2
+ _sql[_ends[_at-2] as uint.._ends[_at-1] as uint]
+
+pkg split(s str) Spans!syntax|toolarge uses alloc:
+ ends=vec.new<word>()
+ _=_scan(s,&ends)?
+ Spans{_sql=s _ends=ends}
+
+pkg scan(s str,tokens *Vec<Token>) uint!syntax|toolarge uses alloc:
+ _scan(s,tokens)?
+
+// Scripts and parameter scanning share the optional EXPLAIN prefix.
+enum _Lead: start explain query plan create temporary virtual trigger module stored done
+
+_lead(stage _Lead,token str) _Lead:
+ if stage==.start:
+  if token==";": return .start
+  if str.eq_ignore_ascii(token,"explain"): return .explain
+ if stage==.explain&&str.eq_ignore_ascii(token,"query"): return .query
+ if stage==.query&&str.eq_ignore_ascii(token,"plan"): return .plan
+ if stage in .start,.explain,.plan:
+  if str.eq_ignore_ascii(token,"create"): return .create
+ elif stage==.create||stage==.temporary:
+  if str.eq_ignore_ascii(token,"trigger"): return .trigger
+  if stage==.create:
+   if str.eq_ignore_ascii(token,"virtual"): return .virtual
+   if str.eq_ignore_ascii(token,"temp")||str.eq_ignore_ascii(token,"temporary"): return .temporary
+  return .stored
+ elif stage==.virtual&&str.eq_ignore_ascii(token,"table"): return .module
+ .done
+
+// Module arguments are raw SQL tokens, even if a token looks like a
+// parameter. Check the prefix lazily on the first variable token.
+_virtual(s str,tokens const []Token) bool:
+ if tokens.len<6: return false
+ stage=_Lead.start
+ for t in tokens:
+  stage=_lead(stage,s[t.lo as uint..t.hi as uint])
+  if stage==.module: return true
+  if stage in .done,.trigger,.stored: return false
+ false
+
+// Specialize the same lexer for statement offsets (word) and full tokens.
+_scan<T>(s str,tokens *Vec<T>) uint!syntax|toolarge uses alloc:
+ n=s.len
+ if n>1_000_000_000: fail toolarge
+ if str.index_of_byte(s,0)!=none: fail syntax
+ names=map.str_new();i=0;params=0
+ count=0;first=0;last=0;lead=_Lead.start;stored=false;body=false;semi=false;finish=false;module=false
+ while i<n:
+  c=s[i];start=i;i++
+  if _space(c): continue
+  if c=='-'&&i<n&&s[i]=='-':
+   off=str.index_of_byte(s[i+1..],'\n') else break
+   i+=off+2;continue
+  if c=='/'&&i+1<n&&s[i]=='*':
+   off=str.find(s[i+1..],"*/") else break
+   i+=off+3;continue
+  if c==0xef&&i+1<n&&s[i]==0xbb&&s[i+1]==0xbf {i+=2;continue}
+  if T.is_int:
+   if c==';'&&(!body||finish):
+    if count!=0:
+     tokens.push(first as word);tokens.push((if stored: start else: last) as word)
+     count=0;params=0;body=false;semi=false;finish=false;module=false
+     if names.len!=0: names.clear()
+    continue
+   if count>=MAX_TOKENS: fail toolarge
+  elif tokens.len>=MAX_TOKENS: fail toolarge
+  t=Token{lo=start as word}
+  if (c in 'x','X')&&i<n&&s[i]=='\'':
+   i++
+   while i<n&&str.is_hex(s[i]): i++
+   if i==n||s[i]!='\''||((i-start)&1)!=0: fail syntax
+   i++;t.kind=BLOB
+  elif str.is_alpha(c)||c>=128:
+   while i<n&&_id(s[i]): i++
+   if !T.is_int:
+    kind,prec=_word(s[start..i])
+    t.kind=kind;t.prec=prec
+  elif c in '"','\'','[','`':
+   i=_quote(s,start)?
+   t.kind=if c=='\'': STRING else: ID
+  elif str.is_digit(c)||(c=='.'&&i<n&&str.is_digit(s[i])):
+   i=_number(s,start)?;t.kind=NUMBER
+  elif c in '?',':','$','@','#':
+   if !T.is_int:
+    if params==0&&!module: module=_virtual(s,tokens[..])
+   idx=params+1
+   if c=='?':
+    if module:
+     while i<n&&str.is_digit(s[i]): i++
+    elif i<n&&str.is_digit(s[i]):
+     idx=0
+     while i<n&&str.is_digit(s[i]):
+      idx=idx*10+(s[i]-'0') as uint
+      if idx>_MAX_BIND: fail toolarge
+      i++
+     if idx==0: fail syntax
+   else:
+    if !module&&c=='#'&&i<n&&str.is_digit(s[i]): fail syntax
+    i=_named(s,i)?
+    if !module:
+     key=s[start..i]
+     if j=names.get(key): idx=j
+     else: names.set(key,idx)
+   if !module:
+    if idx>_MAX_BIND: fail toolarge
+    params max=idx;t.arg=idx as half
+   t.kind=PARAM
+  else:
+   next,prec=_symbol(s,start)?
+   i=next;t.kind=SYMBOL;t.prec=prec
+  if T.is_int:
+   if count==0 {first=start;stored=false;lead=_Lead.start}
+   if lead!=.done:
+    lead=_lead(lead,s[start..i])
+    if lead in .trigger,.module,.stored:
+     body=lead==.trigger;module=lead==.module
+     // Retain comments and spaces that become part of a stored definition.
+     stored=lead==.stored
+     lead=.done
+   if body:
+    finish=semi&&str.eq_ignore_ascii(s[start..i],"end")
+    semi=c==';'
+   count++;last=i
+  else:
+   t.hi=i as word;tokens.push(t)
+ if T.is_int:
+  if count!=0 {tokens.push(first as word);tokens.push((if stored: n else: last) as word)}
+ params
+
+test "qqlite lexes SQLite whitespace, names, blob literals and comments":
+ sql="\xef\xbb\xbf\x0c -- line\rstill in comment\n [two words] /* skip */ `a``b` É$0 'O''Neil' x'00af' X'' /* to EOF"
+ ts=vec.new<Token>()
+ assert(scan(sql,&ts)?==0&&ts.len==6)
+ for i,w in ["two words","a`b","É$0","O'Neil","x'00af'","X''"]:
+  t=ts[i]
+  raw=sql[t.lo as uint..t.hi as uint]
+  escaped=Buf{}
+  assert(spelling(raw,&escaped)==w)
+  assert((escaped.len!=0)==(i==1||i==3))
+  v=unquote(raw)
+  assert(v.as_str()==w)
+ assert(ts[3].kind==STRING&&ts[4].kind==BLOB&&ts[5].kind==BLOB)
+
+test "qqlite bind indices preserve gaps, spelling and repeats":
+ ts=vec.new<Token>()
+ n=scan(":x ? ?5 ?1 ? :x :X @x $n::key(part) $n::key(part) ?0003",&ts)?
+ assert(n==9&&ts.len==11)
+ for i,num in [1,2,5,1,6,1,7,8,9,9,3]: assert(ts[i].arg as uint==num)
+
+test "qqlite virtual module arguments preserve variable tokens without binding slots":
+ sql="; CREATE /*a*/ VIRTUAL TABLE t USING rtree(id ?0, x ?32767, y #1, +note :x)"
+ ts=vec.new<Token>()
+ assert(scan(sql,&ts)?==0)
+ count=0
+ for token in ts:
+  if token.kind==PARAM:
+   assert(token.arg==0)
+   count++
+ assert(count==4)
+ script=f"{sql}; SELECT ?32766"
+ parts=split(script.as_str())?
+ assert(parts.next()==sql[2..]&&parts.next()=="SELECT ?32766"&&parts.next()==none)
+ ts.clear()
+ assert(scan("SELECT * FROM json_each(?4)",&ts)?==4)
+ _=split("CREATE VIRTUAL TABLE j USING rtree(id ?0,x,y); SELECT ?0") !syntax: return
+ assert(false)
+
+test "qqlite numeric literals and operators use longest tokens":
+ s="1 .2 3. 1.e-2 2_3.4_5E+1_0 0x7_F 0X00000ffffffffffffffff 0x10000000000000000 <= >= == <> != >> << || -> ->>"
+ ts=vec.new<Token>()
+ _=scan(s,&ts)?
+ assert(ts.len==18)
+ for i..8: assert(ts[i].kind==NUMBER)
+ for i in 8..ts.len: assert(ts[i].kind==SYMBOL)
+ assert(ts[17].hi as uint==s.len&&ts[17].lo as uint==s.len-3)
+
+test "qqlite rejects malformed tokens before execution":
+ for s in ["'oops","[abc","`abc","\"abc","!",";\x00","-- \x00","x'1'","x'ZZ'","@","$a(b","?0","0x","1e+",
+  "1__2","1.2_","1_.2","1._0","1e_0","2foo","#1"]:
+  ts=vec.new<Token>()
+  _=scan(s,&ts) !syntax: continue
+  assert(false)
+ for s in ["?32767","?32766 ?","?10000000000000000000000"]:
+  ts=vec.new<Token>()
+  _=scan(s,&ts) !toolarge: continue
+  assert(false)
+
+test "qqlite resets parameters at statement boundaries and preserves trigger bodies":
+ text=str.buf_from("; ;?32766; -- ;\n ?; SELECT $ns::key(a;b),':;'; /*;*/ CrEaTe TeMpOrArY TRIGGER t AFTER")
+ text.push(" INSERT ON x BEGIN SELECT 'END;'; -- ;\n SELECT 1; /*;*/ END ; ; SELECT 2 -- ;")
+ sql=text.as_str()
+ parts=split(sql)?
+ assert(parts.next()=="?32766")
+ assert(parts.next()=="?")
+ assert(parts.next()=="SELECT $ns::key(a;b),':;'")
+ assert(parts.next()=="CrEaTe TeMpOrArY TRIGGER t AFTER INSERT ON x BEGIN SELECT 'END;'; -- ;\n SELECT 1; /*;*/ END")
+ assert(parts.next()=="SELECT 2"&&parts.next()==none&&parts.next()==none)
+ for s in ["SELECT 1; x'01z'","select 1; -- \x00","select 2; ?0"]:
+  _=split(s) !syntax: continue
+  assert(false)
+ _=split(":name;?32766 :name") !toolarge: return
+ assert(false)
+
+test "qqlite script splitting keeps EXPLAIN trigger bodies and module arguments together":
+ for head in ["EXPLAIN","explain /* comment */ query PLAN"]:
+  for keyword in ["CREATE","CREATE TEMP","CREATE TEMPORARY"]:
+   stmt=f"{head} {keyword} TRIGGER t AFTER INSERT ON x BEGIN SELECT 'END;'; SELECT CASE WHEN 1 THEN 2 END; END"
+   sql=f"; ; {stmt}; -- comment\n SELECT ?1;"
+   parts=split(sql.as_str())?
+   assert(parts.next()==stmt.as_str()&&parts.next()=="SELECT ?1"&&parts.next()==none)
+  create=f"{head} CREATE VIRTUAL TABLE t USING m(a ?0, b ?32767)"
+  ts=vec.new<Token>()
+  assert(scan(create.as_str(),&ts)?==0)
+  script=f"{create}; SELECT ?32766"
+  parts=split(script.as_str())?
+  assert(parts.next()==create.as_str()&&parts.next()=="SELECT ?32766"&&parts.next()==none)
