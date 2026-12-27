@@ -1,50 +1,48 @@
 /// Local value numbering, sparse liveness through edge arguments and
 /// check elimination. Both inputs and outputs pass the same verifier.
-import mir_alloc; import mir_forward; import mir_constants; import ast.*; import mir_ir.*; import mir_replay.*; import std/vec; import std/map
-import mir_entry;import mir_bce
-
-_same(a,b Inst) bool: a.op==b.op && a.ty==b.ty && a.x==b.x && a.y==b.y
+import mir_alloc;import mir_forward;import mir_constants
+import ast.*;import mir_ir.*;import mir_replay.*;import std/vec;import std/map
+import mir_entry;import mir_bce;import mir_coalesce;import mir_gvn;import mir_rotate
 
 // Hash collisions can cost a CSE opportunity. Only full equality permits reuse.
 _number(m *Mir,table *map.U64Map,ins Inst) uint uses alloc:
  v=ins
- if v.op==PARAM || effect(v.op): return m.add(v)
+ if v.op==PARAM||effect(v.op): return m.add(v)
  if binary(v.op):
-  if (v.op in BO_ADD,BO_MUL,BO_AND,BO_OR,BO_XOR,BO_EQ,BO_NE) && v.x>v.y:
-   t=v.x; v.x=v.y; v.y=t
-  x=m.code[v.x]; y=m.code[v.y]
-  if x.op==LIT && y.op==LIT:
+  if mir_gvn.swap(v) {a=v.x;v.x=v.y;v.y=a}
+  x=m.code[v.x];y=m.code[v.y]
+  if x.op==LIT&&y.op==LIT:
    if z=eval(v.op,x.x,y.x): v=Inst{op=LIT ty=v.ty x=z}
-  elif v.x==v.y && is_cmp(v.op): v=Inst{op=LIT ty=BIT x=((v.op in BO_EQ,BO_LE,BO_GE) as uint)}
-  elif v.x==v.y && (v.op in BO_OR,BO_AND): return v.x
-  elif v.x==v.y && (v.op in BO_SUB,BO_XOR): v=Inst{op=LIT ty=NUM}
-  elif v.op==BO_DIV && y.op==BO_SHL && m.code[y.x].op==LIT && m.code[y.x].x==1:
+  elif v.x==v.y&&is_cmp(v.op): v=Inst{op=LIT ty=BIT x=((v.op in BO_EQ,BO_LE,BO_GE) as uint)}
+  elif v.x==v.y&&(v.op in BO_OR,BO_AND): return v.x
+  elif v.x==v.y&&(v.op in BO_SUB,BO_XOR): v=Inst{op=LIT ty=NUM}
+  elif v.op==BO_DIV&&y.op==BO_SHL&&m.code[y.x].op==LIT&&m.code[y.x].x==1:
    // Both shifts mask their count, so the divisor is always a single bit.
-   v.op=BO_SHR; v.y=y.y
+   v.op=BO_SHR;v.y=y.y
   elif v.op==BO_SHR&&y.op==LIT:
    count=y.x&63
    if count==0: return v.x
    v.op=SHR_IMM;v.y=count
   elif y.op==LIT:
    if y.x==0&&(v.op in BO_ADD,BO_SUB,BO_SHL,BO_XOR,BO_OR): return v.x
-   if y.x==1 && (v.op in BO_MUL,BO_DIV): return v.x
-   if y.x==0 && (v.op in BO_MUL,BO_AND): return v.y
-   if v.op==BO_REM && y.x==1: v=Inst{op=LIT ty=NUM}
-   elif (v.op in BO_DIV,BO_REM) && popcnt(y.x)==1:
+   if y.x==1&&(v.op in BO_MUL,BO_DIV): return v.x
+   if y.x==0&&(v.op in BO_MUL,BO_AND): return v.y
+   if v.op==BO_REM&&y.x==1: v=Inst{op=LIT ty=NUM}
+   elif (v.op in BO_DIV,BO_REM)&&popcnt(y.x)==1:
     v.op=if v.op==BO_DIV: SHR_IMM else: LOW_BITS
     v.y=ctz(y.x)
   elif x.op==LIT:
-   if x.x==0 && (v.op in BO_ADD,BO_XOR,BO_OR): return v.y
-   if x.x==1 && v.op==BO_MUL: return v.y
-   if x.x==0 && (v.op in BO_MUL,BO_AND): return v.x
- key=v.x*0x9e3779b97f4a7c15 ^ v.y*0xd6e8feb86659fd93 ^ ((v.op as uint)<<8) ^ (v.ty as uint)
+   if x.x==0&&(v.op in BO_ADD,BO_XOR,BO_OR): return v.y
+   if x.x==1&&v.op==BO_MUL: return v.y
+   if x.x==0&&(v.op in BO_MUL,BO_AND): return v.x
+ key=mir_gvn.hash(v)
  if id=table.get(key):
-  if id>=m.blocks[m.blocks.len-1].first && _same(m.code[id],v): return id
- id=m.add(v); table.set(key,id)
+  if id>=m.blocks[m.blocks.len-1].first&&mir_gvn.equal(m.code[id],v): return id
+ id=m.add(v);table.set(key,id)
  id
 
 _mark(work *Vec<uint>,live *Vec<bool>,id uint) uses alloc:
- if !live[id] { live[id]=true; work.push(id) }
+ if !live[id] {live[id]=true;work.push(id)}
 
 // Inverse use lists for block parameters. A dead parameter cycle with
 // no observable use is removed even when it spans several back edges.
@@ -59,17 +57,17 @@ _live(m const *Mir,keep_entry bool) Vec<bool> uses alloc:
   t=b.term
   if t.kind!=JUMP: _mark(&work,&live,t.value)
   for arm..edges(t):
-   e=edge_at(t,arm); first=m.blocks[e.target].first
+   e=edge_at(t,arm);first=m.blocks[e.target].first
    for i..e.count:
-    prev[e.first+i]=head[first+i]; head[first+i]=e.first+i+1
+    prev[e.first+i]=head[first+i];head[first+i]=e.first+i+1
  for i,v in m.code:
-  if linear(v.ty) || effect(v.op) || (can_trap(v.op) && v.proof==CHECKED): _mark(&work,&live,i)
+  if linear(v.ty)||effect(v.op)||(can_trap(v.op)&&v.proof==CHECKED): _mark(&work,&live,i)
  while id=work.pop():
   v=m.code[id]
   if v.op==PARAM:
    if head.len==0: continue
    p=head[id]
-   while p!=0 { _mark(&work,&live,m.args[p-1]); p=prev[p-1] }
+   while p!=0 {_mark(&work,&live,m.args[p-1]);p=prev[p-1]}
   else:
    n=arity(v.op)
    if n>0: _mark(&work,&live,v.x)
@@ -86,25 +84,23 @@ _rewrite(src const *Mir,live const []bool,paths *mir_forward.Paths) Mir uses all
  for j..(if flow.order.len==0: src.blocks.len else: flow.order.len):
   i=if flow.order.len==0: j else: flow.order[j]
   if paths.skips(i): continue
-  b=src.blocks[i]; block=dst.start()
+  b=src.blocks[i];block=dst.start()
   for id in b.first..b.first+b.params:
-   if live.len==0 || live[id]: ids[id]=dst.param(src.code[id].ty)
+   if live.len==0||live[id]: ids[id]=dst.param(src.code[id].ty)
   // Rebind constant live-ins after the last parameter. Sparse liveness
   // removes the unused parameters and their incoming edges on pass two.
   if flow.order.len!=0:
    for id in b.first..b.first+b.params:
-    if same.len!=0 && _root(same[..],id)!=id: ids[id]=ids[_root(same[..],id)]
+    if same.len!=0&&_root(same[..],id)!=id: ids[id]=ids[_root(same[..],id)]
     elif bits=flow.literal(id):
      ids[id]=_number(&dst,&table,Inst{op=LIT ty=src.code[id].ty x=bits})
   for id in b.first+b.params..b.end:
-   if live.len!=0 && !live[id]: continue
-   v=src.code[id]; n=arity(v.op); v.proof=CHECKED
-   if n>0: v.x=ids[v.x]
-   if n>1: v.y=ids[v.y]
+   if live.len!=0&&!live[id]: continue
+   v=rebind(src.code[id],ids[..]);v.proof=CHECKED
    at=dst.code.len
    ids[id]=if live.len==0: _number(&dst,&table,v) else: dst.add(v)
    // A reused instruction keeps its earlier site. A folded check has no site.
-   if src.traps.len!=0 && ids[id]==at && can_trap(dst.code[at].op):
+   if src.traps.len!=0&&ids[id]==at&&can_trap(dst.code[at].op):
     if node=src.trap_node(id): dst.record_trap(at,node)
   t=flow.exit(i,b.term)
   if t.kind!=JUMP: t.value=ids[t.value]
@@ -117,19 +113,19 @@ _rewrite(src const *Mir,live const []bool,paths *mir_forward.Paths) Mir uses all
   dst.blocks[block].term=term
  dst
 
-struct Link: id, next uint
-struct Dependencies: head, work Vec<uint>, links Vec<Link>
-Dependencies.close() uses alloc { head.close(); work.close(); links.close() }
+struct Link: id,next uint
+struct Dependencies: head,work Vec<uint>,links Vec<Link>
+Dependencies.close() uses alloc {head.close();work.close();links.close()}
 
 Dependencies.watch(n,parent,id uint) uses alloc:
  if head.len==0: head.reset_zeros(n)
- links.push(Link{=id next=head[parent]}); head[parent]=links.len
+ links.push(Link{=id next=head[parent]});head[parent]=links.len
 
 Dependencies.revoke(id uint) uses alloc:
  if head.len==0: return
  link=head[id]
  while link!=0:
-  next=links[link-1]; work.push(next.id); link=next.next
+  next=links[link-1];work.push(next.id);link=next.next
 
 _root(same const []uint,id uint) uint: if same[id]==0: id else: same[id]-1
 
@@ -137,7 +133,7 @@ _root(same const []uint,id uint) uint: if same[id]==0: id else: same[id]-1
 // points directly to an earlier representative in the same block.
 // Every other edge must agree, including both arms and all back edges.
 _copies(m const *Mir,flow const *mir_constants.Flow) Vec<uint> uses alloc:
- if flow.order.len==0 || m.args.len<2: return vec.new<uint>()
+ if flow.order.len==0||m.args.len<2: return vec.new<uint>()
  n=m.code.len
  same=vec.zeros<uint>(n)
  use dest=vec.zeros<uint>(n)
@@ -150,20 +146,20 @@ _copies(m const *Mir,flow const *mir_constants.Flow) Vec<uint> uses alloc:
    base=m.blocks[e.target].first
    first=same[base]==0
    for i..e.count:
-    a=m.args[e.first+i]; id=base+i; x=_root(same[..],a)
+    a=m.args[e.first+i];id=base+i;x=_root(same[..],a)
     if first:
-     if dest[x]<=base || dest[x]>id: dest[x]=id+1
+     if dest[x]<=base||dest[x]>id: dest[x]=id+1
      same[id]=dest[x]
     if same[id]==id+1: continue
     b=m.args[e.first+(same[id]-1-base)]
     if a==b: continue
-    if x!=_root(same[..],b) { d.work.push(id); continue }
+    if x!=_root(same[..],b) {d.work.push(id);continue}
     // A disagreement can invalidate either side of a forwarded copy.
     if x!=a: d.watch(n,a,id)
     if x!=b: d.watch(n,b,id)
  while id=d.work.pop():
   if same[id]==id+1: continue
-  same[id]=id+1; d.revoke(id)
+  same[id]=id+1;d.revoke(id)
  same
 
 // Propose each fact on the first edge. Disagreement revokes only that
@@ -175,12 +171,12 @@ _facts(m *Mir,kind uint) uses alloc:
  for bi..m.blocks.len:
   b=m.blocks[bi]
   for arm..edges(b.term):
-   e=edge_at(b.term,arm); dst=m.blocks[e.target]
-   first=!seen[e.target]; seen[e.target]=true
-   if first && kind!=NONZERO:
+   e=edge_at(b.term,arm);dst=m.blocks[e.target]
+   first=!seen[e.target];seen[e.target]=true
+   if first&&kind!=NONZERO:
     for i..e.count: dest[m.args[e.first+i]]=dst.first+i+1
    for i..e.count:
-    id=dst.first+i; param=m.code[id]; a=m.args[e.first+i]
+    id=dst.first+i;param=m.code[id];a=m.args[e.first+i]
     if param.ty!=NUM: continue
     proof=if first: kind else: claim(param,kind)
     if proof==CHECKED: continue
@@ -190,20 +186,20 @@ _facts(m *Mir,kind uint) uses alloc:
      if kind==NONZERO: m.code[id].nonzero=true
      else:
       x=dest[text]
-      if x<=dst.first || x>dst.first+dst.params: continue
-      if kind==LT_LEN { m.code[id].y=x; m.code[id].offset_limit=limit }
+      if x<=dst.first||x>dst.first+dst.params: continue
+      if kind==LT_LEN {m.code[id].y=x;m.code[id].offset_limit=limit}
       else:
        m.code[id].proof=if length(m.code[a]): LEN_OF else: LE_LEN
        m.code[id].x=x-1
-    elif !carries(m,e,dst,param,proof,text) { d.work.push(id); continue }
+    elif !carries(m,e,dst,param,proof,text) {d.work.push(id);continue}
     elif kind==LT_LEN: m.code[id].offset_limit min=limit
-    if parent!=ABSENT && m.code[parent].op==PARAM:
+    if parent!=ABSENT&&m.code[parent].op==PARAM:
      d.watch(m.code.len,parent,id)
  while id=d.work.pop():
   if claim(m.code[id],kind)==CHECKED: continue
   if kind==NONZERO: m.code[id].nonzero=false
-  elif kind==LT_LEN { m.code[id].y=0; m.code[id].offset_limit=0 }
-  else { m.code[id].proof=CHECKED; m.code[id].x=0 }
+  elif kind==LT_LEN {m.code[id].y=0;m.code[id].offset_limit=0}
+  else {m.code[id].proof=CHECKED;m.code[id].x=0}
   d.revoke(id)
 
 _prove(m *Mir) uses alloc:
@@ -237,7 +233,7 @@ _prove(m *Mir) uses alloc:
 _compact_entry(args *Vec<mir_entry.Argument>,live const []bool):
  n=0
  for i..args.len:
-  if live[i] { args[n]=args[i]; n++ }
+  if live[i] {args[n]=args[i];n++}
  args.truncate(n)
 
 // Numbering has already merged equal branch arms. If every value
@@ -292,48 +288,98 @@ _work(m const *Mir) (uint,uint,uint):
    if can_trap(v.op)&&v.proof==CHECKED: checks++
  (steps,checks,branches)
 
-_improves(m,n const *Mir) bool:
+_improves(m,n const *Mir,rotated bool) bool:
  a,b,c=_work(m);x,y,z=_work(n)
+ // Rotation duplicates just the test. The empty path skips all lifted
+ // work. The body and latch must save more than a single operation.
+ if rotated: return (n.blocks.len in 3,4)&&x<=a+1&&y<=b&&z<=c+1&&mir_rotate.work(n)+1<mir_rotate.work(m)
  x<=a&&y<=b&&z<=c&&(x<a||y<b||z<c)
 
-// Count abstract plan accesses before target-specific instruction fusion.
-_stack_traffic(m const *Mir,p const *mir_alloc.Plan) uint:
- if p.slots==0: return 0
- n=0;r=p.regs
- for id..m.blocks[0].params: n+=(p.steps[id].dst>=r) as uint
- for id,v in m.code:
-  if v.op==PARAM: continue
-  s=p.steps[id];a=arity(v.op)
+_latch_moves(m const *Mir,p const *mir_alloc.Plan) uint:
+ n=0
+ for i,b in m.blocks:
+  for arm..edges(b.term):
+   if edge_at(b.term,arm).target>i: continue
+   r=if arm==0: p.tails[i].yes else: p.tails[i].no
+   n+=r.end-r.first
+ n
+
+// A spill before a branch runs even on the arm that never needs the
+// reused value. Charge these accesses before considering either route.
+_block_traffic(m const *Mir,p const *mir_alloc.Plan,i uint) uint:
+ b=m.blocks[i];r=p.regs;n=0
+ if i==0:
+  for id..b.params: n+=(p.steps[id].dst>=r) as uint
+ for id in b.first+b.params..b.end:
+  s=p.steps[id];a=arity(m.code[id].op)
   n+=(s.dst>=r) as uint+(s.save!=ABSENT) as uint
   if a>0&&s.x>=r: n++
   if a>1&&s.y>=r&&s.y!=s.x: n++
- for i,b in m.blocks:
-  if b.term.kind!=JUMP&&p.tails[i].value>=r: n++
+ if b.term.kind!=JUMP&&p.tails[i].value>=r: n++
+ n
+
+_stack_traffic(m const *Mir,p const *mir_alloc.Plan) uint:
+ n=0;r=p.regs
+ for i..m.blocks.len: n+=_block_traffic(m,p,i)
  // The edge cycle temporary follows the stack slots.
  end=r+p.slots
  for mv in p.moves: n+=(r<=mv.src<end) as uint+(r<=mv.dst<end) as uint
  n
 
-_advance_bce(m const *Mir,p const *mir_alloc.Plan,regs uint,
- entry ?*Vec<mir_entry.Argument>) ?(Mir,mir_alloc.Plan) uses alloc:
- proposed=mir_bce.transform(m) else return none
+// A value used only by a comparison can stay in a scratch register.
+// Passing a spilled result to either arm forces a store before the test.
+_escapes(m const *Mir,p const *mir_alloc.Plan,i uint) uint:
+ b=m.blocks[i];n=0
+ for arm..edges(b.term):
+  e=edge_at(b.term,arm)
+  for j..e.count:
+   id=m.args[e.first+j]
+   if id>=b.first+b.params&&p.steps[id].dst>=p.regs: n++
+ n
+
+_BCE=0;_GVN=1;_LICM=2
+
+_transform(m const *Mir,pass uint) ?Mir uses alloc:
+ if pass==_BCE: return mir_bce.transform(m)
+ if pass==_LICM: return mir_rotate.transform(m)
+ // Numbering returns a new graph before replay. Check it before
+ // solving constants, rebuilding proofs or following its edges.
+ out=mir_gvn.transform(m,true) else return none
+ if verify(&out)==none: return none
+ out
+
+_advance(m const *Mir,p const *mir_alloc.Plan,regs uint,
+ entry ?*Vec<mir_entry.Argument>,pass uint) ?(Mir,mir_alloc.Plan) uses alloc:
+ proposed=_transform(m,pass) else return none
  use names=vec.new<mir_entry.Argument>()
  alternate ?*Vec<mir_entry.Argument>=none
  if args=entry {names.extend_slice(args[..]);alternate=&names}
- candidate=_fold(&proposed,alternate)
- if candidate.blocks.len>m.blocks.len||!_improves(m,&candidate): return none
+ candidate=if pass==_LICM: _compact(proposed,alternate) else: _fold(&proposed,alternate)
+ if pass==_LICM: _prove(&candidate)
+ if candidate.blocks.len>m.blocks.len||!_improves(m,&candidate,pass==_LICM): return none
  q=mir_alloc.allocate(&candidate,regs) else return none
- if q.slots>p.slots||q.regs>p.regs||q.moves.len>p.moves.len: return none
- if q.slots!=0&&_stack_traffic(&candidate,&q)>_stack_traffic(m,p): return none
+ if q.slots>p.slots||q.regs>p.regs: return none
+ if pass==_LICM&&q.moves.len!=0&&!mir_coalesce.coalesce(&candidate,&q): return none
+ if q.moves.len>p.moves.len: return none
+ if q.slots!=0:
+  if _stack_traffic(&candidate,&q)>_stack_traffic(m,p): return none
+  if pass==_GVN:
+   for i,b in candidate.blocks:
+    if b.term.kind!=BRANCH: continue
+    if _block_traffic(&candidate,&q,i)>_block_traffic(m,p,i)||_escapes(&candidate,&q,i)>_escapes(m,p,i): return none
+ if q.moves.len!=0&&_latch_moves(&candidate,&q)>_latch_moves(m,p): return none
  // Publish the source entry map with the selected body and plan.
  if args=entry {args.clear();args.extend_slice(names[..])}
  (candidate,q)
 
 _allocate(m const *Mir,regs uint,entry ?*Vec<mir_entry.Argument>) ?(Mir,mir_alloc.Plan) uses alloc:
  out=_propose(m,entry) else return none
- // Allocation replays the baseline before the BCE pass can use its claims.
+ // Each pass starts from the last body that passed allocation replay.
  p=mir_alloc.allocate(&out,regs) else return none
- if better=_advance_bce(&out,&p,regs,entry): return better
+ for pass..3:
+  if pass==_LICM&&out.blocks.len!=4: continue
+  if better=_advance(&out,&p,regs,entry,pass):
+   out,p=better
  (out,p)
 
 pkg optimize_and_allocate(m const *Mir,regs uint) ?(Mir,mir_alloc.Plan) uses alloc:

@@ -41,16 +41,20 @@ _origins(m const *Mir,pred *Links) Vec<uint> uses alloc:
  root
 
 // Normalize only the lookup key. In particular an immediate is not an ID.
-_key(v Inst,root const []uint) Inst:
+pkg key(v Inst,root const []uint) Inst:
+ if root.len==0: return v
  v=rebind(v,root)
- swap=(v.op in BO_ADD,BO_MUL,BO_AND,BO_OR,BO_XOR,BO_EQ,BO_NE)&&v.x>v.y
- if swap||(v.op in BO_GT,BO_GE):
+ if swap(v)||(v.op in BO_GT,BO_GE):
   x=v.x;v.x=v.y;v.y=x
   if v.op==BO_GT: v.op=BO_LT
   elif v.op==BO_GE: v.op=BO_LE
  v
 
-_equal(a,b Inst) bool: a.op==b.op&&a.ty==b.ty&&a.x==b.x&&a.y==b.y
+pkg swap(v Inst) bool: (v.op in BO_ADD,BO_MUL,BO_AND,BO_OR,BO_XOR,BO_EQ,BO_NE)&&v.x>v.y
+
+pkg hash(k Inst) uint: k.x*0x9e3779b97f4a7c15^k.y*0xd6e8feb86659fd93^((k.op as uint)<<8)^(k.ty as uint)
+
+pkg equal(a,b Inst) bool: a.op==b.op&&a.ty==b.ty&&a.x==b.x&&a.y==b.y
 
 // Cancellation holds modulo 2^64. Keep every operand evaluation, including
 // a checked division whose result no longer contributes to the answer.
@@ -65,9 +69,9 @@ _cancel(op byte,v Inst,x,y uint) uint:
 
 _simplify(m const *Mir,k Inst,root const []uint) uint:
  if !(k.op in BO_ADD,BO_SUB,BO_XOR,BO_AND,BO_OR): return ABSENT
- x=_cancel(k.op,_key(m.code[k.x],root),k.x,k.y)
+ x=_cancel(k.op,key(m.code[k.x],root),k.x,k.y)
  if x!=ABSENT||k.op==BO_SUB: return x
- _cancel(k.op,_key(m.code[k.y],root),k.y,k.x)
+ _cancel(k.op,key(m.code[k.y],root),k.y,k.x)
 
 struct Numbering:
  pred,extra Links
@@ -159,15 +163,15 @@ Numbering.visit(m const *Mir,bi,id uint) uses alloc:
  // Never number reads, writes, loans or cleanup. An already loaded
  // scalar is still an immutable operand of subsequent expressions.
  if !(binary(v.op)||immediate(v.op)||(v.op in LIT,LENGTH)): return
- k=_key(v,root[..])
+ k=key(v,root[..])
  simple=_simplify(m,k,root[..])
  if simple!=ABSENT:
   if local=_local(m,bi,simple):
    _alias(id,simple,local)
    return
- hash=k.x*0x9e3779b97f4a7c15^k.y*0xd6e8feb86659fd93^((k.op as uint)<<8)^(k.ty as uint)
- if old=table.get(hash):
-  if _equal(k,_key(m.code[old],root[..])):
+ h=hash(k)
+ if old=table.get(h):
+  if equal(k,key(m.code[old],root[..])):
    local=_reuse(m,bi,old,id,k.op)
    if local!=ABSENT: _alias(id,old,local)
    else:
@@ -175,7 +179,7 @@ Numbering.visit(m const *Mir,bi,id uint) uses alloc:
     // even when neither one dominates the other.
     root[id]=old;names.set(base+old,id)
    return
- table.set(hash,id)
+ table.set(h,id)
 
 Numbering._edge(src const *Mir,dst *Mir,ids const []uint,bi uint,e Edge) Edge uses alloc:
  first=dst.args.len
@@ -208,27 +212,34 @@ Numbering.rewrite(m const *Mir) Mir uses alloc:
   out.blocks[bi].term=t
  out
 
-// Most short bodies have no repeated operation or cancellation pair.
-// Group algebraic partners and swapped comparisons in this cheap filter.
-_candidate(m const *Mir) bool:
- seen=0
- for v in m.code:
-  op=v.op
-  if !(binary(op)||immediate(op)||op==LENGTH): continue
-  if op==BO_SUB: op=BO_ADD
-  elif op==BO_OR: op=BO_AND
-  elif op==BO_GT: op=BO_LT
-  elif op==BO_GE: op=BO_LE
-  bit=1<<(op as uint)
-  if (seen&bit)!=0: return true
-  seen|=bit
+// Local numbering already merged exact duplicates in one block. Only
+// cancellation, reversed comparisons and cross-block pairs remain.
+// A return cannot supply an expression to a later block.
+_candidate(m const *Mir,folded bool) bool:
+ prior=0
+ for b in m.blocks:
+  here=0
+  for id in b.first+b.params..b.end:
+   v=m.code[id];op=v.op
+   if !(binary(op)||immediate(op)||op==LENGTH): continue
+   if op==BO_SUB: op=BO_ADD
+   elif op==BO_OR: op=BO_AND
+   elif op==BO_GT: op=BO_LT
+   elif op==BO_GE: op=BO_LE
+   if folded&&is_cmp(op)&&b.term.kind==BRANCH&&b.term.value==id: continue
+   bit=1<<(op as uint)
+   if (prior&bit)!=0: return true
+   if (here&bit)!=0:
+    if !folded||is_cmp(op)||_simplify(m,v,[])!=ABSENT: return true
+   here|=bit
+  if !folded||b.term.kind!=RET: prior|=here
  false
 
 // Runs after local folding and before liveness and proof reconstruction.
 // Input is verified. The caller can retain the original on a miss.
-pkg transform(m const *Mir) ?Mir uses alloc:
+pkg transform(m const *Mir,folded bool=false) ?Mir uses alloc:
  n=m.blocks.len;size=m.code.len
- if n==0||size>(~0)/n||!_candidate(m): return none
+ if n==0||size>(~0)/n||!_candidate(m,folded): return none
  use s=Numbering{
   extra=Links{head=vec.zeros<uint>(n)}
   table=map.u64_new_fast() names=map.u64_new_fast()

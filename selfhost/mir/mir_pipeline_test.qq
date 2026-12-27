@@ -1,0 +1,184 @@
+import ast.*;import mir_ir.*;import mir_entry;import mir_source;import mir_opt
+import mir_alloc;import mir_locations;import mir_run.*;import std/vec
+
+_lower(src str) Mir uses alloc mem io:
+ bodies=mir_source.parse(src) else {assert(false);return Mir{}}
+ body=bodies.pop() else {assert(false);return Mir{}}
+ body
+
+_count(m const *Mir,op byte,entry bool=false) uint:
+ n=0
+ for id,v in m.code:
+  if entry&&id==m.blocks[0].end: break
+  if v.op==op: n++
+ n
+
+test "moving an invariant tree preserves both empty and nonempty loops":
+ use m=_lower(r"f(cols,pad,rows uint) uint:
+ a=0
+ for i..rows:
+  x=(cols+pad)*(cols^(pad<<13))
+  a+=x^i
+ a
+")
+ for regs in [4,9]:
+  o,p=mir_opt.optimize_and_allocate(&m,regs) else {assert(false);return}
+  assert(mir_locations.valid(&o,&p))
+  if regs==9: assert(p.slots==0&&p.moves.len<=2)
+  // The empty edge bypasses setup and the back edge stays in the body.
+  assert(o.blocks.len==4&&_count(&o,BO_MUL)==1)
+  front=o.blocks[0].term;setup=o.blocks[1];loop=o.blocks[2].term
+  assert(front.kind==BRANCH&&front.yes.target==1&&front.no.target==3)
+  assert(setup.term.kind==JUMP&&setup.term.yes.target==2&&loop.kind==BRANCH&&loop.yes.target==2)
+  found=false
+  for i in setup.first+setup.params..setup.end: if o.code[i].op==BO_MUL: found=true
+  assert(found)
+  for n in [0,1,7,17]:
+   x=(3+5)*(3^(5<<13));want=0
+   for i..n: want+=x^i
+   r=run(&o,&p,[3,5,n],[""],256)
+   assert(r.status==DONE&&r.value==want)
+
+test "keeping both loop inputs live can make an invariant pair more expensive":
+ use m=_lower(r"f(cols,pad,rows uint) uint:
+ a=0
+ for i..rows:
+  w=(cols+pad)*(cols^(pad<<13))
+  x=(pad+23)*(pad^(cols<<5))
+  a+=(w^(i*pad))+(x^(i+cols))
+ a
+")
+ use b=mir_opt.optimize(&m) else {assert(false);return}
+ before=mir_alloc.allocate(&b,4) else {assert(false);return}
+ o,p=mir_opt.optimize_and_allocate(&m,4) else {assert(false);return}
+ assert(_count(&o,BO_MUL,true)==0&&p.slots<=before.slots&&p.moves.len<=before.moves.len)
+ for n in [0,1,6]:
+  a=run(&b,&before,[~0,2,n],[""],128)
+  r=run(&o,&p,[~0,2,n],[""],128)
+  assert(a.status==DONE&&r.status==DONE&&r.value==a.value)
+
+test "numbering across a branch saves a product only with a cheaper allocation":
+ use m=_lower(r"f(stride,mask,rows uint) uint:
+ total=0
+ for row..rows:
+  offset=row*stride
+  if offset&mask!=0: total^=offset
+  else: total+=mask
+  total+=stride*row
+ total
+")
+ for regs in [4,9]:
+  o,p=mir_opt.optimize_and_allocate(&m,regs) else {assert(false);return}
+  assert(_count(&o,BO_MUL)==(if regs==9: 1 else: 2))
+  want=0
+  for i..8:
+   x=i*3
+   if x&5!=0: want^=x
+   else: want+=5
+   want+=x
+  r=run(&o,&p,[3,5,8],[""],160)
+  assert(r.status==DONE&&r.value==want)
+
+test "cancellation drops only the unused field and retains the first division check":
+ m=_lower("f(x,y,p,q uint) uint: ((x+y)-y)^((p+q/p)-q/p)\n")
+ for id,v in m.code:
+  if can_trap(v.op): m.record_trap(id,id+1)
+ assert(m.traps.len==2)
+ for regs in [0,1,4,9]:
+  args=vec.new<mir_entry.Argument>()
+  for i..4: args.push(mir_entry.Argument{slot=2 off=8*i})
+  o,p,kept=mir_opt.optimize_entry_and_allocate(&m,regs,args) else {assert(false);return}
+  assert(kept.len==3&&kept[0].off==0&&kept[1].off==16&&kept[2].off==24)
+  assert(o.traps.len==1&&o.traps[0].node==m.traps[0].node&&_count(&o,BO_DIV)==1)
+  assert(_count(&o,BO_ADD)==0&&_count(&o,BO_SUB)==0)
+  assert(run(&o,&p,[1,0,~0],[""],32).status==DIV_ZERO)
+  r=run(&o,&p,[~0,3,9],[""],32)
+  assert(r.status==DONE&&r.value==(~0^3))
+
+test "a rare arm inside a loop is not repeated work":
+ use m=_lower(r"f(x,y,n uint) uint:
+ a=0
+ for i..n:
+  if i==77: a+=((x+y)*(x^y)+(x<<y))^i
+  else: a+=x*i
+ a
+")
+ o,p=mir_opt.optimize_and_allocate(&m,6) else {assert(false);return}
+ assert(_count(&o,BO_MUL,true)==0)
+ for n in [0,8,78]:
+  want=0
+  for i..n: want+=if i==77: ((5+3)*(5^3)+(5<<3))^i else: 5*i
+  r=run(&o,&p,[5,3,n],[""],1024)
+  assert(r.status==DONE&&r.value==want)
+
+test "cancelling the comparison operands removes only the unreachable division":
+ use m=_lower("f(x,y,z uint) uint:\n if ((1+y)-y)==1: return x\n y/z\n")
+ o,p=mir_opt.optimize_and_allocate(&m,6) else {assert(false);return}
+ assert(_count(&o,BO_DIV)==0)
+ for b in o.blocks: assert(b.term.kind!=BRANCH)
+ r=run(&o,&p,[42,~0,0],[""],32)
+ assert(r.status==DONE&&r.value==42)
+
+test "a shorter expression can keep a checked quotient live across a spill":
+ use m=_lower("f(x,y,z,d uint) uint: ((x/z+y/d)-y/d)^z\n")
+ o,p=mir_opt.optimize_and_allocate(&m,1) else {assert(false);return}
+ // Three of the four arguments already arrive on the stack.
+ assert(p.slots<=3&&_count(&o,BO_DIV)==2)
+ assert(run(&o,&p,[31,27,3,0],[""],32).status==DIV_ZERO)
+ r=run(&o,&p,[31,27,3,2],[""],32)
+ assert(r.status==DONE&&r.value==((31/3)^3))
+
+test "lifted operands reuse the initial value while the accumulator changes":
+ use m=_lower(r"f(cols,pad,rows uint) uint:
+ a=(cols+pad)*(cols^(pad<<13))
+ for i..rows:
+  x=(pad+cols)*((pad<<13)^cols)
+  a+=x^i
+ a
+")
+ for regs in [4,9,11]:
+  o,p=mir_opt.optimize_and_allocate(&m,regs) else {assert(false);return}
+  assert(mir_locations.valid(&o,&p))
+  if regs>=9: assert(_count(&o,BO_MUL)==1)
+  x=(3+5)*(3^(5<<13))
+  for n in [0,1,2,11]:
+   want=x
+   for i..n: want+=x^i
+   r=run(&o,&p,[3,5,n],[""],256)
+   assert(r.status==DONE&&r.value==want)
+
+test "a common sum does not keep the unmatched product inside the loop":
+ use m=_lower(r"f(cols,pad,rows uint) uint:
+ a=(cols+pad)*(cols^(pad<<13))
+ for i..rows:
+  x=(pad+cols)*((cols<<13)^pad)
+  a+=x^i
+ a
+")
+ o,p=mir_opt.optimize_and_allocate(&m,11) else {assert(false);return}
+ assert(mir_locations.valid(&o,&p)&&o.blocks.len==4)
+ b=o.blocks[2]
+ for i in b.first..b.end: assert(o.code[i].op!=BO_MUL)
+ for n in [0,1,2,11]:
+  want=(3+5)*(3^(5<<13))
+  for i..n: want+=(5+3)*((3<<13)^5)^i
+  r=run(&o,&p,[3,5,n],[""],256)
+  assert(r.status==DONE&&r.value==want)
+
+test "one branch cannot pay for a new spill before the condition":
+ use m=_lower(r"f(a,b,n uint) uint:
+ s=0
+ for i..n:
+  x=a*b
+  if x==77: s+=a*b
+  else: s^=a+b
+ s
+")
+ for regs in [0,1,5,9]:
+  o,p=mir_opt.optimize_and_allocate(&m,regs) else {assert(false);return}
+  assert(_count(&o,BO_MUL)==(if regs==9: 1 else: 2))
+  for n in [0,1,7,32]:
+   for a in [3,7]:
+    r=run(&o,&p,[a,11,n],[],256)
+    want=if a==7: 77*n elif n&1==1: a+11 else: 0
+    assert(r.status==DONE&&r.value==want)

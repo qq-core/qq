@@ -1,0 +1,92 @@
+/// Rotate a simple loop after invariant motion. Delay the total suffix
+/// of the preheader until the first iteration is known to execute.
+import ast.*;import mir_licm;import mir_gvn;import mir_ir.*;import mir_replay;import std/vec
+
+// Compose an outgoing header edge with the actual arguments of a jump
+// to that header. The comparison itself cannot be passed as an argument.
+_arg(m const *Mir,via Edge,id uint) uint:
+ m.args[via.first+id-m.blocks[1].first]
+
+_route(m const *Mir,out *Mir,ids const []uint,via,dst Edge,target uint) Edge uses alloc:
+ first=out.args.len
+ for i..dst.count:
+  x=m.args[dst.first+i]
+  out.args.push(ids[_arg(m,via,x)])
+ Edge{=target =first count=dst.count}
+
+_compare(m const *Mir,out *Mir,ids const []uint,via Edge) uint uses alloc:
+ cmp=m.code[m.blocks[1].term.value]
+ cmp.x=ids[_arg(m,via,cmp.x)]
+ cmp.y=ids[_arg(m,via,cmp.y)]
+ out.add(cmp)
+
+// Reuse a complete setup or keep it local to the taken edge. Carrying
+// partial matches can extend live ranges and add copies on each trip.
+_reuse(m const *Mir,ids []uint,first,end uint) bool:
+ budget=end*2
+ for i in first..end:
+  key=mir_gvn.key(m.code[i],ids[..])
+  for j in m.blocks[0].params..first:
+   if budget==0: return false
+   budget--
+   if mir_gvn.equal(key,mir_gvn.key(m.code[j],ids[..])):
+    ids[i]=ids[j];break
+  if ids[i]==0: return false
+ true
+
+_copy(m const *Mir,out *Mir,ids []uint,first,end uint) uses alloc:
+ for i in first..end:
+  v=rebind(m.code[i],ids[..]);v.proof=CHECKED
+  id=if v.op==PARAM: out.param(v.ty) else: out.add(v)
+  ids[i]=id
+
+pkg work(m const *Mir) uint:
+ b=m.blocks[m.blocks.len-2]
+ b.end-b.first-b.params
+
+pkg transform(src const *Mir) ?Mir uses alloc:
+ if src.blocks.len!=4||src.blocks[1].term.kind!=BRANCH||src.blocks[2].term.kind!=JUMP: return none
+ if work(src)<4: return none
+ use lifted=mir_licm.transform(src) else return none
+ m const *Mir=&lifted
+ if m.blocks.len!=4: return none
+ a=m.blocks[0];h=m.blocks[1];b=m.blocks[2];z=m.blocks[3]
+ if a.term.kind!=JUMP||a.term.yes.target!=1||b.term.kind!=JUMP||b.term.yes.target!=1||z.term.kind!=RET: return none
+ t=h.term
+ if t.kind!=BRANCH||t.yes.target!=2||t.no.target!=3||h.end!=h.first+h.params+1||t.value+1!=h.end: return none
+ cmp=m.code[t.value]
+ if !is_cmp(cmp.op): return none
+ // Only move total expressions. Do not copy effect, guard or trap metadata.
+ for v in m.code:
+  if !(v.ty in NUM,BIT)||effect(v.op)||can_trap(v.op): return none
+ for arm..2:
+  e=edge_at(t,arm)
+  for j..e.count: if m.args[e.first+j]==t.value: return none
+ initial=a.term.yes;back=b.term.yes
+ cut=a.params
+ cut max=_arg(m,initial,cmp.x)+1;cut max=_arg(m,initial,cmp.y)+1
+ for j..t.no.count: cut max=_arg(m,initial,m.args[t.no.first+j])+1
+ if cut+1>=a.end: return none
+ body=Mir{result=m.result code=vec.with_cap<Inst>(m.code.len+cut+1)
+  blocks=vec.with_cap<Block>(4) args=vec.with_cap<uint>(m.args.len+cut+t.no.count)}
+ use ids=vec.zeros<uint>(m.code.len)
+ _=body.start();_copy(m,&body,ids[..],0,cut)
+ check=_compare(m,&body,ids[..],initial)
+ enter=Edge{target=1 count=cut}
+ for j..cut: body.args.push(j)
+ skip=_route(m,&body,ids[..],initial,t.no,3)
+ body.blocks[0].term=Exit{kind=BRANCH value=check yes=enter no=skip}
+ _=body.start()
+ for i..cut {id=body.param(m.code[i].ty);ids[i]=id}
+ if !_reuse(m,ids[..],cut,a.end): _copy(m,&body,ids[..],cut,a.end)
+ to_body=_route(m,&body,ids[..],initial,t.yes,2)
+ body.blocks[1].term=Exit{kind=JUMP yes=to_body}
+ _=body.start();_copy(m,&body,ids[..],b.first,b.end)
+ again=_compare(m,&body,ids[..],back)
+ stay=_route(m,&body,ids[..],back,t.yes,2)
+ leave=_route(m,&body,ids[..],back,t.no,3)
+ body.blocks[2].term=Exit{kind=BRANCH value=again yes=stay no=leave}
+ _=body.start();_copy(m,&body,ids[..],z.first,z.end)
+ body.blocks[3].term=Exit{kind=RET value=ids[z.term.value]}
+ if mir_replay.verify(&body)==none: return none
+ body
