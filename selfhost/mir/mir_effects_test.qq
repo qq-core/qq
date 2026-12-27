@@ -92,18 +92,24 @@ pkg ordered_effects() uses alloc mem io:
 
 pkg linear_edges() uses alloc mem io:
  m=Mir{result=NUM}
- _=m.start()
- x=m.param(OWN); y=m.param(OWN)
- e=m.edge(1,[x,y])
- m.blocks[0].term=Exit{kind=JUMP yes=e}
- _=m.start()
- a=m.param(OWN); b=m.param(OWN)
- _=m.add(Inst{op=DROP ty=UNIT x=a})
- _=m.add(Inst{op=DROP ty=UNIT x=b})
- zero=m.lit(0)
- m.blocks[1].term=Exit{kind=RET value=zero}
+ for i..3:
+  _=m.start()
+  x=m.param(OWN);y=m.param(OWN)
+  // Reuse loan slot 64 across a narrower block.
+  if i!=1:
+   for _..62: _=m.lit(0)
+   loan=m.add(Inst{op=BORROW ty=SHARED x=x})
+   _=m.add(Inst{op=END_BORROW ty=UNIT x=loan})
+  if i<2:
+   e=m.edge(i+1,[x,y])
+   m.blocks[i].term=Exit{kind=JUMP yes=e}
+  else:
+   _=m.add(Inst{op=DROP ty=UNIT x=x})
+   _=m.add(Inst{op=DROP ty=UNIT x=y})
+   zero=m.lit(0)
+   m.blocks[i].term=Exit{kind=RET value=zero}
  assert(mir_replay.verify(&m)!=none)
- m.args[1]=x
+ m.args[1]=m.args[0]
  assert(mir_replay.verify(&m)==none)
  assert(mir_opt.optimize(&m)==none)
 

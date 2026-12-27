@@ -32,28 +32,40 @@ _take(state []int,id uint) bool:
  state[id]=_SPENT
  true
 
+// Replay limits operands and edge arguments to this block. Reset each
+// owner and loan at its definition before any instruction can read it.
 _check(m const *Mir,state []int) bool:
- for b in m.blocks:
-  owners=0;loans=0
-  for id in b.first..b.end:
-   v=m.code[id]
-   if linear(v.ty): owners++
-   if !effect(v.op): continue
-   if v.op==BORROW:
-    n=state[v.x]
+ for i..m.blocks.len:
+  b=&m.blocks[i];first=b.first;owners=0;loans=0
+  body=m.code[first..b.end]
+  if body.len>state.len: return false
+  for id..body.len:
+   v=&body[id]
+   if linear(v.ty):
+    state[id]=0
+    if v.op in PARAM,DISARMED: owners++
+    elif !_take(state,v.x-first): return false
+    elif v.op==REPLACE:
+     if !_take(state,v.y-first): return false
+     owners--
+   elif !effect(v.op): continue
+   elif v.op==BORROW:
+    state[id]=0
+    owner=&state[v.x-first];n=*owner
     if n<0||(v.ty==EXCLUSIVE&&n!=0): return false
-    state[v.x]=if v.ty==EXCLUSIVE: _WRITER else: n+1
+    *owner=if v.ty==EXCLUSIVE: _WRITER else: n+1
     loans++
    elif v.op in END_BORROW,READ,WRITE:
-    if state[v.x]==_SPENT: return false
+    cell=&state[v.x-first]
+    if *cell==_SPENT: return false
     if v.op==END_BORROW:
-     loan=m.code[v.x];state[v.x]=_SPENT
-     if loan.ty==EXCLUSIVE: state[loan.x]=0
-     else: state[loan.x]--
+     loan=m.code[v.x];*cell=_SPENT
+     owner=&state[loan.x-first]
+     if loan.ty==EXCLUSIVE: *owner=0 else: *owner-=1
      loans--
-   elif v.op in MOVE,DROP,ARM,PEND_DROP,REPLACE:
-    if !_take(state,v.x)||(v.op==REPLACE&&!_take(state,v.y)): return false
-    owners-=if v.op==REPLACE: 2 else: 1
+   elif v.op in DROP,PEND_DROP:
+    if !_take(state,v.x-first): return false
+    owners--
   if loans!=0||(b.term.kind==RET&&owners!=0): return false
   // The second arm must send exactly the same live owners in any order.
   for arm..edges(b.term):
@@ -61,15 +73,18 @@ _check(m const *Mir,state []int) bool:
    for i..e.count:
     id=m.args[e.first+i]
     if !linear(m.code[id].ty): continue
-    if state[id]!=(if arm==0: 0 as int else: _SENT): return false
-    state[id]=if arm==0: _SENT else: _SPENT
+    cell=&state[id-first]
+    if *cell!=(if arm==0: 0 as int else: _SENT): return false
+    *cell=if arm==0: _SENT else: _SPENT
     sent++
    if sent!=owners: return false
  true
 
 pkg check(m const *Mir) bool uses alloc:
- if m.code.len<=64:
+ width=64
+ if m.code.len>64: for i..m.blocks.len {b=&m.blocks[i];width max=b.end-b.first}
+ if width==64:
   cells int[64]
-  return _check(m,cells[..m.code.len])
- use cells=vec.zeros<int>(m.code.len)
+  return _check(m,cells[..])
+ use cells=vec.zeros<int>(width)
  _check(m,cells[..])
