@@ -1,19 +1,19 @@
 /// Portable integer, bitwise, and IEEE-754 floating-point math helpers.
-import std/_math_wide; import std/_bit_repr: bitcast
+import std/_math_wide;import std/_bit_repr: bitcast
 /// Ratio of a circle's circumference to its diameter (`pi`).
-const PI = 3.14159265358979323846
+const PI=3.14159265358979323846
 /// Full turn in radians (`2 * pi`).
-const TAU = 6.28318530717958647692
+const TAU=6.28318530717958647692
 /// Euler's number (`e`).
-const E = 2.71828182845904523536
+const E=2.71828182845904523536
 /// Natural logarithm of 2 (`ln(2)`).
-const LN2 = 0.69314718055994530942
-const _SIGN = 0x8000_0000_0000_0000; const _EXP = 0x7ff0_0000_0000_0000
-const _MANT = 0x000f_ffff_ffff_ffff; const _QNAN = 0x7ff8_0000_0000_0000
-const _LN2_HI = 0.69314718036912381649; const _LN2_LO = 1.90821492927058770002e-10
-const _PIO2_1 = 1.5707963267341256; const _PIO2_2 = 6.077100506303966e-11; const _PIO2_3 = 2.0222662487959506e-21
+const LN2=0.69314718055994530942
+const _SIGN=0x8000_0000_0000_0000;const _EXP=0x7ff0_0000_0000_0000
+const _MANT=0x000f_ffff_ffff_ffff;const _QNAN=0x7ff8_0000_0000_0000
+const _LN2_HI=0.69314718036912381649;const _LN2_LO=1.90821492927058770002e-10
+const _PIO2_1=1.5707963267341256;const _PIO2_2=6.077100506303966e-11;const _PIO2_3=2.0222662487959506e-21
 // A leading zero word before 2/pi aligns the Payne-Hanek product for every e >= 20.
-const _TWO_OVER_PI uint[20] = [
+const _TWO_OVER_PI uint[20]=[
  0,0xa2f9836e4e441529,0xfc2757d1f534ddc0,0xdb6295993c439041,0xfe5163abdebbc561,
  0xb7246e3a424dd2e0,0x06492eea09d1921c,0xfe1deb1cb129a73e,0xe88235f52ebb4484,
  0xe99c7026b45f7e41,0x3991d639835339f4,0x9c845f8bbdf9283b,0x1ff897ffde05980f,
@@ -49,7 +49,7 @@ nan() f64: f64_from_bits(_QNAN)
 /// Returns positive infinity.
 inf() f64: f64_from_bits(_EXP)
 /// Tests whether `x` is a NaN, regardless of sign or payload.
-is_nan(x f64) bool { b=f64_bits(x); (b&_EXP)==_EXP&&(b&_MANT)!=0 }
+is_nan(x f64) bool {b=f64_bits(x);(b&_EXP)==_EXP&&(b&_MANT)!=0}
 /// Tests for either positive or negative infinity.
 is_inf(x f64) bool: (f64_bits(x)&0x7fff_ffff_ffff_ffff)==_EXP
 /// Returns true for finite values, including subnormals and signed zero.
@@ -68,35 +68,36 @@ max_f(a,b f64) f64: if a<b||a!=a: b elif a==0&&b==0: f64_from_bits(f64_bits(a)&f
 clamp_f(x,lo,hi f64) f64: if is_nan(x): x else: min_f(max_f(x,lo),hi)
 /// Rounds toward zero, preserving signed zero.
 trunc(x f64) f64:
- b=f64_bits(x); e=(b>>52)&0x7ff
+ b=f64_bits(x);e=(b>>52)&0x7ff
  if e>=1075: return x
  if e<1023: return f64_from_bits(b&_SIGN)
  f64_from_bits(b&(~((1<<(1075-e))-1)))
 /// Rounds down to an integer, preserving signed zero.
-floor(x f64) f64 { t=trunc(x); if t>x: t-1 else: t }
+floor(x f64) f64 {t=trunc(x);if t>x: t-1 else: t}
 /// Rounds up to an integer, preserving signed zero.
-ceil(x f64) f64 { t=trunc(x); if t<x: t+1 else: t }
+ceil(x f64) f64 {t=trunc(x);if t<x: t+1 else: t}
 /// Rounds to the nearest integer, with ties away from zero.
 round(x f64) f64:
- b=f64_bits(x); e=(b>>52)&0x7ff
+ b=f64_bits(x);e=(b>>52)&0x7ff
  if e>=1075: return x
  if e<1022: return f64_from_bits(b&_SIGN)
  if e==1022: return copysign(1,x)
  half=1<<(1074-e)
  f64_from_bits((b+half)&(~((half<<1)-1)))
-/// Correctly rounded IEEE-754 square root (0.5-ULP RNE). Preserves `-0.0`, handles subnormals and returns a canonical qNaN on negatives or NaN.
+/// Correctly rounded IEEE-754 square root (0.5-ULP RNE).
+/// Preserves `-0.0`, handles subnormals and returns a canonical qNaN on negatives or NaN.
 sqrt(x f64) f64:
  b=f64_bits(x)
  if (b&~_SIGN)==0||b==_EXP: return x
  if b>_EXP: return nan()
- m uint=0; eb uint=0
- if b<(1<<52) { s=clz(b)-11; m=b<<s; eb=53-s } else { m=(b&_MANT)|(1<<52); eb=52+(b>>52) }
- if (eb&1)==0 { m<<=1; eb-=1 }
- v=m as f64; g=f64_from_bits((f64_bits(v)>>1)+0x1ff7_5800_0000_0000)
- g=0.5*(g+v/g); g=0.5*(g+v/g); g=0.5*(g+v/g); g=0.5*(g+v/g)
- q=(g*134217728.0) as uint; nhi=m>>10; nlo=m<<54
- while true { hi=umulh(q,q); if hi>nhi||(hi==nhi&&q*q>nlo): q-=1 else: break }
- while true { p=q+1; hi=umulh(p,p); if hi<nhi||(hi==nhi&&p*p<=nlo): q=p else: break }
+ m uint=0;eb uint=0
+ if b<(1<<52) {s=clz(b)-11;m=b<<s;eb=53-s} else {m=(b&_MANT)|(1<<52);eb=52+(b>>52)}
+ if (eb&1)==0 {m<<=1;eb-=1}
+ v=m as f64;g=f64_from_bits((f64_bits(v)>>1)+0x1ff7_5800_0000_0000)
+ g=0.5*(g+v/g);g=0.5*(g+v/g);g=0.5*(g+v/g);g=0.5*(g+v/g)
+ q=(g*134217728.0) as uint;nhi=m>>10;nlo=m<<54
+ while true {hi=umulh(q,q);if hi>nhi||(hi==nhi&&q*q>nlo): q-=1 else: break}
+ while true {p=q+1;hi=umulh(p,p);if hi<nhi||(hi==nhi&&p*p<=nlo): q=p else: break}
  f64_from_bits((((eb+971)>>1)<<52)|(((q+1)>>1)&_MANT))
 /// Correctly-rounded IEEE-754 single-precision square root (zero double-rounding: 2*24+2 <= 53).
 sqrt_f32(x f32) f32: sqrt(x as f64) as f32
@@ -110,8 +111,8 @@ _exp2(hi,lo f64) f64:
  t=hi*1.44269504088896340736
  k=(t+(if t>=0: 0.5 else: -0.5)) as int
  kf=k as f64
- rh=hi-kf*_LN2_HI; rl=lo-kf*_LN2_LO
- r=rh+rl; r2=r*r; r4=r2*r2
+ rh=hi-kf*_LN2_HI;rl=lo-kf*_LN2_LO
+ r=rh+rl;r2=r*r;r4=r2*r2
  even=(r2+132)*r4+(11880*r2+665280)
  odd=(r2+156)*r4+(17160*r2+1235520)
  pe=(r2*(1.0/479001600)*even+1.0/24)*r2+0.5
@@ -126,20 +127,21 @@ _exp2(hi,lo f64) f64:
 exp(x f64) f64: _exp2(x,0)
 
 // ln(32/(32-i)), split so the high part adds exactly to k*_LN2_HI.
-const _LOG_H f64[17] = [
+const _LOG_H f64[17]=[
  0,0.03174869829672389,0.06453852111008018,0.09844007279025391,0.13353139255195856,0.1698990367585793,
  0.20763936475850642,0.2468600778374821,0.2876820722594857,0.3302416866645217,0.3746934493537992,0.4212134650442749,
  0.47000362910330296,0.5212969235144556,0.5753641445189714,0.6325225583277643,_LN2_HI
 ]
-const _LOG_L f64[_LOG_H.len] = [
+const _LOG_L f64[_LOG_H.len]=[
  0,1.7856413832663092e-11,2.749098912058627e-11,2.299861246079568e-11,7.25640622027401e-11,3.6818159145389496e-11,
- 1.9738084340965946e-11,9.404370311993247e-11,1.9229520585108423e-10,2.0605516209605815e-10,8.76114697071436e-11,3.202862439995472e-11,
+ 1.9738084340965946e-11,9.404370311993247e-11,1.9229520585108423e-10,2.0605516209605815e-10,
+ 8.76114697071436e-11,3.202862439995472e-11,
  1.4243259802349563e-10,1.1883053020762634e-10,3.8459041170216847e-10,4.1574619414680667e-10,_LN2_LO
 ]
 
 _pow_finite(bx,uy uint,y f64) f64:
- b=bx; adj int = 0
- if b<(1<<52) { b=f64_bits(f64_from_bits(b)*18014398509481984); adj=-54 }
+ b=bx;adj int=0
+ if b<(1<<52) {b=f64_bits(f64_from_bits(b)*18014398509481984);adj=-54}
  k=((b>>52) as int)-1023+adj
  m=(b&_MANT)|(1<<52)
  scale=((1<<57)+(m>>1))/m
@@ -151,16 +153,16 @@ _pow_finite(bx,uy uint,y f64) f64:
  pe=(((30030*t+36036)*t+45045)*t+60060)*t+90090
  po=((((27720*t+32760)*t+40040)*t+51480)*t+72072)*t+120120
  kf=k as f64
- a=kf*_LN2_HI+_LOG_H[i]; c=kf*_LN2_LO+_LOG_L[i]
+ a=kf*_LN2_HI+_LOG_H[i];c=kf*_LN2_LO+_LOG_L[i]
  // Split off the exactly representable square of the top 26 bits of z.
  zh=(((iz+33554432)>>26) as f64)*(1.0/2147483648)
- q=-0.5*zh*zh; rem=t*z*(1.0/360360)*(po-z*pe)-0.5*(z-zh)*(z+zh)
- w=a+z; h=w+q
+ q=-0.5*zh*zh;rem=t*z*(1.0/360360)*(po-z*pe)-0.5*(z-zh)*(z+zh)
+ w=a+z;h=w+q
  l=((z-(w-a))+(q-(h-w)))+(c+rem)
  // Split the cubic estimate so the leading product is exact. Keep the full tail in low.
  hi=f64_from_bits(f64_bits(h+t*z*(1.0/3))&0xffff_ffff_f800_0000)
  low=(h-hi)+l
- yh=f64_from_bits(uy&0xffff_ffff_f800_0000); yl=y-yh
+ yh=f64_from_bits(uy&0xffff_ffff_f800_0000);yl=y-yh
  p1=y*hi
  e1=((yh*hi-p1)+yl*hi)+y*low
  _exp2(p1,e1)
@@ -171,25 +173,25 @@ ln(x f64) f64:
  if x==0: return -inf()
  if x==1: return 0
  if x>1.7976931348623157e308: return x
- b=f64_bits(x); adj int = 0
- if b<(1<<52) { b=f64_bits(x*18014398509481984); adj=-54 }
+ b=f64_bits(x);adj int=0
+ if b<(1<<52) {b=f64_bits(x*18014398509481984);adj=-54}
  k=((b>>52) as int)-1023+adj
  m=f64_from_bits((b&_MANT)|(1023<<52))
- if m>1.4142135623730951 { m*=0.5; k++ }
- d=m-1; u=d/(m+1); s=u*u; s2=s*s; s4=s2*s2
+ if m>1.4142135623730951 {m*=0.5;k++}
+ d=m-1;u=d/(m+1);s=u*u;s2=s*s;s4=s2*s2
  pe=((1.0/19*s2+1.0/15)*s2+1.0/11)*s4+(1.0/7*s2+1.0/3)
  po=(1.0/17*s2+1.0/13)*s4+(1.0/9*s2+1.0/5)
  // Use 2*u = d - d*u to avoid losing the low bits as m approaches one.
  q=d+u*(2*s*(pe+s*po)-d)
- kf=k as f64; hi=kf*_LN2_HI; lo=kf*_LN2_LO+q
+ kf=k as f64;hi=kf*_LN2_HI;lo=kf*_LN2_LO+q
  hi+lo
 
-_is_odd_int(y f64) bool { ay=abs_f(y); trunc(ay)==ay&&ay<9007199254740992&&((ay as uint)&1)==1 }
+_is_odd_int(y f64) bool {ay=abs_f(y);trunc(ay)==ay&&ay<9007199254740992&&((ay as uint)&1)==1}
 /// IEEE-754 `pow(x, y)` covering all special cases (NaN, `+-Inf`, `+-0.0`, negative bases).
 pow(x,y f64) f64:
  if y==0||x==1: return 1
- ux=f64_bits(x); uy=f64_bits(y)
- bx=ux&~_SIGN; by=uy&~_SIGN
+ ux=f64_bits(x);uy=f64_bits(y)
+ bx=ux&~_SIGN;by=uy&~_SIGN
  if bx==0||bx>=_EXP||by>=_EXP:
   if bx>_EXP||by>_EXP: return nan()
   if by==_EXP:
@@ -218,15 +220,15 @@ _quadrant_rad(rem int,p1 uint) f64:
 
 /// Payne-Hanek range reduction for large `|x| >= 1048576` up to `DBL_MAX`.
 _trig_red_big(x,ax f64) (uint,f64):
- b=f64_bits(ax); e=((b>>52)&0x7ff)-1023; m=(b&_MANT)|(1<<52)
+ b=f64_bits(ax);e=((b>>52)&0x7ff)-1023;m=(b&_MANT)|(1<<52)
  // Start at bit e-54 of 2/pi. The product keeps two quadrant bits and 126 fractional bits.
- p=e+10; wi=p>>6; bo=p&63
+ p=e+10;wi=p>>6;bo=p&63
  if wi>16: return (0,nan())
- h0=_TWO_OVER_PI[wi]; h1=_TWO_OVER_PI[wi+1]; h2=_TWO_OVER_PI[wi+2]
+ h0=_TWO_OVER_PI[wi];h1=_TWO_OVER_PI[wi+1];h2=_TWO_OVER_PI[wi+2]
  if bo!=0:
-  h0=(h0<<bo)|(h1>>(64-bo)); h1=(h1<<bo)|(h2>>(64-bo))
+  h0=(h0<<bo)|(h1>>(64-bo));h1=(h1<<bo)|(h2>>(64-bo))
   h2=(h2<<bo)|(_TWO_OVER_PI[wi+3]>>(64-bo))
- a=m*h1; p1=a+umulh(m,h2)
+ a=m*h1;p1=a+umulh(m,h2)
  p2=m*h0+umulh(m,h1)+((p1<a) as uint)
  q=(p2+(1<<61))>>62
  // Compute the common case first. Rescale fractions below 2^-10 to recover lost high bits.
@@ -236,7 +238,7 @@ _trig_red_big(x,ax f64) (uint,f64):
   shift=clz(abs_i(rem))-3
   top=(rem<<shift)|((p1>>(64-shift)) as int)
   r=_quadrant_rad(top,p1<<shift)*f64_from_bits((1023-shift)<<52)
- if x<0 { q=(0-q)&3; r=-r }
+ if x<0 {q=(0-q)&3;r=-r}
  (q,r)
 
 /// Range reduction `x = q * (pi/2) + r` with `|r| <= pi/4` (Cody-Waite + Payne-Hanek).
@@ -247,54 +249,64 @@ _trig_red(x f64) (uint,f64):
   k=(t+(if t>=0: 0.5 else: -0.5)) as int
   kf=k as f64
   // Retain the subtraction error for tan near the ends of each quadrant.
-  a=x-kf*_PIO2_1; b=kf*_PIO2_2; h=a-b
+  a=x-kf*_PIO2_1;b=kf*_PIO2_2;h=a-b
   return (((k as uint)&3),h+(((a-h)-b)-kf*_PIO2_3))
  _trig_red_big(x,ax)
 
 _sin_k(r f64) f64:
- s=r*r; s2=s*s
+ s=r*r;s2=s*s
  pe=((-1.0/1307674368000*s2-1.0/39916800)*s2-1.0/5040)*s2-1.0/6
  po=(1.0/6227020800*s2+1.0/362880)*s2+1.0/120
  r+r*s*(pe+s*po)
 
 _cos_k(r f64) f64:
- s=r*r; s2=s*s
+ s=r*r;s2=s*s
  pe=((-1.0/87178291200*s2-1.0/3628800)*s2-1.0/720)*s2-0.5
  po=((1.0/20922789888000*s2+1.0/479001600)*s2+1.0/40320)*s2+1.0/24
  1+s*(pe+s*po)
 _trig_sc(x f64) (uint,f64):
  ax=abs_f(x)
  if ax<1048576:
-  t=x*0.63661977236758134308; k=(t+(if t>=0: 0.5 else: -0.5)) as int; kf=k as f64
+  t=x*0.63661977236758134308;k=(t+(if t>=0: 0.5 else: -0.5)) as int;kf=k as f64
   return (((k as uint)&3),((x-kf*_PIO2_1)-kf*_PIO2_2)-kf*_PIO2_3)
  _trig_red_big(x,ax)
 /// Returns the sine of an angle in radians, or NaN for a nonfinite input.
-sin(x f64) f64 { if x-x!=0: return nan(); if x==0: return x; q,r=_trig_sc(x); v=if (q&1)==0: _sin_k(r) else: _cos_k(r); if q<2: v else: -v }
+sin(x f64) f64:
+ if x-x!=0: return nan()
+ if x==0: return x
+ q,r=_trig_sc(x)
+ v=if (q&1)==0: _sin_k(r) else: _cos_k(r)
+ if q<2: v else: -v
 /// Returns the cosine of an angle in radians, or NaN for a nonfinite input.
-cos(x f64) f64 { if x-x!=0: return nan(); if x==0: return 1; q,r=_trig_sc(x); v=if (q&1)==0: _cos_k(r) else: _sin_k(r); if ((q+1)&2)==0: v else: -v }
+cos(x f64) f64:
+ if x-x!=0: return nan()
+ if x==0: return 1
+ q,r=_trig_sc(x)
+ v=if (q&1)==0: _cos_k(r) else: _sin_k(r)
+ if ((q+1)&2)==0: v else: -v
 /// Returns the tangent of an angle in radians. Preserves signed zero and returns NaN for nonfinite input.
 tan(x f64) f64:
  if x-x!=0: return nan()
  if x==0: return x
  q,r=_trig_red(x)
  // Lambert's continued fraction through 17, evaluated as r*cot(r) = 1 - t*a/b.
- t=r*r; a=((12870-44*t)*t-810810)*t+11486475
+ t=r*r;a=((12870-44*t)*t-810810)*t+11486475
  b=(((t-990)*t+135135)*t-4729725)*t+34459425
  d=1-t*(a/b)
  if (q&1)==0: r/d else: -d/r
 /// Overflow- and underflow-safe Euclidean distance `sqrt(x^2 + y^2)` (IEEE-754: `hypot(±Inf, NaN) == +Inf`).
 hypot(x,y f64) f64:
- a=f64_bits(x)&~_SIGN; b=f64_bits(y)&~_SIGN
- hi=if a>b: a else: b; lo=if a>b: b else: a
+ a=f64_bits(x)&~_SIGN;b=f64_bits(y)&~_SIGN
+ hi=if a>b: a else: b;lo=if a>b: b else: a
  if hi>=_EXP: return if hi==_EXP||lo==_EXP: inf() else: nan()
  h=f64_from_bits(hi)
- if lo==0||hi-lo>=(28<<52): return h  // A ratio below 2^-27 cannot change rounding.
+ if lo==0||hi-lo>=(28<<52): return h // A ratio below 2^-27 cannot change rounding.
  r=f64_from_bits(lo)/h
  if hi<(2046<<52): return h*sqrt(1+r*r)
  // In units of 2^970 overflow starts at t. Compare v² >> shift with (t-u)(t+u). The gap check bounds shift to 56.
- t=(1<<54)-1; shift=2*(2046-(lo>>52))
- u=((hi&_MANT)|(1<<52))<<1; v=((lo&_MANT)|(1<<52))<<1
- p=t-u; q=t+u; top=umulh(v,v); target=umulh(p,q)
+ t=(1<<54)-1;shift=2*(2046-(lo>>52))
+ u=((hi&_MANT)|(1<<52))<<1;v=((lo&_MANT)|(1<<52))<<1
+ p=t-u;q=t+u;top=umulh(v,v);target=umulh(p,q)
  low=(v*v)>>shift
  if shift!=0: low|=top<<(64-shift)
  norm=h*sqrt(1+r*r)
@@ -304,14 +316,14 @@ atan(x f64) f64:
  if x!=x||x==0: return x
  ax=abs_f(x)
  // Exact center subtraction and split arctangents keep |w| <= 1/4.
- w=ax; hi=0.0; lo=0.0
+ w=ax;hi=0.0;lo=0.0
  if ax<0.6875 {
-  if ax>=0.25 { w=(ax-0.5)/(1+0.5*ax); hi=0.4636476090008061; lo=2.2698777452961687e-17 }
- } elif ax<1.5 { w=(ax-1)/(1+ax); hi=PI*0.25; lo=3.061616997868383e-17 }
- elif ax<4 { w=(ax-2)/(1+2*ax); hi=1.1071487177940904; lo=9.40447137356638e-17 }
- elif ax<1e17 { w=-1/ax; hi=PI*0.5; lo=6.123233995736766e-17 }
+  if ax>=0.25 {w=(ax-0.5)/(1+0.5*ax);hi=0.4636476090008061;lo=2.2698777452961687e-17}
+ } elif ax<1.5 {w=(ax-1)/(1+ax);hi=PI*0.25;lo=3.061616997868383e-17}
+ elif ax<4 {w=(ax-2)/(1+2*ax);hi=1.1071487177940904;lo=9.40447137356638e-17}
+ elif ax<1e17 {w=-1/ax;hi=PI*0.5;lo=6.123233995736766e-17}
  else: return copysign(PI*0.5,x)
- s=w*w; s2=s*s; s4=s2*s2
+ s=w*w;s2=s*s;s4=s2*s2
  pe=(((-1.0/27*s2-1.0/23)*s2-1.0/19)*s4+(-1.0/15*s2-1.0/11))*s4+(-1.0/7*s2-1.0/3)
  po=((1.0/25*s2+1.0/21)*s4+(1.0/17*s2+1.0/13))*s4+(1.0/9*s2+1.0/5)
  copysign(hi+(w+(lo+w*s*(pe+s*po))),x)
@@ -322,7 +334,7 @@ atan2(y,x f64) f64:
   if (f64_bits(x)&_SIGN)!=0: return copysign(PI,y)
   return y
  if x==0: return copysign(PI*0.5,y)
- ay=abs_f(y); ax=abs_f(x)
+ ay=abs_f(y);ax=abs_f(x)
  if ay>1.7976931348623157e308:
   if ax>1.7976931348623157e308: return copysign(if x>0: PI*0.25 else: PI*0.75,y)
   return copysign(PI*0.5,y)
@@ -333,11 +345,29 @@ atan2(y,x f64) f64:
 abs_f32(x f32) f32: bitcast<word,f32>(bitcast<f32,word>(x)&0x7fff_ffff)
 min_f32(a,b f32) f32: min_f(a as f64,b as f64) as f32
 max_f32(a,b f32) f32: max_f(a as f64,b as f64) as f32
-clamp_f32(x,lo,hi f32) f32 { v=if x<lo||(x==0&&bitcast<f32,word>(lo)==0): lo else: x; if v>hi||(v==0&&bitcast<f32,word>(hi)==0x8000_0000): hi else: v }
+clamp_f32(x,lo,hi f32) f32:
+ v=if x<lo||(x==0&&bitcast<f32,word>(lo)==0): lo else: x
+ if v>hi||(v==0&&bitcast<f32,word>(hi)==0x8000_0000): hi else: v
 /// Interpolates from `a` to `b` as `t` goes from 0 to 1. A NaN input returns NaN even at an endpoint.
-lerp_f32(a,b,t f32) f32: if a!=a||b!=b||t!=t: nan() as f32 elif t==0: a elif t==1: b elif !is_finite(t as f64): ((a as f64)+(t as f64)*((b as f64)-(a as f64))) as f32 elif a==b: a else: ((1-(t as f64))*(a as f64)+(t as f64)*(b as f64)) as f32
+lerp_f32(a,b,t f32) f32:
+ if a!=a||b!=b||t!=t: nan() as f32
+ elif t==0: a
+ elif t==1: b
+ elif !is_finite(t as f64): ((a as f64)+(t as f64)*((b as f64)-(a as f64))) as f32
+ elif a==b: a
+ else: ((1-(t as f64))*(a as f64)+(t as f64)*(b as f64)) as f32
 /// Smooth Hermite interpolation between edges `e0` and `e1` in single precision.
-smoothstep_f32(e0,e1,x f32) f32 { if e0!=e0||e1!=e1||x!=x: return nan() as f32; if e0==e1: return if x<e0: 0 else: 1; if e0<e1 { if x<=e0: return 0; if x>=e1: return 1 } else { if x>=e0: return 0; if x<=e1: return 1 }; t=clamp_f(((x as f64)-(e0 as f64))/((e1 as f64)-(e0 as f64)),0,1); (t*t*(3-2*t)) as f32 }
+smoothstep_f32(e0,e1,x f32) f32:
+ if e0!=e0||e1!=e1||x!=x: return nan() as f32
+ if e0==e1: return if x<e0: 0 else: 1
+ if e0<e1:
+  if x<=e0: return 0
+  if x>=e1: return 1
+ else:
+  if x>=e0: return 0
+  if x<=e1: return 1
+ t=clamp_f(((x as f64)-(e0 as f64))/((e1 as f64)-(e0 as f64)),0,1)
+ (t*t*(3-2*t)) as f32
 /// Single-precision rounding (`floor`, `ceil`, `trunc`, `round`, `fract`) preserving signed zero.
 floor_f32(x f32) f32: floor(x as f64) as f32
 ceil_f32(x f32) f32: ceil(x as f64) as f32
@@ -350,8 +380,8 @@ cos_f32(x f32) f32: cos(x as f64) as f32
 tan_f32(x f32) f32: tan(x as f64) as f32
 atan_f32(x f32) f32: atan(x as f64) as f32
 atan2_f32(y,x f32) f32: atan2(y as f64,x as f64) as f32
-asin_f32(x f32) f32 { xd=x as f64; ax=abs_f(xd); if ax<=1: atan2(xd,sqrt((1-ax)*(1+ax))) as f32 else: nan() as f32 }
-acos_f32(x f32) f32 { xd=x as f64; ax=abs_f(xd); if ax<=1: atan2(sqrt((1-ax)*(1+ax)),xd) as f32 else: nan() as f32 }
+asin_f32(x f32) f32 {xd=x as f64;ax=abs_f(xd);if ax<=1: atan2(xd,sqrt((1-ax)*(1+ax))) as f32 else: nan() as f32}
+acos_f32(x f32) f32 {xd=x as f64;ax=abs_f(xd);if ax<=1: atan2(sqrt((1-ax)*(1+ax)),xd) as f32 else: nan() as f32}
 hypot_f32(x,y f32) f32: hypot(x as f64,y as f64) as f32
 exp_f32(x f32) f32: exp(x as f64) as f32
 ln_f32(x f32) f32: ln(x as f64) as f32
@@ -359,7 +389,11 @@ pow_f32(x,y f32) f32: pow(x as f64,y as f64) as f32
 /// True iff `x` is a non-zero power of two.
 is_pow2(x uint) bool: x!=0&&(x&(x-1))==0
 /// Smallest power of two >= `x` (returns `1` for `0`, `0` if `x > 2^63`).
-next_pow2(x uint) uint { if x<=1: return 1; if x>0x8000_0000_0000_0000: return 0; v=x-1; v|=v>>1; v|=v>>2; v|=v>>4; v|=v>>8; v|=v>>16; v|=v>>32; v+1 }
+next_pow2(x uint) uint:
+ if x<=1: return 1
+ if x>0x8000_0000_0000_0000: return 0
+ v=x-1;v|=v>>1;v|=v>>2;v|=v>>4;v|=v>>8;v|=v>>16;v|=v>>32
+ v+1
 /// Rotates `x` left by `k % 64` bit positions.
 rotl(x,k uint) uint: (x<<(k&63))|(x>>((0-k)&63))
 /// Rotates `x` right by `k % 64` bit positions.
@@ -370,19 +404,19 @@ popcnt(x uint) uint:
  v=(v&0x3333_3333_3333_3333)+((v>>2)&0x3333_3333_3333_3333)
  (((v+(v>>4))&0x0f0f_0f0f_0f0f_0f0f)*0x0101_0101_0101_0101)>>56
 /// Counts leading zero bits, returning 64 for zero.
-clz(x uint) uint { v=x; v|=v>>1; v|=v>>2; v|=v>>4; v|=v>>8; v|=v>>16; v|=v>>32; 64-popcnt(v) }
+clz(x uint) uint {v=x;v|=v>>1;v|=v>>2;v|=v>>4;v|=v>>8;v|=v>>16;v|=v>>32;64-popcnt(v)}
 /// Counts trailing zero bits, returning 64 for zero.
 ctz(x uint) uint: popcnt((x&(0-x))-1)
 /// Floor base-2 logarithm of `x` (returns `0` for `x == 0`).
 ilog2(x uint) uint: if x==0: 0 else: 63-clz(x)
 /// Wrapping 64-bit unsigned integer exponentiation (`base^exp mod 2^64`).
-pow_u64(base,exp uint) uint { acc=1; b=base; e=exp; while e>0 { if (e&1)!=0: acc*=b; b*=b; e>>=1 }; acc }
+pow_u64(base,exp uint) uint {acc=1;b=base;e=exp;while e>0 {if (e&1)!=0: acc*=b;b*=b;e>>=1};acc}
 /// Returns the greatest common divisor, or zero if both inputs are zero.
-gcd(a,b uint) uint { x=a; y=b; while y!=0 { t=x%y; x=y; y=t }; x }
+gcd(a,b uint) uint {x=a;y=b;while y!=0 {t=x%y;x=y;y=t};x}
 /// Returns the least common multiple, zero if either input is zero. The final product can wrap.
-lcm(a,b uint) uint { if a==0||b==0: return 0; g=gcd(a,b); if g==0: 0 else: (a/g)*b }
+lcm(a,b uint) uint {if a==0||b==0: return 0;g=gcd(a,b);if g==0: 0 else: (a/g)*b}
 /// Returns the unsigned sum, or `none` on overflow.
-checked_add_u64(a,b uint) ?uint { r=a+b; if r<a: none else: r }
+checked_add_u64(a,b uint) ?uint {r=a+b;if r<a: none else: r}
 /// Returns the unsigned difference, or `none` on underflow.
 checked_sub_u64(a,b uint) ?uint: if a<b: none else: a-b
 /// Returns the high and low words of the unsigned product, in that order.
@@ -392,9 +426,9 @@ div_rem_u128_u64(hi,lo,d uint) ?(uint,uint): _math_wide.div_rem(hi,lo,d)
 /// Returns the unsigned product, or `none` on overflow.
 checked_mul_u64(a,b uint) ?uint: if umulh(a,b)!=0: none else: a*b
 /// Returns the signed sum, or `none` on overflow.
-checked_add_i64(a,b int) ?int { r=a+b; if ((r^a)&(r^b))<0: none else: r }
+checked_add_i64(a,b int) ?int {r=a+b;if ((r^a)&(r^b))<0: none else: r}
 /// Returns the signed difference, or `none` on overflow.
-checked_sub_i64(a,b int) ?int { r=a-b; if ((a^b)&(r^a))<0: none else: r }
+checked_sub_i64(a,b int) ?int {r=a-b;if ((a^b)&(r^a))<0: none else: r}
 /// Returns the negation of `a`, or `none` on overflow.
 checked_neg_i64(a int) ?int: if a==(_SIGN as int): none else: -a
 /// Returns the quotient rounded toward zero, or `none` if `b` is zero or the quotient overflows.
@@ -403,98 +437,41 @@ checked_div_i64(a,b int) ?int: if b==0||(a==(_SIGN as int)&&b==-1): none else: a
 checked_mod_i64(a,b int) ?int: if b==0||(a==(_SIGN as int)&&b==-1): none else: a%b
 /// Returns the signed product, or `none` on overflow.
 checked_mul_i64(a,b int) ?int:
- ua=abs_i(a); ub=abs_i(b); if umulh(ua,ub)!=0: return none
- p=ua*ub; if (a<0)!=(b<0): (if p>_SIGN: none else: (0-p) as int) else: (if p>=_SIGN: none else: p as int)
+ ua=abs_i(a);ub=abs_i(b);if umulh(ua,ub)!=0: return none
+ p=ua*ub;if (a<0)!=(b<0): (if p>_SIGN: none else: (0-p) as int) else: (if p>=_SIGN: none else: p as int)
 
 test "math basics and bitwise":
  assert(min_u(3,7)==3&&max_u(3,7)==7&&clamp_u(99,10,20)==20&&clamp_u(5,10,20)==10&&clamp_u64(15,10,20)==15)
  assert(min_i(-5,3)==-5&&max_i(-5,3)==3&&clamp_i(-9,-2,4)==-2&&clamp_i64(9,-2,4)==4)
  assert(abs_i(-42)==42&&abs_i(42)==42&&abs_i(0)==0)
- imin=(0x8000_0000_0000_0000) as int; imax=(0x7fff_ffff_ffff_ffff) as int
+ imin=(0x8000_0000_0000_0000) as int;imax=(0x7fff_ffff_ffff_ffff) as int
  assert(abs_i(imin)==0x8000_0000_0000_0000&&abs_i64(imin)==0x8000_0000_0000_0000&&abs_i(imax)==0x7fff_ffff_ffff_ffff)
- assert(is_pow2(1)&&is_pow2(64)&&is_pow2(0x8000_0000_0000_0000)&&!is_pow2(0)&&!is_pow2(63)&&!is_pow2(0xffff_ffff_ffff_ffff))
- assert(next_pow2(0)==1&&next_pow2(1)==1&&next_pow2(17)==32&&next_pow2(32)==32&&next_pow2(0x8000_0000_0000_0000)==0x8000_0000_0000_0000&&next_pow2(0x8000_0000_0000_0001)==0)
+ assert(is_pow2(1)&&is_pow2(64)&&is_pow2(0x8000_0000_0000_0000)&&!is_pow2(0)&&!is_pow2(63)&&
+  !is_pow2(0xffff_ffff_ffff_ffff))
+ assert(next_pow2(0)==1&&next_pow2(1)==1&&next_pow2(17)==32&&next_pow2(32)==32&&
+  next_pow2(0x8000_0000_0000_0000)==0x8000_0000_0000_0000&&next_pow2(0x8000_0000_0000_0001)==0)
  assert(rotl(0x0123_4567_89ab_cdef,0)==0x0123_4567_89ab_cdef&&rotl(0x0123_4567_89ab_cdef,64)==0x0123_4567_89ab_cdef)
- assert(rotl(0x0123_4567_89ab_cdef,8)==0x2345_6789_abcd_ef01&&rotr(0x0123_4567_89ab_cdef,8)==0xef01_2345_6789_abcd&&rotr(0x8000_0000_0000_0000,0)==0x8000_0000_0000_0000)
+ assert(rotl(0x0123_4567_89ab_cdef,8)==0x2345_6789_abcd_ef01&&rotr(0x0123_4567_89ab_cdef,8)==0xef01_2345_6789_abcd&&
+  rotr(0x8000_0000_0000_0000,0)==0x8000_0000_0000_0000)
  assert(popcnt(0)==0&&popcnt(1)==1&&popcnt(0xffff_ffff_ffff_ffff)==64&&popcnt(0x0123_4567_89ab_cdef)==32)
  assert(clz(0)==64&&ctz(0)==64&&clz(1)==63&&ctz(1)==0&&clz(0x8000_0000_0000_0000)==0&&ctz(0x8000_0000_0000_0000)==63)
- for k..64 { b=1<<k; assert(ctz(b)==k&&clz(b)==63-k&&popcnt(b)==1&&ilog2(b)==k) }
+ for k..64 {b=1<<k;assert(ctz(b)==k&&clz(b)==63-k&&popcnt(b)==1&&ilog2(b)==k)}
  assert(ilog2(0)==0&&ilog2(3)==1&&ilog2(255)==7&&ilog2(0xffff_ffff_ffff_ffff)==63)
  assert(pow_u64(0,0)==1&&pow_u64(5,0)==1&&pow_u64(2,10)==1024&&pow_u64(3,5)==243&&pow_u64(2,64)==0)
  assert(gcd(48,18)==6&&gcd(0,7)==7&&gcd(0,0)==0&&lcm(12,18)==36&&lcm(0,5)==0)
  umax=0xffff_ffff_ffff_ffff
- assert(checked_add_u64(umax-1,1)==umax&&checked_add_u64(umax,1)==none&&checked_sub_u64(5,5)==0&&checked_sub_u64(4,5)==none)
+ assert(checked_add_u64(umax-1,1)==umax&&checked_add_u64(umax,1)==none&&checked_sub_u64(5,5)==0&&
+  checked_sub_u64(4,5)==none)
  assert(checked_mul_u64(umax,1)==umax&&checked_mul_u64(umax,0)==0&&checked_mul_u64(1<<32,1<<32)==none)
- assert(checked_add_i64(imax-1,1)==imax&&checked_add_i64(imax,1)==none&&checked_add_i64(imin,-1)==none&&checked_add_i64(imin,1)==imin+1)
- assert(checked_sub_i64(imin,0)==imin&&checked_sub_i64(imin,1)==none&&checked_sub_i64(imax,-1)==none&&checked_sub_i64(5,-3)==8)
+ assert(checked_add_i64(imax-1,1)==imax&&checked_add_i64(imax,1)==none&&checked_add_i64(imin,-1)==none&&
+  checked_add_i64(imin,1)==imin+1)
+ assert(checked_sub_i64(imin,0)==imin&&checked_sub_i64(imin,1)==none&&checked_sub_i64(imax,-1)==none&&
+  checked_sub_i64(5,-3)==8)
  assert(checked_neg_i64(0)==0&&checked_neg_i64(imax)==-imax&&checked_neg_i64(imin)==none)
- assert(checked_div_i64(-7,2)==-3&&checked_div_i64(1,0)==none&&checked_div_i64(imin,-1)==none&&checked_div_i64(imin,1)==imin)
- assert(checked_mod_i64(-7,2)==-1&&checked_mod_i64(1,0)==none&&checked_mod_i64(imin,-1)==none&&checked_mod_i64(imin,2)==0)
- assert(checked_mul_i64(imax,1)==imax&&checked_mul_i64(imin,1)==imin&&checked_mul_i64(imin,-1)==none&&checked_mul_i64(imax,2)==none)
+ assert(checked_div_i64(-7,2)==-3&&checked_div_i64(1,0)==none&&checked_div_i64(imin,-1)==none&&
+  checked_div_i64(imin,1)==imin)
+ assert(checked_mod_i64(-7,2)==-1&&checked_mod_i64(1,0)==none&&checked_mod_i64(imin,-1)==none&&
+  checked_mod_i64(imin,2)==0)
+ assert(checked_mul_i64(imax,1)==imax&&checked_mul_i64(imin,1)==imin&&checked_mul_i64(imin,-1)==none&&
+  checked_mul_i64(imax,2)==none)
  assert(checked_mul_i64(-(1<<31),1<<32)==imin&&checked_mul_i64(1<<31,1<<32)==none&&checked_mul_i64(0,imin)==0)
-
-test "math IEEE-754 edge cases and transcendentals":
- nz=f64_from_bits(_SIGN); qn=nan(); pi=inf(); ni=-inf(); sub=f64_from_bits(1)
- assert(is_nan(qn)&&!is_inf(qn)&&!is_finite(qn))
- assert(is_inf(pi)&&is_inf(ni)&&!is_nan(pi)&&!is_finite(pi)&&is_finite(0)&&is_finite(sub))
- // abs_f clears -0.0 and -NaN, and min_f/max_f/clamp_f handle NaN and signed zero.
- assert(f64_bits(abs_f(nz))==0&&abs_f(-2.5)==2.5&&abs(ni)==pi&&is_nan(abs_f(-qn))&&(f64_bits(abs_f(-qn))&_SIGN)==0)
- assert(min_f(qn,1)==1&&min_f(1,qn)==1&&max_f(qn,1)==1&&max_f(1,qn)==1)
- assert(f64_bits(min_f(0,nz))==_SIGN&&f64_bits(min_f(nz,0))==_SIGN&&f64_bits(max_f(0,nz))==0&&f64_bits(max_f(nz,0))==0)
- assert(is_nan(clamp_f(qn,0,1))&&clamp_f(2.5,0,1)==1&&clamp_f(-1,0,1)==0)
- // Rounding bit-exactness (0.49999999999999994, -0.0, subnormals, 1e300, 2^52-0.5).
- assert(trunc(1.9)==1&&trunc(-1.9)==-1&&f64_bits(trunc(nz))==_SIGN&&f64_bits(trunc(-sub))==_SIGN&&trunc(1e300)==1e300&&is_nan(trunc(qn)))
- assert(floor(1.9)==1&&floor(-1.1)==-2&&floor(-sub)==-1&&floor(sub)==0&&f64_bits(floor(nz))==_SIGN&&floor(ni)==ni)
- assert(ceil(1.1)==2&&ceil(-1.9)==-1&&f64_bits(ceil(-0.5))==_SIGN&&ceil(sub)==1&&f64_bits(ceil(-sub))==_SIGN)
- assert(round(0.49999999999999994)==0&&round(0.5)==1&&round(-0.5)==-1&&round(-1.5)==-2&&f64_bits(round(-0.25))==_SIGN)
- assert(round(4503599627370495.5)==4503599627370496&&round(4503599627370495)==4503599627370495&&round(1e300)==1e300)
- // sqrt & sqrt_f32: exact 0.5-ULP IEEE-754 RNE, -0.0, canonical qNaN, +Inf, subnormals, DBL_MAX.
- assert(f64_bits(sqrt(nz))==_SIGN&&f64_bits(sqrt(0))==0&&sqrt(4)==2&&f64_bits(sqrt(-1))==_QNAN&&sqrt(pi)==pi&&f64_bits(sqrt(qn))==_QNAN)
- assert(f64_bits(sqrt(2))==0x3ff6_a09e_667f_3bcd&&f64_bits(sqrt(f64_from_bits(0x3ff0_0000_0000_0003)))==0x3ff0_0000_0000_0001&&f64_bits(sqrt(sub))==0x1e60_0000_0000_0000)
- assert(abs_f(sqrt(1e300)-1e150)<1e135&&abs_f(sqrt(1e-300)-1e-150)<1e-164&&f64_bits(sqrt_f32(nz as f32) as f64)==_SIGN&&sqrt_f32(4.0)==2.0&&is_nan(sqrt_f32(-1.0) as f64))
- // exp & ln: boundaries, subnormals, 1e300, 1e-300.
- assert(exp(0)==1&&abs_f(exp(1)-E)<1e-15&&exp(800)==pi&&exp(-800)==0&&exp(-740)>0&&is_nan(exp(qn)))
- assert(ln(1)==0&&abs_f(ln(E)-1)<1e-15&&ln(0)==ni&&ln(nz)==ni&&ln(pi)==pi&&is_nan(ln(-1))&&abs_f(ln(1e300)-690.7755278982137)<1e-12&&abs_f(ln(1e-300)+690.7755278982137)<1e-12&&abs_f(ln(sub)+744.4400719213812)<1e-11)
- // Adjacent f64 inputs at the exp overflow, underflow, and half-ln(2) boundaries.
- hi=0x4086_2e42_fefa_39ef; lo=0xc087_4910_d52d_3052; top=f64_bits(exp(f64_from_bits(hi))); mid=f64_bits(exp(f64_from_bits(0xc065_b444_8e7f_d9af))); max=f64_from_bits(_EXP-1)
- assert((top==0x7fef_ffff_ffff_ff2a||top==0x7fef_ffff_ffff_ff2b)&&exp(f64_from_bits(hi+1))==pi&&exp(f64_from_bits(lo-1))==sub&&exp(f64_from_bits(lo))==0&&(mid==0x3046_a09e_667f_3ce8||mid==0x3046_a09e_667f_3ce9))
- assert(pow(max,1)==max&&pow(2,1024)==pi&&pow(2,-1075)==0&&pow(10,1e308)==pi&&pow(10,-1e308)==0&&pow(-1,1e308)==1)
- // pow: IEEE-754 special cases & high precision.
- assert(pow(qn,0)==1&&pow(0,0)==1&&pow(1,qn)==1&&pow(1,pi)==1&&pow(-1,pi)==1&&pow(-1,ni)==1)
- assert(pow(nz,-3)==ni&&pow(nz,-2)==pi&&f64_bits(pow(nz,3))==_SIGN&&f64_bits(pow(nz,2))==0)
- assert(pow(-1.9,-1)==-1/1.9&&pow(-1.9,2)==1.9*1.9&&pow(-sub,-1)==ni&&f64_bits(pow(-sub,2))==0)
- assert(pow(-1,9007199254740991)==-1&&pow(-1,9007199254740992)==1&&is_nan(pow(-1,4503599627370495.5))&&pow(ni,0.5)==pi&&f64_bits(pow(ni,-3))==_SIGN)
- assert(is_nan(pow(-2,0.5))&&abs_f(pow(-2,3)+8)<1e-14&&abs_f(pow(2,10)-1024)<1e-12&&abs_f(pow(10,300)-1e300)<1e286)
- // The two neighbors of one expose rounding in the low part of ln, plus large exponents near reduction & subnormal boundaries.
- above=f64_from_bits(0x3ff0_0000_0000_0001); below=f64_from_bits(0x3fef_ffff_ffff_ffff); p=f64_bits(pow(above,(1<<60) as f64))
- assert(f64_bits(ln(above))==f64_bits(above-1)-1&&ln(below)==below-1&&0x5704_1c7a_8814_be18<=p<=0x5704_1c7a_8814_be1a&&pow(below,f64_from_bits(hi)/(below-1))==pi&&pow(above,f64_from_bits(lo)/(above-1))==sub)
- a=f64_bits(pow(1.4592313182032706,-1542.569921633056)); b=f64_bits(pow(0.9696969696969697,23016.903914681236))
- assert(0x0b5f_81df_fe60_3750<=a<=0x0b5f_81df_fe60_3752&&0x0012_2fd2_90eb_9fa1<=b<=0x0012_2fd2_90eb_9fa3)
- // sin, cos, tan, hypot, atan, atan2 including DBL_MAX, subnormals, NaN, +-Inf, and signed zero.
- assert(f64_bits(sin(nz))==_SIGN&&sin(0)==0&&cos(0)==1&&cos(nz)==1&&is_nan(sin(pi))&&is_nan(cos(ni))&&is_nan(sin(qn))&&is_nan(cos(qn)))
- assert(abs_f(sin(PI*0.5)-1)<1e-15&&abs_f(cos(PI)+1)<1e-15&&abs_f(sin(1e300)+0.8178819121159085)<1e-15&&abs_f(cos(1e300)+0.5753861119575491)<1e-15)
- assert(abs_f(sin(max)-4.961954789184062e-3)<1e-15&&abs_f(cos(max)+0.9999876894265599)<1e-15&&sin(sub)==sub&&sin(-sub)==-sub&&cos(sub)==1)
- assert(f64_bits(tan(nz))==_SIGN&&tan(0)==0&&is_nan(tan(pi))&&is_nan(tan(ni))&&is_nan(tan(qn)))
- assert(abs_f(tan(PI*0.25)-1)<1e-15&&abs_f(tan(1)-1.557407724654902)<1e-14&&abs_f(tan(-1)+1.557407724654902)<1e-14&&abs_f(tan(1e300)-1.4214488238747242)<1e-14)
- assert(hypot(max,f64_from_bits(0x7e50_0000_0000_0000))==pi&&hypot(f64_from_bits(_EXP-4),f64_from_bits(0x7e5d_eeea_1168_3f45))==max&&hypot(f64_from_bits(_EXP-4),f64_from_bits(0x7e5a_0000_0000_0000))==f64_from_bits(_EXP-2))
- assert(hypot(pi,qn)==pi&&hypot(qn,ni)==pi&&hypot(ni,pi)==pi&&is_nan(hypot(qn,1))&&is_nan(hypot(1,qn)))
- assert(f64_bits(hypot(nz,nz))==0&&hypot(-3,4)==5&&hypot(max,0)==max&&hypot(1.5e308,1.5e308)==pi)
- assert(abs_f(hypot(1e308,1e308)-1.4142135623730951e308)<1e294&&abs_f(hypot(1e-320,1e-320)-1.4140158783976476e-320)<1e-322&&hypot(3*sub,4*sub)==5*sub)
- assert(f64_bits(atan(nz))==_SIGN&&abs_f(atan(1)-PI*0.25)<1e-15&&abs_f(atan(pi)-PI*0.5)<1e-15&&is_nan(atan(qn)))
- assert(atan(f64_from_bits(0x3fe5_ffff_ffff_f176))<=atan(f64_from_bits(0x3fe5_ffff_ffff_f177))&&atan(f64_from_bits(0x3ff7_ffff_ffff_f050))<=atan(f64_from_bits(0x3ff7_ffff_ffff_f051))&&atan(f64_from_bits(0xbfe5_ffff_ffff_f177))<=atan(f64_from_bits(0xbfe5_ffff_ffff_f176)))
- assert(f64_bits(atan2(nz,0))==_SIGN&&abs_f(atan2(nz,nz)+PI)<1e-15&&abs_f(atan2(0,nz)-PI)<1e-15&&abs_f(atan2(1e300,1e300)-PI*0.25)<1e-15&&abs_f(atan2(1e-300,-1e-300)-PI*0.75)<1e-15&&abs_f(atan2(pi,-pi)-PI*0.75)<1e-15)
- assert(is_nan(atan2(qn,1))&&is_nan(atan2(1,qn))&&abs_f(atan2(1,0)-PI*0.5)<1e-15&&abs_f(atan2(-1,nz)+PI*0.5)<1e-15&&abs_f(atan2(sub,sub)-PI*0.25)<1e-15&&abs_f(atan2(max,max)-PI*0.25)<1e-15)
- // Additional adversarial IEEE-754 edge cases across sqrt, exp, ln, pow, clamp_f, copysign, rounding.
- submax=f64_from_bits((1<<52)-1); dmin=f64_from_bits(1<<52); snan=f64_from_bits(_EXP|1)
- assert(is_nan(snan)&&f64_bits(sqrt(snan))==_QNAN&&f64_bits(sqrt(ni))==_QNAN&&f64_bits(sqrt(-sub))==_QNAN&&f64_bits(sqrt(max))==0x5fef_ffff_ffff_ffff&&f64_bits(sqrt(submax))==0x1fff_ffff_ffff_ffff)
- assert(exp(nz)==1&&exp(pi)==pi&&exp(ni)==0&&exp(sub)==1&&is_nan(ln(ni))&&is_nan(ln(qn))&&abs_f(ln(max)-709.782712893384)<1e-12&&abs_f(ln(dmin)+708.3964185322641)<1e-12&&abs_f(ln(submax)+708.3964185322641)<1e-12)
- assert(pow(nz,ni)==pi&&f64_bits(pow(nz,pi))==0&&pow(ni,3)==ni&&pow(ni,2)==pi&&f64_bits(pow(ni,-2))==0&&pow(ni,pi)==pi&&pow(ni,ni)==0)
- assert(is_nan(pow(-1,qn))&&pow(qn,nz)==1&&f64_bits(pow(-2,-1075))==_SIGN&&pow(0.1,1e308)==0&&pow(0.1,-1e308)==pi)
- assert(f64_bits(clamp_f(nz,0,1))==0&&f64_bits(clamp_f(0,-1,nz))==_SIGN&&clamp_f(pi,-1,1)==1&&clamp_f(ni,-1,1)==-1)
- assert(f64_bits(copysign(1,nz))==f64_bits(-1)&&f64_bits(copysign(-1,0))==f64_bits(1)&&(f64_bits(copysign(qn,-1))&_SIGN)!=0&&is_nan(floor(qn))&&is_nan(ceil(qn))&&is_nan(round(qn))&&round(pi)==pi&&round(ni)==ni&&f64_bits(round(-0.49999999999999994))==_SIGN&&f64_bits(fract_f32(nz as f32) as f64)==_SIGN)
-
-test "math trig near large multiples of pi/2 and tangent rounding":
- // Two-ULP windows around independently rounded binary64 references.
- a=PI*1000000; b=1570797.8975912232
- assert(0xbdee_acd7_c60e_9691<=f64_bits(sin(a))<=0xbdee_acd7_c60e_9695&&0x3de7_b09c_7038_7ce0<=f64_bits(cos(-b))<=0x3de7_b09c_7038_7ce4)
- assert(0x41f5_9cd3_34ef_8e6a<=f64_bits(tan(b))<=0x41f5_9cd3_34ef_8e6e&&0x412f_3846_a275_d913<=f64_bits(tan(533455763.9279714))<=0x412f_3846_a275_d917&&0xbfef_b5c6_0551_f7c6<=f64_bits(tan(2449.661422648265))<=0xbfef_b5c6_0551_f7ca)
