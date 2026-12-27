@@ -42,12 +42,14 @@ _storage(sm *Sema,ty uint,budget *uint) uint:
  if ty==T_U8: return BYTE_DATA
  if is_scalar_ty(sm,ty): return 0
  if ty>=sm.tys.len: return EXTERNAL
- elem=if sm.tys[ty].kind==K_STRUCT: sm.vec_buf_elem(ty) else: NO
+ t=sm.tys[ty]
+ // A thin function pointer carries code without captured data.
+ if t.kind==K_FNPTR: return 0
+ elem=if t.kind==K_STRUCT: sm.vec_buf_elem(ty) else: NO
  if elem!=NO&&is_scalar_ty(sm,elem): return if elem==T_U8: OWNED|BYTE_DATA else: OWNED
  if *budget==0: return EXTERNAL
  *budget-=1
  if elem!=NO: return OWNED|_storage(sm,elem,budget)
- t=sm.tys[ty]
  if t.kind==K_STR: return STRINGS
  if t.kind==K_ARRAY&&t.b==0: return 0
  if t.kind in K_ARRAY,K_OPT: return _storage(sm,t.a,budget)

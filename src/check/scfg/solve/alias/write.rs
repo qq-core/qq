@@ -14,7 +14,7 @@ const OWNED: u8 = 8;
 // may refer to arbitrary storage, including a sibling field.
 pub(super) fn storage(c: &Checked, ty: crate::types::TyId, budget: &mut u8) -> u8 {
     if ty == c.types.u8_ { return BYTE; }
-    if is_scalar_ty(c, ty) { return 0; }
+    if is_scalar_ty(c, ty) || matches!(c.types.get(ty), Ty::FnPtr { .. }) { return 0; }
     let vector = c.vec_buf_elem(ty).filter(|v| !v.1);
     if let Some((_, _, elem)) = vector && is_scalar_ty(c, elem) {
         return OWNED | if elem == c.types.u8_ { BYTE } else { 0 };

@@ -44,13 +44,27 @@ probe(ctx *Context,row,col uint) Cell uses alloc:
 """
 
 
+PAGER = """import std/vec
+struct Disk: level uint
+struct Wait: pending uint, callback fn(uint)
+struct Pager: file Disk, files vec.Vec<Disk>, wait Wait
+advance(d *Disk,w *Wait):
+ d.level=w.pending
+ w.callback(d.level)
+ w.pending-=1
+probe(p *Pager,i uint):
+ advance(&p.file,&p.wait)
+"""
+
+
 def cases():
     for name, ty in (("callback", "?fn(uint)"), ("ptr", "?*byte"), ("slice", "const []byte"), ("str", "str")):
         yield "unused_" + name, ROWS.replace("?fn(uint)", ty), None
     yield "named", ROWS.replace("copy(&h.rows[0],&h.out)", "copy(dst=&h.out,src=&h.rows[0])"), None
     yield "explicit_deref", ROWS.replace("src.value", "(*src).value"), None
     yield "unused_formal", ROWS.replace("src.value.as_str()", '"literal"'), None
-    yield "shadow", ROWS.replace(": dst.push(src.value.as_str())", ":\n src uint=1\n dst.push_u64(src)"), 2
+    shadow = ROWS.replace("?fn(uint)", "?*byte")
+    yield "shadow", shadow.replace(": dst.push(src.value.as_str())", ":\n src uint=1\n dst.push_u64(src)"), 2
     yield "same_slot", ROWS.replace("&h.out", "&h.rows[0].value"), 2
     shared = ROWS.replace("?fn(uint)", "str").replace("src.value.as_str()", "src.extra")
     shared = shared.replace(" copy(&", " h.rows[0].extra=h.out.as_str()\n copy(&")
@@ -68,6 +82,11 @@ def cases():
     other = TABLE.replace("extra ?fn(uint)", "extra str")
     other = other.replace(" dst.push(t.pool.as_str())", " if col==7: dst.push(t.extra)\n else: dst.push(t.pool.as_str())")
     yield "branch_shared_view", other.replace(" read(&", " ctx.temporary[0].extra=ctx.pool.as_str()\n read(&"), 2
+    yield "thin_callback", PAGER, None
+    yield "thin_callback_indexed", PAGER.replace("&p.file,", "&p.files[i],"), None
+    yield "closure_callback", PAGER.replace("fn(uint)", "Fn(uint)"), 2
+    data = PAGER.replace("callback fn(uint)", "target ?*uint")
+    yield "data_pointer", data.replace("w.callback(d.level)", "if q=w.target: *q=d.level"), 2
 
 
 def main():
