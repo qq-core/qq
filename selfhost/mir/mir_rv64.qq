@@ -78,10 +78,7 @@ Emit.bits(dst,x,n uint,low bool) uses alloc:
 
 Emit.fuse(dst,x,y,add uint,k ?uint,sub bool) bool: false
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
- if op==ast.BO_EQ {a.xor_(dst,x,y);a.seqz(dst,dst)}
- elif op==ast.BO_NE {a.xor_(dst,x,y);a.snez(dst,dst)}
- elif !rv_int.emit_reg_rr(&a,op,dst,x,y,false): return ABSENT
- dst
+ if rv_int.emit_reg_rr(&a,op,dst,x,y,false): dst else: ABSENT
 
 Emit.view(x uint) uses alloc:
  if entry.active: base=x

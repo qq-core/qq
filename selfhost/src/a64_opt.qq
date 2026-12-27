@@ -216,11 +216,7 @@ _can_int_rr(sm *tys.Sema, op, cty uint) bool:
 emit_int_rr(g *AGen, op, cty, lr, rr uint) bool uses alloc:
  if !_can_int_rr(g.sm, op, cty): return false
  ct = g.sm.tys[cty]
- if is_cmp(op) { g.a.cmp(lr, rr); g.a.cset(0, int_cc(op, ct.kind == tys.K_INT && ct.flag)); return true }
- if op == BO_SHL { g.a.lslv(0, lr, rr); return true }
- if op == BO_SHR { if ct.flag: g.a.asrv(0, lr, rr) else: g.a.lsrv(0, lr, rr); return true }
- enc = a64_scalar.register_enc(op)
- g.a.rrr(if !ct.flag && ct.a == 32: enc & 0x7fffffff else: enc, 0, lr, rr); true
+ a64_scalar.emit_reg_rr(&g.a,op,0,lr,rr,16,ct.kind==tys.K_INT&&ct.flag,!ct.flag&&ct.a==32)
 
 // A computed right operand may use any scratch register. Protect the left one across it.
 pkg emit_cmp_regs(g *AGen, ex Expr, ct tys.Ty) uses alloc mem:

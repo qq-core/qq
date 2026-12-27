@@ -315,23 +315,13 @@ emit_bin_op(g *AGen, op, ty uint) uses alloc:
   elif op == BO_MUL: g.a.fmul(dbl, 0, 0, 1)
   elif op == BO_DIV: g.a.fdiv(dbl, 0, 0, 1)
   g.a.fmov_from(dbl, 0, 0); return
- if is_cmp(op):
-  g.a.cmp(0, 1)
-  g.a.cset(0, a64_opt.int_cc(op, t.kind == K_INT && t.flag)); return
- enc = a64_scalar.register_enc(op)
- if enc != 0:
-  is_w = t.kind == K_INT && !t.flag && t.a == 32
-  g.a.rrr(if is_w: enc & 0x7fffffff else: enc, 0, 0, 1)
-  if is_w: return
- elif op == BO_SHL: g.a.lslv(0, 0, 1)
- elif op == BO_SHR:
-  if t.kind == K_INT && t.flag: g.a.asrv(0, 0, 1) else: g.a.lsrv(0, 0, 1)
- elif op == BO_DIV || op == BO_REM:
-  if !g.no_div_chk { j_nz = g.a.reserve(); call_trap(g, 0x10); g.a.patch_cbnz_here(j_nz, 1) }
-  sg = t.kind == K_INT && t.flag
-  if sg: g.a.sdiv(16, 0, 1) else: g.a.udiv(16, 0, 1)
-  if op == BO_DIV: g.a.mov_reg(0, 16) else: g.a.msub(0, 16, 1, 0)
- if !(t.kind == K_INT && !t.flag && (op == BO_AND || op == BO_OR || op == BO_XOR)): norm_reg(g, 0, ty)
+ if (op in BO_DIV,BO_REM)&&!g.no_div_chk:
+  j=g.a.reserve();call_trap(g,0x10);g.a.patch_cbnz_here(j,1)
+ sg=t.kind==K_INT&&t.flag
+ w=t.kind==K_INT&&!sg&&t.a==32
+ _=a64_scalar.emit_reg_rr(&g.a,op,0,0,1,16,sg,w)
+ if is_cmp(op)||w&&a64_scalar.register_enc(op)!=0: return
+ if !(t.kind==K_INT&&!sg&&(op in BO_AND,BO_OR,BO_XOR)): norm_reg(g,0,ty)
 
 _emit_bin(g *AGen, eid uint, ex Expr, ty uint):
  op = ex.a

@@ -1,4 +1,4 @@
-/// Scalar condition codes and integer register instruction bases.
+/// Scalar condition codes and integer register operations.
 import ast.*;import a64_asm.*
 
 int_cc(op uint,sg bool) uint:
@@ -18,3 +18,21 @@ shifted_enc(op uint) uint:
  else: 0
 
 register_enc(op uint) uint: if op==BO_MUL: 0x9b007c00 else: shifted_enc(op)
+
+// The caller guards division and normalizes narrow results. Variable
+// shifts always use X registers so the count keeps all six low bits.
+emit_reg_rr(a *Asm,op,rd,x,y,tmp uint,sg,w bool) bool uses alloc:
+ if is_cmp(op) {a.cmp(x,y);a.cset(rd,int_cc(op,sg));return true}
+ enc=register_enc(op)
+ if enc!=0: a.rrr(if w: enc&0x7fffffff else: enc,rd,x,y)
+ elif op==BO_SHL: a.lslv(rd,x,y)
+ elif op==BO_SHR:
+  if sg: a.asrv(rd,x,y)
+  else: a.lsrv(rd,x,y)
+ elif op in BO_DIV,BO_REM:
+  q=if op==BO_DIV: rd else: tmp
+  if sg: a.sdiv(q,x,y)
+  else: a.udiv(q,x,y)
+  if op==BO_REM: a.msub(rd,q,y,x)
+ else: return false
+ true

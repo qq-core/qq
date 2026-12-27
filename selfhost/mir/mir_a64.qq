@@ -33,9 +33,8 @@ Emit.patch(off,target uint) bool:
  else: return false
  true
 
-Emit.compare(op,x,y uint) uint uses alloc:
- a.cmp(x,y);a64_scalar.int_cc(op,false)
-Emit.unless(op,x,y uint) uint uses alloc {cc=compare(op,x,y);when(cc^1)}
+Emit.unless(op,x,y uint) uint uses alloc:
+ a.cmp(x,y);when(a64_scalar.int_cc(op,false)^1)
 
 Emit.imm_ok(op,n uint,branch bool) bool:
  if op==INDEX: return n<4096
@@ -88,19 +87,7 @@ Emit.fuse(dst,x,y,add uint,k ?uint,sub bool) bool uses alloc:
  true
 
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
- if ast.is_cmp(op):
-  cc=compare(op,x,y);a.cset(dst,cc)
- else:
-  enc=a64_scalar.register_enc(op)
-  if enc!=0: a.rrr(enc,dst,x,y)
-  else:
-   match op:
-    ast.BO_DIV: a.udiv(dst,x,y)
-    ast.BO_REM {r=aux();a.udiv(r,x,y);a.msub(dst,r,y,x)}
-    ast.BO_SHL: a.lslv(dst,x,y)
-    ast.BO_SHR: a.lsrv(dst,x,y)
-    _: return ABSENT
- dst
+ if a64_scalar.emit_reg_rr(&a,op,dst,x,y,aux(),false,false): dst else: ABSENT
 
 Emit.view(x uint) uses alloc:
  if entry.active: base=x

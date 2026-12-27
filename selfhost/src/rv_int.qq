@@ -30,6 +30,8 @@ emit_reg_rr(a *Asm, op, rd, lr, rr uint, sg bool) bool uses alloc:
   if op in BO_LE, BO_GE: a.xori(rd, rd, 1)
   return true
  match op:
+  BO_EQ {a.sub(rd,lr,rr);a.seqz(rd,rd)}
+  BO_NE {a.sub(rd,lr,rr);a.snez(rd,rd)}
   BO_ADD: a.add(rd, lr, rr)
   BO_SUB: a.sub(rd, lr, rr)
   BO_MUL: a.mul(rd, lr, rr)
@@ -45,8 +47,6 @@ emit_reg_rr(a *Asm, op, rd, lr, rr uint, sg bool) bool uses alloc:
 
 pkg emit_int_rr(g *RGen, op, ty, rd, lr, rr uint) uses alloc:
  sg = g.sm.is_signed(ty)
- if op == BO_EQ { g.a.sub(rd, lr, rr); g.a.seqz(rd, rd); return }
- if op == BO_NE { g.a.sub(rd, lr, rr); g.a.snez(rd, rd); return }
  // RV32 consumes only the low five bits. Save bit 5 before rd can overwrite rr.
  rv32_shift = !g.a.rv64 && (op in BO_SHL, BO_SHR)
  if rv32_shift: g.a.andi(T2, rr, 32)
