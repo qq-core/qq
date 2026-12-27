@@ -65,6 +65,15 @@ pkg value<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
    x<2 else short
    *v=x!=0
   else: s.out.push_byte(*v as byte)
+ elif T.is_plain_enum&&!T.has_close:
+  if s.reading:
+   tag=get(&s.input)?
+   for item in T.variants:
+    if tag==item.index {*v=item.value;return}
+  else:
+   for item in T.variants:
+    if *v==item.value {put(&s.out,item.index);return}
+  fail short
  elif T.kind=="uint":
   if s.reading:
    x=get(&s.input)?
