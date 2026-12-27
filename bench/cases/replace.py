@@ -545,16 +545,16 @@ for suffix, body in (
     ("loop", "put(q *Leaf) uses state { x=Leaf{1}; p=&x; for i..2 { *p=Leaf{i}; p=q } }"),
 ):
     hint = {
-        "ptr": "drop_val(p)",
-        "param": "drop_val(&p.item)",
-        "self": "drop_val(&item)",
-        "self_dot": "drop_val(&self.item)",
-        "receiver": "drop_val(self)",
+        "ptr": "mem.replace(p, replacement)",
+        "param": "mem.replace(&p.item, replacement)",
+        "self": "mem.replace(&item, replacement)",
+        "self_dot": "mem.replace(&self.item, replacement)",
+        "receiver": "mem.replace(self, replacement)",
         "self_maybe": "every path",
         "self_defer": "cleanup is deferred",
         "maybe": "every path",
         "use_maybe": "every path",
-        "sibling": "drop_val(&p.b)",
+        "sibling": "mem.replace(&p.b, replacement)",
         "defer": "cleanup is deferred",
     }.get(suffix, "mutate in place")
     CASES.append(_check("replacement_unknown_" + suffix, _OWN + body + "\n", "err:E123",

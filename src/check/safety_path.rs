@@ -147,7 +147,7 @@ impl Checker<'_> {
         }
     }
 
-    // Only direct parameters and fields can be reinitialised after an explicit drop.
+    // Use the spelling of a direct parameter or field in the replacement hint.
     // Taking the address of a packed field can itself require a new effect.
     pub(super) fn replacement_error(&self, arena: &Arena, id: ExprId, sc: &SCtx, st: &State) -> String {
         let place = match (arena.get_expr(id).0, self.expr_res.get(&id)) {
@@ -170,7 +170,7 @@ impl Checker<'_> {
             }
         }
         if let Some((_, arg)) = place {
-            return format!("{reason} (prepare the replacement, then call 'drop_val({arg})' before assigning)");
+            return format!("{reason} (use 'mem.replace({arg}, replacement)' from 'std/mem' to get the old value)");
         }
         format!("{reason} (mutate in place or assign directly to the owner)")
     }

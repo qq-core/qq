@@ -184,8 +184,8 @@ pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, out: &mut V
     if !valid { emit(out, diag(DIAG_REPLACE, cfg, key, op.span, origin, op.span)); }
 }
 
-// A drop suggestion is safe only for a direct parameter or an unpacked field.
-fn drop_arg(c: &Checked, cfg: &Scfg, slot: ScfgPlace) -> Option<String> {
+// Suggest replacement only for a direct parameter or an unpacked field.
+fn replace_arg(c: &Checked, cfg: &Scfg, slot: ScfgPlace) -> Option<String> {
     if slot.root_kind != SC_ROOT_PARAM || slot.projection_len != 1 { return None; }
     let id = ExprId(cfg.projections[slot.projection_start as usize].origin_expr);
     let (base, field) = match (c.program.arena.get_expr(id).0, c.expr_res.get(&id)) {
@@ -226,8 +226,10 @@ pub(in crate::check::scfg::solve) fn message(c: &Checked, cfg: &Scfg, d: &Diag) 
             if o.kind == SC_SWAP { return root_key(cfg, o.place) == root || root_key(cfg, o.src) == root; }
             root_key(cfg, o.dst) == root && cfg.places[o.dst as usize].projection_len == 0
         });
-        if !rebound && let Some(arg) = drop_arg(c, cfg, *cfg.places.get(op.dst as usize)?) {
-            return Some(format!("{reason} (prepare the replacement, then call 'drop_val({arg})' before assigning)"));
+        if !rebound && let Some(arg) = replace_arg(c, cfg, *cfg.places.get(op.dst as usize)?) {
+            return Some(format!(
+                "{reason} (use 'mem.replace({arg}, replacement)' from 'std/mem' to get the old value)"
+            ));
         }
         return None;
     }

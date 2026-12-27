@@ -216,7 +216,7 @@ restore_param(sc *SCtx, st *State, id uint) bool:
    state_revive_path(sc,st,v,""); return true
  false
 
-// Only recommend a drop where the checker can track the exact replacement.
+// Use the spelling of a direct parameter or field in the replacement hint.
 // Taking the address of a packed field can itself require a new effect.
 _unknown(sc *SCtx, st *State, sid, target uint) uses alloc mem io:
  if sc.in_trust: return
@@ -235,13 +235,13 @@ _unknown(sc *SCtx, st *State, sid, target uint) uses alloc mem io:
   msg.push("make cleanup consistent on every path before assigning)")
  elif v==NO: msg.push("mutate in place or assign directly to the owner)")
  else:
-  msg.push("prepare the replacement, then call 'drop_val(")
+  msg.push("use 'mem.replace(")
   if e.kind==EK_DEREF: msg.push(lname(sc,v))
   else:
    msg.push("&")
    if e.kind==EK_FIELD { msg.push(lname(sc,v)); msg.push(".") }
    msg.push(e.s)
-  msg.push(")' before assigning)")
+  msg.push(", replacement)' from 'std/mem' to get the old value)")
  emit_e123(sc,target,s.file,s.line,s.col,ctx.sp.take(&msg))
 
 note_replace(sc *SCtx, st *State, sid, target uint, reinit bool, own *OwnPair) uses alloc mem io:

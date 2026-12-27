@@ -170,8 +170,8 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDi
  if valid&&(!field||p.root_kind!=SC_ROOT_LOCAL)&&sm.ty_size(op.target)==0: valid=false
  if !valid: scfg_alias.emit_diag(out,SC_DIAG_REPLACE as byte,cfg.fn_id,key,op.span,origin,op.span)
 
-// Only suggest dropping an addressable parameter or a direct, unpacked field.
-_drop_arg(sm *Sema,cfg const *Scfg,p ScfgPlace) str uses alloc mem:
+// Suggest replacement only for a direct parameter or an unpacked field.
+_replace_arg(sm *Sema,cfg const *Scfg,p ScfgPlace) str uses alloc mem:
  if p.root_kind!=SC_ROOT_PARAM||p.projection_n!=1: return ""
  id=cfg.projections[p.projection_s].origin_expr
  if id>=sm.einfo.len: return ""
@@ -212,8 +212,9 @@ pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
    o=cfg.ops[j]
    if o.kind==SC_SWAP&&(root_key(cfg,o.place)==root||root_key(cfg,o.src)==root): return diag_msg(d.kind)
    if root_key(cfg,o.dst)==root&&cfg.places[o.dst].projection_n==0: return diag_msg(d.kind)
-  arg=_drop_arg(sm,cfg,p)
+  arg=_replace_arg(sm,cfg,p)
   if arg.len==0: return diag_msg(d.kind)
-  msg=f"cannot drop the old value automatically (prepare the replacement, then call 'drop_val({arg})' before assigning)"
+  reason="cannot drop the old value automatically"
+  msg=f"{reason} (use 'mem.replace({arg}, replacement)' from 'std/mem' to get the old value)"
   return sm.ctx.sp.take(&msg)
  diag_msg(d.kind)
