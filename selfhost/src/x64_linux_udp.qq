@@ -1,0 +1,108 @@
+/// Nonblocking Linux x86-64 datagram sockets.
+import x64_asm.*
+import x64_rt_linux: sys,U64_MAX
+import linux_abi: O_CLOEXEC,O_NONBLOCK,UDP_SEND_FLAGS,UDP_RECV_FLAGS
+
+_CLOSE=3;_SOCKET=41;_CONNECT=42;_SENDTO=44;_RECVFROM=45;_BIND=49
+_GETSOCKNAME=51;_GETPEERNAME=52;_SETSOCKOPT=54;_GETSOCKOPT=55
+
+_retry(a *Asm,n uint):
+ p=a.pos();sys(a,n)
+ a.cmp_i(RAX,-4);a.jcc_pos(CC_E,p)
+
+// Linux sockaddr_in and sockaddr_in6 fit in the 32-byte address argument.
+// Return the family in R10 and the exact sockaddr length in R9.
+_family(a *Asm,bad uint):
+ a.load(R10,R8,0,2);a.mov_ri64(R9,16)
+ a.cmp_i(R10,2);v4=a.jcc_rel32(CC_E)
+ a.cmp_i(R10,10);a.jcc_pos(CC_NE,bad)
+ a.mov_ri64(R9,28);a.patch_here(v4)
+
+_endpoint(a *Asm,bad,done,finish uint):
+ _family(a,bad)
+ a.test_(RAX,RAX);bind=a.jcc_rel32(CC_E)
+ a.mov_rr(RSI,R8);a.mov_rr(RDX,R9)
+ _retry(a,_CONNECT);a.jmp_pos(finish)
+ a.patch_here(bind)
+ a.mov_rr(RDI,R10);a.mov_ri64(RSI,2|O_CLOEXEC|O_NONBLOCK);a.xor32(RDX,RDX)
+ _retry(a,_SOCKET);a.test_(RAX,RAX);a.jcc_pos(CC_S,bad)
+ a.mov_rr(RDI,RAX);a.mov_rr(RSI,R8);a.mov_rr(RDX,R9)
+ _retry(a,_BIND);a.test_(RAX,RAX);failed=a.jcc_rel32(CC_NE)
+ a.mov_rr(RAX,RDI);a.jmp_pos(done)
+ a.patch_here(failed);sys(a,_CLOSE);a.jmp_pos(bad)
+
+// Return a canonical peer even when the caller reuses an IPv6 address
+// slot for an IPv4 reply. Reject any unrelated socket family.
+_address(a *Asm,bad,done,finish uint) uint:
+ p=a.pos();a.test_(RAX,RAX);a.jcc_pos(CC_S,finish)
+ a.load(R9,RSP,0,4);a.load(R10,R8,0,2);a.xor32(R11,R11)
+ a.cmp_i(R10,2);v6=a.jcc_rel32(CC_NE)
+ a.cmp_i(R9,16);a.jcc_pos(CC_NE,bad)
+ a.store(R8,16,R11,8);a.store(R8,24,R11,8);a.jmp_pos(done)
+ a.patch_here(v6);a.cmp_i(R10,10);a.jcc_pos(CC_NE,bad)
+ a.cmp_i(R9,28);a.jcc_pos(CC_NE,bad)
+ a.store(R8,4,R11,4);a.store(R8,28,R11,4);a.jmp_pos(done)
+ p
+
+_packet(a *Asm,bad,finish,address uint):
+ a.cmp_i(RDX,65535);a.jcc_pos(CC_A,bad)
+ a.test_(RSI,RSI);present=a.jcc_rel32(CC_NE)
+ a.test_(RDX,RDX);a.jcc_pos(CC_NE,bad)
+ a.patch_here(present)
+ a.cmp_i(RAX,6);send=a.jcc_rel32(CC_NE)
+ // MSG_TRUNC reports the full datagram size even for a zero-length slice.
+ a.mov_ri64(R10,UDP_RECV_FLAGS);a.mov_rr(R9,RSP)
+ _retry(a,_RECVFROM)
+ // Other targets only provide a truncation flag. Return n+1 on all.
+ a.lea(R9,RDX,1);a.cmp(RAX,RDX);a.cmovcc(CC_G,RAX,R9);a.jmp_pos(address)
+ a.patch_here(send);a.cmp_i(RAX,5);peer=a.jcc_rel32(CC_E)
+ a.xor32(R8,R8);a.xor32(R9,R9);ready=a.jmp_rel32()
+ a.patch_here(peer);_family(a,bad)
+ a.patch_here(ready);a.mov_ri64(R10,UDP_SEND_FLAGS)
+ _retry(a,_SENDTO);a.jmp_pos(finish)
+
+_options(a *Asm,bad,done,finish uint):
+ a.cmp_i(RAX,10);group=a.jcc_rel32(CC_A)
+ // SO_RCVBUF is 8 and SO_SNDBUF is 7. The odd operations select receive.
+ a.mov_ri64(RSI,1);a.mov_rr(RDX,RAX);a.and_i(RDX,1);a.add_i(RDX,7)
+ a.lea(R10,RSP,4);a.mov_ri64(R8,4)
+ a.cmp_i(RAX,9);get=a.jcc_rel32(CC_AE)
+ a.lea(R9,RCX,-1);a.cmp_i(R9,0x7fff_fffe);a.jcc_pos(CC_A,bad)
+ a.store(RSP,4,RCX,4)
+ set=a.pos();_retry(a,_SETSOCKOPT);a.jmp_pos(finish)
+ a.patch_here(get);a.store(RSP,0,R8,4);a.mov_rr(R8,RSP)
+ _retry(a,_GETSOCKOPT);a.test_(RAX,RAX);a.jcc_pos(CC_NE,bad)
+ a.load(RAX,RSP,4,4);a.jmp_pos(done)
+ a.patch_here(group);a.cmp_i(RAX,12);a.jcc_pos(CC_A,bad)
+ // IPv4 uses ip_mreq at byte 4. IPv6 uses ipv6_mreq at byte 8.
+ a.load(RDX,R8,0,2);a.cmp_i(RDX,2);v6=a.jcc_rel32(CC_NE)
+ a.xor32(RSI,RSI);a.lea(RDX,RAX,24) // IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP
+ a.lea(R10,R8,4);a.mov_ri64(R8,8);a.jmp_pos(set)
+ a.patch_here(v6);a.cmp_i(RDX,10);a.jcc_pos(CC_NE,bad)
+ a.mov_ri64(RSI,41);a.lea(RDX,RAX,9) // IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP
+ a.lea(R10,R8,8);a.mov_ri64(R8,20);a.jmp_pos(set)
+
+// SysV inputs are op, data, address, size and fd. Linux preserves all
+// syscall argument registers across syscall, so EINTR can retry in place.
+pkg emit(a *Asm) uint uses alloc:
+ finish=a.pos();a.test_(RAX,RAX);ok=a.jcc_rel32(CC_GE)
+ a.cmp_i(RAX,-11);again=a.jcc_rel32(CC_E)
+ bad=a.pos();a.mov_ri64(RAX,U64_MAX)
+ done=a.pos();a.patch_here(ok);a.patch_here(again);a.add_i(RSP,8);a.ret_()
+ address=_address(a,bad,done,finish)
+ p=a.pos()
+ a.mov_rr(RAX,RDI);a.mov_rr(RDI,R8);a.mov_rr(R8,RDX);a.mov_rr(RDX,RCX)
+ a.sub_i(RSP,8);a.mov_ri64(R9,28);a.store(RSP,0,R9,8) // socklen_t and socket option scratch
+ a.test_(R8,R8);a.jcc_pos(CC_E,bad)
+ a.test_(RAX,RAX);bind=a.jcc_rel32(CC_E)
+ a.cmp_i(RDI,0x7fff_ffff);a.jcc_pos(CC_A,bad)
+ a.cmp_i(RAX,6);options=a.jcc_rel32(CC_A)
+ a.cmp_i(RAX,4);names=a.jcc_rel32(CC_B)
+ _packet(a,bad,finish,address)
+ a.patch_here(names);a.cmp_i(RAX,2);connect=a.jcc_rel32(CC_B)
+ a.mov_rr(RSI,R8);a.mov_rr(RDX,RSP);peer=a.jcc_rel32(CC_NE)
+ _retry(a,_GETSOCKNAME);a.jmp_pos(address)
+ a.patch_here(peer);_retry(a,_GETPEERNAME);a.jmp_pos(address)
+ a.patch_here(bind);a.patch_here(connect);_endpoint(a,bad,done,finish)
+ a.patch_here(options);_options(a,bad,done,finish)
+ p

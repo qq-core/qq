@@ -31,7 +31,7 @@ struct LoopCtx: brk_s, cnt_s, cbase, cont_base uint
 
 struct Asm:
  words Vec<word>; fixups Vec<Fixup>
- rv64,overflow,short_br,need_lock_range bool
+ rv64,overflow,short_br,need_lock_range,need_udp bool
  bt rv64_bt.Debug
  loop_depth word
  a0_off, a0_sz uint

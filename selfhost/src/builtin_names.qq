@@ -88,7 +88,7 @@ pkg lookup(nm str) uint:
    match n:
     5: if nm=="store": BI_STORE else: 0
     6: if nm=="sizeof": BI_SIZEOF else: 0
-    7: if nm=="seek_fd": BI_SEEK_FD else: 0
+    7: if nm=="seek_fd": BI_SEEK_FD elif nm=="sys_udp": BI_UDP else: 0
     8: if nm=="sleep_ns": BI_SLEEP_NS else: 0
     9: if nm=="sys_fs_at": BI_FS_AT elif nm=="sys_rmdir": BI_REMOVE_DIR else: 0
     10:

@@ -1,0 +1,115 @@
+/// Nonblocking UDP through the same tagged Winsock handles as TCP.
+import x64_asm.*
+import x64_rt_linux: prolog,epilog,U64_MAX
+import x64_win_net: call_ws,tag,untag,fionbio
+
+// Win64 reserves 32 bytes of shadow space followed by two stack arguments.
+_ADDR=48;_LEN=80;_VAL=84
+
+// Copy inputs to local storage. Winsock uses 23 for AF_INET6, qq uses 10.
+// R10 supplies the native family and R11 the sockaddr length.
+_input(a *Asm,bad uint):
+ a.load(R10,RSI,0,2);a.mov_ri64(R11,16)
+ a.cmp_i(R10,2);v4=a.jcc_rel32(CC_E)
+ a.cmp_i(R10,10);a.jcc_pos(CC_NE,bad)
+ a.mov_ri64(R10,23);a.mov_ri64(R11,28)
+ a.patch_here(v4)
+ for i..4:
+  a.load(RAX,RSI,(8*i) as int,8)
+  a.store(RSP,(_ADDR+8*i) as int,RAX,8)
+ a.store(RSP,_ADDR,R10,2)
+
+_endpoint(a *Asm,ws *Vec<str>,bad,done uint):
+ _input(a,bad);a.mov_rr(RDI,R11)
+ a.test_(RBX,RBX);bind=a.jcc_rel32(CC_E)
+ a.lea(RDX,RSP,_ADDR);a.mov_rr(R8,RDI);call_ws(a,ws,"connect")
+ a.movsx32(RAX,RAX);a.jmp_pos(done)
+ a.patch_here(bind)
+ a.mov_rr(RCX,R10);a.mov_ri64(RDX,2);a.mov_ri64(R8,17);a.xor32(R9,R9)
+ a.store(RSP,32,R9,8);a.mov_ri64(RAX,0x81);a.store(RSP,40,RAX,8) // OVERLAPPED | NO_HANDLE_INHERIT
+ call_ws(a,ws,"WSASocketW");a.cmp_i(RAX,-1);a.jcc_pos(CC_E,bad)
+ a.mov_rr(RBX,RAX);a.mov_rr(RCX,RAX);a.mov_ri64(RAX,1);a.store(RSP,_VAL,RAX,4)
+ fionbio(a,ws,_VAL);a.test32_i(RAX,0xffffffff);failed=a.jcc_rel32(CC_NE)
+ a.mov_rr(RCX,RBX);a.lea(RDX,RSP,_ADDR);a.mov_rr(R8,RDI);call_ws(a,ws,"bind")
+ a.test32_i(RAX,0xffffffff);bound=a.jcc_rel32(CC_E)
+ a.patch_here(failed);a.mov_rr(RCX,RBX);call_ws(a,ws,"closesocket");a.jmp_pos(bad)
+ a.patch_here(bound);a.mov_rr(RAX,RBX);tag(a,ws);a.jmp_pos(done)
+
+// Normalize the peer returned by recvfrom and both address queries.
+_address(a *Asm,bad,done uint) uint:
+ p=a.pos();a.load(R10,RSI,0,2);a.load(R11,RSP,_LEN,4);a.xor32(RDX,RDX)
+ a.cmp_i(R10,2);v6=a.jcc_rel32(CC_NE)
+ a.cmp_i(R11,16);a.jcc_pos(CC_NE,bad)
+ for i in [8,16,24]: a.store(RSI,i as int,RDX,8)
+ a.jmp_pos(done)
+ a.patch_here(v6);a.cmp_i(R10,23);a.jcc_pos(CC_NE,bad)
+ a.cmp_i(R11,28);a.jcc_pos(CC_NE,bad)
+ a.mov_ri64(R10,10);a.store(RSI,0,R10,2)
+ a.store(RSI,4,RDX,4);a.store(RSI,28,RDX,4);a.jmp_pos(done)
+ p
+
+_packet(a *Asm,ws *Vec<str>,bad,done,address uint):
+ a.cmp_i(RDI,65535);a.jcc_pos(CC_A,bad)
+ // Empty slices still perform one receive or send. Supply a valid pointer.
+ a.test_(RDI,RDI);a.lea(RAX,RSP,_VAL);a.cmovcc(CC_E,RDX,RAX)
+ a.test_(RDX,RDX);a.jcc_pos(CC_E,bad)
+ a.mov_rr(R8,RDI);a.xor32(R9,R9);a.cmp_i(RBX,6);send=a.jcc_rel32(CC_NE)
+ a.store(RSP,32,RSI,8);a.lea(RAX,RSP,_LEN);a.store(RSP,40,RAX,8)
+ call_ws(a,ws,"recvfrom");a.movsx32(RAX,RAX);a.test_(RAX,RAX);a.jcc_pos(CC_GE,address)
+ call_ws(a,ws,"WSAGetLastError");a.mov_rr32(RAX,RAX)
+ a.cmp_i(RAX,10040);other=a.jcc_rel32(CC_NE) // WSAEMSGSIZE preserves the copied prefix.
+ a.lea(RAX,RDI,1);a.jmp_pos(address)
+ a.patch_here(send);a.cmp_i(RBX,5);peer=a.jcc_rel32(CC_E)
+ call_ws(a,ws,"send");sent=a.jmp_rel32()
+ a.patch_here(peer);_input(a,bad)
+ a.lea(RAX,RSP,_ADDR);a.store(RSP,32,RAX,8);a.store(RSP,40,R11,8)
+ call_ws(a,ws,"sendto")
+ a.patch_here(sent);a.movsx32(RAX,RAX);a.test_(RAX,RAX);a.jcc_pos(CC_GE,done)
+ call_ws(a,ws,"WSAGetLastError");a.mov_rr32(RAX,RAX)
+ a.patch_here(other);a.cmp_i(RAX,10035);a.jcc_pos(CC_NE,bad) // WSAEWOULDBLOCK
+ a.mov_ri64(RAX,-11 as uint);a.jmp_pos(done)
+
+_options(a *Asm,ws *Vec<str>,bad,done uint):
+ a.cmp_i(RBX,10);group=a.jcc_rel32(CC_A)
+ a.mov_ri64(RDX,0xffff);a.mov_rr(R8,RBX);a.and_i(R8,1);a.add_i(R8,0x1001)
+ a.lea(R9,RSP,_VAL);a.mov_ri64(RAX,4)
+ a.cmp_i(RBX,9);get=a.jcc_rel32(CC_AE)
+ a.lea(R10,RDI,-1);a.cmp_i(R10,0x7fff_fffe);a.jcc_pos(CC_A,bad)
+ a.store(RSP,_VAL,RDI,4)
+ set=a.pos();a.store(RSP,32,RAX,8);call_ws(a,ws,"setsockopt")
+ a.movsx32(RAX,RAX);a.jmp_pos(done)
+ a.patch_here(get);a.store(RSP,_LEN,RAX,4);a.lea(RAX,RSP,_LEN);a.store(RSP,32,RAX,8)
+ call_ws(a,ws,"getsockopt");a.test32_i(RAX,0xffffffff);a.jcc_pos(CC_NE,bad)
+ a.load(RAX,RSP,_LEN,4);a.cmp_i(RAX,4);a.jcc_pos(CC_NE,bad)
+ a.load(RAX,RSP,_VAL,4);a.jmp_pos(done)
+ a.patch_here(group);a.cmp_i(RBX,12);a.jcc_pos(CC_A,bad)
+ // Winsock uses 12 for join and 13 for leave with either IP family.
+ a.lea(R8,RBX,1);a.load(R10,RSI,0,2);a.cmp_i(R10,2);v6=a.jcc_rel32(CC_NE)
+ a.xor32(RDX,RDX);a.lea(R9,RSI,4);a.mov_ri64(RAX,8);a.jmp_pos(set)
+ a.patch_here(v6);a.cmp_i(R10,10);a.jcc_pos(CC_NE,bad)
+ a.mov_ri64(RDX,41);a.lea(R9,RSI,8);a.mov_ri64(RAX,20);a.jmp_pos(set)
+
+// Save the operation, address and length across calls. The fifth Win64
+// argument carries the tagged descriptor consumed by poll and close.
+pkg emit(a *Asm,ws *Vec<str>) uint uses alloc:
+ p=prolog(a,3,RBX,RSI,RDI,88)
+ a.mov_rr(RBX,RCX);a.mov_rr(RSI,R8);a.mov_rr(RDI,R9)
+ a.test_(RSI,RSI);missing=a.jcc_rel32(CC_E)
+ a.test_(RBX,RBX);bind=a.jcc_rel32(CC_E)
+ a.load(RCX,RBP,48,8);file=untag(a);socket=a.jmp_rel32()
+ a.patch_here(missing);a.patch_here(file)
+ bad=a.pos();a.mov_ri64(RAX,U64_MAX)
+ done=a.pos();epilog(a,3,RBX,RSI,RDI)
+ address=_address(a,bad,done)
+ a.patch_here(socket);a.cmp_i(RBX,6);options=a.jcc_rel32(CC_A)
+ a.mov_ri64(RAX,28);a.store(RSP,_LEN,RAX,4)
+ a.cmp_i(RBX,4);names=a.jcc_rel32(CC_B)
+ _packet(a,ws,bad,done,address)
+ a.patch_here(names);a.cmp_i(RBX,2);connect=a.jcc_rel32(CC_B)
+ a.mov_rr(RDX,RSI);a.lea(R8,RSP,_LEN);peer=a.jcc_rel32(CC_NE)
+ call_ws(a,ws,"getsockname");checked=a.jmp_rel32()
+ a.patch_here(peer);call_ws(a,ws,"getpeername")
+ a.patch_here(checked);a.movsx32(RAX,RAX);a.test_(RAX,RAX);a.jcc_pos(CC_NE,bad);a.jmp_pos(address)
+ a.patch_here(bind);a.patch_here(connect);_endpoint(a,ws,bad,done)
+ a.patch_here(options);_options(a,ws,bad,done)
+ p

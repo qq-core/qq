@@ -246,6 +246,7 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
    call_rt(g, if bid == BI_TCP_LISTEN: RT_TCP_LISTEN elif ex.ival == 4: RT_TCP_TIMED else: RT_TCP_CONN); return
   if bid == BI_TCP_ACCEPT || bid == BI_TCP_PORT:
    _rt1(g, ex, T_I64, if bid == BI_TCP_ACCEPT: RT_TCP_ACCEPT else: RT_TCP_PORT); return
+  if bid==BI_UDP {_emit_fd_args(g,ex,bid);g.a.need_udp=true;emit_call_fix(&g.a,FX_RT,RT_UDP,false);return}
   if (bid in BI_FD_NB, BI_POLL, BI_REACTOR) || (BI_FILE_SYNC <= bid <= BI_PATH_STAT):
    _emit_fd_args(g,ex,bid)
    if bid in BI_FILE_STAT, BI_PATH_STAT: g.a.li(A2, (bid == BI_PATH_STAT) as uint)

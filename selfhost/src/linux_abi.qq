@@ -43,6 +43,12 @@ pkg const SYS_ACCEPT = 202
 pkg const SYS_ACCEPT4 = 242
 pkg const SYS_CONNECT = 203
 pkg const SYS_GETSOCKNAME = 204
+pkg const SYS_GETPEERNAME = 205
+pkg const SYS_SENDTO = 206
+pkg const SYS_RECVFROM = 207
+// MSG_DONTWAIT with MSG_NOSIGNAL for sends and MSG_TRUNC for receives.
+pkg const UDP_SEND_FLAGS = 0x40 | 0x4000
+pkg const UDP_RECV_FLAGS = 0x40 | 0x20
 pkg const SYS_SETSOCKOPT = 208
 pkg const SYS_GETSOCKOPT = 209
 pkg const SYS_MUNMAP = 215

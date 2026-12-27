@@ -67,7 +67,7 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
  crc_off = if need_sha: sha_off + 8 else: sha_off
  // Reserve cleanup before emitting the failure path, ahead of socket thunks.
  for id in RT_TCP_LISTEN..(RT_POLL + 1):
-  if rt_bit(used, id) { _= intern_imp(ws, "WSACleanup"); break }
+  if a.need_udp||rt_bit(used, id) { _= intern_imp(ws, "WSACleanup"); break }
  if need_hs: rpos[RT_HASH_SEED] = x64_rt_sys.emit_hash_seed_win(a, bc, hs_off)
  trap_pos = if has_trap || need_alloc || need_hs || need_cv_wait_timeout: x64_trap.windows(a,ro,imps,ws,need_alloc || need_cv_wait_timeout) else: 0
  chkstk_pos = if need_chkstk: _emit_chkstk(a) else: 0

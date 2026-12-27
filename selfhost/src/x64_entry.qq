@@ -8,6 +8,7 @@ pkg mark_extended_rt(g *XGen,rtid uint):
   RT_HASH_SEED: g.need_hs=true
   RT_FS_AT: g.need_fs_at=true
   RT_REACTOR: g.a.need_reactor=true
+  RT_UDP: g.a.need_udp=true
   RT_CV_WAIT_TIMEOUT: g.a.need_cv_wait_timeout=true
   RT_SIGNAL_INSTALL,RT_SIGNAL_TAKE: g.a.need_signal=true
   RT_FS_LOCK_RANGE: g.a.need_lock_range=true

@@ -335,8 +335,8 @@ call_summary(sm *Sema, sum const *ScfgSum, call_eid uint) ScfgFnSum:
    return if r2<sum.fns.len: sum.fns[r2] else: ScfgFnSum{}
   if bid in BI_STORE,BI_MEMZERO,BI_MEMCPY,BI_REALLOC,BI_SYS_RANDOM,BI_SHA256_BLOCK:
    return ScfgFnSum{mut_p=2}
-  if writes_arg1(bid): return ScfgFnSum{mut_p=4}
-  if bid==BI_POLL||bid==BI_REACTOR: return ScfgFnSum{mut_p=8}
+  outputs=io_outputs(bid)
+  if outputs!=0: return ScfgFnSum{mut_p=outputs<<1}
   // A view-free value copied out of a slot is independent of the slot.
   if bid==BI_LOAD && call_eid<sm.einfo.len:
    ty=sm.einfo[call_eid].ty

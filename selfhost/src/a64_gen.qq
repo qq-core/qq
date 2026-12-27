@@ -19,7 +19,7 @@ struct AGen:
  hc_v, hc_r uint[4]
  loc_off, loc_ty, loc_reg, loc_wt, sp_ptr, sp_len, sc_s, sc_e, sc_cpts, sc_wpts, ty_sz, peep_ts, peep_mp Vec<uint>
  loc_nopin, sc_spb, ty_sc, peep_b, fn_inl Vec<byte>
- clean Vec<Cleanup>;need_lock_range bool
+ clean Vec<Cleanup>;need_lock_range,need_udp bool
  loops Vec<LoopCtx>
  sroa Vec<SroaLoc>
  brks, cnts, scr, brs, crc_stubs, ep_patches, ep_brs, trap_brs Vec<uint>
@@ -146,7 +146,8 @@ emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt tra
 emit_raw_ex(sm *tys.Sema, entry uint, release, unchecked bool) LinkOut uses alloc mem:
  g = _emit_body(sm, entry, release, false, true, unchecked, false)
  if g.has_err || g.a.overflow { drop_val(&g); return LinkOut{ok=false err="aarch64: frame/branch out of range" buf=str.buf_new()} }
- if g.need_signal || g.need_reactor || g.need_cv_wait_timeout { drop_val(&g); return LinkOut{ok=false err="aarch64-raw does not support OS runtime op" buf=str.buf_new()} }; out = link_raw(&g.a, &g.fn_pos, &g.ro, g.glob_sz); drop_val(&g); out
+ if g.need_signal||g.need_reactor||g.need_cv_wait_timeout||g.need_udp {drop_val(&g);return LinkOut{ok=false err="aarch64-raw does not support OS runtime op" buf=str.buf_new()}}
+ out = link_raw(&g.a, &g.fn_pos, &g.ro, g.glob_sz); drop_val(&g); out
 
 // --- Shared helpers ---
 alloc_tmp(g *AGen, sz uint) uint:

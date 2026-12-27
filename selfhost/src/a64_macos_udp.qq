@@ -1,0 +1,130 @@
+/// Nonblocking datagram sockets through Darwin arm64 libSystem.
+import a64_asm.*
+import a64_rt: call_imp,cmp_eintr
+
+// SP+0 holds a variadic fcntl argument or socket option, SP+16 the iovec,
+// SP+32 the 48-byte msghdr, SP+80 the sockaddr and SP+112 saved registers.
+// X19..X22 preserve op, descriptor, address and capacity across libc calls.
+_IOV=16;_MSG=32;_LEN=40;_ADDR=80
+_DONTWAIT=0x80;_SOL_SOCKET=0xffff;_AF_INET6=30
+
+_jump(a *Asm,p uint): a.b((p as int)-(a.pos() as int))
+_cond(a *Asm,cc,p uint): a.b_cc(cc,(p as int)-(a.pos() as int))
+
+// Convert the canonical family to Darwin's length and family bytes in a
+// private copy. Never modify the destination supplied to connect or sendto.
+_pack(a *Asm,bad uint):
+ a.ldr_uoff(9,21,2,0);a.ldr_uoff(10,21,8,0);a.str_uoff(10,SP,8,_ADDR)
+ a.cmp_imm(9,2);v6=a.reserve()
+ a.movz(0,2,0);a.movz(2,16,0);a.str_uoff(31,SP,8,_ADDR+8);ready=a.reserve()
+ a.patch_cc_here(v6,CC_NE);a.cmp_imm(9,10);_cond(a,CC_NE,bad)
+ a.movz(0,_AF_INET6,0);a.movz(2,28,0);a.str_uoff(31,SP,4,_ADDR+4)
+ a.ldp_off(9,10,21,8);a.stp_off(9,10,SP,88)
+ a.ldr_uoff(9,21,4,24);a.str_uoff(9,SP,4,_ADDR+24)
+ a.patch_b_here(ready);a.str_uoff(2,SP,1,_ADDR);a.str_uoff(0,SP,1,_ADDR+1)
+
+_unpack(a *Asm,bad,done uint) uint:
+ p=a.pos()
+ a.ldr_uoff(9,SP,4,_LEN);a.ldr_uoff(10,SP,1,_ADDR);a.cmp(9,10);_cond(a,CC_NE,bad)
+ a.ldr_uoff(10,SP,1,_ADDR+1);a.cmp_imm(10,2);v6=a.reserve()
+ a.cmp_imm(9,16);_cond(a,CC_NE,bad)
+ a.ldr_uoff(9,SP,8,_ADDR);a.stp_off(9,31,21,0);a.stp_off(31,31,21,16)
+ a.str_uoff(10,21,2,0);_jump(a,done)
+ a.patch_cc_here(v6,CC_NE);a.cmp_imm(10,_AF_INET6);_cond(a,CC_NE,bad)
+ a.cmp_imm(9,28);_cond(a,CC_NE,bad)
+ a.ldr_uoff(9,SP,4,_ADDR);a.str_uoff(9,21,8,0)
+ a.movz(9,10,0);a.str_uoff(9,21,2,0)
+ a.ldp_off(9,10,SP,88);a.stp_off(9,10,21,8)
+ a.ldr_uoff(9,SP,4,_ADDR+24);a.str_uoff(9,21,8,24);_jump(a,done)
+ p
+
+_endpoint(a *Asm,imps *Vec<str>,bad,done uint):
+ _pack(a,bad);bind=a.reserve()
+ a.mov_reg(0,20);a.add_imm(1,SP,_ADDR);call_imp(a,imps,"_connect")
+ a.sxtw(0,0);_jump(a,done)
+ rollback=a.pos()
+ a.mov_reg(0,20);call_imp(a,imps,"_close");_jump(a,bad)
+ a.patch_cbz_here(bind,19)
+ a.movz(1,2,0);a.mov_reg(2,31);call_imp(a,imps,"_socket")
+ a.sxtw(20,0);a.cmp_imm(20,0);_cond(a,CC_LT,bad)
+ // F_SETFD(FD_CLOEXEC) and F_SETFL(O_NONBLOCK) on this new descriptor.
+ for flag in [1,4]:
+  a.movz(9,flag,0);a.str_uoff(9,SP,8,0)
+  a.mov_reg(0,20);a.movz(1,if flag==1: 2 else: 4,0);call_imp(a,imps,"_fcntl")
+  a.cmp32(0,31);_cond(a,CC_NE,rollback)
+ a.mov_reg(0,20);a.add_imm(1,SP,_ADDR);a.ldr_uoff(2,SP,1,_ADDR);call_imp(a,imps,"_bind")
+ a.cmp32(0,31);_cond(a,CC_NE,rollback);a.mov_reg(0,20);_jump(a,done)
+
+_names(a *Asm,imps *Vec<str>,bad,address uint):
+ a.movz(9,28,0);a.str_uoff(9,SP,4,_LEN)
+ a.mov_reg(0,20);a.add_imm(1,SP,_ADDR);a.add_imm(2,SP,_LEN)
+ a.cmp_imm(19,2);peer=a.reserve()
+ call_imp(a,imps,"_getsockname");ready=a.reserve()
+ a.patch_cc_here(peer,CC_NE);call_imp(a,imps,"_getpeername")
+ a.patch_b_here(ready);a.mov32(0,0);a.cbnz(0,(bad as int)-(a.pos() as int));_jump(a,address)
+
+_packet(a *Asm,imps *Vec<str>,bad,done,address uint):
+ a.lsr_imm(9,22,16);a.cbnz(9,(bad as int)-(a.pos() as int))
+ present=a.reserve();a.cbnz(22,(bad as int)-(a.pos() as int));a.mov_sp(1,SP)
+ a.patch_cbnz_here(present,1);a.stp_off(1,22,SP,16)
+ a.cmp_imm(19,5);skip=a.reserve();_pack(a,bad);a.patch_cc_here(skip,CC_NE)
+ retry=a.pos()
+ a.mov_reg(0,20);a.cmp_imm(19,6);recv=a.reserve()
+ a.ldp_off(1,2,SP,16);a.movz(3,_DONTWAIT,0)
+ a.mov_reg(4,31);a.mov_reg(5,31);a.cmp_imm(19,5);connected=a.reserve()
+ a.add_imm(4,SP,_ADDR);a.ldr_uoff(5,SP,1,_ADDR)
+ a.patch_cc_here(connected,CC_NE);call_imp(a,imps,"_sendto")
+ a.cmp_imm(0,0);_cond(a,CC_GE,done)
+ failure=a.pos()
+ cmp_eintr(a,imps);_cond(a,CC_EQ,retry)
+ a.cmp_imm(0,35);_cond(a,CC_NE,bad) // EAGAIN
+ a.movn(0,10,0);_jump(a,done)
+ a.patch_cc_here(recv,CC_EQ)
+ // Keep receiving with zero capacity. A private byte distinguishes nonempty
+ // packets from empty ones without writing to the caller's empty slice.
+ nonempty=a.reserve();a.mov_sp(9,SP);a.movz(10,1,0);a.stp_off(9,10,SP,16)
+ a.patch_cbnz_here(nonempty,22)
+ a.add_imm(9,SP,_ADDR);a.movz(10,28,0);a.stp_off(9,10,SP,32)
+ a.add_imm(9,SP,_IOV);a.movz(10,1,0);a.stp_off(9,10,SP,48);a.stp_off(31,31,SP,64)
+ a.add_imm(1,SP,_MSG);a.movz(2,_DONTWAIT,0);call_imp(a,imps,"_recvmsg")
+ a.cmp_imm(0,0);_cond(a,CC_LT,failure)
+ a.ldr_uoff(9,SP,4,_MSG+44);fits=a.reserve() // MSG_TRUNC is bit 4.
+ a.add_imm(0,22,1);a.patch_tbz_here(fits,9,4);_jump(a,address)
+
+_options(a *Asm,imps *Vec<str>,bad,done uint):
+ a.mov_reg(0,20);a.cmp_imm(19,10);group=a.reserve()
+ // SO_SNDBUF is 0x1001, SO_RCVBUF is 0x1002.
+ a.movz(1,_SOL_SOCKET,0);a.and_imm(2,19,1,0,0);a.movz(9,0x1001,0);a.add(2,2,9)
+ a.mov_sp(3,SP);a.movz(4,4,0);a.cmp_imm(19,9);get=a.reserve()
+ a.cbz(22,(bad as int)-(a.pos() as int));a.lsr_imm(9,22,31);a.cbnz(9,(bad as int)-(a.pos() as int))
+ a.str_uoff(22,SP,4,0)
+ set=a.pos();call_imp(a,imps,"_setsockopt");a.sxtw(0,0);_jump(a,done)
+ a.patch_cc_here(get,CC_HS);a.str_uoff(4,SP,4,4);a.add_imm(4,SP,4)
+ call_imp(a,imps,"_getsockopt");a.cmp32(0,31);_cond(a,CC_NE,bad)
+ a.ldr_uoff(0,SP,4,0);_jump(a,done)
+ a.patch_cc_here(group,CC_HI);a.cmp_imm(19,12);_cond(a,CC_HI,bad)
+ // Both families use option 12 for join and 13 for leave.
+ a.add_imm(2,19,1);a.ldr_uoff(9,21,2,0);a.cmp_imm(9,2);v6=a.reserve()
+ a.mov_reg(1,31);a.add_imm(3,21,4);a.movz(4,8,0);_jump(a,set)
+ a.patch_cc_here(v6,CC_NE);a.cmp_imm(9,10);_cond(a,CC_NE,bad)
+ a.movz(1,41,0);a.add_imm(3,21,8);a.movz(4,20,0);_jump(a,set)
+
+pkg emit(a *Asm,imps *Vec<str>) uint uses alloc:
+ bad=a.pos();a.movn(0,0,0)
+ done=a.pos();a.ldp_off(19,20,SP,112);a.ldp_off(21,22,SP,128)
+ a.mov_sp(SP,FP);a.ldp_post(FP,LR,SP,16);a.ret()
+ address=_unpack(a,bad,done)
+ p=a.pos()
+ a.stp_pre(FP,LR,SP,-16);a.mov_sp(FP,SP);a.sub_imm(SP,SP,144)
+ a.stp_off(19,20,SP,112);a.stp_off(21,22,SP,128)
+ a.mov_reg(19,0);a.mov_reg(20,4);a.mov_reg(21,2);a.mov_reg(22,3)
+ a.cbz(21,(bad as int)-(a.pos() as int));bind=a.reserve()
+ a.lsr_imm(9,20,31);a.cbnz(9,(bad as int)-(a.pos() as int))
+ a.cmp_imm(19,6);options=a.reserve()
+ a.cmp_imm(19,4);names=a.reserve()
+ _packet(a,imps,bad,done,address)
+ a.patch_cc_here(names,CC_LO);a.cmp_imm(19,2);connect=a.reserve()
+ _names(a,imps,bad,address)
+ a.patch_cbz_here(bind,19);a.patch_cc_here(connect,CC_LO);_endpoint(a,imps,bad,done)
+ a.patch_cc_here(options,CC_HI);_options(a,imps,bad,done)
+ p

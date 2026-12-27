@@ -377,6 +377,9 @@ pkg emit_bi(g *WGen, ex Expr, rty, bid, cty, dst uint) uses alloc mem:
   lget(&g.b, g.fp_loc); lget(&g.b, g.ti0); call_rt(g, RT_ARG_PTR); wasm_enc.op(&g.b, I64_ZEXT32); mem_op(&g.b, I64_ST, 0, d)
   lget(&g.b, g.fp_loc); lget(&g.b, g.ti0); call_rt(g, RT_ARG_LEN); wasm_enc.op(&g.b, I64_ZEXT32); mem_op(&g.b, I64_ST, 0, d + 8)
   fp_addr(g, d); return
+ if bid==BI_UDP:
+  for i..5 {_ev(g,ex,i,bk_util.fd_arg(bid,i)); op(&g.b,DROP)}
+  i64c(&g.b,-1 as uint); return
  if bid==BI_FS_LOCK_RANGE {_emit_lock_range(g,ex);return}
  if bid == BI_FS_AT:
   // No host directory handles. Evaluate all arguments in source order before reporting unsupported.

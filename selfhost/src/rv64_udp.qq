@@ -1,0 +1,94 @@
+/// Nonblocking Linux RV64 datagrams.
+import rv_common.*
+import rv64_rt: syscall
+import linux_abi.*
+
+// Linux returns the result in a0. Keep the first argument across EINTR.
+_retry(a *Asm,nr uint):
+ a.mv(T6,A0);p=a.pos();a.mv(A0,T6);syscall(a,nr)
+ a.li(T0,-4 as uint);a.b_pos(BR_EQ,A0,T0,p)
+
+// Read the address family in t1 and its sockaddr length in a5.
+_family(a *Asm,bad uint):
+ a.lhu(T1,T3,0);a.li(A5,16);a.li(T0,2);v4=a.b_fwd(BR_EQ,T1,T0)
+ a.li(T0,10);a.b_pos(BR_NE,T1,T0,bad);a.li(A5,28);a.patch_j_here(v4)
+
+_endpoint(a *Asm,bad,done,finish uint):
+ _family(a,bad)
+ bind=a.b_fwd(BR_EQ,T4,ZERO)
+ a.mv(A1,T3);a.mv(A2,A5);_retry(a,SYS_CONNECT);a.j_pos(finish)
+ a.patch_j_here(bind)
+ a.mv(A0,T1);a.li(A1,2|O_CLOEXEC|O_NONBLOCK);a.li(A2,0)
+ _retry(a,SYS_SOCKET);a.b_pos(BR_LT,A0,ZERO,bad)
+ a.mv(A1,T3);a.mv(A2,A5);_retry(a,SYS_BIND)
+ failed=a.b_fwd(BR_NE,A0,ZERO);a.mv(A0,T6);a.j_pos(done)
+ a.patch_j_here(failed);a.mv(A0,T6);syscall(a,SYS_CLOSE);a.j_pos(bad)
+
+// Linux returns 16 or 28 bytes. Clear padding and flowinfo so the
+// same peer compares equal even when the caller reuses the output.
+_address(a *Asm,bad,done,finish uint) uint:
+ p=a.pos();a.b_pos(BR_LT,A0,ZERO,finish)
+ a.lw(T1,SP,0);a.lhu(T2,T3,0)
+ a.li(T0,2);v6=a.b_fwd(BR_NE,T2,T0)
+ a.li(T0,16);a.b_pos(BR_NE,T1,T0,bad)
+ a.sd(ZERO,T3,8);a.sd(ZERO,T3,16);a.sd(ZERO,T3,24);a.j_pos(done)
+ a.patch_j_here(v6);a.li(T0,10);a.b_pos(BR_NE,T2,T0,bad)
+ a.li(T0,28);a.b_pos(BR_NE,T1,T0,bad)
+ a.sw(ZERO,T3,4);a.sw(ZERO,T3,28);a.j_pos(done)
+ p
+
+_packet(a *Asm,bad,finish,address uint):
+ a.srli(T0,A2,16);a.b_pos(BR_NE,T0,ZERO,bad)
+ empty=a.b_fwd(BR_EQ,A2,ZERO);a.b_pos(BR_EQ,A1,ZERO,bad);a.patch_j_here(empty)
+ a.li(T0,6);send=a.b_fwd(BR_NE,T4,T0)
+ a.li(A3,UDP_RECV_FLAGS);a.mv(A4,T3);a.mv(A5,SP)
+ _retry(a,SYS_RECVFROM)
+ // MSG_TRUNC returns the wire length. Report n+1 if any bytes were discarded.
+ a.b_pos(BR_GE,A2,A0,address);a.addi(A0,A2,1);a.j_pos(address)
+ a.patch_j_here(send);a.li(T0,5);peer=a.b_fwd(BR_EQ,T4,T0)
+ a.li(A4,0);a.li(A5,0);ready=a.j_fwd()
+ a.patch_j_here(peer);_family(a,bad);a.mv(A4,T3)
+ a.patch_j_here(ready);a.li(A3,UDP_SEND_FLAGS);_retry(a,SYS_SENDTO);a.j_pos(finish)
+
+_options(a *Asm,bad,done,finish uint):
+ a.li(T0,10);group=a.b_fwd(BR_LTU,T0,T4)
+ a.li(A1,1);a.addi(A3,SP,4);a.li(A4,4)
+ // SO_RCVBUF is 8 and SO_SNDBUF is 7.
+ a.li(T0,9);get=a.b_fwd(BR_GEU,T4,T0)
+ a.srli(T0,A2,31);a.b_pos(BR_NE,T0,ZERO,bad);a.b_pos(BR_EQ,A2,ZERO,bad)
+ a.sw(A2,SP,4);a.andi(A2,T4,1);a.addi(A2,A2,7)
+ set=a.pos();_retry(a,SYS_SETSOCKOPT);a.j_pos(finish)
+ a.patch_j_here(get);a.andi(A2,T4,1);a.addi(A2,A2,7)
+ a.sw(A4,SP,0);a.mv(A4,SP);_retry(a,SYS_GETSOCKOPT)
+ a.b_pos(BR_NE,A0,ZERO,bad);a.lw(A0,SP,4);a.j_pos(done)
+ a.patch_j_here(group);a.li(T0,12);a.b_pos(BR_LTU,T0,T4,bad)
+ // The IP address and interface are consecutive in both membership structs.
+ a.lhu(T1,T3,0);a.li(T0,2);v6=a.b_fwd(BR_NE,T1,T0)
+ a.li(A1,0);a.addi(A2,T4,24);a.addi(A3,T3,4);a.li(A4,8);a.j_pos(set)
+ a.patch_j_here(v6);a.li(T0,10);a.b_pos(BR_NE,T1,T0,bad)
+ a.li(A1,41);a.addi(A2,T4,9);a.addi(A3,T3,8);a.li(A4,20);a.j_pos(set)
+
+// a0..a4 carry operation, payload, address, size and descriptor.
+pkg emit(a *Asm) uint uses alloc:
+ short=a.short_br;a.short_br=true
+ finish=a.pos();ok=a.b_fwd(BR_GE,A0,ZERO)
+ a.li(T0,-11 as uint);again=a.b_fwd(BR_EQ,A0,T0)
+ bad=a.pos();a.li(A0,-1 as uint)
+ done=a.pos();a.patch_j_here(ok);a.patch_j_here(again);a.addi(SP,SP,16);a.ret()
+ address=_address(a,bad,done,finish)
+ p=a.pos()
+ a.addi(SP,SP,-16);a.li(T0,28);a.sw(T0,SP,0)
+ a.mv(T4,A0);a.mv(T3,A2);a.mv(A2,A3);a.mv(A0,A4)
+ a.b_pos(BR_EQ,T3,ZERO,bad);bind=a.b_fwd(BR_EQ,T4,ZERO)
+ a.srli(T0,A0,31);a.b_pos(BR_NE,T0,ZERO,bad)
+ a.li(T0,6);options=a.b_fwd(BR_LTU,T0,T4)
+ a.li(T0,4);names=a.b_fwd(BR_LTU,T4,T0)
+ _packet(a,bad,finish,address)
+ a.patch_j_here(names);a.li(T0,2);connect=a.b_fwd(BR_LTU,T4,T0)
+ a.mv(A1,T3);a.mv(A2,SP);peer=a.b_fwd(BR_NE,T4,T0)
+ _retry(a,SYS_GETSOCKNAME);a.j_pos(address)
+ a.patch_j_here(peer);_retry(a,SYS_GETPEERNAME);a.j_pos(address)
+ a.patch_j_here(bind);a.patch_j_here(connect);_endpoint(a,bad,done,finish)
+ a.patch_j_here(options);_options(a,bad,done,finish)
+ a.short_br=short
+ p

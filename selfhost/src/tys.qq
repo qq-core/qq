@@ -29,9 +29,14 @@ BI_FILE_SYNC=80;BI_SEEK_FD=81;BI_PREAD_FD=82;BI_PWRITE_FD=83;BI_FILE_STAT=84
 BI_TRUNCATE_FD=85;BI_PATH_STAT=86;BI_HASH_SEED=87;BI_FS_AT=88;BI_CLOCK_MS=89
 BI_SIGNAL_INSTALL=90;BI_SIGNAL_TAKE=91;BI_REACTOR=92;BI_CV_WAIT_TIMEOUT=93;BI_FS_LOCK_RANGE=94
 BI_RESET_CHILD_SIGNAL=95
-BI_COUNT=96
+BI_UDP=96
+BI_COUNT=97
 
-pkg writes_arg1(bid uint) bool: bid in BI_READ_FD,BI_PREAD_FD,BI_FILE_STAT,BI_PATH_STAT
+// Bit i marks an output in argument i. A datagram can fill both a buffer and its peer address.
+pkg io_outputs(bid uint) uint:
+ if bid in BI_READ_FD,BI_PREAD_FD,BI_FILE_STAT,BI_PATH_STAT: return 2
+ if bid in BI_POLL,BI_REACTOR: return 4
+ if bid==BI_UDP: 6 else: 0
 
 const _SCALAR_SZ byte[15] = [0, 0, 1, 1, 2, 4, 8, 1, 2, 4, 8, 4, 8, 16, 16]
 const _SCALAR_AL byte[15] = [1, 1, 1, 1, 2, 4, 8, 1, 2, 4, 8, 4, 8, 8, 8]

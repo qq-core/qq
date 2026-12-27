@@ -1,0 +1,105 @@
+/// Nonblocking Linux AArch64 datagram sockets.
+import a64_asm.*
+import a64_gen: AGen
+import a64_linux: retry,svc
+import linux_abi.*
+
+// The optional UTF-8 and file range lock helpers precede this slot.
+_slot(g *AGen) uint: g.sm.fns.len+g.sm.iimpls.len+2
+
+pkg lower(g *AGen) uses alloc:
+ g.need_udp=true
+ if !g.is_raw:
+  pos=g.a.reserve();g.a.add_fix(FX_FN,pos,_slot(g),0,false)
+
+_jump(a *Asm,p uint): a.b((p as int)-(a.pos() as int))
+_cond(a *Asm,cc,p uint): a.b_cc(cc,(p as int)-(a.pos() as int))
+
+// Return the family in X10 and the exact sockaddr length in X11.
+_family(a *Asm,bad uint):
+ a.ldr_uoff(10,13,2,0);a.movz(11,16,0)
+ a.cmp_imm(10,2);v4=a.reserve()
+ a.cmp_imm(10,10);_cond(a,CC_NE,bad)
+ a.movz(11,28,0);a.patch_cc_here(v4,CC_EQ)
+
+_endpoint(a *Asm,bad,done,finish uint):
+ _family(a,bad);bind=a.reserve()
+ a.mov_reg(1,13);a.mov_reg(2,11);retry(a,SYS_CONNECT);_jump(a,finish)
+ a.patch_cbz_here(bind,12)
+ a.mov_reg(0,10);a.mov_imm64(1,2|O_CLOEXEC|O_NONBLOCK);a.mov_reg(2,31)
+ retry(a,SYS_SOCKET);a.cmp_imm(0,0);_cond(a,CC_MI,bad)
+ a.mov_reg(15,0);a.mov_reg(1,13);a.mov_reg(2,11)
+ retry(a,SYS_BIND);failed=a.reserve()
+ a.mov_reg(0,15);_jump(a,done)
+ a.patch_cbnz_here(failed,0);a.mov_reg(0,15);svc(a,SYS_CLOSE);_jump(a,bad)
+
+// Validate the returned family and sockaddr length before clearing
+// any flow information and unused bytes in the caller's 32-byte slot.
+_address(a *Asm,bad,done,finish uint) uint:
+ p=a.pos();a.cmp_imm(0,0);_cond(a,CC_MI,finish)
+ _family(a,bad);a.ldr_uoff(9,SP,4,0);a.cmp(9,11);_cond(a,CC_NE,bad)
+ a.cmp_imm(10,2);v6=a.reserve()
+ a.stp_off(31,31,13,16);_jump(a,done)
+ a.patch_cc_here(v6,CC_NE);a.str_uoff(31,13,4,4);a.str_uoff(31,13,4,28);_jump(a,done)
+ p
+
+_packet(a *Asm,bad,finish,address uint):
+ a.lsr_imm(9,3,16);a.cbnz(9,(bad as int)-(a.pos() as int))
+ present=a.reserve();a.cbnz(3,(bad as int)-(a.pos() as int));a.patch_cbnz_here(present,1)
+ a.mov_reg(2,3);a.cmp_imm(12,6);send=a.reserve()
+ a.movz(3,UDP_RECV_FLAGS,0);a.mov_reg(4,13);a.mov_sp(5,SP)
+ retry(a,SYS_RECVFROM)
+ // MSG_TRUNC reports the full packet length. Normalize truncation to n+1.
+ a.add_imm(10,2,1);a.cmp(0,2);a.csel(0,10,0,CC_GT);_jump(a,address)
+ a.patch_cc_here(send,CC_NE);a.cmp_imm(12,5);peer=a.reserve()
+ a.mov_reg(4,31);a.mov_reg(5,31);ready=a.reserve()
+ a.patch_cc_here(peer,CC_EQ);_family(a,bad);a.mov_reg(4,13);a.mov_reg(5,11)
+ a.patch_b_here(ready);a.movz(3,UDP_SEND_FLAGS,0);retry(a,SYS_SENDTO);_jump(a,finish)
+
+_options(a *Asm,bad,done,finish uint):
+ a.cmp_imm(12,10);group=a.reserve()
+ // Odd operations select SO_RCVBUF (8), even operations SO_SNDBUF (7).
+ a.movz(1,1,0);a.and_(2,12,1);a.add_imm(2,2,7)
+ a.mov_reg(10,3);a.add_imm(3,SP,4);a.movz(4,4,0)
+ a.cmp_imm(12,9);get=a.reserve()
+ a.cbz(10,(bad as int)-(a.pos() as int));a.lsr_imm(9,10,31);a.cbnz(9,(bad as int)-(a.pos() as int))
+ a.str_uoff(10,SP,4,4)
+ set=a.pos();retry(a,SYS_SETSOCKOPT);_jump(a,finish)
+ a.patch_cc_here(get,CC_HS);a.str_uoff(4,SP,4,0);a.mov_sp(4,SP)
+ retry(a,SYS_GETSOCKOPT);a.cbnz(0,(bad as int)-(a.pos() as int))
+ a.ldr_uoff(0,SP,4,4);_jump(a,done)
+ a.patch_cc_here(group,CC_HI);a.cmp_imm(12,12);_cond(a,CC_HI,bad)
+ // IPv4 uses ip_mreq at byte 4. IPv6 uses ipv6_mreq at byte 8.
+ a.ldr_uoff(2,13,2,0);a.cmp_imm(2,2);v6=a.reserve()
+ a.mov_reg(1,31);a.add_imm(2,12,24);a.add_imm(3,13,4);a.movz(4,8,0);_jump(a,set)
+ a.patch_cc_here(v6,CC_NE);a.cmp_imm(2,10);_cond(a,CC_NE,bad)
+ a.movz(1,41,0);a.add_imm(2,12,9);a.add_imm(3,13,8);a.movz(4,20,0);_jump(a,set)
+
+// Incoming X0..X4 are op, data, address, size and fd. Keep op and address
+// in X12 and X13 across Linux syscall retries.
+_emit(a *Asm) uint uses alloc:
+ finish=a.pos();a.cmp_imm(0,0);ok=a.reserve()
+ a.adds_imm(31,0,11);again=a.reserve()
+ bad=a.pos();a.movn(0,0,0)
+ done=a.pos();a.patch_cc_here(ok,CC_GE);a.patch_cc_here(again,CC_EQ);a.add_imm(SP,SP,16);a.ret()
+ address=_address(a,bad,done,finish)
+ p=a.pos()
+ a.mov_reg(12,0);a.mov_reg(13,2);a.mov_reg(0,4)
+ a.sub_imm(SP,SP,16);a.movz(9,28,0);a.str_uoff(9,SP,8,0)
+ a.cbz(13,(bad as int)-(a.pos() as int));bind=a.reserve()
+ a.lsr_imm(9,0,31);a.cbnz(9,(bad as int)-(a.pos() as int))
+ a.cmp_imm(12,6);options=a.reserve()
+ a.cmp_imm(12,4);names=a.reserve()
+ _packet(a,bad,finish,address)
+ a.patch_cc_here(names,CC_LO);a.cmp_imm(12,2);connect=a.reserve()
+ a.mov_reg(1,13);a.mov_sp(2,SP);peer=a.reserve()
+ retry(a,SYS_GETSOCKNAME);_jump(a,address)
+ a.patch_cc_here(peer,CC_NE);retry(a,SYS_GETPEERNAME);_jump(a,address)
+ a.patch_cbz_here(bind,12);a.patch_cc_here(connect,CC_LO);_endpoint(a,bad,done,finish)
+ a.patch_cc_here(options,CC_HI);_options(a,bad,done,finish)
+ p
+
+pkg emit_host(g *AGen,imps *Vec<str>) uint uses alloc:
+ while g.fn_pos.len<_slot(g): g.fn_pos.push(ast.NO)
+ g.fn_pos.push(if g.is_linux: _emit(&g.a) else: a64_macos_udp.emit(&g.a,imps))
+ g.a.pos()
