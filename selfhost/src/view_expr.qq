@@ -145,6 +145,8 @@ View.ty(id uint) uses alloc:
   put("]")
  elif t.kind in TE_FNPTR,TE_CLOSURE: view_lit.fn_type(self,t)
  elif t.kind==TE_OPT:
+  // None and null cannot distinguish a present optional from an absent outer value.
+  if lang!=GO&&tys[t.a].kind==TE_OPT {raw=true;return}
   if lang==JS&&tys[t.a].kind in TE_FNPTR,TE_CLOSURE {put("(");ty(t.a);put(") | null");return}
   if lang==GO: put("Optional[")
   ty(t.a);put(style(" | None"," | null","]"))
@@ -430,7 +432,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,layout byte=0) 
   elif e.s=="len"&&bound_type(e)==NO-1: view_length.render(self,e)
   elif lang==GO: view_go.selector(self,e)
   else {expr(e.a,11);put(".");put(e.s,true)}
- elif k==EK_INDEX: view_array.index(self,e)
+ elif k==EK_INDEX: view_array.index(self,id,e)
  elif k==EK_SLICE:
   if lang==JS:
    put("view(");expr(e.a)

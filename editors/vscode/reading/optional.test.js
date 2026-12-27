@@ -329,8 +329,11 @@ pair(p ?(uint,uint)) (uint,uint): p else return (5,6)
 stop(n ?uint) uint!bad: n ?? { fail bad }
 `
   const ret = read(exits, style)
-  assert.ok(!ret.paused && !ret.mixed, ret.text)
-  if (style === 3) {
+  assert.ok(!ret.paused, ret.text)
+  assert.equal(ret.mixed, style !== 3, ret.text)
+  if (style !== 3) {
+    assert.match(ret.text, /qq \| nested\(n \? \?uint\) \?uint: n \?\? \{ return none \}/)
+  } else {
     assert.equal((ret.text.match(/return \*result\d+/g) || []).length, 4, ret.text)
     assert.match(ret.text, /return (result\d+)\.First, \1\.Second/)
     assert.match(ret.text, /return \*result\d+, nil/)
@@ -341,5 +344,40 @@ stop(n ?uint) uint!bad: n ?? { fail bad }
     assert.equal(sites.length, 1, ret.text)
     const row = ret.text.slice(0, sites[0].at).split('\n').length - 1
     assert.equal(ret.lines[row], exits.slice(0, index).split('\n').length)
+  }
+  checkOptionalDepth(read, style)
+}
+
+function checkOptionalDepth(read, style) {
+  if (style === 3) return
+  const fixture = `// The checked index distinguishes a stored none from a missing element 🧺
+read_slot(slots const []?uint,idx uint) uint:
+ payload=slots?[idx] ?? 7
+ payload ?? 13
+choose(input ? ?uint) uint:
+ payload=input ?? 7
+ payload ?? 13
+plain(input ?bool) bool: input ?? true
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const view = read(source, style)
+    assert.ok(!view.paused && view.mixed, view.text)
+    assert.deepEqual(view, read(source, style))
+    const prefix = style === 1 ? '# qq | ' : '// qq | '
+    const projected = view.text.split('\n')
+    for (const [i, line] of fixture.split('\n').slice(1, 7).entries()) {
+      assert.ok(projected.some((text, index) => text === prefix + line && view.lines[index] === i + 2), line)
+    }
+    const plain = style === 1 ? 'return input if input is not None else True' : 'return input ?? true'
+    assert.ok(view.text.includes(plain), view.text)
+    for (const token of ['slots?[', 'idx]', 'input ?? 7', '13\n']) {
+      const start = source.indexOf(token.replace('\n', eol))
+      assert.ok(start >= 0, token)
+      const hits = view.sites.filter(site => site.start === start)
+      assert.equal(hits.length, 1, token)
+      assert.equal(view.lines[row(view.text, hits[0].at) - 1], row(source, start), token)
+    }
   }
 }

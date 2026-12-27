@@ -102,7 +102,11 @@ pkg literal_bytes(use v *View,id uint) uses alloc:
  if track_sites&&e.line>0&&e.line<=idx.offs.len&&e.col>0:
   sites.push(Site{start idx.offs[e.line-1]+e.col-1 out.len-start})
 
-pkg index(use v *View,e Expr) uses alloc:
+pkg index(use v *View,id uint,e Expr) uses alloc:
+ // A checked access adds an outer optional around the element type.
+ if lang!=GO&&e.flag:
+  ty=view_names.expr_type(v,id)
+  if ty<tree.tys.len&&tree.tys[ty].kind==TE_OPT {raw=true;return}
  item=tree.exprs[e.b]
  literal=lang!=GO&&tree.exprs[e.a].kind==EK_STR
  wrapped=e.flag
