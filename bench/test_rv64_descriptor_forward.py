@@ -2,16 +2,19 @@
 """Check RV64 by-value descriptor forwarding and caller frame use."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, unique_fields
 from validate_bins import _objdump_cmd
+from verify_receipts import build_probe, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
+TARGET = "riscv64-linux"
 SOURCE = """
 forward(s str, data const []u16, n uint) uint:
  x = measure(s, data, n)
@@ -88,9 +91,36 @@ EXPECTED = b"10663\n106562\n925434\n320\n3259\n9507\n13\n"
 def check_forwarding(disassembly: str) -> None:
     # The first emitted function passes its two incoming descriptors to measure.
     wrapper, end, _ = disassembly.partition("\tret")
-    assert end and re.search(r"\bjalr?\s", wrapper), "forward did not call measure"
+    if not end or not re.search(r"\bjalr?\s", wrapper):
+        raise ValueError("forward did not call measure")
     loads = re.findall(r"\bld[ \t]+[^,\n]+,[ \t]*(?:0x)?[08]\(a[01]\)", wrapper)
-    assert len(loads) <= 4, f"forward copied its two by-value arguments again ({len(loads)} loads)"
+    if len(loads) > 4:
+        raise ValueError(f"forward copied its two by-value arguments again ({len(loads)} loads)")
+
+
+def build_verified(compiler, probe, source, binary, flags, settings):
+    build = [compiler, "build", "-t", TARGET, *flags, source]
+    receipt = subprocess.check_output(
+        [*build, "--verify-output", "--receipt", "-", "-o", binary], cwd=ROOT, env=settings, timeout=60,
+    )
+    report = json.loads(receipt, object_pairs_hook=unique_fields)
+    check_receipt_schema(report, binary, TARGET, True)
+    if report["release"] is not ("--release" in flags):
+        raise ValueError(f"{binary.name} has the wrong receipt profile")
+    replay_counts(probe, TARGET, binary, report)
+    plain = binary.with_suffix(".plain")
+    subprocess.run([*build, "-o", plain], cwd=ROOT, env=settings, check=True, timeout=60)
+    if binary.read_bytes() != plain.read_bytes():
+        raise ValueError(f"{binary.name}: --verify-output changed the RV64 artifact")
+
+
+def check_runtime(runner, binary, release):
+    trap = b"qq trap 0x05 (bounds) at main.qq:8\n" if release else b"qq trap 0x05\n"
+    for args, expected in (((), (0, EXPECTED, b"")), (("bounds",), (1, EXPECTED.removesuffix(b"13\n"), trap))):
+        result = subprocess.run([*runner, binary, *args], capture_output=True, timeout=15)
+        actual = result.returncode, result.stdout, result.stderr
+        if actual != expected:
+            raise ValueError(f"{binary.name} with {args!r}: expected {expected!r}, got {actual!r}")
 
 
 def main() -> int:
@@ -98,7 +128,7 @@ def main() -> int:
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--require-emu", action="store_true")
     args = parser.parse_args()
-    runner = direct_runner("riscv64-linux", ROOT)
+    runner = direct_runner(TARGET, ROOT)
     objdump = _objdump_cmd()
     if runner is None or not Path(objdump).name.startswith("llvm-objdump"):
         tools = "an RV64 runner and llvm-objdump"
@@ -106,28 +136,20 @@ def main() -> int:
             parser.error(f"{tools} are required")
         print(f"SKIP RV64 descriptor forwarding without {tools}")
         return 0
-    os.environ["QQ_STD"] = str(ROOT / "std")
-    os.environ["QQ_NO_CACHE"] = "1"
+    compiler = args.qq.resolve()
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq-rv64-forward-") as temp:
         root = Path(temp)
         source = root / "main.qq"
-        source.write_text(SOURCE)
+        source.write_text(SOURCE, encoding="utf-8")
+        probe = build_probe(compiler, ROOT, root, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
         for flags, profile in (((), "checked"), (("--release", "-O3"), "release")):
             binary = root / profile
-            subprocess.run(
-                [str(args.qq.resolve()), "build", "-t", "riscv64-linux", *flags,
-                 "--verify-output", "-o", binary, source], cwd=ROOT, check=True, timeout=60,
-            )
-            result = subprocess.run([*runner, binary], capture_output=True, timeout=15)
-            assert (result.returncode, result.stdout, result.stderr) == (0, EXPECTED, b""), result
-            result = subprocess.run([*runner, binary, "bounds"], capture_output=True, timeout=15)
-            trap = b"qq trap 0x05 (bounds) at main.qq:8\n" if "--release" in flags else b"qq trap 0x05\n"
-            assert (result.returncode, result.stdout, result.stderr) == (
-                1, EXPECTED.removesuffix(b"13\n"), trap
-            ), result
+            build_verified(compiler, probe, source, binary, flags, settings)
+            check_runtime(runner, binary, profile == "release")
         asm = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", binary], text=True, timeout=15)
         check_forwarding(asm)
-    print("PASS RV64 descriptor forwarding, evaluation order and retained checks")
+    print("PASS RV64 descriptor forwarding, evaluation order, retained checks and two verifier replays")
     return 0
 
 
