@@ -180,18 +180,8 @@ try_bin_opt(g *XGen, op, lhs, rhs, cty uint) bool uses alloc mem:
  _try_cmp_rhs(g, op, lhs, rhs, cty) || x64_scalar_rhs.try_emit(g, op, lhs, rhs, cty)
 
 _emit_br_chained(g *XGen, ex Expr, on_true bool) bool uses alloc mem:
- if ex.d != 2: return false
- sm = g.sm; v0 = sm.ctx.ids[ex.a]; v1 = sm.ctx.ids[ex.a + 1]; v2 = sm.ctx.ids[ex.a + 2]
- op0 = sm.ctx.ids[ex.c]; op1 = sm.ctx.ids[ex.c + 1]
- if (op0 == BO_GE || op0 == BO_GT) && (op1 == BO_GE || op1 == BO_GT) { t = v0; v0 = v2; v2 = t; o = op0; op0 = swap_cmp(op1); op1 = swap_cmp(o) }
- if !((op0 == BO_LE || op0 == BO_LT) && (op1 == BO_LE || op1 == BO_LT)): return false
- c0 = const_u64(sm, v0); c2 = const_u64(sm, v2); if !c0.ok || !c2.ok: return false
- t0 = sm.einfo[v0].ty; t1 = sm.einfo[v1].ty; t2 = sm.einfo[v2].ty
- if sm.tys[t0].kind != K_INT || sm.tys[t1].kind != K_INT || sm.tys[t2].kind != K_INT: return false
- if sm.tys[t0].flag != sm.tys[t1].flag || sm.tys[t2].flag != sm.tys[t1].flag: return false
- lo = c0.v; span = c2.v
- if interval_bounds(&lo, &span, op0 == BO_LT, op1 == BO_LT, sm.tys[t1].flag) in 0,INTERVAL_DECLINED: return false
- if !fits_i32(span) || !fits_i32(0 - lo): return false
+ v1,lo,span=x64_cmov.chained_range(g.sm,ex)
+ if v1==NO||!fits_i32(span): return false
  xr = _lhs_reg(g, v1)
  if lo == 0: g.a.cmp_i(xr, span as int) else { g.a.lea(R10, xr, (0 - lo) as int); g.a.cmp_i(R10, span as int) }
  g.brs.push(g.a.jcc_rel32(if on_true: CC_BE else: CC_A)); true

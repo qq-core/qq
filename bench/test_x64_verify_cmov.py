@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a release gzip encoder that clamps indices with conditional moves."""
+"""Verify release x64 conditional moves for disjoint counters and gzip bounds."""
 import argparse
 import gzip
 import hashlib
@@ -67,6 +67,18 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="qq_x64_verify_cmov_") as tmp:
         work = Path(tmp)
+        counters, probe = work / "counters.qq", work / "counters"
+        counters.write_text("""main() uses io:
+ xs uint[5]=[0,2147483648,15,16,18]
+ a=0;b=0
+ for x in xs:
+  if 2147483649>x>2147483647: a++
+  elif 13<=x<20: b++
+ print_u(a);print_u(b)
+""", encoding="utf-8")
+        verify(counters, probe)
+        assert checked(*runner, probe) == b"1\n3\n"
+
         literal_src, literal_exe = work / "literal.qq", work / "literal"
         literal_src.write_text(LITERAL_PROGRAM, encoding="utf-8")
         verify(literal_src, literal_exe)

@@ -245,22 +245,28 @@ _parse_range_test(sm *Sema, eid uint) RangeTest:
   vt = sm.tys[sm.einfo[ve].ty]; if vt.kind != K_INT: return RangeTest{}
   c = const_u64(sm, ce).v; if !fits_i32(c): return RangeTest{}
   return RangeTest{ok=true lid=sm.einfo[ve].r1 sg=vt.flag lo=c hi=c}
- if ex.kind == EK_CHAINED && ex.d == 2:
-  v0 = sm.ctx.ids[ex.a]; v1 = sm.ctx.ids[ex.a + 1]; v2 = sm.ctx.ids[ex.a + 2]
-  op0 = sm.ctx.ids[ex.c]; op1 = sm.ctx.ids[ex.c + 1]
-  if (op0 == BO_GE || op0 == BO_GT) && (op1 == BO_GE || op1 == BO_GT) { t = v0; v0 = v2; v2 = t; o = op0; op0 = swap_cmp(op1); op1 = swap_cmp(o) }
-  if !((op0 == BO_LE || op0 == BO_LT) && (op1 == BO_LE || op1 == BO_LT)): return RangeTest{}
-  if !_is_pure_loc(sm, v1): return RangeTest{}
-  c0 = const_u64(sm, v0); c2 = const_u64(sm, v2); if !c0.ok || !c2.ok: return RangeTest{}
-  t0 = sm.tys[sm.einfo[v0].ty]; t1 = sm.tys[sm.einfo[v1].ty]; t2 = sm.tys[sm.einfo[v2].ty]
-  if t0.kind != K_INT || t1.kind != K_INT || t2.kind != K_INT || t0.flag != t1.flag || t2.flag != t1.flag: return RangeTest{}
-  sg = t1.flag; lo = c0.v; hi = c2.v
-  if op0 == BO_LT { if (if sg: lo == 0x7fffffffffffffff else: lo == 0xffffffffffffffff) { return RangeTest{} }; lo += 1 }
-  if op1 == BO_LT { if (if sg: hi == 0x8000000000000000 else: hi == 0) { return RangeTest{} }; hi -= 1 }
-  if (if sg: (lo as int) > (hi as int) else: lo > hi): return RangeTest{}
-  span = hi - lo; if span >= 0x7fffffff || !fits_i32(0 - lo): return RangeTest{}
-  return RangeTest{ok=true lid=sm.einfo[v1].r1 sg=sg lo=lo hi=hi}
- RangeTest{}
+ if ex.kind!=EK_CHAINED: return RangeTest{}
+ mid,lo,span=chained_range(sm,ex)
+ if mid==NO||span>=0x7fffffff||!_is_pure_loc(sm,mid): return RangeTest{}
+ e=sm.einfo[mid]
+ RangeTest{ok=true lid=e.r1 sg=sm.tys[e.ty].flag lo=lo hi=lo+span}
+
+// Branches evaluate the middle expression once. Counter updates additionally need a pure local and an encodable span plus one.
+pkg chained_range(sm *Sema,ex Expr) (uint,uint,uint):
+ if ex.d!=2: return (NO,0,0)
+ ids=&sm.ctx.ids;l=ids[ex.a];mid=ids[ex.a+1];r=ids[ex.a+2]
+ a=ids[ex.c];b=ids[ex.c+1]
+ if (a in BO_GE,BO_GT)&&(b in BO_GE,BO_GT):
+  tmp=l;l=r;r=tmp;op=a;a=swap_cmp(b);b=swap_cmp(op)
+ if !(a in BO_LE,BO_LT)||!(b in BO_LE,BO_LT): return (NO,0,0)
+ left=const_u64(sm,l);right=const_u64(sm,r)
+ if !left.ok||!right.ok: return (NO,0,0)
+ x=&sm.tys[sm.einfo[l].ty];y=&sm.tys[sm.einfo[mid].ty];z=&sm.tys[sm.einfo[r].ty]
+ if x.kind!=K_INT||y.kind!=K_INT||z.kind!=K_INT||x.flag!=y.flag||z.flag!=y.flag: return (NO,0,0)
+ lo=left.v;span=right.v
+ if interval_bounds(&lo,&span,a==BO_LT,b==BO_LT,y.flag) in 0,INTERVAL_DECLINED: return (NO,0,0)
+ if !fits_i32(0-lo): return (NO,0,0)
+ (mid,lo,span)
 
 _ranges_disjoint(a, b RangeTest) bool:
  if a.sg: (a.hi as int) < (b.lo as int) || (b.hi as int) < (a.lo as int)
@@ -294,7 +300,8 @@ _try_disjoint_counters(g *XGen, d IfData) bool uses alloc:
  if xr == 0 { ld_loc(g, RAX, r0.lid, g.loc_ty[r0.lid]); xr = RAX }
  for k..n:
   rk = rts[k]; vr = vregs[k]
-  if rk.lo == rk.hi:
+  // The displacement can fit even when the positive endpoint does not.
+  if rk.lo==rk.hi&&fits_i32(rk.lo):
    g.a.cmp_i(xr, rk.lo as int); g.a.lea(R10, vr, 1); g.a.cmovcc(CC_E, vr, R10)
   else:
    span = rk.hi - rk.lo
