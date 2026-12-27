@@ -6,11 +6,11 @@ import std/serde
 import std/sort
 import std/str
 
-const WINDOW = 4096
-const LINE_BYTES = 65536
-const LOW uint[_] = [0,10,25,50,100,250,500,1000]
+const WINDOW=4096
+const LINE_BYTES=65536
+const LOW uint[_]=[0,10,25,50,100,250,500,1000]
 
-struct Event: endpoint str.Buf, ms ?uint
+struct Event: endpoint str.Buf,ms ?uint
 struct Report:
  matched,filtered,invalid uint
  n,p50,p95,slowest uint
@@ -25,10 +25,10 @@ Event.decode(line str) ?uint uses alloc:
  ms
 
 /// Reuse the caller's storage as a ring, then sort just the occupied prefix at EOF.
-summarize(input *bufio.Reader, recent []uint, endpoint str="") Report!read uses io alloc req 1<=recent.len<=WINDOW:
+summarize(input *bufio.Reader,recent []uint,endpoint str="") Report!read uses io alloc req 1<=recent.len<=WINDOW:
  r=Report{}
  line=str.buf_new()
- e=Event{endpoint=str.buf_new() ms=none}
+ e=Event{}
  while true:
   line.clear()
   got=input.read_until_into('\n',&line,LINE_BYTES) !toolong {
@@ -37,8 +37,8 @@ summarize(input *bufio.Reader, recent []uint, endpoint str="") Report!read uses 
    continue
   } !read: fail read
   if !got: break
-  ms=e.decode(line) else { r.invalid++; continue }
-  if endpoint!="" && e.endpoint!=endpoint { r.filtered++; continue }
+  ms=e.decode(line) else {r.invalid++;continue}
+  if endpoint!=""&&e.endpoint!=endpoint {r.filtered++;continue}
   recent[r.matched%recent.len]=ms
   r.matched++
 
@@ -51,14 +51,14 @@ summarize(input *bufio.Reader, recent []uint, endpoint str="") Report!read uses 
  r.slowest=recent[r.n-1]
  bucket=0
  for ms in recent[..r.n]:
-  while bucket+1<LOW.len && ms>=LOW[bucket+1]: bucket++
+  while bucket+1<LOW.len&&ms>=LOW[bucket+1]: bucket++
   r.bins[bucket]++
  r
 
 Report.chart() str.Buf uses alloc:
  out=str.buf_new()
  out.push(f"matched={matched} filtered={filtered} invalid={invalid}")
- if n==0 { out.push("\nNo matching samples"); return out }
+ if n==0 {out.push("\nNo matching samples");return out}
  out.push(f"\nlast={n} p50={p50}ms p95={p95}ms max={slowest}ms")
  for i,count in bins:
   out.push(f"\n{LOW[i]:4d}")
