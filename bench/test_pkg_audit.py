@@ -261,17 +261,38 @@ read(p const *uint) uint:
  _=false&&_dead()
  _=true||_dead()
  trust { *p }
+const LIMIT=3
+_once() bool: trust { true }
+_hit() bool: trust { false }
+_unknown() bool: trust { false }
+_return() bool: trust { true }
+select(limit uint) bool:
+ for i..0 if _dead(): _=_dead()
+ for i in LIMIT..LIMIT: _=_dead()
+ for i in LIMIT..=LIMIT: _=_once()
+ _=match LIMIT { 0..3: _dead(), 3..=5: _hit(), _: _dead() }
+ match limit {
+  LIMIT: _=_unknown()
+  _: _=false
+ }
+ match !OFF {
+  true: return _return()
+  _: _=_dead()
+ }
+ _dead()
 """)
     (p.src / "main.qq").write_text("""import calc
 main() uint:
  x=7
  _=calc.live(true)
+ _=calc.select(x)
  calc.read(&x)
 """)
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
     p.run("sync")
     p.run("check")
-    _report(p, [_expect("calc", "trust", (3, "_probe"), (4, "_then"), (5, "_else"), (16, "read"))], "granted")
+    _report(p, [_expect("calc", "trust", (3, "_probe"), (4, "_then"), (5, "_else"), (16, "read"),
+                        (18, "_once"), (19, "_hit"), (20, "_unknown"), (21, "_return"))], "granted")
 
 
 def _trusted_method(p):

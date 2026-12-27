@@ -4,18 +4,18 @@ import tys.*
 import scfg_ir.*
 import scfg_lower_util.*
 
-_range_bound(sm *Sema,id uint) ?uint:
+pkg range_bound(sm *Sema,id uint) ?uint:
  if id>=sm.einfo.len||sm.einfo[id].ty!=T_U64: return none
  e=sm.ctx.exprs[id]
  if e.kind==EK_INT: return e.ival
  if e.kind==EK_IDENT&&sm.einfo[id].rk==RK_CONST: return sm.einfo[id].r1
  none
 
-_empty_range(sm *Sema,sid uint) bool:
+pkg empty_range(sm *Sema,sid uint) bool:
  st=sm.ctx.stmts[sid]
  if st.kind!=SK_FOR_RANGE: return false
- lo=_range_bound(sm,st.a) else return false
- hi=_range_bound(sm,st.b) else return false
+ lo=range_bound(sm,st.a) else return false
+ hi=range_bound(sm,st.b) else return false
  lo>hi||(lo==hi&&!st.flag)
 
 pkg enter_iteration(w *LowerWalk,sid,body,done uint,cond Lowered,seed,range_hi uint) uses alloc:
@@ -24,7 +24,7 @@ pkg enter_iteration(w *LowerWalk,sid,body,done uint,cond Lowered,seed,range_hi u
  else:
   cond.place=mk_temp(w)
   stmt_op(w,SC_CALL,if st.kind==SK_FOR_RANGE: 5 else: 4,sid,cond.place,seed,NO,range_hi,0,0,0)
-  enter=if _empty_range(w.sm,sid): done else: body
+  enter=if empty_range(w.sm,sid): done else: body
   lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
   exclusive=st.kind==SK_FOR_RANGE&&!st.flag&&st.f==0&&enter!=done&&lid!=NO
   if exclusive&&w.sm.ctx.exprs[st.b].kind in EK_INT,EK_IDENT,EK_FIELD:

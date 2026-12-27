@@ -89,16 +89,45 @@ _walk_if(w *_Walk,id,d uint) bool uses alloc mem io:
   if truth??false: return exits
  _walk_ss(w,df.eb_s,df.eb_n,d+1)&&exits
 
-_walk_match(w *_Walk,scrut,a_s,a_n,d uint) uses alloc mem io:
- ctx const *Ctx = w.sm.ctx; _walk_e(w, scrut, d + 1)
+// NO leaves all arms possible. A known scalar selects its first matching
+// arm, or falls through a nonexhaustive statement when no pattern matches.
+_selected_arm(sm *Sema,scrut,start,n uint,truth ?bool) uint:
+ value=0
+ if b=truth: value=if b: 1 else: 0
+ elif bound=scfg_lower_loop.range_bound(sm,scrut): value=bound
+ else: return NO
+ for i..n:
+  arm=sm.ctx.arms[start+i]
+  for j..arm.p_n:
+   pid=arm.p_s+j
+   p=sm.ctx.pats[pid]
+   if p.kind==PK_WILD: return i
+   if p.kind in PK_INT,PK_CHAR:
+    if value==(if p.neg: 0-p.ival else: p.ival): return i
+   elif p.kind==PK_RANGE:
+    lo,width,mode=p.range_bounds(false)
+    if mode==2||(mode==1&&value-lo<=width): return i
+   elif p.kind==PK_VAR&&sm.pinfo[pid].is_const&&!sm.pinfo[pid].is_str:
+    if sm.pinfo[pid].vid==value: return i
+   else: return NO
+ n
+
+_walk_match(w *_Walk,scrut,a_s,a_n,d uint) bool uses alloc mem io:
+ ctx const *Ctx=w.sm.ctx
+ truth=_walk_e(w,scrut,d+1)
+ selected=NO
+ if r=w.sites: selected=_selected_arm(r.fc.sm,scrut,a_s,a_n,truth)
  for i..a_n:
+  if selected!=NO&&i!=selected: continue
   ar=&ctx.arms[a_s+i]
   if r=w.sites:
    _unpacked(w,r.fc.sm,drop_plan.MATCH_UNP_TAG|(a_s+i))
    for j..ar.p_n:
     pi=w.sm.pinfo[ar.p_s+j]
     for k..pi.b_n: _local_drop(w,r,w.sm.pbinds[pi.b_s+k].var_id)
-  _walk_ss(w,ar.b_s,ar.b_n,d+1)
+  exits=_walk_ss(w,ar.b_s,ar.b_n,d+1)
+  if selected!=NO: return exits
+ false
 
 _walk_ss(w *_Walk,s,n,d uint) bool uses alloc mem io:
  if d>=audit.WALK_DEPTH {if n > 0: w.pending.push(audit.Pending{s,n});return false}
@@ -128,12 +157,18 @@ _walk_ss(w *_Walk,s,n,d uint) bool uses alloc mem io:
    if cond??true: _walk_ss(w,st.b,st.c,d+1)
   elif k in SK_FOR_RANGE,SK_FOR_ITER:
    _walk_e(w,st.a,d+1)
-   if k==SK_FOR_RANGE: _walk_e(w,st.b,d+1)
+   if k==SK_FOR_RANGE:
+    _walk_e(w,st.b,d+1)
+    if r=w.sites:
+     if scfg_lower_loop.empty_range(r.fc.sm,sid):
+      // Only the unfiltered exclusive loop checks invariants before entry.
+      if !st.flag&&st.filter==NO: for q..st.f: _walk_e(w,ctx.ids[st.e+q],d+1)
+      continue
    filter=if k==SK_FOR_RANGE: st.filter as uint else: st.b
    if filter!=NO&&!(_walk_e(w,filter,d+1)??true): continue
    for q..st.f: _walk_e(w, ctx.ids[st.e + q], d + 1)
    _walk_ss(w, st.c, st.d, d + 1)
-  elif k == SK_MATCH: _walk_match(w, st.a, st.b, st.c, d + 1)
+  elif k==SK_MATCH: if _walk_match(w,st.a,st.b,st.c,d+1): return true
   elif k in SK_DEFER,SK_TRUST:
    if _walk_ss(w,st.a,st.b,d+1)&&k==SK_TRUST: return true
    continue
