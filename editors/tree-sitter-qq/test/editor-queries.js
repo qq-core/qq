@@ -25,12 +25,16 @@ module.exports = function checkEditorQueries(parser, file) {
 
   output(parse(parser, [file]))
 
-  function captures(name) {
+  function captures(name, grouped = false) {
     const scm = path.join(parser.root, 'queries', name + '.scm')
     const rows = output(query(parser, scm, [file]))
     const pattern = /capture: (?:\d+ - )?([\w.]+), start: \((\d+), \d+\), end: \((\d+), \d+\)(?:, text: `([^`]+)`)?/g
-    const all = Array.from(rows.matchAll(pattern), ([, tag, start, end, text]) => ({ tag, start, end, text }))
-    return (capture, key = 'text') => all.filter(m => m.tag === capture).map(m => m[key])
+    const matches = rows.split(/^ +pattern: \d+/m).map(row =>
+      Array.from(row.matchAll(pattern), ([, tag, start, end, text]) => ({ tag, start, end, text })))
+    return (capture, key = 'text') => {
+      const groups = matches.map(group => group.filter(m => m.tag === capture).map(m => m[key])).filter(g => g.length)
+      return grouped ? groups : groups.flat()
+    }
   }
 
   const highlight = captures('highlights')
@@ -100,6 +104,26 @@ module.exports = function checkEditorQueries(parser, file) {
   assert.deepEqual(fields('keyword'), ['struct', 'readonly', 'pkg', 'return'])
   assert.deepEqual(fields('property'), ['Count'])
   assert.deepEqual(fields('function'), ['read'])
+
+  // One inner selection should span every statement, including those after a separator.
+  fs.writeFileSync(file, [
+    'demo(n uint) uint:',
+    ' f=|x uint|x+1',
+    ' g=|| {a=f(n);a+2}',
+    ' if n==0: f(1)',
+    ' elif n==1: g()',
+    ' else:',
+    '  match n:',
+    '   2:',
+    '    b=g()',
+    '    b+3',
+    '   _ => {c=f(4);c+5}',
+  ].join('\n'))
+  output(parse(parser, [file]))
+  const objects = captures('textobjects', true)
+  assert.deepEqual(objects('function.inner').slice(1), [['x+1'], ['a=f(n)', 'a+2']])
+  assert.deepEqual(objects('conditional.inner', 'start').flat(), ['3', '4', '5', '7', '10'])
+  assert.deepEqual(objects('block.inner').filter(group => group.length === 2), [['b=g()', 'b+3'], ['c=f(4)', 'c+5']])
 
   console.log('editor queries distinguish entry points, calls, names, operators and nested suites')
 }
