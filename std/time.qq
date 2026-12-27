@@ -121,6 +121,7 @@ DateTime.is_valid() bool:
  day>=1&&day<=days_in_month(year,month)&&hour<=23&&min<=59&&sec<=59&&nsec<1_000_000_000&&off_sec>=-86340&&off_sec<=86340&&(!off_unknown||off_sec==0)
 
 /// Days since 1970-01-01 (Howard Hinnant's O(1) civil algorithm).
+/// Requires a valid Gregorian date whose day count fits in an `int`.
 days_from_civil(year int,month,day uint) int:
  y=if month<=2: year-1 else: year
  // March starts the year. Count leap days with floor(y/4)-floor(y/100)+floor(y/400).
@@ -284,7 +285,7 @@ parse_rfc3339(s str) DateTime!badtime:
  if dy==0||dy>days_in_month(yr,mo)||hr>23||mn>59||sc>59: fail badtime
  DateTime{year=yr month=mo day=dy hour=hr min=mn sec=sc nsec=ns off_sec=off off_unknown=unknown}
 
-/// Formats `self` as RFC 3339, preserving the unknown-offset `-00:00` marker.
+/// Appends RFC 3339 for a `DateTime` that passes `is_valid()`, preserving `-00:00`.
 /// For offsets with seconds, adjust the displayed second and offset to preserve the instant and local minute.
 /// Years outside 0000..9999 clamp to that range, with the day clipped if needed to stay calendar-valid.
 DateTime.fmt_rfc3339(b *str.Buf) uses alloc:
