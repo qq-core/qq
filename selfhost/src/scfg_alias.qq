@@ -131,9 +131,51 @@ _push_expr_borrows(sm *Sema,fn_id uint,st const *ScfgState,grp,eid uint,is_mut b
     use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.EXACT)
     for key in more: vals.push(_Place{key,grp,eid,is_mut,false,false})
 
-_has_conflict(sm *Sema,fn_id uint,st const *ScfgState,proof ?bool,overlap_copy bool,guarded uint,
+// An element address survives unchanged pointer copies and pure identity calls.
+_saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses alloc:
+ ctx=sm.ctx
+ if st.saturated||key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||id>=sm.einfo.len: return NO
+ for depth..8:
+  if ctx.exprs[id].kind==EK_IDENT:
+   local=expr_place_key(sm,cfg.fn_id,id)
+   if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local)||!scfg_table.local_copy(cfg,local): return NO
+   ty=sm.einfo[id].ty;id=NO
+   for o in cfg.ops:
+    if o.kind==SC_SWAP&&(root_key(cfg,o.src)==local||root_key(cfg,o.place)==local): return NO
+    if root_key(cfg,o.dst)!=local: continue
+    typed=o.kind==SC_COPY&&o.subkind==0&&o.place==NO&&o.flags==0
+    if !typed&&(o.kind!=SC_ASSIGN||o.subkind!=AO_SET)||id!=NO||cfg.places[o.dst].projection_n!=0: return NO
+    id=o.origin_expr
+    if id>=sm.einfo.len||sm.einfo[id].ty!=ty: return NO
+   if id==NO: return NO
+   continue
+  e=ctx.exprs[id]
+  if e.kind==EK_CALL:
+   if e.ival!=1||e.a>=sm.einfo.len||sm.einfo[e.a].rk!=RK_FN: return NO
+   fid=resolved_callee_fid(sm,id)
+   if fid>=sm.fns.len: return NO
+   f=sm.fns[fid];id=ctx.cargs[e.d].val
+   if f.recv!=NO||f.par_n!=1||f.req_n!=0||f.ens_n!=0||f.body_n!=1: return NO
+   if f.fallible||f.has_trust||f.has_arena_trust||(f.decl_eff|f.inf_eff)!=0: return NO
+   p=sm.fparams[f.par_s];ret=ctx.stmts[ctx.ids[f.body_s]]
+   if p.use_fields||p.ty!=f.ret||id>=sm.einfo.len||sm.einfo[id].ty!=p.ty: return NO
+   if !(ret.kind in SK_EXPR,SK_RETURN)||ret.a>=sm.einfo.len: return NO
+   if sm.einfo[ret.a].rk!=RK_LOCAL||sm.einfo[ret.a].r1!=0: return NO
+   continue
+  break
+ e=ctx.exprs[id]
+ if e.kind!=EK_ADDROF||e.a>=sm.einfo.len||ctx.exprs[e.a].kind!=EK_INDEX: return NO
+ base=ctx.exprs[e.a].a
+ if base>=sm.einfo.len||ctx.exprs[base].kind!=EK_IDENT||sm.einfo[base].rk!=RK_LOCAL: return NO
+ if expr_place_key(sm,cfg.fn_id,base)!=key: return NO
+ ty=sm.einfo[base].ty
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_SLICE): return NO
+ if !scfg_table.inline_address(sm,id)||!scfg_table.stable_input(sm,cfg,key): return NO
+ id
+
+_has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_copy bool,guarded uint,
  writes uint,returns bool,read uint,vals const *Vec<_Place>) bool uses alloc:
- verified=NO
+ fn_id=cfg.fn_id;verified=NO
  for i..vals.len:
   a=vals[i]
   for j in (i+1)..vals.len:
@@ -165,12 +207,29 @@ _has_conflict(sm *Sema,fn_id uint,st const *ScfgState,proof ?bool,overlap_copy b
     if overlap_copy&&a.group==0&&b.group==1: continue
    if a.slot&&b.slot:
     x=scfg_table.indexed_slot(sm,a.expr);y=scfg_table.indexed_slot(sm,b.expr)
+    if a.key==b.key:
+     if !x.valid:
+      saved=_saved_slot(sm,cfg,st,a.expr,a.key)
+      x=scfg_table.indexed_slot(sm,saved)
+     if !y.valid:
+      saved=_saved_slot(sm,cfg,st,b.expr,b.key)
+      y=scfg_table.indexed_slot(sm,saved)
     if x.valid&&y.valid&&x.index!=y.index:
      key=expr_place_key(sm,fn_id,x.base)
      if (key & (1<<52))==0&&key==expr_place_key(sm,fn_id,y.base): continue
    if dynamic=proof {if _disjoint_slices(sm,fn_id,st,a.expr,b.expr,dynamic): continue}
    return true
  false
+
+// A scalar view cannot supply a whole writable record.
+_scalar_backing(sm *Sema,cfg const *Scfg,key uint) bool:
+ if key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||cfg.fn_id>=sm.fns.len: return false
+ i=key & 0x00ffffff;f const *FnInfo=&sm.fns[cfg.fn_id]
+ if i==0||i>f.par_n: return false
+ ty=sm.fparams[f.par_s+i-1].ty
+ if ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ (t.kind in K_STR,K_BYTES)||((t.kind in K_PTR,K_SLICE)&&is_scalar_ty(sm,t.a))
 
 check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  op ScfgOp,cs ScfgFnSum) bool uses alloc:
@@ -254,16 +313,21 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
     if hit&&dep_physical(d):
      dm=if d.kind==0&&dep_m!=0&&sm.tys[at].kind==K_PTR&&sm.tys[sm.tys[at].a].kind==K_STRUCT: 0 as byte else: dep_m
      if (strings&&d.place==apk)||(dm!=0&&!effect.close_p&&retained_param(sm,cfg,ak,apk,ae,d)): dm=0
-     slot=scfg_table.direct_slot_dep(sm,ae,d)||(scalar_slot_write&&d.kind==1)
+     saved=kind==K_PTR&&(arg.kind in EK_IDENT,EK_CALL)&&(d.place==ak||d.place==apk)
+     slot=scfg_table.direct_slot_dep(sm,ae,d)||d.kind==1&&(scalar_slot_write||saved)
      // The borrow temporary describes the same slot. Its backing edges do not.
      same=d.place==ak&&key_root_kind(ak)==SC_ROOT_TEMP&&d.target==apk
      addr=arg.kind==EK_ADDROF&&d.kind==1&&(d.flags & 1)!=0
      slot_dep=same&&(addr||(skip_str&&d.kind==0&&(d.flags & 1)==0))
-     vals.push(_Place{d.target,g,ae,dm!=0,slot,slot_dep||indexed})
+     // Keep possible destinations when a returned pointer loses its address flag.
+     selected=am&&scalar_slot_write&&kind==K_PTR&&d.place==ak&&key_root_kind(ak)==SC_ROOT_TEMP
+     write=dm!=0||selected
+     vals.push(_Place{d.target,g,ae,write,slot,slot_dep||indexed})
      use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.FIELDS)
      table=dm!=0&&!effect.close_p&&scfg_reach.string_address(sm,cfg,st,ae,d)
      for key in more:
-      write_key=dm!=0&&!(strings&&d.target==apk)
+      indirect=selected&&(d.flags & 1)==0&&!(sm.tys[sm.tys[at].a].kind==K_STRUCT&&_scalar_backing(sm,cfg,key))
+      write_key=indirect||(dm!=0&&!(strings&&d.target==apk))
       if table:
        for s in st.deps {if s.place==d.target&&s.target==key&&dep_physical(s) {write_key=false;break}}
       vals.push(_Place{key,g,ae,write_key,false,false})
@@ -280,7 +344,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  if contract&&!returns&&!cs.glob_all&&(cs.scalar_mut|cs.close_p|cs.reset_p|cs.invoke_p|cs.close_borrow)==0:
   if ex.ival==2&&total==2&&cs.mut_p==2: writes=cs.mut_p0_fmask
   if op.place==NO&&!impl_self&&cei.rk==RK_FN&&(cs.mut_p|cs.glob_mut|cs.must_close)==0: read=eid
- if !_has_conflict(sm,cfg.fn_id,st,dynamic,overlap_copy,guarded,writes,returns,read,&vals): return false
+ if !_has_conflict(sm,cfg,st,dynamic,overlap_copy,guarded,writes,returns,read,&vals): return false
  if contract&&!st.saturated&&total==2&&vals.len>1:
   l=vals[0];r=vals[vals.len-1];exact=l.group==0&&r.group==1;dst=if l.write: 0 else: 1
   for v in vals {x=if v.group==0: l else: r;if v.key!=x.key||v.expr!=x.expr||v.write&&v.group!=dst: exact=false}
@@ -307,7 +371,7 @@ check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Scf
   eff_t=if ft!=NO&&ft<sm.tys.len: ft else: et
   is_m=eff_t<sm.tys.len&&(((sm.tys[eff_t].kind in K_PTR,K_SLICE)&&!sm.tys[eff_t].flag)||sm.tys[eff_t].kind==K_BYTES)
   _push_expr_borrows(sm,cfg.fn_id,st,i,e,is_m,&vals,0)
- _has_conflict(sm,cfg.fn_id,st,none,false,NO,0,false,NO,&vals)
+ _has_conflict(sm,cfg,st,none,false,NO,0,false,NO,&vals)
 
 check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  dst_pid,rhs_eid uint) bool uses alloc:

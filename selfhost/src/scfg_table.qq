@@ -117,7 +117,10 @@ _storage(sm *Sema,ty uint,budget *uint) uint:
  EXTERNAL
 
 pkg direct_slot_dep(sm *Sema,eid uint,d ScfgDep) bool:
- if d.kind!=1||eid==NO||eid>=sm.ctx.exprs.len: return false
+ d.kind==1&&inline_address(sm,eid)
+
+pkg inline_address(sm *Sema,eid uint) bool:
+ if eid>=sm.ctx.exprs.len: return false
  ex=sm.ctx.exprs[eid]
  budget=64
  ex.kind==EK_ADDROF&&ex.a<sm.einfo.len&&(_storage(sm,sm.einfo[ex.a].ty,&budget) & ~BYTE_DATA)==0
@@ -361,7 +364,10 @@ pkg indexed_strings(sm *Sema,cfg const *Scfg,st const *ScfgState,id,temp,field u
   if d.target==root: seen|=1
   elif d.target==field: seen|=2
   else: return false
- if seen!=3||base.a>=sm.ctx.exprs.len||sm.ctx.exprs[base.a].kind!=EK_IDENT||cfg.fn_id>=sm.fns.len: return false
+ seen==3&&base.a<sm.ctx.exprs.len&&sm.ctx.exprs[base.a].kind==EK_IDENT&&stable_input(sm,cfg,root)
+
+pkg stable_input(sm *Sema,cfg const *Scfg,root uint) bool:
+ if cfg.fn_id>=sm.fns.len: return false
  slot=root & 0x00ffffff
  if slot==0||slot>sm.fns[cfg.fn_id].par_n: return false
  // A sibling address also marks the root. Reject a borrow of the entire slot.

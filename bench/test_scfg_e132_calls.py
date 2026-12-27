@@ -143,6 +143,69 @@ f(s str):
 
 
 def reservations():
+    record = """struct Row: n uint
+struct Pair: a,b Row
+store(dst *Row,src const *Row): dst.n=src.n
+"""
+    for name, setup, args, conflict in (
+        ("saved", "f(p Row):\n q=&p", "q,&p", True),
+        ("copied", "f(p *Row):\n q=p", "q,p", True),
+        ("field", "f(p Pair):\n q=&p", "&q.a,&p.a", True),
+        ("sibling", "f(p Pair):\n q=&p", "&q.a,&p.b", False),
+    ):
+        yield "scalar_slot_" + name, f"{record}{setup}\n store({args})\n", conflict
+
+    yield "returned_slot", record + """get(p *Pair) *Row: &p.a
+f(p Pair):
+ store(get(&p),&p.a)
+""", True
+    yield "returned_member", record + """struct Hold: ptr *Row
+get(h *Hold) *Row: h.ptr
+f(p Pair):
+ h=Hold{&p.a}
+ q=get(&h)
+ store(q,&p.a)
+""", True
+    shared = """struct Row: n uint,backing const *uint
+store(dst *Row,src const *Row): dst.n=src.n
+identity(x *Row) *Row: x
+f(x const *uint):
+ a=Row{1,x}
+ b=Row{2,x}
+"""
+    for name, args, conflict in (
+        ("direct", "&a,&b", False),
+        ("returned", "identity(&a),&b", False),
+        ("same", "identity(&a),&a", True),
+    ):
+        yield "shared_backing_" + name, shared + f" store({args})\n", conflict
+    indexed = record + """id(x *Row) *Row: x
+choose(x,y *Row) *Row: y
+"""
+    for kind, ty in (("slice", "[]Row"), ("array", "Row[2]")):
+        for name, init, ptr, conflict in (
+            ("saved", "q=&s[0]", "q", False),
+            ("same", "q=&s[1]", "q", True),
+            ("copied", "q=&s[0]\n r=id(q)", "r", False),
+            ("copied_same", "q=&s[1]\n r=q", "r", True),
+            ("rebind", "q=&s[0]\n q=&s[1]", "q", True),
+            ("returned", "i=0", "id(&s[0])", False),
+            ("returned_same", "i=0", "id(&s[1])", True),
+            ("other", "i=0", "choose(&s[0],&s[1])", True),
+        ):
+            src = indexed + f"f(s {ty}):\n {init}\n store({ptr},&s[1])\n"
+            yield f"scalar_{kind}_{name}", src, conflict
+    for name, init, expected in (
+        ("two", "q=&s[0]\n r=&s[1]", False),
+        ("alias", "q=&s[0]\n r=q", True),
+        ("rebase", "q=&s[1]\n s=s[1..]\n r=&s[0]", (2, ("E130", 8))),
+        ("branch", "q=&s[0]\n r=&s[1]\n if b: r=q", True),
+    ):
+        yield "saved_" + name, indexed + f"f(s []Row,b bool):\n {init}\n store(q,r)\n", expected
+    yield "effect_bound", record + """_id(x *Row) *Row uses mem: x
+f(s []Row) uses mem:
+ store(_id(&s[0]),&s[1])
+""", True
     decl = """bump(p *uint) uint { *p+=1; *p }
 take(p *uint,n uint): *p+=n
 """

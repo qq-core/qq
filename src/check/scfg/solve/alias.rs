@@ -53,9 +53,15 @@ fn indexed_slot(c: &Checked, cfg: &Scfg, eid: ExprId) -> Option<(u64, u64)> {
     None
 }
 
-fn distinct_slots(c: &Checked, cfg: &Scfg, left: Option<ExprId>, right: Option<ExprId>) -> bool {
-    let Some((a, b)) = left.zip(right) else { return false };
-    indexed_slot(c, cfg, a).zip(indexed_slot(c, cfg, b)).is_some_and(|((a, i), (b, j))| a == b && i != j)
+fn distinct_slots(c: &Checked, cfg: &Scfg, st: &State, a: &AliasPlace, b: &AliasPlace) -> bool {
+    let slot = |p: &AliasPlace| {
+        let id = p.expr?;
+        indexed_slot(c, cfg, id).or_else(|| {
+            if a.key != b.key { return None; }
+            indexed_slot(c, cfg, table::saved_slot(c, cfg, st, id, p.key)?)
+        })
+    };
+    slot(a).zip(slot(b)).is_some_and(|((a, i), (b, j))| a == b && i != j)
 }
 
 fn ref_ty(c: &Checked, ty: crate::types::TyId) -> bool {
@@ -90,7 +96,7 @@ fn conflicts(
             && table::may_overlap(c, st, a, b, &checks)
             // A guard on s[i] and s[j] says nothing about other dependency keys.
             && !(guarded == Some(a.key) && a.key == b.key && a.expr.is_some() && b.expr.is_some())
-            && !(a.slot_address && b.slot_address && distinct_slots(c, cfg, a.expr, b.expr))
+            && !(a.slot_address && b.slot_address && distinct_slots(c, cfg, st, a, b))
             && !dynamic.is_some_and(|allow| split::disjoint_exprs(c, cfg, st, a.expr, b.expr, allow))
             && !checks.read.is_some_and(|call| table::read_pair(c, cfg, facts, call, a, b, &mut verified))
     }))
@@ -253,6 +259,20 @@ pub(super) fn lhs_alias(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, dst:
     lhs.iter().any(hit) && (hit(&key) || !write::inline_slot(c, cfg, st, p, root, key))
 }
 
+// A scalar view cannot supply a whole writable record. It can still be
+// read through the record, so the shared dependency stays in the list.
+fn scalar_backing(c: &Checked, cfg: &Scfg, key: u64) -> bool {
+    if root_kind(key) != SC_ROOT_PARAM || key != root_only(key) { return false; }
+    let i = (key & 0x00ff_ffff) as usize;
+    let Some(f) = cfg.function(c) else { return false };
+    if i == 0 || i > f.params.len() { return false; }
+    match c.types.get(f.params[i - 1].1) {
+        Ty::Str | Ty::Bytes => true,
+        Ty::Slice { inner, .. } | Ty::Ptr { inner, .. } => is_scalar_ty(c, *inner),
+        _ => false,
+    }
+}
+
 pub(super) fn check_alias(
     c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum: &Summary, op: ScfgOp, cs: super::super::summary::FnSummary,
 ) -> bool {
@@ -353,17 +373,27 @@ pub(super) fn check_alias(
                 && (reach::matches(d.place, temp) || reach::matches(d.place, direct))) {
                 let dep_mut = dep_mut && (slot.close_p || !retained_param(c, cfg, temp, direct, arg.expr.0, *d))
                     && !(strings && d.place == direct) && !(d.kind == 0 && record);
-                let slot_address = write::direct_slot_dep(c, arg.expr, d) || (scalar_slot_write && d.kind == 1);
+                let pointer = matches!(c.types.get(ty), Ty::Ptr { .. });
+                let saved = pointer && matches!(expr, Expr::Ident(_) | Expr::Call { .. })
+                    && (d.place == temp || d.place == direct);
+                let slot_address = write::direct_slot_dep(c, arg.expr, d)
+                    || d.kind == 1 && (scalar_slot_write || saved);
                 // The borrow temporary describes the same slot. Its backing edges do not.
                 let same_slot = d.place == temp && root_kind(temp) == SC_ROOT_TEMP && d.target == direct
                     && ((address && d.kind == 1 && d.address) || (non_owning_str_field && d.kind == 0 && !d.address));
-                vals.push(AliasPlace { key: d.target, group, mutable: dep_mut, expr: Some(arg.expr),
+                // Only the evaluated pointer selects the scalar destination. A returned
+                // pointer can lose its address flag, so keep its possible targets too.
+                let selected = mutable && scalar_slot_write && pointer
+                    && d.place == temp && root_kind(temp) == SC_ROOT_TEMP;
+                let write = dep_mut || selected;
+                vals.push(AliasPlace { key: d.target, group, mutable: write, expr: Some(arg.expr),
                     slot_address, direct: same_slot || indexed });
                 let table = dep_mut && !slot.close_p && reach::string_address(c, cfg, st, arg.expr, *d);
                 for key in reach::targets(&st.deps, d.target, reach::Edges::Fields) {
                     let retained = table
                         && st.deps.iter().any(|s| s.place == d.target && s.target == key && s.physical());
-                    let mutable = dep_mut && !retained && !(strings && d.target == direct);
+                    let indirect = selected && !d.address && !(record && scalar_backing(c, cfg, key));
+                    let mutable = indirect || dep_mut && !retained && !(strings && d.target == direct);
                     vals.push(AliasPlace { key, group, mutable, expr: Some(arg.expr),
                         slot_address: false, direct: false });
                 }
