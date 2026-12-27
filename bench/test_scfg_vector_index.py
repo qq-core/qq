@@ -317,14 +317,19 @@ run(v *State,e *Env) uses alloc:
  recycle(v)
  touch(v,e)
 """, "pass"
-    yield "pop_preserves_payload_view", """import std/str
+    for method, acquire in (
+        ("pop", "use item=items.pop() ?? Item{}"),
+        ("take", "use moved=items.take()\n item=moved.ref(0)"),
+        ("into_iter", "use moved=items.into_iter()\n use item=moved.next() ?? Item{}"),
+    ):
+        yield method + "_preserves_payload_view", f"""import std/str
 import std/vec
 struct Item: text str, words Vec<uint>
 read() uses alloc:
  use owner=str.buf_from("retained text")
  use items=vec.new<Item>()
- items.push(Item{text=owner.as_str() words=vec.new<uint>()})
- use item=items.pop() ?? Item{}
+ items.push(Item{{text=owner.as_str() words=vec.new<uint>()}})
+ {acquire}
  owner.clear()
  _=item.text.len
 """, "write"
@@ -334,6 +339,35 @@ read(v *Vec<Item>) uses alloc:
  p=v.ref(0)
  use item=v.pop() ?? Item{}
  _=p.words.len
+""", "write"
+    # The previous owner and the moved value have independent storage after a transfer.
+    for name, source, result, move, mutation in (
+        ("take", "Vec<uint>", "moved.as_slice()", "v.take()", "moved.push(2)"),
+        ("next", "vec.VecIntoIter<str.Buf>", "moved.as_str()", "v.next() ?? str.buf_new()", "moved.clear()"),
+    ):
+        old = "v.push(2)" if name == "take" else "_=v.next()"
+        for target, action, kind in (("source", old, "pass"), ("result", mutation, "write")):
+            yield f"{name}_{target}", f"""import std/vec
+import std/str
+f(v *{source}) uses alloc:
+ use moved={move}
+ saved={result}
+ {action}
+ _=saved.len
+""", kind
+    yield "into_iter_detached", """import std/vec
+f(v *Vec<Vec<uint>>) uses alloc:
+ use it=v.into_iter()
+ v.push(vec.new<uint>())
+ use item=it.next() ?? vec.new<uint>()
+ _=item.len
+""", "pass"
+    for method in ("take", "into_iter"):
+        yield method + "_slot", f"""import std/vec
+f(v *Vec<uint>) uses alloc:
+ saved=v.as_slice()
+ use moved=v.{method}()
+ _=saved.len
 """, "write"
     yield "generic_close", """struct Entry: n uint
 struct Bag: ptr *Entry, len uint

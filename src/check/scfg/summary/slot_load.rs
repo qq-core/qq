@@ -2,7 +2,9 @@
 use super::{FnSummary, Summary, call_summary_in};
 use crate::ast::{AssignOp, BinOp, CallArg, Expr, ExprId, Stmt};
 use crate::check::Builtin;
-use crate::check::{Checked, ExprRes, FnSig, safety_cache::std_clone_payload, safety_util::{is_send_ty, std_short_name}};
+use crate::check::safety_cache::{std_clone_payload, std_vec_payload};
+use crate::check::safety_util::{is_send_ty, std_short_name};
+use crate::check::{Checked, ExprRes, FnSig};
 use crate::types::{StructId, Ty, TyId};
 
 pub(crate) fn call_summary(c: &Checked, sum: &Summary, eid: u32) -> FnSummary {
@@ -24,21 +26,6 @@ fn uninit_payload(c: &Checked, sig: &FnSig, ty: TyId) -> Option<StructId> {
         && record.generic_origin.as_ref().is_some_and(|(_, _, args)| args.as_slice() == [ty])).then_some(sid)
 }
 
-fn vec_transfer_payload(c: &Checked, sig: &FnSig) -> Option<TyId> {
-    let record = &c.types.structs[sig.recv?.0 as usize];
-    let (module, name, args) = record.generic_origin.as_ref()?;
-    let [elem] = args.as_slice() else { return None };
-    if *module != sig.module || record.module != sig.module || name != "Vec"
-        || std_short_name(&c.program.modules, *module) != Some("vec") {
-        return None;
-    }
-    match sig.name.as_str() {
-        "pop" if sig.params.is_empty() && matches!(c.types.get(sig.ret), Ty::Opt(t) if t == elem) => Some(*elem),
-        "swap_remove" if matches!(sig.params.as_slice(), [(_, ty, _)] if *ty == c.types.u64_) && sig.ret == *elem => Some(*elem),
-        _ => None,
-    }
-}
-
 // A moved Send payload or an additional SDK reference owns its result.
 // Keep the receiver effects and every other source in the summary.
 pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary) -> FnSummary {
@@ -48,7 +35,7 @@ pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary)
     }
     let payload = match sig.name.as_str() {
         "take_live" if uninit_payload(c, sig, sig.ret).is_some() => Some(sig.ret),
-        "pop" | "swap_remove" => vec_transfer_payload(c, sig),
+        "pop" | "swap_remove" | "take" | "into_iter" | "next" => std_vec_payload(&c.types, &c.program.modules, sig),
         "clone" => std_clone_payload(&c.types, &c.program.modules, sig),
         _ => None,
     };
@@ -131,7 +118,9 @@ fn extracted(c: &Checked, sig: &FnSig, load: ExprId) -> bool {
             && matches!(args.as_slice(), [dst, _] if addr(dst.value)) && addr(slot)
             && is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new());
     }
-    if block.len() != 4 || vec_transfer_payload(c, sig) != Some(ty) || local(slot).is_none() { return false; }
+    if block.len() != 4 || local(slot).is_none() || std_vec_payload(&c.types, &c.program.modules, sig) != Some(ty) {
+        return false;
+    }
     let [.., dec, _] = body.as_slice() else { return false };
     let Stmt::IncDec { target: len, inc: false } = *stmt(*dec) else { return false };
     let Stmt::Assign { target: p, op: AssignOp::Set, value: init } = *stmt(block[0]) else { return false };

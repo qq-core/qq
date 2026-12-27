@@ -117,6 +117,30 @@ pub(super) fn std_clone_payload(types: &TypeArena, modules: ModMeta<'_>, sig: &F
         && *payload != NO_TY && *payload != types.error && types.get(sig.ret) == &Ty::Struct(sid)).then_some(*payload)
 }
 
+pub(super) fn std_vec_payload(types: &TypeArena, modules: ModMeta<'_>, sig: &FnSig) -> Option<TyId> {
+    let sid = sig.recv?;
+    let record = &types.structs[sid.0 as usize];
+    let (module, name, args) = record.generic_origin.as_ref()?;
+    let [elem] = args.as_slice() else { return None };
+    if *module != sig.module || record.module != sig.module || std_short_name(modules, *module) != Some("vec")
+        || *elem == NO_TY || *elem == types.error || sig.ret == NO_TY || sig.ret == types.error {
+        return None;
+    }
+    let exact = match (name.as_str(), sig.name.as_str(), sig.params.as_slice()) {
+        ("Vec", "pop", []) | ("VecIntoIter", "next", []) => types.get(sig.ret) == &Ty::Opt(*elem),
+        ("Vec", "swap_remove", [(_, ty, _)]) => *ty == types.u64_ && sig.ret == *elem,
+        ("Vec", "take", []) => types.get(sig.ret) == &Ty::Struct(sid),
+        ("Vec", "into_iter", []) => {
+            let Ty::Struct(it) = *types.get(sig.ret) else { return None };
+            let result = &types.structs[it.0 as usize];
+            result.module == *module && result.generic_origin.as_ref()
+                .is_some_and(|(m, n, a)| m == module && n == "VecIntoIter" && a == args)
+        }
+        _ => false,
+    };
+    exact.then_some(*elem)
+}
+
 impl Checker<'_> {
     // Standard ownership-transferring calls return a fresh owned value. When
     // `require_send` is true, Send excludes borrowed payloads so the result
@@ -144,6 +168,7 @@ impl Checker<'_> {
         let Some((module, name, args)) = &self.types.structs[sid.0 as usize].generic_origin else { return false };
         if *module != s.module { return false; }
         let sm = std_short_name(m, *module);
+        if sm == Some("vec") { return std_vec_payload(&self.types, m, s).is_some_and(send_ok); }
         if sm == Some("map") && name == "Map" && s.name == "into_iter" && s.params.is_empty() {
             if let [k, v] = args.as_slice() && let Ty::Struct(rsid) = *self.types.get(s.ret)
                 && let Some((rm, rn, rargs)) = &self.types.structs[rsid.0 as usize].generic_origin
@@ -173,13 +198,6 @@ impl Checker<'_> {
             "replace" => matches!((sm, name.as_str()), (Some("cell"), "Cell") | (Some("box"), "Box")) && s.params.len() == 1 && s.ret == *elem,
             "take" | "take_live" if name == "Uninit" => sm == Some("mem") && s.params.is_empty() && s.ret == *elem,
             "take" if name == "Box" => sm == Some("box") && s.params.is_empty() && s.ret == *elem,
-            "take" => name == "Vec" && sm == Some("vec") && s.params.is_empty() && self.types.get(s.ret) == &Ty::Struct(sid),
-            "next" => name == "VecIntoIter" && sm == Some("vec") && s.params.is_empty() && self.types.get(s.ret) == &Ty::Opt(*elem),
-            "into_iter" => name == "Vec" && sm == Some("vec") && s.params.is_empty()
-                && matches!(self.types.get(s.ret), Ty::Struct(rsid) if self.types.structs[rsid.0 as usize].generic_origin.as_ref().is_some_and(|(rm, rn, ra)|
-                    *rm == *module && rn == "VecIntoIter" && ra.as_slice() == [*elem])),
-            "pop" => name == "Vec" && sm == Some("vec") && s.params.is_empty() && self.types.get(s.ret) == &Ty::Opt(*elem),
-            "swap_remove" => name == "Vec" && sm == Some("vec") && s.params.len() == 1 && s.ret == *elem,
             _ => false,
         };
         ok && send_ok(*elem)
