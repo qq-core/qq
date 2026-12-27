@@ -79,8 +79,7 @@ test "YAML flow sequences accept bounded implicit plain-key pairs":
  d=yaml.parse("[\"\": value]")?
  pair=d.at(d.root(),0) ??999
  assert(d.len(pair)==1&&(d.as_str(d.get(pair,"") ??999) ??"")=="value")
- // The string-key map model cannot preserve null YAML keys.
- for unsupported in ["[: value]","[ : value]","[? : value]","[?]","{?}"]:
+ for unsupported in ["[?]","{?}"]:
   rejected=false;_=yaml.parse(unsupported) !bad_yaml {rejected=true}
   assert(rejected)
  d=yaml.parse("[:x, :: x]")?
@@ -98,6 +97,30 @@ test "YAML flow sequences accept bounded implicit plain-key pairs":
  for _..128: many.push("&a ")
  many.push("value]");rejected=false;_=yaml.parse(many.as_str()) !bad_yaml {rejected=true}
  assert(rejected)
+
+test "YAML empty flow keys normalize to the empty string":
+ d=yaml.parse("[ : first, : second, ? : third, : ]")?
+ assert(d.len(d.root())==4)
+ for i,value in ["first","second","third"]:
+  pair=d.at(d.root(),i) else trap()
+  n=d.get(pair,"") else trap()
+  assert(d.len(pair)==1&&(d.as_str(n) ??"")==value)
+ pair=d.at(d.root(),3) else trap()
+ n=d.get(pair,"") else trap()
+ assert(d.kind(n)==yaml.Kind.null)
+ d=yaml.parse("{keep: value, : empty}")?
+ out=d.to_yaml()?
+ again=yaml.parse(out.as_str())?
+ n=again.get(again.root(),"") else trap()
+ assert(again.len(again.root())==2&&(again.as_str(n) ??"")=="empty")
+
+test "YAML empty flow keys use the same duplicate and entry checks":
+ for invalid in ["{: a, \"\": b}","{a: : b}","[ : : b]","[&x : a]","{&x : a}"]:
+  rejected=false;_=yaml.parse(invalid) !bad_yaml {rejected=true}
+  assert(rejected)
+ for input in ["{: value}","[: value]","[? : value]"]:
+  rejected=false;_=yaml.parse(input,64,0) !bad_yaml {rejected=true}
+  assert(rejected)
 
 test "YAML flow indicators remain plain when followed by safe characters":
  d=yaml.parse("[?a: b, ?a, a: ?b]")?

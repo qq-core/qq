@@ -242,8 +242,11 @@ _P._flow_pair(d *Doc,depth uint,aidx ?uint,kst,ko,kl uint) uint!bad_yaml uses al
 _P._flow_entry(d *Doc,depth uint,explicit bool) (uint,uint,uint)!bad_yaml uses alloc:
  kst=pos;if explicit {pos++};_flow_ws()?;ka=if pos<src.len&&src[pos]=='&': _start_anchor(d,none)? else: none
  _flow_ws()?;if ka!=none&&yi.flow_question_indicator(src,pos): fail bad_yaml
- if pos>=src.len||(src[pos] in ',',']','}')||(src[pos]==':'&&_flow_colon_sep(pos)): fail bad_yaml
- ko,kl=_flow_key(d,depth)?;_flow_ws()?
+ if pos>=src.len||src[pos] in ',',']','}': fail bad_yaml
+ empty=src[pos]==':'&&_flow_colon_sep(pos)
+ if empty&&ka!=none: fail bad_yaml
+ ko,kl=if empty: (0,0) else: _flow_key(d,depth)?
+ _flow_ws()?
  if idx=ka {key=d._new_node(Kind.str_,ko,kl)?;_end_anchor(ka,key)}
  v=if pos<src.len&&src[pos]==':':
   if !explicit&&yi.flow_key_multiline(src,kst,pos): fail bad_yaml
@@ -287,7 +290,10 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
   kst=if key_start==0: pos else: key_start;o,l=if c=='"': _dq(d,flow_margin)? else: _sq(d,flow_margin)?
   if implicit_pair {if colon=yi.flow_quote_colon(src,pos) {pos=colon;return _flow_pair(d,depth,aidx,kst,o,l)?}}
   id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id
- if yi.flow_reserved_start(src,pos)||(c==':'&&_flow_colon_sep(pos)): fail bad_yaml
+ if yi.flow_reserved_start(src,pos): fail bad_yaml
+ if c==':'&&_flow_colon_sep(pos):
+  if !implicit_pair||aidx!=none: fail bad_yaml
+  return _flow_pair(d,depth,none,pos,0,0)?
  st=pos;saved=d._pool.len;multi=false
  while pos < src.len:
   b=src[pos]
@@ -413,6 +419,7 @@ _P._document(d *Doc) uint!bad_yaml uses alloc:
   return _inline(d,0,0,anchor)?
  d._new_node(Kind.null)?
 /// Parses one YAML 1.2 Core Schema document. A `%YAML 1.2` directive requires a `---` document start.
+/// Unanchored omitted map keys before a colon are represented by empty strings.
 /// Rejects tabs in indentation, bad dedent, duplicate keys, cyclic/bomb aliases, and depth > `max_depth`.
 parse(src str,max_depth uint=64,max_map_entries uint=_MAX_NODES) Doc!bad_yaml uses alloc:
  if src.len>_MAX_INPUT_BYTES: fail bad_yaml
