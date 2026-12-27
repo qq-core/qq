@@ -13,10 +13,18 @@ compile;backend;optimize;fold 80
 compile;backend;emit;code 125
 compile;backend;emit;link 55"
 
+const NOTE="Synthetic compiler profile. Edit a count or paste your own stacks. Everything runs in this tab."
+
 const CSS=r"
-:root{color-scheme:light;--page:#f3f7f4;--panel:#fff;--ink:#112f28;--sub:#4b675d;--edge:#d8e4dc;--accent:#12654d;--gap:26px}
+:root{
+ color-scheme:light;--page:#f3f7f4;--panel:#fff;--ink:#112f28;
+ --sub:#4b675d;--edge:#d8e4dc;--accent:#12654d;--gap:26px
+}
 @media(prefers-color-scheme:dark){
- :root{color-scheme:dark;--page:#0e1917;--panel:#15231f;--ink:#e9f7ee;--sub:#a9c2b7;--edge:#30443b;--accent:#8ae9c3}
+ :root{
+  color-scheme:dark;--page:#0e1917;--panel:#15231f;--ink:#e9f7ee;
+  --sub:#a9c2b7;--edge:#30443b;--accent:#8ae9c3
+ }
 }
 body{background:var(--page);color:var(--ink)}
 main{max-width:990px;margin:auto;padding:40px 24px}
@@ -26,21 +34,38 @@ h1{font-size:clamp(32px,5vw,48px);line-height:1.1;letter-spacing:-.05em;margin:1
 p,small{color:var(--sub);margin:0}
 section,textarea{border:1px solid var(--edge);border-radius:16px;background:var(--panel)}
 section{padding:var(--gap);margin:24px 0}
-#graph{position:relative;padding-top:var(--height);background:linear-gradient(90deg,var(--edge) 1px,transparent 1px) 0 0/25% var(--height) repeat-x}
-#graph>span{position:absolute;top:calc(var(--height) - var(--row));box-sizing:border-box;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;border:1px solid var(--panel);border-radius:6px;color:#092f24;font:600 13px/36px ui-monospace,monospace;cursor:crosshair}
+#graph{
+ position:relative;padding-top:var(--height);
+ background:linear-gradient(90deg,var(--edge) 1px,transparent 1px) 0 0/25% var(--height) repeat-x
+}
+#graph>span{
+ position:absolute;top:calc(var(--height) - var(--row));
+ left:min(var(--left),calc(100% - 2px));width:max(var(--width),2px);
+ box-sizing:border-box;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;
+ border:1px solid var(--panel);border-radius:6px;color:#092f24;
+ font:600 13px/36px ui-monospace,monospace;cursor:crosshair;background:hsl(var(--hue) 60% var(--light))
+}
 #graph>output,#hint{padding-top:14px;font-size:14px;overflow-wrap:anywhere}
 #graph>output{max-height:calc(14px + 4.5em);overflow:hidden}
 #graph>output,#graph:has(>span:is(:focus-visible,:hover)) #hint{display:none}
 #graph>span:focus-visible+output,#graph:not(:has(>span:focus-visible))>span:hover+output{display:block}
-#graph>span:focus-visible,#graph:not(:has(>span:focus-visible))>span:hover{outline:2px solid #082f24;outline-offset:-2px;z-index:1}
+#graph>span:focus-visible,#graph:not(:has(>span:focus-visible))>span:hover{
+ outline:2px solid #082f24;outline-offset:-2px;z-index:1
+}
 #frame-list{margin-top:14px}
 #frame-list p{margin:4px 0;font-size:13px;overflow-wrap:anywhere}
 #status{font-variant-numeric:tabular-nums}
-button{background:var(--panel);color:var(--accent);font:inherit;font-size:13px;font-weight:600;border-color:var(--edge);padding:6px 12px;border-radius:8px}
+button{
+ background:var(--panel);color:var(--accent);font:inherit;font-size:13px;font-weight:600;
+ border-color:var(--edge);padding:6px 12px;border-radius:8px
+}
 button:hover{background:var(--edge);border-color:var(--edge)}
 #skip-graph{margin-top:8px}
 #skip-graph[aria-pressed=true]{background:var(--edge)}
-textarea{width:100%;display:block;margin:10px 0;resize:vertical;padding:16px var(--gap);font:14px/1.5 ui-monospace,monospace;color:var(--ink)}
+textarea{
+ width:100%;display:block;margin:10px 0;resize:vertical;padding:16px var(--gap);
+ font:14px/1.5 ui-monospace,monospace;color:var(--ink)
+}
 textarea:focus,button:focus-visible{outline:2px solid var(--accent)}
 @media(max-width:550px){
  :root{--gap:14px}
@@ -96,7 +121,8 @@ _draw(graph web.El,i uint,f profile.Frame,total uint,path str):
  width=(f.samples as f64)*100.0/(total as f64)
  hue=155-i%5*9
  light=58+(f.depth%6)*5
- web.set_attr(bar,"style",f"--left:{x:.5}%;--width:{width:.5}%;left:min(var(--left),calc(100% - 2px));width:max(var(--width),2px);--row:{_height(f.depth)}px;background:hsl({hue} 60% {light}%)")
+ row=_height(f.depth)
+ web.set_attr(bar,"style",f"--left:{x:.5}%;--width:{width:.5}%;--row:{row}px;--hue:{hue};--light:{light}%")
  web.set_text(bar,f.name)
  label=f"{width:.1}% · total {f.samples} · self {f.own} · {f.name}"
  web.set_attr(bar,"aria-label",label)
@@ -180,5 +206,5 @@ main() uses io alloc state:
  web.set_attr(input,"wrap","off")
  web.set_attr(input,"spellcheck","false")
  web.on_text(input,_render)
- _=web.node(form,"small",label="Synthetic compiler profile. Edit a count or paste your own stacks. Everything runs in this tab.")
+ _=web.node(form,"small",label=NOTE)
  _restore()
