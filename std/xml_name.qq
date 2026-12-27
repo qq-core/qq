@@ -1,5 +1,14 @@
 /// XML 1.0 Fifth Edition characters, names and references.
+import std/map_hash as mh
+import std/str
+import std/str_scan as ss
 import std/unicode
+
+pkg is_ws(c byte) bool: c in ' ','\t','\n','\r'
+
+pkg skip_ws(s str,i uint) uint:
+ while i<s.len&&is_ws(s[i]): i++
+ i
 
 _unicode_start(cp uint) bool:
  ((0xc0<=cp<=0xd6)||(0xd8<=cp<=0xf6)||(0xf8<=cp<=0x2ff)||(0x370<=cp<=0x37d)||
@@ -45,20 +54,10 @@ pkg scan_nmtoken(s str,start uint) uint:
   i=nxt
  i
 
-pkg is_xml_char(cp uint) bool:
- cp==0x9||cp==0xa||cp==0xd||(0x20 <=cp <=0xd7ff)||(0xe000 <=cp <=0xfffd)||(0x10000 <=cp <=0x10ffff)
+pkg is_xml_ascii(c byte) bool: c>=0x20||(c in '\t','\n','\r')
 
-pkg step_xml_char(s str,pos *uint) bool:
- i=*pos
- if i>=s.len: return false
- c=s[i]
- if c<0x80:
-  if !is_xml_char(c as uint): return false
-  *pos=i+1;return true
- cp=unicode.next(s,&i) !badutf8: return false
- if !is_xml_char(cp ??0): return false
- *pos=i
- true
+pkg is_xml_char(cp uint) bool:
+ (0x20<=cp<=0xd7ff)||(0xe000<=cp<=0xfffd)||(0x10000<=cp<=0x10ffff)||cp==9||cp==10||cp==13
 
 // Scan after '&'. Return the byte after ';' and the scalar, or zero for a name.
 // Names stay unresolved until the caller explicitly asks to unescape them.
@@ -83,3 +82,39 @@ pkg reference(s str,i uint) (uint,uint)!bad_xml:
   i++
  if i==start||i==s.len||!is_xml_char(cp): fail bad_xml
  (i+1,cp)
+
+pkg check_chars(s str,amp_at ?*uint=none) bool:
+ if p=amp_at: *p=s.len
+ i=0;while i<s.len:
+  while s.len-i>=8:
+   w=ss.u64_at(s,i);m=(w|(w-0x2020_2020_2020_2020))&0x8080_8080_8080_8080
+   if p=amp_at {a=mh.swar_eq(w,0x2626_2626_2626_2626);if a!=0&&(m==0||ctz(a)<ctz(m)) {*p=i+(ctz(a)>>3);return true}}
+   if m!=0 {i+=ctz(m)>>3;break}
+   i+=8
+  if i==s.len: return true
+  c=s[i]
+  if p=amp_at {if c=='&' {*p=i;return true}}
+  if c<0x80 {if !is_xml_ascii(c): return false;i++;continue}
+  cp=unicode.next(s,&i) !badutf8: return false
+  if !is_xml_char(cp ??0): return false
+ true
+
+// Scan up to the closing quote, checking references and the excluded literal byte.
+pkg value_end(s str,i uint,q byte,forbidden byte) uint!bad_xml:
+ pat=q as uint*mh.SWAR_ONES;bad=forbidden as uint*mh.SWAR_ONES
+ while s.len-i>=8:
+  w=ss.u64_at(s,i)
+  hits=mh.swar_eq(w,pat)|mh.swar_eq(w,0x2626_2626_2626_2626)|mh.swar_eq(w,bad)
+  if hits!=0 {i+=ctz(hits)>>3;break}
+  i+=8
+ while i<s.len&&s[i]!=q:
+  if s[i]==forbidden: fail bad_xml
+  if s[i]=='&': i,_=reference(s,i+1)?
+  else: i++
+ i
+
+pkg validate_refs(s str)!bad_xml:
+ i=0
+ while i<s.len:
+  off=str.index_of_byte(s[i..],'&') else return
+  i+=off;i,_=reference(s,i+1)?

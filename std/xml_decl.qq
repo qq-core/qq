@@ -1,12 +1,6 @@
 import std/str
 import std/xml_name as xn
 
-_is_ws(c byte) bool: c==' '||c=='\t'||c=='\n'||c=='\r'
-
-_skip_ws(s str,i uint) uint:
- while i<s.len&&_is_ws(s[i]): i++
- i
-
 _is_alpha(c byte) bool: ('A'<=c<='Z')||('a'<=c<='z')
 
 _is_digit(c byte) bool: '0'<=c<='9'
@@ -15,13 +9,13 @@ _is_enc_char(c byte) bool: _is_alpha(c)||_is_digit(c)||c in '.','_','-'
 
 _quoted(s str,pos *uint) str!bad_xml:
  if *pos>=s.len||!(s[*pos] in '\"','\''): fail bad_xml
- q=s[*pos]; *pos=*pos+1; start=*pos
+ q=s[*pos];*pos=*pos+1;start=*pos
  while *pos<s.len&&s[*pos]!=q:
   c=s[*pos]
   if c<0x20||c>=0x80: fail bad_xml
   *pos=*pos+1
  if *pos>=s.len: fail bad_xml
- out=s[start..*pos]; *pos=*pos+1
+ out=s[start..*pos];*pos=*pos+1
  out
 
 _word(s str,pos uint,word str) bool:
@@ -29,49 +23,49 @@ _word(s str,pos uint,word str) bool:
 
 pkg pi_end(s str,i uint) uint!bad_xml:
  if i>s.len||s.len-i<4||s[i]!='<'||s[i+1]!='?': fail bad_xml
- ns=i+2; ne=xn.scan_name(s,ns)
+ ns=i+2;ne=xn.scan_name(s,ns)
  if ne==ns||str.eq_ignore_ascii(s[ns..ne],"xml"): fail bad_xml
  end=str.find(s[ne..],"?>") else bad_xml
  body=s[ne..ne+end]
- if body.len>0&&!_is_ws(body[0]): fail bad_xml
+ if body.len>0&&!xn.is_ws(body[0]): fail bad_xml
  ne+end+2
 
 _eq(s str,pos *uint)!bad_xml:
- i=_skip_ws(s,*pos)
+ i=xn.skip_ws(s,*pos)
  if i>=s.len||s[i]!='=': fail bad_xml
- *pos=_skip_ws(s,i+1)
+ *pos=xn.skip_ws(s,i+1)
 
 /// Validates the body of an XML declaration after the `xml` target.
 /// The caller has already removed `<?xml` and `?>`.
 pkg validate(body str)!bad_xml:
- if body.len==0||!_is_ws(body[0]): fail bad_xml
- i=_skip_ws(body,0)
+ if body.len==0||!xn.is_ws(body[0]): fail bad_xml
+ i=xn.skip_ws(body,0)
  if !_word(body,i,"version"): fail bad_xml
- i+=7; _eq(body,&i)?
+ i+=7;_eq(body,&i)?
  ver=_quoted(body,&i)?
  if ver!="1.0": fail bad_xml
  if i<body.len:
-  if !_is_ws(body[i]): fail bad_xml
-  i=_skip_ws(body,i)
+  if !xn.is_ws(body[i]): fail bad_xml
+  i=xn.skip_ws(body,i)
   if i<body.len:
    if !_word(body,i,"encoding"):
     if !_word(body,i,"standalone"): fail bad_xml
    else:
-    i+=8; _eq(body,&i)?
+    i+=8;_eq(body,&i)?
     enc=_quoted(body,&i)?
     if enc.len==0||!_is_alpha(enc[0]): fail bad_xml
     for c in enc[1..]: if !_is_enc_char(c): fail bad_xml
     if i<body.len:
-     if !_is_ws(body[i]): fail bad_xml
-     i=_skip_ws(body,i)
+     if !xn.is_ws(body[i]): fail bad_xml
+     i=xn.skip_ws(body,i)
      if i<body.len&&!_word(body,i,"standalone"): fail bad_xml
    if i<body.len&&_word(body,i,"standalone"):
-    i+=10; _eq(body,&i)?
+    i+=10;_eq(body,&i)?
     st=_quoted(body,&i)?
     if !(st=="yes"||st=="no"): fail bad_xml
    elif i<body.len: fail bad_xml
- if i<body.len&&!_is_ws(body[i]): fail bad_xml
- if i<body.len: i=_skip_ws(body,i)
+ if i<body.len&&!xn.is_ws(body[i]): fail bad_xml
+ if i<body.len: i=xn.skip_ws(body,i)
  if i!=body.len: fail bad_xml
 
 _is_pubid_char(c byte,q byte) bool:
@@ -87,27 +81,26 @@ pkg push_norm_chunk(s str,out *Buf,attr bool) uses alloc:
    if i>run: out.push(s[run..i])
    out.push_byte(if attr: ' ' else: '\n')
    if i+1<n&&s[i+1]=='\n': i++
-   i++; run=i
+   i++;run=i
   elif attr&&(c=='\n'||c=='\t'):
    if i>run: out.push(s[run..i])
    out.push_byte(' ')
-   i++; run=i
+   i++;run=i
   else: i++
  if run<n: out.push(s[run..])
 
 _sys_lit(s str,pos *uint)!bad_xml:
  i=*pos
  if i>=s.len||!(s[i] in '"','\''): fail bad_xml
- q=s[i]; i++
- while i<s.len&&s[i]!=q:
-  if !xn.step_xml_char(s,&i): fail bad_xml
- if i>=s.len: fail bad_xml
- *pos=i+1
+ q=s[i];i++
+ size=str.index_of_byte(s[i..],q) else bad_xml
+ xn.check_chars(s[i..i+size]) else bad_xml
+ *pos=i+size+1
 
 _pub_lit(s str,pos *uint)!bad_xml:
  i=*pos
  if i>=s.len||!(s[i] in '"','\''): fail bad_xml
- q=s[i]; i++
+ q=s[i];i++
  while i<s.len&&s[i]!=q:
   if !_is_pubid_char(s[i],q): fail bad_xml
   i++
@@ -118,24 +111,24 @@ _ext_id(s str,pos *uint,allow_pub_only bool) bool!bad_xml:
  i=*pos
  if _word(s,i,"SYSTEM"):
   i+=6
-  if i>=s.len||!_is_ws(s[i]): fail bad_xml
-  i=_skip_ws(s,i); _sys_lit(s,&i)?; *pos=i
+  if i>=s.len||!xn.is_ws(s[i]): fail bad_xml
+  i=xn.skip_ws(s,i);_sys_lit(s,&i)?;*pos=i
   return true
  if _word(s,i,"PUBLIC"):
   i+=6
-  if i>=s.len||!_is_ws(s[i]): fail bad_xml
-  i=_skip_ws(s,i); _pub_lit(s,&i)?
-  if i<s.len&&_is_ws(s[i]):
-   j=_skip_ws(s,i)
+  if i>=s.len||!xn.is_ws(s[i]): fail bad_xml
+  i=xn.skip_ws(s,i);_pub_lit(s,&i)?
+  if i<s.len&&xn.is_ws(s[i]):
+   j=xn.skip_ws(s,i)
    if j<s.len&&(s[j] in '"','\''):
-    _sys_lit(s,&j)?; *pos=j; return true
-  if allow_pub_only { *pos=i; return true }
+    _sys_lit(s,&j)?;*pos=j;return true
+  if allow_pub_only { *pos=i;return true}
   fail bad_xml
  false
 
 _req_ws(s str,pos *uint)!bad_xml:
- if *pos>=s.len||!_is_ws(s[*pos]): fail bad_xml
- *pos=_skip_ws(s,*pos)
+ if *pos>=s.len||!xn.is_ws(s[*pos]): fail bad_xml
+ *pos=xn.skip_ws(s,*pos)
 
 _name(s str,pos *uint)!bad_xml:
  ne=xn.scan_name(s,*pos)
@@ -147,59 +140,41 @@ _nmtoken(s str,pos *uint)!bad_xml:
  if i==*pos: fail bad_xml
  *pos=i
 
-_entity_val(s str,pos *uint)!bad_xml:
+// Entity values in the internal subset exclude '%'. Attribute defaults exclude '<'.
+_dtd_value(s str,pos *uint,forbidden byte)!bad_xml:
  i=*pos
  if i>=s.len||!(s[i] in '"','\''): fail bad_xml
- q=s[i]; i++
- while i<s.len&&s[i]!=q:
-  c=s[i]
-  if c=='&': i,_=xn.reference(s,i+1)?
-  // Internal-subset PE references are allowed only between declarations.
-  elif c=='%': fail bad_xml
-  else:
-   if !xn.step_xml_char(s,&i): fail bad_xml
- if i>=s.len: fail bad_xml
- *pos=i+1
-
-_att_val(s str,pos *uint)!bad_xml:
- i=*pos
- if i>=s.len||!(s[i] in '"','\''): fail bad_xml
- q=s[i]; i++
- while i<s.len&&s[i]!=q:
-  c=s[i]
-  if c=='<': fail bad_xml
-  if c=='&': i,_=xn.reference(s,i+1)?
-  else:
-   if !xn.step_xml_char(s,&i): fail bad_xml
- if i>=s.len: fail bad_xml
- *pos=i+1
+ q=s[i];i++
+ end=xn.value_end(s,i,q,forbidden)?
+ if end==s.len||!xn.check_chars(s[i..end]): fail bad_xml
+ *pos=end+1
 
 _elem_spec(s str,pos *uint,depth uint)!bad_xml:
  if depth>=32: fail bad_xml
- i=_skip_ws(s,*pos)
+ i=xn.skip_ws(s,*pos)
  if i>=s.len||s[i]!='(': fail bad_xml
- i=_skip_ws(s,i+1)
+ i=xn.skip_ws(s,i+1)
  if depth==0&&_word(s,i,"#PCDATA"):
-  i=_skip_ws(s,i+7)
+  i=xn.skip_ws(s,i+7)
   if i<s.len&&s[i]==')':
-   i++; if i<s.len&&s[i]=='*': i++
-   *pos=i; return
+   i++;if i<s.len&&s[i]=='*': i++
+   *pos=i;return
   while i<s.len&&s[i]=='|':
-   i=_skip_ws(s,i+1); _name(s,&i)?; i=_skip_ws(s,i)
+   i=xn.skip_ws(s,i+1);_name(s,&i)?;i=xn.skip_ws(s,i)
   if i>=s.len||s[i]!=')'||i+1>=s.len||s[i+1]!='*': fail bad_xml
-  *pos=i+2; return
+  *pos=i+2;return
  sep byte=0
  while true:
   if i<s.len&&s[i]=='(': _elem_spec(s,&i,depth+1)?
   else:
    _name(s,&i)?
    if i<s.len&&(s[i] in '?','*','+'): i++
-  i=_skip_ws(s,i)
+  i=xn.skip_ws(s,i)
   if i<s.len&&s[i]==')': break
   if i>=s.len||!(s[i] in ',','|'): fail bad_xml
   if sep==0: sep=s[i]
   elif sep!=s[i]: fail bad_xml
-  i=_skip_ws(s,i+1)
+  i=xn.skip_ws(s,i+1)
  i++
  if i<s.len&&(s[i] in '?','*','+'): i++
  *pos=i
@@ -207,40 +182,40 @@ _elem_spec(s str,pos *uint,depth uint)!bad_xml:
 _kw(s str,pos uint,word str) bool:
  if !_word(s,pos,word): return false
  end=pos+word.len
- end==s.len||_is_ws(s[end])||s[end]=='>'||s[end]=='('
+ end==s.len||xn.is_ws(s[end])||s[end]=='>'||s[end]=='('
 
 _element_decl(s str,pos *uint)!bad_xml:
- _req_ws(s,pos)?; _name(s,pos)?; _req_ws(s,pos)?
+ _req_ws(s,pos)?;_name(s,pos)?;_req_ws(s,pos)?
  i=*pos
  if _kw(s,i,"EMPTY"): i+=5
  elif _kw(s,i,"ANY"): i+=3
  elif i<s.len&&s[i]=='(': _elem_spec(s,&i,0)?
  else: fail bad_xml
- i=_skip_ws(s,i)
+ i=xn.skip_ws(s,i)
  if i>=s.len||s[i]!='>': fail bad_xml
  *pos=i+1
 
 _enum_list(s str,pos *uint,names_only bool)!bad_xml:
  i=*pos
  if i>=s.len||s[i]!='(': fail bad_xml
- i=_skip_ws(s,i+1)
+ i=xn.skip_ws(s,i+1)
  while true:
   if names_only: _name(s,&i)? else: _nmtoken(s,&i)?
-  i=_skip_ws(s,i)
+  i=xn.skip_ws(s,i)
   if i<s.len&&s[i]==')': break
   if i>=s.len||s[i]!='|': fail bad_xml
-  i=_skip_ws(s,i+1)
+  i=xn.skip_ws(s,i+1)
  *pos=i+1
 
 _attlist_decl(s str,pos *uint)!bad_xml:
- _req_ws(s,pos)?; _name(s,pos)?
+ _req_ws(s,pos)?;_name(s,pos)?
  i=*pos
  while true:
-  j=_skip_ws(s,i)
+  j=xn.skip_ws(s,i)
   if j>=s.len: fail bad_xml
-  if s[j]=='>' { *pos=j+1; return }
+  if s[j]=='>' { *pos=j+1;return}
   if j==i: fail bad_xml
-  i=j; _name(s,&i)?; _req_ws(s,&i)?
+  i=j;_name(s,&i)?;_req_ws(s,&i)?
   if _kw(s,i,"CDATA"): i+=5
   elif _kw(s,i,"IDREFS"): i+=6
   elif _kw(s,i,"IDREF"): i+=5
@@ -250,81 +225,81 @@ _attlist_decl(s str,pos *uint)!bad_xml:
   elif _kw(s,i,"NMTOKENS"): i+=8
   elif _kw(s,i,"NMTOKEN"): i+=7
   elif _kw(s,i,"NOTATION"):
-   i+=8; _req_ws(s,&i)?; _enum_list(s,&i,true)?
+   i+=8;_req_ws(s,&i)?;_enum_list(s,&i,true)?
   elif i<s.len&&s[i]=='(': _enum_list(s,&i,false)?
   else: fail bad_xml
   _req_ws(s,&i)?
   if _kw(s,i,"#REQUIRED"): i+=9
   elif _kw(s,i,"#IMPLIED"): i+=8
   elif _kw(s,i,"#FIXED"):
-   i+=6; _req_ws(s,&i)?; _att_val(s,&i)?
-  else: _att_val(s,&i)?
+   i+=6;_req_ws(s,&i)?;_dtd_value(s,&i,'<')?
+  else: _dtd_value(s,&i,'<')?
 
 _entity_decl(s str,pos *uint)!bad_xml:
  _req_ws(s,pos)?
- i=*pos; is_pe=false
+ i=*pos;is_pe=false
  if i<s.len&&s[i]=='%':
-  is_pe=true; i++; _req_ws(s,&i)?
- _name(s,&i)?; _req_ws(s,&i)?
- if i<s.len&&(s[i] in '"','\''): _entity_val(s,&i)?
+  is_pe=true;i++;_req_ws(s,&i)?
+ _name(s,&i)?;_req_ws(s,&i)?
+ if i<s.len&&(s[i] in '"','\''): _dtd_value(s,&i,'%')?
  else:
   if !_ext_id(s,&i,false)?: fail bad_xml
-  if !is_pe&&i<s.len&&_is_ws(s[i]):
-   j=_skip_ws(s,i)
+  if !is_pe&&i<s.len&&xn.is_ws(s[i]):
+   j=xn.skip_ws(s,i)
    if _kw(s,j,"NDATA"):
-    j+=5; _req_ws(s,&j)?; _name(s,&j)?; i=j
- i=_skip_ws(s,i)
+    j+=5;_req_ws(s,&j)?;_name(s,&j)?;i=j
+ i=xn.skip_ws(s,i)
  if i>=s.len||s[i]!='>': fail bad_xml
  *pos=i+1
 
 _notation_decl(s str,pos *uint)!bad_xml:
- _req_ws(s,pos)?; _name(s,pos)?; _req_ws(s,pos)?
+ _req_ws(s,pos)?;_name(s,pos)?;_req_ws(s,pos)?
  if !_ext_id(s,pos,true)?: fail bad_xml
- i=_skip_ws(s,*pos)
+ i=xn.skip_ws(s,*pos)
  if i>=s.len||s[i]!='>': fail bad_xml
  *pos=i+1
 
 _skip_int_subset(s str,pos *uint)!bad_xml:
- i=*pos; n=s.len
+ i=*pos;n=s.len
  while i<n:
-  i=_skip_ws(s,i)
+  i=xn.skip_ws(s,i)
   if i>=n: fail bad_xml
   c=s[i]
-  if c==']' { *pos=i+1; return }
+  if c==']' { *pos=i+1;return}
   if c=='%':
    i++
    ne=xn.scan_name(s,i)
    if ne==i||ne>=n||s[ne]!=';': fail bad_xml
-   i=ne+1; continue
+   i=ne+1;continue
   if c!='<'||i+1>=n: fail bad_xml
   if s[i+1]=='?':
-   pi=i; i=pi_end(s,i)?
-   j=pi; while j<i: if !xn.step_xml_char(s,&j): fail bad_xml
+   pi=i;i=pi_end(s,i)?
+   xn.check_chars(s[pi..i]) else bad_xml
    continue
   if s[i+1]!='!': fail bad_xml
   if n-i>=4&&s[i+2]=='-'&&s[i+3]=='-':
    end=str.find(s[i+4..],"-->") else bad_xml
    body=s[i+4..i+4+end]
    if str.contains(body,"--")||(body.len>0&&body[body.len-1]=='-'): fail bad_xml
-   j=0; while j<body.len: if !xn.step_xml_char(body,&j): fail bad_xml
-   i+=4+end+3; continue
-  if _word(s,i+2,"ELEMENT") { i+=9; _element_decl(s,&i)? }
-  elif _word(s,i+2,"ATTLIST") { i+=9; _attlist_decl(s,&i)? }
-  elif _word(s,i+2,"ENTITY") { i+=8; _entity_decl(s,&i)? }
-  elif _word(s,i+2,"NOTATION") { i+=10; _notation_decl(s,&i)? }
+   xn.check_chars(body) else bad_xml
+   i+=4+end+3;continue
+  if _word(s,i+2,"ELEMENT") {i+=9;_element_decl(s,&i)? }
+  elif _word(s,i+2,"ATTLIST") {i+=9;_attlist_decl(s,&i)? }
+  elif _word(s,i+2,"ENTITY") {i+=8;_entity_decl(s,&i)? }
+  elif _word(s,i+2,"NOTATION") {i+=10;_notation_decl(s,&i)? }
   else: fail bad_xml
  fail bad_xml
 
 /// Validates XML 1.0 `doctypedecl` starting after `<!DOCTYPE` and returns the byte after `>`.
 /// Performs zero entity expansion and rejects conditional sections inside the internal subset.
 pkg skip_doctype(s str,start uint) uint!bad_xml:
- i=_skip_ws(s,start)
+ i=xn.skip_ws(s,start)
  _name(s,&i)?
- if i<s.len&&_is_ws(s[i]):
-  i=_skip_ws(s,i)
-  if _ext_id(s,&i,false)?: i=_skip_ws(s,i)
+ if i<s.len&&xn.is_ws(s[i]):
+  i=xn.skip_ws(s,i)
+  if _ext_id(s,&i,false)?: i=xn.skip_ws(s,i)
  if i<s.len&&s[i]=='[':
-  i++; _skip_int_subset(s,&i)?
-  i=_skip_ws(s,i)
+  i++;_skip_int_subset(s,&i)?
+  i=xn.skip_ws(s,i)
  if i>=s.len||s[i]!='>': fail bad_xml
  i+1
