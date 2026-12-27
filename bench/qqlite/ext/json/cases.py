@@ -126,4 +126,36 @@ CASES: dict[str, tuple[str, ...]] = {
         """SELECT jsonb_extract(jsonb_set('{"a":[1,2,3]}','$.a',jsonb('[4,5]'),'$.a[0]',9),'$.a'),
                   jsonb_set('[1,2,3]','$',jsonb('[4,5]'),'$[#]',6)""",
     ),
+    "jsonb.patch.binary_keys": (
+        # The first key contains a literal NUL in a JSONB raw text field. An escaped key uses decoded comparison.
+        r"""SELECT json_patch(x'6c3a6100621331','{"a":2}'),
+                   json_patch(x'6c3a6100621331','{"\u0061":2}'),
+                   json_patch('{"a":1}',x'6c3a6100621332'),
+                   json_patch('{"\u0061":1}',x'6c3a6100621332')""",
+    ),
+    "jsonb.path.binary_keys": (
+        r"""SELECT json_extract(x'6c3a6100621331','$.a'), json_extract(x'6c3a6100621331','$."\u0061"'),
+                   jsonb_set(x'6c3a6100621331','$."\u0061"',4), jsonb_remove(x'6c3a6100621331','$."a\u0000z"')""",
+    ),
+    "json.patch.sequence": (
+        r"""SELECT json_patch('{"a":1,"b":2,"a":3}','{"a\u0000old":null,"\u0061":4}'),
+                   json_patch('{"\u0000x":1,"b":2}','{"":null,"\u0000y":3}')""",
+    ),
+    "jsonb.edit.headers": (
+        # Each blob holds [1,2]. The wider length fields change id and parent offsets even for identical JSON.
+        *(f"""SELECT jsonb_set(x'{head}13311332','$[1]',9), jsonb_set(x'{head}13311332','$[1]',123),
+                     jsonb_remove(x'{head}13311332','$[0]')""" for head in
+          ("4b", "cb04", "db0004", "eb00000004", "fb0000000000000004")),
+    ),
+    "jsonb.patch.headers": (
+        # The object {"a":1} has a two-byte payload length. Compare equal-size and resizing patches.
+        """SELECT jsonb_patch(x'dc000417611331','{"a":2}'), jsonb_patch(x'dc000417611331','{"a":20}'),
+                  jsonb_patch(x'dc000417611331','{"a":null,"a":2}')""",
+    ),
+    "jsonb.edit.tree": (
+        # Growing one integer from 1 to 123 can shrink the inner header by exactly the same number of bytes.
+        """SELECT jsonb_set(x'db0007db000413311332','$[0][0]',123)""",
+        """SELECT key,type,id,parent,fullkey,value
+           FROM jsonb_tree(jsonb_set(x'db0007db000413311332','$[0][0]',7)) ORDER BY id""",
+    ),
 }
