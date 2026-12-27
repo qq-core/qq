@@ -210,7 +210,12 @@ pkg push_file_state(sb *Buf) uses alloc:
  sb.push("const transfer=ol>=MIN_TRANSFER||el>=MIN_TRANSFER?[]:undefined;")
  sb.push("fin({rc:0,code,out:join(out,ol,transfer),err:join(err,el,transfer)},transfer);}});});")
  sb.push("Atomics.compareExchange(sig,0,STARTING,READY);Atomics.notify(sig,0);\";\n")
- sb.push(" let w;try{w=new wt.Worker(src,{eval:true,workerData:{sab,port:mc.port2},transferList:[mc.port2]});}catch(e){mc.port1.close();mc.port2.close();throw e;}w.on('error',()=>{const old=Atomics.exchange(sig,0,STOPPED);if(old!==STOPPED)Atomics.notify(sig,0)});w.unref();\n")
+ // Forwarding opens the parent streams and can change inherited pipe flags.
+ sb.push(" let w;try{w=new wt.Worker(src,{eval:true,stdout:true,stderr:true,")
+ sb.push("workerData:{sab,port:mc.port2},transferList:[mc.port2]});}")
+ sb.push("catch(e){mc.port1.close();mc.port2.close();throw e;}")
+ sb.push("w.on('error',()=>{const old=Atomics.exchange(sig,0,STOPPED);")
+ sb.push("if(old!==STOPPED)Atomics.notify(sig,0)});w.unref();\n")
  sb.push(" capW={w,sig,port:mc.port1,recv:wt.receiveMessageOnPort};return capW;\n}\n")
  sb.push("function captureProc(ptrs,lens,argc,maxB,outP){\n")
  sb.push(" const n=argc>>>0,o=outP>>>0;if(!o)return -1;\n")

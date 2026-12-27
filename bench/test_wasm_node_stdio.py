@@ -18,6 +18,13 @@ import std/str
 
 main() int uses io alloc:
  mode=arg(1)
+ if mode=="capture-pipe":
+  fd int=if arg(2)=="2": 2 else: 1
+  argv=[arg(3),"-c","__import__('sys').stdout.buffer.write(bytes(range(256))*256)"]
+  use result=os.capture(argv[..],65536) !_: return 40
+  if result.code!=0 || result.stdout.len!=65536 || result.stderr.len!=0: return 41
+  if !io.write_all_fd(3-fd,"ready\n"): return 42
+  return if io.write_all_fd(fd,result.stdout.as_str()): 37 else: 43
  if mode=="zero":
   n=trust { write_fd(1,"".ptr,0) }
   return if n==0: 0 else: 39
@@ -121,6 +128,45 @@ def check_short(cmd, mode):
                     child.kill()
 
 
+def check_capture_pipe(cmd, fd):
+    import fcntl
+    import select
+    import signal
+
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as src, os.fdopen(writer, "wb") as dst:
+        cap = fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
+        assert os.get_blocking(writer)
+        settings = {"stdout": dst, "stderr": subprocess.PIPE} if fd == 1 else {
+            "stdout": subprocess.PIPE, "stderr": dst}
+        with subprocess.Popen([*cmd, "capture-pipe", str(fd), sys.executable],
+                              stdin=subprocess.DEVNULL, start_new_session=True, **settings) as child:
+            try:
+                control = child.stderr if fd == 1 else child.stdout
+                assert select.select([control], [], [], 30)[0] and control.readline() == b"ready\n", fd
+                assert os.get_blocking(writer), f"capture changed inherited output descriptor {fd} to nonblocking"
+                dst.close()
+                # The full payload cannot finish while this pipe has no reader.
+                assert select.select([src], [], [], 30)[0] and child.poll() is None, fd
+                deadline = monotonic() + 30
+                result = bytearray()
+                expected = bytes(range(256)) * 256
+                while len(result) < len(expected):
+                    assert select.select([src], [], [], max(0, deadline - monotonic()))[0], fd
+                    part = os.read(reader, cap)
+                    assert part, (fd, len(result))
+                    result.extend(part)
+                assert result == expected, (fd, len(result))
+                assert child.wait(timeout=30) == 37, fd
+                assert src.read() == b"" and control.read() == b"", fd
+            finally:
+                if child.poll() is None:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -149,6 +195,9 @@ def main():
         print("PASS exact byte lengths across large, short and empty lines")
 
         if sys.platform == "linux":
+            for fd in (1, 2):
+                check_capture_pipe(cmd, fd)
+            print("PASS capture preserves blocking stdout and stderr")
             with open("/dev/full", "wb") as full:
                 check_broken(cmd, full)
             print("PASS full output device")
