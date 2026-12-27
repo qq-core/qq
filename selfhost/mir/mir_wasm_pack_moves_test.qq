@@ -1,0 +1,36 @@
+import ast;import chk;import lex;import prs;import mir_wasm;import mir_flow;import mir_coalesce
+import wasm_enc as w;import wasm_peep as peep
+
+test "Wasm emits a packed guarded return after an allocator edge copy":
+ src=r"read_at(s str,left,right,on uint) uint:
+ i=if on!=0: left else: right
+ if i>s.len||s.len-i<2: return 7
+ (s[i] as uint)|((s[i+1] as uint)<<8)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="packed_move.qq" =src})
+ toks=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"packed_move",0,toks)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ m,p,args=mir_flow.plan_entry(&sm,0,64) else {assert(false);return}
+ moved=p.moves.len!=0&&mir_coalesce.coalesce(&m,&p)&&p.moves.len!=0
+ m.close();p.close();args.close()
+ assert(moved)
+ use body=str.buf_new()
+ assert(mir_wasm.typed(&body,&sm,0,0))
+ pos=0
+ size=peep.r_uleb(body.ptr,&pos,body.len)
+ assert(size==body.len-pos)
+ groups=peep.r_uleb(body.ptr,&pos,body.len)
+ for _..groups:
+  _=peep.r_uleb(body.ptr,&pos,body.len)
+  pos++
+ use ops=vec.new<peep.WInsn>()
+ use targets=vec.new<uint>()
+ assert(peep.decode_body(body.ptr,pos,body.len,&ops,&targets))
+ wide,bytes=(0,0)
+ for ins in ops:
+  if ins.op==w.I64_LD16_U: wide++
+  elif ins.op==w.I64_LD8_U: bytes++
+ assert(wide==1&&bytes==0)

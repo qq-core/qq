@@ -1,8 +1,9 @@
 /// Standalone wasm32 modules take four i32 arguments. They are the output
 /// address, argument address, view table address and view count. Each view
 /// is two little-endian u32 words. The result status matches the native ABI.
-import ast;import wasm_enc as w;import wasm_scalar;import mir_flow;import mir_ir.*;import mir_alloc.*
-import wasm_opt;import mir_wasm_cost
+import ast;import wasm_enc as w;import wasm_scalar;import mir_flow;import mir_coalesce
+import mir_ir.*;import mir_alloc.*
+import wasm_opt;import mir_wasm_cost;import mir_combine
 import std/str;import std/vec;import mir_entry;import tys;import bk_util;import wasm_peep: r_uleb
 
 OUT=0;ARGS=1;TABLE=2;COUNT=3;MEMORY=4
@@ -319,19 +320,37 @@ Emit.finish() bool uses alloc:
  b.len<=7_654_321
 Emit.append(out *str.Buf,fid uint) uses alloc mem: w.put_body(out,&b)
 
+struct Packed{}
+
+Packed.terminal(g *Emit,m const *Mir,p const *Plan,b Block) bool uses alloc:
+ if b.term.kind!=RET: return false
+ k=mir_combine.read(m,b) else return false
+ if k.big||k.offset>ast.NO||g.held!=ABSENT: return false
+ g.view(p.steps[k.view].dst)
+ w.mem_op(&g.b,w.I32_LD,2,0)
+ w.lget(&g.b,g.first+p.steps[k.index].dst)
+ w.op(&g.b,w.I32_WRAP);w.op(&g.b,w.I32_ADD)
+ if k.offset!=0 {w.i32c_u(&g.b,k.offset);w.op(&g.b,w.I32_ADD)}
+ w.mem_op(&g.b,if k.width==2: w.I64_LD16_U elif k.width==4: w.I64_LD32_U else: w.I64_LD,0,0)
+ g.held=p.steps[b.term.value].dst
+ g.result(g.held)
+ true
+
 // The production signature uses one i64 per parameter. Records and
 // views arrive by address, with two i64 words per view descriptor.
-_body(sm const *tys.Sema,fid,trap,regs uint,elid ?const *Vec<bool>=none) ?Emit uses alloc:
+_body(sm const *tys.Sema,fid,trap,regs uint,elid ?const *Vec<bool>=none,edge_pack bool=false) ?Emit uses alloc:
  // Respect the WebAssembly implementation limits before publishing.
  if trap>ast.NO||fid>=sm.fns.len||sm.fns[fid].par_n>1000: return none
  m,p,args=mir_flow.plan_entry(sm,fid,regs,elid=elid) else return none
  for a in args: if a.off>ast.NO: return none
+ if edge_pack&&p.moves.len!=0&&!mir_coalesce.coalesce(&m,&p): return none
  g=Emit{b=str.buf_new() direct=true params=sm.fns[fid].par_n =trap =args}
- if !mir_flow.emit_entry(&g,&m,&p) {g.close();return none}
+ ok=if edge_pack: mir_flow.emit_selected(&g,&m,&p,Packed{}) else: mir_flow.emit_entry(&g,&m,&p)
+ if !ok {g.close();return none}
  g
 
 typed(sec *str.Buf,sm const *tys.Sema,fid,trap uint,regs uint=64) bool uses alloc mem:
- use g=_body(sm,fid,trap,regs) else return false
+ use g=_body(sm,fid,trap,regs,edge_pack=true) else return false
  g.append(sec,fid)
  true
 
