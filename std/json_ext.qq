@@ -261,9 +261,11 @@ pkg pair_uint_end(s str,p uint,out *?uint) uint:
  elif i-p==20: *out=strict_uint(s[p..i])
  i
 
+// The compact paths pass an in-bounds offset in a document of at least eight bytes.
 pkg pair_window(s str,p uint) uint:
- if s.len-p>=8: return scan.u64_at(s[p..p+8],0)
- scan.u64_at(s[s.len-8..],0)>>((8-(s.len-p))<<3)
+ end=s.len-8
+ if p<=end: return scan.u64_at(s,p)
+ scan.u64_at(s,end)>>((p-end)<<3)
 
 pkg pair_plain_end(s str,p uint) uint:
  n=s.len
