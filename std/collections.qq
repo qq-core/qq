@@ -106,7 +106,7 @@ DequeIter<T>.next() ?T:
 /// Yields logical front-to-back elements without allocating. Keep the deque unchanged during iteration.
 Deque<T>.iter() DequeIter<T>: DequeIter<T>{_src=_buf.as_slice() _head=_head _len=_len}
 
-/// Generic binary heap ordered by `less(a, b)` (smallest/highest-priority element at root).
+/// Binary heap for non-owning `T`. The least element under `less(a, b)` is at the root.
 struct Heap<T>:
  _data vec.Vec<T>
  _less fn(T, T) bool
@@ -114,9 +114,9 @@ _lt_u64(a, b uint) bool: a < b
 _gt_u64(a, b uint) bool: a > b
 _lt_i64(a, b int) bool: a < b
 _gt_i64(a, b int) bool: a > b
-/// Creates an empty generic `Heap<T>` ordered by `less`.
+/// Creates an empty `Heap<T>` for non-owning `T`, ordered by `less`.
 heap_new<T>(less fn(T, T) bool) Heap<T> { if T.has_close: comptime_error("Heap does not support owning element types") else: Heap<T>{_data=vec.new() _less=less} }
-/// Creates an empty generic `Heap<T>` pre-sized to `cap`.
+/// Creates an empty `Heap<T>` for non-owning `T` with room for `cap` elements.
 heap_with_cap<T>(cap uint, less fn(T, T) bool) Heap<T> uses alloc { if T.has_close: comptime_error("Heap does not support owning element types") else: Heap<T>{_data=vec.with_cap(cap) _less=less} }
 _heap_sift_down<T>(s []T, idx uint, less fn(T, T) bool, pop bool = false):
  // On removal, save the old root outside the active prefix and sift the last value.
@@ -130,7 +130,7 @@ _heap_sift_down<T>(s []T, idx uint, less fn(T, T) bool, pop bool = false):
   if !less(child, v): break
   s[i] = child; i = c
  s[i] = v
-/// Builds a `Heap<T>` from `xs` in O(n) time via Floyd bottom-up heapify.
+/// Builds a `Heap<T>` from non-owning values in O(n) time using Floyd's heapify.
 heapify<T>(xs const []T, less fn(T, T) bool) Heap<T> uses alloc:
  if T.has_close: comptime_error("Heap does not support owning element types")
  d = vec.with_cap<T>(xs.len)
