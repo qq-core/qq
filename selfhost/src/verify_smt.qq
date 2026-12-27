@@ -389,18 +389,29 @@ _emit_bv(e *Smt, id uint):
  else { _decl_u(e) }
  e.depth--
 
+_emit_bounds(e *Smt,g SmtGoal):
+ if g.sg {e.out.push("(and (bvsge ");_emit_bv(e,g.e1);e.out.push(" #x0000000000000000) ")}
+ e.out.push("(bvult ");_emit_bv(e,g.e1);e.out.push_byte(' ')
+ if g.has_clen: _bv64(&e.out,g.clen)
+ elif g.e2!=NO&&e.ctx.exprs[g.e2].kind==EK_IDENT&&e.sm.einfo[g.e2].rk==RK_LOCAL:
+  _decl_s(e,e.sm.einfo[g.e2].r1,true)
+ else: _decl_u(e)
+ e.out.push(if g.sg: "))" else: ")")
+
 _mk_dir_ok(d str) uses io { fs.make_dir(d) !_: return }
 // Return the path of the first goal that could not be published.
-smt_emit(ctx *Ctx, sm *Sema, g SmtGoal, pc *Vec<uint>, pn *Vec<bool>, pv *Vec<bool>) str uses alloc io:
+smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,pc *Vec<uint>,pn *Vec<bool>,pv *Vec<bool>,earlier ?const *SmtGoal=none) str uses alloc io:
  if g.idx == 0 { _mk_dir_ok(g.dir) }
  use em = Smt{=ctx sm decls=str.buf_with_cap(256) out=str.buf_with_cap(512)}
  for i..pc.len { if pv[i] { em.out.push(if pn[i]: "(assert (not " else: "(assert "); _emit_bool(&em, pc[i]); em.out.push(if pn[i]: "))\n" else: ")\n") } }
  if g.ret_lid != NO && g.ret_expr != NO { em.out.push("(assert (= "); _decl_s(&em, g.ret_lid, false); em.out.push_byte(' '); _emit_bv(&em, g.ret_expr); em.out.push("))\n") }
+ if prior=earlier:
+  em.out.push("(assert ");_emit_bounds(&em,*prior);em.out.push(")\n")
  em.out.push("(assert (not ")
  if g.gl == GL_BOOL { _emit_bool(&em, g.e1) }
  elif g.gl == GL_NZ { em.out.push("(distinct "); _emit_bv(&em, g.e1); em.out.push(" #x0000000000000000)") }
  elif g.gl == GL_SDIV { em.out.push("(and (distinct "); _emit_bv(&em, g.e2); em.out.push(" #x0000000000000000) (not (and (= "); _emit_bv(&em, g.e1); em.out.push(f" #x{smin_u(g.bits):016x}) (= "); _emit_bv(&em, g.e2); em.out.push(" #xffffffffffffffff))))") }
- else { if g.sg { em.out.push("(and (bvsge "); _emit_bv(&em, g.e1); em.out.push(" #x0000000000000000) ") }; em.out.push("(bvult "); _emit_bv(&em, g.e1); em.out.push_byte(' '); if g.has_clen { _bv64(&em.out, g.clen) } elif g.e2 != NO && ctx.exprs[g.e2].kind == EK_IDENT && sm.einfo[g.e2].rk == RK_LOCAL { _decl_s(&em, sm.einfo[g.e2].r1, true) } else { _decl_u(&em) }; em.out.push(if g.sg: "))" else: ")") }
+ else: _emit_bounds(&em,g)
  em.out.push("))\n")
  use full = str.buf_with_cap(em.decls.len + em.out.len + 256)
  full.push("(set-option :produce-models true)\n(set-logic QF_BV)\n; "); _san(&full, g.fn_name); full.push(f" {kind_name(g.kind)}\n{em.decls.as_str()}")

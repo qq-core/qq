@@ -33,6 +33,9 @@ struct DeferItem:
  is_use bool
  s, n, lid uint
 
+struct SmtRead: goal,mask uint
+struct SmtPath: start,count,prior uint
+
 struct Ver:
  ctx *Ctx
  sm *Sema
@@ -59,9 +62,12 @@ struct Ver:
  elid_trail Vec<uint>
  obs Vec<Ob>
  fn_names Vec<str>
- pc, pm, smt_ps, smt_pn, spc Vec<uint>
+ pc,pm,spc Vec<uint>
  pn, pv, spn, spv Vec<bool>
  smt_q Vec<SmtGoal>
+ paths Vec<SmtPath>
+ reads Vec<SmtRead>
+ read_base uint
  epool Vec<Env>
 
 pkg ver_trunc(sm *Sema, v Val, tid uint) Val:
@@ -131,6 +137,27 @@ pkg ver_pv_rest(v *Ver, m uint):
 pkg ver_pv_kill(v *Ver, mask uint):
  if v.has_smt && !v.peek && !v.in_ind && mask != 0:
   for i..v.pv.len { if v.pv[i] && (v.pm[i] & mask) != 0: v.pv[i] = false }
+  for i in v.read_base..v.reads.len:
+   if (v.reads[i].mask & mask)!=0: v.reads[i].mask=0
+
+// Retain only earlier checked reads on this continuation.
+pkg ver_push_read(v *Ver,ba,ix,mask uint) uses alloc:
+ if v.in_ind||v.smt_q.len==0: return
+ i=v.smt_q.len - 1;g=&v.smt_q[i]
+ if g.gl==GL_BOUNDS&&g.e1==ix&&g.e2==ba&&v.paths[i].prior==NO:
+  v.reads.push(SmtRead{goal=i =mask})
+
+_prior_read(v *Ver,ix,ba uint) uint:
+ if v.ctx.exprs[ix].kind!=EK_IDENT||v.ctx.exprs[ba].kind!=EK_IDENT: return NO
+ ii=&v.sm.einfo[ix];bi=&v.sm.einfo[ba]
+ if ii.rk!=RK_LOCAL||bi.rk!=RK_LOCAL: return NO
+ i=v.reads.len
+ while i > v.read_base:
+  i--;r=v.reads[i]
+  if r.mask==0: continue
+  g=&v.smt_q[r.goal]
+  if v.sm.einfo[g.e1].r1==ii.r1&&v.sm.einfo[g.e2].r1==bi.r1: return r.goal
+ NO
 
 pkg ver_forget_loc_fs(v *Ver, e *Env, lid uint, keep_len bool):
  if (v.field_masks.roots & (1 << lid)) == 0: return
@@ -218,7 +245,8 @@ pkg ver_rec(v *Ver, e *Env, kind uint, ln uint, st uint, det str, eid uint, g Sm
  if el: v.elidable++
  if v.has_smt && eff != ST_ASSUMED && g.gl != 0:
   g.dir = v.opts.smt_dir; g.fn_name = v.fn_name; g.fid = v.fid; g.kind = kind; g.idx = v.smt_idx; v.smt_idx++
-  v.smt_q.push(g); v.smt_ps.push(v.spc.len); v.smt_pn.push(v.pc.len)
+  prior=if g.gl==GL_BOUNDS&&v.reads.len > v.read_base: _prior_read(v,g.e1,g.e2) else: NO
+  v.paths.push(SmtPath{start=v.spc.len count=v.pc.len =prior});v.smt_q.push(g)
   for i..v.pc.len { v.spc.push(v.pc[i]); v.spn.push(v.pn[i]); v.spv.push(v.pv[i]) }
 
 _verify_fn(v *Ver, fid uint, f FnInfo, fn_name str) uses alloc:
@@ -345,9 +373,9 @@ run_verify(sm *Sema, opts VerOpts, roots ?const *Vec<bool> = none,
   tpc = vec.new<uint>(); tpn = vec.new<bool>(); tpv = vec.new<bool>()
   for i..v.smt_q.len:
    tpc.clear(); tpn.clear(); tpv.clear()
-   ps = v.smt_ps[i]; pl = v.smt_pn[i]
+   p=v.paths[i];ps=p.start;pl=p.count
    for j..pl { tpc.push(v.spc[ps + j]); tpn.push(v.spn[ps + j]); tpv.push(v.spv[ps + j]) }
-   path=smt_emit(ctx,sm,v.smt_q[i],&tpc,&tpn,&tpv)
+   path=smt_emit(ctx,sm,v.smt_q[i],&tpc,&tpn,&tpv,if p.prior < i: &v.smt_q[p.prior] else: none)
    if path.len>0 { res.smt_failed_path=path; return res }
  cert = cert_finish(&h, &v.obs, &ctx.sp)
  st = RepStats{=proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed elidable=v.elidable cert brief=opts.brief json=opts.json}

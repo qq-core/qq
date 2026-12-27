@@ -11,7 +11,7 @@ import verify_refine.*
 import verify_inv.*
 import verify_eval: eval_ex,eval_cond,exec_if,exec_match
 import verify: Ver,InvCtx,DeferItem,ver_trunc,ver_env_new,ver_env_clone,ver_env_put
-import verify: ver_env_take,ver_push_pc,ver_pop_pc,ver_pv_snap,ver_pv_rest,ver_pv_kill
+import verify: ver_env_take,ver_push_read,ver_push_pc,ver_pop_pc,ver_pv_snap,ver_pv_rest,ver_pv_kill
 import verify: ver_forget_loc_fs,ver_kill_loc,ver_havoc_mem,ver_havoc_other_mem
 import verify: ver_havoc_self,ver_havoc_mut,ver_run_defers
 
@@ -34,6 +34,7 @@ _refine_checked_slice_read(v *Ver,e *Env,id uint) uses alloc:
  if bl>=e.nloc||il>=e.nloc||bl>=64||il>=64||(v.addr_mask & ((1 <<bl)|(1 <<il)))!=0: return
  if v.sm.is_signed(ii.ty): env_set(e,il,v_meet(e.vals[il],v_s(I0,I64_MAX)))
  _=env_add_rel(e,il,R_LTU,e.nloc+bl)
+ if v.has_smt&&!e.dead: ver_push_read(v,ba,ix,(1<<bl)|(1<<il))
 
 _exec_assign(v *Ver,e *Env,sa,sb,sc,sln uint,is_new bool) uses alloc:
  lk=v.ctx.exprs[sa].kind;lei=&v.sm.einfo[sa];lrk=lei.rk;lr1=lei.r1;lr2=lei.r2;lty=lei.ty
@@ -252,13 +253,16 @@ _exec_stmt(v *Ver,e *Env,sid uint) uses alloc:
  elif k==SK_DEFER:
   if v.want_obs:
    de=ver_env_new(v,e.nloc);de.over=true;de.br=true;spv=ver_pv_snap(v);ver_pv_rest(v,0)
+   rb=v.read_base;v.read_base=v.reads.len
    odb=v.defers.len;exec_blk(v,&de,sa,sb,0);v.defers.truncate(odb);ver_env_put(v,de);ver_pv_rest(v,spv)
+   v.read_base=rb
   v.defers.push(DeferItem{s=sa n=sb})
 
 pkg exec_blk(v *Ver,e *Env,s uint,n uint,rm uint) uses alloc:
  tail=v.in_tail;v.in_tail=false;db=v.defers.len;eff_n=n
  is_t=tail&&v.tail_ok&&rm==0&&v.dst_lid==NO&&!v.want_val&&v.inv_ctx.n==0&&v.ind_nc==0
  if is_t {while eff_n > 0&&!chk_blk(v,s+eff_n - 1,1): eff_n--;if eff_n==0: return}
+ read_n=v.reads.len
  for i..eff_n:
   if e.dead: break
   sid=v.ctx.ids[s+i]
@@ -297,4 +301,5 @@ pkg exec_blk(v *Ver,e *Env,s uint,n uint,rm uint) uses alloc:
     if !e.dead: v.if_val=v_top()
     break
   v.in_tail=is_t&&i+1==eff_n;_exec_stmt(v,e,sid);v.in_tail=false
+ if v.has_smt: v.reads.truncate(read_n)
  if v.defers.len > db {if !e.dead&&!is_t: ver_run_defers(v,e,db);v.defers.truncate(db)}

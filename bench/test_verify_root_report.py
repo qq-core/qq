@@ -129,6 +129,24 @@ def check(qq, sdk, scratch):
             assert data['ok'] is False, data
             assert {(row['file'], row['code']) for row in data['errors']} == {(name, code)}, result
 
+    reads = make(
+        'verify-reads',
+        'read(a,other []uint,i,j i8,b bool) uint:\n'
+        ' x=0\n if b:\n  y=a[i]\n  x=y+a[i]\n else:\n  x=a[i]\n'
+        ' z=a[i]\n defer: _=a[i]\n i=j\n q=a[i]\n a=other\n x+z+q+a[i]\n'
+        'main() uint: 0\n',
+    )
+    before = run(reads, '--json', code=0)
+    assert run(reads, '--json', '--smt-dir', 'goals', code=0) == before
+    # Only the repeat in the first arm can reuse the checked signed read.
+    term = '(and (bvsge v_2 #x0000000000000000) (bvult v_2 l_0))'
+    goals = sorted((reads / 'goals').glob('read_bounds_s*.smt2'))
+    assert len(goals) == 7, goals
+    for i, goal in enumerate(goals):
+        text = goal.read_text(encoding='utf-8')
+        assert f'(assert (not {term}))' in text, text
+        assert text.count(f'(assert {term})') == (i == 1), text
+
     export = make('verify-export', 'main() uint ens ret == 1: 1\n')
 
     def output_error(*args, code, path='', as_json=True):
