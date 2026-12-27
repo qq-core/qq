@@ -117,12 +117,14 @@ def check(qq, seed, cwd, *, seed_checks_only=False):
     d = report("f() int: (value() as int) + int(value())\nvalue(): 7\n")
     assert d["ok"] and d["mem_casts"] == d["unchecked_operations"] == 0, d
     d = report("""import std/par
+enum Phase: Pending,Ready
 recv(o *par.OneShot<uint>) ?uint uses sync panic: o.recv()
 try_recv(o *par.OneShot<uint>) ?uint uses sync panic: o.try_recv()
+read_phase(o *par.OneShot<Phase>) ?Phase uses sync panic: o.try_recv()
 """)
     fns = {row["fn"] for row in d["reachable_trust_sites"]}
     assert d["root_uses_mem"] == 0, d
-    assert "mem.Uninit.take_live" not in fns, d
+    assert {"mem.Uninit.take_live", "mem.Uninit._take_live_owned"}.isdisjoint(fns), d
     assert "par.OneShot.recv" not in fns and "par.OneShot.try_recv" not in fns, d
     d = report("""import std/par
 take(s *par.Shared<uint>) ?uint uses alloc sync: s.take_last()

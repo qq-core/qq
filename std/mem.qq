@@ -128,7 +128,9 @@ Uninit<T>.take() T uses mem: load(&_val)
 
 // The caller guarantees that the slot is initialized.
 pkg Uninit<T>.take_live() T:
- if T.has_close || !(T.is_int || T.is_float || T.kind=="bool" || T.kind=="void" || T.kind=="ptr" || T.kind=="slice" || T.kind=="str" || T.kind=="bytes" || T.kind=="fn"): return _take_live_owned()
+ if T.has_close: return _take_live_owned()
+ if !(T.is_int||T.is_float||T.is_plain_enum||T.kind=="bool"||T.kind=="void"||T.kind=="ptr"||
+  T.kind=="slice"||T.kind=="str"||T.kind=="bytes"||T.kind=="fn"): return _take_live_owned()
  _val
 
 pkg Uninit<T>._take_live_owned() T: trust { load(&_val) }
