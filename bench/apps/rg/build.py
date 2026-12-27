@@ -9,13 +9,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import (build_qq, cargo_release, compile_one, digest, source_revision, source_sizes,
+from apps.flagship import (APPS, build_qq, cargo_release, compile_one, digest, source_revision, source_sizes,
                            source_snapshot)
 from measure import require_tools, run
 from checks import BYTE, REPO
 
 SOURCES = {
-    "qq": ["search.qq"], "c": ["search.c"], "rust": ["rust/search.rs"],
+    "qq": list(APPS["rg"]), "c": ["search.c"], "rust": ["rust/search.rs"],
     "go": ["go/search.go"], "zig": ["search.zig"], "blood": ["blood/main.blood"],
 }
 MANIFESTS = ["rust/Cargo.toml", "rust/Cargo.lock", "blood/package.blood", "blood/package.lock"]

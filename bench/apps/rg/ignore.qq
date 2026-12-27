@@ -1,0 +1,128 @@
+import std/fs
+import std/glob
+import std/opt
+import std/par
+import std/str
+import std/vec
+
+pkg struct Rule: pattern str.Buf,base,priority uint,path,dir,allow bool
+struct _Group: rules vec.Vec<Rule>,parent ?par.Shared<_Group>
+pkg struct Rules: head ?par.Shared<_Group>
+
+_Group._take_parent() ?_Group uses alloc sync:
+ if handle=opt.as_mut(&parent): return handle.take_last()
+ none
+
+_Group.close() uses alloc sync:
+ // Release uniquely held ancestors without recursing through deep trees.
+ pending=_take_parent()
+ rules.close()
+ while node=pending: pending=node._take_parent()
+
+pkg Rules.clone() Rules uses sync:
+ if handle=opt.as_ref(&head): return Rules{head=handle.clone()}
+ Rules{}
+
+pkg Rules.prepend(rules vec.Vec<Rule>) uses alloc sync:
+ if rules.len==0: return
+ parent=opt.take(&head)
+ group=par.shared(_Group{=rules parent})
+ old=opt.replace(&head,group)
+
+pkg Rules.ignored(full,leaf str,dir bool) bool:
+ // Scan nearest rules first. Higher-priority sources can override them.
+ link=opt.as_ref(&head)
+ best=0;skip=false
+ while handle=link:
+  group=handle.as_ref()
+  i=group.rules.len
+  while i>0:
+   i--
+   r=&group.rules[i]
+   if r.priority<=best||r.dir&&!dir: continue
+   target=if r.base!=0: full[r.base..] else: leaf
+   hit=if r.path: glob.match_path(r.pattern,target) else: glob.is_match(r.pattern,target)
+   if hit:
+    best=r.priority;skip=!r.allow
+    if best==3: return skip
+  link=opt.as_ref(&group.parent)
+ skip
+
+pkg load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
+ text=fs.read_all(path) !_: fail io
+ for raw in str.lines(str.strip_prefix(text,"\xef\xbb\xbf")):
+  end=raw.len
+  while end>0&&raw[end-1]==' ': end--
+  if end<raw.len:
+   // An odd run of backslashes escapes the first trailing space.
+   start=end
+   while start>0&&raw[start-1]=='\\': start--
+   end+=(end-start)%2
+  line=raw[..end]
+  if line.len==0||line[0]=='#': continue
+  allow=line[0]=='!'
+  if allow: line=line[1..]
+  dir=line.len!=0&&line[line.len-1]=='/'
+  if dir: line=line[..line.len-1]
+  path_rule=str.index_of_byte(line,'/')!=none
+  if line.len!=0&&line[0]=='/': line=line[1..]
+  if line.len!=0:
+   braces=str.index_of_byte(line,'{')!=none||str.index_of_byte(line,'}')!=none
+   pattern,expand=if braces {_ignore_braces(line,path_rule) else {continue}} else: (str.buf_from(line),false)
+   // A terminal double star matches descendants of the directory.
+   if str.ends_with(line,"/**"): pattern.push("/*")
+   offset=if path_rule: base else: 0
+   rules.push(Rule{=pattern base=offset priority dir allow path=path_rule||expand})
+
+struct IgnoreBrace: open,arm uint
+
+// Keep the basename matcher for class syntax that the path glob interprets differently.
+_simple_ignore_class_end(s str,i uint) uint:
+ j=i+1
+ if j<s.len&&(s[j] in '!','^'): j++
+ first=true
+ while j<s.len:
+  c=s[j]
+  if c==']'&&!first: return j+1
+  if c=='\\'||c>=128||(c=='['&&(j+1>=s.len||s[j+1]!=']')): return 0
+  first=false
+  if s.len-j>=3&&s[j+1]=='-'&&s[j+2]!=']':
+   hi=s[j+2]
+   if hi<c||hi in '\\','['||hi>=128: return 0
+   j+=3
+   if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']': return 0
+  else: j++
+ 0
+
+// Ripgrep drops empty arms of a mixed group and elides an entirely empty group.
+_ignore_braces(s str,path_rule bool) ?(str.Buf,bool) uses alloc:
+ groups=vec.new<IgnoreBrace>()
+ out=str.buf_with_cap(s.len)
+ kept=0
+ i=0
+ while i<s.len:
+  c=s[i];j=i+1
+  if c=='\\':
+   if j==s.len: return none
+   j++
+  elif c=='[':
+   j=_simple_ignore_class_end(s,i)
+   if j==0: return (str.buf_from(s),false)
+  elif c=='{':
+   groups.push(IgnoreBrace{open=out.len arm=out.len+1})
+  elif c=='}':
+   g=groups.pop() else return none
+   if out.len==g.open+1:
+    out.truncate(g.open);i=j;continue
+   if out.len==g.arm: out.truncate(g.arm-1)
+   kept++
+  elif c==','&&groups.len>0:
+   k=groups.len-1
+   if out.len==groups[k].arm {i=j;continue}
+   groups[k].arm=out.len+1
+  if j==i+1: out.push_byte(c) else: out.push(s[i..j])
+  i=j
+ if groups.len>0: return none
+ // Keep path glob semantics and preserve patterns that exceed the rewrite limits.
+ if path_rule||kept>4||out.len>512 {out.clear();out.push(s);return (out,false)}
+ (out,kept>0)

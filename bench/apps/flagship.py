@@ -22,7 +22,10 @@ from agent_cost.compare_langs import tokenize_batch
 from measure import run
 
 ROOT = HERE.parents[1]
-APPS = {"gzip": "main.qq", "rg": "search.qq", "http": "http.qq", "hash": "hash.qq", "data": "data.qq"}
+APPS = {
+    "gzip": ("main.qq",), "rg": ("search.qq", "ignore.qq"), "http": ("http.qq",),
+    "hash": ("hash.qq",), "data": ("data.qq",),
+}
 QQ_PROGRAMS = ("qq",)
 _CARGO_ENV_UNSET = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
                     "CARGO_TARGET_*_RUSTFLAGS", "CARGO_PROFILE_RELEASE_*")
@@ -93,7 +96,9 @@ def source_sizes(qq, here, files, shared_tests):
     sources = {p: (here / p).read_text(encoding="utf8") for names in files.values() for p in names}
     if any(len(source.splitlines()) > 500 for source in sources.values()):
         raise ValueError("An application source exceeds 500 lines")
-    sources["pretty"] = run([qq, "fmt", "--pretty", here / files["qq"][0]], cwd=ROOT).stdout
+    pretty = {p: f"pretty/{p}" for p in files["qq"]}
+    sources.update((output, run([qq, "fmt", "--pretty", here / p], cwd=ROOT).stdout)
+                   for p, output in pretty.items())
     for p in shared_tests:
         sources[p] = (here / p).read_text(encoding="utf8")
     tokens = tokenize_batch(sources)
@@ -104,7 +109,7 @@ def source_sizes(qq, here, files, shared_tests):
         result[lang] = dict(loc=sum(len(sources[p].splitlines()) for p in names),
                             prod_o200k=sum(tokens[p]["o200k"] for p in names),
                             test_o200k=0, files=names)
-    result["qq"]["qq_pretty_prod_o200k"] = tokens["pretty"]["o200k"]
+    result["qq"]["qq_pretty_prod_o200k"] = sum(tokens[p]["o200k"] for p in pretty.values())
     result["shared_fixture_o200k"] = sum(tokens[p]["o200k"] for p in shared_tests)
     return result
 
@@ -196,20 +201,26 @@ def verify_receipts(work, info, source):
         raise ValueError("Build receipt changed since prepare")
 
 
-def check_qq(qq, source, *, cutover=False, env=None):
-    """Check the exact app and standard library used for the release build."""
-    child = dict(os.environ if env is None else env, QQ_STD=str(ROOT / "std"))
-    run([qq, "fmt", "--check", source], cwd=ROOT, env=child)
-    args = [qq, "check", "--dead", "--warn-leaks"]
-    run([*args, source], cwd=ROOT, env=child)
-    if cutover:
-        run([*args, "--safety-cfg-cutover", source], cwd=ROOT, env=child)
+def _check_safety(qq, source, child):
     safety = json.loads(run([qq, "safety", "--json", source], cwd=ROOT, env=child).stdout)
     zero = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
     failed = [key for key in zero if type(safety.get(key)) is not int or safety[key] != 0]
     if safety.get("ok") is not True or failed:
         raise ValueError(f"{source} failed qq safety checks for {', '.join(failed) or 'ok'}")
     return safety
+
+
+def check_qq(qq, source, *, cutover=False, env=None):
+    """Check the exact app and standard library used for the release build."""
+    child = dict(os.environ if env is None else env, QQ_STD=str(ROOT / "std"))
+    names = APPS.get(source.parent.name, ())
+    sources = [source.with_name(name) for name in names] if names and names[0] == source.name else [source]
+    run([qq, "fmt", "--check", *sources], cwd=ROOT, env=child)
+    args = [qq, "check", "--dead", "--warn-leaks"]
+    run([*args, source], cwd=ROOT, env=child)
+    if cutover:
+        run([*args, "--safety-cfg-cutover", source], cwd=ROOT, env=child)
+    return [_check_safety(qq, path, child) for path in sources][0]
 
 
 def check_compiler(prepared_sha256, *, recorded=None):
@@ -307,7 +318,7 @@ def main():
     failed = False
     for name in ([args.app] if args.app else APPS):
         try:
-            safety = check_qq(qq, HERE / name / APPS[name], cutover=args.safety_cfg_cutover)
+            safety = check_qq(qq, HERE / name / APPS[name][0], cutover=args.safety_cfg_cutover)
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"{name} failed\n{exc}", file=sys.stderr)
             failed = True

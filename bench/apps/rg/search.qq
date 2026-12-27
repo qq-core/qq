@@ -1,5 +1,4 @@
 import std/fs
-import std/glob
 import std/io
 import std/par
 import std/regex
@@ -7,6 +6,7 @@ import std/regex_ext as re
 import std/str
 import std/sync
 import std/vec
+import ignore
 
 struct Query: fixed bool,needle str.Buf,re regex.Regex,pair_keys byte[8],pair_count uint
 struct Search: tail,output str.Buf
@@ -265,108 +265,7 @@ Search.scan(path str,block bytes,wide *WideMatch,q const *Query)!io uses io allo
   output.push_u64(hits)
   output.push_byte('\n')
 
-struct Rule: pattern str.Buf,base,priority uint,path,dir,allow bool
-struct Folder: name str.Buf,rules vec.Vec<Rule>
-
-Folder.load_rules(path str,priority uint)!io uses io alloc:
- text=fs.read_all(path) !_: fail io
- for raw in str.lines(str.strip_prefix(text,"\xef\xbb\xbf")):
-  end=raw.len
-  while end>0&&raw[end-1]==' ': end--
-  if end<raw.len:
-   // An odd run of backslashes escapes the first trailing space.
-   start=end
-   while start>0&&raw[start-1]=='\\': start--
-   end+=(end-start)%2
-  line=raw[..end]
-  if line.len==0||line[0]=='#': continue
-  allow=line[0]=='!'
-  if allow: line=line[1..]
-  dir=line.len!=0&&line[line.len-1]=='/'
-  if dir: line=line[..line.len-1]
-  path_rule=str.index_of_byte(line,'/')!=none
-  if line.len!=0&&line[0]=='/': line=line[1..]
-  if line.len!=0:
-   braces=str.index_of_byte(line,'{')!=none||str.index_of_byte(line,'}')!=none
-   pattern,expand=if braces {_ignore_braces(line,path_rule) else {continue}} else: (str.buf_from(line),false)
-   // A terminal double star matches descendants of the directory.
-   if str.ends_with(line,"/**"): pattern.push("/*")
-   base=if path_rule: name.len+1 else: 0
-   rules.push(Rule{=pattern base priority dir allow path=path_rule||expand})
-
-Folder.ignored(full,leaf str,dir bool) bool:
- // Higher-priority sources win even over rules in a nearer directory.
- i=rules.len;best=0;skip=false
- while i>0:
-  i--
-  r=&rules[i]
-  if r.priority<=best||r.dir&&!dir: continue
-  target=if r.base!=0: full[r.base..] else: leaf
-  hit=if r.path: glob.match_path(r.pattern,target) else: glob.is_match(r.pattern,target)
-  if hit:
-   best=r.priority;skip=!r.allow
-   if best==3: break
- skip
-
-Folder.child(path str) Folder uses alloc:
- copy=vec.with_cap<Rule>(rules.len)
- for i..rules.len:
-  r=&rules[i]
-  copy.push(Rule{pattern=str.buf_from(r.pattern) base=r.base priority=r.priority path=r.path dir=r.dir allow=r.allow})
- Folder{name=str.buf_from(path) rules=copy}
-
-struct IgnoreBrace: open,arm uint
-
-// Keep the basename matcher for class syntax that the path glob interprets differently.
-_simple_ignore_class_end(s str,i uint) uint:
- j=i+1
- if j<s.len&&(s[j] in '!','^'): j++
- first=true
- while j<s.len:
-  c=s[j]
-  if c==']'&&!first: return j+1
-  if c=='\\'||c>=128||(c=='['&&(j+1>=s.len||s[j+1]!=']')): return 0
-  first=false
-  if s.len-j>=3&&s[j+1]=='-'&&s[j+2]!=']':
-   hi=s[j+2]
-   if hi<c||hi in '\\','['||hi>=128: return 0
-   j+=3
-   if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']': return 0
-  else: j++
- 0
-
-// Ripgrep drops empty arms of a mixed group and elides an entirely empty group.
-_ignore_braces(s str,path_rule bool) ?(str.Buf,bool) uses alloc:
- groups=vec.new<IgnoreBrace>()
- out=str.buf_with_cap(s.len)
- kept=0
- i=0
- while i<s.len:
-  c=s[i];j=i+1
-  if c=='\\':
-   if j==s.len: return none
-   j++
-  elif c=='[':
-   j=_simple_ignore_class_end(s,i)
-   if j==0: return (str.buf_from(s),false)
-  elif c=='{':
-   groups.push(IgnoreBrace{open=out.len arm=out.len+1})
-  elif c=='}':
-   g=groups.pop() else return none
-   if out.len==g.open+1:
-    out.truncate(g.open);i=j;continue
-   if out.len==g.arm: out.truncate(g.arm-1)
-   kept++
-  elif c==','&&groups.len>0:
-   k=groups.len-1
-   if out.len==groups[k].arm {i=j;continue}
-   groups[k].arm=out.len+1
-  if j==i+1: out.push_byte(c) else: out.push(s[i..j])
-  i=j
- if groups.len>0: return none
- // Keep path glob semantics and preserve patterns that exceed the rewrite limits.
- if path_rule||kept>4||out.len>512 {out.clear();out.push(s);return (out,false)}
- (out,kept>0)
+struct Folder: name str.Buf,rules ignore.Rules
 
 enum Job: Directory(Folder),Files(str.Buf)
 struct Work: stacks vec.Vec<vec.Vec<Job>>,pending uint,failed bool
@@ -418,13 +317,15 @@ Worker.directory(folder Folder,block bytes,pike *WideMatch,q const *Query)!io us
  path.push_byte('/')
  base=path.len
  if repo:
+  rules=vec.new<ignore.Rule>()
   for name,kind in entries:
    priority=if name==".gitignore": 1 elif name==".ignore": 2 elif name==".rgignore": 3 else: 0
    if priority==0: continue
    path.truncate(base)
    path.push(name)
    if kind==fs.PK_FILE||kind==fs.PK_OTHER&&fs.path_kind(path)==fs.PK_FILE:
-    folder.load_rules(path,priority)?
+    ignore.load(&rules,path,base,priority)?
+  folder.rules.prepend(rules)
  children=vec.new<Job>()
  wide=parallel&&entries.len()>=128
  share=false
@@ -435,9 +336,9 @@ Worker.directory(folder Folder,block bytes,pike *WideMatch,q const *Query)!io us
   path.truncate(base)
   path.push(name)
   k=if kind==fs.PK_OTHER: fs.path_kind(path) else: kind
-  if repo&&folder.ignored(path,name,k==fs.PK_DIR): continue
+  if repo&&folder.rules.ignored(path,name,k==fs.PK_DIR): continue
   if k==fs.PK_DIR:
-   children.push(Job.Directory(folder.child(path)))
+   children.push(Job.Directory(Folder{name=str.buf_from(path) rules=folder.rules.clone()}))
    if children.len>=8: publish(&children)
   elif k==fs.PK_FILE:
    if wide:
