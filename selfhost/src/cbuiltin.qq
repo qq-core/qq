@@ -47,14 +47,14 @@ _mem(fc *chk.FnCtx,ex *Expr,bid uint) uint:
     a=ctx.exprs[id]
     if fc.report && view_coerce.is_owner_view(sm,vt,inner):
      msg=f"'store' requires an exact '{sm.fmt_ty(inner)}' value, not an implicit view of '{sm.fmt_ty(vt)}'"
-     err_code(ctx,"E116",a.file,a.line,a.col,ctx.sp.take(&msg))
+     _type_error_buf(ctx,a.file,a.line,a.col,&msg)
     else: _compat(fc,ex,i,id,vt,inner)
   elif bid==BI_MEMCPY && i==1:
    st=check_expr(fc,id,NO)
    if fc.report && st!=T_ERR && !sm.is_ptr(st):
     a=ctx.exprs[id]
     msg=f"memcpy source expects a pointer, got '{owned.diagnostic_type(sm,st)}'"
-    err_code(ctx,"E116",a.file,a.line,a.col,ctx.sp.take(&msg))
+    _type_error_buf(ctx,a.file,a.line,a.col,&msg)
   elif i<n: _=_arg(fc,ex,i,T_U64)
   else: _=check_expr(fc,id,T_U64)
  if bid!=BI_LOAD: T_VOID elif inner!=NO: inner else: T_U64
@@ -86,7 +86,7 @@ _fd(fc *chk.FnCtx,ex *Expr,bid uint) uint:
    if fc.report && t!=T_ERR && !sm.is_int(t):
     a=ctx.exprs[id]; name=ctx.exprs[ex.a].s
     msg=f"'{name}' expects 'int' or 'uint' fd, got '{sm.fmt_ty(t)}'"
-    err_code(ctx,"E116",a.file,a.line,a.col,ctx.sp.take(&msg))
+    _type_error_buf(ctx,a.file,a.line,a.col,&msg)
   else: _=_arg(fc,ex,i,if i==1: buf elif i==2 && buf!=NO: T_U64 else: NO)
  T_I64
 
@@ -267,3 +267,7 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
   for i in 2..ex.ival: _=check_expr(fc, fc.sm.ctx.cargs[ex.d + i].val, NO)
   return T_VOID
  T_ERR
+
+_type_error_buf(ctx *Ctx,fi,ln,col uint,buf *Buf) uses alloc mem io:
+ text=ctx.sp.take(buf)
+ err_code(ctx,"E116",fi,ln,col,text)
