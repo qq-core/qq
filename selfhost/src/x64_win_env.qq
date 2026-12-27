@@ -1,0 +1,141 @@
+/// Win64 environment snapshots keep original UTF-16 names and borrowed code page values.
+import x64_asm.*;import x64_rt_linux.*;import x64_rt_win: k32
+
+const _HEADER=8
+const _ORIGINAL=64;const _BASE=72;const _ROW=80;const _NEXT=88
+const _QUERY_HEAP=48;const _QUERY_WIDE=56
+const _QUERY=64;const _STACK_UNITS=128
+const _MAX_UNITS=32766;const _MAX_BYTES=4*_MAX_UNITS
+
+// RBX scans the value. RDI appends its bytes and RDX returns the byte count.
+// An ASCII prefix can be copied directly. A value with any wider unit is
+// converted from its original UTF-16 start into the same destination.
+_value(a *Asm,imps *Vec<str>) uint:
+ a.mov_rr(RSI,RBX);a.mov_rr(R8,RDI)
+ ascii=a.pos()
+ a.load(RAX,RBX,0,2);a.add_i(RBX,2);a.test_(RAX,RAX);end_ascii=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,127);wide=a.jcc_rel32(CC_A)
+ a.store(RDI,0,RAX,1);a.add_i(RDI,1);a.jmp_pos(ascii)
+ a.patch_here(end_ascii);a.mov_rr(RDX,RDI);a.sub(RDX,R8);done=a.jmp_rel32()
+ a.patch_here(wide);a.mov_rr(RDI,R8)
+ scan=a.pos()
+ a.load(RAX,RBX,0,2);a.add_i(RBX,2);a.test_(RAX,RAX);a.jcc_pos(CC_NE,scan)
+ a.store(RSP,_NEXT,RBX,8)
+ a.mov_rr(RAX,RBX);a.mov_rr(RBX,RSI);a.sub(RAX,RSI);a.sub_i(RAX,2)
+ a.shr_i(RAX,1);a.mov_rr(RSI,RAX)
+ a.mov_rr(RCX,RSI);a.shl_i(RCX,2);a.mov_ri64(RAX,0x7fffffff);a.cmp(RCX,RAX);a.cmovcc(CC_A,RCX,RAX)
+ a.store(RSP,40,RCX,8);x64_win_args.from_wide(a,imps,false)
+ a.test_(RAX,RAX);failed=a.jcc_rel32(CC_E)
+ a.load(RBX,RSP,_NEXT,8);a.mov_rr(RDX,RAX);a.add(RDI,RAX)
+ a.patch_here(done)
+ failed
+
+/// Each row stores two u32 lengths, the UTF-16 name and the converted value.
+/// Rows start on even addresses. A zero name length marks the end.
+pkg emit_snapshot(a *Asm,imps *Vec<str>,alloc_pos,free_pos uint) uint uses alloc:
+ p=prolog(a,3,RBX,RSI,RDI,96)
+ a.xor32(RDI,RDI);k32(a,imps,"GetEnvironmentStringsW")
+ a.test_(RAX,RAX);missing=a.jcc_rel32(CC_E)
+ a.store(RSP,_ORIGINAL,RAX,8);a.mov_rr(RBX,RAX)
+ a.load(RAX,RBX,0,2);a.test_(RAX,RAX);empty=a.jcc_rel32(CC_E)
+ a.xor32(RSI,RSI)
+ size=a.pos()
+ a.load_idx(RAX,RBX,RSI,1,0,4);a.add_i(RSI,1)
+ a.cmp_i(RSI,0x7ffffffe);large=a.jcc_rel32(CC_A)
+ a.test_(RAX,RAX);a.jcc_pos(CC_NE,size)
+ // A row with k name units and v value units occupies at most 8+2*k+4*v+1
+ // bytes. Four bytes per source unit cover the row and the sentinel.
+ a.mov_rr(RCX,RSI);a.shl_i(RCX,2);a.add_i(RCX,_HEADER)
+ a.call_pos(alloc_pos);a.store(RSP,_BASE,RAX,8);a.mov_rr(RDI,RAX)
+ entry=a.pos()
+ a.load(RAX,RBX,0,2);a.test_(RAX,RAX);end=a.jcc_rel32(CC_E)
+ a.mov_rr(R9,RBX)
+ key=a.pos()
+ a.load(RAX,RBX,0,2);a.add_i(RBX,2);a.test_(RAX,RAX);a.jcc_pos(CC_E,entry)
+ a.cmp_i(RAX,61);a.jcc_pos(CC_NE,key)
+ a.lea(RCX,RBX,-2);a.sub(RCX,R9);a.shr_i(RCX,1)
+ // Windows can include =Drive pseudo-variables. Keep them out of os.env.
+ a.test_(RCX,RCX);drive=a.jcc_rel32(CC_E)
+ a.store(RSP,_ROW,RDI,8);a.store(RDI,0,RCX,4);a.add_i(RDI,_HEADER)
+ a.mov_rr(RSI,R9);a.shl_i(RCX,1);a.u8(0xf3);a.u8(0xa4) // rep movsb
+ converted=_value(a,imps)
+ a.load(RAX,RSP,_ROW,8);a.store(RAX,4,RDX,4)
+ a.add_i(RDI,1);a.and_i(RDI,-2);a.jmp_pos(entry)
+ a.patch_here(drive)
+ skip=a.pos()
+ a.load(RAX,RBX,0,2);a.add_i(RBX,2);a.test_(RAX,RAX);a.jcc_pos(CC_NE,skip);a.jmp_pos(entry)
+ a.patch_here(end);a.xor32(RAX,RAX);a.store(RDI,0,RAX,4);a.load(RDI,RSP,_BASE,8)
+ publish=a.jmp_rel32()
+ a.patch_here(converted);a.load(RCX,RSP,_BASE,8);a.call_pos(free_pos);a.xor32(RDI,RDI)
+ a.patch_here(publish);a.patch_here(empty);a.patch_here(large)
+ a.load(RCX,RSP,_ORIGINAL,8);k32(a,imps,"FreeEnvironmentStringsW")
+ a.test32_i(RAX,0xffffffff);released=a.jcc_rel32(CC_NE)
+ a.mov_rr(RCX,RDI);a.call_pos(free_pos);a.xor32(RDI,RDI)
+ a.patch_here(released);a.patch_here(missing)
+ a.mov_rr(RAX,RDI);epilog(a,3,RBX,RSI,RDI)
+ p
+
+// RBX and RSI initially hold the input bytes and their count. On success
+// they hold the number of UTF-16 units and the address of the decoded query.
+_query(a *Asm,imps *Vec<str>,alloc_pos uint) uint:
+ a.lea(R10,RSP,_QUERY);a.cmp_i(RSI,_STACK_UNITS);small=a.jcc_rel32(CC_BE)
+ a.lea_idx(RCX,RSI,RSI,0,0);a.call_pos(alloc_pos);a.mov_rr(R10,RAX)
+ a.store(RSP,_QUERY_HEAP,RAX,8)
+ a.patch_here(small);a.store(RSP,_QUERY_WIDE,R10,8);a.xor32(R9,R9)
+ ascii=a.pos()
+ a.load_idx(RAX,RBX,R9,0,0,1);a.test32_i(RAX,128);wide=a.jcc_rel32(CC_NE)
+ a.store_idx(R10,R9,1,0,RAX,2);a.add_i(R9,1);a.cmp(R9,RSI);a.jcc_pos(CC_B,ascii)
+ a.mov_rr(RBX,RSI);done=a.jmp_rel32()
+ a.patch_here(wide);a.xor32(RCX,RCX);a.mov_ri64(RDX,8) // CP_ACP, MB_ERR_INVALID_CHARS
+ a.mov_rr(R8,RBX);a.mov_rr(R9,RSI);a.store(RSP,32,R10,8);a.store(RSP,40,RSI,8)
+ k32(a,imps,"MultiByteToWideChar");a.mov_rr32(RBX,RAX)
+ a.patch_here(done);a.load(RSI,RSP,_QUERY_WIDE,8)
+ // Zero means decoding failed. Check the Windows name limit after decoding.
+ a.lea(RAX,RBX,-1);a.cmp_i(RAX,_MAX_UNITS-1);a.jcc_rel32(CC_A)
+
+struct _Match {hit,different,punct,ordinal uint}
+
+// Try the common ASCII case in line. The operating system compares unequal
+// non-ASCII units using its ordinal case tables.
+_compare(a *Asm,imps *Vec<str>) _Match:
+ a.xor32(RAX,RAX)
+ each=a.pos()
+ a.load_idx(R8,RDI,RAX,1,_HEADER,2);a.load_idx(R9,RSI,RAX,1,0,2)
+ a.cmp(R8,R9);exact=a.jcc_rel32(CC_E)
+ a.mov_rr(R10,R8);a.or_(R10,R9);a.cmp_i(R10,127);fold=a.jcc_rel32(CC_A)
+ a.xor_(R9,R8);a.cmp_i(R9,32);different=a.jcc_rel32(CC_NE)
+ a.or_i(R8,32);a.sub_i(R8,97);a.cmp_i(R8,25);punct=a.jcc_rel32(CC_A)
+ a.patch_here(exact);a.add_i(RAX,1);a.cmp(RAX,RBX);a.jcc_pos(CC_B,each)
+ hit=a.jmp_rel32()
+ a.patch_here(fold)
+ a.lea(RCX,RDI,_HEADER);a.mov_rr(RDX,RBX);a.mov_rr(R8,RSI);a.mov_rr(R9,RBX)
+ a.mov_ri64(RAX,1);a.store(RSP,32,RAX,8)
+ k32(a,imps,"CompareStringOrdinal");a.mov_rr32(RAX,RAX);a.cmp_i(RAX,2)
+ ordinal=a.jcc_rel32(CC_NE)
+ _Match{hit=hit different=different punct=punct ordinal=ordinal}
+
+pkg emit_getenv(a *Asm,imps *Vec<str>,env_off,alloc_pos,free_pos uint) uint uses alloc:
+ p=prolog(a,3,RBX,RSI,RDI,_QUERY+2*_STACK_UNITS)
+ a.xor32(RAX,RAX);a.store(RSP,_QUERY_HEAP,RAX,8)
+ a.test_(RCX,RCX);bad=a.jcc_rel32(CC_E)
+ a.lea(RAX,RDX,-1);a.cmp_i(RAX,_MAX_BYTES-1);length=a.jcc_rel32(CC_A)
+ a.mov_rr(RBX,RCX);a.mov_rr(RSI,RDX)
+ lea_glob(a,R10,env_off);a.load(RDI,R10,0,8)
+ a.test_(RDI,RDI);missing=a.jcc_rel32(CC_E)
+ invalid=_query(a,imps,alloc_pos)
+ entry=a.pos()
+ a.load(RAX,RDI,0,4);a.test_(RAX,RAX);end=a.jcc_rel32(CC_E)
+ a.cmp(RAX,RBX);size=a.jcc_rel32(CC_NE)
+ m=_compare(a,imps)
+ a.patch_here(m.hit);a.lea_idx(RAX,RDI,RBX,1,_HEADER);a.load(RDX,RDI,4,4)
+ found=a.jmp_rel32()
+ a.patch_here(size);a.patch_here(m.different);a.patch_here(m.punct);a.patch_here(m.ordinal)
+ a.load(RAX,RDI,0,4);a.load(RDX,RDI,4,4);a.lea_idx(RDI,RDI,RAX,1,_HEADER)
+ a.lea_idx(RDI,RDI,RDX,0,1);a.and_i(RDI,-2);a.jmp_pos(entry)
+ a.patch_here(bad);a.patch_here(length);a.patch_here(missing);a.patch_here(invalid);a.patch_here(end)
+ a.xor32(RAX,RAX);a.xor32(RDX,RDX)
+ a.patch_here(found);a.load(RCX,RSP,_QUERY_HEAP,8);a.test_(RCX,RCX);stack=a.jcc_rel32(CC_E)
+ a.store(RSP,32,RAX,8);a.store(RSP,40,RDX,8);a.call_pos(free_pos)
+ a.load(RAX,RSP,32,8);a.load(RDX,RSP,40,8)
+ a.patch_here(stack);epilog(a,3,RBX,RSI,RDI)
+ p
