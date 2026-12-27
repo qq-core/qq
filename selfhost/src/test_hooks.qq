@@ -6,32 +6,78 @@ THREAD="$qq_test_thread"
 
 _mod(sm const *Sema,name str) uint:
  for i,m in sm.ctx.mods:
-  if m.is_std && m.file<sm.ctx.files.len && str.path_stem(sm.ctx.files[m.file].path)==name: return i
+  if m.is_std&&m.file<sm.ctx.files.len&&str.path_stem(sm.ctx.files[m.file].path)==name: return i
  NO
 
 _fn(sm const *Sema,mi uint,name str) uint:
  for i,f in sm.fns:
-  if f.module==mi && f.recv==NO && f.name==name && !f.is_test: return i
+  if f.module==mi&&f.recv==NO&&f.name==name&&!f.is_test: return i
  NO
 
 _guard(f const *FnInfo,mi uint) bool:
- f.module==mi && f.recv==NO && (f.name in "fs_guard","clock_guard") && !f.is_test
+ f.module==mi&&f.recv==NO&&(f.name in "fs_guard","clock_guard")&&!f.is_test
 
 check(sm *Sema) uses io alloc mem:
  mi=_mod(sm,"mock")
- if mi==NO || sm.ctx.errs!=0: return
+ if mi==NO||sm.ctx.errs!=0: return
  use refs=vec.filled<uint>(sm.fns.len,NO)
  use live=reach.compute(sm,sm.main_fn,false,refs=&refs)
  for i..sm.fns.len:
-  if !live.fn_live[i] || !_guard(&sm.fns[i],mi): continue
+  if !live.fn_live[i]||!_guard(&sm.fns[i],mi): continue
   f=sm.fns[i]
-  file=f.file; line=f.line; col=f.col
-  if refs[i]!=NO { ex=sm.ctx.exprs[refs[i]]; file=ex.file; line=ex.line; col=ex.col }
+  file=f.file;line=f.line;col=f.col
+  if refs[i]!=NO {ex=sm.ctx.exprs[refs[i]];file=ex.file;line=ex.line;col=ex.col}
   ast.err_code(sm.ctx,"E105",file,line,col,"mock guards are only available to tests and their private helpers")
 
 // The label is assigned only to the trusted SDK function in selected test programs.
 is_thread(f const *FnInfo) bool:
- f.name==THREAD && !f.is_test && f.ret==T_U64 && f.par_n==0
+ f.name==THREAD&&!f.is_test&&f.ret==T_U64&&f.par_n==0
+
+_owned_ptr_type(sm const *Sema,sid uint) uint:
+ if sid>=sm.structs.len: return NO
+ st=sm.structs[sid]
+ if st.module!=_mod(sm,"str")||st.f_n!=3: return NO
+ f=sm.sfields[st.f_s]
+ if f.name!="ptr"||!sm.is_ptr(f.ty)||sm.tys[f.ty].a!=T_U8||sm.is_const_ptr(f.ty): return NO
+ n=sm.sfields[st.f_s+1]
+ c=sm.sfields[st.f_s+2]
+ if n.name!="len"||c.name!="cap"||n.ty!=T_U64||c.ty!=T_U64: return NO
+ f.ty
+
+_buf_field(sm *Sema,obj,sid,idx uint) uint uses alloc:
+ f=sm.sfields[sm.structs[sid].f_s+idx]
+ name=if idx==0: "ptr" elif idx==1: "len" else: "cap"
+ sm.add_typed_expr(Expr{kind=EK_FIELD a=obj s=name},ExprInfo{ty=f.ty rk=RK_FIELD r1=sid r2=idx iface_impl=NO})
+
+// The raw result takes ownership of the detached SDK buffer allocation.
+_publish_owned(sm *Sema,fid uint) uses alloc:
+ if fid==NO: return
+ f=sm.fns[fid]
+ if !f.is_priv||f.fallible||f.ret!=T_STR||f.par_n!=1||f.req_n!=0||f.ens_n!=0: return
+ ty=sm.fparams[f.par_s].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||!view_coerce.is_str_buf_ty(sm,ty): return
+ sid=sm.struct_of(ty)
+ pt=_owned_ptr_type(sm,sid)
+ if pt==NO: return
+ obj=typed.local(sm,0,ty,"")
+ body=sm.ctx.ids.len
+ base_e=_buf_field(sm,obj,sid,0)
+ len_e=_buf_field(sm,obj,sid,1)
+ ptr=drop_emit.bind_value(sm,fid,base_e,NO)
+ len=drop_emit.bind_value(sm,fid,len_e,NO)
+ zero=typed.integer(sm,0,T_U64)
+ null=typed.integer(sm,0,pt)
+ info=StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO}
+ for idx..3:
+  field=_buf_field(sm,obj,sid,idx)
+  value=if idx==0: null else: zero
+  write=typed.stmt(sm,Stmt{kind=SK_ASSIGN a=field b=AO_SET c=value},info)
+  sm.ctx.ids.push(write)
+ raw=sm.add_typed_expr(Expr{kind=EK_SLICE a=ptr b=NO c=len},ExprInfo{ty=T_STR iface_impl=NO})
+ ret=typed.stmt(sm,Stmt{kind=SK_RETURN a=raw},info)
+ sm.ctx.ids.push(ret)
+ sm.fns[fid].body_s=body
+ sm.fns[fid].body_n=sm.ctx.ids.len-body
 
 install(sm *Sema,threaded bool) uses alloc mem:
  h=_mod(sm,"_mock_hooks")
@@ -40,11 +86,13 @@ install(sm *Sema,threaded bool) uses alloc mem:
  use live=reach.compute(sm,NO,true)
  active=false
  for i,f in sm.fns:
-  if live.fn_live[i] && _guard(&f,mi) { active=true; break }
+  if live.fn_live[i]&&_guard(&f,mi) {active=true;break}
  if !active: return
  thread=_fn(sm,h,"_thread")
- if threaded && thread!=NO: sm.fns[thread].name=THREAD
- ready=_fn(sm,h,"_ready"); yes=_fn(sm,h,"_yes")
+ if threaded&&thread!=NO: sm.fns[thread].name=THREAD
+ ready=_fn(sm,h,"_ready");yes=_fn(sm,h,"_yes")
+ publish=_fn(sm,h,"_publish_owned")
+ _publish_owned(sm,publish)
  use targets=vec.filled<uint>(BI_COUNT,NO)
  targets[BI_CLOCK_NS]=_fn(sm,h,"_clock_ns")
  targets[BI_UNIX_MS]=_fn(sm,h,"_sys_unix_ms")
@@ -77,13 +125,13 @@ install(sm *Sema,threaded bool) uses alloc mem:
   if sm.ctx.exprs[i].file==sm.ctx.mods[h].file:
    // Only the guard availability predicate changes inside the adapter module.
    ei=sm.einfo[i]
-   if ei.rk==RK_FN && ei.r1==ready && yes!=NO: sm.einfo[i].r1=yes
+   if ei.rk==RK_FN&&ei.r1==ready&&yes!=NO: sm.einfo[i].r1=yes
    continue
   ex=sm.ctx.exprs[i]
-  if ex.kind==EK_CALL && ex.a<sm.einfo.len:
+  if ex.kind==EK_CALL&&ex.a<sm.einfo.len:
    ci=sm.einfo[ex.a]
-   if ci.rk==RK_BUILTIN && ci.r1<BI_COUNT:
-    dst=if ci.r1==BI_READ_DIR && ex.ival==2: read_fd else: targets[ci.r1]
+   if ci.rk==RK_BUILTIN&&ci.r1<BI_COUNT:
+    dst=if ci.r1==BI_READ_DIR&&ex.ival==2: read_fd else: targets[ci.r1]
     if dst!=NO:
-     sm.einfo[ex.a].rk=RK_FN; sm.einfo[ex.a].r1=dst
-     sm.einfo[i].ord_s=0; sm.einfo[i].ord_n=ex.ival
+     sm.einfo[ex.a].rk=RK_FN;sm.einfo[ex.a].r1=dst
+     sm.einfo[i].ord_s=0;sm.einfo[i].ord_n=ex.ival

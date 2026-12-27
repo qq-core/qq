@@ -68,6 +68,29 @@ test "guards stay on the creating thread":
  assert(t.join()==0)
  assert(sys_unix_ms()==111 && fs.exists("parent"))
 """
+SNAPSHOT = """import std/fs
+import std/mock
+import std/str
+
+_snapshot() (str.Buf,fs.DirList)!io uses io alloc state sync:
+ use guard=mock.fs_guard()
+ fs.mkdir_all("outer/empty")?
+ use empty=fs.list_dir("outer/empty")?
+ assert(empty.len()==0)
+ fs.make_dir("outer/next")?
+ path=fs.real_path("outer/./next")?
+ entries=fs.list_dir("outer")?
+ (path,entries)
+
+test "guard resolves empty directories and transfers owned snapshots":
+ for i..32:
+  path,entries=_snapshot()?
+  assert(path.as_str()=="/outer/next")
+  assert(entries.len()==2&&entries.name(0)=="empty"&&entries.name(1)=="next")
+  assert(entries.kind(0)==fs.PK_DIR&&entries.kind(1)==fs.PK_DIR)
+  path.close()
+  entries.close()
+"""
 DENIED = [
     ('make(): move || { use c=mock.clock_guard(1) }\ntest "run": make()()\n', 2, 25),
     ("main() uses alloc sync state:\n use g=mock.fs_guard()\n", 3, 8),
@@ -135,7 +158,12 @@ test "clock":
             cases(SOURCE, 8, "-t", target, *flags)
         source.write_text(THREAD, encoding="utf-8")
         cases(source, 1, "-t", "native", *flags)
+    source.write_text(SNAPSHOT, encoding="utf-8")
+    for target in ("interp", "native"):
+        cases(source, 1, "-t", target)
     if not seed:
+        cases(source, 1, "-t", "interp", "--strict-borrows")
+        source.write_text(THREAD, encoding="utf-8")
         cases(source, 1, "-t", "interp", "--strict-borrows")
         cases(SOURCE, 8, "-t", "interp", "--strict-borrows")
         cases(SOURCE, 8, "--diff")

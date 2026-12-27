@@ -401,12 +401,10 @@ _raw_chmod(p str) int uses state sync io alloc:
  _unlock()
  chmod_exec(p)
 
-// Transfer the allocation to the same owner as sys_read_dir and sys_realpath.
-_owned(b str.Buf) str:
- trust:
-  p=b.ptr as uint;n=b.len
-  b.ptr=0 as *byte;b.len=0;b.cap=0
-  (p as const *byte)[..n] as str
+// The test driver binds the consuming filesystem ABI adapter with the guards.
+_publish_owned(b str.Buf) str:
+ assert(false)
+ ""
 
 _raw_read_dir(p str) ?str uses state sync io alloc:
  _lock()
@@ -421,7 +419,7 @@ _raw_read_dir(p str) ?str uses state sync io alloc:
    raw.push_byte(entries[j].kind as byte)
    raw.push(name)
    raw.push_byte(0)
-  return _owned(raw.take())
+  return _publish_owned(raw.take())
  _unlock()
  sys_read_dir(p)
 
@@ -430,6 +428,6 @@ _raw_real_path(p str) ?str uses state sync io alloc:
  if i=_current(false):
   defer: _unlock()
   canon=_frames[i].files.real_path(p) else return none
-  return _owned(canon.take())
+  return _publish_owned(canon.take())
  _unlock()
  sys_realpath(p)

@@ -6,15 +6,11 @@ import tempfile
 
 from test_scfg_apps_cutover import ROOT, arguments, check_apps, check_pair
 
-MOCK = {"_mock_hooks": {"E122": 1}}
-# A standalone source can also check instantiated functions in its imports.
-PENDING = {
-    **dict.fromkeys(("_mock_hooks", "mock"), MOCK),
-}
 REQUIRED_CLEAN = {
-    "_http_head", "_sync_pool_wait_test", "_tls_trust", "bufio", "channel", "collections", "cookies", "csv", "h2",
-    "h2_hdr", "http", "http_frame", "http_host", "http_tls", "http_wire", "kv", "multipart", "owned_map", "owned_set", "par",
-    "serde", "tls_io", "tls_net", "toml", "toml_scalar", "url", "ws", "ws_io", "ws_session", "ws_wire",
+    "_http_head", "_mock_hooks", "_sync_pool_wait_test", "_tls_trust", "bufio", "channel", "collections", "cookies",
+    "csv", "h2", "h2_hdr", "http", "http_frame", "http_host", "http_tls", "http_wire", "kv", "mock", "multipart",
+    "owned_map", "owned_set", "par", "serde", "tls_io", "tls_net", "toml", "toml_scalar", "url", "ws", "ws_io",
+    "ws_session", "ws_wire",
 }
 DECLARATIONS_ONLY = {"_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}
 
@@ -64,7 +60,7 @@ write(m const *owned_map.OwnedStrMap<uint>) uint uses alloc:
 def check_modules(binaries, sdk, part, total):
     paths = sorted(sdk.rglob("*.qq"))
     names = {p.relative_to(sdk).with_suffix("").as_posix(): p for p in paths}
-    required = REQUIRED_CLEAN | set(PENDING) | {
+    required = REQUIRED_CLEAN | {
         "_gzip_dynamic", "_gzip_verify", "cell", "context", "fs", "fs_ops", "fs_walk", "glob", "gzip",
         "gzip_enc", "map", "metal", "png", "regex", "str", "uuid", "vec", "window", "window_macos", "zip",
     }
@@ -77,8 +73,8 @@ def check_modules(binaries, sdk, part, total):
     if not selected:
         raise AssertionError(("empty standard library group", part, total))
     clean = 0
+    pending = {}
     for name, path in selected:
-        pending = PENDING.get(name, {})
         body = name not in DECLARATIONS_ONLY and name not in GENERIC_CALLERS
         count, instances = check_pair(binaries, path, sdk, pending, require_body=body)
         for source in GENERIC_CALLERS.get(name, ()):
