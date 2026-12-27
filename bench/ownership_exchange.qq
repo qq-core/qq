@@ -69,12 +69,31 @@ _zero() uses alloc state panic:
  last=opt.take(&slot) else trap()
  assert(slot==none&&v.len==1&&_dropped==0)
 
+enum _Light: Red,Yellow,Green
+
+mut _ticket_drops uint[2]
+enum _Ticket: First,Second
+_Ticket.close() uses state: _ticket_drops[*self as uint]++
+
+_enums() uses state panic:
+ a=_Light.Red;b=_Light.Yellow
+ mem.swap(&a,&b)
+ prior=mem.replace(&a,_Light.Green)
+ assert(a==_Light.Green&&b==_Light.Red&&prior==_Light.Yellow)
+ x=_Ticket.First;y=_Ticket.Second
+ mem.swap(&x,&y)
+ old=mem.replace(&x,_Ticket.First)
+ assert(*(&old)==_Ticket.Second&&*(&y)==_Ticket.First&&*(&x)==_Ticket.First)
+ assert(_ticket_drops[0]==0&&_ticket_drops[1]==0)
+
 check() uses alloc state panic:
  _owners()
  for count in _closed: assert(count==1)
  _rollback()
  _zero()
  assert(_dropped==3)
+ _enums()
+ assert(_ticket_drops[0]==2&&_ticket_drops[1]==1)
  inner ?byte=none
  outer ? ?byte=none
  assert(opt.replace(&outer,inner)==none)

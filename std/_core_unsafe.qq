@@ -17,7 +17,7 @@ pkg swap_at<T>(s []T,i,j uint):
 // No destructor or callback can run between moving the old value and writing the new one.
 pkg replace<T>(dst *T,val T) T:
  if T.size==0: val
- elif T.is_int||T.is_float||T.kind=="bool":
+ elif T.is_int||T.is_float||T.kind=="bool"||(T.is_plain_enum&&!T.has_close):
   old=*dst
   *dst=val
   old
@@ -30,7 +30,7 @@ pkg replace<T>(dst *T,val T) T:
 // The two live slots are identical or disjoint. Never take the same owner twice.
 pkg swap<T>(a,b *T):
  if T.size!=0&&a!=b:
-  if T.is_int||T.is_float||T.kind=="bool":
+  if T.is_int||T.is_float||T.kind=="bool"||(T.is_plain_enum&&!T.has_close):
    old=*a
    *a=*b
    *b=old
