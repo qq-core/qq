@@ -155,57 +155,73 @@ pkg try_emit_store_combine12(g *AGen, s, i, n uint) uint uses alloc mem:
   if nl_try == 8 { nl_try = 4 } elif nl_try == 4 { nl_try = 2 } else { break }
  0
 
-_jtab_eq_vals(sm *Sema, eid uint, lid_o, vty_o *uint, vals *uint[16], cnt *uint) bool:
- ex = sm.ctx.exprs[eid]
- if ex.kind == EK_BINARY && ex.a == BO_LOR:
-  return _jtab_eq_vals(sm, ex.b, lid_o, vty_o, vals, cnt) && _jtab_eq_vals(sm, ex.c, lid_o, vty_o, vals, cnt)
- if ex.kind == EK_BINARY && ex.a == BO_EQ:
-  le = sm.ctx.exprs[ex.b]; lei = sm.einfo[ex.b]; re = sm.ctx.exprs[ex.c]; rei = sm.einfo[ex.c]
-  ve = if le.kind == EK_IDENT && lei.rk == RK_LOCAL: ex.b elif re.kind == EK_IDENT && rei.rk == RK_LOCAL: ex.c else: NO
-  if ve == NO: return false
-  ce = if ve == ex.b: ex.c else: ex.b; lid = sm.einfo[ve].r1; vt = sm.einfo[ve].ty
-  tk = sm.tys[vt].kind; ck = sm.tys[sm.einfo[ce].ty].kind
-  if (tk != K_INT && tk != K_ENUM) || (ck != K_INT && ck != K_ENUM) || (*lid_o != NO && *lid_o != lid): return false
-  cv = a64_reg.small_imm(sm, ce)
-  if cv > 1024 || cv != a64_chk.norm_const(cv, sm.tys[vt]) || *cnt >= 16: return false
-  *lid_o = lid; *vty_o = vt; (*vals)[*cnt] = cv; *cnt += 1; return true
- if ex.kind == EK_IN && ex.c > 0 && ex.c <= 16:
-  ae = sm.ctx.exprs[ex.a]; aei = sm.einfo[ex.a]
-  if ae.kind != EK_IDENT || aei.rk != RK_LOCAL: return false
-  lid = aei.r1; vt = aei.ty; tk = sm.tys[vt].kind
-  if (tk != K_INT && tk != K_ENUM) || (*lid_o != NO && *lid_o != lid): return false
-  for i..ex.c:
-   ce = sm.ctx.ids[ex.b + i]; ck = sm.tys[sm.einfo[ce].ty].kind; cv = a64_reg.small_imm(sm, ce)
-   if (ck != K_INT && ck != K_ENUM) || cv > 1024 || cv != a64_chk.norm_const(cv, sm.tys[vt]) || *cnt >= 16: return false
-   (*vals)[*cnt] = cv; *cnt += 1
-  *lid_o = lid; *vty_o = vt; return true
- false
+struct Keys: lid,ty,lo,hi,seen,n uint
 
-/// Returns exact jump-table arm prefix length (`>= 4`, or `0` if `if_id` won't use `try_emit_if_jtab`).
-pkg if_jtab_lim12(sm *Sema, if_id uint) uint:
- d = sm.ctx.ifs[if_id]; tot = 1 + d.el_n; if d.has_bind || tot < 4: return 0
- lid = NO; vty = 0; mn = 1025; mx = 0; lim = 0; vals uint[16]
- while lim < tot && lim < 64:
-  if lim > 0 && sm.ctx.elifs[d.el_s + lim - 1].has_bind: break
-  cnt = 0
-  if !_jtab_eq_vals(sm, if lim == 0: d.cond else: sm.ctx.elifs[d.el_s + lim - 1].cond, &lid, &vty, &vals, &cnt) || cnt == 0:
-   break
-  nmn = mn; nmx = mx
-  for q..cnt:
-   v = vals[q]
-   if v < nmn: nmn = v
-   if v > nmx: nmx = v
-  if nmx - nmn > 63: break
-  mn = nmn; mx = nmx; lim++
- if lim < 4: return 0
- span = mx - mn; tbl byte[64]; ncov = 0; for k..(span + 1): tbl[k] = 255
- for i..lim:
-  cnt = 0
-  _ = _jtab_eq_vals(sm, if i == 0: d.cond else: sm.ctx.elifs[d.el_s + i - 1].cond, &lid, &vty, &vals, &cnt)
-  for q..cnt:
-   ix = vals[q] - mn
-   if tbl[ix] == 255 { tbl[ix] = 1; ncov++ }
- if ncov < 4 || ncov * 3 < span + 1: 0 else: lim
+_key(sm *Sema,p *Keys,x,y uint) bool:
+ a=sm.einfo[x]
+ if sm.ctx.exprs[x].kind!=EK_IDENT||a.rk!=RK_LOCAL||(p.lid!=NO&&p.lid!=a.r1): return false
+ if !(sm.tys[a.ty].kind in K_INT,K_ENUM)||!(sm.tys[sm.einfo[y].ty].kind in K_INT,K_ENUM): return false
+ v=a64_reg.small_imm(sm,y)
+ if v>1024||v!=a64_chk.norm_const(v,sm.tys[a.ty])||p.n>=16: return false
+ p.lid=a.r1;p.ty=a.ty;p.n++
+ if v<p.lo: p.lo=v
+ if v>p.hi: p.hi=v
+ p.seen|=1<<(v&63)
+ true
+
+_keys(sm *Sema,p *Keys,id uint) bool:
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_BINARY&&e.a==BO_LOR: return _keys(sm,p,e.b)&&_keys(sm,p,e.c)
+ if e.kind==EK_BINARY&&e.a==BO_EQ:
+  if sm.ctx.exprs[e.b].kind==EK_IDENT&&sm.einfo[e.b].rk==RK_LOCAL: return _key(sm,p,e.b,e.c)
+  return _key(sm,p,e.c,e.b)
+ if e.kind!=EK_IN||e.c==0||e.c>16: return false
+ for i..e.c {if !_key(sm,p,e.a,sm.ctx.ids[e.b+i]): return false}
+ true
+
+_block_exits(sm *Sema,s,n uint) bool:
+ if n==0: return false
+ st=sm.ctx.stmts[sm.ctx.ids[s+n-1]]
+ (st.kind in SK_RETURN,SK_BREAK,SK_CONT,SK_FAIL)||(st.kind==SK_TRUST&&_block_exits(sm,st.a,st.b))
+
+// Keys in a span of at most 64 have distinct low six bits. Zero means
+// no match and every occupied slot stores the first matching arm plus one.
+pkg struct JumpTable: lid,ty,lo,span,used uint,slot byte[64]
+
+/// Probe one if/elif chain or seq_n consecutive statements at id.
+/// Liveness only needs the prefix length and omits the output table.
+pkg if_jtab_lim12(sm *Sema,id uint,tab ?*JumpTable=none,seq_n uint=NO) uint:
+ n=if seq_n==NO: 1+sm.ctx.ifs[id].el_n else: seq_n
+ if n<4: return 0
+ keys=Keys{lid=NO lo=1025};lim=0
+ while lim<n&&lim<64:
+  cond=NO
+  if seq_n==NO:
+   d=sm.ctx.ifs[id]
+   if d.has_bind: break
+   cond=d.cond
+   if lim>0:
+    el=sm.ctx.elifs[d.el_s+lim-1]
+    if el.has_bind: break
+    cond=el.cond
+  else:
+   st=sm.ctx.stmts[sm.ctx.ids[id+lim]]
+   if st.kind!=SK_IF: break
+   d=sm.ctx.ifs[st.a]
+   if d.has_bind||d.el_n!=0||d.eb_n!=0||!_block_exits(sm,d.th_s,d.th_n): break
+   cond=d.cond
+  next=keys;next.n=0
+  if !_keys(sm,&next,cond)||next.hi-next.lo>63: break
+  if t=tab:
+   fresh=next.seen&~keys.seen
+   if fresh!=0: t.used|=1<<lim
+   while fresh!=0 {t.slot[ctz(fresh)]=(lim+1) as byte;fresh&=fresh-1}
+  keys=next;lim++
+ if lim<4: return 0
+ count=popcnt(keys.seen);span=keys.hi-keys.lo
+ if count<4||count*3<span+1: return 0
+ if t=tab {t.lid=keys.lid;t.ty=keys.ty;t.lo=keys.lo;t.span=span}
+ lim
 
 struct CcmpTerm: ok bool, lhs, rhs, op, cty uint
 
