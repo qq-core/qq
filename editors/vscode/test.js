@@ -329,6 +329,7 @@ _order(trace *uint) uint:
     const highCall = rangeOrder.indexOf('_high(trace)', orderStart)
     assert.ok(lowCall >= 0 && highCall > lowCall, rangeOrder)
     assert.equal((rangeOrder.match(/_low\(trace\)/g) || []).length, 1)
+    require('./reading/loop-helper.test')(read, preview, style)
     const optionalLower = project(`_low(trace *uint) ?uint { *trace=*trace*10+1; 2 }
 _optional_order(trace *uint) uint:
  sum=0

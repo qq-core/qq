@@ -201,6 +201,14 @@ _ordered_bounds(use v *View,s Stmt):
  v.put("return ");v.put(name);v.put(", ");_uint(v,s.b)
  v.end_block();v.put("()")
 
+// The loop binder can shadow its iterable helper in Python and JavaScript.
+_helper(use v *View,s Stmt,name str) uses alloc:
+ if lang==GO {v.helper(name);return}
+ if s.s==name||s.s2==name||!v.available(name):
+  if s.s=="qq"||s.s2=="qq"||!v.available("qq",true) {raw=true;return}
+  v.put("qq.")
+ v.put(name);v.put("(")
+
 render(use v *View,s Stmt) uses alloc:
  with tree
  saved=replacement
@@ -258,8 +266,8 @@ render(use v *View,s Stmt) uses alloc:
    else:
     if lang==JS: v.put("const ")
     v.put(s.s);v.put(if lang==PY: " in " else: " of ")
-   if s.flag: v.helper(if lang==PY: "range_inclusive" else: "rangeInclusive")
-   else: v.helper(if lang==GO: "rangeFrom" else: "range")
+   if s.flag: _helper(v,s,if lang==PY: "range_inclusive" else: "rangeInclusive")
+   else: _helper(v,s,if lang==GO: "rangeFrom" else: "range")
    if lang==GO&&!zero&&range_lo.len==0&&!view_lit.constant(tree,s.a)&&reach.has_call(tree,s.b):
     _ordered_bounds(v,s)
    else:
@@ -295,7 +303,7 @@ render(use v *View,s Stmt) uses alloc:
   else: v.put(s.s)
   if s.flag&&lang==JS: v.put("]")
   v.put(if lang==PY: " in " else: " of ")
-  if s.flag&&!structural&&lang==PY: v.put("enumerate(")
+  if s.flag&&!structural&&lang==PY: _helper(v,s,"enumerate")
   v.expr(source,if kind==_MAP: 11 else: 0)
   if kind==_MAP: v.put(if lang==PY: ".items()" else: ".entries()")
   elif s.flag&&!structural: v.put(if lang==JS: ".entries()" else: ")")
