@@ -112,6 +112,26 @@ _reachable(chain []_tls_x509.Certificate,now int,below []uint) uses alloc:
 _leaf_ok(leaf _tls_x509.Certificate,host str,now int) bool:
  leaf.valid_at(now)&&leaf.matches(host)&&leaf.server_auth&&!leaf.is_ca&&(!leaf.has_key_usage||leaf.digital_signature)
 
+// Locate the subject without walking the entire certificate. This only discards candidates.
+_anchor_subject(der str) ?str:
+ root=_tls_der.read_tlv(der,0,der.len)?
+ if root.tag!=0x30||root.end!=der.len: return none
+ tbs=_tls_der.read_tlv(der,root.head,root.end)?
+ if tbs.tag!=0x30: return none
+ p=tbs.head
+ // The version, serial number, signature algorithm, issuer and validity precede the subject.
+ for _..5:
+  field=_tls_der.read_tlv(der,p,tbs.end)?;p=field.end
+ subject=_tls_der.read_tlv(der,p,tbs.end)?
+ if !_tls_name.valid_name(der,subject,true): return none
+ der[p..subject.end]
+
+_matches_issuer(der str,chain []_tls_x509.Certificate,below []uint) bool uses alloc:
+ subject=_anchor_subject(der) else return false
+ for i..chain.len:
+  if below[i]<chain.len&&_tls_name.equal_parsed(chain[i].issuer,subject): return true
+ false
+
 /// Validates a leaf-first chain against a PEM bundle, host SAN, time, CA constraints, and signatures.
 /// Unknown certificate signature algorithms fail closed.
 verify_server_chain(chain []_tls_x509.Certificate,host str,now int,bundle str) bool uses alloc:
@@ -121,11 +141,14 @@ verify_server_chain(chain []_tls_x509.Certificate,host str,now int,bundle str) b
  _reachable(chain,now,below[..])
  certs=_tls_pem.certs(bundle)
  while certs.next() as der:
-  anchor=_tls_x509.parse_anchor(der.as_str()) else continue
-  if !_ca_ok(anchor,now): continue
+  exact=false
   // A transmitted anchor is already linked to the leaf. Avoid checking its child twice.
   for i in 1..chain.len:
-   if below[i]<chain.len&&chain[i].der==anchor.der: return true
+   if below[i]<chain.len&&chain[i].der==der.as_str() {exact=true;break}
+  if !exact&&!_matches_issuer(der.as_str(),chain,below[..]): continue
+  anchor=_tls_x509.parse_anchor(der.as_str()) else continue
+  if !_ca_ok(anchor,now): continue
+  if exact: return true
   for i..chain.len:
    if below[i]<chain.len&&_issued_by(chain[i],anchor,below[i]): return true
  false
@@ -435,6 +458,7 @@ test "X.501 name equivalence validates an OpenSSL-signed chain":
  pem=_test_bundle(root_der.as_str())
  testing.ok(leaf.issuer!=root.subject&&_tls_name.equal(leaf.issuer,root.subject),"OpenSSL-signed issuer Name uses PrintableString for UTF8String CA subject")
  testing.ok(verify_server_chain(chain[..],"localhost",leaf.not_before+1,pem.as_str()),"OpenSSL verifies the re-encoded issuer Name and RSA signature")
+ testing.ok(verify_server_chain(chain[..1],"localhost",leaf.not_before+1,pem.as_str()),"The re-encoded issuer matches the CA supplied only by the trust bundle")
 
 test "PEM boundaries respect disabled entries and recover after an incomplete block":
  sample="-----BEGIN CERTIFICATE-----\r\nAQID\r\n-----END CERTIFICATE-----"
