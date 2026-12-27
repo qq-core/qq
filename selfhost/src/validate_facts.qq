@@ -1,6 +1,6 @@
 /// Adapter from interprocedural summaries to standalone validation facts.
 import ast.*; import tys.*; import validate_const.*
-import safety_sum; import scfg_ir; import scfg_sum_util; import std/vec
+import scfg_store_order; import safety_sum; import scfg_ir; import scfg_sum_util; import std/vec
 
 struct ValidationFacts: constants ConstFacts, move_types Vec<byte>
 ValidationFacts.close() uses alloc { constants.close(); move_types.close() }
@@ -19,6 +19,22 @@ from_legacy(sm *Sema,sum const *safety_sum.SafetySum) ValidationFacts uses alloc
  for ty..sm.tys.len: out.move_types.push(if sum.is_move_ty(sm,ty): 1 else: 0)
  out
 
+// A field written on an inline copy cannot expose the receiver through the caller's argument.
+_local_field(sm *Sema,sum const *scfg_sum_util.ScfgSum,e scfg_sum_util.ScfgStoreEdge) bool:
+ if e.fid>=sm.fns.len||e.dst_path==0||e.dst_path==NO: return false
+ f=sm.fns[e.fid]
+ if f.has_trust||f.has_arena_trust||e.dst_slot>f.par_n: return false
+ ty=sm.fparams[f.par_s+e.dst_slot-1].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ // Keep the receiver visible if the copy can be returned, forwarded or saved.
+ s=sum.fns[e.fid]
+ slot=scfg_sum_util.slot_facts(sum,s,e.dst_slot)
+ if !sum.converged||s.ret_all||s.glob_all||slot.ret_b||slot.ret_a||slot.glob_p||slot.close_p||slot.reset_p: return false
+ if s.invoke_p!=0||sum.invoke_args[e.fid].len!=0: return false
+ start=sum.store_s[e.fid]
+ for i in start..start+sum.store_n[e.fid]: if sum.stores[i].src_slot==e.dst_slot: return false
+ scfg_store_order.plain_value(sm,ty,3)
+
 from_scfg(sm *Sema,sum const *scfg_sum_util.ScfgSum) ValidationFacts uses alloc:
  out=ValidationFacts{constants=facts_new(sm.fns.len) move_types=vec.with_cap<byte>(sm.tys.len)}
  for i..sm.fns.len:
@@ -28,6 +44,6 @@ from_scfg(sm *Sema,sum const *scfg_sum_util.ScfgSum) ValidationFacts uses alloc:
  for e in sum.stores:
   if e.fid<out.constants.fns.len:
    if e.src_slot<64: out.constants.fns[e.fid].exports|=1<<e.src_slot
-   if e.dst_slot>0 && e.src_slot==0: out.constants.fns[e.fid].receiver_export=true
+   if e.dst_slot>0 && e.src_slot==0 && !_local_field(sm,sum,e): out.constants.fns[e.fid].receiver_export=true
  for ty..sm.tys.len: out.move_types.push(if scfg_ir.is_move_ty(sm,ty): 1 else: 0)
  out

@@ -46,7 +46,27 @@ pub(super) fn from_legacy(checker: &Checker<'_>, sum: &SafetySummaries) -> Valid
     ValidationFacts { constants: ConstFacts { fns }, move_types, comparison: None }
 }
 
-pub(super) fn from_scfg(tys_len: usize, facts: &Facts, sum: &Summary) -> ValidationFacts {
+// A field written on an inline copy cannot expose the receiver through the caller's argument.
+fn local_field(c: &Checked, facts: &Facts, sum: &Summary, edge: &scfg::summary::StoreEdge) -> bool {
+    let fid = edge.fid as usize;
+    let Some(sig) = c.fns.get(fid) else { return false };
+    if edge.dst_path == 0 || edge.dst_path == u32::MAX || sig.has_trust || sig.has_arena_trust { return false; }
+    let Some(&(_, ty, _)) = sig.params.get(edge.dst_slot as usize - 1) else { return false };
+    if !matches!(c.types.tys.get(ty.0 as usize), Some(Ty::Struct(_))) { return false; }
+    // Keep the receiver visible if the copy can be returned, forwarded or saved.
+    let s = sum.fns[fid];
+    let slot = sum.slot_facts(s, edge.dst_slot as usize);
+    if !sum.converged || s.ret_all || s.glob_all || slot.ret_b || slot.ret_a || slot.glob_p || slot.close_p || slot.reset_p
+        || s.invoke_p != 0 || !sum.invoke_args[fid].is_empty() { return false; }
+    let start = sum.stores.partition_point(|e| e.fid < edge.fid);
+    if sum.stores[start..].iter().take_while(|e| e.fid == edge.fid).any(|e| e.src_slot == edge.dst_slot) {
+        return false;
+    }
+    facts.plain_value(c, ty, 3)
+}
+
+fn from_scfg(c: &Checked, facts: &Facts, sum: &Summary) -> ValidationFacts {
+    let tys_len = c.types.tys.len();
     let mut fns: Vec<ConstFnFacts> = sum.fns.iter().map(|s| ConstFnFacts {
         returns: s.ret_b | s.ret_a,
         writes: s.mut_p | s.scalar_mut | s.close_p | s.reset_p | s.glob_p,
@@ -56,7 +76,7 @@ pub(super) fn from_scfg(tys_len: usize, facts: &Facts, sum: &Summary) -> Validat
     for edge in &sum.stores {
         if let Some(f) = fns.get_mut(edge.fid as usize) {
             if edge.src_slot < 64 { f.exports |= 1u64 << edge.src_slot; }
-            if edge.dst_slot > 0 && edge.src_slot == 0 { f.receiver_export = true; }
+            if edge.dst_slot > 0 && edge.src_slot == 0 && !local_field(c, facts, sum, edge) { f.receiver_export = true; }
         }
     }
     let move_types = (0..tys_len).map(|i| facts.moves(TyId(i as u32))).collect();
@@ -115,7 +135,7 @@ impl Checker<'_> {
         let inputs = if owners.is_empty() {
             checked.expr_err = self.expr_err.iter().map(|(&id, tags)| (id, tags.clone())).collect();
             let sums = scfg::summary::build_summaries(&checked, self.sm, &scfg_facts);
-            CutoverInputs::Ready(from_scfg(checked.types.tys.len(), &scfg_facts, &sums))
+            CutoverInputs::Ready(from_scfg(&checked, &scfg_facts, &sums))
         } else { CutoverInputs::Resolve(owners) };
         self.types = checked.types;
         self.fns = checked.fns;

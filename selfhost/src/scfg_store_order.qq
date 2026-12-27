@@ -5,8 +5,8 @@ import scfg_state.*;import scfg_alias;import view_coerce;import std/str;import s
 const _FINAL=1
 const _SUCCESS=2
 
-// Exclude owners, pointers and callbacks that could mutate the buffer at scope exit.
-_plain(sm *Sema,ty,depth uint) bool:
+// A plain value carries no owners, pointers or callbacks, even in nested fields.
+pkg plain_value(sm *Sema,ty,depth uint) bool:
  if depth==0||ty>=sm.tys.len||is_move_ty(sm,ty): return false
  if ty==T_STR||is_scalar_ty(sm,ty): return true
  t=sm.tys[ty]
@@ -14,13 +14,13 @@ _plain(sm *Sema,ty,depth uint) bool:
  if t.kind!=K_STRUCT: return false
  s=sm.structs[t.a]
  if s.f_n>16: return false
- for i..s.f_n: if !_plain(sm,sm.sfields[s.f_s+i].ty,depth-1): return false
+ for i..s.f_n: if !plain_value(sm,sm.sfields[s.f_s+i].ty,depth-1): return false
  true
 
 _storage(sm *Sema,ty uint) bool:
  if ty>=sm.tys.len: return false
  elem=sm.vec_buf_elem(ty)
- _plain(sm,elem,3)
+ plain_value(sm,elem,3)
 
 _local(sm *Sema,id uint) bool:
  id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL
@@ -44,7 +44,7 @@ _frame(sm *Sema,fid,src,dst uint) bool:
  if f.recv!=NO||f.has_trust||f.has_arena_trust||f.body_n>64: return false
  if ((f.decl_eff|f.inf_eff)& ~(EFF_ALLOC|EFF_PANIC|EFF_DIV))!=0: return false
  for i..f.par_n:
-  if i+1!=src&&i+1!=dst&&!_plain(sm,sm.fparams[f.par_s+i].ty,1): return false
+  if i+1!=src&&i+1!=dst&&!plain_value(sm,sm.fparams[f.par_s+i].ty,1): return false
  for i..f.body_n:
   sid=sm.ctx.ids[f.body_s+i];st=sm.ctx.stmts[sid]
   if st.kind in SK_DEFER,SK_UNPACK,SK_USE,SK_WITH: return false
@@ -98,7 +98,7 @@ pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) ui
   a=sm.ctx.cargs[ex.d+i].val
   if a==dst||a==src: continue
   // A helper may also receive a stale view through a second argument.
-  if _local(sm,a)&&_plain(sm,sm.einfo[a].ty,1):
+  if _local(sm,a)&&plain_value(sm,sm.einfo[a].ty,1):
    if sm.einfo[a].ty!=T_STR: continue
    lid=sm.einfo[a].r1
    if lid<f.par_n&&sm.fparams[f.par_s+lid].ty==T_STR&&scfg_sum_stability.stable_binding(sm,fid,lid+1): continue
@@ -107,7 +107,7 @@ pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) ui
    ty=sm.einfo[e.a].ty
    if ty>=sm.tys.len||sm.is_ptr(ty): return 0
    elem=sm.vec_buf_elem(ty)
-   if !is_view_ty(sm,elem)&&_plain(sm,elem,3): continue
+   if !is_view_ty(sm,elem)&&plain_value(sm,elem,3): continue
   return 0
  if !_frame(sm,fid,s,d)||!scfg_sum_stability.stable(sm,fid,s)||!scfg_sum_stability.stable_at(sm,fid,d,dst): return 0
  order

@@ -249,6 +249,16 @@ read(v *Vec<str>,c *Cell<str>) str: c.replace(v.swap_remove(0))
 
 
 def copy_cases():
+    setter = """struct Row: name str
+Row.set(value str): name=value
+struct Holder: row Row
+Row.copy(h Holder): h.row.set(name)
+Row.publish(h Holder,out *Row):
+ h.row.set(name)
+ out.set(h.row.name)
+"""
+    yield "inline_destination", setter + "check(r const *Row,h Holder): r.copy(h)\n", []
+    yield "forwarded_destination", setter + "check(r const *Row,h Holder,out *Row): r.publish(h,out)\n", [("E114", 8, 40)]
     yield from shared_clone_cases()
     yield "index_pointer", """struct Pool: data byte[1]
 Pool.bytes() *byte uses mem: data.ptr

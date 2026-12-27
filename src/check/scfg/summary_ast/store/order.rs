@@ -8,23 +8,25 @@ use crate::ast::AssignOp;
 const FINAL: u8 = 1;
 const SUCCESS: u8 = 2;
 
-impl Walk<'_> {
-    // Exclude owners, pointers and callbacks that could mutate the buffer at scope exit.
-    fn plain_value(&self, ty: TyId, depth: u8) -> bool {
-        if depth == 0 || self.facts.moves(ty) { return false; }
-        match *self.c.types.get(ty) {
+impl crate::check::scfg::Facts {
+    // A plain value carries no owners, pointers or callbacks, even in nested fields.
+    pub(in crate::check) fn plain_value(&self, c: &Checked, ty: TyId, depth: u8) -> bool {
+        if depth == 0 || self.moves(ty) { return false; }
+        match *c.types.get(ty) {
             Ty::Str | Ty::Bool | Ty::Int { .. } | Ty::Float { .. } => true,
-            Ty::Enum(id) => !self.c.types.enums[id.0 as usize].is_tagged,
+            Ty::Enum(id) => !c.types.enums[id.0 as usize].is_tagged,
             Ty::Struct(id) => {
-                let fields = &self.c.types.structs[id.0 as usize].fields;
-                fields.len() <= 16 && fields.iter().all(|f| self.plain_value(f.ty, depth - 1))
+                let fields = &c.types.structs[id.0 as usize].fields;
+                fields.len() <= 16 && fields.iter().all(|f| self.plain_value(c, f.ty, depth - 1))
             }
             _ => false,
         }
     }
+}
 
+impl Walk<'_> {
     fn simple_storage(&self, ty: TyId) -> bool {
-        self.c.vec_buf_elem(ty).is_some_and(|(_, _, elem)| self.plain_value(elem, 3))
+        self.c.vec_buf_elem(ty).is_some_and(|(_, _, elem)| self.facts.plain_value(self.c, elem, 3))
     }
 
     fn local(&self, id: ExprId) -> bool {
@@ -53,7 +55,7 @@ impl Walk<'_> {
             || !f.declared_effects.union(f.inferred_effects).diff(allowed).is_empty() { return false; }
         for (i, &(_, ty, _)) in f.params.iter().enumerate() {
             let slot = i as u32 + 1;
-            if slot != src && slot != dst && !self.plain_value(ty, 1) { return false; }
+            if slot != src && slot != dst && !self.facts.plain_value(self.c, ty, 1) { return false; }
         }
         for &id in body {
             let ty = match *self.c.program.arena.get_stmt(id).0 {
@@ -129,14 +131,14 @@ impl Walk<'_> {
             let a = arg.value;
             if a == dst || a == src { continue; }
             // A helper may also receive a stale view through a second argument.
-            if self.local(a) && self.plain_value(c.ty_of(a), 1) {
+            if self.local(a) && self.facts.plain_value(self.c, c.ty_of(a), 1) {
                 if c.ty_of(a) != c.types.str_ { continue; }
                 if self.sig.params.iter().enumerate().any(|(i, p)| p.1 == c.types.str_
                     && self.store_path(a, i as u32 + 1) == 0 && stable_binding(self, i + 1)) { continue; }
             }
             if let Expr::AddrOf(base) = *expr(a) && self.local(base)
                 && let Some((_, false, elem)) = c.vec_buf_elem(c.ty_of(base))
-                && !self.facts.escape(elem) && self.plain_value(elem, 3) { continue; }
+                && !self.facts.escape(elem) && self.facts.plain_value(self.c, elem, 3) { continue; }
             return 0;
         }
         if !self.simple_frame(edge.src_slot, edge.dst_slot, body) || !stable(self, edge.src_slot as usize)
