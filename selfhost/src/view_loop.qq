@@ -30,7 +30,8 @@ _typed(use v *View,ty uint) uint:
  if mod=="fs"&&name in "DirList","DirIter","Lines","LinesIter": return _ITERATOR
  if mod=="iter"&&name in "Items","Refs","Slices"||mod=="vec"&&name=="VecIntoIter": return _ITERATOR
  if mod=="str"&&name in "Lines","Split","SplitByte": return _ITERATOR
- if mod=="owned_map"&&name=="Iter"||mod=="map_iter"&&name in "StrMapIter","U64MapIter","MapIter","MapRefIter": return _MAP_ITER
+ if mod=="owned_map"&&name=="Iter"||mod=="map_iter"&&name in "StrMapIter","U64MapIter","MapIter","MapRefIter":
+  return _MAP_ITER
  if mod=="owned_map"&&name=="IntoIter"||mod=="map_iter"&&name=="MapIntoIter": return _MAP_DRAIN
  _INDEXED
 
@@ -63,7 +64,8 @@ _factory(use v *View,e Expr) uint:
  if mod=="str"&&name in "lines","split","split_by": return _ITERATOR
  if mod=="iter"&&name in "items","refs","chunks","windows": return _ITERATOR
  if mod=="fs"&&name in "list_dir","walk_dir","read_lines": return _ITERATOR
- if mod=="collections"&&name in "deque_new","deque_with_cap","str_set","u64_set","str_set_with_cap","u64_set_with_cap": return _ITERATOR
+ if mod=="collections"&&name in "deque_new","deque_with_cap","str_set","u64_set","str_set_with_cap","u64_set_with_cap":
+  return _ITERATOR
  _INDEXED
 
 pkg iteration(use v *View,id uint) uint:
@@ -227,7 +229,8 @@ _while_bound(use v *View,s Stmt) bool uses alloc:
 _while_exit(use v *View,s Stmt,id uint,kind uint) uses alloc:
  with tree
  skip=_generated(v,"qq_skip",s.line)
- v.put(if lang==JS: "let " else: "");v.put(skip);v.put(if lang==GO: " := " else: " = ");v.put(v.style("False","false","false"));v.line(seen)
+ v.put(if lang==JS: "let " else: "");v.put(skip);v.put(if lang==GO: " := " else: " = ")
+ v.put(v.style("False","false","false"));v.line(seen)
  v.put(if lang==JS: "while (true)" elif lang==GO: "for" else: "while True");v.begin();v.line(seen)
  _prepare_exit(v,id,kind,skip)
  view_block.emit_unless(v,s.a);v.line(seen);v.put("break");v.end_block()
@@ -325,7 +328,8 @@ render(use v *View,s Stmt) uses alloc:
  signal=""
  if guard_exit!=NO:
   signal=_signal(v,s)
-  v.put(if lang==JS: "let " else: "");v.put(signal);v.put(if lang==GO: " := " else: " = ");v.put(v.style("False","false","false"));v.line(seen)
+  v.put(if lang==JS: "let " else: "");v.put(signal);v.put(if lang==GO: " := " else: " = ")
+  v.put(v.style("False","false","false"));v.line(seen)
  kind=if range: _INDEXED else: iteration(v,s.a)
  // A draining iterator closes any unvisited entries on drop.
  if kind==_MAP_DRAIN {raw=true;replacement=saved;return}
