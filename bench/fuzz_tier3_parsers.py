@@ -443,11 +443,12 @@ _fuzz_hpack(s str) uint uses alloc:
  ob = str.buf_new()
  oh = vec.new<hpack.Hdr>()
  hpack.decode_block_dyn_lim(&dt, s, 512, 65536, &ob, &oh) !badhpack: _ = 0
- out_n += ob.len
+ out_n = ob.len
  ob2 = str.buf_new()
  oh2 = vec.new<hpack.Hdr>()
  hpack.decode_block(s, 512, &ob2, &oh2) !badhpack: _ = 0
- out_n += ob2.len
+ // The two calls decode the same block independently. Count the larger single-call output.
+ if ob2.len > out_n: out_n = ob2.len
  dt.close()
  out_n
 
@@ -1156,6 +1157,7 @@ def build_corpus(module: str) -> Tuple[List[bytes], List[Tuple[str, bytes]]]:
             ("int_overflow_varint", b"\xff" + b"\xff" * 20 + b"\x00"),
             ("dyn_table_bomb", b"\x40\x01a\x7f\x80\x01" + b"A" * 256 + b"\xbe" * 400),
             ("dyn_table_amp_512", b"\x40\x01a\x7f\x80\x01" + b"B" * 256 + b"\xbe" * 250),
+            ("bounded_hpack_expansion", b"\x40\x01a\x7f\x36" + b"B" * 181 + b"\xbe" * 180),
             ("table_size_update_huge", b"\x3f\xff\xff\xff\xff\x7f"),
             ("table_size_mid_block", b"\x82\x20"),
             ("index_zero", b"\x80"),
