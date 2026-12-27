@@ -89,8 +89,9 @@ Obj.close() uses alloc {buf.close();first=true;done=true}
 Obj.finish() str uses alloc:
  if !done {buf.push_byte('}');done=true}
  buf.as_str()
-/// Returns an owned buffer in O(1) without copying and empties this writer (call `reset` to reuse).
-/// The returned buffer remains valid after this writer is dropped.
+/// Appends the closing brace if needed, then moves out the owned buffer.
+/// Appending may grow the buffer. The returned buffer stays valid after the writer is dropped.
+/// The writer is empty afterwards. Call `reset` before reuse.
 Obj.into_buf() str.Buf uses alloc:
  if !done {buf.push_byte('}');done=true}
  first=true;buf.take()
@@ -134,8 +135,9 @@ Arr.close() uses alloc {buf.close();first=true;done=true}
 Arr.finish() str uses alloc:
  if !done {buf.push_byte(']');done=true}
  buf.as_str()
-/// Returns an owned buffer in O(1) without copying and empties this writer (call `reset` to reuse).
-/// The returned buffer remains valid after this writer is dropped.
+/// Appends the closing bracket if needed, then moves out the owned buffer.
+/// Appending may grow the buffer. The returned buffer stays valid after the writer is dropped.
+/// The writer is empty afterwards. Call `reset` before reuse.
 Arr.into_buf() str.Buf uses alloc:
  if !done {buf.push_byte(']');done=true}
  first=true;buf.take()
