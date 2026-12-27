@@ -1,0 +1,52 @@
+==================
+Quoted and raw test names
+==================
+pub test "visible": assert(true)
+test r"raw": assert(true)
+test r"line one
+line two":
+ assert(true)
+test r"brace" { assert(true) }
+main() uint: 0
+---
+
+(source_file
+  (test_declaration
+    (string)
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (boolean))))))
+  (test_declaration
+    (raw_string)
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (boolean))))))
+  (test_declaration
+    (raw_string)
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (boolean))))))
+  (test_declaration
+    (raw_string)
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (boolean))))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (named_type
+      (identifier))
+    (block
+      (integer))))

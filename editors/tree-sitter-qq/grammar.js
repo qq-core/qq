@@ -108,7 +108,7 @@ module.exports = grammar({
     import_declaration: $ => seq('import', field('path', choice($.string, $.module_path)),
       optional(choice(seq('.', '*'), seq(':', separated($._identifier)), seq('as', named($._identifier))))),
     module_path: $ => separated($._identifier, '/'),
-    test_declaration: $ => seq('test', named($.string), $.block),
+    test_declaration: $ => seq('test', named(choice($.string, $.raw_string)), $.block),
     constant_declaration: $ => seq(optional('const'), named($._identifier), optional($._annotation), '=', bound($._expr)),
     global_declaration: $ => seq('mut', named($._identifier), optional($._annotation), optional(seq('=', bound($._expr)))),
     _annotation: $ => seq(optional(':'), typed($._type)),
