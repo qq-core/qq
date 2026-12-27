@@ -6,17 +6,19 @@ import std/sync
 import std/vec
 
 // Supply complete peer frames on loopback so even the old receiver never waits on a silent socket.
-_accepts(block str,bound word,settings str="",split uint=0) bool!net|badh2 uses io net alloc:
+_accepts(block str,bound word,settings str="",split uint=0,empty_data bool=false,connect bool=false) bool!net|badh2 uses io net alloc:
  cfg=h2.default_config();cfg.clear_settings();cfg.add_setting(h2.SET_MAX_HDR_LIST,bound)
  ln=net.listen("127.0.0.1",0)?
  cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?
  srv=ln.accept()?
  h2.write_frame(&srv,h2.FT_SETTINGS,0,0,settings)?
+ flags=if empty_data: 0 as byte else: h2.FL_END_STREAM
  if split>0:
-  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_STREAM,1,block[..split])?
+  h2.write_frame(&srv,h2.FT_HEADERS,flags,1,block[..split])?
   h2.write_frame(&srv,h2.FT_CONT,h2.FL_END_HEADERS,1,block[split..])?
- else: h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,block)?
- rq=h2.request("GET","example.test","http","/")
+ else: h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|flags,1,block)?
+ if empty_data: h2.write_frame(&srv,h2.FT_DATA,h2.FL_END_STREAM,1,"")?
+ rq=if connect: h2.request("CONNECT","example.test:80","","") else: h2.request("GET","example.test","http","/")
  _=cli.send_timeout(&cfg,&rq,0,3000) !badh2: return false !limit: return false
  true
 
@@ -70,6 +72,17 @@ test "No Content excludes even a zero length field, Reset Content allows it":
   b=str.buf_new()
   hpack.enc_header(&b,":status",status,false);hpack.enc_header(&b,"content-length","0",false)
   assert(_accepts(b.as_str(),128)?==(status=="205"))
+
+test "HTTP/2 204 and 304 end with the final header block":
+ for status in ["204","304"]:
+  b=str.buf_new()
+  hpack.enc_header(&b,":status",status,false)
+  if status=="304": hpack.enc_header(&b,"content-length","42",false)
+  for cut in [0,1]:
+   assert(_accepts(b.as_str(),128,split=cut)?)
+   assert(!_accepts(b.as_str(),128,split=cut,empty_data=true)?)
+  if status=="304":
+   assert(!_accepts(b.as_str(),128,empty_data=true,connect=true)?)
 
 _trailer_response(method,status str) bool!net|badh2 uses io net alloc:
  cfg=h2.default_config();ln=net.listen("127.0.0.1",0)?

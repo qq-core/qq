@@ -167,6 +167,8 @@ pkg finish_hdrs(dt *hpack.DynTable,max_hdr_list uint,hblk str,hdr_es bool,method
   // Informational frames count toward the request's receive budget and deadline.
   if hdr_es||hcl: return false
   hdr_buf.clear();hdrs.clear();return true
+ // RFC 9110 ends 204 and 304 at the headers. A successful CONNECT opens a tunnel.
+ if !hdr_es&&(st_val==304||(st_val==204&&method!="CONNECT")): return false
  if hcl&&(st_val==204||(st_val==205&&clv!=0)||(method=="CONNECT"&&200<=st_val<300)): return false
  *status=st_val;*got_hdr=true;*has_cl=hcl;*cl_val=clv
  if hdr_es: *got_end=true
