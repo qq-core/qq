@@ -1,0 +1,36 @@
+import ast;import lex;import tok;import prs;import chk;import std/vec
+import mir_ir.*;import mir_lower;import mir_alloc;import mir_opt;import mir_run
+
+test "narrow updates wrap before a checked index or divisor":
+ src=r"leaf(s str,x,k uint,prior bool) uint:
+ i=x as byte
+ i++
+ d=1 as byte
+ d<<=k
+ if prior:
+  q=(255 as byte)/d
+  return (q as uint)+(s[i as uint] as uint)
+ b=s[i as uint]
+ (b/d) as uint
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="narrow.qq" =src})
+ tokens=vec.new<tok.Tok>();use indents=vec.new<uint>()
+ lexer=lex.Lexer{ctx=&ctx file=0 out=&tokens indents=&indents}
+ lexer.scan();_=prs.parse_module(&ctx,"narrow",0,tokens)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ m,args=mir_lower.lower_entry(&sm,0) else {assert(false);return}
+ assert(args.len==4)
+ o=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&o]:
+  for regs in [0,1,4,8]:
+   plan=mir_alloc.allocate(g,regs) else {assert(false);return}
+   for x in [0,255,511]:
+    for k in [0,7,8,64,72]:
+     i=(x+1)&255;d=(1<<(k&63))&255
+     for prior..2:
+      want=if prior!=0&&d==0: DIV_ZERO elif i!=0: BOUNDS elif d==0: DIV_ZERO else: DONE
+      got=mir_run.run(g,&plan,[0,x,k,prior],["\xff"],32)
+      assert(got.status==want)
+      if want==DONE: assert(got.value==255/d+(if prior!=0: 255 else: 0))

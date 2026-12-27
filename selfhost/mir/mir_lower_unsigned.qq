@@ -1,0 +1,24 @@
+/// Keep unsigned scalar values zero-extended inside the word-sized MIR.
+import mir_ir.*;import mir_entry;import tys.*
+
+pkg width(t uint) uint:
+ match t:
+  T_U8: 8
+  T_U16: 16
+  T_U32: 32
+  T_U64: 64
+  _: 0
+
+pkg mask(bits uint) uint: (~0)>>(64-bits)
+
+pkg value_type(sm const *Sema,t uint) byte:
+ if width(t)!=0: NUM else: mir_entry.scalar_type(sm,t)
+
+pkg truncate(m *Mir,id,bits uint) uint uses alloc:
+ if id==ABSENT||bits==0||bits==64: return id
+ v=m.code[id]
+ if v.op==LIT:
+  n=v.x&mask(bits)
+  return if n==v.x: id else: m.lit(n)
+ if v.op==INDEX||(v.op==LOW_BITS&&v.y<=bits): return id
+ m.add(Inst{op=LOW_BITS ty=NUM x=id y=bits})

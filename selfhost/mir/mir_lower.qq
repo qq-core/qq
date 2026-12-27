@@ -2,6 +2,7 @@
 /// entire function. The caller can always keep the original backend.
 import ast.*; import tys.*; import mir_ir.*; import mir_replay; import mir_owner; import mir_lower_state.*; import std/vec
 import mir_entry: scalar_type
+import mir_lower_unsigned: width,mask,value_type,truncate
 
 const INLINE_STMTS = 32
 
@@ -17,12 +18,12 @@ _bin(w *Walk,op,x,y uint,node uint=ABSENT,statement bool=false) uint uses alloc:
 
 // A branch in the second operand must transport the first operand as
 // a block parameter. A temporary local participates in every snapshot.
-_pair(sm const *Sema,w *Walk,left,right uint,compare bool=false) (uint,uint) uses alloc:
- x=_expr(sm,w,left,compare)
+_pair(sm const *Sema,w *Walk,left,right uint) (uint,uint) uses alloc:
+ x=_expr(sm,w,left)
  if x==ABSENT: return (ABSENT,ABSENT)
- pos=w.locals.len; w.locals.push(x)
- y=_expr(sm,w,right,compare)
- x=w.locals[pos]; w.locals.truncate(pos)
+ pos=w.locals.len;w.locals.push(x)
+ y=_expr(sm,w,right)
+ x=w.locals[pos];w.locals.truncate(pos)
  (x,y)
 
 // NO means the short-circuit result on that arm. Keep traps inside the
@@ -159,17 +160,14 @@ _byte_index(sm const *Sema,w *Walk,ex Expr,id uint) uint uses alloc:
  if x==ABSENT || y==ABSENT: return ABSENT
  w.add_at(Inst{op=INDEX ty=NUM =x =y},id)
 
-_expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
- if id==NO || id>=sm.einfo.len: return ABSENT
- ex=sm.ctx.exprs[id]; info=sm.einfo[id]; ty=scalar_type(sm,info.ty)
- if info.fallible: return ABSENT
- // Comparisons may widen checked byte reads and unsigned literals.
- if compare && (info.ty in T_U8,T_U16,T_U32):
-  if ex.kind==EK_INT || (info.ty==T_U8 && ex.kind==EK_CHAR): return w.m.lit(ex.ival)
-  if info.ty==T_U8 && ex.kind==EK_INDEX: return _byte_index(sm,w,ex,id)
- if ty==0: return ABSENT
- if ex.kind==EK_INT && ty==NUM: return w.m.lit(ex.ival)
- if ex.kind==EK_IDENT && info.rk==RK_CONST && info.ty==T_U64 && info.r2==0: return w.m.lit(info.r1)
+_expr(sm const *Sema,w *Walk,id uint) uint uses alloc:
+ if id==NO||id>=sm.einfo.len: return ABSENT
+ ex=sm.ctx.exprs[id];info=sm.einfo[id];bits=width(info.ty)
+ if info.fallible||(bits==0&&scalar_type(sm,info.ty)==0): return ABSENT
+ if bits!=0:
+  if ex.kind in EK_INT,EK_CHAR: return w.m.lit(ex.ival&mask(bits))
+  if ex.kind==EK_IDENT&&info.rk==RK_CONST&&info.r2==0: return w.m.lit(info.r1&mask(bits))
+  if info.ty==T_U8&&ex.kind==EK_INDEX: return _byte_index(sm,w,ex,id)
  if ex.kind==EK_BOOL: return w.m.lit(ex.flag as uint,BIT)
  if ex.kind==EK_IDENT && info.rk==RK_LOCAL && info.r1<w.locals.len-w.base: return w.locals[w.base+info.r1]
  if ex.kind==EK_CALL: return _call(sm,w,ex,info)
@@ -177,13 +175,14 @@ _expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
   x=_expr(sm,w,ex.b)
   if x==ABSENT: return ABSENT
   if ex.a==UO_NOT { zero=w.m.lit(0,BIT); return _bin(w,BO_EQ,x,zero) }
-  if ex.a==UO_BNOT { mask=w.m.lit(~0); return _bin(w,BO_XOR,x,mask) }
+  if ex.a==UO_BNOT&&bits!=0 {k=w.m.lit(mask(bits));return _bin(w,BO_XOR,x,k)}
+  if ex.a==UO_NEG&&bits!=0 {k=w.m.lit(0);v=_bin(w,BO_SUB,k,x);return truncate(w.m,v,bits)}
  if ex.kind==EK_BINARY:
   if ex.a==BO_LAND: return _choose(sm,w,ex.b,ex.c,NO)
   if ex.a==BO_LOR: return _choose(sm,w,ex.b,NO,ex.c)
   if !binary(ex.a): return ABSENT
-  x,y=_pair(sm,w,ex.b,ex.c,is_cmp(ex.a))
-  return _bin(w,ex.a,x,y,id)
+  x,y=_pair(sm,w,ex.b,ex.c)
+  v=_bin(w,ex.a,x,y,id);return truncate(w.m,v,bits)
  if ex.kind in EK_CHAINED,EK_IN: return _choose(sm,w,id,NO,NO)
  if ex.kind==EK_IF: return _conditional(sm,w,sm.ctx.ifs[ex.a])
  if ex.kind==EK_MATCH: return _match(sm,w,ex.a,ex.b,ex.c)
@@ -195,9 +194,11 @@ _expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
  if ex.kind==EK_FIELD && info.rk==RK_SLICE_LEN && info.r1==NO:
   x=_expr(sm,w,ex.a)
   if x!=ABSENT: return w.m.add(Inst{op=LENGTH ty=NUM =x})
- if ex.kind==EK_CAST && ty==NUM:
-  src=sm.ctx.exprs[ex.b]
-  if src.kind==EK_INDEX && sm.einfo[ex.b].ty==T_U8: return _byte_index(sm,w,src,ex.b)
+ if ex.kind==EK_CAST&&bits!=0:
+  src=width(sm.einfo[ex.b].ty)
+  if src==0: return ABSENT
+  x=_expr(sm,w,ex.b)
+  return if src<=bits: x else: truncate(w.m,x,bits)
  ABSENT
 
 // A chain continues on success with the right operand as the new left.
@@ -206,13 +207,13 @@ _compare_list(sm const *Sema,w *Walk,saved const []uint,ex Expr,taken,missed *ui
  member=ex.kind==EK_IN
  count=if member: ex.c else: ex.d
  if count==0 || (!member && (count<2 || ex.b!=count+1)): return false
- first=_expr(sm,w,if member: ex.a else: sm.ctx.ids[ex.a],true)
+ first=_expr(sm,w,if member: ex.a else: sm.ctx.ids[ex.a])
  if first==ABSENT || w.m.code[first].ty!=NUM: return false
  pos=w.locals.len; w.locals.push(first)
  use next_scope=vec.from(w.locals[..])
  for i..count:
   op=if member: BO_EQ else: sm.ctx.ids[ex.c+i]
-  right=_expr(sm,w,sm.ctx.ids[if member: ex.b+i else: ex.a+i+1],true)
+  right=_expr(sm,w,sm.ctx.ids[if member: ex.b+i else: ex.a+i+1])
   if !is_cmp(op) || right==ABSENT || w.m.code[right].ty!=NUM: return false
   cmp=_bin(w,op,w.locals[pos],right)
   if i+1==count:
@@ -422,14 +423,14 @@ _assign(sm const *Sema,w *Walk,id uint,st Stmt,si StmtInfo) bool uses alloc:
   return mir_owner.assign(sm,w.owner,w.m,&w.locals,id)
  if st.kind==SK_USE: return false
  if st.kind==SK_DECL:
-  ty=scalar_type(sm,si.var_ty)
+  ty=value_type(sm,si.var_ty)
   // TEXT values identify caller views. No literal represents an empty view.
   if ty==0 || (ty==TEXT && st.b==NO): return false
   rhs=if st.b==NO: w.m.lit(0,ty) else: _expr(sm,w,st.b)
   return _set(w,si.var_id,rhs,ty)
  if st.kind==SK_ASSIGN && si.is_new:
   rhs=_expr(sm,w,st.c)
-  return _set(w,si.var_id,rhs,scalar_type(sm,si.var_ty))
+  return _set(w,si.var_id,rhs,value_type(sm,si.var_ty))
  e=sm.einfo[st.a]
  op=if st.kind==SK_INCDEC: (if st.flag: AO_ADD else: AO_SUB) else: st.b
  rhs=if st.kind==SK_INCDEC: w.m.lit(1) else: _expr(sm,w,st.c)
@@ -441,8 +442,10 @@ _assign(sm const *Sema,w *Walk,id uint,st Stmt,si StmtInfo) bool uses alloc:
    rhs=_bin(w,ao_to_bo(op),x,rhs,id,true)
   return rhs!=ABSENT && mir_owner.access(w.m,w.locals[lid],rhs)!=ABSENT
  if e.rk!=RK_LOCAL || e.r1>=w.locals.len-w.base: return false
- if op!=AO_SET: rhs=_bin(w,ao_to_bo(op),w.locals[w.base+e.r1],rhs,id,true)
- _set(w,e.r1,rhs,scalar_type(sm,e.ty))
+ if op!=AO_SET:
+  rhs=_bin(w,ao_to_bo(op),w.locals[w.base+e.r1],rhs,id,true)
+  rhs=truncate(w.m,rhs,width(e.ty))
+ _set(w,e.r1,rhs,value_type(sm,e.ty))
 
 _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
  for i..n:
