@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""Check WASI count-only and mixed argument initialization."""
+"""Check argument parity and verified WASI initialization in both build profiles."""
 
 import argparse
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
+from direct_host import direct_runner
+from direct_linux import TARGETS
+from test_verify_programs import source_facts, verify
+from verify_receipts import build_probe
+
 ROOT = Path(__file__).resolve().parents[1]
+WASI = "wasm32-wasi"
 COUNT = """
 main() int uses io:
  n=args_len()
@@ -75,37 +82,75 @@ for (const fault of ['sizes', 'copy']) check(mixedPath, args, fault);
 """
 
 
+def run(label, *command, expected=None):
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=60)
+    if result.returncode or result.stderr or (expected is not None and result.stdout != expected):
+        raise ValueError(f"{label} exited {result.returncode} with stdout {result.stdout!r} "
+                         f"and stderr {result.stderr!r}")
+
+
+def check_argv(qq, qqc, clang, source, probe, folder, release):
+    flags = ("--release",) if release else ()
+    for name, stem, compiler in (("Stage 0", "stage0", qqc), ("Selfhost", "selfhost", qq)):
+        run(f"{name} interpreter", compiler, "run", *flags, "-t", "interp", source, "--", *ARGS, expected=OUTPUT)
+        c, binary = folder / f"{stem}.c", folder / f"{stem}-c11"
+        run(f"{name} emits C11", compiler, "build", *flags, "-t", "c11", "-o", c, source)
+        run(f"{name} links C11", clang, "-std=c11", "-O2", c, "-lm", "-pthread", "-o", binary)
+        run(f"{name} C11", binary, *ARGS, expected=OUTPUT)
+
+    reference = None
+    for target in (*TARGETS, "wasm32", WASI):
+        output = folder / target
+        proof, _ = verify(qq, source, target, output=output, probe=probe, release=release)
+        reference = source_facts(proof, reference, source, target)
+        if target in TARGETS:
+            runner = direct_runner(target, ROOT)
+            if runner is None:
+                raise ValueError(f"missing native host or emulator for {target}")
+            run(target, *runner, output, *ARGS, expected=OUTPUT)
+    # The CLI builds fresh images for its Node runtimes. WASI runs the checked files below.
+    for target in ("wasm32", "web"):
+        run(f"{target} Node runtime", qq, "run", *flags, "-t", target, source, "--", *ARGS, expected=OUTPUT)
+    return folder / WASI
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--wasmtime", default=shutil.which("wasmtime"))
     args = parser.parse_args()
-    qq = args.qq.resolve()
-    settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
-
-    def run(*cmd):
-        result = subprocess.run(cmd, cwd=root, env=settings, capture_output=True, timeout=60)
-        assert result.returncode == 0 and result.stderr == b"", (cmd, result)
-        return result.stdout
-
-    if shutil.which("node") is None:
-        raise SystemExit("Node.js is required for the WASI argument import check")
-
-    with tempfile.TemporaryDirectory() as tmp:
+    qq, qqc = args.qq.resolve(), args.qqc.resolve()
+    if qq.samefile(qqc):
+        parser.error("pass distinct Stage 0 and Selfhost compilers")
+    node = shutil.which("node")
+    clang = shutil.which("clang") or shutil.which("cc")
+    if node is None or clang is None:
+        parser.error("the argument matrix requires Node.js and a C compiler")
+    os.environ.update(QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
+    with tempfile.TemporaryDirectory(prefix="qq_wasi_argv_") as tmp:
         root = Path(tmp)
-        for name, source in [("count", COUNT), ("mixed", MIXED)]:
-            (root / f"{name}.qq").write_text(source)
-        for profile, flags in [("checked", ()), ("release", ("--release",))]:
-            for name in ("count", "mixed"):
-                run(qq, "build", *flags, "-t", "wasm32-wasi", "-o", f"{name}.wasm", f"{name}.qq")
-            assert run("node", "--no-warnings", "-e", PROBE, "count.wasm", "mixed.wasm", *ARGS) == b"0\n32\n" + OUTPUT
+        count_source, mixed_source = root / "count.qq", root / "mixed.qq"
+        count_source.write_text(COUNT, encoding="utf-8")
+        mixed_source.write_text(MIXED, encoding="utf-8")
+        probe = build_probe(qq, ROOT, root, os.environ, direct=direct_runner("x86_64-linux", ROOT) == ())
+        for profile, release in (("dev", False), ("release", True)):
+            folder = root / profile
+            folder.mkdir()
+            mixed = check_argv(qq, qqc, clang, mixed_source, probe, folder, release)
+            count = folder / "count.wasm"
+            verify(qq, count_source, WASI, output=count, probe=probe, release=release)
+            run("Node WASI", node, "--no-warnings", "-e", PROBE, count, mixed, *ARGS, expected=b"0\n32\n" + OUTPUT)
             if args.wasmtime:
-                assert run(args.wasmtime, "run", "count.wasm", *ARGS) == b"4\n"
-                assert run(args.wasmtime, "run", "mixed.wasm", *ARGS) == OUTPUT
-            for target in ("wasm32", "web"):
-                assert run(qq, "run", *flags, "-t", target, "mixed.qq", "--", *ARGS) == OUTPUT
-            print(f"PASS {profile} WASI argument counts, imports, errors and Node/Web parity")
+                run("Wasmtime count-only", args.wasmtime, "run", count, *ARGS, expected=b"4\n")
+                run("Wasmtime mixed", args.wasmtime, "run", mixed, *ARGS, expected=OUTPUT)
+            hosts = "Node and Wasmtime" if args.wasmtime else "Node"
+            print(f"PASS {profile} argument parity, six receipt replays, and WASI execution under {hosts}",
+                  flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"FAIL {error}")
