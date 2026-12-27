@@ -180,7 +180,8 @@ def replay(tmp, compiler, target, expected, strict=False, clang=None, runner=Non
     def run(cmd, bounds=False, settings=None):
         rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp, settings)
         if bounds:
-            ok = rc == 1 and not out and BOUNDS.match(err)
+            trap = err == "qq trap 0x00000005\n" if target == "wasm32-wasi" else BOUNDS.match(err)
+            ok = rc == 1 and not out and trap
             if settings is not None:
                 ok = ok and len(err.splitlines()) == 1
         else:
@@ -231,7 +232,11 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--sanitize", action="store_true", help="Run Clang ASan and UBSan on both C11 outputs")
+    parser.add_argument("--wasmtime", type=Path, help="Run WASI with this executable, defaulting to PATH lookup")
     args = parser.parse_args()
+    wasmtime = shutil.which(str(args.wasmtime.resolve()) if args.wasmtime else "wasmtime")
+    if args.wasmtime and wasmtime is None:
+        parser.error("--wasmtime requires an executable")
     clang = shutil.which("clang") if args.sanitize else None
     if args.sanitize and clang is None:
         parser.error("--sanitize requires Clang")
@@ -254,6 +259,8 @@ def main():
             runner = direct_runner(target, ROOT)
             if runner is not None:
                 replay(tmp, qq, target, expected, runner=runner)
+        if wasmtime is not None:
+            replay(tmp, qq, "wasm32-wasi", expected, runner=(Path(wasmtime).resolve(), "run"))
 
 
 if __name__ == "__main__":

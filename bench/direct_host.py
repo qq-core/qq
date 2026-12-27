@@ -1,4 +1,4 @@
-"""Select an executable runner for direct native compiler targets."""
+"""Select native runners and verify direct build artifacts."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -45,6 +45,8 @@ def direct_runner(target: str, root: Path, *, test_driver: bool = False) -> tupl
 
 def matches_target(data, target):
     # Check the artifact itself, independently of the compiler's target label.
+    if target == "wasm32-wasi":
+        return data[:8] == b"\0asm\x01\0\0\0"
     if len(data) < 64:
         return False
     if target == "x86_64-windows":
