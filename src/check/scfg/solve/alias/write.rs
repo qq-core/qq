@@ -130,7 +130,7 @@ pub(super) fn field_storage(
     0
 }
 
-// A direct scalar store or record replacement leaves the old backing untouched.
+// A direct slot replacement does not write through the previous value.
 pub(super) fn record_store(c: &Checked, facts: &Facts, call: ExprId, pi: Option<usize>) -> bool {
     use crate::ast::{AssignOp, Stmt};
     let arena = &c.program.arena;
@@ -142,15 +142,27 @@ pub(super) fn record_store(c: &Checked, facts: &Facts, call: ExprId, pi: Option<
     if sig.recv.is_some() == pi.is_some() || sig.recv_enum.is_some() || sig.has_trust || sig.has_arena_trust
         || sig.params.iter().any(|(_, t, used)| *used || facts.owns(*t) || facts.moves(*t)) { return false; }
     if sig.fallible || sig.declared_effects.0 | sig.inferred_effects.0 != 0 || sig.params.len() != args.len()
-        || sig.ret != c.types.void || sig.defaults.iter().any(Option::is_some) { return false; }
+        || sig.defaults.iter().any(Option::is_some) { return false; }
     let Some((id, _, req, ens, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
-    if id != fid || !req.is_empty() || !ens.is_empty() || body.len() != 1 { return false; }
+    if id != fid || !req.is_empty() || !ens.is_empty() || !(1..=2).contains(&body.len()) { return false; }
+    let mut budget = 384;
     let Stmt::Assign { target, value, op: AssignOp::Set } = *arena.get_stmt(body[0]).0 else { return false };
     let load = matches!(*arena.get_expr(value).0, Expr::Deref(src)
         if matches!(c.expr_res.get(&src), Some(ExprRes::Local(_))));
-    let scalar = is_scalar_ty(c, c.ty_of(target)) && (load || read::expr(c, facts, value, 0, &mut 384, true));
+    let scalar = is_scalar_ty(c, c.ty_of(target)) && (load || read::expr(c, facts, value, 0, &mut budget, true));
+    if body.len() == 2 {
+        if !scalar || !is_scalar_ty(c, sig.ret) { return false; }
+        let (Stmt::Expr(out) | Stmt::Return(Some(out))) = *arena.get_stmt(body[1]).0 else { return false };
+        if !is_scalar_ty(c, c.ty_of(out)) || !read::expr(c, facts, out, 0, &mut budget, true) { return false; }
+    } else if sig.ret != c.types.void { return false; }
+    // Copying a shared scalar slice from a formal only replaces its descriptor.
+    let ty = c.ty_of(target);
+    let slot = scalar || matches!(c.types.get(ty), Ty::Slice { inner, is_const: true } if is_scalar_ty(c, *inner))
+        && c.ty_of(value) == ty && matches!(arena.get_expr(value).0, Expr::Ident(_))
+        && matches!(c.expr_res.get(&value), Some(ExprRes::Local(n))
+            if sig.params.iter().any(|(name, t, _)| name == n && *t == ty));
     if pi.is_none() {
-        return scalar && match c.expr_res.get(&target) {
+        return slot && match c.expr_res.get(&target) {
             Some(ExprRes::SelfField(..)) => true,
             Some(ExprRes::FieldAccess(..)) => matches!(*arena.get_expr(target).0, Expr::Field { base, .. }
                 if matches!(c.expr_res.get(&base), Some(ExprRes::Local(n)) if n == "self")),
@@ -161,7 +173,7 @@ pub(super) fn record_store(c: &Checked, facts: &Facts, call: ExprId, pi: Option<
     let Ty::Ptr { inner, is_const: false } = c.types.get(*ty) else { return false };
     if !matches!(c.types.get(*inner), Ty::Struct(_)) { return false; }
     let base = match *arena.get_expr(target).0 {
-        Expr::Field { base, .. } if scalar && matches!(c.expr_res.get(&target), Some(ExprRes::FieldAccess(..))) => base,
+        Expr::Field { base, .. } if slot && matches!(c.expr_res.get(&target), Some(ExprRes::FieldAccess(..))) => base,
         Expr::Deref(base) if load && !facts.owns(*inner) && !facts.moves(*inner) && c.ty_of(value) == *inner => base,
         _ => return false,
     };

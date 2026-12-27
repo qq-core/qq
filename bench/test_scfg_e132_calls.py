@@ -242,6 +242,12 @@ f(p *uint):
 
 
 def receiver_retention():
+    if __package__:
+        from .test_scfg_e132_stores import record_stores
+    else:
+        from test_scfg_e132_stores import record_stores
+    yield from record_stores()
+
     # Both a precise field loan and a whole-record loan reach the same input.
     seed = """import std/vec
 struct Decl: name str, n uint, flag byte
