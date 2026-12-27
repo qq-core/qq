@@ -102,9 +102,9 @@ _until(s str,i uint,c byte) uint:
  if off=str.index_of_byte(s[i..],c): i+off else: s.len
 
 /// Get the next tag, skipping comments and raw-text content (script, style, xmp, iframe, noembed, noframes, plaintext).
-/// `title` and `textarea` yield their open tag with `pos` at the RCDATA body. Call `text` or `raw` to read it, or call `next` again to skip its end tag.
+/// `title` and `textarea` yield their open tag with `pos` at the start of the body. Call `text` or `raw` to read it.
 /// End tags retain the leading slash. Pass a buffer to collect intervening text.
-/// Use `std/html_cursor` to preserve title and textarea mode across resumptions.
+/// A later `next` infers the body mode from the offset on a best-effort basis. Use `std/html_cursor` to retain that mode.
 Page.next(pos *uint,text ?*str.Buf=none) ?Tag uses alloc:
  s=src; n=s.len; i=*pos
  name=_after_rcdata(s,i)
