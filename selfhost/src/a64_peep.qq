@@ -62,11 +62,14 @@ try_emit_to(g *AGen, eid, pr, tt uint) bool uses alloc mem:
  if k == EK_BINARY && tk == tys.K_INT && (ta == 64 || (!tf && ta == 32)):
   eb = sm.ctx.exprs[eid].b; ec = sm.ctx.exprs[eid].c; op = sm.ctx.exprs[eid].a; pa = pinned_read(g, eb); if pa == 0: return false
   is_w = ta == 32; imm = small_imm(sm, ec)
-  if op == BO_ADD && imm <= 0xfff { if is_w: g.a.add_imm_w(pr, pa, imm) else: g.a.add_imm(pr, pa, imm); return true }
-  if op == BO_SUB && imm <= 0xfff { if is_w: g.a.sub_imm_w(pr, pa, imm) else: g.a.sub_imm(pr, pa, imm); return true }
+  if imm<=0xfff&&(op in BO_ADD,BO_SUB):
+   code=a64_scalar.add_sub_code(op,imm<<10)
+   g.a.alu_imm(if is_w: code&0x7fffffff else: code,pr,pa,0);return true
   if !is_w && (op == BO_SHL || op == BO_SHR) && imm < 64 { if op == BO_SHL: g.a.lsl_imm(pr, pa, imm) elif tf: g.a.asr_imm(pr, pa, imm) else: g.a.lsr_imm(pr, pa, imm); return true }
   if op == BO_MUL { c = a64_opt.const_u64(sm, ec); if c.ok && try_mul_const(g, pr, pa, c.v, tt): return true; if !is_w && c.ok { hr = find_hoisted(g, c.v); if hr != 0 { g.a.mul(pr, pa, hr); return true } } }
-  if op == BO_AND || op == BO_OR || op == BO_XOR { c = a64_opt.const_u64(sm, ec); if c.ok { le = a64_asm.encode_logical_imm(c.v); if le != NO { lb = if op == BO_AND: 0x92000000 elif op == BO_OR: 0xb2000000 else: 0xd2000000; g.a.log_imm(lb, pr, pa, le); return true } } }
+  if op in BO_AND,BO_OR,BO_XOR:
+   c=a64_opt.const_u64(sm,ec);enc=if c.ok: a64_scalar.imm_code(op,c.v) else: NO
+   if enc!=NO {g.a.alu_imm(enc,pr,pa,0);return true}
   pb = pinned_read(g, ec)
   enc=a64_scalar.register_enc(op)
   if pb != 0 && enc != 0:

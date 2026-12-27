@@ -57,10 +57,9 @@ Emit.unless(op,x,y uint) uint uses alloc:
 Emit.imm_ok(op,n uint,branch bool) bool:
  if op==INDEX: return n<4096
  if ast.is_cmp(op): return encode_add_sub_imm(n)!=ast.NO
- if op in ast.BO_ADD,ast.BO_SUB: return encode_add_sub_imm(n)!=ast.NO||encode_add_sub_imm(0-n)!=ast.NO
- if op in ast.BO_AND,ast.BO_OR,ast.BO_XOR: return encode_logical_imm(n)!=ast.NO
  if op==ast.BO_MUL: return popcnt(n)==1||popcnt(n-1)==1
- op in ast.BO_SHL,ast.BO_SHR
+ if op in ast.BO_SHL,ast.BO_SHR: return true
+ a64_scalar.imm_code(op,n,true)!=ast.NO
 
 Emit.cmp_constant(op,x,n uint) uint uses alloc:
  a.alu_imm(0xf1000000,31,x,encode_add_sub_imm(n))
@@ -78,17 +77,16 @@ Emit.unless_imm(op,x,n uint) uint uses alloc:
 Emit.imm(op,dst,x,n uint) uint uses alloc:
  if op==INDEX {r=data();a.ldr_uoff(dst,r,1,n)}
  elif ast.is_cmp(op) {cc=cmp_constant(op,x,n);a.cset(dst,cc)}
- elif op in ast.BO_ADD,ast.BO_SUB:
-  sub=op==ast.BO_SUB
-  if encode_add_sub_imm(n)==ast.NO {n=0-n;sub=!sub}
-  a.add_sub_const(dst,x,n,TMP,sub)
- elif op in ast.BO_AND,ast.BO_OR,ast.BO_XOR:
-  base=if op==ast.BO_AND: 0x92000000 elif op==ast.BO_OR: 0xb2000000 else: 0xd2000000
-  a.log_imm(base,dst,x,encode_logical_imm(n))
  elif op==ast.BO_SHL: a.lsl_imm(dst,x,n)
  elif op==ast.BO_SHR: a.lsr_imm(dst,x,n)
- elif popcnt(n)==1: a.lsl_imm(dst,x,ctz(n))
- else: a.add_lsl(dst,x,x,ctz(n-1))
+ elif op==ast.BO_MUL:
+  if popcnt(n)==1: a.lsl_imm(dst,x,ctz(n))
+  else: a.add_lsl(dst,x,x,ctz(n-1))
+ elif n==0&&(op in ast.BO_ADD,ast.BO_SUB): a.mov_reg(dst,x)
+ else:
+  enc=a64_scalar.imm_code(op,n,true)
+  if enc==ast.NO: return ABSENT
+  a.alu_imm(enc,dst,x,0)
  dst
 
 Emit.bits(dst,x,n uint,low bool) uses alloc:

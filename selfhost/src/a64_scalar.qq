@@ -36,3 +36,18 @@ emit_reg_rr(a *Asm,op,rd,x,y,tmp uint,sg,w bool) bool uses alloc:
   if op==BO_REM: a.msub(rd,q,y,x)
  else: return false
  true
+
+add_sub_code(op,enc uint) uint: (if op==BO_SUB: 0xd1000000 else: 0x91000000)|enc
+
+// Encode an integer immediate without its register fields. Only MIR
+// can replace an unencodable add or subtract with the opposite form.
+imm_code(op,n uint,flip bool=false) uint:
+ if op in BO_ADD,BO_SUB:
+  enc=encode_add_sub_imm(n)
+  if flip&&enc==NO:
+   enc=encode_add_sub_imm(0-n);op=if op==BO_SUB: BO_ADD else: BO_SUB
+  return if enc==NO: NO else: add_sub_code(op,enc)
+ base=if op==BO_AND: 0x92000000 elif op==BO_OR: 0xb2000000 elif op==BO_XOR: 0xd2000000 else: 0
+ if base==0: return NO
+ enc=encode_logical_imm(n)
+ if enc==NO: NO else: base|(enc<<10)
