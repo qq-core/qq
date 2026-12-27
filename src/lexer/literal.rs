@@ -160,6 +160,12 @@ impl Lexer<'_> {
                 self.err("E007", start, "invalid \\xHH escape");
                 0
             }
+            b'u' | b'U' => {
+                self.err("E007", start,
+                    "Unsupported Unicode escape. Use UTF-8 in strings or \\xHH for bytes. \
+                     Double the backslash to keep the escape.");
+                c
+            }
             _ => {
                 let ch_start = self.i - 1;
                 let ch = self.src[ch_start..].chars().next().unwrap_or(c as char);

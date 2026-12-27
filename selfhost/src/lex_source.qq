@@ -15,6 +15,14 @@ pkg scalar_end(s str, at uint) uint:
  while i<s.len && (s[i]&192)==128: i++
  i
 
+pkg hash_hint(s str, at uint) str:
+ if at>0 && s[at-1]=='r' && (at<2 || !(str.is_alnum(s[at-2]) || (s[at-2] in '_','.'))):
+  end=at+1
+  while end<s.len && s[end]=='#': end++
+  if end<s.len && s[end]=='"':
+   return "hash-delimited raw strings are unsupported. Use an ordinary string with escaped double quotes."
+ "replace '#' with '//' to start a line comment"
+
 // Decimal and radix selector tokens follow a dot or trivia and end in a name byte.
 pkg selector_number_start(s str,end uint) ?uint:
  if end>s.len: return none
@@ -43,3 +51,8 @@ pkg scan_fstr(s str, st uint, ln uint=1, ls uint=0) (uint, bool, uint, uint):
   if b == '\n' { ln++; ls=j+1 }
   j++
  (j, false, ln, ls)
+
+pkg unknown_escape_hint(sp *pool.Pool, text str, c byte) str uses alloc:
+ if c in 'u','U':
+  return "Unsupported Unicode escape. Use UTF-8 in strings or \\xHH for bytes. Double the backslash to keep the escape."
+ pool.join3(sp,"unknown escape '\\",text,"'")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that an invalid escape consumes the complete source character."""
+"""Check lexer diagnostics and escape recovery in both compilers."""
 
 import argparse
 import json
@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+RAW_HASH = "hash-delimited raw strings are unsupported. Use an ordinary string with escaped double quotes."
+HASH_COMMENT = "replace '#' with '//' to start a line comment"
 
 
 def diagnostic(text, code, *messages):
@@ -31,11 +33,14 @@ def fstr_escape(text, *scalars):
 
 
 HEX = r"invalid \xHH escape in f-string"
+UNICODE = (r"Unsupported Unicode escape. Use UTF-8 in strings or \xHH for bytes."
+           " Double the backslash to keep the escape.")
 FSTR_BYTES = r'''main() uses alloc:
  got=f"\n\r\t\0\\\"\'\x00\xFf\x7b\x7D{{}}:{1:02x}"
  assert(got.as_str()=="\n\r\t\0\\\"\'\x00\xFF{}{}:01")
  nested=f"{f\"café{4}\\q\"}"
  assert(nested.as_str()=="café4\\q")
+ assert("\\u0073"==r"\u0073" && "\\u0073"!="s")
 '''
 
 
@@ -47,6 +52,9 @@ CASES = {
     "string_escape": unknown_escape(r'value() str: @"\é"', "é"),
     "interpolated_char": unknown_escape(r'''value(): _=f"{@'\é'}"''', "é"),
     "interpolated_string": unknown_escape(r'value(): _=f"{\"é\" == @\"\界\"}"', "界"),
+    "unicode_escape": diagnostic(r'value() str: @"\u0073ervice"', "E007", UNICODE),
+    "wide_byte_escape": diagnostic(r"value() byte: @'\U'", "E007", UNICODE),
+    "interpolated_unicode": diagnostic(r'value(): _=f"{\"s\" == @\"\u0073\"}"', "E007", UNICODE),
     "bad_hex": diagnostic(r'value() str: @"\xG0"', "E007", r"invalid \xHH escape"),
     "unescaped_char": diagnostic("value() byte: @'é'", "E004", "char literal must be a single ASCII byte"),
     "unexpected_char": diagnostic("value() byte: @界 1", "E006", "unexpected character '界'"),
@@ -62,6 +70,13 @@ raw_value() str: r"\é"''', []),
     "fstr_line_break": diagnostic('value(): _=f"@\\\n"', "E003", "backslash followed by a line break in f-string"),
     "fstr_multiline": fstr_escape('value(n uint): _=f"café{\n n\n }界@\\q{n}"', "q"),
     "fstr_nested": fstr_escape(r'value(n uint): _=f"é@\q{f\"{(\"界\").len}@\🐚\"}@\q"', "q", "🐚", "q"),
+    "raw_hash": diagnostic('value() str: r@#"{"key":1}"#', "E006", RAW_HASH),
+    "raw_hashes": diagnostic('value() str: r@###"text"###', "E006", RAW_HASH),
+    "hash_after_ident": diagnostic('value() str: word_r@#"text"', "E006", HASH_COMMENT),
+    "hash_after_selector": diagnostic('value() str: obj.r@#"text"', "E006", HASH_COMMENT),
+    "hash_with_space": diagnostic('value() str: r@## "text"', "E006", HASH_COMMENT),
+    "hash_comment": diagnostic('@#"note"\nmain(): {}', "E006", HASH_COMMENT),
+    "raw_hash_repair": (r'value() str: "{\"key\":1}"', []),
 }
 
 
@@ -92,7 +107,7 @@ def main():
             result = subprocess.run([tool, "run", "-t", "interp", path.name], cwd=cwd, env=env,
                                     capture_output=True, timeout=20)
             assert result.returncode == 0 and not result.stdout and not result.stderr, (tool, result)
-    print(f"PASS {len(CASES)} escape diagnostics and f-string byte output in Stage 0 and Selfhost")
+    print(f"PASS {len(CASES)} lexer cases and f-string byte output in Stage 0 and Selfhost")
 
 
 if __name__ == "__main__":

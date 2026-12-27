@@ -203,7 +203,17 @@ impl Lexer<'_> {
 
     fn skip_comment(&mut self, hash: bool) {
         if hash {
-            self.diags.error("E006", self.span(self.i, self.i + 1), "replace '#' with '//' to start a line comment");
+            let at = self.i;
+            let raw = at > 0 && self.bytes[at - 1] == b'r'
+                && (at < 2 || !(self.bytes[at - 2].is_ascii_alphanumeric()
+                    || matches!(self.bytes[at - 2], b'_' | b'.')))
+                && self.src[at..].trim_start_matches('#').starts_with('"');
+            let hint = if raw {
+                "hash-delimited raw strings are unsupported. Use an ordinary string with escaped double quotes."
+            } else {
+                "replace '#' with '//' to start a line comment"
+            };
+            self.diags.error("E006", self.span(at, at + 1), hint);
         }
         self.i += self.src[self.i..].find('\n').unwrap_or(self.bytes.len() - self.i);
     }

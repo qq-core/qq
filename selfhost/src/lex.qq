@@ -92,7 +92,7 @@ Lexer.emit_nl(st uint, en uint) uses alloc:
  push_raw(TK_NL, st, en, 0, "", false)
 
 Lexer._skip_comment(hash, whole_line bool) uses alloc mem io:
- if hash: err_at(i, "E006", "replace '#' with '//' to start a line comment")
+ if hash: err_at(i, "E006", lex_source.hash_hint(src,i))
  if off = str.index_of_byte(src[i..], '\n') { i += off; if whole_line { i++; line++; lstart = i } } else: i = src.len
 
 Lexer._line_start_loop() uses alloc mem io:
@@ -393,7 +393,7 @@ Lexer.lex_esc(st uint) byte uses alloc mem io:
  if v=escape_at(s,at) { if c=='x': i+=2; return v }
  if c=='x' { err_at(st, "E007", "invalid \\xHH escape"); return 0 }
  i=lex_source.scalar_end(s,at)
- err_at(st,"E007",pool.join3(&ctx.sp,"unknown escape '\\",s[at..i],"'")); c
+ err_at(st,"E007",lex_source.unknown_escape_hint(&ctx.sp,s[at..i],c)); c
 
 Lexer.lex_fstr() uses alloc mem io:
  st=i
