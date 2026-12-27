@@ -8,24 +8,24 @@ import std/str
 import std/vec
 
 pkg enc_lower_hdr(out *str.Buf,name,val str) uses alloc:
- if !_has_upper(name) { hpack.enc_header(out,name,val,_is_sensitive(name)); return }
+ if !_has_upper(name) {hpack.enc_header(out,name,val,_is_sensitive(name));return}
  if name.len<=128:
   tmp byte[128]
-  for i..name.len { c=name[i]; tmp[i]=if 'A'<=c<='Z': c+32 else: c }
-  low=tmp[..name.len] as str; hpack.enc_header(out,low,val,_is_sensitive(low)); return
- ln=str.to_lower(name); low=ln.as_str(); hpack.enc_header(out,low,val,_is_sensitive(low))
+  for i..name.len {c=name[i];tmp[i]=if 'A'<=c<='Z': c+32 else: c}
+  low=tmp[..name.len] as str;hpack.enc_header(out,low,val,_is_sensitive(low));return
+ ln=str.to_lower(name);low=ln.as_str();hpack.enc_header(out,low,val,_is_sensitive(low))
 
 _is_sensitive(low str) bool:
  ((low.len==6&&low=="cookie")||(low.len==13&&low=="authorization")||
   (low.len==19&&low=="proxy-authorization"))
-_has_upper(s str) bool { for c in s { if 'A'<=c<='Z': return true }; false }
+_has_upper(s str) bool {for c in s {if 'A'<=c<='Z': return true};false}
 
 pkg emit_ordered(out *str.Buf,ps str,hdrs *vec.Vec<hpack.Hdr>,ord str) uses alloc:
- n=hdrs.len; sent_m=0; sent=if n>64: vec.zeros<byte>(n) else: vec.new<byte>()
+ n=hdrs.len;sent_m=0;sent=if n>64: vec.zeros<byte>(n) else: vec.new<byte>()
  p=0
  while p<ord.len:
-  s=p; while p<ord.len&&ord[p]!=',': p++
-  e=p; while s<e&&(ord[s]==' '||ord[s]=='\t'): s++
+  s=p;while p<ord.len&&ord[p]!=',': p++
+  e=p;while s<e&&(ord[s]==' '||ord[s]=='\t'): s++
   while e>s&&(ord[e-1]==' '||ord[e-1]=='\t'): e--
   if s<e:
    tok=ord[s..e]
@@ -45,7 +45,7 @@ pkg emit_ordered(out *str.Buf,ps str,hdrs *vec.Vec<hpack.Hdr>,ord str) uses allo
 pkg is_tchar_low(c byte) bool:
  bits=if c<64: 0x03ff_6cfa_0000_0000 else: 0x57ff_ffff_c000_0000
  c<128&&((bits>>(c as uint&63))&1)!=0
-pkg valid_h2_name(nm str) bool { if nm.len==0: return false; for c in nm { if !is_tchar_low(c): return false }; true }
+pkg valid_h2_name(nm str) bool {if nm.len==0: return false;for c in nm {if !is_tchar_low(c): return false};true}
 pkg valid_h2_val(v str) bool:
  if v.len>0&&(v[0] in ' ','\t'||v[v.len-1] in ' ','\t'): return false
  http_wire.clean(v,false)
@@ -78,7 +78,7 @@ _path(method,path str) bool:
 pkg parse_status3(s str) ?uint:
  if s.len!=3: return none
  v=0
- for c in s { if c<'0'||c>'9': return none; v=v*10+((c-'0') as uint) }
+ for c in s {if c<'0'||c>'9': return none;v=v*10+((c-'0') as uint)}
  if v<100||v>599||v==101: none else: v
 
 _scheme_port(s str) uint:
@@ -94,19 +94,19 @@ pkg req_list_size(method,authority,scheme,path str,hdrs *vec.Vec<hpack.Hdr>) uin
 
 pkg valid_req(method,authority,scheme,path,body str,hdr_buf str,hdrs *vec.Vec<hpack.Hdr>) bool:
  if !_method(method): return false
- is_conn=method=="CONNECT"; is_star=method=="OPTIONS"&&path=="*"
+ is_conn=method=="CONNECT";is_star=method=="OPTIONS"&&path=="*"
  if is_conn:
   if scheme.len!=0||path.len!=0||!http_host.valid_target("CONNECT",authority): return false
  else:
   if !valid_scheme(scheme)||!_path(method,path): return false
-  if is_star { if authority.len!=0: return false }
+  if is_star {if authority.len!=0: return false}
   elif authority.len==0:
    if str.eq_ignore_ascii(scheme,"http")||str.eq_ignore_ascii(scheme,"https"): return false
   elif !http_host.valid(authority): return false
  dp=if is_conn: 0 else: _scheme_port(scheme)
- has_cl=false; has_host=false
+ has_cl=false;has_host=false
  for h in hdrs:
-  nm=hdr_buf[h.noff..h.noff+h.nlen]; vl=hdr_buf[h.voff..h.voff+h.vlen]
+  nm=hdr_buf[h.noff..h.noff+h.nlen];vl=hdr_buf[h.voff..h.voff+h.vlen]
   if nm.len==0||!valid_h2_val(vl)||is_conn_hdr(nm): return false
   if nm.len==2&&str.eq_ignore_ascii(nm,"te")&&!_te_trailers(vl,false): return false
   if nm.len==4&&str.eq_ignore_ascii(nm,"host"):
@@ -127,7 +127,7 @@ _fields(dt *hpack.DynTable,block str,limit uint,buf *str.Buf,
  if dt.max_size>dt.hard_max&&(block.len==0||(block[0]&0xe0)!=0x20): return false
  if floor=required_floor:
   if block.len==0||(block[0]&0xe0)!=0x20: return false
-  pos=0; sz=hpack.dec_int(block,&pos,5) else return false
+  pos=0;sz=hpack.dec_int(block,&pos,5) else return false
   if sz>floor: return false
  max_hdrs=limit/32
  // The largest accepted SETTINGS_MAX_HEADER_LIST_SIZE is 262144.
@@ -139,43 +139,43 @@ pkg finish_hdrs(dt *hpack.DynTable,max_hdr_list uint,hblk str,hdr_es bool,method
  got_hdr *bool,got_end *bool,has_cl *bool,cl_val *uint,status *uint,
  hdr_buf *str.Buf,hdrs *vec.Vec<hpack.Hdr>,required_floor ?uint=none) bool uses alloc:
  if *got_hdr:
-  tb=str.buf_new(); th=vec.new<hpack.Hdr>()
+  tb=str.buf_new();th=vec.new<hpack.Hdr>()
   if !_fields(dt,hblk,max_hdr_list,&tb,&th,required_floor): return false
   ps=tb.as_str()
   for h in th:
-   nm=hpack.hdr_name(ps,h); vl=hpack.hdr_val(ps,h)
+   nm=hpack.hdr_name(ps,h);vl=hpack.hdr_val(ps,h)
    if !valid_h2_name(nm)||is_conn_hdr_low(nm)||nm=="te"||nm=="content-length"||!valid_h2_val(vl): return false
-  *got_end=true; return true
+  *got_end=true;return true
  if !_fields(dt,hblk,max_hdr_list,hdr_buf,hdrs,required_floor): return false
- ps=hdr_buf.as_str(); seen_reg=false; st_cnt=0; st_val=0; hcl=false; clv=0
+ ps=hdr_buf.as_str();seen_reg=false;st_cnt=0;st_val=0;hcl=false;clv=0
  for h in hdrs:
-  nm=hpack.hdr_name(ps,h); vl=hpack.hdr_val(ps,h)
+  nm=hpack.hdr_name(ps,h);vl=hpack.hdr_val(ps,h)
   if nm.len==0||!valid_h2_val(vl): return false
   if nm[0]==':':
    if seen_reg||nm!=":status"||st_cnt>0: return false
    sv=parse_status3(vl) else return false
-   st_cnt=1; st_val=sv
+   st_cnt=1;st_val=sv
   else:
    if !valid_h2_name(nm)||is_conn_hdr_low(nm)||nm=="te": return false
    if nm=="content-length":
     cv=http_wire.decimal(vl) else return false
     if hcl&&cv!=clv: return false
-    hcl=true; clv=cv
+    hcl=true;clv=cv
    seen_reg=true
  if st_cnt!=1: return false
  if st_val<200:
   // Informational frames count toward the request's receive budget and deadline.
   if hdr_es||hcl: return false
-  hdr_buf.clear(); hdrs.clear(); return true
+  hdr_buf.clear();hdrs.clear();return true
  if hcl&&(st_val==204||(st_val==205&&clv!=0)||(method=="CONNECT"&&200<=st_val<300)): return false
- *status=st_val; *got_hdr=true; *has_cl=hcl; *cl_val=clv
+ *status=st_val;*got_hdr=true;*has_cl=hcl;*cl_val=clv
  if hdr_es: *got_end=true
  true
 
 // A recipient tolerates empty list elements. A sender must omit them.
 _te_trailers(v str,skip_empty bool) bool:
  if str.eq_ignore_ascii(v,"trailers"): return true
- members=str.split_by(v,','); found=false
+ members=str.split_by(v,',');found=false
  while members.next() as member:
   token=str.trim(member)
   if skip_empty&&token.len==0: continue
@@ -184,17 +184,17 @@ _te_trailers(v str,skip_empty bool) bool:
  found
 
 pkg validate_req_headers(pool str,hdrs *vec.Vec<hpack.Hdr>) bool:
- seen_reg=false; pm=0; method=""; scheme=""; path=""; auth=""; has_cl=false; cl_v=0; has_host=false; host_v=""
+ seen_reg=false;pm=0;method="";scheme="";path="";auth="";has_cl=false;cl_v=0;has_host=false;host_v=""
  for h in hdrs:
-  nm=hpack.hdr_name(pool,h); vl=hpack.hdr_val(pool,h)
+  nm=hpack.hdr_name(pool,h);vl=hpack.hdr_val(pool,h)
   if nm.len==0||!valid_h2_val(vl): return false
   if nm[0]==':':
    if seen_reg: return false
    bit=0
-   if nm==":method" { bit=1; if !_method(vl): return false; method=vl }
-   elif nm==":scheme" { bit=2; if !valid_scheme(vl): return false; scheme=vl }
-   elif nm==":path" { bit=4; path=vl }
-   elif nm==":authority" { bit=8; auth=vl }
+   if nm==":method" {bit=1;if !_method(vl): return false;method=vl}
+   elif nm==":scheme" {bit=2;if !valid_scheme(vl): return false;scheme=vl}
+   elif nm==":path" {bit=4;path=vl}
+   elif nm==":authority" {bit=8;auth=vl}
    else: return false
    if (pm&bit)!=0: return false
    pm|=bit
@@ -202,11 +202,11 @@ pkg validate_req_headers(pool str,hdrs *vec.Vec<hpack.Hdr>) bool:
    if !valid_h2_name(nm)||is_conn_hdr_low(nm)||(nm=="te"&&!_te_trailers(vl,true)): return false
    if nm=="host":
     if has_host||!http_host.valid(vl): return false
-    has_host=true; host_v=vl
+    has_host=true;host_v=vl
    if nm=="content-length":
     cv=http_wire.decimal(vl) else return false
     if has_cl&&cv!=cl_v: return false
-    has_cl=true; cl_v=cv
+    has_cl=true;cl_v=cv
    seen_reg=true
  if (pm&1)==0: return false
  if method=="CONNECT":

@@ -6,8 +6,8 @@ import std/sync
 import std/vec
 
 // Supply complete peer frames on loopback so even the old receiver never waits on a silent socket.
-_accepts(block str, bound word, settings str = "", split uint = 0) bool!net|badh2 uses io net alloc:
- cfg=h2.default_config(); cfg.clear_settings(); cfg.add_setting(h2.SET_MAX_HDR_LIST,bound)
+_accepts(block str,bound word,settings str="",split uint=0) bool!net|badh2 uses io net alloc:
+ cfg=h2.default_config();cfg.clear_settings();cfg.add_setting(h2.SET_MAX_HDR_LIST,bound)
  ln=net.listen("127.0.0.1",0)?
  cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?
  srv=ln.accept()?
@@ -20,46 +20,46 @@ _accepts(block str, bound word, settings str = "", split uint = 0) bool!net|badh
  _=cli.send_timeout(&cfg,&rq,0,3000) !badh2: return false !limit: return false
  true
 
-struct _NoAuthorityPeer: srv *net.TcpStream, ok uint
+struct _NoAuthorityPeer: srv *net.TcpStream,ok uint
 
 _no_authority_peer(raw uint):
- a=raw as *_NoAuthorityPeer; dl=net.deadline_after(2500) !_: { a.ok=0; return }
- pre byte[24]; a.srv.read_exact_deadline(pre[..],dl) !_: { a.ok=0; return }
- initial=h2.read_frame_deadline(a.srv,16384,dl) !_: { a.ok=0; return }
- if initial.ftype!=h2.FT_SETTINGS||initial.sid!=0 { a.ok=0; return }
- req=h2.read_frame_deadline(a.srv,16384,dl) !_: { a.ok=0; return }
- if req.ftype==h2.FT_WINUPD&&req.sid==0 { req=h2.read_frame_deadline(a.srv,16384,dl) !_: { a.ok=0; return } }
- if req.ftype!=h2.FT_HEADERS||req.sid!=1||req.flags!=(h2.FL_END_HEADERS|h2.FL_END_STREAM) { a.ok=0; return }
- pool=str.buf_new(); hs=vec.new<hpack.Hdr>()
- hpack.decode_block(req.payload.as_str(),8,&pool,&hs) !_: { a.ok=0; return }
- if hs.len!=3||!h2.validate_req_headers(pool.as_str(),&hs) { a.ok=0; return }
- got_m=false; got_s=false; got_p=false; got_a=false
+ a=raw as *_NoAuthorityPeer;dl=net.deadline_after(2500) !_: {a.ok=0;return}
+ pre byte[24];a.srv.read_exact_deadline(pre[..],dl) !_: {a.ok=0;return}
+ initial=h2.read_frame_deadline(a.srv,16384,dl) !_: {a.ok=0;return}
+ if initial.ftype!=h2.FT_SETTINGS||initial.sid!=0 {a.ok=0;return}
+ req=h2.read_frame_deadline(a.srv,16384,dl) !_: {a.ok=0;return}
+ if req.ftype==h2.FT_WINUPD&&req.sid==0 {req=h2.read_frame_deadline(a.srv,16384,dl) !_: {a.ok=0;return}}
+ if req.ftype!=h2.FT_HEADERS||req.sid!=1||req.flags!=(h2.FL_END_HEADERS|h2.FL_END_STREAM) {a.ok=0;return}
+ pool=str.buf_new();hs=vec.new<hpack.Hdr>()
+ hpack.decode_block(req.payload.as_str(),8,&pool,&hs) !_: {a.ok=0;return}
+ if hs.len!=3||!h2.validate_req_headers(pool.as_str(),&hs) {a.ok=0;return}
+ got_m=false;got_s=false;got_p=false;got_a=false
  for h in hs:
-  nm=hpack.hdr_name(pool.as_str(),h); vl=hpack.hdr_val(pool.as_str(),h)
+  nm=hpack.hdr_name(pool.as_str(),h);vl=hpack.hdr_val(pool.as_str(),h)
   if nm==":method"&&vl=="GET": got_m=true
   elif nm==":scheme"&&vl=="file": got_s=true
   elif nm==":path"&&vl=="/etc/hosts": got_p=true
   elif nm==":authority": got_a=true
- if !got_m||!got_s||!got_p||got_a { a.ok=0; return }
- h2.write_frame_deadline(a.srv,h2.FT_SETTINGS,0,0,"",dl) !_: { a.ok=0; return }
- h2.write_frame_deadline(a.srv,h2.FT_SETTINGS,h2.FL_ACK,0,"",dl) !_: { a.ok=0; return }
- b=str.buf_new(); hpack.enc_header(&b,":status","200",false)
- h2.write_frame_deadline(a.srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,b.as_str(),dl) !_: { a.ok=0; return }
+ if !got_m||!got_s||!got_p||got_a {a.ok=0;return}
+ h2.write_frame_deadline(a.srv,h2.FT_SETTINGS,0,0,"",dl) !_: {a.ok=0;return}
+ h2.write_frame_deadline(a.srv,h2.FT_SETTINGS,h2.FL_ACK,0,"",dl) !_: {a.ok=0;return}
+ b=str.buf_new();hpack.enc_header(&b,":status","200",false)
+ h2.write_frame_deadline(a.srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,b.as_str(),dl) !_: {a.ok=0;return}
  a.ok=1
 
 test "H2 field section size counts 32 bytes per field after HPACK decoding":
  // An indexed :status 200 and literal x=1 need (7 + 3 + 32) + (1 + 1 + 32).
  b=str.buf_new()
- hpack.enc_indexed(&b,8); hpack.enc_lit_noidx(&b,0,"x","1")
- assert(_accepts(b.as_str(),76)? && !_accepts(b.as_str(),75)?)
+ hpack.enc_indexed(&b,8);hpack.enc_lit_noidx(&b,0,"x","1")
+ assert(_accepts(b.as_str(),76)? &&!_accepts(b.as_str(),75)?)
 
 test "HTTP/2 counts decoded fields even when HPACK Huffman coding expands the value":
  // 160 tildes at 13 bits each. The decoded section costs 42 + 33 + 160 octets.
  b=str.buf_from("\x88\x00\x01x")
  value=str.repeat("~",160)
- hpack.enc_int(&b,7,0x80,260); hpack.enc_huf(&b,value.as_str())
+ hpack.enc_int(&b,7,0x80,260);hpack.enc_huf(&b,value.as_str())
  for cut in [0,6,235]:
-  assert(_accepts(b.as_str(),235,split=cut)? && !_accepts(b.as_str(),234,split=cut)?)
+  assert(_accepts(b.as_str(),235,split=cut)? &&!_accepts(b.as_str(),234,split=cut)?)
 
 test "H2 accepts server SETTINGS_ENABLE_PUSH zero and rejects one":
  assert(_accepts("\x88",128,"\x00\x02\x00\x00\x00\x00")?)
@@ -68,20 +68,20 @@ test "H2 accepts server SETTINGS_ENABLE_PUSH zero and rejects one":
 test "No Content excludes even a zero length field, Reset Content allows it":
  for status in ["204","205"]:
   b=str.buf_new()
-  hpack.enc_header(&b,":status",status,false); hpack.enc_header(&b,"content-length","0",false)
+  hpack.enc_header(&b,":status",status,false);hpack.enc_header(&b,"content-length","0",false)
   assert(_accepts(b.as_str(),128)?==(status=="205"))
 
 _trailer_response(method,status str) bool!net|badh2 uses io net alloc:
- cfg=h2.default_config(); ln=net.listen("127.0.0.1",0)?
- cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?; srv=ln.accept()?
+ cfg=h2.default_config();ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?;srv=ln.accept()?
  h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
- first=str.buf_new(); hpack.enc_header(&first,":status",status,false)
+ first=str.buf_new();hpack.enc_header(&first,":status",status,false)
  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,first.as_str())?
  trailer=str.buf_new()
  hpack.enc_header(&trailer,"repr-digest","sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",false)
  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,trailer.as_str())?
  rq=h2.request(method,"example.test","http","/")
- _=cli.send_timeout(&cfg,&rq,0,2000) !badh2 { return false } !limit { return false }
+ _=cli.send_timeout(&cfg,&rq,0,2000) !badh2 {return false} !limit {return false}
  true
 
 test "HTTP/2 204 and 304 reject trailers while other responses accept them":
@@ -91,7 +91,7 @@ test "HTTP/2 204 and 304 reject trailers while other responses accept them":
  assert(_trailer_response("GET","200")?)
 
 _peer(preface,ack bool,window word,payload str) bool!net|badh2|limit uses io net alloc:
- cfg=h2.default_config(); cfg.clear_settings(); cfg.add_setting(h2.SET_INIT_WIN,window)
+ cfg=h2.default_config();cfg.clear_settings();cfg.add_setting(h2.SET_INIT_WIN,window)
  ln=net.listen("127.0.0.1",0)?
  cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?
  srv=ln.accept()?
@@ -101,19 +101,19 @@ _peer(preface,ack bool,window word,payload str) bool!net|badh2|limit uses io net
  flags=if payload.len==0: h2.FL_END_STREAM else: h2.FL_END_STREAM|h2.FL_PADDED
  h2.write_frame(&srv,h2.FT_DATA,flags as byte,1,payload)?
  rq=h2.request("GET","example.test","http","/")
- resp=cli.send_timeout(&cfg,&rq,1,3000) !badh2 { assert(cli.dead&&!cli.c.nonblock); return false }
+ resp=cli.send_timeout(&cfg,&rq,1,3000) !badh2 {assert(cli.dead&&!cli.c.nonblock);return false}
  assert(!cli.c.nonblock&&resp.body==(if payload.len==0: "" else: "x"))
  true
 
 test "HTTP/2 server preface requires settings before any ACK or response":
  assert(_peer(true,true,0,"")?)
- assert(!_peer(false,false,0,"")? && !_peer(false,true,0,"")?)
+ assert(!_peer(false,false,0,"")? &&!_peer(false,true,0,"")?)
 
 test "HTTP/2 preserves HPACK and reuse after nine Early Hints":
- cfg=h2.default_config(); ln=net.listen("127.0.0.1",0)?
- cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?; srv=ln.accept()?
+ cfg=h2.default_config();ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?;srv=ln.accept()?
  h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
- hint=str.buf_new(); hpack.enc_header(&hint,":status","103",false)
+ hint=str.buf_new();hpack.enc_header(&hint,":status","103",false)
  for _..8: h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,hint.as_str())?
  link="</site.css>; rel=preload; as=style"
  hpack.enc_lit_inc(&hint,0,"link",link)
@@ -133,48 +133,48 @@ test "HTTP/2 receive window counts padding after the settings acknowledgment":
  assert(!_peer(true,false,3,"\x02x\x00\x00")?)
  assert(!_peer(true,true,3,"\x02x\x00\x00")?)
 
-_h2_host_ok(scheme, auth, host str, dup bool = false) bool!badhpack uses alloc:
- cfg = h2.H2Config{}
- r = if scheme == "": h2.request("CONNECT", auth, "", "") else: h2.request("GET", auth, scheme, "/")
- r.header("Host", host)
- if dup: r.header("host", host)
- blk = h2.encode_req_headers(&cfg, &r)
- pool = str.buf_new(); hs = vec.new<hpack.Hdr>()
- hpack.decode_block(blk.as_str(), 8, &pool, &hs)?
- h2.validate_req_headers(pool.as_str(), &hs)
+_h2_host_ok(scheme,auth,host str,dup bool=false) bool!badhpack uses alloc:
+ cfg=h2.H2Config{}
+ r=if scheme=="": h2.request("CONNECT",auth,"","") else: h2.request("GET",auth,scheme,"/")
+ r.header("Host",host)
+ if dup: r.header("host",host)
+ blk=h2.encode_req_headers(&cfg,&r)
+ pool=str.buf_new();hs=vec.new<hpack.Hdr>()
+ hpack.decode_block(blk.as_str(),8,&pool,&hs)?
+ h2.validate_req_headers(pool.as_str(),&hs)
 
 test "RFC 9113 H2 host header validation, deduplication, and authority consistency":
- assert(_h2_host_ok("https", "Demo.test", "demo.test:00443")?)
- assert(_h2_host_ok("http", "[2001:db8::1]:80", "[2001:DB8::1]")?)
- assert(_h2_host_ok("https", "%64emo.test", "Demo%2etest")?)
- assert(_h2_host_ok("", "[::1]:8443", "[::1]:08443")?)
+ assert(_h2_host_ok("https","Demo.test","demo.test:00443")?)
+ assert(_h2_host_ok("http","[2001:db8::1]:80","[2001:DB8::1]")?)
+ assert(_h2_host_ok("https","%64emo.test","Demo%2etest")?)
+ assert(_h2_host_ok("","[::1]:8443","[::1]:08443")?)
  // Mismatch, duplicate host, invalid host, and CONNECT missing port in host rejected.
- assert(!_h2_host_ok("https", "victim.example", "attacker.example")?)
- assert(!_h2_host_ok("https", "victim.example", "victim.example", true)?)
- assert(!_h2_host_ok("https", "victim.example", "evil@victim.example")?)
- assert(!_h2_host_ok("https", "a", "a:80")? && !_h2_host_ok("", "a:443", "a")?)
+ assert(!_h2_host_ok("https","victim.example","attacker.example")?)
+ assert(!_h2_host_ok("https","victim.example","victim.example",true)?)
+ assert(!_h2_host_ok("https","victim.example","evil@victim.example")?)
+ assert(!_h2_host_ok("https","a","a:80")? &&!_h2_host_ok("","a:443","a")?)
  // Outbound H2Conn.send_timeout rejects conflicting, invalid, or duplicate Host before sending.
- cfg = h2.default_config()
- ln = net.listen("127.0.0.1", 0)?
- cli = h2.connect_h2c("127.0.0.1", ln.port()?, &cfg)?
- srv = ln.accept()?
- h2.write_frame(&srv, h2.FT_SETTINGS, 0, 0, "")?
- h2.write_frame(&srv, h2.FT_HEADERS, h2.FL_END_HEADERS | h2.FL_END_STREAM, 1, "\x88")?
- for bad_h in ["attacker.example", "evil@victim.example", "victim.example:80"]:
-  rq = h2.request("GET", "victim.example", "https", "/")
-  rq.header("Host", bad_h)
-  rej = false; _ = cli.send_timeout(&cfg, &rq, 64, 2000) !badh2 { rej = true; h2.H2Resp{} }
+ cfg=h2.default_config()
+ ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?
+ srv=ln.accept()?
+ h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
+ h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x88")?
+ for bad_h in ["attacker.example","evil@victim.example","victim.example:80"]:
+  rq=h2.request("GET","victim.example","https","/")
+  rq.header("Host",bad_h)
+  rej=false;_=cli.send_timeout(&cfg,&rq,64,2000) !badh2 {rej=true;h2.H2Resp{}}
   assert(rej)
- rq_dup = h2.request("GET", "victim.example", "https", "/")
- rq_dup.header("Host", "victim.example"); rq_dup.header("host", "victim.example")
- rej_dup = false; _ = cli.send_timeout(&cfg, &rq_dup, 64, 2000) !badh2 { rej_dup = true; h2.H2Resp{} }
- assert(rej_dup && cli.next_sid == 1)
- rq_ok = h2.request("GET", "victim.example", "https", "/"); rq_ok.header("Host", "VICTIM.EXAMPLE:443")
- resp = cli.send_timeout(&cfg, &rq_ok, 64, 2000)?
- assert(resp.status == 200)
+ rq_dup=h2.request("GET","victim.example","https","/")
+ rq_dup.header("Host","victim.example");rq_dup.header("host","victim.example")
+ rej_dup=false;_=cli.send_timeout(&cfg,&rq_dup,64,2000) !badh2 {rej_dup=true;h2.H2Resp{}}
+ assert(rej_dup&&cli.next_sid==1)
+ rq_ok=h2.request("GET","victim.example","https","/");rq_ok.header("Host","VICTIM.EXAMPLE:443")
+ resp=cli.send_timeout(&cfg,&rq_ok,64,2000)?
+ assert(resp.status==200)
 
 test "HTTP/2 batches padding and DATA credit across SETTINGS ACK and final empty DATA":
- cfg=h2.default_config(); cfg.clear_settings(); cfg.add_setting(h2.SET_INIT_WIN,12); cfg.set_window_update(0)
+ cfg=h2.default_config();cfg.clear_settings();cfg.add_setting(h2.SET_INIT_WIN,12);cfg.set_window_update(0)
  dl=net.deadline_after(3000)?
  ln=net.listen("127.0.0.1",0)?
  cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,net.deadline_remaining(dl))?
@@ -189,7 +189,7 @@ test "HTTP/2 batches padding and DATA credit across SETTINGS ACK and final empty
  get=h2.request("GET","e","http","/")
  resp=cli.send_timeout(&cfg,&get,4,net.deadline_remaining(dl))?
  assert(resp.status==200&&resp.body=="abcd")
- pre byte[24]; srv.read_exact_deadline(pre[..],dl)?
+ pre byte[24];srv.read_exact_deadline(pre[..],dl)?
  for kind in [h2.FT_SETTINGS,h2.FT_HEADERS,h2.FT_SETTINGS]:
   f=h2.read_frame_deadline(&srv,16384,dl)?
   assert(f.ftype==kind)
@@ -198,45 +198,45 @@ test "HTTP/2 batches padding and DATA credit across SETTINGS ACK and final empty
   assert(update.ftype==h2.FT_WINUPD&&update.sid==sid)
   assert(update.payload==(if i==2: "\x00\x00\x00\x03" else: "\x00\x00\x00\x06"))
 
-struct _ZeroWindowPeer: ln *net.TcpListener, ok uint
+struct _ZeroWindowPeer: ln *net.TcpListener,ok uint
 
 _zero_window_peer(raw uint):
  a=raw as *_ZeroWindowPeer
- srv=a.ln.accept() !_: { a.ok=0; return }
- dl=net.deadline_after(1000) !_: { a.ok=0; srv.close(); return }
- pre byte[24]; srv.read_exact_deadline(pre[..],dl) !_: { a.ok=0; srv.close(); return }
- initial=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
- request=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
- update=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
+ srv=a.ln.accept() !_: {a.ok=0;return}
+ dl=net.deadline_after(1000) !_: {a.ok=0;srv.close();return}
+ pre byte[24];srv.read_exact_deadline(pre[..],dl) !_: {a.ok=0;srv.close();return}
+ initial=h2.read_frame_deadline(&srv,16384,dl) !_: {a.ok=0;srv.close();return}
+ request=h2.read_frame_deadline(&srv,16384,dl) !_: {a.ok=0;srv.close();return}
+ update=h2.read_frame_deadline(&srv,16384,dl) !_: {a.ok=0;srv.close();return}
  if (initial.ftype!=h2.FT_SETTINGS||initial.payload.len<6||
   initial.payload[..6]!="\x00\x04\x00\x00\x00\x00"||request.ftype!=h2.FT_HEADERS||
   update.ftype!=h2.FT_WINUPD||update.sid!=1||update.payload!="\x00\x00\xff\xff"):
   a.ok=0
   srv.close()
   return
- h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"",dl) !_: { a.ok=0; srv.close(); return }
- h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,"\x88",dl) !_: { a.ok=0; srv.close(); return }
- h2.write_frame_deadline(&srv,h2.FT_DATA,h2.FL_END_STREAM,1,"body",dl) !_: { a.ok=0; srv.close(); return }
- ack=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
- credit=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
+ h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"",dl) !_: {a.ok=0;srv.close();return}
+ h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,"\x88",dl) !_: {a.ok=0;srv.close();return}
+ h2.write_frame_deadline(&srv,h2.FT_DATA,h2.FL_END_STREAM,1,"body",dl) !_: {a.ok=0;srv.close();return}
+ ack=h2.read_frame_deadline(&srv,16384,dl) !_: {a.ok=0;srv.close();return}
+ credit=h2.read_frame_deadline(&srv,16384,dl) !_: {a.ok=0;srv.close();return}
  a.ok=(ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK&&
   credit.ftype==h2.FT_WINUPD&&credit.sid==0&&credit.payload=="\x00\x00\x00\x04") as uint
  srv.close()
 
 test "HTTP/2 grants a zero initial stream window for synchronous responses":
- cfg=h2.default_config(); cfg.clear_settings(); cfg.add_setting(h2.SET_INIT_WIN,0); cfg.set_window_update(0)
- ln=net.listen("127.0.0.1",0)?; args=_ZeroWindowPeer{ln=&ln ok=0}
+ cfg=h2.default_config();cfg.clear_settings();cfg.add_setting(h2.SET_INIT_WIN,0);cfg.set_window_update(0)
+ ln=net.listen("127.0.0.1",0)?;args=_ZeroWindowPeer{ln=&ln ok=0}
  th=sync.spawn(_zero_window_peer,(&args) as uint) !_: trap()
  cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,2000)?
  get=h2.request("GET","one.test","http","/")
  resp=cli.send_timeout(&cfg,&get,4,1800) !_: h2.H2Resp{}
- _=th.join(); ln.close()
+ _=th.join();ln.close()
  assert(args.ok==1&&resp.status==200&&resp.body=="body")
 
 test "HTTP/2 asterisk OPTIONS omits authority":
- cfg=h2.default_config(); cfg.set_window_update(0)
- rq=h2.request("OPTIONS","","http","*"); rq.header("Host","one.test")
- wire=h2.encode_req_headers(&cfg,&rq); pool=str.buf_new(); hs=vec.new<hpack.Hdr>()
+ cfg=h2.default_config();cfg.set_window_update(0)
+ rq=h2.request("OPTIONS","","http","*");rq.header("Host","one.test")
+ wire=h2.encode_req_headers(&cfg,&rq);pool=str.buf_new();hs=vec.new<hpack.Hdr>()
  hpack.decode_block(wire.as_str(),8,&pool,&hs)?
  assert(hs.len==4)
  assert(h2.validate_req_headers(pool.as_str(),&hs))
@@ -244,87 +244,87 @@ test "HTTP/2 asterisk OPTIONS omits authority":
  bad_host=str.buf_new()
  hpack.enc_header(&bad_host,":method","OPTIONS",false)
  hpack.enc_header(&bad_host,":scheme","http",false)
- hpack.enc_header(&bad_host,":path","*",false); hpack.enc_header(&bad_host,"host","evil.com@victim.com",false)
- pool.clear(); hs.clear(); hpack.decode_block(bad_host.as_str(),8,&pool,&hs)?
+ hpack.enc_header(&bad_host,":path","*",false);hpack.enc_header(&bad_host,"host","evil.com@victim.com",false)
+ pool.clear();hs.clear();hpack.decode_block(bad_host.as_str(),8,&pool,&hs)?
  assert(!h2.validate_req_headers(pool.as_str(),&hs))
- bad=str.buf_new(); hpack.enc_header(&bad,":method","OPTIONS",false); hpack.enc_header(&bad,":scheme","http",false)
- hpack.enc_header(&bad,":path","*",false); hpack.enc_header(&bad,":authority","example.test",false)
- pool.clear(); hs.clear(); hpack.decode_block(bad.as_str(),8,&pool,&hs)?
+ bad=str.buf_new();hpack.enc_header(&bad,":method","OPTIONS",false);hpack.enc_header(&bad,":scheme","http",false)
+ hpack.enc_header(&bad,":path","*",false);hpack.enc_header(&bad,":authority","example.test",false)
+ pool.clear();hs.clear();hpack.decode_block(bad.as_str(),8,&pool,&hs)?
  assert(!h2.validate_req_headers(pool.as_str(),&hs))
- ln=net.listen("127.0.0.1",0)?; cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?; srv=ln.accept()?
- bad_req=h2.request("OPTIONS","example.test","http","*"); rejected=false
- _=cli.send_timeout(&cfg,&bad_req,0,2000) !badh2: { rejected=true; h2.H2Resp{} }
+ ln=net.listen("127.0.0.1",0)?;cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?;srv=ln.accept()?
+ bad_req=h2.request("OPTIONS","example.test","http","*");rejected=false
+ _=cli.send_timeout(&cfg,&bad_req,0,2000) !badh2: {rejected=true;h2.H2Resp{}}
  assert(rejected&&cli.next_sid==1&&!cli.dead)
- bad_host_req=h2.request("OPTIONS","","http","*"); bad_host_req.header("Host","evil.com@victim.com")
+ bad_host_req=h2.request("OPTIONS","","http","*");bad_host_req.header("Host","evil.com@victim.com")
  host_rejected=false
- _=cli.send_timeout(&cfg,&bad_host_req,0,2000) !badh2: { host_rejected=true; h2.H2Resp{} } !_: h2.H2Resp{}
+ _=cli.send_timeout(&cfg,&bad_host_req,0,2000) !badh2: {host_rejected=true;h2.H2Resp{}} !_: h2.H2Resp{}
  assert(host_rejected&&cli.next_sid==1&&!cli.dead)
  h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x89")?
- resp=cli.send_timeout(&cfg,&rq,0,2000)?; assert(resp.status==204)
- pre byte[24]; srv.read_exact(pre[..])?; _=h2.read_frame(&srv,16384)?
- req=h2.read_frame(&srv,16384)?; ack=h2.read_frame(&srv,16384)?
+ resp=cli.send_timeout(&cfg,&rq,0,2000)?;assert(resp.status==204)
+ pre byte[24];srv.read_exact(pre[..])?;_=h2.read_frame(&srv,16384)?
+ req=h2.read_frame(&srv,16384)?;ack=h2.read_frame(&srv,16384)?
  assert(req.ftype==h2.FT_HEADERS&&req.sid==1&&ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK)
- pool.clear(); hs.clear(); hpack.decode_block(req.payload.as_str(),8,&pool,&hs)?
+ pool.clear();hs.clear();hpack.decode_block(req.payload.as_str(),8,&pool,&hs)?
  assert(hs.len==4&&h2.validate_req_headers(pool.as_str(),&hs)&&
   hpack.hdr_name(pool.as_str(),hs[2])==":path"&&hpack.hdr_name(pool.as_str(),hs[3])=="host")
- resp.close(); cli.close(); srv.close(); ln.close()
+ resp.close();cli.close();srv.close();ln.close()
 
 test "HTTP/2 accepts a file request without authority":
  block=str.buf_new()
  hpack.enc_header(&block,":method","GET",false)
  hpack.enc_header(&block,":scheme","file",false)
  hpack.enc_header(&block,":path","/etc/hosts",false)
- pool=str.buf_new(); hs=vec.new<hpack.Hdr>()
+ pool=str.buf_new();hs=vec.new<hpack.Hdr>()
  hpack.decode_block(block.as_str(),8,&pool,&hs)?
  assert(h2.validate_req_headers(pool.as_str(),&hs))
  hpack.enc_header(&block,"host","proxy-field.test",false)
- pool.clear(); hs.clear(); hpack.decode_block(block.as_str(),8,&pool,&hs)?
+ pool.clear();hs.clear();hpack.decode_block(block.as_str(),8,&pool,&hs)?
  assert(h2.validate_req_headers(pool.as_str(),&hs))
  http=str.buf_new()
  hpack.enc_header(&http,":method","GET",false)
  hpack.enc_header(&http,":scheme","http",false)
  hpack.enc_header(&http,":path","/",false)
- pool.clear(); hs.clear(); hpack.decode_block(http.as_str(),8,&pool,&hs)?
+ pool.clear();hs.clear();hpack.decode_block(http.as_str(),8,&pool,&hs)?
  assert(!h2.validate_req_headers(pool.as_str(),&hs))
  http.clear()
  hpack.enc_header(&http,":method","GET",false)
  hpack.enc_header(&http,":scheme","HTTPS",false)
  hpack.enc_header(&http,":path","/",false)
- pool.clear(); hs.clear(); hpack.decode_block(http.as_str(),8,&pool,&hs)?
+ pool.clear();hs.clear();hpack.decode_block(http.as_str(),8,&pool,&hs)?
  assert(!h2.validate_req_headers(pool.as_str(),&hs))
 
 test "HTTP/2 client sends a file request without authority":
- cfg=h2.default_config(); ln=net.listen("127.0.0.1",0)?
- cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,2000)?; srv=ln.accept()?
- missing=h2.request("GET","","http","/"); rejected=false
- _=cli.send_timeout(&cfg,&missing,0,1000) !badh2: { rejected=true; h2.H2Resp{} }
+ cfg=h2.default_config();ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,2000)?;srv=ln.accept()?
+ missing=h2.request("GET","","http","/");rejected=false
+ _=cli.send_timeout(&cfg,&missing,0,1000) !badh2: {rejected=true;h2.H2Resp{}}
  assert(rejected&&!cli.dead&&cli.next_sid==1)
- missing=h2.request("GET","","HTTPS","/"); rejected=false
- _=cli.send_timeout(&cfg,&missing,0,1000) !badh2: { rejected=true; h2.H2Resp{} }
+ missing=h2.request("GET","","HTTPS","/");rejected=false
+ _=cli.send_timeout(&cfg,&missing,0,1000) !badh2: {rejected=true;h2.H2Resp{}}
  assert(rejected&&!cli.dead&&cli.next_sid==1)
- peer=_NoAuthorityPeer{srv=&srv ok=0}; th=sync.spawn(_no_authority_peer,(&peer) as uint) !_: trap()
+ peer=_NoAuthorityPeer{srv=&srv ok=0};th=sync.spawn(_no_authority_peer,(&peer) as uint) !_: trap()
  file_req=h2.request("GET","","file","/etc/hosts")
- sent=true; file_resp=h2.H2Resp{}
- file_resp=cli.send_timeout(&cfg,&file_req,0,2000) !badh2: { sent=false; h2.H2Resp{} } !_: h2.H2Resp{}
+ sent=true;file_resp=h2.H2Resp{}
+ file_resp=cli.send_timeout(&cfg,&file_req,0,2000) !badh2: {sent=false;h2.H2Resp{}} !_: h2.H2Resp{}
  _=th.join()
  assert(sent&&peer.ok==1&&file_resp.status==200)
- file_resp.close(); cli.close(); srv.close(); ln.close()
+ file_resp.close();cli.close();srv.close();ln.close()
 
 test "HTTP/2 validates merged TE fields as a list of trailers":
- prefix = str.buf_new()
- hpack.enc_header(&prefix, ":method", "GET", false)
- hpack.enc_header(&prefix, ":scheme", "https", false)
- hpack.enc_header(&prefix, ":authority", "example.test", false)
- hpack.enc_header(&prefix, ":path", "/", false)
- for value in ["trailers, Trailers", ",trailers,\tTrailers,", "trailers, gzip", "trailers; q=1"]:
-  block = str.buf_from(prefix.as_str())
-  hpack.enc_header(&block, "te", value, false)
-  pool = str.buf_new()
-  fields = vec.new<hpack.Hdr>()
-  hpack.decode_block(block.as_str(), 8, &pool, &fields)?
-  expected = value in "trailers, Trailers", ",trailers,\tTrailers,"
-  assert(h2.validate_req_headers(pool.as_str(), &fields) == expected)
+ prefix=str.buf_new()
+ hpack.enc_header(&prefix,":method","GET",false)
+ hpack.enc_header(&prefix,":scheme","https",false)
+ hpack.enc_header(&prefix,":authority","example.test",false)
+ hpack.enc_header(&prefix,":path","/",false)
+ for value in ["trailers, Trailers",",trailers,\tTrailers,","trailers, gzip","trailers; q=1"]:
+  block=str.buf_from(prefix.as_str())
+  hpack.enc_header(&block,"te",value,false)
+  pool=str.buf_new()
+  fields=vec.new<hpack.Hdr>()
+  hpack.decode_block(block.as_str(),8,&pool,&fields)?
+  expected=value in "trailers, Trailers",",trailers,\tTrailers,"
+  assert(h2.validate_req_headers(pool.as_str(),&fields)==expected)
 
 test "HTTP/2 sends a TE list containing only trailers":
  cfg=h2.H2Config{}
