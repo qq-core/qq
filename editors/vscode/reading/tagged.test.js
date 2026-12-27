@@ -1,5 +1,13 @@
 const assert = require('node:assert/strict')
 
+function checkFirstBranchRow(source, view) {
+  const start = source.indexOf('.Empty: break') + 1
+  const hits = view.sites.filter(site => site.start === start)
+  assert.equal(hits.length, 1, view.text)
+  const row = view.text.slice(0, hits[0].at).split('\n').length - 1
+  assert.equal(view.lines[row], source.slice(0, start).split('\n').length, 'first tagged match arm')
+}
+
 module.exports = function checkTagged(read, style) {
   const once = `enum Direction:
  North
@@ -142,6 +150,9 @@ _exchange() uint:
   assert.ok(!view.paused && !view.mixed, text)
   assert.equal(text.match(/_get\(input\)/g)?.length, 1)
   assert.equal(text.split('\n').length, lines.length)
+  checkFirstBranchRow(source, view)
+  const crlf = source.replaceAll('\n', '\r\n')
+  checkFirstBranchRow(crlf, read(crlf, style))
   for (const match of source.matchAll(/match (item):/g)) {
     const start = match.index + 6
     const hits = sites.filter(s => s.start === start)
@@ -161,7 +172,7 @@ _exchange() uint:
   assert.match(text, js ? /switch \((qq_match\d+)\.tag\) \{\s+case Packet\.Text: \{\s+let \[text\] = \1\.payload/ : /switch (qq_match\d+)\.tag \{\s+case Packet_Text:\s+text := \1\.payload\[0\]/)
   assert.match(text, js ? /\[, y, x\] = qq_match\d+\.payload/ : /y, x = (qq_match\d+)\.payload\[1\], \1\.payload\[2\]/)
   assert.match(text, js ? /let \[item\] = qq_match\d+\.payload/ : /item := qq_match\d+\.payload\[0\]/)
-  assert.match(text, js ? /if \(item\.tag === Packet\.Empty\) \{\s+break/ : /if item\.tag == Packet_Empty \{\s+break/)
+  assert.match(text, js ? /const (qq_match\d+) = item\s+if \(\1\.tag === Packet\.Empty\) \{\s+break/ : /(qq_match\d+) := item\s+if \1\.tag == Packet_Empty \{\s+break/)
   assert.match(text, js ? /switch \(item\.tag\) \{\s+case Packet\.Empty:/ : /switch item\.tag \{\s+case Packet_Empty:/)
   for (const name of ['Packet', 'Moved']) {
     const start = source.indexOf(name, source.indexOf('|'))

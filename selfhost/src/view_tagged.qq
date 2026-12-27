@@ -140,7 +140,8 @@ pkg render(use v *View,value,start,count uint,tail bool,dest uint) bool uses all
   a=arms[start+i]
   if breaks(tree,a): branches=true
   if direct&&lang==JS&&block_declared(tree,a.b_s,a.b_n,e.s): direct=false
- if branches&&direct&&(arms[start].line>seen+1||seen>0&&seen<=comments.len&&comments[seen-1]!=NO): direct=false
+ // Keep the subject and the first case on their own source rows.
+ if branches&&direct&&(arms[start].line>seen||seen>0&&seen<=comments.len&&comments[seen-1]!=NO): direct=false
  // A payload can shadow the assignment destination. Commit the selected value
  // after the arm has gone out of scope.
  saved=replacement;base=names.len
