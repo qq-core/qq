@@ -117,8 +117,24 @@ def check_imports(binaries, sdk):
             "cache_paths", "fetch", "lock", "lock_audit", "paths", "publish", "semver", "source", "spec",
             "tree_output", "vendor",
         ),
+        "cgen": (
+            "accept_flags", "capture", "child_signal", "clock_ns", "cond", "crc32", "fd_result", "fs_at",
+            "fs_lock_range", "isa", "launch", "poll", "proc", "reactor", "release_traps", "self", "sha256",
+            "signal", "tcp_connect",
+        ),
+        "verify": (
+            "contract", "elf_dyn", "exec", "fields", "inv", "ip", "ip_graph", "macho_dyn", "mc_a64", "mc_rv32",
+            "mc_rv64", "mc_rv64_call", "mc_rv64_state", "mc_x64", "pe_iat", "refine", "rel", "scan", "smt",
+            "x64_decode", "x64_loops", "x64_return", "x64_scalar", "x64_state",
+        ),
     }
     clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
+    mir = (
+        "alloc", "bce", "c11", "coalesce", "combine", "constants", "diagnostics", "entry", "flow", "forward",
+        "gvn", "inline", "ir", "licm", "loans", "locations", "lower", "lower_state", "lower_unsigned", "native",
+        "opt", "option", "owner", "replay", "rotate", "sequence", "source", "wasm", "wasm_cost", "x64",
+    )
+    clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
     count, _ = check_pair(binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean)
     print(f"Selfhost imports and {len(clean)} compiler modules have {count} remaining diagnostics")
 
