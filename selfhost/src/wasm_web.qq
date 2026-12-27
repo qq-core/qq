@@ -1,198 +1,112 @@
-/// Browser bundle, WebGPU runtime and Node runner.
+/// Browser bundle, JavaScript runtime and Node runner.
 import cli_aux: write_file_out
-import pool: Pool, join2
+import pool: Pool,join2
 import wasm_node
 import wasm_web_worker
 
-pkg bundle(sp *Pool, sm *tys.Sema, release, unchecked bool, out, title str, names const []str, simd bool) int uses io alloc mem:
- use r = wasm_gen.emit_wasm_ex(sm, sm.main_fn, release, false, unchecked, true, names, simd=simd)
- if !r.ok { io.eprint("qq: "); io.eprintln(r.err); return 1 }
- d = if out.len > 1 && out[out.len - 1] == '/': out[..out.len - 1] else: out
- k = fs.path_kind(d)
- if k == fs.PK_MISSING { fs.mkdir_all(d) !_ { io.eprint("qq: mkdir failed: "); io.eprintln(d); return 1 } }
- elif k != fs.PK_DIR { io.eprint("qq: not a directory: "); io.eprintln(d); return 1 }
- use js = web_js_runtime("app.wasm", &r.web)
- use html = web_index_html(title)
- ok = write_file_out(join2(sp, d, "/app.wasm"), r.data.as_str(), false)
- if ok: ok = wasm_bind.write_files(sp,join2(sp,d,"/app.wasm"),&r.bindings)
- if ok: ok = write_file_out(join2(sp, d, "/qq_web.js"), js.as_str(), false)
- if ok: ok = write_file_out(join2(sp, d, "/index.html"), html.as_str(), false)
+pkg bundle(sp *Pool,sm *tys.Sema,release,unchecked bool,out,title str,
+ names const []str,simd bool) int uses io alloc mem:
+ use r=wasm_gen.emit_wasm_ex(sm,sm.main_fn,release,false,unchecked,true,names,simd=simd)
+ if !r.ok {io.eprint("qq: ");io.eprintln(r.err);return 1}
+ d=if out.len > 1&&out[out.len - 1]=='/': out[..out.len - 1] else: out
+ k=fs.path_kind(d)
+ if k==fs.PK_MISSING {fs.mkdir_all(d) !_ {io.eprint("qq: mkdir failed: ");io.eprintln(d);return 1}}
+ elif k!=fs.PK_DIR {io.eprint("qq: not a directory: ");io.eprintln(d);return 1}
+ use js=web_js_runtime("app.wasm",&r.web)
+ use html=web_index_html(title)
+ path=join2(sp,d,"/app.wasm")
+ ok=write_file_out(path,r.data.as_str(),false)
+ if ok: ok=wasm_bind.write_files(sp,path,&r.bindings)
+ if ok: ok=write_file_out(join2(sp,d,"/qq_web.js"),js.as_str(),false)
+ if ok: ok=write_file_out(join2(sp,d,"/index.html"),html.as_str(),false)
  if ok: 0 else: 1
 
-_push_html_esc(sb *Buf, s str) uses alloc:
+_push_html_esc(sb *Buf,s str) uses alloc:
  for ch in s:
-  if ch == '&': sb.push("&amp;")
-  elif ch == '<': sb.push("&lt;")
-  elif ch == '>': sb.push("&gt;")
-  elif ch == '"': sb.push("&quot;")
+  if ch=='&': sb.push("&amp;")
+  elif ch=='<': sb.push("&lt;")
+  elif ch=='>': sb.push("&gt;")
+  elif ch=='"': sb.push("&quot;")
   else: sb.push_byte(ch)
 
 web_index_html(title str) Buf uses alloc mem:
- sb = str.buf_with_cap(512)
- sb.push("<!doctype html>\n<html lang=\"en\">\n<head>\n")
- sb.push(" <meta charset=\"utf-8\">\n <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n <title>")
- _push_html_esc(&sb, if title.len > 0: title else: "qq web")
- sb.push("</title>\n <style>\n")
- sb.push("  :root{color-scheme:dark}*{box-sizing:border-box}\n")
- sb.push("  body{margin:0;background:#12151c;color:#eef2f9;font:15px/1.5 system-ui,-apple-system,sans-serif}\n")
- sb.push("  button{background:#252c3c;color:#eef2f9;border:1px solid #30394c;border-radius:6px;cursor:pointer}\n")
- sb.push("  button:hover{background:#323c52;border-color:#4f8cff}\n")
- sb.push("  canvas{display:block;border-radius:6px;border:1px solid #30394c}\n")
- sb.push(" </style>\n</head>\n<body>\n <script type=\"module\" src=\"./qq_web.js\"></script>\n</body>\n</html>\n")
+ sb=str.buf_with_cap(512)
+ sb.push("<!doctype html>\n<html lang=\"en\">\n<head>\n <meta charset=\"utf-8\">\n")
+ sb.push(" <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n <title>")
+ _push_html_esc(&sb,if title.len > 0: title else: "qq web")
+ sb.push(r"</title>
+ <style>
+  :root{color-scheme:dark}*{box-sizing:border-box}
+  body{margin:0;background:#12151c;color:#eef2f9;font:15px/1.5 system-ui,-apple-system,sans-serif}
+  button{background:#252c3c;color:#eef2f9;border:1px solid #30394c;border-radius:6px;cursor:pointer}
+  button:hover{background:#323c52;border-color:#4f8cff}
+  canvas{display:block;border-radius:6px;border:1px solid #30394c}
+ </style>
+</head>
+<body>
+")
+ sb.push(" <script type=\"module\" src=\"./qq_web.js\"></script>\n</body>\n</html>\n")
  sb
 
-_push_sdf_gpu_assets(sb *Buf) uses alloc mem:
- sb.push("const QQ_FONT=[\n")
- sb.push(" 0x000000000,0x100421084,0x00000294a,0x295f57d4a,0x11f4717c4,0x031911173,0x593511526,0x000000884,0x208210888,0x088842082,0x009575480,0x0084f9080,\n")
- sb.push(" 0x088400000,0x0000f8000,0x18c000000,0x044222110,0x3a33ae62e,0x3884210c4,0x7c226422e,0x3a306422e,0x211f4a988,0x3a3083c3f,0x3a318bc2e,0x08422221f,\n")
- sb.push(" 0x3a317462e,0x1910f462e,0x008401080,0x088401080,0x208208888,0x001f07c00,0x088882082,0x10046422e,0x383daf62e,0x4631fc62e,0x3e317c62f,0x3a210862e,\n")
- sb.push(" 0x3e318c62f,0x7c217843f,0x04217843f,0x3a31e862e,0x4631fc631,0x38842108e,0x19294211c,0x452519531,0x7c2108421,0x4631ad771,0x4631cd671,0x3a318c62e,\n")
- sb.push(" 0x04217c62f,0x59358c62e,0x45257c62f,0x3a307062e,0x10842109f,0x3a318c631,0x11518c631,0x4775ac631,0x462a22a31,0x108422a31,0x7c222221f,0x38421084e,\n")
- sb.push(" 0x410820841,0x39084210e,0x000004544,0x7c0000000,0x000000082,0x7a3e83800,0x3e318bc21,0x3a218b800,0x7a318fa10,0x383f8b800,0x084278a4c,0x3a1e8c7c0,\n")
- sb.push(" 0x46318bc21,0x388421804,0x192843008,0x24a32a421,0x388421086,0x4635aac00,0x46318bc00,0x3a318b800,0x042f8c5e0,0x421e8c7c0,0x04211f400,0x3e0e0f800,\n")
- sb.push(" 0x324213c42,0x7a318c400,0x11518c400,0x2ab58c400,0x454454400,0x3a1e8c620,0x7c4447c00,0x608411098,0x108421084,0x0c8441083,0x0000aa800,0x7e318c63f\n")
- sb.push("];\nconst SDF_WGSL=`\n")
- sb.push("struct SdfRect {\n")
- sb.push(" x: f32, y: f32, w: f32, h: f32,\n")
- sb.push(" radius: f32, border_w: f32, soft: f32, pad: f32,\n")
- sb.push(" fill: u32, border: u32, clip_xy: u32, clip_wh: u32,\n")
- sb.push(" glyph: u32, flags: u32, uv_xy: u32, uv_wh: u32,\n")
- sb.push("}\nstruct VsOut {\n")
- sb.push(" @builtin(position) pos: vec4<f32>,\n")
- sb.push(" @location(0) @interpolate(flat) iid: u32,\n")
- sb.push("}\n")
- sb.push("@group(0) @binding(0) var<uniform> u_vp: vec4<f32>;\n")
- sb.push("@group(0) @binding(1) var<storage, read> rects: array<SdfRect>;\n")
- sb.push("@group(0) @binding(2) var<storage, read> font: array<vec2<u32>, 96>;\n")
- sb.push("fn unpack_rgba(c: u32) -> vec4<f32> {\n")
- sb.push(" return vec4<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u), f32((c >> 24u) & 255u)) / 255.0;\n")
- sb.push("}\nfn sdf_rrect(p: vec2<f32>, hs: vec2<f32>, rad: f32) -> f32 {\n")
- sb.push(" let r = clamp(rad, 0.0, min(hs.x, hs.y));\n")
- sb.push(" let q = abs(p) - (hs - vec2<f32>(r));\n")
- sb.push(" return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;\n")
- sb.push("}\n@vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {\n")
- sb.push(" var o: VsOut; o.iid = iid;\n")
- sb.push(" let r = rects[iid];\n")
- sb.push(" let cx0 = f32(r.clip_xy & 0xffffu); let cy0 = f32(r.clip_xy >> 16u);\n")
- sb.push(" let cw = f32(r.clip_wh & 0xffffu); let ch = f32(r.clip_wh >> 16u);\n")
- sb.push(" var pad: f32 = 1.0;\n")
- sb.push(" if (r.flags == 2u) { pad = max(r.soft, 0.5) + 1.0; }\n")
- sb.push(" else if (r.flags == 1u) { pad = 0.5; }\n")
- sb.push(" let qx0 = max(r.x - pad, cx0); let qy0 = max(r.y - pad, cy0);\n")
- sb.push(" let qx1 = min(r.x + r.w + pad, cx0 + cw); let qy1 = min(r.y + r.h + pad, cy0 + ch);\n")
- sb.push(" if (r.w <= 0.0 || r.h <= 0.0 || cw <= 0.0 || ch <= 0.0 || qx0 >= qx1 || qy0 >= qy1) {\n")
- sb.push("  o.pos = vec4<f32>(0.0, 0.0, 0.0, 1.0); return o;\n }\n")
- sb.push(" let px = mix(qx0, qx1, f32(vid & 1u)); let py = mix(qy0, qy1, f32((vid >> 1u) & 1u));\n")
- sb.push(" o.pos = vec4<f32>((px / u_vp.x) * 2.0 - 1.0, 1.0 - (py / u_vp.y) * 2.0, 0.0, 1.0);\n")
- sb.push(" return o;\n}\n")
- sb.push("@fragment fn fs(v: VsOut) -> @location(0) vec4<f32> {\n")
- sb.push(" let r = rects[v.iid]; let p = v.pos.xy;\n")
- sb.push(" let cx0 = f32(r.clip_xy & 0xffffu); let cy0 = f32(r.clip_xy >> 16u);\n")
- sb.push(" let cw = f32(r.clip_wh & 0xffffu); let ch = f32(r.clip_wh >> 16u);\n")
- sb.push(" if (p.x < cx0 || p.y < cy0 || p.x >= cx0 + cw || p.y >= cy0 + ch) { discard; }\n")
- sb.push(" let fill = unpack_rgba(r.fill);\n")
- sb.push(" if (r.flags == 1u) {\n")
- sb.push("  if (r.glyph >= 96u || fill.a <= 0.0) { discard; }\n")
- sb.push("  let lp = p - vec2<f32>(r.x, r.y);\n")
- sb.push("  if (lp.x < 0.0 || lp.y < 0.0 || lp.x >= r.w || lp.y >= r.h) { discard; }\n")
- sb.push("  let gx = min(u32(floor((lp.x * 5.0) / r.w)), 4u); let gy = min(u32(floor((lp.y * 7.0) / r.h)), 6u);\n")
- sb.push("  let bit = gy * 5u + gx; let fg = font[r.glyph]; let fw = select(fg.y, fg.x, bit < 32u);\n")
- sb.push("  if (((fw >> (bit & 31u)) & 1u) == 0u) { discard; }\n")
- sb.push("  return fill;\n }\n")
- sb.push(" let hs = vec2<f32>(r.w, r.h) * 0.5;\n")
- sb.push(" let d = sdf_rrect(p - (vec2<f32>(r.x, r.y) + hs), hs, r.radius);\n")
- sb.push(" if (r.flags == 2u) {\n")
- sb.push("  let soft = max(r.soft, 0.5); let t = clamp((soft - d) / (2.0 * soft), 0.0, 1.0);\n")
- sb.push("  let a = fill.a * (t * t * (3.0 - 2.0 * t));\n")
- sb.push("  if (a <= 0.0) { discard; }\n  return vec4<f32>(fill.rgb, a);\n }\n")
- sb.push(" let cov = clamp(0.5 - d, 0.0, 1.0);\n")
- sb.push(" if (cov <= 0.0) { discard; }\n")
- sb.push(" let bdr = unpack_rgba(r.border); let bw = max(r.border_w, 0.0);\n")
- sb.push(" if (bw <= 0.0 || bdr.a <= 0.0) {\n")
- sb.push("  let a = fill.a * cov; if (a <= 0.0) { discard; }\n  return vec4<f32>(fill.rgb, a);\n }\n")
- sb.push(" let cov_in = min(clamp(0.5 - (d + bw), 0.0, 1.0), cov);\n")
- sb.push(" let fa = fill.a * cov_in; let ba = bdr.a * (cov - cov_in); let at = fa + ba;\n")
- sb.push(" if (at <= 0.0) { discard; }\n")
- sb.push(" return vec4<f32>((fill.rgb * fa + bdr.rgb * ba) / at, min(at, 1.0));\n")
- sb.push("}\n`;\n")
-
-_push_web_env(sb *Buf, is_node bool, features *wasm_web_features.Features, worker bool=false) uses alloc mem:
- if worker || features.pointer || features.pointer_multi: wasm_web_events.push_coords(sb)
- if features.gpu:
-  _push_sdf_gpu_assets(sb)
-  sb.push("const GBU=typeof GPUBufferUsage!=='undefined'?GPUBufferUsage:{COPY_DST:8,UNIFORM:64,STORAGE:128};\n")
-  sb.push("const gpuSurfaceAvailable=()=>typeof OffscreenCanvas==='function'&&typeof OffscreenCanvas.prototype.transferToImageBitmap==='function';\n")
-  sb.push("const destroyGpuBuffer=(buffer)=>{try{if(buffer)buffer.destroy();}catch(_){}};\n")
-  sb.push("const gpuCapacity=(dev,count)=>{const lim=dev.limits,max=Math.floor(Math.min(lim.maxBufferSize,lim.maxStorageBufferBindingSize)/64);if(!Number.isSafeInteger(max)||max<1||count>max)return 0;let cap=256;while(cap<count)cap*=2;return Math.min(cap,max);};\n")
-  sb.push("async function initGpu(state,dev,fmt){\n")
-  sb.push(" const G={dev,fmt,lost:false,pipe:null,fBuf:null};let failed=false,scopes=0;\n")
-  sb.push(" const retire=()=>{if(G.lost)return;G.lost=true;if(state.gpu===G){state.gpu=null;state._gpuTry=false;if(state.onGpuLost)state.onGpuLost(G);}destroyGpuBuffer(G.fBuf);G.fBuf=null;G.pipe=null;};\n")
-  sb.push(" if(dev.lost)dev.lost.then(retire);if(dev.addEventListener)dev.addEventListener('uncapturederror',()=>{retire();try{dev.destroy();}catch(_){}});\n")
-  sb.push(" try{\n")
-  sb.push("  if(!(dev.limits.maxBufferSize>=768&&dev.limits.maxStorageBufferBindingSize>=768))throw Error('GPU storage limits');\n")
-  sb.push("  dev.pushErrorScope('out-of-memory');scopes++;dev.pushErrorScope('validation');scopes++;\n")
-  sb.push("  const mod=dev.createShaderModule({code:SDF_WGSL});\n")
-  sb.push("  const blend={color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}};\n")
-  sb.push("  G.pipe=await dev.createRenderPipelineAsync({layout:'auto',vertex:{module:mod,entryPoint:'vs'},fragment:{module:mod,entryPoint:'fs',targets:[{format:fmt,blend}]},primitive:{topology:'triangle-strip',cullMode:'none'}});\n")
-  sb.push("  if(G.lost)throw Error('GPU device lost');\n")
-  sb.push("  G.fBuf=dev.createBuffer({size:768,usage:GBU.STORAGE|GBU.COPY_DST});const fd=new Uint32Array(192);\n")
-  sb.push("  for(let i=0;i<96;i++){const v=QQ_FONT[i];fd[i*2]=v>>>0;fd[i*2+1]=Math.floor(v/4294967296)>>>0;}\n")
-  sb.push("  dev.queue.writeBuffer(G.fBuf,0,fd);\n")
-  sb.push(" }catch(_){failed=true;}\n")
-  sb.push(" while(scopes--){try{if(await dev.popErrorScope())failed=true;}catch(_){failed=true;}}\n")
-  sb.push(" if(!failed&&!G.lost){state.gpu=G;return true;}\n")
-  sb.push(" destroyGpuBuffer(G.fBuf);G.fBuf=null;G.pipe=null;try{dev.destroy();}catch(_){}return false;\n")
-  sb.push("}\n")
-  sb.push("async function requestGpu(state){\n")
-  sb.push(" state._gpuTry=true;\n")
-  sb.push(" try{\n")
-  if features.surface: sb.push("  const gpu=navigator.gpu;if(!gpu)return;\n")
-  else: sb.push("  const gpu=navigator.gpu;if(!gpu||!gpuSurfaceAvailable())return;\n")
-  sb.push("  const ad=await gpu.requestAdapter();if(!ad)return;\n")
-  sb.push("  const fmt=gpu.getPreferredCanvasFormat?gpu.getPreferredCanvasFormat():'bgra8unorm',dev=await ad.requestDevice();if(dev)await initGpu(state,dev,fmt);\n")
-  sb.push(" }catch(_){}\n")
-  sb.push("}\n")
+_push_web_env(sb *Buf,is_node bool,features *wasm_web_features.Features,worker bool=false) uses alloc mem:
+ if worker||features.pointer||features.pointer_multi: wasm_web_events.push_coords(sb)
+ if features.gpu: wasm_web_gpu.push_helpers(sb,features.surface)
  if !is_node: sb.push("export ")
  sb.push("function createWebImports(doc,state){\n")
  sb.push(wasm_node.TEXT_CODECS)
- sb.push(" const fb=new ArrayBuffer(8),fdv=new DataView(fb);\n")
- sb.push(" const f64Bits=(v)=>{fdv.setFloat64(0,+v,true);return fdv.getBigInt64(0,true);};\n")
- sb.push(" const sl=(p,n)=>{const l=n>>>0;return l===0?new Uint8Array(0):new Uint8Array(state.mem.buffer,p>>>0,l);};\n")
- sb.push(" const gs=(p,n)=>dec.decode(sl(p,n));\n")
+ sb.push(r" const fb=new ArrayBuffer(8),fdv=new DataView(fb);
+ const f64Bits=(v)=>{fdv.setFloat64(0,+v,true);return fdv.getBigInt64(0,true);};
+ const sl=(p,n)=>{const l=n>>>0;return l===0?new Uint8Array(0):new Uint8Array(state.mem.buffer,p>>>0,l);};
+ const gs=(p,n)=>dec.decode(sl(p,n));
+")
  if features.worker_data:
-  sb.push(" const workerBytes=()=>{const d=state.workerData;if(!d)return null;try{if(d instanceof ArrayBuffer)return new Uint8Array(d);if(ArrayBuffer.isView(d))return new Uint8Array(d.buffer,d.byteOffset,d.byteLength);}catch(_){}return null;};\n")
- held = features.keyboard && wasm_web_features.has(features, "web_key_held")
+  sb.push(" const workerBytes=()=>{const d=state.workerData;if(!d)return null;")
+  sb.push("try{if(d instanceof ArrayBuffer)return new Uint8Array(d);if(ArrayBuffer.isView(")
+  sb.push("d))return new Uint8Array(d.buffer,d.byteOffset,d.byteLength);}catch(_){}return null;};\n")
+ held=features.keyboard&&wasm_web_features.has(features,"web_key_held")
  if features.keyboard:
-  sb.push(" const keyNames={Backspace:8,Tab:9,Enter:13,Shift:16,Control:17,Alt:18,Pause:19,CapsLock:20,Escape:27,Space:32,' ':32,PageUp:33,PageDown:34,End:35,Home:36,ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,Insert:45,Delete:46,Meta:91,ContextMenu:93,F1:112,F2:113,F3:114,F4:115,F5:116,F6:117,F7:118,F8:119,F9:120,F10:121,F11:122,F12:123,NumLock:144,ScrollLock:145},keyCode=(ev)=>{if(!ev)return 0;const k=(ev.keyCode|0)||(ev.which|0);if(k)return k>>>0;const n=ev.key;if(n===undefined||n===null)return 0;return (keyNames[n]??(n.length===1?n.charCodeAt(0):0))>>>0};\n")
+  sb.push(" const keyNames={Backspace:8,Tab:9,Enter:13,Shift:16,Control:17,Alt:18,Pause:19,CapsLock:20,")
+  sb.push("Escape:27,Space:32,' ':32,PageUp:33,PageDown:34,End:35,Home:36,ArrowLeft:37,ArrowUp:38,ArrowRight:39,")
+  sb.push("ArrowDown:40,Insert:45,Delete:46,Meta:91,ContextMenu:93,F1:112,F2:113,F3:114,F4:115,F5:116,F6:117,")
+  sb.push("F7:118,F8:119,F9:120,F10:121,F11:122,F12:123,NumLock:144,ScrollLock:145},keyCode=(ev)=>{if(!ev)return 0;")
+  sb.push("const k=(ev.keyCode|0)||(ev.which|0);if(k)return k>>>0;const n=ev.key;")
+  sb.push("if(n===undefined||n===null)return 0;return (keyNames[n]??(n.length===1?n.charCodeAt(0):0))>>>0};\n")
  if held:
   // Count physical keys once across capture, target and autorepeat. Both Shift keys report 16.
-  sb.push(" const keys=new Map(),pressed=new Map(),trackKey=ev=>{\n")
-  sb.push("  const k=keyCode(ev),id=ev.code&&ev.code!=='Unidentified'?ev.code:k*65536+(ev.location&65535),old=pressed.get(id);\n")
-  sb.push("  if(ev.type==='keydown'){if(old===undefined){pressed.set(id,k);keys.set(k,(keys.get(k)||0)+1);}}\n")
-  sb.push("  else if(old!==undefined){pressed.delete(id);const n=keys.get(old)-1;if(n)keys.set(old,n);else keys.delete(old);}\n")
-  sb.push("  return k;};\n")
-  sb.push(" if(doc.addEventListener){doc.addEventListener('keydown',trackKey,true);doc.addEventListener('keyup',trackKey,true);}\n")
-  sb.push(" if(doc.defaultView&&doc.defaultView.addEventListener)doc.defaultView.addEventListener('blur',()=>{pressed.clear();keys.clear();});\n")
+  sb.push(r" const keys=new Map(),pressed=new Map(),trackKey=ev=>{
+  const k=keyCode(ev),id=ev.code&&ev.code!=='Unidentified'?ev.code:k*65536+(ev.location&65535),old=pressed.get(id);
+  if(ev.type==='keydown'){if(old===undefined){pressed.set(id,k);keys.set(k,(keys.get(k)||0)+1);}}
+  else if(old!==undefined){pressed.delete(id);const n=keys.get(old)-1;if(n)keys.set(old,n);else keys.delete(old);}
+  return k;};
+ if(doc.addEventListener){doc.addEventListener('keydown',trackKey,true);doc.addEventListener('keyup',trackKey,true);}
+ if(doc.defaultView&&doc.defaultView.addEventListener)doc.defaultView.addEventListener('blur',")
+  sb.push("()=>{pressed.clear();keys.clear();});\n")
  if features.gamepad:
-  sb.push(" const gamepads=()=>{const n=doc.defaultView&&doc.defaultView.navigator;try{return n&&typeof n.getGamepads==='function'?(n.getGamepads()||[]):[]}catch(_){return[]}};\n")
-  sb.push(" const padNum=(v)=>{v=+v;return Number.isFinite(v)?v:0};\n")
- if wasm_web_features.has(features, "web_fill_rect") || wasm_web_features.has(features, "web_fill_text"):
-  sb.push(" const rgbaCss=(c)=>{const u=c>>>0;return 'rgba('+(u&255)+','+((u>>>8)&255)+','+((u>>>16)&255)+','+(((u>>>24)&255)/255)+')';};\n")
- sb.push(" const els=[null],elIds=new Map(),ctxs=[null],ctxIds=new Map();\n")
- sb.push(" const regEl=(e)=>{if(!e)return 0;const k=elIds.get(e);if(k!==undefined)return k;const id=els.length;els.push(e);elIds.set(e,id);return id;};\n")
- sb.push(" const getEl=(id)=>els[id>>>0]||null;\n")
- sb.push(" const regCtx=(c)=>{if(!c)return 0;const old=ctxIds.get(c);if(old!==undefined)return old;const id=ctxs.length;ctxs.push(c);ctxIds.set(c,id);return id;};\n")
+  sb.push(" const gamepads=()=>{const n=doc.defaultView&&doc.defaultView.navigator;")
+  sb.push(r"try{return n&&typeof n.getGamepads==='function'?(n.getGamepads()||[]):[]}catch(_){return[]}};
+ const padNum=(v)=>{v=+v;return Number.isFinite(v)?v:0};
+")
+ if wasm_web_features.has(features,"web_fill_rect")||wasm_web_features.has(features,"web_fill_text"):
+  sb.push(" const rgbaCss=(c)=>{const u=c>>>0;")
+  sb.push("return 'rgba('+(u&255)+','+((u>>>8)&255)+','+((u>>>16)&255)+','+(((u>>>24)&255)/255)+')';};\n")
+ sb.push(r" const els=[null],elIds=new Map(),ctxs=[null],ctxIds=new Map();
+ const regEl=(e)=>{if(!e)return 0;const k=elIds.get(e);if(k!==undefined)return k;")
+ sb.push(r"const id=els.length;els.push(e);elIds.set(e,id);return id;};
+ const getEl=(id)=>els[id>>>0]||null;
+ const regCtx=(c)=>{if(!c)return 0;const old=ctxIds.get(c);if(old!==undefined)return old;")
+ sb.push("const id=ctxs.length;ctxs.push(c);ctxIds.set(c,id);return id;};\n")
  if features.surface:
   wasm_web_surface.push_helpers(sb)
   sb.push(" const getCtx=(id)=>{const c=ctxs[id>>>0]||null,s=c&&surfaceContexts.get(c);if(s)showCpu(s);return c;};\n")
  else: sb.push(" const getCtx=(id)=>ctxs[id>>>0]||null;\n")
- sb.push(" const callCb=(ci,...args)=>{const E=state.exports,t=E&&E.__qq_tbl;if(!t)return;const f=t.get(ci>>>0);if(f)f(...args);};\n")
- if features.pointer || features.pointer_multi: wasm_web_events.push_point(sb, features.surface)
+ sb.push(" const callCb=(ci,...args)=>{const E=state.exports,t=E&&E.__qq_tbl;")
+ sb.push("if(!t)return;const f=t.get(ci>>>0);if(f)f(...args);};\n")
+ if features.pointer||features.pointer_multi: wasm_web_events.push_point(sb,features.surface)
  if features.pointer: wasm_web_events.push_helpers(sb)
  if features.pointer_multi: wasm_web_events.push_multi(sb)
- blitter = features.gl_init || features.gl_blit || features.gl_rect
- if blitter || features.webgl: wasm_web_gl.push_canvas(sb, features, blitter)
- if blitter: wasm_web_gl.push_helpers(sb, features.gl_rect)
+ blitter=features.gl_init||features.gl_blit||features.gl_rect
+ if blitter||features.webgl: wasm_web_gl.push_canvas(sb,features,blitter)
+ if blitter: wasm_web_gl.push_helpers(sb,features.gl_rect)
  if features.audio: wasm_web_media.push_helpers(sb)
  wasm_node.push_fmt_f64(sb)
  if is_node:
@@ -200,301 +114,330 @@ _push_web_env(sb *Buf, is_node bool, features *wasm_web_features.Features, worke
   sb.push(wasm_node.NODE_OUTPUT)
   sb.push(" const outRaw=(b)=>output(process.stdout,b),errRaw=(b)=>output(process.stderr,b);\n")
  else:
-  sb.push(" const outText=(s)=>{if(state.out)state.out(s);else console.log(s);};\n const errText=(s)=>{if(state.err)state.err(s);else console.error(s);};\n")
+  sb.push(r" const outText=(s)=>{if(state.out)state.out(s);else console.log(s);};
+ const errText=(s)=>{if(state.err)state.err(s);else console.error(s);};
+")
   // Only a possible incomplete UTF-8 suffix needs decoder state between writes.
-  sb.push(" const stream={stream:true},newDecoder=()=>new TextDecoder('utf-8',{ignoreBOM:true}),stdout={d:null,carry:false},stderr={d:null,carry:false};\n")
-  sb.push(" const needsCarry=(b,i,c)=>{\n  if(c>=192)return c>=194&&c<=244;\n  if(i===0)return true;\n  const p=b[i-1];\n  if((p&192)!==128)return p>=224&&p<=244;\n  if(i===1)return true;\n  const q=b[i-2];\n  return q>=240&&q<=244;\n };\n")
-  sb.push(" const emitRaw=(emit,o,b)=>{\n  const i=b.length-1,c=b[i];\n  if(c<128||!needsCarry(b,i,c)){\n   if(!o.carry){emit(dec.decode(b));return;}\n   o.carry=false;emit(o.d.decode(b));return;\n  }\n  const s=(o.d??=newDecoder()).decode(b,stream);o.carry=true;if(s)emit(s);\n };\n")
-  sb.push(" const outRaw=(b)=>emitRaw(outText,stdout,b),errRaw=(b)=>emitRaw(errText,stderr,b);\n")
-  sb.push(" const byteLine=(emit,o,b)=>{const d=o.carry?o.d:dec;o.carry=false;emit(d.decode(b));};\n")
-  sb.push(" const outLn=(s)=>{if(stdout.carry){stdout.carry=false;const tail=stdout.d.decode();if(tail)s=tail+s;}outText(s);};\n")
- sb.push(" const allocStr=(b)=>{const p=state.exports.qq_alloc(b.length+1)>>>0,u=new Uint8Array(state.mem.buffer);u.set(b,p);u[p+b.length]=0;return p;};\n")
- on_text = wasm_web_features.has(features, "web_on_text")
- if on_text || (features.webaudio && str.contains(features.calls.as_str(), "auListen")):
+  sb.push(" const stream={stream:true},newDecoder=()=>new TextDecoder('utf-8',")
+  sb.push(r"{ignoreBOM:true}),stdout={d:null,carry:false},stderr={d:null,carry:false};
+ const needsCarry=(b,i,c)=>{
+  if(c>=192)return c>=194&&c<=244;
+  if(i===0)return true;
+  const p=b[i-1];
+  if((p&192)!==128)return p>=224&&p<=244;
+  if(i===1)return true;
+  const q=b[i-2];
+  return q>=240&&q<=244;
+ };
+ const emitRaw=(emit,o,b)=>{
+  const i=b.length-1,c=b[i];
+  if(c<128||!needsCarry(b,i,c)){
+   if(!o.carry){emit(dec.decode(b));return;}
+   o.carry=false;emit(o.d.decode(b));return;
+  }
+  const s=(o.d??=newDecoder()).decode(b,stream);o.carry=true;if(s)emit(s);
+ };
+ const outRaw=(b)=>emitRaw(outText,stdout,b),errRaw=(b)=>emitRaw(errText,stderr,b);
+ const byteLine=(emit,o,b)=>{const d=o.carry?o.d:dec;o.carry=false;emit(d.decode(b));};
+ const outLn=(s)=>{if(stdout.carry){stdout.carry=false;const tail=stdout.d.decode();if(tail)s=tail+s;}outText(s);};
+")
+ sb.push(" const allocStr=(b)=>{const p=state.exports.qq_alloc(b.length+1)>>>0,u=new Uint8Array(state.mem.buffer);")
+ sb.push("u.set(b,p);u[p+b.length]=0;return p;};\n")
+ on_text=wasm_web_features.has(features,"web_on_text")
+ if on_text||(features.webaudio&&str.contains(features.calls.as_str(),"auListen")):
   // UTF-8 needs at most three bytes per UTF-16 unit. An allocator can reenter this callback.
-  sb.push(" let textBytes;\n")
-  sb.push(" const sendText=(ci,invoke,v)=>{\n")
-  sb.push("   let b,u;\n")
-  sb.push("   if(v.length<=65536&&enc.encodeInto){\n")
-  sb.push("    u=textBytes;\n")
-  sb.push("    if(!u||u.length<3*v.length){let n=512;while(n<3*v.length)n*=2;u=new Uint8Array(n);}\n")
-  sb.push("    textBytes=null;\n")
-  sb.push("    b=u.subarray(0,enc.encodeInto(v,u).written);\n")
-  sb.push("   }else b=enc.encode(v);\n")
-  sb.push("   const p=allocStr(b);if(u)textBytes=u;try{\n")
-  sb.push("    if(invoke===undefined)callCb(ci,BigInt(p),BigInt(b.length));else callCb(invoke,BigInt(ci),BigInt(p),BigInt(b.length));\n")
-  sb.push("   }finally{state.exports.qq_free(p);}\n };\n")
+  sb.push(r" let textBytes;
+ const sendText=(ci,invoke,v)=>{
+   let b,u;
+   if(v.length<=65536&&enc.encodeInto){
+    u=textBytes;
+    if(!u||u.length<3*v.length){let n=512;while(n<3*v.length)n*=2;u=new Uint8Array(n);}
+    textBytes=null;
+    b=u.subarray(0,enc.encodeInto(v,u).written);
+   }else b=enc.encode(v);
+   const p=allocStr(b);if(u)textBytes=u;try{
+    if(invoke===undefined)callCb(ci,BigInt(p),BigInt(b.length));")
+  sb.push("else callCb(invoke,BigInt(ci),BigInt(p),BigInt(b.length));\n   }finally{state.exports.qq_free(p);}\n };\n")
  if on_text:
-  sb.push(" const onInput=(id,cb,invoke)=>{const e=getEl(id);e?.addEventListener('input',ev=>sendText(cb>>>0,invoke,String(ev?.target?.value??e.value??'')));};\n")
- sb.push(" const retBytes=(b,ol)=>{const o=ol>>>0;if(b===null){if(o)new DataView(state.mem.buffer).setBigUint64(o,0n,true);return 0;}const p=allocStr(b);if(o)new DataView(state.mem.buffer).setBigUint64(o,BigInt(b.length),true);return p;};\n")
- if features.webgl: wasm_webgl.helpers(sb, features.calls.as_str())
- if features.webaudio: wasm_webaudio.helpers(sb, features.calls.as_str())
+  sb.push(" const onInput=(id,cb,invoke)=>{const e=getEl(id);")
+  sb.push("e?.addEventListener('input',ev=>sendText(cb>>>0,invoke,String(ev?.target?.value??e.value??'')));};\n")
+ sb.push(" const retBytes=(b,ol)=>{const o=ol>>>0;")
+ sb.push("if(b===null){if(o)new DataView(state.mem.buffer).setBigUint64(o,0n,true);return 0;}const p=allocStr(b);")
+ sb.push("if(o)new DataView(state.mem.buffer).setBigUint64(o,BigInt(b.length),true);return p;};\n")
+ if features.webgl: wasm_webgl.helpers(sb,features.calls.as_str())
+ if features.webaudio: wasm_webaudio.helpers(sb,features.calls.as_str())
  if is_node:
-  wasm_node.push_getenv(sb, "state.mem")
-  sb.push(" const argCache=new Map(),argBytesCache=new Map();\n")
-  sb.push(" const argBytes=k=>{let b=argBytesCache.get(k);if(!b){b=enc.encode(state.args[k]);argBytesCache.set(k,b);}return b;};\n")
- if features.gpu:
-  sb.push(" const gpuCvs=new Map();\n")
-  sb.push(" const dropGpuCanvas=(id,c)=>{if(gpuCvs.get(id)===c)gpuCvs.delete(id);try{c.ctx.unconfigure();}catch(_){}destroyGpuBuffer(c.uBuf);destroyGpuBuffer(c.iBuf);try{c.surface.width=0;c.surface.height=0;}catch(_){}};\n")
-  sb.push(" state.onGpuLost=(G)=>{for(const [id,c]of gpuCvs)if(c.dev===G.dev)dropGpuCanvas(id,c);};\n")
-  sb.push(" const growGpu=(c,G,cap)=>{let buffer=null;try{buffer=G.dev.createBuffer({size:cap*64,usage:GBU.STORAGE|GBU.COPY_DST});const bg=G.dev.createBindGroup({layout:G.pipe.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:c.uBuf}},{binding:1,resource:{buffer}},{binding:2,resource:{buffer:G.fBuf}}]});const old=c.iBuf;c.iBuf=buffer;c.iCap=cap;c.bg=bg;destroyGpuBuffer(old);return true;}catch(_){destroyGpuBuffer(buffer);return false;}};\n")
-  sb.push(" const ensureGpu=(id,w,h,count=0)=>{\n")
-  if features.surface: sb.push("  const e=getEl(id),managed=e&&surfaces.get(e);if(!e||deadSurfaces.has(e)||(!managed&&!gpuSurfaceAvailable()))return null;\n")
-  else: sb.push("  const e=getEl(id);if(!e||!gpuSurfaceAvailable())return null;\n")
-  sb.push("  const G=state.gpu;if(!G||G.lost){if(!state._gpuTry)requestGpu(state);return null;}\n")
-  sb.push("  const dev=G.dev,ww=w>>>0,hh=h>>>0,maxDim=dev.limits.maxTextureDimension2D;\n")
-  sb.push("  if(!ww||!hh||!(maxDim>=ww&&maxDim>=hh))return null;\n")
-  sb.push("  const cap=gpuCapacity(dev,Math.max(1,count));if(!cap)return null;\n")
-  sb.push("  let c=gpuCvs.get(id),fresh=false;\n")
-  sb.push("  if(c&&c.dev!==dev){dropGpuCanvas(id,c);c=null;}\n")
-  sb.push("  if(!c){\n")
-  sb.push("   try{\n")
-  if features.surface: sb.push("    const surface=managed?managed.gpu:new OffscreenCanvas(ww,hh),ctx=surface.getContext('webgpu');if(!ctx)return null;\n")
-  else: sb.push("    const surface=new OffscreenCanvas(ww,hh),ctx=surface.getContext('webgpu');if(!ctx)return null;\n")
-  sb.push("    c={el:e,surface,ctx,dev,visible:null,w:0,h:0,uBuf:null,iBuf:null,iCap:0,bg:null,vp:new Float32Array(4)};fresh=true;\n")
-  if features.surface: sb.push("    c.managed=managed;\n")
-  sb.push("    c.uBuf=dev.createBuffer({size:16,usage:GBU.UNIFORM|GBU.COPY_DST});\n")
-  sb.push("   }catch(_){if(c)dropGpuCanvas(id,c);return null;}\n")
-  sb.push("  }\n")
-  sb.push("  if((fresh||count>c.iCap)&&!growGpu(c,G,cap)){if(fresh)dropGpuCanvas(id,c);return null;}\n")
-  sb.push("  try{\n")
-  sb.push("   if(c.w!==ww||c.h!==hh){c.surface.width=ww;c.surface.height=hh;c.ctx.configure({device:dev,format:G.fmt,alphaMode:'opaque'});c.w=ww;c.h=hh;}\n")
-  if features.surface:
-   sb.push("   if(c.managed)resizeSurface(e,c.managed,ww,hh);else{if(!c.visible)c.visible=e.getContext?e.getContext('2d'):null;if(!c.visible)throw Error('Canvas2D unavailable');if(e.width!==ww)e.width=ww;if(e.height!==hh)e.height=hh;}\n")
-  else:
-   sb.push("   if(!c.visible)c.visible=e.getContext?e.getContext('2d'):null;if(!c.visible)throw Error('Canvas2D unavailable');\n")
-   sb.push("   if(e.width!==ww)e.width=ww;if(e.height!==hh)e.height=hh;\n")
-  sb.push("   if(fresh)gpuCvs.set(id,c);return c;\n")
-  sb.push("  }catch(_){dropGpuCanvas(id,c);return null;}\n")
-  sb.push(" };\n")
- if features.surface: wasm_web_surface.push_lifecycle(sb, features.gpu)
- sb.push(" return{env:{\n")
- sb.push("  trap(c){throw{qqTrap:c>>>0};},\n")
- sb.push("  exit(c){throw{qqExit:BigInt.asUintN(64,c)};},\n")
+  wasm_node.push_getenv(sb,"state.mem")
+  sb.push(r" const argCache=new Map(),argBytesCache=new Map();
+ const argBytes=k=>{let b=argBytesCache.get(k);if(!b){b=enc.encode(state.args[k]);argBytesCache.set(k,b);}return b;};
+")
+ if features.gpu: wasm_web_gpu.push_canvas(sb,features.surface)
+ if features.surface: wasm_web_surface.push_lifecycle(sb,features.gpu)
+ sb.push(" return{env:{\n  trap(c){throw{qqTrap:c>>>0};},\n  exit(c){throw{qqExit:BigInt.asUintN(64,c)};},\n")
  if is_node: sb.push(wasm_node.NODE_PRINT)
  else:
-  sb.push("  print_str(p,n){byteLine(outText,stdout,sl(p,n));},\n  eprint_str(p,n){byteLine(errText,stderr,sl(p,n));},\n")
- sb.push("  print_u64(v){outLn(BigInt.asUintN(64,v).toString());},\n")
- sb.push("  print_i64(v){outLn(BigInt.asIntN(64,v).toString());},\n")
- sb.push("  print_f64(v){outLn(fmtF64(v));},\n")
- if is_node: sb.push("  write_fd(fd,p,n){const k=fd|0,s=sl(p,n);if(k===1)outRaw(s);else if(k===2)errRaw(s);else return -1;return n>>>0;},\n")
- else: sb.push("  write_fd(fd,p,n){const k=fd|0,l=n>>>0;if(!l)return k===1||k===2?0:-1;const s=sl(p,l);if(k===1)outRaw(s);else if(k===2)errRaw(s);else return -1;return l;},\n")
- sb.push("  read_fd(){return -1;},open_fd(){return -1;},close_fd(){return -1;},file_size(){return -1n;},\n")
- sb.push("  file_sync(){return -1;},truncate_fd(){return -1;},seek_fd(){return -1n;},pread_fd(){return -1;},pwrite_fd(){return -1;},file_stat(){return -1;},path_stat(){return -1;},\n")
- sb.push("  file_exists(){return 0;},remove_file(){return -1;},mkdir(){return -1;},chmod_exec(){return -1;},\n")
- sb.push("  path_kind(){return -1;},read_dir(p,n,ol){return retBytes(null,ol);},rename_path(){return -1;},remove_dir(){return -1;},\n")
- sb.push("  real_path(p,n,ol){return retBytes(null,ol);},run_proc(){return -1;},\n")
+  sb.push(r"  print_str(p,n){byteLine(outText,stdout,sl(p,n));},
+  eprint_str(p,n){byteLine(errText,stderr,sl(p,n));},
+")
+ sb.push(r"  print_u64(v){outLn(BigInt.asUintN(64,v).toString());},
+  print_i64(v){outLn(BigInt.asIntN(64,v).toString());},
+  print_f64(v){outLn(fmtF64(v));},
+")
+ if is_node:
+  sb.push("  write_fd(fd,p,n){const k=fd|0,s=sl(p,n);if(k===1)outRaw(s);")
+  sb.push("else if(k===2)errRaw(s);else return -1;return n>>>0;},\n")
+ else:
+  sb.push("  write_fd(fd,p,n){const k=fd|0,l=n>>>0;if(!l)return k===1||k===2?0:-1;")
+  sb.push("const s=sl(p,l);if(k===1)outRaw(s);else if(k===2)errRaw(s);else return -1;return l;},\n")
+ sb.push(r"  read_fd(){return -1;},open_fd(){return -1;},close_fd(){return -1;},file_size(){return -1n;},
+  file_sync(){return -1;},truncate_fd(){return -1;},seek_fd(){return -1n;},pread_fd(){return -1;")
+ sb.push(r"},pwrite_fd(){return -1;},file_stat(){return -1;},path_stat(){return -1;},
+  file_exists(){return 0;},remove_file(){return -1;},mkdir(){return -1;},chmod_exec(){return -1;},
+  path_kind(){return -1;},read_dir(p,n,ol){return retBytes(null,ol);")
+ sb.push(r"},rename_path(){return -1;},remove_dir(){return -1;},
+  real_path(p,n,ol){return retBytes(null,ol);},run_proc(){return -1;},
+")
  sb.push(wasm_node.UNIX_MS_IMPORT)
  if is_node:
-  sb.push("  get_pid(){return process.pid>>>0;},\n")
-  sb.push("  args_len(){return state.args.length;},\n")
-  sb.push("  arg_ptr(i){const k=i>>>0;if(k>=state.args.length)return 0;if(!argCache.has(k))argCache.set(k,allocStr(argBytes(k)));return argCache.get(k);},\n")
-  sb.push("  arg_len(i){const k=i>>>0;return k>=state.args.length?0:argBytes(k).length;},\n")
-  sb.push("  getenv,\n")
-  sb.push("  clock_ns(){return process.hrtime.bigint()-state.t0;},\n")
-  sb.push("  sys_random(p,n){try{const s=sl(p,n);if(s.length)crypto.randomFillSync(s);return 0;}catch(_){return -1;}},\n")
+  sb.push(r"  get_pid(){return process.pid>>>0;},
+  args_len(){return state.args.length;},
+  arg_ptr(i){const k=i>>>0;if(k>=state.args.length)return 0;")
+  sb.push(r"if(!argCache.has(k))argCache.set(k,allocStr(argBytes(k)));return argCache.get(k);},
+  arg_len(i){const k=i>>>0;return k>=state.args.length?0:argBytes(k).length;},
+  getenv,
+  clock_ns(){return process.hrtime.bigint()-state.t0;},
+  sys_random(p,n){try{const s=sl(p,n);if(s.length)crypto.randomFillSync(s);return 0;}catch(_){return -1;}},
+")
   sb.push(wasm_node.HASH_SEED_NODE_IMPORT)
  else:
-  sb.push("  get_pid(){return 1;},args_len(){return 0;},arg_ptr(){return 0;},arg_len(){return 0;},\n")
-  sb.push("  getenv(p,n,ol){return retBytes(null,ol);},\n")
-  sb.push("  clock_ns(){return BigInt(Math.round((typeof performance!=='undefined'&&performance.now?performance.now():Date.now())*1e6));},\n")
+  sb.push(r"  get_pid(){return 1;},args_len(){return 0;},arg_ptr(){return 0;},arg_len(){return 0;},
+  getenv(p,n,ol){return retBytes(null,ol);},
+  clock_ns(){return BigInt(Math.round((typeof performance!=='undefined'&&")
+  sb.push("performance.now?performance.now():Date.now())*1e6));},\n")
   // Web Crypto accepts at most 65,536 bytes per call. Validate the whole view before writing.
-  sb.push("  sys_random(p,n){try{const s=sl(p,n);for(let i=0;i<s.length;i+=65536)crypto.getRandomValues(s.length<=65536?s:s.subarray(i,i+65536));return 0;}catch(_){return -1;}},\n")
+  sb.push("  sys_random(p,n){try{const s=sl(p,n);for(let i=0;i<s.length;")
+  sb.push("i+=65536)crypto.getRandomValues(s.length<=65536?s:s.subarray(i,i+65536));return 0;}catch(_){return -1;}},\n")
   sb.push(wasm_node.HASH_SEED_WEB_IMPORT)
- if wasm_web_features.has(features, "web_body"): sb.push("  web_body(){return regEl(doc.body);},\n")
- if wasm_web_features.has(features, "web_el"): sb.push("  web_el(p,n){return regEl(doc.createElement(gs(p,n)));},\n")
- if wasm_web_features.has(features, "web_by_id"): sb.push("  web_by_id(p,n){return regEl(doc.getElementById(gs(p,n)));},\n")
- if wasm_web_features.has(features, "web_set_text"):
+ if wasm_web_features.has(features,"web_body"): sb.push("  web_body(){return regEl(doc.body);},\n")
+ if wasm_web_features.has(features,"web_el"): sb.push("  web_el(p,n){return regEl(doc.createElement(gs(p,n)));},\n")
+ if wasm_web_features.has(features,"web_by_id"):
+  sb.push("  web_by_id(p,n){return regEl(doc.getElementById(gs(p,n)));},\n")
+ if wasm_web_features.has(features,"web_set_text"):
   if features.surface:
    sb.push("  web_set_text(id,p,n){const key=id>>>0,e=getEl(key);if(e){dropSurface(key,e);e.textContent=gs(p,n);}},\n")
   else: sb.push("  web_set_text(id,p,n){const e=getEl(id);if(e)e.textContent=gs(p,n);},\n")
- if wasm_web_features.has(features, "web_set_attr"): sb.push("  web_set_attr(id,kp,kl,vp,vl){const e=getEl(id);if(e)e.setAttribute(gs(kp,kl),gs(vp,vl));},\n")
- if wasm_web_features.has(features, "web_set_style"): sb.push("  web_set_style(id,kp,kl,vp,vl){const e=getEl(id);if(e&&e.style){const k=gs(kp,kl),v=gs(vp,vl);if(e.style.setProperty)e.style.setProperty(k,v);else e.style[k]=v;}},\n")
- if wasm_web_features.has(features, "web_append"): sb.push("  web_append(pid,cid){const p=getEl(pid),c=getEl(cid);if(p&&c)p.appendChild(c);},\n")
- if wasm_web_features.has(features, "web_remove"): sb.push("  web_remove(id){const e=getEl(id);if(e){if(e.remove)e.remove();else if(e.parentNode)e.parentNode.removeChild(e);}},\n")
- if wasm_web_features.has(features, "web_clear"):
+ if wasm_web_features.has(features,"web_set_attr"):
+  sb.push("  web_set_attr(id,kp,kl,vp,vl){const e=getEl(id);if(e)e.setAttribute(gs(kp,kl),gs(vp,vl));},\n")
+ if wasm_web_features.has(features,"web_set_style"):
+  sb.push("  web_set_style(id,kp,kl,vp,vl){const e=getEl(id);if(e&&e.style){const k=gs(kp,kl),v=gs(vp,vl);")
+  sb.push("if(e.style.setProperty)e.style.setProperty(k,v);else e.style[k]=v;}},\n")
+ if wasm_web_features.has(features,"web_append"):
+  sb.push("  web_append(pid,cid){const p=getEl(pid),c=getEl(cid);if(p&&c)p.appendChild(c);},\n")
+ if wasm_web_features.has(features,"web_remove"):
+  sb.push("  web_remove(id){const e=getEl(id);if(e){if(e.remove)e.remove();")
+  sb.push("else if(e.parentNode)e.parentNode.removeChild(e);}},\n")
+ if wasm_web_features.has(features,"web_clear"):
   if features.surface:
-   sb.push("  web_clear(id){const key=id>>>0,e=getEl(key);if(e){dropSurface(key,e);if(e.replaceChildren)e.replaceChildren();else e.textContent='';}},\n")
-  else: sb.push("  web_clear(id){const e=getEl(id);if(e){if(e.replaceChildren)e.replaceChildren();else e.textContent='';}},\n")
- if wasm_web_features.has(features, "web_on_click"): sb.push("  web_on_click(id,cb){const e=getEl(id),ci=cb>>>0;if(e)e.addEventListener('click',()=>callCb(ci));},\n")
+   sb.push("  web_clear(id){const key=id>>>0,e=getEl(key);if(e){dropSurface(key,e);")
+   sb.push("if(e.replaceChildren)e.replaceChildren();else e.textContent='';}},\n")
+  else:
+   sb.push("  web_clear(id){const e=getEl(id);")
+   sb.push("if(e){if(e.replaceChildren)e.replaceChildren();else e.textContent='';}},\n")
+ if wasm_web_features.has(features,"web_on_click"):
+  sb.push("  web_on_click(id,cb){const e=getEl(id),ci=cb>>>0;if(e)e.addEventListener('click',()=>callCb(ci));},\n")
  if on_text: sb.push("  web_on_text:onInput,\n")
  if features.keyboard:
   for name in ["web_on_keydown","web_on_keyup"]:
    if wasm_web_features.has(features,name):
-    sb.push("  "); sb.push(name); sb.push("(id,cb){const e=getEl(id);if(e)e.addEventListener('")
-    sb.push(name["web_on_".len..]); sb.push("',ev=>callCb(cb,BigInt(")
-    sb.push(if held: "trackKey" else: "keyCode"); sb.push("(ev))));},\n")
+    sb.push("  ");sb.push(name);sb.push("(id,cb){const e=getEl(id);if(e)e.addEventListener('")
+    sb.push(name["web_on_".len..]);sb.push("',ev=>callCb(cb,BigInt(")
+    sb.push(if held: "trackKey" else: "keyCode");sb.push("(ev))));},\n")
   if held: sb.push("  web_key_held(code){return keys.has(code>>>0)?1:0},\n")
  if features.gamepad:
-  sb.push("  web_gamepad_count(){return gamepads().length>>>0;},\n")
-  sb.push("  web_gamepad(index,p){const g=gamepads()[index>>>0],u=state.mem&&state.mem.buffer,o=p>>>0;if(!g||!g.connected||!u||o>u.byteLength-200)return 0;const d=new DataView(u);for(let i=0;i<17;i++)d.setFloat64(o+i*8,padNum(g.buttons&&g.buttons[i]&&g.buttons[i].value),true);for(let i=0;i<8;i++)d.setFloat64(o+136+i*8,padNum(g.axes&&g.axes[i]),true);return 1;},\n")
+  sb.push(r"  web_gamepad_count(){return gamepads().length>>>0;},
+  web_gamepad(index,p){const g=gamepads()[index>>>0],u=state.mem&&state.mem.buffer,o=p>>>0;")
+  sb.push("if(!g||!g.connected||!u||o>u.byteLength-200)return 0;const d=new DataView(u);for(let i=0;")
+  sb.push("i<17;i++)d.setFloat64(o+i*8,padNum(g.buttons&&g.buttons[i]&&g.buttons[i].value),true);")
+  sb.push("for(let i=0;i<8;i++)d.setFloat64(o+136+i*8,padNum(g.axes&&g.axes[i]),true);return 1;},\n")
  if features.pointer: sb.push("  web_on_pointer:onPointer,\n")
  if features.pointer_multi: sb.push("  web_on_pointer_multi:onPointerMulti,\n")
  if features.worker_data:
-  sb.push("  web_worker_data(p,n){const src=workerBytes(),cap=n>>>0,o=p>>>0,u=state.mem&&state.mem.buffer;if(!src||!u||src.byteLength>cap||o>u.byteLength-src.byteLength)return 0;new Uint8Array(u,o,src.byteLength).set(src);state.workerData=null;return src.byteLength;},\n")
- if wasm_web_features.has(features, "web_request_frame"): sb.push("  web_request_frame(cb){const ci=cb>>>0,raf=state.raf||(typeof requestAnimationFrame==='function'?requestAnimationFrame:(f)=>setTimeout(()=>f(Date.now()),16));raf((ts)=>callCb(ci,f64Bits(ts)));},\n")
- if wasm_web_features.has(features, "web_dispatch_click"): sb.push("  web_dispatch_click(id){const e=getEl(id);if(e){if(e.dispatchEvent)e.dispatchEvent(typeof Event==='function'?new Event('click'):{type:'click'});else if(e.click)e.click();}},\n")
- if wasm_web_features.has(features, "web_canvas_ctx"):
+  sb.push("  web_worker_data(p,n){const src=workerBytes(),cap=n>>>0,o=p>>>0,u=state.mem&&state.mem.buffer;")
+  sb.push("if(!src||!u||src.byteLength>cap||o>u.byteLength-src.byteLength)return 0;")
+  sb.push("new Uint8Array(u,o,src.byteLength).set(src);state.workerData=null;return src.byteLength;},\n")
+ if wasm_web_features.has(features,"web_request_frame"):
+  sb.push("  web_request_frame(cb){const ci=cb>>>0,raf=state.raf||(typeof requestAnimationFrame==='function'?")
+  sb.push("requestAnimationFrame:(f)=>setTimeout(()=>f(Date.now()),16));raf((ts)=>callCb(ci,f64Bits(ts)));},\n")
+ if wasm_web_features.has(features,"web_dispatch_click"):
+  sb.push("  web_dispatch_click(id){const e=getEl(id);if(e){if(e.dispatchEvent)e.dispatchEvent(")
+  sb.push("typeof Event==='function'?new Event('click'):{type:'click'});else if(e.click)e.click();}},\n")
+ if wasm_web_features.has(features,"web_canvas_ctx"):
   if features.surface: wasm_web_surface.push_canvas(sb)
-  else: sb.push("  web_canvas_ctx(id,w,h){const e=getEl(id);if(!e)return 0;const c=e.getContext?e.getContext('2d'):null;if(!c)return 0;const ww=w>>>0,hh=h>>>0;if(e.width!==ww)e.width=ww;if(e.height!==hh)e.height=hh;return regCtx(c);},\n")
- if wasm_web_features.has(features, "web_clear_rect"): sb.push("  web_clear_rect(cid,x,y,w,h){const c=getCtx(cid);if(c)c.clearRect(x,y,w,h);},\n")
- if wasm_web_features.has(features, "web_fill_rect"): sb.push("  web_fill_rect(cid,x,y,w,h,rgba){const c=getCtx(cid);if(c){c.fillStyle=rgbaCss(rgba);c.fillRect(x,y,w,h);}},\n")
- if wasm_web_features.has(features, "web_fill_text"): sb.push("  web_fill_text(cid,p,n,x,y,rgba){const c=getCtx(cid);if(c){c.fillStyle=rgbaCss(rgba);c.fillText(gs(p,n),x,y);}},\n")
- if wasm_web_features.has(features, "web_blit_rgba"):
-  sb.push("  web_blit_rgba(cid,p,n,w,h){const c=getCtx(cid);if(!c)return;const ww=w>>>0,hh=h>>>0,need=ww*hh*4;if(!need||(n>>>0)<need||(p>>>0)+need>state.mem.buffer.byteLength)return;\n")
-  sb.push("   const view=new Uint8ClampedArray(state.mem.buffer,p>>>0,need);\n")
-  sb.push("   const img=typeof ImageData==='function'?new ImageData(view,ww,hh):{data:view,width:ww,height:hh};c.putImageData(img,0,0);},\n")
- if features.gpu:
-  sb.push("  web_gpu_init(id,w,h){return ensureGpu(id>>>0,w,h)?1:0;},\n")
-  sb.push("  web_gpu_ready(id){const G=state.gpu,c=gpuCvs.get(id>>>0);return G&&!G.lost&&c&&c.dev===G.dev?1:0;},\n")
-  sb.push("  web_gpu_present(id,ptr,count,w,h,clearRgba){\n")
-  sb.push("   const n=count>>>0,nb=n*64,p=ptr>>>0;if(n&&(p>state.mem.buffer.byteLength||nb>state.mem.buffer.byteLength-p))return 0;\n")
-  sb.push("   const key=id>>>0,c=ensureGpu(key,w,h,n);if(!c)return 0;\n")
-  sb.push("   const G=state.gpu,dev=G.dev,ww=w>>>0,hh=h>>>0;\n")
-  sb.push("   try{\n")
-  sb.push("    c.vp[0]=ww;c.vp[1]=hh;c.vp[2]=0;c.vp[3]=0;dev.queue.writeBuffer(c.uBuf,0,c.vp);\n")
-  sb.push("    if(n>0)dev.queue.writeBuffer(c.iBuf,0,new Uint8Array(state.mem.buffer,p,nb));\n")
-  sb.push("    const u=clearRgba>>>0,cmd=dev.createCommandEncoder();\n")
-  sb.push("    const pass=cmd.beginRenderPass({colorAttachments:[{view:c.ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:{r:(u&255)/255,g:((u>>>8)&255)/255,b:((u>>>16)&255)/255,a:((u>>>24)&255)/255}}]});\n")
-  sb.push("    pass.setPipeline(G.pipe);pass.setBindGroup(0,c.bg);if(n>0)pass.draw(4,n,0,0);pass.end();\n")
-  sb.push("    dev.queue.submit([cmd.finish()]);\n")
-  if features.surface: sb.push("    if(c.managed){c.managed.cpu.style.visibility='hidden';c.managed.gpu.style.visibility='visible';return 1;}\n")
-  sb.push("    const bitmap=c.surface.transferToImageBitmap();try{if(typeof c.visible.reset==='function')c.visible.reset();else c.el.width=ww;c.visible.drawImage(bitmap,0,0);}finally{bitmap.close();}return 1;\n")
-  sb.push("   }catch(_){dropGpuCanvas(key,c);return 0;}\n")
-  sb.push("  },\n")
- wasm_web_gl.push_imports(sb, features, blitter)
- wasm_web_media.push_imports(sb, features)
+  else:
+   sb.push("  web_canvas_ctx(id,w,h){const e=getEl(id);if(!e)return 0;")
+   sb.push("const c=e.getContext?e.getContext('2d'):null;if(!c)return 0;const ww=w>>>0,hh=h>>>0;")
+   sb.push("if(e.width!==ww)e.width=ww;if(e.height!==hh)e.height=hh;return regCtx(c);},\n")
+ if wasm_web_features.has(features,"web_clear_rect"):
+  sb.push("  web_clear_rect(cid,x,y,w,h){const c=getCtx(cid);if(c)c.clearRect(x,y,w,h);},\n")
+ if wasm_web_features.has(features,"web_fill_rect"):
+  sb.push("  web_fill_rect(cid,x,y,w,h,rgba){const c=getCtx(cid);")
+  sb.push("if(c){c.fillStyle=rgbaCss(rgba);c.fillRect(x,y,w,h);}},\n")
+ if wasm_web_features.has(features,"web_fill_text"):
+  sb.push("  web_fill_text(cid,p,n,x,y,rgba){const c=getCtx(cid);")
+  sb.push("if(c){c.fillStyle=rgbaCss(rgba);c.fillText(gs(p,n),x,y);}},\n")
+ if wasm_web_features.has(features,"web_blit_rgba"):
+  sb.push("  web_blit_rgba(cid,p,n,w,h){const c=getCtx(cid);if(!c)return;const ww=w>>>0,hh=h>>>0,need=ww*hh*4;")
+  sb.push(r"if(!need||(n>>>0)<need||(p>>>0)+need>state.mem.buffer.byteLength)return;
+   const view=new Uint8ClampedArray(state.mem.buffer,p>>>0,need);
+   const img=typeof ImageData==='function'?new ImageData(view,")
+  sb.push("ww,hh):{data:view,width:ww,height:hh};c.putImageData(img,0,0);},\n")
+ if features.gpu: wasm_web_gpu.push_imports(sb,features.surface)
+ wasm_web_gl.push_imports(sb,features,blitter)
+ wasm_web_media.push_imports(sb,features)
  if features.surface: wasm_web_surface.push_imports(sb)
- wasm_web_actions.push_imports(sb, features)
+ wasm_web_actions.push_imports(sb,features)
  if features.calls.len > 0: sb.push(features.calls.as_str())
- if wasm_web_features.has(features, "web_log"):
+ if wasm_web_features.has(features,"web_log"):
   sb.push(if is_node: "  web_log(p,n){outLn(gs(p,n));},\n" else: "  web_log(p,n){outText(gs(p,n));},\n")
- if wasm_web_features.has(features, "web_now_ms"): sb.push("  web_now_ms(){return typeof performance!=='undefined'&&performance.now?performance.now():Date.now();},\n")
+ if wasm_web_features.has(features,"web_now_ms"):
+  sb.push("  web_now_ms(){return typeof performance!=='undefined'&&performance.now?performance.now():Date.now();},\n")
  sb.push(" }};\n}\n")
 
-web_js_runtime(wasm_name str, features *wasm_web_features.Features) Buf uses alloc mem:
- sb = str.buf_with_cap(12288)
+web_js_runtime(wasm_name str,features *wasm_web_features.Features) Buf uses alloc mem:
+ sb=str.buf_with_cap(12288)
  sb.push("// WebAssembly runtime generated by qq.\n")
- worker = features.webgl || features.gl_init || features.gl_blit || features.gl_rect || features.worker_data
- _push_web_env(&sb, false, features, worker)
+ worker=features.webgl||features.gl_init||features.gl_blit||features.gl_rect||features.worker_data
+ _push_web_env(&sb,false,features,worker)
  wasm_web_worker.push_instantiate(&sb)
- if worker: wasm_web_worker.push_worker_api(&sb, wasm_name)
+ if worker: wasm_web_worker.push_worker_api(&sb,wasm_name)
  sb.push("export async function boot(wasmUrl='./")
  sb.push_esc_c(wasm_name)
- sb.push("',doc=document,data=null){\n")
- sb.push(" const state={mem:null,exports:null,gpu:null,workerData:data},imports=createWebImports(doc,state);\n")
+ sb.push(r"',doc=document,data=null){
+ const state={mem:null,exports:null,gpu:null,workerData:data},imports=createWebImports(doc,state);
+")
  if features.gpu: sb.push(" const gpuP=requestGpu(state);\n")
  sb.push(" const {module:mod,instance:inst}=await qqInstantiate(wasmUrl,imports);\n")
  if features.gpu: sb.push(" await gpuP;\n")
  sb.push(" const E=inst.exports;state.exports=E;state.mem=E.memory;\n")
  wasm_node.push_entry(&sb,false,browser=true)
- sb.push(" return{instance:inst,state};\n}\n")
- sb.push("export const ready=typeof window!=='undefined'&&typeof document!=='undefined'&&new URL(import.meta.url).searchParams.get('manual')!=='1'?boot():null;\nif(ready)ready.catch((e)=>console.error(e));\n")
+ sb.push(r" return{instance:inst,state};
+}
+export const ready=typeof window!=='undefined'&&typeof document!=='undefined'&&")
+ sb.push(r"new URL(import.meta.url).searchParams.get('manual')!=='1'?boot():null;
+if(ready)ready.catch((e)=>console.error(e));
+")
  sb
 
-web_node_runner(wasm_path str, is_test bool, features *wasm_web_features.Features) Buf uses alloc mem:
- sb = str.buf_with_cap(15360)
- sb.push("const fs=require('fs');let "); sb.push(wasm_node.NODE_CRYPTO_BINDING)
- sb.push("const wasmPath=\""); sb.push_esc_c(wasm_path); sb.push("\";\n")
+web_node_runner(wasm_path str,is_test bool,features *wasm_web_features.Features) Buf uses alloc mem:
+ sb=str.buf_with_cap(15360)
+ sb.push("const fs=require('fs');let ");sb.push(wasm_node.NODE_CRYPTO_BINDING)
+ sb.push("const wasmPath=\"");sb.push_esc_c(wasm_path);sb.push("\";\n")
  sb.push("const mod=new WebAssembly.Module(fs.readFileSync(wasmPath));\n")
  if is_test:
-  sb.push("const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;\n")
-  sb.push("const progArgs=[wasmPath,...process.argv.slice(3)];\n")
+  sb.push(r"const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;
+const progArgs=[wasmPath,...process.argv.slice(3)];
+")
  else:
   sb.push("const progArgs=[wasmPath,...process.argv.slice(2)];\n")
- sb.push("const _ct=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);_ct[i]=c>>>0;}\n")
- sb.push("const crc32=(u)=>{let c=0xffffffff;for(let i=0;i<u.length;i++)c=_ct[(c^u[i])&255]^(c>>>8);return(c^0xffffffff)>>>0;};\n")
+ sb.push("const _ct=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;")
+ sb.push(r"for(let k=0;k<8;k++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);_ct[i]=c>>>0;}
+const crc32=(u)=>{let c=0xffffffff;for(let i=0;i<u.length;i++)c=_ct[(c^u[i])&255]^(c>>>8);return(c^0xffffffff)>>>0;};
+")
  if features.gpu: sb.push("const allCtxs=[],useGpu=process.env.QQ_WEB_GPU!=='0';\n")
  else: sb.push("const allCtxs=[],useGpu=false;\n")
- sb.push("const decRect=(dv,o)=>{const f=dv.getUint32(o+32,true);return{x:dv.getFloat32(o,true),y:dv.getFloat32(o+4,true),w:dv.getFloat32(o+8,true),h:dv.getFloat32(o+12,true),rgba:[f&255,(f>>>8)&255,(f>>>16)&255,(f>>>24)&255],flags:dv.getUint32(o+52,true)};};\n")
- sb.push("class MockCtx2d{constructor(el){this.el=el;this.fillStyle='';this.draws=[];allCtxs.push(this);}\n")
- sb.push(" reset(){}\n")
- sb.push(" clearRect(x,y,w,h){this.draws.push({op:'clear',x,y,w,h});}\n")
- sb.push(" fillRect(x,y,w,h){this.draws.push({op:'rect',x,y,w,h,s:this.fillStyle});}\n")
- sb.push(" fillText(t,x,y){this.draws.push({op:'text',t,x,y,s:this.fillStyle});}\n")
- sb.push(" putImageData(img,x,y){this.draws.push({op:'blit',x,y,w:img.width,h:img.height,len:img.data.length,crc:crc32(img.data)});}\n")
- sb.push(" drawImage(bitmap,x,y){if(bitmap.closed)throw Error('closed bitmap');const frame=bitmap.frame;this.draws.push({op:'gpu_blit',x,y,w:bitmap.width,h:bitmap.height,crc:frame?frame.crc:0,instances:frame?frame.instances:0});}\n")
- sb.push("}\n")
- sb.push("class MockGpuCtx{constructor(el){this.el=el;this.backend='webgpu';this.draws=[];this.cfg=null;this.bitmapsCreated=0;this.bitmapsClosed=0;allCtxs.push(this);}\n")
- sb.push(" configure(c){this.cfg=c;}unconfigure(){this.cfg=null;}getCurrentTexture(){if(!this.cfg)throw Error('unconfigured context');return{createView:()=>({ctx:this})};}\n")
- sb.push("}\n")
- sb.push("class OffscreenCanvas{constructor(w,h){this.id='';this.width=w;this.height=h;this._gpuCtx=null;}\n")
- sb.push(" getContext(k){if(k!=='webgpu'||!useGpu)return null;if(!this._gpuCtx)this._gpuCtx=new MockGpuCtx(this);return this._gpuCtx;}\n")
- sb.push(" transferToImageBitmap(){const ctx=this._gpuCtx;if(!ctx||!ctx.cfg)throw Error('unconfigured snapshot');ctx.bitmapsCreated++;return{width:this.width,height:this.height,frame:ctx.draws[ctx.draws.length-1],closed:false,close(){if(!this.closed){this.closed=true;ctx.bitmapsClosed++;}}};}\n")
- sb.push("}\n")
- sb.push("function createMockGpuDevice(){\n")
- sb.push(" const dev={wgslLen:0,wgslCrc:0,fontBytes:0,pipelines:0,submits:0,limits:{maxTextureDimension2D:16384,maxBufferSize:268435456,maxStorageBufferBindingSize:134217728}};\n")
- sb.push(" let lose;dev.lost=new Promise(resolve=>lose=resolve);dev.destroy=()=>lose({reason:'destroyed'});\n")
- sb.push(" const scopes=[];dev.pushErrorScope=(filter)=>scopes.push(filter);dev.popErrorScope=async()=>{if(!scopes.length)throw Error('missing scope');scopes.pop();return null;};\n")
- sb.push(" dev.createShaderModule=({code})=>{\n")
- sb.push("  if(typeof code!=='string'||!code.includes('struct SdfRect')||!code.includes('@vertex')||!code.includes('@fragment'))throw new Error('invalid WGSL');\n")
- sb.push("  let b=0,p=0;for(const ch of code){if(ch==='{')b++;else if(ch==='}')b--;else if(ch==='(')p++;else if(ch===')')p--;if(b<0||p<0)throw new Error('unbalanced WGSL');}\n")
- sb.push("  if(b!==0||p!==0)throw new Error('unbalanced WGSL');\n")
- sb.push("  dev.wgslLen=code.length;dev.wgslCrc=crc32(Buffer.from(code));return{code};};\n")
- sb.push(" dev.createBuffer=({size,usage})=>{if(!size||(size&3)!==0||size>dev.limits.maxBufferSize)throw new Error('bad GPUBuffer');return{size,usage,data:new Uint8Array(size),lastBytes:0,destroyed:false,destroy(){this.destroyed=true;}};};\n")
- sb.push(" dev.createRenderPipelineAsync=async(d)=>{if(!d||!d.vertex||!d.fragment||!d.primitive||d.primitive.topology!=='triangle-strip')throw new Error('bad pipeline');dev.pipelines++;return{d,getBindGroupLayout:(i)=>({g:i})};};\n")
- sb.push(" dev.createBindGroup=({entries})=>{const m={};for(const e of entries){const b=e.resource.buffer;if(b.destroyed||(e.binding!==0&&b.size>dev.limits.maxStorageBufferBindingSize))throw Error('invalid binding');m[e.binding]=b;}return{m};};\n")
- sb.push(" dev.queue={writeBuffer(buf,off,data){\n")
- sb.push("  const u=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):new Uint8Array(data);\n")
- sb.push("  if(buf.destroyed||off+u.byteLength>buf.size)throw new Error('writeBuffer overflow');buf.data.set(u,off);buf.lastBytes=u.byteLength;\n")
- sb.push("  if(buf.size===768&&buf.usage===136)dev.fontBytes=u.byteLength;},submit(cs){dev.submits+=cs.length;}};\n")
- sb.push(" dev.createCommandEncoder=()=>({beginRenderPass(desc){\n")
- sb.push("  const ctx=desc.colorAttachments[0].view.ctx;let bg=null,pipe=null,drew=false;\n")
- sb.push("  return{setPipeline(p){pipe=p;},setBindGroup(i,g){if(i===0)bg=g;},draw(vc,ic){\n")
- sb.push("   if(!pipe||!bg)throw new Error('missing pipeline/bindGroup');\n")
- sb.push("   const ib=bg.m[1],fb=bg.m[2];if(!ib||!fb||fb.lastBytes!==768||ib.destroyed||fb.destroyed)throw new Error('missing GPU buffers');\n")
- sb.push("   if(vc!==4||ib.lastBytes!==ic*64)throw new Error('bad draw '+vc+','+ic+' bytes='+ib.lastBytes);\n")
- sb.push("   const sl=ib.data.subarray(0,ic*64),dv=new DataView(sl.buffer,sl.byteOffset,sl.byteLength);drew=true;\n")
- sb.push("   ctx.draws.push({op:'gpu_draw',verts:vc,instances:ic,bytes:sl.byteLength,crc:crc32(sl),first:decRect(dv,0),last:decRect(dv,(ic-1)*64)});\n")
- sb.push("  },end(){if(!drew)ctx.draws.push({op:'gpu_clear',crc:0,instances:0});}};},finish(){return{};}});return dev;\n")
- sb.push("}\n")
- sb.push("class MockEl{constructor(tag){this.tag=String(tag).toLowerCase();this.id='';this.textContent='';this.value='';this.width=0;this.height=0;this.attrs={};this.children=[];this.parentNode=null;this._ls={};this._ctx=null;this._gpuCtx=null;\n")
- sb.push("  this.style={_m:{},setProperty(k,v){this._m[k]=String(v);}};}\n")
- sb.push(" setAttribute(k,v){const s=String(v);this.attrs[k]=s;if(k==='id')this.id=s;if(k==='value')this.value=s;}\n")
- sb.push(" getAttribute(k){return Object.prototype.hasOwnProperty.call(this.attrs,k)?this.attrs[k]:null;}\n")
- sb.push(" appendChild(c){if(c.parentNode)c.parentNode.removeChild(c);c.parentNode=this;this.children.push(c);return c;}\n")
- sb.push(" removeChild(c){const i=this.children.indexOf(c);if(i>=0){this.children.splice(i,1);c.parentNode=null;}return c;}\n")
- sb.push(" remove(){if(this.parentNode)this.parentNode.removeChild(this);}\n")
- sb.push(" replaceChildren(){for(const c of this.children)c.parentNode=null;this.children=[];this.textContent='';}\n")
- sb.push(" addEventListener(t,f){(this._ls[t]||(this._ls[t]=[])).push(f);}\n")
- sb.push(" dispatchEvent(ev){const t=ev&&ev.type,ls=this._ls[t];if(ls)for(const f of ls.slice())f({...ev,currentTarget:this,target:ev&&ev.target||this});return true;}\n")
- sb.push(" click(){return this.dispatchEvent({type:'click',target:this});}\n")
- sb.push(" getContext(k){if(k==='2d'){if(this._gpuCtx)return null;if(!this._ctx)this._ctx=new MockCtx2d(this);return this._ctx;}if(k==='webgpu'){if(!useGpu||this._ctx)return null;if(!this._gpuCtx)this._gpuCtx=new MockGpuCtx(this);return this._gpuCtx;}return null;}\n}\n")
- sb.push("const findId=(n,id)=>{if(n.id===id)return n;for(const c of n.children){const r=findId(c,id);if(r)return r;}return null;};\n")
- need_view = features.keyboard || features.gamepad || features.pointer || features.pointer_multi
+ sb.push("const decRect=(dv,o)=>{const f=dv.getUint32(o+32,true);")
+ sb.push("return{x:dv.getFloat32(o,true),y:dv.getFloat32(o+4,true),w:dv.getFloat32(o+8,true),h:dv.getFloat32(o+12,")
+ sb.push(r"true),rgba:[f&255,(f>>>8)&255,(f>>>16)&255,(f>>>24)&255],flags:dv.getUint32(o+52,true)};};
+class MockCtx2d{constructor(el){this.el=el;this.fillStyle='';this.draws=[];allCtxs.push(this);}
+ reset(){}
+ clearRect(x,y,w,h){this.draws.push({op:'clear',x,y,w,h});}
+ fillRect(x,y,w,h){this.draws.push({op:'rect',x,y,w,h,s:this.fillStyle});}
+ fillText(t,x,y){this.draws.push({op:'text',t,x,y,s:this.fillStyle});}
+ putImageData(img,x,y){this.draws.push({op:'blit',x,y,w:img.width,")
+ sb.push("h:img.height,len:img.data.length,crc:crc32(img.data)});}\n")
+ sb.push(" drawImage(bitmap,x,y){if(bitmap.closed)throw Error('closed bitmap');")
+ sb.push("const frame=bitmap.frame;this.draws.push({op:'gpu_blit',x,y,w:bitmap.width,")
+ sb.push("h:bitmap.height,crc:frame?frame.crc:0,instances:frame?frame.instances:0});}\n}\n")
+ wasm_web_gpu.push_mock_device(&sb)
+ sb.push("class MockEl{constructor(tag){this.tag=String(tag).toLowerCase();this.id='';")
+ sb.push("this.textContent='';this.value='';this.width=0;this.height=0;this.attrs={};")
+ sb.push(r"this.children=[];this.parentNode=null;this._ls={};this._ctx=null;this._gpuCtx=null;
+  this.style={_m:{},setProperty(k,v){this._m[k]=String(v);}};}
+ setAttribute(k,v){const s=String(v);this.attrs[k]=s;if(k==='id')this.id=s;if(k==='value')this.value=s;}
+ getAttribute(k){return Object.prototype.hasOwnProperty.call(this.attrs,k)?this.attrs[k]:null;}
+ appendChild(c){if(c.parentNode)c.parentNode.removeChild(c);c.parentNode=this;this.children.push(c);return c;}
+ removeChild(c){const i=this.children.indexOf(c);if(i>=0){this.children.splice(i,1);c.parentNode=null;}return c;}
+ remove(){if(this.parentNode)this.parentNode.removeChild(this);}
+ replaceChildren(){for(const c of this.children)c.parentNode=null;this.children=[];this.textContent='';}
+ addEventListener(t,f){(this._ls[t]||(this._ls[t]=[])).push(f);}
+ dispatchEvent(ev){const t=ev&&ev.type,ls=this._ls[t];")
+ sb.push(r"if(ls)for(const f of ls.slice())f({...ev,currentTarget:this,target:ev&&ev.target||this});return true;}
+ click(){return this.dispatchEvent({type:'click',target:this});}
+ getContext(k){if(k==='2d'){if(this._gpuCtx)return null;if(!this._ctx)this._ctx=new MockCtx2d(this);")
+ sb.push("return this._ctx;}if(k==='webgpu'){if(!useGpu||this._ctx)return null;")
+ sb.push(r"if(!this._gpuCtx)this._gpuCtx=new MockGpuCtx(this);return this._gpuCtx;}return null;}
+}
+const findId=(n,id)=>{if(n.id===id)return n;")
+ sb.push("for(const c of n.children){const r=findId(c,id);if(r)return r;}return null;};\n")
+ need_view=features.keyboard||features.gamepad||features.pointer||features.pointer_multi
  if need_view:
-  sb.push("const view={_ls:{},addEventListener(t,f){(this._ls[t]||(this._ls[t]=[])).push(f);},dispatchEvent(ev){for(const f of this._ls[ev&&ev.type]||[])f(ev);}};\n")
-  if features.gamepad: sb.push("view.navigator={getGamepads:()=>[{connected:true,buttons:Array.from({length:17},(_,i)=>({value:i/16})),axes:[.25,-.5,.75,-1,0,0,0,0]}]};\n")
-  sb.push("const doc={body:new MockEl('body'),createElement:(t)=>new MockEl(t),getElementById:(id)=>findId(doc.body,id),defaultView:view,_ls:{},addEventListener(t,f){(this._ls[t]||(this._ls[t]=[])).push(f);},removeEventListener(t,f){this._ls[t]=(this._ls[t]||[]).filter(v=>v!==f);},dispatchEvent(ev){for(const f of this._ls[ev&&ev.type]||[])f(ev);}};\n")
- else:
-  sb.push("const doc={body:new MockEl('body'),createElement:(t)=>new MockEl(t),getElementById:(id)=>findId(doc.body,id),_ls:{},addEventListener(t,f){(this._ls[t]||(this._ls[t]=[])).push(f);},removeEventListener(t,f){this._ls[t]=(this._ls[t]||[]).filter(v=>v!==f);},dispatchEvent(ev){for(const f of this._ls[ev&&ev.type]||[])f(ev);}};\n")
- sb.push("const rafQ=[];const state={mem:null,exports:null,_gpuTry:true,gpu:null,args:progArgs,t0:process.hrtime.bigint(),raf:(f)=>{rafQ.push(f);}};\n")
- _push_web_env(&sb, true, features)
- sb.push("(async()=>{\n")
- sb.push("const imports=createWebImports(doc,state);if(useGpu)await initGpu(state,createMockGpuDevice(),'bgra8unorm');\n")
- sb.push("const inst=new WebAssembly.Instance(mod,imports);\n")
- sb.push("const E=inst.exports;state.exports=E;state.mem=E.memory;let code=0;\n")
- sb.push("function runEvents(){\n")
- sb.push(" const raw=process.env.QQ_WEB_EVENTS||'';if(!raw)return;\n")
- sb.push(" for(const part of raw.split(';')){\n")
- sb.push("  const ev=part.trim();const ci=ev.indexOf(':');if(ci<0)continue;\n")
- sb.push("  const kind=ev.slice(0,ci),rest=ev.slice(ci+1);\n")
- sb.push("  if(kind==='click'){const e=rest.startsWith('#')?doc.getElementById(rest.slice(1)):doc.body;if(e)e.click();}\n")
- sb.push("  else if(kind==='input'){const eq=rest.indexOf('='),sel=eq<0?rest:rest.slice(0,eq),v=eq<0?'':rest.slice(eq+1),e=sel.startsWith('#')?doc.getElementById(sel.slice(1)):doc.body;if(e){e.value=v;e.dispatchEvent({type:'input',target:e});}}\n")
- sb.push("  else if(kind==='keydown'){const eq=rest.indexOf('='),sel=eq<0?'':rest.slice(0,eq),kc=parseInt(eq<0?rest:rest.slice(eq+1),10)||0,e=sel.startsWith('#')?doc.getElementById(sel.slice(1)):doc.body;doc.dispatchEvent({type:'keydown',keyCode:kc});if(e)e.dispatchEvent({type:'keydown',keyCode:kc});}\n")
- sb.push("  else if(kind==='keyup'){const eq=rest.indexOf('='),sel=eq<0?'':rest.slice(0,eq),kc=parseInt(eq<0?rest:rest.slice(eq+1),10)||0,e=sel.startsWith('#')?doc.getElementById(sel.slice(1)):doc.body;doc.dispatchEvent({type:'keyup',keyCode:kc});if(e)e.dispatchEvent({type:'keyup',keyCode:kc});}\n")
- sb.push("  else if(kind==='blur'&&doc.defaultView)doc.defaultView.dispatchEvent({type:'blur'});\n")
- sb.push("  else if(kind==='pointer'){const eq=rest.indexOf('='),sel=eq<0?'':rest.slice(0,eq),ps=(eq<0?rest:rest.slice(eq+1)).split(','),e=sel.startsWith('#')?doc.getElementById(sel.slice(1)):doc.body;const pt=ps[0]==='down'?'pointerdown':ps[0]==='up'?'pointerup':'pointermove',pev={type:pt,x:parseFloat(ps[1]||'0'),y:parseFloat(ps[2]||'0')};doc.dispatchEvent(pev);if(e)e.dispatchEvent(pev);}\n")
- sb.push("  else if(kind==='frame'){const ts=parseFloat(rest||'16')||16,q=rafQ.splice(0,rafQ.length);for(const f of q)f(ts);}\n }\n}\n")
- sb.push("try{\n")
+  sb.push("const view={_ls:{},addEventListener(t,f){(this._ls[t]||(this._ls[t]=[])).push(f);")
+  sb.push("},dispatchEvent(ev){for(const f of this._ls[ev&&ev.type]||[])f(ev);}};\n")
+  if features.gamepad:
+   sb.push("view.navigator={getGamepads:()=>[{connected:true,buttons:Array.from({length:17},")
+   sb.push("(_,i)=>({value:i/16})),axes:[.25,-.5,.75,-1,0,0,0,0]}]};\n")
+ sb.push("const doc={body:new MockEl('body'),createElement:(t)=>new MockEl(t),")
+ sb.push("getElementById:(id)=>findId(doc.body,id),")
+ if need_view: sb.push("defaultView:view,")
+ sb.push("_ls:{},addEventListener(t,f){(this._ls[t]||(this._ls[t]=[])).push(f);},removeEventListener(t,f){this._ls[t]=")
+ sb.push("(this._ls[t]||[]).filter(v=>v!==f);},dispatchEvent(ev){for(const f of this._ls[ev&&ev.type]||[])f(ev);}};\n")
+ sb.push("const rafQ=[];const state={mem:null,exports:null,_gpuTry:true,gpu:null,")
+ sb.push("args:progArgs,t0:process.hrtime.bigint(),raf:(f)=>{rafQ.push(f);}};\n")
+ _push_web_env(&sb,true,features)
+ sb.push(r"(async()=>{
+const imports=createWebImports(doc,state);if(useGpu)await initGpu(state,createMockGpuDevice(),'bgra8unorm');
+const inst=new WebAssembly.Instance(mod,imports);
+const E=inst.exports;state.exports=E;state.mem=E.memory;let code=0;
+function runEvents(){
+ const raw=process.env.QQ_WEB_EVENTS||'';if(!raw)return;
+ for(const part of raw.split(';')){
+  const ev=part.trim();const ci=ev.indexOf(':');if(ci<0)continue;
+  const kind=ev.slice(0,ci),rest=ev.slice(ci+1);
+  if(kind==='click'){const e=rest.startsWith('#')?doc.getElementById(rest.slice(1)):doc.body;if(e)e.click();}
+  else if(kind==='input'){const eq=rest.indexOf('='),sel=eq<0?rest:rest.slice(0,eq),")
+ sb.push("v=eq<0?'':rest.slice(eq+1),e=sel.startsWith('#')?doc.getElementById(sel.slice(1)):doc.body;")
+ sb.push("if(e){e.value=v;e.dispatchEvent({type:'input',target:e});}}\n")
+ sb.push("  else if(kind==='keydown'){const eq=rest.indexOf('='),sel=eq<0?'':rest.slice(0,eq),kc=parseInt(")
+ sb.push("eq<0?rest:rest.slice(eq+1),10)||0,e=sel.startsWith('#')?doc.getElementById(sel.slice(1)):doc.body;")
+ sb.push("doc.dispatchEvent({type:'keydown',keyCode:kc});if(e)e.dispatchEvent({type:'keydown',keyCode:kc});}\n")
+ sb.push("  else if(kind==='keyup'){const eq=rest.indexOf('='),sel=eq<0?'':rest.slice(0,eq),kc=parseInt(")
+ sb.push("eq<0?rest:rest.slice(eq+1),10)||0,e=sel.startsWith('#')?doc.getElementById(sel.slice(1)):doc.body;")
+ sb.push(r"doc.dispatchEvent({type:'keyup',keyCode:kc});if(e)e.dispatchEvent({type:'keyup',keyCode:kc});}
+  else if(kind==='blur'&&doc.defaultView)doc.defaultView.dispatchEvent({type:'blur'});
+  else if(kind==='pointer'){const eq=rest.indexOf('='),sel=eq<0?'':rest.slice(0,eq),")
+ sb.push("ps=(eq<0?rest:rest.slice(eq+1)).split(','),e=sel.startsWith('#')?doc.getElementById(sel.slice(1)):doc.body;")
+ sb.push("const pt=ps[0]==='down'?'pointerdown':ps[0]==='up'?'pointerup':'pointermove',pev={type:pt,")
+ sb.push(r"x:parseFloat(ps[1]||'0'),y:parseFloat(ps[2]||'0')};doc.dispatchEvent(pev);if(e)e.dispatchEvent(pev);}
+  else if(kind==='frame'){const ts=parseFloat(rest||'16')||16,q=rafQ.splice(0,rafQ.length);for(const f of q)f(ts);}
+ }
+}
+try{
+")
  wasm_node.push_entry(&sb,is_test)
  if !is_test:
-  sb.push(" if(!err)runEvents();\n")
-  sb.push(" const traceId=(c)=>{for(let e=c.el;e;e=e.parentNode)if(e.id)return e.id;return '';};\n")
-  sb.push(" if(process.env.QQ_WEB_TRACE==='1')process.stderr.write('WEB_TRACE '+JSON.stringify(allCtxs.map((c)=>c.backend==='webgpu'?{id:traceId(c),w:c.el.width,h:c.el.height,backend:'webgpu',wgslLen:state.gpu.dev.wgslLen,wgslCrc:state.gpu.dev.wgslCrc,fontBytes:state.gpu.dev.fontBytes,pipelines:state.gpu.dev.pipelines,submits:state.gpu.dev.submits,bitmapsCreated:c.bitmapsCreated,bitmapsClosed:c.bitmapsClosed,draws:c.draws}:{id:traceId(c),w:c.el.width,h:c.el.height,draws:c.draws}))+'\\n');\n")
- sb.push("}catch(e){\n")
- sb.push(" if(e&&e.qqTrap!==undefined){process.stderr.write('qq trap 0x'+e.qqTrap.toString(16)+'\\n');code=1;}\n")
- sb.push(" else if(e&&e.qqExit!==undefined)code=Number(e.qqExit&0xffn);\n")
- sb.push(" else{console.error(e);code=2;}\n}\nprocess.exitCode=code;\n")
- sb.push("})().catch((error)=>{console.error(error);process.exitCode=2;});\n")
+  sb.push(r" if(!err)runEvents();
+ const traceId=(c)=>{for(let e=c.el;e;e=e.parentNode)if(e.id)return e.id;return '';};
+ if(process.env.QQ_WEB_TRACE==='1')process.stderr.write('WEB_TRACE '+JSON.stringify(allCtxs.map(")
+  sb.push("(c)=>c.backend==='webgpu'?{id:traceId(c),w:c.el.width,h:c.el.height,backend:'webgpu',")
+  sb.push("wgslLen:state.gpu.dev.wgslLen,wgslCrc:state.gpu.dev.wgslCrc,fontBytes:state.gpu.dev.fontBytes,pipelines:")
+  sb.push("state.gpu.dev.pipelines,submits:state.gpu.dev.submits,bitmapsCreated:c.bitmapsCreated,bitmapsClosed:")
+  sb.push("c.bitmapsClosed,draws:c.draws}:{id:traceId(c),w:c.el.width,h:c.el.height,draws:c.draws}))+'\\n');\n")
+ sb.push(r"}catch(e){
+ if(e&&e.qqTrap!==undefined){process.stderr.write('qq trap 0x'+e.qqTrap.toString(16)+'\n');code=1;}
+ else if(e&&e.qqExit!==undefined)code=Number(e.qqExit&0xffn);
+ else{console.error(e);code=2;}
+}
+process.exitCode=code;
+})().catch((error)=>{console.error(error);process.exitCode=2;});
+")
  sb

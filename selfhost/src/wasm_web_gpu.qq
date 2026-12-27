@@ -1,0 +1,266 @@
+/// WebGPU initialization, canvas management, imports and Node mocks.
+
+pkg push_helpers(sb *Buf,surface bool) uses alloc:
+ sb.push("const QQ_FONT=[\n 0x000000000,0x100421084,0x00000294a,0x295f57d4a,0x11f4717c4,0x031911173,")
+ sb.push("0x593511526,0x000000884,0x208210888,0x088842082,0x009575480,0x0084f9080,\n")
+ sb.push(" 0x088400000,0x0000f8000,0x18c000000,0x044222110,0x3a33ae62e,0x3884210c4,")
+ sb.push("0x7c226422e,0x3a306422e,0x211f4a988,0x3a3083c3f,0x3a318bc2e,0x08422221f,\n")
+ sb.push(" 0x3a317462e,0x1910f462e,0x008401080,0x088401080,0x208208888,0x001f07c00,")
+ sb.push("0x088882082,0x10046422e,0x383daf62e,0x4631fc62e,0x3e317c62f,0x3a210862e,\n")
+ sb.push(" 0x3e318c62f,0x7c217843f,0x04217843f,0x3a31e862e,0x4631fc631,0x38842108e,")
+ sb.push("0x19294211c,0x452519531,0x7c2108421,0x4631ad771,0x4631cd671,0x3a318c62e,\n")
+ sb.push(" 0x04217c62f,0x59358c62e,0x45257c62f,0x3a307062e,0x10842109f,0x3a318c631,")
+ sb.push("0x11518c631,0x4775ac631,0x462a22a31,0x108422a31,0x7c222221f,0x38421084e,\n")
+ sb.push(" 0x410820841,0x39084210e,0x000004544,0x7c0000000,0x000000082,0x7a3e83800,")
+ sb.push("0x3e318bc21,0x3a218b800,0x7a318fa10,0x383f8b800,0x084278a4c,0x3a1e8c7c0,\n")
+ sb.push(" 0x46318bc21,0x388421804,0x192843008,0x24a32a421,0x388421086,0x4635aac00,")
+ sb.push("0x46318bc00,0x3a318b800,0x042f8c5e0,0x421e8c7c0,0x04211f400,0x3e0e0f800,\n")
+ sb.push(" 0x324213c42,0x7a318c400,0x11518c400,0x2ab58c400,0x454454400,0x3a1e8c620,")
+ sb.push("0x7c4447c00,0x608411098,0x108421084,0x0c8441083,0x0000aa800,0x7e318c63f\n];\n")
+
+ sb.push(r"const SDF_WGSL=`
+struct SdfRect {
+ x: f32, y: f32, w: f32, h: f32,
+ radius: f32, border_w: f32, soft: f32, pad: f32,
+ fill: u32, border: u32, clip_xy: u32, clip_wh: u32,
+ glyph: u32, flags: u32, uv_xy: u32, uv_wh: u32,
+}
+struct VsOut {
+ @builtin(position) pos: vec4<f32>,
+ @location(0) @interpolate(flat) iid: u32,
+}
+@group(0) @binding(0) var<uniform> u_vp: vec4<f32>;
+@group(0) @binding(1) var<storage, read> rects: array<SdfRect>;
+@group(0) @binding(2) var<storage, read> font: array<vec2<u32>, 96>;
+fn unpack_rgba(c: u32) -> vec4<f32> {
+ return vec4<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u), f32((c >> 24u) & 255u)) / 255.0;
+}
+fn sdf_rrect(p: vec2<f32>, hs: vec2<f32>, rad: f32) -> f32 {
+ let r = clamp(rad, 0.0, min(hs.x, hs.y));
+ let q = abs(p) - (hs - vec2<f32>(r));
+ return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+@vertex fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+ var o: VsOut; o.iid = iid;
+ let r = rects[iid];
+ let cx0 = f32(r.clip_xy & 0xffffu); let cy0 = f32(r.clip_xy >> 16u);
+ let cw = f32(r.clip_wh & 0xffffu); let ch = f32(r.clip_wh >> 16u);
+ var pad: f32 = 1.0;
+ if (r.flags == 2u) { pad = max(r.soft, 0.5) + 1.0; }
+ else if (r.flags == 1u) { pad = 0.5; }
+ let qx0 = max(r.x - pad, cx0); let qy0 = max(r.y - pad, cy0);
+ let qx1 = min(r.x + r.w + pad, cx0 + cw); let qy1 = min(r.y + r.h + pad, cy0 + ch);
+ if (r.w <= 0.0 || r.h <= 0.0 || cw <= 0.0 || ch <= 0.0 || qx0 >= qx1 || qy0 >= qy1) {
+  o.pos = vec4<f32>(0.0, 0.0, 0.0, 1.0); return o;
+ }
+ let px = mix(qx0, qx1, f32(vid & 1u)); let py = mix(qy0, qy1, f32((vid >> 1u) & 1u));
+ o.pos = vec4<f32>((px / u_vp.x) * 2.0 - 1.0, 1.0 - (py / u_vp.y) * 2.0, 0.0, 1.0);
+ return o;
+}
+@fragment fn fs(v: VsOut) -> @location(0) vec4<f32> {
+ let r = rects[v.iid]; let p = v.pos.xy;
+ let cx0 = f32(r.clip_xy & 0xffffu); let cy0 = f32(r.clip_xy >> 16u);
+ let cw = f32(r.clip_wh & 0xffffu); let ch = f32(r.clip_wh >> 16u);
+ if (p.x < cx0 || p.y < cy0 || p.x >= cx0 + cw || p.y >= cy0 + ch) { discard; }
+ let fill = unpack_rgba(r.fill);
+ if (r.flags == 1u) {
+  if (r.glyph >= 96u || fill.a <= 0.0) { discard; }
+  let lp = p - vec2<f32>(r.x, r.y);
+  if (lp.x < 0.0 || lp.y < 0.0 || lp.x >= r.w || lp.y >= r.h) { discard; }
+  let gx = min(u32(floor((lp.x * 5.0) / r.w)), 4u); let gy = min(u32(floor((lp.y * 7.0) / r.h)), 6u);
+  let bit = gy * 5u + gx; let fg = font[r.glyph]; let fw = select(fg.y, fg.x, bit < 32u);
+  if (((fw >> (bit & 31u)) & 1u) == 0u) { discard; }
+  return fill;
+ }
+ let hs = vec2<f32>(r.w, r.h) * 0.5;
+ let d = sdf_rrect(p - (vec2<f32>(r.x, r.y) + hs), hs, r.radius);
+ if (r.flags == 2u) {
+  let soft = max(r.soft, 0.5); let t = clamp((soft - d) / (2.0 * soft), 0.0, 1.0);
+  let a = fill.a * (t * t * (3.0 - 2.0 * t));
+  if (a <= 0.0) { discard; }
+  return vec4<f32>(fill.rgb, a);
+ }
+ let cov = clamp(0.5 - d, 0.0, 1.0);
+ if (cov <= 0.0) { discard; }
+ let bdr = unpack_rgba(r.border); let bw = max(r.border_w, 0.0);
+ if (bw <= 0.0 || bdr.a <= 0.0) {
+  let a = fill.a * cov; if (a <= 0.0) { discard; }
+  return vec4<f32>(fill.rgb, a);
+ }
+ let cov_in = min(clamp(0.5 - (d + bw), 0.0, 1.0), cov);
+ let fa = fill.a * cov_in; let ba = bdr.a * (cov - cov_in); let at = fa + ba;
+ if (at <= 0.0) { discard; }
+ return vec4<f32>((fill.rgb * fa + bdr.rgb * ba) / at, min(at, 1.0));
+}
+`;
+")
+
+ sb.push(r"const GBU=typeof GPUBufferUsage!=='undefined'?GPUBufferUsage:{COPY_DST:8,UNIFORM:64,STORAGE:128};
+const gpuSurfaceAvailable=()=>typeof OffscreenCanvas==='function'&&")
+ sb.push(r"typeof OffscreenCanvas.prototype.transferToImageBitmap==='function';
+const destroyGpuBuffer=(buffer)=>{try{if(buffer)buffer.destroy();}catch(_){}};
+const gpuCapacity=(dev,count)=>{const lim=dev.limits,max=Math.floor(Math.min(lim.maxBufferSize,")
+ sb.push("lim.maxStorageBufferBindingSize)/64);if(!Number.isSafeInteger(max)||max<1||count>max)return 0;")
+ sb.push(r"let cap=256;while(cap<count)cap*=2;return Math.min(cap,max);};
+async function initGpu(state,dev,fmt){
+ const G={dev,fmt,lost:false,pipe:null,fBuf:null};let failed=false,scopes=0;
+ const retire=()=>{if(G.lost)return;G.lost=true;if(state.gpu===G){state.gpu=null;state._gpuTry=false;")
+ sb.push("if(state.onGpuLost)state.onGpuLost(G);}destroyGpuBuffer(G.fBuf);G.fBuf=null;G.pipe=null;};\n")
+ sb.push(" if(dev.lost)dev.lost.then(retire);if(dev.addEventListener)dev.addEventListener('uncapturederror',")
+ sb.push(r"()=>{retire();try{dev.destroy();}catch(_){}});
+ try{
+  if(!(dev.limits.maxBufferSize>=768&&dev.limits.maxStorageBufferBindingSize>=768))throw Error('GPU storage limits');
+  dev.pushErrorScope('out-of-memory');scopes++;dev.pushErrorScope('validation');scopes++;
+  const mod=dev.createShaderModule({code:SDF_WGSL});
+  const blend={color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha',")
+ sb.push("operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}};\n")
+ sb.push("  G.pipe=await dev.createRenderPipelineAsync({layout:'auto',vertex:{module:mod,")
+ sb.push("entryPoint:'vs'},fragment:{module:mod,entryPoint:'fs',targets:[{format:fmt,")
+ sb.push(r"blend}]},primitive:{topology:'triangle-strip',cullMode:'none'}});
+  if(G.lost)throw Error('GPU device lost');
+  G.fBuf=dev.createBuffer({size:768,usage:GBU.STORAGE|GBU.COPY_DST});const fd=new Uint32Array(192);
+  for(let i=0;i<96;i++){const v=QQ_FONT[i];fd[i*2]=v>>>0;fd[i*2+1]=Math.floor(v/4294967296)>>>0;}
+  dev.queue.writeBuffer(G.fBuf,0,fd);
+ }catch(_){failed=true;}
+ while(scopes--){try{if(await dev.popErrorScope())failed=true;}catch(_){failed=true;}}
+ if(!failed&&!G.lost){state.gpu=G;return true;}
+ destroyGpuBuffer(G.fBuf);G.fBuf=null;G.pipe=null;try{dev.destroy();}catch(_){}return false;
+}
+async function requestGpu(state){
+ state._gpuTry=true;
+ try{
+")
+ if surface: sb.push("  const gpu=navigator.gpu;if(!gpu)return;\n")
+ else: sb.push("  const gpu=navigator.gpu;if(!gpu||!gpuSurfaceAvailable())return;\n")
+ sb.push(r"  const ad=await gpu.requestAdapter();if(!ad)return;
+  const fmt=gpu.getPreferredCanvasFormat?gpu.getPreferredCanvasFormat():'bgra8unorm',")
+ sb.push("dev=await ad.requestDevice();if(dev)await initGpu(state,dev,fmt);\n }catch(_){}\n}\n")
+
+pkg push_canvas(sb *Buf,surface bool) uses alloc:
+ sb.push(r" const gpuCvs=new Map();
+ const dropGpuCanvas=(id,c)=>{if(gpuCvs.get(id)===c)gpuCvs.delete(id);try{c.ctx.unconfigure();}catch(_){")
+ sb.push(r"}destroyGpuBuffer(c.uBuf);destroyGpuBuffer(c.iBuf);try{c.surface.width=0;c.surface.height=0;}catch(_){}};
+ state.onGpuLost=(G)=>{for(const [id,c]of gpuCvs)if(c.dev===G.dev)dropGpuCanvas(id,c);};
+ const growGpu=(c,G,cap)=>{let buffer=null;try{buffer=G.dev.createBuffer({size:cap*64,")
+ sb.push("usage:GBU.STORAGE|GBU.COPY_DST});const bg=G.dev.createBindGroup({layout:G.pipe.getBindGroupLayout(0),")
+ sb.push("entries:[{binding:0,resource:{buffer:c.uBuf}},{binding:1,resource:{buffer}},{binding:2,")
+ sb.push("resource:{buffer:G.fBuf}}]});const old=c.iBuf;c.iBuf=buffer;c.iCap=cap;c.bg=bg;")
+ sb.push(r"destroyGpuBuffer(old);return true;}catch(_){destroyGpuBuffer(buffer);return false;}};
+ const ensureGpu=(id,w,h,count=0)=>{
+")
+ if surface:
+  sb.push("  const e=getEl(id),managed=e&&surfaces.get(e);")
+  sb.push("if(!e||deadSurfaces.has(e)||(!managed&&!gpuSurfaceAvailable()))return null;\n")
+ else: sb.push("  const e=getEl(id);if(!e||!gpuSurfaceAvailable())return null;\n")
+ sb.push(r"  const G=state.gpu;if(!G||G.lost){if(!state._gpuTry)requestGpu(state);return null;}
+  const dev=G.dev,ww=w>>>0,hh=h>>>0,maxDim=dev.limits.maxTextureDimension2D;
+  if(!ww||!hh||!(maxDim>=ww&&maxDim>=hh))return null;
+  const cap=gpuCapacity(dev,Math.max(1,count));if(!cap)return null;
+  let c=gpuCvs.get(id),fresh=false;
+  if(c&&c.dev!==dev){dropGpuCanvas(id,c);c=null;}
+  if(!c){
+   try{
+")
+ if surface:
+  sb.push("    const surface=managed?managed.gpu:new OffscreenCanvas(ww,")
+  sb.push("hh),ctx=surface.getContext('webgpu');if(!ctx)return null;\n")
+ else: sb.push("    const surface=new OffscreenCanvas(ww,hh),ctx=surface.getContext('webgpu');if(!ctx)return null;\n")
+ sb.push("    c={el:e,surface,ctx,dev,visible:null,w:0,h:0,uBuf:null,")
+ sb.push("iBuf:null,iCap:0,bg:null,vp:new Float32Array(4)};fresh=true;\n")
+ if surface: sb.push("    c.managed=managed;\n")
+ sb.push(r"    c.uBuf=dev.createBuffer({size:16,usage:GBU.UNIFORM|GBU.COPY_DST});
+   }catch(_){if(c)dropGpuCanvas(id,c);return null;}
+  }
+  if((fresh||count>c.iCap)&&!growGpu(c,G,cap)){if(fresh)dropGpuCanvas(id,c);return null;}
+  try{
+   if(c.w!==ww||c.h!==hh){c.surface.width=ww;c.surface.height=hh;")
+ sb.push("c.ctx.configure({device:dev,format:G.fmt,alphaMode:'opaque'});c.w=ww;c.h=hh;}\n")
+ if surface:
+  sb.push("   if(c.managed)resizeSurface(e,c.managed,ww,hh);else{if(!c.visible)c.visible=")
+  sb.push("e.getContext?e.getContext('2d'):null;if(!c.visible)throw Error('Canvas2D unavailable');")
+  sb.push("if(e.width!==ww)e.width=ww;if(e.height!==hh)e.height=hh;}\n")
+ else:
+  sb.push("   if(!c.visible)c.visible=e.getContext?e.getContext('2d'):null;")
+  sb.push("if(!c.visible)throw Error('Canvas2D unavailable');\n")
+  sb.push("   if(e.width!==ww)e.width=ww;if(e.height!==hh)e.height=hh;\n")
+ sb.push("   if(fresh)gpuCvs.set(id,c);return c;\n  }catch(_){dropGpuCanvas(id,c);return null;}\n };\n")
+
+pkg push_imports(sb *Buf,surface bool) uses alloc:
+ sb.push(r"  web_gpu_init(id,w,h){return ensureGpu(id>>>0,w,h)?1:0;},
+  web_gpu_ready(id){const G=state.gpu,c=gpuCvs.get(id>>>0);return G&&!G.lost&&c&&c.dev===G.dev?1:0;},
+  web_gpu_present(id,ptr,count,w,h,clearRgba){
+   const n=count>>>0,nb=n*64,p=ptr>>>0;if(n&&(p>state.mem.buffer.byteLength||nb>state.mem.buffer.byteLength-p))return 0;
+   const key=id>>>0,c=ensureGpu(key,w,h,n);if(!c)return 0;
+   const G=state.gpu,dev=G.dev,ww=w>>>0,hh=h>>>0;
+   try{
+    c.vp[0]=ww;c.vp[1]=hh;c.vp[2]=0;c.vp[3]=0;dev.queue.writeBuffer(c.uBuf,0,c.vp);
+    if(n>0)dev.queue.writeBuffer(c.iBuf,0,new Uint8Array(state.mem.buffer,p,nb));
+    const u=clearRgba>>>0,cmd=dev.createCommandEncoder();
+    const pass=cmd.beginRenderPass({colorAttachments:[{view:c.ctx.getCurrentTexture().createView(),")
+ sb.push("loadOp:'clear',storeOp:'store',clearValue:{r:(u&255)/255,")
+ sb.push(r"g:((u>>>8)&255)/255,b:((u>>>16)&255)/255,a:((u>>>24)&255)/255}}]});
+    pass.setPipeline(G.pipe);pass.setBindGroup(0,c.bg);if(n>0)pass.draw(4,n,0,0);pass.end();
+    dev.queue.submit([cmd.finish()]);
+")
+ if surface:
+  sb.push("    if(c.managed){c.managed.cpu.style.visibility='hidden';")
+  sb.push("c.managed.gpu.style.visibility='visible';return 1;}\n")
+ sb.push("    const bitmap=c.surface.transferToImageBitmap();")
+ sb.push("try{if(typeof c.visible.reset==='function')c.visible.reset();else c.el.width=ww;")
+ sb.push(r"c.visible.drawImage(bitmap,0,0);}finally{bitmap.close();}return 1;
+   }catch(_){dropGpuCanvas(key,c);return 0;}
+  },
+")
+
+pkg push_mock_device(sb *Buf) uses alloc:
+ sb.push("class MockGpuCtx{constructor(el){this.el=el;this.backend='webgpu';this.draws=[];")
+ sb.push("this.cfg=null;this.bitmapsCreated=0;this.bitmapsClosed=0;allCtxs.push(this);}\n")
+ sb.push(" configure(c){this.cfg=c;}unconfigure(){this.cfg=null;}getCurrentTexture(){")
+ sb.push(r"if(!this.cfg)throw Error('unconfigured context');return{createView:()=>({ctx:this})};}
+}
+class OffscreenCanvas{constructor(w,h){this.id='';this.width=w;this.height=h;this._gpuCtx=null;}
+ getContext(k){if(k!=='webgpu'||!useGpu)return null;")
+ sb.push("if(!this._gpuCtx)this._gpuCtx=new MockGpuCtx(this);return this._gpuCtx;}\n")
+ sb.push(" transferToImageBitmap(){const ctx=this._gpuCtx;if(!ctx||!ctx.cfg)throw Error('unconfigured snapshot');")
+ sb.push("ctx.bitmapsCreated++;return{width:this.width,height:this.height,frame:ctx.draws[ctx.draws.length-1],")
+ sb.push(r"closed:false,close(){if(!this.closed){this.closed=true;ctx.bitmapsClosed++;}}};}
+}
+function createMockGpuDevice(){
+ const dev={wgslLen:0,wgslCrc:0,fontBytes:0,pipelines:0,submits:0,")
+ sb.push(r"limits:{maxTextureDimension2D:16384,maxBufferSize:268435456,maxStorageBufferBindingSize:134217728}};
+ let lose;dev.lost=new Promise(resolve=>lose=resolve);dev.destroy=()=>lose({reason:'destroyed'});
+ const scopes=[];dev.pushErrorScope=(filter)=>scopes.push(filter);")
+ sb.push(r"dev.popErrorScope=async()=>{if(!scopes.length)throw Error('missing scope');scopes.pop();return null;};
+ dev.createShaderModule=({code})=>{
+  if(typeof code!=='string'||!code.includes('struct SdfRect')||")
+ sb.push("!code.includes('@vertex')||!code.includes('@fragment'))throw new Error('invalid WGSL');\n")
+ sb.push("  let b=0,p=0;for(const ch of code){if(ch==='{')b++;else if(ch==='}')b--;")
+ sb.push(r"else if(ch==='(')p++;else if(ch===')')p--;if(b<0||p<0)throw new Error('unbalanced WGSL');}
+  if(b!==0||p!==0)throw new Error('unbalanced WGSL');
+  dev.wgslLen=code.length;dev.wgslCrc=crc32(Buffer.from(code));return{code};};
+ dev.createBuffer=({size,usage})=>{if(!size||(size&3)!==0||")
+ sb.push("size>dev.limits.maxBufferSize)throw new Error('bad GPUBuffer');return{size,usage,")
+ sb.push("data:new Uint8Array(size),lastBytes:0,destroyed:false,destroy(){this.destroyed=true;}};};\n")
+ sb.push(" dev.createRenderPipelineAsync=async(d)=>{if(!d||!d.vertex||!d.fragment||")
+ sb.push("!d.primitive||d.primitive.topology!=='triangle-strip')throw new Error('bad pipeline');")
+ sb.push("dev.pipelines++;return{d,getBindGroupLayout:(i)=>({g:i})};};\n dev.createBindGroup=({entries})=>{const m={};")
+ sb.push("for(const e of entries){const b=e.resource.buffer;if(b.destroyed||(e.binding!==0&&")
+ sb.push(r"b.size>dev.limits.maxStorageBufferBindingSize))throw Error('invalid binding');m[e.binding]=b;}return{m};};
+ dev.queue={writeBuffer(buf,off,data){
+  const u=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):new Uint8Array(data);
+  if(buf.destroyed||off+u.byteLength>buf.size)throw new Error('writeBuffer overflow');")
+ sb.push(r"buf.data.set(u,off);buf.lastBytes=u.byteLength;
+  if(buf.size===768&&buf.usage===136)dev.fontBytes=u.byteLength;},submit(cs){dev.submits+=cs.length;}};
+ dev.createCommandEncoder=()=>({beginRenderPass(desc){
+  const ctx=desc.colorAttachments[0].view.ctx;let bg=null,pipe=null,drew=false;
+  return{setPipeline(p){pipe=p;},setBindGroup(i,g){if(i===0)bg=g;},draw(vc,ic){
+   if(!pipe||!bg)throw new Error('missing pipeline/bindGroup');
+   const ib=bg.m[1],fb=bg.m[2];if(!ib||!fb||fb.lastBytes!==768||")
+ sb.push(r"ib.destroyed||fb.destroyed)throw new Error('missing GPU buffers');
+   if(vc!==4||ib.lastBytes!==ic*64)throw new Error('bad draw '+vc+','+ic+' bytes='+ib.lastBytes);
+   const sl=ib.data.subarray(0,ic*64),dv=new DataView(sl.buffer,sl.byteOffset,sl.byteLength);drew=true;
+   ctx.draws.push({op:'gpu_draw',verts:vc,instances:ic,bytes:sl.byteLength,")
+ sb.push(r"crc:crc32(sl),first:decRect(dv,0),last:decRect(dv,(ic-1)*64)});
+  },end(){if(!drew)ctx.draws.push({op:'gpu_clear',crc:0,instances:0});}};},finish(){return{};}});return dev;
+}
+")
