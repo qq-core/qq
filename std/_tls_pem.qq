@@ -7,11 +7,12 @@ import std/str
 
 pkg const BEGIN_CERT="-----BEGIN CERTIFICATE-----"
 pkg const END_CERT="-----END CERTIFICATE-----"
+const _CERT_TAIL=" CERTIFICATE-----"
 pkg const MAX_BUNDLE_BYTES=33_554_432
 const _MAX_CERTS=1024
 const _MAX_PEM_BYTES=2_097_152
 
-pkg struct Certs: _data str, _pos,_seen uint
+pkg struct Certs: _data str,_pos,_seen uint
 pkg certs(data str) Certs: Certs{_data=data}
 
 _decode(body str) ?str.Buf uses alloc:
@@ -26,20 +27,30 @@ _decode(body str) ?str.Buf uses alloc:
  if text.len==0: return none
  encoding.b64_decode(text.as_str()) !bad_base64: return none
 
+// Return the exact marker offset when the line contains no other text.
+_marker_start(data str,end uint,marker str) ?uint:
+ if end<marker.len: return none
+ i=end-marker.len
+ if data[i..end]!=marker: return none
+ lo=i;hi=end
+ while lo>0&&data[lo-1] in ' ','\t': lo--
+ if lo>0&&!(data[lo-1] in '\r','\n'): return none
+ while hi<data.len&&data[hi] in ' ','\t': hi++
+ if hi<data.len&&!(data[hi] in '\r','\n'): return none
+ i
+
 // A new start line discards an unfinished block. Never match a marker inside a comment.
 Certs._block() ?str:
  if _data.len>MAX_BUNDLE_BYTES: return none
  start=_data.len
  while _pos<_data.len:
-  i=_pos
-  while _pos<_data.len&&_data[_pos]!='\r'&&_data[_pos]!='\n': _pos++
-  line=str.trim(_data[i.._pos])
-  if _pos<_data.len: _pos++
-  if line==BEGIN_CERT:
+  off=str.find(_data[_pos..],_CERT_TAIL) else {_pos=_data.len;return none}
+  _pos+=off+_CERT_TAIL.len
+  if i=_marker_start(_data,_pos,BEGIN_CERT):
    if _seen>=_MAX_CERTS: return none
-   _seen++; start=i
-  elif line==END_CERT&&start<i:
-   return str.trim(_data[start.._pos])
+   _seen++;start=i
+  elif i=_marker_start(_data,_pos,END_CERT):
+   if start<i: return _data[start.._pos]
  none
 
 pkg Certs.next() ?str.Buf uses alloc:
@@ -56,15 +67,15 @@ _indexed(name str) bool:
 
 _directory(dir str) str.Buf!open|limit uses io alloc:
  entries=fs.list_dir(dir) !io: fail open
- bundle=str.buf_new(); seen=0
+ bundle=str.buf_new();seen=0
  for name,_ in entries.iter():
   if !_indexed(name): continue
-  seen++; if seen>_MAX_CERTS: fail limit
+  seen++;if seen>_MAX_CERTS: fail limit
   file=path.join(dir,name)
   // Follow the hash links, skipping non-regular targets and dangling links.
-  n=fs.size(file.as_str()) !io { continue }
+  n=fs.size(file.as_str()) !io {continue}
   if n>_MAX_PEM_BYTES: continue
-  pem=fs.read_limit(file.as_str(),_MAX_PEM_BYTES) !_ { continue }
+  pem=fs.read_limit(file.as_str(),_MAX_PEM_BYTES) !_ {continue}
   // A hash link can include a local description before or after its single PEM block.
   blocks=certs(pem.as_str())
   s=blocks._block() else continue
@@ -89,3 +100,13 @@ test "PEM whitespace preserves Base64 groups and canonical padding":
  decoded=_decode("  AQ\tI\rD\nB A= = \n") else {assert(false);return}
  assert(decoded.as_str()=="\x01\x02\x03\x04")
  assert(_decode("AQ\tI\rD\nB R= =")==none)
+
+test "PEM markers span only whole lines and preserve block bytes":
+ pem="-----BEGIN CERTIFICATE-----\r\nAQID\n\t -----END CERTIFICATE-----"
+ src=str.buf_from("--- CERTIFICATE-----\r# -----BEGIN CERTIFICATE-----\nAQIE\n-----END CERTIFICATE-----\n")
+ src.push("-----BEGIN CERTIFICATE----- a\nAQIE\n-----END CERTIFICATE-----\n")
+ src.push("-----BEGIN CERTIFICATE-----\nAQIE\n-----END CERTIFICATE----- # keep scanning\r")
+ src.push(" \t");src.push(pem);src.push("\t ")
+ iter=certs(src.as_str())
+ assert(iter._block()==pem)
+ assert(iter._block()==none)
