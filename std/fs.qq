@@ -305,7 +305,7 @@ read_into(path str,out *str.Buf)!open|read uses io alloc:
 File.read_buf() str.Buf!read uses io alloc: fs_ops.read_file_buf(self,false)?
 /// Reads the remaining bytes. If more than `max_bytes` remain, consumes one extra byte and fails with `limit`.
 File.read_limit(max_bytes uint) str.Buf!read|limit uses io alloc: fs_ops.read_file_limit(self,max_bytes,0)?
-/// Reads up to `max_bytes` bytes from `path` into an owned buffer, failing `limit` if larger.
+/// Reads up to `max_bytes` bytes into an owned buffer, failing with `limit` for larger input. At the limit, a pipe waits for EOF or one more byte.
 read_limit(path str,max_bytes uint) str.Buf!open|read|limit uses io alloc:
  f=open(path)?
  sz=file_size(f.fd as uint)
