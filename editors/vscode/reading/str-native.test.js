@@ -2,6 +2,7 @@ const assert = require('node:assert/strict')
 
 module.exports = function (project, style) {
   checkTrim(project, style)
+  checkPredicateRows(project, style)
   const source = `import std/str
 check(needle str) bool:
  s="café 🚲"
@@ -108,5 +109,51 @@ custom(text Cleaner, s str) str: text.trim(s)
     assert.match(view.text, /text\.trim\(s\)/)
     const bytes = String.raw`"\t\xff \n"`
     assert.ok(view.text.includes(style === 3 ? `strings.Trim(${bytes}, ${cutset})` : `text.trim(${bytes})`))
+  }
+}
+
+function checkPredicateRows(project, style) {
+  const fixture = `// Keep these argument rows distinct. π🐈
+import std/str as text
+has(hay,needle str) bool:
+ text.contains(
+  hay, // left operand
+  needle // right operand
+ )
+lacks(hay,needle str) bool:
+ !text.contains(hay,
+  needle)
+leading(hay,needle str) bool:
+ text.starts_with(hay,
+  needle)
+trailing(hay,needle str) bool: text.ends_with(hay,needle)
+struct Matcher: calls uint
+Matcher.contains(hay,needle str) bool: calls>0
+shadow(text Matcher, hay,needle str) bool:
+ text.contains(hay,
+  needle)
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const input of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const { text, lines, sites } = project(input)
+    assert.match(text, /text\.contains\(\n/)
+    assert.match(text, /text\.starts_with\(\n/)
+    assert.match(text, style === 1 ? /not text\.contains\(/ : /!text\.contains\(/)
+    assert.match(text, [/hay\.endswith\(needle\)/, /hay\.endsWith\(needle\)/, /strings\.HasSuffix\(hay, needle\)/][style - 1])
+    const continued = [...input.matchAll(/text\.(?:contains|starts_with)\([^)]*\)/g)].filter(call => call[0].includes('\n'))
+    assert.equal(continued.length, 4)
+    for (const call of continued) {
+      for (const word of call[0].matchAll(/\b(?:text|contains|starts_with|hay|needle)\b/g)) {
+        const from = call.index + word.index
+        const links = sites.filter(site => site.start === from)
+        assert.equal(links.length, 1, [word[0], from, text].join('\n'))
+        assert.equal(links[0].value, word[0])
+        assert.equal(lines[row(text, links[0].at) - 1], row(input, from), word[0])
+      }
+    }
+    for (const comment of ['left operand', 'right operand']) {
+      assert.equal(text.split(comment).length, 2)
+      assert.equal(lines[row(text, text.indexOf(comment)) - 1], row(input, input.indexOf(comment)), comment)
+    }
   }
 }

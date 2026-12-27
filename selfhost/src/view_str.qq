@@ -62,13 +62,13 @@ _standard(use v *View,f const *Expr) bool:
   if d.name==symbol&&d.kind in DK_FN,DK_EXTERN: return false
  !view_names.type_parameter(v,"str")&&!view_names.type_parameter(v,symbol)
 
-_predicate(use v *View,e,f const *Expr) bool:
- f.s in "starts_with","ends_with","contains"&&tree.explicit_args(e)==2&&_standard(v,f)
+_predicate(ctx const *Ctx,e,f const *Expr) bool:
+ f.s in "starts_with","ends_with","contains"&&ctx.explicit_args(e)==2
 
 pkg boolean(use v *View,e Expr) bool:
  if e.kind!=EK_CALL||e.c!=0: return false
  f=tree.exprs[e.a]
- _predicate(v,&e,&f)
+ _predicate(tree,&e,&f)&&_standard(v,&f)
 
 _go_method(use v *View,f const *Expr,word str) bool uses alloc:
  if modules.len==0||modules[modules.len-1].slot!=NO-1: return false
@@ -112,7 +112,9 @@ pkg call(use v *View,e Expr,outer uint,negative bool=false) bool uses alloc:
  if e.c!=0: return false
  f=exprs[e.a]
  if !negative&&f.s in "trim","trim_left","trim_right": return _trim(v,&e,&f)
- if (negative&&f.s!="contains")||!_predicate(v,&e,&f): return false
+ if (negative&&f.s!="contains")||!_predicate(tree,&e,&f): return false
+ // Native forms can move tokens. Leave continued calls to the row-aware renderer.
+ if e.line<idx.offs.len&&e.end as uint>idx.offs[e.line]||!_standard(v,&f): return false
  a=cargs[e.d];b=cargs[e.d+1]
  if a.has_name||b.has_name||!_text(v,a.val)||!_text(v,b.val): return false
  if lang==GO:
