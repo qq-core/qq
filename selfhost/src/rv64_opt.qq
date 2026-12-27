@@ -4,14 +4,7 @@
 import ast.*; import tys.*; import rv_common.*; import rv64_asm.*; import rv_reg.*; import rv64_mem.*
 import rv_int: cmp_br_f3, emit_int_rr, swap_cmp
 
-is_trap_free(sm *Sema, id uint) bool:
- if id == NO: return true
- if drop_plan.expr_acts(sm, id).1 > 0 || drop_plan.has_temp(sm, id): return false
- ex = sm.ctx.exprs[id]; k = ex.kind
- if k in EK_INT,EK_CHAR,EK_BOOL,EK_FLOAT: return true
- if k == EK_IDENT { rk = sm.einfo[id].rk; return rk in RK_LOCAL,RK_SELF,RK_GLOBAL,RK_CONST || (rk == RK_ENUM_VAL && !sm.enums[sm.einfo[id].r1].is_tagged) }
- if k == EK_UNARY || (k == EK_CAST && is_scalar(sm, sm.einfo[id].ty)): return is_trap_free(sm, ex.b)
- k == EK_BINARY && ex.a != BO_DIV && ex.a != BO_REM && ex.a != BO_LAND && ex.a != BO_LOR && !sm.is_str_like(sm.einfo[ex.b].ty) && is_trap_free(sm, ex.b) && is_trap_free(sm, ex.c)
+is_trap_free(sm *Sema, id uint) bool: bk_util.is_trap_free(sm, id)
 
 _lhs_reg(g *RGen, eid uint) uint uses alloc mem:
  pr = pinned_read(g, eid); if pr != 0: return pr

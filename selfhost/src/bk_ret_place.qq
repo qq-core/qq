@@ -1,0 +1,12 @@
+/// Identify return sources whose storage survives address evaluation.
+import ast.*;import tys.*
+
+pkg is_stable(sm *Sema,eid uint) bool:
+ if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return false
+ ex=sm.ctx.exprs[eid];rk=sm.einfo[eid].rk
+ match ex.kind:
+  EK_IDENT: rk in RK_LOCAL,RK_SELF,RK_SELF_FIELD,RK_WITH_FIELD,RK_GLOBAL,RK_CONST_ARR
+  EK_FIELD: rk==RK_FIELD&&is_stable(sm,ex.a)
+  EK_DEREF: is_stable(sm,ex.a)
+  EK_INDEX: !ex.flag&&is_stable(sm,ex.a)&&bk_util.is_trap_free(sm,ex.b)
+  _: false

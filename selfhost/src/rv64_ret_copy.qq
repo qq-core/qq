@@ -1,0 +1,35 @@
+/// Return an aggregate directly from a place that stays alive through the copy.
+import ast.*; import tys.*; import rv_common.*
+
+// Preserve the original fast path for simple, small sources.
+_small_place(g *RGen, eid, size uint) bool:
+ if size != 8 && size != 16: return false
+ sm = g.sm; ex = sm.ctx.exprs[eid]
+ if !is_addr(g, eid) || bk_util.rval_root(sm, eid) != NO: return false
+ if drop_plan.expr_acts(sm, eid).1 != 0 || drop_plan.has_temp(sm, eid): return false
+ if ex.kind == EK_IDENT: return true
+ (ex.kind == EK_FIELD || ex.kind == EK_DEREF) && sm.ctx.exprs[ex.a].kind == EK_IDENT && drop_plan.expr_acts(sm, ex.a).1 == 0 && !drop_plan.has_temp(sm, ex.a)
+
+pkg try_emit(g *RGen, eid uint) bool uses alloc mem:
+ if !g.release || g.is_raw || g.a.bt.active || g.clean.len != 0: return false
+ sm = g.sm; f = sm.fns[g.cur_fn]; ty = f.ret
+ if sm.einfo[eid].ty != ty || !has_sret(sm, ty) || g.con.has_ens(g.cur_fn, f.ens_n, g.release, g.unchecked): return false
+ size = sm.ty_size(ty)
+ if size == 0 || (size & 7) != 0 || sm.ty_align(ty) < 8: return false
+ if !_small_place(g, eid, size) && !bk_ret_place.is_stable(sm, eid): return false
+ rv64_expr.emit_val(g, eid, 0)
+ if size <= inline_bytes(g):
+  // Read the whole value before writing a possibly overlapping result.
+  g.a.ld(T1, A0, 0)
+  if size >= 16: g.a.ld(T2, A0, 8)
+  if size >= 24: g.a.ld(T3, A0, 16)
+  if size >= 32: g.a.ld(T4, A0, 24)
+  ld_sret(g, A0)
+  g.a.sd(T1, A0, 0)
+  if size >= 16: g.a.sd(T2, A0, 8)
+  if size >= 24: g.a.sd(T3, A0, 16)
+  if size >= 32: g.a.sd(T4, A0, 24)
+ else:
+  ld_sret(g, T0); emit_copy(g, T0, A0, size); ld_sret(g, A0)
+ if f.fallible: g.a.li(A1, 0)
+ true

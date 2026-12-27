@@ -432,3 +432,12 @@ pkg match_byte_rng(sm *Sema, cid, clid uint) ByteRng:
    elif (e1.a == BO_GE || e1.a == BO_GT) && is_local(sm, e1.c, clid) { hi = const_byte(sm, e1.b); if e1.a == BO_GT { if hi == 0 { return ByteRng{} }; hi-- } }
    if lo <= hi && hi <= 255: return ByteRng{ok=true lo=lo hi=hi}
  ByteRng{}
+
+pkg is_trap_free(sm *Sema, id uint) bool:
+ if id == NO: return true
+ if drop_plan.expr_acts(sm, id).1 > 0 || drop_plan.has_temp(sm, id): return false
+ ex = sm.ctx.exprs[id]; k = ex.kind
+ if k in EK_INT,EK_CHAR,EK_BOOL,EK_FLOAT: return true
+ if k == EK_IDENT { rk = sm.einfo[id].rk; return rk in RK_LOCAL,RK_SELF,RK_GLOBAL,RK_CONST || (rk == RK_ENUM_VAL && !sm.enums[sm.einfo[id].r1].is_tagged) }
+ if k == EK_UNARY || (k == EK_CAST && is_scalar(sm, sm.einfo[id].ty)): return is_trap_free(sm, ex.b)
+ k == EK_BINARY && ex.a != BO_DIV && ex.a != BO_REM && ex.a != BO_LAND && ex.a != BO_LOR && !sm.is_str_like(sm.einfo[ex.b].ty) && is_trap_free(sm, ex.b) && is_trap_free(sm, ex.c)

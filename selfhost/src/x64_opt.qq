@@ -16,12 +16,7 @@ is_call_free(sm *Sema, id uint) bool:
  if k == EK_BINARY: return (!((ex.a == BO_EQ || ex.a == BO_NE) && sm.is_str_like(sm.einfo[ex.b].ty)) || x64_sroa.is_short_str_eq(sm, ex.a, ex.b, ex.c)) && is_call_free(sm, ex.b) && is_call_free(sm, ex.c)
  if k == EK_CALL { ci = sm.einfo[ex.a]; if ci.rk == RK_BUILTIN && ((ci.r1 >= BI_POPCNT && ci.r1 <= BI_BSWAP64) || ci.r1 == BI_UMULH || ci.r1 == BI_ALIGN_UP) { for i..ex.ival { if !is_call_free(sm, sm.ctx.cargs[ex.d + i].val): return false }; return true }; return x64_opt4.is_vec_get_cf(sm, id) }
  false
-is_trap_free(sm *Sema, id uint) bool:
- if id == NO { return true }; if drop_plan.expr_acts(sm, id).1 > 0 || drop_plan.has_temp(sm, id): return false
- ex = sm.ctx.exprs[id]; k = ex.kind
- if k == EK_INT || k == EK_CHAR || k == EK_BOOL || k == EK_FLOAT { return true } elif k == EK_IDENT { rk = sm.einfo[id].rk; return rk == RK_LOCAL || rk == RK_SELF || rk == RK_GLOBAL || rk == RK_CONST || (rk == RK_ENUM_VAL && !sm.enums[sm.einfo[id].r1].is_tagged) }
- if k == EK_UNARY || (k == EK_CAST && is_scalar(sm, sm.einfo[id].ty)): return is_trap_free(sm, ex.b)
- k == EK_BINARY && ex.a != BO_DIV && ex.a != BO_REM && ex.a != BO_LAND && ex.a != BO_LOR && !sm.is_str_like(sm.einfo[ex.b].ty) && is_trap_free(sm, ex.b) && is_trap_free(sm, ex.c)
+is_trap_free(sm *Sema, id uint) bool: bk_util.is_trap_free(sm, id)
 int_cc(op uint, sg bool) uint: x64_scalar.int_cc(op, sg)
 swap_cmp(op uint) uint: if op == BO_LT: BO_GT elif op == BO_LE: BO_GE elif op == BO_GT: BO_LT elif op == BO_GE: BO_LE else: op
 _lhs_reg(g *XGen, eid uint) uint { pr = pinned_read(g, eid); if pr != 0: return pr; x64_expr.emit_val(g, eid, 0); RAX }

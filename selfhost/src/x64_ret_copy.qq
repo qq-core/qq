@@ -1,15 +1,5 @@
 /// Return an aggregate directly from a place that stays alive through the copy.
-import ast.*;import tys.*;import x64_asm.*;import x64_gen.*
-
-_stable_place(sm *Sema,eid uint) bool:
- if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return false
- ex=sm.ctx.exprs[eid];rk=sm.einfo[eid].rk
- match ex.kind:
-  EK_IDENT: rk in RK_LOCAL,RK_SELF,RK_SELF_FIELD,RK_WITH_FIELD,RK_GLOBAL,RK_CONST_ARR
-  EK_FIELD: rk==RK_FIELD&&_stable_place(sm,ex.a)
-  EK_DEREF: _stable_place(sm,ex.a)
-  EK_INDEX: !ex.flag&&_stable_place(sm,ex.a)&&x64_opt.is_trap_free(sm,ex.b)
-  _: false
+import tys.*;import x64_asm.*;import x64_gen.*
 
 pkg try_emit(g *XGen,eid uint,f const *FnInfo) bool uses alloc mem:
  if !g.release||g.debug||g.is_raw||g.clean.len!=0: return false
@@ -17,7 +7,7 @@ pkg try_emit(g *XGen,eid uint,f const *FnInfo) bool uses alloc mem:
  n=g.sm.ty_size(f.ret)
  // The aggregate copier preserves overlaps from this size onward.
  if n < 16||g.con.has_ens(g.cur_fn,f.ens_n,g.release,g.unchecked): return false
- if !_stable_place(g.sm,eid): return false
+ if !bk_ret_place.is_stable(g.sm,eid): return false
  x64_expr.emit_val(g,eid,0)
  ld_sret(g,R10);emit_copy(g,RAX,n);ld_sret(g,RAX)
  if f.fallible: g.a.mov_ri64(RDX,0)
