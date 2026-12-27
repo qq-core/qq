@@ -114,6 +114,9 @@ Emit.append(buf *str.Buf,fid uint) uses alloc:
   buf.push(src[entry..split])
  if !direct: buf.push("}\n")
 
+Emit.view(b Binding) uses alloc:
+ out.push("{");b.source(&out);out.push(".ptr,");b.source(&out);out.push(".len},\n")
+
 // Resolve checked offsets to member names on both value and pointer
 // parameters. C handles the record layout and the indirection.
 // A dense view table keeps strings and byte slices interchangeable
@@ -135,7 +138,7 @@ Emit.bind(sm const *tys.Sema,fid uint,m const *Mir,args const []mir_entry.Argume
    b.field=sm.sfields[record.f_s+field].name;field++
   if m.code[i].ty==TEXT:
    if views==0: out.push("const struct {const uint8_t *data;uint64_t len;} text[]={\n")
-   out.push("{");b.source(&out);out.push(".ptr,");b.source(&out);out.push(".len},\n")
+   view(b)
    b.index=views;views++
   bindings.push(b)
  if views!=0: out.push("};\n")
