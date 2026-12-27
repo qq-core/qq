@@ -54,7 +54,7 @@ impl Walker<'_> {
     pub(super) fn call(&mut self, id: ExprId, callee: ExprId, args: &[CallArg]) -> u32 {
         let (name, recv) = match self.expr(callee) {
             Expr::Ident(n) => (n.as_str(), None),
-            Expr::Field { base, name } => (name.as_str(), Some(*base)),
+            Expr::Field { base, name } if !summary::fn_field(self.c, callee) => (name.as_str(), Some(*base)),
             _ => ("", None),
         };
         let mut place = recv.map_or(SC_NO, |r| self.receiver(r));

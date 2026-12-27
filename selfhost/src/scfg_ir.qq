@@ -398,6 +398,12 @@ pkg local_root_id(sm *Sema, fid, lid uint) uint:
 pkg local_root_key(sm *Sema, fid, lid uint) uint:
  ((local_root_kind(sm,fid,lid) as uint)<<56) | (local_root_id(sm,fid,lid) & 0x00ffffff)
 
+// A plain function pointer stored in a field has no receiver or hidden environment.
+pkg fn_field(sm const *Sema,callee uint) bool:
+ if callee>=sm.einfo.len||sm.einfo[callee].rk!=RK_FIELD: return false
+ ty=sm.einfo[callee].ty
+ ty<sm.tys.len&&sm.tys[ty].kind==K_FNPTR
+
 pkg is_recv_expr(sm *Sema, eid uint) bool:
  if eid==NO || eid>=sm.einfo.len: return false
  !(sm.einfo[eid].rk in RK_NONE,RK_FN,RK_METHOD,RK_BUILTIN,RK_EXTERN,RK_ENUM_VAL,RK_CONST,RK_CONST_STR,RK_CONST_ARR)

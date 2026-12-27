@@ -182,26 +182,28 @@ impl Walk<'_> {
         let invoked = if indirect { self.expr(callee) } else { EMPTY };
         if indirect { self.mark(invoked, super::INVOKE); }
         let inherited_invokes = call_invoke_args(c, self.sum, id.0).to_vec();
+        let mut recv_expr = match ce {
+            Expr::Field { base, .. } if !super::super::summary::fn_field(c, callee) => Some(*base),
+            _ => None,
+        };
         let mut recv = EMPTY;
         // A computed receiver can have a type without its own name resolution.
-        if let Expr::Field { base, .. } = ce
-            && ((matches!(c.program.arena.get_expr(*base).0, Expr::Deref(_) | Expr::AddrOf(_) | Expr::Call { .. } | Expr::Try(_)
+        if let Some(base) = recv_expr
+            && ((matches!(c.program.arena.get_expr(base).0, Expr::Deref(_) | Expr::AddrOf(_) | Expr::Call { .. } | Expr::Try(_)
                 | Expr::Catch { .. } | Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. } | Expr::Coalesce { .. })
-                && c.ty_of(*base) != c.types.error)
-                || !matches!(c.expr_res.get(base), None | Some(ExprRes::Fn(..) | ExprRes::FnVal(..)
+                && c.ty_of(base) != c.types.error)
+                || !matches!(c.expr_res.get(&base), None | Some(ExprRes::Fn(..) | ExprRes::FnVal(..)
                     | ExprRes::MethodCall { .. } | ExprRes::Builtin(..) | ExprRes::ExternFn(..)
                     | ExprRes::EnumVal(..) | ExprRes::Const(..) | ExprRes::ConstStr(..) | ExprRes::ConstArray(..))))
         {
-            recv = self.expr(*base);
+            recv = self.expr(base);
         }
         let implicit_receiver = matches!(ce, Expr::Ident(_)) && direct_call_id(self.c, id.0).is_some_and(|f| {
             let sig = &self.c.fns[f as usize]; sig.recv.is_some() || sig.recv_enum.is_some()
         });
         if implicit_receiver { recv = SELF; }
-        let mut recv_param = matches!(ce, Expr::Field { base, .. } if self.direct_param(*base))
-            || implicit_receiver;
-        let recv_global = match ce { Expr::Field { base, .. } => self.global_root(*base), _ => 0 };
-        let mut recv_expr = match ce { Expr::Field { base, .. } => Some(*base), _ => None };
+        let mut recv_param = recv_expr.is_some_and(|base| self.direct_param(base)) || implicit_receiver;
+        let recv_global = recv_expr.map_or(0, |base| self.global_root(base));
         let cs = call_summary_in(self.c, self.sum, id.0, Some(self.sig));
         let callee_m = if matches!(self.c.types.get(self.c.ty_of(callee)), Ty::Closure { .. }) { self.expr(callee) } else { EMPTY };
         // An invoked closure parameter contributes writes at its binding site.
@@ -212,8 +214,8 @@ impl Walk<'_> {
         }
         let closing = closes_value(self.c, id.0);
         if closing || cs.close_p & 1 != 0 { recv.8 = false; }
-        if (closing || cs.close_p & 1 != 0) && let Expr::Field { base, .. } = ce
-            && let Expr::Deref(p) = *c.program.arena.get_expr(*base).0 && self.direct_param(p) {
+        if (closing || cs.close_p & 1 != 0) && let Some(base) = recv_expr
+            && let Expr::Deref(p) = *c.program.arena.get_expr(base).0 && self.direct_param(p) {
             recv_param = true;
             recv_expr = Some(p);
         }

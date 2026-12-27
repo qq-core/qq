@@ -27,13 +27,13 @@ _args(w *LowerWalk,eid uint) uint uses alloc mem io:
 
 pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
  ex=w.sm.ctx.exprs[eid];ce_id=call_callee_expr(w.sm,eid);ce=w.sm.ctx.exprs[ce_id]
- recv_p=NO
- if ce.kind==EK_FIELD&&is_recv_expr(w.sm,ce.a): recv_p=receiver_place(w,ce.a)
+ recv_p=NO;plain=fn_field(w.sm,ex.a)
+ if ce.kind==EK_FIELD&&!plain&&is_recv_expr(w.sm,ce.a): recv_p=receiver_place(w,ce.a)
  elif ex.a<w.sm.einfo.len:
   info=&w.sm.einfo[ex.a]
   if (info.rk==RK_METHOD&&info.r2==1)||(info.rk==RK_FN&&info.r1<w.sm.fns.len&&w.sm.fns[info.r1].recv!=NO):
    recv_p=mk_root(w,SC_ROOT_PARAM,0,0)
- cal=scfg_lower.lower_expr(w,ex.a);arg_s=_args(w,eid);dst=mk_temp(w);nm=callee_name(w.sm,ce_id)
+ cal=scfg_lower.lower_expr(w,ex.a);arg_s=_args(w,eid);dst=mk_temp(w);nm=if plain: "" else: callee_name(w.sm,ce_id)
  if ce.kind==EK_FIELD&&cal!=NO:
   is_tmp_r=recv_p!=NO&&w.cfg.places[recv_p].root_kind==SC_ROOT_TEMP
   is_m_call=recv_p==NO&&ex.a<w.sm.einfo.len&&(w.sm.einfo[ex.a].rk in RK_METHOD,RK_IFACE_CALL)

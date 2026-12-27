@@ -138,7 +138,8 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  if !indirect || sm.tys[cei0.ty].kind!=K_CLOSURE || ((invoked.b | invoked.a)==0 && invoked.lambdas.end==0): w.cur.glob_mut|=cs.glob_mut
  efid=resolved_callee_fid(sm, eid)
  recv=SumMask{}; recv_glob=0; recv_base=NO
- if ce.kind==EK_FIELD && ce.a<sm.einfo.len:
+ field=ce.kind==EK_FIELD&&!fn_field(sm,ex.a)
+ if field&&ce.a<sm.einfo.len:
   // A computed receiver can have a type without its own name resolution.
   rk=sm.einfo[ce.a].rk
   projected=(sm.ctx.exprs[ce.a].kind in EK_DEREF,EK_ADDROF,EK_CALL,EK_TRY,EK_CATCH,EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE)&&sm.einfo[ce.a].ty<sm.tys.len
@@ -146,10 +147,10 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
    recv=_expr_masks(w, ce.a); recv_glob=global_root_bit(sm, ce.a); recv_base=ce.a
  impl_recv=ce.kind==EK_IDENT && efid!=NO && efid<sm.fns.len && sm.fns[efid].recv!=NO
  if impl_recv: recv=sum_self()
- recv_param=(ce.kind==EK_FIELD && is_direct_param(w, ce.a)) || impl_recv
+ recv_param=field&&is_direct_param(w,ce.a)||impl_recv
  closing=closes_value(sm,eid)
  // A dereference has no name resolution of its own. Keep the pointer parameter.
- if (closing || (cs.close_p&1)!=0) && ce.kind==EK_FIELD && ce.a<sm.ctx.exprs.len:
+ if (closing||(cs.close_p&1)!=0)&&field&&ce.a<sm.ctx.exprs.len:
   recv.interior=false
   base=sm.ctx.exprs[ce.a]
   if base.kind==EK_DEREF&&is_direct_param(w,base.a) {recv_param=true;recv_base=base.a}

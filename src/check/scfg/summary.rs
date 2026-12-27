@@ -148,6 +148,12 @@ fn constructor_return_mask(c: &Checked, facts: &super::Facts, sig: &crate::check
     }
 }
 
+// A plain function pointer stored in a field has no receiver or hidden environment.
+pub(super) fn fn_field(c: &Checked, callee: crate::ast::ExprId) -> bool {
+    matches!(c.expr_res.get(&callee), Some(ExprRes::FieldAccess(..)))
+        && matches!(c.types.get(c.ty_of(callee)), Ty::FnPtr { .. })
+}
+
 pub(crate) fn resolved_call(c: &Checked, eid: u32) -> Option<&ExprRes> {
     if eid == SC_NO { return None; }
     let Expr::Call { callee, .. } = c.program.arena.get_expr(crate::ast::ExprId(eid)).0 else { return None };
