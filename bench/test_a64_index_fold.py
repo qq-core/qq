@@ -158,6 +158,27 @@ main() uses io alloc:
         "-36\n",
     ),
     (
+        "wrapped_pair_index",
+        r"""pair(p *uint,x,y,z byte,u,v uint) uint uses mem:
+ a=p[(x+y)+(1 as uint)]
+ b=p[(x+y)+(2 as uint)]
+ p[(z<<1)+(1 as uint)]=u
+ p[(z<<1)+(2 as uint)]=v
+ a*1000+b+(x as uint)+(y as uint)
+
+main() uses io mem:
+ values uint[260]
+ for i..260: values[i]=i
+ k=args_len()
+ print_u(pair(values.ptr,255,k as byte,(127+k) as byte,91,92))
+ print_u(values[1])
+ print_u(values[2])
+ print_u(values[257])
+ print_u(values[258])
+""",
+        "1258\n91\n92\n257\n258\n",
+    ),
+    (
         "array_frame_edges",
         r"""import std/io
 
@@ -229,20 +250,23 @@ def main() -> int:
             if expected is not None:
                 assert interp.returncode == 0, (name, interp.stderr)
                 assert interp.stdout == expected, (name, interp.stdout, expected)
-            build = run([qq, "build", "--release", "-g", "-t", TARGET, "--verify-output",
-                         "-o", str(exe), str(src)], env)
-            assert build.returncode == 0, (name, build.stdout, build.stderr)
-            direct = subprocess.run([*runner, str(exe)], cwd=ROOT, env=env,
-                                    capture_output=True, text=True, timeout=10)
-            if expected is None:
-                assert interp.returncode != 0 and "bounds" in interp.stderr.lower(), (
-                    name, interp.returncode, interp.stdout, interp.stderr)
-                assert direct.returncode != 0 and "0x05 (bounds)" in direct.stderr, (
-                    name, direct.returncode, direct.stdout, direct.stderr)
-                assert "index 4065 >= len 4065" in direct.stderr, (name, direct.stderr)
-                continue
-            assert direct.returncode == 0, (name, direct.stdout, direct.stderr)
-            assert direct.stdout == interp.stdout, (name, direct.stdout, interp.stdout)
+            # Debug tracing emits each statement individually and bypasses paired indexing.
+            modes = ((), ("--release",)) if name == "wrapped_pair_index" else (("--release", "-g"),)
+            for flags in modes:
+                build = run([qq, "build", *flags, "-t", TARGET, "--verify-output",
+                             "-o", str(exe), str(src)], env)
+                assert build.returncode == 0, (name, build.stdout, build.stderr)
+                direct = subprocess.run([*runner, str(exe)], cwd=ROOT, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                if expected is None:
+                    assert interp.returncode != 0 and "bounds" in interp.stderr.lower(), (
+                        name, interp.returncode, interp.stdout, interp.stderr)
+                    assert direct.returncode != 0 and "0x05 (bounds)" in direct.stderr, (
+                        name, direct.returncode, direct.stdout, direct.stderr)
+                    assert "index 4065 >= len 4065" in direct.stderr, (name, direct.stderr)
+                    continue
+                assert direct.returncode == 0, (name, direct.stdout, direct.stderr)
+                assert direct.stdout == interp.stdout, (name, flags, direct.stdout, interp.stdout)
             if name == "array_frame_edges":
                 tool = shutil.which("aarch64-linux-gnu-objdump") or _objdump_cmd()
                 option = "--disassemble-symbols" if Path(tool).name.startswith("llvm-objdump") else "--disassemble"

@@ -140,7 +140,7 @@ try_raw_slice(g *AGen, ex Expr, esz, d, dst uint) bool uses alloc mem:
  a64_chk.store_slice(g, d, dst, 14, 15); true
 
 // --- Coalesced 8-byte `LDP` / `STP` & base-shared sequential copy ---
-struct Idx8: ok bool, br, ir, ir2, off, sh uint
+struct Idx8: br,ir,ir2,off,sh uint
 
 _parse_idx8(g *AGen, eid uint) Idx8:
  sm = g.sm; ex = sm.ctx.exprs[eid]
@@ -150,121 +150,86 @@ _parse_idx8(g *AGen, eid uint) Idx8:
  if sm.tys[bt].kind != tys.K_PTR || sm.vec_buf_elem(bt) != NO: return Idx8{}
  br = pinned_read(g, ex.a)
  if br == 0: return Idx8{}
- eb = ex.b
- ir = pinned_read(g, eb)
- if ir != 0: return Idx8{ok=true br=br ir=ir ir2=0 off=0 sh=0}
- ee = sm.ctx.exprs[eb]; et = sm.tys[sm.einfo[eb].ty]
- if ee.kind == EK_BINARY && ee.a == BO_SHL && et.kind == tys.K_INT && et.a == 64:
-  r1 = pinned_read(g, ee.b); s = small_imm(sm, ee.c)
-  if r1 != 0 && s >= 1 && s <= 3: return Idx8{ok=true br=br ir=r1 ir2=0 off=0 sh=s}
- if ee.kind == EK_BINARY && ee.a == BO_ADD && et.kind == tys.K_INT && et.a == 64:
-  r1 = pinned_read(g, ee.b); r2 = pinned_read(g, ee.c)
-  if r1 != 0 && r2 != 0: return Idx8{ok=true br=br ir=r1 ir2=r2 off=0 sh=0}
-  if r1 != 0 { k = small_imm(sm, ee.c); if k <= 63: return Idx8{ok=true br=br ir=r1 ir2=0 off=k sh=0} }
-  if r2 != 0 { k = small_imm(sm, ee.b); if k <= 63: return Idx8{ok=true br=br ir=r2 ir2=0 off=k sh=0} }
-  // Match `(s + i) + k` or `(r << s) + k`
-  e1 = sm.ctx.exprs[ee.b]; k = small_imm(sm, ee.c)
-  if k <= 63 && e1.kind == EK_BINARY:
-   if e1.a == BO_ADD { ra = pinned_read(g, e1.b); rb = pinned_read(g, e1.c); if ra != 0 && rb != 0: return Idx8{ok=true br=br ir=ra ir2=rb off=k sh=0} }
-   elif e1.a == BO_SHL { ra = pinned_read(g, e1.b); s = small_imm(sm, e1.c); if ra != 0 && s >= 1 && s <= 3: return Idx8{ok=true br=br ir=ra ir2=0 off=k sh=s} }
+ // A narrow add or shift wraps before a wider offset is added.
+ term=ex.b;off=0
+ for depth..2:
+  r=pinned_read(g,term)
+  if r!=0: return Idx8{br=br ir=r off=off}
+  e=sm.ctx.exprs[term]
+  if e.kind!=EK_BINARY||!(sm.einfo[term].ty in tys.T_U64,tys.T_I64): break
+  left=pinned_read(g,e.b)
+  if e.a==BO_SHL:
+   sh=small_imm(sm,e.c)
+   if left!=0&&sh>=1&&sh<=3: return Idx8{br=br ir=left off=off sh=sh}
+   break
+  if e.a!=BO_ADD: break
+  right=pinned_read(g,e.c)
+  if left!=0&&right!=0: return Idx8{br=br ir=left ir2=right off=off}
+  if depth!=0: break
+  if right!=0 {term=e.c;off=small_imm(sm,e.b)}
+  else {term=e.b;off=small_imm(sm,e.c)}
+  if off>63: break
  Idx8{}
 
-_emit_base8(g *AGen, dst uint, r Idx8, min_off uint) uses alloc:
- if r.sh > 0:
-  if min_off == 0: g.a.add_lsl(dst, r.br, r.ir, 3 + r.sh)
-  else { g.a.lsl_imm(15, r.ir, r.sh); g.a.add_imm(15, 15, min_off); g.a.add_lsl(dst, r.br, 15, 3) }
-  return
- if r.ir2 != 0:
-  g.a.add(15, r.ir, r.ir2)
-  if min_off > 0: g.a.add_imm(15, 15, min_off)
-  g.a.add_lsl(dst, r.br, 15, 3)
- elif min_off > 0:
-  g.a.add_imm(15, r.ir, min_off)
-  g.a.add_lsl(dst, r.br, 15, 3)
+// Each offset is in 0..63, within the signed scaled range of a pair.
+_emit_base8(g *AGen,dst uint,r Idx8) uses alloc:
+ ir=r.ir
+ if r.ir2!=0 {g.a.add(dst,ir,r.ir2);ir=dst}
+ g.a.add_lsl(dst,r.br,ir,3+r.sh)
+
+_same_idx8(a,b Idx8) bool: a.br==b.br&&a.ir==b.ir&&a.ir2==b.ir2&&a.sh==b.sh
+
+_emit_pair_ops(g *AGen,regs,offs *uint[8],cnt uint,store bool) uses alloc:
+ j=0
+ while j<cnt:
+  off=(*offs)[j];r=(*regs)[j]
+  if j+1<cnt:
+   next=(*offs)[j+1];v=(*regs)[j+1]
+   if next==off+1||off==next+1:
+    if off>next {off=next;t=r;r=v;v=t}
+    if store: g.a.stp_off(r,v,14,(off*8) as int) else: g.a.ldp_off(r,v,14,(off*8) as int)
+    j+=2;continue
+  if store: g.a.str_uoff(r,14,8,off*8) else: g.a.ldr_uoff(r,14,8,off*8)
+  j++
+
+/// Share one address calculation across adjacent indexed assignments.
+try_emit_pair_mem(g *AGen,s,i,n uint) uint uses alloc mem:
+ sm=g.sm;addr=Idx8{};src=Idx8{};store=false;used=0;cnt=0
+ regs uint[8];offs uint[8]
+ while cnt<8&&i+cnt<n:
+  id=sm.ctx.ids[s+i+cnt];st=sm.ctx.stmts[id];si=sm.sinfo[id]
+  if st.kind!=SK_ASSIGN||(!si.is_new&&st.b!=AO_SET): break
+  write=!si.is_new&&sm.ctx.exprs[st.a].kind==EK_INDEX
+  if cnt==0: store=write elif write!=store: break
+  ty=if si.is_new: si.var_ty else: sm.einfo[st.a].ty
+  if sm.einfo[st.c].ty!=ty: break
+  r=if store: pinned_of(g,st.c) elif si.is_new: g.loc_reg[si.var_id] else: pinned_of(g,st.a)
+  if !store&&(r==0||(used&(1<<r))!=0): break
+  x=_parse_idx8(g,if store: st.a else: st.c)
+  if x.br==0||(cnt!=0&&!_same_idx8(addr,x)): break
+  if cnt==0: addr=x
+  if !store:
+   if r==x.br||r==x.ir||r==x.ir2: break
+   used|=1<<r
+  elif r==0:
+   if cnt!=0&&src.br==0: break
+   y=_parse_idx8(g,st.c)
+   if y.br==0||(cnt!=0&&!_same_idx8(src,y)): break
+   if cnt==0: src=y
+   r=y.off
+  elif src.br!=0: break
+  regs[cnt]=r;offs[cnt]=x.off;cnt++
+ if cnt<2: return 0
+ if src.br!=0:
+  // For copies, regs holds source offsets. Preserve the order when ranges overlap.
+  _emit_base8(g,14,src);_emit_base8(g,16,addr)
+  for j..cnt:
+   g.a.ldr_uoff(0,14,8,regs[j]*8)
+   g.a.str_uoff(0,16,8,offs[j]*8)
  else:
-  g.a.add_lsl(dst, r.br, r.ir, 3)
-
-_emit_pair_ops(g *AGen, regs, offs *uint[8], cnt, mn uint, is_st bool) uses alloc:
- j = 0
- while j < cnt:
-  o0 = (*offs)[j]; r0 = (*regs)[j]
-  if j + 1 < cnt && (*offs)[j + 1] == o0 + 1:
-   if is_st: g.a.stp_off(r0, (*regs)[j + 1], 14, ((o0 - mn) * 8) as int) else: g.a.ldp_off(r0, (*regs)[j + 1], 14, ((o0 - mn) * 8) as int)
-   j += 2
-  elif j + 1 < cnt && o0 == (*offs)[j + 1] + 1:
-   o1 = (*offs)[j + 1]
-   if is_st: g.a.stp_off((*regs)[j + 1], r0, 14, ((o1 - mn) * 8) as int) else: g.a.ldp_off((*regs)[j + 1], r0, 14, ((o1 - mn) * 8) as int)
-   j += 2
-  else:
-   if is_st: g.a.str_uoff(r0, 14, 8, (o0 - mn) * 8) else: g.a.ldr_uoff(r0, 14, 8, (o0 - mn) * 8)
-   j++
-
-/// Coalesces consecutive 8-byte loads (`LDP`), stores (`STP`), or sequential copies (`LDR/STR` sharing base).
-try_emit_pair_mem(g *AGen, s, i, n uint) uint uses alloc mem:
- if i + 1 >= n: return 0
- sm = g.sm
- id0 = sm.ctx.ids[s + i]; st0 = sm.ctx.stmts[id0]; si0 = sm.sinfo[id0]
- if st0.kind != SK_ASSIGN || (!si0.is_new && st0.b != AO_SET): return 0
- // Pattern 1: consecutive loads `v0 = a[k+c0]; v1 = a[k+c1]; ...` into distinct pinned regs (`LDP`).
- r0_dst = if si0.is_new: g.loc_reg[si0.var_id] else: pinned_of(g, st0.a)
- dt0 = if si0.is_new: si0.var_ty else: sm.einfo[st0.a].ty
- if r0_dst != 0 && sm.ty_size(dt0) == 8 && sm.einfo[st0.c].ty == dt0:
-  x0 = _parse_idx8(g, st0.c)
-  if x0.ok && r0_dst != x0.br && r0_dst != x0.ir && r0_dst != x0.ir2:
-   regs uint[8]; offs uint[8]; regs[0] = r0_dst; offs[0] = x0.off; cnt = 1
-   while i + cnt < n && cnt < 8:
-    idk = sm.ctx.ids[s + i + cnt]; stk = sm.ctx.stmts[idk]; sik = sm.sinfo[idk]
-    if stk.kind != SK_ASSIGN || (!sik.is_new && stk.b != AO_SET): break
-    rk = if sik.is_new: g.loc_reg[sik.var_id] else: pinned_of(g, stk.a)
-    dtk = if sik.is_new: sik.var_ty else: sm.einfo[stk.a].ty
-    if rk == 0 || rk == x0.br || rk == x0.ir || rk == x0.ir2 || sm.ty_size(dtk) != 8 || sm.einfo[stk.c].ty != dtk: break
-    xk = _parse_idx8(g, stk.c)
-    if !xk.ok || xk.br != x0.br || xk.ir != x0.ir || xk.ir2 != x0.ir2 || xk.sh != x0.sh: break
-    dup = false
-    for j..cnt { if regs[j] == rk { dup = true; break } }
-    if dup: break
-    regs[cnt] = rk; offs[cnt] = xk.off; cnt++
-   if cnt >= 2:
-    mn = offs[0]; mx = offs[0]
-    for j in 1..cnt { if offs[j] < mn: mn = offs[j]; if offs[j] > mx: mx = offs[j] }
-    if mx - mn <= 60 { _emit_base8(g, 14, x0, mn); _emit_pair_ops(g, &regs, &offs, cnt, mn, false); return cnt }
- // Pattern 2: consecutive stores `a[k+c0] = v0; a[k+c1] = v1; ...` from pinned regs (`STP`).
- if !si0.is_new && st0.b == AO_SET:
-  d0 = _parse_idx8(g, st0.a)
-  if d0.ok:
-   v0 = pinned_of(g, st0.c)
-   if v0 != 0 && sm.einfo[st0.c].ty == sm.einfo[st0.a].ty:
-    regs uint[8]; offs uint[8]; regs[0] = v0; offs[0] = d0.off; cnt = 1
-    while i + cnt < n && cnt < 8:
-     idk = sm.ctx.ids[s + i + cnt]; stk = sm.ctx.stmts[idk]; sik = sm.sinfo[idk]
-     if stk.kind != SK_ASSIGN || sik.is_new || stk.b != AO_SET: break
-     dk = _parse_idx8(g, stk.a); vk = pinned_of(g, stk.c)
-     if !dk.ok || vk == 0 || sm.einfo[stk.c].ty != sm.einfo[stk.a].ty || dk.br != d0.br || dk.ir != d0.ir || dk.ir2 != d0.ir2 || dk.sh != d0.sh: break
-     regs[cnt] = vk; offs[cnt] = dk.off; cnt++
-    if cnt >= 2:
-     mn = offs[0]; mx = offs[0]
-     for j in 1..cnt { if offs[j] < mn: mn = offs[j]; if offs[j] > mx: mx = offs[j] }
-     if mx - mn <= 60 { _emit_base8(g, 14, d0, mn); _emit_pair_ops(g, &regs, &offs, cnt, mn, true); return cnt }
-   // Pattern 3: alias-safe base-shared sequential copy `dst[d+c] = src[s+c]`.
-   s0 = _parse_idx8(g, st0.c)
-   if s0.ok && sm.einfo[st0.c].ty == sm.einfo[st0.a].ty:
-    doffs uint[8]; soffs uint[8]; doffs[0] = d0.off; soffs[0] = s0.off; cnt = 1
-    while i + cnt < n && cnt < 8:
-     idk = sm.ctx.ids[s + i + cnt]; stk = sm.ctx.stmts[idk]; sik = sm.sinfo[idk]
-     if stk.kind != SK_ASSIGN || sik.is_new || stk.b != AO_SET: break
-     dk = _parse_idx8(g, stk.a); sk = _parse_idx8(g, stk.c)
-     if !dk.ok || !sk.ok || sm.einfo[stk.c].ty != sm.einfo[stk.a].ty || dk.br != d0.br || dk.ir != d0.ir || dk.ir2 != d0.ir2 || dk.sh != d0.sh || sk.br != s0.br || sk.ir != s0.ir || sk.ir2 != s0.ir2 || sk.sh != s0.sh: break
-     doffs[cnt] = dk.off; soffs[cnt] = sk.off; cnt++
-    if cnt >= 2:
-     dmn = doffs[0]; smn = soffs[0]
-     for j in 1..cnt { if doffs[j] < dmn: dmn = doffs[j]; if soffs[j] < smn: smn = soffs[j] }
-     _emit_base8(g, 14, s0, smn)
-     _emit_base8(g, 16, d0, dmn)
-     for j..cnt:
-      g.a.ldr_uoff(0, 14, 8, (soffs[j] - smn) * 8)
-      g.a.str_uoff(0, 16, 8, (doffs[j] - dmn) * 8)
-     return cnt
- 0
+  _emit_base8(g,14,addr)
+  _emit_pair_ops(g,&regs,&offs,cnt,store)
+ cnt
 
 // X9 points to the first unread byte. X10 holds at least 64 bytes on entry and 0..63 on exit.
 // Only X14..X16 are scratch. X11..X13 may contain live locals in leaf functions.
