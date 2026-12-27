@@ -1,52 +1,176 @@
 #!/usr/bin/env python3
 """Verify direct release artifacts for whole programs and standard library workloads."""
 import argparse
+from contextlib import closing
+import gzip
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import struct
 import subprocess
 import tempfile
+from typing import NamedTuple
 
+from apps.data import fixtures as data_cases
+from apps.hash.fixtures import reference as hash_manifest
+from apps.http.check import connection, send, totals, usage
+from apps.http.load import port_line
+from direct_host import direct_runner
+from direct_linux import TARGETS
 from stdlib_cases.core_data_gfx_ui import cases_core_data_gfx_ui
+from stdlib_cases.parsers import cases_parsers
+from stdlib_cases.png_gzip_tar import cases_png_gzip_tar
 from stdlib_cases.serde_containers import cases_serde_containers
+from stdlib_cases.text_formats_w2 import cases_text_formats_w2
+from stdlib_cases.wave3 import cases_wave3
 from verify_output import check_receipt_schema
 
 ROOT = Path(__file__).resolve().parents[1]
-PORTABLE = ("x86_64-linux", "aarch64-linux", "riscv64-linux", "wasm32")
-HOSTED = (*PORTABLE, "x86_64-windows", "aarch64", "wasm32-wasi")
+PORTABLE = (*TARGETS, "wasm32")
+WASI = "wasm32-wasi"
+# These cases use mutexes or directory operations missing from the WASI runtime.
+NO_WASI = {"context_chain_w3", "bufio_adversarial_w3", "glob_adversarial_w3"}
+HOSTED = (*PORTABLE, "x86_64-windows", "aarch64", WASI)
 SOURCE_FACTS = ("source_sha256", "bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count")
 
-# Exercise every app on x86-64 Linux and spread the remaining builds over formats supporting the required operations.
+# All apps run on each Linux target. File readers that need no threads or file removal also run on WASI.
 APPS = (
     ("bench/apps/reports/reports.qq", HOSTED),
     ("examples/kernel_rv32.qq", ("riscv32-raw",)),
     ("examples/web_ui.qq", ("web",)),
-    ("bench/apps/data/data.qq", ("wasm32-wasi",)),
-    ("bench/apps/gzip/main.qq", ("x86_64-windows",)),
-    ("bench/apps/hash/hash.qq", ("aarch64-linux",)),
-    ("bench/apps/http/http.qq", ("riscv64-linux",)),
-    ("bench/apps/rg/search.qq", ("x86_64-linux",)),
-    ("bench/apps/stacks/stacks.qq", ("aarch64",)),
-    ("bench/apps/terrain/terrain.qq", ("wasm32",)),
-    ("bench/links/links.qq", ("x86_64-linux",)),
+    ("bench/apps/data/data.qq", (*TARGETS, WASI)),
+    ("bench/apps/gzip/main.qq", (*TARGETS, "x86_64-windows")),
+    ("bench/apps/hash/hash.qq", TARGETS),
+    ("bench/apps/http/http.qq", TARGETS),
+    ("bench/apps/rg/search.qq", TARGETS),
+    ("bench/apps/stacks/stacks.qq", (*TARGETS, "aarch64", WASI)),
+    ("bench/apps/terrain/terrain.qq", (*PORTABLE, WASI)),
+    ("bench/links/links.qq", TARGETS),
 )
+
+
+class Sample(NamedTuple):
+    args: tuple
+    stdout: bytes = b""
+    stderr: bytes = b""
+    status: int = 0
+    cwd: Path | None = None
+    manifest: bytes | None = None
+    server: bool = False
+
+
+def app_samples(tmp, source):
+    # Keep the file inputs independent of the implementation under test.
+    path = tmp / "input"
+    if source == "bench/apps/data/data.qq":
+        event = '{"service":1,"region":"eu","status":200,"latency_ms":750,"bytes":6,"note":"z"}'
+        data_cases.small(tmp, data_cases.POLICY, ["1,eu,500,3,4,a&b", "bad"], [event])
+        return (Sample(("keyed", *data_cases.INPUTS), data_cases.reference(tmp), cwd=tmp),)
+    if source == "bench/apps/hash/hash.qq":
+        tree = tmp / "tree"
+        tree.mkdir()
+        (tree / "z").write_bytes(b"a\0b")
+        (tree / "a").write_bytes(b"")
+        return (Sample(("tree", "output", "1", "--no-fsync"), cwd=tmp, manifest=hash_manifest(tree)[0]),)
+    if source == "bench/apps/rg/search.qq":
+        (tmp / "f").write_bytes(b"hit hit\nskip\nhit")
+        (tmp / "bin").write_bytes(b"hit\0\n")
+        return (Sample(("1", "fixed", "hit"), b"./f\x002\n", cwd=tmp),
+                Sample(("1", "regex", "^hit$"), b"./f\x001\n", cwd=tmp))
+    if source == "bench/apps/http/http.qq":
+        return (Sample(("1",), cwd=tmp, server=True),)
+    if source == "bench/apps/reports/reports.qq":
+        data = b"z\t500\t9\t30\na\t200\t4\t10\nz\t200\t2\t20\n"
+        expected = b"a\t1\t0\t4\t10\t10\t10\nz\t2\t1\t11\t20\t30\t30\n"
+    elif source == "bench/apps/stacks/stacks.qq":
+        data = b"b;x 2\nb 3\na 1\nb;x 4\n"
+        expected = b"a\t1\t1\nb\t9\t3\nb;x\t6\t6\n"
+    elif source == "bench/apps/terrain/terrain.qq":
+        # The path to the top right goes around the expensive middle cell.
+        data = struct.pack("<II6B", 3, 2, 1, 9, 1, 1, 1, 1)
+        expected = struct.pack("<6I", 0, 9, 4, 1, 2, 3)
+    elif source == "bench/apps/gzip/main.qq":
+        # The byte limit spans members. Test the exact limit and one byte less.
+        path.write_bytes(gzip.compress(b"ab", mtime=0) + gzip.compress(b"cde", mtime=0))
+        return (Sample(("-t", path.name, "5"), cwd=tmp),
+                Sample(("-t", path.name, "4"), cwd=tmp, stderr=b"qq-gzip: decoded byte limit exceeded\n", status=1))
+    elif source == "bench/links/links.qq":
+        data = b"<a href='/a&amp;b'>x<b>y</b></a>"
+        expected = b'{"links":[{"href":"/a&b","attrs":{},"text":"xy"}],"fields":[]}\n'
+    else:
+        raise ValueError(f"no runtime sample for {source}")
+    path.write_bytes(data)
+    return (Sample((path.name,), expected, cwd=tmp),)
 
 
 def programs(tmp):
     for source, targets in APPS:
         kind = "app" if source.startswith("bench/") else "example"
-        if kind == "app" and "x86_64-linux" not in targets:
-            targets = (*targets, "x86_64-linux")
-        yield kind, source, targets
-    for suite in (cases_serde_containers, cases_core_data_gfx_ui):
+        folder = tmp / Path(source).parent.name
+        if kind == "app":
+            folder.mkdir()
+        yield kind, source, targets, app_samples(folder, source) if kind == "app" else ()
+    for suite in (cases_serde_containers, cases_core_data_gfx_ui, cases_parsers,
+                  cases_png_gzip_tar, cases_text_formats_w2, cases_wave3):
         cases = suite()
         if not cases:
             raise ValueError(f"empty standard library suite {suite.__name__}")
         for case in cases:
             source = tmp / f"{case.name}.qq"
-            source.write_text(case.source(tmp), encoding="utf-8")
-            yield "std", source, PORTABLE
+            # Filesystem samples remove their own root on success.
+            source.write_text(case.source(tmp / case.name), encoding="utf-8")
+            targets = PORTABLE if case.name in NO_WASI else (*PORTABLE, WASI)
+            yield "std", source, targets, (Sample(case.args, b"OK\n"),)
+
+
+def check_server(command, cwd):
+    # Use a fresh server and one connection to check independent account and region totals.
+    requests = (
+        (2, 3, 5, 200, totals(2, 3, 5, 5)),
+        (2, 3, 1_000_001, 400, b"{}"),
+        (2, 4, 17, 200, totals(2, 4, 22, 17)),
+        (1, 3, 1, 200, totals(1, 3, 1, 6)),
+    )
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            with closing(connection(port_line(proc.stdout))) as conn:
+                for account, region, units, code, expected in requests:
+                    body = send(conn, usage(account, region, units), code)
+                    if body != expected:
+                        raise ValueError(f"HTTP expected {expected!r}, got {body!r}")
+            if proc.poll() is not None:
+                raise ValueError("HTTP server exited before shutdown")
+        finally:
+            proc.kill()
+            out, err = proc.communicate(timeout=5)
+            if out or err:
+                raise ValueError(f"unexpected HTTP output {out!r} {err!r}")
+
+
+def execute(binary, target, sample, wasmtime=None):
+    cwd = sample.cwd or binary.parent
+    if target == WASI:
+        runner = (wasmtime, "run", "--dir=.") if sample.cwd else (wasmtime, "run")
+    else:
+        runner = direct_runner(target, ROOT)
+    if runner is None:
+        raise RuntimeError(f"no runner for {target}")
+    command = [*runner, binary, *sample.args]
+    if sample.server:
+        return check_server(command, cwd)
+    output = cwd / "output"
+    if sample.manifest is not None:
+        output.unlink(missing_ok=True)
+    result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    actual = result.returncode, result.stdout, result.stderr
+    expected = sample.status, sample.stdout, sample.stderr
+    if actual != expected:
+        raise ValueError(f"{sample.args} expected {expected!r}, got {actual!r}")
+    if sample.manifest is not None and output.read_bytes() != sample.manifest:
+        raise ValueError("incorrect file manifest")
 
 
 def selection(stderr):
@@ -56,7 +180,7 @@ def selection(stderr):
     return int(match[1])
 
 
-def verify(qq, source, target, mir=False, *, output=None):
+def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=None):
     with tempfile.TemporaryDirectory() as td:
         checked = output if output is not None else Path(td) / "checked"
         plain = Path(td) / "plain"
@@ -79,17 +203,26 @@ def verify(qq, source, target, mir=False, *, output=None):
             if key.startswith(("verified_", "bounds_", "reachable_")) and (type(value) is not int or value < 0):
                 raise ValueError(f"invalid {key} count {value!r}")
         # Wasm verification is structural and reports body bytes.
-        if target not in ("wasm32", "wasm32-wasi", "web") and not proof["verified_branches"]:
+        if target not in ("wasm32", WASI, "web") and not proof["verified_branches"]:
             raise ValueError("native verifier reported no branches")
         # Exercise the normal command without timings, receipt or verification flags.
         subprocess.run([*cmd, "-o", plain], cwd=ROOT, timeout=30, check=True)
         if (checked / member).read_bytes() != (plain / member).read_bytes():
             raise ValueError("--verify-output changed the release artifact")
+        for sample in samples:
+            execute(checked, target, sample, wasmtime)
         return proof, selection(result.stderr) if mir else 0
 
 
-def check_mir(qq, source, target, direct, *, output=None):
-    proof, selected = verify(qq, source, target, mir=True, output=output)
+def source_facts(proof, reference, source, target):
+    facts = {key: proof[key] for key in SOURCE_FACTS}
+    if reference is not None and facts != reference:
+        raise ValueError(f"{source} {target} source facts differ: {facts} vs {reference}")
+    return facts
+
+
+def check_mir(qq, source, target, direct, *, output=None, samples=()):
+    proof, selected = verify(qq, source, target, mir=True, output=output, samples=samples)
     if not selected and proof != direct:
         raise ValueError("MIR fallback changed the release artifact or its verification receipt")
     if any(proof[key] != direct[key] for key in SOURCE_FACTS):
@@ -101,37 +234,64 @@ def check_mir(qq, source, target, direct, *, output=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    run = parser.add_mutually_exclusive_group()
+    run.add_argument("--run-linux", action="store_true", help="execute verified Linux samples, including x64 MIR")
+    run.add_argument("--run-wasi", metavar="WASMTIME", help="only verify and run the WASI samples")
     args = parser.parse_args()
     if not __debug__:
         parser.error("receipt checks require Python assertions")
     os.environ["QQ_STD"] = str(ROOT / "std")
     qq = args.qq.resolve()
-    count = fallback = 0
+    wasmtime = None
+    if args.run_wasi is not None:
+        if not (exe := shutil.which(args.run_wasi)):
+            parser.error(f"missing Wasmtime executable {args.run_wasi!r}")
+        wasmtime = Path(exe).resolve()
+    live = (WASI,) if wasmtime else TARGETS if args.run_linux else ()
+    count = fallback = executed = runs = 0
     changed = set()
+    exercised = set()
     with tempfile.TemporaryDirectory() as td:
-        for kind, source, targets in programs(Path(td)):
+        for kind, source, targets, fixture in programs(Path(td)):
+            if wasmtime:
+                if WASI not in targets:
+                    continue
+                targets = live
+            elif kind == "std":
+                # The separate WASI job executes these modules with the pinned runtime.
+                targets = tuple(target for target in targets if target != WASI)
+            if live and kind != "example" and (not fixture or not set(live).issubset(targets)):
+                raise ValueError(f"incomplete runtime coverage for {source}")
             reference = None
             for target in targets:
+                samples = fixture if target in live else ()
                 try:
-                    proof, _ = verify(qq, source, target)
-                    facts = {key: proof[key] for key in SOURCE_FACTS}
+                    proof, _ = verify(qq, source, target, samples=samples, wasmtime=wasmtime)
+                    reference = source_facts(proof, reference, source, target)
                     if target == "x86_64-linux":
-                        selected, different = check_mir(qq, source, target, proof)
+                        selected, different = check_mir(qq, source, target, proof, samples=samples)
                         count += 1
                         if different:
                             changed.add(kind)
                         elif not selected:
                             fallback += 1
+                    if samples:
+                        exercised.add((kind, target))
+                        binaries = 2 if target == "x86_64-linux" else 1
+                        executed += binaries
+                        runs += binaries * len(samples)
                 except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as exc:
                     raise RuntimeError(f"{source} {target} verification failed") from exc
-                if reference is None:
-                    reference = facts
-                elif facts != reference:
-                    raise ValueError(f"{source} {target} receipt differs from {targets[0]}: {facts} vs {reference}")
                 count += 1
-    if changed != {"app", "std"}:
+    if not wasmtime and changed != {"app", "std"}:
         raise ValueError(f"incomplete MIR coverage: changed {sorted(changed)}, fallback {fallback}")
-    print(f"PASS {count} verified release artifacts match ordinary builds including {fallback} MIR fallbacks")
+    if live:
+        missing = {(kind, target) for kind in ("app", "std") for target in live} - exercised
+        if missing:
+            raise ValueError(f"missing executions: {sorted(missing)}")
+        print(f"PASS {runs} executions of {executed} verified binaries produced the expected output")
+    detail = "" if wasmtime else f" including {fallback} MIR fallbacks"
+    print(f"PASS {count} verified release artifacts match ordinary builds{detail}")
 
 
 if __name__ == "__main__":

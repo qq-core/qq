@@ -43,8 +43,19 @@ sum(xs const []uint,f Fn(uint) uint) uint:
  for x in xs: total+=f(x)
  total
 
+walk(xs const []uint,f Fn(uint) ?uint) ?uint:
+ total=0
+ for x in xs: total+=f(x)?
+ total
+
 // A bad index precedes a zero divisor when both fail.
 mix(s str,k,d,x uint) uint: ((x^(s[k] as uint))<<k)/d
+
+// The same trap code has two source locations. Both indices fail at k=3, only the second at k=4.
+pair(s const []uint,k,d uint) uint:
+ first=s[k&3]
+ second=s[k]
+ (first+second)/d
 
 numbers(n uint) uses io:
  min int=-9223372036854775807-1
@@ -58,9 +69,13 @@ numbers(n uint) uses io:
  print_u(math.f64_bits(-zero))
  print_u((1.0/zero) as uint)
  print_i(nan as int)
+ // Adjacent half-way cases round in opposite directions.
+ print_u(((16777215+2*n) as f32) as uint)
+ // One unit either side of the f32 midpoint above 2^63. An intermediate f64 loses that unit.
+ print_u(((0x8000_007f_ffff_fffd+2*n) as f32) as uint)
  assert(nan!=nan&&!(nan<zero)&&!(nan>=zero))
 
-main() int uses io state panic:
+main() int!missing uses io state panic:
  n=args_len()
  apply fn(str,uint,uint,uint) uint=mix
  xs=[2,3,5,7]
@@ -70,6 +85,10 @@ main() int uses io state panic:
  if n==6: return xs[n-3..n-4].len as int
  if n==7: return (100%(n-7)) as int
  if n==8: trap()
+ if n==11:
+  defer: print_u(trace)
+  return (project(n-9)?) as int
+ if n>=12: return pair(xs[..3],n-9,n>>4) as int
  if n>=9: return apply("abc",n-7,n>>4,n) as int
  v=recover(n)
  print_u(v)
@@ -78,4 +97,12 @@ main() int uses io state panic:
  print_u(sum(xs[n..],|x|x*v+offset))
  print_u(apply("abc",n,n+1,v))
  numbers(n)
+ trace=0
+ item=make(3).arr?[(record(n)-1)<<32] ??record(8)
+ print_u(item)
+ print_u(trace)
+ seen=0
+ result=walk(xs[n..],|x| {seen=seen*10+x;if x==n+4: none else: x}) ??99
+ print_u(result)
+ print_u(seen)
  47

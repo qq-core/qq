@@ -1,2 +1,2 @@
 def suites(c):
-    return [("test_verify_programs", c.sh)]
+    return [("test_verify_programs", (*c.sh, "--run-linux"))]

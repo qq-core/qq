@@ -10,7 +10,10 @@ import selectors
 import subprocess
 import time
 
-from check import contract, probe, require, response_bytes, usage
+if __package__:
+    from .check import contract, probe, require, response_bytes, usage
+else:
+    from check import contract, probe, require, response_bytes, usage
 
 RSS = {"vmhwm_kib": "VmHWM", "peak_kib": "wait4 peak", "end_kib": "End RSS"}
 PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
