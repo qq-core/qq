@@ -473,7 +473,7 @@ lines_each(s str,f Fn(str) void):
  i=0
  while index_of_byte(s[i..],'\n') as off {end=i+off;f(if off>0&&s[end-1]=='\r': s[i..end-1] else: s[i..end]);i=end+1}
  if i<s.len: f(s[i..])
-/// Copies `parts` into a new buffer with `sep` between adjacent parts.
+/// Joins strings with `sep` in a new buffer. Use `str.join([a,b],"")` to concatenate two strings.
 join(parts const []str,sep str) Buf uses alloc:
  if parts.len==0: return buf_new()
  gaps=parts.len-1
