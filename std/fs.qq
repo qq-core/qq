@@ -467,7 +467,7 @@ temp_file_path(prefix str) str.Buf!io uses io alloc: fs_ops.temp_file_path_impl(
 temp_file_new(prefix str) (File,str.Buf)!io uses io alloc: fs_ops.temp_file_new_impl(prefix)?
 /// Creates and returns a fresh directory under `os.temp_dir()` (`<prefix><16hex>`).
 temp_dir_new(prefix str) str.Buf!io uses io alloc: fs_ops.temp_dir_new_impl(prefix)?
-/// Recursively copies a directory tree (depth capped at 128), refusing symlinks and self-containment.
+/// Recursively copies a directory tree (depth capped at 128), refusing symlinks and self-containment. On Linux and macOS, a `..` component in the destination returns `io`.
 copy_dir(src,dst str)!io uses io alloc: fs_ops.copy_dir_impl(src,dst)?
 /// Owns one path from `walk_each`. The kind is a `PK_*` entry type.
 struct WalkEntry: _path str.Buf, _base uint, kind int
