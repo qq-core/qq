@@ -1,6 +1,7 @@
 /// Hash chains and match search for the dynamic DEFLATE encoder.
 
 import std/bytes
+import std/vec
 
 pkg const WINDOW_SIZE=32768
 pkg const FAST_CHAIN=4
@@ -104,7 +105,8 @@ pkg prescan<H,R>(s str,first,stop,base uint,table []u32):
   key=(key>>8)|((s[p+2] as uint)<<16)
 
 _test_prescan(s str,first,stop,base uint):
- want u32[24];got u32[24]
+ use want=vec.zeros<u32>(24)
+ use got=vec.zeros<u32>(24)
  for i..24:
   want[i]=(i+117) as u32;got[i]=want[i]
  for p in first..stop:
