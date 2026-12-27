@@ -160,6 +160,7 @@ def cache_toggle(qq, qqc, p):
     def checked_records(checks):
         return {path: path.stat().st_mtime_ns for ext in ("graph", "qmi") for path in checks.rglob(f"*.{ext}")}
 
+    on_linux = sys.platform.startswith("linux")
     for stage, compiler in (("selfhost", qq), ("stage0", qqc)):
         checks = p.checks / stage
         p.config["QQ_CACHE_DIR"] = str(checks)
@@ -168,7 +169,7 @@ def cache_toggle(qq, qqc, p):
         p.manifest.write_text(LEFT)
         warm = check(compiler, "visible alias before cache toggle")
         markers = list(checks.rglob("*.ok"))
-        if warm is not None and sys.platform.startswith("linux"):
+        if warm is not None and on_linux:
             assert len(markers) == 1, (compiler, markers)
         if markers:
             marker, = markers
@@ -176,7 +177,9 @@ def cache_toggle(qq, qqc, p):
             assert check(compiler, "warm visible alias") == warm
             assert marker.stat().st_mtime_ns == 0
 
-        if stage == "selfhost" and warm is not None:
+        # Selfhost requires /proc/self/exe to enable these caches.
+        has_checked_cache = stage == "selfhost" and on_linux and warm is not None
+        if has_checked_cache:
             records = checked_records(checks)
             assert {path.suffix for path in records} == {".graph", ".qmi"}, records
             stamp = p.main.stat()
@@ -190,7 +193,7 @@ def cache_toggle(qq, qqc, p):
         fresh = check(compiler, "dev-only alias with cache disabled", "--no-cache", hidden=True)
         replay = check(compiler, "dev-only alias with cache enabled", hidden=True)
         assert fresh is None or replay is None or fresh == replay, (compiler, fresh, replay)
-        if stage == "selfhost" and warm is not None:
+        if has_checked_cache:
             # Bypass the whole-check marker and try the previously checked graph.
             for marker in checks.rglob("*.ok"):
                 marker.unlink()
