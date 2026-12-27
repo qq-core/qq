@@ -3,6 +3,8 @@ import pool
 import std/json
 import std/map
 
+pkg const LINUX_RSS="Linux peak RSS is approximate. Small runs can report zero or include memory from the launcher."
+
 pkg struct Frame:
  id,file,name,image,symbol,label,raw str
  line,column,own,inclusive,start,end,alias_count uint

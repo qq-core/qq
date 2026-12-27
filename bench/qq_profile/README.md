@@ -33,7 +33,7 @@ Replay reads only the named capture. It works without the program or its sources
 - **Self** counts samples that end in the function. **Inclusive** counts each stack containing it once, even for a recursive call.
 - `--focus TEXT` matches a function, symbol or source path. Percentages still use all samples. Descendants show where work ends inside the selection.
 - `sites` ranks leaf instructions. `image_offset` counts bytes from the image base and `symbol_offset` from the function start. Check `build.artifact_sha256` before using offsets.
-- The run includes wall time, user and system CPU time, and peak resident memory. Linux peak RSS can include pages inherited from the launcher before the program starts.
+- The run includes wall time, user and system CPU time, and peak resident memory. Linux peak RSS is approximate. Small runs can report zero or include memory from the launcher.
 
 The built-in sampler uses a 1 ms process CPU timer, frame pointers and DWARF line tables. It needs no external profiler. Signals can merge or reach another thread.
 

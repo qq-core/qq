@@ -65,7 +65,7 @@ pkg emit(raw,labels str,out *Buf)!format uses alloc:
  out.push("},\"warnings\":[\"Diagnostic counters can change run time. Compare elapsed time on ordinary releases.\",")
  out.push("\"Counts cover emitted function entries and direct requests. Inlined work belongs to its caller.\",")
  out.push("\"Requested bytes exclude internal runtime work, allocator overhead and live memory.\",")
- out.push("\"Linux peak RSS can include pages inherited from the launcher before exec.\"]")
+ out.push(f"\"{prof_data.LINUX_RSS}\"]")
 
 _counts(raw str,f const *map.Map<str,Span>) Counts!format:
  v uint[4]
@@ -179,6 +179,7 @@ pkg render(p const *Profile,counts const []Counts,top uint,focus str,as_json boo
  else:
   out.push(f"{p.method}   {matched} matched functions   {sum.calls} calls   {sum.alloc} alloc   ")
   out.push(f"{sum.realloc} realloc   {sum.requested} requested bytes\n")
+  prof_report.child_resources(p,out)
   use warning=str.buf_new()
   it=json.arr_iter(p.warnings)
   while it.next() as msg:

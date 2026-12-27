@@ -14,6 +14,7 @@ else:
 ROW = re.compile(r'^([+!:| \t]*)(\d+)\s+(.+)$')
 SITE = re.compile(r'^(.+?)\s+\(in ([^)]+)\)')
 NO_STACK = "[no stack]"
+LINUX_RSS = "Linux peak RSS is approximate. Small runs can report zero or include memory from the launcher."
 
 
 PC = re.compile(r'\+ ([0-9,.]+)\s+\[([0-9a-fA-Fx,.]+)\]\s*$')

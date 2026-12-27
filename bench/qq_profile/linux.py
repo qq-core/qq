@@ -305,7 +305,7 @@ def capture(binary, argv, seconds, interval_ms):
         raise ValueError("no user CPU samples, use a longer CPU workload")
     warnings = ["User CPU samples exclude waits, child processes and kernel execution.",
                 "Frame-pointer stacks can omit inlined calls and deep callers.",
-                "Linux peak RSS can include pages inherited from the launcher before exec."]
+                sampling.LINUX_RSS]
     return dict(method="linux.perf", unit="cpu_samples", requested_seconds=seconds, interval_ms=interval_ms,
                 warnings=warnings, run=run, samples=sum(collector.samples.values()), threads=len(collector.tids),
                 **_paths(binary, base, ranges, collector.samples))

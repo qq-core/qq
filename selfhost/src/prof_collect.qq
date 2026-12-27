@@ -156,4 +156,4 @@ pkg emit(raw,image str,machine uint,out *Buf)!format uses alloc mem:
  out.push("\"Stacks may omit deep callers, worker frames and inlined functions.\",")
  if x.samples<100: out.push("\"Few samples. Use a longer CPU workload before ranking small differences.\",")
  if x.deep>0: out.push(f"\"{x.deep} stacks reached the 128-frame limit.\",")
- out.push("\"Linux peak RSS can include pages inherited from the launcher before exec.\"]")
+ out.push(f"\"{prof_data.LINUX_RSS}\"]")

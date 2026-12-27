@@ -193,17 +193,21 @@ def rank(profile, top, focus="", folded=None):
     return result
 
 
-def display(summary):
-    n = summary["samples"]
-    run = summary.get("run")
-    unit = summary["unit"].replace("_", " ")
-    thread_noun = "thread" if summary["threads"] == 1 else "threads"
-    print(f'{summary["method"]}   {summary["matched_samples"]}/{n} {unit}   '
-          f'{summary["threads"]} {thread_noun}   interval {summary["interval_ms"]} ms')
+def child_resources(summary):
+    run = summary["run"]
     print(f'Child   elapsed {run["elapsed_ns"]/1e6:.2f} ms   '
           f'CPU {(run["user_ns"]+run["system_ns"])/1e6:.2f} ms   '
           f'peak RSS {run["max_rss_bytes"]/2**20:.2f} MiB   '
           f'build {summary["build"]["artifact_sha256"][:12]}')
+
+
+def display(summary):
+    n = summary["samples"]
+    unit = summary["unit"].replace("_", " ")
+    thread_noun = "thread" if summary["threads"] == 1 else "threads"
+    print(f'{summary["method"]}   {summary["matched_samples"]}/{n} {unit}   '
+          f'{summary["threads"]} {thread_noun}   interval {summary["interval_ms"]} ms')
+    child_resources(summary)
     print(f'All samples   QQ source {summary["source_samples"]}   QQ leaves {summary["source_leaf_samples"]}   '
           f'unresolved QQ {summary["unresolved_samples"]}   empty {summary["empty_samples"]}')
     for warning in summary["warnings"]:

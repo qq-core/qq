@@ -237,10 +237,7 @@ _number(raw,key str) uint:
  n=str.parse_u64_strict(json.obj_get(raw,key)??"") !_: return 0
  n
 
-_text(p const *Profile,s const *_Summary,b *Buf) uses alloc:
- unit=if p.unit=="cpu_samples": "CPU samples" else: "thread samples"
- suffix=if p.threads==1: "thread" else: "threads"
- b.push(f"{p.method}   {s.matched}/{p.samples} {unit}   {p.threads} sampled {suffix}   interval {p.interval_ms} ms\n")
+pkg child_resources(p const *Profile,b *Buf) uses alloc:
  b.push("Child   elapsed ")
  b.push_fixed((_number(p.run,"elapsed_ns") as f64)/1000000.0,2)
  b.push(" ms   CPU ")
@@ -251,6 +248,12 @@ _text(p const *Profile,s const *_Summary,b *Buf) uses alloc:
  b.push(" MiB   build ")
  use digest=json.obj_get_str(p.build,"artifact_sha256")??Buf{}
  b.push_line(digest.as_str()[..12])
+
+_text(p const *Profile,s const *_Summary,b *Buf) uses alloc:
+ unit=if p.unit=="cpu_samples": "CPU samples" else: "thread samples"
+ suffix=if p.threads==1: "thread" else: "threads"
+ b.push(f"{p.method}   {s.matched}/{p.samples} {unit}   {p.threads} sampled {suffix}   interval {p.interval_ms} ms\n")
+ child_resources(p,b)
  b.push(f"All samples   QQ source {p.mapped}   QQ leaves {s.leaves}   unresolved QQ {s.unresolved}   empty {s.empty}\n")
  if p.allocations!="":
   calls=_number(p.allocations,"calls")

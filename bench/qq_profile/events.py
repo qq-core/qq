@@ -182,6 +182,8 @@ def capture(args, dest):
     warnings = ["Separate diagnostic build. Counters can contend and cleanup can increase stack use.",
                 "Generated C malloc/calloc/realloc requests exclude allocator overhead and live memory.",
                 "Inclusive totals count nested calls including recursion."]
+    if platform.system() == "Linux":
+        warnings.append(sampling.LINUX_RSS)
     if scope:
         warnings.append("Work in uninstrumented calls belongs to the nearest instrumented caller.")
     metadata = dict(compiler=receipts[1]["compiler"], compiler_sha256=receipts[1]["compiler_sha256"],
@@ -221,6 +223,7 @@ def display(summary):
     print(f'{summary["method"]}   {summary["matched_functions"]} matched functions   '
           f'{counts["calls"]:,} calls   {counts["alloc_calls"]:,} alloc   {counts["realloc_calls"]:,} realloc   '
           f'{counts["requested_bytes"]:,} requested bytes')
+    report.child_resources(summary)
     for warning in summary["warnings"]:
         print(f"Warning   {warning}")
     for heading in headings(summary["method"]):
