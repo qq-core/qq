@@ -10,6 +10,8 @@ const _PAIR=4
 const _SIGNAL=5
 const _CLOCK=6
 const _BATCH=64
+const _WAKE_DRAIN_READS=512
+const _WAKE_DRAIN_BYTES=16_384
 const _IN=1
 const _OUT=2
 const _WAKE_TAG=1
@@ -31,7 +33,7 @@ pkg struct Queue:
  _index map.U64Map
  _pending,_free,_count,_serial uint
  _handle,_signal_fd,_wake_fd int
- _reset,_fallback,_signal,_wake_registered,_interrupted,_woken bool
+ _reset,_fallback,_signal,_wake_registered,_wake_once,_interrupted,_woken bool
 
 pkg queue() Queue: Queue{_index=map.u64_new_fast() _signal_fd=-1 _wake_fd=-1}
 
@@ -43,9 +45,9 @@ pkg Queue.interrupted() bool: _interrupted
 pkg Queue.woken() bool: _woken
 
 // The owner keeps this descriptor open until the queue closes.
-pkg Queue.arm_wake(fd int):
+pkg Queue.arm_wake(fd int,once bool):
  assert(_wake_fd<0&&fd>=0)
- _wake_fd=fd
+ _wake_fd=fd;_wake_once=once
 
 Queue._change(g uint):
  if _groups[g].dirty: return
@@ -182,7 +184,7 @@ Queue._poll(ms int) uint!net uses net io:
   if _wake_fd>=0&&_results[_fds.len-1]!=0: _woken=true
  while _fds.len>users {_=_fds.pop();_=_masks.pop();_=_results.pop()}
  r>=0 else net
- if _woken: drain_wake(_wake_fd,true)
+ if _woken: drain_wake(_wake_fd,_wake_once)
  if r>0:
   for i..users:
    if _results[i]!=0 { _ready[_count]=i; _count++ }
@@ -233,7 +235,7 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
     return _poll(ms)?
   if batch||n as uint<_BATCH||!progress: break
   ms=0
- if _woken: drain_wake(_wake_fd,true)
+ if _woken: drain_wake(_wake_fd,_wake_once)
  _count
 
 pkg pair() (int,int) uses net:
@@ -249,9 +251,13 @@ pkg write_wake(fd int,shared bool) uses io:
  if shared: _=trust {write_fd(fd as uint,(&word) as const *byte,8)}
  else: _=trust {write_fd(fd as uint,&byte_on,1)}
 
-// A poller drains one batch so writers cannot hold the waiting thread here.
+// Bound stream draining so continuous writers cannot hold the waiting thread.
 pkg drain_wake(fd int,once bool) uses io:
  buf byte[256]
- while true:
-  n=trust {read_fd(fd as uint,buf.ptr,buf.len)}
+ remaining uint=_WAKE_DRAIN_BYTES
+ for _.._WAKE_DRAIN_READS:
+  want=if remaining<buf.len: remaining else: buf.len
+  n=trust {read_fd(fd as uint,buf.ptr,if once:buf.len else:want)}
   if once||n<=0: return
+  remaining-=n as uint
+  if remaining==0: return

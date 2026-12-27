@@ -324,7 +324,7 @@ poller() Poller uses alloc: Poller{_q=reactor.queue() _waker=cell.new<?PollWaker
 /// Creates an empty poller and a wake sender that can move to another thread.
 poller_with_waker() (Poller,PollWaker)!net uses alloc io net sync:
  rx,tx=wake_pair()?
- q=reactor.queue();q.arm_wake(rx.fd)
+ q=reactor.queue();q.arm_wake(rx.fd,!tx.open)
  w=PollWaker{_state=par.shared_lock(_PollWake{=rx =tx})}
  (Poller{_q=q _waker=cell.new<?PollWaker>(w.clone())},w)
 /// Counts registered slots, including duplicates.
