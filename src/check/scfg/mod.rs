@@ -324,7 +324,7 @@ impl<'a> Walker<'a> {
         // for subsequent operations without moving the original place.
         if self.cfg.ops.last().is_some_and(|o| o.kind == SC_COPY && o.origin_expr == id.0
             && o.dst == value && matches!(o.flags, SC_TAKE_PLACE | SC_TAKE_FIELD | SC_TAKE_GLOBAL | SC_TAKE_CAPTURE
-                | SC_CONST_PAYLOAD | SC_ENUM_PAYLOAD)) { return value; }
+                | SC_CONST_PAYLOAD | SC_ENUM_PAYLOAD | SC_TAKE_MANAGED)) { return value; }
         match self.expr(id) {
             Expr::Ident(_) | Expr::Field { .. } | Expr::Deref(_) | Expr::Index { .. } => self.bind_temp(id, value),
             _ => value,

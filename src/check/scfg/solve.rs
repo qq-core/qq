@@ -98,6 +98,7 @@ pub(crate) const DIAG_CELL_VIEW: u8 = 14;
 pub(crate) const DIAG_TEMP_RECEIVER: u8 = 15;
 pub(crate) const DIAG_PLACE_MOVE: u8 = 16;
 pub(crate) const DIAG_FIELD_MOVE: u8 = 17;
+const DIAG_MANAGED_MOVE: u8 = 56;
 pub(crate) const DIAG_CONST_PAYLOAD: u8 = 20;
 pub(crate) const DIAG_ENUM_PAYLOAD: u8 = 21;
 pub(crate) const DIAG_ITER_MOVE: u8 = 22;
@@ -379,6 +380,9 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             copy::transfer(c, cfg, st, facts, op);
             if emit_it && st.trust == 0 && op.flags == SC_BIND_INTERIOR {
                 emit(out, diag(DIAG_BIND_INTERIOR, cfg, place_key(cfg, op.src), op.span, op.span, op.span));
+            } else if emit_it && op.flags == SC_TAKE_MANAGED {
+                emit(out, diag(DIAG_MANAGED_MOVE, cfg, place_key(cfg, op.src), op.span,
+                    ScfgSpan::default(), ScfgSpan::default()));
             } else if emit_it && matches!(op.flags, SC_TAKE_FIELD | SC_TAKE_PLACE | SC_TAKE_GLOBAL | SC_TAKE_CAPTURE) {
                 let kind = match op.flags {
                     SC_TAKE_CAPTURE => DIAG_CAPTURE_MOVE,

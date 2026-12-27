@@ -3,9 +3,10 @@ import ast.*; import tys.*; import scfg_ir.*; import std/vec; import erased
 
 SC_DIAG_REPLACE=45;SC_DIAG_DEFER_WRITE=48
 SC_DIAG_FORMAT=54;SC_DIAG_AMBIGUOUS_CLOSE=55;SC_DIAG_FORMAT_RESULT=58;SC_DIAG_FORMAT_BORROW=59
+SC_DIAG_MANAGED_MOVE=56
 diag_code(kind byte) str:
  match kind:
-  SC_DIAG_DEFER_WRITE,SC_DIAG_AMBIGUOUS_CLOSE,SC_DIAG_FORMAT_BORROW: "E123"
+  SC_DIAG_DEFER_WRITE,SC_DIAG_AMBIGUOUS_CLOSE,SC_DIAG_FORMAT_BORROW,SC_DIAG_MANAGED_MOVE: "E123"
   SC_DIAG_FORMAT_RESULT: "E116"
   SC_DIAG_REPLACE,SC_DIAG_CONDITIONAL_CLOSE,SC_DIAG_MANAGED_CLOSE,SC_DIAG_CLOSED,SC_DIAG_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSE_MOVED,SC_DIAG_UNINIT_TAKE: "E123"
   SC_DIAG_TEMP_RECEIVER,SC_DIAG_PLACE_MOVE,SC_DIAG_FIELD_MOVE,SC_DIAG_CONST_PAYLOAD,SC_DIAG_ENUM_PAYLOAD,SC_DIAG_ITER_MOVE,SC_DIAG_BIND_INTERIOR: "E123"
@@ -21,6 +22,7 @@ diag_msg(kind byte) str:
   SC_DIAG_REPLACE: "cannot drop the old value automatically (mutate in place or assign directly to the owner)"
   SC_DIAG_CONDITIONAL_CLOSE: "helper may leave an owner only conditionally closed"
   SC_DIAG_MANAGED_CLOSE: "cannot manually close a 'use' variable"
+  SC_DIAG_MANAGED_MOVE: "cannot move a value from a 'use' binding (bind without 'use' to transfer ownership)"
   SC_DIAG_CLEANUP_MUT: "cleanup invalidated by owner mutation"
   SC_DIAG_CLOSED: "use of closed/freed value"
   SC_DIAG_MOVED: "use of moved owning value"

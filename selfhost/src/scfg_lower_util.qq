@@ -328,7 +328,7 @@ pkg source_place(w *LowerWalk, eid, val uint) uint uses alloc:
  // A rejected projection never transferred its owner.
  if w.cfg.ops.len!=0:
   o=w.cfg.ops[w.cfg.ops.len-1]
-  if o.kind==SC_COPY && o.origin_expr==eid && o.dst==val && (o.flags in SC_TAKE_PLACE,SC_TAKE_FIELD,SC_TAKE_GLOBAL,SC_TAKE_CAPTURE,SC_CONST_PAYLOAD,SC_ENUM_PAYLOAD): return val
+  if o.kind==SC_COPY&&o.origin_expr==eid&&o.dst==val&&copy_rejects_take(o.flags): return val
  if eid<w.sm.ctx.exprs.len && w.sm.ctx.exprs[eid].kind in EK_IDENT,EK_FIELD,EK_DEREF,EK_INDEX: bind_temp(w,eid,val) else: val
 
 pkg close_target(w *LowerWalk, eid, arg_s, cal uint) uint uses alloc:
@@ -443,7 +443,10 @@ pkg projection_use(w *LowerWalk, id, place uint, take, returning bool) byte uses
  if !is_move_ty(sm,field.ty): return 0
  if field.rk==RK_GLOBAL: return SC_TAKE_GLOBAL
  if field.rk==RK_CAPTURE: return SC_TAKE_CAPTURE
- if field.rk==RK_LOCAL: return borrowed_payload(w,place)
+ if field.rk==RK_LOCAL:
+  for l in w.locals:
+   if l.managed&&sm.sinfo[l.stmt].var_id==field.r1: return SC_TAKE_MANAGED
+  return borrowed_payload(w,place)
  if ex.kind in EK_INDEX,EK_DEREF: return SC_TAKE_PLACE
  if field.rk in RK_SELF_FIELD,RK_WITH_FIELD: return SC_TAKE_FIELD
  if field.rk!=RK_FIELD || ex.kind!=EK_FIELD: return 0

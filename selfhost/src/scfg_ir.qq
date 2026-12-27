@@ -13,9 +13,13 @@ pkg slot_bit(slot uint) uint: if slot<63: 1<<slot else: 1<<63
 SC_VIEW_STORE=1
 SC_COPY_ADDRESS=2
 // SC_COPY flags describe consumption at the typed projection.
-SC_TAKE_PLACE=1; SC_TAKE_FIELD=2; SC_RETURN_FIELD=3; SC_CONST_PAYLOAD=4; SC_ENUM_PAYLOAD=5; SC_BIND_INTERIOR=6; SC_BIND_PAYLOAD=7; SC_TAKE_GLOBAL=8; SC_TAKE_CAPTURE=10
+SC_TAKE_PLACE=1;SC_TAKE_FIELD=2;SC_RETURN_FIELD=3;SC_CONST_PAYLOAD=4;SC_ENUM_PAYLOAD=5;SC_BIND_INTERIOR=6
+SC_BIND_PAYLOAD=7;SC_TAKE_GLOBAL=8;SC_TAKE_CAPTURE=10;SC_TAKE_MANAGED=11
 SC_RETURN=1; SC_BRANCH=2; SC_TRUST_ENTER=3; SC_TRUST_EXIT=4
 SC_UNINIT_WRITE=5; SC_UNINIT_TAKE=6
+
+pkg copy_rejects_take(flags byte) bool:
+ flags in SC_TAKE_PLACE,SC_TAKE_FIELD,SC_TAKE_GLOBAL,SC_TAKE_CAPTURE,SC_CONST_PAYLOAD,SC_ENUM_PAYLOAD,SC_TAKE_MANAGED
 // A boolean branch carries its own condition expression in aux. Other branches
 // include pattern tests and short-circuit probes with different edge meanings.
 SC_PROPAGATE=1; SC_GUARD=2

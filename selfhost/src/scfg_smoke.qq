@@ -22,6 +22,14 @@ ScfgShadowReport.close() uses alloc:
 // Resolve names from the typed place. A closure can capture several roots at one site.
 pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  k=d.kind
+ if k==SC_DIAG_MANAGED_MOVE:
+  for op in cfg.ops:
+   if op.kind!=SC_COPY||op.flags!=SC_TAKE_MANAGED||op.span!=d.primary: continue
+   if op.origin_expr>=sm.ctx.exprs.len||place_key(cfg,op.src)!=d.place: continue
+   name=sm.ctx.exprs[op.origin_expr].s
+   msg=f"cannot move '{name}' from a 'use' binding (bind without 'use' to transfer ownership)"
+   return sm.ctx.sp.take(&msg)
+  return diag_msg(k)
  if k==SC_DIAG_NON_SEND:
   msg=scfg_send_diagnostic.message(sm,cfg,d)
   return if msg.len==0: diag_msg(k) else: msg

@@ -110,7 +110,7 @@ impl<'a> Walker<'a> {
         if !self.facts.moves(self.c.ty_of(id)) { return 0; }
         if matches!(self.c.expr_res.get(&id), Some(ExprRes::Global(_))) { return SC_TAKE_GLOBAL; }
         if matches!(self.c.expr_res.get(&id), Some(ExprRes::Capture(..))) { return SC_TAKE_CAPTURE; }
-        if matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(_))) { return self.borrowed_payload(place); }
+        if matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(_))) { return self.local_take(place); }
         if matches!(self.expr(id), Expr::Index { .. } | Expr::Deref(_)) { return SC_TAKE_PLACE; }
         let Some(ExprRes::FieldAccess(s, index)) = self.c.expr_res.get(&id) else {
             return if matches!(self.c.expr_res.get(&id), Some(ExprRes::SelfField(..) | ExprRes::WithField(..))) { SC_TAKE_FIELD } else { 0 };

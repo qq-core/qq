@@ -93,6 +93,15 @@ impl Walker<'_> {
         Some(p)
     }
 
+    pub(super) fn local_take(&self, place: u32) -> u8 {
+        let Some(p) = self.cfg.places.get(place as usize) else { return 0 };
+        // Lookup by binding identity because replacements can change the place generation.
+        if p.root_kind == SC_ROOT_LOCAL && self.locals.iter().rev().any(|l|
+            l.managed && self.cfg.places.get(l.place as usize).is_some_and(|v| v.root == p.root)) {
+            SC_TAKE_MANAGED
+        } else { self.borrowed_payload(place) }
+    }
+
     // The owner behind (&items[i]).field belongs to the backing storage. Only
     // use that root for receivers. Stores must keep the address as their base.
     pub(in crate::check::scfg) fn receiver_place(&mut self, id: ExprId) -> u32 {

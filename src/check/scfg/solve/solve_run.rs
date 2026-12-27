@@ -7,6 +7,17 @@ use crate::check::erased::retention_message;
 // Resolve a named owner while the typed operations are still available.
 // The source location alone cannot distinguish captures of the same closure.
 pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
+    if d.kind == DIAG_MANAGED_MOVE {
+        for op in &cfg.ops {
+            if op.kind == SC_COPY && op.flags == SC_TAKE_MANAGED && op.span == d.primary
+                && place_key(cfg, op.src) == d.place
+                && let Some(ExprRes::Local(name)) = c.expr_res.get(&ExprId(op.origin_expr)) {
+                return Some(format!(
+                    "cannot move '{name}' from a 'use' binding (bind without 'use' to transfer ownership)"));
+            }
+        }
+        return None;
+    }
     if d.kind == DIAG_BORROW_CLEANUP {
         for o in &cfg.ops {
             if o.kind == SC_COPY && o.src == o.place && place_key(cfg, o.src) == d.place
@@ -374,7 +385,7 @@ pub(crate) fn diag_code(kind: u8) -> &'static str {
         | DIAG_FIELD_MOVE | DIAG_CONST_PAYLOAD | DIAG_ENUM_PAYLOAD | DIAG_ITER_MOVE
         | DIAG_BIND_INTERIOR | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE
         | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_BORROW_CLEANUP | DIAG_MANAGED_CLOSE => "E123",
-        DIAG_DEFER_WRITE | captured_close::DIAG_AMBIGUOUS_CLOSE | DIAG_FORMAT_BORROW => "E123",
+        DIAG_DEFER_WRITE | captured_close::DIAG_AMBIGUOUS_CLOSE | DIAG_FORMAT_BORROW | DIAG_MANAGED_MOVE => "E123",
         DIAG_FORMAT_RESULT => "E116",
         DIAG_CLEANUP_MUT | 3..=7 => "E130",
         8 | DIAG_OWNED_CAPTURE | DIAG_UNLOCKED_BORROW | DIAG_ERASED_INVOKE
@@ -399,6 +410,7 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         drop_mut::DIAG_REPLACE => "cannot drop the old value automatically (mutate in place or assign directly to the owner)",
         DIAG_CONDITIONAL_CLOSE => "helper may leave an owner only conditionally closed",
         DIAG_MANAGED_CLOSE => "cannot manually close a 'use' variable",
+        DIAG_MANAGED_MOVE => "cannot move a value from a 'use' binding (bind without 'use' to transfer ownership)",
         DIAG_CLEANUP_MUT => "cleanup invalidated by owner mutation",
         DIAG_BORROW_CLEANUP => "cleanup may also close borrowed owner",
         1 => "use of closed/freed value",

@@ -30,6 +30,7 @@ pub const SC_BIND_INTERIOR: u8 = 6;
 pub const SC_BIND_PAYLOAD: u8 = 7;
 pub const SC_TAKE_GLOBAL: u8 = 8;
 pub const SC_TAKE_CAPTURE: u8 = 10;
+pub const SC_TAKE_MANAGED: u8 = 11;
 
 pub const SC_RETURN: u8 = 1;
 pub const SC_BRANCH: u8 = 2;

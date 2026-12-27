@@ -208,6 +208,8 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
    elif op.src!=NO: copy_temp_deps(sm, cfg, st, op, dk, sk, drk)
    if emit && st.trust_depth==0 && op.flags==SC_BIND_INTERIOR:
     emit_diag(out,SC_DIAG_BIND_INTERIOR,cfg.fn_id,sk,op.span,op.span,op.span)
+   elif emit&&op.flags==SC_TAKE_MANAGED:
+    emit_diag(out,SC_DIAG_MANAGED_MOVE,cfg.fn_id,sk,op.span,ScfgSpan{},ScfgSpan{},true)
    elif emit && (op.flags in SC_TAKE_FIELD,SC_TAKE_PLACE,SC_TAKE_GLOBAL,SC_TAKE_CAPTURE):
     kind=match op.flags:
      SC_TAKE_CAPTURE: SC_DIAG_CAPTURE_MOVE
