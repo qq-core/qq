@@ -1,0 +1,16 @@
+name = "qq"
+grammar = "qq"
+path_suffixes = ["qq"]
+line_comments = ["// "]
+tab_size = 1
+hard_tabs = false
+debuggers = ["qq"]
+increase_indent_pattern = '([:{(\[]|[^=!<>]=)\s*(//.*)?$'
+decrease_indent_pattern = '^\s*(elif|else)\b'
+brackets = [
+    { start = "{", end = "}", close = true, newline = true, not_in = ["string", "comment"] },
+    { start = "[", end = "]", close = true, newline = true, not_in = ["string", "comment"] },
+    { start = "(", end = ")", close = true, newline = true, not_in = ["string", "comment"] },
+    { start = '"', end = '"', close = true, newline = false, not_in = ["string", "comment"] },
+    { start = "'", end = "'", close = true, newline = false, not_in = ["string", "comment"] },
+]

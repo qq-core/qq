@@ -1,0 +1,17 @@
+id = "qq"
+name = "qq"
+version = "0.2.5"
+schema_version = 1
+authors = ["The qq contributors"]
+description = "Edit, run, test and debug qq programs with the qq compiler."
+repository = "https://github.com/qq-core/qq"
+
+[grammars.qq]
+repository = "https://github.com/qq-core/qq"
+path = "editors/tree-sitter-qq"
+rev = "main"
+
+[language_servers.qq]
+languages = ["qq"]
+
+[debug_adapters.qq]

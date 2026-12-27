@@ -1,0 +1,21 @@
+{
+  "$schema": "https://zed.dev/schema/icon_themes/v0.3.0.json",
+  "name": "qq",
+  "author": "The qq contributors",
+  "themes": [
+    {
+      "name": "qq Dark",
+      "appearance": "dark",
+      "file_stems": { "qq.toml": "qq" },
+      "file_suffixes": { "qq": "qq" },
+      "file_icons": { "qq": { "path": "./icons/qq-dark.svg" } }
+    },
+    {
+      "name": "qq Light",
+      "appearance": "light",
+      "file_stems": { "qq.toml": "qq" },
+      "file_suffixes": { "qq": "qq" },
+      "file_icons": { "qq": { "path": "./icons/qq-light.svg" } }
+    }
+  ]
+}

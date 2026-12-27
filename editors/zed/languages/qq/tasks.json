@@ -1,0 +1,5 @@
+[
+  { "label": "qq run $ZED_FILENAME", "command": "qq", "args": ["run", "\"$$ZED_FILE\""], "tags": ["qq-run"] },
+  { "label": "qq test $ZED_FILENAME", "command": "qq", "args": ["test", "\"$$ZED_FILE\""], "tags": ["qq-test"] },
+  { "label": "qq check $ZED_FILENAME", "command": "qq", "args": ["check", "\"$$ZED_FILE\""] }
+]
