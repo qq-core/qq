@@ -1,0 +1,86 @@
+import std/ed25519
+import std/http
+import std/net
+import std/str
+import std/tls13
+import std/tls_net
+
+type _PairErr=net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand
+
+_tls_pair() (tls_net.TlsStream,tls_net.TlsStream,net.TcpListener)!_PairErr uses alloc io net:
+ ln=net.listen("127.0.0.1",0)?
+ c=net.connect("127.0.0.1",ln.port()?)?
+ s=ln.accept()?
+ seed byte[32]
+ pk byte[32]
+ ed25519.keygen(seed[..],pk[..])?
+ ch=tls_net.client_start(&c,"pq.local",tls13.GROUP_X25519_MLKEM768)?
+ sh=tls_net.server_start(&s,seed[..] as str,pk[..] as str,tls13.GROUP_X25519_MLKEM768)?
+ (tls_net.client_finish(c,&ch,pk[..] as str)?,tls_net.server_finish(s,&sh)?,ln)
+
+test "TLS send_tls preserves coalesced responses in caller rbuf":
+ cli,srv,ln=_tls_pair()?
+ port=ln.port()?
+ first="HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\none"
+ second="HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n3\r\ntwo\r\n0\r\n\r\n"
+ third="HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+ wire=f"{first}{second}{third}"
+ srv.write_all(wire.as_str())?
+ rbuf=str.buf_new()
+ r1=http.send_tls_timeout(&cli,"GET","pq.local",port,"/1","","",64,5000,false,none,true,&rbuf)?
+ assert(r1.status==200&&r1.body()=="one"&&r1.should_keep_alive()&&rbuf.len==second.len+third.len)
+ r2=http.send_tls(&cli,"GET","pq.local",port,"/2","","",64,false,true,&rbuf)?
+ assert(r2.status==200&&r2.body()=="two"&&r2.should_keep_alive()&&rbuf.as_str()==third)
+ r3=http.send_tls(&cli,"GET","pq.local",port,"/3","","",64,false,false,&rbuf)?
+ assert(r3.status==204&&r3.body()==""&&!r3.should_keep_alive()&&rbuf.len==0)
+ qbuf=str.buf_new()
+ q1=http.read_req_tls(&srv,0,&qbuf)?
+ q2=http.read_req_tls(&srv,0,&qbuf)?
+ q3=http.read_req_tls(&srv,0,&qbuf)?
+ assert(q1.path()=="/1"&&q2.path()=="/2"&&q3.path()=="/3"&&qbuf.len==0)
+ cli.shutdown()
+ srv.shutdown()
+ ln.close()
+
+test "TLS send_tls keep_alive accepts coalesced response and non-keep-alive rejects trailing bytes":
+ cli1,srv1,ln1=_tls_pair()?
+ port1=ln1.port()?
+ srv1.write_all("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 204 No Content\r\n\r\n")?
+ r=http.send_tls(&cli1,"GET","pq.local",port1,"/ka","","",64,false,true)?
+ assert(r.status==200&&r.body()=="ok")
+ cli1.shutdown()
+ srv1.shutdown()
+ ln1.close()
+ cli2,srv2,ln2=_tls_pair()?
+ port2=ln2.port()?
+ srv2.write_all("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokEXTRA")?
+ bad=false
+ _=http.send_tls(&cli2,"GET","pq.local",port2,"/strict","","",64) !badhttp {
+  bad=true
+  http.Resp{}
+ } !_ {
+  http.Resp{}
+ }
+ assert(bad)
+ cli2.shutdown()
+ srv2.shutdown()
+ ln2.close()
+
+test "TLS send_tls preserves coalesced 101 upgrade bytes in rbuf or Resp":
+ cli1,srv1,ln1=_tls_pair()?
+ port1=ln1.port()?
+ srv1.write_all("HTTP/1.1 101 Switching Protocols\r\nUpgrade: custom\r\nConnection: Upgrade\r\n\r\nFRAME1")?
+ rbuf=str.buf_new()
+ u1=http.send_tls(&cli1,"GET","pq.local",port1,"/ws","Upgrade: custom\r\n","",0,false,false,&rbuf)?
+ assert(u1.status==101&&u1.body()==""&&rbuf.as_str()=="FRAME1")
+ cli1.shutdown()
+ srv1.shutdown()
+ ln1.close()
+ cli2,srv2,ln2=_tls_pair()?
+ port2=ln2.port()?
+ srv2.write_all("HTTP/1.1 101 Switching Protocols\r\nUpgrade: custom\r\nConnection: Upgrade\r\n\r\nFRAME2")?
+ u2=http.send_tls(&cli2,"GET","pq.local",port2,"/ws","Upgrade: custom\r\n","",0)?
+ assert(u2.status==101&&u2.body()==""&&u2.upgrade_bytes()=="FRAME2")
+ cli2.shutdown()
+ srv2.shutdown()
+ ln2.close()
