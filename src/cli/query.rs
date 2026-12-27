@@ -146,6 +146,18 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             total_fixed += n;
             if n > 0 && !batch.dry_run { passes += 1; continue; }
         }
+        // Export lookup errors do not belong to source checking or cutover coverage.
+        if safety_cutover {
+            for g in &mut *loaded {
+                let r = &mut g.report;
+                let report = match &g.checked {
+                    Some(c) => crate::check::scfg::cutover::run(c, &r.sm, &mut r.diags),
+                    None => crate::check::scfg::cutover::CutoverReport::frontend_failed(0),
+                };
+                r.ok &= !r.diags.has_errors();
+                r.cutover = Some(report);
+            }
+        }
         let mut exports = Vec::new();
         if !export_names.is_empty()
             && let Some(g) = loaded.iter_mut().find(|g| g.primary && g.report.ok)
@@ -172,14 +184,6 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
                 let report = crate::check::scfg::smoke::run(c, &r.sm, r.files);
                 r.ok &= report.ok;
                 r.shadow = Some(report);
-            }
-            if safety_cutover {
-                let report = match &g.checked {
-                    Some(c) => crate::check::scfg::cutover::run(c, &r.sm, &mut r.diags),
-                    None => crate::check::scfg::cutover::CutoverReport::frontend_failed(0),
-                };
-                r.ok &= !r.diags.has_errors();
-                r.cutover = Some(report);
             }
             if r.ok && dead && !aborted && let Some(c) = &g.checked {
                 r.dead = c.format_dead(if g.primary { &exports } else { &[] });

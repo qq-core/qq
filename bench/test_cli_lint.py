@@ -276,6 +276,27 @@ def check_export_roots(qq, cwd, settings, *, jsonl=False):
     row = report(2, "check", "--json", "--export", "double", app)
     assert "--export requires --dead" in row["errors"][0]["msg"], row
 
+    cutover_source = cwd / "cutover.qq"
+    program = (b"import std/vec\n\nentry() uint uses alloc:\n"
+               b" use xs=vec.new<uint>()\n before=xs.as_slice()\n xs.push(1)\n before.len\n")
+    cutover_source.write_bytes(program)
+    cutover = ("check", "--json", "--safety-cfg-cutover", "--dead")
+    row = report(1, *cutover, "--export", "missing", cutover_source.name)
+    assert [(d["code"], d["file"], d["line"], d["col"]) for d in row["errors"]] == [
+        ("E130", cutover_source.name, 7, 2),
+    ], row
+    gate = row["safety_cfg_cutover"]
+    assert gate["frontend_ok"] and gate["complete"] and gate["fns_checked"] == gate["fns_eligible"] > 0, gate
+
+    original = program.replace(b" uses alloc:", b":", 1)
+    cutover_source.write_bytes(original)
+    row = report(1, *cutover, "--fix", "--atomic", "--export", "entry", cutover_source.name)
+    assert [(d["code"], d["file"], d["line"], d["col"]) for d in row["errors"]] == [
+        ("E105", cutover_source.name, 3, 1),
+    ], row
+    assert not row["safety_cfg_cutover"]["frontend_ok"] and not row.get("fixed"), row
+    assert cutover_source.read_bytes() == original
+
     (cwd / "qq.toml").write_text('name="export_roots"\nentry="app.qq"\n', encoding="utf-8")
     fixed = report(1, "lint", "--fix", "--json", *flags)
     assert fixed["fixed"] == 2 and source.read_bytes() == sample, fixed
