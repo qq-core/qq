@@ -387,24 +387,79 @@ Docs.workspace_symbols(query str,problem *str) Buf uses io alloc mem:
    return Buf{}
  lsp_workspace_symbols.search(sm.ctx,&entries,&roots,win,query,problem)
 
+enum _Phase: starting,running,stopping
+
 run_lsp() int uses io alloc mem:
  rd=lsp_wire.Reader{buf=str.buf_new()}
  ctx=ctx_new()
  docs=Docs{idx=map.str_new() current=NO win=source_path.on_windows() sm=tys.sema_new(&ctx) plan=query_cache.new(true)}
  symbols=lsp_symbols.Options{}
  msg=str.buf_new();meth=str.buf_new();ub=str.buf_new();tb=str.buf_new()
- shutdown=false;fixes=false;renames=false;code int=0
+ phase _Phase=.starting
+ fixes=false;renames=false
  watch=false
  while rd.read_msg(&msg):
   ms=msg.as_str()
   if !json.validate(ms)||!_get_str(ms,"method",&meth): continue
   m=meth.as_str()
+  id=json.obj_get(ms,"id")
+  if m=="exit"&&id==none: return if phase==.stopping: 0 else: 1
+  if phase==.stopping:
+   if id_raw=id: lsp_wire.send_err(id_raw,-32600,"server has shut down")
+   continue
+  if phase==.starting&&m!="initialize":
+   if id_raw=id: lsp_wire.send_err(id_raw,-32002,"server is not initialized")
+   continue
   params=json.obj_get(ms,"params") ??""
-  if m=="initialized":
+  if id_raw=id:
+   if m=="initialize":
+    if phase!=.starting {lsp_wire.send_err(id_raw,-32600,"server is already initialized");continue}
+    phase=.running
+    tb.clear()
+    tb.push("{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true}")
+    tb.push(",\"positionEncoding\":\"utf-16\",\"hoverProvider\":true,\"documentFormattingProvider\":true")
+    tb.push(",\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}")
+    tb.push(",\"documentSymbolProvider\":true")
+    tb.push(",\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}")
+    tb.push(",\"referencesProvider\":true,\"documentHighlightProvider\":true")
+    tb.push(",\"inlayHintProvider\":true,\"workspaceSymbolProvider\":true")
+    symbols=lsp_symbols.options(params)
+    tb.push(",\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}")
+    docs.folders_explicit=lsp_rename_graph.roots(params,&docs.roots,docs.win)
+    docs.related_info=lsp_actions.supports_related(params)
+    fixes=lsp_actions.supported(params)
+    renames=lsp_rename.supported(params)
+    watch=lsp_watch.supported(params)
+    if renames: tb.push(",\"renameProvider\":{\"prepareProvider\":true}")
+    if fixes: tb.push(",\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}")
+    tb.push("},\"serverInfo\":{\"name\":\"qqc-lsp\",\"version\":\"")
+    tb.push(cli_aux.qq_version());tb.push("\"}}")
+    lsp_wire.send_res(id_raw,tb.as_str())
+   elif m=="shutdown":
+    phase=.stopping
+    lsp_wire.send_res(id_raw,"null")
+   elif m in "textDocument/prepareRename","textDocument/rename":
+    docs.rename(id_raw,params,m=="textDocument/prepareRename",renames)
+   elif m=="textDocument/codeAction": docs.actions(id_raw,params,fixes)
+   elif m=="textDocument/formatting": docs.format(id_raw,params)
+   elif (m in "textDocument/hover","textDocument/definition","textDocument/completion",
+    "textDocument/signatureHelp","textDocument/references","textDocument/documentHighlight"):
+    docs.navigate(id_raw,params,m)
+   elif m=="textDocument/documentSymbol": docs.symbols(id_raw,params,symbols)
+   elif m=="textDocument/inlayHint":
+    out=docs.inlay(params)
+    lsp_wire.send_res(id_raw,out.as_str())
+   elif m=="workspace/symbol":
+    _=_get_str(params,"query",&tb)
+    problem=""
+    out=docs.workspace_symbols(tb.as_str(),&problem)
+    if problem.len>0: lsp_wire.send_err(id_raw,-32803,problem)
+    else: lsp_wire.send_res(id_raw,out.as_str())
+   else: lsp_wire.send_err(id_raw,-32601,"method not found")
+  elif m=="initialized":
    if watch:
     lsp_wire.watch_files()
     watch=false
-  elif m=="exit" {code=if shutdown: 0 else: 1;break}
   elif m in "textDocument/didOpen","textDocument/didChange":
    td=json.obj_get(params,"textDocument") else continue
    if !_get_str(td,"uri",&ub): continue
@@ -421,42 +476,4 @@ run_lsp() int uses io alloc mem:
      else: docs.save(i)
   elif m=="textDocument/didClose":
    if _get_uri(params,&ub): docs.remove(ub.as_str())
-  else:
-   if m=="shutdown": shutdown=true
-   if id_raw=json.obj_get(ms,"id"):
-    if m=="initialize":
-     tb.clear()
-     tb.push("{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true}")
-     tb.push(",\"positionEncoding\":\"utf-16\",\"hoverProvider\":true,\"documentFormattingProvider\":true")
-     tb.push(",\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true")
-     tb.push(",\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}")
-     tb.push(",\"referencesProvider\":true,\"documentHighlightProvider\":true,\"inlayHintProvider\":true,\"workspaceSymbolProvider\":true")
-     symbols=lsp_symbols.options(params)
-     tb.push(",\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}")
-     docs.folders_explicit=lsp_rename_graph.roots(params,&docs.roots,docs.win)
-     docs.related_info=lsp_actions.supports_related(params)
-     fixes=lsp_actions.supported(params)
-     renames=lsp_rename.supported(params)
-     watch=lsp_watch.supported(params)
-     if renames: tb.push(",\"renameProvider\":{\"prepareProvider\":true}")
-     if fixes: tb.push(",\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}")
-     tb.push("},\"serverInfo\":{\"name\":\"qqc-lsp\",\"version\":\"")
-     tb.push(cli_aux.qq_version());tb.push("\"}}")
-     lsp_wire.send_res(id_raw,tb.as_str())
-    elif m=="shutdown": lsp_wire.send_res(id_raw,"null")
-    elif m in "textDocument/prepareRename","textDocument/rename": docs.rename(id_raw,params,m=="textDocument/prepareRename",renames)
-    elif m=="textDocument/codeAction": docs.actions(id_raw,params,fixes)
-    elif m=="textDocument/formatting": docs.format(id_raw,params)
-    elif m in "textDocument/hover","textDocument/definition","textDocument/completion","textDocument/signatureHelp","textDocument/references","textDocument/documentHighlight": docs.navigate(id_raw,params,m)
-    elif m=="textDocument/documentSymbol": docs.symbols(id_raw,params,symbols)
-    elif m=="textDocument/inlayHint":
-     out=docs.inlay(params)
-     lsp_wire.send_res(id_raw,out.as_str())
-    elif m=="workspace/symbol":
-     _=_get_str(params,"query",&tb)
-     problem=""
-     out=docs.workspace_symbols(tb.as_str(),&problem)
-     if problem.len>0: lsp_wire.send_err(id_raw,-32803,problem)
-     else: lsp_wire.send_res(id_raw,out.as_str())
-    else: lsp_wire.send_err(id_raw,-32601,"method not found")
- code
+ 0

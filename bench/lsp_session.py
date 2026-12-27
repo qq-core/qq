@@ -179,6 +179,54 @@ def benchmark(c, n):
         print(json.dumps({"command": cmd, "requests": n, "median_ns": statistics.median(times)}))
 
 
+def check_lifecycle(qq):
+    env = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    uri = "untitled:lifecycle.qq"
+    query = {"textDocument": {"uri": uri}}
+    opened = {"textDocument": {"uri": uri, "version": 1, "text": "entry() uint: 1"}}
+
+    def error(c, method, params, code):
+        reply = c.request_raw(method, params)
+        assert reply.get("error", {}).get("code") == code, reply
+
+    with stdio_process([qq, "lsp"], env=env) as proc:
+        c = Client(proc)
+        c.send("initialize", {})
+        c.send("textDocument/didOpen", opened)
+        error(c, "textDocument/documentSymbol", query, -32002)
+        error(c, "shutdown", None, -32002)
+        caps = c.call("initialize", {"capabilities": RENAME_CAPABILITIES})["capabilities"]
+        assert caps["documentSymbolProvider"] and caps["renameProvider"]["prepareProvider"], caps
+        c.send("initialized", {})
+        error(c, "initialize", {}, -32600)
+        assert c.at("prepareRename", 0, 0, uri) is None
+        error(c, "exit", None, -32601)
+        assert c.call("textDocument/documentSymbol", query) == [] and not c.published
+        assert not c.edit("Open", "entry() uint: 1", 1, uri)
+        assert c.call("textDocument/documentSymbol", query)[0]["name"] == "entry"
+        assert c.call("shutdown", None) is None
+        c.published.clear()
+        c.send("textDocument/didClose", query)
+        error(c, "textDocument/documentSymbol", query, -32600)
+        error(c, "shutdown", None, -32600)
+        assert not c.published
+        c.send("exit", None)
+
+    for initialize in (False, True):
+        with subprocess.Popen([qq, "lsp"], env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            c = Client(proc)
+            if initialize:
+                c.call("initialize", {})
+                c.send("initialized", {})
+                c.send("shutdown", None)
+            else:
+                error(c, "shutdown", None, -32002)
+            c.send("exit", None)
+            out, err = proc.communicate(timeout=10)
+            assert (proc.returncode, out, err) == (1, b"", b""), (proc.returncode, out, err)
+
+
 def run(qq, version, client=None, quickfix=False, n=0):
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory() as cache, stdio_process([qq, "lsp"], env=dict(env, QQ_CACHE=cache)) as proc:
@@ -230,6 +278,7 @@ if __name__ == "__main__":
     qq = args.qq.resolve()
     name, version = subprocess.check_output([qq, "--version"], text=True, timeout=10).strip().split(" ", 1)
     assert name == "qq", name
+    check_lifecycle(qq)
     for manifest in ("Cargo.toml", "selfhost/qq.toml"):
         assert f'version = "{version}"' in (ROOT / manifest).read_text().splitlines(), manifest
     literal = {"codeActionKind": {"valueSet": ["quickfix"]}}
