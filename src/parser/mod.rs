@@ -319,14 +319,14 @@ impl Parser<'_> {
                 }
                 self.eat(&TokKind::Dedent);
             } else if opts.require_indent {
-                self.emit_missing_indent(opts.if_branch && !opts.val_block);
+                self.emit_missing_indent(opts.if_branch, opts.val_block, self.tokens[colon].span);
             }
             self.in_brace = prev_brace; self.no_inline_catch = prev_catch; self.set_in_inline_if(prev_iif); self.set_val_end(prev_ve);
             self.spaced_record = prev_record;
             return items;
         }
         if self.brace_depth > 0 && opts.require_indent && self.cur().nl_before {
-            self.diags.error("E010", self.tokens[colon].span, "indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn");
+            self.emit_braced_indent("E010", self.tokens[colon].span, opts.if_branch);
             return items;
         }
         if opts.mode == BlockMode::SingleInline {
