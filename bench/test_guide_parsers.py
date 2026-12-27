@@ -8,6 +8,13 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SIGNATURES = {
+    "str": (
+        "lines(s str) Lines",
+        "Lines.next() ?str",
+    ),
+    "fs": (
+        "read_all(path str) str.Buf!open|read uses io alloc",
+    ),
     "yaml": (
         "parse(src str, max_depth uint = 64, max_map_entries uint = _MAX_NODES) Doc!bad_yaml uses alloc",
         "Doc.get_path(path str) ?uint",
@@ -56,7 +63,8 @@ SIGNATURES = {
 
 NOTES = {
     "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
-    "json": "ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str.",
+    "json": ("ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str. "
+             "For JSON Lines, validate each line from str.lines."),
     "gzip": "Use for bounded decompression or verification. For compression levels or incremental writes, use std/gzip_enc.",
     "gzip_enc": "Use for compression levels or incremental writes. For bounded decompression or verification, use std/gzip.",
 }
