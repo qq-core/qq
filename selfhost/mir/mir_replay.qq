@@ -68,6 +68,8 @@ _remaining_offset(m const *Mir,c Inst,op,index,view uint) ?word:
  limit min=0xffff_ffff
  limit as word
 
+_nonzero_literal(v Inst) bool: v.op==LIT&&v.x!=0
+
 // Return the source text (zero for a nonzero witness) and any parameter
 // used to transport the fact. Only an exact remaining-length comparison
 // also proves a positive offset limit. Length equalities are independent.
@@ -76,7 +78,9 @@ pkg evidence(m const *Mir,t Exit,arm,arg,proof uint) (uint,uint,word):
  if proof in LEN_OF,LE_LEN:
   if length(v)||(proof==LE_LEN&&_bounded(v)): return (v.x,arg,0)
   if proof==LEN_OF: return (ABSENT,ABSENT,0)
- if proof==NONZERO&&v.op==LIT&&v.x!=0: return (0,ABSENT,0)
+ if proof==NONZERO:
+  if _nonzero_literal(v): return (0,ABSENT,0)
+  if v.op==BO_OR&&(_nonzero_literal(m.code[v.x])||_nonzero_literal(m.code[v.y])): return (0,ABSENT,0)
  if t.kind==BRANCH:
   c=m.code[t.value];op=_compare(c,arm)
   if proof==NONZERO:

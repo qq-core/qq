@@ -1,4 +1,4 @@
-import ast.*;import mir_ir.*;import mir_replay
+import ast.*;import mir_ir.*;import mir_replay;import mir_source;import mir_opt
 
 // The first branch can establish a fact at the same relative position
 // as a checked operation in the second branch. Every witness needs its
@@ -30,3 +30,24 @@ pkg block_prefix() uses alloc:
  assert(mir_replay.verify(&m)==none)
  m.code[q].y=n
  assert(mir_replay.verify(&m)!=none)
+
+test "each incoming OR needs a nonzero literal on at least one side":
+ use bodies=mir_source.parse("f(a,b uint,pick bool) uint {d=if pick: a|4 else: 2|b;84/d}\n") else {assert(false);return}
+ use m=mir_opt.optimize(&bodies[0]) else {assert(false);return}
+ joins=0;divs=0
+ for i..m.code.len:
+  v=m.code[i]
+  if v.op==BO_DIV {assert(v.proof==GUARD);divs++}
+  if v.op!=BO_OR: continue
+  joins++
+  m.code[i].x=v.y;m.code[i].y=v.x
+  assert(mir_replay.verify(&m)!=none)
+  lit=if m.code[v.x].op==LIT: v.x else: v.y
+  k=m.code[lit].x
+  m.code[lit].x=0
+  assert(mir_replay.verify(&m)==none)
+  m.code[lit].x=k
+  m.code[i].op=BO_XOR
+  assert(mir_replay.verify(&m)==none)
+  m.code[i]=v
+ assert(joins==2&&divs==1&&mir_replay.verify(&m)!=none)
