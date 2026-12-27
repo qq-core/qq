@@ -21,7 +21,7 @@ python3 -B bench/apps/rg/run.py measure "$work" --cpus 0,2,4,6
 python3 -B bench/apps/rg/run.py report "$work"
 ```
 
-Choose one logical CPU per physical core with `lscpu -e=CPU,CORE`. Each invocation gets the listed CPUs and the same worker count. The driver pins the Python output reader to the same cores, so buffering and pipe traffic can affect the result. Use a separate work directory for a different thread count. Measurement can take tens of minutes. To split it up, select `--tier byte` or `--tier repo`, `--query literal`, `--query regex` or `--query rare`, and `--cache cold` or `--cache warm`. For example, `--tier byte --query literal --cache cold --batch 8` adds up to eight rounds. Repeat the command to resume. A final unfiltered run fills any gaps. Run one driver at a time in the work directory.
+Choose one logical CPU per physical core with `lscpu -e=CPU,CORE`. Each invocation gets the listed CPUs and the same worker count. The driver pins the Python output reader to the same cores, so buffering and pipe traffic can affect the result. Use a separate work directory for a different thread count. Measurement can take tens of minutes. To split it up, select `--tier byte` or `--tier repo`, `--query literal`, `--query regex`, `--query rare` or `--query decl`, and `--cache cold` or `--cache warm`. For example, `--tier byte --query literal --cache cold --batch 8` adds up to eight rounds. Repeat the command to resume. A final unfiltered run fills any gaps. Run one driver at a time in the work directory.
 
 ## Workload
 
@@ -39,8 +39,9 @@ The repository tier excludes `tools/`, `drivers/net/wireless/` and `*.dts` outsi
 | Literal | fixed | `spin_lock` | 44,734 / 41,928 |
 | Regex | regex | `EXPORT_SYMBOL(_GPL)?\([A-Za-z_][A-Za-z0-9_]*\)` | 36,441 / 34,589 |
 | Rare | fixed | `start_kernel(void)` | 14 / 14 |
+| Declaration | regex | `^[ \t]*(struct\|union\|enum)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\{` | 120,545 / 106,140 |
 
-The timed patterns use shared ASCII semantics. Go's regexp package decodes UTF-8. Rust uses byte regexes, C and Zig use PCRE2, Blood uses its regex package with Unicode disabled, and qq uses `std/regex`. The repository comparison exercises default ripgrep features on these patterns. It doesn't test general Unicode regex equivalence.
+The timed patterns use shared ASCII semantics. A separate untimed query checks that every nonempty file contributes its expected line count. Go's regexp package decodes UTF-8. Rust uses byte regexes, C and Zig use PCRE2, Blood uses its regex package with Unicode disabled, and qq uses `std/regex`. The repository comparison exercises default ripgrep features on these patterns. It doesn't test general Unicode regex equivalence.
 
 ## Contract
 
