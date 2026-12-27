@@ -481,3 +481,6 @@ _is_private_atomic_global_block(fc *chk.FnCtx,s,n uint) bool uses alloc mem:
    if _is_private_atomic_global_block(fc,a.b_s,a.b_n): return true
  if st.kind in SK_TRUST,SK_DEFER: return _is_private_atomic_global_block(fc,st.a,st.b)
  false
+
+pkg check_argument(fc *chk.FnCtx, id, actual, expected uint):
+ _check_arg(fc,id,actual,expected)

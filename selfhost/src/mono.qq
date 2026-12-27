@@ -2,7 +2,7 @@
 
 import ast.*; import mono_name; import pool.*; import tys.*
 MAX_MONO_DEPTH = 64
-MAX_MONO_TOTAL = 8192
+MAX_MONO_TOTAL = 8192; MAX_MONO_TYPE_NODES = 512
 
 emit_mono_limit(sm *Sema, fi, ln, col uint, rep bool, msg str="monomorphization depth limit exceeded") uses alloc mem io:
  sm.mono_limit_hit = true
@@ -25,15 +25,25 @@ _ty_mono_ok(sm const *Sema, ty, d uint, budget *uint) bool:
   si = sm.structs[t.a]
   if si.is_mono { for i..si.orig_n { if !_ty_mono_ok(sm, sm.tids[si.orig_s + i], d + 1, budget) { return false } } }
   elif str.starts_with(si.name, "__tup$") { for i..si.f_n { if !_ty_mono_ok(sm, sm.sfields[si.f_s + i].ty, d + 1, budget) { return false } } }
+  elif ec=erased.contract(sm,ty):
+   if !_ty_mono_ok(sm,erased.signature(sm,ty),d+1,budget): return false
+   for i..ec.n: if !_ty_mono_ok(sm,err_payload.ty(sm,ec.start+i),d+1,budget): return false
  elif k == K_ENUM:
   ei = sm.enums[t.a]
   if ei.is_mono { for i..ei.orig_n { if !_ty_mono_ok(sm, sm.tids[ei.orig_s + i], d + 1, budget) { return false } } }
  true
 
+pkg callable_contract_fits(sm const *Sema,sig uint,members ?const *err_payload.Set=none) bool:
+ budget=MAX_MONO_TYPE_NODES-1
+ if !_ty_mono_ok(sm,sig,1,&budget): return false
+ if set=members:
+  if set.tags.len>budget: return false
+  for tag in set.tags: if !_ty_mono_ok(sm,err_payload.member_ty(set,tag),1,&budget): return false
+ true
 _mono_ok(sm const *Sema, args const []uint) bool:
  tot = sm.mono_s.len + sm.mono_e.len + sm.mono_f.len + sm.mono_m.len
  if sm.mono_depth >= MAX_MONO_DEPTH || tot >= MAX_MONO_TOTAL: return false
- budget = 512
+ budget = MAX_MONO_TYPE_NODES
  for arg in args { if !_ty_mono_ok(sm, arg, 0, &budget): return false }
  true
 
@@ -131,6 +141,7 @@ resolve_ty(sm *Sema, mi, te_id, ss, sn, fi, ln, col uint, rep bool, recover bool
   rt = if te.c == NO: T_VOID else: resolve_ty(sm, mi, te.c, ss, sn, fi, ln, col, rep, recover)
   if k == TE_FNPTR: return sm.mk_fnptr(p_s, p_n, rt)
   ef = closure.parse_eff_str(te.s, sm.ctx, fi, ln, col, rep)
+  if te.error_contract!=0: return mono_closure.resolve(sm,mi,te,ss,sn,p_s,p_n,rt,ef,SourceLoc{fi ln col},rep)
   if te.flag: return erased.intern(sm, p_s, p_n, rt, ef, fi, ln, col, rep)
   return sm.mk_closure(p_s, p_n, rt, ef)
  T_ERR
@@ -342,24 +353,14 @@ parse_effs(sm *Sema, s, n, fi, ln, col uint, rep bool) uint uses alloc mem io:
  for i..n: e |= resolve_effect(sm.ctx, sm.ctx.strs[s + i], fi, ln, col, rep)
  e
 
-_mentions(ctx const *Ctx, id uint, name str) bool:
- if id==NO: return false
- t=&ctx.tys[id]
- if t.kind==TE_NAMED: return t.s==name
- if t.kind in TE_PTR,TE_SLICE,TE_ARRAY,TE_OPT: return _mentions(ctx,t.a,name)
- if t.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
-  for i..t.b: if _mentions(ctx,ctx.ids[t.a+i],name): return true
-  if t.kind in TE_FNPTR,TE_CLOSURE: return _mentions(ctx,t.c,name)
- false
-
 _parameter(sm *Sema, fd FnDecl, index uint, name str) word uses alloc:
  shared=false
  for i..fd.par_n:
   t=sm.ctx.params[fd.par_s+i].ty
-  if i==index || !_mentions(sm.ctx,t,name): continue
+  if i==index || !mono_closure.mentions(sm.ctx,t,name): continue
   if sm.ctx.tys[t].kind!=TE_NAMED: return 0
   shared=true
- closure.parameter(sm,shared,_mentions(sm.ctx,fd.ret,name))
+ closure.parameter(sm,shared,mono_closure.mentions(sm.ctx,fd.ret,name))
 
 build_fn(sm *Sema, mi uint, recv uint, nm str, fdid uint, ss uint, sn uint, is_mono bool,validate_alias bool=true) uint uses alloc mem io:
  fd = sm.ctx.fndecls[fdid]

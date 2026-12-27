@@ -78,7 +78,9 @@ _hash_ty(sm const *Sema,id uint,h *crypto.Sha256):
   si=sm.structs[t.a]
   sig=signature(sm,id)
   if sig!=NO:
-   _hash_tag(h,17); _hash_ty(sm,sig,h)
+   ec=erased.contract(sm,id)
+   _hash_tag(h,if ec!=none: 18 else: 17); _hash_ty(sm,sig,h)
+   if c=ec: _hash_callable_errors(sm,c,h)
   elif str.starts_with(si.name,"__tup$"):
    _hash_tag(h,16)
    _hash_num(h,si.f_n)
@@ -118,6 +120,14 @@ _hash_ty(sm const *Sema,id uint,h *crypto.Sha256):
   _hash_num(h,t.b)
   for i..t.b: _hash_ty(sm,sm.tids[t.a+i],h)
   _hash_ty(sm,clos_ret(t),h)
+
+_hash_callable_errors(sm const *Sema,ec erased.Contract,h *crypto.Sha256):
+ if !ec.closed { _hash_tag(h,0); return }
+ _hash_tag(h,1); _hash_num(h,ec.n)
+ for i..ec.n:
+  slot=ec.start+i; ty=err_payload.ty(sm,slot)
+  _hash_str(h,sm.strs[slot]); _hash_tag(h,if ty==NO: 0 else: 1)
+  if ty!=NO: _hash_ty(sm,ty,h)
 
 compact(sm const *Sema,base str,args const []uint) str uses alloc mem:
  h=crypto.sha256_init()

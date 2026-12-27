@@ -444,6 +444,7 @@ impl Checker<'_> {
 
     fn match_type_expr(&self, tparams: &[String], pat: &TypeExpr, actual: TyId, out: &mut FxMap<String, TyId>) {
         if actual == NO_TY || actual == self.types.error { return; }
+        let concrete = actual;
         let actual = if let TypeExpr::Closure { owned: true, params, ret, .. } = pat {
             if let Some(sig) = self.types.erased_signature(actual) { sig } else {
                 let Ty::Struct(sid) = *self.types.get(actual) else { return };
@@ -478,6 +479,15 @@ impl Checker<'_> {
             | (TypeExpr::Closure { params: pp, ret: pr, owned: false, .. }, Ty::FnPtr { params: ap, ret: ar }) => {
                 for (p, &a) in pp.iter().zip(ap) { self.match_type_expr(tparams, p, a, out); }
                 if let Some(r) = pr { self.match_type_expr(tparams, r, *ar, out); }
+                if let TypeExpr::Closure { owned: true, err_set: Some(pattern), .. } = pat
+                    && let Some(CallableErrors::Closed(errors)) = self.types.erased_errors(concrete)
+                {
+                    for (slot, payload, _) in &pattern.payloads {
+                        if let Some(tag) = pattern.add.get(*slot) && let Some(ty) = errors.payload(tag) {
+                            self.match_type_expr(tparams, payload, ty, out);
+                        }
+                    }
+                }
             }
             (TypeExpr::Tuple(pe), Ty::Struct(sid))
                 if self.types.structs[sid.0 as usize].name.starts_with("__tup$")

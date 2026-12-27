@@ -1,4 +1,4 @@
-use super::{Effects, StructId, Ty, TyId, TypeArena};
+use super::{CallableErrors, Effects, StructId, Ty, TyId, TypeArena};
 
 impl TypeArena {
     pub fn display(&self, id: TyId) -> String { self.display_with(id, &|_| None) }
@@ -56,7 +56,10 @@ impl TypeArena {
             Ty::Opt(inner) => format!("?{}", display(*inner)),
             Ty::Struct(sid) => {
                 let s = &self.structs[sid.0 as usize];
-                if let Some(sig) = s.erased_signature { return format!("Owned{}", display(sig)); }
+                if let Some(sig) = s.erased_signature {
+                    let Ty::Closure { params, ret, effects } = self.get(sig) else { unreachable!() };
+                    return self.display_callable("OwnedFn", params, *ret, *effects, self.erased_errors(id), &display);
+                }
                 if let Some(text) = label(*sid) { return text; }
                 if s.name.starts_with("__tup$") {
                     format!("({})", s.fields.iter().map(|f| display(f.ty)).collect::<Vec<_>>().join(", "))
@@ -70,16 +73,37 @@ impl TypeArena {
                 let i = &self.ifaces[iid.0 as usize];
                 name_of(i.module, &i.name)
             }
-            Ty::FnPtr { params, ret } | Ty::Closure { params, ret, .. } => {
-                let (head, eff) = match self.get(id) {
-                    Ty::Closure { effects, .. } => ("Fn", *effects),
-                    _ => ("fn", Effects::EMPTY),
-                };
-                let mut s = format!("{head}({})", list(params));
-                if *ret != self.void { s.push(' '); s.push_str(&display(*ret)); }
-                if !eff.is_empty() { s.push_str(" uses "); s.push_str(&eff.format()); }
-                s
+            Ty::FnPtr { params, ret } => self.display_callable("fn", params, *ret, Effects::EMPTY, None, &display),
+            Ty::Closure { params, ret, effects } => self.display_callable("Fn", params, *ret, *effects, None, &display),
+        }
+    }
+
+    fn display_callable(&self, head: &str, params: &[TyId], ret: TyId, effects: Effects,
+                        errors: Option<&CallableErrors>, display: &impl Fn(TyId) -> String) -> String {
+        let params = params.iter().copied().map(display).collect::<Vec<_>>().join(", ");
+        let mut s = format!("{head}({params})");
+        if ret != self.void {
+            let text = display(ret);
+            let mut inner = ret;
+            while let Ty::Ptr { inner: t, .. } | Ty::Slice { inner: t, .. } | Ty::Array { inner: t, .. } | Ty::Opt(t) = self.get(inner) {
+                inner = *t;
+            }
+            s.push(' ');
+            if self.erased_errors(inner).is_some() { s.push('('); s.push_str(&text); s.push(')'); }
+            else { s.push_str(&text); }
+        }
+        if let Some(errors) = errors {
+            s.push('!');
+            if let CallableErrors::Closed(set) = errors {
+                if set.is_empty() { s.push_str("{}"); }
+                for (i, tag) in set.iter().enumerate() {
+                    if i != 0 { s.push('|'); }
+                    s.push_str(tag);
+                    if let Some(ty) = set.payload(tag) { s.push('('); s.push_str(&display(ty)); s.push(')'); }
+                }
             }
         }
+        if !effects.is_empty() { s.push_str(" uses "); s.push_str(&effects.format()); }
+        s
     }
 }

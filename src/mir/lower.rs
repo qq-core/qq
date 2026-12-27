@@ -237,8 +237,7 @@ pub fn try_lower_opts(checked: &Checked, release: bool, unchecked: bool) -> Resu
 }
 
 pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool, sources: Option<&SourceMap>) -> Result<MirProgram, String> {
-    let payloads = checked.has_err_payloads();
-    if payloads { super::payload::check_types(checked)?; }
+    let payloads = super::payload::check_runtime_types(checked)?;
     let mut vt_offsets = Vec::with_capacity(checked.vtables.len());
     let mut globals_size = checked.globals_size;
     if u64::from(globals_size) > i32::MAX as u64 { return Err("globals exceed 2 GiB".into()); }

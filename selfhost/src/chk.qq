@@ -82,9 +82,11 @@ check_ex(ctx *Ctx, warn_leaks, freestanding, has_sl bool, stack_limit uint, safe
 
 check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?*ownership.Flows = none,base ?*Baseline = none,safety_cfg_cutover bool=false) uses alloc mem io:
  coll.reg_mods(sm); dup = coll.reg_shells(sm)
- pending = layout.resolve(sm, dup[..])
+ aliases=err_alias.prepare(sm)
+ pending = layout.resolve(sm, dup[..], &aliases)
  _=coll.step_types(sm, true); _=coll.step_mono_types(sm, true); ms0 = sm.structs.len; me0 = sm.enums.len
- _=consts.step_consts(sm, dup[..], true); coll.resolve_aliases(sm); coll.reg_vals_fns(sm, dup[..]); dup.close()
+ _=consts.step_consts(sm, dup[..], true); _=err_alias.apply(sm,&aliases,true); aliases.close()
+ coll.reg_vals_fns(sm, dup[..]); dup.close()
  imports.validate_imports(sm); sm.sync_tables()
  fc = _new_fctx(sm); saw_diag = vec.zeros<byte>(fc.sm.fns.len)
  fc.collect_views=safety_cfg_cutover
@@ -222,12 +224,6 @@ _recheck(fc *FnCtx, replay const *Vec<byte>, fi uint, all bool) uses alloc mem i
   if all || fi >= replay.len || replay[fi] != 0: _=check_fn(fc, fi)
   fi++
 
-_record_rev(sm *Sema, revs *Vec<uint>, idx, fi, ln, col uint, old_sil bool) bool uses alloc mem io:
- n = sm.globals.len + sm.fns.len; while revs.len < n: revs.push(0)
- revs[idx] = revs[idx] + 1
- if revs[idx] > n - sm.drops.h_fids.len { sm.ctx.silent = old_sil; err_code(sm.ctx, "E116", fi, ln, col, "type inference did not converge, add an explicit type"); return false }
- true
-
 _infer_bodies(fc *FnCtx, saw_diag *Vec<byte>, from uint=0, base ?*Baseline=none) bool uses alloc mem io:
  fc.infer_from=from; fc.has_callbacks=false
  sm = fc.sm; ng = sm.globals.len; has_ext = false
@@ -244,7 +240,7 @@ _infer_bodies(fc *FnCtx, saw_diag *Vec<byte>, from uint=0, base ?*Baseline=none)
     gt = _check_global(fc, gi, false)
     if g.ty_inf && gt != sm.globals[gi].ty:
      sm.globals[gi].ty = gt
-     if !_record_rev(sm, &revs, gi, g.file, g.line, g.col, fc.old_sil): return false
+     if !call_graph.record_revision(sm, &revs, gi, g.file, g.line, g.col, fc.old_sil): return false
      chg = true
   if chg && next != 0 { for di..dirty.len: dirty[di] = 1; pending.len = 0; next = 0 }
   if roots && has_ext: _check_externs(fc, false)
@@ -262,7 +258,7 @@ _infer_bodies(fc *FnCtx, saw_diag *Vec<byte>, from uint=0, base ?*Baseline=none)
     if sm.fns.len != before: b.fn_limit[fi] = 0
    if changed:
     f0 = sm.fns[fi]
-    if !_record_rev(sm, &revs, ng + fi, f0.file, f0.line, f0.col, fc.old_sil): return false
+    if !call_graph.record_revision(sm, &revs, ng + fi, f0.file, f0.line, f0.col, fc.old_sil): return false
     chg = true; call_graph.enqueue_callers(fc, fi, &dirty, &pending)
    saw_diag[fi] = if fc.need_rep: 1 else: 0
   pending.len = 0; phead = 0

@@ -219,7 +219,7 @@ Mod.pkg_item(ctx const *Ctx,nm str) bool:
 struct TyExpr:
  kind, a, b, c uint
  s, s2 str
- flag bool
+ flag bool, error_contract word // One-based index in Ctx.callable_errors.
 
 struct IfData:
  bind str
@@ -262,7 +262,6 @@ Pat.range_bounds(signed bool) (uint,uint,uint):
 struct MatchArm:
  p_s, p_n, b_s, b_n, line, col uint
 
-struct ErrorType: slot, ty, line, col uint
 struct CatchArm:
  tag_s, tag_n uint // Span in Ctx.strs. An empty span is a wildcard.
  bind str
@@ -337,6 +336,7 @@ struct Ctx:
  strs Vec<str>
  ids Vec<uint>
  tys Vec<TyExpr>
+ callable_errors Vec<err_syntax.CallableErrors>
  exprs Vec<Expr>
  stmts Vec<Stmt>
  ifs Vec<IfData>
@@ -344,7 +344,7 @@ struct Ctx:
  pats Vec<Pat>
  arms Vec<MatchArm>
  carms Vec<CatchArm>
- err_tys Vec<ErrorType>
+ err_tys Vec<err_syntax.ErrorType>
  cargs Vec<CallArg>
  lfields Vec<LitField>
  lam_params Vec<LamParam>
@@ -354,7 +354,7 @@ struct Ctx:
  saved_exprs Vec<SavedExpr>
  saved_stmts Vec<SavedStmt>
  parsed_exprs,parsed_stmts,errs uint
- silent, quiet, sdk_hint, editor_single_file, has_fail_payload, capture_error_aliases bool
+ silent, quiet, sdk_hint, editor_single_file, has_fail_payload, has_payload_type, has_callable_type, capture_error_aliases bool
  editor_roots Vec<EditorRoot>, error_alias_sites Vec<err_syntax.AliasSite>
  grants Vec<pkg_policy.Grant>
 
@@ -432,7 +432,7 @@ Ctx.close() uses alloc:
  grants.close(); editor_roots.close(); error_alias_sites.close(); files.close(); mods.close(); imports.close(); imp_items.close(); decls.close()
  fndecls.close(); fields.close(); params.close(); variants.close()
  imethods.close(); ext_clauses.close(); strs.close(); ids.close()
- tys.close(); exprs.close(); stmts.close(); ifs.close(); elifs.close()
+ tys.close(); callable_errors.close(); exprs.close(); stmts.close(); ifs.close(); elifs.close()
  pats.close(); arms.close(); carms.close(); err_tys.close(); cargs.close(); lfields.close(); lam_params.close(); diags.close(); warnings.close(); fix_index.close()
  saved_exprs.close(); saved_stmts.close(); sp.close(); edited.close()
 

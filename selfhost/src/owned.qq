@@ -28,7 +28,7 @@ pkg result_label(sm *Sema, ty uint, required bool=false) ?str uses alloc mem:
 // Parenthesize the callback result so its uses list cannot absorb the
 // effects or error set of the enclosing factory.
 pkg result_to(sb *Buf, label str) uses alloc:
- group=!str.starts_with(label,"(") && str.contains(label,"OwnedFn(")
+ group=!str.starts_with(label,"(") && (str.contains(label,"OwnedFn(") || str.contains(label,"Fn(") && str.contains(label,"!"))
  if group: sb.push_byte('(')
  sb.push(label)
  if group: sb.push_byte(')')
@@ -170,12 +170,27 @@ pkg note_invocations(sm *Sema, caller, callee, mask uint, direct bool) bool:
 // Before the AST is final the callee is still the original value expression.
 // Record its method dependency explicitly so return inference can revisit it.
 check_call(fc *chk.FnCtx,id uint,ex Expr,fid uint) uint uses alloc mem io:
+ if erased.contract(fc.sm,fc.sm.einfo[ex.a].ty)!=none: return _check_fallible_call(fc,ex,fid)
  ccall.check_packed_recv(fc, ex.a, ex)
  by_type=_supplied(fc.sm,fc.fn_id,fc.sm.fns[fid].recv)!=NO
  if fc.report && !fc.in_probe:
   safety_util.push_u_uniq(&fc.sm.moved.calls,id)
   fc.record_call(fid,by_type,site=id)
  ccall.finish_fn_call(fc,id,ex,fid,by_type=by_type)
+
+_check_fallible_call(fc *chk.FnCtx,ex Expr,fid uint) uint uses alloc mem io:
+ sm=fc.sm; f=sm.fns[fid]
+ if fc.report: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"fallible OwnedFn calls require an error-aware invoke ABI")
+ ccall.check_packed_recv(fc,ex.a,ex)
+ if fc.report && ex.ival!=f.par_n: coll.arg_count(sm.ctx,ex,"closure",f.par_n)
+ for i..ex.ival:
+  ca=sm.ctx.cargs[ex.d+i]
+  if fc.report && ca.has_name: coll.arg_error(sm,ex,"closure",i,NO)
+  pt=if !ca.has_name && i<f.par_n: sm.fparams[f.par_s+i].ty else: NO
+  actual=cexpr.check_expr(fc,ca.val,pt)
+  if i+1<ex.ival: fstr.guard_arg(fc,ca.val,ex.d+i+1,ex.d+ex.ival)
+  if pt!=NO: ccall.check_argument(fc,ca.val,actual,pt)
+ T_ERR
 
 _literal(sm *Sema,r Record) uses alloc mem io:
  ctx=sm.ctx; id=r.literal; ex=ctx.exprs[id]
@@ -187,6 +202,9 @@ _literal(sm *Sema,r Record) uses alloc mem io:
    ExprInfo{ty=field.ty rk=RK_LOCAL r1=b.lid iface_impl=NO})
   ctx.lfields.push(LitField{name=field.name has_name=true val=val line=ex.line col=ex.col})
   if order!=0: sm.tids.push(i)
+ // A rejected conversion leaves a concrete literal for late validation.
+ concrete=sm.mk_struct(r.sid)
+ sm.einfo[id].ty=concrete
  sm.einfo[id].ord_s=order; sm.einfo[id].ord_n=si.f_n
  ctx.save_expr(id)
  node=&ctx.exprs[id]

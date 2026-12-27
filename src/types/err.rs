@@ -2,6 +2,7 @@
 use super::TyId;
 use crate::span::Span;
 use std::collections::{BTreeMap, btree_map::Keys};
+use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, Default)]
 pub struct ErrSet(BTreeMap<String, (Option<TyId>, Span)>);
@@ -10,6 +11,21 @@ impl PartialEq for ErrSet {
     fn eq(&self, other: &Self) -> bool {
         self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|((a, (at, _)), (b, (bt, _)))| a == b && at == bt)
     }
+}
+
+impl Eq for ErrSet {}
+
+impl Hash for ErrSet {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.0.len().hash(h);
+        for (tag, (ty, _)) in &self.0 { tag.hash(h); ty.hash(h); }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum CallableErrors {
+    Open,
+    Closed(ErrSet),
 }
 
 impl ErrSet {

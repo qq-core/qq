@@ -1,13 +1,16 @@
 /// Erase a concrete move closure only when a binding, argument or result requests OwnedFn.
 import ast.*; import tys.*
 
-struct Signature: ty, sig, invoke, close uint
+struct Signature: ty, sig, invoke, close uint, error_contract word
+struct Contract: start, n uint, closed bool
 struct Adapter: src, dst, target, cleanup, invoke, destroy, pack uint
 struct Site: id, adapter, origin_fn uint
 struct FnThunk: target, sig_key, thunk uint
 struct FnSite: id, target, thunk, allowed uint
 struct Registry:
  types Vec<Signature>
+ errors Vec<Contract>
+ rejected Vec<uint>
  adapters Vec<Adapter>
  sites Vec<Site>
  by_site map.U64Map
@@ -17,7 +20,7 @@ struct Registry:
  dispatched, built, converted, fn_built, fn_converted uint
 
 Registry.clear():
- types.clear(); adapters.clear(); sites.clear(); by_site.clear()
+ types.clear(); errors.clear(); rejected.clear(); adapters.clear(); sites.clear(); by_site.clear()
  fn_thunks.clear(); fn_sites.clear(); fn_by_site.clear()
  dispatched=0; built=0; converted=0; fn_built=0; fn_converted=0
 
@@ -25,6 +28,12 @@ pkg signature(sm const *Sema, ty uint) uint:
  if sm.erased.types.len==0 || !owned.is_closure(sm,ty): return NO
  for t in sm.erased.types: if t.ty==ty: return t.sig
  NO
+
+pkg contract(sm const *Sema, ty uint) ?Contract:
+ if sm.erased.errors.len!=0:
+  for t in sm.erased.types:
+   if t.ty==ty && t.error_contract!=0: return sm.erased.errors[(t.error_contract as uint)-1]
+ none
 
 // A private target without a packing site can only have the declared effects.
 pkg target_effects(sm const *Sema, ty uint) uint:
@@ -53,7 +62,7 @@ _helper(sm *Sema, name str, recv, ps, pn, ret, effects, fi, ln, col uint, mod ui
   ret=ret is_priv=true inf_eff=effects erased_helper=true nlocals=pn ret_lid=NO})
  fid
 
-pkg intern(sm *Sema, ps, pn, ret, effects, fi, ln, col uint, report bool) uint uses alloc mem io:
+_validate(sm *Sema, ps,pn,ret,effects,fi,ln,col uint, report bool) uint uses alloc mem io:
  if ret==T_ERR || ret==NO: return T_ERR
  for i..pn:
   ty=sm.tids[ps+i]
@@ -61,10 +70,41 @@ pkg intern(sm *Sema, ps, pn, ret, effects, fi, ln, col uint, report bool) uint u
   if infer.contains_void(sm,ty):
    if report: err_code(sm.ctx,"E116",fi,ln,col,"OwnedFn parameters must have a value type")
    return T_ERR
- sig=sm.mk_closure(ps,pn,ret,effects)
- for t in sm.erased.types: if t.sig==sig: return t.ty
- ip=_marker(sm,sig,"__invoke$")
- dp=_marker(sm,sig,"__destroy$")
+ sm.mk_closure(ps,pn,ret,effects)
+
+pkg intern(sm *Sema, ps,pn,ret,effects,fi,ln,col uint, report bool, open_errors bool=false) uint uses alloc mem io:
+ sig=_validate(sm,ps,pn,ret,effects,fi,ln,col,report)
+ if sig==T_ERR: return T_ERR
+ for t in sm.erased.types:
+  if t.sig!=sig: continue
+  if !open_errors && t.error_contract==0: return t.ty
+  if open_errors && t.error_contract!=0 && !sm.erased.errors[(t.error_contract as uint)-1].closed: return t.ty
+ if open_errors && !mono.callable_contract_fits(sm,sig):
+  mono.emit_mono_limit(sm,fi,ln,col,report,"fallible OwnedFn type exceeds the type complexity limit")
+  return T_ERR
+ _add(sm,sig,fi,ln,col,if open_errors: Contract{} else: none)
+
+pkg intern_closed(sm *Sema, ps,pn,ret,effects,fi,ln,col uint, report bool,tags Vec<str>,items Vec<err_payload.Raised>) uint uses alloc mem io:
+ set=err_payload.Set{tags=tags[..] items=items[..]}
+ if !err_payload.valid(&set): return T_ERR
+ sig=_validate(sm,ps,pn,ret,effects,fi,ln,col,report)
+ if sig==T_ERR: return T_ERR
+ for t in sm.erased.types:
+  if t.sig!=sig || t.error_contract==0: continue
+  c=sm.erased.errors[(t.error_contract as uint)-1]
+  if c.closed && err_payload.same(sm,&set,c.start,c.n): return t.ty
+ if !mono.callable_contract_fits(sm,sig,&set):
+  mono.emit_mono_limit(sm,fi,ln,col,report,"fallible OwnedFn type exceeds the type complexity limit")
+  return T_ERR
+ s,n=err_payload.save(sm,tags,items)
+ _add(sm,sig,fi,ln,col,Contract{start=s n closed=true})
+
+_add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
+ t=sm.tys[sig]; ps=t.a; pn=t.b; ret=clos_ret(t); effects=clos_eff(t)
+ fallible=errors!=none
+ serial=if fallible: sm.structs.len else: sig
+ ip=_marker(sm,serial,if fallible: "__invoke$fallible$" else: "__invoke$")
+ dp=_marker(sm,serial,if fallible: "__destroy$fallible$" else: "__destroy$")
  env=sm.mk_ptr(false,T_U8)
  start=sm.tids.len; sm.tids.push(ip)
  for i..pn: sm.tids.push(sm.tids[ps+i])
@@ -75,7 +115,7 @@ pkg intern(sm *Sema, ps, pn, ret, effects, fi, ln, col uint, report bool) uint u
  sm.sfields.push(SField{name="env" ty=env})
  sm.sfields.push(SField{name="invoke" ty=it})
  sm.sfields.push(SField{name="destroy" ty=dt})
- name=pool.join_u(&sm.ctx.sp,"__erased$",sig)
+ name=pool.join_u(&sm.ctx.sp,if fallible: "__erased$fallible$" else: "__erased$",serial)
  sm.structs.push(SInfo{module=NO orig_mod=NO f_s=fs f_n=3 align=1 name=name})
  tuple_chk.layout_record(sm,sid)
  ty=sm.mk_struct(sid)
@@ -83,7 +123,11 @@ pkg intern(sm *Sema, ps, pn, ret, effects, fi, ln, col uint, report bool) uint u
  close=_helper(sm,"close",sid,0,0,T_VOID,effects|EFF_ALLOC,fi,ln,col)
  sm.structs[sid].invoke_plus_one=invoke+1
  sm.method_map.set(pool.key_mi(&sm.ctx.sp,sid,"close"),close)
- sm.erased.types.push(Signature{ty sig invoke close})
+ tag=0 as word
+ if ec=errors:
+  sm.erased.errors.push(ec)
+  tag=sm.erased.errors.len as word
+ sm.erased.types.push(Signature{=ty =sig =invoke =close error_contract=tag})
  ty
 
 _thunk(sm *Sema, field uint, name str, effects uint, ex Expr) uint uses alloc mem:
@@ -109,6 +153,14 @@ pkg convert(fc *chk.FnCtx, id, src, dst, mode uint) uint uses alloc mem io:
  if !owned.is_closure(sm,src) || signature(sm,src)!=NO: return src
  sig=signature(sm,dst)
  if sig==NO: return src
+ if contract(sm,dst)!=none:
+  if fc.report && !fc.in_probe:
+   if !sm.ctx.silent:
+    for old in sm.erased.rejected: if old==id: return dst
+    sm.erased.rejected.push(id)
+   ex=sm.ctx.exprs[id]
+   err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot construct a fallible OwnedFn without an error-aware invoke ABI")
+  return dst
  target=owned.invoke(sm,sm.tys[src].a)
  fc.record_caller(target)
  fc.eff|=EFF_ALLOC

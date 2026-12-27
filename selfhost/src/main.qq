@@ -237,9 +237,10 @@ _write_wasm_runner(sp *Pool, wasm_p str, is_test, is_web, trace bool, features *
 
 _can_emit(sm *tys.Sema) bool uses alloc mem io:
  if sm.ctx.errs!=0: return false
- if err_runtime.prepare(sm): return true
- io.eprintln("qq: typed error payloads are not yet supported in codegen/run")
- false
+ if issue=err_runtime.prepare_issue(sm):
+  io.eprintln(f"qq: {issue} are not yet supported in codegen/run")
+  return false
+ true
 
 _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  defer: pkg_link.cleanup_stage(fl.link_stage_root)

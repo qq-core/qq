@@ -25,15 +25,25 @@ impl Checker<'_> {
     }
 
     pub(super) fn resolve_err_set(&mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span, subst: Option<&FxMap<String, TyId>>, register: bool) -> ErrSet {
+        self.resolve_err_set_impl(arena, mi, expr, span, subst, (register, true))
+    }
+
+    pub(super) fn resolve_err_set_impl(
+        &mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span,
+        subst: Option<&FxMap<String, TyId>>, (register, report): (bool, bool),
+    ) -> ErrSet {
         let mut set = ErrSet::new();
         let mut reported_aliases: FxSet<&str> = FxSet::default();
         let mut payloads = expr.payloads.iter().peekable();
         for (i, tag) in expr.add.iter().enumerate() {
             if let Some((_, te, at)) = payloads.next_if(|(idx, _, _)| *idx == i) {
-                let mut ty = self.resolve_type_impl(arena, mi, te, *at, subst, true);
-                if ty == self.types.void { self.diags.error("E116", *at, "an error payload cannot be void, use the bare tag"); ty = self.types.error; }
+                let mut ty = self.resolve_type_impl(arena, mi, te, *at, subst, report);
+                if ty == self.types.void {
+                    if report { self.diags.error("E116", *at, "an error payload cannot be void, use the bare tag"); }
+                    ty = self.types.error;
+                }
                 if register { self.register_tag_checked(tag, *at, true); }
-                self.insert_member(&mut set, tag, Some(ty), *at, true);
+                self.insert_member(&mut set, tag, Some(ty), *at, report);
                 continue;
             }
             let report_alias = register && reported_aliases.insert(tag.as_str());
@@ -41,13 +51,13 @@ impl Checker<'_> {
                 Some(Some(alias)) => {
                     for t in &alias {
                         let (ty, origin) = alias.member(t).unwrap();
-                        self.insert_member(&mut set, t, ty, origin, true);
+                        self.insert_member(&mut set, t, ty, origin, report);
                     }
                 }
                 Some(None) => {}
                 None => {
                     if register { self.register_tag_checked(tag, span, true); }
-                    self.insert_member(&mut set, tag, None, span, true);
+                    self.insert_member(&mut set, tag, None, span, report);
                 }
             }
         }
@@ -174,6 +184,10 @@ impl Checker<'_> {
 }
 
 impl Checked {
+    pub fn has_fallible_callable_types(&self) -> bool {
+        self.program.arena.has_fallible_callable_type || self.types.has_fallible_callable_types()
+    }
+
     pub fn has_err_payloads(&self) -> bool {
         // Subtraction and uninstantiated templates can hide a declared payload from the checked sets.
         self.program.arena.has_payload_type || !self.program.arena.fail_payloads.is_empty()

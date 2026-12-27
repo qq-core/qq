@@ -191,9 +191,32 @@ fmt_te_ex(ctx const *Ctx, tid uint, sep, no_str str, sb *Buf) uses alloc:
   sb.push(if k == TE_FNPTR: "fn(" elif te.flag: "OwnedFn(" else: "Fn(")
   for i..te.b { if i > 0: sb.push(sep); fmt_te_ex(ctx, ctx.ids[te.a + i], sep, no_str, sb) }
   sb.push_byte(')')
-  if te.c != NO { sb.push_byte(' '); fmt_te_ex(ctx, te.c, sep, no_str, sb) }
+  if te.c!=NO:
+   group=_ast_callable_ret(ctx,te.c)
+   sb.push_byte(' ')
+   if group: sb.push_byte('(')
+   fmt_te_ex(ctx,te.c,sep,no_str,sb)
+   if group: sb.push_byte(')')
+  if te.error_contract!=0: _fmt_callable_errors(ctx,te.error_contract,sep,no_str,sb)
   if k == TE_CLOSURE && te.s.len > 0 { sb.push(" uses "); sb.push(te.s) }
  elif k == TE_TUPLE { sb.push_byte('('); for i..te.b { if i > 0: sb.push(sep); fmt_te_ex(ctx, ctx.ids[te.a + i], sep, no_str, sb) }; sb.push_byte(')') }
+
+_ast_callable_ret(ctx const *Ctx,id uint) bool:
+ cur=id
+ while ctx.tys[cur].kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: cur=ctx.tys[cur].a
+ ctx.tys[cur].error_contract!=0
+
+_fmt_callable_errors(ctx const *Ctx,source word,sep,no_str str,sb *Buf) uses alloc:
+ ec=ctx.callable_errors[(source as uint)-1]
+ sb.push_byte('!')
+ if !ec.closed: return
+ if ec.add_n==0 && ec.sub_n==0: sb.push("{}")
+ for i..ec.add_n:
+  if i>0: sb.push_byte('|')
+  slot=ec.add_s+i; sb.push(ctx.strs[slot]); t=err_syntax.ty(ctx,slot)
+  if t!=NO:
+   sb.push_byte('('); fmt_te_ex(ctx,t,sep,no_str,sb); sb.push_byte(')')
+ for i..ec.sub_n { sb.push_byte('-'); sb.push(ctx.strs[ec.sub_s+i]) }
 
 fmt_te_to(ctx const *Ctx, tid uint, sb *Buf) uses alloc: fmt_te_ex(ctx, tid, ", ", "void", sb)
 
@@ -289,7 +312,18 @@ _te_eq(ctx const *Ctx, a, b uint) bool:
  if k == TE_ARRAY: return ta.b == tb.b && (ta.c == 0) == (tb.c == 0) && (ta.c == 0 || serve_inc_ast.same_expr(ctx, ctx, ta.c - 1, tb.c - 1)) && _te_eq(ctx, ta.a, tb.a)
  if ta.b != tb.b: return false
  if (k == TE_FNPTR || k == TE_CLOSURE) && !_te_eq(ctx, ta.c, tb.c): return false
+ if ta.error_contract!=tb.error_contract && !_same_callable_errors(ctx,ta.error_contract,tb.error_contract): return false
  for i..ta.b { if !_te_eq(ctx, ctx.ids[ta.a + i], ctx.ids[tb.a + i]): return false }
+ true
+
+_same_callable_errors(ctx const *Ctx,x,y word) bool:
+ if x==0 || y==0: return false
+ a=ctx.callable_errors[(x as uint)-1]; b=ctx.callable_errors[(y as uint)-1]
+ if a.closed!=b.closed || a.add_n!=b.add_n || a.sub_n!=b.sub_n: return false
+ for i..a.add_n:
+  s=a.add_s+i; t=b.add_s+i
+  if ctx.strs[s]!=ctx.strs[t] || !_te_eq(ctx,err_syntax.ty(ctx,s),err_syntax.ty(ctx,t)): return false
+ for i..a.sub_n: if ctx.strs[a.sub_s+i]!=ctx.strs[b.sub_s+i]: return false
  true
 
 _fmt_decl_ex(sm *Sema, mi uint, dl Decl, layout, incl_gen, only_pub bool, sb *Buf) bool uses alloc mem:

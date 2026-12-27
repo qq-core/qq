@@ -1,4 +1,4 @@
-/// Declaration collection, error-alias resolution, and layout stepping.
+/// Declaration collection and layout stepping.
 
 import ast.*; import pool.*; import tys.*
 reg_mods(sm *Sema) uses alloc mem:
@@ -132,52 +132,6 @@ reg_shells(sm *Sema) Vec<bool> uses alloc mem io:
     sm.consts.push(ConstInfo{ty=T_U64 ftxt="" is_priv=pool.is_priv(dl.name)})
     sm.const_map.set(mk, cid); imports.record_sym(sm, mi, mk, imports.SYM_CONST)
  dup
-
-resolve_aliases(sm *Sema) uses alloc mem io:
- na = sm.ealiases.len
- if na == 0: return
- use al_mod = vec.zeros<uint>(na); use al_decl = vec.filled<uint>(na, NO)
- kb byte[128]
- for mi..sm.ctx.mods.len:
-  m = sm.ctx.mods[mi]
-  for di..m.decl_n:
-   idx = m.decl_s + di; dl = sm.ctx.decls[idx]
-   if dl.kind != DK_ERRALIAS: continue
-   aid = sm.ealias_map.get(key_mi_buf(kb, mi, dl.name, &sm.ctx.sp)) ?? NO
-   if aid != NO && al_decl[aid] == NO { al_mod[aid] = mi; al_decl[aid] = idx }
- use color = vec.zeros<byte>(na); use cyclic = vec.zeros<byte>(na)
- use in_pos = vec.zeros<uint>(na)
- use stk_u = vec.new<uint>(); use stk_i = vec.new<uint>(); use order = vec.with_cap<uint>(na)
- for root..na:
-  if color[root] != 0 || al_decl[root] == NO: continue
-  color[root] = 1; in_pos[root] = 0; stk_u.push(root); stk_i.push(0)
-  while stk_u.len > 0:
-   top = stk_u.len - 1; u = stk_u[top]; ti = stk_i[top]
-   dl = sm.ctx.decls[al_decl[u]]; tot = dl.b + dl.d
-   if ti >= tot { stk_u.truncate(top); stk_i.truncate(top); color[u] = 2; order.push(u); continue }
-   stk_i[top] = ti + 1
-   if ti<dl.b&&err_syntax.ty(sm.ctx,dl.a+ti)!=NO: continue
-   tg = if ti < dl.b: sm.ctx.strs[dl.a + ti] else: sm.ctx.strs[dl.c + (ti - dl.b)]
-   v = imports.lookup_err_alias(sm, al_mod[u], tg, dl.file, dl.line, dl.col, false)
-   if v == NO || v == imports.ERR_ALIAS_INVALID || al_decl[v] == NO: continue
-   if color[v] == 0 { color[v] = 1; in_pos[v] = stk_u.len; stk_u.push(v); stk_i.push(0) }
-   elif color[v] == 1 { for k in in_pos[v]..stk_u.len: cyclic[stk_u[k]] = 1 }
- for aid..na:
-  dl=sm.ctx.decls[al_decl[aid]]
-  err_payload.validate_aliases(sm,al_mod[aid],dl.a,dl.b,dl.c,dl.d,SourceLoc{dl.file dl.line dl.col})
-  if cyclic[aid] != 0:
-   err_code(sm.ctx, "E117", dl.file, dl.line, dl.col, join3(&sm.ctx.sp, "cyclic error alias '", dl.name, "'")); sm.ealiases[aid].ready = true
- for oi..order.len:
-  u = order[oi]; if cyclic[u] != 0: continue
-  dl = sm.ctx.decls[al_decl[u]]
-  es,en=err_payload.resolve(sm,al_mod[u],dl.a,dl.b,dl.c,dl.d,SourceLoc{dl.file dl.line dl.col},NO,0,0,false)
-  sm.ealiases[u].s = es; sm.ealiases[u].n = en; sm.ealiases[u].ready = true
- // Register the final members in declaration order, independent of alias dependencies.
- for aid..na:
-  al=sm.ealiases[aid]
-  if al.n==0: continue
-  dl=sm.ctx.decls[al_decl[aid]]
-  for i..al.n: sm.register_tag(sm.strs[al.s+i],dl.file,dl.line,dl.col)
 
 step_types(sm *Sema, rep bool) uint uses alloc mem io:
  chg = NO; kb byte[128]

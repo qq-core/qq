@@ -30,6 +30,7 @@ pub(super) fn retention_message(cleanup: bool) -> &'static str {
 #[derive(Default)]
 pub(super) struct Erased {
     signatures: FxMap<TyId, TyId>,
+    fallible_signatures: FxMap<(TyId, CallableErrors), TyId>,
     pending: Vec<StructId>,
     pub(super) private_targets: FxMap<TyId, Effects>,
     adapters: FxMap<(TyId, TyId), FnId>,
@@ -44,18 +45,31 @@ pub(super) struct Erased {
 }
 
 impl Checker<'_> {
-    pub(super) fn erased_type(&mut self, mi: usize, sig: TyId, span: Span, report: bool) -> TyId {
-        if let Some(&ty) = self.erased.signatures.get(&sig) { return ty; }
+    pub(super) fn erased_type(&mut self, mi: usize, sig: TyId, errors: Option<CallableErrors>, span: Span, report: bool) -> TyId {
+        let key = errors.map(|errors| (sig, errors));
+        let cached = if let Some(key) = &key { self.erased.fallible_signatures.get(key) }
+            else { self.erased.signatures.get(&sig) };
+        if let Some(&ty) = cached { return ty; }
         let Ty::Closure { mut params, ret, effects } = self.types.get(sig).clone() else { unreachable!() };
         if params.contains(&self.types.error) || ret == self.types.error { return self.types.error; }
         if params.iter().any(|&t| self.contains_void(t)) {
             if report { self.diags.error("E116", span, "OwnedFn parameters must have a value type"); }
             return self.types.error;
         }
+        if let Some((_, errors)) = &key {
+            let mut budget = super::callable_errors::TYPE_NODE_LIMIT - 1;
+            if !self.callable_contract_fits(sig, errors, 1, &mut budget) {
+                self.mono_error(span, report, "fallible OwnedFn type exceeds the type complexity limit");
+                return self.types.error;
+            }
+        }
         // Indirect call summaries group targets by function pointer type. Keep
         // different effect sets and zero-argument invokes distinct from cleanup.
+        let serial = self.types.structs.len();
+        let name = |purpose| if key.is_some() { format!("__{purpose}$fallible${serial}") }
+            else { format!("__{purpose}${}", sig.0) };
         let mut marker = |purpose| {
-            let s = self.push_struct_shell(mi, format!("__{purpose}${}", sig.0), false, None, span);
+            let s = self.push_struct_shell(mi, name(purpose), false, None, span);
             let ty = self.types.intern(Ty::Struct(s));
             self.types.ptr(false, ty)
         };
@@ -67,12 +81,15 @@ impl Checker<'_> {
             ("destroy", self.types.fn_ptr(vec![destroy], self.types.void)),
         ];
         self.erased.private_targets.extend([(fields[1].1, effects), (fields[2].1, effects)]);
-        let sid = self.push_struct_shell(mi, format!("__erased${}", sig.0), false, None, span);
+        let sid = self.push_struct_shell(mi, name("erased"), false, None, span);
         let info = &mut self.types.structs[sid.0 as usize];
         info.erased_signature = Some(sig);
         info.fields = fields.into_iter().map(|(name, ty)| StructFieldInfo { name: name.into(), ty, offset: 0 }).collect();
         let ty = self.layout_inline_record(sid);
-        self.erased.signatures.insert(sig, ty);
+        if let Some(key) = key {
+            self.types.set_erased_errors(ty, key.1.clone());
+            self.erased.fallible_signatures.insert(key, ty);
+        } else { self.erased.signatures.insert(sig, ty); }
         self.erased.pending.push(sid);
         ty
     }
@@ -110,7 +127,8 @@ impl Checker<'_> {
 
     pub(super) fn erase_value(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, from: TyId,
                               expected: Option<TyId>, mode: u8) -> TyId {
-        if self.erased.signatures.is_empty() || mode & (MODE_CALLEE | MODE_DISCARD | MODE_STMT | super::expr::MODE_PEER) != 0
+        if (self.erased.signatures.is_empty() && self.erased.fallible_signatures.is_empty())
+            || mode & (MODE_CALLEE | MODE_DISCARD | MODE_STMT | super::expr::MODE_PEER) != 0
             || self.expr_has_err[id.0 as usize]
         { return from; }
         let Some(to) = expected else { return from };
@@ -118,6 +136,12 @@ impl Checker<'_> {
         let (Ty::Struct(src), Ty::Struct(dst)) = (self.types.get(from), self.types.get(to)) else { return from };
         let (src, dst) = (*src, *dst);
         let Some(invoke) = self.types.owned_invoke(src) else { return from };
+        if self.types.erased_errors(to).is_some() {
+            if ctx.report && self.erased.sites.insert(id) {
+                self.diags.error("E116", arena.get_expr(id).1, "cannot construct a fallible OwnedFn without an error-aware invoke ABI");
+            }
+            return to;
+        }
         self.record_caller(ctx, invoke);
         ctx.used_effects = ctx.used_effects.union(Effects::ALLOC);
         if !ctx.report || !self.erased.sites.insert(id) { return to; }

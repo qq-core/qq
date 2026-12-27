@@ -140,8 +140,7 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
     c.register_modules(&mut modules);
     c.modules = &modules;
     c.register_shells(&modules);
-    c.resolve_types_and_consts(&arena, &modules);
-    c.resolve_all_err_aliases(&arena, &modules);
+    c.resolve_types_and_error_aliases(&arena, &modules);
     let ntypes = c.types.structs.len() + c.types.enums.len();
     c.register_externs_globals_fns(&arena, &modules);
     c.prepare_erased();
@@ -203,13 +202,13 @@ impl Checker<'_> {
         const MAX_DEPTH: u32 = 64;
         const MAX_TOTAL: usize = 8192;
         let total = self.mono_structs.len() + self.mono_enums.len() + self.mono_fns.len() + self.mono_methods.len();
-        let mut budget = 512u32;
+        let mut budget = super::callable_errors::TYPE_NODE_LIMIT;
         if self.mono_depth < MAX_DEPTH && total < MAX_TOTAL && args.iter().all(|&a| self.ty_mono_ok(a, 0, &mut budget)) { return true; }
         self.emit_mono_limit(span, report);
         false
     }
 
-    fn ty_mono_ok(&self, ty: TyId, d: u32, budget: &mut u32) -> bool {
+    pub(super) fn ty_mono_ok(&self, ty: TyId, d: u32, budget: &mut u32) -> bool {
         if d >= 64 || *budget == 0 { return false; }
         *budget -= 1;
         match self.types.get(ty) {
@@ -217,6 +216,7 @@ impl Checker<'_> {
             Ty::FnPtr { params, ret } | Ty::Closure { params, ret, .. } => self.ty_mono_ok(*ret, d + 1, budget) && params.iter().all(|&p| self.ty_mono_ok(p, d + 1, budget)),
             Ty::Struct(sid) => {
                 let si = &self.types.structs[sid.0 as usize];
+                if let Some(sig) = si.erased_signature && let Some(errors) = self.types.erased_errors(ty) { return self.callable_contract_fits(sig, errors, d + 1, budget); }
                 if si.name.starts_with("__tup$") { si.fields.iter().all(|f| self.ty_mono_ok(f.ty, d + 1, budget)) }
                 else { si.generic_origin.as_ref().is_none_or(|(_, _, a)| a.iter().all(|&x| self.ty_mono_ok(x, d + 1, budget))) }
             }

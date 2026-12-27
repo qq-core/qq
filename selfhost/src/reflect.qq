@@ -399,9 +399,34 @@ rf_expand_te(ec *ExpCtx, tid uint) uint uses alloc mem:
  if k == TE_GENERIC { na = rf_expand_tes(ec, te.a, te.b); return add_te(ec.fc.sm.ctx, TyExpr{kind=TE_GENERIC a=na b=te.b s=te.s s2=te.s2}) }
  if k in TE_PTR, TE_SLICE, TE_OPT { na = rf_expand_te(ec, te.a); return add_te(ec.fc.sm.ctx, TyExpr{kind=k a=na flag=te.flag}) }
  if k == TE_ARRAY { na = rf_expand_te(ec, te.a); return add_te(ec.fc.sm.ctx, TyExpr{kind=TE_ARRAY a=na b=te.b c=te.c s=te.s s2=te.s2 flag=te.flag}) }
- if k in TE_FNPTR, TE_CLOSURE { na = rf_expand_tes(ec, te.a, te.b); nc = if te.c == NO: NO else: rf_expand_te(ec, te.c); return add_te(ec.fc.sm.ctx, TyExpr{kind=k a=na b=te.b c=nc s=te.s flag=te.flag}) }
+ if k in TE_FNPTR, TE_CLOSURE:
+  na=rf_expand_tes(ec,te.a,te.b)
+  nc=if te.c==NO: NO else: rf_expand_te(ec,te.c)
+  errors=_expand_callable_errors(ec,te.error_contract)
+  return add_te(ctx,TyExpr{kind=k a=na b=te.b c=nc s=te.s flag=te.flag error_contract=errors})
  if k == TE_TUPLE { na = rf_expand_tes(ec, te.a, te.b); return add_te(ec.fc.sm.ctx, TyExpr{kind=TE_TUPLE a=na b=te.b}) }
  tid
+
+_expand_callable_errors(ec *ExpCtx,source word) word uses alloc mem:
+ if source==0: return 0
+ ctx=ec.fc.sm.ctx; contract=ctx.callable_errors[(source as uint)-1]
+ use payloads=Vec<err_syntax.ErrorType>{}
+ for i..contract.add_n:
+  if p=err_syntax.lookup(ctx,contract.add_s+i):
+   tid=rf_expand_te(ec,p.ty)
+   if tid!=p.ty: payloads.push(err_syntax.ErrorType{i tid p.line p.col})
+ if payloads.len==0: return source
+ start=ctx.strs.len
+ for i..contract.add_n: ctx.strs.push(ctx.strs[contract.add_s+i])
+ pi=0
+ for i..contract.add_n:
+  if pi<payloads.len && payloads[pi].slot==i:
+   p=payloads[pi]; ctx.err_tys.push(err_syntax.ErrorType{start+i p.ty p.line p.col}); pi++
+  elif p=err_syntax.lookup(ctx,contract.add_s+i):
+   ctx.err_tys.push(err_syntax.ErrorType{start+i p.ty p.line p.col})
+ contract.add_s=start
+ ctx.callable_errors.push(contract)
+ ctx.callable_errors.len as word
 
 pkg comptime_err_shadowed(sm *Sema, fid uint) bool uses alloc mem io:
  ce = "comptime_error"; f = sm.fns[fid]

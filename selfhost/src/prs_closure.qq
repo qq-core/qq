@@ -1,0 +1,42 @@
+/// Function pointer and language closure type syntax.
+import ast.*;import prs.*;import tok.*
+
+pkg parse(p *Parser,is_clos,named,owned,reserve_bang bool) uint uses alloc mem io:
+ _=p.expect(TK_LPAREN,"`(`")
+ m=p.sc.ids.len;std=p.tdepth;p.tdepth=0
+ while !p.at(TK_RPAREN)&&!p.at_stmt_end():
+  bef=p.pos
+  ty=p.parse_ty();p.sc.ids.push(ty)
+  _=p.eat(TK_COMMA)
+  if p.pos==bef: _=p.bump()
+ p.tdepth=std
+ _=p.expect(TK_RPAREN,"`)`")
+ rt=p.parse_opt_ret(named)
+ sp=p.commit_ids(m)
+ if !is_clos: return add_te(p.ctx,TyExpr{kind=TE_FNPTR a=sp.s b=sp.n c=rt})
+ contract=0 as word
+ if owned&&!reserve_bang&&!p.pending_gt&&p.eat(TK_BANG):
+  errors=err_syntax.CallableErrors{}
+  if p.at_id()&&!(p.cur().ws&&(p.at_clause_kw("req",true)||p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p)
+  elif p.at(TK_LBRACE)&&p.peek_kind(1)==TK_RBRACE {p.pos+=2;errors.closed=true}
+  p.ctx.callable_errors.push(errors)
+  p.ctx.has_callable_type=true
+  contract=p.ctx.callable_errors.len as word
+ add_te(p.ctx,TyExpr{kind=TE_CLOSURE a=sp.s b=sp.n c=rt s=_effects(p,named) flag=owned error_contract=contract})
+
+_effects(p *Parser,named bool) str uses alloc mem io:
+ if p.pending_gt||p.pending_eq||!p.eat(TK_USES): return ""
+ sb=str.buf_new()
+ while p.at_id()&&!p.at_clause_kw("req",false)&&!p.at_clause_kw("ens",false)&&p.peek_kind(1)!=TK_LPAREN:
+  if named&&p.at_use_param(): break
+  // A typed or defaulted parameter may be named `mem`. Only the callback can default to none.
+  if named&&sb.len>0:
+   def=p.peek_kind(1)==TK_EQ
+   value=2
+   while def&&p.peek_kind(value)==TK_LPAREN: value++
+   if (def&&p.peek_kind(value)!=TK_NONE)||p.peek_kind(1)==TK_COLON||p.starts_ty_at(p.pos+1): break
+  if sb.len>0: sb.push_byte(' ')
+  sb.push(p.bump_str())
+  if p.at(TK_COMMA)&&(p.peek_kind(1)!=TK_IDENT||tys.eff_bit(p.peek(1).text)==0||p.starts_ty_at(p.pos+1)): break
+  _=p.eat(TK_COMMA)
+ p.ctx.sp.take(&sb)

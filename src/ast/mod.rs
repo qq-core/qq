@@ -5,6 +5,7 @@ pub use visibility::FieldDecl;
 pub use ops::{AssignOp, BinOp, UnOp};
 
 use crate::span::{FileId, Span};
+use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);
@@ -17,6 +18,7 @@ pub struct Arena {
     pub exprs: Vec<(Expr, Span)>,
     pub stmts: Vec<(Stmt, Span)>,
     pub has_payload_type: bool,
+    pub has_fallible_callable_type: bool,
     pub fail_payloads: std::collections::HashMap<StmtId, ExprId>,
 }
 
@@ -208,36 +210,34 @@ pub struct ErrSetExpr {
     pub sub: Vec<String>,
 }
 
+// Payload spans locate diagnostics and have no effect on type identity.
+impl PartialEq for ErrSetExpr {
+    fn eq(&self, other: &Self) -> bool {
+        self.add == other.add && self.sub == other.sub
+            && self.payloads.iter().map(|(i, ty, _)| (i, ty)).eq(other.payloads.iter().map(|(i, ty, _)| (i, ty)))
+    }
+}
+impl Eq for ErrSetExpr {}
+impl Hash for ErrSetExpr {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.add.hash(h); self.sub.hash(h); self.payloads.len().hash(h);
+        for (i, ty, _) in &self.payloads { i.hash(h); ty.hash(h); }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeExpr {
     Named(String),
     Qual(String, String),
-    Generic {
-        module: Option<String>,
-        name: String,
-        args: Vec<TypeExpr>,
-    },
-    Ptr {
-        is_const: bool,
-        inner: Box<TypeExpr>,
-    },
+    Generic { module: Option<String>, name: String, args: Vec<TypeExpr> },
+    Ptr { is_const: bool, inner: Box<TypeExpr> },
     Slice { is_const: bool, inner: Box<TypeExpr> },
     /// Fixed array with an integer, a constant name or a layout/length property.
-    Array {
-        inner: Box<TypeExpr>,
-        len: ArrayLen,
-    },
+    Array { inner: Box<TypeExpr>, len: ArrayLen },
     Opt(Box<TypeExpr>),
-    FnPtr {
-        params: Vec<TypeExpr>,
-        ret: Option<Box<TypeExpr>>,
-    },
-    Closure {
-        owned: bool,
-        params: Vec<TypeExpr>,
-        ret: Option<Box<TypeExpr>>,
-        effects: Vec<String>,
-    },
+    FnPtr { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>> },
+    Closure { owned: bool, fallible: bool, params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>,
+        effects: Vec<String>, err_set: Option<Box<ErrSetExpr>> },
     Tuple(Vec<TypeExpr>),
     Void,
 }

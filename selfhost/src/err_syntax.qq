@@ -1,5 +1,8 @@
 /// Store explicit payload types by error-set slot.
-import ast.*
+import ast.*; import prs.*; import tok.*
+
+struct ErrorType: slot, ty, line, col uint
+struct CallableErrors: add_s, add_n, sub_s, sub_n uint, closed bool
 
 // Keep identifier slices from the original source for editor lookup.
 struct AliasSite: file uint, qual,name str
@@ -14,3 +17,30 @@ pkg lookup(ctx const *Ctx,slot uint) ?ErrorType:
 
 pkg ty(ctx const *Ctx,slot uint) uint:
  if item=lookup(ctx,slot): item.ty else: NO
+
+// Keep payload slots local until their tag span is committed. A nested
+// callable can commit its own tags while the parent payload is parsed.
+pkg parse_set(p *Parser) CallableErrors uses alloc mem io:
+ base=p.sc.strs.len; subs=p.sc.strs2.len; remove=false
+ use payloads=Vec<ErrorType>{}
+ while true:
+  t=p.cur(); tag=p.expect_id("error tag")
+  if tag.len==0: break
+  qual=""; name=tag
+  if p.at(TK_DOT) && p.peek_kind(1)==TK_IDENT:
+   p.pos++; qual=tag; name=p.bump_str(); tag=pool.join3(&p.ctx.sp,qual,".",name)
+  if p.at(TK_LPAREN):
+   open=p.bump()
+   if qual.len>0: err_code(p.ctx,"E010",p.file,open.line,open.col,"qualified error aliases do not take a payload type")
+   elif remove: err_code(p.ctx,"E010",p.file,open.line,open.col,"subtract the bare error tag without its payload type")
+   ty=p.parse_ty()
+   phead.end_payload(p)
+   if !remove: payloads.push(ErrorType{p.sc.strs.len-base ty t.line t.col})
+  elif p.ctx.capture_error_aliases: p.ctx.error_alias_sites.push(AliasSite{p.file qual name})
+  if remove: p.sc.strs2.push(tag) else: p.sc.strs.push(tag)
+  remove=p.eat(TK_MINUS)
+  if !remove&&!p.eat(TK_PIPE): break
+ add=p.commit_strs(base); sub=commit<str>(&p.ctx.strs,&p.sc.strs2,subs)
+ if payloads.len>0: p.ctx.has_payload_type=true
+ for item in payloads: p.ctx.err_tys.push(ErrorType{slot=add.s+item.slot ty=item.ty line=item.line col=item.col})
+ CallableErrors{add_s=add.s add_n=add.n sub_s=sub.s sub_n=sub.n closed=true}

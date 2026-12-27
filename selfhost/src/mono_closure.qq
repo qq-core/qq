@@ -1,0 +1,24 @@
+/// Resolve callable error contracts and locate type parameters in their payloads.
+import ast.*;import tys.*
+
+pkg resolve(sm *Sema,mi uint,te TyExpr,ss,sn,ps,pn,ret,eff uint,at SourceLoc,report bool) uint uses alloc mem io:
+ if !te.flag:
+  if report: err_code(sm.ctx,"E116",at.file,at.line,at.col,"fallible closure signatures require OwnedFn")
+  return T_ERR
+ src=sm.ctx.callable_errors[(te.error_contract as uint)-1]
+ if !src.closed: return erased.intern(sm,ps,pn,ret,eff,at.file,at.line,at.col,report,open_errors=true)
+ tags,items=err_payload.gather(sm,mi,src.add_s,src.add_n,src.sub_s,src.sub_n,at,ss=ss,ns=sn,report=report)
+ erased.intern_closed(sm,ps,pn,ret,eff,at.file,at.line,at.col,report,tags,items)
+
+pkg mentions(ctx const *Ctx,id uint,name str) bool:
+ if id==NO: return false
+ t=&ctx.tys[id]
+ if t.kind==TE_NAMED: return t.s==name
+ if t.kind in TE_PTR,TE_SLICE,TE_ARRAY,TE_OPT: return mentions(ctx,t.a,name)
+ if t.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
+  for i..t.b: if mentions(ctx,ctx.ids[t.a+i],name): return true
+ if (t.kind in TE_FNPTR,TE_CLOSURE)&&mentions(ctx,t.c,name): return true
+ if t.error_contract!=0:
+  e=ctx.callable_errors[(t.error_contract as uint)-1]
+  for i..e.add_n: if mentions(ctx,err_syntax.ty(ctx,e.add_s+i),name): return true
+ false

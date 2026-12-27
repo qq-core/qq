@@ -9,8 +9,9 @@ fn mentions(ty: &TypeExpr, name: &str) -> bool {
         TypeExpr::Ptr { inner, .. } | TypeExpr::Slice { inner, .. }
         | TypeExpr::Array { inner, .. } | TypeExpr::Opt(inner) => has(inner),
         TypeExpr::Generic { args, .. } | TypeExpr::Tuple(args) => args.iter().any(has),
-        TypeExpr::FnPtr { params, ret } | TypeExpr::Closure { params, ret, .. } =>
-            params.iter().any(has) || ret.as_deref().is_some_and(has),
+        TypeExpr::FnPtr { params, ret } => params.iter().any(has) || ret.as_deref().is_some_and(has),
+        TypeExpr::Closure { params, ret, err_set, .. } => params.iter().any(has) || ret.as_deref().is_some_and(has)
+            || err_set.as_ref().is_some_and(|es| es.payloads.iter().any(|(_, ty, _)| has(ty))),
         TypeExpr::Qual(..) | TypeExpr::Void => false,
     }
 }
@@ -185,12 +186,22 @@ impl Checker<'_> {
                 self.types.array(it, n)
             }
             TypeExpr::FnPtr { params, ret } => { let ps = params.iter().map(|p| self.resolve_type_mode(arena, mi, p, span, subst, (report, recover))).collect(); let rt = ret.as_ref().map_or(self.types.void, |r| self.resolve_type_mode(arena, mi, r, span, subst, (report, recover))); self.types.fn_ptr(ps, rt) }
-            TypeExpr::Closure { params, ret, effects, owned } => {
+            TypeExpr::Closure { params, ret, effects, owned, fallible, err_set } => {
                 let ps = params.iter().map(|p| self.resolve_type_mode(arena, mi, p, span, subst, (report, recover))).collect();
                 let rt = ret.as_ref().map_or(self.types.void, |r| self.resolve_type_mode(arena, mi, r, span, subst, (report, recover)));
                 let ef = self.parse_effects(effects, span, report);
+                if !owned && (*fallible || err_set.is_some()) {
+                    if report { self.diags.error("E116", span, "fallible closure signatures require OwnedFn"); }
+                    return self.types.error;
+                }
                 let sig = self.types.closure(ps, rt, ef);
-                if *owned { self.erased_type(mi, sig, span, report) } else { sig }
+                if !owned { return sig; }
+                let errors = if let Some(es) = err_set {
+                    let es = self.resolve_err_set_impl(arena, mi, es, span, subst, (report, report));
+                    if es.iter().any(|tag| es.payload(tag) == Some(self.types.error)) { return self.types.error; }
+                    Some(CallableErrors::Closed(es))
+                } else { fallible.then_some(CallableErrors::Open) };
+                self.erased_type(mi, sig, errors, span, report)
             }
             TypeExpr::Tuple(elems) => { let es: Vec<TyId> = elems.iter().map(|e| self.resolve_type_mode(arena, mi, e, span, subst, (report, recover))).collect(); self.intern_tuple(&es, span) }
         }
@@ -364,59 +375,6 @@ impl Checker<'_> {
                 for m in methods { check("parameter", &mut m.params.iter().map(|p| (p.name.as_str(), p.span)), true); }
             }
             _ => {}
-        }
-    }
-
-    fn ty_to_type_expr(&self, ty: TyId, from_mod: usize) -> TypeExpr {
-        let mut budget = 4096u32;
-        self.ty_to_te(ty, from_mod, &mut budget)
-    }
-
-    fn ty_to_te(&self, ty: TyId, from_mod: usize, budget: &mut u32) -> TypeExpr {
-        if *budget == 0 { return TypeExpr::Void; }
-        *budget -= 1;
-        // Local specializations can share a mangled name when their arguments come from different modules.
-        let qual = |m: usize, n: &str| TypeExpr::Named(if m == from_mod && !n.contains('$') {
-            n.to_owned()
-        } else { format!("__rf${}", ty.0) });
-        match self.types.get(ty) {
-            Ty::Void | Ty::Error => TypeExpr::Void,
-            Ty::Bool => TypeExpr::Named("bool".into()),
-            Ty::Int { bits, signed: false } => TypeExpr::Named(format!("u{bits}")),
-            Ty::Int { bits, signed: true } => TypeExpr::Named(format!("i{bits}")),
-            Ty::Float { bits } => TypeExpr::Named(format!("f{bits}")),
-            Ty::Str => TypeExpr::Named("str".into()),
-            Ty::Bytes => TypeExpr::Named("bytes".into()),
-            Ty::Ptr { is_const, inner } => TypeExpr::Ptr { is_const: *is_const, inner: Box::new(self.ty_to_te(*inner, from_mod, budget)) },
-            Ty::Slice { is_const, inner } => TypeExpr::Slice { is_const: *is_const, inner: Box::new(self.ty_to_te(*inner, from_mod, budget)) },
-            Ty::Array { inner, len } => TypeExpr::Array { inner: Box::new(self.ty_to_te(*inner, from_mod, budget)), len: ArrayLen::Lit(*len) },
-            Ty::Opt(inner) => TypeExpr::Opt(Box::new(self.ty_to_te(*inner, from_mod, budget))),
-            Ty::Struct(sid) => {
-                let si = &self.types.structs[sid.0 as usize];
-                if si.name.starts_with("__tup$") {
-                    TypeExpr::Tuple(si.fields.iter().map(|f| self.ty_to_te(f.ty, from_mod, budget)).collect())
-                } else { qual(si.module, &si.name) }
-            }
-            Ty::Enum(eid) => { let ei = &self.types.enums[eid.0 as usize]; qual(ei.module, &ei.name) }
-            Ty::Iface(iid) => { let ii = &self.types.ifaces[iid.0 as usize]; qual(ii.module, &ii.name) }
-            Ty::FnPtr { params, ret } => TypeExpr::FnPtr { params: params.iter().map(|&p| self.ty_to_te(p, from_mod, budget)).collect(), ret: (*ret != self.types.void).then(|| Box::new(self.ty_to_te(*ret, from_mod, budget))) },
-            Ty::Closure { params, ret, effects } => TypeExpr::Closure { owned: false, params: params.iter().map(|&p| self.ty_to_te(p, from_mod, budget)).collect(), ret: (*ret != self.types.void).then(|| Box::new(self.ty_to_te(*ret, from_mod, budget))), effects: effects.names().into_iter().map(String::from).collect() },
-        }
-    }
-
-    fn subst_te(&self, te: &TypeExpr, mi: usize, s: &FxMap<String, TyId>) -> TypeExpr {
-        match te {
-            TypeExpr::Named(n) => s.get(n).map_or_else(|| TypeExpr::Named(n.clone()), |&t| self.ty_to_type_expr(t, mi)),
-            TypeExpr::Qual(m, n) => TypeExpr::Qual(m.clone(), n.clone()),
-            TypeExpr::Generic { module, name, args } => TypeExpr::Generic { module: module.clone(), name: name.clone(), args: args.iter().map(|a| self.subst_te(a, mi, s)).collect() },
-            TypeExpr::Ptr { is_const, inner } => TypeExpr::Ptr { is_const: *is_const, inner: Box::new(self.subst_te(inner, mi, s)) },
-            TypeExpr::Slice { is_const, inner } => TypeExpr::Slice { is_const: *is_const, inner: Box::new(self.subst_te(inner, mi, s)) },
-            TypeExpr::Array { inner, len } => TypeExpr::Array { inner: Box::new(self.subst_te(inner, mi, s)), len: len.clone() },
-            TypeExpr::Opt(i) => TypeExpr::Opt(Box::new(self.subst_te(i, mi, s))),
-            TypeExpr::FnPtr { params, ret } => TypeExpr::FnPtr { params: params.iter().map(|p| self.subst_te(p, mi, s)).collect(), ret: ret.as_ref().map(|r| Box::new(self.subst_te(r, mi, s))) },
-            TypeExpr::Closure { params, ret, effects, owned } => TypeExpr::Closure { owned: *owned, params: params.iter().map(|p| self.subst_te(p, mi, s)).collect(), ret: ret.as_ref().map(|r| Box::new(self.subst_te(r, mi, s))), effects: effects.clone() },
-            TypeExpr::Tuple(es) => TypeExpr::Tuple(es.iter().map(|e| self.subst_te(e, mi, s)).collect()),
-            TypeExpr::Void => TypeExpr::Void,
         }
     }
 

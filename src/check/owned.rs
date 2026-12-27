@@ -156,6 +156,29 @@ impl Checker<'_> {
 
     pub(super) fn owned_call(&mut self, ctx: &mut FnCtx, ty: TyId, site: &CallSite<'_>) -> Option<TyId> {
         let Ty::Struct(sid) = *self.types.get(ty) else { return None };
+        if self.types.erased_errors(ty).is_some() {
+            if ctx.report {
+                self.diags.error("E116", site.span, "fallible OwnedFn calls require an error-aware invoke ABI");
+            }
+            self.non_generic(ctx, site);
+            self.check_packed_recv(site.arena, ctx, site.callee, site.span);
+            let sig = self.types.erased_signature(ty).expect("fallible erased signature");
+            let Ty::Closure { params, .. } = self.types.get(sig) else { unreachable!() };
+            self.check_arity(ctx, "closure", params.len(), site.args.len(), site.span);
+            for (i, arg) in site.args.iter().enumerate() {
+                let Ty::Closure { params, .. } = self.types.get(sig) else { unreachable!() };
+                let expected = if let Some(name) = &arg.name {
+                    if ctx.report {
+                        self.diags.error("E121", site.arena.get_expr(arg.value).1,
+                            format!("unknown named argument '{name}' in call to 'closure'"));
+                    }
+                    None
+                } else { params.get(i).copied() };
+                let actual = self.check_expr(site.arena, ctx, arg.value, expected);
+                if let Some(want) = expected { self.check_argument(site.arena, ctx, arg.value, (actual, want), None, None); }
+            }
+            return Some(self.types.error);
+        }
         self.prepare_erased();
         let fid = self.types.owned_invoke(sid)?;
         self.non_generic(ctx, site);

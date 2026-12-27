@@ -5,7 +5,7 @@ MAX_NEST = 512; MAX_CHAIN = 256
 
 struct Mark:
  pos, errs, body_end, body_colon, alias_sites uint
- silent, pending_gt, pending_eq bool
+ silent, pending_gt, pending_eq, has_payload_type, has_callable_type bool
  tdepth, depth uint
 
 struct Frame: kind, mode, bef, saved_ve uint, saved_brace, saved_iif, saved_no_icatch bool
@@ -317,7 +317,11 @@ Parser.bad_e() uint uses alloc:
  t = cur(); add_e(ctx, mk_e(EK_INT, file, t.line, t.col))
 
 Parser.save() Mark:
- Mark{=pos errs=ctx.errs silent=ctx.silent pending_gt pending_eq tdepth depth body_end body_colon alias_sites=ctx.error_alias_sites.len}
+ Mark{
+  =pos errs=ctx.errs silent=ctx.silent pending_gt pending_eq tdepth depth body_end body_colon
+  alias_sites=ctx.error_alias_sites.len
+  has_payload_type=ctx.has_payload_type has_callable_type=ctx.has_callable_type
+ }
 
 Parser.restore(m Mark):
  pos = m.pos
@@ -325,6 +329,7 @@ Parser.restore(m Mark):
  ctx.errs = m.errs
  if ctx.capture_error_aliases: ctx.error_alias_sites.truncate(m.alias_sites)
  ctx.silent = m.silent
+ ctx.has_payload_type=m.has_payload_type; ctx.has_callable_type=m.has_callable_type
  pending_gt = m.pending_gt
  pending_eq = m.pending_eq
  tdepth = m.tdepth
@@ -376,7 +381,7 @@ Parser.try_targs() ?Span uses alloc mem io:
   if eat_tgt() { tdepth--; ctx.silent = mk.silent; return commit_ids(m) }
  none
 
-Parser.parse_ty(named bool = false) uint uses alloc mem io:
+Parser.parse_ty(named bool=false, reserve_bang bool=false) uint uses alloc mem io:
  if depth_hit || depth >= MAX_NEST { if !enter(): return add_te(ctx, TyExpr{kind=TE_NAMED s="uint"}) }
  else: depth++
  r = NO
@@ -386,20 +391,20 @@ Parser.parse_ty(named bool = false) uint uses alloc mem io:
    match k:
     TK_STAR:
      pos++; ic = eat(TK_CONST)
-     child = parse_ty(named); r = add_te(ctx, TyExpr{kind=TE_PTR a=child flag=ic})
+     child = parse_ty(named,reserve_bang); r = add_te(ctx, TyExpr{kind=TE_PTR a=child flag=ic})
     TK_LBRACK:
-     pos++; r = parse_brack_ty(named)
+     pos++; r = parse_brack_ty(named,reserve_bang)
     TK_CONST:
      pos++; sl = eat(TK_LBRACK)
      if sl: _=expect(TK_RBRACK, "`]` in `const []T`")
      else: _=expect(TK_STAR, "`*` or `[]` after `const`")
-     child = parse_ty(named); r = add_te(ctx, TyExpr{kind=if sl: TE_SLICE else: TE_PTR a=child flag=true})
+     child = parse_ty(named,reserve_bang); r = add_te(ctx, TyExpr{kind=if sl: TE_SLICE else: TE_PTR a=child flag=true})
     TK_QUESTION:
-     pos++; child = parse_ty(named); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
+     pos++; child = parse_ty(named,reserve_bang); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
     TK_QLBRACK:
-     pos++; child = parse_brack_ty(named); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
+     pos++; child = parse_brack_ty(named,reserve_bang); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
     TK_FN:
-     pos++; r = parse_fnptr_ty(false, named)
+     pos++; r = prs_closure.parse(self,false,named,false,reserve_bang)
     TK_LPAREN:
      pos++; m = sc.ids.len; std = tdepth; tdepth = 0
      while !at(TK_RPAREN) && !at_stmt_end() { bef = pos; ty = parse_ty(); sc.ids.push(ty); _=eat(TK_COMMA); if pos == bef: _=bump() }
@@ -410,7 +415,7 @@ Parser.parse_ty(named bool = false) uint uses alloc mem io:
     _: _ = 0
   elif (toks.ptr[pos].text in "Fn", "OwnedFn") && pos + 1 < toks.len && toks.ptr[pos + 1].kind == TK_LPAREN:
    owned = toks.ptr[pos].text == "OwnedFn"
-   pos++; r = parse_fnptr_ty(true, named, owned)
+   pos++; r = prs_closure.parse(self,true,named,owned,reserve_bang)
  if r == NO:
   first = expect_id("type name")
   md = ""; nm = first
@@ -436,7 +441,7 @@ Parser.parse_ty(named bool = false) uint uses alloc mem io:
    r = base
  depth--; r
 
-Parser.finish_arr_ty(inner uint,named bool=false) uint uses alloc mem io:
+Parser.finish_arr_ty(inner uint,named bool=false,reserve_bang bool=false) uint uses alloc mem io:
  te=TyExpr{kind=TE_ARRAY a=inner}
  if at(TK_RBRACK) || at_stmt_end():
   perr("expected array length integer or constant", "E015")
@@ -452,48 +457,17 @@ Parser.finish_arr_ty(inner uint,named bool=false) uint uses alloc mem io:
   leave_sub(sf); tdepth=std
   te.c=eid+1; te.flag=true
  _=expect(TK_RBRACK,"`]`")
- if inner==NO: te.a=parse_ty(named)
+ if inner==NO: te.a=parse_ty(named,reserve_bang)
  add_te(ctx,te)
 
-Parser.parse_brack_ty(named bool) uint uses alloc mem io:
- if eat(TK_RBRACK) { child=parse_ty(named); return add_te(ctx, TyExpr{kind=TE_SLICE a=child}) }
- finish_arr_ty(NO,named)
-
-Parser.parse_fnptr_ty(is_clos, named bool, owned bool=false) uint uses alloc mem io:
- _=expect(TK_LPAREN, "`(`")
- m = sc.ids.len; std = tdepth; tdepth = 0
- while !at(TK_RPAREN) && !at_stmt_end():
-  bef = pos
-  ty = parse_ty(); sc.ids.push(ty)
-  _=eat(TK_COMMA)
-  if pos == bef: bump()
- tdepth = std
- _=expect(TK_RPAREN, "`)`")
- rt = parse_opt_ret(named)
- sp = commit_ids(m)
- if !is_clos: return add_te(ctx, TyExpr{kind=TE_FNPTR a=sp.s b=sp.n c=rt})
- es = ""
- if !pending_gt && !pending_eq && eat(TK_USES):
-  sb = str.buf_new()
-  while at_id() && !at_clause_kw("req", false) && !at_clause_kw("ens", false) && peek_kind(1) != TK_LPAREN:
-   if named && at_use_param(): break
-   // A typed or defaulted parameter may be named `mem`. Only the callback can default to none.
-   if named && sb.len > 0:
-    def = peek_kind(1) == TK_EQ
-    value = 2
-    while def && peek_kind(value) == TK_LPAREN: value++
-    if (def && peek_kind(value) != TK_NONE) || peek_kind(1) == TK_COLON || starts_ty_at(pos + 1): break
-   if sb.len > 0: sb.push_byte(' ')
-   sb.push(bump_str())
-   if at(TK_COMMA) && (peek_kind(1) != TK_IDENT || tys.eff_bit(peek(1).text) == 0 || starts_ty_at(pos + 1)): break
-   _=eat(TK_COMMA)
-  es = ctx.sp.take(&sb)
- add_te(ctx, TyExpr{kind=TE_CLOSURE a=sp.s b=sp.n c=rt s=es flag=owned})
+Parser.parse_brack_ty(named,reserve_bang bool) uint uses alloc mem io:
+ if eat(TK_RBRACK) { child=parse_ty(named,reserve_bang); return add_te(ctx, TyExpr{kind=TE_SLICE a=child}) }
+ finish_arr_ty(NO,named,reserve_bang)
 
 Parser.parse_opt_ret(named bool = false) uint uses alloc mem io:
  if pending_gt || pending_eq: return NO
  arr = eat(TK_ARROW)
- if arr || starts_ty(): return parse_ty(named)
+ if arr || starts_ty(): return parse_ty(named,reserve_bang=true)
  NO
 
 Parser.def_uint() uint uses alloc:

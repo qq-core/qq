@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 mod coerce;
 mod display;
+pub(crate) use err::CallableErrors;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TyId(pub u32);
@@ -219,6 +220,7 @@ pub struct TypeArena {
     pub enums: Vec<EnumInfo>,
     pub ifaces: Vec<IfaceInfo>,
     pub err_tags: BTreeMap<u32, String>,
+    erased_errors: HashMap<TyId, CallableErrors>,
 
     pub error: TyId,
     pub void: TyId,
@@ -252,6 +254,7 @@ impl TypeArena {
             enums: Vec::new(),
             ifaces: Vec::new(),
             err_tags: BTreeMap::new(),
+            erased_errors: HashMap::new(),
             error: TyId(0),
             void: TyId(0),
             bool_: TyId(0),
@@ -394,6 +397,12 @@ impl TypeArena {
         let Ty::Struct(sid) = self.get(id) else { return None };
         self.structs[sid.0 as usize].erased_signature
     }
+
+    pub(crate) fn erased_errors(&self, id: TyId) -> Option<&CallableErrors> { self.erased_errors.get(&id) }
+
+    pub(crate) fn set_erased_errors(&mut self, id: TyId, errors: CallableErrors) { self.erased_errors.insert(id, errors); }
+
+    pub(crate) fn has_fallible_callable_types(&self) -> bool { !self.erased_errors.is_empty() }
 
     pub fn owned_invoke(&self, sid: StructId) -> Option<FnId> {
         self.structs[sid.0 as usize].owned_invoke

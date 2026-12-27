@@ -1,6 +1,6 @@
 /// Checked type spellings for diagnostics, reflection and signatures.
 import tys.*
-import erased: signature
+import erased: contract, signature
 
 _spelling(ctx *ast.Ctx, mi uint, name str, labels ?*map.StrMap, qualified bool) str:
  if qualified && mi<ctx.mods.len: return pool.join3(&ctx.sp,ctx.mods[mi].name,".",name)
@@ -61,6 +61,7 @@ pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool, qualified
    if sm.erased.types.len > 0:
     sig = signature(sm, id)
     if sig != ast.NO:
+     if ec=contract(sm,id): return _callable(sm,tys[sig],"OwnedFn(",labels,closure,qualified,ec)
      text = format(sm, sig, labels, closure, qualified)
      return pool.join2(&ctx.sp, "Owned", text)
    if found = closure:
@@ -85,19 +86,39 @@ pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool, qualified
     return _inst_name(sm, name, en.orig_s, en.orig_n, labels, closure, qualified)
    _spelling(ctx, en.module, en.name, labels, qualified)
   K_IFACE: _spelling(ctx, ifaces[t.a].module, ifaces[t.a].name, labels, qualified)
-  K_FNPTR | K_CLOSURE:
-   sb = str.buf_new()
-   sb.push(if t.kind == K_CLOSURE: "Fn(" else: "fn(")
-   for i..t.b:
-    if i > 0: sb.push(", ")
-    sb.push(format(sm, tids[t.a+i], labels, closure, qualified))
-   sb.push_byte(')')
-   rt = if t.kind == K_CLOSURE: clos_ret(t) else: t.c
-   if rt != T_VOID:
-    sb.push_byte(' ')
-    sb.push(format(sm, rt, labels, closure, qualified))
-   if t.kind == K_CLOSURE && clos_eff(t) != 0:
-    sb.push(" uses ")
-    sb.push(safety_util.fmt_eff(&ctx.sp, clos_eff(t)))
-   ctx.sp.take(&sb)
+  K_FNPTR | K_CLOSURE: _callable(sm,t,if t.kind==K_CLOSURE: "Fn(" else: "fn(",labels,closure,qualified)
   _: "?"
+
+_ret_has_contract(sm const *Sema,id uint) bool:
+ if sm.erased.errors.len==0: return false
+ cur=id
+ while sm.tys[cur].kind in K_PTR,K_SLICE,K_OPT,K_ARRAY: cur=sm.tys[cur].a
+ erased.contract(sm,cur)!=none
+
+_callable(use sm *Sema,t Ty,head str,labels ?*map.StrMap,closure ?*bool,qualified bool,errors ?erased.Contract=none) str uses alloc mem:
+ sb=str.buf_new()
+ sb.push(head)
+ for i..t.b:
+  if i>0: sb.push(", ")
+  sb.push(format(sm,tids[t.a+i],labels,closure,qualified))
+ sb.push_byte(')')
+ rt=if t.kind==K_CLOSURE: clos_ret(t) else: t.c
+ if rt!=T_VOID:
+  grouped=_ret_has_contract(sm,rt)
+  sb.push_byte(' ')
+  if grouped: sb.push_byte('(')
+  sb.push(format(sm,rt,labels,closure,qualified))
+  if grouped: sb.push_byte(')')
+ if ec=errors:
+  sb.push_byte('!')
+  if ec.closed:
+   if ec.n==0: sb.push("{}")
+   for i..ec.n:
+    if i>0: sb.push_byte('|')
+    slot=ec.start+i; sb.push(strs[slot]); ty=err_payload.ty(sm,slot)
+    if ty!=ast.NO:
+     sb.push_byte('('); sb.push(format(sm,ty,labels,closure,qualified)); sb.push_byte(')')
+ if t.kind==K_CLOSURE && clos_eff(t)!=0:
+  sb.push(" uses ")
+  sb.push(safety_util.fmt_eff(&ctx.sp, clos_eff(t)))
+ ctx.sp.take(&sb)

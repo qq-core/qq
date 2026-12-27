@@ -1,6 +1,8 @@
 mod agg_eq;
 mod builtin;
 mod call;
+mod callable_errors;
+mod mono_te;
 mod capture;
 mod closure;
 mod collect;
@@ -17,6 +19,7 @@ mod effects;
 mod erased;
 mod erased_lower;
 mod err_payload;
+mod err_alias;
 mod expr;
 mod ffi;
 mod fstr;

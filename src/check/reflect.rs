@@ -466,7 +466,12 @@ impl Checker<'_> {
             TypeExpr::Array { inner, len } => TypeExpr::Array { inner: Box::new(self.rf_expand_te(inner, ec)), len: len.clone() },
             TypeExpr::Opt(inner) => TypeExpr::Opt(Box::new(self.rf_expand_te(inner, ec))),
             TypeExpr::FnPtr { params, ret } => TypeExpr::FnPtr { params: params.iter().map(|p| self.rf_expand_te(p, ec)).collect(), ret: ret.as_ref().map(|r| Box::new(self.rf_expand_te(r, ec))) },
-            TypeExpr::Closure { params, ret, effects, owned } => TypeExpr::Closure { owned: *owned, params: params.iter().map(|p| self.rf_expand_te(p, ec)).collect(), ret: ret.as_ref().map(|r| Box::new(self.rf_expand_te(r, ec))), effects: effects.clone() },
+            TypeExpr::Closure { params, ret, effects, owned, fallible, err_set } => TypeExpr::Closure {
+                owned: *owned, fallible: *fallible, effects: effects.clone(),
+                params: params.iter().map(|p| self.rf_expand_te(p, ec)).collect(),
+                ret: ret.as_ref().map(|r| Box::new(self.rf_expand_te(r, ec))),
+                err_set: err_set.as_deref().map(|es| super::mono_te::map_err_payload_types(es, |ty| self.rf_expand_te(ty, ec))),
+            },
             TypeExpr::Tuple(es) => TypeExpr::Tuple(es.iter().map(|e| self.rf_expand_te(e, ec)).collect()),
             _ => te.clone(),
         }

@@ -111,15 +111,17 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn resolve_types_and_consts(&mut self, arena: &Arena, modules: &[Module]) {
+    pub(super) fn resolve_types_and_consts(&mut self, arena: &Arena, modules: &[Module], aliases: Option<&super::err_alias::ErrAliasPlan<'_>>) {
         let mut pending = None;
         let mut settled = false;
         let mut cyclic = false;
         for pass in 0..modules.iter().map(|m| m.decls.len()).sum::<usize>() + 8 {
             let source = self.step_types(arena, modules, false);
-            pending = source.or(pending);
             let changed = source.is_some() | self.step_mono_types_from(arena, 0, 0, false) | self.step_consts(arena, modules, false);
-            if !changed { settled = true; break; }
+            // A callable field needs its alias schema, and payload arrays can depend on these layouts.
+            let alias = aliases.and_then(|plan| self.step_err_aliases(arena, plan, false));
+            pending = source.or(alias).or(pending);
+            if !changed && alias.is_none() { settled = true; break; }
             if pass == 3 {
                 let mut deps = self.value_edges(false);
                 self.postorder(&deps, true);

@@ -148,7 +148,7 @@ impl Checker<'_> {
     #[inline] pub(super) fn has_generic_enum(&self, mi: usize, name: &str) -> bool { self.generic_enums[mi].contains_key(name) }
     #[inline] pub(super) fn has_err_alias(&self, mi: usize, name: &str) -> bool { self.known_aliases.contains(&(mi, name.to_string())) }
 
-    fn err_alias_target<'a>(&self, mi: usize, name: &'a str) -> Option<(usize, &'a str)> {
+    pub(super) fn err_alias_target<'a>(&self, mi: usize, name: &'a str) -> Option<(usize, &'a str)> {
         if let Some((qual, member)) = name.split_once('.') {
             if member.is_empty() || member.contains('.') { return None; }
             let tmi = self.lookup_member_mod(mi, qual, member)?;
@@ -392,76 +392,5 @@ impl Checker<'_> {
         }?;
         if ctx.report && !self.has_rejected_const(tmi, name) { self.diags.error("E114", span, format!("cannot assign to constant '{name}'")); }
         Some(Err(()))
-    }
-
-    pub(super) fn resolve_all_err_aliases(&mut self, arena: &Arena, modules: &[Module]) {
-        if self.known_aliases.is_empty() { return; }
-        let mut nodes: Vec<(usize, String, ErrSetExpr, Span)> = Vec::new();
-        let mut id_of: FxMap<(usize, String), usize> = FxMap::default();
-        for (mi, m) in modules.iter().enumerate() {
-            for (di, d) in m.decls.iter().enumerate() {
-                if !self.is_dup(mi, di) && let Decl::ErrAlias { name, expr, span, .. } = d {
-                    let id = nodes.len();
-                    id_of.insert((mi, name.clone()), id);
-                    nodes.push((mi, name.clone(), expr.clone(), *span));
-                }
-            }
-        }
-        let n = nodes.len();
-        let (mut color, mut cyclic, mut in_pos) = (vec![0u8; n], vec![false; n], vec![0usize; n]);
-        let (mut stack, mut order): (Vec<(usize, usize)>, Vec<usize>) = (Vec::new(), Vec::with_capacity(n));
-        for root in 0..n {
-            if color[root] != 0 { continue; }
-            color[root] = 1;
-            in_pos[root] = 0;
-            stack.push((root, 0));
-            while let Some((u, ti)) = stack.last_mut() {
-                let (u, cur) = (*u, *ti);
-                let (mi, _, ref expr, _) = nodes[u];
-                let total = expr.add.len() + expr.sub.len();
-                if cur >= total {
-                    stack.pop();
-                    color[u] = 2;
-                    order.push(u);
-                    continue;
-                }
-                *ti += 1;
-                if expr.payloads.iter().any(|x| x.0 == cur) { continue; }
-                let term = if cur < expr.add.len() { &expr.add[cur] } else { &expr.sub[cur - expr.add.len()] };
-                let target = self.err_alias_target(mi, term)
-                    .and_then(|(tmi, alias)| id_of.get(&(tmi, alias.to_string())).copied());
-                let Some(v) = target else { continue };
-                match color[v] {
-                    0 => { color[v] = 1; in_pos[v] = stack.len(); stack.push((v, 0)); }
-                    1 => { for &(w, _) in &stack[in_pos[v]..] { cyclic[w] = true; } }
-                    _ => {}
-                }
-            }
-        }
-        for (i, (mi, name, expr, span)) in nodes.iter().enumerate() {
-            let mut seen: FxSet<&str> = FxSet::default();
-            for (i, term) in expr.add.iter().enumerate() {
-                if expr.payloads.iter().any(|x| x.0 == i) { continue; }
-                if seen.insert(term) { let _ = self.lookup_err_alias_any(*mi, term, *span, true); }
-            }
-            for term in &expr.sub {
-                if seen.insert(term) { let _ = self.lookup_err_alias_any(*mi, term, *span, true); }
-            }
-            if cyclic[i] {
-                self.diags.error("E117", *span, format!("cyclic error alias '{name}'"));
-                self.err_aliases.insert((*mi, name.clone()), ErrSet::new());
-            }
-        }
-        for u in order {
-            if cyclic[u] { continue; }
-            let (mi, ref name, ref expr, span) = nodes[u];
-            let set = self.resolve_err_set(arena, mi, expr, span, None, false);
-            self.err_aliases.insert((mi, name.clone()), set);
-        }
-        for (mi, name, _, span) in &nodes {
-            for tag in &self.err_aliases.get(&(*mi, name.clone())).cloned().unwrap_or_default() {
-                self.register_tag_checked(tag, *span, true);
-            }
-        }
     }
 }

@@ -96,7 +96,7 @@ pkg report_const(sm *Sema, mi uint, dl Decl) bool uses alloc mem io:
 
 // Most files settle in a few scans. On long chains, evaluate dependencies
 // before consumers, then verify convergence with the normal checker.
-resolve(sm *Sema, dup const []bool) uint uses alloc mem io:
+resolve(sm *Sema, dup const []bool, aliases const *err_alias.Plan) uint uses alloc mem io:
  pending = 0; cyclic = false
  for pass..sm.ctx.decls.len + 8:
   source = coll.step_types(sm, false)
@@ -104,6 +104,7 @@ resolve(sm *Sema, dup const []bool) uint uses alloc mem io:
   if chg: pending = source
   if coll.step_mono_types(sm, false): chg = true
   if consts.step_consts(sm, dup, false): chg = true
+  if sm.ctx.has_callable_type && err_alias.apply(sm,aliases,false): chg=true
   if !chg: return NO
   if pass == 3:
    if !valid(sm, NO, false): return NO

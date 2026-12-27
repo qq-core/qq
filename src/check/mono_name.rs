@@ -1,6 +1,6 @@
 use crate::ast::Module;
 use crate::sha256::Hasher;
-use crate::types::{Ty, TyId, TypeArena};
+use crate::types::{CallableErrors, Ty, TyId, TypeArena};
 
 pub(super) fn try_mangle(
     types: &TypeArena,
@@ -217,8 +217,12 @@ fn hash_ty(types: &TypeArena, modules: &[Module], ty: TyId, h: &mut Hasher) {
         Ty::Struct(sid) => {
             let s = &types.structs[sid.0 as usize];
             if let Some(sig) = s.erased_signature {
-                h.update(&[17]);
+                let errors = types.erased_errors(ty);
+                h.update(&[if errors.is_some() { 18 } else { 17 }]);
                 hash_ty(types, modules, sig, h);
+                if let Some(errors) = errors {
+                    hash_callable_errors(errors, types, modules, h);
+                }
             } else if s.name.starts_with("__tup$") {
                 h.update(&[16]);
                 h.update_u64(s.fields.len() as u64);
@@ -288,5 +292,21 @@ fn hash_ty(types: &TypeArena, modules: &[Module], ty: TyId, h: &mut Hasher) {
             }
             hash_ty(types, modules, *ret, h);
         }
+    }
+}
+
+fn hash_callable_errors(errors: &CallableErrors, types: &TypeArena, modules: &[Module], h: &mut Hasher) {
+    let CallableErrors::Closed(errors) = errors else {
+        h.update(&[0]);
+        return;
+    };
+    h.update(&[1]);
+    h.update_u64(errors.iter().len() as u64);
+    for tag in errors {
+        hash_string(h, tag);
+        if let Some(ty) = errors.payload(tag) {
+            h.update(&[1]);
+            hash_ty(types, modules, ty, h);
+        } else { h.update(&[0]); }
     }
 }

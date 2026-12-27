@@ -295,7 +295,7 @@ fn decl_span(d: &Decl) -> Span {
 }
 
 fn grouped_result(label: String) -> String {
-    if !label.starts_with('(') && label.contains("OwnedFn(") { format!("({label})") } else { label }
+    if !label.starts_with('(') && (label.contains("OwnedFn(") || label.contains("Fn(") && label.contains('!')) { format!("({label})") } else { label }
 }
 fn fmt_generic_fn(fd: &FnDecl, arena: &Arena, sm: Option<&SourceMap>, layout: bool) -> String {
     let mut head = String::new();
@@ -314,13 +314,7 @@ fn fmt_generic_fn(fd: &FnDecl, arena: &Arena, sm: Option<&SourceMap>, layout: bo
     if let Some(ret) = &fd.ret { line.push(' '); line.push_str(&grouped_result(fmt_type_expr(arena, ret))); }
     if let Some(es) = &fd.err_set {
         line.push('!');
-        let mut payloads = es.payloads.iter().peekable();
-        for (i, tag) in es.add.iter().enumerate() {
-            if i > 0 { line.push('|'); }
-            line.push_str(tag);
-            if let Some((_, te, _)) = payloads.next_if(|x| x.0 == i) { line.push('('); line.push_str(&fmt_type_expr(arena, te)); line.push(')'); }
-        }
-        for s in &es.sub { line.push('-'); line.push_str(s); }
+        push_err_set_expr(&mut line, arena, es);
     } else if fd.fallible { line.push('!'); }
     if !fd.effects.is_empty() { line.push_str(&format!(" uses {}", fd.effects.join(" "))); }
     let (ht, ha) = super::safety_util::stmts_trust_kind(arena, &fd.body);
@@ -333,6 +327,29 @@ fn fmt_ast_variant(arena: &Arena, v: &EnumVariant) -> String {
     if v.fields.is_empty() { return v.name.clone(); }
     let fs = fmt_names(v.fields.iter().map(|f| named(&f.name, fmt_type_expr(arena, &f.ty))), false, false);
     format!("{}({})", v.name, fs)
+}
+
+fn fmt_callable_result(arena: &Arena, te: &TypeExpr) -> String {
+    let label = fmt_type_expr(arena, te);
+    let mut inner = te;
+    while let TypeExpr::Ptr { inner: t, .. } | TypeExpr::Slice { inner: t, .. } | TypeExpr::Array { inner: t, .. } | TypeExpr::Opt(t) = inner {
+        inner = t;
+    }
+    if matches!(inner, TypeExpr::Closure { fallible: true, .. } | TypeExpr::Closure { err_set: Some(_), .. }) {
+        format!("({label})")
+    } else { label }
+}
+
+fn push_err_set_expr(out: &mut String, arena: &Arena, set: &ErrSetExpr) {
+    let mut payloads = set.payloads.iter().peekable();
+    for (i, tag) in set.add.iter().enumerate() {
+        if i > 0 { out.push('|'); }
+        out.push_str(tag);
+        if let Some((_, ty, _)) = payloads.next_if(|x| x.0 == i) {
+            out.push('('); out.push_str(&fmt_type_expr(arena, ty)); out.push(')');
+        }
+    }
+    for tag in &set.sub { out.push('-'); out.push_str(tag); }
 }
 
 pub(super) fn fmt_type_expr(arena: &Arena, te: &TypeExpr) -> String {
@@ -353,12 +370,19 @@ pub(super) fn fmt_type_expr(arena: &Arena, te: &TypeExpr) -> String {
         TypeExpr::Opt(i) => format!("?{}", fmt_type_expr(arena, i)),
         TypeExpr::FnPtr { params, ret } => {
             let ps = params.iter().map(|t| fmt_type_expr(arena, t)).collect::<Vec<_>>().join(", ");
-            ret.as_ref().map_or_else(|| format!("fn({ps})"), |r| format!("fn({ps}) {}", fmt_type_expr(arena, r)))
+            ret.as_ref().map_or_else(|| format!("fn({ps})"), |r| format!("fn({ps}) {}", fmt_callable_result(arena, r)))
         }
-        TypeExpr::Closure { params, ret, effects, owned } => {
+        TypeExpr::Closure { params, ret, effects, owned, fallible, err_set } => {
             let ps = params.iter().map(|t| fmt_type_expr(arena, t)).collect::<Vec<_>>().join(", ");
             let kind = if *owned { "OwnedFn" } else { "Fn" };
-            let mut s = ret.as_ref().map_or_else(|| format!("{kind}({ps})"), |r| format!("{kind}({ps}) {}", fmt_type_expr(arena, r)));
+            let mut s = ret.as_ref().map_or_else(|| format!("{kind}({ps})"), |r| format!("{kind}({ps}) {}", fmt_callable_result(arena, r)));
+            if *fallible || err_set.is_some() {
+                s.push('!');
+                if let Some(es) = err_set {
+                    if es.add.is_empty() && es.sub.is_empty() { s.push_str("{}"); }
+                    else { push_err_set_expr(&mut s, arena, es); }
+                }
+            }
             if !effects.is_empty() { s.push_str(" uses "); s.push_str(&effects.join(" ")); }
             s
         }

@@ -1,11 +1,13 @@
 mod assignment;
-mod catch; mod cond;
+mod catch; mod closure_type;
+mod cond;
 mod decl;
 mod expr;
 mod fstr;
 mod hints;
 mod module;
 mod move_closure;
+mod snapshot;
 pub use module::parse_module;
 mod stmt;
 use crate::ast::{Arena, ArrayLen, Expr, ExprId, Stmt, StmtId, TypeExpr};
@@ -21,9 +23,6 @@ const FLAG_PEQ: usize = 1 << 16;
 const FLAG_IIF: usize = 1 << 17;
 const VE_SHIFT: u32 = 18;
 const VE_MASK: usize = 3 << 18;
-
-#[derive(Clone, Copy)]
-pub(super) struct Mark { list_body: (usize, usize), pub(super) pos: usize, pub(super) prev_span: Span, pub(super) diags_len: usize, pub(super) pending_gt: bool, pub(super) type_arg_depth: usize, pub(super) depth: u32 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BlockMode { SingleInline, MultiInline }
@@ -100,15 +99,6 @@ impl Parser<'_> {
     pub(super) fn expect_member_ident(&mut self, what: &str) -> (String, Span) {
         if self.at(&TokKind::Type) { let sp = self.bump().span; return ("type".into(), sp); }
         self.expect_ident(what)
-    }
-
-    pub(super) fn save(&self) -> Mark {
-        Mark { list_body: self.list_body, pos: self.pos, prev_span: self.prev_span, diags_len: self.diags.items.len(), pending_gt: self.pending_gt, type_arg_depth: self.type_arg_depth, depth: self.depth }
-    }
-
-    pub(super) fn restore(&mut self, m: Mark) {
-        (self.list_body, self.pos, self.prev_span, self.pending_gt, self.type_arg_depth, self.depth) = (m.list_body, m.pos, m.prev_span, m.pending_gt, m.type_arg_depth, m.depth);
-        self.diags.items.truncate(m.diags_len);
     }
 
     pub(super) fn enter_nest(&mut self) -> bool {
@@ -369,36 +359,35 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn parse_type(&mut self) -> TypeExpr { self.parse_type_in(false) }
-
-    fn parse_type_in(&mut self, named: bool) -> TypeExpr {
+    pub(super) fn parse_type(&mut self) -> TypeExpr { self.parse_type_in(false, false) }
+    fn parse_type_in(&mut self, named: bool, return_position: bool) -> TypeExpr {
         if !self.enter_nest() { return TypeExpr::Void; }
-        let r = self.parse_type_inner(named); self.depth -= 1; r
+        let r = self.parse_type_inner(named, return_position); self.depth -= 1; r
     }
 
-    fn parse_type_inner(&mut self, named: bool) -> TypeExpr {
+    fn parse_type_inner(&mut self, named: bool, return_position: bool) -> TypeExpr {
         if self.eat(&TokKind::Question) {
-            return TypeExpr::Opt(Box::new(self.parse_type_in(named)));
+            return TypeExpr::Opt(Box::new(self.parse_type_in(named, return_position)));
         }
         if self.eat(&TokKind::QLBrack) {
-            return TypeExpr::Opt(Box::new(self.parse_bracket_type(named)));
+            return TypeExpr::Opt(Box::new(self.parse_bracket_type(named, return_position)));
         }
         if self.eat(&TokKind::Const) {
             if self.eat(&TokKind::LBrack) {
                 self.expect(&TokKind::RBrack, "`]` in `const []T`");
-                return TypeExpr::Slice { is_const: true, inner: Box::new(self.parse_type_in(named)) };
+                return TypeExpr::Slice { is_const: true, inner: Box::new(self.parse_type_in(named, return_position)) };
             }
             self.expect(&TokKind::Star, "`*` or `[]` after `const`");
-            return TypeExpr::Ptr { is_const: true, inner: Box::new(self.parse_type_in(named)) };
+            return TypeExpr::Ptr { is_const: true, inner: Box::new(self.parse_type_in(named, return_position)) };
         }
         if self.eat(&TokKind::Star) {
             let is_const = self.eat(&TokKind::Const);
-            return TypeExpr::Ptr { is_const, inner: Box::new(self.parse_type_in(named)) };
+            return TypeExpr::Ptr { is_const, inner: Box::new(self.parse_type_in(named, return_position)) };
         }
-        if self.eat(&TokKind::LBrack) { return self.parse_bracket_type(named); }
+        if self.eat(&TokKind::LBrack) { return self.parse_bracket_type(named, return_position); }
         if self.at(&TokKind::Fn) || matches!(&self.cur().kind, TokKind::Ident(s) if s == "Fn" || s == "OwnedFn")
             && self.peek(1).kind == TokKind::LParen
-        { return self.parse_fn_ptr_type(named); }
+        { return self.parse_fn_ptr_type(named, return_position); }
         if self.eat(&TokKind::LParen) {
             let saved_td = self.tdepth(); self.set_tdepth(0);
             let elems = self.parse_csv(&TokKind::RParen, |p| Some(p.parse_type()));
@@ -433,11 +422,11 @@ impl Parser<'_> {
         base
     }
 
-    fn parse_bracket_type(&mut self, named: bool) -> TypeExpr {
-        if self.eat(&TokKind::RBrack) { return TypeExpr::Slice { is_const: false, inner: Box::new(self.parse_type_in(named)) }; }
+    fn parse_bracket_type(&mut self, named: bool, return_position: bool) -> TypeExpr {
+        if self.eat(&TokKind::RBrack) { return TypeExpr::Slice { is_const: false, inner: Box::new(self.parse_type_in(named, return_position)) }; }
         let len = self.parse_array_len();
         self.expect(&TokKind::RBrack, "`]`");
-        TypeExpr::Array { inner: Box::new(self.parse_type_in(named)), len }
+        TypeExpr::Array { inner: Box::new(self.parse_type_in(named, return_position)), len }
     }
 
     fn parse_array_len(&mut self) -> ArrayLen {

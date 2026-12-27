@@ -30,6 +30,7 @@ _unify_tp(sm *Sema, te_id, at, tp_s, tp_n uint, out *Vec<uint>):
   n = if te.b < ty.b: te.b else: ty.b
   for i..n: _unify_tp(sm, sm.ctx.ids[te.a + i], sm.tids[ty.a + i], tp_s, tp_n, out)
   if te.c != NO: _unify_tp(sm, te.c, if ty.kind == K_CLOSURE: clos_ret(ty) else: ty.c, tp_s, tp_n, out)
+  if te.error_contract!=0 && te.flag: _unify_callable_errors(sm,te.error_contract,at,tp_s,tp_n,out)
  elif te.kind == TE_GENERIC && ty.kind == K_STRUCT:
   si = sm.structs[ty.a]
   if si.is_mono && si.orig_name == te.s2:
@@ -44,6 +45,17 @@ _unify_tp(sm *Sema, te_id, at, tp_s, tp_n uint, out *Vec<uint>):
   si = sm.structs[ty.a]
   if str.starts_with(si.name, "__tup$") && te.b == si.f_n:
    for i..te.b: _unify_tp(sm, sm.ctx.ids[te.a + i], sm.sfields[si.f_s + i].ty, tp_s, tp_n, out)
+
+_unify_callable_errors(sm *Sema,source word,at,tp_s,tp_n uint,out *Vec<uint>):
+ actual=erased.contract(sm,at) else return
+ if !actual.closed: return
+ ctx=sm.ctx; pattern=ctx.callable_errors[(source as uint)-1]
+ for i..pattern.add_n:
+  slot=pattern.add_s+i
+  te=err_syntax.ty(ctx,slot)
+  if te==NO: continue
+  ty=err_payload.named(sm,actual.start,actual.n,ctx.strs[slot])
+  _unify_tp(sm,te,ty,tp_s,tp_n,out)
 
 _try_subst_hint(fc *FnCtx, te_id, tp_s, tp_n uint, targs *Vec<uint>, fi, ln, col uint) uint uses alloc mem io:
  sm = fc.sm; te = sm.ctx.tys[te_id]

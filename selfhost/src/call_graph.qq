@@ -29,6 +29,16 @@ record_edge(fc *chk.FnCtx,caller,callee uint,trusted,by_type bool,ref_only bool=
  while eff_head.len<=caller: eff_head.push(NO)
  eff_edges.push(chk.EffEdge{callee,eff_head[caller],trusted,by_type,literal_only}); eff_head[caller]=eff_edges.len-1
 
+// Bound revisions per declaration, excluding generated cleanup helpers.
+pkg record_revision(sm *Sema,revs *Vec<uint>,idx,fi,ln,col uint,old_sil bool) bool uses alloc mem io:
+ n=sm.globals.len+sm.fns.len
+ revs.grow_fill(n,0)
+ revs[idx]++
+ if revs[idx]<=n-sm.drops.h_fids.len: return true
+ sm.ctx.silent=old_sil
+ err_code(sm.ctx,"E116",fi,ln,col,"type inference did not converge, add an explicit type")
+ false
+
 enqueue_callers(fc *chk.FnCtx, fi uint, dirty *Vec<byte>, pending *Vec<uint>) uses alloc:
  wl = vec.new<uint>()
  u = fi

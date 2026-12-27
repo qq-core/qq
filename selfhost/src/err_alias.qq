@@ -1,0 +1,89 @@
+/// Resolve error alias dependencies before their consumers.
+import ast.*;import pool.*;import tys.*
+
+struct Node: mi,decl,start,n uint
+pkg struct Plan: nodes Vec<Node>,order Vec<uint>,cyclic Vec<byte>
+
+Plan.close() uses alloc {nodes.close();order.close();cyclic.close()}
+
+_edge(sm *Sema,mi uint,tag str,at SourceLoc,deps *Vec<uint>) uses alloc mem io:
+ id=imports.lookup_err_alias(sm,mi,tag,at.file,at.line,at.col,false)
+ if id!=NO&&id!=imports.ERR_ALIAS_INVALID: deps.push(id)
+
+_type_edges(sm *Sema,mi,tid uint,at SourceLoc,deps *Vec<uint>) uses alloc mem io:
+ if tid==NO: return
+ te=sm.ctx.tys[tid]
+ if te.kind in TE_PTR,TE_SLICE,TE_ARRAY,TE_OPT: _type_edges(sm,mi,te.a,at,deps)
+ if te.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
+  for i..te.b: _type_edges(sm,mi,sm.ctx.ids[te.a+i],at,deps)
+ if te.kind in TE_FNPTR,TE_CLOSURE: _type_edges(sm,mi,te.c,at,deps)
+ if te.kind==TE_CLOSURE&&te.flag&&te.error_contract!=0:
+  e=sm.ctx.callable_errors[(te.error_contract as uint)-1]
+  _set_edges(sm,mi,e.add_s,e.add_n,e.sub_s,e.sub_n,at,deps)
+
+_set_edges(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc,deps *Vec<uint>) uses alloc mem io:
+ for i..en:
+  if err_syntax.ty(sm.ctx,ea+i)==NO: _edge(sm,mi,sm.ctx.strs[ea+i],at,deps)
+ for i..sn: _edge(sm,mi,sm.ctx.strs[es+i],at,deps)
+ if sm.ctx.has_callable_type:
+  for i..en: _type_edges(sm,mi,err_syntax.ty(sm.ctx,ea+i),at,deps)
+
+pkg prepare(sm *Sema) Plan uses alloc mem io:
+ na=sm.ealiases.len
+ if na==0: return Plan{}
+ plan=Plan{nodes=vec.filled(na,Node{decl=NO}) order=vec.with_cap<uint>(na) cyclic=vec.zeros<byte>(na)}
+ kb byte[128]
+ for mi..sm.ctx.mods.len:
+  m=sm.ctx.mods[mi]
+  for di..m.decl_n:
+   idx=m.decl_s+di;d=sm.ctx.decls[idx]
+   if d.kind!=DK_ERRALIAS: continue
+   aid=sm.ealias_map.get(key_mi_buf(kb,mi,d.name,&sm.ctx.sp)) ??NO
+   if aid!=NO&&plan.nodes[aid].decl==NO: plan.nodes[aid]=Node{mi decl=idx}
+ use deps=Vec<uint>{}
+ for aid..na:
+  node=plan.nodes[aid];d=sm.ctx.decls[node.decl]
+  start=deps.len
+  _set_edges(sm,node.mi,d.a,d.b,d.c,d.d,SourceLoc{d.file d.line d.col},&deps)
+  plan.nodes[aid].start=start;plan.nodes[aid].n=deps.len-start
+ _order(&plan,deps[..])
+ plan
+
+_order(plan *Plan,deps const []uint) uses alloc mem:
+ na=plan.nodes.len
+ use color=vec.zeros<byte>(na);use in_pos=vec.zeros<uint>(na)
+ use stk_u=Vec<uint>{};use stk_i=Vec<uint>{}
+ for root..na:
+  if color[root]!=0: continue
+  color[root]=1;in_pos[root]=0;stk_u.push(root);stk_i.push(0)
+  while stk_u.len>0:
+   top=stk_u.len-1;u=stk_u[top];i=stk_i[top];node=plan.nodes[u]
+   if i>=node.n {stk_u.truncate(top);stk_i.truncate(top);color[u]=2;plan.order.push(u);continue}
+   stk_i[top]=i+1;v=deps[node.start+i]
+   if color[v]==0 {color[v]=1;in_pos[v]=stk_u.len;stk_u.push(v);stk_i.push(0)}
+   elif color[v]==1: for k in in_pos[v]..stk_u.len: plan.cyclic[stk_u[k]]=1
+
+pkg apply(sm *Sema,plan const *Plan,report bool) bool uses alloc mem io:
+ if report:
+  for aid..plan.nodes.len:
+   node=plan.nodes[aid];d=sm.ctx.decls[node.decl]
+   err_payload.validate_aliases(sm,node.mi,d.a,d.b,d.c,d.d,SourceLoc{d.file d.line d.col})
+   if plan.cyclic[aid]!=0:
+    err_code(sm.ctx,"E117",d.file,d.line,d.col,join3(&sm.ctx.sp,"cyclic error alias '",d.name,"'"))
+ changed=false
+ for id in plan.order:
+  if plan.cyclic[id]!=0 {sm.ealiases[id].ready=true;continue}
+  node=plan.nodes[id];d=sm.ctx.decls[node.decl];old=sm.ealiases[id]
+  tags,items=err_payload.gather(sm,node.mi,d.a,d.b,d.c,d.d,SourceLoc{d.file d.line d.col},validate_alias=false,report=report)
+  set=err_payload.Set{tags=tags[..] items=items[..]}
+  if old.ready&&err_payload.same(sm,&set,old.s,old.n,origins=true): continue
+  s,n=err_payload.save(sm,tags,items)
+  sm.ealiases[id]=ErrAlias{s n ready=true};changed=true
+ // Register the final members in declaration order, independent of alias dependencies.
+ if report:
+  for aid..plan.nodes.len:
+   al=sm.ealiases[aid]
+   if al.n==0: continue
+   d=sm.ctx.decls[plan.nodes[aid].decl]
+   for i..al.n: sm.register_tag(sm.strs[al.s+i],d.file,d.line,d.col)
+ changed

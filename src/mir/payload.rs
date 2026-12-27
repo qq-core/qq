@@ -14,7 +14,14 @@ pub(super) struct CallError {
     pub(super) payload: Option<Local>,
 }
 
-pub(super) fn check_types(c: &Checked) -> Result<(), String> {
+// Report whether call sites also need payload validation.
+pub(super) fn check_runtime_types(c: &Checked) -> Result<bool, String> {
+    let payloads = c.has_err_payloads();
+    if c.has_fallible_callable_types() {
+        let issue = if payloads { UNSUPPORTED } else { "fallible OwnedFn types are not yet supported in codegen/run" };
+        return Err(issue.into());
+    }
+    if !payloads { return Ok(false); }
     let arena = &c.program.arena;
     if c.library_mode || arena.fail_payloads.values().any(|&e| c.ty_of(e) != c.types.u64_) {
         return Err(UNSUPPORTED.into());
@@ -52,7 +59,7 @@ pub(super) fn check_types(c: &Checked) -> Result<(), String> {
         }
     }
     if arena.has_payload_type && !declared { return Err(UNSUPPORTED.into()); }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn check_targets(c: &Checked, fns: &[MirFn], main: Option<FnId>, init: Option<FnId>) -> Result<(), String> {

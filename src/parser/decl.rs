@@ -219,7 +219,11 @@ impl Parser<'_> {
         Decl::ErrAlias { name, expr, doc, span: self.span_from(start) }
     }
 
-    fn parse_err_set(&mut self) -> ErrSetExpr {
+    pub(super) fn starts_err_set(&self) -> bool {
+        self.at_ident() && !(self.cur().ws_before && (self.at_clause_kw("req", true) || self.at_clause_kw("ens", true)))
+    }
+
+    pub(super) fn parse_err_set(&mut self) -> ErrSetExpr {
         let mut set = ErrSetExpr::default();
         let mut remove = false;
         loop {
@@ -301,7 +305,7 @@ impl Parser<'_> {
         let mut is_pkg = false;
         while !self.at_stmt_end() && !self.at(&TokKind::RBrace) && !(stop_at_rparen && self.at(&TokKind::RParen)) {
             if !pending.is_empty() && (self.eat(&TokKind::Colon) || self.starts_explicit_type()) {
-                let ty = self.parse_type_in(true);
+                let ty = self.parse_type_in(true, false);
                 drain_typed(&mut pending, ty, out, mk_field);
                 self.eat(&TokKind::Comma);
                 return;
@@ -324,7 +328,7 @@ impl Parser<'_> {
     pub(super) fn parse_opt_ret(&mut self, named: bool) -> Option<TypeExpr> {
         if self.pending_gt || self.pending_eq() { return None; }
         let arrow = self.eat(&TokKind::Arrow);
-        (arrow || self.starts_explicit_type()).then(|| self.parse_type_in(named))
+        (arrow || self.starts_explicit_type()).then(|| self.parse_type_in(named, true))
     }
 
     pub(super) fn parse_effects(&mut self, closure: bool, named: bool) -> Vec<String> {
@@ -380,7 +384,7 @@ impl Parser<'_> {
         let mut err_set = None;
         if self.eat(&TokKind::Bang) {
             fallible = true;
-            if self.at_ident() && !(self.cur().ws_before && (self.at_clause_kw("req", true) || self.at_clause_kw("ens", true))) {
+            if self.starts_err_set() {
                 err_set = Some(self.parse_err_set());
             }
         }
@@ -457,7 +461,7 @@ impl Parser<'_> {
                 drain_typed(&mut pending, default_uint(), &mut out, mk_param);
             }
             if !pending.is_empty() && !use_fields && (self.eat(&TokKind::Colon) || self.starts_param_type()) {
-                let ty = self.parse_type_in(true);
+                let ty = self.parse_type_in(true, false);
                 drain_typed(&mut pending, ty, &mut out, mk_param);
                 self.maybe_parse_default(allow_defaults, &mut out);
                 self.eat(&TokKind::Comma);
@@ -467,7 +471,7 @@ impl Parser<'_> {
                 let (n, sp) = self.expect_ident("parameter name");
                 pending.push((n, use_fields, sp));
                 if self.eat(&TokKind::Colon) || self.starts_param_type() {
-                    let ty = self.parse_type_in(true);
+                    let ty = self.parse_type_in(true, false);
                     drain_typed(&mut pending, ty, &mut out, mk_param);
                     self.maybe_parse_default(allow_defaults, &mut out);
                 } else if self.at(&TokKind::Eq) {
@@ -483,18 +487,5 @@ impl Parser<'_> {
         drain_typed(&mut pending, default_uint(), &mut out, mk_param);
         self.expect(&TokKind::RParen, "`)`");
         out
-    }
-
-    pub(super) fn parse_fn_ptr_type(&mut self, named: bool) -> TypeExpr {
-        let token = self.bump();
-        self.expect(&TokKind::LParen, "`(`");
-        let saved_td = self.tdepth(); self.set_tdepth(0);
-        let params = self.parse_csv(&TokKind::RParen, |p| Some(p.parse_type()));
-        self.set_tdepth(saved_td);
-        self.expect(&TokKind::RParen, "`)`");
-        let ret = self.parse_opt_ret(named).map(Box::new);
-        let TokKind::Ident(kind) = token.kind else { return TypeExpr::FnPtr { params, ret } };
-        let effects = if self.pending_gt || self.pending_eq() { Vec::new() } else { self.parse_effects(true, named) };
-        TypeExpr::Closure { owned: kind == "OwnedFn", params, ret, effects }
     }
 }
