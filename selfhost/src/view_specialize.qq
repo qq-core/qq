@@ -1,0 +1,21 @@
+/// Bind signature types from explicit arguments of a plain local call.
+import ast.*
+import view_expr.*
+
+pkg struct Args: names,values,count uint
+
+pkg call(use v *View,e Expr) ?Args:
+ with tree
+ if e.c==0||exprs[e.a].kind!=EK_IDENT: return none
+ di=view_names.declaration(v,e)
+ if di==NO: return none
+ f=&fndecls[di]
+ if f.recv.len>0||f.tp_n!=e.c: return none
+ Args{names=f.tp_s values=e.b count=e.c}
+
+pkg resolve(ctx const *Ctx,args Args,id uint) uint:
+ if args.count==0||id>=ctx.tys.len||ctx.tys[id].kind!=TE_NAMED: return id
+ name=ctx.tys[id].s
+ for i..args.count:
+  if ctx.strs[args.names+i]==name: return ctx.ids[args.values+i]
+ id

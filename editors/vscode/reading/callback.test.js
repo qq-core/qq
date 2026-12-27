@@ -1,7 +1,74 @@
 const assert = require('node:assert/strict')
 
+function explicitGeneric(read) {
+  const source = `struct Box<T>: value T
+apply<T>(value T, f Fn(T) T) T: f(value)
+project<Src,Dst>(value Src, f Fn(Src) Dst) Dst: f(value)
+read_slot<T>(ptr const *T, f Fn(const *T) uint) uint: f(ptr)
+_swap<Src,Dst>(value Dst, f Fn(Dst) Src) Src: project<Dst,Src>(value, |slot| f(slot))
+_wrap<T>(box Box<T>) Box<T>: apply<Box<T>>(box, |entry| entry)
+_shadow(apply fn(bool,Fn(bool) bool) bool) bool: apply(true, |flag| !flag)
+_typed(n uint) bool: project<uint,bool>(n, |number uint| number>0)
+_follow(slot const *const *uint) uint: read_slot<const *uint>(slot, |ptr| **ptr)
+`
+  const { text, lines, sites, paused, mixed } = read(source, 3)
+  assert.ok(!paused && !mixed, text)
+  const signatures = [
+    /func\(slot Dst\) Src/,
+    /func\(entry Box\[T\]\) Box\[T\]/,
+    /func\(flag bool\) bool/,
+    /func\(number uint\) bool/,
+    /func\(\s*ptr \/\* readonly \*\/ \*\/\* readonly \*\/ \*uint,?\s*\) uint/
+  ].map(pattern => {
+    const match = pattern.exec(text)
+    assert.ok(match, text)
+    return match
+  })
+  const written = source.indexOf('|number uint|') + '|number '.length
+  const authored = signatures[3].index + 'func(number '.length
+  assert.ok(sites.some(s => s.at === authored && s.start === written && s.value === 'uint'))
+  assert.equal(lines[text.slice(0, authored).split('\n').length - 1], source.slice(0, written).split('\n').length)
+  for (const [i, name] of ['slot', 'entry', 'flag', 'number', 'ptr'].entries()) {
+    const match = signatures[i]
+    const start = match.index + match[0].indexOf(name)
+    const end = match.index + match[0].length
+    assert.ok(sites.some(s => s.at === start && s.start === source.indexOf('|' + name) + 1))
+    const last = i === 3 ? authored : start
+    assert.ok(!sites.some(s => s.at > last && s.at < end))
+  }
+
+  const ownedSource = `apply<T>(value T,f OwnedFn(T) T) T uses alloc: f(value)
+choose(n uint,increment uint) uint uses alloc:
+ apply<uint>(n, move |x| { x+increment })
+`
+  const owned = read(ownedSource, 3)
+  assert.ok(!owned.mixed && !owned.paused, owned.text)
+  const moved = /move\(\s*func\(x uint\) uint/.exec(owned.text)
+  assert.ok(moved, owned.text)
+  const binding = moved.index + moved[0].indexOf('x uint')
+  const original = ownedSource.indexOf('|x|') + 1
+  assert.ok(owned.sites.some(site => site.at === binding && site.start === original && site.value === 'x'))
+  assert.equal(owned.lines[owned.text.slice(0, binding).split('\n').length - 1], ownedSource.slice(0, original).split('\n').length)
+  assert.ok(!owned.sites.some(site => site.at > binding && site.at < moved.index + moved[0].length))
+
+  const tupleSource = `project<T,U>(value T,f Fn(T) U) U: f(value)
+pair(n uint) (uint,bool): project<uint,(uint,bool)>(n, |x| (x,x>0))
+`
+  const tuple = read(tupleSource, 3)
+  assert.ok(tuple.mixed && !tuple.paused, tuple.text)
+  assert.match(tuple.text, /\/\/ qq \| pair\(n uint\).*project<uint,\(uint,bool\)>/)
+  assert.doesNotMatch(tuple.text, /func\(x uint\) Tuple\[/)
+
+  const declaredTuple = read(`project_pair<T>(value T,f Fn(T) (T,bool)) (T,bool): f(value)
+pair(n uint) (uint,bool): project_pair<uint>(n, |x| (x,x>0))
+`, 3)
+  assert.ok(!declaredTuple.mixed && !declaredTuple.paused, declaredTuple.text)
+  assert.match(declaredTuple.text, /func\(x uint\) \(uint, bool\)/)
+}
+
 module.exports = function checkCallbacks(read, style) {
   if (style === 3) {
+    explicitGeneric(read)
     const input = `struct Row: id uint
 invoke(f Fn(uint) uint) uint: f(7)
 fold(xs *Vec<Row>):

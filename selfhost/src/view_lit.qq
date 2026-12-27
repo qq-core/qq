@@ -105,7 +105,7 @@ fn_type(use v *View,t TyExpr) uses alloc:
  if sigs.is_void_te(tree,t.c): v.put(if lang==PY: "None" else: "void") else: v.ty(t.c)
  if lang==PY: v.put("]")
  if effects {v.put(if lang==PY: ", \"uses " else: " /* uses ");v.put(t.s);v.put(if lang==PY: "\"]" else: " */")}
-_params(use v *View,e Expr,inline_py bool=false,sig uint=NO,elem uint=NO,comparator bool=false) uses alloc:
+_params(use v *View,e Expr,specialization view_specialize.Args,inline_py bool=false,sig uint=NO,elem uint=NO,comparator bool=false) uses alloc:
  with tree
  for i..e.b:
   p=lam_params[e.a+i]
@@ -114,8 +114,11 @@ _params(use v *View,e Expr,inline_py bool=false,sig uint=NO,elem uint=NO,compara
   if sig!=NO&&p.ty==NO: p.ty=ids[tys[sig].a+i]
   if comparator&&i<2&&inferred: p.ty=elem
   if i>0: v.comma()
-  names.push(Binding{name=p.name ty=p.ty})
-  if inferred&&p.ty!=NO: view_scope.inferred(v,p.name,p.ty,comparator&&i<2)
+  names.push(Binding{name=p.name ty=if inferred: view_specialize.resolve(tree,specialization,p.ty) else: p.ty})
+  if inferred&&p.ty!=NO:
+   saved=callback_types;callback_types=specialization
+   view_scope.inferred(v,p.name,p.ty,comparator&&i<2)
+   callback_types=saved
   elif !inline_py&&p.ty!=NO: v.typed(p.name,p.ty)
   else {v.put(p.name);if lang==GO: v.put(" auto")}
 pkg value_arm(use v *View,st Stmt,stable bool=false) bool:
@@ -242,15 +245,21 @@ pkg inline_if(use v *View,b IfData,expected uint=NO) uses alloc:
  if v.lang==PY: v.hint(view_layout.END)
 
 // A callback has its own infallible return context, even inside a fallible function.
-callback(use v *View,e Expr,sig uint=NO,elem uint=NO,comparator bool=false,task str="") uses alloc:
+callback(use v *View,e Expr,sig uint=NO,elem uint=NO,comparator bool=false,task str="",specialization ?view_specialize.Args=none) uses alloc:
  with tree
+ types=specialization ??view_specialize.Args{}
  if sig>=tys.len||!(tys[sig].kind in TE_FNPTR,TE_CLOSURE)||tys[sig].b!=e.b: sig=NO
  last=if e.d>0: stmts[ids[e.c+e.d-1]] else: Stmt{}
  result_ty=NO;result=!infer.void_tail(tree,e.c,e.d)||(last.kind==SK_RETURN&&last.a!=NO)
  // A parsed call alone does not tell us whether a Go result type is required.
  saved=v.tuple_scope;v.tuple_scope=view_tuple_local.Scope{body=e.c};defer {v.tuple_scope=saved}
  if comparator: result=true
- elif sig!=NO {result_ty=tys[sig].c;result=!sigs.is_void_te(tree,result_ty)}
+ elif sig!=NO:
+  result_ty=tys[sig].c
+  actual=view_specialize.resolve(tree,types,result_ty)
+  // A Go type parameter cannot expand into multiple return values.
+  if actual!=result_ty&&actual<tys.len&&tys[actual].kind==TE_TUPLE {raw=true;return}
+  result=!sigs.is_void_te(tree,actual)
  elif lang==GO&&last.kind==SK_EXPR&&exprs[last.a].kind==EK_CALL:
   call=exprs[last.a];di=view_names.declaration(v,call)
   if di!=NO {result_ty=view_names.go_result_type(fndecls[di].ret);result=result_ty!=view_names.GO_VOID_RESULT&&!sigs.is_void_te(tree,result_ty)}
@@ -262,12 +271,15 @@ callback(use v *View,e Expr,sig uint=NO,elem uint=NO,comparator bool=false,task 
  if lang==PY: view_py.capture(v,e)
  if lang==PY {v.put("def ");v.put(task)} elif lang==GO: v.put("func")
  v.put("(");v.hint(view_layout.ARGS)
- _params(v,e,sig=sig,elem=elem,comparator=comparator)
+ _params(v,e,types,sig=sig,elem=elem,comparator=comparator)
  v.hint(view_layout.END);v.put(")")
  if lang==GO&&result:
   if comparator: v.put(" int")
   elif result_ty!=NO:
-   site=sites.len;v.put(" ");view_go.result_type(v,result_ty);sites.truncate(site)
+   site=sites.len;saved_types=callback_types;callback_types=types
+   v.put(" ");view_go.result_type(v,result_ty)
+   callback_types=saved_types;sites.truncate(site)
+   result_ty=view_specialize.resolve(tree,types,result_ty)
   elif !view_go.callback_result(v,e,last) {raw=true;return}
  if lang==JS: v.put(" =>")
  fall=go_fallible;opt=optional_result;was_test=in_test;ret=return_ty;base=callback_base
@@ -331,10 +343,14 @@ _task(use v *View,id uint) uses alloc:
  for i..py_tasks.len: if py_tasks[i].id==id {v.put(py_tasks[i].name);return}
  raw=true
 
-moved(use v *View,id uint,e Expr) uses alloc:
+moved(use v *View,id uint,e Expr,sig uint=NO,specialization ?view_specialize.Args=none) uses alloc:
  if in_string {raw=true;return}
  v.helper("move")
- if lang==PY: _task(v,id) elif lang==GO: callback(v,e,go_expected) else: callback(v,e)
+ if lang==PY: _task(v,id)
+ elif lang==GO:
+  signature=if sig==NO: go_expected else: sig
+  callback(v,e,signature,specialization=specialization)
+ else: callback(v,e)
  v.put(")")
 
 // A scoped callback keeps its own parameters and does not transfer ownership.
@@ -351,7 +367,7 @@ selector(use v *View,id uint,e Expr,outer uint) uses alloc:
  if outer>0: v.put("(")
  if lang==PY: v.put(if e.b==0: "lambda" else: "lambda ")
  elif !plain: v.put(if lang==GO: "func(" else: "(")
- _params(v,e,lang==PY)
+ _params(v,e,view_specialize.Args{},lang==PY)
  v.put(if lang==PY: ": " elif lang==GO: ") " elif plain: " => " else: ") => ")
  if lang==GO&&!view_go.lambda_result(v,e): v.put("auto")
  if lang==GO: v.put(" { return ")

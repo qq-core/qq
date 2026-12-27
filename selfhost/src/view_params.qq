@@ -79,11 +79,14 @@ pkg argument(use v *View,e Expr,i uint,tight bool) uses alloc:
  sig=if lang==GO||view_names.contextual(tree,arg): view_names.parameter(v,e,i) else: NO
  if lang==GO:
   if view_names.go_discard_callback(v,a.val,sig): return
-  if arg.kind==EK_LAMBDA&&!arg.flag:
+  if arg.kind==EK_LAMBDA:
    if sig<tys.len&&tys[sig].kind in TE_FNPTR,TE_CLOSURE&&tys[sig].b==arg.b:
-    return view_lit.callback(v,arg,sig)
-   elem=view_names.go_sort_by_element(v,e)
-   if elem!=NO: return view_lit.callback(v,arg,NO,elem,true)
+    types=view_specialize.call(v,e)
+    if !arg.flag: return view_lit.callback(v,arg,sig,specialization=types)
+    if types!=none: return view_lit.moved(v,a.val,arg,sig,types)
+   if !arg.flag:
+    elem=view_names.go_sort_by_element(v,e)
+    if elem!=NO: return view_lit.callback(v,arg,NO,elem,true)
  old=go_expected;go_expected=sig
  v.expr(a.val,0,lang==GO&&(tight||e.ival>1),sig)
  go_expected=old

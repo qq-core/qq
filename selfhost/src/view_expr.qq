@@ -14,6 +14,7 @@ struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 
 struct View:
  tree *Ctx
+ callback_types view_specialize.Args
  inline_qq,reordered bool,record_ends Vec<uint>
  sites Vec<Site>
  src str
@@ -122,6 +123,10 @@ View.ty(id uint) uses alloc:
  with tree
  if id==NO: return
  t=tys[id]
+ if callback_types.count>0&&t.kind==TE_NAMED:
+  saved=callback_types;actual=view_specialize.resolve(tree,saved,id)
+  // A replacement belongs to the caller and must keep its own type names.
+  if actual!=id {callback_types=view_specialize.Args{};ty(actual);callback_types=saved;return}
  if t.kind in TE_QUAL,TE_GENERIC||(t.kind==TE_ARRAY&&t.c==0&&t.s2.len>0&&t.s2!="len"): qualify(t.s)
  if t.kind==TE_NAMED:
   if lang==JS&&t.s in "bool","str","byte","half","word","uint","int","u8","u16","u32","u64","i8","i16","i32","i64","f32","f64":
