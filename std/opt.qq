@@ -13,7 +13,29 @@ as_mut<T>(slot *?T) ?*T:
  raw.opt_payload<T,*?T,*T>(slot)
 
 /// Move the payload out of an optional slot and leave it empty.
-take<T>(slot *?T) ?T: raw.replace<?T>(slot,none)
+take<T>(slot *?T) ?T:
+ return if T.is_int||T.is_float||T.kind=="bool"||(T.is_plain_enum&&!T.has_close):
+  old=*slot
+  *slot=none
+  old
+ else: raw.replace<?T>(slot,none)
 
 /// Store `val` and return the previous value, or `none` if the slot was empty.
-replace<T>(slot *?T,val T) ?T: raw.replace<?T>(slot,val)
+replace<T>(slot *?T,val T) ?T:
+ return if T.is_int||T.is_float||T.kind=="bool"||(T.is_plain_enum&&!T.has_close):
+  old=*slot
+  *slot=val
+  old
+ else: raw.replace<?T>(slot,val)
+
+enum _Tag: First,Middle,Last
+
+test "scalar exchange distinguishes absence and narrow payloads":
+ flag ?bool=none
+ assert(replace(&flag,false)==none)
+ assert(replace(&flag,true)==false)
+ assert(take(&flag)==true&&take(&flag)==none)
+ n ?byte=255
+ assert(replace(&n,0)==255&&take(&n)==0&&n==none)
+ tag ?_Tag=_Tag.First
+ assert(replace(&tag,_Tag.Last)==_Tag.First&&take(&tag)==_Tag.Last&&tag==none)

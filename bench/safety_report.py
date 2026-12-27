@@ -191,6 +191,12 @@ test "private": trust {_=unused()}
     site, = d["reachable_trust_sites"]
     assert (site["fn"], site["uses_mem"]) == ("fallback", False), d
     dep.unlink()
+    d = report("""import std/opt
+exchange(slot *?uint,val uint) uint:
+ prev=opt.replace(slot,val) ?? 0
+ prev+(opt.take(slot) ?? 0)
+""")
+    assert d["root_uses_mem"] == d["reachable_trust_count"] == 0, d
     # F08: safe root code importing std/ reports 0 root TCB while preserving whole-program totals.
     d = report('import std/str\nf(s str) uint: str.parse_u64(s) !_: 0\n')
     assert d["ok"] and d["unsafe_blocks"] > 0 and d["root_unsafe_blocks"] == 0 and d["root_uses_mem"] == 0, d
