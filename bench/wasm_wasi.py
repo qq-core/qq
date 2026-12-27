@@ -375,6 +375,11 @@ main() uses io mem:
         ("fallible-first", "main()!oops|bad: fail oops\n", 1, b"qq error: oops\n"),
         ("fallible-last", "main()!oops|bad: fail bad\n", 1, b"qq error: bad\n"),
         ("init", "mut _value int=40+2\nmain() int uses state: _value\n", 42, b""),
+        ("init-close", """struct Item: n uint
+Item.close(): assert(n==0)
+mut saved=Item{7}.n
+main() uses state: _=saved
+""", 1, b"qq trap 0x00000001\n"),
     ):
         wasm, _ = build(qq, root, stem, source, release)
         execute(wasmtime, wasm, status=status, stdout=b"", stderr=error)

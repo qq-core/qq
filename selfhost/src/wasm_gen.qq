@@ -346,6 +346,7 @@ _walk_m(g *WGen, sc, a_s, a_n uint):
 
 _walk_e(g *WGen, id uint):
  ex = g.sm.ctx.exprs[id]; ei = g.sm.einfo[id]; k = ex.kind
+ if g.cur_fn==NO: mark_fn(g,drop_plan.pending_cf(g.sm,id))
  if ei.rk == RK_FN || ei.rk == RK_METHOD: mark_fn(g, ei.r1)
  elif ei.rk == RK_FNVAL || ei.rk == RK_CLOSURE { mark_fn(g, ei.r1); wasm_iface.add_table_fn(g, ei.r1) }
  elif ei.rk == RK_EXTERN: wasm_abi.mark_extern(g, ei.r1)
