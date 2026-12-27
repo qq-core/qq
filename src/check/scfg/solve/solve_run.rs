@@ -44,6 +44,30 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
         } else { "move" };
         return Some(format!("cannot {action} '{name}' with a closed field"));
     }
+    if d.kind == DIAG_DEFER_WRITE {
+        let store = cfg.ops.iter().find(|op| op.span == d.primary && matches!(op.kind, SC_ASSIGN | SC_MOVE)
+            && op.target2 != 0 && place_key(cfg, op.dst) == d.place)?;
+        let slot = cfg.places[store.dst as usize];
+        let mut name = cfg.ops.iter().find_map(|op| {
+            if op.kind != SC_COPY || op.src != op.place || place_key(cfg, op.place) != root_only(d.place) {
+                return None;
+            }
+            let Expr::Ident(name) = &c.program.arena.exprs.get(op.origin_expr as usize)?.0 else { return None };
+            Some(name.clone())
+        })?;
+        let first = slot.projection_start as usize;
+        for p in &cfg.projections[first..first + slot.projection_len as usize] {
+            match &c.program.arena.exprs.get(p.origin_expr as usize)?.0 {
+                Expr::Field { name: field, .. } => { name.push('.'); name.push_str(field); }
+                Expr::Index { idx, .. } => match &c.program.arena.get_expr(*idx).0 {
+                    Expr::Int(index) => name.push_str(&format!("[{index}]")),
+                    _ => break,
+                },
+                _ => return None,
+            }
+        }
+        return Some(format!("cannot reassign '{name}' while managed by 'defer'"));
+    }
     if matches!(d.kind, DIAG_CONDITIONAL_CLOSE | DIAG_CLEANUP_MUT | DIAG_MANAGED_CLOSE)
         || (d.kind == DIAG_DBL_CLOSE && cfg.ops.iter().any(|o| o.kind == SC_CALL && o.span == d.primary)) {
         return close_effects::message(c, cfg, d);

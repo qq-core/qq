@@ -22,13 +22,22 @@ _replaces_slot(sm *Sema,cfg const *Scfg,write,slot ScfgPlace,end uint) bool:
   if cfg.projections[i].kind!=SC_PROJ_DEREF: return true
  false
 
-_pin(sm *Sema,cfg const *Scfg,slot ScfgPlace) uint:
+_pin(sm *Sema,cfg const *Scfg,slot ScfgPlace,operand uint) uint:
  i=slot.projection_s+slot.projection_n
  while i>slot.projection_s:
   i--;eid=cfg.projections[i].origin_expr
   if eid>=sm.einfo.len: continue
   ty=sm.einfo[eid].ty
   if ty<sm.tys.len&&(sm.tys[ty].kind in K_PTR,K_IFACE): return i+1
+ // The root has no projection. In (*p).close() the final expression is already the owner.
+ id=operand
+ while id<sm.einfo.len:
+  e=sm.ctx.exprs[id]
+  if e.kind in EK_FIELD,EK_INDEX,EK_DEREF {id=e.a;continue}
+  if e.kind!=EK_IDENT: break
+  ty=sm.einfo[id].ty
+  if ty<sm.tys.len&&(sm.tys[ty].kind in K_PTR,K_IFACE): return slot.projection_s
+  break
  NO
 
 // Cleanup resolves the original lexical bindings, including locals declared inside the defer.
@@ -37,7 +46,13 @@ pkg check_writes(sm *Sema,cfg *Scfg,start,body uint):
  for i in body..cfg.ops.len:
   op=cfg.ops[i]
   if op.kind!=SC_CLOSE||op.place>=cfg.places.len: continue
-  slot=cfg.places[op.place];end=_pin(sm,cfg,slot)
+  slot=cfg.places[op.place]
+  if slot.root_kind==SC_ROOT_TEMP||op.origin_expr>=sm.ctx.exprs.len: continue
+  call=sm.ctx.exprs[op.origin_expr]
+  if call.kind!=EK_CALL: continue
+  ce=sm.ctx.exprs[call.a]
+  operand=if ce.kind==EK_FIELD: ce.a elif call.ival>0: sm.ctx.cargs[call.d].val else: NO
+  end=_pin(sm,cfg,slot,operand)
   if end==NO: continue
   for j in start..body-1:
    store=cfg.ops[j]

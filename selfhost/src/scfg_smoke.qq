@@ -50,6 +50,29 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
     break
   msg=f"cannot {action} '{name}' with a closed field"
   return sm.ctx.sp.take(&msg)
+ if k==SC_DIAG_DEFER_WRITE:
+  for store in cfg.ops:
+   if store.span!=d.primary||!(store.kind in SC_ASSIGN,SC_MOVE)||store.target2==0: continue
+   if place_key(cfg,store.dst)!=d.place: continue
+   slot=cfg.places[store.dst]
+   for op in cfg.ops:
+    if op.kind!=SC_COPY||op.src!=op.place||place_key(cfg,op.place)!=key_root_only(d.place): continue
+    if op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_IDENT: continue
+    name=sm.ctx.exprs[op.origin_expr].s
+    for i in slot.projection_s..slot.projection_s+slot.projection_n:
+     eid=cfg.projections[i].origin_expr
+     if eid>=sm.ctx.exprs.len: return diag_msg(k)
+     e=sm.ctx.exprs[eid]
+     if e.kind==EK_FIELD: name=pool.join3(&sm.ctx.sp,name,".",e.s)
+     elif e.kind==EK_INDEX:
+      idx=sm.ctx.exprs[e.b]
+      if idx.kind!=EK_INT: break
+      text=f"{name}[{idx.ival}]"
+      name=sm.ctx.sp.take(&text)
+     else: return diag_msg(k)
+    msg=f"cannot reassign '{name}' while managed by 'defer'"
+    return sm.ctx.sp.take(&msg)
+  return diag_msg(k)
  if k in SC_DIAG_CONDITIONAL_CLOSE,SC_DIAG_CLEANUP_MUT,SC_DIAG_MANAGED_CLOSE: return scfg_close_effects.message(sm,cfg,d)
  if k==SC_DIAG_DBL_CLOSE:
   for o in cfg.ops { if o.kind==SC_CALL && o.span==d.primary: return scfg_close_effects.message(sm,cfg,d) }

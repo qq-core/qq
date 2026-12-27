@@ -222,8 +222,23 @@ alias(use row *H,q *Item) uint:
   defer { row uint=0; p.close() }
  q.n
 """, (("E123", 8), ("E130", 8))
+    pointer = """struct Item: n uint
+Item.close(): n=0
+rebind(a,b,c *Item):
+ p=a
+"""
+    for name, cleanup, pinned in (
+        ("drop", "drop_val(p)", True),
+        ("address", "drop_val(&*p)", False),
+        ("shadow", "{ p *Item=c; p.close() }", False),
+    ):
+        code = pointer + f" defer {cleanup}\n p=b\n"
+        yield "defer_" + name, code, (("E123", 6),) if pinned else ()
     fixtures = {c.name: c.code for c in build_cases()}
     for case, expected in (
+        ("defer_pointer_rebind", (("E123", 7), ("E123", 13), ("E123", 19))),
+        ("defer_pointer_scope", ()),
+        ("slot_defer_rebind", (("E123", 15),)),
         ("defer_pointer_field_valid", ()),
         ("with_cleanup_replace", ()),
         ("drop_box_nested_reader", ()),
