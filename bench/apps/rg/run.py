@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot
-from apps.flagship import check_compiler, order, verify_receipts
+from apps.flagship import order, verify_receipts
 import checks
 import fixtures
 
@@ -261,7 +261,6 @@ def measure(args):
         raise ValueError("Use positive block and batch counts")
     prepared = work / "prepared.json"
     info, prepared_sha256 = read_prepared(prepared)
-    check_compiler(info["qq_sha256"])
     rounds = dict.fromkeys(TIERS, args.blocks * BLOCK)
     cohort = dict(host=host(cpus, work), prepared_sha256=prepared_sha256, rounds=rounds)
     verify(work, info)

@@ -165,8 +165,7 @@ def verify_receipts(work, info, source):
     compiler_hash = info.get("qq_sha256")
     if compiler_hash is None:
         raise ValueError("Prepared build has no qq compiler digest. Run prepare again.")
-    if compiler_hash != digest(compiler):
-        raise ValueError("qq compiler changed since prepare")
+    check_compiler(compiler_hash, recorded=compiler)
     if receipt(work, program, info["tools"]["qq"]) != info["receipt"]:
         raise ValueError("Build receipt changed since prepare")
 
@@ -187,10 +186,15 @@ def check_qq(qq, source, *, cutover=False, env=None):
     return safety
 
 
-def check_compiler(prepared_sha256):
-    """Bind a requested compiler to the one used during preparation."""
+def check_compiler(prepared_sha256, *, recorded=None):
+    """Check the selected compiler or fall back to its recorded build path."""
     selected = os.environ.get("QQ_BIN")
-    if selected and digest(Path(selected)) != prepared_sha256:
+    compiler = Path(selected) if selected else recorded
+    if compiler is None:
+        return
+    if not compiler.is_file():
+        raise ValueError("Cannot find the prepared qq compiler. Set QQ_BIN to a byte-identical copy.")
+    if digest(compiler) != prepared_sha256:
         raise ValueError("The selected qq compiler differs from the prepared build")
 
 
