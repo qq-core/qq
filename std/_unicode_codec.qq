@@ -1,0 +1,96 @@
+// Shared UTF-8 primitives for parsers that do not need Unicode property tables.
+import std/str
+import std/str_scan as scan
+
+_no_c0_tail(s str,start uint) bool:
+ i=start
+ while s.len-i>=8:
+  x=scan.u64_at(s,i)
+  // In each lane, adding 0x60 sets the high bit when either 0x20 or 0x40 is set.
+  if ((x|((x&0x6060_6060_6060_6060)+0x6060_6060_6060_6060))&0x8080_8080_8080_8080)!=0x8080_8080_8080_8080: return false
+  i+=8
+ for c in s[i..]: if c<32: return false
+ true
+
+/// Validates UTF-8 and rejects the ASCII C0 controls below U+0020. DEL and C1 controls are allowed.
+is_utf8_no_c0(s str) bool:
+ i=0
+ while s.len-i>=8:
+  x=scan.u64_at(s,i)
+  // A borrow can follow a C0 byte. The first flagged byte remains exact.
+  marks=(x|(x-0x2020_2020_2020_2020))&0x8080_8080_8080_8080
+  if marks!=0 {i+=ctz(marks)>>3;break}
+  i+=8
+ while i<s.len:
+  b=s[i]
+  if b<32: return false
+  if b>=128: return str.is_utf8(s[i..])&&_no_c0_tail(s,i+1)
+  i++
+ true
+
+/// True for U+0000 through U+10FFFF except the surrogate range.
+is_scalar(cp uint) bool: cp<=0x10ffff&&!(0xd800<=cp<=0xdfff)
+
+_width(cp uint) uint:
+ if cp<0x80: 1 elif cp<0x800: 2 elif !is_scalar(cp): 0 elif cp<0x10000: 3 else: 4
+
+/// Iterate UTF-8 scalars with `i=0` and `while unicode.next(utf8,&i)? as cp: ...`.
+/// Return none at the end. A malformed scalar or out-of-range position fails without advancing.
+next(s str,pos *uint) ?uint!badutf8:
+ i=*pos
+ if i==s.len: return none
+ i<s.len else badutf8
+ b=s[i] as uint
+ if b<0x80 { *pos=i+1;return b}
+ 0xc2<=b<=0xf4&&s.len-i>=2 else badutf8
+ c=s[i+1] as uint
+ (c&0xc0)==0x80 else badutf8
+ if b<0xe0 { *pos=i+2;return ((b&31)<<6)|(c&63)}
+ s.len-i>=3 else badutf8
+ d=s[i+2] as uint
+ (d&0xc0)==0x80 else badutf8
+ // The low nibble holds all payload bits of both three- and four-byte leads.
+ cp=((b&15)<<12)|((c&63)<<6)|(d&63)
+ if b<0xf0:
+  cp>=0x800&&is_scalar(cp) else badutf8
+  *pos=i+3
+  return cp
+ s.len-i>=4 else badutf8
+ e=s[i+3] as uint
+ (e&0xc0)==0x80 else badutf8
+ cp=(cp<<6)|(e&63)
+ 0x10000<=cp<=0x10ffff else badutf8
+ *pos=i+4
+ cp
+
+_cont(cp uint) byte: 0x80|(cp&63)
+
+/// Encode one scalar into out and return the UTF-8 byte count. Failure leaves out unchanged.
+/// A four-byte buffer fits every scalar.
+encode(cp uint,out bytes) uint!badscalar|short:
+ n=_width(cp)
+ n>0 else badscalar
+ out.len>=n else short
+ if n==1 {out[0]=cp as byte;return 1}
+ out[n-1]=_cont(cp)
+ if n==2: out[0]=(0xc0|(cp>>6)) as byte
+ else:
+  out[n-2]=_cont(cp>>6)
+  if n==3: out[0]=(0xe0|(cp>>12)) as byte
+  else:
+   out[1]=_cont(cp>>12)
+   out[0]=(0xf0|(cp>>18)) as byte
+ n
+
+/// Append one scalar as UTF-8 with `unicode.push(&utf8,cp)?`. Invalid scalars leave the buffer unchanged.
+push(out *str.Buf,cp uint)!badscalar uses alloc:
+ if cp<0x80 {out.push_byte(cp as byte);return}
+ if cp<0x800: out.push_byte((0xc0|(cp>>6)) as byte)
+ else:
+  is_scalar(cp) else badscalar
+  if cp<0x10000: out.push_byte((0xe0|(cp>>12)) as byte)
+  else:
+   out.push_byte((0xf0|(cp>>18)) as byte)
+   out.push_byte(_cont(cp>>12))
+  out.push_byte(_cont(cp>>6))
+ out.push_byte(_cont(cp))
