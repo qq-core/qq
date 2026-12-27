@@ -1,4 +1,5 @@
 /// Render a qq file and map its displayed tokens back to the source.
+import std/sort
 import ast.*
 import view_block
 import view_expr.*
@@ -19,6 +20,22 @@ _go_free_generics(use v *View,f FnDecl) uses alloc:
   if !first: v.put(", ")
   v.put(tree.strs[f.tp_s+i]);v.put(" any");first=false
  v.put("]")
+
+_effects(use v *View,start,count uint) uses alloc:
+ v.put("uses ")
+ for i..count:
+  if i>0: v.put(", ")
+  v.put(tree.strs[start+i])
+
+_decl_effects(use v *View,start,count uint,after_comment bool=false) uses alloc:
+ if count==0: return
+ row=seen
+ if at=suggest.name_start(tree,Expr{s=tree.strs[start]}): row=sort.upper_bound(idx.offs[..],at)
+ // The effect list can follow a multiline parameter list.
+ if lang==PY||row>seen:
+  v.before(row);v.line(seen);v.put(if lang==PY: "# " else: "// ")
+ else: v.put(if after_comment: " · " else: " // ")
+ _effects(v,start,count)
 
 _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
  with tree
@@ -69,8 +86,7 @@ _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
    for i..f.es_n {v.put(" - ");v.put(strs[f.es_s+i])}
   if f.eff_n>0:
    if f.fallible: v.put(" · ")
-   v.put("uses ")
-   for i..f.eff_n {if i>0: v.put(", ");v.put(strs[f.eff_s+i])}
+   _effects(v,f.eff_s,f.eff_n)
  if lang==GO&&close==NO: view_params.defaults(v,f)
  for i..f.req_n+f.ens_n:
   pre=i<f.req_n
@@ -137,44 +153,36 @@ _enum(use v *View,d Decl):
   v.put(")")
  v.end_block(if lang==GO: ")" else: "}")
 
-// Interfaces have declarations only, so each target can keep the method contract
-// without inventing a body or changing the source's call shape.
+// Interfaces have declarations only. Keep each method's effect list beside it.
 _iface(use v *View,d Decl):
  with tree
- if lang==PY:
-  v.put("class ");v.put(d.name);v.begin()
-  if d.b==0 {v.line(d.line);v.put("pass")}
-  for i..d.b:
-   m=imethods[d.a+i]
-   v.before(m.line);v.line(m.line);v.put("def ");v.put(m.name);v.put("(");v.put("self")
-   for j..m.par_n:
-    p=params[m.par_s+j];v.comma();v.typed(p.name,p.ty)
-   v.put(")")
-   if m.ret==NO||sigs.is_void_te(tree,m.ret): v.put(" -> None") else {v.put(" -> ");v.ty(m.ret)}
-   v.begin();v.line(m.line);v.put("pass");v.end_block()
-  v.end_block();return
- if lang==JS:
-  v.put("interface ");v.put(d.name);v.begin()
-  for i..d.b:
-   m=imethods[d.a+i]
-   v.before(m.line);v.line(m.line);v.put(m.name);v.put("(")
-   for j..m.par_n:
-    if j>0: v.put(", ")
-    p=params[m.par_s+j];v.typed(p.name,p.ty)
-   v.put(")")
-   v.put(": ");if m.ret==NO||sigs.is_void_te(tree,m.ret): v.put("void") else: v.ty(m.ret)
-   v.put(";")
-  v.end_block();return
- v.put("type ");v.put(d.name);v.put(" interface");v.begin()
+ v.put(v.style("class ","interface ","type "));v.put(d.name)
+ if lang==GO: v.put(" interface")
+ v.begin()
+ if lang==PY&&d.b==0 {v.line(d.line);v.put("pass")}
  for i..d.b:
   m=imethods[d.a+i]
-  v.before(m.line);v.line(m.line);v.put(m.name);v.put("(")
+  v.before(m.line);v.line(seen)
+  if lang==PY: v.put("def ")
+  v.put(m.name);v.put("(")
+  if lang==PY: v.put("self")
   for j..m.par_n:
-   if j>0: v.put(", ")
+   if lang==PY: v.comma()
+   elif j>0: v.put(", ")
    p=params[m.par_s+j];v.typed(p.name,p.ty)
   v.put(")")
-  if m.ret!=NO&&!sigs.is_void_te(tree,m.ret) {v.put(" ");v.ty(m.ret)}
+  _decl_result(v,m.ret)
+  if lang==PY: v.begin()
+  elif lang==JS: v.put(";")
+  _decl_effects(v,m.eff_s,m.eff_n)
+  if lang==PY {v.line(seen);v.put("pass");v.end_block()}
  v.end_block()
+
+_decl_result(use v *View,ty uint) uses alloc:
+ void=ty==NO||sigs.is_void_te(tree,ty)
+ if lang==JS {v.put(": ");if void: v.put("void") else: v.ty(ty)}
+ elif lang==PY&&void: v.put(" -> None")
+ elif !void {v.put(if lang==PY: " -> " else: " ");v.ty(ty)}
 
 _extern(use v *View,d Decl):
  with tree
@@ -184,13 +192,14 @@ _extern(use v *View,d Decl):
   if i>0: v.comma()
   p=params[d.a+i];v.typed(p.name,p.ty)
  v.put(")")
- if lang==JS {v.put(": ");if d.ty==NO||sigs.is_void_te(tree,d.ty): v.put("void") else: v.ty(d.ty)}
- elif lang==PY&&(d.ty==NO||sigs.is_void_te(tree,d.ty)): v.put(" -> None")
- elif d.ty!=NO&&!sigs.is_void_te(tree,d.ty) {v.put(if lang==PY: " -> " else: " ");v.ty(d.ty)}
+ _decl_result(v,d.ty)
  if d.link.len>0&&lang!=PY:
   v.put(if lang==JS: " /* external " else: " // external ");doc.push_str_lit(d.link,&out)
   if lang==JS: v.put(" */")
- if lang==PY {v.begin();v.line(d.line);v.put("...");v.end_block()} elif lang==JS: v.put(";")
+ if lang==PY: v.begin()
+ elif lang==JS: v.put(";")
+ _decl_effects(v,d.c,d.d,lang==GO&&d.link.len>0)
+ if lang==PY {v.line(seen);v.put("...");v.end_block()}
 
 _needs_gap(kind uint) bool: kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN,DK_FN,DK_TEST
 
