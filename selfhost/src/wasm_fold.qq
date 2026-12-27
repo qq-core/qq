@@ -2,52 +2,36 @@
 import wasm_enc.*
 import wasm_peep: DEL,WInsn,is_bool_op,inv_icmp,is_pure_push,is_load_op,is_unary_num
 
-_fold_i32_bin(op,a,b uint,out *uint) bool:
- a32=(a as i32) as int;b32=(b as i32) as int;au=a & 0xffffffff;bu=b & 0xffffffff;sh=bu & 31
- if op==I32_ADD { *out=(((a32+b32) as i32) as int) as uint;return true}
- if op==I32_SUB { *out=(((a32 - b32) as i32) as int) as uint;return true}
- if op==I32_MUL { *out=(((a32 * b32) as i32) as int) as uint;return true}
- if op==I32_AND { *out=(((au & bu) as i32) as int) as uint;return true}
- if op==I32_OR { *out=(((au|bu) as i32) as int) as uint;return true}
- if op==0x73 { *out=(((au^bu) as i32) as int) as uint;return true}
- if op==I32_SHL { *out=(((au <<sh) as i32) as int) as uint;return true}
- if op==0x75 { *out=(((a32>>(sh as int)) as i32) as int) as uint;return true}
- if op==I32_SHR_U { *out=(((au>>sh) as i32) as int) as uint;return true}
- if op==I32_EQ { *out=if au==bu: 1 else: 0;return true}
- if op==I32_NE { *out=if au!=bu: 1 else: 0;return true}
- if op==I32_LT_S { *out=if a32 < b32: 1 else: 0;return true}
- if op==I32_LT_U { *out=if au < bu: 1 else: 0;return true}
- if op==0x4a { *out=if a32 > b32: 1 else: 0;return true}
- if op==I32_GT_U { *out=if au > bu: 1 else: 0;return true}
- if op==0x4c { *out=if a32 <=b32: 1 else: 0;return true}
- if op==0x4d { *out=if au <=bu: 1 else: 0;return true}
- if op==I32_GE_S { *out=if a32>=b32: 1 else: 0;return true}
- if op==I32_GE_U { *out=if au>=bu: 1 else: 0;return true}
- false
-
-_fold_i64_bin(op,a,b uint,out *uint,is_i32 *bool) bool:
- *is_i32=false;as_=a as int;bs=b as int;sh=b & 63
- if op==I64_ADD { *out=a+b;return true}
- if op==I64_SUB { *out=a - b;return true}
- if op==I64_MUL { *out=a * b;return true}
- if op==I64_AND { *out=a & b;return true}
- if op==I64_OR { *out=a|b;return true}
- if op==I64_XOR { *out=a^b;return true}
- if op==I64_SHL { *out=a <<sh;return true}
- if op==I64_SHR_S { *out=(as_>>(sh as int)) as uint;return true}
- if op==I64_SHR_U { *out=a>>sh;return true}
- *is_i32=true
- if op==I64_EQ { *out=if a==b: 1 else: 0;return true}
- if op==I64_NE { *out=if a!=b: 1 else: 0;return true}
- if op==I64_LT_S { *out=if as_ < bs: 1 else: 0;return true}
- if op==I64_LT_U { *out=if a < b: 1 else: 0;return true}
- if op==I64_GT_S { *out=if as_ > bs: 1 else: 0;return true}
- if op==I64_GT_U { *out=if a > b: 1 else: 0;return true}
- if op==I64_LE_S { *out=if as_ <=bs: 1 else: 0;return true}
- if op==I64_LE_U { *out=if a <=b: 1 else: 0;return true}
- if op==I64_GE_S { *out=if as_>=bs: 1 else: 0;return true}
- if op==I64_GE_U { *out=if a>=b: 1 else: 0;return true}
- false
+_fold_bin(op,a,b uint,is64 bool) ?uint:
+ if !is64:
+  // The two widths use the same opcode order within each group.
+  if I32_EQ <=op <=I32_GE_U: op+=I64_EQ - I32_EQ
+  elif I32_ADD <=op <=I32_MUL||I32_AND <=op <=I32_SHR_U: op+=I64_ADD - I32_ADD
+  else: return none
+  signed=op in I64_LT_S,I64_GT_S,I64_LE_S,I64_GE_S,I64_SHR_S
+  a=if signed: ((a as i32) as int) as uint else: a & 0xffffffff
+  b=if op>=I64_SHL: b & 31 elif signed: ((b as i32) as int) as uint else: b & 0xffffffff
+ as_=a as int;bs=b as int;sh=b & 63
+ if op==I64_ADD: return a+b
+ if op==I64_SUB: return a - b
+ if op==I64_MUL: return a * b
+ if op==I64_AND: return a & b
+ if op==I64_OR: return a|b
+ if op==I64_XOR: return a^b
+ if op==I64_SHL: return a <<sh
+ if op==I64_SHR_S: return (as_>>(sh as int)) as uint
+ if op==I64_SHR_U: return a>>sh
+ if op==I64_EQ: return if a==b: 1 else: 0
+ if op==I64_NE: return if a!=b: 1 else: 0
+ if op==I64_LT_S: return if as_ < bs: 1 else: 0
+ if op==I64_LT_U: return if a < b: 1 else: 0
+ if op==I64_GT_S: return if as_ > bs: 1 else: 0
+ if op==I64_GT_U: return if a > b: 1 else: 0
+ if op==I64_LE_S: return if as_ <=bs: 1 else: 0
+ if op==I64_LE_U: return if a <=b: 1 else: 0
+ if op==I64_GE_S: return if as_>=bs: 1 else: 0
+ if op==I64_GE_U: return if a>=b: 1 else: 0
+ none
 
 _try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
  v0=ip[i].a;v1=ip[i+1].a
@@ -79,11 +63,11 @@ _try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
 
 _two_constants(ip []WInsn,i uint,is64 bool) uint:
  if i+2>=ip.len: return 0
- op=ip[i+2].op as uint;a=ip[i].a;b=ip[i+1].a;res=0;r32=false
- ok=if is64: _fold_i64_bin(op,a,b,&res,&r32) else: _fold_i32_bin(op,a,b,&res)
- if ok:
-  if r32: ip[i].op=I32_CONST as byte
-  ip[i].a=res;ip[i+1].op=DEL;ip[i+2].op=DEL
+ op=ip[i+2].op as uint;a=ip[i].a;b=ip[i+1].a
+ if res=_fold_bin(op,a,b,is64):
+  if I64_EQ <=op <=I64_GE_U: ip[i].op=I32_CONST as byte
+  ip[i].a=if is64: res else: ((res as i32) as int) as uint
+  ip[i+1].op=DEL;ip[i+2].op=DEL
   return 3
  if _try_fold_select01(ip,i,is64): return 2
  0
