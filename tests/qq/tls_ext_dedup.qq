@@ -1,0 +1,194 @@
+import std/bytes: push_u16_be,push_u24_be
+import std/str
+import std/tls
+import std/tls13
+
+_wrap_multi_hs(hs str,chunk uint) str.Buf uses alloc:
+ out=str.buf_with_cap(hs.len+(hs.len/chunk+2) * 5)
+ off uint=0
+ while off < hs.len:
+  take=hs.len - off
+  if take > chunk: take=chunk
+  out.push_byte(0x16)
+  push_u16_be(&out,0x0303)
+  push_u16_be(&out,take)
+  out.push(hs[off..off+take])
+  off+=take
+ out
+
+_ext_id_at(i uint) uint:
+ // Spread across the full 16-bit space including boundary IDs 0xffff, 0x8000, 0x0100, and 0x0040.
+ if i==0: return 0xffff
+ if i==1: return 0x8000
+ if i==2: return 0x0100
+ if i==3: return 0x0040
+ id=0x0200+i
+ if tls.is_grease(id as half): id+0x4000 else: id
+
+_push_empty_exts(b *str.Buf,count uint,dup_id ?uint=none) uses alloc:
+ for i..count:
+  push_u16_be(b,_ext_id_at(i))
+  push_u16_be(b,0)
+ if d=dup_id:
+  push_u16_be(b,d)
+  push_u16_be(b,0)
+
+_make_ch(count uint,dup_id ?uint=none) str.Buf uses alloc:
+ ext_count=count+(if dup_id!=none: 1 else: 0)
+ ext_bytes=ext_count * 4
+ body_len=2+32+1+2+2+2+2+ext_bytes
+ out=str.buf_with_cap(4+body_len)
+ out.push_byte(0x01)
+ push_u24_be(&out,body_len)
+ out.push("\x03\x03")
+ for _..32: out.push_byte(0x11)
+ out.push("\x00\x00\x02\x13\x03\x01\x00")
+ push_u16_be(&out,ext_bytes)
+ _push_empty_exts(&out,count,dup_id)
+ out
+
+_make_sh(count uint,dup_id ?uint=none) str.Buf uses alloc:
+ ext_count=count+(if dup_id!=none: 1 else: 0)
+ ext_bytes=6+ext_count * 4
+ body_len=2+32+1+2+1+2+ext_bytes
+ out=str.buf_with_cap(4+body_len)
+ out.push_byte(0x02)
+ push_u24_be(&out,body_len)
+ out.push("\x03\x03")
+ for _..32: out.push_byte(0x22)
+ out.push("\x00\x13\x03\x00")
+ push_u16_be(&out,ext_bytes)
+ out.push("\x00\x2b\x00\x02\x03\x04")
+ _push_empty_exts(&out,count,dup_id)
+ out
+
+_make_ee(count uint,dup_id ?uint=none) str.Buf uses alloc:
+ ext_count=count+(if dup_id!=none: 1 else: 0)
+ ext_bytes=ext_count * 4
+ out=str.buf_with_cap(6+ext_bytes)
+ out.push_byte(0x08)
+ push_u24_be(&out,2+ext_bytes)
+ push_u16_be(&out,ext_bytes)
+ _push_empty_exts(&out,count,dup_id)
+ out
+
+_make_cert_pk(count uint,dup_id ?uint=none) str.Buf uses alloc:
+ ext_count=count+(if dup_id!=none: 1 else: 0)
+ ext_bytes=ext_count * 4
+ entry_len=3+32+2+ext_bytes
+ out=str.buf_with_cap(8+entry_len)
+ out.push_byte(0x0b)
+ push_u24_be(&out,1+3+entry_len)
+ out.push_byte(0)
+ push_u24_be(&out,entry_len)
+ push_u24_be(&out,32)
+ for i..32: out.push_byte((i+1) as byte)
+ push_u16_be(&out,ext_bytes)
+ _push_empty_exts(&out,count,dup_id)
+ out
+
+test "ClientHello raw extension index and duplicate checks scale linearly":
+ cfg=tls.default_config("scale.test")
+ for i..400:
+  id=_ext_id_at(i) as half
+  cfg.add_raw_ext(id,"v1")
+ assert(cfg.raw_exts.len==400)
+ // Replace entries both below and above the 16-entry promotion threshold.
+ cfg.add_raw_ext(0xffff,"updated-hi")
+ cfg.add_raw_ext(0x0205,"updated-mid")
+ assert(cfg.raw_exts.len==400)
+ rnd byte[32]
+ sid byte[0]
+ ks byte[32]
+ cfg.ext_order.push(0xffff)
+ cfg.ext_order.push(0x0205)
+ enc=tls.encode_client_hello(&cfg,rnd[..],sid[..],ks[..])?
+ assert(str.find(enc.as_str(),"updated-hi")!=none&&str.find(enc.as_str(),"updated-mid")!=none)
+ ch_big=_make_ch(10900)
+ ch_multi=_wrap_multi_hs(ch_big.as_str(),12000)
+ parsed=tls.parse_client_hello(ch_multi.as_str())?
+ assert(parsed.ext_order.len==10900&&parsed.raw_exts.len==10900)
+ for dup in [0xffff,0x8000,0x0100,0x0040,0x0200+1500]:
+  bad=_make_ch(2000,dup)
+  rejected=false
+  _=tls.parse_client_hello(bad.as_str()) !badtls {
+   rejected=true
+   tls.default_config("")
+  }
+  assert(rejected)
+
+test "ServerHello, EncryptedExtensions, and Certificate dedup cover full 16-bit IDs":
+ sh_ok=_make_sh(10900)
+ sh_multi=_wrap_multi_hs(sh_ok.as_str(),12000)
+ sh=tls.parse_server_hello(sh_multi.as_str())?
+ assert(sh.selected_ver==tls.VER_13&&sh.cipher==tls13.CS_CHACHA20_POLY1305_SHA256)
+ for dup in [0x002b,0xffff,0x8000,0x0200+100]:
+  sh_bad=_make_sh(2000,dup)
+  rejected=false
+  _=tls.parse_server_hello(sh_bad.as_str()) !badtls {
+   rejected=true
+   tls.ServerHello{}
+  }
+  assert(rejected)
+ ee_ok=_make_ee(10900)
+ assert(tls13.ee_ok(ee_ok.as_str()))
+ for dup in [0xffff,0x8000,0x0100,0x0040]:
+  ee_bad=_make_ee(2000,dup)
+  assert(!tls13.ee_ok(ee_bad.as_str()))
+ cert_ok=_make_cert_pk(10900)
+ assert(tls.parse_cert_list(cert_ok.as_str(),true)? ==1)
+ cert_multi=_wrap_multi_hs(cert_ok.as_str(),12000)
+ assert(tls.parse_cert_list(cert_multi.as_str(),true)? ==1)
+ for dup in [0xffff,0x8000,0x0100,0x0040]:
+  cert_bad=_make_cert_pk(2000,dup)
+  rej1=false
+  _=tls.parse_cert_list(cert_bad.as_str(),true) !badtls: rej1=true
+  cert_bad_multi=_wrap_multi_hs(cert_bad.as_str(),3000)
+  rej2=false
+  _=tls.parse_cert_list(cert_bad_multi.as_str(),true) !badtls: rej2=true
+  assert(rej1&&rej2)
+
+test "ClientHello key_share_groups duplicate check handles >32 entries":
+ ks_ok=str.buf_with_cap(512)
+ ks_entries=str.buf_with_cap(512)
+ for i..40:
+  push_u16_be(&ks_entries,0x1000+i)
+  push_u16_be(&ks_entries,4)
+  ks_entries.push("abcd")
+ push_u16_be(&ks_ok,tls.EXT_KEY_SHARE)
+ push_u16_be(&ks_ok,2+ks_entries.len)
+ push_u16_be(&ks_ok,ks_entries.len)
+ ks_ok.push(ks_entries.as_str())
+ body_len=2+32+1+2+2+2+2+ks_ok.len
+ ch=str.buf_with_cap(4+body_len)
+ ch.push_byte(0x01)
+ push_u24_be(&ch,body_len)
+ ch.push("\x03\x03")
+ for _..32: ch.push_byte(0x33)
+ ch.push("\x00\x00\x02\x13\x03\x01\x00")
+ push_u16_be(&ch,ks_ok.len)
+ ch.push(ks_ok.as_str())
+ parsed=tls.parse_client_hello(ch.as_str())?
+ assert(parsed.key_share_groups.len==40)
+ // Duplicate the first key_share group at the end.
+ ks_entries.push("\x10\x00\x00\x04abcd")
+ ks_bad=str.buf_with_cap(512)
+ push_u16_be(&ks_bad,tls.EXT_KEY_SHARE)
+ push_u16_be(&ks_bad,2+ks_entries.len)
+ push_u16_be(&ks_bad,ks_entries.len)
+ ks_bad.push(ks_entries.as_str())
+ body_bad=2+32+1+2+2+2+2+ks_bad.len
+ ch_bad=str.buf_with_cap(4+body_bad)
+ ch_bad.push_byte(0x01)
+ push_u24_be(&ch_bad,body_bad)
+ ch_bad.push("\x03\x03")
+ for _..32: ch_bad.push_byte(0x33)
+ ch_bad.push("\x00\x00\x02\x13\x03\x01\x00")
+ push_u16_be(&ch_bad,ks_bad.len)
+ ch_bad.push(ks_bad.as_str())
+ rej=false
+ _=tls.parse_client_hello(ch_bad.as_str()) !badtls {
+  rej=true
+  tls.default_config("")
+ }
+ assert(rej)
