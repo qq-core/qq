@@ -1,0 +1,23 @@
+import std/str
+import std/vec
+
+_matches_metric(row,key str,count uint) bool:
+ name,raw=str.split_once(row,"=") else return false
+ n=str.parse_u64_strict(raw) !badint: return false
+ name==key&&n==count
+
+test "metric queue keeps a view across sibling lookup and transfers the tail":
+ queued=vec.with_cap<str.Buf>(2)
+ queued.push(str.buf_from("read=25"))
+ queued.push(str.buf_from("write=17"))
+ first=queued.at(0) else trap()
+ label=first.as_str()
+ second=queued.at(1) else trap()
+ assert(_matches_metric(second.as_str(),"write",17))
+ assert(_matches_metric(label,"read",25))
+
+ removed=queued.pop() else trap()
+ assert(_matches_metric(removed.as_str(),"write",17))
+ removed.close()
+ remaining=queued.at(0) else trap()
+ assert(queued.len==1&&_matches_metric(remaining.as_str(),"read",25))

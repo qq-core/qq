@@ -1,0 +1,6 @@
+name = "view_client"
+version = "1.0.0"
+entry = "src/main.qq"
+
+[deps]
+select_view = { path = "../select_view" }

@@ -1,0 +1,11 @@
+import select_view
+import std/str
+
+main() uses alloc:
+ use primary=str.buf_new()
+ use alternate=str.buf_new()
+ primary.push("first")
+ alternate.push("second")
+ selected=select_view.pick(primary.as_str(),alternate.as_str())
+ alternate.push("!")
+ assert(selected=="first")
