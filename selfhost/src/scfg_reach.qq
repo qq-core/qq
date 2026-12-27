@@ -99,7 +99,7 @@ _string_element(sm *Sema,elem uint,scalar_fields bool=false) bool:
 pkg table_loan(sm *Sema,base uint,d ScfgDep) bool:
  if base>=sm.einfo.len: return false
  ty=sm.einfo[base].ty
- if ty>=sm.tys.len||!sm.is_ptr(ty): return d.kind==0&&d.flags==0
+ if ty>=sm.tys.len||!sm.is_ptr(ty): return (d.kind in 0,SC_DEP_TABLE)&&d.flags==0
  elem=sm.vec_buf_elem(ty)
  d.kind==1&&d.flags==1&&!is_owns_ty(sm,elem)&&_string_element(sm,elem,true)
 

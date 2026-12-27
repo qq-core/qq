@@ -62,6 +62,23 @@ fill(dst *str.Buf,s str):
  bytes.copy_slice(dst[1..],s[..])
 """, True
 
+    if __package__:
+        from .cases.slices import CASES
+    else:
+        from cases.slices import CASES
+    slices = {c.name: c.code for c in CASES}
+    for name in ("stored_choice", "stored_rebind", "string_slot"):
+        yield name, slices["slice_" + name], name == "stored_choice"
+    table = slices["slice_stored_choice"].split("run(")[0] + "run(s,t,u []str,x,y bytes,b bool):\n "
+    for name, store, read, conflict in (
+        ("alias", "v=s\n remember(s,x)", "v[0]", True),
+        ("prior", "remember(s,y)\n remember(s,x)", "s[0]", True),
+        ("earlier", "s[0]=y as str\n remember(if b: s else: t,x)", "s[0]", True),
+        ("distinct", "remember(if b: s else: t,x)", "u[0]", False),
+        ("saved", "v=s\n s=t\n remember(s,x)", "v[0]", False),
+    ):
+        yield "stored_" + name, table + store + f"\n write(x,{read})\n", conflict
+
     fixed = imports + """f(s str):
  a byte[8]
  mid=s[1..]

@@ -38,7 +38,7 @@ pkg rebind_parameter(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dst,sr
  for d in st.deps:
   if key_root_only(d.place)==dst || key_root_only(d.place)==other: return
   if d.place!=src && key_root_only(d.target)!=dst: continue
-  if d.kind!=0 || d.gen!=0 || d.flags!=0 || d.storage_place!=0: return
+  if (d.kind!=0&&!(d.place==src&&d.kind==SC_DEP_TABLE))||d.gen!=0||d.flags!=0||d.storage_place!=0: return
   if d.place==src:
    if d.target!=other: return
    copied=true

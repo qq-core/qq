@@ -15,7 +15,7 @@ fn table_anchor(c: &Checked, cfg: &Scfg, st: &State, src: u64, base: ExprId) -> 
     let Some(d) = deps.next() else { return false };
     let target = d.target;
     let address = matches!(c.types.get(c.ty_of(base)), Ty::Ptr { .. });
-    let kind = u8::from(address);
+    let kind = if !address && d.kind == TABLE { TABLE } else { u8::from(address) };
     root_kind(target) == SC_ROOT_PARAM && target == root_only(target)
         && d.origin.file == span.file.0 && d.origin.start == span.start
         && *d == Dep { place: src, target, origin: d.origin, kind, address, ..Dep::default() }
@@ -319,6 +319,11 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
     else { temporary(c, cfg, st, facts, op); }
 }
 
+fn copied_element(c: &Checked, facts: &Facts, inner: crate::types::TyId) -> bool {
+    !facts.owns(inner) && (inner == c.types.str_ || matches!(c.types.get(inner), Ty::Struct(sid)
+        if c.types.structs[sid.0 as usize].fields.iter().all(|f| f.ty == c.types.str_ || is_scalar_ty(c, f.ty))))
+}
+
 fn temporary(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp) {
     let (dst, src, root) = (place_key(cfg, op.dst), place_key(cfg, op.src), root_key(cfg, op.dst));
     let ty = expr_ty(c, op.origin_expr);
@@ -359,8 +364,7 @@ fn temporary(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp)
                 return;
             }
             if let Ty::Slice { inner, .. } = *c.types.get(c.ty_of(*base))
-                && !facts.owns(inner) && (inner == c.types.str_ || matches!(c.types.get(inner), Ty::Struct(sid)
-                    if c.types.structs[sid.0 as usize].fields.iter().all(|f| f.ty == c.types.str_ || is_scalar_ty(c, f.ty))))
+                && copied_element(c, facts, inner)
                 && table_anchor(c, cfg, st, src, *base) {
                 st.clear_deps(dst);
                 return;
@@ -379,6 +383,14 @@ fn temporary(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp)
                     d.place == dst && field_tag(d.target) != 0 && root_kind(d.target) == SC_ROOT_PARAM).collect();
                 for d in whole { let _ = add_dep(st, Dep { target: root_only(d.target), ..d }); }
             }
+        }
+        // A copied table still names the same slots after its elements acquire backing.
+        Expr::Ident(_) if dst == root && root_kind(src) == SC_ROOT_PARAM
+            && ty.is_some_and(|ty| matches!(c.types.get(ty), Ty::Slice { inner, .. }
+                if copied_element(c, facts, *inner) && is_view_ty(c, *inner)))
+            && incoming_parameter(c, cfg, st, ExprId(op.origin_expr), src) => {
+            st.clear_deps(dst);
+            projection::borrow_table(st, dst, src, op.span);
         }
         _ => {
             st.copy_deps(dst, src);

@@ -29,7 +29,8 @@ pub(super) fn rebind(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u
     for d in &st.deps {
         if root_only(d.place) == dst || root_only(d.place) == other { return; }
         if d.place != src && root_only(d.target) != dst { continue; }
-        if d.kind != 0 || d.generation != 0 || d.address || d.epoch || d.conditional || d.carried || d.storage.is_some() { return; }
+        if (d.kind != 0 && !(d.place == src && d.kind == TABLE)) || d.generation != 0
+            || d.address || d.epoch || d.conditional || d.carried || d.storage.is_some() { return; }
         if d.place == src {
             if d.target != other { return; }
             copied = true;

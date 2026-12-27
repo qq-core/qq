@@ -476,6 +476,11 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
      wt.push(ScfgDep{place=dk target=key_root_only(d.target) gen=d.gen origin=d.origin kind=d.kind flags=d.flags storage_place=d.storage_place storage_tail=d.storage_tail})
    for j..wt.len { d=wt[j]; _=st.add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
   return
+ // A copied table still names the same slots after its elements acquire backing.
+ if oex.kind==EK_IDENT&&dk==drk&&key_root_kind(sk)==SC_ROOT_PARAM&&oei.ty<sm.tys.len&&sm.tys[oei.ty].kind==K_SLICE:
+  elem=sm.tys[oei.ty].a
+  if _is_str_or_scalar_record(sm,elem)&&!_is_owning_ty(sm,elem)&&_is_view_ty(sm,elem)&&incoming_parameter(sm,cfg,st,op.origin_expr,sk):
+   st.clear_deps_of(dk);borrow_table(st,dk,sk,op.span);return
  st.copy_deps(dk, sk)
  // Retained strings do not replace the address of the vector itself.
  if scfg_reach.string_vector(sm,cfg,&st.deps,op.origin_expr,sk)!=NO && incoming_parameter(sm,cfg,st,op.origin_expr,sk):
