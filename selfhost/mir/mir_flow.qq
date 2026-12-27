@@ -1,7 +1,7 @@
 /// All scalar consumers use the same verified plan. Each arm executes its
 /// own parallel copy schedule before transferring control to the target.
 import ast;import mir_ir.*;import mir_alloc.*;import mir_source;import mir_opt;import mir_locations
-import mir_lower;import mir_owner;import tys
+import mir_lower;import mir_owner;import tys;import mir_entry
 import std/vec;import std/fs;import std/io;import std/os;import std/str
 
 // Only labels change. Instruction, tail and parallel copy indices stay
@@ -58,15 +58,35 @@ plan(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan) uses alloc:
  use m=mir_lower.lower(sm,fid,mir_owner.Shape{}) else return none
  mir_opt.optimize_and_allocate(&m,regs)
 
+// Keep each original parameter slot and field offset alongside its
+// optimized entry. Both scalar and record arguments retain their order.
+plan_entry(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan,Vec<mir_entry.Argument>) uses alloc:
+ m,args=mir_lower.lower_entry(sm,fid) else return none
+ o,p=mir_opt.optimize_and_allocate(&m,regs) else return none
+ if o.blocks[0].params!=args.len: return none
+ (o,p,args)
+
+// Translate the checked scalar failure to its runtime trap.
+trap_code(status uint) uint:
+ if status==BOUNDS: 5 elif status==DIV_ZERO: 16 else: ABSENT
+
+// Load spills before assigning registers. A record pointer stays live
+// through its last register field. Keep both groups in source order.
+_arguments<T>(g *T,m const *Mir,p const *Plan,stack bool) uses alloc:
+ for i..m.blocks[0].params:
+  dst=p.steps[i].dst
+  if (dst>=p.regs)==stack: g.argument(i,m.code[i].ty,dst)
+
 // Replay the allocation before any caller starts writing target code.
 emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  if !mir_locations.valid(m,p): return false
- use order=_layout(m)
- if !g.start(m,p,&order): return false
  for i..m.blocks[0].params:
   ty=m.code[i].ty
   if !(ty in NUM,BIT,TEXT): return false
-  g.argument(i,ty,p.steps[i].dst)
+ use order=_layout(m)
+ if !g.start(m,p,&order): return false
+ if p.slots!=0: _arguments(g,m,p,true)
+ if p.regs!=0: _arguments(g,m,p,false)
  g.body()
  for pos..m.blocks.len:
   bi=order.id(pos);b=m.blocks[bi]
