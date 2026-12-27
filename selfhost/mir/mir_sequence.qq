@@ -69,7 +69,7 @@ pkg plan(m const *Mir,abi,saved uint) ?Plan uses alloc:
    p.steps.push(s)
   t=b.term
   if t.has_value(m.result): p.tails[bi].value=home[t.value]
- routes(m,&p,home[..])
+ routes(m,&p,home[..],&last)
  p
 
 pkg emit<T>(g *T,sm const *tys.Sema,m const *Mir,p const *Plan,targets const []uint,abi,saved uint) bool uses alloc:

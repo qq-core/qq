@@ -100,33 +100,30 @@ _scan(m const *Mir,s *Scan,p *Plan,limit uint) uses alloc:
   t=b.term
   p.tails.push(Tail{value=if t.has_value(m.result): s.home[t.value] else: 0})
 
-struct Copies:
- source,reads,pending,ready Vec<uint>
-Copies.close() uses alloc {source.close();reads.close();pending.close();ready.close()}
-
-// Issue destinations with no remaining readers first. Only cycles remain
-// once the worklist is empty. A single temporary breaks each cycle.
-_route(m const *Mir,home const []uint,p *Plan,c *Copies,e Edge) Route uses alloc:
- first=p.moves.len;base=m.blocks[e.target].first
- c.pending.clear()
+// Visit destinations in reverse order. A copy can free only its source,
+// so follow it directly instead of stacking newly ready destinations.
+_route(m const *Mir,home const []uint,p *Plan,work []uint,e Edge) Route uses alloc:
+ first=p.moves.len;base=m.blocks[e.target].first;tmp=p.regs+p.slots
+ count=0
  for i..e.count:
   dst=p.steps[base+i].dst;src=home[m.args[e.first+i]]
   if dst==src: continue
-  c.pending.push(dst);c.source[dst]=src;c.reads[src]++
- for d in c.pending:
-  if c.reads[d]==0: c.ready.push(d)
- while dst=c.ready.pop():
-  src=c.source[dst];c.source[dst]=ABSENT
-  p.moves.push(Move{=src =dst})
-  c.reads[src]--
-  if c.reads[src]==0&&c.source[src]!=ABSENT: c.ready.push(src)
- tmp=p.regs+p.slots
- for start in c.pending:
-  if c.source[start]==ABSENT: continue
+  count++;work[dst]=src+1;work[tmp+src]++
+ if count==0: return Route{=first end=first}
+ for i..e.count:
+  dst=p.steps[base+e.count-1-i].dst
+  while work[tmp+dst]==0&&work[dst]!=0:
+   src=work[dst]-1;work[dst]=0
+   p.moves.push(Move{=src =dst})
+   work[tmp+src]--;dst=src
+ // The remaining copies are disjoint cycles. Preserve their edge order.
+ if p.moves.len-first!=count: for i..e.count:
+  start=p.steps[base+i].dst
+  if work[start]==0: continue
   p.moves.push(Move{src=start dst=tmp})
   dst=start
   while true:
-   src=c.source[dst];c.source[dst]=ABSENT;c.reads[src]=0
+   src=work[dst]-1;work[dst]=0;work[tmp+dst]=0
    if src==start {p.moves.push(Move{src=tmp =dst});break}
    p.moves.push(Move{=src =dst})
    dst=src
@@ -138,17 +135,19 @@ allocate(m const *Mir,regs uint,transfer bool=false) ?Plan uses alloc:
  p=Plan{steps=vec.with_cap<Step>(m.code.len) tails=vec.with_cap<Tail>(m.blocks.len)}
  use s=Scan{active=vec.with_cap<uint>(regs) home=vec.zeros<uint>(m.code.len) last=last_uses(input.body)}
  _scan(input.body,&s,&p,regs)
- if m.args.len!=0: routes(m,&p,s.home[..])
+ if m.args.len!=0: routes(m,&p,s.home[..],&s.last)
  p
 
-pkg routes(m const *Mir,p *Plan,home const []uint) uses alloc:
+// Last uses are dead once both operands of every instruction have homes.
+// Reuse their storage for one-based sources and remaining reader counts.
+pkg routes(m const *Mir,p *Plan,home const []uint,work *Vec<uint>) uses alloc:
  n=p.regs+p.slots
- use c=Copies{source=vec.filled<uint>(n,ABSENT) reads=vec.zeros<uint>(n)}
+ work.reset_zeros(n+n)
  for i,b in m.blocks:
   t=b.term
   if edges(t)!=0:
-   yes=_route(m,home,p,&c,t.yes)
+   yes=_route(m,home,p,work[..],t.yes)
    p.tails[i].yes=yes
   if t.kind==BRANCH:
-   no=_route(m,home,p,&c,t.no)
+   no=_route(m,home,p,work[..],t.no)
    p.tails[i].no=no
