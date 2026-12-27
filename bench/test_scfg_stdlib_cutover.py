@@ -53,6 +53,16 @@ read() uses panic:
  assert(*q==2)
 """,
     ),
+    "serde_view": (
+        """import std/json_view
+import std/serde_view as sv
+read(field json_view.Field) uses alloc:
+ _=sv.decode<uint>(field) !_ {return}
+ _=sv.optional<uint>(field) !_ {return}
+ n uint=0
+ sv.patch(field,&n) !_ {return}
+""",
+    ),
     "serde_map": (
         """import std/serde_map
 import std/owned_map
@@ -76,7 +86,7 @@ def check_modules(binaries, sdk, part, total):
         "_gzip_dynamic", "_gzip_verify", "cell", "context", "fs", "fs_ops", "fs_walk", "glob", "gzip",
         "gzip_enc", "map", "metal", "png", "regex", "str", "uuid", "vec", "window", "window_macos", "zip",
     }
-    for name, test in (("opt", "opt_owner"), ("serde_map", "serde_owned_map")):
+    for name, test in (("opt", "opt_owner"), ("serde_map", "serde_owned_map"), ("serde_view", "json_view_serde")):
         if (ROOT / "tests/qq" / f"{test}.qq").is_file():
             required.add(name)
     if missing := required - names.keys():
