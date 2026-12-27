@@ -2,7 +2,7 @@
 
 A request arrives for `/orders?after=42`. The router only needs `/orders`. How does the compiler know it can give you that part of the string without copying the bytes?
 
-Let's follow one request through the compiler. Save Listing 1 as `route.qq`.
+Let's follow one request through the compiler. Save Listing 3.1a as `route.qq`.
 
 ```qq run playground
 import std/str
@@ -16,7 +16,7 @@ main() uses io:
  puts(route("/health"))
 ```
 
-*Listing 1. Return the part of a request before the query.*
+*Listing 3.1a. Return the part of a request before the query.*
 
 ```sh
 qq check route.qq
@@ -77,7 +77,7 @@ Look for `return_owning=false` and `return_from=[target]`. The first tells you t
 
 ## Try changing the bytes
 
-What happens if the bytes belong to a buffer that can grow? Save Listing 2 separately as `invalid.qq` and run `qq check invalid.qq`.
+What happens if the bytes belong to a buffer that can grow? Save Listing 3.1b separately as `invalid.qq` and run `qq check invalid.qq`.
 
 ```qq expect-error: E130
 import std/str
@@ -89,7 +89,7 @@ main() uses io alloc:
  puts(path)
 ```
 
-*Listing 2. Keep a view across an append. This won't compile.*
+*Listing 3.1b. Keep a view across an append. This won't compile.*
 
 ```text
 invalid.qq:7:7: error[E130]: use of 'path' invalidated by mutation of 'target'
@@ -111,11 +111,11 @@ main() uses io alloc:
  target.push("?after=42")
 ```
 
-*Listing 3. Finish reading the path while the view is valid.*
+*Listing 3.1c. Finish reading the path while the view is valid.*
 
 This prints `/orders`. The name `path` is still in scope at the append, but you no longer read through it.
 
-Notice the change in effects too. Creating a growable buffer needs `alloc`. In Listing 1, searching and slicing need no I/O. Calling `puts` is why `main` declares `uses io`. The checker includes calls made by implicit cleanup when it checks the effects a function needs.
+Notice the change in effects too. Creating a growable buffer needs `alloc`. In Listing 3.1a, searching and slicing need no I/O. Calling `puts` is why `main` declares `uses io`. The checker includes calls made by implicit cleanup when it checks the effects a function needs.
 
 ## Turn the checked program into instructions
 
@@ -127,7 +127,7 @@ Imagine sharing one return block between our two paths. It needs a length. One b
 
 ## Find the link step
 
-On x86-64 Linux, let's build Listing 1 and keep the executable.
+On x86-64 Linux, let's build Listing 3.1a and keep the executable.
 
 ```sh
 qq build --release -t x86_64-linux --timings -o route route.qq

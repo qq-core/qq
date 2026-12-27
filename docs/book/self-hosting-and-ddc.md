@@ -34,7 +34,7 @@ The seed reads the qq compiler's source, [emits C11](../../src/cli/mod.rs) and r
 
 Each arrow reads the same qq source. The compiler and the way it generates code can change.
 
-Stage 1 can now use qq's direct backend. On x86-64 Linux it writes an ELF executable called `stage2_direct`. That step needs no LLVM, C compiler or external linker. Stage 2 runs and writes `stage3_direct` with the same target and flags.
+Stage 1 can emit machine code itself. On x86-64 Linux it writes the Stage 2 compiler as an ELF executable. That step needs no LLVM, C compiler or external linker. Stage 2 reads the same source with the same target and flags to produce Stage 3.
 
 If the two files match byte for byte, recompiling the compiler has reached a **fixed point**. That's what `S2 == S3` means here. There's no reason to expect Stage 1 to match. Clang chose its instructions.
 
@@ -42,19 +42,19 @@ If the two files match byte for byte, recompiling the compiler has reached a **f
 
 A compiler that consistently generates the wrong code can still reproduce itself. Diverse Double-Compiling (DDC) adds a second route to the compiler binary you want to check. In qq we can compare what the same source produces when compiled through Clang and when compiled directly.
 
-Follow the other build in the script. The direct Stage 2 also builds a compiler through C11 and Clang, normally at `-O2`. The script calls this one `s2/qq`. Now run it on the same source and ask for a direct executable. That file, `stage4_direct`, has to match the first two.
+Follow the second route in [bootstrap.sh](../../selfhost/bootstrap.sh). As well as writing Stage 3, Stage 2 builds a compiler through C11 and Clang, normally at `-O2`. The script calls this compiler `s2/qq`. Now ask it to read the same source and emit machine code directly. You have a third executable to compare with Stages 2 and 3.
 
-The script compares SHA-256 digests within each row.
+The table lists the compilers that write each kind of output. The script compares SHA-256 digests within each row.
 
-| Output | Files that must agree |
+| Output | Compilers that must produce the same bytes |
 | --- | --- |
-| Direct executable | `stage2_direct`, `stage3_direct` and `stage4_direct` |
-| Generated C11 | `stage2.c`, `stage3.c` and `stage3_direct.c` |
-| WebAssembly | `s2.wasm` and `s3.wasm` |
+| Direct executable | Stage 1, Stage 2 and `s2/qq` |
+| Generated C11 | Stage 2, Stage 3 and `s2/qq` |
+| WebAssembly | Stage 3 and `s2/qq` |
 
-The C filenames can be a little confusing. `stage2_direct` writes `stage2.c`, `s2/qq` writes `stage3.c` and `stage3_direct` writes `stage3_direct.c`. If these files differ, you can compare the generated source before involving a C compiler.
+Read the first row from left to right. Stage 1 writes Stage 2. Stage 2 writes Stage 3. The compiler built by Clang writes the third copy. All three copies have to match.
 
-For WebAssembly, `s2/qq` writes `s2.wasm` and `stage3_direct` writes `s3.wasm`. The script also asks Node.js or Wasmtime to validate the module. Matching bytes alone wouldn't tell you whether a Wasm engine could read it.
+If the C11 outputs differ, you can compare the generated source before involving a C compiler. For WebAssembly, the script also asks Node.js or Wasmtime to validate the module. Matching bytes alone wouldn't tell you whether a Wasm engine could read it.
 
 Building `s3/qq` through Clang is optional. With `BOOTSTRAP_DOUBLE_CLANG=1`, `s2/qq` also builds `s3/qq` through Clang. The script then compares those two executables as well.
 
@@ -62,14 +62,14 @@ These checks can catch a code generation difference that changes how the next co
 
 ## Try a smaller comparison
 
-You can try the comparison on a program small enough to read in one go. Save Listing 1 as `stamp.qq`.
+You can try the comparison on a program small enough to read in one go. Save Listing 3.2a as `stamp.qq`.
 
 ```qq run
 main() uses io:
  puts("same source")
 ```
 
-*Listing 1. Give the compiler a string you can change by one byte.*
+*Listing 3.2a. Give the compiler a string you can change by one byte.*
 
 On Linux, build twice with different output filenames.
 
