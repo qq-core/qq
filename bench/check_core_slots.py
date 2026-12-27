@@ -132,7 +132,7 @@ def model(text):
     return re.sub(r"signal\(SIGPIPE, ?SIG_IGN\);", "", text)
 
 
-def check(folder, qq, name, source):
+def check(folder, qq, flags, name, source):
     def run(*cmd):
         rc, out, err, expired = run_cmd(list(map(str, cmd)), 90, folder)
         if rc or expired or err:
@@ -140,7 +140,7 @@ def check(folder, qq, name, source):
         return out
 
     (folder / "main.qq").write_text(source, encoding="utf-8")
-    run(qq, "build", "-t", "c11", "--release", "-o", "driver.c", "main.qq")
+    run(qq, "build", "-t", "c11", "--release", *flags, "-o", "driver.c", "main.qq")
     c = model((folder / "driver.c").read_text(encoding="utf-8"))
     (folder / "model.c").write_text(c, encoding="utf-8")
     # Only Arena copies a 24-byte descriptor. Keep smaller slot loops bounded
@@ -169,12 +169,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_slot_proof_") as work:
         folder = Path(work)
         shutil.copyfile(Path(std_path()) / "_core_unsafe.qq", folder / "_core_unsafe.qq")
-        for compiler in (seed_copy(folder, args.qqc.resolve()), args.qq.resolve()):
+        # The model replaces the single reason-only reporter with a CBMC assertion.
+        seed = seed_copy(folder, args.qqc.resolve())
+        for compiler, flags in ((seed, ()), (args.qq.resolve(), ("--strip-traps",))):
             for name, body in CASES.items():
-                check(folder, compiler, name, SOURCE + body)
-            check(folder, compiler, "retire", RETIRE)
-            check(folder, compiler, "owner_rotate", OWNER_ROTATE)
-            check(folder, compiler, "arena", ARENA)
+                check(folder, compiler, flags, name, SOURCE + body)
+            check(folder, compiler, flags, "retire", RETIRE)
+            check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
+            check(folder, compiler, flags, "arena", ARENA)
 
 
 if __name__ == "__main__":

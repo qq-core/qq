@@ -20,6 +20,7 @@ struct CGen:
  elid Vec<bool>
  const_self Vec<byte>
  con verify_contract.ConElid
+ traps cgen_release_traps.Table
  aoff, alen, clos_lids Vec<uint>
 
 is_elid(g *CGen, eid uint) bool: eid < g.elid.len && g.elid[eid]
@@ -113,10 +114,12 @@ _runtime_needs(g *CGen, is_test bool):
  g.need_cstr = nc; g.need_trap = nt || g.trace
  g.need_stdio = nt || hf || g.trace || has(g, BI_PUTS) || has(g, BI_EPUTS)
 
-emit_c_ex(sm *Sema, entry uint, release bool, is_test bool, unchecked bool, trace bool = false, debug bool = false) str uses alloc mem:
- emit_with_abi(sm, cgen_extern.records(sm), entry, release, is_test, unchecked, trace, debug)
+emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
+ trace bool=false,debug bool=false,strip_traps bool=false) str uses alloc mem:
+ emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace,debug,strip_traps=strip_traps)
 
-pkg emit_with_abi(sm *Sema, abi Vec<str>, entry uint, release, is_test, unchecked bool, trace bool = false, debug bool = false, library ?str = none) str uses alloc mem:
+pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked bool,
+ trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
  if cap < 8192: cap = 8192
  ctys = vec.filled<str>(sm.tys.len, "")
@@ -129,6 +132,7 @@ pkg emit_with_abi(sm *Sema, abi Vec<str>, entry uint, release, is_test, unchecke
   =release =unchecked =trace =debug need_capture=cgen_proc.has_capture_proc(sm, &r)
   clean=vec.new<Cleanup>() =ctys =callbacks elid=vec.new<bool>() con=verify_contract.con_elid_new()
   =const_self aoff=vec.with_cap<uint>(32) alen=vec.with_cap<uint>(32) clos_lids=vec.new<uint>()}
+ g.traps.on=release&&!debug&&!trace&&!strip_traps&&library==none
  // Require the complete scalar fallback before enabling the hardware fold.
  if has(&g, BI_CRC32_U8) && has(&g, BI_CRC32_U32) && has(&g, BI_CRC32_U64):
   g.need_crc32_str = cgen_isa.has_crc32_str(sm, &r)

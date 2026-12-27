@@ -7,7 +7,7 @@ is_addr(g *AGen, eid uint) bool uses mem:
  !(ei.rk == RK_CONST_STR || (ei.rk == RK_CAPTURE && ei.r2 != 0) || (ei.rk == RK_LOCAL && is_sp_param(g, ei.r1))) && (k == EK_IDENT || k == EK_FIELD || (k == EK_INDEX && !ex.flag) || k == EK_DEREF)
 
 emit_addr(g *AGen, eid uint) uses alloc mem:
- if !g.a.bt.active { _addr(g, eid); return }
+ if !g.a.bt.locations() {_addr(g,eid);return}
  prev = a64_trap.enter(g, eid)
  _addr(g, eid)
  g.a.bt.here = prev
@@ -116,7 +116,7 @@ _load_lval(g *AGen, eid, ty, dst uint):
 emit_val(g *AGen, eid, dst uint) uses alloc mem:
  act = drop_plan.temp_action(g.sm, eid)
  d = if (act & drop_plan.TEMP_INDEX) != 0: alloc_tmp_ty(g, g.sm.einfo[eid].ty) else: dst
- if g.a.bt.active:
+ if g.a.bt.locations():
   prev = a64_trap.enter(g, eid)
   _emit_val(g, eid, d)
   g.a.bt.here = prev

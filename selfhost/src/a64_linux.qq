@@ -444,8 +444,8 @@ link_elf64(a *Asm, fn_pos *Vec<uint>, rt *RtOut, ro *Buf, entry_off uint, syms ?
    if fx.a >= rt.rt_pos.len || rt.rt_pos[fx.a] == NO: return _link_err("aarch64-linux missing runtime thunk")
    _patch_branch(a, fx.idx, rt.rt_pos[fx.a], fx.tail)
   elif fx.kind == FX_TRAP:
-   if rt.trap_pos == NO: return _link_err("aarch64-linux missing trap thunk")
-   _patch_branch(a, fx.idx, rt.trap_pos, fx.tail)
+   if fx.b==0&&rt.trap_pos==NO: return _link_err("aarch64-linux missing trap thunk")
+   _patch_branch(a,fx.idx,if fx.b!=0: fx.b else: rt.trap_pos,fx.tail)
   elif fx.kind == FX_RO: a.patch_adrp_add(fx.idx, fx.b, pc, lay.ro_va + fx.a)
   elif fx.kind == FX_GLOB: a.patch_adrp_add(fx.idx, fx.b, pc, lay.bss_va + fx.a)
   elif fx.kind == FX_FNADDR: a.patch_adrp_add(fx.idx, fx.b, pc, lay.text_va + fn_pos[fx.a] * 4)

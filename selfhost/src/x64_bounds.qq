@@ -6,7 +6,7 @@ _WINDOW = 12
 _FLAGS = (1 as uint) << 16
 
 pkg add_conditional_trap(a *Asm, p, code, cc uint, release bool) uses alloc:
- if release && code == 5 && cc == CC_AE && a.in_fn && a.ins.len > 0:
+ if release&&(code&255)==5&&cc==CC_AE&&a.in_fn&&a.ins.len>0:
   i = a.ins.len - 1
   if a.ins[i].kind == XI_JTRAP && (a.ins[i].off as uint) + 2 == p: a.ins[i].r2 = INDEX_TRAP
  a.add_fix(FX_TRAP, p, code)

@@ -95,10 +95,13 @@ def suite(qq, old, root, runner):
     wide = root / "wide.qq"
     wide.write_text(WIDE, encoding="utf-8")
     plain = build(qq, wide, root / "plain", "--release")
-    expect(runner, plain, 1, "qq trap 0x05\n")
+    for n in range(1, 6):
+        reason = "0x10 (div0)" if n == 5 else "0x05 (bounds)"
+        expect(runner, plain, n, f"qq trap {reason} at wide.qq:{n+1}\n")
     if old:
         baseline = build(old, wide, root / "before", "--release")
-        assert baseline.read_bytes() == plain.read_bytes()
+        stripped = build(qq, wide, root / "stripped", "--release", "--strip-traps")
+        assert baseline.read_bytes() == stripped.read_bytes()
         expect(runner, build(old, wide, root / "before", "-g"), 1, "qq trap 0x05\n")
 
     for name, source in (("wide", WIDE), ("lanes", LANES), ("cleanup", CLEANUP), ("worker", WORKER),

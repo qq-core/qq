@@ -123,7 +123,8 @@ def check(qq, objdump, tmp):
     for name, text in (("checked", SOURCE), ("volatile", volatile), ("inlined", inlined), ("asm", asm)):
         source, exe, receipt = tmp / f"{name}.qq", tmp / name, tmp / f"{name}.json"
         source.write_text(text)
-        subprocess.run([qq, "build", "--release", "--verify-output", "--receipt", receipt,
+        # The shape check requires both source and destination to branch to one shared stub.
+        subprocess.run([qq, "build", "--release", "--strip-traps", "--verify-output", "--receipt", receipt,
                         "-t", TARGET, "-o", exe, source], check=True, timeout=30)
         data = json.loads(receipt.read_text())
         assert (data["target"], data["backend_verified"], data["release"], data["artifact_sha256"]) == (

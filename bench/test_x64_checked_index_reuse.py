@@ -91,9 +91,10 @@ def verify(qq, stage0, source, target_dir, runner, objdump):
         for arg, expected in VALUES.items():
             result = subprocess.run([*runner, exe, *([arg] if arg else [])], capture_output=True, timeout=10)
             assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), (mode, arg, result)
-        for arg in ("src", "dst", "index", "join"):
+        for arg, site in (("src", 3), ("dst", 4), ("index", 9), ("join", 20)):
             result = subprocess.run([*runner, exe, arg], capture_output=True, timeout=10)
-            assert (result.returncode, result.stdout, result.stderr) == (1, b"", b"qq trap 0x05\n"), (mode, arg, result)
+            trap = f"qq trap 0x05 (bounds) at {source.name}:{site}\n".encode() if release else b"qq trap 0x05\n"
+            assert (result.returncode, result.stdout, result.stderr) == (1, b"", trap), (mode, arg, result)
         if release:
             check_shape(exe, objdump)
 

@@ -55,9 +55,16 @@ def _count_c11_user_traps(c_src: str) -> dict[str, int]:
         and not ln.startswith("QQ_COLD static _Noreturn void qq_trap")
     ]
     body = "\n".join(lines)
+    sites = c_src.partition(" qq_sites[]={\n")[2].partition("};")[0]
+
+    def checks(code):
+        direct = re.findall(rf"\bqq_trap\({code}\)", body)
+        entries = re.findall(rf"^\{{{code},\d+,\d+\}},$", sites, re.M)
+        return len(direct) + len(entries)
+
     return {
-        "req": len(re.findall(r"\bqq_trap\(2\)", body)),
-        "ens": len(re.findall(r"\bqq_trap\(3\)", body)),
+        "req": checks(2),
+        "ens": checks(3),
         "idx": len(re.findall(r"\bqq_idx\(", body)),
         "slice": len(re.findall(r"\bqq_sl_len\(", body)),
         "div": len(re.findall(r"\bqq_[us](?:div|rem)\(", body)),

@@ -18,7 +18,7 @@ link(a *Asm,ro *Buf,handler,dst uint,allocates bool) uint uses alloc:
  n=a.fixes.len
  for i..n:
   f=a.fixes[i]
-  if f.kind!=FX_TRAP: continue
+  if f.kind!=FX_TRAP||f.a>=256: continue
   if target[f.a]==0: target[f.a]=_stub(a,ro,handler,dst,f.a)
   a.fixes[i].a=target[f.a]
  target[_OOM]
@@ -26,9 +26,21 @@ link(a *Asm,ro *Buf,handler,dst uint,allocates bool) uint uses alloc:
 windows(a *Asm,ro *Buf,imps,ws *Vec<str>,allocates bool) uint uses alloc:
  p=a.pos()
  // A trap can be entered by either a branch or a call.
- a.and_i(RSP,-16); a.sub_i(RSP,48)
- a.mov_ri64(RCX,0xfffffffffffffff4); x64_rt_win.k32(a,imps,"GetStdHandle")
- a.mov_rr(R10,RAX); a.mov_ri64(RSI,MSG_LEN)
+ a.and_i(RSP,-16);a.sub_i(RSP,48)
+ a.mov_ri64(RCX,0xfffffffffffffff4);x64_rt_win.k32(a,imps,"GetStdHandle")
+ a.mov_rr(R10,RAX);a.mov_ri64(RSI,MSG_LEN)
  x64_rt_win.write_file(a,imps,R10,RBX,RSI)
- a.mov_ri64(RCX,1); x64_win_net.finish(a,imps,ws)
+ a.mov_ri64(RCX,1);x64_win_net.finish(a,imps,ws)
  link(a,ro,p,RBX,allocates)
+
+pkg key(g *x64_gen.XGen,code,eid uint,callee uint=ast.NO) uint:
+ if !g.compact: return code
+ if callee!=ast.NO:
+  f=g.sm.fns[callee]
+  if f.body_n!=0:
+   s=g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s]]
+   return trap_table.key(code,s.file,s.line,&g.bare_trap)
+ if eid!=ast.NO:
+  e=g.sm.ctx.exprs[eid]
+  return trap_table.key(code,e.file,e.line,&g.bare_trap)
+ trap_table.key(code,g.here.file,g.here.line,&g.bare_trap)

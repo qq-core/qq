@@ -13,13 +13,16 @@ struct Location: fid, file, line, parent uint
 struct Check: where Location, kind, left, right uint
 
 pkg struct Debug:
- active, bounds bool
+ active,compact,bare,bounds bool
  here Location
  sites Vec<Location>
  pending Vec<Check>
 
+pkg Debug.locations() bool: active||compact
+pkg Debug.plain(traps,trace bool) bool: if compact: bare else: traps&&!trace
+
 pkg begin(g *AGen, fid uint):
- g.a.bt.active = true
+ g.a.bt.active=!g.a.bt.compact
  if fid == NO: g.a.bt.here = Location{fid=NO}
  else:
   f = g.sm.fns[fid]
@@ -43,6 +46,15 @@ pkg note(bt *Debug, fixes *Vec<Fixup>, pc uint, code uint = 0, detail uint = 0) 
  fixes.push(Fixup{SITE, pc, bt.sites.len, code * 4 + detail, false})
  bt.sites.push(bt.here)
 
+pkg call(g *AGen,code uint) uses alloc:
+ if g.a.bt.active {trap(g,code);return}
+ g.has_trap=true
+ loc=g.a.bt.here
+ id=if g.a.bt.compact: trap_table.key(code,loc.file,loc.line,&g.a.bt.bare) else: code
+ if id < 256 {g.a.movz(X0,code,0);id=0}
+ i=g.a.reserve()
+ g.a.add_fix(FX_TRAP,i,id,0,false)
+
 pkg trap(g *AGen, code uint, detail uint = 0) uses alloc:
  g.has_trap = true
  i = g.a.reserve()
@@ -65,6 +77,10 @@ pkg flush(g *AGen) uses alloc mem:
   w = g.trap_brs[i]
   a64_opt.patch_br_to(&g.a, a64_opt.BrFix{idx=w >> 16 cc=(w >> 5) & 31 reg=w & 31}, g.a.pos())
   q = g.a.bt.pending[i]
+  if g.a.bt.compact:
+   g.a.bt.here=q.where
+   call(g,(w>>10) & 63)
+   continue
   if q.kind != 0:
    g.a.bt.bounds = true
    left = _operand(&g.a, q.left); right = _operand(&g.a, q.right)
@@ -214,3 +230,42 @@ pkg emit_runtime(g *AGen, fmt uint) uint uses alloc:
  table = g.ro.len; g.ro.push(records.as_str())
  wr = _writer(&g.a); lookup = _lookup(&g.a, records.len / 16)
  _handler(&g.a, &g.ro, table, fmt, wr, lookup)
+
+pkg elf(g *AGen,rt *a64_rt.RtOut,main,start uint,debug bool) a64_linux.LinkOut uses alloc mem:
+ use sp=pool.pool_new()
+ use syms=if debug:
+  elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,start,start,g.a.pos()*4)
+ else: vec.new<elf64.Sym>()
+ a64_linux.link_elf64(&g.a,&g.fn_pos,rt,&g.ro,start*4,&syms)
+
+// Branches in the function target local stubs within the conditional range.
+// Each surviving stub jumps to the shared reporter with a record address.
+pkg emit_compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
+ use table=trap_table.table()
+ n=a.fixups.len
+ handler=0
+ for i..n:
+  fx=a.fixups[i]
+  if fx.kind!=FX_TRAP||fx.a>>32==0: continue
+  if p=table.targets.get(fx.a) {a.fixups[i].b=p;continue}
+  if handler==0:
+   wr=_writer(a)
+   handler=a.pos()
+   emit_ro_addr(a,20,0)
+   a.ldr_uoff(9,23,4,0)
+   a.add(1,20,9)
+   a.ldr_uoff(2,1,4,0)
+   a.add_imm(1,1,4)
+   a.bl_pos(wr)
+   a.ldr_uoff(2,23,1,4)
+   a.add_imm(1,23,5)
+   a.bl_pos(wr)
+   a.movz(0,1,0)
+   svc(a,SYS_EXIT_GROUP)
+   a.brk(0)
+  pc=a.pos()
+  a.fixups[i].b=pc
+  off=table.record(sm,ro,fx.a,pc)
+  emit_ro_addr(a,23,off)
+  a.b((handler as int)-(a.pos() as int))
+ if ro.len>0xffffffff: a.overflow=true

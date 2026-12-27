@@ -13,14 +13,18 @@ HI = 3
 struct Site: fid, file, line, code, detail uint
 
 pkg struct Debug:
- active, has_trap, bounds bool
+ active,compact,bare,has_trap,bounds bool
  here SourceLoc
  fid, fmt uint
  sites Vec<Site>
 
+pkg Debug.locations() bool: active||compact
+
+pkg Debug.key(code uint) uint: if compact: trap_table.key(code,here.file,here.line,&bare) else: code
+
 pkg enter(g *RGen, eid uint) SourceLoc:
  prev = g.a.bt.here
- if g.a.bt.active:
+ if g.a.bt.locations():
   ex = g.sm.ctx.exprs[eid]
   g.a.bt.here = SourceLoc{ex.file, ex.line, ex.col}
  prev
@@ -53,11 +57,12 @@ pkg trap(a *Asm, code uint, detail uint = 0) uses alloc:
 pkg branch(g *RGen, f3, rs1, rs2, code uint) bool uses alloc:
  if !g.a.bt.active:
   // A backward branch reaches 1024 words. Only share within this function.
-  i = g.a.fixups.len
+  id=g.a.bt.key(code)
+  i=g.a.fixups.len
   while i > g.fn_fx_start:
    i--; f = g.a.fixups[i]
    if g.a.words.len - f.idx > 1024: break
-   if f.kind == FX_TRAP && f.a == code { g.a.b_pos(f3, rs1, rs2, f.idx); return true }
+   if f.kind==FX_TRAP&&f.a==id {g.a.b_pos(f3,rs1,rs2,f.idx);return true}
   return false
  skip = g.a.b_fwd(f3 ^ 1, rs1, rs2)
  detail = 0
@@ -203,3 +208,34 @@ pkg emit_runtime(g *RGen) uses alloc:
  g.a.short_br = old
  for i..g.a.fixups.len:
   if g.a.fixups[i].kind == FX_TRAP && g.a.fixups[i].b == NO: g.a.fixups[i].b = handler
+
+// Resolve the source-bearing checks before the ordinary runtime links
+// checks that have only a reason. The hot branch keeps its original shape.
+pkg emit_compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
+ use table=trap_table.table()
+ n=a.fixups.len
+ handler=0
+ for i..n:
+  fx=a.fixups[i]
+  if fx.kind!=FX_TRAP||fx.a>>32==0: continue
+  if p=table.targets.get(fx.a) {a.fixups[i].b=p;continue}
+  if handler==0:
+   wr=_writer(a)
+   handler=a.pos()
+   emit_ro_addr(a,S2,0)
+   _write(a,0,wr)
+   a.lbu(A2,S4,4)
+   a.addi(A1,S4,5)
+   a.call_pos(wr)
+   a.li(A0,1)
+   emit_exit(a)
+  pc=a.pos()
+  a.fixups[i].b=pc
+  off=table.record(sm,ro,fx.a,pc)
+  emit_ro_addr(a,S4,off)
+  if a.pos()-handler<=262144: a.j_pos(handler)
+  else:
+   // A large program can have more than one MiB of distinct cold stubs.
+   j=a.reserve_pair()
+   rv64_asm.patch_auipc_jalr(a,j,j*4,handler*4,true)
+ if ro.len>0xffffffff: a.overflow=true

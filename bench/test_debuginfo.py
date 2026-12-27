@@ -57,12 +57,15 @@ def test_x64_assert_guard(qq: str, td: Path):
             assert (out.returncode, out.stdout, out.stderr) == (0, f"{n + 1}\n", ""), out
         trap = run([*runner, exe, "a" * 65])
         assert (trap.returncode, trap.stdout) == (1, ""), trap
-        expected = (
-            "qq trap 0x01 (assert)\n"
-            "  in fill (assert_guard.qq:3)\n"
-            "  in main (assert_guard.qq:8)\n"
-            if "-g" in opts else "qq trap 0x01\n"
-        )
+        expected = "qq trap 0x01\n"
+        if "-g" in opts:
+            expected = (
+                "qq trap 0x01 (assert)\n"
+                "  in fill (assert_guard.qq:3)\n"
+                "  in main (assert_guard.qq:8)\n"
+            )
+        elif "--release" in opts:
+            expected = "qq trap 0x01 (assert) at assert_guard.qq:3\n"
         assert trap.stderr == expected, trap
 
 

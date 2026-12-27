@@ -214,7 +214,7 @@ _load_lval(g *XGen, eid, ty, dst uint):
 emit_val(g *XGen, eid, dst uint) uses alloc mem:
  act = drop_plan.temp_action(g.sm, eid)
  d = if (act & drop_plan.TEMP_INDEX) != 0: alloc_tmp_ty(g, g.sm.einfo[eid].ty) else: dst
- if g.debug:
+ if g.debug||g.compact:
   prev = g.here
   ex = g.sm.ctx.exprs[eid]
   g.here = SourceLoc{ex.file, ex.line, ex.col}

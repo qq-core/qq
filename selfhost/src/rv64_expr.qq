@@ -4,7 +4,7 @@
 import ast.*; import tys.*; import rv_common.*; import rv64_asm.*
 
 emit_addr(g *RGen, eid uint) uses alloc mem:
- if !g.a.bt.active { _emit_addr(g, eid); return }
+ if !g.a.bt.locations() {_emit_addr(g,eid);return}
  saved = rv64_bt.enter(g, eid)
  _emit_addr(g, eid)
  g.a.bt.here = saved
@@ -33,7 +33,7 @@ _emit_addr(g *RGen, eid uint) uses alloc mem:
  ts = alloc_tmp_ty(g, ei.ty); emit_val(g, eid, 0); st_w_fp(g, A0, ts); fp_addr(g, A0, ts)
 
 emit_coerce(g *RGen, eid, to, dst uint) uses alloc mem:
- if !g.a.bt.active { _emit_coerce(g, eid, to, dst); return }
+ if !g.a.bt.locations() {_emit_coerce(g,eid,to,dst);return}
  saved = rv64_bt.enter(g, eid)
  _emit_coerce(g, eid, to, dst)
  g.a.bt.here = saved
@@ -108,7 +108,7 @@ _call_str_eq_slot_expr(g *RGen, ls, re uint):
  ld_w_fp(g, A0, ls); ld_w_fp(g, A1, ls - 8); call_rt(g, RT_STR_EQ)
 
 emit_val(g *RGen, eid, dst uint) uses alloc mem:
- if !g.a.bt.active { _emit_val_owned(g, eid, dst); return }
+ if !g.a.bt.locations() {_emit_val_owned(g,eid,dst);return}
  saved = rv64_bt.enter(g, eid)
  _emit_val_owned(g, eid, dst)
  g.a.bt.here = saved

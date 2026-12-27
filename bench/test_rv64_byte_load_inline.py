@@ -76,9 +76,10 @@ def check(qq: Path, work: Path, runner: tuple[str, ...], objdump: str,
     assert receipt["backend_verified"] and receipt["target"] == TARGET and receipt["release"], receipt
     assert receipt["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest(), receipt
     assert receipt["bounds_retained"] == 8, receipt
+    failure = f"qq trap 0x05 (bounds) at {src.name}:8\n".encode()
     for arg in ((), ("short",), ("past",)):
         run = subprocess.run([*runner, exe, *arg], capture_output=True, timeout=10)
-        want = (1, b"", b"qq trap 0x05\n") if arg else (0, expected(trace), b"")
+        want = (1, b"", failure) if arg else (0, expected(trace), b"")
         assert (run.returncode, run.stdout, run.stderr) == want, (name, arg, run, want)
     asm = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True, timeout=10)
     # The unusual offset distinguishes the fused load from stack and runtime loads.

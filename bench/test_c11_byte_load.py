@@ -64,7 +64,7 @@ def check(qq, cc, tmp):
         raise SystemExit("Wrong byte order or result width")
     for n, case in enumerate(("short word", "short double word", "wrapped end", "short slice", "unused argument"), 1):
         result = subprocess.run([exe] + ["x"] * n, capture_output=True, timeout=10)
-        if not result.returncode or b"qq trap 0x5" not in result.stderr:
+        if result.returncode != 1 or not result.stderr.startswith(b"qq trap 0x05 (bounds) at read.qq:"):
             raise SystemExit(f"Missing bounds trap for {case} {result!r}")
     print("PASS unaligned loads, both byte orders, wrapped start and checked short reads")
 

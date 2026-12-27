@@ -7,7 +7,10 @@ _checked(g *CGen, m bk_util.ByteLoad) uses alloc mem:
  g.need_idx = true
  base = m.first.br1
  ew_lv(g, base); ew(g, ".ptr[qq_idx(")
- cval.emit_expr(g, g.sm.ctx.exprs[m.first.ieid].b)
+ // One range check covers the folded read. Report its lowest-offset index.
+ ex=g.sm.ctx.exprs[m.first.ieid]
+ cgen_trap.bounds(g,ex,true)
+ cval.emit_expr(g,ex.b)
  ewb(g, ','); ew_lv(g, base); ew(g, ".len<"); ewu(g, m.width); ew(g, "?0:")
  ew_lv(g, base); ew(g, ".len-"); ewu(g, m.width - 1); ew(g, ")]")
 

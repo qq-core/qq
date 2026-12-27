@@ -3,7 +3,9 @@
 import cli_aux.*; import doc_compact; import pkg_link; import pkg_link_stage.*; import pool.*
 struct Flags:
  target, opt, out, hdr_out, def_out, filter, affected, receipt str
- release, unchecked, debug, has_out, emit_hdr, emit_def, timings, fail_only, as_json, diff, trace, has_tgt, warn_leaks, freestanding, has_sl, strict_borrows, verify_out, simd, no_cache, workspace, doc_tests bool
+ debug trap_table.Options
+ release,unchecked,has_out,emit_hdr,emit_def,timings,fail_only,as_json,diff,trace,has_tgt,warn_leaks bool
+ freestanding,has_sl,strict_borrows,verify_out,simd,no_cache,workspace,doc_tests bool
  stack_limit, interleave uint
  files, pargs, exports, link_dirs, link_libs Vec<str>
  link_groups Vec<SourceGroup>
@@ -111,7 +113,8 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
    i++; fl.filter = os.argv(i)
   elif a == "--wasm-simd": fl.simd = true
   elif a == "--release": fl.release = true
-  elif a in "-g","--debug": fl.debug = true
+  elif a in "-g","--debug": fl.debug.trace=true
+  elif !is_test&&a=="--strip-traps": fl.debug.strip=true
   elif str.starts_with(a, "-O") && a.len >= 3: fl.opt = a[2..]
   elif a == "--unchecked": fl.unchecked = true
   elif a == "--freestanding": fl.freestanding = true
@@ -143,7 +146,7 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
  if fl.simd && (!fl.release || !(_is_wasm(fl.target) || _is_web(fl.target) || _is_wasi(fl.target))):
   io.eprintln("qq: --wasm-simd requires --release and -t wasm32, wasm32-wasi or web")
   fl.target = "ERR"
- if fl.opt.len == 0: fl.opt = if fl.release: "3" elif fl.debug: "0" else: "2"
+ if fl.opt.len==0: fl.opt=if fl.release: "3" elif fl.debug.trace: "0" else: "2"
  fl
 
 _win_host() bool: if w = os.env("OS"): w == "Windows_NT" else: false
@@ -181,7 +184,8 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
  if c_src.len == 0 { io.eprintln("qq build: failed to generate C-ABI library source"); return 1 }
  if source_only:
   if !write_file_out(out, c_src, false): return 1
- elif !c_link.compile_c(sp, c_src, out, fl.opt, fl.target, _mac_host(), _win_host(), fl.link_dirs[..], fl.link_libs[..], fl.link_groups[..], fl.link_stage_root, false, fl.debug): return 1
+ elif !c_link.compile_c(sp,c_src,out,fl.opt,fl.target,_mac_host(),_win_host(),fl.link_dirs[..],fl.link_libs[..],
+  fl.link_groups[..],fl.link_stage_root,false,fl.debug.trace): return 1
  if def_p.len > 0:
   lib_nm = c_hdr.replace_ext(sp, c_hdr.path_base(out,win), ".dll")
   if !write_file_out(def_p, c_hdr.emit_def(sm, &plan, lib_nm), false): return 1
@@ -189,28 +193,19 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
   if !write_file_out(hdr_p, c_hdr.emit_header(sm, &plan, is_dll), false): return 1
  0
 
-_emit_target(sp *Pool, sm *tys.Sema, entry uint, tgt str, opt str, release, is_test, unchecked bool, out str, exports const []str, link_dirs const []str, link_libs const []str, groups const []SourceGroup, stage_root str, trace bool = false, runner ?*str = none, simd bool = false, debug bool = false, reuse bool = false) int:
- if _is_a64(tgt):
-  use b = a64_gen.emit_macho_ex(sm, entry, release, is_test, unchecked)
-  return if write_buf_out(out, b.len > 0, "aarch64: frame/branch out of range", &b, true): 0 else: 1
- if tgt == "aarch64-linux":
-  use r = a64_gen.emit_linux_elf_ex(sm, entry, release, is_test, unchecked, debug)
-  return if write_buf_out(out, r.ok, r.err, &r.buf, true): 0 else: 1
+_emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,unchecked bool,out str,
+ exports const []str,link_dirs const []str,link_libs const []str,groups const []SourceGroup,stage_root str,
+ trace bool=false,runner ?*str=none,simd bool=false,debug ?trap_table.Options=none,reuse bool=false) int:
+ opts=debug ??trap_table.Options{}
+ if receipt.is_native(tgt):
+  use files=vec.new<str>()
+  return receipt.emit_native(sp,sm,entry,tgt,release,is_test,unchecked,out,opts,&files)
  if tgt == "aarch64-raw":
   use r = a64_gen.emit_raw_ex(sm, entry, release, unchecked)
   return if write_buf_out(out, r.ok, r.err, &r.buf, false): 0 else: 1
- if tgt in "x86_64-linux","x64-linux":
-  use r = x64_gen.emit_linux_ex(sm, entry, release, is_test, unchecked, debug)
-  return if write_buf_out(out, r.ok, r.err, &r.data, true): 0 else: 1
- if _is_x64_win(tgt):
-  use r = x64_gen.emit_windows_ex(sm, entry, release, is_test, unchecked)
-  return if write_buf_out(out, r.ok, r.err, &r.data, false): 0 else: 1
  if _is_x64_raw(tgt):
   use r = x64_gen.emit_raw_ex(sm, entry, release, unchecked)
   return if write_buf_out(out, r.ok, r.err, &r.data, false): 0 else: 1
- if tgt in "riscv64-linux","rv64-linux":
-  use r = rv64_gen.emit_linux_elf_ex(sm, entry, release, is_test, unchecked, debug)
-  return if write_buf_out(out, r.ok, r.err, &r.data, true): 0 else: 1
  if _is_rv64_raw(tgt):
   use r = rv64_gen.emit_raw_ex(sm, entry, release, unchecked)
   return if write_buf_out(out, r.ok, r.err, &r.data, false): 0 else: 1
@@ -225,12 +220,12 @@ _emit_target(sp *Pool, sm *tys.Sema, entry uint, tgt str, opt str, release, is_t
    if (*path).len == 0: return 1
   return 0
  if tgt in "c11","native":
-  c_src = cgen.emit_c_ex(sm, entry, release, is_test, unchecked, trace, debug)
+  c_src=cgen.emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.trace,opts.strip)
   if tgt == "c11": return if write_file_out(out, c_src, false): 0 else: 1
   mac=_mac_host(); win=_win_host()
   use key=if reuse && link_dirs.len==0 && link_libs.len==0 && groups.len==0: check_cache.driver(sp,c_src,opt,mac,win) else: check_cache.Entry{}
   if key.restore(out): return 0
-  if !c_link.compile_c(sp,c_src,out,opt,tgt,mac,win,link_dirs,link_libs,groups,stage_root,trace,debug): return 1
+  if !c_link.compile_c(sp,c_src,out,opt,tgt,mac,win,link_dirs,link_libs,groups,stage_root,trace,opts.trace): return 1
   key.save(out)
   return 0
  io.eprint("qq: unsupported target "); io.eprintln(tgt)

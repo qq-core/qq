@@ -19,13 +19,13 @@ idx_needs_chk(g *AGen, eid uint, ex Expr) bool uses mem:
 
 /// Queues a cold branch at word `wi` (`cc < 16`: `b.cc`, `16`: `cbz`, `17`: `cbnz`) to a shared per-fn trap stub.
 push_trap_br(g *AGen, wi, code, cc, reg uint, detail uint = 0, left uint = 0, right uint = 0) uses alloc:
- if g.a.bt.active: a64_trap.queue(g, detail, left, right)
+ if g.a.bt.locations(): a64_trap.queue(g,detail,left,right)
  g.trap_brs.push((wi << 16) | ((code & 63) << 10) | ((cc & 31) << 5) | (reg & 31))
 
 /// Emits shared per-function cold trap stubs (1 per distinct trap code) and patches all queued `trap_brs`.
 flush_trap_stubs(g *AGen) uses alloc mem:
  if g.trap_brs.len == 0: return
- if g.a.bt.active { a64_trap.flush(g); return }
+ if g.a.bt.locations() {a64_trap.flush(g);return}
  done = 0
  for i..g.trap_brs.len:
   code = (g.trap_brs[i] >> 10) & 63
@@ -43,11 +43,11 @@ flush_trap_stubs(g *AGen) uses alloc mem:
 /// Emits a fused condition test branching NOT-TAKEN to a shared cold trap stub when `cond` is false.
 emit_assert_one(g *AGen, cond, code uint) uses alloc mem:
  prev = g.a.bt.here
- if g.a.bt.active && code != 1: _= a64_trap.enter(g, cond)
+ if g.a.bt.locations()&&code!=1: _=a64_trap.enter(g,cond)
  b0 = g.brs.len; a64_opt2.emit_br_list(g, cond, false)
  for i in b0..g.brs.len { w = g.brs[i]; push_trap_br(g, w >> 10, code, (w >> 5) & 31, w & 31) }
  g.brs.len = b0
- if g.a.bt.active: g.a.bt.here = prev
+ if g.a.bt.locations(): g.a.bt.here=prev
 
 /// Emits a reserved branch word and queues it to jump to the shared per-fn cold trap stub for `code`.
 emit_trap_br(g *AGen, code, cc, reg uint) uses alloc { wi = g.a.reserve(); push_trap_br(g, wi, code, cc, reg) }

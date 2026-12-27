@@ -1,5 +1,5 @@
 /// Debug builds link a local record per active call. Each thread owns its chain.
-import cgen.*
+import cgen.*;import cgen_release_traps;import trap_table
 
 pkg contract(g *CGen, post bool) uses alloc mem:
  fid = g.cur_fn; f = &g.sm.fns[fid]
@@ -13,7 +13,8 @@ pkg contract(g *CGen, post bool) uses alloc mem:
   if g.debug: mark(g, file, line)
   if g.trace: diff_trace.c_emit_line(g, line)
   m = g.eb.len; cval.emit_expr(g, eid)
-  w(g, "if(!("); eb_flush(g, m); w(g, if post: "))qq_trap(3);\n" else: "))qq_trap(2);\n")
+  w(g,"if(!(");eb_flush(g,m);w(g,"))")
+  raise_trap(g,if post: 3 else: 2,file,line)
 
 pkg enter(g *CGen, fid uint) uses alloc mem:
  if !g.need_trap: return
@@ -37,19 +38,35 @@ _enter(g *CGen,label str,file,line uint):
  else: w_cstr(g,"<unknown>")
  wb(g,','); wu(g,line); w(g,"};qq_top=&qq_here;\n")
 
-// Match Stage 0's control characters. C1 occupies the UTF-8 range C2 80 through C2 9F.
 _label(g *CGen,label str):
  use clean=str.buf_new()
- start=0; i=0
- while i<label.len:
-  b=label[i]
-  n=if b<32||b==127: 1 elif b==0xc2&&i+1<label.len&&0x80<=label[i+1]<=0x9f: 2 else: 0
-  if n==0 { i++; continue }
-  if start==0: clean.reserve(label.len)
-  clean.push(label[start..i]); clean.push_byte('?')
-  i+=n; start=i
- if start==0 { w_cstr(g,label); return }
- clean.push(label[start..]); w_cstr(g,clean.as_str())
+ trap_table.append_clean(&clean,label)
+ w_cstr(g,clean.as_str())
+
+pkg raise_trap(g *CGen,code,file,line uint) uses alloc mem:
+ if g.traps.on:
+  id=cgen_release_traps.add(&g.traps,code,file,line)
+  w(g,"qq_fail(");wu(g,id)
+ else:
+  w(g,"qq_trap(")
+  if code==0x11: w(g,"0x11") else: wu(g,code)
+ w(g,");\n")
+
+// Delayed expressions carry the constant through short circuiting and operand evaluation.
+pkg bounds(g *CGen,ex ast.Expr,delayed bool=false) uses alloc mem:
+ if !g.traps.on: return
+ v=cgen_release_traps.add(&g.traps,5,ex.file,ex.line)
+ if delayed {ewu(g,v);ewb(g,',')}
+ else {wu(g,v);wb(g,',')}
+
+pkg division(g *CGen,sg bool,op uint,tc,ic str,file,line uint,delayed bool) uses alloc mem:
+ fn_=cgen.division(g,sg,op)
+ active=g.debug||g.traps.on
+ id=if g.traps.on: cgen_release_traps.add(&g.traps,0x10,file,line) else: line
+ b=if delayed: &g.eb else: &g.out
+ bf_w(b,"((");bf_w(b,tc);bf_b(b,')');bf_w(b,fn_);bf_b(b,'(')
+ if active {bf_u(b,id);bf_b(b,',')}
+ bf_b(b,'(');bf_w(b,ic);bf_w(b,")(")
 
 pkg leave(g *CGen) uses alloc mem:
  if g.need_trap: w(g,"qq_top=qq_here.prev;\n")
@@ -84,29 +101,41 @@ pkg emit(g *CGen) uses alloc mem:
   w(g,"QQ_COLD static _Noreturn void qq_trap(uint32_t c){")
   if g.trace: w(g,"qq_tr_ev(4u,qq_tr_fn,qq_tr_line,(uint64_t)c);qq_tr_close();")
   w(g,"fflush(stdout);fprintf(stderr,\"qq trap 0x%x\\n\",c);exit(1);}\n")
+ cgen_release_traps.emit(g)
  if g.need_idx:
-  w(g,"static inline uint64_t qq_idx(uint64_t i,uint64_t n){if(QQ_UNLIKELY(i>=n))")
-  w(g,if g.debug: "qq_report(5,\"index\",i,\">= len\",n)" else: "qq_trap(5)")
+  _helper(g,"uint64_t qq_idx(")
+  w(g,"uint64_t i,uint64_t n){if(QQ_UNLIKELY(i>=n))")
+  if g.debug: w(g,"qq_report(5,\"index\",i,\">= len\",n)")
+  else: w(g,if g.traps.on: "qq_fail(id)" else: "qq_trap(5)")
   w(g,";return i;}\n")
  if g.need_slice:
-  w(g,"static inline uint64_t qq_sl_len(uint64_t lo,uint64_t hi,uint64_t n){")
+  _helper(g,"uint64_t qq_sl_len(")
+  w(g,"uint64_t lo,uint64_t hi,uint64_t n){")
   if g.debug:
    w(g,"if(QQ_UNLIKELY(lo>hi))qq_report(5,\"lo\",lo,\"> hi\",hi);")
    w(g,"if(QQ_UNLIKELY(hi>n))qq_report(5,\"hi\",hi,\"> len\",n);")
-  else: w(g,"if(QQ_UNLIKELY(lo>hi||hi>n))qq_trap(5);")
+  else:
+   w(g,"if(QQ_UNLIKELY(lo>hi||hi>n))")
+   w(g,if g.traps.on: "qq_fail(id);" else: "qq_trap(5);")
   w(g,"return hi-lo;}\n")
  if g.need_div:
   for i..4: _division(g,i>=2,(i&1)!=0)
 
+_helper(g *CGen,sig str):
+ w(g,"static inline ")
+ if g.traps.on: w(g,"QQ_CHECK ")
+ w(g,sig)
+ if g.traps.on: w(g,"uint32_t id,")
+
 // Keep the operator line with a deferred expression until its operands are ready.
 _division(g *CGen,sgn,rem bool):
  ty=if sgn: "int64_t" else: "uint64_t"
- w(g,"static inline "); w(g,ty); w(g,if sgn: " qq_s" else: " qq_u")
- w(g,if rem: "rem(" else: "div(")
+ if sgn: _helper(g,if rem: "int64_t qq_srem(" else: "int64_t qq_sdiv(")
+ else: _helper(g,if rem: "uint64_t qq_urem(" else: "uint64_t qq_udiv(")
  if g.debug: w(g,"unsigned line,")
  w(g,ty); w(g," a,"); w(g,ty); w(g," b){if(QQ_UNLIKELY(!b))")
  if g.debug: w(g,"{if(qq_top&&line)qq_top->line=line;qq_trap(0x10);}")
- else: w(g,"qq_trap(0x10);")
+ else: w(g,if g.traps.on: "qq_fail(id);" else: "qq_trap(0x10);")
  w(g,"return ")
  if sgn:
   w(g,"QQ_UNLIKELY(a==INT64_MIN&&b==-1)?")

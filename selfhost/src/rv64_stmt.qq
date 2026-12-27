@@ -13,7 +13,7 @@ _contract(g *RGen, eid, code uint):
  reset_tmp(g, m)
 
 emit_fn_body(g *RGen, fid uint) uses alloc mem:
- if !g.a.bt.active { _emit_fn_body(g, fid); return }
+ if !g.a.bt.locations() {_emit_fn_body(g,fid);return}
  saved = g.a.bt.here
  _emit_fn_body(g, fid)
  g.a.bt.here = saved
@@ -26,7 +26,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
  if f.ret != T_VOID && f.body_n > 0:
   for i..f.body_n - 1: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
   lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.a.bt.active: g.a.bt.here = SourceLoc{lst.file, lst.line, lst.col}
+  if g.a.bt.locations(): g.a.bt.here=SourceLoc{lst.file,lst.line,lst.col}
   if lst.kind in SK_EXPR,SK_IF,SK_MATCH,SK_TRUST:
    if is_scalar(g.sm, f.ret) && g.clean.len == 0 && !g.con.has_ens(fid, f.ens_n, g.release, g.unchecked):
     if lst.kind == SK_EXPR && rv64_tco.try_emit_tco(g, lst.a): return
@@ -52,7 +52,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
  if f.body_n > 0:
   for i..f.body_n - 1: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
   lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.a.bt.active: g.a.bt.here = SourceLoc{lst.file, lst.line, lst.col}
+  if g.a.bt.locations(): g.a.bt.here=SourceLoc{lst.file,lst.line,lst.col}
   if lst.kind == SK_EXPR && g.clean.len == 0 && !g.con.has_ens(fid, f.ens_n, g.release, g.unchecked) && rv64_tco.try_emit_tco(g, lst.a): return
   emit_stmt(g, lsid)
  if f.body_n == 0 || (g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s + f.body_n - 1]].kind != SK_RETURN && g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s + f.body_n - 1]].kind != SK_FAIL): _emit_default_ret(g)
@@ -115,7 +115,7 @@ emit_block(g *RGen, s, n uint, bbase uint = NO) uses alloc mem:
  emit_cleanups(g, base); g.clean.len = base
 
 emit_block_val(g *RGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
- if !g.a.bt.active { _emit_block_val(g, s, n, rslot, rty, bbase); return }
+ if !g.a.bt.locations() {_emit_block_val(g,s,n,rslot,rty,bbase);return}
  saved = g.a.bt.here
  if n > 0 { tail = g.sm.ctx.stmts[g.sm.ctx.ids[s + n - 1]]; g.a.bt.here = SourceLoc{tail.file, tail.line, tail.col} }
  _emit_block_val(g, s, n, rslot, rty, bbase)
@@ -195,7 +195,7 @@ _emit_brk_cnt(g *RGen, is_brk bool):
  if is_brk: g.brks.push(g.a.j_fwd()) else: g.cnts.push(g.a.j_fwd())
 
 emit_stmt(g *RGen, sid uint) uses alloc mem:
- if !g.a.bt.active { _emit_stmt(g, sid); return }
+ if !g.a.bt.locations() {_emit_stmt(g,sid);return}
  saved = g.a.bt.here; st = g.sm.ctx.stmts[sid]
  g.a.bt.here = SourceLoc{st.file, st.line, st.col}
  _emit_stmt(g, sid)

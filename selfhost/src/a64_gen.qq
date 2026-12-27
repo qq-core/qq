@@ -39,7 +39,8 @@ ty_size_c(g *AGen, ty uint) uint: if ty < g.ty_sz.len: g.ty_sz[ty] else: g.sm.ty
 is_sc(g *AGen, ty uint) bool: if ty < g.ty_sc.len: (g.ty_sc[ty] & 1) != 0 else: is_scalar(g.sm, ty)
 is_ropt(g *AGen, ty uint) bool: if ty < g.ty_sc.len: (g.ty_sc[ty] & 2) != 0 else: is_reg_opt(g.sm, ty)
 
-_emit_body(sm *tys.Sema, entry uint, release, is_test, is_raw, unchecked, is_linux bool, debug bool = false) AGen:
+_emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux bool,
+ debug bool=false,compact bool=false) AGen:
  callbacks = vec.new<uint>(); r = reach.compute(sm, entry, is_test, callbacks=if release: &callbacks else: none)
  wcap = sm.ctx.stmts.len * 12; if wcap < 4096: wcap = 4096
  rcap = if sm.ctx.stmts.len > 4096: sm.ctx.stmts.len else: 4096
@@ -79,17 +80,18 @@ _emit_body(sm *tys.Sema, entry uint, release, is_test, is_raw, unchecked, is_lin
  raw_hdr = g.a.words.len; raw_fx = g.a.fixups.len; nf = sm.fns.len
  use fn_fxs = vec.with_cap<uint>(nf); use fn_fxe = vec.with_cap<uint>(nf)
  use fn_trs = vec.with_cap<uint>(nf); use fn_tre = vec.with_cap<uint>(nf); use fn_el = vec.with_cap<byte>(nf)
+ g.a.bt.compact=compact
  for fid..nf:
-  if debug: a64_trap.begin(&g, fid)
+  if debug||compact: a64_trap.begin(&g,fid)
   if g.release && r.fn_live[fid]: g.a.align16()
   g.fn_pos.push(g.a.pos()); fn_fxs.push(g.a.fixups.len); fn_trs.push(g.trap_brs.len)
   el = if r.fn_live[fid] && !g.has_err && !g.a.overflow: _emit_fn(&g, fid) else: 0
-  // Debug functions keep distinct addresses, so resolve cold branches locally before skipping ICF.
+  if compact&&g.trap_brs.len!=0 {a64_trap.flush(&g);el=0}
   if debug: a64_trap.finish(&g, fn_fxs[fid], fid)
   fn_el.push(el as byte); g.fn_end.push(g.a.pos()); fn_fxe.push(g.a.fixups.len); fn_tre.push(g.trap_brs.len)
  use fn_traps = vec.with_cap<uint>(g.trap_brs.len)
  if g.trap_brs.len > 0: trust { memcpy(fn_traps.ptr as *byte, g.trap_brs.ptr as const *byte, g.trap_brs.len * 8); fn_traps.len = g.trap_brs.len }
- init_s = g.a.pos(); init_fxs = g.a.fixups.len; if debug: a64_trap.begin(&g, NO)
+ init_s=g.a.pos();init_fxs=g.a.fixups.len;if debug||compact: a64_trap.begin(&g,NO)
  _emit_init(&g, &r.glob_live)
  if debug: a64_trap.finish(&g, init_fxs, NO)
  g.init_end = g.a.pos(); init_fxe = g.a.fixups.len
@@ -155,21 +157,19 @@ emit_macho_ex(sm *tys.Sema, entry uint, release, is_test, unchecked bool) Buf us
  drop_val(&rt); drop_val(&g)
  out
 
-emit_linux_elf_ex(sm *tys.Sema, entry uint, release, is_test, unchecked, debug bool) LinkOut uses alloc mem:
- g = _emit_body(sm, entry, release, is_test, false, unchecked, true, debug)
+emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt trap_table.Options) LinkOut uses alloc mem:
+ g=_emit_body(sm,entry,release,is_test,false,unchecked,true,opt.trace,opt.compact(release))
  if g.has_err || g.a.overflow { drop_val(&g); return LinkOut{ok=false err="aarch64: frame/branch out of range" buf=str.buf_new()} }
  need_fmt = is_test || (entry != NO && sm.fns[entry].fallible)
- lrt = emit_linux_runtime(&g.a, g.glob_sz, g.rt_used, g.hwc_off, g.has_trap && !debug, need_fmt || g.a.bt.bounds, g.need_cap, g.need_fs_at, g.need_signal, g.need_reactor, g.need_cv_wait_timeout, &g.ro)
+ lrt=emit_linux_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.a.bt.plain(g.has_trap,opt.trace),need_fmt||g.a.bt.bounds,
+  g.need_cap,g.need_fs_at,g.need_signal,g.need_reactor,g.need_cv_wait_timeout,&g.ro)
  if !lrt.ok { em = lrt.err; drop_val(&lrt); drop_val(&g); return LinkOut{ok=false err=em buf=str.buf_new()} }
- if debug && g.has_trap: lrt.rt.trap_pos = a64_trap.emit_runtime(&g, lrt.rt.fmt_pos)
+ if g.a.bt.compact&&g.has_trap: a64_trap.emit_compact(&g.a,g.sm,&g.ro)
+ if opt.trace&&g.has_trap: lrt.rt.trap_pos=a64_trap.emit_runtime(&g,lrt.rt.fmt_pos)
  imps = vec.new<str>(); main_pos = a64_entry.emit_main(&g, entry, is_test, lrt.rt.argc_off, lrt.rt.fmt_pos, NO, &imps); imps.close()
  need_hwc_rt = (g.rt_used & ((1 << a64_rt.RT_CRC32_SW) | (1 << a64_rt.RT_SHA256_BLOCK))) != 0
  start_pos = emit_start(&g.a, lrt.rt.argc_off, if need_hwc_rt: g.hwc_off else: NO, main_pos)
- out = if debug:
-  use sp = pool.pool_new()
-  use syms = elf64.collect_fn_syms(sm, &sp, &g.fn_pos, &g.fn_end, 4, g.init_pos, g.init_end, main_pos, start_pos, start_pos, g.a.pos() * 4)
-  link_elf64(&g.a, &g.fn_pos, &lrt.rt, &g.ro, start_pos * 4, &syms)
- else: link_elf64(&g.a, &g.fn_pos, &lrt.rt, &g.ro, start_pos * 4)
+ out=a64_trap.elf(&g,&lrt.rt,main_pos,start_pos,opt.trace)
  drop_val(&lrt); drop_val(&g)
  out
 
@@ -300,7 +300,7 @@ call_rt(g *AGen, rtid uint) uses alloc:
  if rtid == a64_rt.RT_FS_AT: g.need_fs_at = true elif rtid == a64_rt.RT_REACTOR: g.need_reactor = true elif rtid == a64_rt.RT_CV_WAIT_TIMEOUT: g.need_cv_wait_timeout = true elif rtid in a64_rt.RT_SIGNAL_INSTALL,a64_rt.RT_SIGNAL_TAKE: g.need_signal = true else: g.rt_used |= (1 << rtid)
  i = g.a.reserve(); g.a.add_fix(FX_RT, i, rtid, 0, false)
 
-call_trap(g *AGen, code uint) uses alloc { if g.a.bt.active { a64_trap.trap(g, code); return }; g.has_trap = true; g.a.movz(X0, code, 0); i = g.a.reserve(); g.a.add_fix(FX_TRAP, i, 0, 0, false) }
+call_trap(g *AGen,code uint) uses alloc: a64_trap.call(g,code)
 
 emit_copy(g *AGen, dst, src, n uint) uses alloc:
  if n == 0: return
@@ -454,12 +454,13 @@ _emit_planned(g *AGen, fid, tk uint, has_dr bool) uint:
   if g.a.bt.active { patch_frame(g, fp_patch); g.a.no_retarget = g.a.words.len; return 0 }
   rx1 = f.fallible || is_ropt(g, f.ret); iam = a64_opt6.peep_input_mask(nslots_in, g.is_linux || g.is_raw, g.frameless || g.compact_sp, g.release, g.raw_mem)
   if g.frameless:
-   if g.tmax == base_sz && !g.used_fp && a64_opt2.frameless_ok(&g.a, sw, sf) { ep = a64_opt6.peep_and_compact(&g.a.words, &g.a.fixups, &g.peep_ts, &g.peep_b, &g.peep_mp, &g.trap_brs, sw, ps, sf, st_tr, rx1, iam); g.a.no_retarget = g.a.words.len; return ep }
+   if g.tmax==base_sz&&!g.used_fp&&a64_opt2.frameless_ok(&g.a,sw,sf): return a64_opt6.peep(g,sw,ps,sf,st_tr,rx1,iam)
    try_csp = g.tmax == base_sz && !g.used_fp
   elif g.compact_sp:
-   if g.tmax == base_sz && !g.used_fp && (!try_lcsp || a64_opt2.frameless_ok(&g.a, sw, sf)) { ep = a64_opt6.peep_and_compact(&g.a.words, &g.a.fixups, &g.peep_ts, &g.peep_b, &g.peep_mp, &g.trap_brs, sw, ps, sf, st_tr, rx1, iam); g.a.no_retarget = g.a.words.len; return ep }
+   if g.tmax==base_sz&&!g.used_fp&&(!try_lcsp||a64_opt2.frameless_ok(&g.a,sw,sf)):
+    return a64_opt6.peep(g,sw,ps,sf,st_tr,rx1,iam)
    if try_lcsp { try_lcsp = false; try_csp = g.tmax == base_sz && !g.used_fp } else { try_csp = false }
-  else { a64_opt4.patch_pos_frame_ex(g, fp_patch, true); ep = a64_opt6.peep_and_compact(&g.a.words, &g.a.fixups, &g.peep_ts, &g.peep_b, &g.peep_mp, &g.trap_brs, sw, ps, sf, st_tr, rx1, iam); g.a.no_retarget = g.a.words.len; return ep }
+  else {a64_opt4.patch_pos_frame_ex(g,fp_patch,true);return a64_opt6.peep(g,sw,ps,sf,st_tr,rx1,iam)}
   _rewind(g, sw, sf, st_tr, sov, serr)
   g.tco_pos = sv_tco; g.frameless = false; g.compact_sp = false; g.used_fp = false; g.bail_fp = false; g.shared_ep = false; g.crc_stubs.clear(); g.ep_patches.clear(); g.ep_brs.clear()
   g.tcur = base_sz; g.tmax = base_sz; g.tpin = base_sz; g.esp = 0; g.clean.clear(); g.loops.clear(); g.brks.clear(); g.cnts.clear(); g.brs.clear()

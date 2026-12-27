@@ -276,6 +276,12 @@ _advance(g *AGen,r uint):
  a64_chk.push_trap_br(g,branch,a64_chk.TRAP_BOUNDS,CC_HI,0,a64_trap.LO,r,15)
  g.a.add(14,14,r); g.a.sub(15,15,r)
 
+_advance_at(g *AGen,r,s uint):
+ if !g.a.bt.locations() {_advance(g,r);return}
+ prev=a64_trap.enter(g,s)
+ _advance(g,r)
+ g.a.bt.here=prev
+
 pkg try_inline_idx_byte(g *AGen,eid uint) bool:
  sm=g.sm
  if g.esp!=0: return false
@@ -290,11 +296,7 @@ pkg try_inline_idx_byte(g *AGen,eid uint) bool:
   if r in 0,14,15:
    _=a64_reg.try_emit_simple(g,sl.b,16)
    r=16
-  if g.a.bt.active:
-   prev=a64_trap.enter(g,s)
-   _advance(g,r)
-   g.a.bt.here=prev
-  else: _advance(g,r)
+  _advance_at(g,r,s)
  empty,miss=_search(g,sm.call_arg(eid,1),rev)
  g.brs.push((empty<<10)|((if rev: 16 else: CC_HS)<<5))
  g.brs.push((miss<<10)|(18<<5))
@@ -302,6 +304,10 @@ pkg try_inline_idx_byte(g *AGen,eid uint) bool:
 
 // Recognize a wrapper returning start+off on success and s.len on a miss.
 pkg can_inline_until(sm *Sema,cur_fn,eid uint) bool uses mem:
+ slice=NO
+ _match_until(sm,cur_fn,eid,&slice)
+
+_match_until(sm *Sema,cur_fn,eid uint,slice *uint) bool uses mem:
  ex=sm.ctx.exprs[eid]; ei=sm.einfo[eid]; ci=sm.einfo[ex.a]
  if ci.rk!=RK_FN || ci.r1==cur_fn || ex.ival!=3 || ei.fallible || ei.rk==RK_PUSH_FSTR: return false
  if drop_plan.has_temp(sm,eid) || drop_plan.expr_acts(sm,eid).1!=0 || fstr.has_view(sm,ex): return false
@@ -319,7 +325,8 @@ pkg can_inline_until(sm *Sema,cur_fn,eid uint) bool uses mem:
  if !d.has_bind || d.el_n!=0 || d.th_n!=1 || d.eb_n!=1: return false
  rev=byte_search.reverse(sm,ci.r1,d.cond) else return false
  if rev || !_can_load_search(sm,d.cond): return false
- sl=sm.ctx.exprs[sm.call_arg(d.cond,0)]
+ *slice=sm.call_arg(d.cond,0)
+ sl=sm.ctx.exprs[*slice]
  if sl.kind!=EK_SLICE || !bk_util.is_local(sm,sl.a,0) || !bk_util.is_local(sm,sl.b,1) || !bk_util.is_local(sm,sm.call_arg(d.cond,1),2): return false
  yes=sm.ctx.stmts[sm.ctx.ids[d.th_s]]; no=sm.ctx.stmts[sm.ctx.ids[d.eb_s]]
  if !(yes.kind in SK_EXPR,SK_RETURN) || !(no.kind in SK_EXPR,SK_RETURN): return false
@@ -334,7 +341,8 @@ pkg can_inline_until(sm *Sema,cur_fn,eid uint) bool uses mem:
 
 pkg try_inline_until(g *AGen,eid uint) bool:
  sm=g.sm
- if g.esp!=0 || g.esp_lim<5 || !can_inline_until(sm,g.cur_fn,eid): return false
+ slice=NO
+ if g.esp!=0||g.esp_lim<5||!_match_until(sm,g.cur_fn,eid,&slice): return false
  start=sm.call_arg(eid,1)
  if a64_reg.can_simple(sm,start,T_U64): _=a64_reg.try_emit_simple(g,start,12)
  else:
@@ -342,7 +350,7 @@ pkg try_inline_until(g *AGen,eid uint) bool:
   g.a.mov_reg(12,0)
  _load_local(g,sm.einfo[sm.call_arg(eid,0)].r1)
  g.a.mov_reg(13,15)
- _advance(g,12)
+ _advance_at(g,12,slice)
  empty,miss=_search(g,sm.call_arg(eid,2))
  g.a.add(0,12,0)
  done=g.a.reserve()

@@ -1,0 +1,74 @@
+/// The C backend lowers all reachable bodies before writing the preamble.
+/// Give each retained check an integer ID and keep the strings out of the hot path.
+import cgen.*
+
+struct Site: code,file,line uint
+pkg struct Table:
+ on bool
+ sites Vec<Site>
+
+pkg add(t *Table,code,file,line uint) uint uses alloc:
+ id=t.sites.len
+ t.sites.push(Site{code,file,line})
+ id
+
+// C11 only guarantees 4095 bytes for a string literal, including concatenated fragments.
+// A byte initializer also bounds source lines when every character needs escaping.
+_text(g *CGen,names str):
+ if names.len<=1000 {w_cstr(g,names[..names.len-1]);return}
+ wb(g,'{')
+ for i..names.len:
+  if (i&31)==0: wb(g,'\n')
+  wu(g,names[i] as uint);wb(g,',')
+ wb(g,'}')
+
+// C11 split compilation includes the preamble in every translation unit.
+// Only the primary one owns the table and the cold reporter.
+pkg emit(g *CGen) uses alloc mem:
+ if g.traps.sites.len==0: return
+ w(g,"#if defined(__GNUC__) || defined(__clang__)\n#define QQ_CHECK __attribute__((always_inline))\n")
+ w(g,"#else\n#define QQ_CHECK\n#endif\n")
+ // Keep the assembly name outside the C identifier namespace. This also
+ // isolates the split definition from a bundled C function named qq_fail.
+ w(g,"#ifndef QQ_SHARED\nstatic\n#endif\nQQ_COLD _Noreturn void qq_fail(uint32_t)\n")
+ w(g,"#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qq.fail\")\n#endif\n;\n")
+ w(g,"#ifndef QQ_SECONDARY\nQQ_COLD _Noreturn void qq_fail(uint32_t id){\n")
+
+ // Use relative offsets so a position-independent executable has no pointer relocations here.
+ use names=str.buf_new()
+ use files=vec.zeros<uint>(g.sm.ctx.files.len+1)
+ heads uint[256]
+ last=0
+ high=0
+ for s in g.traps.sites:
+  high max=s.line
+  if heads[s.code]!=0: continue
+  heads[s.code]=names.len+1
+  last max=s.code
+  trap_table.header(s.code,&names)
+  names.push_byte(0)
+ reason_ty=if names.len<=256: "uint8_t" else: "uint16_t"
+ for s in g.traps.sites:
+  file=s.file
+  file min=files.len-1
+  if files[file]!=0: continue
+  files[file]=names.len
+  trap_table.label(g.sm,file,&names)
+  names.push_byte(0)
+ w(g,"static const unsigned char labels[]=");_text(g,names.as_str());w(g,";\n")
+ w(g,"static const ");w(g,reason_ty);w(g," reasons[]={")
+ for i..last+1:
+  wu(g,if heads[i]==0: 0 else: heads[i]-1);wb(g,',')
+ w(g,"};\nstatic const struct{")
+ w(g,if names.len<=256: "uint8_t" elif names.len<=65536: "uint16_t" else: "uint32_t")
+ w(g," reason,file;")
+ w(g,if high<=65535: "uint16_t" else: "uint32_t")
+ w(g," line;} qq_sites[]={\n")
+ for i..g.traps.sites.len:
+  s=g.traps.sites[i]
+  file=s.file
+  file min=files.len-1
+  wb(g,'{');wu(g,s.code);wb(g,',');wu(g,files[file]);wb(g,',');wu(g,s.line);w(g,"},\n")
+ w(g,"};\nconst char *text=(const char*)labels;\n")
+ w(g,"fflush(stdout);fprintf(stderr,\"%s%s:%u\\n\",text+reasons[qq_sites[id].reason],")
+ w(g,"text+qq_sites[id].file,(unsigned)qq_sites[id].line);exit(1);}\n#endif\n")

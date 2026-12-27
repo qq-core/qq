@@ -102,14 +102,14 @@ def run_cases(runner, exe, debug):
         result = subprocess.run([*runner, exe, *(["x"] * (argc - 1))],
                                 capture_output=True, timeout=10)
         assert (result.returncode, result.stdout) == (1, b""), result
+        first = next(i for i, line in enumerate(lines) if line.startswith(symbol + "("))
+        site = lines.index(" " + statement, first) + 1
         if debug:
-            first = next(i for i, line in enumerate(lines) if line.startswith(symbol + "("))
-            site = lines.index(" " + statement, first) + 1
             prefix = (f"qq trap 0x05 (bounds)\n  index {index} >= len {length}\n"
                       f"  in {symbol} (offset-cases.qq:{site})\n").encode()
             assert result.stderr.startswith(prefix), result
         else:
-            assert result.stderr == b"qq trap 0x05\n", result
+            assert result.stderr == f"qq trap 0x05 (bounds) at offset-cases.qq:{site}\n".encode(), result
 
 
 def first_function_bounds_count(exe):

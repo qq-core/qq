@@ -313,7 +313,7 @@ call_fn(g *RGen, fid uint) uses alloc: emit_call_fix(&g.a, FX_FN, fid, false)
 call_trap(g *RGen, code uint) uses alloc:
  if !g.a.rv64: g.a.li(A0, code)
  if !g.a.rv64 || g.is_raw { g.a.ebreak(); return }
- g.has_trap = true; emit_call_fix(&g.a, FX_TRAP, code, true)
+ g.has_trap=true;id=g.a.bt.key(code);emit_call_fix(&g.a,FX_TRAP,id,true)
 
 trap_if(g *RGen, f3, rs1, rs2, code uint) uses alloc:
  if g.a.rv64 && !g.is_raw && rv64_bt.branch(g, f3, rs1, rs2, code): return

@@ -111,7 +111,8 @@ def main():
             check_values(runner, binary)
         for lo in (4, 18446744073709551615):
             plain = run([*runner, exe, str(lo), "abc"])
-            assert (plain.returncode, plain.stdout, plain.stderr) == (1, "", "qq trap 0x05\n"), plain
+            trap = "qq trap 0x05 (bounds) at suffix.qq:5\n"
+            assert (plain.returncode, plain.stdout, plain.stderr) == (1, "", trap), plain
             with_frames = run([*runner, debug, str(lo), "abc"])
             assert (with_frames.returncode, with_frames.stdout) == (1, ""), with_frames
             assert f"lo {lo} > hi 3\n" in with_frames.stderr and "in probe (suffix.qq:5)" in with_frames.stderr

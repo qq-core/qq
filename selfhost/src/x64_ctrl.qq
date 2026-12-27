@@ -164,9 +164,9 @@ pkg try_emit_fresh_catch(g *XGen, eid, lid uint) bool uses alloc mem:
  if !f.fallible || f.ret != ty || dst == 0: return false
  // The call writes the whole result on success. The only other path exits the function.
  prev = g.here
- if g.debug: g.here = SourceLoc{ex.file, ex.line, ex.col}
+ if g.debug||g.compact: g.here=SourceLoc{ex.file,ex.line,ex.col}
  emit_catch(g, ex, ei, dst, false)
- if g.debug: g.here = prev
+ if g.debug||g.compact: g.here=prev
  true
 
 pkg emit_catch(g *XGen, ex Expr, ei tys.ExprInfo, dst uint, preclear bool = true) uses alloc mem:

@@ -101,7 +101,7 @@ pkg local_slice_addr(g *RGen, eid, ir, esz uint) uses alloc:
  ld_w_fp(g, T1, so); g.a.mv(T0, ir); emit_scale_add(&g.a, T0, T1, esz)
 
 emit_idx_base(g *RGen, eid uint) (uint, int) uses alloc mem:
- if !g.a.bt.active: return _emit_idx_base(g, eid)
+ if !g.a.bt.locations(): return _emit_idx_base(g,eid)
  saved = rv64_bt.enter(g, eid)
  br, off = _emit_idx_base(g, eid)
  g.a.bt.here = saved

@@ -69,7 +69,8 @@ def build(qq, src, exe, debug=False):
     return tuple(w for w, in struct.iter_unpack("<I", image[offset:offset + size]))
 
 
-def run(runner, exe, debug=False):
+def run(runner, exe, src, debug=False):
+    lines = src.read_text().splitlines()
     for n in range(7):
         p = subprocess.run([*runner, exe, *(["x"] * n)], capture_output=True, timeout=10)
         if n < len(OK):
@@ -81,7 +82,9 @@ def run(runner, exe, debug=False):
                 text = f"qq trap 0x05 (bounds)\n  index {index} >= len 5\n  in partition "
                 assert p.stderr.startswith(text.encode()), (n, p)
             else:
-                assert p.stderr == b"qq trap 0x05\n", (n, p)
+                scan = " while a[j] > pivot: j--" if n in (3, 4) else " while a[i] < pivot: i++"
+                line = lines.index(scan) + 1
+                assert p.stderr == f"qq trap 0x05 (bounds) at {src.name}:{line}\n".encode(), (n, p)
 
 
 def main():
@@ -105,10 +108,10 @@ def main():
             assert shapes == [(expected, 3)], (name, shapes)
             if name == "asm":
                 assert 0xD503203F in words, "missing the inline instruction"
-            run(runner, exe)
+            run(runner, exe, src)
         debug = temp / "debug"
         build(args.qq.resolve(), FIXTURE, debug, debug=True)
-        run(runner, debug, debug=True)
+        run(runner, debug, FIXTURE, debug=True)
     print("PASS verified AArch64 joined loads, raw reads and bounds traps")
 
 

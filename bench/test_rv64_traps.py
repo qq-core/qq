@@ -134,7 +134,8 @@ def check_bounds_fixture(qq: Path, proof_dir: Path, runners: dict[str, tuple[str
             (("one",), 3, 3, 12),
         ):
             compact = run_binary(runner, plain, args)
-            assert compact.returncode == 1 and compact.stderr == "qq trap 0x05\n", compact
+            expected = f"qq trap 0x05 (bounds) at {source.name}:{trap_line}\n"
+            assert (compact.returncode, compact.stdout, compact.stderr) == (1, "", expected), compact
             detailed = run_binary(runner, debug, args)
             assert detailed.returncode == 1, detailed
             check_bounds(detailed.stderr, names, trap_line, call_line, index)
@@ -155,7 +156,8 @@ def check_recursive_fixture(qq: Path, proof_dir: Path, runners: dict[str, tuple[
         runner = runners[target]
         plain, debug, _verified, release_debug, _release_verified = builds[target]
         compact = run_binary(runner, plain)
-        assert compact.returncode == 1 and compact.stderr == "qq trap 0x01\n", compact
+        expected = f"qq trap 0x01 (assert) at {source.name}:2\n"
+        assert (compact.returncode, compact.stdout, compact.stderr) == (1, "", expected), compact
         detailed = run_binary(runner, debug)
         assert detailed.returncode == 1, detailed
         frames = [line for line in detailed.stderr.splitlines() if line.startswith("  in ")]

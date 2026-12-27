@@ -121,8 +121,9 @@ def main() -> int:
             result = subprocess.run([*runner, binary], capture_output=True, timeout=15)
             assert (result.returncode, result.stdout, result.stderr) == (0, EXPECTED, b""), result
             result = subprocess.run([*runner, binary, "bounds"], capture_output=True, timeout=15)
+            trap = b"qq trap 0x05 (bounds) at main.qq:8\n" if "--release" in flags else b"qq trap 0x05\n"
             assert (result.returncode, result.stdout, result.stderr) == (
-                1, EXPECTED.removesuffix(b"13\n"), b"qq trap 0x05\n"
+                1, EXPECTED.removesuffix(b"13\n"), trap
             ), result
         asm = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", binary], text=True, timeout=15)
         check_forwarding(asm)

@@ -31,9 +31,11 @@ emit_epilog(g *RGen) uses alloc:
  emit_rest_sregs(g); g.a.ld(RA, FP, -8); g.a.mv(T6, FP); g.a.ld(FP, T6, -16); g.a.mv(SP, T6); g.a.ret()
 
 // --- Public entrypoints ---
-emit_linux_elf_ex(sm *Sema, entry uint, release, is_test, unchecked, debug bool) RvOut uses alloc mem:
+emit_linux_elf_ex(sm *Sema,entry uint,release,is_test,unchecked bool,opts trap_table.Options) RvOut uses alloc mem:
+ debug=opts.trace
  g = init_gen(sm, true, release, false, unchecked)
- g.a.bt.active = debug
+ g.a.bt.active=debug
+ g.a.bt.compact=opts.compact(release)
  usage = reach.Usage{}
  _emit_reach_fns(&g, entry, is_test, debug, if debug: none else: &usage)
  g.a.bt.active = false
@@ -49,7 +51,10 @@ emit_linux_elf_ex(sm *Sema, entry uint, release, is_test, unchecked, debug bool)
  sig_off = if g.need_signal: elf64.align_up(g.glob_sz, 8) else: NO
  if g.need_signal: g.glob_sz = sig_off + linux_abi.SIG_STATE_SIZE
  init_end = g.a.pos(); start_pos = _emit_start(&g, entry, is_test, argc_off); start_end = g.a.pos()
- rt = emit_linux_runtime(&g.a, g.glob_sz, argc_off, hs_off, g.rt_used, g.need_fs_at, g.need_signal, g.has_trap, g.need_cv_wait_timeout, &g.ro)
+ if g.a.bt.compact&&g.has_trap: rv64_bt.emit_compact(&g.a,g.sm,&g.ro)
+ bare=if g.a.bt.compact: g.a.bt.bare else: g.has_trap
+ rt=emit_linux_runtime(&g.a,g.glob_sz,argc_off,hs_off,g.rt_used,g.need_fs_at,g.need_signal,bare,
+  g.need_cv_wait_timeout,&g.ro)
  if !rt.ok { em = rt.err; return err_out(em) }
  if g.need_reactor: rt.rt_pos[RT_REACTOR] = rv64_reactor.emit(&g.a,sig_off)
  err = ""
@@ -86,7 +91,7 @@ _emit_reach_fns(g *RGen, entry uint, is_test bool, debug bool = false, usage ?*r
  for fid..g.sm.fns.len:
   fp_cur = g.a.pos(); fxs = g.a.fixups.len; g.fn_pos[fid] = fp_cur; g.fn_fxs[fid] = fxs
   if r.fn_live[fid]:
-   if debug:
+   if g.a.bt.locations():
     f = g.sm.fns[fid]
     g.a.bt.fid = fid; g.a.bt.here = SourceLoc{f.file, f.line, f.col}
    _emit_fn(g, fid)
@@ -95,7 +100,7 @@ _emit_reach_fns(g *RGen, entry uint, is_test bool, debug bool = false, usage ?*r
   if g.err.len > 0: return
  init_s = g.a.pos(); init_fxs = g.a.fixups.len
  if need_init:
-  if debug { g.a.bt.fid = NO; g.a.bt.here = SourceLoc{} }
+  if g.a.bt.locations() {g.a.bt.fid=NO;g.a.bt.here=SourceLoc{}}
   _emit_init(g, r.glob_live.as_slice())
   if !debug: rv_peep.opt_fn(&g.a, init_s, init_fxs)
  init_e = g.a.pos(); init_fxe = g.a.fixups.len

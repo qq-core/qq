@@ -79,8 +79,8 @@ main() uses io:
 CASES = (
     ((), 0, b"1989\n97\nab\n105\n180\n187\n97\n114\n-11\n800\n", b""),
     (("alt",), 0, b"1989\n97\nlonger\n105\n41\n2105\n97\n114\n-11\n800\n", b""),
-    (("bounds",), 1, b"1989\n97\nlonger\n105\n", b"qq trap 0x05\n"),
-    (("alt", "contract"), 1, b"1989\n97\nlonger\n105\n41\n2105\n", b"qq trap 0x03\n"),
+    (("bounds",), 1, b"1989\n97\nlonger\n105\n", b"qq trap 0x05 (bounds) at ret.qq:47\n"),
+    (("alt", "contract"), 1, b"1989\n97\nlonger\n105\n41\n2105\n", b"qq trap 0x03 (ens) at ret.qq:27\n"),
 )
 
 

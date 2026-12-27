@@ -450,7 +450,7 @@ try_assign_fast(g *RGen, sid uint, st Stmt, si StmtInfo) bool uses alloc mem:
  false
 
 try_emit_to(g *RGen, eid, rd, tt uint) bool uses alloc mem:
- if !g.a.bt.active: return _try_emit_to(g, eid, rd, tt)
+ if !g.a.bt.locations(): return _try_emit_to(g,eid,rd,tt)
  saved = rv64_bt.enter(g, eid)
  ok = _try_emit_to(g, eid, rd, tt)
  g.a.bt.here = saved

@@ -109,10 +109,16 @@ def main():
             attestation = json.loads(receipt.read_text())
             assert (attestation["target"], attestation["release"], attestation["backend_verified"],
                     attestation["artifact_sha256"]) == (TARGET, release, True, sha256(exe.read_bytes()).hexdigest())
+            low = high = b"qq trap 0x05\n"
+            if release:
+                low = b"qq trap 0x05 (bounds) at scan.qq:3\n"
+                high = b"qq trap 0x05 (bounds) at scan.qq:8\n"
             for mode, status, stdout, stderr in (
                 ("", 0, NORMAL, b""),
                 ("equal", 0, b"3\n", b""),
-                *((mode, 1, b"", b"qq trap 0x05\n") for mode in ("first", "end", "wrap")),
+                ("first", 1, b"", low),
+                ("end", 1, b"", low),
+                ("wrap", 1, b"", high),
             ):
                 result = subprocess.run([*runner, exe, *([mode] if mode else [])], capture_output=True, timeout=10)
                 assert (result.returncode, result.stdout, result.stderr) == (status, stdout, stderr), (mode, result)

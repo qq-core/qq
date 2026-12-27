@@ -65,9 +65,10 @@ def main():
         assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"]
         normal = run([*runner, exe])
         assert (normal.returncode, normal.stdout, normal.stderr) == (0, "24\n55\n10\n16\n7\n13\n", ""), normal
-        for mode in ("first", "index", "length", "join"):
+        for mode, site in (("first", 4), ("index", 14), ("length", 21), ("join", 26)):
             trapped = run([*runner, exe, mode])
-            assert (trapped.returncode, trapped.stdout, trapped.stderr) == (1, "", "qq trap 0x05\n"), (mode, trapped)
+            trap = f"qq trap 0x05 (bounds) at {SOURCE.name}:{site}\n"
+            assert (trapped.returncode, trapped.stdout, trapped.stderr) == (1, "", trap), (mode, trapped)
         disassembled = run([args.objdump, "-d", "-M", "intel", exe])
         assert disassembled.returncode == 0, disassembled.stderr
         guards = load_store_guards(disassembled.stdout)

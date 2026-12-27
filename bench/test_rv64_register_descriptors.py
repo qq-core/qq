@@ -136,7 +136,7 @@ def main() -> int:
         assert receipt["artifact_sha256"] == sha256(exe.read_bytes()).hexdigest(), receipt
         for arg, text in (((), b"AbQ"), (("alt",), b"9z!"), (("short",), None)):
             run = subprocess.run([*runner, exe, *arg], capture_output=True, timeout=10)
-            want = (0, expected(text), b"") if text else (1, b"", b"qq trap 0x05\n")
+            want = (0, expected(text), b"") if text else (1, b"", b"qq trap 0x05 (bounds) at abi.qq:9\n")
             assert (run.returncode, run.stdout, run.stderr) == want, (arg, run, want)
         asm = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True, timeout=10)
         wanted = {"a1", "a3", "a5", "a7"}

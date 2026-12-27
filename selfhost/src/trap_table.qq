@@ -1,0 +1,76 @@
+/// A relocatable source label shared by optimized checks and line programs.
+pkg label(sm const *tys.Sema,file uint,b *Buf) uses alloc:
+ ctx const *ast.Ctx=sm.ctx
+ if file>=ctx.files.len {b.push("<unknown>");return}
+ if file < ctx.mods.len&&ctx.mods[file].is_std: b.push("std/")
+ append_clean(b,source_path.trap_basename(ctx.files[file].path,ctx.source_windows))
+
+pkg append_clean(b *Buf,name str) uses alloc:
+ // C1 control characters occupy two bytes in UTF-8.
+ i=0
+ start=0
+ while i < name.len:
+  c=name[i]
+  n=if c < 32||c==127: 1 elif c==0xc2&&i+1 < name.len&&0x80 <=name[i+1] <=0x9f: 2 else: 0
+  if n==0 {i++;continue}
+  b.push(name[start..i]);b.push_byte('?')
+  i+=n
+  start=i
+ b.push(name[start..])
+
+pkg header(code uint,b *Buf) uses alloc:
+ b.push(f"qq trap 0x{code:02x} ({diff_trace.trap_name(code)}) at ")
+
+pkg struct Options:
+ trace,strip bool
+
+pkg Options.compact(release bool) bool: release&&!trace&&!strip
+
+// Branch fixups carry the whole identity through optimization and code folding.
+// Keep the existing 8-bit reason alone for runtime checks with no source location.
+pkg key(code,file,line uint,bare *bool) uint:
+ if line==0||file > 0xffffff||line > 0xffffffff {*bare=true;return code}
+ (line <<32)|(file <<8)|code
+
+// Share cold thunks per source check and length-prefixed text per file and reason.
+// Each record holds a 32-bit text offset and a counted, preformatted line number.
+// All references are relative to .rodata. No relocations or writable state.
+pkg struct Table:
+ headers,targets map.U64Map
+ tmp Buf
+
+pkg table() Table uses alloc:
+ Table{headers=map.u64_new_fast() targets=map.u64_new_fast() tmp=str.buf_new()}
+
+pkg Table.close() uses alloc:
+ headers.close()
+ targets.close()
+ tmp.close()
+
+_align(ro *Buf) uses alloc:
+ while (ro.len & 3)!=0: ro.push_byte(0)
+
+pkg Table.record(sm const *tys.Sema,ro *Buf,id,pc uint) uint uses alloc:
+ targets.set(id,pc)
+ k=id & 0xffffffff
+ prefix=0
+ if p=headers.get(k): prefix=p
+ else:
+  tmp.clear()
+  header(k & 255,&tmp)
+  label(sm,k>>8,&tmp)
+  tmp.push_byte(':')
+  _align(ro)
+  prefix=ro.len
+  headers.set(k,prefix)
+  a64_asm.put32(ro,tmp.len)
+  ro.push(tmp.as_str())
+ _align(ro)
+ off=ro.len
+ a64_asm.put32(ro,prefix)
+ tmp.clear()
+ tmp.push_u64(id>>32)
+ tmp.push_byte('\n')
+ ro.push_byte(tmp.len as byte)
+ ro.push(tmp.as_str())
+ off
