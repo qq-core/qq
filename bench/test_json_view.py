@@ -14,7 +14,10 @@ if __package__:
 else:
     from test_stdlib_inline import ROOT, check, check_linux
 
-SOURCES = ("tests/qq/json_view.qq", "tests/qq/json_view_serde.qq", "tests/qq/json_view_patch.qq")
+SOURCES = (
+    "tests/qq/json_view.qq", "tests/qq/json_view_serde.qq", "tests/qq/json_view_patch.qq",
+    "tests/qq/json_view_sparse.qq",
+)
 EXPECTED = Counter({
     (SOURCES[0], "one projection matches JSON lookups across key escapes, duplicates, whitespace and nested values"): 1,
     (SOURCES[0], "rejects invalid suffixes and unknown values even after the last requested field"): 1,
@@ -29,6 +32,10 @@ EXPECTED = Counter({
     (SOURCES[2], "sparse updates round-trip omission, null and owned text with wire names"): 1,
     (SOURCES[2], "omission applies only to root fields and explicit empty mappings check the field count"): 1,
     (SOURCES[2], "invalid aliases and late encoding errors leave the output prefix unchanged"): 1,
+    (SOURCES[3], "recursive updates distinguish empty slices, omitted fields and explicit nulls"): 1,
+    (SOURCES[3], "sparse containers preserve positions and roll back late value errors"): 1,
+    (SOURCES[3], "aliases check every field of visited records and allow scoped name swaps"): 1,
+    (SOURCES[3], "recursive sparse updates count both records and vectors toward the limit"): 1,
 })
 
 PROGRAM = r"""import std/json_view: Field,read,read_as,required,optional,raw

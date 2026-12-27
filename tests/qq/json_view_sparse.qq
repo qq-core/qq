@@ -1,0 +1,92 @@
+import std/math
+import std/serde_view as sv
+import std/str
+import std/vec
+
+struct Emoji: name str,id ?str
+struct Button: type_ uint,custom_id str,disabled ?bool,emoji ? ?Emoji
+struct Row: type_ uint,components const []Button
+struct Edit: components ?const []Row,roles ?const []str
+
+test "recursive updates distinguish empty slices, omitted fields and explicit nulls":
+ aliases=[sv.Alias{Row.type_id,"type_","type"},sv.Alias{Button.type_id,"type_","type"}]
+ clear ?Emoji=none
+ icon ?Emoji=Emoji{name="🚀"}
+ buttons=[Button{2,"go",none,none},Button{2,"stop",false,clear},Button{2,"next",none,icon}]
+ rows=[Row{1,buttons}]
+ roles=["a","b"]
+ missing Edit
+ assert(sv.encode_sparse_buf(&missing,aliases)?.as_str()=="{}")
+ empty=Edit{rows[..0],roles[..0]}
+ assert(sv.encode_sparse_buf(&empty,aliases)?.as_str()=="{\"components\":[],\"roles\":[]}")
+ edit=Edit{rows,roles}
+ out=str.buf_from("prefix")
+ sv.encode_sparse(&edit,&out,aliases)?
+ want=str.buf_from("prefix{\"components\":[{\"type\":1,\"components\":[{\"type\":2,\"custom_id\":\"go\"},")
+ want.push("{\"type\":2,\"custom_id\":\"stop\",\"disabled\":false,\"emoji\":null},")
+ want.push("{\"type\":2,\"custom_id\":\"next\",\"emoji\":{\"name\":\"🚀\"}}]}],\"roles\":[\"a\",\"b\"]}")
+ assert(out.as_str()==want.as_str())
+ typo=[sv.Alias{Button.type_id,"missing","x"}]
+ assert(sv.encode_sparse_buf(&empty,typo)?.as_str()=="{\"components\":[],\"roles\":[]}")
+ bad=false
+ sv.encode_sparse(&edit,&out,typo) !badtype: bad=true
+ assert(bad&&out.as_str()==want.as_str())
+
+struct Item: name str.Buf,limit ?f64
+struct Batch: items vec.Vec<?Item>,pair (?uint,?bool)
+struct Update: batches Batch[1]
+
+test "sparse containers preserve positions and roll back late value errors":
+ v Update
+ v.batches[0].items.push(none)
+ v.batches[0].items.push(Item{name=str.buf_from("λ")})
+ v.batches[0].pair.1=false
+ body=sv.encode_sparse_buf(&v)?
+ assert(body.as_str()=="{\"batches\":[{\"items\":[null,{\"name\":\"λ\"}],\"pair\":[null,false]}]}")
+ out=str.buf_from("keep\0π")
+ start=out.len
+ aliases=[sv.Alias{Item.type_id,"name","x\""}]
+ sv.encode_sparse(&v,&out,aliases)?
+ assert(out.as_str()=="keep\0π{\"batches\":[{\"items\":[null,{\"x\\\"\":\"λ\"}],\"pair\":[null,false]}]}")
+ out.truncate(start)
+ failed=0
+ for x in [math.inf(),-math.inf(),math.nan()]:
+  v.batches[0].items.push(Item{str.buf_from("z"),x})
+  sv.encode_sparse(&v,&out,aliases) !badtype: failed++
+  v.batches[0].items.truncate(2)
+ v.batches[0].items.push(Item{name=str.buf_from("\xed\xa0\x80")})
+ sv.encode_sparse(&v,&out) !badtype: failed++
+ assert(failed==4&&out.as_str()=="keep\0π")
+
+struct Names: a str,b ?str,c ?str
+struct Outer: a str,inner Names
+
+test "aliases check every field of visited records and allow scoped name swaps":
+ v=Outer{"root",Names{"first","second",none}}
+ t=Names.type_id
+ swapped=[sv.Alias{t,"a","b"},sv.Alias{t,"b","a"}]
+ assert(sv.encode_sparse_buf(&v,swapped)?.as_str()=="{\"a\":\"root\",\"inner\":{\"b\":\"first\",\"a\":\"second\"}}")
+ out=str.buf_from("keep")
+ failed=0
+ for key in ["c","","\xc3"]:
+  sv.encode_sparse(&v,&out,[sv.Alias{t,"a",key}]) !badtype: failed++
+ sv.encode_sparse(&v,&out,[sv.Alias{t,"a","x"},sv.Alias{t,"b","x"}]) !badtype: failed++
+ sv.encode_sparse(&v,&out,[sv.Alias{t,"c","x"},sv.Alias{t,"c","y"}]) !badtype: failed++
+ assert(failed==5&&out.as_str()=="keep")
+
+struct Tree: sub vec.Vec<Tree>
+
+test "recursive sparse updates count both records and vectors toward the limit":
+ tree Tree
+ for _..31:
+  parent Tree
+  parent.sub.push(tree)
+  tree=parent
+ out=str.buf_new()
+ sv.encode_sparse(&tree,&out)?
+ start=out.len
+ root Tree
+ root.sub.push(tree)
+ failed=false
+ sv.encode_sparse(&root,&out) !badtype: failed=true
+ assert(failed&&out.len==start)
