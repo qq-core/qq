@@ -1,21 +1,25 @@
 /// Interprocedural stores. Each destination row is a bitset of source parameters, including self at bit 0.
-import ast.*; import tys.*
+import ast.*;import tys.*
+pub import safety_place_flow: FROM_GLOBAL,inline_local,place_mask,with_direct_mask,is_global_flow
 
-FROM_GLOBAL = 1 as byte; FIELD_PTR = 2 as byte
+FIELD_PTR=2 as byte
 struct Span: start,n uint
-struct Table: spans Vec<Span>, rows Vec<uint>
-struct CapFlow: start,n,addr_caps,mut_caps,rebind_caps,arena_caps,glob_src,param_src uint, param_to_cap bool
-struct CapFlows: idx Vec<uint>, meta Vec<CapFlow>, wb,wa,ib,ia Vec<uint>
+struct Table: spans Vec<Span>,rows Vec<uint>
+struct CapFlow: start,n,addr_caps,mut_caps,rebind_caps,arena_caps,glob_src,param_src uint,param_to_cap bool
+struct CapFlows: idx Vec<uint>,meta Vec<CapFlow>,wb,wa,ib,ia Vec<uint>
 
-cap_flows_new() CapFlows uses alloc: CapFlows{idx=vec.new<uint>() meta=vec.new<CapFlow>() wb=vec.new<uint>() wa=vec.new<uint>() ib=vec.new<uint>() ia=vec.new<uint>()}
-cap_bit(ci uint) uint: 1 << (if ci < 62: ci else: 62)
+cap_flows_new() CapFlows uses alloc: CapFlows{
+ idx=vec.new<uint>() meta=vec.new<CapFlow>()
+ wb=vec.new<uint>() wa=vec.new<uint>() ib=vec.new<uint>() ia=vec.new<uint>()
+}
+cap_bit(ci uint) uint: 1 <<(if ci < 62: ci else: 62)
 
 Table.has(fid uint) bool: spans[fid].n!=0
 
 Table.contains(fid,dst,src uint) bool:
- if dst>=64 || src>=64: return true
+ if dst>=64||src>=64: return true
  r=spans[fid]
- dst<r.n && (rows[r.start+dst]&(1<<src))!=0
+ dst<r.n&&(rows[r.start+dst]&(1<<src))!=0
 
 // Most functions have no stores. Keep only the prefix through the last nonempty row.
 Table.update(fid uint,v []uint) bool uses alloc:
@@ -28,17 +32,17 @@ Table.update(fid uint,v []uint) bool uses alloc:
  changed=v.len!=r.n
  if changed: spans[fid].n=v.len
  for i..v.len:
-  if rows[r.start+i]!=v[i] { rows[r.start+i]=v[i]; changed=true }
+  if rows[r.start+i]!=v[i] {rows[r.start+i]=v[i];changed=true}
  changed
 
 // Union a matching target's store rows. A thunk has an extra environment parameter.
 Table.include(idx uint,source *Table,fid,shift uint) uses alloc:
- if fid!=NO && source.spans[fid].n<=shift: return
+ if fid!=NO&&source.spans[fid].n<=shift: return
  buf uint[64]
  if fid==NO:
   for i..64: buf[i]=~0
-  _=update(idx,buf[..]); return
- src=source.spans[fid]; dst=spans[idx]; n=src.n-shift
+  _=update(idx,buf[..]);return
+ src=source.spans[fid];dst=spans[idx];n=src.n-shift
  for d..dst.n: buf[d]=rows[dst.start+d]
  for d..n: buf[d]|=source.rows[src.start+shift+d]>>shift
  n max=dst.n
@@ -53,34 +57,34 @@ Table.unknown() uses alloc:
 Table.merge_from(other *Table) uses alloc:
  for fid..spans.len: include(fid,other,fid,0)
 
-expand(fl *safety_sum.FlowCtx, dm, vm uint):
- if dm==0 || vm==0: return
+expand(fl *safety_sum.FlowCtx,dm,vm uint):
+ if dm==0||vm==0: return
  fl.store_n max=64-clz(dm)
- while dm!=0 { i=ctz(dm); dm&=dm-1; fl.store[i]|=vm }
+ while dm!=0 {i=ctz(dm);dm&=dm-1;fl.store[i]|=vm}
 
-expand_a(fl *safety_sum.FlowCtx, dm, vm uint):
- if dm==0 || vm==0: return
+expand_a(fl *safety_sum.FlowCtx,dm,vm uint):
+ if dm==0||vm==0: return
  fl.store_an max=64-clz(dm)
- while dm!=0 { i=ctz(dm); dm&=dm-1; fl.store_a[i]|=vm }
+ while dm!=0 {i=ctz(dm);dm&=dm-1;fl.store_a[i]|=vm}
 
 // Slot zero is self. Share the last bit on very wide calls.
 slot(pi uint) uint: if pi<63: pi+1 else: 63
 
 // Ignore writes to an inline copy unless it contains external mutable storage.
 external(sm *Sema,id uint) bool uses alloc:
- leaf=NO; proj=false
+ leaf=NO;proj=false
  while true:
-  ex=&sm.ctx.exprs[id]; k=ex.kind
-  if k in EK_ADDROF,EK_TRY { id=ex.a; continue }
+  ex=&sm.ctx.exprs[id];k=ex.kind
+  if k in EK_ADDROF,EK_TRY {id=ex.a;continue}
   if k==EK_CAST:
-   inner=ex.b; ty=sm.einfo[id].ty
-   if ty!=NO && safety_arena.has_ext_mut_ptr0(sm,ty): return true
+   inner=ex.b;ty=sm.einfo[id].ty
+   if ty!=NO&&safety_arena.has_ext_mut_ptr0(sm,ty): return true
    if !proj: leaf=NO
-   id=inner; continue
+   id=inner;continue
   if k in EK_FIELD,EK_INDEX:
    ty=sm.einfo[ex.a].ty
-   if ty!=NO && (sm.tys[ty].kind in K_STRUCT,K_ARRAY) { if !proj { leaf=sm.einfo[id].ty; proj=true }; id=ex.a; continue }
-  if k!=EK_IDENT || sm.einfo[id].rk!=RK_LOCAL: return true
+   if ty!=NO&&(sm.tys[ty].kind in K_STRUCT,K_ARRAY) {if !proj {leaf=sm.einfo[id].ty;proj=true};id=ex.a;continue}
+  if k!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return true
   ty=if proj: leaf else: sm.einfo[id].ty
   if ty==NO: return true
   return safety_arena.has_ext_mut_ptr0(sm,ty)
@@ -91,10 +95,10 @@ struct FlowArg: b,a,expr uint
 
 // Each row describes the views received by a caller-supplied callback.
 // Only the concrete OwnedFn boundary treats such views as exposed.
-pkg invoke_args(fl *safety_sum.FlowCtx, callbacks, sources uint) uses alloc:
- if sources==0 || fl.sum.callback_args.spans.len==0: return
+pkg invoke_args(fl *safety_sum.FlowCtx,callbacks,sources uint) uses alloc:
+ if sources==0||fl.sum.callback_args.spans.len==0: return
  while callbacks!=0:
-  i=ctz(callbacks); callbacks&=callbacks-1
+  i=ctz(callbacks);callbacks&=callbacks-1
   if i>=fl.callback_args.len: fl.callback_args.grow_zeros(i+1)
   fl.callback_args[i]|=sources
 
@@ -102,240 +106,163 @@ propagate(fl *safety_sum.FlowCtx,fid uint,args const []FlowArg,writable,gdst,hi_
  if fid<fl.sum.callback_args.spans.len:
   calls=fl.sum.callback_args.spans[fid]
   for i..calls.n:
-   row=fl.sum.callback_args.rows[calls.start+i]; sources=0
+   row=fl.sum.callback_args.rows[calls.start+i];sources=0
    while row!=0:
-    s=ctz(row); row&=row-1
+    s=ctz(row);row&=row-1
     sources|=args[s].b|args[s].a
    invoke_args(fl,args[i].b|args[i].a,sources)
- sp0=fl.sum.stores.spans[fid]; spa=fl.sum.stores_a.spans[fid]
+ sp0=fl.sum.stores.spans[fid];spa=fl.sum.stores_a.spans[fid]
  for d..(if sp0.n>spa.n: sp0.n else: spa.n):
   bit=1<<d
   r0=if d<sp0.n: fl.sum.stores.rows[sp0.start+d] else: 0
   ra=if d<spa.n: fl.sum.stores_a.rows[spa.start+d] else: 0
-  if r0==0 && ra==0: continue
-  vb=0; va=0
+  if r0==0&&ra==0: continue
+  vb=0;va=0
   while r0!=0:
-   s=ctz(r0); r0&=r0-1
-   vb|=args[s].b; va|=args[s].a
+   s=ctz(r0);r0&=r0-1
+   vb|=args[s].b;va|=args[s].a
   while ra!=0:
-   s=ctz(ra); ra&=ra-1
+   s=ctz(ra);ra&=ra-1
    va|=args[s].b|args[s].a
-  if vb==0 && va==0: continue
+  if vb==0&&va==0: continue
   if (gdst&bit)!=0: fl.glob|=vb|va
   if (writable&bit)!=0:
    du=if d==0: recv_dst else: args[d].b|args[d].a
-   expand(fl,du,vb); expand_a(fl,du,va)
+   expand(fl,du,vb);expand_a(fl,du,va)
   de=args[d].expr
   if de!=0: propagate_call_store_flow(fl,de-1,vb,va)
-  if d==0 && record!=NO: propagate_call_store_flow(fl,record,vb,va)
+  if d==0&&record!=NO: propagate_call_store_flow(fl,record,vb,va)
  if hi_all!=0:
   any=hi_all
   for k..args.len: any|=args[k].b|args[k].a
   expand(fl,any,any)
-  fl.glob|=hi_all; fl.mut_p|=hi_all; fl.backing_m|=hi_all
+  fl.glob|=hi_all;fl.mut_p|=hi_all;fl.backing_m|=hi_all
   if !fl.in_arena_trust: fl.ar_m|=hi_all
 
-loop_flow(fl *safety_sum.FlowCtx, sid, imb, ima uint) uses alloc:
- sm = fl.sm; ctx = sm.ctx; st = &ctx.stmts[sid]; sk = st.kind
- any_max = fl.max_chg_read; fl.loop_depth++; before = fl.close
+loop_flow(fl *safety_sum.FlowCtx,sid,imb,ima uint) uses alloc:
+ sm=fl.sm;ctx=sm.ctx;st=&ctx.stmts[sid];sk=st.kind
+ any_max=fl.max_chg_read;fl.loop_depth++;before=fl.close
  for _it..8:
-  fl.stamp++; my_s = fl.stamp; fl.max_chg_read = 0
-  if sk == SK_WHILE:
-   lid = if st.flag: sm.sinfo[sid].var_id else: NO
-   if lid != NO { cb = safety_sum.expr_flow(fl, st.a); bind_projection(fl, lid, st.a, cb, fl.last_a) }
-   elif ctx.exprs[st.a].kind > EK_DOTIDENT: safety_sum.expr_eff(fl, st.a)
-   for q..st.f { ie = ctx.ids[st.e + q]; if ctx.exprs[ie].kind > EK_DOTIDENT: safety_sum.expr_eff(fl, ie) }
-   _=safety_sum.stmts_flow(fl, st.b, st.c, false)
-  elif sk == SK_FOR_RANGE:
-   if st.filter != NO && ctx.exprs[st.filter].kind > EK_DOTIDENT: safety_sum.expr_eff(fl, st.filter)
-   for q..st.f { ie = ctx.ids[st.e + q]; if ctx.exprs[ie].kind > EK_DOTIDENT: safety_sum.expr_eff(fl, ie) }
-   _=safety_sum.stmts_flow(fl, st.c, st.d, false)
+  fl.stamp++;my_s=fl.stamp;fl.max_chg_read=0
+  if sk==SK_WHILE:
+   lid=if st.flag: sm.sinfo[sid].var_id else: NO
+   if lid!=NO {cb=safety_sum.expr_flow(fl,st.a);bind_projection(fl,lid,st.a,cb,fl.last_a)}
+   elif ctx.exprs[st.a].kind > EK_DOTIDENT: safety_sum.expr_eff(fl,st.a)
+   for q..st.f {ie=ctx.ids[st.e+q];if ctx.exprs[ie].kind > EK_DOTIDENT: safety_sum.expr_eff(fl,ie)}
+   _=safety_sum.stmts_flow(fl,st.b,st.c,false)
+  elif sk==SK_FOR_RANGE:
+   if st.filter!=NO&&ctx.exprs[st.filter].kind > EK_DOTIDENT: safety_sum.expr_eff(fl,st.filter)
+   for q..st.f {ie=ctx.ids[st.e+q];if ctx.exprs[ie].kind > EK_DOTIDENT: safety_sum.expr_eff(fl,ie)}
+   _=safety_sum.stmts_flow(fl,st.c,st.d,false)
   else:
-   lid = sm.sinfo[sid].var_id
-   if lid!=NO && safety_util.is_escape_ty0(sm,sm.sinfo[sid].var_ty): bind_projection(fl, lid, st.a, imb, ima)
-   if st.b != NO && ctx.exprs[st.b].kind > EK_DOTIDENT: safety_sum.expr_eff(fl, st.b)
-   for q..st.f { ie = ctx.ids[st.e + q]; if ctx.exprs[ie].kind > EK_DOTIDENT: safety_sum.expr_eff(fl, ie) }
-   _=safety_sum.stmts_flow(fl, st.c, st.d, false)
-  fl.close |= before // the loop may run zero times
-  if fl.max_chg_read > any_max: any_max = fl.max_chg_read
-  if fl.max_chg_read < my_s { fl.max_chg_read = any_max; fl.loop_depth--; return }
- nl = fl.env_b.len; top = ~0
- for i..nl { fl.env_b[i] = fl.all_params; fl.env_a[i] = 0 }
- fl.ret |= fl.all_params; fl.ret_a = 0; fl.mut_slots = top; fl.store_an = 0
- for k..64 { fl.store[k] = top; fl.store_a[k] = 0 }
- fl.store_n = 64; fl.glob = top; fl.close = top; fl.close_p = top; fl.mut_p = top; fl.ar_m = top; fl.backing_m = top; fl.cap_mut = top
- fl.max_chg_read = fl.stamp; fl.loop_depth--
+   lid=sm.sinfo[sid].var_id
+   if lid!=NO&&safety_util.is_escape_ty0(sm,sm.sinfo[sid].var_ty): bind_projection(fl,lid,st.a,imb,ima)
+   if st.b!=NO&&ctx.exprs[st.b].kind > EK_DOTIDENT: safety_sum.expr_eff(fl,st.b)
+   for q..st.f {ie=ctx.ids[st.e+q];if ctx.exprs[ie].kind > EK_DOTIDENT: safety_sum.expr_eff(fl,ie)}
+   _=safety_sum.stmts_flow(fl,st.c,st.d,false)
+  fl.close|=before // the loop may run zero times
+  if fl.max_chg_read > any_max: any_max=fl.max_chg_read
+  if fl.max_chg_read < my_s {fl.max_chg_read=any_max;fl.loop_depth--;return}
+ nl=fl.env_b.len;top=~0
+ for i..nl {fl.env_b[i]=fl.all_params;fl.env_a[i]=0}
+ fl.ret|=fl.all_params;fl.ret_a=0;fl.mut_slots=top;fl.store_an=0
+ for k..64 {fl.store[k]=top;fl.store_a[k]=0}
+ fl.store_n=64;fl.glob=top;fl.close=top;fl.close_p=top;fl.mut_p=top;fl.ar_m=top;fl.backing_m=top;fl.cap_mut=top
+ fl.max_chg_read=fl.stamp;fl.loop_depth--
 
-// A local projection stays inline only through record fields and fixed arrays.
-inline_local(sm const *Sema,id uint) uint:
- while id!=NO:
-  ex=&sm.ctx.exprs[id]; k=ex.kind
-  if k==EK_IDENT && safety_util.is_local_expr(sm,id): return sm.einfo[id].r1
-  if k!=EK_FIELD && k!=EK_INDEX: return NO
-  id=ex.a; ty=sm.einfo[id].ty
-  if ty==NO || sm.tys[ty].kind!=(if k==EK_FIELD: K_STRUCT else: K_ARRAY): return NO
- NO
+_add_pts(fl *safety_sum.FlowCtx,src,dst uint) uses alloc:
+ if src==dst||src==NO||dst==NO: return
+ for i..fl.pts_s.len {if fl.pts_s[i]==src&&fl.pts_d[i]==dst: return}
+ fl.pts_s.push(src);fl.pts_d.push(dst)
+ if fl.loop_depth > 0&&src < fl.read_stamp.len {rs=fl.read_stamp[src];if rs > fl.max_chg_read: fl.max_chg_read=rs}
 
-place_mask(fl *safety_sum.FlowCtx, id uint) uint:
- sm = fl.sm; cur = id; d = 0
- while cur != NO && cur < sm.ctx.exprs.len && d < 32:
-  ei = &sm.einfo[cur]; rk = ei.rk
-  if rk == RK_SELF_FIELD || rk == RK_SELF: return 1
-  if rk == RK_LOCAL || rk == RK_WITH_FIELD:
-   r1 = ei.r1
-   if r1 < fl.env_b.len { if fl.loop_depth > 0 { fl.read_stamp[r1] = fl.stamp }; return fl.env_b[r1] | fl.env_a[r1] }
-   return 0
-  if rk == RK_CAPTURE: return if fl.in_lambda: (if ei.r1 < fl.cap_b.len: fl.cap_b[ei.r1] | fl.cap_a[ei.r1] else: 0) else: 2
-  ex = &sm.ctx.exprs[cur]; k = ex.kind
-  if k==EK_FIELD && (fl.record!=0 || sm.ctx.exprs[ex.a].kind==EK_STRUCT):
-   arg=safety_projection.pointer(fl,cur)
-   if arg!=NO { cur=arg; continue }
-  if k == EK_FIELD || k == EK_INDEX || k == EK_DEREF || k == EK_ADDROF: cur = ex.a
-  elif k == EK_CAST: cur = ex.b
-  elif k == EK_BINARY && (ex.a == BO_ADD || ex.a == BO_SUB): return place_mask(fl, ex.b) | place_mask(fl, ex.c)
-  else: return 0
-  d++
- 0
+_mark(fl *safety_sum.FlowCtx,lid uint,flag byte):
+ if lid < fl.local_flags.len&&(fl.local_flags[lid] & flag)==0:
+  fl.local_flags[lid]|=flag
+  if fl.loop_depth > 0&&lid < fl.read_stamp.len {rs=fl.read_stamp[lid];if rs > fl.max_chg_read: fl.max_chg_read=rs}
 
-with_direct_mask(fl *safety_sum.FlowCtx, eid uint) uint:
- sm = fl.sm; id = eid
- while id != NO && sm.ctx.exprs[id].kind == EK_FIELD:
-  b = sm.ctx.exprs[id].a
-  if sm.is_ptr(sm.einfo[b].ty) { id = b; break }
-  id = b
- safety_sum.direct_mask(fl, id)
+_flow_place_locals(fl *safety_sum.FlowCtx,eid uint,out *Vec<uint>) uses alloc:
+ sm=fl.sm;ctx=sm.ctx;id=eid;d=0
+ while id!=NO&&id < ctx.exprs.len&&d < 32:
+  ei=&sm.einfo[id]
+  if ei.rk in RK_LOCAL,RK_WITH_FIELD {safety_util.push_u_uniq(out,ei.r1);return}
+  if ei.rk==RK_CAPTURE&&fl.in_lambda {safety_util.push_u_uniq(out,fl.env_b.len+ei.r1);return}
+  ex=&ctx.exprs[id];k=ex.kind
+  if (k==EK_FIELD&&sm.is_ptr(sm.einfo[ex.a].ty))||k==EK_DEREF {collect_flow_refs(fl,ex.a,out,0);return}
+  if k in EK_FIELD,EK_INDEX,EK_SLICE,EK_ADDROF,EK_TRY {id=ex.a;d++;continue}
+  if k==EK_CAST {id=ex.b;d++;continue}
+  collect_flow_refs(fl,id,out,0);return
 
-_tail_is_glob(fl *safety_sum.FlowCtx, s, n uint) bool:
- if n == 0: return false
- ls = &fl.sm.ctx.stmts[fl.sm.ctx.ids[s + n - 1]]
- ls.kind == SK_EXPR && is_global_flow(fl, ls.a)
+_tail_flow_refs(fl *safety_sum.FlowCtx,s,n uint,out *Vec<uint>,d uint) uses alloc:
+ if n==0: return
+ ls=&fl.sm.ctx.stmts[fl.sm.ctx.ids[s+n - 1]]
+ if ls.kind==SK_EXPR: collect_flow_refs(fl,ls.a,out,d)
 
-is_global_flow(fl *safety_sum.FlowCtx, eid uint) bool:
- sm = fl.sm; ctx = sm.ctx; id = eid; d = 0
- while id != NO && id < ctx.exprs.len && d < 32:
-  ei = &sm.einfo[id]; rk = ei.rk
-  if rk == RK_GLOBAL: return true
-  if rk == RK_CAPTURE { if !fl.in_lambda { return false }; ci = ei.r1; ck = fl.env_b.len + ci; if fl.loop_depth > 0 && ck < fl.read_stamp.len { fl.read_stamp[ck] = fl.stamp }; return ci < fl.cap_glob.len && fl.cap_glob[ci] != 0 }
-  if rk in RK_LOCAL, RK_WITH_FIELD:
-   r1 = ei.r1
-   if fl.loop_depth > 0 && r1 < fl.read_stamp.len: fl.read_stamp[r1] = fl.stamp
-   return r1 < fl.local_flags.len && (fl.local_flags[r1] & FROM_GLOBAL) != 0
-  ex = &ctx.exprs[id]; k = ex.kind
-  if k in EK_FIELD, EK_INDEX, EK_SLICE, EK_DEREF, EK_ADDROF, EK_TRY { id = ex.a; d++; continue }
-  if k == EK_CAST { id = ex.b; d++; continue }
-  if k == EK_COALESCE: return is_global_flow(fl, ex.a) || is_global_flow(fl, ex.b)
-  if k == EK_BINARY && (ex.a in BO_ADD, BO_SUB): return is_global_flow(fl, ex.b) || is_global_flow(fl, ex.c)
-  if k == EK_STRUCT { for i..ex.c { if is_global_flow(fl, ctx.lfields[ex.b + i].val) { return true } }; return false }
-  if k == EK_ARRAY { for i..ex.b { if is_global_flow(fl, ctx.ids[ex.a + i]) { return true } }; return false }
-  if k == EK_IF:
-   di = &ctx.ifs[ex.a]
-   if _tail_is_glob(fl, di.th_s, di.th_n) || _tail_is_glob(fl, di.eb_s, di.eb_n): return true
-   for i..di.el_n { el = &ctx.elifs[di.el_s + i]; if _tail_is_glob(fl, el.b_s, el.b_n) { return true } }
-   return false
-  if k == EK_MATCH { for i..ex.c { ar = &ctx.arms[ex.b + i]; if _tail_is_glob(fl, ar.b_s, ar.b_n) { return true } }; return false }
-  if k == EK_TRUST: return _tail_is_glob(fl, ex.a, ex.b)
-  if k == EK_CATCH { if is_global_flow(fl, ex.a) { return true }; for i..ex.c { ca = &ctx.carms[ex.b + i]; if _tail_is_glob(fl, ca.b_s, ca.b_n) { return true } }; return false }
-  if k == EK_CALL:
-   cei = &sm.einfo[ex.a]; crk = cei.rk
-   if crk == RK_FN || crk == RK_METHOD:
-    fm = fl.sum.ret_b[cei.r1] | fl.sum.ret_a[cei.r1]
-    if crk == RK_METHOD && cei.r2 == 0 && (fm & 1) != 0 && is_global_flow(fl, ctx.exprs[ex.a].a): return true
-    if (fm & ~1) == 0: return false
-    for ai..ex.ival:
-     pi = safety_util.arg_to_param(sm, id, ai)
-     if pi < 63 && (fm & (1 << (pi + 1))) != 0 && is_global_flow(fl, ctx.cargs[ex.d + ai].val): return true
-    return false
-   if crk == RK_ENUM_VAL { for ai..ex.ival { if is_global_flow(fl, ctx.cargs[ex.d + ai].val) { return true } }; return false }
-  return false
- false
+_follow(fl *safety_sum.FlowCtx,key uint,out *Vec<uint>) uses alloc:
+ if fl.loop_depth > 0&&key < fl.read_stamp.len: fl.read_stamp[key]=fl.stamp
+ for i..fl.pts_s.len {if fl.pts_s[i]==key: safety_util.push_u_uniq(out,fl.pts_d[i])}
 
-_add_pts(fl *safety_sum.FlowCtx, src, dst uint) uses alloc:
- if src == dst || src == NO || dst == NO: return
- for i..fl.pts_s.len { if fl.pts_s[i] == src && fl.pts_d[i] == dst: return }
- fl.pts_s.push(src); fl.pts_d.push(dst)
- if fl.loop_depth > 0 && src < fl.read_stamp.len { rs = fl.read_stamp[src]; if rs > fl.max_chg_read: fl.max_chg_read = rs }
-
-_mark(fl *safety_sum.FlowCtx, lid uint, flag byte):
- if lid < fl.local_flags.len && (fl.local_flags[lid] & flag) == 0:
-  fl.local_flags[lid] |= flag
-  if fl.loop_depth > 0 && lid < fl.read_stamp.len { rs = fl.read_stamp[lid]; if rs > fl.max_chg_read: fl.max_chg_read = rs }
-
-_flow_place_locals(fl *safety_sum.FlowCtx, eid uint, out *Vec<uint>) uses alloc:
- sm = fl.sm; ctx = sm.ctx; id = eid; d = 0
- while id != NO && id < ctx.exprs.len && d < 32:
-  ei = &sm.einfo[id]
-  if ei.rk in RK_LOCAL, RK_WITH_FIELD { safety_util.push_u_uniq(out, ei.r1); return }
-  if ei.rk == RK_CAPTURE && fl.in_lambda { safety_util.push_u_uniq(out, fl.env_b.len + ei.r1); return }
-  ex = &ctx.exprs[id]; k = ex.kind
-  if (k == EK_FIELD && sm.is_ptr(sm.einfo[ex.a].ty)) || k == EK_DEREF { collect_flow_refs(fl, ex.a, out, 0); return }
-  if k in EK_FIELD, EK_INDEX, EK_SLICE, EK_ADDROF, EK_TRY { id = ex.a; d++; continue }
-  if k == EK_CAST { id = ex.b; d++; continue }
-  collect_flow_refs(fl, id, out, 0); return
-
-_tail_flow_refs(fl *safety_sum.FlowCtx, s, n uint, out *Vec<uint>, d uint) uses alloc:
- if n == 0: return
- ls = &fl.sm.ctx.stmts[fl.sm.ctx.ids[s + n - 1]]
- if ls.kind == SK_EXPR: collect_flow_refs(fl, ls.a, out, d)
-
-_follow(fl *safety_sum.FlowCtx, key uint, out *Vec<uint>) uses alloc:
- if fl.loop_depth > 0 && key < fl.read_stamp.len: fl.read_stamp[key] = fl.stamp
- for i..fl.pts_s.len { if fl.pts_s[i] == key: safety_util.push_u_uniq(out, fl.pts_d[i]) }
-
-collect_flow_refs(fl *safety_sum.FlowCtx, id uint, out *Vec<uint>, d uint) uses alloc:
- if id == NO || d > 16 || id >= fl.sm.ctx.exprs.len: return
- sm = fl.sm; ctx = sm.ctx; ex = &ctx.exprs[id]; k = ex.kind
- if k == EK_ADDROF { _flow_place_locals(fl, ex.a, out); return }
- if k == EK_IDENT:
-  ei = &sm.einfo[id]
-  if ei.rk == RK_LOCAL || ei.rk == RK_WITH_FIELD || (ei.rk == RK_CAPTURE && fl.in_lambda):
-   key = if ei.rk == RK_CAPTURE: fl.env_b.len + ei.r1 else: ei.r1
-   _follow(fl, key, out)
-   if ei.ty != NO && sm.tys[ei.ty].kind == K_ARRAY: safety_util.push_u_uniq(out, key)
+collect_flow_refs(fl *safety_sum.FlowCtx,id uint,out *Vec<uint>,d uint) uses alloc:
+ if id==NO||d > 16||id>=fl.sm.ctx.exprs.len: return
+ sm=fl.sm;ctx=sm.ctx;ex=&ctx.exprs[id];k=ex.kind
+ if k==EK_ADDROF {_flow_place_locals(fl,ex.a,out);return}
+ if k==EK_IDENT:
+  ei=&sm.einfo[id]
+  if ei.rk==RK_LOCAL||ei.rk==RK_WITH_FIELD||(ei.rk==RK_CAPTURE&&fl.in_lambda):
+   key=if ei.rk==RK_CAPTURE: fl.env_b.len+ei.r1 else: ei.r1
+   _follow(fl,key,out)
+   if ei.ty!=NO&&sm.tys[ei.ty].kind==K_ARRAY: safety_util.push_u_uniq(out,key)
   return
- if k == EK_LAMBDA && sm.einfo[id].rk == RK_CLOSURE { safety_arena.collect_lambda_flow_refs(fl, id, out); return }
- if k == EK_SLICE:
-  bt = sm.einfo[ex.a].ty
-  if bt != NO && (sm.tys[bt].kind == K_ARRAY || sm.vec_buf_elem(bt) != NO): _flow_place_locals(fl, ex.a, out)
-  collect_flow_refs(fl, ex.a, out, d + 1); return
- if k == EK_FIELD { if ex.s == "ptr" { _flow_place_locals(fl, ex.a, out) } else { collect_flow_refs(fl, ex.a, out, d + 1) }; return }
- if k == EK_INDEX || k == EK_TRY { collect_flow_refs(fl, ex.a, out, d + 1); return }
- if k == EK_CAST { collect_flow_refs(fl, ex.b, out, d + 1); return }
- if k == EK_COALESCE { collect_flow_refs(fl, ex.a, out, d + 1); collect_flow_refs(fl, ex.b, out, d + 1); return }
- if k == EK_BINARY && (ex.a == BO_ADD || ex.a == BO_SUB) { collect_flow_refs(fl, ex.b, out, d + 1); collect_flow_refs(fl, ex.c, out, d + 1); return }
- if k == EK_STRUCT { for i..ex.c { collect_flow_refs(fl, ctx.lfields[ex.b + i].val, out, d + 1) }; return }
- if k == EK_ARRAY { for i..ex.b { collect_flow_refs(fl, ctx.ids[ex.a + i], out, d + 1) }; return }
- if k == EK_IF:
-  di = &ctx.ifs[ex.a]
-  _tail_flow_refs(fl, di.th_s, di.th_n, out, d + 1); _tail_flow_refs(fl, di.eb_s, di.eb_n, out, d + 1)
-  for i..di.el_n { el = &ctx.elifs[di.el_s + i]; _tail_flow_refs(fl, el.b_s, el.b_n, out, d + 1) }
+ if k==EK_LAMBDA&&sm.einfo[id].rk==RK_CLOSURE {safety_arena.collect_lambda_flow_refs(fl,id,out);return}
+ if k==EK_SLICE:
+  bt=sm.einfo[ex.a].ty
+  if bt!=NO&&(sm.tys[bt].kind==K_ARRAY||sm.vec_buf_elem(bt)!=NO): _flow_place_locals(fl,ex.a,out)
+  collect_flow_refs(fl,ex.a,out,d+1);return
+ if k==EK_FIELD {if ex.s=="ptr" {_flow_place_locals(fl,ex.a,out)} else {collect_flow_refs(fl,ex.a,out,d+1)};return}
+ if k==EK_INDEX||k==EK_TRY {collect_flow_refs(fl,ex.a,out,d+1);return}
+ if k==EK_CAST {collect_flow_refs(fl,ex.b,out,d+1);return}
+ if k==EK_COALESCE {collect_flow_refs(fl,ex.a,out,d+1);collect_flow_refs(fl,ex.b,out,d+1);return}
+ if k==EK_BINARY&&(ex.a==BO_ADD||ex.a==BO_SUB):
+  collect_flow_refs(fl,ex.b,out,d+1)
+  collect_flow_refs(fl,ex.c,out,d+1)
   return
- if k == EK_MATCH { for i..ex.c { ar = &ctx.arms[ex.b + i]; _tail_flow_refs(fl, ar.b_s, ar.b_n, out, d + 1) }; return }
- if k == EK_CATCH { collect_flow_refs(fl, ex.a, out, d + 1); for i..ex.c { ca = &ctx.carms[ex.b + i]; _tail_flow_refs(fl, ca.b_s, ca.b_n, out, d + 1) }; return }
- if k == EK_TRUST { _tail_flow_refs(fl, ex.a, ex.b, out, d + 1); return }
- if k == EK_CALL:
-  cei = &sm.einfo[ex.a]; crk = cei.rk
-  if crk == RK_FN || crk == RK_METHOD:
-   fm = fl.sum.ret_b[cei.r1] | fl.sum.ret_a[cei.r1]
-   if crk == RK_METHOD && cei.r2 == 0 && (fm & 1) != 0: _flow_place_locals(fl, ctx.exprs[ex.a].a, out)
-   if (fm & ~1) == 0: return
+ if k==EK_STRUCT {for i..ex.c {collect_flow_refs(fl,ctx.lfields[ex.b+i].val,out,d+1)};return}
+ if k==EK_ARRAY {for i..ex.b {collect_flow_refs(fl,ctx.ids[ex.a+i],out,d+1)};return}
+ if k==EK_IF:
+  di=&ctx.ifs[ex.a]
+  _tail_flow_refs(fl,di.th_s,di.th_n,out,d+1);_tail_flow_refs(fl,di.eb_s,di.eb_n,out,d+1)
+  for i..di.el_n {el=&ctx.elifs[di.el_s+i];_tail_flow_refs(fl,el.b_s,el.b_n,out,d+1)}
+  return
+ if k==EK_MATCH {for i..ex.c {ar=&ctx.arms[ex.b+i];_tail_flow_refs(fl,ar.b_s,ar.b_n,out,d+1)};return}
+ if k==EK_CATCH:
+  collect_flow_refs(fl,ex.a,out,d+1)
+  for i..ex.c {ca=&ctx.carms[ex.b+i];_tail_flow_refs(fl,ca.b_s,ca.b_n,out,d+1)}
+  return
+ if k==EK_TRUST {_tail_flow_refs(fl,ex.a,ex.b,out,d+1);return}
+ if k==EK_CALL:
+  cei=&sm.einfo[ex.a];crk=cei.rk
+  if crk==RK_FN||crk==RK_METHOD:
+   fm=fl.sum.ret_b[cei.r1]|fl.sum.ret_a[cei.r1]
+   if crk==RK_METHOD&&cei.r2==0&&(fm & 1)!=0: _flow_place_locals(fl,ctx.exprs[ex.a].a,out)
+   if (fm & ~1)==0: return
    for ai..ex.ival:
-    pi = safety_util.arg_to_param(sm, id, ai)
-    if pi < 63 && (fm & (1 << (pi + 1))) != 0: collect_flow_refs(fl, ctx.cargs[ex.d + ai].val, out, d + 1)
-  elif crk == RK_ENUM_VAL: for ai..ex.ival { collect_flow_refs(fl, ctx.cargs[ex.d + ai].val, out, d + 1) }
+    pi=safety_util.arg_to_param(sm,id,ai)
+    if pi < 63&&(fm & (1 <<(pi+1)))!=0: collect_flow_refs(fl,ctx.cargs[ex.d+ai].val,out,d+1)
+  elif crk==RK_ENUM_VAL: for ai..ex.ival {collect_flow_refs(fl,ctx.cargs[ex.d+ai].val,out,d+1)}
 
 _field_tail(fl *safety_sum.FlowCtx,s,n uint) bool:
  if n==0: return true
- ctx=fl.sm.ctx; st=&ctx.stmts[ctx.ids[s+n-1]]
- st.kind!=SK_EXPR || field_pointer(fl,st.a)
+ ctx=fl.sm.ctx;st=&ctx.stmts[ctx.ids[s+n-1]]
+ st.kind!=SK_EXPR||field_pointer(fl,st.a)
 
 // A local slot can be rebound along just one branch, so a field source survives joins.
-field_pointer(fl *safety_sum.FlowCtx, id uint) bool:
- sm=fl.sm; ei=&sm.einfo[id]
+field_pointer(fl *safety_sum.FlowCtx,id uint) bool:
+ sm=fl.sm;ei=&sm.einfo[id]
  if !sm.is_ptr(ei.ty): return false
- ex=&sm.ctx.exprs[id]; k=ex.kind
+ ex=&sm.ctx.exprs[id];k=ex.kind
  if k==EK_IF:
   d=&sm.ctx.ifs[ex.a]
-  if _field_tail(fl,d.th_s,d.th_n) || _field_tail(fl,d.eb_s,d.eb_n): return true
+  if _field_tail(fl,d.th_s,d.th_n)||_field_tail(fl,d.eb_s,d.eb_n): return true
   for i..d.el_n:
    el=&sm.ctx.elifs[d.el_s+i]
    if _field_tail(fl,el.b_s,el.b_n): return true
@@ -347,12 +274,12 @@ field_pointer(fl *safety_sum.FlowCtx, id uint) bool:
   return false
  if k==EK_CALL:
   arg=safety_util.forwarded_arg(sm,id)
-  return arg==NO || field_pointer(fl,arg)
+  return arg==NO||field_pointer(fl,arg)
  if k!=EK_IDENT: return k!=EK_ADDROF
  if ei.rk!=RK_LOCAL: return ei.rk in RK_SELF_FIELD,RK_WITH_FIELD,RK_CAPTURE
  lid=ei.r1
- if fl.loop_depth>0 && lid<fl.read_stamp.len: fl.read_stamp[lid]=fl.stamp
- lid<fl.local_flags.len && (fl.local_flags[lid]&FIELD_PTR)!=0
+ if fl.loop_depth>0&&lid<fl.read_stamp.len: fl.read_stamp[lid]=fl.stamp
+ lid<fl.local_flags.len&&(fl.local_flags[lid]&FIELD_PTR)!=0
 
 // A pointer bound from a tuple, optional, enum or collection may select a borrowed field.
 bind_projection(fl *safety_sum.FlowCtx,lid,val,mb,ma uint,slot uint=NO) uses alloc:
@@ -360,132 +287,145 @@ bind_projection(fl *safety_sum.FlowCtx,lid,val,mb,ma uint,slot uint=NO) uses all
  safety_sum.add_env(fl,lid,mb,ma)
  if mb!=0:
   arg=if slot==NO: NO else: safety_util.forwarded_arg(fl.sm,val,slot)
-  if arg==NO || field_pointer(fl,arg) || safety_sum.direct_mask(fl,arg)!=0: _mark(fl,lid,FIELD_PTR)
+  if arg==NO||field_pointer(fl,arg)||safety_sum.direct_mask(fl,arg)!=0: _mark(fl,lid,FIELD_PTR)
  track_flow_bind(fl,lid,val)
 
-track_flow_bind(fl *safety_sum.FlowCtx, lid, val uint) uses alloc:
- if lid == NO || val == NO: return
+track_flow_bind(fl *safety_sum.FlowCtx,lid,val uint) uses alloc:
+ if lid==NO||val==NO: return
  if field_pointer(fl,val): _mark(fl,lid,FIELD_PTR)
- if is_global_flow(fl, val): _mark(fl, lid, FROM_GLOBAL)
- safety_flow.mark_interior(fl, lid, val)
- use refs = vec.new<uint>(); collect_flow_refs(fl, val, &refs, 0)
- for r in refs: _add_pts(fl, lid, r)
+ if is_global_flow(fl,val): _mark(fl,lid,FROM_GLOBAL)
+ safety_flow.mark_interior(fl,lid,val)
+ use refs=vec.new<uint>();collect_flow_refs(fl,val,&refs,0)
+ for r in refs: _add_pts(fl,lid,r)
 
 // Each pointer or slice indirection follows one edge. Start with an empty output.
-_flow_store_targets(fl *safety_sum.FlowCtx, target uint, out *Vec<uint>) uses alloc:
- sm = fl.sm; ctx = sm.ctx; depth = 0; cur = target
- while cur != NO && cur < ctx.exprs.len:
-  ex = &ctx.exprs[cur]; k = ex.kind
-  if k == EK_DEREF || k == EK_SLICE { depth++; cur = ex.a }
-  elif k == EK_FIELD { if sm.is_ptr(sm.einfo[ex.a].ty) { depth++ }; cur = ex.a }
-  elif k == EK_INDEX:
-   bt = sm.einfo[ex.a].ty
-   if bt != NO && sm.is_ptr(bt) { depth++; cur = ex.a }
-   elif bt != NO && (sm.tys[bt].kind in K_SLICE, K_BYTES) { depth++; cur = safety_alias.store_base(ctx, ex.a) }
-   else: cur = ex.a
-  elif k == EK_CAST: cur = ex.b
-  elif k == EK_ADDROF || k == EK_TRY: cur = ex.a
+_flow_store_targets(fl *safety_sum.FlowCtx,target uint,out *Vec<uint>) uses alloc:
+ sm=fl.sm;ctx=sm.ctx;depth=0;cur=target
+ while cur!=NO&&cur < ctx.exprs.len:
+  ex=&ctx.exprs[cur];k=ex.kind
+  if k==EK_DEREF||k==EK_SLICE {depth++;cur=ex.a}
+  elif k==EK_FIELD {if sm.is_ptr(sm.einfo[ex.a].ty) {depth++};cur=ex.a}
+  elif k==EK_INDEX:
+   bt=sm.einfo[ex.a].ty
+   if bt!=NO&&sm.is_ptr(bt) {depth++;cur=ex.a}
+   elif bt!=NO&&(sm.tys[bt].kind in K_SLICE,K_BYTES) {depth++;cur=safety_alias.store_base(ctx,ex.a)}
+   else: cur=ex.a
+  elif k==EK_CAST: cur=ex.b
+  elif k==EK_ADDROF||k==EK_TRY: cur=ex.a
   else: break
- ei = &sm.einfo[cur]
- if (ei.rk in RK_LOCAL,RK_WITH_FIELD) || (ei.rk == RK_CAPTURE && fl.in_lambda):
-  key = if ei.rk == RK_CAPTURE: fl.env_b.len + ei.r1 else: ei.r1
-  if depth == 0 { out.push(key); return }
-  _follow(fl, key, out)
- elif depth != 0: collect_flow_refs(fl, cur, out, 0)
+ ei=&sm.einfo[cur]
+ if (ei.rk in RK_LOCAL,RK_WITH_FIELD)||(ei.rk==RK_CAPTURE&&fl.in_lambda):
+  key=if ei.rk==RK_CAPTURE: fl.env_b.len+ei.r1 else: ei.r1
+  if depth==0 {out.push(key);return}
+  _follow(fl,key,out)
+ elif depth!=0: collect_flow_refs(fl,cur,out,0)
  for _ in 1..depth:
-  if out.len == 0: break
-  use next = vec.new<uint>()
-  for n in *out: _follow(fl, n, &next)
-  out.clear(); for x in next: out.push(x)
+  if out.len==0: break
+  use next=vec.new<uint>()
+  for n in *out: _follow(fl,n,&next)
+  out.clear();for x in next: out.push(x)
 
-_upd_target(fl *safety_sum.FlowCtx, t, vb, va uint, is_g bool, rebind bool=true) uses alloc:
+_upd_target(fl *safety_sum.FlowCtx,t,vb,va uint,is_g bool,rebind bool=true) uses alloc:
  if t < fl.env_b.len:
-  if vb != 0 || va != 0 { safety_sum.add_env(fl, t, vb, va); if t < fl.local_flags.len && (fl.local_flags[t] & FROM_GLOBAL) != 0: fl.glob |= vb | va }
-  if vb!=0 || va!=0: _mark(fl,t,FIELD_PTR)
-  if is_g: _mark(fl, t, FROM_GLOBAL)
+  if vb!=0||va!=0:
+   safety_sum.add_env(fl,t,vb,va)
+   if t < fl.local_flags.len&&(fl.local_flags[t] & FROM_GLOBAL)!=0: fl.glob|=vb|va
+  if vb!=0||va!=0: _mark(fl,t,FIELD_PTR)
+  if is_g: _mark(fl,t,FROM_GLOBAL)
  elif fl.in_lambda:
-  ci = t - fl.env_b.len
-  if rebind: fl.cap_mut |= cap_bit(ci)
-  if ci < fl.cap_b.len && (vb != 0 || va != 0):
-   nb = fl.cap_b[ci] | vb; na = fl.cap_a[ci] | va
-   if nb != fl.cap_b[ci] || na != fl.cap_a[ci]:
-    fl.cap_b[ci] = nb; fl.cap_a[ci] = na
-    if fl.loop_depth > 0 && t < fl.read_stamp.len && fl.read_stamp[t] > fl.max_chg_read: fl.max_chg_read = fl.read_stamp[t]
-   if ci < fl.cap_wb.len { fl.cap_wb[ci] |= vb; fl.cap_wa[ci] |= va }
-   if ci < fl.cap_glob.len && fl.cap_glob[ci] != 0: fl.glob |= vb | va
-  if is_g && ci < fl.cap_glob.len && fl.cap_glob[ci] == 0:
-   fl.cap_glob[ci] = 1
-   if fl.loop_depth > 0 && t < fl.read_stamp.len && fl.read_stamp[t] > fl.max_chg_read: fl.max_chg_read = fl.read_stamp[t]
+  ci=t - fl.env_b.len
+  if rebind: fl.cap_mut|=cap_bit(ci)
+  if ci < fl.cap_b.len&&(vb!=0||va!=0):
+   nb=fl.cap_b[ci]|vb;na=fl.cap_a[ci]|va
+   if nb!=fl.cap_b[ci]||na!=fl.cap_a[ci]:
+    fl.cap_b[ci]=nb;fl.cap_a[ci]=na
+    if fl.loop_depth > 0&&t < fl.read_stamp.len&&fl.read_stamp[t] > fl.max_chg_read: fl.max_chg_read=fl.read_stamp[t]
+   if ci < fl.cap_wb.len {fl.cap_wb[ci]|=vb;fl.cap_wa[ci]|=va}
+   if ci < fl.cap_glob.len&&fl.cap_glob[ci]!=0: fl.glob|=vb|va
+  if is_g&&ci < fl.cap_glob.len&&fl.cap_glob[ci]==0:
+   fl.cap_glob[ci]=1
+   if fl.loop_depth > 0&&t < fl.read_stamp.len&&fl.read_stamp[t] > fl.max_chg_read: fl.max_chg_read=fl.read_stamp[t]
 
-assign_cap_flow(fl *safety_sum.FlowCtx, ci, val, evb, eva uint) uses alloc:
- key = fl.env_b.len + ci
- _upd_target(fl, key, evb, eva, is_global_flow(fl, val))
- if (evb != 0 || eva != 0) && ci < fl.cap_dir.len { dm = safety_sum.direct_mask(fl, val); if dm != 0: fl.cap_dir[ci] |= dm }
- track_flow_bind(fl, key, val)
+assign_cap_flow(fl *safety_sum.FlowCtx,ci,val,evb,eva uint) uses alloc:
+ key=fl.env_b.len+ci
+ _upd_target(fl,key,evb,eva,is_global_flow(fl,val))
+ if (evb!=0||eva!=0)&&ci < fl.cap_dir.len {dm=safety_sum.direct_mask(fl,val);if dm!=0: fl.cap_dir[ci]|=dm}
+ track_flow_bind(fl,key,val)
 
-propagate_indirect_flow(fl *safety_sum.FlowCtx, target, val, vb, va uint) uses alloc:
- use targets = vec.new<uint>(); _flow_store_targets(fl, target, &targets)
- if targets.len == 0: return
- use refs = vec.new<uint>(); collect_flow_refs(fl, val, &refs, 0)
- is_g = is_global_flow(fl, val)
+propagate_indirect_flow(fl *safety_sum.FlowCtx,target,val,vb,va uint) uses alloc:
+ use targets=vec.new<uint>();_flow_store_targets(fl,target,&targets)
+ if targets.len==0: return
+ use refs=vec.new<uint>();collect_flow_refs(fl,val,&refs,0)
+ is_g=is_global_flow(fl,val)
  for t in targets:
-  _upd_target(fl, t, vb, va, is_g)
-  for r in refs: _add_pts(fl, t, r)
+  _upd_target(fl,t,vb,va,is_g)
+  for r in refs: _add_pts(fl,t,r)
 
-propagate_call_store_flow(fl *safety_sum.FlowCtx, dst_expr, vb, va uint) uses alloc:
- if vb == 0 && va == 0: return
- sm = fl.sm; dt = sm.einfo[dst_expr].ty; use targets = vec.new<uint>()
- is_cl = dt != NO && sm.tys[dt].kind == K_CLOSURE
- if is_cl || (dt != NO && (sm.tys[dt].kind in K_PTR, K_SLICE, K_BYTES)): collect_flow_refs(fl, dst_expr, &targets, 0)
- else: _flow_place_locals(fl, dst_expr, &targets)
- if is_cl: safety_arena.closure_call_store_flow(fl, dst_expr, &targets, vb, va)
- for t in targets: _upd_target(fl, t, vb, va, false)
+propagate_call_store_flow(fl *safety_sum.FlowCtx,dst_expr,vb,va uint) uses alloc:
+ if vb==0&&va==0: return
+ sm=fl.sm;dt=sm.einfo[dst_expr].ty;use targets=vec.new<uint>()
+ is_cl=dt!=NO&&sm.tys[dt].kind==K_CLOSURE
+ if is_cl||(dt!=NO&&(sm.tys[dt].kind in K_PTR,K_SLICE,K_BYTES)): collect_flow_refs(fl,dst_expr,&targets,0)
+ else: _flow_place_locals(fl,dst_expr,&targets)
+ if is_cl: safety_arena.closure_call_store_flow(fl,dst_expr,&targets,vb,va)
+ for t in targets: _upd_target(fl,t,vb,va,false)
 
-lambda_flow(fl *safety_sum.FlowCtx, id, bs, bn uint) uint uses alloc:
- sm = fl.sm; ei = &sm.einfo[id]; fid = ei.r1; cs = ei.r3; cn = ei.r4
- nl = if fid < sm.fns.len: sm.fns[fid].nlocals else: 0
- rt = if fid < sm.fns.len: sm.fns[fid].ret else: NO
- sub = safety_sum.FlowCtx{scratch=fl.scratch ret_ty=rt =sm sum=fl.sum any_m=fl.any_m has_temps=fl.has_temps in_lambda=true has_dir=true all_params=fl.all_params mut_slots=fl.mut_slots record_vec=fl.record_vec has_alloc=fl.has_alloc in_arena_trust=fl.in_arena_trust}
- sub.env_b.reset_zeros(nl); sub.env_a.reset_zeros(nl)
- sub.direct.reset_zeros(nl); sub.read_stamp.reset_zeros(nl + cn)
- sub.local_flags.reset_zeros(nl); sub.cap_wb.reset_zeros(cn); sub.cap_wa.reset_zeros(cn)
- cap_out = 0
+lambda_flow(fl *safety_sum.FlowCtx,id,bs,bn uint) uint uses alloc:
+ sm=fl.sm;ei=&sm.einfo[id];fid=ei.r1;cs=ei.r3;cn=ei.r4
+ nl=if fid < sm.fns.len: sm.fns[fid].nlocals else: 0
+ rt=if fid < sm.fns.len: sm.fns[fid].ret else: NO
+ sub=safety_sum.FlowCtx{
+  scratch=fl.scratch ret_ty=rt =sm sum=fl.sum any_m=fl.any_m has_temps=fl.has_temps
+  in_lambda=true has_dir=true all_params=fl.all_params mut_slots=fl.mut_slots
+  record_vec=fl.record_vec has_alloc=fl.has_alloc in_arena_trust=fl.in_arena_trust
+ }
+ sub.env_b.reset_zeros(nl);sub.env_a.reset_zeros(nl)
+ sub.direct.reset_zeros(nl);sub.read_stamp.reset_zeros(nl+cn)
+ sub.local_flags.reset_zeros(nl);sub.cap_wb.reset_zeros(cn);sub.cap_wa.reset_zeros(cn)
+ cap_out=0
  for ci..cn:
-  cp = sm.caps[cs + ci]
-  if cp.outer_cap != NO:
-   oc = cp.outer_cap
-   cb = if oc < fl.cap_b.len: fl.cap_b[oc] else: 0
-   sub.cap_b.push(cb); sub.cap_a.push(if oc < fl.cap_a.len: fl.cap_a[oc] else: 0)
-   sub.cap_dir.push(if oc < fl.cap_dir.len: fl.cap_dir[oc] else: 0); sub.cap_glob.push(if oc < fl.cap_glob.len: fl.cap_glob[oc] else: 0)
-   if fl.in_lambda: cap_out |= cb
-  elif cp.is_self { sub.cap_b.push(1); sub.cap_a.push(0); sub.cap_dir.push(1); sub.cap_glob.push(0); if fl.in_lambda { cap_out |= 1 } }
+  cp=sm.caps[cs+ci]
+  if cp.outer_cap!=NO:
+   oc=cp.outer_cap
+   cb=if oc < fl.cap_b.len: fl.cap_b[oc] else: 0
+   sub.cap_b.push(cb);sub.cap_a.push(if oc < fl.cap_a.len: fl.cap_a[oc] else: 0)
+   sub.cap_dir.push(if oc < fl.cap_dir.len: fl.cap_dir[oc] else: 0)
+   sub.cap_glob.push(if oc < fl.cap_glob.len: fl.cap_glob[oc] else: 0)
+   if fl.in_lambda: cap_out|=cb
+  elif cp.is_self:
+   sub.cap_b.push(1);sub.cap_a.push(0);sub.cap_dir.push(1);sub.cap_glob.push(0)
+   if fl.in_lambda {cap_out|=1}
   else:
-   ol = cp.outer_lid
-   if fl.loop_depth > 0 && ol < fl.read_stamp.len: fl.read_stamp[ol] = fl.stamp
-   cb = if ol < fl.env_b.len: fl.env_b[ol] else: 0
-   sub.cap_b.push(cb); sub.cap_a.push(if ol < fl.env_a.len: fl.env_a[ol] else: 0)
-   sub.cap_dir.push(if ol < fl.direct.len: fl.direct[ol] else: 0); sub.cap_glob.push(if ol < fl.local_flags.len: fl.local_flags[ol]&FROM_GLOBAL else: 0)
-   if fl.in_lambda: cap_out |= cb
- _=safety_sum.stmts_flow(&sub, bs, bn, true)
- fl.mut_slots |= sub.mut_slots; fl.mut_p |= sub.mut_p; fl.ar_m |= sub.ar_m; fl.backing_m |= sub.backing_m
- fl.close |= sub.close | sub.ret_close; fl.close_p |= sub.close_p; fl.glob |= sub.glob
- if sub.used_fp: fl.used_fp = true
- for i..sub.store_n: expand(fl, 1 << i, sub.store[i])
- for i..sub.store_an: expand_a(fl, 1 << i, sub.store_a[i])
+   ol=cp.outer_lid
+   if fl.loop_depth > 0&&ol < fl.read_stamp.len: fl.read_stamp[ol]=fl.stamp
+   cb=if ol < fl.env_b.len: fl.env_b[ol] else: 0
+   sub.cap_b.push(cb);sub.cap_a.push(if ol < fl.env_a.len: fl.env_a[ol] else: 0)
+   sub.cap_dir.push(if ol < fl.direct.len: fl.direct[ol] else: 0)
+   sub.cap_glob.push(if ol < fl.local_flags.len: fl.local_flags[ol]&FROM_GLOBAL else: 0)
+   if fl.in_lambda: cap_out|=cb
+ _=safety_sum.stmts_flow(&sub,bs,bn,true)
+ fl.mut_slots|=sub.mut_slots;fl.mut_p|=sub.mut_p;fl.ar_m|=sub.ar_m;fl.backing_m|=sub.backing_m
+ fl.close|=sub.close|sub.ret_close;fl.close_p|=sub.close_p;fl.glob|=sub.glob
+ if sub.used_fp: fl.used_fp=true
+ for i..sub.store_n: expand(fl,1 <<i,sub.store[i])
+ for i..sub.store_an: expand_a(fl,1 <<i,sub.store_a[i])
  for ci..cn:
-  cp = sm.caps[cs + ci]; wb = sub.cap_wb[ci]; wa = sub.cap_wa[ci]; gl = sub.cap_glob[ci] != 0
-  if cp.outer_cap != NO:
-   oc = cp.outer_cap; _upd_target(fl, fl.env_b.len + oc, wb, wa, gl, false)
-   if (wb != 0 || wa != 0) && oc < fl.cap_dir.len: fl.cap_dir[oc] |= sub.cap_dir[ci]
-   if (sub.addr_caps & cap_bit(ci)) != 0: fl.addr_caps |= cap_bit(oc)
-   if (sub.cap_mut & cap_bit(ci)) != 0: fl.cap_mut |= cap_bit(oc)
-  elif !cp.is_self && cp.outer_lid != NO:
-   ol = cp.outer_lid; _upd_target(fl, ol, wb, wa, gl)
-   if (wb != 0 || wa != 0) && ol < fl.direct.len && sub.cap_dir[ci] != 0: fl.direct[ol] |= sub.cap_dir[ci]
-  dk = if cp.outer_cap != NO: fl.env_b.len + cp.outer_cap elif !cp.is_self: cp.outer_lid else: NO
-  if dk != NO:
+  cp=sm.caps[cs+ci];wb=sub.cap_wb[ci];wa=sub.cap_wa[ci];gl=sub.cap_glob[ci]!=0
+  if cp.outer_cap!=NO:
+   oc=cp.outer_cap;_upd_target(fl,fl.env_b.len+oc,wb,wa,gl,false)
+   if (wb!=0||wa!=0)&&oc < fl.cap_dir.len: fl.cap_dir[oc]|=sub.cap_dir[ci]
+   if (sub.addr_caps & cap_bit(ci))!=0: fl.addr_caps|=cap_bit(oc)
+   if (sub.cap_mut & cap_bit(ci))!=0: fl.cap_mut|=cap_bit(oc)
+  elif !cp.is_self&&cp.outer_lid!=NO:
+   ol=cp.outer_lid;_upd_target(fl,ol,wb,wa,gl)
+   if (wb!=0||wa!=0)&&ol < fl.direct.len&&sub.cap_dir[ci]!=0: fl.direct[ol]|=sub.cap_dir[ci]
+  dk=if cp.outer_cap!=NO: fl.env_b.len+cp.outer_cap elif !cp.is_self: cp.outer_lid else: NO
+  if dk!=NO:
    for pi..sub.pts_s.len:
-    if sub.pts_s[pi] == nl + ci && sub.pts_d[pi] >= nl:
-     cj = sub.pts_d[pi] - nl
-     if cj < cn { cp2 = sm.caps[cs + cj]; rk = if cp2.outer_cap != NO: fl.env_b.len + cp2.outer_cap elif !cp2.is_self: cp2.outer_lid else: NO; if rk != NO: _add_pts(fl, dk, rk) }
- rb = sub.ret | cap_out; fl.last_a = sub.ret_a; drop_val(&sub); rb
+    if sub.pts_s[pi]==nl+ci&&sub.pts_d[pi]>=nl:
+     cj=sub.pts_d[pi] - nl
+     if cj < cn:
+      cp2=sm.caps[cs+cj]
+      rk=if cp2.outer_cap!=NO: fl.env_b.len+cp2.outer_cap elif !cp2.is_self: cp2.outer_lid else: NO
+      if rk!=NO: _add_pts(fl,dk,rk)
+ rb=sub.ret|cap_out;fl.last_a=sub.ret_a;drop_val(&sub);rb

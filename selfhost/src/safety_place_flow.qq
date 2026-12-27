@@ -1,0 +1,94 @@
+/// Track the parameter and global origins of projected values.
+import ast.*;import tys.*
+
+FROM_GLOBAL=1 as byte
+
+// A local projection stays inline only through record fields and fixed arrays.
+inline_local(sm const *Sema,id uint) uint:
+ while id!=NO:
+  ex=&sm.ctx.exprs[id];k=ex.kind
+  if k==EK_IDENT&&safety_util.is_local_expr(sm,id): return sm.einfo[id].r1
+  if k!=EK_FIELD&&k!=EK_INDEX: return NO
+  id=ex.a;ty=sm.einfo[id].ty
+  if ty==NO||sm.tys[ty].kind!=(if k==EK_FIELD: K_STRUCT else: K_ARRAY): return NO
+ NO
+
+place_mask(fl *safety_sum.FlowCtx,id uint) uint:
+ sm=fl.sm;cur=id;d=0
+ while cur!=NO&&cur < sm.ctx.exprs.len&&d < 32:
+  ei=&sm.einfo[cur];rk=ei.rk
+  if rk==RK_SELF_FIELD||rk==RK_SELF: return 1
+  if rk==RK_LOCAL||rk==RK_WITH_FIELD:
+   r1=ei.r1
+   if r1 < fl.env_b.len {if fl.loop_depth > 0 {fl.read_stamp[r1]=fl.stamp};return fl.env_b[r1]|fl.env_a[r1]}
+   return 0
+  if rk==RK_CAPTURE: return if fl.in_lambda: (if ei.r1 < fl.cap_b.len: fl.cap_b[ei.r1]|fl.cap_a[ei.r1] else: 0) else: 2
+  ex=&sm.ctx.exprs[cur];k=ex.kind
+  if k==EK_FIELD&&(fl.record!=0||sm.ctx.exprs[ex.a].kind==EK_STRUCT):
+   arg=safety_projection.pointer(fl,cur)
+   if arg!=NO {cur=arg;continue}
+  if k==EK_FIELD||k==EK_INDEX||k==EK_DEREF||k==EK_ADDROF: cur=ex.a
+  elif k==EK_CAST: cur=ex.b
+  elif k==EK_BINARY&&(ex.a==BO_ADD||ex.a==BO_SUB): return place_mask(fl,ex.b)|place_mask(fl,ex.c)
+  else: return 0
+  d++
+ 0
+
+with_direct_mask(fl *safety_sum.FlowCtx,eid uint) uint:
+ sm=fl.sm;id=eid
+ while id!=NO&&sm.ctx.exprs[id].kind==EK_FIELD:
+  b=sm.ctx.exprs[id].a
+  if sm.is_ptr(sm.einfo[b].ty) {id=b;break}
+  id=b
+ safety_sum.direct_mask(fl,id)
+
+_tail_is_glob(fl *safety_sum.FlowCtx,s,n uint) bool:
+ if n==0: return false
+ ls=&fl.sm.ctx.stmts[fl.sm.ctx.ids[s+n - 1]]
+ ls.kind==SK_EXPR&&is_global_flow(fl,ls.a)
+
+is_global_flow(fl *safety_sum.FlowCtx,eid uint) bool:
+ sm=fl.sm;ctx=sm.ctx;id=eid;d=0
+ while id!=NO&&id < ctx.exprs.len&&d < 32:
+  ei=&sm.einfo[id];rk=ei.rk
+  if rk==RK_GLOBAL: return true
+  if rk==RK_CAPTURE:
+   if !fl.in_lambda {return false}
+   ci=ei.r1;ck=fl.env_b.len+ci
+   if fl.loop_depth > 0&&ck < fl.read_stamp.len {fl.read_stamp[ck]=fl.stamp}
+   return ci < fl.cap_glob.len&&fl.cap_glob[ci]!=0
+  if rk in RK_LOCAL,RK_WITH_FIELD:
+   r1=ei.r1
+   if fl.loop_depth > 0&&r1 < fl.read_stamp.len: fl.read_stamp[r1]=fl.stamp
+   return r1 < fl.local_flags.len&&(fl.local_flags[r1] & FROM_GLOBAL)!=0
+  ex=&ctx.exprs[id];k=ex.kind
+  if k in EK_FIELD,EK_INDEX,EK_SLICE,EK_DEREF,EK_ADDROF,EK_TRY {id=ex.a;d++;continue}
+  if k==EK_CAST {id=ex.b;d++;continue}
+  if k==EK_COALESCE: return is_global_flow(fl,ex.a)||is_global_flow(fl,ex.b)
+  if k==EK_BINARY&&(ex.a in BO_ADD,BO_SUB): return is_global_flow(fl,ex.b)||is_global_flow(fl,ex.c)
+  if k==EK_STRUCT {for i..ex.c {if is_global_flow(fl,ctx.lfields[ex.b+i].val) {return true}};return false}
+  if k==EK_ARRAY {for i..ex.b {if is_global_flow(fl,ctx.ids[ex.a+i]) {return true}};return false}
+  if k==EK_IF:
+   di=&ctx.ifs[ex.a]
+   if _tail_is_glob(fl,di.th_s,di.th_n)||_tail_is_glob(fl,di.eb_s,di.eb_n): return true
+   for i..di.el_n {el=&ctx.elifs[di.el_s+i];if _tail_is_glob(fl,el.b_s,el.b_n) {return true}}
+   return false
+  if k==EK_MATCH {for i..ex.c {ar=&ctx.arms[ex.b+i];if _tail_is_glob(fl,ar.b_s,ar.b_n) {return true}};return false}
+  if k==EK_TRUST: return _tail_is_glob(fl,ex.a,ex.b)
+  if k==EK_CATCH:
+   if is_global_flow(fl,ex.a) {return true}
+   for i..ex.c {ca=&ctx.carms[ex.b+i];if _tail_is_glob(fl,ca.b_s,ca.b_n) {return true}}
+   return false
+  if k==EK_CALL:
+   cei=&sm.einfo[ex.a];crk=cei.rk
+   if crk==RK_FN||crk==RK_METHOD:
+    fm=fl.sum.ret_b[cei.r1]|fl.sum.ret_a[cei.r1]
+    if crk==RK_METHOD&&cei.r2==0&&(fm & 1)!=0&&is_global_flow(fl,ctx.exprs[ex.a].a): return true
+    if (fm & ~1)==0: return false
+    for ai..ex.ival:
+     pi=safety_util.arg_to_param(sm,id,ai)
+     if pi < 63&&(fm & (1 <<(pi+1)))!=0&&is_global_flow(fl,ctx.cargs[ex.d+ai].val): return true
+    return false
+   if crk==RK_ENUM_VAL {for ai..ex.ival {if is_global_flow(fl,ctx.cargs[ex.d+ai].val) {return true}};return false}
+  return false
+ false
