@@ -60,7 +60,7 @@ def verify_qq_build(work, info):
 def source_snapshot():
     names = ("hash.qq", "hash.c", "hash.go", "rust/hash.rs", "rust/Cargo.toml", "rust/Cargo.lock",
              "hash.zig", "hash.blood", "package.blood", "fixtures.py", "run.py", "hash_report.py",
-             "hash_build.py", "timer.c", "README.md")
+             "hash_build.py", "hash_references.py", "timer.c", "README.md")
     paths = [HERE / name for name in names] + sorted((REPO / "std").rglob("*.qq"))
     inputs = ("apps/flagship.py", "apps/runtime.py", "measure.py", "agent_cost/compare_langs.py")
     paths.extend(REPO / "bench" / name for name in inputs)
@@ -112,13 +112,14 @@ def online_cpus():
     return sorted(int(line.partition(":")[2]) for line in rows if line.partition(":")[0].strip() == "processor")
 
 
-def host_info(programs):
+def host_info(programs, *, built=None):
     variables = (*OPENSSL_VARIABLES, *GO_RUNTIME_VARIABLES) if "go" in programs else OPENSSL_VARIABLES
     settings = settings_fingerprint(extra_variables=variables)
     versions = {"python": sys.version.splitlines()[0]}
     tools = {}
     needed = {"clang", "strip"}
-    for program in programs:
+    built = programs if built is None else built
+    for program in built:
         needed.update({"c": ["openssl"], "rust": ["rustc", "cargo"]}.get(program, [program.split("-")[0]]))
     for name, command in (("clang", ["clang", "--version"]), ("go", ["go", "version"]),
                           ("rustc", ["rustc", "--version"]), ("cargo", ["cargo", "--version"]),
@@ -155,21 +156,12 @@ def runtime_libraries(binary):
             for lib in linked_libraries(binary)}
 
 
-def build_all(work, qq, programs):
+def reference_command(name, work):
     out = work / "bin"
-    out.mkdir(parents=True)
-    env = os.environ.copy()
-    env["QQ_STD"] = str(REPO / "std")
-    env["QQ_CACHE"] = str(work / "cache" / "qq")
-    env["GOCACHE"] = str(work / "cache" / "go")
-    env["GOMAXPROCS"] = "2"
-    go_env, go_profile = go_release_env(env)
-    env["ZIG_LOCAL_CACHE_DIR"] = str(work / "cache" / "zig")
-    env["ZIG_GLOBAL_CACHE_DIR"] = str(work / "cache" / "zig-global")
-    manifest = HERE / "rust/Cargo.toml"
-    target = work / "cache" / "rust"
-    commands = {
-        "qq": qq_command(qq, REPO, work),
+    if name == "rust":
+        return [*cargo_release(HERE / "rust/Cargo.toml", work / "cache/rust"),
+                "--config", 'build.rustflags=["-C", "target-cpu=native"]']
+    return {
         "c": ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O3", "-march=native",
               HERE / "hash.c", "-l:libcrypto.so.3", "-lz", "-pthread", "-o", out / "c"],
         "go": ["go", "build", "-p", "2", "-trimpath", "-o", out / "go", HERE / "hash.go"],
@@ -179,30 +171,44 @@ def build_all(work, qq, programs):
                      f"-femit-bin={out / 'zig-safe'}", HERE / "hash.zig"],
         "blood": ["blood", "--db", work / "cache" / "blood", "--no-color", "build",
                   "--release", "-o", out / "blood"],
-    }
+    }[name]
+
+
+def reference_environment(name, env):
+    if name == "go":
+        return go_release_env(env)
+    if name == "rust":
+        return cargo_release_env(env)
+    return env, {}
+
+
+def portable_command(command, work, qq=None):
+    return shlex.join("$QQ_BIN" if arg == qq else
+                      str(arg).replace(f"{work}/", "$WORK/").replace(f"{REPO}/", "$REPO/") for arg in command)
+
+
+def build_all(work, qq, programs):
+    out = work / "bin"
+    out.mkdir(parents=True)
+    env = dict(os.environ, QQ_STD=str(REPO / "std"), QQ_CACHE=str(work / "cache/qq"),
+               GOCACHE=str(work / "cache/go"), GOMAXPROCS="2", ZIG_LOCAL_CACHE_DIR=str(work / "cache/zig"),
+               ZIG_GLOBAL_CACHE_DIR=str(work / "cache/zig-global"))
     if "rust" in programs:
-        rust_env, rust_profile = cargo_release_env(env)
-        execute(["cargo", "fetch", "--locked", "--manifest-path", manifest], env=rust_env)
-        commands["rust"] = [*cargo_release(manifest, target), "--config", 'build.rustflags=["-C", "target-cpu=native"]']
+        rust_env, _ = reference_environment("rust", env)
+        execute(["cargo", "fetch", "--locked", "--manifest-path", HERE / "rust/Cargo.toml"], env=rust_env)
     metadata = {}
     for name in programs:
-        cmd = commands[name]
-        child, profile = env, {}
-        if name == "go":
-            child, profile = go_env, go_profile
-        elif name == "rust":
-            child, profile = rust_env, rust_profile
+        cmd = qq_command(qq, REPO, work) if name == "qq" else reference_command(name, work)
+        child, profile = reference_environment(name, env)
         start = time.perf_counter_ns()
         execute(cmd, cwd=HERE, timeout=600, env=child)
         build_ns = time.perf_counter_ns() - start
         if name == "rust":
-            shutil.copy2(target / "release/qhash", out / name)
+            shutil.copy2(work / "cache/rust/release/qhash", out / name)
         stripped = out / "stripped" / name
         stripped.parent.mkdir(exist_ok=True)
         execute(["strip", "--strip-all", "-o", stripped, out / name])
-        portable = ["$QQ_BIN" if str(arg) == str(qq) else
-                    str(arg).replace(f"{work}/", "$WORK/").replace(f"{REPO}/", "$REPO/") for arg in cmd]
-        metadata[name] = {"command": shlex.join(portable), "build_ns": build_ns,
+        metadata[name] = {"command": portable_command(cmd, work, str(qq)), "build_ns": build_ns,
                           "sha256": digest(out / name), "bytes": (out / name).stat().st_size,
                           "stripped_sha256": digest(stripped), "stripped_bytes": stripped.stat().st_size,
                           "runtime_libraries": runtime_libraries(out / name), **profile}

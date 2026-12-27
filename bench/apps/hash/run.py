@@ -15,15 +15,16 @@ import hash_report
 from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
+from hash_references import (GROUPS, REFERENCE_MANIFEST, copy_references, read_references,
+                             valid_library_records, verify_references)
 from hash_report import digest, tree_fingerprint
 
 from apps.flagship import check_compiler, check_qq, mount_identity, source_revision, vmhwm
 
-BIN_NAMES = ("qq", "c", "go", "rust", "zig-fast", "zig-safe", "blood")
+BIN_NAMES = GROUPS["full"]
 MODES = ("--no-fsync", "--durable")
 BLOCK = len(BIN_NAMES) * len(MODES)
 VARIANTS = ("small", "large", "edge")
-GROUPS = {"full": BIN_NAMES, "openssl": ("qq", "c"), "rust": ("qq", "c", "rust")}
 
 
 def treatments(group):
@@ -98,20 +99,34 @@ def prepare(args):
     qq = args.qq.resolve()
     compiler = digest(qq)
     sources = source_snapshot()
+    donor = args.reuse_references
+    built = ("qq",) if donor else programs
+    if donor:
+        host = host_info(programs, built=built)
+        raw, rows = read_references(donor, programs[1:], sources, host)
     safety = check_qq(qq, HERE / "hash.qq")
-    metadata = build_all(work, qq, programs)
-    from fixtures import prepare as make_fixtures
-    make_fixtures(work)
+    metadata = build_all(work, qq, built)
+    if donor:
+        copy_references(donor, work, rows)
+        metadata.update(rows)
+        with (work / REFERENCE_MANIFEST).open("xb") as receipt:
+            receipt.write(raw)
+    else:
+        host = host_info(programs)
     info = {"base": source_revision(), "group": args.group,
             "sources": sources, "binaries": metadata, "fixtures": {},
-            "test_o200k": 0, "host": host_info(programs),
+            "test_o200k": 0, "host": host,
             "host_cpus": online_cpus(), "build_cpus": sorted(os.sched_getaffinity(0)),
             "qq_compiler": {"name": args.qq.name,
                             "sha256": compiler,
                             "version": execute([args.qq.resolve(), "--version"]).strip()},
             "timer_sha256": digest(work / "timer")}
-    info.update(source_tokens(qq, programs))
     info["qq_safety"] = {key: safety[key] for key in ROOT_CHECKS + GRAPH_COUNTS}
+    if donor:
+        verified_binaries(work, info, live_runtime=True)
+    from fixtures import prepare as make_fixtures
+    make_fixtures(work)
+    info.update(source_tokens(qq, programs))
     for variant in VARIANTS:
         path = work / "reference" / f"{variant}.manifest"
         files = [p for p in (work / "tree" / variant).rglob("*") if p.is_file() and not p.is_symlink()]
@@ -142,15 +157,6 @@ def schedule(rounds, seed, size):
     return rows[:rounds]
 
 
-def valid_library_records(libraries):
-    return isinstance(libraries, dict) and all(
-        isinstance(name, str) and name and isinstance(row, dict)
-        and isinstance(row.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", row["sha256"])
-        and type(row.get("bytes")) is int and row["bytes"] > 0
-        for name, row in libraries.items()
-    )
-
-
 def verified_binaries(work, info, *, live_runtime):
     if source_snapshot() != info["sources"] or digest(work / "timer") != info["timer_sha256"]:
         raise ValueError("source or timer changed after prepare")
@@ -158,6 +164,7 @@ def verified_binaries(work, info, *, live_runtime):
     if not programs or set(info["binaries"]) != set(programs):
         raise ValueError("prepared binary set mismatch")
     verify_qq_build(work, info)
+    verify_references(work, info)
     for name in programs:
         path = work / "bin" / name
         details = info["binaries"][name]
@@ -240,7 +247,9 @@ def measure(args):
     if (effective_cpus != sorted(args.cpus) or
             not set(effective_cpus) <= set(info.get("host_cpus", []))):
         raise ValueError("effective CPUs disagree with prepared host")
-    measurement_host = host_info(GROUPS[state["group"]])
+    programs = GROUPS[state["group"]]
+    built = ("qq",) if "reference_build" in info["binaries"][programs[1]] else programs
+    measurement_host = host_info(programs, built=built)
     if measurement_host["runtime_settings_sha256"] != info["host"]["runtime_settings_sha256"]:
         raise ValueError("runtime settings changed after prepare")
     if measurement_host != info["host"]:
@@ -424,6 +433,11 @@ def report(args):
     print(f"prod_o200k={prepared['prod_o200k']} test_o200k={prepared['test_o200k']}")
     print(f"qq_pretty_prod_o200k={prepared['qq_pretty_prod_o200k']}")
     print(f"o200k_tokenizer={prepared['tokenizer_version']}")
+    for name, row in prepared["binaries"].items():
+        if reference := row.get("reference_build"):
+            origin = reference["origin"]
+            build = origin["prepared_sha256"] if origin is not None else "unavailable"
+            print(f"{name} reused reference donor={reference['donor_sha256']} original_build={build}")
 
 
 def main():
@@ -435,6 +449,8 @@ def main():
     p.add_argument("work", type=Path)
     p.add_argument("--group", choices=GROUPS, default="full",
                    help="openssl compares qq with OpenSSL and zlib. rust adds sha2 and crc32fast")
+    p.add_argument("--reuse-references", type=Path, metavar="PREPARED",
+                   help="reuse reference executables from a trusted local preparation")
     for builder in (smoke, p):
         builder.add_argument("--qq", type=Path, default=Path(os.environ.get("QQ_BIN", REPO / "bin" / "qq")))
     p = sub.add_parser("measure")

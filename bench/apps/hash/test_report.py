@@ -65,7 +65,7 @@ class ReportTest(unittest.TestCase):
             binary.write_text(name)
             copy = stripped / name
             copy.write_text(name.upper())
-            binaries[name] = dict(sha256=run.digest(binary), runtime_libraries={},
+            binaries[name] = dict(sha256=run.digest(binary), runtime_libraries={}, build_ns=1,
                                   stripped_sha256=run.digest(copy), stripped_bytes=copy.stat().st_size)
         self.build_receipt = work / "qq.json"
         proof = dict(schema=1, compiler="test", target="native", release=True, source_sha256="0" * 64,
