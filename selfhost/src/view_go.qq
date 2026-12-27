@@ -125,12 +125,30 @@ pkg infer_block_value(use v *View,start,count,id uint) bool uses alloc:
    return result
  _infer(v,id)
 
+// A closed branch determines its own result when every path ends in a predicate.
+_bool_tail(ctx const *Ctx,start,count uint) bool:
+ if count==0: return false
+ with ctx
+ st=stmts[ids[start+count-1]]
+ if st.kind==SK_IF: return callback_branch(ctx,ifs[st.a])
+ st.kind in SK_EXPR,SK_RETURN&&st.a!=NO&&predicate(exprs[st.a])
+
+pkg callback_branch(ctx const *Ctx,b IfData) bool:
+ if b.has_bind||b.eb_n==0: return false
+ if !_bool_tail(ctx,b.th_s,b.th_n)||!_bool_tail(ctx,b.eb_s,b.eb_n): return false
+ for i..b.el_n:
+  arm=ctx.elifs[b.el_s+i]
+  if arm.has_bind||!_bool_tail(ctx,arm.b_s,arm.b_n): return false
+ true
+
 // Predicates determine their own type. A moved value may have an inferred type across modules.
-pkg callback_result(use v *View,lambda Expr,last Stmt) bool:
- if !(last.kind in SK_EXPR,SK_RETURN)||last.a==NO: return false
+pkg callback_result(use v *View,lambda Expr,last Stmt,branched bool) bool:
+ if branched:
+  if !v.available("bool",true)||view_names.type_parameter(v,"bool"): return false
+ elif !(last.kind in SK_EXPR,SK_RETURN)||last.a==NO: return false
  if !view_trust.callback_exits(tree,lambda): return false
+ if branched||predicate(tree.exprs[last.a]) {v.put(" bool");return true}
  e=tree.exprs[last.a]
- if predicate(e) {v.put(" bool");return true}
  if lambda.flag&&e.kind in EK_IDENT,EK_BINARY,EK_CAST,EK_INT,EK_FLOAT,EK_CHAR,EK_STR {v.put(" auto");return true}
  false
 

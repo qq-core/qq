@@ -189,9 +189,69 @@ total() uint uses alloc sync:
   assert.match(onOneRow.text, /lock\.mutate\(\/\* qq \*\/ \|v \*Vec<uint>\| \{ v\.push\(10\); v\.push\(20\) \}/)
 }
 
+function booleanBranches(read) {
+  const input = `score(value uint) uint:
+ ready=|| {
+  // Observe the callback branch λ
+  if value==0 {false}
+  elif value==1 {return true}
+  else {
+   shifted=value+1
+   if shifted==3 {true}
+   else {shifted>5}
+  }
+ }
+ if ready(): return 10
+ 20
+`
+  const row = (text, offset) => text.slice(0, offset).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = input.replaceAll('\n', eol)
+    const view = read(source, 3)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.match(view.text, /ready := func\(\) bool \{[\s\S]*return false/)
+    assert.match(view.text, /if shifted == 3 \{\s+return true\s+\} else \{\s+return shifted > 5/)
+    assert.deepEqual(view, read(source, 3))
+    const comment = '// Observe the callback branch λ'
+    assert.equal(view.lines[row(view.text, view.text.indexOf(comment)) - 1], row(source, source.indexOf(comment)))
+    for (const token of source.matchAll(/\b(?:shifted|ready|true|false)\b/g)) {
+      const links = view.sites.filter(site => site.start === token.index)
+      assert.deepEqual(links.map(site => site.value), [token[0]], view.text)
+      assert.equal(view.lines[row(view.text, links[0].at) - 1], row(source, token.index), token[0])
+    }
+  }
+  const explicit = read(`decide(value uint) bool:
+ ready=|| {
+  if value==0 {return false}
+  else {return value<4}
+ }
+ ready()
+`, 3)
+  assert.ok(!explicit.paused && !explicit.mixed, explicit.text)
+  assert.match(explicit.text, /ready := func\(\) bool \{[\s\S]*return value < 4/)
+
+  const uncertain = read(`shadow(bool uint, value uint) bool:
+ ready=|| {
+  if value==0 {true}
+  else {value>bool}
+ }
+ ready()
+report(value uint) uses io:
+ write=|| {
+  if value==0 {return}
+  else {print_u(value)}
+ }
+ write()
+`, 3)
+  assert.ok(!uncertain.paused && uncertain.mixed, uncertain.text)
+  for (const name of ['shadow', 'report']) assert.ok(uncertain.text.includes('// qq | ' + name + '('), uncertain.text)
+  assert.doesNotMatch(uncertain.text, /func\(\) bool/)
+}
+
 module.exports = function checkCallbacks(read, style) {
   if (style === 3) {
     explicitGeneric(read)
+    booleanBranches(read)
     movedFallback(read)
     bracedScopedFallback(read)
     const input = `struct Row: id uint
