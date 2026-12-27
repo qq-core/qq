@@ -1,0 +1,13 @@
+/// A new AST field needs an explicit place in the checker snapshot.
+/// Until that decision is made, run the normal checker.
+pkg supported() bool:
+ known=query_cache.Counts.field_count+query_cache.ErrorSyntax.field_count
+ for f in ast.Ctx.fields:
+  // Loader inputs and state which stays with the freshly parsed context.
+  if f.name in "sp","edited","files","source_windows","mods","sdk_module_hint","grants": known++
+  // Diagnostics and editor inputs are not part of a clean checked record.
+  elif f.name in "diags","warnings","fix_index","terminal_columns","errs","silent","quiet","sdk_hint": known++
+  elif f.name in "editor_single_file","editor_roots","capture_error_aliases": known++
+  // The synthetic graph and parser checkpoint handle these fields separately.
+  elif f.name in "saved_exprs","saved_stmts","parsed_exprs","parsed_stmts": known++
+ known==ast.Ctx.field_count

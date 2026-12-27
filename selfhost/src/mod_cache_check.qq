@@ -169,6 +169,7 @@ pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
  ctx=live.sm.ctx
  ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
  ready=ready&&plan.boundaries.len==ctx.files.len&&ctx.files.len==ctx.mods.len
+ ready=ready&&mod_cache_schema.supported()
  key=if ready: _key(sp,ctx,tgt,opt,image,release,unchecked,debug) else: ""
  if key.len>0:
   live.sm.tys.clear()
