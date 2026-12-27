@@ -219,7 +219,7 @@ pub(super) fn receiver_fields(c: &Checked, sig: &crate::check::FnSig, fields: u6
 }
 
 fn nested_statements(
-    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, body: &[crate::ast::StmtId], out: &mut Vec<u64>, depth: u8,
+    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, body: &[crate::ast::StmtId], out: &mut Effects, depth: u8,
 ) {
     use crate::ast::Stmt;
     if depth >= 16 {
@@ -233,12 +233,12 @@ fn nested_statements(
             | Stmt::UseBind { value: e, .. }
             | Stmt::DeclVar { value: Some(e), .. } => nested_mutations(c, cfg, st, sum, *e, out, depth + 1),
             Stmt::Assign { target, value, .. } => {
-                record_target(c, cfg, st, *target, out);
+                record_target(c, cfg, st, *target, &mut out.writes);
                 nested_mutations(c, cfg, st, sum, *target, out, depth + 1);
                 nested_mutations(c, cfg, st, sum, *value, out, depth + 1);
             }
             Stmt::IncDec { target, .. } => {
-                record_target(c, cfg, st, *target, out);
+                record_target(c, cfg, st, *target, &mut out.writes);
             }
             Stmt::Defer(body) | Stmt::Trust { body, .. } => nested_statements(c, cfg, st, sum, body, out, depth + 1),
             Stmt::If { cond, then_body, elifs, else_body, .. } => {
@@ -278,41 +278,51 @@ fn nested_statements(
 }
 
 pub(super) fn nested_mutations(
-    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, eid: ExprId, out: &mut Vec<u64>, depth: u8,
+    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, eid: ExprId, out: &mut Effects, depth: u8,
 ) {
     if depth >= 16 {
         return;
     }
-    match c.program.arena.get_expr(eid).0 {
+    let expr = c.program.arena.get_expr(eid).0;
+    if out.indexed && let Expr::Index { base, .. } | Expr::Slice { base, .. } = expr {
+        out.read(c, cfg, st, eid, *base);
+    }
+    match expr {
         Expr::Call { callee, .. } => {
             let cs = call_summary(c, sum, eid.0);
             let mut_mask = cs.mut_p | cs.scalar_mut | cs.close_p;
             let fields = call_sig(c, *callee).map_or(0, |sig| receiver_fields(c, sig, cs.scalar_self_fmask));
             if implicit_receiver(c, *callee) && !cs.is_arena && mut_mask & 1 != 0 {
-                record(out, (SC_ROOT_PARAM as u64) << 56, fields);
+                record(&mut out.writes, (SC_ROOT_PARAM as u64) << 56, fields);
             }
             if let Expr::Field { base, .. } = c.program.arena.get_expr(*callee).0 {
                 nested_mutations(c, cfg, st, sum, *base, out, depth + 1);
                 if !cs.is_arena && (cs.ret_a & 1 == 0 || cs.ret_b & 1 != 0) && mut_mask & 1 != 0 {
                     let full = (cs.mut_p | cs.close_p) & 1 != 0;
-                    argument(c, cfg, st, *base, full, if full { 0 } else { fields }, out);
+                    argument(c, cfg, st, *base, full, if full { 0 } else { fields }, &mut out.writes);
                 }
             }
             for (i, arg) in actual_args(c, eid.0).enumerate() {
                 nested_mutations(c, cfg, st, sum, arg.expr, out, depth + 1);
                 let pi = arg.param.unwrap_or(i);
                 let slot = sum.slot_facts(cs, pi + 1);
+                // An indexed scalar passed by value cannot replace its source.
+                if is_scalar_ty(c, c.ty_of(arg.expr)) && matches!(c.program.arena.get_expr(arg.expr).0, Expr::Index { .. }) {
+                    continue;
+                }
                 if (!slot.ret_a || slot.ret_b)
                     && !arena_ty(c, c.ty_of(arg.expr))
                     && (slot.mut_p || slot.scalar_mut || slot.close_p)
                 {
                     let full = slot.mut_p || slot.close_p;
-                    argument(c, cfg, st, arg.expr, full, 0, out);
+                    let start = out.writes.len();
+                    argument(c, cfg, st, arg.expr, full, 0, &mut out.writes);
+                    out.address(c, cfg, arg.expr, start);
                 }
             }
             for gi in 0..63 {
                 if cs.glob_mut & (1 << gi) != 0 {
-                    out.push((SC_ROOT_GLOBAL as u64) << 56 | gi);
+                    out.writes.push((SC_ROOT_GLOBAL as u64) << 56 | gi);
                 }
             }
         }

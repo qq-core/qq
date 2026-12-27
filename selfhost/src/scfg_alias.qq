@@ -1,7 +1,7 @@
 /// E132 call/literal/index/assign aliasing checks and self-borrow helpers for Safety CFG.
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
-import safety_util;import reserve
+import safety_util
 import scfg_table;import scfg_alias_proof;import std/vec
 
 pkg is_byte_buf_copy(sm *Sema,eid uint) bool: eid<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[eid].ty)==T_U8
@@ -131,18 +131,28 @@ _write_arg(sm *Sema,cfg const *Scfg,st const *ScfgState,eid uint,full bool,field
    for i..st.deps.len {d=st.deps[i];if d.place==src&&dep_physical(d): _record_write(out,d.target,fields)}
  if full: scfg_reach.extend(&st.deps,out,first,scfg_reach.BACKING)
 
+// Indexed scalars need their source only while the operand is evaluated.
+struct _Effects: writes,reads Vec<uint>,evals scfg_alias_proof.Evaluations,indexed bool
+_Effects.close() uses alloc {writes.close();reads.close();evals.close()}
+_Effects.operand(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid,g uint,vals *Vec<_Place>) bool uses alloc:
+ writes.clear()
+ collect_nested_muts(sm,cfg,st,sum,eid,0,self)
+ if evals.conflicts(&writes): return true
+ for key in writes: vals.push(_Place{key,g,NO,true,false,false})
+ false
+
 _collect_stmt_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
- s,n,depth uint,out *Vec<uint>) uses alloc:
+ s,n,depth uint,out *_Effects) uses alloc:
  if depth>=16: return
  for i..n:
   sid=sm.ctx.ids[s+i];stmt=sm.ctx.stmts[sid];sk=stmt.kind
   if sk in SK_EXPR,SK_RETURN,SK_WITH,SK_USE,SK_DECL:
    collect_nested_muts(sm,cfg,st,sum,if sk==SK_DECL: stmt.b else: stmt.a,depth+1,out)
   elif sk==SK_ASSIGN:
-   _write_target(sm,cfg,st,stmt.a,out)
+   _write_target(sm,cfg,st,stmt.a,&out.writes)
    collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
    collect_nested_muts(sm,cfg,st,sum,stmt.c,depth+1,out)
-  elif sk==SK_INCDEC: _write_target(sm,cfg,st,stmt.a,out)
+  elif sk==SK_INCDEC: _write_target(sm,cfg,st,stmt.a,&out.writes)
   elif sk==SK_DEFER||sk==SK_TRUST: _collect_stmt_muts(sm,cfg,st,sum,stmt.a,stmt.b,depth+1,out)
   elif sk==SK_IF:
    d=sm.ctx.ifs[stmt.a];collect_nested_muts(sm,cfg,st,sum,d.cond,depth+1,out)
@@ -165,12 +175,16 @@ _collect_stmt_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgS
    for j..stmt.c {ar=sm.ctx.arms[stmt.b+j];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth+1,out)}
 
 collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
- eid,depth uint,out *Vec<uint>) uses alloc:
+ eid,depth uint,out *_Effects) uses alloc:
  if eid==NO||eid>=sm.ctx.exprs.len||depth>=16: return
  ex=sm.ctx.exprs[eid];k=ex.kind
  if k<=EK_NONE||k==EK_DOTIDENT||k==EK_IDENT: return
  if k in EK_FIELD,EK_DEREF,EK_ADDROF,EK_TRY,EK_GENERIC_REF {collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out);return}
  if k in EK_CAST,EK_UNARY {collect_nested_muts(sm,cfg,st,sum,ex.b,depth+1,out);return}
+ if out.indexed&&(k in EK_INDEX,EK_SLICE):
+  out.reads.clear();_write_arg(sm,cfg,st,ex.a,true,0,&out.reads)
+  slot=scfg_table.indexed_slot(sm,eid)
+  out.evals.read(&out.reads,if slot.valid: expr_place_key(sm,cfg.fn_id,slot.base) else: NO,slot.index)
  if k in EK_BINARY,EK_INDEX,EK_COALESCE:
   collect_nested_muts(sm,cfg,st,sum,if k==EK_BINARY: ex.b else: ex.a,depth+1,out)
   collect_nested_muts(sm,cfg,st,sum,if k==EK_BINARY: ex.c else: ex.b,depth+1,out)
@@ -214,21 +228,26 @@ collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Scfg
   ce_id=call_callee_expr(sm,eid);ce=sm.ctx.exprs[ce_id];cs=call_summary(sm,sum,eid);cei=sm.einfo[ex.a]
   full=cs.mut_p|cs.close_p;mm=full|cs.scalar_mut
   fields=scfg_table.receiver_fields(sm,cei,cs.scalar_self_fmask)
-  if cei.rk==RK_METHOD&&cei.r2==1&&!cs.is_arena&&(mm & 1)!=0:
-   _record_write(out,(SC_ROOT_PARAM as uint)<<56,fields)
+  if scfg_alias_proof.implicit_receiver(sm,cei)&&!cs.is_arena&&(mm & 1)!=0:
+   _record_write(&out.writes,(SC_ROOT_PARAM as uint)<<56,fields)
   if ce.kind==EK_FIELD&&ce.a<sm.einfo.len:
    collect_nested_muts(sm,cfg,st,sum,ce.a,depth+1,out)
    if !cs.is_arena&&((cs.ret_a & 1)==0||(cs.ret_b & 1)!=0)&&(mm & 1)!=0:
-    _write_arg(sm,cfg,st,ce.a,(full & 1)!=0,fields,out)
+    _write_arg(sm,cfg,st,ce.a,(full & 1)!=0,fields,&out.writes)
   for i..ex.ival:
    av=sm.ctx.cargs[ex.d+i].val
    collect_nested_muts(sm,cfg,st,sum,av,depth+1,out)
    pi=safety_util.arg_to_param(sm,eid,i);effect=slot_facts(sum,cs,pi+1)
    av_ty=if av<sm.einfo.len: sm.einfo[av].ty else: NO
+   if is_scalar_ty(sm,av_ty)&&sm.ctx.exprs[av].kind==EK_INDEX: continue
    if (!effect.ret_a||effect.ret_b)&&!is_arena_ty(sm,av_ty)&&(effect.mut_p||effect.scalar_mut||effect.close_p):
-    _write_arg(sm,cfg,st,av,effect.mut_p||effect.close_p,0,out)
+    start=out.writes.len
+    _write_arg(sm,cfg,st,av,effect.mut_p||effect.close_p,0,&out.writes)
+    if out.indexed&&out.writes.len>start:
+     slot=scfg_alias_proof.address_slot(sm,av)
+     if slot.valid: out.evals.address(&out.writes,start,expr_place_key(sm,cfg.fn_id,slot.base),slot.index)
   if cs.glob_mut!=0:
-   for gi..63 {if (cs.glob_mut & (1<<gi))!=0: out.push(((SC_ROOT_GLOBAL as uint)<<56)|gi)}
+   for gi..63 {if (cs.glob_mut & (1<<gi))!=0: out.writes.push(((SC_ROOT_GLOBAL as uint)<<56)|gi)}
 
 _push_expr_borrows(sm *Sema,fn_id uint,st const *ScfgState,grp,eid uint,is_mut bool,
  vals *Vec<_Place>,depth uint) uses alloc:
@@ -284,7 +303,7 @@ _has_conflict(sm *Sema,fn_id uint,st const *ScfgState,dynamic,overlap_copy bool,
      hit=scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns)
      if hit&&scfg_table.local_slice(sm,st,a.expr,a.key)&&scfg_table.local_slice(sm,st,b.expr,b.key): continue
    if !hit: continue
-   if a.expr==NO&&b.expr==NO: continue
+   if a.expr==NO&&b.expr==NO&&!a.direct&&!b.direct: continue
    if a.expr!=NO&&b.expr!=NO:
     if read!=NO&&a.write!=b.write&&verified!=0:
      p=if a.write: a else: b
@@ -305,27 +324,6 @@ _has_conflict(sm *Sema,fn_id uint,st const *ScfgState,dynamic,overlap_copy bool,
    return true
  false
 
-_is_const_ptr_only_arg(sm *Sema,pt uint) bool:
- if pt==NO||pt>=sm.tys.len: return false
- sm.tys[pt].kind==K_STR||((sm.tys[pt].kind in K_PTR,K_SLICE)&&sm.tys[pt].flag)
-
-_call_dynamic_split_ok(sm *Sema,ex Expr,cei ExprInfo,impl_self bool) bool:
- fid=cei.r1
- for i..ex.ival:
-  av=sm.ctx.cargs[ex.d+i].val;aex=sm.ctx.exprs[av]
-  if aex.kind<=EK_NONE||aex.kind==EK_IDENT||aex.kind==EK_SLICE||aex.kind==EK_CAST||reserve.scalar_leaf(sm,av): continue
-  return false
- if cei.rk==RK_METHOD:
-  if impl_self||sm.ctx.exprs[ex.a].kind!=EK_FIELD: return false
-  recv=sm.ctx.exprs[ex.a].a
-  if recv>=sm.einfo.len||sm.einfo[recv].rk!=RK_LOCAL: return false
-  rty=sm.einfo[recv].ty
-  if rty==NO||rty>=sm.tys.len||is_owns_ty(sm,rty)||is_view_ty(sm,rty): return false
-  if sm.tys[rty].kind in K_PTR,K_SLICE,K_BYTES,K_STR: return false
-  sig=sm.fns[fid]
-  if sig.has_trust||sig.has_arena_trust||((sig.decl_eff|sig.inf_eff) & EFF_MEM)!=0: return false
- true
-
 check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  op ScfgOp,cs ScfgFnSum) bool uses alloc:
  eid=op.origin_expr
@@ -340,9 +338,9 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  total=arg_n+(if op.place!=NO||impl_self: 1 else: 0)+(if has_glob_mut: 1 else: 0)
  if total<2: return false
  contract=split_contract(sm,sum,cei,cs)
- dynamic=contract&&_call_dynamic_split_ok(sm,ex,cei,impl_self)
+ dynamic=contract&&scfg_alias_proof.dynamic_split_ok(sm,ex,cei,impl_self)
  use vals=vec.with_cap<_Place>(total*3)
- use nmuts=vec.new<uint>()
+ use nested=_Effects{indexed=true}
  g=0
  if impl_self:
   rm=((cs.mut_p|cs.scalar_mut|cs.close_p) & 1)!=0
@@ -361,15 +359,13 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
     d=st.deps[di]
     if d.place==pk&&dep_physical(d)&&d.kind==1: vals.push(_Place{d.target,g,recv_e,rm,false,false})
   if recv_e!=NO:
-   nmuts.clear();collect_nested_muts(sm,cfg,st,sum,recv_e,0,&nmuts)
-   for key in nmuts: vals.push(_Place{key,g,NO,true,false,false})
+   if nested.operand(sm,cfg,st,sum,recv_e,g,&vals): return true
   g++
  for i..arg_n:
   if arg_s+i>=cfg.values.len||i>=ex.ival: break
   av=cfg.values[arg_s+i];ae=sm.ctx.cargs[ex.d+i].val
   at=if ae<sm.einfo.len: sm.einfo[ae].ty else: NO
-  nmuts.clear();collect_nested_muts(sm,cfg,st,sum,ae,0,&nmuts)
-  for key in nmuts: vals.push(_Place{key,g,NO,true,false,false})
+  if nested.operand(sm,cfg,st,sum,ae,g,&vals): return true
   if at==NO||(at>=T_BOOL&&at<=T_F64) {g++;continue}
   pi=safety_util.arg_to_param(sm,eid,i);effect=slot_facts(sum,cs,pi+1)
   pt0=call_param_ty(sm,eid,pi);pt=if pt0!=NO: pt0 else: at
@@ -377,7 +373,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   am=effect.mut_p||effect.scalar_mut||effect.close_p||(is_owns_ty(sm,at)&&is_owns_ty(sm,pt))
   if !am&&pt<sm.tys.len&&((sm.tys[pt].kind in K_PTR,K_SLICE&&!sm.tys[pt].flag)||sm.tys[pt].kind==K_BYTES): am=true
   if is_arena_ty(sm,at): am=false
-  if _is_const_ptr_only_arg(sm,pt): am=false
+  if scfg_alias_proof.const_ptr_only_arg(sm,pt): am=false
   a_is_ref=sm.tys[at].kind in K_PTR,K_SLICE,K_STR,K_BYTES,K_ARRAY
   ak=place_key(cfg,av);apk=expr_place_key(sm,cfg.fn_id,ae)
   arg=sm.ctx.exprs[ae];kind=sm.tys[at].kind
@@ -394,9 +390,9 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   dep_m=if am&&!scalar_slot_write: 1 as byte else: 0 as byte
   strings=dep_m!=0&&!effect.close_p&&scfg_reach.string_array(sm,apk,ae)
   if a_is_ref||is_view_ty(sm,at):
-   nmuts.clear()
-   scfg_table.reads(sm,cfg,st,ae,&nmuts)
-   for key in nmuts: vals.push(_Place{key,g,ae,false,false,false})
+   nested.reads.clear()
+   scfg_table.reads(sm,cfg,st,ae,&nested.reads)
+   for key in nested.reads: vals.push(_Place{key,g,ae,false,false,false})
    if dep_m!=0&&op.place!=NO&&arg.kind==EK_SLICE&&scfg_table.receiver_borrows(sm,cfg,st,op,ae,apk): return true
    if !am&&kind==K_STRUCT&&scfg_alias_proof.scalar_copy(sm,cfg,st,sum,op,ae,pi,apk) {g++;continue}
    indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
@@ -446,12 +442,11 @@ check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Scf
  n=if is_st: ex.c else: ex.b
  if n<2: return false
  use vals=vec.with_cap<_Place>(n*3)
- use nmuts=vec.new<uint>()
+ use nested=_Effects{indexed=true}
  for i..n:
   e=if is_st: sm.ctx.lfields[ex.b+i].val else: sm.ctx.ids[ex.a+i]
   if e==NO||e>=sm.einfo.len: continue
-  nmuts.clear();collect_nested_muts(sm,cfg,st,sum,e,0,&nmuts)
-  for key in nmuts: vals.push(_Place{key,i,NO,true,false,false})
+  if nested.operand(sm,cfg,st,sum,e,i,&vals): return true
   ft=if is_st: struct_field(sm,sm.einfo[eid].ty,sm.ctx.lfields[ex.b+i],i) else: array_elem(sm,sm.einfo[eid].ty)
   et=sm.einfo[e].ty
   if et==NO||(et>=T_BOOL&&et<=T_F64): continue
@@ -474,18 +469,18 @@ check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const 
   if (d.place==lpk||d.place==lrk)&&dep_physical(d): lkeys.push(d.target)
  scfg_reach.extend(&st.deps,&lkeys,start,scfg_reach.EXACT)
  if lkeys.len==0||(lkeys.len==1&&direct_reallocation(sm,cfg,&p,rhs_eid)): return false
- use rmuts=vec.new<uint>()
+ use rmuts=_Effects{}
  collect_nested_muts(sm,cfg,st,sum,rhs_eid,0,&rmuts)
- for i..lkeys.len: for key in rmuts:
+ for i..lkeys.len: for key in rmuts.writes:
   if keys_overlap(lkeys[i],key): return i==0||!scfg_table.inline_slot(sm,cfg,st,&p,lrk,lpk)
  false
 
 check_index_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  base_pid,base_eid,idx_eid uint) bool uses alloc:
  if idx_eid==NO||idx_eid>=sm.ctx.exprs.len: return false
- use rmuts=vec.new<uint>()
+ use rmuts=_Effects{}
  collect_nested_muts(sm,cfg,st,sum,idx_eid,0,&rmuts)
- if rmuts.len==0: return false
+ if rmuts.writes.len==0: return false
  use lkeys=vec.new<uint>()
  bk=place_key(cfg,base_pid);brk=root_key(cfg,base_pid)
  if bk!=NO&&key_root_kind(brk)!=SC_ROOT_TEMP: lkeys.push(bk)
@@ -496,5 +491,5 @@ check_index_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *S
   d=st.deps[di]
   if (d.place==bk||d.place==brk||(bpk!=NO&&d.place==bpk))&&dep_physical(d): lkeys.push(d.target)
  scfg_reach.extend(&st.deps,&lkeys,start,scfg_reach.EXACT)
- for i..lkeys.len {for j..rmuts.len {if keys_overlap(lkeys[i],rmuts[j]): return true}}
+ for i..lkeys.len {for j..rmuts.writes.len {if keys_overlap(lkeys[i],rmuts.writes[j]): return true}}
  false

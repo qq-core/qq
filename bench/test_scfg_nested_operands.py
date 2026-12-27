@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Compare operand evaluation with reads from detached scalar values."""
+import argparse
+from collections import Counter
+from pathlib import Path
+import tempfile
+
+if __package__:
+    from .cases import build_cases
+    from .test_scfg_cutover_gate import ROOT, check
+else:
+    from cases import build_cases
+    from test_scfg_cutover_gate import ROOT, check
+
+
+def cases():
+    matrix = {c.name: c.code for c in build_cases()}
+    projected = matrix["e132_projected_index_nested_write"]
+    yield "projected", projected, [(5, 36), (6, 34), (9, 2)]
+    yield "implicit", matrix["w126_implicit_receiver_both"], [(5, 23)]
+    yield "nested_calls", matrix["nc_alias_call_err"], [(8, 15), (9, 35), (10, 35), (11, 44), (12, 55)]
+    for name in ("e132_projected_index_disjoint_and_detached", "w126_implicit_receiver_independent", "nc_alias_call_ok"):
+        yield name, matrix[name], []
+    yield "copied_scalar", """struct Output: code uint,first,second uint
+read(n uint) uint uses alloc:
+ trust { if n!=0: free(n as *byte) }
+ 0
+run(out uint[5]) Output uses alloc:
+ Output{out[4],read(out[0]),read(out[2])}
+""", []
+    yield "callback_address", """import std/vec
+import std/str
+add(a,b uint) uint: a+b
+run(xs *vec.Vec<str.Buf>,key Fn(const *str.Buf) uint) uint:
+ add(key(&xs[0] as const *str.Buf),key(&xs[1] as const *str.Buf))
+check(xs *vec.Vec<str.Buf>) uint:
+ other=""
+ n=run(xs,|a| { other=a.as_str(); 129-a.len })
+ n
+""", []
+    prefix = projected.split("direct(")[0]
+    head = prefix + """struct Pair: a,b uint
+run(h *Holder,b bool) uses alloc:
+ xs=h.first
+"""
+    for name, expr, col in (
+        ("argument", "add(a=h.first[0]+1,b=write(h.first))", 2),
+        ("address_index", "add(*(&xs[h.first[0]]),write(h.first))", 2),
+        ("dereference", "add(*(&xs[0]),write(xs))", 2),
+        ("copied_source", "add(xs[0],write(h.first))", 2),
+        ("branch", "add(if b: h.first[0] else: 0,write(h.first))", 2),
+        ("record", "_=Pair{h.first[0],write(h.first)}", 4),
+        ("array", "_=[write(h.first),h.first[0]]", 4),
+        ("sibling", "add(xs[0],write(h.second))", 0),
+        ("same_operand", "add(h.first[0]+write(h.first),0)", 0),
+        ("two_writes", "add(write(h.first),write(h.first))", 0),
+    ):
+        yield name, head + f" {expr}\n", [(8, col)] if col else []
+    slots = prefix + """bump(p *uint) uint { *p+=1; *p }
+get(p const *uint) uint: *p
+run(xs *vec.Vec<uint>,i uint) uint uses alloc:
+"""
+    for name, expr, bad in (
+        ("same_slot", "add(bump(&xs[0]),xs[0])", True),
+        ("same_slot_reversed", "add(xs[0],bump(&xs[0]))", True),
+        ("siblings", "add(bump(&xs[0]),xs[1])", False),
+        ("siblings_reversed", "add(xs[1],bump(&xs[0]))", False),
+        ("dynamic", "add(bump(&xs[0]),xs[i])", True),
+        ("two_slots", "add(bump(&xs[0]),bump(&xs[1]))", False),
+        ("two_mutations", "add(bump(&xs[1]),bump(&xs[1]))", True),
+        ("callee_read", "add(get(&xs[0]),write(xs))", True),
+        ("callee_write", "add(bump(&xs[0]),write(xs))", True),
+    ):
+        yield name, slots + f" {expr}\n", [(8, 2)] if bad else []
+    fields = """struct Box: xs uint[2]
+bump(p *uint) uint { *p+=1; *p }
+add(a,b uint) uint: a+b
+"""
+    for name, signature, base in (
+        ("explicit", "Box.run()", "self.xs"),
+        ("unqualified", "Box.run()", "xs"),
+        ("parameter", "run(b *Box)", "b.xs"),
+    ):
+        for i in (0, 1):
+            source = fields + f"{signature} uint:\n add(bump(&{base}[0]),{base}[{i}])\n"
+            yield f"{name}_{i}", source, [(5, 2)] if i == 0 else []
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage0", required=True, type=Path)
+    parser.add_argument("--selfhost", required=True, type=Path)
+    args = parser.parse_args()
+    binaries = args.stage0.resolve(), args.selfhost.resolve()
+    if binaries[0].samefile(binaries[1]):
+        parser.error("Stage 0 and Selfhost must be distinct executables")
+    (ROOT / "target").mkdir(exist_ok=True)
+    passed = 0
+    with tempfile.TemporaryDirectory(prefix="scfg_operands_", dir=ROOT / "target") as folder:
+        for total, (name, source, sites) in enumerate(cases(), 1):
+            path = Path(folder) / f"{name}.qq"
+            path.write_text(source)
+            first, second = (check(binary, path) for binary in binaries)
+            wanted = Counter(("E132", line, col) for line, col in sites)
+            if first != second or first[1] or first[0] != wanted:
+                print("FAIL", name, first[:2], second[:2], "expected", wanted)
+                continue
+            passed += 1
+    print(f"Nested operands passed {passed}/{total} paired cases")
+    return int(passed != total)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

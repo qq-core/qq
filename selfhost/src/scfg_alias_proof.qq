@@ -7,6 +7,8 @@ import scfg_sum_util.*
 import scfg_ops
 import scfg_table
 import safety_util
+import reserve
+import std/vec
 
 // An output may contain a descriptor. Only lengths and addresses are
 // inspected by a byte copy, even if its destination has a stored loan.
@@ -173,3 +175,72 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  for d in st.deps:
   if key_root_only(d.place)==key&&d.kind>=SC_DEP_TABLE: return false
  true
+
+pkg const_ptr_only_arg(sm *Sema,pt uint) bool:
+ if pt==NO||pt>=sm.tys.len: return false
+ sm.tys[pt].kind==K_STR||((sm.tys[pt].kind in K_PTR,K_SLICE)&&sm.tys[pt].flag)
+
+pkg dynamic_split_ok(sm *Sema,ex Expr,cei ExprInfo,impl_self bool) bool:
+ fid=cei.r1
+ for i..ex.ival:
+  av=sm.ctx.cargs[ex.d+i].val;aex=sm.ctx.exprs[av]
+  if aex.kind<=EK_NONE||aex.kind==EK_IDENT||aex.kind==EK_SLICE||aex.kind==EK_CAST||reserve.scalar_leaf(sm,av): continue
+  return false
+ if cei.rk==RK_METHOD:
+  if impl_self||sm.ctx.exprs[ex.a].kind!=EK_FIELD: return false
+  recv=sm.ctx.exprs[ex.a].a
+  if recv>=sm.einfo.len||sm.einfo[recv].rk!=RK_LOCAL: return false
+  rty=sm.einfo[recv].ty
+  if rty==NO||rty>=sm.tys.len||is_owns_ty(sm,rty)||is_view_ty(sm,rty): return false
+  if sm.tys[rty].kind in K_PTR,K_SLICE,K_BYTES,K_STR: return false
+  sig=sm.fns[fid]
+  if sig.has_trust||sig.has_arena_trust||((sig.decl_eff|sig.inf_eff) & EFF_MEM)!=0: return false
+ true
+
+// Indexed reads last only through operand evaluation. A copied scalar
+// carries no loan into the callee.
+struct _Access: key,slot uint,write,known bool
+pkg struct Evaluations: entries Vec<_Access>,previous,recorded uint
+
+pkg Evaluations.close() uses alloc: entries.close()
+
+_access(key,base,index uint,write bool) _Access: _Access{key,index,write,key==base&&(key & (1<<52))==0}
+
+pkg Evaluations.read(keys const *Vec<uint>,base,index uint) uses alloc:
+ for key in keys: entries.push(_access(key,base,index,false))
+
+_record(e *Evaluations,keys const *Vec<uint>,end,base,index uint) uses alloc:
+ for i in e.recorded..end:
+  e.entries.push(_access(keys[i],base,index,true))
+ e.recorded=end
+
+pkg Evaluations.address(keys const *Vec<uint>,start,base,index uint) uses alloc:
+ _record(self,keys,start,NO,NO)
+ _record(self,keys,keys.len,base,index)
+
+pkg Evaluations.conflicts(keys const *Vec<uint>) bool uses alloc:
+ _record(self,keys,keys.len,NO,NO)
+ for i in previous..entries.len:
+  a=entries[i]
+  for j..previous:
+   b=entries[j]
+   if a.write==b.write||!keys_overlap(a.key,b.key): continue
+   if a.key==b.key&&a.known&&b.known&&a.slot!=b.slot: continue
+   return true
+ previous=entries.len;recorded=0
+ false
+
+// The address selects the slot. A pointer loaded from it can alias any element.
+pkg address_slot(sm *Sema,id uint) scfg_table.ScfgSlotRef uses alloc:
+ if id>=sm.einfo.len: return scfg_table.ScfgSlotRef{}
+ if sm.ctx.exprs[id].kind==EK_CAST:
+  inner=sm.ctx.exprs[id].b
+  if inner>=sm.einfo.len: return scfg_table.ScfgSlotRef{}
+  a=sm.einfo[id].ty;b=sm.einfo[inner].ty
+  if a>=sm.tys.len||b>=sm.tys.len||!sm.is_ptr(a)||!sm.is_ptr(b)||sm.tys[a].a!=sm.tys[b].a: return scfg_table.ScfgSlotRef{}
+  id=inner
+ if sm.ctx.exprs[id].kind!=EK_ADDROF: return scfg_table.ScfgSlotRef{}
+ scfg_table.indexed_slot(sm,id)
+
+pkg implicit_receiver(sm *Sema,cei ExprInfo) bool:
+ (cei.rk==RK_METHOD&&cei.r2==1)||(cei.rk==RK_FN&&cei.r1<sm.fns.len&&sm.fns[cei.r1].recv!=NO)

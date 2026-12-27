@@ -152,7 +152,7 @@ pub(super) fn reads(
 
 // A compact key can lose field boundaries. Recover them only on the actual
 // slot, never on a loaded pointer or a transitive backing dependency.
-fn fields(c: &Checked, mut id: ExprId, path: &mut [usize; 16]) -> Option<usize> {
+pub(super) fn fields(c: &Checked, mut id: ExprId, path: &mut [usize; 16]) -> Option<usize> {
     let arena = &c.program.arena;
     if let Expr::AddrOf(inner) = *arena.get_expr(id).0 { id = inner; }
     if let Expr::Index { base, .. } = *arena.get_expr(id).0

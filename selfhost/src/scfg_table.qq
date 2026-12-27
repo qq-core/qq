@@ -227,9 +227,10 @@ pkg disjoint_fields(sm *Sema,left,right uint) bool uses alloc:
 
 pkg struct ScfgSlotRef: base,index uint,valid bool
 
-pkg indexed_slot(sm *Sema,eid uint) ScfgSlotRef:
- if eid==NO||eid>=sm.ctx.exprs.len||sm.ctx.exprs[eid].kind!=EK_ADDROF: return ScfgSlotRef{}
- cur=sm.ctx.exprs[eid].a;depth=0
+pkg indexed_slot(sm *Sema,eid uint) ScfgSlotRef uses alloc:
+ if eid>=sm.ctx.exprs.len||!(sm.ctx.exprs[eid].kind in EK_ADDROF,EK_INDEX): return ScfgSlotRef{}
+ cur=if sm.ctx.exprs[eid].kind==EK_INDEX: eid else: sm.ctx.exprs[eid].a
+ depth=0
  while cur<sm.ctx.exprs.len&&cur<sm.einfo.len&&depth<16:
   depth++;ex=sm.ctx.exprs[cur]
   if ex.kind==EK_FIELD:
@@ -242,14 +243,8 @@ pkg indexed_slot(sm *Sema,eid uint) ScfgSlotRef:
   if ix.kind!=EK_INT||bt>=sm.tys.len: return ScfgSlotRef{}
   bk=sm.tys[bt].kind
   if !(bk in K_ARRAY,K_SLICE,K_BYTES)&&sm.vec_buf_elem(bt)==NO: return ScfgSlotRef{}
-  root=ex.a
-  while root<sm.ctx.exprs.len&&root<sm.einfo.len&&sm.ctx.exprs[root].kind==EK_FIELD:
-   fe=sm.ctx.exprs[root]
-   if fe.a>=sm.einfo.len||sm.einfo[root].rk!=RK_FIELD: return ScfgSlotRef{}
-   ty=sm.einfo[fe.a].ty
-   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return ScfgSlotRef{}
-   root=fe.a
-  if root>=sm.einfo.len||!(sm.einfo[root].rk in RK_LOCAL,RK_GLOBAL): return ScfgSlotRef{}
+  path=FieldPath{}
+  if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD)||!_fields(sm,ex.a,&path): return ScfgSlotRef{}
   return ScfgSlotRef{base=ex.a index=ix.ival valid=true}
  ScfgSlotRef{}
 

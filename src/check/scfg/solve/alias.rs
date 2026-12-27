@@ -3,6 +3,8 @@ use super::super::args::actual_args;
 pub(super) mod table;
 mod proof;
 mod write;
+mod operand;
+use operand::Effects;
 use write::nested_mutations;
 
 #[derive(Clone, Copy)]
@@ -107,7 +109,11 @@ pub(super) fn expr_key(c: &Checked, cfg: &Scfg, eid: ExprId, _depth: u8) -> u64 
 
 // Distinct slot addresses can be disjoint even when references loaded from them alias.
 fn indexed_slot(c: &Checked, cfg: &Scfg, eid: ExprId) -> Option<(u64, u64)> {
-    let Expr::AddrOf(mut id) = *c.program.arena.get_expr(eid).0 else { return None };
+    let mut id = match *c.program.arena.get_expr(eid).0 {
+        Expr::AddrOf(inner) => inner,
+        Expr::Index { .. } => eid,
+        _ => return None,
+    };
     for _ in 0..16 {
         match *c.program.arena.get_expr(id).0 {
             Expr::Field { base, .. } if matches!(c.types.get(c.ty_of(base)), Ty::Struct(_))
@@ -116,14 +122,9 @@ fn indexed_slot(c: &Checked, cfg: &Scfg, eid: ExprId) -> Option<(u64, u64)> {
                 let Expr::Int(n) = *c.program.arena.get_expr(idx).0 else { return None };
                 if !matches!(c.types.get(c.ty_of(base)), Ty::Array { .. } | Ty::Slice { .. } | Ty::Bytes)
                     && c.vec_buf_elem(c.ty_of(base)).is_none() { return None; }
-                // An index or dereference in the base can select another descriptor.
-                let mut root = base;
-                while let Expr::Field { base, .. } = *c.program.arena.get_expr(root).0 {
-                    if !matches!(c.types.get(c.ty_of(base)), Ty::Struct(_))
-                        || !matches!(c.expr_res.get(&root), Some(ExprRes::FieldAccess(..))) { return None; }
-                    root = base;
-                }
-                if !matches!(c.expr_res.get(&root), Some(ExprRes::Local(_) | ExprRes::Global(_))) { return None; }
+                // The descriptor must be a root or one of its inline fields.
+                if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_) | Expr::Field { .. }) { return None; }
+                table::fields(c, base, &mut [0; 16])?;
                 let key = expr_key(c, cfg, base, 0);
                 return (key & (1 << 52) == 0).then_some((key, n));
             }
@@ -162,10 +163,10 @@ fn conflicts(
     let Checks { dynamic, overlap_copy, guarded, .. } = checks;
     let mut verified = None;
     vals.iter().enumerate().any(|(i, a)| vals.iter().skip(i + 1).any(|b| {
-        // Records follow argument order. Nested writes have no expression ID.
+        // A direct implicit receiver has no expression. It still conflicts with a nested write.
         let direct_copy_pair = overlap_copy && a.group == 0 && b.group == 1 && a.expr.is_some() && b.expr.is_some();
         a.group != b.group && (a.mutable || b.mutable)
-            && (a.expr.is_some() || b.expr.is_some())
+            && (a.expr.is_some() || b.expr.is_some() || a.direct || b.direct)
             && !direct_copy_pair
             && table::may_overlap(c, st, a, b, &checks)
             // A guard on s[i] and s[j] says nothing about other dependency keys.
@@ -302,11 +303,11 @@ pub(super) fn literal_alias(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, 
     };
     if vals.len() < 2 { return false; }
     let mut places = Vec::new();
+    let mut nested = Effects::operands();
     for (group, value) in vals.into_iter().enumerate() {
         let ty = c.ty_of(value);
-        let mut nested = Vec::new();
         nested_mutations(c, cfg, st, sum, value, &mut nested, 0);
-        for key in nested { places.push(AliasPlace::write(key, group)); }
+        if nested.merge(&mut places, group) { return true; }
         if matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) { continue; }
         let field_ty = field_types.get(group).copied().unwrap_or(c.types.error);
         if field_ty != c.types.error && !facts.escape(field_ty) && !facts.owns(field_ty) { continue; }
@@ -327,9 +328,9 @@ pub(super) fn lhs_alias(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, dst:
     lhs.extend(st.deps.iter().filter(|d| (d.place == key || d.place == root) && d.physical()).map(|d| d.target));
     reach::extend(&st.deps, &mut lhs, start, reach::Edges::Exact);
     if lhs.len() == 1 && write::direct_reallocation(c, cfg, p, rhs) { return false; }
-    let mut muts = Vec::new();
+    let mut muts = Effects::default();
     nested_mutations(c, cfg, st, sum, rhs, &mut muts, 0);
-    let hit = |a: &u64| muts.iter().any(|b| overlap(*a, *b));
+    let hit = |a: &u64| muts.writes.iter().any(|b| overlap(*a, *b));
     lhs.iter().any(hit) && (hit(&key) || !write::inline_slot(c, cfg, st, p, root, key))
 }
 
@@ -347,6 +348,7 @@ pub(super) fn check_alias(
     if total < 2 { return false; }
     let contract = split_contract(c, sum, eid, *callee, cs);
     let dynamic = contract && dynamic_split_ok(c, facts, eid, implicit_self);
+    let mut nested = Effects::operands();
     let mut vals = Vec::with_capacity(total * 3);
     let mut group = 0;
     let mutable = (cs.mut_p | cs.scalar_mut | cs.close_p) & 1 != 0;
@@ -370,9 +372,8 @@ pub(super) fn check_alias(
             }
         }
         if let Some(recv) = recv {
-            let mut nested = Vec::new();
             nested_mutations(c, cfg, st, sum, recv, &mut nested, 0);
-            for key in nested { vals.push(AliasPlace::write(key, group)); }
+            if nested.merge(&mut vals, group) { return true; }
         }
         group += 1;
     }
@@ -381,9 +382,8 @@ pub(super) fn check_alias(
         let pi = arg.param.unwrap_or(i);
         let slot = sum.slot_facts(cs, pi + 1);
         let ty = c.ty_of(arg.expr);
-        let mut nested = Vec::new();
         nested_mutations(c, cfg, st, sum, arg.expr, &mut nested, 0);
-        for key in nested { vals.push(AliasPlace::write(key, group)); }
+        if nested.merge(&mut vals, group) { return true; }
         if matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) { group += 1; continue; }
         let expected_ty = super::super::args::parameter_ty(c, op.origin_expr, Some(pi));
         let param_ty = expected_ty.unwrap_or(ty);
@@ -479,9 +479,9 @@ pub(super) fn check_alias(
 pub(super) fn index_alias(
     c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, base: u32, base_eid: ExprId, index: ExprId,
 ) -> bool {
-    let mut muts = Vec::new();
+    let mut muts = Effects::default();
     nested_mutations(c, cfg, st, sum, index, &mut muts, 0);
-    if muts.is_empty() { return false; }
+    if muts.writes.is_empty() { return false; }
     let bk = place_key(cfg, base); let brk = root_key(cfg, base); let bpk = expr_key(c, cfg, base_eid, 0);
     let mut keys = Vec::new();
     if bk != u64::MAX && root_kind(brk) != SC_ROOT_TEMP { keys.push(bk); }
@@ -490,7 +490,7 @@ pub(super) fn index_alias(
     keys.extend(st.deps.iter().filter(|d| d.physical()
         && (d.place == bk || d.place == brk || (bpk != u64::MAX && d.place == bpk))).map(|d| d.target));
     reach::extend(&st.deps, &mut keys, start, reach::Edges::Exact);
-    keys.iter().any(|a| muts.iter().any(|b| overlap(*a, *b)))
+    keys.iter().any(|a| muts.writes.iter().any(|b| overlap(*a, *b)))
 }
 
 #[cfg(test)]

@@ -39,9 +39,9 @@ fn embedded_trust_statements_contribute_nested_mutations() {
     c.expr_res.insert(target, ExprRes::Global(crate::types::GlobalId(0)));
     let stmt = c.program.arena.stmt(Stmt::IncDec { target, inc: true }, Span::default());
     let body = c.program.arena.expr(Expr::Trust { is_arena: false, body: vec![stmt] }, Span::default());
-    let mut out = vec![];
+    let mut out = Effects::default();
     nested_mutations(&c, &Scfg::new(0), &State::default(), &Summary::default(), body, &mut out, 0);
-    assert_eq!(out, vec![(SC_ROOT_GLOBAL as u64) << 56]);
+    assert_eq!(out.writes, vec![(SC_ROOT_GLOBAL as u64) << 56]);
 }
 
 fn with_call(source: &str, inspect: impl FnOnce(&Checked, &Scfg, &Facts, &Summary, ScfgOp)) {
@@ -66,7 +66,9 @@ fn with_call(source: &str, inspect: impl FnOnce(&Checked, &Scfg, &Facts, &Summar
 #[test]
 fn dynamic_split_accepts_scalar_field_leaves_and_rejects_view_fields() {
     for (ty, expected) in [("uint", true), ("[]uint", false)] {
-        let source = format!("struct Options: gain {ty}\nblend(x,y []uint,k {ty}): x[0]=y[0]\nf(a []uint,m uint,opt Options) {{ l=a[..m]; r=a[m..]; blend(k=opt.gain,y=r,x=l) }}\n");
+        let source = format!(
+            "struct Options: gain {ty}\nblend(x,y []uint,k {ty}): x[0]=y[0]\nf(a []uint,m uint,opt Options) {{ l=a[..m]; r=a[m..]; blend(k=opt.gain,y=r,x=l) }}\n"
+        );
         with_call(&source, |c, _, facts, sum, op| {
             let id = ExprId(op.origin_expr);
             let Expr::Call { callee, .. } = *c.program.arena.get_expr(id).0 else { unreachable!() };
