@@ -66,6 +66,19 @@ class Mapping(unittest.TestCase):
     def test_inline_escaped_and_synthetic(self):
         self.assertEqual(build.symbols(iter(DEBUG.splitlines(True)), iter(C11.splitlines(True))), FRAMES)
 
+    def test_capture_relative_paths_keep_boundaries(self):
+        original = r"dir/caf\303\251.qq"
+        for source, expected in (("/work/dir/café.qq", "dir/café.qq"), ("/worktree/dir/café.qq", "/worktree/dir/café.qq"),
+                                 ("/work/dir/../dir/café.qq", "/work/dir/../dir/café.qq"),
+                                 ("/work/std/café.qq", "/work/std/café.qq"), ("std/café.qq", "std/café.qq")):
+            debug = DEBUG.replace(original, source)
+            mapped = build.symbols(debug.splitlines(), C11.splitlines(), cwd="/work")
+            self.assertEqual(mapped["qqf_1"]["file"], expected)
+        debug = DEBUG.replace(original, r"/work/dir/caf\303\251.qq")
+        debug = debug.replace("static void qqf_2", f'#line 11 "{original}"\nstatic void qqf_2')
+        mapped = build.symbols(debug.splitlines(), C11.splitlines(), cwd="/work")
+        self.assertEqual([mapped[key]["file"] for key in mapped], ["/work/dir/café.qq", "dir/café.qq"])
+
     def test_debug_enum_and_local_after_opening_brace(self):
         alias = "typedef uint32_t qqet_0_Kind;"
         source = DEBUG.replace("void qqf_1(void) {", "qqet_0_Kind qqf_1(qqet_0_Kind* qqv_0) { qqs_150* qqv_1;")

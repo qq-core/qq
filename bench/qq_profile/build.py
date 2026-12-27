@@ -151,8 +151,22 @@ def signature(line):
 class _Symbols(Mapping):
     """Keep compact rows and make a frame dictionary only when a symbol is used."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, cwd):
         self.rows = rows
+        self.relative = {}
+        if not cwd or cwd == "/":
+            return
+        prefix = cwd.rstrip("/") + "/"
+        labels = {path for _, path, _ in rows.values() if path}
+        for path in labels:
+            if not path.startswith(prefix):
+                continue
+            relative = path[len(prefix):]
+            # Reserve SDK labels and keep distinct inputs from sharing a label.
+            if relative.startswith("std/") or relative in labels:
+                continue
+            if all(part not in ("", ".", "..") for part in relative.split("/")):
+                self.relative[path] = relative
 
     def __len__(self):
         return len(self.rows)
@@ -162,10 +176,10 @@ class _Symbols(Mapping):
 
     def __getitem__(self, key):
         name, path, line = self.rows[key]
-        return dict(name=name, file=path, line=line)
+        return dict(name=name, file=self.relative.get(path, path), line=line)
 
 
-def symbols(debug, optimized):
+def symbols(debug, optimized, *, cwd=None):
     """Match declared identities with one streaming pass over each C file."""
     decls = {}
     for line in optimized:
@@ -207,13 +221,14 @@ def symbols(debug, optimized):
         ref = LINE.fullmatch(line)
     if not result or decls:
         raise ValueError("unmatched release and debug declarations")
-    return _Symbols(result)
+    return _Symbols(result, cwd)
 
 
 def map_build(qq, source, dest):
+    cwd = str(Path.cwd())
     debug, plain = dest / "frames.c", dest / "plain.c"
     first = build(qq, source, debug, "c11", True)
     second = build(qq, source, plain, "c11")
     same_source(first, second)
     with debug.open(encoding="utf-8") as lines, plain.open(encoding="utf-8") as optimized:
-        return (first, second), symbols(lines, optimized)
+        return (first, second), symbols(lines, optimized, cwd=cwd)

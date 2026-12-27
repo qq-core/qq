@@ -1,16 +1,18 @@
 """Verify event capture with no live compiler or OS sampler."""
 import copy
 import hashlib
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from qq_profile import build, events, report
+from qq_profile import build, compare, events, report
 from test_qq_profile import C11, FRAMES, receipt
 
 
@@ -72,6 +74,32 @@ class Events(unittest.TestCase):
 
 @unittest.skipUnless(hasattr(os, "wait4") and shutil.which("clang"), "requires POSIX clang")
 class Compiled(unittest.TestCase):
+    @unittest.skipUnless(shutil.which(build.QQ), "requires the self-hosted compiler")
+    def test_compare_relocated_source_paths(self):
+        driver = Path(__file__).parent / "qq_profile/run.py"
+        command = [sys.executable, "-B", driver, "--qq", build.QQ, "--allocations"]
+        program = ("import first/calc as first\nimport second/calc as second\n"
+                   "main() uses io: print_u(first.count(2)+second.count(3))\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profiles = []
+            for copy_name, absolute in (("before", False), ("after", True)):
+                cwd = root / copy_name
+                for module, dividend in (("first", 20), ("second", 24)):
+                    path = cwd / "src" / module / "calc.qq"
+                    path.parent.mkdir(parents=True)
+                    # The checked division emits named C11 stack frames.
+                    path.write_text(f"pub count(n uint) uint: {dividend}/n\n")
+                entry, save = Path("src/main.qq"), cwd / "profile.json"
+                (cwd / entry).write_text(program)
+                subprocess.run([*command, "--save", save, cwd / entry if absolute else entry], cwd=cwd,
+                               check=True, capture_output=True)
+                profiles.append(json.loads(save.read_bytes()))
+            result = compare.compare(*profiles, 10, "count")
+            self.assertEqual(result["stdout_sha256"], hashlib.sha256(b"18\n").hexdigest())
+            self.assertEqual({r["file"]: (r["calls"]["before"], r["calls"]["after"]) for r in result["hotspots"]},
+                             {"src/first/calc.qq": (1, 1), "src/second/calc.qq": (1, 1)})
+
     def test_scoped_calls_allocations_and_exit(self):
         with tempfile.TemporaryDirectory() as root:
             out = Path(root) / os.fsdecode(b'caf\xc3\xa9 ? "events".txt')
