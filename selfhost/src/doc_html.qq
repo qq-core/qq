@@ -258,6 +258,14 @@ if (modules.length) {
   nav.hidden = search.hidden = false
   filter()
   input.addEventListener('input', () => { filter(); window.scrollTo(0, 0) })
+  window.addEventListener('hashchange', () => {
+    const target = document.querySelector('section:target, article:target')
+    if (!target || !target.closest('[hidden]')) return
+    input.value = ''
+    filter()
+    target.scrollIntoView()
+    target.focus({preventScroll: true})
+  })
   document.addEventListener('keydown', event => {
     if (event.ctrlKey || event.altKey || event.metaKey) return
     if (event.key === '/' && document.activeElement !== input) {
