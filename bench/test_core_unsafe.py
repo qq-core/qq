@@ -8,7 +8,7 @@ import shutil
 import sys
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from scfg_cutover_report import check_report
 from seed_fixture import ROOT, seed_copy
 from torture_output import compiler_env, diff_lines, run_cmd, std_path
@@ -100,6 +100,7 @@ right() uses alloc:
  owner.clear()
  _=a.len
 """
+DIRECT_TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
 INVALID = ("left", "right", "equal", "empty", "zero", "replace")
 BOUNDS = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (?:0x0?5|5)\b")
 
@@ -133,7 +134,7 @@ def check_exchange(tmp, compiler):
     print(f"PASS {compiler.name} SCFG ownership exchange and stale view rejection")
 
 
-def replay(tmp, compiler, target, expected, strict=False, clang=None):
+def replay(tmp, compiler, target, expected, strict=False, clang=None, runner=None):
     def run(cmd, bounds=False, settings=None):
         rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp, settings)
         if bounds:
@@ -164,9 +165,15 @@ def replay(tmp, compiler, target, expected, strict=False, clang=None):
         program = [exe]
     else:
         exe = tmp / f"{compiler.name}-{target}"
-        if run([compiler, "build", *flags, "-o", exe, "main.qq"]):
+        direct = []
+        if runner is not None:
+            receipt = tmp / f"{target}.json"
+            direct = ["--verify-output", "--receipt", receipt]
+        if run([compiler, "build", *flags, *direct, "-o", exe, "main.qq"]):
             raise ValueError(f"unexpected compiler output for {target}")
-        program = [exe]
+        if runner is not None:
+            verified_artifact(receipt.read_bytes(), exe, target, release=True)
+        program = [*(runner or ()), exe]
     out = run(program, settings=settings)
     if out != expected:
         raise ValueError("\n".join(diff_lines("model", str(program), expected, out)))
@@ -201,8 +208,10 @@ def main():
             replay(tmp, compiler, "native", expected)
             if clang is not None:
                 replay(tmp, compiler, "c11", expected, clang=clang)
-        if direct_runner("x86_64-linux", ROOT) == ():
-            replay(tmp, qq, "x86_64-linux", expected)
+        for target in DIRECT_TARGETS:
+            runner = direct_runner(target, ROOT)
+            if runner is not None:
+                replay(tmp, qq, target, expected, runner=runner)
 
 
 if __name__ == "__main__":
