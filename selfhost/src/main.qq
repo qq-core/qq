@@ -232,7 +232,7 @@ _write_wasm_runner(sp *Pool, wasm_p str, is_test, is_web, trace bool, features *
 _can_emit(sm *tys.Sema) bool uses alloc mem io:
  if sm.ctx.errs!=0: return false
  if issue=err_runtime.prepare_issue(sm):
-  io.eprintln(f"qq: {issue} are not yet supported in codegen/run")
+  io.eprintln(f"qq: {issue}")
   return false
  true
 

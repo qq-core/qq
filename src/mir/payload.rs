@@ -5,7 +5,7 @@ use crate::mir::lower::{LowerCtx, Lowerer, RodataPool, Val, VarLoc};
 use crate::mir::{Inst, Local, MBinOp, MirFn, Term};
 use crate::types::{ErrSet, FnId, TyId, hash_err_tag};
 
-pub(super) const UNSUPPORTED: &str = "typed error payloads are not yet supported in codegen/run";
+pub(super) const UNSUPPORTED: &str = "cannot lower a typed error without a matching payload destination";
 
 // Only a propagating call may write through the caller's error destinations.
 // A handler in a defer needs separate storage while a failure is in flight.
@@ -23,15 +23,10 @@ fn address(slots: &[(TyId, Local)], ty: TyId) -> Option<Local> {
 
 // Only supported closed callable signatures use the ordinary tag ABI.
 pub(super) fn check_runtime_types(c: &Checked) -> Result<bool, String> {
-    let payloads = c.has_err_payloads();
     if c.unsupported_callable {
-        let issue = if payloads { UNSUPPORTED } else {
-            "open, empty or unresolved callback error sets are not yet supported in codegen/run"
-        };
-        return Err(issue.into());
+        return Err("callback error sets must resolve to one or more bare tags".into());
     }
-    if payloads && c.library_mode { return Err(UNSUPPORTED.into()); }
-    Ok(payloads)
+    Ok(c.has_err_payloads())
 }
 
 fn check_targets(c: &Checked, fns: &[MirFn]) -> Result<(), String> {

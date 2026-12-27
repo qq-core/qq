@@ -104,15 +104,13 @@ pkg Sites.expression(sm const *Sema,fid,id uint) uses alloc:
   flow[root]|=FORWARD
 
 pkg prepare_issue(sm *Sema) ?str uses alloc mem io:
- if err_payload.has_unsupported_callable_types(sm):
-  if err_payload.has_payloads(sm): return "typed error payloads"
-  return "open, empty or unresolved callback error sets"
- if !_prepare_payloads(sm): return "typed error payloads"
+ if err_payload.has_unsupported_callable_types(sm): return "callback error sets must resolve to one or more bare tags"
+ if !_prepare_payloads(sm): return "cannot lower a typed error without a matching payload destination"
  none
 
 _prepare_payloads(sm *Sema) bool uses alloc mem:
  if !err_payload.has_payloads(sm): return true
- if sm.library_mode||!_schema(sm): return false
+ if !_schema(sm): return false
  use empty=reach.Reach{}
  use todo=vec.new<uint>()
  first=err_entry.adapt(sm)

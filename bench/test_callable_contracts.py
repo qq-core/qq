@@ -12,8 +12,7 @@ from test_queued_qq_fixtures import check as check_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 ABI = "error-aware invoke ABI"
-CALLABLE_GATE = "open, empty or unresolved callback error sets are not yet supported in codegen/run"
-PAYLOAD_GATE = "typed error payloads are not yet supported in codegen/run"
+CALLABLE_GATE = "callback error sets must resolve to one or more bare tags"
 
 SIGNATURES = """type Read=retry|timeout(uint)
 open(f OwnedFn() uint!) uses alloc: _=f
@@ -262,7 +261,7 @@ def doc_gates(qq, source):
     for suffix, issue in (
         ("!missing", None),
         ("!", CALLABLE_GATE),
-        ("!missing(uint)", PAYLOAD_GATE),
+        ("!missing(uint)", CALLABLE_GATE),
     ):
         source.write_text(f"""/// ```qq test
 /// _unused<T>(f OwnedFn() uint{suffix}, x T) uses alloc: _=f
@@ -275,16 +274,14 @@ anchor(): return
         case, = row["cases"]
         assert case["ok"] == (issue is None) and row["total"] == 1, (suffix, row)
         if issue:
-            assert case["name"] == "<doc>" and issue.replace("codegen/run", "documentation tests") in result.stderr, (suffix, result)
+            assert case["name"] == "<doc>" and issue in result.stderr, (suffix, result)
         else:
             assert case["name"] == "callable declaration" and not result.stderr, (suffix, result)
 
 
 def gates(compilers, source):
-    for suffix, reason in (
-        ("!", CALLABLE_GATE), ("!{}", CALLABLE_GATE), ("!Read-retry-timeout", CALLABLE_GATE),
-        ("!unknown.Read|other", CALLABLE_GATE), ("!Read-unknown.Slow", CALLABLE_GATE),
-        ("!timeout(uint)", PAYLOAD_GATE), ("!Status", PAYLOAD_GATE),
+    for suffix in (
+        "!", "!{}", "!Read-retry-timeout", "!unknown.Read|other", "!Read-unknown.Slow", "!timeout(uint)", "!Status",
     ):
         aliases = "type Status=timeout(uint)" if suffix == "!Status" else "type Read=retry|timeout"
         source.write_text(f"""{aliases}
@@ -296,7 +293,7 @@ test "infallible body": assert(true)
             check(exe, source)
             for args in (("run", "-t", "interp"), ("build", "-t", "native", "-o", "out"), ("test", "-t", "interp")):
                 out = run(exe, source, *args, status=1)
-                assert reason in out.stdout + out.stderr, (exe, suffix, args, out.stdout, out.stderr)
+                assert CALLABLE_GATE in out.stdout + out.stderr, (exe, suffix, args, out.stdout, out.stderr)
     source.with_name("errors.qq").write_text("type Read=retry|timeout\ntype Slow=timeout\n", encoding="utf-8")
     source.write_text("""import errors as p
 struct Reader: call OwnedFn(uint) uint!p.Read-p.Slow
