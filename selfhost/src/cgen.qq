@@ -156,7 +156,7 @@ pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked boo
  _emit_globals(&g, &r); _emit_fn_decls(&g, &r)
  cgen_extern.thunks(&g, &r)
  _emit_iimpls(&g,&r);_emit_fn_defs(&g,&r,mir)
- cframe.emit_init(&g, &r)
+ cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if library == none: cframe.emit_main(&g, entry, is_test)
  body = g.out.take()
  g.out = g.eb.take()

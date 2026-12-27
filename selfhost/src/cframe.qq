@@ -103,8 +103,11 @@ pkg splice(g *CGen, btop uint) uses alloc mem:
  _ = bytes.copy_slice(g.out[btop..btop + ins], g.eb[m..])
  g.eb.len = m
 
-pkg emit_init(g *CGen, r *reach.Reach) uses alloc mem:
- w(g, "static void qq_init(void) {\n"); g.cur_fn = NO; g.tmp = 0; btop = g.out.len; g.clos_lids.len = 0
+pkg const LIBRARY_INIT="__qq_init"
+
+pkg emit_init(g *CGen,r *reach.Reach,name str) uses alloc mem:
+ w(g,"static void ");w(g,name);w(g,"(void) {\n")
+ g.cur_fn=NO;g.tmp=0;btop=g.out.len;g.clos_lids.len=0
  for i..g.sm.globals.len:
   if !r.glob_live[i]: continue
   gl = g.sm.globals[i]
@@ -124,7 +127,7 @@ pkg emit_err_switch(g *CGen, f tys.FnInfo) uses alloc mem:
  w(g, "default:fprintf(stderr,\"qq error 0x%08x\\n\",r.e);}return 1;}\n")
 
 pkg emit_main(g *CGen, entry uint, is_test bool) uses alloc mem:
- // Library constructors share qq_init and must leave host signal handlers alone.
+ // Install executable signal handling before initializing globals.
  proc = g.need_capture || has(g, BI_RUN_PROC)
  if proc: w(g, "static void qq_pipe(int s){(void)s;}\n")
  if g.has_lines()&&!is_test {f=g.sm.fns[entry];emit_line_dir(g,f.file,f.line)}
