@@ -138,6 +138,12 @@ run(n uint) int uses io alloc mem:
   }
   _Group{"collections" "deque_new heap_new str_set"}
   _Group{
+   "mem"
+   "swap replace"
+   r"Use mem.swap(&s.cur, &s.next) to exchange two distinct live fields.
+   Use old = mem.replace(&s.cur, fresh) to store the new value and keep the old one."
+  }
+  _Group{
    "json"
    r"validate obj_iter ObjIter.next ObjIter.ok unescape_str obj_get obj_get_str arr_iter ArrIter.next ArrIter.ok
    parser Parser.parse_str Parser.parse_u64 push_str"

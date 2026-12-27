@@ -66,6 +66,7 @@ SIGNATURES = {
         "Field.end_row bool",
         "Writer.end() uses alloc",
     ),
+    "mem": ("swap<T>(a, b *T)", "replace<T>(dst *T, val T) T"),
     "json": (
         "ObjIter.next() ?(str, str)",
         "unescape_str(raw_inner str, out *str.Buf)!badjson uses alloc",
@@ -105,6 +106,8 @@ NOTES = {
              "For compression levels or incremental writes, use std/gzip_enc."),
     "gzip_enc": ("Use for compression levels or incremental writes. "
                  "For bounded decompression or verification, use std/gzip."),
+    "mem": ("Use mem.swap(&s.cur, &s.next) to exchange two distinct live fields. "
+            "Use old = mem.replace(&s.cur, fresh) to store the new value and keep the old one."),
 }
 
 
@@ -126,10 +129,11 @@ def check(qq: Path, std: Path) -> None:
         assert len(row.encode()) <= 1200, p
         singles[name] = p.stdout
 
-    order = ("csv", "gzip_enc", "yaml", "toml", "xml", "regex", "gzip", "json")
+    order = ("csv", "gzip_enc", "yaml", "toml", "xml", "regex", "gzip", "json", "mem")
     batch = guide(
         "std/csv.qq", "std/gzip_enc.qq", "yaml", "std/toml.qq", "csv",
         "toml.qq", "std/toml", "toml", "std/xml.qq", "std/regex", "xml", "std/yaml.qq", "gzip", "json",
+        "std/mem.qq", "mem", "std/mem",
     )
     assert batch.returncode == 0 and not batch.stderr, batch
     assert batch.stdout == "".join(singles[name] for name in order), batch
