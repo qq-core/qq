@@ -228,7 +228,7 @@ _Keys._read(s str,p *uint,pool *str.Buf,parent,kind uint,selector ?*ti.Selector=
    _=_read_str(s,p,pool,_COPY)?;i=*p
    if sel=selector:
     _skip_hws(s,&i)
-    if kind!=TK_KV||(i<n&&s[i]=='.'): sel.part(pool.as_str(),start,off)
+    if kind!=TK_KV||(i<n&&s[i]=='.')||sel.leaf: sel.part(pool.as_str(),start,off)
   elif (_CH[c as uint]&2)!=0 {st=i;i++;while i<n&&(_CH[s[i] as uint]&2)!=0: i++;pool.push(s[st..i])}
   else: return none
   while i<n&&(s[i]==' '||s[i]=='\t'): i++
@@ -273,7 +273,7 @@ _scan_arr(s str,p,ln *uint,pool *str.Buf,depth uint) bool uses alloc:
   *p=cur+1
  false
 
-_group(s str,p,ln *uint,pool *str.Buf,depth uint,fields ?*vec.Vec<_Entry>) bool uses alloc:
+_group(s str,p,ln *uint,pool *str.Buf,depth uint,fields ?*vec.Vec<_Entry>,selector ?*ti.Selector=none) bool uses alloc:
  if depth>=64: return false
  cur=*p;n=s.len;if cur>=n: return false
  mode=if _=fields: _BORROW else: _SKIP
@@ -283,7 +283,7 @@ _group(s str,p,ln *uint,pool *str.Buf,depth uint,fields ?*vec.Vec<_Entry>) bool 
   if cur>=n: return false
   if s[cur]=='}' {if keys.sn>0||keys.parts.len>0: return false;break}
   *p=cur;ko=pool.len
-  _=keys._read(s,p,pool,0,TK_KV) else return false
+  _=keys._read(s,p,pool,0,TK_KV,selector) else return false
   cur=*p;if cur>=n||s[cur]!='=': return false
   cur++;while cur<n&&(s[cur]==' '||s[cur]=='\t'): cur++
   if cur>=n: return false
@@ -294,7 +294,10 @@ _group(s str,p,ln *uint,pool *str.Buf,depth uint,fields ?*vec.Vec<_Entry>) bool 
    elif c=='{' {if !_group(s,p,ln,pool,depth+1,none): return false}
    else {e=_scan_bare_in_group(s,start);if e==start: return false;*p=e}
    _Span{off=start len=*p-start borrowed=true}
-  if out=fields: out.push(_Entry{off=ko len=kl =val})
+  if out=fields:
+   if sel=selector:
+    if sel.active(): ko,kl=sel.inline_path(pool,ko+kl)
+   out.push(_Entry{off=ko len=kl =val})
   cur=*p;while cur<n&&(s[cur]==' '||s[cur]=='\t'): cur++
   if cur>=n: return false
   if s[cur]=='}': break
@@ -442,13 +445,14 @@ parse_str_array(raw str,out *vec.Vec<str>,pool *str.Buf)!badtoml uses alloc:
  str.is_utf8(raw) else badtoml
  pool_s=pool.len;_arr_into(raw,out,pool) else {pool.truncate(pool_s);fail badtoml}
 
-_tbl_into(raw str,out *vec.Vec<Kv>,pool *str.Buf) bool uses alloc:
+_inline_spans(raw str,pool *str.Buf,spans *vec.Vec<_Entry>,paths bool=false)!badtoml uses alloc:
+ str.is_utf8(raw) else badtoml
  p=0;ln=1;_skip_hws(raw,&p)
- if p>=raw.len||raw[p]!='{': return false
- spans=vec.new<_Entry>()
- if !_group(raw,&p,&ln,pool,0,&spans): return false
- _skip_hws(raw,&p);if p!=raw.len: return false
- _emit_tbl(raw,pool.as_str(),&spans,out);true
+ if p>=raw.len||raw[p]!='{': fail badtoml
+ saved=pool.len
+ ok=if paths: _group_paths(raw,&p,&ln,pool,spans) else: _group(raw,&p,&ln,pool,0,spans)
+ if !ok {pool.truncate(saved);fail badtoml}
+ _skip_hws(raw,&p);p==raw.len else {pool.truncate(saved);fail badtoml}
 
 _emit_tbl(raw,ps str,spans *vec.Vec<_Entry>,out *vec.Vec<Kv>) uses alloc:
  out.reserve(spans.len)
@@ -457,20 +461,26 @@ _emit_tbl(raw,ps str,spans *vec.Vec<_Entry>,out *vec.Vec<Kv>) uses alloc:
 /// Parses a TOML inline table `{ ver = "1.0.0", path = "../x" }`.
 /// Output slices borrow raw and pool until either is mutated or released.
 parse_inline_table(raw str,out *vec.Vec<Kv>,pool *str.Buf)!badtoml uses alloc:
- str.is_utf8(raw) else badtoml
- pool_s=pool.len;_tbl_into(raw,out,pool) else {pool.truncate(pool_s);fail badtoml}
+ spans=vec.new<_Entry>();_inline_spans(raw,pool,&spans)?
+ _emit_tbl(raw,pool.as_str(),&spans,out)
 
 /// A typed inline table entry. Strings are decoded and other values keep their source text.
 struct TypedKv: key,val str,val_kind ValKind
 /// Appends typed inline table entries with the same borrowing rules as `parse_inline_table`.
 parse_inline_table_typed(raw str,out *vec.Vec<TypedKv>,pool *str.Buf)!badtoml uses alloc:
- str.is_utf8(raw) else badtoml
- p=0;ln=1;_skip_hws(raw,&p)
- if p>=raw.len||raw[p]!='{': fail badtoml
- saved=pool.len;spans=vec.new<_Entry>()
- if !_group(raw,&p,&ln,pool,0,&spans) {pool.truncate(saved);fail badtoml}
- _skip_hws(raw,&p);p==raw.len else {pool.truncate(saved);fail badtoml}
+ spans=vec.new<_Entry>();_inline_spans(raw,pool,&spans)?
  _emit_typed_tbl(raw,pool.as_str(),&spans,out)
+
+/// Appends typed inline table entries whose `key` is a relative selector as in `Doc.section`.
+/// `a.b` has two segments and `"a.b"` is one literal key.
+/// Output slices borrow raw and pool until either is mutated or released.
+parse_inline_table_paths(raw str,out *vec.Vec<TypedKv>,pool *str.Buf)!badtoml uses alloc:
+ spans=vec.new<_Entry>();_inline_spans(raw,pool,&spans,true)?
+ _emit_typed_tbl(raw,pool.as_str(),&spans,out)
+
+_group_paths(raw str,p,ln *uint,pool *str.Buf,spans *vec.Vec<_Entry>) bool uses alloc:
+ selector=ti.selector(true)
+ _group(raw,p,ln,pool,0,spans,&selector)
 _emit_typed_tbl(raw,ps str,spans *vec.Vec<_Entry>,out *vec.Vec<TypedKv>) uses alloc:
  out.reserve(spans.len);for e in spans:
   v=e.val._text(raw,ps);out.push(TypedKv{key=ps[e.off..e.off+e.len] val=v val_kind=e.val._inline_kind(raw,v)})

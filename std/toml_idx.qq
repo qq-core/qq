@@ -18,8 +18,8 @@ _quote_segment(out *str.Buf,s str) uses alloc:
   else {out.push("\\u00");out.push_byte(digits[c>>4]);out.push_byte(digits[c&15])}
  out.push(s[start..]); out.push_byte('"')
 
-pkg struct Selector: buf str.Buf,next uint
-pkg selector() Selector: Selector{buf=str.buf_new()}
+pkg struct Selector: buf str.Buf,next uint,leaf bool
+pkg selector(leaf bool=false) Selector: Selector{buf=str.buf_new() =leaf}
 pkg Selector.active() bool: buf.len>0
 
 // Borrow flat runs from the original pool until a segment needs a different spelling.
@@ -27,6 +27,10 @@ pkg Selector.part(ps str,start,off uint) uses alloc:
  seg=ps[off..]; if !_needs_quoting(seg): return
  at=if buf.len==0: start else: next
  buf.push(ps[at..off]);_quote_segment(&buf,seg);next=ps.len
+
+pkg Selector.inline_path(pool *str.Buf,end uint) (uint,uint) uses alloc:
+ at=pool.len;buf.push(pool.as_str()[next..end]);size=buf.len
+ pool.push(buf.as_str());buf.clear();(at,size)
 
 pkg Selector.finish(pool,tmp *str.Buf,off,len,end,cached,limit uint) ?(uint,uint) uses alloc:
  size=buf.len+(end-next)+(if len>0: len+1 else: 0); at=cached

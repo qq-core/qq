@@ -1,0 +1,31 @@
+import std/str
+import std/toml
+import std/vec
+
+test "TOML inline table selectors retain the identity of every path component":
+ raw="{\"cache\\u002ehit\"=\"fall\\u0062ack\", cache.hit=95, \"top.dot\".'a.b'.\"\\\"\\tab\"=true, '' . \"\"='empty', \" a b \" = [1,{\"x.y\"=2}]}"
+ pool=str.buf_from("guard");cap=pool.cap;paths=vec.new<toml.TypedKv>()
+ toml.parse_inline_table_paths(raw,&paths,&pool)?
+ assert(pool.cap>cap&&pool.as_str()[..5]=="guard")
+ assert(paths.len==5&&paths[0].key=="\"cache.hit\""&&paths[1].key=="cache.hit")
+ assert(paths[0].val=="fallback"&&paths[0].val_kind==.str_&&paths[1].val=="95"&&paths[1].val_kind==.int_)
+ assert(paths[2].key=="\"top.dot\".\"a.b\".\"\\\"\\u0009ab\""&&paths[2].val=="true"&&paths[2].val_kind==.bool_)
+ assert(paths[3].key=="\"\".\"\""&&paths[3].val=="empty"&&paths[3].val_kind==.str_)
+ assert(paths[4].key==" a b "&&paths[4].val=="[1,{\"x.y\"=2}]"&&paths[4].val_kind==.array)
+ doc=toml.parse("[\"top.dot\".'a.b'.\"\\\"\\tab\"]\nknown=1")?
+ assert(doc.section(0)==paths[2].key&&doc.get(paths[2].key,"known")=="1")
+ flat=vec.new<toml.Kv>();typed=vec.new<toml.TypedKv>();plain=str.buf_new();kinds=str.buf_new()
+ toml.parse_inline_table(raw,&flat,&plain)?
+ toml.parse_inline_table_typed(raw,&typed,&kinds)?
+ for i,key in ["cache.hit","cache.hit","top.dot.a.b.\"\tab","."," a b "]:
+  assert(flat[i].key==key&&typed[i].key==key)
+  assert(flat[i].val==paths[i].val&&typed[i].val==paths[i].val&&typed[i].val_kind==paths[i].val_kind)
+
+test "TOML path errors restore the output length and pool prefix":
+ for raw in ["{\"a.b\"=\"\\t\", a.b=[1,}","{\"a.b\"=\"\\t\"} x","{\"a.b\"=\"\\t\", 'a.b'=1}"]:
+  prior=str.buf_new();paths=vec.new<toml.TypedKv>()
+  toml.parse_inline_table_paths("{'same.name'=9}",&paths,&prior)?
+  pool=str.buf_from("guard");bad=false
+  _=toml.parse_inline_table_paths(raw,&paths,&pool) !badtoml: bad=true
+  assert(bad&&pool.as_str()=="guard")
+  assert(paths.len==1&&paths[0].key=="\"same.name\""&&paths[0].val=="9"&&paths[0].val_kind==.int_)
