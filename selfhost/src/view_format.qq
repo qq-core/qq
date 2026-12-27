@@ -173,10 +173,19 @@ _go_signed_type(use v *View) str:
   if v.available(name,true)&&!view_names.type_parameter(v,name): return name
  ""
 
+// A positive literal above MaxInt64 cannot enter fmt's variadic interface as an int.
+_go_wide(use v *View,id uint) uses alloc:
+ for name in ["uint64","uint"]:
+  if !v.available(name,true)||view_names.type_parameter(v,name): continue
+  view_scope.synthetic(v,name);v.put("(");v.expr(id,0,true);v.put(")")
+  return
+ raw=true
+
 _argument(use v *View,id uint,s str) uses alloc:
  with tree
  e=exprs[id]
  if s=="c"&&_named(v,e,"byte") {v.put("[]byte{");v.expr(id);v.put("}");return}
+ if s!="c"&&e.kind==EK_INT&&e.ival>0x7fffffffffffffff: return _go_wide(v,id)
  if s!="c"&&!_radix_spec(s) {v.expr(id,0,true);return}
  budget=24;kind=_constant_int(v,id,&budget)
  if s!="c"&&(kind==_UNSIGNED_INT||kind==0&&v.unsigned_format(id)||kind==_UNTYPED_INT&&e.kind in EK_INT,EK_CHAR):
@@ -194,17 +203,36 @@ _argument(use v *View,id uint,s str) uses alloc:
  else: v.expr(id)
  v.put(if s=="c": ")}" else: ")")
 
+// JavaScript numbers lose integer precision above 2^53 minus one.
+_js_wide(ctx const *Ctx,id uint) bool:
+ e=ctx.exprs[id]
+ if e.kind==EK_UNARY&&e.a==UO_NEG: e=ctx.exprs[e.b]
+ e.kind==EK_INT&&e.ival>9007199254740991
+
+_js_number(use v *View,id uint,wide bool) uses alloc:
+ if !wide: return v.expr(id)
+ e=tree.exprs[id]
+ if e.kind==EK_UNARY {v.put("-");id=e.b}
+ v.expr(id);v.put("n")
+
+// The low byte fits a JavaScript number even when the input needs BigInt.
+_js_byte(use v *View,id uint) uses alloc:
+ if _js_wide(tree,id):
+  if !v.available("Number"): v.put("globalThis.")
+  v.put("Number(");_js_number(v,id,true);v.put(" & 255n)")
+ else:
+  v.expr(id,11)
+  if !_named(v,tree.exprs[id],"byte"): v.put(" & 255")
+
 _slot(use v *View,id uint,s str) uses alloc:
  if lang==PY {v.put("{");_python(v,id,s);v.put("}");return}
  v.put("${")
  if s=="c":
   if !v.available("String"): v.put("globalThis.")
-  v.put("String.fromCharCode(");v.expr(id,11)
-  if !_named(v,tree.exprs[id],"byte"): v.put(" & 255")
-  v.put(")")
+  v.put("String.fromCharCode(");_js_byte(v,id);v.put(")")
  elif s.len>0:
-  v.helper("format");v.expr(id);v.put(", ");doc.push_str_lit(s,&out);v.put(")")
- else: v.expr(id)
+  v.helper("format");_js_number(v,id,_js_wide(tree,id));v.put(", ");doc.push_str_lit(s,&out);v.put(")")
+ else: _js_number(v,id,_js_wide(tree,id))
  v.put("}")
 
 // Byte slices and non-text literals must not be decoded as Unicode.
@@ -225,10 +253,11 @@ _buffer(use v *View,e Expr) uses alloc:
      if j>0: v.put(", ")
      v.put("0x");out.push_hex(b as uint)
   elif s=="c":
-   if lang==PY {v.helper("bytes");v.put("[")}
-   v.expr(id,11)
-   if !_named(v,exprs[id],"byte"): v.put(" & 255")
-   if lang==PY: v.put("])")
+   if lang==JS: _js_byte(v,id)
+   else:
+    v.helper("bytes");v.put("[");v.expr(id,11)
+    if !_named(v,exprs[id],"byte"): v.put(" & 255")
+    v.put("])")
   elif _bytes(v,id):
    if lang==PY: v.helper("bytes") else: v.put("...")
    v.expr(id)

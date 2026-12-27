@@ -47,6 +47,7 @@ _plain(value uint) str.Buf uses alloc:
   for (const eol of ['\n', '\r\n']) {
     checkProjection(source.replaceAll('\n', eol), read, preview, style)
     if (style !== 2) checkSignedConstants(read, preview, style, eol)
+    checkWideLiterals(read, preview, style, eol)
   }
 }
 
@@ -152,4 +153,35 @@ _type_shadow<int64>(n uint) str.Buf uses alloc: f"{ALIAS:x}{n:x}"
     assert.ok(text.includes('uint64([1]int{int(ALIAS)}[0]), uint64(NEG), uint64(int64), []byte{byte(int(ALIAS) & 255)}, []byte{byte(NEG)}'), text)
     assert.ok(text.includes('fmt.Sprintf("%x%x", uint64([1]int{int(ALIAS)}[0]), n)'), text)
   }
+}
+
+function checkWideLiterals(read, preview, style, eol) {
+  const source = `dec() uses alloc: f"π{9007199254740993}|{18446744073709551615}|{-9223372036854775808}"
+near() uses alloc: f"{9007199254740991}|{42}"
+wide(active bool) uses alloc: f"{active}:{18446744073709551615:x}"
+low() uses alloc: f"{18446744073709551615:c}"
+mask() uses alloc: f"{65:c}{9007199254741057:c}"
+`.replaceAll('\n', eol)
+  const { sites, ...view } = read(source, style)
+  assert.ok(!view.paused && !view.mixed, view.text)
+  assert.deepEqual(view, preview(source, style))
+  if (style === 1) {
+    assert.match(view.text, /f"π\{9007199254740993\}\|\{18446744073709551615\}\|\{-9223372036854775808\}"/)
+  } else if (style === 2) {
+    assert.ok(view.text.includes('${9007199254740993n}|${18446744073709551615n}|${-9223372036854775808n}'))
+    assert.ok(view.text.includes('${9007199254740991}|${42}'))
+    assert.match(view.text, /format\(18446744073709551615n, "x"\)/)
+    assert.match(view.text, /new Uint8Array\(\[Number\(18446744073709551615n & 255n\)\]\)/)
+  } else {
+    assert.match(view.text, /, 9007199254740993, uint64\(18446744073709551615\), -9223372036854775808\)/)
+    assert.match(view.text, /, active, uint64\(18446744073709551615\)\)/)
+    assert.match(view.text, /\[\]byte\{byte\(18446744073709551615 & 255\)\}/)
+    const fallback = read('probe<uint64>(value uint) uses alloc: f"{0xffffffffffffffff}"\n', style)
+    assert.match(fallback.text, /uint\(18446744073709551615\)/)
+  }
+  const offset = source.indexOf('active}:')
+  const link = sites.filter(site => site.start === offset)
+  assert.equal(link.length, 1)
+  assert.equal(link[0].value, 'active')
+  assert.equal(view.lines[view.text.slice(0, link[0].at).split('\n').length - 1], 3)
 }
