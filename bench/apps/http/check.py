@@ -9,6 +9,7 @@ from socket import create_connection
 import threading
 
 HEADERS = {"Content-Type": "application/json"}
+PROFILES = ("hot", "spread", "varied")
 
 
 def require(condition, data):
@@ -103,6 +104,9 @@ def contract(port):
         check(totals(1, 1, 24, 17), b' { "units": 17, "note": true, "region": 1, "account": 1 } ')
         check(totals(64, 64, 1_000_000, 1_000_007), usage(64, 64, 1_000_000))
         check(totals(1, 64, 31, 1_000_014), first)
+        for style in range(4):
+            total = (style + 1) * 129
+            check(totals(11, 12, total, total), varied_usage((11, 12, 129), style))
     finally:
         conn.close()
 
@@ -139,13 +143,27 @@ def workload(profile, r):
     """Return disjoint account and region pairs with one increment size per pair."""
     if profile == "hot":
         return [(1 + 13 * r % 64, 1 + (37 * r + 7) % 64, 19 + 47 * r % 997)]
-    require(profile == "spread", profile)
+    require(profile in PROFILES, profile)
     # Two permutations of 10..63 keep request and identifier widths fixed.
     return [(10 + (13 * i + 5 * r) % 54, 10 + (17 * i + 37 * r + 7) % 54, 100 + (13 * i + 47 * r) % 900)
             for i in range(54)]
 
 
-def bodies(tasks):
+def varied_usage(task, style):
+    account, region, units = task
+    if style == 0:
+        return usage(*task)
+    if style == 1:
+        return json.dumps(dict(units=units, region=region, account=account)).encode("ascii")
+    if style == 2:
+        row = dict(account=account, region=region, units=units, source="café")
+        return json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf8")
+    return encode(region=region, units=units, meta={"channel": "batch", "verified": False}, account=account)
+
+
+def bodies(tasks, profile="spread"):
+    if profile == "varied":
+        return b"".join(varied_usage(task, i % 4) + b"\n" for i, task in enumerate(tasks))
     return b"".join(usage(*t) + b"\n" for t in tasks)
 
 

@@ -114,6 +114,9 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line("Every batch updates one account and one region. The pair and increment change each round. Both independent atomic counters are hot.")
     else:
         line("oha randomly chooses from the same 54 account and region pairs for every implementation in a round. Each pair has its own increment. Counter probes recover each observed frequency. The random draw sequence can differ across batches.")
+    if cfg["profile"] == "varied":
+        line("The JSON varies field order, spacing and body size. "
+             "Some requests carry extra UTF-8 text or a nested object.")
     line()
     line(f'{hw["model"]}, Linux {hw["kernel"]}. Each server uses the first CPU in {hw["server_cpus"]} '
          f'for one worker and one additional CPU per extra worker. {cfg["oha"]["version"]} runs on {hw["load_cpus"]}. '

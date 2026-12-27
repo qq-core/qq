@@ -1,4 +1,4 @@
-"""Replay a completed spread or hot pilot without importing its runner."""
+"""Replay a completed HTTP comparison without importing its runner."""
 
 import csv
 import argparse
@@ -17,6 +17,13 @@ ARMS = ["qq", "hyper", "nethttp", "fasthttp", "c", "blood"]
 CONNECTIONS = [64, 512, 4096]
 PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
 HEADER = ["request-start", "DNS", "DNS+dialup", "Response-delay", "request-duration", "bytes", "status"]
+COMPACT_BODY = b'{"account":%(a)d,"region":%(r)d,"units":%(u)d}'
+VARIED_BODIES = (
+    COMPACT_BODY,
+    b'{"units": %(u)d, "region": %(r)d, "account": %(a)d}',
+    b'{"account":%(a)d,"region":%(r)d,"units":%(u)d,"source":"caf\xc3\xa9"}',
+    b'{"region":%(r)d,"units":%(u)d,"meta":{"channel":"batch","verified":false},"account":%(a)d}',
+)
 
 
 def fail(note):
@@ -45,10 +52,11 @@ def workload(round_index, profile):
             for i in range(54)]
 
 
-def bodies(tasks):
-    return b"".join(json.dumps({"account": a, "region": r, "units": u},
-                              separators=(",", ":")).encode("ascii") + b"\n"
-                    for a, r, u in tasks)
+def verify_payload(payload, tasks, profile):
+    forms = VARIED_BODIES if profile == "varied" else (COMPACT_BODY,)
+    expected = b"".join(forms[i % len(forms)] % {b"a": a, b"r": r, b"u": u} + b"\n"
+                        for i, (a, r, u) in enumerate(tasks))
+    require(payload == expected, f"{profile} request bodies changed")
 
 
 def schedule(names, rounds, workers):
@@ -157,6 +165,19 @@ def verify_qq_receipt(build, manifest):
     require(receipt["release"] is True and receipt["target"] == "native", "qq release")
 
 
+def verify_reference_receipts(build, arms):
+    reused = {name: arm for name, arm in arms.items() if "reference_build" in arm}
+    if reused:
+        data = (build / "reference-build.json").read_bytes()
+        reference = json.loads(data)["arms"]
+        manifest_hash = sha256(data).hexdigest()
+        for name, arm in reused.items():
+            require(name != "qq" and arm["reference_build"]["manifest_sha256"] == manifest_hash,
+                    (name, "reference manifest hash"))
+            require(all(arm[k] == reference[name][k] for k in ("files", "binary_sha256", "stripped_bytes")),
+                    (name, "reference inputs and executable"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("build", type=Path)
@@ -166,7 +187,7 @@ def main():
     parser.add_argument("--load-cpus", type=int, nargs="+", default=[30, 31])
     parser.add_argument("--build-cpus", type=int, nargs="+", default=[28, 29])
     parser.add_argument("--rounds", type=int, help="expected round count when different from the default")
-    parser.add_argument("--profile", choices=("spread", "hot"), default="spread")
+    parser.add_argument("--profile", choices=("spread", "hot", "varied"), default="spread")
     args = parser.parse_args()
     build, out = args.build, args.out
     workers = list(range(1, len(args.server_cpus) + 1))
@@ -192,7 +213,9 @@ def main():
     require(complete["controls"] == digest(out / "controls.json"), "control seal")
     require(complete["samples"] == digest(out / "samples.ndjson"), "sample seal")
     require(manifest["build_cpus"] == args.build_cpus, "build CPUs")
+    require(digest(build / "measure") == manifest["launcher_sha256"], "launcher hash")
     verify_qq_receipt(build, manifest)
+    verify_reference_receipts(build, manifest["arms"])
     require(settings["hardware"]["server_cpus"] == args.server_cpus, "server CPUs")
     require(settings["hardware"]["load_cpus"] == args.load_cpus, "load CPUs")
     siblings = settings["hardware"]["siblings"]
@@ -215,10 +238,10 @@ def main():
     rounds = [workload(i, args.profile) for i in range(settings["rounds"])]
     require(len(settings["inputs"]) == len(rounds), "input count")
     for index, tasks in enumerate(rounds):
-        payload = bodies(tasks)
         path = out / f"bodies-{index:02d}.jsonl"
-        require(path.read_bytes() == payload and sha256(payload).hexdigest() == settings["inputs"][index],
-                (path, "input"))
+        payload = path.read_bytes()
+        require(sha256(payload).hexdigest() == settings["inputs"][index], (path, "input"))
+        verify_payload(payload, tasks, args.profile)
     records = [json.loads(line) for line in (out / "samples.ndjson").read_text().splitlines()]
     jobs = list(schedule(names, settings["rounds"], workers))
     per_round = len(CONNECTIONS) * len(workers) * len(names)

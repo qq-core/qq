@@ -15,7 +15,7 @@ import sys
 
 from build import LABEL, REFERENCE_MANIFEST, ROOT, digest, fingerprints, tool
 from apps.flagship import check_compiler, order
-from check import bodies, require, response_bytes, workload
+from check import PROFILES, bodies, require, response_bytes, workload
 from load import RSS, metrics, sample, validate
 
 
@@ -140,9 +140,11 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         require(len(jobs) == len(records), "incomplete run")
         require(set(out.glob("*.csv.gz")) == {raw_file(out, i) for i in range(len(jobs))}, "CSV set")
     hw = cfg["hardware"]
+    profile = cfg["profile"]
     for r, expected in enumerate(cfg["inputs"]):
         data = inputs(out, r).read_bytes()
-        require(sha256(data).hexdigest() == expected and bodies(workload(cfg["profile"], r)) == data, "input changed")
+        require(sha256(data).hexdigest() == expected and bodies(workload(profile, r), profile) == data,
+                "input changed")
     previous = None
     for index, row in enumerate(records):
         checkpoint(pause)
@@ -156,7 +158,7 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         require(row["requests"] == cfg["requests"] and row["connections"] == c, (index, "load settings"))
         for tag in RSS:
             require(row[tag] is None or (type(row[tag]) is int and row[tag] > 0), (index, tag))
-        expected = response_bytes(workload(cfg["profile"], r), row["hits"], cfg["requests"])
+        expected = response_bytes(workload(profile, r), row["hits"], cfg["requests"])
         data = raw_file(out, index).read_bytes()
         require(sha256(data).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
         if full:
@@ -180,7 +182,8 @@ def main():
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--server-cpus", type=int, nargs="+", required=True)
     parser.add_argument("--load-cpus", type=int, nargs="+", required=True)
-    parser.add_argument("--profile", choices=["hot", "spread"], default="spread")
+    parser.add_argument("--profile", choices=PROFILES, default="spread",
+                        help="use one pair, compact spread inputs, or varied JSON spread inputs")
     parser.add_argument("--requests", type=int, default=100_000)
     parser.add_argument("--rounds", type=int, help="default to complete balanced blocks of at least nine rounds")
     parser.add_argument("--smoke", action="store_true", help="one short validation round")
@@ -208,7 +211,7 @@ def main():
         if args.rounds is None:
             args.rounds = saved["rounds"] if saved is not None else default_rounds(names)
         require(args.rounds >= 9 and args.requests >= 100_000, "use --smoke for a shorter run")
-    payloads = [bodies(workload(args.profile, i)) for i in range(args.rounds)]
+    payloads = [bodies(workload(args.profile, i), args.profile) for i in range(args.rounds)]
     settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
                     oha=tool(oha), rounds=args.rounds, requests=args.requests, connections=list(connections),
                     workers=list(workers), smoke=args.smoke, profile=args.profile,
