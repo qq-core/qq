@@ -73,10 +73,12 @@ pkg valid_scheme(s str) bool:
  true
 
 _method(s str) bool: s.len>0&&(http_wire.token(s,0,s.len)??0)==s.len
-_path(method,path str) bool:
+_http_scheme(s str) bool: str.eq_ignore_ascii(s,"http")||str.eq_ignore_ascii(s,"https")
+_path(method,scheme,path str) bool:
+ if path.len==0: return !_http_scheme(scheme)
  if path=="*": return method=="OPTIONS"
  // The authority is separate. Preserve leading empty path segments.
- path.len>0&&path[0]=='/'&&url.valid_target_chars(path[1..])
+ path[0]=='/'&&url.valid_target_chars(path[1..])
 
 pkg parse_status3(s str) ?uint:
  if s.len!=3: return none
@@ -101,10 +103,10 @@ pkg valid_req(method,authority,scheme,path,body str,hdr_buf str,hdrs *vec.Vec<hp
  if is_conn:
   if scheme.len!=0||path.len!=0||!http_host.valid_target("CONNECT",authority): return false
  else:
-  if !valid_scheme(scheme)||!_path(method,path): return false
+  if !valid_scheme(scheme)||!_path(method,scheme,path): return false
   if is_star {if authority.len!=0: return false}
   elif authority.len==0:
-   if str.eq_ignore_ascii(scheme,"http")||str.eq_ignore_ascii(scheme,"https"): return false
+   if _http_scheme(scheme): return false
   elif !http_host.valid(authority): return false
  dp=if is_conn: 0 else: _scheme_port(scheme)
  has_cl=false;has_host=false
@@ -217,9 +219,9 @@ pkg validate_req_headers(pool str,hdrs *vec.Vec<hpack.Hdr>) bool:
  if method=="CONNECT":
   if pm!=9||(has_cl&&cl_v!=0)||!http_host.valid_target("CONNECT",auth): return false
   return !has_host||http_host.matches_target(host_v,auth,false,0)
- if (pm&7)!=7||!valid_scheme(scheme)||!_path(method,path): return false
+ if (pm&7)!=7||!valid_scheme(scheme)||!_path(method,scheme,path): return false
  if method=="OPTIONS"&&path=="*":
   return pm==7&&(!has_host||http_host.valid(host_v))
- if pm==7: return !str.eq_ignore_ascii(scheme,"http")&&!str.eq_ignore_ascii(scheme,"https")
+ if pm==7: return !_http_scheme(scheme)
  if pm!=15||!http_host.valid(auth): return false
  !has_host||http_host.matches_target(host_v,auth,false,_scheme_port(scheme))

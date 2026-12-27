@@ -283,6 +283,38 @@ test "HTTP/2 asterisk OPTIONS omits authority":
   hpack.hdr_name(pool.as_str(),hs[2])==":path"&&hpack.hdr_name(pool.as_str(),hs[3])=="host")
  resp.close();cli.close();srv.close();ln.close()
 
+test "HTTP/2 preserves an empty path for a non-HTTP URI":
+ cfg=h2.H2Config{}
+ ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,2000)?
+ srv=ln.accept()?
+ dl=net.deadline_after(2000)?
+ for scheme in ["http","HTTPS"]:
+  bad=h2.request("GET","example.test",scheme,"")
+  wire=h2.encode_req_headers(&cfg,&bad)
+  pool=str.buf_new();hs=vec.new<hpack.Hdr>()
+  hpack.decode_block(wire.as_str(),8,&pool,&hs)?
+  assert(!h2.validate_req_headers(pool.as_str(),&hs))
+  rejected=false
+  _=cli.send_timeout(&cfg,&bad,0,net.deadline_remaining(dl)) !badh2 {rejected=true;h2.H2Resp{}}
+  assert(rejected&&cli.next_sid==1&&!cli.dead)
+ h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"",dl)?
+ h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x88",dl)?
+ want=h2.request("GET","example.test","ftp","")
+ resp=cli.send_timeout(&cfg,&want,0,net.deadline_remaining(dl))?
+ assert(resp.status==200)
+ pre byte[24];srv.read_exact_deadline(pre[..],dl)?
+ _=h2.read_frame_deadline(&srv,16384,dl)?
+ frame=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(frame.ftype==h2.FT_HEADERS&&frame.sid==1)
+ pool=str.buf_new();hs=vec.new<hpack.Hdr>()
+ hpack.decode_block(frame.payload.as_str(),8,&pool,&hs)?
+ assert(h2.validate_req_headers(pool.as_str(),&hs))
+ assert(hs.len==4&&hpack.hdr_name(pool.as_str(),hs[3])==":path"&&hpack.hdr_val(pool.as_str(),hs[3])=="")
+ hs.truncate(3)
+ assert(!h2.validate_req_headers(pool.as_str(),&hs))
+ cli.close();srv.close();ln.close()
+
 test "HTTP/2 accepts a file request without authority":
  block=str.buf_new()
  hpack.enc_header(&block,":method","GET",false)
