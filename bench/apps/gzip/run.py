@@ -154,8 +154,7 @@ def build_qq(qq, binary, child_env):
                 safety={key: safety[key] for key in checks})
 
 
-def python_jobs(args, source, temp, jobs, modules, child_env):
-    # Resolve extensions exactly as the timed programs do, including their working directory.
+def python_probes(args):
     probes = {"zlib": "import zlib as native\nprint(native.ZLIB_RUNTIME_VERSION)"}
     if args.zlib_ng:
         probes["zlib-ng"] = ("from zlib_ng import __version__, zlib_ng as native\n"
@@ -163,8 +162,13 @@ def python_jobs(args, source, temp, jobs, modules, child_env):
     if args.cramjam:
         probes["cramjam"] = ("import cramjam\nfrom cramjam import cramjam as native\n"
                              "print(cramjam.__version__, cramjam.backend)")
+    return probes
+
+
+def python_jobs(args, source, temp, jobs, modules, child_env):
+    # Resolve extensions exactly as the timed programs do, including their working directory.
     versions = {}
-    for codec, probe in probes.items():
+    for codec, probe in python_probes(args).items():
         python = [sys.executable, "-B", "-c"]
         probe += "\nprint(getattr(native, '__file__', 'builtin'))"
         result = subprocess.run([*python, probe], cwd=temp, env=child_env, text=True, capture_output=True, timeout=30)
@@ -230,6 +234,7 @@ def main() -> int:
                     help="ndjson rounds the requested size up to a complete record")
     ap.add_argument("--input", type=pathlib.Path, help="use an existing file of at least 200 MiB")
     ap.add_argument("--runs", type=int, help="default to full balanced blocks covering at least nine rounds")
+    ap.add_argument("--comparison", action="store_true", help="require at least nine rounds and no partial blocks")
     ap.add_argument("--level", type=int, choices=LEVELS, default=6)
     ap.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
     decode_reference = "flate2-rust"
@@ -255,8 +260,9 @@ def main() -> int:
     args = ap.parse_args()
     if args.json is not None and os.path.lexists(args.json):
         ap.error(f"report already exists at {args.json}")
-    if args.decode and (args.zlib_ng_cli or any(getattr(args, key.replace("-", "_") + "_bin")
-                                               for key in references if key != decode_reference)):
+    reference_bins = {key: value for key in references
+                      if (value := getattr(args, key.replace("-", "_") + "_bin"))}
+    if args.decode and (args.zlib_ng_cli or reference_bins.keys() - {decode_reference}):
         ap.error("external encoder commands only support compression")
     if not args.decode and args.decode_archive:
         ap.error("--decode-archive requires --decode")
@@ -280,6 +286,17 @@ def main() -> int:
         ap.error("--size-mib must be at least 200")
     if args.runs is not None and args.runs < 1:
         ap.error("--runs must be positive")
+    inline_codecs = native is None and python_cli is None
+    # Each cohort has qq, GNU gzip, one backend choice and any selected external encoders.
+    count = 2 + len(reference_bins) + (len(python_probes(args)) if inline_codecs else 1)
+    kind = schedule_kind(count)
+    block = balance_block(count, kind)
+    min_comparison_rounds = 9
+    default_runs = ((min_comparison_rounds + block - 1) // block) * block
+    runs = args.runs or default_runs
+    if args.comparison and (runs < min_comparison_rounds or runs % block):
+        ap.error(f"--comparison requires at least nine rounds in complete blocks of {block} for {count} programs. "
+                 f"Use --runs {default_runs} or omit --runs.")
     qq = pathlib.Path(args.qq_bin).resolve()
     if not qq.is_file():
         ap.error(f"qq compiler not found at {qq}")
@@ -343,7 +360,6 @@ def main() -> int:
         if not python_cli:
             jobs["gzip"] = gnu_job
         modules = {}
-        inline_codecs = native is None and python_cli is None
         if native:
             version = subprocess.check_output([native, "--version"], cwd=temp, env=child_env,
                                               text=True, timeout=30).strip()
@@ -354,21 +370,19 @@ def main() -> int:
             jobs["zlib-ng-native"] = ([native, *command], output, False)
         elif inline_codecs:
             versions.update(python_jobs(args, source, temp, jobs, modules, child_env))
-        for flag, label in references.items():
-            executable = getattr(args, flag.replace("-", "_") + "_bin")
-            if executable:
-                binary_path = pathlib.Path(executable).resolve(strict=True)
-                suffix = "out" if args.decode else "gz"
-                output = temp / f"{label}.{suffix}"
-                command = native_args(source, output, level, decoded_size=decoded_size)
-                jobs[label] = ([binary_path, *command], output, False)
+        for flag, executable in reference_bins.items():
+            label = references[flag]
+            binary_path = pathlib.Path(executable).resolve(strict=True)
+            suffix = "out" if args.decode else "gz"
+            output = temp / f"{label}.{suffix}"
+            command = native_args(source, output, level, decoded_size=decoded_size)
+            jobs[label] = ([binary_path, *command], output, False)
         if python_cli:
             jobs["gzip"] = gnu_job
             versions["python-zlib-ng"] = zlib_ng_cli_job(python_cli, level, source, temp, jobs, modules, child_env)
+        if len(jobs) != count:
+            raise RuntimeError("benchmark programs differ from the round plan")
         operation = "decompress" if args.decode else "compress"
-        kind = schedule_kind(len(jobs))
-        block = balance_block(len(jobs), kind)
-        runs = args.runs or ((9 + block - 1) // block) * block
         affinity = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
         print(f"operation={operation} rounds={runs} warmups=1 rss=separate-sampled-VmHWM "
               f"schedule={kind} order={'partial' if runs % block else 'balanced'} affinity={affinity or 'unknown'}")
@@ -406,7 +420,7 @@ def main() -> int:
                 or any(hashes[name] != digest(path) for name, path in inputs.items())
                 or digest(source) != source_sha or (args.decode and digest(corpus) != expected_sha)):
             raise RuntimeError("benchmark input, executable, harness or codec module changed during the run")
-        summary = summarize(results, jobs, expected_size, args.decode) if runs >= 9 else None
+        summary = summarize(results, jobs, expected_size, args.decode) if runs >= min_comparison_rounds else None
         if summary is None:
             print("Smoke check passed. Use at least nine rounds for a comparison.")
         if args.json:
