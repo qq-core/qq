@@ -1,0 +1,45 @@
+/// Schedule larger chunks first. Break ties by source order so each C unit is reproducible.
+import std/sort
+
+struct _ChunkRank: weight,index uint
+
+_cmp_chunk(a,b _ChunkRank) int:
+ if a.weight!=b.weight: return if a.weight > b.weight: -1 else: 1
+ if a.index < b.index: -1 elif a.index > b.index: 1 else: 0
+
+_sort_full_rank(weights const []uint,ord *Vec<uint>) uses alloc:
+ n=weights.len
+ // Equal weights keep their original order so unit placement stays identical.
+ use ranks=vec.with_cap<_ChunkRank>(n)
+ for ci,w in weights: ranks.push(_ChunkRank{weight=w index=ci})
+ sort.sort_by(ranks[..],_cmp_chunk)
+ for i,rank in ranks: ord[i]=rank.index
+
+pkg build(weights const []uint) Vec<uint> uses alloc:
+ n=weights.len
+ ord=vec.zeros<uint>(n)
+ // Keep insertion sort for small and nearly sorted inputs.
+ limit=if n < 96: n*n elif n > 1024: n else: 1024
+ shifts=0
+ for i,kw in weights:
+  j=i
+  while j > 0:
+   prev=ord[j - 1]
+   if weights[prev]>=kw: break
+   ord[j]=prev;j--
+  ord[j]=i
+  if j==i: continue
+  shifts+=i - j
+  if shifts > limit: break
+ if shifts <=limit: return ord
+
+ // Pack descending weight and ascending index when both fit in a word.
+ bits=64 - clz(n - 1)
+ limit_weight=0xffff_ffff_ffff_ffff>>bits
+ mask=(1 <<bits) - 1
+ for i,w in weights:
+  if w > limit_weight {_sort_full_rank(weights,&ord);return ord}
+  ord[i]=((limit_weight - w) <<bits)|i
+ sort.slice_u64(ord[..])
+ for i..n: ord[i]&=mask
+ ord
