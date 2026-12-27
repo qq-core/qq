@@ -5,6 +5,7 @@ module.exports = function checkErrorPayloads(read, preview, style) {
   if (style === 3) {
     unusedGoPayloads(read, preview)
     goTryWidening(read, preview)
+    goTryReassignment(read, preview)
   }
   const source = `type Read=eof|bad(uint)
 type Flag=bad(bool)
@@ -240,6 +241,88 @@ shadowed(n byte) uint!zero:
         assert.equal(links.length, 1, name + '\n' + text)
         assert.equal(links[0].value, 'uint')
         assert.equal(lines[row(text, links[0].at) - 1], row(source, start))
+      }
+    }
+  }
+}
+
+function goTryReassignment(read, preview) {
+  const fixture = `mut hits=0
+narrow(n byte) byte!zero uses state:
+ hits+=1
+ if n==0: fail zero
+ n
+plain(n byte) byte: n
+_seed<uint>(n uint) uint: n
+_try_seed<uint>(n uint) uint!zero: n
+wide(n byte) uint!zero uses state:
+ result uint=17
+ result=narrow(n)?
+ result
+shadowed(n byte) uint!zero uses state:
+ result uint=17
+ if n>1:
+  result byte=29
+  result=narrow(n)?
+  return result as uint
+ result=narrow(n)?
+ result
+continued(n byte) uint!zero uses state:
+ result uint
+ result=narrow(
+  n
+ )?
+ result
+trusted(n byte) uint!zero uses state:
+ result uint=17
+ result=trust { narrow(n)? }
+ result
+inferred(n byte) byte!zero uses state:
+ result=_seed<byte>(1)
+ result=narrow(n)?
+ result
+inferred_trust(n byte) byte!zero uses state:
+ result=trust { _try_seed<byte>(1)? }
+ result=narrow(n)?
+ result
+infallible(n byte) byte!zero:
+ result byte=17
+ result=plain(n)?
+ result
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, 3)
+    const { text, lines } = view
+    assert.ok(!view.paused && !view.mixed, text)
+    assert.deepEqual(preview(source, 3), view)
+    assert.deepEqual(read(source, 3), { ...view, sites })
+    const expected = { wide: [true], shadowed: [false, true], continued: [true],
+      trusted: [true], inferred: [false], inferred_trust: [false], infallible: [] }
+    for (const [name, widths] of Object.entries(expected)) {
+      const from = text.indexOf('func ' + name + '(')
+      assert.ok(from >= 0, name)
+      const end = text.indexOf('\nfunc ', from)
+      const fn = text.slice(from, end < 0 ? text.length : end)
+      const assignments = [...fn.matchAll(/result = (uint\()?result\d+\)?/g)]
+      assert.deepEqual(assignments.map(match => !!match[1]), widths, fn)
+    }
+    assert.match(text, /result = plain\(n\)/)
+    assert.match(text, /\/\* trust \*\/ result\d+, err := narrow\(n\)/)
+    for (const match of text.matchAll(/uint\(result\d+\)/g)) {
+      assert.ok(sites.every(site => site.at < match.index || site.at >= match.index + match[0].length), text)
+    }
+    for (const match of source.matchAll(/result=(?:trust \{ )?narrow\(/g)) {
+      const start = match.index + match[0].indexOf('narrow')
+      const arg = source.indexOf('n', start + 'narrow('.length)
+      const positions = [[start, 'narrow'], [arg, 'n']]
+      if (row(source, start) === row(source, arg)) positions.push([match.index, 'result'])
+      for (const [at, value] of positions) {
+        const links = sites.filter(site => site.start === at)
+        assert.equal(links.length, 1, [at, value, text].join('\n'))
+        assert.equal(links[0].value, value)
+        assert.equal(lines[row(text, links[0].at) - 1], row(source, at))
       }
     }
   }

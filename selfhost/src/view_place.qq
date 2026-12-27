@@ -21,6 +21,15 @@ bind_to(use v *View,lhs uint,fresh bool,written bool=false) uses alloc:
  place(v,lhs);v.put(if fresh&&lang==GO: " := " else: " = ")
  if track_sites&&sites.len>mark&&first>0: view_sites.assignment_rows(v,lhs,mark,first,offset)
 
+pkg update_local(use v *View,name str,id,elem uint) uint:
+ for i..names.len:
+  slot=names.len-1-i
+  if names[slot].name!=name: continue
+  names[slot].initial=id;names[slot].has_initial=true
+  names[slot].vec_elem=elem;names[slot].has_vec_elem=elem!=NO
+  return slot
+ NO
+
 direct(use v *View,st Stmt) bool:
  with tree
  dst=exprs[st.a];value=exprs[st.c]

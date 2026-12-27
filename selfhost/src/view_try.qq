@@ -193,10 +193,10 @@ pkg converted_tail(use v *View,e Expr,di,to uint) bool uses alloc:
  v.put("return ");_emit_value(v,slot,to);v.put(", nil")
  true
 
-pkg assign(use v *View,lhs uint,e Expr,fresh bool,trusted bool=false) bool uses alloc:
+pkg assign(use v *View,lhs uint,e Expr,fresh bool,to uint,trusted bool=false) bool uses alloc:
  with tree
  if exprs[lhs].kind!=EK_IDENT: return false
- n=count(v,e)
+ n,di=result(v,e)
  if n==NO: return false
  drop=exprs[lhs].s=="_"
  if !drop&&n!=1&&n!=PLAIN: return false
@@ -207,8 +207,9 @@ pkg assign(use v *View,lhs uint,e Expr,fresh bool,trusted bool=false) bool uses 
  elif drop: _drop(v,e.a,n,lhs)
  elif fresh {v.expr(lhs);_bind(v,e.a)}
  else:
+  cast=if _converts(v,di,to): to else: NO
   slot=_saved(v,e)
-  view_place.bind_to(v,lhs,false);v.put(names[slot].name)
+  view_place.bind_to(v,lhs,false);_emit_value(v,slot,cast)
  true
 
 pkg typed(use v *View,st Stmt,e Expr) bool uses alloc:

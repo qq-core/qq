@@ -148,17 +148,15 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
    v.line(seen);_assign(v,st,written,false)
    replacement=saved;return
   replacement=saved
- fresh=(st.b==AO_SET&&target.kind==EK_IDENT&&target.s!="_"&&!view_scope.implicit(v)&&
-  !v.known(target.s)&&!v.field(target.s)&&!has_name(globals.as_slice(),target.s))
  vec_elem=view_names.go_vec_element_expr(v,st.c)
- if fresh: names.push(_binding(v,target.s,st.c,vec_elem))
- elif st.b==AO_SET&&target.kind==EK_IDENT:
-  for i..names.len:
-   j=names.len-1-i
-   if names[j].name==target.s:
-    names[j].initial=st.c;names[j].has_initial=true
-    names[j].vec_elem=vec_elem;names[j].has_vec_elem=vec_elem!=NO;break
- if lang==GO&&st.b==AO_SET&&e.kind==EK_TRY&&view_try.assign(v,st.a,e,fresh): return
+ fresh=false;to=NO
+ if st.b==AO_SET&&target.kind==EK_IDENT:
+  slot=view_place.update_local(v,target.s,st.c,vec_elem)
+  if slot!=NO:
+   if names[slot].written_type: to=names[slot].ty
+  elif target.s!="_"&&!view_scope.implicit(v)&&!v.field(target.s)&&!has_name(globals.as_slice(),target.s):
+   fresh=true;names.push(_binding(v,target.s,st.c,vec_elem))
+ if lang==GO&&st.b==AO_SET&&e.kind==EK_TRY&&view_try.assign(v,st.a,e,fresh,to): return
  if st.b==AO_SET&&target.kind==EK_IDENT&&target.s=="_":
   if e.kind==EK_CALL: return view_discard.render(v,st.c)
   if e.kind==EK_TRY&&(lang==JS||(lang==PY&&exprs[e.a].kind==EK_CALL)) {v.expr(st.c);return}
@@ -166,7 +164,7 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
   drop=target.kind==EK_IDENT&&target.s=="_"
   view_catch.render(v,e,if drop: NO else: st.a,fresh,false,"",drop,link_lhs=true)
   return
- if st.b==AO_SET&&view_unpack.trust_try_assign(v,st,e,fresh,written): return
+ if st.b==AO_SET&&view_unpack.trust_try_assign(v,st,e,fresh,written,to): return
  if st.b==AO_QQ: return view_place.fill(v,st)
  direct=st.b==AO_SET&&(e.kind in EK_IF,EK_MATCH)&&view_place.direct(v,st)
  if direct&&e.kind==EK_IF&&_conditional(v,ifs[e.a]):

@@ -7,6 +7,8 @@ constant(ctx const *Ctx,id uint) bool: ctx.exprs[id].kind in EK_STR,EK_BOOL,EK_I
 declaration(use v *View,st Stmt,written bool) uses alloc:
  with tree
  if lang==GO:
+  // The local binding was registered before rendering its written type.
+  if st.kind==SK_DECL: names[names.len-1].written_type=true
   literal=st.b!=NO&&exprs[st.b].kind==EK_ARRAY
   if st.b!=NO&&exprs[st.b].kind==EK_TRY&&view_try.typed(v,st,exprs[st.b]): return
   v.put("var ")

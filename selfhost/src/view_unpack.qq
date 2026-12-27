@@ -152,7 +152,7 @@ pkg tuple_if_value(use v *View,start,n,id uint) uses alloc:
  if !known_err: names.push(Binding{name=go_err ty=NO})
  view_try.guard(v)
 
-pkg trust_try_assign(use v *View,st Stmt,e Expr,fresh,written bool) bool uses alloc:
+pkg trust_try_assign(use v *View,st Stmt,e Expr,fresh,written bool,to uint) bool uses alloc:
  with tree
  if e.kind!=EK_TRUST||e.flag||e.b!=1||optional_result||in_test: return false
  body=stmts[ids[e.a]]
@@ -170,7 +170,7 @@ pkg trust_try_assign(use v *View,st Stmt,e Expr,fresh,written bool) bool uses al
    view_place.bind_to(v,st.a,fresh,written);v.helper("trust");v.expr(body.a);v.put(")");return true
   if value_ty>=tys.len||tys[value_ty].kind==TE_TUPLE: return false
   if fresh&&value_ty!=NO&&names.len>0: names[names.len-1].ty=value_ty
-  if !view_try.assign(v,st.a,tried,fresh,true):
+  if !view_try.assign(v,st.a,tried,fresh,to,true):
    view_place.bind_to(v,st.a,fresh,written);v.helper("trust");v.expr(body.a);v.put(")")
  elif lang==PY:
   v.put("with trust()");v.begin();v.line(seen)
