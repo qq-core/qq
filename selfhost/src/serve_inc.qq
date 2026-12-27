@@ -180,7 +180,7 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
  // Callable error sets and payload schemas have cross-module indices.
  // The body copier does not relocate them or rebuild the global registry.
  for errors in [query_cache.error_syntax(sm.ctx),query_cache.error_syntax(&tmp)]:
-  if errors.payload: return false
+  if errors.payload||errors.typed||errors.callable: return false
  if !_same_edges(sm.ctx,&tmp,psc.prelude,prelude,fi,peer_names): return false
  m = sm.ctx.mods[fi]; tm = tmp.mods[0]
  if m.decl_n != tm.decl_n: return false

@@ -6,16 +6,18 @@ struct Counts:
  imports,imp_items,decls,fndecls,fields,params,variants uint
  imethods,ext_clauses,strs,ids,tys,exprs,stmts,ifs,elifs uint
  pats,arms,carms,err_tys,cargs,lfields,lam_params uint
- error_alias_sites uint
+ callable_errors,callable_sites,error_alias_sites uint
 
 // The parser sets these flags while appending the corresponding syntax.
-pkg struct ErrorSyntax: payload bool
+pkg struct ErrorSyntax: payload,typed,callable bool
 
 pkg error_syntax(ctx const *Ctx) ErrorSyntax:
- ErrorSyntax{payload=ctx.has_fail_payload}
+ ErrorSyntax{ctx.has_fail_payload ctx.has_payload_type ctx.has_callable_type}
 
 pkg ErrorSyntax.restore(ctx *Ctx):
  ctx.has_fail_payload=payload
+ ctx.has_payload_type=typed
+ ctx.has_callable_type=callable
 
 pkg counts(ctx const *Ctx) Counts:
  out=Counts{}
@@ -135,7 +137,7 @@ Plan._replace(ctx *Ctx,src str) bool uses alloc mem io:
  e=edges[0]
  old=e.end.errors
  cur=error_syntax(&root)
- if old.payload!=cur.payload: return false
+ if old.payload!=cur.payload||old.typed!=cur.typed||old.callable!=cur.callable: return false
  // A different import path needs resolution even when both file names have the same length.
  if root.imports.len!=e.end.counts.imports: return false
  for i..root.imports.len:
