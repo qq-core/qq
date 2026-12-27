@@ -309,7 +309,8 @@ pkg inflate_chunk(s str,pos_p *uint,out *str.Buf,max_out uint,lit,dst *HT,state 
  state.bits=br.bits&7; state.buf=br.buf&((1<<state.bits)-1); *pos_p=br.pos-(br.bits>>3)
  _MORE
 
-/// Appends one raw DEFLATE stream to a separate buffer. Exceeding `max_out` new bytes fails with `bomb`. Any error restores the original contents.
+/// Appends one raw DEFLATE stream to a separate buffer. Trailing bytes fail with `baddeflate`.
+/// Exceeding `max_out` appended bytes fails with `bomb`. On error, `out` is unchanged.
 inflate_into(data const []byte,out *str.Buf,max_out uint)!baddeflate|bomb uses alloc:
  start=out.len; rc=frame.decode_into(data,out,frame.end_limit(start,max_out),true)
  if rc!=_OK:
@@ -317,13 +318,13 @@ inflate_into(data const []byte,out *str.Buf,max_out uint)!baddeflate|bomb uses a
   if rc==_EBOMB: fail bomb
   fail baddeflate
 
-/// Inflates a raw RFC 1951 DEFLATE stream, failing with `bomb` if output exceeds `max_out`.
+/// Inflates one raw RFC 1951 DEFLATE stream. Trailing bytes fail with `baddeflate`. Exceeding `max_out` fails with `bomb`.
 inflate_str(s str,max_out uint) str.Buf!baddeflate|bomb uses alloc:
  out=frame.output(s.len,max_out)
  inflate_into(s,&out,max_out)?
  out
 
-/// Inflates raw DEFLATE bytes into a new buffer, returning `bomb` above `max_out` bytes.
+/// Inflates one raw DEFLATE stream into a new buffer. Trailing bytes fail with `baddeflate`. Exceeding `max_out` fails with `bomb`.
 inflate(data const []byte,max_out uint) str.Buf!baddeflate|bomb uses alloc: inflate_str(data,max_out)?
 
 /// Verifies concatenated gzip members through EOF with bounded memory.
