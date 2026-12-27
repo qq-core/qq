@@ -4,20 +4,17 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import pathlib
 import platform
 import random
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
-import time
 import zlib
-from contextlib import contextmanager
+from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 APP = pathlib.Path(__file__).with_name("main.qq")
@@ -25,7 +22,8 @@ MIB = 1024 * 1024
 CHUNK = MIB
 
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import check_qq, digest, order, vmhwm
+from apps.flagship import check_qq, digest, source_revision
+from apps.gzip.measurements import compare, summarize, verify, write_report
 
 
 def make_ndjson(path: pathlib.Path, minimum: int) -> None:
@@ -133,68 +131,14 @@ def make_corpus(path: pathlib.Path, size_mib: int, profile: str = "mixed") -> No
             mixed_remaining -= n
 
 
-@contextmanager
-def staged_output(output):
-    stream = tempfile.NamedTemporaryFile(mode="wb", prefix=f".{output.name}.", dir=output.parent, delete=False)
-    stage = pathlib.Path(stream.name)
-    try:
-        with stream:
-            yield stream
-        stage.replace(output)
-    except BaseException:
-        stage.unlink(missing_ok=True)
-        raise
-
-
-def run_job(name, job, child_env, *, observe=False, atomic_stdout=False):
-    cmd, output, to_stdout = job
-    output.unlink(missing_ok=True)
-    stream = output if to_stdout else pathlib.Path(os.devnull)
-    start = None if observe else time.perf_counter_ns()
-    with (staged_output(output) if to_stdout and atomic_stdout else stream.open("wb")) as f:
-        if observe:
-            done, peak = vmhwm(cmd, cwd=output.parent, stdout=f, env=child_env, timeout=600)
-        else:
-            done = subprocess.run(cmd, cwd=output.parent, stdout=f, stderr=subprocess.PIPE, env=child_env,
-                                  timeout=600)
-            peak = None
-        if done.returncode:
-            raise RuntimeError(f"{name} failed with {done.returncode}: {done.stderr.decode(errors='replace')}")
-    elapsed = None if start is None else time.perf_counter_ns() - start
-    return output.stat().st_size, elapsed, peak
-
-
-def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concatenated: bool = False) -> None:
-    decoder = zlib.decompressobj(31)
-    h = hashlib.sha256()
-    total = 0
-    with path.open("rb") as f:
-        while block := f.read(CHUNK):
-            while block:
-                if decoder.eof:
-                    if not concatenated:
-                        raise RuntimeError(f"trailing gzip data in {path.name}")
-                    decoder = zlib.decompressobj(31)
-                plain = decoder.decompress(block, min(CHUNK, expected_size - total + 1))
-                block = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
-                total += len(plain)
-                if total > expected_size:
-                    raise RuntimeError(f"oversized decoded data in {path.name}")
-                h.update(plain)
-    if not decoder.eof:
-        raise RuntimeError(f"incomplete gzip data in {path.name}")
-    if total != expected_size or h.hexdigest() != expected_sha:
-        raise RuntimeError(f"decoded output mismatch for {path.name}: {total} bytes, sha256 {h.hexdigest()}")
-
-
 def build_qq(qq, binary, child_env):
     compiler_sha = digest(qq)
     safety = check_qq(qq, APP, env=child_env)
     checks = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
     print(" ".join(f"{k}={safety[k]}" for k in (*checks, "reachable_trust_count", "reachable_extern_count")))
     receipt = binary.with_suffix(".json")
-    build = subprocess.run([qq, "build", "--release", "--receipt", receipt, "-o", binary, APP],
-                           env=child_env, capture_output=True, text=True)
+    argv = [qq, "build", "--release", "--receipt", receipt, "-o", binary, APP]
+    build = subprocess.run(argv, env=child_env, capture_output=True, text=True)
     if build.returncode:
         raise RuntimeError(f"qq build failed: {build.stderr or build.stdout}")
     proof = json.loads(receipt.read_text())
@@ -203,7 +147,8 @@ def build_qq(qq, binary, child_env):
         raise RuntimeError("qq compiler changed or the release binary differs from its receipt")
     print(f"qq={qq} compiler={proof['compiler']} target={proof['target']} release=yes compiler_sha256={compiler_sha} "
           f"source_sha256={proof['source_sha256']} artifact_sha256={proof['artifact_sha256']}")
-    return proof["artifact_sha256"]
+    return dict(argv=list(map(str, argv)), compiler_sha256=compiler_sha, receipt=proof,
+                safety={key: safety[key] for key in checks})
 
 
 def python_codec(codec, level, decode):
@@ -228,46 +173,6 @@ with open(sys.argv[1],'rb') as a,open(sys.argv[2],'wb') as b:
 """
 
 
-def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False):
-    measured = {name: [] for name in jobs}
-    sizes, peaks = {}, {}
-    for number in range(runs + 1):
-        # A separate observed warmup leaves the process timer free of RSS sampling.
-        for name in order(list(jobs), number - 1):
-            output = jobs[name][1]
-            size, elapsed, peak = run_job(name, jobs[name], child_env, observe=number == 0,
-                                          atomic_stdout=atomic_stdout)
-            if decode:
-                if size != expected_size or digest(output) != expected_sha:
-                    raise RuntimeError(f"{name} decoded different bytes")
-            else:
-                verify(output, expected_sha, expected_size)
-            if sizes.setdefault(name, size) != size:
-                raise RuntimeError(f"{name} output size varied across runs")
-            if number == 0:
-                peaks[name] = peak
-                print(f"warmup {name} sampled_VmHWM_KiB={peak or 'unavailable'} verified=yes", flush=True)
-            else:
-                measured[name].append(elapsed)
-                print(f"round={number} {name} output_bytes={size} wall_ns={elapsed} verified=yes", flush=True)
-    return measured, sizes, peaks
-
-
-def summarize(measured, sizes, peaks, expected_size, decode):
-    for name, times in measured.items():
-        size = sizes[name]
-        elapsed = statistics.median(times) / 1e9
-        speed = expected_size / elapsed
-        ratio = "" if decode else f" ratio={size / expected_size:.9f}"
-        print(f"median {name} output_bytes={size}{ratio} wall_s={elapsed:.6f} "
-              f"MB_s={speed / 1e6:.2f} MiB_s={speed / MIB:.2f} "
-              f"sampled_VmHWM_KiB={peaks[name] or 'unavailable'} verified=all")
-        if name != "qq" and not decode:
-            diff = sizes["qq"] - size
-            print(f"reference={name} qq_minus_reference_bytes={diff:+d} qq_relative_pct={100 * diff / size:+.6f} "
-                  f"qq_within_1pct={100 * abs(diff) <= size}")
-
-
 def python_jobs(args, source, temp, jobs, modules, child_env):
     # Resolve extensions exactly as the timed programs do, including their working directory.
     probes = {"zlib": "import zlib as native\nprint(native.ZLIB_RUNTIME_VERSION)"}
@@ -277,6 +182,7 @@ def python_jobs(args, source, temp, jobs, modules, child_env):
     if args.cramjam:
         probes["cramjam"] = ("import cramjam\nfrom cramjam import cramjam as native\n"
                              "print(cramjam.__version__, cramjam.backend)")
+    versions = {}
     for codec, probe in probes.items():
         python = [sys.executable, "-B", "-c"]
         probe += "\nprint(getattr(native, '__file__', 'builtin'))"
@@ -290,6 +196,8 @@ def python_jobs(args, source, temp, jobs, modules, child_env):
         output = temp / f"{codec}.out"
         script = python_codec(codec, args.level, args.decode)
         jobs[f"python-{codec}"] = ([*python, script, source, output], output, False)
+        versions[f"python-{codec}"] = version
+    return versions
 
 
 def zlib_ng_cli_job(cli, level, source, temp, jobs, modules, child_env):
@@ -299,6 +207,26 @@ def zlib_ng_cli_job(cli, level, source, temp, jobs, modules, child_env):
     print("python-zlib-ng", json.dumps(identity, sort_keys=True))
     output = temp / "zlib-ng.out"
     jobs["python-zlib-ng"] = ([*command, source, output, level], output, False)
+    return identity
+
+
+def cpu_model():
+    try:
+        with open("/proc/cpuinfo", encoding="utf8") as cpuinfo:
+            for line in cpuinfo:
+                if line.startswith("model name"):
+                    return line.partition(":")[2].strip()
+    except OSError:
+        pass
+    return platform.processor() or None
+
+
+def governor(cpu):
+    path = pathlib.Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_governor")
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
 
 
 def main() -> int:
@@ -333,8 +261,11 @@ def main() -> int:
                     help="replace Python codecs with a zlib-ng encoder script for compression. "
                          "Accepts INPUT OUTPUT LEVEL, publishes atomically and reports JSON with --identity")
     ap.add_argument("--cramjam", action="store_true", help="also measure the Python cramjam gzip binding")
+    ap.add_argument("--json", type=pathlib.Path, help="write a new JSON report with every verified sample")
     ap.add_argument("--keep", action="store_true", help="keep generated corpus and outputs")
     args = ap.parse_args()
+    if args.json is not None and os.path.lexists(args.json):
+        ap.error(f"report already exists at {args.json}")
     if args.decode and (args.zlib_ng_cli or any(getattr(args, key.replace("-", "_") + "_bin")
                                                for key in references if key != decode_reference)):
         ap.error("external encoder commands only support compression")
@@ -373,13 +304,15 @@ def main() -> int:
         child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std"), "TMPDIR": str(temp)}
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
-        harness = {"app": APP, "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py"}
+        harness = {"app": APP, "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py",
+                   "measurements": APP.with_name("measurements.py")}
         if native:
             harness["included-adapter-source"] = APP.with_name("zlib_ng.c")
         if python_cli:
             harness["zlib-ng-cli"] = python_cli
         pinned = {name: digest(path) for name, path in harness.items()}
-        binary_sha = build_qq(qq, binary, child_env)
+        revision = source_revision() if args.json else None
+        qq_build = build_qq(qq, binary, child_env)
         level = str(args.level)
         if not args.input:
             make_corpus(corpus, args.size_mib, args.profile)
@@ -388,11 +321,14 @@ def main() -> int:
         level_label = "unknown" if args.decode_archive else level
         print(f"input_bytes={expected_size} input_sha256={expected_sha} profile={profile} level={level_label}",
               flush=True)
-        version = subprocess.check_output([gzip, "--version"], text=True, env=child_env).splitlines()[0]
-        print(f"python={sys.version.split()[0]} verifier_zlib={zlib.ZLIB_RUNTIME_VERSION} gzip={version}")
-        print(f"host={platform.platform()}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
+        versions = dict(python=sys.version.split()[0], verifier_zlib=zlib.ZLIB_RUNTIME_VERSION,
+                        gzip=subprocess.check_output([gzip, "--version"], text=True,
+                                                     env=child_env).splitlines()[0])
+        print(" ".join(f"{tool}={version}" for tool, version in versions.items()))
+        host = platform.platform()
+        print(f"host={host}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
         source = corpus
-        source_sha = expected_sha
+        source_sha, source_size = expected_sha, expected_size
         gnu = [gzip, "-n", f"-{level}", "-c", "--", corpus]
         if args.decode:
             if args.decode_archive:
@@ -401,9 +337,9 @@ def main() -> int:
                 source = temp / "reference.gz"
                 with source.open("wb") as f:
                     subprocess.run(gnu, stdout=f, env=child_env, check=True)
-            source_sha = digest(source)
-            verify(source, expected_sha, expected_size, concatenated=native is not None)
-            print(f"reference_gzip_bytes={source.stat().st_size} reference_gzip_sha256={source_sha}")
+            source_size = source.stat().st_size
+            source_sha = verify(source, expected_sha, expected_size, concatenated=native is not None)
+            print(f"reference_gzip_bytes={source_size} reference_gzip_sha256={source_sha}")
             qq_cmd = [binary, "-d", source, temp / "qq.out", str(expected_size)]
             gnu = [gzip, "-dc", "--", source]
         else:
@@ -415,12 +351,13 @@ def main() -> int:
         modules = {}
         if native:
             version = subprocess.check_output([native, "--version"], env=child_env, text=True, timeout=30).strip()
+            versions["zlib-ng-native"] = version
             print(f"zlib-ng-native version={version} executable={native}")
             output = temp / "zlib-ng-native.out"
             command = ["-d", source, output, str(expected_size)] if args.decode else [source, output, level]
             jobs["zlib-ng-native"] = ([native, *command], output, False)
         elif not python_cli:
-            python_jobs(args, source, temp, jobs, modules, child_env)
+            versions.update(python_jobs(args, source, temp, jobs, modules, child_env))
         for flag, label in references.items():
             executable = getattr(args, flag.replace("-", "_") + "_bin")
             if executable:
@@ -431,15 +368,15 @@ def main() -> int:
                 jobs[label] = ([binary_path, *command], output, False)
         if python_cli:
             jobs["gzip"] = gnu_job
-            zlib_ng_cli_job(python_cli, level, source, temp, jobs, modules, child_env)
+            versions["python-zlib-ng"] = zlib_ng_cli_job(python_cli, level, source, temp, jobs, modules, child_env)
         operation = "decompress" if args.decode else "compress"
         # Odd program counts need the reversed square too, to balance immediate predecessors.
         block = len(jobs) * (1 + len(jobs) % 2)
         runs = args.runs or ((9 + block - 1) // block) * block
+        affinity = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
         print(f"operation={operation} rounds={runs} warmups=1 rss=separate-sampled-VmHWM "
-              f"order={'partial' if runs % block else 'balanced'} "
-              f"affinity={sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else 'unknown'}")
-        print("Timing includes startup and output open through close, without fsync.")
+              f"order={'partial' if runs % block else 'balanced'} affinity={affinity or 'unknown'}")
+        print("Timing includes startup and output open through close. The runner does not call fsync.")
         atomic_stdout = native is not None or python_cli is not None
         if atomic_stdout:
             print("The runner stages GNU gzip stdout and includes its rename in the time.")
@@ -457,18 +394,36 @@ def main() -> int:
         hashes = {name: digest(path) for name, path in inputs.items()}
         for name, sha in hashes.items():
             print(f"component={name} sha256={sha}")
-        if hashes["qq"] != binary_sha:
+        if hashes["qq"] != qq_build["receipt"]["artifact_sha256"]:
             raise RuntimeError("qq executable changed after build")
+        started = datetime.now(timezone.utc).isoformat()
         results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode, atomic_stdout=atomic_stdout)
+        finished = datetime.now(timezone.utc).isoformat()
         inputs.update(harness)
         hashes.update(pinned)
-        if (any(hashes[name] != digest(path) for name, path in inputs.items())
+        if (digest(qq) != qq_build["compiler_sha256"]
+                or any(hashes[name] != digest(path) for name, path in inputs.items())
                 or digest(source) != source_sha or (args.decode and digest(corpus) != expected_sha)):
             raise RuntimeError("benchmark input, executable, harness or codec module changed during the run")
-        if runs >= 9:
-            summarize(*results, expected_size, args.decode)
-        else:
+        summary = summarize(results, jobs, expected_size, args.decode) if runs >= 9 else None
+        if summary is None:
             print("Smoke check passed. Use at least nine rounds for a comparison.")
+        if args.json:
+            report = dict(schema=1, base_revision=revision, operation=operation, profile=profile,
+                          level=None if args.decode_archive else args.level,
+                          host=dict(platform=host, cpu_model=cpu_model(), affinity=affinity,
+                                    governors=[governor(cpu) for cpu in affinity] if affinity else None),
+                          started_utc=started, finished_utc=finished,
+                          block_size=block, balanced=runs % block == 0, runner_fsync=False,
+                          atomic_gnu=atomic_stdout,
+                          input=dict(path=str(corpus), bytes=expected_size, sha256=expected_sha),
+                          timed_input=dict(path=str(source), bytes=source_size, sha256=source_sha),
+                          tools=versions, qq=qq_build, sha256=hashes,
+                          programs={name: dict(argv=list(map(str, cmd)), output=str(output), stdout=stdout)
+                                    for name, (cmd, output, stdout) in jobs.items()},
+                          **results, summary=summary)
+            write_report(args.json, report)
+            print(f"report={args.json}")
         if args.keep:
             print(f"artifacts={temp}")
         else:

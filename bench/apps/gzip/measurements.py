@@ -1,0 +1,134 @@
+"""Verify gzip outputs and record independent timing and memory samples."""
+
+import hashlib
+import json
+import os
+import pathlib
+import statistics
+import subprocess
+import tempfile
+import time
+import zlib
+from contextlib import contextmanager
+
+from apps.flagship import digest, order, vmhwm
+
+MIB = 1024 * 1024
+CHUNK = MIB
+
+
+@contextmanager
+def staged_output(output, *, replace=True):
+    prefix = f".{output.name}." if replace else ".qq-gzip-report."
+    stream = tempfile.NamedTemporaryFile(mode="wb", prefix=prefix, dir=output.parent, delete=False)
+    stage = pathlib.Path(stream.name)
+    try:
+        with stream:
+            yield stream
+        if replace:
+            stage.replace(output)
+            stage = None
+        else:
+            os.link(stage, output)
+    finally:
+        if stage is not None:
+            stage.unlink(missing_ok=True)
+
+
+def run_job(name, job, child_env, *, observe=False, atomic_stdout=False):
+    cmd, output, to_stdout = job
+    output.unlink(missing_ok=True)
+    stream = output if to_stdout else pathlib.Path(os.devnull)
+    start = None if observe else time.perf_counter_ns()
+    with (staged_output(output) if to_stdout and atomic_stdout else stream.open("wb")) as f:
+        if observe:
+            done, peak = vmhwm(cmd, cwd=output.parent, stdout=f, env=child_env, timeout=600)
+        else:
+            done = subprocess.run(cmd, cwd=output.parent, stdout=f, stderr=subprocess.PIPE, env=child_env,
+                                  timeout=600)
+            peak = None
+        if done.returncode:
+            raise RuntimeError(f"{name} failed with {done.returncode}: {done.stderr.decode(errors='replace')}")
+    elapsed = None if start is None else time.perf_counter_ns() - start
+    return output.stat().st_size, elapsed, peak
+
+
+def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concatenated: bool = False) -> str:
+    decoder = zlib.decompressobj(31)
+    h = hashlib.sha256()
+    archive = hashlib.sha256()
+    total = 0
+    with path.open("rb") as f:
+        while block := f.read(CHUNK):
+            archive.update(block)
+            while block:
+                if decoder.eof:
+                    if not concatenated:
+                        raise RuntimeError(f"trailing gzip data in {path.name}")
+                    decoder = zlib.decompressobj(31)
+                plain = decoder.decompress(block, min(CHUNK, expected_size - total + 1))
+                block = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
+                total += len(plain)
+                if total > expected_size:
+                    raise RuntimeError(f"oversized decoded data in {path.name}")
+                h.update(plain)
+    if not decoder.eof:
+        raise RuntimeError(f"incomplete gzip data in {path.name}")
+    if total != expected_size or h.hexdigest() != expected_sha:
+        raise RuntimeError(f"decoded output mismatch for {path.name}: {total} bytes, sha256 {h.hexdigest()}")
+    return archive.hexdigest()
+
+
+def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False):
+    warmup, rounds, sizes = [], [], {}
+    for number in range(runs + 1):
+        row = []
+        # A separate observed warmup leaves the process timer free of RSS sampling.
+        for name in order(list(jobs), number - 1):
+            output = jobs[name][1]
+            size, elapsed, peak = run_job(name, jobs[name], child_env, observe=number == 0,
+                                          atomic_stdout=atomic_stdout)
+            if decode:
+                if size != expected_size or (sha := digest(output)) != expected_sha:
+                    raise RuntimeError(f"{name} decoded different bytes")
+            else:
+                sha = verify(output, expected_sha, expected_size)
+            if sizes.setdefault(name, size) != size:
+                raise RuntimeError(f"{name} output size varied across runs")
+            sample = dict(program=name, output_bytes=size, output_sha256=sha)
+            if number == 0:
+                warmup.append(dict(**sample, vmhwm_kib=peak))
+                print(f"warmup {name} sampled_VmHWM_KiB={peak or 'unavailable'} verified=yes", flush=True)
+            else:
+                row.append(dict(**sample, wall_ns=elapsed))
+                print(f"round={number} {name} output_bytes={size} wall_ns={elapsed} verified=yes", flush=True)
+        if number:
+            rounds.append(row)
+    return dict(warmup=warmup, rounds=rounds)
+
+
+def summarize(results, programs, expected_size, decode):
+    warmup = {row["program"]: row for row in results["warmup"]}
+    summary = {}
+    for name in programs:
+        size, peak = warmup[name]["output_bytes"], warmup[name]["vmhwm_kib"]
+        times = [row["wall_ns"] for round_ in results["rounds"] for row in round_ if row["program"] == name]
+        q1, median, q3 = statistics.quantiles(times, n=4, method="inclusive")
+        speed = 1e9 * expected_size / median
+        ratio = "" if decode else f" ratio={size / expected_size:.9f}"
+        print(f"median {name} output_bytes={size}{ratio} wall_s={median / 1e9:.6f} "
+              f"MB_s={speed / 1e6:.2f} MiB_s={speed / MIB:.2f} "
+              f"sampled_VmHWM_KiB={peak or 'unavailable'} verified=all")
+        summary[name] = dict(output_bytes=size, q1_wall_ns=q1, median_wall_ns=median, q3_wall_ns=q3,
+                             bytes_per_second=speed, vmhwm_kib=peak)
+        if name != "qq" and not decode:
+            diff = warmup["qq"]["output_bytes"] - size
+            print(f"reference={name} qq_minus_reference_bytes={diff:+d} qq_relative_pct={100 * diff / size:+.6f} "
+                  f"qq_within_1pct={100 * abs(diff) <= size}")
+    return summary
+
+
+def write_report(path, data):
+    payload = (json.dumps(data, indent=2, allow_nan=False) + "\n").encode()
+    with staged_output(path, replace=False) as file:
+        file.write(payload)
