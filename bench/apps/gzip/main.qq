@@ -1,5 +1,5 @@
 /// Compresses a file into one gzip member with 32 KiB of history across dynamic blocks.
-/// Tests concatenated members with bounded memory. Extraction buffers the input and decoded bytes.
+/// Streams concatenated members through a cumulative output limit for testing and extraction.
 /// Rejects canonical input aliases and publishes output atomically.
 
 import std/bufio
@@ -60,9 +60,7 @@ _run() int!read|write|badgzip|bomb|crc|badint uses io alloc:
   if src_path.as_str()==dst_path.as_str(): return _error("qq-gzip: output aliases input")
  use dst=fs.atomic_file(target,0o644) !open|io: return _error("qq-gzip: cannot create output")
  if decode:
-  encoded=src.read_buf()?
-  plain=gzip.decompress_str(encoded.as_str(),limit)?
-  dst.write_all(plain.as_str())?
+  _=gzip.decompress_to(&src,&dst,limit)?
  else: _compress(&src,&dst,level)?
  dst.commit() !write|io: return _error("qq-gzip: cannot publish output")
  0

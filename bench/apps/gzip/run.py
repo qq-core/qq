@@ -366,7 +366,7 @@ def main() -> int:
         print("Timing includes startup and output open through close, without fsync. "
               "qq publishes atomically, gzip writes to redirected stdout and Python bindings write files directly.")
         if args.decode:
-            print("qq buffers both the compressed input and its full decoded output.")
+            print("qq streams into a temporary file and publishes it after verifying all members.")
         inputs = {name: pathlib.Path(cmd[0]) for name, (cmd, _, _) in jobs.items()}
         inputs.update({f"module-{key}": value for key, value in modules.items()})
         hashes = {name: digest(path) for name, path in inputs.items()}

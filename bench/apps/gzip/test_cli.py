@@ -8,6 +8,7 @@ import gzip
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import zlib
 
@@ -28,6 +29,30 @@ def decode_single_member(data: bytes) -> bytes:
     if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
         raise AssertionError("qq-gzip output was not exactly one complete member")
     return decoded
+
+
+def check_streaming(binary, source, block, env):
+    import resource
+
+    # Both files exceed the child's entire address space. Stored members also cross read boundaries.
+    cap = 32 << 20
+    count = cap // len(block) + 1
+    member = gzip.compress(block, compresslevel=0, mtime=0)
+    with source.open("wb") as out:
+        for _ in range(count):
+            out.write(member)
+
+    def constrain():
+        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+
+    target = source.with_name("plain")
+    done = subprocess.run([binary, "-d", source, target, str(count * len(block))],
+                          capture_output=True, env=env, preexec_fn=constrain)
+    if done.returncode or done.stdout or done.stderr:
+        raise AssertionError(f"bounded extraction failed: {done}")
+    with target.open("rb") as plain:
+        if any(plain.read(len(block)) != block for _ in range(count)) or plain.read(1):
+            raise AssertionError("bounded extraction changed the decoded bytes")
 
 
 def main() -> int:
@@ -119,6 +144,8 @@ def main() -> int:
             raise AssertionError("verification changed its input")
         joined.write_bytes(gzip.compress(b"", mtime=0))
         extract(0, "0")
+        if sys.platform == "linux":
+            check_streaming(binary, joined, original, child_env)
         bad = run(binary, source, root / "bad-level.gz", child_env, "2")
         if bad.returncode == 0:
             raise AssertionError("unsupported compression level was accepted")
