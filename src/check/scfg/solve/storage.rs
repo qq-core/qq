@@ -63,7 +63,19 @@ pub(super) fn references(c: &Checked, cfg: &Scfg, st: &State, pid: u32) -> Vec<(
     if !matches!(c.types.get(ty), Ty::Array { .. }) && c.vec_buf_elem(ty).is_none() { return vec![]; }
     let mut expression = *base;
     while let Expr::Field { base, .. } = c.program.arena.get_expr(expression).0 { expression = *base; }
-    if matches!(c.types.get(c.ty_of(expression)), Ty::Ptr { .. } | Ty::Slice { .. }) { return vec![]; }
+    match c.types.get(c.ty_of(expression)) {
+        Ty::Slice { .. } => return vec![],
+        // An inline array keeps the same path through a stable pointer parameter.
+        // Rebinding the pointer selects different storage.
+        Ty::Ptr { .. } if !matches!(c.types.get(ty), Ty::Array { .. }) || root_kind(root) != SC_ROOT_PARAM
+            || cfg.ops.iter().any(|o| (o.kind == SC_BORROW && place_key(cfg, o.place) == root)
+                || place_key(cfg, o.dst) == root
+                || o.kind == SC_SWAP && (place_key(cfg, o.src) == root || place_key(cfg, o.place) == root)) =>
+        {
+            return vec![];
+        }
+        _ => {}
+    }
     vec![(root, StorageRef { place: pid, tail: 0 })]
 }
 
@@ -115,6 +127,15 @@ pub(super) fn close(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, emit_it
     let refs = references(c, cfg, st, op.place);
     let owned = !refs.is_empty();
     for (owner, reference) in refs {
+        // An alias of an array element does not disarm the caller's cleanup.
+        let slot = (owner & 0x00ff_ffff) as usize;
+        if reference.place != op.place && root_kind(owner) == SC_ROOT_PARAM && slot > 0
+            && cfg.function(c).is_some_and(|f| slot <= f.params.len()) {
+            if emit_it && st.trust == 0 {
+                emit(out, diag(DIAG_CAPTURE_ELEMENT, cfg, owner, op.span, ScfgSpan::default(), ScfgSpan::default()));
+            }
+            continue;
+        }
         let path = storage_path(c, cfg, reference);
         if emit_it && st.trust == 0 && let Some(e) = st.partial_closed.iter().find(|e| e.owner == owner
             && (path_prefix(&e.path, &path) || path_prefix(&path, &e.path))) {

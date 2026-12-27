@@ -27,6 +27,9 @@ _binding(sm *Sema, cfg const *Scfg, id uint) uint:
 pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  i=d.place & 0x00ffffff
  n="self"
+ if d.kind==SC_DIAG_CAPTURE_ELEMENT&&i>0&&i<SC_CAPTURE_BASE&&cfg.fn_id<sm.fns.len:
+  f=sm.fns[cfg.fn_id]
+  if i<=f.par_n: n=sm.fparams[f.par_s+i-1].name
  if i>=SC_CAPTURE_BASE && cfg.fn_id<sm.fns.len && i-SC_CAPTURE_BASE<sm.fns[cfg.fn_id].cap_n:
   n=sm.caps[sm.fns[cfg.fn_id].cap_s+i-SC_CAPTURE_BASE].name
  if d.kind==SC_DIAG_CAPTURE_MOVE: return pool.join3(&sm.ctx.sp,owned_safety.CAPTURE_MOVE_PREFIX,n,owned_safety.CAPTURE_MOVE_TAIL)

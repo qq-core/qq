@@ -99,7 +99,16 @@ pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint,
  for _..64:
   if cur>=sm.ctx.exprs.len || sm.ctx.exprs[cur].kind!=EK_FIELD: break
   cur=sm.ctx.exprs[cur].a
- if cur<sm.einfo.len && sm.einfo[cur].ty<sm.tys.len && (sm.tys[sm.einfo[cur].ty].kind in K_PTR,K_SLICE): return
+ if cur<sm.einfo.len&&sm.einfo[cur].ty<sm.tys.len:
+  kind=sm.tys[sm.einfo[cur].ty].kind
+  if kind==K_SLICE: return
+  // An inline array keeps the same path through a stable pointer parameter.
+  // Rebinding the pointer selects different storage.
+  if kind==K_PTR:
+   if sm.tys[ty].kind!=K_ARRAY||key_root_kind(root)!=SC_ROOT_PARAM: return
+   for o in cfg.ops:
+    if (o.kind==SC_BORROW&&place_key(cfg,o.place)==root)||place_key(cfg,o.dst)==root: return
+    if o.kind==SC_SWAP&&(place_key(cfg,o.src)==root||place_key(cfg,o.place)==root): return
  out.push(StorageHit{owner=root st_place=pid+1 st_tail=0})
 
 _storage_path(sm *Sema, cfg const *Scfg, st_pl, st_tail uint, out *Vec<uint>) uses alloc:
@@ -172,6 +181,13 @@ pkg storage_close(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, emit bool
  use path=vec.new<uint>()
  for ri..refs.len:
   h=refs[ri]
+  // An alias of an array element does not disarm the caller's cleanup.
+  slot=h.owner & 0x00ffffff
+  if h.st_place!=op.place+1&&key_root_kind(h.owner)==SC_ROOT_PARAM&&slot>0:
+   if !cfg.is_global&&cfg.fn_id<sm.fns.len&&slot<=sm.fns[cfg.fn_id].par_n:
+    if emit&&st.trust_depth==0:
+     emit_diag(out,SC_DIAG_CAPTURE_ELEMENT as byte,cfg.fn_id,h.owner,op.span,ScfgSpan{},ScfgSpan{})
+    continue
   _storage_path(sm, cfg, h.st_place, h.st_tail, &path)
   if emit && st.trust_depth==0:
    for ei..st.partial_closed.len:

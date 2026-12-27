@@ -36,7 +36,10 @@ fn name<'a>(c: &'a Checked, cfg: &Scfg, root: u64) -> Option<&'a str> {
 }
 
 pub(super) fn message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
-    let n = name(c, cfg, d.place)?;
+    let slot = d.place & 0x00ff_ffff;
+    let n = if d.kind == DIAG_CAPTURE_ELEMENT && (1..SC_CAPTURE_BASE).contains(&slot) {
+        cfg.function(c)?.params.get(slot as usize - 1)?.0.as_str()
+    } else { name(c, cfg, d.place)? };
     Some(if d.kind == DIAG_CAPTURE_MOVE {
         crate::check::owned_safety::captured_move_msg(n)
     } else if d.kind == DIAG_CAPTURE_ELEMENT {
