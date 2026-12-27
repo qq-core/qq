@@ -245,12 +245,14 @@ _check(fc *chk.FnCtx, st uint, pid, fi, ln, col uint, bind bool) uses alloc mem 
    elif c.ty == T_STR:
     ok = sty.kind == K_STR || sty.kind == K_BYTES || ((sty.kind == K_SLICE || sty.kind == K_ARRAY) && sty.a == T_U8)
     if fc.report && !ok:
-     err_code(sm.ctx, "E116", fi, ln, col, pool.join3(&sm.ctx.sp, "string constant '", pt.s, "' cannot match this type"))
+     msg=f"string constant '{pt.s}' cannot match '{sm.fmt_ty(st)}'"
+     err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
     sm.pinfo[pid].vid = c.val; sm.pinfo[pid].is_const = true; sm.pinfo[pid].is_str = true
     return
    elif sty.kind == K_STR || sty.kind == K_BYTES:
     if fc.report:
-     err_code(sm.ctx, "E116", fi, ln, col, pool.join3(&sm.ctx.sp, "non-string constant '", pt.s, "' cannot match this type"))
+     msg=f"non-string constant '{pt.s}' cannot match '{sm.fmt_ty(st)}'"
+     err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
    sm.pinfo[pid].vid = c.val; sm.pinfo[pid].is_const = true; sm.pinfo[pid].is_str = false
    return
  if fc.report:
