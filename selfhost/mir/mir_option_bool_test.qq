@@ -1,0 +1,28 @@
+import ast;import lex;import prs;import chk;import mir_ir.*
+import mir_lower;import mir_opt;import mir_alloc;import mir_run
+
+test "a computed optional boolean keeps false distinct from absence and evaluates its checks first":
+ src=r"tag(s str,i,d uint,skip bool) ?bool:
+ if skip: return none
+ (s[i] as uint)/d==1
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="tag.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ m,args=mir_lower.lower_entry(&sm,0,locations=true,option=true) else {assert(false);return}
+ assert(args.len==4&&m.traps.len==2)
+ use opt=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&opt]:
+  for regs in [0,1,6]:
+   use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+   for i..3:
+    for d..3:
+     for skip..2:
+      r=mir_run.run(g,&p,[0,i,d,skip],["\x00\x02"],32)
+      if skip!=0: assert(r.status==DONE&&r.value==0)
+      elif i==2: assert(r.status==BOUNDS)
+      elif d==0: assert(r.status==DIV_ZERO)
+      else: assert(r.status==DONE&&r.value==256+(i==1&&d==2) as uint)

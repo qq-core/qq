@@ -16,9 +16,20 @@ pkg finish(sm const *Sema,w *Walk,id,v uint) bool uses alloc:
  tag=1<<(8*sm.ty_size(w.payload))
  if w.payload==T_BOOL:
   value=w.m.code[v]
-  if value.op!=LIT||value.ty!=BIT: return false
-  result=w.m.lit(tag|value.x)
-  return w.return_value(result)
+  if value.ty!=BIT: return false
+  if value.op==LIT:
+   result=w.m.lit(tag|value.x)
+   return w.return_value(result)
+  // A computed false is present. Keep the test in the current block,
+  // then return the two tagged words without a boolean-to-word cast.
+  yes=ABSENT;no=ABSENT
+  w.branch(v,[],&yes,&no)
+  for i,edge in [no,yes]:
+   block=w.m.start()
+   w.resolve(edge,block)
+   result=w.m.lit(tag|i)
+   if !w.return_value(result): return false
+  return true
  flag=w.m.lit(tag)
  result=w.m.add(Inst{op=BO_OR ty=NUM x=v y=flag})
  w.return_value(result)
