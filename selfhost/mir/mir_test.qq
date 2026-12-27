@@ -192,15 +192,15 @@ test "modular carry and masked shift proofs survive wrap but reject stale diviso
  r.code[d].proof=RANGE
  assert(mir_replay.verify(&r)==none)
 
-test "unsigned power divisors preserve masked counts and discarded traps":
- use m=_lower("f(x,n uint) uint: x/(1<<n)+x%(1<<63)+x/8+x%8\n")
+test "unsigned power divisors and literal shifts preserve masked counts and discarded traps":
+ use m=_lower("f(x,n uint) uint: x/(1<<n)+x%(1<<63)+x/8+x%8+(x>>64)+(x>>65)+(x>>~0)\n")
  use o=_opt(&m)
- for v in o.code: assert(!(v.op in ast.BO_DIV,ast.BO_REM))
+ for v in o.code: assert(!(v.op in ast.BO_DIV,ast.BO_REM)&&(v.op!=ast.BO_SHR||o.code[v.y].op!=LIT))
  for n in [0,1,63,64,65,~0]:
   x=~0
-  _check(&o,[x,n],(x>>(n&63))+(x>>1)+(x>>3)+7,DONE)
+  _check(&o,[x,n],(x>>(n&63))+(x>>1)+(x>>3)+7+x+(x>>1)+(x>>63),DONE)
  use again=_opt(&o)
- _check(&again,[~0,64],(~0)+(~0>>1)+(~0>>3)+7,DONE)
+ _check(&again,[~0,64],(~0)+(~0>>1)+(~0>>3)+7+(~0)+(~0>>1)+1,DONE)
  for op in [LOW_BITS,SHR_IMM]:
   i=_find(&o,op); n=o.code[i].y
   for bad in [0,64,~0]:

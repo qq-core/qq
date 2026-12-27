@@ -21,8 +21,12 @@ _number(m *Mir,table *map.U64Map,ins Inst) uint uses alloc:
   elif v.op==BO_DIV && y.op==BO_SHL && m.code[y.x].op==LIT && m.code[y.x].x==1:
    // Both shifts mask their count, so the divisor is always a single bit.
    v.op=BO_SHR; v.y=y.y
+  elif v.op==BO_SHR&&y.op==LIT:
+   count=y.x&63
+   if count==0: return v.x
+   v.op=SHR_IMM;v.y=count
   elif y.op==LIT:
-   if y.x==0 && (v.op in BO_ADD,BO_SUB,BO_SHL,BO_SHR,BO_XOR,BO_OR): return v.x
+   if y.x==0&&(v.op in BO_ADD,BO_SUB,BO_SHL,BO_XOR,BO_OR): return v.x
    if y.x==1 && (v.op in BO_MUL,BO_DIV): return v.x
    if y.x==0 && (v.op in BO_MUL,BO_AND): return v.y
    if v.op==BO_REM && y.x==1: v=Inst{op=LIT ty=NUM}
