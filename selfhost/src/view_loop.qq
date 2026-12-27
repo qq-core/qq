@@ -3,6 +3,7 @@ import ast.*
 import view_expr.*
 import view_names
 import view_place
+import view_sites
 import view_block
 
 // In a two-name loop the first name is a sequence index or part of the yielded pair.
@@ -287,8 +288,11 @@ render(use v *View,s Stmt) uses alloc:
   if kind==_MAP&&!s.flag: v.put(".iter()")
  else:
   if lang==JS: v.put(if s.flag: "const [" else: "const ")
-  if s.flag {v.put(s.s2);v.put(", ")}
-  v.put(s.s)
+  if s.flag:
+   if lang==JS&&s.s2=="_" {view_sites.word(v,s.s2,",");v.put(" ")}
+   else {v.put(s.s2);v.put(", ")}
+  if lang==JS&&s.flag&&s.s=="_": view_sites.word(v,s.s,",")
+  else: v.put(s.s)
   if s.flag&&lang==JS: v.put("]")
   v.put(if lang==PY: " in " else: " of ")
   if s.flag&&!structural&&lang==PY: v.put("enumerate(")

@@ -400,6 +400,7 @@ main() uint:
     require('./reading/cleanup.test')(read, preview, style)
     const pairs = project('import std/map\nscan(m map.Map<str,uint>) uses io alloc:\n for _,v in m.iter(): print_u(v)')
     assert.doesNotMatch(pairs, /enumerate\(|\.entries\(\)/)
+    require('./reading/pair-loop.test')(read, preview, style)
     const nestedChoice = project('f(x uint,bp uint) uint:\n bp+=if x<184 { if x<80: 5 else: 6 } else { if x<248: 7 else: 8 }\n bp')
     assert.match(nestedChoice, style === 1 ? /bp \+= .* if .* else / : style === 2 ? /bp \+= .*\?/ : /bp \+= func\(\) auto/)
     if (style === 2) {
