@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from functools import partial
 import hashlib
@@ -23,13 +24,17 @@ sys.path.insert(0, str(ROOT / "bench"))
 from direct_host import direct_runner
 import safety_matrix as matrix
 if __package__:
-    from .direct_apps import APPS
+    from .direct_apps import APPS, for_target
+    from .direct_discovery import declared_tests, has_main
     from . import direct_programs
 else:
-    from direct_apps import APPS
+    from direct_apps import APPS, for_target
+    from direct_discovery import declared_tests, has_main
     import direct_programs
 
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux", "aarch64", "x86_64-windows")
+WINDOWS = "x86_64-windows"
+MAIN = "selfhost/src/main.qq"
 SUITES = ("tests", "std", "apps", "safety", "selfhost")
 VERIFY = "error[verify-output]:"
 
@@ -38,7 +43,10 @@ def classify(detail, default):
     if VERIFY in detail:
         reason = (detail.split(VERIFY, 1)[1].strip() or "unspecified").splitlines()[0]
         return "verify-output/" + reason.split(" at offset ")[0]
-    if "extern" in detail and ("does not support" in detail or "unsupported" in detail):
+    if re.search(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory", detail):
+        return "missing loader"
+    if ("cannot select a Windows DLL for" in detail
+            or ("extern" in detail and ("does not support" in detail or "unsupported" in detail))):
         return "extern"
     if "unknown flag" in detail or "unsupported target" in detail:
         return "unsupported CLI"
@@ -52,12 +60,16 @@ def classify(detail, default):
 
 
 class Report:
-    def __init__(self, compiler, sdk, targets, release=True):
+    def __init__(self, compiler, sdk, targets, release=True, drive=None):
         self.compiler = str(compiler)
         self.sdk = sdk
         self.targets = targets
         self.release = release
+        self.drive = drive
         self.flags = ("--release",) if release else ()
+        self.driver_hashes = {}
+        self.build_only = {}
+        self.blocked = {}
         self.counts = {}
         self.gaps = []
 
@@ -70,19 +82,29 @@ class Report:
         else:
             counts["passed"] += 1
 
+    def block(self, target, suite, name, reason):
+        # One missing runner or failed build is one root gap. Keep every dependent
+        # execution visible without counting it as another build failure.
+        self.blocked.setdefault(f"{target}/{suite}", []).append(dict(name=name, reason=reason))
+
     def result(self):
         grouped = Counter(g["cluster"] for g in self.gaps)
         ranked = dict(sorted(grouped.items(), key=lambda kv: (-kv[1], kv[0])))
-        return dict(compiler=self.compiler, std=str(self.sdk), runners=self.targets,
-                    release=self.release, counts=self.counts,
+        return dict(compiler=self.compiler, std=str(self.sdk), runners=self.targets, test_compilers=self.driver_hashes,
+                    release=self.release, counts=self.counts, build_only=self.build_only, blocked=self.blocked,
                     clusters=ranked, gaps=self.gaps)
 
 
-def parse_tests(p, path):
+def parse_tests(p, path, target, release):
     """A missing row or contradictory process status must not turn into a passing file."""
     data = json.loads(p.stdout)
     if not isinstance(data, dict):
         raise ValueError("expected a test report")
+    if (data.get("target", target) != target or data.get("release", release) is not release
+            or data.get("backend_verified", True) is not True):
+        raise ValueError("test report contradicts the requested build")
+    if not p.returncode and VERIFY.encode() in p.stderr:
+        raise ValueError("verification failed despite successful exit")
     cases = data.get("cases", [])
     if not isinstance(cases, list) or not all(
             isinstance(row, dict) and row.get("file") == path and isinstance(row.get("name"), str)
@@ -101,12 +123,12 @@ def parse_tests(p, path):
     return cases
 
 
-def isolate(cmd, child, path, name, cluster, detail):
+def isolate(cmd, child, cwd, path, name, cluster, detail, target, release):
     # One unsupported call prevents every test in the same driver from running.
     # Keep the original failure in the totals even if the test passes alone.
     try:
-        p = subprocess.run([*cmd, "-k", name], env=child, cwd=ROOT, capture_output=True, timeout=120)
-        rows = parse_tests(p, path)
+        p = subprocess.run([*cmd, "-k", name], env=child, cwd=cwd, capture_output=True, timeout=120)
+        rows = parse_tests(p, path, target, release)
     except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as e:
         return cluster, f"{detail}\nIsolated run failed to report results: {e}"
     if len(rows) == 1 and rows[0]["name"] == name:
@@ -120,38 +142,73 @@ def isolate(cmd, child, path, name, cluster, detail):
     return cluster, detail
 
 
-def run_tests(report, target, suite, paths, child):
+def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT):
+    driver = [*report.targets[target], wine_driver] if wine_driver else [report.compiler]
     for source in paths:
-        path = os.path.relpath(source, ROOT)
-        cmd = [report.compiler, "test", "-t", target, *report.flags, "--no-cache", "--verify-output", "--json", path]
         try:
-            p = subprocess.run(cmd, env=child, cwd=ROOT, capture_output=True, timeout=120)
+            label = Path(os.path.relpath(source, ROOT)).as_posix()
+        except ValueError:  # The standard library may be on another Windows volume.
+            label = source.as_posix()
+        path = "Z:" + str(source) if wine_driver else label
+        expected = declared_tests(source)
+        if report.targets[target] is None or (target == WINDOWS and report.drive and not wine_driver):
+            reason = "missing runner" if report.targets[target] is None else "test compiler build failed"
+            for name in expected.elements():
+                report.block(target, suite, label + " / " + name, reason)
+            continue
+        cmd = [*driver, "test", "-t", target, *report.flags, "--no-cache", "--verify-output", "--json", path]
+        try:
+            p = subprocess.run(cmd, env=child, cwd=cwd, capture_output=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
-            report.record(target, suite, path, classify(str(e), "driver"), str(e))
+            driver_error(report, target, suite, label, expected, str(e), "driver")
             continue
         stderr = p.stderr.decode(errors="replace").strip()
         try:
-            cases = parse_tests(p, path)
+            cases = parse_tests(p, path, target, report.release)
+            actual = Counter(case["name"] for case in cases)
+            extra = actual - expected
+            if extra:
+                raise ValueError(f"unexpected or duplicate test results: {dict(extra)}")
         except (KeyError, TypeError, ValueError) as e:
             detail = f"exit {p.returncode}, {e}\n{stderr}"
-            report.record(target, suite, path, classify(detail, "invalid test report"), detail)
+            driver_error(report, target, suite, label, expected, detail, "invalid test report")
             continue
-        declared = len(re.findall(r'^test\s+"', source.read_text(encoding="utf-8"), re.MULTILINE))
-        if len(cases) < declared:
-            detail = f"found {declared} test declarations but only {len(cases)} results"
-            report.record(target, suite, path, "incomplete test report", detail)
+        for missing in (expected - actual).elements():
+            report.record(target, suite, label + " / " + missing, "incomplete test report", stderr)
         for case in cases:
-            name = path + " / " + case["name"]
+            name = label + " / " + case["name"]
             if case.get("skipped"):
                 report.record(target, suite, name, "skipped", stderr)
             elif not case["ok"]:
                 detail = case.get("detail") or stderr
                 cluster = classify(detail, "test failure")
-                if len(cases) > 1 and (cluster == "extern" or cluster.startswith("verify-output/")):
-                    cluster, detail = isolate(cmd, child, path, case["name"], cluster, detail)
+                if len(cases) > 1 and (cluster in ("extern", "missing loader")
+                                       or cluster.startswith("verify-output/")):
+                    cluster, detail = isolate(cmd, child, cwd, path, case["name"], cluster, detail,
+                                              target, report.release)
                 report.record(target, suite, name, cluster, detail)
             else:
                 report.record(target, suite, name)
+
+
+def driver_error(report, target, suite, label, expected, detail, reason):
+    cluster = classify(detail, reason)
+    for name in expected.elements() if expected else [""]:
+        report.record(target, suite, label + (" / " + name if name else ""), cluster, detail)
+
+
+def matches_target(data, target):
+    # Check the artifact itself, independently of the compiler's target label.
+    if len(data) < 64:
+        return False
+    if target == WINDOWS:
+        pe = int.from_bytes(data[60:64], "little")
+        return (data[:2] == b"MZ" and data[pe:pe + 6] == b"PE\0\0\x64\x86"
+                and data[pe + 24:pe + 26] == b"\x0b\x02")
+    if target == "aarch64":
+        return data[:8] == b"\xcf\xfa\xed\xfe\x0c\0\0\x01" and int.from_bytes(data[12:16], "little") == 2
+    machine = {"x86_64-linux": 62, "aarch64-linux": 183, "riscv64-linux": 243}
+    return data[:7] == b"\x7fELF\x02\x01\x01" and int.from_bytes(data[18:20], "little") == machine[target]
 
 
 def build(report, target, suite, source, folder, child):
@@ -160,13 +217,16 @@ def build(report, target, suite, source, folder, child):
            "-o", binary, source]
     try:
         p = subprocess.run(cmd, cwd=ROOT, env=child, capture_output=True, timeout=180)
-        if p.returncode:
+        if p.returncode or VERIFY.encode() in p.stderr:
             raise ValueError(f"exit {p.returncode}\n{p.stderr.decode(errors='replace')}")
         receipt = json.loads(p.stdout)
+        data = binary.read_bytes()
+        if not matches_target(data, target):
+            raise ValueError(f"wrong artifact format or CPU for {target}")
         if (not isinstance(receipt, dict) or receipt.get("target") != target
                 or receipt.get("backend_verified") is not True or receipt.get("release") is not report.release
-                or binary.stat().st_size == 0 or receipt.get("artifact_bytes") != binary.stat().st_size
-                or receipt.get("artifact_sha256") != hashlib.sha256(binary.read_bytes()).hexdigest()):
+                or receipt.get("artifact_bytes") != len(data)
+                or receipt.get("artifact_sha256") != hashlib.sha256(data).hexdigest()):
             raise ValueError("receipt does not match the requested build or artifact")
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
         report.record(target, suite, source, classify(str(e), "build"), str(e))
@@ -175,16 +235,38 @@ def build(report, target, suite, source, folder, child):
     return binary
 
 
+@contextmanager
+def runtime_temp(drive, folder):
+    if not drive:
+        yield
+        return
+    # Independently launched PE programs inherit POSIX TMPDIR verbatim from Wine.
+    saved = os.environ.get("TMPDIR")
+    os.environ["TMPDIR"] = "C:/" + folder.name
+    try:
+        yield
+    finally:
+        if saved is None:
+            del os.environ["TMPDIR"]
+        else:
+            os.environ["TMPDIR"] = saved
+
+
 def run_binary(report, target, family, source, oracle, child):
-    with tempfile.TemporaryDirectory() as work:
+    drive = report.drive if target == WINDOWS else None
+    with tempfile.TemporaryDirectory(dir=drive) as work:
         folder = Path(work)
         binary = build(report, target, family + " builds", source, folder, child)
         runner = report.targets[target]
-        if binary is None or runner is None or oracle is None:
+        if oracle is None:
+            return
+        if binary is None or runner is None:
+            report.block(target, family + " runs", source, "build failed" if binary is None else "missing runner")
             return
         try:
-            oracle([*runner, binary], folder)
-        except (AssertionError, HTTPException, OSError, ValueError, RuntimeError,
+            with runtime_temp(drive, folder):
+                oracle([*runner, binary], folder)
+        except (AssertionError, HTTPException, OSError, KeyError, TypeError, ValueError, RuntimeError,
                 subprocess.SubprocessError, zlib.error) as e:
             cluster = classify(str(e), "output/" + Path(source).stem)
             report.record(target, family + " runs", source, cluster, repr(e))
@@ -194,12 +276,17 @@ def run_binary(report, target, family, source, oracle, child):
 
 def run_programs(report, target, paths, child):
     for path in paths:
-        if not re.search(r"^main\s*\(", path.read_text(encoding="utf-8"), re.MULTILINE):
+        source = path.relative_to(ROOT).as_posix()
+        try:
+            if not has_main(report.compiler, path, child):
+                continue
+        except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as e:
+            report.record(target, "entry discovery", source, classify(str(e), "sigs"), str(e))
             continue
-        source = str(path.relative_to(ROOT))
         if direct_programs.runnable(path, target):
             run_binary(report, target, "test program", source, partial(direct_programs.exercise, path), child)
         else:
+            report.build_only.setdefault(target, []).append(source)
             run_binary(report, target, "other platform", source, None, child)
 
 
@@ -237,27 +324,55 @@ def run_matrix(report, cases, child, work):
             report.record(kind, "safety", case.name, cluster, result.summary + "\n" + result.detail)
             continue
         for target, runner in report.targets.items():
-            if runner is None:
-                continue
             for idx, flags in enumerate(modes):
                 mode = " ".join(flags) or "dev"
+                suite = "safety extern" if case.requires_extern else "safety"
+                if runner is None:
+                    report.block(target, suite, case.name + " / " + mode, "missing runner")
+                    continue
                 profile = (target, ("-t", target, "--verify-output", *flags))
                 explicit = replace(case, profiles=(profile,))
                 result = evaluate(report, explicit, f"{target}-{idx}", work, child, runner)
                 detail = result.summary + "\n" + result.detail
                 failure = "" if result.ok else classify(detail, "safety runtime")
-                suite = "safety extern" if case.requires_extern else "safety"
                 report.record(target, suite, case.name + " / " + mode, failure, detail)
+
+
+def wine_drive(wine):
+    prefix = Path(os.environ.get("WINEPREFIX", Path.home() / ".wine"))
+    drive = prefix / "drive_c"
+    if not wine.is_file() or not os.access(wine, os.X_OK):
+        raise ValueError("--wine requires a Wine executable")
+    if not drive.is_dir() or (prefix / "dosdevices/z:").resolve() != Path("/"):
+        raise ValueError("--wine requires an initialized WINEPREFIX with drive_c and Z: mapped to /")
+    # A cold launch starts persistent Wine services that inherit the first
+    # command's output pipes. Start them without holding a test's pipes open.
+    try:
+        with tempfile.TemporaryFile() as diagnostics:
+            p = subprocess.run([wine, "cmd", "/d", "/c", "exit 0"], stdin=subprocess.DEVNULL,
+                               stdout=diagnostics, stderr=subprocess.STDOUT, timeout=90)
+            if p.returncode:
+                diagnostics.seek(0)
+                raise ValueError(f"Wine startup exited {p.returncode}: {diagnostics.read(400)!r}")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"Wine startup failed: {e}") from e
+    return drive
 
 
 def analyze(args):
     targets = {name: direct_runner(name, ROOT, test_driver=True) for name in args.target or TARGETS}
+    drive = None
+    if args.wine:
+        if WINDOWS not in targets or os.name == "nt":
+            raise ValueError("--wine is for the x86_64-windows target on a non-Windows host")
+        drive = wine_drive(args.wine)
+        targets[WINDOWS] = (str(args.wine),)
     if not args.target:
         targets = {name: runner for name, runner in targets.items() if runner is not None}
     if not targets:
         raise ValueError("no runnable direct target")
     digest = hashlib.sha256(args.bin.read_bytes()).hexdigest()
-    report = Report(args.bin, args.std, targets, release=not args.dev)
+    report = Report(args.bin, args.std, targets, release=not args.dev, drive=drive)
     suites = args.suite or SUITES
     child = dict(os.environ, QQ_STD=str(args.std))
 
@@ -267,30 +382,45 @@ def analyze(args):
     for target, runner in targets.items():
         if runner is None and any(suite != "selfhost" for suite in suites):
             report.record(target, "execution", target, "missing runner")
+        selfhost = "selfhost" in suites and selected(MAIN)
+        groups = {}
         for group, root in (("tests", ROOT / "tests"), ("std", args.std)):
-            if group not in suites:
-                continue
-            paths = [p for p in sorted(root.rglob("*.qq")) if selected(str(p.relative_to(root)))]
-            if not paths and not args.filter:
-                raise ValueError(f"no sources in {root}")
-            if runner is not None:
-                run_tests(report, target, group, paths, child)
-            if group == "tests":
-                run_programs(report, target, paths, child)
+            if group in suites:
+                groups[group] = [p for p in sorted(root.rglob("*.qq")) if selected(p.relative_to(root).as_posix())]
+                if not groups[group] and not args.filter:
+                    raise ValueError(f"no sources in {root}")
+        # The Windows test driver launches PE children through CreateProcess.
+        # Keep the verified PE compiler and its working directory on Wine's C: drive.
+        hosted = target == WINDOWS and drive and any(groups.values())
+        with tempfile.TemporaryDirectory(dir=drive) if hosted else nullcontext(ROOT) as work:
+            cwd = Path(work)
+            driver, settings = None, child
+            if hosted:
+                driver = build(report, target, "selfhost" if selfhost else "test compiler", MAIN, cwd, child)
+                selfhost = False
+                if driver:
+                    report.driver_hashes[target] = hashlib.sha256(driver.read_bytes()).hexdigest()
+                    tmp = "C:/" + cwd.name
+                    settings = dict(child, QQ_STD="Z:" + str(args.std), TMP=tmp, TEMP=tmp, TMPDIR=tmp)
+            for group, paths in groups.items():
+                run_tests(report, target, group, paths, settings, wine_driver=driver, cwd=cwd)
+                if group == "tests":
+                    run_programs(report, target, paths, child)
         if "apps" in suites:
-            for name, (file, oracle) in APPS.items():
+            for name in APPS:
                 if selected(name):
+                    file, oracle = for_target(name, target)
                     run_binary(report, target, "app", f"bench/apps/{name}/{file}", oracle, child)
-        if "selfhost" in suites and selected("selfhost/src/main.qq"):
+        if selfhost:
             with tempfile.TemporaryDirectory() as work:
-                build(report, target, "selfhost", "selfhost/src/main.qq", Path(work), child)
+                build(report, target, "selfhost", MAIN, Path(work), child)
     if "safety" in suites:
         cases = [c for c in matrix.build_cases() if selected(c.name)]
         if len({c.name for c in cases}) != len(cases):
             raise ValueError("duplicate safety case name")
         with tempfile.TemporaryDirectory() as work:
             run_matrix(report, cases, child, work)
-    if not report.counts:
+    if not report.blocked and not any(not key.endswith(("/test compiler", "/execution")) for key in report.counts):
         raise ValueError("no matching cases")
     if digest != hashlib.sha256(args.bin.read_bytes()).hexdigest():
         raise ValueError("compiler changed during the run")
@@ -299,10 +429,13 @@ def analyze(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin", "--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--bin", "--qq", type=Path, default=ROOT / "bin" / ("qq.exe" if os.name == "nt" else "qq"))
     parser.add_argument("--std", type=Path, default=ROOT / "std")
+    parser.add_argument("--wine", type=Path,
+                        help="run x86_64-windows via this Wine binary in an initialized WINEPREFIX")
     parser.add_argument("-t", "--target", action="append", choices=TARGETS,
-                        help="repeat to select targets, default is all runnable native and emulated targets")
+                        type=lambda t: "aarch64" if t == "aarch64-darwin" else t,
+                        help="repeat to select targets. aarch64-darwin is aarch64. Defaults to runnable targets")
     parser.add_argument("--suite", action="append", choices=SUITES)
     parser.add_argument("-k", "--filter", action="append", help="select source paths, app names or safety case names")
     parser.add_argument("--dev", action="store_true",
@@ -310,6 +443,9 @@ def main():
     parser.add_argument("--json", action="store_true", help="include every gap and its diagnostic")
     args = parser.parse_args()
     args.bin, args.std = args.bin.resolve(), args.std.resolve()
+    if args.wine:
+        args.wine = args.wine.absolute()
+        os.environ.setdefault("WINEDEBUG", "-all")
     if not args.bin.is_file() or not os.access(args.bin, os.X_OK) or not args.std.is_dir():
         parser.error("supply a compiler with --bin and the standard library with --std")
     try:
@@ -324,6 +460,8 @@ def main():
             print(name, "unavailable" if runner is None else " ".join(runner) or "native")
         for key, row in result["counts"].items():
             print(f"{key:32} {row['passed']:5}/{row['total']}")
+        for key, rows in result["blocked"].items():
+            print(f"{key:32} {len(rows):5} blocked", dict(Counter(row["reason"] for row in rows)))
         for cluster, count in result["clusters"].items():
             print(f"{count:5} {cluster}")
             for gap in result["gaps"]:

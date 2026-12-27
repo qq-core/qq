@@ -36,7 +36,7 @@ def check_accept_terminal(command):
             raise RuntimeError("accept did not restore the listener flags")
 
 
-def check_sleep(command):
+def _wait_for_sleep(proc):
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64"):
         sleep_syscalls = {"35", "230"}
@@ -44,16 +44,30 @@ def check_sleep(command):
         sleep_syscalls = {"101", "115"}
     else:
         raise RuntimeError(f"unknown Linux sleep syscall numbers for {machine}")
-    with started(command) as proc:
-        # READY precedes nanosleep. Confirm the syscall is in flight before signaling.
-        syscall = Path(f"/proc/{proc.pid}/syscall")
-        deadline = time.monotonic() + 2
-        while proc.poll() is None and time.monotonic() < deadline:
-            if syscall.read_text().partition(" ")[0] in sleep_syscalls:
-                proc.send_signal(signal.SIGTERM)
-                return proc.wait(timeout=5)
-            time.sleep(0.002)
-        raise RuntimeError("child never entered a sleep syscall")
+    # READY precedes nanosleep. Confirm the syscall is in flight before signaling.
+    syscall = Path(f"/proc/{proc.pid}/syscall")
+    deadline = time.monotonic() + 2
+    while proc.poll() is None and time.monotonic() < deadline:
+        if syscall.read_text().partition(" ")[0] in sleep_syscalls:
+            return
+        time.sleep(0.002)
+    raise RuntimeError("child never entered a sleep syscall")
+
+
+def check_sleep(command):
+    start = time.monotonic()
+    with started(command, stderr=subprocess.PIPE) as proc:
+        if sys.platform == "darwin":
+            time.sleep(0.05)
+        else:
+            _wait_for_sleep(proc)
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=5)
+        elapsed = time.monotonic() - start
+        if out or err or (proc.returncode == 0 and elapsed < 0.25):
+            raise RuntimeError(f"sleep took {elapsed:.3f}s, exit {proc.returncode}, stdout {out[:80]!r}, "
+                               f"stderr {err[:80]!r}")
+        return proc.returncode
 
 
 def check(commands) -> int:
