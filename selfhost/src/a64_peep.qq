@@ -338,22 +338,22 @@ try_emit_match_cinc(g *AGen, scrut, a_s, a_n uint) bool uses alloc mem:
 
 _emit_str_pat_br(g *AGen, sslot, pid, pr, lr uint, is_sl, on_hit bool) uses alloc:
  ps = ""; if !bk_util.pat_str(g.sm, pid, &ps) { if !on_hit: g.brs.push((g.a.reserve() << 10) | (18 << 5)); return }
- if ps.len <= 8 && is_sl { if pr == 0 { if sslot <= 504 && (sslot & 7) == 0 { g.used_fp = true; g.a.ldp_off(14, 15, 29, sslot as int) } else { fp_addr(g, 14, sslot); g.a.ldp_off(14, 15, 14, 0) }; pr = 14; lr = 15 }; a64_opt5.emit_short_str_cmp(g, pr, lr, ps, on_hit); return }
+ if is_sl && (pr != 0 || ps.len <= 8):
+  if pr == 0 { a64_opt2.load_str_slot(g, sslot); pr = 14; lr = 15 }
+  a64_opt5.emit_short_str_cmp(g, pr, lr, ps, on_hit)
+  return
  ro = intern_ro(g, ps); fp_addr(g, 14, sslot); g.a.ldr_uoff(0, 14, 8, 0); g.a.ldr_uoff(1, 14, 8, 8)
  a64_rt.emit_ro_addr(&g.a, 2, ro); g.a.mov_imm64(3, ps.len); call_rt(g, a64_rt.RT_STR_EQ); g.brs.push((g.a.reserve() << 10) | ((if on_hit: 17 else: 16) << 5))
 /// Emits non-scalar/string `match` arms with inline short-string compare, direct `cbz`/`cbnz`, and wildcard elision.
 emit_match_str(g *AGen, scrut, sty, a_s, a_n, rslot, rty uint) uses alloc mem:
- need_def = rty != tys.T_VOID && rslot == NO; is_sl = g.sm.is_str_like(sty); all_sh = is_sl; pr = 0; lr = 0; sslot = 0
- if all_sh { for i..a_n { ar = g.sm.ctx.arms[a_s + i]; if a64_opt2.arm_is_wild(g.sm, ar, false) { break }; for j..ar.p_n { ps = ""; if !bk_util.pat_str(g.sm, ar.p_s + j, &ps) || ps.len > 8 { all_sh = false; break } }; if !all_sh: break } }
+ need_def = rty != tys.T_VOID && rslot == NO; is_sl = g.sm.is_str_like(sty)
+ all_sh = is_sl && a64_opt2.short_match(g.sm, a_s, a_n); pr = 0; lr = 0; sslot = 0
  se = g.sm.ctx.exprs[scrut]; sei = g.sm.einfo[scrut]
  if all_sh && se.kind == EK_IDENT && sei.rk == tys.RK_LOCAL:
-  lid = sei.r1
-  if is_sp_param(g, lid) { p0 = g.loc_reg[g.sp_ptr[lid]]; l0 = g.loc_reg[g.sp_len[lid]]; if p0 != 0: pr = p0 else { ld64_fp(g, 14, g.loc_off[g.sp_ptr[lid]]); pr = 14 }; if l0 != 0: lr = l0 else { ld64_fp(g, 15, g.loc_off[g.sp_len[lid]]); lr = 15 } }
-  elif is_ptr_param(g, lid) { ld_loc(g, 14, g.sp_ptr[lid], tys.T_U64); g.a.ldp_off(14, 15, 14, 0); pr = 14; lr = 15 }
-  else { off = g.loc_off[lid]; if off <= 504 && (off & 7) == 0 { g.used_fp = true; g.a.ldp_off(14, 15, 29, off as int) } else { fp_addr(g, 14, off); g.a.ldp_off(14, 15, 14, 0) }; pr = 14; lr = 15 }
+  pr, lr = a64_opt2.str_regs(g, sei.r1)
  else:
   sslot = alloc_tmp_ty(g, sty); a64_expr.emit_val(g, scrut, if is_scalar(g.sm, sty): 0 else: sslot); if is_scalar(g.sm, sty): st_fp_scalar(g, 0, sslot, sty)
-  if all_sh { if sslot <= 504 && (sslot & 7) == 0 { g.used_fp = true; g.a.ldp_off(14, 15, 29, sslot as int) } else { fp_addr(g, 14, sslot); g.a.ldp_off(14, 15, 14, 0) }; pr = 14; lr = 15 }
+  if all_sh { a64_opt2.load_str_slot(g, sslot); pr = 14; lr = 15 }
  eb = g.scr.len; hit_w = false
  for i..a_n:
   ar = g.sm.ctx.arms[a_s + i]

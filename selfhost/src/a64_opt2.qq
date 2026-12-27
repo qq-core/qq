@@ -231,8 +231,8 @@ try_br_in(g *AGen, ex Expr, on_true bool) bool uses alloc mem:
   hb = g.brs.len
   if all_sh:
    pr = 14; lr = 15
-   if sp_lid != NO { if is_ptr_param(g, sp_lid) { ld_loc(g, 14, g.sp_ptr[sp_lid], tys.T_U64); g.a.ldp_off(14, 15, 14, 0) } else { p0 = g.loc_reg[g.sp_ptr[sp_lid]]; l0 = g.loc_reg[g.sp_len[sp_lid]]; if p0 != 0: pr = p0 else: ld64_fp(g, 14, g.loc_off[g.sp_ptr[sp_lid]]); if l0 != 0: lr = l0 else: ld64_fp(g, 15, g.loc_off[g.sp_len[sp_lid]]) } }
-   elif vs <= 504 && (vs & 7) == 0 { g.used_fp = true; g.a.ldp_off(14, 15, FP, vs as int) } else { fp_addr(g, 14, vs); g.a.ldp_off(14, 15, 14, 0) }
+   if sp_lid != NO: pr, lr = str_regs(g, sp_lid)
+   else: load_str_slot(g, vs)
    mid = hb
    for i..ex.c { last = i + 1 == ex.c; if !on_true && last: mid = g.brs.len; a64_opt5.emit_short_str_cmp(g, pr, lr, sm.ctx.exprs[sm.ctx.ids[ex.b + i]].s, on_true || !last) }
    if !on_true && mid > hb { here = g.a.words.len; for k in hb..mid { a64_opt.patch_br_word(&g.a, g.brs[k], here) }; drop = mid - hb; for k in mid..g.brs.len { g.brs[k - drop] = g.brs[k] }; g.brs.len -= drop }
@@ -276,8 +276,59 @@ try_br_in(g *AGen, ex Expr, on_true bool) bool uses alloc mem:
 
 emit_in_val(g *AGen, ex Expr) uses alloc mem { hb = g.brs.len; if try_br_in(g, ex, true) { g.a.movz(0, 0, 0); j_end = g.a.reserve(); a64_opt.patch_br_list_here(g, hb); g.a.movz(0, 1, 0); g.a.patch_b_here(j_end); return }; g.a.movz(0, 0, 0) }
 
+// Liveness and emission must agree whenever a match can call RT_STR_EQ.
+// One extra comparison can remove the last call. Bound code growth to one such expansion per match.
+pkg short_match(sm *tys.Sema, a_s, a_n uint) bool:
+ wide = false
+ for i..a_n:
+  ar = sm.ctx.arms[a_s + i]
+  if arm_is_wild(sm, ar, false): break
+  for j..ar.p_n:
+   ps = ""
+   if !bk_util.pat_str(sm, ar.p_s + j, &ps) || ps.len > 16: return false
+   if ps.len > 8:
+    if wide: return false
+    wide = true
+ true
+
+// The length guard and first eight-byte comparison precede this in-bounds suffix.
+// CCMP leaves Z clear on a prefix mismatch, preserving the two-branch limit.
+pkg cmp_lit_tail(a *Asm, pr uint, s str) uses alloc:
+ n = s.len - 8
+ w = if n <= 2: n elif n <= 4: 4 else: 8
+ off = s.len - w
+ v = 0
+ for i..w: v |= (s[off + i] as uint) << (8 * i)
+ a.ldur_w(16, pr, w, off as int)
+ a.mov_imm64(17, v)
+ a.ccmp(16, 17, 0, CC_EQ)
+
+// Preserve pinned split parameters. Otherwise use X14 and X15 for the view across all comparisons.
+pkg str_regs(g *AGen, lid uint, length_only bool = false) (uint, uint) uses alloc:
+ if is_sp_param(g, lid):
+  ptr = g.sp_ptr[lid]; size = g.sp_len[lid]
+  pr = g.loc_reg[ptr]; lr = g.loc_reg[size]
+  if !length_only && pr == 0 { ld64_fp(g, 14, g.loc_off[ptr]); pr = 14 }
+  if lr == 0 { ld64_fp(g, 15, g.loc_off[size]); lr = 15 }
+  return (pr, lr)
+ if is_ptr_param(g, lid):
+  ld_loc(g, 14, g.sp_ptr[lid], tys.T_U64)
+  if length_only: g.a.ldr_uoff(15, 14, 8, 8)
+  else: g.a.ldp_off(14, 15, 14, 0)
+ elif length_only: ld64_fp(g, 15, g.loc_off[lid] + 8)
+ else: load_str_slot(g, g.loc_off[lid])
+ (14, 15)
+
+pkg load_str_slot(g *AGen, off uint) uses alloc:
+ if off <= 504 && (off & 7) == 0:
+  g.used_fp = true
+  g.a.ldp_off(14, 15, FP, off as int)
+ else:
+  fp_addr(g, 14, off)
+  g.a.ldp_off(14, 15, 14, 0)
+
 // --- Direct-branch & dense jump-table scalar/tagged-enum `match` emission ---
-arm_is_wild(sm *tys.Sema, ar MatchArm, sg bool) bool uses mem:
+arm_is_wild(sm *tys.Sema, ar MatchArm, sg bool) bool:
  for j..ar.p_n { pt = sm.ctx.pats[ar.p_s + j]; if pt.kind == PK_WILD: return true; if pt.kind == PK_RANGE { _, _, md = pt.range_bounds(sg); if md == 2: return true } }
  false
 emit_pat_br(g *AGen, sr, sty, pid uint, on_hit bool) uses alloc mem:

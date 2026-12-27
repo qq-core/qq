@@ -1,0 +1,70 @@
+const LAST_PAIR="0123456789abcdef"
+
+classify(s str) uint:
+ match s:
+  "01234567": 8
+  "012345678"|"0123456789": 9
+  "0123456789a": 11
+  "0123456789ab": 12
+  "0123456789abc": 13
+  "0123456789abcd": 14
+  "0123456789abcde"|LAST_PAIR: 15
+  "é3456789\0": 20
+  _: 0
+
+mixed(s str) uint:
+ match s:
+  "0123456789"|"0123456789abcdefg": 1
+  "ok": 2
+  _: 0
+
+take(s str,n *uint) str:
+ *n+=1
+ s[1..]
+
+test "literal match checks every byte, OR alternatives and mixed lengths":
+ input="!0123456789abcdef"
+ for n in 8..=16:
+  part=input[1..n+1]
+  assert(classify(part)==(if n==10: 9 elif n==16: 15 else: n))
+  for i..n:
+   buf byte[16]
+   for j..n: buf[j]=if i==j: 'x' as byte else: part[j]
+   assert(classify(buf[..n] as str)==0)
+ assert(classify("é3456789\0")==20)
+ assert(classify("é34567890")==0)
+ assert(classify("")==0&&classify("0123456789abcdefg")==0)
+ assert(mixed("ok")==2&&mixed("0123456789")==1)
+ assert(mixed("0123456789abcdefg")==1&&mixed("0123456789abcdefx")==0)
+ count=0
+ got=match take(input,&count) {"0123456789"|LAST_PAIR: 1,_: 2}
+ assert(count==1&&got==1)
+
+member(s str) bool: s in "one","two","another"
+
+test "literal membership keeps the same descriptor on both branch outcomes":
+ assert(member("one")&&member("another")&&!member("other"))
+ whole="...another"
+ key=whole[3..]
+ if key in "none","another": assert(key.len==7)
+ else: trap()
+
+single(s str) uint:
+ match s:
+  "tiny": 1
+  "0123456789a"|"other": 2
+  _: 0
+
+test "single extended literal preserves both comparisons and adjacent alternatives":
+ assert(single("tiny")==1&&single("other")==2)
+ assert(single("0123456789a")==2)
+ assert(single("x123456789a")==0&&single("0123456789x")==0)
+ assert(single("0123456789")==0&&single("0123456789ab")==0)
+ count=0
+ got=match take("!0123456789abcdef",&count) {"off"|LAST_PAIR: 1,_: 0}
+ assert(count==1&&got==1)
+
+test "narrow suffixes reject same-length near misses":
+ for key in ["012345678","01234567x","0123456789","01234567x9","012345678x"]:
+  assert((match key {"012345678": true,_: false})==(key=="012345678"))
+  assert((match key {"0123456789": true,_: false})==(key=="0123456789"))

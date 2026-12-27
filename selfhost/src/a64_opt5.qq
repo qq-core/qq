@@ -392,7 +392,7 @@ is_short_str_eq(sm *Sema, op, lhs, rhs uint) bool:
  (re.kind == EK_STR && re.s.len <= 8 && le.kind == EK_IDENT && sm.einfo[lhs].rk == RK_LOCAL) || (le.kind == EK_STR && le.s.len <= 8 && re.kind == EK_IDENT && sm.einfo[rhs].rk == RK_LOCAL)
 
 _lit_u32(s str, o uint) uint: (s[o] as uint) | ((s[o + 1] as uint) << 8) | ((s[o + 2] as uint) << 16) | ((s[o + 3] as uint) << 24)
-/// Emits inline short-circuit branch(es) comparing `(pr=ptr, lr=len)` against literal `s` (`s.len <= 8`).
+/// Emits inline short-circuit branch(es) comparing `(pr=ptr, lr=len)` against literal `s` (`s.len <= 16`).
 emit_short_str_cmp(g *AGen, pr, lr uint, s str, eq_j bool) uses alloc:
  ln = s.len; if ln == 0 { g.brs.push((g.a.reserve() << 10) | ((if eq_j: 16 else: 17) << 5) | lr); return }
  g.a.cmp_imm(lr, ln); j_no = if eq_j: g.a.reserve() else { g.brs.push((g.a.reserve() << 10) | (CC_NE << 5)); NO }
@@ -402,6 +402,7 @@ emit_short_str_cmp(g *AGen, pr, lr uint, s str, eq_j bool) uses alloc:
  elif ln == 4 { g.a.ldr_uoff(16, pr, 4, 0); g.a.mov_imm64(17, _lit_u32(s, 0)); g.a.cmp(16, 17) }
  elif ln < 8 { g.a.ldr_uoff(16, pr, 4, 0); g.a.ldur_w(17, pr, 4, (ln - 4) as int); g.a.rrr_shift(0xaa000000, 16, 16, 17, 0, 32); g.a.mov_imm64(17, _lit_u32(s, 0) | (_lit_u32(s, ln - 4) << 32)); g.a.cmp(16, 17) }
  else { g.a.ldr_uoff(16, pr, 8, 0); g.a.mov_imm64(17, _lit_u32(s, 0) | (_lit_u32(s, 4) << 32)); g.a.cmp(16, 17) }
+ if ln > 8: a64_opt2.cmp_lit_tail(&g.a, pr, s)
  g.brs.push((g.a.reserve() << 10) | ((if eq_j: CC_EQ else: CC_NE) << 5)); if j_no != NO: g.a.patch_cc_here(j_no, CC_NE)
 
 /// Emits inline short-circuit branch(es) for `s ==/!= "const"` (`len <= 8`) onto `g.brs` with zero `RT_STR_EQ` calls.
@@ -412,11 +413,7 @@ try_br_short_str(g *AGen, op, lhs, rhs uint, on_true bool) bool uses alloc mem:
  ve = sm.ctx.exprs[var_e]; vei = sm.einfo[var_e]; s = sm.ctx.exprs[lit_e].s; ln = s.len; is_loc = ve.kind == EK_IDENT && vei.rk == RK_LOCAL
  if !is_loc && drop_plan.has_temp(sm, var_e): return false
  pr = 14; lr = 15
- if is_loc:
-  lid = vei.r1
-  if is_sp_param(g, lid) { p0 = g.loc_reg[g.sp_ptr[lid]]; l0 = g.loc_reg[g.sp_len[lid]]; if ln > 0 { if p0 != 0: pr = p0 else: ld64_fp(g, 14, g.loc_off[g.sp_ptr[lid]]) }; if l0 != 0: lr = l0 else: ld64_fp(g, 15, g.loc_off[g.sp_len[lid]]) }
-  elif is_ptr_param(g, lid) { ld_loc(g, 14, g.sp_ptr[lid], T_U64); if ln == 0: g.a.ldr_uoff(15, 14, 8, 8) else: g.a.ldp_off(14, 15, 14, 0) }
-  else { off = g.loc_off[lid]; if ln == 0: ld64_fp(g, 15, off + 8) elif off <= 504 && (off & 7) == 0 { g.used_fp = true; g.a.ldp_off(14, 15, 29, off as int) } else { fp_addr(g, 14, off); g.a.ldp_off(14, 15, 14, 0) } }
+ if is_loc: pr, lr = a64_opt2.str_regs(g, vei.r1, ln == 0)
  else { if a64_expr.is_addr(g, var_e): a64_expr.emit_addr(g, var_e) else: a64_expr.emit_val(g, var_e, 0); if ln == 0: g.a.ldr_uoff(15, 0, 8, 8) else: g.a.ldp_off(14, 15, 0, 0) }
  emit_short_str_cmp(g, pr, lr, s, (op == BO_EQ) == on_true); true
 emit_ret_copy(g *AGen, sr, rs, rty uint) uses alloc mem:
