@@ -95,9 +95,10 @@ _runtime(sm *tys.Sema) uses alloc:
 
 test "RV64 retries a distant trap without publishing its short branch":
  use src=str.buf_new()
- src.push("near(x,d uint) uint: x/d\nfar(x,d,z uint) uint:\n q=x/d\n")
+ src.push("struct Pair: a,b uint\nnear(x,d uint) uint: x/d\n")
+ src.push("far(x,d,z,e,f,g,h,i uint,p Pair) uint:\n q=x/d+p.a\n")
  for i..256: src.push(" q+=z;q^=d;q+=z;q^=d\n")
- src.push(" q\n")
+ src.push(" q+p.b\n")
  use ctx=ast.ctx_new()
  sm=_checked(&ctx,src.as_str())
  for id..2:
@@ -109,8 +110,10 @@ test "RV64 retries a distant trap without publishing its short branch":
   if id==0:
    assert(f.idx<1025&&r.a.words[1]==rv.enc_b(rv.BR_EQ,rv.A1,rv.ZERO,((f.idx-1)*4) as int) as word)
   else:
-   assert(f.idx>=1026&&r.a.words[1]==rv.enc_b(rv.BR_NE,rv.A1,rv.ZERO,8) as word)
-   assert(r.a.words[2]==rv.enc_j(rv.ZERO,((f.idx-2)*4) as int) as word)
+   // A retry must reload the ninth argument once for both fields.
+   assert(f.idx>=1029&&r.a.words[1]==rv.enc_i(3,rv.T1,3,rv.SP,0) as word)
+   assert(r.a.words[4]==rv.enc_b(rv.BR_NE,rv.A1,rv.ZERO,8) as word)
+   assert(r.a.words[5]==rv.enc_j(rv.ZERO,((f.idx-5)*4) as int) as word)
 
 test "compact traps distinguish optimized checks at different lines":
  src=r"pair(x,y,d uint) uint:

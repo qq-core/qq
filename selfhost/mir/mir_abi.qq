@@ -7,7 +7,7 @@ pkg struct Entry:
  active,retry,data,pair,ready bool
  ptr,bound uint
  preload ?uint
- first uint
+ first,record_slot uint
  args Vec<mir_entry.Argument>
  home uint[15]
 Entry.close() uses alloc: args.close()
@@ -63,15 +63,21 @@ pkg argument<T>(cpu *T,i,ty,dst uint) uses alloc:
  arg=cpu.entry.args[i]
  src=cpu.entry.first+arg.slot
  if arg.slot>=8:
-  cpu.reload(dst,cpu.frame+(arg.slot-8)*8)
-  src=dst
+  off=cpu.frame+(arg.slot-8)*8
+  if arg.off==ast.NO {cpu.reload(dst,off);return}
+  // Spilled fields use tmp(0). The edge copy scratch is free until
+  // the body starts, even across the two argument sweeps.
+  src=cpu.tmp(1)
+  if cpu.entry.record_slot!=arg.slot:
+   cpu.reload(src,off)
+   cpu.entry.record_slot=arg.slot
  if arg.off!=ast.NO: cpu.field(dst,src,if ty==BIT: 1 else: 8,arg.off)
  elif dst!=src: cpu.copy(dst,src)
 
 // Share stubs only for checks with the same runtime identity. A compact
 // key also identifies the original source file and line.
 _body<T>(g *mir_native.Function<T>,sm const *tys.Sema,m const *Mir,p *mir_alloc.Plan) bool uses alloc:
- g.cpu.entry.ready=false
+ g.cpu.entry.ready=false;g.cpu.entry.record_slot=0
  if g.cpu.entry.retry||p.moves.len==0:
   if !mir_flow.emit(g,m,p): return false
  else:
