@@ -35,11 +35,12 @@ pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
   info=&w.sm.einfo[ex.a]
   if (info.rk==RK_METHOD&&info.r2==1)||(info.rk==RK_FN&&info.r1<w.sm.fns.len&&w.sm.fns[info.r1].recv!=NO):
    recv_p=mk_root(w,SC_ROOT_PARAM,0,0)
- cal=scfg_lower.lower_expr(w,ex.a);arg_s=_args(w,eid);dst=mk_temp(w);nm=if plain: "" else: callee_name(w.sm,ce_id)
+ cal=scfg_lower.lower_expr(w,ex.a);arg_s=_args(w,eid);dst=mk_temp(w)
  if recv!=NO&&cal!=NO:
   is_tmp_r=recv_p!=NO&&w.cfg.places[recv_p].root_kind==SC_ROOT_TEMP
   is_m_call=recv_p==NO&&ex.a<w.sm.einfo.len&&(w.sm.einfo[ex.a].rk in RK_METHOD,RK_IFACE_CALL)
   if is_tmp_r||is_m_call: recv_p=projected_owner(w,recv,recv_p,cal)
+ nm=if plain: "" else: callee_name(w.sm,ce_id)
  if closes_value(w.sm,eid):
   target=if recv!=NO: bind_temp(w,recv,cal) elif recv_p!=NO: recv_p else: close_target(w,eid,arg_s,cal)
   usage=borrowed_payload(w,target)
