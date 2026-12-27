@@ -158,22 +158,22 @@ scan(out *uint, stop bool) uint:
  total
 struct Pair: n uint
 record(x ?Pair, immediate bool) Pair:
- x ?? {
+ x ?? .{
   n=if immediate { return Pair{11} } else { 7 }
  }
-choose(x ?Pair) Pair: x ?? { return {n=13} }
-record_guard(x ?Pair, n ?uint) Pair: (x ?? { n=n ??
+choose(x ?Pair) Pair: x ?? { return .{n=13} }
+record_guard(x ?Pair, n ?uint) Pair: (x ?? .{ n=n ??
  return Pair{12} })
-record_else(x ?Pair, n ?uint) Pair: (x ?? { n=n else
+record_else(x ?Pair, n ?uint) Pair: (x ?? .{ n=n else
  return Pair{18} })
-record_inline_if(x ?Pair, n uint) Pair: (x ?? { n=if n==0:
+record_inline_if(x ?Pair, n uint) Pair: (x ?? .{ n=if n==0:
  return Pair{19} else: n })
 record_read(reject bool) uint!bad:
  if reject: fail bad
  8
-record_catch(x ?Pair, reject bool) Pair: (x ?? { n=record_read(reject) catch
+record_catch(x ?Pair, reject bool) Pair: (x ?? .{ n=record_read(reject) catch
  return Pair{20} })
-record_match(x ?Pair, early bool) Pair: (x ?? { n=if early: match early: _ =>
+record_match(x ?Pair, early bool) Pair: (x ?? .{ n=if early: match early: _ =>
  return Pair{21} else: 8 })
 guard(n ?bool, out *uint) {
  if n ?? return { return }
