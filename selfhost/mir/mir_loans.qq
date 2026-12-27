@@ -1,26 +1,26 @@
 /// One live token per owner, including an optional owner carrying its own
 /// drop flag. Loans are block local. A join takes ownership through its
 /// parameters, so the verifier never has to infer a state at a fixed point.
-import mir_ir.*; import std/vec
+import mir_ir.*;import std/vec
 
 pkg typed(m const *Mir,b Block,id uint,v Inst) bool:
- if v.op==DISARMED: return v.ty==PENDING && v.x==0 && v.y==0
- if v.x<b.first || v.x>=id: return false
+ if v.op==DISARMED: return v.ty==PENDING&&v.x==0&&v.y==0
+ if v.x<b.first||v.x>=id: return false
  x=m.code[v.x].ty
- if arity(v.op)==1 && v.y!=0: return false
- if arity(v.op)==2 && (v.y<b.first || v.y>=id): return false
+ if arity(v.op)==1&&v.y!=0: return false
+ if arity(v.op)==2&&(v.y<b.first||v.y>=id): return false
  match v.op:
-  MOVE: x==OWN && v.ty==OWN
-  DROP: x==OWN && v.ty==UNIT
-  REPLACE: x==OWN && m.code[v.y].ty==OWN && v.ty==OWN
-  BORROW: x==OWN && (v.ty in SHARED,EXCLUSIVE)
-  END_BORROW: (x in SHARED,EXCLUSIVE) && v.ty==UNIT
-  READ: (x in SHARED,EXCLUSIVE) && v.ty==NUM
-  WRITE: x==EXCLUSIVE && m.code[v.y].ty==NUM && v.ty==UNIT
-  ARM: x==OWN && v.ty==PENDING
-  PEND_DROP: x==PENDING && v.ty==UNIT
-  VOLATILE_LOAD: x==PORT && v.ty==NUM
-  VOLATILE_STORE: x==PORT && m.code[v.y].ty==NUM && v.ty==UNIT
+  MOVE: x==OWN&&v.ty==OWN
+  DROP: x==OWN&&v.ty==UNIT
+  REPLACE: x==OWN&&m.code[v.y].ty==OWN&&v.ty==OWN
+  BORROW: x==OWN&&(v.ty in SHARED,EXCLUSIVE)
+  END_BORROW: (x in SHARED,EXCLUSIVE)&&v.ty==UNIT
+  READ: (x in SHARED,EXCLUSIVE)&&v.ty==NUM
+  WRITE: x==EXCLUSIVE&&m.code[v.y].ty==NUM&&v.ty==UNIT
+  ARM: x==OWN&&v.ty==PENDING
+  PEND_DROP: x==PENDING&&v.ty==UNIT
+  VOLATILE_LOAD: x==PORT&&v.ty==NUM
+  VOLATILE_STORE: x==PORT&&m.code[v.y].ty==NUM&&v.ty==UNIT
   _: false
 
 // A live owner counts its readers. Negative states are not borrowable.
