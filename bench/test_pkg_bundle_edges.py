@@ -399,11 +399,39 @@ def registry_bundle(qq, qqc):
             assert not output.exists()
 
 
+def interp_target(qq, qqc):
+    with tempfile.TemporaryDirectory(prefix="qq-bundle-interp-") as tmp:
+        harness = Path(tmp)
+        root = harness / "package"
+        root.mkdir()
+        env = settings(harness)
+        (root / "qq.toml").write_text('name="probe"\n[link]\nc_sources=["bridge.c"]\n')
+        (root / "bridge.c").write_text("int bridge_value(void) { return 5; }\n")
+        (root / "main.qq").write_text(
+            'import std/os\n'
+            'extern "bridge_value" bridge_value() i32\n'
+            'main() i32 uses io mem:\n'
+            ' if os.argc()<2: return 0\n'
+            ' if os.argv(1)=="trap": assert(false)\n'
+            ' bridge_value()-5\n'
+        )
+        for tool in qq, seed_copy(harness, qqc, forward_to=qq):
+            run = ["run", "-t", "interp", "main.qq"]
+            idle = invoke(tool, run, root, env)
+            assert idle.returncode == 0, (tool, idle)
+            ordinary = invoke(tool, [*run, "--", "trap"], root, env)
+            assert ordinary.returncode == 1 and "trap" in ordinary.stderr and "-t native" not in ordinary.stderr, ordinary
+            reached = invoke(tool, [*run, "--", "foreign"], root, env)
+            assert reached.returncode == 2 and "native" in reached.stderr, (tool, reached)
+            native = invoke(tool, ["run", "-t", "native", "main.qq", "--", "foreign"], root, env)
+            assert native.returncode == 0, (tool, native)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
-    parser.add_argument("--case", choices=("all", "staticlib", "temps", "env", "paths", "dev", "registry"), default="all")
+    parser.add_argument("--case", choices=("all", "staticlib", "temps", "env", "paths", "dev", "registry", "interp"), default="all")
     args = parser.parse_args()
     qq, qqc = args.qq.resolve(), args.qqc.resolve()
     if args.case == "all":
@@ -424,6 +452,9 @@ def main():
     elif args.case == "paths":
         invalid_bundle_path_rejection(qq, qqc)
         print("PASS trailing-slash include paths are rejected by qq and qqc")
+    elif args.case == "interp":
+        interp_target(qq, qqc)
+        print("PASS both interpreters suggest native when they reach a bundled C call")
     elif args.case == "registry":
         registry_bundle(qq, qqc)
         print("PASS registry bundle pinning and offline vendor replay")
@@ -438,6 +469,7 @@ def check(qq, qqc):
     dev_bundle_verify(qq)
     invalid_bundle_path_rejection(qq, qqc)
     registry_bundle(qq, qqc)
+    interp_target(qq, qqc)
 
 
 if __name__ == "__main__":

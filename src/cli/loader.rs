@@ -483,7 +483,9 @@ pub fn err_tag_name(mir: &MirProgram, tag: u32) -> &str {
 pub fn finish_run(mir: &MirProgram, res: &RunResult, label: &str) -> i32 {
     use std::io::Write;
     if let Some(code) = res.trapped {
-        let _ = writeln!(std::io::stderr().lock(),"qqc [{label}]: trapped with code 0x{code:02x}");
+        let mut stderr = std::io::stderr().lock();
+        if code == crate::interp::TRAP_EXTERN_CALL { let _ = writeln!(stderr, "qqc run: C extern calls require -t native"); return 2; }
+        let _ = writeln!(stderr,"qqc [{label}]: trapped with code 0x{code:02x}");
         return 1;
     }
     if res.err_tag != 0 {

@@ -18,6 +18,7 @@ pub const RODATA_OFF: u64 = 0x1000;
 const STEP_LIMIT: u64 = 200_000_000;
 pub(crate) const MIN_STACK_GAP: u64 = 4096;
 const MAX_CALL_DEPTH: u32 = 1024;
+pub(crate) const TRAP_EXTERN_CALL: u32 = 0x30;
 pub(crate) const MAX_OUT_BYTES: usize = 4 * 1024 * 1024;
 // Allow 64 open files alongside a depth-128 copy with paired roots, directories and leaf files.
 pub(crate) const MAX_FDS: usize = 64 + 2 * (128 + 2);
@@ -349,7 +350,7 @@ impl<'a> Vm<'a> {
                 let av: Vec<u64> = args.iter().map(|a| regs[a.0 as usize]).collect();
                 return Some(StepAct::Call { fn_idx: cid, args: av, dst: *dst, err: None, ret_val: sig.returns_val });
             }
-            Inst::ExternCall { .. } => return self.trap(0x30),
+            Inst::ExternCall { .. } => return self.trap(TRAP_EXTERN_CALL),
             Inst::Runtime { dst, func, args } => {
                 let av: Vec<u64> = args.iter().map(|a| regs[a.0 as usize]).collect();
                 let rv = self.call_runtime(*func, &av)?;
