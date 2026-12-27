@@ -227,7 +227,7 @@ check_map_key(sm *Sema,tmi uint,nm str,args const []uint,fi,ln,col uint,rep bool
  if rep:
   msg=f"map.Map key type '{sm.fmt_ty(k)}' is not supported: keys must be 'str', integer, 'bool',"
   msg.push(" or a plain enum (use 'std/owned_map.OwnedStrMap<V>' for owned string keys)")
-  err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
+  text=sm.ctx.sp.take(&msg);err_code(sm.ctx,"E116",fi,ln,col,text)
  false
 
 index_hint(sm *Sema,bt uint) str:
