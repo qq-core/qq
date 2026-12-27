@@ -1,5 +1,22 @@
 import ast.*;import chk.*;import tys.*
 
+_vec_get_hint(sm *Sema,e Expr,ty uint) str:
+ if e.kind!=EK_CALL: return ""
+ ei=sm.einfo[e.a]
+ if ei.rk!=RK_METHOD||ei.r2!=0: return ""
+ f=sm.fns[ei.r1]
+ if f.name!="get"||f.recv>=sm.structs.len||safety_util.std_short_name(sm.ctx,f.module)!="vec": return ""
+ si=sm.structs[f.recv]
+ if !si.is_mono||si.orig_mod!=f.module||si.orig_name!="Vec": return ""
+ // Copy advice needs types that can be read even from a const Vec.
+ k=sm.tys[ty].kind
+ if !(k in K_BOOL,K_INT,K_FLOAT,K_STR,K_FNPTR)&&!sm.is_const_ptr(ty)&&!sm.is_const_slice(ty):
+  return ". Vec.get traps out of bounds. Use 'if p=v.at(i):' to borrow the element. Bind a temporary Vec to a local first"
+ callee=sm.ctx.exprs[e.a]
+ if sm.ctx.exprs[callee.a].kind==EK_TRY:
+  ". Vec.get traps out of bounds. Use '(v?)?[i]' for an optional copy"
+ else: ". Vec.get traps out of bounds. Use 'v?[i]' for an optional copy"
+
 pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
  sm=fc.sm;ctx=sm.ctx
  if ctx.exprs[ex.a].kind==EK_NONE&&exp==NO:
@@ -15,7 +32,9 @@ pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
  if fc.report&&!has_payload:
   if left!=T_ERR&&left!=NO:
    e=ctx.exprs[ex.a]
-   err_code(ctx,"E116",e.file,e.line,e.col,"left operand of '??' must be optional")
+   suffix=_vec_get_hint(sm,e,left)
+   msg=f"left operand of '??' must be optional, got '{sm.fmt_ty(left)}'{suffix}"
+   err_code(ctx,"E116",e.file,e.line,e.col,ctx.sp.take(&msg))
   // Keep type evidence during silent inference for the reporting pass.
   return if fc.in_fp: inner else: T_ERR
  if fallback!=T_VOID||!has_payload||!return_flow.coalesce_operand_exits(sm,ex.b):

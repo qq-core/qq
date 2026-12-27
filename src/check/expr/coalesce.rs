@@ -1,4 +1,5 @@
 use super::*;
+use crate::check::safety_util::std_short_name;
 
 impl Checker<'_> {
     pub(super) fn check_coalesce(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, (lhs, rhs): (ExprId, ExprId), expected: Option<TyId>, (mode, peer): (u8, u8)) -> TyId {
@@ -15,7 +16,8 @@ impl Checker<'_> {
             let fallback = self.check_expr_inner(arena, ctx, rhs, Some(ty), mode);
             if ctx.report && inner.is_none() {
                 if left != self.types.error && left != NO_TY {
-                    self.diags.error("E116", arena.get_expr(lhs).1, "left operand of '??' must be optional");
+                    let hint = self.vec_get_hint(arena, lhs, left);
+                    self.diags.error("E116", arena.get_expr(lhs).1, format!("left operand of '??' must be optional, got '{}'{hint}", self.types.display(left)));
                 }
                 self.types.error
             } else {
@@ -27,5 +29,24 @@ impl Checker<'_> {
         if self.const_arr_exprs.contains(&lhs) || self.const_arr_exprs.contains(&rhs) { self.const_arr_exprs.insert(id); }
         if self.packed_arr_exprs.contains(&lhs) || self.packed_arr_exprs.contains(&rhs) { self.packed_arr_exprs.insert(id); }
         ty
+    }
+
+    fn vec_get_hint(&self, arena: &Arena, id: ExprId, ty: TyId) -> &'static str {
+        if !matches!(arena.get_expr(id).0, Expr::Call { .. }) { return ""; }
+        let Some(ExprRes::MethodCall { recv, func }) = self.expr_res.get(&id) else { return ""; };
+        let f = &self.fns[func.0 as usize];
+        if f.name != "get" || std_short_name(self.mod_meta(), f.module) != Some("vec") { return ""; }
+        let origin = f.recv.and_then(|sid| self.types.structs[sid.0 as usize].generic_origin.as_ref());
+        if !origin.is_some_and(|(module, name, _)| *module == f.module && name == "Vec") { return ""; }
+        // Copy advice needs types that can be read even from a const Vec.
+        if !matches!(self.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. } | Ty::Str
+            | Ty::Ptr { is_const: true, .. } | Ty::Slice { is_const: true, .. } | Ty::FnPtr { .. }) {
+            return ". Vec.get traps out of bounds. Use 'if p=v.at(i):' to borrow the element. Bind a temporary Vec to a local first";
+        }
+        if matches!(arena.get_expr(*recv).0, Expr::Try(_)) {
+            ". Vec.get traps out of bounds. Use '(v?)?[i]' for an optional copy"
+        } else {
+            ". Vec.get traps out of bounds. Use 'v?[i]' for an optional copy"
+        }
     }
 }

@@ -211,6 +211,70 @@ braced(n ?uint) uint!bad(uint): add(n ?? { fail bad(add(3,4)) },1)
 handle(n ?uint) uint: read(n) !bad(value): value
 handle_braced(n ?uint) uint: braced(n) !bad(value): value
 """
+VEC_GET = """import std/vec
+get(xs const *vec.Vec<uint>, i,d uint) uint: xs.get(i) ?? d
+main() uses alloc panic:
+ xs=vec.new<uint>()
+ assert(get(&xs,0,41)==41)
+ xs.push(7)
+ xs.push(9)
+ assert(get(&xs,0,41)==7)
+ assert(get(&xs,1,41)==9)
+ assert(get(&xs,2,41)==41)
+"""
+FALLIBLE_VEC_GET = """import std/vec
+borrow(xs const *vec.Vec<uint>, ok bool) const *vec.Vec<uint>!failed:
+ if !ok: fail failed
+ xs
+get(xs const *vec.Vec<uint>, i,d uint, ok bool) uint!failed:
+ borrow(xs,ok)?.get(i) ?? d
+main() uses alloc panic:
+ xs=vec.new<uint>()
+ assert((get(&xs,0,41,true) !failed: 88)==41)
+ xs.push(7)
+ assert((get(&xs,0,41,true) !failed: 88)==7)
+ assert((get(&xs,0,41,false) !failed: 88)==88)
+"""
+OWNED_VEC_GET = """import std/vec
+import std/str
+pick(xs const *vec.Vec<str.Buf>, i uint) str.Buf uses alloc:
+ xs.get(i) ?? str.buf_new()
+"""
+OWNED_VEC_BORROW = """import std/vec
+import std/str
+length(xs const *vec.Vec<str.Buf>, i uint) uint:
+ if b=xs.at(i): b.len else: 41
+main() uses alloc panic:
+ xs=vec.new<str.Buf>()
+ assert(length(&xs,0)==41)
+ xs.push(str.buf_from("abc"))
+ assert(length(&xs,0)==3)
+ assert(length(&xs,1)==41)
+"""
+TEMP_VEC_FACTORY = """import std/vec
+import std/str
+make() vec.Vec<str.Buf> uses alloc:
+ xs=vec.new<str.Buf>()
+ xs.push(str.buf_from("kept"))
+ xs
+"""
+TEMP_VEC_GET = TEMP_VEC_FACTORY + """pick(i uint) str.Buf uses alloc: make().get(i) ?? str.buf_new()
+"""
+TEMP_VEC_BORROW = TEMP_VEC_FACTORY + """pick(i uint) uint uses alloc:
+ xs=make()
+ if p=xs.at(i): p.len else: 41
+main() uses alloc panic:
+ assert(pick(0)==4)
+ assert(pick(1)==41)
+"""
+POINTER_VEC_GET = """import std/vec
+pick(xs const *vec.Vec<*uint>, i uint, d *uint) *uint:
+ xs.get(i) ?? d
+"""
+SHADOWED_VEC_GET = """struct Vec<T>: value T
+Vec<T>.get(i uint) T: self.value
+f(xs const *Vec<str>) str: xs.get(0) ?? ""
+"""
 INVALID = (
     ("no_loop", "f(x ?uint) uint: x ?? break\n", "E119", "'break' requires an enclosing loop"),
     ("no_loop_continue", "f(x ?uint) uint: x ?? continue\n", "E119", "'continue' requires an enclosing loop"),
@@ -236,11 +300,11 @@ INVALID = (
     ("conditional_nested_match", "struct Row: a,b,c uint\nf(x ?Row, yes,key bool) Row uses panic:\n"
      " x ?? (if yes { match key {\n  true => trap()\n  false => assert(false)\n } } else { trap() })\n",
      "E116", "got 'void'"),
-    ("non_optional", "f(x uint) uint: x ?? 41\n", "E116", "left operand of '??' must be optional"),
+    ("non_optional", "f(x uint) uint: x ?? 41\n", "E116", "left operand of '??' must be optional, got 'uint'"),
     ("non_optional_inferred_return", "f<T>(n T): n ?? 41\nmain() uint: f(0)\n",
-     "E116", "left operand of '??' must be optional"),
-    ("non_optional_global", "mut a=0 ?? 41\nmain() uint uses state: a\n", "E116", "left operand of '??' must be optional"),
-    ("non_optional_exit", "f(x uint) uint uses io: x ?? exit(23)\n", "E116", "left operand of '??' must be optional"),
+     "E116", "left operand of '??' must be optional, got 'uint'"),
+    ("non_optional_global", "mut a=0 ?? 41\nmain() uint uses state: a\n", "E116", "left operand of '??' must be optional, got 'uint'"),
+    ("non_optional_exit", "f(x uint) uint uses io: x ?? exit(23)\n", "E116", "left operand of '??' must be optional, got 'uint'"),
     ("unresolved_left", "f() uint: missing ?? 41\n", "E108", "undefined identifier 'missing'"),
     ("builtin_effect", "f(x ?uint) uint: x ?? exit(23)\n", "E105", "undeclared effect(s): io"),
     ("builtin_argument", 'f(x ?uint) uint uses io: x ?? exit("bad")\n', "E116", "argument 1 of 'exit'"),
@@ -279,6 +343,49 @@ def check_builtin_fallbacks(exe: Path, root: Path, targets: tuple[str, ...]) -> 
                 assert (proc.returncode, proc.stdout, code) == (expected, "", trap), (exe, target, name, proc)
 
 
+def check_non_optional_left(compilers: tuple[Path, Path], root: Path) -> None:
+    message = "left operand of '??' must be optional, got"
+    trap = ". Vec.get traps out of bounds."
+    copy = f"{trap} Use 'v?[i]' for an optional copy"
+    grouped = f"{trap} Use '(v?)?[i]' for an optional copy"
+    borrow = f"{trap} Use 'if p=v.at(i):' to borrow the element. Bind a temporary Vec to a local first"
+    cases = (
+        ("vec_get", VEC_GET, 2, 46, f"{message} 'uint'{copy}"),
+        ("fallible_vec_get", FALLIBLE_VEC_GET, 6, 2, f"{message} 'uint'{grouped}"),
+        ("owned_vec_get", OWNED_VEC_GET, 4, 2, f"{message} 'Buf'{borrow}"),
+        ("temporary_vec_get", TEMP_VEC_GET, 7, 34, f"{message} 'Buf'{borrow}"),
+        ("pointer_vec_get", POINTER_VEC_GET, 3, 2, f"{message} '*uint'{borrow}"),
+        ("shadowed_vec_get", SHADOWED_VEC_GET, 3, 28, f"{message} 'str'"),
+    )
+    for name, text, line, col, msg in cases:
+        source = root / f"{name}.qq"
+        source.write_text(text, encoding="utf-8")
+        expected = [{"level": "error", "code": "E116", "file": source.name, "line": line, "col": col, "msg": msg}]
+        for mode in ((), ("--safety-cfg-cutover",)):
+            errors = []
+            for exe in compilers:
+                proc = run(exe, source, "check", *mode, "--json")
+                report = json.loads(proc.stdout)
+                primary = [e for e in report["errors"] if e["msg"].startswith(message)]
+                assert (proc.returncode, report["ok"], primary, proc.stderr) == (1, False, expected, ""), (exe, mode, proc)
+                errors.append(report["errors"])
+            assert errors[0] == errors[1], (name, mode, errors)
+    repairs = (
+        ("vec_index", VEC_GET.replace("xs.get(i)", "xs?[i]")),
+        ("fallible_vec_index", FALLIBLE_VEC_GET.replace("borrow(xs,ok)?.get(i)", "(borrow(xs,ok)?)?[i]")),
+        ("vec_borrow", OWNED_VEC_BORROW),
+        ("temporary_vec_borrow", TEMP_VEC_BORROW),
+    )
+    for name, text in repairs:
+        source = root / f"{name}.qq"
+        source.write_text(text, encoding="utf-8")
+        for exe in compilers:
+            proc = run(exe, source, "check", "--safety-cfg-cutover", "--json")
+            assert (proc.returncode, json.loads(proc.stdout)["ok"], proc.stderr) == (0, True, ""), (exe, proc)
+            proc = run(exe, source, "run", "-t", "interp")
+            assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", ""), (exe, proc)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -286,6 +393,7 @@ def main() -> None:
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-coalesce-fallback-") as raw:
         root = Path(raw)
+        check_non_optional_left((args.qqc.resolve(), args.qq.resolve()), root)
         programs = []
         for name, text in (("runtime", RUNTIME), ("braced", BRACED)):
             program = root / f"{name}.qq"
