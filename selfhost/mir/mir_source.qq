@@ -20,7 +20,8 @@ _parse(src,name str) ?Vec<Mir> uses alloc mem io:
  lexer.scan()
  _=prs.parse_module(&ctx,"scalar",0,tokens)
  if ctx.errs!=0 || ctx.imports.len!=0: return none
- sm=chk.check(&ctx)
+ sm=tys.sema_new(&ctx)
+ chk.check_into(&sm,false,false,false,0)
  if name.len==0: return _lower(sm)
  if sm.ctx.errs!=0: return none
  for id..sm.fns.len:

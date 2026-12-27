@@ -82,7 +82,8 @@ pkg Walk.return_value(value uint) bool uses alloc:
  if value==ABSENT: return false
  if returns.active:
   use caller=vec.from(locals[..base])
-  returns.target=self.jump(caller[..],returns.target,value)*2
+  at=self.jump(caller[..],returns.target,value)
+  returns.target=at*2
  else:
   if owner.ty!=0: mir_owner.finish(m,&locals,[])
   b=self.here(); m.blocks[b].term=Exit{kind=RET =value}

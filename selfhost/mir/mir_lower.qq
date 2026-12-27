@@ -375,10 +375,9 @@ _loop(sm const *Sema,w *Walk,st Stmt,si StmtInfo) bool uses alloc:
  if !forever && (counted || sm.ctx.exprs[st.a].kind!=EK_BOOL || !sm.ctx.exprs[st.a].flag):
   taken=ABSENT
   if counted:
-   cmp=if st.flag: BO_LE else: BO_LT
-   cond=_bin(w,cmp,w.locals[iv],w.locals[top])
-   w.branch(cond,c.saved,&taken,&c.stop)
-  elif !_condition(sm,w,c.saved,st.a,&taken,&c.stop): return false
+   cond=_bin(w,if st.flag: BO_LE else: BO_LT,w.locals[iv],w.locals[top])
+   w.branch(cond,saved[..],&taken,&c.stop)
+  elif !_condition(sm,w,saved[..],st.a,&taken,&c.stop): return false
   w.resolve(taken,w.m.blocks.len)
   _=w.enter(c.saved)
  if counted && st.filter!=NO && !_guard(sm,w,&c,st.filter,GK_CONT,NO): return false
@@ -399,7 +398,7 @@ _loop(sm const *Sema,w *Walk,st Stmt,si StmtInfo) bool uses alloc:
    if st.flag:
     more=_bin(w,BO_LT,w.locals[iv],w.locals[top])
     taken=ABSENT
-    w.branch(more,c.saved,&taken,&c.stop)
+    w.branch(more,saved[..],&taken,&c.stop)
     w.resolve(taken,w.m.blocks.len)
     _=w.enter(c.saved)
    one=w.m.lit(1)
@@ -461,7 +460,8 @@ _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
   elif st.kind in SK_DECL,SK_ASSIGN,SK_INCDEC,SK_USE:
    if !_assign(sm,w,id,st,si): return false
   elif st.kind==SK_IF:
-   if !_if(sm,w,c,sm.ctx.ifs[st.a],last): return false
+   d=sm.ctx.ifs[st.a]
+   if !_if(sm,w,c,d,last): return false
   elif st.kind in SK_WHILE,SK_FOR_RANGE:
    if !_loop(sm,w,st,si): return false
   else: return false
