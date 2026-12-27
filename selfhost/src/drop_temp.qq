@@ -174,32 +174,30 @@ x64_index(g *x64_gen.XGen, cb uint) uses alloc mem:
  x64_stmt.emit_cleanups(g, cb); g.clean.len = cb
  x64_gen.ld64_fp(g, x64_asm.RAX, saved)
 
+// The callee took the guarded operands. Keep pending drops in evaluation order.
+pkg compact_guards<T>(clean *Vec<T>,base uint) bool:
+ w=base
+ for i in base..clean.len:
+  if clean[i].is_guard: continue
+  if w!=i: clean[w]=clean[i]
+  w++
+ clean.truncate(w)
+ w > base
+
 a64_finish_call(g *a64_gen.AGen, ex ast.Expr, cb uint, fallible bool) uses alloc mem:
- w = cb
- for i in cb..g.clean.len:
-  if !g.clean[i].is_guard { if w != i { g.clean[w] = g.clean[i] }; w++ }
- g.clean.len = w
- if w > cb && !fstr.keep_view_ret(g.sm, ex):
+ if compact_guards(&g.clean,cb)&&!fstr.keep_view_ret(g.sm,ex):
   es = 0; if fallible { es = a64_gen.alloc_tmp(g, 8); a64_gen.st64_fp(g, 1, es) }
   a64_index(g, cb); if fallible: a64_gen.ld64_fp(g, 1, es)
 
 x64_finish_call(g *x64_gen.XGen, ex ast.Expr, cb uint, fallible bool) uses alloc mem:
- w = cb
- for i in cb..g.clean.len:
-  if !g.clean[i].is_guard { if w != i { g.clean[w] = g.clean[i] }; w++ }
- g.clean.len = w
- if w > cb && !fstr.keep_view_ret(g.sm, ex):
+ if compact_guards(&g.clean,cb)&&!fstr.keep_view_ret(g.sm,ex):
   tag = if fallible: x64_gen.alloc_tmp(g, 8, 8) else: ast.NO
   if tag != ast.NO: x64_gen.st64_fp(g, x64_asm.RDX, tag)
   x64_index(g, cb)
   if tag != ast.NO: x64_gen.ld64_fp(g, x64_asm.RDX, tag)
 
 c_finish_call(g *cgen.CGen, eid uint, ex ast.Expr, cb, m uint) uses alloc mem:
- w = cb
- for i in cb..g.clean.len:
-  if !g.clean[i].is_guard { if w != i { g.clean[w] = g.clean[i] }; w++ }
- g.clean.len = w
- if w > cb && !fstr.keep_view_ret(g.sm, ex):
+ if compact_guards(&g.clean,cb)&&!fstr.keep_view_ret(g.sm,ex):
   ei = g.sm.einfo[eid]
   if g.eb.len > m:
    if ei.ty == tys.T_VOID && !ei.fallible { cgen.eb_flush(g, m); cgen.w(g, ";\n") }
@@ -207,11 +205,7 @@ c_finish_call(g *cgen.CGen, eid uint, ex ast.Expr, cb, m uint) uses alloc mem:
   cbody.emit_cleanups(g, cb); g.clean.len = cb
 
 wasm_finish_call(g *wasm_gen.WGen, ex ast.Expr, cb uint, fallible bool) uses alloc mem:
- w = cb
- for i in cb..g.clean.len:
-  if !g.clean[i].is_guard { if w != i { g.clean[w] = g.clean[i] }; w++ }
- g.clean.len = w
- if w > cb && !fstr.keep_view_ret(g.sm, ex):
+ if compact_guards(&g.clean,cb)&&!fstr.keep_view_ret(g.sm,ex):
   if fallible: wasm_enc.gget(&g.b, wasm_enc.GLOB_ERR)
   wasm_stmt.emit_cleanups(g, cb); g.clean.len = cb
   if fallible: wasm_enc.gset(&g.b, wasm_enc.GLOB_ERR)

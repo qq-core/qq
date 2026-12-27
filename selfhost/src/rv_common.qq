@@ -432,11 +432,7 @@ call_close_slot(g *RGen, lo, cfid uint, is_ptr bool) uses alloc:
  if is_ptr: ld_w_fp(g, a0, lo) else: fp_addr(g, a0, lo)
  call_fn(g, cfid)
 
-compact_guards(g *RGen, cb uint) bool:
- w = cb
- for i in cb..g.clean.len:
-  if !g.clean[i].is_guard { if w != i { g.clean[w] = g.clean[i] }; w++ }
- g.clean.truncate(w); w > cb
+compact_guards(g *RGen,cb uint) bool: drop_temp.compact_guards(&g.clean,cb)
 
 push_pending(g *RGen, eid, dst, act uint) uses alloc:
  ty = g.sm.einfo[eid].ty

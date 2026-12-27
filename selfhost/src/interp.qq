@@ -486,11 +486,7 @@ finish_args(vm *Vm, base uint) uses alloc mem io sync net:
  _exec_cleanups(vm, base)
  vm.ret_val = ret
 
-compact_guards(vm *Vm, cb uint) bool:
- w = cb
- for i in cb..vm.clean.len:
-  if !vm.clean[i].is_guard { if w != i { vm.clean[w] = vm.clean[i] }; w++ }
- vm.clean.truncate(w); w > cb
+compact_guards(vm *Vm,cb uint) bool: drop_temp.compact_guards(&vm.clean,cb)
 
 finish_projection(vm *Vm, cb, value uint) uint uses alloc mem io sync net:
  if vm.clean.len > cb:
