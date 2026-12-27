@@ -165,6 +165,35 @@ class ScheduleTest(unittest.TestCase):
                     edges = Counter(pair for row in rows for pair in pairwise(row))
                     self.assertEqual(edges, dict.fromkeys(permutations(names, 2), count))
 
+    def test_only_fresh_comparisons_require_complete_blocks(self):
+        argv = ["run.py", "build", "out", "--server-cpus", "0", "--load-cpus", "1", "--connections", "64"]
+        saved = dict(rounds=9, connections=[64], workers=[1], hardware={"load_cpus": [1]})
+        with (patch.dict(os.environ, {"QQ_BIN": ""}), patch.object(run, "verify"),
+              patch.object(run, "read") as manifest, patch.object(run, "read_settings", return_value=saved),
+              patch.object(run, "capture_runtime", side_effect=RuntimeError("runtime setup reached")),
+              patch.object(run, "workload", wraps=run.workload) as workload):
+            for size, rounds, block, suggested in ((2, 9, 2, 10), (3, 9, 6, 12), (4, 9, 4, 12),
+                                                   (5, 11, 10, 10), (6, 9, 6, 12)):
+                manifest.return_value = {"arms": dict.fromkeys(audit_spread.ARMS[:size])}
+                options = ["--comparison", "--rounds", str(rounds)]
+                with (self.subTest(servers=size), patch.object(sys, "argv", argv + options),
+                      patch.object(sys, "stderr") as stderr):
+                    with self.assertRaises(SystemExit) as stopped:
+                        run.main()
+                    self.assertEqual(stopped.exception.code, 2)
+                    diagnostic = stderr.write.call_args.args[0]
+                    self.assertIn(f"complete blocks of {block} rounds", diagnostic)
+                    self.assertIn(f"Use --rounds {suggested} or omit --rounds.", diagnostic)
+                    workload.assert_not_called()
+
+            for options, rounds in ((["--comparison"], 12), (["--comparison", "--rounds", "18"], 18),
+                                    (["--rounds", "9"], 9), (["--comparison", "--resume"], 9)):
+                with self.subTest(options=options), patch.object(sys, "argv", argv + options):
+                    workload.reset_mock()
+                    with self.assertRaisesRegex(RuntimeError, "runtime setup reached"):
+                        run.main()
+                    self.assertEqual(workload.call_count, rounds)
+
     def test_selected_grid_balances_rounds_and_matches_independent_replay(self):
         names = audit_spread.ARMS[:3]
         connections, workers = [512, 4096], [2]

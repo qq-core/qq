@@ -262,6 +262,11 @@ def main():
         if args.rounds is None:
             args.rounds = saved["rounds"] if saved is not None else default_rounds(names)
         require(args.rounds >= 9 and args.requests >= 100_000, "use --smoke for a shorter run")
+        if args.comparison and not args.resume:
+            block = block_size(names)
+            if args.rounds % block:
+                parser.error(f"--comparison requires complete blocks of {block} rounds for {len(names)} servers. "
+                             f"Use --rounds {default_rounds(names)} or omit --rounds.")
     tasks = [workload(args.profile, i) for i in range(args.rounds)]
     payloads = [bodies(round_tasks, args.profile) for round_tasks in tasks]
     cases = list(zip(tasks, payloads, strict=True))
