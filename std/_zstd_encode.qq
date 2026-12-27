@@ -136,11 +136,11 @@ pkg Writer.close() uses alloc:
  _dict.close();_input.close();_matcher.close()
  _id=0;_start=0;_started=false
 
-pkg Writer.load_dictionary(data const []byte)!badzstd|bomb|dictionary uses alloc:
+pkg Writer.load_dictionary(data const []byte,raw bool)!badzstd|bomb|dictionary uses alloc:
  if _started: fail badzstd
  if data.len>8388608: fail bomb
  use tables=block.Tables{}
- id,off=block.dictionary(data,&tables)?
+ id,off=block.dictionary(data,&tables,raw)?
  _id=id;_dict.clear()
  if data.len-off>_WINDOW: off=data.len-_WINDOW
  _dict.push_bytes(data[off..])

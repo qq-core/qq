@@ -27,9 +27,9 @@ pkg state(max_out,max_window uint,own_output bool=false) State:
 pkg State.close() uses alloc:
  _history.close();_dict.close();_tables.close()
 
-pkg State.load_dictionary(data const []byte)!dictionary|bomb uses alloc:
+pkg State.load_dictionary(data const []byte,raw bool)!dictionary|bomb uses alloc:
  if data.len>_max_window: fail bomb
- id,off=block.dictionary(data,&_tables)?
+ id,off=block.dictionary(data,&_tables,raw)?
  _dict_id=id;_prefix=off;_resident=false
  _dict.clear();_dict.push_bytes(data)
 

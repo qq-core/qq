@@ -70,6 +70,27 @@ test "Zstandard owns dictionary bytes and retains the ID and history after finis
  late=false;enc.load_dictionary(content) !badzstd {late=true} !_ {trap()}
  assert(late)
 
+test "Zstandard raw dictionaries may start with a formatted dictionary header":
+ history="\x37\xa4\x30\xec\x00\x00\x00\x000123456789abcdefghijklmnopqrstuvwxyz"
+ use strict=zstd.decoder(history.len)
+ use writer=zstd.encoder()
+ errors=0
+ strict.load_dictionary(history) !dictionary: errors++
+ writer.load_dictionary(history) !dictionary: errors++
+ assert(errors==2)
+ use e=zstd.encoder()
+ use d=zstd.decoder(history.len)
+ e.load_dictionary(history,raw=true)?
+ d.load_dictionary(history,raw=true)?
+ use wire=str.buf_new()
+ use out=str.buf_new()
+ for sample in [history,history[..8]]:
+  e.write(sample,&wire);e.finish(&wire)
+  assert((wire[4]&3)==0&&(wire[6]&7)==5&&wire.len<history.len)
+  d.write(wire,&out)?;d.finish(&out)?
+  assert(out==sample)
+  wire.clear();out.clear()
+
 test "Zstandard rolls the history between full blocks with and without a known frame size":
  use text=str.repeat("abcd12345",30000)
  use direct=zstd.compress(text)

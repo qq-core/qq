@@ -27,11 +27,11 @@ pkg Tables.close() uses alloc:
 
 // A formatted dictionary supplies a tree, three sequence tables and three recent offsets.
 // Return the dictionary ID and content offset. Raw dictionaries have neither header nor ID.
-pkg dictionary(data const []byte,tables *Tables) (uint,uint)!dictionary uses alloc:
+pkg dictionary(data const []byte,tables *Tables,raw bool=false) (uint,uint)!dictionary uses alloc:
  if data.len<8: fail dictionary
  tables.reset()
  src=data as str
- if bytes.read_u32_le(src,0)!=0xec30a437: return (0,0)
+ if raw||bytes.read_u32_le(src,0)!=0xec30a437: return (0,0)
  id=bytes.read_u32_le(src,4)
  if id==0: fail dictionary
  p=8

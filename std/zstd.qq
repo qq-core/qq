@@ -19,11 +19,12 @@ decoder(max_out uint,max_window uint=8388608) Decoder:
  Decoder{_frame=frame.state(max_out,max_window)}
 
 /// Copies a raw or trained dictionary of 8 to `max_window` bytes before the first write.
-Decoder.load_dictionary(data const []byte)!badzstd|dictionary|bomb uses alloc:
+/// Pass raw=true to use the bytes as history even when they start with the Zstandard dictionary magic.
+Decoder.load_dictionary(data const []byte,raw bool=false)!badzstd|dictionary|bomb uses alloc:
  if _failed: fail badzstd
  _failed=true
  if _started: fail badzstd
- _frame.load_dictionary(data)?
+ _frame.load_dictionary(data,raw)?
  _failed=false
 
 /// Appends complete blocks to `dst`, which you can drain between writes. No input view survives this call.
@@ -87,7 +88,9 @@ encoder() Encoder: Encoder{}
 
 /// Copies up to 128 KiB of history from a raw or trained dictionary of 8 bytes to 8 MiB.
 /// Call before writing a frame. Close the encoder on error.
-Encoder.load_dictionary(data const []byte)!badzstd|dictionary|bomb uses alloc: _writer.load_dictionary(data)?
+/// Pass raw=true to use the bytes as history even when they start with the Zstandard dictionary magic.
+Encoder.load_dictionary(data const []byte,raw bool=false)!badzstd|dictionary|bomb uses alloc:
+ _writer.load_dictionary(data,raw)?
 
 /// Stages at most one block and appends encoded bytes to a drainable output buffer.
 Encoder.write(s str,dst *str.Buf) uses alloc: _writer.write(s,dst)
