@@ -73,6 +73,12 @@ _push_lit(p *prs.Parser, lit *str.Buf, tail str) uses alloc mem:
   lit.push(tail); s=p.ctx.sp.dup(lit.as_str()); lit.clear()
  if s.len!=0 { p.sc.ids.push(NO); p.sc.strs.push(s) }
 
+_literal_pos(src str, at, end, ln, col uint) (uint, uint):
+ while at<end:
+  if src[at]=='\n' { ln++; col=1 } else: col++
+  at++
+ (ln, col)
+
 parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
  ctx=p.ctx; pos=p.toks[p.pos].start; len=p.toks[p.pos].len
  raw=p.bump_str()
@@ -111,9 +117,8 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
    cuts=fstr_source.removed(source,inner)
    if cuts.len==0: inner=source
    esrc, spec = _split_spec(inner)
-   while at<es:
-    if original[at]=='\n' { el++; ec=1 } else: ec++
-    at++
+   el,ec=_literal_pos(original,at,es,el,ec)
+   at=es
    end=esrc.len+cuts.len
    stoks=if cuts.len>0: lex.lex_quoted(p.ctx,p.file,esrc,source,el,ec,cuts.take()) else: lex.lex_vec(p.ctx,p.file,esrc,el,ec)
    // Keep :x outside indentation. A real postfix !a|b can claim the suffix.
@@ -131,15 +136,23 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
   if b!='{' && b!='}' && (b!='\\' || i+1==n) { i++; continue }
   lit.push(raw[start..i])
   if b == '\\':
-   i++; c=raw[i]
-   if v=lex.escape_at(raw,i):
+   esc=i+1; c=raw[esc]
+   if v=lex.escape_at(raw,esc):
     lit.push_byte(v)
-    if c=='x': i+=2
+    i=esc+(if c=='x': 3 else: 1)
    else:
-    msg=if c=='x' && i+2<n: "invalid \\x escape in f-string" else: "unknown escape in f-string"
-    err_code(ctx,"E003",p.file,ln,col,msg)
-    lit.push_byte(c)
-   i++
+    end=lex_source.scalar_end(raw,esc)
+    spelling=raw[esc..end]
+    msg=""
+    if c=='x': msg="invalid \\xHH escape in f-string"
+    elif c in '\n','\r': msg="backslash followed by a line break in f-string"
+    else: msg=pool.join3(&ctx.sp,"unknown escape '\\",spelling,"' in f-string")
+    off=i+fstr_source.before(inherited[..],i)
+    el,ec=_literal_pos(original,at,off,el,ec)
+    at=off
+    err_code(ctx,"E003",p.file,el,ec,msg)
+    lit.push(spelling)
+    i=end
   elif b == '{' { lit.push_byte('{'); i += 2 }
   elif i + 1 < n && raw[i + 1] == '}' { lit.push_byte('}'); i += 2 }
   else { err_code(ctx, "E010", p.file, ln, col, "unmatched '}' in f-string"); i++ }

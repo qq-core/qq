@@ -16,6 +16,20 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+fn read_text_escape(s: &[u8]) -> Option<(u8, usize)> {
+    Some((match s {
+        [b'n', ..] => b'\n',
+        [b'r', ..] => b'\r',
+        [b't', ..] => b'\t',
+        [b'0', ..] => 0,
+        [b'\\', ..] => b'\\',
+        [b'"', ..] => b'"',
+        [b'\'', ..] => b'\'',
+        [b'x', hi, lo, ..] => return Some(((hex_val(*hi)? << 4) | hex_val(*lo)?, 3)),
+        _ => return None,
+    }, 1))
+}
+
 fn ends_with_kw(s: &str, kw: &str) -> bool {
     s.strip_suffix(kw).is_some_and(|pre| pre.bytes().last().is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_'))
 }
@@ -208,26 +222,26 @@ impl<'a> Parser<'a> {
         while i < raw.len() {
             match raw[i] {
                 b'\\' if i + 1 < raw.len() => {
-                    i += 1;
-                    let esc = match raw[i] {
-                        b'n' => { i += 1; b'\n' }
-                        b'r' => { i += 1; b'\r' }
-                        b't' => { i += 1; b'\t' }
-                        b'0' => { i += 1; 0 }
-                        b'\\' => { i += 1; b'\\' }
-                        b'"' => { i += 1; b'"' }
-                        b'\'' => { i += 1; b'\'' }
-                        b'x' if i + 2 < raw.len() => {
-                            if let (Some(hi), Some(lo)) = (hex_val(raw[i + 1]), hex_val(raw[i + 2])) {
-                                i += 3; (hi << 4) | lo
-                            } else {
-                                self.diags.error("E003", start, "invalid \\x escape in f-string");
-                                i += 1; b'x'
+                    let at = i + 1;
+                    if let Some((byte, width)) = read_text_escape(&raw[at..]) {
+                        lit.push(byte);
+                        i = at + width;
+                    } else {
+                        let mut end = at + 1;
+                        while raw.get(end).is_some_and(|b| b & 0xc0 == 0x80) { end += 1; }
+                        let msg = match raw[at] {
+                            b'x' => "invalid \\xHH escape in f-string".into(),
+                            b'\n' | b'\r' => "backslash followed by a line break in f-string".into(),
+                            _ => {
+                                let spelling = std::str::from_utf8(&raw[at..end]).unwrap_or("?");
+                                format!("unknown escape '\\{spelling}' in f-string")
                             }
-                        }
-                        c => { self.diags.error("E003", start, format!("unknown escape '\\{}' in f-string", c as char)); i += 1; c }
-                    };
-                    lit.push(esc);
+                        };
+                        let span = Span::new(start.file, literal.base + original(i), literal.base + original(end));
+                        self.diags.error("E003", span, msg);
+                        lit.extend_from_slice(&raw[at..end]);
+                        i = end;
+                    }
                 }
                 b'{' if i + 1 < raw.len() && raw[i + 1] == b'{' => { lit.push(b'{'); i += 2; }
                 b'}' if i + 1 < raw.len() && raw[i + 1] == b'}' => { lit.push(b'}'); i += 2; }
