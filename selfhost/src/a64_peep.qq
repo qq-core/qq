@@ -226,12 +226,9 @@ _match_rng(g *AGen,cid uint) Rng:
   v0=sm.ctx.ids[ex.a];v1=sm.ctx.ids[ex.a+1];v2=sm.ctx.ids[ex.a+2]
   lid=_loc_of(sm,v1);cr=if lid!=NO: g.loc_reg[lid] else: 0
   if cr==0||sm.tys[sm.einfo[v1].ty].kind!=tys.K_INT: return Rng{}
-  lo=small_imm(sm,v0);hi=small_imm(sm,v2)
-  if lo > 0xfff||hi > 0xfff: return Rng{}
-  if op0==BO_LT: lo++
-  if op1==BO_LT {if hi==0 {return Rng{}};hi--}
-  if lo > hi||hi - lo > 0xfff: return Rng{}
-  return Rng{ok=true lid=lid cr=cr lo=lo hi=hi}
+  lo=small_imm(sm,v0);span=small_imm(sm,v2)
+  if lo > 0xfff||span > 0xfff||interval_bounds(&lo,&span,op0==BO_LT,op1==BO_LT,false)!=1: return Rng{}
+  return Rng{ok=true lid=lid cr=cr lo=lo hi=lo+span}
  if ex.kind==EK_BINARY&&ex.a==BO_EQ:
   ve=NO;kv=0x1000
   kc=small_imm(sm,ex.c);kb=small_imm(sm,ex.b)
