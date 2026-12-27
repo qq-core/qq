@@ -1,10 +1,11 @@
-/// RV64IM leaf functions. The allocator gets a4 through a7 and t3 through
-/// t6. Keep t0 through t2 free for spilled operands and address arithmetic.
-import ast; import rv_common.*; import rv_int; import mir_ir.*; import mir_native; import std/str
+/// RV64IM leaves reserve t0 through t2 for spilled operands and
+/// addressing. Typed entries can bind all eight argument registers.
+import ast;import rv_common.*;import rv_int;import mir_ir.*;import mir_native;import std/str
+import mir_abi
 
-struct Emit: a Asm, frame uint
-Emit.close() uses alloc { a.words.close(); a.fixups.close() }
-Emit.reg(i uint) uint: if i<4: A4+i else: T3+i-4
+struct Emit: a Asm,frame,base uint,entry mir_abi.Entry
+Emit.close() uses alloc {a.words.close();a.fixups.close();entry.close()}
+Emit.reg(i uint) uint: if entry.active: entry.home[i] elif i<4: A4+i else: T3+i-4
 Emit.tmp(i uint) uint: T0+i
 Emit.reload(r,off uint) uses alloc: a.ld(r,SP,off as int)
 Emit.spill(r,off uint) uses alloc: a.sd(r,SP,off as int)
@@ -18,7 +19,7 @@ Emit.jump() uint uses alloc: a.j_fwd()
 Emit.if_zero(r uint) uint uses alloc: a.b_fwd(BR_EQ,r,ZERO)
 Emit.patch(off,target uint) bool:
  d=(target as int)-(off as int)
- if d< -262144 || d>=262144: return false
+ if d< -262144||d>=262144: return false
  a.words[off]=enc_j(ZERO,d*4) as word
  true
 
@@ -29,37 +30,51 @@ Emit.unless(op,x,y uint) uint uses alloc:
 Emit.bits(dst,x,n uint,low bool) uses alloc:
  if !low: a.srli(dst,x,n)
  elif n<12: a.andi(dst,x,((1<<n)-1) as int)
- else { a.slli(dst,x,64-n); a.srli(dst,dst,64-n) }
+ else {a.slli(dst,x,64-n);a.srli(dst,dst,64-n)}
 
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
- if op==ast.BO_EQ { a.xor_(dst,x,y); a.seqz(dst,dst) }
- elif op==ast.BO_NE { a.xor_(dst,x,y); a.snez(dst,dst) }
+ if op==ast.BO_EQ {a.xor_(dst,x,y);a.seqz(dst,dst)}
+ elif op==ast.BO_NE {a.xor_(dst,x,y);a.snez(dst,dst)}
  elif !rv_int.emit_reg_rr(&a,op,dst,x,y,false): return ABSENT
  dst
 
-Emit.view(x uint) uses alloc { a.slli(T0,x,4); a.add(T0,A2,T0) }
-Emit.length(dst uint) uses alloc: a.ld(dst,T0,8)
-Emit.outside(y uint) uint uses alloc { length(T2); a.b_fwd(BR_GEU,y,T2) }
-Emit.index_byte(dst,y uint) uses alloc { a.ld(T0,T0,0); a.add(T0,T0,y); a.lbu(dst,T0,0) }
+Emit.view(x uint) uses alloc:
+ if entry.active: base=x
+ else {base=T0;a.slli(T0,x,4);a.add(T0,A2,T0)}
+Emit.length(dst uint) uses alloc: a.ld(dst,base,8)
+Emit.outside(y uint) uint uses alloc {length(T2);a.b_fwd(BR_GEU,y,T2)}
+Emit.index_byte(dst,y uint) uses alloc {a.ld(T0,base,0);a.add(T0,T0,y);a.lbu(dst,T0,0)}
 
 Emit.start(regs,slots,count uint) bool uses alloc:
  // The positive restore must fit in a signed 12-bit immediate.
- if regs>8 || slots>254 || count>256: return false
- frame=((slots+1)&~1)*8
+ if regs>(if entry.active: 12 else: 8)||slots>254||count>256: return false
+ frame=mir_abi.frame(slots)
  if frame!=0: a.addi(SP,SP,-(frame as int))
  true
 Emit.argument(i,ty,dst uint) uint uses alloc:
+ if entry.active {mir_abi.argument(self,i,ty,dst);return ABSENT}
  a.ld(dst,A1,(i*8) as int)
- if ty==BIT { a.sltiu(T1,dst,2); return if_zero(T1) }
+ if ty==BIT {a.sltiu(T1,dst,2);return if_zero(T1)}
  if ty==TEXT: return a.b_fwd(BR_GEU,dst,A3)
  ABSENT
 Emit.begin_body() {}
-Emit.output(x uint) uses alloc: a.sd(x,A0,0)
-Emit.status(code uint) uses alloc: a.li(A0,code)
+Emit.output(x uint) uses alloc:
+ if entry.active: a.mv(A0,x)
+ else: a.sd(x,A0,0)
+Emit.status(code uint) uses alloc:
+ if !entry.active: a.li(A0,code)
+Emit.field(dst,src,width,off uint) uses alloc:
+ if width==1: a.lbu(dst,src,off as int)
+ else: a.ld(dst,src,off as int)
+Emit.trap(code uint) uses alloc: emit_call_fix(&a,FX_TRAP,code,true)
 Emit.finish(regs uint) bool uses alloc:
  if frame!=0: a.addi(SP,SP,frame as int)
- a.ret(); !a.overflow
+ a.ret();!a.overflow
 Emit.assembly(out *str.Buf) uses alloc: mir_native.words(out,a.words[..])
 
 _new() Emit uses alloc: Emit{a=asm_new(true,128)}
+// Append a checked leaf and its runtime fixups only on success.
+typed<G>(g *G,fid uint,regs uint=12) bool uses alloc:
+ if !g.a.rv64||regs>12: return false
+ mir_abi.leaf(g,fid,regs,Emit{a=Asm{rv64=true}},A0,(255<<A0)|(15<<T3),2048)
 main() int uses io alloc mem: mir_native.driver<Emit>(8,_new)
