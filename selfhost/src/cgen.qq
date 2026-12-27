@@ -192,6 +192,8 @@ bf_w(b *Buf, s str) uses alloc mem:
   else: memcpy(dst, src, n)
  b.len = nl
 
+bf_w_sfield(b *Buf,sm const *Sema,i uint) uses alloc mem: bf_w(b,sm.sfields[i].name)
+
 bf_b(b *Buf, c byte) uses alloc mem:
  if b.len >= b.cap: _bf_grow(b, b.len + 1)
  trust { b.ptr[b.len] = c }; b.len++

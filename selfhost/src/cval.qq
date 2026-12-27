@@ -38,12 +38,12 @@ emit_lval(g *CGen, eid uint, keep bool=false, pin bool=false) uses alloc mem:
   ewu(g, ei.r1); ew(g, "])"); return
  if rk == RK_SELF_FIELD:
   if g.sm.ty_size(ei.ty) == 0 { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return }
-  ew(g, "qqv_self->qqm_"); ew(g, g.sm.sfields[g.sm.structs[ei.r1].f_s + ei.r2].name); return
+  ew(g,"qqv_self->qqm_");bf_w_sfield(&g.eb,g.sm,g.sm.structs[ei.r1].f_s+ei.r2);return
  if rk == RK_WITH_FIELD:
   if g.sm.ty_size(ei.ty) == 0 { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return }
   ew_lv(g, ei.r1)
   ew(g, if ei.r3 != 0: "->qqm_" else: ".qqm_")
-  ew(g, g.sm.sfields[g.sm.structs[ei.r4].f_s + ei.r2].name); return
+  bf_w_sfield(&g.eb,g.sm,g.sm.structs[ei.r4].f_s+ei.r2);return
  if ex.kind == EK_DEREF:
   if g.sm.ty_size(ei.ty) == 0:
    if !is_pure_expr(g, ex.a): emit_discard(g, ex.a)
@@ -180,13 +180,13 @@ _emit_expr(g *CGen, eid uint) uses alloc mem:
    ewb(g, '(')
    if r3 != 0 { emit_expr(g, ea); ew(g, ")->qqm_") }
    else { if is_addr(g, ea): emit_lval(g, ea) else: emit_expr(g, ea); ew(g, ").qqm_") }
-   ew(g, g.sm.sfields[g.sm.structs[r1].f_s + r2].name)
+   bf_w_sfield(&g.eb,g.sm,g.sm.structs[r1].f_s+r2)
   if g.clean.len > cb && drop_temp.finishes_field(g.sm, eid, ty0): drop_temp.c_projection(g, ty0, cb, m)
   return
  if rk == RK_SELF { ew(g, "qqv_self"); return }
- if rk == RK_SELF_FIELD:
-  ty0 = trust { g.sm.einfo.ptr[eid].ty }
-  if g.sm.ty_size(ty0) != 0 { r1 = trust { g.sm.einfo.ptr[eid].r1 }; r2 = trust { g.sm.einfo.ptr[eid].r2 }; ew(g, "qqv_self->qqm_"); ew(g, g.sm.sfields[g.sm.structs[r1].f_s + r2].name); return }
+ if rk==RK_SELF_FIELD&&g.sm.ty_size(trust {g.sm.einfo.ptr[eid].ty})!=0:
+  r1=trust {g.sm.einfo.ptr[eid].r1};r2=trust {g.sm.einfo.ptr[eid].r2}
+  ew(g,"qqv_self->qqm_");bf_w_sfield(&g.eb,g.sm,g.sm.structs[r1].f_s+r2);return
  if rk == RK_GLOBAL { ew(g, "qqg_"); ewu(g, trust { g.sm.einfo.ptr[eid].r1 }); return }
  if rk == RK_CONST:
   if trust { g.sm.einfo.ptr[eid].r2 } != 0:
