@@ -45,7 +45,7 @@ def fixture(root):
     # Copy the inputs only. A generated parser, node_modules and a compiler are unnecessary.
     paths = set(sync.generated(ROOT))
     paths.update((f"{sync.CODE}/package.json", f"{sync.TREE}/grammar.js"))
-    paths.update(f"selfhost/src/{name}.qq" for name in ("lex", "tys", "builtin_names"))
+    paths.update(f"selfhost/src/{name}.qq" for name in ("lex", "tok", "tys", "builtin_names"))
     paths.update(p.relative_to(ROOT) for p in (ROOT / sync.TREE / "queries").glob("*.scm"))
     for name in paths:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -142,7 +142,11 @@ def check_repairs(root):
         sync.require(all(word in text for word in ("assert", "affirm", "attest")), f"Incomplete builtin list in {name}")
     change(root, f"{tree}/grammar.js", "'packed'", "'other'")
     expect_rejection(lambda: sync.drift(root, sync=True), "packed")
-    change(root, "selfhost/src/lex.qq", "TK_IMPORT", "TK_OTHER")
+    # Change a slot in the active table, keeping the token declaration intact.
+    for name in ("selfhost/src/lex.qq", "selfhost/src/tok.qq"):
+        if ",TK_IMPORT," in sync.read(root / name):
+            change(root, name, ",TK_IMPORT,", ",TK_OTHER,")
+            break
     expect_rejection(lambda: sync.drift(root), "Keyword tables disagree")
 
 

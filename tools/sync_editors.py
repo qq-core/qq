@@ -41,23 +41,31 @@ def read(path):
     return path.read_bytes().decode("utf-8")
 
 
-def keywords(source):
-    """Read all slots, including holes. The packed word and token must agree at each index."""
+def keywords(root):
+    """Follow the lexer lookup. The word and token must agree at each slot, including holes."""
+    lexer = read(root / "selfhost/src/lex.qq")
+    # Local constants and shared token tables use the same indexed lookup.
+    lookup = re.findall(r"^\s*if (\w+)\.ptr\[(\w+)\]\s*==\s*\w+:\s*\w+\s*=\s*(\w+)\.ptr\[\2\] as uint\b", lexer, re.M)
+    require(len(lookup) == 1, "Check keyword lookup in lex.qq")
+    words_name, _, kinds_name = lookup[0]
+    source = lexer + "\n" + read(root / "selfhost/src/tok.qq")
+
     def table(name):
-        match = re.search(rf"const {name}\s+\w+\[(\d+)\]\s*=\s*\[([^]]+)\]", source)
-        require(match, f"Cannot find {name} in lex.qq")
-        entries = [v.strip() for v in match[2].strip().rstrip(",").split(",")]
-        require(len(entries) == int(match[1]), f"Incorrect {name} length in lex.qq")
+        matches = re.findall(rf"^(?:pkg )?const {name}\s+\w+\[(\d+)\]\s*=\s*\[([^]]+)\]", source, re.M)
+        require(len(matches) == 1, f"Expected one keyword table {name} in lex.qq or tok.qq")
+        size, body = matches[0]
+        entries = [v.strip() for v in body.strip().rstrip(",").split(",")]
+        require(len(entries) == int(size), f"Incorrect keyword table length for {name}")
         return entries
 
-    words, tokens = table("_KW_W"), table("_KW_T")
-    require(len(words) == len(tokens), "Keyword tables have different lengths in lex.qq")
+    words, tokens = table(words_name), table(kinds_name)
+    require(len(words) == len(tokens), "Keyword tables have different lengths")
     result = set()
     for i, (packed, token) in enumerate(zip(words, tokens)):
         word = int(packed, 0).to_bytes(8, "little").lstrip(b"\0").decode("ascii")
-        require(token == ("TK_" + word.upper() if word else "0"), f"Keyword tables disagree in lex.qq slot {i}")
+        require(token == ("TK_" + word.upper() if word else "0"), f"Keyword tables disagree at slot {i}")
         if word:
-            require(word not in result, f"Duplicate keyword {word} in lex.qq")
+            require(word not in result, f"Duplicate keyword {word}")
             result.add(word)
     return result
 
@@ -100,7 +108,7 @@ def vocabulary(root):
     require({(prefix, kind) for prefix, kind in small} == {("u", "U8"), ("i", "I8")},
             "Check two-letter type mappings in scalar_by_name")
     types = names(scalar) + [kind.lower() for _, kind in small]
-    reserved = keywords(read(root / "selfhost/src/lex.qq"))
+    reserved = keywords(root)
     control = "if elif else while for in match return fail catch break continue defer trust".split()
     literals = "true false none".split()
     require(set(control + literals) <= reserved, "Check keyword classifications against lex.qq")
