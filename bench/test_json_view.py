@@ -123,11 +123,18 @@ def main() -> None:
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
+    strict_source = "tests/qq/json_view_strict.qq"
+    sources = (*SOURCES, strict_source)
+    expected = EXPECTED + Counter((strict_source, name) for name in (
+        "strict views distinguish missing and null and keep the original bytes",
+        "strict mapped views compare decoded keys, including empty and literal escapes",
+        "the empty strict schema accepts only an empty object",
+    ))
     for compiler, target, strict in ((args.qqc, "interp", False), (args.qqc, "native", False),
                                      (args.qq, "interp", True), (args.qq, "native", False)):
-        count = check(compiler, target, strict, SOURCES, EXPECTED)
+        count = check(compiler, target, strict, sources, expected)
         print(f"PASS {compiler.name} {target} {count} JSON view cases", flush=True)
-    check_linux(args.qq, "JSON view cases", SOURCES, EXPECTED)
+    check_linux(args.qq, "JSON view cases", sources, expected)
     if not sys.platform.startswith("linux"):
         print("SKIP JSON allocation probe needs Linux linker wrapping")
         return

@@ -35,7 +35,7 @@ Field.tag<T>() T!missing|badtype:
 /// Unknown keys are skipped. The whole object must be valid, even after all requested keys have been found.
 /// Pass `unique=true` to reject repeated requested keys with `badtype`, for instance when dispatching events by tag.
 read<T>(src str,unique bool=false) T!badjson|badtype:
- _read<T,bool>(src,unique,false)?
+ _read<T,bool,bool>(src,unique,false)?
 
 /// Reads one decoded JSON key per field in declaration order. Keys may be empty or contain punctuation.
 /// For `struct Event: kind,id Field`, use `read_as<Event>(src,["type","user-id"])`.
@@ -43,20 +43,33 @@ read<T>(src str,unique bool=false) T!badjson|badtype:
 read_as<T>(src str,keys const []str,unique bool=false) T!badjson|badtype:
  if keys.len!=T.field_count: fail badtype
  unique_keys(keys)?
- _read<T,const []str>(src,unique,keys)?
+ _read<T,const []str,bool>(src,unique,keys)?
+
+/// Reads only known keys and rejects unknown or repeated keys with `badtype`.
+/// Projection fields may still be absent. Use `required` for a field that must be present and non-null.
+/// Pass `keys` for decoded key names in field declaration order, as in `read_as`.
+read_strict<T>(src str,keys ?const []str=none) T!badjson|badtype:
+ if names=keys:
+  if names.len!=T.field_count: fail badtype
+  unique_keys(names)?
+  return _read<T,const []str,_ClosedObject>(src,true,names)?
+ _read<T,bool,_ClosedObject>(src,true,false)?
+
+struct _ClosedObject:
 
 pkg unique_keys(keys const []str) !badtype:
  for i,name in keys:
   for j..i:
    if keys[j]==name: fail badtype
 
-_read<T,K>(src str,unique bool,keys K) T!badjson|badtype:
+_read<T,K,P>(src str,unique bool,keys K) T!badjson|badtype:
  if T.kind!="struct"||T.has_close: comptime_error("json_view.read requires a struct of json_view.Field members")
  out T
  it=json.obj_iter(src)
  while it.next() as pair:
   key=pair.0
   first=if key.len>0: key[0] else: 0
+  matched=false
   for i,f in T.fields:
    if f.type.type_id!=Field.type_id: comptime_error("each json_view.read member must be a json_view.Field")
    // Escaping never shortens a key. Mapped names may contain literal backslashes.
@@ -71,6 +84,8 @@ _read<T,K>(src str,unique bool,keys K) T!badjson|badtype:
     slot=f.ptr(&out)
     if slot._raw.len==0: slot._raw=pair.1
     elif unique: fail badtype
+    if P.type_id==_ClosedObject.type_id: matched=true
     break
+  if P.type_id==_ClosedObject.type_id&&!matched: fail badtype
  if !it.ok(): fail badjson
  out

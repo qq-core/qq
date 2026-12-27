@@ -1,0 +1,40 @@
+import std/json_view as view
+import std/str
+
+struct Event: kind,message view.Field
+struct Empty:
+
+_status(doc str) uint:
+ _=view.read_strict<Event>(doc) catch {badtype: return 1,badjson: return 2}
+ 0
+
+test "strict views distinguish missing and null and keep the original bytes":
+ source=str.buf_from("{\"kind\":null}")
+ doc=source.as_str()
+ event=view.read_strict<Event>(doc)?
+ assert(event.kind.is_null()&&view.raw(event.message)==none)
+ assert((view.raw(event.kind)??"").ptr==doc[8..].ptr)
+ for unknown in ["{\"x\":[1]}","{\"kind\":1,\"x\":0}","{\"x\":0,\"kind\":1}"]:
+  _=view.read<Event>(unknown,unique=true)?
+  assert(_status(unknown)==1)
+ for duplicate in ["{\"kind\":null,\"kind\":2}","{\"kind\":1,\"kin\\u0064\":2}"]:
+  assert(_status(duplicate)==1)
+ for malformed in ["{\"kind\":1}[]","{\"kind\":1,\"x\":[1,]}","{\"kind\":1,\"message\":\"\xff\"}"]:
+  assert(_status(malformed)==2)
+
+test "strict mapped views compare decoded keys, including empty and literal escapes":
+ keys=["","\\u0061"]
+ got=view.read_strict<Event>("{\"\":0,\"\\\\u0061\":null}",keys=keys)?
+ assert(view.required(got.kind)?=="0"&&got.message.is_null())
+ failed=0
+ _=view.read_strict<Event>("{\"\\u0061\":1}",keys=keys) !badtype {failed++} !_ {assert(false)}
+ _=view.read_strict<Event>("{\"\":1,\"\":2}",keys=keys) !badtype {failed++} !_ {assert(false)}
+ _=view.read_strict<Event>("{}",keys=["",""]) !badtype {failed++} !_ {assert(false)}
+ _=view.read_strict<Event>("{}",keys=["x"]) !badtype {failed++} !_ {assert(false)}
+ assert(failed==4)
+
+test "the empty strict schema accepts only an empty object":
+ _=view.read_strict<Empty>("{ }")?
+ rejected=false
+ _=view.read_strict<Empty>("{\"\":0}") !badtype {rejected=true} !_ {assert(false)}
+ assert(rejected)
