@@ -20,6 +20,8 @@ pkg emit_raw(a *Asm) uses alloc: _check(a,RDI,RSI,RDX,RCX,false,true)
 
 pkg emit_sysv(a *Asm) uint uses alloc:
  p=a.pos()
+ a.cmp_i(RSI,16);request=a.jcc_rel32(CC_NE);a.mov_ri64(RAX,1);a.ret_()
+ a.patch_here(request);a.mov_rr(R10,RSI);a.and_i(RSI,-17)
  _check(a,RDI,RSI,RDX,RCX,false,false)
  // Linux struct flock has two shorts, two i64 offsets and a pid.
  a.sub_i(RSP,32)
@@ -29,6 +31,9 @@ pkg emit_sysv(a *Asm) uint uses alloc:
  a.xor32(RAX,RAX);a.store(RSP,24,RAX,8)
  a.mov_rr(R8,RSI);a.mov_ri64(RSI,6);a.mov_ri64(RAX,5) // F_SETLK, F_GETLK
  a.cmp_i(R8,4);a.cmovcc(CC_AE,RSI,RAX)
+ a.test_i(R10,16);process=a.jcc_rel32(CC_E)
+ a.add_i(RSI,31) // F_OFD_{GET,SET}LK are 36 and 37.
+ a.patch_here(process)
  a.mov_rr(RDX,RSP);a.mov_ri64(RAX,72);a.syscall_() // fcntl
 
  a.test_(RAX,RAX);failure=a.jcc_rel32(CC_S)
@@ -39,11 +44,13 @@ pkg emit_sysv(a *Asm) uint uses alloc:
  a.patch_here(failure)
  a.cmp_i(RAX,-38);unsupported_syscall=a.jcc_rel32(CC_E)
  a.cmp_i(RAX,-95);unsupported_fs=a.jcc_rel32(CC_E)
- a.cmp_i(R8,2);failed_other=a.jcc_rel32(CC_A)
+ a.test_i(R10,16);legacy=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,-22);unsupported_cmd=a.jcc_rel32(CC_E)
+ a.patch_here(legacy);a.cmp_i(R8,2);failed_other=a.jcc_rel32(CC_A)
  a.cmp_i(RAX,-11);contended_again=a.jcc_rel32(CC_E)
  a.cmp_i(RAX,-13);contended_access=a.jcc_rel32(CC_E)
  a.patch_here(failed_other);a.mov_ri64(RAX,-2 as uint);done_invalid=a.jmp_rel32()
- a.patch_here(unsupported_syscall);a.patch_here(unsupported_fs)
+ a.patch_here(unsupported_syscall);a.patch_here(unsupported_fs);a.patch_here(unsupported_cmd)
  a.mov_ri64(RAX,-3 as uint);done_unsupported=a.jmp_rel32()
  a.patch_here(contended_again);a.patch_here(contended_access);a.mov_ri64(RAX,1)
  for j in [done_set,done_query,done_invalid,done_unsupported]: a.patch_here(j)

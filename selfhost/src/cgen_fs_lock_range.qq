@@ -41,6 +41,14 @@ static int64_t qq_range_win_error(DWORD error,int acquiring) {
 #include <unistd.h>
 #endif
 static inline int64_t qq_fs_lock_range(int64_t fd,int64_t op,uint64_t offset,uint64_t len) {
+    /* Op 16 reports backend support. Ops 17..21 use the open description. */
+    const int ofd=op>=17 && op<=21;
+#if (defined(__linux__) || defined(__APPLE__)) && defined(F_OFD_SETLK) && defined(F_OFD_GETLK) && UINTPTR_MAX == UINT64_MAX
+    if(op==16) return 1;
+    if(ofd) op-=16;
+#else
+    if(op==16 || ofd) return -3;
+#endif
     if(fd<0 || fd>INT32_MAX || op<1 || op>5 || !len || len>INT64_MAX ||
        offset>(uint64_t)INT64_MAX-len) return -2;
 #ifdef _WIN32
@@ -75,8 +83,13 @@ static inline int64_t qq_fs_lock_range(int64_t fd,int64_t op,uint64_t offset,uin
     range.l_whence=SEEK_SET;
     range.l_start=(off_t)offset;
     range.l_len=(off_t)len;
-    if(fcntl((int)fd,query?F_GETLK:F_SETLK,&range)==0) return query && range.l_type!=F_UNLCK;
+    int cmd=query?F_GETLK:F_SETLK;
+#if defined(F_OFD_SETLK) && defined(F_OFD_GETLK)
+    if(ofd) cmd=query?F_OFD_GETLK:F_OFD_SETLK;
+#endif
+    if(fcntl((int)fd,cmd,&range)==0) return query && range.l_type!=F_UNLCK;
     const int error=errno;
+    if(ofd && error==EINVAL) return -3;
     if((op==1 || op==2) && (error==EACCES || error==EAGAIN)) return 1;
     if(error==ENOSYS || error==ENOTSUP || error==EOPNOTSUPP) return -3;
     return -2;

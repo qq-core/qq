@@ -15,8 +15,10 @@ else:
 FILES = (
     "tests/qq/map_fast_hash.qq",
     "tests/qq/dns_single_rr_compression.qq",
+    "std/_fs_ofd_test.qq",
 )
 EXPECTED = Counter({
+    (FILES[2], "OFD ranges exclude independent opens and survive unrelated closes"): 1,
     (FILES[0], "fast integer maps stay consistent across insertion and rehash"): 1,
     (FILES[0], "fast maps reuse tombstones after a full same-tag collision group"): 1,
     (FILES[0], "keyed integer maps disperse keys colliding under public fast hashing"): 1,

@@ -1,0 +1,58 @@
+import std/fs
+import std/fs_at: ofd_lock,ofd_unlock,ofd_conflicts,ofd_supported
+
+test "OFD ranges exclude independent opens and survive unrelated closes":
+ if !ofd_supported():
+  refused=false
+  ofd_lock(7,0,1,true) !unsupported: refused=true !_: assert(false)
+  assert(refused)
+  refused=false
+  ofd_unlock(7,0,1) !unsupported: refused=true !_: assert(false)
+  assert(refused)
+  refused=false
+  _=ofd_conflicts(7,0,1,true) !unsupported {refused=true;false} !io {assert(false);false}
+  assert(refused)
+  return
+ tmp,path=fs.temp_file_new("qq_ofd_")?
+ defer _=remove_file(path.as_str())
+ tmp.close()
+ a=fs.open_rw(path.as_str())?
+ b=fs.open_rw(path.as_str())?
+ at=0x1_0000_0007
+ ofd_lock(a.fd,at,4,false)?
+ assert(!ofd_conflicts(a.fd,at,4,true)?)
+ assert(!ofd_conflicts(b.fd,at,4,false)?)
+ assert(ofd_conflicts(b.fd,at+3,1,true)?)
+ assert(!ofd_conflicts(b.fd,at+4,1,true)?)
+ assert(!ofd_conflicts(b.fd,7,4,true)?)
+ ofd_lock(b.fd,at,4,false)?
+ blocked=false
+ ofd_lock(a.fd,at,4,true) !busy: blocked=true !_: assert(false)
+ assert(blocked)
+ ofd_unlock(b.fd,at,4)?
+ assert(ofd_conflicts(b.fd,at,4,true)?) // Failed upgrade retained the shared lock.
+ ofd_lock(a.fd,at,4,true)?
+ third=fs.open_rw(path.as_str())?
+ third.close()
+ assert(ofd_conflicts(b.fd,at,4,false)?)
+ ofd_unlock(a.fd,at+1,2)?
+ assert(!ofd_conflicts(b.fd,at+1,2,true)?)
+ assert(ofd_conflicts(b.fd,at,1,false)?&&ofd_conflicts(b.fd,at+3,1,false)?)
+ ofd_lock(a.fd,at,4,false)?
+ assert(!ofd_conflicts(b.fd,at,4,false)?&&ofd_conflicts(b.fd,at,4,true)?)
+ a.close()
+ ofd_lock(b.fd,at,4,true)?
+ assert(file_size(b.fd)==0)
+ invalid=false
+ ofd_unlock(b.fd,at,0) !io: invalid=true !_: assert(false)
+ assert(invalid)
+ invalid=false
+ ofd_lock(b.fd,0x7fff_ffff_ffff_ffff,2,true) !io: invalid=true !_: assert(false)
+ assert(invalid)
+ ro=fs.open(path.as_str())?
+ invalid=false
+ ofd_lock(ro.fd,0,1,true) !io: invalid=true !_: assert(false)
+ assert(invalid)
+ invalid=false
+ _=ofd_conflicts(b.fd+0x1_0000_0000,at,1,true) !io {invalid=true;false} !unsupported {assert(false);false}
+ assert(invalid)
