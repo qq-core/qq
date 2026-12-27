@@ -36,7 +36,7 @@ _encrypt(key *byte[32],iv *byte[12],seq *uint,cipher half,key_len uint,ctype byt
  nonce byte[12]; _nonce(iv,*seq,&nonce); tag byte[16]
  if cipher==CS_AES_128_GCM_SHA256||cipher==CS_AES_256_GCM_SHA384:
   inner byte[16640]
-  defer crypto.ct_zero_slice(inner[..])
+  defer crypto.ct_zero_slice(inner[..inner_len])
   for i..plain.len: inner[i]=plain[i]
   inner[plain.len]=ctype
   for i..pad: inner[plain.len+1+i]=0
@@ -65,7 +65,7 @@ decrypt_record_str(key *byte[32],iv *byte[12],seq *uint,cipher half,key_len uint
  aad=record[..5]; ct=record[5..5+inner_len]; tag=record[5+inner_len..]
  if cipher==CS_AES_128_GCM_SHA256||cipher==CS_AES_256_GCM_SHA384:
   plain byte[16640]
-  defer crypto.ct_zero_slice(plain[..])
+  defer crypto.ct_zero_slice(plain[..inner_len])
   _tls_aes.open((*key)[..key_len] as str,nonce[..] as str,aad,ct,tag,plain[..inner_len]) catch { badlen: fail badlen badtag: { _clear_out(out); fail badtag } }
   end=inner_len; while end>0&&plain[end-1]==0: end-=1
   if end==0 { _clear_out(out); fail badrec }
