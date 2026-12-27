@@ -28,12 +28,13 @@ _hint(out *Buf,loc (uint,uint),label str) uses alloc:
  json.push_str(out,label)
  out.push(",\"kind\":1,\"paddingLeft\":true}")
 
-_name(src,name str) ?uint:
- if name.len==0: return none
- at=trust {(name.ptr as uint)-(src.ptr as uint)}
- if at<=src.len&&name.len<=src.len-at: at else: none
-
 struct BindingHint: at,ty,seen uint
+
+_binding(sm const *Sema,src,name str,ty uint) ?BindingHint:
+ if ty==T_ERR||ty>=sm.tys.len||name.len==0: return none
+ at=trust {(name.ptr as uint)-(src.ptr as uint)}
+ if at>src.len||name.len>src.len-at: return none
+ BindingHint{at=at+name.len ty=ty}
 
 struct LocalHints:
  json Buf
@@ -58,10 +59,9 @@ LocalHints.record(at,ty uint) uses alloc:
   positions.set(at,candidates.len)
   candidates.push(BindingHint{at ty seen=1})
 
-_local(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,name str,ty uint) uses alloc mem:
- if ty==T_ERR||ty>=sm.tys.len: return
- at=_name(src,name) else return
- end=at+name.len
+_local(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,binding ?BindingHint) uses alloc mem:
+ b=binding else return
+ end=b.at;ty=b.ty
  if out.instance!=0:
   out.record(end,ty)
   return
@@ -98,21 +98,21 @@ _unpack(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,st Stmt,
   field_s=sm.structs[ty.a].f_s
   if field_s>sm.sfields.len||n>sm.sfields.len-field_s: return
  for i..n:
-  if sm.unpack_new(si,i): _local(sm,src,li,r,out,sm.ctx.strs[st.a+i],sm.unpack_ty(si,i))
+  if sm.unpack_new(si,i): _local(sm,src,li,r,out,_binding(sm,src,sm.ctx.strs[st.a+i],sm.unpack_ty(si,i)))
 
 _branch(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,id,depth uint) uses alloc mem:
  ctx=sm.ctx
  if depth>128||id>=ctx.ifs.len: return
  f=ctx.ifs[id]
  _expr(sm,src,li,r,out,f.cond,depth+1)
- if f.has_bind&&id<sm.if_ty.len: _local(sm,src,li,r,out,f.bind,sm.if_ty[id])
+ if f.has_bind&&id<sm.if_ty.len: _local(sm,src,li,r,out,_binding(sm,src,f.bind,sm.if_ty[id]))
  _block(sm,src,li,r,out,f.th_s,f.th_n,depth+1)
  for i..f.el_n:
   ei=f.el_s+i
   if ei>=ctx.elifs.len||ei>=sm.elif_ty.len: continue
   e=ctx.elifs[ei]
   _expr(sm,src,li,r,out,e.cond,depth+1)
-  if e.has_bind: _local(sm,src,li,r,out,e.bind,sm.elif_ty[ei])
+  if e.has_bind: _local(sm,src,li,r,out,_binding(sm,src,e.bind,sm.elif_ty[ei]))
   _block(sm,src,li,r,out,e.b_s,e.b_n,depth+1)
  _block(sm,src,li,r,out,f.eb_s,f.eb_n,depth+1)
 
@@ -131,7 +131,7 @@ _arms(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,id,start,n
    for k..info.b_n:
     if k>=pat.b_n||info.b_s+k>=sm.pbinds.len: continue
     pb=sm.pbinds[info.b_s+k]
-    if pb.var_id!=NO: _local(sm,src,li,r,out,ctx.strs[pat.b_s+k],pb.ty)
+    if pb.var_id!=NO: _local(sm,src,li,r,out,_binding(sm,src,ctx.strs[pat.b_s+k],pb.ty))
   _block(sm,src,li,r,out,arm.b_s,arm.b_n,depth+1)
 
 _expr(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,id,depth uint) uses alloc mem:
@@ -149,7 +149,7 @@ _expr(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,id,depth u
    if ai<ctx.carms.len:
     arm=ctx.carms[ai]
     if arm.bind.len>0&&ai<sm.carm_var.len&&sm.carm_var[ai]!=NO:
-     _local(sm,src,li,r,out,arm.bind,_catch_ty(sm,e.a,arm))
+     _local(sm,src,li,r,out,_binding(sm,src,arm.bind,_catch_ty(sm,e.a,arm)))
     _block(sm,src,li,r,out,arm.b_s,arm.b_n,depth+1)
  elif e.kind==EK_CALL:
   _expr(sm,src,li,r,out,e.a,depth+1)
@@ -179,16 +179,16 @@ _stmt(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,sid,depth 
  if sid>=ctx.stmts.len||depth>128: return
  st=ctx.stmts[sid]
  si=if sid<sm.sinfo.len: sm.sinfo[sid] else: StmtInfo{var_id=NO var_ty=NO}
- if st.kind==SK_DECL&&st.a==NO: _local(sm,src,li,r,out,st.s,si.var_ty)
+ if st.kind==SK_DECL&&st.a==NO: _local(sm,src,li,r,out,_binding(sm,src,st.s,si.var_ty))
  elif st.kind==SK_ASSIGN&&si.is_new&&st.a<ctx.exprs.len:
   ex=ctx.exprs[st.a]
-  if ex.kind==EK_IDENT: _local(sm,src,li,r,out,ex.s,si.var_ty)
+  if ex.kind==EK_IDENT: _local(sm,src,li,r,out,_binding(sm,src,ex.s,si.var_ty))
  elif st.kind in SK_USE,SK_FOR_RANGE,SK_FOR_ITER,SK_WHILE:
-  if st.s.len>0: _local(sm,src,li,r,out,st.s,si.var_ty)
+  if st.s.len>0: _local(sm,src,li,r,out,_binding(sm,src,st.s,si.var_ty))
   if st.kind==SK_FOR_ITER&&st.flag&&st.s2.len>0&&si.var2_id!=NO&&st.a<sm.einfo.len:
    it=sm.einfo[st.a].ty;elem=sm.vec_buf_elem(it)
    if elem==NO&&!sm.is_ptr(it): elem=sm.elem_ty(it)
-   if elem!=NO: _local(sm,src,li,r,out,st.s2,T_U64)
+   if elem!=NO: _local(sm,src,li,r,out,_binding(sm,src,st.s2,T_U64))
  if st.kind==SK_EXPR: _expr(sm,src,li,r,out,st.a,depth+1)
  elif st.kind==SK_DECL: _expr(sm,src,li,r,out,st.b,depth+1)
  elif st.kind==SK_ASSIGN:
