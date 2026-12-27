@@ -430,10 +430,12 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
    else { av.push("-fPIC"); av.push("-fvisibility=hidden") }
   elif is_dll { av.push("-shared") }
   if is_mac && !is_st && !is_dll: av.push("-Wl,-reproducible")
-  if is_sh:
-   base = dll_base
+  if is_sh && !is_win:
+   base = path_base(out)
    if is_mac && base.len > 0 { av.push("-install_name"); av.push(join2(sp, "@rpath/", base)) }
-   elif !is_mac && !is_win && base.len > 0 && !str.contains(base, ","): av.push(join2(sp, "-Wl,-soname,", base))
+   elif base.len > 0:
+    // Pass the basename intact as part of one linker argument.
+    av.push("-Xlinker"); av.push(join2(sp, "--soname=", base))
   if need_pth: av.push("-pthread")
   av.push("-Wno-unused-label"); av.push("-Wno-unused-variable"); av.push("-Wno-unused-function")
   av.push("-Wno-incompatible-pointer-types"); av.push("-Wno-incompatible-pointer-types-discards-qualifiers")

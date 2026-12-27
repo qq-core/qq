@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +91,24 @@ def build_dll_header(qq: Path, root: Path, settings: dict[str, str], name: str, 
     return source.with_suffix(".h")
 
 
+def relocated_shared_library(qq: Path, root: Path, settings: dict[str, str], cc: str) -> None:
+    built, moved = root / "built", root / "moved"
+    built.mkdir()
+    moved.mkdir()
+    api, source = root / "relocate.qq", root / "relocate.c"
+    api.write_text("answer() int: 42\n", encoding="utf-8")
+    source.write_text("int main(void) { return answer() != 42; }\n", encoding="utf-8")
+    for name in ("ordinary", "comma,name", r"literal\backslash"):
+        library = built / f"lib{name}.so"
+        binary = moved / "consumer"
+        run([qq, "build", "-t", "dylib", "--emit-header", "-o", library, api], root, settings)
+        run([cc, "-std=c11", *STRICT_FLAGS, "-include", library.with_suffix(".h"),
+             source, library, "-Wl,-rpath,$ORIGIN", "-o", binary], root, settings)
+        library.rename(moved / library.name)
+        run([binary], moved, settings)
+    print("PASS relocated ELF libraries keep their literal basenames")
+
+
 def dll_consumers(root: Path, settings: dict[str, str], headers: tuple[Path, Path],
                   clang: str, readers: list[str], standard: str) -> None:
     suffix = ".cpp" if standard == "c++11" else ".c"
@@ -154,6 +173,8 @@ def main() -> None:
         settings.update(LC_ALL="C", QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"),
                         QQ_CACHE_DIR=str(root / "checks"))
         qq = args.qq.resolve(strict=True)
+        if sys.platform.startswith("linux"):
+            relocated_shared_library(qq, root, settings, clang)
         archives = [
             build_library(qq, root, settings, "first", "int", "read_first(x readings.Reading) int: x.value + 11"),
             build_library(qq, root, settings, "second", "int", "read_second(x readings.Reading) int: x.value * 3"),
