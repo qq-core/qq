@@ -9,7 +9,11 @@
     fprintf(stderr, "%s:%d failed %s\n", __FILE__, __LINE__, #x); exit(1); \
 } } while (0)
 
+enum mode { NORMAL, SECOND, VERIFY, DECLINE, LATE_ERROR, COUNT_ONLY, FILTER_ERROR, COLUMN_ERROR, OWNED_TEXT };
+
 struct trace {
+    enum mode mode;
+    int advances, injected;
     int connected, disconnected, dropped;
     int plans, ordered, reversed, filters;
     int opened, closed, live;
@@ -53,11 +57,25 @@ static int disconnect_ticks(sqlite3_vtab *v) {
     return SQLITE_OK;
 }
 
-enum { START = 1, REVERSE = 2 };
+enum { START = 1, REVERSE = 2, ONLY_START = 4 };
+
+static struct trace *events(sqlite3_vtab_cursor *c) {
+    return ((struct ticks *)c->pVtab)->events;
+}
+
+static int problem(sqlite3_vtab_cursor *c, const char *message) {
+    size_t bytes = strlen(message) + 1;
+    CHECK(!c->pVtab->zErrMsg);
+    c->pVtab->zErrMsg = sqlite3_malloc((int)bytes);
+    CHECK(c->pVtab->zErrMsg);
+    memcpy(c->pVtab->zErrMsg, message, bytes);
+    return SQLITE_ERROR;
+}
 
 static int plan(sqlite3_vtab *v, sqlite3_index_info *p) {
     struct trace *t = ((struct ticks *)v)->events;
     ++t->plans;
+    if (t->mode == DECLINE) return SQLITE_OK;
     int at[] = {-1, -1};
     int need_start = 0;
     for (int j = 0; j < p->nConstraint; ++j) {
@@ -66,11 +84,19 @@ static int plan(sqlite3_vtab *v, sqlite3_index_info *p) {
         if (c->iColumn == 2) need_start = 1;
         if (c->usable) at[c->iColumn - 1] = j;
     }
+    if (t->mode == SECOND && at[1] >= 0 && at[0] < 0) {
+        p->aConstraintUsage[at[1]].argvIndex = 1;
+        p->aConstraintUsage[at[1]].omit = 1;
+        p->idxNum = ONLY_START;
+        p->estimatedCost = 1;
+        p->estimatedRows = 1;
+        return SQLITE_OK;
+    }
     if (at[0] < 0 || (need_start && at[1] < 0)) return SQLITE_CONSTRAINT;
     for (int k = 0; k < 2; ++k) {
         if (at[k] < 0) continue;
         p->aConstraintUsage[at[k]].argvIndex = k + 1;
-        p->aConstraintUsage[at[k]].omit = 1;
+        p->aConstraintUsage[at[k]].omit = t->mode != VERIFY;
     }
     p->idxNum = at[1] < 0 ? 0 : START;
     if (p->nOrderBy == 1 && p->aOrderBy[0].iColumn == 0) {
@@ -109,8 +135,21 @@ static int close_cursor(sqlite3_vtab_cursor *v) {
 static int filter(sqlite3_vtab_cursor *v, int idx, const char *name, int argc, sqlite3_value **args) {
     struct trace *t = ((struct ticks *)v->pVtab)->events;
     struct cursor *c = (struct cursor *)v;
-    CHECK(name && !strcmp(name, "ticks") && argc == ((idx & START) ? 2 : 1));
     ++t->filters;
+    c->position = 0;
+    if (t->mode == DECLINE) {
+        CHECK(!idx && !name && !argc);
+        c->count = 2;
+        return SQLITE_OK;
+    }
+    if (idx == ONLY_START) {
+        CHECK(argc == 1 && !name);
+        c->count = sqlite3_value_type(args[0]) != SQLITE_NULL;
+        c->offset = sqlite3_value_int64(args[0]);
+        return SQLITE_OK;
+    }
+    if (t->mode == FILTER_ERROR && !t->injected++) return problem(v, "filter failed");
+    CHECK(name && !strcmp(name, "ticks") && argc == ((idx & START) ? 2 : 1));
     c->count = sqlite3_value_int(args[0]);
     c->offset = argc == 2 ? sqlite3_value_int64(args[1]) : 0;
     if (argc == 2 && sqlite3_value_type(args[1]) == SQLITE_NULL) c->count = 0;
@@ -123,6 +162,8 @@ static int filter(sqlite3_vtab_cursor *v, int idx, const char *name, int argc, s
 
 static int advance(sqlite3_vtab_cursor *v) {
     struct cursor *c = (struct cursor *)v;
+    ++events(v)->advances;
+    if (events(v)->mode == LATE_ERROR) return problem(v, "advance failed");
     c->position += c->reverse ? -1 : 1;
     return SQLITE_OK;
 }
@@ -132,9 +173,31 @@ static int eof(sqlite3_vtab_cursor *v) {
     return c->position < 0 || c->position >= c->count;
 }
 
+static int releases;
+
+static void release_text(void *p) {
+    ++releases;
+    free(p);
+}
+
 static int column(sqlite3_vtab_cursor *v, sqlite3_context *ctx, int i) {
     struct cursor *c = (struct cursor *)v;
     CHECK(!eof(v) && i >= 0 && i <= 2);
+    struct trace *t = events(v);
+    if (t->mode == COUNT_ONLY) return problem(v, "unused column");
+    if (t->mode == VERIFY && i == 1 && c->position == 1) {
+        sqlite3_result_null(ctx);
+        return SQLITE_OK;
+    }
+    if (i == 0 && (t->mode == OWNED_TEXT || (t->mode == COLUMN_ERROR && !t->injected++))) {
+        char *p = malloc(4);
+        CHECK(p);
+        memcpy(p, "a\0b", 4);
+        p[0] += c->position;
+        sqlite3_result_text(ctx, p, 3, release_text);
+        if (t->mode == COLUMN_ERROR) sqlite3_result_error(ctx, "column failed", -1);
+        return SQLITE_OK;
+    }
     if (i == 0) sqlite3_result_int64(ctx, c->offset + c->position);
     if (i == 1) sqlite3_result_int(ctx, c->count);
     if (i == 2) sqlite3_result_int64(ctx, c->offset);
@@ -143,6 +206,7 @@ static int column(sqlite3_vtab_cursor *v, sqlite3_context *ctx, int i) {
 
 static int rowid(sqlite3_vtab_cursor *v, sqlite3_int64 *id) {
     CHECK(!eof(v));
+    if (events(v)->mode == COUNT_ONLY) return problem(v, "unused rowid");
     *id = ((struct cursor *)v)->position + 1;
     return SQLITE_OK;
 }
@@ -197,6 +261,95 @@ static void check_join(sqlite3 *db, struct trace *t) {
     CHECK(sqlite3_step(s) == SQLITE_DONE && !sqlite3_finalize(s) && !t->live);
 }
 
+static void expect(sqlite3_stmt *s, int value) {
+    CHECK(sqlite3_step(s) == SQLITE_ROW && sqlite3_column_type(s, 0) == SQLITE_INTEGER);
+    CHECK(sqlite3_column_int(s, 0) == value);
+}
+
+static void done(sqlite3_stmt *s, struct trace *t) {
+    CHECK(sqlite3_step(s) == SQLITE_DONE && !sqlite3_finalize(s));
+    CHECK(!t->live && t->opened == t->closed);
+}
+
+static void constraints(sqlite3 *db, struct trace *t) {
+    t->mode = VERIFY;
+    const char *sql[] = {"SELECT tick FROM ticks('03')", "SELECT tick FROM ticks WHERE n=3"};
+    for (int i = 0; i < 2; ++i) {
+        sqlite3_stmt *s = prepare(db, sql[i]);
+        expect(s, 0);
+        expect(s, 2);
+        done(s, t);
+    }
+    t->mode = SECOND;
+    sqlite3_stmt *s = prepare(db, "SELECT b.tick FROM ticks(2) a CROSS JOIN ticks b WHERE b.start=a.tick ORDER BY 1");
+    expect(s, 0);
+    expect(s, 1);
+    done(s, t);
+    t->mode = DECLINE;
+    int before = t->filters;
+    s = prepare(db, "SELECT tick FROM ticks WHERE n IN (1,2) ORDER BY tick");
+    expect(s, 0);
+    expect(s, 1);
+    done(s, t);
+    CHECK(t->filters == before + 1);
+    done(prepare(db, "SELECT tick FROM ticks WHERE 0"), t);
+    CHECK(t->filters == before + 1);
+}
+
+static void cursor_steps(sqlite3 *db, struct trace *t) {
+    t->mode = COUNT_ONLY;
+    sqlite3_stmt *s = prepare(db, "SELECT count(*) FROM ticks(3)");
+    expect(s, 3);
+    done(s, t);
+
+    t->mode = LATE_ERROR;
+    int start = t->advances;
+    s = prepare(db, "SELECT tick FROM ticks(3) LIMIT 1");
+    expect(s, 0);
+    done(s, t);
+    CHECK(t->advances == start);
+    s = prepare(db, "SELECT tick FROM ticks(3)");
+    expect(s, 0);
+    CHECK(t->live == 1 && t->advances == start);
+    CHECK(sqlite3_step(s) == SQLITE_ERROR && !strcmp(sqlite3_errmsg(db), "advance failed"));
+    CHECK(sqlite3_reset(s) == SQLITE_ERROR && !t->live);
+    expect(s, 0);
+    CHECK(!sqlite3_reset(s) && !t->live && t->advances == start + 1);
+    CHECK(!sqlite3_finalize(s));
+
+    for (int i = 0; i < 2; ++i) {
+        t->mode = i ? COLUMN_ERROR : FILTER_ERROR;
+        t->injected = 0;
+        s = prepare(db, "SELECT tick FROM ticks(1)");
+        CHECK(sqlite3_step(s) == SQLITE_ERROR);
+        CHECK(!strcmp(sqlite3_errmsg(db), i ? "column failed" : "filter failed"));
+        CHECK(sqlite3_reset(s) == SQLITE_ERROR && !t->live);
+        expect(s, 0);
+        done(s, t);
+        CHECK(releases == i);
+    }
+}
+
+static void simultaneous(sqlite3 *db, struct trace *t) {
+    t->mode = OWNED_TEXT;
+    sqlite3_stmt *a = prepare(db, "SELECT rowid,tick,n FROM ticks(3)");
+    sqlite3_stmt *b = prepare(db, "SELECT tick FROM ticks(2)");
+    int first = releases;
+    expect(a, 1);
+    const unsigned char *text = sqlite3_column_text(a, 1);
+    CHECK(text && sqlite3_column_bytes(a, 1) == 3);
+    CHECK(sqlite3_step(b) == SQLITE_ROW && t->live == 2);
+    CHECK(!sqlite3_finalize(b) && t->live == 1 && !memcmp(text, "a\0b", 3));
+    for (int i = 2; i <= 3; ++i) {
+        expect(a, i);
+        text = sqlite3_column_text(a, 1);
+        CHECK(text && text[0] == 'a' + i - 1 && text[1] == 0 && text[2] == 'b');
+        CHECK(sqlite3_column_bytes(a, 1) == 3 && sqlite3_column_int(a, 2) == 3);
+    }
+    done(a, t);
+    CHECK(releases == first + 4);
+}
+
 int main(void) {
     sqlite3 *db = NULL;
     struct trace t = {0};
@@ -204,6 +357,10 @@ int main(void) {
     CHECK(!sqlite3_create_module_v2(db, "ticks", &module, &t, release));
     check_plan(db, &t);
     check_join(db, &t);
+    constraints(db, &t);
+    cursor_steps(db, &t);
+    simultaneous(db, &t);
+    t.mode = NORMAL;
     sqlite3_stmt *s = prepare(db, "SELECT * FROM ticks(3) WHERE tick>0");
     CHECK(sqlite3_column_count(s) == 1 && !strcmp(sqlite3_column_name(s, 0), "tick"));
     CHECK(sqlite3_step(s) == SQLITE_ROW && sqlite3_column_int(s, 0) == 1);
