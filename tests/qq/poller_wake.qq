@@ -38,3 +38,9 @@ test "poller wake and socket readiness coexist across clear and fallback":
  assert(p.wake()&&p.wait(0)?==0&&p.woken())
  p.close()
  assert(!clone.wake())
+
+test "one wait drains a wake burst larger than a single read":
+ p,w=net.poller_with_waker()?
+ for _..300: assert(w.wake())
+ assert(p.wait(1500)?==0&&p.woken()&&!p.interrupted())
+ assert(p.wait(0)?==0&&!p.woken()&&!p.interrupted()&&p.ready_at(0)==none)
