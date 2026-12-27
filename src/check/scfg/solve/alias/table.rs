@@ -57,18 +57,24 @@ pub(super) fn reads(
     });
 }
 
+pub(super) struct FieldPath {
+    leaf: ExprId,
+    depth: usize,
+}
+
 // A compact key can lose field boundaries. Recover them only on the actual
 // slot, never on a loaded pointer or a transitive backing dependency.
-pub(super) fn fields(c: &Checked, mut id: ExprId, path: &mut [usize; 16]) -> Option<usize> {
+pub(super) fn fields(c: &Checked, mut id: ExprId) -> Option<FieldPath> {
     let arena = &c.program.arena;
     if let Expr::AddrOf(inner) = *arena.get_expr(id).0 { id = inner; }
     if let Expr::Index { base, .. } = *arena.get_expr(id).0
         && matches!(c.vec_buf_elem(c.ty_of(base)), Some((_, false, elem)) if elem == c.types.str_) {
         id = base;
     }
-    let mut n = 0;
+    let leaf = id;
+    let mut depth = 0;
     while let Expr::Field { base, ref name } = *arena.get_expr(id).0 {
-        let Some(ExprRes::FieldAccess(_, index)) = c.expr_res.get(&id) else { return None };
+        let Some(ExprRes::FieldAccess(..)) = c.expr_res.get(&id) else { return None };
         if storage_pointer(c, id, base, name) { return None; }
         match c.types.get(c.ty_of(base)) {
             Ty::Struct(_) => {}
@@ -76,19 +82,51 @@ pub(super) fn fields(c: &Checked, mut id: ExprId, path: &mut [usize; 16]) -> Opt
                 && matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) => {}
             _ => return None,
         }
-        *path.get_mut(n)? = *index;
-        n += 1;
+        depth += 1;
         id = base;
     }
     // An unqualified receiver or use field is the first path component.
     match c.expr_res.get(&id)? {
-        ExprRes::Local(_) | ExprRes::Global(_) => Some(n),
-        ExprRes::SelfField(_, i) | ExprRes::WithField(_, _, i) => {
-            *path.get_mut(n)? = *i;
-            Some(n + 1)
-        }
-        _ => None,
+        ExprRes::Local(_) | ExprRes::Global(_) => {}
+        ExprRes::SelfField(..) | ExprRes::WithField(..) => depth += 1,
+        _ => return None,
     }
+    Some(FieldPath { leaf, depth })
+}
+
+impl FieldPath {
+    fn pop(&mut self, c: &Checked) -> Option<usize> {
+        self.depth = self.depth.checked_sub(1)?;
+        let field = c.expr_res.get(&self.leaf)?;
+        if let Expr::Field { base, .. } = *c.program.arena.get_expr(self.leaf).0 { self.leaf = base; }
+        match field {
+            ExprRes::FieldAccess(_, i) | ExprRes::SelfField(_, i) | ExprRes::WithField(_, _, i) => Some(*i),
+            _ => None,
+        }
+    }
+}
+
+// Compare fields at equal depth. A prefix still overlaps.
+fn disjoint_fields(c: &Checked, left: ExprId, right: ExprId) -> Option<bool> {
+    let mut x = fields(c, left)?;
+    let mut y = fields(c, right)?;
+    while x.depth > y.depth { x.pop(c)?; }
+    while y.depth > x.depth { y.pop(c)?; }
+    while x.depth != 0 {
+        if x.pop(c)? != y.pop(c)? { return Some(true); }
+    }
+    Some(false)
+}
+
+// The bounded expression walk can miss a deep address. Its borrow
+// already records the precise place before the compact key saturates.
+pub(super) fn deep_slot(c: &Checked, cfg: &Scfg, st: &State, id: ExprId, pid: u32) -> u64 {
+    if pid == SC_NO || fields(c, id).is_none() { return u64::MAX; }
+    cfg.ops.iter().take(st.current_op as usize).rev()
+        .find(|o| o.kind == SC_BORROW && o.origin_expr == id.0 && o.dst == pid)
+        .map(|o| place_key(cfg, o.place))
+        .filter(|&k| root_kind(k) != SC_ROOT_TEMP && saturated_path(k))
+        .unwrap_or(u64::MAX)
 }
 
 // Two different pointer fields may still select the same record. Only
@@ -227,11 +265,7 @@ pub(super) fn may_overlap(c: &Checked, st: &State, a: &AliasPlace, b: &AliasPlac
         if (a.key | b.key) & (1 << 52) == 0 && !index_root(a.key, left) && !index_root(b.key, right) {
             return true;
         }
-        let (mut x, mut y) = ([0; 16], [0; 16]);
-        let Some(i) = fields(c, left, &mut x) else { return true };
-        let Some(j) = fields(c, right, &mut y) else { return true };
-        // An equal path or a prefix still overlaps.
-        if x[..i].iter().rev().zip(y[..j].iter().rev()).all(|(u, v)| u == v) { return true; }
+        if disjoint_fields(c, left, right) != Some(true) { return true; }
     }
     if !(hit || projected(c, left) && projected(c, right)) { return false; }
     if checks.returns && matches!(c.program.arena.get_expr(left).0, Expr::Slice { .. })

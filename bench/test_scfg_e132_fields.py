@@ -165,15 +165,16 @@ write(a,b **vec.Vec<uint>) uses alloc: (*a).push((*b)[0])
 f(w *Wide) uses alloc:
  write(&w.a,&w.b)
 """, True
-    levels = "".join(f"struct P{i+1}: inner P{i}\n" for i in range(8))
-    deep = "struct P0: a,b uint\n" + levels + """write(a,b *uint): *a=*b
+    for n in (8, 20):
+        levels = "".join(f"struct P{i+1}: inner P{i},side uint\n" for i in range(n))
+        deep = "struct P0: a,b uint\n" + levels + """write(a,b *uint): *a=*b
 parent(r *P0,b *uint): r.a=*b
-f(p *P8):
-"""
-    path = "p." + "inner." * 8
-    yield "deep_disjoint", deep + f" write(&{path}a,&{path}b)\n", False
-    yield "deep_same", deep + f" write(&{path}a,&{path}a)\n", True
-    yield "deep_parent", deep + f" parent(&{path[:-1]},&{path}a)\n", True
+""" + f"f(p *P{n}):\n"
+        path = "p." + "inner." * n
+        yield f"deep_{n}_disjoint", deep + f" write(&{path}a,&{path}b)\n", False
+        yield f"deep_{n}_side", deep + f" write(&{path}b,&p.side)\n", False
+        yield f"deep_{n}_same", deep + f" write(&{path}a,&{path}a)\n", True
+        yield f"deep_{n}_parent", deep + f" parent(&{path[:-1]},&{path}a)\n", True
     yield "loaded_pointers", """struct Pair: a,b *uint
 write(a,b *uint): *a=*b
 f():

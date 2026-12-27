@@ -43,7 +43,7 @@ fn indexed_slot(c: &Checked, cfg: &Scfg, eid: ExprId) -> Option<(u64, u64)> {
                     && c.vec_buf_elem(c.ty_of(base)).is_none() { return None; }
                 // The descriptor must be a root or one of its inline fields.
                 if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_) | Expr::Field { .. }) { return None; }
-                table::fields(c, base, &mut [0; 16])?;
+                table::fields(c, base)?;
                 let key = expr_key(c, cfg, base, 0);
                 return (key & (1 << 52) == 0).then_some((key, n));
             }
@@ -317,8 +317,11 @@ pub(super) fn check_alias(
             Ty::Str | Ty::Ptr { is_const: true, .. } | Ty::Slice { is_const: true, .. });
         let mutable = !read_only && !arena_ty(c, ty) && (slot.mut_p || slot.scalar_mut || slot.close_p
             || (facts.owns(ty) && facts.owns(param_ty)) || mutable_ref_ty(c, param_ty));
-        let direct = expr_key(c, cfg, arg.expr, 0);
         let expr = c.program.arena.get_expr(arg.expr).0;
+        let mut direct = expr_key(c, cfg, arg.expr, 0);
+        if direct == u64::MAX && matches!(expr, Expr::AddrOf(_)) {
+            direct = table::deep_slot(c, cfg, st, arg.expr, pid);
+        }
         let ptr_field = direct != u64::MAX && matches!(expr, Expr::Field { .. })
             && matches!(c.types.get(ty), Ty::Ptr { .. });
         let non_owning_str_field = matches!(c.types.get(ty), Ty::Str) && match expr {

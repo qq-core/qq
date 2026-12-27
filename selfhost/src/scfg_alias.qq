@@ -229,6 +229,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   a_is_ref=sm.tys[at].kind in K_PTR,K_SLICE,K_STR,K_BYTES,K_ARRAY
   ak=place_key(cfg,av);apk=expr_place_key(sm,cfg.fn_id,ae)
   arg=sm.ctx.exprs[ae];kind=sm.tys[at].kind
+  if apk==NO&&arg.kind==EK_ADDROF: apk=scfg_table.deep_slot(sm,cfg,st,ae,av)
   skip_str=false
   if kind==K_STR&&(arg.kind in EK_FIELD,EK_INDEX)&&arg.a<sm.einfo.len:
    bt=sm.einfo[arg.a].ty
