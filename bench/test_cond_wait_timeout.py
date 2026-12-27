@@ -10,7 +10,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, unique_fields
+from verify_receipts import build_probe, build_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -66,17 +67,16 @@ INIT_ONLY_PROGRAM = """main() int uses alloc mem sync:
  return 0
 """
 
-WASI_PROGRAM = """main() int uses mem sync:
- if cond_wait_timeout(0,0,1): return 1
- return 0
-"""
-
-def run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=60)
+def run(command, settings):
+    return subprocess.run(command, cwd=ROOT, env=settings, capture_output=True, text=True, timeout=60)
 
 
-def build_c11(compiler: Path, cc: str, temp: Path, wine: Path | None) -> None:
-    env = {**os.environ, "QQ_STD": str(ROOT / "std")}
+def require_success(result, label):
+    if result.returncode:
+        raise ValueError(f"{label} returned {result.returncode}: {result.stdout!r} {result.stderr!r}")
+
+
+def build_c11(compiler: Path, cc: str, temp: Path, wine: Path | None, settings) -> None:
     link = [cc, "-std=c11", "-O2", "-pthread"]
     runner = (str(wine),) if wine else ()
     if wine:
@@ -91,70 +91,64 @@ def build_c11(compiler: Path, cc: str, temp: Path, wine: Path | None) -> None:
         generated = source.with_suffix(".c")
         binary = source.with_suffix(suffix)
         source.write_text(program, encoding="utf-8")
-        built = subprocess.run(
-            [str(compiler), "build", "--release", "-t", "c11", "-o", str(generated), str(source)],
-            cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
-        )
-        assert built.returncode == 0, (compiler, name, built.stdout, built.stderr)
-        linked = run([*link, str(generated), "-o", str(binary)], ROOT)
-        assert linked.returncode == 0, (compiler, name, linked.stdout, linked.stderr)
-        result = run([*runner, str(binary)], ROOT)
-        assert result.returncode == 0, (compiler, name, result.returncode, result.stdout, result.stderr)
+        label = f"{compiler.name} C11 {name}"
+        built = run([compiler, "build", "--release", "-t", "c11", "-o", generated, source], settings)
+        require_success(built, f"{label} build")
+        require_success(run([*link, generated, "-o", binary], settings), f"{label} link")
+        require_success(run([*runner, binary], settings), f"{label} run")
 
 
-def build_direct(compiler: Path, target: str, runner: tuple[str, ...], temp: Path) -> Path:
-    source = temp / f"cond_wait_timeout_{compiler.stem}_{target}.qq"
-    binary = source.with_suffix("")
+def check_direct(compiler, temp, targets, settings):
+    source = temp / "cond_wait_timeout.qq"
     source.write_text(PROGRAM, encoding="utf-8")
-    env = {**os.environ, "QQ_STD": str(ROOT / "std")}
-    built = subprocess.run(
-        [str(compiler), "build", "--release", "--verify-output", "-t", target,
-         "-o", str(binary), str(source)],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
-    )
-    assert built.returncode == 0, (compiler, target, built.stdout, built.stderr)
-    result = run([*runner, str(binary)], ROOT)
-    assert result.returncode == 0, (compiler, target, result.returncode, result.stdout, result.stderr)
-    return binary
+    probe = None
+    for target in targets:
+        runner = direct_runner(target, ROOT)
+        if runner is None:
+            print(f"SKIP {compiler.name} {target}: no direct runner")
+            continue
+        if probe is None:
+            probe = build_probe(compiler, ROOT, temp, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        for profile in ("dev", "release"):
+            release = profile == "release"
+            label = f"{target} {profile}"
+            binary = temp / f"{target}-{profile}"
+            receipt = build_receipt(compiler, probe, target, source, binary, settings, release=release, cwd=ROOT)
+            if receipt["release"] is not release:
+                raise ValueError(f"{label}: wrong receipt profile")
+            plain = binary.with_suffix(".plain")
+            flags = ["--release"] if release else []
+            built = run([compiler, "build", *flags, "-t", target, "-o", plain, source], settings)
+            require_success(built, f"{label} ordinary build")
+            if binary.read_bytes() != plain.read_bytes():
+                raise ValueError(f"{label}: --verify-output changed the artifact")
+            result = run([*runner, binary], settings)
+            if (result.returncode, result.stdout, result.stderr) != (0, "", ""):
+                raise ValueError(f"{label}: unexpected synchronization result {result!r}")
+            print(f"PASS {label}: timed condition waits and verifier receipt replay")
 
 
-def assert_wasi_rejects_timeout(compiler: Path, temp: Path) -> None:
-    source = temp / f"cond_wait_timeout_{compiler.stem}_wasi.qq"
-    output = source.with_suffix(".wasm")
-    source.write_text(WASI_PROGRAM, encoding="utf-8")
-    env = {**os.environ, "QQ_STD": str(ROOT / "std")}
-    result = subprocess.run(
-        [str(compiler), "build", "--release", "-t", "wasm32-wasi", "-o", str(output), str(source)],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
-    )
-    assert result.returncode != 0, (compiler, result.stdout, result.stderr)
-    assert "wasm32-wasi" in result.stdout + result.stderr, (compiler, result.stdout, result.stderr)
+def check_unsupported(compiler, temp, target, reason, settings):
+    source = temp / "unsupported_timeout.qq"
+    output = temp / target
+    source.write_text(TRAP_GATE_PROGRAM, encoding="utf-8")
+    result = run([compiler, "build", "--release", "-t", target, "-o", output, source], settings)
+    if result.returncode == 0 or reason not in result.stdout + result.stderr or output.exists():
+        raise ValueError(f"{compiler.name} {target}: unexpected rejection result {result!r}")
 
 
-def assert_raw_rejects_timeout(compiler: Path, temp: Path) -> None:
-    source = temp / f"cond_wait_timeout_{compiler.stem}_raw.qq"
-    output = source.with_suffix("")
-    source.write_text(WASI_PROGRAM, encoding="utf-8")
-    env = {**os.environ, "QQ_STD": str(ROOT / "std")}
-    result = subprocess.run(
-        [str(compiler), "build", "--release", "-t", "x86_64-raw", "-o", str(output), str(source)],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
-    )
-    assert result.returncode != 0, (compiler, result.stdout, result.stderr)
-    assert "unsupported builtin cond_wait_timeout" in result.stdout + result.stderr, (compiler, result.stdout, result.stderr)
-
-
-def check_interp(compiler: Path, threaded: bool) -> None:
+def check_interp(compiler: Path, threaded: bool, settings) -> None:
     fixtures = ROOT / "tests/qq"
     result = run([
         str(compiler), "test", "-t", "interp", "--json",
         str(fixtures / "sync_cond_timeout.qq"),
         str(fixtures / "sync_cond_timeout_interpreters.qq"),
-    ], ROOT)
-    assert result.returncode == 0, (compiler, result.stdout, result.stderr)
-    report = json.loads(result.stdout)
+    ], settings)
+    require_success(result, f"{compiler.name} interpreter tests")
+    report = json.loads(result.stdout, object_pairs_hook=unique_fields)
     # Stage 0 runs both single-guest cases and skips the two worker cases.
-    assert report["failed"] == 0 and report["passed"] == (4 if threaded else 2), (compiler, report)
+    if report["failed"] != 0 or report["passed"] != (4 if threaded else 2):
+        raise ValueError(f"{compiler.name}: unexpected interpreter test results {report!r}")
 
 
 def main() -> None:
@@ -165,27 +159,21 @@ def main() -> None:
     parser.add_argument("--c11-wine", type=Path, help="Run C11 executables under Wine with a MinGW --cc")
     parser.add_argument("--targets", nargs="*", default=["x86_64-linux", "aarch64-linux", "riscv64-linux"])
     args = parser.parse_args()
-    compilers = tuple(dict.fromkeys((args.qq.resolve(), args.qqc.resolve())))
+    selfhost = args.qq.resolve()
+    compilers = tuple(dict.fromkeys((selfhost, args.qqc.resolve())))
     wine = args.c11_wine.resolve() if args.c11_wine else None
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq_cond_timeout_") as directory:
         temp = Path(directory)
         for compiler in compilers:
-            threaded = compiler == args.qq.resolve()
-            check_interp(compiler, threaded)
-            build_c11(compiler, args.cc, temp, wine)
+            threaded = compiler == selfhost
+            check_interp(compiler, threaded, settings)
+            build_c11(compiler, args.cc, temp, wine, settings)
             if threaded:
-                assert_wasi_rejects_timeout(compiler, temp)
-                assert_raw_rejects_timeout(compiler, temp)
-                for target in args.targets:
-                    runner = direct_runner(target, ROOT)
-                    if runner is None:
-                        print(f"SKIP {compiler.name} {target}: no direct runner")
-                        continue
-                    build_direct(compiler, target, runner, temp)
-                targets = ", ".join(args.targets) or "none"
-                print(f"PASS {compiler.name} interpreter, C11 and direct targets {targets}")
-            else:
-                print(f"PASS {compiler.name} interpreter and C11")
+                check_unsupported(compiler, temp, "wasm32-wasi", "wasm32-wasi", settings)
+                check_unsupported(compiler, temp, "x86_64-raw", "unsupported builtin cond_wait_timeout", settings)
+                check_direct(compiler, temp, args.targets, settings)
+            print(f"PASS {compiler.name} interpreter and C11")
 
 
 if __name__ == "__main__":
