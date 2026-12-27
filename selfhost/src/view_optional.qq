@@ -7,11 +7,37 @@ _local(use v *View,id uint) bool:
  e=tree.exprs[id]
  e.kind==EK_IDENT&&v.known(e.s)
 
+// Python list.pop raises on an empty list. Use the same vector value
+// to test presence without treating a present zero or false as missing.
+_python_pop_fallback(use v *View,left,right,outer,expected uint,target uint=NO) bool uses alloc:
+ with tree
+ lhs=&exprs[left]
+ if lhs.kind!=EK_CALL: return false
+ callee=&exprs[lhs.a]
+ if callee.kind!=EK_FIELD||callee.s!="pop": return false
+ base=callee.a;rhs=&exprs[right]
+ if lhs.line!=rhs.line: return false
+ if lhs.line<idx.offs.len&&(lhs.end as uint>idx.offs[lhs.line]||rhs.end as uint>idx.offs[lhs.line]): return false
+ if view_scope.implicit(v): return false
+ ty=_vec_pop(v,left,local_only=true)
+ if ty==NO||view_names.type_parameter(v,tys[ty].s)||!view_chain.go_simple(tree,right): return false
+ if target!=NO: bind_to(v,target,false)
+ if outer>0: v.put("(")
+ v.expr(left);v.put(" if ")
+ // The repeated read has no source token of its own.
+ name=exprs[base].s
+ if tuple_scope.underscores>0: view_tuple_local.alias(v,name)
+ v.py_name(name)
+ v.put(" else ");v.expr(right,expected=expected)
+ if outer>0: v.put(")")
+ true
+
 pkg value(use v *View,left,right,outer,expected uint) uses alloc:
  if lang==JS:
   if outer>0: v.put("(")
   v.expr(left,3);v.put(" ?? ");v.expr(right,3,expected=expected)
   if outer>0: v.put(")")
+ elif lang==PY&&_python_pop_fallback(v,left,right,outer,expected): return
  elif lang==PY&&_local(v,left)&&view_chain.go_simple(tree,right):
   if outer>0: v.put("(")
   v.expr(left);v.put(" if ");v.expr(left);v.put(" is not None else ");v.expr(right,expected=expected)
@@ -25,6 +51,7 @@ pkg value(use v *View,left,right,outer,expected uint) uses alloc:
    _fallback(v,right,ty);v.put(" })")
 
 pkg assign(use v *View,st Stmt,e Expr,fresh,written bool) uses alloc:
+ if fresh&&lang==PY&&_python_pop_fallback(v,e.a,e.b,0,NO,st.a): return
  if fresh&&lang==GO:
   ty=_payload(v,e.a)
   if ty!=NO: return _choice(v,st,e,ty)
@@ -103,25 +130,33 @@ _guard_input(use v *View,id uint,declared bool=false) bool:
 
 // A declared vector or its indexed element has a type in the current scope.
 // Field and call types can name parameters from a different declaration.
-_vec_pop(use v *View,id uint) uint:
+_vec_pop(use v *View,id uint,local_only bool=false) uint:
  with tree
  e=exprs[id]
  if e.kind!=EK_CALL||e.c!=0||tree.explicit_args(&e)!=0: return NO
  callee=exprs[e.a]
- if callee.kind!=EK_FIELD||callee.s!="pop"||view_names.declaration(v,e)!=NO: return NO
+ if callee.kind!=EK_FIELD||callee.s!="pop": return NO
+ if !local_only&&view_names.declaration(v,e)!=NO: return NO
  base=exprs[callee.a]
  indexed=base.kind==EK_INDEX
  if indexed:
-  if base.flag: return NO
+  if local_only||base.flag: return NO
   base=exprs[base.a]
  if base.kind!=EK_IDENT: return NO
  b=v.binding(base.s) else return NO
  ty=b.ty
- if ty>=tys.len||!_declared(tree,current_fn,b): return NO
+ if local_only&&b.has_initial:
+  // This binding must come from its own record construction.
+  if b.initial>=id||b.initial+1!=b.origin||exprs[b.initial].kind!=EK_STRUCT: return NO
+ elif !_declared(tree,current_fn,b): return NO
+ if ty>=tys.len: return NO
  if indexed:
   if !(tys[ty].kind in TE_ARRAY,TE_SLICE): return NO
   ty=tys[ty].a
   if ty>=tys.len: return NO
+ if local_only:
+  elem=view_names.prelude_vec_type_element(v,ty)
+  return if _scalar(v,elem): elem else: NO
  t=tys[ty]
  if t.kind!=TE_GENERIC||t.s.len==0&&view_names.type_parameter(v,t.s2): return NO
  elem=view_names.go_vec_type_element(tree,ty,write=true)

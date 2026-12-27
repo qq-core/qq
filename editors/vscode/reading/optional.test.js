@@ -178,7 +178,68 @@ format(input ?uint, qq_value4 uint) uses alloc io:
   }
 }
 
+function checkVectorPopFallback(read, style) {
+  const fixture = `// Count the empty stack separately 🍃
+choose(items Vec<uint>,fallback uint) uint:
+ value=items.pop() ?? fallback
+ value
+local() uint:
+ queue=Vec<uint>{}
+ queue.pop() ?? 43
+grouped(items Vec<uint>) uint:
+ (items.pop() ?? 5) * 10
+flags(lambda Vec<bool>) bool:
+ lambda.pop() ?? true
+struct OwnStack: value ?uint
+OwnStack.pop() ?uint: value
+custom(stack OwnStack) uint:
+ stack.pop() ?? 59
+indexed(stacks Vec<uint>[2],i uint) uint:
+ stacks[i].pop() ?? 61
+nested(items Vec<?uint>, fallback ?uint) ?uint:
+ items.pop() ?? fallback
+multiline(items Vec<uint>,fallback uint) uint:
+ items.pop() ?? (
+  fallback
+ )
+`
+  const rowAt = (s, at) => s.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { text, lines, sites, mixed, paused } = read(source, style)
+    assert.ok(!mixed && !paused, text)
+    assert.equal(lines.length, text.split('\n').length)
+    if (style === 1) {
+      assert.match(text, /value = items\.pop\(\) if items else fallback/)
+      assert.match(text, /return queue\.pop\(\) if queue else 43/)
+      assert.match(text, /return \(items\.pop\(\) if items else 5\) \* 10/)
+      assert.match(text, /return lambda_\.pop\(\) if lambda_ else True/)
+      assert.match(text, /or_else\(stack\.pop\(\), lambda: 59\)/)
+      assert.match(text, /or_else\(stacks\[i\]\.pop\(\), lambda: 61\)/)
+      assert.equal((text.match(/or_else\(items\.pop\(\), lambda: fallback\)/g) || []).length, 2, text)
+    }
+    for (const token of ['value=items', 'items.pop() ??', 'pop() ?? fallback', 'fallback' + eol + ' value', 'queue.pop()']) {
+      const start = source.indexOf(token)
+      const hits = sites.filter(site => site.start === start)
+      if (style === 3 && token === 'value=items') assert.ok(hits.length, token)
+      else assert.equal(hits.length, 1, token)
+      for (const hit of hits) assert.equal(lines[rowAt(text, hit.at) - 1], rowAt(source, start), token)
+    }
+  }
+  for (const [directive, type] of [
+    ['import std/vec as vectors', 'vectors.Vec'],
+    ['import std/vec: Vec', 'Vec'],
+    ['import std/vec.*', 'Vec'],
+    ['import custom: Vec', 'Vec'],
+  ]) {
+    const ambiguous = read(`${directive}\nread(items ${type}<uint>) uint: items.pop() ?? 23\n`, style)
+    assert.ok(!ambiguous.mixed && !ambiguous.paused, ambiguous.text)
+    if (style === 1) assert.match(ambiguous.text, /or_else\(items\.pop\(\), lambda: 23\)/)
+  }
+}
+
 module.exports = function checkOptionals(read, style) {
+  checkVectorPopFallback(read, style)
   require('./optional-tuple.test')(read, style)
   checkGuardPayload(read, style)
   checkWhilePayload(read, style)
