@@ -133,9 +133,9 @@ parse_stmt(p *Parser) uint uses alloc mem io:
 _parse_use(p *Parser, ln, col uint) uint:
  p.pos++
  if p.peek_kind(1)==TK_COMMA:
-  unpack = _try_unpack(p, ln, col, from_use=true)
+  unpack=_try_unpack(p,ln,col,from_use=true)
   if unpack!=NO: return unpack
- nm = p.expect_id("variable name")
+ nm=p.expect_id("variable name")
  if !p.eat(TK_EQ):
   mark = p.save(); annotation = p.cur(); toks = p.toks; n = 0
   // Bound speculative parsing to a short annotation on the current line.
@@ -298,7 +298,7 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
  diag_hints.check_stmt_trailing_habit(p)
  _mk_s(p, SK_EXPR, ln, col, lhs, 0, 0)
 
-_try_unpack(p *Parser, ln, col uint, from_use bool=false) uint:
+_try_unpack(p *Parser,ln,col uint,from_use bool=false) uint:
  if !p.at_id() || p.peek_kind(1) != TK_COMMA: return NO
  mk = p.save(); sm = p.sc.strs.len
  while true:
