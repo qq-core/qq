@@ -72,11 +72,14 @@ class Trial:
         changed = [p for p in current if current[p] != old[p]]
         assert 0 < len(changed) < len(first), "all checked rows were rewritten"
         stale = changed[0]
-        stale.write_bytes(old[stale])
-        for marker in self.records("ok"):
-            marker.unlink()
-        self.compare()
-        assert stale.read_bytes() == current[stale], "an older checked row was accepted"
+        flipped = bytearray(current[stale])
+        flipped[len(flipped) // 2] ^= 1
+        for bad in (old[stale], flipped):
+            stale.write_bytes(bad)
+            for marker in self.records("ok"):
+                marker.unlink()
+            self.compare()
+            assert stale.read_bytes() == current[stale], "a mismatched checked row was accepted"
 
     def overlays(self):
         pristine = self.compare()

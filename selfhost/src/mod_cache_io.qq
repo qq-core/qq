@@ -28,20 +28,11 @@ pkg compiler(sp *Pool) str uses io alloc mem:
  if !check_cache.compiler_image(sp,&h): return ""
  digest(sp,&h)
 
-// Each graph bucket has one slot per module, reused across revisions.
-// The full record key still identifies the exact checked contents.
-pkg struct ModuleSlot: graph str,index uint
-
-_slot(sp *Pool,key,kind str,batch ?const *check_cache.Entry,unit ?ModuleSlot) check_cache.Entry uses io alloc mem:
+// Graph and object records use a short filename and verify the full key.
+_slot(sp *Pool,key,kind str,batch ?const *check_cache.Entry) check_cache.Entry uses io alloc mem:
  if key.len!=64||kind.len==0||kind.len>16: return check_cache.Entry{}
  for b in key: if !str.is_hex(b): return check_cache.Entry{}
  for b in kind: if !str.is_alnum(b): return check_cache.Entry{}
- if place=unit:
-  if place.graph.len!=64: return check_cache.Entry{}
-  prefix=place.graph[..8]
-  for b in prefix: if !str.is_hex(b): return check_cache.Entry{}
-  name=join3(sp,prefix,"-",fmt_u(sp,place.index))
-  return check_cache.record(sp,key,join3(sp,name,".",kind),batch)
  check_cache.record(sp,key,join3(sp,key[..8],".",kind),batch)
 
 _tag(key,kind,data str) byte[32]:
@@ -51,9 +42,8 @@ _tag(key,kind,data str) byte[32]:
  h.update_str(data)
  h.finish_bytes()
 
-pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none,
- unit ?ModuleSlot=none) Buf uses io alloc mem:
- use slot=_slot(sp,key,kind,batch,unit)
+pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none) Buf uses io alloc mem:
+ use slot=_slot(sp,key,kind,batch)
  if slot.name.len==0||limit>0x7fff_ffff: return str.buf_new()
  raw=slot.read_limit(limit+32) !_: return str.buf_new()
  if raw.len>32:
@@ -65,15 +55,47 @@ pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none,
  raw.close()
  str.buf_new()
 
-pkg write(sp *Pool,key,kind,data str,batch ?const *check_cache.Entry=none,
- keep_if_equal bool=false,unit ?ModuleSlot=none) uses io alloc mem:
+pkg write(sp *Pool,key,kind,data str,batch ?const *check_cache.Entry=none) uses io alloc mem:
  if data.len==0||data.len>0x7fff_ffff: return
- use slot=_slot(sp,key,kind,batch,unit)
+ use slot=_slot(sp,key,kind,batch)
  if slot.name.len==0: return
  tag=_tag(key,kind,data)
- if keep_if_equal:
-  // A full check can reproduce many unchanged modules. Keep their records,
-  // but replace damaged or displaced data even when the filename matches.
-  use old=slot.read_limit(data.len+32) !_: str.buf_new()
-  if old.len==data.len+32&&old.as_str()[..data.len]==data&&old.as_str()[data.len..]==tag[..] as str: return
  slot.publish(data,tag[..] as str)
+
+// Each graph keeps one file per module. The validated graph index holds the
+// full digest of the expected payload, including the graph and module index.
+pkg struct ModuleSlot: graph str,index uint
+
+ModuleSlot._open(sp *Pool,batch const *check_cache.Entry) check_cache.Entry uses io alloc mem:
+ if graph.len!=64: return check_cache.Entry{}
+ prefix=graph[..8]
+ for b in prefix: if !str.is_hex(b): return check_cache.Entry{}
+ name=join3(sp,prefix,"-",fmt_u(sp,index))
+ check_cache.record(sp,graph,join2(sp,name,".qmi"),batch)
+
+ModuleSlot._identity(data str) byte[32]:
+ h=crypto.sha256_init()
+ field(&h,"qq-checked-module-v2")
+ field(&h,graph)
+ num(&h,index)
+ field(&h,data)
+ h.finish_bytes()
+
+pkg ModuleSlot.read(sp *Pool,expected str,limit uint,batch const *check_cache.Entry) Buf uses io alloc mem:
+ if expected.len!=32||limit>0x7fff_ffff: return str.buf_new()
+ use slot=_open(sp,batch)
+ raw=slot.read_limit(limit) !_: return str.buf_new()
+ tag=_identity(raw.as_str())
+ if raw.len!=0&&tag[..] as str==expected: return raw
+ raw.close()
+ str.buf_new()
+
+pkg ModuleSlot.write(sp *Pool,data str,batch const *check_cache.Entry) str uses io alloc mem:
+ if data.len==0||data.len>0x7fff_ffff: return ""
+ use slot=_open(sp,batch)
+ if slot.name.len==0: return ""
+ tag=_identity(data)
+ // Preserve an identical payload and replace damaged or displaced bytes.
+ use old=slot.read_limit(data.len) !_: str.buf_new()
+ if old.as_str()!=data: slot.publish(data)
+ sp.dup(tag[..] as str)

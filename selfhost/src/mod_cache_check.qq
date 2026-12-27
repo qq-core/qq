@@ -26,7 +26,7 @@ _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool)
  if image.len==0: image=disk.compiler(sp)
  if image.len==0: return ""
  h=crypto.sha256_init()
- disk.field(&h,"qq-check-graph-v1")
+ disk.field(&h,"qq-check-graph-v2")
  disk.field(&h,image)
  disk.field(&h,tgt)
  disk.field(&h,opt)
@@ -80,13 +80,9 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   codec.block(&unit,sp,&sm.sinfo,lo.stmts,hi.stmts) !_: return
   if unit.out.len>_MAX_UNIT: return
   source=_src(sp,ctx.files[m.file])
-  h=crypto.sha256_init()
-  disk.field(&h,key)
-  disk.field(&h,source)
-  disk.num(&h,i)
-  disk.field(&h,unit.out.as_str())
-  record=disk.digest(sp,&h)
-  disk.write(sp,record,"qmi",unit.out.as_str(),&dir,keep_if_equal=true,unit=disk.ModuleSlot{graph=key index=i})
+  place=disk.ModuleSlot{graph=key index=i}
+  record=place.write(sp,unit.out.as_str(),&dir)
+  if record.len==0: return
   rows.push(Row{source record end=hi})
   lo=hi
  unit.out.clear()
@@ -104,7 +100,7 @@ _load_rows(sp *Pool,rows const *Vec<Row>,sm *tys.Sema,parser *mod_cache_restore.
  sm.sinfo.reserve(sm.ctx.stmts.len)
  for i,row in *rows:
   use raw=if i==fi: str.buf_new() else:
-   disk.read(sp,row.record,"qmi",_MAX_UNIT,dir,unit=disk.ModuleSlot{graph=key index=i})
+   disk.ModuleSlot{graph=key index=i}.read(sp,row.record,_MAX_UNIT,dir)
   unit=if i==fi: changed else: raw.as_str()
   if unit.len==0: return false
   use s=codec.reader(unit)
@@ -149,7 +145,7 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str) bool uses io allo
    if fi!=ast.NO||ctx.mods[i].is_std: return false
    fi=i
  use changed=if fi==ast.NO: str.buf_new() else:
-  disk.read(sp,rows[fi].record,"qmi",_MAX_UNIT,&dir,unit=disk.ModuleSlot{graph=key index=fi})
+  disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
  if fi!=ast.NO:
   src=bytes.reader(changed.as_str())
   n=codec.get(&src) !_: return false
