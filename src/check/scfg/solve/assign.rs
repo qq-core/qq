@@ -298,12 +298,22 @@ pub(super) fn replace_owner(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp)
 
 // A load consumes the current pointer slots. Only the last set of keys is writable.
 pub(super) fn selection(c: &Checked, cfg: &Scfg, deps: &[Dep], dst: u32, closing: bool, indirect: bool) -> Option<(Vec<u64>, usize, bool)> {
+    select(c, cfg, deps, dst, closing, indirect, false)
+}
+
+fn select(c: &Checked, cfg: &Scfg, deps: &[Dep], dst: u32, closing: bool, indirect: bool, scalar: bool) -> Option<(Vec<u64>, usize, bool)> {
     let p = cfg.places.get(dst as usize)?;
     let mut keys = vec![root_key(cfg, dst)];
     let (mut first, mut definite) = (0, true);
     let projections = &cfg.projections[p.projection_start as usize..(p.projection_start + p.projection_len) as usize];
     let load = ScfgProjection { kind: SC_PROJ_DEREF, value: 0, origin_expr: SC_NO };
-    for pr in projections.iter().chain(indirect.then_some(&load)) {
+    for (i, pr) in projections.iter().chain(indirect.then_some(&load)).enumerate() {
+        // A scalar element write changes this vector field without replacing its storage.
+        if scalar && i + 1 == projections.len() && pr.kind == SC_PROJ_INDEX
+            && let Some((Expr::Index { base, .. }, _)) = c.program.arena.exprs.get(pr.origin_expr as usize)
+            && c.vec_buf_elem(c.ty_of(*base)).is_some_and(|(_, ptr, elem)| !ptr && is_scalar_ty(c, elem)) {
+            return Some((keys, first, false));
+        }
         if !matches!(pr.kind, SC_PROJ_DEREF | SC_PROJ_FIELD) { return None; }
         let with = matches!(c.expr_res.get(&ExprId(pr.origin_expr)), Some(ExprRes::WithField(..)));
         let pointer = matches!(c.program.arena.exprs.get(pr.origin_expr as usize),
@@ -344,7 +354,7 @@ pub(super) fn selection(c: &Checked, cfg: &Scfg, deps: &[Dep], dst: u32, closing
 // The pointer slots loaded to reach it remain usable through the write.
 pub(super) fn scalar_fields(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp) -> bool {
     if !st.deps.iter().any(|d| d.kind != 3 && field_tag(d.target) != 0) { return false; }
-    let Some((keys, first, definite)) = selection(c, cfg, &st.deps, op.dst, false, false) else { return false };
+    let Some((keys, first, definite)) = select(c, cfg, &st.deps, op.dst, false, false, true) else { return false };
     let (loaded, targets) = keys.split_at(first);
     if targets.iter().any(|&key| field_tag(key) == 0) { return false; }
     if !targets.iter().any(|&key| st.deps.iter().any(|d| d.kind != 3 && field_tag(d.target) != 0

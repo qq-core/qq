@@ -171,11 +171,17 @@ pkg replace_owner(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) uses alloc:
 
 // A load consumes the current pointer slots. Only the last set of keys is writable.
 pkg selection(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,dst uint,keys *Vec<uint>,
- definite *bool,closing bool=false,indirect bool=false) uint uses alloc:
+ definite *bool,closing bool=false,indirect bool=false,scalar bool=false) uint uses alloc:
  p=cfg.places[dst];first=0;*definite=true
  keys.push(root_key(cfg,dst))
  for i..p.projection_n+(if indirect: 1 else: 0):
   pr=if i==p.projection_n: ScfgProjection{kind=SC_PROJ_DEREF origin_expr=NO} else: cfg.projections[p.projection_s+i]
+  // A scalar element write changes this vector field without replacing its storage.
+  if scalar&&i+1==p.projection_n&&pr.kind==SC_PROJ_INDEX&&pr.origin_expr<sm.ctx.exprs.len:
+   ex=sm.ctx.exprs[pr.origin_expr]
+   if ex.kind==EK_INDEX&&ex.a<sm.einfo.len:
+    ty=sm.einfo[ex.a].ty
+    if ty<sm.tys.len&&!sm.is_ptr(ty)&&scfg_sum_util.is_scalar_ty(sm,sm.vec_buf_elem(ty)) {*definite=false;break}
   if !(pr.kind in SC_PROJ_DEREF,SC_PROJ_FIELD): return NO
   eid=pr.origin_expr;ptr=false
   bound=eid<sm.einfo.len&&sm.einfo[eid].rk==RK_WITH_FIELD
@@ -214,7 +220,7 @@ pkg scalar_fields(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) bool uses al
  if !anchored: return false
  use keys=vec.new<uint>()
  definite=false
- first=selection(sm,cfg,&st.deps,op.dst,&keys,&definite)
+ first=selection(sm,cfg,&st.deps,op.dst,&keys,&definite,false,false,true)
  if first==NO: return false
  anchored=false
  for j in first..keys.len:

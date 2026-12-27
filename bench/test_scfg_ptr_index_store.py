@@ -148,6 +148,10 @@ f() uint uses mem:
  q[0].spare=9
  *v
 """, [("E130", 9, 3)]
+    from cases.iteration import CASES as loops
+    merged = next(c.code for c in loops if c.name == "iteration_param_merge")
+    yield "vector_field_merge", merged, [("E130", 6, 2)]
+    yield "vector_field_sibling", merged.replace("q.hashes[i]+=", "q.slots[i]="), []
     yield "pointer_chain_write", """f() uint uses mem:
  a=1
  p=&a
