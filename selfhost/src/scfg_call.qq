@@ -3,7 +3,7 @@ import scfg_reach; import ast.*; import tys.*; import scfg_ir.*; import scfg_sta
 import scfg_close_effects;import scfg_call_loans;import scfg_byte_sink
 import scfg_alias.*; import scfg_ops.*; import scfg_call_util.*
 import scfg_drop_mut; import scfg_reserved; import scfg_captured_close; import scfg_assign.*; import safety_flags; import safety_util; import std/vec; import scfg_capture; import scfg_slot_load
-import scfg_store_order;import scfg_sum_match
+import scfg_store_order;import scfg_sum_match;import scfg_string_fields
 
 _is_owning_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.OWN)!=0
 _is_view_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
@@ -63,7 +63,9 @@ _apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp Sc
  while fi<frontier.len:
   if do_close && direct_ptr && !iface_ptr && fi>=initial: break
   current=frontier[fi]; fi++
-  if !do_close && current==epk && scfg_reach.string_array(sm,epk,arg_eid): continue
+  if !do_close&&current==epk:
+   if scfg_reach.string_array(sm,epk,arg_eid): continue
+   if scfg_string_fields.addressed_scalar_vector(sm,cfg,st,arg_eid,epk): continue
   base=slot_base(&st.deps,current)
   for j..st.deps.len:
    d=st.deps[j]

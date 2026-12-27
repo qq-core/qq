@@ -86,6 +86,42 @@ read() byte uses alloc:
 '''
 
 
+def addressed_vectors():
+    prefix = '''import std/vec
+struct Item: data uint[2]
+struct Work: item *Item, out Vec<uint>, spare Vec<uint>
+append(out *Vec<uint>) uses alloc: out.push(9)
+'''
+    body = " work=Work{item,vec.from<uint>([7]),vec.from<uint>([11])}\n"
+    reader = "read(item *Item) uint uses alloc:\n" + body
+    scalar = prefix + reader
+    append = " append(&work.out)\n"
+    yield "vector_field_sibling", scalar + append + " work.item.data[0]+work.out.len\n", []
+    yield "vector_field_sibling_view", (
+        scalar + " values=work.spare.as_const_slice()\n" + append + " values[0]+work.item.data[1]\n"
+    ), []
+    for name, borrow, read, col in (
+        ("slice", "work.out.as_const_slice()", "loan[0]", 2),
+        ("address", "work.out.ref(0)", "*loan", 3),
+    ):
+        yield "vector_field_stale_" + name, scalar + f" loan={borrow}\n" + append + f" {read}\n", [("E130", 9, col)]
+    escape = prefix + "read(item *Item) const []uint uses alloc:\n" + body
+    yield "vector_field_escape", escape + append + " work.out.as_const_slice()\n", [("E122", 5, 1)]
+    pair = prefix + '''append_both(a,b *Vec<uint>) uses alloc:
+ a.push(9)
+ b.push(12)
+''' + reader
+    yield "vector_field_second_write", (
+        pair + " values=work.spare.as_const_slice()\n append_both(&work.out,&work.spare)\n values[0]\n"
+    ), [("E130", 12, 2)]
+    call = prefix + '''append_read(out *Vec<uint>,values const []uint) uint uses alloc:
+ out.push(9)
+ values[0]
+''' + reader
+    for field, expected in (("spare", []), ("out", [("E132", 10, 2)])):
+        yield "vector_field_call_" + field, call + f" append_read(&work.out,work.{field}.as_const_slice())\n", expected
+
+
 def report(binary, source):
     run = subprocess.run(
         [str(binary), "check", "--no-cache", "--json", "--safety-cfg-cutover", str(source)],
@@ -129,7 +165,7 @@ def main():
     )
     with tempfile.TemporaryDirectory(prefix="qq_scfg_call_postconditions_") as tmp:
         directory = Path(tmp)
-        for name, text, expected in probes:
+        for name, text, expected in (*probes, *addressed_vectors()):
             source = directory / f"{name}.qq"
             source.write_text(text, encoding="utf-8")
             check_pair(pair, source, directory, expected)

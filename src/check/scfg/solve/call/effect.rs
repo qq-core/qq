@@ -39,7 +39,7 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
     while index < frontier.len() {
         if closes && direct_ptr && !iface_ptr && index >= initial { break; }
         let current = frontier[index]; index += 1;
-        if strings && current == ek { continue; }
+        if !closes && current == ek && (strings || addressed_scalar_vector(c, cfg, st, eid, ek)) { continue; }
         let base = receiver::slot_base(&st.deps, current);
         for j in 0..st.deps.len() {
             let d = st.deps[j];
@@ -89,4 +89,16 @@ fn input_string_field(c: &Checked, cfg: &Scfg, st: &State, sid: StructId, key: u
         && (1..=31).contains(&field) && d.place & (1 << 52) == 0 && root_only(d.place) == key
         && root_kind(key) == SC_ROOT_LOCAL && input_string(c, cfg, d) && !st.is_addressed(d.target)
         && c.types.structs[sid.0 as usize].fields.get(field as usize - 1).is_some_and(|f| f.ty == c.types.str_)
+}
+
+// The evaluated address reaches the field itself. The remaining loans name siblings.
+fn addressed_scalar_vector(c: &Checked, cfg: &Scfg, st: &State, eid: u32, key: u64) -> bool {
+    if st.saturated || root_kind(key) != SC_ROOT_LOCAL || !(1..=31).contains(&field_tag(key)) { return false; }
+    let Some((Expr::AddrOf(field), _)) = c.program.arena.exprs.get(eid as usize) else { return false; };
+    let Expr::Field { base, .. } = c.program.arena.get_expr(*field).0 else { return false; };
+    if !matches!(c.program.arena.get_expr(*base).0, Expr::Ident(_))
+        || !matches!(c.types.get(c.ty_of(*base)), Ty::Struct(_)) { return false; }
+    let Some((sid, true, elem)) = expr_ty(c, eid).and_then(|ty| c.vec_buf_elem(ty)) else { return false; };
+    is_scalar_ty(c, elem) && c.types.structs[sid.0 as usize].name != "Buf"
+        && parameter::sibling_backing(cfg, st, key, Some(c))
 }

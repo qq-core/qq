@@ -83,7 +83,7 @@ pub(super) fn precise(c: &Checked, cfg: &Scfg, st: &State, src: u32, expression:
 
 // Literal fields also contribute to the whole record. A call result can
 // carry unprojected backing even when a sibling later copies the same loan.
-fn sibling_backing(cfg: &Scfg, st: &State, field: u64) -> bool {
+pub(super) fn sibling_backing(cfg: &Scfg, st: &State, field: u64, moved: Option<&Checked>) -> bool {
     let root = root_only(field);
     if root_kind(root) != SC_ROOT_LOCAL || field & (1 << 52) != 0 { return false; }
     let mut found = false;
@@ -100,9 +100,16 @@ fn sibling_backing(cfg: &Scfg, st: &State, field: u64) -> bool {
     if !found { return false; }
     let mut writes = cfg.ops.iter().enumerate().filter(|(_, op)| place_key(cfg, op.dst) == root);
     let Some((i, bind)) = writes.next() else { return false };
-    if i == 0 || bind.kind != SC_ASSIGN || writes.next().is_some() { return false; }
+    if i == 0 || writes.next().is_some() { return false; }
     let value = cfg.ops[i - 1];
-    value.kind == SC_ASSIGN && value.dst == bind.src && value.src == SC_NO && value.target != 0
+    if value.kind != SC_ASSIGN || value.dst != bind.src || value.src != SC_NO { return false; }
+    if let Some(c) = moved {
+        bind.kind == SC_MOVE && value.origin_expr == bind.origin_expr
+            && matches!(c.program.arena.exprs.get(value.origin_expr as usize),
+                Some((Expr::StructLit { fields, .. }, _)) if !fields.is_empty())
+    } else {
+        bind.kind == SC_ASSIGN && value.target != 0
+    }
 }
 
 pub(super) fn returned(cfg: &Scfg, st: &mut State, dst: u64, src: u32, fields: u64, kind: u8, span: ScfgSpan) {
@@ -115,7 +122,7 @@ pub(super) fn returned(cfg: &Scfg, st: &mut State, dst: u64, src: u32, fields: u
         }
         for d in &deps {
             let field = compose_field(d.target, i);
-            if d.address && kind == 0 && !sibling_backing(cfg, st, field) {
+            if d.address && kind == 0 && !sibling_backing(cfg, st, field, None) {
                 projection::copy_elements(st, dst, field, false);
             }
             let _ = add_dep(st, Dep { place: dst, target: field, origin: span, kind, address: false, ..*d });
