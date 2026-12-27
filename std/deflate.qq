@@ -205,7 +205,8 @@ Deflater.write(s str,dst *str.Buf) uses alloc:
   _pending.push(s[i..i+n]);i+=n
 
 /// Emits a byte-aligned empty stored block (Z_SYNC_FLUSH) and keeps the window.
-/// For permessage-deflate, omit the last four bytes on send and restore them before inflating.
+/// With a raw encoder for permessage-deflate, omit the last four bytes from the payload.
+/// Pass the payload unchanged to Inflater.write_message. Restore the suffix for raw Inflater.write.
 Deflater.flush(dst *str.Buf) uses alloc:
  _open(dst)
  if _pending.len>_start: _block(dst,false)
