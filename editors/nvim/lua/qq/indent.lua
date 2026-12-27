@@ -2,44 +2,104 @@ local M = {}
 local buffers = {}
 local closing = { ['['] = ']', ['{'] = '}', ['('] = ')' }
 
+-- The lexer finds a field's end before it parses the expression. Quotes
+-- and braces in comments count here, but cannot close a code block.
+local function scan_field(fields, text, i, group, depth, quote)
+  local outer = fields[#fields]
+  local limit = outer and outer.tail and #text - outer.tail
+  local parts, start = nil, 1
+  while true do
+    i = text:find("[{}'\"\\]", i)
+    -- While typing, an unfinished nested field can run into its parent's end.
+    if limit and (not i or i >= limit) then return text end
+    if not i then
+      fields[#fields + 1] = { group = group, depth = depth, quote = quote }
+      break
+    end
+    local ch = text:sub(i, i)
+    if ch == '\\' and (not quote or quote == '\\"') and text:sub(i + 1, i + 1) == '"' then
+      -- Decode only delimiter escapes. A nested field sees the resulting text.
+      parts = parts or {}
+      parts[#parts + 1] = text:sub(start, i - 1)
+      start, i = i + 1, i + 1
+      quote = not quote and '\\"' or nil
+    elseif quote then
+      if ch == '\\' then i = i + 1
+      elseif ch == quote then quote = nil end
+    elseif ch == '"' or ch == "'" then
+      quote = ch
+    elseif ch == '{' then
+      depth = depth + 1
+    elseif ch == '}' then
+      if depth == 1 then
+        -- Decoding an inner field can shorten this line before the closing brace.
+        fields[#fields + 1] = { group = group, tail = #text - i }
+        break
+      end
+      depth = depth - 1
+    end
+    i = i + 1
+  end
+  if not parts then return text end
+  parts[#parts + 1] = text:sub(start)
+  return table.concat(parts)
+end
+
 -- Keep the opening row of a split signature or raw literal. Its last
 -- physical line doesn't tell us how far to indent the next statement.
 local function scan(text, row, prev)
   local raw = prev and prev.raw
   local stack = prev and prev.stack
   local first = raw or row
-  local quote, pending, i = nil, raw and prev.pending or 0, 1
+  local quote, pending, i = prev and prev.quote, raw and prev.pending or 0, 1
+  local fields, empty_struct
+  if prev and prev.fields then
+    fields = {}
+    for _, field in ipairs(prev.fields) do
+      text = scan_field(fields, text, i, field.group, field.depth, field.quote)
+    end
+  end
   while i <= #text do
+    local field = fields and fields[#fields]
     local ch = text:sub(i, i)
-    local formatted = quote == 'f"' or quote == 'f\\"'
-    if raw then
+    local formatted = quote == 'f"'
+    local last = field and field.tail and #text - field.tail
+    if i == last then
+      local group = field.group
+      first, pending = math.min(first, group.row), group.pending
+      quote, stack, raw = group.quote, group.outer, nil
+      fields[#fields] = nil
+      if #fields == 0 then fields = nil end
+    elseif raw then
       if ch == '"' then raw = nil end
     elseif quote and ch == '\\' then
-      if quote:sub(-2) == '\\"' and text:sub(i + 1, i + 1) == '"' then quote = nil end
-      i = i + 1
+      if last ~= i + 1 then i = i + 1 end
     elseif formatted and text:sub(i, i + 1) == '{{' then
       i = i + 1
     elseif closing[ch] and (not quote or (formatted and ch == '{')) then
       -- A format field suspends its outer string. Its expression can have
       -- strings, nested groups and line breaks of its own.
       stack = { close = closing[ch], row = first, outer = stack, pending = pending, quote = quote }
+      if formatted then
+        fields = fields or {}
+        text = scan_field(fields, text, i + 1, stack, 1)
+      end
       quote = nil
     elseif quote then
-      if ch == quote or (quote == 'f"' and ch == '"') then quote = nil end
+      if ch == quote or (formatted and ch == '"') then quote = nil end
     elseif ch == '/' and text:sub(i + 1, i + 1) == '/' then
-      text = text:sub(1, i - 1)
-      break
-    elseif ch == 'r' or ch == 'f' then
-      local prefix = text:match('^%f[%w_][rf]\\?"', i)
-      if prefix then
-        if ch == 'r' then raw = row else quote = prefix end
-        i = i + #prefix - 1
+      if not last then
+        text = text:sub(1, i - 1)
+        break
       end
-    elseif ch == '\\' and text:sub(i + 1, i + 1) == '"' then
-      quote = '\\"'
+      i = last - 1
+    elseif (ch == 'r' or ch == 'f') and text:find('^%f[%w_][rf]"', i) then
+      if ch == 'r' then raw = row else quote = 'f"' end
       i = i + 1
     elseif ch == '"' or ch == "'" then
       quote = ch
+    elseif ch == 's' and not field and text:find('^%f[%w_]struct%f[^%w_]', i) then
+      empty_struct = true
     elseif ch == 'i' or ch == 'e' then
       -- An inline "else:" can close an inner if while the outer if stays open.
       -- Guards like "else return" and "else io" close neither.
@@ -49,21 +109,30 @@ local function scan(text, row, prev)
       elseif word == 'else' and pending > 0 and text:find('^%s*[:{]', i + #word) then
         pending = pending - 1
       end
-    elseif stack and ch == stack.close then
+    elseif stack and not stack.quote and ch == stack.close then
       -- A row like "b)||(" continues the group that just closed.
       first, pending = math.min(first, stack.row), stack.pending
-      quote, stack = stack.quote, stack.outer
+      stack = stack.outer
     end
     i = i + 1
   end
-  if not raw and not text:find('%S') then return prev end
+  if not fields then quote = nil end
+  if not raw and not text:find('%S') then
+    if not fields then return prev end
+    -- Preserve indentation across a comment while advancing the field scan.
+    local state = vim.tbl_extend('force', {}, prev)
+    state.fields, state.quote = fields, quote
+    return state
+  end
   local code = vim.trim(text)
   return {
     row = first,
+    quote = quote,
+    fields = fields,
     raw = raw,
     stack = stack,
     open = (stack and not stack.quote and stack.row == first) or code:find(':$') or code:find('[^=<>!]=$'),
-    empty_struct = code:find('%f[%w_]struct%f[^%w_]'),
+    empty_struct = empty_struct,
     pending = pending,
   }
 end

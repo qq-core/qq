@@ -117,6 +117,116 @@ local formatted = {
 }
 type_lines(formatted)
 reindent(formatted)
+type_lines({
+  'main() uses alloc io {',
+  ' if true {',
+  '  puts(f"{1 // ignore [ and "}" here }")',
+  ' }',
+  '}',
+})
+-- The field scanner pairs the escaped delimiters. The decoded expression
+-- can close its first string earlier and open a real continuation.
+for _, prefix in ipairs({ '', 'f' }) do
+  type_lines({
+    'main() uses alloc io:',
+    [[ t=f"{]] .. prefix .. [[\"x" == (]],
+    [[  "x\")}"]],
+    ' puts(t.as_str())',
+  })
+  type_lines({
+    'main() uses alloc io:',
+    ' if true:',
+    [[  t=f"{]] .. prefix .. [[\"x" == if true {]],
+    [[   "a"]],
+    [[  } else: "x\"}"]],
+    '  puts(t.as_str())',
+    ' else:',
+    '  return',
+  })
+end
+type_lines({
+  'main() uses alloc io:',
+  [[ t=f"{(f\"x" ==]],
+  [[  "x\")}"]],
+  ' puts(t.as_str())',
+})
+-- In a decoded expression an opening delimiter can close a string.
+type_lines({
+  'main() uses alloc:',
+  [[ _=f"{\"x" == \"x" && "a\" == if true {]],
+  [[  "a"]],
+  [[ } else: "b\"}"]],
+})
+-- Each enclosing field removes one backslash before this inner literal.
+type_lines({
+  'main() uses alloc:',
+  [[ _=f"{f\"{"a\" == f\\"{if true {]],
+  '  1',
+  [[ } else: 2}" && \"b\\" == "x"}\"}"]],
+})
+type_lines({
+  'main() uses alloc:',
+  [[ _=f"{f\"{"a\" == r\\"b]],
+  [[foo" && \"b\\" == "x"}\"}"]],
+})
+-- The spaces before the parenthesis belong to the raw string.
+reindent({
+  'main() uses alloc:',
+  [[ _=f"{f\"{("a\" ==]],
+  [[  (r\\"b]],
+  [[    )foo") && \"b\\" == "x")}\"}"]],
+})
+-- Words in strings and comments cannot introduce an empty struct.
+for _, value in ipairs({ '"struct"', 'f"struct {1}"', 'f"{1 // struct }"' }) do
+  type_lines({ 'main() uses alloc:', ' if true:', '  _=' .. value, ' else:', '  return' })
+end
+type_lines({ 'main() uses alloc:', ' if true:', '  _=f"{1', '  // struct }"', ' else:', '  return' })
+-- Comment text can open or close a quote or brace in a field. The
+-- enclosing if and function must still close at their original columns.
+for _, pair in ipairs({ { '{', '}' }, { [[\"]], [[} \"]] }, { '"', '} "' } }) do
+  type_lines({
+    'main() uses alloc io {',
+    ' if true {',
+    '  puts(f"{1',
+    '  // ' .. pair[1],
+    '  // ' .. pair[2],
+    '}")',
+    ' }',
+    '}',
+  })
+end
+-- A comment can span the closing parenthesis in the field scan. The
+-- expression parser still sees it on the second line.
+for _, pair in ipairs({ { '{', '}' }, { '"', '"' }, { [[\"]], [[\"]] }, { "'", "'" } }) do
+  type_lines({
+    'main() uses alloc io {',
+    ' if true {',
+    '  puts(f"{(1 // ' .. pair[1],
+    '   +2) // ' .. pair[2],
+    '}")',
+    ' }',
+    '}',
+  })
+end
+-- A brace in a comment does not close the inner if.
+local branch = {
+  'main() uses alloc io {',
+  ' if true {',
+  '  puts(f"{if true {',
+  '   1 // }',
+  '   // {',
+  '  } else: 2}")',
+  ' }',
+  '}',
+}
+type_lines(branch)
+reindent(branch)
+-- A partial edit outside a field must not hide the next opening brace.
+type_lines({ 'main() {', [[ x=\"part]], ' if ok {', '  return', ' }', '}' })
+
+-- A missing inner brace must not leave the next line in a closed field.
+type_lines({ 'main() {', [[ _=f"{f"{a"}"]], ' if ok {', '  return', ' }', '}' })
+
 -- The three spaces before the brace are bytes in the raw string.
 reindent({
   'main() uses alloc io:',
