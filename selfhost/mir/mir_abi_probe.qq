@@ -85,7 +85,7 @@ main() int uses io alloc mem:
   if i!=0: out.push_byte(',')
   for j..f.par_n:
    t=sm.fparams[f.par_s+j].ty
-   k=if t==tys.T_STR||sm.is_const_slice(t): 'v' elif sm.tys[t].kind==tys.K_STRUCT: 'r' else: 'n'
+   k=if sm.is_slice_like(t): 'v' elif sm.tys[t].kind==tys.K_STRUCT: 'r' else: 'n'
    out.push_byte(k)
  out.push_byte('\n')
  if target in "a64","rv64":

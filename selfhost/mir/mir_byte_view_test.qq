@@ -1,0 +1,30 @@
+import ast;import lex;import prs;import chk;import mir_ir.*;import mir_lower;import mir_owner
+import mir_run;import mir_opt;import mir_alloc
+
+test "reading a mutable byte view keeps its own length and checks before division":
+ src=r"read(a,b []byte,right bool,i,d uint) uint:
+ s=if right: b else: a
+ ((s[i] as uint)+s.len)/d
+write(a []byte,i uint) uint:
+ a[i]=7
+ a[i] as uint
+wide(a []word,i uint) uint: a[i] as uint
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="read.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==3)
+ for f in 1..3: assert(mir_lower.lower(&sm,f,mir_owner.Shape{})==none)
+ use m=mir_lower.lower(&sm,0,mir_owner.Shape{}) else {assert(false);return}
+ use opt=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&opt]:
+  for regs in [0,1,6]:
+   use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+   for right..2:
+    for d..3:
+     v=mir_run.run(g,&p,[0,1,right,1,d],["x","\x00\xff"],32)
+     if right==0: assert(v.status==BOUNDS)
+     elif d==0: assert(v.status==DIV_ZERO)
+     else: assert(v.status==DONE&&v.value==257/d)

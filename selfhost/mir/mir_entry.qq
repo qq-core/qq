@@ -7,7 +7,9 @@ struct Argument: slot,off uint
 pkg scalar_type(sm const *Sema,t uint) byte:
  if t==T_U64: return NUM
  if t==T_BOOL: return BIT
- if t==T_STR||(sm.is_const_slice(t)&&sm.elem_ty(t)==T_U8): return TEXT
+ // A mutable byte slice uses the same descriptor for reads. Its element
+ // assignments cannot become scalar locals and still decline lowering.
+ if t<sm.tys.len&&sm.is_str_like(t): return TEXT
  0
 
 pkg struct Fields: first Vec<uint>,reads mir_bridge_fields.Reads
