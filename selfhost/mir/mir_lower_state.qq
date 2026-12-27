@@ -3,7 +3,7 @@
 import ast;import tys;import mir_ir.*;import mir_owner;import mir_entry;import std/vec
 
 pkg struct Cycle: saved const []uint,stop,skip uint
-pkg struct InlineReturn: target uint,active bool
+pkg struct InlineReturn: target,missing uint,active,optional bool
 
 pkg struct Walk:
  m *Mir
@@ -88,10 +88,21 @@ pkg Walk.return_value(value uint) bool uses alloc:
   b=self.here();m.blocks[b].term=Exit{kind=RET =value}
  true
 
-pkg Walk.call_result(start,value uint) uint uses alloc:
- if value==ABSENT||returns.target==ABSENT: return value
- use caller=vec.from(locals[..start])
- at=self.jump(caller[..],returns.target,value)*2
+// A missing result has no payload and leads to the caller's fallback.
+pkg Walk.return_none() bool uses alloc:
+ use caller=vec.from(locals[..base])
+ returns.missing=self.jump(caller[..],returns.missing)*2
+ true
+
+pkg Walk.resume(at uint) uses alloc:
+ use caller=vec.from(locals[..])
+ join=self.enter(caller[..])
+ self.resolve(at,join)
+
+pkg Walk.call_result(value,target uint) uint uses alloc:
+ if value==ABSENT||target==ABSENT: return value
+ use caller=vec.from(locals[..])
+ at=self.jump(caller[..],target,value)*2
  join=self.enter(caller[..])
  self.resolve(at,join)
  m.param(m.code[value].ty)

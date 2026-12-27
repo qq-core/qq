@@ -1,0 +1,71 @@
+import ast;import tys;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_owner;import mir_opt;import mir_alloc;import mir_run
+
+test "coalescing direct calls preserves lazy traps and caller operands across returns":
+ src=r"get(x,y uint,bias uint=11) ?uint:
+ x!=0 else return none
+ for i..y:
+  if i==1: return none
+  if x==2: return x+17
+ y+=bias
+ x+y
+tag(x uint) ?bool: if x==1: none else: x==4
+miss() ?uint: none
+hit(x uint) ?uint: x
+run(s str,x,y,i,d uint) uint:
+ z=120+x
+ z+(get(y=y,x=if tag(x)??true: 2 else: x)??(get(x=if i==2: 4 else: 0,y=0)??(100/d+s[i] as uint)))+y
+ordered(s str,i,d uint) uint: get(y=i/d,x=s[i] as uint)??0
+edges(x,d uint) uint: (miss()??x)+(hit(x)??(1/d))
+checked(x uint) ?uint req x!=0: x
+contract(x uint) uint: checked(x)??0
+again(x uint) ?uint: again(x)??x
+recursive(x uint) uint: again(x)??0
+heavy(x uint) uint: (get(x,1)??x)+(get(x,1)??x)+(get(x,1)??x)+(get(x,1)??x)+(get(x,1)??x)
+struct V: n uint
+V.close(): n=0
+keep(x uint) ?uint { use v=V{n=x}; v.n }
+cleanup(x uint) uint: keep(x)??0
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="opt.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"opt",0,tokens)
+ _run(chk.check(&ctx))
+
+_run(sm tys.Sema) uses alloc:
+ assert(sm.ctx.errs==0)
+ tested=0
+ for fid,f in sm.fns:
+  if f.name in "contract","recursive","heavy","cleanup":
+   assert(mir_lower.lower(&sm,fid,mir_owner.Shape{})==none)
+   tested++;continue
+  if !(f.name in "run","ordered","edges"): continue
+  tested++
+  use m=mir_lower.lower(&sm,fid,mir_owner.Shape{}) else {assert(false);return}
+  use o=mir_opt.optimize(&m) else {assert(false);return}
+  for g in [&m,&o]:
+   for regs in [0,1,2,8]:
+    use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+    if f.name=="ordered":
+     assert(mir_run.run(g,&p,[0,3,0],["abc"],128).status==DIV_ZERO)
+     assert(mir_run.run(g,&p,[0,3,1],["abc"],128).status==BOUNDS)
+    elif f.name=="edges":
+     for x in [0,7]:
+      v=mir_run.run(g,&p,[x,0],[],128)
+      assert(v.status==DONE&&v.value==2*x)
+    else:
+     for x in [0,1,3,4]:
+      for y..3:
+       for i..4:
+        for d..2:
+         v=mir_run.run(g,&p,[0,x,y,i,d],["abc"],128)
+         a=if x in 1,4: 2 else: x
+         lazy=a==0||(a!=2&&y==2)
+         trap=lazy&&i!=2
+         want=if trap&&d==0: DIV_ZERO elif trap&&i==3: BOUNDS else: DONE
+         assert(v.status==want)
+         if want==DONE:
+          b=if trap: 100/d+97+i elif lazy: 15 elif a==2&&y>0: 19 else: a+y+11
+          assert(v.value==120+x+b+y)
+ assert(tested==7)

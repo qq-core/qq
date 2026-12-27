@@ -2,7 +2,7 @@
 /// entire function. The caller can always keep the original backend.
 import ast.*;import tys.*;import mir_ir.*;import mir_replay;import mir_owner;import mir_lower_state.*;import std/vec
 import mir_entry: scalar_type
-import mir_option
+import mir_option;import mir_inline
 import mir_lower_unsigned: width,mask,value_type,truncate
 
 const INLINE_STMTS=32
@@ -104,43 +104,32 @@ _match(sm const *Sema,w *Walk,scrut,s,n uint) uint uses alloc:
  w.resolve(exits,join)
  w.m.param(ty)
 
-_supported(f FnInfo,option bool=false) bool:
- (option||(f.ret in T_U64,T_BOOL))&&!f.fallible&&f.recv==NO&&f.cap_n==0&&f.req_n==0&&f.ens_n==0&&f.par_n<=f.nlocals
-
-// Bind arguments in source order to the declared slots. Earlier values
-// and caller bindings travel through branches in later expressions.
 _call(sm const *Sema,w *Walk,ex Expr,info ExprInfo) uint uses alloc:
- if w.owner.ty!=0||w.depth>=8||w.expanded>=INLINE_STMTS: return ABSENT
- fid=mir_bridge_calls.direct(sm,ex,info.ty,INLINE_STMTS-w.expanded) else return ABSENT
- f=sm.fns[fid]
- if !_supported(f): return ABSENT
- if w.payload!=0&&(f.has_trust||fid>=sm.drops.fn_has_drop.len||sm.drops.fn_has_drop[fid]!=0): return ABSENT
- end=f.body_s+f.body_n-1
- body=sm.ctx.stmts[sm.ctx.ids[end]]
- if !(body.kind in SK_RETURN,SK_EXPR,SK_IF,SK_MATCH): return ABSENT
- // Charge the tail here. The shared walker charges prefix statements.
- w.expanded++;w.depth++
- start=w.locals.len
- for _..f.par_n: w.locals.push(ABSENT)
- for i..ex.ival:
-  p=sm.arg_slot(info.ord_s,info.ord_n,i)
-  if p>=f.par_n||w.locals[start+p]!=ABSENT: return ABSENT
-  param=sm.fparams[f.par_s+p]
-  t=if w.payload!=0: value_type(sm,param.ty) else: scalar_type(sm,param.ty)
-  if t==0: return ABSENT
-  value=_expr(sm,w,sm.ctx.cargs[ex.d+i].val)
+ call=mir_inline.begin(sm,w,ex,info,INLINE_STMTS) else return ABSENT
+ f=sm.fns[call.fid]
+ for i..f.par_n:
+  slot,t=call.parameter(sm,w,i) else return ABSENT
+  value=_expr(sm,w,sm.ctx.cargs[call.args+i].val)
   if value==ABSENT||w.m.code[value].ty!=t: return ABSENT
-  w.locals[start+p]=value
- for _ in f.par_n..f.nlocals: w.locals.push(ABSENT)
- saved=w.base;returns=w.returns
- w.base=start;w.returns=InlineReturn{target=ABSENT active=true}
+  w.locals[slot]=value
+ call.enter(w,f)
  c=Cycle{stop=ABSENT skip=ABSENT}
- ready=_stmts(sm,w,&c,f.body_s,f.body_n-1,false)&&c.stop==ABSENT&&c.skip==ABSENT&&w.open()
- value=if ready: _value(sm,w,body) else: ABSENT
- result=w.call_result(start,value)
- w.base=saved;w.returns=returns;w.depth--
- w.locals.truncate(start)
- result
+ if call.fallback==NO:
+  ready=_stmts(sm,w,&c,f.body_s,f.body_n-1,false)&&c.stop==ABSENT&&c.skip==ABSENT&&w.open()
+  body=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
+  value=if ready: _value(sm,w,body) else: ABSENT
+  pending=call.leave(w)
+  return w.call_result(value,pending.target)
+ if !_stmts(sm,w,&c,f.body_s,f.body_n,true)||c.stop!=ABSENT||c.skip!=ABSENT||w.open(): return ABSENT
+ pending=call.leave(w)
+ if pending.missing!=ABSENT:
+  w.resume(pending.missing)
+  fallback=_expr(sm,w,call.fallback)
+  if fallback==ABSENT||w.m.code[fallback].ty!=call.payload: return ABSENT
+  return w.call_result(fallback,pending.target)
+ if pending.target==ABSENT: return ABSENT
+ w.resume(pending.target)
+ w.m.param(call.payload)
 
 _conditional(sm const *Sema,w *Walk,d IfData) uint uses alloc:
  if d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n!=1: return ABSENT
@@ -170,7 +159,7 @@ _expr(sm const *Sema,w *Walk,id uint) uint uses alloc:
  if info.ty==T_U8&&ex.kind==EK_INDEX&&!ex.flag: return _byte_index(sm,w,ex,id)
  if ex.kind==EK_BOOL: return w.m.lit(ex.flag as uint,BIT)
  if ex.kind==EK_IDENT&&info.rk==RK_LOCAL&&info.r1<w.locals.len-w.base: return w.locals[w.base+info.r1]
- if ex.kind==EK_CALL: return _call(sm,w,ex,info)
+ if ex.kind in EK_CALL,EK_COALESCE: return _call(sm,w,ex,info)
  if ex.kind==EK_DEREF: return mir_option.read(sm,w,id)
  if ex.kind==EK_UNARY:
   x=_expr(sm,w,ex.b)
@@ -251,6 +240,7 @@ _condition(sm const *Sema,w *Walk,saved const []uint,id uint,taken,missed *uint)
  true
 
 _ret(sm const *Sema,w *Walk,id uint) bool uses alloc:
+ if w.returns.optional&&id!=NO&&sm.ctx.exprs[id].kind==EK_NONE: return w.return_none()
  v=_expr(sm,w,id)
  if w.payload!=0&&!w.returns.active: return mir_option.finish(sm,w,id,v)
  w.return_value(v)
@@ -460,7 +450,7 @@ _lower(sm const *Sema,fid uint,owner mir_owner.Shape,args ?*Vec<mir_entry.Argume
  if sm.ctx.errs!=0||fid>=sm.fns.len: return none
  f=sm.fns[fid]
  payload=if option: mir_option.payload(sm,f.ret) else: 0
- if !_supported(f,payload!=0): return none
+ if !mir_inline.supported(f,f.ret,payload!=0): return none
  m=Mir{result=if payload!=0: NUM else: scalar_type(sm,f.ret)}
  if !_build(sm,f,&m,owner,args,locations,payload): return none
  if payload!=0&&!mir_option.valid(&m): return none
@@ -471,8 +461,7 @@ lower(sm const *Sema,fid uint,owner mir_owner.Shape) ?Mir uses alloc: _lower(sm,
 
 lower_entry(sm const *Sema,fid uint,locations bool=false,
  option bool=false) ?(Mir,Vec<mir_entry.Argument>) uses alloc:
- if fid>=sm.fns.len||sm.fns[fid].has_trust: return none
- if fid>=sm.drops.fn_has_drop.len||sm.drops.fn_has_drop[fid]!=0: return none
+ if !mir_inline.checked(sm,fid): return none
  use args=vec.new<mir_entry.Argument>()
  m=_lower(sm,fid,mir_owner.Shape{},&args,locations,option) else return none
  (m,args.take())
