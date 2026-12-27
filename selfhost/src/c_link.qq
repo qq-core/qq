@@ -42,6 +42,7 @@ _push_link_args(sp *Pool,av *Vec<str>,dirs,libs const []str,src str,win bool,cro
  if win||cross_dll:
   h=_headers(src)
   if str.contains(h,"#define QQ_WINSOCK 1"): av.push("-lws2_32")
+  if str.contains(h,"#include <bcrypt.h>"): av.push("-lbcrypt")
   if str.contains(h,"#include <pthread.h>")&&!str.contains(h,"#ifndef _WIN32\n#include <pthread.h>"):
    av.push("-l:libwinpthread.a")
    // GCC uses libgcc to implement the thread-local mutex identity on Windows.

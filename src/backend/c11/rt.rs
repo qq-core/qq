@@ -129,8 +129,14 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
         (u.has(Alloc), "static inline QQ_MALLOC uint8_t *qq_alloc(uint64_t n) { if (QQ_UNLIKELY(n > ((uint64_t)((size_t)-1) >> 1))) qq_trap(0x12); void *p = malloc((size_t)(n ? n : 1)); if (QQ_UNLIKELY(!p)) qq_trap(0x12); return (uint8_t*)p; }\n"),
         (u.has(Realloc), "static inline uint8_t *qq_realloc(uint8_t *p, uint64_t n) { if (QQ_UNLIKELY(n > ((uint64_t)((size_t)-1) >> 1))) qq_trap(0x12); void *q = realloc(p, (size_t)(n ? n : 1)); if (QQ_UNLIKELY(!q)) qq_trap(0x12); return (uint8_t*)q; }\n"),
         (u.need_cstr(), "static char *qq_cstr(uint64_t p, uint64_t n) { if (QQ_UNLIKELY(n == UINT64_MAX)) qq_trap(0x12); char *r = (char*)malloc((size_t)n + 1); if (QQ_UNLIKELY(!r)) qq_trap(0x12); if (n) memcpy(r, (const void*)(uintptr_t)p, (size_t)n); r[n] = 0; return r; }\n"),
+        (super::winsock(u), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_winsock.qq"))),
         (u.any(&[ReadFd, WriteFd]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_fd_result.qq"))),
-        (write_fd, "static uint64_t qq_write_fd(uint64_t fd, uint64_t p, uint64_t n) { if (fd > INT32_MAX) return UINT64_MAX; if (fd == 1) fflush(stdout); else if (fd == 2) fflush(stderr); if (!n) return 0; ssize_t r;\n"),
+        (write_fd, "static uint64_t qq_write_fd(uint64_t fd, uint64_t p, uint64_t n) {
+#ifdef QQ_WINSOCK
+ if (qq_is_socket(fd)) return (uint64_t)qq_ws_io(fd, (uintptr_t)p, n, 1);
+#endif
+ if (fd > INT32_MAX) return UINT64_MAX;
+ if (fd == 1) fflush(stdout); else if (fd == 2) fflush(stderr); if (!n) return 0; ssize_t r;\n"),
         // Libraries share the host's SIGPIPE disposition. Linux executables start with write.
         // Keep one cache line of hints for repeated descriptors and retry on socket reuse.
         (write_fd && library, "#if !defined(SO_NOSIGPIPE) && defined(MSG_NOSIGNAL)\n"),
@@ -141,6 +147,9 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
         (write_fd, "#endif\n do { r = write((int)fd, (const void*)(uintptr_t)p, (size_t)n); } while (r < 0 && errno == EINTR);
  return (uint64_t)qq_fd_result(r); }\n"),
         (u.has(ReadFd), "static uint64_t qq_read_fd(uint64_t fd, uint64_t p, uint64_t n) {
+#ifdef QQ_WINSOCK
+ if (qq_is_socket(fd)) return (uint64_t)qq_ws_io(fd, (uintptr_t)p, n, 0);
+#endif
  if (fd > INT32_MAX) return UINT64_MAX; if (!n) return 0; ssize_t r;
  do { r = read((int)fd, (void*)(uintptr_t)p, (size_t)n); } while (r < 0 && errno == EINTR); return (uint64_t)qq_fd_result(r); }\n"),
         (u.has(OpenFd), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_open_fd.qq"))),
@@ -236,6 +245,7 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
     // Portable C11 serializes ordinary qq words without casting them to atomic objects.
     let at = u.rt.iter().any(|r| r.is_atomic());
     let mu = u.any(&[MutexNew, MutexFree, MutexLock, MutexUnlock, CondWait, CondWaitTimeout]);
+    let streams = u.any(&[TcpListen, TcpAccept, TcpConnect]);
     let signal_waits = u.has(SignalInstall) && !library;
     if u.any(&[SignalInstall, SignalTake, ResetChildSignal]) { super::signal::emit_runtime_helpers(s, u, library); }
     if at || mu || u.has(HashSeed) {
@@ -289,33 +299,15 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         (u.has(CondFree), "static void qq_cfree(uint64_t c) { if (!c) return; pthread_cond_t *p = (pthread_cond_t*)(uintptr_t)c; if (!pthread_cond_destroy(p)) free(p); }\n"),
         (u.has(CondSignal), "static inline void qq_csig(uint64_t c) { if (c) pthread_cond_signal((pthread_cond_t*)(uintptr_t)c); }\n"),
         (u.has(CondBroadcast), "static inline void qq_cbcast(uint64_t c) { if (c) pthread_cond_broadcast((pthread_cond_t*)(uintptr_t)c); }\n"),
-        (u.any(&[TcpAccept, TcpConnect]), "static void qq_nosigpipe(int fd) {\n int one = 1; (void)one; (void)fd;\n#ifdef SO_NOSIGPIPE\n setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));\n#endif\n#ifdef TCP_NODELAY\n setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));\n#endif\n}\n"),
-        (u.any(&[TcpListen, TcpAccept, TcpConnect]), "static int qq_sock_cloexec(int family) {\n#ifdef SOCK_CLOEXEC\n return socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);\n#else\n int fd = socket(family, SOCK_STREAM, 0);\n if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) { close(fd); return -1; }\n return fd;\n#endif\n}\n"),
-        (u.has(TcpListen), "static uint64_t qq_tcp_listen(uint64_t hp, uint64_t hl, uint64_t port) { if (port > 65535ULL) return UINT64_MAX; int fd = qq_sock_cloexec(AF_INET); if (fd < 0) return UINT64_MAX; int one = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)); struct sockaddr_in sa; memset(&sa, 0, sizeof(sa)); sa.sin_family = AF_INET; sa.sin_port = htons((uint16_t)port); if (hl == 0) { sa.sin_addr.s_addr = htonl(INADDR_ANY); } else { char *h = qq_cstr(hp, hl); int ok = inet_pton(AF_INET, h, &sa.sin_addr); free(h); if (ok != 1) { close(fd); return UINT64_MAX; } } if (bind(fd, (struct sockaddr*)&sa, sizeof(sa)) < 0 || listen(fd, SOMAXCONN) < 0) { close(fd); return UINT64_MAX; } return (uint64_t)(int64_t)fd; }\n"),
-        (u.has(TcpLocalPort), "static uint64_t qq_tcp_port(uint64_t fd) {
- if(fd>INT32_MAX) return UINT64_MAX;
- struct sockaddr_storage sa;
- socklen_t sl=sizeof(sa);
- if(getsockname((int)fd,(struct sockaddr*)&sa,&sl)<0) return UINT64_MAX;
- if(sl>=sizeof(struct sockaddr_in) && sa.ss_family==AF_INET){
-  struct sockaddr_in addr; memcpy(&addr,&sa,sizeof(addr));
-  return ntohs(addr.sin_port);
- }
- if(sl>=sizeof(struct sockaddr_in6) && sa.ss_family==AF_INET6){
-  struct sockaddr_in6 addr; memcpy(&addr,&sa,sizeof(addr));
-  return ntohs(addr.sin6_port);
- }
- return UINT64_MAX;
-}
-"),
+        (u.has(TcpLocalPort), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_tcp_port.qq"))),
+        (streams, super::embedded_runtime(include_str!("../../../selfhost/src/cgen_tcp_socket.qq"))),
+        (u.has(TcpListen), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_tcp_listen.qq"))),
         (u.has(TcpAccept), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_accept_flags.qq"))),
-        (u.has(TcpAccept) && !signal_waits, "static uint64_t qq_tcp_accept(uint64_t fd) { if (fd > INT32_MAX) return UINT64_MAX; int c;\n#if defined(__linux__) || defined(__FreeBSD__)\n do { c = accept4((int)fd, NULL, NULL, SOCK_CLOEXEC); } while (c < 0 && errno == EINTR);\n#else\n do { c = accept((int)fd, NULL, NULL); } while (c < 0 && errno == EINTR);\n c = qq_accept_flags(c);\n#endif\n if (c >= 0) qq_nosigpipe(c); return (uint64_t)(int64_t)c; }\n"),
         (u.any(&[TcpConnect, PollFds]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_wait_ms.qq"))),
-        (u.has(Udp), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_winsock.qq"))),
         (u.has(Udp), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_udp.qq"))),
         (u.has(TcpConnect), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_tcp_connect.qq"))),
         (u.has(TcpConnect), "static uint64_t qq_tcp_conn(uint64_t hp, uint64_t hl, uint64_t port, uint64_t first, uint64_t ms) { if (!hl || port > 65535ULL || ms > 2147483647ULL) return UINT64_MAX; return (uint64_t)(int64_t)qq_tcp_dial(qq_cstr(hp,hl),(uint16_t)port,first!=0,(int)ms); }\n"),
-        (u.has(FdSetNonblock), "#ifdef __APPLE__\n#include <sys/ioctl.h>\n#endif\nstatic uint64_t qq_set_nb(uint64_t fd, uint64_t nb) { if (fd > INT32_MAX) return UINT64_MAX;\n#ifdef __APPLE__\n int on = nb != 0; if (ioctl((int)fd, FIONBIO, &on) == 0) return 0;\n#endif\n int fl = fcntl((int)fd, F_GETFL, 0); if (fl < 0) return UINT64_MAX; return fcntl((int)fd, F_SETFL, nb ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK)) < 0 ? UINT64_MAX : 0ULL; }\n"),
+        (u.has(FdSetNonblock), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_set_nb.qq"))),
     ];
     for (cond, code) in table { if cond { s.push_str(code); } }
     if signal_waits && u.has(TcpAccept) { super::signal::emit_accept_helper(s); }
@@ -389,8 +381,11 @@ fn emit_isa_helpers(s: &mut String, u: &Used) {
     if u.has(Umulh) {
         s.push_str("#if defined(__SIZEOF_INT128__)\nstatic inline uint64_t qq_umulh(uint64_t a,uint64_t b){return (uint64_t)(((__uint128_t)a*b)>>64);}\n#else\nstatic inline uint64_t qq_umulh(uint64_t a,uint64_t b){uint64_t al=a&0xffffffffULL,ah=a>>32,bl=b&0xffffffffULL,bh=b>>32,ll=al*bl,lh=al*bh,hl=ah*bl,mid=(ll>>32)+(lh&0xffffffffULL)+(hl&0xffffffffULL);return ah*bh+(lh>>32)+(hl>>32)+(mid>>32);}\n#endif\n");
     }
+    if u.any(&[SysRandom, HashSeed]) {
+        s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_random.qq")));
+    }
     if u.has(SysRandom) {
-        s.push_str("static uint64_t qq_sys_random(uint64_t p,uint64_t n){uint8_t *b=(uint8_t*)(uintptr_t)p;while(n){size_t k=n>256ULL?256:(size_t)n;if(getentropy(b,k)!=0)return UINT64_MAX;b+=k;n-=k;}return 0ULL;}\n");
+        s.push_str("static uint64_t qq_sys_random(uint64_t p,uint64_t n){return (uint64_t)qq_os_random((uint8_t*)(uintptr_t)p,n);}\n");
     }
     if u.has(HashSeed) { emit_hash_seed_helper(s); }
     if u.has(AsmU32) {
@@ -454,13 +449,7 @@ fn emit_sha256_helper(s: &mut String) {
 fn emit_hash_seed_helper(s: &mut String) {
     s.push_str(
         "#include <stdatomic.h>\nQQ_SHARED _Atomic uint64_t _qq_hs_st,_qq_hs_c;\nQQ_SHARED uint64_t _qq_hs_k0,_qq_hs_k1;\n\
-         #ifdef _WIN32\n\
-         extern __declspec(dllimport) void *__stdcall LoadLibraryA(const char*);\n\
-         extern __declspec(dllimport) void *__stdcall GetProcAddress(void*,const char*);\n\
-         static int _qq_os_seed16(uint64_t k[2]){void *h=LoadLibraryA(\"bcrypt.dll\");if(!h)return -1;typedef long(__stdcall *fn)(void*,unsigned char*,unsigned long,unsigned long);fn f=(fn)GetProcAddress(h,\"BCryptGenRandom\");return f&&f(NULL,(unsigned char*)k,16,2)==0?0:-1;}\n\
-         #else\n\
-         static int _qq_os_seed16(uint64_t k[2]){return getentropy(k,16)==0?0:-1;}\n\
-         #endif\n\
+         static int _qq_os_seed16(uint64_t k[2]){return qq_os_random((uint8_t*)k,16);}\n\
          #define _QQ_HS_LD(p) atomic_load_explicit((p),memory_order_acquire)\n\
          #define _QQ_HS_ST(p,v) atomic_store_explicit((p),(v),memory_order_release)\n\
          #define _QQ_HS_CAS(p,e,d) atomic_compare_exchange_strong_explicit((p),(e),(d),memory_order_acq_rel,memory_order_acquire)\n\

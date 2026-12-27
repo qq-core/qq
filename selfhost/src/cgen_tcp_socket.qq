@@ -1,0 +1,38 @@
+/// Keep accepted and connected streams blocking with TCP_NODELAY.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef QQ_WINSOCK
+static inline int qq_ws_stream(SOCKET s) {
+    int one = 1;
+    u_long blocking = 0;
+    return !ioctlsocket(s, FIONBIO, &blocking) &&
+           !setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+}
+#else
+static inline void qq_nosigpipe(int fd) {
+    int one = 1;
+    (void)one;
+    (void)fd;
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+#ifdef TCP_NODELAY
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#endif
+}
+
+static inline int qq_sock_cloexec(int family) {
+#ifdef SOCK_CLOEXEC
+    return socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
+    int fd = socket(family, SOCK_STREAM, 0);
+    if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+#endif
+}
+#endif
+")

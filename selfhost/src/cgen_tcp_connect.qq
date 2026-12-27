@@ -2,7 +2,47 @@
 import cgen.*
 
 pkg emit(g *CGen) uses alloc mem:
- w(g,r"static int qq_connect_ms(int fd, const struct sockaddr *sa, socklen_t len, int ms, uint64_t end) {
+ w(g,r"#ifdef QQ_WINSOCK
+// A failed nonblocking connect can arrive in the exception set.
+static int qq_ws_connect(SOCKET s, const struct sockaddr *sa, socklen_t len, int ms, uint64_t end) {
+ if(!ms) return connect(s,sa,len);
+ if(!end){
+  uint64_t now;
+  if(qq_read_clock_ns(&now)<0) return -1;
+  end=now+(uint64_t)ms*1000000;
+ }
+ u_long on=1;
+ if(ioctlsocket(s,FIONBIO,&on)) return -1;
+ if(!connect(s,sa,len)) return 0;
+ if(WSAGetLastError()!=WSAEWOULDBLOCK) return -1;
+ for(;;){
+  uint64_t now;
+  if(qq_read_clock_ns(&now)<0 || now>=end) return -1;
+  uint64_t us=(end-now+999)/1000;
+  struct timeval timeout={(long)(us/1000000),(long)(us%1000000)};
+  fd_set out,err;
+  FD_ZERO(&out);
+  FD_SET(s,&out);
+  err=out;
+  int rc=select(0,NULL,&out,&err,&timeout);
+  if(rc==SOCKET_ERROR && WSAGetLastError()==WSAEINTR) continue;
+  if(rc<=0) return -1;
+  int e=0, n=sizeof(e);
+  if(getsockopt(s,SOL_SOCKET,SO_ERROR,(char*)&e,&n) || n!=sizeof(e) || e || !FD_ISSET(s,&out)) return -1;
+  return 0;
+ }
+}
+
+static int64_t qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, int ms, uint64_t end) {
+ (void)first;
+ SOCKET s=qq_ws_new(sa->sa_family,SOCK_STREAM,IPPROTO_TCP);
+ if(s==INVALID_SOCKET) return -1;
+ if(!qq_ws_connect(s,sa,len,ms,end) && qq_ws_stream(s)) return qq_ws_owned(s);
+ closesocket(s);
+ return -1;
+}
+#else
+static int qq_connect_ms(int fd, const struct sockaddr *sa, socklen_t len, int ms, uint64_t end) {
  if(!ms) return connect(fd,sa,len);
  if(!end){
   uint64_t now;
@@ -42,8 +82,10 @@ static int qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, i
  return fd;
 }
 
+#endif
+
 /* Consume the C string once the destination addresses are ready. */
-static int qq_tcp_dial(char *host, uint16_t port, int first, int ms) {
+static int64_t qq_tcp_resolve(char *host, uint16_t port, int first, int ms) {
  struct sockaddr_in v4={0};
  if(inet_pton(AF_INET,host,&v4.sin_addr)==1){
   free(host);
@@ -68,7 +110,7 @@ static int qq_tcp_dial(char *host, uint16_t port, int first, int ms) {
  if(first) ms=0;
 #endif
  uint64_t end=0;
- int fd=-1;
+ int64_t fd=-1;
  if(ms){
   uint64_t now;
   if(qq_read_clock_ns(&now)<0) goto done;
@@ -90,6 +132,16 @@ static int qq_tcp_dial(char *host, uint16_t port, int first, int ms) {
  }
  done:
  freeaddrinfo(res);
+ return fd;
+}
+static int64_t qq_tcp_dial(char *host, uint16_t port, int first, int ms) {
+#ifdef QQ_WINSOCK
+ if(!qq_ws_start()){free(host);return -1;}
+#endif
+ int64_t fd=qq_tcp_resolve(host,port,first,ms);
+#ifdef QQ_WINSOCK
+ if(fd<0) WSACleanup();
+#endif
  return fd;
 }
 ")

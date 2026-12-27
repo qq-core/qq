@@ -56,6 +56,7 @@ fn link_c(c_src: &str, link_path: &Path, opt: &str, link_args: &[String]) -> Res
         let hdr = c_src.get(..1024).unwrap_or(c_src);
         let mut args = link_args.to_vec();
         if hdr.contains("#define QQ_WINSOCK 1") { args.push("-lws2_32".into()); }
+        if hdr.contains("#include <bcrypt.h>") { args.push("-lbcrypt".into()); }
         if hdr.contains("#include <pthread.h>") && !hdr.contains("#ifndef _WIN32\n#include <pthread.h>") {
             args.push("-l:libwinpthread.a".into());
         }

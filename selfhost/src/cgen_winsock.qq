@@ -38,6 +38,18 @@ static inline int64_t qq_ws_release(SOCKET s) {
     return -1;
 }
 
+static inline int64_t qq_ws_io(uint64_t fd, uintptr_t p, uint64_t n, int writing) {
+    if (!n) return 0;
+    int len = n > INT32_MAX ? INT32_MAX : (int)n;
+    SOCKET s = qq_socket(fd);
+    for (;;) {
+        int r = writing ? send(s, (const char*)p, len, 0) : recv(s, (char*)p, len, 0);
+        if (r != SOCKET_ERROR) return r;
+        int code = WSAGetLastError();
+        if (code != WSAEINTR) return code == WSAEWOULDBLOCK ? -11 : -1;
+    }
+}
+
 static inline int64_t qq_close_fd(uint64_t fd) {
     if (!qq_is_socket(fd)) return fd > INT32_MAX ? -1 : _close((int)fd);
     if (closesocket(qq_socket(fd))) return -1;

@@ -1,0 +1,29 @@
+import std/net
+
+_udp_waker()!net|deadline|wouldblock uses alloc io net sync:
+ use rx=net.udp_bind("127.0.0.1",0)?
+ tx=net.udp_bind("127.0.0.1",0)?
+ dst=rx.local_addr()?
+ p,w=net.poller_with_waker()?
+ p.add(rx.fd(),net.POLL_IN)
+ assert(w.wake()&&p.wait(3000)?==0&&p.woken())
+ assert(p.wait(0)?==0&&!p.woken())
+ assert(tx.send_to("x",dst,net.deadline_after(3000)?)?==1)
+ assert(rx.poll_events(net.POLL_IN,3000)?==net.POLL_IN)
+ assert(w.wake())
+ // The wake and datagram can reach the poller in different turns.
+ assert(p.wait(3000)?==1&&p.ready_at(0)==0&&p.ready_at(1)==none)
+ assert(p.revents(0)==net.POLL_IN)
+ woke=p.woken()
+ buf byte[1]
+ assert(rx.try_receive_from(buf[..])?.n==1&&buf[0]=='x')
+ if !woke: assert(p.wait(3000)?==0&&p.woken())
+ assert(p.wait(0)?==0&&!p.woken())
+ p.close()
+ assert(!w.wake()&&tx.try_send_to("",dst)?==0)
+ assert(rx.receive_from(buf[..],net.deadline_after(3000)?)?.n==0)
+ tx.close()
+ assert(rx.local_addr()?==dst)
+
+test "Poller drains a wake independently of a UDP datagram and leaves user sockets open":
+ _udp_waker()?

@@ -1,6 +1,9 @@
 /// On-demand C11 concurrency (atomics, threads, mutex, cond), networking, and indexing helpers.
 
 import ast.*;import cgen.*;import cgen_signal;import cgen_accept_flags;import cgen_cond;import cgen_tcp_connect;import cval.*;import tys.*
+import cgen_random
+import cgen_winsock;import cgen_tcp_socket;import cgen_tcp_port;import cgen_tcp_listen;import cgen_set_nb
+
 emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  n_ndb = has(g, BI_TCP_CONN)
  n_signal = !library && has(g, BI_SIGNAL_INSTALL)
@@ -28,7 +31,8 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  if posix:
   w(g, "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n")
   // Keep runtime headers in the first KiB for c_link, with Winsock before pthread.
-  if has(g,BI_UDP): cgen_winsock_header.emit(g)
+  if _winsock(g): cgen_winsock_header.emit(g)
+  if n_rand: w(g,"#ifdef _WIN32\n#include <windows.h>\n#include <bcrypt.h>\n#endif\n")
   if n_pth:
    threads=_mutex(g)||has(g,BI_TH_SPAWN)||has(g,BI_TH_JOIN)||has(g,BI_CV_NEW)||has(g,BI_CV_FREE)||has(g,BI_CV_SIG)||has(g,BI_CV_BCAST)
    w(g,if threads: "#include <pthread.h>\n" else: "#ifndef _WIN32\n#include <pthread.h>\n#endif\n")
@@ -42,12 +46,14 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
   if n_sp: w(g, "#include <spawn.h>\n#include <sys/wait.h>\nextern char **environ;\n")
   elif g.need_capture: w(g, "#include <sys/wait.h>\n")
   if n_time: w(g, "#include <time.h>\n")
-  if n_sock: w(g, "#include <sys/socket.h>\n#include <netinet/in.h>\n#include <netinet/tcp.h>\n#include <arpa/inet.h>\n")
-  if n_ndb: w(g, "#include <netdb.h>\n")
+  if n_sock: w(g,"#ifndef _WIN32\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <netinet/tcp.h>\n#include <arpa/inet.h>\n#endif\n")
+  if n_ndb: w(g,"#ifndef _WIN32\n#include <netdb.h>\n#endif\n")
   if n_poll: w(g, "#ifndef _WIN32\n#include <poll.h>\n#endif\n")
   if n_signal: w(g, "#include <stdatomic.h>\n#include <signal.h>\n")
   if has(g, BI_WRITE_FD) && !n_sock: w(g, "#if !defined(__APPLE__) && !defined(_WIN32)\n#include <sys/socket.h>\n#endif\n")
-  if n_rand: w(g, "#if defined(__APPLE__)\n#include <sys/random.h>\n#elif !defined(_WIN32)\n#include <unistd.h>\n#endif\n")
+  if n_rand:
+   w(g,"#if defined(__APPLE__)\n#include <sys/random.h>\n#elif !defined(_WIN32)\n#include <unistd.h>\n#endif\n")
+   cgen_random.emit(g)
  else:
   w(g, "#if defined(__GNUC__) || defined(__clang__)\n")
   if g.need_stdio: w(g, "#include <stdio.h>\n")
@@ -76,8 +82,29 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  w(g, "#if defined(__APPLE__)\n#define QQ_SYM(s) __asm__(\"_\" s)\n#else\n#define QQ_SYM(s) __asm__(s)\n#endif\n")
  if !library && has(g, BI_READ_FD): cgen_stdin.emit(g)
 
+_streams(g *CGen) bool: has(g,BI_TCP_LISTEN)||has(g,BI_TCP_ACCEPT)||has(g,BI_TCP_CONN)
+_winsock(g *CGen) bool: has(g,BI_UDP)||has(g,BI_TCP_PORT)||has(g,BI_FD_NB)||_streams(g)
+
+pkg emit_sockets(g *CGen) uses alloc mem:
+ if _winsock(g): cgen_winsock.emit(g)
+
+pkg emit_read_fd(g *CGen) uses alloc mem:
+ w(g,r"static int64_t qq_read_fd(uint64_t fd,uint8_t *p,uint64_t n){
+#ifdef QQ_WINSOCK
+ if(qq_is_socket(fd))return qq_ws_io(fd,(uintptr_t)p,n,0);
+#endif
+ if(fd>INT32_MAX)return -1;if(!n)return 0;ssize_t r;
+ do{r=read((int)fd,p,(size_t)n);}while(r<0&&errno==EINTR);return qq_fd_result(r);
+}
+")
+
 pkg emit_write_fd(g *CGen, library bool) uses alloc mem:
- w(g, "static int64_t qq_write_fd(uint64_t fd,const uint8_t *p,uint64_t n){if(fd>INT32_MAX)return -1;if(fd==1)fflush(stdout);else if(fd==2)fflush(stderr);if(!n)return 0;ssize_t r;\n")
+ w(g,r"static int64_t qq_write_fd(uint64_t fd,const uint8_t *p,uint64_t n){
+#ifdef QQ_WINSOCK
+ if(qq_is_socket(fd))return qq_ws_io(fd,(uintptr_t)p,n,1);
+#endif
+ if(fd>INT32_MAX)return -1;if(fd==1)fflush(stdout);else if(fd==2)fflush(stderr);if(!n)return 0;ssize_t r;
+")
  // A library cannot rely on its host's SIGPIPE disposition. Linux executables
  // start with write. Keep one cache line of hints for repeated descriptors.
  // A socket can become a file on reuse, so ENOTSOCK clears its hint.
@@ -159,20 +186,17 @@ static uint64_t qq_cpu_count(void){
  if has(g, BI_CV_WAIT): w(g, "static inline void qq_cwait(uint64_t c,uint64_t m){if(!c||!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return;p->sleepers++;qq_mu_st(p,0);pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m);qq_mu_st(p,me);p->sleepers--;}\n")
  if has(g, BI_CV_SIG): w(g, "static inline void qq_csig(uint64_t c){if(c)pthread_cond_signal((pthread_cond_t*)(uintptr_t)c);}\n")
  if has(g, BI_CV_BCAST): w(g, "static inline void qq_cbcast(uint64_t c){if(c)pthread_cond_broadcast((pthread_cond_t*)(uintptr_t)c);}\n")
- if has(g, BI_TCP_ACCEPT) || has(g, BI_TCP_CONN): w(g, "static void qq_nosigpipe(int fd){\n int one=1;(void)one;(void)fd;\n#ifdef SO_NOSIGPIPE\n setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one));\n#endif\n#ifdef TCP_NODELAY\n setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));\n#endif\n}\n")
  cgen_signal.emit(g, library)
- if has(g, BI_TCP_LISTEN) || has(g, BI_TCP_ACCEPT) || has(g, BI_TCP_CONN):
-  w(g, "static int qq_sock_cloexec(int family){\n#ifdef SOCK_CLOEXEC\n return socket(family,SOCK_STREAM|SOCK_CLOEXEC,0);\n#else\n int fd=socket(family,SOCK_STREAM,0);if(fd>=0&&fcntl(fd,F_SETFD,FD_CLOEXEC)!=0){close(fd);return -1;}return fd;\n#endif\n}\n")
- if has(g, BI_TCP_LISTEN): w(g, "static int64_t qq_tcp_listen(uint64_t hp,uint64_t hl,uint64_t port){if(port>65535ULL)return -1;int fd=qq_sock_cloexec(AF_INET);if(fd<0)return -1;int one=1;setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));struct sockaddr_in sa;memset(&sa,0,sizeof(sa));sa.sin_family=AF_INET;sa.sin_port=htons((uint16_t)port);if(hl==0){sa.sin_addr.s_addr=htonl(INADDR_ANY);}else{char *h=qq_cstr((qqt_str){(uint8_t*)(uintptr_t)hp,hl});int ok=inet_pton(AF_INET,h,&sa.sin_addr);free(h);if(ok!=1){close(fd);return -1;}}if(bind(fd,(struct sockaddr*)&sa,sizeof(sa))<0||listen(fd,SOMAXCONN)<0){close(fd);return -1;}return(int64_t)fd;}\n")
- if has(g, BI_TCP_PORT): w(g, "static int64_t qq_tcp_port(uint64_t fd) {\n if(fd>INT32_MAX) return -1;\n struct sockaddr_storage sa;\n socklen_t sl=sizeof(sa);\n if(getsockname((int)fd,(struct sockaddr*)&sa,&sl)<0) return -1;\n if(sl>=sizeof(struct sockaddr_in) && sa.ss_family==AF_INET){\n  struct sockaddr_in addr; memcpy(&addr,&sa,sizeof(addr));\n  return ntohs(addr.sin_port);\n }\n if(sl>=sizeof(struct sockaddr_in6) && sa.ss_family==AF_INET6){\n  struct sockaddr_in6 addr; memcpy(&addr,&sa,sizeof(addr));\n  return ntohs(addr.sin6_port);\n }\n return -1;\n}\n")
- if has(g, BI_TCP_ACCEPT): cgen_accept_flags.emit(g)
- if has(g, BI_TCP_ACCEPT) && !sig: w(g, "static int64_t qq_tcp_accept(uint64_t fd){if(fd>INT32_MAX)return -1;int c;\n#if defined(__linux__) || defined(__FreeBSD__)\n do{c=accept4((int)fd,NULL,NULL,SOCK_CLOEXEC);}while(c<0&&errno==EINTR);\n#else\n do{c=accept((int)fd,NULL,NULL);}while(c<0&&errno==EINTR);c=qq_accept_flags(c);\n#endif\n if(c>=0)qq_nosigpipe(c);return(int64_t)c;}\n")
+ if has(g,BI_TCP_PORT): cgen_tcp_port.emit(g)
+ if _streams(g): cgen_tcp_socket.emit(g)
+ if has(g,BI_TCP_LISTEN): cgen_tcp_listen.emit(g)
+ if has(g,BI_TCP_ACCEPT): cgen_accept_flags.emit(g)
  if sig && has(g, BI_TCP_ACCEPT): cgen_signal.emit_accept(g)
  if has(g,BI_TCP_CONN)||has(g,BI_POLL): cgen_wait_ms.emit(g)
  if has(g, BI_TCP_CONN):
   cgen_tcp_connect.emit(g)
   w(g, "static int64_t qq_tcp_conn(uint64_t hp,uint64_t hl,uint64_t port,uint64_t first,uint64_t ms){if(!hl||port>65535ULL||ms>2147483647ULL)return -1;return (int64_t)qq_tcp_dial(qq_cstr((qqt_str){(uint8_t*)(uintptr_t)hp,hl}),(uint16_t)port,first!=0,(int)ms);}\n")
- if has(g, BI_FD_NB): w(g, "#ifdef __APPLE__\n#include <sys/ioctl.h>\n#endif\nstatic int64_t qq_set_nb(uint64_t fd,uint64_t nb){if(fd>INT32_MAX)return -1;\n#ifdef __APPLE__\n int on=nb!=0; if(ioctl((int)fd,FIONBIO,&on)==0)return 0;\n#endif\nint fl=fcntl((int)fd,F_GETFL,0);if(fl<0)return -1;return fcntl((int)fd,F_SETFL,nb?(fl|O_NONBLOCK):(fl&~O_NONBLOCK))<0?-1:0;}\n")
+ if has(g,BI_FD_NB): cgen_set_nb.emit(g)
  if has(g,BI_POLL): cgen_poll.emit(g,library,sig)
 
 emit_const_arrs(g *CGen, r *reach.Reach) uses alloc mem:

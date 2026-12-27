@@ -443,16 +443,6 @@ _emit_wrapper_fn(p const *AbiPlan, sm *Sema, fid uint, b *str.Buf) uses alloc me
   b.push("    return "); b.push(call.as_str()); b.push(";\n")
  b.push("}\n")
 
-_push_win_compat(raw str, b *str.Buf) uses alloc:
- pos = 0
- if j = str.find(raw, "static int64_t qq_sys_random("):
-  if nl = str.find(raw[j..], "\n"):
-   e = j + nl + 1
-   b.push(raw[..j]); b.push("#ifndef _WIN32\n"); b.push(raw[j..e])
-   b.push("#else\nstatic int64_t qq_sys_random(uint8_t *p,uint64_t n){(void)p;(void)n;return -1;}\n#endif\n")
-   pos = e
- b.push(raw[pos..])
-
 /// Emits complete C11 shared-library source (reachability-shaken `cgen` + constructor + C-ABI exports).
 emit_shared_c(sm *Sema,p const *AbiPlan,release,unchecked bool,opts trap_table.Options) str uses alloc mem:
  abi = cgen_extern.records(sm, &p.s_names)
@@ -466,7 +456,7 @@ emit_shared_c(sm *Sema,p const *AbiPlan,release,unchecked bool,opts trap_table.O
  raw=cgen.emit_with_abi(sm,abi,p.fids[0],release,false,unchecked,debug=opts.detailed(),library=declarations,
   strip_traps=opts.strip,profile=opts.symbols(),exports=&p.fids)
  use b = str.buf_with_cap(raw.len + 4096)
- _push_win_compat(raw, &b)
+ b.push(raw)
  if opts.symbols(): b.push("\n#line 1 \"qq.c\"\n")
  b.push("\n/* --- qq C-ABI library exports --- */\n")
  b.push("#if defined(_WIN32) && !defined(QQ_STATIC)\n#define QQ_EXPORT __declspec(dllexport)\n#elif defined(__GNUC__) || defined(__clang__)\n#define QQ_EXPORT __attribute__((visibility(\"default\")))\n#else\n#define QQ_EXPORT\n#endif\n")

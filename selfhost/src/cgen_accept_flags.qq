@@ -1,8 +1,21 @@
 import cgen
 
-// BSD accept can inherit descriptor status flags from the listener.
+// Accepted sockets start in blocking mode, even when the listener is nonblocking.
 pkg emit(g *cgen.CGen) uses alloc mem:
- cgen.w(g,r"#if !defined(__linux__) && !defined(__FreeBSD__)
+ cgen.w(g,r"#ifdef QQ_WINSOCK
+static inline int64_t qq_tcp_accept(uint64_t fd) {
+    if (!qq_is_socket(fd) || !qq_ws_start()) return -1;
+    SOCKET s;
+    do { s = accept(qq_socket(fd), NULL, NULL); }
+    while (s == INVALID_SOCKET && WSAGetLastError() == WSAEINTR);
+    // The child outlives its listener and always starts in blocking mode.
+    if (s == INVALID_SOCKET || (uint64_t)s >= QQ_WS_TAG ||
+        !SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0) || !qq_ws_stream(s))
+        return qq_ws_release(s);
+    return qq_ws_owned(s);
+}
+#else
+#if !defined(__linux__) && !defined(__FreeBSD__)
 static inline int qq_accept_flags(int fd) {
  if (fd < 0) return fd;
  if (fcntl(fd, F_SETFD, FD_CLOEXEC) == 0) {
@@ -12,5 +25,21 @@ static inline int qq_accept_flags(int fd) {
  close(fd);
  return -1;
 }
+#endif
+
+#ifndef QQ_SIGNAL_ACCEPT
+static int64_t qq_tcp_accept(uint64_t fd) {
+    if (fd > INT32_MAX) return -1;
+    int child;
+#if defined(__linux__) || defined(__FreeBSD__)
+    do { child = accept4((int)fd, NULL, NULL, SOCK_CLOEXEC); } while (child < 0 && errno == EINTR);
+#else
+    do { child = accept((int)fd, NULL, NULL); } while (child < 0 && errno == EINTR);
+    child = qq_accept_flags(child);
+#endif
+    if (child >= 0) qq_nosigpipe(child);
+    return child;
+}
+#endif
 #endif
 ")

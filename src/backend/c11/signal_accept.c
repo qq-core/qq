@@ -1,10 +1,6 @@
+#ifndef _WIN32
 static uint64_t qq_tcp_accept(uint64_t fd) {
  if(fd>INT32_MAX)return UINT64_MAX;
-#ifdef _WIN32
- int c;do{c=accept((int)fd,NULL,NULL);}while(c<0&&errno==EINTR);
- if(c>=0){qq_nosigpipe(c);}
- return (uint64_t)(int64_t)c;
-#else
  qq_signal_accept_gate_node *gate=NULL;
  int sf=qq_signal_wait_fd(),listen_flags=0,changed=0,c=-1;
  struct pollfd p[2]={{(int)fd,POLLIN,0},{sf,POLLIN,0}};
@@ -48,5 +44,5 @@ done:
  if(!qq_signal_accept_gate_release(gate)){if(c>=0)close(c);return UINT64_MAX;}
  if(c>=0)qq_nosigpipe(c);
  return (uint64_t)(int64_t)c;
-#endif
 }
+#endif

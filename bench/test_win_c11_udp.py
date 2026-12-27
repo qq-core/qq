@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Windows C11 datagram I/O and a poll-only build without Winsock."""
+"""Check Windows C11 datagrams, TCP wake sockets and their runtime imports."""
 from __future__ import annotations
 
 import argparse
@@ -43,10 +43,79 @@ exercise() int uses alloc io net sync:
  0
 '''
 
-UDP_EXE = UDP + 'main() int uses alloc io net sync: exercise()\n'
+MAIN = 'main() int uses alloc io net sync: exercise()\n'
+RANDOM = """import std/rand
+
+exercise() int uses io:
+ buf byte[515]
+ buf[0]=9
+ buf[514]=37
+ rand.fill_random(buf[1..514]) !rand: return 1
+ rand.fill_random(buf[..0]) !rand: return 2
+ if buf[0]!=9||buf[514]!=37: return 3
+ for c in buf[1..514]: if c!=0: return 0
+ 4
+"""
+SEED = """exercise() int:
+ a=sys_hash_seed()
+ b=sys_hash_seed()
+ if a==b: 1 else: 0
+"""
+TCP = """import std/net
+
+_stream()!net|wouldblock|eof uses io net:
+ ln=net.listen("127.0.0.1",0)?
+ ln.set_nonblock(true)?
+ assert(tcp_accept(ln.fd)<0)
+ port=ln.port()?
+ tx=net.connect_timeout("127.0.0.1",port,3000)?
+ assert(ln.poll_read(3000))
+ use rx=ln.accept()?
+ ln.close()
+ // The accepted socket still owns this port after the listener closes.
+ assert(tcp_connect("127.0.0.1",port,false,3000)<0)
+ rx.set_nonblock(true)?
+ buf byte[3]
+ pending=false
+ _=rx.try_read_into(buf[..]) !wouldblock {pending=true;0}
+ assert(pending&&tx.write_str_timeout("one",3000)?==3)
+ rx.read_exact_timeout(buf[..],3000)?
+ assert(buf[..] as str=="one"&&rx.write_str_timeout("two",3000)?==3)
+ tx.read_exact_timeout(buf[..],3000)?
+ assert(buf[..] as str=="two")
+ tx.close()
+ assert(rx.poll_read(3000)&&rx.try_read_into(buf[..])?==0)
+
+exercise() int uses io net sync:
+ _=signal_install()
+ _stream() !_ {return 1}
+ 0
+"""
+WAKER = (ROOT / "tests/qq/net_udp_waker.qq").read_text(encoding="ascii") + """
+exercise() int uses alloc io net sync:
+ _udp_waker() !_ {return 1}
+ 0
+"""
 CALLER = '''#include <stdint.h>
 extern int64_t exercise(void);
+#ifdef CHECK_SOCKETS
+#include <winsock2.h>
+int main(void) {
+    WSADATA info;
+    if (WSAStartup(MAKEWORD(2, 2), &info)) return 10;
+    SOCKET guard = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (guard == INVALID_SOCKET || exercise()) return 11;
+    // A library must leave the caller's socket and startup reference intact.
+    int kind = 0, len = sizeof(kind);
+    if (getsockopt(guard, SOL_SOCKET, SO_TYPE, (char*)&kind, &len) || kind != SOCK_DGRAM) return 12;
+    if (closesocket(guard) || WSACleanup()) return 13;
+    // This process has no other startup references after the caller releases its own.
+    if (socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) != INVALID_SOCKET) return 14;
+    return WSAGetLastError() == WSANOTINITIALISED ? 0 : 15;
+}
+#else
 int main(void) { return (int)exercise(); }
+#endif
 '''
 
 POLL_ONLY = '''main() int uses net mem:
@@ -83,38 +152,63 @@ def main():
         def run(*argv, capture=False):
             return subprocess.run(argv, cwd=tmp, env=env, timeout=60, check=True, capture_output=capture).stdout
 
+        def check_imports(binary, sockets, random):
+            imports = run(args.objdump, "-p", binary, capture=True).lower()
+            for dll, expected in ((b"ws2_32.dll", sockets), (b"bcrypt.dll", random)):
+                if (dll in imports) != expected:
+                    raise AssertionError(f"{binary.name} has unexpected {dll!r} dependency")
+            if b"libwinpthread-" in imports or b"libgcc_s_" in imports:
+                raise AssertionError(f"{binary.name} requires a separate compiler runtime")
+
+        cases = (
+            ("poll", POLL_ONLY, False, False),
+            ("random", RANDOM + MAIN, False, True),
+            ("seed", SEED + MAIN, False, True),
+            ("tcp", TCP + MAIN, True, False),
+            ("udp", UDP + MAIN, True, False),
+            ("wake", WAKER + MAIN, True, True),
+        )
         for name, compiler in (("Stage 0", args.stage0), ("Selfhost", args.selfhost)):
-            for case, program, libs in (("poll", POLL_ONLY, []), ("udp", UDP_EXE, ["-lws2_32", "-l:libwinpthread.a"])):
+            for case, program, sockets, random in cases:
                 source, generated, binary = (tmp / f"{case}.{ext}" for ext in ("qq", "c", "exe"))
                 source.write_text(program, encoding="ascii")
                 run(compiler.resolve(), "build", "--release", "-t", "c11", "-o", generated, source)
-                # Both linkers inspect the leading runtime headers, including the guarded poll fallback.
+                # Both linkers inspect the leading runtime headers.
                 hdr = generated.read_bytes()[:1024]
-                if b"#include <pthread.h>" not in hdr or (b"#define QQ_WINSOCK 1" in hdr) != (case == "udp"):
-                    raise AssertionError(f"{name} {case} missing runtime headers in the link prefix")
+                if (b"#define QQ_WINSOCK 1" in hdr) != sockets or (b"#include <bcrypt.h>" in hdr) != random:
+                    raise AssertionError(f"{name} {case} has unexpected runtime headers in the link prefix")
+                if case in ("poll", "udp", "wake") and b"#include <pthread.h>" not in hdr:
+                    raise AssertionError(f"{name} {case} is missing the poll guard")
                 if runner:
+                    libs = ["-lws2_32"] if sockets else []
+                    if random:
+                        libs.append("-lbcrypt")
+                    if b"#include <pthread.h>" in hdr and b"#ifndef _WIN32\n#include <pthread.h>" not in hdr:
+                        libs.append("-l:libwinpthread.a")
                     run(args.cc, "-std=c11", "-O2", "-static", "-fno-strict-aliasing", generated, "-o", binary, *libs)
                 else:
                     run(compiler.resolve(), "build", "--release", "-t", "native", "-o", binary, source)
-                imports = run(args.objdump, "-p", binary, capture=True)
-                if (b"ws2_32.dll" in imports.lower()) != (case == "udp"):
-                    raise AssertionError(f"{name} {case} has unexpected Winsock imports")
+                check_imports(binary, sockets, random)
                 run(*runner, binary)
                 print(f"PASS {name} C11 Windows {case}", flush=True)
 
-        # Exercise the actual final linker command from a non-Windows host, without manual runtime flags.
-        if runner:
-            source, dll = tmp / "lib.qq", tmp / "udp.dll"
-            source.write_text(UDP, encoding="ascii")
+        # Check the final linker command and exported calls without any manual runtime flags.
+        caller, binary = tmp / "caller.c", tmp / "caller.exe"
+        caller.write_text(CALLER, encoding="ascii")
+        for case, program, sockets, random in (
+            ("random", RANDOM, False, True),
+            ("tcp", TCP, True, False),
+            ("udp", UDP, True, False),
+            ("wake", WAKER, True, True),
+        ):
+            source, dll = tmp / "lib.qq", tmp / f"{case}.dll"
+            source.write_text(program, encoding="ascii")
             run(args.selfhost.resolve(), "build", "--release", "-t", "dll", "-o", dll, source)
-            imports = run(args.objdump, "-p", dll, capture=True).lower()
-            if b"ws2_32.dll" not in imports or b"libwinpthread-" in imports or b"libgcc_s_" in imports:
-                raise AssertionError("cross-linked DLL has unexpected runtime dependencies")
-            caller, binary = tmp / "caller.c", tmp / "caller.exe"
-            caller.write_text(CALLER, encoding="ascii")
-            run(args.cc, caller, dll, "-o", binary)
+            check_imports(dll, sockets, random)
+            flags = ["-DCHECK_SOCKETS", "-lws2_32"] if sockets else []
+            run(args.cc, caller, dll, "-o", binary, *flags)
             run(*runner, binary)
-            print("PASS Selfhost cross-linked Windows UDP DLL", flush=True)
+            print(f"PASS Selfhost Windows {case} DLL", flush=True)
 
 
 if __name__ == "__main__":

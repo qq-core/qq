@@ -1,0 +1,19 @@
+/// Fill the requested bytes with the system random provider. Share the same failure result for map seeds and sys_random.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"static int qq_os_random(uint8_t *p, uint64_t n) {
+    while (n) {
+#ifdef _WIN32
+        ULONG k = n > INT32_MAX ? INT32_MAX : (ULONG)n;
+        if (BCryptGenRandom(NULL, p, k, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return -1;
+#else
+        size_t k = n > 256 ? 256 : (size_t)n;
+        if (getentropy(p, k)) return -1;
+#endif
+        n -= k;
+        p += k;
+    }
+    return 0;
+}
+")

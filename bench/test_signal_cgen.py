@@ -77,9 +77,14 @@ def check_accept_platform_headers(temp: Path) -> None:
     for header in ("pthread.h", "poll.h"):
         if f"#ifndef _WIN32\n#include <{header}>\n#endif\n" not in source:
             raise RuntimeError(f"CGen {header} include is not guarded on Windows")
-    split = "#ifdef _WIN32\nstatic int64_t qq_tcp_accept"
-    if split not in source or "#else\nstatic int64_t qq_tcp_accept" not in source:
-        raise RuntimeError("CGen accept helper has no Windows/POSIX split")
+    if "#define QQ_WINSOCK 1" not in source or "#ifndef _WIN32\nstatic int64_t qq_tcp_accept" not in source:
+        raise RuntimeError("CGen signal accept must leave Windows sockets to the shared Winsock helper")
+    if mingw := shutil.which("x86_64-w64-mingw32-gcc"):
+        subprocess.run(
+            [mingw, "-std=c11", "-Werror=implicit-function-declaration", temp / "signal_cgen_accept.c",
+             "-lws2_32", "-o", temp / "accept.exe"],
+            cwd=temp, check=True, timeout=60,
+        )
 
 
 def check_full_pipe_handler_errno(compiler: Path, temp: Path, cc: str) -> None:
