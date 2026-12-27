@@ -2,7 +2,7 @@
 ///
 /// `Stats` accepts finite `f64` samples and keeps count, mean, variance,
 /// minimum and maximum without storing the input. `merge` combines partial
-/// accumulators with the same result as one pass over both inputs.
+/// accumulators without replaying their samples. Rounding can differ with grouping.
 
 import std/math
 
@@ -47,8 +47,10 @@ Stats.merge(b Stats) Stats!overflow:
   out._mean=_mean*((_n as f64)/(total as f64))+b._mean*(w/(total as f64))
   out._m2=math.inf()
  else:
-  out._mean=_mean+d*(w/(total as f64))
-  out._m2=_m2+b._m2+d*d*((_n as f64)*(w/(total as f64)))
+  step=d*(w/(total as f64))
+  out._mean=_mean+step
+  // Scale both factors before forming the product.
+  out._m2=_m2+b._m2+(d*(_n as f64))*step
  out._lo=math.min_f(_lo,b._lo)
  out._hi=math.max_f(_hi,b._hi)
  out
@@ -119,3 +121,18 @@ test "stats rejects sample count overflow in merge and push":
  assert(acc.count()==_MAX_N&&!acc.push(1.0)&&acc.count()==_MAX_N&&(acc.mean()??0.0)==2.0)
  acc0=acc.merge(new())?
  assert(acc0.count()==_MAX_N)
+
+test "stats merge preserves finite moments across an overflowing square":
+ span=math.f64_from_bits(0x5ff0_0000_0000_0000)
+ m2=math.f64_from_bits(0x7fe0_0000_0000_0000)
+ left=new()
+ right=new()
+ one_pass=new()
+ assert(left.push(0.0)&&right.push(span))
+ assert(one_pass.push(0.0)&&one_pass.push(span))
+ assert((one_pass.variance()??0.0)==m2*0.5)
+ merged=left.merge(right)?
+ reversed=right.merge(left)?
+ assert((merged.mean()??0.0)==span*0.5&&(reversed.mean()??0.0)==span*0.5)
+ assert(merged.variance()==one_pass.variance()&&reversed.variance()==one_pass.variance())
+ assert((merged.sample_variance()??0.0)==m2&&(reversed.sample_variance()??0.0)==m2)
