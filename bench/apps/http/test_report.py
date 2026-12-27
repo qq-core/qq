@@ -1,10 +1,10 @@
-"""Check latency replay across the last first-reply boundary."""
+"""Check latency replay and memory reporting."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from load import HEADER, metrics
-from report import MIN_AFTER_FIRST_REPLIES, add_after_first_replies, p999_after_first_replies
+from report import MIN_AFTER_FIRST_REPLIES, add_after_first_replies, markdown, p999_after_first_replies
 
 
 def batch(remaining):
@@ -46,6 +46,26 @@ class FirstRepliesTest(unittest.TestCase):
             row = {"after_first_wave": MIN_AFTER_FIRST_REPLIES, "raw_sha256": "0" * 64}
             with self.assertRaisesRegex(ValueError, "raw CSV changed"):
                 add_after_first_replies(out, [row], None)
+
+
+class MemoryReportTest(unittest.TestCase):
+    def test_missing_and_undercounted_peaks_disclaim_peak_ranking(self):
+        hardware = dict(server_cpus=[0], load_cpus=[1], siblings=["0", "1"], governors=[None, None],
+                        model="Test CPU", kernel="test")
+        cfg = dict(hardware=hardware, rounds=1, requests=12_000, smoke=True, profile="hot",
+                   oha={"version": "test"}, build="digest")
+        arm = dict(label="qq", compile_ms=1, stripped_bytes=1, prod_o200k=1, test_o200k=0,
+                   qq_pretty_prod_o200k=1, build=["qq", "build", "--release"], files={}, binary_sha256="0" * 64)
+        manifest = dict(arms={"qq": arm}, tools={}, base_commit=None)
+        sample = dict(vmhwm_kib=2048, peak_kib=2048, end_kib=2048)
+        caveat = "These readings cannot support a peak RSS ranking."
+        with self.subTest(case="consistent"):
+            self.assertNotIn(caveat, markdown(manifest, cfg, [sample], [], "control", "samples"))
+        for field, value in (("vmhwm_kib", 1792), ("peak_kib", 1792), ("vmhwm_kib", None),
+                             ("peak_kib", None), ("end_kib", None)):
+            with self.subTest(field=field, value=value):
+                row = dict(sample, **{field: value})
+                self.assertIn(caveat, markdown(manifest, cfg, [row], [], "control", "samples"))
 
 
 if __name__ == "__main__":

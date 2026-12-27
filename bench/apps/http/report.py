@@ -165,13 +165,19 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     line("The generator starts clients without a synchronized barrier. In flight is summed request duration divided by batch span. Startup counts requests that began before every connection had returned its first response. The last dial column gives the longest individual DNS plus connect duration.")
     line()
     line("The launcher reads VmHWM and a final smaps_rollup RSS snapshot from the server after the counter checks. "
-         "It also records the wait4 peak on exit. Each column shows KiB and the number of positive readings. "
-         "Linux can undercount small resident sets.")
+         "It also records the wait4 peak on exit. Both peak estimates can undercount resident pages. "
+         "Each memory column shows KiB and the number of positive readings.")
+    consistent_rss = all(r["end_kib"] is not None for r in rows)
     for field in ("vmhwm_kib", "peak_kib"):
+        missing = sum(r[field] is None for r in rows)
         lower = sum(r[field] is not None and r["end_kib"] is not None and r[field] < r["end_kib"] for r in rows)
+        consistent_rss = consistent_rss and not (missing or lower)
         line()
-        line(f'Of {len(rows)} batches, {sum(r[field] is None for r in rows)} lacked a {RSS[field]} reading '
+        line(f'Of {len(rows)} batches, {missing} lacked a {RSS[field]} reading '
              f'and {lower} reported a value below the final RSS snapshot.')
+    if not consistent_rss:
+        line()
+        line("These readings cannot support a peak RSS ranking. End RSS measures only the final snapshot.")
     line()
     table(["Server", "Workers", "C", "In flight", "Startup %", "First replies ms", "Longest dial ms",
            *(f"{title} KiB (n)" for title in RSS.values())])
