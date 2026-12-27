@@ -69,18 +69,17 @@ Rng.fill(buf []byte):
 
 /// Shuffles `a[0..n]` uniformly in place (Fisher-Yates).
 Rng.shuffle_u64(a *uint,n uint) uses mem:
- if n<=1: return
- i=n-1
- while i>0 { j=below(i+1); t=a[i]; a[i]=a[j]; a[j]=t; i-- }
+ while n>1 {j=below(n);n--;t=a[n];a[n]=a[j];a[j]=t}
 
 /// Shuffles slice `s` uniformly in place (Fisher-Yates, safe for any element type, no `uses mem`).
 Rng.shuffle<T>(s []T):
- if s.len<=1||T.size==0: return
- i=s.len-1
- while i>0:
-  j=below(i+1)
-  if i!=j: trust { pi=s.ptr+i*T.size; pj=s.ptr+j*T.size; t=load(pi); store(pi,load(pj)); store(pj,t) }
-  i--
+ if T.size==0: return
+ i=s.len
+ while i>1:
+  j=below(i);i--
+  if T.is_int||T.is_float||T.kind=="bool"||T.kind=="str"||(T.is_plain_enum&&!T.has_close):
+   if j<=i {t=s[i];s[i]=s[j];s[j]=t}
+  elif j<i: trust {pi=s.ptr+i*T.size;pj=s.ptr+j*T.size;t=load(pi);store(pi,load(pj));store(pj,t)}
 
 /// Fills `buf` with OS CSPRNG bytes (`getentropy` / `crypto.randomFillSync`).
 fill_random(buf []byte)!rand uses io:
