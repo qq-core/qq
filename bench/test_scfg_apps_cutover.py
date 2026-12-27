@@ -19,6 +19,8 @@ APPS = {
     "reports/reports": {},
     "data/data": {},
     "rg/search": {},
+    "stacks/stacks": {},
+    "terrain/terrain": {},
 }
 
 
