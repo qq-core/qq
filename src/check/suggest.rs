@@ -362,7 +362,24 @@ impl Checker<'_> {
         (en.module < self.modules.len() && !self.hidden(from, en.module, name)).then_some(en.module)
     }
 
+    fn written_numeric_selector(&self, span: Span, name: &str) -> Option<(Span, &str)> {
+        let index = name.strip_prefix('_')?;
+        if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        let src = &self.sm.files.get(span.file.0 as usize)?.src;
+        let end = span.end as usize;
+        // This span ends at the selector token, which may use a radix or separators.
+        let written = src.get(span.start as usize..end)?
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()?;
+        written.as_bytes().first()?.is_ascii_digit()
+            .then(|| (Span::new(span.file, end - written.len(), end), written))
+    }
+
     pub(super) fn suggest_member(&mut self, ctx: &FnCtx, span: Span, ty: TyId, name: &str, call: bool) {
+        if let Some((site, written)) = self.written_numeric_selector(span, name) {
+            let message = format!("type '{}' has no positional member '.{written}'", self.diagnostic_type(ty));
+            self.diags.error("E109", site, message);
+            return;
+        }
         let mut choice = Choice::new(name);
         let mut enum_id = None;
         let record = self.types.source_record(ty);

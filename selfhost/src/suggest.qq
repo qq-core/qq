@@ -352,8 +352,8 @@ member(fc *chk.FnCtx,ex Expr,bt uint,call bool) uses io mem alloc:
  elif call:
   eid=sm.enum_of(bt)
   if eid!=NO:
-   en=&sm.enums[eid]
-   c=_decls(c,fc,en.module,if en.is_mono: en.orig_name else: en.name,true)
+   en=&sm.enums[eid];c=_decls(c,fc,en.module,if en.is_mono: en.orig_name else: en.name,true)
+ if selector_diag.report(fc,ex,bt): return
  kind=if call: "method" else: "field or method"
  use prefix=f"type '{owned.diagnostic_type(sm,bt)}' has no {kind} '"
  end="'"

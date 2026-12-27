@@ -131,7 +131,7 @@ def main():
                 errors = row.get("errors", [])
                 assert result.returncode == int(bool(code)) and row["ok"] == (not code), (exe, text, row)
                 assert tuple(e["code"] for e in errors) == expected, (exe, text, row)
-                if code in ("E108", "E115"):
+                if code in ("E108", "E109", "E115"):
                     assert errors[0].get("suggest", {}).get("s") == suggestion, (exe, text, row)
                 if sites:
                     assert tuple((e["line"], e["col"]) for e in errors) == sites, (exe, text, row)
@@ -142,6 +142,25 @@ def main():
                 assert diagnostics[0] == diagnostics[1], (text, diagnostics)
 
         check(VALID)
+        for spelling in ("0", "0000", "0_0", "0x0", "0()"):
+            selector = spelling.removesuffix("()")
+            check(f"read(s str) uint: s.{spelling}\n", "E109",
+                  f"positional member '.{selector}'", sites=((1, 21),))
+        check("read(s str) uint: s.0x0<uint>()\n", "E109",
+              "positional member '.0x0'", sites=((1, 21),))
+        check("read(s str) uint: s._0\n", "E109", "field or method '_0'", sites=((1, 21),))
+        check("read(t ((uint,uint),str)) uint: t.0.0x2\n", "E109",
+              "positional member '.0x2'", sites=((1, 37),))
+        check("read(t ((uint,uint),str)) uint: t.0._2\n", "E109",
+              "field or method '_2'", sites=((1, 37),))
+        check("read(t (uint,uint)) uint: (t. // selector on the next line\n 0x2)\n",
+              "E109", "positional member '.0x2'", sites=((2, 2),))
+        check("read(s str) uint uses alloc:\n _=f\"{'x'}{s.0_0}\"\n 0\n",
+              "E109", "positional member '.0_0'", sites=((2, 14),))
+        check("struct Local: _0 uint\nread(x Local) uint: x._0+x.0\n")
+        local = "struct Local: _11 uint\n"
+        check(local + "read(x Local) uint: x._10\n", "E109", "field or method '_10'", suggestion="_11")
+        check(local + "read(x Local) uint: x.010\n", "E109", "positional member '.010'")
         # Same spelling on distinct selectors must survive shorthand deduplication.
         check("import api\nf(b api.Box<api.Box<uint>>) uint: (b\n ._item // first\n ._item)\n",
               ("E113", "E113"), "_item", sites=((3, 3), (4, 3)))

@@ -1,0 +1,18 @@
+/// Shows the written numeric selector when member lookup fails.
+import ast.*
+
+_written(ctx const *Ctx,ex Expr) ?str:
+ if ex.kind!=EK_FIELD||ex.end==0||ex.file>=ctx.files.len: return none
+ raw=ctx.files[ex.file].src
+ start=lex_source.selector_number_start(raw,ex.end) else return none
+ raw[start..ex.end]
+
+pkg report(fc *chk.FnCtx,ex Expr,bt uint) bool uses io mem alloc:
+ sm=fc.sm
+ written=_written(sm.ctx,ex) else return false
+ site=ex;site.s=written
+ line,col,_=suggest.name_site(sm.ctx,site)
+ msg=f"type '{owned.diagnostic_type(sm, bt)}' has no positional member '.{written}'"
+ text=sm.ctx.sp.take(&msg)
+ err_code(sm.ctx,"E109",ex.file,line,col,text)
+ true
