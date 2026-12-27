@@ -93,8 +93,10 @@ _fresh_constructor(sm *Sema,facts const *Facts,id uint,depth uint=0) bool uses a
  if ex.kind==EK_CALL:
   ci=sm.einfo[ex.a];ty=sm.einfo[id].ty
   if ci.rk!=RK_FN||sm.fns[ci.r1].recv!=NO||!safety_field.simple_call(sm,id): return false
-  if drop_snapshot.independent_scalar(sm,value)||drop_snapshot.copy_record_with(sm,facts,id)||owned.is_closure(sm,value): return true
-  if safety_field.scalar_storage(sm,ty)&&(_buf_result(sm,ci.r1,ty)||safety_field.fresh_storage(sm,ci.r1,ty)): return true
+  if drop_snapshot.independent_scalar(sm,value)||drop_snapshot.copy_record_with(sm,facts,id): return true
+  if owned.is_closure(sm,value): return true
+  if safety_field.scalar_storage(sm,ty):
+   if _buf_result(sm,ci.r1,ty)||safety_field.fresh_storage(sm,ci.r1,ty): return true
   gv=safety_util.getter_result(sm,ci.r1)
   return gv!=NO&&(_returns_owner(sm,facts,ci.r1,gv)||(owns_ty(sm,facts,value)&&_fresh_constructor(sm,facts,gv,depth+1)))
  if ex.kind==EK_NONE: return true
@@ -102,7 +104,8 @@ _fresh_constructor(sm *Sema,facts const *Facts,id uint,depth uint=0) bool uses a
  if ex.kind==EK_FSTR:
   for i..ex.c {if fstr.expr_may_exit(sm.ctx,sm.ctx.ids[ex.a+i]): return false}
   return true
- (drop_snapshot.independent_scalar(sm,value)||drop_snapshot.copy_record_with(sm,facts,id))&&!fstr.expr_may_exit(sm.ctx,id)
+ copy=drop_snapshot.independent_scalar(sm,value)||drop_snapshot.copy_record_with(sm,facts,id)
+ copy&&!fstr.expr_may_exit(sm.ctx,id)
 
 // Only scalar field writes can intervene between construction and return.
 _local_constructor(sm *Sema,fid uint) uint:
@@ -122,6 +125,28 @@ _local_constructor(sm *Sema,fid uint) uint:
   base=sm.einfo[place.a]
   if base.rk!=RK_LOCAL||base.r1!=sm.einfo[last.a].r1: return NO
  init
+
+// A scalar prefix cannot transfer ownership or return a different aggregate.
+_setup_value(sm *Sema,id uint) bool:
+ if !safety_cursor.number(sm,id): return false
+ e=sm.ctx.exprs[id]
+ if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
+ if e.kind in EK_IDENT,EK_FIELD: return sm.einfo[id].rk in RK_LOCAL,RK_GLOBAL,RK_CONST
+ if e.kind==EK_CALL&&e.ival==1:
+  ci=sm.einfo[e.a]
+  return ci.rk==RK_BUILTIN&&ci.r1==BI_CAST&&_setup_value(sm,sm.ctx.cargs[e.d].val)
+ if e.kind in EK_UNARY,EK_CAST: return _setup_value(sm,e.b)
+ e.kind==EK_BINARY&&_setup_value(sm,e.b)&&_setup_value(sm,e.c)
+
+_scalar_setup(sm *Sema,sid uint) bool:
+ s=sm.ctx.stmts[sid]
+ if s.kind==SK_DECL:
+  ty=sm.sinfo[sid].var_ty
+  return ty!=NO&&(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT)&&(s.b==NO||_setup_value(sm,s.b))
+ if s.kind==SK_ASSIGN:
+  if !_setup_value(sm,s.c): return false
+ elif s.kind!=SK_INCDEC: return false
+ return sm.ctx.exprs[s.a].kind==EK_IDENT&&(sm.einfo[s.a].rk in RK_LOCAL,RK_GLOBAL)&&safety_cursor.number(sm,s.a)
 
 // Fresh storage producers use standard constructors and non-owning inputs.
 _fresh_storage_fn(sm *Sema,facts const *Facts,fid uint,seen *Vec<uint>) bool uses alloc:
@@ -193,7 +218,8 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   if kind in EK_FSTR,EK_NONE: return true
   // A move literal owns its captures. A by-value factory transfers them
   // even when a try expression unwraps the callback.
-  if (kind in EK_STRUCT,EK_CALL,EK_IF,EK_MATCH,EK_TRUST,EK_CATCH,EK_COALESCE)&&owned.is_closure(sm,sm.einfo[base].ty): return true
+  if kind in EK_STRUCT,EK_CALL,EK_IF,EK_MATCH,EK_TRUST,EK_CATCH,EK_COALESCE:
+   if owned.is_closure(sm,sm.einfo[base].ty): return true
   if kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL:
    cur=bound
    while p=cur:
@@ -236,9 +262,12 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   if v==NO&&n > 2: v=_local_constructor(sm,fid)
   if v==NO&&n>=2:
    last=sm.ctx.stmts[sm.ctx.ids[start+n-1]]
-   if last.kind in SK_EXPR,SK_RETURN:
+   if (last.kind in SK_EXPR,SK_RETURN)&&last.a!=NO:
+    aggregate=sm.fns[fid].req_n==0&&sm.fns[fid].ens_n==0&&(sm.ctx.exprs[last.a].kind in EK_STRUCT,EK_ARRAY)
     for j in start..start+n-1:
-     if !drop_snapshot.failure_guard(sm,sm.ctx.stmts[sm.ctx.ids[j]]): return false
+     sid=sm.ctx.ids[j]
+     if drop_snapshot.failure_guard(sm,sm.ctx.stmts[sid]): continue
+     if !aggregate||!_scalar_setup(sm,sid): return false
     v=last.a
   return v!=NO&&(_fresh_constructor(sm,facts,v)||_returns_owner(sm,facts,fid,v))
  false

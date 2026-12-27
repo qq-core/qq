@@ -28,7 +28,8 @@ impl FreshOwnerFacts for SafetySummaries {
 
 impl Checker<'_> {
     pub(super) fn independent_scalar(&self, ty: TyId) -> bool {
-        ty != NO_TY && matches!(self.types.get(self.types.unwrap_opts(ty)), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
+        ty != NO_TY
+            && matches!(self.types.get(self.types.unwrap_opts(ty)), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
     }
 
     // A numeric record may itself own a handle. Only copy independent values.
@@ -39,11 +40,14 @@ impl Checker<'_> {
     }
 
     // An identity cast does not detach a method receiver from its owner.
-    pub(super) fn receiver_root(&mut self, arena: &Arena, sum: &SafetySummaries, func: FnId, mut recv: ExprId) -> Option<ExprId> {
+    pub(super) fn receiver_root(&mut self, arena: &Arena, sum: &SafetySummaries,
+                                func: FnId, mut recv: ExprId) -> Option<ExprId> {
         if sum.is_owning_expr(&self.types, &self.expr_ty, recv) { return Some(recv); }
         while let Expr::Cast { inner, .. } = *arena.get_expr(recv).0
             && self.expr_ty[recv.0 as usize] == self.expr_ty[inner.0 as usize] { recv = inner; }
-        if !matches!(self.expr_res.get(&recv), Some(ExprRes::FieldAccess(..))) || !self.copy_record(sum, recv) { return None; }
+        if !matches!(self.expr_res.get(&recv), Some(ExprRes::FieldAccess(..))) || !self.copy_record(sum, recv) {
+            return None;
+        }
         let root = self.field_root(arena, recv);
         if !sum.is_owning_expr(&self.types, &self.expr_ty, root) { return None; }
         self.drops.implicit.field_uses.insert(recv, super::implicit::FieldUse::Receiver);
@@ -54,7 +58,8 @@ impl Checker<'_> {
     fn buf_result(&self, fid: FnId, sid: StructId, receiver: Option<StructId>) -> bool {
         let f = &self.fns[fid.0 as usize];
         f.recv == receiver && f.recv_enum.is_none() && !f.is_private && self.modules[f.module].is_std
-            && self.is_str_buf(sid) && f.params.iter().all(|&(_, t, _)| t == self.types.str_ || self.independent_scalar(t))
+            && self.is_str_buf(sid)
+            && f.params.iter().all(|&(_, t, _)| t == self.types.str_ || self.independent_scalar(t))
     }
 
     // A numeric handle can still own storage. Only accept a read-only formatter
@@ -94,17 +99,20 @@ impl Checker<'_> {
         match arena.get_expr(id).0 {
             Expr::ArrayLit(items) => self.is_ty(id, |t| matches!(t, Ty::Array { .. }))
                 && items.iter().all(|&v| self.fresh_constructor(arena, v, sum, depth + 1)),
-            Expr::StructLit { fields, .. } => fields.iter().all(|f| self.fresh_constructor(arena, f.value, sum, depth + 1)),
+            Expr::StructLit { fields, .. } =>
+                fields.iter().all(|f| self.fresh_constructor(arena, f.value, sum, depth + 1)),
             Expr::Call { .. } => self.free_call(id).is_some_and(|f| {
                 (value != NO_TY && self.is_owned_closure(value))
                     || Self::simple_call(arena, id) && (self.independent_scalar(value) || self.copy_record(sum, id)
                         || self.scalar_storage(id) && self.fresh_storage(arena, f)
                         || self.getter_result(arena, f).is_some_and(|v| self.returns_owner(arena, f, v, sum)
-                            || (sum.is_owning_ty(&self.types, value) && self.fresh_constructor(arena, v, sum, depth + 1))))
+                            || (sum.is_owning_ty(&self.types, value)
+                                && self.fresh_constructor(arena, v, sum, depth + 1))))
             }),
             Expr::None => true,
             Expr::Str(_) => self.expr_ty[id.0 as usize] == self.types.str_,
-            Expr::FStr(parts) => !parts.iter().any(|p| matches!(p, FPart::Expr(e, _) if super::fstr::may_exit(arena, *e))),
+            Expr::FStr(parts) => !parts.iter().any(|p|
+                matches!(p, FPart::Expr(e, _) if super::fstr::may_exit(arena, *e))),
             _ => (self.independent_scalar(value) || self.copy_record(sum, id)) && !super::fstr::may_exit(arena, id),
         }
     }
@@ -295,6 +303,35 @@ impl Checker<'_> {
         arena.fail_payloads.get(&sid).is_none_or(|&id| simple(arena, id))
     }
 
+    // A scalar prefix cannot transfer ownership or return a different aggregate.
+    fn setup_value(&self, arena: &Arena, id: ExprId) -> bool {
+        if !self.number(id) { return false; }
+        match *arena.get_expr(id).0 {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) => true,
+            Expr::Ident(_) | Expr::Field { .. } => matches!(self.expr_res.get(&id),
+                Some(ExprRes::Local(_) | ExprRes::Global(_) | ExprRes::Const(_) | ExprRes::FloatConst(_)
+                    | ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))),
+            Expr::Call { ref args, .. } if matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(Builtin::Cast(_)))) =>
+                matches!(args.as_slice(), [arg] if self.setup_value(arena, arg.value)),
+            Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => self.setup_value(arena, inner),
+            Expr::Binary { lhs, rhs, .. } => self.setup_value(arena, lhs) && self.setup_value(arena, rhs),
+            _ => false,
+        }
+    }
+
+    fn scalar_setup(&self, arena: &Arena, sid: StmtId) -> bool {
+        let target = match *arena.get_stmt(sid).0 {
+            Stmt::DeclVar { value, .. } => return self.stmt_var_ty.get(&sid).is_some_and(|&ty| {
+                ty != NO_TY && matches!(self.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
+            }) && value.is_none_or(|v| self.setup_value(arena, v)),
+            Stmt::Assign { target, value, .. } if self.setup_value(arena, value) => target,
+            Stmt::IncDec { target, .. } => target,
+            _ => return false,
+        };
+        self.number(target) && matches!(arena.get_expr(target).0, Expr::Ident(_))
+            && matches!(self.expr_res.get(&target), Some(ExprRes::Local(_) | ExprRes::Global(_)))
+    }
+
     fn failure_guard(arena: &Arena, sid: StmtId) -> bool {
         match arena.get_stmt(sid).0 {
             Stmt::Guard { cond, action: GuardAction::Fail(_) } =>
@@ -349,7 +386,8 @@ impl Checker<'_> {
                     }
                     id = *inner;
                 }
-                Expr::StructLit { .. } | Expr::ArrayLit(_) => return length || self.fresh_constructor(arena, id, sum, 0),
+                Expr::StructLit { .. } | Expr::ArrayLit(_) =>
+                    return length || self.fresh_constructor(arena, id, sum, 0),
                 // A direct fallible forwarder preserves the successful producer.
                 Expr::Call { .. } => {
                     if forwards < 8 && let Some(f) = self.free_call(id) && self.fns[f.0 as usize].fallible
@@ -374,7 +412,7 @@ impl Checker<'_> {
             if let Some(f) = callee && self.fresh_storage_fn(f, sum, &mut Vec::new()) { return true; }
         }
         let Some(f) = self.free_call(id) else { return false };
-        let body = &self.fn_bodies[f.0 as usize].4;
+        let (_, _, req, ens, body) = &self.fn_bodies[f.0 as usize];
         if let [only] = body.as_slice() && matches!(arena.get_stmt(*only).0, Stmt::Fail(_)) {
             return Self::simple_failure(arena, *only);
         }
@@ -382,7 +420,11 @@ impl Checker<'_> {
         let result = self.getter_result(arena, f).or_else(|| self.local_constructor(arena, f)).or_else(|| {
             let (&last, prefix) = body.split_last()?;
             let (Stmt::Expr(v) | Stmt::Return(Some(v))) = *arena.get_stmt(last).0 else { return None };
-            (!prefix.is_empty() && prefix.iter().all(|&sid| Self::failure_guard(arena, sid))).then_some(v)
+            let aggregate = req.is_empty() && ens.is_empty()
+                && matches!(arena.get_expr(v).0, Expr::StructLit { .. } | Expr::ArrayLit(_));
+            (!prefix.is_empty() && prefix.iter().all(|&sid| {
+                Self::failure_guard(arena, sid) || aggregate && self.scalar_setup(arena, sid)
+            })).then_some(v)
         });
         result.is_some_and(|v| self.fresh_constructor(arena, v, sum, 0) || self.returns_owner(arena, f, v, sum))
     }

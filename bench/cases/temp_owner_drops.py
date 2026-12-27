@@ -33,8 +33,19 @@ Box<T>.close() uses state:
  arr[1]=0
  rows[1][0]=0
  slots[1]=none
-box() Box<?uint>: Box<?uint>{[10,11],[[12,13],[14,15]],[none,16]}
+box() Box<?uint>:
+ n uint
+ n+=10
+ Box<?uint>{[n,n+1],[[12,13],[14,15]],[none,16]}
 at(stop bool) uint!stop uses state: box().rows[1][next(stop)?]
+prepared(tag byte,stop bool) Item[2]!stop uses state:
+ first=uint(tag)
+ log=log*10+first
+ if stop: fail stop
+ n uint=first
+ n++
+ return [Item{first,7},Item{n,8}]
+project(stop,skip bool) uint!stop uses state: (prepared(1,stop)?)[next(skip)?].n
 main() int uses state:
  if field(0)!=1 || log!=21: return 1
  log=0
@@ -67,6 +78,14 @@ main() int uses state:
  log=0
  named=box()
  if named.arr[1]!=11 || log!=0: return 13
+ built=project(false,false) catch { stop: 0 }
+ if built!=1 || log!=1421: return 14
+ log=0
+ failed=project(true,false) catch { stop: 9 }
+ if failed!=9 || log!=1: return 15
+ log=0
+ skipped=project(false,true) catch { stop: 9 }
+ if skipped!=9 || log!=1421: return 16
  0
 """
 
@@ -267,5 +286,9 @@ main() int uses alloc state:
          must_contain=("borrow invalidated here",), min_count=2, selfhost_strict=True),
     Case("array_projection_close_effect", "temporal", "check", "err:E105", _ARRAY + """
 read(i uint) uint: make()[i].n
-""", must_contain=("implicit cleanup of 'Item[2]' requires state",), selfhost_strict=True),
+setup() Item[2]:
+ n=2
+ [Item{1,7},Item{n,8}]
+project(i uint) uint: setup()[i].n
+""", must_contain=("implicit cleanup of 'Item[2]' requires state",), min_count=2, selfhost_strict=True),
 ]
