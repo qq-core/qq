@@ -1,0 +1,37 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_opt;import mir_alloc;import mir_run
+
+test "read record arguments in source order and stop at the first conditional or checked operand":
+ src=r"struct Row: head uint,text str,tail uint
+step(x,y uint) uint: x+3*y
+take(s str,i uint) uint: s[i] as uint
+before(r const *Row,d uint) uint: step(y=r.tail,x=r.head/d)
+nested(r *Row,i uint) uint: step(r.tail,take(r.text,i))
+late(r *Row,d uint) uint: step(y=1/d,x=r.head)
+conditional(r *Row,b bool) uint: step(7,if b: r.head else: 3)
+after(r *Row,i uint) uint: step(take(r.text,i),r.tail)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="argument.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==7)
+ for i in 4..7: assert(mir_lower.lower_entry(&sm,i)==none)
+ for i in [2,3]:
+  m,args=mir_lower.lower_entry(&sm,i,locations=true) else {assert(false);return}
+  defer {m.close();args.close()}
+  assert(m.traps.len==1&&args.len==3)
+  assert(args[0].off==(if i==2: 0 else: 8)&&args[1].off==24&&args[2].slot==1)
+  use o=mir_opt.optimize(&m) else {assert(false);return}
+  for g in [&m,&o]:
+   for regs in [0,1,6]:
+    use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+    for k..4:
+     a=if i==2: 13 else: 0
+     v=mir_run.run(g,&p,[a,17,k],["abc"],64)
+     if i==2:
+      if k==0: assert(v.status==DIV_ZERO)
+      else: assert(v.status==DONE&&v.value==13/k+51)
+     elif k==3: assert(v.status==BOUNDS)
+     else: assert(v.status==DONE&&v.value==17+3*(97+k))
