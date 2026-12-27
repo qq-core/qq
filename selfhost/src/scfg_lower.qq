@@ -175,7 +175,7 @@ _cleanup(w *LowerWalk,dm,lm,origin,file,line,col uint,skip_p uint=NO,pop bool=tr
 
 _return(w *LowerWalk, sid, eid, mode uint) uses alloc mem io:
  target=if mode!=0 && eid<w.sm.einfo.len: w.sm.einfo[eid].ty else: w.ret_ty
- st=w.sm.ctx.stmts[sid]; v=if eid==NO: NO else: _expr(w,eid,is_move_ty(w.sm,target),true); check_returned_closure(w,eid,v,mode==0)
+ st=w.sm.ctx.stmts[sid]; v=if eid==NO: NO else: _operand(w,eid,is_move_ty(w.sm,target),true); check_returned_closure(w,eid,v,mode==0)
  if eid!=NO && mode==0 && view_target(w.sm,eid,w.ret_ty):
   dst=mk_temp(w); src=bind_temp(w,eid,v); expr_op(w,SC_BORROW,0,eid,dst,v,src,0,0,0,1); v=dst
  skip_p=if eid!=NO && eid<w.sm.ctx.exprs.len && w.sm.ctx.exprs[eid].kind==EK_IDENT && (mode!=0 || !view_target(w.sm,eid,w.ret_ty)): lower_place(w,eid) else: NO
@@ -384,7 +384,7 @@ lower_fn(sm *Sema,fid uint,sum ?const *ScfgSum=none) Scfg uses alloc mem io:
   if ls.kind==SK_EXPR && ls.a<sm.ctx.exprs.len:
    for i..f.body_n-1 { if cfg.blocks[w.block].closed: break; _stmt(&w,sm.ctx.ids[f.body_s+i]) }
    if !cfg.blocks[w.block].closed:
-    ret_v=_expr(&w,ls.a,is_move_ty(sm,f.ret),true); check_returned_closure(&w,ls.a,ret_v,true)
+    ret_v=_operand(&w,ls.a,is_move_ty(sm,f.ret),true); check_returned_closure(&w,ls.a,ret_v,true)
     is_vw=view_target(w.sm,ls.a,f.ret)
     if is_vw { dst=mk_temp(&w); sp=bind_temp(&w,ls.a,ret_v); expr_op(&w,SC_BORROW,0,ls.a,dst,ret_v,sp,0,0,0,1); ret_v=dst }
     skip_p=if sm.ctx.exprs[ls.a].kind==EK_IDENT && !is_vw: lower_place(&w,ls.a) else: NO

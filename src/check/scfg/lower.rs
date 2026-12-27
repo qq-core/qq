@@ -260,7 +260,7 @@ impl<'a> Walker<'a> {
     }
 
     fn finish(&mut self, sid: Option<StmtId>, value: Option<ExprId>, failed: bool) {
-        let mut v = value.map_or(SC_NO, |e| self.value(e, self.facts.moves(if failed { self.c.ty_of(e) } else { self.ret }), true, false));
+        let mut v = value.map_or(SC_NO, |e| self.operand(e, self.facts.moves(if failed { self.c.ty_of(e) } else { self.ret }), true));
         let mut skip = SC_NO;
         if let Some(e) = value {
             if !failed { self.check_returned_closure(e, v, false); }

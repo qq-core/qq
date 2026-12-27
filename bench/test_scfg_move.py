@@ -104,6 +104,35 @@ def checks():
         lines = range(6, 6 + case.min_count) if case.expected == "err:E123" else ()
         yield name, case.code, [("E123", i, i) for i in lines]
 
+    # Returning a named owner transfers it before defers read the original or its views.
+    yield "direct_return", """import std/str
+import std/vec
+struct Box: b str.Buf
+keep(b str.Buf) str.Buf: b
+explicit(v vec.Vec<str>) vec.Vec<str>: return v
+wrap(b str.Buf) ?str.Buf!bad: b
+field(x Box) str.Buf uses alloc: x.b
+borrow(b const *str.Buf) str: b.as_str()
+""", []
+    yield "direct_return_loans", """import std/str
+read(b str.Buf) str.Buf uses alloc:
+ defer { _=b.len }
+ b
+alias(b str.Buf) ?str.Buf uses alloc:
+ v=b.as_str()
+ defer { _=v.len }
+ return b
+view(b str.Buf) str uses alloc: b
+struct Pair: a,b str.Buf
+partial(p Pair) Pair uses alloc:
+ p.a.close()
+ p
+repaired(p Pair) Pair uses alloc:
+ p.a.close()
+ p.a=str.buf_from("ok")
+ p
+""", [("E123", 3, 4), ("E130", 7, 8), ("E130", 9, 9), ("E123", 13, 12)]
+
     # The next iteration rebuilds literals. A loan from a closed named owner still expires.
     yield "loop_temporary", """struct T: n uint
 T.close(): n=0
