@@ -15,6 +15,34 @@ def cases_png_gzip_tar() -> list[TortureCase]:
     return [
         TortureCase(
             group="png_gzip_tar",
+            name="zstd_mixed_frames",
+            wave=3,
+            code=r"""import std/str
+import std/zstd
+
+// zstd 1.5.5 -3 --check on stdin. The first frame has no declared content size.
+const FRAME="\x28\xb5\x2f\xfd\x04\x58\x85\x00\x00\x48qq\x00\xffzstd\n\x01\x00\xb6\x54\xcb\x11\xff\x6c\xf0\x80"
+
+main() uses alloc io:
+ use text=str.repeat("qq\x00\xffzstd\n",50)
+ use tail=zstd.compress(text)
+ use data=str.buf_from(FRAME)
+ data.push(tail.as_str())
+ n=text.len
+ use decoded=zstd.decompress(data,2*n) !_: return
+ if decoded.len!=2*n||decoded.as_str()[..n]!=text.as_str()||decoded.as_str()[n..]!=text.as_str(): return
+ use d=zstd.decoder(2*n-1)
+ use dst=str.buf_new()
+ d.write(FRAME[..13],&dst) !_: return
+ d.write(FRAME[13..],&dst) !_: return
+ if dst.as_str()!=text.as_str(): return
+ dst.clear()
+ dst.push("prefix")
+ d.write(tail.as_str(),&dst) !bomb {if dst=="prefix": puts("OK")} !_ {return}
+""",
+        ),
+        TortureCase(
+            group="png_gzip_tar",
             name="zip_python_interop",
             wave=3,
             code="""import std/zip

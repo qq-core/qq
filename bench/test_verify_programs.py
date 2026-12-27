@@ -20,6 +20,7 @@ from apps.http.load import port_line
 from direct_host import direct_runner
 from direct_linux import TARGETS
 from stdlib_cases.core_data_gfx_ui import cases_core_data_gfx_ui
+from stdlib_cases.h2_hpack_ws import cases_h2_hpack_ws
 from stdlib_cases.parsers import cases_parsers
 from stdlib_cases.png_gzip_tar import cases_png_gzip_tar
 from stdlib_cases.serde_containers import cases_serde_containers
@@ -112,7 +113,7 @@ def programs(tmp):
         if kind == "app":
             folder.mkdir()
         yield kind, source, targets, app_samples(folder, source) if kind == "app" else ()
-    for suite in (cases_serde_containers, cases_core_data_gfx_ui, cases_parsers,
+    for suite in (cases_serde_containers, cases_core_data_gfx_ui, cases_parsers, cases_h2_hpack_ws,
                   cases_png_gzip_tar, cases_text_formats_w2, cases_wave3):
         cases = suite()
         if not cases:
@@ -236,7 +237,7 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     run = parser.add_mutually_exclusive_group()
     run.add_argument("--run-linux", action="store_true", help="execute verified Linux samples, including x64 MIR")
-    run.add_argument("--run-wasi", metavar="WASMTIME", help="only verify and run the WASI samples")
+    run.add_argument("--run-wasi", metavar="WASMTIME", help="compare with AArch64 and run WASI samples")
     args = parser.parse_args()
     if not __debug__:
         parser.error("receipt checks require Python assertions")
@@ -256,9 +257,10 @@ def main():
             if wasmtime:
                 if WASI not in targets:
                     continue
-                targets = live
-            elif kind == "std":
-                # The separate WASI job executes these modules with the pinned runtime.
+                # Compare the same generated source with a native backend before running WASI.
+                targets = ("aarch64-linux", WASI)
+            elif args.run_linux:
+                # The separate WASI job uses the pinned runtime.
                 targets = tuple(target for target in targets if target != WASI)
             if live and kind != "example" and (not fixture or not set(live).issubset(targets)):
                 raise ValueError(f"incomplete runtime coverage for {source}")
