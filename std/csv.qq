@@ -221,10 +221,10 @@ Reader._next_field<R>(scratch *str.Buf) ?R!badquote uses alloc:
  n=src.len;d=delim
  if _bad_delim(d) {pos=n;trailing=false;fail badquote}
  if pos>=n:
-  if trailing {trailing=false;return _field_result<R>(Field{val="" end_row=true},true)}
+  if trailing {trailing=false;return if R.kind=="tuple": (Field{val="" end_row=true},true) else: Field{val="" end_row=true}}
   return none
  st=pos;i=st;first=src[i];plain=true
- if first==d||first=='\n' {pos=i+1;trailing=first==d;return _field_result<R>(Field{val="" end_row=!trailing},true)}
+ if first==d||first=='\n' {pos=i+1;trailing=first==d;return if R.kind=="tuple": (Field{val="" end_row=!trailing},true) else: Field{val="" end_row=!trailing}}
  if first>'"'&&n-i>=2:
   b=src[i+1]
   if b==d||b=='\n' {pos=i+2;trailing=b==d;return _field_result<R>(Field{val=src[i..i+1] end_row=!trailing},first<0x80)}
