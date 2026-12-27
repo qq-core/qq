@@ -1,7 +1,7 @@
 /// Borrow and projected-assignment transfers for the Safety CFG solver.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
 import scfg_alias.*; import scfg_split.*; import scfg_storage.*; import scfg_ops.*
-import scfg_assign; import std/vec; import scfg_capture
+import scfg_assign; import std/vec; import scfg_capture; import scfg_reach
 
 _is_slice_or_str_expr(sm *Sema, eid uint) bool:
  eid!=NO && eid<sm.einfo.len && sm.einfo[eid].ty!=NO && sm.einfo[eid].ty<sm.tys.len && (sm.tys[sm.einfo[eid].ty].kind in K_STR,K_BYTES,K_SLICE)
@@ -178,6 +178,8 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
   elif has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_SLICE && sm.einfo[sm.ctx.exprs[op.origin_expr].a].ty==T_STR:
    // A substring retains the backing of the evaluated string descriptor.
    st.reborrow_deps(dk,place_key(cfg,op.src))
+  elif has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_SLICE && scfg_reach.incoming_string_table(sm,cfg,st,sm.ctx.exprs[op.origin_expr].a,tk)!=NO:
+   st.clear_deps_of(dk); borrow_table(st,dk,tk,op.span)
   elif brw_fld: st.reborrow_or_anchor(dk, place_key(cfg, op.src), tk, op.span, op.flags, 0)
   elif vw_base:
    target=_slice_anchor(sm,cfg,st,op.origin_expr,tk)

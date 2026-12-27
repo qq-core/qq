@@ -172,6 +172,16 @@ pub(super) fn returned(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, s
     let dst = place_key(cfg, op.dst);
     let Some(expression) = receiver(c, op) else { return false; };
     let recv = c.ty_of(expression);
+    let key = place_key(cfg, op.place);
+    // Retained element bytes do not keep an element address valid across a table write.
+    if direct_call_id(c, op.origin_expr).is_some_and(|fid| {
+        let f = &c.fns[fid as usize];
+        matches!(f.name.split('$').next(), Some("at" | "at_mut" | "ref" | "ref_mut"))
+            && reach::incoming_string_table(c, cfg, st, expression, key).is_some_and(|sid|
+                f.recv == Some(sid) && f.module == c.types.structs[sid.0 as usize].module)
+    }) {
+        let _ = add_dep(st, Dep { place: dst, target: key, origin: op.span, kind: TABLE, ..Dep::default() });
+    }
     // A rebound Vec or Buf still controls the lifetime of views of its backing.
     if let Some(view) = expr_ty(c, op.origin_expr)
         && c.types.is_slice_like(view)

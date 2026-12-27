@@ -88,6 +88,11 @@ fn direct_vector(c: &Checked, cfg: &Scfg, deps: &[Dep], key: u64, expr: ExprId) 
     found.then_some(local)
 }
 
+pub(super) fn incoming_string_table(c: &Checked, cfg: &Scfg, st: &State, recv: ExprId, key: u64) -> Option<crate::types::StructId> {
+    string_vector(c, cfg, st, recv, key).filter(|_| alias::expr_key(c, cfg, recv, 0) == key
+        && copy::incoming_parameter(c, cfg, st, recv, key))
+}
+
 // A pointer returned by a helper can lose its exact address. Follow its possible
 // pointees for each typed dereference. A retained view past the last dereference
 // keeps storage alive but does not make it a destination for the store.

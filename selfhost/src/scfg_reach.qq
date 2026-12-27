@@ -81,6 +81,20 @@ _direct_vector(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,key,expr uint) 
    found=true
  if found: local else: NO
 
+pkg incoming_string_table(sm *Sema,cfg const *Scfg,st const *ScfgState,recv,key uint) uint:
+ sid=string_vector(sm,cfg,&st.deps,recv,key)
+ if sid!=NO && sm.einfo[recv].rk==RK_LOCAL && local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)==key && scfg_ops.incoming_parameter(sm,cfg,st,recv,key): sid else: NO
+
+// An element reference borrows the vector table and the stored strings.
+pkg element_reference_table(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,recv,key uint) bool:
+ fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
+ if fid>=sm.fns.len: return false
+ name=sm.fns[fid].name
+ if p=str.index_of_byte(name,'$'): name=name[0..p]
+ if !(name in "at","at_mut","ref","ref_mut"): return false
+ sid=incoming_string_table(sm,cfg,st,recv,key)
+ sid!=NO && sm.fns[fid].recv==sid && sm.fns[fid].module==sm.structs[sid].module
+
 // Follow possible addresses for the typed pointer chain, then explicit addresses only.
 store_targets(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, key, expr uint) Vec<uint> uses alloc:
  keys=vec.new<uint>()

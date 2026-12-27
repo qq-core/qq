@@ -168,7 +168,8 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
  dst=place_key(cfg,op.dst)
  re=call_receiver_expr(sm, op)
  if re==NO || re>=sm.einfo.len: return false
- ty=sm.einfo[re].ty
+ ty=sm.einfo[re].ty; key=place_key(cfg,op.place)
+ if scfg_reach.element_reference_table(sm,cfg,st,op,re,key): _=st.add_dep(dst,key,0,op.span,SC_DEP_TABLE)
  // A rebound Vec or Buf still controls the lifetime of views of its backing.
  if op.origin_expr<sm.einfo.len && ty<sm.tys.len:
   view=sm.einfo[op.origin_expr].ty

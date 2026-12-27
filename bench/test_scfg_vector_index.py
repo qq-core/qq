@@ -168,6 +168,16 @@ emit(key,value str,out *vec.Vec<Row>) uses alloc:
     yield "incoming_rows", rows + f" for i..2: {push}\n", "pass"
     yield "incoming_table_read", rows + f" {push}\n out.push(Row{{out.as_slice()[0].key value}})\n", "alias"
     yield "incoming_table_write", rows + f" {push}\n saved=out.as_slice()\n {push}\n _=saved.len\n", "write"
+    for name, take, read in (
+        ("slice", "out[..]", "saved.len"),
+        ("ref", "out.ref(0)", "saved.key.len"),
+        ("optional_ref", "out.at(0) ?? return", "saved.key.len"),
+    ):
+        body = rows + f" {push}\n saved={take}\n"
+        yield "incoming_table_" + name, body + f" {push}\n _={read}\n", "write"
+        yield "incoming_finished_" + name, body + f" _={read}\n {push}\n", "pass"
+    # Legacy retains the table when the copied value contains strings.
+    yield "incoming_copied_element", rows + f" {push}\n saved=out.get(0)\n {push}\n _=saved.key.len\n", "legacy_write"
     copied = rows + f" {push}\n p=out\n"
     yield "incoming_copy_read", copied + " out.push(Row{p.as_slice()[0].key value})\n", "alias"
     yield "incoming_copy_write", copied + f" saved=p.as_slice()\n {push}\n _=saved.len\n", "write"
