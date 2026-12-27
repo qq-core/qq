@@ -1,0 +1,21 @@
+/// Keep the failed lambda type when the call has an independent declared result.
+import ast.*; import tys.*
+
+pkg preserve_error(sm const *Sema, ctx const *Ctx, ex *Expr, fd *FnDecl, targs *Vec<uint>):
+ arg=ctx.cargs[ex.d]; e=ctx.exprs[arg.val]
+ if e.kind!=EK_LAMBDA || sm.einfo[arg.val].ty!=T_ERR: return
+ param=ctx.params[fd.par_s]
+ if arg.has_name && arg.name!=param.name: return
+ te=ctx.tys[param.ty]
+ if te.kind!=TE_NAMED || fd.ret==NO: return
+ result=ctx.tys[fd.ret]
+ if !(result.kind in TE_NAMED,TE_QUAL,TE_VOID): return
+ if result.kind==TE_NAMED:
+  for i..fd.tp_n:
+   if ctx.strs[fd.tp_s+i]==result.s: return
+ for i..fd.tp_n:
+  if targs[i]!=NO || ctx.strs[fd.tp_s+i]!=te.s: continue
+  for j..e.b:
+   if ctx.lam_params[e.a+j].ty!=NO: continue
+   targs[i]=T_ERR
+   return

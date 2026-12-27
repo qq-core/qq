@@ -270,8 +270,24 @@ impl Checker<'_> {
     fn check_generic_fn_call(&mut self, ctx: &mut FnCtx, tmod: usize, name: &str, call: &CallSite<'_>) -> TyId {
         let tmpl = self.generic_fns[tmod][name].clone();
         let mut map = FxMap::default();
-        let Some(targs) = self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &tmpl.params), call, tmpl.ret.as_ref(), &mut map)
+        let Some(mut targs) = self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &tmpl.params), call, tmpl.ret.as_ref(), &mut map)
             else { self.note_void_call(ctx, call, &tmpl); return self.types.void; };
+        // Keep the failed lambda type when the call has an independent declared result.
+        if call.type_args.is_empty()
+            && let ([arg], [param]) = (call.args, tmpl.params.as_slice())
+            && arg.name.as_ref().is_none_or(|name| *name == param.name)
+            && self.expr_ty[arg.value.0 as usize] == self.types.error
+            && let TypeExpr::Named(name) = &param.ty
+            && !map.contains_key(name)
+            && let Some(slot) = tmpl.type_params.iter().position(|p| p == name)
+            && let Expr::Lambda { params, .. } = call.arena.get_expr(arg.value).0
+            && params.iter().any(|p| p.ty.is_none())
+            && tmpl.ret.as_ref().is_some_and(|ret| match ret {
+                TypeExpr::Named(name) => !tmpl.type_params.contains(name),
+                TypeExpr::Qual(..) | TypeExpr::Void => true,
+                _ => false,
+            })
+        { targs[slot] = self.types.error; }
         let Some(fid) = self.instantiate_fn(call.arena, tmod, name, &targs, call.span, ctx.report) else { return self.check_args_untyped(ctx, call); };
         self.finish_direct_call(ctx, fid, call)
     }

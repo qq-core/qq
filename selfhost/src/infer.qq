@@ -322,7 +322,7 @@ _pending_owned(fc *FnCtx,pt,at uint) bool uses alloc:
  if fc.fn_id!=NO: call_graph.record_edge(fc,fc.fn_id,fid,false,false,true)
  true
 
-_infer_targs(fc *FnCtx,ex *Expr,fd *FnDecl,exp,mi uint,literal_hint bool=true) ?Vec<uint> uses alloc mem io:
+_infer_targs(fc *FnCtx,ex *Expr,fd *FnDecl,exp,mi uint,literal_hint bool=true,recover_lambda bool=false) ?Vec<uint> uses alloc mem io:
  sm = fc.sm; ctx = sm.ctx; ts = fd.tp_s; tn = fd.tp_n; variant=mi==NO
  narg=ctx.explicit_args(ex)
  targs = vec.filled<uint>(tn, NO)
@@ -365,6 +365,7 @@ _infer_targs(fc *FnCtx,ex *Expr,fd *FnDecl,exp,mi uint,literal_hint bool=true) ?
  fc.report = sr; fc.in_probe = sp; fc.eff = se; fc.raised.len = srl
  if fc.fn_id != NO && fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] = seh
  if pending { targs.close(); return none }
+ if recover_lambda && has_lam && narg==1 && fd.par_n==1: infer_lambda_recovery.preserve_error(sm,ctx,ex,fd,&targs)
  for i..tn:
   if targs[i]==NO:
    targs[i]=if variant || narg>=fd.par_n: T_U64 else: _slot_default(sm,ex,fd,mi,i,narg)
@@ -408,7 +409,7 @@ infer_gen_call(fc *FnCtx, id uint, ex Expr, tmi uint, nm str, exp uint, literal_
  sm = fc.sm; ctx = sm.ctx; kb byte[128]
  tidx = sm.gfn_map.get(pool.key_mi_buf(kb, tmi, nm, &ctx.sp)) ?? 0
  fd = ctx.fndecls[ctx.decls[sm.gfns[tidx].decl_idx].a]
- targs = _infer_targs(fc, &ex, &fd, exp, tmi, literal_hint) else return _pending_gen(fc,id,&ex,&fd)
+ targs = _infer_targs(fc, &ex, &fd, exp, tmi, literal_hint, true) else return _pending_gen(fc,id,&ex,&fd)
  fid = ccall.inst_fn_c(fc, tmi, nm, targs, ex.file, ex.line, ex.col)
  if fid==NO: return ccall.check_args_err(fc,ex)
  sm.einfo[ex.a].rk = RK_FN; sm.einfo[ex.a].r1 = fid

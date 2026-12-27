@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Infer recursive function results through a returned callback."""
+"""Check callback inference and recovery in both compilers."""
 import argparse
 from itertools import permutations
 import json
@@ -66,8 +66,8 @@ def invoke(exe, source, *args, sdk=ROOT / "std"):
     )
 
 
-def check(exe, source, errors=()):
-    result = invoke(exe, source, "check", "--json")
+def check(exe, source, errors=(), mode=()):
+    result = invoke(exe, source, "check", "--json", *mode)
     assert result.stdout, (exe, source, result)
     report = json.loads(result.stdout)
     assert result.returncode == bool(errors) and report["ok"] == (not errors), result
@@ -134,6 +134,35 @@ def generic_value_attribution(compilers, source):
             assert all((row["file"], row["code"], row["msg"], row["origin"]) == ("std/value_probe.qq", "E116", message, call) for row in rows), rows
 
 
+UNTYPED_ARGUMENT = """_apply<F>(f F) uint: f(1)
+wrap() { _apply(|x| x + 1) }
+main() uint: wrap()
+"""
+
+
+def untyped_generic_argument(compilers, source):
+    template, wrapper, entry = UNTYPED_ARGUMENT.splitlines()
+    (source.parent / "helper.qq").write_text(template + "\n", encoding="utf-8")
+    cases = (
+        (UNTYPED_ARGUMENT, ((2, "E116"),)),
+        (UNTYPED_ARGUMENT.replace("uint: f(1)", "F: f"), ((2, "E116"),)),
+        (f"{template}\n{wrapper}\nmain() uint: wrap() + _apply(5)\n", ((2, "E116"), (1, "E110"))),
+        (f"import helper\n{wrapper.replace('_apply', 'helper._apply')}\n{entry}\n", ((2, "E113"), (2, "E116"))),
+    )
+    for text, errors in cases:
+        source.write_text(text, encoding="utf-8")
+        for mode in ((), ("--safety-cfg-cutover",)):
+            for exe in compilers:
+                report = check(exe, source, errors, mode)
+                missing, = [row for row in report["errors"] if row["code"] == "E116"]
+                assert "cannot infer type for lambda parameter 'x'" in missing["msg"], report
+    fixed = UNTYPED_ARGUMENT.replace("|x|", "|x uint|").replace("main() uint: wrap()", "main() uint: wrap() - 2")
+    source.write_text(fixed, encoding="utf-8")
+    for exe in compilers:
+        result = invoke(exe, source, "run", "-t", "interp")
+        assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -155,7 +184,9 @@ def main():
             source.write_text(NOT_CALLABLE, encoding="utf-8")
             report = check(exe, source, ((3, "E110"),))
             assert "cannot call value of type 'void'" in report["errors"][0]["msg"], report
-        generic_value_attribution((args.qqc.resolve(), args.qq.resolve()), source)
+        compilers = args.qqc.resolve(), args.qq.resolve()
+        generic_value_attribution(compilers, source)
+        untyped_generic_argument(compilers, source)
         # Stage 0 separately instantiates read<uint> before the callback settles.
         source.write_text(GENERIC_TAIL, encoding="utf-8")
         check(args.qq.resolve(), source)
