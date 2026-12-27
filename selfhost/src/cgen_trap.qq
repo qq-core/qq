@@ -118,6 +118,9 @@ pkg emit(g *CGen) uses alloc mem:
   if g.trace: w(g,"qq_tr_ev(4u,qq_tr_fn,qq_tr_line,(uint64_t)c);qq_tr_close();")
   w(g,"fflush(stdout);fprintf(stderr,\"qq trap 0x%x\\n\",c);exit(1);}\n")
  cgen_release_traps.emit(g)
+ if g.has_lines()&&(g.need_idx||g.need_slice||g.need_div):
+  // Clang otherwise gives the inlined instructions the helper's generated C location.
+  w(g,"#ifdef __clang__\n#define QQ_CHECK_NODEBUG __attribute__((nodebug))\n#else\n#define QQ_CHECK_NODEBUG\n#endif\n")
  if g.need_idx:
   _helper(g,"uint64_t qq_idx(")
   w(g,"uint64_t i,uint64_t n){if(QQ_UNLIKELY(i>=n))")
@@ -140,6 +143,7 @@ pkg emit(g *CGen) uses alloc mem:
 _helper(g *CGen,sig str):
  w(g,"static inline ")
  if g.traps.on: w(g,"QQ_CHECK ")
+ if g.has_lines(): w(g,"QQ_CHECK_NODEBUG ")
  w(g,sig)
  if g.traps.on: w(g,"uint32_t id,")
 

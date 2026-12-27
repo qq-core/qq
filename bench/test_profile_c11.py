@@ -64,6 +64,27 @@ def check_unwind(exe):
     print("PASS mixed qq and C callback unwind")
 
 
+def check_guard_breakpoints(qq, root, settings, src, exe):
+    if not shutil.which("readelf"):
+        return
+    gdb = shutil.which("gdb")
+    # Leave room for any generated lines after the declaration to avoid a false match.
+    line = 15
+    prefix = "probe(n uint) uses io:\n values=[17,23,37]\n" + "\n" * (line - 3)
+    for expr in ("values[n]", "values[..n].len", "values[0]/(n-5)"):
+        src.write_text(prefix + f" print_u({expr})\n\nmain() uses io:\n probe(args_len())\n")
+        for flags in (["--profile"], ["--release", "-g", "--strip-traps"], ["--profile", "--strip-traps"]):
+            cmd = [qq, "build", "-t", "native", *flags, "-o", exe, src.relative_to(root)]
+            subprocess.run(cmd, cwd=root, env=settings, check=True, timeout=60)
+            rows = subprocess.check_output(["readelf", "--debug-dump=decodedline", exe], text=True, timeout=15)
+            assert re.search(rf"(?m)^{re.escape(src.name)}\s+{line}\s+", rows), (expr, flags, rows)
+            if gdb:
+                frames = backtrace(exe, f"{src.name}:{line}", "a b c d")
+                if frames:
+                    assert frames[0].endswith(f"{src.name}:{line}"), (expr, flags, frames)
+    print("PASS optimized C11 source breakpoints on inlined checks")
+
+
 def check_locations(qq, root, settings):
     src = root / "src/checks.qq"
     exe = root / "checks"
@@ -83,6 +104,7 @@ main() uses io state:
     assert (err.returncode, err.stdout, err.stderr) == (1, "", expected), err
     if not sys.platform.startswith("linux"):
         return
+    check_guard_breakpoints(qq, root, settings, src, exe)
     # A checked expression can reach a callback macro. Directives in an argument are undefined in C11.
     src.write_text("""read(x uint) uint: x+11
 main() uses io:
