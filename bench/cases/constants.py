@@ -381,6 +381,31 @@ main() uses state panic:
     )],
     _check("deferred_zero_rhs", "read(p const *uint) int: *p as int\nf():\n n=0\n n+=read(&n)", "err:E116",
            must_contain=("expected 'uint', got 'int'",)),
+    Case("deferred_zero_annotation", "arith", "run", "pass", """width<T>(x T) uint: sizeof(T)
+main() uses panic:
+ delta=0
+ unrelated=7
+ first i8=delta
+ delta=-7
+ assert(first==0 && delta== -7 && unrelated==7 && width(delta)==1)
+ scaled=0
+ rate f32=scaled
+ scaled=1.5
+ assert(rate==0.0 && scaled==1.5 && width(scaled)==4)
+ bits=0
+ low byte=bits
+ bits=255
+ assert(low==0 && bits==255 && width(bits)==1)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    *[_check("deferred_zero_annotation_"+name, source, "err:E116", must_contain=(message,))
+      for name, source, message in (
+        ("observed", "width<T>(x T) uint: sizeof(T)\nf() { n=0; w=width(n); x i8=n; _=w }", "expected 'i8', got 'uint'"),
+        ("alias", "f() { n=0; p=&n; x i8=n; _=p }", "expected 'i8', got 'uint'"),
+        ("outer", "f(b bool) { n=0; if b { x i8=n } }", "expected 'i8', got 'uint'"),
+        ("explicit", "f() { n uint=0; x i8=n }", "expected 'i8', got 'uint'"),
+        ("unreachable", "f() { n=0; return; x i8=n }", "expected 'i8', got 'uint'"),
+        ("conflict", "f() { n=0; x i8=n; u uint=n }", "expected 'uint', got 'i8'"),
+    )],
     Case(
         "generic_literal_context", "arith", "run", "pass",
         """const K=7

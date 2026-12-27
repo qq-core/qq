@@ -1,4 +1,4 @@
-/// Let an unused zero take its first incompatible arithmetic peer's type.
+/// Refine an unused zero from a typed local initializer or an arithmetic peer.
 
 import ast.*; import tys.*
 
@@ -28,21 +28,33 @@ pkg declaration(fc *chk.FnCtx,target uint) ?SourceLoc:
  if at.line==0: none else: SourceLoc{at.file at.line at.col}
 
 pkg refine(fc *chk.FnCtx, st *Stmt, s,n,goal uint) bool uses alloc mem io:
- sm=fc.sm; ctx=sm.ctx
+ sm=fc.sm
  if !sm.is_signed(goal) && !sm.is_float(goal): return false
- if ctx.exprs[st.a].kind!=EK_IDENT || sm.einfo[st.a].rk!=RK_LOCAL: return false
- name=ctx.exprs[st.a].s; idx=fc.lookup(name)
+ if sm.einfo[st.a].rk!=RK_LOCAL: return false
+ _refine_binding(fc,st.a,st.c,s,n,goal)
+
+pkg refine_local(fc *chk.FnCtx, init,s,n,goal uint) uses alloc mem io:
+ sm=fc.sm
+ if n!=0 && goal!=T_U64 && (sm.is_int(goal) || sm.is_float(goal)):
+  _=_refine_binding(fc,init,NO,s,n,goal)
+
+_refine_binding(fc *chk.FnCtx, target,rhs,s,n,goal uint) bool uses alloc mem io:
+ sm=fc.sm; ctx=sm.ctx
+ if ctx.exprs[target].kind!=EK_IDENT: return false
+ name=ctx.exprs[target].s; idx=fc.lookup(name)
  if idx==NO || fc.scopes[idx].depth!=fc.depth: return false
- // A nested write cannot choose a type for a sibling branch or an outer loop.
+ lid=fc.scopes[idx].lid; bound=fc.scopes[idx].zero_decl
+ if bound==0: return false
+ // A nested statement cannot choose a type for a sibling branch or an outer loop.
  i=n
  while i>0:
   i--; sid=ctx.ids[s+i]
-  if !sm.sinfo[sid].is_new || sm.sinfo[sid].var_id!=fc.scopes[idx].lid: continue
+  if !sm.sinfo[sid].is_new || sm.sinfo[sid].var_id!=lid: continue
   decl=ctx.stmts[sid]
-  if decl.kind!=SK_ASSIGN || !_is_zero(ctx,decl.c): return false
-  if capture.mentions(fc,s+i+1,n-i-1,name,st.c) || safety_util.block_exits(sm,s,n): return false
+  if decl.kind!=SK_ASSIGN || decl.a!=(bound as uint)-1: return false
+  if capture.mentions(fc,s+i+1,n-i-1,name,rhs) || safety_util.block_exits(sm,s,n): return false
   _=cexpr.check_expr(fc,decl.c,goal)
   sm.sinfo[sid].var_ty=goal; sm.einfo[decl.a].ty=goal
-  sm.einfo[st.a].ty=goal; fc.scopes[idx].ty=goal
+  sm.einfo[target].ty=goal; fc.scopes[idx].ty=goal; fc.scopes[idx].zero_decl=0
   return true
  false

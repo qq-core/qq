@@ -398,7 +398,7 @@ check_stmt(fc *FnCtx, sid uint, tail_exp uint, s uint=0, n uint=0) uint uses all
  if k in SK_IF,SK_MATCH && fc.report && ctx.stmts[sid].d!=0: return patterns.check_guard_exit(fc, ctx.stmts[sid], tail_exp)
  if k == SK_IF: return check_if(fc, ctx.stmts[sid].a, tail_exp, false)
  st = ctx.stmts[sid]
- if k == SK_DECL { patterns.check_local_decl(fc, sid, st); return T_VOID }
+ if k == SK_DECL { patterns.check_local_decl(fc, sid, st, s, n); return T_VOID }
  if k == SK_ASSIGN { safety_chk.check_assign(fc, sid, st, s, n); return T_VOID }
  if k == SK_INCDEC { safety_chk.check_incdec(fc, st); return T_VOID }
  if k == SK_GUARD: _=check_cond(fc, st.a)

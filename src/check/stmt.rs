@@ -187,7 +187,7 @@ impl Checker<'_> {
                 if !self.types.can_widen(t, exp) && (self.fits_result(arena, *e, t, inner) || self.is_owner_view(t, exp)) { return inner; }
                 return t;
             }
-            Stmt::DeclVar { name, ty, value } => self.check_local_decl(arena, ctx, sid, name, ty.as_ref(), *value),
+            Stmt::DeclVar { name, ty, value } => self.check_local_decl(arena, ctx, (sid, prior), name, ty.as_ref(), *value),
             Stmt::Assign { target, op, value } => self.check_assign(arena, ctx, *target, *op, *value, (span, prior)),
             Stmt::IncDec { target, inc } => {
                 let before = self.diags.items.len();

@@ -54,12 +54,16 @@ impl FnValues {
 }
 
 impl Checker<'_> {
-    pub(super) fn check_local_decl(&mut self, arena: &Arena, ctx: &mut FnCtx, sid: StmtId, name: &str, ty: Option<&TypeExpr>, value: Option<ExprId>) {
+    pub(super) fn check_local_decl(
+        &mut self, arena: &Arena, ctx: &mut FnCtx, (sid, prior): (StmtId, &[StmtId]),
+        name: &str, ty: Option<&TypeExpr>, value: Option<ExprId>,
+    ) {
         let (vt, kind) = if let Some(ty) = ty {
             let span = arena.get_stmt(sid).1;
             let vt = self.resolve_type_ctx(arena, ctx, ty, span);
             if ctx.report && vt == self.types.void { self.diags.error("E116", span, "local cannot have type void"); }
             if let Some(v) = value {
+                self.refine_zero_local(arena, ctx, prior, v, vt);
                 self.check_initializer(arena, ctx, v, Some(vt), span);
             } else if self.ty_has_no_empty(ctx.module, vt, &mut Vec::new()) {
                 ctx.used_effects = ctx.used_effects.union(Effects::MEM);
