@@ -311,7 +311,7 @@ pkg optional_owner_hint(sm *Sema, id uint) ?str:
  if id>=sm.einfo.len: return none
  e=sm.ctx.exprs[id]; ei=sm.einfo[id]
  if !(e.kind in EK_DEREF,EK_INDEX) && !(e.kind==EK_FIELD && ei.rk==RK_FIELD): return none
- if e.a>=sm.ctx.exprs.len || sm.ctx.exprs[e.a].kind!=EK_IDENT || !(sm.einfo[e.a].rk in RK_LOCAL,RK_CAPTURE): return none
+ if e.a>=sm.ctx.exprs.len || sm.ctx.exprs[e.a].kind!=EK_IDENT || !(sm.einfo[e.a].rk in RK_LOCAL,RK_CAPTURE,RK_SELF): return none
  if ei.ty>=sm.tys.len || sm.tys[ei.ty].kind!=K_OPT: return none
  if safety_flags.has_interior_mut(sm,sm.tys[ei.ty].a): return none
  // Borrow the record itself. Taking a packed field's address can require 'mem'.

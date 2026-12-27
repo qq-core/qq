@@ -194,6 +194,9 @@ def optional_owner_repairs(src, run):
             head = owner + f"{decl}\nread({param}) uint:\n "
             expect(head + "if value = @s.value: return value.n\n 0\n", record, flags)
             repaired(head + f"p const *Row = {base}\n if value = p.value: return value.n\n 0\n", flags)
+        receiver = owner + "struct Row: value ?Owner\nRow.read() uint:\n "
+        expect(receiver + "if value = @self.value: return value.n\n 0\n", record, flags)
+        repaired(receiver + "p const *Row = self\n if value = p.value: return value.n\n 0\n", flags)
         for param, place, statement in places:
             head = owner + f"read({param}) uint:\n "
             expect(head + statement.replace("expr", place) + "\n 0\n", slot, flags)
