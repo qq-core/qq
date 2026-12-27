@@ -484,6 +484,58 @@ main() uses state: _=saved
     print("WASI", "release" if release else "dev", "runtime, capabilities, receipts and reproducibility passed")
 
 
+def check_bare_unsupported_argument_order(qq, root, release, node):
+    source = root / "bare_unsupported_arguments.qq"
+    source.write_text('''
+mut _seen uint
+mark(n uint) uint uses state:
+ _seen = _seen * 10 + n
+ n
+probe(divisor uint) uses mem state sync:
+ _ = cond_wait_timeout(mark(1), mark(2) / divisor, mark(3))
+seen() uint uses state: _seen
+address() str uses state:
+ _ = mark(1)
+ "localhost"
+gate() uint!blocked uses state:
+ _ = mark(2)
+ fail blocked
+dial()!blocked uses net state:
+ defer: _ = mark(3)
+ _ = tcp_connect(address(), gate()?, mark(4) != 0)
+recover() uint uses net state:
+ dial() !blocked { return _seen }
+ 0
+main() {}
+''')
+    image = source.with_suffix(".wasm")
+    flags = ["--release"] if release else []
+    result = run([qq, "build", "-t", "wasm32", "--verify-output", *flags,
+                  "--export", "probe", "--export", "seen", "--export", "recover", "-o", image, source])
+    assert result.returncode == 0, (source.name, result.stderr)
+    script = r'''
+const assert = require('node:assert/strict')
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]))
+let code
+function instance() {
+  code = undefined
+  return new WebAssembly.Instance(mod, {env: {trap(n) { code = n }}}).exports
+}
+for (const [divisor, seen, expected] of [[1n, 123n, 0x1f], [0n, 12n, 0x10]]) {
+  const e = instance()
+  assert.equal(e.seen(), 0n)
+  assert.throws(() => e.probe(divisor), WebAssembly.RuntimeError)
+  assert.equal(e.seen(), seen)
+  assert.equal(code, expected)
+}
+const e = instance()
+assert.equal(e.recover(), 123n)
+assert.equal(code, undefined)
+'''
+    result = run([node, "-e", script, image])
+    assert result.returncode == 0, (image.name, result.stdout, result.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -503,6 +555,8 @@ def main():
         for release in (False, True):
             profile = root / ("release" if release else "dev")
             profile.mkdir()
+            if node:
+                check_bare_unsupported_argument_order(args.qq.resolve(), profile, release, node)
             if args.line_writes:
                 check_line_write(args.qq.resolve(), None, profile, release, node)
                 check_seek_bounds(args.qq.resolve(), profile, release)

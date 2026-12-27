@@ -27,7 +27,12 @@ emit_fn_body(g *WGen, fid uint) uses alloc mem:
    else: emit_match_val(g, lst.a, lst.b, lst.c, rs, f.ret)
    _finish_ret_slot(g, rs, sk); wasm_tco.finish_tco_loop(g, f.ret); return
   if f.ret == tys.T_VOID && g.tco_kind != 0 && is_ct:
-   if lst.kind == SK_EXPR { if !wasm_tco.try_emit_tco(g, lst.a) { _emit_discard(g, lst.a); _emit_default_ret(g) }; wasm_tco.finish_tco_loop(g, f.ret); return }
+   if lst.kind==SK_EXPR:
+    if !wasm_tco.try_emit_tco(g,lst.a):
+     emit_discard(g,lst.a)
+     _emit_default_ret(g)
+    wasm_tco.finish_tco_loop(g,f.ret)
+    return
    wasm_tco.emit_tail_ctrl(g, lst, tys.T_VOID); if !(g.b.len > 0 && g.last_ret_pos == g.b.len) { _emit_default_ret(g) }; wasm_tco.finish_tco_loop(g, f.ret); return
   emit_stmt(g, lsid)
  if !(g.b.len > 0 && g.last_ret_pos == g.b.len): _emit_default_ret(g, f.line)
@@ -90,7 +95,9 @@ emit_block_val(g *WGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
   for i..n - 1: emit_stmt(g, g.sm.ctx.ids[s + i])
   lsid = g.sm.ctx.ids[s + n - 1]; lst = g.sm.ctx.stmts[lsid]; if g.trace { wasm_trace.emit_line(g, lst.line) }
   if rslot == wasm_tco.TAIL_SLOT:
-   if lst.kind == SK_EXPR { if rty != tys.T_VOID: _emit_return(g, lst.a) elif !wasm_tco.try_emit_tco(g, lst.a): _emit_discard(g, lst.a) }
+   if lst.kind==SK_EXPR:
+    if rty!=tys.T_VOID: _emit_return(g,lst.a)
+    elif !wasm_tco.try_emit_tco(g,lst.a): emit_discard(g,lst.a)
    elif lst.kind in SK_IF,SK_MATCH,SK_TRUST: wasm_tco.emit_tail_ctrl(g, lst, rty)
    else: emit_stmt(g, lsid)
   elif rty != tys.T_VOID && rslot != NO:
@@ -130,16 +137,16 @@ _emit_return(g *WGen, eid uint):
   rs = _ret_slot(g, f); sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, eid)
   wasm_reg.emit_into_slot(g, eid, f.ret, rs); _finish_ret_slot(g, rs, sk)
  else:
-  if eid != NO: _emit_discard(g, eid)
+  if eid!=NO: emit_discard(g,eid)
   _emit_default_ret(g)
 
-_emit_discard(g *WGen, eid uint) { wasm_expr.emit_val(g, eid, NO); _emit_drop(g, eid) }
+pkg emit_discard(g *WGen,eid uint) {wasm_expr.emit_val(g,eid,NO);_emit_drop(g,eid)}
 _emit_drop(g *WGen, eid uint) { ty = g.sm.einfo[eid].ty; if ty != tys.T_VOID && ty != tys.T_ERR: emit_drop_fp(g) }
 _emit_jump(g *WGen, is_brk bool) { lc = g.loops[g.loops.len - 1]; emit_cleanups(g, if is_brk: lc.cbase else: lc.cont_base); br(&g.b, g.depth - (if is_brk: lc.brk_d else: lc.cnt_d)) }
 
 emit_stmt(g *WGen, sid uint) uses alloc mem:
  m = g.tcur; mw = g.wcur; st = g.sm.ctx.stmts[sid]; si = g.sm.sinfo[sid]; k = st.kind; if g.trace { wasm_trace.emit_line(g, st.line) }
- if k == SK_EXPR: _emit_discard(g, st.a)
+ if k==SK_EXPR: emit_discard(g,st.a)
  elif k == SK_DECL:
   if wasm_reg.is_prom(g, si.var_id) { if st.b != NO { wasm_expr.emit_coerce(g, st.b, si.var_ty, NO); wasm_reg.w_set_loc(g, si.var_id) } else { i64c(&g.b, 0); w_lset(g, g.loc_wloc[si.var_id]) } }
   else { lo = g.loc_off[si.var_id]; if st.b != NO: wasm_expr.emit_into_fp(g, st.b, si.var_ty, lo) else: emit_zero_fp(g, lo, g.sm.ty_size(si.var_ty)) }
@@ -184,7 +191,12 @@ emit_stmt(g *WGen, sid uint) uses alloc mem:
 
 _emit_assign(g *WGen, sid uint, st Stmt, si tys.StmtInfo):
  te = g.sm.ctx.exprs[st.a]
- if te.kind == EK_IDENT && te.s == "_" { _emit_discard(g, st.c); if g.sm.einfo[st.c].fallible { i32c(&g.b, 0); gset(&g.b, GLOB_ERR) }; return }
+ if te.kind==EK_IDENT&&te.s=="_":
+  emit_discard(g,st.c)
+  if g.sm.einfo[st.c].fallible:
+   i32c(&g.b,0)
+   gset(&g.b,GLOB_ERR)
+  return
  if si.is_new { wasm_reg.emit_into_loc(g, st.c, si.var_ty, si.var_id); return }
  tei = g.sm.einfo[st.a]; tt = tei.ty
  if st.b == AO_SET:
