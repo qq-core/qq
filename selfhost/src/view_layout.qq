@@ -152,13 +152,18 @@ _source_span(use v *View,start,end uint) uses alloc:
  if track_sites&&end>start: sites.push(Site{out.len start end-start shown=NO})
  out.push(src[start..end])
 
-_moved_source(use v *View,e Expr,start uint) bool uses alloc:
+_braced_source(use v *View,e Expr,start uint) bool uses alloc:
  end=e.ival
  if e.line!=seen||lines.len==0||lines[lines.len-1]!=e.line: return false
- if end<=start||end>src.len||src[end-1]!='}'||!str.starts_with(src[start..end],"move"): return false
+ if end<=start||end>src.len||src[end-1]!='}': return false
+ if e.flag&&!str.starts_with(src[start..end],"move"): return false
+ if !e.flag:
+  if src[start]!='|'||e.b==0: return false
+  // Preserve the statement fallback when the callback parameter types are unknown.
+  for i..e.b: if tree.lam_params[e.a+i].ty==NO: return false
  last=e.line
  while last<idx.offs.len&&idx.offs[last]<end: last++
- if last==e.line: return false
+ if last==e.line&&e.flag: return false
  inline_qq=true;v.put("/* qq */ ")
  for row in e.line..last+1:
   if row>e.line: v.line(row,true)
@@ -176,7 +181,8 @@ _moved_source(use v *View,e Expr,start uint) bool uses alloc:
 pkg source_callback(use v *View,e,call Expr) bool uses alloc:
  if in_string||e.line==0||e.line>idx.offs.len||e.col==0: return false
  start=idx.offs[e.line-1]+e.col-1
- if e.flag: return _moved_source(v,e,start)
+ if e.ival>0: return _braced_source(v,e,start)
+ if e.flag: return false
  if e.d!=1: return false
  end=call.end as uint
  if end<=start||end>src.len||src[start]!='|'||src[end-1]!=')': return false

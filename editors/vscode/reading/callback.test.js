@@ -139,10 +139,61 @@ main() int uses alloc sync:
   assert.equal(sibling.lines[row(sibling.text, arg.at) - 1], row(two, arg.start))
 }
 
+function bracedScopedFallback(read) {
+  const fixture = `import std/par
+import std/vec
+
+total() uint uses alloc sync:
+ use lock=par.shared_lock(vec.new<uint>()) // acquired
+ lock.mutate(|v *Vec<uint>| { // entry 🚦
+  // inside λ
+  v.push(10)
+  v.push(20) // last write
+ }) // released
+ lock.with_mut(|v *Vec<uint>| v.len)
+`
+  const row = (text, offset) => text.slice(0, offset).split('\n').length
+  const marker = '/* qq */ '
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const view = read(source, 3)
+    assert.ok(view.mixed && !view.paused, view.text)
+    assert.match(view.text, /func total\(\) uint/)
+    assert.match(view.text, /defer lock\.close\(\)/)
+    assert.match(view.text, /return lock\.with_mut\(/)
+    assert.doesNotMatch(view.text, /^\/\/ qq \| total/m)
+    const from = source.indexOf('|v *Vec<uint>|')
+    const to = source.indexOf('}) // released', from) + 1
+    const start = view.text.indexOf(marker) + marker.length
+    const span = source.slice(from, to).replaceAll(eol, '\n')
+    assert.equal(view.text.slice(start, start + span.length), span)
+    const local = source.slice(from, to)
+    for (const match of local.matchAll(/\b(?:v|Vec|uint|push|10|20)\b/g)) {
+      const at = from + match.index
+      const hits = view.sites.filter(site => site.start === at)
+      assert.equal(hits.length, 1, [match[0], view.text])
+      assert.equal(hits[0].at, start + source.slice(from, at).replaceAll(eol, '\n').length)
+      assert.equal(view.lines[row(view.text, hits[0].at) - 1], row(source, at), match[0])
+    }
+    for (const note of ['acquired', 'entry 🚦', 'inside λ', 'last write', 'released']) {
+      const at = view.text.indexOf(`// ${note}`)
+      assert.ok(at >= 0, view.text)
+      assert.equal(view.text.lastIndexOf(`// ${note}`), at, note)
+      assert.equal(view.lines[row(view.text, at) - 1], row(source, source.indexOf(`// ${note}`)), note)
+    }
+  }
+  const opening = fixture.indexOf('|v *Vec<uint>|')
+  const closing = fixture.indexOf('}) // released', opening)
+  const onOneRow = read(fixture.slice(0, opening) + '|v *Vec<uint>| { v.push(10); v.push(20) }' +
+    fixture.slice(closing + 1), 3)
+  assert.match(onOneRow.text, /lock\.mutate\(\/\* qq \*\/ \|v \*Vec<uint>\| \{ v\.push\(10\); v\.push\(20\) \}/)
+}
+
 module.exports = function checkCallbacks(read, style) {
   if (style === 3) {
     explicitGeneric(read)
     movedFallback(read)
+    bracedScopedFallback(read)
     const input = `struct Row: id uint
 invoke(f Fn(uint) uint) uint: f(7)
 fold(xs *Vec<Row>):
