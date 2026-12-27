@@ -262,7 +262,8 @@ File._range_lock(op int,offset,len uint) int!io|unsupported uses io:
 /// For portable use, avoid overlapping acquisitions in the same process and use one locking API throughout your protocol.
 File.try_lock_range(offset,len uint,exclusive bool) bool!io|unsupported uses io:
  _range_lock(if exclusive: 2 else: 1,offset,len)? ==0
-/// Releases the exact range previously locked through this file.
+/// POSIX allows unlocking a subrange through any descriptor for the file in this process.
+/// Windows requires the handle that took the lock and the exact range.
 File.unlock_range(offset,len uint)!io|unsupported uses io:
  _range_lock(3,offset,len)? ==0 else io
 /// Checks whether the requested lock would conflict. Another process may lock the range after this call.
