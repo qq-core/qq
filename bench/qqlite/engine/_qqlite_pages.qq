@@ -139,8 +139,8 @@ _Tree._pack(out *Buf,zero str,page,first,end uint,children const []_Child)!toola
   if !index: at+=encode(out[at..],ids[i] as uint)
   stop=cell.start+cell.local
   if cell.local>0:
-   dst=out[at..at+cell.local]
-   for k,b in data[cell.start..stop]: dst[k]=b
+   dst=out[at..at+cell.local];src=data[cell.start..stop]
+   for k..src.len: dst[k]=src[k]
   if cell.local<cell.n:
    next=_overflow(out,data[stop..ends[i]],zero,page)?
    bytes.write_u32_be(out[..],at+cell.local,next)

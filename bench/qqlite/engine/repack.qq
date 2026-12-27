@@ -3,6 +3,7 @@
 import _qqlite_btree as bt
 import std/bytes
 import std/io
+import std/str
 
 _repack(data str) Buf!bt.Err uses alloc:
  r=bt.open(data)?
@@ -15,7 +16,18 @@ _repack(data str) Buf!bt.Err uses alloc:
  w.finish((r.change+1)&0xffff_ffff,r.schema,r.user_version,r.app_id,bytes.read_u32_be(data,48))?
 
 main() int uses alloc io:
+ if args_len()>2: return 2
  src=io.read_stdin_limit(16<<20) !_: return 2
  dst=_repack(src.as_str()) !_: return 3
+ if args_len()==2:
+  count=str.parse_u64_strict(arg(1)) !_: return 2
+  if count==0: return 2
+  elapsed=0
+  for _..count:
+   start=clock_ns()
+   got=_repack(src.as_str()) !_: return 3
+   elapsed+=clock_ns()-start
+   if got.as_str()!=dst.as_str(): return 5
+  eputs(f"{elapsed}")
  io.write_stdout(dst.as_str()) !write: return 4
  0
