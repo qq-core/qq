@@ -1,31 +1,53 @@
-use super::{CallableErrors, Effects, StructId, Ty, TyId, TypeArena};
+use super::{CallableErrors, Effects, StructId, Ty, TyId, TypeArena, is_scalar_type_name};
+use crate::parser::is_upper_ident;
+
+type ErrorTagCheck<'a> = Option<&'a dyn Fn(&str) -> bool>;
+
+// An optional return or a type argument must have a recognizable type head.
+fn starts_type_for_repair(text: &str) -> bool {
+    let text = text.trim_start_matches('(');
+    if text.starts_with(['*', '[', '?']) || is_upper_ident(text) { return true; }
+    let end = text.bytes().position(|b| !b.is_ascii_alphanumeric() && b != b'_').unwrap_or(text.len());
+    let (head, tail) = text.split_at(end);
+    matches!(head, "fn" | "const") || is_scalar_type_name(head) || tail.starts_with('[')
+        || tail.strip_prefix('.').is_some_and(is_upper_ident)
+}
 
 impl TypeArena {
     pub fn display(&self, id: TyId) -> String { self.display_with(id, &|_| None) }
 
     pub(crate) fn display_with(&self, id: TyId, label: &impl Fn(StructId) -> Option<String>) -> String {
-        self.display_named(id, label, &|_| None)
+        self.display_named(id, label, &|_, name| name.to_owned(), None)
     }
 
     pub(crate) fn display_qualified<'a>(&self, id: TyId, module: &impl Fn(usize) -> Option<&'a str>) -> String {
-        self.display_named(id, &|_| None, module)
-    }
-
-    fn display_named<'a>(&self, id: TyId, label: &impl Fn(StructId) -> Option<String>, module: &impl Fn(usize) -> Option<&'a str>) -> String {
-        let display = |ty| self.display_named(ty, label, module);
-        let list = |ids: &[TyId]| ids.iter().map(|&t| display(t)).collect::<Vec<_>>().join(", ");
-        let name_of = |mi, name: &str| match module(mi) {
+        self.display_named(id, &|_| None, &|mi, name| match module(mi) {
             Some(prefix) => format!("{prefix}.{name}"),
             None => name.to_owned(),
-        };
+        }, None)
+    }
+
+    pub(crate) fn display_for_edit(
+        &self, id: TyId, spelling: &impl Fn(usize, &str) -> Option<String>, bare_tag: &impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let text = self.display_named(id, &|_| None, &|mi, name| {
+            spelling(mi, name).unwrap_or_else(|| "<err>".to_owned())
+        }, Some(bare_tag));
+        (!text.contains("<err>")).then_some(text)
+    }
+
+    fn display_named(
+        &self, id: TyId, label: &impl Fn(StructId) -> Option<String>,
+        name_of: &impl Fn(usize, &str) -> String, bare_tag: ErrorTagCheck<'_>,
+    ) -> String {
+        let display = |ty| self.display_named(ty, label, name_of, bare_tag);
+        let render = (&display, bare_tag);
+        let list = |ids: &[TyId]| ids.iter().map(|&t| {
+            let text = display(t);
+            if bare_tag.is_some() && !starts_type_for_repair(&text) { "<err>".into() } else { text }
+        }).collect::<Vec<_>>().join(", ");
         let nominal = |mi, name: &str, origin: &Option<(usize, String, Vec<TyId>)>| match origin {
-            Some((mi, n, args)) => {
-                let args = list(args);
-                match module(*mi) {
-                    Some(prefix) => format!("{prefix}.{n}<{args}>"),
-                    None => format!("{n}<{args}>"),
-                }
-            }
+            Some((mi, n, args)) => format!("{}<{}>", name_of(*mi, n), list(args)),
             None => name_of(mi, name),
         };
         match self.get(id) {
@@ -53,12 +75,15 @@ impl TypeArena {
                     || matches!(base, Ty::Struct(sid) if self.structs[sid.0 as usize].name.starts_with("__tup$") || self.structs[sid.0 as usize].erased_signature.is_some());
                 if prefix { format!("[{len}]{}", display(*inner)) } else { format!("{}[{len}]", display(*inner)) }
             }
-            Ty::Opt(inner) => format!("?{}", display(*inner)),
+            Ty::Opt(inner) => {
+                let space = if matches!(self.get(*inner), Ty::Opt(_)) { " " } else { "" };
+                format!("?{space}{}", display(*inner))
+            }
             Ty::Struct(sid) => {
                 let s = &self.structs[sid.0 as usize];
                 if let Some(sig) = s.erased_signature {
                     let Ty::Closure { params, ret, effects, .. } = self.get(sig) else { unreachable!() };
-                    return self.display_callable("OwnedFn", params, *ret, *effects, self.erased_errors(id), &display);
+                    return self.display_callable("OwnedFn", params, *ret, *effects, self.erased_errors(id), render);
                 }
                 if let Some(text) = label(*sid) { return text; }
                 if s.name.starts_with("__tup$") {
@@ -73,13 +98,18 @@ impl TypeArena {
                 let i = &self.ifaces[iid.0 as usize];
                 name_of(i.module, &i.name)
             }
-            Ty::FnPtr { params, ret, errors } => self.display_callable("fn", params, *ret, Effects::EMPTY, errors.as_deref(), &display),
-            Ty::Closure { params, ret, effects, errors } => self.display_callable("Fn", params, *ret, *effects, errors.as_deref(), &display),
+            Ty::FnPtr { params, ret, errors } => {
+                self.display_callable("fn", params, *ret, Effects::EMPTY, errors.as_deref(), render)
+            }
+            Ty::Closure { params, ret, effects, errors } => {
+                self.display_callable("Fn", params, *ret, *effects, errors.as_deref(), render)
+            }
         }
     }
 
     fn display_callable(&self, head: &str, params: &[TyId], ret: TyId, effects: Effects,
-                        errors: Option<&CallableErrors>, display: &impl Fn(TyId) -> String) -> String {
+                        errors: Option<&CallableErrors>,
+                        (display, bare_tag): (&impl Fn(TyId) -> String, ErrorTagCheck<'_>)) -> String {
         let params = params.iter().copied().map(display).collect::<Vec<_>>().join(", ");
         let mut s = format!("{head}({params})");
         if ret != self.void {
@@ -88,9 +118,13 @@ impl TypeArena {
             while let Ty::Ptr { inner: t, .. } | Ty::Slice { inner: t, .. } | Ty::Array { inner: t, .. } | Ty::Opt(t) = self.get(inner) {
                 inner = *t;
             }
-            s.push(' ');
-            let nested = self.erased_errors(inner).is_some()
-                || matches!(self.get(inner), Ty::Closure { errors: Some(_), .. } | Ty::FnPtr { errors: Some(_), .. });
+            s.push_str(if bare_tag.is_some() && !starts_type_for_repair(&text) { " -> " } else { " " });
+            let ty = self.get(inner);
+            let has_contract = self.erased_errors(inner).is_some()
+                || matches!(ty, Ty::Closure { errors: Some(_), .. } | Ty::FnPtr { errors: Some(_), .. });
+            let callable = matches!(ty, Ty::FnPtr { .. } | Ty::Closure { .. })
+                || matches!(ty, Ty::Struct(sid) if self.structs[sid.0 as usize].erased_signature.is_some());
+            let nested = has_contract || (callable && (errors.is_some() || !effects.is_empty()));
             if nested { s.push('('); }
             s.push_str(&text);
             if nested { s.push(')'); }
@@ -101,8 +135,10 @@ impl TypeArena {
                 if set.is_empty() { s.push_str("{}"); }
                 for (i, tag) in set.iter().enumerate() {
                     if i != 0 { s.push('|'); }
+                    let payload = set.payload(tag);
+                    if payload.is_none() && bare_tag.is_some_and(|check| !check(tag)) { return "<err>".to_owned(); }
                     s.push_str(tag);
-                    if let Some(ty) = set.payload(tag) { s.push('('); s.push_str(&display(ty)); s.push(')'); }
+                    if let Some(ty) = payload { s.push('('); s.push_str(&display(ty)); s.push(')'); }
                 }
             }
         }

@@ -2,19 +2,39 @@
 import tys.*
 import erased: contract, signature
 
-_spelling(ctx *ast.Ctx, mi uint, name str, labels ?*map.StrMap, qualified bool) str:
+_spelling(sm *Sema, mi uint, name str, labels ?*map.StrMap, qualified bool, source ?uint) str:
+ if from=source: return imports.type_repair_name(sm,from,mi,name) ?? "<err>"
+ ctx=sm.ctx
  if qualified && mi<ctx.mods.len: return pool.join3(&ctx.sp,ctx.mods[mi].name,".",name)
  if index = labels:
   if (index.get(name) ?? 0) != 0: return pool.join3(&ctx.sp, ctx.mods[mi].name, ".", name)
  name
 
-_inst_name(sm *Sema, name str, start,n uint, labels ?*map.StrMap, closure ?*bool, qualified bool) str:
+// An optional return or a type argument must have a recognizable type head.
+_starts_type_for_repair(text str) bool:
+ i=0
+ while i<text.len&&text[i]=='(': i++
+ rest=text[i..]
+ if rest.len==0: return false
+ if (rest[0] in '*','[','?')||pool.is_upper(rest): return true
+ n=0
+ while n<rest.len:
+  b=rest[n]
+  if !(('a'<=b<='z')||('A'<=b<='Z')||('0'<=b<='9')||b=='_'): break
+  n++
+ head=rest[..n]
+ if (head in "fn","const")||pool.is_scalar_name(head): return true
+ n<rest.len&&(rest[n]=='['||rest[n]=='.'&&pool.is_upper(rest[n+1..]))
+
+_inst_name(sm *Sema, name str, start,n uint, labels ?*map.StrMap, closure ?*bool, qualified bool, source ?uint) str:
  sb = str.buf_new()
  sb.push(name)
  sb.push_byte('<')
  for i..n:
   if i > 0: sb.push(", ")
-  sb.push(format(sm, sm.tids[start+i], labels, closure, qualified))
+  arg=format(sm,sm.tids[start+i],labels,closure,qualified,source)
+  if source!=none&&!_starts_type_for_repair(arg) {sb.close();return "<err>"}
+  sb.push(arg)
  sb.push_byte('>')
  sm.ctx.sp.take(&sb)
 
@@ -32,7 +52,8 @@ _prefix(t Ty) str:
  if t.flag: "const *" else: "*"
 
 // Only checked result labels expand owned closures. Ordinary type names keep their identity.
-pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool, qualified bool=false) str uses alloc mem:
+pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool,
+ qualified bool=false, source ?uint=none) str uses alloc mem:
  if id <= T_BYTES: return _scalar_text(id)
  t = tys[id]
  match t.kind:
@@ -45,69 +66,77 @@ pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool, qualified
     part = tys[cur]
     cur = part.a
     sb.push(_prefix(part))
+    // Adjacent markers would lex as the coalescing operator.
+    if part.kind == K_OPT && tys[cur].kind == K_OPT: sb.push_byte(' ')
    if tys[cur].kind == K_ARRAY:
     a = tys[cur]
     pre = sm.prefix_array(cur)
-    elem = format(sm, a.a, labels, closure, qualified)
+    elem = format(sm, a.a, labels, closure, qualified, source)
     if !pre: sb.push(elem)
     sb.push_byte('[')
     sb.push_u64(a.b)
     sb.push_byte(']')
     if pre: sb.push(elem)
-   else: sb.push(format(sm, cur, labels, closure, qualified))
+   else: sb.push(format(sm, cur, labels, closure, qualified, source))
    ctx.sp.take(&sb)
   K_STRUCT:
    si = structs[t.a]
    if sm.erased.types.len > 0:
     sig = signature(sm, id)
     if sig != ast.NO:
-     if ec=contract(sm,id): return _callable(sm,tys[sig],"OwnedFn(",labels,closure,qualified,ec)
-     text = format(sm, sig, labels, closure, qualified)
+     if ec=contract(sm,id): return _callable(sm,tys[sig],"OwnedFn(",labels,closure,qualified,source,ec)
+     text = format(sm, sig, labels, closure, qualified, source)
      return pool.join2(&ctx.sp, "Owned", text)
    if found = closure:
     if si.invoke_plus_one != 0:
      *found = true
      return owned.fmt_invoke(sm, si.invoke_plus_one-1)
    if si.is_mono:
-    name = _spelling(ctx, si.orig_mod, si.orig_name, labels, qualified)
-    return _inst_name(sm, name, si.orig_s, si.orig_n, labels, closure, qualified)
-   if !str.starts_with(si.name, "__tup$"): return _spelling(ctx, si.module, si.name, labels, qualified)
+    name = _spelling(sm, si.orig_mod, si.orig_name, labels, qualified, source)
+    return _inst_name(sm, name, si.orig_s, si.orig_n, labels, closure, qualified, source)
+   if !str.starts_with(si.name, "__tup$"): return _spelling(sm, si.module, si.name, labels, qualified, source)
    sb = str.buf_new()
    sb.push_byte('(')
    for i..si.f_n:
     if i > 0: sb.push(", ")
-    sb.push(format(sm, sfields[si.f_s+i].ty, labels, closure, qualified))
+    sb.push(format(sm, sfields[si.f_s+i].ty, labels, closure, qualified, source))
    sb.push_byte(')')
    ctx.sp.take(&sb)
   K_ENUM:
    en = enums[t.a]
    if en.is_mono:
-    name = _spelling(ctx, en.orig_mod, en.orig_name, labels, qualified)
-    return _inst_name(sm, name, en.orig_s, en.orig_n, labels, closure, qualified)
-   _spelling(ctx, en.module, en.name, labels, qualified)
-  K_IFACE: _spelling(ctx, ifaces[t.a].module, ifaces[t.a].name, labels, qualified)
-  K_FNPTR | K_CLOSURE: _callable(sm,t,if t.kind==K_CLOSURE: "Fn(" else: "fn(",labels,closure,qualified,borrowed_call.contract(sm,id))
+    name = _spelling(sm, en.orig_mod, en.orig_name, labels, qualified, source)
+    return _inst_name(sm, name, en.orig_s, en.orig_n, labels, closure, qualified, source)
+   _spelling(sm, en.module, en.name, labels, qualified, source)
+  K_IFACE: _spelling(sm, ifaces[t.a].module, ifaces[t.a].name, labels, qualified, source)
+  K_FNPTR | K_CLOSURE:
+   head=if t.kind==K_CLOSURE: "Fn(" else: "fn("
+   _callable(sm,t,head,labels,closure,qualified,source,borrowed_call.contract(sm,id))
   _: "?"
 
-_ret_has_contract(sm const *Sema,id uint) bool:
- if sm.erased.errors.len==0 && sm.erased.borrowed.errors.len==0: return false
+_ret_needs_group(sm const *Sema,id uint,has_suffix bool) bool:
+ if !has_suffix && sm.erased.errors.len==0 && sm.erased.borrowed.errors.len==0: return false
  cur=id
  while sm.tys[cur].kind in K_PTR,K_SLICE,K_OPT,K_ARRAY: cur=sm.tys[cur].a
+ if has_suffix && (sm.tys[cur].kind in K_FNPTR,K_CLOSURE || signature(sm,cur)!=ast.NO): return true
  erased.contract(sm,cur)!=none || borrowed_call.contract(sm,cur)!=none
 
-_callable(use sm *Sema,t Ty,head str,labels ?*map.StrMap,closure ?*bool,qualified bool,errors ?erased.Contract=none) str uses alloc mem:
+_callable(use sm *Sema,t Ty,head str,labels ?*map.StrMap,closure ?*bool,qualified bool,
+ source ?uint,errors ?erased.Contract=none) str uses alloc mem:
  sb=str.buf_new()
  sb.push(head)
  for i..t.b:
   if i>0: sb.push(", ")
-  sb.push(format(sm,tids[t.a+i],labels,closure,qualified))
+  sb.push(format(sm,tids[t.a+i],labels,closure,qualified, source))
  sb.push_byte(')')
  rt=if t.kind==K_CLOSURE: clos_ret(t) else: t.c
  if rt!=T_VOID:
-  grouped=_ret_has_contract(sm,rt)
-  sb.push_byte(' ')
+  grouped=_ret_needs_group(sm,rt,errors!=none || (t.kind==K_CLOSURE && clos_eff(t)!=0))
+  text=format(sm,rt,labels,closure,qualified,source)
+  if source!=none&&!_starts_type_for_repair(text): sb.push(" -> ")
+  else: sb.push_byte(' ')
   if grouped: sb.push_byte('(')
-  sb.push(format(sm,rt,labels,closure,qualified))
+  sb.push(text)
   if grouped: sb.push_byte(')')
  if ec=errors:
   sb.push_byte('!')
@@ -115,10 +144,17 @@ _callable(use sm *Sema,t Ty,head str,labels ?*map.StrMap,closure ?*bool,qualifie
    if ec.n==0: sb.push("{}")
    for i..ec.n:
     if i>0: sb.push_byte('|')
-    slot=ec.start+i; sb.push(strs[slot]); ty=err_payload.ty(sm,slot)
+    slot=ec.start+i; tag=strs[slot]; ty=err_payload.ty(sm,slot)
+    if from=source:
+     if ty==ast.NO && !imports.bare_error_tag(sm,from,tag) { sb.close(); return "<err>" }
+    sb.push(tag)
     if ty!=ast.NO:
-     sb.push_byte('('); sb.push(format(sm,ty,labels,closure,qualified)); sb.push_byte(')')
+     sb.push_byte('('); sb.push(format(sm,ty,labels,closure,qualified, source)); sb.push_byte(')')
  if t.kind==K_CLOSURE && clos_eff(t)!=0:
   sb.push(" uses ")
   sb.push(safety_util.fmt_eff(&ctx.sp, clos_eff(t)))
  ctx.sp.take(&sb)
+
+pkg format_for_edit(sm *Sema,id,from uint) ?str uses alloc mem:
+ text=format(sm,id,none,none,source=from)
+ if str.contains(text,"<err>"): none else: text

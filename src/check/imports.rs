@@ -293,6 +293,26 @@ impl Checker<'_> {
         Some((alias, tmi))
     }
 
+    pub(super) fn bare_error_tag(&self, mi: usize, tag: &str) -> bool {
+        self.known_aliases.is_empty() || (!self.has_err_alias(mi, tag)
+            && matches!(self.find_imported_mod_ro(mi, tag, Self::has_err_alias), Ok(None)))
+    }
+
+    pub(super) fn type_repair_name(&self, from: usize, owner: usize, name: &str) -> Option<String> {
+        let module = self.modules.get(owner)?;
+        if !is_qualifier_ident(name) || self.hidden(from, owner, name) { return None; }
+        if from == owner { return (!crate::types::is_scalar_type_name(name)).then(|| name.to_owned()); }
+        let resolves = |alias: &str| {
+            is_qualifier_ident(alias) && self.lookup_member_mod(from, alias, name) == Some(owner)
+        };
+        let prefix = self.mod_aliases[from].keys().map(String::as_str).filter(|alias| resolves(alias)).min()
+            .or_else(|| {
+                let name = module.name.as_str();
+                resolves(name).then_some(name)
+            })?;
+        Some(format!("{prefix}.{name}"))
+    }
+
     pub(super) fn resolve_unqual_type(&mut self, mi: usize, name: &str, span: Span, report: bool) -> Result<Option<TyId>, ()> {
         if let Some(ty) = self.resolve_local_type(mi, name) { return Ok(Some(ty)); }
         if let Some(tmi) = self.resolve_imported_mod(mi, name, span, report, Self::has_type)? {

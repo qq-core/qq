@@ -164,14 +164,21 @@ impl Checker<'_> {
             if !tags.is_empty() { tags.push('|'); }
             tags.push_str(tag);
             if let Some(ty) = ctx.raised_errs.payload(tag) {
-                let label = self.types.display(ty);
+                let edit_label = if f.is_mono { None } else {
+                    self.types.display_for_edit(
+                        ty, &|owner, name| self.type_repair_name(f.module, owner, name),
+                        &|tag| self.bare_error_tag(f.module, tag),
+                    )
+                };
+                may_fix &= edit_label.is_some();
+                let label = edit_label.unwrap_or_else(|| self.types.display(ty));
                 if label.contains("<err>") { may_fix = false; }
                 else {
                     tags.push('(');
                     tags.push_str(&label);
                     tags.push(')');
                 }
-            }
+            } else { may_fix &= self.bare_error_tag(f.module, tag); }
             if self.excluded.get(&fid).is_some_and(|set| set.contains(tag)) { may_fix = false; }
         }
         if tags.is_empty() { return; }

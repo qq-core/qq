@@ -196,8 +196,8 @@ _scan_list(sm *Sema, mi, head uint, nm str, pk uint, fi, ln, col uint, rep bool,
  hit0 = _scan_ro(sm, mi, head, nm, pk, &hit1)
  if hit1 != NO:
   if rep:
-   a = _ambiguity_qualifier(sm, mi, hit0, nm, fi, scope)
-   b = _ambiguity_qualifier(sm, mi, hit1, nm, fi, scope)
+   a = _ambiguity_qualifier(sm, mi, hit0, nm, scope)
+   b = _ambiguity_qualifier(sm, mi, hit1, nm, scope)
    sp = &sm.ctx.sp
    if a.len == 0 || b.len == 0:
     p = join3(sp, "ambiguous symbol '", nm, "', use separate import aliases to qualify it")
@@ -233,16 +233,10 @@ resolve_prelude(sm const *Sema, mi uint, nm str, pk uint) uint uses alloc mem:
   if t!=mi && sm.ctx.mods[t].is_std && has_sym(sm,t,nm,pk) && !hidden(sm.ctx,mi,t,nm): return t
  NO
 
-// Filename-derived aliases may contain punctuation or be keywords.
-_type_qualifier(ctx *Ctx, fi uint, alias str) bool uses alloc mem io:
- if alias.len == 0 || !str.is_alpha(alias[0]): return false
- for b in alias: if !str.is_alnum(b): return false
- use tokens = lex.lex_vec(ctx, fi, alias)
- tokens[0].kind == tok.TK_IDENT
-
-_ambiguity_qualifier(sm *Sema, mi, owner uint, name str, fi uint, scope ?*chk.FnCtx) str uses alloc mem io:
+_ambiguity_qualifier(sm *Sema, mi, owner uint, name str, scope ?*chk.FnCtx) str uses alloc mem io:
  defined = sm.ctx.mods[owner].name
- if sm.lookup_member_mod(mi, defined, name) == owner && _type_qualifier(sm.ctx, fi, defined) && !_qualifier_shadowed(sm, mi, defined, scope): return defined
+ if sm.lookup_member_mod(mi, defined, name) == owner && tok.source_identifier(defined):
+  if !_qualifier_shadowed(sm, mi, defined, scope): return defined
  m = sm.ctx.mods[mi]
  chosen = ""
  for i..m.imp_n:
@@ -250,7 +244,8 @@ _ambiguity_qualifier(sm *Sema, mi, owner uint, name str, fi uint, scope ?*chk.Fn
   if resolve_imp_mod(sm, imp) == NO: continue
   alias = import_alias(imp)
   if chosen.len != 0 && !str_lt(alias, chosen): continue
-  if sm.lookup_member_mod(mi, alias, name) == owner && _type_qualifier(sm.ctx, fi, alias) && !_qualifier_shadowed(sm, mi, alias, scope): chosen = alias
+  if sm.lookup_member_mod(mi, alias, name) != owner || !tok.source_identifier(alias): continue
+  if !_qualifier_shadowed(sm, mi, alias, scope): chosen = alias
  chosen
 
 // A qualified value can be parsed as a receiver, enum variant, or type property.
@@ -262,11 +257,27 @@ _qualifier_shadowed(sm *Sema, mi uint, name str, scope ?*chk.FnCtx) bool uses al
  if resolve_imported(sm,mi,name,PK_BODY_ASSIGN,0,0,0,false)!=NO: return true
  resolve_prelude(sm,mi,name,PK_TYPE)!=NO || resolve_prelude(sm,mi,name,PK_GTYPE)!=NO
 
+// Choose a spelling that resolves to the same declaration in the edited signature.
+pkg type_repair_name(sm *Sema,from,owner uint,name str) ?str uses alloc mem:
+ if owner>=sm.ctx.mods.len || !tok.source_identifier(name) || hidden(sm.ctx,from,owner,name): return none
+ if owner==from: return if scalar_by_name(name)==NO: name else: none
+ m=sm.ctx.mods[from]; chosen=""
+ for i..m.imp_n:
+  imp=sm.ctx.imports[m.imp_s+i]
+  if resolve_imp_mod(sm,imp)==NO: continue
+  alias=import_alias(imp)
+  if chosen.len>0 && !str_lt(alias,chosen): continue
+  if tok.source_identifier(alias) && sm.lookup_member_mod(from,alias,name)==owner: chosen=alias
+ if chosen.len==0:
+  chosen=sm.ctx.mods[owner].name
+  if !tok.source_identifier(chosen) || sm.lookup_member_mod(from,chosen,name)!=owner: return none
+ join3(&sm.ctx.sp,chosen,".",name)
+
 // Only explicit nongeneric signatures use the suggested type for recovery.
 pkg missing_generic_module(sm *Sema, mi uint, nm str, arity, fi, ln, col uint, rep, recover bool) uint uses alloc mem io:
  if !rep: return NO
  if !sm.ctx.silent:
-  chosen, hit = _generic_qualifier(sm, mi, nm, arity, fi)
+  chosen, hit = _generic_qualifier(sm, mi, nm, arity)
   if hit != NO:
    msg = f"unknown generic type '{nm}', qualify as '{chosen}.{nm}'"
    err_code(sm.ctx, "E102", fi, ln, col, sm.ctx.sp.take(&msg))
@@ -274,7 +285,7 @@ pkg missing_generic_module(sm *Sema, mi uint, nm str, arity, fi, ln, col uint, r
  err_code(sm.ctx, "E102", fi, ln, col, join3(&sm.ctx.sp, "unknown generic type '", nm, "'"))
  NO
 
-_generic_qualifier(sm *Sema, mi uint, nm str, arity, fi uint) (str, uint) uses alloc mem io:
+_generic_qualifier(sm *Sema, mi uint, nm str, arity uint) (str, uint) uses alloc mem:
  m = sm.ctx.mods[mi]
  hit = NO; chosen = ""; kb byte[128]
  for i in m.imp_s..m.imp_s+m.imp_n:
@@ -290,7 +301,7 @@ _generic_qualifier(sm *Sema, mi uint, nm str, arity, fi uint) (str, uint) uses a
   hit = tmi
   alias = import_alias(imp)
   if sm.lookup_mod(mi, alias) != tmi || sm.lookup_member_mod(mi, alias, nm) != tmi: continue
-  if (chosen.len == 0 || str_lt(alias, chosen)) && _type_qualifier(sm.ctx, fi, alias): chosen = alias
+  if (chosen.len == 0 || str_lt(alias, chosen)) && tok.source_identifier(alias): chosen = alias
  if chosen.len == 0: return ("", NO)
  (chosen, hit)
 
@@ -326,14 +337,19 @@ lookup_const_arr(sm *Sema, mi uint, nm str, fi, ln, col uint, rep bool) uint use
  sm.const_arr_map.get(k1) ?? NO
 
 // Read-only lookup for queries that cannot emit a new ambiguity diagnostic.
-pkg imported(sm const *Sema, mi uint, nm, k0 str, pk uint) uint:
+pkg imported(sm const *Sema, mi uint, nm, k0 str, pk uint, keep_ambiguous bool=false) uint:
  if mi >= sm.has_imp.len || sm.has_imp[mi] == 0 || is_priv(nm): return NO
  h1 = NO; itmi = NO
  if (sm.has_imp[mi] & IK_LIST) != 0:
   if sh = sm.sel_head.get(k0): itmi = _scan_ro(sm, mi, sh, nm, pk, &h1)
  if itmi == NO && h1 == NO && sm.glob_head[mi] != NO: itmi = _scan_ro(sm, mi, sm.glob_head[mi], nm, pk, &h1)
- if h1 != NO || itmi == NO: return NO
+ if h1 != NO: return if keep_ambiguous: IMP_AMBIG else: NO
  itmi
+
+pkg bare_error_tag(sm *Sema,mi uint,tag str) bool uses alloc mem:
+ if sm.ealias_map.len==0: return true
+ kb byte[128]; key=key_mi_buf(kb,mi,tag,&sm.ctx.sp)
+ sm.ealias_map.get(key)==none && imported(sm,mi,tag,key,PK_ERRALIAS,true)==NO
 
 lookup_err_alias(sm *Sema, mi uint, nm str, fi, ln, col uint, rep bool) uint uses alloc mem io:
  kbuf byte[128]

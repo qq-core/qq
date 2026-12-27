@@ -268,12 +268,17 @@ _missing(fc *FnCtx, fid uint) bool uses alloc mem io:
   if !ok:
    if fc.in_fp: return true
    if sb.len>0: sb.push_byte('|')
-   sb.push(tg)
    t=_typed(fc.raised_types[..],tg)
-   if t!=NO:
-    label=sm.fmt_ty(t)
-    if str.contains(label,"<err>"): may_fix=false
-    else { sb.push_byte('('); sb.push(label); sb.push_byte(')') }
+   if t==NO:
+    if !imports.bare_error_tag(sm,f.module,tg): may_fix=false
+    sb.push(tg)
+    continue
+   spelling=if f.is_mono: none else: ty_text.format_for_edit(sm,t,f.module)
+   if spelling==none: may_fix=false
+   label=spelling ?? sm.fmt_ty(t)
+   bad_type=str.contains(label,"<err>")
+   if bad_type: may_fix=false
+   _write_member(&sb,tg,if bad_type: "" else: label)
  if sb.len == 0: return false
  ms = sm.ctx.sp.take(&sb)
  msg = pool.join2(&sm.ctx.sp, pool.join3(&sm.ctx.sp, "function '", safety_util.fn_disp(sm, f), "' raises undeclared error(s): "), ms)
