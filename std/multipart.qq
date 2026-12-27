@@ -10,40 +10,40 @@ const _BCHARS uint[4]=[0xa7ff_fb81_0000_0000,0x07ff_fffe_87ff_fffe,0,0]
 /// In a quoted pair a backslash escapes the next byte. Both bytes are preserved.
 /// A lone trailing backslash escapes the closing quote and fails with badmultipart.
 /// An absent filename differs from an empty one. A missing part Content-Type gives "".
-struct Part: name str, filename ?str, content_type, data str
+struct Part: name str,filename ?str,content_type,data str
 
 struct Reader:
- _rest, _boundary str
- _decoded_len uint
+ _body,_boundary str
+ _pos,_decoded_len uint
 
-struct _Params: boundary, name, filename ?str
+struct _Params: boundary,name,filename ?str
 
 // Tokens and quoted parameter values, including semicolons and quoted pairs.
 _params(src,kind str) ?_Params:
  if !http_wire.clean(src,false): return none
  s=str.trim(src)
  if s.len<kind.len||!str.eq_ignore_ascii(s[..kind.len],kind): return none
- s=str.trim_left(s[kind.len..]); p=_Params{}
+ s=str.trim_left(s[kind.len..]);p=_Params{}
  while s.len>0:
   if s[0]!=';': return none
   s=str.trim_left(s[1..])
   n=http_wire.token(s,0,s.len)?
-  key=s[..n]; s=str.trim_left(s[n..])
+  key=s[..n];s=str.trim_left(s[n..])
   if s.len==0||s[0]!='=': return none
-  s=str.trim_left(s[1..]); val=""
+  s=str.trim_left(s[1..]);val=""
   if s.len>0&&s[0]=='"':
    i=1
    while i<s.len&&s[i]!='"':
     if s[i]=='\\': i++
     i++
    if i>=s.len: return none
-   val=s[1..i]; s=s[i+1..]
+   val=s[1..i];s=s[i+1..]
   else:
    end=http_wire.token(s,0,s.len)?
-   val=s[..end]; s=s[end..]
-  if str.eq_ignore_ascii(key,"name") { if p.name!=none: return none; p.name=val }
-  elif str.eq_ignore_ascii(key,"filename") { if p.filename!=none: return none; p.filename=val }
-  elif str.eq_ignore_ascii(key,"boundary") { if p.boundary!=none: return none; p.boundary=val }
+   val=s[..end];s=s[end..]
+  if str.eq_ignore_ascii(key,"name") {if p.name!=none: return none;p.name=val}
+  elif str.eq_ignore_ascii(key,"filename") {if p.filename!=none: return none;p.filename=val}
+  elif str.eq_ignore_ascii(key,"boundary") {if p.boundary!=none: return none;p.boundary=val}
   s=str.trim_left(s)
  p
 
@@ -54,22 +54,22 @@ _padding_end(s str) uint:
 
 _boundary_len(b str) ?uint:
  if b.len==0||b.len>140||b[b.len-1]==' ': return none
- i=0; n=b.len
+ i=0;n=b.len
  while i<b.len:
-  c=b[i]; i++
+  c=b[i];i++
   if c=='\\':
    if i==b.len: return none
-   c=b[i]; i++; n--
+   c=b[i];i++;n--
   if ((_BCHARS[c>>6]>>(c&63))&1)==0: return none
  if n>70: none else: n
 
 _boundary_prefix(s,b str,n uint) bool:
  if n>s.len: return false
- i=0; j=0
+ i=0;j=0
  while i<b.len:
   if b[i]=='\\': i++
   if i==b.len||j>=n||s[j]!=b[i]: return false
-  i++; j++
+  i++;j++
  j==n
 
 // Return the next header block, "" after the closing delimiter, or none for a prefix.
@@ -103,10 +103,10 @@ reader(body str,content_type ?str) Reader!badmultipart:
  b=p.boundary else badmultipart
  n=_boundary_len(b) else badmultipart
  rest=_delim(body,b,n)? else badmultipart
- Reader{_rest=rest _boundary=b _decoded_len=n}
+ Reader{_body=body _pos=body.len-rest.len _boundary=b _decoded_len=n}
 
 _headers(s str,part *Part) ?uint:
- i=0; named=false
+ i=0;named=false
  while i<s.len:
   if str.starts_with(s[i..],"\r\n"):
    if !named: return none
@@ -115,12 +115,12 @@ _headers(s str,part *Part) ?uint:
   if col==s.len||s[col]!=':': return none
   end=http_wire.value_end(s,col+1,s.len)?
   if end==s.len: return none
-  key=s[i..col]; val=str.trim(s[col+1..end]); i=end+2
+  key=s[i..col];val=str.trim(s[col+1..end]);i=end+2
   if str.eq_ignore_ascii(key,"content-disposition"):
    if named: return none
    p=_params(val,"form-data")?
    part.name=p.name?
-   part.filename=p.filename; named=true
+   part.filename=p.filename;named=true
   elif str.eq_ignore_ascii(key,"content-type"):
    if val.len==0||part.content_type.len!=0: return none
    part.content_type=val
@@ -130,7 +130,7 @@ _headers(s str,part *Part) ?uint:
 /// Each call validates one part, including its form-data disposition and name.
 /// A malformed part fails without advancing. Read to the end before committing changes.
 Reader.next() ?Part!badmultipart:
- s=_rest
+ s=_body[_pos..]
  if s.len==0: return none
  part=Part{}
  start=_headers(s,&part) else badmultipart
@@ -138,17 +138,21 @@ Reader.next() ?Part!badmultipart:
  while str.find(s[i..],"\r\n--") as off:
   i+=off+2
   if _delim(s[i..],_boundary,_decoded_len)? as rest:
-   part.data=s[start..i-2]; _rest=rest
+   data_start=_pos+start;data_end=_pos+i-2
+   next_pos=_body.len-rest.len;_pos=next_pos
+   part.data=_body[data_start..data_end]
    return part
  fail badmultipart
 
 test "multipart keeps binary bytes, empty fields, repeated names and boundary prefixes":
- body="--a:b\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n\r\n--a:b\r\nCONTENT-DISPOSITION: Form-Data; filename=\"a;b\"; name=f\r\nContent-Type: application/octet-stream\r\n\r\n\0\xff\r\n--a:bX\r\n\r\n--a:b--\r\n"
- r=reader(body,"Multipart/Form-Data; boundary=\"a:b\"")?
+ body=str.buf_from("--a:b\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n")
+ body.push("\r\n--a:b\r\nCONTENT-DISPOSITION: Form-Data; filename=\"a;b\"; name=f\r\n")
+ body.push("Content-Type: application/octet-stream\r\n\r\n\0\xff\r\n--a:bX\r\n\r\n--a:b--\r\n")
+ r=reader(body.as_str(),"Multipart/Form-Data; boundary=\"a:b\"")?
  a=r.next()? else trap()
  assert(a.name=="f"&&a.filename==none&&a.data==""&&a.content_type=="")
  b=r.next()? else trap()
- assert(b.name=="f"&&(b.filename ?? "")=="a;b"&&b.content_type=="application/octet-stream")
+ assert(b.name=="f"&&(b.filename ??"")=="a;b"&&b.content_type=="application/octet-stream")
  assert(b.data=="\0\xff\r\n--a:bX\r\n"&&r.next()?==none&&r.next()?==none)
 
 _valid(s,ct str) bool:
@@ -165,23 +169,36 @@ test "multipart rejects malformed framing and ambiguous headers":
  assert(_valid("--x--",ct))
  r=reader("--x\r\nContent-Disposition: form-data; name=f; filename=\"\"\r\n\r\n\r\n--x--",ct)?
  p=r.next()? else trap()
- assert((p.filename ?? "!")==""&&p.data=="")
- for bad in ["text/plain; boundary=x","multipart/form-data","multipart/form-data;boundary=x;boundary=x","multipart/form-data;boundary=\"x \""]:
+ assert((p.filename ??"!")==""&&p.data=="")
+ for bad in [
+  "text/plain; boundary=x","multipart/form-data",
+  "multipart/form-data;boundary=x;boundary=x","multipart/form-data;boundary=\"x \""
+ ]:
   assert(!_valid("--x--",bad))
- for bad in ["--x\n","--x--\r\njunk","--x\r\n\r\n\r\n--x--","--x\r\nContent-Disposition: form-data; name=a\r\n\r\ndata","--x\r\nContent-Disposition: form-data; name=a; name=b\r\n\r\n\r\n--x--","--x\r\nContent-Disposition: form-data; name=\"x\r\n\r\n\r\n--x--"]:
+ for bad in [
+  "--x\n","--x--\r\njunk","--x\r\n\r\n\r\n--x--",
+  "--x\r\nContent-Disposition: form-data; name=a\r\n\r\ndata",
+  "--x\r\nContent-Disposition: form-data; name=a; name=b\r\n\r\n\r\n--x--",
+  "--x\r\nContent-Disposition: form-data; name=\"x\r\n\r\n\r\n--x--"
+ ]:
   assert(!_valid(bad,ct))
 
 test "multipart requires Content-Type and a closing quote":
  missing=false
- _=reader("--x--",none) !badmultipart { missing=true }
+ _=reader("--x--",none) !badmultipart {missing=true}
  assert(missing)
  ct="multipart/form-data; boundary=x"
- assert(!_valid("--x\r\nContent-Disposition: form-data; name=\"dir\\\"\r\n\r\nv\r\n--x--",ct))
- assert(_valid("--x\r\nContent-Disposition: form-data; name=\"dir\\\\\"\r\n\r\nv\r\n--x--",ct))
+ bad=str.buf_from("--x\r\nContent-Disposition: form-data; name=\"dir\\\"\r\n")
+ bad.push("\r\nv\r\n--x--")
+ assert(!_valid(bad.as_str(),ct))
+ good=str.buf_from("--x\r\nContent-Disposition: form-data; name=\"dir\\\\\"\r\n")
+ good.push("\r\nv\r\n--x--")
+ assert(_valid(good.as_str(),ct))
 
 test "multipart accepts RFC 2046 transport padding":
- body="--b \t\r\nContent-Disposition: form-data; name=x\r\n\r\nfirst\r\n--b \t\r\nContent-Disposition: form-data; name=y\r\n\r\nsecond\r\n--b-- \t\r\n"
- r=reader(body,"multipart/form-data; boundary=b")?
- a=r.next()? else trap(); assert(a.name=="x"&&a.data=="first")
- b=r.next()? else trap(); assert(b.name=="y"&&b.data=="second")
+ body=str.buf_from("--b \t\r\nContent-Disposition: form-data; name=x\r\n\r\nfirst\r\n")
+ body.push("--b \t\r\nContent-Disposition: form-data; name=y\r\n\r\nsecond\r\n--b-- \t\r\n")
+ r=reader(body.as_str(),"multipart/form-data; boundary=b")?
+ a=r.next()? else trap();assert(a.name=="x"&&a.data=="first")
+ b=r.next()? else trap();assert(b.name=="y"&&b.data=="second")
  assert(r.next()?==none)
