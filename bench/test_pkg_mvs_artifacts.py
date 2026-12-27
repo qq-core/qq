@@ -156,6 +156,57 @@ def _workspace_choices(project, package):
     project.cmd("sync", fail="resolve_mvs_cycle")
 
 
+def _receiver_range_choices(project, package):
+    old, minimum, high = "1.0.0", "1.1.0", "1.2.0"
+    reg = project.registry
+    for mirror in range(2):
+        receiver = f"receiver{mirror}"
+        reporter = "areporter1" if mirror else "zreporter0"
+        ends = (f"aedge{mirror}", f"zedge{mirror}")
+        blocker, floor = ends if mirror else ends[::-1]
+        package(reg, receiver, high)
+        package(reg, receiver, old, **{blocker: old})
+        package(reg, receiver, minimum)
+        package(reg, blocker, deps=[f"{receiver}@{old}"])
+        package(reg, floor, **{receiver: f">={minimum} <2.0.0"})
+        package(reg, reporter, **{floor: old})
+
+        roots = {receiver: "^1.0.0", reporter: old}
+        final = {reporter: old, floor: old}
+        exact = f"receiver-exact-{mirror}"
+        project.select(exact, **{**roots, receiver: high})
+        project.sync_checked(**final, **{receiver: high})
+        project.select(exact, **roots)
+        project.sync_checked(**final, **{receiver: high})
+
+        project.select(f"receiver-cold-{mirror}", **roots)
+        project.sync_checked(**final, **{receiver: minimum})
+        lock = project.lock.read_bytes()
+        project.cmd("tidy")
+        assert project.lock.read_bytes() == lock
+
+        guard = f"guard{mirror}"
+        package(reg, guard, **{receiver: old})
+        project.select(f"receiver-independent-{mirror}", **roots, **{guard: old})
+        project.cmd("sync", fail=f"no_range:{receiver}")
+        project.select(exact, **roots, **{guard: old})
+        project.cmd("sync", fail=f"no_range:{receiver}")
+        project.select(f"receiver-exact-conflict-{mirror}", **{**roots, receiver: old})
+        project.cmd("sync", fail=f"no_range:{receiver}")
+
+    # The preferred trial may still reach the blocker or fail to prepare.
+    for retry in ("reopens", "unavailable"):
+        receiver, reporter, floor, blocker = (f"{retry}_{name}" for name in ("receiver", "reporter", "floor", "blocker"))
+        package(reg, receiver, old, **{blocker: old})
+        edge = {blocker: old} if retry == "reopens" else {"missing_trial_child": old}
+        package(reg, receiver, minimum, **edge)
+        package(reg, blocker, **{receiver: old})
+        package(reg, floor, **{receiver: minimum})
+        package(reg, reporter, **{floor: old})
+        project.select(retry, **{receiver: "^1.0.0", reporter: old})
+        project.cmd("sync", fail=f"no_range:{receiver}")
+
+
 def check_provisional_artifacts(project, package):
     old, new = "1.0.0", "1.1.0"
     registry = project.registry
@@ -232,4 +283,5 @@ def check_provisional_artifacts(project, package):
     project.sync(blocker=new, driver=new, sparse_parent=old, target=new)
 
     _workspace_choices(project, package)
+    _receiver_range_choices(project, package)
     _check_file_registry_uri(project, package)

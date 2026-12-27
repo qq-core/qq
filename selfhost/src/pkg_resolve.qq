@@ -422,10 +422,13 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
  rounds=MvsRounds{}
  for _..MAX_RESOLVE_PACKAGES:
   if !_pass(sp,root,registry,deps,pins,use_pins,use_cache,strict,locked,&plan,&memo,&active,&ro.err,edit):
-   if rounds.alternate(&plan,deps,&ro.err): continue
+   if rounds.alternate(&plan,deps,&ro.err)||rounds.try_range(sp,&plan,deps,&memo,&active,&ro.err): continue
+   rounds.restore_range_error(sp,&ro.err)
    return ro
   if plan.retry:
-   if !rounds.apply(&plan,deps,memo.len,&ro.err): return ro
+   if !rounds.apply(&plan,deps,memo.len,&ro.err):
+    rounds.restore_range_error(sp,&ro.err)
+    return ro
    continue
   if ro.err.len>0: return ro
   if locked&&active.len!=pins.len {ro.err="lock_extra_packages";return ro}
@@ -439,7 +442,9 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
    ro.pkgs.push(memo[i].lock_row(sp))
   if ro.pkgs.len!=active.len {ro.err="resolve_no_progress";return ro}
   if !_check_cycles(&ro.pkgs,&pm,&ro.err):
-   if !rounds.alternate(&plan,deps,&ro.err): return ro
+   if !rounds.alternate(&plan,deps,&ro.err):
+    rounds.restore_range_error(sp,&ro.err)
+    return ro
    ro.pkgs.clear();ro.cached=0;ro.fetched=0
    continue
   sort_locked(&ro.pkgs)
