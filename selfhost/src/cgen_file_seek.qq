@@ -1,0 +1,15 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <io.h>
+#endif
+static inline int64_t qq_seek_fd(uint64_t fd, int64_t off, uint64_t whence) {
+ if (fd > INT32_MAX || whence > 2) return -1;
+#ifdef _WIN32
+ return _lseeki64((int)fd, off, (int)whence);
+#else
+ return (int64_t)lseek((int)fd, (off_t)off, (int)whence);
+#endif
+}
+")

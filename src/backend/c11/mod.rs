@@ -3,6 +3,7 @@ mod crc32;
 mod emit;
 mod trap;
 mod extern_abi;
+mod file_pos;
 mod fs_at;
 mod link;
 mod ptr_params;

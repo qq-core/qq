@@ -1,0 +1,40 @@
+import cgen.*
+
+pkg emit_path(g *CGen) uses alloc mem:
+ w(g,"static int64_t qq_path_stat(qqt_str s,void *out){\n")
+ w(g," char *p=qq_cstr(s);int64_t r=qq_stat_cstr(p,out);free(p);return r;\n}\n")
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+typedef struct _stat64 qq_stat_info;
+#define QQ_CRT_STAT _stat64
+#define QQ_CRT_FSTAT _fstat64
+#else
+typedef struct stat qq_stat_info;
+#define QQ_CRT_STAT stat
+#define QQ_CRT_FSTAT fstat
+#endif
+static inline int64_t qq_file_size(uint64_t fd) {
+ if (fd > INT32_MAX) return -1;
+ qq_stat_info st;
+ if (QQ_CRT_FSTAT((int)fd, &st) || !S_ISREG(st.st_mode)) return -1;
+ return (int64_t)st.st_size;
+}
+static inline int64_t qq_stat_result(const qq_stat_info *st, void *out) {
+ if (st->st_size < 0) return -1;
+ uint64_t v[3] = {(uint64_t)st->st_size, (uint64_t)(int64_t)st->st_mtime, (uint64_t)st->st_mode};
+ memcpy(out, v, sizeof(v));
+ return 0;
+}
+static inline int64_t qq_file_stat(uint64_t fd, void *out) {
+ if (fd > INT32_MAX) return -1;
+ qq_stat_info st;
+ return QQ_CRT_FSTAT((int)fd, &st) ? -1 : qq_stat_result(&st, out);
+}
+static inline int64_t qq_stat_cstr(const char *path, void *out) {
+ qq_stat_info st;
+ return QQ_CRT_STAT(path, &st) ? -1 : qq_stat_result(&st, out);
+}
+#undef QQ_CRT_STAT
+#undef QQ_CRT_FSTAT
+")
