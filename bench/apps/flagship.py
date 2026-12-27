@@ -22,7 +22,7 @@ from agent_cost.compare_langs import tokenize_batch
 from measure import run
 
 ROOT = HERE.parents[1]
-APPS = {"gzip": "main.qq", "rg": "search.qq", "http": "http.qq", "hash": "hash.qq"}
+APPS = {"gzip": "main.qq", "rg": "search.qq", "http": "http.qq", "hash": "hash.qq", "data": "data.qq"}
 QQ_PROGRAMS = ("qq",)
 _CARGO_ENV_UNSET = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
                     "CARGO_TARGET_*_RUSTFLAGS", "CARGO_PROFILE_RELEASE_*")
@@ -246,12 +246,12 @@ def build_qq(work, qq, source):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check all four app roots or compare one using its own runner.")
+    parser = argparse.ArgumentParser(description="Check the flagship app roots or compare one using its own runner.")
     parser.add_argument("--qq", type=Path, default=os.environ.get("QQ_BIN", ROOT / "bin/qq"))
     parser.add_argument("--safety-cfg-cutover", action="store_true", help="also check with the new safety analysis")
     parser.add_argument("app", choices=APPS, nargs="?")
     parser.add_argument("--compare", nargs=argparse.REMAINDER, metavar="ARGS",
-                        help="pass remaining arguments to run.py (measure for rg and hash) after checking the app")
+                        help="pass remaining arguments to run.py (measure for data, hash and rg) after checking the app")
     args = parser.parse_args()
     if args.compare is not None and args.app is None:
         parser.error("choose an app before --compare")
@@ -272,7 +272,7 @@ def main():
     # Leave preparation, input checks, balancing and replay with the workload.
     runner = HERE / args.app / "run.py"
     options = args.compare
-    if args.app in ("rg", "hash"):
+    if args.app in ("rg", "hash", "data"):
         options = ["measure", *options]
     elif args.app == "gzip":
         counts = argparse.ArgumentParser(add_help=False)

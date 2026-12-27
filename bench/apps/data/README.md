@@ -20,6 +20,8 @@ python3 -B bench/apps/data/run.py prepare "$work"
 python3 -B bench/apps/data/run.py measure "$work" --cpu 0
 ```
 
+Run `python3 -B bench/apps/flagship.py data` to check the application without preparing or timing inputs. After `prepare`, use `python3 -B bench/apps/flagship.py data --compare "$work" --cpu 0` to check it and pass the same arguments to `measure`.
+
 Choose a CPU in your affinity mask and keep that core and its siblings idle. Preparation requires an empty directory. It fetches the locked Rust and Go dependencies and verifies the six C dependency files against SHA-256 digests in [build.py](build.py). To reuse those C sources, pass `--cdeps DIR` with the three pairs of `.c` and `.h` files. All downloaded comparison libraries stay outside the qq project.
 
 For a quick rehearsal, add `--rows 20000 --services 512 --seed 17` to `prepare`. Only runs with at least 500 MiB of CSV and NDJSON count as full size. The generator accepts up to ten million rows and 65,536 services. The default seed is 139 and the service pool has 4,096 sparse IDs.
