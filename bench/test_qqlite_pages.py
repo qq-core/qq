@@ -132,7 +132,8 @@ def main():
                        env=settings, check=True)
         freeblocks(exe, folder)
         run(exe, folder)
-    print(f"PASS {args.target}, SQLite {sqlite3.sqlite_version}, 27 page round trips, 27 truncated inputs, 5 freeblock layouts")
+    print(f"PASS {args.target}, SQLite {sqlite3.sqlite_version}, "
+          "27 page round trips, 27 truncated inputs, 5 freeblock layouts")
 
 
 if __name__ == "__main__":
