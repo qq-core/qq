@@ -106,6 +106,38 @@ Outer.get() uint:
 `, style)
     assert.ok(!receiver.paused && receiver.mixed, receiver.text)
   }
+  const mixed = `struct Handle: n uint
+Handle.close() uses io: print_u(n)
+init(n uint) Handle: Handle{n}
+checked(n uint) Handle!bad:
+ if n==0: fail bad
+ Handle{n}
+run(n uint) uint uses io:
+ defer print_u(9)
+ for i..2:
+  use first=init(i+1)
+  defer print_u(8)
+  use guarded=checked(n) !bad:
+   if i==0: continue
+   return first.n
+  if i>0: break
+  _=guarded.n
+ n
+`
+  for (const input of [mixed, mixed.replaceAll('\n', '\r\n')]) {
+    const {sites, ...view} = read(input, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(input, style), view)
+    for (const name of ['first', 'guarded']) {
+      const start = input.indexOf(`use ${name}=`) + 4
+      const links = sites.filter(site => (site.sourceValue ?? site.value) === name && site.start === start)
+      assert.equal(links.length, 1, name)
+      const row = view.text.slice(0, links[0].at).split('\n').length - 1
+      assert.equal(view.lines[row], input.slice(0, start).split('\n').length, name)
+      if (name === 'guarded' && style === 2) assert.match(links[0].value, /^qq_resource\d+$/)
+    }
+  }
+
   const rebinding = `import handle: Handle
 shadow(x uint,data ?Handle,fallback Handle):
  held=fallback

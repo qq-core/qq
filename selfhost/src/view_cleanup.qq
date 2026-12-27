@@ -22,6 +22,13 @@ pkg has_cleanup(ctx const *Ctx,start,count uint) bool:
  for i..count: if ctx.stmts[ctx.ids[start+i]].kind in SK_USE,SK_DEFER: return true
  false
 
+_unlinked(use v *View,name str):
+ mark=sites.len;v.put(name);sites.truncate(mark)
+
+_use_name(use v *View,st Stmt,held uint):
+ if held!=NO&&seen>st.line: _unlinked(v,st.s)
+ else: v.put(st.s)
+
 // An exiting handler must run before registration. A try around the body would
 // also catch failures raised by later statements or by cleanup itself.
 _acquire(use v *View,id uint) uint:
@@ -41,7 +48,16 @@ _acquire(use v *View,id uint) uint:
  // Link a multiline binding on its original row, before the handler advances it.
  if shadow&&later&&track_sites:
   if pos=suggest.name_start(tree,Expr{s=st.s}): sites.push(Site{out.len pos st.s.len name.len})
+ start=out.len;first=sites.len
  view_catch.render(v,e,NO,false,temp=name)
+ // A JavaScript acquisition declares its temporary before a multiline handler.
+ if lang==JS&&seen>st.line&&!raw&&track_sites:
+  if from=suggest.name_start(tree,Expr{s=st.s}):
+   if at=str.find(out.as_str()[start..],name):
+    site=Site{start+at from st.s.len name.len}
+    for j in first..sites.len:
+     previous=sites[j];sites[j]=site;site=previous
+    sites.push(site)
  if shadow:
   v.line(seen)
   mark=sites.len;v.put(st.s)
@@ -103,7 +119,7 @@ _value(use v *View,st Stmt,written bool,held uint=NO) uses alloc:
  if held!=NO&&lang!=JS: return
  if lang==GO&&tree.exprs[st.a].kind==EK_TRY: return view_try.resource(v,st)
  if lang==JS: v.put(if written: "let " else: "const ")
- v.put(st.s)
+ _use_name(v,st,held)
  if lang!=GO:
   v.put(" = ")
   if held==NO: v.expr(st.a) else: v.put(source_names[held])
@@ -141,7 +157,7 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body,written bool) u
   else: v.put("with ")
   if has_name(source_names.as_slice(),"closing"): v.put("contextlib.")
   v.put("closing(")
-  if held!=NO: v.put(source_names[held]) else: v.expr(st.a)
+  if held!=NO: _unlinked(v,source_names[held]) else: v.expr(st.a)
   if *stack!=NO {v.put("))");return}
   v.put(")")
   if held==NO {v.put(" as ");v.put(st.s)}
@@ -149,15 +165,14 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body,written bool) u
   if count==0 {v.line(seen);v.put("pass")}
  elif lang==JS:
   *stack=NO
-  v.put("using ");v.put(st.s);v.put(" = ")
+  v.put("using ");_use_name(v,st,held);v.put(" = ")
   if held!=NO: v.put(source_names[held]) else: v.expr(st.a)
  else:
   if held==NO {view_try.resource(v,st);v.line(seen)}
   // Go defer lasts until the function returns, even inside a loop.
   if fn_body: v.put("defer ")
   else {v.helper("onBlockExit");v.put("func() { ")}
-  mark=sites.len;v.put(st.s);v.put(".close()")
-  if held!=NO&&source_names[held]!=st.s: sites.truncate(mark)
+  _unlinked(v,st.s);v.put(".close()")
   if !fn_body: v.put(" })")
 
 pkg deferred(use v *View,stack *uint,id uint,fn_body bool) uses alloc:
