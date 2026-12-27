@@ -40,7 +40,9 @@ def hardware(server, client):
     cpus = server + client
     require(len(set(cpus)) == len(cpus) and set(cpus) <= os.sched_getaffinity(0), ("CPU affinity", cpus))
     groups = [physical(cpu) for cpu in cpus]
-    require(len(groups) == len(set(groups)), ("shared physical core", groups))
+    server_groups = set(groups[:len(server)])
+    require(len(server_groups) == len(server) and server_groups.isdisjoint(groups[len(server):]),
+            ("shared physical core among server workers or between server and load", groups))
     model = next((s.split(":", 1)[1].strip() for s in Path("/proc/cpuinfo").read_text().splitlines()
                   if s.startswith("model name")), platform.machine())
     return dict(model=model, kernel=platform.release(), server_cpus=server, load_cpus=client, siblings=groups,
@@ -90,11 +92,18 @@ def check_grid(connections, workers, server_cpus):
                 and values == sorted(set(values)), f"invalid {name} selection")
 
 
+def load_worker_count(cfg):
+    count = cfg.get("load_workers", len(cfg["hardware"]["load_cpus"]))
+    require(type(count) is int and count > 0, "invalid load worker count")
+    return count
+
+
 def read_settings(out):
     cfg = read(out / "settings.json")
     require(type(cfg["rounds"]) is int and type(cfg["requests"]) is int and type(cfg["smoke"]) is bool,
             "invalid run settings")
     check_grid(cfg["connections"], cfg["workers"], cfg["hardware"]["server_cpus"])
+    load_worker_count(cfg)
     require("client_usage" not in cfg or cfg["client_usage"] is True, "invalid load client usage settings")
     if "control_requests" in cfg:
         count = cfg["control_requests"]
@@ -213,6 +222,7 @@ def main():
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--server-cpus", type=int, nargs="+", required=True)
     parser.add_argument("--load-cpus", type=int, nargs="+", required=True)
+    parser.add_argument("--load-workers", type=int, help="load client workers, defaulting to one per load CPU")
     parser.add_argument("--connections", type=int, nargs="+", choices=CONNECTIONS,
                         help="select connection counts from the default grid")
     parser.add_argument("--workers", type=int, nargs="+",
@@ -231,6 +241,11 @@ def main():
         parser.error("use http/run.py directly for smoke tests")
     out, build = args.out.resolve(), args.build.resolve()
     saved = read_settings(out) if args.resume else None
+    load_workers = args.load_workers
+    if load_workers is None:
+        load_workers = load_worker_count(saved) if saved is not None else len(args.load_cpus)
+    if load_workers < 1:
+        parser.error("--load-workers must be positive")
     defaults = {"connections": list(CONNECTIONS), "workers": list(range(1, len(args.server_cpus) + 1))}
     grid = saved if saved is not None else defaults
     connections = sorted(args.connections) if args.connections is not None else grid["connections"]
@@ -260,14 +275,15 @@ def main():
     cases = list(zip(tasks, payloads, strict=True))
     runtime = capture_runtime(runtime_programs(build, names, oha), extra_variables=RUNTIME_VARIABLES)
     settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
-                    oha=tool(oha), runtime=runtime, client_usage=True,
+                    oha=tool(oha), runtime=runtime, client_usage=True, load_workers=load_workers,
                     rounds=args.rounds, requests=args.requests, connections=connections,
                     workers=workers, smoke=args.smoke, profile=args.profile,
                     control_requests=sum(map(len, tasks)),
                     inputs=[sha256(data).hexdigest() for data in payloads])
     if args.resume:
         require(saved.get("runtime") == settings["runtime"], "runtime libraries or launch settings changed")
-        require(saved == settings, "run configuration changed")
+        require(dict(saved, load_workers=load_worker_count(saved)) == settings, "run configuration changed")
+        settings = saved
         require(not (out / "complete.json").exists(), "run already complete")
     else:
         out.mkdir(parents=True)
@@ -302,7 +318,7 @@ def main():
             pending = raw.with_suffix(".pending")
             start = datetime.now(timezone.utc).isoformat()
             try:
-                row = sample(measure, build / name, args.server_cpus[:n], oha, args.load_cpus,
+                row = sample(measure, build / name, args.server_cpus[:n], oha, args.load_cpus, load_workers,
                              tasks[r], body, c, args.requests, pending)
                 check_batch_runtime(programs, runtime, hashes)
                 require(digest(body) == settings["inputs"][r], "load inputs changed")

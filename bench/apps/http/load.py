@@ -129,12 +129,12 @@ def verify_client_usage(row):
     return data
 
 
-def sample(measure, exe, cpus, oha, load_cpus, tasks, inputs, connections, requests, raw):
+def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, connections, requests, raw):
     result = dict(server_cpus=cpus, load_cpus=load_cpus)
     body = ["-Z", inputs] if len(tasks) > 1 else ["-d", usage(*tasks[0]).decode("ascii")]
     with server(measure, exe, cpus, result) as port:
         probe(port, tasks)
-        cmd = ["taskset", "-c", cpu_list(load_cpus), oha, "--worker-threads", str(len(load_cpus)),
+        cmd = ["taskset", "-c", cpu_list(load_cpus), oha, "--worker-threads", str(load_workers),
                "--no-tui", "--no-color", "--http-version", "1.1", "--redirect", "0", "--output-format", "csv",
                "-c", str(connections), "-n", str(requests), "-m", "POST", "-T", "application/json",
                *body, f"http://127.0.0.1:{port}/usage"]

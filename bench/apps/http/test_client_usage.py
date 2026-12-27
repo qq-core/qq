@@ -1,14 +1,59 @@
 """Check that the client CPU observation stays separate from the server and CSV metrics."""
 
+from contextlib import nullcontext
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from check import response_bytes, workload
 import load
 from report import summarize
+import run
 
 
 class ClientUsageTest(unittest.TestCase):
+    def test_two_load_workers_with_or_without_a_sibling_cpu(self):
+        siblings = {12: "12,28", 13: "13,29", 28: "12,28", 29: "13,29"}
+        masks = ([13], [13, 29])
+        with (patch.object(run.os, "sched_getaffinity", return_value=set(siblings)),
+              patch.object(run, "physical", side_effect=siblings.get), patch.object(run, "governor")):
+            for mask in masks:
+                self.assertEqual(run.hardware([12], mask)["load_cpus"], mask)
+            for servers, clients in (([12], [13, 28]), ([12, 28], [13]), ([12], [13, 13])):
+                with self.subTest(servers=servers, clients=clients), self.assertRaises(ValueError):
+                    run.hardware(servers, clients)
+
+        tasks = workload("hot", 0)
+        size = response_bytes(tasks, [1], 1)
+        csv = load.HEADER + f"\n0,0,0.0625,0.125,0.125,{size},200\n".encode("ascii")
+        with (TemporaryDirectory() as temp, patch.object(load, "server", return_value=nullcontext(8888)),
+              patch.object(load, "probe", return_value=[1]),
+              patch.object(load, "run_client", return_value=(csv, {})) as client):
+            path = Path(temp) / "batch.csv.gz"
+            for mask in masks:
+                row = load.sample("measure", "qq", [12], "oha", mask, 2, tasks, None, 1, 1, path)
+                command, = client.call_args.args
+                self.assertEqual(command[:6], ["taskset", "-c", load.cpu_list(mask), "oha", "--worker-threads", "2"])
+                self.assertEqual(row["response_bytes"], size)
+
+    def test_replay_retains_explicit_and_implicit_load_worker_counts(self):
+        hw = dict(server_cpus=[12], load_cpus=[13, 29])
+        cfg = dict(hardware=hw, connections=[64], workers=[1], rounds=12, requests=100_000, smoke=False)
+        with TemporaryDirectory() as temp:
+            out = Path(temp)
+            settings = out / "settings.json"
+            settings.write_text(json.dumps(cfg))
+            self.assertEqual(run.load_worker_count(run.read_settings(out)), 2)
+            settings.write_text(json.dumps(dict(cfg, load_workers=1)))
+            self.assertEqual(run.load_worker_count(run.read_settings(out)), 1)
+            for count in (0, True, -1, "2", 2.0):
+                settings.write_text(json.dumps(dict(cfg, load_workers=count)))
+                with self.subTest(count=count), self.assertRaisesRegex(ValueError, "invalid load worker count"):
+                    run.read_settings(out)
+
     def test_client_usage_is_the_delta_for_one_child(self):
         events = []
 

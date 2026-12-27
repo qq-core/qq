@@ -10,8 +10,8 @@ from statistics import median, quantiles
 from build import digest
 from check import require
 from load import PERCENTILES, RSS
-from run import (block_size, checkpoint, raw_file, read, read_settings, schedule, seal, verify, verify_controls,
-                 verify_rows)
+from run import (block_size, checkpoint, load_worker_count, raw_file, read, read_settings, schedule, seal, verify,
+                 verify_controls, verify_rows)
 from apps.runtime import validate_runtime
 
 AFTER_FIRST_REPLIES = "p999_after_first_replies_us"
@@ -126,9 +126,13 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line("The JSON varies field order, spacing and body size. "
              "Some requests carry extra UTF-8 text or a nested object.")
     line()
+    load_cores = len(set(hw["siblings"][len(hw["server_cpus"]):]))
+    load_workers = load_worker_count(cfg)
     line(f'{hw["model"]}, Linux {hw["kernel"]}. Each server uses the first CPU in {hw["server_cpus"]} '
-         f'for one worker and one additional CPU per extra worker. {cfg["oha"]["version"]} runs on {hw["load_cpus"]}. '
-         'These are distinct physical cores. A runtime can also create helper threads.')
+         'for one worker and one additional CPU per extra worker. Server workers and the load client '
+         f'use separate physical cores. {cfg["oha"]["version"]} uses {load_workers} '
+         f'{"worker" if load_workers == 1 else "workers"} on logical CPUs {hw["load_cpus"]} across {load_cores} physical '
+         f'{"core" if load_cores == 1 else "cores"}. A runtime can also create helper threads.')
     cpus = hw["server_cpus"] + hw["load_cpus"]
     settings = [f'{cpu} {value or "unknown"}' for cpu, value in zip(cpus, hw["governors"], strict=True)]
     line()
@@ -180,7 +184,7 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line("## Load client")
         line()
         line("Client wall time includes process startup and CSV output. CPU use is user and system time divided "
-             "by wall time and the number of load cores. An average below 100% can still include periods at capacity.")
+             "by wall time and the number of logical load CPUs. Averages can hide periods at capacity.")
         line()
         table(["Server", "Workers", "C", "Client wall ms", "Client CPU %"])
         for row in results:
