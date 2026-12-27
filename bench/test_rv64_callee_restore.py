@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check that an RV64 early return restores the saved frame."""
+"""Check RV64 frame restoration and float spills across calls."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +10,7 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
+from verify_output import check_receipt_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -31,6 +31,33 @@ main() uses io:
  print_u(931)
 """
 
+# A call between float spills and a global write must preserve the distinction
+# between array elements and pointers into the frame.
+SPILLS = """\
+mut seen=0
+
+add(x,y {ty}) uses io state:
+ a {ty}[2]
+ a[0]=x
+ a[0]+=y
+ a[1]=x
+ a[1]*=y
+ print_u(a[0] as uint)
+ seen++
+ print_u(a[1] as uint)
+
+main() uses io state:
+ add(args_len() as {ty},3.0)
+ print_u(seen)
+"""
+
+
+def cases():
+    yield SOURCE, True, b"931\n"
+    for ty in ("f32", "f64"):
+        for release in (False, True):
+            yield SPILLS.format(ty=ty), release, b"4\n3\n1\n"
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -47,20 +74,22 @@ def main() -> int:
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq_rv64_callee_restore_") as tmp:
         work = Path(tmp)
-        source, binary, receipt = work / "restore.qq", work / "restore", work / "receipt.json"
-        source.write_text(SOURCE, encoding="utf-8")
-        subprocess.run(
-            [args.qq.resolve(), "build", "--release", "-t", TARGET, "--verify-output",
-             "--receipt", receipt, "-o", binary, source],
-            cwd=ROOT, env=settings, check=True, timeout=60,
-        )
-        proof = json.loads(receipt.read_text())
-        assert proof["backend_verified"] and proof["release"] and proof["target"] == TARGET, proof
-        assert proof["verified_instructions"] > 0, proof
-        assert proof["artifact_sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest(), proof
-        result = subprocess.run([*runner, binary], capture_output=True, check=True, timeout=15)
-        assert (result.stdout, result.stderr) == (b"931\n", b""), result
-    print("PASS verified RV64 early return")
+        source, binary, plain = work / "restore.qq", work / "restore", work / "plain"
+        for program, release, expected in cases():
+            source.write_text(program, encoding="utf-8")
+            flags = ["--release"] if release else []
+            build = [args.qq.resolve(), "build", *flags, "-t", TARGET, source]
+            subprocess.run([*build, "-o", plain], cwd=ROOT, env=settings, check=True, timeout=60)
+            receipt = subprocess.check_output(
+                [*build, "--verify-output", "--receipt", "-", "-o", binary], cwd=ROOT, env=settings, timeout=60,
+            )
+            proof = json.loads(receipt)
+            check_receipt_schema(proof, binary, TARGET, True)
+            assert proof["release"] is release, proof
+            assert binary.read_bytes() == plain.read_bytes(), "--verify-output changed the RV64 artifact"
+            result = subprocess.run([*runner, binary], capture_output=True, check=True, timeout=15)
+            assert (result.stdout, result.stderr) == (expected, b""), (program, release, result)
+    print("PASS verified RV64 early return and float spills across calls")
     return 0
 
 

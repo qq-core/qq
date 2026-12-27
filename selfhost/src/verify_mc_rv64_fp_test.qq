@@ -1,0 +1,34 @@
+import verify_mc_rv64_state.*
+
+test "RV64 float arithmetic preserves scalar spills only with two known inputs":
+ s=RvState{sp=-32}
+ load=0x00012007 // flw ft0, 0(sp)
+ move=0xf00500d3 // fmv.w.x ft1, a0
+ add=0x00100053 // fadd.s ft0, ft0, ft1
+ rv_fp_step(&s,load)
+ assert(rv_fp_store_kind(&s,0)==0)
+ rv_fp_step(&s,add)
+ assert(rv_fp_store_kind(&s,0)==2)
+ rv_fp_step(&s,move)
+ rv_fp_step(&s,load)
+ rv_fp_step(&s,add)
+ assert(rv_fp_store_kind(&s,0)==0)
+ copy=s
+ rv_call(&s)
+ assert(rv_fp_store_kind(&s,0)==2)
+ changed,_=rv_join_state(&copy,&s)
+ assert(changed==1&&rv_fp_store_kind(&copy,0)==2)
+ rv_set_reg(&s,10,1,-16,-16)
+ rv_fp_step(&s,move)
+ assert(s.fp_ptr_maybe&&rv_fp_store_kind(&s,1)==2)
+
+test "RV64 float loads and partial stores retain uncertainty about overlapping pointers":
+ s=RvState{sp=-32}
+ rv_mem_store(&s,-32,8,1,-16,-16)
+ rv_fp_step(&s,0x00412007) // flw ft0, 4(sp)
+ assert(s.fp_ptr_maybe&&rv_fp_store_kind(&s,0)==2)
+ rv_fp_step(&s,0x00813007) // fld ft0, 8(sp)
+ assert(rv_fp_store_kind(&s,0)==0)
+ rv_mem_store(&s,-28,4,rv_fp_store_kind(&s,0),0,0)
+ k,_,_=rv_mem_load(&s,-32,8)
+ assert(k==2)
