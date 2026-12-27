@@ -1,75 +1,28 @@
 /// Minimal RFC 3986 URL parser, percent-encoder/decoder, path normalizer, and query helpers.
 
+import std/_url_host: URL_CLASS,UNRESERVED,SUB_DELIM,PATH_CHAR,is_ipv6
 import std/str
 import std/str_float
 import std/bytes
 
 /// Parsed HTTP(S) URL borrowing slices from the original input string.
-struct Url: scheme, host, path, query str, port uint
-
-// Hex digits map to '0'..'?'. '@' covers other unreserved bytes, 'A' sub-delimiters and 'B' /:@.
-const _CLS = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCACCACAAAAAAA@@B0123456789BACACCB:;<=>?@@@@@@@@@@@@@@@@@@@@CCCC@C:;<=>?@@@@@@@@@@@@@@@@@@@@CCC@CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
-
-_cls(c byte) uint: (_CLS[c as uint]-'0') as uint
-_is_unres(c byte) bool: _CLS[c as uint]<='@'
-_is_sub_delim(c byte) bool: _CLS[c as uint]=='A'
-
-_is_ipv4(s str) bool:
- i=0; octs=0
- while i<s.len:
-  if octs>=4: return false
-  if octs>0 { if s[i]!='.': return false; i++ }
-  st=i; v=0
-  while i<s.len&&'0'<=s[i]<='9':
-   if i>st&&s[st]=='0': return false
-   v=v*10+((s[i]-'0') as uint); if v>255: return false
-   i++
-  if i==st: return false
-  octs++
- octs==4
-
-_is_ipv6(h str) bool:
- if h.len<2: return false
- i=0; grps=0; has_dc=false
- if h[0]==':':
-  if h[1]!=':': return false
-  has_dc=true; i=2
-  if i==h.len: return true
- while i<h.len:
-  st=i
-  while i<h.len&&h[i]!=':'&&h[i]!='.':
-   if _CLS[h[i] as uint]>'?': return false
-   i++
-  if i<h.len&&h[i]=='.':
-   if !_is_ipv4(h[st..]): return false
-   grps+=2; i=h.len; break
-  gl=i-st
-  if gl==0||gl>4: return false
-  grps++
-  if i==h.len: break
-  i++
-  if i==h.len: return false
-  if h[i]==':':
-   if has_dc: return false
-   has_dc=true; i++
-   if i==h.len: break
- if has_dc: grps<=7 else: grps==8
+struct Url: scheme,host,path,query str,port uint
 
 // Shared RFC 3986 IP-literal grammar for HTTP Host validation.
 pkg valid_ip_literal(h str) bool:
  if h.len==0: return false
- if h[0]!='v'&&h[0]!='V': return _is_ipv6(h)
+ if h[0]!='v'&&h[0]!='V': return is_ipv6(h)
  i=1
- while i<h.len&&_CLS[h[i] as uint]<='?': i++
+ while i<h.len&&URL_CLASS[h[i] as uint]<=15: i++
  if i==1||i>=h.len||h[i]!='.': return false
- i++; start=i
- while i<h.len { c=h[i]; if !_is_unres(c)&&!_is_sub_delim(c)&&c!=':': return false; i++ }
+ i++;start=i
+ while i<h.len {c=h[i];if URL_CLASS[c as uint]>SUB_DELIM&&c!=':': return false;i++}
  i>start
 
 // Returns true for percent-encoded control, space, DEL, or authority-delimiter octets forbidden in hosts.
-pkg bad_host_pct(hi, lo byte) bool:
- b = (hi << 4) | lo
- b <= 0x20 || b == 0x7f || (b in '/', '\\', '?', '#', '@')
+pkg bad_host_pct(hi,lo byte) bool:
+ b=(hi <<4)|lo
+ b <=0x20||b==0x7f||(b in '/','\\','?','#','@')
 
 // Stops at the first byte outside the valid reg-name prefix.
 pkg reg_name_end(h str) uint:
@@ -86,10 +39,10 @@ pkg reg_name_end(h str) uint:
   i+=8
  while i<h.len:
   c=h[i]
-  if _CLS[c as uint]<='A': i++
+  if URL_CLASS[c as uint]<=SUB_DELIM: i++
   elif c=='%':
    if h.len-i<3: break
-   hi=_CLS[h[i+1] as uint]-'0'; lo=_CLS[h[i+2] as uint]-'0'
+   hi=URL_CLASS[h[i+1] as uint];lo=URL_CLASS[h[i+2] as uint]
    if (hi|lo)>15||bad_host_pct(hi,lo): break
    i+=3
   else: break
@@ -99,26 +52,26 @@ pkg valid_reg_name(h str) bool: reg_name_end(h)==h.len
 
 // RFC 3986 §§3.3–3.5. The first '?' before a fragment starts the query.
 _split_tail(s str,allow_frag bool) ?(uint,uint):
- n=s.len; end=n; qi=n; i=0
+ n=s.len;end=n;qi=n;i=0
  // Setting bit 7 isolates each lane. Skip ASCII letters and bytes 0x26..0x3b.
  while n-i>=8:
-  w=bytes.read_u64_le(s,i); z=w|0x8080_8080_8080_8080; x=z|0x2020_2020_2020_2020
+  w=bytes.read_u64_le(s,i);z=w|0x8080_8080_8080_8080;x=z|0x2020_2020_2020_2020
   alpha=(x-0x6161_6161_6161_6161)^(x-0x7b7b_7b7b_7b7b_7b7b)
   punct=(z-0x2626_2626_2626_2626)^(z-0x3c3c_3c3c_3c3c_3c3c)
   m=(~(alpha|punct)|w)&0x8080_8080_8080_8080
-  if m!=0 { i+=ctz(m)>>3; break }
+  if m!=0 {i+=ctz(m)>>3;break}
   i+=8
  while i<n:
   c=s[i]
-  if _CLS[c as uint]<='B':
+  if URL_CLASS[c as uint]<=PATH_CHAR:
    i++
-   if i<n&&_CLS[s[i] as uint]<='B': i++
+   if i<n&&URL_CLASS[s[i] as uint]<=PATH_CHAR: i++
    continue
   if c=='%':
    if n-i<3: return none
-   hi=_CLS[s[i+1] as uint]-'0'; lo=_CLS[s[i+2] as uint]-'0'
+   hi=URL_CLASS[s[i+1] as uint];lo=URL_CLASS[s[i+2] as uint]
    if (hi|lo)>15||(hi|lo)==0: return none
-   i+=3; continue
+   i+=3;continue
   if c=='?': qi min=i
   elif c=='#'&&allow_frag&&end==n: end=i
   else: return none
@@ -131,12 +84,13 @@ pkg valid_target_chars(s str) bool: _split_tail(s,false)!=none
 // A server can defer escape validation in the query only. Keep the byte set and %00 rule.
 pkg valid_raw_query(s str) bool:
  for i,c in s:
-  if c=='%' { if s.len-i>=3&&s[i+1..i+3]=="00": return false }
-  elif c!='?'&&_CLS[c as uint]>'B': return false
+  if c=='%' {if s.len-i>=3&&s[i+1..i+3]=="00": return false}
+  elif c!='?'&&URL_CLASS[c as uint]>PATH_CHAR: return false
  true
 
 /// Parses `http://host[:port][/path][?query]` or `https://...` (strips `#fragment`).
-/// Checks RFC 3986 path, query and fragment syntax. Rejects userinfo, empty hosts, `%00` and numeric ports outside `1..=65535`.
+/// Checks RFC 3986 path, query and fragment syntax.
+/// Rejects userinfo, empty hosts, `%00` and numeric ports outside `1..=65535`.
 parse(s str) Url!badurl: (parse_target(s)?).0
 
 /// Also returns the original path and query before any fragment, preserving an explicit `?`.
@@ -144,14 +98,14 @@ parse(s str) Url!badurl: (parse_target(s)?).0
 parse_target(s str) (Url,str)!badurl:
  n=s.len
  if n<8: fail badurl
- w0=(s[0] as uint)|((s[1] as uint)<<8)|((s[2] as uint)<<16)|((s[3] as uint)<<24)|((s[4] as uint)<<32)|((s[5] as uint)<<40)|((s[6] as uint)<<48)|((s[7] as uint)<<56)
- scheme="https"; port=443; i=8
+ w0=bytes.read_u64_le(s,0)
+ scheme="https";port=443;i=8
  if (w0|0x0000_0020_2020_2020)==0x2f2f_3a73_7074_7468:
   if n<9: fail badurl
  elif ((w0&0x00ff_ffff_ffff_ffff)|0x2020_2020)==0x002f_2f3a_7074_7468:
-  scheme="http"; port=80; i=7
+  scheme="http";port=80;i=7
  else: fail badurl
- k=i; host=""
+ k=i;host=""
  if s[i]=='[':
   k=i+1
   while k<n&&s[k]!=']': k++
@@ -164,11 +118,11 @@ parse_target(s str) (Url,str)!badurl:
   if k==i: fail badurl
   host=s[i..k]
  if k<n&&s[k]==':':
-  k++; ps=k; pv=0
+  k++;ps=k;pv=0
   while k<n&&'0'<=s[k]<='9':
    d=(s[k]-'0') as uint
    if pv>6553||(pv==6553&&d>5): fail badurl
-   pv=pv*10+d; k++
+   pv=pv*10+d;k++
   if k>ps:
    if pv==0: fail badurl
    port=pv
@@ -216,33 +170,33 @@ normalize_path(path str) str.Buf uses alloc:
   i=j+1
  out
 
-const _HEX = "0123456789ABCDEF"
+const _HEX="0123456789ABCDEF"
 
 _unreserved_prefix(s str) uint:
- cls=_CLS; i=0
- while i<s.len&&cls[s[i] as uint]<='@':
-  i++; if i==s.len||cls[s[i] as uint]>'@': break
+ cls=&URL_CLASS;i=0
+ while i<s.len&&(*cls)[s[i] as uint]<=UNRESERVED:
+  i++;if i==s.len||(*cls)[s[i] as uint]>UNRESERVED: break
   i++
  i
 _encoded_cap(n,i uint) uint:
  if n>0x3fff_ffff_ffff_ffff: 256 elif n>1024&&n-i>(n>>2): n+(n>>1)+8 else: n+2*(n-i)
 _encode_tail(s str,i uint,dst *str.Buf) uses alloc:
- tmp byte[64]; cls=_CLS; hex=_HEX
+ cls=&URL_CLASS;tmp byte[64];hex=_HEX
  while true:
   if i>8: dst.push(s[..i]) else: i=0
   o=0
   while i<s.len&&o<=tmp.len-3:
-   c=s[i] as uint; i++
-   if cls[c]<='@' { tmp[o]=c as byte; o++; continue }
-   tmp[o]='%'; tmp[o+1]=hex[c>>4]; tmp[o+2]=hex[c&15]; o+=3
+   c=s[i] as uint;i++
+   if (*cls)[c]<=UNRESERVED {tmp[o]=c as byte;o++;continue}
+   tmp[o]='%';tmp[o+1]=hex[c>>4];tmp[o+2]=hex[c&15];o+=3
   dst.push(tmp[..o] as str)
   if i==s.len: return
-  s=s[i..]; i=_unreserved_prefix(s)
+  s=s[i..];i=_unreserved_prefix(s)
 
 /// Percent-encodes `s` per RFC 3986 (leaves `A-Za-z0-9-_.~` unescaped).
 encode(s str) str.Buf uses alloc:
  i=_unreserved_prefix(s)
- if i==s.len { b=str.buf_with_cap(i); b.push(s); return b }
+ if i==s.len {b=str.buf_with_cap(i);b.push(s);return b}
  b=str.buf_with_cap(_encoded_cap(s.len,i))
  _encode_tail(s,i,&b)
  b
@@ -250,10 +204,10 @@ encode(s str) str.Buf uses alloc:
 /// Appends the same bytes as `encode(s)` to `dst`. Use a source separate from `dst`.
 encode_into(s str,dst *str.Buf) uses alloc:
  if s.len==1:
-  c=s[0] as uint; if _CLS[c]<='@' { dst.push_byte(c as byte); return }
-  dst.push_byte('%'); dst.push_byte(_HEX[c>>4]); dst.push_byte(_HEX[c&15]); return
+  c=s[0] as uint;if URL_CLASS[c]<=UNRESERVED {dst.push_byte(c as byte);return}
+  dst.push_byte('%');dst.push_byte(_HEX[c>>4]);dst.push_byte(_HEX[c&15]);return
  i=_unreserved_prefix(s)
- if i==s.len { dst.push(s); return }
+ if i==s.len {dst.push(s);return}
  if dst.cap-dst.len<s.len+2: dst.reserve(_encoded_cap(s.len,i))
  _encode_tail(s,i,dst)
 
@@ -265,20 +219,20 @@ decode(s str) str.Buf!badurl uses alloc:
 
 /// Appends the bytes from `decode(s)` to a separate buffer. On `badurl`, `dst` keeps its original contents.
 decode_into(s str,dst *str.Buf)!badurl uses alloc:
- start=dst.len; dst.push(s)
+ start=dst.len;dst.push(s)
  off=str.index_of_byte(s,'%') else return
  // Every decoded byte leaves two more bytes between the write and read cursors.
  a=dst[start+off..];i=0;o=0;n=a.len
- while i<n: // Hex classes are '0' through '?' with the digit in the low nibble.
+ while i<n:
   if n-i<3: break
-  hi=_CLS[a[i+1] as uint];lo=_CLS[a[i+2] as uint]
+  hi=URL_CLASS[a[i+1] as uint];lo=URL_CLASS[a[i+2] as uint]
   if n-i>=6&&a[i+3]=='%':
-   h2=_CLS[a[i+4] as uint];l2=_CLS[a[i+5] as uint]
-   if (hi|lo|h2|l2)>'?': break
-   a[o]=(hi<<4)|(lo&15);a[o+1]=(h2<<4)|(l2&15);i+=6;o+=2
+   h2=URL_CLASS[a[i+4] as uint];l2=URL_CLASS[a[i+5] as uint]
+   if (hi|lo|h2|l2)>15: break
+   a[o]=(hi<<4)|lo;a[o+1]=(h2<<4)|l2;i+=6;o+=2
   else:
-   if (hi|lo)>'?': break
-   a[o]=(hi<<4)|(lo&15);i+=3;o++
+   if (hi|lo)>15: break
+   a[o]=(hi<<4)|lo;i+=3;o++
   if i<n&&a[i]!='%':
    count=bytes.find_byte(a[i..],'%')??(n-i);bytes.copy_within(a,o,i,count);i+=count;o+=count
  if i<n {dst.truncate(start);fail badurl}
@@ -290,7 +244,7 @@ query_get(query,key str) ?str:
  if _=str.index_of_byte(key,'='): return none
  i=0
  while i<query.len:
-  amp=i+(str.index_of_byte(query[i..],'&') ?? (query.len-i))
+  amp=i+(str.index_of_byte(query[i..],'&') ??(query.len-i))
   if amp>i&&amp-i>=key.len:
    part=query[i..amp]
    if key.len<=part.len&&part[..key.len]==key:
@@ -306,7 +260,7 @@ query_get_dec(query,key str) str.Buf!badurl uses alloc:
  decode(raw)?
 
 /// Appends percent-encoded pairs to a caller-owned buffer, keeping any `#fragment` at the end.
-struct Query: _out *str.Buf, _frag_off uint, _sep byte
+struct Query: _out *str.Buf,_frag_off uint,_sep byte
 
 _query_sep(s str) byte:
  if s.len==0: return '?'
@@ -327,7 +281,7 @@ query(out *str.Buf) Query:
 Query._insert_pair(key str,has_val bool,val str,kind uint,uv uint,iv int,bv bool) uses alloc:
  n=_frag_off
  tail=str.buf_new()
- if _out.len>n { tail.push(_out.as_str()[n..]); _out.truncate(n) }
+ if _out.len>n {tail.push(_out.as_str()[n..]);_out.truncate(n)}
  if _sep!=0: _out.push_byte(_sep)
  _sep='&'
  encode_into(key,_out)
@@ -342,34 +296,35 @@ Query._insert_pair(key str,has_val bool,val str,kind uint,uv uint,iv int,bv bool
  if tail.len>0: _out.push(tail.as_str())
 
 /// Appends one percent-encoded `key=value` pair.
-Query.add(key,val str) uses alloc { _insert_pair(key,true,val,0,0,0,false) }
+Query.add(key,val str) uses alloc {_insert_pair(key,true,val,0,0,0,false)}
 /// Appends one percent-encoded flag without an equals sign.
-Query.flag(key str) uses alloc { _insert_pair(key,false,"",0,0,0,false) }
+Query.flag(key str) uses alloc {_insert_pair(key,false,"",0,0,0,false)}
 /// Appends an unsigned decimal query value without a temporary buffer.
-Query.add_u64(key str,val uint) uses alloc { _insert_pair(key,true,"",1,val,0,false) }
+Query.add_u64(key str,val uint) uses alloc {_insert_pair(key,true,"",1,val,0,false)}
 /// Appends a signed decimal query value without a temporary buffer.
-Query.add_i64(key str,val int) uses alloc { _insert_pair(key,true,"",2,0,val,false) }
+Query.add_i64(key str,val int) uses alloc {_insert_pair(key,true,"",2,0,val,false)}
 /// Appends `true` or `false` as a query value.
-Query.add_bool(key str,val bool) uses alloc { _insert_pair(key,true,"",3,0,0,val) }
+Query.add_bool(key str,val bool) uses alloc {_insert_pair(key,true,"",3,0,0,val)}
 /// Appends the text from `Buf.push_f64`, encoding a positive exponent's `+` as `%2B`.
-Query.add_f64(key str,val f64) uses alloc { tmp byte[64]; add(key,str_float.fmt_f64(val,tmp)) }
+Query.add_f64(key str,val f64) uses alloc {tmp byte[64];add(key,str_float.fmt_f64(val,tmp))}
 
-_bad_url(s str) bool { _=parse(s) !badurl: return true; false }
-_bad_dec(s str) bool { b=decode(s) !badurl: return true; false }
-_bad_qd(q,k str) bool uses alloc { b=query_get_dec(q,k) !badurl: return true; false }
+_bad_url(s str) bool {_=parse(s) !badurl: return true;false}
+_bad_dec(s str) bool {b=decode(s) !badurl: return true;false}
+_bad_qd(q,k str) bool uses alloc {b=query_get_dec(q,k) !badurl: return true;false}
 
 test "url parse, encode/decode, and query":
  u=parse("http://example.com")?
  assert(u.scheme=="http"&&u.host=="example.com"&&u.port==80&&u.path=="/"&&u.query=="")
  u2=parse("https://api.example.com:8443/v1/items?a=1&b=hi%20there&flag#sec")?
- assert(u2.scheme=="https"&&u2.host=="api.example.com"&&u2.port==8443&&u2.path=="/v1/items"&&u2.query=="a=1&b=hi%20there&flag")
+ assert(u2.scheme=="https"&&u2.host=="api.example.com"&&u2.port==8443)
+ assert(u2.path=="/v1/items"&&u2.query=="a=1&b=hi%20there&flag")
  u3=parse("http://[::1]:8080?k=v")?
  assert(u3.host=="::1"&&u3.port==8080&&u3.path=="/"&&u3.query=="k=v")
- assert((query_get(u2.query,"a") ?? "")=="1")
- assert((query_get(u2.query,"b") ?? "")=="hi%20there")
- assert((query_get(u2.query,"flag") ?? "x")=="")
+ assert((query_get(u2.query,"a") ??"")=="1")
+ assert((query_get(u2.query,"b") ??"")=="hi%20there")
+ assert((query_get(u2.query,"flag") ??"x")=="")
  if _=query_get(u2.query,"missing"): assert(false)
- assert((query_get("&&=empty&a=1&a=2","") ?? "")=="empty"&&(query_get("a&id=xy=3","id") ?? "")=="xy=3")
+ assert((query_get("&&=empty&a=1&a=2","") ??"")=="empty"&&(query_get("a&id=xy=3","id") ??"")=="xy=3")
  if _=query_get("k=1","k=1"): assert(false)
  qd=query_get_dec(u2.query,"b")?
  assert(qd.as_str()=="hi there")
@@ -378,39 +333,47 @@ test "url parse, encode/decode, and query":
  assert(enc.as_str()=="a-z_0.9~%20hi%2F%3D%25%26%2B")
  dec=decode(enc.as_str())?
  assert(dec.as_str()=="a-z_0.9~ hi/=%&+")
- assert(_bad_url("")&&_bad_url("ftp://a")&&_bad_url("http://")&&_bad_url("http://:80"))
- assert(_bad_url("http://a:0")&&_bad_url("http://a:65536")&&_bad_url("http://a:80:90")&&_bad_url("http://a:bc"))
- u4=parse("HTTP://example.com")?; u5=parse("HtTpS://a:444/p")?
+ for bad in [
+  "","ftp://a","http://","http://:80","http://a:0","http://a:65536","http://a:80:90","http://a:bc"
+ ]: assert(_bad_url(bad))
+ u4=parse("HTTP://example.com")?;u5=parse("HtTpS://a:444/p")?
  assert(u4.scheme=="http"&&u4.port==80&&u5.scheme=="https"&&u5.port==444)
- assert(_bad_url("http://a\r\n/b")&&_bad_url("http://a b")&&_bad_url("http://u@evil")&&_bad_url("http://a\\b")&&_bad_url("http://[a[b]:80"))
+ for bad in ["http://a\r\n/b","http://a b","http://u@evil","http://a\\b","http://[a[b]:80"]: assert(_bad_url(bad))
  // Strict RFC 3986 IPv6, IPv4-mapped IPv6, fragment-before-query, & reg-name validation.
- u6=parse("http://[2001:db8::ffff:192.0.2.128]/p")?; assert(u6.host=="2001:db8::ffff:192.0.2.128")
- u6b=parse("http://[::]/")?; u6c=parse("http://[::1.2.3.4]/")?; u6d=parse("http://[1:2:3:4:5:6:1.2.3.4]/")?
- u6e=parse("http://[1:2:3:4:5:6:7::]/")?; u6f=parse("http://example.com:80#frag?notq")?
- u6g=parse("http://[v1.fe80:bar]/")?; u6h=parse("https://[Vf.foo]/")?
- assert(u6b.host=="::"&&u6c.host=="::1.2.3.4"&&u6d.host=="1:2:3:4:5:6:1.2.3.4"&&u6e.host=="1:2:3:4:5:6:7::"&&u6f.path=="/"&&u6f.query=="")
+ u6=parse("http://[2001:db8::ffff:192.0.2.128]/p")?;assert(u6.host=="2001:db8::ffff:192.0.2.128")
+ u6b=parse("http://[::]/")?;u6c=parse("http://[::1.2.3.4]/")?;u6d=parse("http://[1:2:3:4:5:6:1.2.3.4]/")?
+ u6e=parse("http://[1:2:3:4:5:6:7::]/")?;u6f=parse("http://example.com:80#frag?notq")?
+ u6g=parse("http://[v1.fe80:bar]/")?;u6h=parse("https://[Vf.foo]/")?
+ assert(u6b.host=="::"&&u6c.host=="::1.2.3.4"&&u6d.host=="1:2:3:4:5:6:1.2.3.4")
+ assert(u6e.host=="1:2:3:4:5:6:7::"&&u6f.path=="/"&&u6f.query=="")
  assert(u6g.host=="v1.fe80:bar"&&u6h.host=="Vf.foo"&&_bad_url("http://[vX.foo]/"))
- assert(_bad_url("http://[foo]/")&&_bad_url("http://[:::]")&&_bad_url("http://[1::2::3]")&&_bad_url("http://[1:2]")&&_bad_url("http://[1.2.3.4]/"))
- assert(_bad_url("http://[1:2:3:4:5:6::1.2.3.4]/")&&_bad_url("http://[1:2:3:4:5:6:1.2.3.4:5]/")&&_bad_url("http://[::.1.2.3.4]/")&&_bad_url("http://[1:2:3:4:5:6:7:8::]/"))
- assert(_bad_url("http://[:1]")&&_bad_url("http://[1:]")&&_bad_url("http://[::1:]")&&_bad_url("http://[12345::1]")&&_bad_url("http://[::1")&&_bad_url("http://[::1]x"))
- assert(_bad_url("http://[::1.2.3.256]")&&_bad_url("http://a]b/")&&_bad_url("http://a<b/")&&_bad_url("http://a\"b/")&&_bad_url("http://a%ZZ/")&&_bad_url("http://ex.com/a\\b"))
+ for bad in [
+  "http://[foo]/","http://[:::]","http://[1::2::3]","http://[1:2]","http://[1.2.3.4]/",
+  "http://[1:2:3:4:5:6::1.2.3.4]/","http://[1:2:3:4:5:6:1.2.3.4:5]/","http://[::.1.2.3.4]/",
+  "http://[1:2:3:4:5:6:7:8::]/","http://[:1]","http://[1:]","http://[::1:]","http://[12345::1]",
+  "http://[::1","http://[::1]x","http://[::1.2.3.256]","http://a]b/","http://a<b/","http://a\"b/",
+  "http://a%ZZ/","http://ex.com/a\\b"
+ ]: assert(_bad_url(bad))
  assert(_bad_dec("%")&&_bad_dec("%2")&&_bad_dec("%ZZ")&&_bad_dec("abc%2g"))
  // Exhaustive 256-byte LUT equivalence & roundtrip check.
  all byte[256]
  for k..256:
-  c=k as byte; all[k]=c
+  c=k as byte;all[k]=c
   exp_u=('A'<=c<='Z')||('a'<=c<='z')||('0'<=c<='9')||(c in '-','_','.','~')
-  assert(_is_unres(c)==exp_u&&_is_sub_delim(c)==(c in '!','$','&','\'','(',')','*','+',',',';','='))
-  exp_h=if '0'<=c<='9': (c-'0') as uint elif 'a'<=c<='f': (c-'a'+10) as uint elif 'A'<=c<='F': (c-'A'+10) as uint elif exp_u: 16 elif _is_sub_delim(c): 17 elif c in '/',':','@': 18 else: 19
-  assert(_cls(c)==exp_h)
+  sub=c in '!','$','&','\'','(',')','*','+',',',';','='
+  exp_h=if '0'<=c<='9': (c-'0') as uint
+  elif 'a'<=c<='f': (c-'a'+10) as uint
+  elif 'A'<=c<='F': (c-'A'+10) as uint
+  elif exp_u: 16 elif sub: 17 elif c in '/',':','@': 18 else: 19
+  assert(URL_CLASS[k] as uint==exp_h)
  ea=encode(all)
- path=str.buf_from("/files/"); encode_into(all,&path)
+ path=str.buf_from("/files/");encode_into(all,&path)
  assert(str.starts_with(path,"/files/")&&path.as_str()[7..]==ea)
  da=decode(ea.as_str())?
  assert(da.as_str()==all[..])
  dst=str.buf_from("k=")
  for bad in ["a%20b%","a%20b%0G","%41%G0"]:
-  decode_into(bad,&dst) !badurl { assert(dst=="k="); continue }
+  decode_into(bad,&dst) !badurl {assert(dst=="k=");continue}
   trap()
  decode_into(ea,&dst)?
  assert(str.starts_with(dst,"k=")&&dst.as_str()[2..]==all[..])
@@ -421,31 +384,39 @@ test "url parse, encode/decode, and query":
 
 test "url adversarial RFC 3986 hardening and path normalization":
  // Userinfo/authority confusion, multiple @, missing host, and invalid numeric ports.
- assert(_bad_url("http://good.com@evil.com/")&&_bad_url("http://a@b@evil.com/")&&_bad_url("http://@evil.com/"))
- assert(_bad_url("https://")&&_bad_url("http:///path")&&_bad_url("http://?q")&&_bad_url("http://#f"))
- assert(_bad_url("http://example.com:999999")&&_bad_url("http://example.com:65536/a"))
+ for bad in [
+  "http://good.com@evil.com/","http://a@b@evil.com/","http://@evil.com/","https://","http:///path",
+  "http://?q","http://#f","http://example.com:999999","http://example.com:65536/a"
+ ]: assert(_bad_url(bad))
  // IPv6 bracket matching & trailing junk.
- assert(_bad_url("http://[]/")&&_bad_url("http://[::1]junk/a")&&_bad_url("http://[::1]:80x/")&&_bad_url("http://[[::1]]/"))
+ for bad in ["http://[]/","http://[::1]junk/a","http://[::1]:80x/","http://[[::1]]/"]: assert(_bad_url(bad))
  // CRLF, NUL, tab, DEL, non-ASCII smuggling in scheme/host/path/query/fragment.
- assert(_bad_url("http://ex.com/\r\nX: 1")&&_bad_url("http://ex.com/?a=1\n")&&_bad_url("http://ex.com/#f\r")&&_bad_url("http://ex.com/a\x00b"))
- assert(_bad_url("ht\x00tp://ex.com/")&&_bad_url("http://ex.com/\t")&&_bad_url("http://ex.com/\x7f")&&_bad_url("http://ex.com/\x80"))
+ for bad in [
+  "http://ex.com/\r\nX: 1","http://ex.com/?a=1\n","http://ex.com/#f\r","http://ex.com/a\x00b",
+  "ht\x00tp://ex.com/","http://ex.com/\t","http://ex.com/\x7f","http://ex.com/\x80"
+ ]: assert(_bad_url(bad))
  // Invalid % escapes and %00 NUL smuggling in host, path, query, and fragment.
- assert(_bad_url("http://ex.com/a%")&&_bad_url("http://ex.com/a%2")&&_bad_url("http://ex.com/a%GG")&&_bad_url("http://ex.com/a%00b"))
- assert(_bad_url("http://ex.com/?k=%2")&&_bad_url("http://ex.com/?k=%00")&&_bad_url("http://ex.com/#%ZZ")&&_bad_url("http://a%00b/"))
+ for bad in [
+  "http://ex.com/a%","http://ex.com/a%2","http://ex.com/a%GG","http://ex.com/a%00b",
+  "http://ex.com/?k=%2","http://ex.com/?k=%00","http://ex.com/#%ZZ","http://a%00b/"
+ ]: assert(_bad_url(bad))
  // Host percent-encoded NUL/CR/LF/DEL/slash rejection (#51)
- for bad_h in ["http://a%00b/", "http://a%0db/", "http://a%0Db/", "http://a%0ab/", "http://a%0Ab/", "http://a%7fb/", "http://a%7Fb/", "http://a%2fb/", "http://a%2Fb/", "http://a%1fb/"]:
+ for bad_h in ["http://a%00b/","http://a%0db/","http://a%0Db/","http://a%0ab/","http://a%0Ab/",
+  "http://a%7fb/","http://a%7Fb/","http://a%2fb/","http://a%2Fb/","http://a%1fb/"]:
   assert(_bad_url(bad_h))
- u_ok = parse("http://a%41b.example/")?; assert(u_ok.host == "a%41b.example")
+ u_ok=parse("http://a%41b.example/")?;assert(u_ok.host=="a%41b.example")
  // RFC 3986 §5.2.4 path normalization preserves encoded slash octets and resolves dot segments.
- n1=normalize_path("/a/b/c/./../../g"); n2=normalize_path("/../../etc/passwd"); n3=normalize_path("/a/b/..")
- n4=normalize_path("/a/b/."); n5=normalize_path(""); n6=normalize_path("mid/content=5/../6")
- n7=normalize_path("/a/%2e/b"); n8=normalize_path("/a/.%2E/b"); n9=normalize_path("/a/%2e./b")
- n10=normalize_path("/a/%2E%2e/b"); n11=normalize_path("/a/%2e.x/b"); n12=normalize_path("/a//%2e%2e/b")
- n13=normalize_path("a/../../../secret"); n14=normalize_path("../../../secret")
- n15=normalize_path("/a/%2e%2e%2fsecret"); n16=normalize_path("a/%2e%2e%2f%2e%2e%2fsecret")
- n17=normalize_path("/a/b%2F%2e%2e%2Fc"); n18=normalize_path("a/b/..")
- assert(n1.as_str()=="/a/g"&&n2.as_str()=="/etc/passwd"&&n3.as_str()=="/a/"&&n4.as_str()=="/a/b/"&&n5.as_str()=="/"&&n6.as_str()=="mid/6")
- assert(n7.as_str()=="/a/b"&&n8.as_str()=="/b"&&n9.as_str()=="/b"&&n10.as_str()=="/b"&&n11.as_str()=="/a/%2e.x/b"&&n12.as_str()=="/a/b")
+ n1=normalize_path("/a/b/c/./../../g");n2=normalize_path("/../../etc/passwd");n3=normalize_path("/a/b/..")
+ n4=normalize_path("/a/b/.");n5=normalize_path("");n6=normalize_path("mid/content=5/../6")
+ n7=normalize_path("/a/%2e/b");n8=normalize_path("/a/.%2E/b");n9=normalize_path("/a/%2e./b")
+ n10=normalize_path("/a/%2E%2e/b");n11=normalize_path("/a/%2e.x/b");n12=normalize_path("/a//%2e%2e/b")
+ n13=normalize_path("a/../../../secret");n14=normalize_path("../../../secret")
+ n15=normalize_path("/a/%2e%2e%2fsecret");n16=normalize_path("a/%2e%2e%2f%2e%2e%2fsecret")
+ n17=normalize_path("/a/b%2F%2e%2e%2Fc");n18=normalize_path("a/b/..")
+ assert(n1.as_str()=="/a/g"&&n2.as_str()=="/etc/passwd"&&n3.as_str()=="/a/")
+ assert(n4.as_str()=="/a/b/"&&n5.as_str()=="/"&&n6.as_str()=="mid/6")
+ assert(n7.as_str()=="/a/b"&&n8.as_str()=="/b"&&n9.as_str()=="/b")
+ assert(n10.as_str()=="/b"&&n11.as_str()=="/a/%2e.x/b"&&n12.as_str()=="/a/b")
  assert(n13.as_str()=="secret"&&n14.as_str()=="secret")
  assert(n15.as_str()=="/a/%2e%2e%2fsecret"&&n16.as_str()=="a/%2e%2e%2f%2e%2e%2fsecret")
  assert(n17.as_str()=="/a/b%2F%2e%2e%2Fc"&&n18.as_str()=="a/")
@@ -453,7 +424,7 @@ test "url adversarial RFC 3986 hardening and path normalization":
 test "RFC 3986 path, query and fragment boundaries":
  for prefix in ["http://h/123456","http://h/?","http://h/#"]:
   for c in ['"','<','>','[',']','^','`','{','|','}']:
-   bad=str.buf_from(prefix); bad.push_byte(c)
+   bad=str.buf_from(prefix);bad.push_byte(c)
    assert(_bad_url(bad.as_str()))
  assert(_bad_url("https://h/p?q=1#one#two"))
  u,t=parse_target("http://h/%7B:a@?list=%5B%5D?/#frag?/%23")?
@@ -467,34 +438,34 @@ test "RFC 3986 path, query and fragment boundaries":
  assert(c.path=="/"&&z=="?"&&d.path=="/items"&&d.query=="")
 
 test "url query builder encodes pairs and typed values in one buffer":
- out=str.buf_new(); q=query(&out)
- q.add("name","Ada Lovelace"); q.add("path","a/b?x")
- q.add_u64("page",3); q.add_i64("delta",-2); q.add_bool("ready",true)
- q.add_f64("ratio",1.5); q.flag("debug")
+ out=str.buf_new();q=query(&out)
+ q.add("name","Ada Lovelace");q.add("path","a/b?x")
+ q.add_u64("page",3);q.add_i64("delta",-2);q.add_bool("ready",true)
+ q.add_f64("ratio",1.5);q.flag("debug")
  assert(out=="name=Ada%20Lovelace&path=a%2Fb%3Fx&page=3&delta=-2&ready=true&ratio=1.5&debug")
- assert((query_get(out,"name") ?? "") == "Ada%20Lovelace")
- name=query_get_dec(out,"name")?; assert(name=="Ada Lovelace")
- tail=str.buf_from("a=1&"); qt=query(&tail); qt.add("next","yes")
+ assert((query_get(out,"name") ??"")=="Ada%20Lovelace")
+ name=query_get_dec(out,"name")?;assert(name=="Ada Lovelace")
+ tail=str.buf_from("a=1&");qt=query(&tail);qt.add("next","yes")
  assert(tail=="a=1&next=yes")
- base=str.buf_from("/search?"); qb=query(&base); qb.add("q","a b"); qb.add_u64("p",2)
+ base=str.buf_from("/search?");qb=query(&base);qb.add("q","a b");qb.add_u64("p",2)
  assert(base=="/search?q=a%20b&p=2")
- path_only=str.buf_from("/alerts"); qp=query(&path_only); qp.add("a","1"); qp.add("b","2")
+ path_only=str.buf_from("/alerts");qp=query(&path_only);qp.add("a","1");qp.add("b","2")
  assert(path_only=="/alerts?a=1&b=2")
- amp=str.buf_from("/ab&"); qa=query(&amp); qa.flag("new"); qa.add("x","y")
+ amp=str.buf_from("/ab&");qa=query(&amp);qa.flag("new");qa.add("x","y")
  assert(amp=="/ab&?new&x=y")
- mark=str.buf_from("/search?term=?"); qm=query(&mark); qm.add_u64("page",2)
+ mark=str.buf_from("/search?term=?");qm=query(&mark);qm.add_u64("page",2)
  assert(mark=="/search?term=?&page=2")
- raw_q=str.buf_from("a=1"); qr=query(&raw_q); qr.add("b","2")
+ raw_q=str.buf_from("a=1");qr=query(&raw_q);qr.add("b","2")
  assert(raw_q=="a=1&b=2")
- escaped=str.buf_new(); qe=query(&escaped); qe.add("a&b","x=y"); qe.flag("sp ace")
- qe.add_f64("scale",1e16); qe.add_f64("step",1e-6)
+ escaped=str.buf_new();qe=query(&escaped);qe.add("a&b","x=y");qe.flag("sp ace")
+ qe.add_f64("scale",1e16);qe.add_f64("step",1e-6)
  assert(escaped=="a%26b=x%3Dy&sp%20ace&scale=1e%2B16&step=1e-6")
  // Preserve #fragment and slashless relative paths (#50)
- fr=str.buf_from("http://h/p#f"); qf=query(&fr); qf.add("a","1"); qf.add("b","2")
+ fr=str.buf_from("http://h/p#f");qf=query(&fr);qf.add("a","1");qf.add("b","2")
  assert(fr=="http://h/p?a=1&b=2#f")
- rel=str.buf_from("items"); qrel=query(&rel); qrel.add("a","1"); qrel.flag("f")
+ rel=str.buf_from("items");qrel=query(&rel);qrel.add("a","1");qrel.flag("f")
  assert(rel=="items?a=1&f")
  // A fragment by itself is a relative reference. Its first field needs a query delimiter.
- pad=str.repeat("x",80); ref=f"#top?{pad}"
- qfrag=query(&ref); qfrag.add_u64("page",2); qfrag.add("q",f"{pad}!"); qfrag.flag(f"k{pad.len}")
+ pad=str.repeat("x",80);ref=f"#top?{pad}"
+ qfrag=query(&ref);qfrag.add_u64("page",2);qfrag.add("q",f"{pad}!");qfrag.flag(f"k{pad.len}")
  assert(ref==f"?page=2&q={pad}%21&k80#top?{pad}")

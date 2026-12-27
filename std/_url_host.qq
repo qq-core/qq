@@ -1,14 +1,61 @@
 /// RFC 3986 host normalization shared by HTTP URL clients.
 import std/str
 
-_hex(c byte) ?uint:
- if '0' <= c <= '9': return (c - '0') as uint
- if 'a' <= c <= 'f': return (c - 'a' + 10) as uint
- if 'A' <= c <= 'F': return (c - 'A' + 10) as uint
- none
+// Each threshold includes the previous classes. Hex digits carry their numeric values.
+pkg const UNRESERVED=16
+pkg const SUB_DELIM=17
+pkg const PATH_CHAR=18
+pkg const URL_CLASS byte[256]=[
+ 19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,
+ 19,17,19,19,17,19,17,17,17,17,17,17,17,16,16,18,0,1,2,3,4,5,6,7,8,9,18,17,19,17,19,19,
+ 18,10,11,12,13,14,15,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,19,19,19,19,16,
+ 19,10,11,12,13,14,15,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,16,19,19,19,16,19,
+ 19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,
+ 19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,
+ 19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,
+ 19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19,19
+]
 
-_unreserved(c byte) bool:
- ('A' <= c <= 'Z') || ('a' <= c <= 'z') || ('0' <= c <= '9') || c in '-', '.', '_', '~'
+_is_ipv4(s str) bool:
+ i=0;octs=0
+ while i<s.len:
+  if octs>=4: return false
+  if octs>0 {if s[i]!='.': return false;i++}
+  st=i;v=0
+  while i<s.len&&'0'<=s[i]<='9':
+   if i>st&&s[st]=='0': return false
+   v=v*10+((s[i]-'0') as uint);if v>255: return false
+   i++
+  if i==st: return false
+  octs++
+ octs==4
+
+pkg is_ipv6(h str) bool:
+ if h.len<2: return false
+ i=0;grps=0;has_dc=false
+ if h[0]==':':
+  if h[1]!=':': return false
+  has_dc=true;i=2
+  if i==h.len: return true
+ while i<h.len:
+  st=i
+  while i<h.len&&h[i]!=':'&&h[i]!='.':
+   if URL_CLASS[h[i] as uint]>15: return false
+   i++
+  if i<h.len&&h[i]=='.':
+   if !_is_ipv4(h[st..]): return false
+   grps+=2;i=h.len;break
+  gl=i-st
+  if gl==0||gl>4: return false
+  grps++
+  if i==h.len: break
+  i++
+  if i==h.len: return false
+  if h[i]==':':
+   if has_dc: return false
+   has_dc=true;i++
+   if i==h.len: break
+ if has_dc: grps<=7 else: grps==8
 
 // RFC 3986 permits IPvFuture syntax, but these clients only dial DNS and IP hosts.
 pkg has_ipvfuture(address str) bool:
@@ -21,22 +68,21 @@ pkg has_ipvfuture(address str) bool:
 /// Decodes percent escapes only when they encode RFC 3986 unreserved bytes.
 /// Reserved escapes stay unchanged so authority delimiters cannot be created.
 pkg normalize(s str) str.Buf uses alloc:
- out = str.buf_with_cap(s.len)
- i = 0
+ out=str.buf_with_cap(s.len)
+ i=0
  while i < s.len:
-  if s[i] == '%' && i + 2 < s.len:
-   if h = _hex(s[i + 1]):
-    if l = _hex(s[i + 2]):
-     b = ((h << 4) | l) as byte
-     if _unreserved(b) {
-      out.push_byte(b); i += 3; continue
-     }
-  out.push_byte(s[i]); i++
+  if s[i]=='%'&&i+2 < s.len:
+   hi=URL_CLASS[s[i+1] as uint];lo=URL_CLASS[s[i+2] as uint]
+   if (hi|lo)<=15:
+    b=(hi<<4)|lo
+    if URL_CLASS[b as uint]<=UNRESERVED:
+     out.push_byte(b);i+=3;continue
+  out.push_byte(s[i]);i++
  out
 
 test "host normalization decodes unreserved escapes only":
- assert(normalize("127.0.0.%31").as_str() == "127.0.0.1")
- assert(normalize("a%41.example").as_str() == "aA.example")
- assert(normalize("a%2fb").as_str() == "a%2fb")
+ assert(normalize("127.0.0.%31").as_str()=="127.0.0.1")
+ assert(normalize("a%41.example").as_str()=="aA.example")
+ assert(normalize("a%2fb").as_str()=="a%2fb")
  assert(has_ipvfuture("http://[v1.fe80:bar]/")&&has_ipvfuture("https://[Vf.foo]:443"))
  assert(!has_ipvfuture("http://v1.example/")&&!has_ipvfuture("http://[::1]/"))
