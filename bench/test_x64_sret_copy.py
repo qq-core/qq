@@ -164,6 +164,48 @@ main() uses io:
     assert (failure.returncode, failure.stdout, failure.stderr) == (1, b"", message), failure
 
 
+def check_forward(compiler, objdump, runner, directory):
+    exe = build(compiler, directory / "forward.qq", """\
+struct Out: x,a,b uint
+struct Box: x uint
+Box.swap(a,b uint) Out:
+ a+=1
+ self.pack(b,a)
+Box.pack(a,b uint) Out: Out{x,a,b}
+
+checked(x uint) Out!badint:
+ if x==0: fail badint
+ Out{x,1,2}
+forward(x uint) Out!badint: checked(x)?
+clean(p *Box) Out:
+ defer: p.x+=100
+ return p.swap(33,44)
+
+main() uses io:
+ b=Box{7}
+ r=b.swap(11,22)
+ assert(r.x==7&&r.a==22&&r.b==12)
+ c=clean(&b)
+ assert(c.x==7&&c.a==44&&c.b==34&&b.x==107)
+ good=forward(b.x) !badint { Out{} }
+ bad=forward(0) !badint { Out{9,8,7} }
+ assert(good.x==107&&good.a==1&&good.b==2)
+ assert(bad.x==9&&bad.a==8&&bad.b==7)
+ print_u(b.x)
+""")
+    assert subprocess.check_output([*runner, exe], timeout=10) == b"107\n"
+    listing = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
+    # The release image emits swap and pack first. Profiling disables sibling jumps.
+    code = re.findall(r"^\s*([0-9a-f]+):\s+(\w+)[ \t]*([^\n]*)$", listing, re.M)
+    end = next(i for i, (_, op, _) in enumerate(code) if op in ("jmp", "jmpq", "ret", "retq"))
+    _, op, dest = code[end]
+    assert op.startswith("jmp") and dest.startswith("0x"), f"expected a sibling jump from swap{listing[:950]}"
+    assert not any(op.startswith("call") for _, op, _ in code[:end]), code[:end]
+    _, last, arg = code[end - 1]
+    assert last.startswith("leave") or (last.startswith("pop") and arg == "%rbp"), code[:end]
+    assert int(dest.split()[0], 16) == int(code[end + 1][0], 16), code[:end + 2]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -174,6 +216,7 @@ def main():
         raise SystemExit("A native x86-64 Linux or Blink runner is required")
     with tempfile.TemporaryDirectory(prefix="qq-x64-sret-copy-") as directory:
         check_narrow_option(args.qq.resolve(), args.objdump, runner, Path(directory))
+        check_forward(args.qq.resolve(), args.objdump, runner, Path(directory))
         check_optional(args.qq.resolve(), runner, Path(directory))
         check_optional(args.qq.resolve(), runner, Path(directory), "--strip-traps")
         for words in (4, 17):
