@@ -236,6 +236,7 @@ rebind(a,b,c *Item):
     ):
         code = pointer + f" defer {cleanup}\n p=b\n"
         yield "defer_" + name, code, (("E123", 6),) if pinned else ()
+    yield from generated_partial_cases()
     yield from deferred_snapshot_cases()
     fixtures = {c.name: c.code for c in build_cases()}
     for case, expected in (
@@ -250,6 +251,57 @@ rebind(a,b,c *Item):
         ("mutability_shared_lock_released", (("E130", 6),)),
     ):
         yield case, fixtures[case], expected
+
+
+def generated_partial_cases():
+    # Generated cleanup follows inline owning fields through each structural boundary.
+    pair = """struct Part: n uint
+Part.close(): n=0
+struct Pair: left,right Part
+"""
+    yield "generated_nested", pair + """struct Middle: pair Pair
+struct Outer: middle Middle
+finish(p *Outer):
+ p.middle.pair.right.close()
+ drop_val(&p.middle)
+""", (("E123", 8),)
+    yield "generated_replaced", pair + """struct Outer: pair Pair
+finish(p *Outer):
+ p.pair.right.close()
+ p.pair.right=Part{3}
+ drop_val(&p.pair)
+""", ()
+    yield "generated_selective", pair + """Pair.close(): left.close()
+struct Middle: pair Pair
+struct Outer: middle Middle
+finish(p *Outer):
+ p.middle.pair.right.close()
+ drop_val(&p.middle)
+""", ()
+    yield "generated_borrowed", pair + """struct Mixed: inline Pair, other *Pair
+struct Outer: value Mixed
+finish(p *Outer):
+ p.value.other.right.close()
+ drop_val(&p.value)
+""", ()
+    yield "generated_disjoint", pair + """struct Top: a,b Pair
+finish(top *Top):
+ top.a.right.close()
+ drop_val(&top.b)
+""", ()
+    yield "generated_guarded_alias", pair + """struct Top: a,b Pair
+finish(top *Top, flag bool):
+ q=if flag: &top.a else: &top.b
+ if flag:
+  q.right.close()
+  drop_val(&top.b)
+""", ()
+    yield "generated_named_alias", pair + """struct Top: a,b Pair
+probe(top *Top):
+ q=&top.a
+ q.right.close()
+ drop_val(&top.a)
+""", (("E123", 8),)
 
 
 def deferred_snapshot_cases():

@@ -27,6 +27,13 @@ fn append_fields(c: &Checked, mut reference: StorageRef, tail: &[ScfgProjection]
     Some(reference)
 }
 
+// An incoming path is stable while the parameter binding cannot change.
+pub(super) fn stable_parameter(cfg: &Scfg, root: u64) -> bool {
+    root_kind(root) == SC_ROOT_PARAM && !cfg.ops.iter().any(|o|
+        (o.kind == SC_BORROW && place_key(cfg, o.place) == root) || place_key(cfg, o.dst) == root
+        || o.kind == SC_SWAP && (place_key(cfg, o.src) == root || place_key(cfg, o.place) == root))
+}
+
 pub(super) fn references(c: &Checked, cfg: &Scfg, st: &State, pid: u32) -> Vec<(u64, StorageRef)> {
     let ps = projections(cfg, pid);
     let root = root_key(cfg, pid);
@@ -67,10 +74,7 @@ pub(super) fn references(c: &Checked, cfg: &Scfg, st: &State, pid: u32) -> Vec<(
         Ty::Slice { .. } => return vec![],
         // An inline array keeps the same path through a stable pointer parameter.
         // Rebinding the pointer selects different storage.
-        Ty::Ptr { .. } if !matches!(c.types.get(ty), Ty::Array { .. }) || root_kind(root) != SC_ROOT_PARAM
-            || cfg.ops.iter().any(|o| (o.kind == SC_BORROW && place_key(cfg, o.place) == root)
-                || place_key(cfg, o.dst) == root
-                || o.kind == SC_SWAP && (place_key(cfg, o.src) == root || place_key(cfg, o.place) == root)) =>
+        Ty::Ptr { .. } if !matches!(c.types.get(ty), Ty::Array { .. }) || !stable_parameter(cfg, root) =>
         {
             return vec![];
         }

@@ -11,6 +11,14 @@ pkg struct StorageHit:
  st_place uint // pid + 1
  st_tail uint
 
+// An incoming path is stable while the parameter binding cannot change.
+pkg stable_parameter(cfg const *Scfg,root uint) bool:
+ if key_root_kind(root)!=SC_ROOT_PARAM: return false
+ for o in cfg.ops:
+  if (o.kind==SC_BORROW&&place_key(cfg,o.place)==root)||place_key(cfg,o.dst)==root: return false
+  if o.kind==SC_SWAP&&(place_key(cfg,o.src)==root||place_key(cfg,o.place)==root): return false
+ true
+
 _is_ptr_expr(sm *Sema, eid uint) bool:
  eid!=NO && eid<sm.einfo.len && sm.einfo[eid].ty<sm.tys.len && sm.tys[sm.einfo[eid].ty].kind==K_PTR
 
@@ -104,11 +112,7 @@ pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint,
   if kind==K_SLICE: return
   // An inline array keeps the same path through a stable pointer parameter.
   // Rebinding the pointer selects different storage.
-  if kind==K_PTR:
-   if sm.tys[ty].kind!=K_ARRAY||key_root_kind(root)!=SC_ROOT_PARAM: return
-   for o in cfg.ops:
-    if (o.kind==SC_BORROW&&place_key(cfg,o.place)==root)||place_key(cfg,o.dst)==root: return
-    if o.kind==SC_SWAP&&(place_key(cfg,o.src)==root||place_key(cfg,o.place)==root): return
+  if kind==K_PTR&&(sm.tys[ty].kind!=K_ARRAY||!stable_parameter(cfg,root)): return
  out.push(StorageHit{owner=root st_place=pid+1 st_tail=0})
 
 _storage_path(sm *Sema, cfg const *Scfg, st_pl, st_tail uint, out *Vec<uint>) uses alloc:

@@ -243,6 +243,9 @@ pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgO
  definite=false
  first=if owned || has_idx: NO else: scfg_assign.close_targets(sm,cfg,st,op,subject,&keys,&definite)
  if first!=NO:
+  if emit&&st.trust_depth==0&&st.closed.len!=0&&first==1&&keys.len==2&&keys[0]==trk&&keys[1]==tk:
+   prev=scfg_drop_mut.generated_partial(sm,cfg,st,op,tk,subject,keys[0])
+   if prev.line!=0: emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,tk,op.span,ScfgSpan{},prev)
   _close_selected(cfg,st,op,mask,&keys,first,definite,emit,out)
   if key_root_kind(trk)==SC_ROOT_TEMP: return
  if tk!=NO && key_root_kind(trk)!=SC_ROOT_TEMP && !has_idx:

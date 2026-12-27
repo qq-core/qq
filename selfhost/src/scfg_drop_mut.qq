@@ -1,5 +1,7 @@
 /// Writes to globals and closes through borrowed fields during cleanup.
 import scfg_partial
+import scfg_assign
+import scfg_storage
 import scfg_replacement
 import safety_flags; import safety_util; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
 import scfg_sum_path.*; import drop_plan; import scfg_alias.*; import std/vec
@@ -78,6 +80,72 @@ pkg writes(st *ScfgState, mask uint):
  for i..st.deps.len:
   if st.deps[i].gen==0 && st.deps[i].kind!=3 && _matches(mask,st.deps[i].target):
    st.deps[i].gen=st.current_op+1
+
+// Follow the first cleanup invoked at each structural boundary.
+_generated_field(sm *Sema,ty,tag uint) bool:
+ fields uint[6];n=0
+ while tag!=0:
+  if n==fields.len: return false
+  fields[n]=last_field(tag)
+  tag=parent_tag(tag)
+  n++
+ while n>0:
+  n--
+  t=sm.tys[ty]
+  if t.kind!=K_STRUCT||!drop_plan.structural(sm,ty): return false
+  s=sm.structs[t.a]
+  if fields[n]>=s.f_n: return false
+  for j in fields[n]+1..s.f_n:
+   if drop_plan.call_of(&sm.drops,sm.sfields[s.f_s+j].ty)!=NO: return false
+  ty=sm.sfields[s.f_s+fields[n]].ty
+ drop_plan.call_of(&sm.drops,ty)!=NO
+
+pkg generated_partial(
+ sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,key,subject,loaded uint
+) ScfgSpan uses alloc:
+ root=key_root_only(key)
+ if loaded!=root||key_root_kind(root)!=SC_ROOT_PARAM||key==root: return ScfgSpan{}
+ if (key & (1<<52))!=0||st.find_closed(key)!=NO: return ScfgSpan{}
+ if subject>=sm.ctx.exprs.len||op.origin_expr>=sm.einfo.len||st.current_op==0: return ScfgSpan{}
+ arg=sm.ctx.exprs[subject]
+ cal=sm.einfo[op.origin_expr]
+ if cal.rk!=RK_BUILTIN||cal.r1!=BI_DROP_VAL: cal=sm.einfo[sm.ctx.exprs[op.origin_expr].a]
+ if arg.kind!=EK_ADDROF||cal.rk!=RK_BUILTIN||cal.r1!=BI_DROP_VAL: return ScfgSpan{}
+ ty=sm.einfo[arg.a].ty
+ if drop_plan.helper_ty(sm,cal.r2)!=ty: return ScfgSpan{}
+ // A write, call or edge can replace the prior value. Skip only reads of the argument.
+ i=st.current_op-1
+ for _..128:
+  if i==0: break
+  i--
+  prior=cfg.ops[i]
+  if prior.block!=op.block: break
+  addressed=(prior.kind==SC_BORROW&&prior.flags==1&&prior.origin_expr==subject
+   &&place_key(cfg,prior.place)==key)
+  if ((prior.kind in SC_COPY,SC_BORROW)&&(prior.flags==0||addressed)
+   &&key_root_kind(root_key(cfg,prior.dst))==SC_ROOT_TEMP):
+   continue
+  if prior.kind!=SC_CLOSE||prior.flags!=0||st.saturated||prior.place>=cfg.places.len: break
+  p=cfg.places[prior.place]
+  if p.projection_n==0: break
+  last=cfg.projections[p.projection_s+p.projection_n-1]
+  if last.kind!=SC_PROJ_FIELD||last.origin_expr>=sm.einfo.len: break
+  leaf=sm.einfo[last.origin_expr].ty
+  if leaf>=sm.tys.len||!(sm.tys[leaf].kind in K_STRUCT,K_ENUM): break
+  // A close event can record each possible owner. The intervening reads leave the prior binding intact.
+  use keys=vec.new<uint>()
+  definite=false
+  first=scfg_assign.selection(sm,cfg,&st.deps,prior.place,&keys,&definite,true)
+  if first==NO||first==0||keys.len!=first+1: break
+  child=keys[first]
+  if !(definite||first==1&&keys[0]==root&&child==place_key(cfg,prior.place)): break
+  ci=st.find_closed(child)
+  if ci==NO||st.closed[ci].span!=prior.span: break
+  path=copy_dep_place(child,0,key)
+  if path==NO||path==0||(path & (1<<52))!=0||!_generated_field(sm,ty,key_field_tag(path)): break
+  if scfg_storage.stable_parameter(cfg,root): return prior.span
+  break
+ ScfgSpan{}
 
 pkg finish_close(w *SumWalk, f FnInfo) uses alloc mem:
  w.cur.close_p|=1; w.cur.mut_p|=1; w.cur.mut_self_fmask|=1<<63

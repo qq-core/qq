@@ -195,6 +195,65 @@ fn drops_field(c: &Checked, facts: &Facts, mut ty: TyId, path: u64) -> bool {
     facts.owns(ty)
 }
 
+// Follow the first cleanup invoked at each structural boundary.
+fn generated_field(c: &Checked, mut ty: TyId, mut tag: u64) -> bool {
+    let mut fields = [0; 6];
+    let mut n = 0;
+    while tag != 0 {
+        if n == fields.len() { return false; }
+        fields[n] = last_field(tag);
+        tag = parent_tag(tag);
+        n += 1;
+    }
+    for &i in fields[..n].iter().rev() {
+        let Ty::Struct(s) = *c.types.get(ty) else { return false };
+        if c.drops.call(ty).is_none_or(|fid| c.drops.helpers.get(&fid) != Some(&ty)) { return false; }
+        let fields = &c.types.structs[s.0 as usize].fields;
+        let Some(field) = fields.get(i as usize) else { return false };
+        if fields[i as usize + 1..].iter().any(|f| c.drops.call(f.ty).is_some()) { return false; }
+        ty = field.ty;
+    }
+    c.drops.call(ty).is_some()
+}
+
+pub(super) fn generated_partial(
+    c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, key: u64, subject: ExprId, loaded: &[u64],
+) -> Option<ScfgSpan> {
+    use crate::check::Builtin;
+    let root = root_only(key);
+    if loaded != [root] || root_kind(root) != SC_ROOT_PARAM || key == root || key & (1 << 52) != 0
+        || event(&st.closed, key).is_some() { return None; }
+    let Expr::AddrOf(field) = *c.program.arena.get_expr(subject).0 else { return None };
+    let Some(ExprRes::Builtin(Builtin::DropVal(Some(fid)))) = c.expr_res.get(&ExprId(op.origin_expr))
+        else { return None };
+    let ty = c.ty_of(field);
+    if c.drops.helpers.get(fid) != Some(&ty) { return None; }
+    // A write, call or edge can replace the prior value. Skip only reads of the argument.
+    let prior = cfg.ops.get(..st.current_op.checked_sub(1)? as usize)?.iter().rev()
+        .take_while(|o| o.block == op.block).take(128)
+        .find(|o| {
+            let addressed = o.kind == SC_BORROW && o.flags == 1 && o.origin_expr == subject.0
+                && place_key(cfg, o.place) == key;
+            !(matches!(o.kind, SC_COPY | SC_BORROW) && (o.flags == 0 || addressed)
+                && root_kind(root_key(cfg, o.dst)) == SC_ROOT_TEMP)
+        })?;
+    if prior.kind != SC_CLOSE || prior.flags != 0 || st.saturated { return None; }
+    let p = cfg.places.get(prior.place as usize)?;
+    let last = cfg.projections.get((p.projection_start + p.projection_len.checked_sub(1)?) as usize)?;
+    let leaf = c.ty_of(ExprId(last.origin_expr));
+    if last.kind != SC_PROJ_FIELD || !matches!(c.types.get(leaf), Ty::Struct(_) | Ty::Enum(_)) { return None; }
+    // A close event can record each possible owner. The intervening reads leave the prior binding intact.
+    let (keys, first, definite) = assign::selection(c, cfg, &st.deps, prior.place, true, false)?;
+    let &[child] = keys.get(first..)? else { return None };
+    if first == 0 || !(definite || first == 1 && keys[0] == root && child == place_key(cfg, prior.place)) {
+        return None;
+    }
+    let e = st.closed[event(&st.closed, child)?];
+    let path = copy_dep_place(child, 0, key)?;
+    (e.span == prior.span && path != 0 && path & (1 << 52) == 0 && generated_field(c, ty, field_tag(path))
+        && storage::stable_parameter(cfg, root)).then_some(e.span)
+}
+
 fn binding(cfg: &Scfg, key: u64, fallback: ScfgSpan) -> ScfgSpan {
     cfg.ops.iter().find(|o| matches!(o.kind, SC_UNINIT | SC_MOVE) && place_key(cfg, o.dst) == key)
         .map_or(fallback, |o| o.span)

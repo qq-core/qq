@@ -127,6 +127,11 @@ pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: 
     let prior_closes = st.closed.len();
     let selection = subject.filter(|_| !owned && !has_index).and_then(|id| selected(c, cfg, st, op, id));
     if let Some((keys, first, definite)) = &selection {
+        if emit_it && st.trust == 0 && !st.closed.is_empty() && *first == 1 && keys.as_slice() == [trk, tk]
+            && let Some(source) = subject
+            && let Some(at) = drop_mut::generated_partial(c, cfg, st, op, tk, source, &keys[..*first]) {
+            emit(out, diag(DIAG_DBL_CLOSE, cfg, tk, op.span, ScfgSpan::default(), at));
+        }
         close_selected(cfg, st, op, mask, (&keys[*first..], *definite), emit_it, out);
         if root_kind(trk) == SC_ROOT_TEMP { return; }
     }

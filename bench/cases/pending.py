@@ -84,6 +84,11 @@ f(b bool) uses state:
  if b: drop_val(&x.p) else: x.p.a.close()
  x.p=pair()
 """, "err:E123"),
+    _check("generated_field_close", _PAIR + """struct Box: p Pair
+finish(x *Box) uses state:
+ x.p.b.close()
+ drop_val(&x.p)
+""", "err:E123"),
     _check("field_early_exit", _PAIR + """f(b bool) uses state:
  p=pair()
  if b: p.a.close()
