@@ -106,3 +106,41 @@ test "rv64 single loop accounts for the first positive trip":
  // A loop with a side exit keeps the established comparison.
  side=[before[0],_branch(BR_GEU,T0,A0,4),_branch(BR_EQ,A1,ZERO,3),before[4],paid[5],RET_W]
  assert(_permits(before[..],side[..]))
+
+_continue_loop() word[9]:
+ [_add(T0,ZERO,0),_branch(BR_GEU,T0,A0,7),_branch(BR_EQ,T0,A1,4),NOP,NOP,NOP,
+ _add(T0,T0,1),_branch(BR_LTU,T0,A0,-5),RET_W]
+
+_smaller_continue() word[8]:
+ [_add(T0,ZERO,0),_branch(BR_GEU,T0,A0,6),_branch(BR_EQ,A1,T0,3),NOP,NOP,
+ _add(T0,T0,1),_branch(BR_LTU,T0,A0,-4),RET_W]
+
+test "rv64 compares continuing and ordinary trips using the same input":
+ before=_continue_loop();after=_smaller_continue()
+ assert(_permits(before[..],after[..]))
+ after[2]=_branch(BR_EQ,A2,T0,3)
+ assert(!_permits(before[..],after[..]))
+ after[2]=_branch(BR_EQ,A1,T0,3);after[3]=_add(A1,A1,1)
+ assert(!_permits(before[..],after[..]))
+ after[3]=NOP;after[1]=_branch(BR_GE,T0,A0,6)
+ assert(!_permits(before[..],after[..]))
+
+test "rv64 charges the matching trip and checks the other trips independently":
+ before=_continue_loop();after=_smaller_continue()
+ after[2]=_branch(BR_NE,A1,T0,2);after[3]=_jump(2)
+ assert(!_permits(before[..],after[..]))
+ // One instruction before either path can pay for the extra equality jump.
+ paid=[NOP,before[0],before[1],before[2],before[3],before[4],before[5],before[6],before[7],before[8]]
+ assert(_permits(paid[..],after[..]))
+ regular=[after[0],_branch(BR_GEU,T0,A0,8),_branch(BR_EQ,T0,A1,5),NOP,NOP,NOP,NOP,after[5],
+ _branch(BR_LTU,T0,A0,-6),RET_W]
+ assert(!_permits(paid[..],regular[..]))
+
+test "rv64 can pay for entry on either path when the returning ranges tie":
+ // Matching the first trip can pay for setup even when returning ranges already tie.
+ start=_add(T0,ZERO,0);inc=_add(T0,T0,1)
+ jump_in=[start,_branch(BR_GEU,T0,A0,6),NOP,_branch(BR_EQ,T0,A1,2),NOP,inc,
+ _branch(BR_LTU,T0,A0,-3),RET_W]
+ long=[start,_branch(BR_GEU,T0,A0,8),_branch(BR_EQ,T0,A1,4),NOP,NOP,NOP,NOP,inc,
+ _branch(BR_LTU,T0,A0,-6),RET_W]
+ assert(_permits(long[..],jump_in[..]))

@@ -93,9 +93,9 @@ _permits<A,F,C>(arch const *A,ordinary,candidate const []word,prior,next const [
  new_cost=_range(arch,new,next_loops.first,&paths) else return true
  old_cost=_range(arch,old,old_loops.first,&paths) else return true
  if second=old_loops.second: return _range(arch,old,second,&paths)==none
- if new_cost.hi>old_cost.lo: return false
- if C.type_id!=Rv64Pairs.type_id||prior.len!=0||next.len!=0: return true
- _single_permits(arch,ordinary,candidate,old_loops.first,next_loops.first)
+ regular=new_cost.hi<=old_cost.lo
+ if C.type_id!=Rv64Pairs.type_id||prior.len!=0||next.len!=0: return regular
+ _single_permits(arch,ordinary,candidate,old_loops.first,next_loops.first,regular)
 
 struct NoPairs {}
 NoPairs.compare<A>(_arch const *A,_old,_new const []word,_a,_b,_c,_d Loop) bool: false
@@ -117,6 +117,7 @@ struct Trips: even,odd Range
 struct Phase: bound byte,trips Trips,entry uint
 struct Cost: first,second Phase,fixed uint
 struct SingleCost: phase Phase,fixed uint
+struct Equality: arg byte,equal,other Range
 
 _op(w uint) uint: w&127
 _f3(w uint) uint: (w>>12)&7
@@ -205,7 +206,22 @@ _match(words const []word,loop Loop,pc,exit uint) bool:
  if loop.last<=loop.head||loop.last+1>=words.len: return false
  if is_j(words[loop.last] as uint): pc==loop.head else: pc<loop.head&&exit==loop.last+1
 
-Walk.phase<A>(arch const *A,words const []word,loop Loop,exit uint,paths *Vec<Trips>) ?Phase uses alloc:
+// Match either operand order of an equality on the induction index.
+_key(w,idx uint) ?uint:
+ if _op(w)!=0x63||!(_f3(w) in BR_EQ,BR_NE): return none
+ x=_src(w);y=_rhs(w)
+ if x==idx: y elif y==idx: x else: none
+
+_equality<A>(arch const *A,words const []word,paths const []Trips,arg byte,start,end uint,top bool) Equality:
+ // The reverse walk checked both successors and their common increment.
+ w=words[start] as uint;t=arch.branch_target(w,start) as uint
+ // The unrefined range includes both even and odd indices.
+ taken=paths[end-t].even.step();fall=paths[end-start-1].even.step()
+ if top {taken=taken.step();fall=fall.step()}
+ if _f3(w)==BR_EQ: Equality{arg,taken,fall} else: Equality{arg,fall,taken}
+
+Walk.phase<A>(arch const *A,words const []word,loop Loop,exit uint,paths *Vec<Trips>,
+ split ?*Equality=none,required bool=false) ?Phase uses alloc:
  latch=words[loop.last] as uint;top=is_j(latch)
  guard=words[pc] as uint;idx=_src(guard);r=_rhs(guard);bound=origin[r]
  if idx==0||origin[idx]!=ZERO||bound<ARG: return none
@@ -224,7 +240,15 @@ Walk.phase<A>(arch const *A,words const []word,loop Loop,exit uint,paths *Vec<Tr
  body=Body{start,loop.last+1}
  if body.has(after)||body.overlaps(first)||body.overlaps(second): return none
  if arch.branch_target(latch,loop.last)!=(loop.head as int): return none
- trips,writes=_body(arch,words,start,loop.last-1,idx,r,paths) else return none
+ end=loop.last-1;key=0
+ if split!=none&&start<end:
+  if reg=_key(words[start] as uint,idx): key=reg
+ arg=if top: origin[key] else: take.origin[key]
+ if required&&arg<ARG: return none
+ trips,writes=_body(arch,words,start,end,idx,r,paths) else return none
+ if arg>=ARG&&(writes&(1<<key))==0:
+  if e=split: *e=_equality(arch,words,paths[..],arg,start,end,top)
+ elif required: return none
  for n..32:
   if (writes&(1<<n))!=0||(!top&&origin[n]!=take.origin[n]): origin[n]=0
  spill=Spill{}
@@ -242,12 +266,13 @@ Walk.guard_target<A>(arch const *A,words const []word) ?uint:
  p=arch.branch_target(words[pc] as uint,pc)
  if p<0||(p as uint)<=pc||(p as uint)>=words.len: none else: p as uint
 
-_single_cost<A>(arch const *A,words const []word,loop Loop,paths *Vec<Trips>) ?SingleCost uses alloc:
+_single_cost<A>(arch const *A,words const []word,loop Loop,paths *Vec<Trips>,
+ split *Equality,required bool) ?SingleCost uses alloc:
  if words.len==0||words[words.len-1]!=RET_W: return none
  walk=_walk()
  exit=walk.guard_target(arch,words) else return none
  if !_match(words,loop,walk.pc,exit): return none
- phase=walk.phase(arch,words,loop,exit,paths) else return none
+ phase=walk.phase(arch,words,loop,exit,paths,split,required) else return none
  if !walk.seek(arch,words,words.len-1): return none
  SingleCost{=phase fixed=walk.fixed+1}
 
@@ -286,14 +311,16 @@ Rv64Pairs.compare<A>(arch const *A,ordinary,candidate const []word,
  j=_extra(a.second,b.second) else return false
  b.fixed+b.first.entry+b.second.entry+i+j<=a.fixed
 
-// The returning-path check already covers each trip after the first.
-// A positive trip can pay for entry instructions that the zero path skips.
-_single_permits<A>(arch const *A,ordinary,candidate const []word,first,next Loop) bool uses alloc:
+// Check work on paths that the returning-path range does not distinguish.
+_single_permits<A>(arch const *A,ordinary,candidate const []word,first,next Loop,regular bool) bool uses alloc:
  use paths=vec.new<Trips>()
- a=_single_cost(arch,ordinary,first,&paths) else return true
- b=_single_cost(arch,candidate,next,&paths) else return true
- if a.phase.bound!=b.phase.bound: return true
+ x=Equality{};y=Equality{}
+ a=_single_cost(arch,ordinary,first,&paths,&x,!regular) else return regular
+ b=_single_cost(arch,candidate,next,&paths,&y,!regular) else return regular
+ if a.phase.bound!=b.phase.bound: return regular
  if b.fixed>a.fixed: return false
- first_old=a.fixed+a.phase.entry+a.phase.trips.even.lo
- first_new=b.fixed+b.phase.entry+b.phase.trips.even.hi
- first_new<=first_old
+ old_entry=a.fixed+a.phase.entry;new_entry=b.fixed+b.phase.entry
+ if regular&&new_entry+b.phase.trips.even.hi<=old_entry+a.phase.trips.even.lo: return true
+ if x.arg==0||x.arg!=y.arg||y.other.hi>x.other.lo: return false
+ // Equality can hold once. The unequal path must also be no slower on later trips.
+ new_entry+y.equal.hi<=old_entry+x.equal.lo&&new_entry+y.other.hi<=old_entry+x.other.lo
