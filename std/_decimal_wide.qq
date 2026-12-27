@@ -1,0 +1,45 @@
+/// Unsigned division for decimal magnitudes. Each pair stores the high word first.
+
+// A nonzero 32-bit divisor keeps every remainder below 2^32.
+pkg div_u32(hi,lo,d uint) (uint,uint,uint):
+ qh=hi/d;rh=hi%d
+ n1=(rh <<32)|(lo>>32);q1=n1/d;r1=n1%d
+ n0=(r1 <<32)|(lo & 0xffff_ffff);q0=n0/d;r0=n0%d
+ (qh,(q1 <<32)|q0,r0)
+
+// Return the quotient followed by the remainder.
+pkg div(nh,nl,dh,dl uint) (uint,uint,uint,uint):
+ if nh < dh||(nh==dh&&nl < dl): return (0,0,nh,nl)
+ if nh==0: return (0,nl/dl,0,nl%dl)
+ if dh==0&&dl <=0xffff_ffff:
+  qh,ql,r=div_u32(nh,nl,dl)
+  return (qh,ql,0,r)
+ qh=0;ql=0;rh=0;rl=0;i=128 - clz(nh)
+ while i > 0:
+  i--
+  bit=if i>=64: (nh>>(i - 64)) & 1 else: (nl>>i) & 1
+  // The shifted remainder fits in 128 bits because it never exceeds the dividend prefix.
+  rh=(rh <<1)|(rl>>63);rl=(rl <<1)|bit
+  if rh > dh||(rh==dh&&rl>=dl):
+   rh-=dh+((rl < dl) as uint);rl-=dl
+   if i>=64: qh|=1 <<(i - 64) else: ql|=1 <<i
+ (qh,ql,rh,rl)
+
+// Generate the next digit of 10*r/d and keep the new remainder. The input satisfies r < d.
+pkg next_digit(rh,rl,d_hi,d_lo uint) (uint,uint,uint):
+ lo=rl * 10;c0=umulh(rl,10)
+ h0=rh * 10;hi=h0+c0
+ top=umulh(rh,10)+((hi < h0) as uint)
+ dig=0;b=4
+ while b > 0:
+  b--
+  dt=if b > 0: d_hi>>(64 - b) else: 0
+  dh=if b > 0: (d_hi <<b)|(d_lo>>(64 - b)) else: d_hi
+  dl=d_lo <<b
+  ge=top > dt||(top==dt&&(hi > dh||(hi==dh&&lo>=dl)))
+  if ge:
+   b0=(lo < dl) as uint;lo-=dl
+   dh_b=dh+b0;b1=((dh_b < dh)||(hi < dh_b)) as uint
+   hi-=dh_b;top-=dt+b1
+   dig|=1 <<b
+ (dig,hi,lo)
