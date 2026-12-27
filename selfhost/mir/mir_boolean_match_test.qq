@@ -1,0 +1,31 @@
+import mir_source
+
+// Test both literal polarities with checked membership, a suspended operand,
+// and a nested arm so the condition and both arms keep their own control flow.
+test "Boolean match keeps its scrutinee in a condition context":
+ src=r"from_if(y,x,d,n uint) uint:
+ (x*9+y)+(if y in (0,x/d): x+n else: if n>1: y*3+n else: n)
+from_true(y,x,d,n uint) uint:
+ (x*9+y)+(match (y in (0,x/d)) {true: x+n,_: if n>1: y*3+n else: n})
+from_false(y,x,d,n uint) uint:
+ (x*9+y)+(match (y in (0,x/d)) {false: if n>1: y*3+n else: n,_: x+n})
+"
+ use bodies=mir_source.parse(src) else {assert(false);return}
+ assert(bodies.len==3)
+ want=&bodies[0]
+ for id in 1..3:
+  got=&bodies[id]
+  assert(got.result==want.result&&got.blocks.len==want.blocks.len)
+  assert(got.code.len==want.code.len&&got.args.len==want.args.len)
+  for i,x in want.code:
+   y=got.code[i]
+   assert(x.op==y.op&&x.ty==y.ty&&x.proof==y.proof&&x.x==y.x&&x.y==y.y)
+  for i,x in want.blocks:
+   y=got.blocks[i]
+   assert(x.first==y.first&&x.end==y.end&&x.params==y.params)
+   assert(x.term.kind==y.term.kind&&x.term.value==y.term.value)
+   for branch in [false,true]:
+    a=if branch: x.term.yes else: x.term.no
+    b=if branch: y.term.yes else: y.term.no
+    assert(a.target==b.target&&a.first==b.first&&a.count==b.count)
+  for i,x in want.args: assert(x==got.args[i])

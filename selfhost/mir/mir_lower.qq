@@ -61,6 +61,16 @@ _pattern(w *Walk,x uint,p Pat) uint uses alloc:
 // with the enclosing bindings, including suspended operands.
 _match(sm const *Sema,w *Walk,scrut,s,n uint) uint uses alloc:
  if w.owner.ty!=0||n==0: return ABSENT
+ // A Boolean test already has the two continuations a literal and wildcard need.
+ if n==2&&scrut<sm.einfo.len&&sm.einfo[scrut].ty==T_BOOL:
+  a=sm.ctx.arms[s];b=sm.ctx.arms[s+1]
+  if a.p_n==1&&b.p_n==1&&a.b_n==1&&b.b_n==1:
+   p=sm.ctx.pats[a.p_s]
+   if p.kind==PK_INT&&p.is_bool&&!p.neg&&p.ival<=1&&sm.ctx.pats[b.p_s].kind==PK_WILD:
+    if !_charge(w,2): return ABSENT
+    yes=if p.ival==1: a.b_s else: b.b_s
+    no=if p.ival==1: b.b_s else: a.b_s
+    return _choose(sm,w,scrut,yes,no,arms=true)
  x=_expr(sm,w,scrut)
  if x==ABSENT||!(w.m.code[x].ty in NUM,BIT): return ABSENT
  top=w.locals.len;w.locals.push(x)
