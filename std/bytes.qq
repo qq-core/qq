@@ -246,7 +246,8 @@ find_byte(a const []byte,b byte) ?uint: str.index_of_byte(a,b)
 index_of(hay,needle const []byte) ?uint: str.find(hay,needle)
 
 /// Replaces every byte of `a` with `v`.
-fill(a bytes,v byte): trust { mem.fill_pattern64(a.ptr,a.len,(v as uint)*0x0101_0101_0101_0101) }
+fill(a bytes,v byte):
+ for i..a.len: a[i]=v
 
 /// Copies as many bytes as fit and returns the number copied.
 copy_slice(dst bytes,src const []byte) uint:
