@@ -211,9 +211,8 @@ _legacy_edges(sp *Pool,names const *Vec<str>,pins const *Vec<LockedPkg>,children
  true
 
 _prepare(sp *Pool,root,registry str,plan *Plan,si uint,pins const *Vec<LockedPkg>,pi uint,
- use_cache,strict,locked bool,p *Prepared,err *str,
+ use_cache,strict,locked bool,it QItem,p *Prepared,err *str,
  edit ?const *pkg_publish.Edit) bool uses io alloc mem state:
- it=p.it
  exp_sha=if pi!=ast.NO&&(locked||it.kind!=SPEC_PATH): sp.dup(pins[pi].sha) else: ""
  if pi!=ast.NO: p.commit=sp.dup(pins[pi].commit)
  src_dir="";tmp_dir="";ci=ast.NO;cdir=""
@@ -394,7 +393,7 @@ _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>
   if idx==ast.NO&&(si==ast.NO||!plan.preparation_failed(si)):
    if memo.len>=MAX_RESOLVE_EDGES { *err="resolve_limit_edges";return false}
    p=Prepared{=it deps=vec.new<str>() index_deps=vec.new<str>() children=vec.new<Dep>()}
-   if _prepare(sp,root,registry,plan,si,pins,pi,use_cache,strict,locked,&p,err,edit):
+   if _prepare(sp,root,registry,plan,si,pins,pi,use_cache,strict,locked,it,&p,err,edit):
     idx=memo.len;memo.push(p)
    elif si==ast.NO||!plan.defer_preparation(sp,si,err): return false
    elif p.index_known&&!p.cached:
