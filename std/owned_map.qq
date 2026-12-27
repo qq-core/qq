@@ -28,6 +28,7 @@ struct _KeyMeta:
  len,aux word
 
 /// Hash map owning copied string keys (inline for <= 16B, arena-pooled for > 16B) paired with dense values.
+/// Move the map by assigning `dst=m` or passing it by value.
 struct OwnedStrMap<V>:
  _pool str.Buf
  _ents vec.Vec<(_KeyMeta,V)>
@@ -250,6 +251,7 @@ OwnedStrMap<V>.get(k str) ?V:
 OwnedStrMap<V>.get_ref(k str) ?const *V {idx=_find(k);if idx==_UMAX: none else: &_ents[idx].1}
 
 /// Mutably borrows the value for `k`, or returns `none` if absent.
+/// To take the old value and keep the key, pass this pointer and a replacement to `std/mem.replace`.
 OwnedStrMap<V>.get_mut(k str) ?*V {idx=_find(k);if idx==_UMAX: none else: &_ents[idx].1}
 
 OwnedStrMap<V>._insert_new(k str,h,kw0,kw1,g,sh uint,reuse_tomb bool,v V) uint uses alloc:
@@ -333,9 +335,9 @@ OwnedStrMap<V>.retain(keep Fn(str,const *V) bool):
  if _ents.len==0 {_pool.clear();_dead=0;_fill=0;return}
  _reindex()
 
-/// Removes `k` using group-local empty clearing or tombstone marking, dropping its value.
-/// Removal can reorder dense indices.
-/// Requires the effects of cleaning up `V`.
+/// Drops the value for `k` and returns `true` if the key was present.
+/// To keep a `str.Buf` value when deleting its key, use `get_mut(k)` and call `take()` on the buffer first.
+/// Removal can reorder dense indices. Requires the effects of cleaning up `V`.
 OwnedStrMap<V>.remove(k str) bool:
  ng=_groups.len
  if ng==0||_ents.len==0: return false
