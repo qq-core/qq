@@ -111,7 +111,8 @@ _parse_l1_scan<H>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint):
 // the distance code in five bits and up to thirteen extra distance bits.
 // `base` maps the rolling buffer origin to the absolute input stream.
 _block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table []u32) (uint,uint,uint) uses alloc:
- chain_limit=if level<=1: _CHAIN_FAST elif level>=9: _CHAIN_BEST else: _CHAIN_MID
+ // The promoted literal batch is used only for the middle profile.
+ chain_limit=if B.size>0: _CHAIN_MID elif level<=1: _CHAIN_FAST elif level>=9: _CHAIN_BEST else: _CHAIN_MID
  blk_start=out.len;saved_bb=bb;saved_bn=bn
  lf uint[286];df uint[30];ll byte[286];dl byte[30];lc uint[286];dc uint[30]
  hs=H.size/4;rs=R.size/4;n=s.len
@@ -274,7 +275,7 @@ pkg block_into(s str,out *str.Buf,bfinal,bb,bn,level uint) (uint,uint) uses allo
  (bits,width)
 
 // Rebuild live links in stream order. The next block inserts the two straddling triples.
-_grow_window(s str,base uint,old *vec.Vec<u32>,prescan bool=false) uses alloc:
+_grow_window(s str,base uint,old vec.Vec<u32>,prescan bool=false) vec.Vec<u32> uses alloc:
  old.close()
  rs=if prescan: _SCAN_SIZE else: _WSIZE
  table=_window(_CHUNK,_STREAM_HSIZE,rs)
@@ -282,10 +283,10 @@ _grow_window(s str,base uint,old *vec.Vec<u32>,prescan bool=false) uses alloc:
  for i.._WSIZE-2:
   pos=start+i;h=gm.hash<u32[_STREAM_HSIZE]>(s,pos);absolute=base+pos
   table[_STREAM_HSIZE+(absolute&(rs-1))]=table[h];table[h]=(absolute+1) as u32
- *old=table
+ table
 
 /// Writes a dynamic block for new bytes after an in-window history prefix.
-pkg history_block_into(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table *vec.Vec<u32>,base_p *uint) (uint,uint) uses alloc:
+pkg history_block_into(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table vec.Vec<u32>,base_p *uint) (uint,uint,vec.Vec<u32>) uses alloc:
  hs=_head_count(table.len);rs=if table.len==_STREAM_HSIZE+_SCAN_SIZE+_CHUNK: _SCAN_SIZE else: _WSIZE
  _rebase(table[..],hs,base_p,rs)
  // Specialize hash slots for the two table lengths before entering the block loop.
@@ -298,9 +299,9 @@ pkg history_block_into(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,tab
  else: bb,bn,collisions=_block<u32[_HSIZE],byte[0],u32[_WSIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
  if bfinal==0:
   // Grow once when recent queries traverse at least one false link per eight input bytes.
-  if hs==_HSIZE&&collisions>=_CHUNK/8: _grow_window(s,*base_p,table,level<=1)
+  if hs==_HSIZE&&collisions>=_CHUNK/8: table=_grow_window(s,*base_p,table,level<=1)
   *base_p+=s.len-_WSIZE
- (bb,bn)
+ (bb,bn,table)
 
 /// Appends dynamic Huffman or stored blocks using the level 1, 6, or 9 chain profile.
 deflate_level_into(s str,out *str.Buf,level uint) uses alloc:
@@ -309,8 +310,7 @@ deflate_level_into(s str,out *str.Buf,level uint) uses alloc:
   _=block_into(s,out,1,0,0,level)
   return
  // Borrow the previous window from the source and keep the streaming hash table.
- use table=window(_CHUNK)
- pos=0
+ table=window(_CHUNK);pos=0
  base=0
  bb=0
  bn=0
@@ -318,8 +318,9 @@ deflate_level_into(s str,out *str.Buf,level uint) uses alloc:
   first=if pos==0: 0 else: pos - _WSIZE
   end=if n - pos > _CHUNK: pos+_CHUNK else: n
   final=if end==n: 1 else: 0
-  bb,bn=history_block_into(s[first..end],pos - first,out,final,bb,bn,level,&table,&base)
+  bb,bn,table=history_block_into(s[first..end],pos - first,out,final,bb,bn,level,table,&base)
   pos=end
+ table.close()
 
 deflate_into(s str,out *str.Buf) uses alloc: deflate_level_into(s,out,6)
 
@@ -441,12 +442,12 @@ test "gzip scan ring rebase keeps upper links at their existing slots":
 test "gzip table growth rebuilds a live upper-bucket chain across ring wrap":
  use pad=str.repeat("A",_WSIZE-6);use raw=str.buf_from("CCCCAB")
  raw.push(pad.as_str());raw.push("CCCCAB")
- s=raw.as_str();base=_WSIZE+997;use table=window(_CHUNK)
+ s=raw.as_str();base=_WSIZE+997;table=window(_CHUNK)
  assert(_head_count(table.len)==_HSIZE)
- _grow_window(s[.._WSIZE],base,&table)
- hs=_head_count(table.len);key=gm.hash_key(s,_WSIZE);h=gm.slot<u32[_STREAM_HSIZE]>(key)
+ use grown=_grow_window(s[.._WSIZE],base,table)
+ hs=_head_count(grown.len);key=gm.hash_key(s,_WSIZE);h=gm.slot<u32[_STREAM_HSIZE]>(key)
  assert(hs==_STREAM_HSIZE&&h>=_HSIZE)
- head=table[..hs];prev=table[hs..hs+_WSIZE]
+ head=grown[..hs];prev=grown[hs..hs+_WSIZE]
  assert(head[h]==(base+2) as u32&&prev[(base+1)&_WMASK]==(base+1) as u32)
  ml,dist=gm.best<u32[_STREAM_HSIZE],u32[_WSIZE]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
  assert(ml==6&&dist==_WSIZE)
@@ -456,16 +457,16 @@ test "gzip table growth follows collisions only before the final block":
  for _.._CHUNK {x^=x<<13;x^=x>>7;x^=x<<17;noisy.push_byte(x as byte)}
  use quiet=str.repeat("A",_CHUNK);use out=str.buf_new()
  for mode..4:
-  use table=window(_CHUNK);base=0
+  base=0
   data=if mode==2: quiet.as_str() else: noisy.as_str()
   last=if mode==1: 1 else: 0
   level=if mode==3: 6 else: 1
-  _=history_block_into(data,0,&out,last,0,0,level,&table,&base)
+  _,_,table=history_block_into(data,0,&out,last,0,0,level,window(_CHUNK),&base)
   heads=if mode==0||mode==3: _STREAM_HSIZE else: _HSIZE
   ring=if mode==0: _SCAN_SIZE else: _WSIZE
   assert(table.len==heads+ring+_CHUNK)
   assert(base==(if last==0: _CHUNK-_WSIZE else: 0))
-  out.clear()
+  table.close();out.clear()
 
 test "gzip level-one refill retains exact window-distance matches":
  use first=str.buf_with_cap(_CHUNK)
@@ -483,8 +484,7 @@ test "gzip level-one refill retains exact window-distance matches":
   raw.push_byte(b)
  raw.push(marker)
  for _.._CHUNK - _WSIZE - 128 {x^=x <<13;x^=x>>7;x^=x <<17;raw.push_byte(x as byte)}
- use table=window(_CHUNK)
- _grow_window(history,base,&table,true)
+ use table=_grow_window(history,base,window(_CHUNK),true)
  lf uint[286];df uint[30]
  count,_=_parse_l1_scan<u32[_STREAM_HSIZE]>(raw.as_str(),_WSIZE,base,table[..],lf[..],df[..])
  target=((_len_code(marker.len) & 0x3fff)|((_dist_code(_WSIZE) & 0x3ffff) <<14)) as u32
