@@ -188,7 +188,7 @@ pkg Names.mark_rdata(pkt const []byte,rtype,rclass,p,rdlen,limit uint) uses allo
   cur=p+4
   for _..3:
    if cur>=rd_end: return
-   n=pkt[cur] as uint; cur++
+   n=pkt[cur] as uint;cur++
    if n>rd_end-cur: return
    cur+=n
   end=_walk(pkt,cur,rd_end,none,false) !bad_dns: return
