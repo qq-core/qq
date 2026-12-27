@@ -1,6 +1,7 @@
 /// Narrow loop facts whose bound follows from the full-width unsigned instruction sequence.
 import verify_x64_decode.*
-import verify_x64_state: range_apply,range_cap,range_floor
+import verify_x64_cmp: range_apply
+import verify_x64_state: range_cap,range_floor
 import verify_x64_scalar: XV_AVG,XV_CONST
 import verify_x64_state: XSt,XMem,XJoin,XGrowth,XMEM_N,mem_find,range_drop
 

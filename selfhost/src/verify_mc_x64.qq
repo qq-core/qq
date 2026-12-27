@@ -3,6 +3,7 @@
 import verify_mc_a64: McVerifyRes
 import verify_x64_decode.*
 import verify_x64_state.*
+import verify_x64_cmp: cmp_redirect
 import verify_x64_loops.*
 import verify_x64_return: X_MIN,min_leaf,min_bound
 
