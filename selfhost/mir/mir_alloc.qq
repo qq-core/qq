@@ -45,15 +45,22 @@ Scan.slot() uint uses alloc:
 
 // Prefer the interval with the earlier end. Parameters arrive together,
 // so a displaced parameter is assigned directly to its incoming slot.
-Scan.place(p *Plan,id uint,param bool,prefer,right uint) Step uses alloc:
+Scan.place(p *Plan,id uint,param bool,prefer,right,limit uint) Step uses alloc:
+ if limit==0: return Step{dst=ABSENT save=ABSENT}
  best=ABSENT
- for reg..active.len:
+ free=active.len<limit
+ for reg..(if param&&free: 0 else: active.len):
   cur=active[reg]
-  if cur==ABSENT||(!param&&last[cur]<=id):
+  if !param&&last[cur]<=id:
    dst=if prefer!=ABSENT&&reg!=right: prefer else: reg
    active[dst]=id
    return Step{=dst save=ABSENT}
   if best==ABSENT||last[cur]>last[active[best]]: best=reg
+ // A stack slot can exist only once this block has filled the prefix.
+ if free:
+  dst=active.len
+  active.push(id)
+  return Step{=dst save=ABSENT}
  // A spilled result can reuse either last-use input. A save must have
  // its own slot because the save precedes the operand reads.
  if best==ABSENT||last[id]>=last[active[best]]: return Step{dst=ABSENT save=ABSENT}
@@ -65,10 +72,10 @@ Scan.place(p *Plan,id uint,param bool,prefer,right uint) Step uses alloc:
 Scan.release(id,at uint) uses alloc:
  if last[id]==at&&home[id]>=active.len: spare.push(home[id])
 
-_scan(m const *Mir,s *Scan,p *Plan) uses alloc:
+_scan(m const *Mir,s *Scan,p *Plan,limit uint) uses alloc:
  for b in m.blocks:
   s.spare.clear();s.slots=0
-  for r..p.regs: s.active[r]=ABSENT
+  s.active.clear()
   for id in b.first..b.end:
    v=m.code[id];n=arity(v.op)
    // Capture the inputs before place splits a live interval. The saved
@@ -78,17 +85,18 @@ _scan(m const *Mir,s *Scan,p *Plan) uses alloc:
    prefer,right=(ABSENT,ABSENT)
    // Tie dying inputs in return blocks, where the result home cannot
    // change a successor edge copy.
-   if b.term.kind==RET&&x<p.regs&&(immediate(v.op)||(v.op>=ast.BO_OR&&v.op<=ast.BO_MUL))&&s.last[v.x]==id:
+   if b.term.kind==RET&&x<limit&&(immediate(v.op)||(v.op>=ast.BO_OR&&v.op<=ast.BO_MUL))&&s.last[v.x]==id:
     prefer=x
     if v.op in ast.BO_ADD,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR: right=y
-   step=s.place(p,id,v.op==PARAM,prefer,right)
+   step=s.place(p,id,v.op==PARAM,prefer,right,limit)
    if n>0: s.release(v.x,id)
    if n>1&&v.y!=v.x: s.release(v.y,id)
    if step.dst==ABSENT: step.dst=s.slot()
    step.x=x;step.y=y
    s.home[id]=step.dst;p.steps.push(step)
    if v.op!=PARAM: s.release(id,id)
-  if s.slots>p.slots: p.slots=s.slots
+  p.regs max=s.active.len
+  p.slots max=s.slots
   t=b.term
   p.tails.push(Tail{value=if t.has_value(m.result): s.home[t.value] else: 0})
 
@@ -127,16 +135,10 @@ _route(m const *Mir,home const []uint,p *Plan,c *Copies,e Edge) Route uses alloc
 allocate(m const *Mir,regs uint,transfer bool=false) ?Plan uses alloc:
  if regs>64: return none
  input=mir_replay.input(m,transfer) else return none
- p=Plan{=regs steps=vec.with_cap<Step>(m.code.len) tails=vec.with_cap<Tail>(m.blocks.len)}
- use s=Scan{active=vec.new<uint>() home=vec.zeros<uint>(m.code.len) last=last_uses(input.body)}
- s.active.reset_zeros(regs)
- _scan(input.body,&s,&p)
- // Without spills the scan used a contiguous register prefix. Trim it
- // before numbering the cycle temporary and generating edge moves.
- if p.slots==0:
-  p.regs=0
-  for step in p.steps: p.regs max=step.dst+1
- routes(m,&p,s.home[..])
+ p=Plan{steps=vec.with_cap<Step>(m.code.len) tails=vec.with_cap<Tail>(m.blocks.len)}
+ use s=Scan{active=vec.with_cap<uint>(regs) home=vec.zeros<uint>(m.code.len) last=last_uses(input.body)}
+ _scan(input.body,&s,&p,regs)
+ if m.args.len!=0: routes(m,&p,s.home[..])
  p
 
 pkg routes(m const *Mir,p *Plan,home const []uint) uses alloc:
