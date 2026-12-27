@@ -1,0 +1,53 @@
+/// Read several fields from one JSON object without allocating.
+import std/json
+
+/// One raw JSON value borrowed from the input. A missing field has no bytes.
+struct Field: _raw str
+
+/// Returns the original JSON, including quotes on strings and `null` for an explicit null.
+/// Only a missing key returns `none`.
+raw(f Field) ?str: if f._raw.len==0: none else: f._raw
+
+/// True for an explicit JSON null. An omitted key returns false.
+Field.is_null() bool: _raw=="null"
+
+/// Returns the raw value or `none` for both missing keys and nulls.
+optional(f Field) ?str: if f.is_null(): none else: raw(f)
+
+/// Returns the raw value. A missing key fails with `missing` and a null fails with `badtype`.
+required(f Field) str!missing|badtype:
+ if f._raw.len==0: fail missing
+ if f.is_null(): fail badtype
+ f._raw
+
+/// Reads a string discriminator as a plain enum by variant name. Unknown names and non-strings fail with `badtype`.
+Field.tag<T>() T!missing|badtype:
+ if !T.is_plain_enum: comptime_error("Field.tag requires an enum without payloads")
+ s=required(*self)?
+ if s.len<2||s[0]!='"'||s[s.len-1]!='"': fail badtype
+ label=s[1..s.len-1]
+ for v in T.variants:
+  if json.key_eq(label,v.name): return v.value
+ fail badtype
+
+/// Reads a struct of `Field` members in one pass. The first matching key wins, including escaped spellings.
+/// For `struct Event: op,t,d Field`, call `e=read<Event>(src)?` then `required(e.d)?` to borrow the payload.
+/// Unknown keys are skipped. The whole object must be valid, even after all requested keys have been found.
+/// Pass `unique=true` to reject repeated requested keys with `badtype`, for instance when dispatching events by tag.
+read<T>(src str,unique bool=false) T!badjson|badtype:
+ if T.kind!="struct"||T.has_close: comptime_error("json_view.read requires a struct of json_view.Field members")
+ out T
+ it=json.obj_iter(src)
+ while it.next() as pair:
+  key=pair.0
+  first=if key.len>0: key[0] else: 0
+  for f in T.fields:
+   if f.type.type_id!=Field.type_id: comptime_error("each json_view.read member must be a json_view.Field")
+   // Only a longer spelling with the same first byte or a leading escape can match an identifier.
+   if key==f.name||key.len>f.name.len&&(first=='\\'||first==f.name[0])&&json.key_eq(key,f.name):
+    slot=f.ptr(&out)
+    if slot._raw.len==0: slot._raw=pair.1
+    elif unique: fail badtype
+    break
+ if !it.ok(): fail badjson
+ out

@@ -1,0 +1,65 @@
+import std/json_view: Field,read
+import std/serde_view as sv
+import std/str
+
+struct Patch: name,count,note Field
+
+test "PATCH keeps omissions, clears nulls and replaces optional owners only on success":
+ p=read<Patch>("{\"note\":null,\"count\":257}")?
+ name ?str.Buf=str.buf_from("keep")
+ note ?str.Buf=str.buf_from("clear")
+ count byte=3
+ sv.patch(p.name,&name)?
+ sv.patch(p.note,&note)?
+ failed=false
+ sv.patch(p.count,&count) !overflow {failed=true} !_ {assert(false)}
+ assert(failed&&count==3&&note==none)
+ if n=name: assert(n.as_str()=="keep")
+ else: assert(false)
+ name=str.buf_from("old")
+ q=read<Patch>("{\"name\":\"a\\tb\",\"note\":\"\"}")?
+ sv.patch(q.name,&name)?
+ sv.patch(q.note,&note)?
+ if n=name: assert(n.as_str()=="a\tb")
+ else: assert(false)
+ if n=note: assert(n.len==0)
+ else: assert(false)
+
+test "optional and required nullable fields distinguish absence and bad values":
+ p=read<Patch>("{\"name\":null,\"count\":false}")?
+ assert(sv.optional<uint>(p.name)?==none&&sv.optional<uint>(p.note)?==none)
+ assert(sv.decode<?uint>(p.name)?==none)
+ failed=0
+ _=sv.decode<?uint>(p.note) !missing {failed++} !_ {assert(false)}
+ _=sv.optional<uint>(p.count) !badtype {failed++} !_ {assert(false)}
+ assert(failed==2)
+
+enum Kind: message,ack
+struct Envelope: kind,data Field
+struct Message: id uint,body str
+enum Event: message(Message),ack(uint)
+
+_event(src str) Event! uses alloc:
+ e=read<Envelope>(src,unique=true)?
+ match e.kind.tag<Kind>()?:
+  .message: Event.message(sv.decode(e.data)?)
+  .ack: Event.ack(sv.decode(e.data)?)
+
+test "a discriminator selects one payload type even when the payload comes first":
+ x=_event("{\"data\":{\"id\":7,\"body\":\"hi\"},\"kin\\u0064\":\"m\\u0065ssage\"}")?
+ match x:
+  .message(m): assert(m.id==7&&m.body=="hi")
+  .ack(_): assert(false)
+ y=_event("{\"kind\":\"ack\",\"data\":4}")?
+ match y:
+  .ack(i): assert(i==4)
+  .message(_): assert(false)
+ for s in ["{\"kind\":\"ack\"}","{\"data\":4}"]:
+  absent=false
+  _=_event(s) !missing {absent=true} !_ {assert(false)}
+  assert(absent)
+ for s in ["{\"kind\":\"other\"}","{\"kind\":false}","{\"kind\":null}",
+  "{\"kind\":\"ack\",\"data\":{}}","{\"kind\":\"ack\",\"k\\u0069nd\":\"message\",\"data\":1}"]:
+  bad=false
+  _=_event(s) !badtype {bad=true} !_ {assert(false)}
+  assert(bad)

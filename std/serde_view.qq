@@ -1,0 +1,21 @@
+/// Decode selected JSON fields. Use `json_view.read` once for the enclosing object.
+import std/json_view as view
+import std/serde
+
+/// Decodes a present field. Omission fails with `missing`. Use `?T` to accept an explicit null.
+decode<T>(field view.Field) T!serde.SerdeErr uses alloc:
+ src=view.raw(field) else missing
+ serde.from_json<T>(src)?
+
+/// Returns `none` for an absent or null field. A malformed value still fails.
+optional<T>(field view.Field) ?T!serde.SerdeErr uses alloc:
+ src=view.optional(field) else return none
+ serde.from_json<T>(src)?
+
+/// Replaces one field only if present. Null clears an optional. A decoding error leaves this field unchanged.
+/// For updates to several fields that must succeed together, use `serde.from_json_into` on the whole object.
+patch<T>(field view.Field,dst *T) !serde.SerdeErr uses alloc:
+ src=view.raw(field) else return
+ staged=serde.from_json<T>(src)?
+ drop_val(dst)
+ *dst=staged

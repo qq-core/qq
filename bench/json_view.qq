@@ -1,0 +1,80 @@
+// Build with qq build --release bench/json_view.qq -o json_view
+// Each row gives the fixture, input bytes, round, method, iterations, total ns and checksum.
+// Only valid objects with unescaped top-level keys are timed so a plain byte comparison works in the manual loop.
+import std/json
+import std/json_view
+import std/io
+import std/str
+
+struct Envelope: op,t,s,d json_view.Field
+struct Raw: op,t,s,d str
+
+_single(src str) Raw:
+ a=json.obj_get(src,"op")??""
+ b=json.obj_get(src,"t")??""
+ c=json.obj_get(src,"s")??""
+ d=json.obj_get(src,"d")??""
+ Raw{a,b,c,d}
+
+_pair(src str) Raw:
+ a,b=json.obj_get_pair(src,"op","t") else trap()
+ c,d=json.obj_get_pair(src,"s","d") else trap()
+ Raw{a,b,c,d}
+
+_manual(src str) Raw:
+ out Raw
+ it=json.obj_iter(src)
+ while it.next() as kv:
+  k=kv.0
+  if k=="op"&&out.op.len==0: out.op=kv.1
+  elif k=="t"&&out.t.len==0: out.t=kv.1
+  elif k=="s"&&out.s.len==0: out.s=kv.1
+  elif k=="d"&&out.d.len==0: out.d=kv.1
+ if !it.ok(): trap()
+ out
+
+_view(src str) Raw:
+ e=json_view.read<Envelope>(src) !_: trap()
+ Raw{json_view.raw(e.op)??"",json_view.raw(e.t)??"",json_view.raw(e.s)??"",json_view.raw(e.d)??""}
+
+_sample(src str,n uint,extract fn(str) Raw) (uint,uint) uses io:
+ sum=0
+ start=clock_ns()
+ for i..n:
+  x=extract(src)
+  sum+=x.op.len+3*x.t.len+5*x.s.len+7*x.d.len
+ (clock_ns()-start,sum)
+
+_run(name,src str,n uint) uses io alloc:
+ expected=_single(src)
+ assert(_pair(src)==expected)
+ assert(_manual(src)==expected)
+ assert(_view(src)==expected)
+ names=["get","pair","iter","view"]
+ // Warm up once, then rotate which method runs first across eight measured rounds.
+ for round..9:
+  checksum=0
+  for j..4:
+   k=(round+j)%4
+   elapsed,sum=match k:
+    0: _sample(src,n,_single)
+    1: _sample(src,n,_pair)
+    2: _sample(src,n,_manual)
+    _: _sample(src,n,_view)
+   if j==0: checksum=sum
+   assert(sum==checksum)
+   if round>0: io.print(f"{name} {src.len} {round} {names[k]} {n} {elapsed} {sum}\n")
+
+main() uses io alloc panic:
+ _run("compact","{\"op\":0,\"t\":\"READY\",\"s\":17385,\"d\":null}",100000)
+ buf=str.buf_from("{\"op\":0,\"d\":{\"members\":[")
+ for i..256:
+  if i>0: buf.push_byte(',')
+  buf.push(f"{{\"id\":{i},\"name\":\"Alex\",\"roles\":[2,7,11],\"online\":true}}")
+ buf.push("]},\"s\":17385,\"t\":\"GUILD_CREATE\"}")
+ _run("gateway",buf.as_str(),250)
+ buf.clear()
+ buf.push("{\"op\":0,\"s\":17385,")
+ for i..128: buf.push(f"\"extra_{i}\":{i},")
+ buf.push("\"d\":{},\"t\":\"READY\"}")
+ _run("wide",buf.as_str(),3000)

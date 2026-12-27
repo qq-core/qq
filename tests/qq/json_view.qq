@@ -1,0 +1,59 @@
+import std/json
+import std/str
+import std/json_view: Field,read,raw,required,optional
+
+struct Event: op,t,s,d Field
+
+test "one projection matches JSON lookups across key escapes, duplicates, whitespace and nested values":
+ for doc in ["{}","{\"\":0,\"\\u006f\\u0070\":1,\"\\u0073\":\"\\u0000\"}","{\"op\":0,\"t\":\"\",\"s\":null,\"d\":false}",
+  " {\"extra\":[{},[]],\"d\": {\"s\":[1, 2]},\"\\u0074\":\"a\\nb\",\"t\":2,\"op\":-1.2e+3}\t",
+  "{\"op\\\\\":9,\"o\\u0070\":null,\"op\":0,\"\\uD83D\\uDE00\":0,\"s\":18446744073709551616}"]:
+  view=read<Event>(doc)?
+  for f in Event.fields:
+   actual=raw(f.get(view))
+   expected=json.obj_get(doc,f.name)
+   assert((actual??"")==(expected??""))
+   assert((actual==none)==(expected==none))
+
+test "rejects invalid suffixes and unknown values even after the last requested field":
+ for doc in ["","[]","null","{\"op\":0,\"t\":1,\"s\":2,\"d\":3}[]","{\"op\":0,\"t\":1,\"s\":2,\"d\":3,\"more\":[1,]}",
+  "{\"op\":0,\"\\u0064\":\"\xff\"}","{\"op\":0,\"tail\":{\"x\":\"\xc0\x80\"}}","{\"op\":0,\"k\xe2\x82\":0}",
+  "{\"op\":0,\"extra\":\"\\uD800\"}","{\"x\":1,\"\\uDD00\":2}","{\"op\":0,\"op\":1.}","{\"s\":1,}"]:
+  bad=false
+  _=read<Event>(doc) !badjson {bad=true} !_ {assert(false)}
+  assert(bad)
+
+test "null, empty strings, zero and missing keys stay distinct":
+ e=read<Event>("{\"op\":0,\"t\":\"\",\"d\":null}")?
+ assert(required(e.op)?=="0"&&required(e.t)?=="\"\"")
+ assert(e.d.is_null()&&optional(e.d)==none&&(raw(e.d)??"")=="null")
+ assert(!e.s.is_null()&&optional(e.s)==none&&raw(e.s)==none)
+ failed=0
+ _=required(e.s) !missing {failed++} !_ {assert(false)}
+ _=required(e.d) !badtype {failed++} !_ {assert(false)}
+ assert(failed==2)
+
+test "unique checks projected keys after unescaping and skips unrelated duplicates":
+ e=read<Event>("{\"x\":0,\"x\":1,\"op\":1}",unique=true)?
+ assert(required(e.op)?=="1")
+ bad=false
+ _=read<Event>("{\"s\":null,\"\\u0073\":1}",unique=true) !badtype {bad=true} !_ {assert(false)}
+ assert(bad)
+
+_payload(doc str) str!:
+ e=read<Event>(doc)?
+ required(e.d)?
+
+test "borrowed values survive a helper call and count the outer object towards the depth limit":
+ for depth in [127,128]:
+  use doc=str.buf_from("{\"op\":1,\"d\": ")
+  start=doc.len
+  for _..depth: doc.push_byte('[')
+  doc.push("\"🚀\"")
+  for _..depth: doc.push_byte(']')
+  doc.push(" }")
+  if depth==127: assert(_payload(doc.as_str())?==doc.as_str()[start..doc.len-2])
+  else:
+   deep=false
+   _=_payload(doc.as_str()) !badjson {deep=true} !_ {assert(false)}
+   assert(deep)
