@@ -434,7 +434,7 @@ _cmd_test(st,n uint,cmd str) int:
    dirs.extend_slice(fl.link_dirs[..]);libs.extend_slice(fl.link_libs[..])
    plan=pkg_link.Plan{}
    ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=auto_link&&!_is_clink(link_target))
-   if ready&&auto_link&&plan.has_inputs():
+   if ready&&(auto_link||compare=="aarch64")&&(plan.has_inputs()||libs.len>0):
     target="native"
     compare=""
    if ready&&(_is_clink(link_target)||_is_clink(target)):

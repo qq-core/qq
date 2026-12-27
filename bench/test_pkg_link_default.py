@@ -87,9 +87,14 @@ def check(qq: Path, root: Path, std: Path) -> None:
     own = root / "own"
     (own / "support.c").write_bytes((bridge / "support.c").read_bytes())
     run("run", cwd=own)
-    tests = json.loads(run("test", "--diff", "--json", "src/main.qq", cwd=linked).stdout)
-    assert tests["passed"] == 1 and tests["cases"][0]["name"] == "linked", tests
+    for target in ([], ["-t", "native"]):
+        tests = json.loads(run("test", *target, "--diff", "--json", "src/main.qq", cwd=linked).stdout)
+        assert tests["passed"] == 1 and tests["cases"][0]["name"] == "linked", tests
     if plain_target == "aarch64":
+        (root / "cli.qq").write_text(
+            'extern "sqlite3_libversion_number" version() i32\ntest "cli library": assert(version()>0)\n'
+        )
+        run("test", "-t", "native", "--diff", "-l", "sqlite3", "cli.qq", cwd=root)
         direct_before = calls.read_text()
         loose = member("loose", "[deps]\n" + dep, "main():\n _=0\n")
         loose.rename(root / "loose")
