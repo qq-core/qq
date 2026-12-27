@@ -254,12 +254,14 @@ _parse_global(p *Parser, ln, col uint) Decl:
  val = if p.eat(TK_EQ): pexpr.parse_expr(p) else: NO
  Decl{kind=DK_GLOBAL file=p.file line=ln =col name=nm =ty =val}
 
-_parse_effects(p *Parser) Span:
+_parse_effects(p *Parser, allow_forward bool=false) Span:
  if !p.eat(TK_USES): return Span{}
  m = p.sc.strs.len
- while p.at_id() && !p.at_clause_kw("req", false) && !p.at_clause_kw("ens", false) && p.peek_kind(1) != TK_LPAREN:
-  efn = p.expect_id("effect name"); p.sc.strs.push(efn)
-  if !p.eat(TK_COMMA): _=diag_hints.eat_pipe_effect_sep(p)
+ while (allow_forward && p.at(TK_DOTDOT)) || (p.at_id() && !p.at_clause_kw("req", false) && !p.at_clause_kw("ens", false) && p.peek_kind(1) != TK_LPAREN):
+  forward = p.eat(TK_DOTDOT)
+  efn = p.expect_id(if forward: "callback parameter name" else: "effect name")
+  if efn.len != 0: p.sc.strs.push(if forward: pool.join2(&p.ctx.sp,"..",efn) else: efn)
+  if !p.eat(TK_COMMA): _=diag_hints.eat_pipe_effect_sep(p,allow_forward)
  p.commit_strs(m)
 
 _parse_contracts(p *Parser, skip_nl bool):
@@ -450,7 +452,7 @@ _parse_fn(p *Parser, ln, col uint, fall bool) Decl:
   is_fall=true
   if p.at_id() && !(p.cur().ws && (p.at_clause_kw("req",true) || p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p)
  err_at = _prev_end(p)
- ef = _parse_effects(p)
+ ef = _parse_effects(p,allow_forward=true)
  eff_at = _prev_end(p)
  rm = p.sc.ids2.len; em = p.sc.ids3.len
  _parse_contracts(p, true)

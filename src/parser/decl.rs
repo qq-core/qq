@@ -7,6 +7,8 @@ use crate::span::Span;
 
 use super::{BLOCK_OPTS, FrameOpts, ITEMS_OPTS, Parser, VAL_BLOCK_OPTS};
 
+mod effects;
+
 fn default_uint() -> TypeExpr {
     TypeExpr::Named("uint".into())
 }
@@ -307,31 +309,6 @@ impl Parser<'_> {
         (arrow || self.starts_explicit_type()).then(|| self.parse_type_in(named, true))
     }
 
-    pub(super) fn parse_effects(&mut self, closure: bool, named: bool) -> Vec<String> {
-        use crate::types::Effects;
-        let mut effects = Vec::new();
-        if !self.eat(&TokKind::Uses) { return effects; }
-        while self.at_ident() && !self.at_clause_kw("req", false) && !self.at_clause_kw("ens", false) && self.peek(1).kind != TokKind::LParen {
-            if named && self.at_use_param() { break; }
-            // A typed or defaulted parameter may be named `mem`. Only the callback can default to none.
-            if named && !effects.is_empty() {
-                let default = self.peek(1).kind == TokKind::Eq;
-                let mut value = 2;
-                while default && self.peek(value).kind == TokKind::LParen { value += 1; }
-                if (default && self.peek(value).kind != TokKind::None) || self.peek(1).kind == TokKind::Colon || self.starts_type_at(self.pos + 1) { break; }
-            }
-            effects.push(self.expect_ident("effect name").0);
-            if closure && self.at(&TokKind::Comma) {
-                let TokKind::Ident(next) = &self.peek(1).kind else { break };
-                if Effects::from_name(next).is_none() || self.starts_type_at(self.pos + 1) { break; }
-            }
-            if !self.eat(&TokKind::Comma) && !closure {
-                let _ = self.eat_pipe_effect_sep();
-            }
-        }
-        effects
-    }
-
     fn parse_contracts(&mut self, skip_nl: bool) -> (Vec<ExprId>, Vec<ExprId>) {
         let (mut reqs, mut ens) = (Vec::new(), Vec::new());
         while self.at_clause_kw("req", false) || self.at_clause_kw("ens", false) {
@@ -365,7 +342,7 @@ impl Parser<'_> {
             }
         }
         let err_at = self.prev_span.end;
-        let effects = self.parse_effects(false, false);
+        let effects = self.parse_forwarded_effects();
         let header_ends = (err_at, self.prev_span.end);
         let (mut reqs, mut ens) = self.parse_contracts(true);
         let has_ret = ret.as_ref().is_some_and(|t| !matches!(t, TypeExpr::Void));

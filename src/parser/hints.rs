@@ -90,8 +90,9 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn eat_pipe_effect_sep(&mut self) -> bool {
-        if !self.at(&TokKind::Pipe) || !matches!(self.peek(1).kind, TokKind::Ident(_)) {
+    pub(super) fn eat_pipe_effect_sep(&mut self, forward: bool) -> bool {
+        if !self.at(&TokKind::Pipe) { return false; }
+        if !matches!(self.peek(1).kind, TokKind::Ident(_)) && !(forward && self.peek(1).kind == TokKind::DotDot) {
             return false;
         }
         let sp = self.bump().span;

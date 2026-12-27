@@ -52,8 +52,10 @@ check_top_transfer_habit(p *Parser) uint uses alloc mem io:
   return 2
  0
 
-eat_pipe_effect_sep(p *Parser) bool uses alloc mem io:
- if !p.at(TK_PIPE) || p.peek_kind(1) != TK_IDENT: return false
+eat_pipe_effect_sep(p *Parser, allow_forward bool) bool uses alloc mem io:
+ if !p.at(TK_PIPE): return false
+ k = p.peek_kind(1)
+ if k != TK_IDENT && !(allow_forward && k == TK_DOTDOT): return false
  t = p.bump()
  err_fix_at(p.ctx, "E010", p.file, t.line, t.col, "separate effects with spaces: 'uses io alloc'", FX_REPLACE, t.start, " ", t.start + 1)
  true
