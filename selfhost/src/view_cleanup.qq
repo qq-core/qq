@@ -13,9 +13,9 @@ _stack(use v *View,stack *uint,id uint):
  if lang==PY:
   v.put("with ")
   if has_name(source_names.as_slice(),"ExitStack"): v.put("contextlib.")
-  v.put("ExitStack() as ");v.put(source_names[*stack]);v.begin()
+  v.put("ExitStack() as ");out.push(source_names[*stack]);v.begin()
  else:
-  v.put("using ");v.put(source_names[*stack]);v.put(" = new ")
+  v.put("using ");out.push(source_names[*stack]);v.put(" = new ")
   if has_name(source_names.as_slice(),"DisposableStack"): v.put("globalThis.")
   v.put("DisposableStack()")
  v.line(seen)
