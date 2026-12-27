@@ -17,7 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """\
 struct Packet: value int, next const *Packet, visit fn(const *Packet) int
 struct Context: packet const *const *Packet, factor const *i32
+struct BridgePoint: value i32
 
+extern wire_apply(cb fn(const *BridgePoint) i32) i32 uses mem
+extern wire_slot() const *const *BridgePoint
 extern qqffi_packet() Packet
 extern qqffi_identity(p const *Packet) const *Packet
 extern qqffi_probe(p Packet, c Context) int
@@ -44,6 +47,7 @@ extern raw_slot() const **void
 extern raw_identity(slot const **void) const **void
 extern unsigned_byte_relay(p const *byte, cb fn(const *byte) byte) byte
 
+read_point(point const *BridgePoint) i32: point.value
 visit(p const *Packet) int: 2*p.value
 visit_slot(p const *const *Packet) const *const *Packet: p
 pass_inner(p *(const *bool)) *(const *bool): p
@@ -82,12 +86,16 @@ main() int uses mem:
  if qqffi_writable_identity(writable)!=writable: return 6
  if qqffi_inner_const(0 as *(const *Packet))==0 as *(const *Packet): return 7
  if qqffi_outer_const(writable)!=writable: return 8
+ if wire_apply(read_point)!=41: return 15
+ point=wire_slot()
+ if read_point(*point)!=41: return 16
  scalar_pointers()
 """
 
 CHECKED = """\
 #include "program.c"
 #include <stdbool.h>
+struct BridgePoint { int32_t value; };
 typedef const struct Packet *const *(*slot_fn)(const struct Packet *const *);
 typedef const bool **(*inner_cb)(const bool **);
 typedef bool *const *(*outer_cb)(bool *const *);
@@ -115,6 +123,12 @@ struct Packet {
 };
 
 struct Context { const struct Packet *const *packet; const int32_t *factor; };
+struct BridgePoint { int32_t value; };
+
+static const struct BridgePoint bridge_point = {41};
+static const struct BridgePoint *const bridge_slot = &bridge_point;
+int32_t wire_apply(int32_t (*callback)(const struct BridgePoint *)) { return callback(&bridge_point); }
+const struct BridgePoint *const *wire_slot(void) { return &bridge_slot; }
 typedef const struct Packet *const *(*slot_fn)(const struct Packet *const *);
 
 static int64_t read_packet(const struct Packet *p) { return p->value; }
@@ -180,6 +194,8 @@ uint8_t unsigned_byte_relay(const uint8_t *p, byte_cb cb) { return cb(p); }
 """
 
 SYMBOL_TYPES = {
+    "wire_apply": "int32_t (*)(int32_t (*)(const struct BridgePoint *))",
+    "wire_slot": "const struct BridgePoint *const *(*)(void)",
     "qqffi_identity": "const struct Packet *(*)(const struct Packet *)",
     "qqffi_slot": "const struct Packet *const *(*)(void)",
     "qqffi_slot_identity": "slot_fn",
@@ -205,13 +221,17 @@ SYMBOL_TYPES = {
 }
 
 
-def check_source(generated):
-    aliases = {
+def c_aliases(generated):
+    return {
         symbol: alias for alias, symbol in re.findall(
             r'\b((?:qqx_|qq_ext)\d+)\([^\n;]*\)\s+QQ_SYM\("([^"]+)"\);',
             generated.read_text(encoding="utf-8"),
         )
     }
+
+
+def check_source(generated):
+    aliases = c_aliases(generated)
     return (
         CHECKED
         + "".join(
@@ -228,6 +248,83 @@ def run(label, command, settings=None):
         print(f"FAIL {label} (exit {result.returncode})", file=sys.stderr)
         print(result.stdout + result.stderr, end="", file=sys.stderr)
     return result.returncode == 0
+
+
+def check_pointer_only(compiler, directory, settings):
+    src, generated = (directory / name for name in ("pointer_only.qq", "pointer_only.c"))
+    src.write_text("""\
+struct ForwardPoint: value i32
+struct UnusedPoint: unused_payload int
+extern wire_point(cb fn(const *ForwardPoint) i32) i32 uses mem
+read_point(p const *ForwardPoint) i32: p.value
+main() i32 uses mem: wire_point(read_point)
+""", encoding="utf-8")
+    if not run("emit a pointer-only record", [compiler, "build", "-t", "c11", "-o", generated, src], settings):
+        return False
+    c = generated.read_text(encoding="utf-8")
+    if "typedef struct ForwardPoint " not in c or "struct ForwardPoint {" in c or "qqm_unused_payload" in c:
+        print("FAIL pointer-only records need just a public forward declaration and the used private types")
+        return False
+    print("PASS pointer-only record forwarding and private type reachability")
+    return True
+
+
+def check_collision(compiler, compilers, directory, settings):
+    src, generated, checked = (directory / name for name in ("collision.qq", "collision.c", "check_collision.c"))
+    (directory / "foreign.qq").write_text("""\
+extern struct OwnedOpaque
+extern struct NestedTag
+pub struct OwnedValue: value i32
+pub struct SharedName: value f64
+""", encoding="utf-8")
+    src.write_text("""\
+import foreign
+struct OwnedOpaque: value i32
+struct OwnedValue: value i32
+struct SharedName: value i32
+struct Carrier: embedded const *foreign.NestedTag
+struct NestedTag: value i32
+extern keep_opaque(p const *foreign.OwnedOpaque) i32
+extern keep_value(v foreign.OwnedValue) i32
+extern keep_carrier(p const *Carrier) i32
+extern probe_opaque(cb fn(const *OwnedOpaque) i32) i32 uses mem
+extern probe_value(cb fn(const *OwnedValue) i32) i32 uses mem
+extern probe_nested(cb fn(const *NestedTag) i32) i32 uses mem
+extern probe_local(p const *SharedName) i32
+extern probe_foreign(p const *foreign.SharedName) i32
+read_opaque(p const *OwnedOpaque) i32: p.value
+read_value(p const *OwnedValue) i32: p.value
+read_nested(p const *NestedTag) i32: p.value
+main() i32 uses mem:
+ old_tags=keep_opaque(0 as *foreign.OwnedOpaque) + keep_value(foreign.OwnedValue{value=0})
+ clashes=probe_local(0 as *SharedName) + probe_foreign(0 as *foreign.SharedName)
+ nested=keep_carrier(0 as *Carrier) + probe_nested(read_nested)
+ old_tags + probe_opaque(read_opaque) + probe_value(read_value) + clashes + nested
+""", encoding="utf-8")
+    if not run("emit colliding record tags", [compiler, "build", "-t", "c11", "-o", generated, src], settings):
+        return False
+    aliases = c_aliases(generated)
+    checks = ('#include "collision.c"\nstruct SharedName;\nstruct Carrier;\nstruct NestedTag;\n'
+              '_Static_assert(__builtin_types_compatible_p(__typeof__(&{keep_opaque}), '
+              'int32_t (*)(const struct OwnedOpaque *)), "keep opaque tag");\n'
+              '_Static_assert(__builtin_types_compatible_p(__typeof__(&{keep_value}), '
+              'int32_t (*)(struct OwnedValue)), "keep by-value tag");\n'
+              '_Static_assert(!__builtin_types_compatible_p(__typeof__(&{probe_opaque}), '
+              'int32_t (*)(int32_t (*)(const struct OwnedOpaque *))), "opaque tag is reserved");\n'
+              '_Static_assert(!__builtin_types_compatible_p(__typeof__(&{probe_value}), '
+              'int32_t (*)(int32_t (*)(const struct OwnedValue *))), "by-value tag is reserved");\n'
+              '_Static_assert(__builtin_types_compatible_p(__typeof__(&{keep_carrier}), '
+              'int32_t (*)(const struct Carrier *)), "keep forward carrier tag");\n'
+              '_Static_assert(!__builtin_types_compatible_p(__typeof__(&{probe_nested}), '
+              'int32_t (*)(int32_t (*)(const struct NestedTag *))), "nested opaque tag is reserved");\n'
+              '_Static_assert(!__builtin_types_compatible_p(__typeof__(&{probe_local}), '
+              'int32_t (*)(const struct SharedName *)), "local pointer tag is ambiguous");\n'
+              '_Static_assert(!__builtin_types_compatible_p(__typeof__(&{probe_foreign}), '
+              'int32_t (*)(const struct SharedName *)), "imported pointer tag is ambiguous");\n')
+    checked.write_text(checks.format(**aliases), encoding="utf-8")
+    results = [run(f"{cc} colliding record tags", [cc, "-std=c11", "-pedantic-errors", "-fsyntax-only", checked])
+               for cc in compilers]
+    return all(results)
 
 
 def main():
@@ -265,6 +362,10 @@ def main():
                     print(f"PASS {label} C record and scalar pointer types")
                 else:
                     ok = False
+            if not check_collision(compiler, compilers, directory, settings):
+                ok = False
+            if stage == "selfhost" and not check_pointer_only(compiler, directory, settings):
+                ok = False
     return int(not ok)
 
 

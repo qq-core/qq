@@ -2,71 +2,113 @@
 /// Keep qq's private array wrappers and field names out of the C interface.
 import ast.*; import cgen.*; import tys.*
 
+const _POINTER = 1 as byte
+const _VALUE = 2 as byte
+const _POINTER_ALIAS = "qqt_ptr_"
+
+struct _RecordUses: kinds Vec<byte>, values, pointers Vec<uint>
+
+_RecordUses.close() uses alloc:
+ kinds.close(); values.close(); pointers.close()
+
 _name(s str) bool:
  if s.len == 0 || !str.is_alpha(s[0]) || s[0]=='_' || str.starts_with(s,"qq") || str.starts_with(s,"QQ_"): return false
  if c_hdr.c11_keyword(s): return false
  for c in s { if !str.is_alnum(c): return false }
  true
 
-_mark(sm const *Sema, id uint, marked *Vec<bool>, work *Vec<uint>):
+_RecordUses.mark(sm const *Sema, id uint) uses alloc:
  t = sm.tys[id]
  while t.kind == K_ARRAY: t = sm.tys[t.a]
- if t.kind == K_STRUCT && !sm.structs[t.a].is_opaque && !marked[t.a] { marked[t.a] = true; work.push(t.a) }
+ ptr = t.kind == K_PTR
+ while t.kind == K_PTR: t = sm.tys[t.a]
+ if t.kind != K_STRUCT || sm.structs[t.a].is_opaque: return
+ kind = if ptr: _POINTER else: _VALUE
+ if kinds[t.a] >= kind: return
+ kinds[t.a] = kind
+ if ptr: pointers.push(t.a)
+ else: values.push(t.a)
 
-_sig(sm const *Sema, ret, start, count uint, marked *Vec<bool>, work *Vec<uint>):
- _mark(sm, ret, marked, work)
- for i..count: _mark(sm, sm.tids[start+i], marked, work)
+_RecordUses.sig(sm const *Sema, ret, start, count uint) uses alloc:
+ mark(sm, ret)
+ for i..count: mark(sm, sm.tids[start+i])
+
+_unique_tag(names const *map.StrMap, name str, sid uint) bool:
+ (names.get(name) ?? 0) == sid + 1 && _name(name) && name[0] >= 'A' && name[0] <= 'Z'
 
 /// Include callbacks nested in pointers and in other records. Only a record
 /// that itself crosses by value needs a second representation.
 pkg records(sm *Sema, exports ?const *Vec<str> = none) Vec<str> uses alloc mem:
  if sm.externs.len == 0 || sm.structs.len == 0: return vec.new<str>()
  use types = ffi_ty.extern_types(sm)
- use marked = vec.zeros<bool>(sm.structs.len)
- use work = vec.new<uint>()
- for x in sm.externs: _sig(sm, x.ret, x.par_s, x.par_n, &marked, &work)
+ use refs = _RecordUses{kinds=vec.zeros<byte>(sm.structs.len)}
+ for x in sm.externs: refs.sig(sm, x.ret, x.par_s, x.par_n)
  for id..types.seen.len:
   if types.seen[id] == 0: continue
   t = sm.tys[id]
-  if t.kind == K_FNPTR: _sig(sm, t.c, t.a, t.b, &marked, &work)
- if work.len == 0: return vec.new<str>()
+  if t.kind == K_FNPTR: refs.sig(sm, t.c, t.a, t.b)
+ if refs.values.len == 0 && refs.pointers.len == 0: return vec.new<str>()
  use names = map.str_new()
  use opaque = types.opaque_structs(sm)
  for sid in opaque: names.set(sm.structs[sid].name,0)
  i = 0
- while i < work.len:
-  sid = work[i]; i++
+ while i < refs.values.len:
+  sid = refs.values[i]; i++
   s = sm.structs[sid]
   names.set(s.name, if names.has(s.name): 0 else: sid + 1)
-  for j..s.f_n: _mark(sm, sm.sfields[s.f_s+j].ty, &marked, &work)
+  for j..s.f_n: refs.mark(sm, sm.sfields[s.f_s+j].ty)
  aliases = vec.filled<str>(sm.structs.len, "")
+ has_pointer_alias = false
  // A library already declares all exported C types, including pointers
  // and qualified slices. Reuse those definitions when tags coincide.
  if p = exports:
   for sid..p.len:
    nm = (*p)[sid]
    if nm.len == 0: continue
-   if marked[sid] && nm == sm.structs[sid].name: aliases[sid] = sm.structs[sid].name
+   if nm == sm.structs[sid].name:
+    if refs.kinds[sid] == _VALUE: aliases[sid] = sm.structs[sid].name
+    elif refs.kinds[sid] == _POINTER:
+     aliases[sid] = pool.join_u(&sm.ctx.sp, _POINTER_ALIAS, sid)
+     has_pointer_alias = true
    names.set(nm, 0)
- for sid in work:
+ for sid in refs.values:
   s = sm.structs[sid]
-  if (names.get(s.name) ?? 0) != sid + 1 || !_name(s.name) || s.name[0] < 'A' || s.name[0] > 'Z': continue
+  if !_unique_tag(&names, s.name, sid): continue
   ok = true
   for j..s.f_n { if !_name(sm.sfields[s.f_s+j].name) { ok=false; break } }
   if ok: aliases[sid] = pool.join_u(&sm.ctx.sp, "qqt_ext_", sid)
+ // Reserve opaque and complete tags before considering pointer-only records.
+ for sid in refs.pointers:
+  if refs.kinds[sid] != _POINTER || aliases[sid].len != 0: continue
+  nm = sm.structs[sid].name
+  names.set(nm, if names.has(nm): 0 else: sid + 1)
+ for sid in refs.pointers:
+  if refs.kinds[sid] != _POINTER || !_unique_tag(&names, sm.structs[sid].name, sid): continue
+  aliases[sid] = pool.join_u(&sm.ctx.sp, _POINTER_ALIAS, sid)
+  has_pointer_alias = true
+ if refs.values.len == 0 && !has_pointer_alias:
+  aliases.close()
+  return vec.new<str>()
  aliases
+
+_value_alias(name str) bool: name.len != 0 && !str.starts_with(name, _POINTER_ALIAS)
+
+pkg has_value_records(g const *CGen) bool:
+ for name in g.abi: if _value_alias(name): return true
+ false
 
 _record(g *CGen, ty uint) bool:
  if g.abi.len == 0 || ty >= g.sm.tys.len: return false
  t = g.sm.tys[ty]
- t.kind == K_STRUCT && g.abi[t.a].len != 0
+ t.kind == K_STRUCT && _value_alias(g.abi[t.a])
 
 // Reuse a C record tag through any pointer depth. Other pointees keep their ordinary type.
 _record_pointer(g *CGen, id uint) bool:
  if g.abi.len == 0 || id >= g.sm.tys.len || g.sm.tys[id].kind != K_PTR: return false
  inner = g.sm.tys[id].a
  while g.sm.tys[inner].kind == K_PTR: inner = g.sm.tys[inner].a
- _record(g,inner)
+ t = g.sm.tys[inner]
+ t.kind == K_STRUCT && g.abi[t.a].len != 0
 
 _pointer_ty(g *CGen, id uint) str uses alloc mem:
  t = g.sm.tys[id]
@@ -136,7 +178,7 @@ _define_tag(g *CGen, sid uint) uses alloc mem:
  _macro(g,s.name,false)
 
 pkg define(g *CGen, sid uint) uses alloc mem:
- if sid >= g.abi.len || g.abi[sid].len == 0: return
+ if sid >= g.abi.len || !_value_alias(g.abi[sid]): return
  if g.abi[sid] != g.sm.structs[sid].name: _define_tag(g,sid)
  _copy(g,sid,true); _copy(g,sid,false)
 

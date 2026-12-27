@@ -1,7 +1,7 @@
 //! Preserve foreign types at the boundary between word-based MIR and C.
 use super::{ExternFn, ExternTy};
 use crate::check::{Checked, ExprRes};
-use crate::types::{FnId, Layout, Ty, TyId, TypeArena};
+use crate::types::{FnId, Layout, StructId, Ty, TyId, TypeArena};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
@@ -11,6 +11,18 @@ pub struct ExternRecord {
     pub packed: bool,
     pub layout: Option<Layout>,
     pub direct_slice: Option<ExternSlice>,
+}
+
+impl ExternRecord {
+    pub(crate) fn c_tag(name: &str) -> bool {
+        name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !name.starts_with("QQ_")
+    }
+
+    fn forward(name: &str) -> Self {
+        Self { name: Some(name.into()), fields: Vec::new(), packed: false, layout: None, direct_slice: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -40,10 +52,8 @@ pub struct Callbacks {
     pub by_fn: HashMap<FnId, usize>,
 }
 
-// A callback can enter through a record or pointer as well as a direct
-// argument. Track each extern's signatures so an unused declaration has
-// no effect on indirect calls or on the generated preamble.
-fn callbacks(c: &Checked) -> (Vec<TyId>, Vec<Vec<TyId>>) {
+// Keep callback roots per extern and collect opaque tags during the same walk.
+fn callbacks(c: &Checked, opaque: &mut Vec<StructId>) -> (Vec<TyId>, Vec<Vec<TyId>>) {
     if c.externs.is_empty() { return (Vec::new(), Vec::new()); }
     let mut seen = vec![usize::MAX; c.types.tys.len()];
     let mut work = Vec::new();
@@ -63,7 +73,11 @@ fn callbacks(c: &Checked) -> (Vec<TyId>, Vec<Vec<TyId>>) {
                     work.extend(params);
                 }
                 Ty::Ptr { inner, .. } | Ty::Array { inner, .. } | Ty::Slice { inner, .. } => work.push(*inner),
-                Ty::Struct(id) => work.extend(c.types.structs[id.0 as usize].fields.iter().map(|f| f.ty)),
+                Ty::Struct(id) => {
+                    let record = &c.types.structs[id.0 as usize];
+                    if record.opaque && prev == usize::MAX { opaque.push(*id); }
+                    work.extend(record.fields.iter().map(|f| f.ty));
+                }
                 _ => {}
             }
         }
@@ -76,6 +90,7 @@ fn callbacks(c: &Checked) -> (Vec<TyId>, Vec<Vec<TyId>>) {
 #[derive(Default)]
 struct Records {
     ids: HashMap<TyId, usize>,
+    opaque_ids: Vec<StructId>,
     direct_slices: HashMap<TyId, usize>,
     callbacks: Callbacks,
     defs: Vec<ExternRecord>,
@@ -185,9 +200,18 @@ impl Records {
         let fields = self.defs.iter().flat_map(|record| record.fields.iter().map(|(_, ty, _)| ty));
         let mut visited = HashSet::new();
         let mut qualifiers = Vec::new();
-        let mut opaque = Vec::new();
+        let mut incomplete = Vec::new();
         let mut tags = HashMap::new();
-        let pointers = signatures.chain(fields).filter_map(|&ty| {
+        let complete = self.defs.len();
+        let mut opaque_record = |name| {
+            *tags.entry(name).or_insert_with(|| {
+                let index = complete + incomplete.len();
+                incomplete.push(ExternRecord::forward(name));
+                index
+            })
+        };
+        let mut forward = Vec::new();
+        let mut pointers: HashMap<_, _> = signatures.chain(fields).filter_map(|&ty| {
             let ExternTy::Ptr { source: Some(source), .. } = ty else { return None };
             if !visited.insert(source) { return None; }
             let mut id = source;
@@ -199,15 +223,14 @@ impl Records {
             let pointee = if let Ty::Struct(sid) = *types.get(id) {
                 let s = &types.structs[sid.0 as usize];
                 let record = if s.opaque {
-                    *tags.entry(&s.name).or_insert_with(|| {
-                        let index = self.defs.len() + opaque.len();
-                        opaque.push(ExternRecord {
-                            name: Some(s.name.clone()), fields: Vec::new(), packed: false, layout: None, direct_slice: None,
-                        });
-                        index
-                    })
+                    opaque_record(s.name.as_str())
+                } else if let Some(&record) = self.ids.get(&id) {
+                    record
                 } else {
-                    *self.ids.get(&id)?
+                    if ExternRecord::c_tag(&s.name) {
+                        forward.push((source, id, s.name.as_str(), std::mem::take(&mut qualifiers)));
+                    }
+                    return None;
                 };
                 ExternTy::Record(record)
             } else {
@@ -220,7 +243,31 @@ impl Records {
             };
             Some((source, ExternPtr { pointee, qualifiers: std::mem::take(&mut qualifiers) }))
         }).collect();
-        self.defs.extend(opaque);
+        // A pointer-only parent may hide an opaque field from ABI lowering.
+        // Reserve that tag without emitting a declaration for the unused field.
+        for &id in &self.opaque_ids { opaque_record(types.structs[id.0 as usize].name.as_str()); }
+        if !forward.is_empty() {
+            // Value records and opaque declarations already own their C tags.
+            let mut names: HashMap<_, _> = self.defs.iter()
+                .filter_map(|r| r.name.as_deref().map(|name| (name, None)))
+                .collect();
+            names.extend(tags.into_keys().map(|name| (name, None)));
+            for &(_, id, name, _) in &forward {
+                let slot = names.entry(name).or_insert(Some(id));
+                if *slot != Some(id) { *slot = None; }
+            }
+            let mut records = HashMap::new();
+            for (source, id, name, qualifiers) in forward {
+                if names.get(name) != Some(&Some(id)) { continue; }
+                let record = *records.entry(id).or_insert_with(|| {
+                    let index = self.defs.len() + incomplete.len();
+                    incomplete.push(ExternRecord::forward(name));
+                    index
+                });
+                pointers.insert(source, ExternPtr { pointee: ExternTy::Record(record), qualifiers });
+            }
+        }
+        self.defs.extend(incomplete);
         pointers
     }
 }
@@ -279,7 +326,7 @@ pub(super) struct Lowered {
 
 pub(super) fn lower(c: &Checked) -> Result<Lowered, String> {
     let mut records = Records::default();
-    let (ids, roots) = callbacks(c);
+    let (ids, roots) = callbacks(c, &mut records.opaque_ids);
     records.collect_callbacks(c, ids)?;
     let mut externs = Vec::with_capacity(c.externs.len());
     for (ex, callbacks) in c.externs.iter().zip(roots) {

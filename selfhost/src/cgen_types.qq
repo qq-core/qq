@@ -29,8 +29,8 @@ Names.mark(sm const *Sema, id uint):
 
 pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
  sm = g.sm
- // External wrappers can mention records outside the generated function bodies.
- all = library || g.abi.len != 0
+ // By-value adapters need complete layouts. Pointer aliases use forward declarations.
+ all = library || cgen_extern.has_value_records(g)
  use names = Names{types=vec.filled<bool>(sm.tys.len, all) records=vec.filled<bool>(sm.structs.len, all) enums=vec.filled<bool>(sm.enums.len, all)}
  if !all:
   for tid..g.ctys.len: if g.ctys[tid].len != 0: names.mark(sm, tid)

@@ -75,8 +75,7 @@ fn record_tags(prog: &MirProgram) -> Vec<Option<&str>> {
         // Count all extern records, so reachability cannot change a shared tag.
         if let Some(prev) = seen.insert(name, Some(i)) {
             if let Some(prev) = prev { tags[prev] = None; }
-        } else if name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
-            && c_name(name) && r.fields.iter().all(|(f, _, _)| c_name(f))
+        } else if ExternRecord::c_tag(name) && r.fields.iter().all(|(f, _, _)| c_name(f))
         {
             tags[i] = Some(name);
         }
