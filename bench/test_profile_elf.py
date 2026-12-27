@@ -17,7 +17,7 @@ from direct_host import direct_runner
 ROOT = Path(__file__).resolve().parents[1]
 # The RISC-V frame pointer points above the saved pair. The others point at it.
 FRAMES = {"x86_64-linux": ("rbp", 0), "aarch64-linux": ("x29", 0), "riscv64-linux": ("s0", -2)}
-SECTIONS = {".symtab", ".debug_info", ".debug_abbrev", ".debug_line", ".eh_frame", ".eh_frame_hdr"}
+SECTIONS = {".symtab", ".debug_info", ".debug_abbrev", ".debug_line", ".debug_aranges", ".eh_frame", ".eh_frame_hdr"}
 # Extra arguments use the caller's stack. The last branch forces a multi-page
 # temporary without having to initialize it during the live unwind.
 MAIN = """import worker
@@ -75,6 +75,11 @@ def inspect(exe, headers):
     frames = run("readelf", "--debug-dump=frames", exe)
     assert not frames.stderr and " CIE" in frames.stdout, frames
     check_index(exe, headers, frames.stdout)
+    text = re.search(r"\.text\s+PROGBITS\s+([\da-f]+)\s+[\da-f]+\s+([\da-f]+)\b", headers)
+    aranges = run("readelf", "--debug-dump=aranges", exe)
+    pairs = re.findall(r"(?m)^\s*([\da-f]{16})\s+([\da-f]{16})\s*$", aranges.stdout)
+    assert not aranges.stderr and len(pairs) == 2 and text, aranges
+    assert [tuple(int(n, 16) for n in pair) for pair in pairs] == [tuple(int(n, 16) for n in text.groups()), (0, 0)]
     fdes = [(int(lo, 16), int(hi, 16)) for lo, hi in re.findall(r" FDE .* pc=([\da-f]+)\.\.([\da-f]+)", frames.stdout)]
     rows = run("readelf", "--debug-dump=decodedline", exe)
     assert not rows.stderr, rows
@@ -89,7 +94,12 @@ def inspect(exe, headers):
         assert lines.get(start) == (filename, expected[0]) and found.keys() >= set(expected), (name, rows.stdout)
         pcs = [hex(found[i]) for i in expected]
         locations = run("addr2line", "-f", "-e", exe, *pcs).stdout.splitlines()
-        assert locations == [s for i in expected for s in (name, f"{filename}:{i}")], (pcs, locations)
+        assert locations[::2] == [name] * len(expected), locations
+        labels = [f"{filename}:{i}" for i in expected]
+        assert list(map(os.path.normpath, locations[1::2])) == labels, (pcs, locations)
+        if shutil.which("eu-addr2line"):
+            other = run("eu-addr2line", "-e", exe, *pcs).stdout.splitlines()
+            assert list(map(os.path.normpath, other)) == labels, (pcs, other)
     return funcs
 
 
@@ -189,7 +199,7 @@ main() uses io:
 
 def check(qq, src, target, remote):
     runner = direct_runner(target, ROOT)
-    use_gdb = runner == () or (remote and runner and "qemu" in runner[0])
+    use_gdb = shutil.which("gdb") if runner == () else remote and runner and "qemu" in runner[0]
     for mode, opts, trap in (
         ("plain", ["--release"], COMPACT),
         ("profile", ["--profile"], COMPACT),
@@ -233,7 +243,10 @@ def check_source_directory(qq, root):
     assert os.fsencode(root) not in exe.read_bytes()
     sym = next(s for s in run("readelf", "-Ws", exe).stdout.splitlines() if s.endswith(" worker.walk"))
     path = run("addr2line", "-e", exe, sym.split()[1], cwd=root).stdout.strip()
-    assert path == "src/worker.qq:1", path
+    assert os.path.normpath(path) == "src/worker.qq:1", path
+    if shutil.which("eu-addr2line"):
+        other = run("eu-addr2line", "-e", exe, sym.split()[1], cwd=root).stdout.strip()
+        assert os.path.normpath(other) == "src/worker.qq:1", other
     if shutil.which("gdb"):
         shown = run("gdb", "-nx", "-batch", "-iex", "set auto-load off", exe,
                     "-ex", "list src/worker.qq:4", cwd=root)
