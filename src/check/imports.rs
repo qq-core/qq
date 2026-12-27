@@ -2,6 +2,15 @@ use super::collect::Checker;
 use super::fx::*;
 use super::*;
 
+mod ambiguity;
+
+fn is_qualifier_ident(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && matches!(crate::lexer::token::keyword_or_ident(name), crate::lexer::TokKind::Ident(_))
+}
+
 impl reexport::Exports {
     // A name reaches its consumers only from a declaration. Each edge runs at most once,
     // even when a cycle has a source or two paths converge on the same declaration.
@@ -236,27 +245,6 @@ impl Checker<'_> {
         Ok(found)
     }
 
-    pub(super) fn resolve_imported_mod(
-        &mut self,
-        mi: usize,
-        name: &str,
-        span: Span,
-        report: bool,
-        pred: fn(&Self, usize, &str) -> bool,
-    ) -> Result<Option<usize>, ()> {
-        match self.find_imported_mod_ro(mi, name, pred) {
-            Ok(v) => Ok(v),
-            Err((a, b)) => {
-                if report {
-                    let (a, b) = (&self.modules[a].name, &self.modules[b].name);
-                    let (ma, mb) = if a < b { (a, b) } else { (b, a) };
-                    self.diags.error("E118", span, format!("ambiguous symbol '{name}', qualify as '{ma}.{name}' or '{mb}.{name}'"));
-                }
-                Err(())
-            }
-        }
-    }
-
     pub(super) fn resolve_prelude_mod(&self, mi: usize, name: &str, pred: fn(&Self, usize, &str) -> bool) -> Option<usize> {
         let key = match name {
             "Vec" => "std/vec",
@@ -294,12 +282,7 @@ impl Checker<'_> {
         }
         let tmi = found?;
         let alias = self.mod_aliases[mi].iter().filter_map(|(alias, &target)| {
-            if target != tmi || self.lookup_member_mod(mi, alias, name) != Some(tmi) { return None; }
-            // A filename-derived alias may not be spellable as a qualifier.
-            let mut bytes = alias.bytes();
-            (bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                && matches!(crate::lexer::token::keyword_or_ident(alias), crate::lexer::TokKind::Ident(_)))
+            (target == tmi && self.lookup_member_mod(mi, alias, name) == Some(tmi) && is_qualifier_ident(alias))
                 .then_some(alias.as_str())
         }).min()?;
         Some((alias, tmi))
@@ -378,7 +361,7 @@ impl Checker<'_> {
         let with_rejected = !self.rejected_consts.is_empty()
             && !matches!(self.find_imported_mod_ro(ctx.module, name, Self::has_rejected_const), Ok(None));
         let pred: fn(&Self, usize, &str) -> bool = if with_rejected { Self::has_body_non_fn_value } else { Self::has_global };
-        let tmi = match self.resolve_imported_mod(ctx.module, name, span, ctx.report, pred) {
+        let tmi = match self.resolve_imported_body(ctx, name, span, pred) {
             Ok(Some(tmi)) => {
                 if let Some(&gid) = self.global_map[tmi].get(name) {
                     ctx.used_effects = ctx.used_effects.union(Effects::STATE);

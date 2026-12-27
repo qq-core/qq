@@ -46,7 +46,7 @@ impl Checker<'_> {
                 if self.generic_fns[ctx.module].contains_key(n) {
                     Some((ctx.module, n.clone()))
                 } else {
-                    self.resolve_imported_mod(ctx.module, n, span, ctx.report, Self::has_callable)
+                    self.resolve_imported_body(ctx, n, span, Self::has_callable)
                         .ok()
                         .flatten()
                         .filter(|&tmi| self.generic_fns[tmi].contains_key(n))

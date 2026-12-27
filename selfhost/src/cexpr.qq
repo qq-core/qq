@@ -228,7 +228,7 @@ _check_ident(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
   if fc.sm.mono_limit_hit: return T_ERR
  mv = check_mod_val(fc, id, fc.module, ex.s, ein, mode, ex.file, ex.line, ex.col)
  if mv != NO: return mv
- itmi = imports.resolve_imported(fc.sm, fc.module, ex.s, if as_cal: imports.PK_CALLABLE else: imports.PK_VALUE, ex.file, ex.line, ex.col, fc.report)
+ itmi = imports.resolve_imported(fc.sm, fc.module, ex.s, if as_cal: imports.PK_CALLABLE else: imports.PK_VALUE, ex.file, ex.line, ex.col, fc.report, fc)
  if itmi == imports.IMP_AMBIG: return T_ERR
  if itmi != NO:
   mv2 = check_mod_val(fc, id, itmi, ex.s, ein, mode, ex.file, ex.line, ex.col)

@@ -448,7 +448,7 @@ impl Checker<'_> {
             return self.fns[fid.0 as usize].ret;
         }
         if let Some(t) = self.check_mod_value(ctx, id, ctx.module, name, (exp_in, mode), span) { return t; }
-        match self.resolve_imported_mod(ctx.module, name, span, ctx.report, Self::has_value) {
+        match self.resolve_imported_body(ctx, name, span, Self::has_value) {
             Ok(Some(tmi)) => if let Some(t) = self.check_mod_value(ctx, id, tmi, name, (exp_in, mode), span) { return t; },
             Err(()) => return self.types.error,
             Ok(None) => {}

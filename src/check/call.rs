@@ -108,7 +108,7 @@ impl Checker<'_> {
         if let Some(sid) = ctx.recv && let Some(rt) = self.try_method_call(ctx, None, sid, name, call) { return rt; }
         if let Some(eid) = ctx.recv_enum && let Some(rt) = self.try_enum_method_call(ctx, None, eid, name, call) { return rt; }
         if let Some(rt) = self.try_mod_call(ctx, ctx.module, name, call) { return rt; }
-        match self.resolve_imported_mod(ctx.module, name, call.span, ctx.report, |s, m, n| {
+        match self.resolve_imported_body(ctx, name, call.span, |s, m, n| {
             s.has_callable(m, n) || s.has_rejected_const(m, n)
         }) {
             Ok(Some(tmi)) => if let Some(rt) = self.try_mod_call(ctx, tmi, name, call) { return rt; },
@@ -220,7 +220,7 @@ impl Checker<'_> {
         match arena.get_expr(base).0 {
             Expr::Ident(en) if !self.is_value_ident(ctx, en) => {
                 if self.generic_enums[ctx.module].contains_key(en) { Some((ctx.module, en.as_str())) }
-                else { self.resolve_imported_mod(ctx.module, en, span, ctx.report, Self::has_generic_enum).ok()?.map(|t| (t, en.as_str())) }
+                else { self.resolve_imported_body(ctx, en, span, Self::has_generic_enum).ok()?.map(|t| (t, en.as_str())) }
             }
             Expr::Field { base: mb, name: en } => {
                 let (tmi, _) = self.as_mod_prefix(arena, ctx, *mb, en)?;

@@ -142,7 +142,7 @@ check_generic_ref(fc *FnCtx, id uint, ex Expr, as_cal bool, ein uint=NO) uint us
   kb byte[128]
   if sm.gfn_map.has(pool.key_mi_buf(kb, fc.module, be.s, &sm.ctx.sp)) { tmi = fc.module; nm = be.s }
   else:
-   gtmi = imports.resolve_imported(sm, fc.module, be.s, imports.PK_GFN, be.file, be.line, be.col, fc.report)
+   gtmi = imports.resolve_imported(sm, fc.module, be.s, imports.PK_GFN, be.file, be.line, be.col, fc.report, fc)
    if gtmi < imports.IMP_AMBIG { tmi = gtmi; nm = be.s }
  elif be.kind == EK_FIELD:
   mt = reexport.prefix(fc, be.a, be.s); kb byte[128]

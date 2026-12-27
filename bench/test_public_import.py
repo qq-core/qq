@@ -119,6 +119,66 @@ def field_signatures(compilers, cwd):
                 assert "struct Batch {a api.Row, b leaf.Row, rows api.Row[api.N], flags byte[api.N + 1]}" in texts[0], texts
 
 
+def ambiguity_hints(compilers, cwd):
+    for module, value in (("a/leaf", 3), ("b/leaf", 7), ("other", 11)):
+        (cwd / module).parent.mkdir(parents=True, exist_ok=True)
+        write(cwd, module, f"clash() uint: {value}\nsize={value}\nVALUE={value}\n")
+    write(cwd, "relay", "pub import a/leaf: clash\n")
+    prefix = "ambiguous symbol 'clash', "
+    for suffix in (".*", ": clash"):
+        shadowed = f"import a/leaf{suffix}\nimport b/leaf{suffix}\n"
+        ordered = f"import a/leaf{suffix}\nimport relay{suffix}\nimport b/leaf{suffix}\nimport other{suffix}\n"
+        for imports, qualifiers in (
+            (shadowed + "import a/leaf as left\nimport b/leaf as left\n", ()),
+            (shadowed + "import a/leaf as left\n", (("b_leaf", 7), ("left", 3))),
+            (ordered + "import relay as zed\nimport relay as ace\n", (("ace", 3), ("b_leaf", 7))),
+        ):
+            forms = [f"{alias}.clash" for alias, _ in qualifiers]
+            hint = f"qualify as '{forms[0]}' or '{forms[1]}'" if forms else "use separate import aliases to qualify it"
+            write(cwd, "main", imports + "main() uint: clash()\n")
+            expected = [("E118", imports.count("\n") + 1, 14, prefix + hint)]
+            rows = []
+            for exe in compilers:
+                result = json.loads(run(exe, cwd, "check", "--json", status=1))
+                rows.append([(e["code"], e["line"], e["col"], e["msg"]) for e in result["errors"]])
+            assert rows == [expected] * len(compilers), (imports, rows)
+            if qualifiers:
+                checks = "".join(f" assert({alias}.clash()=={value})\n" for alias, value in qualifiers)
+                write(cwd, "main", imports + "main() uses panic:\n" + checks)
+                for exe in compilers:
+                    run(exe, cwd, "run", "-t", "interp")
+
+    shadowed_qualifier_hints(compilers, cwd)
+
+
+def shadowed_qualifier_hints(compilers, cwd):
+    cases = (
+        ("left", "clash", "struct Holder: n uint\nHolder.clash() uint: n\n"
+         "main() uint:\n left=Holder{99}\n @()\n"),
+        ("uint", "size", "Answer=@\nmain() uint: Answer\n"),
+        ("left", "VALUE", "enum left: before, VALUE\nmain() uint: @ as uint\n"),
+    )
+    for alias, name, body in cases:
+        for extra in ("", "import a/leaf as values\n"):
+            imports = f"import a/leaf.*\nimport b/leaf.*\nimport a/leaf as {alias}\n" + extra
+            forms = (f"b_leaf.{name}", f"values.{name}")
+            hint = (f"qualify as '{forms[0]}' or '{forms[1]}'" if extra
+                    else "use separate import aliases to qualify it")
+            lead = imports + body.split("@")[0]
+            line, col = lead.count("\n") + 1, len(lead.rsplit("\n", 1)[-1]) + 1
+            expected = [("E118", line, col, f"ambiguous symbol '{name}', {hint}")]
+            write(cwd, "main", imports + body.replace("@", name))
+            for exe in compilers:
+                errors = json.loads(run(exe, cwd, "check", "--json", status=1))["errors"]
+                rows = [(e["code"], e["line"], e["col"], e["msg"]) for e in errors]
+                assert rows == expected, (imports, body, rows)
+            if extra:
+                for form, value in zip(forms, (7, 3)):
+                    write(cwd, "main", imports + body.replace("@", form))
+                    for exe in compilers:
+                        run(exe, cwd, "run", "-t", "interp", status=value)
+
+
 def check(compilers, cwd):
     write(cwd, "leaf", LEAF)
     write(cwd, "left", f"pub import leaf: {ITEMS}\n")
@@ -160,6 +220,8 @@ def check(compilers, cwd):
             assert live == query("c", fresh=True) and live["ok"] == exported, live
             if not exported:
                 assert [e["code"] for e in live["errors"]] == ["E108"], live
+
+    ambiguity_hints(compilers, cwd / "ambiguous")
 
 
 def main():

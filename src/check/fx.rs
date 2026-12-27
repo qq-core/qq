@@ -267,7 +267,7 @@ impl Checker<'_> {
             }
             Expr::Ident(en) if !self.is_value_ident(ctx, en) => match self.enum_map[ctx.module].get(en).copied() {
                 Some(e) => e,
-                None => { let tmi = self.resolve_imported_mod(ctx.module, en, span, ctx.report, Self::has_enum).ok()??; *self.enum_map[tmi].get(en)? }
+                None => { let tmi = self.resolve_imported_body(ctx, en, span, Self::has_enum).ok()??; *self.enum_map[tmi].get(en)? }
             },
             Expr::Field { base: mb, name: en } => {
                 let (tmi, _) = self.as_mod_prefix(arena, ctx, *mb, en)?;

@@ -450,7 +450,7 @@ enum_base(fc *FnCtx,base uint) uint uses alloc mem io:
  if be.kind==EK_IDENT:
   if fc.lookup(be.s)!=NO||cexpr.shadows_type(fc,be.s): return NO
   if g=sm.genum_map.get(pool.key_mi_buf(kb,tmi,be.s,&sm.ctx.sp)): return g
-  tmi=imports.resolve_imported(sm,fc.module,be.s,imports.PK_GENUM,be.file,be.line,be.col,fc.report)
+  tmi=imports.resolve_imported(sm,fc.module,be.s,imports.PK_GENUM,be.file,be.line,be.col,fc.report,fc)
   if tmi>=imports.IMP_AMBIG: return tmi
  elif be.kind==EK_FIELD:
   tmi=reexport.prefix(fc,be.a, be.s)

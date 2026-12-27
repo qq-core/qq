@@ -175,39 +175,44 @@ _scan_ro(sm const *Sema, mi, head uint, nm str, pk uint, out1 *uint) uint:
   nd = sm.imp_nodes[cur]
   owner=sm.exports.owner(nd.tmi,nm)
   if has_sym(sm, owner, nm, pk) && !hidden(sm.ctx,mi,owner,nm):
-   if hit0 == NO: hit0 = owner
-   elif hit0 != owner && hit1 == NO: hit1 = owner
+   // Nodes are reversed. Keep the two earliest distinct owners.
+   if owner != hit0 { hit1 = hit0; hit0 = owner }
   cur = nd.next
  *out1 = hit1; hit0
 
-_scan_list(sm *Sema, mi, head uint, nm str, pk uint, fi, ln, col uint, rep bool) uint:
+_scan_list(sm *Sema, mi, head uint, nm str, pk uint, fi, ln, col uint, rep bool, scope ?*chk.FnCtx) uint:
  hit1 = NO
  hit0 = _scan_ro(sm, mi, head, nm, pk, &hit1)
  if hit1 != NO:
   if rep:
+   a = _ambiguity_qualifier(sm, mi, hit0, nm, fi, scope)
+   b = _ambiguity_qualifier(sm, mi, hit1, nm, fi, scope)
    sp = &sm.ctx.sp
-   a = sm.ctx.mods[hit0].name; b = sm.ctx.mods[hit1].name
-   if str_lt(b, a) { tmp = a; a = b; b = tmp }
-   p1 = join3(sp, "ambiguous symbol '", nm, "', qualify as '")
-   p2 = join3(sp, a, ".", nm)
-   p3 = join3(sp, "' or '", b, join3(sp, ".", nm, "'"))
-   err_code(sm.ctx, "E118", fi, ln, col, join3(sp, p1, p2, p3))
+   if a.len == 0 || b.len == 0:
+    p = join3(sp, "ambiguous symbol '", nm, "', use separate import aliases to qualify it")
+    err_code(sm.ctx, "E118", fi, ln, col, p)
+   else:
+    if str_lt(b, a) { tmp = a; a = b; b = tmp }
+    p1 = join3(sp, "ambiguous symbol '", nm, "', qualify as '")
+    p2 = join3(sp, a, ".", nm)
+    p3 = join3(sp, "' or '", b, join3(sp, ".", nm, "'"))
+    err_code(sm.ctx, "E118", fi, ln, col, join3(sp, p1, p2, p3))
   return IMP_AMBIG
  hit0
 
 /// Resolves an unqualified symbol via selective (`: X`) then wildcard (`.*`) imports.
 /// Returns target module index, `ast.NO` if not found, or `IMP_AMBIG` if ambiguous (`E118` emitted).
-resolve_imported(sm *Sema, mi uint, nm str, pk uint, fi, ln, col uint, rep bool) uint uses alloc mem io:
+resolve_imported(sm *Sema, mi uint, nm str, pk uint, fi, ln, col uint, rep bool, scope ?*chk.FnCtx=none) uint uses alloc mem io:
  if mi >= sm.has_imp.len || sm.has_imp[mi] == 0 || is_priv(nm): return NO
  if (sm.has_imp[mi] & IK_LIST) != 0:
   kbuf byte[128]
   sk = key_mi_buf(kbuf, mi, nm, &sm.ctx.sp)
   if sh = sm.sel_head.get(sk):
-   r = _scan_list(sm, mi, sh, nm, pk, fi, ln, col, rep)
+   r = _scan_list(sm, mi, sh, nm, pk, fi, ln, col, rep, scope)
    if r != NO: return r
  gh = sm.glob_head[mi]
  if gh == NO: return NO
- _scan_list(sm, mi, gh, nm, pk, fi, ln, col, rep)
+ _scan_list(sm, mi, gh, nm, pk, fi, ln, col, rep, scope)
 
 /// Resolves lazy prelude `Vec` -> `std/vec` and `Buf` -> `std/str` if loaded.
 resolve_prelude(sm const *Sema, mi uint, nm str, pk uint) uint uses alloc mem:
@@ -223,6 +228,28 @@ _type_qualifier(ctx *Ctx, fi uint, alias str) bool uses alloc mem io:
  for b in alias: if !str.is_alnum(b): return false
  use tokens = lex.lex_vec(ctx, fi, alias)
  tokens[0].kind == tok.TK_IDENT
+
+_ambiguity_qualifier(sm *Sema, mi, owner uint, name str, fi uint, scope ?*chk.FnCtx) str uses alloc mem io:
+ defined = sm.ctx.mods[owner].name
+ if sm.lookup_member_mod(mi, defined, name) == owner && _type_qualifier(sm.ctx, fi, defined) && !_qualifier_shadowed(sm, mi, defined, scope): return defined
+ m = sm.ctx.mods[mi]
+ chosen = ""
+ for i..m.imp_n:
+  imp = sm.ctx.imports[m.imp_s + i]
+  if resolve_imp_mod(sm, imp) == NO: continue
+  alias = import_alias(imp)
+  if chosen.len != 0 && !str_lt(alias, chosen): continue
+  if sm.lookup_member_mod(mi, alias, name) == owner && _type_qualifier(sm.ctx, fi, alias) && !_qualifier_shadowed(sm, mi, alias, scope): chosen = alias
+ chosen
+
+// A qualified value can be parsed as a receiver, enum variant, or type property.
+_qualifier_shadowed(sm *Sema, mi uint, name str, scope ?*chk.FnCtx) bool uses alloc mem io:
+ if fc=scope:
+  if fc.lookup(name)!=NO || cexpr.shadows_type(fc,name) || mono.subst_lookup(sm,fc.sub_s,fc.sub_n,name)!=NO: return true
+ if scalar_by_name(name)!=NO || has_sym(sm,mi,name,PK_TYPE) || has_sym(sm,mi,name,PK_GTYPE) || has_sym(sm,mi,name,PK_BODY_ASSIGN): return true
+ if resolve_imported(sm,mi,name,PK_TYPE,0,0,0,false)!=NO || resolve_imported(sm,mi,name,PK_GTYPE,0,0,0,false)!=NO: return true
+ if resolve_imported(sm,mi,name,PK_BODY_ASSIGN,0,0,0,false)!=NO: return true
+ resolve_prelude(sm,mi,name,PK_TYPE)!=NO || resolve_prelude(sm,mi,name,PK_GTYPE)!=NO
 
 // Only explicit nongeneric signatures use the suggested type for recovery.
 pkg missing_generic_module(sm *Sema, mi uint, nm str, arity, fi, ln, col uint, rep, recover bool) uint uses alloc mem io:
@@ -333,7 +360,7 @@ check_assign_sym(fc *chk.FnCtx, st Stmt, nm str, out_ty *uint) bool uses alloc m
   if fc.report && !rejected_const(sm, fc.module, nm): err_code(sm.ctx, "E114", st.file, st.line, st.col, join3(&sm.ctx.sp, "cannot assign to constant '", nm, "'"))
   *out_ty = T_ERR
   return true
- itmi = resolve_imported(sm, fc.module, nm, PK_BODY_ASSIGN, st.file, st.line, st.col, fc.report)
+ itmi = resolve_imported(sm, fc.module, nm, PK_BODY_ASSIGN, st.file, st.line, st.col, fc.report, fc)
  if itmi == NO: return false
  if itmi == IMP_AMBIG { *out_ty = T_ERR; return true }
  kbuf byte[128]
