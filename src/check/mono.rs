@@ -412,6 +412,7 @@ impl Checker<'_> {
         };
         let sid = a.stmt(ns, span);
         if let Some(&e) = a.fail_payloads.get(&id) { let v = self.clone_expr(a, e, mi, s); a.fail_payloads.insert(sid, v); }
+        if let Some(&at) = a.guard_exits.get(&id) { a.guard_exits.insert(sid, at); }
         sid
     }
 

@@ -186,12 +186,12 @@ impl Parser<'_> {
                     let e = self.wrap_opt_else(lhs, body, start);
                     return self.stmt(Stmt::Expr(e), start);
                 }
-                if !self.block_terminates(&body) { self.diags.error("E018", esp, "guard 'else' block must exit via return, fail, break, or continue"); }
-                return self.stmt(Stmt::If { cond_bind: None, cond: lhs, then_body: vec![], elifs: vec![], else_body: body }, start);
+                if body.is_empty() { self.diags.error("E018", esp, "guard 'else' block cannot be empty"); }
+                return self.guard_if(lhs, body, start, esp);
             }
             if let Some(exit) = self.try_parse_else_trap() {
                 if self.at_val_tail() { let e = self.wrap_opt_else(lhs, vec![exit], start); return self.stmt(Stmt::Expr(e), start); }
-                return self.stmt(Stmt::If { cond_bind: None, cond: lhs, then_body: vec![], elifs: vec![], else_body: vec![exit] }, start);
+                return self.guard_if(lhs, vec![exit], start, esp);
             }
             let mut payload = None;
             let action = if self.eat(&TokKind::Return) { GuardAction::Return(self.parse_opt_return_val()) }

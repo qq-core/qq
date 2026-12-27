@@ -70,6 +70,20 @@ _match_enum_hint(fc *chk.FnCtx, a_s, a_n, at uint) uint uses alloc mem io:
   if suggestion != NO: return suggestion
  NO
 
+pkg check_guard_exit(fc *chk.FnCtx, st Stmt, tail_exp uint) uint uses alloc mem io:
+ ctx=fc.sm.ctx; before=ctx.errs
+ ty=if st.kind==SK_IF: chk.check_if(fc,st.a,tail_exp,false) else: check_match(fc,st.a,st.b,st.c,tail_exp,false)
+ if ctx.errs==before:
+  s,n = if st.kind==SK_IF:
+   branch=ctx.ifs[st.a]
+   (branch.eb_s,branch.eb_n)
+  else:
+   arm=ctx.arms[st.b]
+   (arm.b_s,arm.b_n)
+  if !safety_util.block_exits(fc.sm,s,n):
+   err_code(ctx,"E018",st.file,st.d,st.e,"guard 'else' block can fall through. Exit on every path")
+ ty
+
 pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uint uses alloc mem io:
  before = fc.sm.ctx.errs
  st = cexpr.check_expr(fc, scrut, NO); res = safety_chk.ArmRes{ty=T_VOID}

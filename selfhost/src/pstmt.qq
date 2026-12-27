@@ -174,6 +174,11 @@ _trust_has_cont(p *Parser) bool:
  if k == TK_BANG: return !p.no_icatch && phead.at_catch_tags(p,i + 1)
  false
 
+// The guard carries its fallback location through cloning and reflection.
+_guard_if(p *Parser, cond uint, eb Span, ln,col,guard_ln,guard_col uint) uint:
+ id=p.ctx.ifs.len; p.ctx.ifs.push(IfData{=cond eb_s=eb.s eb_n=eb.n})
+ add_s(p.ctx, Stmt{kind=SK_IF file=p.file line=ln =col a=id d=guard_ln e=guard_col})
+
 _try_else_trap(p *Parser) uint:
  if !p.at_id() || p.cur().text != "trap": return NO
  t1 = p.peek(1)
@@ -276,15 +281,13 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
    if p.at_val_tail():
     if bd.n == 0: err_code(p.ctx, "E018", p.file, et.line, et.col, "guard 'else' block cannot be empty")
     we = _wrap_opt_else(p, lhs, bd); return _mk_s(p, SK_EXPR, ln, col, we, 0, 0)
-   if !pcond.block_terms(p, bd.s, bd.n): err_code(p.ctx, "E018", p.file, et.line, et.col, "guard 'else' block must exit via return, fail, break, or continue")
-   id = p.ctx.ifs.len; p.ctx.ifs.push(IfData{cond=lhs eb_s=bd.s eb_n=bd.n})
-   return _mk_s(p, SK_IF, ln, col, id, 0, 0)
+   if bd.n == 0: err_code(p.ctx, "E018", p.file, et.line, et.col, "guard 'else' block cannot be empty")
+   return _guard_if(p, lhs, bd, ln, col, et.line, et.col)
   tr = _try_else_trap(p)
   if tr != NO:
    eb = p.one_id(tr)
    if p.at_val_tail() { we = _wrap_opt_else(p, lhs, eb); return _mk_s(p, SK_EXPR, ln, col, we, 0, 0) }
-   id = p.ctx.ifs.len; p.ctx.ifs.push(IfData{cond=lhs eb_s=eb.s eb_n=eb.n})
-   return _mk_s(p, SK_IF, ln, col, id, 0, 0)
+   return _guard_if(p, lhs, eb, ln, col, et.line, et.col)
   st = mk_s(SK_GUARD, p.file, ln, col); st.a = lhs; st.c = NO
   if p.eat(TK_RETURN) { st.b = GK_RETURN; st.c = _opt_ret_val(p) }
   elif p.eat(TK_BREAK): st.b = GK_BREAK

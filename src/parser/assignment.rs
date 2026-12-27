@@ -38,31 +38,6 @@ impl Parser<'_> {
         }
     }
 
-    fn expr_terminates(&self, eid: ExprId) -> bool {
-        match self.arena.get_expr(eid).0 {
-            Expr::Call { callee, args, .. } => match self.arena.get_expr(*callee).0 {
-                Expr::Ident(s) if s == "trap" || s == "exit" => true,
-                Expr::Ident(s) if s == "assert" => args.len() == 1 && args[0].name.is_none() && matches!(self.arena.get_expr(args[0].value).0, Expr::Bool(false)),
-                _ => false,
-            },
-            Expr::IfExpr { then_body, elifs, else_body, .. } => !else_body.is_empty() && self.block_terminates(then_body) && self.block_terminates(else_body) && elifs.iter().all(|(_, _, b)| self.block_terminates(b)),
-            Expr::MatchExpr { arms, .. } => !arms.is_empty() && arms.iter().all(|a| self.block_terminates(&a.body)),
-            Expr::Trust { body, .. } => self.block_terminates(body),
-            _ => false,
-        }
-    }
-
-    pub(super) fn block_terminates(&self, stmts: &[StmtId]) -> bool {
-        stmts.iter().rev().any(|&sid| match self.arena.get_stmt(sid).0 {
-            Stmt::Return(_) | Stmt::Fail(_) | Stmt::Break | Stmt::Continue => true,
-            Stmt::Expr(e) => self.expr_terminates(*e),
-            Stmt::Trust { body, .. } => self.block_terminates(body),
-            Stmt::If { then_body, elifs, else_body, .. } => !else_body.is_empty() && self.block_terminates(then_body) && self.block_terminates(else_body) && elifs.iter().all(|(_, _, b)| self.block_terminates(b)),
-            Stmt::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|a| self.block_terminates(&a.body)),
-            _ => false,
-        })
-    }
-
     fn unpack_comma(&mut self, before: usize) -> bool {
         let Some((Stmt::Unpack { names, value, .. }, span)) = self.arena.stmts.last() else { return false };
         let ends = |i| matches!(self.peek(i).kind, TokKind::Newline | TokKind::Semi | TokKind::Dedent | TokKind::RBrace | TokKind::Eof);
@@ -300,6 +275,12 @@ impl Parser<'_> {
         }
         *start = self.cur().span;
         None
+    }
+
+    pub(super) fn guard_if(&mut self, cond: ExprId, body: Vec<StmtId>, start: Span, guard: Span) -> StmtId {
+        let sid = self.stmt(Stmt::If { cond_bind: None, cond, then_body: vec![], elifs: vec![], else_body: body }, start);
+        self.arena.guard_exits.insert(sid, guard);
+        sid
     }
 
     // A nested if consumes its own else. Keep the parsed initializer for prefix recovery.

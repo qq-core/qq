@@ -20,6 +20,7 @@ pub struct Arena {
     pub has_payload_type: bool,
     pub callable_sites: Vec<(Span, Option<Box<ErrSetExpr>>)>,
     pub fail_payloads: std::collections::HashMap<StmtId, ExprId>,
+    pub(crate) guard_exits: std::collections::HashMap<StmtId, Span>,
 }
 
 impl Arena {

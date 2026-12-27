@@ -221,7 +221,10 @@ impl Checker<'_> {
             }
             Stmt::If { cond_bind, cond, then_body, elifs, else_body } => {
                 let parts = IfParts { cond_bind, cond: *cond, then_body, elifs, else_body };
-                return self.check_if(arena, ctx, &parts, tail_exp, Some(sid));
+                let before = self.diags.items.len();
+                let ty = self.check_if(arena, ctx, &parts, tail_exp, Some(sid));
+                if ctx.report && let Some(&at) = arena.guard_exits.get(&sid) { self.check_guard_exit(arena, at, else_body, before); }
+                return ty;
             }
             Stmt::While { bind, cond, invs, body } => {
                 let ct = self.check_cond(arena, ctx, *cond, bind.as_deref(), None);
@@ -240,7 +243,14 @@ impl Checker<'_> {
                 self.check_loop_body(arena, ctx, *filter, invs, body);
             }
             Stmt::ForIter { .. } => self.check_for_iter(arena, ctx, sid, span),
-            Stmt::Match { scrut, arms } => return self.check_match(arena, ctx, *scrut, arms, tail_exp, false),
+            Stmt::Match { scrut, arms } => {
+                let before = self.diags.items.len();
+                let ty = self.check_match(arena, ctx, *scrut, arms, tail_exp, false);
+                if ctx.report && let Some(&at) = arena.guard_exits.get(&sid) && let [arm] = arms.as_slice() {
+                    self.check_guard_exit(arena, at, &arm.body, before);
+                }
+                return ty;
+            }
             Stmt::Trust { is_arena, body } => return self.check_trust_block(arena, ctx, *is_arena, body, tail_exp),
             Stmt::Defer(body) => {
                 let (saved_l, saved_d) = (ctx.loop_depth, ctx.in_defer);

@@ -205,13 +205,16 @@ impl Checker<'_> {
                 out.push(arena.stmt(Stmt::ForIter { idx_var, var, iter: iter2, filter: f2, invs: invs2, body: b2 }, span));
             }
             Stmt::If { cond_bind, cond, then_body, elifs, else_body } => {
+                let guard = arena.guard_exits.get(&sid).copied();
                 let (live, fallback) = self.rf_simplify_if(arena, cond_bind, cond, then_body, elifs, else_body, ec);
                 if live.is_empty() {
                     if !fallback.is_empty() {
                         let eb = self.rf_expand_stmts(arena, &fallback, ec, lim);
-                        if !eb.is_empty() {
+                        if !eb.is_empty() || guard.is_some() {
                             let stop = block_stops_comptime(arena, &eb, ec);
-                            out.push(wrap_scope(arena, eb, span));
+                            let expanded = wrap_scope(arena, eb, span);
+                            if let Some(at) = guard { arena.guard_exits.insert(expanded, at); }
+                            out.push(expanded);
                             if stop { return true; }
                         }
                     }
@@ -227,10 +230,13 @@ impl Checker<'_> {
                     (eb, ec2, eb2)
                 }).collect();
                 let else2 = self.rf_expand_stmts(arena, &fallback, ec, lim);
-                out.push(arena.stmt(Stmt::If { cond_bind: b0, cond: c2, then_body: tb, elifs: els, else_body: else2 }, span));
+                let expanded = arena.stmt(Stmt::If { cond_bind: b0, cond: c2, then_body: tb, elifs: els, else_body: else2 }, span);
+                if let Some(at) = guard { arena.guard_exits.insert(expanded, at); }
+                out.push(expanded);
             }
             Stmt::Match { scrut, arms } => {
-                if let Some((cv, true)) = self.rf_eval_ct(arena, scrut, ec)
+                let guard = arena.guard_exits.get(&sid).copied();
+                if guard.is_none() && let Some((cv, true)) = self.rf_eval_ct(arena, scrut, ec)
                     && let Some(arm_body) = self.rf_prune_match(ec.mi, &cv, &arms)
                 {
                     if !arm_body.is_empty() {
@@ -249,7 +255,9 @@ impl Checker<'_> {
                     let b = self.rf_expand_stmts(arena, &a.body, ec, lim); ec.scope.truncate(mark);
                     MatchArm { pat: a.pat, body: b, span: a.span }
                 }).collect();
-                out.push(arena.stmt(Stmt::Match { scrut: s2, arms: arms2 }, span));
+                let expanded = arena.stmt(Stmt::Match { scrut: s2, arms: arms2 }, span);
+                if let Some(at) = guard { arena.guard_exits.insert(expanded, at); }
+                out.push(expanded);
             }
             Stmt::Break if ec.brk_flag.is_some() => {
                 let bn = ec.brk_flag.clone().unwrap();

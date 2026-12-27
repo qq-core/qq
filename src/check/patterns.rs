@@ -6,6 +6,7 @@ use super::safety_sum::SafetySummaries;
 use super::safety_util::is_escape_ty;
 use super::stmt::IfParts;
 use super::*;
+use crate::span::Level;
 
 fn pat_binds(pat: &Pattern) -> bool {
     match pat {
@@ -104,6 +105,12 @@ impl Checker<'_> {
     fn branch_inferred_hint(&self, ctx: &FnCtx, required: bool, ty: TyId) -> Option<TyId> {
         // During reporting, an error hint suppresses follow-on diagnostics.
         (required && ty != self.types.void && (ty != self.types.error || ctx.report)).then_some(ty)
+    }
+
+    pub(super) fn check_guard_exit(&mut self, arena: &Arena, at: Span, body: &[StmtId], before: usize) {
+        if !self.diags.items[before..].iter().any(|d| d.level == Level::Error) && !self.stmts_diverge(arena, body) {
+            self.diags.error("E018", at, "guard 'else' block can fall through. Exit on every path");
+        }
     }
 
     pub(super) fn check_if(&mut self, arena: &Arena, ctx: &mut FnCtx, p: &IfParts<'_>, tail_exp: Option<TyId>, stmt_id: Option<StmtId>) -> TyId {
