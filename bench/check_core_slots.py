@@ -111,6 +111,7 @@ main() uses mem panic alloc state:
 """
 # The prefix length and every payload word are independent symbolic inputs.
 # Each eight-byte slot has padding between the tag and the payload.
+# The two live slot pointers may compare equal at runtime.
 OWNER_ROTATE = """import _core_unsafe as slot
 extern nondet_uint() uint uses mem
 mut closes=0
@@ -130,7 +131,12 @@ main() uses mem panic alloc state:
  x=nondet_uint() as u32
  old=slot.replace(p,Owner{4 x})
  assert(closes==0&&old.id==1&&old.payload==payload[0]&&p.id==4&&p.payload==x)
- slot.swap(p,&old)
+ same=(nondet_uint()&1)==0
+ other=if same: p else: &old
+ trust {slot.swap(p,other)}
+ if same:
+  assert(closes==0&&old.id==1&&old.payload==payload[0]&&p.id==4&&p.payload==x)
+  slot.swap(p,&old)
  assert(closes==0&&old.id==4&&old.payload==x)
  slot.rotate_right(p[..n])
  assert(closes==0)
