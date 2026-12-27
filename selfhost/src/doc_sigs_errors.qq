@@ -1,4 +1,4 @@
-/// Link the error aliases needed by syntax-only signature JSON.
+/// Link the error aliases needed by syntax-only signatures.
 import ast.*; import pool.*; import sigs.*
 
 _may_import(ctx const *Ctx,m Mod,tag str) bool:
@@ -23,6 +23,12 @@ _needs_link(ctx const *Ctx,m Mod,s,n uint,typed bool) bool:
  false
 
 _needs_imports(ctx const *Ctx,opts SigsOpts) bool:
+ for site in ctx.callable_sites:
+  if site.at.file>=ctx.mods.len: continue
+  m=ctx.mods[site.at.file]
+  if opts.no_std && is_std_mod(m): continue
+  e=ctx.callable_errors[site.index]
+  if _needs_link(ctx,m,e.add_s,e.add_n,true)||_needs_link(ctx,m,e.sub_s,e.sub_n,false): return true
  for m in ctx.mods:
   if opts.no_std && is_std_mod(m): continue
   for di..m.decl_n:
@@ -64,11 +70,17 @@ _link(ctx *Ctx,roots uint) find.ErrAliases uses alloc mem io:
    elif mi<roots && dl.kind==DK_FN:
     f=ctx.fndecls[dl.a]
     _link_set(&sm,&ea,mi,f.ea_s,f.ea_n,true); _link_set(&sm,&ea,mi,f.es_s,f.es_n,false)
+ for site in ctx.callable_sites:
+  mi=site.at.file
+  if mi>=ctx.mods.len: continue
+  e=ctx.callable_errors[site.index]
+  _link_set(&sm,&ea,mi,e.add_s,e.add_n,true)
+  _link_set(&sm,&ea,mi,e.sub_s,e.sub_n,false)
  find.expand_err_aliases(ctx,&ea)
  ea
 
 format(raw *Ctx,files *Vec<str>,opts SigsOpts,parsed uint) (Buf,uint,uint) uses alloc mem io:
- if !opts.json || !_needs_imports(raw,opts): return (doc.format_sigs_ast(raw,opts),parsed,parsed)
+ if !opts.json && !raw.has_callable_type || !_needs_imports(raw,opts): return (doc.format_sigs_ast(raw,opts),parsed,parsed)
  ctx=ctx_new(); defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
  ok=load.load_files(&ctx,files); loaded=os.now_ns()
@@ -79,3 +91,24 @@ format(raw *Ctx,files *Vec<str>,opts SigsOpts,parsed uint) (Buf,uint,uint) uses 
  for mi..opts.roots: ctx.mods[mi].name=raw.mods[mi].name
  resolved=os.now_ns()
  (doc.format_sigs_ast(&ctx,opts,&aliases),loaded,resolved)
+
+// A syntax query can see incomplete or recursive aliases. Fall back to the
+// written contract on a repeated path or when the type budget runs out.
+pkg struct Cursor: aliases const *find.ErrAliases, left uint, path Vec<uint>
+
+pkg resolved(ctx const *Ctx,c *Cursor,s,n,r,k uint,sb *Buf) bool uses alloc:
+ if n==0 || c.left==0: return false
+ for id in c.path: if id==s: return false
+ use slots=find.error_slots(ctx,c.aliases,s,n,r,k)
+ if slots.len>c.left: return false
+ for slot in slots: if slot==NO: return false
+ c.left-=slots.len; c.path.push(s)
+ if slots.len==0: sb.push("{}")
+ for i..slots.len:
+  if i>0: sb.push_byte('|')
+  slot=slots[i]; sb.push(ctx.strs[slot])
+  t=err_syntax.ty(ctx,slot)
+  if t!=NO:
+   sb.push_byte('('); fmt_te_ex(ctx,t,", ","void",sb,c); sb.push_byte(')')
+ c.path.truncate(c.path.len-1)
+ true

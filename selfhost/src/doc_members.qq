@@ -1,19 +1,19 @@
 /// Member visibility and signatures shared by exact and module documentation.
 import ast.*; import pool.*; import sigs.*
 
-pkg variant_to(ctx const *Ctx,v Variant,sb *Buf) uses alloc:
+pkg variant_to(ctx const *Ctx,v Variant,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push(v.name)
  if v.f_n==0: return
  sb.push_byte('(')
  for i..v.f_n:
   if i>0: sb.push(", ")
   fl=ctx.fields[v.f_s+i]
-  sb.push(fl.name); ast_field_type(ctx,fl.ty,sb)
+  sb.push(fl.name); ast_field_type(ctx,fl.ty,sb,false,al)
  sb.push_byte(')')
 
-pkg iface_method_to(ctx const *Ctx,im IfaceMethod,keep_uint bool,sb *Buf) uses alloc:
- sb.push(im.name); fmt_ast_params(ctx,im.par_s,im.par_n,keep_uint,sb)
- if !is_void_te(ctx,im.ret) { sb.push_byte(' '); doc.ast_result(ctx,im.ret,sb) }
+pkg iface_method_to(ctx const *Ctx,im IfaceMethod,keep_uint bool,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
+ sb.push(im.name); fmt_ast_params(ctx,im.par_s,im.par_n,keep_uint,sb,al)
+ if !is_void_te(ctx,im.ret) { sb.push_byte(' '); doc.ast_result(ctx,im.ret,sb,al) }
  if im.eff_n>0 { sb.push(" uses"); for i..im.eff_n { sb.push_byte(' '); sb.push(ctx.strs[im.eff_s+i]) } }
 
 pkg span(dl Decl) (uint,uint):

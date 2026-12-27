@@ -187,17 +187,20 @@ _owned_result(ctx const *Ctx, id uint) bool:
  for i..t.b: if _owned_result(ctx,ctx.ids[t.a+i]): return true
  (t.kind in TE_FNPTR,TE_CLOSURE) && _owned_result(ctx,t.c)
 
-pkg ast_result(ctx const *Ctx, id uint, sb *Buf) uses alloc:
+pkg ast_result(ctx const *Ctx, id uint, sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  group=_owned_result(ctx,id)&&ctx.tys[id].kind!=TE_TUPLE
  if group: sb.push_byte('(')
- fmt_te_to(ctx,id,sb)
+ fmt_te_to(ctx,id,sb,al)
  if group: sb.push_byte(')')
 
-fmt_ast_fn_to(ctx const *Ctx, fd FnDecl, sb *Buf, keep_uint bool=false) uses alloc:
- fmt_signature(ctx, fd, sb, keep_uint, "", "")
+fmt_ast_fn_to(ctx const *Ctx, fd FnDecl, sb *Buf, keep_uint bool=false,al ?const *find.ErrAliases=none) uses alloc:
+ fmt_signature(ctx, fd, sb, keep_uint, "", "",al)
  push_trust_tag(scan_trust(ctx, fd.body_s, fd.body_n), sb)
 
-pkg ast_errors(ctx const *Ctx,s,n,r,k uint,sb *Buf) uses alloc:
+pkg ast_errors(ctx const *Ctx,s,n,r,k uint,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
+ if ea=al:
+  use c=doc_sigs_errors.Cursor{aliases=ea left=mono.MAX_MONO_TYPE_NODES}
+  if doc_sigs_errors.resolved(ctx,&c,s,n,r,k,sb): return
  for i..n:
   if i>0: sb.push_byte('|')
   sb.push(ctx.strs[s+i])
@@ -205,15 +208,15 @@ pkg ast_errors(ctx const *Ctx,s,n,r,k uint,sb *Buf) uses alloc:
   if t!=NO { sb.push_byte('('); fmt_te_to(ctx,t,sb); sb.push_byte(')') }
  for i..k { sb.push_byte('-'); sb.push(ctx.strs[r+i]) }
 
-pkg fmt_signature(ctx const *Ctx, fd FnDecl, sb *Buf, keep_uint bool, inferred, errors str) uses alloc:
+pkg fmt_signature(ctx const *Ctx, fd FnDecl, sb *Buf, keep_uint bool, inferred, errors str,al ?const *find.ErrAliases=none) uses alloc:
  if fd.recv.len > 0 { sb.push(fd.recv); push_targs(ctx, fd.rtp_s, fd.rtp_n, sb); sb.push_byte('.') }
  sb.push(fd.name); push_targs(ctx, fd.tp_s, fd.tp_n, sb)
- fmt_ast_params(ctx, fd.par_s, fd.par_n, keep_uint, sb)
- if !is_void_te(ctx, fd.ret) { sb.push_byte(' '); ast_result(ctx, fd.ret, sb) }
+ fmt_ast_params(ctx, fd.par_s, fd.par_n, keep_uint, sb,al)
+ if !is_void_te(ctx, fd.ret) { sb.push_byte(' '); ast_result(ctx, fd.ret, sb,al) }
  elif inferred.len>0 { sb.push_byte(' '); owned.result_to(sb, inferred) }
  if errors.len>0 || fd.ea_n>0:
   sb.push_byte('!')
-  if errors.len==0: ast_errors(ctx,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,sb)
+  if errors.len==0: ast_errors(ctx,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,sb,al)
   else: sb.push(errors)
  elif fd.fallible: sb.push_byte('!')
  if fd.eff_n > 0 { sb.push(" uses"); for i..fd.eff_n { sb.push_byte(' '); sb.push(ctx.strs[fd.eff_s + i]) } }
@@ -223,36 +226,36 @@ _is_simple_val(ctx const *Ctx, id uint) bool:
  if id == NO || id >= ctx.exprs.len: return false
  ctx.exprs[id].kind in EK_INT, EK_FLOAT, EK_BOOL, EK_CHAR, EK_STR, EK_UNARY, EK_IDENT, EK_BINARY, EK_CAST
 
-fmt_ast_decl_to(ctx const *Ctx, dl Decl, only_pub bool, sb *Buf) bool uses alloc:
+fmt_ast_decl_to(ctx const *Ctx, dl Decl, only_pub bool, sb *Buf,al ?const *find.ErrAliases=none) bool uses alloc:
  k = dl.kind
  if k == DK_CONST:
   sb.push("const "); sb.push(dl.name)
-  if dl.ty != NO && ctx.tys[dl.ty].kind == TE_ARRAY { sb.push_byte(' '); fmt_te_to(ctx, dl.ty, sb); return true }
-  if dl.ty != NO && !is_uint_te(ctx, dl.ty) { sb.push_byte(':'); fmt_te_to(ctx, dl.ty, sb) }
+  if dl.ty != NO && ctx.tys[dl.ty].kind == TE_ARRAY { sb.push_byte(' '); fmt_te_to(ctx, dl.ty, sb,al); return true }
+  if dl.ty != NO && !is_uint_te(ctx, dl.ty) { sb.push_byte(':'); fmt_te_to(ctx, dl.ty, sb,al) }
   if _is_simple_val(ctx, dl.val) { sb.push_byte('='); doc_expr.write(ctx, dl.val, 0, sb) }
   return true
  elif k == DK_GLOBAL:
   sb.push("mut "); sb.push(dl.name)
-  if dl.ty != NO && !is_uint_te(ctx, dl.ty) { sb.push_byte(' '); fmt_te_to(ctx, dl.ty, sb) }
+  if dl.ty != NO && !is_uint_te(ctx, dl.ty) { sb.push_byte(' '); fmt_te_to(ctx, dl.ty, sb,al) }
   return true
  elif k == DK_ERRALIAS:
   sb.push("type "); sb.push(dl.name); sb.push_byte('=')
-  ast_errors(ctx,dl.a,dl.b,dl.c,dl.d,sb)
+  ast_errors(ctx,dl.a,dl.b,dl.c,dl.d,sb,al)
   return true
  elif k == DK_EXTERN:
   sb.push("extern ")
   if dl.link.len > 0 && dl.link != dl.name { sb.push_byte('"'); sb.push(dl.link); sb.push("\" ") }
-  sb.push(dl.name); fmt_ast_params(ctx, dl.a, dl.b, false, sb)
-  if !is_void_te(ctx, dl.ty) { sb.push_byte(' '); ast_result(ctx, dl.ty, sb) }
+  sb.push(dl.name); fmt_ast_params(ctx, dl.a, dl.b, false, sb,al)
+  if !is_void_te(ctx, dl.ty) { sb.push_byte(' '); ast_result(ctx, dl.ty, sb,al) }
   push_extern_tail(ctx, &dl, sb)
   return true
- elif k == DK_STRUCT: return fmt_ast_struct(ctx, dl, only_pub, false, sb)
+ elif k == DK_STRUCT: return fmt_ast_struct(ctx, dl, only_pub, false, sb,al)
  elif k == DK_ENUM:
   if dl.flag: sb.push("@non_exhaustive ")
   sb.push("enum "); sb.push(dl.name); push_targs(ctx, dl.a, dl.b, sb); sb.push(": ")
   for i..dl.d:
    if i > 0: sb.push_byte(' ')
-   doc_members.variant_to(ctx, ctx.variants[dl.c + i], sb)
+   doc_members.variant_to(ctx, ctx.variants[dl.c + i], sb,al)
   return true
  elif k == DK_IFACE:
   sb.push("iface "); sb.push(dl.name)
@@ -260,7 +263,7 @@ fmt_ast_decl_to(ctx const *Ctx, dl Decl, only_pub bool, sb *Buf) bool uses alloc
    sb.push(": ")
    for i..dl.b:
     if i > 0: sb.push("; ")
-    doc_members.iface_method_to(ctx, ctx.imethods[dl.a + i], false, sb)
+    doc_members.iface_method_to(ctx, ctx.imethods[dl.a + i], false, sb,al)
   return true
  false
 
@@ -271,9 +274,9 @@ pub_fn(ctx const *Ctx, m Mod, fd FnDecl, public_recv bool=true) bool:
  if fd.recv.len == 0: return true
  (!public_recv || !is_priv(fd.recv)) && !m.pkg_item(ctx,fd.recv)
 
-_j_te(ctx *Ctx, tid uint, sb *Buf):
+_j_te(ctx *Ctx, tid uint, sb *Buf,al ?const *find.ErrAliases=none):
  // The type grammar emits only identifiers, numbers and fixed punctuation.
- sb.push_byte('"'); fmt_te_to(ctx,tid,sb); sb.push_byte('"')
+ sb.push_byte('"'); fmt_te_to(ctx,tid,sb,al); sb.push_byte('"')
 
 _j_expr(ctx *Ctx,id uint,sb,tmp *Buf):
  tmp.clear()
@@ -302,17 +305,17 @@ _j_params(ctx *Ctx,sb *Buf,ts,tn uint,us uint=0,un uint=0):
   push_jstr(sb,ctx.strs[if i<tn: ts+i else: us+i-tn])
  sb.push_byte(']')
 
-_j_fields(ctx *Ctx, start, n uint, only_pub bool, sb *Buf):
+_j_fields(ctx *Ctx, start, n uint, only_pub bool, sb *Buf,al ?const *find.ErrAliases=none):
  ff = false
  for i..n:
   fl = ctx.fields[start + i]
   if only_pub && !fl.is_public(): continue
   j_open(sb, &ff, "fields"); sb.push("{\"name\":"); push_jstr(sb, fl.name)
   field_json_scope(fl,sb)
-  sb.push(",\"ty\":"); _j_te(ctx, fl.ty, sb); sb.push_byte('}')
+  sb.push(",\"ty\":"); _j_te(ctx, fl.ty, sb,al); sb.push_byte('}')
  if ff: sb.push_byte(']')
 
-j_payloads(ctx *Ctx, dl Decl, sb *Buf) uses alloc:
+j_payloads(ctx *Ctx, dl Decl, sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  opened=false
  for i..dl.d:
   v=ctx.variants[dl.c+i]
@@ -320,23 +323,23 @@ j_payloads(ctx *Ctx, dl Decl, sb *Buf) uses alloc:
   j_open(sb,&opened,"payloads")
   sb.push("{\"name\":"); push_jstr(sb,v.name)
   // Constructor parameters include positional names such as _0.
-  _j_fields(ctx,v.f_s,v.f_n,false,sb)
+  _j_fields(ctx,v.f_s,v.f_n,false,sb,al)
   sb.push_byte('}')
  if opened: sb.push_byte(']')
 
-j_enum(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf) uses alloc:
+j_enum(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push("{\"name\":"); push_jstr(sb, dl.name)
  if dl.flag: sb.push(",\"non_exhaustive\":true")
  _j_params(ctx,sb,dl.a,dl.b)
  if dl.d > 0 { sb.push(",\"variants\":["); for i..dl.d { if i > 0: sb.push_byte(','); push_jstr(sb, ctx.variants[dl.c + i].name) }; sb.push_byte(']') }
- j_payloads(ctx,dl,sb)
+ j_payloads(ctx,dl,sb,al)
  jline(sb, dl.line, opts.lines); sb.push_byte('}')
 
-j_struct(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf) uses alloc:
+j_struct(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push("{\"name\":"); push_jstr(sb, dl.name)
  _j_params(ctx,sb,dl.a,dl.b)
  if dl.flag: sb.push(",\"packed\":true")
- _j_fields(ctx,dl.c,dl.d,opts.only_pub,sb)
+ _j_fields(ctx,dl.c,dl.d,opts.only_pub,sb,al)
  jline(sb, dl.line, opts.lines); sb.push_byte('}')
 
 j_fparams(sm *tys.Sema, start, n, ret uint, sb,tmp *Buf) uses alloc mem:
@@ -351,7 +354,7 @@ j_fparams(sm *tys.Sema, start, n, ret uint, sb,tmp *Buf) uses alloc mem:
  if ret != tys.T_VOID { sb.push(",\"ret\":"); push_jstr(sb, owned.fmt_result(sm,ret)) }
 
 // The struct pass records interface declarations in source order.
-j_ifaces(ctx *Ctx, mi uint, ids []uint, opts SigsOpts, sb,tmp *Buf, checked ?*tys.Sema=none) uses alloc mem:
+j_ifaces(ctx *Ctx, mi uint, ids []uint, opts SigsOpts, sb,tmp *Buf, checked ?*tys.Sema=none,al ?const *find.ErrAliases=none) uses alloc mem:
  opened = false
  for id in ids:
   dl = ctx.decls[id]; start = 0
@@ -370,7 +373,7 @@ j_ifaces(ctx *Ctx, mi uint, ids []uint, opts SigsOpts, sb,tmp *Buf, checked ?*ty
     jline(sb, im.line, opts.lines); sb.push_byte('}')
    else:
     fd = FnDecl{name=im.name par_s=im.par_s par_n=im.par_n ret=im.ret eff_s=im.eff_s eff_n=im.eff_n line=im.line}
-    j_fn(ctx, fd, opts, sb, tmp)
+    j_fn(ctx, fd, opts, sb, tmp,al)
   if methods: sb.push_byte(']')
   jline(sb, dl.line, opts.lines); sb.push_byte('}')
  if opened: sb.push_byte(']')
@@ -380,15 +383,16 @@ j_fn(ctx *Ctx,fd FnDecl,opts SigsOpts,sb,tmp *Buf,al ?const *find.ErrAliases=non
  if fd.recv.len > 0 { push_json_esc(sb, fd.recv); sb.push_byte('.') }
  push_json_esc(sb, fd.name); sb.push_byte('"')
  _j_params(ctx,sb,fd.rtp_s,fd.rtp_n,fd.tp_s,fd.tp_n)
+ types=if fd.tp_n+fd.rtp_n>0: none else: al
  if fd.par_n > 0:
   sb.push(",\"params\":[")
   for i..fd.par_n:
    if i > 0: sb.push_byte(',')
    p = ctx.params[fd.par_s + i]
-   sb.push("{\"name\":"); push_jstr(sb, p.name); sb.push(",\"ty\":"); _j_te(ctx, p.ty, sb)
+   sb.push("{\"name\":"); push_jstr(sb, p.name); sb.push(",\"ty\":"); _j_te(ctx, p.ty, sb,types)
    j_param_end(ctx,sb,tmp,p.use_fields,p.def_e)
   sb.push_byte(']')
- if !is_void_te(ctx, fd.ret) { sb.push(",\"ret\":"); _j_te(ctx, fd.ret, sb) }
+ if !is_void_te(ctx, fd.ret) { sb.push(",\"ret\":"); _j_te(ctx, fd.ret, sb,types) }
  find.push_ast_errs_json(ctx, al, fd, sb)
  tm = scan_trust(ctx, fd.body_s, fd.body_n)
  if (tm & 1) != 0: sb.push(if (tm & 2) != 0: ",\"trust\":true,\"arena\":true" else: ",\"trust\":true")
@@ -411,7 +415,7 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_CONST || (opts.only_pub && !pub_decl(dl)): continue
    j_open(sb, &sc, "consts"); sb.push("{\"name\":"); push_jstr(sb, dl.name)
-   if dl.ty != NO { sb.push(",\"ty\":"); _j_te(ctx, dl.ty, sb) }
+   if dl.ty != NO { sb.push(",\"ty\":"); _j_te(ctx, dl.ty, sb,aliases) }
    if _is_simple_val(ctx, dl.val) { sb.push(",\"val\":"); _j_expr(ctx,dl.val,sb,&tmp) }
    jline(sb, dl.line, opts.lines); sb.push_byte('}')
   if sc: sb.push_byte(']')
@@ -419,7 +423,7 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_GLOBAL || (opts.only_pub && !pub_decl(dl)): continue
    j_open(sb, &sg, "globals"); sb.push("{\"name\":"); push_jstr(sb, dl.name); sb.push(",\"ty\":")
-   if dl.ty != NO: _j_te(ctx, dl.ty, sb) else: sb.push("\"uint\"")
+   if dl.ty != NO: _j_te(ctx, dl.ty, sb,aliases) else: sb.push("\"uint\"")
    jline(sb, dl.line, opts.lines); sb.push_byte('}')
   if sg: sb.push_byte(']')
   find.push_aliases_json(ctx,aliases,mi,opts,sb)
@@ -427,7 +431,7 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_ENUM || (opts.only_pub && !pub_decl(dl)): continue
    if dl.b!=0: templates.set(dl.name,m.decl_s+di)
-   j_open(sb,&se,"enums"); j_enum(ctx,dl,opts,sb)
+   j_open(sb,&se,"enums"); j_enum(ctx,dl,opts,sb,if dl.b==0: aliases else: none)
   if se: sb.push_byte(']')
   use ifaces = vec.new<uint>()
   for di..m.decl_n:
@@ -435,9 +439,9 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
    if dl.kind == DK_IFACE && (!opts.only_pub || pub_decl(dl)): ifaces.push(m.decl_s + di)
    if dl.kind != DK_STRUCT || (opts.only_pub && !pub_decl(dl)): continue
    if dl.b!=0: templates.set(dl.name,m.decl_s+di)
-   j_open(sb,&ss,"structs"); j_struct(ctx,dl,opts,sb)
+   j_open(sb,&ss,"structs"); j_struct(ctx,dl,opts,sb,if dl.b==0: aliases else: none)
   if ss: sb.push_byte(']')
-  j_ifaces(ctx, mi, ifaces.as_slice(), opts, sb, &tmp)
+  j_ifaces(ctx, mi, ifaces.as_slice(), opts, sb, &tmp,none,aliases)
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_FN: continue
@@ -460,18 +464,24 @@ format_sigs_ast(ctx *Ctx, opts SigsOpts, linked ?const *find.ErrAliases=none) Bu
   m = ctx.mods[mi]
   if opts.no_std && is_std_mod(m): continue
   push_mod_hdr_p(ctx, m, opts.lines, pref, &sb)
+  use locals=if ctx.has_callable_type: find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
+  aliases ?const *find.ErrAliases=none
+  if ctx.has_callable_type: aliases=linked ?? &locals
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind == DK_FN || dl.kind == DK_TEST || (opts.only_pub && !pub_decl(dl)): continue
    if dl.is_pkg: sb.push("pkg ")
-   if fmt_ast_decl_to(ctx, dl, opts.only_pub, &sb) { push_loc_p(ctx, &sb, dl.file, m.file, dl.line, opts.lines, pref); sb.push_byte('\n') }
+   generic=(dl.kind in DK_STRUCT,DK_ENUM) && dl.b>0
+   if fmt_ast_decl_to(ctx,dl,opts.only_pub,&sb,if generic: none else: aliases):
+    push_loc_p(ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref); sb.push_byte('\n')
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_FN: continue
    fd = ctx.fndecls[dl.a]
    if opts.only_pub && !pub_fn(ctx,m,fd): continue
    if fd.is_pkg: sb.push("pkg ")
-   fmt_ast_fn_to(ctx, fd, &sb); push_loc_p(ctx, &sb, fd.file, m.file, fd.line, opts.lines, pref); sb.push_byte('\n')
+   fmt_ast_fn_to(ctx,fd,&sb,false,if fd.tp_n+fd.rtp_n>0: none else: aliases)
+   push_loc_p(ctx,&sb,fd.file,m.file,fd.line,opts.lines,pref); sb.push_byte('\n')
  sb
 
 /// Counts public types and functions/methods in AST module `mid`.

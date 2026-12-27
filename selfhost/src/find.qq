@@ -102,13 +102,21 @@ _slot(ctx const *Ctx,ea ?const *ErrAliases,s,n uint,tag str) uint:
   if tg==tag: return s+i
  NO
 
-_member(ctx const *Ctx,slot uint,sb *Buf,opened *bool) uses alloc:
+// Retain each payload's source slot, including aliases imported by another module.
+pkg error_slots(ctx const *Ctx,ea const *ErrAliases,s,n,r,k uint) Vec<uint> uses alloc:
+ use tags=vec.new<str>()
+ _resolve_err_set(ctx,ea,s,n,r,k,&tags)
+ slots=vec.with_cap<uint>(tags.len)
+ for tag in tags: slots.push(_slot(ctx,ea,s,n,tag))
+ slots
+
+_member(ctx const *Ctx,slot uint,sb *Buf,opened *bool,ea ?const *ErrAliases) uses alloc:
  if slot==NO: return
  t=err_syntax.ty(ctx,slot)
  if t==NO: return
  if !(*opened) { sb.push(",\"err_payloads\":{"); *opened=true } else: sb.push_byte(',')
  push_jstr(sb,ctx.strs[slot]); sb.push_byte(':')
- use tmp=Buf{}; fmt_te_to(ctx,t,&tmp); push_jstr(sb,tmp.as_str())
+ use tmp=Buf{}; fmt_te_to(ctx,t,&tmp,ea); push_jstr(sb,tmp.as_str())
 
 pkg push_aliases_json(ctx const *Ctx,ea const *ErrAliases,mi uint,opts SigsOpts,sb *Buf) uses alloc:
  first=false; start=0; end=ea.decls.len
@@ -119,7 +127,7 @@ pkg push_aliases_json(ctx const *Ctx,ea const *ErrAliases,mi uint,opts SigsOpts,
   j_open(sb,&first,"err_aliases"); sb.push("{\"name\":"); push_jstr(sb,dl.name); sb.push(",\"tags\":[")
   for j..ea.lens[i] { if j>0: sb.push_byte(','); push_jstr(sb,ctx.strs[ea.tags[ea.starts[i]+j]]) }
   sb.push_byte(']'); opened=false
-  for j..ea.lens[i]: _member(ctx,ea.tags[ea.starts[i]+j],sb,&opened)
+  for j..ea.lens[i]: _member(ctx,ea.tags[ea.starts[i]+j],sb,&opened,ea)
   if opened: sb.push_byte('}')
   jline(sb,dl.line,opts.lines); sb.push_byte('}')
  if first: sb.push_byte(']')
@@ -136,7 +144,8 @@ pkg push_ast_errs_json(ctx const *Ctx, ea ?const *ErrAliases, fd FnDecl, sb *Buf
   elif fd.fallible: sb.push(",\"errs\":[\"*\"]")
   if ctx.err_tys.len>0:
    opened=false
-   for tg in ev: _member(ctx,_slot(ctx,ea,fd.ea_s,fd.ea_n,tg),sb,&opened)
+   types=if fd.tp_n+fd.rtp_n>0: none else: ea
+   for tg in ev: _member(ctx,_slot(ctx,ea,fd.ea_s,fd.ea_n,tg),sb,&opened,types)
    if opened: sb.push_byte('}')
  elif fd.fallible: sb.push(",\"errs\":[\"*\"]")
 

@@ -1,4 +1,4 @@
-"""Check imported error sets in syntax-only signature JSON."""
+"""Check error aliases in syntax-only signatures and nested callback types."""
 import argparse
 import json
 import os
@@ -115,6 +115,45 @@ def check(qq, std, work):
     })
     main, = sigs(root, timed=True)
     assert errors(main) == (["retry"], None), main
+
+    root = case("callback", {
+        "main.qq": "type Outer=nested(OwnedFn() uint!Inner-wait)\n"
+                   "type Inner=wait|end(uint)\n"
+                   "struct Holder: cb OwnedFn() uint!Inner\n"
+                   "struct Generic<T>: cb OwnedFn() T!Inner\n"
+                   "plain(cb OwnedFn() uint!Inner-wait) uses alloc: _=cb\n"
+                   "generic<T>(cb OwnedFn() T!Inner) uses alloc: _=cb\n",
+    })
+    callback = "OwnedFn() uint!end(uint)"
+    for flags in ((), ("--layout",)):
+        main, = sigs(root, *flags, timed=not flags)
+        outer = next(a for a in main["err_aliases"] if a["name"] == "Outer")
+        assert outer["err_payloads"] == {"nested": callback}, outer
+        fields = {r["name"]: r["fields"][0]["ty"] for r in main["structs"]}
+        assert fields == {"Holder": callback + "|wait", "Generic": "OwnedFn() T!Inner"}, fields
+        params = {r["name"]: r["params"][0]["ty"] for r in main["fns"]}
+        assert params == {"plain": callback, "generic": "OwnedFn() T!Inner"}, params
+    text = subprocess.run([qq, "sigs", "--no-deps", "main.qq"], cwd=root, env=environ,
+                          capture_output=True, text=True, check=True, timeout=20).stdout.splitlines()
+    assert f"type Outer=nested({callback})" in text and "type Inner=end(uint)|wait" in text, text
+    assert f"plain(cb {callback}) uses alloc" in text, text
+    assert "generic<T>(cb OwnedFn() T!Inner) uses alloc" in text, text
+
+    root = case("imported_callback", {
+        "main.qq": "import faults as f\ntype Outer=nested(OwnedFn() uint!f.Routine-timeout)\n"
+                   "probe() uint!Outer: broken_body\n",
+        "faults.qq": "import base: Base\ntype Routine=Base|timeout\n",
+        "base.qq": "type Base=end(uint)|wait\n",
+    })
+    main, = sigs(root)
+    assert errors(main) == (["nested"], {"nested": callback + "|wait"}), main
+
+    root = case("recursive_callback", {
+        "main.qq": "type Outer=nested(OwnedFn() uint!Outer)\n",
+    })
+    main, = sigs(root, timed=True)
+    (outer,) = main["err_aliases"]
+    assert "uint!Outer" in outer["err_payloads"]["nested"], outer
 
     root = case("sdk", {
         "main.qq": "import std/kv: KvErr\nprobe() uint!KvErr-corrupt: fail badkey\n",
