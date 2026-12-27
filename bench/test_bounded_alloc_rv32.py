@@ -6,13 +6,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
+from test_thumbv7em import VIRT
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """import std/alloc
+import board
 
 _fixed(n uint) byte:
  data byte[2]=[0x36,0x37]
@@ -75,52 +78,67 @@ _probe(n uint) byte:
  if _arena()!='+': return 'a'
  if n==0: 'E' elif n==1: '+' else: 'O'
 
-_put(b byte) uses mem mmio:
- while (load(0x10000005 as const *byte)&0x20)==0: asm_u32(0x13)
- store(0x10000000 as *byte,b)
-
 main() int uses mem mmio:
- for n..3: _put(_probe(n))
- _put('\\n')
- 0
+ board.init()
+ for n..3: board.put(_probe(n))
+ board.put('\\n')
 """
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    parser.add_argument("--require-emu", action="store_true")
+    parser.add_argument("--require-emu", action="store_true", help="fail if neither QEMU nor Unicorn is available")
+    parser.add_argument("--require-qemu", action="store_true", help="require a full-system QEMU virt boot")
     args = parser.parse_args()
-    if args.require_emu and not HAS_UNICORN:
-        parser.error("RV32 Unicorn is required")
-    if not HAS_UNICORN:
-        print("SKIP RV32 Unicorn is unavailable")
+    qemu = shutil.which("qemu-system-riscv32")
+    if args.require_qemu and not qemu:
+        parser.error("qemu-system-riscv32 is required")
+    if not qemu and not HAS_UNICORN:
+        if args.require_emu:
+            parser.error("RV32 QEMU or Unicorn is required")
+        print("SKIP RV32 QEMU and Unicorn are unavailable")
         return 0
 
     compiler = args.qq.resolve()
     env = dict(os.environ, QQ_STD=str(ROOT / "std"), PYTHONOPTIMIZE="0")
+    runner = "QEMU virt" if qemu else "Unicorn"
     with tempfile.TemporaryDirectory(prefix="qq_bounded_alloc_rv32_") as temp:
         work = Path(temp)
-        source, image, receipt = work / "allocator.qq", work / "kernel.raw", work / "receipt.json"
-        source.write_text(PROGRAM)
-        subprocess.run(
-            [compiler, "build", "--release", "--freestanding", "--stack-limit", "4096",
-             "-t", "riscv32-raw", "--verify-output", "--receipt", receipt, "-o", image, source],
-            cwd=ROOT, env=env, check=True, timeout=60,
-        )
-        raw = image.read_bytes()
-        report = json.loads(receipt.read_text())
-        if (report["target"] != "riscv32-raw" or report["release"] is not True
-                or report["backend_verified"] is not True
-                or report["reachable_extern_count"] != 0 or report["verified_syscalls"] != 0
-                or report["verified_indirect_calls"] != 0 or report["verified_instructions"] <= 0
-                or report["artifact_bytes"] != len(raw)
-                or report["artifact_sha256"] != hashlib.sha256(raw).hexdigest()):
-            raise AssertionError(report)
-        actual = run_raw_rv32_kernel(image)
-        if actual != (b"E+O\n", 0):
-            raise AssertionError(f"allocator boundary output {actual!r}")
-        print(f"PASS RV32 raw arena alignment, atomic failure and fixed-vector limits ({len(raw)} bytes)")
+        source = work / "allocator.qq"
+        (work / "board.qq").write_text(VIRT)
+        # QEMU stops through the test finisher. Unicorn waits for main to return.
+        source.write_text(PROGRAM + (" board.done()\n" if qemu else "") + " 0\n")
+        for profile in ("debug", "release"):
+            image, receipt = work / f"kernel-{profile}.raw", work / f"receipt-{profile}.json"
+            subprocess.run(
+                [compiler, "build", f"--{profile}", "--freestanding", "--stack-limit", "4096",
+                 "-t", "riscv32-raw", "--verify-output", "--receipt", receipt, "-o", image, source],
+                cwd=ROOT, env=env, check=True, timeout=60,
+            )
+            raw = image.read_bytes()
+            report = json.loads(receipt.read_text())
+            if (report["target"] != "riscv32-raw" or report["release"] is not (profile == "release")
+                    or report["backend_verified"] is not True
+                    or report["reachable_extern_count"] != 0 or report["verified_syscalls"] != 0
+                    or report["verified_indirect_calls"] != 0 or report["verified_instructions"] <= 0
+                    or report["artifact_bytes"] != len(raw)
+                    or report["artifact_sha256"] != hashlib.sha256(raw).hexdigest()):
+                raise AssertionError(report)
+            stderr = b""
+            if qemu:
+                boot = subprocess.run(
+                    [qemu, "-M", "virt", "-bios", "none", "-display", "none", "-monitor", "none",
+                     "-serial", "stdio", "-no-reboot", "-kernel", image],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+                )
+                actual, stderr = (boot.stdout, boot.returncode), boot.stderr
+            else:
+                actual = run_raw_rv32_kernel(image)
+            if actual != (b"E+O\n", 0):
+                raise AssertionError(f"{runner} {profile} allocator boundary output {actual!r} {stderr!r}")
+            print(f"PASS RV32 {runner} {profile} arena alignment, atomic failure and fixed-vector limits "
+                  f"({len(raw)} bytes)")
     return 0
 
 
