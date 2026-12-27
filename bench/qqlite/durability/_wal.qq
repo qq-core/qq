@@ -1,0 +1,152 @@
+/// SQLite WAL headers, frame checksums and snapshots of a stable WAL image.
+/// https://sqlite.org/fileformat.html#wal_file_format
+import std/bytes
+import std/str
+import std/vec
+
+type Err=corrupt|unsupported|toolarge
+const _MAX=0xffff_ffff
+const _MAGIC=0x377f0682
+const _VERSION=3007000
+
+pkg struct Snapshot:
+ size,seq,salt1,salt2,s1,s2,frames,pages uint
+ big bool
+
+_size_ok(n uint) bool: 512<=n<=65536&&(n&(n-1))==0
+
+// All disk fields use big-endian order. Only the checksum inputs can change order.
+Snapshot._roll(data str):
+ a=s1;b=s2
+ i=0
+ while i<data.len:
+  x=bytes.read_u32_le(data,i)
+  y=bytes.read_u32_le(data,i+4)
+  if big {x=bswap32(x as word) as uint;y=bswap32(y as word) as uint}
+  a=(a+x+b)&_MAX
+  b=(b+y+a)&_MAX
+  i+=8
+ s1=a;s2=b
+
+/// The WAL index checksums its first 40 bytes using native byte order.
+pkg checksum(data str,big bool=false) (uint,uint) req data.len%8==0:
+ h=Snapshot{=big}
+ h._roll(data)
+ (h.s1,h.s2)
+
+Snapshot._matches(src str,off uint) bool: s1==bytes.read_u32_be(src,off)&&s2==bytes.read_u32_be(src,off+4)
+
+Snapshot._write(dst bytes,off uint):
+ bytes.write_u32_be(dst,off,s1)
+ bytes.write_u32_be(dst,off+4,s2)
+
+/// Initialize a WAL generation. The caller chooses fresh salts and persists this header first.
+pkg start(dst bytes,size,seq,salt1,salt2 uint,big bool=false) Snapshot!corrupt:
+ dst.len>=32&&_size_ok(size)&&seq<=_MAX&&salt1<=_MAX&&salt2<=_MAX else corrupt
+ bytes.write_u32_be(dst,0,_MAGIC+(big as uint))
+ bytes.write_u32_be(dst,4,_VERSION)
+ bytes.write_u32_be(dst,8,size)
+ bytes.write_u32_be(dst,12,seq)
+ bytes.write_u32_be(dst,16,salt1)
+ bytes.write_u32_be(dst,20,salt2)
+ h=Snapshot{=size =seq =salt1 =salt2 =big}
+ h._roll(dst[..24])
+ h._write(dst,24)
+ h
+
+/// Write the 24-byte frame header and advance the checksum. Only the last frame carries a nonzero page count.
+pkg Snapshot.encode(dst bytes,pg,count uint,data str)!corrupt:
+ dst.len>=24&&_size_ok(size)&&data.len==size&&frames<_MAX else corrupt
+ 0<pg<_MAX&&count<_MAX else corrupt
+ bytes.write_u32_be(dst,0,pg)
+ bytes.write_u32_be(dst,4,count)
+ bytes.write_u32_be(dst,8,salt1)
+ bytes.write_u32_be(dst,12,salt2)
+ _roll(dst[..8])
+ _roll(data)
+ _write(dst,16)
+ frames++;pages=count
+
+/// Read at most limit frames. Stop at the first invalid frame, leaving the checksum at the last commit.
+pkg scan(raw str,limit uint=_MAX) Snapshot!corrupt|unsupported:
+ raw.len>=32 else corrupt
+ magic=bytes.read_u32_be(raw,0)
+ size=bytes.read_u32_be(raw,8)
+ (magic&0xffff_fffe)==_MAGIC&&_size_ok(size) else corrupt
+ h=Snapshot{=size big=magic!=_MAGIC seq=bytes.read_u32_be(raw,12)
+  salt1=bytes.read_u32_be(raw,16) salt2=bytes.read_u32_be(raw,20)}
+ h._roll(raw[..24])
+ h._matches(raw,24) else corrupt
+ bytes.read_u32_be(raw,4)==_VERSION else unsupported
+ committed=h
+ width=24+size
+ limit min=_MAX
+ limit min=(raw.len-32)/width
+ for i..limit:
+  off=32+i*width
+  frame=raw[off..off+width]
+  if frame[8..16]!=raw[16..24]||bytes.read_u32_be(frame,0)==0: break
+  h._roll(frame[..8])
+  h._roll(frame[24..])
+  if !h._matches(frame,16): break
+  count=bytes.read_u32_be(frame,4)
+  if count!=0:
+   h.frames=i+1;h.pages=count
+   committed=h
+ committed
+
+/// A shrink discards earlier pages even if a later transaction grows to the same size.
+pkg Snapshot.latest(base_len uint,raw str) Vec<word>!corrupt|toolarge uses alloc:
+ _size_ok(size)&&raw.len>=32&&frames<=(raw.len-32)/(24+size) else corrupt
+ frames!=0||base_len%size==0 else corrupt
+ n=if frames==0: base_len/size else: pages
+ n<=(1<<30)/size else toolarge
+ n>0&&n<=base_len/size+frames else corrupt
+ // Keep the newest surviving frame for each page and reject holes before allocating the image.
+ latest=vec.zeros<word>(n)
+ floor=n;i=frames
+ while i>0:
+  off=32+(i-1)*(24+size)
+  count=bytes.read_u32_be(raw,off+4)
+  if count!=0: floor min=count
+  pg=bytes.read_u32_be(raw,off)
+  pg>0&&pg<_MAX else corrupt
+  if pg<=floor&&latest[pg-1]==0: latest[pg-1]=i as word
+  i--
+ floor min=base_len/size
+ for j in floor..n: latest[j]!=0 else corrupt
+ latest
+
+pkg page_size(first str) uint!corrupt:
+ first.len>=100&&first[..16]=="SQLite format 3\x00" else corrupt
+ size=bytes.read_u16_be(first,16)
+ if size==1: size=65536
+ _size_ok(size) else corrupt
+ size
+
+// SQLite ignores an incomplete or damaged WAL header during recovery.
+// This path only returns a copy. It cannot overwrite or unlink the damaged log.
+_base(base str) Buf!corrupt|toolarge uses alloc:
+ size=page_size(base)?
+ base.len<=1<<30 else toolarge
+ base.len%size==0 else corrupt
+ n=bytes.read_u32_be(base,28)
+ if n>0&&bytes.read_u32_be(base,24)==bytes.read_u32_be(base,92): n==base.len/size else corrupt
+ str.buf_from(base)
+
+/// Replay a pinned base file and its matching WAL through the last commit at or before limit.
+pkg replay(base,raw str,limit uint=_MAX) Buf!Err uses alloc:
+ if raw.len<=32: return _base(base)?
+ h=scan(raw,limit) catch {corrupt: return _base(base)?}?
+ size=h.size
+ latest=h.latest(base.len,raw)?
+ n=latest.len
+ out=str.buf_with_cap(n*size)
+ for j..n:
+  frame=latest[j] as uint
+  if frame==0: out.push(base[j*size..(j+1)*size])
+  else:
+   off=32+(frame-1)*(24+size)+24
+   out.push(raw[off..off+size])
+ page_size(out.as_str())?==size else corrupt
+ out

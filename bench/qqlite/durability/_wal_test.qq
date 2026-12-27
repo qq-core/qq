@@ -1,0 +1,74 @@
+/// Exercise transaction boundaries that single-commit database fixtures cannot distinguish.
+import _wal as wal
+import std/bytes
+import std/str
+
+_frame(h *wal.Snapshot,raw *Buf,pg,count uint,page str)!corrupt uses alloc:
+ header byte[24]
+ h.encode(header[..],pg,count,page)?
+ raw.push(header)
+ raw.push(page)
+
+test "WAL appends resume the last commit checksum after a spill or torn frame":
+ data=str.repeat("wxyz",128)
+ for big in [false,true]:
+  header byte[32]
+  h=wal.start(header[..],512,0xffff_ffff,0x12345678,0x87654321,big)?
+  raw=str.buf_from(header)
+  _frame(&h,&raw,2,0,data.as_str())?
+  _frame(&h,&raw,1,2,data.as_str())?
+  boundary=raw.len
+  committed=h
+  assert(h.s1==(if big: 0xee334ce9 else: 0x9764a102)&&h.s2==(if big: 0x79844777 else: 0x52193257))
+  _frame(&h,&raw,2,0,data.as_str())?
+  for cut in [32,boundary-1,boundary,boundary+24,raw.len-1,raw.len]:
+   snap=wal.scan(raw.as_str()[..cut])?
+   if cut<boundary: assert(snap.frames==0&&snap.pages==0)
+   else: assert(snap.frames==2&&snap.pages==2&&snap.s1==committed.s1&&snap.s2==committed.s2)
+  _frame(&h,&raw,2,2,data.as_str())?
+  assert(wal.scan(raw.as_str(),3)?.frames==2&&wal.scan(raw.as_str())?.frames==4)
+  // Neither an old salt nor a damaged payload may be skipped to reach the following commit.
+  for at in [boundary+8,boundary+12,boundary+16,boundary+23,boundary+24,boundary+535]:
+   raw[at]^=1
+   assert(wal.scan(raw.as_str())?.frames==2)
+   raw[at]^=1
+
+test "WAL valid unknown versions are distinct from damaged headers":
+ header byte[32]
+ _=wal.start(header[..],512,0,1,2)?
+ bytes.write_u32_be(header[..],4,3007001)
+ bad=false
+ _=wal.scan(header) catch {corrupt: bad=true}?
+ assert(bad)
+ x,y=wal.checksum(header[..24])
+ bytes.write_u32_be(header[..],24,x)
+ bytes.write_u32_be(header[..],28,y)
+ _=wal.scan(header) catch {unsupported: return}?
+ assert(false)
+
+_corrupt(base,raw str) bool uses alloc:
+ _=wal.replay(base,raw) !corrupt: return true !_: return false
+ false
+
+test "WAL shrink discards stale pages and regrowth must fill holes":
+ header byte[32]
+ h=wal.start(header[..],512,3,4,5)?
+ raw=str.buf_from(header)
+ base=str.repeat("x",1536)
+ _=bytes.copy_slice(base[..],"SQLite format 3\x00")
+ bytes.write_u16_be(base[..],16,512)
+ page=str.repeat("y",512)
+ _frame(&h,&raw,2,3,base.as_str()[512..1024])?
+ _frame(&h,&raw,1,1,base.as_str()[..512])?
+ saved=h
+ end=raw.len
+ _frame(&h,&raw,3,3,page.as_str())?
+ assert(_corrupt(base.as_str(),raw.as_str()))
+ raw.truncate(end);h=saved
+ _frame(&h,&raw,3,0,page.as_str())?
+ _frame(&h,&raw,2,3,page.as_str())?
+ out=wal.replay(base.as_str()[..777],raw.as_str())?
+ assert(out.len==1536&&out.as_str()[512..1024]==page.as_str()&&out.as_str()[1024..]==page.as_str())
+ _frame(&h,&raw,2,0xffff_fffe,page.as_str())?
+ _=wal.replay("",raw.as_str()) catch {toolarge: return}?
+ assert(false)

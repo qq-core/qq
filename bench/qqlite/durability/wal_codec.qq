@@ -1,0 +1,32 @@
+/// Test driver. "le" and "be" re-encode a WAL up to its last commit.
+/// A decimal frame limit replays a big-endian base length, the base image and the WAL.
+import _wal as wal
+import std/bytes
+import std/io
+import std/str
+
+_recode(raw str,big bool) Buf!wal.Err uses alloc:
+ h=wal.scan(raw)?
+ width=24+h.size
+ out=str.buf_from(raw[..32+h.frames*width])
+ next=wal.start(out[..],h.size,h.seq,h.salt1,h.salt2,big)?
+ for i..h.frames:
+  off=32+i*width
+  pg=bytes.read_u32_be(raw,off)
+  count=bytes.read_u32_be(raw,off+4)
+  next.encode(out[off..off+24],pg,count,raw[off+24..off+width])?
+ out
+
+_process(data,mode str) Buf!wal.Err|badint uses alloc:
+ if mode in "le","be": return _recode(data,mode=="be")?
+ limit=str.parse_u64_strict(mode)?
+ n=bytes.read_u32_be(data,0)
+ data.len>=4+n else corrupt
+ wal.replay(data[4..4+n],data[4+n..],limit)?
+
+main() int uses alloc io:
+ if args_len()!=2: return 2
+ data=io.read_stdin_limit(32<<20) !_: return 2
+ out=_process(data.as_str(),arg(1)) !_: return 3
+ io.write_stdout(out.as_str()) !write: return 4
+ 0
