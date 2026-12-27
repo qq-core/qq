@@ -17,10 +17,12 @@ mut bytes byte[3]
 read_payload() word uses state: payload
 call_count() word uses state: calls
 
-main() uses io mem state:
+main() int!startup uses io mem state:
  calls++
  if web.worker_data(bytes[..]) == 3:
   payload = (bytes[0] as word) << 16 | (bytes[1] as word) << 8 | (bytes[2] as word)
+ if payload == 0x123455: fail startup
+ 1
 """
 
 CHECK = r"""
@@ -44,13 +46,15 @@ const cases = [
   {name: 'fetch rejection', type: wasmType, reject: true, requests: 2},
   {name: 'HTTP failure', type: wasmType, status: 503, requests: 2},
   {name: 'no response body', type: wasmType, empty: true, requests: 2},
+  {name: 'guest startup error', type: wasmType, guestError: true, requests: 1},
   {name: 'invalid Wasm', type: otherType, invalid: true, requests: 1},
 ]
 
 async function check(entry, scenario) {
   let requests = 0
   let reader
-  const payload = new Uint8Array([99, 18, 52, 86, 99]).subarray(1, 4)
+  const tail = scenario.guestError ? 85 : 86
+  const payload = new Uint8Array([99, 18, 52, tail, 99]).subarray(1, 4)
   const canvas = {width: 1, height: 1, getContext() {}, dispatchEvent() {}}
   const listeners = new Set()
   const port = {
@@ -63,7 +67,8 @@ async function check(entry, scenario) {
       assert(listeners.delete(fn))
     },
   }
-  const previous = {}
+  const previous = {}, errors = [], logError = console.error
+  if (scenario.guestError) console.error = msg => errors.push(msg)
   globalThis.qqWorkerCanvas = previous
   globalThis.fetch = async requested => {
     assert.equal(requested, url)
@@ -98,21 +103,27 @@ async function check(entry, scenario) {
     if (scenario.invalid) {
       await assert.rejects(start, WebAssembly.CompileError)
       assert.equal(globalThis.qqWorkerCanvas, previous)
+    } else if (scenario.guestError && entry === 'worker') {
+      await assert.rejects(start, {message: 'qq error: startup'})
+      assert.equal(globalThis.qqWorkerCanvas, previous)
     } else {
       const started = await start()
       const exports = started.instance.exports
-      assert.equal(exports.read_payload(), 0x123456)
+      assert.equal(exports.read_payload(), 0x123400 + tail)
       assert.equal(exports.call_count(), 1)
       assert.equal(started.state.workerData, null)
       if (entry === 'worker') {
+        assert.equal(Number(started.result), 1)
         assert.equal(globalThis.qqWorkerCanvas, canvas)
         assert.equal(listeners.size, 1)
         started.stop()
       }
     }
+    assert.deepEqual(errors, scenario.guestError && entry === 'page' ? ['qq error: startup'] : [])
     assert.equal(listeners.size, 0)
     assert.equal(requests, scenario.requests, 'fetch count')
   } finally {
+    console.error = logError
     reader?.releaseLock()
     WebAssembly.instantiateStreaming = stream
     globalThis.fetch = fetch

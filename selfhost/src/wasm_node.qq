@@ -110,6 +110,14 @@ pkg push_math_imports(sb *Buf) uses alloc:
  sb.push("});\n")
 
 // Inspect main's tag before a web callback can change it. Older modules have no name table.
+pkg push_main_error(sb *Buf,handle str) uses alloc:
+ sb.push(" const err=typeof E.qq_last_err==='function'?E.qq_last_err()>>>0:0;\n")
+ sb.push(" if(err){\n")
+ sb.push("  let name;try{const [tags]=WebAssembly.Module.customSections(mod,'qq.errors');\n")
+ sb.push("   if(tags)name=JSON.parse(new TextDecoder().decode(tags))[err];}catch(_){}\n")
+ sb.push("  const msg=typeof name==='string'?'qq error: '+name:'qq error 0x'+err.toString(16);\n")
+ sb.push("  ");sb.push(handle);sb.push("\n }\n")
+
 pkg push_entry(sb *Buf, is_test bool, browser bool = false, stdio bool = false) uses alloc:
  if is_test:
   sb.push(" code=E.__qq_test_run(testIdx)|0;\n")
@@ -121,15 +129,10 @@ pkg push_entry(sb *Buf, is_test bool, browser bool = false, stdio bool = false) 
  sb.push(" if(typeof E.__qq_init==='function')E.__qq_init();\n")
  if browser: sb.push(" if(typeof E.main==='function')E.main();else if(typeof E._start==='function')E._start();\n")
  else: sb.push(" const r=typeof E.main==='function'?E.main():E._start();\n")
- sb.push(" const err=typeof E.qq_last_err==='function'?E.qq_last_err()>>>0:0;\n")
- sb.push(" if(err){\n")
- sb.push("  let name;try{const [tags]=WebAssembly.Module.customSections(mod,'qq.errors');\n")
- sb.push("   if(tags)name=JSON.parse(new TextDecoder().decode(tags))[err];}catch(_){}\n")
- sb.push("  const msg=typeof name==='string'?'qq error: '+name:'qq error 0x'+err.toString(16);\n")
- if browser: sb.push("  console.error(msg);\n }\n")
+ if browser: push_main_error(sb,"console.error(msg);")
  else:
-  if stdio: sb.push("  printStdio(2,msg+'\\n');code=1;\n }\n")
-  else: sb.push("  process.stderr.write(msg+'\\n');code=1;\n }\n")
+  push_main_error(sb,if stdio: "printStdio(2,msg+'\\n');code=1;"
+   else: "process.stderr.write(msg+'\\n');code=1;")
   sb.push(" else if(typeof r==='bigint')code=Number(r&0xffn);\n")
   sb.push(" else if(typeof r==='number')code=r&0xff;\n")
 

@@ -50,6 +50,7 @@ pkg push_worker_api(sb *Buf, wasm_name str) uses alloc:
  sb.push(" try{\n")
  sb.push(" const {module:mod,instance:inst}=await qqInstantiate(wasmUrl,imports),E=inst.exports;state.exports=E;state.mem=E.memory;\n")
  sb.push(" if(typeof E.__qq_init==='function')E.__qq_init();const r=typeof E.main==='function'?E.main():E._start();\n")
+ wasm_node.push_main_error(sb,"throw Error(msg);")
  sb.push(" return{instance:inst,state,result:r,stop};\n")
  sb.push(" }catch(err){stop();if(globalThis.qqWorkerCanvas===canvas)globalThis.qqWorkerCanvas=previous;throw err;}\n")
  sb.push("}\n")
