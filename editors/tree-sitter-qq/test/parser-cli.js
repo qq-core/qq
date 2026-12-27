@@ -15,6 +15,8 @@ function run(parser, command, args) {
   return spawnSync(parser.cli, [command, '--lib-path', parser.library,
     '--lang-name', 'qq', ...args], {
     cwd: parser.root,
+    // Corpus tests look up qq in the library directory even with --lib-path.
+    env: { ...process.env, TREE_SITTER_LIBDIR: path.dirname(parser.library) },
     encoding: 'utf8',
     maxBuffer: 8 * 1024 * 1024,
   })
