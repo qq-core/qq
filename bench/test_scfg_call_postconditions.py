@@ -147,6 +147,73 @@ def check_pair(pair, source, directory, expected):
     assert got == expected, (source.name, got[:8], expected)
 
 
+def scalar_vector_parameter(pair, directory):
+    declarations = """import std/vec
+import std/str
+struct Outer: v *Vec<uint>
+struct Pair: left,right Vec<uint>
+struct Custom: ptr *uint,len,cap uint
+Custom.push(x uint): *ptr=x
+Custom.close(): len=0
+size(o Outer) uint: o.v.len
+append(v *Vec<uint>) uses alloc: v.push(1)
+relay(v *Vec<uint>) uses alloc: append(v)
+finish(v *Vec<uint>) uses alloc:
+ v.push(1)
+ v.close()
+reserve(v *Vec<uint>) uses alloc: v.reserve(16)
+retarget(v,w *Vec<uint>,b bool) uses alloc:
+ if b { v=w }
+ v.push(1)
+addressed(v *Vec<uint>) uses alloc:
+ _=&v
+ v.push(1)
+custom(v *Custom): v.push(1)
+text(v *Vec<str>) uses alloc: v.push("x")
+buf(v *str.Buf) uses alloc: v.push("x")
+"""
+    vector = "v *Vec<uint>"
+    pair_param = "t *Pair"
+    either = "v,w *Vec<uint>,b bool"
+    cases = [
+        ("record", vector, ["o=Outer{v}"], "append(v)", "size(o)", 0),
+        ("forward", vector, ["p=v"], "relay(v)", "p.len", 0),
+        ("projected", pair_param, ["p=&t.left"], "append(&t.left)", "p.len", 2),
+        ("sibling", pair_param, ["p=t.right.as_slice()"], "append(&t.left)", "p.len", 0),
+        ("projected_backing", pair_param, ["p=t.left.as_slice()"], "append(&t.left)", "p.len", 2),
+        ("finished", vector, ["p=v"], "finish(v)", "p.len", 2),
+        ("reserved", vector, ["p=v"], "reserve(v)", "p.len", 2),
+        ("rebound", either, ["p=w.as_slice()"], "retarget(v,w,b)", "p.len", 2),
+        ("addressed", vector, ["p=v"], "addressed(v)", "p.len", 2),
+        ("custom", "v *Custom", ["p=v"], "custom(v)", "p.len", 2),
+        ("element_view", "v *Vec<str>", ["p=v"], "text(v)", "p.len", 2),
+        ("buffer", "v *str.Buf", ["p=v"], "buf(v)", "p.len", 2),
+    ]
+    views = (
+        ("pointer", "{v}.ptr", "*p", 3),
+        ("reference", "{v}.ref(0)", "*p", 3),
+        ("index", "&{v}[0]", "*p", 3),
+        ("slice", "{v}.as_slice()", "p.len", 2),
+        ("pointer_address", "&{v}.ptr", "*(*p)", 5),
+        ("length_address", "&{v}.len", "*p", 3),
+        ("capacity_address", "&{v}.cap", "*p", 3),
+    )
+    for prefix, place, before in (("direct", "v", []), ("wrapped", "o.v", ["o=Outer{v}"])):
+        for name, borrow, read, col in views:
+            cases.append((f"{prefix}_{name}", vector, [*before, "p=" + borrow.format(v=place)],
+                          "append(v)", read, col))
+    lines = declarations.splitlines()
+    expected = []
+    for name, params, before, call, read, col in cases:
+        lines.append(f"probe_{name}({params}) uint uses alloc mem:")
+        lines.extend(f" {statement}" for statement in (*before, call, read))
+        if col:
+            expected.append(("E130", len(lines), col))
+    source = directory / "scalar_vector_parameter.qq"
+    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    check_pair(pair, source, directory, expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", required=True, type=Path)
@@ -170,6 +237,7 @@ def main():
             source.write_text(text, encoding="utf-8")
             check_pair(pair, source, directory, expected)
         check_pair(pair, ROOT / "std/toml.qq", directory, [])
+        scalar_vector_parameter(pair, directory)
     print("PASS paired SCFG call output freshness and invalidation checks")
 
 

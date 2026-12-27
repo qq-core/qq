@@ -314,28 +314,35 @@ _exposes_receiver(sm const *Sema, target uint, arg ScfgInvokeArg) bool:
  cb=&sm.tys[ty]
  arg.callback_arg!=0 && arg.callback_arg<=cb.b && is_view_ty(sm,sm.tids[cb.a+arg.callback_arg-1])
 
-// Forward writes only through inline storage of the resolved receiver.
-_receiver_writes(w *SumWalk,eid,fid,fields uint) bool:
+// A scalar Vec push can replace all three descriptor fields and their backing.
+// The pointer to the descriptor itself still identifies the same object.
+_receiver_writes(w *SumWalk,eid,fid,fields uint) uint:
  sm=w.sm
- if fields==0||fields>>31!=0||fid>=sm.fns.len||!is_param0_ident(w,eid): return false
+ if fid>=sm.fns.len||!is_param0_ident(w,eid): return 0
  ty=sm.einfo[eid].ty
- if !sm.is_ptr(ty): return false
+ if !sm.is_ptr(ty): return 0
  inner=sm.tys[ty].a
- if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT: return false
+ if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT: return 0
  sid=sm.tys[inner].a
- if sid>=sm.structs.len||sm.fns[fid].recv!=sid: return false
+ method=&sm.fns[fid]
+ if sid>=sm.structs.len||method.recv!=sid: return 0
  record=sm.structs[sid]
+ if method.name=="push"&&method.module==record.module&&record.f_n==3&&record.name!="Buf"&&method.par_n==1:
+  arg=sm.fparams[method.par_s].ty
+  elem=sm.vec_buf_elem(ty)
+  if is_scalar_ty(sm,elem)&&arg==elem: return 7
+ if fields==0||fields>>31!=0: return 0
  bits=fields
  while bits!=0:
   i=ctz(bits)
-  if i>=record.f_n: return false
+  if i>=record.f_n: return 0
   ft=sm.sfields[record.f_s+i].ty
-  if ft==T_ERR||ft>=sm.tys.len||sm.is_ptr(ft): return false
+  if ft==T_ERR||ft>=sm.tys.len||sm.is_ptr(ft): return 0
   if is_view_ty(sm,ft)||is_move_ty(sm,ft):
    elem=sm.vec_buf_elem(ft)
-   if elem==NO||is_view_ty(sm,elem)||is_move_ty(sm,elem): return false
+   if elem==NO||is_view_ty(sm,elem)||is_move_ty(sm,elem): return 0
   bits&=bits - 1
- true
+ fields
 
 _stable_param0(w *SumWalk) bool:
  if w.param0_stability==0:
@@ -344,6 +351,6 @@ _stable_param0(w *SumWalk) bool:
 
 pkg mark_receiver_write(w *SumWalk,eid,fid uint,cs ScfgFnSum):
  ordinary=((cs.scalar_mut|cs.close_p|cs.reset_p)&1)==0&&(cs.close_borrow|cs.invoke_p)==0
- if ordinary&&_receiver_writes(w,eid,fid,cs.mut_self_fmask)&&_stable_param0(w):
-  w.cur.mut_p0_fmask|=cs.mut_self_fmask
+ fields=if ordinary: _receiver_writes(w,eid,fid,cs.mut_self_fmask) else: 0
+ if fields!=0&&_stable_param0(w): w.cur.mut_p0_fmask|=fields
  else: mark_param0_mut(w,eid)

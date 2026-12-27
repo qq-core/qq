@@ -19,25 +19,33 @@ impl Walk<'_> {
                 && self.locals.parameter(name))
     }
 
-    // Forward writes only through inline storage of the resolved receiver.
-    pub(super) fn receiver_writes(&self, id: ExprId, fid: Option<u32>, mut fields: u64) -> bool {
-        if fields == 0 || fields >> 31 != 0 || !self.param0_ident(id) { return false; }
+    // A scalar Vec push can replace all three descriptor fields and their backing.
+    // The pointer to the descriptor itself still identifies the same object.
+    pub(super) fn receiver_writes(&self, id: ExprId, fid: Option<u32>, fields: u64) -> Option<u64> {
+        if !self.param0_ident(id) { return None; }
         let c = self.c;
-        let Some((sid, true)) = c.types.struct_id_of(c.ty_of(id)) else { return false };
-        if fid.and_then(|f| c.fns.get(f as usize)).and_then(|f| f.recv) != Some(sid) { return false; }
+        let (sid, true) = c.types.struct_id_of(c.ty_of(id))? else { return None };
+        let method = c.fns.get(fid? as usize)?;
+        if method.recv != Some(sid) { return None; }
         let record = &c.types.structs[sid.0 as usize];
-        while fields != 0 {
-            let i = fields.trailing_zeros() as usize;
-            let Some(field) = record.fields.get(i) else { return false };
-            let ty = field.ty;
-            if ty == c.types.error || matches!(c.types.get(ty), Ty::Ptr { .. }) { return false; }
+        if method.name == "push" && method.module == record.module && record.fields.len() == 3
+            && record.name != "Buf" && let Some((_, _, elem)) = c.vec_buf_elem(c.ty_of(id))
+            && is_scalar(c, elem) && method.params.len() == 1 && method.params[0].1 == elem {
+            return Some(0b111);
+        }
+        if fields == 0 || fields >> 31 != 0 { return None; }
+        let mut bits = fields;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            let ty = record.fields.get(i)?.ty;
+            if ty == c.types.error || matches!(c.types.get(ty), Ty::Ptr { .. }) { return None; }
             if (self.facts.escape(ty) || self.facts.moves(ty)) && !c.vec_buf_elem(ty).is_some_and(|(_, ptr, elem)|
                 !ptr && !self.facts.escape(elem) && !self.facts.moves(elem)) {
-                return false;
+                return None;
             }
-            fields &= fields - 1;
+            bits &= bits - 1;
         }
-        true
+        Some(fields)
     }
 
     // A direct receiver call can forward bytes selected from the first parameter.

@@ -289,7 +289,7 @@ impl Walk<'_> {
                     let fields = cs.mut_self_fmask;
                     let ordinary = (cs.scalar_mut | cs.close_p | cs.reset_p) & 1 == 0
                         && (cs.close_borrow | cs.invoke_p) == 0;
-                    if ordinary && self.receiver_writes(*base, direct_call_id(c, id.0), fields)
+                    if ordinary && let Some(fields) = self.receiver_writes(*base, direct_call_id(c, id.0), fields)
                         && self.stable_param0() {
                         self.cur.mut_p0_fmask |= fields;
                     } else { self.mark_param0_mut(*base); }
