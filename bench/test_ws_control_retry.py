@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = r"""import std/async
 import std/net
+import std/str
 import std/tls_io
 import std/tls13
 import std/tls_net
@@ -59,10 +60,70 @@ _duplex(left,right net.TcpStream) int!net uses alloc io net panic:
  assert(!a.conn.poll_read(0)&&!b.conn.poll_read(0))
  0
 
+const _PEER_CLOSE="\x88\x82\x00\x00\x00\x00\x03\xe8"
+const _PONG_CLOSE="\x8a\x01q\x88\x02\x03\xe8"
+
+struct _Control: seen uint,done bool
+
+_Control.note(step async.Step,next ?sessions.Event) uses alloc panic:
+ if event=next:
+  if seen==0: assert(event.opcode==ws.OP_PING&&event.payload.as_str()=="q")
+  else: assert(seen==1&&event.close_code()==1000)
+  seen++
+ done=step.state==async.DONE
+
+_pong_close(left,right net.TcpStream,tls bool) int!net|eof uses alloc io net panic:
+ order _Control
+ if tls:
+  ch=tls_net.client_start(&left,"localhost",tls13.GROUP_X25519) !_: trap()
+  sh=tls_net.server_start(&right,"","",tls13.GROUP_X25519) !_: trap()
+  use client=tls_net.client_finish(left,&ch,"") !_: trap()
+  server=tls_net.server_finish(right,&sh) !_: trap()
+  use session=sessions.session(ws.ROLE_SERVER) !_: trap()
+  reader ws_io.Reader
+  // Leave a complete ping buffered behind an empty text frame from the peer.
+  client.write_all("\x81\x80\x00\x00\x00\x00\x89\x81\x00\x00\x00\x00q") !_: trap()
+  ready=reader.read_tls(&session,&server,net.deadline_after(2000)?) !_: trap()
+  assert(ready.opcode==ws.OP_TEXT&&ready.payload.len==0&&reader.buffered()==7)
+  assert(sys_clock_ms(true)==1)
+  expired=false
+  _=reader.read_tls(&session,&server,_SHORT) !timeout {expired=true;sessions.Event{}} !_: trap()
+  assert(expired&&session.pending()=="\x8a\x01q")
+  session.send_text("later") !_: trap()
+  client.write_all_deadline(_PEER_CLOSE,_LONG) !_: trap()
+  use stream=tls_io.stream(server) !_: trap()
+  assert(sys_clock_ms(true)==1)
+  for i..12:
+   step,next=reader.poll_tls(&session,&stream,_LONG) !_: trap()
+   if i<2: assert(stream.pending()==24)
+   order.note(step,next)
+   if order.done: break
+  assert(order.done&&order.seen==2&&session.finished()&&stream.pending()==0)
+  use wire=str.buf_new()
+  while wire.len<_PONG_CLOSE.len:
+   n=client.read_record_deadline(&wire,_LONG) !_: trap()
+   assert(n!=0)
+  ready_rx=client.read_ready() !_: trap()
+  return if wire.as_str()==_PONG_CLOSE&&!ready_rx: 0 else: 61
+ side=Side{conn=right session=sessions.session(ws.ROLE_SERVER) !_: trap()}
+ side.hold("\x89\x81\x00\x00\x00\x00q")?
+ side.session.send_text("later") !_: trap()
+ assert(left.write_str_deadline(_PEER_CLOSE,_LONG)?==_PEER_CLOSE.len&&sys_clock_ms(true)==1)
+ for i..8:
+  step,next=side.reader.poll_tcp(&side.session,&side.conn,_LONG) !_: trap()
+  if i<2: assert(side.session.pending()=="\x01q")
+  order.note(step,next)
+  if order.done: break
+ assert(order.done&&order.seen==2&&side.session.finished())
+ wire byte[7]
+ left.read_exact_deadline(wire[..],_LONG)?
+ if wire[..] as str==_PONG_CLOSE&&!left.poll_read(0): 0 else: 62
+
 main() int uses alloc io net panic:
  use ln=net.listen("127.0.0.1",0)?
  left=net.connect("127.0.0.1",ln.port()?)?
  right=ln.accept()?
+ if arg(1) in "tcp_pong_close","tls_pong_close": return _pong_close(left,right,arg(1)=="tls_pong_close")?
  use session=sessions.session(ws.ROLE_SERVER)?
  reader ws_io.Reader
  mode=arg(1)
@@ -157,10 +218,13 @@ def main():
                            env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=120)
             subprocess.run([args.cc, "-std=c11", "-O0", "-pthread", generated,
                             ROOT / "bench/fixtures/ws_control_clock.c",
-                            "-Wl,--wrap=clock_gettime,--wrap=send", "-o", binary], check=True, timeout=120)
+                            "-Wl,--wrap=clock_gettime,--wrap=send,--wrap=write", "-o", binary], check=True, timeout=120)
             for mode in ("tcp", "tls", "poll", "tcp_ping", "tcp_wait", "drained", "duplex",
                          "tls_ping", "tls_wait"):
                 subprocess.run([binary, mode], timeout=15, check=True)
+            for mode in ("tcp_pong_close", "tls_pong_close"):
+                subprocess.run([binary, mode], env=dict(os.environ, QQ_WS_PARTIAL_PONG="1"),
+                               timeout=15, check=True)
             print(f"PASS {compiler} WebSocket ping and close survive a timed-out reply")
 
 
