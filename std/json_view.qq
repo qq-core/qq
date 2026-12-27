@@ -59,9 +59,12 @@ _read<T,K>(src str,unique bool,keys K) T!badjson|badtype:
   first=if key.len>0: key[0] else: 0
   for i,f in T.fields:
    if f.type.type_id!=Field.type_id: comptime_error("each json_view.read member must be a json_view.Field")
-   // A wire name can contain literal backslashes. Compare decoded keys even when the raw bytes are equal.
-   found=(if K.kind=="slice": _matches(key,keys[i],first)
-    else: key==f.name||key.len>f.name.len&&(first=='\\'||first==f.name[0])&&json.key_eq(key,f.name))
+   // Escaping never shortens a key. Mapped names may contain literal backslashes.
+   found=if K.kind=="slice":
+    name=keys[i]
+    if name.len==0: key.len==0
+    else: key.len>=name.len&&(first=='\\'||first==name[0])&&json.key_eq(key,name)
+   else: key==f.name||key.len>f.name.len&&(first=='\\'||first==f.name[0])&&json.key_eq(key,f.name)
    if found:
     slot=f.ptr(&out)
     if slot._raw.len==0: slot._raw=pair.1
@@ -69,9 +72,3 @@ _read<T,K>(src str,unique bool,keys K) T!badjson|badtype:
     break
  if !it.ok(): fail badjson
  out
-
-// JSON escaping can only increase byte length. A leading escape may encode any first byte.
-_matches(key,name str,first byte) bool:
- if name.len==0: return key.len==0
- if key.len<name.len||first!='\\'&&first!=name[0]: return false
- json.key_eq(key,name)
