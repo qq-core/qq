@@ -65,10 +65,10 @@ is_id_start(cp u32) bool: (props.get(cp)&props.ID_START)!=0
 is_id_continue(cp u32) bool: (props.get(cp)&props.ID_CONTINUE)!=0
 
 /// Simple Unicode 17.0 lowercase mapping. Unmapped values stay unchanged. Use to_lower_str for text.
-to_lower(cp u32) u32: casing.lower(cp as uint,false) as u32
+to_lower(cp u32) u32: casing.lower(cp)
 
 /// Simple Unicode 17.0 uppercase mapping. A single scalar cannot expand, so ß stays ß.
-to_upper(cp u32) u32: casing.upper(cp as uint,false) as u32
+to_upper(cp u32) u32: casing.upper(cp)
 
 /// Default Unicode lowercase, including Greek final sigma. Preserves malformed bytes and uses no locale.
 to_lower_str(s str) str.Buf uses alloc: cases.transform(s,false)

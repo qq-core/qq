@@ -1,37 +1,39 @@
 """Generate simple and full default case mappings and folds from Unicode 17.0.0."""
 
-from unicode_data import arguments, array, emit, records
+from unicode_data import arguments, array, emit, records, unique
 
 
-def ranges(simple, full, expansions):
-    # Keep a scalar target for every run. A full mapping can override it at a single code point.
-    keys = sorted((simple.keys() | full.keys()) - set(range(128)))
-    out = []
-    i = 0
-    while i < len(keys):
-        start = keys[i]
-        target = simple.get(start, start)
-        extra = 0
-        step = 1
-        end = start
-        if start in full:
-            seq = full[start]
-            assert 2 <= len(seq) <= 3 and all(0 < c <= 0x10ffff for c in seq)
-            packed = sum(c << (21 * j) for j, c in enumerate(seq))
-            extra = expansions.setdefault(packed, len(expansions) + 1)
-        else:
-            if i + 1 < len(keys) and keys[i + 1] == start + 2:
-                step = 2
-            while i + 1 < len(keys) and keys[i + 1] == end + step:
-                cp = keys[i + 1]
-                if cp in full or simple[cp] - cp != target - start:
-                    break
-                end = cp
-                i += 1
-        assert end - start < 256 and extra < 1024
-        out.append(start << 40 | (end - start) << 32 | (step - 1) << 31 | extra << 21 | target)
-        i += 1
-    return out
+def mappings(simple, full):
+    assert full.keys().isdisjoint(range(128))
+    result = {}
+    for cp in sorted((simple.keys() | full.keys()) - set(range(128))):
+        target = simple.get(cp, cp)
+        assert cp >> 16 == target >> 16
+        seq = full.get(cp, ())
+        assert cp not in full or 2 <= len(seq) <= 3 and all(0 < c <= 0x10ffff for c in seq)
+        result[cp] = ((target - cp) & 0xffff, sum(c << (21 * j) for j, c in enumerate(seq)))
+    return result
+
+
+def trie(pages, tables):
+    # Lowercase and folding share most mappings. Both fit in the same one-byte index.
+    cells = [table.get((p << 8) + i, (0, 0)) for _, table in tables for p in pages for i in range(256)]
+    # Identity is code zero. Only the last codes have expansions.
+    ops = sorted(set(cells), key=lambda op: (op[1], op[0]))
+    codes = {op: i for i, op in enumerate(ops)}
+    assert len(ops) <= 256 and codes[0, 0] == 0
+    blocks, leaves = unique([codes[op] for op in cells], 8)
+    assert max(blocks) <= 255
+    width = 32 * len(pages)
+    text = ""
+    for i, (name, _) in enumerate(tables):
+        text += array(name, "byte", blocks[i * width:(i + 1) * width])
+    prefix = tables[0][0]
+    text += array(prefix + "_LEAF", "byte", leaves)
+    text += array(prefix + "_DELTA", "u16", [delta for delta, _ in ops])
+    expansions = [full for _, full in ops if full]
+    text += array(prefix + "_FULL", "uint", expansions)
+    return text, len(blocks) + len(leaves) + 2 * len(ops) + 8 * len(expansions)
 
 
 def main():
@@ -59,50 +61,80 @@ def main():
         elif status == "F":
             fold_full[cp] = tuple(int(x, 16) for x in mapping.split())
 
-    pages = bytearray(0x1100)
-    expansions = {}
-    size = 0
-    body = """import std/sort
-
-// Each entry packs the start, span, alternate flag, expansion index and simple target.
-"""
-    maps = [("LOWER", lower, low_full), ("UPPER", upper, up_full), ("FOLD", folded, fold_full)]
-    for i, (name, single, full) in enumerate(maps):
-        rows = ranges(single, full, expansions)
-        for cp in single.keys() | full.keys():
-            pages[cp >> 8] |= 1 << i
-        body += array("_" + name, "uint", rows)
-        size += 8 * len(rows)
-    pages = pages.rstrip(b"\0")
-    body += array("_PAGES", "byte", pages) + array("_EXPAND", "uint", expansions)
+    lo = mappings(lower, low_full)
+    hi = mappings(upper, up_full)
+    fold = mappings(folded, fold_full)
+    pages = sorted({cp >> 8 for cp in lo.keys() | hi.keys() | fold.keys()})
+    index = bytearray(pages[-1] + 1)
+    for i, page in enumerate(pages, 1):
+        index[page] = i
+    body = array("_PAGES", "byte", index)
+    size = len(index)
+    ascii_lower = [lower.get(cp, cp) for cp in range(128)]
+    ascii_upper = [upper.get(cp, cp) for cp in range(128)]
+    assert ascii_lower == [folded.get(cp, cp) for cp in range(128)]
+    body += array("_ASCII_LOWER", "byte", ascii_lower) + array("_ASCII_UPPER", "byte", ascii_upper)
+    size += len(ascii_lower) + len(ascii_upper)
+    for tables in [(("_LOWER", lo), ("_FOLD", fold)), (("_UPPER", hi),)]:
+        text, count = trie(pages, tables)
+        body += text
+        size += count
     body += """
-// Full mappings pack up to three scalars, first scalar in the low 21 bits.
-_map(cp uint,rows const []uint,bit byte,full bool) uint:
+// Each populated page has 32 blocks of eight mapping codes. Code zero leaves the scalar unchanged.
+_page(cp uint) uint:
  page=cp>>8
- if page>=_PAGES.len||_PAGES[page]&bit==0: return cp
- i=sort.lower_bound(rows,(cp+1)<<40)
- if i==0: return cp
- row=rows[i-1]
- off=cp-(row>>40)
- if off>((row>>32)&255)||((row>>31)&off&1)!=0: return cp
- extra=(row>>21)&1023
- if full&&extra!=0: return _EXPAND[extra-1]
- (row&0x1fffff)+off
+ if page>=_PAGES.len: return 0
+ _PAGES[page] as uint
 
-pkg lower(cp uint,full bool) uint:
- if cp<128: return if 'A'<=cp<='Z': cp+32 else: cp
- _map(cp,_LOWER[..],1,full)
+_code(cp,page uint,blocks,leaves const []byte) uint:
+ block=blocks[((page-1)<<5)|((cp>>3)&31)] as uint
+ leaves[(block<<3)|(cp&7)] as uint
 
-pkg upper(cp uint,full bool) uint:
- if cp<128: return if 'a'<=cp<='z': cp-32 else: cp
- _map(cp,_UPPER[..],2,full)
+// Simple mappings stay on the same plane. Only the low 16 bits can change.
+_simple(cp uint,delta u16) uint: (cp&~0xffff)|((cp+(delta as uint))&0xffff)
+
+// The last codes expand to two or three 21-bit scalars, starting in the low bits.
+_full(cp,code uint,deltas const []u16,expansions const []uint) uint:
+ first=deltas.len-expansions.len
+ if code>=first: return expansions[code-first]
+ _simple(cp,deltas[code])
+
+_ascii_lower(cp u32) u32: _ASCII_LOWER[cp as uint] as u32
+_ascii_upper(cp u32) u32: _ASCII_UPPER[cp as uint] as u32
+
+_lower(cp,page uint) uint: _code(cp,page,_LOWER[..],_LOWER_LEAF[..])
+_upper(cp,page uint) uint: _code(cp,page,_UPPER[..],_UPPER_LEAF[..])
+
+pkg lower(cp u32) u32:
+ c=cp as uint
+ if cp<128: return _ascii_lower(cp)
+ page=_page(c)
+ if page==0: return cp
+ _simple(c,_LOWER_DELTA[_lower(c,page)]) as u32
+
+pkg upper(cp u32) u32:
+ c=cp as uint
+ if cp<128: return _ascii_upper(cp)
+ page=_page(c)
+ if page==0: return cp
+ _simple(c,_UPPER_DELTA[_upper(c,page)]) as u32
+
+pkg full(cp uint,uppercase bool) uint:
+ if cp<128: return if uppercase: (_ascii_upper(cp as u32) as uint) else: (_ascii_lower(cp as u32) as uint)
+ page=_page(cp)
+ if page==0: return cp
+ if uppercase: return _full(cp,_upper(cp,page),_UPPER_DELTA[..],_UPPER_FULL[..])
+ _full(cp,_lower(cp,page),_LOWER_DELTA[..],_LOWER_FULL[..])
 
 pkg fold(cp uint) uint:
- if cp<128: return lower(cp,false)
- _map(cp,_FOLD[..],4,true)
+ if cp<128: return (_ascii_lower(cp as u32) as uint)
+ page=_page(cp)
+ if page==0: return cp
+ code=_code(cp,page,_FOLD[..],_LOWER_LEAF[..])
+ _full(cp,code,_LOWER_DELTA[..],_LOWER_FULL[..])
 """
     emit(args, "_unicode_case_data", body)
-    print(f"{len(expansions)} expansions, {size + len(pages) + 8 * len(expansions)} bytes")
+    print(f"{size} bytes")
 
 
 if __name__ == "__main__":

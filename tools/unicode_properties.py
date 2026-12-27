@@ -2,7 +2,7 @@
 
 import textwrap
 
-from unicode_data import ROOT, arguments, array, emit, records
+from unicode_data import ROOT, arguments, array, emit, records, unique
 
 CATEGORIES = "Cn Lu Ll Lt Lm Lo Nd Nl No Mn Mc Me Pc Pd Ps Pe Pi Pf Po Sm Sc Sk So Zs Zl Zp Cc Cf Cs Co".split()
 FLAGS = {"Lowercase": 32, "Uppercase": 64, "White_Space": 128, "ID_Start": 256, "ID_Continue": 512,
@@ -19,15 +19,6 @@ def properties(ucd):
                 for i in range(lo, hi + 1):
                     data[i] |= bit
     return data
-
-
-def unique(items, width):
-    """Return the block number of each item group and the concatenated distinct blocks."""
-    index, blocks = [], {}
-    for start in range(0, len(items), width):
-        block = tuple(items[start:start + width])
-        index.append(blocks.setdefault(block, len(blocks)))
-    return index, [n for block in blocks for n in block]
 
 
 def generate(args):

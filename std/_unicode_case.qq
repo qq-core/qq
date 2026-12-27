@@ -33,7 +33,7 @@ pkg transform(s str,upper bool) str.Buf uses alloc:
  while i<s.len:
   start=i
   cp=_read(s,&i)
-  mapped=if upper: data.upper(cp,true) else: data.lower(cp,true)
+  mapped=data.full(cp,upper)
   if !upper&&cp==0x3a3&&_cased(s,start,true)&&!_cased(s,i,false): mapped=0x3c2
   while true:
    c=mapped&0x1fffff
@@ -42,42 +42,73 @@ pkg transform(s str,upper bool) str.Buf uses alloc:
    if mapped==0: break
  out
 
-// Each iterator keeps at most two pending scalars. End of input is outside the 21-bit value range.
-struct _Fold: i,rest uint
+_fold(s str,pos *uint) uint:
+ c=s[*pos] as uint
+ if c<128 { *pos+=1;return data.fold(c)}
+ data.fold(_read(s,pos))
 
-_Fold._next(s str) uint:
- if rest==0:
-  if i==s.len: return 0x200000
-  rest=data.fold(_read(s,&i))
- cp=rest&0x1fffff
- rest>>=21
- cp
+_blocks(a,b str) uint:
+ i=0
+ while a.len-i>=128&&b.len-i>=128&&str.eq_ignore_ascii(a[i..i+128],b[i..i+128]): i+=128
+ // A matched prefix can split a scalar on either side. A lead byte is a boundary in both.
+ if i==0||a[i-1]<128: return i
+ end=unicode.floor_char_boundary(a,i)
+ if end<i: return end
+ unicode.floor_char_boundary(b,i)
+
+_compare(x,y byte) bool: x==y||((x^y)==32&&(x|32)-'a'<26)
+
+// Return to the fast path only when both mappings have been consumed.
+_mixed(a,b str,i uint) bool:
+ j=i
+ while i<a.len&&j<b.len:
+  left=_fold(a,&i);right=_fold(b,&j)
+  // Equal packed values consume both expansions. Otherwise compare one scalar and refill only the empty side.
+  while left!=right:
+   if (left^right)&0x1fffff!=0: return false
+   left>>=21;right>>=21
+   if left==0:
+    if i==a.len: return false
+    left=_fold(a,&i)
+   elif right==0:
+    if j==b.len: return false
+    right=_fold(b,&j)
+  if i<a.len&&j<b.len&&(a[i]|b[j])<128:
+   x=a[i..];y=b[j..]
+   skip=0
+   if x.len>=128&&y.len>=128: skip=_blocks(x,y)
+   i+=skip;j+=skip
+   while i<a.len&&j<b.len:
+    l=a[i];r=b[j]
+    if (l|r)>=128: break
+    if !_compare(l,r): return false
+    i++;j++
+ i==a.len&&j==b.len
 
 pkg fold_eq(a,b str) bool:
  i=0
- if a.len>=8&&b.len>=8:
+ if a.len==0||b.len==0: return a.len==b.len
+ // A trailing ASCII byte always folds to one scalar, even after an expansion or malformed byte.
+ x=a[a.len-1];y=b[b.len-1]
+ if (x|y)<128&&(x|32)!=(y|32): return false
+ if a.len>=128&&b.len>=128:
   x=a[0];y=b[0]
   if (x|y)<128&&(x|32)!=(y|32): return false
-  // Matching blocks differ only in ASCII case. An ASCII last byte keeps both ends on scalar boundaries.
-  while a.len-i>=64&&b.len-i>=64&&a[i+63]<128&&str.eq_ignore_ascii(a[i..i+64],b[i..i+64]): i+=64
-  if a.len==b.len&&str.eq_ignore_ascii(a[i..],b[i..]): return true
- while i<a.len&&i<b.len:
+  if x==y&&a==b: return true
+  i=_blocks(a,b)
+ elif a.len>=8&&a.len==b.len&&str.eq_ignore_ascii(a,b): return true
+ n=if a.len<b.len: a.len else: b.len
+ while i<n:
   x=a[i];y=b[i]
-  if (x|y)>=128: break
-  if x!=y&&((x^y)!=32||!('a'<=(x|32)<='z')): return false
+  if (x|y)>=128: return _mixed(a,b,i)
+  if !_compare(x,y): return false
   i++
- if i==a.len||i==b.len: return a.len==b.len
- left=_Fold{i=i};right=_Fold{i=i}
- while true:
-  cp=left._next(a)
-  if cp!=right._next(b): return false
-  if cp==0x200000: return true
- false
+ a.len==b.len
 
 test "simple case maps and full expansions differ":
- assert(data.upper(0xdf,false)==0xdf&&data.lower(0x130,false)=='i')
- assert(data.upper(0x10428,false)==0x10400&&data.lower(0x16ea0,false)==0x16ebb)
- assert(data.upper(0xdfff,false)==0xdfff&&data.lower(0xffffffff,false)==0xffffffff)
+ assert(data.upper(0xdf)==0xdf&&data.lower(0x130)=='i')
+ assert(data.upper(0x10428)==0x10400&&data.lower(0x16ea0)==0x16ebb)
+ assert(data.upper(0xdfff)==0xdfff&&data.lower(0xffffffff)==0xffffffff)
  u=transform("Straße ﬃ ᾈ\x80z",true)
  l=transform("İ\x00Σ\xffAΣ",false)
  assert(u.as_str()=="STRASSE FFI ἈΙ\x80Z"&&l.as_str()=="i̇\x00σ\xffaς")
@@ -92,6 +123,9 @@ test "full default folding can align different numbers of scalars":
  assert(fold_eq("\x00ßA\x80","\x00sSa\x80")&&!fold_eq("ß","s")&&!fold_eq("\xff","�"))
  assert(!fold_eq("É","é")&&!fold_eq("ﬃ","ffi\x00"))
  assert(fold_eq("Aﬀi\x00ßs","afﬁ\x00sẞ")&&!fold_eq("Aﬀi","afﬃ"))
+ assert(!fold_eq("ß","s\x00s")&&!fold_eq("ﬃ","ﬄ"))
+ // A malformed byte and U+10080 share their low 20 bits.
+ assert(!fold_eq("ß\x80\x00","sS\xf0\x90\x82\x80"))
  assert(fold_eq("ΐ𐐀","ΐ𐐨")&&!fold_eq("[","{")&&!fold_eq("\x00"," "))
 
 test "folding a matching prefix leaves a split UTF-8 pair intact":
@@ -100,3 +134,10 @@ test "folding a matching prefix leaves a split UTF-8 pair intact":
  assert(fold_eq(a,b))
  b.push("!")
  assert(!fold_eq(a,b))
+
+test "a block after a folded ligature cannot split the next scalar":
+ pad=str.repeat("x",253)
+ a=str.buf_from("ﬀ");a.push(pad);a.push("𐐀")
+ b=str.buf_from("ff");b.push(pad);b.push("𐐨")
+ assert(fold_eq(a,b)&&fold_eq(b,a))
+ assert(!fold_eq(a,b[1..])&&!fold_eq(b[1..],a))

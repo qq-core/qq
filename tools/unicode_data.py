@@ -37,6 +37,15 @@ def records(ucd, name):
             yield int(lo, 16), int(hi or lo, 16), fields
 
 
+def unique(items, width):
+    """Return the block number of each item group and the concatenated distinct blocks."""
+    index, blocks = [], {}
+    for start in range(0, len(items), width):
+        block = tuple(items[start:start + width])
+        index.append(blocks.setdefault(block, len(blocks)))
+    return index, [n for block in blocks for n in block]
+
+
 def array(name, ty, values, pkg=False):
     out = [("pkg " if pkg else "") + f"const {name} {ty}[_]=["]
     line = " "
