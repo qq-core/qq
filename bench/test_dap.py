@@ -28,11 +28,19 @@ test "selected":
  assert(inner("test",6)==17)
 """
 BREAK = 3
+# Match the limits in lsp_wire, which also reads DAP traffic.
+MAX_HEADER = 64 * 1024
+MAX_BODY = 16 * 1024 * 1024
 
 
 def frame(message):
     body = json.dumps(message, ensure_ascii=False).encode()
     return f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+
+
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
 
 
 class Client:
@@ -47,13 +55,27 @@ class Client:
 
     def read(self):
         try:
-            while header := self.process.stdout.readline():
-                assert header.startswith(b"Content-Length: "), header
-                assert self.process.stdout.readline() == b"\r\n"
-                body = self.process.stdout.read(int(header.split(b":", 1)[1]))
+            stdout = self.process.stdout
+            prefix = b"Content-Length: "
+            while header := stdout.readline(MAX_HEADER + 1):
+                if len(header) > MAX_HEADER:
+                    raise ValueError(f"DAP header exceeds {MAX_HEADER} bytes")
+                if not header.startswith(prefix) or not header.endswith(b"\r\n"):
+                    raise ValueError(f"invalid DAP header {header!r}")
+                digits = header[len(prefix):-2]
+                if not digits.isdigit():
+                    raise ValueError(f"invalid DAP message length {digits!r}")
+                length = int(digits)
+                if not 0 < length <= MAX_BODY:
+                    raise ValueError(f"invalid DAP message length {length}")
+                if stdout.readline(3) != b"\r\n":
+                    raise ValueError("missing DAP header separator")
+                body = stdout.read(length)
+                if len(body) != length:
+                    raise ValueError(f"truncated DAP body ({len(body)} of {length} bytes)")
                 self.incoming.put(json.loads(body))
             self.incoming.put(EOFError("adapter closed stdout"))
-        except (AssertionError, OSError, ValueError) as error:
+        except (MemoryError, OSError, OverflowError, ValueError) as error:
             self.incoming.put(error)
 
     def send(self, command, *, escaped=False, **arguments):
@@ -106,7 +128,8 @@ class Client:
 
     def response(self, seq):
         reply = self.wait("request_seq", seq)
-        assert reply["success"], reply
+        if reply.get("success") is not True:
+            raise AssertionError(reply)
         return reply.get("body", {})
 
     def request(self, command, **arguments):
@@ -124,10 +147,10 @@ class Client:
         self.request("configurationDone")
         self.response(seq)
         stop = self.event("stopped")
-        assert stop["reason"] == "breakpoint", stop
+        require(stop["reason"] == "breakpoint", stop)
         thread = stop["threadId"]
         top = self.request("stackTrace", threadId=thread)["stackFrames"][0]
-        assert Path(top["source"]["path"]).samefile(source) and top["line"] == line, top
+        require(Path(top["source"]["path"]).samefile(source) and top["line"] == line, top)
         return thread, top
 
     def watch(self, frame, expression):
@@ -137,7 +160,8 @@ class Client:
 
     def finish(self, thread):
         self.request("continue", threadId=thread)
-        assert self.event("exited")["exitCode"] == 0
+        exit_code = self.event("exited")["exitCode"]
+        require(exit_code == 0, f"debuggee exited with status {exit_code}")
         self.event("terminated")
 
 
@@ -178,10 +202,11 @@ def session(opts, folder, *, eof=False):
                 process.stdin.close()
             else:
                 client.request("disconnect", terminateDebuggee=True)
-            assert process.wait(timeout=10) == 0
-            assert not list(Path(temp).glob("qq_dap_*")), (
-                "adapter temporary directory left behind"
-            )
+            status = process.wait(timeout=10)
+            if status != 0:
+                raise AssertionError(f"debug adapter exited with status {status}")
+            if list(Path(temp).glob("qq_dap_*")):
+                raise AssertionError("adapter temporary directory left behind")
         finally:
             if process.poll() is None:
                 with contextlib.suppress(ProcessLookupError):
@@ -199,18 +224,18 @@ def debug(opts, src, *, configure_first=False, **selection):
         breaks = client.request(
             "setBreakpoints", source={"path": str(src)}, breakpoints=[{"line": BREAK}]
         )
-        assert len(breaks["breakpoints"]) == 1, breaks
+        require(len(breaks["breakpoints"]) == 1, breaks)
         done = client.send("configurationDone")
         if configure_first:
             launch = client.send("launch", **args)
         client.response(done)
         client.response(launch)
         stop = client.event("stopped")
-        assert stop["reason"] == "breakpoint", stop
+        require(stop["reason"] == "breakpoint", stop)
         thread = stop["threadId"]
         frames = client.request("stackTrace", threadId=thread)["stackFrames"]
-        assert len(frames) >= 2 and frames[0]["line"] == BREAK, frames
-        assert Path(frames[0]["source"]["path"]).samefile(src), frames
+        require(len(frames) >= 2 and frames[0]["line"] == BREAK, frames)
+        require(Path(frames[0]["source"]["path"]).samefile(src), frames)
         scopes = client.request("scopes", frameId=frames[0]["id"])["scopes"]
         variables = []
         for scope in scopes:
@@ -221,15 +246,16 @@ def debug(opts, src, *, configure_first=False, **selection):
                     )["variables"]
                 )
         values = {item["name"]: item["value"] for item in variables}
-        assert values.get("doubled") == "12" and values.get("n") == "6", values
+        require(values.get("doubled") == "12" and values.get("n") == "6", values)
         expected = "test" if selection else "two words ☃"
-        assert expected in values.get("text", ""), values
-        assert client.watch(frames[0], "doubled + n") == "18"
+        require(expected in values.get("text", ""), values)
+        value = client.watch(frames[0], "doubled + n")
+        require(value == "18", ("doubled + n", value))
         client.request("next", threadId=thread)
         step = client.event("stopped")
-        assert step["reason"] == "step", step
+        require(step["reason"] == "step", step)
         after = client.request("stackTrace", threadId=thread)["stackFrames"][0]
-        assert after["line"] == BREAK + 1, after
+        require(after["line"] == BREAK + 1, after)
         client.finish(thread)
 
 
@@ -241,16 +267,16 @@ def startup(opts, src):
     )
     with session(opts, src.parent) as client:
         thread, top = client.stop_at(str(src), src, 4)
-        assert "main" in top["name"], top
+        require("main" in top["name"], top)
         client.request("next", threadId=thread)
         client.event("stopped")
         now = client.request("stackTrace", threadId=thread)["stackFrames"][0]
-        assert now["line"] == 5, now
+        require(now["line"] == 5, now)
         client.request("next", threadId=thread)
         client.event("stopped")
         end = client.request("stackTrace", threadId=thread)["stackFrames"][0]
         path = end.get("source", {}).get("path", "")
-        assert path != str(src) or end["line"] == 5, end
+        require(path != str(src) or end["line"] == 5, end)
         client.finish(thread)
 
 
@@ -280,8 +306,10 @@ main() uses io:
     )
     with session(opts, src.parent) as client:
         thread, top = client.stop_at(str(src), src, 11)
-        assert client.watch(top, "index + amount") == "34"
-        assert client.watch(top, "self->qqm_balance") == "5"
+        amount = client.watch(top, "index + amount")
+        require(amount == "34", ("index + amount", amount))
+        balance = client.watch(top, "self->qqm_balance")
+        require(balance == "5", ("self->qqm_balance", balance))
         client.request("setBreakpoints", source={"path": str(src)}, breakpoints=[])
         client.finish(thread)
 
@@ -299,7 +327,7 @@ def invalid_launch(opts, src):
         ):
             seq = client.send("launch", program=src.name, **arguments)
             failure = client.wait("request_seq", seq)
-            assert failure["command"] == "launch" and not failure["success"], failure
+            require(failure["command"] == "launch" and not failure["success"], failure)
 
 
 def example(opts):
@@ -312,9 +340,9 @@ def example(opts):
     ):
         with session(opts, folder) as client:
             thread, frame = client.stop_at("main.qq", source, line, **extra)
-            assert client.watch(frame, "recent.len") == (
-                "25" if "test" in extra else "4096"
-            )
+            expected = "25" if "test" in extra else "4096"
+            value = client.watch(frame, "recent.len")
+            require(value == expected, ("recent.len", value))
             client.request(
                 "setBreakpoints", source={"path": str(source)}, breakpoints=[]
             )
@@ -325,7 +353,7 @@ def bad_launch(opts, src):
     with session(opts, src.parent) as client:
         launch = client.send("launch", program=str(src))
         failure = client.wait("request_seq", launch)
-        assert not failure["success"] and src.name in failure["message"], failure
+        require(not failure["success"] and src.name in failure["message"], failure)
 
 
 def no_adapter(qq, folder):
@@ -343,12 +371,12 @@ def no_adapter(qq, folder):
             capture_output=True,
             check=False,
         )
-        assert result.returncode == 1
+        require(result.returncode == 1, result)
         header, body = result.stdout.split(b"\r\n\r\n")
-        assert header == f"Content-Length: {len(body)}".encode()
+        require(header == f"Content-Length: {len(body)}".encode(), header)
         response = json.loads(body)
-        assert not response["success"] and response["request_seq"] == 5
-        assert response["command"] == "initialize" and "lldb-dap" in response["message"]
+        require(not response["success"] and response["request_seq"] == 5, response)
+        require(response["command"] == "initialize" and "lldb-dap" in response["message"], response)
 
 
 def main():
@@ -373,7 +401,8 @@ def main():
         collisions(opts, src)
         src.write_text("main(): missing()\n", encoding="utf-8")
         bad_launch(opts, src)
-        assert list(folder.iterdir()) == [src]
+        files = list(folder.iterdir())
+        require(files == [src], files)
     example(opts)
     print(
         f"{opts.adapter} passed programs, tests, breakpoints, frames, locals, stepping, build errors and shutdown"
