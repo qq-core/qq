@@ -89,17 +89,36 @@ def check_modules(binaries, sdk, part, total):
 
 def check_imports(binaries, sdk):
     source = ROOT / "selfhost/src"
-    names = (
-        "frame", "global", "inputs", "ir", "liveness",
-        "lower_loop", "lower_util", "read", "temp_receiver", "temps",
-        "ptr_index", "slot_load", "slots", "storage", "store_order",
-        "call_util", "capture", "captured_close", "reach",
-        "alias_proof", "alias_write", "assign", "byte_sink", "call_loans", "close_effects",
-        "drop_effects", "drop_mut", "format", "lower", "partial", "projection_cleanup",
-        "ptr_copy", "rel", "replacement", "reservation", "reserved", "send_diagnostic",
-        "solve", "state", "string_fields", "sum_replace", "sum_storage", "table",
-    )
-    clean = tuple(source / f"scfg_{name}.qq" for name in names)
+    groups = {
+        "scfg": (
+            "alias_proof", "alias_slot", "alias_write", "assign", "byte_sink", "call_loans", "call_util",
+            "capture", "captured_close", "close_effects", "drop_effects", "drop_mut", "format", "frame",
+            "global", "inputs", "ir", "liveness", "lower", "lower_loop", "lower_util", "partial",
+            "projection_cleanup", "ptr_copy", "ptr_index", "reach", "read", "rel", "replacement",
+            "reservation", "reserved", "row", "send_diagnostic", "slot_load", "slots", "solve", "state",
+            "storage", "store_order", "string_fields", "sum_replace", "sum_storage", "table", "table_value",
+            "temp_receiver", "temps",
+        ),
+        "doc": (
+            "builtin", "comments", "exports", "expr", "fence", "fields", "html", "members", "receiver", "test_source",
+        ),
+        "mir": (
+            "bridge", "bridge_calls", "bridge_fields", "bridge_layout", "bridge_tail",
+            "x64_emit", "x64_pack", "x64_transfer",
+        ),
+        "bk": ("arith_pair", "ret_place", "rotate", "util"),
+        "cli": (
+            "atomic", "bench", "check_report", "child_signal_emit", "dap", "doctor", "find_output", "find_term",
+            "fmt", "sdk_hint", "test_output", "test_paths", "update", "view",
+        ),
+        "lsp": ("actions", "analysis", "builtins", "lookup", "symbols", "sync", "uri", "watch", "wire"),
+        "interp": ("dpor", "float", "mt_wait", "shadow", "word"),
+        "pkg": (
+            "cache_paths", "fetch", "lock", "lock_audit", "paths", "publish", "semver", "source", "spec",
+            "tree_output", "vendor",
+        ),
+    }
+    clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
     count, _ = check_pair(binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean)
     print(f"Selfhost imports and {len(clean)} compiler modules have {count} remaining diagnostics")
 
