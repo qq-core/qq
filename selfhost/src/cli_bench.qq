@@ -90,14 +90,24 @@ Config._build(file str,first,n uint) int uses io alloc mem:
  dir=fs.temp_dir_new("qq_bench_") !_: return _error("build","cannot create temporary directory")
  defer _=fs.remove_all(dir)
  bin=pkg_cache.join_raw(&sp,dir.as_str(),if win: "bench.exe" else: "bench")
+ default_target=if target.len==0: main.default_build_target() else: ""
+ receipt_file=if default_target=="aarch64": pkg_cache.join_raw(&sp,dir.as_str(),"build.json") else: ""
  use args=vec.with_cap<str>(8)
  for a in [exe,"build","--release"]: args.push(a)
  if target.len>0:
   args.push("-t"); args.push(target)
+ elif receipt_file.len>0:
+  args.push("--receipt")
+  args.push(receipt_file)
  for a in ["-o",bin,file]: args.push(a)
  ns=0
  if _launch(args.as_slice(),"build",0,&ns)!=0: return 1
- if target.len==0: target=main.default_build_target()
+ if target.len==0: target=default_target
+ if receipt_file.len>0:
+  use receipt=fs.read_all(receipt_file) !_: return _error("build","cannot read build receipt")
+  selected=json.obj_get(receipt.as_str(),"target") ?? ""
+  if selected=="\"native\"": target="native"
+  elif selected!="\"aarch64\"": return _error("build","invalid target in build receipt")
  _measure(bin,first,n)
 
 run(st,n uint) int uses io alloc mem:

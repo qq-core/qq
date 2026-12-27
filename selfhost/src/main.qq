@@ -149,6 +149,7 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
 _win_host() bool: if w = os.env("OS"): w == "Windows_NT" else: false
 _mac_host() bool: fs.is_dir("/System/Library/CoreServices")
 pkg default_build_target() str: if _mac_host(): "aarch64" else: "native"
+_auto_c_link(fl const *Flags) bool: !fl.has_tgt&&fl.target=="aarch64"
 
 // Resolve the directory even when the output itself does not exist yet.
 _clib_output_key(sp *Pool, p str, win bool) str:
@@ -280,10 +281,19 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
   if ir.unsupported { io.eprintln("qq run: unsupported op in interp (use -t aarch64|native)"); return 2 }
   if ir.err_tag!=0 { io.eprintln(f"qq [interp]: returned error '{sm.tag_name(ir.err_tag)}' (0x{ir.err_tag:08x})"); return 1 }
   diff_trace.print_trap(&sm,&ir); return 1
- if _has_c_inputs(fl.target):
-  source_only = _dll_source(fl.target,out)
-  resolve_flags = _is_clink(fl.target) && !source_only
-  if !pkg_link.collect(paths,fl.files[0],false,ctx.grants[..],&fl.link_dirs,&fl.link_libs,&fl.link_groups,&fl.link_stage_root,resolve_flags=resolve_flags,resolve_headers=!source_only): return 1
+ auto_link=_auto_c_link(fl)
+ if _has_c_inputs(fl.target)||auto_link:
+  plan=pkg_link.Plan{}
+  if !plan.read(paths,fl.files[0],false,ctx.grants[..],allow_direct=auto_link): return 1
+  if auto_link&&plan.has_inputs():
+   if fl.verify_out:
+    io.eprintln("qq build: --verify-output cannot use package C link inputs")
+    return 2
+   fl.target="native"
+  if _has_c_inputs(fl.target):
+   source_only=_dll_source(fl.target,out)
+   if !plan.collect(paths,fl.files[0],&fl.link_dirs,&fl.link_libs,&fl.link_groups,&fl.link_stage_root,
+    resolve_flags=_is_clink(fl.target)&&!source_only,resolve_headers=!source_only): return 1
  rc=if cmd=="build" && (fl.verify_out || fl.receipt.len>0) && receipt.can_verify(fl.target):
   receipt.build_direct(paths,&sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,fl.exports[..],fl.simd,fl.debug)
  elif cmd=="build" && _is_web(fl.target):
@@ -370,6 +380,7 @@ _cmd_test(st,n uint,cmd str) int:
  diff_tgt = if fl.trace: "" elif fl.target == "native": (if _mac_host(): "aarch64" else: "") else: "native"
  link_target=if fl.diff&&diff_tgt=="native": "native" else: fl.target
  if !_check_link_flags("test",link_target,&fl): return 2
+ auto_link=_auto_c_link(&fl)
  total = 0; failed = 0; skips=0; jcnt = 0
  use jb = str.buf_with_cap(if fl.as_json: 256 else: 0)
  use roots = map.str_new()
@@ -423,9 +434,17 @@ _cmd_test(st,n uint,cmd str) int:
   groups=vec.new<SourceGroup>()
   defer: close_groups(&groups)
   stage_root=""
-  if _is_clink(link_target):
-   dirs.extend_slice(fl.link_dirs[..]); libs.extend_slice(fl.link_libs[..])
-   if !pkg_link.collect(&sp,fpath,true,ctx.grants[..],&dirs,&libs,&groups,&stage_root):
+  target=fl.target;compare=diff_tgt
+  if _is_clink(link_target)||auto_link:
+   dirs.extend_slice(fl.link_dirs[..]);libs.extend_slice(fl.link_libs[..])
+   plan=pkg_link.Plan{}
+   ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=auto_link&&!_is_clink(link_target))
+   if ready&&auto_link&&plan.has_inputs():
+    target="native"
+    compare=""
+   if ready&&(_is_clink(link_target)||_is_clink(target)):
+    ready=plan.collect(&sp,fpath,&dirs,&libs,&groups,&stage_root)
+   if !ready:
     total++; failed++
     if fl.as_json: cli_test_output.push_case(&jb,&jcnt,fpath,"<link>",false,false)
     else { io.print("  FAIL  "); io.print(fpath); io.println("  [link error]") }
@@ -435,10 +454,12 @@ _cmd_test(st,n uint,cmd str) int:
   bin = tmp_path(&sp, "tst", if wasm: ".wasm" elif _win_host(): ".exe" else: "")
   js_p = ""; dbin = ""; tr_p = if fl.trace: tmp_path(&sp, "trc", ".bin") else: ""
   entry_id = if run_main: sm.main_fn else: ast.NO
-  bok = if use_interp: true else: _emit_target(&sp, &sm, entry_id, fl.target, "0", fl.release, !run_main, fl.unchecked, bin, [], dirs[..], libs[..], groups[..], stage_root, fl.trace, &js_p, fl.simd, reuse=reuse) == 0
-  if bok && fl.diff && diff_tgt.len > 0:
+  bok=if use_interp: true else: _emit_target(&sp,&sm,entry_id,target,"0",fl.release,!run_main,fl.unchecked,
+   bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,reuse=reuse)==0
+  if bok&&fl.diff&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
-   if _emit_target(&sp, &sm, ast.NO, diff_tgt, "0", fl.release, true, fl.unchecked, dbin, [], dirs[..], libs[..], groups[..], stage_root, reuse=reuse) != 0: bok = false
+   if _emit_target(&sp,&sm,ast.NO,compare,"0",fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
+    stage_root,reuse=reuse)!=0: bok=false
   if !bok:
    total += cases.len; failed += cases.len
    for ti..cases.len:
@@ -459,7 +480,7 @@ _cmd_test(st,n uint,cmd str) int:
     else { skipped=true; ok=true }
    else: ok=_exec_test_idx(wasm,fl.as_json,runner,bin,js_p,idx_s)==0
    if !fl.trace && ok && fl.diff:
-    if diff_tgt.len>0: ok=_exec_test_idx(false,fl.as_json,"",dbin,"",idx_s)==0
+    if compare.len>0: ok=_exec_test_idx(false,fl.as_json,"",dbin,"",idx_s)==0
     if ok&&!use_interp: ok=interp.test_fn(&sm,fid,fl.as_json,fl.release,fl.interleave,fl.strict_borrows,&fail_d,&interp_bitmap) ?? true
    if !ok { failed++; skipped=false }
    elif skipped: skips++

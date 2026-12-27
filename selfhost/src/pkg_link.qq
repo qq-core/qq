@@ -269,8 +269,17 @@ pkg test_issue(sp *Pool,files const *Vec<str>) str uses io alloc mem:
   if mf.root!=first.root: return "qq safety --tests: specify files from one project"
  ""
 
+_needs_c(spec const *LinkSpec) bool:
+ spec.libs.len>0||spec.search.len>0||spec.pkg_config.len>0||spec.c_sources.len>0
+
+_permits_c(policy const *pkg_policy.Policy) bool:
+ for rule in policy.rules:
+  if (rule.caps&pkg_policy.CAP_EXTERN)!=0: return true
+ false
+
 // Validate every active edge and grant before the first pkg-config invocation.
-_graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs *Vec<LinkSpec>,err *str) bool uses io alloc mem:
+_graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs *Vec<LinkSpec>,err *str,
+ allow_direct bool=false) bool uses io alloc mem:
  mf=_owner(sp,file,source_path.on_windows())
  if mf.err.len>0 { *err=mf.err; return false }
  if !mf.found: return true
@@ -284,11 +293,16 @@ _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs
  if !parse(sp,mf.text,&direct,err)||!verify(sp,project,&direct,err): return false
  direct.dir=project; direct.name="."; direct.expected_sha=""
  specs.push(direct)
+ // A project without C inputs or an extern grant can keep its direct target without opening the lock.
+ if allow_direct&&!_needs_c(&specs[0])&&!_permits_c(&policy): return true
  if include_dev: pkg_manifest.merge_deps(sp,&deps,&dev)
  if deps.len==0 && mounted.len==0: return true
  pins=vec.new<pkg_lock.LockedPkg>(); found=false
  if !pkg_lock.read_lockfile(sp,root,&pins,&found,err): return false
- if !found { *err="missing_lock"; return false }
+ if !found:
+  if allow_direct&&mounted.len==0&&!_needs_c(&specs[0]): return true
+  *err="missing_lock"
+  return false
  active=vec.new<uint>()
  for dep in deps:
   i=pkg_lock.find_pkg(&pins,dep.name)
@@ -313,12 +327,29 @@ _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs
   specs.push(spec)
  true
 
-pkg collect(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,dirs,libs *Vec<str>,groups *Vec<SourceGroup>,stage_root *str,resolve_flags bool=true,resolve_headers bool=true) bool uses io alloc mem state:
- specs=vec.new<LinkSpec>(); err=""
- if _graph(sp,file,include_dev,mounted,&specs,&err)&&stage_specs(sp,&specs,stage_root,&err)&&_resolve_specs(sp,&specs,dirs,libs,groups,&err,resolve_flags,resolve_headers): return true
- cleanup_stage(*stage_root); *stage_root=""
- io.eprint("qq link: "); io.eprint(file); io.eprint(": "); io.eprintln(err)
+pkg struct Plan: specs Vec<LinkSpec>
+
+pkg Plan.has_inputs() bool:
+ for spec in specs.iter_ref():
+  if _needs_c(spec): return true
  false
+
+_link_error(file,err str) bool uses io:
+ io.eprint("qq link: ");io.eprint(file);io.eprint(": ");io.eprintln(err)
+ false
+
+pkg Plan.read(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,
+ allow_direct bool=false) bool uses io alloc mem:
+ err=""
+ _graph(sp,file,include_dev,mounted,&specs,&err,allow_direct)||_link_error(file,err)
+
+pkg Plan.collect(sp *Pool,file str,dirs,libs *Vec<str>,groups *Vec<SourceGroup>,stage_root *str,
+ resolve_flags bool=true,resolve_headers bool=true) bool uses io alloc mem state:
+ err=""
+ if stage_specs(sp,&specs,stage_root,&err)&&_resolve_specs(sp,&specs,dirs,libs,groups,&err,resolve_flags,resolve_headers):
+  return true
+ cleanup_stage(*stage_root);*stage_root=""
+ _link_error(file,err)
 
 _strings(out *str.Buf,values const *Vec<str>):
  out.push_byte('[')

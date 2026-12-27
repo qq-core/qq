@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise default target selection with audited C inputs in a workspace."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+
+
+def check(qq: Path, root: Path, std: Path) -> None:
+    ws = root / "workspace"
+    ws.mkdir()
+    (ws / "qq.toml").write_text('[workspace]\nmembers = ["linked", "devonly", "plain"]\n')
+    (root / "bridge" / "src").mkdir(parents=True)
+    bridge = root / "bridge"
+    (bridge / "qq.toml").write_text(
+        'name = "bridge"\n[link]\nc_sources = ["support.c"]\npkg_config = ["qq-default-test"]\n'
+    )
+    (bridge / "support.c").write_text("int qq_default_answer(void) { return 17; }\n")
+    (bridge / "src/lib.qq").write_text(
+        'extern "qq_default_answer" c_answer() i32\npub answer() i32 uses mem: c_answer()\n'
+    )
+
+    def member(name, manifest, entry):
+        project = ws / name
+        (project / "src").mkdir(parents=True)
+        (project / "qq.toml").write_text(f'name = "{name}"\n' + manifest)
+        (project / "src/main.qq").write_text(entry)
+        return project
+
+    dep = 'bridge = { path = "../../bridge" }\n[allow-unsafe]\nbridge = ["mem", "extern"]\n'
+    linked = member(
+        "linked", "[deps]\n" + dep,
+        'import bridge\nmain() int uses mem: if bridge.answer()==17: 0 else: 1\n'
+        'test "linked": assert(bridge.answer()==17)\n',
+    )
+    dev = member("devonly", "[dev-deps]\n" + dep, "main():\n _=0\n")
+    (dev / "src/dev_test.qq").write_text('import bridge\ntest "dev link": assert(bridge.answer()==17)\n')
+    plain = member("plain", "", 'main():\n _=0\ntest "plain": assert(2+2==4)\n')
+
+    tools = root / "tools"
+    tools.mkdir()
+    config = tools / "pkg-config"
+    calls = root / "pkg-config.calls"
+    config.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(calls))}\n")
+    config.chmod(0o755)
+    temp = root / "tmp"
+    temp.mkdir()
+    settings = dict(os.environ, QQ_STD=str(std), QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"),
+                    QQ_CACHE_DIR=str(root / "checks"), TMPDIR=str(temp), QQ_NO_CACHE="1")
+    settings["PATH"] = os.pathsep.join([str(tools), *os.get_exec_path()])
+
+    def run(*args, cwd=ws, code=0):
+        proc = subprocess.run([qq, *args], cwd=cwd, env=settings, capture_output=True, text=True, timeout=60)
+        assert proc.returncode == code, (args, proc.returncode, proc.stdout, proc.stderr)
+        return proc
+
+    def build_target(project, output):
+        receipt = json.loads(run("build", "--receipt", "-", "-o", str(output), cwd=project).stdout)
+        assert not receipt["backend_verified"], receipt
+        assert receipt["artifact_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest(), receipt
+        return receipt["target"]
+
+    run("sync", "--json")
+    plain_target = build_target(plain, root / "plain-out")
+    if sys.platform == "darwin":
+        assert plain_target == "aarch64", plain_target
+    assert build_target(dev, root / "dev-out") == plain_target
+    assert not calls.exists(), "build used a test-only link declaration"
+    artifact = root / "linked-out"
+    actual = build_target(linked, artifact)
+    assert actual == "native", actual
+    subprocess.run([artifact], cwd=linked, env=settings, check=True, timeout=30)
+    run("run", cwd=linked)
+    run("run", "-t", "native", cwd=linked)
+    own = member(
+        "own", '[link]\nc_sources = ["support.c"]\n',
+        'extern "qq_default_answer" c_answer() i32\nmain() int uses mem: if c_answer()==17: 0 else: 1\n',
+    )
+    own.rename(root / "own")
+    own = root / "own"
+    (own / "support.c").write_bytes((bridge / "support.c").read_bytes())
+    run("run", cwd=own)
+    tests = json.loads(run("test", "--diff", "--json", "src/main.qq", cwd=linked).stdout)
+    assert tests["passed"] == 1 and tests["cases"][0]["name"] == "linked", tests
+    if plain_target == "aarch64":
+        direct_before = calls.read_text()
+        loose = member("loose", "[deps]\n" + dep, "main():\n _=0\n")
+        loose.rename(root / "loose")
+        assert build_target(root / "loose", root / "loose-out") == "aarch64"
+        (plain / "include").mkdir()
+        plain_manifest = plain / "qq.toml"
+        plain_manifest.write_text('name = "plain"\n[link]\ninclude_dirs = ["include"]\n')
+        (plain / "include" / "nested.h").symlink_to(bridge / "support.c")
+        assert build_target(plain, root / "include-out") == "aarch64"
+        rejected = run("build", "-t", "native", "-o", str(root / "unsafe-out"), cwd=plain, code=1)
+        assert "symlink:" in rejected.stderr, rejected.stderr
+        (plain / "include" / "nested.h").unlink()
+        plain_manifest.write_text('name = "plain"\n[deps]\nmissing = { path = "../../absent" }\n')
+        assert (ws / "qq.lock").is_file()
+        assert build_target(plain, root / "stale-out") == "aarch64"
+        (linked / "src/pure.qq").write_text("main():\n _=0\n")
+        run("build", "-t", "aarch64", "-o", str(root / "direct-out"), "src/pure.qq", cwd=linked)
+        bad = run("build", "--verify-output", "-o", str(root / "incompatible"), cwd=linked, code=2)
+        assert "--verify-output cannot use package C link inputs" in bad.stderr, bad.stderr
+        assert not (root / "incompatible").exists()
+        assert calls.read_text() == direct_before, "the direct target invoked pkg-config"
+
+    before = calls.read_text()
+    skipped = json.loads(run("test", "--json", "-k", "absent", "src/dev_test.qq", cwd=dev).stdout)
+    assert skipped["total"] == 0 and calls.read_text() == before, skipped
+    tests = json.loads(run("test", "--json", "src/dev_test.qq", cwd=dev).stdout)
+    assert tests["passed"] == 1 and tests["cases"][0]["name"] == "dev link", tests
+    assert calls.read_text() != before, "test did not process its link declaration"
+    if sys.platform == "darwin" or plain_target == "native":
+        tests = json.loads(run("test", "--workspace", "--json").stdout)
+        assert {c["name"] for c in tests["cases"] if c["ok"]} == {"linked", "dev link", "plain"}, tests
+    bench = json.loads(run("bench", "--json", "--warmup", "0", "--runs", "1", "src/main.qq", cwd=linked).stdout)
+    assert bench["ok"] and bench["target"] == "native", bench
+
+
+if __name__ == "__main__":
+    repo = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=repo / "bin/qq")
+    parser.add_argument("--std", type=Path, default=repo / "std")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="qq-default-link-") as folder:
+        check(args.qq.resolve(), Path(folder), args.std.resolve())
+    print("Default build, run, test and benchmark link targets passed")
