@@ -55,7 +55,7 @@ _entry(sp *Pool,h *crypto.Sha256,driver bool) Entry uses io alloc mem:
  if dir<0: return Entry{}
  dig=_digest(h)
  key=sp.take(&dig)
- name=if driver: join2(sp,key[..2],".bin") else: join2(sp,key[..3],".ok")
+ name=join2(sp,key[..3],if driver: ".bin" else: ".ok")
  Entry{dir name key}
 
 pkg directory(sp *Pool) Entry uses io alloc mem:

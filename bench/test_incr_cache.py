@@ -214,6 +214,8 @@ exec {shlex.quote(clang)} "$@" -x none start.o
         cold = invoke(link=True)
         assert invoke() == cold
         slot, = self.cache.rglob("*.bin")
+        if selfhost:
+            assert len(slot.stem) == 3, slot
         assert slot.stat().st_mode & 0o777 == 0o600
         # Clang discovers default configs beside its resolved binary, even through a symlink.
         triple = subprocess.check_output([clang, "-dumpmachine"], text=True, timeout=30).strip()
