@@ -81,6 +81,11 @@ PikeScratch._prep(n, nslots uint) uses alloc:
   for i..n: ss[i] = 0
  ops_n = n; slots_n = nslots
 
+_relocate_loop(op Op,offset uint) Op:
+ if op.kind==OP_JMP: return Op{kind=OP_JMP a=op.a+offset}
+ if op.kind==OP_SPLIT: return Op{kind=OP_SPLIT a=op.a+offset b=op.b+offset}
+ op
+
 /// Builds the two-copy A/B NFA loop for a nullable subexpression `ops[s..e]`.
 /// Copy A handles 0-byte iterations and exits directly to `EXIT` so empty iterations cannot
 /// re-enter the loop or invert alternation priority, while consuming ops jump into Copy B.
@@ -89,25 +94,19 @@ nullable_loop(ops *vec.Vec<Op>, s, e, max_ops uint, zero_ok, lazy bool) bool use
  ln = e - s; extra = ln + (if zero_ok: 3 else: 2)
  if ops.len > max_ops || extra > max_ops - ops.len: return false
  a_base = s + (if zero_ok: 1 else: 0); b_base = a_base + ln + 1; exit_pc = b_base + ln + 1
- tmp = vec.with_cap<Op>(ln)
- sl0 = ops.as_slice()
- for k..ln: tmp.push(sl0[s + k])
- ops.truncate(s)
- if zero_ok: ops.push(mk_split(a_base, exit_pc, lazy))
- tsl = tmp.as_slice()
+ ops.truncate(e); ops.reserve(extra)
+ end_jump=Op{kind=OP_JMP a=exit_pc}
+ ops.push(end_jump)
+ if zero_ok: ops.push(end_jump)
  for k..ln:
-  o = tsl[k]
-  if o.kind in OP_CHAR, OP_ANY, OP_CLASS: ops.push(Op{kind=OP_JMP a=b_base + k})
-  elif o.kind == OP_JMP: ops.push(Op{kind=OP_JMP a=o.a - s + a_base})
-  elif o.kind == OP_SPLIT: ops.push(Op{kind=OP_SPLIT a=o.a - s + a_base b=o.b - s + a_base})
-  else: ops.push(o)
- ops.push(Op{kind=OP_JMP a=exit_pc})
- for k..ln:
-  o = tsl[k]
-  if o.kind == OP_JMP: ops.push(Op{kind=OP_JMP a=o.a - s + b_base})
-  elif o.kind == OP_SPLIT: ops.push(Op{kind=OP_SPLIT a=o.a - s + b_base b=o.b - s + b_base})
-  else: ops.push(o)
- ops.push(mk_split(a_base, exit_pc, lazy))
+  op=ops[s+k]; ops.push(_relocate_loop(op,b_base-s))
+ ops.push(mk_split(a_base,exit_pc,lazy))
+ // Rewrite A backward because the optional entry split shifts it by one.
+ sl=ops.as_slice(); k=ln
+ while k>0:
+  k--; op=sl[s+k]
+  sl[a_base+k]=if op.kind in OP_CHAR,OP_ANY,OP_CLASS: Op{kind=OP_JMP a=b_base+k} else: _relocate_loop(op,a_base-s)
+ if zero_ok: sl[s]=mk_split(a_base,exit_pc,lazy)
  true
 
 /// Single compiled NFA instruction.
