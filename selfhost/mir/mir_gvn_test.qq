@@ -1,4 +1,5 @@
 import ast.*;import mir_ir.*;import mir_gvn;import mir_replay;import mir_alloc;import mir_run.*;import std/vec
+import mir_opt
 
 _opt(m const *Mir) Mir uses alloc:
  o=mir_gvn.optimize(m) else {assert(false);return Mir{}}
@@ -281,3 +282,61 @@ test "reused checks retain their first site and shifted checked operations keep 
  for i,site in kept.traps:
   assert(site.node==n.traps[i].node&&site.inst!=n.traps[i].inst)
   assert(kept.code[site.inst].op==BO_DIV)
+
+// The first branch selects data. Both paths reach a second condition
+// that proves the access succeeds. A transported bit loses that fact.
+test "an edge comparison remains available to guard replay":
+ m=Mir{result=NUM};_=m.start()
+ view=m.param(TEXT);i=m.param(NUM);a=m.param(NUM);b=m.param(NUM)
+ n=m.add(Inst{op=LENGTH ty=NUM x=view})
+ less=_op(&m,BO_LT,i,n)
+ yes=m.edge(1,[view,i,a,less]);no=m.edge(1,[view,i,b,less])
+ m.blocks[0].term=Exit{kind=BRANCH value=less =yes =no}
+ _=m.start()
+ s=m.param(TEXT);j=m.param(NUM);choice=m.param(NUM);_=m.param(BIT)
+ len=m.add(Inst{op=LENGTH ty=NUM x=s})
+ in_range=_op(&m,BO_GT,len,j)
+ take=m.edge(2,[s,j,choice]);skip=m.edge(3,[choice])
+ m.blocks[1].term=Exit{kind=BRANCH value=in_range yes=take no=skip}
+ _=m.start()
+ t=m.param(TEXT);k=m.param(NUM);extra=m.param(NUM)
+ x=m.add(Inst{op=INDEX ty=NUM x=t y=k})
+ y=_op(&m,BO_ADD,x,extra)
+ _ret(&m,y)
+ _=m.start()
+ r=m.param(NUM)
+ _ret(&m,r)
+ use o=_opt(&m)
+ opt=mir_opt.optimize(&o) else {assert(false);return}
+ assert(_count(&opt,INDEX)==1&&_count(&opt,LENGTH)==1)
+ for v in opt.code: if v.op==INDEX: assert(v.proof==GUARD)
+ for index in [0,1,3,~0]: _compare(&m,&opt,[1,index,8,13])
+
+test "avoid carrying a square through iterations that bypass its use":
+ m=Mir{result=NUM};_=m.start()
+ k=m.param(NUM);n=m.param(NUM);sq=_op(&m,BO_MUL,k,k)
+ _jump(&m,1,[k,n,sq])
+ _=m.start()
+ x=m.param(NUM);count=m.param(NUM);sum=m.param(NUM)
+ zero=m.lit(0);more=_op(&m,BO_NE,count,zero)
+ yes=m.edge(2,[x,count,sum]);no=m.edge(5,[sum])
+ m.blocks[1].term=Exit{kind=BRANCH value=more =yes =no}
+ _=m.start()
+ p=m.param(NUM);i=m.param(NUM);a=m.param(NUM)
+ cond=_op(&m,BO_LT,p,i)
+ take=m.edge(3,[p,i,a]);skip=m.edge(4,[p,i,a])
+ m.blocks[2].term=Exit{kind=BRANCH value=cond yes=take no=skip}
+ _=m.start()
+ q=m.param(NUM);j=m.param(NUM);b=m.param(NUM)
+ square=_op(&m,BO_MUL,q,q);total=_op(&m,BO_ADD,b,square)
+ _jump(&m,4,[q,j,total])
+ _=m.start()
+ z=m.param(NUM);left=m.param(NUM);c=m.param(NUM)
+ one=m.lit(1);dec=_op(&m,BO_SUB,left,one);next=_op(&m,BO_XOR,c,z)
+ _jump(&m,1,[z,dec,next])
+ _=m.start()
+ result=m.param(NUM)
+ _ret(&m,result)
+ use o=_opt(&m)
+ assert(_count(&o,BO_MUL)==2&&o.args.len==m.args.len)
+ for key in [0,1,3,~0]: _compare(&m,&o,[key,7])

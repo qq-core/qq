@@ -84,24 +84,37 @@ Numbering.close() uses alloc:
 // local name disproves dominance. Revisit cycles once and publish the new
 // parameters only after every incoming path agrees. A linear edge budget
 // bounds both the search and argument growth on deeply nested diamonds.
-Numbering._reuse(bi,value,id uint,op byte) uint uses alloc:
+Numbering._reuse(m const *Mir,bi,value,id uint,op byte) uint uses alloc:
+ // A branch can compare its operands directly. Transporting a Boolean
+ // forces materialization and hides the comparison from guard replay.
+ if is_cmp(op)&&value<m.blocks[bi].first:
+  t=m.blocks[bi].term
+  if t.kind==BRANCH&&t.value==id: return ABSENT
  if here=names.get(bi*size+value): return here
  if op==LIT: return ABSENT
  work.clear();work.push(bi);seen[bi]=id+1
+ backward=false;detour=false
  i=0
  while i<work.len:
   b=work[i];i++
   if b==0: return ABSENT
+  // A cycle bypassing the use extends the live range even on trips
+  // that skip it. Distinguish queued blocks from scanned predecessors.
+  // Uneven diamonds can give a false positive, so this only limits reuse.
+  if b!=bi: seen[b]=size+id+1
   p=pred.head[b]
   while p!=0:
    if budget==0: return ABSENT
    budget--
    link=pred.links[p-1];p=link.next;src=link.id>>1
+   if src>=b: backward=true
    if seen[src]==id+1||names.has(src*size+value): continue
+   if seen[src]==size+id+1 {detour=true;continue}
    // A view length is cheap to read. Extending its live range
    // through unrelated blocks can cost more moves than a fresh read.
    if op==LENGTH: return ABSENT
    seen[src]=id+1;work.push(src)
+ if backward&&detour: return ABSENT
  first=size+extra.links.len
  for j..work.len:
   b=work[j]
@@ -148,7 +161,7 @@ Numbering.visit(m const *Mir,bi,id uint) uses alloc:
  hash=k.x*0x9e3779b97f4a7c15^k.y*0xd6e8feb86659fd93^((k.op as uint)<<8)^(k.ty as uint)
  if old=table.get(hash):
   if _equal(k,_key(m.code[old],root[..])):
-   local=_reuse(bi,old,id,k.op)
+   local=_reuse(m,bi,old,id,k.op)
    if local!=ABSENT: _alias(id,old,local)
    else:
     // Equal computations on sibling paths share a value number,
