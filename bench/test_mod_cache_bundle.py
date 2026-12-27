@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Exercise reuse and invalidation of staged C objects on native Linux."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = """name="bundle"
+version="0.1.0"
+[link]
+c_sources={sources}
+include_dirs=["other"]
+"""
+BUNDLE = ["left.c", "right.c", *(f"u{i}.c" for i in range(14))]
+EXTERN = """extern "left" l() int uses io
+extern "right" r() int uses io
+"""
+LEFT = '#include "answer.h"\n_Static_assert(sizeof(int) == 4, "int width");\nint left(void) { return ANSWER; }\n'
+RIGHT = "int right(void) { return 23; }\n"
+
+
+def same_stamp_edit(path, old, new):
+    stamp = path.stat()
+    data = path.read_bytes()
+    assert len(old) == len(new) and old in data and old != new
+    path.write_bytes(data.replace(old, new, 1))
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+
+def supported():
+    cc = Path("/usr/bin/clang").resolve()
+    if not (sys.platform == "linux" and platform.machine() == "x86_64" and cc.is_file()
+            and (cc.parent in (Path("/usr/bin"), Path("/bin")) or cc.match("/usr/lib/llvm-*/bin/clang"))
+            and Path("/lib64/ld-linux-x86-64.so.2").is_file()
+            and Path("/etc/ld.so.cache").is_file() and not Path("/etc/ld.so.preload").exists()):
+        return False
+    fields = {"vendor_id", "cpu family", "model", "stepping", "microcode", "cpuid level", "flags"}
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        blocks = Path("/proc/cpuinfo").read_text().strip().split("\n\n")
+    except OSError:
+        return False
+    profiles = [tuple(line for line in block.splitlines() if line.partition(":")[0].strip() in fields)
+                for block in blocks]
+    return len(boot) == 36 and len(profiles[0]) == len(fields) and all(p == profiles[0] for p in profiles)
+
+
+
+def exercise(qq, base):
+    root = base / "project"
+    cache = base / "cache"
+    settings = dict(HOME=str(base), PATH="/usr/bin:/bin", TMPDIR=str(base),
+                    QQ_CACHE_DIR=str(cache), QQ_STD=str(ROOT / "std"))
+
+    def write(name, text):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def rows():
+        return {p: p.stat().st_mtime_ns for p in cache.rglob("*.obj")}
+
+    def test(code, *flags, compiler=qq, diagnostic=b"", **env):
+        if code is not None:
+            source = EXTERN + f'test "links both objects": assert(l()+r()=={code})\n'
+            if case.read_text() != source:
+                case.write_text(source)
+        args = [compiler, "test", "-t", "native", *flags, case]
+        proc = subprocess.run(args, cwd=root, env={**settings, **env}, capture_output=True, timeout=35)
+        assert proc.returncode == int(code is None), proc
+        assert (diagnostic in proc.stderr if diagnostic else not proc.stderr), proc
+        assert (b"PASS" in proc.stdout) == (code is not None), proc
+        return proc.stdout
+
+    def check_edit(code, *flags, compiler=qq, count=1):
+        prior = rows()
+        got = test(code, *flags, compiler=compiler)
+        current = rows()
+        assert sum(prior.get(p) != stamp for p, stamp in current.items()) == count, (prior, current)
+        assert test(code, *flags, "--no-cache", compiler=compiler) == got and rows() == current
+
+    manifest = write("qq.toml", MANIFEST.format(sources=json.dumps(BUNDLE[:8])))
+    for i, name in enumerate(BUNDLE[2:]):
+        write(name, f"int value{i}(void) {{ return {i}; }}\n")
+    case = write("src/bundle_test.qq", EXTERN + 'test "links both objects": assert(l()+r()==42)\n')
+    left = write("left.c", LEFT)
+    right = write("right.c", RIGHT)
+    header = write("answer.h", '#ifndef ANSWER_H\n#define ANSWER_H\n#include "value.h"\n#endif\n')
+    value = write("value.h", "enum { ANSWER = 19 };\n")
+    write("other/answer.h", "enum { ANSWER = 17 };\n")
+    write("extra/unused.h", "enum { UNUSED = 0 };\n")
+
+    original = test(42)
+    assert not rows()
+    manifest.write_text(MANIFEST.format(sources=json.dumps(BUNDLE)))
+    assert test(42, "--no-cache") == original and not rows()
+    assert test(42, QQ_NO_CACHE="1") == original and not rows()
+    assert test(42) == original
+    initial = rows()
+    assert len(initial) == len(BUNDLE), ("expected staged C objects for the full bundle", initial)
+    for p in initial:
+        assert p.read_bytes()[:4] == b"\x7fELF" and p.stat().st_mode & 0o777 == 0o600
+        os.utime(p, ns=(0, 0))
+    assert test(42) == original and rows() == dict.fromkeys(initial, 0)
+    assert test(42, "--no-cache") == original and rows() == dict.fromkeys(initial, 0)
+
+    # Restore the record even when its path is occupied by a different valid object.
+    one, two = list(initial)[:2]
+    wanted = one.read_bytes()
+    one.write_bytes(two.read_bytes())
+    assert test(42) == original and one.read_bytes() == wanted
+
+    alternate = base / "off-cache"
+    tools = base / "tools"
+    tools.mkdir()
+    wrapper = tools / "clang"
+    wrapper.write_text('#!/bin/sh\nexec /usr/bin/clang "$@"\n')
+    wrapper.chmod(0o700)
+    assert test(42, QQ_CACHE_DIR=str(alternate), PATH=f"{tools}:/usr/bin:/bin") == original
+    assert not list(alternate.rglob("*.obj"))
+    write("local_headers/value.h", "enum { ANSWER = 71 };\n")
+    assert test(42, QQ_CACHE_DIR=str(alternate), CPATH=str(root / "local_headers")) == original
+    assert not list(alternate.rglob("*.obj"))
+    tune = "glibc.cpu.hwcaps=-AVX2,-FMA,-AVX512F,-AVX512VL,-SSE4_2"
+    assert test(42, QQ_CACHE_DIR=str(alternate), GLIBC_TUNABLES=tune) == original
+    assert not list(alternate.rglob("*.obj"))
+
+    same_stamp_edit(value, b"19", b"29")
+    check_edit(52)
+    same_stamp_edit(right, b"23", b"11")
+    check_edit(40)
+    check_edit(40, "--release", count=len(BUNDLE))
+    manifest.write_text(manifest.read_text().replace('"other"', '"other","extra"'))
+    check_edit(40, count=len(BUNDLE))
+
+    clone = base / "qq-trailer"
+    shutil.copy2(qq, clone)
+    with clone.open("ab") as image:
+        image.write(b"compiler version one")
+    check_edit(40, compiler=clone, count=len(BUNDLE))
+    same_stamp_edit(clone, b"version one", b"version two")
+    check_edit(40, compiler=clone, count=len(BUNDLE))
+
+    # Missing siblings can resolve to a search directory. These sources stay on the driver path.
+    prior = rows()
+    header.unlink()
+    test(28)
+    assert rows() == prior
+    write("other/answer.h", "enum { ANSWER = 18 };\n")
+    test(29)
+    assert rows() == prior
+    write("other/answer.h", '#error header_changed\n')
+    test(None, diagnostic=b"header_changed")
+    assert rows() == prior
+
+    # Header pragmas can depend on file identity. Use the ordinary compiler for them.
+    write("answer.h", "#pragma once\nenum { ANSWER = 61 };\n")
+    assert test(72) == test(72, "--no-cache") and rows() == prior
+
+    # A quiet-only cache must preserve diagnostics from an admitted source on each build.
+    left.write_text("int left(void) { char x = 300; return x; }\n")
+    for _ in range(2):
+        test(55, diagnostic=b"[-Wconstant-conversion]")
+    assert rows() == prior
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
+    args = parser.parse_args()
+    if not supported():
+        print("SKIP staged C object reuse requires a supported x86-64 glibc Linux host and system Clang")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise(args.qq.resolve(), Path(tmp).resolve())
+    print("PASS native test reuse, invalidation and ordinary compilation for staged C objects")
+
+
+if __name__ == "__main__":
+    main()

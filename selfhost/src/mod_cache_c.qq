@@ -1,0 +1,141 @@
+/// Reuse quiet objects from private, staged C sources. Each build still links in declared order.
+import pool.*
+import pkg_link_stage
+
+_MAX_INPUT=16<<20
+_MIN_FILES=16
+
+// Loading and hashing the toolchain can cost more than a small bundle.
+pkg worth_probing(groups const []pkg_link_stage.SourceGroup) bool uses io:
+ n=0
+ for i..groups.len: n+=groups[i].sources.len
+ if n>=_MIN_FILES: return true
+ total=0
+ for i..groups.len:
+  for path in groups[i].sources:
+   size=fs.size(path) !_: return false
+   if size>=1<<20: return true
+   total+=size
+ total>=1<<20
+
+// Admit literal sibling includes and ordinary macro guards. Scan each potentially active include.
+_inputs(sp *Pool,h *crypto.Sha256,root,src str,budget *uint,depth uint) bool uses io alloc mem:
+ if depth>16||!pkg_cache.path_within(src,root)||fs.path_kind(src)!=fs.PK_FILE: return false
+ use raw=fs.read_limit(src,*budget) !_: return false
+ if raw.len==0: return false
+ *budget-=raw.len
+ data=raw.as_str()
+ for token in ["??","%:","\\","\0","__","asm","_Pragma","##"]:
+  if str.contains(data,token): return false
+ mod_cache_io.field(h,src[root.len..])
+ mod_cache_io.field(h,data)
+ for line in str.lines(data):
+  if !str.contains(line,"#"): continue
+  s=str.trim(line)
+  if s.len==0||s[0]!='#': return false
+  s=str.trim(s[1..])
+  n=0
+  while n<s.len&&(str.is_alnum(s[n])||s[n]=='_'): n++
+  tag=s[..n]
+  rest=str.trim(s[n..])
+  if tag in "if","ifdef","ifndef","else","elif","endif","define","undef":
+   if str.contains(rest,"#"): return false
+   continue
+  if tag!="include"||rest.len<5||rest[0]!='"'||rest[rest.len-1]!='"': return false
+  name=rest[1..rest.len-1]
+  if !str.ends_with(name,".h")||name[0]=='.': return false
+  for b in name: if !str.is_alnum(b)&&!(b in '_','-','.'): return false
+  path=join3(sp,str.path_dir(src),"/",name)
+  if !_inputs(sp,h,root,path,budget,depth+1): return false
+ true
+
+// Cache known code generation flags only. Other flags may let Clang consume external inputs.
+_flag(s str) bool:
+ (s in "-std=c11","-O0","-O1","-O2","-O3","-Os","-Oz","-fno-strict-aliasing","-ffp-contract=off",
+  "-fno-omit-frame-pointer","-momit-leaf-frame-pointer","-pthread","-Wno-unused-label","-Wno-unused-variable",
+  "-Wno-unused-function","-Wno-incompatible-pointer-types","-Wno-incompatible-pointer-types-discards-qualifiers",
+  "-Wno-pointer-sign","-Wno-parentheses-equality")
+
+// Normalize the private staging paths only after checking the exact driver shape.
+_args(h *crypto.Sha256,root str,argv const []str) bool:
+ if argv.len<=9||argv[0]!="/usr/bin/env"||argv[4]!="clang": return false
+ n=argv.len
+ if argv[n-4]!="-c"||argv[n-2]!="-o": return false
+ stage=str.path_dir(argv[n-1])
+ if stage.len==0||!pkg_cache.path_within(stage,str.path_dir(root)): return false
+ for i,name in ["TMPDIR=","TMP=","TEMP="]:
+  if !str.starts_with(argv[i+1],name)||argv[i+1][name.len..]!=stage: return false
+ map_seen=false;inc=false
+ for arg in argv[5..n-4]:
+  if inc:
+   if !pkg_cache.path_within(arg,root): return false
+   mod_cache_io.field(h,"include")
+   mod_cache_io.field(h,arg[root.len..])
+   inc=false
+   continue
+  if arg=="-I":
+   inc=true
+   continue
+  prefix="-ffile-prefix-map="
+  if str.starts_with(arg,prefix):
+   if map_seen||arg.len<=prefix.len+2||!str.ends_with(arg,"=.")||arg[prefix.len..arg.len-2]!=root: return false
+   mod_cache_io.field(h,"prefix map")
+   map_seen=true
+   continue
+  if !_flag(arg): return false
+  mod_cache_io.field(h,"flag")
+  mod_cache_io.field(h,arg)
+ if !map_seen||inc: return false
+ mod_cache_io.field(h,"inputs")
+ true
+
+pkg struct Bundles:
+ pending bool
+ tool mod_cache_c_tool.Toolchain
+ records check_cache.Entry
+
+pkg Bundles.close() uses io: records.close()
+
+Bundles._current(sp *Pool) bool uses io alloc mem:
+ if tool.current(sp): return true
+ tool.key=""
+ false
+
+pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc mem:
+ if (!pending&&tool.key.len==0)||root.len==0: return false
+ use sp=pool_new()
+ h=crypto.sha256_init()
+ if !_args(&h,root,argv): return false
+ source=argv[argv.len-3];obj=argv[argv.len-1];budget=_MAX_INPUT
+ if !_inputs(&sp,&h,root,source,&budget,0): return false
+ if pending:
+  pending=false
+  tool=mod_cache_c_tool.open(owner)
+  if tool.key.len>0:
+   next=check_cache.directory(owner)
+   drop_val(&records)
+   records=next
+ if records.name.len==0:
+  tool.key=""
+  return false
+ mod_cache_io.field(&h,tool.key)
+ key=mod_cache_io.digest(&sp,&h)
+ use cached=mod_cache_io.read(&sp,key,"obj",_MAX_INPUT,&records)
+ if cached.len>0&&_restore(obj,cached.as_str()):
+  if _current(&sp): return true
+  fs.remove(obj) !_: _=0
+  return false
+ if !_current(&sp): return false
+ // The toolchain probe admitted the standard driver options. Use those options on a miss.
+ use fixed=vec.with_cap<str>(argv.len+1)
+ fixed.extend_slice(argv[..4]);fixed.push(tool.path);fixed.push("--no-default-config");fixed.extend_slice(argv[5..])
+ use result=os.capture(fixed[..],1<<20) !_: return false
+ if !result.ok()||result.stdout.len!=0||result.stderr.len!=0||!_current(&sp): return false
+ use raw=fs.read_limit(obj,_MAX_INPUT) !_: return true
+ if !str.contains(raw.as_str(),root)&&!str.contains(raw.as_str(),str.path_dir(obj)):
+  mod_cache_io.write(&sp,key,"obj",raw.as_str(),&records)
+ true
+
+_restore(obj,data str) bool uses io alloc mem:
+ fs.write_atomic_ex(obj,data,0o600,true) !_: return false
+ true

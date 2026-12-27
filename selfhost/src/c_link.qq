@@ -55,7 +55,9 @@ _run_c_driver(args const []str, cross_dll bool) int uses io alloc:
  rc
 
 _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,stage_dir str,
- is_win,is_sh,is_dll,is_st,need_pth,debug bool,out *Vec<str>) bool uses io alloc mem:
+ is_win,is_sh,is_dll,is_st,need_pth,debug,reuse bool,out *Vec<str>) bool uses io alloc mem:
+ use cache_pool=pool_new()
+ use cache=mod_cache_c.Bundles{pending=reuse&&mod_cache_c.worth_probing(groups)}
  index=0
  for group_i in 0..groups.len:
   group = &groups[group_i]
@@ -76,7 +78,7 @@ _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,
    av.push("-Wno-pointer-sign"); av.push("-Wno-parentheses-equality")
    for dir in group.include_dirs: { av.push("-I"); av.push(dir) }
    av.push("-c"); av.push(source); av.push("-o"); av.push(object)
-   if _run_c_driver(av.as_slice(),is_dll&&!is_win)!=0: return false
+   if !cache.compile(&cache_pool,av[..],group.root)&&_run_c_driver(av[..],is_dll&&!is_win)!=0: return false
    out.push(object)
    index++
  true
@@ -377,7 +379,7 @@ _move_link(src, dst str) bool uses io alloc:
 /// Compiles and links C11 source into a native executable or C-ABI library.
 compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs const []str,
  groups const []SourceGroup,stage_root str,trace bool=false,debug bool=false,
- release bool=false) bool uses io alloc mem sync state:
+ release bool=false,reuse_objects bool=false) bool uses io alloc mem sync state:
  if !cli_aux.valid_output(out, fs.path_kind(out)): return false
  is_sh = tgt in "dylib","so"
  is_st = tgt == "staticlib"
@@ -409,7 +411,9 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
   // Keep callers visible at tail positions when collecting source-level stack traces.
   if debug: compiler.push("-fno-optimize-sibling-calls")
  use bundle_objects=vec.with_cap<str>(groups.len)
- if !_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,need_pth,debug,&bundle_objects):
+ reuse=reuse_objects&&!trace&&!debug&&!(is_mac||is_win||is_sh||is_dll||is_st)
+ if !_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
+  need_pth,debug,reuse,&bundle_objects):
   fs.remove_all(stage_dir) !_: _ = 0
   return false
  rc int = 0
@@ -474,6 +478,7 @@ pkg native(sp *Pool,src,out,opt str,mac,win bool,dirs,libs const []str,groups co
   check_cache.driver(sp,src,opt,mac,win,release,symbols)
  else: check_cache.Entry{}
  if key.restore(out): return 0
- if !compile_c(sp,src,out,opt,"native",mac,win,dirs,libs,groups,stage_root,trace,symbols,release): return 1
+ if !compile_c(sp,src,out,opt,"native",mac,win,dirs,libs,groups,stage_root,
+  trace,symbols,release,reuse_objects=reuse): return 1
  key.save(out)
  0

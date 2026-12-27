@@ -1,0 +1,176 @@
+/// Identify the installed Linux compiler and its runtime libraries by content.
+import pool.*
+import std/bytes
+
+_LOADER="/lib64/ld-linux-x86-64.so.2"
+_LD_CACHE="/etc/ld.so.cache"
+_PRELOAD="/etc/ld.so.preload"
+_WRAPPER="/usr/bin/env"
+_STAT="/usr/bin/stat"
+_STAT_FORMAT="%u:%d:%i:%s:%f:%z:%y"
+
+pkg struct Toolchain:
+ key,path,real,stamp str
+ files str[64]
+ n uint
+
+// Require the actual interpreter before asking that interpreter to enumerate libraries.
+_uses_loader(path str) bool uses io:
+ use f=fs.open(path) !_: return false
+ hdr byte[64]
+ f.read_exact(hdr[..]) !_: return false
+ if hdr[..4] as str!="\x7fELF"||hdr[4]!=2||hdr[5]!=1||hdr[18]!=62||hdr[19]!=0: return false
+ off=bytes.read_u64_le(hdr[..],32);size=bytes.read_u16_le(hdr[..],54) as uint
+ count=bytes.read_u16_le(hdr[..],56) as uint
+ if off>65536||size!=56||count>128: return false
+ found=false
+ for i..count:
+  row byte[56]
+  f.pread_exact(row[..],off+i*size) !_: return false
+  if bytes.read_u32_le(row[..],0)!=3: continue
+  if found||bytes.read_u64_le(row[..],32)!=_LOADER.len+1: return false
+  name byte[64]
+  f.pread_exact(name[.._LOADER.len+1],bytes.read_u64_le(row[..],8)) !_: return false
+  if name[.._LOADER.len] as str!=_LOADER||name[_LOADER.len]!=0: return false
+  found=true
+ found
+
+_system_clang(path str) bool:
+ if path in "/usr/bin/clang","/bin/clang": return true
+ prefix="/usr/lib/llvm-";suffix="/bin/clang"
+ if str.starts_with(path,prefix)&&str.ends_with(path,suffix):
+  if path.len<=prefix.len+suffix.len: return false
+  for b in path[prefix.len..path.len-suffix.len]: if !str.is_digit(b)&&b!='.': return false
+  return true
+ n=path_base(path)
+ if !(str.path_dir(path) in "/usr/bin","/bin")||!str.starts_with(n,"clang-")||n.len==6: return false
+ for b in n[6..]: if !str.is_digit(b)&&b!='.': return false
+ true
+
+Toolchain._add(sp *Pool,path str) bool uses io alloc mem:
+ for i..n: if files[i]==path: return true
+ if n==files.len||path.len==0||path[0]!='/': return false
+ st=fs.stat(path) !_: return false
+ if st.mode&0o170000!=0o100000||st.mode&0o6022!=0: return false
+ canonical=pkg_cache.canon(sp,path)
+ if canonical!=_LD_CACHE&&!(str.starts_with(canonical,"/usr/lib/")||str.starts_with(canonical,"/usr/lib64/")||
+  str.starts_with(canonical,"/lib/")||str.starts_with(canonical,"/lib64/")||
+  str.starts_with(canonical,"/usr/bin/")||str.starts_with(canonical,"/bin/")): return false
+ files[n]=sp.dup(path)
+ n++
+ true
+
+// The same loader resolves the driver's and the launcher's dependencies.
+Toolchain._libs(sp *Pool,exe str) bool uses io alloc mem:
+ use r=os.capture([_LOADER,"--list",exe],32768) !_: return false
+ if !r.ok()||r.stderr.len!=0: return false
+ seen=false
+ for line in str.lines(r.stdout.as_str()):
+  s=str.trim(line)
+  if str.starts_with(s,"linux-vdso.so.1 "): continue
+  if i=str.find(s," => "): s=s[i+4..]
+  end=str.find(s," (0x") else return false
+  if !_add(sp,s[..end]): return false
+  if s[..end]==_LOADER: seen=true
+ seen
+
+// Stable installations are content-hashed once per build. Recheck file replacements during it.
+Toolchain._stamp(sp *Pool) str uses io alloc mem:
+ if fs.path_kind(_PRELOAD)!=fs.PK_MISSING||fs.path_kind(_LD_CACHE)!=fs.PK_FILE: return ""
+ cc=check_cache.system_tool(sp,"clang")
+ if cc.path!=path||cc.real!=real: return ""
+ use av=vec.with_cap<str>(n+4)
+ av.extend_slice([_STAT,"-Lc",_STAT_FORMAT,"--"])
+ av.extend_slice(files[..n])
+ use ids=os.capture(av[..],32768) !_: return ""
+ if !ids.ok()||ids.stderr.len!=0: return ""
+ count=0
+ for row in str.lines(ids.stdout.as_str()):
+  if !str.starts_with(row,"0:"): return ""
+  count++
+ if count!=n: return ""
+ sp.dup(ids.stdout.as_str())
+
+pkg Toolchain.current(sp *Pool) bool uses io alloc mem:
+ key.len>0&&_stamp(sp)==stamp
+
+// The ordinary lookup must agree with a usable, absolute compiler path.
+_defaults(h *crypto.Sha256,path str) bool uses io alloc:
+ use plain=os.capture([_WRAPPER,"clang","-###","-std=c11","-c","-x","c",
+  "/dev/null","-o","/dev/null"],32768) !_: return false
+ use fixed=os.capture([path,"--no-default-config","-###","-std=c11","-c","-x","c",
+  "/dev/null","-o","/dev/null"],32768) !_: return false
+ log=plain.stderr.as_str()
+ if !plain.ok()||!fixed.ok()||plain.stdout.len!=0||fixed.stdout.len!=0||log!=fixed.stderr.as_str():
+  return false
+ for line in str.lines(log):
+  if !str.starts_with(line,"Target: "): continue
+  if !str.starts_with(line,"Target: x86_64-")||!str.ends_with(line,"-linux-gnu"): return false
+  if str.count(log," \"-cc1\" ")!=1: return false
+  mod_cache_io.field(h,log)
+  return true
+ false
+
+// Host libm can produce different last bits during Clang constant folding.
+_hardware(sp *Pool,h *crypto.Sha256) bool uses io alloc mem:
+ use boot=fs.read_limit("/proc/sys/kernel/random/boot_id",64) !_: return false
+ id=str.trim(boot.as_str())
+ if id.len!=36: return false
+ use raw=fs.read_limit("/proc/cpuinfo",2<<20) !_: return false
+ use cpu=str.buf_new()
+ signature="";mask=0
+ names=["vendor_id","cpu family","model","stepping","microcode","cpuid level","flags"]
+ complete=(1<<names.len)-1
+ for line in str.lines(raw.as_str()):
+  if line.len==0:
+   if mask==0: continue
+   if mask!=complete: return false
+   if signature.len==0: signature=sp.dup(cpu.as_str())
+   elif signature!=cpu.as_str(): return false
+   cpu.clear();mask=0
+   continue
+  if i=str.find(line,":"):
+   field=str.trim(line[..i])
+   for j,name in names:
+    if field!=name: continue
+    if (mask&(1<<j))!=0: return false
+    cpu.push(line);cpu.push_byte('\n')
+    mask|=1<<j
+ if mask!=0:
+  if mask!=complete: return false
+  if signature.len==0: signature=sp.dup(cpu.as_str())
+  elif signature!=cpu.as_str(): return false
+ if signature.len==0: return false
+ mod_cache_io.field(h,id)
+ mod_cache_io.field(h,signature)
+ true
+
+pkg open(sp *Pool) Toolchain uses io alloc mem:
+ if (check_cache.disabled(false)||!check_cache.default_driver()||!fs.is_symlink("/proc/self/exe")||
+  fs.path_kind(_PRELOAD)!=fs.PK_MISSING||fs.path_kind(_LD_CACHE)!=fs.PK_FILE): return Toolchain{}
+ for name in ["LD_DEBUG","LD_DEBUG_OUTPUT","LD_PROFILE","LD_ASSUME_KERNEL","LD_TRACE_LOADED_OBJECTS",
+  "CLANG_CONFIG_FILE_USER_DIR","CLANG_CONFIG_FILE_SYSTEM_DIR","CLANG_NO_DEFAULT_CONFIG",
+  "LD_HWCAP_MASK","LD_ORIGIN_PATH","LD_DYNAMIC_WEAK","LD_BIND_NOW","LD_BIND_NOT","GLIBC_TUNABLES",
+  "CCC_ADD_ARGS","LLVM_PROFILE_FILE","LLVM_STATS_FILE"]:
+  if _=os.env(name): return Toolchain{}
+ cc=check_cache.system_tool(sp,"clang")
+ if !_system_clang(cc.real)||!_uses_loader(cc.real)||!_uses_loader(_WRAPPER)||!_uses_loader(_STAT):
+  return Toolchain{}
+ t=Toolchain{path=cc.path real=cc.real}
+ if (!t._add(sp,_LOADER)||!t._add(sp,_LD_CACHE)||
+  !t._add(sp,cc.path)||!t._add(sp,_WRAPPER)||!t._add(sp,_STAT)): return Toolchain{}
+ for exe in [cc.real,pkg_cache.canon(sp,_WRAPPER),pkg_cache.canon(sp,_STAT)]:
+  if !t._libs(sp,exe): return Toolchain{}
+ t.stamp=t._stamp(sp)
+ h=crypto.sha256_init()
+ mod_cache_io.field(&h,"qq-c-object-x64-linux-v1")
+ if t.stamp.len==0||!_hardware(sp,&h)||!_defaults(&h,cc.path): return Toolchain{}
+ mod_cache_io.field(&h,os.env_or("PATH",""))
+ mod_cache_io.field(&h,cc.real)
+ mod_cache_io.field(&h,t.stamp)
+ if !check_cache.image(&h,"/proc/self/exe"): return Toolchain{}
+ for i..t.n:
+  if !check_cache.image(&h,t.files[i]): return Toolchain{}
+ if t._stamp(sp)!=t.stamp: return Toolchain{}
+ t.key=mod_cache_io.digest(sp,&h)
+ t
