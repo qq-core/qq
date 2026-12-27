@@ -1,0 +1,38 @@
+/// Identify the private hosted process ABI in the trusted SDK.
+import ast.*;import tys.*
+
+SPAWN=1;WAIT=2;TERMINATE=4;CLOSE=8
+
+_param(sm const *Sema,f const *FnInfo,i uint) uint: sm.fparams[f.par_s+i].ty
+
+_ptr(sm const *Sema,t,elem uint,readonly bool) bool:
+ sm.is_ptr(t)&&sm.is_const_ptr(t)==readonly&&sm.tys[t].a==elem
+
+_out_array(sm const *Sema,t uint) bool:
+ if !sm.is_ptr(t)||sm.is_const_ptr(t): return false
+ ty=sm.tys[sm.tys[t].a]
+ ty.kind==K_ARRAY&&ty.a==T_U64&&ty.b==4
+
+pkg kind(sm const *Sema,f const *FnInfo) uint:
+ if !(f.name in "_spawn","_wait","_terminate","_close"): return 0
+ if f.recv!=NO||f.fallible||f.req_n!=0||f.ens_n!=0: return 0
+ if !safety_util.is_std_mod(sm.ctx,f.module): return 0
+ file=sm.ctx.mods[f.module].file
+ if file>=sm.ctx.files.len||sm.ctx.files[file].sdk_name!="std/_child_proc.qq": return 0
+ eff=f.decl_eff
+ if f.name=="_spawn":
+  if f.ret==T_I64&&f.par_n==4&&eff==(EFF_IO|EFF_ALLOC|EFF_MEM):
+   ptrs=_param(sm,f,0)
+   if (_ptr(sm,ptrs,T_U64,true)&&_param(sm,f,1)==ptrs&&
+    _param(sm,f,2)==T_U64&&_out_array(sm,_param(sm,f,3))): return SPAWN
+  return 0
+ if f.par_n==0||_param(sm,f,0)!=T_U64: return 0
+ if f.name=="_close":
+  if f.ret==T_VOID&&f.par_n==1&&eff==EFF_IO: return CLOSE
+  return 0
+ if f.ret!=T_I64: return 0
+ if f.name=="_wait":
+  if (f.par_n==3&&eff==(EFF_IO|EFF_SYNC)&&_param(sm,f,1)==T_U64&&
+   _ptr(sm,_param(sm,f,2),T_U32,false)): return WAIT
+ elif f.par_n==2&&eff==EFF_IO&&_param(sm,f,1)==T_U32: return TERMINATE
+ 0
