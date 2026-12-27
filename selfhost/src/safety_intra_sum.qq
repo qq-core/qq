@@ -315,10 +315,10 @@ _scan_stmts(sc *_Scan, st_s, st_n uint) uses alloc:
   elif k == SK_TRUST && !st.flag { _scan_stmts(sc, st.a, st.b); if sc.found_edge: return }
 
 _scan_expr(sc *_Scan, id_in uint) uses alloc:
- sm = sc.sm; ctx = sm.ctx; sum = sc.sum; eo = sc.edge_only; id = id_in
- while id != NO:
+ eo=sc.edge_only;id=id_in
+ while id!=NO:
   if sc.found_edge: return
-  ex = &ctx.exprs[id]; k = ex.kind; if k <= EK_NONE: return
+  sm=sc.sm;ctx=sm.ctx;ex=&ctx.exprs[id];k=ex.kind;if k<=EK_NONE: return
   if !eo && (k in EK_FIELD, EK_IDENT, EK_ADDROF, EK_TRY, EK_CAST, EK_DEREF):
    sl0, o0, sz0 = _slot_inline_m(sc, id, sc.mask)
    if sl0 != NO { sb0 = &(*sc.cur)[sc.ci_of[sl0]]; if (sb0.fl & 4) == 0 { push_r(&sb0.rs, o0, sz0) }; return }
@@ -329,7 +329,7 @@ _scan_expr(sc *_Scan, id_in uint) uses alloc:
    if !eo { sl = _root_slot(sc, peel_casts(ctx, ea)); if sl != NO { _set_flag(sc, sl, if sm.is_const_ptr(sm.einfo[id].ty): 4 else: 5); return } }
    id = ea; continue
   if k == EK_CALL:
-   ea = ex.a; ed = ex.d; eival = ex.ival; cei = &sm.einfo[ea]
+   sum=sc.sum;ea=ex.a;ed=ex.d;eival=ex.ival;cei=&sm.einfo[ea]
    has_f = cei.rk == RK_FN || cei.rk == RK_METHOD; is_if = cei.rk == RK_IFACE_CALL
    func = if has_f: cei.r1 else: NO; idx = if is_if: sm.ifaces[cei.r1].im_s + cei.r2 else: NO
    rv = if (cei.rk == RK_METHOD && cei.r2 == 0) || is_if: ctx.exprs[ea].a else: NO
@@ -393,16 +393,22 @@ _scan_expr(sc *_Scan, id_in uint) uses alloc:
    return
   if k in EK_FIELD, EK_DEREF, EK_TRY { id = ex.a; continue }
   if k in EK_CAST, EK_UNARY { id = ex.b; continue }
-  if k in EK_INDEX, EK_COALESCE { _scan_expr(sc, ex.a); id = ex.b; continue }
-  if k == EK_SLICE { if ex.b != NO { _scan_expr(sc, ex.b) }; if ex.c != NO { _scan_expr(sc, ex.c) }; id = ex.a; continue }
-  if k == EK_BINARY { _scan_expr(sc, ex.b); id = ex.c; continue }
-  if k == EK_STRUCT { for i..ex.c { _scan_expr(sc, ctx.lfields[ex.b + i].val) }; return }
-  if k == EK_ARRAY || k == EK_CHAINED { for i..ex.b { _scan_expr(sc, ctx.ids[ex.a + i]) }; return }
-  if k == EK_FSTR { for i..ex.c { _scan_expr(sc, ctx.ids[ex.a + i]) }; return }
-  if k == EK_IN { _scan_expr(sc, ex.a); for i..ex.c { _scan_expr(sc, ctx.ids[ex.b + i]) }; return }
+  if k in EK_INDEX,EK_COALESCE {b=ex.b;_scan_expr(sc,ex.a);id=b;continue}
+  if k==EK_SLICE:
+   a=ex.a;b=ex.b;c=ex.c
+   if b!=NO: _scan_expr(sc,b)
+   if c!=NO: _scan_expr(sc,c)
+   id=a;continue
+  if k==EK_BINARY {c=ex.c;_scan_expr(sc,ex.b);id=c;continue}
+  if k==EK_STRUCT {s=ex.b;n=ex.c;for i..n {_scan_expr(sc,sc.sm.ctx.lfields[s+i].val)};return}
+  if k in EK_ARRAY,EK_CHAINED {s=ex.a;n=ex.b;for i..n {_scan_expr(sc,sc.sm.ctx.ids[s+i])};return}
+  if k==EK_FSTR {s=ex.a;n=ex.c;for i..n {_scan_expr(sc,sc.sm.ctx.ids[s+i])};return}
+  if k==EK_IN:
+   s=ex.b;n=ex.c;_scan_expr(sc,ex.a)
+   for i..n: _scan_expr(sc,sc.sm.ctx.ids[s+i])
+   return
   if k == EK_IF { _scan_if(sc, ex.a); return }
-  if k == EK_MATCH { _scan_expr(sc, ex.a); _scan_arms(sc, ex.b, ex.c, false); return }
-  if k == EK_CATCH { _scan_expr(sc, ex.a); _scan_arms(sc, ex.b, ex.c, true); return }
+  if k in EK_MATCH,EK_CATCH {s=ex.b;n=ex.c;_scan_expr(sc,ex.a);_scan_arms(sc,s,n,k==EK_CATCH);return}
   if k == EK_TRUST { _scan_stmts(sc, ex.a, ex.b); return }
   return
 
