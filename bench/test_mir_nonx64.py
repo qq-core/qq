@@ -328,7 +328,7 @@ def main():
     if direct_runner("x86_64-linux", ROOT) != ():
         parser.error("the MIR probe requires an x86-64 Linux host")
     with tempfile.TemporaryDirectory(prefix="qq_typed_") as td:
-        tmp = Path(td)
+        tmp = Path(td).resolve()
         verifier, driver = tmp / "verify", tmp / "check_mir.qq"
         driver.write_text(PROBE_QQ)
         build = (args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux")

@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from test_backend_parity import Outcome, SOURCE, outcomes
+from test_backend_parity import FALLIBLE_MOVE, Outcome, SOURCE, fallible_move_cases, outcomes
 from test_shared_mir import ROOT, run
 
 # Use a fresh checked program per emission. As in the CLI, lower errors and
@@ -101,6 +101,7 @@ def scenarios(tmp, mode):
     yield tmp / "fallback.qq", False, [Outcome(0, b"1\n98\n"), Outcome(0, b"2\n7\n")]
     target = {"wasi": "wasm32-wasi", "wasm": "wasm32"}.get(mode, "selfhost-c11")
     yield Path(SOURCE), True, outcomes(target)
+    yield Path(FALLIBLE_MOVE), True, [outcome for _, outcome in fallible_move_cases(target)]
 
 
 def programs(driver, tmp, mode):

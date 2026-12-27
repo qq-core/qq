@@ -94,7 +94,7 @@ def cutover(compiler, path, min_functions, expected_globals):
     return functions, globals_, marker["fns_checked"]
 
 
-def commands(stage0, selfhost, wasmtime, tmp, reference, probe, *, source, release, mir):
+def commands(stage0, selfhost, wasmtime, tmp, reference, probe, *, source, release):
     flags = ("--release",) if release else ()
     for label, compiler in (("stage0-interp", stage0), ("interp", selfhost)):
         yield label, [compiler, "run", *flags, "-t", "interp", source, "--"]
@@ -114,11 +114,11 @@ def commands(stage0, selfhost, wasmtime, tmp, reference, probe, *, source, relea
         proof, _ = verify(selfhost, source, target, output=binary, probe=probe, release=release)
         reference = source_facts(proof, reference, source, target)
         yield target, [*runner, binary]
-        if mir and target == "x86_64-linux":
+        if target == "x86_64-linux":
             output = tmp / f"{target}-mir"
             selected, changed = check_mir(selfhost, source, target, proof, output=output, probe=probe)
-            # Keep a witness that the second run exercises different code.
-            if not selected or not changed:
+            # Require distinct code on the primary program. Check exact fallback whenever selection is empty.
+            if source == SOURCE and (not selected or not changed):
                 raise ValueError("parity program did not exercise distinct MIR code")
             yield output.name, [*runner, output]
 
@@ -195,14 +195,16 @@ def typed_optional_cases(_target):
 
 
 def fallible_move_cases(_target):
-    # Each call closes its local. The capture closes once after the retry releases it.
+    # The first failure advances the capture from 6 to 7. Clearing the payload high bit gives 12.
+    # The retry advances it to 9 on success or resets it to 0 on failure.
+    # Both locals and the capture must have closed before the caller handles the propagated error.
     return [
-        ("caught error followed by success", Outcome(47, b"2\n12\n223\n")),
-        ("caught error followed by propagation", Outcome(47, b"2\n9223372036854775817\n19\n223\n")),
+        ("caught error followed by success", Outcome(47, b"2\n23\n229\n")),
+        ("caught error followed by propagation", Outcome(47, b"2\n220\n9223372036854775815\n19\n220\n")),
     ]
 
 
-def exercise_matrix(stage0, selfhost, wasmtime, tmp, probe, source, cases, *, release, mir=False):
+def exercise_matrix(stage0, selfhost, wasmtime, tmp, probe, source, cases, *, release):
     tmp.mkdir()
     wasm = tmp / "wasm32"
     proof, _ = verify(selfhost, source, "wasm32", output=wasm, probe=probe, release=release)
@@ -213,7 +215,7 @@ def exercise_matrix(stage0, selfhost, wasmtime, tmp, probe, source, cases, *, re
     hosted(wasm, data, standalone, wasmtime)
     runs, failures = len(standalone), 0
     reference = source_facts(proof, None, source, "wasm32")
-    paths = commands(stage0, selfhost, wasmtime, tmp, reference, probe, source=source, release=release, mir=mir)
+    paths = commands(stage0, selfhost, wasmtime, tmp, reference, probe, source=source, release=release)
     for target, command in paths:
         for count, (label, outcome) in enumerate(cases(target)):
             result = subprocess.run([*command, *(["x"] * count)], cwd=ROOT, capture_output=True, timeout=15)
@@ -247,16 +249,15 @@ def main():
         for label, source, cases, functions, globals_ in (
             ("primary", SOURCE, release_cases, 27, 2),
             ("typed", TYPED_OPTIONAL, typed_optional_cases, 6, 0),
-            ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 2, 1),
+            ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 3, 1),
         ):
             coverage = cutover(stage0, source, functions, globals_)
             if coverage != cutover(selfhost, source, functions, globals_):
                 raise ValueError(f"compilers disagree on SCFG coverage of {source} and its imports")
-            primary = source == SOURCE
-            for release in ((True,) if primary else (False, True)):
+            for release in ((True,) if source == SOURCE else (False, True)):
                 profile = label + ("-release" if release else "-dev")
                 ok, runs = exercise_matrix(stage0, selfhost, args.wasmtime, tmp / profile, probe, source, cases,
-                                           release=release, mir=primary)
+                                           release=release)
                 print(f"{ok}/{runs} {profile} parity checks passed", flush=True)
                 total += runs
                 passed += ok

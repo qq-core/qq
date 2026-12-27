@@ -15,7 +15,7 @@ def main():
     args = parser.parse_args()
     qq = args.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq_c11_mir_") as td:
-        tmp = Path(td)
+        tmp = Path(td).resolve()
         driver = build_driver(qq, tmp)
         runs = 0
         for mode in ("full", "strip"):
