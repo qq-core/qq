@@ -70,6 +70,12 @@ def check_review(run, tmp):
             ("client.get#60;A#62;", "client.A.read"), ("client.get#60;B#62;", "client.B.read")} <= edges
     err = run("map", "--mermaid", "--json", "client.qq", code=2, cwd=tmp)
     assert json.loads(err)["errors"][0]["code"] == "E001"
+    for cmd, flag in (("map", "--module"), ("m", "-m")):
+        args = (cmd, "--json", "client.qq", flag)
+        err = run(*args, "", code=2, cwd=tmp)
+        assert json.loads(err)["errors"][0]["code"] == "E001"
+        selected = json.loads(run(*args, "lib", cwd=tmp))
+        assert [mod["m"] for mod in selected["mods"]] == ["lib"]
     flow = run("view", "--flow", "cycle", "client.qq", cwd=tmp)
     assert flow.startswith("flowchart TD\n") and "cycle · L8 · branch" in flow and " · return" in flow
     run("view", "--flow", "get", "client.qq", code=1, cwd=tmp)

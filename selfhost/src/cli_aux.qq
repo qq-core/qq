@@ -388,9 +388,10 @@ cmd_map(st,n uint,summary bool) int uses io alloc mem:
   elif a == "--json": opts.json = true
   elif a == "--timings": timings = true
   elif a == "-m" || a == "--module":
-   if i + 1 >= n: return check_usage(st,n,join2(&fsp,"qq map: missing value for ",a))
-   i++; opts.module = os.argv(i)
-   if str.starts_with(opts.module,"--") || (opts.module in "-m","-s"): return check_usage(st,n,join2(&fsp,"qq map: missing value for ",a))
+   i++
+   opts.module=if i<n: os.argv(i) else: ""
+   if (opts.module in "","-m","-s")||str.starts_with(opts.module,"--"):
+    return check_usage(st,n,join2(&fsp,"qq map: missing value for ",a))
   elif str.starts_with(a, "-"): return check_usage(st,n,join2(&fsp,"qq map: unknown flag ",a))
   else: files.push(a)
   i++
