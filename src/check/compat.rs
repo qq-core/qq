@@ -1,11 +1,11 @@
 use super::collect::Checker;
-use super::fx::FnCtx;
+use super::fx::{FnCtx, NO_TY};
 use super::*;
 use std::borrow::Cow;
 
 pub(super) enum ArgSite<'a> {
     Named(&'a str, usize),
-    Indirect(ExprId, usize),
+    Written(ExprId, usize),
 }
 
 pub(super) fn call_arg_name(arena: &Arena, id: ExprId) -> Option<Cow<'_, str>> {
@@ -13,6 +13,7 @@ pub(super) fn call_arg_name(arena: &Arena, id: ExprId) -> Option<Cow<'_, str>> {
     if let Expr::GenericRef { base, .. } = callee { callee = arena.get_expr(*base).0; }
     match callee {
         Expr::Ident(name) => Some(Cow::Borrowed(name)),
+        Expr::DotIdent(name) => Some(Cow::Owned(format!(".{name}"))),
         Expr::Field { base, name } => Some(match arena.get_expr(*base).0 {
             Expr::Ident(prefix) => Cow::Owned(format!("{prefix}.{name}")),
             _ => Cow::Borrowed(name),
@@ -138,10 +139,12 @@ impl Checker<'_> {
             self.diags.error("E116", span, "type mismatch: each 'move' closure expression has a distinct type");
         } else {
             let msg = match arg {
-                Some(ArgSite::Indirect(callee, index)) => {
+                Some(ArgSite::Written(callee, index)) => {
                     let label = call_arg_name(arena, callee).unwrap_or_else(|| {
                         let ty = self.expr_ty[callee.0 as usize];
-                        if matches!(self.types.get(ty), Ty::Closure { .. }) { "closure" } else { "function pointer" }.into()
+                        if ty != NO_TY && self.is_owned_closure(ty) { "owned closure" }
+                        else if ty != NO_TY && matches!(self.types.get(ty), Ty::Closure { .. }) { "closure" }
+                        else { "function pointer" }.into()
                     });
                     let mut msg = self.type_mismatch(Some(eid), from, to, Some((&label, index)));
                     if let Some(hint) = self.mutable_arg_hint(from, to) {

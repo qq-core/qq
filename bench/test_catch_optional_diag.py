@@ -82,7 +82,7 @@ def check(tool, work):
     assert [r['code'] for r in rows] == ['E108', 'E116'] and rows[-1]['msg'] == CONDITION, rows
     rows = errors('poke(n uint) !bad: fail bad\nmain() uint:\n if x=poke("oops") !_: none:\n  return 1\n 0\n')
     assert [(r['code'], r['line'], r['col'], r['msg']) for r in rows] == [
-        ('E116', 3, 12, "type mismatch: expected 'uint', got 'str'"), ('E116', 3, 7, CONDITION),
+        ('E116', 3, 12, "argument 1 of 'poke' expects 'uint', got 'str'"), ('E116', 3, 7, CONDITION),
     ], rows
     for text in (
         'get() ?uint!bad: fail bad\nmain() uint: (get() catch none) ?? 0\n',

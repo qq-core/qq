@@ -197,7 +197,7 @@ def nominal_mismatches(compilers, source):
         calls.append(call)
         line = imports.count("\n") + len(positions) + len(calls)
         expected.append(("E116", line, call.rindex("f)") + 1,
-                         f"type mismatch: expected '{want}', got '{got}'"))
+                         f"argument 1 of 'take_{slot}' expects '{want}', got '{got}'"))
     source.write_text(imports + "".join(declarations + calls), encoding="utf-8")
     for exe in compilers:
         errors = diagnostics(exe, source)

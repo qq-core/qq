@@ -440,7 +440,7 @@ _mutable_arg_hint(a,b Ty,to uint) str:
 
 _call_arg_name(sm *Sema,callee uint) str:
  c=sm.ctx.exprs[callee]
- if c.kind==EK_IDENT: return c.s
+ if c.kind in EK_IDENT,EK_DOTIDENT: return if c.kind==EK_IDENT: c.s else: pool.join2(&sm.ctx.sp,".",c.s)
  if c.kind==EK_FIELD:
   base=sm.ctx.exprs[c.a]
   return if base.kind==EK_IDENT: pool.join3(&sm.ctx.sp,base.s,".",c.s) else: c.s
@@ -467,7 +467,8 @@ pkg type_mismatch(sm *Sema,id,fr,to uint,name str="",index uint=0,callee uint=NO
   if a!=b { want=a; got=b }
  label=if callee==NO: name else: _call_arg_name(sm,callee)
  if callee!=NO && label.len==0:
-  label=if sm.tys[sm.einfo[callee].ty].kind==K_CLOSURE: "closure" else: "function pointer"
+  t=sm.einfo[callee].ty
+  label=if owned.is_closure(sm,t): "owned closure" elif t<sm.tys.len&&sm.tys[t].kind==K_CLOSURE: "closure" else: "function pointer"
  msg=if label.len==0: f"type mismatch: expected '{want}', got '{got}'"
  else: f"argument {index+1} of '{label}' expects '{want}', got '{got}'"
  if callee!=NO && _const_ptr_or_slice(sm.tys[fr]):

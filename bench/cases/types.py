@@ -133,10 +133,10 @@ take(x bool): _=x
 main() { _=g<uint>(b=7); take("bad"); _=plain(); _=g<uint>(1,b=7) }
 plain(x byte=-2) byte: x
 """,
-        must_contain=(":3:31: error[E116]: type mismatch: expected 'bool', got 'str'",
+        must_contain=(":3:31: error[E116]: argument 1 of 'take' expects 'bool', got 'str'",
                       ":4:14: error[E116]: integer literal -2 out of range for 'byte'",
                       ":1:10: error[E116]: integer literal -1 out of range for 'uint'"),
-        must_not_contain_re=(r"(?s)out of range for '(?:byte|uint)'.*type mismatch|"
+        must_not_contain_re=(r"(?s)out of range for '(?:byte|uint)'.*argument 1 of 'take'|"
                              r"out of range for 'uint'.*out of range for '(?:byte|uint)'|"
                              r"out of range for 'byte'.*out of range for 'byte'"),
         selfhost_strict=True,

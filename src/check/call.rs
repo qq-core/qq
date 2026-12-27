@@ -363,7 +363,7 @@ impl Checker<'_> {
             let exp = (i < n).then(|| match self.types.get(callee_ty) { Ty::FnPtr { params, .. } | Ty::Closure { params, .. } => params[i], _ => unreachable!() });
             let at = self.check_expr(call.arena, ctx, a.value, exp);
             if let Some(et) = exp {
-                let site = super::compat::ArgSite::Indirect(call.callee, i);
+                let site = super::compat::ArgSite::Written(call.callee, i);
                 self.check_argument(call.arena, ctx, a.value, (at, et), None, Some(site));
             }
         }

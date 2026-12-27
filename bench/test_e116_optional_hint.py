@@ -12,7 +12,9 @@ HINT = " (use '??' for a fallback or bind the value with 'if value = opt:')"
 OPTIONAL = "maybe() ?uint: none\n"
 TAKE = "take(x uint) uint: x\n"
 CASES = (
-    (OPTIONAL + TAKE + "main() uint: take(@maybe())\n", "uint", "?uint", True),
+    (OPTIONAL + TAKE + "main() uint: take(@maybe())\n", "uint", "?uint", True, (1, "take")),
+    ("maybe() ?byte: none\npick<T>(x T,n uint) T: x\nmain() byte: pick<byte>(n=2,x=@maybe())\n",
+     "byte", "?byte", True, (2, "pick")),
     (OPTIONAL + "main() uint:\n return @maybe()\n", "uint", "?uint", True),
     (OPTIONAL + "main() uint:\n @x uint=maybe()\n x\n", "uint", "?uint", True),
     ("read(x ?word) uint: @x\n", "uint", "?word", True),
@@ -44,14 +46,15 @@ def check(tool, work):
         return subprocess.run([tool, *flags, source.name], cwd=work, env=settings,
                               capture_output=True, text=True, timeout=20)
 
-    for marked, want, got, hinted in CASES:
+    for marked, want, got, hinted, *callee in CASES:
         offset = marked.index("@")
         line = marked.count("\n", 0, offset) + 1
         column = offset - marked.rfind("\n", 0, offset)
         source.write_text(marked.replace("@", ""))
         result = run("check", "--json")
         report = json.loads(result.stdout)
-        message = f"type mismatch: expected '{want}', got '{got}'" + (HINT if hinted else "")
+        prefix = f"argument {callee[0][0]} of '{callee[0][1]}' expects" if callee else "type mismatch: expected"
+        message = f"{prefix} '{want}', got '{got}'" + (HINT if hinted else "")
         rows = [(e["code"], e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"]]
         assert result.returncode == 1 and report["ok"] is False, (tool, result)
         assert rows == [("E116", source.name, line, column, message)], (tool, source.read_text(), rows)
@@ -68,4 +71,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="qq-optional-hint-") as tmp:
         for tool in (args.qqc, args.qq):
             check(tool.resolve(), Path(tmp))
-    print("PASS four optional payload hints, three mismatch controls and both repairs in each compiler")
+    print("PASS five optional payload hints, three mismatch controls and both repairs in each compiler")

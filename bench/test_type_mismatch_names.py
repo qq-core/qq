@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that type mismatch diagnostics distinguish same-named declarations."""
+"""Check type mismatch names and written call context."""
 
 import argparse
 import json
@@ -13,6 +13,7 @@ PEER = """struct Code: value uint
 enum Kind: One
 struct Holder<T>: item T
 struct Other: value uint
+inspect(x Code): _=x
 """
 
 CASES = (
@@ -26,7 +27,19 @@ forward(x Holder<peer.Code>) Holder<Code>: x""",
     ("""struct Code: value uint
 receive(f Fn(Code) uint): _=f
 forward(f Fn(peer.Code) uint): receive(f)""",
-     "Fn(main.Code) uint", "Fn(peer.Code) uint"),
+     "Fn(main.Code) uint", "Fn(peer.Code) uint", "receive"),
+    ("struct Code: value uint\nforward(x Code): peer.inspect(x)", "peer.Code", "main.Code", "peer.inspect"),
+    ("enum Choice: Value(n uint)\nmake(b bool) Choice: .Value(b)", "uint", "bool", ".Value"),
+    ("iface Reader: read() uint\ntake(x Reader): _=x\nforward(): take(true)", "Reader", "bool", "take"),
+    ("""struct Probe: x uint
+Probe.pick(first bool,second uint,extra uint=4) uint:
+    _=first
+    x+second+extra
+forward(p *Probe,b bool) uint: p.pick(second=b,first=true)""", "uint", "bool", "p.pick"),
+    (
+        "make():\n offset=1\n move |x uint| { x+offset }\nf() uint: make()(true)",
+        "uint", "bool", "owned closure",
+    ),
     ("struct Code: value uint\nforward(x peer.Other) Code: x", "Code", "Other"),
 )
 
@@ -50,13 +63,15 @@ def main():
         path = Path(tmp)
         source = path / "main.qq"
         (path / "peer.qq").write_text(PEER, encoding="utf-8")
-        for program, expected, actual in CASES:
+        for program, expected, actual, *callee in CASES:
             source.write_text("import peer\n" + program + "\n", encoding="utf-8")
             results = [diagnostics(compiler, source) for compiler in compilers]
             assert results[0] == results[1], (program, results)
             errors = results[0]
             assert len(errors) == 1 and errors[0][0] == "E116", (program, errors)
             assert f"'{expected}', got '{actual}'" in errors[0][3], (program, errors)
+            if callee:
+                assert errors[0][3].startswith(f"argument 1 of '{callee[0]}' expects "), (program, errors)
     print(f"Type mismatch names agree in {len(CASES)} cases")
 
 

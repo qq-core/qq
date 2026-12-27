@@ -93,7 +93,7 @@ impl Checker<'_> {
             self.report_record_gap(ctx, fid, call)
         } else { None };
         let mut views = None;
-        let mut arg = |this: &mut Self, ctx: &mut FnCtx, id: ExprId, index: Option<usize>| {
+        let mut arg = |this: &mut Self, ctx: &mut FnCtx, id: ExprId, written: usize, index: Option<usize>| {
             // Leave argument order intact and still check values inside the brace.
             if let Some((head, body)) = gap {
                 if id == head { this.expr_ty[id.0 as usize] = this.types.error; return; }
@@ -117,7 +117,8 @@ impl Checker<'_> {
             }
             if ctx.report && ty != pt && let (ParamList::Fn(fid), Some(i)) = (pl, index)
                 && this.mutable_arg_error(fid, i, ty, call, id) { return; }
-            this.check_argument(call.arena, ctx, id, (ty, pt), param, None);
+            let site = crate::check::compat::ArgSite::Written(call.callee, written);
+            this.check_argument(call.arena, ctx, id, (ty, pt), param, Some(site));
         };
         if !call.args.iter().any(|a| a.name.is_some()) {
             if ctx.report && gap.is_none() && want != call.args.len() {
@@ -125,7 +126,7 @@ impl Checker<'_> {
                 else { let l = self.param_label(pl); self.diags.error("E111", call.span, format!("'{l}' expects {want} argument(s), got {}", call.args.len())); }
             }
             for (i, a) in call.args.iter().enumerate() {
-                arg(self, ctx, a.value, Some(i));
+                arg(self, ctx, a.value, i, Some(i));
             }
             return;
         }
@@ -160,7 +161,7 @@ impl Checker<'_> {
                 }
             };
             if ctx.report { order.push(pidx.unwrap_or(i)); }
-            arg(self, ctx, a.value, pidx);
+            arg(self, ctx, a.value, i, pidx);
         }
         if ctx.report {
             if let ParamList::Fn(fid) = pl && call.args.len() < want { self.check_missing_fn_args(fid, &used, call.span); }
