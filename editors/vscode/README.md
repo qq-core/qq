@@ -43,13 +43,13 @@ Press F2 on a symbol to rename it. The server checks bindings and affected sourc
 
 ## Debug a file or test
 
-On a POSIX host, install Clang and either `lldb-dap` or GDB with DAP support. Check your compiler with `qq help dap`. You don’t need a second VS Code extension.
+On Linux, install Clang and either `lldb-dap` or GDB 14 or newer with Python and DAP support. Check `qq help dap`. VS Code needs only the qq extension.
 
 In `examples/latency`, set a breakpoint on `r=Report{}` in `report.qq`. Open `main.qq` and press F5 or run **qq: Debug File**. Press F10 to step over a line.
 
 To stop there from a test, put the cursor inside `test "nearest ranks and the slow tail"` in `main.qq` and run **qq: Debug Test**. Only that test runs.
 
-Add `recent.len` to Watch. The program shows `4096`. The first call in the test shows `25`.
+At the breakpoint, find the `[]uint` slice in Variables. Its length is `4096` for the program and `25` for the first call in the test. Expand the slice to see its elements.
 
 The extension saves the file and starts `qq dap`. See [debugger setup](https://github.com/qq-core/qq/blob/main/docs/debugging.md) for launch options.
 

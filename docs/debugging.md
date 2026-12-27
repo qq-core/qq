@@ -4,7 +4,7 @@ Start with a source file. The compiler builds a temporary native program with `-
 
 ## Setup
 
-Use a POSIX host with Clang and either `lldb-dap` or GDB 14 or newer with Python and DAP support. Run `qq help dap` to check your compiler.
+On Linux, install Clang and either `lldb-dap` or GDB 14 or newer with Python and DAP support. Run `qq help dap` to check your compiler.
 
 The [VS Code extension](../editors/vscode/README.md#debug-a-file-or-test) includes the value printers. Open a file in a trusted workspace and press F5.
 
