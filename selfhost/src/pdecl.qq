@@ -15,7 +15,10 @@ parse_mod(p *Parser,name str) uint uses alloc mem io:
    errors=p.ctx.errs; items=p.ctx.imp_items.len
    i=_parse_import(p,reexport)
    i.reexport=reexport
-   if p.ctx.errs==errors && reexport && i.kind!=IK_LIST: err_code(p.ctx,"E012",p.file,i.line,i.col,"list the names to re-export after `:`")
+   if p.ctx.errs==errors&&i.kind==IK_LIST&&p.at(TK_AS): p.perr("select symbols by their declared names. Use 'import a/b as m' to alias a module","E012")
+   if p.ctx.errs==errors&&reexport&&i.kind!=IK_LIST:
+    msg=if i.alias.len>0: "use 'pub import a/b: c' to re-export a symbol without a module alias" else: "list the names to re-export after `:`"
+    err_code(p.ctx,"E012",p.file,i.line,i.col,msg)
    if p.ctx.errs==errors: p.ctx.imports.push(i)
    else:
     // A partial path must not reach the resolver.

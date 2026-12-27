@@ -148,6 +148,8 @@ def check(compilers, cwd):
             rows.append([(e["code"], e["line"], e["col"], e["msg"]) for e in result["errors"]])
         assert rows[0] == rows[1] and [e[0] for e in rows[0]] == [code], (text, rows)
 
+    import_alias_diagnostics(compilers, cwd)
+
     write(cwd, "main", "import surface\nmain() uint: surface.count()\n")
     public = "pub import left: count\n"
     write(cwd, "surface", public)
@@ -168,6 +170,25 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-public-import-") as tmp:
         check((args.qqc.resolve(), args.qq.resolve()), Path(tmp))
     print("Public imports agree across calls, layouts, patterns, visibility and warm revisions")
+
+
+def import_alias_diagnostics(compilers, cwd):
+    select = "select symbols by their declared names. Use 'import a/b as m' to alias a module"
+    public = "use 'pub import a/b: c' to re-export a symbol without a module alias"
+    for text, token, msg in (
+        ("import leaf: count as renamed", "as", select),
+        ('pub import "./leaf.qq": count, choose as renamed', "as", select),
+        ("pub import leaf as api: count", "import", public),
+        ("pub import leaf: count as renamed; pub import leaf", "as", select),
+    ):
+        write(cwd, "main", f"{text}\nmain(): return\n")
+        expected = [("E012", 1, text.index(token) + 1, msg)]
+        if ";" in text:
+            expected.append(("E012", 1, text.rindex("import") + 1, "list the names to re-export after `:`"))
+        for exe in compilers:
+            result = json.loads(run(exe, cwd, "check", "--json", status=1))
+            actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in result["errors"]]
+            assert actual == expected, (text, exe, actual)
 
 
 if __name__ == "__main__":

@@ -27,8 +27,16 @@ pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Ar
             let errors = p.diags.items.len();
             let start = p.cur().span;
             let import = p.parse_import(reexport);
-            if p.diags.items.len() == errors && reexport && !matches!(import.items, ImportItems::List(_)) {
-                p.diags.error("E012", start, "list the names to re-export after `:`");
+            if p.diags.items.len() == errors {
+                let selected = matches!(import.items, ImportItems::List(_));
+                if selected && p.at(&TokKind::As) {
+                    p.diags.error("E012", p.cur().span,
+                        "select symbols by their declared names. Use 'import a/b as m' to alias a module");
+                } else if reexport && !selected {
+                    let msg = if import.alias.is_some() { "use 'pub import a/b: c' to re-export a symbol without a module alias" }
+                        else { "list the names to re-export after `:`" };
+                    p.diags.error("E012", start, msg);
+                }
             }
             if p.diags.items.len() == errors {
                 imports.push(import);
