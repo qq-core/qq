@@ -136,6 +136,8 @@ try_neon_axpy(g *AGen, st Stmt, si StmtInfo, eimm, er, eslot uint) uses alloc:
  g.a.lsl_imm(12, 12, 3)
  g.a.adds(14, 10, 12); j_sk3 = g.a.reserve()
  g.a.adds(15, 11, 12); j_sk4 = g.a.reserve()
+ // A top-byte tag can make two views of the same memory compare disjoint.
+ g.a.orr(16,14,15);g.a.lsr_imm(16,16,56);tagged=g.a.reserve()
  g.a.cmp(14, 11); j_ok = g.a.reserve()
  g.a.cmp(15, 10); j_sk5 = g.a.reserve()
  g.a.patch_cc_here(j_ok, a64_asm.CC_LS)
@@ -159,6 +161,7 @@ try_neon_axpy(g *AGen, st Stmt, si StmtInfo, eimm, er, eslot uint) uses alloc:
  st_loc(g, 9, jlid, T_U64)
  g.a.patch_cc_here(j_sk0, a64_asm.CC_LO); g.a.patch_cc_here(j_sk1, a64_asm.CC_LO)
  g.a.patch_cc_here(j_sk2, a64_asm.CC_HS); g.a.patch_cc_here(j_sk3, a64_asm.CC_HS)
+ g.a.patch_cbnz_here(tagged,16)
  g.a.patch_cc_here(j_sk4, a64_asm.CC_HS); g.a.patch_cc_here(j_sk5, a64_asm.CC_HI)
 
 // --- 4. 4-way `k`-unroll-and-jam 16-wide NEON GEMM kernel ---
@@ -230,6 +233,8 @@ try_neon_gemm(g *AGen, st Stmt, si StmtInfo, eimm, er, eslot uint) uses alloc me
  g.a.lsl_imm(11, 11, 3); g.a.adds(11, 1, 11); _sk(g, sk.ptr, &ns, a64_asm.CC_HS, 0)
  g.a.lsl_imm(17, 17, 3); g.a.adds(17, 1, 17); _sk(g, sk.ptr, &ns, a64_asm.CC_HS, 0)
  st64_fp(g, 11, slot)
+ // After checking for wrap, the three ends suffice to detect tagged ranges.
+ g.a.orr(0,15,17)
  g.a.cmp(17, 10); j_cb = g.a.reserve()
  g.a.cmp(15, 11); _sk(g, sk.ptr, &ns, a64_asm.CC_HI, 0)
  g.a.patch_cc_here(j_cb, a64_asm.CC_LS)
@@ -240,6 +245,7 @@ try_neon_gemm(g *AGen, st Stmt, si StmtInfo, eimm, er, eslot uint) uses alloc me
  ld_loc(g, 1, ar.plid, T_U64)
  g.a.lsl_imm(9, 9, 3); g.a.adds(9, 1, 9); _sk(g, sk.ptr, &ns, a64_asm.CC_HS, 0)
  g.a.lsl_imm(15, 15, 3); g.a.adds(15, 1, 15); _sk(g, sk.ptr, &ns, a64_asm.CC_HS, 0)
+ g.a.orr(0,0,15);g.a.lsr_imm(0,0,56);_sk(g,sk.ptr,&ns,17,0)
  g.a.cmp(17, 9); j_ca = g.a.reserve()
  g.a.cmp(15, 11); _sk(g, sk.ptr, &ns, a64_asm.CC_HI, 0)
  g.a.patch_cc_here(j_ca, a64_asm.CC_LS)
