@@ -14,7 +14,7 @@ impl Checker<'_> {
             let ty = inner.unwrap_or(left);
             let fallback = self.check_expr_inner(arena, ctx, rhs, Some(ty), mode);
             let exits = fallback == self.types.void && inner.is_some()
-                && matches!(self.expr_res.get(&rhs), Some(ExprRes::Builtin(_))) && self.is_div_call(arena, rhs);
+                && self.coalesce_operand_exits(arena, rhs);
             if !exits { self.check_compat_expr(arena, ctx, rhs, fallback, ty, arena.get_expr(rhs).1); }
             ty
         };

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -23,10 +24,29 @@ main() uint uses panic:
  if read(9)!=9: return 98
  read(none)
 """
+CONDITIONAL_EXIT = """struct Row: a, b, c uint
+read(value ?Row, arm uint) Row uses io panic:
+ value ?? (if arm==0: trap() elif arm==1: assert(false) else: exit(23))
+nested(value ?uint, a,b bool) uint uses io panic:
+ value ?? (if a { (if b: trap() else: assert(false)) } else {
+  if b { assert(false) } else { exit(23) }
+ })
+main() uint uses io panic:
+ defer print_u(99)
+ row=read(Row{3,5,8},ARM)
+ if row.a+row.b+row.c!=16 || nested(5,true,false)!=5: return 98
+ _=read(none,ARM)
+ 97
+"""
 SHADOWED_VALUE = """read(value ?uint) uint:
  exit=|| 41
  value ?? exit()
-main() uint: read(none)
+choose(value ?uint, yes bool) uint uses panic:
+ trap=|| 42
+ value ?? (if yes: trap() else: assert(false))
+main() uint uses panic:
+ if read(none)!=41 || choose(9,false)!=9: return 98
+ choose(none,true)
 """
 
 RUNTIME = """import std/str
@@ -201,6 +221,19 @@ INVALID = (
     ("returning_void", "wait() {}\nf(x ?uint) uint: x ?? wait()\n", "E116", "got 'void'"),
     ("shadowed_trap", "trap() {}\nf(x ?uint) uint: x ?? trap()\n", "E116", "got 'void'"),
     ("assert_variable", "f(x ?uint, ok bool) uint uses panic: x ?? assert(ok)\n", "E116", "got 'void'"),
+    ("conditional_returning_void", "wait() {}\nf(x ?uint, yes bool) uint uses panic: x ?? (if yes: trap() else: wait())\n",
+     "E116", "got 'void'"),
+    ("conditional_shadowed_trap", "noop() {}\nf(x ?uint, yes bool) uint uses panic:\n trap=|| noop()\n"
+     " x ?? (if yes: assert(false) else: trap())\n", "E116", "got 'void'"),
+    ("conditional_assert_variable", "f(x ?uint, yes,ok bool) uint uses panic: x ?? (if yes: trap() else: assert(ok))\n",
+     "E116", "got 'void'"),
+    ("conditional_incomplete", "f(x ?uint, a,b bool) uint uses panic: x ?? (if a: trap() elif b: assert(false))\n",
+     "E116", "got 'void'"),
+    ("conditional_nested_incomplete", "f(x ?uint, a,b bool) uint uses panic: x ?? (if a: (if b: trap()) else: assert(false))\n",
+     "E116", "got 'void'"),
+    ("conditional_nested_match", "struct Row: a,b,c uint\nf(x ?Row, yes,key bool) Row uses panic:\n"
+     " x ?? (if yes { match key {\n  true => trap()\n  false => assert(false)\n } } else { trap() })\n",
+     "E116", "got 'void'"),
     ("non_optional", "f(x uint) uint uses io: x ?? exit(23)\n", "E116", "got 'void'"),
     ("builtin_effect", "f(x ?uint) uint: x ?? exit(23)\n", "E105", "undeclared effect(s): io"),
     ("builtin_argument", 'f(x ?uint) uint uses io: x ?? exit("bad")\n', "E116", "argument 1 of 'exit'"),
@@ -218,21 +251,25 @@ def run(exe: Path, source: Path, *args: str) -> subprocess.CompletedProcess:
 
 def check_builtin_fallbacks(exe: Path, root: Path, targets: tuple[str, ...]) -> None:
     cases = (
-        ("builtin_exit", BUILTIN_EXIT, 23),
-        ("builtin_trap", BUILTIN_PANIC.replace("FALLBACK", "trap()"), None),
-        ("builtin_assert", BUILTIN_PANIC.replace("FALLBACK", "assert(false)"), None),
-        ("shadowed_value", SHADOWED_VALUE, 41),
+        ("builtin_exit", BUILTIN_EXIT, 23, None),
+        ("builtin_trap", BUILTIN_PANIC.replace("FALLBACK", "trap()"), 1, 4),
+        ("builtin_assert", BUILTIN_PANIC.replace("FALLBACK", "assert(false)"), 1, 1),
+        ("conditional_trap", CONDITIONAL_EXIT.replace("ARM", "0"), 1, 4),
+        ("conditional_assert", CONDITIONAL_EXIT.replace("ARM", "1"), 1, 1),
+        ("conditional_exit", CONDITIONAL_EXIT.replace("ARM", "2"), 23, None),
+        ("shadowed_value", SHADOWED_VALUE, 42, None),
     )
-    for name, text, expected in cases:
+    for name, text, expected, trap in cases:
         source = root / f"{name}.qq"
         source.write_text(text, encoding="utf-8")
         for target in targets:
             proc = run(exe, source, "run", "-t", target)
-            if expected is None:
-                trapped = proc.stderr.startswith("qq trap ") or "trapped with code 0x" in proc.stderr
-                assert (proc.returncode, proc.stdout, trapped) == (1, "", True), (exe, target, name, proc)
-            else:
+            if trap is None:
                 assert (proc.returncode, proc.stdout, proc.stderr) == (expected, "", ""), (exe, target, name, proc)
+            else:
+                report = re.search(r"^(?:qq trap|qqc \[[^]]+\]: trapped with code) (0x[0-9a-f]+|[0-9]+)\b", proc.stderr, re.M)
+                code = int(report[1], 0) if report else None
+                assert (proc.returncode, proc.stdout, code) == (expected, "", trap), (exe, target, name, proc)
 
 
 def main() -> None:
