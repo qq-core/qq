@@ -1,6 +1,5 @@
 /// Preserve qq bindings in C11 debug information without changing symbol linkage.
 import ast.*
-import cgen.*
 import tys.*
 
 _identifier(s str) bool:
@@ -63,14 +62,15 @@ _rows(code []byte):
   if !directive&&!next: code[i]=' '
   directive=next
 
-pkg finish(g *CGen,fid,start uint) uses alloc mem:
- _rows(g.out[start..])
- f=g.sm.fns[fid]
+// Keep source names independent of the other references held by the C generator.
+pkg finish(sm *Sema,out *str.Buf,fid,start uint) uses alloc mem:
+ _rows((*out)[start..])
+ f=sm.fns[fid]
  if f.nlocals==0&&f.recv==NO: return
  use before=str.buf_new();use after=str.buf_new()
- _aliases(g.sm,f,g.out.as_str()[start..],&before,&after)
- n=before.len;size=g.out.len-start
- g.out.reserve(n+after.len);g.out.len+=n
- bytes.copy_within(g.out[..],start+n,start,size)
- _=bytes.copy_slice(g.out[start..start+n],before[..])
- g.out.push_buf(&after)
+ _aliases(sm,f,out.as_str()[start..],&before,&after)
+ n=before.len;size=out.len-start
+ out.reserve(n+after.len);out.len+=n
+ bytes.copy_within((*out)[..],start+n,start,size)
+ _=bytes.copy_slice((*out)[start..start+n],before[..])
+ out.push_buf(&after)

@@ -156,7 +156,7 @@ pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked boo
  cgen_extern.signatures(&g)
  _emit_globals(&g, &r); _emit_fn_decls(&g, &r)
  cgen_extern.thunks(&g, &r)
- _emit_iimpls(&g,&r);_emit_fn_defs(&g,&r,mir)
+ _emit_iimpls(&g,&r);_emit_fn_defs(sm,&g,&r,mir)
  cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if library == none: cframe.emit_main(&g, entry, is_test)
  body = g.out.take()
@@ -477,11 +477,11 @@ emit_line_dir(g *CGen, file, line uint) uses alloc mem:
  if g.out.len > 0 && g.out[g.out.len - 1] != '\n': wb(g, '\n')
  w(g, "#line "); wu(g, line); wb(g, ' '); w_cstr(g, g.debug_paths[file]); wb(g, '\n')
 
-_emit_fn_defs(g *CGen,r *reach.Reach,mir ?*uint):
- for i..g.sm.fns.len:
+_emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
+ for i..sm.fns.len:
   if !r.fn_live[i]: continue
   start=g.out.len
-  if g.has_lines() {f=g.sm.fns[i];emit_line_dir(g,f.file,f.line)}
+  if g.has_lines() {f=sm.fns[i];emit_line_dir(g,f.file,f.line)}
   _emit_fn_sig(g, i); w(g, " {\n")
   if g.need_capture && cgen_proc.is_capture_proc(g.sm, &g.sm.fns[i]):
    w(g, "return qq_capture_proc(qqv_0,qqv_1,qqv_2,qqv_3,qqv_4);\n}\n"); continue
@@ -490,4 +490,4 @@ _emit_fn_defs(g *CGen,r *reach.Reach,mir ?*uint):
    if mir_c11.select(g,i) {(*n)++;w(g,"}\n");continue}
   btop = g.out.len; g.clos_lids.len = 0
   cbody.emit_fn_body(g, i); cframe.splice(g, btop); w(g, "}\n")
-  if g.debug: dap_names.finish(g,i,start)
+  if g.debug: dap_names.finish(sm,&g.out,i,start)
