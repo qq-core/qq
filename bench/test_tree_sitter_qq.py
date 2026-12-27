@@ -43,6 +43,7 @@ def run(cli: Path) -> None:
             os.environ,
             PATH=str(tools) + os.pathsep + os.environ.get("PATH", os.defpath),
             QQ_TREE_SITTER_CLI=str(binary),
+            QQ_TREE_SITTER_SOURCE_ROOT=str(ROOT),
             TREE_SITTER_DIR=str(tmp / "config"),
             TREE_SITTER_LIBDIR=str(tmp / "tree-sitter-lib"),
             XDG_CACHE_HOME=str(tmp / "cache"),
