@@ -314,6 +314,7 @@ OwnedStrMap<V>.get_or_put_with(k str, mk Fn() V uses alloc) *V uses alloc:
  &_ents[ni].1
 
 /// Retains only entries where `keep(key, &val)` returns `true`, dropping removed values and rebuilding the table in place.
+/// Requires the effects of cleaning up `V`.
 OwnedStrMap<V>.retain(keep Fn(str, const *V) bool):
  removed = false; i = 0
  while i < _ents.len:
