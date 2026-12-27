@@ -23,8 +23,8 @@ CSV = {"csv": {"E130": 1}}
 REGEX = {"regex": {"E130": 4}}
 APPS = {
     "hash/hash": {},
-    "http/http": {**HTTP, **SERDE, **VEC},
-    "data/data": {**TOML, **VEC, **SERDE, **BUFIO, **CSV},
+    "http/http": {**HTTP, **VEC},
+    "data/data": {**TOML, **VEC, **BUFIO, **CSV},
     "rg/search": {**VEC, **REGEX},
 }
 
