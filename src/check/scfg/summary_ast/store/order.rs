@@ -145,6 +145,54 @@ impl Walk<'_> {
     }
 }
 
+fn publication_stmt(c: &Checked, sid: StmtId, call: ExprId) -> bool {
+    let arena = &c.program.arena;
+    let e = match *arena.get_stmt(sid).0 {
+        Stmt::Expr(e) => e,
+        Stmt::Assign { target, op: AssignOp::Set, value }
+            if matches!(arena.get_expr(target).0, Expr::Ident(name) if name == "_") =>
+        {
+            value
+        }
+        _ => return false,
+    };
+    let root = match *arena.get_expr(e).0 {
+        Expr::Try(inner) | Expr::Catch { inner, .. } => inner,
+        _ => e,
+    };
+    root == call
+}
+
+// The caller must construct the buffer in the block that executes the publication.
+fn publication_prefix<'a>(
+    c: &'a Checked, body: &'a [StmtId], call: ExprId, remaining: &mut usize, depth: u8,
+) -> Option<&'a [StmtId]> {
+    let Some(left) = remaining.checked_sub(body.len().max(1)) else {
+        *remaining = 0;
+        return None;
+    };
+    *remaining = left;
+    if let Some(i) = body.iter().position(|&sid| publication_stmt(c, sid, call)) {
+        return Some(&body[..=i]);
+    }
+    let depth = depth.checked_sub(1)?;
+    for &sid in body {
+        if *remaining == 0 { break; }
+        let limit = *remaining;
+        let mut find = |child| publication_prefix(c, child, call, remaining, depth);
+        let result = match c.program.arena.get_stmt(sid).0 {
+            Stmt::If { then_body, elifs, else_body, .. } => find(then_body)
+                .or_else(|| elifs.iter().take(limit).find_map(|(_, _, body)| find(body)))
+                .or_else(|| find(else_body)),
+            Stmt::While { body, .. } | Stmt::ForRange { body, .. } | Stmt::ForIter { body, .. } => find(body),
+            Stmt::Match { arms, .. } => arms.iter().take(limit).find_map(|arm| find(&arm.body)),
+            _ => None,
+        };
+        if result.is_some() { return result; }
+    }
+    None
+}
+
 // Earlier publications might pass through an array or another call. Only the first
 // use of a fresh buffer can rule them out, including other arguments to this call.
 pub(in crate::check::scfg) fn fresh_buffer(
@@ -159,6 +207,8 @@ pub(in crate::check::scfg) fn fresh_buffer(
     let Some(ExprRes::Local(name)) = c.expr_res.get(&base) else { return false };
     let ty = c.ty_of(base);
     if !c.is_str_buf_ty(ty) || matches!(c.types.get(ty), Ty::Ptr { .. }) { return false; }
+    let Some((&publish, before)) = publication_prefix(c, body, call, &mut 256, 8).and_then(<[_]>::split_last)
+        else { return false };
     let same = |e| matches!(expr(e), Expr::Ident(_))
         && matches!(c.expr_res.get(&e), Some(ExprRes::Local(n)) if n == name);
     let builtin = |e| {
@@ -166,15 +216,19 @@ pub(in crate::check::scfg) fn fresh_buffer(
         (std_short_name(&c.program.modules, f.module) == Some("str")).then_some(f)
     };
     let mut fresh = false;
-    for &sid in body {
+    for &sid in before {
         let stmt = c.program.arena.get_stmt(sid).0;
         let init = match *stmt {
             Stmt::Assign { target, op: AssignOp::Set, value } if same(target) => Some(value),
-            Stmt::UseBind { name: ref local, value } if local == name => Some(value),
+            Stmt::UseBind { name: ref local, value } | Stmt::DeclVar { name: ref local, value: Some(value), .. }
+                if local == name => Some(value),
             _ => None,
         };
         if let Some(value) = init {
-            if fresh || c.ty_of(value) != ty || !initializes(value) { return false; }
+            if fresh { return false; }
+            // An earlier declaration can have the same name and a distinct CFG binding.
+            if !initializes(value) { continue; }
+            if c.ty_of(value) != ty { return false; }
             let Expr::Call { args, .. } = expr(value) else { return false };
             let Some(f) = builtin(value.0) else { return false };
             if f.recv.is_some() || !matches!(f.name.as_str(), "buf_new" | "buf_from" | "buf_with_cap")
@@ -182,15 +236,11 @@ pub(in crate::check::scfg) fn fresh_buffer(
             fresh = true;
             continue;
         }
-        if let Stmt::Expr(e) = *stmt {
-            let direct = match *expr(e) { Expr::Try(i) | Expr::Catch { inner: i, .. } => i, _ => e };
-            if direct == call { return fresh && unused(c, name, sid, addr); }
-            if fresh && let Expr::Call { callee, args, .. } = expr(e)
-                && let Expr::Field { base, .. } = *expr(*callee) && same(base)
-                && args.len() == 1 && matches!(expr(args[0].value), Expr::Str(_))
-                && builtin(e.0).is_some_and(|f| f.recv.is_some() && f.name == "push") { continue; }
-        }
+        if fresh && let Stmt::Expr(e) = *stmt && let Expr::Call { callee, args, .. } = expr(e)
+            && let Expr::Field { base, .. } = *expr(*callee) && same(base)
+            && args.len() == 1 && matches!(expr(args[0].value), Expr::Str(_))
+            && builtin(e.0).is_some_and(|f| f.recv.is_some() && f.name == "push") { continue; }
         if fresh && !unused(c, name, sid, addr) { return false; }
     }
-    false
+    fresh && unused(c, name, publish, addr)
 }

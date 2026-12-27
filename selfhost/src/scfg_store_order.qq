@@ -119,20 +119,65 @@ _local_address(sm *Sema,cfg const *Scfg,e uint) uint:
  key=scfg_alias.expr_place_key(sm,cfg.fn_id,ex.a)
  if key_root_kind(key)==SC_ROOT_LOCAL&&key_root_only(key)==key: key else: NO
 
+_publication_stmt(ctx const *Ctx,st Stmt,call uint) bool:
+ if st.kind!=SK_EXPR:
+  if st.kind!=SK_ASSIGN||st.b!=AO_SET: return false
+  dst=ctx.exprs[st.a]
+  if dst.kind!=EK_IDENT||dst.s!="_": return false
+ e=if st.kind==SK_EXPR: st.a else: st.c
+ ex=ctx.exprs[e]
+ (if ex.kind in EK_TRY,EK_CATCH: ex.a else: e)==call
+
+struct _PublicationPrefix: start,position uint
+
+// The caller must construct the buffer in the block that executes the publication.
+_publication_prefix(ctx const *Ctx,start,n,call,depth uint,remaining *uint) ?_PublicationPrefix:
+ cost=if n==0: 1 else: n
+ if cost>*remaining { *remaining=0;return none}
+ *remaining-=cost
+ for pos in start..start+n:
+  if _publication_stmt(ctx,ctx.stmts[ctx.ids[pos]],call): return _PublicationPrefix{start pos}
+ if depth==0: return none
+ next=depth-1
+ for pos in start..start+n:
+  if *remaining==0: break
+  st=ctx.stmts[ctx.ids[pos]]
+  if st.kind==SK_IF:
+   d=ctx.ifs[st.a]
+   if hit=_publication_prefix(ctx,d.th_s,d.th_n,call,next,remaining): return hit
+   for i..d.el_n:
+    if *remaining==0: break
+    arm=ctx.elifs[d.el_s+i]
+    if hit=_publication_prefix(ctx,arm.b_s,arm.b_n,call,next,remaining): return hit
+   if hit=_publication_prefix(ctx,d.eb_s,d.eb_n,call,next,remaining): return hit
+  elif st.kind==SK_WHILE:
+   if hit=_publication_prefix(ctx,st.b,st.c,call,next,remaining): return hit
+  elif st.kind in SK_FOR_RANGE,SK_FOR_ITER:
+   if hit=_publication_prefix(ctx,st.c,st.d,call,next,remaining): return hit
+  elif st.kind==SK_MATCH:
+   for i..st.c:
+    if *remaining==0: break
+    arm=ctx.arms[st.b+i]
+    if hit=_publication_prefix(ctx,arm.b_s,arm.b_n,call,next,remaining): return hit
+ none
+
 // Earlier publications might pass through an array or another call. Only the first
 // use of a fresh buffer can rule them out, including other arguments to this call.
 _fresh_buffer(sm *Sema,fid,call,addr uint) bool:
  if fid>=sm.fns.len: return false
  f=sm.fns[fid];base=sm.ctx.exprs[addr].a;lid=sm.einfo[base].r1;ty=sm.einfo[base].ty
  if f.body_n>128||ty>=sm.tys.len||sm.is_ptr(ty)||!view_coerce.is_str_buf_ty(sm,ty): return false
+ remaining=256
+ prefix=_publication_prefix(sm.ctx,f.body_s,f.body_n,call,8,&remaining) else return false
  fresh=false
- for i..f.body_n:
-  pos=f.body_s+i;sid=sm.ctx.ids[pos];st=sm.ctx.stmts[sid]
+ for pos in prefix.start..prefix.position:
+  sid=sm.ctx.ids[pos];st=sm.ctx.stmts[sid]
   init=NO
   if st.kind==SK_ASSIGN&&st.b==AO_SET&&_local(sm,st.a)&&sm.einfo[st.a].r1==lid:
    if !sm.sinfo[sid].is_new: return false
    init=st.c
   elif st.kind==SK_USE&&sm.sinfo[sid].var_id==lid: init=st.a
+  elif st.kind==SK_DECL&&sm.sinfo[sid].var_id==lid: init=st.b
   if init!=NO:
    if fresh||sm.einfo[init].ty!=ty||sm.ctx.exprs[init].kind!=EK_CALL: return false
    ex=sm.ctx.exprs[init];id=resolved_callee_fid(sm,init)
@@ -145,15 +190,13 @@ _fresh_buffer(sm *Sema,fid,call,addr uint) bool:
    fresh=true;continue
   if st.kind==SK_EXPR:
    ex=sm.ctx.exprs[st.a]
-   direct=if ex.kind in EK_TRY,EK_CATCH: ex.a else: st.a
-   if direct==call: return fresh&&scfg_sum_stability.unused(sm,lid,pos,addr)
    if fresh&&ex.kind==EK_CALL&&ex.ival==1&&sm.ctx.exprs[sm.ctx.cargs[ex.d].val].kind==EK_STR:
     fld=sm.ctx.exprs[ex.a];id=resolved_callee_fid(sm,st.a)
     if fld.kind==EK_FIELD&&_local(sm,fld.a)&&sm.einfo[fld.a].r1==lid&&id<sm.fns.len:
      g=sm.fns[id]
      if g.recv!=NO&&g.name=="push"&&safety_util.std_short_name(sm.ctx,g.module)=="str": continue
   if fresh&&!scfg_sum_stability.unused(sm,lid,pos,addr): return false
- false
+ fresh&&scfg_sum_stability.unused(sm,lid,prefix.position,addr)
 
 // Materialize just the newly published view. Leave the source and all previous views invalidated.
 pkg published(sm *Sema,cfg const *Scfg,op ScfgOp,fid,dst,src,current uint,d ScfgDep) bool:

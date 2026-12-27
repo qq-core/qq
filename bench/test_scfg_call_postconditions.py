@@ -26,6 +26,41 @@ main() int uses alloc:
  0
 '''
 
+TOML_SCOPED_FRESH = '''import std/str
+import std/toml
+import std/vec
+main() int uses alloc:
+ for raw in ["{ k = 1 }", "{ k = 2 }"]:
+  pool=str.buf_new()
+  table=vec.new<toml.Kv>()
+  toml.parse_inline_table(raw,&table,&pool) !badtoml: return 2
+  if table.get(0).key!="k": return 1
+ 0
+'''
+
+
+TOML_DISCARDED_FRESH = '''import std/toml
+main() int uses alloc:
+ pool=str.buf_new()
+ table=vec.new<toml.Kv>()
+ _=toml.parse_inline_table("{ k = 1 }",&table,&pool) !badtoml: return 2
+ if table.get(0).key!="k": return 1
+ 0
+'''
+
+
+TOML_SHADOWED_FRESH = '''import std/toml
+main() int uses alloc:
+ pool=str.buf_from("outer")
+ if pool.len!=5: return 3
+ pool str.Buf = str.buf_new()
+ table=vec.new<toml.Kv>()
+ _=toml.parse_inline_table("{k=1}",&table,&pool) !badtoml: return 2
+ if table.get(0).key!="k": return 1
+ 0
+'''
+
+
 TOML_EARLIER = '''import std/str
 import std/toml
 import std/vec
@@ -84,6 +119,9 @@ def main():
         parser.error("Stage 0 and Selfhost must be distinct binaries")
     probes = (
         ("toml_fresh", TOML_FRESH, []),
+        ("toml_scoped_fresh", TOML_SCOPED_FRESH, []),
+        ("toml_discarded_fresh", TOML_DISCARDED_FRESH, []),
+        ("toml_shadowed_fresh", TOML_SHADOWED_FRESH, []),
         ("toml_earlier", TOML_EARLIER, [("E130", 9, 2)]),
         ("toml_later", TOML_LATER, [("E130", 9, 2)]),
     )
