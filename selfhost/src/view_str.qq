@@ -1,4 +1,4 @@
-/// Read explicit std/str predicates on plain text values.
+/// Render explicit std/str operations on plain text values.
 import ast.*
 import view_expr.*
 import view_names
@@ -34,13 +34,13 @@ _text(use v *View,id uint) bool:
   elif e.kind==EK_CALL:
    f=exprs[e.a]
    if f.kind==EK_IDENT&&f.s=="arg": return v.available("arg")
-   if !(f.s in "trim","trim_left","trim_right")||!_standard(v,f): return typed
+   if !(f.s in "trim","trim_left","trim_right")||!_standard(v,&f): return typed
    if tree.explicit_args(&e)!=1||cargs[e.d].val>=id: return false
    id=cargs[e.d].val;typed=false
   else: return typed
  false
 
-_standard(use v *View,f Expr) bool:
+_standard(use v *View,f const *Expr) bool:
  with tree
  ns=""
  if f.kind==EK_FIELD:
@@ -62,26 +62,63 @@ _standard(use v *View,f Expr) bool:
   if d.name==symbol&&d.kind in DK_FN,DK_EXTERN: return false
  !view_names.type_parameter(v,"str")&&!view_names.type_parameter(v,symbol)
 
+_predicate(use v *View,e,f const *Expr) bool:
+ f.s in "starts_with","ends_with","contains"&&tree.explicit_args(e)==2&&_standard(v,f)
+
 pkg boolean(use v *View,e Expr) bool:
  if e.kind!=EK_CALL||e.c!=0: return false
  f=tree.exprs[e.a]
- f.s in "starts_with","ends_with","contains"&&tree.explicit_args(&e)==2&&_standard(v,f)
+ _predicate(v,&e,&f)
 
-pkg predicate(use v *View,e Expr,outer uint,negative bool=false) bool uses alloc:
+_go_method(use v *View,f const *Expr,word str) bool uses alloc:
+ if modules.len==0||modules[modules.len-1].slot!=NO-1: return false
+ name=modules[modules.len-1].name
+ v.qualify(name)
+ if f.kind==EK_FIELD: view_sites.word(v,tree.exprs[f.a].s,name) else: v.put(name)
+ v.put(".");view_sites.word(v,f.s,word)
+ v.put("(");v.hint(view_layout.ARGS)
+ true
+
+_trim(use v *View,e,f const *Expr) bool uses alloc:
  with tree
- if !boolean(v,e): return false
+ if e.line==0||e.end==0||in_string&&lang==PY: return false
+ if tree.explicit_args(e)!=1||!_standard(v,f): return false
+ a=cargs[e.d];item=&exprs[a.val]
+ stop=if e.line<idx.offs.len: idx.offs[e.line] else: src.len
+ if a.has_name||e.end as uint>stop||item.line!=e.line||f.line!=e.line: return false
+ if f.kind==EK_FIELD&&exprs[f.a].line!=e.line: return false
+ if !(lang==GO&&item.kind==EK_STR)&&!_text(v,a.val): return false
+ left=f.s!="trim_right";right=f.s!="trim_left"
+ // qq trims space, tab, carriage return and line feed.
+ cutset="\" \\t\\r\\n\""
+ if lang==GO:
+  word=if !left: "TrimRight" elif !right: "TrimLeft" else: "Trim"
+  if !_go_method(v,f,word): return false
+  v.expr(a.val);v.comma();v.put(cutset);v.hint(view_layout.END);v.put(")")
+ else:
+  v.expr(a.val,11);v.put(".")
+  if lang==PY:
+   word=if !left: "rstrip" elif !right: "lstrip" else: "strip"
+   view_sites.word(v,f.s,word);v.put("(");v.put(cutset);v.put(")")
+  else:
+   view_sites.word(v,f.s,"replace")
+   if !left: v.put("(/[ \\t\\r\\n]+$/, \"\")")
+   elif !right: v.put("(/^[ \\t\\r\\n]+/, \"\")")
+   else: v.put("(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, \"\")")
+ true
+
+pkg call(use v *View,e Expr,outer uint,negative bool=false) bool uses alloc:
+ with tree
+ if e.c!=0: return false
  f=exprs[e.a]
- if negative&&f.s!="contains": return false
+ if !negative&&f.s in "trim","trim_left","trim_right": return _trim(v,&e,&f)
+ if (negative&&f.s!="contains")||!_predicate(v,&e,&f): return false
  a=cargs[e.d];b=cargs[e.d+1]
  if a.has_name||b.has_name||!_text(v,a.val)||!_text(v,b.val): return false
  if lang==GO:
-  if modules.len==0||modules[modules.len-1].slot!=NO-1: return false
-  name=modules[modules.len-1].name
-  v.qualify(name)
-  if f.kind==EK_FIELD: view_sites.word(v,exprs[f.a].s,name) else: v.put(name)
   word=if f.s=="starts_with": "HasPrefix" elif f.s=="ends_with": "HasSuffix" else: "Contains"
-  v.put(".");view_sites.word(v,f.s,word)
-  v.put("(");v.hint(view_layout.ARGS);v.expr(a.val);v.comma();v.expr(b.val);v.hint(view_layout.END);v.put(")")
+  if !_go_method(v,&f,word): return false
+  v.expr(a.val);v.comma();v.expr(b.val);v.hint(view_layout.END);v.put(")")
  elif lang==PY&&f.s=="contains":
   if outer>=3: v.put("(")
   v.expr(b.val);v.put(if negative: " not " else: " ");view_sites.word(v,f.s,"in");v.put(" ");v.expr(a.val)
