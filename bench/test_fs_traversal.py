@@ -186,9 +186,11 @@ def windows_copy_long(wine, exe, work, settings):
         dst = parent / "copied"
         dst.write_bytes(b"previous bytes")
         target = prefix + str(dst).replace("/", "\\")
-        assert len(os.fsencode(target)) - len(dst.name) == length
+        if len(os.fsencode(target)) - len(dst.name) != length:
+            raise AssertionError(f"unexpected Windows copy prefix length for {length}")
         run([wine, exe, "--copy-replace", target], work, settings)
-        assert list(parent.iterdir()) == [dst] and dst.read_bytes() == data
+        if list(parent.iterdir()) != [dst] or dst.read_bytes() != data:
+            raise AssertionError(f"Windows copy at prefix length {length} did not publish cleanly")
 
 
 def windows_aliases(qq, tmp, settings):
