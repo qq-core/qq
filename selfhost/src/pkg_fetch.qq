@@ -222,116 +222,22 @@ fetch_index_text(sp *Pool,url str,max_bytes uint,err *str) str uses io alloc mem
  if !ok {rb.close();return ""}
  sp.take(&rb)
 
-_ensure_parents(sp *Pool,root str,rel str,include_last bool,err *str) str uses io alloc mem:
- cur=sp.dup(root)
- i=0
- while i < rel.len:
-  st=i
-  while i < rel.len&&rel[i]!='/': i++
-  seg=rel[st..i]
-  if i < rel.len: i++
-  if seg.len==0||seg==".": continue
-  more=has_rel_seg(rel[i..])
-  cur=join_raw(sp,cur,seg)
-  if more||include_last:
-   k=fs.path_kind(cur)
-   if k==fs.PK_MISSING:
-    ok=true
-    fs.make_dir(cur) !_: ok=false
-    if !ok { *err="tar_mkdir";return ""}
-   elif k!=fs.PK_DIR:
-    *err=if k==fs.PK_LINK: "tar_symlink" else: "tar_collision"
-    return ""
-  else:
-   k=fs.path_kind(cur)
-   if k!=fs.PK_MISSING { *err=if k==fs.PK_LINK: "tar_symlink" else: "tar_dup";return ""}
- cur
-
-_step_dir_at(cur const *fs.Dir,seg str,err *str) fs.Dir!io uses io mem:
- cur.open_dir(seg) !_:
-  k=cur.kind(seg) !_: fs.PK_OTHER
-  if k==fs.PK_MISSING:
-   cur.mkdir(seg) !_: { *err="tar_mkdir";fail io}
-   return cur.open_dir(seg) !_: { *err="tar_mkdir";fail io}
-  *err=if k==fs.PK_LINK: "tar_symlink" else: "tar_collision"
-  fail io
-
-_write_entry_at(cur const *fs.Dir,seg,data str,err *str) bool uses io mem:
- f=cur.create_exclusive(seg) !_:
-  k=cur.kind(seg) !_: fs.PK_OTHER
-  *err=if k==fs.PK_LINK: "tar_symlink" else: "tar_dup"
-  return false
- wok=true
- f.write_all(data) !_: wok=false
- cok=true
- f.close_checked() !_: cok=false
- if !wok||!cok {_=cur.unlink(seg);*err="tar_write";return false}
- true
-
-_extract_entry_at(cur const *fs.Dir,rel str,is_dir bool,data str,err *str,depth uint=0) bool uses io mem:
- i=0
- while i < rel.len:
-  st=i
-  while i < rel.len&&rel[i]!='/': i++
-  seg=rel[st..i]
-  if i < rel.len: i++
-  if seg.len==0||seg==".": continue
-  more=has_rel_seg(rel[i..])
-  if more||is_dir:
-   if depth>=128 { *err="tar_unsafe_path";return false}
-   next=_step_dir_at(cur,seg,err) !_: return false
-   if !more: return true
-   return _extract_entry_at(&next,rel[i..],is_dir,data,err,depth+1)
-  return _write_entry_at(cur,seg,data,err)
- true
-
-// Isolated in-process gzip/tar call sites (matched against live std/gzip.qq & std/tar.qq).
-//   gzip.decompress_str(s str, max_out uint) str.Buf!badgzip|bomb|crc uses alloc
-//   tar.parse_str(s str, max_entries uint, max_total uint) tar.Archive!badtar|unsafe|limit uses alloc
-//   tar.Archive.entry_name(i) str, entry_data(i) str, entries.ptr[i].is_dir bool, close()
 extract_tgz(sp *Pool,archive str,dest str,err *str) bool uses io alloc mem:
  gz_buf=str.buf_new()
  if !_read_real_capped(sp,archive,MAX_GZ_BYTES,"read_tgz","tgz_too_big",&gz_buf,err) {gz_buf.close();return false}
  pinned=fs.dir_ops_supported()
  if !pinned&&!require_real_dir(sp,dest,err) {gz_buf.close();return false}
- tar_buf=gzip.decompress_str(gz_buf.as_str(),MAX_GZ_BYTES) !_:
+ use tar_buf=gzip.decompress_str(gz_buf.as_str(),MAX_GZ_BYTES) !_:
   gz_buf.close()
   *err="bad_gzip";return false
  gz_buf.close()
- ar=tar.parse_str(tar_buf.as_str(),MAX_TAR_ENTRIES,MAX_TAR_BYTES) !_:
-  tar_buf.close();*err="bad_tar";return false
- ok=true
- if pinned:
-  root_dir=fs.open_dir(dest) !_:
-   if require_real_dir(sp,dest,err): *err=join2(sp,"symlink:",dest)
-   ar.close();tar_buf.close();return false
-  for i..ar.len():
-   nm=ar.entry_name(i)
-   if !is_safe_rel_path(nm) { *err="tar_unsafe_path";ok=false;break}
-   if ar.entries[i].is_dir:
-    if has_rel_seg(nm)&&!_extract_entry_at(&root_dir,nm,true,"",err) {ok=false;break}
-   else:
-    if !has_rel_seg(nm) { *err="tar_empty_name";ok=false;break}
-    if !_extract_entry_at(&root_dir,nm,false,ar.entry_data(i),err) {ok=false;break}
- else:
-  for i..ar.len():
-   nm=ar.entry_name(i)
-   if !is_safe_rel_path(nm) { *err="tar_unsafe_path";ok=false;break}
-   if ar.entries[i].is_dir:
-    if has_rel_seg(nm):
-     if _ensure_parents(sp,dest,nm,true,err).len==0 {ok=false;break}
-   else:
-    if !has_rel_seg(nm) { *err="tar_empty_name";ok=false;break}
-    tgt=_ensure_parents(sp,dest,nm,false,err)
-    if tgt.len==0 {ok=false;break}
-    if fs.path_kind(tgt)!=fs.PK_MISSING { *err="tar_dup";ok=false;break}
-    fd=open_fd(tgt,4,0o600)
-    if fd < 0 { *err="tar_dup";ok=false;break}
-    wok=io.write_all_fd(fd,ar.entry_data(i))
-    if close_fd(fd as uint)!=0||!wok {_=remove_file(tgt);*err="tar_write";ok=false;break}
- ar.close()
- tar_buf.close()
- ok
+ use ar=tar.parse_str(tar_buf.as_str(),MAX_TAR_ENTRIES,MAX_TAR_BYTES) !_:
+  *err="bad_tar";return false
+ if !pinned: return pkg_unpack.write(sp,&ar,dest,none,err)
+ root=fs.open_dir(dest) !_:
+  if require_real_dir(sp,dest,err): *err=join2(sp,"symlink:",dest)
+  return false
+ pkg_unpack.write(sp,&ar,dest,&root,err)
 
 pick_extracted_root(sp *Pool,extract str,exp_sha str,err *str) str uses io alloc mem:
  dl=fs.list_dir(extract) !_:

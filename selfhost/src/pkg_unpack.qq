@@ -1,0 +1,82 @@
+import pkg_cache.*
+import pool.*
+
+_ensure_parents(sp *Pool,root str,rel str,include_last bool,err *str) str uses io alloc mem:
+ cur=sp.dup(root)
+ parts=str.split_by(rel,'/')
+ while parts.next() as seg:
+  if seg.len==0||seg==".": continue
+  more=has_rel_seg(rel[parts.pos..])
+  cur=join_raw(sp,cur,seg)
+  if more||include_last:
+   k=fs.path_kind(cur)
+   if k==fs.PK_MISSING:
+    ok=true
+    fs.make_dir(cur) !_: ok=false
+    if !ok { *err="tar_mkdir";return ""}
+   elif k!=fs.PK_DIR:
+    *err=if k==fs.PK_LINK: "tar_symlink" else: "tar_collision"
+    return ""
+  else:
+   k=fs.path_kind(cur)
+   if k!=fs.PK_MISSING { *err=if k==fs.PK_LINK: "tar_symlink" else: "tar_dup";return ""}
+ cur
+
+_step_dir_at(cur const *fs.Dir,seg str,err *str) fs.Dir!io uses io mem:
+ cur.open_dir(seg) !_:
+  k=cur.kind(seg) !_: fs.PK_OTHER
+  if k==fs.PK_MISSING:
+   cur.mkdir(seg) !_: { *err="tar_mkdir";fail io}
+   return cur.open_dir(seg) !_: { *err="tar_mkdir";fail io}
+  *err=if k==fs.PK_LINK: "tar_symlink" else: "tar_collision"
+  fail io
+
+_write_entry_at(cur const *fs.Dir,seg,data str,err *str) bool uses io mem:
+ f=cur.create_exclusive(seg) !_:
+  k=cur.kind(seg) !_: fs.PK_OTHER
+  *err=if k==fs.PK_LINK: "tar_symlink" else: "tar_dup"
+  return false
+ wok=true
+ f.write_all(data) !_: wok=false
+ cok=true
+ f.close_checked() !_: cok=false
+ if !wok||!cok {_=cur.unlink(seg);*err="tar_write";return false}
+ true
+
+_extract_entry_at(cur const *fs.Dir,rel str,is_dir bool,data str,err *str,depth uint=0) bool uses io mem:
+ parts=str.split_by(rel,'/')
+ while parts.next() as seg:
+  if seg.len==0||seg==".": continue
+  more=has_rel_seg(rel[parts.pos..])
+  if more||is_dir:
+   if depth>=128 { *err="tar_unsafe_path";return false}
+   next=_step_dir_at(cur,seg,err) !_: return false
+   if !more: return true
+   return _extract_entry_at(&next,rel[parts.pos..],is_dir,data,err,depth+1)
+  return _write_entry_at(cur,seg,data,err)
+ true
+
+_write_path(sp *Pool,dest,nm str,is_dir bool,data str,err *str) bool uses io alloc mem:
+ tgt=_ensure_parents(sp,dest,nm,is_dir,err)
+ if tgt.len==0: return false
+ if is_dir: return true
+ if fs.path_kind(tgt)!=fs.PK_MISSING { *err="tar_dup";return false}
+ fd=open_fd(tgt,4,0o600)
+ if fd < 0 { *err="tar_dup";return false}
+ wok=io.write_all_fd(fd,data)
+ if close_fd(fd as uint)!=0||!wok {_=remove_file(tgt);*err="tar_write";return false}
+ true
+
+pkg write(sp *Pool,ar const *tar.Archive,dest str,root ?const *fs.Dir,err *str) bool uses io alloc mem:
+ for i..ar.len():
+  nm=ar.entry_name(i)
+  if !is_safe_rel_path(nm) { *err="tar_unsafe_path";return false}
+  is_dir=ar.entries[i].is_dir
+  if !has_rel_seg(nm):
+   if is_dir: continue
+   *err="tar_empty_name";return false
+  data=if is_dir: "" else: ar.entry_data(i)
+  if dir=root:
+   if !_extract_entry_at(dir,nm,is_dir,data,err): return false
+  elif !_write_path(sp,dest,nm,is_dir,data,err): return false
+ true
