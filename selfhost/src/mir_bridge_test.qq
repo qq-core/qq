@@ -202,3 +202,10 @@ main() int uses io:
  pos=0
  (f(arg(1),&pos)??0) as int
 ",0)
+
+test "MIR keeps incoming registers through a short-circuit comparison chain":
+ _check(r"absent(v,a,b,c,d uint) bool: v==~0||(v!=a&&v!=b&&v!=c&&v!=d)
+main() int uses io:
+ f fn(uint,uint,uint,uint,uint) bool=absent
+ f(arg(1).len,1,2,3,4) as int
+",1)

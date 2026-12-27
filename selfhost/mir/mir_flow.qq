@@ -196,9 +196,35 @@ emit_ordered<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool use
 // Entry homes have already been bound. Coalescing keeps them fixed and
 // checks the plan before and after any changes to the parallel copies.
 emit_entry<T>(g *T,m const *Mir,p *Plan,home uint=ABSENT) bool uses alloc:
- if p.moves.len==0: return emit(g,m,p)
+ emit_bound(g,m,p,Scalar{},Scalar{},home)
+
+// Constant propagation can number a join before one of its incoming
+// blocks. Remove all blocks whose predecessors have already been seen
+// to distinguish those edges from actual cycles.
+_cyclic(m const *Mir) bool uses alloc:
+ if !has_loop(m): return false
+ n=m.blocks.len
+ use incoming=vec.zeros<uint>(n)
+ for b in m.blocks:
+  for j..edges(b.term):
+   target=edge_at(b.term,j).target
+   if target==0||target>=n: return true
+   incoming[target]++
+ use ready=vec.new<uint>()
+ ready.push(0)
+ while i=ready.pop():
+  n--
+  t=m.blocks[i].term
+  for j..edges(t):
+   dst=edge_at(t,j).target
+   incoming[dst]--
+   if incoming[dst]==0: ready.push(dst)
+ n!=0
+
+emit_bound<T,S,W>(g *T,m const *Mir,p *Plan,selector S,words W,home uint=ABSENT,coalesce_loops bool=true) bool uses alloc:
+ if p.moves.len==0||(!coalesce_loops&&_cyclic(m)): return emit_ordered(g,m,p,selector,words)
  if !mir_coalesce.coalesce(m,p,0,home): return false
- _emit(g,m,p,Scalar{},Scalar{})
+ _emit(g,m,p,selector,words)
 
 _emit<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc:
  for i..m.blocks[0].params:
