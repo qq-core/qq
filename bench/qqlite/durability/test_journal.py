@@ -28,7 +28,7 @@ def fixture(path, size):
     return path.read_bytes()
 
 
-def spill(path, mode):
+def spill(path, mode, initial=False):
     db = sqlite3.connect(path)
     selected = db.execute("PRAGMA journal_mode=" + mode).fetchone()[0]
     if selected != mode.lower():
@@ -36,8 +36,14 @@ def spill(path, mode):
     db.execute("PRAGMA synchronous=FULL")
     db.execute("PRAGMA cache_size=3")
     db.execute("PRAGMA cache_spill=ON")
+    if initial:
+        db.execute("PRAGMA page_size=512")
     db.execute("BEGIN IMMEDIATE")
-    db.execute("UPDATE t SET data=zeroblob(length(data))")
+    if initial:
+        db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, data BLOB)")
+        db.executemany("INSERT INTO t VALUES (?, zeroblob(360))", ((i,) for i in range(1, 25)))
+    else:
+        db.execute("UPDATE t SET data=zeroblob(length(data))")
     os._exit(0)  # Release the locks without letting SQLite roll back.
 
 
@@ -112,7 +118,7 @@ def malformed(exe, path, database, log, size, sector):
     for n in (1, 7, 8, 12, 16, 27, 28, sector - 1, sector + 4, last, last + size, len(log) - 1):
         reject(exe, path, database, log[:n])
     pages = len(database) // size
-    for pos, bad in ((8, 0), (8, pages - 1), (8, 0xFFFFFFFE), (16, 0xFFFFFFFF), (20, 0), (24, 513),
+    for pos, bad in ((8, 0), (8, pages - 1), (8, 0xFFFFFFFE), (16, 0), (16, 0xFFFFFFFF), (20, 0), (24, 513),
                      (sector, 0), (last, 1), (last, 0xFFFFFFFF)):
         reject(exe, path, database, replace(log, pos, bad))
     for pos in (last + 4 + size - 200, len(log) - 1):
@@ -248,6 +254,32 @@ def recover_shrink(exe, path, original, size, fault):
             compare(exe, path, torn, log, before)
 
 
+def recover_initial(exe, path, fault):
+    for mode in ("delete", "truncate", "persist"):
+        prepare(path, b"", b"")
+        subprocess.run([sys.executable, "-B", __file__, "--spill-initial", path, mode], check=True, timeout=20)
+        damaged, log = path.read_bytes(), journal(path).read_bytes()
+        if not damaged or len(log) < 28 or not log.startswith(MAGIC):
+            raise ValueError(f"expected a SQLite spill during initialization in {mode}")
+        if struct.unpack_from(">I", log, 16)[0] != 0:
+            raise ValueError("expected an empty database preimage")
+        if fault and mode == "delete":
+            invoke(exe, path, codes=(5,), injection=(fault, "ftruncate:1:fail"))
+            if path.read_bytes() != damaged or journal(path).read_bytes() != log:
+                raise ValueError("failed truncation changed the database or journal")
+        invoke(exe, path)
+        if path.stat().st_size or journal(path).stat().st_size:
+            raise ValueError("QQ recovery did not restore the empty database")
+        prepare(path, damaged, log)
+        with closing(sqlite3.connect(path)) as db:
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("SQLite did not recover the initial transaction")
+            if db.execute("SELECT count(*) FROM sqlite_schema").fetchone() != (0,):
+                raise ValueError("initial transaction unexpectedly survived")
+        if path.stat().st_size:
+            raise ValueError("SQLite did not restore the empty database")
+
+
 def boundaries(exe, path, original):
     size = 512
     # Invalidate the header page count as in a legacy database. Publishing
@@ -334,13 +366,14 @@ def exercise(exe, folder, fault):
             boundaries(exe, path, original)
         if size == 4096:
             contend(exe, path, original)
-    print(f"PASS {exe.name} rollback, 5 SQLite spills, 24 comparisons, 41 rejected layouts, 24 updates"
-          + (", 25 injected faults" if fault else ""))
+    recover_initial(exe, folder / "journal-initial.db", fault)
+    print(f"PASS {exe.name} rollback, 8 SQLite spills, 27 comparisons, 42 rejected layouts, 24 updates"
+          + (", 26 injected faults" if fault else ""))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--spill":
-        spill(*sys.argv[2:])
+    if len(sys.argv) == 4 and sys.argv[1] in ("--spill", "--spill-initial"):
+        spill(*sys.argv[2:], initial=sys.argv[1] == "--spill-initial")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--fault", type=Path)

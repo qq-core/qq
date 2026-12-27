@@ -141,14 +141,16 @@ pkg restore(db,log *fs.File,length uint) uint!Err uses alloc io:
  sector=bytes.read_u32_be(h[..],20)
  size=bytes.read_u32_be(h[..],24)
  _power(sector,32)&&_power(size,512) else corrupt
- count>0&&count<=_LIMIT/size else unsupported
+ count<=_LIMIT/size else unsupported
  existing=db.size()?
  existing<=_LIMIT else unsupported
  length>=sector&&count<=(existing+size-1)/size+length/(size+8) else corrupt
  plan=_Plan{=size =sector pages=vec.filled(count,_Entry{})}
  scratch=vec.zeros<byte>(size+8)
  plan._scan(log,length,scratch[..])?
- plan._check(db,log,scratch[..],existing)?
+ // The first transaction can spill pages into an empty database. Its
+ // zero-page preimage needs no page-header check or page writes.
+ if count!=0: plan._check(db,log,scratch[..],existing)?
  log.sync()?
  for i..count:
   entry=plan.pages[i]
