@@ -10,7 +10,7 @@ pkg word(use v *View,name,spelling str) uses alloc:
   if start=suggest.name_start(tree,Expr{s=name}): sites.push(Site{out.len start name.len spelling.len})
  out.push(spelling)
 
-_on_row(use v *View,source,row uint) bool:
+pkg on_row(use v *View,source,row uint) bool:
  if row==0||row>idx.offs.len: return false
  source>=idx.offs[row-1]&&(row==idx.offs.len||source<idx.offs[row])
 
@@ -22,7 +22,7 @@ pkg assignment_rows(use v *View,lhs,mark,first,offset uint):
   site=sites[sites.len-1]
   kept=mark
   if source=suggest.name_start(tree,e):
-   if site.source==source&&_on_row(v,source,lines[lines.len-1]):
+   if site.source==source&&on_row(v,source,lines[lines.len-1]):
     sites[kept]=site;kept++
   sites.truncate(kept);return
  retain_rows(v,mark,first,offset)
@@ -37,7 +37,7 @@ pkg retain_rows(use v *View,mark,first,offset uint):
     if out[at]=='\n': row++
     at++
    }
-  if !_on_row(v,site.source,lines[row-1]): continue
+  if !on_row(v,site.source,lines[row-1]): continue
   sites[kept]=site;kept++
  sites.truncate(kept)
 
@@ -46,6 +46,10 @@ _write(buf *Buf,s const *Site) uses alloc:
  buf.push_u64(s.source);buf.push_byte(',');buf.push_u64(s.size)
  if s.shown!=0 {buf.push_byte(',');buf.push_u64(s.shown)}
  buf.push_byte(']')
+
+// A selector inside an interpolation also has a parser-recorded span.
+_interpolated_number(src str,t tok.Tok,s Site) bool:
+ t.kind==tok.TK_FSTR&&s.size>0&&s.source>t.start&&s.source+s.size<t.start+t.len&&str.is_digit(src[s.source])
 
 // Existing readers consume triples of equal-width tokens. A separate list
 // carries both widths for translated words, including equal-width renames.
@@ -69,11 +73,15 @@ pkg append(use v *View,tokens const *Vec<tok.Tok>,output str,result *Buf) uses a
      _write(&links,&Site{site.view site.source t.len site.size})
      continue
    elif t.len!=site.size: continue
-  elif lo>0&&view_format.identifier(src,tokens[lo-1],*site): kind=tok.TK_IDENT
+  elif lo>0:
+   parent=tokens[lo-1]
+   if view_format.identifier(src,parent,*site): kind=tok.TK_IDENT
+   elif site.shown>0&&_interpolated_number(src,parent,*site): kind=tok.TK_INT
+   else: continue
   else: continue
   if site.shown!=0:
    end=site.view+site.shown
-   if kind!=tok.TK_IDENT||end>output.len: continue
+   if !(kind in tok.TK_IDENT,tok.TK_INT)||end>output.len: continue
    if site.view>0&&str.is_alnum(output[site.view-1])||end<output.len&&str.is_alnum(output[end]): continue
    if links.len>0: links.push_byte(',')
    _write(&links,site)

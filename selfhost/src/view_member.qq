@@ -1,0 +1,74 @@
+/// Resolve positional selectors against the local receiver type before choosing a spelling.
+import ast.*
+import view_expr.*
+
+_index(name str) ?uint:
+ if name.len<2||name[0]!='_'||!str.is_digit(name[1])||name.len>2&&name[1]=='0': return none
+ i=str.parse_u64_strict(name[1..]) !_ {return none}
+ i
+
+// The parser keeps the numeric token span alongside the normalized name.
+_slot(e Expr) ?uint: if e.c>0: e.ival else: _index(e.s)
+
+_unptr(ctx const *Ctx,ty uint) uint:
+ if ty<ctx.tys.len&&ctx.tys[ty].kind==TE_PTR: ctx.tys[ty].a else: ty
+
+pkg field_type(ctx const *Ctx,ty uint,name str) uint:
+ t=_unptr(ctx,ty)
+ if t<ctx.tys.len&&ctx.tys[t].kind==TE_TUPLE:
+  tuple=ctx.tys[t]
+  if i=_index(name): if i<tuple.b: return ctx.ids[tuple.a+i]
+  return NO
+ if f=view_names.local_field(ctx,ty,name): return f.ty
+ NO
+
+_arity(use v *View,id,ty uint) uint:
+ with tree
+ t=_unptr(tree,ty)
+ if t<tys.len: return if tys[t].kind==TE_TUPLE: tys[t].b else: 0
+ // An inferred local may still have a source-backed tuple initializer.
+ value=exprs[id]
+ if value.kind==EK_IDENT:
+  b=v.binding(value.s) else return 0
+  if b.tuple_pair: return 2
+  if b.ty!=NO||!b.has_initial||b.initial>=id: return 0
+  value=exprs[b.initial]
+ if value.kind==EK_STRUCT&&value.a==NO&&value.flag: value.c else: 0
+
+pkg tuple_destination(use v *View,e Expr) bool:
+ if _slot(e)==none: return false
+ _arity(v,e.a,view_names.expr_type(v,e.a))>0
+
+pkg render(use v *View,e Expr) bool uses alloc:
+ with tree
+ i=_slot(e) else return false
+ ty=view_names.expr_type(v,e.a)
+ arity=_arity(v,e.a,ty)
+ numeric=e.c>0
+ if arity==0&&!numeric: return false
+ t=_unptr(tree,ty)
+ known_record=arity==0&&t<tys.len&&!(tys[t].kind==TE_NAMED&&view_names.type_parameter(v,tys[t].s))&&view_names.local_field(tree,ty,e.s)!=none
+ // Go function returns are separate values. A selector needs a stored tuple.
+ tuple_value=arity>0&&i<arity&&(lang!=GO||exprs[e.a].kind in EK_IDENT,EK_FIELD,EK_STRUCT,EK_INDEX,EK_DEREF)
+ // Keep an unproved selector in qq even when the rest of the expression projects.
+ keep=!(known_record||tuple_value)||exprs[e.a].kind==EK_TRY
+ source=if numeric: e.b else: suggest.name_start(tree,e) ??NO
+ size=if numeric: e.c else: e.s.len
+ pointer=!keep&&ty<tys.len&&tys[ty].kind==TE_PTR&&lang!=GO
+ if pointer: v.helper("deref")
+ v.expr(e.a,11)
+ if raw: return true
+ if pointer: v.put(")")
+ if source!=NO&&(lines.len==0||!view_sites.on_row(v,source,lines[lines.len-1])) {raw=true;return true}
+ index=tuple_value&&!keep&&lang!=GO
+ v.put(if index: "[" else: ".")
+ at=out.len
+ if keep:
+  inline_qq=true
+  out.push(if source==NO: e.s else: src[source..source+size])
+ elif index: out.push_u64(i)
+ elif tuple_value: view_go.tuple_field(v,i,arity)
+ else: v.put(e.s,true)
+ if track_sites&&source!=NO: sites.push(Site{at source size out.len-at})
+ if index: v.put("]")
+ true

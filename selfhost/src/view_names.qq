@@ -415,12 +415,12 @@ pkg expr_type(use v *View,id uint) uint:
    for d in decls:
     if d.kind!=DK_STRUCT||d.name!=receiver: continue
     for i..d.d: if fields[d.c+i].name==e.s: return fields[d.c+i].ty
- if e.kind==EK_FIELD:
-  if field=local_field(tree,expr_type(v,e.a),e.s): return field.ty
- if e.kind==EK_TRY:
+ if e.kind==EK_FIELD: return view_member.field_type(tree,expr_type(v,e.a),e.s)
+ if e.kind in EK_TRY,EK_DEREF:
   ty=expr_type(v,e.a)
-  if ty<tys.len&&tys[ty].kind==TE_OPT: return tys[ty].a
-  return ty
+  t=if e.kind==EK_TRY: TE_OPT else: TE_PTR
+  if ty<tys.len&&tys[ty].kind==t: return tys[ty].a
+  return if e.kind==EK_TRY: ty else: NO
  if e.kind==EK_INDEX:
   ty=expr_type(v,e.a)
   if ty<tys.len:

@@ -382,7 +382,7 @@ render(use v *View,s Stmt) uses alloc:
   v.begin()
  mark=names.len
  item_ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: _element_type(tree,view_names.expr_type(v,source)) else: NO
- names.push(Binding{name=s.s ty=item_ty})
+ names.push(Binding{name=s.s ty=item_ty tuple_pair=map_loop&&!s.flag})
  names.push(Binding{name=s.s2 ty=if lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO})
  if guard_exit!=NO:
   v.before(exprs[guard].line)

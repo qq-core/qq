@@ -247,6 +247,8 @@ _parse_postfix(p *Parser, skipped uint = 0) uint:
      idx = p.toks[p.pos].ival; p.pos++; pool.join_u(&p.ctx.sp, "_", idx)
     else: p.expect_member_id("field or method name")
     e = _mk_es(p, EK_FIELD, ln, col, e, nm)
+    if member==TK_INT:
+     num=p.toks[p.pos-1];field=&p.ctx.exprs.ptr[e];field.b=num.start;field.c=num.len;field.ival=num.ival
    TK_LPAREN:
     if !tight: break
     e = _parse_call(p, e, Span{}, ln, col)

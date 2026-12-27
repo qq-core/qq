@@ -4,7 +4,7 @@ import ast.*
 const PY=1
 const JS=2
 const GO=3
-struct Binding: name str,ty,iteration,initial,origin,vec_elem uint,has_initial,has_vec_elem bool
+struct Binding: name str,ty,iteration,initial,origin,vec_elem uint,has_initial,has_vec_elem,tuple_pair bool
 // Catch temporaries live in names and optional loop temporaries in source_names.
 struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint
@@ -430,7 +430,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
   if outer>0: put(")")
  elif k==EK_FIELD:
   if exprs[e.a].kind==EK_IDENT: qualify(exprs[e.a].s,true)
-  if e.s.len>1&&e.s[0]=='_'&&str.is_digit(e.s[1])&&suggest.name_start(tree,e)==none {expr(e.a,11);put("[");put(e.s[1..]);put("]")}
+  if e.s.len>1&&e.s[0]=='_'&&str.is_digit(e.s[1])&&view_member.render(self,e): return
   elif e.s=="len"&&bound_type(e)==NO-1: view_length.render(self,e)
   elif lang==GO: view_go.selector(self,e)
   else {expr(e.a,11);put(".");put(e.s,true)}

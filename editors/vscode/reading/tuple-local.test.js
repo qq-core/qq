@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkTupleLocals(read, preview, style) {
+  checkSelectors(read, preview, style)
   const project = source => {
     const view = read(source, style)
     const { sites, ...basic } = view
@@ -54,4 +55,71 @@ _read(n uint) uint:
     const branched = read(`_scope(n uint) uint:\n f=move || { ${body} }\n f()+n\n`, style)
     assert.match(branched.text, /qq \| _scope/)
   }
+}
+
+function checkSelectors(read, preview, style) {
+  for (const eol of ['\n', '\r\n']) {
+    const source = `// 🐎
+struct Record: _0 uint, _1 uint, _01 uint
+_pair(p (uint,str)) uint: p.0
+_wide(p (uint,bool,str)) str: p.2
+_named(r Record) uint: r.0+r._1+r._01
+_explicit(p (uint,str)) str: p._1
+_nested(p ((uint,str),bool)) str: (p.0).1
+_pointer(p const *(uint,str)) uint: p.0
+_literal() uint: (9,"nine").0
+_local() uint:
+ p=(4,"four")
+ p.0
+_interpolated(p (uint,str)) Buf: f"🐴{p.0x1}"
+_dereferenced(p const *(uint,str)) uint: (*p).0
+`.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const suffix = (digit, go) => style === 3 ? `.${go}` : `[${digit}]`
+    for (const expression of [
+      `p${suffix(0, 'First')}`, `p${suffix(2, 'V3')}`, 'r._0 + r._1 + r._01',
+      `p${suffix(1, 'Second')}`, `p${suffix(0, 'First')}${suffix(1, 'Second')}`,
+      style === 3 ? 'p.First' : 'deref(p)[0]',
+      style === 3 ? '(*p).First' : 'deref(p)[0]',
+      ["(9, \"nine\")[0]", '[9, "nine"][0]', 'tuple(9, "nine").First'][style - 1]
+    ]) assert.ok(view.text.includes(expression), view.text)
+    for (const [line, authored, go, other] of [
+      [3, '0', 'First', '0'], [4, '2', 'V3', '2'], [5, '0', '_0', '_0'],
+      [6, '_1', 'Second', '1'], [7, '0', 'First', '0'], [7, '1', 'Second', '1'],
+      [8, '0', 'First', '0'], [9, '0', 'First', '0'], [12, '0', 'First', '0'],
+      [13, '0x1', 'Second', '1'], [14, '0', 'First', '0']
+    ]) {
+      const rows = source.split(eol)
+      const start = rows.slice(0, line - 1).join(eol).length + eol.length + rows[line - 1].indexOf(`.${authored}`) + 1
+      const matches = sites.filter(site => site.start === start)
+      assert.equal(matches.length, 1, `${line} ${authored} ${view.text}`)
+      const [site] = matches
+      assert.equal(site.sourceValue, authored)
+      assert.equal(site.value, style === 3 ? go : other)
+      assert.equal(view.lines[view.text.slice(0, site.at).split('\n').length - 1], line)
+    }
+    const continued = `_continued(p (uint,str)) uint:\n (\n  p.\n  0\n )\n`.replaceAll('\n', eol)
+    const keepRows = read(continued, style)
+    assert.match(keepRows.text, /qq \|   0/)
+    const number = keepRows.sites.find(site => site.start === continued.indexOf('  0') + 2)
+    assert.equal(number.value, '0')
+    assert.equal(keepRows.lines[keepRows.text.slice(0, number.at).split('\n').length - 1], 4)
+  }
+  const map = read('import std/map: Map\n_scan(m const *Map<uint,uint>) uint:\n for pair in m: return pair.0 + *pair.1\n 0\n', style)
+  assert.ok(!map.paused && !map.mixed, map.text)
+  assert.match(map.text, style === 3 ? /pair\.First \+ \*pair\.Second/ : /pair\[0\] \+ deref\(pair\[1\]\)/)
+  const target = '_write(p *(uint,str)) uses mem: p.0=7\n'
+  const write = read(target, style)
+  assert.match(write.text, [/qq \| _write/, /deref\(p\)\[0\] = 7/, /p\.First = 7/][style - 1])
+  const link = write.sites.filter(site => site.start === target.indexOf('.0') + 1)
+  assert.equal(link.length, 1)
+  assert.equal(link[0].value, style === 3 ? 'First' : '0')
+  assert.equal(write.lines[write.text.slice(0, link[0].at).split('\n').length - 1], 1)
+  const unknown = read('_unknown<T>(p T) uint: p.0 + 1\n', style)
+  assert.ok(unknown.mixed && !unknown.paused, unknown.text)
+  assert.match(unknown.text, /return p\.0 \+ 1/)
+  assert.doesNotMatch(unknown.text, /qq \| _unknown/)
+  assert.equal(unknown.sites.find(site => site.sourceValue === '0').value, '0')
 }
