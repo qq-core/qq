@@ -233,10 +233,15 @@ _return(w *LowerWalk, sid, eid, mode uint) uses alloc mem io:
  stmt_op(w,SC_EXIT,SC_RETURN,sid,NO,v,NO,0,0,0,mode as byte)
  w.cfg.blocks[w.block].closed=true
 
+_test_value(w *LowerWalk,eid uint) Lowered uses alloc mem io:
+ v=_value(w,eid)
+ if v.truth==none&&!w.cfg.failed: v.truth=guard_constant(w.sm,eid)
+ v
+
 // Resolve a named optional before a binding such as "if x=x" shadows it.
 _optional_value(w *LowerWalk,eid uint,bind bool) Lowered uses alloc mem io:
  if !bind||eid>=w.sm.einfo.len||is_scalar_ty(w.sm,w.sm.einfo[eid].ty):
-  mark=w.temp_drops.len;v=_value(w,eid);return finish_condition(w,eid,mark,v)
+  mark=w.temp_drops.len;v=_test_value(w,eid);return finish_condition(w,eid,mark,v)
  ty=w.sm.einfo[eid].ty
  moving=ty<w.sm.tys.len && w.sm.tys[ty].kind==K_OPT && is_move_ty(w.sm,ty)
  src=if moving: binding_base(w,eid,ty) else: eid
@@ -300,7 +305,7 @@ _loop(w *LowerWalk,sid uint,seed uint=NO,range_hi uint=NO) uses alloc mem io:
  if st.kind==SK_WHILE: cond=_optional_value(w,st.a,st.flag)
  enter_iteration(w,sid,body,done,cond,seed,range_hi)
  if filter!=NO:
-  v=_value(w,filter)
+  v=_test_value(w,filter)
   filter_iteration(w,sid,head,filter,v)
  // Body defers and locals finish before the post-check. Keep the item live through it.
  cont=if paired: new_block(w) else: head

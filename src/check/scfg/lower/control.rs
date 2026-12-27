@@ -45,8 +45,6 @@ impl Lowered {
 }
 
 impl<'a> Walker<'a> {
-    pub(super) fn test_value(&mut self, id: ExprId) -> Lowered { self.lower(id, false, false, false) }
-
     pub(super) fn logical(&mut self, id: ExprId, dst: u32, bin: BinOp, lhs: ExprId, rhs: ExprId) -> Lowered {
         let a = self.condition(lhs);
         let rhs_block = self.cfg.new_block();

@@ -1,6 +1,47 @@
 use super::*;
 
 impl Walker<'_> {
+    pub(super) fn test_value(&mut self, id: ExprId) -> Lowered {
+        let mut value = self.lower(id, false, false, false);
+        if value.truth.is_none() && !self.cfg.failed { value.truth = self.guard_constant(id); }
+        value
+    }
+
+    // Use checked scalar values. The expression has already been lowered, including its effects.
+    fn guard_constant(&self, mut id: ExprId) -> Option<bool> {
+        let mut invert = false;
+        while let Expr::Unary { op: super::UnOp::Not, inner } = *self.expr(id) {
+            invert = !invert;
+            id = inner;
+        }
+        let bool_ty = self.c.types.bool_;
+        if self.c.ty_of(id) != bool_ty { return None; }
+        if let Some(value) = self.guard_scalar(id, bool_ty) { return Some((value != 0) ^ invert); }
+        let Expr::Binary { op, lhs, rhs } = *self.expr(id) else { return None };
+        let ty = self.c.ty_of(lhs);
+        if !op.is_cmp() || !(ty == bool_ty || ty == self.c.types.u64_) { return None; }
+        let a = self.guard_scalar(lhs, ty)?;
+        let b = self.guard_scalar(rhs, ty)?;
+        Some((match op {
+            BinOp::Eq => a == b, BinOp::Ne => a != b,
+            BinOp::Lt => a < b, BinOp::Le => a <= b,
+            BinOp::Gt => a > b, BinOp::Ge => a >= b,
+            _ => return None,
+        }) ^ invert)
+    }
+
+    fn guard_scalar(&self, id: ExprId, ty: TyId) -> Option<u64> {
+        if self.c.ty_of(id) != ty { return None; }
+        let value = match (self.expr(id), self.c.expr_res.get(&id)) {
+            (_, Some(ExprRes::Const(n))) => *n,
+            (_, Some(ExprRes::TypeSize(n) | ExprRes::TypeAlign(n))) if ty == self.c.types.u64_ => *n,
+            (Expr::Bool(b), None) => u64::from(*b),
+            (Expr::Int(n), None) if ty == self.c.types.u64_ => *n,
+            _ => return None,
+        };
+        (ty != self.c.types.bool_ || value <= 1).then_some(value)
+    }
+
     pub(super) fn scalar(&self, id: ExprId) -> u8 {
         (!matches!(self.c.expr_res.get(&id), Some(ExprRes::Fn(_) | ExprRes::FnVal(_)
             | ExprRes::MethodCall { .. } | ExprRes::Builtin(_) | ExprRes::ExternFn(_)

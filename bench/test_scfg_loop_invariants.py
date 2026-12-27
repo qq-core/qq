@@ -12,6 +12,47 @@ from test_scfg_coalesce_assign import shadow
 from test_scfg_cutover_gate import check
 
 
+def constant_guards():
+    definitions = """const OFF bool=false
+const HIGH uint=0x8000000000000000
+const TEXT str="abc"
+struct Item: n uint
+Item.close(): _=n
+"""
+    for name, parameter, control, live in (
+        ("constant_while", "c bool", "while OFF", False),
+        ("typed_filter", "c bool", "for i..1 if 1<0", False),
+        ("bool_compare", "c bool", "if true==OFF", False),
+        ("unsigned_false", "c bool", "if !(HIGH>=HIGH)", False),
+        ("unsigned_true", "c bool", "if 0<HIGH", True),
+        ("shadowed_constant", "OFF bool", "if OFF", True),
+        ("known_size", "n uint", "if n.size==0", False),
+        ("constant_string_length", "c bool", "if TEXT.len==0", False),
+    ):
+        yield name, definitions + f"f({parameter}):\n v=Item{{7}}\n {control}:\n  v.close()\n  _=v.n\n", (
+            [("E123", 10, 5)] if live else []
+        )
+    effect = """import std/str
+const OFF bool=false
+change(v *str.Buf) bool uses alloc {{ v.push("changed"); true }}
+f() byte uses alloc:
+ use v=str.buf_from("starting")
+ view=v.as_str()
+ if {condition}: return 0
+ view[0]
+"""
+    yield "effect_before_false", effect.format(condition="change(&v)&&OFF"), [("E130", 8, 2)]
+    yield "effect_after_false", effect.format(condition="OFF&&change(&v)"), []
+    frame = """const OFF bool=false
+f(p *uint{parameter}) *uint:
+ n=1
+ if OFF: return &n
+ p
+"""
+    yield "unreachable_frame", frame.format(parameter=""), []
+    yield "reachable_frame", frame.format(parameter=",OFF bool"), [("E122", 4, 10)]
+
+
 def cases():
     # Leaving trust on one edge must not affect the fallthrough arm or a containing trust.
     borrowed = "f(c bool) uint:\n n=1\n p=&n\n"
@@ -99,6 +140,7 @@ check() uses state:
         yield name, prefix + " " + loop + "\n _=*p\n", expected
 
     yield "named", "const END uint=0\n" + prefix + " for i..END if true inv Temp{1}.n==1: break\n _=*p\n", []
+    yield from constant_guards()
 
 
 def main():

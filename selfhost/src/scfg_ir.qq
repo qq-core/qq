@@ -324,6 +324,43 @@ pkg stmt_origin(sm *Sema, sid uint) uint:
  elif st.kind in SK_ASSIGN,SK_UNPACK: origin=st.c
  if origin>=sm.ctx.exprs.len: NO else: origin
 
+_guard_scalar(sm *Sema,id,ty uint) ?uint:
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.einfo[id].ty!=ty: return none
+ ei=sm.einfo[id];ex=sm.ctx.exprs[id]
+ if ei.rk==RK_CONST:
+  if ei.r2!=0||(ty==T_BOOL&&ei.r1>1): return none
+  return ei.r1
+ if ei.rk==RK_SLICE_LEN&&ty==T_U64&&ei.r1!=NO&&ex.kind==EK_FIELD&&ex.a<sm.einfo.len:
+  if sm.einfo[ex.a].rk==RK_CONST_STR: return ei.r1
+ if ei.rk!=RK_NONE: return none
+ if ex.kind==EK_BOOL: return if ex.flag: 1 else: 0
+ if ex.kind==EK_INT&&ty==T_U64: return ex.ival
+ none
+
+// Use checked scalar values after lowering the condition and its effects.
+pkg guard_constant(sm *Sema,id uint) ?bool:
+ invert=false
+ while id<sm.ctx.exprs.len:
+  ex=sm.ctx.exprs[id]
+  if ex.kind!=EK_UNARY||ex.a!=UO_NOT: break
+  invert=!invert;id=ex.b
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.einfo[id].ty!=T_BOOL: return none
+ if value=_guard_scalar(sm,id,T_BOOL): return (value!=0)!=invert
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_BINARY||ex.a<BO_EQ||ex.a>BO_GE||ex.b>=sm.einfo.len: return none
+ ty=sm.einfo[ex.b].ty
+ if !(ty in T_BOOL,T_U64): return none
+ a=_guard_scalar(sm,ex.b,ty) else return none
+ b=_guard_scalar(sm,ex.c,ty) else return none
+ value=match ex.a:
+  BO_EQ: a==b
+  BO_NE: a!=b
+  BO_LT: a<b
+  BO_LE: a<=b
+  BO_GT: a>b
+  _: a>=b
+ value!=invert
+
 pkg is_div_builtin(sm *Sema, eid uint) bool:
  if eid==NO || eid>=sm.ctx.exprs.len: return false
  ex=sm.ctx.exprs[eid]
