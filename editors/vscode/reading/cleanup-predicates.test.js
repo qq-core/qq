@@ -34,9 +34,14 @@ function checkScalarCleanup(read, preview, style) {
     const plain = text.slice(0, text.indexOf('main('))
     assert.doesNotMatch(plain, /closing\(|ExitStack|\busing |DisposableStack|\.close\(/)
     const control = text.slice(text.indexOf('control('))
-    const cleanup = [/closing\(/g, /\busing handle =/g, /defer handle\.close\(\)/g][style - 1]
+    const cleanup = [
+      /closing\(/g,
+      /\b(?:using handle =|const handle = qq_stack\d+\.adopt\()/g,
+      /defer handle\.close\(\)/g,
+    ][style - 1]
     assert.equal(control.match(cleanup)?.length, 1, control)
     assert.doesNotMatch(control, /\busing check|defer check\.close|closing\(flag/)
+    assert.doesNotMatch(control, /\bcheck = qq_stack\d+\.(?:adopt|use)\(/)
     for (const { index, 1: name } of source.matchAll(/use (\w+)=/g)) {
       const original = index + 4
       const linked = sites.filter(site => site.start === original)
