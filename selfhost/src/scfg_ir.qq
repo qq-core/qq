@@ -337,7 +337,7 @@ _guard_scalar(sm *Sema,id,ty uint) ?uint:
  if ei.rk in RK_SLICE_LEN,RK_ARRAY_LEN && ty==T_U64 && ei.r1!=NO: return ei.r1
  if ei.rk!=RK_NONE: return none
  if ex.kind==EK_BOOL: return if ex.flag: 1 else: 0
- if ex.kind==EK_INT&&ty==T_U64: return ex.ival
+ if ex.kind==EK_INT&&ty!=T_BOOL: return ex.ival
  none
 
 // Use checked scalar values after lowering the condition and its effects.
@@ -350,19 +350,29 @@ pkg guard_constant(sm *Sema,id uint) ?bool:
  if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.einfo[id].ty!=T_BOOL: return none
  if value=_guard_scalar(sm,id,T_BOOL): return (value!=0)!=invert
  ex=sm.ctx.exprs[id]
- if ex.kind!=EK_BINARY||ex.a<BO_EQ||ex.a>BO_GE||ex.b>=sm.einfo.len: return none
- ty=sm.einfo[ex.b].ty
- if !(ty in T_BOOL,T_U64): return none
- a=_guard_scalar(sm,ex.b,ty) else return none
- b=_guard_scalar(sm,ex.c,ty) else return none
- value=match ex.a:
+ if ex.kind!=EK_BINARY: return none
+ value=guard_comparison(sm,ex.b,ex.a,ex.c) else return none
+ value!=invert
+
+// A comparison list can give adjacent nonnegative literals different
+// unsigned widths. Compare only values representable at their checked widths.
+pkg guard_comparison(sm *Sema,left,op,right uint,narrow bool=false) ?bool:
+ if op<BO_EQ||op>BO_GE||left>=sm.einfo.len||right>=sm.einfo.len: return none
+ l=sm.einfo[left].ty
+ r=sm.einfo[right].ty
+ if narrow&&l!=T_BOOL:
+  if !(T_U8<=l<=T_U64&&T_U8<=r<=T_U64): return none
+ elif !(l in T_BOOL,T_U64)||l!=r: return none
+ a=_guard_scalar(sm,left,l) else return none
+ b=_guard_scalar(sm,right,r) else return none
+ if narrow&&l!=T_BOOL&&(a>numeric.integer_max(sm.tys[l])||b>numeric.integer_max(sm.tys[r])): return none
+ match op:
   BO_EQ: a==b
   BO_NE: a!=b
   BO_LT: a<b
   BO_LE: a<=b
   BO_GT: a>b
   _: a>=b
- value!=invert
 
 pkg is_div_builtin(sm *Sema, eid uint) bool:
  if eid==NO || eid>=sm.ctx.exprs.len: return false
