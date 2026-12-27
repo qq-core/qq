@@ -98,7 +98,7 @@ def relocated_shared_library(qq: Path, root: Path, settings: dict[str, str], cc:
     api, source = root / "relocate.qq", root / "relocate.c"
     api.write_text("answer() int: 42\n", encoding="utf-8")
     source.write_text("int main(void) { return answer() != 42; }\n", encoding="utf-8")
-    for name in ("ordinary", "comma,name", r"literal\backslash"):
+    for name in ("ordinary", "comma,name", r"literal\backslash", "trailing\\"):
         library = built / f"lib{name}.so"
         binary = moved / "consumer"
         run([qq, "build", "-t", "dylib", "--emit-header", "-o", library, api], root, settings)
