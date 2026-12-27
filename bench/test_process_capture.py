@@ -228,6 +228,10 @@ def run_cases(prefix: list[str], work: Path, environment: dict, label: str,
         ("live_ignore_term_stdout", 4096, "limit\n"),
         ("live_ignore_term_stderr", 4096, "limit\n"),
     ]
+    # Test native POSIX image loading independently of Node's process API.
+    if label != "wasm32":
+        cases.extend([("exec_format", 0, "exec\n"), ("path_format", 0, "exec\n"),
+                      ("exit_127", 0, snapshot(b"", b"", 127))])
     results = []
     for name, cap, expected in cases:
         if selected is not None and name not in selected:
@@ -240,8 +244,25 @@ def run_cases(prefix: list[str], work: Path, environment: dict, label: str,
         # The child uses only the standard library. Skip site setup for each launch.
         command = [*prefix, str(cap), str(96 if stress else 1), sys.executable, "-S",
                    str(helper), mode, str(marker)]
+        image = name in {"exec_format", "path_format", "exit_127"}
+        if image:
+            executable = work / name
+            # A command without a shebang must fail to launch. A real exit 127 is a child status.
+            executable.write_text(("#!/bin/sh\n" if name == "exit_127" else "") + "exit 127\n")
+            executable.chmod(0o755)
+            command = [*prefix, "0", "1", str(executable)]
         child_environment = (dict(environment, TMPDIR=str(work / "missing_capture_directory"))
                              if name == "no_tempdir" else environment)
+        if name == "path_format":
+            # A long search list must stop on an invalid image before trying a valid later copy.
+            later = work / "later"
+            later.mkdir(exist_ok=True)
+            second = later / name
+            second.write_text("#!/bin/sh\nexit 0\n")
+            second.chmod(0o755)
+            command[-1] = name
+            path = f"{work}:{later}:{environment.get('PATH', '')}:" + "absent:" * 600
+            child_environment = dict(environment, PATH=path)
         if name == "no_tempdir" and label == "wasm32":
             # qq run needs a valid build directory before Node starts the guest.
             preload = work / "capture_tmpdir.cjs"
@@ -258,7 +279,8 @@ def run_cases(prefix: list[str], work: Path, environment: dict, label: str,
                 if int(pid) in alive:
                     stop_process(int(pid), birth)
         leftovers = sorted(p.name for p in (work / "capture_tmp").iterdir())
-        passed = (valid and len(identities) == (96 if stress else 1) and not alive
+        expected_markers = 0 if image else 96 if stress else 1
+        passed = (valid and len(identities) == expected_markers and not alive
                   and not got["remaining_processes"] and not got["timed_out"]
                   and got["code"] == 0 and got["stdout"] == expected and got["stderr"] == "")
         if name.startswith("live"):

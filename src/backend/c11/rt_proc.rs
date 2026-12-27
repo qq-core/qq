@@ -107,30 +107,10 @@ static int64_t qq_chmod_exec(uint64_t p, uint64_t n) {
 }
 ";
 
-/// C11 `qq_capture_proc`: pipe-based streaming capture with concurrent poll draining,
-/// live per-stream `max_bytes` enforcement, immediate SIGKILL + reap on overflow, zero temp files.
-pub(crate) const C11_CAPTURE_PROC: &str = "\
-static int qq_pipe_cloexec(int fds[2]) {
-#if defined(__linux__) || defined(__FreeBSD__)
- if (pipe2(fds, O_CLOEXEC) != 0) { fds[0] = -1; fds[1] = -1; return -1; }
- return 0;
-#else
- if (pipe(fds) != 0) { fds[0] = -1; fds[1] = -1; return -1; }
- if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
-  close(fds[0]); close(fds[1]); fds[0] = -1; fds[1] = -1; return -1;
- }
- return 0;
-#endif
-}
-static int qq_cap_grow(uint8_t **buf, uint64_t *cap, uint64_t need) {
- if (need <= *cap) return 0;
- if (need > ((uint64_t)((size_t)-1) >> 1)) return -1;
- uint64_t nc = *cap ? *cap : 4096;
- while (nc < need) { if (nc > (((uint64_t)((size_t)-1) >> 1) >> 1)) { nc = need; break; } nc *= 2; }
- uint8_t *q = (uint8_t*)realloc(*buf, (size_t)nc);
- if (!q) return -1;
- *buf = q; *cap = nc; return 0;
-}
+/// Adapt integer guest addresses to the shared POSIX runner.
+pub(super) fn emit_capture_runtime(s: &mut String) {
+    s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_capture.qq")));
+    s.push_str("\
 static int64_t qq_capture_proc(uint64_t ptrs, uint64_t lens, uint64_t argc, uint64_t max_b, uint64_t out_p) {
  uint64_t res[5] = {0, 0, 0, 0, 0};
  if (!out_p) return -1;
@@ -145,86 +125,10 @@ static int64_t qq_capture_proc(uint64_t ptrs, uint64_t lens, uint64_t argc, uint
   av[i] = qq_cstr(pi, li);
  }
  av[argc] = NULL;
- int op[2] = {-1, -1}, ep[2] = {-1, -1}, xp[2] = {-1, -1};
- if (qq_pipe_cloexec(op) != 0 || qq_pipe_cloexec(ep) != 0 || qq_pipe_cloexec(xp) != 0) {
-  if (op[0] >= 0) { close(op[0]); close(op[1]); }
-  if (ep[0] >= 0) { close(ep[0]); close(ep[1]); }
-  if (xp[0] >= 0) { close(xp[0]); close(xp[1]); }
-  for (uint64_t i = 0; i < argc; i++) free(av[i]);
-  free(av); return -3;
- }
- fflush(stdout); fflush(stderr);
- pid_t pid = fork();
- if (pid < 0) {
-  close(op[0]); close(op[1]); close(ep[0]); close(ep[1]); close(xp[0]); close(xp[1]);
-  for (uint64_t i = 0; i < argc; i++) free(av[i]);
-  free(av); return -1;
- }
- if (pid == 0) {
-  close(op[0]); close(ep[0]); close(xp[0]);
-  int xw = xp[1], ow = op[1], ew = ep[1];
-  if (xw <= 2) { int nfd = fcntl(xw, F_DUPFD_CLOEXEC, 3); if (nfd < 0) _exit(127); close(xw); xw = nfd; }
-  if (ew == 1) { int nfd = fcntl(ew, F_DUPFD_CLOEXEC, 3); if (nfd < 0) { char b = 1; (void)write(xw, &b, 1); _exit(127); } close(ew); ew = nfd; }
-  int r1 = (ow == 1) ? fcntl(1, F_SETFD, 0) : 0;
-  if (ow != 1) { do { r1 = dup2(ow, 1); } while (r1 < 0 && errno == EINTR); }
-  int r2 = (ew == 2) ? fcntl(2, F_SETFD, 0) : 0;
-  if (ew != 2) { do { r2 = dup2(ew, 2); } while (r2 < 0 && errno == EINTR); }
-  if (ow > 2) close(ow);
-  if (ew > 2) close(ew);
-  if (r1 >= 0 && r2 >= 0) execvp(av[0], av);
-  char b = 1; ssize_t wrc; do { wrc = write(xw, &b, 1); } while (wrc < 0 && errno == EINTR);
-  (void)wrc; _exit(127);
- }
- close(op[1]); close(ep[1]); close(xp[1]);
- for (uint64_t i = 0; i < argc; i++) free(av[i]);
- free(av);
- char xb = 0; ssize_t xr;
- do { xr = read(xp[0], &xb, 1); } while (xr < 0 && errno == EINTR);
- close(xp[0]);
- if (xr != 0) {
-  close(op[0]); close(ep[0]);
-  int st = 0; pid_t wr; do { wr = waitpid(pid, &st, 0); } while (wr < 0 && errno == EINTR);
-  return -1;
- }
- uint8_t *buf[2] = {NULL, NULL}; uint64_t len[2] = {0, 0}, cap[2] = {0, 0};
- int rfd[2] = {op[0], ep[0]};
- int64_t rc = 0;
- uint8_t tmp[8192];
- while (rfd[0] >= 0 || rfd[1] >= 0) {
-  struct pollfd pf[2]; int map[2]; nfds_t nf = 0;
-  for (int i = 0; i < 2; i++) if (rfd[i] >= 0) { pf[nf].fd = rfd[i]; pf[nf].events = POLLIN; pf[nf].revents = 0; map[nf++] = i; }
-  int pr = poll(pf, nf, -1);
-  if (pr < 0) { if (errno == EINTR) continue; rc = -3; break; }
-  for (nfds_t k = 0; k < nf; k++) {
-   int i = map[k];
-   if (!(pf[k].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
-   ssize_t got;
-   do { got = read(rfd[i], tmp, sizeof(tmp)); } while (got < 0 && errno == EINTR);
-   if (got < 0) { rc = -3; break; }
-   if (got == 0) { close(rfd[i]); rfd[i] = -1; continue; }
-   uint64_t g = (uint64_t)got;
-   if (g > max_b || len[i] > max_b - g) { rc = -2; break; }
-   if (qq_cap_grow(&buf[i], &cap[i], len[i] + g) != 0) { rc = -3; break; }
-   memcpy(buf[i] + len[i], tmp, (size_t)g);
-   len[i] += g;
-  }
-  if (rc != 0) break;
- }
- if (rfd[0] >= 0) close(rfd[0]);
- if (rfd[1] >= 0) close(rfd[1]);
- if (rc != 0) kill(pid, SIGKILL);
- int st = 0; pid_t wr;
- do { wr = waitpid(pid, &st, 0); } while (wr < 0 && errno == EINTR);
- if (rc != 0) { free(buf[0]); free(buf[1]); return rc; }
- if (wr < 0 || (!WIFEXITED(st) && !WIFSIGNALED(st))) { free(buf[0]); free(buf[1]); return -1; }
- int64_t code = WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st);
- res[0] = (uint64_t)(uintptr_t)buf[0]; res[1] = len[0];
- res[2] = (uint64_t)(uintptr_t)buf[1]; res[3] = len[1];
- res[4] = (uint64_t)code;
- memcpy((void*)(uintptr_t)out_p, res, sizeof(res));
- return 0;
+ return qq_capture_argv(av, argc, max_b, (void*)(uintptr_t)out_p);
 }
-";
+");
+}
 
 pub(super) const C11_CPU_COUNT: &str = r"#if defined(_WIN32)
 #include <windows.h>
