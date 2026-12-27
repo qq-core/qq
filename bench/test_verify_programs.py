@@ -55,13 +55,18 @@ APPS = (
 )
 
 
+class OutputFile(NamedTuple):
+    expected: bytes
+    initial: bytes | None = None
+
+
 class Sample(NamedTuple):
     args: tuple
     stdout: bytes = b""
     stderr: bytes = b""
     status: int = 0
     cwd: Path | None = None
-    manifest: bytes | None = None
+    output: OutputFile | None = None
     server: bool = False
     sandbox: Path | None = None
 
@@ -78,7 +83,7 @@ def app_samples(tmp, source):
         tree.mkdir()
         (tree / "z").write_bytes(b"a\0b")
         (tree / "a").write_bytes(b"")
-        return (Sample(("tree", "output", "1", "--no-fsync"), cwd=tmp, manifest=hash_manifest(tree)[0]),)
+        return (Sample(("tree", "output", "1", "--no-fsync"), cwd=tmp, output=OutputFile(hash_manifest(tree)[0])),)
     if source == "bench/apps/rg/search.qq":
         (tmp / "f").write_bytes(b"hit hit\nskip\nhit")
         (tmp / "bin").write_bytes(b"hit\0\n")
@@ -97,10 +102,16 @@ def app_samples(tmp, source):
         data = struct.pack("<II6B", 3, 2, 1, 9, 1, 1, 1, 1)
         expected = struct.pack("<6I", 0, 9, 4, 1, 2, 3)
     elif source == "bench/apps/gzip/main.qq":
-        # The byte limit spans members. Test the exact limit and one byte less.
+        # Exceeding the total limit after the first member must preserve the previous file.
         path.write_bytes(gzip.compress(b"ab", mtime=0) + gzip.compress(b"cde", mtime=0))
+        limit_error = b"qq-gzip: decoded byte limit exceeded\n"
+        extract = ("-d", path.name, "output")
+        previous = b"previous output\n"
         return (Sample(("-t", path.name, "5"), cwd=tmp),
-                Sample(("-t", path.name, "4"), cwd=tmp, stderr=b"qq-gzip: decoded byte limit exceeded\n", status=1))
+                Sample(("-t", path.name, "4"), cwd=tmp, stderr=limit_error, status=1),
+                Sample((*extract, "5"), cwd=tmp, output=OutputFile(b"abcde", previous)),
+                Sample((*extract, "4"), cwd=tmp, stderr=limit_error, status=1,
+                       output=OutputFile(previous, previous)))
     elif source == "bench/links/links.qq":
         data = b"<a href='/a&amp;b'>x<b>y</b></a>"
         expected = b'{"links":[{"href":"/a&b","attrs":{},"text":"xy"}],"fields":[]}\n'
@@ -172,15 +183,21 @@ def execute(binary, target, sample, wasmtime=None):
     if sample.server:
         return check_server(command, cwd)
     output = cwd / "output"
-    if sample.manifest is not None:
+    if (file := sample.output) is not None:
         output.unlink(missing_ok=True)
+        if file.initial is not None:
+            output.write_bytes(file.initial)
+        expected_files = {output, *cwd.iterdir()}
     result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
     actual = result.returncode, result.stdout, result.stderr
     expected = sample.status, sample.stdout, sample.stderr
     if actual != expected:
         raise ValueError(f"{sample.args} expected {expected!r}, got {actual!r}")
-    if sample.manifest is not None and output.read_bytes() != sample.manifest:
-        raise ValueError("incorrect file manifest")
+    if file is not None:
+        if output.read_bytes() != file.expected:
+            raise ValueError(f"{sample.args} wrote unexpected bytes to {output.name}")
+        if changed := set(cwd.iterdir()) ^ expected_files:
+            raise ValueError(f"{sample.args} changed directory entries {sorted(p.name for p in changed)}")
     # The next target runs the same fixture and must start with a clean tree.
     if sample.sandbox is not None and os.path.lexists(sample.sandbox):
         raise ValueError(f"sample left files in {sample.sandbox}")
