@@ -96,22 +96,25 @@ class ReportTest(unittest.TestCase):
         stack.enter_context(patch.object(run, "vmhwm", self.observe))
         stack.enter_context(patch.dict(os.environ, QQ_BIN=""))
 
-    def observe(self, command, cwd, timeout, env=None):
+    def observe(self, command, cwd, timeout, env=None, umask=-1):
+        self.assertEqual(umask, run.MANIFEST_UMASK)
         command[2].write_bytes(b"manifest")
+        command[2].chmod(0o600)
         return subprocess.CompletedProcess(command, 0, b"", b""), 4096
 
     def sample(self, work, binary, root, dst, workers, mode, timeout, env=None):
         dst.write_bytes(b"manifest")
+        dst.chmod(0o600)
         return 1, 65_535, 0
 
     def test_measure_records_mounts_and_preserves_results_on_remount(self):
         dev = self.entry.parent.stat().st_dev
         devices = {"input_root": f"{os.major(dev)}:{os.minor(dev)}"}
 
-        def observe(command, cwd, timeout, env=None):
+        def observe(command, cwd, timeout, env=None, umask=-1):
             dev = command[2].parent.stat().st_dev
             devices["output"] = f"{os.major(dev)}:{os.minor(dev)}"
-            return self.observe(command, cwd, timeout, env)
+            return self.observe(command, cwd, timeout, env, umask)
 
         with patch.object(run, "vmhwm", side_effect=observe):
             run.measure(self.args)
@@ -157,9 +160,9 @@ class ReportTest(unittest.TestCase):
                 self.assertTrue(path.is_file(), f"relative configuration missing from {path.parent}")
                 self.assertEqual(path.read_bytes(), b"provider settings")
 
-            def observe(command, cwd, timeout, env=None):
+            def observe(command, cwd, timeout, env=None, umask=-1):
                 check_config(cwd)
-                return self.observe(command, cwd, timeout, env)
+                return self.observe(command, cwd, timeout, env, umask)
 
             def sample(*args, **kwargs):
                 check_config()
@@ -168,6 +171,17 @@ class ReportTest(unittest.TestCase):
             with (patch.object(run, "vmhwm", side_effect=observe),
                   patch.object(run, "run_binary", side_effect=sample)):
                 run.measure(self.args)
+
+    def test_rejects_correct_manifest_bytes_with_wrong_permissions(self):
+        def publish_public(work, binary, root, dst, workers, mode, timeout, env=None):
+            sample = self.sample(work, binary, root, dst, workers, mode, timeout, env)
+            dst.chmod(0o644)
+            return sample
+
+        with (patch.object(run, "run_binary", side_effect=publish_public),
+              self.assertRaisesRegex(AssertionError, "incorrect manifest")):
+            run.measure(self.args)
+        self.assertFalse(self.result.exists())
 
     def test_qq_receipt_and_safety_must_match_before_sampling_or_replay(self):
         run.measure(self.args)

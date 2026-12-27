@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 import hash_report
-from fixtures import check_worker_count
+from fixtures import MANIFEST_UMASK, check_worker_count, manifest_matches
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, host_info, online_cpus,
                         runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
 from hash_report import digest, tree_fingerprint
@@ -38,7 +38,7 @@ def check_rounds(rounds, block):
 
 def run_binary(work, binary, root, dst, workers, mode, timeout=60, env=None):
     done = subprocess.run([work / "timer", binary, root, dst, str(workers), mode],
-                          capture_output=True, text=True, timeout=timeout, env=env)
+                          capture_output=True, text=True, timeout=timeout, env=env, umask=MANIFEST_UMASK)
     if done.returncode or done.stderr or done.stdout.count(" ") != 2:
         raise RuntimeError(f"{binary.name} {mode} failed rc={done.returncode}: {done.stderr} {done.stdout}")
     ns, rss, faults = (int(x) for x in done.stdout.split())
@@ -59,12 +59,12 @@ def check_all(work, programs):
                     dst.write_bytes(b"old-manifest")
                     timeout = 600 if variant == "large" else 60
                     ns, rss, _ = run_binary(work, binary, root, dst, workers, mode, timeout)
-                    if dst.read_bytes() != expected or sorted(p.name for p in directory.iterdir()) != ["manifest"]:
+                    if not manifest_matches(dst, expected) or list(directory.iterdir()) != [dst]:
                         raise AssertionError((name, variant, workers, mode, ns, rss))
             for bad_mode in ("durable", "--sync", ""):
                 dst.write_bytes(b"invalid-mode-preserves-output")
                 failed = subprocess.run([binary, work / "tree" / "edge", dst, "1", bad_mode],
-                                        capture_output=True, timeout=20)
+                                        capture_output=True, timeout=20, umask=MANIFEST_UMASK)
                 if (failed.returncode == 0 or dst.read_bytes() != b"invalid-mode-preserves-output" or
                         sorted(p.name for p in directory.iterdir()) != ["manifest"]):
                     raise AssertionError((name, bad_mode, failed.returncode, "invalid mode was not rejected"))
@@ -217,6 +217,7 @@ def measure(args):
               "input_bytes": info["fixtures"][variant]["input_bytes"], "samples": [], "vmhwm_kib": {}}
     overrides = thread_environment(state["group"], args.workers)
     report["thread_environment"] = overrides
+    report["manifest_umask"] = f"{MANIFEST_UMASK:04o}"
     child_env = {**os.environ, **overrides} if overrides else None
     rows = schedule(rounds, seed, size)
     with tempfile.TemporaryDirectory(dir=work) as td:
@@ -226,8 +227,8 @@ def measure(args):
             dst.write_bytes(b"warmup")
             cmd = [work / "bin" / name, root, dst, str(args.workers), mode]
             # Match the timer’s inherited directory for relative runtime configuration.
-            done, peak = vmhwm(cmd, cwd=None, timeout=180, env=child_env)
-            if (done.returncode or done.stdout or done.stderr or dst.read_bytes() != expected or
+            done, peak = vmhwm(cmd, cwd=None, timeout=180, env=child_env, umask=MANIFEST_UMASK)
+            if (done.returncode or done.stdout or done.stderr or not manifest_matches(dst, expected) or
                     list(Path(td).iterdir()) != [dst]):
                 raise AssertionError((name, mode, "warmup failed", done.stderr))
             report["vmhwm_kib"].setdefault(name, {})[mode] = peak
@@ -237,8 +238,8 @@ def measure(args):
                 dst.write_bytes(b"previous")
                 ns, rss, faults = run_binary(work, work / "bin" / name, root, dst,
                                              args.workers, mode, timeout=180, env=child_env)
-                if dst.read_bytes() != expected or sorted(p.name for p in Path(td).iterdir()) != ["manifest"]:
-                    raise AssertionError((round_no, name, mode, "manifest mismatch or temporary leak"))
+                if not manifest_matches(dst, expected) or list(Path(td).iterdir()) != [dst]:
+                    raise AssertionError((round_no, name, mode, "incorrect manifest or temporary leak"))
                 sample = {"round": round_no, "position": position,
                           "binary": name, "mode": mode, "ns": ns,
                           "rss_kib": rss, "minor_faults": faults}
@@ -276,6 +277,8 @@ def validate_sample_coverage(data):
     samples = data.get("samples")
     cases = treatments(data.get("group"))
     size = len(cases)
+    if data.get("manifest_umask") != f"{MANIFEST_UMASK:04o}":
+        raise ValueError("manifest umask does not match the timed launch")
     check_rounds(rounds, size)
     if type(workers) is not int or not 1 <= workers <= 64 or not isinstance(samples, list):
         raise ValueError("invalid worker count or sample list")

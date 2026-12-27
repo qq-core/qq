@@ -16,6 +16,13 @@ BLOCK = 128 * 1024
 SMALL_FILES = 20_000
 LARGE_FILES = 8
 LARGE_FILE_BYTES = 128 * 1024 * 1024
+MANIFEST_UMASK = 0o077
+MANIFEST_MODE = 0o600
+
+
+def manifest_matches(path, expected):
+    mode = path.lstat().st_mode
+    return stat.S_ISREG(mode) and stat.S_IMODE(mode) == MANIFEST_MODE and path.read_bytes() == expected
 
 
 def reference(root):
@@ -140,18 +147,16 @@ def check_path_controls(work, bins, modes):
         victim.write_bytes(b"preserve-output")
         target = directory / "manifest"
         for name, binary in bins.items():
-            permissions = set()
             for mode in modes:
                 def check(src, dst, success):
                     done = subprocess.run([binary, src, dst, "1", mode], cwd=directory,
-                                          capture_output=True, timeout=20)
+                                          capture_output=True, timeout=20, umask=MANIFEST_UMASK)
                     if (done.returncode < 0 or (done.returncode == 0) != success or
                             victim.read_bytes() != b"preserve-output"):
                         raise AssertionError((name, mode, src, dst, done.returncode, done.stderr))
                     if success:
-                        if target.is_symlink() or target.read_bytes() != expected:
-                            raise AssertionError((name, mode, dst, "incorrect publication"))
-                        permissions.add(stat.S_IMODE(target.stat().st_mode))
+                        if not manifest_matches(target, expected):
+                            raise AssertionError((name, mode, dst, "incorrect manifest bytes or permissions"))
                         target.unlink()
                     if sorted(p.name for p in directory.iterdir()) != ["real", "root-link", "victim"]:
                         raise AssertionError((name, mode, src, dst, "unexpected file after publication"))
@@ -167,8 +172,6 @@ def check_path_controls(work, bins, modes):
                 check(root, target, True)
                 os.link(victim, target)
                 check(root, "manifest", True)
-            if len(permissions) != 1:
-                raise AssertionError((name, permissions, "publication modes differ"))
 
     if "go" in bins:
         _check_go_root_components(work, bins["go"], modes)

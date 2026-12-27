@@ -229,11 +229,11 @@ def _observe(pid, done):
     return peak or None
 
 
-def vmhwm(argv, *, cwd, env=None, stdout=subprocess.PIPE, timeout=240):
+def vmhwm(argv, *, cwd, env=None, stdout=subprocess.PIPE, timeout=240, umask=-1):
     """Sample a fresh Linux process outside timing. Return None if it exits before observation."""
     done = threading.Event()
     with ThreadPoolExecutor(1) as pool, subprocess.Popen(
-            argv, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.PIPE) as child:
+            argv, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.PIPE, umask=umask) as child:
         peak = pool.submit(_observe, child.pid, done)
         try:
             out, err = child.communicate(timeout=timeout)
