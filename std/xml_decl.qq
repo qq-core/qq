@@ -143,12 +143,7 @@ _name(s str,pos *uint)!bad_xml:
  *pos=ne
 
 _nmtoken(s str,pos *uint)!bad_xml:
- i=*pos
- while i<s.len:
-  ne=xn.scan_name(s,i)
-  if ne>i { i=ne; continue }
-  if xn.is_name_char_at(s,&i): continue
-  break
+ i=xn.scan_nmtoken(s,*pos)
  if i==*pos: fail bad_xml
  *pos=i
 

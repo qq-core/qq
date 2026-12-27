@@ -1,40 +1,49 @@
 /// XML 1.0 Fifth Edition characters, names and references.
 import std/unicode
 
-_start(cp uint) bool:
- if cp<0x80: return 'a'<=(cp|32)<='z'||cp=='_'||cp==':'
+_unicode_start(cp uint) bool:
  ((0xc0<=cp<=0xd6)||(0xd8<=cp<=0xf6)||(0xf8<=cp<=0x2ff)||(0x370<=cp<=0x37d)||
  (0x37f<=cp<=0x1fff)||(0x200c<=cp<=0x200d)||(0x2070<=cp<=0x218f)||(0x2c00<=cp<=0x2fef)||
  (0x3001<=cp<=0xd7ff)||(0xf900<=cp<=0xfdcf)||(0xfdf0<=cp<=0xfffd)||(0x10000<=cp<=0xeffff))
 
-_extra(cp uint) bool:
- cp=='-'||cp=='.'||('0'<=cp<='9')||cp==0xb7||(0x300<=cp<=0x36f)||(0x203f<=cp<=0x2040)
+_unicode_extra(cp uint) bool:
+ cp==0xb7||(0x300<=cp<=0x36f)||(0x203f<=cp<=0x2040)
+
+// 0 stops, 1 requires UTF-8 decoding, 2 starts a name, 3 only continues one.
+const _NAME_KIND byte[256]=[
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,3,3,0,3,3,3,3,3,3,3,3,3,3,2,0,0,0,0,0,
+ 0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0,0,0,0,2,
+ 0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0,0,0,0,0,
+ 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+ 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+ 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+ 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
 
 pkg scan_name(s str,start uint) uint:
+ if start>=s.len: return start
+ first=_NAME_KIND[s[start]]
+ i=start+1
+ if first!=2:
+  if first!=1: return start
+  i=start
+  cp=(unicode.next(s,&i) !badutf8: return start) ??0
+  if !_unicode_start(cp): return start
+ scan_nmtoken(s,i)
+
+pkg scan_nmtoken(s str,start uint) uint:
  i=start
  while i<s.len:
-  c=s[i] as uint
-  if c<0x80:
-   if !('a'<=(c|32)<='z'||c==':'||c=='_'):
-    if i==start||!(c=='-'||c=='.'||'0'<=c<='9'): break
+  kind=_NAME_KIND[s[i]]
+  if kind>=2:
    i++
-  else:
-   nxt=i
-   cp=(unicode.next(s,&nxt) !badutf8: break) ??0
-   if !_start(cp)&&(i==start||!_extra(cp)): break
-   i=nxt
- i
-
-pkg is_name_char_at(s str,pos *uint) bool:
- i=*pos
- if i>=s.len: return false
- cp=s[i] as uint; nxt=i+1
- if cp>=0x80:
+   continue
+  if kind==0: break
   nxt=i
-  cp=(unicode.next(s,&nxt) !badutf8: return false) ?? 0
- if !_start(cp)&&!_extra(cp): return false
- *pos=nxt
- true
+  cp=(unicode.next(s,&nxt) !badutf8: break) ??0
+  if !_unicode_start(cp)&&!_unicode_extra(cp): break
+  i=nxt
+ i
 
 pkg is_xml_char(cp uint) bool:
  cp==0x9||cp==0xa||cp==0xd||(0x20 <=cp <=0xd7ff)||(0xe000 <=cp <=0xfffd)||(0x10000 <=cp <=0x10ffff)
@@ -45,9 +54,9 @@ pkg step_xml_char(s str,pos *uint) bool:
  c=s[i]
  if c<0x80:
   if !is_xml_char(c as uint): return false
-  *pos=i+1; return true
+  *pos=i+1;return true
  cp=unicode.next(s,&i) !badutf8: return false
- if !is_xml_char(cp ?? 0): return false
+ if !is_xml_char(cp ??0): return false
  *pos=i
  true
 
@@ -63,7 +72,7 @@ pkg reference(s str,i uint) (uint,uint)!bad_xml:
  i++
  hex=i<s.len&&s[i]=='x'
  if hex: i++
- start=i; cp=0
+ start=i;cp=0
  while i<s.len&&s[i]!=';':
   c=s[i]
   d=if '0'<=c<='9': (c-'0') as uint
