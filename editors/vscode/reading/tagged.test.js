@@ -65,6 +65,61 @@ _label(code uint) uint:
   }
 
   if (style === 1) {
+    const row = (text, offset) => text.slice(0, offset).split('\n').length
+    const ordered = `// Tagged match order 🏷
+enum Choice: Number(uint), Empty
+_once(value Choice) Choice: value
+early(value Choice) uint:
+ match _once(value):
+  _: 8
+  .Number(n): n+2
+  .Empty: 0
+middle(value Choice) uint:
+ match value:
+  .Number(n): n+2
+  _: 8
+  .Empty: 0
+final_default(value Choice) uint:
+ match value:
+  .Number(n): n+2
+  _: 8
+`
+    for (const eol of ['\n', '\r\n']) {
+      const input = ordered.replaceAll('\n', eol)
+      const view = read(input, style)
+      assert.ok(!view.mixed && !view.paused, view.text)
+      const lines = view.text.split('\n')
+      const cases = name => view.text.split(`def ${name}(`)[1].split('\ndef ')[0]
+        .split('\n').map(line => line.trim()).filter(line => line.startsWith('case '))
+      assert.deepEqual(cases('early'), ['case _ if True:', 'case Choice.Number(n):', 'case Choice.Empty:'])
+      assert.deepEqual(cases('middle'), ['case Choice.Number(n):', 'case _ if True:', 'case Choice.Empty:'])
+      assert.deepEqual(cases('final_default'), ['case Choice.Number(n):', 'case _:'])
+      assert.equal(view.text.match(/_once\(value\)/g)?.length, 1, view.text)
+      const wildcards = [...input.matchAll(/^  _:/gm)].map(token => row(input, token.index))
+      assert.deepEqual(lines.flatMap((line, i) => /^\s*case _(?: if True)?:$/.test(line) ? [view.lines[i]] : []), wildcards)
+      const tokens = /(?<=\bmatch )(?:value|_once)\b|(?<=\.)(?:Number|Empty)\b|(?<=\.Number\()\w+(?=\))/g
+      for (const token of input.matchAll(tokens)) {
+        const hits = view.sites.filter(site => site.start === token.index)
+        assert.deepEqual(hits.map(site => site.value), [token[0]], view.text)
+        assert.equal(view.lines[row(view.text, hits[0].at) - 1], row(input, token.index), token[0])
+      }
+      for (const pattern of ['_ | .Empty', '.Empty | _']) {
+        const mixed = `enum Choice: Number(uint), Empty
+mixed(value Choice) uint:
+ match value:
+  ${pattern}: 8
+  .Number(n): n+2
+`.replaceAll('\n', eol)
+        const fallback = read(mixed, style)
+        assert.ok(fallback.mixed && !fallback.paused, fallback.text)
+        const authored = mixed.trimEnd().split(eol).slice(1)
+        const shown = fallback.text.split('\n')
+        const at = shown.indexOf(`# qq | ${authored[0]}`)
+        assert.deepEqual(shown.slice(at, at + authored.length), authored.map(line => `# qq | ${line}`))
+        assert.deepEqual(fallback.lines.slice(at, at + authored.length), authored.map((_, i) => i + 2))
+      }
+    }
+
     const fixture = `import opcodes as class
 enum Frame: Idle, Data(uint)
 score(frame Frame) uint:
@@ -77,7 +132,6 @@ priority(code uint) uint:
   class . yield: 9
   _: 0
 `
-    const row = (text, offset) => text.slice(0, offset).split('\n').length
     for (const eol of ['\n', '\r\n']) {
       const input = fixture.replaceAll('\n', eol)
       const view = read(input, style)

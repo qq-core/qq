@@ -164,14 +164,16 @@ native(use v *View,value,start,count uint,tail bool,dest uint) uses alloc:
  if lang==JS: v.put(")")
  v.begin()
  if lang==GO: depth--
- subject=""
+ subject="";python=lang==PY
  for i..count:
   a=arms[start+i];mark=names.len
   v.before(a.line);v.line(seen)
-  if lang!=PY&&a.p_n==1&&pats[a.p_s].kind==PK_WILD: v.put("default")
+  if a.p_n==1&&pats[a.p_s].kind==PK_WILD:
+   // Python allows later cases when the wildcard has a guard.
+   v.put(if !python: "default" elif i+1<count: "case _ if True" else: "case _")
   else:
    v.put("case ")
-   guard=lang==PY&&_guard(tree,a)
+   guard=python&&_guard(tree,a)
    if guard:
     if exprs[value].kind==EK_IDENT:
      v.put("_ if ")
@@ -182,7 +184,7 @@ native(use v *View,value,start,count uint,tail bool,dest uint) uses alloc:
     if a.p_n==1: v.put(" == ") else {v.put(" in (");v.hint(view_layout.ARGS)}
    for j..a.p_n:
     p=pats[a.p_s+j]
-    if guard&&(p.kind==PK_WILD||p.b_n>0) {raw=true;return}
+    if python&&p.kind==PK_WILD||guard&&p.b_n>0 {raw=true;return}
     if j>0:
      if lang==JS {v.put(":");v.line(seen);v.put("case ")}
      elif guard: v.comma()
