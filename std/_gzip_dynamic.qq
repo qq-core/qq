@@ -82,12 +82,16 @@ _parse_l1_scan<H>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint):
    ml=pending;dist=pending_d;pending=0;pending_d=0
    absolute=base+pos
    if ml==0&&n-pos>=3:
-    key=gm.hash_key(s,pos);v=prev[absolute&(_SCAN_SIZE-1)] as uint;budget=_CHAIN_FAST
-    while v>0&&absolute+1-v<=_WSIZE&&budget>0&&s[v-1-base]!=s[pos]:
+    v=prev[absolute&(_SCAN_SIZE-1)] as uint;budget=_CHAIN_FAST
+    // Each link points to an earlier input position. Zero is the empty link.
+    oldest=if absolute>=_WSIZE: absolute+1-_WSIZE else: 1
+    while v>=oldest&&budget>0:
+     if s[v-1-base]==s[pos]:
+      lim=if n-pos>258: 258 else: n-pos
+      key=gm.hash_key(s,pos)
+      ml,dist=gm.best<H,u32[_SCAN_SIZE]>(s,base,pos,lim,v,0,key,head,prev,budget)
+      break
      v=prev[(v-1)&(_SCAN_SIZE-1)] as uint;budget--
-    if v>0&&absolute+1-v<=_WSIZE&&budget>0:
-     lim=if n-pos>258: 258 else: n-pos
-     ml,dist=gm.best<H,u32[_SCAN_SIZE]>(s,base,pos,lim,v,0,key,head,prev,budget)
    if 3<=ml<32&&n-pos>ml+2:
     v=prev[(absolute+1)&(_SCAN_SIZE-1)] as uint
     if v>0&&absolute+2-v<=_WSIZE:
@@ -488,3 +492,8 @@ test "gzip level-one refill retains exact window-distance matches":
  for token in table[_STREAM_HSIZE+_SCAN_SIZE.._STREAM_HSIZE+_SCAN_SIZE+count]:
   if token==target: matches++
  assert(matches==2)
+ // A head at distance 32,769 points before the retained slice.
+ raw.clear();use quiet=str.repeat("z",_WSIZE);raw.push(quiet.as_str());raw.push("abcd")
+ s=raw.as_str();use stale=_window(4,_STREAM_HSIZE,_SCAN_SIZE)
+ stale[gm.hash<u32[_STREAM_HSIZE]>(s,_WSIZE)]=base as u32
+ count,_=_parse_l1_scan<u32[_STREAM_HSIZE]>(s,_WSIZE,base,stale[..],lf[..],df[..]);assert(count==4)
