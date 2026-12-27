@@ -51,7 +51,7 @@ walk(xs const []uint,f Fn(uint) ?uint) ?uint:
 // A bad index precedes a zero divisor when both fail.
 mix(s str,k,d,x uint) uint: ((x^(s[k] as uint))<<k)/d
 
-// The same trap code has two source locations. Both indices fail at k=3, only the second at k=4.
+// Both indices fail at k=3, only the second at k=4. At k=0 the zero divisor wins.
 pair(s const []uint,k,d uint) uint:
  first=s[k&3]
  second=s[k]
@@ -88,7 +88,7 @@ main() int!missing uses io state panic:
  if n==11:
   defer: print_u(trace)
   return (project(n-9)?) as int
- if n>=12: return pair(xs[..3],n-9,n>>4) as int
+ if n>=12: return pair(xs[..3],(n-9)%5,n>>4) as int
  if n>=9: return apply("abc",n-7,n>>4,n) as int
  v=recover(n)
  print_u(v)
@@ -105,4 +105,5 @@ main() int!missing uses io state panic:
  result=walk(xs[n..],|x| {seen=seen*10+x;if x==n+4: none else: x}) ??99
  print_u(result)
  print_u(seen)
+ print_u(pair(xs[..3],n,n))
  47

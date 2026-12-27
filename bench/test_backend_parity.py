@@ -2,6 +2,7 @@
 """Exercise one release program through both interpreters, both C11 compilers, direct targets and MIR."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,8 +10,9 @@ import subprocess
 import sys
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, unique_fields
 from direct_linux import TARGETS
+from scfg_cutover_report import check_report, function_coverage, global_coverage
 from test_verify_programs import check_mir, source_facts, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,8 +23,8 @@ SOURCE = "bench/backend_parity.qq"
 FLOATS = b"9223372036854775808\n18446744073709551615\n0\n"
 # The second index is 2^32. Close the temporary before recording the lazy fallback (8).
 # On the first run the callback returns none at 5, so the capture never records 7.
-SUCCESS = b"16777216\n9223372036854775808\n11\n313\n99\n35\n"
-RECOVERED = b"16777220\n9223373136366403584\n8\n3238\n12\n57\n"
+SUCCESS = b"16777216\n9223372036854775808\n11\n313\n99\n35\n6\n"
+RECOVERED = b"16777220\n9223373136366403584\n8\n3238\n12\n57\n5\n"
 CASES = (
     ("success", b"28\n5323145\n459\n126\n-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS, None),
     ("early return", b"31\n5323456\n388\n165\n4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED, None),
@@ -37,10 +39,34 @@ CASES = (
     ("uncaught error", b"532345\n", "missing"),
     ("first of two invalid indices", b"", 5),
     ("second index before division", b"", 5),
+    ("division after both indices", b"", 16),
 )
 
 
+def cutover(compiler):
+    result = subprocess.run([compiler, "check", "--json", "--no-cache", "--safety-cfg-cutover", SOURCE],
+                            cwd=ROOT, capture_output=True, timeout=30)
+    if result.returncode or result.stderr:
+        raise ValueError(f"{compiler} cutover failed: {result.stdout!r} {result.stderr!r}")
+    report = json.loads(result.stdout, object_pairs_hook=unique_fields)
+    if rows := check_report(report, result.returncode, require_solver_work=True):
+        raise ValueError(f"{compiler} unexpected cutover diagnostics: {rows}")
+    marker = report["safety_cfg_cutover"]
+    source = (ROOT / SOURCE).resolve()
+    functions = function_coverage(marker, source, ROOT)
+    globals_ = global_coverage(marker, source, ROOT)
+    math = (ROOT / "std/math.qq").resolve()
+    if functions.keys() != globals_.keys() or math not in functions or not functions[math][2]:
+        raise ValueError(f"{compiler} incomplete file coverage for {SOURCE} and its imports")
+    # Imported math functions alone would satisfy the nonzero solver count.
+    if functions[source][1] or functions[source][2] < 14 or globals_[source] != 1:
+        raise ValueError(f"{compiler} incomplete coverage of {SOURCE}")
+    return functions, globals_, marker["fns_checked"]
+
+
 def commands(stage0, selfhost, wasmtime, tmp):
+    if cutover(stage0) != cutover(selfhost):
+        raise ValueError(f"compilers disagree on SCFG coverage of {SOURCE} and its imports")
     for label, compiler in (("stage0-interp", stage0), ("interp", selfhost)):
         yield label, [compiler, "run", "--release", "-t", "interp", SOURCE, "--"]
     for label, compiler in (("stage0-c11", stage0), ("selfhost-c11", selfhost)):
@@ -84,9 +110,9 @@ def diagnostics(target, argc, code, lines):
     def line(prefix):
         return next(i for i, text in enumerate(lines, 1) if text.startswith(prefix))
 
-    if argc in (12, 13):
+    if argc in (12, 13, 14):
         name, caller = "pair", line(" if n>=12:")
-        site = line(" first=s[" if argc == 12 else " second=s[")
+        site = line({12: " first=s[", 13: " second=s[", 14: " (first+second)/d"}[argc])
     elif argc in (9, 10):
         name, caller, site = "mix", line(" if n>=9:"), line("mix(")
     else:
