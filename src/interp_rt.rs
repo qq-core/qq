@@ -16,7 +16,7 @@ mod heap;
 mod reactor;
 mod stdin;
 mod udp;
-pub(crate) use clock::clock_ms;
+pub(crate) use clock::{Monotonic, clock_ms};
 pub(crate) use stdin::read_stdin;
 
 pub(crate) enum GuestSock {
@@ -390,7 +390,7 @@ impl Vm<'_> {
 
     fn rt_tcp_connect(&mut self, hp: u64, hl: u64, port: u64, ms: u64) -> Option<u64> {
         use std::net::IpAddr;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         if port > 65535 || ms > i32::MAX as u64 { return Some(u64::MAX); }
         let host = self.read_string(hp, hl)?;
         if host.is_empty() { return Some(u64::MAX); }
@@ -402,12 +402,13 @@ impl Vm<'_> {
             dial(SocketAddr::new(ip, port as u16), timeout).ok()
         } else {
             let Ok(addrs) = (host.as_str(), port as u16).to_socket_addrs() else { return Some(u64::MAX); };
-            let start = (ms != 0).then(Instant::now);
+            let start = if ms == 0 { None } else { Monotonic::now() };
             let mut connected = None;
             let addrs = addrs.as_slice();
             for addr in addrs.iter().filter(|a| a.is_ipv4()).chain(addrs.iter().filter(|a| a.is_ipv6())) {
-                let remaining = if let Some(start) = start {
-                    let left = timeout.saturating_sub(start.elapsed());
+                let remaining = if ms != 0 {
+                    let Some(ns) = start.as_ref().and_then(Monotonic::elapsed_ns) else { break; };
+                    let left = timeout.saturating_sub(Duration::from_nanos(ns));
                     if left.is_zero() { break; }
                     left
                 } else { Duration::ZERO };

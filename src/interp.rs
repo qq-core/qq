@@ -1,4 +1,4 @@
-use crate::interp_rt::{GuestSock, fmt_f64_g15};
+use crate::interp_rt::{GuestSock, Monotonic, fmt_f64_g15};
 use crate::mir::{Local, MirProgram, RuntimeFn, TRAP_OOM, Term};
 use crate::types::FnId;
 use std::collections::HashMap;
@@ -6,7 +6,6 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::Path;
-use std::time::Instant;
 
 mod atomics;
 mod step;
@@ -103,7 +102,7 @@ pub(crate) struct Vm<'a> {
     pub(crate) files: HashMap<i64, File>,
     pub(crate) socks: HashMap<i64, GuestSock>,
     next_sync: u64,
-    start: Instant,
+    start: Option<Monotonic>,
     pub(crate) res: RunResult,
     streams: [Vec<u8>; 2],
     stream: bool,
@@ -151,7 +150,7 @@ impl<'a> Vm<'a> {
             prog, mem, ro_end, globals_base: MEM_BASE + globals_off as u64, argv,
             heap_base: heap_off, heap_end, heap_live: Vec::new(), sp,
             allow_os, live: HashMap::new(), free_list: Vec::new(), files: HashMap::new(),
-            socks: HashMap::new(), next_sync: 1, start: Instant::now(), res: RunResult::default(),
+            socks: HashMap::new(), next_sync: 1, start: Monotonic::now(), res: RunResult::default(),
             streams: Default::default(), stream: false, stdin: None,
         })
     }
@@ -359,7 +358,7 @@ impl<'a> Vm<'a> {
             ArgLen => Some(usize::try_from(arg(0)).ok().and_then(|i| self.argv.get(i)).map_or(0, |x| x.1)),
             RunProc => { self.require_os()?; self.rt_run_proc(arg(0), arg(1), arg(2)) }
             Getenv => { self.require_os()?; self.rt_getenv(arg(0), arg(1), arg(2)) }
-            ClockNs => { self.require_os()?; Some(self.start.elapsed().as_nanos() as u64) }
+            ClockNs => { self.require_os()?; Some(self.start.as_ref().and_then(Monotonic::elapsed_ns).unwrap_or(0)) }
             UnixMs => { self.require_os()?; Some(crate::interp_rt::unix_ms() as u64) }
             SignalInstall => { self.require_os()?; Some(1) }
             SignalTake | ResetChildSignal => { self.require_os()?; Some(0) }

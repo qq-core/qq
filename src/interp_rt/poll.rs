@@ -5,7 +5,7 @@ use crate::interp::Vm;
 #[cfg(any(unix, windows))]
 mod host {
     use super::Vm;
-    use crate::interp_rt::GuestSock;
+    use crate::interp_rt::{GuestSock, Monotonic};
     #[cfg(not(target_os = "linux"))]
     use std::collections::HashMap;
     use std::io::{self, ErrorKind};
@@ -14,7 +14,6 @@ mod host {
     use std::os::fd::AsRawFd;
     #[cfg(windows)]
     use std::os::windows::io::AsRawSocket;
-    use std::time::Instant;
 
     const MAX_WATCHES: usize = 256;
 
@@ -105,13 +104,14 @@ mod host {
     }
 
     fn poll(fds: &mut [PollFd], timeout: i32) -> io::Result<i32> {
-        let start = Instant::now();
+        let start = if timeout == 0 { None } else { Some(Monotonic::now().ok_or(ErrorKind::Other)?) };
         let mut ms = timeout;
         loop {
             match raw_poll(fds, ms) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {
-                    let elapsed = start.elapsed().as_millis();
-                    if elapsed >= timeout as u128 { return Ok(0); }
+                    let Some(ref start) = start else { return Ok(0); };
+                    let elapsed = start.elapsed_ns().ok_or(ErrorKind::Other)? / 1_000_000;
+                    if elapsed >= timeout as u64 { return Ok(0); }
                     ms = timeout - elapsed as i32;
                 }
                 result => return result,
