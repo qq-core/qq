@@ -1,6 +1,125 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkCleanupScope(read, preview, style) {
+  if (style === 3) {
+    // The failure arm still sees the incoming handle. Register only the successful one.
+    const guarded = `struct Handle: n uint
+Handle.close() {}
+acquire(n uint) Handle!bad:
+ if n==0: fail bad
+ Handle{n}
+probe(h Handle,n uint) uint:
+ if n<2:
+  use h=acquire(n) !bad:
+   return h.n
+  return h.n
+ h.n
+again(h uint) uint:
+ use h=Handle{h}
+ h.n
+`
+    const { sites, ...view } = read(guarded, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(guarded, style), view)
+    const go = view.text.replace(/\s+/g, ' ')
+    const name = go.match(/(qq_resource\d+), err := acquire\(n\)/)?.[1]
+    assert.ok(name, go)
+    const branch = `if err != nil && (err.Error() == "bad") { return h.n } h := ${name}`
+    assert.ok(go.includes(`${branch} onBlockExit(func() { h.close() }) return h.n`), go)
+    assert.ok(go.includes('func again(h uint) uint { { h := Handle{h} defer h.close() return h.n } }'), go)
+    const binding = sites.find(s => s.start === guarded.indexOf('h=acquire'))
+    assert.equal(binding?.value, name)
+    assert.equal(binding.sourceValue, 'h')
+    for (const { index } of guarded.matchAll(/\bh\b/g)) {
+      const hit = sites.find(s => s.start === index)
+      assert.equal(hit?.sourceValue ?? hit?.value, 'h')
+      const row = view.text.slice(0, hit.at).split('\n').length - 1
+      assert.equal(view.lines[row], guarded.slice(0, index).split('\n').length)
+    }
+    const wildcard = read(`import std/str.*
+${guarded}
+get(m uint) uint uses alloc:
+ use buf_from=acquire(m) !bad: return buf_from("hello").len
+ buf_from.n
+`, style)
+    const readLength = /return (?:uint\(len\(buf_from\("hello"\)\)\)|len\(buf_from\("hello"\)\))/
+    assert.match(wildcard.text, new RegExp(readLength.source + /\s+\}\s+buf_from := qq_resource\d+/.source))
+    const receiver = read(`struct Outer: n uint
+struct Handle: n uint
+Handle.close() {}
+Outer.get() uint:
+ use self=Handle{1}
+ n+self.n
+`, style)
+    assert.ok(!receiver.paused && receiver.mixed, receiver.text)
+  }
+  const rebinding = `import handle: Handle
+shadow(x uint,data ?Handle,fallback Handle):
+ held=fallback
+ if x=data:
+  held=x
+ use item=held
+`
+  const { sites: copies, ...updated } = read(rebinding, style)
+  assert.deepEqual(preview(rebinding, style), updated)
+  assert.ok(!updated.mixed && !updated.paused, updated.text)
+  const preserve = ['closing(held)', 'using item = held', 'defer item.close()'][style - 1]
+  assert.ok(updated.text.includes(preserve), updated.text)
+  const held = copies.find(s => s.start === rebinding.lastIndexOf('held'))
+  assert.ok(held && updated.lines[updated.text.slice(0, held.at).split('\n').length - 1] === 6, updated.text)
+
+  const ambiguous = `import handle as h
+field(input h.Holder):
+ use item=input.len
+`
+  const field = read(ambiguous, style)
+  assert.ok(field.mixed && field.text.includes('use item=input.len'), field.text)
+  const bindings = `struct Handle: n uint
+Handle.close() {}
+struct Holder: len *Handle
+get(holder Holder) uint:
+ use item=holder.len
+ item.n
+size(s str) uint:
+ use text=s
+ use n=text.len
+ n
+inc(input uint) uint:
+ use copy=input
+ copy++
+ copy
+safe(xs []uint) uint:
+ use count=xs.len
+ count
+plain() uint:
+ use enabled=true
+ use n=4
+ if enabled: return n
+ 0
+identity<str>(x str) str: x
+retain() uint:
+ use v=identity(Handle{5})
+ v.n
+`
+  const { sites: links, ...rendered } = read(bindings, style)
+  assert.ok(!rendered.mixed && !rendered.paused, rendered.text)
+  assert.deepEqual(preview(bindings, style), rendered)
+  const result = rendered.text
+  // Preserve both the field's close operation and a generic return named str.
+  const actions = result.match(/closing\(|using |\.close\(\)/g) || []
+  assert.equal(actions.length, 2, result)
+  assert.ok(result.includes(['closing(holder.len)', 'using item = holder.len', 'defer item.close()'][style - 1]))
+  assert.ok(result.includes(['copy = input', 'let copy = input', 'copy := input'][style - 1]))
+  if (style === 1) assert.ok(result.includes('n = byte_len(text)'), result)
+  if (style === 2) assert.ok(result.includes('const n = byteLength(text)'), result)
+  if (style === 3) assert.ok(result.includes('n := uint(len(text))'), result)
+  for (const { index } of bindings.matchAll(/use (?:text|copy|n|count)=/g)) {
+    const hits = links.filter(s => s.start === index + 4)
+    assert.equal(hits.length, 1, result)
+    const row = result.slice(0, hits[0].at).split('\n').length - 1
+    assert.equal(rendered.lines[row], bindings.slice(0, index).split('\n').length)
+  }
+
   const source = `import std/str
 get(flag,second bool,s str) uint uses alloc:
  n uint=7

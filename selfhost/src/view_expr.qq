@@ -4,7 +4,7 @@ import ast.*
 const PY=1
 const JS=2
 const GO=3
-struct Binding: name str,ty,iteration,initial uint,has_initial bool,vec_elem uint,has_vec_elem bool
+struct Binding: name str,ty,iteration,initial,origin,vec_elem uint,has_initial,has_vec_elem bool
 // Catch temporaries live in names and optional loop temporaries in source_names.
 struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint

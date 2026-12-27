@@ -28,21 +28,91 @@ _acquire(use v *View,id uint) uint:
  with tree
  st=stmts[id];e=exprs[st.a]
  if e.kind!=EK_CATCH: return NO
+ later=false
  for i..e.c:
   arm=carms[e.b+i]
   if !view_block.exits(tree,arm.b_s,arm.b_n): return NO
- name=if lang==JS: view_names.generated(v,"qq_resource",id) else: st.s
+  if lang==GO&&stmts[ids[arm.b_s+arm.b_n-1]].line>st.line: later=true
+ // The original name stays visible until all exiting handlers have run.
+ // A wildcard import or an implicit field can supply that name too.
+ shadow=lang==GO&&(view_scope.implicit(v)||!v.available(st.s))
+ name=if lang==JS||shadow: view_names.generated(v,"qq_resource",id) else: st.s
  slot=source_names.len;source_names.push(name)
+ // Link a multiline binding on its original row, before the handler advances it.
+ if shadow&&later&&track_sites:
+  if pos=suggest.name_start(tree,Expr{s=st.s}): sites.push(Site{out.len pos st.s.len name.len})
  view_catch.render(v,e,NO,false,temp=name)
  v.line(seen)
+ if shadow:
+  mark=sites.len;v.put(st.s)
+  if later: sites.truncate(mark)
+  v.put(" := ");v.put(name);v.line(seen)
  slot
 
-pkg resource(use v *View,stack *uint,id,start,count uint,fn_body bool) uses alloc:
+// A use binding only registers cleanup if its type has a close operation.
+// A field named len can itself own a resource. Prove the receiver type first.
+_plain_type(use v *View,id uint,length bool) bool:
+ with tree
+ if id>=tys.len: return false
+ t=tys[id]
+ if length&&t.kind in TE_ARRAY,TE_SLICE: return true
+ if t.kind!=TE_NAMED||view_names.type_parameter(v,t.s): return false
+ if length&&!(t.s in "str","bytes"): return false
+ if !pool.is_scalar_name(t.s): return false
+ for d in decls: if d.name==t.s&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: return false
+ for item in imp_items: if item.name==t.s: return false
+ true
+
+_plain(use v *View,id uint) bool:
+ with tree
+ length=false;limit=names.len
+ for _..16:
+  e=exprs[id]
+  if e.kind==EK_STR: return true
+  if e.kind in EK_INT,EK_BOOL,EK_FLOAT,EK_CHAR: return !length
+  if e.kind==EK_FIELD&&e.s=="len"&&!length {length=true;id=e.a;continue}
+  if e.kind==EK_CAST: return _plain_type(v,e.a,length)
+  if e.kind!=EK_IDENT: return false
+  // Follow the initializer through older bindings only. A later assignment can
+  // mention an inner name that is no longer in scope at the use declaration.
+  while limit>0&&names[limit-1].name!=e.s: limit--
+  if limit==0: return false
+  limit--;b=names[limit]
+  if b.origin>0 {id=b.origin-1;continue}
+  // A type inferred from another declaration might name its type parameter.
+  if current_fn>=fndecls.len: return false
+  f=fndecls[current_fn]
+  for i..f.par_n:
+   p=params[f.par_s+i]
+   if p.name==e.s&&p.ty==b.ty: return _plain_type(v,b.ty,length)
+  return false
+ false
+
+_value(use v *View,st Stmt,written bool) uses alloc:
+ if lang==JS: v.put(if written: "let " else: "const ")
+ v.put(st.s)
+ if lang!=GO {v.put(" = ");v.expr(st.a);return}
+ v.put(" := ")
+ e=tree.exprs[st.a]
+ if e.kind!=EK_FIELD: return view_go.initial(v,st.a)
+ v.helper("uint")
+ if !v.available("len",true)||view_names.type_parameter(v,"len"): v.put("qq.")
+ v.expr(st.a);v.put(")")
+
+pkg resource(use v *View,stack *uint,id,start,count uint,fn_body,written bool) uses alloc:
  with tree
  st=stmts[id]
  // Python would overwrite the outer binding. A JS initializer would read an
  // uninitialized local when it uses the same name as its input.
  if lang!=GO&&!v.available(st.s,explicit_only=true) {raw=true;return}
+ // Implicit fields still need the original receiver after a shadow.
+ if lang==GO&&(st.s==fields_of||view_names.explicit_self(v,st.s)) {raw=true;return}
+ // A Go short declaration can otherwise overwrite a parameter of the same name.
+ if lang==GO&&v.known(st.s) {v.put("{");depth++;v.line(seen)}
+ if _plain(v,st.a): return _value(v,st,written)
+ // A field on an imported or generic record might be a handle or a count.
+ e=exprs[st.a]
+ if e.kind==EK_FIELD&&e.s=="len"&&view_length.resolve(v,e)>=tys.len {raw=true;return}
  held=_acquire(v,id)
  if lang==PY:
   if *stack==NO&&has_cleanup(tree,start,count): _stack(v,stack,id)
@@ -67,7 +137,8 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body bool) uses allo
   // Go defer lasts until the function returns, even inside a loop.
   if fn_body: v.put("defer ")
   else {v.helper("onBlockExit");v.put("func() { ")}
-  v.put(st.s);v.put(".close()")
+  mark=sites.len;v.put(st.s);v.put(".close()")
+  if held!=NO&&source_names[held]!=st.s: sites.truncate(mark)
   if !fn_body: v.put(" })")
 
 pkg deferred(use v *View,stack *uint,id uint,fn_body bool) uses alloc:

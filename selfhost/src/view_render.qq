@@ -413,11 +413,11 @@ _next_writes(ctx const *Ctx) Vec<uint>:
   k=ctx.stmts.len-1-i;st=ctx.stmts[k]
   if st.kind in SK_ASSIGN,SK_INCDEC:
    if ctx.exprs[st.a].kind!=EK_IDENT: continue
-  elif st.kind!=SK_DECL&&st.kind!=SK_UNPACK: continue
+  elif !(st.kind in SK_DECL,SK_UNPACK,SK_USE): continue
   writes[k]=NO
   n=if st.kind==SK_UNPACK: st.b else: 1
   for j..n:
-   name=if st.kind==SK_UNPACK: ctx.strs[st.a+j] elif st.kind==SK_DECL: st.s else: ctx.exprs[st.a].s
+   name=if st.kind==SK_UNPACK: ctx.strs[st.a+j] elif st.kind in SK_DECL,SK_USE: st.s else: ctx.exprs[st.a].s
    if name=="_": continue
    writes[k] min=last.get(name) ??NO
    last.set(name,k)
