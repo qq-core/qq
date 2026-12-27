@@ -119,3 +119,45 @@ probe():
               (boolean)))))
       (unary_expression
         (identifier)))))
+
+==================
+An indented catch list ends after its braced wildcard
+==================
+
+recover() uint:
+ value=read() catch:
+  limit(n):
+   n
+  _: { return 0 }
+ value+2
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (catch_expression
+          (call_expression
+            (identifier)
+            (arguments))
+          (block
+            (catch_arm
+              (error_binding
+                (identifier)
+                (identifier))
+              (block
+                (identifier)))
+            (catch_arm
+              (identifier)
+              (block
+                (return_statement
+                  (integer)))))))
+      (binary_expression
+        (identifier)
+        (integer)))))

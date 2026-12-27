@@ -10,9 +10,12 @@ struct Wrapper: handle *OpaquePub
 ---
 
 (source_file
-  (struct_declaration (identifier))
-  (struct_declaration (identifier))
-  (struct_declaration (identifier))
+  (struct_declaration
+    (identifier))
+  (struct_declaration
+    (identifier))
+  (struct_declaration
+    (identifier))
   (extern_declaration
     (string)
     (identifier)
@@ -20,13 +23,17 @@ struct Wrapper: handle *OpaquePub
       (parameter
         (identifier)
         (pointer_type
-          (named_type (identifier)))))
-    (named_type (identifier))
-    (effects (effect)))
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (effects
+      (effect)))
   (struct_declaration
     (identifier)
     (inline_fields
       (field_declaration
         (identifier)
         (pointer_type
-          (named_type (identifier)))))))
+          (named_type
+            (identifier)))))))

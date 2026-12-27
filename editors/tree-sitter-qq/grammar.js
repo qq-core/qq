@@ -383,8 +383,9 @@ module.exports = grammar({
     arguments: $ => parens($, list($.argument), token.immediate('(')),
     argument: $ => seq(optional(seq(named($._identifier), choice('=', ':'))), bound($._delimited_value)),
     catch_expression: $ => prec.right(15, seq($._operand, choice(seq($._catch_head, '!', $.catch_arm),
-      seq('catch', choice($.catch_arm, $._statement,
+      seq('catch', choice($.catch_arm, $._statement, alias($._indented_catch_arms, $.block),
         bracedBody($, $.catch_arm, optional(choice(',', $._sep)))))))),
+    _indented_catch_arms: $ => seq(':', $._indent, body($, $.catch_arm, optional(choice(',', $._sep))), $._dedent),
     catch_arm: $ => seq(optional(separated(choice($._identifier, $.error_binding), '|')),
       optional(seq('as', named($._identifier))), $.block),
     // The immediate opening token is also used by ordinary calls after catch.

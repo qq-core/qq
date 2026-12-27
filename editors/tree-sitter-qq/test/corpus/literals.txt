@@ -59,14 +59,26 @@ raw(n uint) str: f"{Value{=n}}"
 (source_file
   (function_declaration
     (identifier)
-    (parameters (parameter (identifier) (named_type (identifier))))
-    (named_type (identifier))
-    (block (format_string)))
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (format_string)))
   (function_declaration
     (identifier)
-    (parameters (parameter (identifier) (named_type (identifier))))
-    (named_type (identifier))
-    (block (format_string))))
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (format_string))))
 
 ==================
 Quoted brace in a grouped condition
