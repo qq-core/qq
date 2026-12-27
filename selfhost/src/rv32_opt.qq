@@ -39,19 +39,7 @@ emit_bin32_imm_r(g *RGen, op, cty, rd, lr, v32 uint) uses alloc:
   return
  g.a.li(T1, v32); emit_int_rr(g, op, cty, rd, lr, T1)
 
-is_cf32(sm *Sema, id uint) bool:
- if id == NO: return true
- ex = sm.ctx.exprs[id]; k = ex.kind
- if k in EK_IDENT,EK_INT,EK_CHAR,EK_BOOL,EK_STR: return true
- if k == EK_UNARY: return is_cf32(sm, ex.b)
- if k == EK_CAST: return is_scalar(sm, sm.einfo[id].ty) && is_cf32(sm, ex.b)
- if k in EK_ADDROF,EK_DEREF,EK_FIELD: return is_scalar(sm, sm.einfo[id].ty) && is_cf32(sm, ex.a)
- if k == EK_INDEX: return !ex.flag && is_scalar(sm, sm.einfo[id].ty) && is_cf32(sm, ex.a) && is_cf32(sm, ex.b)
- if k == EK_BINARY:
-  if (ex.a == BO_EQ || ex.a == BO_NE) && sm.is_str_like(sm.einfo[ex.b].ty): return false
-  if is_i64(sm, sm.einfo[id].ty) && (ex.a in BO_DIV,BO_REM,BO_SHL,BO_SHR): return false
-  return is_cf32(sm, ex.b) && is_cf32(sm, ex.c)
- false
+is_cf32(sm *Sema,id uint) bool: rv_rhs.call_free(sm,id,false)
 
 _is_tf32(sm *Sema, id uint) bool:
  if id == NO || drop_plan.expr_acts(sm, id).1 > 0 || drop_plan.has_temp(sm, id): return false

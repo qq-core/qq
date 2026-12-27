@@ -1,0 +1,20 @@
+/// Keep a value in a caller-saved register only when the other operand needs no call.
+import ast.*;import tys.*;import rv_common.*
+
+pkg call_free(sm *Sema,id uint,rv64 bool) bool:
+ if id==NO: return true
+ e=sm.ctx.exprs[id];k=e.kind
+ if k in EK_IDENT,EK_INT,EK_CHAR,EK_BOOL,EK_STR: return true
+ if k==EK_FLOAT: return rv64
+ if k in EK_UNARY,EK_CAST: return (k==EK_UNARY||is_scalar(sm,sm.einfo[id].ty))&&call_free(sm,e.b,rv64)
+ if k in EK_ADDROF,EK_DEREF,EK_FIELD: return is_scalar(sm,sm.einfo[id].ty)&&call_free(sm,e.a,rv64)
+ if k==EK_INDEX: return !e.flag&&is_scalar(sm,sm.einfo[id].ty)&&call_free(sm,e.a,rv64)&&call_free(sm,e.b,rv64)
+ if k==EK_BINARY:
+  if (e.a in BO_EQ,BO_NE)&&sm.is_str_like(sm.einfo[e.b].ty): return false
+  if !rv64&&(e.a in BO_DIV,BO_REM,BO_SHL,BO_SHR)&&is_i64(sm,sm.einfo[id].ty): return false
+  return call_free(sm,e.b,rv64)&&call_free(sm,e.c,rv64)
+ if k!=EK_CALL||!rv64: return false
+ c=&sm.einfo[e.a]
+ if c.rk!=RK_BUILTIN||!(BI_POPCNT<=c.r1<=BI_BSWAP64||(c.r1 in BI_UMULH,BI_ALIGN_UP)): return false
+ for i..e.ival: if !call_free(sm,sm.ctx.cargs[e.d+i].val,rv64): return false
+ true
