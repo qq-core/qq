@@ -14,7 +14,7 @@ from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
 from test_thumbv7em import VIRT
 
 ROOT = Path(__file__).resolve().parents[1]
-PROGRAM = """import std/alloc
+DIRECT = """import std/alloc
 import board
 
 _fixed(n uint) byte:
@@ -83,6 +83,76 @@ main() int uses mem mmio:
  for n..3: board.put(_probe(n))
  board.put('\\n')
 """
+DISPATCH = """import std/alloc
+import board
+
+_append(a *alloc.Arena,n uint,text const []byte) byte:
+ b=alloc.buffer(a,n) !oom: return 'a'
+ if b.data.len!=n||b.len!=0: return 'b'
+ b.try_extend(text) !oom: return 'S'
+ if b.slice()==text: '+' else: 'w'
+
+_probe(n uint) byte:
+ storage byte[5]=['.','.','.','.','.']
+ a=alloc.arena(storage[..])
+ result=_append(&a,n,"qq42")
+ if n==3:
+  if result=='S'&&a.used==3&&storage[..]==".....": return 'S'
+  return 's'
+ if result!='+'||a.used!=4: return 'p'
+ rejected=false
+ _=alloc.buffer(&a,2) !oom: rejected=true
+ if !rejected||a.used!=4||storage[..]!="qq42.": return 'e'
+ if _append(&a,1,"!")!='+'||a.used!=5: return 'r'
+ if storage[..]=="qq42!": '+' else: 'w'
+
+main() int uses mem mmio:
+ board.init()
+ for n .. 2: board.put(_probe(n+3))
+ board.put('\\n')
+"""
+
+
+def boot(qemu, image):
+    if not qemu:
+        return run_raw_rv32_kernel(image), b""
+    result = subprocess.run(
+        [qemu, "-M", "virt", "-bios", "none", "-display", "none", "-monitor", "none",
+         "-serial", "stdio", "-no-reboot", "-kernel", image],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+    )
+    return (result.stdout, result.returncode), result.stderr
+
+
+def check_case(compiler, qemu, work, profile, name, program, expected, *, indirect):
+    work.mkdir(parents=True)
+    source, image, receipt = work / "allocator.qq", work / "kernel.raw", work / "receipt.json"
+    (work / "board.qq").write_text(VIRT)
+    # QEMU stops through the test finisher. Unicorn waits for main to return.
+    source.write_text(program + (" board.done()\n" if qemu else "") + " 0\n")
+    # The source stack checker requires a statically resolved call graph.
+    stack_limit = [] if indirect else ["--stack-limit", "4096"]
+    subprocess.run(
+        [compiler, "build", f"--{profile}", "--freestanding", *stack_limit,
+         "-t", "riscv32-raw", "--verify-output", "--receipt", receipt, "-o", image, source],
+        cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60,
+    )
+    raw = image.read_bytes()
+    report = json.loads(receipt.read_text())
+    calls = report["verified_indirect_calls"]
+    if (report["target"] != "riscv32-raw" or report["release"] is not (profile == "release")
+            or report["backend_verified"] is not True
+            or report["reachable_extern_count"] != 0 or report["verified_syscalls"] != 0
+            or (calls <= 0 if indirect else calls != 0) or report["verified_instructions"] <= 0
+            or report["artifact_bytes"] != len(raw)
+            or report["artifact_sha256"] != hashlib.sha256(raw).hexdigest()):
+        raise AssertionError(report)
+    runner = "QEMU virt" if qemu else "Unicorn"
+    actual, stderr = boot(qemu, image)
+    if actual != (expected, 0):
+        raise AssertionError(f"{runner} {profile} {name} allocator output {actual!r} {stderr!r}")
+    print(f"PASS RV32 {runner} {profile} {name} allocator boundaries "
+          f"({len(raw)} bytes, {calls} verified indirect calls)")
 
 
 def main() -> int:
@@ -101,44 +171,11 @@ def main() -> int:
         return 0
 
     compiler = args.qq.resolve()
-    env = dict(os.environ, QQ_STD=str(ROOT / "std"), PYTHONOPTIMIZE="0")
-    runner = "QEMU virt" if qemu else "Unicorn"
     with tempfile.TemporaryDirectory(prefix="qq_bounded_alloc_rv32_") as temp:
-        work = Path(temp)
-        source = work / "allocator.qq"
-        (work / "board.qq").write_text(VIRT)
-        # QEMU stops through the test finisher. Unicorn waits for main to return.
-        source.write_text(PROGRAM + (" board.done()\n" if qemu else "") + " 0\n")
         for profile in ("debug", "release"):
-            image, receipt = work / f"kernel-{profile}.raw", work / f"receipt-{profile}.json"
-            subprocess.run(
-                [compiler, "build", f"--{profile}", "--freestanding", "--stack-limit", "4096",
-                 "-t", "riscv32-raw", "--verify-output", "--receipt", receipt, "-o", image, source],
-                cwd=ROOT, env=env, check=True, timeout=60,
-            )
-            raw = image.read_bytes()
-            report = json.loads(receipt.read_text())
-            if (report["target"] != "riscv32-raw" or report["release"] is not (profile == "release")
-                    or report["backend_verified"] is not True
-                    or report["reachable_extern_count"] != 0 or report["verified_syscalls"] != 0
-                    or report["verified_indirect_calls"] != 0 or report["verified_instructions"] <= 0
-                    or report["artifact_bytes"] != len(raw)
-                    or report["artifact_sha256"] != hashlib.sha256(raw).hexdigest()):
-                raise AssertionError(report)
-            stderr = b""
-            if qemu:
-                boot = subprocess.run(
-                    [qemu, "-M", "virt", "-bios", "none", "-display", "none", "-monitor", "none",
-                     "-serial", "stdio", "-no-reboot", "-kernel", image],
-                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
-                )
-                actual, stderr = (boot.stdout, boot.returncode), boot.stderr
-            else:
-                actual = run_raw_rv32_kernel(image)
-            if actual != (b"E+O\n", 0):
-                raise AssertionError(f"{runner} {profile} allocator boundary output {actual!r} {stderr!r}")
-            print(f"PASS RV32 {runner} {profile} arena alignment, atomic failure and fixed-vector limits "
-                  f"({len(raw)} bytes)")
+            work = Path(temp) / profile
+            check_case(compiler, qemu, work / "direct", profile, "direct", DIRECT, b"E+O\n", indirect=False)
+            check_case(compiler, qemu, work / "dispatch", profile, "dispatch", DISPATCH, b"S+\n", indirect=True)
     return 0
 
 
