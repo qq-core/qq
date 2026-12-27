@@ -191,6 +191,37 @@ pkg copy_backing_at(st *ScfgState, dst, sk uint, kind byte, conditional bool=fal
   if conditional: d.flags|=2
   _=st.add_dep(dst, d.target, d.gen, d.origin, dk, d.flags, d.storage_place, d.storage_tail)
 
+// A joined owner carries the selected value without a loan of its slot.
+// Follow only the copies feeding the cursor, preserving projected fields.
+pkg iterator_sources(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,dst uint) uses alloc:
+ if st.current_op<2||st.current_op>cfg.ops.len||op.src>=op.dst||op.dst>=cfg.places.len: return
+ i=st.current_op-1
+ if cfg.ops[i-1].kind==SC_CALL&&cfg.ops[i-1].dst==op.src: return
+ // Lowering emits the first entrance to each block before its back edges.
+ use live=vec.zeros<byte>(cfg.blocks.len)
+ live[cfg.entry]=1
+ for j..i:
+  step=cfg.ops[j]
+  if step.kind!=SC_EXIT||step.subkind!=SC_BRANCH||live[step.block]==0: continue
+  if step.target<live.len: live[step.target]=1
+  if step.target2<live.len: live[step.target2]=1
+ // The expression's result is allocated first and its cursor last.
+ use sources=vec.filled<uint>(op.dst-op.src,NO)
+ sources[0]=place_key(cfg,op.src)
+ while i>0:
+  i--;step=cfg.ops[i]
+  if step.kind!=SC_COPY||step.src==NO||step.dst<op.src||step.dst>=op.dst: continue
+  wanted=sources[step.dst-op.src]
+  if wanted==NO||live[step.block]==0: continue
+  key=place_key(cfg,step.dst)
+  base=place_key(cfg,step.src)
+  if step.origin_expr<sm.einfo.len&&sm.einfo[step.origin_expr].rk==RK_FIELD: base=compose_field_key(base,sm.einfo[step.origin_expr].r2)
+  target=copy_dep_place(wanted,base,key)
+  if target==NO: continue
+  if key_root_kind(target)==SC_ROOT_TEMP:
+   if step.src>=op.src&&step.src<op.dst: sources[step.src-op.src]=target
+  else: _=st.add_dep(dst,target,0,op.span,0)
+
 pkg iterator_backing(st *ScfgState, dst,key uint) uses alloc:
  evaluated=!st.saturated && key_root_kind(key)==SC_ROOT_TEMP && key_root_only(key)==key
  if evaluated:

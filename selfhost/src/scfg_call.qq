@@ -249,6 +249,7 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
     // Skip the evaluated temporary and a known local pointer once its base and length are saved.
     use keys=vec.new<uint>()
     slot_keys(sm,cfg,st,op.src,op.origin_expr,&keys)
+    if keys.len==1&&expr_place_key(sm,cfg.fn_id,op.origin_expr)==NO: scfg_call_loans.iterator_sources(sm,cfg,st,op,dk)
     indirect=keys.len>2 && local_address(&st.deps,key_root_only(keys[1]))!=NO && keys[1]==expr_place_key(sm,cfg.fn_id,op.origin_expr)
     first=if indirect: 2 else: 1
     for i in first..keys.len: _=st.add_dep(dk,keys[i],0,op.span,0)

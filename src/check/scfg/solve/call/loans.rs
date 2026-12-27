@@ -62,6 +62,42 @@ pub(super) fn arguments(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, op: 
     }
 }
 
+// A joined owner carries the selected value without a loan of its slot.
+// Follow only the copies feeding the cursor, preserving projected fields.
+fn iterator_sources(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u64) {
+    let Some(end) = st.current_op.checked_sub(1) else { return };
+    let Some(ops) = cfg.ops.get(..end as usize) else { return };
+    if op.src >= op.dst || op.dst as usize >= cfg.places.len()
+        || ops.last().is_some_and(|step| step.kind == SC_CALL && step.dst == op.src) { return; }
+    // Lowering emits the first entrance to each block before its back edges.
+    let mut live = vec![false; cfg.blocks.len()];
+    live[cfg.entry as usize] = true;
+    for step in ops {
+        if step.kind != SC_EXIT || step.subkind != SC_BRANCH || !live[step.block as usize] { continue; }
+        for target in [step.target, step.target2] {
+            if let Some(b) = live.get_mut(target as usize) { *b = true; }
+        }
+    }
+    // The expression's result is allocated first and its cursor last.
+    let mut sources = vec![u64::MAX; (op.dst - op.src) as usize];
+    sources[0] = place_key(cfg, op.src);
+    for step in ops.iter().rev() {
+        if step.kind != SC_COPY || step.src == SC_NO || !(op.src..op.dst).contains(&step.dst) { continue; }
+        let wanted = sources[(step.dst - op.src) as usize];
+        if wanted == u64::MAX || !live[step.block as usize] { continue; }
+        let key = place_key(cfg, step.dst);
+        let mut base = place_key(cfg, step.src);
+        if let Some(ExprRes::FieldAccess(_, field)) = c.expr_res.get(&ExprId(step.origin_expr)) {
+            base = compose_field(base, *field as u64);
+        }
+        let Some(target) = copy_dep_place(wanted, base, key) else { continue };
+        if root_kind(target) == SC_ROOT_TEMP {
+            if (op.src..op.dst).contains(&step.src) { sources[(step.src - op.src) as usize] = target; }
+        }
+        else { let _ = add_dep(st, Dep { place: dst, target, origin: op.span, ..Dep::default() }); }
+    }
+}
+
 fn iterator_backing(st: &mut State, dst: u64, key: u64) {
     let evaluated = !st.saturated && root_kind(key) == SC_ROOT_TEMP && root_only(key) == key;
     if evaluated && let Some(pointee) = assign::local_address(&st.deps, key)
@@ -99,6 +135,7 @@ pub(super) fn iterator(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
             // the loop has saved the base and length of the original allocation.
             let id = ExprId(op.origin_expr);
             let keys = slot_keys(c, cfg, st, op.src, Some(id));
+            if keys.len() == 1 && expr_key(c, cfg, id, 0) == u64::MAX { iterator_sources(c, cfg, st, op, dk); }
             let indirect = keys.len() > 2 && assign::local_address(&st.deps, root_only(keys[1])).is_some()
                 && keys[1] == expr_key(c, cfg, id, 0);
             for target in keys.into_iter().skip(if indirect { 2 } else { 1 }) {

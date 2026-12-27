@@ -20,6 +20,9 @@ VIEW_MESSAGE = "use of view invalidated by owner mutation"
 ITERATION_MESSAGE = "iteration uses a view invalidated by owner mutation"
 # Each row gives the read, view origin, mutation and whether the read advances the cursor.
 ITERATION_SITES = {
+    **{"iteration_choice_" + name: [((13, 2), (13, 2), (13, col), True)] for name, col in (
+        ("fields", 42), ("match", 56), ("projected", 38), ("fallback", 38), ("optional", 36), ("mixed", 47),
+    )},
     "slice_iter_table": [((1, 17), (1, 26), (1, 29), True)],
     "w127_iter_continue": [((6, 2), (6, 2), (6, 22), True)],
     "iteration_reserve_backing": [
@@ -101,10 +104,13 @@ def cases():
     for name, source, sites in by_value():
         yield name, source, [("E123", line, col, MESSAGE) for line, col in sites]
     fixtures = {c.name: c for c in build_cases()}
-    owner = fixtures["iteration_indexed_owner"]
-    yield owner.name, owner.code, []
+    for name in ("iteration_indexed_owner", "iteration_choice_siblings"):
+        yield name, fixtures[name].code, []
     for name, sites in ITERATION_SITES.items():
-        yield name, fixtures[name].code, [("E130", *primary, VIEW_MESSAGE) for primary, _, _, _ in sites]
+        source = fixtures[name].code
+        if name == "iteration_choice_fields":
+            source += ' for _ in (if false: a.left else: a.right): a.left.push("x")\n'
+        yield name, source, [("E130", *primary, VIEW_MESSAGE) for primary, _, _, _ in sites]
     alias = ITEM + """f():
  owner=Item{1}
  p=&owner
