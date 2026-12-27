@@ -68,6 +68,27 @@ Guard._operand(id uint) ?ScfgBound:
    return ScfgBound{val=root is_var=true}
  none
 
+Guard._whole(pid,key uint) bool:
+ pid<cfg.places.len && cfg.places[pid].projection_n==0 && root_key(cfg,pid)==key
+
+Guard._stable_limit(key,done,at uint) bool:
+ // The end is captured once. Scan all operations lowered before the
+ // exit block, including writes after the current borrow and in defers.
+ for i in at+1..cfg.ops.len:
+  op=cfg.ops[i]
+  if op.block==done: break
+  if i-at>256 || op.kind==SC_TRUST || root_key(cfg,op.dst)==key: return false
+  if op.kind==SC_SWAP && (root_key(cfg,op.src)==key || root_key(cfg,op.place)==key): return false
+  if (op.kind in SC_CALL,SC_CLOSE,SC_UNINIT) && _whole(op.place,key): return false
+  if op.kind==SC_BORROW && _whole(op.place,key):
+   if op.subkind==3 || (op.origin_expr<sm.ctx.exprs.len && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF): return false
+ true
+
+Guard._range_limit(edge ScfgOp,at uint) ?ScfgBound:
+ hi=_operand(edge.origin_expr) else return none
+ if hi.is_var && (st.is_addressed(hi.val) || !_stable_limit(hi.val,edge.target2,at)): return none
+ hi
+
 // Require every leaf to be pure, even on the right of a short circuit.
 Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
  if depth==0 || id>=sm.ctx.exprs.len: return false
@@ -150,6 +171,12 @@ _disjoint(p const *Proof,st const *ScfgState,a,b Region) bool:
  if a.point && b.point: return false
  _before(*p,st,b,a) || _empty(*p,st,a) || _empty(*p,st,b)
 
+_range_disjoint(p Proof,st const *ScfgState,a,b Region,index uint,hi ScfgBound) bool:
+ i=p._slot(ScfgBound{val=index is_var=true}); n=p._slot(hi)
+ if i==NO || n==NO: return false
+ p.facts.assume(i,R_LTU,n)
+ _disjoint(&p,st,a,b)
+
 pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
  if st.current_op==0 || st.current_op>cfg.ops.len: return false
  root=a.root
@@ -172,6 +199,11 @@ pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
   if edge.block>=cfg.blocks.len || cfg.blocks[edge.block].terminator_op!=stop: break
   if edge.target!=edge.target2:
    remaining--
+   if edge.flags==SC_RANGE_GUARD && block==edge.target:
+    index=local_root_key(sm,cfg.fn_id,edge.aux)
+    if edge.aux>0x00ffffff || key_root_kind(index)!=SC_ROOT_LOCAL || st.is_addressed(index) || !g._unchanged(index): break
+    hi=g._range_limit(edge,stop) else break
+    return _range_disjoint(p,st,a,b,index,hi) && (!p.forked || _range_disjoint(other,st,a,b,index,hi))
    if edge.flags!=SC_GUARD: break
    truth=block==edge.target
    if !p.forked: other=p

@@ -37,6 +37,8 @@ pub const SC_PROPAGATE: u8 = 1;
 // Boolean branches use aux for the condition. Match tests and short-circuit
 // probes have different edge meanings and never carry this flag.
 pub const SC_GUARD: u8 = 2;
+// An exclusive range branch carries the index slot in aux and the upper bound in origin_expr.
+pub const SC_RANGE_GUARD: u8 = 3;
 pub const SC_TRUST_ENTER: u8 = 3;
 pub const SC_TRUST_EXIT: u8 = 4;
 pub const SC_UNINIT_WRITE: u8 = 5;

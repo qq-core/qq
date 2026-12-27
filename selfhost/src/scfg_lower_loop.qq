@@ -25,7 +25,11 @@ pkg enter_iteration(w *LowerWalk,sid,body,done uint,cond Lowered,seed,range_hi u
   cond.place=mk_temp(w)
   stmt_op(w,SC_CALL,if st.kind==SK_FOR_RANGE: 5 else: 4,sid,cond.place,seed,NO,range_hi,0,0,0)
   enter=if _empty_range(w.sm,sid): done else: body
-  stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,cond.place,NO,0,enter,done,0)
+  lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
+  exclusive=st.kind==SK_FOR_RANGE&&!st.flag&&st.f==0&&enter!=done&&lid!=NO
+  if exclusive&&w.sm.ctx.exprs[st.b].kind in EK_INT,EK_IDENT,EK_FIELD:
+   record_op(w,SC_EXIT,SC_BRANCH,st.b,st.file,st.line,st.col,0,NO,cond.place,NO,lid,enter,done,SC_RANGE_GUARD)
+  else: stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,cond.place,NO,0,enter,done,0)
  w.block=body
  if st.kind==SK_WHILE&&st.flag&&sid<w.sm.sinfo.len:
   si=w.sm.sinfo[sid]

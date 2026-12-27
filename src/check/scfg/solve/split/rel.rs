@@ -86,6 +86,38 @@ impl Guard<'_> {
         }
     }
 
+    fn range(&self, edge: ScfgOp, at: usize) -> Option<(Bound, Bound)> {
+        let index = (u64::from(SC_ROOT_LOCAL) << 56) | u64::from(edge.aux);
+        if edge.aux > 0x00ff_ffff || self.st.is_addressed(index) || !self.unchanged(index) { return None; }
+        let hi = self.operand(ExprId(edge.origin_expr))?;
+        if hi.variable && (self.st.is_addressed(hi.val) || !self.stable_limit(hi.val, edge.target2, at)) {
+            return None;
+        }
+        Some((Bound { val: index, variable: true }, hi))
+    }
+
+    fn stable_limit(&self, key: u64, done: u32, at: usize) -> bool {
+        // The end is captured once. Scan all operations lowered before the
+        // exit block, including writes after the current borrow and in defers.
+        let whole = |p| self.cfg.places.get(p as usize).is_some_and(|s| s.projection_len == 0)
+            && root_key(self.cfg, p) == key;
+        for (i, op) in self.cfg.ops[at + 1..].iter().enumerate() {
+            if op.block == done { break; }
+            if i == 256 || op.kind == SC_TRUST || root_key(self.cfg, op.dst) == key { return false; }
+            if op.kind == SC_SWAP && (root_key(self.cfg, op.src) == key || root_key(self.cfg, op.place) == key) {
+                return false;
+            }
+            if matches!(op.kind, SC_CALL | SC_CLOSE | SC_UNINIT) && whole(op.place) { return false; }
+            if op.kind == SC_BORROW && whole(op.place) && (op.subkind == 3
+                || self.c.program.arena.exprs.get(op.origin_expr as usize)
+                    .is_some_and(|row| matches!(row.0, Expr::AddrOf(_))))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     // Every leaf must be pure, including the right operand of a short circuit.
     fn assume(&self, proof: &mut Proof, id: ExprId, truth: bool, depth: u8, right: bool) -> Option<()> {
         if depth == 0 { return None; }
@@ -219,6 +251,15 @@ pub(super) fn prove(c: &Checked, cfg: &Scfg, st: &State, a: &Region, b: &Region)
         if cfg.blocks.get(edge.block as usize).is_none_or(|s| s.terminator_op as usize != stop) { break; }
         if edge.target != edge.target2 {
             remaining -= 1;
+            if edge.flags == SC_RANGE_GUARD && block == edge.target {
+                let Some((i, hi)) = guard.range(edge, stop) else { break };
+                let within = |mut p: Proof| {
+                    let (Some(x), Some(y)) = (p.slot(i), p.slot(hi)) else { return false };
+                    p.facts.assume(x, Rel::LtU, y);
+                    disjoint(p)
+                };
+                return within(proof) && (!proof.forked || within(other));
+            }
             if edge.flags != SC_GUARD { break; }
             let (id, truth) = (ExprId(edge.aux), block == edge.target);
             if !proof.forked { other = proof; }

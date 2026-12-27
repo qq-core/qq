@@ -49,7 +49,8 @@ impl Paths<'_> {
     // Lowering retains a failure edge for every try and a fallthrough edge
     // after the final match arm. Only count exits allowed by the typed source.
     fn impossible_exit(&self, cfg: &Scfg, op: ScfgOp, sources: &[u32]) -> bool {
-        if op.flags == SC_GUARD || op.target == op.target2 || op.src == SC_NO || op.origin_expr == SC_NO { return false; }
+        if matches!(op.flags, SC_GUARD | SC_RANGE_GUARD) || op.target == op.target2
+            || op.src == SC_NO || op.origin_expr == SC_NO { return false; }
         let id = ExprId(op.origin_expr);
         let expr = self.c.program.arena.get_expr(id).0;
         if op.flags == SC_PROPAGATE {

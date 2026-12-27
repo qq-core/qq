@@ -19,6 +19,8 @@ SC_UNINIT_WRITE=5; SC_UNINIT_TAKE=6
 // A boolean branch carries its own condition expression in aux. Other branches
 // include pattern tests and short-circuit probes with different edge meanings.
 SC_PROPAGATE=1; SC_GUARD=2
+// An exclusive range branch carries the index slot in aux and the upper bound in origin_expr.
+SC_RANGE_GUARD=3
 SC_ROOT_LOCAL=1; SC_ROOT_PARAM=2; SC_ROOT_GLOBAL=3; SC_ROOT_TEMP=4; SC_ROOT_CONST=5; SC_CAPTURE_BASE=100000
 SC_PROJ_FIELD=1; SC_PROJ_INDEX=2; SC_PROJ_DEREF=3
 

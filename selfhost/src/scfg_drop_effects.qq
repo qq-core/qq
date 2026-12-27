@@ -18,7 +18,7 @@ _mask(slot,base,tracked uint) uint:
 // after the final match arm. Only count exits allowed by the typed source.
 _impossible_exit(sm *Sema,cfg const *Scfg,o ScfgOp,sources const *Vec<uint>,matches *map.U64Map) bool uses alloc:
  id=o.origin_expr
- if o.flags==SC_GUARD || o.target==o.target2 || o.src>=sources.len || id>=sm.ctx.exprs.len: return false
+ if (o.flags in SC_GUARD,SC_RANGE_GUARD) || o.target==o.target2 || o.src>=sources.len || id>=sm.ctx.exprs.len: return false
  e=sm.ctx.exprs[id]
  if o.flags==SC_PROPAGATE: return e.kind==EK_TRY && !drop_live.try_can_exit(sm,id,e.a)
  scrut=NO; start=0; n=0

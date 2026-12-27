@@ -35,7 +35,7 @@ impl<'a> Walker<'a> {
             Loop::Range(.., inclusive) => inclusive || filter.is_some(),
             Loop::Iter(..) => true,
         };
-        if let Loop::Range(_, _, name, _) = kind { self.bind(name); }
+        let index = if let Loop::Range(_, _, name, _) = kind { self.bind(name) } else { SC_NO };
         if !paired { self.invariants(invs); }
         let cond = match kind {
             Loop::While(e, bind) => self.optional_value(e, bind.is_some()),
@@ -50,13 +50,24 @@ impl<'a> Walker<'a> {
                 Lowered::unknown(dst)
             }
         };
-        let branch = if let Loop::While(e, _) = kind { cond.guard(e, body_bb, done) }
-            else {
-                let enter = if self.empty_range(sid) { done } else { body_bb };
-                jump(enter, done).data(SC_NO, cond.place, SC_NO)
-            };
+        if let Loop::While(e, _) = kind {
+            self.stmt_op(sid, cond.guard(e, body_bb, done));
+        } else {
+            let enter = if self.empty_range(sid) { done } else { body_bb };
+            let mut edge = jump(enter, done).data(SC_NO, cond.place, SC_NO);
+            if enter != done && invs.is_empty()
+                && let Stmt::ForRange { end, inclusive: false, .. } = *self.stmt_ref(sid).0
+                && matches!(self.expr(end), Expr::Int(_) | Expr::Ident(_) | Expr::Field { .. })
+                && let Some(p) = self.cfg.places.get(index as usize)
+            {
+                edge.aux = p.root;
+                edge.flags = SC_RANGE_GUARD;
+                self.point(Some(end), span, edge);
+            } else {
+                self.stmt_op(sid, edge);
+            }
+        }
         let cond = cond.place;
-        self.stmt_op(sid, branch);
         self.block = body_bb;
         if let Loop::Iter(_, _, Some(index)) = kind { self.bind(index); }
         if let Loop::While(e, Some(name)) = kind {

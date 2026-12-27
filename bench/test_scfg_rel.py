@@ -96,6 +96,14 @@ ACCEPT = (
     f"if i==k: return\n elif j<i: {SWAP}",
     f"while i<j:\n  {SWAP}\n  i++",
     "for t in 0..s.len if t<j: swap(&s[t],&s[j])",
+    "for t..3: swap(&s[t],&s[3])",
+    "for t..j: swap(&s[t],&s[j])",
+    "for t..j: merge(s[..t],s[j..])",
+    "for t..j:\n  pad=j+1\n  swap(&s[t],&s[j])\n  _=pad",
+    "for t..j if j<=k: swap(&s[t],&s[k])",
+    "for t..j if j<=k || (a<=k && j<=a): swap(&s[t],&s[k])",
+    "for t..s.len: if s.len<=j: merge(s[..t],s[j..])",
+    "for t..j: swap(&s[t],&s[j])\n j=0",
 )
 REJECT = (
     "if j<=k: front(&s[i],s[j..k])",
@@ -169,6 +177,13 @@ REJECT = (
     f"if i<j: return\n elif i==j: {SWAP}",
     "if i<j: _=pick(&s[i],&s[j])",
     "if i<j: three(&s[i],&s[j],&s[j])",
+    "for t..=3: swap(&s[t],&s[3])",
+    "for t..j: swap(&s[t],&s[k])",
+    "for t..j:\n  j=t\n  swap(&s[t],&s[j])",
+    "for t..j:\n  defer j=0\n  swap(&s[t],&s[j])",
+    "for t..j { swap(&s[t],&s[j]); j=t }",
+    "p=&j\n _=*p\n for t..j: swap(&s[t],&s[j])",
+    "for t..s.len:\n  s=s[1..]\n  if s.len<=j: merge(s[..t],s[j..])",
 )
 
 
