@@ -49,13 +49,8 @@ def check_icons(archive: ZipFile, pkg: dict, manifest: ET.Element) -> list[str]:
     return problems
 
 
-def check_listing(archive_path: str) -> list[str]:
-    with ZipFile(archive_path) as archive:
-        pkg = json.loads(archive.read("extension/package.json"))
-        manifest = ET.fromstring(archive.read("extension.vsixmanifest"))
-        ships_test = "extension/test_package_vsix.py" in archive.namelist()
-        problems = check_icons(archive, pkg, manifest)
-
+def check_manifest(archive: ZipFile, pkg: dict, manifest: ET.Element) -> list[str]:
+    problems = check_icons(archive, pkg, manifest)
     categories = pkg["categories"]
     if manifest.findtext("./{*}Metadata/{*}Categories") != ",".join(categories):
         problems.append("VSIX categories differ from package.json")
@@ -70,10 +65,12 @@ def check_listing(archive_path: str) -> list[str]:
     if missing:
         problems.append(f"VSIX metadata lacks discovery tags {', '.join(sorted(missing))}")
 
-    properties = {
-        node.get("Id"): node.get("Value")
-        for node in manifest.findall("./{*}Metadata/{*}Properties/{*}Property")
-    }
+    nodes = manifest.findall("./{*}Metadata/{*}Properties/{*}Property")
+    engines = [node.get("Value") for node in nodes if node.get("Id") == "Microsoft.VisualStudio.Code.Engine"]
+    if engines != [pkg["engines"]["vscode"]]:
+        problems.append("VSIX must declare the VS Code engine range from package.json exactly once")
+
+    properties = {node.get("Id"): node.get("Value") for node in nodes}
     for label, expected in (("Learn", pkg["homepage"]), ("Support", pkg["bugs"]["url"])):
         if properties.get(f"Microsoft.VisualStudio.Services.Links.{label}") != expected:
             problems.append(f"VSIX metadata lacks the {label} link to {expected}")
@@ -82,12 +79,19 @@ def check_listing(archive_path: str) -> list[str]:
         if pkg.get("galleryBanner", {}).get(field) != expected or value != expected:
             problems.append(f"Incorrect gallery banner {field}")
 
-    if ships_test:
+    if "extension/test_package_vsix.py" in archive.namelist():
         problems.append("VSIX includes the archive regression test")
     return problems
+
+
+def check_listing(archive_path: str) -> list[str]:
+    with ZipFile(archive_path) as archive:
+        pkg = json.loads(archive.read("extension/package.json"))
+        manifest = ET.fromstring(archive.read("extension.vsixmanifest"))
+        return check_manifest(archive, pkg, manifest)
 
 
 if __name__ == "__main__":
     if problems := check_listing(sys.argv[1]):
         raise SystemExit("\n".join(problems))
-    print("Verified VSIX discovery tags, project links, gallery branding and file icons")
+    print("Verified VSIX engine range, discovery tags, project links, gallery branding and file icons")
