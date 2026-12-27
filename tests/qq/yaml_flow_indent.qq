@@ -1,0 +1,53 @@
+import std/str
+import std/yaml
+
+test "flow node continuations require spaces from the owning block":
+ for src in [
+  "key: [a,\nb]",
+  "key: [a\nb]",
+  "key: [a\n]",
+  "- [\n\ta,\n b\n ]",
+  "key: [a,\n\t b]",
+  "root:\n  - key: [a,\n    b]",
+  "key: [a\n\t\n b]"
+ ]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "all quoted fold paths use the same required space prefix":
+ for src in [
+  "key: \"a\nb\"",
+  "key: 'a\nb'",
+  "key: \"a\\\nb\"",
+  "key: \"a\n\t b\"",
+  "key: \"a\n\t\n b\"",
+  "key: \"a\n# string content\n b\"",
+  "key: [ 'a\nb' ]"
+ ]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "the opening column does not change the owning block minimum":
+ for nl in ["\n","\r","\r\n"]:
+  src=str.join([
+   "flow:","    [ignored, [a,"," b]]",
+   "single:","    'one"," \t two'",
+   "double:","    \"x\\"," \t y\"",
+   "plain: [one"," \t two]"
+  ],nl)
+  d=yaml.parse(src.as_str())?
+  assert(d.as_str(d.get_path("flow.1.1")??999)=="b")
+  assert(d.as_str(d.get_path("single")??999)=="one two")
+  assert(d.as_str(d.get_path("double")??999)=="xy")
+  assert(d.as_str(d.get_path("plain.0")??999)=="one two")
+ for src in ["[a,\nb]","--- [a,\nb]","    [a,\nb]"]:
+  d=yaml.parse(src)?
+  assert(d.as_str(d.get_path("1")??999)=="b")
+
+test "collection separators may cross empty lines and margin comments":
+ src="key: [a\n\t\n# comment at the margin\n , b]"
+ d=yaml.parse(src)?
+ assert(d.as_str(d.get_path("key.1")??999)=="b")
+ quotes=yaml.parse("key: [\"x\n\n y\", \"x\n # literal\n y\"]")?
+ assert(quotes.as_str(quotes.get_path("key.0")??999)=="x\ny")
+ assert(quotes.as_str(quotes.get_path("key.1")??999)=="x # literal y")

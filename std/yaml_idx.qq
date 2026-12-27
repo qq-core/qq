@@ -116,17 +116,22 @@ pkg ws_eol(s str,i uint) bool: _eol(s,i)||s[i]==' '||s[i]=='\t'
 pkg doc_marker(s str,i uint) bool:
  i<=s.len&&s.len-i>=3&&(s[i..i+3] in "...","---")&&ws_eol(s,i+3)
 
-// Start immediately after a line break and keep the first nonempty line's margin.
-_quoted_blank_lines(s str,pos *uint) uint!bad_yaml:
- nl=0
+// Fold across blank lines, then check the spaces required by the owning block.
+pkg flow_fold(s str,pos *uint,min_ind uint,plain bool=false) ?uint!bad_yaml:
+ nl=0;valid=true
  while *pos<s.len:
-  line=*pos; _hws(s,pos)
+  line=*pos
+  while *pos<s.len&&s[*pos]==' ': *pos+=1
+  spaces=*pos-line;tabs=*pos;_hws(s,pos)
   if *pos==s.len: break
   if !_eol(s,*pos):
-   if *pos==line&&doc_marker(s,line): fail bad_yaml
-   break
-  _eat_nl(s,pos); nl++
- nl
+   marker=*pos==line&&doc_marker(s,line)
+   if plain&&(marker||s[*pos] in '#',',',']','}','[','{'): return none
+   if marker||spaces<min_ind||!valid: fail bad_yaml
+   return nl
+  if spaces<min_ind&&*pos>tabs: valid=false
+  _eat_nl(s,pos);nl++
+ none
 
 pkg map_colon(s str,pos uint) ?uint:
  n=s.len;i=pos;if i>=n: return none
@@ -185,11 +190,21 @@ pkg comment_end(s str,i uint) uint!bad_yaml:
  if i>0&&!ws_eol(s,i-1): fail bad_yaml
  line_end(s,i+1)
 
-pkg flow_ws(s str,pos *uint)!bad_yaml:
+_flow_ws_lines(s str,pos *uint,min_ind uint)!bad_yaml:
+ if s[*pos]=='#': *pos=comment_end(s,*pos)?
  while *pos<s.len:
-  if s[*pos] in ' ','\t','\r','\n': *pos+=1
-  elif s[*pos]=='#': *pos=comment_end(s,*pos)?
-  else: break
+  _eat_nl(s,pos);line=*pos
+  while *pos<s.len&&s[*pos]==' ': *pos+=1
+  spaces=*pos-line;_hws(s,pos)
+  if *pos==s.len: return
+  if s[*pos]=='#': *pos=comment_end(s,*pos)?
+  elif !_eol(s,*pos):
+   if spaces<min_ind: fail bad_yaml
+   return
+
+pkg flow_ws(s str,pos *uint,min_ind uint)!bad_yaml:
+ _hws(s,pos)
+ if *pos<s.len&&s[*pos] in '\r','\n','#': _flow_ws_lines(s,pos,min_ind)?
 
 pkg flow_key_multiline(s str,st,end uint) bool:
  for i in st..end: if s[i] in '\r','\n': return true
@@ -228,7 +243,7 @@ _quoted_run(s str,pos *uint,pool *Buf,q byte) uses alloc:
  if *pos>start: pool.push(s[start..*pos])
 
 /// Decodes a YAML 1.2 double-quoted scalar into `pool`, returning `(off, len)`.
-pkg parse_dq(s str, pos *uint, pool *Buf) (uint, uint)!bad_yaml uses alloc:
+pkg parse_dq(s str, pos *uint, pool *Buf,min_ind uint) (uint, uint)!bad_yaml uses alloc:
  n = s.len; *pos += 1; saved = pool.len; lim = saved
  while *pos < n:
   _quoted_run(s, pos, pool, '"')
@@ -240,7 +255,7 @@ pkg parse_dq(s str, pos *uint, pool *Buf) (uint, uint)!bad_yaml uses alloc:
    e = s[*pos]; *pos += 1
    if e == '\r' || e == '\n' {
     if e == '\r' && *pos < n && s[*pos] == '\n' { *pos += 1 }
-    nl = _quoted_blank_lines(s, pos)?
+    nl = flow_fold(s,pos,min_ind)? else fail bad_yaml
     for _..nl: pool.push_byte('\n')
     lim = pool.len
    }
@@ -260,13 +275,13 @@ pkg parse_dq(s str, pos *uint, pool *Buf) (uint, uint)!bad_yaml uses alloc:
      'n': '\n', 'v': 11, 'f': 12, 'r': '\r', 'e': 27, ' ': ' ', _: fail bad_yaml
     pool.push_byte(b); lim = pool.len
   elif c == '\r' || c == '\n':
-   trim_pool_hws(pool, lim); _eat_nl(s, pos); nl = _quoted_blank_lines(s, pos)?
+   trim_pool_hws(pool, lim); _eat_nl(s, pos); nl = flow_fold(s,pos,min_ind)? else fail bad_yaml
    if nl == 0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
    lim = pool.len
  fail bad_yaml
 
 /// Decodes a YAML 1.2 single-quoted scalar into `pool`, folding blank lines per YAML 1.2.
-pkg parse_sq(s str, pos *uint, pool *Buf) (uint, uint)!bad_yaml uses alloc:
+pkg parse_sq(s str, pos *uint, pool *Buf,min_ind uint) (uint, uint)!bad_yaml uses alloc:
  n = s.len; *pos += 1; saved = pool.len; lim = saved
  while *pos < n:
   _quoted_run(s, pos, pool, '\'')
@@ -276,7 +291,7 @@ pkg parse_sq(s str, pos *uint, pool *Buf) (uint, uint)!bad_yaml uses alloc:
    if *pos + 1 < n && s[*pos + 1] == '\'' { pool.push_byte('\''); *pos += 2; lim = pool.len }
    else { *pos += 1; return (saved, pool.len - saved) }
   elif c == '\r' || c == '\n':
-   trim_pool_hws(pool, lim); _eat_nl(s, pos); nl = _quoted_blank_lines(s, pos)?
+   trim_pool_hws(pool, lim); _eat_nl(s, pos); nl = flow_fold(s,pos,min_ind)? else fail bad_yaml
    if nl == 0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
    lim = pool.len
  fail bad_yaml
@@ -331,3 +346,8 @@ _needs_quote(s str) bool:
   if c==0xc2&&i+1<s.len&&s[i+1]>=0x80&&s[i+1]<=0x9f: return true
   if c==0xef&&i+2<s.len&&((s[i+1]==0xbb&&s[i+2]==0xbf)||(s[i+1]==0xbf&&s[i+2]>=0xbe)): return true
  false
+
+// A compact child begins on the dash's line after only indentation spaces.
+pkg compact_col(s str,dash,pos,col uint) uint!bad_yaml:
+ if str.index_of_byte(s[dash+1..pos],'\t')!=none: fail bad_yaml
+ col+(pos-dash)

@@ -106,7 +106,7 @@ Doc._index_map(id uint)!bad_yaml uses alloc:
 Doc._append_map(id,koff,klen,val,max_entries uint)!bad_yaml uses alloc:
  if _nodes[id].b>=max_entries: fail bad_yaml
  _append(id,koff,klen,val);_index_map(id)?
-struct _P: src str,pos,max_depth,max_map_entries,expanded,anchor_seed uint,ended bool,anchors Vec<_Anchor>,anchor_heads map.U64Map
+struct _P: src str,pos,max_depth,max_map_entries,expanded,anchor_seed uint,ended bool,flow_margin u32,anchors Vec<_Anchor>,anchor_heads map.U64Map
 _P._clone(d *Doc,src_id,depth uint) uint!bad_yaml uses alloc:
  if depth > max_depth||expanded>=_MAX_ALIAS_NODES: fail bad_yaml
  expanded++;n=d._nodes[src_id]
@@ -165,8 +165,8 @@ _P._resolve_alias(d *Doc,aidx ?uint,depth uint,flow_key bool=false) uint!bad_yam
    return if flow_key: a.node else: _clone(d,a.node,depth)?
   i=a.next
  fail bad_yaml
-_P._dq(d *Doc) (uint,uint)!bad_yaml uses alloc: yi.parse_dq(src,&pos,&d._pool)?
-_P._sq(d *Doc) (uint,uint)!bad_yaml uses alloc: yi.parse_sq(src,&pos,&d._pool)?
+_P._dq(d *Doc,min_ind uint=0) (uint,uint)!bad_yaml uses alloc: yi.parse_dq(src,&pos,&d._pool,min_ind)?
+_P._sq(d *Doc,min_ind uint=0) (uint,uint)!bad_yaml uses alloc: yi.parse_sq(src,&pos,&d._pool,min_ind)?
 _classify(d *Doc,s str) uint!bad_yaml uses alloc:
  if s.len==0||s in "~","null","Null","NULL": return d._new_node(Kind.null)?
  if s in "true","True","TRUE": return d._new_node(Kind.bool_,1)?
@@ -213,14 +213,14 @@ _P._block_scalar(d *Doc,min_ind uint) uint!bad_yaml uses alloc:
  if chomp!=1&&last_break: d._pool.push_byte('\n')
  if chomp==2: for _..tnl: d._pool.push_byte('\n')
  d._new_node(Kind.str_,saved,d._pool.len - saved)?
-_P._flow_ws()!bad_yaml: yi.flow_ws(src,&pos)?
+_P._flow_ws()!bad_yaml: yi.flow_ws(src,&pos,flow_margin)?
 _P._flow_key(d *Doc,depth uint) (uint,uint)!bad_yaml uses alloc:
  kc=src[pos]
  if kc=='*':
   id=_resolve_alias(d,none,depth,true)?;n=d._nodes[id]
   if n.kind!=Kind.str_ {fail bad_yaml};return (n.a,n.b)
- if kc=='"': return _dq(d)?
- if kc=='\'': return _sq(d)?
+ if kc=='"': return _dq(d,flow_margin)?
+ if kc=='\'': return _sq(d,flow_margin)?
  if yi.flow_reserved_start(src,pos): fail bad_yaml
  st=pos;pos=yi.flow_plain_key_end(src,pos)
  ks=str.trim_right(src[st..pos]);if ks.len==0 {fail bad_yaml};d._intern(ks)
@@ -271,7 +271,7 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
    if src[pos]==',' {pos++} elif src[pos]==close {pos++;break} else: fail bad_yaml
   _end_anchor(aidx,id);return id
  if c=='"'||c=='\'':
-  kst=if key_start==0: pos else: key_start;o,l=if c=='"': _dq(d)? else: _sq(d)?
+  kst=if key_start==0: pos else: key_start;o,l=if c=='"': _dq(d,flow_margin)? else: _sq(d,flow_margin)?
   if implicit_pair {if colon=yi.flow_quote_colon(src,pos) {pos=colon;return _flow_pair(d,depth,aidx,kst,o,l)?}}
   id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id
  if yi.flow_reserved_start(src,pos)||(c==':'&&_flow_colon_sep(pos)): fail bad_yaml
@@ -282,10 +282,9 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
   if b==':'&&_flow_colon_sep(pos): break
   if b=='#'&&pos > st&&(src[pos - 1]==' '||src[pos - 1]=='\t'): break
   if b=='\r'||b=='\n':
-   seg=str.trim_right(src[st..pos]);sv=pos;nl=0;_eat_nl()
-   while pos < src.len {_hws();if pos < src.len&&_eol(pos) {_eat_nl();nl++} else: break}
-   if pos>=src.len||(src[pos] in '#',',',']','}','[','{')||(_col()==0&&_doc_marker(pos)) {pos=sv;break}
-   if !multi {d._pool.push(seg);multi=true} else: d._pool.push(seg)
+   seg=str.trim_right(src[st..pos]);sv=pos;_eat_nl()
+   nl=yi.flow_fold(src,&pos,flow_margin,true)? else {pos=sv;break}
+   d._pool.push(seg);multi=true
    if nl==0: d._pool.push_byte(' ') else: for _..nl: d._pool.push_byte('\n')
    st=pos;continue
   pos++
@@ -308,9 +307,9 @@ _P._inline(d *Doc,depth,min_ind uint,aidx ?uint=none,indentless_seq bool=false) 
  if c=='&' {idx=_start_anchor(d,aidx)?;return _inline(d,depth,min_ind,idx,indentless_seq)? }
  if c=='*' {id=_resolve_alias(d,aidx,depth)?;_skip_eol()?;return id}
  if c=='|'||c=='>' {id=_block_scalar(d,min_ind)?;_end_anchor(aidx,id);return id}
- if c=='['||c=='{' {id=_flow(d,depth,aidx)?;_skip_eol()?;return id}
- if c=='"' {o,l=_dq(d)?;_skip_eol()?;id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id}
- if c=='\'' {o,l=_sq(d)?;_skip_eol()?;id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id}
+ if c=='['||c=='{' {flow_margin=min_ind as u32;id=_flow(d,depth,aidx)?;_skip_eol()?;return id}
+ if c=='"' {o,l=_dq(d,min_ind)?;_skip_eol()?;id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id}
+ if c=='\'' {o,l=_sq(d,min_ind)?;_skip_eol()?;id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id}
  if yi.reserved_start(c): fail bad_yaml
  if (c in '-','?',':')&&_ws_eol(pos+1): fail bad_yaml
  s=src;n=s.len;st=pos;pos=yi.plain_end(s,st)
@@ -343,12 +342,12 @@ _P._block_seq(d *Doc,col,depth uint,aidx ?uint) uint!bad_yaml uses alloc:
   c=_col();if c < col: break
   if c > col: fail bad_yaml
   if !_dash(pos): break
-  pos++;_hws()
+  dash=pos;pos++;_hws()
   item=if _eol(pos)||src[pos]=='#':
    _skip_eol()?;_skip_blanks()?
    if pos < src.len&&!ended&&_col() > col: _block(d,_col(),depth+1,col+1)? else: d._new_node(Kind.null)?
-  elif _dash(pos): _block_seq(d,_col(),depth+1,none)?
-  elif yi.map_colon(src,pos)!=none: _block_map(d,_col(),depth+1,none)?
+  elif _dash(pos): _block_seq(d,yi.compact_col(src,dash,pos,col)?,depth+1,none)?
+  elif yi.map_colon(src,pos)!=none: _block_map(d,yi.compact_col(src,dash,pos,col)?,depth+1,none)?
   else: _inline(d,depth+1,col+1)?
   d._append(id,0,0,item)
  _end_anchor(aidx,id);id

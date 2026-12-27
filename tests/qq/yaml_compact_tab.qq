@@ -1,0 +1,20 @@
+import std/yaml
+
+test "compact block collections require spaces after the dash":
+ for src in [
+  "-\t-",
+  "- \t- item",
+  "-\tkey: value",
+  "root:\n  -  \tkey: value"
+ ]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "tabs still separate scalar and flow elements from the dash":
+ d=yaml.parse("-\t-1\n-\t[1]\n- \t# comment\n-  - 2\n-   key: value\n    other: true")?
+ assert(d.as_int(d.get_path("0")??999)==-1)
+ assert(d.as_int(d.get_path("1.0")??999)==1)
+ assert(d.kind(d.get_path("2")??999)==yaml.Kind.null)
+ assert(d.as_int(d.get_path("3.0")??999)==2)
+ assert(d.as_str(d.get_path("4.key")??999)=="value")
+ assert(d.as_bool(d.get_path("4.other")??999)==true)
