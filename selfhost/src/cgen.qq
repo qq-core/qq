@@ -361,7 +361,9 @@ _emit_runtime(g *CGen, library bool):
 }
 ")
  if has(g, BI_CLOSE_FD): w(g, "static inline int64_t qq_close_fd(uint64_t fd){return fd>INT32_MAX?-1:(int64_t)close((int)fd);}\n")
- if has(g, BI_OPEN_FD): w(g, "#ifndef O_EXCL\n#ifdef _WIN32\n#define O_EXCL 0x0400\n#elif defined(__APPLE__)\n#define O_EXCL 0x0800\n#else\n#define O_EXCL 0x0080\n#endif\n#endif\nstatic int64_t qq_open_fd(qqt_str s,uint64_t fl,uint64_t m){int of=fl==0?O_RDONLY:fl==1?(O_WRONLY|O_CREAT|O_TRUNC):fl==2?(O_RDWR|O_CREAT):fl==3?(O_WRONLY|O_CREAT|O_APPEND):fl==4?(O_WRONLY|O_CREAT|O_EXCL):fl==5?O_RDWR:-1;if(of<0)return -1;\n#ifdef O_CLOEXEC\nof|=O_CLOEXEC;\n#elif defined(_O_NOINHERIT)\nof|=_O_NOINHERIT;\n#endif\nchar *r=qq_cstr(s);int fd=open(r,of,(mode_t)(m?m:0644));free(r);\n#if !defined(O_CLOEXEC) && defined(F_SETFD) && defined(FD_CLOEXEC)\nif(fd>=0&&fcntl(fd,F_SETFD,FD_CLOEXEC)!=0){close(fd);return -1;}\n#endif\nreturn(int64_t)fd;}\n")
+ if has(g, BI_OPEN_FD):
+  cgen_open_fd.emit(g)
+  w(g, "static int64_t qq_open_fd(qqt_str s,uint64_t fl,uint64_t m){int of=qq_open_flags(fl);return of<0?-1:qq_open_path(qq_cstr(s),of,m);}\n")
  if has(g, BI_FILE_SIZE): w(g, "static int64_t qq_file_size(uint64_t fd){if(fd>INT32_MAX)return -1;struct stat st;if(fstat((int)fd,&st)!=0||!S_ISREG(st.st_mode))return -1;return(int64_t)st.st_size;}\n")
  if has(g, BI_TRUNCATE_FD):
   w(g, "static int64_t qq_truncate_fd(uint64_t fd,uint64_t n){if(fd>INT32_MAX||n>INT64_MAX)return -1;\n#ifdef _WIN32\nreturn _chsize_s((int)fd,(int64_t)n)?-1:0;\n#else\nif((uint64_t)(off_t)n!=n)return -1;int r;do{r=ftruncate((int)fd,(off_t)n);}while(r<0&&errno==EINTR);return r;\n#endif\n}\n")

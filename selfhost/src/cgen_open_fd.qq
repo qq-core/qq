@@ -1,0 +1,42 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifndef O_EXCL
+#ifdef _WIN32
+#define O_EXCL 0x0400
+#elif defined(__APPLE__)
+#define O_EXCL 0x0800
+#else
+#define O_EXCL 0x0080
+#endif
+#endif
+static inline int qq_open_flags(uint64_t mode) {
+ int flags;
+ switch (mode) {
+ case 0: flags = O_RDONLY; break;
+ case 1: flags = O_WRONLY | O_CREAT | O_TRUNC; break;
+ case 2: flags = O_RDWR | O_CREAT; break;
+ case 3: flags = O_WRONLY | O_CREAT | O_APPEND; break;
+ case 4: flags = O_WRONLY | O_CREAT | O_EXCL; break;
+ case 5: flags = O_RDWR; break;
+ default: return -1;
+ }
+#ifdef _WIN32
+ flags |= _O_BINARY;
+#endif
+#ifdef O_CLOEXEC
+ flags |= O_CLOEXEC;
+#elif defined(_O_NOINHERIT)
+ flags |= _O_NOINHERIT;
+#endif
+ return flags;
+}
+static inline int64_t qq_open_path(char *owned_path, int flags, uint64_t mode) {
+ int fd = open(owned_path, flags, (mode_t)(mode ? mode : 0644));
+ free(owned_path);
+#if !defined(O_CLOEXEC) && defined(F_SETFD) && defined(FD_CLOEXEC)
+ if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) { close(fd); return -1; }
+#endif
+ return fd;
+}
+")
