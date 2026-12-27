@@ -207,6 +207,24 @@ def library(qq, root, settings):
     print("PASS optimized shared library locations and exported C names")
 
 
+def check_entry_location(qq, root, settings):
+    if not sys.platform.startswith("linux") or not shutil.which("readelf"):
+        return
+    src = root / "src/startup.qq"
+    src.write_text("main() uses io: print_u(args_len()+1)\n")
+    exe = root / "startup"
+    for flags in (["--profile"], ["--release", "-g"]):
+        cmd = [qq, "build", "-t", "native", *flags, "-o", exe, src]
+        subprocess.run(cmd, cwd=root, env=settings, check=True, timeout=60)
+        rows = subprocess.check_output(["readelf", "--debug-dump=decodedline", exe], text=True, timeout=15)
+        user_lines = set(re.findall(r"(?m)^startup\.qq\s+(\d+)\s+", rows))
+        assert user_lines == {"1"}, (flags, user_lines, rows)
+        frames = backtrace(exe, "startup.qq:1")
+        if frames:
+            assert frames[0].endswith("startup.qq:1"), (flags, frames)
+    print("PASS native C11 startup does not claim user source lines")
+
+
 def suite(qq, root, clang):
     (root / "qq.toml").write_text('name = "profile"\nversion = "0.1.0"\n[link]\nc_sources = ["bridge.c"]\n')
     (root / "bridge.c").write_text(BRIDGE)
@@ -259,6 +277,7 @@ def suite(qq, root, clang):
                 check_unwind(exe)
     print("PASS optimized C11 frame flags, symbols and trap diagnostics")
     check_locations(qq, root, settings)
+    check_entry_location(qq, root, settings)
     library(qq, root, settings)
 
 
