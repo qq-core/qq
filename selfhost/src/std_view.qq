@@ -271,6 +271,7 @@ _fmt_std_json(ctx *Ctx, show_all bool, sb *Buf) uses alloc mem io:
   sb.push("{\"name\":"); push_jstr(sb, m.name)
   if has_src { sb.push(",\"file\":"); source_path.json_file(sb,ctx,m.file,true) }
   if has_src: _push_jmod_doc(src, &li, first_ln, &dtmp, sb)
+  sigs_reexports.push(ctx,m,opts,sb)
   sc = false; sg = false; se = false; ss = false; sf = false
   use templates = map.str_new(); use aliases = find.resolve_err_aliases(ctx, m)
   for di..m.decl_n:
@@ -361,6 +362,7 @@ format_std_modules(ctx *Ctx, as_json, show_all bool) Buf uses alloc mem io:
   use li = build_lines(src); use comments = doc_comments.Index{}
   first_ln = if m.decl_n > 0: ctx.decls[m.decl_s].line else: 0
   if has_src: _push_mod_doc_text(src, &li, first_ln, &sb)
+  sigs_reexports.push(ctx,m,opts,&sb)
   use tmap = map.str_new(); use keep = vec.new<byte>()
   if !show_all: _compute_pub_types(ctx, m, src, &li, &comments, &tmap, &keep)
   for di..m.decl_n:

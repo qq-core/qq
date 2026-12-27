@@ -1,0 +1,86 @@
+/// Render checked public APIs as Markdown or HTML.
+import ast.*;import pool.*;import sigs.*
+
+_is_doc_line(raw str) bool:
+ doc.is_doc(str.trim_left(raw))
+
+_emit_mod_doc(src str,li *LineIdx,first_decl_line uint,sb *Buf) bool:
+ if li.nlines==0||!_is_doc_line(get_line(src,li,1)): return false
+ end=1
+ while end <=li.nlines&&_is_doc_line(get_line(src,li,end)):
+  end++
+ // If immediately attached to the first decl, leave it for that decl.
+ if first_decl_line > 0&&end==first_decl_line: return false
+ doc_fence.emit_range(src,li,1,end,sb)
+
+// Keep each signature in one Markdown code span, even for literals containing backticks.
+_push_heading(sig str,sb *Buf):
+ ticks=1;run=0
+ for b in sig:
+  if b=='`' {run++;if run>=ticks: ticks=run+1}
+  else: run=0
+ sb.push("### ")
+ for _i..ticks: sb.push_byte('`')
+ sb.push(sig)
+ for _i..ticks: sb.push_byte('`')
+ sb.push_byte('\n')
+
+pkg format(sm *tys.Sema,no_deps,no_std bool,root_files *Vec<str>,as_html bool) Buf uses alloc mem io:
+ use dsp=pool.pool_new()
+ use roots=if no_deps||as_html: source_path.roots(&dsp,root_files) else: map.str_new()
+ use links=doc_html.module_paths(as_html)
+ doc_base=if as_html: links.base(&dsp,sm.ctx.files[..],&roots) else: ""
+ est=sm.fns.len * 80+sm.structs.len * 96+256
+ sb=str.buf_with_cap(est);use tmp=str.buf_with_cap(128);need_gap=false
+ use notes=Buf{};any_module=false
+ use li=LineIdx{};use comments=doc_comments.Cache{}
+ if as_html: doc_html.begin(&sb)
+ for mi..sm.ctx.mods.len:
+  m=sm.ctx.mods[mi]
+  if no_std&&is_std_mod(m): continue
+  if no_deps&&!(m.file < sm.ctx.files.len&&roots.has(sm.ctx.files[m.file].path)): continue
+  has_src=m.file < sm.ctx.files.len
+  src=if has_src: sm.ctx.files[m.file].src else: ""
+  use fragment=if as_html:
+   path=if has_src: sm.ctx.files[m.file].path else: ""
+   sdk=if has_src: sm.ctx.files[m.file].sdk_name else: ""
+   links.fragment(&dsp,doc_base,path,sdk,m.name)
+  else: Buf{}
+  build_lines_into(src,&li)
+  first_ln=if m.decl_n > 0: sm.ctx.decls[m.decl_s].line else: 0
+  if as_html:
+   any_module=true
+   notes.clear()
+   if has_src: _=_emit_mod_doc(src,&li,first_ln,&notes)
+   doc_html.section(&sb,fragment.as_str(),m.name,m.is_std,notes.as_str())
+  else:
+   if sb.len > 0 {sb.push_byte('\n');need_gap=false}
+   sb.push("# ")
+   for b in m.name:
+    if b in '\\','`': sb.push_byte('\\')
+    sb.push_byte(b)
+   sb.push_byte('\n')
+   if has_src&&_emit_mod_doc(src,&li,first_ln,&sb): need_gap=true
+  use entries=doc_exports.entries(sm,mi,include_reexports=no_deps)
+  file=m.file
+  for e in entries.iter_ref():
+   dl=sm.ctx.decls[e.decl]
+   tmp.clear()
+   ok=if dl.kind==DK_FN: doc.fmt_fn_decl(sm,e.owner,dl,&tmp)
+   else: fmt_decl_sig_to(sm,e.owner,dl,true,true,&tmp)
+   if !ok: continue
+   if dl.file!=file:
+    file=dl.file
+    src=if file<sm.ctx.files.len: sm.ctx.files[file].src else: ""
+    build_lines_into(src,&li)
+   if as_html:
+    notes.clear()
+    if file<sm.ctx.files.len: _=doc.emit_doc_above(src,&li,comments.at(file),dl.line,dl.col,&notes)
+    doc_html.item(&sb,fragment.as_str(),e.recv,dl.name,tmp.as_str(),notes.as_str())
+    continue
+   if need_gap {sb.push_byte('\n');need_gap=false}
+   _push_heading(tmp.as_str(),&sb)
+   if file<sm.ctx.files.len&&doc.emit_doc_above(src,&li,comments.at(file),dl.line,dl.col,&sb): need_gap=true
+  if as_html: sb.push("</section>\n")
+ if as_html: doc_html.finish(&sb,any_module)
+ sb

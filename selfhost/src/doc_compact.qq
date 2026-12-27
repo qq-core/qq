@@ -9,53 +9,12 @@ const INDEX_PREVIEW_BYTES=160
 const MIXED_BUDGET=1480
 const NAME_BUDGET=1510
 
-struct _Entry: owner,decl uint,recv str
 struct _Group: recv str,row Buf,covered bool
 
-_entry(ctx const *Ctx,mi,di uint) ?_Entry:
- dl=ctx.decls[di]
- if dl.kind==DK_FN:
-  fd=ctx.fndecls[dl.a]
-  if doc.pub_fn(ctx,ctx.mods[mi],fd): return _Entry{mi,di,fd.recv}
- elif (dl.kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_CONST,DK_GLOBAL,DK_ERRALIAS,DK_EXTERN)&&doc.pub_decl(dl):
-  return _Entry{mi,di,""}
- none
-
-_has_method(ctx const *Ctx,entries const []_Entry,name,recv str) bool:
- for e in entries:
-  if e.recv==recv&&ctx.decls[e.decl].name==name: return true
- false
-
-_entries(sm *Sema,mi uint) Vec<_Entry> uses alloc:
- ctx=sm.ctx
- m=ctx.mods[mi]
- entries=vec.with_cap<_Entry>(m.decl_n)
- for di in m.decl_s..m.decl_s+m.decl_n:
-  if e=_entry(ctx,mi,di): entries.push(e)
- locals=entries.len
- use seen=map.str_new()
- for ii in m.imp_s..m.imp_s+m.imp_n:
-  imp=ctx.imports[ii]
-  if !imp.reexport||imp.kind!=IK_LIST: continue
-  for j in imp.item_s..imp.item_s+imp.item_n:
-   name=ctx.imp_items[j].name
-   owner=sm.exports.owner(mi,name)
-   if owner==mi||owner>=ctx.mods.len||seen.has(name): continue
-   seen.set(name,1)
-   origin=ctx.mods[owner]
-   for di in origin.decl_s..origin.decl_s+origin.decl_n:
-    e=_entry(ctx,owner,di) else continue
-    symbol=ctx.decls[di].name
-    if e.recv.len==0:
-     if symbol!=name: continue
-    elif e.recv!=name||_has_method(ctx,entries[..locals],symbol,e.recv): continue
-    entries.push(e)
- entries
-
-_phase(ctx const *Ctx,e _Entry) uint:
+_phase(ctx const *Ctx,e doc_exports.Entry) uint:
  if ctx.decls[e.decl].kind in DK_FN,DK_EXTERN: (if e.recv.len==0: 1 else: 2) else: 0
 
-_signature(sm *Sema,e _Entry,line *Buf) bool uses alloc mem:
+_signature(sm *Sema,e doc_exports.Entry,line *Buf) bool uses alloc mem:
  ctx=sm.ctx
  dl=ctx.decls[e.decl]
  if dl.kind in DK_STRUCT,DK_ENUM,DK_IFACE:
@@ -71,7 +30,7 @@ _push_line(body *Buf,line str) uses alloc:
  body.push(line)
  body.push_byte('\n')
 
-_signatures(sm *Sema,entries const []_Entry,show_all bool,body *Buf) bool uses alloc mem:
+_signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf) bool uses alloc mem:
  use line=Buf{}
  for phase..3:
   for e in entries:
@@ -90,16 +49,16 @@ _name_cost(s str) uint:
   elif (b>='A'&&b<='Z')||b>=0x80: cost++
  cost
 
-_indexed_result(ctx const *Ctx,e _Entry) bool:
+_indexed_result(ctx const *Ctx,e doc_exports.Entry) bool:
  if e.recv.len==0: return false
  f=ctx.fndecls[ctx.decls[e.decl].a]
  f.par_n==1&&!sigs.is_void_te(ctx,f.ret)&&sigs.is_uint_te(ctx,ctx.params[f.par_s].ty)
 
-_optional_borrow(ctx const *Ctx,e _Entry) bool:
+_optional_borrow(ctx const *Ctx,e doc_exports.Entry) bool:
  ret=ctx.tys[ctx.fndecls[ctx.decls[e.decl].a].ret]
  ret.kind==TE_OPT&&ctx.tys[ret.a].kind==TE_PTR
 
-_preview(sm *Sema,entries const []_Entry,shown *Vec<bool>,body *Buf) uses alloc mem:
+_preview(sm *Sema,entries const []doc_exports.Entry,shown *Vec<bool>,body *Buf) uses alloc mem:
  use line=Buf{}
  use borrowers=map.str_new()
  for e in entries:
@@ -134,7 +93,7 @@ _Group._add(name str,budget uint,used *uint) bool uses alloc:
  *used+=cost
  true
 
-_names(ctx const *Ctx,entries const []_Entry,shown *Vec<bool>,budget uint,body *Buf) uint uses alloc:
+_names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget uint,body *Buf) uint uses alloc:
  use groups=vec.new<_Group>()
  use receivers=vec.filled<uint>(entries.len,NO)
  use lookup=map.str_new()
@@ -188,7 +147,7 @@ _card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  out.push(m.name)
  label_end=out.len
  out.push_byte('\n')
- use entries=_entries(sm,mi)
+ use entries=doc_exports.entries(sm,mi)
  use body=Buf{}
  if _signatures(sm,entries[..],show_all,&body):
   out.push(body.as_str())

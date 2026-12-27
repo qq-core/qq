@@ -1,0 +1,45 @@
+/// Public declarations and their owners in SDK and project documentation.
+import ast.*;import tys: Sema
+
+pkg struct Entry: owner,decl uint,recv str
+
+_entry(ctx const *Ctx,mi,di uint) ?Entry:
+ dl=ctx.decls[di]
+ if dl.kind==DK_FN:
+  fd=ctx.fndecls[dl.a]
+  if doc.pub_fn(ctx,ctx.mods[mi],fd): return Entry{mi,di,fd.recv}
+ elif (dl.kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_CONST,DK_GLOBAL,DK_ERRALIAS,DK_EXTERN)&&doc.pub_decl(dl):
+  return Entry{mi,di,""}
+ none
+
+_has_method(ctx const *Ctx,entries const []Entry,name,recv str) bool:
+ for e in entries:
+  if e.recv==recv&&ctx.decls[e.decl].name==name: return true
+ false
+
+pkg entries(sm *Sema,mi uint,include_reexports bool=true) Vec<Entry> uses alloc:
+ ctx=sm.ctx
+ m=ctx.mods[mi]
+ entries=vec.with_cap<Entry>(m.decl_n)
+ for di in m.decl_s..m.decl_s+m.decl_n:
+  if e=_entry(ctx,mi,di): entries.push(e)
+ if !include_reexports: return entries
+ locals=entries.len
+ use seen=map.str_new()
+ for ii in m.imp_s..m.imp_s+m.imp_n:
+  imp=ctx.imports[ii]
+  if !imp.reexport||imp.kind!=IK_LIST: continue
+  for j in imp.item_s..imp.item_s+imp.item_n:
+   name=ctx.imp_items[j].name
+   owner=sm.exports.owner(mi,name)
+   if owner==mi||owner>=ctx.mods.len||seen.has(name): continue
+   seen.set(name,1)
+   origin=ctx.mods[owner]
+   for di in origin.decl_s..origin.decl_s+origin.decl_n:
+    e=_entry(ctx,owner,di) else continue
+    symbol=ctx.decls[di].name
+    if e.recv.len==0:
+     if symbol!=name: continue
+    elif e.recv!=name||_has_method(ctx,entries[..locals],symbol,e.recv): continue
+    entries.push(e)
+ entries

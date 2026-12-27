@@ -13,22 +13,10 @@ pkg doc_body(raw str) str:
 
 strip_doc(raw str) str: str.trim_right(doc_body(raw))
 
-_is_doc_line(raw str) bool:
- is_doc(str.trim_left(raw))
-
 pkg emit_doc_above(src str, li const *LineIdx, comments *doc_comments.Index, ln, col uint, sb *Buf) bool uses alloc mem io:
  st = comments.above(src, li, ln, col)
  if st == ln: return false
  doc_fence.emit_range(src, li, st, ln, sb)
-
-_emit_mod_doc(src str, li *LineIdx, first_decl_line uint, sb *Buf) bool:
- if li.nlines == 0 || !_is_doc_line(get_line(src, li, 1)): return false
- end = 1
- while end <= li.nlines && _is_doc_line(get_line(src, li, end)):
-  end++
- // If immediately attached to the first decl, leave it for that decl.
- if first_decl_line > 0 && end == first_decl_line: return false
- doc_fence.emit_range(src, li, 1, end, sb)
 
 fmt_fn_decl(sm *tys.Sema,mi uint,dl Decl,sb *Buf,only_pub bool=true) bool uses alloc mem:
  fd=sm.ctx.fndecls[dl.a]
@@ -40,72 +28,8 @@ fmt_fn_decl(sm *tys.Sema,mi uint,dl Decl,sb *Buf,only_pub bool=true) bool uses a
  fmt_fn_sig_to(sm,f,sb,true)
  true
 
-// Keep each signature in one Markdown code span, even for literals containing backticks.
-_push_heading(sig str, sb *Buf):
- ticks = 1; run = 0
- for b in sig:
-  if b == '`' { run++; if run >= ticks: ticks = run + 1 }
-  else: run = 0
- sb.push("### ")
- for _i..ticks: sb.push_byte('`')
- sb.push(sig)
- for _i..ticks: sb.push_byte('`')
- sb.push_byte('\n')
-
 format_doc_opts(sm *tys.Sema, no_deps, no_std bool, root_files *Vec<str>, as_html bool) Buf uses alloc mem io:
- use dsp = pool.pool_new()
- use roots=if no_deps||as_html: source_path.roots(&dsp,root_files) else: map.str_new()
- use links=doc_html.module_paths(as_html)
- doc_base=if as_html: links.base(&dsp,sm.ctx.files[..],&roots) else: ""
- est = sm.fns.len * 80 + sm.structs.len * 96 + 256
- sb = str.buf_with_cap(est); use tmp = str.buf_with_cap(128); need_gap = false
- use notes = Buf{}; any_module = false
- if as_html: doc_html.begin(&sb)
- for mi..sm.ctx.mods.len:
-  m = sm.ctx.mods[mi]
-  if no_std && is_std_mod(m): continue
-  if no_deps && !(m.file < sm.ctx.files.len && roots.has(sm.ctx.files[m.file].path)): continue
-  has_src = m.file < sm.ctx.files.len
-  src = if has_src: sm.ctx.files[m.file].src else: ""
-  use fragment=if as_html:
-   path=if has_src: sm.ctx.files[m.file].path else: ""
-   sdk=if has_src: sm.ctx.files[m.file].sdk_name else: ""
-   links.fragment(&dsp,doc_base,path,sdk,m.name)
-  else: Buf{}
-  use li = build_lines(src); use comments = doc_comments.Index{}
-  first_ln = if m.decl_n > 0: sm.ctx.decls[m.decl_s].line else: 0
-  if as_html:
-   any_module = true
-   notes.clear()
-   if has_src: _ = _emit_mod_doc(src, &li, first_ln, &notes)
-   doc_html.section(&sb,fragment.as_str(),m.name,m.is_std,notes.as_str())
-  else:
-   if sb.len > 0 { sb.push_byte('\n'); need_gap = false }
-   sb.push("# ")
-   for b in m.name:
-    if b in '\\', '`': sb.push_byte('\\')
-    sb.push_byte(b)
-   sb.push_byte('\n')
-   if has_src && _emit_mod_doc(src, &li, first_ln, &sb): need_gap = true
-  for di..m.decl_n:
-   dl = sm.ctx.decls[m.decl_s + di]
-   if dl.kind == ast.DK_TEST || dl.kind == 0: continue
-   if dl.kind != ast.DK_FN && !pub_decl(dl): continue
-   tmp.clear()
-   ok = if dl.kind == ast.DK_FN: fmt_fn_decl(sm, mi, dl, &tmp) else: fmt_decl_sig_to(sm, mi, dl, true, true, &tmp)
-   if !ok: continue
-   if as_html:
-    notes.clear()
-    if has_src: _ = emit_doc_above(src, &li, &comments, dl.line, dl.col, &notes)
-    recv = if dl.kind == DK_FN: sm.ctx.fndecls[dl.a].recv else: ""
-    doc_html.item(&sb,fragment.as_str(),recv,dl.name,tmp.as_str(),notes.as_str())
-    continue
-   if need_gap { sb.push_byte('\n'); need_gap = false }
-   _push_heading(tmp.as_str(), &sb)
-   if has_src && emit_doc_above(src, &li, &comments, dl.line, dl.col, &sb): need_gap = true
-  if as_html: sb.push("</section>\n")
- if as_html: doc_html.finish(&sb, any_module)
- sb
+ doc_pages.format(sm,no_deps,no_std,root_files,as_html)
 
 // --- Fast AST-only trust scan and `sigs --no-deps` ---
 

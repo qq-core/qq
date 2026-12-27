@@ -3,6 +3,8 @@
 """Check SDK docs for symbols exposed by selective public imports."""
 
 import argparse
+from html.parser import HTMLParser
+import json
 from pathlib import Path
 import tempfile
 
@@ -33,6 +35,59 @@ forward(id uint) uint!tickets.Fault uses io: tickets.read(id)?
 """
 
 
+class Fragments(HTMLParser):
+    def __init__(self, page):
+        super().__init__()
+        self.sections = []
+        self.articles = []
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("section", "article"):
+            ids = self.sections if tag == "section" else self.articles
+            ids.append(dict(attrs)["id"])
+
+
+def check_module_listings(checked, root):
+    paths = ("std/left", "./right.qq")
+    text = checked("std", "facade")
+    for path in paths:
+        assert f'pub import "{path}": {IMPORTS}' in text, text
+    assert "std/leaf" not in text and "spare" not in text, text
+    mod, = json.loads(checked("std", "--json", "facade"))["modules"]
+    assert mod["reexports"] == [{"path": path, "items": IMPORTS.split(", ")} for path in paths], mod
+    unresolved = checked("std", "unresolved")
+    assert 'pub import "std/_missing": unavailable' in unresolved, unresolved
+
+    md = checked("doc", "--no-deps", "std/facade")
+    assert md.startswith("# facade\n") and md.count("\n# ") == 0, md
+    read = "### `read(id) uint!bad|missing uses io`\nRestore the next ticket."
+    get = "### `Ticket<T>.get() T`\nReturn the retained value."
+    assert md.count(read) == md.count(get) == 1 and "native_count" in md, md
+    assert not any(s in md for s in ("spare", "_private", str(root))), md
+
+    page = checked("doc", "--html", "--no-deps", "std/facade")
+    links = Fragments(page)
+    section, = links.sections
+    for name in ("read", "Ticket.get"):
+        assert links.articles.count(f"{section}.{name}") == 1, links.articles
+        assert f"href='#{section}.{name}'" in page, page
+    assert all(anchor.startswith(section + ".") for anchor in links.articles), links.articles
+    assert "Restore the next ticket." in page and "Return the retained value." in page, page
+    assert not any(s in page for s in ("std/leaf", "spare", "_private", str(root))), page
+
+    full = checked("doc", "std/facade")
+    assert full.count(read) == full.count(get) == 1 and "# leaf\n" in full, full
+    all_links = Fragments(checked("doc", "--html", "std/facade"))
+    for suffix in (".read", ".Ticket.get"):
+        owner, = (anchor for anchor in all_links.articles if anchor.endswith(suffix))
+        assert owner != section + suffix, all_links.articles
+
+    override = checked("doc", "--no-deps", "std/override")
+    assert override.count("### `Ticket<T>.get() bool`") == 1, override
+    assert "### `Ticket<T>.get() T`" not in override, override
+
+
 def check(qq, qqc, root):
     sdk = root / "std"
     sdk.mkdir()
@@ -40,6 +95,7 @@ def check(qq, qqc, root):
     for name in ("left", "right"):
         (sdk / f"{name}.qq").write_text(f"pub import std/leaf: {IMPORTS}\n", encoding="utf-8")
     (sdk / "facade.qq").write_text(
+        "import std/leaf: spare\n"
         f"pub import std/left: {IMPORTS}\n"
         f'pub import "./right.qq": {IMPORTS}\n'
         "Ticket<T>.facade_only(): _=0\n",
@@ -49,6 +105,7 @@ def check(qq, qqc, root):
         "pub import std/facade: Ticket\nTicket<T>.get() bool: true\n",
         encoding="utf-8",
     )
+    (sdk / "unresolved.qq").write_text("pub import std/_missing: unavailable\n", encoding="utf-8")
     wide = "Wide" + "x" * 1550
     (sdk / "wide_leaf.qq").write_text(
         f"struct {wide}: value uint\n{wide}.read() uint: value\n{wide}.is_zero() bool: value==0\n",
@@ -98,6 +155,7 @@ def check(qq, qqc, root):
             missing = run(exe, sdk, "doc", "std/facade." + name)
             assert (missing.returncode, missing.stdout) == (2, ""), missing
             assert f"public symbol not found: std/facade.{name}" in missing.stderr, missing
+        check_module_listings(lambda *args: checked(exe, *args), root)
 
 
 if __name__ == "__main__":
