@@ -155,12 +155,6 @@ _mac_host() bool: fs.is_dir("/System/Library/CoreServices")
 pkg default_build_target() str: if _mac_host(): "aarch64" else: "native"
 _auto_c_link(fl const *Flags) bool: !fl.has_tgt&&fl.target=="aarch64"
 
-// Resolve the directory even when the output itself does not exist yet.
-_clib_output_key(sp *Pool, p str, win bool) str:
- name = if win: c_hdr.path_base(p,true) else: path_base(p)
- dir = pkg_cache.canon(sp, if name.len == p.len: "." else: p[..p.len - name.len])
- if dir.len == 0: p else: pkg_cache.join_raw(sp, dir, name)
-
 _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
  is_dll = fl.target == "dll"
  source_only = _dll_source(fl.target,out)
@@ -175,7 +169,7 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
  dests str[4] = [out, hdr_p, def_p, imp_p]
  for i..dests.len:
   if dests[i].len == 0: continue
-  dests[i] = _clib_output_key(sp, dests[i], win)
+  dests[i]=clib_output_key(sp,dests[i],win)
   for j..i:
    if dests[i] == dests[j] || (fold && str.eq_ignore_ascii(dests[i], dests[j])):
     io.eprint("qq build: conflicting library output paths: "); io.eprintln(dests[i]); return 2

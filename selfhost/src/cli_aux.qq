@@ -101,6 +101,12 @@ close_ctx_srcs(ctx *ast.Ctx) uses alloc mem:
  for i..ctx.files.len: pkg_cache.free_str(ctx.files[i].src)
  ctx.close()
 
+// Resolve the directory even when the output itself does not exist yet.
+pkg clib_output_key(sp *Pool,p str,win bool) str:
+ name=if win: c_hdr.path_base(p,true) else: path_base(p)
+ dir=pkg_cache.canon(sp,if name.len==p.len: "." else: p[..p.len - name.len])
+ if dir.len==0: p else: pkg_cache.join_raw(sp,dir,name)
+
 valid_output(out str, k int) bool uses io:
  if k in fs.PK_FILE, fs.PK_MISSING, fs.PK_LINK: return true
  io.eprint("qq: not a regular file: "); io.eprintln(out)
