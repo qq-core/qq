@@ -1,0 +1,65 @@
+import std/fs;import std/fs_at;import std/io;import std/rand
+
+const _HEX="0123456789abcdef"
+
+pkg regular_or_missing(kind int) bool: kind==fs.PK_MISSING||kind==fs.PK_FILE
+
+pkg open_write_at(pfd int,name,path str,ref_fd int) int!io uses io:
+ if fs_at.same_file(ref_fd,name,pfd)!=1: fail io
+ wfd=open_fd(path,5,0)
+ if wfd < 0: fail io
+ st uint[3]
+ ok=file_stat(wfd as uint,&st)==0&&(st[2] & 0o170000)==0o100000
+ if !ok||fs_at.same_file(wfd,name,pfd)!=1||fs_at.same_file(ref_fd,name,pfd)!=1:
+  fs_at.close(wfd);fail io
+ wfd
+
+pkg open_append(path str) int!io uses io:
+ fd=open_fd(path,3,0o644)
+ if fd < 0: fail io
+ fd
+
+pkg init_empty(path str,fd int,header str) int!io uses io:
+ if fd < 0: fail io
+ ok=io.write_all_fd(fd,header)
+ fs_at.close(fd)
+ if !ok: fail io
+ open_append(path)?
+
+pkg create_at(pfd int,name,header str) int!io uses io:
+ fd=fs_at.create_at(pfd,name,0o600)
+ if fd < 0: fail io
+ if !io.write_all_fd(fd,header):
+  same=fs_at.same_file(fd,name,pfd)
+  fs_at.close(fd)
+  if same==1: _=fs_at.unlink_at(pfd,name)
+  fail io
+ fd
+
+_discard_stage(pfd,fd int,stage str,same int) uses io:
+ fs_at.close(fd)
+ if same==1||(same!=0&&fs_at.kind_at(pfd,stage)==fs.PK_FILE): _=fs_at.unlink_at(pfd,stage)
+
+pkg compact_at(pfd int,name,data str,mode uint) int!io uses io:
+ if !regular_or_missing(fs_at.kind_at(pfd,name)): fail io
+ tbuf byte[38]
+ for i,c in ".qqkv.": tbuf[i]=c
+ rnd byte[16];sfd=-1
+ for _..16:
+  rand.fill_random(rnd[..]) !rand: fail io
+  for i,b in rnd {tbuf[6+2 * i]=_HEX[b>>4];tbuf[7+2 * i]=_HEX[b & 15]}
+  sfd=fs_at.create_at(pfd,tbuf[..] as str,mode)
+  if sfd>=0: break
+  if fs_at.kind_at(pfd,tbuf[..] as str)==fs.PK_MISSING: fail io
+ if sfd < 0: fail io
+ stage=tbuf[..] as str
+ ok=io.write_all_fd(sfd,data)
+ same=fs_at.same_file(sfd,stage,pfd)
+ if !ok||same!=1:
+  _discard_stage(pfd,sfd,stage,same)
+  fail io
+ if !regular_or_missing(fs_at.kind_at(pfd,name))||fs_at.rename_at(pfd,stage,pfd,name)!=0:
+  same2=fs_at.same_file(sfd,stage,pfd)
+  _discard_stage(pfd,sfd,stage,same2)
+  fail io
+ sfd
