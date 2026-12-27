@@ -49,10 +49,14 @@ _sites(sc *SCtx, id,start,i,j uint, at SourceLoc, direct_only,indexed bool) ?Ope
  n=ctx.explicit_args(call)
  if indexed && i<j && j<n && rk==RK_FN:
   return _ordered_sites(ctx,ctx.cargs[call.d+i].val,ctx.cargs[call.d+j].val,at)
- // Operand zero is the written receiver.
- if direct_only && i==1 && j==2 && n==2 && rk==RK_METHOD && ctx.exprs[call.a].kind==EK_FIELD:
-  a=ctx.cargs[call.d].val; b=ctx.cargs[call.d+1].val
-  if ctx.exprs[a].kind==EK_SLICE && ctx.exprs[b].kind==EK_SLICE: return _ordered_sites(ctx,a,b,at)
+ // Operand zero is the written receiver. Use argument order even for named arguments.
+ if direct_only && i>0 && i<j && j<=n && rk==RK_METHOD && ctx.exprs[call.a].kind==EK_FIELD:
+  a=ctx.cargs[call.d+i-1].val; b=ctx.cargs[call.d+j-1].val
+  if ctx.exprs[a].kind==EK_SLICE && ctx.exprs[b].kind==EK_SLICE:
+   for k in start..gn:
+    g=sc.al_grps[k].grp
+    if g!=0 && g!=i && g!=j: return none
+   return _ordered_sites(ctx,a,b,at)
  for k..n:
   av=ctx.cargs[call.d+k].val
   if ctx.exprs[av].kind<=EK_NONE: continue

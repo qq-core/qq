@@ -74,14 +74,16 @@ impl Checker<'_> {
         };
         let mut operands = recv.into_iter().chain(args.iter().map(|a| a.value)).filter(|&e| !literal(arena, e));
         let (first, second) = (operands.next()?, operands.next()?);
-        // Operand zero is the written receiver.
+        // Operand zero is the written receiver. Use argument order even for named arguments.
         let (first, second) = if operands.next().is_none() {
             (first, second)
-        } else if pair == Some((1, 2)) && let [a, b] = args.as_slice()
+        } else if let Some((i, j)) = pair && i > 0 && i < j
             && matches!(res, Some(ExprRes::MethodCall { .. }))
             && matches!(arena.get_expr(*callee).0, Expr::Field { base, .. } if recv == Some(*base))
+            && let (Some(a), Some(b)) = (args.get(i - 1), args.get(j - 1))
             && [a, b].iter().all(|arg| matches!(arena.get_expr(arg.value).0, Expr::Slice { .. }))
-            && groups.iter().all(|g| g.mutations.is_empty() && g.arenas.is_empty())
+            && groups.iter().enumerate().all(|(k, g)| g.mutations.is_empty() && g.arenas.is_empty()
+                && (k == 0 || k == i || k == j || g.borrows.is_empty()))
         {
             (a.value, b.value)
         } else {

@@ -60,6 +60,14 @@ CASES = (
     Case("explicit_receiver", RECEIVER + " b.push(\n  b.as_str())\n", "b", (5, 3), (4, 2)),
     Case("method_slice_source_first", SLICE_CALL + " c.mix(src=a[..m],dst=a[..m])\n", "a", (5, 23), (5, 12)),
     Case("method_slice_destination_first", SLICE_CALL + " c.mix(dst=a[..m],src=a[..m])\n", "a", (5, 23), (5, 12)),
+    Case("method_slice_after_named_scalar",
+         SLICE_CALL + " c.mix(k=m,src=a[..m],dst=a[..m])\n", "a", (5, 27), (5, 16)),
+    Case("method_slice_around_named_scalar",
+         SLICE_CALL.replace("k uint=1)", "k uint=1,weight uint=1+2)").replace("+n+k", "+n+k+weight")
+         + " c.mix(\n  dst=a[..m],\n  k=m,\n  src=a[..m])\n", "a", (8, 7), (6, 7)),
+    Case("method_slice_third_view",
+         "struct Counter: n uint\nCounter.mix(dst []uint,src const []uint,tap const []uint) { n++; dst[0]+=src[0]+tap[0]+n }\n"
+         "run(a,b []uint,m uint):\n c=Counter{}\n c.mix(src=a[..m],tap=b[..m],dst=a[..m])\n", "a", (5, 2)),
     Case("method_disjoint_slices", SLICE_CALL + " c.mix(src=a[m..],dst=a[..m])\n"),
     Case("method_slice_receiver_conflict",
          "struct Holder: data bytes\nHolder.mix(x,y bytes): data[0]+=x[0]+y[0]\n"
