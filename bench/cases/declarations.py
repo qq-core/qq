@@ -829,6 +829,23 @@ main():
     Case("d3_empty_wild_arm", "cap", "check", "err:E016",
          "f(x uint):\n match x:\n  1: _ = x\n  _:\n",
          must_contain=("write '_: {}'",), selfhost_strict=True),
+    Case("std_field_plain_nested", "cap", "run", "pass",
+         """import std/fs
+import std/channel
+bump(n *uint): *n+=1
+main():
+ s=fs.Stat{size=6}
+ bump(&s.size)
+ r=channel.Selected<fs.Stat>{index=4 value=s}
+ r.value.size+=r.index
+ assert(r.value.size==11)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("std_field_generic_nested_owner", "cap", "check", "err:E105",
+         "import std/channel\nstruct Handle: id uint\nHandle.close(): id=0\nf(x *channel.Selected<Handle>): x.index=2\n",
+         selfhost_strict=True),
+    Case("std_field_generic_nested_pointer", "cap", "check", "err:E105",
+         "import std/channel\nstruct Slot: p ?const *uint\nf(x *channel.Selected<Slot>): x.index=2\n",
+         selfhost_strict=True),
     Case("std_field_ro_method_ok", "cap", "check", "pass",
          "import std/cli\nimport std/bytes\nimport std/http\nf(a const *cli.Args, w const *bytes.Writer, r const *http.Resp) bool:\n a.pos.is_empty() && w.buf.as_str().len == 0 && r.headers.last() == none && r.headers.at(0) == none\n",
          selfhost_strict=True),

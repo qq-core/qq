@@ -50,7 +50,7 @@ _std_ptr_field_mem(sm *Sema, from_mod, sid, fty uint) bool:
  if si.module == from_mod || !is_std_mod(sm.ctx, si.module): return false
  sm.is_ptr(fty) || safety_flags.is_uninit_struct(sm, sid) || safety_flags.is_interior_mut_struct(sm, sid)
 
-_foreign_std_field(sc _Scan, target uint) (uint, str, SourceLoc) uses alloc:
+_foreign_std_field(sc _Scan, target uint) (uint, str, SourceLoc) uses alloc mem:
  sm = sc.sm; cur = target
  for _..32:
   if cur == NO || cur >= sm.ctx.exprs.len: return (NO, "", SourceLoc{})

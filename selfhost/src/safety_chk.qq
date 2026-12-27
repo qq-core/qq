@@ -166,36 +166,11 @@ check_arr_flags(fc *chk.FnCtx, id, ty uint):
  if (pf&PLACE_CONST)!=0: fc.sm.einfo[id].arr_flags |= ARR_CONST
  if (pf&PLACE_PACKED)!=0 && fc.sm.ty_align(fc.sm.tys[ty].a)>1: fc.sm.einfo[id].arr_flags |= ARR_PACKED
 
-pkg is_std_pod(ctx *Ctx, mi uint, nm str, generic bool=false) bool:
- if generic: return false
- m = std_short_name(ctx, mi)
- if m == "http": nm == "Header"
- elif m == "url": nm == "Url"
- elif m == "regex": nm == "Match" || nm == "Captures"
- elif m == "regex_ext": nm == "Op"
- elif m == "time": nm in "Instant","Dur","DateTime"
- elif m == "toml": nm == "Item" || nm == "Kv"
- elif m == "tar": nm == "Entry"
- elif m == "rand": nm == "Rng"
- elif m == "async": nm == "Step"
- elif m == "sync": nm == "Job"
- elif m == "h2": nm == "Setting" || nm == "Prio"
- elif m == "hpack": nm == "Hdr"
- elif m == "tls": nm == "RawExt"
- elif m == "math3d": nm == "Vec3" || nm == "Mat4"
- elif m in "webgl","webaudio": nm == "Options"
- else: false
-
-is_foreign_std_invariant(sm *Sema, from_m, sid uint) bool uses alloc:
+is_foreign_std_invariant(sm *Sema, from_m, sid uint) bool uses alloc mem:
  if sid >= sm.structs.len: return false
  si = sm.structs[sid]
  if si.module == from_m || !is_std_mod(sm.ctx, si.module): return false
- for i..si.f_n { if sm.is_ptr(sm.sfields[si.f_s + i].ty) { return true } }
- if is_foreign_std_no_empty(sm, from_m, sid) || !is_std_pod(sm.ctx, si.module, si.name): return true
- kb byte[128]
- if fid = trust { sm.method_map.get(pool.key_mi_buf(kb, sid, "close", &sm.ctx.sp)) }:
-  if sm.fns[fid].par_n == 0: return true
- false
+ is_foreign_std_no_empty(sm,from_m,sid) || record_storage.protected(sm,sid)
 
 is_foreign_std_no_empty(sm *Sema, from_m, sid uint) bool:
  if sid >= sm.structs.len: return false
@@ -280,7 +255,7 @@ check_std_field_write(fc *chk.FnCtx, target uint, op uint=0, rhs uint=NO) uses a
   ei = sm.einfo[target]
   if ei.rk == RK_WITH_FIELD && is_foreign_std_invariant(sm, fc.module, ei.r4): _std_write(fc,ei.r4,target,op,rhs)
 
-is_foreign_std_field_target(sm *Sema, from_m, target uint) bool uses alloc:
+is_foreign_std_field_target(sm *Sema, from_m, target uint) bool uses alloc mem:
  cur = target
  for _..32:
   if cur == NO || cur >= sm.ctx.exprs.len: return false
@@ -340,7 +315,7 @@ pkg check_field_access(fc *chk.FnCtx,sid,idx,fty,id uint) uses alloc mem io:
  smod = sm.structs[sid].module
  if smod != fc.module && is_std_mod(sm.ctx, smod): fc.eff |= EFF_MEM
 
-check_foreign_struct_lit(fc *chk.FnCtx, sid uint, ex Expr) uses alloc:
+check_foreign_struct_lit(fc *chk.FnCtx, sid uint, ex Expr) uses alloc mem:
  sm = fc.sm
  if (ex.c > 0 && is_foreign_std_invariant(sm, fc.module, sid)) || is_foreign_std_no_empty(sm, fc.module, sid) { fc.eff |= EFF_MEM; return }
  si = sm.structs[sid]

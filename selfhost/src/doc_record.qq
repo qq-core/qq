@@ -5,6 +5,7 @@ struct Scope:
  mi, args, subs uint
  decl Decl
  parent ?const *Scope
+ storage bool
 
 _unknown(sm *tys.Sema,sc const *Scope,name str) bool:
  mono.subst_lookup(sm,sc.subs,sc.decl.b,name)==tys.T_ERR
@@ -62,7 +63,7 @@ _generic_module(sm *tys.Sema,mi uint,t TyExpr) uint uses io alloc mem:
 _fields(sm *tys.Sema,sc const *Scope,start,count,depth uint) bool uses io alloc mem:
  for i..count:
   field=sm.ctx.fields[start+i]
-  if _requires_init(sm,sc,field.ty,field.line,field.col,depth): return true
+  if _protected_field(sm,sc,field.ty,field.line,field.col,depth): return true
  false
 
 // Resolve the fixed arguments of an open type while retaining the source scope for the rest.
@@ -77,41 +78,67 @@ _open_generic(sm *tys.Sema,sc const *Scope,t TyExpr,line,col,depth uint) bool us
  if di==NO: return false
  dl=ctx.decls[di]
  if dl.b!=t.b: return false
+ if sc.storage && _explicit(sm,target,dl): return true
  if dl.kind==DK_STRUCT:
   if safety_flags.is_uninit_name(ctx,target,dl.b,dl.name): return false
-  if safety_chk.std_record_needs_init(ctx,target,dl.name): return true
+  if !sc.storage && safety_chk.std_record_needs_init(ctx,target,dl.name): return true
  elif dl.d==0: return false
  use known=vec.with_cap<uint>(t.b)
  for i..t.b:
   arg=ctx.ids[t.a+i]
   known.push(if _closed_type(sm,arg,sc): _resolved(sm,sc,arg,line,col) else: tys.T_ERR)
- child=Scope{mi=target args=t.a subs=mono.push_subst(sm,dl.a,known[..]) decl=dl parent=sc}
+ child=Scope{mi=target args=t.a subs=mono.push_subst(sm,dl.a,known[..]) decl=dl parent=sc storage=sc.storage}
  if dl.kind==DK_STRUCT: return _fields(sm,&child,dl.c,dl.d,depth+1)
- v=ctx.variants[dl.c]
- _fields(sm,&child,v.f_s,v.f_n,depth+1)
+ for i..(if sc.storage: dl.d else: 1):
+  v=ctx.variants[dl.c+i]
+  if _fields(sm,&child,v.f_s,v.f_n,depth+1): return true
+ false
 
-_requires_init(sm *tys.Sema,sc const *Scope,ti,line,col,depth uint) bool uses io alloc mem:
+_protected_field(sm *tys.Sema,sc const *Scope,ti,line,col,depth uint) bool uses io alloc mem:
  if depth>16: return false
  ctx=sm.ctx; t=ctx.tys[ti]
  if t.kind==TE_NAMED:
   if parent=sc.parent:
    for i..sc.decl.b:
-    if t.s==ctx.strs[sc.decl.a+i]: return _requires_init(sm,parent,ctx.ids[sc.args+i],line,col,depth)
+    if t.s==ctx.strs[sc.decl.a+i]: return _protected_field(sm,parent,ctx.ids[sc.args+i],line,col,depth)
  if t.kind==TE_ARRAY:
   if !_closed_length(sm,t,sc): return false
   n=if t.flag: layout.array_len(sm,sc.mi,&t,sc.subs,sc.decl.b,sc.decl.file,line,col,false) ?? 0 else: t.b
-  return n>0&&_requires_init(sm,sc,t.a,line,col,depth+1)
+  return n>0&&_protected_field(sm,sc,t.a,line,col,depth+1)
  if t.kind==TE_TUPLE:
-  for i..t.b: if _requires_init(sm,sc,ctx.ids[t.a+i],line,col,depth+1): return true
+  for i..t.b: if _protected_field(sm,sc,ctx.ids[t.a+i],line,col,depth+1): return true
   return false
+ if sc.storage:
+  if t.kind in TE_PTR,TE_SLICE,TE_CLOSURE: return true
+  if t.kind==TE_OPT: return _protected_field(sm,sc,t.a,line,col,depth+1)
  if !(t.kind in TE_NAMED,TE_QUAL,TE_GENERIC): return false
  if _closed_type(sm,ti,sc):
   ty=_resolved(sm,sc,ti,line,col)
+  if sc.storage:
+   use seen=vec.new<uint>()
+   return record_storage.protected_field(sm,ty,&seen)
   return safety_chk.has_no_empty_std(sm,NO,ty,depth)
  t.kind==TE_GENERIC && _open_generic(sm,sc,t,line,col,depth)
 
-pkg omits_required_field(sm *tys.Sema,mi uint,dl Decl) bool uses io alloc mem:
+_cell(ctx *Ctx,mi uint,dl Decl) bool:
+ dl.b==1 && (dl.name in "Cell","SyncCell") && safety_util.std_short_name(ctx,mi)=="cell"
+
+_explicit(sm *tys.Sema,mi uint,dl Decl) bool uses alloc mem:
+ ctx=sm.ctx
+ if _cell(ctx,mi,dl) || safety_flags.is_uninit_name(ctx,mi,dl.b,dl.name): return true
+ if id=sm.gmethod_map.get(key_mi2(&ctx.sp,mi,dl.name,"close")):
+  fd=ctx.fndecls[ctx.decls[sm.gmethods[id].decl_idx].a]
+  if fd.par_n==0: return true
+ if dl.kind!=DK_STRUCT: return false
+ has_id=false
+ for i..dl.d: if ctx.fields[dl.c+i].name=="id" { has_id=true; break }
+ record_storage.scalar_state(safety_util.std_short_name(ctx,mi),dl.name,has_id)
+
+// Only promise an unconditional requirement when it holds for every type argument.
+pkg generic_notes(sm *tys.Sema,mi uint,dl Decl) (bool,bool) uses io alloc mem:
  use unknown=vec.with_cap<uint>(dl.b)
  for _..dl.b: unknown.push(tys.T_ERR)
  sc=Scope{=mi decl=dl subs=mono.push_subst(sm,dl.a,unknown[..])}
- _fields(sm,&sc,dl.c,dl.d,0)
+ omitted=_fields(sm,&sc,dl.c,dl.d,0)
+ sc.storage=true
+ (dl.d>0 && (_explicit(sm,mi,dl) || _fields(sm,&sc,dl.c,dl.d,0)),omitted)

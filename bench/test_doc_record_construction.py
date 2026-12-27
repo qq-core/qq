@@ -89,9 +89,36 @@ def check(qq, std, work):
 
     (sdk / "http.qq").write_text("import std/fs: File\nstruct Header<File>: value File\n", encoding="utf-8")
     shadow = run("doc", "std/http.Header", sdk=sdk)
-    assert with_fields in shadow and any_literal not in shadow and omitted not in shadow, shadow
+    assert all(note not in shadow for note in (any_literal, with_fields, omitted)), shadow
     literal("import std/http", "make() http.Header<uint>: http.Header<uint>{}", sdk=sdk)
-    literal("import std/http", "make() http.Header<uint>: http.Header<uint>{value=1}", "E105", sdk=sdk)
+    literal("import std/http", "make() http.Header<uint>: http.Header<uint>{value=1}", sdk=sdk)
+    literal("import std/http", "make(p *uint) http.Header<*uint>: http.Header<*uint>{value=p}", "E105", sdk=sdk)
+
+    (sdk / "value.qq").write_text(
+        "struct Item: n uint, pkg stamp uint, _state uint\n"
+        "struct Record<T>: n uint, item T\n"
+        "struct Owner<T>: data T\n"
+        "Owner<T>.close(): _=data\n"
+        "struct View<T>: data ?const *T\n"
+        "struct Slice<T>: data const []T\n"
+        "struct Held<T>: item Owner<T>\n"
+        "enum Entry<T>: Blank, Saved(T)\n"
+        "Entry<T>.close(): _=self\n"
+        "struct Cached<T>: item Entry<T>\n",
+        encoding="utf-8",
+    )
+    (sdk / "peer.qq").write_text(
+        "import std/value\nmake() value.Item:\n x=value.Item{n=3 stamp=9}\n x.stamp+=1\n x\n", encoding="utf-8",
+    )
+    literal("import std/peer", "check() uint: peer.make().n", sdk=sdk)
+    literal("import std/value", "check(x *value.Item): x.stamp=1", "E113", sdk=sdk)
+    literal("import std/value", "check(x *value.Item): x._state=1", "E113", sdk=sdk)
+    for name in ("Record", "Owner", "View", "Slice", "Held", "Cached"):
+        card = run("doc", f"std/value.{name}", sdk=sdk)
+        assert (with_fields in card) == (name != "Record") and any_literal not in card, card
+    literal("import std/value", "check(x *value.Record<uint>): x.n=1", sdk=sdk)
+    for field in ("Owner<uint>", "Held<uint>", "Cached<uint>", "Slice<uint>", "View<uint>"):
+        literal("import std/value", f"check(x *value.Record<value.{field}>): x.n=1", "E105", sdk=sdk)
 
     (sdk / "fs.qq").write_text("const N=1\nstruct File: fd int\n", encoding="utf-8")
     (sdk / "par.qq").write_text("struct Shared<T>: value T\n", encoding="utf-8")
@@ -108,7 +135,7 @@ def check(qq, std, work):
     for name in ("Named", "Qualified", "Expr", "NamedZero", "ExprZero", "Shadowed"):
         all_literals = name in ("Named", "Qualified", "Expr")
         card = run("doc", f"std/http.{name}", sdk=sdk)
-        assert (any_literal in card) == all_literals and (with_fields in card) != all_literals, card
+        assert (omitted in card) == all_literals and any_literal not in card and with_fields not in card, card
         ty = f"http.{name}<byte>"
         literal("import std/http", f"make() {ty}: {ty}{{}}", "E105" if all_literals else None, sdk=sdk)
         if all_literals:
@@ -143,7 +170,8 @@ def check(qq, std, work):
     for name in required + controls:
         card = run("doc", f"std/http.{name}", sdk=sdk)
         needs_mem = name in required
-        assert (any_literal in card) == needs_mem and (with_fields in card) != needs_mem, card
+        assert (omitted in card) == needs_mem and any_literal not in card, card
+        assert (with_fields in card) == (name == "Uninitialized"), card
         ty = f"http.{name}<byte>"
         literal("import std/http", f"make() {ty}: {ty}{{}}", "E105" if needs_mem else None, sdk=sdk)
         if needs_mem:

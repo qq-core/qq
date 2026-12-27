@@ -250,22 +250,6 @@ match_is_exhaustive(sm *Sema, sty, a_s, a_n uint, require_wild bool=false) bool 
   if hit[i] == 0 { ok = false; break }
  hit.close(); ok
 
-contains_mut_ptr(sm *Sema, ty uint, seen *Vec<uint>) bool uses alloc:
- if ty == NO || ty == T_ERR || has_u(seen, ty): return false
- seen.push(ty); t = sm.tys[ty]; k = t.kind
- if ((k in K_PTR,K_SLICE) && !t.flag) || (k in K_IFACE,K_BYTES,K_CLOSURE): return true
- if k == K_OPT || k == K_ARRAY: return contains_mut_ptr(sm, t.a, seen)
- if k == K_STRUCT:
-  si = sm.structs[t.a]
-  for i..si.f_n { if contains_mut_ptr(sm, sm.sfields[si.f_s + i].ty, seen) { return true } }
-  return false
- if k == K_ENUM:
-  ei = sm.enums[t.a]
-  for i..ei.v_n:
-   vi = sm.evars[ei.v_s + i]
-   for j..vi.f_n { if contains_mut_ptr(sm, sm.vfields[vi.f_s + j].ty, seen) { return true } }
- false
-
 contains_mut_ptr0(sm *Sema, ty uint) bool uses alloc:
  if ty == NO || ty == T_ERR: return false
  if ty < sm.ty_flags.len: return (sm.ty_flags[ty] & 2) != 0
@@ -273,7 +257,8 @@ contains_mut_ptr0(sm *Sema, ty uint) bool uses alloc:
  if k in K_PTR,K_SLICE: return !sm.tys[ty].flag
  if k in K_IFACE,K_BYTES,K_CLOSURE: return true
  if k != K_OPT && k != K_ARRAY && k != K_STRUCT && k != K_ENUM: return false
- seen = vec.new<uint>(); r = contains_mut_ptr(sm, ty, &seen); seen.close(); r
+ use seen=vec.new<uint>()
+ record_storage.contains_ptr(sm,ty,&seen,false)
 
 _is_div_call(sm *Sema, id uint) bool:
  if id >= sm.ctx.exprs.len: return false

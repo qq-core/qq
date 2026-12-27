@@ -237,9 +237,8 @@ _record_notes(sm *tys.Sema,mi uint,dl Decl,out *Buf) uses io alloc mem:
    for i..si.f_n:
     if safety_chk.has_no_empty_std(sm,NO,sm.sfields[si.f_s+i].ty,0) { omitted=true; break }
  elif dl.b>0:
-  initializers=dl.d>0 && !safety_chk.is_std_pod(sm.ctx,mi,dl.name,generic=true)
   all_literals=safety_chk.std_record_needs_init(sm.ctx,mi,dl.name)
-  omitted=!all_literals&&doc_record.omits_required_field(sm,mi,dl)
+  if !all_literals: initializers,omitted=doc_record.generic_notes(sm,mi,dl)
  if all_literals || (initializers && omitted):
   out.push("Record literals require the mem effect outside this module.\n")
  elif initializers:

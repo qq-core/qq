@@ -1,0 +1,64 @@
+/// Storage that cannot be replaced independently of its SDK record.
+import ast: NO;import tys.*;import std/vec
+
+pkg scalar_state(m,nm str,has_id bool) bool:
+ if m=="sync": nm in "Atomic","SpinLock","Once","WaitGroup","Cancel"
+ elif m=="json": nm=="Parser"
+ elif m=="csv": nm=="Reader"
+ elif m=="xml": nm in "AttrIter","Scanner"
+ elif m=="log": nm=="FdSink"
+ elif m in "web","webgl","webaudio": has_id
+ elif m=="gzip": nm=="BR"
+ elif m=="par": nm=="FibArg"
+ elif m=="crypto": nm=="Sha256"
+ elif m=="sha3": nm=="Sponge"
+ elif m=="sha512": nm=="Sha512"
+ else: m=="tls13"&&nm=="TrafficState"
+
+_protected_record(sm *Sema,sid uint) bool uses alloc mem:
+ si=sm.structs[sid]
+ m=safety_util.std_short_name(sm.ctx,si.module)
+ has_id=false
+ if m in "web","webgl","webaudio":
+  for i..si.f_n: if sm.sfields[si.f_s+i].name=="id" {has_id=true;break}
+ if scalar_state(m,si.name,has_id)||safety_flags.is_interior_mut_struct(sm,sid)||safety_flags.is_uninit_struct(sm,sid): return true
+ drop_plan.explicit_close_recv(sm,sid)
+
+pkg protected(sm *Sema,sid uint) bool uses alloc mem:
+ if _protected_record(sm,sid): return true
+ si=sm.structs[sid]
+ use seen=vec.new<uint>()
+ for i..si.f_n:
+  if protected_field(sm,sm.sfields[si.f_s+i].ty,&seen): return true
+ false
+
+// Keep method lookup out of the shared borrow walk. It can intern a generic name.
+pkg protected_field(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc mem:
+ start=seen.len
+ if contains_ptr(sm,ty,seen,true): return true
+ for i in start..seen.len:
+  t=sm.tys[seen[i]]
+  if t.kind==K_STRUCT:
+   if _protected_record(sm,t.a): return true
+  elif drop_plan.explicit_close_recv(sm,RECV_ENUM|t.a): return true
+ false
+
+// Record checks include read-only views and interior mutation. Borrow checks only need mutable pointers.
+pkg contains_ptr(sm *Sema,ty uint,seen *Vec<uint>,sdk bool) bool uses alloc:
+ if ty==NO||ty==T_ERR: return false
+ t=sm.tys[ty];k=t.kind
+ if k in K_PTR,K_SLICE: return sdk||!t.flag
+ if k in K_IFACE,K_BYTES,K_CLOSURE: return true
+ if k==K_ARRAY&&sdk&&t.b==0: return false
+ if k in K_OPT,K_ARRAY: return contains_ptr(sm,t.a,seen,sdk)
+ if !(k in K_STRUCT,K_ENUM)||safety_util.has_u(seen,ty): return false
+ seen.push(ty)
+ if k==K_STRUCT:
+  si=sm.structs[t.a]
+  for i..si.f_n: if contains_ptr(sm,sm.sfields[si.f_s+i].ty,seen,sdk): return true
+ else:
+  ei=sm.enums[t.a]
+  for i..ei.v_n:
+   vi=sm.evars[ei.v_s+i]
+   for j..vi.f_n: if contains_ptr(sm,sm.vfields[vi.f_s+j].ty,seen,sdk): return true
+ false

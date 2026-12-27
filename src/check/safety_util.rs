@@ -1,6 +1,7 @@
 use super::collect::Checker;
 use super::fx::*;
-use super::lambda::{is_std_pod, send_container_args};
+use super::lambda::send_container_args;
+mod record;
 use super::*;
 
 pub(super) const FS_FORBID: Effects = Effects(Effects::ALLOC.0 | Effects::IO.0 | Effects::NET.0 | Effects::SYNC.0);
@@ -187,15 +188,7 @@ pub(super) fn match_is_exhaustive(types: &TypeArena, scrut_ty: TyId, arms: &[Mat
 }
 
 pub(super) fn contains_mut_ptr(types: &TypeArena, ty: TyId, seen: &mut Vec<TyId>) -> bool {
-    if ty == NO_TY || seen.contains(&ty) { return false; }
-    seen.push(ty);
-    match *types.get(ty) {
-        Ty::Ptr { is_const: false, .. } | Ty::Iface(_) | Ty::Slice { is_const: false, .. } | Ty::Bytes | Ty::Closure { .. } => true,
-        Ty::Opt(i) | Ty::Array { inner: i, .. } => contains_mut_ptr(types, i, seen),
-        Ty::Struct(s) => types.structs[s.0 as usize].fields.iter().any(|f| contains_mut_ptr(types, f.ty, seen)),
-        Ty::Enum(e) => types.enums[e.0 as usize].variants.iter().any(|v| v.fields.iter().any(|(_, ft, _)| contains_mut_ptr(types, *ft, seen))),
-        _ => false,
-    }
+    record::contains_ptr(types, ty, seen, None)
 }
 
 impl Checker<'_> {
@@ -348,10 +341,7 @@ impl Checker<'_> {
     pub(super) fn is_foreign_std_invariant(&self, from_mod: usize, sid: StructId) -> bool {
         let si = &self.types.structs[sid.0 as usize];
         if si.module == from_mod || !self.modules[si.module].is_std || si.name.starts_with("__tup$") { return false; }
-        let has_ptr = si.fields.iter().any(|f| matches!(self.types.get(f.ty), Ty::Ptr { .. }));
-        let has_close = self.method_map.get(sid.0 as usize).and_then(|m| m.get("close")).is_some_and(|f| self.fns[f.0 as usize].params.is_empty());
-        has_ptr || has_close || self.is_foreign_std_no_empty(from_mod, sid)
-            || !is_std_pod(self.mod_meta(), si.module, &si.name)
+        self.is_foreign_std_no_empty(from_mod, sid) || record::protected(self, sid)
     }
 
     pub(super) fn is_foreign_std_no_empty(&self, from_mod: usize, sid: StructId) -> bool {

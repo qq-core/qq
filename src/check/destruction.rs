@@ -66,9 +66,8 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn explicit_close(&self, ty: TyId) -> bool {
-        self.declared_close(self.types.get(ty)) != Cleanup::Trivial
-    }
+    pub(super) fn explicit_close(&self, ty: TyId) -> bool { self.explicit_close_recv(self.types.get(ty)) }
+    pub(super) fn explicit_close_recv(&self, recv: &Ty) -> bool { self.declared_close(recv) != Cleanup::Trivial }
 
     // A missing match arm would synthesize an all-zero value. Only the first
     // enum variant is active, an optional is absent, and empty arrays own nothing.
