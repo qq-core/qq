@@ -158,6 +158,19 @@ pkg literal_choice(sm *Sema,sum const *ScfgSum,op ScfgOp,id uint) bool:
   if x.has_bind||!_choice(sm,x.b_s,x.b_n,f.par_n)||!scfg_table.read_expr(sm,x.cond,0,&budget,true): return false
  true
 
+// Only a direct scalar read of a local record can skip its backing.
+_scalar_operand(sm *Sema,cfg const *Scfg,st const *ScfgState,id,copied uint) bool:
+ info=sm.einfo[id];base=sm.ctx.exprs[id].a
+ if info.rk!=RK_FIELD||!is_scalar_ty(sm,info.ty)||sm.ctx.exprs[base].kind!=EK_IDENT: return false
+ src=sm.einfo[base];ty=src.ty
+ if src.rk!=RK_LOCAL||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ root=local_root_key(sm,cfg.fn_id,src.r1)
+ if root==copied: return true
+ if key_root_kind(root)!=SC_ROOT_LOCAL||is_move_ty(sm,ty)||is_owns_ty(sm,ty)||st.is_addressed(root): return false
+ for d in st.deps:
+  if key_root_only(d.place)==root&&d.kind>=SC_DEP_TABLE: return false
+ scfg_table.local_copy(cfg,root)
+
 // Retain the copied slot and all argument evaluation reads. The proof
 // covers only hidden payload dependencies on an unaddressed local.
 pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op ScfgOp,ae,pi,key uint) bool:
@@ -186,6 +199,8 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
   id=sm.ctx.cargs[e.d+i].val;k=sm.ctx.exprs[id].kind
   if k==EK_IDENT:
    if id>=sm.einfo.len||!(sm.einfo[id].rk in RK_LOCAL,RK_SELF): return false
+  elif k==EK_FIELD:
+   if !_scalar_operand(sm,cfg,st,id,key): return false
   elif !(k in EK_INT,EK_BOOL,EK_FLOAT,EK_CHAR,EK_STR): return false
  for d in st.deps:
   if key_root_only(d.place)==key&&d.kind>=SC_DEP_TABLE: return false

@@ -84,3 +84,17 @@ fn read_block(
         _ => false,
     })
 }
+
+// A const byte slice has no nested pointers. Keep this fact local to read-only
+// calls because a write to a sibling field can still change the backing bytes.
+pub(super) fn byte_field(c: &Checked, cfg: &Scfg, ptr: ExprId, id: ExprId) -> bool {
+    let ty = c.ty_of(id);
+    if !matches!(c.types.get(ty), Ty::Slice { inner, is_const: true } if *inner == c.types.u8_) { return false; }
+    let Expr::Field { base, .. } = *c.program.arena.get_expr(id).0 else { return false };
+    let Some(ExprRes::FieldAccess(sid, i)) = c.expr_res.get(&id) else { return false };
+    let record = &c.types.structs[sid.0 as usize];
+    !record.opaque && record.fields.get(*i).is_some_and(|f| f.ty == ty)
+        && matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
+        && matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) && c.ty_of(base) == c.ty_of(ptr)
+        && expr_key(c, cfg, base, 0) == expr_key(c, cfg, ptr, 0)
+}

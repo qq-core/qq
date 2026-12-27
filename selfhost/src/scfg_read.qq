@@ -74,3 +74,15 @@ _read_block(sm *Sema,s,n,d uint,budget *uint) bool:
    if !_read_block(sm,st.c,st.d,d+1,budget): return false
   else: return false
  true
+
+// This exception covers only a const byte slice read from the same incoming pointer.
+pkg byte_field(sm *Sema,p,id uint) bool:
+ info=sm.einfo[id]
+ if info.rk!=RK_FIELD||info.r3==0||info.r1>=sm.structs.len||info.ty>=sm.tys.len: return false
+ ty=sm.tys[info.ty]
+ if ty.kind!=K_SLICE||!ty.flag||ty.a!=T_U8||sm.ctx.exprs[id].kind!=EK_FIELD: return false
+ record=sm.structs[info.r1]
+ if record.is_opaque||info.r2>=record.f_n||sm.sfields[record.f_s+info.r2].ty!=info.ty: return false
+ base=sm.ctx.exprs[id].a
+ src=sm.einfo[base]
+ sm.ctx.exprs[base].kind==EK_IDENT&&src.rk==RK_LOCAL&&src.r1==sm.einfo[p].r1&&src.ty==sm.einfo[p].ty

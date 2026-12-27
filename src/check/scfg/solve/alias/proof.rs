@@ -190,6 +190,23 @@ pub(super) fn literal_choice(c: &Checked, facts: &Facts, sum: &Summary, op: Scfg
             && read::expr(c, facts, *id, 0, &mut budget, true))
 }
 
+// A scalar in another inline slot reads no backing data. Exclude pointer
+// projections, borrowed bindings and any base that can run a call.
+fn scalar_operand(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, id: ExprId, base: ExprId, copied: u64,
+) -> bool {
+    let ty = c.ty_of(base);
+    if !is_scalar_ty(c, c.ty_of(id)) || !matches!(c.types.get(ty), Ty::Struct(_))
+        || !matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
+        || !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
+        || !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) { return false; }
+    let root = expr_key(c, cfg, base, 0);
+    root == copied || root_kind(root) == SC_ROOT_LOCAL && root == root_only(root)
+        && !facts.owns(ty) && !facts.moves(ty) && !st.is_addressed(root)
+        && !st.deps.iter().any(|d| root_only(d.place) == root && d.kind >= TABLE)
+        && write::local_copy(cfg, root)
+}
+
 // The copied slot is still checked. Only skip its backing when the exact
 // formal reads scalar projections and no operand can mutate during evaluation.
 pub(super) fn scalar_copy(
@@ -234,6 +251,7 @@ pub(super) fn scalar_copy(
     }
     args.iter().all(|a| match arena.get_expr(a.value).0 {
         Expr::Ident(_) => matches!(c.expr_res.get(&a.value), Some(ExprRes::Local(_))),
+        Expr::Field { base, .. } => scalar_operand(c, cfg, st, facts, a.value, *base, key),
         Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Char(_) | Expr::Str(_) => true,
         _ => false,
     }) && !st.deps.iter().any(|d| root_only(d.place) == key && d.kind >= TABLE)

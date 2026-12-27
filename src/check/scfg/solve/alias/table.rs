@@ -364,7 +364,7 @@ pub(super) fn receiver_borrows(
         && st.deps.iter().any(|d| d.physical() && root_only(d.place) == recv && overlap(d.target, key))
 }
 
-// Keep the exclusive slot against other pointers. A copied string or
+// Keep the exclusive slot against other pointers. A copied descriptor or
 // plain record only needs a shared read when the entire call reads.
 pub(super) fn read_pair(
     c: &Checked, cfg: &Scfg, facts: &Facts, call: ExprId, a: &AliasPlace, b: &AliasPlace,
@@ -379,13 +379,15 @@ pub(super) fn read_pair(
         || !matches!(c.expr_res.get(&p), Some(ExprRes::Local(_)))
         || !matches!(c.program.arena.get_expr(p).0, Expr::Ident(_))
         || !matches!(c.program.arena.get_expr(r).0, Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. })
-        || !matches!(c.types.get(value), Ty::Str | Ty::Struct(_)) { return false; }
+    { return false; }
     let key = expr_key(c, cfg, p, 0);
     if root_kind(key) != SC_ROOT_PARAM || key != root_only(key) || key & 0x00ff_ffff == 0 { return false; }
+    let bytes = matches!(c.types.get(value), Ty::Slice { .. }) && read::byte_field(c, cfg, p, r);
+    if !bytes && !matches!(c.types.get(value), Ty::Str | Ty::Struct(_)) { return false; }
     let exact = |arg: &AliasPlace, ty| actual_args(c, call.0).nth(arg.group).is_some_and(|x|
         Some(x.expr) == arg.expr && super::super::super::args::parameter_ty(c, call.0, x.param) == Some(ty));
     exact(ptr, ty) && exact(read, value)
-        && write::storage(c, value, &mut 64) & !(write::STRING | write::BYTE) == 0
+        && (bytes || write::storage(c, value, &mut 64) & !(write::STRING | write::BYTE) == 0)
         && *verified.get_or_insert_with(|| read::expr(c, facts, call, 0, &mut 384, true))
 }
 

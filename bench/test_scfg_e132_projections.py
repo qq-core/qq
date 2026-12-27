@@ -164,3 +164,46 @@ f() uint:
 """
     yield "projection_implicit_borrow", saved, True
     yield "projection_explicit_borrow", saved.replace("r.ptr()", "&r"), True
+
+    operand = """stamp(dst bytes,v View,i uint) uint:
+ dst[0]=65
+ v.n+i
+"""
+    for name, args, conflict in (
+        ("sibling", "dst,r,r.n", False),
+        ("named_sibling", "i=r.n,v=r,dst=dst", False),
+        ("stored_view", "dst,r,r.data.len", True),
+        ("indexed_view", "dst,r,r.data[0] as uint", True),
+    ):
+        yield "projection_" + name, prelude + operand + values + f" stamp({args})\n", conflict
+    reads = operand.replace("v.n+i", "v.n+i+v.data.len")
+    yield "projection_sibling_read", prelude + reads + values + " stamp(dst,r,r.n)\n", True
+
+    meta = "struct Meta: tag uint\n" + prelude
+    args = values + " m=Meta{9}\n"
+    yield "projection_other_local", meta + operand + args + " stamp(dst,r,m.tag)\n", False
+    yield "projection_other_named", meta + operand + args + " stamp(i=m.tag,v=r,dst=dst)\n", False
+    yield "projection_other_read", meta + reads + args + " stamp(dst,r,m.tag)\n", True
+    yield "projection_other_pointer", meta + operand + args + " p=&m\n stamp(dst,r,p.tag)\n", True
+    yield "projection_other_address", meta + operand + args + " p=&m\n stamp(dst,r,m.tag)\n", True
+    make = "make(dst bytes) Meta:\n dst[0]=66\n Meta{9}\n"
+    yield "projection_other_call", meta + make + operand + values + " stamp(dst,r,make(dst).tag)\n", True
+
+    view = """struct Row: data const []byte,n uint
+see(r *Row,v const []byte) uint: r.n+v.len
+f(r *Row) uint:
+"""
+    yield "view_field", view + " see(r,r.data)\n", False
+    yield "view_field_named", view + " see(v=r.data,r=r)\n", False
+    for name, body in (
+        ("store", "r.data=v"),
+        ("deferred", "defer { r.n++ }"),
+        ("relay", "change(r)"),
+    ):
+        writer = "change(r *Row): r.n++\n" + view.replace(" r.n+v.len", "\n " + body + "\n v.len")
+        yield "view_field_" + name, writer + " see(r,r.data)\n", True
+    yield "view_field_indirect", view + " op=see\n op(r,r.data)\n", True
+    yield "view_field_pointer", view.replace("[]byte", "[]*uint") + " see(r,r.data)\n", True
+    yield "view_field_mutable", view.replace("const []byte", "bytes") + " see(r,r.data)\n", True
+    third = view.replace("v const []byte", "v const []byte,other *Row").replace("r.n+", "r.n+other.n+")
+    yield "view_field_third", third + " see(r,r.data,r)\n", True

@@ -421,7 +421,9 @@ pkg read_pair(sm *Sema,fn_id,call,p,pg,r,rg uint) bool:
  if p>=sm.einfo.len||r>=sm.einfo.len||sm.einfo[p].rk!=RK_LOCAL||sm.ctx.exprs[p].kind!=EK_IDENT: return false
  if !(sm.ctx.exprs[r].kind in EK_IDENT,EK_FIELD,EK_INDEX): return false
  ty=sm.einfo[p].ty;v=sm.einfo[r].ty
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||v>=sm.tys.len||!(sm.tys[v].kind in K_STR,K_STRUCT): return false
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||v>=sm.tys.len: return false
+ bytes_field=sm.tys[v].kind==K_SLICE&&scfg_read.byte_field(sm,p,r)
+ if !bytes_field&&!(sm.tys[v].kind in K_STR,K_STRUCT): return false
  t=sm.tys[ty].a
  if t>=sm.tys.len||sm.tys[t].kind!=K_STRUCT: return false
  key=local_root_key(sm,fn_id,sm.einfo[p].r1)
@@ -431,7 +433,7 @@ pkg read_pair(sm *Sema,fn_id,call,p,pg,r,rg uint) bool:
  if call_param_ty(sm,call,safety_util.arg_to_param(sm,call,pg))!=ty: return false
  if call_param_ty(sm,call,safety_util.arg_to_param(sm,call,rg))!=v: return false
  budget=64
- (_storage(sm,v,&budget) & ~(STRINGS|BYTE_DATA))==0
+ bytes_field||(_storage(sm,v,&budget) & ~(STRINGS|BYTE_DATA))==0
 
 pkg read_expr(sm *Sema,id,d uint,budget *uint,caller bool=false) bool:
  scfg_read.read_expr(sm,id,d,budget,caller)
