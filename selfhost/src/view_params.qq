@@ -72,20 +72,48 @@ pkg render(use v *View,f FnDecl,leading bool,close uint) uses alloc:
   v.before(close);view_layout.flush(v)
   depth--;v.line(seen)
 
+_go_sort_by_element(use v *View,call Expr) uint:
+ with tree
+ callee=exprs[call.a]
+ if callee.kind!=EK_FIELD||callee.s!="sort_by": return NO
+ view_names.go_vec_element_expr(v,callee.a)
+
+_go_discard_callback(use v *View,id,sig uint) bool uses alloc:
+ with tree
+ if exprs[id].kind!=EK_IDENT||sig>=tys.len: return false
+ expected=tys[sig]
+ if !(expected.kind in TE_FNPTR,TE_CLOSURE): return false
+ if expected.c!=NO&&(expected.c>=tys.len||tys[expected.c].kind!=TE_VOID): return false
+ actual_ty=NO
+ if b=v.binding(exprs[id].s): actual_ty=b.ty else: return false
+ if actual_ty>=tys.len||!(tys[actual_ty].kind in TE_FNPTR,TE_CLOSURE): return false
+ actual=tys[actual_ty]
+ if actual.b!=expected.b||actual.c==NO||actual.c>=tys.len||tys[actual.c].kind==TE_VOID: return false
+ mark=sites.len;v.put("func(qq_callback ");v.ty(actual_ty);v.put(") ");v.ty(sig);v.put(" { return func(")
+ for i..expected.b:
+  if i>0: v.put(", ")
+  v.put("qq_callback_arg");out.push_u64(i);v.put(" ");v.ty(ids[expected.a+i])
+ v.put(") { qq_callback(")
+ for i..expected.b:
+  if i>0: v.put(", ")
+  v.put("qq_callback_arg");out.push_u64(i)
+ v.put(") } }(");sites.truncate(mark);v.expr(id);v.put(")")
+ true
+
 // A callback borrows its parameter and result types from the receiving signature.
 pkg argument(use v *View,e Expr,i uint,tight bool) uses alloc:
  with tree
  a=cargs[e.d+i];arg=exprs[a.val]
  sig=if lang==GO||view_names.contextual(tree,arg): view_names.parameter(v,e,i) else: NO
  if lang==GO:
-  if view_names.go_discard_callback(v,a.val,sig): return
+  if _go_discard_callback(v,a.val,sig): return
   if arg.kind==EK_LAMBDA:
    if sig<tys.len&&tys[sig].kind in TE_FNPTR,TE_CLOSURE&&tys[sig].b==arg.b:
     types=view_specialize.call(v,e)
     if !arg.flag: return view_lit.callback(v,arg,sig,specialization=types)
     if types!=none: return view_lit.moved(v,a.val,arg,sig,types)
    if !arg.flag:
-    elem=view_names.go_sort_by_element(v,e)
+    elem=_go_sort_by_element(v,e)
     if elem!=NO: return view_lit.callback(v,arg,NO,elem,true)
  old=go_expected;go_expected=sig
  v.expr(a.val,0,lang==GO&&(tight||e.ival>1),sig)

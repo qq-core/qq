@@ -471,30 +471,3 @@ pkg go_vec_element_expr(use v *View,id uint) uint:
   if elem!=NO: return elem
  ty=expr_type(v,id)
  go_vec_type_element(tree,ty)
-
-pkg go_sort_by_element(use v *View,call Expr) uint:
- with tree
- callee=exprs[call.a]
- if callee.kind!=EK_FIELD||callee.s!="sort_by": return NO
- go_vec_element_expr(v,callee.a)
-
-pkg go_discard_callback(use v *View,id,sig uint) bool uses alloc:
- with tree
- if lang!=GO||exprs[id].kind!=EK_IDENT||sig>=tys.len: return false
- expected=tys[sig]
- if !(expected.kind in TE_FNPTR,TE_CLOSURE)||expected.c!=NO&&(expected.c>=tys.len||tys[expected.c].kind!=TE_VOID): return false
- actual_ty=NO
- if b=v.binding(exprs[id].s): actual_ty=b.ty else: return false
- if actual_ty>=tys.len||!(tys[actual_ty].kind in TE_FNPTR,TE_CLOSURE): return false
- actual=tys[actual_ty]
- if actual.b!=expected.b||actual.c==NO||actual.c>=tys.len||tys[actual.c].kind==TE_VOID: return false
- mark=sites.len;v.put("func(qq_callback ");v.ty(actual_ty);v.put(") ");v.ty(sig);v.put(" { return func(")
- for i..expected.b:
-  if i>0: v.put(", ")
-  v.put("qq_callback_arg");out.push_u64(i);v.put(" ");v.ty(ids[expected.a+i])
- v.put(") { qq_callback(")
- for i..expected.b:
-  if i>0: v.put(", ")
-  v.put("qq_callback_arg");out.push_u64(i)
- v.put(") } }(");sites.truncate(mark);v.expr(id);v.put(")")
- true
