@@ -1,0 +1,41 @@
+import ast;import tys;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_owner;import mir_opt;import mir_alloc;import mir_run
+
+test "qualified calls preserve concrete bodies and source order across a lazy argument":
+ lib=r"const BIAS=13
+pick<T>(x,y T,first bool) T:
+ if first: return x
+ y
+merge(x,y uint,bias uint=BIAS) uint:
+ if x<10: return x+bias
+ (x+bias)*2+y
+"
+ src=r"import util
+const BIAS=3
+run(s str,i,d uint) uint:
+ q=4
+ b=util.pick<bool>(true,false,i==1)
+ q+util.merge(y=i/d,x=if b: util.pick<uint>(q+5,i,b) else: s[i] as uint)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="util.qq" src=lib})
+ ctx.files.push(ast.File{path="app.qq" =src})
+ for i,name in ["util","app"]:
+  tokens=lex.lex_vec(&ctx,i,ctx.files[i].src)
+  _=prs.parse_module(&ctx,name,i,tokens)
+ ctx.imports[0].target=0
+ _run(chk.check(&ctx))
+
+_run(sm tys.Sema) uses alloc:
+ assert(sm.ctx.errs==0&&sm.fns[1].name=="run")
+ use m=mir_lower.lower(&sm,1,mir_owner.Shape{}) else {assert(false);return}
+ use o=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&o]:
+  for regs in [0,1,2,8]:
+   use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+   for i..4:
+    for d..3:
+     v=mir_run.run(g,&p,[0,i,d],["abc"],128)
+     want=if d==0: DIV_ZERO elif i==3: BOUNDS else: DONE
+     assert(v.status==want)
+     if want==DONE: assert(v.value==(if i==1: 26 else: (97+i+13)*2+i/d+4))

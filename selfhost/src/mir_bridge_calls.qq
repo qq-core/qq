@@ -1,0 +1,13 @@
+/// The checker resolves both imported names and concrete generic calls
+/// to a function ID. Use its checked body, including cloned expressions.
+import ast.*;import tys.*
+
+direct(sm const *Sema,ex Expr,ret,budget uint) ?uint:
+ if ex.a>=sm.einfo.len: return none
+ callee=sm.einfo[ex.a]
+ if callee.rk!=RK_FN||callee.r1>=sm.fns.len: return none
+ if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
+ f=sm.fns[callee.r1]
+ if f.decl==0||f.ret!=ret||f.par_n!=ex.ival: return none
+ if f.body_n==0||f.body_n>budget: return none
+ callee.r1

@@ -109,12 +109,10 @@ _supported(f FnInfo) bool:
 // Bind arguments in source order to the declared slots. Earlier values
 // and caller bindings travel through branches in later expressions.
 _call(sm const *Sema,w *Walk,ex Expr,info ExprInfo) uint uses alloc:
- if w.owner.ty!=0||w.depth>=8||w.expanded>=INLINE_STMTS||ex.a>=sm.einfo.len: return ABSENT
- callee=sm.einfo[ex.a]
- if callee.rk!=RK_FN||callee.r1>=sm.fns.len||sm.ctx.exprs[ex.a].kind!=EK_IDENT: return ABSENT
- f=sm.fns[callee.r1]
- if !_supported(f)||f.decl==0||f.is_mono||f.ret!=info.ty: return ABSENT
- if f.par_n!=ex.ival||f.body_n==0||f.body_n>INLINE_STMTS-w.expanded: return ABSENT
+ if w.owner.ty!=0||w.depth>=8||w.expanded>=INLINE_STMTS: return ABSENT
+ fid=mir_bridge_calls.direct(sm,ex,info.ty,INLINE_STMTS-w.expanded) else return ABSENT
+ f=sm.fns[fid]
+ if !_supported(f): return ABSENT
  end=f.body_s+f.body_n-1
  body=sm.ctx.stmts[sm.ctx.ids[end]]
  if !(body.kind in SK_RETURN,SK_EXPR,SK_IF,SK_MATCH): return ABSENT
@@ -127,7 +125,7 @@ _call(sm const *Sema,w *Walk,ex Expr,info ExprInfo) uint uses alloc:
   if p>=f.par_n||w.locals[start+p]!=ABSENT: return ABSENT
   param=sm.fparams[f.par_s+p]
   t=scalar_type(sm,param.ty)
-  if param.has_def||t==0: return ABSENT
+  if t==0: return ABSENT
   value=_expr(sm,w,sm.ctx.cargs[ex.d+i].val)
   if value==ABSENT||w.m.code[value].ty!=t: return ABSENT
   w.locals[start+p]=value
