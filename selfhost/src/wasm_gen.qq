@@ -440,10 +440,6 @@ WGen._wrap_body(sec, body *Buf, restore_at_end bool):
   if p < bs.len: body.push(bs[p..])
  op(body, END); put_body(sec, body)
 
-grow_locals(g *WGen, n uint) uses alloc:
- g.loc_ty.grow_fill(n, T_U64); g.loc_nopin.grow_zeros(n); g.loc_used.grow_zeros(n)
- g.loc_wr.grow_zeros(n); g.loc_rd.grow_zeros(n)
-
 _reset_fn(g *WGen, fid, nslots uint):
  g.cur_fn = fid; g.loc_ty.clear(); g.loc_off.clear(); g.loc_wloc.clear(); g.loc_i32.clear(); g.loc_nopin.clear(); g.loc_used.clear(); g.loc_wr.clear(); g.loc_rd.clear()
  g.ret_s.clear(); g.ret_e.clear(); g.ret_d.clear(); g.clean.clear(); g.loops.clear()
