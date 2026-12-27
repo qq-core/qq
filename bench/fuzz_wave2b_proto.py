@@ -1496,7 +1496,6 @@ def build_proto_all_deterministic() -> List[Case]:
         ("empty_auth", [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/"), (b":authority", b"")]),
         ("userinfo_auth", [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/"), (b":authority", b"good@evil.com")]),
         ("port0_auth", [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/"), (b":authority", b"evil.com:0")]),
-        ("path_dslash", [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"//evil.com/x"), (b":authority", b"ok.test")]),
         ("path_frag", [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"/a#frag"), (b":authority", b"ok.test")]),
         ("connect_noport", [(b":method", b"CONNECT"), (b":authority", b"example.com")]),
         ("get_star", [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"*"), (b":authority", b"ok.test")]),
@@ -1509,13 +1508,12 @@ def build_proto_all_deterministic() -> List[Case]:
     for name, pairs in h2_bad_reqs:
         cases.append(Case(f"h2_bad_{name}", OP_H2_REQ_HDRS, h2_blk(pairs), "H2_VALID=0", "h2_req_hdrs"))
 
-    cases.append(Case(
-        "h2_good_options_star",
-        OP_H2_REQ_HDRS,
-        h2_blk([(b":method", b"OPTIONS"), (b":scheme", b"https"), (b":path", b"*")]),
-        "H2_VALID=1",
-        "h2_req_hdrs",
-    ))
+    h2_good_reqs = [
+        ("empty_path_segment", [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"//catalog.test/items"), (b":authority", b"origin.test")]),
+        ("options_star", [(b":method", b"OPTIONS"), (b":scheme", b"https"), (b":path", b"*")]),
+    ]
+    for name, pairs in h2_good_reqs:
+        cases.append(Case(f"h2_good_{name}", OP_H2_REQ_HDRS, h2_blk(pairs), "H2_VALID=1", "h2_req_hdrs"))
     cases.append(Case(
         "h2_bad_options_star_authority",
         OP_H2_REQ_HDRS,

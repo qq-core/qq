@@ -1,0 +1,26 @@
+import std/h2
+import std/hpack
+import std/str
+import std/vec
+
+_decode_fields(path,host str,pool *str.Buf,fields *vec.Vec<hpack.Hdr>)!badhpack uses alloc:
+ block=str.buf_new()
+ hpack.enc_indexed(&block,2)
+ hpack.enc_indexed(&block,7)
+ hpack.enc_lit_noidx(&block,4,"",path)
+ hpack.enc_lit_noidx(&block,1,"","origin.test")
+ hpack.enc_lit_noidx(&block,38,"",host)
+ hpack.decode_block(block.as_str(),5,pool,fields)?
+
+test "HTTP/2 keeps an empty path segment separate from a matching Host":
+ path="//catalog.test/items?sort=name"
+ pool=str.buf_new();fields=vec.new<hpack.Hdr>()
+ _decode_fields(path,"ORIGIN.test:443",&pool,&fields)?
+ assert(fields.len==5)
+ assert(hpack.hdr_val(pool.as_str(),fields[2])==path&&hpack.hdr_val(pool.as_str(),fields[3])=="origin.test")
+ assert(h2.validate_req_headers(pool.as_str(),&fields))
+
+test "HTTP/2 still checks Host against authority for an empty path segment":
+ pool=str.buf_new();fields=vec.new<hpack.Hdr>()
+ _decode_fields("//catalog.test/items?sort=name","other.test",&pool,&fields)?
+ assert(!h2.validate_req_headers(pool.as_str(),&fields))

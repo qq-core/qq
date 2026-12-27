@@ -246,9 +246,10 @@ test "H2 #62-#66 + DNS #72-#74/#81 + WS #75-#77/#80 cross-module sanity checks":
  ob = str.buf_new(); oh = vec.new<hpack.Hdr>(); hpack.decode_block(b.as_str(), 8, &ob, &oh)?
  assert(!h2.validate_req_headers(ob.as_str(), &oh))
  b.clear(); hpack.enc_header(&b, ":method", "GET", false); hpack.enc_header(&b, ":scheme", "https", false)
- hpack.enc_header(&b, ":path", "//evil.com/x", false); hpack.enc_header(&b, ":authority", "ok.test", false)
+ hpack.enc_header(&b, ":path", "//catalog.test/items", false)
+ hpack.enc_header(&b, ":authority", "origin.test", false)
  ob.clear(); oh.clear(); hpack.decode_block(b.as_str(), 8, &ob, &oh)?
- assert(!h2.validate_req_headers(ob.as_str(), &oh))
+ assert(h2.validate_req_headers(ob.as_str(), &oh))
  // H2 #66: HPACK dynamic table unchanged after decode failure mid-block.
  dt = hpack.dyn_table(4096); dt.add("x-a", "1")
  fail_blk = str.buf_new(); hpack.enc_int(&fail_blk, 5, 0x20, 64); hpack.enc_lit_inc(&fail_blk, 0, "x-b", "2"); fail_blk.push_byte(0x80)
