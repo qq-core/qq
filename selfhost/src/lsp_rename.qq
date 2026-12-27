@@ -118,7 +118,9 @@ validate(use docs *lsp.Docs,at uint,plan *refactor.Plan) bool uses io alloc mem:
  snapshot(docs,plan,&next)
  if !next.checked(current) {plan.problem="renamed source does not typecheck";return false}
  off=plan.mapped(entries[current].path,entries[current].uri,at)
- target=lsp_def.resolve(&next.sm,0,off) else {plan.problem="renamed symbol cannot be resolved";return false}
+ target=lsp_def.resolve(&next.sm,0,off,rename_lookup=true) else:
+  plan.problem="renamed symbol cannot be resolved"
+  return false
  found=refactor.Plan{}
  found.replacement.push(plan.replacement.as_str())
  scratch=Buf{}
@@ -136,7 +138,7 @@ validate(use docs *lsp.Docs,at uint,plan *refactor.Plan) bool uses io alloc mem:
 
 build_plan(use docs *lsp.Docs,at uint,name str,out *refactor.Plan) bool uses io alloc mem:
  if !refactor.valid_name(name) {out.problem="newName must be a non-keyword identifier";return false}
- loc=lsp_def.resolve(&sm,0,at) else {out.problem="position has no renameable symbol";return false}
+ loc=lsp_def.resolve(&sm,0,at,rename_lookup=true) else {out.problem="position has no renameable symbol";return false}
  if _readonly(docs,loc) {out.problem="dependency sources are read-only";return false}
  issue=role(sm.ctx,loc,name)
  if issue.len>0 {out.problem=issue;return false}
@@ -159,7 +161,7 @@ reply(use docs *lsp.Docs,id_raw,params str,prepare bool) uses io alloc mem:
   else: lsp_wire.send_err(id_raw,-32602,"invalid UTF-16 position")
   return
  off=at ??NO
- loc=lsp_def.resolve(&sm,0,off)
+ loc=lsp_def.resolve(&sm,0,off,rename_lookup=true)
  if loc==none||_readonly(docs,loc ??lsp_def.Location{}):
   if prepare: lsp_wire.send_res(id_raw,"null")
   else: lsp_wire.send_err(id_raw,-32803,"position has no editable symbol")

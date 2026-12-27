@@ -16,6 +16,11 @@ else:
 URI = "file:///tmp/qq%20editor.qq"
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def units(s):
     return len(s.encode("utf-16-le")) // 2
 
@@ -44,22 +49,22 @@ class Client:
     def _message(self):
         def read():
             out = self.proc.stdout
-            assert select.select([out], [], [], 10)[0], "LSP timeout"
+            require(select.select([out], [], [], 10)[0], "LSP timeout")
             data = os.read(out.fileno(), 65536)
-            assert data, self.proc.poll()
+            require(data, "LSP closed stdout")
             self.pending.extend(data)
 
         while b"\r\n\r\n" not in self.pending:
             read()
         head, _, rest = self.pending.partition(b"\r\n\r\n")
-        assert head.startswith(b"Content-Length: "), head
+        require(head.startswith(b"Content-Length: "), head)
         n = int(head.split(b":", 1)[1])
         self.pending = rest
         while len(self.pending) < n:
             read()
         result = json.loads(self.pending[:n])
         del self.pending[:n]
-        assert result["jsonrpc"] == "2.0"
+        require(result["jsonrpc"] == "2.0", result)
         return result
 
     def receive(self, uri=None, version=None):
@@ -81,7 +86,7 @@ class Client:
         self.request += 1
         self.send(method, params, self.request)
         reply = self.receive()
-        assert reply.get("id") == self.request, reply
+        require(reply.get("id") == self.request, reply)
         return reply
 
     def edit(self, kind, text="", v=None, uri=URI, escaped=False):
@@ -97,9 +102,9 @@ class Client:
             args["text"] = text
         self.send("textDocument/did" + kind, args, escaped=escaped)
         msg = self.receive(uri, v)
-        assert msg["method"] == "textDocument/publishDiagnostics"
+        require(msg.get("method") == "textDocument/publishDiagnostics", msg)
         data = msg["params"]
-        assert data["uri"] == uri and data.get("version") == v, data
+        require(data["uri"] == uri and data.get("version") == v, data)
         return data["diagnostics"]
 
     def at(self, method, line, ch, uri=URI):
@@ -435,41 +440,45 @@ def _rename(c, text, needle, new_name, uri=VIRTUAL_RENAME, occurrence=0):
 
 
 def _apply_rename_plan(reply, sources, versions):
-    assert "result" in reply, reply
+    require("result" in reply, reply)
     plan = reply["result"]
-    assert set(plan) == {"documentChanges"}, plan
+    require(set(plan) == {"documentChanges"}, plan)
     result = dict(sources)
     seen = set()
     for change in plan["documentChanges"]:
         document = change["textDocument"]
         uri = document["uri"]
-        assert uri in sources and uri not in seen, change
+        require(uri in sources and uri not in seen, change)
         seen.add(uri)
-        assert document["version"] == versions[uri], document
+        require(document["version"] == versions[uri], document)
         text = sources[uri]
         edits = [(_rename_offset(text, edit["range"]["start"]), _rename_offset(text, edit["range"]["end"]), edit["newText"])
                  for edit in change["edits"]]
-        assert edits == sorted(edits, reverse=True), edits
+        require(edits == sorted(edits, reverse=True), edits)
         last = len(text)
         for start, end, replacement in edits:
-            assert 0 <= start < end <= last, edits
+            require(0 <= start < end <= last, edits)
             result[uri] = result[uri][:start] + replacement + result[uri][end:]
             last = start
-    assert seen, plan
+    require(seen, plan)
     return result
 
 
 @contextmanager
-def _rename_client(qq, cache, capabilities=RENAME_CAPABILITIES, expected_stderr=b""):
+def _rename_session(qq, cache, params, expected_stderr, cwd=None):
     options = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(cache))
-    with stdio_process([str(qq), "lsp"], env=options, expected_stderr=expected_stderr) as proc:
+    with stdio_process([str(qq), "lsp"], cwd=cwd, env=options, expected_stderr=expected_stderr) as proc:
         c = Client(proc)
-        init = c.call("initialize", {"capabilities": capabilities})
-        assert bool(init["capabilities"].get("renameProvider")) == bool(capabilities), init
+        init = c.call("initialize", params)
+        require(bool(init["capabilities"].get("renameProvider")) == bool(params["capabilities"]), init)
         c.send("initialized", {})
         yield c
-        assert c.call("shutdown", None) is None
+        require(c.call("shutdown", None) is None, "LSP shutdown did not return null")
         c.send("exit", None)
+
+
+def _rename_client(qq, cache, capabilities=RENAME_CAPABILITIES, expected_stderr=b""):
+    return _rename_session(qq, cache, {"capabilities": capabilities}, expected_stderr)
 
 
 @contextmanager
@@ -486,12 +495,6 @@ def _rename_workspace(qq, cache, files, mode="folders", expected_stderr=b""):
             params["workspaceFolders"] = [{"uri": root.as_uri(), "name": "test"}]
         elif mode == "uri":
             params["rootUri"] = root.as_uri()
-        env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(cache))
-        with stdio_process([str(qq), "lsp"], cwd=root, env=env, expected_stderr=expected_stderr) as proc:
-            c = Client(proc)
-            assert c.call("initialize", params)["capabilities"]["renameProvider"]
-            c.send("initialized", {})
+        with _rename_session(qq, cache, params, expected_stderr, cwd=root) as c:
             yield root, c
-            assert c.call("shutdown", None) is None
-            c.send("exit", None)
-        assert all((root / name).read_bytes() == text.encode() for name, text in files.items())
+        require(all((root / name).read_bytes() == text.encode() for name, text in files.items()), files)

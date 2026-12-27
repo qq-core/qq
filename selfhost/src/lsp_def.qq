@@ -112,7 +112,7 @@ _expr(sm *Sema,root,key uint) ?Location:
 struct Search:
  word str
  target,hit Location
- ambiguous,conflict,dependent,editing,structural,handled_bound,checked_bound bool
+ ambiguous,conflict,dependent,editing,structural,handled_bound,checked_bound,rename_lookup bool
  seen map.U64Map
  positions Vec<uint>
 
@@ -316,12 +316,17 @@ Search._expression(sm *Sema,root,i uint):
   if i>=sm.einfo.len||sm.einfo[i].rk==RK_NONE:
    at=suggest.name_start(ctx,e) else return
    if seen.has(at)||target.file==NO&&lsp_bounds.point(sm,root,self): return
-   if loc=_untyped(sm,root,i,at): record(ctx,m.file,e.s,loc)
+   if loc=_untyped(sm,root,i,at,!editing&&!rename_lookup): record(ctx,m.file,e.s,loc)
    else: unknown(ctx,m.file,e.s)
    return
   if loc=_expr(sm,root,i): record(ctx,m.file,e.s,loc)
   else: unknown(ctx,m.file,e.s)
  elif e.kind==EK_CALL:
+  // Explicit constructor type arguments can be stored on the call.
+  if e.c>0&&!editing&&!rename_lookup&&e.a<ctx.exprs.len&&(e.a>=sm.einfo.len||sm.einfo[e.a].rk==RK_NONE):
+   cal=ctx.exprs[e.a]
+   if cal.kind==EK_FIELD&&wants(cal.s)&&lsp_lookup.generic_source(ctx,m,cal):
+    if loc=_specialized_enum_member(sm,root,cal.a,e.c,cal.s,true): record(ctx,m.file,cal.s,loc)
   if ctx.errs>0&&sm.mod_map.len==0&&e.a<ctx.exprs.len:
    cal=ctx.exprs[e.a]
    if cal.kind==EK_IDENT&&wants(cal.s)&&!lsp_complete.shadowed(sm,root,e.a,cal.s):
@@ -350,7 +355,33 @@ Search._expression(sm *Sema,root,i uint):
    if loc=_field(sm,root,i,f.name): record(ctx,m.file,f.name,loc)
    else: unknown(ctx,m.file,f.name)
 
-_untyped(sm *Sema,root,i,at uint) ?Location:
+// A generic body can name an enum variant before any specialization exists.
+_specialized_enum_member(sm *Sema,root,key,n uint,nm str,called bool=false) ?Location:
+ ctx=sm.ctx
+ if key>=ctx.exprs.len||pool.is_priv(nm): return none
+ ty=ctx.exprs[key]
+ owner=root
+ if ty.kind==EK_IDENT:
+  shadow,_,kind=lsp_complete.lexical(sm,root,key,ty.s)
+  if shadow&&kind!=25||reflect.has_non_fn_val(sm,root,ty.s,true): return none
+  if called&&sm.lookup_mod(root,ty.s)!=NO: return none
+  if !imports.has_sym(sm,root,ty.s,imports.PK_GENUM): owner=imports.imported(sm,root,ty.s,imports.PK_GENUM)
+ elif ty.kind==EK_FIELD:
+  owner=lsp_complete.qualifier(sm,root,ty.a)
+  if owner==NO||reflect.has_non_fn_val(sm,root,ctx.exprs[ty.a].s,true): return none
+ else: return none
+ owner=sm.exports.owner(owner,ty.s)
+ if owner>=ctx.mods.len||imports.hidden(ctx,root,owner,ty.s): return none
+ kb byte[128]
+ g=sm.genum_map.get(pool.key_mi_buf(kb,owner,ty.s,&ctx.sp)) else return none
+ d=ctx.decls[sm.genums[g].decl_idx]
+ if n!=d.b: return none
+ for j..d.d:
+  v=ctx.variants[d.c+j]
+  if v.name==nm: return _loc(ctx,d.file,v.name)
+ none
+
+_untyped(sm *Sema,root,i,at uint,specialized bool) ?Location:
  ctx=sm.ctx
  m=ctx.mods[root]
  e=ctx.exprs[i]
@@ -373,6 +404,7 @@ _untyped(sm *Sema,root,i,at uint) ?Location:
   if kind!=5&&kind!=6&&!reflect.has_non_fn_val(sm,root,base.s,true): return _enum_member(sm,root,base.s,e.s)
  if base.kind==EK_FIELD:
   if owner=lsp_complete.qualifier(sm,root,base.a): return _enum_member(sm,root,base.s,e.s,module=owner)
+ if specialized&&base.kind==EK_GENERIC_REF: return _specialized_enum_member(sm,root,base.a,base.c,e.s)
  none
 
 Search._error_alias(sm *Sema,root uint,site err_syntax.AliasSite):
@@ -430,7 +462,7 @@ Search._names(sm *Sema,root uint):
    if target.file!=NO&&_loc(ctx,m.file,t.s2)==none: continue
    if loc=bound_name(sm,root,t.s,t.s2,k): record(ctx,m.file,t.s2,loc)
 
-resolve(sm *Sema,root,off uint) ?Location uses alloc mem io:
+resolve(sm *Sema,root,off uint,rename_lookup bool=false) ?Location uses alloc mem io:
  ctx=sm.ctx
  if root>=ctx.mods.len: return none
  m=ctx.mods[root]
@@ -439,7 +471,7 @@ resolve(sm *Sema,root,off uint) ?Location uses alloc mem io:
  at=off
  while at>0&&str.is_alnum(src[at-1]): at--
  word_src=src[at..]
- q=Search{word=word_src target=Location{file=NO} hit=Location{file=NO}}
+ q=Search{word=word_src target=Location{file=NO} hit=Location{file=NO} =rename_lookup}
  q.scan(sm,root)
  if q.ambiguous: return none
  if q.hit.file!=NO: return q.hit
