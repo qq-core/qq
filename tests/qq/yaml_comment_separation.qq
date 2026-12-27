@@ -1,0 +1,49 @@
+import std/str
+import std/yaml
+
+test "block comments require separation after quoted and flow nodes or scalar headers":
+ for src in [
+  "key: \"value\"#comment",
+  "key: 'value'#comment",
+  "---\n[ a, b, c, ]#comment",
+  "key: {a: b}#comment",
+  "key: >#comment\n  scalar",
+  "key: |+2#comment\n  scalar"
+ ]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "flow comments require separation after delimiters and quoted nodes":
+ for src in [
+  "[#comment\n  a]",
+  "[a,#comment\n  b]",
+  "[a,#comment\n]",
+  "{#comment\n  a: b}",
+  "{\"a\":#comment\n  b}",
+  "[\"a\"#comment\n  ,b]",
+  "[[a]#comment\n  ,b]",
+  "{? \"a\"#comment\n  : b}"
+ ]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "separated comments and scalar hash bytes survive LF, CR and CRLF":
+ for nl in ["\n","\r","\r\n"]:
+  src=str.join([
+   "# head","list: [ # open","  a#b, # comma","  \"x#y\", {",
+   "    \"k\": # colon","    v} # nested","  ]\t# close",
+   "quoted: 'c#d' # quote","block: >- # header","  text#body",
+   "  # still content","tail: end#keep # comment"
+  ],nl)
+  d=yaml.parse(src.as_str())?
+  assert(d.as_str(d.get_path("list.0")??999)=="a#b")
+  assert(d.as_str(d.get_path("list.1")??999)=="x#y")
+  assert(d.as_str(d.get_path("list.2.k")??999)=="v")
+  assert(d.as_str(d.get_path("quoted")??999)=="c#d")
+  assert(d.as_str(d.get_path("block")??999)=="text#body # still content")
+  assert(d.as_str(d.get_path("tail")??999)=="end#keep")
+
+test "a hash inside a plain scalar or anchor name remains part of the token":
+ seq=yaml.parse("[a:#b, &name#hash # anchor\n  true, *name#hash]")?
+ assert(seq.as_str(seq.get_path("0")??999)=="a:#b")
+ assert(seq.as_bool(seq.get_path("2")??999)==true)

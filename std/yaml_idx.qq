@@ -180,10 +180,15 @@ pkg flow_question_indicator(s str,pos uint) bool:
  if pos>=s.len||s[pos]!='?': return false
  pos++;pos>=s.len||s[pos] in ' ','\t','\r','\n',',','[',']','{','}'
 
-pkg flow_ws(s str,pos *uint):
+// Comments need separation from the preceding token.
+pkg comment_end(s str,i uint) uint!bad_yaml:
+ if i>0&&!ws_eol(s,i-1): fail bad_yaml
+ line_end(s,i+1)
+
+pkg flow_ws(s str,pos *uint)!bad_yaml:
  while *pos<s.len:
   if s[*pos] in ' ','\t','\r','\n': *pos+=1
-  elif s[*pos]=='#': while *pos<s.len&&!_eol(s,*pos): *pos+=1
+  elif s[*pos]=='#': *pos=comment_end(s,*pos)?
   else: break
 
 pkg flow_key_multiline(s str,st,end uint) bool:

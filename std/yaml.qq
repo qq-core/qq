@@ -126,7 +126,7 @@ _P._ws_eol(i uint) bool: yi.ws_eol(src,i)
 _P._dash(i uint) bool: i < src.len&&src[i]=='-'&&_ws_eol(i+1)
 _P._eat_nl() {if pos < src.len&&src[pos]=='\r': pos++;if pos < src.len&&src[pos]=='\n': pos++}
 _P._skip_eol()!bad_yaml:
- _hws();if pos < src.len&&src[pos]=='#': while pos < src.len&&!_eol(pos): pos++
+ _hws();if pos < src.len&&src[pos]=='#': pos=yi.comment_end(src,pos)?
  if pos < src.len&&!_eol(pos): fail bad_yaml
  _eat_nl()
 _P._doc_marker(i uint) bool: yi.doc_marker(src,i)
@@ -213,7 +213,7 @@ _P._block_scalar(d *Doc,min_ind uint) uint!bad_yaml uses alloc:
  if chomp!=1&&last_break: d._pool.push_byte('\n')
  if chomp==2: for _..tnl: d._pool.push_byte('\n')
  d._new_node(Kind.str_,saved,d._pool.len - saved)?
-_P._flow_ws(): yi.flow_ws(src,&pos)
+_P._flow_ws()!bad_yaml: yi.flow_ws(src,&pos)?
 _P._flow_key(d *Doc,depth uint) (uint,uint)!bad_yaml uses alloc:
  kc=src[pos]
  if kc=='*':
@@ -229,21 +229,22 @@ _P._flow_pair(d *Doc,depth uint,aidx ?uint,kst,ko,kl uint) uint!bad_yaml uses al
  if max_map_entries==0||pos>=src.len||src[pos]!=':'||yi.flow_key_multiline(src,kst,pos): fail bad_yaml
  pair=d._new_node(Kind.map)?
  if idx=aidx {key=d._new_node(Kind.str_,ko,kl)?;_end_anchor(aidx,key)}
- pos++;_flow_ws();v=if pos>=src.len||(src[pos] in ',',']','}'): d._new_node(Kind.null)? else: _flow(d,depth+1)?
+ pos++;_flow_ws()?;v=if pos>=src.len||(src[pos] in ',',']','}'): d._new_node(Kind.null)? else: _flow(d,depth+1)?
  d._append_map(pair,ko,kl,v,max_map_entries)?;pair
 _P._flow_entry(d *Doc,depth uint,explicit bool) (uint,uint,uint)!bad_yaml uses alloc:
- kst=pos;if explicit {pos++};_flow_ws();ka=if pos<src.len&&src[pos]=='&': _start_anchor(d,none)? else: none;_flow_ws();if ka!=none&&yi.flow_question_indicator(src,pos): fail bad_yaml
+ kst=pos;if explicit {pos++};_flow_ws()?;ka=if pos<src.len&&src[pos]=='&': _start_anchor(d,none)? else: none
+ _flow_ws()?;if ka!=none&&yi.flow_question_indicator(src,pos): fail bad_yaml
  if pos>=src.len||(src[pos] in ',',']','}')||(src[pos]==':'&&_flow_colon_sep(pos)): fail bad_yaml
- ko,kl=_flow_key(d,depth)?;_flow_ws()
+ ko,kl=_flow_key(d,depth)?;_flow_ws()?
  if idx=ka {key=d._new_node(Kind.str_,ko,kl)?;_end_anchor(ka,key)}
  v=if pos<src.len&&src[pos]==':':
   if !explicit&&yi.flow_key_multiline(src,kst,pos): fail bad_yaml
-  pos++;_flow_ws();if pos<src.len&&!(src[pos] in ',',']','}'): _flow(d,depth+1)? else: d._new_node(Kind.null)?
+  pos++;_flow_ws()?;if pos<src.len&&!(src[pos] in ',',']','}'): _flow(d,depth+1)? else: d._new_node(Kind.null)?
  else: d._new_node(Kind.null)?
  (ko,kl,v)
 _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start uint=0) uint!bad_yaml uses alloc:
  if depth > max_depth: fail bad_yaml
- _flow_ws();if pos>=src.len: fail bad_yaml
+ _flow_ws()?;if pos>=src.len: fail bad_yaml
  c=src[pos]
  if c=='&' {kst=if key_start==0: pos else: key_start;idx=_start_anchor(d,aidx)?;return _flow(d,depth,idx,implicit_pair,kst)? }
  if c=='*':
@@ -259,14 +260,14 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
   pos++;id=d._new_node(if is_map: Kind.map else: Kind.seq)?
   if idx=aidx {anchors[idx].node=id}
   while true:
-   _flow_ws();if pos>=src.len: fail bad_yaml
+   _flow_ws()?;if pos>=src.len: fail bad_yaml
    if src[pos]==close {pos++;break}
    if is_map:
     if d._nodes[id].b>=max_map_entries: fail bad_yaml
     ko,kl,v=_flow_entry(d,depth,yi.flow_question_indicator(src,pos))?
     d._append_map(id,ko,kl,v,max_map_entries)?
    else {v=_flow(d,depth+1,none,true)?;d._append(id,0,0,v)}
-   _flow_ws();if pos>=src.len: fail bad_yaml
+   _flow_ws()?;if pos>=src.len: fail bad_yaml
    if src[pos]==',' {pos++} elif src[pos]==close {pos++;break} else: fail bad_yaml
   _end_anchor(aidx,id);return id
  if c=='"'||c=='\'':
