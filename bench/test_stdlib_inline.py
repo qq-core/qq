@@ -6,50 +6,98 @@ import argparse
 from collections import Counter
 import json
 import os
-import platform
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
+if __package__:
+    from .direct_host import direct_runner, unique_fields
+else:
+    from direct_host import direct_runner, unique_fields
+
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ("std/http_tls.qq", "std/gzip_enc.qq", "std/crypto.qq")
-EXPECTED = Counter({
-    ("std/http_tls.qq", "invalid HTTPS fields are rejected before loading a CA or connecting"): 1,
-    ("std/http_tls.qq", "a connection address must be numeric before CA loading"): 1,
-    ("std/http_tls.qq", "unsupported IPvFuture literals fail before CA loading"): 1,
-    ("std/gzip_enc.qq", "deflate and gzip encoder basics"): 1,
-    ("std/gzip_enc.qq", "dynamic Huffman is selected when skewed literals repay its header"): 1,
-    ("std/gzip_enc.qq", "incremental gzip drains a block before finish and resets"): 1,
-    ("std/crypto.qq", "sha256 NIST FIPS 180-4 vectors"): 1,
-    ("std/crypto.qq", "hmac-sha256 RFC 4231 and hkdf RFC 5869"): 1,
-    ("std/crypto.qq", "ct_eq, ct_zero, hex, and RFC 4648 base64/base64url"): 1,
-    ("std/crypto.qq", "safe ct_zero_slice and ct_zero_val wipe secrets without mem effect"): 1,
-})
-INTERPRETER_EXPECTED = Counter({case: count for case, count in EXPECTED.items()
-                                if case[0] in ("std/gzip_enc.qq", "std/crypto.qq")})
+CASES = {
+    "std/http_tls.qq": (
+        "invalid HTTPS fields are rejected before loading a CA or connecting",
+        "a connection address must be numeric before CA loading",
+        "unsupported IPvFuture literals fail before CA loading",
+    ),
+    "std/gzip_enc.qq": (
+        "deflate and gzip encoder basics",
+        "dynamic Huffman is selected when skewed literals repay its header",
+        "incremental gzip drains a block before finish and resets",
+    ),
+    "std/crypto.qq": (
+        "sha256 NIST FIPS 180-4 vectors",
+        "hmac-sha256 RFC 4231 and hkdf RFC 5869",
+        "ct_eq, ct_zero, hex, and RFC 4648 base64/base64url",
+        "safe ct_zero_slice and ct_zero_val wipe secrets without mem effect",
+    ),
+    "std/bytes.qq": (
+        "Reader matches Writer and leaves position unchanged on short input",
+        "bytes endian, Writer, and slices",
+        "search unaligned bytes, high bits and CRC-32",
+        "short reads at the end of uint do not commit",
+        "24-bit fields reject short and wrapped offsets",
+    ),
+    "std/errors.qq": (
+        "error chain keeps the cause and appends context outermost first",
+        "error messages survive input reuse and buffer growth",
+    ),
+    "std/stats.qq": (
+        "stats keeps stable moments and rejects non-finite samples",
+        "stats keeps the mean finite when a finite delta overflows",
+        "stats merge matches one pass and handles empty sides",
+        "stats rejects sample count overflow in merge and push",
+    ),
+    "std/iter.qq": (
+        "chunks keep a short final slice",
+        "windows advance one item and omit incomplete tails",
+        "empty, zero and oversized widths",
+    ),
+    "std/math_f32.qq": (
+        "f32 abs min max clamp rounding fract",
+        "f32 lerp and smoothstep",
+        "f32 trig inverse trig hypot exp ln pow accuracy and edge cases",
+    ),
+    "std/decimal.qq": (
+        "decimal exact arithmetic, parsing, rounding modes, and 128-bit range",
+        "decimal word boundaries, padded blocks and exponent cancellation",
+        "decimal exact results despite intermediate overflow",
+    ),
+    "std/str_float.qq": (
+        "fixed writes to the tail of caller storage",
+    ),
+}
+SOURCES = tuple(CASES)
+EXPECTED = Counter((path, name) for path, names in CASES.items() for name in names)
+# Stage 0 reports the TLS cases as requiring native execution.
+INTERPRETER_SOURCES = tuple(path for path in SOURCES if path != "std/http_tls.qq")
+INTERPRETER_EXPECTED = Counter({case: count for case, count in EXPECTED.items() if case[0] in INTERPRETER_SOURCES})
 
 
-def aarch64_linux_runnable(system: str, machine: str, binfmt_dir: Path,
-                           qemu_available: bool = False) -> bool:
-    if system.lower() != "linux":
+def linux_runnable(target: str) -> bool:
+    if direct_runner(target, ROOT, test_driver=True) is not None:
+        return True
+    if not sys.platform.startswith("linux"):
         return False
-    if machine.lower() in ("aarch64", "arm64"):
-        return True
-    if qemu_available:
-        return True
+    # The kernel can handle the binary even without a QEMU executable on PATH.
+    binfmt_dir = Path("/proc/sys/fs/binfmt_misc")
+    arch = target.removesuffix("-linux")
     try:
         enabled = (binfmt_dir / "status").read_text(encoding="utf-8").strip() == "enabled"
-        handler = (binfmt_dir / "qemu-aarch64").read_text(encoding="utf-8").splitlines()
+        handler = (binfmt_dir / f"qemu-{arch}").read_text(encoding="utf-8").splitlines()
     except OSError:
         return False
     return enabled and bool(handler) and handler[0].strip() == "enabled"
 
 
 def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=EXPECTED,
-          *, timeout: int = 120) -> int:
+          *, timeout: int = 120, verify: bool = False) -> int:
     command = [str(compiler.resolve()), "test", "--json", "--release", "--warn-leaks",
                "-t", target]
+    if verify:
+        command.extend(("--no-cache", "--verify-output"))
     if strict:
         command.append("--strict-borrows")
     command.extend(sources)
@@ -62,7 +110,7 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
     if result.returncode or result.stderr:
         raise ValueError(f"{compiler.name} {target} failed\n{result.stdout}{result.stderr}")
     try:
-        report = json.loads(result.stdout)
+        report = json.loads(result.stdout, object_pairs_hook=unique_fields)
         cases = report["cases"]
         if not isinstance(cases, list) or any(not isinstance(case, dict) for case in cases):
             raise ValueError("cases must be a list of objects")
@@ -78,7 +126,7 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
     expected_total = sum(expected.values())
     if (actual != expected or total != expected_total or passed != expected_total
             or failed != 0 or skipped != 0
-            or any(case.get("ok") is not True or case.get("skipped") for case in cases)):
+            or any(case.get("ok") is not True or case.get("skipped", False) is not False for case in cases)):
         raise ValueError(f"{compiler.name} {target} incomplete fixture report: {report}")
     return expected_total
 
@@ -89,23 +137,20 @@ def main() -> int:
     parser.add_argument("--qqc", type=Path, default=ROOT / "target" / "release" / "qqc")
     args = parser.parse_args()
     runs = ((args.qqc, "native", False, "Stage 0 native C11"),
+            (args.qq, "native", False, "Selfhost native C11"),
             (args.qq, "interp", True, "Selfhost strict interpreter"),
-            (args.qq, "x86_64-linux", False, "Selfhost x86_64-linux"),
             (args.qq, "wasm32", False, "Selfhost wasm32"))
-    if aarch64_linux_runnable(platform.system(), platform.machine(),
-                              Path("/proc/sys/fs/binfmt_misc"),
-                              shutil.which("qemu-aarch64") is not None):
-        runs = (*runs[:1],
-                (args.qq, "aarch64-linux", False, "Selfhost AArch64 Linux"),
-                *runs[1:])
-    else:
-        print("SKIP Selfhost AArch64 Linux inline tests without a native host or qemu binfmt handler",
-              flush=True)
     for compiler, target, strict, label in runs:
         count = check(compiler, target, strict)
         print(f"PASS {label} {count} cases", flush=True)
-    count = check(args.qqc, "interp", False, ("std/gzip_enc.qq", "std/crypto.qq"), INTERPRETER_EXPECTED)
-    print(f"PASS Stage 0 interpreter {count} gzip and crypto cases", flush=True)
+    for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
+        if not linux_runnable(target):
+            print(f"SKIP {target} inline tests without a native host or emulator", flush=True)
+            continue
+        count = check(args.qq, target, False, verify=True)
+        print(f"PASS Selfhost {target} {count} verified cases", flush=True)
+    count = check(args.qqc, "interp", False, INTERPRETER_SOURCES, INTERPRETER_EXPECTED)
+    print(f"PASS Stage 0 interpreter {count} cases", flush=True)
     return 0
 
 
