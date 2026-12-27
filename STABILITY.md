@@ -82,7 +82,15 @@ Each public module in `std/` has an API stability tier. These tiers describe API
 
 [`std/tls_net`](std/tls_net.qq) supports TLS 1.3 with either pinned raw Ed25519 server keys or WebPKI X.509 validation. WebPKI accepts RSA PKCS#1, RSA-PSS, ECDSA P-256/P-384 and Ed25519 certificate signatures. TLS `CertificateVerify` accepts RSA-PSS, ECDSA P-256/P-384 and Ed25519. WebPKI uses system trust, a PEM CA bundle or an OpenSSL hash directory. [`std/http_tls`](std/http_tls.qq) uses WebPKI validation for HTTPS. With a nonempty `server_pk`, raw-key `dial` verifies the pin without validating hostnames or certificate chains. An empty key disables authentication in this raw-key mode. The hybrid `X25519MLKEM768` exchange uses the [`std/pq`](std/pq.qq) module.
 
-`qq build -g` emits `#line` directives for C11 output, DWARF for native builds and ELF64 function symbols on `x86_64-linux`, `aarch64-linux` and `riscv64-linux`. Debug traps on the three direct Linux targets include up to 64 function, file and line frames. `qq run -t interp` prints a trap stack trace.
+## Debug information and traps (`Evolving`)
+
+To [debug the request report](docs/debugging.md) on Linux, run `qq build -g -O0 -t native -o app examples/latency/main.qq` from the repository root. The compiler marks the generated C with `#line` directives. Clang uses them to write DWARF debug information that maps instructions back to your qq source. Use `-t c11` to inspect the C itself.
+
+Run `qq help dap` to check for the editor debug adapter. If you see `unknown command 'dap'`, as you will with the v0.8.21 SDK, open `app` directly in GDB. At a breakpoint, `info args` shows the parameter names you can use even when they differ from the source.
+
+With `-g`, the direct Linux targets (`x86_64-linux`, `aarch64-linux` and `riscv64-linux`) write ELF function symbols and DWARF line tables. Debug traps on these targets show up to 64 frames with function names, files and lines. The interpreter also prints a stack trace on a trap.
+
+Use `--profile` for a release build with symbols and frame pointers on supported binary targets. On Linux you can [look up the source line for an instruction address](docs/book/tooling-and-debugging.md#find-a-source-line-from-an-address). On C11 and Linux ELF targets, `--strip-traps` omits trap locations and backtraces. Runtime checks still run.
 
 ## Exit-Code Contract (`Stable v0.7+`)
 
@@ -201,6 +209,8 @@ main(): assert(recover()==3)
 
 `qq sigs --json offset.qq` lists the tags and their payload types. Here `Read` has `"tags":["bad","eof"]` and `read` has `"errs":["bad","eof"]`. Both include `"err_payloads":{"bad":"uint"}`. This optional object maps only tags with payloads to their displayed types. Checked generic signatures can keep alias names and type parameters. An unspecified error set can appear as `["*"]`.
 
+The v0.8.21 SDK runs the example above. For payloads that own a buffer and for fallible callbacks, use a compiler built from this checkout with its matching `std/`.
+
 A payload can be a number, a record, an enum or an owner such as `str.Buf` or `Vec<T>`. Use a self-contained value or static text. Copy borrowed data into an owner before raising the error.
 
 `fail msg(buf)` moves `buf` into the error. `?` passes it on. A handler such as `catch msg(b): b.len` owns `b` and closes it when the handler exits unless it moves the value on. A handler that discards the payload, such as `catch _: 0`, closes it before the handler body runs.
@@ -225,6 +235,24 @@ A global initializer must handle a typed error with `catch`. If one escapes `mai
 - Envelope: `{"proved": uint, "disproved": uint, "unknown": uint, "assumed": uint, "elidable": uint, "cert": str}` plus optional `"obligations": [{"fn": str, "line": uint, "kind": str, "status": "proved"|"disproved"|"unknown"|"assumed", "detail"?: str}]`.
 - `"cert"` is a deterministic 64-hex SHA-256 digest of the verified function/extern inputs and obligation results (not a formal proof object). `--brief` / `qq v --json` filters `"obligations"` to unresolved/disproved items while keeping top-level counts intact.
 - `--root-only` keeps obligations from selected files and obligations without a file. The `"omitted"` object counts hidden obligations by status after any `--brief` filter. The global counts, certificate, exit status and SMT export stay the same.
+
+### Build receipts
+
+`qq verify --json` reports what the compiler can prove about contracts, bounds and division in your source. To [check the bytes the compiler emits](docs/book/verification-and-runtime.md), add `--verify-output` to a build. Try this from the repository root.
+
+```sh
+qq build --release -t x86_64-linux --verify-output --receipt - -o hello examples/hello.qq
+```
+
+The compiler checks the machine code before writing `hello`. The `-` after `--receipt` sends one JSON object to standard output. Use `--receipt build.json` to save it instead.
+
+- Look for `"backend_verified": true`. If you leave out `--verify-output`, you still get a receipt with `"backend_verified": false`.
+- Compare `artifact_bytes` and `artifact_sha256` with the size and SHA-256 digest of the file you ship. For `-t web` these fields cover only `app.wasm`.
+- Record the SDK or source revision alongside the receipt. The `compiler` field gives the version string.
+
+You can check direct executables for Linux, macOS and Windows, raw code for `riscv32-raw` and WebAssembly for `wasm32`, `wasm32-wasi` and `web`. For WebAssembly, qq checks the module structure. Your engine still validates the module. The Clang build (`-t native`) rejects `--verify-output`.
+
+To check a test driver before running it, name a direct target for your operating system and processor. On x86-64 Linux, run `qq test -t x86_64-linux --verify-output --json examples/frames.qq`. Run documentation tests (`--doc`) and tracing (`--trace`) separately.
 
 ### `qq test --json` / `qq t --json` / `qq d --json` (`Stable v0.7+`)
 
@@ -321,10 +349,19 @@ Single-letter presets are permanent aliases that forward all additional flags (i
 
 ## Reproducible Build Contract (`Stable v0.7+`)
 
-- Run `python3 bench/repro_check.py --strict` to check the reproducible build guarantees in this checkout.
-- **Bit-exact outputs:** `bench/repro_check.py` builds `aarch64`, `aarch64-linux`, `aarch64-raw`, `x86_64-linux`, `x86_64-windows`, `x86_64-raw`, `riscv64-linux`, `riscv64-raw`, `riscv32-raw`, `wasm32`, `wasm32-wasi` and `c11`. It checks output bytes across working directories and compares `bin/qq` with the host direct executable. The script also checks repeated builds of selected targets and selfhost builds for C11, AArch64 and Wasm. The host direct executable is `bin/qq-x64` on Linux x86-64 and `bin/qq-a64` elsewhere.
-- **Zero environment leakage** — PE32+ binaries emit `TimeDateStamp == 0x00000000`. `bin/qq` and the host direct executable contain zero `/Users/` or `/tmp/` path strings (`strings` check enforced in `repro_check.py`). C11 output is identical for absolute and relative input paths.
-- **Deterministic tooling outputs:** `qq check --json`, `qq test --json`, `qq check --fix --dry-run --json`, `qq x ... -b N`, `qq doc`, `qq verify --smt-dir`, and `qq sync` (`qq.lock`) emit byte-identical output across repeated runs and directories.
+The [bootstrap script](selfhost/bootstrap.sh) uses the qq compiler written in Rust (`target/release/qqc`, Stage 0) and Clang to build Stage 1. Stage 1 emits Stage 2 directly. Stage 2 compiles the same source with the same target and flags to produce Stage 3. Matching SHA-256 digests for Stage 2 and Stage 3 establish a fixed point for that build.
+
+For [Diverse Double-Compiling](docs/book/self-hosting-and-ddc.md#compare-two-ways-of-building-the-compiler), Stage 2 also builds a compiler through C11 and Clang. That compiler must emit the same direct executable. The script compares generated C11 and WebAssembly separately.
+
+When installed, the compiler built with Clang is `bin/qq`. The direct Stage 3 compiler is `bin/qq-x64` on x86-64 Linux or `bin/qq-a64` on ARM64 Linux and Apple silicon macOS.
+
+With those binaries and the Stage 0 compiler in place, run `python3 bench/repro_check.py --strict` from the repository root. Add `--skip-selfhost` to skip recompiling the compiler for `c11`, `aarch64` and `wasm32`. The [reproducibility checks](bench/repro_check.py) compare the following outputs.
+
+- The two installed compilers must produce byte-identical output for the same input and target. The comparisons cover `aarch64`, `aarch64-linux`, `aarch64-raw`, `x86_64-linux`, `x86_64-windows`, `x86_64-raw`, `riscv64-linux`, `riscv64-raw`, `riscv32-raw`, `wasm32`, `wasm32-wasi` and `c11`.
+- The script varies working directories, output names and time settings. It checks `native` at `-O0`, `-O2` and `-O3` and compares C11 builds with absolute paths and with relative paths in separate tests.
+- When comparing C11 output with `-g` or `--profile`, use the same relative source path in each directory. An absolute path can change the generated `#line` directives.
+- The Windows executable must have a zero `TimeDateStamp`. The script checks both installed compilers for `/Users/` and `/tmp/` in the output of `strings`.
+- Repeated runs in different directories must give identical results for the test cases covering `qq check --json`, `qq test --json`, `qq check --fix --dry-run --json`, `qq x ... -b N`, `qq doc`, `qq verify --smt-dir` and the `qq.lock` file written by `qq sync`.
 
 ## Language & Standard Library Evolution Policy
 
