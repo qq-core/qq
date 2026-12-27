@@ -77,6 +77,11 @@ probe(k uint) uint:
   _: 7
  n
 """
+VOID_ARMS = (
+    ("if_first", " n=if b:\n  nop()\n else: 7", (4, 3)),
+    ("if_last", " n=if b: value else:\n  nop()", (4, 3)),
+    ("match_last", " n=match b {\n  true: 7,\n  false: nop()\n }", (5, 10)),
+)
 OPTIONAL_RECORD = """struct Box<T>: item T
 
 pick_if(flag bool):
@@ -214,6 +219,18 @@ def run(exe: Path, source: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def check_void_arm(exe: Path, project: Path, name: str, text: str, site: tuple[int, int]) -> None:
+    source = project / f"{name}.qq"
+    source.write_text(text, encoding="utf-8")
+    proc = run(exe, source, "check", "--json")
+    assert proc.returncode == 1 and not proc.stderr, (exe, name, proc)
+    payload = json.loads(proc.stdout)
+    assert payload == {"ok": False, "errors": [{
+        "level": "error", "code": "E116", "file": source.name, "line": site[0], "col": site[1],
+        "msg": "incompatible branch types: expected 'uint', got 'void'",
+    }]}, (exe, name, payload)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -232,8 +249,11 @@ def main() -> None:
                     proc = run(exe, source, "run", "-t", target)
                     assert proc.returncode == 0, (exe, name, target, proc)
 
+            check_void_arm(exe, project, "fallthrough", FALLTHROUGH, (4, 6))
+            for name, body, site in VOID_ARMS:
+                check_void_arm(exe, project, name, f"nop() {{}}\nprobe(b bool, value uint) uint:\n{body}\n n\n", site)
+
             for name, text, expected in (("unknown", UNKNOWN, [("E108", 3)]),
-                                         ("fallthrough", FALLTHROUGH, [("E116", 6)]),
                                          ("mismatched_optional", MISMATCHED_OPTIONAL, [("E116", 3)])):
                 source = project / f"{name}.qq"
                 source.write_text(text, encoding="utf-8")

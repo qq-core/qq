@@ -16,6 +16,7 @@ pub(super) struct Join {
     pub(super) div: bool,
     flags: u8,
     none: NoneArms,
+    void_tail: Option<StmtId>,
 }
 
 fn bare_none(arena: &Arena, body: &[StmtId]) -> Option<ExprId> {
@@ -50,7 +51,8 @@ impl Join {
         let none = if !infer { NoneArms::Disabled }
             else if bare { NoneArms::Defaulted { payload: None, live: live_tail(check, arena, body) } }
             else { NoneArms::Track };
-        Self { ty, div, flags: check.block_arr_flags(arena, body), none }
+        let void_tail = if ty == check.types.void && !div { body.last().copied() } else { None };
+        Self { ty, div, flags: check.block_arr_flags(arena, body), none, void_tail }
     }
 
     pub(super) fn seed(&self, seed: Option<TyId>) -> Option<TyId> {
@@ -101,8 +103,16 @@ impl Join {
                 }
             }
         }
+        let void = check.types.void;
+        let prior_void = self.ty == void && !self.div;
+        let tail = if ty == void { body.last().copied() } else { None };
+        let span = if ctx.report && required {
+            let site = if ty == void { tail } else if prior_void { self.void_tail } else { None };
+            site.map_or(span, |s| arena.get_stmt(s).1)
+        } else { span };
         (self.ty, self.flags, self.div) =
             check.unify_arm(arena, ctx, (self.ty, self.flags, self.div), ty, body, required, strict, span);
+        if !prior_void && self.ty == void && !self.div { self.void_tail = tail; }
         self
     }
 

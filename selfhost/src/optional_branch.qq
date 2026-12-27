@@ -7,7 +7,7 @@ SEEN=2
 DEFAULTED=3
 LIFT=4
 
-pkg struct Join: arm safety_chk.ArmRes,mode,payload uint,live bool
+pkg struct Join: arm safety_chk.ArmRes,mode,payload,void_tail uint,live bool
 
 _bare_none(ctx *Ctx,bs,bn uint) uint:
  if bn==0: return NO
@@ -19,10 +19,16 @@ pkg can_infer(fc *chk.FnCtx,hint uint) bool:
 
 _live_tail(sm *Sema,bs,bn uint) bool: bn <=1||!safety_util.block_exits(sm,bs,bn)
 
+_live_void(arm safety_chk.ArmRes) bool: arm.ty==T_VOID&&!arm.div
+
+_tail_stmt(ctx *Ctx,bs,bn uint) uint: if bn>0: ctx.ids[bs+bn - 1] else: NO
+
 pkg start(sm *Sema,ty,bs,bn uint,infer bool) Join uses alloc:
  bare=infer&&_bare_none(sm.ctx,bs,bn)!=NO
  mode=if !infer: DISABLED elif bare: DEFAULTED else: TRACK
- Join{arm=safety_chk.arm_init(sm,ty,bs,bn),mode,payload=NO live=bare&&_live_tail(sm,bs,bn)}
+ arm=safety_chk.arm_init(sm,ty,bs,bn)
+ vs=if _live_void(arm): _tail_stmt(sm.ctx,bs,bn) else: NO
+ Join{=arm =mode payload=NO void_tail=vs live=bare&&_live_tail(sm,bs,bn)}
 
 pkg Join.seed(fallback uint) uint: if mode==LIFT: arm.ty else: fallback
 
@@ -75,7 +81,16 @@ pkg include(fc *chk.FnCtx,result Join,arm_ty,bs,bn uint,rc,sv bool,fi,ln,col uin
      j.mode=SEEN
     else:
      j.payload=if j.payload==NO: ty else: sm.unify(j.payload,ty)
- j.arm=safety_chk.unify_arm(fc,j.arm,ty,bs,bn,rc,sv,fi,ln,col)
+ prior_void=_live_void(j.arm)
+ tail=if ty==T_VOID: _tail_stmt(sm.ctx,bs,bn) else: NO
+ loc=SourceLoc{fi ln col}
+ if fc.report&&rc:
+  sid=if ty==T_VOID: tail elif prior_void: j.void_tail else: NO
+  if sid!=NO:
+   st=sm.ctx.stmts[sid]
+   loc=SourceLoc{st.file st.line st.col}
+ j.arm=safety_chk.unify_arm(fc,j.arm,ty,bs,bn,rc,sv,loc.file,loc.line,loc.col)
+ if !prior_void&&_live_void(j.arm): j.void_tail=tail
  j
 
 _result(sm *Sema,j Join) uint uses alloc:
