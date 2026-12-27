@@ -332,6 +332,12 @@ Single-letter presets are permanent aliases that forward all additional flags (i
 | `qq x` | `qq context --dense` | Symbol definition, callees, and references (`-b N` text byte cap or `--json`) |
 | `qq v` | `qq verify --brief` | Static obligation proof summary (`bounds`, `div0`, contracts) |
 
+With `--json`, `qq t` and `qq d` report counts for all selected tests. They list only failures in `cases` and omit the field when nothing failed.
+
+From the repository root, run `qq t -t interp --json -k split examples/frames.qq`. You get `{"total":1,"passed":1,"failed":0}`. Replace `split` with `no-match` and all three counts drop to zero. Both commands exit successfully.
+
+Use `qq test --json` to see every case. Check `skipped` before `ok`. A skipped case has `"ok":false` in `--json` and `"ok":true` in the legacy `qqc test --jsonl` stream. Both mark it with `"skipped":true` and leave it out of `failed`.
+
 ## Reserved vs Contextual Keywords (`Stable v0.7+`)
 
 - **Reserved keywords (31 total, exact parity across `selfhost/src/lex.qq` and `src/lexer/token.rs`):** `as`, `break`, `catch`, `const`, `continue`, `defer`, `elif`, `else`, `enum`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `iface`, `import`, `in`, `match`, `mut`, `none`, `packed`, `pub`, `return`, `struct`, `test`, `true`, `trust`, `type`, `uses`, `while`. Reserved keywords cannot be used as identifiers.
