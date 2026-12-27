@@ -1,0 +1,218 @@
+/// Instruction encodings accepted for the integer-only Cortex-M4 image.
+TH_BAD=0
+TH_NEXT=1
+TH_JUMP=2
+TH_COND=3
+TH_CALL=4
+TH_RETURN=5
+TH_TRAP=6
+TH_LITERAL=7
+TH_IT=8
+
+TH_SP_UNKNOWN=-(1<<40)
+
+// Stack ranges use signed offsets from the pre-instruction SP.
+struct ThumbOp:
+ kind uint,arg int
+ stack_off int,stack_bytes uint,stack_store bool,stack_link ?uint,lr_write bool
+
+_next(delta int=0) ThumbOp: ThumbOp{kind=TH_NEXT arg=delta}
+_step(delta int,off int,n uint,store bool,link ?uint=none,lr bool=false) ThumbOp:
+ ThumbOp{kind=TH_NEXT arg=delta stack_off=off stack_bytes=n stack_store=store stack_link=link lr_write=lr}
+_return(delta int=0,off int=0,n uint=0,link ?uint=none,lr bool=false) ThumbOp:
+ ThumbOp{kind=TH_RETURN arg=delta stack_off=off stack_bytes=n stack_link=link lr_write=lr}
+_next_lr() ThumbOp: ThumbOp{kind=TH_NEXT lr_write=true}
+_sign(n,bits uint) int {s=1 <<(bits - 1);((n^s) as int) - (s as int)}
+_gpr(n uint) bool: n!=13&&n!=15
+_saved_bytes(regs uint) int: (popcnt(regs)*4) as int
+_sp_access(change,off int,n,rt uint,store bool) ThumbOp:
+ _step(change,off,n,store,if n==4&&rt==14: 0 else: none,!store&&rt==14)
+
+_imm12(h,k uint) uint: ((h & 0x400)<<1)|((k & 0x7000)>>4)|(k & 255)
+_imm32(n uint) int:
+ b=n & 255
+ if n<0x400:
+  match n>>8:
+   0: return b as int
+   1: return (b|(b<<16)) as int
+   2: return ((b<<8)|(b<<24)) as int
+   _: return (b*0x01010101) as int
+ r=n>>7;a=(n & 127)|128
+ (((a>>r)|(a<<(32-r))) & 0xffffffff) as int
+
+wide(h uint) bool: h>=0xe800
+
+narrow(h uint) ThumbOp:
+ if h<0x4400: return _next()
+ if h<0x4800:
+  op=(h>>8) & 3;rm=(h>>3) & 15;rd=(h & 7)|((h>>4) & 8)
+  if op==3: return if h==0x4770: _return() else: ThumbOp{}
+  if rd==15||rm==15||(op==1&&rd<8&&rm<8): return ThumbOp{}
+  if rd==13&&op!=1: return _next(TH_SP_UNKNOWN)
+  return if op!=1&&rd==14: _next_lr() else: _next()
+ if h<0x5000: return ThumbOp{kind=TH_LITERAL arg=((h & 255)*4) as int}
+ if h>=0x9000&&h<0xa000:
+  return _step(0,((h & 255)*4) as int,4,(h & 0x800)==0)
+ if h<0xb000: return _next()
+ if h<0xb100:
+  n=((h & 127)*4) as int
+  return _next(if (h & 128)!=0: n else: -n)
+ if (h & 0xf500)==0xb100:
+  return ThumbOp{kind=TH_COND arg=((((h>>3) & 31)|((h>>4) & 32))*2) as int}
+ if (h & 0xff00)==0xb200||((h & 0xff00)==0xba00&&(h & 0x00c0)!=0x0080): return _next()
+ if (h & 0xfe00)==0xb400:
+  regs=h & 511;n=_saved_bytes(regs);link=if (regs & 256)!=0: popcnt(regs & 255)*4 else: none
+  return if regs!=0: _step(n,-n,n as uint,true,link) else: ThumbOp{}
+ if (h & 0xfe00)==0xbc00:
+  regs=h & 511;n=_saved_bytes(regs);pc=(regs & 256)!=0
+  if regs==0: return ThumbOp{}
+  link=if pc: popcnt(regs & 255)*4 else: none
+  return if pc: _return(-n,0,n as uint,link) else: _step(-n,0,n as uint,false)
+ if h==0xbf00||h==0xbf30: return _next() // NOP, WFI
+ if (h & 0xff00)==0xbf00:
+  n=h & 15
+  if n==0||((h>>4) & 15)>=14: return ThumbOp{}
+  return ThumbOp{kind=TH_IT arg=if (n & 1)!=0: 4 elif (n & 2)!=0: 3 elif (n & 4)!=0: 2 else: 1}
+ if (h & 0xf000)==0xc000:
+  rs=h & 255;rn=(h>>8) & 7
+  return if rs!=0&&(rs & (1<<rn))==0: _next() else: ThumbOp{}
+ if (h & 0xf000)==0xd000:
+  cond=(h>>8) & 15
+  if cond<14: return ThumbOp{kind=TH_COND arg=_sign((h & 255)<<1,9)}
+  return if cond==14: ThumbOp{kind=TH_TRAP} else: ThumbOp{}
+ if (h & 0xf800)==0xe000: return ThumbOp{kind=TH_JUMP arg=_sign((h & 0x7ff)<<1,12)}
+ ThumbOp{}
+
+_alu(op,rn,rd uint,flags bool) bool:
+ if !(op in 0,1,2,3,4,8,10,11,13,14): return false
+ if rn==15&&!(op in 2,3): return false
+ if rn==13&&!(op in 8,13): return false
+ if rd==13: return rn==13&&!flags
+ if rd==15: return flags&&(op in 0,4,8,13)
+ true
+
+_branch(h,k uint) ThumbOp:
+ s=(h>>10) & 1;j1=(k>>13) & 1;j2=(k>>11) & 1
+ low=(k & 0x7ff)<<1;form=k & 0xd000
+ if form==0x8000&&((h>>6) & 15)<14:
+  return ThumbOp{kind=TH_COND arg=_sign((s<<20)|(j2<<19)|(j1<<18)|((h & 63)<<12)|low,21)}
+ if form==0x9000||form==0xd000:
+  i1=1^(j1^s);i2=1^(j2^s);off=(s<<24)|(i1<<23)|(i2<<22)|((h & 0x3ff)<<12)|low
+  return ThumbOp{kind=if form==0xd000: TH_CALL else: TH_JUMP arg=_sign(off,25)}
+ ThumbOp{}
+
+_width(op uint) uint:
+ if op in 0xf800,0xf810,0xf880,0xf890,0xf910,0xf990: return 1
+ if op in 0xf820,0xf830,0xf8a0,0xf8b0,0xf930,0xf9b0: return 2
+ if op in 0xf840,0xf850,0xf8c0,0xf8d0: return 4
+ 0
+
+_load_store(h,k uint) ThumbOp:
+ rn=h & 15;rt=k>>12;op=h & 0xfff0
+ if (h & 0xff7f)==0xf85f&&_gpr(rt):
+  off=(k & 0xfff) as int
+  return ThumbOp{kind=TH_LITERAL arg=if (h & 0x80)!=0: off else: -off lr_write=rt==14}
+ if h==0xf85d&&(k & 0xfff)==0xb04&&rt==15: return _return(-4,0,4,0)
+ if rn==15||!_gpr(rt): return ThumbOp{}
+ n=_width(op)
+ if n==0: return ThumbOp{}
+ store=op in 0xf800,0xf820,0xf840,0xf880,0xf8a0,0xf8c0
+ lr_load=!store&&rt==14
+ if op in 0xf880,0xf890,0xf8a0,0xf8b0,0xf8c0,0xf8d0,0xf990,0xf9b0:
+  off=(k & 0xfff) as int
+  return if rn==13: _sp_access(0,off,n,rt,store) elif lr_load: _next_lr() else: _next()
+ // Register-offset form. A dynamic index based on SP has no static safe interval.
+ if (k & 0x800)==0:
+  if (k & 0x7c0)!=0||!_gpr(k & 15)||rn==13: return ThumbOp{}
+  return if lr_load: _next_lr() else: _next()
+ pre=(k & 0x400)!=0;up=(k & 0x200)!=0;wb=(k & 0x100)!=0;imm=k & 255
+ // Exclude reserved and unprivileged forms and ambiguous base writeback.
+ if (!pre&&!wb)||(pre&&up&&!wb)||(wb&&rn==rt): return ThumbOp{}
+ if rn!=13: return if lr_load||(wb&&rn==14): _next_lr() else: _next()
+ // The only admitted SP writebacks are the single-register PUSH and POP aliases.
+ if wb:
+  if imm==4&&n==4:
+   if store&&pre&&!up: return _sp_access(4,-4,4,rt,true)
+   if !store&&!pre&&up: return _sp_access(-4,0,4,rt,false)
+  return ThumbOp{}
+ _sp_access(0,-(imm as int),n,rt,store)
+
+_stack_multiple(h,k uint) ThumbOp:
+ if h==0xe92d:
+  if popcnt(k)<2||(k & 0xa000)!=0: return ThumbOp{}
+  n=_saved_bytes(k);link=if (k & 0x4000)!=0: popcnt(k & 0x3fff)*4 else: none
+  return _step(n,-n,n as uint,true,link)
+ if h==0xe8bd:
+  if popcnt(k)<2||(k & 0x2000)!=0: return ThumbOp{}
+  pc=(k & 0x8000)!=0;lr=(k & 0x4000)!=0
+  if pc&&lr: return ThumbOp{}
+  n=_saved_bytes(k);link=if pc: popcnt(k & 0x7fff)*4 elif lr: popcnt(k & 0x3fff)*4 else: none
+  return if pc: _return(-n,0,n as uint,link) else: _step(-n,0,n as uint,false,link,lr)
+ ThumbOp{}
+
+extended(h,k uint) ThumbOp:
+ if h==0xf3bf&&k==0x8f4f: return _next() // DSB SY
+ if (h & 0xfff0)==0xf7f0&&(k & 0xf000)==0xa000: return ThumbOp{kind=TH_TRAP} // UDF.W
+ rd=(k>>8) & 15;rn=h & 15;op=(h>>5) & 15;flags=(h & 16)!=0
+ // System-register forms share a wide prefix with conditional branches.
+ if h==0xf3ef&&(k & 0xf0ff)==0x8000&&_gpr(rd): return ThumbOp{kind=TH_NEXT lr_write=rd==14} // MRS APSR
+ if (h & 0xfff0)==0xf380&&k==0x8800&&_gpr(rn): return _next()
+ if (h & 0xf800)==0xf000&&(k & 0x8000)!=0: return _branch(h,k)
+ if (h & 0xfa00)==0xf000:
+  imm=_imm12(h,k)
+  if 256<=imm<1024&&(imm & 255)==0: return ThumbOp{}
+  if !_alu(op,rn,rd,flags): return ThumbOp{}
+  if rd==13:
+   n=_imm32(imm)
+   return _next(if op==13: n else: -n)
+  return if rd==14: _next_lr() else: _next()
+ if (h & 0xfe00)==0xea00:
+  if (k & 0x8000)!=0||!_gpr(k & 15)||!_alu(op,rn,rd,flags): return ThumbOp{}
+  return if rd==13: _next(TH_SP_UNKNOWN) elif rd==14: _next_lr() else: _next()
+ if (h & 0xfbf0) in 0xf200,0xf2a0:
+  if (k & 0x8000)!=0||rd==15||(rd==13&&rn!=13): return ThumbOp{}
+  if rd!=13: return if rd==14: _next_lr() else: _next()
+  n=_imm12(h,k) as int
+  return _next(if (h & 0x80)!=0: n else: -n)
+ if (h & 0xfbf0) in 0xf240,0xf2c0:
+  if (k & 0x8000)!=0||!_gpr(rd): return ThumbOp{}
+  return if rd==14: _next_lr() else: _next()
+ if (h & 0xfff0) in 0xf340,0xf3c0:
+  lsb=((k>>10) & 28)|((k>>6) & 3)
+  if (k & 0x8020)!=0||!_gpr(rd)||!_gpr(rn)||lsb+(k & 31)>=32: return ThumbOp{}
+  return if rd==14: _next_lr() else: _next()
+ if (h & 0xfff0) in 0xfa00,0xfa10,0xfa20,0xfa30,0xfa40,0xfa50:
+  if (k & 0xf0c0)!=0xf080||rn==13||!_gpr(k & 15)||rd==13||rd==15: return ThumbOp{}
+  return if rd==14: _next_lr() else: _next()
+ if (h & 0xfff0)==0xfab0:
+  if (k & 0xf0f0)!=0xf080||(k & 15)!=rn||!_gpr(rn)||rd==13||rd==15: return ThumbOp{}
+  return if rd==14: _next_lr() else: _next() // CLZ
+ // SDIV and UDIV.
+ if (h & 0xfff0) in 0xfb90,0xfbb0:
+  if (k & 0xf0f0)!=0xf0f0||!_gpr(rn)||rd==13||rd==15||!_gpr(k & 15): return ThumbOp{}
+  return if rd==14: _next_lr() else: _next()
+ // MUL, MLA and MLS.
+ if (h & 0xfff0)==0xfb00:
+  ra=k>>12;form=k & 0xf0
+  if !_gpr(rn)||rd==13||rd==15||!_gpr(k & 15): return ThumbOp{}
+  if !(form==0&&(ra==15||_gpr(ra))||form==16&&_gpr(ra)): return ThumbOp{}
+  return if rd==14: _next_lr() else: _next()
+ // SMULL, UMULL, SMLAL, UMLAL and UMAAL.
+ mul=h & 0xfff0
+ if mul in 0xfb80,0xfba0,0xfbc0,0xfbe0:
+  lo=k>>12;form=k & 0xf0
+  if !_gpr(rn)||!_gpr(k & 15)||!_gpr(lo)||!_gpr(rd)||lo==rd: return ThumbOp{}
+  if !(form==0||(mul==0xfbe0&&form==0x60)): return ThumbOp{}
+  return if lo==14||rd==14: _next_lr() else: _next()
+ // LDRD and STRD immediate, with no writeback or PC-relative form.
+ if (h & 0xfe40)==0xe840&&(h & 0x120)!=0:
+  rt=k>>12;load=(h & 16)!=0;n=((k & 255)*4) as int
+  if rn==15||!_gpr(rt)||!_gpr(rd)||(load&&rt==rd)||(h & 0x20)!=0||(h & 0x100)==0: return ThumbOp{}
+  if rn==13:
+   off=if (h & 0x80)!=0: n else: -n
+   link=if rt==14: 0 elif rd==14: 4 else: none
+   return _step(0,off,8,!load,link,load&&(rt==14||rd==14))
+  return if load&&(rt==14||rd==14): _next_lr() else: _next()
+ if h==0xe92d||h==0xe8bd: return _stack_multiple(h,k)
+ if (h & 0xfe00)==0xf800: return _load_store(h,k)
+ ThumbOp{}

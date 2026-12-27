@@ -1,0 +1,124 @@
+import verify_mc_thumb: verify_raw
+import verify_mc_thumb_decode: narrow,extended,TH_BAD,TH_NEXT,TH_RETURN
+
+_u16(b *str.Buf,w uint) uses alloc:
+ b.push_byte(w as byte);b.push_byte((w>>8) as byte)
+
+_image(body const []uint) str.Buf uses alloc:
+ b=str.buf_new()
+ for w in [0,0x2001,0x41,0]: _u16(&b,w)
+ for _..14 {_u16(&b,0x49);_u16(&b,0)}
+ for w in [0x2000,0x2100,0xf000,0xf802,0xbf30,0xe7fd]: _u16(&b,w)
+ for w in body:
+  _u16(&b,w)
+ b
+
+test "Thumb direct flow distinguishes instruction halves, IT members and literal words":
+ use image=_image([0x4802,0xbf08,0x2100,0xf04f,0x0101,0x4770,0xffff,0xffff])
+ ok=verify_raw(image.as_str(),92)
+ assert(ok.ok&&ok.fns==3&&ok.insns==10&&ok.branches==2)
+ assert(verify_raw(image.as_str(),88).ok) // The value may also sit in read-only data.
+ for branch in [0xe7fd,0xe7fb,0xe7ff]:
+  use changed=_image([0x4802,0xbf08,0x2100,0xf04f,0x0101,branch,0xffff,0xffff])
+  result=verify_raw(changed.as_str(),92)
+  assert(!result.ok&&result.err_off==86&&result.err=="Thumb branch target is not an instruction entry")
+ use fall=_image([0x4802,0xbf08,0x2100,0xf04f,0x0101,0xbf00,0xffff,0xffff])
+ assert(verify_raw(fall.as_str(),92).err=="Thumb execution falls into data")
+ use trunc=_image([0x4802,0xbf08,0x2100,0xf04f,0x0101,0xf000,0xffff,0xffff])
+ assert(verify_raw(trunc.as_str(),88).err=="truncated Thumb instruction")
+ assert(verify_raw(trunc.as_str(),92).err=="Thumb instruction overlaps literal data")
+
+test "Thumb Clang arithmetic and aggregate stores stop at UDF":
+ use image=_image([0xfbb1,0xf6f0,0xb08c,0xe9cd,0x1109,0xfab0,0xf080,0xde00])
+ ok=verify_raw(image.as_str(),image.len)
+ assert(ok.ok&&ok.insns==10&&ok.traps==1)
+ for pair in [[0xfbb1,0xfff0],[0xe9dd,0x1109],[0xfab0,0xf081]]:
+  use bad=_image([pair[0],pair[1],0xde00])
+  result=verify_raw(bad.as_str(),bad.len)
+  assert(!result.ok&&result.err_off==0x4c)
+
+test "Thumb final predicated returns can fall through to a trap":
+ use image=_image([0xb081,0xf04f,0x5000,0x2102,0x6001,0x2109,0xf88d,0x1003,0x2107,0xf88d,0x1002,0x6800,
+  0x2802,0xbf3f,0xf10d,0x0102,0x5c08,0xb001,0x4770,0x2105,0x4608,0xde00])
+ ok=verify_raw(image.as_str(),image.len)
+ assert(ok.ok&&ok.insns==23&&ok.traps==1)
+ missing=verify_raw(image.as_str(),0x72)
+ assert(!missing.ok&&missing.err_off==0x70&&missing.err=="Thumb execution falls past code")
+ use early=_image([0xbf3f,0x4770,0x4608,0x4608,0x4608,0xde00])
+ bad=verify_raw(early.as_str(),early.len)
+ assert(!bad.ok&&bad.err_off==0x4e&&bad.err=="unsupported instruction in Thumb IT block")
+ use wide=_image([0xe92d,0x4100,0x2800,0xbf08,0xe8bd,0x8100,0x2001,0xe8bd,0x8100])
+ ok_wide=verify_raw(wide.as_str(),wide.len)
+ assert(ok_wide.ok&&ok_wide.insns==11)
+
+test "Thumb exact DSB encoding brackets a device store":
+ use image=_image([0xf3bf,0x8f4f,0x6001,0xf3bf,0x8f4f,0x4770])
+ ok=verify_raw(image.as_str(),image.len)
+ assert(ok.ok&&ok.insns==9)
+ for k in [0x8f4e,0x8fff]:
+  use bad=_image([0xf3bf,k,0x4770])
+  result=verify_raw(bad.as_str(),bad.len)
+  assert(!result.ok&&result.err_off==0x4c&&result.err=="invalid or unsupported Thumb instruction")
+
+test "Thumb stack decoding distinguishes narrow immediates, dual word offsets and link lanes":
+ store=narrow(0x93ff)
+ assert(store.kind==TH_NEXT&&store.stack_off==1020&&store.stack_bytes==4&&store.stack_store)
+ load=narrow(0x9c42)
+ assert(load.kind==TH_NEXT&&load.stack_off==264&&load.stack_bytes==4&&!load.stack_store)
+ pair_store=extended(0xe94d,0xe104)
+ assert(pair_store.kind==TH_NEXT&&pair_store.stack_off==-16&&pair_store.stack_bytes==8)
+ assert(pair_store.stack_store&&pair_store.stack_link==0)
+ assert(extended(0xe9cd,0xee03).kind==TH_NEXT) // A store can read the same register twice.
+ pair_load=extended(0xe9dd,0x1e03)
+ assert(pair_load.kind==TH_NEXT&&pair_load.stack_off==12&&pair_load.stack_bytes==8)
+ assert(!pair_load.stack_store&&pair_load.stack_link==4&&pair_load.lr_write)
+ assert(extended(0xe9dd,0xee03).kind==TH_BAD)
+ negative=extended(0xf85d,0xec0c)
+ assert(negative.kind==TH_NEXT&&negative.arg==0&&negative.stack_off==-12)
+
+test "Thumb writeback uses pre-instruction SP and admits only canonical stack forms":
+ push=narrow(0xb510)
+ assert(push.kind==TH_NEXT&&push.arg==8&&push.stack_off==-8&&push.stack_link==4&&push.stack_store)
+ pop=narrow(0xbd10)
+ assert(pop.kind==TH_RETURN&&pop.arg==-8&&pop.stack_off==0&&pop.stack_link==4)
+ one=extended(0xf84d,0xed04)
+ assert(one.kind==TH_NEXT&&one.arg==4&&one.stack_off==-4&&one.stack_link==0&&one.stack_store)
+ load=extended(0xf85d,0xeb04)
+ assert(load.kind==TH_NEXT&&load.arg==-4&&load.stack_off==0&&load.stack_link==0&&load.lr_write)
+ ret=extended(0xf85d,0xfb04)
+ assert(ret.kind==TH_RETURN&&ret.arg==-4&&ret.stack_off==0&&ret.stack_link==0)
+ for pair in [[0xf85d,0x1b08],[0xf84d,0x0b04],[0xf84d,0x0003],[0xf85d,0x4023],
+  [0xf85d,0x4e03],[0xf84d,0x0a03],[0xe92d,0x4000],[0xe8bd,0x8000]]:
+  assert(extended(pair[0],pair[1]).kind==TH_BAD)
+
+test "Thumb link facts distinguish narrow loads, foreign bases and read-only operands":
+ store=extended(0xf8cd,0xe014)
+ assert(store.stack_off==20&&store.stack_store&&store.stack_link==0&&!store.lr_write)
+ load=extended(0xf8dd,0xe014)
+ assert(load.stack_off==20&&load.stack_link==0&&load.lr_write)
+ for pair in [[0xf89d,0xe00d],[0xf8bd,0xe00e],[0xf8d4,0xe014],[0xf84e,0x4b04],[0xe952,0xe102]]:
+  op=extended(pair[0],pair[1])
+  assert(op.kind==TH_NEXT&&op.lr_write&&op.stack_link==none)
+ cmp=narrow(0x4586)
+ mla=extended(0xfb00,0xe501)
+ assert(cmp.kind==TH_NEXT&&!cmp.lr_write&&mla.kind==TH_NEXT&&!mla.lr_write)
+ assert(extended(0xfb00,0x3e11).lr_write)
+ for pair in [[0xf1b5,0x0f80],[0xeb15,0x0f0c],[0xea15,0x0f0c],[0xf095,0x0f40]]:
+  assert(extended(pair[0],pair[1]).kind==TH_NEXT)
+ for h in [0x4718,0x4798]: assert(narrow(h).kind==TH_BAD)
+
+test "Thumb APSR forms precede wide branch decoding and track LR writes":
+ for rd in [0,2,12,14]:
+  assert(extended(0xf3ef,0x8000|(rd<<8)).kind==TH_NEXT)
+  assert(extended(0xf380|rd,0x8800).kind==TH_NEXT)
+ for pair in [[0xf3ef,0x8201],[0xf3ef,0x8d00],[0xf3ef,0x8f00],
+  [0xf382,0x8000],[0xf38d,0x8800],[0xf382,0x8801]]:
+  assert(extended(pair[0],pair[1]).kind==TH_BAD)
+ assert(extended(0xf3ef,0x8e00).lr_write)
+
+test "Thumb long multiply forms validate both destinations":
+ for pair in [[0xfba6,0x0108],[0xfbe6,0x0108],[0xfb86,0x0108],[0xfbc6,0x0108],[0xfbe3,0x4561]]:
+  assert(extended(pair[0],pair[1]).kind==TH_NEXT)
+ for pair in [[0xfba6,0x0008],[0xfba6,0xf108],[0xfbad,0x0108],[0xfba6,0x0168],
+  [0xfbe6,0x0068],[0xfbe3,0x5561],[0xfb86,0x0d08],[0xfbc6,0x010f]]:
+  assert(extended(pair[0],pair[1]).kind==TH_BAD)

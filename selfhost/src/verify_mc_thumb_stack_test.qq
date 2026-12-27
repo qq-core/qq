@@ -1,0 +1,138 @@
+import verify_mc_thumb: StackBudget,StackState,verify_raw
+import verify_mc_thumb_decode: ThumbOp,TH_NEXT,TH_CALL,TH_RETURN
+
+_u16(b *str.Buf,w uint) uses alloc:
+ b.push_byte(w as byte);b.push_byte((w>>8) as byte)
+
+_image(body const []uint) str.Buf uses alloc:
+ b=str.buf_new()
+ for w in [0,0x2001,0x41,0]: _u16(&b,w)
+ for _..14 {_u16(&b,0x49);_u16(&b,0)}
+ for w in [0x2000,0x2100,0xf000,0xf802,0xbf30,0xe7fd]: _u16(&b,w)
+ for w in body: _u16(&b,w)
+ b
+
+_stack_error(body const []uint,want str) bool uses alloc:
+ use image=_image(body)
+ use budget=StackBudget{limit=64}
+ result=verify_raw(image.as_str(),image.len,&budget)
+ !result.ok&&result.err==want
+
+_stack_error_without_budget(body const []uint,want str) bool uses alloc:
+ use image=_image(body)
+ result=verify_raw(image.as_str(),image.len)
+ !result.ok&&result.err==want
+
+test "Thumb machine stack walk measures balanced SP updates and modified immediates":
+ use image=_image([0xb081,0xb001,0xf1ad,0x0d04,0xf10d,0x0d04,0x4770])
+ use budget=StackBudget{limit=4}
+ result=verify_raw(image.as_str(),image.len,&budget)
+ assert(result.ok&&budget.peak==4)
+
+test "Thumb machine stack walk measures large ADDW and SUBW adjustments":
+ use image=_image([0xf6ad,0x4d08,0xf60d,0x4008,0xf60d,0x4d08,0x4770])
+ use budget=StackBudget{limit=3080}
+ result=verify_raw(image.as_str(),image.len,&budget)
+ assert(result.ok&&budget.peak==3080)
+ budget.limit=3079
+ result=verify_raw(image.as_str(),image.len,&budget)
+ assert(!result.ok&&budget.peak==3080)
+
+test "Thumb machine stack walk rejects unbalanced returns and unknown SP writes":
+ assert(_stack_error([0xb081,0x4770],"Thumb return leaves an allocated stack frame"))
+ assert(_stack_error_without_budget([0xb081,0x4770],"Thumb return leaves an allocated stack frame"))
+ assert(_stack_error([0x4685,0x4770],"unknown Thumb stack pointer adjustment"))
+
+test "Thumb machine stack walk rejects conditional updates and inconsistent joins":
+ assert(_stack_error([0xbf08,0xb081,0xb001,0x4770],"conditional Thumb stack adjustment"))
+ assert(_stack_error([0xd100,0xb081,0x4770],"inconsistent Thumb stack depths at an instruction"))
+
+test "Thumb machine stack walk follows a conditional return's fallthrough":
+ use image=_image([0xbf08,0x4770,0xb081,0xb001,0x4770])
+ use budget=StackBudget{limit=4}
+ result=verify_raw(image.as_str(),image.len,&budget)
+ assert(result.ok&&budget.peak==4)
+
+ use pop=_image([0xb510,0xbf08,0xbd10,0xb082,0xb002,0xbd10])
+ budget.limit=16
+ result_pop=verify_raw(pop.as_str(),pop.len,&budget)
+ assert(result_pop.ok&&budget.peak==16)
+
+test "Thumb machine stack walk follows paired predicated restores and returns":
+ for it in [0xbf04,0xbf1c]:
+  use image=_image([0xb081,it,0xb001,0x4770,0xb001,0x4770])
+  use budget=StackBudget{limit=4}
+  result=verify_raw(image.as_str(),image.len,&budget)
+  assert(result.ok&&budget.peak==4)
+ assert(_stack_error([0xb081,0xbf0c,0xb001,0x4770,0xb001,0x4770],"conditional Thumb stack adjustment"))
+ assert(_stack_error([0xb082,0xbf04,0xb001,0x4770,0xb002,0x4770],"Thumb return leaves an allocated stack frame"))
+
+test "Thumb machine stack walk adds each callee peak at the call-site depth":
+ use image=_image([0xb510,0xf000,0xf803,0xb082,0xb002,0xbd10,0xb083,0xb003,0x4770])
+ use budget=StackBudget{limit=20}
+ result=verify_raw(image.as_str(),image.len,&budget)
+ assert(result.ok&&budget.peak==20)
+ budget.limit=19
+ result=verify_raw(image.as_str(),image.len,&budget)
+ assert(!result.ok&&budget.peak==20)
+
+test "Thumb machine stack walk rejects recursion and framed tail branches":
+ assert(_stack_error([0xf7ff,0xfffe,0x4770],"recursive Thumb machine call chain"))
+ assert(_stack_error([0xf000,0xf802,0xb081,0xe7ff,0x4770],"Thumb tail branch leaves an allocated stack frame"))
+
+test "Thumb machine stack walk accepts the divide trap path and excludes exception entry":
+ use image=_image([0x4805,0x6800,0xb120,0x3801,0xfab0,0xf080,0x0940,0x4770,0x2110,0x4608,0xde00,0xbf00,0xed28,0xe000])
+ use budget=StackBudget{limit=0}
+ result=verify_raw(image.as_str(),image.len,&budget)
+ assert(result.ok&&budget.peak==0&&result.traps==1)
+
+test "Thumb stack state bounds complete SP access intervals":
+ frame=StackState{depth=12 link=true}
+ inside=frame.step(ThumbOp{kind=TH_NEXT stack_off=8 stack_bytes=4 stack_store=true})
+ assert(inside.err==""&&inside.incoming==0)
+ partial=frame.step(ThumbOp{kind=TH_NEXT stack_off=10 stack_bytes=4 stack_store=true})
+ assert(partial.err=="Thumb stack access outside its allocated frame")
+ read=frame.step(ThumbOp{kind=TH_NEXT stack_off=12 stack_bytes=4})
+ assert(read.err==""&&read.incoming==4)
+ below=frame.step(ThumbOp{kind=TH_NEXT stack_off=-1 stack_bytes=1})
+ assert(below.err=="Thumb stack access outside its allocated frame")
+
+test "Thumb verification bounds SP-relative reads from reset and allocated frames":
+ assert(_stack_error_without_budget([0x9800,0x4770],"Thumb stack read above the initial stack pointer"))
+ use image=_image([0xb081,0x9000,0x9800,0xb001,0x4770])
+ result=verify_raw(image.as_str(),image.len)
+ assert(result.ok)
+
+test "Thumb stack read bounds propagate across direct calls":
+ use bad=_image([0xb500,0xf000,0xf801,0xe002,0x9801,0x4770,0xbf00,0xbd00])
+ bad_result=verify_raw(bad.as_str(),bad.len)
+ assert(!bad_result.ok&&bad_result.err=="Thumb stack read above the initial stack pointer")
+ use image=_image([0xb500,0xb081,0xf000,0xf801,0xe001,0x9800,0x4770,0xb001,0xbd00])
+ result=verify_raw(image.as_str(),image.len)
+ assert(result.ok)
+
+test "Thumb stack state preserves a saved entry link across a conditional call":
+ initial=StackState{link=true}
+ save=initial.step(ThumbOp{kind=TH_NEXT arg=8 stack_off=-8 stack_bytes=8 stack_store=true stack_link=4})
+ assert(save.err==""&&save.path.depth==8&&save.path.saved==4&&save.path.link)
+ call=save.path.step(ThumbOp{kind=TH_CALL})
+ joined=save.path.join(call.path)
+ assert(!joined.link&&joined.saved==4)
+ restore=joined.step(ThumbOp{kind=TH_RETURN arg=-8 stack_bytes=8 stack_link=4})
+ assert(restore.err==""&&restore.path.depth==0&&restore.path.saved==0)
+ assert(joined.step(ThumbOp{kind=TH_RETURN arg=-8 stack_bytes=8
+  stack_link=0}).err=="Thumb return has no known entry link")
+
+test "Thumb stack state protects the saved link including partial stores":
+ frame=StackState{depth=12 saved=4}
+ overlap=frame.step(ThumbOp{kind=TH_NEXT stack_off=10 stack_bytes=1 stack_store=true})
+ assert(overlap.err=="Thumb stack store overlaps a saved return link")
+ sibling=frame.step(ThumbOp{kind=TH_NEXT stack_off=4 stack_bytes=4 stack_store=true})
+ assert(sibling.err==""&&sibling.path.saved==4)
+ reload=frame.step(ThumbOp{kind=TH_NEXT stack_off=8 stack_bytes=4 stack_link=0 lr_write=true})
+ assert(reload.err==""&&reload.path.link)
+ clobber=reload.path.step(ThumbOp{kind=TH_NEXT lr_write=true})
+ assert(!clobber.path.link&&clobber.path.saved==4)
+ release=clobber.path.step(ThumbOp{kind=TH_NEXT arg=-12})
+ assert(release.err==""&&release.path.saved==0)
+ assert(release.path.step(ThumbOp{kind=TH_RETURN}).err=="Thumb return has no known entry link")
