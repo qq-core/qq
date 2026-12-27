@@ -1,42 +1,71 @@
 import std/cell
+import std/mem
 
 // Live-slot permutations never run user code with an element missing.
 // Both references are bounds checked before the first move.
 pkg swap_at<T>(s []T,i,j uint):
- a=&s[i]; b=&s[j]
+ a=&s[i];b=&s[j]
  if i==j||T.size==0: return
- trust { v=load(a); store(a,load(b)); store(b,v) }
+ trust {v=load(a);store(a,load(b));store(b,v)}
+
+// The caller supplies an initialized, writable T. Uninit<T> has the same layout.
+// No destructor or callback can run between moving the old value and writing the new one.
+pkg replace<T>(dst *T,val T) T:
+ if T.size==0: val
+ elif T.is_int||T.is_float||T.kind=="bool":
+  old=*dst
+  *dst=val
+  old
+ else: trust:
+  slot=dst as *mem.Uninit<T>
+  old=slot.take()
+  slot.write(val)
+  old
+
+// The two live slots are identical or disjoint. Never take the same owner twice.
+pkg swap<T>(a,b *T):
+ if T.size!=0&&a!=b:
+  if T.is_int||T.is_float||T.kind=="bool":
+   old=*a
+   *a=*b
+   *b=old
+  else: trust:
+   left=a as *mem.Uninit<T>
+   right=b as *mem.Uninit<T>
+   old=left.take()
+   left.write(right.take())
+   right.write(old)
 
 // Move the last slot to the front. The caller checked the slice range.
 // The overlapping copy shifts each remaining live slot one place right.
 pkg rotate_right<T>(s []T):
  if s.len<2||T.size==0: return
  last=s.len-1
- trust { v=load(&s[last]); memcpy(&s[1],&s[0],last*T.size); store(&s[0],v) }
+ trust {v=load(&s[last]);memcpy(&s[1],&s[0],last*T.size);store(&s[0],v)}
 
 // The mirrored indices stay in separate halves of the same live slice.
 pkg reverse<T>(s []T):
  if s.len<=1||T.size==0: return
  last=s.len-1
  for i..(s.len>>1):
-  trust { a=s.ptr+i*T.size; b=s.ptr+(last-i)*T.size; t=load(a); store(a,load(b)); *b=t }
+  trust {a=s.ptr+i*T.size;b=s.ptr+(last-i)*T.size;t=load(a);store(a,load(b));*b=t}
 
 // A cleared guard cannot unlock twice. Only the owner of the allocation
 // may release its storage, after retiring every initialized element.
-pkg empty<T>() *T: trust { 0 as *T }
+pkg empty<T>() *T: trust {0 as *T}
 pkg clear<T>(slot **T): *slot=empty<T>()
 pkg clear_pair<T,U>(a **T,b **U) { *a=empty<T>();*b=empty<U>()}
 pkg dispose<T>(s **T) uses alloc:
- trust { p=load(s); store(s,0 as *T); if p as uint!=0: free(p as *byte) }
+ trust {p=load(s);store(s,0 as *T);if p as uint!=0: free(p as *byte)}
 
 // The underlying cell never escapes. Only atomic operations observe its word.
-pkg word_new(v uint) cell.SyncCell<uint>: trust { cell.sync_cell(v) }
-pkg word_load(p const *cell.SyncCell<uint>) uint uses sync: trust { atomic_load(p.as_ptr()) }
-pkg word_store(p const *cell.SyncCell<uint>,x uint) uses sync: trust { atomic_store(p.as_ptr(),x) }
-pkg word_add(p const *cell.SyncCell<uint>,x uint) uint uses sync: trust { atomic_add(p.as_ptr(),x) }
-pkg word_sub(p const *cell.SyncCell<uint>,x uint) uint uses sync: trust { atomic_sub(p.as_ptr(),x) }
-pkg word_xchg(p const *cell.SyncCell<uint>,x uint) uint uses sync: trust { atomic_xchg(p.as_ptr(),x) }
-pkg word_cas(p const *cell.SyncCell<uint>,exp,des uint) uint uses sync: trust { atomic_cas(p.as_ptr(),exp,des) }
+pkg word_new(v uint) cell.SyncCell<uint>: trust {cell.sync_cell(v)}
+pkg word_load(p const *cell.SyncCell<uint>) uint uses sync: trust {atomic_load(p.as_ptr())}
+pkg word_store(p const *cell.SyncCell<uint>,x uint) uses sync: trust {atomic_store(p.as_ptr(),x)}
+pkg word_add(p const *cell.SyncCell<uint>,x uint) uint uses sync: trust {atomic_add(p.as_ptr(),x)}
+pkg word_sub(p const *cell.SyncCell<uint>,x uint) uint uses sync: trust {atomic_sub(p.as_ptr(),x)}
+pkg word_xchg(p const *cell.SyncCell<uint>,x uint) uint uses sync: trust {atomic_xchg(p.as_ptr(),x)}
+pkg word_cas(p const *cell.SyncCell<uint>,exp,des uint) uint uses sync: trust {atomic_cas(p.as_ptr(),exp,des)}
 
 // Reserve the high bit for teardown. The winner can only free the
 // resource once the last admitted operation releases its low-bit count.
@@ -56,11 +85,11 @@ pkg seal(p const *cell.SyncCell<uint>) uses sync:
 // count, initializes slots and retires all live values before release.
 pkg storage<T>(n uint) *T uses alloc:
  assert(T.size!=0&&n<=~0/T.size)
- trust { if n==0: 0 as *T else: alloc(n*T.size) as *T }
+ trust {if n==0: 0 as *T else: alloc(n*T.size) as *T}
 
 _drop_at<T>(p *T,i uint):
  z uint=0
- drop_val(trust { (if T.size==0: &z as *T else: p)+i*T.size })
+ drop_val(trust { (if T.size==0: &z as *T else: p)+i*T.size})
 
 pkg drop_range<T>(p *T,start,n uint):
  for i in start..n: _drop_at(p,i)

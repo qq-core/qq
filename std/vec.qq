@@ -133,6 +133,9 @@ Vec<T>.set(i uint,val T):
    trust { *(ptr+i*T.size)=val }
  else: _write_slot(i,val)
 
+/// Store `val` at index `i` and return the previous value. Traps if `i>=len`.
+Vec<T>.replace(i uint,val T) T: slot.replace(ref_mut(i),val)
+
 /// Take ownership of element `i` and fill its slot with the last element. Requires `i<len`.
 /// Views in the element still depend on their original storage.
 Vec<T>.swap_remove(i uint) T:

@@ -3,6 +3,13 @@
 import std/_core_unsafe as raw
 
 const _UMAX=0xffff_ffff_ffff_ffff
+
+/// Store `val` in `dst` and return the previous value without dropping it.
+replace<T>(dst *T,val T) T: raw.replace(dst,val)
+
+/// Exchange two values in place without allocating or dropping either one.
+swap<T>(a,b *T): raw.swap(a,b)
+
 /// Round `x` up to the power-of-two alignment `a`. Unsigned overflow wraps.
 align(x,a): align_up(x,a)
 

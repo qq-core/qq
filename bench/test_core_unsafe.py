@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Replay the private slot operations on every subslice of seven distinct owners."""
 import argparse
+import json
 from pathlib import Path
 import re
 import shutil
 import tempfile
 
 from direct_host import direct_runner
+from scfg_cutover_report import check_report
 from seed_fixture import ROOT, seed_copy
 from torture_output import diff_lines, run_cmd, std_path
 
 SOURCE = """import std/vec
 import _core_unsafe as slot
+import ownership_exchange
 const WIDTH=7
 mut drops uint[WIDTH]
 struct Owner: id byte, data byte[32]
@@ -38,7 +41,9 @@ main() uses io alloc mem panic state:
   elif arg(1)=="equal": slot.swap_at(x,3,3)
   elif arg(1)=="empty": slot.swap_at(x[..0],0,0)
   elif arg(1)=="zero": slot.swap_at(z,0,3)
+  elif arg(1)=="replace": ownership_exchange.out_of_bounds()
   return
+ ownership_exchange.check()
  slot.swap_at(z,0,2)
  slot.rotate_right(z)
  slot.reverse(z)
@@ -63,7 +68,31 @@ main() uses io alloc mem panic state:
  for i..WIDTH: assert(drops[i]==1)
  puts("closed")
 """
-INVALID = ("left", "right", "equal", "empty", "zero")
+STALE = """import std/mem
+import std/str
+main() uses alloc:
+ s=str.buf_from("one")
+ view=s.as_str()
+ _=mem.replace(&s,str.buf_new())
+ _=view.len
+
+left() uses alloc:
+ owner=str.buf_from("left")
+ a=owner.as_str()
+ b="right"
+ mem.swap(&a,&b)
+ owner.clear()
+ _=b.len
+
+right() uses alloc:
+ owner=str.buf_from("right")
+ a="left"
+ b=owner.as_str()
+ mem.swap(&a,&b)
+ owner.clear()
+ _=a.len
+"""
+INVALID = ("left", "right", "equal", "empty", "zero", "replace")
 BOUNDS = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (?:0x0?5|5)\b")
 
 
@@ -80,6 +109,20 @@ def model():
             yield "".join(owners)
             owners[lo:hi] = reversed(owners[lo:hi])
             yield "".join(owners)
+
+
+def check_exchange(tmp, compiler):
+    lines = [i for i, line in enumerate(STALE.splitlines(), 1) if line.startswith(" _=") and line.endswith(".len")]
+    for name, expected in (("ownership_exchange.qq", []), ("stale.qq", [("E130", line) for line in lines])):
+        cmd = [str(compiler), "check", "--no-cache", "--json", "--library", "--safety-cfg-cutover", name]
+        rc, out, err, expired = run_cmd(cmd, 60, tmp)
+        if expired or err:
+            raise ValueError(f"{cmd} timeout={expired}\n{err}")
+        diagnostics = check_report(json.loads(out), rc, require_solver_work=True)
+        actual = sorted((d["code"], d["line"]) for d in diagnostics)
+        if actual != expected or any(Path(d["file"]).name != name for d in diagnostics):
+            raise ValueError(f"{cmd} unexpected diagnostics {diagnostics}")
+    print(f"PASS {compiler.name} SCFG ownership exchange and stale view rejection")
 
 
 def replay(tmp, compiler, target, expected, strict=False):
@@ -121,9 +164,12 @@ def main():
         tmp = Path(work)
         # Give the fixture package visibility without changing the source or its exports.
         shutil.copyfile(Path(std_path()) / "_core_unsafe.qq", tmp / "_core_unsafe.qq")
+        shutil.copyfile(ROOT / "bench/ownership_exchange.qq", tmp / "ownership_exchange.qq")
         (tmp / "main.qq").write_text(SOURCE, encoding="utf-8")
+        (tmp / "stale.qq").write_text(STALE, encoding="utf-8")
         seed, qq = seed_copy(tmp, args.qqc.resolve()), args.qq.resolve()
         for compiler in (seed, qq):
+            check_exchange(tmp, compiler)
             replay(tmp, compiler, "interp", expected, strict=compiler == qq)
             replay(tmp, compiler, "native", expected)
         if direct_runner("x86_64-linux", ROOT) == ():

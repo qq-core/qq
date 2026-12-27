@@ -1,0 +1,87 @@
+import std/mem
+import std/opt
+import std/str
+import std/vec
+
+mut _closed uint[7]
+struct _Owner: id byte,tag uint,text str.Buf
+
+_owner(id byte,s str) _Owner uses alloc:
+ _Owner{=id tag=0xfeed_0000+(id as uint) text=str.buf_from(s)}
+
+_Owner.close() uses state alloc:
+ _closed[id]++
+ text.close()
+
+_check(p const *_Owner,i byte,s str) uses panic:
+ assert(p.id==i&&p.tag==0xfeed_0000+(i as uint)&&p.text.as_str()==s)
+
+_owners() uses alloc state panic:
+ a=_owner(0,"zero")
+ b=_owner(1,"one")
+ mem.swap(&a,&b)
+ // The checker rejects two explicit mutable borrows of the same owner at the call site.
+ trust {mem.swap(&a,&a)}
+ old=mem.replace(&a,_owner(2,"two"))
+ _check(&old,1,"one")
+ _check(&a,2,"two")
+ _check(&b,0,"zero")
+ v=vec.with_cap<_Owner>(3)
+ v.push(b)
+ v.push(a)
+ prev=v.replace(1,_owner(3,"three"))
+ assert(v.len==2&&v.cap==3)
+ _check(&prev,2,"two")
+ _check(&v[0],0,"zero")
+ _check(&v[1],3,"three")
+ slot ?_Owner=none
+ assert(opt.take(&slot)==none)
+ assert(opt.replace(&slot,_owner(4,"four"))==none)
+ first=opt.replace(&slot,_owner(5,"five")) else trap()
+ second=opt.take(&slot) else trap()
+ assert(slot==none)
+ _check(&first,4,"four")
+ _check(&second,5,"five")
+ _=opt.replace(&slot,_owner(6,"six"))
+ for count in _closed: assert(count==0)
+
+struct _State: entries vec.Vec<str.Buf>
+
+_rollback() uses alloc panic:
+ book=_State{entries=vec.new<str.Buf>()}
+ book.entries.push(str.buf_from("before"))
+ before=mem.replace(&book.entries,vec.new<str.Buf>())
+ book.entries.push(str.buf_from("after"))
+ mem.swap(&before,&book.entries)
+ assert(book.entries[0].as_str()=="before"&&before[0].as_str()=="after")
+
+mut _dropped=0
+struct _Zero:
+_Zero.close() uses state {_dropped++}
+
+_zero() uses alloc state panic:
+ v=vec.with_cap<_Zero>(2)
+ v.push(_Zero{})
+ prev=v.replace(0,_Zero{})
+ v.swap(0,0)
+ next=mem.replace(&prev,_Zero{})
+ slot ?_Zero=next
+ last=opt.take(&slot) else trap()
+ assert(slot==none&&v.len==1&&_dropped==0)
+
+check() uses alloc state panic:
+ _owners()
+ for count in _closed: assert(count==1)
+ _rollback()
+ _zero()
+ assert(_dropped==3)
+ inner ?byte=none
+ outer ? ?byte=none
+ assert(opt.replace(&outer,inner)==none)
+ moved=opt.take(&outer) else trap()
+ assert(outer==none&&moved==none)
+
+out_of_bounds() uses alloc state panic:
+ v=vec.with_cap<_Zero>(2)
+ v.push(_Zero{})
+ _=v.replace(1,_Zero{})
