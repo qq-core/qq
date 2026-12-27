@@ -4,209 +4,209 @@ import std/dns
 import std/str
 
 test "DNS presentation escapes require exact decimal escapes":
- out = str.buf_from("prefix")
- for bad in ["\\", "\\1", "\\12", "a.\\1x2", "a.\\12x", "\\256"]:
-  rejected = false
-  dns.encode_name_into(bad, &out) !bad_name: rejected = true
-  assert(rejected && out == "prefix")
- dns.encode_name_into("\\000\\255\\.\\\\\\0650", &out)?
- assert(out == "prefix\x06\x00\xff.\\A0\x00")
+ out=str.buf_from("prefix")
+ for bad in ["\\","\\1","\\12","a.\\1x2","a.\\12x","\\256"]:
+  rejected=false
+  dns.encode_name_into(bad,&out) !bad_name: rejected=true
+  assert(rejected&&out=="prefix")
+ dns.encode_name_into("\\000\\255\\.\\\\\\0650",&out)?
+ assert(out=="prefix\x06\x00\xff.\\A0\x00")
 
 _many_questions() bytes.Writer uses alloc:
- w = bytes.writer()
- w.u16_be(42); w.u16_be(0x8180); w.u16_be(651)
+ w=bytes.writer()
+ w.u16_be(42);w.u16_be(0x8180);w.u16_be(651)
  for _..3: w.u16_be(0)
- label = str.repeat("a", 63)
- for n in [63, 63, 63, 61]:
-  w.u8(n as byte); w.str(label.as_str()[..n])
- w.u8(0); w.u16_be(1); w.u16_be(1)
+ label=str.repeat("a",63)
+ for n in [63,63,63,61]:
+  w.u8(n as byte);w.str(label.as_str()[..n])
+ w.u8(0);w.u16_be(1);w.u16_be(1)
  for _..650:
-  w.u16_be(0xc00c); w.u16_be(1); w.u16_be(1)
+  w.u16_be(0xc00c);w.u16_be(1);w.u16_be(1)
  w
 
 test "Compressed DNS questions share one rendered name budget":
- wire = _many_questions()
- assert(wire.len() == 4171)
- rejected = false
- _ = dns.decode(wire.as_str()) !bad_dns { rejected = true }
+ wire=_many_questions()
+ assert(wire.len()==4171)
+ rejected=false
+ _=dns.decode(wire.as_str()) !bad_dns {rejected=true}
  assert(rejected)
 
 test "Explicit DNS budget includes every repeated name and every escape":
- wire = _many_questions()
- msg = dns.decode(wire.as_str(), 651 * 253)?
- assert(msg.questions.len == 651 && msg.questions[650].name.len == 253)
- w = bytes.writer()
- w.u16_be(7); w.u16_be(0x8180)
+ wire=_many_questions()
+ msg=dns.decode(wire.as_str(),651 * 253)?
+ assert(msg.questions.len==651&&msg.questions[650].name.len==253)
+ w=bytes.writer()
+ w.u16_be(7);w.u16_be(0x8180)
  for _..4: w.u16_be(1)
- w.str("\x02a.\x01\x01\x00"); w.u16_be(1); w.u16_be(1)
+ w.str("\x02a.\x01\x01\x00");w.u16_be(1);w.u16_be(1)
  // The final pointer refers to the compressed answer owner, at offset 22.
- for owner in [0xc00c, 0xc00c, 0xc016]:
-  w.u16_be(owner); w.u16_be(1); w.u16_be(1); w.u32_be(10); w.u16_be(4); w.u32_be(0xc0000201)
+ for owner in [0xc00c,0xc00c,0xc016]:
+  w.u16_be(owner);w.u16_be(1);w.u16_be(1);w.u32_be(10);w.u16_be(4);w.u32_be(0xc0000201)
  // Each name renders as a literal a, an escaped dot, a separator and a decimal escape.
- full = dns.decode(w.as_str(), 32)?
- assert(full.additionals[0].name_str() == "a\\..\\001")
- copy = str.buf_from("prefix/")
- end = dns.decode_name(w.as_str(), 54, &copy)?
- assert(end == 56 && copy == "prefix/a\\..\\001")
- rejected = false
- _ = dns.decode(w.as_str(), 31) !bad_dns { rejected = true }
+ full=dns.decode(w.as_str(),32)?
+ assert(full.additionals[0].name_str()=="a\\..\\001")
+ copy=str.buf_from("prefix/")
+ end=dns.decode_name(w.as_str(),54,&copy)?
+ assert(end==56&&copy=="prefix/a\\..\\001")
+ rejected=false
+ _=dns.decode(w.as_str(),31) !bad_dns {rejected=true}
  assert(rejected)
 
 test "DNS message length excludes the destination prefix and includes record metadata":
- payload = str.repeat("x", 65513)
- for n in [65512, 65513]:
-  m = dns.Message{}
-  m.add_answer(dns.record(".", 10, dns.CLASS_IN, 60, payload.as_str()[..n]))
-  out = str.buf_from("prefix")
-  dns.encode_message_into(&m, &out) !bad_name { assert(n == 65513 && out == "prefix"); continue }
-  assert(n == 65512 && out.len == 6 + 65535)
-  decoded = dns.decode(out.as_str()[6..])?
-  assert(decoded.answers[0].rdata.len == n)
+ payload=str.repeat("x",65513)
+ for n in [65512,65513]:
+  m=dns.Message{}
+  m.add_answer(dns.record(".",10,dns.CLASS_IN,60,payload.as_str()[..n]))
+  out=str.buf_from("prefix")
+  dns.encode_message_into(&m,&out) !bad_name {assert(n==65513&&out=="prefix");continue}
+  assert(n==65512&&out.len==6+65535)
+  decoded=dns.decode(out.as_str()[6..])?
+  assert(decoded.answers[0].rdata.len==n)
 
 _reject_opt(m *dns.Message) bool uses alloc:
- out = str.buf_from("prefix")
- dns.encode_message_into(m, &out) !bad_name: return out == "prefix"
+ out=str.buf_from("prefix")
+ dns.encode_message_into(m,&out) !bad_name: return out=="prefix"
  false
 
 _bad_known_rdata(kind uint,rdata str,rclass uint=dns.CLASS_IN) bool uses alloc:
- w = bytes.writer()
- w.u16_be(kind); w.u16_be(0x8180); w.u16_be(0); w.u16_be(1); w.u16_be(0); w.u16_be(0)
+ w=bytes.writer()
+ w.u16_be(kind);w.u16_be(0x8180);w.u16_be(0);w.u16_be(1);w.u16_be(0);w.u16_be(0)
  w.u8(0);w.u16_be(kind);w.u16_be(rclass);w.u32_be(60);w.u16_be(rdata.len);w.str(rdata)
- _ = dns.decode(w.as_str()) !bad_dns: return true
+ _=dns.decode(w.as_str()) !bad_dns: return true
  false
 
 _soa_rdata(tail uint) str.Buf uses alloc:
- r = str.buf_new()
+ r=str.buf_new()
  r.push("\x00\x00")
- zeros = str.repeat("\x00", tail)
+ zeros=str.repeat("\x00",tail)
  r.push(zeros)
  r
 
 test "An encoder cannot emit a misplaced, repeated or non-root EDNS OPT record":
  for i..4:
-  m = dns.Message{}
-  if i == 0: m.add_answer(dns.opt_record())
-  elif i == 1: m.add_authority(dns.opt_record())
-  elif i == 2: m.add_additional(dns.record("x", dns.TYPE_OPT, 1232, 0, ""))
-  else { m.add_additional(dns.opt_record()); m.add_additional(dns.opt_record()) }
+  m=dns.Message{}
+  if i==0: m.add_answer(dns.opt_record())
+  elif i==1: m.add_authority(dns.opt_record())
+  elif i==2: m.add_additional(dns.record("x",dns.TYPE_OPT,1232,0,""))
+  else {m.add_additional(dns.opt_record());m.add_additional(dns.opt_record())}
   assert(_reject_opt(&m))
 
 test "EDNS option lengths are bounded by RDLEN and unknown options remain opaque":
  // An empty option followed by one containing arbitrary octets.
- data = "\xfd\xe8\x00\x00\xfd\xe9\x00\x02\xff\x00"
- for n..data.len + 1:
-  options = data[..n]
-  w = bytes.writer()
-  w.u16_be(0); w.u16_be(0)
+ data="\xfd\xe8\x00\x00\xfd\xe9\x00\x02\xff\x00"
+ for n..data.len+1:
+  options=data[..n]
+  w=bytes.writer()
+  w.u16_be(0);w.u16_be(0)
   for _..3: w.u16_be(0)
-  w.u16_be(1); w.u8(0); w.u16_be(dns.TYPE_OPT); w.u16_be(1232); w.u32_be(0)
-  w.u16_be(n); w.str(options)
-  m = dns.Message{}
-  m.add_additional(dns.record(".", dns.TYPE_OPT, 1232, 0, options))
-  if n in 0, 4, 10:
-   parsed = dns.decode(w.as_str())?
-   assert(parsed.additionals[0].rdata == options)
-   encoded = dns.encode_message(&m)?
-   assert(encoded == w.as_str())
+  w.u16_be(1);w.u8(0);w.u16_be(dns.TYPE_OPT);w.u16_be(1232);w.u32_be(0)
+  w.u16_be(n);w.str(options)
+  m=dns.Message{}
+  m.add_additional(dns.record(".",dns.TYPE_OPT,1232,0,options))
+  if n in 0,4,10:
+   parsed=dns.decode(w.as_str())?
+   assert(parsed.additionals[0].rdata==options)
+   encoded=dns.encode_message(&m)?
+   assert(encoded==w.as_str())
   else:
-   bad = false
-   _ = dns.decode(w.as_str()) !bad_dns { bad = true }
-   assert(bad && _reject_opt(&m))
+   bad=false
+   _=dns.decode(w.as_str()) !bad_dns {bad=true}
+   assert(bad&&_reject_opt(&m))
 
 test "EDNS0 advertised UDP size follows the 512-byte minimum":
- for wire_size in [0, 1, 511, 512]:
-  w = bytes.writer()
-  w.u16_be(1); w.u16_be(0x0100)
-  w.u16_be(0); w.u16_be(0); w.u16_be(0); w.u16_be(1)
-  w.u8(0); w.u16_be(dns.TYPE_OPT); w.u16_be(wire_size); w.u32_be(0); w.u16_be(0)
-  msg = dns.decode(w.as_str())?
-  assert(msg.additionals[0].rclass == (if wire_size < 512: 512 else: wire_size))
-  out = dns.Message{}
-  out.add_additional(dns.record(".", dns.TYPE_OPT, wire_size, 0, ""))
-  encoded = dns.encode_message(&out)?
-  assert(encoded.as_str()[15..17] == "\x02\x00")
+ for wire_size in [0,1,511,512]:
+  w=bytes.writer()
+  w.u16_be(1);w.u16_be(0x0100)
+  w.u16_be(0);w.u16_be(0);w.u16_be(0);w.u16_be(1)
+  w.u8(0);w.u16_be(dns.TYPE_OPT);w.u16_be(wire_size);w.u32_be(0);w.u16_be(0)
+  msg=dns.decode(w.as_str())?
+  assert(msg.additionals[0].rclass==(if wire_size < 512: 512 else: wire_size))
+  out=dns.Message{}
+  out.add_additional(dns.record(".",dns.TYPE_OPT,wire_size,0,""))
+  encoded=dns.encode_message(&out)?
+  assert(encoded.as_str()[15..17]=="\x02\x00")
 
 test "DNS label boundaries survive the local bitmap cutoff and the last 14-bit offset":
  // The three smallest packets have lengths 255, 256 and 257. The middle of the owner also looks like a name.
- for off in [220, 221, 222, 255, 256, 16383]:
-  w = bytes.writer()
-  w.u16_be(1); w.u16_be(0x8180); w.u16_be(1); w.u16_be(3); w.u32_be(0)
-  w.str("\x01a\x00"); w.u16_be(1); w.u16_be(1)
-  w.u16_be(0xc00c); w.u16_be(65280); w.u16_be(1); w.u32_be(60); w.u16_be(off - 31)
-  pad = str.repeat("p", off - 31); w.str(pad.as_str())
-  w.str("\x03\x01z\x00\x00"); w.u16_be(1); w.u16_be(1); w.u32_be(60); w.u16_be(4); w.u32_be(0)
-  w.u16_be(0xc000 | off); w.u16_be(1); w.u16_be(1); w.u32_be(60); w.u16_be(4); w.u32_be(0)
-  m = dns.decode(w.as_str())?
-  assert(m.answers[2].name_str() == "\\001z\\000")
+ for off in [220,221,222,255,256,16383]:
+  w=bytes.writer()
+  w.u16_be(1);w.u16_be(0x8180);w.u16_be(1);w.u16_be(3);w.u32_be(0)
+  w.str("\x01a\x00");w.u16_be(1);w.u16_be(1)
+  w.u16_be(0xc00c);w.u16_be(65280);w.u16_be(1);w.u32_be(60);w.u16_be(off - 31)
+  pad=str.repeat("p",off - 31);w.str(pad.as_str())
+  w.str("\x03\x01z\x00\x00");w.u16_be(1);w.u16_be(1);w.u32_be(60);w.u16_be(4);w.u32_be(0)
+  w.u16_be(0xc000|off);w.u16_be(1);w.u16_be(1);w.u32_be(60);w.u16_be(4);w.u32_be(0)
+  m=dns.decode(w.as_str())?
+  assert(m.answers[2].name_str()=="\\001z\\000")
   if off < 16383:
-   bad = str.buf_from(w.as_str())
-   bytes.write_u16_be(bad[..], off + 19, 0xc001 + off)
-   rejected = false
-   _ = dns.decode(bad.as_str()) !bad_dns { rejected = true }
+   bad=str.buf_from(w.as_str())
+   bytes.write_u16_be(bad[..],off+19,0xc001+off)
+   rejected=false
+   _=dns.decode(bad.as_str()) !bad_dns {rejected=true}
    assert(rejected)
 
 test "Truncated domain-name RDATA does not bleed label-start bits into later compression pointers":
  // Ans1 has truncated CNAME RDATA (\x03abc with no NUL terminator) at offset 23.
  // Ans3 attempts to point to offset 23 via 0xc017, which must be rejected.
- w = bytes.writer()
- w.u16_be(99); w.u16_be(0x8180); w.u16_be(0); w.u16_be(3); w.u16_be(0); w.u16_be(0)
- w.u8(0); w.u16_be(dns.TYPE_CNAME); w.u16_be(1); w.u32_be(0); w.u16_be(4); w.str("\x03abc")
- w.str("\x04evil\x00"); w.u16_be(dns.TYPE_A); w.u16_be(1); w.u32_be(0); w.u16_be(4); w.u32_be(0x01020304)
- w.u16_be(0xc017); w.u16_be(dns.TYPE_A); w.u16_be(1); w.u32_be(0); w.u16_be(4); w.u32_be(0x05060708)
- rej = false
- _ = dns.decode(w.as_str()) !bad_dns { rej = true }
+ w=bytes.writer()
+ w.u16_be(99);w.u16_be(0x8180);w.u16_be(0);w.u16_be(3);w.u16_be(0);w.u16_be(0)
+ w.u8(0);w.u16_be(dns.TYPE_CNAME);w.u16_be(1);w.u32_be(0);w.u16_be(4);w.str("\x03abc")
+ w.str("\x04evil\x00");w.u16_be(dns.TYPE_A);w.u16_be(1);w.u32_be(0);w.u16_be(4);w.u32_be(0x01020304)
+ w.u16_be(0xc017);w.u16_be(dns.TYPE_A);w.u16_be(1);w.u32_be(0);w.u16_be(4);w.u32_be(0x05060708)
+ rej=false
+ _=dns.decode(w.as_str()) !bad_dns {rej=true}
  assert(rej)
  // Valid CNAME RDATA still allows subsequent compression pointers to its labels.
- w2 = bytes.writer()
- w2.u16_be(100); w2.u16_be(0x8180); w2.u16_be(0); w2.u16_be(2); w2.u16_be(0); w2.u16_be(0)
- w2.u8(0); w2.u16_be(dns.TYPE_CNAME); w2.u16_be(1); w2.u32_be(0); w2.u16_be(5); w2.str("\x03abc\x00")
- w2.u16_be(0xc017); w2.u16_be(dns.TYPE_A); w2.u16_be(1); w2.u32_be(0); w2.u16_be(4); w2.u32_be(0x01020304)
- m2 = dns.decode(w2.as_str())?
- assert(m2.answers[1].name_str() == "abc")
+ w2=bytes.writer()
+ w2.u16_be(100);w2.u16_be(0x8180);w2.u16_be(0);w2.u16_be(2);w2.u16_be(0);w2.u16_be(0)
+ w2.u8(0);w2.u16_be(dns.TYPE_CNAME);w2.u16_be(1);w2.u32_be(0);w2.u16_be(5);w2.str("\x03abc\x00")
+ w2.u16_be(0xc017);w2.u16_be(dns.TYPE_A);w2.u16_be(1);w2.u32_be(0);w2.u16_be(4);w2.u32_be(0x01020304)
+ m2=dns.decode(w2.as_str())?
+ assert(m2.answers[1].name_str()=="abc")
 
 test "DNS receives legacy compressed SRV targets and marks their labels":
- w = bytes.writer()
- w.u16_be(1); w.u16_be(0x8180); w.u16_be(1); w.u16_be(3); w.u16_be(0); w.u16_be(0)
- w.str("\x01a\x07example\x03com\x00"); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN)
- w.u16_be(0xc00c); w.u16_be(dns.TYPE_SRV); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(12)
- w.u16_be(5); w.u16_be(10); w.u16_be(443); w.str("\x03old\xc0\x0e")
- w.u16_be(0xc031); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(4); w.u32_be(0x01020304)
- w.u16_be(0xc00c); w.u16_be(dns.TYPE_CNAME); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(2); w.u16_be(0xc031)
- pkt = w.as_str(); wire = pkt as []byte
- msg = dns.decode(wire)?
+ w=bytes.writer()
+ w.u16_be(1);w.u16_be(0x8180);w.u16_be(1);w.u16_be(3);w.u16_be(0);w.u16_be(0)
+ w.str("\x01a\x07example\x03com\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_SRV);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(12)
+ w.u16_be(5);w.u16_be(10);w.u16_be(443);w.str("\x03old\xc0\x0e")
+ w.u16_be(0xc031);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_CNAME);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(2);w.u16_be(0xc031)
+ pkt=w.as_str();wire=pkt as []byte
+ msg=dns.decode(wire)?
  assert(msg.answers.len==3&&msg.answers[1].name.as_str()=="old.example.com")
- srv = dns.decode_srv(wire,msg.answers[0].rdata.as_str(),msg.answers[0].rdata_off)?
+ srv=dns.decode_srv(wire,msg.answers[0].rdata.as_str(),msg.answers[0].rdata_off)?
  assert(srv.priority==5&&srv.weight==10&&srv.port==443&&srv.target.as_str()=="old.example.com")
- cname = dns.decode_domain_rdata(wire,msg.answers[2].rdata.as_str(),msg.answers[2].rdata_off)?
+ cname=dns.decode_domain_rdata(wire,msg.answers[2].rdata.as_str(),msg.answers[2].rdata_off)?
  assert(cname.as_str()=="old.example.com")
- off=msg.answers[0].rdata_off; end=off+msg.answers[0].rdata.len
- bad = str.buf_from(wire as str)
+ off=msg.answers[0].rdata_off;end=off+msg.answers[0].rdata.len
+ bad=str.buf_from(wire as str)
  bytes.write_u16_be(bad[..],end-2,0xc01b)
  rejected=false
- _ = dns.decode(bad.as_str()) !bad_dns { rejected=true }
+ _=dns.decode(bad.as_str()) !bad_dns {rejected=true}
  assert(rejected)
  bad_wire=bad.as_str() as []byte
  rejected=false
- _ = dns.decode_srv(bad_wire,bad_wire[off..end],off) !bad_dns { rejected=true }
+ _=dns.decode_srv(bad_wire,bad_wire[off..end],off) !bad_dns {rejected=true}
  assert(rejected)
  truncated=str.buf_from(wire as str)
  bytes.write_u16_be(truncated[..],off-2,end-off-1)
  rejected=false
- _ = dns.decode(truncated.as_str()) !bad_dns { rejected=true }
+ _=dns.decode(truncated.as_str()) !bad_dns {rejected=true}
  assert(rejected)
  rejected=false
- _ = dns.decode_srv(wire,wire[off..end-1],off) !bad_dns { rejected=true }
+ _=dns.decode_srv(wire,wire[off..end-1],off) !bad_dns {rejected=true}
  assert(rejected)
 
 test "Valid uncompressed SRV targets remain compression pointer sources":
- w = bytes.writer()
- w.u16_be(2); w.u16_be(0x8180); w.u16_be(1); w.u16_be(2); w.u16_be(0); w.u16_be(0)
- w.str("\x01x\x00"); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN)
- w.u16_be(0xc00c); w.u16_be(dns.TYPE_SRV); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(9)
- w.u16_be(5); w.u16_be(10); w.u16_be(443); w.str("\x01s\x00")
- w.u16_be(0xc025); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(4); w.u32_be(0x01020304)
- msg = dns.decode(w.as_str())?
- assert(msg.answers[1].name_str() == "s")
+ w=bytes.writer()
+ w.u16_be(2);w.u16_be(0x8180);w.u16_be(1);w.u16_be(2);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_SRV);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(9)
+ w.u16_be(5);w.u16_be(10);w.u16_be(443);w.str("\x01s\x00")
+ w.u16_be(0xc025);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ msg=dns.decode(w.as_str())?
+ assert(msg.answers[1].name_str()=="s")
 
 test "RFC 2163 PX names remain compression pointer sources":
  w=bytes.writer()
@@ -394,91 +394,91 @@ test "DNS preserves non-IN PX RDATA as opaque bytes":
 
 test "DNS rejects malformed A and AAAA RDATA lengths":
  for typ in [dns.TYPE_A,dns.TYPE_AAAA]:
-  good = if typ == dns.TYPE_A: 4 else: 16
-  for n in [0,good - 1,good + 1]:
-   w = bytes.writer()
-   w.u16_be(3); w.u16_be(0x8180); w.u16_be(0); w.u16_be(1); w.u16_be(0); w.u16_be(0)
-   w.u8(0); w.u16_be(typ); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(n)
-   w.str(str.repeat("x", n).as_str())
-   rejected = false
-   _ = dns.decode(w.as_str()) !bad_dns { rejected = true }
+  good=if typ==dns.TYPE_A: 4 else: 16
+  for n in [0,good - 1,good+1]:
+   w=bytes.writer()
+   w.u16_be(3);w.u16_be(0x8180);w.u16_be(0);w.u16_be(1);w.u16_be(0);w.u16_be(0)
+   w.u8(0);w.u16_be(typ);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(n)
+   w.str(str.repeat("x",n).as_str())
+   rejected=false
+   _=dns.decode(w.as_str()) !bad_dns {rejected=true}
    assert(rejected)
 
 test "DNS preserves non-IN A and AAAA data":
- chaos = "\x05chaos\x00\x00\x0f"
- opaque = "\x01\x00\x02"
+ chaos="\x05chaos\x00\x00\x0f"
+ opaque="\x01\x00\x02"
  // RFC 1034 §3.6 gives Chaos A a domain name and a 16-bit address.
- msg = dns.Message{}
- msg.add_answer(dns.record("node.chaos", dns.TYPE_A, 3, 60, chaos))
- msg.add_answer(dns.record("node.test", dns.TYPE_AAAA, 0xff00, 60, opaque))
- wire = dns.encode_message(&msg)?
- decoded = dns.decode(wire)?
- a = decoded.answer(0) else trap()
- assert(a.rclass == 3 && a.rtype == dns.TYPE_A && a.rdata_bytes() == chaos)
- aaaa = decoded.answer(1) else trap()
- assert(aaaa.rclass == 0xff00 && aaaa.rtype == dns.TYPE_AAAA && aaaa.rdata_bytes() == opaque)
+ msg=dns.Message{}
+ msg.add_answer(dns.record("node.chaos",dns.TYPE_A,3,60,chaos))
+ msg.add_answer(dns.record("node.test",dns.TYPE_AAAA,0xff00,60,opaque))
+ wire=dns.encode_message(&msg)?
+ decoded=dns.decode(wire)?
+ a=decoded.answer(0) else trap()
+ assert(a.rclass==3&&a.rtype==dns.TYPE_A&&a.rdata_bytes()==chaos)
+ aaaa=decoded.answer(1) else trap()
+ assert(aaaa.rclass==0xff00&&aaaa.rtype==dns.TYPE_AAAA&&aaaa.rdata_bytes()==opaque)
 
 test "RFC 5952 recommends mixed notation for IPv4-mapped AAAA values":
- assert(dns.format_ipv6("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xc0\x00\x02\x01")? == "::ffff:192.0.2.1")
+ assert(dns.format_ipv6("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xc0\x00\x02\x01")? =="::ffff:192.0.2.1")
  assert(dns.format_ipv6("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff")? ==
   "::ffff:255.255.255.255")
 
-test "DNS message decoder validates CNAME RDATA": assert(_bad_known_rdata(dns.TYPE_CNAME, "\x03abc"))
-test "DNS message decoder validates MX RDATA": assert(_bad_known_rdata(dns.TYPE_MX, "\x00\x0a\x03abc"))
-test "DNS message decoder validates SRV RDATA": assert(_bad_known_rdata(dns.TYPE_SRV, "\x00\x05\x00\x0a\x01\xbb"))
-test "DNS message decoder validates TXT RDATA": assert(_bad_known_rdata(dns.TYPE_TXT, "\x03x"))
+test "DNS message decoder validates CNAME RDATA": assert(_bad_known_rdata(dns.TYPE_CNAME,"\x03abc"))
+test "DNS message decoder validates MX RDATA": assert(_bad_known_rdata(dns.TYPE_MX,"\x00\x0a\x03abc"))
+test "DNS message decoder validates SRV RDATA": assert(_bad_known_rdata(dns.TYPE_SRV,"\x00\x05\x00\x0a\x01\xbb"))
+test "DNS message decoder validates TXT RDATA": assert(_bad_known_rdata(dns.TYPE_TXT,"\x03x"))
 test "DNS message decoder validates SOA RDATA":
- assert(_bad_known_rdata(6, ""))
- r19 = _soa_rdata(19); r20 = _soa_rdata(20); r21 = _soa_rdata(21)
- assert(_bad_known_rdata(6, r19.as_str()))
- assert(_bad_known_rdata(6, r21.as_str()))
- assert(!_bad_known_rdata(6, r20.as_str()))
+ assert(_bad_known_rdata(6,""))
+ r19=_soa_rdata(19);r20=_soa_rdata(20);r21=_soa_rdata(21)
+ assert(_bad_known_rdata(6,r19.as_str()))
+ assert(_bad_known_rdata(6,r21.as_str()))
+ assert(!_bad_known_rdata(6,r20.as_str()))
 
 test "DNS message decoder rejects compressed and malformed DNAME RDATA":
- assert(_bad_known_rdata(39, "\x03abc"))
- w = bytes.writer()
- w.u16_be(1); w.u16_be(0x8180); w.u16_be(1); w.u16_be(1); w.u16_be(0); w.u16_be(0)
- w.str("\x03www\x07example\x00"); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN)
- w.u16_be(0xc00c); w.u16_be(39); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(2); w.u16_be(0xc00c)
- rejected = false
- _ = dns.decode(w.as_str()) !bad_dns { rejected = true }
+ assert(_bad_known_rdata(39,"\x03abc"))
+ w=bytes.writer()
+ w.u16_be(1);w.u16_be(0x8180);w.u16_be(1);w.u16_be(1);w.u16_be(0);w.u16_be(0)
+ w.str("\x03www\x07example\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(39);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(2);w.u16_be(0xc00c)
+ rejected=false
+ _=dns.decode(w.as_str()) !bad_dns {rejected=true}
  assert(rejected)
 
 test "DNS DNAME RDATA stays an uncompressed source for later name pointers":
- w = bytes.writer()
- w.u16_be(1); w.u16_be(0x8180); w.u16_be(1); w.u16_be(2); w.u16_be(0); w.u16_be(0)
- w.str("\x03www\x07example\x00"); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN)
- w.u16_be(0xc00c); w.u16_be(39); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(16)
+ w=bytes.writer()
+ w.u16_be(1);w.u16_be(0x8180);w.u16_be(1);w.u16_be(2);w.u16_be(0);w.u16_be(0)
+ w.str("\x03www\x07example\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(39);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(16)
  w.str("\x06target\x07example\x00")
- w.u16_be(0xc029); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN); w.u32_be(60); w.u16_be(4); w.u32_be(0x01020304)
- m = dns.decode(w.as_str())?
- assert(m.answers.len == 2 && m.answers[1].name_str() == "target.example")
+ w.u16_be(0xc029);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ m=dns.decode(w.as_str())?
+ assert(m.answers.len==2&&m.answers[1].name_str()=="target.example")
 
 test "The DNS wire limit includes the root and counts escaped octets once":
- label = str.repeat("\\255", 63)
- raw = str.repeat("\xff", 63)
- tail = str.repeat("x", 60)
- name = f"{label}.{label}.{label}.{tail}\\."
- expected = f"p\x3f{raw}\x3f{raw}\x3f{raw}\x3d{tail}.\x00"
- out = str.buf_from("p")
- dns.encode_name_into(f"{name}.", &out)?
- assert(out.len == 1 + dns.MAX_NAME_LEN && out == expected)
- for suffix in ["x", ".x"]:
-  dns.encode_name_into(f"{name}{suffix}", &out) !bad_name { assert(out == expected); continue }
+ label=str.repeat("\\255",63)
+ raw=str.repeat("\xff",63)
+ tail=str.repeat("x",60)
+ name=f"{label}.{label}.{label}.{tail}\\."
+ expected=f"p\x3f{raw}\x3f{raw}\x3f{raw}\x3d{tail}.\x00"
+ out=str.buf_from("p")
+ dns.encode_name_into(f"{name}.",&out)?
+ assert(out.len==1+dns.MAX_NAME_LEN&&out==expected)
+ for suffix in ["x",".x"]:
+  dns.encode_name_into(f"{name}{suffix}",&out) !bad_name {assert(out==expected);continue}
   trap()
 
 test "An SOA mailbox can reuse the primary server name in the same record":
  // MNAME begins at 33. Its example.org suffix at 36 ends in a pointer to the question.
- for tail in [19, 20, 21]:
-  w = bytes.writer()
-  w.u16_be(1); w.u16_be(0x8400); w.u16_be(1); w.u16_be(1); w.u32_be(0)
-  w.str("\x03org\x00"); w.u16_be(dns.TYPE_SOA); w.u16_be(dns.CLASS_IN)
-  w.u16_be(0xc00c); w.u16_be(dns.TYPE_SOA); w.u16_be(dns.CLASS_IN); w.u32_be(120); w.u16_be(26 + tail)
+ for tail in [19,20,21]:
+  w=bytes.writer()
+  w.u16_be(1);w.u16_be(0x8400);w.u16_be(1);w.u16_be(1);w.u32_be(0)
+  w.str("\x03org\x00");w.u16_be(dns.TYPE_SOA);w.u16_be(dns.CLASS_IN)
+  w.u16_be(0xc00c);w.u16_be(dns.TYPE_SOA);w.u16_be(dns.CLASS_IN);w.u32_be(120);w.u16_be(26+tail)
   w.str("\x02ns\x07example\xc0\x0c\x0ahostmaster\xc0\x24")
   for _..tail: w.u8(0)
-  server = str.buf_new()
-  off = dns.decode_name(w.as_str(), 33, &server)?
-  assert(server == "ns.example.org" && off == 46)
-  mailbox = str.buf_from("mail/")
-  end = dns.decode_name(w.as_str(), off, &mailbox) !bad_dns { assert(tail != 20 && mailbox == "mail/"); continue }
-  assert(tail == 20 && end == 59 && mailbox == "mail/hostmaster.example.org")
+  server=str.buf_new()
+  off=dns.decode_name(w.as_str(),33,&server)?
+  assert(server=="ns.example.org"&&off==46)
+  mailbox=str.buf_from("mail/")
+  end=dns.decode_name(w.as_str(),off,&mailbox) !bad_dns {assert(tail!=20&&mailbox=="mail/");continue}
+  assert(tail==20&&end==59&&mailbox=="mail/hostmaster.example.org")

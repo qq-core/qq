@@ -2,7 +2,7 @@
 /// Zero `trust`, zero `uses mem`. Protects against compression pointer cycles,
 /// compression bombs, forged RR counts, truncated packets, and malformed names.
 
-import std/bytes: write_u16_be, write_u32_be, read_u16_be, read_u32_be, writer
+import std/bytes: write_u16_be,write_u32_be,read_u16_be,read_u32_be,writer
 import std/dns_name
 import std/_dns_ipv6
 import std/str
@@ -37,7 +37,7 @@ const MAX_NAME_LEN uint=dns_name.MAX_NAME_LEN
 const MAX_LABEL_LEN uint=dns_name.MAX_LABEL_LEN
 const MAX_JUMPS uint=dns_name.MAX_JUMPS
 const MAX_RECORDS uint=dns_name.MAX_RECORDS
-const _MAX_WIRE = 65535
+const _MAX_WIRE=65535
 
 /// 12-byte RFC 1035 DNS wire header.
 struct Header: id,flags,qdcount,ancount,nscount,arcount uint
@@ -160,7 +160,7 @@ _take_opt(allowed *bool,name,data str) bool:
  i=0
  while i<data.len:
   if data.len-i<4: return false
-  n=read_u16_be(data,i+2); i+=4
+  n=read_u16_be(data,i+2);i+=4
   if n>data.len-i: return false
   i+=n
  true
@@ -258,8 +258,8 @@ decode(pkt const []byte,max_name_bytes ?uint=none) Message!bad_dns uses alloc:
  answers=vec.with_cap<Record>(hdr.ancount)
  authorities=vec.with_cap<Record>(hdr.nscount)
  additionals=vec.with_cap<Record>(hdr.arcount)
- local byte[dns_name.LOCAL_BYTES]; extra=vec.new<byte>()
- names=dns_name.names(if total>1 || total>hdr.qdcount: pkt.len else: 0,max_name_bytes??(pkt.len*20),local[..],&extra)
+ local byte[dns_name.LOCAL_BYTES];extra=vec.new<byte>()
+ names=dns_name.names(if total>1||total>hdr.qdcount: pkt.len else: 0,max_name_bytes??(pkt.len*20),local[..],&extra)
  off=12
  for _..hdr.qdcount:
   qname=Buf{}
@@ -327,7 +327,7 @@ decode_srv(pkt const []byte,rdata const []byte,rdata_off uint) Srv!bad_dns uses 
  weight=read_u16_be(rdata,2)
  port=read_u16_be(rdata,4)
  target=Buf{}
- off=rdata_off+6; limit=rdata_off+rdata.len
+ off=rdata_off+6;limit=rdata_off+rdata.len
  end=dns_name.decode_name_uncompressed(pkt,off,limit,&target) !bad_dns {
   dns_name.decode_name(pkt[..limit],off,&target)?
  }
@@ -382,7 +382,7 @@ test "dns multi-hop compression, MX, SRV, TXT, and CNAME decoding":
  assert(mx_pref==10&&mx_host.as_str()=="mail.example.com")
  srv=decode_srv(pkt,msg.answers[1].rdata.as_str(),msg.answers[1].rdata_off)?
  assert(srv.priority==5&&srv.weight==10&&srv.port==443&&srv.target.as_str()=="api.example.com")
- txt=decode_txt(msg.answers[2].rdata.as_str())?; assert(txt.as_str()=="v=spf1 all")
+ txt=decode_txt(msg.answers[2].rdata.as_str())?;assert(txt.as_str()=="v=spf1 all")
  // CNAME/domain RDATA pointer decompression check
  w2=writer()
  w2.u16_be(0x0002);w2.u16_be(0x8180);w2.u16_be(1);w2.u16_be(1);w2.u16_be(0);w2.u16_be(0)
@@ -432,7 +432,7 @@ test "dns hardened rejection of pointer cycles, bombs, truncation, and bad names
  trunc_rr="\x00\x01\x81\x80\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x01\x02"
  bad=false;_=decode(trunc_rr) !bad_dns {bad=true};assert(bad)
  // Bytes after the counted sections are outside the RFC 1035 message.
- trailing_buf=encode_query(0x77,TYPE_A,"trailing.example")?; trailing_buf.push_byte(0)
+ trailing_buf=encode_query(0x77,TYPE_A,"trailing.example")?;trailing_buf.push_byte(0)
  bad=false;_=decode(trailing_buf.as_str()) !bad_dns {bad=true};assert(bad)
  // 7. Invalid names: interior empty label, >63B label, control byte, NUL
  long64="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -483,11 +483,11 @@ test "dns label escaping, strict pointer targets, OPT validation, and raw octets
  bad=false;_=decode(mid2.as_str()) !bad_dns {bad=true};assert(bad)
  // RFC 6891 permits one OPT record in the additional section, with the root owner.
  for i..4:
-  opt=writer(); opt.u16_be(1); opt.u16_be(0x8180); opt.u16_be(0)
-  opt.u16_be((i==0) as uint); opt.u16_be((i==1) as uint)
+  opt=writer();opt.u16_be(1);opt.u16_be(0x8180);opt.u16_be(0)
+  opt.u16_be((i==0) as uint);opt.u16_be((i==1) as uint)
   opt.u16_be(if i<2: 0 else: i-1)
   for _..(if i==3: 2 else: 1):
    if i==2: opt.str("\x01x")
-   opt.u8(0); opt.u16_be(TYPE_OPT); opt.u16_be(4096); opt.u32_be(0); opt.u16_be(0)
-  bad=false; _=decode(opt.as_str()) !bad_dns: bad=true
+   opt.u8(0);opt.u16_be(TYPE_OPT);opt.u16_be(4096);opt.u32_be(0);opt.u16_be(0)
+  bad=false;_=decode(opt.as_str()) !bad_dns: bad=true
   assert(bad)
