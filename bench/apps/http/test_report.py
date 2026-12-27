@@ -18,20 +18,22 @@ def batch(remaining):
     for i in range(12):
         row(0.25 + i * 0.25, 0, 0.25)
     row(3.5, 0, 0.75)
-    # A request starting exactly at the last first reply is one of the ten longest remaining requests.
+    # The start at the cutoff and the penultimate start both contribute to the upper tail.
+    # The penultimate reply finishes after the final request starts.
     for i in range(remaining):
-        duration = 0.25 if i == 0 else 0.125 if i >= remaining - 9 else 0.03125
+        duration = 0.125 if i < 10 else 0.75 if i == remaining - 2 else 0.03125
         row(4 + i * 0.25, 0, duration)
     return "\n".join(rows).encode("ascii"), 2, len(rows) - 1, len(rows) - 1
 
 
 class FirstRepliesTest(unittest.TestCase):
-    def test_replay_pairs_each_start_with_its_duration(self):
-        data = batch(MIN_AFTER_FIRST_REPLIES)
-        old = metrics(*data)
-        self.assertEqual(old["after_first_wave"], MIN_AFTER_FIRST_REPLIES)
-        self.assertEqual(old["latency_us"]["p99.9"], 250_000)
-        self.assertEqual(p999_after_first_replies(data[0], old["after_first_wave"]), 125_000)
+    def test_replay_keeps_cutoff_start_and_drain_completions(self):
+        count = MIN_AFTER_FIRST_REPLIES + 3
+        data = batch(count)
+        sample = metrics(*data)
+        self.assertEqual(sample["after_first_wave"], count)
+        self.assertEqual(sample["latency_us"]["p99.9"], 250_000)
+        self.assertEqual(p999_after_first_replies(data[0], count), 125_000)
 
     def test_too_few_requests_for_tail_percentile(self):
         data = batch(MIN_AFTER_FIRST_REPLIES - 1)

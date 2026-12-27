@@ -134,7 +134,9 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     line("Closed-loop batches include connection establishment. Throughput uses the span from the first request start to the last response completion. Each latency is the complete batch’s zero-based order statistic at floor(p × N), in microseconds. Cells show the median across batches and the inclusive 25th–75th percentiles in brackets.")
     line()
     if after_first_replies:
-        line("The last column includes requests that start at or after the last connection receives its first reply. "
+        line("The last column includes requests that start at or after the latest completion "
+             "of a request with recorded connection setup. It uses their full latencies, "
+             "including replies that finish after the final request starts. "
              f"It requires at least {MIN_AFTER_FIRST_REPLIES:,} such requests per batch. "
              "Parentheses give the number of qualifying batches.")
         line()
@@ -213,7 +215,8 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--json", action="store_true", help="show per-condition statistics as JSON")
     parser.add_argument("--after-first-replies", action="store_true",
-                        help="also show p99.9 for requests after all connections receive their first reply")
+                        help="show p99.9 of full latencies for requests starting at or after the latest completion "
+                             "of a request with recorded connection setup, including replies during batch drain")
     parser.add_argument("--pause-file", type=Path)
     args = parser.parse_args()
     build, out = args.build, args.out
