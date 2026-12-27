@@ -1,6 +1,7 @@
 /// Compact macOS libSystem.B.dylib AArch64 runtime thunks (matching `src/backend/aarch64/runtime.rs`).
 
 import a64_asm.*
+import a64_long_eq
 RT_ALLOC = 1; RT_REALLOC = 2; RT_FREE = 3; RT_WRITE_FD = 4; RT_READ_FD = 5; RT_EXIT = 6
 RT_CLOSE_FD = 7; RT_OPEN_FD = 8; RT_FILE_SIZE = 9; RT_FILE_EXISTS = 10; RT_REMOVE_FILE = 11
 RT_MKDIR = 12; RT_CHMOD_EXEC = 13; RT_ARGS_LEN = 14; RT_ARG = 15; RT_GETENV = 16
@@ -142,7 +143,7 @@ emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,n
   launch=a64_rt_proc.emit_launch(a,imps,ro,rpos[RT_ALLOC])
   if _bit(used,RT_RUN_PROC): rpos[RT_RUN_PROC]=a64_rt_proc.emit_run(a,imps,launch)
   if need_cap: rpos[RT_COUNT]=a64_rt_cap.emit_capture(a,imps,launch)
- if _bit(used, RT_STR_EQ): rpos[RT_STR_EQ] = _emit_str_eq(a, imps)
+ if _bit(used, RT_STR_EQ): rpos[RT_STR_EQ] = _emit_str_eq(a)
  if _bit(used, RT_PATH_KIND): rpos[RT_PATH_KIND] = _emit_path_kind(a, imps, cstr_pos)
  if _bit(used, RT_READ_DIR): rpos[RT_READ_DIR] = _emit_read_dir(a, imps, cstr_pos, trap_pos)
  if _bit(used, RT_RENAME): rpos[RT_RENAME] = _emit_rename(a, imps, cstr_pos)
@@ -326,7 +327,7 @@ _emit_print_f(a *Asm, imps *Vec<str>, ro *Buf) uint:
  a.ldp_off(29, 30, 31, 48); a.add_imm(31, 31, 64); a.ret()
  p
 
-_emit_str_eq(a *Asm, imps *Vec<str>) uint:
+_emit_str_eq(a *Asm) uint:
  p = a.pos()
  a.cmp(1, 3); j_ne = a.reserve()
  j_z = a.reserve()
@@ -358,11 +359,7 @@ _emit_str_eq(a *Asm, imps *Vec<str>) uint:
  a.ldr_uoff(4,0,2,0);a.ldr_uoff(5,2,2,0);a.cmp(4,5);a.cset(0,CC_EQ);a.ret()
  a.patch_tbz_here(j_one,1,1);a.patch_cbz_here(j_z,1);a.patch_cc_here(j_same,CC_EQ);a.movz(0,1,0);a.ret()
  a.patch_cc_here(j_slow, CC_HI)
- a.stp_pre(29, 30, 31, -16)
- a.mov_reg(3, 1); a.mov_reg(1, 2); a.mov_reg(2, 3)
- call_imp(a, imps, "_memcmp")
- a.cmp32(0, 31); a.cset(0, CC_EQ)
- a.ldp_post(29, 30, 31, 16); a.ret()
+ a64_long_eq.emit(a)
  a.patch_cc_here(j_ne, CC_NE); a.patch_cbnz_here(j_ne16, 4); a.patch_cc_here(j_ne1, CC_NE); a.movz(0, 0, 0); a.ret()
  p
 
