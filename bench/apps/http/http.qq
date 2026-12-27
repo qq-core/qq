@@ -23,16 +23,19 @@ Worker.update(req const *http.Req) ?Totals uses alloc sync:
  r=(*table)[u.region+63].add(u.units)
  Totals{u.account u.region a+u.units r+u.units}
 
+reject(c *http.Conn) bool uses alloc io net:
+ c.write_resp(400,"application/json","{}",true) !net: return false
+ c.is_open()
+
 Worker.service(c *http.Conn,body *str.Buf,ready uint) bool uses alloc io net sync:
  while c.is_open():
-  req=c.read_req(1024,ready=ready) !_: return false
+  req=c.read_req(1024,ready=ready) !limit: return reject(c) !_: return false
   ready=0
   if totals=update(&req):
    body.clear()
    serde.to_json(&totals,body)
    c.write_resp(200,"application/json",body.as_str(),true) !_: return false
-  else:
-   c.write_resp(400,"application/json","{}",true) !_: return false
+  elif !reject(c): return false
   if c.buffered()==0: return c.is_open()
  false
 
@@ -55,27 +58,21 @@ serve(w Worker) uses alloc io net sync:
  poll.add(w.fd,net.POLL_IN)
  while true:
   n=poll.wait(-1) !net: return
-  dead.clear()
   for k..n:
-   if poll.ready_at(k) as slot:
-    ready=poll.revents(slot)
-    if ready!=0:
-     if slot==0:
-      w.accept(&clients,&poll)
-     elif slot>0:
-      i=slot-1
-      if i<clients.len&&!w.service(&clients[i],&body,ready):
-       dead.push(i)
-  if dead.len!=0:
-   dead.sort()
-   k=dead.len
-   while k>0:
-    k--
-    i=dead[k]
-    last=clients.len-1
-    _old=clients.swap_remove(i)
-    if i<clients.len: _=poll.set(i+1,clients[i].fd(),net.POLL_IN)
-    _=poll.set(last+1,-1,0)
+   slot=poll.ready_at(k) else continue
+   ready=poll.revents(slot)
+   if ready==0: continue
+   if slot==0:
+    w.accept(&clients,&poll)
+    continue
+   i=slot-1
+   if i<clients.len&&!w.service(&clients[i],&body,ready): dead.push(i)
+  // Remove high slots first so a swap cannot move a pending removal.
+  if dead.len>1: dead.sort()
+  while i=dead.pop():
+   _old=clients.swap_remove(i)
+   if i<clients.len: _=poll.set(i+1,clients[i].fd(),net.POLL_IN)
+   _=poll.set(clients.len+1,-1,0)
 
 !main() uses io net alloc sync:
  workers=str.parse_u64_strict(arg(1))?

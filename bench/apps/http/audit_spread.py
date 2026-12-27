@@ -2,6 +2,7 @@
 
 import csv
 import argparse
+from collections import deque
 import gzip
 from hashlib import sha256
 import json
@@ -14,7 +15,6 @@ HERE = Path(__file__).resolve().parent
 
 ARMS = ["qq", "hyper", "nethttp", "fasthttp", "c", "blood"]
 CONNECTIONS = [64, 512, 4096]
-WORKERS = [1, 2]
 PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
 HEADER = ["request-start", "DNS", "DNS+dialup", "Response-delay", "request-duration", "bytes", "status"]
 
@@ -49,17 +49,22 @@ def bodies(tasks):
                     for a, r, u in tasks)
 
 
-def schedule(names, rounds):
+def schedule(names, rounds, workers):
     rng = random.Random(20261224)
-    cells = [(c, w) for c in CONNECTIONS for w in WORKERS]
+    cells = [(c, w) for c in CONNECTIONS for w in workers]
     orders = {cell: rng.sample(names, len(names)) for cell in cells}
     for iteration in range(rounds):
         rng.shuffle(cells)
-        for c, workers in cells:
-            order = orders[(c, workers)]
-            offset = iteration % len(order)
-            for name in order[offset:] + order[:offset]:
-                yield [iteration, c, workers, name]
+        for c, n in cells:
+            ring = deque(orders[(c, n)])
+            ring.rotate(-iteration)
+            row = []
+            while ring:
+                row.append(ring.popleft() if len(row) % 2 == 0 else ring.pop())
+            if len(row) % 2 and iteration // len(row) % 2:
+                row.reverse()
+            for name in row:
+                yield [iteration, c, n, name]
 
 
 def digit_sum(start, step, count):
@@ -154,29 +159,39 @@ def main():
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--oha", default="oha", help="the exact oha executable used for the run")
+    parser.add_argument("--server-cpus", type=int, nargs="+", default=[28, 29])
+    parser.add_argument("--load-cpus", type=int, nargs="+", default=[30, 31])
+    parser.add_argument("--build-cpus", type=int, nargs="+", default=[28, 29])
+    parser.add_argument("--rounds", type=int, default=9)
     args = parser.parse_args()
     build, out = args.build, args.out
+    workers = list(range(1, len(args.server_cpus) + 1))
+    cpus = args.server_cpus + args.load_cpus
+    require(len(cpus) == len(set(cpus)), "CPU overlap")
     settings = read(out / "settings.json")
     manifest = read(build / "build.json")
     complete = read(out / "complete.json")
-    require(settings["profile"] == "spread" and settings["rounds"] == 9, "settings")
-    require(settings["connections"] == CONNECTIONS and settings["workers"] == WORKERS, "grid")
+    require(settings["profile"] == "spread" and settings["rounds"] == args.rounds >= 9, "settings")
+    require(settings["smoke"] is False and settings["requests"] >= 100_000, "full batches")
+    require(settings["connections"] == CONNECTIONS and settings["workers"] == workers, "grid")
     require(settings["build"] == digest(build / "build.json"), "manifest hash")
     require(complete["settings"] == digest(out / "settings.json"), "settings seal")
     require(complete["controls"] == digest(out / "controls.json"), "control seal")
     require(complete["samples"] == digest(out / "samples.ndjson"), "sample seal")
-    require(manifest["build_cpus"] == [28, 29], "build CPUs")
+    require(manifest["build_cpus"] == args.build_cpus, "build CPUs")
     names = list(manifest["arms"])
-    require(names and set(names) <= set(ARMS), "servers")
+    require("qq" in names and set(names) <= set(ARMS), "servers")
     verify_qq_receipt(build, manifest)
-    require(settings["hardware"]["server_cpus"] == [28, 29], "server CPUs")
-    require(settings["hardware"]["load_cpus"] == [30, 31], "load CPUs")
+    require(settings["hardware"]["server_cpus"] == args.server_cpus, "server CPUs")
+    require(settings["hardware"]["load_cpus"] == args.load_cpus, "load CPUs")
+    siblings = settings["hardware"]["siblings"]
+    require(len(siblings) == len(set(siblings)) == len(cpus), "physical cores")
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     require(oha.is_file() and settings["oha"]["sha256"] == digest(oha), "oha")
-    for field in ("root_unsafe_blocks", "root_uses_mem", "ownership_errors", "possible_leaks"):
-        require(manifest["tools"]["qq"]["safety"][field] == 0, field)
-    require(manifest["tools"]["qq"]["safety"].get("root_extern", manifest["tools"]["qq"]["safety"].get("extern")) == 0,
-            "root extern")
+    for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks",
+                  "disproved"):
+        count = manifest["tools"]["qq"]["safety"][field]
+        require(type(count) is int and count == 0, field)
     for path, expected in manifest["harness"].items():
         require(digest(HERE / path) == expected, (path, "harness"))
     for name, arm in manifest["arms"].items():
@@ -184,7 +199,7 @@ def main():
         for path, expected in arm["files"].items():
             require(digest(HERE / path) == expected, (name, path))
     controls = read(out / "controls.json")
-    require(set(controls) == {f"{name}-{workers}" for name in names for workers in WORKERS}, "controls")
+    require(set(controls) == {f"{name}-{n}" for name in names for n in workers}, "controls")
     require(len(set(controls.values())) == 1, "control values")
     payloads = [bodies(workload(i)) for i in range(settings["rounds"])]
     for index, payload in enumerate(payloads):
@@ -192,18 +207,21 @@ def main():
         require(path.read_bytes() == payload and sha256(payload).hexdigest() == settings["inputs"][index],
                 (path, "input"))
     records = [json.loads(line) for line in (out / "samples.ndjson").read_text().splitlines()]
-    jobs = list(schedule(names, settings["rounds"]))
-    per_round = len(CONNECTIONS) * len(WORKERS) * len(names)
+    jobs = list(schedule(names, settings["rounds"], workers))
+    per_round = len(CONNECTIONS) * len(workers) * len(names)
     require(len(records) == len(jobs) == complete["count"] == per_round * settings["rounds"], "sample count")
     require([row["id"] for row in records] == jobs, "schedule")
     for index, row in enumerate(records):
-        iteration, connections, workers, name = jobs[index]
+        iteration, connections, n, name = jobs[index]
         require(row["binary_sha256"] == manifest["arms"][name]["binary_sha256"], (index, "binary"))
         require(row["input_sha256"] == settings["inputs"][iteration], (index, "input digest"))
-        require(row["server_cpus"] == [28, 29][:workers] and row["load_cpus"] == [30, 31],
+        require(row["server_cpus"] == args.server_cpus[:n] and row["load_cpus"] == args.load_cpus,
                 (index, "CPU sets"))
         require(row["connections"] == connections and row["requests"] == settings["requests"],
                 (index, "load"))
+        for field in ("vmhwm_kib", "peak_kib", "end_kib"):
+            reading = row[field]
+            require(reading is None or (type(reading) is int and reading > 0), (index, field))
         replay_csv(out / f"{index:04d}.csv.gz", row, workload(iteration))
         if (index + 1) % per_round == 0:
             print(index + 1, "of", len(records), "independently replayed", flush=True)

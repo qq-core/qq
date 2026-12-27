@@ -50,12 +50,13 @@ def send(conn, body, status=200, method="POST", path="/usage", split=False):
     return data
 
 
-def check_pipeline(port):
+def check_pipeline(port, digest):
     """Send several requests before reading replies and reuse the same socket."""
     a, r = 2, 3
-    batch = ((usage(a, r, 5), 200, totals(a, r, 5, 5)),
+    # Two full-size JSON bodies force the pipeline across a 2 KiB read boundary.
+    batch = ((usage(a, r, 5).ljust(1024), 200, totals(a, r, 5, 5)),
              (usage(a, r, 0), 400, b"{}"),
-             (usage(a, r, 17), 200, totals(a, r, 22, 22)))
+             (usage(a, r, 17).ljust(1024), 200, totals(a, r, 22, 22)))
     followup = (usage(a, r, 1), 200, totals(a, r, 23, 23))
 
     def request(body):
@@ -74,6 +75,11 @@ def check_pipeline(port):
                 require(headers.get("Content-Length") == str(len(expected)), headers.items())
                 actual = reader.read(len(expected))
                 require(actual == expected, (actual, expected))
+                digest.update(actual + b"\n")
+        # The next client batch checks both counters still start at zero.
+        conn.sendall(request(usage(7, 23, 3).ljust(1025)))
+        line = reader.readline(1024)
+        require(line.startswith((b"HTTP/1.1 400 ", b"HTTP/1.1 413 ")), ("body limit", line))
 
 
 def contract(port):
@@ -100,7 +106,7 @@ def contract(port):
     finally:
         conn.close()
 
-    check_pipeline(port)
+    check_pipeline(port, digest)
 
     # Each request gets one distinct total per counter. The two increments can interleave.
     barrier = threading.Barrier(8, timeout=10)

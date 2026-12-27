@@ -4,20 +4,22 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Page counters can round a small server down to zero. Keep this snapshot separate.
-static long resident(pid_t pid) {
+// Read the server after its state checks, while it still has an address space.
+static long resident(pid_t pid, const char *file, const char *field) {
     char path[64], line[256];
-    snprintf(path, sizeof path, "/proc/%d/smaps_rollup", pid);
+    snprintf(path, sizeof path, "/proc/%d/%s", pid, file);
     FILE *f = fopen(path, "r");
     if (!f) return 0;
     long kib = 0;
+    size_t len = strlen(field);
     while (fgets(line, sizeof line, f))
-        if (sscanf(line, "Rss: %ld kB", &kib) == 1) break;
+        if (!strncmp(line, field, len) && sscanf(line + len, "%ld kB", &kib) == 1) break;
     fclose(f);
     return kib;
 }
@@ -46,9 +48,10 @@ int main(int argc, char **argv) {
     int event, status;
     struct rusage usage;
     if (sigwait(&events, &event) || event != SIGTERM) return 125;
-    long current = resident(pid);
+    long hwm = resident(pid, "status", "VmHWM:");
+    long current = resident(pid, "smaps_rollup", "Rss:");
     if (kill(pid, SIGTERM) || wait4(pid, &status, 0, &usage) != pid) return 125;
     if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGTERM) return 125;
-    printf("RSS_KIB %ld %ld\n", usage.ru_maxrss, current);
+    printf("RSS_KIB %ld %ld %ld\n", hwm, usage.ru_maxrss, current);
     return 0;
 }

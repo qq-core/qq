@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 from agent_cost.compare_langs import tokenize_batch
+from apps.flagship import check_qq as check_app
 
 LABEL = {
     "qq": "qq",
@@ -53,18 +54,12 @@ def inputs(name):
 
 def check_qq(qq, seed):
     src = HERE / "http.qq"
-    sp.run([qq, "fmt", "--check", src], check=True)
-    sp.run([qq, "check", "--dead", "--warn-leaks", src], check=True)
+    safety = check_app(qq, src)
     if seed:
         sp.run([seed, "check", "--dead", src], check=True)
-    safety = json.loads(sp.check_output([qq, "safety", "--json", src]))
-    require(safety["ok"] is True, "qq safety failed")
-    # Older compilers only emit the stronger whole-program extern count.
-    counts = ["root_unsafe_blocks", "root_uses_mem", "ownership_errors", "possible_leaks"]
-    counts.append("root_extern" if "root_extern" in safety else "extern")
-    for field in counts:
-        require(safety[field] == 0, (field, safety[field]))
-    return {k: safety[k] for k in counts + ["reachable_trust_count", "reachable_extern_count"]}
+    counts = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks",
+              "disproved", "reachable_trust_count", "reachable_extern_count")
+    return {key: safety[key] for key in counts}
 
 
 def token_counts(qq, names):
@@ -239,7 +234,7 @@ def main():
         require(tools["qq"]["sha256"] == digest(args.qq), "qq compiler changed during build")
         require(tools["qq"]["std"] == fingerprints(tools["qq"]["std"], ROOT / "std"), "SDK source changed")
     commit = sp.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()
-    files = fingerprints(["check.py", "build.py", "measure.c", "load.py", "run.py"])
+    files = fingerprints(["../flagship.py", "check.py", "build.py", "measure.c", "load.py", "run.py"])
     manifest = dict(base_commit=commit, tools=tools, arms=rows, build_cpus=args.cpus, harness=files,
                     launcher_sha256=digest(launcher))
     (out / "build.json").write_text(json.dumps(manifest, indent=2) + "\n")

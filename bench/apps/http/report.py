@@ -7,7 +7,7 @@ from statistics import median, quantiles
 
 from build import digest
 from check import require
-from load import PERCENTILES
+from load import PERCENTILES, RSS
 from run import read, schedule, seal, verify, verify_controls, verify_rows
 
 
@@ -26,7 +26,7 @@ def summarize(manifest, cfg, rows):
                 selected = [row for row in rows if row["id"][1:] == [c, n, name]]
                 require(len(selected) == cfg["rounds"], (n, c, name))
                 result = dict(name=name, workers=n, connections=c, binary_sha256=arm["binary_sha256"])
-                for k in ("rps", "peak_kib", "end_kib", "span_s", "max_dial_ms", "first_wave_ms", "after_first_wave",
+                for k in ("rps", *RSS, "span_s", "max_dial_ms", "first_wave_ms", "after_first_wave",
                           "avg_inflight", "startup_fraction"):
                     result[k] = spread([row[k] for row in selected])
                 for p in PERCENTILES:
@@ -65,14 +65,26 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note=""):
 
     line("# qq-http " + ("smoke check" if cfg["smoke"] else "private pilot"))
     line()
-    line(f'{total:,} HTTP/1.1 requests in {len(rows)} batches of {cfg["requests"]:,}, {count} interleaved rounds per configuration. The order rotates within each concurrency and worker group.')
+    block = len(arms) * (2 if len(arms) % 2 else 1)
+    line(f'{total:,} HTTP/1.1 requests in {len(rows)} batches of {cfg["requests"]:,}. '
+         f'Each configuration ran {count} {"round" if count == 1 else "rounds"}.')
+    if len(arms) > 1 and not cfg["smoke"]:
+        line()
+        line(f"Each block of {block} rounds balances positions and immediate predecessors within each configuration. "
+             f"In this run {count - count % block} of {count} rounds belong to complete blocks.")
     line()
     if cfg["profile"] == "hot":
         line("Every batch updates one account and one region. The pair and increment change each round. Both independent atomic counters are hot.")
     else:
         line("oha randomly chooses from the same 54 account and region pairs for every implementation in a round. Each pair has its own increment. Counter probes recover each observed frequency. The random draw sequence can differ across batches.")
     line()
-    line(f'{hw["model"]}, Linux {hw["kernel"]}. Server workers use the first one through {len(hw["server_cpus"])} CPUs of {hw["server_cpus"]}. {cfg["oha"]["version"]} runs on {hw["load_cpus"]}. These are distinct physical cores. Worker counts specify the runtime budget. A runtime can also create helper threads.')
+    line(f'{hw["model"]}, Linux {hw["kernel"]}. Each server uses the first CPU in {hw["server_cpus"]} '
+         f'for one worker and one additional CPU per extra worker. {cfg["oha"]["version"]} runs on {hw["load_cpus"]}. '
+         'These are distinct physical cores. A runtime can also create helper threads.')
+    cpus = hw["server_cpus"] + hw["load_cpus"]
+    settings = [f'{cpu} {value or "unknown"}' for cpu, value in zip(cpus, hw["governors"], strict=True)]
+    line()
+    line(f'CPU frequency governors were {", ".join(settings)}.')
     line()
     if note:
         line(note)
@@ -90,16 +102,21 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note=""):
     line()
     line("The generator starts clients without a synchronized barrier. In flight is summed request duration divided by batch span. Startup counts requests that began before every connection had returned its first response. The last dial column gives the longest individual DNS plus connect duration.")
     line()
-    missing = sum(r["peak_kib"] is None for r in rows)
-    lower = sum(r["peak_kib"] is not None and r["end_kib"] is not None and r["peak_kib"] < r["end_kib"] for r in rows)
-    line(f"A static C launcher isolates each server under wait4. Linux can undercount small resident sets. {missing} peak readings were zero and are excluded as unavailable. {lower} positive peaks fell below the final smaps_rollup snapshot. Each memory column reports KiB and the count of available batches. The snapshot is sampled after the state checks.")
+    line("The launcher reads VmHWM and a final smaps_rollup RSS snapshot from the server after the counter checks. "
+         "It also records the wait4 peak on exit. Each column shows KiB and the number of positive readings. "
+         "Linux can undercount small resident sets.")
+    for field in ("vmhwm_kib", "peak_kib"):
+        lower = sum(r[field] is not None and r["end_kib"] is not None and r[field] < r["end_kib"] for r in rows)
+        line()
+        line(f'Of {len(rows)} batches, {sum(r[field] is None for r in rows)} lacked a {RSS[field]} reading '
+             f'and {lower} reported a value below the final RSS snapshot.')
     line()
     table(["Server", "Workers", "C", "In flight", "Startup %", "First replies ms", "Longest dial ms",
-           "wait4 peak KiB (n)", "End RSS KiB (n)"])
+           *(f"{title} KiB (n)" for title in RSS.values())])
     for row in results:
         item([labels[row["name"]], row["workers"], row["connections"], fmt(row, "avg_inflight", 1),
               fmt(row, "startup_fraction", 2, 100), fmt(row, "first_wave_ms", 2), fmt(row, "max_dial_ms", 2)] +
-             [f'{fmt(row, k)} ({row[k]["n"]})' for k in ("peak_kib", "end_kib")])
+             [f'{fmt(row, k)} ({row[k]["n"]})' for k in RSS])
     line()
     line("## Build and source")
     line()
@@ -131,6 +148,9 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note=""):
     for name, rec in tools.get("archives", {}).items():
         line(f'- `{name}.a` version {rec["version"]} has SHA-256 `{rec["sha256"]}`.')
     line()
+    line("The checks compare pipelined replies byte for byte up to the 1,024-byte body limit. "
+         "For 1,025 bytes they accept HTTP 400 or 413 and check that neither counter changed.")
+    line()
     line(f'Control digest `{control}`. Sample log SHA-256 `{sample_hash}`.')
     return "\n".join(lines) + "\n"
 
@@ -146,6 +166,12 @@ def main():
     cfg = read(out / "settings.json")
     require(cfg["build"] == digest(build / "build.json"), "build manifest changed")
     manifest = read(build / "build.json")
+    require("qq" in manifest["arms"], "an HTTP comparison requires a qq server")
+    if cfg["smoke"] is True:
+        require((cfg["rounds"], cfg["requests"]) == (1, 12_000), "expected one smoke round of 12,000 requests")
+    else:
+        require(cfg["smoke"] is False and cfg["rounds"] >= 9 and cfg["requests"] >= 100_000,
+                "HTTP comparisons require at least nine rounds of 100,000 requests")
     verify(build, manifest)
     names = list(manifest["arms"])
     jobs = list(schedule(names, cfg["connections"], cfg["workers"], cfg["rounds"]))

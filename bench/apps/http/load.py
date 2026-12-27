@@ -12,6 +12,7 @@ import time
 
 from check import contract, probe, require, response_bytes, usage
 
+RSS = {"vmhwm_kib": "VmHWM", "peak_kib": "wait4 peak", "end_kib": "End RSS"}
 PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
 HEADER = b"request-start,DNS,DNS+dialup,Response-delay,request-duration,bytes,status"
 
@@ -44,10 +45,11 @@ def server(measure, exe, cpus, result):
         yield port_line(proc.stdout)
         proc.terminate()
         out = proc.communicate(timeout=5)[0].split()
-        require(proc.returncode == 0 and len(out) == 3 and out[0] == b"RSS_KIB", (proc.returncode, out))
-        peak, current = map(int, out[1:])
-        result["end_kib"] = current if current > 0 else None
-        result["peak_kib"] = peak if peak > 0 else None
+        require(proc.returncode == 0 and len(out) == len(RSS) + 1 and out[0] == b"RSS_KIB", (proc.returncode, out))
+        for key, value in zip(RSS, out[1:], strict=True):
+            kib = int(value)
+            require(kib >= 0, (key, kib))
+            result[key] = kib or None
     finally:
         if proc.poll() is None:
             proc.kill()

@@ -13,14 +13,22 @@ import resource
 import shutil
 import sys
 
-from build import digest, fingerprints, tool
+from build import LABEL, ROOT, digest, fingerprints, tool
+from apps.flagship import check_compiler, order
 from check import bodies, require, response_bytes, workload
-from load import metrics, sample, validate
+from load import RSS, metrics, sample, validate
 
 
 def physical(cpu):
     topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
     return (topology / "thread_siblings_list").read_text().strip()
+
+
+def governor(cpu):
+    try:
+        return Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_governor").read_text().strip()
+    except OSError:
+        return None
 
 
 def hardware(server, client):
@@ -31,6 +39,7 @@ def hardware(server, client):
     model = next((s.split(":", 1)[1].strip() for s in Path("/proc/cpuinfo").read_text().splitlines()
                   if s.startswith("model name")), platform.machine())
     return dict(model=model, kernel=platform.release(), server_cpus=server, load_cpus=client, siblings=groups,
+                governors=[governor(cpu) for cpu in cpus],
                 somaxconn=int(Path("/proc/sys/net/core/somaxconn").read_text()))
 
 
@@ -38,9 +47,12 @@ def verify(build, manifest):
     require(manifest["harness"] == fingerprints(manifest["harness"]), "harness changed after build")
     require(digest(build / "measure") == manifest["launcher_sha256"], "launcher changed after build")
     for name, row in manifest["arms"].items():
-        if "receipt_sha256" in row:
+        require(name in LABEL and row["label"] == LABEL[name], (name, "server label"))
+        if name == "qq":
             require(digest((build / name).with_suffix(".json")) == row["receipt_sha256"], "receipt changed")
             receipt = read(build / (name + ".json"))
+            require(row["build"][1:3] == ["build", "--release"] and receipt["release"] is True
+                    and receipt["target"] == "native", "expected qq build --release")
             require(receipt["source_sha256"] == manifest["tools"]["qq"]["source_sha256"], name)
             require(receipt["artifact_sha256"] == digest(build / (name + ".unstripped")), name)
         require(row["files"] == fingerprints(row["files"]), f"{name} source changed after build")
@@ -48,16 +60,14 @@ def verify(build, manifest):
 
 
 def schedule(names, connections, workers, rounds):
-    """Rotate each implementation through each starting position before repeating."""
+    """Balance positions and immediate predecessors within each configuration."""
     rng = random.Random(20261224)
     cells = [(c, w) for c in connections for w in workers]
     orders = {cell: rng.sample(names, len(names)) for cell in cells}
     for i in range(rounds):
         rng.shuffle(cells)
         for cell in cells:
-            order = orders[cell]
-            offset = i % len(order)
-            for name in order[offset:] + order[:offset]:
+            for name in order(orders[cell], i):
                 yield (i, *cell, name)
 
 
@@ -119,7 +129,7 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         require(row["input_sha256"] == cfg["inputs"][r], (index, "input digest"))
         require(row["server_cpus"] == hw["server_cpus"][:n] and row["load_cpus"] == hw["load_cpus"], "CPU sets")
         require(row["requests"] == cfg["requests"] and row["connections"] == c, (index, "load settings"))
-        for tag in ("peak_kib", "end_kib"):
+        for tag in RSS:
             require(row[tag] is None or (type(row[tag]) is int and row[tag] > 0), (index, tag))
         expected = response_bytes(workload(cfg["profile"], r), row["hits"], cfg["requests"])
         data = raw_file(out, index).read_bytes()
@@ -139,7 +149,7 @@ def verify_controls(out, names, workers):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--oha", default="oha")
@@ -163,6 +173,11 @@ def main():
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     manifest = read(build / "build.json")
     verify(build, manifest)
+    if "qq" in manifest["arms"]:
+        qq = manifest["tools"]["qq"]
+        check_compiler(qq["sha256"])
+        if os.environ.get("QQ_BIN"):
+            require(fingerprints(qq["std"], ROOT / "std") == qq["std"], "qq standard library changed since build")
     names = list(manifest["arms"])
     payloads = [bodies(workload(args.profile, i)) for i in range(args.rounds)]
     settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
