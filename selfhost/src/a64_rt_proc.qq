@@ -1,0 +1,84 @@
+/// Darwin process launch for both os.exec and os.capture.
+import a64_asm.*;import a64_rt.*
+
+_PID=80
+_PATH_MAX=1024
+
+// X0..X2 carry the argument tables and count. X3 points to optional file actions.
+// Return the child PID or -1. posix_spawnp can run a shell on executable text.
+pkg emit_launch(a *Asm,imps *Vec<str>,ro *Buf,alloc_pos uint) uint uses alloc mem:
+ p=a.pos()
+ a.stp_pre(29,30,SP,-96);a.mov_sp(29,SP)
+ a.stp_off(19,20,SP,16);a.stp_off(21,22,SP,32)
+ a.stp_off(23,24,SP,48);a.stp_off(25,26,SP,64)
+ a.mov_reg(22,3)
+ invalid=a64_linux_proc.argv_buf(a,alloc_pos)
+ call_imp(a,imps,"__NSGetEnviron");a.ldr_uoff(24,0,8,0)
+ // X20 is argv[0]. A slash bypasses PATH, leaving X23 null.
+ a.ldr_uoff(20,19,8,0);a.mov_reg(21,20);a.movz(23,0,0)
+ name=a.pos()
+ a.ldr_uoff(9,21,1,0);a.add_imm(21,21,1)
+ a.cmp_imm(9,'/' as uint);direct=a.reserve()
+ a.cbnz(9,(name as int)-(a.pos() as int))
+ a.sub(21,21,20);a.cmp_imm(21,1);empty=a.reserve()
+ emit_ro_addr(a,0,ro.len);ro.push("PATH\0");call_imp(a,imps,"_getenv")
+ emit_ro_addr(a,23,ro.len);ro.push("/usr/bin:/bin\0")
+ a.cmp_imm(0,0);a.csel(23,0,23,CC_NE)
+ a.sub_imm(SP,SP,_PATH_MAX)
+ component=a.pos()
+ a.mov_reg(1,23)
+ scan=a.pos()
+ a.ldr_uoff(9,23,1,0);a.cmp_imm(9,':' as uint);colon=a.reserve();end=a.reserve()
+ a.add_imm(23,23,1);a.b((scan as int)-(a.pos() as int))
+ a.patch_cc_here(colon,CC_EQ);a.patch_cbz_here(end,9)
+ a.sub(25,23,1);current=a.reserve()
+ // The name length includes NUL. Reserve one more byte for the slash.
+ a.add(9,25,21);a.cmp_imm(9,_PATH_MAX-1);too_long=a.reserve()
+ a.mov_sp(0,SP);a.mov_reg(2,25);call_imp(a,imps,"_memcpy")
+ a.add(0,0,25);a.movz(9,'/' as uint,0);a.str_uoff(9,0,1,0)
+ a.add_imm(0,0,1);a.mov_reg(1,20);a.mov_reg(2,21);call_imp(a,imps,"_memcpy")
+ a.mov_sp(1,SP);ready=a.reserve()
+ a.patch_cc_here(direct,CC_EQ);a.patch_cbz_here(current,25);a.mov_reg(1,20)
+ a.patch_b_here(ready)
+ a.add_imm(0,29,_PID);a.mov_reg(2,22);a.movz(3,0,0);a.mov_reg(4,19);a.mov_reg(5,24)
+ call_imp(a,imps,"_posix_spawn");a.mov32(0,0)
+ success=a.reserve();explicit=a.reserve()
+ // Retry only ENOENT, EACCES and ENOTDIR on a PATH search.
+ a.cmp_imm(0,2);missing=a.reserve()
+ a.cmp_imm(0,13);denied=a.reserve()
+ a.cmp_imm(0,20);stop=a.reserve()
+ a.patch_cc_here(missing,CC_EQ);a.patch_cc_here(denied,CC_EQ)
+ a.ldr_uoff(9,23,1,0);a.add_imm(23,23,1)
+ a.cbnz(9,(component as int)-(a.pos() as int))
+ a.patch_cbz_here(explicit,23);a.patch_cc_here(stop,CC_NE)
+ a.patch_cc_here(empty,CC_EQ);a.patch_cc_here(too_long,CC_HI)
+ a.movn(20,0,0);failed=a.reserve()
+ a.patch_cbz_here(success,0);a.ldr_uoff(20,29,4,_PID)
+ a.patch_b_here(failed);a.mov_sp(SP,29)
+ a.mov_reg(0,19);call_imp(a,imps,"_free");a.mov_reg(0,20);done=a.reserve()
+ a.patch_b_here(invalid);a.movn(0,0,0)
+ a.patch_b_here(done)
+ a.ldp_off(25,26,SP,64);a.ldp_off(23,24,SP,48)
+ a.ldp_off(21,22,SP,32);a.ldp_off(19,20,SP,16);a.ldp_post(29,30,SP,96);a.ret()
+ p
+
+// Leave EQ set only for the requested PID. Both slots are relative to X29.
+pkg emit_wait(a *Asm,imps *Vec<str>,pid,status uint) uses alloc:
+ retry=a.pos()
+ a.ldr_uoff(0,29,8,pid);a.add_imm(1,29,status);a.movz(2,0,0)
+ call_imp(a,imps,"_waitpid");a.sxtw(0,0);ok=a.reserve()
+ cmp_eintr(a,imps);a.b_cc(CC_EQ,(retry as int)-(a.pos() as int))
+ a.movn(0,0,0)
+ a.patch_tbz_here(ok,0,63);a.ldr_uoff(9,29,8,pid);a.cmp(0,9)
+
+pkg emit_run(a *Asm,imps *Vec<str>,launch uint) uint uses alloc:
+ p=a.pos()
+ a.stp_pre(29,30,SP,-32);a.mov_sp(29,SP)
+ a.movz(3,0,0);a.bl_pos(launch);failed=a.reserve()
+ a.str_uoff(0,29,8,16);emit_wait(a,imps,16,24);missing=a.reserve()
+ a.ldr_uoff(0,29,4,24);a.and_imm(9,0,1,0,6);signal=a.reserve()
+ a.lsr_imm(0,0,8);a.and_imm(0,0,1,0,7);done=a.reserve()
+ a.patch_tbnz_here(failed,0,63);a.patch_cc_here(missing,CC_NE);a.patch_cbnz_here(signal,9)
+ a.movn(0,0,0)
+ a.patch_b_here(done);a.ldp_post(29,30,SP,32);a.ret()
+ p
