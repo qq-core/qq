@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import random
 import statistics
 import subprocess
@@ -109,7 +110,7 @@ def prepare(args):
     check_all(work, programs)
     if compiler != digest(qq):
         raise ValueError("qq changed during preparation")
-    verified_binaries(work, info)
+    verified_binaries(work, info, live_runtime=True)
     (work / "prepared.json").write_text(json.dumps(info, indent=2) + "\n")
     print(f"prepared {work}", flush=True)
 
@@ -128,7 +129,16 @@ def schedule(rounds, seed, size):
     return rows[:rounds]
 
 
-def verified_binaries(work, info):
+def valid_library_records(libraries):
+    return isinstance(libraries, dict) and all(
+        isinstance(name, str) and name and isinstance(row, dict)
+        and isinstance(row.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", row["sha256"])
+        and type(row.get("bytes")) is int and row["bytes"] > 0
+        for name, row in libraries.items()
+    )
+
+
+def verified_binaries(work, info, *, live_runtime):
     if source_snapshot() != info["sources"] or digest(work / "timer") != info["timer_sha256"]:
         raise ValueError("source or timer changed after prepare")
     programs = GROUPS.get(info.get("group", "full"))
@@ -140,7 +150,10 @@ def verified_binaries(work, info):
         details = info["binaries"][name]
         if digest(path) != details["sha256"]:
             raise ValueError(f"binary changed after prepare: {name}")
-        if runtime_libraries(path) != details["runtime_libraries"]:
+        saved_libraries = details.get("runtime_libraries")
+        if not valid_library_records(saved_libraries):
+            raise ValueError(f"invalid recorded runtime libraries: {name}")
+        if live_runtime and runtime_libraries(path) != saved_libraries:
             raise ValueError(f"runtime libraries changed after prepare: {name}")
         stripped = path.parent / "stripped" / name
         size = details.get("stripped_bytes")
@@ -160,7 +173,7 @@ def verified_reference(work, info, variant):
     return expected
 
 
-def prepared_state(work):
+def prepared_state(work, *, live_runtime):
     raw = (work / "prepared.json").read_bytes()
     info = json.loads(raw)
     host_cpus = info.get("host_cpus")
@@ -171,7 +184,7 @@ def prepared_state(work):
     return info, {"group": info.get("group", "full"),
                   "prepared_sha256": hashlib.sha256(raw).hexdigest(), "sources": info["sources"],
                   "base": info["base"], "qq_compiler": info["qq_compiler"],
-                  "binary_sha256": verified_binaries(work, info)}
+                  "binary_sha256": verified_binaries(work, info, live_runtime=live_runtime)}
 
 
 def schedule_seed(variant, workers, rounds):
@@ -201,7 +214,7 @@ def measure(args):
     effective_cpus = sorted(os.sched_getaffinity(0))
     variant = args.variant
     root = work / "tree" / variant
-    info, state = prepared_state(work)
+    info, state = prepared_state(work, live_runtime=True)
     check_compiler(info["qq_compiler"]["sha256"])
     cases = treatments(state["group"])
     size = len(cases)
@@ -254,7 +267,7 @@ def measure(args):
     validate_sample_coverage(report)
     if digest(work / "prepared.json") != state["prepared_sha256"]:
         raise ValueError("prepared metadata changed during measurement")
-    verified_binaries(work, info)
+    verified_binaries(work, info, live_runtime=True)
     verified_reference(work, info, variant)
     result_name = hash_report.write_report(work, report)
     print(work / "results" / result_name)
@@ -352,7 +365,7 @@ def validate_sample_coverage(data):
 
 def report(args):
     work = args.work.resolve()
-    prepared, state = prepared_state(work)
+    prepared, state = prepared_state(work, live_runtime=False)
     checked = set()
     results = []
     records = hash_report.read_reports(work)

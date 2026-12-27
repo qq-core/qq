@@ -213,13 +213,18 @@ class ReportTest(unittest.TestCase):
     def test_openssl_replay_requires_both_modes_and_isolated_memory(self):
         self.info["group"] = "openssl"
         self.info["binaries"] = {key: self.info["binaries"][key] for key in ("qq", "c")}
+        libs = self.info["binaries"]["c"]["runtime_libraries"]
+        libs["libcrypto.so.3"] = {"sha256": "a" * 64, "bytes": 1234}
         self.meta.write_text(json.dumps(self.info))
-        self.args.rounds = 8
-        with self.assertRaisesRegex(ValueError, "at least nine"):
+        with patch.object(run, "runtime_libraries", side_effect=lambda path: libs if path.name == "c" else {}):
+            self.args.rounds = 8
+            with self.assertRaisesRegex(ValueError, "at least nine"):
+                run.measure(self.args)
+            self.args.rounds = None
             run.measure(self.args)
-        self.args.rounds = None
-        run.measure(self.args)
-        run.report(self.args)
+        with patch.object(run, "runtime_libraries", side_effect=AssertionError("replay inspected this host")):
+            run.report(self.args)
+        self.assertFalse(run.valid_library_records({"libcrypto.so.3": {"sha256": "a" * 64, "bytes": True}}))
         data = json.loads(self.result.read_bytes())
         self.assertEqual((data["rounds"], len(data["samples"])), (12, 48))
         del data["vmhwm_kib"]["c"]["--durable"]
