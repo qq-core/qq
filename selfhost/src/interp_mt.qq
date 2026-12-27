@@ -245,12 +245,15 @@ _worker_entry(raw uint) uses alloc mem io sync net:
  cond_signal(mt.threads[next].cv_turn)
  mutex_unlock(mt.host_mu)
 
-_alloc_worker_stack(vm *Vm, mt *MtState) uint uses alloc mem:
+_alloc_worker_stack(vm *Vm) uint uses alloc mem:
  base = if vm.hp <= MEM_END - 15: pool.align_u(vm.hp, 16) else: MEM_END
  if base <= MEM_END && WSTACK_SIZE + 16 <= MEM_END - base:
   p = vm_bump(vm, WSTACK_SIZE + 16, 16)
   if vm.flow == FL_NONE: return p
   vm.flow = FL_NONE; vm.code = 0
+ 0
+
+_recycle_worker_stack(mt *MtState) uint:
  for i in 1..mt.nthreads:
   if mt.threads[i].state == TH_JOINED && mt.threads[i].stack_base != 0:
    p = mt.threads[i].stack_base
@@ -275,14 +278,20 @@ _bi_spawn(vm *Vm, fn_val, arg uint) uint uses alloc mem io sync net:
    if mt.threads[i].state == TH_JOINED && mt.threads[i].host_h == 0 { cid = i; break }
  if cid == NO: return 0
  if mt.threads[cid].stack_base == 0:
-  sb = _alloc_worker_stack(vm, mt)
+  sb=_alloc_worker_stack(vm)
+  mt=_mt(vm)
+  if sb==0: sb=_recycle_worker_stack(mt)
   if sb == 0: return 0
   mt.threads[cid].stack_base = sb; mt.threads[cid].stack_lim = sb + WSTACK_GUARD; mt.threads[cid].stack_top = sb + WSTACK_SIZE
  if mt.threads[cid].cv_turn == 0: mt.threads[cid].cv_turn = cond_new()
  sb0 = mt.threads[cid].stack_base; st0 = mt.threads[cid].stack_top; sl0 = mt.threads[cid].stack_lim
  interp_mem.clear_stack_init(vm, sb0, st0)
+ // Guest initialization changes the VM bitmap. Reacquire the scheduler afterward.
+ mt=_mt(vm)
  race_clear(&mt.race, MEM_BASE, sb0, WSTACK_SIZE)
- mt.threads[cid].vm = vm; mt.threads[cid].tid = cid; mt.threads[cid].fn_id = fid; mt.threads[cid].arg = arg
+ mt.threads[cid].vm=vm
+ mt=_mt(vm)
+ mt.threads[cid].tid=cid;mt.threads[cid].fn_id=fid;mt.threads[cid].arg=arg
  mt.threads[cid].sp = st0; mt.threads[cid].fp = st0; mt.threads[cid].cur_lim = sl0; mt.threads[cid].cur_top = st0
  mt.threads[cid].call_depth = 0; mt.threads[cid].flow = FL_NONE; mt.threads[cid].code = 0; mt.threads[cid].err_tag = 0; mt.threads[cid].ret_val = 0; mt.threads[cid].tail_osp = 0; mt.threads[cid].tail_cb = 0; mt.threads[cid].tail_ok = false
  mt.threads[cid].cur_fn = NO; mt.threads[cid].cur_line = 0; mt.threads[cid].lay_s = 0; mt.threads[cid].self_slot = 0; mt.threads[cid].ret_skip_lid = NO
