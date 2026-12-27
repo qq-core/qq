@@ -3,7 +3,6 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 #[path = "project_workspace.rs"]
@@ -137,7 +136,10 @@ pub(super) fn project_paths(text: &str) -> Result<ProjectPaths<'_>, String> {
 }
 
 fn parse_manifest(root: &Path, text: &str, project: bool) -> Result<Manifest, String> {
-    let mp = |val: &str| safe_manifest_path(root, val).ok_or_else(|| format!("unsafe or escaping path in {}/qq.toml: '{val}'", root.display()));
+    let mp = |val: &str| {
+        safe_manifest_path(root, val)
+            .ok_or_else(|| format!("unsafe or escaping path in {}/qq.toml: '{val}'", root.display()))
+    };
     let paths = project_paths(text).map_err(|e| format!("{}/qq.toml: {e}", root.display()))?;
     let entry = paths.entry.as_deref().unwrap_or("src/main.qq");
     if entry.ends_with('/') || entry.rsplit('/').next() == Some(".") {
@@ -207,7 +209,11 @@ pub(super) fn sdk_query_file(base: &Path, rel: &str) -> Result<Option<PathBuf>, 
 
 // Loader probes often revisit the same physical directory. Keep this cache
 // per load so symlink checks remain fresh across compiler invocations.
-pub(super) fn safe_join_file_cached(base: &Path, rel: &str, canon_bases: &mut std::collections::HashMap<PathBuf, PathBuf>) -> Result<Option<PathBuf>, String> {
+pub(super) fn safe_join_file_cached(
+    base: &Path,
+    rel: &str,
+    canon_bases: &mut std::collections::HashMap<PathBuf, PathBuf>,
+) -> Result<Option<PathBuf>, String> {
     if !is_safe_rel_import(rel) {
         return Err(format!("unsafe import path '{rel}'"));
     }
@@ -322,7 +328,8 @@ pub(super) fn check_sdk_version(std_dir: &Path) -> Result<(), String> {
     let want = env!("CARGO_PKG_VERSION");
     if ver != want {
         return Err(format!(
-            "qq: incompatible stdlib in '{}' (SDK version '{ver}', compiler version '{want}'), update QQ_STD or reinstall qq",
+            "qq: incompatible stdlib in '{}' (SDK version '{ver}', compiler version '{want}'), \
+             update QQ_STD or reinstall qq",
             std_dir.display()
         ));
     }
@@ -342,122 +349,8 @@ fn parse_sdk_version(text: &str) -> Option<&str> {
     None
 }
 
-fn init_error(stdout: &mut super::Output, as_json: bool, code: i32, message: std::fmt::Arguments<'_>) -> i32 {
-    if as_json {
-        stdout.print(format_args!("{{\"ok\":false,\"err\":\"{}\"}}\n", crate::span::json_esc(&message.to_string())));
-    } else {
-        eprintln!("{message}");
-    }
-    code
-}
-
-pub(super) fn cmd_init(args: &[String], stdout: &mut super::Output) -> i32 {
-    let as_json = args.iter().any(|arg| arg == "--json");
-    let mut positional = args.iter().filter(|arg| *arg != "--json");
-    let (dir, lib) = match (positional.next(), positional.next(), positional.next()) {
-        (Some(dir), None, None) if !dir.is_empty() && !dir.starts_with('-') => (PathBuf::from(dir), false),
-        (Some(a), Some(b), None) if a == "--lib" || b == "--lib" => {
-            let name = if a == "--lib" { b } else { a };
-            // Match pkg_manifest.is_valid_pkg_name so a local dependency can use this name.
-            if name.len() > 64 || !name.starts_with(|c: char| c.is_ascii_lowercase())
-                || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
-            {
-                return init_error(stdout, as_json, 2, format_args!("qqc init: bad name: {name}"));
-            }
-            (PathBuf::from(name), true)
-        }
-        _ => {
-            return init_error(stdout, as_json, 2, format_args!("usage: qqc init <dir> [--json] | qqc init --lib <name> [--json]"));
-        }
-    };
-    let name = dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty() && *s != ".")
-        .map(String::from)
-        .or_else(|| {
-            env::current_dir()
-                .ok()
-                .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(String::from))
-        })
-        .unwrap_or_else(|| "app".into());
-
-    if let Err(e) = fs::create_dir_all(&dir) {
-        return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
-    }
-    let root = match super::init_fs::Root::open(&dir) {
-        Ok(root) => root,
-        Err(e) => {
-            return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
-        }
-    };
-    let toml_path = dir.join("qq.toml");
-    let has_manifest = match root.entry_exists("qq.toml") {
-        Ok(exists) => exists,
-        Err(e) => {
-            return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
-        }
-    };
-    if lib && has_manifest {
-        return init_error(stdout, as_json, 1, format_args!("qqc init: exists: {}", toml_path.display()));
-    }
-    let entry = if lib { "src/lib.qq" } else { "src/main.qq" };
-    let source = dir.join(entry);
-    let src_dir = match root.open_or_create_dir("src") {
-        Ok(src) => src,
-        Err(e) => {
-            return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
-        }
-    };
-    let source_name = if lib { "lib.qq" } else { "main.qq" };
-    let source_exists = match src_dir.regular_file_exists(source_name) {
-        Ok(exists) => exists,
-        Err(e) => {
-            return init_error(stdout, as_json, 1, format_args!("qqc init: {}: {e}", source.display()));
-        }
-    };
-    // TOML basic strings also require DEL to be escaped.
-    let toml = format!(
-        "name = \"{}\"\nversion = \"0.1.0\"\nentry = \"{entry}\"\nsrc = \"src\"\n",
-        crate::span::json_esc(&name).replace('\x7f', "\\u007f")
-    );
-    if !has_manifest {
-        match root.create_file("qq.toml") {
-            Ok(mut file) => {
-                if let Err(e) = file.write_all(toml.as_bytes()) {
-                    return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && !lib => {}
-            Err(e) => {
-                return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
-            }
-        }
-    }
-    if !source_exists {
-        let mut code = String::from("message(s str) str: if s==\"\": \"hi\" else: s\n\n");
-        if !lib {
-            code.push_str("main() uses io: puts(message(arg(1)))\n\n");
-        }
-        code.push_str("test \"smoke\":\n assert(message(\"\")==\"hi\")\n assert(message(\"qq\")==\"qq\")\n");
-        match src_dir.create_file(source_name) {
-            Ok(mut file) => {
-                if let Err(e) = file.write_all(code.as_bytes()) {
-                    return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
-                }
-            }
-            Err(e) => {
-                return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
-            }
-        }
-    }
-    if as_json {
-        stdout.print(format_args!("{{\"ok\":true,\"dir\":\"{}\",\"lib\":{lib}}}\n", crate::span::json_esc(&dir.to_string_lossy())));
-    } else {
-        stdout.print(format_args!("initialized qq project '{name}' in {}\n", dir.display()));
-    }
-    0
-}
+mod init;
+pub(super) use init::cmd_init;
 
 mod check_groups;
 pub(super) use check_groups::{check_groups, input_dir};
