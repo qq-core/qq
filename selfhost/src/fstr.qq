@@ -2,7 +2,7 @@
 
 import ast.*; import tok.*; import tys.*
 
-const FORMAT_ESCAPE = "callee may retain formatted argument beyond this call, pass a longer-lived string"
+const FORMAT_ESCAPE = "callee may retain formatted argument. Keep its buffer alive until the last use or have the callee store an owned copy"
 const FORMAT_MISMATCH = "type mismatch: expected 'str', got 'Buf' (bind the buffer as b and pass b.as_str())"
 const _FMT_CTOR_ERROR = "f-string requires a non-generic, infallible 'str.buf_with_cap(uint) Buf'"
 const FSTR_NONE = 0; const FSTR_GUARD = 1; const FSTR_VIEW = 2; const FSTR_STACK = 3

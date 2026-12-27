@@ -239,7 +239,20 @@ f(x *Label) uses alloc: x.put(f"value {1}")
 struct Label: n uint
 Label.put(v str) uses state: saved=v
 f(x *Label) uses alloc state: x.put(f"value {1}")
-""", 'err:E122'),
+""", 'err:E122', must_contain=('Keep its buffer alive until the last use or have the callee store an owned copy',)),
+    _run('receiver_format_global_copy', """import std/str
+mut status str.Buf = str.Buf{}
+cache(label str) uses alloc state:
+ status.clear()
+ status.push(label)
+update(n uint) uses alloc state: cache(f"jobs {n}")
+main() uses alloc state:
+ update(4)
+ assert(status.as_str()=="jobs 4")
+ update(12)
+ assert(status.as_str()=="jobs 12")
+ status.close()
+"""),
     _check('receiver_format_opaque', """struct Buf: n uint
 Buf.write(s str): push(s)
 Buf.push(s str): trust { n=s.len }

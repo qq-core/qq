@@ -9,7 +9,7 @@ use super::safety_state::SCtx;
 use super::safety_sum::SafetySummaries;
 use super::{Builtin, ExprRes, FStrMode, RuntimeFn};
 
-pub(super) const FORMAT_ESCAPE: &str = "callee may retain formatted argument beyond this call, pass a longer-lived string";
+pub(super) const FORMAT_ESCAPE: &str = "callee may retain formatted argument. Keep its buffer alive until the last use or have the callee store an owned copy";
 pub(super) const FORMAT_MISMATCH: &str = "type mismatch: expected 'str', got 'Buf' (bind the buffer as b and pass b.as_str())";
 
 // Keep simple operands off the cleanup path, as in selfhost fstr._expr_may_mut.
