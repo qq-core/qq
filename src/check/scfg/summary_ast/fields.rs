@@ -156,10 +156,44 @@ impl Walk<'_> {
             && self.c.types.structs[sid.0 as usize].fields.iter()
                 .any(|f| matches!(self.c.types.get(f.ty), Ty::Ptr { .. }))
     }
+    pub(super) fn inline_write_mask(&self, lhs: ExprId, value: Mask) -> Mask {
+        if value.0 | value.1 == 0 && value.5 == NONE { return value; }
+        let mut id = lhs;
+        let mut loads = 0;
+        loop {
+            match *self.c.program.arena.get_expr(id).0 {
+                Expr::Ident(_) if loads == 0 => {
+                    // A direct local slot has its own address and can store an incoming loan.
+                    if matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(name))
+                        if self.locals.binding(name).is_some_and(|local| local >= self.sig.params.len()))
+                        && !self.facts.owns(self.c.ty_of(lhs))
+                    {
+                        return EMPTY;
+                    }
+                    return value;
+                }
+                Expr::AddrOf(inner) if loads != 0 => { loads -= 1; id = inner; }
+                Expr::Deref(inner) if loads < 2 => { loads += 1; id = inner; }
+                Expr::Field { base, .. } if loads == 0 => {
+                    loads = match self.c.types.get(self.c.ty_of(base)) {
+                        Ty::Struct(_) => 0,
+                        Ty::Ptr { .. } => 1,
+                        _ => return value,
+                    };
+                    id = base;
+                }
+                Expr::Index { base, .. } if loads == 0 && matches!(self.c.types.get(self.c.ty_of(base)), Ty::Array { .. }) => id = base,
+                Expr::Cast { inner, .. } if self.c.ty_of(id) == self.c.ty_of(inner) => id = inner,
+                _ => return value,
+            }
+        }
+    }
+
     pub(super) fn assign(&mut self, lhs: ExprId, rhs: ExprId, lazy: bool) {
         // The address can exit before the value runs. Only ??= can skip the store itself.
         let res = self.c.expr_res.get(&lhs).cloned();
         let l = if matches!(res, Some(ExprRes::Local(_) | ExprRes::Global(..))) { EMPTY } else { self.expr(lhs) };
+        let l = self.inline_write_mask(lhs, l);
         let skipped = self.close.current;
         let r = self.expr(rhs);
         self.restore_pointee(lhs);

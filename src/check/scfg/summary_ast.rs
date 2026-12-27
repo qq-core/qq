@@ -359,6 +359,7 @@ impl Walk<'_> {
                     && (is_scalar(self.c, self.c.ty_of(target)) || matches!(self.c.types.get(self.c.ty_of(target)), Ty::Ptr { .. })) => EMPTY,
                 Stmt::IncDec { target, .. } => {
                     let m = self.expr(target);
+                    let m = self.inline_write_mask(target, m);
                     self.cur.glob_mut |= self.global_root(target);
                     if (matches!(self.c.program.arena.get_expr(target).0, Expr::Field { .. }) || matches!(self.c.expr_res.get(&target), Some(ExprRes::SelfField(..))))
                         && is_scalar(self.c, self.c.ty_of(target)) && !self.scalar_metadata_receiver(target) {

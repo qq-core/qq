@@ -2,10 +2,35 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*;import scfg_sum_path.*
 import scfg_sum.*;import scfg_sum_close.*;import scfg_slots.*;import scfg_nested;import scfg_sum_match
 
+_inline_write_mask(w *SumWalk,lhs uint,value SumMask) SumMask:
+ if (value.b|value.a)==0&&value.high.end==0: return value
+ sm=w.sm;id=lhs;loads=0
+ while id<sm.ctx.exprs.len&&id<sm.einfo.len:
+  ex=sm.ctx.exprs[id];ei=sm.einfo[id]
+  if ex.kind==EK_IDENT&&loads==0:
+   // A direct local slot has its own address and can store an incoming loan.
+   if ei.rk==RK_LOCAL&&ei.r1>=sm.fns[w.fid].par_n&&ei.r1<w.loc.len&&!is_owns_ty(sm,sm.einfo[lhs].ty): return SumMask{}
+   break
+  if ex.kind==EK_ADDROF&&loads!=0 {loads--;id=ex.a}
+  elif ex.kind==EK_DEREF&&loads<2 {loads++;id=ex.a}
+  elif (ex.kind in EK_FIELD,EK_INDEX)&&loads==0&&ex.a<sm.einfo.len:
+   ty=sm.einfo[ex.a].ty
+   if ty>=sm.tys.len: break
+   k=sm.tys[ty].kind
+   if ex.kind==EK_INDEX:
+    if k!=K_ARRAY: break
+   elif k==K_PTR: loads=1
+   elif k!=K_STRUCT: break
+   id=ex.a
+  elif ex.kind==EK_CAST&&ex.b<sm.einfo.len&&ei.ty==sm.einfo[ex.b].ty: id=ex.b
+  else: break
+ value
+
 _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool) uses alloc:
  sm=w.sm;ex=sm.ctx.exprs[lhs];ei=sm.einfo[lhs]
  // The address can exit before the value runs. Only ??= can skip the store itself.
  l=if ei.rk in RK_LOCAL,RK_GLOBAL: SumMask{} else: expr_masks(w,lhs)
+ l=_inline_write_mask(w,lhs,l)
  skipped=w.closed
  r=expr_masks(w,rhs);gbit=global_root_bit(sm,lhs)
  restore_pointee(w,lhs)
@@ -81,7 +106,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
    ei0=sm.einfo[st.a]
    if ei0.rk==RK_LOCAL&&(is_scalar_ty(sm,ei0.ty)||(ei0.ty<sm.tys.len&&sm.tys[ei0.ty].kind==K_PTR)): continue
    m=expr_masks(w,st.a)
-   record_incdec(w,st.a,m)
+   record_incdec(w,st.a,_inline_write_mask(w,st.a,m))
   elif k in SK_RETURN,SK_FAIL,SK_GUARD:
    if k==SK_GUARD {_=expr_masks(w,st.a);before=w.closed}
    exit=exit_operand(st)

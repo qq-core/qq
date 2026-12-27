@@ -128,6 +128,64 @@ main() int:
  if c.get() == 1: return 1
  0
 """
+    yield "declaration_initialized", [], """struct Row: name str,count uint
+struct Table: name str
+Table.measure() uint:
+ rows=[Row{name=name count=0}]
+ rows[0]=Row{name=name count=1}
+ rows[0].count
+measure(t const *Table) uint: t.measure()
+"""
+
+    yield "nested_initialized", [], """struct Row: name str,count uint
+struct Rows: rows Row[1]
+struct Table: name str
+Table.measure() uint:
+ local=Rows{rows=[Row{name=name count=0}]}
+ local.rows[0].count++
+ local.rows[0].count
+measure(t const *Table) uint: t.measure()
+"""
+
+    yield "address_roundtrip", [], """struct Row: name str,count uint
+struct Table: name str
+Table.measure() uint:
+ rows=[Row{name=name count=0}]
+ (*(&rows))[0]=Row{name=name count=1}
+ rows[0].count
+measure(t const *Table) uint: t.measure()
+"""
+
+    yield "array_pointer_deref_write", [('E114', 7, 25)], """struct Point: value uint
+struct Row: data *Point
+struct Table: data *Point
+Table.update():
+ rows=[Row{data=data}]
+ *rows[0].data=Point{value=2}
+update(t const *Table): t.update()
+"""
+
+    yield "call_returned_place_write", [('E114', 8, 25)], """struct Point: value uint
+struct Row: data *Point
+struct Table: data *Point
+route(p *Point) *Point: p
+Table.update():
+ rows=[Row{data=data}]
+ route(rows[0].data).value=2
+update(t const *Table): t.update()
+"""
+
+    yield "index_call_local_write", [('E114', 10, 31)], """struct Row: name str,count uint
+struct Table: name str,pos uint
+Table.next() uint:
+ pos++
+ 0
+Table.measure() uint:
+ rows=[Row{name=name count=0}]
+ rows[next()]=Row{name=name count=1}
+ rows[0].count
+measure(t const *Table) uint: t.measure()
+"""
     yield "return_nested_closure", [("E130", 8, 6), ("E122", 4, 12), ("E122", 4, 17)], """import std/str
 main() int uses alloc:
  use b = str.buf_from("3level-outer-0123456789abcdef")
