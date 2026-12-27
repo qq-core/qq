@@ -10,6 +10,14 @@ pub struct ExternRecord {
     pub fields: Vec<(String, ExternTy, Vec<u64>)>,
     pub packed: bool,
     pub layout: Option<Layout>,
+    pub direct_slice: Option<ExternSlice>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExternSlice {
+    pub element: ExternTy,
+    pub is_const: bool,
+    pub is_str: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +76,7 @@ fn callbacks(c: &Checked) -> (Vec<TyId>, Vec<Vec<TyId>>) {
 #[derive(Default)]
 struct Records {
     ids: HashMap<TyId, usize>,
+    direct_slices: HashMap<TyId, usize>,
     callbacks: Callbacks,
     defs: Vec<ExternRecord>,
 }
@@ -126,10 +135,37 @@ impl Records {
                 _ => return Err("unsupported type in C extern signature".into()),
             };
             let n = self.defs.len();
-            self.defs.push(ExternRecord { name, fields, packed, layout: Some(types.layout(id)) });
+            self.defs.push(ExternRecord { name, fields, packed, layout: Some(types.layout(id)), direct_slice: None });
             self.ids.insert(id, n);
         }
         Ok(Record(self.ids[&root]))
+    }
+
+    // The C header uses separate slice types for each element and qualifier.
+    // Keep these records separate from the shared representations for callbacks and fields.
+    fn direct_ty(&mut self, types: &TypeArena, id: TyId) -> Result<ExternTy, String> {
+        let (inner, is_const, is_str) = match *types.get(id) {
+            Ty::Str => (types.u8_, true, true),
+            Ty::Bytes => (types.u8_, false, false),
+            Ty::Slice { inner, is_const } if matches!(types.get(inner), Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) => {
+                (inner, is_const, false)
+            }
+            _ => return self.ty(types, id),
+        };
+        // bytes and mutable []byte use the same C typedef.
+        let key = if !is_const && inner == types.u8_ { types.bytes } else { id };
+        if let Some(&n) = self.direct_slices.get(&key) { return Ok(ExternTy::Record(n)); }
+        let element = self.known(types, inner).expect("scalar slice element");
+        let n = self.defs.len();
+        self.defs.push(ExternRecord {
+            name: None,
+            fields: Vec::new(),
+            packed: false,
+            layout: Some(types.layout(id)),
+            direct_slice: Some(ExternSlice { element, is_const, is_str }),
+        });
+        self.direct_slices.insert(key, n);
+        Ok(ExternTy::Record(n))
     }
 
     // The full set of by-value records is known only after lowering all signatures.
@@ -156,7 +192,9 @@ impl Records {
                 let record = if s.opaque {
                     *tags.entry(&s.name).or_insert_with(|| {
                         let index = self.defs.len() + opaque.len();
-                        opaque.push(ExternRecord { name: Some(s.name.clone()), fields: Vec::new(), packed: false, layout: None });
+                        opaque.push(ExternRecord {
+                            name: Some(s.name.clone()), fields: Vec::new(), packed: false, layout: None, direct_slice: None,
+                        });
                         index
                     })
                 } else {
@@ -240,8 +278,8 @@ pub(super) fn lower(c: &Checked) -> Result<Lowered, String> {
             id: ex.id,
             callbacks: callbacks.into_iter().map(|id| records.callbacks.by_type[&id]).collect(),
             link_name: ex.link_name.clone(),
-            params: ex.params.iter().map(|p| records.ty(&c.types, p.1)).collect::<Result<_, _>>()?,
-            ret: records.ty(&c.types, ex.ret)?,
+            params: ex.params.iter().map(|p| records.direct_ty(&c.types, p.1)).collect::<Result<_, _>>()?,
+            ret: records.direct_ty(&c.types, ex.ret)?,
         });
     }
     Ok(Lowered {

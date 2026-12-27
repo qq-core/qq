@@ -1,6 +1,6 @@
 //! Let the C compiler classify aggregate arguments and results for the host ABI.
 use super::{Used, analyze::LK};
-use crate::mir::{ExternPtr, ExternSig, ExternTy, MirProgram};
+use crate::mir::{ExternPtr, ExternRecord, ExternSig, ExternTy, MirProgram};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
@@ -89,6 +89,34 @@ fn write_tag(s: &mut String, i: usize, name: Option<&str>) {
     else { let _ = write!(s, "qq_rec{i}"); }
 }
 
+fn emit_direct_slice(s: &mut String, i: usize, record: &ExternRecord) -> bool {
+    let Some(slice) = record.direct_slice else { return false };
+    let (prefix, guard, suffix) = if slice.is_str {
+        ("qq_str", "QQ_STR", String::new())
+    } else {
+        let suffix = match slice.element {
+            ExternTy::Bool => "bool".into(),
+            ExternTy::Int { bits, signed } => format!("{}{bits}", if signed { 'i' } else { 'u' }),
+            ExternTy::F32 => "f32".into(),
+            ExternTy::F64 => "f64".into(),
+            _ => unreachable!("non-scalar C slice element"),
+        };
+        if slice.is_const { ("qq_cslice_", "QQ_CSLICE_", suffix) }
+        else { ("qq_slice_", "QQ_SLICE_", suffix) }
+    };
+    let qualifier = if slice.is_const { "const " } else { "" };
+    let element = extern_repr(slice.element).0;
+    let layout = record.layout.expect("C slice layout");
+    let _ = writeln!(s, "#ifndef {guard}{suffix}_DEFINED\n#define {guard}{suffix}_DEFINED\n\
+        typedef struct {{ {qualifier}{element} *ptr; uint64_t len; }} {prefix}{suffix};");
+    if prefix == "qq_slice_" && suffix == "u8" { s.push_str("typedef qq_slice_u8 qq_bytes;\n"); }
+    let _ = writeln!(s, "#endif\ntypedef {prefix}{suffix} qq_rec{i};");
+    let _ = writeln!(s, "_Static_assert(sizeof(qq_rec{i})=={} && _Alignof(qq_rec{i})=={} && \
+        __builtin_offsetof(qq_rec{i},ptr)==0 && __builtin_offsetof(qq_rec{i},len)==8,\"extern slice layout\");",
+        layout.size, layout.align);
+    true
+}
+
 fn emit_types(s: &mut String, prog: &MirProgram, used: &Used) {
     let mut live = vec![false; prog.extern_records.len()];
     let mut forward = live.clone();
@@ -131,6 +159,7 @@ fn emit_types(s: &mut String, prog: &MirProgram, used: &Used) {
     }
     for (i, &needed) in live.iter().enumerate() {
         if !needed && !forward[i] { continue; }
+        if emit_direct_slice(s, i, &prog.extern_records[i]) { continue; }
         s.push_str("typedef struct ");
         write_tag(s, i, tags[i]);
         let _ = writeln!(s, " qq_rec{i};");
@@ -143,6 +172,7 @@ fn emit_types(s: &mut String, prog: &MirProgram, used: &Used) {
         s.push_str(");\n");
     }
     for (i, record) in prog.extern_records.iter().enumerate() {
+        if record.direct_slice.is_some() { continue; }
         let Some(layout) = record.layout.filter(|_| live[i]) else { continue };
         s.push_str("struct ");
         if record.packed { s.push_str("__attribute__((packed)) "); }
