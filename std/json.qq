@@ -278,6 +278,8 @@ obj_iter(s str) ObjIter:
  ObjIter{_src=s _pos=p}
 /// Returns `true` if no syntax error has been encountered by this iterator.
 ObjIter.ok() bool: !_err
+// After next succeeds, a plain key can be compared without decoding escapes.
+pkg ObjIter.key_is_plain() bool: !_special
 // A successful span advances _pos even when there is no unsigned integer.
 ObjIter._next_span<R>() R:
  if _done: return if R.kind=="bool": false else: none

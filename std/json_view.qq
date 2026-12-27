@@ -63,7 +63,9 @@ _read<T,K>(src str,unique bool,keys K) T!badjson|badtype:
    found=if K.kind=="slice":
     name=keys[i]
     if name.len==0: key.len==0
-    else: key.len>=name.len&&(first=='\\'||first==name[0])&&json.key_eq(key,name)
+    elif key.len<name.len||first!='\\'&&first!=name[0]: false
+    elif it.key_is_plain(): key==name
+    else: json.key_eq(key,name)
    else: key==f.name||key.len>f.name.len&&(first=='\\'||first==f.name[0])&&json.key_eq(key,f.name)
    if found:
     slot=f.ptr(&out)
