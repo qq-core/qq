@@ -107,4 +107,53 @@ _run() uint!bad uses state:
   const sibling = read(source.replace('std/fs', 'local/files'), style)
   assert.match(sibling.text, /n := propagate\(file\.read\(buf\)\)/)
   assert.match(sibling.text, /file := propagate\(disk\.create\(path\)\)/)
+  checkTypedRows(read, style)
+}
+
+
+function checkTypedRows(read, style) {
+  const multi = `load(n uint) uint!bad:
+ if n==0: fail bad
+ n+1
+twice(n uint) uint!bad:
+ first uint=load( // start
+  n // input
+ )?
+ if n>0:
+  n uint=load(
+   n
+  )?
+  return first+n
+ first
+invoke(f Fn() uint uses alloc) uint!bad uses alloc: load(f())?
+collect(n uint) uint!bad uses alloc:
+ append uint=invoke(
+  || { values Vec<uint>=[1,2]; values.push(n); values.len as uint }
+ )?
+ append
+size(xs const []uint) uint!bad:
+ len uint=load(
+  xs.len as uint
+ )?
+ len
+`
+  const result = read(multi, style)
+  const { sites } = result
+  assert.ok(!result.paused && !result.mixed, result.text)
+  assert.deepEqual(read(multi, style), result)
+  for (const mark of ['first uint=', 'n uint=', 'append uint=', 'len uint=']) {
+    for (const start of [multi.indexOf(mark), multi.indexOf(mark) + mark.indexOf('uint')]) {
+      const hits = sites.filter(s => s.start === start)
+      assert.equal(hits.length, 1, mark)
+      const row = result.text.slice(0, hits[0].at).split('\n').length - 1
+      assert.equal(result.lines[row], multi.slice(0, start).split('\n').length, mark)
+    }
+  }
+  assert.match(result.text, /var (\w+) uint\s+\1, err := load\( \/\/ start\s+n, \/\/ input/)
+  const shadow = /var (\w+) uint\s+\1, (qq_err\d+_*) := load\(\s+n,\s+\)\s+if \2 != nil/.exec(result.text)
+  assert.ok(shadow, result.text)
+  assert.ok(result.text.includes('n := ' + shadow[1]))
+  assert.match(result.text, /uint\(len\(xs\)\)[\s\S]*\blen := /)
+  assert.match(result.text, /values = append\(values, n\)[\s\S]*\bappend := /)
+  assert.doesNotMatch(result.text, /var append\b/)
 }

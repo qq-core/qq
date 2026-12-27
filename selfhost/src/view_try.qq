@@ -107,16 +107,21 @@ pkg count(use v *View,e Expr) uint:
  if f.ret==NO&&!view_trust.known_void(tree,f.body_s,f.body_n): return NO
  view_discard.results(v,di)
 
-pkg guard(use v *View,scoped bool=false) uses alloc:
+pkg guard(use v *View,scoped bool=false,name str="") uses alloc:
  if scoped: v.put("; ")
  else {v.line(seen);v.put("if ")}
- v.put(go_err);v.put(" != nil");v.begin();v.line(seen);view_go.failure(v,go_err);v.end_block()
+ v.put(if name.len>0: name else: go_err);v.put(" != nil")
+ v.begin();v.line(seen)
+ view_go.failure(v,if name.len>0: name else: go_err);v.end_block()
 
-// A short declaration always introduces at least one fresh result.
-_bind(use v *View,id uint) uses alloc:
- v.put(", ");v.put(go_err);v.put(" := ");v.expr(id)
- if !v.known(go_err): names.push(Binding{name=go_err ty=NO})
- guard(v)
+// A typed temporary is already declared. Give its call a fresh error name
+// when the surrounding scope already has a result to preserve.
+_bind(use v *View,id uint,declared bool=false) uses alloc:
+ known=v.known(go_err)
+ err=if declared&&known: view_names.generated(v,"qq_err",id) else: ""
+ v.put(", ");v.put(if err.len>0: err else: go_err);v.put(" := ");v.expr(id)
+ if !known: names.push(Binding{name=go_err ty=NO})
+ guard(v,name=err)
 
 pkg resource(use v *View,st Stmt) uses alloc:
  v.put(st.s)
@@ -172,6 +177,16 @@ pkg typed(use v *View,st Stmt,e Expr) bool uses alloc:
  local=names[names.len-1];names.truncate(names.len-1)
  defer names.push(local)
  if count(v,e)!=1: return false
+ call=tree.exprs[e.a]
+ if st.line<idx.offs.len&&call.end as uint>idx.offs[st.line]:
+  // The initializer can read an outer binding or use a generated helper.
+  name=view_names.generated(v,"qq_value",st.line)
+  names.push(Binding{=name ty=st.a})
+  v.put("var ");view_sites.word(v,st.s,name);v.put(" ");v.ty(st.a)
+  v.before(call.line);v.line(seen)
+  v.put(name);_bind(v,e.a,true)
+  v.line(seen);view_scope.synthetic(v,st.s);v.put(if st.s=="_": " = " else: " := ");v.put(name)
+  return true
  slot=_saved(v,e)
  v.put("var ");v.typed(st.s,st.a);v.put(" = ");v.put(names[slot].name)
  true
