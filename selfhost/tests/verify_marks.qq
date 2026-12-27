@@ -9,7 +9,11 @@ _elid_live(sm *tys.Sema,live *Vec<bool>,div_only,assume bool) Vec<bool> uses all
 test "verifier keeps only proved checks marked when reusing the output": check_reused_output_marks()
 
 check_reused_output_marks() uses alloc mem io:
- src="f(s str,i,d uint,ok bool) uint req i < s.len && ok:\n x=s[i] as uint\n for j..d inv ok: x+=j%(d|1)\n return (x / (popcnt(d) | 1)) % d\n"
+ src=r"f(s str,i,d uint,ok bool) uint req i < s.len && ok:
+ x=s[i] as uint
+ for j..d inv ok: x+=j%(d|1)
+ return (x / (popcnt(d) | 1)) % d
+"
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="sample.qq" src=src})
  toks=lex.lex_vec(&ctx,0,src)
@@ -46,7 +50,14 @@ _marks(sm *tys.Sema) uses alloc:
 test "a range filter constrains the body and can mutate on a skipped iteration": check_range_filter_marks()
 
 check_range_filter_marks() uses alloc mem io:
- src="tick(d *uint) bool { *d=0; false }\nf(n uint) uint:\n s=0; d=1\n for i..n if i>0 inv i>0: s+=n/i\n for i..3 if false inv false: s+=i\n for i..n if tick(&d): s+=i\n s/d\n"
+ src=r"tick(d *uint) bool { *d=0; false }
+f(n uint) uint:
+ s=0; d=1
+ for i..n if i>0 inv i>0: s+=n/i
+ for i..3 if false inv false: s+=i
+ for i..n if tick(&d): s+=i
+ s/d
+"
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="filter.qq" src=src})
  toks=lex.lex_vec(&ctx,0,src)
@@ -68,7 +79,14 @@ _filter_marks(sm *tys.Sema) uses alloc mem io:
 test "an early return leaves only the false path and a live elif joins its else": check_early_return_marks()
 
 check_early_return_marks() uses alloc mem io:
- src="f(n,d,x uint) uint:\n if d==0: return n/2\n elif d<1: return n/3\n if d==0: return n/4\n elif n>0 && d/n>1: d=x\n else: x=n/d\n x/d+x/n\n"
+ src=r"f(n,d,x uint) uint:
+ if d==0: return n/2
+ elif d<1: return n/3
+ if d==0: return n/4
+ elif n>0 && d/n>1: d=x
+ else: x=n/d
+ x/d+x/n
+"
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="branches.qq" src=src})
  toks=lex.lex_vec(&ctx,0,src)
@@ -95,7 +113,16 @@ _branch_marks(sm *tys.Sema) uses alloc mem io:
 test "a deferred field write keeps the direct sibling proof across the join": check_deferred_field_marks()
 
 check_deferred_field_marks() uses alloc mem io:
- src="struct Part: n uint\nstruct Meter: d,ticks uint, part Part\nMeter.score(ok bool) uint:\n if d==0 || part.n==0: return 0\n if ok:\n  defer { ticks++; _=10/d }\n  _=10/part.n\n _=10/d\n 10/part.n\n"
+ src=r"struct Part: n uint
+struct Meter: d,ticks uint, part Part
+Meter.score(ok bool) uint:
+ if d==0 || part.n==0: return 0
+ if ok:
+  defer { ticks++; _=10/d }
+  _=10/part.n
+ _=10/d
+ 10/part.n
+"
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="fields.qq" src=src})
  toks=lex.lex_vec(&ctx,0,src)
@@ -119,7 +146,14 @@ _field_defer_marks(sm *tys.Sema) uses alloc mem io:
 test "an index with no surviving if or match arm retains both division checks": check_exiting_index_arms()
 
 check_exiting_index_arms() uses alloc mem io:
- src="entry(s []uint,z uint,b bool) uint:\n if z==0: return s[if b: 1/z else: 2/z]\n 0\n\nother(s []uint,z uint,b bool) uint:\n if z==0: return s[match b { true => 1/z, false => 2/z }]\n 0\n"
+ src=r"entry(s []uint,z uint,b bool) uint:
+ if z==0: return s[if b: 1/z else: 2/z]
+ 0
+
+other(s []uint,z uint,b bool) uint:
+ if z==0: return s[match b { true => 1/z, false => 2/z }]
+ 0
+"
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="joins.qq" src=src})
  toks=lex.lex_vec(&ctx,0,src)
@@ -138,7 +172,25 @@ _exit_marks(sm *tys.Sema) uses alloc mem io:
 test "failed invariants recheck reachable sites and preserve independent proofs": check_unproved_invariant_sites()
 
 check_unproved_invariant_sites() uses alloc mem io:
- src="f(buf const []byte,n uint) uint:\n i=0\n s=0\n while i<n inv i<buf.len:\n  if i<buf.len: s+=buf[i] as uint\n  s+=buf[i] as uint\n  i++\n s\ng(n uint) uint:\n s=0\n for i..n inv i>0:\n  if i==0: s+=n/i\n  s+=n%(i|1)\n s\nh() uint:\n i=1\n while 8/i>0 inv i>0 inv i<=2 { i--; continue }\n i\n"
+ src=r"f(buf const []byte,n uint) uint:
+ i=0
+ s=0
+ while i<n inv i<buf.len:
+  if i<buf.len: s+=buf[i] as uint
+  s+=buf[i] as uint
+  i++
+ s
+g(n uint) uint:
+ s=0
+ for i..n inv i>0:
+  if i==0: s+=n/i
+  s+=n%(i|1)
+ s
+h() uint:
+ i=1
+ while 8/i>0 inv i>0 inv i<=2 { i--; continue }
+ i
+"
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="inv.qq" src=src})
  toks=lex.lex_vec(&ctx,0,src)
@@ -168,7 +220,18 @@ _inv_reports(sm *tys.Sema) uses alloc mem io:
 test "only continues of the current loop check its invariants": check_current_loop_continues()
 
 check_current_loop_continues() uses alloc mem io:
- src="f(n uint) uint:\n i=1\n s=0\n while i<3 inv i>0:\n  s+=9/i\n  k=0\n  i=0\n  while k<n { k++; continue }\n  if k<=n: i=3\n s\nmain() uint: f(2)\n"
+ src=r"f(n uint) uint:
+ i=1
+ s=0
+ while i<3 inv i>0:
+  s+=9/i
+  k=0
+  i=0
+  while k<n { k++; continue }
+  if k<=n: i=3
+ s
+main() uint: f(2)
+"
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="nested.qq" src=src})
  toks=lex.lex_vec(&ctx,0,src)
