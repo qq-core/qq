@@ -362,10 +362,10 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
 
 // Resolve SDK names once per file. User files keep their source path even in directories named std.
 pkg debug_paths(ctx *Ctx) Vec<str> uses alloc mem:
- paths = vec.with_cap<str>(ctx.files.len)
+ paths=vec.with_cap<str>(ctx.files.len)
+ use locals=cgen_line_paths.local_std(ctx)
  for i..ctx.files.len:
-  p = ctx.files[i].path
-  if i < ctx.mods.len && ctx.mods[i].is_std: p = pool.join2(&ctx.sp, "std/", c_hdr.path_base(p))
+  p=cgen_line_paths.label(ctx,i,&locals)
   paths.push(p)
  paths
 

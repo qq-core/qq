@@ -35,14 +35,15 @@ pkg initializer(g *CGen,eid uint) uses alloc mem:
 _enter(g *CGen,label str,file,line uint):
  w(g,"qq_frame qq_here={qq_top,"); _label(g,label); wb(g,',')
  if file<g.debug_paths.len:
-  path=g.debug_paths[file]
-  if file<g.sm.ctx.mods.len&&g.sm.ctx.mods[file].is_std: _label(g,path)
-  else: _label(g,source_path.trap_basename(path,g.sm.ctx.source_windows))
+  ctx=g.sm.ctx;path=ctx.files[file].path
+  if cgen_line_paths.is_sdk(ctx,file): _label(g,c_hdr.path_base(path),"std/")
+  else: _label(g,source_path.trap_basename(path,ctx.source_windows))
  else: w_cstr(g,"<unknown>")
  wb(g,','); wu(g,line); w(g,"};qq_top=&qq_here;\n")
 
-_label(g *CGen,label str):
+_label(g *CGen,label str,prefix str=""):
  use clean=str.buf_new()
+ clean.push(prefix)
  trap_table.append_clean(&clean,label)
  w_cstr(g,clean.as_str())
 

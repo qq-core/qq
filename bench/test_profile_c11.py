@@ -31,6 +31,46 @@ COMPACT = "qq trap 0x01 (assert) at probe.qq:8\n"
 TRACE = "qq trap 0x01 (assert)\n  in main (probe.qq:8)\n"
 
 
+def check_nested_sdk_paths(qq, root, clang):
+    root = root.resolve()
+    project, sdk = root / "sources", root / "vendor"
+    local = project / "std/left/worker.qq"
+    local.parent.mkdir(parents=True)
+    local.write_text("local_walk(n uint) uint: n+10\n")
+    for dirname, factor in (("left", 1), ("right", 3)):
+        directory = sdk / dirname
+        directory.mkdir(parents=True)
+        (directory / "worker.qq").write_text(
+            "walk(n uint) uint:\n assert(n<3)\n if n==0: return 0\n"
+            f" walk(n-1)+{factor}*n\n"
+        )
+    (sdk / "debug_sdk_bridge.qq").write_text(
+        "import std/left/worker as left\nimport std/right/worker as right\n"
+        "walk_left(n uint) uint: left.walk(n)\nwalk_right(n uint) uint: right.walk(n)\n"
+    )
+    imports = "import debug_sdk_bridge as bridge\n"
+    body = "main() uses io:\n print_u(bridge.walk_left(args_len()))\n print_u(bridge.walk_right(args_len()))\n"
+    src, generated = project / "sdk.qq", project / "sdk.c"
+    settings = dict(os.environ, QQ_STD=str(sdk), QQ_CLANG=clang, QQ_NO_CACHE="1")
+    for collide in (False, True):
+        extra = 'import "./std/left/worker" as local\n' if collide else ""
+        src.write_text(imports + extra + body + (" print_u(local.local_walk(args_len()))\n" if collide else ""))
+        subprocess.run([qq, "build", "-t", "c11", "--profile", "-o", generated, src.name],
+                       cwd=project, env=settings, check=True, timeout=60)
+        labels = set(re.findall(r'^#line \d+ "([^"]+)"$', generated.read_text(), re.M))
+        left = str(sdk / "left/worker.qq") if collide else "std/left/worker.qq"
+        assert {left, "std/right/worker.qq"} <= labels and "std/worker.qq" not in labels, labels
+        if collide:
+            assert "./std/left/worker.qq" in labels, labels
+    exe = project / "probe"
+    subprocess.run([qq, "build", "-t", "native", "-g", "-o", exe, src.name],
+                   cwd=project, env=settings, check=True, timeout=60)
+    assert subprocess.check_output([exe], timeout=10) == b"1\n3\n11\n"
+    failed = subprocess.run([exe, "x", "y"], capture_output=True, text=True, timeout=10)
+    assert failed.returncode == 1 and "in walk (std/worker.qq:2)" in failed.stderr, failed
+    print("PASS C11 nested SDK paths and unchanged debug trap labels")
+
+
 def backtrace(exe, stop, args=""):
     if not shutil.which("gdb"):
         print("SKIP C11 unwind, gdb unavailable")
@@ -232,6 +272,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="qq_profile_") as temp:
         suite(args.qq.resolve(), Path(temp), clang)
+        check_nested_sdk_paths(args.qq.resolve(), Path(temp), clang)
 
 
 if __name__ == "__main__":

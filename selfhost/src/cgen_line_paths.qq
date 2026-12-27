@@ -1,0 +1,22 @@
+/// Select source names for C11 line directives.
+import ast: Ctx
+
+pkg is_sdk(ctx const *Ctx,i uint) bool: i<ctx.mods.len&&ctx.mods[i].is_std
+
+pkg local_std(ctx const *Ctx) map.StrMap uses alloc mem:
+ paths=map.str_new()
+ for i..ctx.files.len:
+  if is_sdk(ctx,i): continue
+  key=str.strip_prefix(ctx.files[i].path,"./")
+  if str.starts_with(key,"std/"): paths.set(key,1)
+ paths
+
+pkg label(ctx *Ctx,i uint,locals const *map.StrMap) str uses alloc mem:
+ p=ctx.files[i].path
+ if is_sdk(ctx,i):
+  sdk=ctx.files[i].sdk_name
+  key=if sdk.len!=0: sdk else: pool.join2(&ctx.sp,"std/",c_hdr.path_base(p))
+  // Both the library and the project may have a file at this name.
+  return if locals.has(key): p else: key
+ // Keep project sources outside the debugger's SDK path substitution.
+ if str.starts_with(p,"std/"): pool.join2(&ctx.sp,"./",p) else: p
