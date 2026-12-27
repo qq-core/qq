@@ -54,25 +54,7 @@ best_array_elem(fc *FnCtx, a_s, a_n uint) uint uses alloc mem io:
   if r > br { br = r; best = i }
  best
 
-peer_exp(fc *FnCtx, id, seed uint) uint uses alloc mem io:
- sm = fc.sm
- if sm.is_float(seed): return seed
- r = rank(fc, id)
- if r == INT_EXPR: return NO
- if r <= NEG && sm.is_int(seed):
-  e = sm.ctx.exprs[id]; neg = e.kind == EK_UNARY && e.a == UO_NEG
-  lit = if neg: e.b else: id; le = sm.ctx.exprs[lit]; ok = false; mag = 0; ovf = false
-  if le.kind == EK_INT { mag = le.ival; ok = true }
-  elif le.kind == EK_IDENT || le.kind == EK_FIELD:
-   cid = consts.untyped_id(fc, lit)
-   if cid != NO && !sm.consts[cid].is_float { c = sm.consts[cid]; mag = c.mag; neg = neg != c.is_neg; ovf = c.ovf; ok = true }
-  if ok:
-   if mag == 0: neg = false
-   t = sm.tys[seed]
-   if !consts.exact_fits(mag, neg, ovf, t.a, t.flag):
-    wide = if neg || (t.flag && !ovf && mag < (1 << 63)): T_I64 else: T_U64
-    if sm.can_widen(seed, wide): return NO
- seed
+peer_exp(fc *FnCtx,id,seed uint) uint uses alloc mem io: peer_hint.for_array(fc,id,seed)
 
 block_rank(fc *FnCtx, bs, bn uint, has_bind bool) ?uint uses alloc mem io:
  if safety_util.block_exits(fc.sm, bs, bn): return none
@@ -80,12 +62,6 @@ block_rank(fc *FnCtx, bs, bn uint, has_bind bool) ?uint uses alloc mem io:
   st = fc.sm.ctx.stmts[fc.sm.ctx.ids[bs]]
   if st.kind == SK_EXPR: return rank(fc, st.a)
  FIXED
-
-arm_exp_block(fc *FnCtx, bs, bn uint, has_bind bool, seed uint) uint uses alloc mem io:
- if !has_bind && bn == 1:
-  st = fc.sm.ctx.stmts[fc.sm.ctx.ids[bs]]
-  if st.kind == SK_EXPR: return peer_exp(fc, st.a, seed)
- seed
 
 best_if(fc *FnCtx, d IfData) uint uses alloc mem io:
  br = block_rank(fc, d.th_s, d.th_n, d.has_bind) else return 0
@@ -124,7 +100,7 @@ check_if_ranked(fc *FnCtx, id, ct, best uint, rc, sv bool) uint uses alloc mem i
  seed=if res.arm.ty!=T_VOID&&res.arm.ty!=T_ERR: res.arm.ty else: NO
  fc.push_scope()
  if d.has_bind { bt = fc.sm.unwrap_opt(ct); vid = fc.define(d.bind, bt); fc.sm.if_var[id] = vid; fc.sm.if_ty[id] = bt }
- texp = if seed != NO: arm_exp_block(fc, d.th_s, d.th_n, d.has_bind, seed) else: NO
+ texp = if seed != NO: peer_hint.ranked_arm(fc, d.th_s, d.th_n, d.has_bind, seed) else: NO
  th=res.check_block(fc,d.th_s,d.th_n,texp);fc.pop_scope()
  bcex = fc.sm.ctx.exprs[if best <= d.el_n: fc.sm.ctx.elifs[d.el_s + best - 1].cond else: d.cond]
  res=optional_branch.include(fc,res,th,d.th_s,d.th_n,rc,sv,bcex.file,bcex.line,bcex.col)
@@ -133,14 +109,14 @@ check_if_ranked(fc *FnCtx, id, ct, best uint, rc, sv bool) uint uses alloc mem i
   eid = d.el_s + i; el = fc.sm.ctx.elifs[eid]; fc.push_scope()
   if el.has_bind { bt = fc.sm.unwrap_opt(ects[i]); vid = fc.define(el.bind, bt); fc.sm.elif_var[eid] = vid; fc.sm.elif_ty[eid] = bt }
   peer=res.seed(seed)
-  eexp=if peer!=NO: arm_exp_block(fc,el.b_s,el.b_n,el.has_bind,peer) else: NO
+  eexp=if peer!=NO: peer_hint.ranked_arm(fc,el.b_s,el.b_n,el.has_bind,peer) else: NO
   et=res.check_block(fc,el.b_s,el.b_n,eexp);fc.pop_scope()
   cex=fc.sm.ctx.exprs[el.cond]
   res=optional_branch.include(fc,res,et,el.b_s,el.b_n,rc,sv,cex.file,cex.line,cex.col)
  if best <= d.el_n:
   fc.push_scope()
   peer=res.seed(seed)
-  eexp=if peer!=NO: arm_exp_block(fc,d.eb_s,d.eb_n,false,peer) else: NO
+  eexp=if peer!=NO: peer_hint.ranked_arm(fc,d.eb_s,d.eb_n,false,peer) else: NO
   ebt=res.check_block(fc,d.eb_s,d.eb_n,eexp);fc.pop_scope()
   cex=fc.sm.ctx.exprs[d.cond]
   res=optional_branch.include(fc,res,ebt,d.eb_s,d.eb_n,rc,sv,cex.file,cex.line,cex.col)

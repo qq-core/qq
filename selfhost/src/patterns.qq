@@ -107,8 +107,10 @@ pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uin
   check_arm(fc, st, ar, fc.sm.ctx.exprs[scrut].file)
   peer=res.seed(seed);inferred=res.inferred_hint(fc,rc)
   eexp=(if peer!=NO:
-   numeric.arm_exp_block(fc,ar.b_s,ar.b_n,numeric.arm_binds(fc.sm.ctx,ar),peer)
-   elif tail_exp != NO: tail_exp
+   peer_hint.ranked_arm(fc,ar.b_s,ar.b_n,numeric.arm_binds(fc.sm.ctx,ar),peer)
+   elif tail_exp!=NO: tail_exp
+   elif inferred!=NO && fc.sm.is_int(inferred):
+    peer_hint.inferred_arm(fc,ar.b_s,ar.b_n,inferred,hint,!numeric.arm_binds(fc.sm.ctx,ar))
    elif inferred!=NO: inferred
    else: hint)
   at=res.check_block(fc,ar.b_s,ar.b_n,eexp);fc.pop_scope()

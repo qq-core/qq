@@ -1,0 +1,46 @@
+/// Integer literal hints shared by inferred arms and array elements.
+import ast.*;import chk.*;import tys.*
+
+ARRAY=0
+RANKED_ARM=1
+ARM=2
+
+_hint(fc *FnCtx,id,seed,peer uint) uint uses alloc mem io:
+ sm=fc.sm
+ if sm.is_float(seed): return seed
+ if peer!=ARM:
+  rank=numeric.rank(fc,id)
+  if rank==numeric.INT_EXPR: return NO
+  if rank>numeric.NEG: return seed
+ if sm.is_int(seed):
+  e=sm.ctx.exprs[id];neg=e.kind==EK_UNARY&&e.a==UO_NEG
+  lit=if neg: e.b else: id;le=sm.ctx.exprs[lit];ok=false;mag=0;ovf=false
+  if le.kind==EK_INT {mag=le.ival;ok=true}
+  elif le.kind==EK_IDENT||le.kind==EK_FIELD:
+   cid=consts.untyped_id(fc,lit)
+   if cid!=NO&&!sm.consts[cid].is_float {c=sm.consts[cid];mag=c.mag;neg=neg!=c.is_neg;ovf=c.ovf;ok=true}
+  if ok:
+   if mag==0: neg=false
+   t=sm.tys[seed]
+   if !consts.exact_fits(mag,neg,ovf,t.a,t.flag):
+    wide=if neg||(t.flag&&!ovf&&mag < (1 <<63)): T_I64 else: T_U64
+    if sm.can_widen(seed,wide):
+     if peer==ARRAY: return NO
+     // A positive atom must get an int hint to join with a signed peer.
+     if consts.exact_fits(mag,neg,ovf,64,wide==T_I64): return wide
+ seed
+
+pkg for_array(fc *FnCtx,id,seed uint) uint uses alloc mem io: _hint(fc,id,seed,ARRAY)
+
+_block_hint(fc *FnCtx,bs,bn,seed,peer uint) uint uses alloc mem io:
+ if bn==1:
+  st=fc.sm.ctx.stmts[fc.sm.ctx.ids[bs]]
+  if st.kind==SK_EXPR: return _hint(fc,st.a,seed,peer)
+ seed
+
+pkg ranked_arm(fc *FnCtx,bs,bn uint,has_bind bool,seed uint) uint uses alloc mem io:
+ if has_bind: seed else: _block_hint(fc,bs,bn,seed,RANKED_ARM)
+
+pkg inferred_arm(fc *FnCtx,bs,bn,seed uint,fallback uint=NO,has_peer bool=true) uint uses alloc mem io:
+ if seed==NO: return fallback
+ if has_peer: _block_hint(fc,bs,bn,seed,ARM) else: seed

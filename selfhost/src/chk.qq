@@ -479,14 +479,14 @@ check_if(fc *FnCtx, id uint, tail_exp uint, is_expr bool) uint uses alloc mem io
   fc.push_scope()
   if el.has_bind { bt = fc.sm.unwrap_opt(ect); vid = fc.define(el.bind, bt); fc.sm.elif_var[eid] = vid; fc.sm.elif_ty[eid] = bt }
   peer=res.inferred_hint(fc,rc)
-  eexp=if tail_exp!=NO: tail_exp elif peer!=NO: peer else: hint
+  eexp=if tail_exp!=NO: tail_exp else: peer_hint.inferred_arm(fc,el.b_s,el.b_n,peer,hint,d.eb_n!=0&&!el.has_bind)
   et=res.check_block(fc,el.b_s,el.b_n,eexp);fc.pop_scope()
   cex=fc.sm.ctx.exprs[el.cond]
   res=optional_branch.include(fc,res,et,el.b_s,el.b_n,rc,sv,cex.file,cex.line,cex.col)
   leading_exits=leading_exits&&res.arm.div
  if d.eb_n==0: return optional_branch.finish_partial_if(fc,d.cond,res.arm.ty,is_expr)
  fc.push_scope()
- eexp=if tail_exp!=NO: tail_exp else: res.inferred_hint(fc,rc)
+ eexp=if tail_exp!=NO: tail_exp else: peer_hint.inferred_arm(fc,d.eb_s,d.eb_n,res.inferred_hint(fc,rc))
  ebt=res.check_block(fc,d.eb_s,d.eb_n,eexp);fc.pop_scope()
  cex0=fc.sm.ctx.exprs[d.cond]
  res=optional_branch.include(fc,res,ebt,d.eb_s,d.eb_n,rc,sv,cex0.file,cex0.line,cex0.col)
