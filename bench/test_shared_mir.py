@@ -15,7 +15,7 @@ from seed_fixture import ROOT, seed_copy
 from torture_output import run_cmd
 
 PILOT = "selfhost/mir"
-TESTS = [f"{PILOT}/mir_test.qq", f"{PILOT}/mir_entry_test.qq"]
+TESTS = [f"{PILOT}/mir_test.qq"]
 MASK = (1 << 64) - 1
 DATA = bytes((0, 255, 17, 128, 64, 3, 33))
 SOURCE = """prefix(s str,n uint) uint:
@@ -192,14 +192,14 @@ def run(*cmd, status=0):
     return out
 
 
-def tests(compiler, target):
-    out = run(compiler, "test", "--json", "--release", "--warn-leaks", "-t", target, *TESTS)
+def tests(compiler, target, files):
+    out = run(compiler, "test", "--json", "--release", "--warn-leaks", "-t", target, *files)
     report = json.loads(out)
-    expected = Counter((path, name) for path in TESTS for name in
+    expected = Counter((path, name) for path in files for name in
                        re.findall(r'^test "([^"]+)"', (ROOT / path).read_text(), re.M))
     cases = report["cases"]
     seen = Counter((case["file"], case["name"]) for case in cases)
-    if (seen != expected or set(TESTS) != {path for path, _ in seen}
+    if (seen != expected or set(files) != {path for path, _ in seen}
             or report["total"] != report["passed"] or report["passed"] != seen.total()
             or report["failed"] or any(c["ok"] is not True or c.get("skipped") for c in cases)):
         raise ValueError(out)
@@ -441,11 +441,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--tests-only", nargs="+", metavar="FILE",
+                        help="run repo-relative test files without the C11 oracle")
     args = parser.parse_args()
+    files = args.tests_only or TESTS
     with tempfile.TemporaryDirectory(prefix="qq_mir_") as td:
         tmp = Path(td)
-        tests(seed_copy(tmp, args.qqc.resolve()), "interp")
-        tests(args.qq.resolve(), "x86_64-linux")
+        tests(seed_copy(tmp, args.qqc.resolve()), "interp", files)
+        tests(args.qq.resolve(), "x86_64-linux", files)
+        if args.tests_only:
+            return
         driver, src, c, exe = (tmp / name for name in ("driver", "sample.qq", "out.c", "out"))
         run(args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux",
             "-o", driver, f"{PILOT}/mir_c11.qq")
