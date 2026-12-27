@@ -1272,13 +1272,16 @@ main() int uses io alloc:
 def run_elf_rv64(
     binary: Path, argv: list[bytes] | None = None, *, env: tuple[bytes, ...] = (),
     fd_step: Callable | None = None, fs_step: Callable | None = None,
-    affinity: bytes | None = None, slice_insns: int = 1500, aligned_reads: bool = False,
+    affinity: bytes | None = None, slice_insns: int = 1500,
+    aligned_reads: bool = False, aligned_writes: bool = False,
 ) -> tuple[int, bytes, bytes]:
     mu = Uc(UC_ARCH_RISCV, UC_MODE_RISCV64)
-    if aligned_reads:
-        def check_load(_uc: Uc, _access: int, address: int, size: int, _value: int, _user: object) -> None:
-            assert address % size == 0, f"{binary.name}: misaligned {size}-byte read at {address:#x}"
-        mu.hook_add(UC_HOOK_MEM_READ, check_load)
+    if aligned_reads or aligned_writes:
+        def check_alignment(_uc: Uc, access: int, address: int, size: int, _value: int, _user: object) -> None:
+            direction = "read" if access == unicorn.UC_MEM_READ else "write"
+            assert address % size == 0, f"{binary.name}: misaligned {size}-byte {direction} at {address:#x}"
+        hooks = (UC_HOOK_MEM_READ if aligned_reads else 0) | (UC_HOOK_MEM_WRITE if aligned_writes else 0)
+        mu.hook_add(hooks, check_alignment)
     # Enable RV64F/D hardware FPU (MSTATUS.FS = Dirty = 0x6000), matching Linux kernel startup.
     mu.reg_write(rvc.UC_RISCV_REG_MSTATUS, mu.reg_read(rvc.UC_RISCV_REG_MSTATUS) | 0x6000)
     e_entry, sp, map_range = _map_linux64(mu, binary, "EM_RISCV", argv or [b"qq_rv64"], env)

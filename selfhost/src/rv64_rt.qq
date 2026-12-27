@@ -488,8 +488,8 @@ link_raw(g *RGen, err *str) Buf uses alloc mem:
    if fx.a in RT_MEMMOVE,RT_MEMSET,RT_STR_EQ,RT_SHA256_BLOCK,RT_CRC32_SW: used |= (1 << fx.a)
    else { *err = "riscv64-raw does not support OS runtime calls"; return str.buf_new() }
  rpos = vec.filled<uint>(RT_COUNT, NO)
- if has_rt(used, RT_MEMMOVE): rpos[RT_MEMMOVE] = rv64_sha2.emit_memmove(&g.a, strict_align=true)
- if has_rt(used, RT_MEMSET): rpos[RT_MEMSET] = rv64_sha2.emit_memset(&g.a, strict_align=true)
+ if has_rt(used,RT_MEMMOVE): rpos[RT_MEMMOVE]=rv64_sha2.emit_memmove(&g.a)
+ if has_rt(used,RT_MEMSET): rpos[RT_MEMSET]=rv64_sha2.emit_memset(&g.a)
  if has_rt(used, RT_STR_EQ): rpos[RT_STR_EQ] = rv64_sha2.emit_str_eq(&g.a)
  if has_rt(used, RT_SHA256_BLOCK): rpos[RT_SHA256_BLOCK] = rv64_sha2.emit_sha256_block(&g.a, &g.ro)
  if has_rt(used, RT_CRC32_SW): rpos[RT_CRC32_SW] = rv64_sha2.emit_crc32_rv64(&g.a, &g.ro)
