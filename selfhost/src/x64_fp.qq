@@ -98,6 +98,20 @@ alloc_inl_xreg(g *XGen, used_x *uint) uint:
 
 used_xmask(g *XGen) uint: if g.inl_depth != 0: 0xffff else: g.xreg_mask
 
+// Save only written registers pinned by the caller or preserved by the ABI.
+pkg vector_spills(g *XGen,written uint) (uint,uint):
+ mask=written&(used_xmask(g)|(if g.is_win: 0xffc0 else: 0))&0xfff0
+ (mask,if mask!=0: alloc_tmp(g,popcnt(mask)*16,16) else: 0)
+
+pkg spill_xmm(g *XGen,mask,slot uint,restore bool) uses alloc:
+ if mask==0: return
+ fp_addr(g,R11,slot);disp int=0
+ while mask!=0:
+  r=ctz(mask);mask&=mask-1
+  if restore: ld_ups(&g.a,r,R11,disp) else: st_ups(&g.a,R11,disp,r)
+  disp+=16
+
+
 // --- 3. Proven-non-negative unsigned int (`< 2^63`) & float literal helpers ---
 is_u64_nonneg(sm *Sema, eid uint) bool:
  ty = sm.einfo[eid].ty; t = sm.tys[ty]

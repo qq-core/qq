@@ -1,7 +1,7 @@
 /// Direct x86-64 exact IEEE-754 non-FMA baseline SSE2 128-bit FP loop kernels:
 /// 1) 4x-unrolled scalar-order `f64` sum reduction (`try_sse2_sum`)
 /// 2) 2x-vector (4 f64/iter) SSE2 `mulpd`+`addpd` AXPY prefix (`try_sse2_axpy`)
-/// 3) 4-way `k`-unroll-and-jam 8-wide SSE2 GEMM kernel (`try_sse2_gemm`)
+/// 3) 4-way `k`-unroll-and-jam 16-wide SSE2 GEMM kernel (`try_sse2_gemm`)
 /// All kernels preserve exact sequential IEEE-754 non-FMA rounding, SysV & Win64 ABIs, and bounds/alias checks.
 
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_fp.*
@@ -170,7 +170,7 @@ _emit_gemm_k1(g *XGen, br, am uint) uses alloc:
  ld_s_mem(&g.a, true, 0, br, 0); g.a.fp_bin(true, SSE_MUL, 0, am); g.a.fp_bin(true, SSE_ADD, 4, 0); g.a.add_i(br, 8)
 
 /// Matches `for k..khi { aik = a[arow+k]; brow = k*stride; for j..jhi: c[crow+j] += aik * b[brow+j] }`
-/// and emits a 4-way k-jammed 8-wide SSE2 prefix (saves/restores xmm4..xmm11 locally for full Win64 + loc_xreg safety).
+/// and emits a 4-way k-jammed 16-wide SSE2 prefix using xmm4..xmm15.
 try_sse2_gemm(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) uses alloc mem:
  if !g.uses_r89 || st.d != 3 || (bmode == 2 && (bval == R8 || bval == R9)): return
  sm = g.sm; klid = si.var_id
@@ -204,8 +204,7 @@ try_sse2_gemm(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) uses alloc mem:
  if (!stride.is_imm && !bk_util.not_in4(stride.val, klid, aik_lid, brow_lid, jlid)) || (!jlo.is_imm && !bk_util.not_in4(jlo.val, klid, aik_lid, brow_lid, jlid)) || (!jhi.is_imm && !bk_util.not_in4(jhi.val, klid, aik_lid, brow_lid, jlid)): return
  if !_loc_unaliased(g, ar.plid) || !_loc_unaliased(g, ar.blid) || !_loc_unaliased(g, br.plid) || !_loc_unaliased(g, cr.plid) || !_loc_unaliased(g, cr.blid): return
  if (!stride.is_imm && !_loc_unaliased(g, stride.val)) || (!jlo.is_imm && !_loc_unaliased(g, jlo.val)) || (!jhi.is_imm && !_loc_unaliased(g, jhi.val)): return
- // Frame temps: slot (56B), xsv (192B for xmm4..15).
- slot = alloc_tmp(g, 56, 8); xsv = alloc_tmp(g, 192, 16)
+ slot=alloc_tmp(g,56,8);mask,xsv=vector_spills(g,0xfff0)
  use sk = vec.with_cap<uint>(24)
  // 1. nk = k_hi - k_cur >= 4, k_cnt = nk >> 2, k_new = k_cur + (k_cnt << 2).
  _ld_end(g, R9, bmode, bval); ld_loc(g, R8, klid, T_U64)
@@ -255,8 +254,8 @@ try_sse2_gemm(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) uses alloc mem:
  g.a.cmp(RDX, R8); j_ca = g.a.jcc_rel32(CC_BE)
  g.a.cmp(R9, R11); sk.push(g.a.jcc_rel32(CC_A))
  g.a.patch_here(j_ca)
- // 6. Save xmm4..xmm15 locally, then run outer `k += 4` jammed 16-wide loop.
- for xi..12: st_ups(&g.a, RBP, 0 - ((xsv - xi * 16) as int), 4 + xi)
+ // 6. Preserve live registers for the 16-wide loop.
+ spill_xmm(g,mask,xsv,false)
  lp_k = g.a.pos()
  ld64_fp(g, R11, slot - 24)
  ld_s_mem(&g.a, true, 12, R11, 0); unpcklpd(&g.a, 12, 12)
@@ -289,6 +288,6 @@ try_sse2_gemm(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) uses alloc mem:
  st_s_mem(&g.a, true, R9, 0, 4)
  g.a.patch_here(j_jd0); g.a.patch_here(j_jd1)
  ld64_fp(g, R10, slot - 40); g.a.sub_i(R10, 1); st64_fp(g, R10, slot - 40); g.a.jcc_pos(CC_NE, lp_k)
- for xi..12: ld_ups(&g.a, 4 + xi, RBP, 0 - ((xsv - xi * 16) as int))
+ spill_xmm(g,mask,xsv,true)
  ld64_fp(g, R8, slot - 16); st_loc(g, R8, klid, T_U64)
  for qi..sk.len: g.a.patch_here(sk[qi])

@@ -314,18 +314,13 @@ pkg try_dag_vec(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool uses alloc
    live_mask &= ~((1 as uint) << node_reg[nd.a])
  xused=0xffff&~(avail_mask|spare)
  for i..d.n_nodes: xused|=1<<node_reg[i]
- live_x = if g.is_win: 0xffc0 | used_xmask(g) else: used_xmask(g)
- xsave_mask = xused & live_x & 0xfff0
- n_xsave = 0 as uint; xsave_list uint[12]
- tm = xsave_mask
- while tm != 0 { r = ctz(tm); tm &= tm - 1; xsave_list[n_xsave] = r; n_xsave++ }
 
  // Frame slots: 0=i_cur, -8=i_end, -16=n_vec_elems, -24=n_vec_bytes, -32=i_new, -40=dst_ptr,
  // -48=hist_ptr (if has_hist_tail), then stream_ptrs[0..n_streams-1].
  lanes = 16 / d.esz; m0 = g.tcur
  st_base_off = if has_hist_tail: 56 else: 48
  slot = alloc_tmp(g, st_base_off + d.n_streams * 8, 8)
- xsv = if n_xsave > 0: alloc_tmp(g, n_xsave * 16, 16) else: 0
+ mask,xsv=vector_spills(g,xused)
  htmp = if has_hist_tail: alloc_tmp(g, 16, 16) else: 0
  use sk = vec.with_cap<uint>(20 + d.n_streams * 12)
  emit_range_setup(g, ilid, bmode, bval, d.esz, lanes, slot, &sk)
@@ -391,9 +386,7 @@ pkg try_dag_vec(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool uses alloc
    g.a.cmp(RCX, RAX); sk.push(g.a.jcc_rel32(CC_A))
    g.a.patch_here(j_hs)
 
- if n_xsave > 0:
-  fp_addr(g, R11, xsv)
-  for xi..n_xsave: st_ups(&g.a, R11, (xi * 16) as int, xsave_list[xi])
+ spill_xmm(g,mask,xsv,false)
  for si_i..d.n_splats:
   emit_splat(g, sp_reg[si_i], d.sp_eid[si_i], d.ety, d.esz)
 
@@ -481,9 +474,7 @@ pkg try_dag_vec(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool uses alloc
    else { g.a.u8(0x48); g.a.u8(0xff); g.a.u8(0x02) }
  g.a.add_i(RCX, 16); g.a.jcc_pos(CC_NE, lp)
 
- if n_xsave > 0:
-  fp_addr(g, R11, xsv)
-  for xi..n_xsave: ld_ups(&g.a, xsave_list[xi], R11, (xi * 16) as int)
+ spill_xmm(g,mask,xsv,true)
  ld64_fp(g, RAX, slot - 32); st_loc(g, RAX, ilid, T_U64)
  for qi..sk.len: g.a.patch_here(sk[qi])
  reset_tmp(g, m0); true

@@ -291,7 +291,6 @@ _emit_arm_half(a *Asm, data_x, acc_x, lo, hi, x_lo, x_w uint) uses alloc:
  psubusb(a, 2, x_w); pcmpeqb(a, 2, 3); psubb(a, acc_x, 2)
 
 /// Vectorizes `for i in lo..hi { c = buf[i]; if ...: d++ elif ...: sp++ ... }` at 32 bytes/iter.
-/// Saves/restores used `xmm4..` via `fp_addr(R10, xsv)` (Win64 + `loc_xreg` safe, keeps `fn_raw_rbp=false`).
 try_sse2_classify_bytes(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool uses alloc mem:
  if st.d != 2: return false
  sm = g.sm; ilid = si.var_id
@@ -321,13 +320,12 @@ try_sse2_classify_bytes(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool us
   else:
    if rlo[k] != 0 { if nx >= 16 { return false }; xlo[k] = nx; nx++ } else { xlo[k] = 3 }
    if nx >= 16 { return false }; xw[k] = nx; nx++
- n_xsave = nx - 4
- m0 = g.tcur; slot = alloc_tmp(g, 48, 8); xsv = alloc_tmp(g, n_xsave * 16, 16)
+ m0=g.tcur;slot=alloc_tmp(g,48,8);mask,xsv=vector_spills(g,(1<<nx)-1)
  use sk = vec.with_cap<uint>(8)
  _emit_byte_vec_setup(g, ar, ilid, bmode, bval, slot, &sk)
  g.a.shr_i(RCX, 5); st64_fp(g, RCX, slot - 8)
  g.a.mov_ri64(RAX, 0); for k..na: st64_fp(g, RAX, slot - 16 - k * 8)
- fp_addr(g, R11, xsv); for xi..n_xsave: st_ups(&g.a, R11, (xi * 16) as int, 4 + xi)
+ spill_xmm(g,mask,xsv,false)
  pxor(&g.a, 3, 3)
  for k..na:
   if rlo[k] == rhi[k] { if rlo[k] != 0: splat_u8_const(&g.a, xlo[k], rlo[k], RAX) }
@@ -345,7 +343,7 @@ try_sse2_classify_bytes(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool us
   movhlps(&g.a, 2, ak); g.a.mov_rx(true, RDX, 2); g.a.add(RAX, RDX)
   ld64_fp(g, RDX, slot - 16 - k * 8); g.a.add(RDX, RAX); st64_fp(g, RDX, slot - 16 - k * 8)
  ld64_fp(g, R11, slot - 8); g.a.test_(R11, R11); g.a.jcc_pos(CC_NE, lp_out)
- fp_addr(g, R11, xsv); for xi..n_xsave: ld_ups(&g.a, 4 + xi, R11, (xi * 16) as int)
+ spill_xmm(g,mask,xsv,true)
  for k..na:
   ld64_fp(g, RAX, slot - 16 - k * 8); cr = if cnts[k] < g.loc_reg.len: g.loc_reg[cnts[k]] else: 0
   if cr != 0: g.a.add(cr, RAX) else { ld64_fp(g, RDX, g.loc_off[cnts[k]]); g.a.add(RDX, RAX); st64_fp(g, RDX, g.loc_off[cnts[k]]) }
