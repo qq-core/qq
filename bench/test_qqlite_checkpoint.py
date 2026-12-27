@@ -236,7 +236,7 @@ def offline(exe, folder, size):
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise ValueError("damaged database after offline checkpoint")
     # No commit can repair these missing bytes. Neither file may change on refusal.
-    for invalid, prefix in ((base[:-size], raw[:32]), (base[:-1], raw[:32]), (base, raw[:31])):
+    for invalid, prefix in ((base[:-size], raw[:32]), (base[:-1], raw[:32])):
         path.write_bytes(invalid)
         log.write_bytes(prefix)
         invoke(exe, path, "truncate", code=3)
@@ -256,11 +256,22 @@ def empty_wal(exe, folder):
         header = os.pread(wal_file.fileno(), 32, 0)
         if len(header) != 32:
             raise ValueError("could not establish a complete WAL header")
+    _, other, _ = wal.fixture(folder / "other-size.db", 4096)
+    uncommitted = other[:56 + 4096]
+    if len(uncommitted) != 56 + 4096 or any(uncommitted[36:40]):
+        raise ValueError("expected a complete uncommitted frame")
+    bad_magic = bytes([header[0] ^ 1]) + header[1:]
+    bad_checksum = header[:-1] + bytes([header[-1] ^ 1])
+    prefixes = (None, b"", header[:1], header[:31], header, bad_magic + b"\0", bad_checksum + b"\0",
+                other[:32], uncommitted)
     path = folder / "physical-tail.db"
     log = Path(str(path) + "-wal")
+    index = Path(str(path) + "-shm")
+    total = 0
     for suffix in (base[-512:], base[-73:]):
-        for log_data in (None, b"", header):
+        for log_data in prefixes:
             for mode in ("passive", "full", "restart", "truncate"):
+                index.unlink(missing_ok=True)
                 raw = base + suffix
                 path.write_bytes(raw)
                 if log_data is None:
@@ -278,17 +289,50 @@ def empty_wal(exe, folder):
                 with closing(connection(path)) as reference:
                     if reference.execute(f"PRAGMA wal_checkpoint({mode})").fetchone() != (0, 0, 0):
                         raise ValueError("SQLite failed to checkpoint its empty WAL")
+                    if path.read_bytes() != raw:
+                        raise ValueError("SQLite unexpectedly changed the database")
+                    if log_data is not None and log.read_bytes() != expected:
+                        raise ValueError("SQLite unexpectedly changed the WAL")
                     if reference.execute("PRAGMA page_count").fetchone() != (len(base) // 512,):
                         raise ValueError("SQLite exposed pages from the physical tail")
                     check(reference, 1)
+                total += 1
     stale = base[:92] + bytes([base[92] ^ 1]) + base[93:]
     for invalid in (base[:-1], stale + base[-73:]):
-        path.write_bytes(invalid)
-        log.unlink(missing_ok=True)
-        invoke(exe, path, "truncate", code=3)
-        if log.exists() or path.read_bytes() != invalid:
-            raise ValueError("empty checkpoint modified an incomplete page")
-    return 26
+        for prefix in (None, header[:31]):
+            path.write_bytes(invalid)
+            if prefix is None:
+                log.unlink(missing_ok=True)
+            else:
+                log.write_bytes(prefix)
+            invoke(exe, path, "truncate", code=3)
+            if (log.read_bytes() if log.exists() else None) != prefix or path.read_bytes() != invalid:
+                raise ValueError("empty checkpoint modified an incomplete page")
+            total += 1
+    # A recognized header with an unsupported version must not be discarded.
+    future = bytearray(header + b"\0")
+    struct.pack_into(">I", future, 4, 3007001)
+    a = b = 0
+    for x, y in struct.iter_unpack(">II" if future[3] & 1 else "<II", future[:24]):
+        a = (a + x + b) & wal.END
+        b = (b + y + a) & wal.END
+    struct.pack_into(">II", future, 24, a, b)
+    path.write_bytes(base)
+    log.write_bytes(future)
+    invoke(exe, path, "truncate", code=6)
+    if path.read_bytes() != base or log.read_bytes() != future:
+        raise ValueError("checkpoint changed an unsupported WAL format")
+    with closing(sqlite3.connect(path)) as reference:
+        try:
+            reference.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError as err:
+            if err.sqlite_errorcode != sqlite3.SQLITE_CANTOPEN:
+                raise
+        else:
+            raise ValueError("SQLite accepted an unsupported WAL format")
+        if path.read_bytes() != base or log.read_bytes() != future:
+            raise ValueError("SQLite changed an unsupported WAL format")
+    return total + 1
 
 
 def collision(exe, folder):

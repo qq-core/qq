@@ -21,12 +21,11 @@ _valid(first str,size,length uint,trailing bool=false)!corrupt|unsupported:
   used==length||trailing&&used<length else corrupt
  else: length>=size&&length%size==0 else corrupt
 
-_base(db *fs.File,wal_size uint=0) Progress!ix.Err uses io:
+_base(db *fs.File,with_wal bool=false) Progress!ix.Err uses io:
  first byte[100]
  db.pread_exact(first[..],0) !read: fail io !eof: fail corrupt
  size=wal.page_size(first)?
- if wal_size==0&&first[18]==1&&first[19]==1: return Progress{frames=-1 done=-1}
- wal_size==0||size==wal_size else corrupt
+ if !with_wal&&first[18]==1&&first[19]==1: return Progress{frames=-1 done=-1}
  // The file can retain a physical tail after the header commits a shrink.
  // With no committed frames there is nothing to backfill.
  _valid(first,size,db.size()?,true)?
@@ -154,10 +153,13 @@ _backfill(db,log,shm *fs.File,info ix.Info,writer bool) uint!ix.Err uses io allo
  lock.release(shm,lock.READER,1)?
  end
 
-_truncate(log,shm *fs.File)!ix.Err uses io:
- ix.reset(shm)?
+_clear(log *fs.File)!io uses io:
  log.truncate(0)?
  log.sync()?
+
+_truncate(log,shm *fs.File)!ix.Err uses io:
+ ix.reset(shm)?
+ _clear(log)?
 
 // A previous TRUNCATE may have stopped between publishing the two copies.
 // Only finish it if no reader, writer or recovery can use the index, and
@@ -190,27 +192,31 @@ _live(db,log,shm *fs.File,mode Mode) Progress!ix.Err uses io alloc:
    return Progress{}
  out
 
+_replay(db,log *fs.File,n uint) Progress!ix.Err uses io alloc:
+ // SQLite ignores incomplete or invalid headers when rebuilding an abandoned index.
+ // An intact header for a newer format still returns unsupported.
+ if n<=32: return _base(db,true)?
+ data=_prefix(log,n)?
+ raw=data[..] as str
+ h=wal.scan(raw) catch {corrupt: return _base(db,true)?}?
+ if h.frames==0: return _base(db,true)?
+ latest=h.latest(db.size()?,raw)?
+ _check(db,raw,h,latest[..])?
+ log.sync()?
+ _copy(db,raw,h,latest[..],0,h.frames)?
+ _finish(db,h)?
+ Progress{frames=h.frames as int done=h.frames as int}
+
 // The first opener must ignore an abandoned index. With the database
 // exclusive, replay the last complete transaction without trusting shm.
 _offline(db,log *fs.File,mode Mode) Progress!ix.Err uses io alloc:
  lock.exclusive(db)?
  n=log.size()?
  if n==0: return _base(db)?
- data=_prefix(log,n)?
- raw=data[..] as str
- h=wal.scan(raw)?
- if h.frames==0: _=_base(db,h.size)?
- else:
-  latest=h.latest(db.size()?,raw)?
-  _check(db,raw,h,latest[..])?
-  log.sync()?
-  _copy(db,raw,h,latest[..],0,h.frames)?
-  _finish(db,h)?
- if mode==.truncate:
-  log.truncate(0)?
-  log.sync()?
-  return Progress{}
- Progress{frames=h.frames as int done=h.frames as int}
+ result=_replay(db,log,n)?
+ if mode!=.truncate: return result
+ _clear(log)?
+ Progress{}
 
 _open(path str) fs.File!ix.Err uses io:
  fs.is_file(path) else unsupported
