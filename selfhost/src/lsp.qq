@@ -79,7 +79,8 @@ Docs.set(uri str,raw *Buf,v int,opening bool) uses alloc mem io:
 Docs.save(i uint) uses alloc mem io:
  if current==i&&reply.len>0:
   local=entries[i].path.len>0
-  if !local||(analyzed&&sm.ctx.errs==0&&!sm.ctx.editor_single_file&&lsp_workspace.same_open(sm.ctx,&entries,i,&plan,&snapshot)):
+  if !local||(analyzed&&sm.ctx.errs==0&&!sm.ctx.editor_single_file
+   &&lsp_workspace.same_open(sm.ctx,&entries,i,&plan,&snapshot)):
    lsp_wire.publish(entries[i].uri,entries[i].version,reply.as_str())
    if local: _refresh(i)
    return
@@ -174,7 +175,8 @@ diag_range(text str,li const *sigs.LineIdx,d const *Diag,cols *Columns) (uint,ui
  ch=cols.at(line,ln,at)
  (ln,ch,ch+tok_width(line,at))
 
-_diagnostics(entries const *Vec<lsp_workspace.Document>,i uint,related,win bool,ctx *Ctx,li *sigs.LineIdx,fb_code,fb_msg str,sb *Buf) uses io alloc mem:
+_diagnostics(entries const *Vec<lsp_workspace.Document>,i uint,related,win bool,ctx *Ctx,li *sigs.LineIdx,
+ fb_code,fb_msg str,sb *Buf) uses io alloc mem:
  text=entries[i].text
  uri=if related: entries[i].uri else: ""
  sb.reserve(2+ctx.diags.len*160)
@@ -265,7 +267,11 @@ Docs.format(id_raw,params str) uses io alloc mem:
  fb=fmt.format_file(text,fmt.FM_CANON);formatted=fb.as_str()
  sb=str.buf_with_cap(formatted.len+96)
  ln=li.offs.len - 1
- sb.push(f"[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":{ln},\"character\":{utf16(sigs.get_line(text,&li,ln+1))}}}}},\"newText\":")
+ sb.push("[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":")
+ sb.push_u64(ln)
+ sb.push(",\"character\":")
+ sb.push_u64(utf16(sigs.get_line(text,&li,ln+1)))
+ sb.push("}},\"newText\":")
  json.push_str(&sb,formatted);sb.push("}]")
  lsp_wire.send_res(id_raw,sb.as_str())
 
@@ -344,7 +350,8 @@ Docs.navigate(id_raw,params,method str) uses io alloc mem:
    out=Buf{}
    issue=false
    lsp_refs.render(self,loc,params,method=="textDocument/documentHighlight",&out,issue=&issue)
-   if issue: lsp_wire.send_err(id_raw,-32803,"workspace is unreadable or exceeds the reference search limit. Open a smaller source folder")
+   if issue: lsp_wire.send_err(id_raw,-32803,
+    "workspace is unreadable or exceeds the reference search limit. Open a smaller source folder")
    else: lsp_wire.send_res(id_raw,out.as_str())
  else:
   start=col
