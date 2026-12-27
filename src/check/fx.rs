@@ -302,6 +302,10 @@ impl Checker<'_> {
                 let name = &self.types.structs[sid.0 as usize].fields[*i].name;
                 self.diags.error("E114", span, format!("cannot assign to immutable captured variable '{name}'"));
             }
+            Some(ExprRes::FieldAccess(sid, i) | ExprRes::WithField(_, sid, i)) if self.readonly_places.contains(&id) => {
+                let name = &self.types.structs[sid.0 as usize].fields[*i].name;
+                self.diags.error("E114", span, format!("cannot assign to readonly field '{name}' outside its defining module"));
+            }
             _ => self.diags.error("E114", span, "cannot mutate through 'const' pointer or immutable target"),
         }
     }

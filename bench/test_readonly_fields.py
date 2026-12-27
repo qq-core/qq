@@ -44,10 +44,14 @@ main() uses panic:
  b.readonly.inc()
  assert(b.readonly.read()==8)
 """
+DIRECT_WRITES = {
+    "f(r *api.Row): r.x=4": "x",
+    "f(use r *api.Row): y+=2": "y",
+}
+CONST_WRITE = "f(r const *api.Row): r.z=4"
 BAD = (
-    "f(r *api.Row): r.x=4",
+    CONST_WRITE,
     "f(g *api.Grid): g.b[1]=4",
-    "f(use r *api.Row): y+=2",
     "f(r *api.Row):\n with r\n part.inc()",
     "f(r *api.Row):\n p=&r.part.n\n *p=4",
     "f(r *api.Row) *uint: r.part.ptr()",
@@ -153,7 +157,7 @@ def check(compilers, cwd):
             invoke(exe, cwd, "check", *mode, "main.qq")
         for target in ("interp", "native"):
             invoke(exe, cwd, "run", "-t", target, "main.qq")
-    for program in BAD:
+    for program in (*DIRECT_WRITES, *BAD):
         source.write_text("import api\n" + program + "\n", encoding="utf-8")
         for mode in ((), ("--safety-cfg-cutover",)):
             rows = []
@@ -161,6 +165,10 @@ def check(compilers, cwd):
                 out = invoke(exe, cwd, "check", "--json", *mode, "main.qq", status=1)
                 rows.append([(e["code"], e["line"], e["col"], e["msg"]) for e in json.loads(out)["errors"]])
             assert rows[0] == rows[1] and [e[0] for e in rows[0]] == ["E114"], (program, mode, rows)
+            if name := DIRECT_WRITES.get(program):
+                assert rows[0][0][3] == f"cannot assign to readonly field '{name}' outside its defining module", rows
+            elif program == CONST_WRITE:
+                assert rows[0][0][3] == "cannot mutate through 'const' pointer or immutable target", rows
     signatures(compilers, cwd)
     revisions(compilers[1], cwd)
 

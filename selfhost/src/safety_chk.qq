@@ -215,6 +215,8 @@ report_const_write(fc *chk.FnCtx, st Stmt, rk uint) uses alloc mem io:
  elif rk in RK_LOCAL,RK_CAPTURE:
   pre=if rk==RK_CAPTURE: "cannot assign to immutable captured variable '" else: "cannot assign to loop variable '"
   msg=pool.join3(&ctx.sp,pre,ctx.exprs[st.a].s,"'")
+ elif (fc.sm.einfo[st.a].mem_ops&MEM_READONLY)!=0:
+  msg=pool.join3(&ctx.sp,"cannot assign to readonly field '",ctx.exprs[st.a].s,"' outside its defining module")
  err_code(ctx,"E114",st.file,st.line,st.col,msg)
 
 report_non_place(fc *chk.FnCtx, target uint) uses alloc mem io:
