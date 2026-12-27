@@ -34,6 +34,38 @@ def tuple_binding_recovery(exe: Path, source: Path) -> None:
         assert rc == 0 and row["ok"], (exe, row)
 
 
+def local_const_recovery(exe: Path, source: Path) -> None:
+    text = """read() uint:
+ const LIMIT uint = 10
+ n = LIMIT
+ p const *uint = &n
+ *p
+fast() uint { const WIDTH = 2; WIDTH }
+"""
+    message = "declare constants at module scope or write 'name Type = value' for a local binding"
+    module = "const LIMIT uint = 10\nconst WIDTH = 2\n"
+    for flags in ((), ("--safety-cfg-cutover",)):
+        source.write_text(text, encoding="utf-8")
+        rc, row = run(exe, source, *flags)
+        assert rc == 1 and diagnostic_signature(row) == [
+            ("E010", 2, 2, message), ("E010", 6, 15, message),
+        ], (exe, row)
+        assert all("fix" not in error for error in row["errors"]), (exe, row)
+        local = text.replace("const LIMIT", "LIMIT").replace("const WIDTH =", "WIDTH uint =")
+        global_ = module + text.replace(" const LIMIT uint = 10\n", "").replace("const WIDTH = 2; ", "")
+        for repaired in (local, global_):
+            source.write_text(repaired, encoding="utf-8")
+            rc, fixed = run(exe, source, *flags)
+            assert rc == 0 and fixed["ok"], (exe, repaired, fixed)
+        collision = "mut n uint = 1\nread() uint:\n const n = 10\n n\n"
+        source.write_text(collision, encoding="utf-8")
+        rc, row = run(exe, source, *flags)
+        assert rc == 1 and diagnostic_signature(row) == [("E010", 3, 2, message)], (exe, row)
+        source.write_text(collision.replace("const n =", "n uint ="), encoding="utf-8")
+        rc, fixed = run(exe, source, *flags)
+        assert rc == 0 and fixed["ok"], (exe, fixed)
+
+
 ERR_MOD = """type FeedErr = bad_feed
 type FeedTyped = payload(uint)
 type _Hidden = hidden_err
@@ -235,6 +267,7 @@ def main() -> None:
             rc, row = run(exe, alias_src)
             assert rc != 0 and diagnostic_signature(row)[0][0] == "E104", (exe, row)
             tuple_binding_recovery(exe, root / "paren_tuple.qq")
+            local_const_recovery(exe, root / "local-const.qq")
         bad_aliases = (
             ("type Via = feed.NoSuch\n", "E108"),
             ("type Via = feed.NoSuch | feed.NoSuch\n", "E108"),

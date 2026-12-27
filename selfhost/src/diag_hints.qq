@@ -78,6 +78,10 @@ strip_local_binding_prefix(p *Parser) uint uses alloc mem io:
  if p.pending_eq||p.pos>=p.toks.len: return NO
  t0=p.cur();k0=t0.kind;is_let_tok=k0==TK_IDENT&&t0.text=="let"
  t0_line=t0.line;t0_col=t0.col;t0_start=t0.start;t0_len=t0.len
+ if k0==TK_CONST && p.peek(1).line==t0_line && _starts_local_binding(p,1) && !(p.peek_kind(2) in TK_COLON,TK_COLONEQ):
+  p.pos++
+  err_code(p.ctx,"E010",p.file,t0_line,t0_col,"declare constants at module scope or write 'name Type = value' for a local binding")
+  return NO
  is_let=false;has_mut=false;next_off=0
  if k0==TK_MUT&&_starts_local_binding(p,1):
   has_mut=true;next_off=1

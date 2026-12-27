@@ -231,8 +231,19 @@ impl Parser<'_> {
             || (self.peek(off + 1).ws_before && self.starts_type_at(self.pos + off + 1))
     }
 
-    /// Accept an optional binding or recover a misplaced local prefix with a delete fix.
+    /// Accept an optional binding or recover a misplaced local prefix.
     pub(super) fn strip_local_prefix(&mut self, start: &mut Span) -> Option<StmtId> {
+        if self.at(&TokKind::Const)
+            && !self.peek(1).nl_before
+            && self.starts_local_binding(1)
+            && !matches!(self.peek(2).kind, TokKind::Colon | TokKind::ColonEq)
+        {
+            let prefix = self.bump().span;
+            self.diags.error("E010", prefix,
+                "declare constants at module scope or write 'name Type = value' for a local binding");
+            *start = self.cur().span;
+            return None;
+        }
         let (is_let, has_mut, next_off) = match &self.cur().kind {
             TokKind::Mut if self.starts_local_binding(1) => (false, true, 1usize),
             TokKind::Ident(s) if s == "let" => {
