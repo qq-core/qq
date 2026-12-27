@@ -89,6 +89,34 @@ def check_coverage(work, programs, tiers, *, workers=None):
     return result
 
 
+def check_git_exclude(folder, programs):
+    # Local excludes come before .gitignore and .ignore. Byte mode skips all three.
+    sample = {
+        "root-only.c": 0, "nested/root-only.c": 1, "root.c": 1,
+        "blocked.bak": 0, "allowed.bak": 1, "nested/local.bak": 1,
+        "nested/drop.c": 0, "nested/keep.c": 1, "vendor/block.c": 0,
+    }
+    with TemporaryDirectory(dir=folder) as scratch:
+        root = Path(scratch)
+        (root / ".git/info").mkdir(parents=True)
+        (root / ".git/info/exclude").write_bytes(b"/root-only.c\n/root.c\n*.bak\n/nested/drop.c\nvendor/\n")
+        (root / ".gitignore").write_bytes(b"!root.c\n")
+        (root / ".ignore").write_bytes(b"!allowed.bak\n")
+        for name in sample:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"spin_lock\n")
+        (root / "nested/.gitignore").write_bytes(b"!local.bak\n")
+        for program in REPO:
+            if program in programs:
+                for mode in ("byte", "repo"):
+                    expected = fixtures.canonical({name.encode(): 1 if mode == "byte" else hit
+                                                   for name, hit in sample.items()})
+                    for workers in (1, 4):
+                        check_search(root, programs[program], program, mode, "git_exclude",
+                                     ("fixed", "spin_lock"), expected, workers)
+
+
 def check_ignore_rules(folder, programs):
     # Exercise brace expansion and source precedence independently of directory order.
     sample = {
@@ -146,6 +174,7 @@ def check_ignore_rules(folder, programs):
 
 def check(folder, programs):
     sample = fixtures.controls(folder)
+    check_git_exclude(folder, programs)
     check_ignore_rules(folder, programs)
     # Upstream rg can print results before seeing a late NUL. The local apps
     # withhold a file's count until they know that all its blocks are text.
@@ -160,7 +189,7 @@ def check(folder, programs):
             late.write_bytes(b"spin_lock\n" + b"z" * 65536 + b"\0")
         else:
             late.unlink(missing_ok=True)
-        count = 2 if program in REPO else 0
+        count = 6 if program in REPO else 0
         for mode in ("byte", "repo") if program in REPO else ("byte",):
             for k, query in PATTERNS.items():
                 expected = fixtures.canonical({
