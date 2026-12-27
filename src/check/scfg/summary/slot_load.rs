@@ -14,7 +14,7 @@ pub(crate) fn call_summary(c: &Checked, sum: &Summary, eid: u32) -> FnSummary {
 pub(super) fn independent(c: &Checked, caller: Option<&FnSig>, eid: u32, args: &[CallArg]) -> bool {
     c.expr_ty.get(&ExprId(eid)).is_some_and(|&ty| ty != c.types.error
         && (!crate::check::safety_util::is_escape_ty(&c.types, ty, &mut Vec::new())
-            || caller.is_some_and(|sig| matches!(args, [arg] if owned(c, sig, arg.value, ty)))))
+            || caller.is_some_and(|sig| matches!(args, [arg] if owned(c, sig, ExprId(eid), arg.value, ty)))))
 }
 
 fn uninit_payload(c: &Checked, sig: &FnSig, ty: TyId) -> Option<StructId> {
@@ -51,10 +51,13 @@ pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary)
     result
 }
 
-fn owned(c: &Checked, sig: &FnSig, arg: ExprId, ty: TyId) -> bool {
+fn owned(c: &Checked, sig: &FnSig, load: ExprId, arg: ExprId, ty: TyId) -> bool {
     if sig.ret != ty || sig.fallible || !sig.errs.is_empty() { return false; }
     let (types, modules) = (&c.types, &c.program.modules);
     let exact = match (sig.recv, sig.name.split('$').next()) {
+        (Some(sid), Some("take" | "replace")) if matches!(c.expr_res.get(&arg), Some(ExprRes::SelfField(s, 0)) if *s == sid) => {
+            box_move(c, sig, sid, load, ty)
+        }
         (Some(_), Some("take" | "_take_live_owned")) => {
             let Some(sid) = uninit_payload(c, sig, ty) else { return false; };
             let Expr::AddrOf(field) = c.program.arena.get_expr(arg).0 else { return false; };
@@ -132,4 +135,40 @@ fn extracted(c: &Checked, sig: &FnSig, load: ExprId) -> bool {
     let Stmt::Assign { target: dst, op: AssignOp::Set, .. } = *stmt(*replace) else { return false };
     field(len, 1) && field(lhs, 0) && local(p) == local(slot) && elifs.is_empty() && else_body.is_empty()
         && matches!(expr(dst), Expr::Deref(q) if local(*q) == local(slot))
+}
+
+// Share the returned ownership fact between the solver and caller summaries.
+fn box_move(c: &Checked, sig: &FnSig, sid: StructId, load: ExprId, ty: TyId) -> bool {
+    let record = &c.types.structs[sid.0 as usize];
+    if record.module != sig.module || std_short_name(&c.program.modules, sig.module) != Some("box")
+        || !record.generic_origin.as_ref().is_some_and(|(m, n, args)| *m == sig.module && n == "Box" && args.as_slice() == [ty]) {
+        return false;
+    }
+    if !matches!(c.types.get(record.fields[0].ty), Ty::Ptr { inner, is_const: false } if *inner == ty) { return false; }
+    let a = &c.program.arena;
+    let expr = |id| a.get_expr(id).0;
+    let stmt = |id| a.get_stmt(id).0;
+    let slot = |id| matches!(c.expr_res.get(&id), Some(ExprRes::SelfField(s, 0)) if *s == sid);
+    let local = |id| match c.expr_res.get(&id) { Some(ExprRes::Local(name)) => Some(name), _ => None };
+    let Some((fid, _, _, _, body)) = c.fn_bodies.get(sig.id.0 as usize) else { return false; };
+    let Some(&last) = body.last() else { return false; };
+    let Stmt::Trust { body: block, is_arena: false } = stmt(last) else { return false; };
+    let [bind, steps @ .., tail] = block.as_slice() else { return false; };
+    let Stmt::Assign { target, op: AssignOp::Set, value } = *stmt(*bind) else { return false; };
+    let Stmt::Expr(out) = *stmt(*tail) else { return false; };
+    if *fid != sig.id || value != load || local(out).is_none() || local(target) != local(out) { return false; }
+    match (sig.name.as_str(), sig.params.as_slice(), steps) {
+        ("replace", [(incoming, t, _)], [write]) if *t == ty => {
+            matches!(*stmt(*write), Stmt::Assign { target, op: AssignOp::Set, value }
+                if matches!(expr(target), Expr::Deref(p) if slot(*p)) && local(value) == Some(incoming))
+        }
+        ("take", [], [release, clear]) => {
+            let Stmt::Expr(free) = *stmt(*release) else { return false; };
+            matches!(super::resolved_call(c, free.0), Some(ExprRes::Builtin(crate::check::Builtin::Rt(crate::mir::RuntimeFn::Free))))
+                && matches!(expr(free), Expr::Call { args, .. } if matches!(args.as_slice(), [arg] if slot(arg.value)))
+                && matches!(*stmt(*clear), Stmt::Assign { target, op: AssignOp::Set, value }
+                    if slot(target) && matches!(expr(value), Expr::Cast { inner, .. } if matches!(expr(*inner), Expr::Int(0))))
+        }
+        _ => false,
+    }
 }

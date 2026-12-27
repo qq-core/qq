@@ -20,11 +20,13 @@ _owned_exchange_load(sm *Sema,fid,arg,ty uint) bool:
  a=sm.einfo[arg];a.rk==RK_LOCAL&&a.r1==0
 
 // These SDK loads move Send payloads out of their slots.
-owned(sm *Sema,fid,arg,ty uint) bool uses alloc:
+owned(sm *Sema,fid,load,arg,ty uint) bool uses alloc:
  if fid>=sm.fns.len||arg>=sm.einfo.len: return false
  f const *FnInfo=&sm.fns[fid]
  if f.ret!=ty||f.fallible||f.err_n!=0: return false
  name=f.name
+ if name in "take","replace" && f.recv<sm.structs.len && _field(sm,arg,f.recv,0):
+  return _box_move(sm,fid,load,arg,ty)&&safety_util.is_send_ty0(sm,ty)
  if name in "take","_take_live_owned":
   method=if name=="take": "take" else: "_take_live_owned"
   return _owned_uninit_load(sm,fid,arg,ty,method)&&safety_util.is_send_ty0(sm,ty)
@@ -41,7 +43,7 @@ pkg call_summary_in(sm *Sema,sum const *ScfgSum,eid,caller uint,trusted bool=fal
  target=sm.einfo[ce];ty=sm.einfo[eid].ty
  if target.rk!=RK_BUILTIN||target.r1!=BI_LOAD||ty==T_ERR||ty>=sm.ty_flags.len: return result
  arg=sm.ctx.cargs[ex.d].val
- if owned(sm,caller,arg,ty)||(trusted&&_extracted(sm,caller,eid,arg,ty)): result.ret_b=0
+ if owned(sm,caller,eid,arg,ty)||(trusted&&_extracted(sm,caller,eid,arg,ty)): result.ret_b=0
  result
 
 // A moved Send payload or an additional SDK reference owns its result.
@@ -74,6 +76,31 @@ _field(sm *Sema,e,sid,n uint) bool:
 _address(sm *Sema,e,sid uint) bool:
  ex=sm.ctx.exprs[e]
  ex.kind==EK_ADDROF&&_field(sm,ex.a,sid,0)
+
+// Share the returned ownership fact between the solver and caller summaries.
+_box_move(sm *Sema,fid,load,slot,ty uint) bool:
+ f=sm.fns[fid];s=sm.structs[f.recv];t=sm.einfo[slot].ty
+ if s.module!=f.module||s.orig_mod!=f.module||s.orig_name!="Box"||!s.is_mono||s.orig_n!=1||sm.tids[s.orig_s]!=ty:
+  return false
+ if safety_util.std_short_name(sm.ctx,f.module)!="box"||f.body_n==0||t>=sm.tys.len||!sm.is_ptr(t)||sm.is_const_ptr(t)||sm.tys[t].a!=ty:
+  return false
+ block=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
+ if block.kind!=SK_TRUST||block.flag||block.b<3: return false
+ bind=sm.ctx.stmts[sm.ctx.ids[block.a]];tail=sm.ctx.stmts[sm.ctx.ids[block.a+block.b-1]]
+ if bind.kind!=SK_ASSIGN||bind.b!=AO_SET||bind.c!=load||tail.kind!=SK_EXPR: return false
+ if _local(sm,tail.a)==NO||_local(sm,bind.a)!=_local(sm,tail.a): return false
+ step=sm.ctx.stmts[sm.ctx.ids[block.a+1]]
+ if f.name=="replace":
+  if f.par_n!=1||sm.fparams[f.par_s].ty!=ty||block.b!=3||step.kind!=SK_ASSIGN||step.b!=AO_SET: return false
+  dst=sm.ctx.exprs[step.a]
+  return dst.kind==EK_DEREF&&_field(sm,dst.a,f.recv,0)&&_local(sm,step.c)==0
+ if f.par_n!=0||block.b!=4||step.kind!=SK_EXPR: return false
+ call=sm.ctx.exprs[step.a];clear=sm.ctx.stmts[sm.ctx.ids[block.a+2]]
+ if call.kind!=EK_CALL||call.ival!=1||clear.kind!=SK_ASSIGN||clear.b!=AO_SET||!_field(sm,clear.a,f.recv,0): return false
+ ce=sm.einfo[call.a];value=sm.ctx.exprs[clear.c]
+ if ce.rk!=RK_BUILTIN||ce.r1!=BI_FREE||!_field(sm,sm.ctx.cargs[call.d].val,f.recv,0)||value.kind!=EK_CAST: return false
+ zero=sm.ctx.exprs[value.b]
+ zero.kind==EK_INT&&zero.ival==0
 
 // A returned slot value survives replacement of its old container. This applies only
 // inside the SDK body. Its callers still inherit the payload's backing dependencies.
