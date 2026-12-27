@@ -3,16 +3,23 @@ import ast.*;import bk_util;import rv_common.*;import tys.*
 
 // The frame is word aligned. Both offsets must admit the selected width.
 // A zero source register requests a clear instead of a copy.
-pkg emit(a *Asm,dst,src,n,offsets uint) uses alloc:
+pkg emit(a *Asm,dst,src,n,offsets uint,doff int=0,soff int=0) uses alloc:
  width=if a.rv64: 8 else: 4
  while (offsets & (width-1))!=0: width>>=1
  value=if src==ZERO: ZERO else: T5
  off=0
  while off<n:
   while width>n-off: width>>=1
-  if src!=ZERO: a.load_sz(value,src,off as int,width,width==4)
-  a.store_sz(value,dst,off as int,width)
+  if src!=ZERO: a.load_sz(value,src,soff+off as int,width,width==4)
+  a.store_sz(value,dst,doff+off as int,width)
   off+=width
+
+// Every following chunk advances toward FP and stays in the signed immediate range.
+pkg emit_frame(g *RGen,doff,soff,n uint,clear bool) bool uses alloc:
+ if !g.is_raw||n>inline_bytes(g)||doff>2048||soff>2048: return false
+ g.used_fp=true
+ emit(&g.a,FP,if clear: ZERO else: FP,n,doff|soff,0-(doff as int),0-(soff as int))
+ true
 
 // A 16-byte struct can still have byte alignment inside an enclosing record.
 pkg _pair_frame_off(g *RGen,eid,depth uint) uint:

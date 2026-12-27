@@ -343,10 +343,11 @@ emit_zero(g *RGen,dst,n uint,off uint=1) uses alloc:
  else {g.a.mv(A0,dst);g.a.li(A1,0);g.a.li(A2,n);call_rt(g,RT_MEMSET)}
 
 emit_zero_fp(g *RGen,off,n uint) uses alloc:
- if n!=0 {fp_addr(g,T3,off);emit_zero(g,T3,n,off)}
+ if n!=0&&!rv_inline_copy.emit_frame(g,off,0,n,true) {fp_addr(g,T3,off);emit_zero(g,T3,n,off)}
 
 emit_copy_fp(g *RGen,doff,soff,n uint) uses alloc:
- if n!=0&&doff!=soff {fp_addr(g,T3,doff);fp_addr(g,T4,soff);emit_copy(g,T3,T4,n,doff|soff)}
+ if n==0||doff==soff||rv_inline_copy.emit_frame(g,doff,soff,n,false): return
+ fp_addr(g,T3,doff);fp_addr(g,T4,soff);emit_copy(g,T3,T4,n,doff|soff)
 
 intern_ro(g *RGen, s str) uint uses alloc mem { if s.len == 0 { if g.empty_ro == NO { g.empty_ro = g.ro.len; g.ro.push_byte(0) }; return g.empty_ro }; if off = g.ro_map.get(s) { return off }; off = g.ro.len; g.ro.push(s); g.ro.push_byte(0); g.ro_map.set(s, off); off }
 emit_str_eq_lit_a0(g *RGen, lit str) uses alloc mem { ld_fat_pair(&g.a, A0, A1, A0); ro = intern_ro(g, lit); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, lit.len); call_rt(g, RT_STR_EQ) }
