@@ -101,9 +101,11 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="qq-elf-image-") as temp:
         work = Path(temp)
-        src = work / "src"
-        shutil.copytree(ROOT / "selfhost" / "src", src, symlinks=True)
-        fixture = shutil.copy2(ROOT / "bench/fixtures/direct_elf_image.qq", src)
+        package = work / "selfhost"
+        shutil.copytree(ROOT / "selfhost", package, symlinks=True)
+        fixture = shutil.copy2(
+            ROOT / "bench/fixtures/direct_elf_image.qq.in", package / "src/direct_elf_image.qq"
+        )
         empty = work / "empty"
         empty.mkdir()
         settings = {"PATH": str(empty), "QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1", "LC_ALL": "C"}
