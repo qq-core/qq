@@ -2,7 +2,6 @@
 """Run arena and fixed-capacity failure checks in an RV32 raw image."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,8 +9,10 @@ import shutil
 import subprocess
 import tempfile
 
+from direct_host import direct_runner, unique_fields
 from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
 from test_thumbv7em import VIRT
+from verify_receipts import build_probe, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECT = """import std/alloc
@@ -124,7 +125,17 @@ def boot(qemu, image):
     return (result.stdout, result.returncode), result.stderr
 
 
-def check_case(compiler, qemu, work, profile, name, program, expected, *, indirect):
+def allocator_data(raw, indirect):
+    # Use the fixture literals to find the code boundary independently of verified_instructions.
+    if not indirect:
+        return b"!C\0!\0"
+    literals = b"qq42\0.....\0qq42.\0!\0qq42!\0"
+    end = raw.rindex(literals) + len(literals)
+    # Dispatch reserves one zeroed eight-byte vtable entry after alignment padding.
+    return literals + bytes(-end % 8 + 8)
+
+
+def check_case(compiler, probe, qemu, work, profile, name, program, expected, *, indirect):
     work.mkdir(parents=True)
     source, image, receipt = work / "allocator.qq", work / "kernel.raw", work / "receipt.json"
     (work / "board.qq").write_text(VIRT)
@@ -132,21 +143,22 @@ def check_case(compiler, qemu, work, profile, name, program, expected, *, indire
     source.write_text(program + (" board.done()\n" if qemu else "") + " 0\n")
     # The source stack checker requires a statically resolved call graph.
     stack_limit = [] if indirect else ["--stack-limit", "4096"]
-    subprocess.run(
-        [compiler, "build", f"--{profile}", "--freestanding", *stack_limit,
-         "-t", "riscv32-raw", "--verify-output", "--receipt", receipt, "-o", image, source],
-        cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60,
-    )
+    target = "riscv32-raw"
+    cmd = [compiler, "build", f"--{profile}", "--freestanding", *stack_limit, "-t", target]
+    subprocess.run([*cmd, "--verify-output", "--receipt", receipt, "-o", image, source],
+                   cwd=ROOT, check=True, timeout=60)
     raw = image.read_bytes()
-    report = json.loads(receipt.read_text())
+    report = json.loads(receipt.read_text(), object_pairs_hook=unique_fields)
+    check_receipt_schema(report, image, target, True)
     calls = report["verified_indirect_calls"]
-    if (report["target"] != "riscv32-raw" or report["release"] is not (profile == "release")
-            or report["backend_verified"] is not True
-            or report["reachable_extern_count"] != 0 or report["verified_syscalls"] != 0
-            or (calls <= 0 if indirect else calls != 0) or report["verified_instructions"] <= 0
-            or report["artifact_bytes"] != len(raw)
-            or report["artifact_sha256"] != hashlib.sha256(raw).hexdigest()):
+    if (report["release"] is not (profile == "release") or report["reachable_extern_count"]
+            or report["verified_syscalls"] or bool(calls) != indirect):
         raise AssertionError(report)
+    replay_counts(probe, target, image, report, raw_data=allocator_data(raw, indirect))
+    plain = work / "plain.raw"
+    subprocess.run([*cmd, "-o", plain, source], cwd=ROOT, check=True, timeout=60)
+    if plain.read_bytes() != raw:
+        raise AssertionError(f"{profile} {name} verification changed the RV32 image")
     runner = "QEMU virt" if qemu else "Unicorn"
     actual, stderr = boot(qemu, image)
     if actual != (expected, 0):
@@ -161,6 +173,8 @@ def main() -> int:
     parser.add_argument("--require-emu", action="store_true", help="fail if neither QEMU nor Unicorn is available")
     parser.add_argument("--require-qemu", action="store_true", help="require a full-system QEMU virt boot")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("receipt checks require Python assertions")
     qemu = shutil.which("qemu-system-riscv32")
     if args.require_qemu and not qemu:
         parser.error("qemu-system-riscv32 is required")
@@ -171,11 +185,14 @@ def main() -> int:
         return 0
 
     compiler = args.qq.resolve()
+    os.environ["QQ_STD"] = str(ROOT / "std")
     with tempfile.TemporaryDirectory(prefix="qq_bounded_alloc_rv32_") as temp:
+        direct = direct_runner("x86_64-linux", ROOT) == ()
+        probe = build_probe(compiler, ROOT, Path(temp), os.environ, direct=direct)
         for profile in ("debug", "release"):
             work = Path(temp) / profile
-            check_case(compiler, qemu, work / "direct", profile, "direct", DIRECT, b"E+O\n", indirect=False)
-            check_case(compiler, qemu, work / "dispatch", profile, "dispatch", DISPATCH, b"S+\n", indirect=True)
+            check_case(compiler, probe, qemu, work / "direct", profile, "direct", DIRECT, b"E+O\n", indirect=False)
+            check_case(compiler, probe, qemu, work / "dispatch", profile, "dispatch", DISPATCH, b"S+\n", indirect=True)
     return 0
 
 
