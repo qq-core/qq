@@ -64,7 +64,8 @@ _receiver(use v *View,callee Expr) uint:
   // An inferred type can still be a parameter of the function that returned it.
   if b.has_initial: for f in fndecls: if f.ret==b.ty&&(f.tp_n>0||f.rtp_n>0): return NO
   return _method(_origin(v,"",owner),owner,callee.s)
- if !b.has_initial: return NO
+ // A later assignment cannot establish the type of an untyped receiver.
+ if !b.has_initial||b.origin==0||b.initial!=b.origin-1: return NO
  e=exprs[b.initial]
  if e.kind in EK_TRY,EK_CATCH: e=exprs[e.a]
  if e.kind!=EK_CALL: return NO

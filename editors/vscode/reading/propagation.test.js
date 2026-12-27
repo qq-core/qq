@@ -1,5 +1,59 @@
 const assert = require('node:assert/strict')
 
+function checkFactoryAssignments(read) {
+  const reassigned = `import std/fs as disk
+
+struct Item: value uint
+struct Maker: value uint
+
+initial() (Item,uint): (Item{value=3},0)
+Maker.open() Item: Item{value}
+
+Item.close_checked() uint!broken:
+ if value==0: fail broken
+ value
+
+run(flag bool) uint!broken:
+ item,_=initial()
+ if flag:
+  disk=Maker{value=0}
+  item=disk.open()
+ _=item.close_checked()?
+ 7
+`
+  const retained = `import std/fs as disk
+
+struct Marker: value uint
+Marker.tag() uint: value
+
+inspect(path str) uint!open|write uses io:
+  file = disk.open(path)?
+  if path.len > 0:
+    disk = Marker{value=3}
+    n = disk.tag()
+    file.close_checked()?
+    return n
+  file.close_checked()?
+  return 0
+`
+  for (const [source, receiver, count] of [[reassigned, 'item', 1], [retained, 'file', 2]]) {
+    const result = read(source, 3)
+    assert.ok(!result.paused && !result.mixed, result.text)
+    const links = result.sites.filter(s => s.symbol && source.slice(s.start - receiver.length - 1, s.start) === receiver + '.'
+      && s.value === 'close_checked')
+    assert.equal(links.length, count, result.text)
+    for (const link of links) {
+      const row = result.text.slice(0, link.at).split('\n').length - 1
+      assert.equal(result.lines[row], source.slice(0, link.start).split('\n').length)
+    }
+  }
+  const local = read(reassigned, 3).text
+  assert.match(local, /_ = propagate\(item\.close_checked\(\)\)/)
+  const imported = read(retained, 3).text
+  assert.match(imported, /propagate\(file\.close_checked\(\)\)/)
+  assert.equal((imported.match(/if err := file\.close_checked\(\); err != nil/g) ?? []).length, 1, imported)
+}
+
 module.exports = function checkPropagation(read, style) {
   require('./io.test')(read, style)
   const source = `import std/fs as disk
@@ -56,6 +110,7 @@ test "require the value":
     assert.equal(lines[text.slice(0, site.at).split('\n').length - 1], source.slice(0, start).split('\n').length)
   }
   if (style !== 3) return
+  checkFactoryAssignments(read)
   assert.match(text, /first, err1 := _get\(err\)\s+if err1 != nil \{\s+return 0, 0, err1/)
   assert.match(text, /if err1 := _log\(first\); err1 != nil/)
   const saved = /(result\d+), err1 := _get\(first\)\s+if err1 != nil \{\s+return 0, 0, err1\s+\}\s+first = \1\b/.exec(text)
