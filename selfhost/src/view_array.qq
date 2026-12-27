@@ -19,7 +19,7 @@ pkg start(use v *View,tokens const *Vec<tok.Tok>,at uint) uses alloc:
 
 // The iterator supplies no context for an inline array. Infer only scalar
 // values whose type is visible at the expression site.
-const _LITERAL=1;const _UINT=2;const _BOOL=3
+const _LITERAL=1;const _UINT=2;const _BOOL=3;const _STRING=4
 
 _scalar(use v *View,id,budget uint) uint:
  if budget==0: return 0
@@ -27,6 +27,10 @@ _scalar(use v *View,id,budget uint) uint:
  e=exprs[id]
  if e.kind==EK_INT: return _LITERAL
  if e.kind==EK_BOOL: return _BOOL
+ if e.kind==EK_STR:
+  // Go rejects a raw byte-order mark even in a string literal.
+  if str.contains(e.s,"\xef\xbb\xbf")&&str.is_utf8(e.s): return 0
+  return _STRING
  if e.kind==EK_IDENT:
   b=v.binding(e.s) else return 0
   if b.has_initial||b.ty>=tys.len: return 0
@@ -47,7 +51,7 @@ pkg iteration_element(use v *View,e Expr) str:
   if kind==_LITERAL: kind=_UINT
   if kind==0||found!=0&&kind!=found: return ""
   found=kind
- name=if found==_BOOL: "bool" else: "uint"
+ name=if found==_BOOL: "bool" elif found==_STRING: "string" else: "uint"
  if !v.available(name,true)||view_names.type_parameter(v,name): return ""
  name
 

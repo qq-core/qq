@@ -61,8 +61,67 @@ constant_expression():
   }
 }
 
+function checkLiteralStringIteration(read, preview) {
+  const fixture = String.raw`// Keep each literal on its source row 🚀
+show(label str):
+ for value in [
+  "", "東京🚀",
+  "\x00\x7f\xc3", // invalid UTF-8 is still a byte string
+  "q\"uote", "b\\slash", "line\nend",
+  "\xff\xef\xbb\xbf"
+ ]: _=value
+ for i, value in ["café", "last"]: { _=i; _=value }
+ for string in ["binder"]: _=string
+ for value in ["variable", label]: _=value
+ for value in ["mixed", true]: _=value
+ for value in [f"{label}"]: _=value
+ for value in ["\xef\xbb\xbf"]: _=value
+typed<string>(seed string):
+ for value in ["parameter"]: _=value
+shadow(string uint):
+ for value in ["local"]: _=value
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const source of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const result = read(source, 3)
+    const { sites, ...view } = result
+    assert.ok(!view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, 3), view)
+    assert.deepEqual(read(source, 3), result)
+    assert.match(view.text, /range \[\.\.\.\]string\{\s*"", "東京🚀",/)
+    assert.match(view.text, /for i, value := range \[\.\.\.\]string\{"café", "last"\}/)
+    assert.match(view.text, /for _, string := range \[\.\.\.\]string\{"binder"\}/)
+    for (const value of ['variable', 'mixed', 'parameter', 'local', '\ufeff']) {
+      assert.ok(view.text.includes('range [...]auto{"' + value + '"'), view.text)
+    }
+    assert.match(view.text, /range \[\.\.\.\]auto\{fmt\.Sprintf\(/)
+    const binder = source.indexOf('string in')
+    const binderLinks = sites.filter(site => site.start === binder)
+    assert.equal(binderLinks.length, 1, view.text)
+    assert.equal(binderLinks[0].value, 'string')
+    assert.equal(view.lines[row(view.text, binderLinks[0].at) - 1], row(source, binder))
+    for (const literal of ['""', '"東京🚀"', '"café"', '"last"',
+      '"\\x00\\x7f\\xc3"', '"q\\"uote"', '"b\\\\slash"', '"line\\nend"', '"\\xff\\xef\\xbb\\xbf"']) {
+      const at = source.indexOf(literal)
+      assert.ok(at >= 0, literal)
+      const links = sites.filter(site => site.start === at)
+      assert.equal(links.length, 1, literal)
+      assert.equal(links[0].value, literal)
+      assert.equal(view.lines[row(view.text, links[0].at) - 1], row(source, at), literal)
+    }
+  }
+  for (const declaration of ['struct string: tag uint', 'import std/str as string']) {
+    const { text, mixed, paused } = read(declaration + '\nprobe():\n for value in ["shadowed"]: _=value\n', 3)
+    assert.ok(!mixed && !paused, text)
+    assert.match(text, /range \[\.\.\.\]auto\{"shadowed"\}/)
+  }
+}
+
 module.exports = function checkPairLoop(read, preview, style) {
-  if (style === 3) return checkArrayIteration(read, preview)
+  if (style === 3) {
+    checkArrayIteration(read, preview)
+    return checkLiteralStringIteration(read, preview)
+  }
   if (style !== 2) return
   const result = read(source, style)
   const { sites, ...view } = result
