@@ -8,7 +8,9 @@ import std/str
 
 /// Each part borrows the request. Finish one independent gzip member only after validating the entire form.
 gzip_chunks(rq *http.Req) str.Buf!badmultipart|missing uses alloc:
- form=multipart.reader(rq.body(),rq.header("content-type"))?
+ ct=rq.header("content-type") else fail badmultipart
+ ct_buf=str.buf_from(ct)
+ form=multipart.reader(rq.body(),ct_buf.as_str())?
  enc=gzip_enc.encoder()
  out=str.buf_new()
  found=false
