@@ -35,13 +35,12 @@ _peep_sink_bb(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Ve
      while k < be:
       w = wp[k] as uint; if w == 0 || (mp[k] >> 32) != 0 { k++; continue }
       hi = w >> 24; clen = 0; rd = w & 31; src_m = 0; src_fm = 0
-      is_c = ((hi == 0xd2 || hi == 0x92) && ((w & 0xff800000) == 0xd2800000 || (w & 0xff800000) == 0x92800000)) || (hi == 0xb2 && (w & 0xff8003e0) == 0xb20003e0)
-      if is_c && rd < 29:
+      if is_const_start64(w)&&rd<29:
        ke = k + 1; is_log = hi == 0xb2
        while ke < be && (mp[ke] >> 32) == 0 && ke - k < 4:
         w2 = wp[ke] as uint
-        if (w2 & 0xff800000) == 0xf2800000 && (w2 & 31) == rd: ke++
-        elif is_log && ke == k + 1 && (w2 & 0xff800000) == 0xb2000000 && (w2 & 31) == rd && ((w2 >> 5) & 31) == rd: ke++
+        if is_movk_for64(w2,rd): ke++
+        elif is_log&&ke==k+1&&is_orr_self64(w2,rd): ke++
         else: break
        clen = ke - k
       elif rd < 29 && ((hi == 0xaa && (w & 0xffe0ffe0) == 0xaa0003e0) || is_pure_inv_alu(w)):
@@ -92,18 +91,16 @@ pkg peep_sink_entry9(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, 
   trust:
    while k < be0:
     w = wp[k] as uint; if w == 0 || (mp[k] >> 32) != 0 { k++; continue }
-    hi = w >> 24
-    is_c = ((hi == 0xd2 || hi == 0x92) && ((w & 0xff800000) == 0xd2800000 || (w & 0xff800000) == 0x92800000)) || (hi == 0xb2 && (w & 0xff8003e0) == 0xb20003e0)
-    if !is_c { k++; continue }
-    rd = w & 31; is_log = hi == 0xb2; ke = k + 1
+    if !is_const_start64(w) {k++;continue}
+    rd=w&31;is_log=is_orr_zero64(w);ke=k+1
     if !is_log:
      while ke < be0 && (mp[ke] >> 32) == 0:
       w2 = wp[ke] as uint
-      if (w2 & 0xff800000) == 0xf2800000 && (w2 & 31) == rd: ke++
+      if is_movk_for64(w2,rd): ke++
       else: break
     elif ke < be0 && (mp[ke] >> 32) == 0:
      w2 = wp[ke] as uint
-     if (w2 & 0xff800000) == 0xb2000000 && (w2 & 31) == rd && ((w2 >> 5) & 31) == rd: ke++
+     if is_orr_self64(w2,rd): ke++
     clen = ke - k; rbit = 1 << rd
     if rd >= 29 || clen > 4 || (!is_log && clen < 2) || (mp[o_gi] & (rbit << 32)) == 0 { k = ke; continue }
     rw0 = false

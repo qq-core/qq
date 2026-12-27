@@ -35,23 +35,18 @@ peep_fp_litpool_prep(wp *word, tp *uint, fx_p *Fixup, sw, body, scan_tot, tot, s
  trust:
   while i < scan_tot && st.cnt < 64:
    w = wp[i] as uint; if w == 0 || w == 0xd503201f { i++; continue }
-   hi = w >> 24
-   is_mz = (w & 0xff800000) == 0xd2800000
-   is_mn = (w & 0xff800000) == 0x92800000
-   is_or = hi == 0xb2 && (w & 0xff8003e0) == 0xb20003e0
-   if !is_mz && !is_mn && !is_or { i++; continue }
+   is_or=is_orr_zero64(w)
+   if !is_or&&!is_movz_movn64(w) {i++;continue}
    rd = w & 31; if rd >= 31 || rd == 29 { i++; continue }
-   v = if is_or: decode_logical_imm(w) else: (((w >> 5) & 0xffff) << (((w >> 21) & 3) << 4))
-   if is_mn: v = ~v
+   v=const_start_value64(w,is_or)
    if is_or && v == 0 { i++; continue }
    ke = i + 1; clen = 1; hit_t = false
    while ke < scan_tot && clen < 4:
     if (tp[ke >> 6] & (1 << (ke & 63))) != 0 { hit_t = true; break }
     w2 = wp[ke] as uint; if w2 == 0 { ke++; continue }
-    if (w2 & 0xff800000) == 0xf2800000 && (w2 & 31) == rd:
-     sh = ((w2 >> 21) & 3) << 4
-     v = (v & ~(0xffff << sh)) | (((w2 >> 5) & 0xffff) << sh); clen++; ke++
-    elif is_or && clen == 1 && (w2 & 0xff800000) == 0xb2000000 && (w2 & 31) == rd && ((w2 >> 5) & 31) == rd:
+    if is_movk_for64(w2,rd):
+     v=apply_movk64(v,w2);clen++;ke++
+    elif is_or&&clen==1&&is_orr_self64(w2,rd):
      v2 = decode_logical_imm(w2); if v2 != 0 { v |= v2; clen++; ke++ } else { break }
     else: break
    if hit_t { i = ke; continue }

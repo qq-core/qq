@@ -161,6 +161,22 @@ repair_tp(wp *word, tp *uint, tot, nw uint) bool:
     if idx < tot && wp[idx] == 0: return true
  false
 
+pkg is_movz_movn64(w uint) bool: (w&0xbf800000)==0x92800000
+pkg is_orr_zero64(w uint) bool: (w&0xff8003e0)==0xb20003e0
+pkg is_const_start64(w uint) bool: is_movz_movn64(w)||is_orr_zero64(w)
+pkg is_movk64(w uint) bool: (w&0xff800000)==0xf2800000
+pkg is_movk_for64(w,rd uint) bool: (w&0xff80001f)==(0xf2800000|rd)
+pkg is_orr_self64(w,rd uint) bool: (w&0xff8003ff)==(0xb2000000|(rd<<5)|rd)
+
+pkg const_start_value64(w uint,logical bool) uint:
+ if logical: return decode_logical_imm(w)
+ v=((w>>5)&0xffff)<<(((w>>21)&3)<<4)
+ if (w&0x40000000)!=0: v else: ~v
+
+pkg apply_movk64(v,w uint) uint:
+ sh=((w>>21)&3)<<4
+ (v&~(0xffff<<sh))|(((w>>5)&0xffff)<<sh)
+
 /// Tight pre-filter for `peep_sink_entry`: true only if an entry-block logical-imm or `movz/movn+movk`
 /// survives unused to the end of the entry block (eliminates `NO = 0xffffffff` compare false positives).
 has_sink_entry_cand(wp *word, body, tot uint) bool:
@@ -169,14 +185,12 @@ has_sink_entry_cand(wp *word, body, tot uint) bool:
   while p < tot:
    w = wp[p] as uint; if w == 0 { p++; continue }
    if w == 0xd65f03c0 || (w != 0xd503201f && (w & 0x1c000000) == 0x14000000): break
-   hi = w >> 24
-   is_const_start = (hi == 0xb2 && (w & 0xff8003e0) == 0xb20003e0) || (((w & 0xff800000) == 0xd2800000 || (w & 0xff800000) == 0x92800000) && p + 1 < tot && ((wp[p + 1] as uint) & 0xff800000) == 0xf2800000)
+   is_const_start=is_orr_zero64(w)||(is_movz_movn64(w)&&p+1<tot&&is_movk64(wp[p+1] as uint))
    if cnt < 24 && is_const_start:
     rd = w & 31; if rd < 29: kc_m |= 1 << rd
     cnt++; p++; continue
    if kc_m != 0 && w != 0xd503201f:
-    if (w & 0xff800000) == 0xf2800000 && ((kc_m >> (w & 31)) & 1) != 0 { cnt++; p++; continue }
-    if hi == 0xb2 && (w & 0xff800000) == 0xb2000000 && (w & 31) == ((w >> 5) & 31) && ((kc_m >> (w & 31)) & 1) != 0 { cnt++; p++; continue }
+    if ((kc_m>>(w&31))&1)!=0&&(is_movk64(w)||is_orr_self64(w,w&31)) {cnt++;p++;continue}
     if (((kc_m >> (w & 31)) | (kc_m >> ((w >> 5) & 31)) | (kc_m >> ((w >> 16) & 31)) | (kc_m >> ((w >> 10) & 31))) & 1) != 0:
      ud = cls9_gpr(w); if ud != 0xffffffff: kc_m &= ~((ud | (ud >> 32)) & 0x1fffffff)
    cnt++; if cnt >= 24 && kc_m == 0 { return false }
@@ -191,18 +205,15 @@ has_sink_bb_cand(wp *word, body, tot uint) bool:
    w = wp[k] as uint; if w == 0: continue
    if kc_m == 0:
     hi = w >> 24; if hi != 0xb2 && (hi & 0x7f) != 0x1e: continue
-    if (w & 0xff8003e0) == 0xb20003e0 || (w & 0x7fbffc00) == 0x1e260000:
-     rd = w & 31; if rd < 29: kc_m = 1 << rd
-    continue
-   if w == 0xd503201f || w == 0xd65f03c0 || (w & 0x7c000000) == 0x14000000 || (w & 0xff9ffc1f) == 0xd61f0000 { kc_m = 0; continue }
-   if (w & 0xff000010) == 0x54000000 || (w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000:
+   elif w==0xd503201f||w==0xd65f03c0||(w&0x7c000000)==0x14000000||(w&0xff9ffc1f)==0xd61f0000 {kc_m=0;continue}
+   elif (w&0xff000010)==0x54000000||(w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000:
     if (w & 0x7c000000) == 0x34000000 && (w & 31) < 29: kc_m &= ~(1 << (w & 31))
     if kc_m != 0: return true
     continue
-   if (w & 0xff8003e0) == 0xb20003e0 || (w & 0x7fbffc00) == 0x1e260000:
-    rd = w & 31; if rd < 29: kc_m |= 1 << rd
+   if is_orr_zero64(w)||(w&0x7fbffc00)==0x1e260000:
+    rd=w&31;if rd<29: kc_m|=1<<rd
     continue
-   if (w & 0xff800000) == 0xb2000000 && (w & 31) == ((w >> 5) & 31) && ((kc_m >> (w & 31)) & 1) != 0: continue
+   if kc_m==0||is_orr_self64(w,w&31)&&((kc_m>>(w&31))&1)!=0: continue
    if (((kc_m >> (w & 31)) | (kc_m >> ((w >> 5) & 31)) | (kc_m >> ((w >> 16) & 31)) | (kc_m >> ((w >> 10) & 31))) & 1) != 0:
     ud = cls9_gpr(w); if ud != 0xffffffff: kc_m &= ~((ud | (ud >> 32)) & 0x1fffffff)
  false

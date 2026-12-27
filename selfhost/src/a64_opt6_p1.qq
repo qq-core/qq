@@ -16,22 +16,18 @@ _p1_handle_imm(
  rd = w & 31
  if rd >= 31: return i
  is_log = hi == 0xb2
- v = if is_log: decode_logical_imm(w) else: (((w >> 5) & 0xffff) << (((w >> 21) & 3) << 4))
- if hi == 0x92: v = ~v
+ v=const_start_value64(w,is_log)
  if is_log && v == 0: return i
  j = i + 1
  trust:
   if !is_log:
    while j < tot && (tp[j >> 6] & (1 << (j & 63))) == 0:
     w2 = wp[j] as uint
-    if (w2 & 0xff800000) == 0xf2800000 && (w2 & 31) == rd:
-     sh = ((w2 >> 21) & 3) << 4
-     v = (v & ~(0xffff << sh)) | (((w2 >> 5) & 0xffff) << sh)
-     j++
-    else: break
+    if !is_movk_for64(w2,rd): break
+    v=apply_movk64(v,w2);j++
   elif j < tot && (tp[j >> 6] & (1 << (j & 63))) == 0:
    w2 = wp[j] as uint
-   if (w2 & 0xff800000) == 0xb2000000 && (w2 & 31) == rd && ((w2 >> 5) & 31) == rd:
+   if is_orr_self64(w2,rd):
     v2 = decode_logical_imm(w2)
     if v2 != 0 { v |= v2; j++ }
   clen = j - i; rbit = 1 << rd
@@ -240,7 +236,7 @@ pkg peep_p1(wp *word, tp *uint, sb *byte, fx_p *Fixup, tr_p *uint, sw_sf, body_r
       if rd == rm { wp[i] = 0; st.has_del = true; i++; continue }
       w = 0xaa0003e0 | (rm << 16) | rd; wp[i] = w as word; hi = 0xaa
    if ((0x060c >> (hi & 15)) & 1) != 0:
-    if ((hi == 0xd2 || hi == 0x92) && ((w & 0xff800000) == 0xd2800000 || (w & 0xff800000) == 0x92800000)) || (hi == 0xb2 && (w & 0xff8003e0) == 0xb20003e0):
+    if is_const_start64(w):
      ni = _p1_handle_imm(&st, wp, tp, sb, sc, ax, w, hi, i, tot, ret_x1)
      if ni != i { i = ni; continue }
     if hi == 0xaa && (w & 0xffe0ffe0) == 0xaa0003e0:
