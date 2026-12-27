@@ -146,6 +146,7 @@ emit_elf64(machine,base_va,page_sz,entry_off uint,text,ro,data str,bss_sz uint,
  info_name=0
  abbrev_name=0
  ranges_name=0
+ loc_name=0
  extra=0
  if d=debug:
   frames=d.frames
@@ -162,6 +163,9 @@ emit_elf64(machine,base_va,page_sz,entry_off uint,text,ro,data str,bss_sz uint,
    ranges_name=shstr.len;shstr.push(".debug_aranges\0")
    extra=d.line.len+d.info.len+d.abbrev.len+dwarf_line.ARANGES_SIZE
    shnum+=4
+   if d.vars.loc.len!=0:
+    loc_name=shstr.len;shstr.push(".debug_loc\0")
+    extra+=d.vars.loc.len;shnum++
  debug_off=str_off+shstr.len
  shoff=align_up(debug_off+extra,8)
  bss_end = (l.bss_va - l.data_va) + bss_sz
@@ -205,6 +209,7 @@ emit_elf64(machine,base_va,page_sz,entry_off uint,text,ro,data str,bss_sz uint,
   b.push(d.info.as_str())
   b.push(d.abbrev.as_str())
   if d.line.len!=0: dwarf_line.aranges(&b,l.text_va,text.len)
+  if loc_name!=0: b.push(d.vars.loc.as_str())
  _pad_off(&b, shoff)
 
  // Section headers: 0=NULL, 1=.text, 2=.rodata, 3=.data, 4=.bss, 5=.shstrtab[, 6=.symtab, 7=.strtab]
@@ -231,6 +236,8 @@ emit_elf64(machine,base_va,page_sz,entry_off uint,text,ro,data str,bss_sz uint,
    _put_shdr(&b,info_name,_SHT_PROGBITS,0,0,off,d.info.len,1)
    off+=d.info.len
    _put_shdr(&b,abbrev_name,_SHT_PROGBITS,0,0,off,d.abbrev.len,1)
-   _put_shdr(&b,ranges_name,_SHT_PROGBITS,0,0,off+d.abbrev.len,dwarf_line.ARANGES_SIZE,1)
+   off+=d.abbrev.len
+   _put_shdr(&b,ranges_name,_SHT_PROGBITS,0,0,off,dwarf_line.ARANGES_SIZE,1)
+   if loc_name!=0: _put_shdr(&b,loc_name,_SHT_PROGBITS,0,0,off+dwarf_line.ARANGES_SIZE,d.vars.loc.len,1)
  shstr.close()
  b

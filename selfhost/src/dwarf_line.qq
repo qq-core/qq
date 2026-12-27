@@ -118,7 +118,6 @@ _abbreviations(b *Buf,functions bool) uses alloc:
    b.push("\x03\x08\x3f\x19") // name (string), external (flag_present)
    if code==2: b.push("\x3a\x0f\x3b\x0f") // decl_file and decl_line (udata)
    b.push("\x11\x01\x12\x06\0\0")
- b.push_byte(0)
 
 // Missing entry rows are common for generated wrappers. Omit declaration
 // coordinates in that case, since v4 file indices start at one.
@@ -133,25 +132,29 @@ _decl(rows const []Row,ids const []uint,off uint) Row:
   if r.file<ids.len&&r.line!=0&&ids[r.file]!=0: return r
  Row{}
 
-_unit(sm const *tys.Sema,first,base,size uint,b,abbrev *Buf,rows const []Row,ids const []uint,
- syms ?const *Vec<elf64.Sym>,root str,sp *pool.Pool) uses alloc mem:
+_unit(sm *tys.Sema,first,base,size uint,b,abbrev *Buf,rows const []Row,ids const []uint,
+ vars *dap_dwarf.Vars,syms ?const *Vec<elf64.Sym>,root str,sp *pool.Pool) uses alloc mem:
  have=if sv=syms: sv.len!=0 else: false
  _abbreviations(abbrev,have)
+ vars.abbreviations(abbrev)
  put32(b,0);put16(b,4);put32(b,0);b.push_byte(8)
  b.push_byte(1)
  _file(sm,first,b,root,sp);b.push("\0.\0")
  put32(b,0);put64(b,base);put32(b,size)
+ vars.types(sm,b)
  if sv=syms:
   for s in *sv:
+   pos=b.len
    r=_decl(rows,ids,s.off)
    b.push_byte(if r.line==0: 3 else: 2);trap_table.append_clean(b,s.name);b.push_byte(0)
    if r.line!=0 {uleb(b,ids[r.file]);uleb(b,r.line)}
    put64(b,base+s.off);put32(b,s.size)
+   vars.children(sm,b,pos,base,s.off,s.size)
  if have: b.push_byte(0)
  bytes.write_u32_le(b[..],0,b.len-4)
 
-pkg emit(sm const *tys.Sema,rows const []Row,text_va,text_len uint,line,info,abbrev *Buf,
- syms ?const *Vec<elf64.Sym>,cwd str) uses alloc mem:
+pkg emit(sm *tys.Sema,rows const []Row,text_va,text_len uint,line,info,abbrev *Buf,
+ vars *dap_dwarf.Vars,syms ?const *Vec<elf64.Sym>,cwd str) uses alloc mem:
  use ids=vec.zeros<uint>(sm.ctx.files.len)
  use sp=pool.pool_new()
  root=_root(sm.ctx,cwd,&sp)
@@ -172,4 +175,4 @@ pkg emit(sm const *tys.Sema,rows const []Row,text_va,text_len uint,line,info,abb
  bytes.write_u32_le(line[..],6,line.len-10)
  _program(rows,ids[..],text_va,text_len,line)
  bytes.write_u32_le(line[..],0,line.len-4)
- _unit(sm,first,text_va,text_len,info,abbrev,rows,ids[..],syms,root,&sp)
+ _unit(sm,first,text_va,text_len,info,abbrev,rows,ids[..],vars,syms,root,&sp)

@@ -20,13 +20,19 @@ emit_fn_body(g *RGen, fid uint) uses alloc mem:
 
 _emit_fn_body(g *RGen, fid uint) uses alloc mem:
  f = g.sm.fns[fid]
+ if g.a.bt.active&&!g.release: rv64_cfi.parameters(g,fid)
  for pi..f.par_n: push_imp(g, pi, true)
  if g.con.has_req(fid, f.req_n, g.release, g.unchecked):
   for i..f.req_n { if !g.con.need_req(fid, i, g.release, g.unchecked): continue; _contract(g, g.sm.ctx.ids[f.req_s + i], 2) }
- if f.ret != T_VOID && f.body_n > 0:
-  for i..f.body_n - 1: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
-  lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
+ if f.body_n==0 {_emit_default_ret(g);return}
+ for i..f.body_n-1:
+  sid=g.sm.ctx.ids[f.body_s+i]
+  emit_stmt(g,sid)
+  if g.a.bt.active&&!g.release: rv64_cfi.binding(g,sid)
+ lsid=g.sm.ctx.ids[f.body_s+f.body_n-1]
+ lst=g.sm.ctx.stmts[lsid]
+ if g.a.bt.locations(): rv64_cfi.statement(g,lst)
+ if f.ret!=T_VOID:
   if lst.kind in SK_EXPR,SK_IF,SK_MATCH,SK_TRUST:
    if is_scalar(g.sm, f.ret) && g.clean.len == 0 && !g.con.has_ens(fid, f.ens_n, g.release, g.unchecked):
     if lst.kind == SK_EXPR && rv64_tco.try_emit_tco(g, lst.a): return
@@ -46,16 +52,10 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
    elif lst.kind == SK_TRUST: emit_block_val(g, lst.a, lst.b, rs, f.ret)
    else: emit_match_val(g, lst.a, lst.b, lst.c, rs, f.ret)
    _finish_ret_slot(g, rs, sk); return
-  emit_stmt(g, lsid)
-  if lst.kind != SK_RETURN && lst.kind != SK_FAIL: _emit_default_ret(g)
-  return
- if f.body_n > 0:
-  for i..f.body_n - 1: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
-  lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
-  if lst.kind == SK_EXPR && g.clean.len == 0 && !g.con.has_ens(fid, f.ens_n, g.release, g.unchecked) && rv64_tco.try_emit_tco(g, lst.a): return
-  emit_stmt(g, lsid)
- if f.body_n == 0 || (g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s + f.body_n - 1]].kind != SK_RETURN && g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s + f.body_n - 1]].kind != SK_FAIL): _emit_default_ret(g)
+ elif lst.kind==SK_EXPR&&g.clean.len==0&&!g.con.has_ens(fid,f.ens_n,g.release,g.unchecked):
+  if rv64_tco.try_emit_tco(g,lst.a): return
+ emit_stmt(g,lsid)
+ if lst.kind!=SK_RETURN&&lst.kind!=SK_FAIL: _emit_default_ret(g)
 
 _emit_ret_epilog(g *RGen):
  if g.tco_acc_reg != 0 { f = g.sm.fns[g.cur_fn]; g.a.add(A0, A0, g.tco_acc_reg); norm_reg(g, A0, f.ret) }

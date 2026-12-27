@@ -17,6 +17,7 @@ _emit_unpack(g *XGen, lid, src, fr uint) uses alloc:
 
 emit_fn_body(g *XGen, fid uint) uses alloc mem:
  f = g.sm.fns[fid]
+ if g.debug&&!g.release: x64_cfi.parameters(g,fid)
  for pi..f.par_n: push_imp(g, pi, true)
  if g.con.has_req(fid, f.req_n, g.release, g.unchecked):
   for i..f.req_n:
@@ -109,7 +110,9 @@ _emit_stmts(g *XGen, s, n uint) uses alloc mem:
  while i < n:
   w = if g.debug: 0 else: x64_opt3.try_emit_store_combine(g, s, i, n)
   if w != 0 { i += w; continue }
-  emit_stmt(g, g.sm.ctx.ids[s + i])
+  sid=g.sm.ctx.ids[s+i]
+  emit_stmt(g,sid)
+  if g.debug&&!g.release&&g.cur_fn!=NO&&g.sm.fns[g.cur_fn].body_s==s: x64_cfi.binding(g,sid)
   i++
 
 emit_block(g *XGen, s, n uint, bbase uint = NO) uses alloc mem:

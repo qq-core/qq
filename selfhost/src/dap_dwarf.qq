@@ -1,0 +1,136 @@
+/// DWARF v4 locations for scalar values in permanent Linux ELF64 frame slots.
+/// PCs and frame distances are in bytes after final code layout.
+import a64_asm: put32,put64
+import wasm_enc: sleb
+import tys.*
+
+struct _Slot:
+ start,lo,slot,ty,location,id uint
+ param bool
+
+struct _Exit: lo,after uint
+
+pkg struct Vars:
+ machine uint
+ loc Buf
+ slots Vec<_Slot>
+ refs uint[T_STR]
+ cursor,first uint
+ exits Vec<_Exit>
+
+pkg Vars.close() uses alloc:
+ loc.close()
+ slots.close()
+ exits.close()
+
+// The caller records symbols in address order, parameters first, then locals
+// in increasing order of their first initialized instruction.
+pkg Vars.add(start,lo,slot,ty,id uint,param bool) uses alloc:
+ if !(machine in elf64.EM_X86_64,elf64.EM_AARCH64,rv64_rt.EM_RISCV): return
+ if ty<T_BOOL||ty>=T_STR||slot==0||slot>0x7fff_ffff: return
+ if lo<=start: return
+ slots.push(_Slot{start,lo,slot,ty,0,id,param})
+ refs[ty]=1
+
+// Codes 1 to 3 belong to the CU and childless subprograms in dwarf_line.
+// Leave the original abbreviation table intact without any frame slots.
+pkg Vars.abbreviations(b *Buf) uses alloc:
+ if slots.len!=0:
+  for code in 4..6:
+   b.push_byte(code as byte)
+   b.push("\x2e\x01\x03\x08\x3f\x19") // Subprogram with children, name, external.
+   if code==4: b.push("\x3a\x0f\x3b\x0f") // Source file and line.
+   b.push("\x11\x01\x12\x06\x40\x18\0\0") // PC range and frame base.
+  b.push("\x06\x24\0\x03\x08\x3e\x0b\x0b\x0b\0\0") // Base type, encoding and byte size.
+  b.push("\x07\x16\0\x03\x08\x49\x13\0\0") // Typedef with CU-relative reference.
+  b.push("\x08\x05\0\x03\x08\x49\x13\x02\x17\0\0") // Parameter with .debug_loc offset.
+  b.push("\x09\x0b\x01\x11\x01\x12\x06\0\0") // Lexical block, low PC and byte count.
+  b.push("\x0a\x34\0\x03\x08\x49\x13\x02\x17\0\0") // Local with .debug_loc offset.
+ b.push_byte(0)
+
+_base(ty uint) str:
+ match ty {
+  T_BOOL: "_Bool",T_U8: "unsigned char",T_U16: "unsigned short",T_U32: "unsigned int",T_U64: "unsigned long",
+  T_I8: "signed char",T_I16: "short",T_I32: "int",T_I64: "long",T_F32: "float",_: "double"
+ }
+
+// LLDB canonicalizes base type names. A typedef preserves the qq spelling
+// for both the variable view and expression evaluation.
+pkg Vars.types(sm *Sema,b *Buf) uses alloc mem:
+ if slots.len==0: return
+ for ty in T_BOOL..T_STR:
+  if refs[ty]==0: continue
+  ref=b.len
+  b.push_byte(6)
+  b.push(_base(ty))
+  b.push_byte(0)
+  b.push_byte(if ty==T_BOOL: 2 elif ty<=T_U64: 7 elif ty<=T_I64: 5 else: 4)
+  b.push_byte(sm.ty_size(ty) as byte)
+  refs[ty]=b.len
+  b.push_byte(7)
+  b.push(sm.fmt_ty(ty))
+  b.push_byte(0)
+  put32(b,ref)
+
+// Do not describe a frame slot during an epilogue that restores its base.
+// Early returns can leave more instructions in the same source function.
+pkg Vars.restore(lo,after uint) uses alloc:
+ if slots.len>first: exits.push(_Exit{lo,after})
+
+_range(b *Buf,lo,hi uint,delta int) uses alloc:
+ put64(b,lo);put64(b,hi)
+ // The DWARF v4 location list stores a two-byte expression length. A
+ // 31-bit signed frame displacement takes at most five SLEB128 bytes.
+ length=b.len
+ b.push("\0\0")
+ b.push_byte(0x91) // DW_OP_fbreg
+ sleb(b,delta)
+ b[length]=(b.len-length-2) as byte
+
+pkg Vars.end(end uint) uses alloc:
+ if slots.len==first: return
+ keep=first
+ for i in first..slots.len:
+  offset=loc.len
+  lo=slots[i].lo
+  slot=slots[i].slot
+  delta=if machine==elf64.EM_AARCH64: slot as int else: 0-(slot as int)
+  for exit in exits:
+   if exit.lo>end: break
+   if lo<exit.lo: _range(&loc,lo,exit.lo,delta)
+   if lo<exit.after: lo=exit.after
+  // A missing epilogue is insufficient evidence for a location.
+  if loc.len==offset: continue
+  put64(&loc,0);put64(&loc,0)
+  slots[keep]=slots[i]
+  slots[keep].location=offset
+  keep++
+ slots.len=keep
+ first=keep
+ exits.clear()
+
+pkg Vars.children(sm const *Sema,b *Buf,pos,base,start,size uint) uses alloc:
+ while cursor<slots.len&&slots[cursor].start<start: cursor++
+ if cursor==slots.len||slots[cursor].start!=start: return
+ b[pos]+=2
+ b.push_byte(1)
+ b.push_byte(if machine==elf64.EM_X86_64: 0x56 elif machine==elf64.EM_AARCH64: 0x6d else: 0x58)
+ prev=0
+ depth=0
+ while cursor<slots.len&&slots[cursor].start==start:
+  v=slots[cursor]
+  cursor++
+  if v.lo>=start+size||v.lo<prev: continue
+  if !v.param&&v.lo!=prev:
+   // A lexical block keeps not-yet-initialized locals out of the variable list.
+   b.push_byte(9)
+   put64(b,base+v.lo)
+   put32(b,start+size-v.lo)
+   depth++
+   prev=v.lo
+  b.push_byte(if v.param: 8 else: 10)
+  b.push(dap_slots.name(sm,v.id,v.param))
+  b.push_byte(0)
+  put32(b,refs[v.ty])
+  put32(b,v.location)
+ for _..depth+1: b.push_byte(0)

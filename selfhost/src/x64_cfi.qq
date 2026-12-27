@@ -4,6 +4,17 @@ import x64_asm.*
 
 LINE=12
 RET=13
+VAR=14
+
+pkg parameters(g *x64_gen.XGen,fid uint) uses alloc:
+ f=g.sm.fns[fid]
+ for i..f.par_n:
+  key=dap_slots.parameter(g.sm,f.par_s,i,g.loc_off[..],g.loc_reg[..])
+  if key!=0: g.a.add_fix(VAR,g.a.pos(),key)
+
+pkg binding(g *x64_gen.XGen,sid uint) uses alloc:
+ key=dap_slots.binding(g.sm,sid,g.loc_off[..],g.loc_reg[..])
+ if key!=0: g.a.add_fix(VAR,g.a.pos(),key)
 
 pkg statement(g *x64_gen.XGen,st ast.Stmt) uses alloc:
  if g.debug||g.compact: g.here=ast.SourceLoc{st.file,st.line,st.col}
@@ -71,6 +82,9 @@ pkg collect(g *x64_gen.XGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.B
     i++
     if fx.off<s.off: continue
     if fx.kind==LINE: d.rows.push(dwarf_line.Row{fx.off,fx.a>>32,fx.a&0xffffffff})
-    elif fx.kind==RET: _return(&d.w,code,&f,fx.off,end)
+    elif fx.kind==VAR: dap_slots.record(&d.vars,g.sm,s.off,fx.off,fx.a)
+    elif fx.kind==RET:
+     d.vars.restore(fx.off,fx.off+1)
+     _return(&d.w,code,&f,fx.off,end)
   d.end(s)
  d.finish(g.sm,syms,code.len,&g.ro)

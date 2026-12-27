@@ -400,6 +400,11 @@ opt_fn(a *Asm, pro_keep uint) uses alloc: trust { _opt_fn_impl(a, pro_keep) }
 
 _opt_fn_impl(a *Asm, pro_keep uint) uses alloc mem:
  a.in_fn = false; end_off = a.code.len; if end_off > 0xffffffff: return
+ // The debugger reads and writes named slots at statement boundaries.
+ // Keep the original loads and stores in functions that expose those slots.
+ if a.symbols:
+  for i in a.fn_sf..a.fixes.len:
+   if a.fixes[i].kind==x64_cfi.VAR: return
  w0 = 0; ip0_u = a.ins.ptr as uint; ip0 = ip0_u as *XInsn; n0 = a.ins.len
  for i..n0 { o = ip0[i].off; if (o as uint) >= end_off: continue; while w0 > 0 && ip0[w0 - 1].off >= o: w0--; if w0 != i { ip0[w0] = ip0[i] }; w0++ }
  a.ins.len = w0; if w0 == 0: return

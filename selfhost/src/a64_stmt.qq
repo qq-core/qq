@@ -2,6 +2,7 @@
 
 import a64_expr.*; import a64_gen.*; import a64_opt15; import ast.*
 emit_fn_body_off(g *AGen, fid, skip uint) uses alloc mem:
+ if g.is_linux&&g.a.bt.active&&!g.release: a64_cfi.parameters(g,fid)
  f = g.sm.fns[fid]; for pi..f.par_n { push_imp(g, pi, true) }; a64_chk.emit_contracts(g, fid, f.req_s, f.req_n, 2)
  nb = skip >> 8; ng = skip & 0xff
  if nb > 0 && ng > 0 { _emit_stmts(g, f.body_s, nb, 0, false); emit_fn_tail(g, fid, f.body_s + nb + ng, f.body_n - nb - ng); return }
@@ -130,7 +131,10 @@ _emit_stmts(g *AGen, s, n uint, tail_ex uint = 0, allow_uf bool = true):
     if adv == 0: adv = a64_opt12.try_emit_store_combine(g, s, i, n)
    elif no_dr && allow_uf && k0 == SK_UNPACK { ov = a64_opt11.try_unpack_fuse_dst(g, s, i, n + tail_ex); if ov != NO && a64_scan.try_fast_unpack(g,id0,ov) { adv = 2 } }
    elif no_dr && k0 == SK_IF && i + 3 < n: adv = a64_opt2.try_emit_seq_if_jtab(g, s, i, n)
-  if adv > 0 { i += adv } else { emit_stmt(g, id0); i++ }
+  if adv>0 {i+=adv;continue}
+  emit_stmt(g,id0)
+  if g.is_linux&&g.a.bt.active&&!g.release&&g.cur_fn!=NO&&g.sm.fns[g.cur_fn].body_s==s: a64_cfi.binding(g,id0)
+  i++
 
 emit_block(g *AGen, s, n uint, bbase uint = NO) uses alloc mem { base = if bbase != NO: bbase else: g.clean.len; _emit_stmts(g, s, n); emit_cleanups(g, base); g.clean.len = base }
 

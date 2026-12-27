@@ -6,8 +6,19 @@ LINE=10
 _FRAME=11
 _EXIT=12
 _PROBE=13
+_VAR=14
 
-pkg marker(kind uint) bool: LINE<=kind<=_PROBE
+pkg marker(kind uint) bool: LINE<=kind<=_VAR
+
+pkg parameters(g *AGen,fid uint) uses alloc:
+ f=g.sm.fns[fid]
+ for i..f.par_n:
+  key=dap_slots.parameter(g.sm,f.par_s,i,g.loc_off[..],g.loc_reg[..])
+  if key!=0: g.a.fixups.push(Fixup{_VAR,g.a.words.len,key,0,false})
+
+pkg binding(g *AGen,sid uint) uses alloc:
+ key=dap_slots.binding(g.sm,sid,g.loc_off[..],g.loc_reg[..])
+ if key!=0: g.a.fixups.push(Fixup{_VAR,g.a.words.len,key,0,false})
 
 // Capture finalized frame size and every actual restore before patching consumes
 // the list. Frame markers are metadata and never restrict register retargeting.
@@ -115,7 +126,10 @@ pkg collect(g *AGen,syms const *Vec<elf64.Sym>,main,start uint,d *debug_elf.Buil
     if fx.idx*4<s.off: continue
     if fx.kind==LINE: d.rows.push(dwarf_line.Row{fx.idx*4,fx.a,fx.b})
     elif fx.kind==_FRAME {_save(&d.w,fx);saved=fx.b}
-    elif fx.kind==_EXIT: _restore(&d.w,fx,end)
+    elif fx.kind==_VAR: dap_slots.record(&d.vars,g.sm,s.off,fx.idx*4,fx.a)
+    elif fx.kind==_EXIT:
+     d.vars.restore((fx.idx-1-(fx.b+1)/2)*4,(fx.idx+2)*4)
+     _restore(&d.w,fx,end)
     elif fx.kind==_PROBE: _thunk(&d.w,fx,saved,end)
   d.end(s)
  d.finish(g.sm,syms,g.a.pos()*4,&g.ro)

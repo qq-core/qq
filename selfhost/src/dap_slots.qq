@@ -1,0 +1,59 @@
+/// Use a stable frame slot for scalar parameters and outermost local bindings.
+/// An instruction marker records the first PC after each value has been stored.
+import ast.*
+import tys.*
+
+_scalar(ty uint) bool: T_BOOL<=ty<T_STR
+
+_binding(sm const *Sema,sid uint) (uint,uint,str):
+ st=sm.ctx.stmts[sid]
+ si=sm.sinfo[sid]
+ if st.kind==SK_DECL: return (si.var_id,si.var_ty,st.s)
+ if st.kind==SK_ASSIGN&&si.is_new:
+  lhs=sm.ctx.exprs[st.a]
+  if lhs.kind==EK_IDENT: return (si.var_id,si.var_ty,lhs.s)
+ (NO,NO,"")
+
+_keep(nopin []byte,lid,ty uint,name str):
+ if lid<nopin.len&&_scalar(ty)&&name.len!=0&&name!="_": nopin[lid]|=1
+
+pkg reserve(sm const *Sema,fid uint,nopin []byte):
+ f=sm.fns[fid]
+ for pi..f.par_n:
+  p=sm.fparams[f.par_s+pi]
+  _keep(nopin,pi,p.ty,p.name)
+ for i..f.body_n:
+  lid,ty,name=_binding(sm,sm.ctx.ids[f.body_s+i])
+  _keep(nopin,lid,ty,name)
+
+// The high word identifies the checked declaration. Frame displacements are
+// signed 32-bit values, so the high bit of the distance can identify a parameter.
+_PARAM=0x8000_0000
+
+_key(id,lid,ty,tag uint,offsets,regs const []uint) uint:
+ if !_scalar(ty)||lid>=offsets.len||lid>=regs.len||regs[lid]!=0: return 0
+ slot=offsets[lid]
+ if slot==0||slot>=_PARAM||id>0xffff_ffff: return 0
+ (id<<32)|tag|slot
+
+pkg parameter(sm const *Sema,par_s,pi uint,offsets,regs const []uint) uint:
+ id=par_s+pi
+ _key(id,pi,sm.fparams[id].ty,_PARAM,offsets,regs)
+
+pkg binding(sm const *Sema,sid uint,offsets,regs const []uint) uint:
+ lid,ty,_=_binding(sm,sid)
+ _key(sid,lid,ty,0,offsets,regs)
+
+pkg name(sm const *Sema,id uint,param bool) str:
+ if param: return sm.fparams[id].name
+ _,_,s=_binding(sm,id)
+ s
+
+pkg record(vars *dap_dwarf.Vars,sm const *Sema,start,pc,key uint) uses alloc:
+ id=key>>32
+ slot=key&(_PARAM-1)
+ param=(key&_PARAM)!=0
+ label=name(sm,id,param)
+ if label.len==0||label=="_": return
+ ty=if param: sm.fparams[id].ty else: sm.sinfo[id].var_ty
+ vars.add(start,pc,slot,ty,id,param)

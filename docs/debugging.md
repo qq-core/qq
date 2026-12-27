@@ -58,3 +58,11 @@ To debug outside an editor, run `qq build -g -O0 -t native -o app main.qq`. Open
 lldb -o 'command script import /path/to/qq/editors/vscode/qq_lldb.py' ./app
 gdb -iex 'source /path/to/qq/editors/vscode/qq_gdb.py' ./app
 ```
+
+## Inspect a direct Linux build
+
+Run `qq build -g -O0 -t x86_64-linux -o app main.qq` and open `app` in GDB or LLDB. On AArch64 or RISC-V, use `aarch64-linux` or `riscv64-linux`.
+
+These builds skip Clang. Inspect boolean, integer and floating-point parameters and top-level locals. Step past a declaration to see its value.
+
+Use the Clang build for strings, collections and other compound values. Optimized direct builds omit variable locations.

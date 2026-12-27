@@ -5,6 +5,17 @@ import rv_common.*
 LINE=9
 FRAME=10
 EXIT=11
+VAR=12
+
+pkg parameters(g *RGen,fid uint) uses alloc:
+ f=g.sm.fns[fid]
+ for i..f.par_n:
+  key=dap_slots.parameter(g.sm,f.par_s,i,g.loc_off[..],g.loc_reg[..])
+  if key!=0: g.a.add_fix(VAR,g.a.words.len,key,0,false)
+
+pkg binding(g *RGen,sid uint) uses alloc:
+ key=dap_slots.binding(g.sm,sid,g.loc_off[..],g.loc_reg[..])
+ if key!=0: g.a.add_fix(VAR,g.a.words.len,key,0,false)
 
 pkg statement(g *RGen,st ast.Stmt) uses alloc:
  g.a.bt.here=ast.SourceLoc{st.file,st.line,st.col}
@@ -83,6 +94,9 @@ _collect(g *RGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build) uses 
     if fx.idx*4<s.off: continue
     if fx.kind==LINE: d.rows.push(dwarf_line.Row{fx.idx*4,fx.a,fx.b})
     elif fx.kind==FRAME: _save(&d.w,&g.a,fx)
-    elif fx.kind==EXIT: _restore(&d.w,&g.a,fx,end)
+    elif fx.kind==VAR: dap_slots.record(&d.vars,g.sm,s.off,fx.idx*4,fx.a)
+    elif fx.kind==EXIT:
+     d.vars.restore(fx.idx*4,(fx.idx+fx.a+5)*4)
+     _restore(&d.w,&g.a,fx,end)
   d.end(s)
  d.finish(g.sm,syms,g.a.pos()*4,&g.ro)

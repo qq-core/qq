@@ -486,9 +486,9 @@ pkg plan_fn(g *AGen, fid uint, cold_sid uint=NO) bool uses alloc mem:
  sc.pt++; if sc.cl_depth > 0: _call_pt(g, &sc)
  if g.con.has_ens(fid, f.ens_n, g.release, g.unchecked) { _big_call(g, &sc, f.ret); for i..f.ens_n { if g.con.need_ens(fid, i, g.release, g.unchecked): _scan_e(g, &sc, g.sm.ctx.ids[f.ens_s + i], 0) } }
  a64_sroa.finalize(g, f.par_n, sc.has_ptr)
+ if g.is_linux&&g.a.bt.active&&!g.release: dap_slots.reserve(g.sm,fid,g.loc_nopin[..])
  for i..g.loc_ty.len:
-  g.loc_reg.push(0)
-  ty = g.loc_ty[i]
+  g.loc_reg.push(0);ty=g.loc_ty[i]
   if !is_sc(g, ty) || !(1 <= ty_size_c(g, ty) <= 8): g.loc_nopin[i] |= 1
  is_lf = !sc.has_cl && !sc.has_nc && !sc.not_leaf
  has_sret = fn_has_sret(g.sm, f.ret, f.fallible)

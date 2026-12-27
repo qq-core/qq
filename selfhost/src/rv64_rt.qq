@@ -467,7 +467,7 @@ _patch_fixups(g *RGen, rt_pos const []uint, text_va, ro_va, glob_va uint, is_raw
   elif fx.kind == FX_RO: a.patch_auipc_addi(fx.idx, fx.b, pc, ro_va + fx.a)
   elif fx.kind == FX_GLOB: a.patch_auipc_addi(fx.idx, fx.b, pc, glob_va + fx.a)
   elif fx.kind == FX_FNADDR: a.patch_auipc_addi(fx.idx, fx.b, pc, text_va + g.fn_pos[fx.a] * 4)
-  elif !(fx.kind in rv64_bt.SITE,rv64_cfi.LINE,rv64_cfi.FRAME,rv64_cfi.EXIT):
+  elif !(fx.kind in rv64_bt.SITE,rv64_cfi.LINE,rv64_cfi.FRAME,rv64_cfi.EXIT,rv64_cfi.VAR):
    *err=if is_raw: "riscv64-raw unknown fixup kind" else: "riscv64-linux unknown fixup kind"
    return false
  if a.overflow { *err = if is_raw: "riscv64-raw branch/fixup range overflow" else: "riscv64-linux branch/fixup range overflow"; return false }

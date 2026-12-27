@@ -323,8 +323,8 @@ plan_fn(g *RGen, fid uint) bool uses alloc mem:
  for i..g.loc_ty.len:
   g.loc_reg.push(0); ty = g.loc_ty[i]
   if ty != NO && g.loc_nopin[i] == 0 && (!is_scalar(g.sm, ty) || g.sm.ty_size(ty) == 0 || (!g.a.rv64 && is_i64(g.sm, ty))): g.loc_nopin[i] = 2
- g.has_frame_temp = sc.has_frame_temp
- _color_fn(g, &f, &sc, hs)
+ if g.a.rv64&&g.a.bt.active&&!g.release: dap_slots.reserve(g.sm,fid,g.loc_nopin[..])
+ g.has_frame_temp=sc.has_frame_temp;_color_fn(g,&f,&sc,hs)
  alloc_locals_ex(g, hs, f.recv != NO); hs
 
 /// Scans global initializers (all locals stack-allocated, no reg pinning).
