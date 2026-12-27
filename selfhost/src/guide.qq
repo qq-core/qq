@@ -19,6 +19,7 @@ _miss(rows []_Group,arg,name str) int uses io alloc mem:
  2
 
 const USAGE="usage: qq guide std [mod...]"
+const _LANGUAGE_REFERENCE="For language syntax, see https://github.com/qq-core/qq/blob/main/SPEC.md"
 
 _topics(rows const []_Group) int uses io alloc:
  use out=Buf{}
@@ -27,7 +28,9 @@ _topics(rows const []_Group) int uses io alloc:
  for i,row in rows:
   if i>0: out.push_byte(' ')
   out.push(row.name)
- out.push("\nSee SPEC.md in the SDK for language syntax.\n")
+ out.push_byte('\n')
+ out.push(_LANGUAGE_REFERENCE)
+ out.push_byte('\n')
  io.print(out.as_str())
  0
 
@@ -86,7 +89,7 @@ _module(sm *tys.Sema,mi uint,group _Group,with_note bool,out *Buf) bool uses all
 run(n uint) int uses io alloc mem:
  if n>=3&&os.argv(2)!="std":
   io.eprintln(USAGE)
-  io.eprintln("See SPEC.md in the SDK for language syntax.")
+  io.eprintln(_LANGUAGE_REFERENCE)
   return 2
  // Keep defaults, errors and effects in source declarations.
  rows=[
@@ -139,6 +142,7 @@ run(n uint) int uses io alloc mem:
  ]
  if n<3: return _topics(rows[..])
  use picks=vec.new<uint>()
+ status int=0
  if n==3:
   for i..rows.len: picks.push(i)
  else:
@@ -147,20 +151,23 @@ run(n uint) int uses io alloc mem:
   for i in 3..n:
    arg=os.argv(i)
    name=str.strip_suffix(str.strip_prefix(arg,"std/"),".qq")
-   idx=by_name.get(name) else return _miss(rows[..],arg,name)
-   if idx!=NO {picks.push(idx);by_name.set(name,NO)}
+   if idx=by_name.get(name):
+    if idx!=NO {picks.push(idx);by_name.set(name,NO)}
+   elif status==0: status=_miss(rows[..],arg,name)
+ if picks.len==0: return status
+ failure int=if status==0: 1 else: status
  use sp=pool_new()
  dir=find_cli_std_dir(&sp)
- if dir.len==0 {io.eprintln("qq guide std: set QQ_STD to the SDK's std directory");return 1}
+ if dir.len==0 {io.eprintln("qq guide std: set QQ_STD to the SDK's std directory");return failure}
  use files=vec.new<str>()
  for i in picks: files.push(join2(&sp,pkg_cache.join_raw(&sp,dir,rows[i].name),".qq"))
  ctx=ctx_new();defer close_ctx_srcs(&ctx)
- if !load.load_files(&ctx,&files): return 1
+ if !load.load_files(&ctx,&files): return failure
  sm=chk.check(&ctx)
- if ctx.errs>0: return 1
+ if ctx.errs>0: return failure
  out=str.buf_new()
  // The complete catalog is also used to generate the signature table.
  for i..picks.len:
-  if !_module(&sm,i,rows[picks[i]],n>3,&out): return 1
+  if !_module(&sm,i,rows[picks[i]],n>3,&out): return failure
  io.print(out.as_str())
- 0
+ status

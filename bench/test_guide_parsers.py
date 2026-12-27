@@ -113,7 +113,7 @@ def check(qq: Path, std: Path) -> None:
 
     for typo, module in (("yml", "yaml"), ("tomll", "toml"), ("regx", "regex"), ("cv", "csv")):
         p = guide("yaml", typo)
-        assert p.returncode == 2 and not p.stdout, p
+        assert p.returncode == 2 and p.stdout == singles["yaml"], p
         assert f"Did you mean std/{module}" in p.stderr, p
 
 

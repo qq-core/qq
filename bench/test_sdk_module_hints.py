@@ -29,6 +29,18 @@ def check(qq: Path, sdk: Path, work: Path) -> None:
     assert guide.stderr == ("qq guide std: no selection for 'collectons'. "
                             "Did you mean std/collections? Use qq doc --compact <mod> for an SDK module summary.\n")
 
+    str_guide = run("guide", "std", "str")
+    json_guide = run("guide", "std", "json")
+    for single in (str_guide, json_guide):
+        result(single, 0)
+        assert single.stdout and not single.stderr, single
+    mixed = run("guide", "std", "str", "collectons", "std/str.qq", "json", "unindexed_topic")
+    result(mixed, 2, hinted=True)
+    assert mixed.stdout == str_guide.stdout + json_guide.stdout and mixed.stderr == guide.stderr, mixed
+    misses = run("guide", "std", "collectons", "unindexed_topic", std=work / "missing-guide-sdk")
+    result(misses, 2, hinted=True)
+    assert not misses.stdout and misses.stderr == guide.stderr, misses
+
     typo = "std/collectons.qq"
     listing = run("std", typo)
     result(listing, 1, hinted=True)
@@ -85,12 +97,18 @@ def check(qq: Path, sdk: Path, work: Path) -> None:
     (custom / "collections.qq").mkdir()
     result(run("std", "collectons", std=custom), 1)
 
+    usage = "usage: qq guide std [mod...]"
+    reference = "For language syntax, see https://github.com/qq-core/qq/blob/main/SPEC.md"
     syntax = run("guide", "lang")
     result(syntax, 2)
-    assert not syntax.stdout and syntax.stderr.splitlines() == [
-        "usage: qq guide std [mod...]",
-        "See SPEC.md in the SDK for language syntax.",
-    ], syntax
+    assert not syntax.stdout and syntax.stderr.splitlines() == [usage, reference], syntax
+    topics = run("guide", std=work / "missing-guide-sdk")
+    result(topics, 0)
+    topic_lines = topics.stdout.splitlines()
+    assert not topics.stderr and (topic_lines[0], topic_lines[-1]) == (usage, reference), topics
+    help_page = run("help", "guide")
+    result(help_page, 0)
+    assert not help_page.stderr and help_page.stdout.splitlines()[0] == usage, help_page
 
 
 if __name__ == "__main__":
