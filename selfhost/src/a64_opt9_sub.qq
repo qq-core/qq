@@ -85,26 +85,6 @@ _subst_fp_rd9(w, old_f, new_f uint) uint:
    return nw
  0
 
-pkg can_sub_fp_bb9(wp *word, mp *uint, ke, be, fd, lf_out uint, ret_x1 bool) (bool, uint):
- killed = false; lm = ke
- trust:
-  for m in ke..be:
-   wm = wp[m] as uint; if wm == 0: continue
-   tag = mp[m] >> 32; _, _, iuf, idf, _ = cls9(wm, tag, ret_x1)
-   if (iuf & (1 << fd)) != 0:
-    if tag != 0 || _subst_fp_rd9(wm, fd, 2) == 0: return (false, ke)
-    lm = m + 1
-   if (idf & (1 << fd)) != 0 { killed = true; break }
- (killed || (lf_out & (1 << fd)) == 0, lm)
-
-pkg apply_sub_fp_bb9(wp *word, mp *uint, ke, lm, fd, df uint, ret_x1 bool):
- trust:
-  for m in ke..lm:
-   wm = wp[m] as uint
-   if wm != 0:
-    _, _, iuf, _, _ = cls9(wm, mp[m] >> 32, ret_x1)
-    if (iuf & (1 << fd)) != 0: wp[m] = _subst_fp_rd9(wm, fd, df) as word
-
 pkg is_pure_inv_alu9(w uint) bool:
  rd = w & 31; if rd >= 31 || rd == 29: return false
  if (w & 0x3f800000) == 0x11000000: return ((w >> 5) & 31) != 31
@@ -113,25 +93,29 @@ pkg is_pure_inv_alu9(w uint) bool:
  if (w & 0x1f000000) == 0x0a000000: return ((w >> 29) & 3) != 3 && (w & 0xffe0ffe0) != 0xaa0003e0
  (w & 0x1f800000) == 0x13000000 && ((w >> 29) & 3) != 1
 
-pkg can_sub_bb9(wp *word, mp *uint, ke, be, rd, lg_out uint, ret_x1 bool) (bool, uint):
- killed = false; lm = ke
+_subst_source(w,old,next uint,fp bool) uint:
+ if fp: _subst_fp_rd9(w,old,next) else: _subst_rd9(w,old,next)
+
+// Check reads before writes so a final read-modify-write is included.
+pkg can_sub_bb9(wp *word,mp *uint,ke,be,rd,live_out uint,ret_x1 bool,fp bool=false) (bool,uint):
+ bit=1<<rd;lm=ke
  trust:
   for m in ke..be:
-   wm = wp[m] as uint; if wm == 0: continue
-   tag = mp[m] >> 32; iug, idg, _, _, _ = cls9(wm, tag, ret_x1)
-   if (iug & (1 << rd)) != 0:
-    if tag != 0 || _subst_rd9(wm, rd, 2) == 0: return (false, ke)
-    lm = m + 1
-   if (idg & (1 << rd)) != 0 { killed = true; break }
- (killed || (lg_out & (1 << rd)) == 0, lm)
+   w=wp[m] as uint;if w==0: continue
+   tag=mp[m]>>32;ug,dg,uf,df,_=cls9(w,tag,ret_x1)
+   if ((if fp: uf else: ug) & bit)!=0:
+    if tag!=0||_subst_source(w,rd,2,fp)==0: return (false,ke)
+    lm=m+1
+   if ((if fp: df else: dg) & bit)!=0: return (true,lm)
+ ((live_out & bit)==0,lm)
 
-pkg apply_sub_bb9(wp *word, mp *uint, ke, lm, rd, rf uint, ret_x1 bool):
+pkg apply_sub_bb9(wp *word,mp *uint,ke,lm,rd,rf uint,ret_x1 bool,fp bool=false):
+ bit=1<<rd
  trust:
   for m in ke..lm:
-   wm = wp[m] as uint
-   if wm != 0:
-    iug, _, _, _, _ = cls9(wm, mp[m] >> 32, ret_x1)
-    if (iug & (1 << rd)) != 0: wp[m] = _subst_rd9(wm, rd, rf) as word
+   w=wp[m] as uint;if w==0: continue
+   ug,_,uf,_,_=cls9(w,mp[m]>>32,ret_x1)
+   if ((if fp: uf else: ug) & bit)!=0: wp[m]=_subst_source(w,rd,rf,fp) as word
 
 pkg splice_ph9(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, sw, tot, sf, st_tr, top, back uint, ph *word, ph_n uint) uses alloc mem:
  for _..ph_n: words.push(0)

@@ -447,8 +447,8 @@ peep_cfg_dce(wp *word, fx_p *Fixup, tr_p *uint, pmp *Vec<uint>, sw, body, tot, s
   any = true
  any
 
-can_sub_fp_bb(wp *word, mp *uint, ke, be, fd, lf_out uint, ret_x1 bool) (bool, uint): can_sub_fp_bb9(wp, mp, ke, be, fd, lf_out, ret_x1)
-apply_sub_fp_bb(wp *word, mp *uint, ke, lm, fd, df uint, ret_x1 bool): apply_sub_fp_bb9(wp, mp, ke, lm, fd, df, ret_x1)
+can_sub_fp_bb(wp *word,mp *uint,ke,be,fd,lf_out uint,ret_x1 bool) (bool,uint): can_sub_bb9(wp,mp,ke,be,fd,lf_out,ret_x1,fp=true)
+apply_sub_fp_bb(wp *word,mp *uint,ke,lm,fd,df uint,ret_x1 bool): apply_sub_bb9(wp,mp,ke,lm,fd,df,ret_x1,fp=true)
 is_pure_inv_alu(w uint) bool: is_pure_inv_alu9(w)
 can_sub_bb(wp *word, mp *uint, ke, be, rd, lg_out uint, ret_x1 bool) (bool, uint): can_sub_bb9(wp, mp, ke, be, rd, lg_out, ret_x1)
 apply_sub_bb(wp *word, mp *uint, ke, lm, rd, rf uint, ret_x1 bool): apply_sub_bb9(wp, mp, ke, lm, rd, rf, ret_x1)
