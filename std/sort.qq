@@ -72,6 +72,18 @@ bsearch<T>(s const []T,key T) ?uint:
   else:
    v=s[mid]; if v==key: return mid elif v<key: lo=mid+1 else: hi=mid
  none
+/// Finds any matching index in a sorted slice, or returns `none`.
+/// Return a negative value from `cmp` for elements before the key, zero on a match, and a positive value after the key.
+bsearch_by<T>(s const []T,cmp Fn(const *T) int) ?uint:
+ lo=0; hi=s.len
+ while lo<hi:
+  mid=lo+((hi-lo)>>1)
+  c=cmp(&s[mid])
+  if c==0: return mid
+  if c<0: lo=mid+1
+  else: hi=mid
+ none
+
 /// First index in sorted `s` at or above `key`, or `s.len`. Floats use IEEE 754 total order.
 lower_bound<T>(s const []T,key T) uint:
  n=s.len; if n==0: return 0
