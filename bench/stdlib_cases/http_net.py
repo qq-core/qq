@@ -103,7 +103,7 @@ main() uses alloc io net:
   "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0;x=\\"open\\r\\n\\r\\n",
   "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n5 extra\\r\\nhello\\r\\n0\\r\\n\\r\\n",
   "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\nSMUGGLED",
-  "HTTP/1.1 200 OK\\r\\nX-Fold: a\\r\\n cont\\r\\n\\r\\n",
+  "HTTP/1.1 200 OK\\r\\n cont\\r\\n\\r\\n",
   "HTTP/1.1 200 OK\\r\\nBad : 1\\r\\n\\r\\n",
   "HTTP/1.1 200 OK\\r\\n: emptyname\\r\\n\\r\\n",
   "HTTP/1.0 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\n",
@@ -112,6 +112,10 @@ main() uses alloc io net:
  ]
  for br in bad_resps:
   if try_resp(br, 4096): out.push("http_accepted_bad_resp;")
+
+ folded = http.parse_resp_buf(str.buf_from("HTTP/1.1 200 OK\\r\\nX-Fold: a\\r\\n cont\\r\\n\\r\\n"), 4096) !_: http.Resp{}
+ if folded.status != 200 || folded.header("X-Fold") != "a cont": out.push("http_folded_value;")
+ folded.close()
 
  bad_reqs = [
   "",
