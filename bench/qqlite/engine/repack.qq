@@ -1,0 +1,21 @@
+/// Repack the isolated fixture's catalog, rowid table and one secondary index.
+/// The SQL test owns that schema. Record payloads remain opaque.
+import _qqlite_btree as bt
+import std/bytes
+import std/io
+
+_repack(data str) Buf!bt.Err uses alloc:
+ r=bt.open(data)?
+ w=bt.create(3,r.page_size,r.auto_vacuum,r.encoding)?
+ for i in 1..4:
+  root=bt.root(i,r.page_size,r.auto_vacuum)
+  rows=r.read(root,i==3)?
+  w.write(root,&rows,i==3)?
+ r.complete() else corrupt
+ w.finish((r.change+1)&0xffff_ffff,r.schema,r.user_version,r.app_id,bytes.read_u32_be(data,48))?
+
+main() int uses alloc io:
+ src=io.read_stdin_limit(16<<20) !_: return 2
+ dst=_repack(src.as_str()) !_: return 3
+ io.write_stdout(dst.as_str()) !write: return 4
+ 0

@@ -1,0 +1,103 @@
+/// Validate page framing and account for every payload, hole and free block.
+import std/bytes
+
+// Packed cells need just a descending cursor. On a fragmented page track
+// every start offset, then walk lengths once to detect overlap and holes.
+pkg struct Frame:
+ n,pointers,lo,frag,top,count,used uint
+ interior bool
+ sizes Vec<half>
+
+pkg Frame.add(pos,len uint)!corrupt uses alloc:
+ pos>=lo&&len>=4&&pos+len<=top else corrupt
+ if sizes.len==0&&pos+len==top: top=pos
+ else: _mark(pos,len)?
+
+Frame._mark(pos,len uint)!corrupt uses alloc:
+ if sizes.len==0: sizes.grow_zeros(top-lo)
+ // Bound bytes copied before the final overlap check on a fragmented page.
+ len<=sizes.len-used&&sizes[pos-lo]==0 else corrupt
+ sizes[pos-lo]=len as half;count++;used+=len
+
+pkg Frame.finish()!corrupt:
+ frag<=60 else corrupt
+ // SQLite updates can leave adjacent fragments. Match the aggregate byte count.
+ if sizes.len==0 {top-lo==frag else corrupt;return}
+ used+frag==sizes.len else corrupt
+ i=0;hits=0
+ while i<sizes.len:
+  n=sizes[i] as uint
+  if n==0: i++
+  else {hits++;i+=n}
+ hits==count else corrupt
+
+Frame.free(page str,off uint)!corrupt uses alloc:
+ while off!=0:
+  off>=lo&&off+4<=page.len else corrupt
+  size=bytes.read_u16_be(page,off+2)
+  add(off,size)?
+  next=bytes.read_u16_be(page,off)
+  next==0||next>=off+size+4 else corrupt
+  off=next
+
+pkg frame(page str,index,first,root bool) Frame!corrupt uses alloc:
+ 512<=page.len<=65536 else corrupt
+ h=if first: 100 else: 0
+ kind=page[h]
+ if index {kind==2||kind==10 else corrupt}
+ else {kind==5||kind==13 else corrupt}
+ interior=kind<8
+ n=bytes.read_u16_be(page,h+3)
+ n>0||(root&&(!interior||first)) else corrupt
+ pointers=h+(if interior: 12 else: 8)
+ lo=bytes.read_u16_be(page,h+5)
+ if lo==0: lo=65536
+ pointers+n*2<=lo&&lo<=page.len else corrupt
+ f=Frame{=n =pointers =lo =interior top=page.len frag=page[h+7] as uint}
+ f.free(page,bytes.read_u16_be(page,h+1))?
+ f
+
+pkg Frame.offset(page str,i uint) uint!corrupt:
+ pos=bytes.read_u16_be(page,pointers+i*2)
+ pos>=lo&&pos+4<=page.len else corrupt
+ pos
+
+test "qqlite page framing rejects overlapping entries and unreported holes":
+ for overlap in [false,true]:
+  f=Frame{lo=492 top=512 frag=1}
+  f.add(502,10)?
+  f.add(493,5)?
+  f.add(if overlap: 497 else: 498,4)?
+  if overlap:
+   f.finish() !corrupt: continue
+   assert(false)
+  f.finish()?
+  f.frag=0
+  f.finish() !corrupt: continue
+  assert(false)
+
+// SQLite coalesces neighboring freeblocks separated by at most three
+// fragment bytes. A live cell needs at least four bytes between blocks.
+test "qqlite consecutive freeblocks must leave enough room for a cell":
+ for gap..5:
+  data byte[512]
+  data[0]=13
+  bytes.write_u16_be(data[..],1,477)
+  bytes.write_u16_be(data[..],3,1)
+  bytes.write_u16_be(data[..],5,473)
+  bytes.write_u16_be(data[..],8,473)
+  if gap==4:
+   bytes.write_u16_be(data[..],3,2)
+   bytes.write_u16_be(data[..],10,485)
+  else: data[7]=gap as byte
+  next=485+gap
+  bytes.write_u16_be(data[..],477,next)
+  bytes.write_u16_be(data[..],479,8)
+  bytes.write_u16_be(data[..],next+2,512-next)
+  f=frame(data[..] as str,false,false,true) !corrupt:
+   assert(gap<4)
+   continue
+  assert(gap==4)
+  f.add(473,4)?
+  f.add(485,4)?
+  f.finish()?

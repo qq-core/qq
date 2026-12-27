@@ -1,0 +1,335 @@
+/// SQLite format 3 cell layout and bottom-up B-tree construction.
+import std/bytes
+import std/str
+import std/vec
+
+pkg page_size_ok(n uint) bool: 512<=n&&n<=65536&&(n&(n-1))==0
+
+// For a verified contiguous chain without pointer maps, check every
+// ownership byte and the remaining budget before marking any page.
+pkg claim_run(owners []byte,first,count uint,left ?uint) ?uint!corrupt:
+ first>1&&first<=owners.len&&count!=0&&count<=owners.len-first+1 else corrupt
+ marks=owners[first-1..first-1+count]
+ str.count(marks as str,"\x00")==count else corrupt
+ if n=left:
+  count<=n else corrupt
+  left=n-count
+ bytes.fill(marks,1)
+ left
+
+pkg const MAGIC="SQLite format 3\x00"
+
+// The pager may have read only the fixed header of a live WAL database.
+pkg declared_size(raw str,length uint) uint!corrupt|toolarge:
+ raw.len>=100&&raw[..16]==MAGIC else corrupt
+ size=bytes.read_u16_be(raw,16)
+ if size==1: size=65536
+ page_size_ok(size)&&length>=size&&length%size==0&&raw[21..24]=="\x40\x20\x20" else corrupt
+ length<=1<<30 else toolarge
+ size
+
+// Each pointer-map page covers the next floor(page_size/5) pages.
+pkg is_map(pg,size uint) bool: pg>=2&&(pg-2)%(size/5+1)==0
+
+pkg map_offset(pg,size uint) uint:
+ slot=(pg-3)%(size/5+1)
+ (pg-slot-2)*size+5*slot
+
+pkg mark(dst bytes,pg,size uint,kind byte,parent uint):
+ off=map_offset(pg,size)
+ dst[off]=kind
+ bytes.write_u32_be(dst,off+1,parent)
+
+// https://sqlite.org/fileformat2.html#b_tree_pages
+pkg local_size(usable,n uint,index bool) uint:
+ limit=if index: (usable-12)*64/255-23 else: usable-35
+ if n<=limit: return n
+ minimum=(usable-12)*32/255-23
+ count=minimum+(n-minimum)%(usable-4)
+ if count<=limit: count else: minimum
+
+_width(v uint) uint: if v<128: 1 elif v>=1<<56: 9 else: (70-clz(v))/7
+
+pkg encode(dst bytes,v uint) uint:
+ if v<128 {dst[0]=v as byte;return 1}
+ if v<16384:
+  dst[0]=((v>>7) as byte)|128;dst[1]=(v&127) as byte
+  return 2
+ if v<1<<21:
+  dst[0]=((v>>14) as byte)|128;dst[1]=((v>>7) as byte)|128;dst[2]=(v&127) as byte
+  return 3
+ n=_width(v)
+ i=n-1
+ dst[i]=(v&(if n==9: 255 else: 127)) as byte
+ v>>=if n==9: 8 else: 7
+ while i>0 {i--;dst[i]=(v as byte)|128;v>>=7}
+ n
+
+// One child page and the record that separates it from its right sibling.
+struct _Child: page,key uint
+
+struct _Tree:
+ ids const []int
+ ends const []uint
+ data str
+ index,auto,room bool
+ size uint
+
+struct _Cell: start,n,local,len uint
+
+_Tree._layout(i uint,interior bool) _Cell:
+ if interior&&!index: return _Cell{len=4+_width(ids[i] as uint)}
+ start=if i==0: 0 else: ends[i-1]
+ n=ends[i]-start
+ local=local_size(size,n,index)
+ len=_width(n)+local
+ if !index: len+=_width(ids[i] as uint)
+ if local<n: len+=4
+ if interior: len+=4
+ // SQLite pads short cells to the minimum size of a free block.
+ len max=4
+ _Cell{=start =n =local =len}
+
+_Tree._next(pg uint) uint: if auto&&is_map(pg,size): pg+1 else: pg
+
+_Tree._overflow(out *Buf,src str,zero str,parent uint) uint!toolarge uses alloc:
+ part=size-4
+ count=(src.len+part-1)/part
+ count*size<=(1<<30)-out.len else toolarge
+ first=_next(out.len/size+1)
+ pg=first
+ out.reserve(count*size)
+ for j..count:
+  next=_next(pg+1)
+  if auto:
+   pg*size<=1<<30 else toolarge
+   if is_map(pg-1,size): out.push(zero)
+   mark(out[..],pg,size,if j==0: 3 else: 4,parent)
+   parent=pg
+  off=j*part
+  n=src.len-off;n min=part
+  ptr byte[4]
+  if j+1<count: bytes.write_u32_be(ptr[..],0,next)
+  out.push(ptr);out.push(src[off..off+n])
+  if n<part: out.push(zero[..part-n])
+  pg=next
+ first
+
+_Tree._pack(out *Buf,zero str,page,first,end uint,children const []_Child)!toolarge uses alloc:
+ interior=children.len!=0
+ base=(page-1)*size
+ h=if page==1: 100 else: 0
+ head=if interior: 12 else: 8
+ kind=if index: 2 else: 5
+ out[base+h]=(if interior: kind else: kind+8) as byte
+ bytes.write_u16_be(out[..],base+h+3,end-first)
+ if interior:
+  bytes.write_u32_be(out[..],base+h+8,children[end].page)
+  if auto:
+   for i in first..end+1: mark(out[..],children[i].page,size,5,page)
+ pos=size
+ for j in first..end:
+  i=if interior: children[j].key else: j
+  cell=_layout(i,interior)
+  pos-=cell.len
+  bytes.write_u16_be(out[..],base+h+head+2*(j-first),pos)
+  at=base+pos
+  if interior {bytes.write_u32_be(out[..],at,children[j].page);at+=4}
+  if !interior||index: at+=encode(out[at..],cell.n)
+  if !index: at+=encode(out[at..],ids[i] as uint)
+  stop=cell.start+cell.local
+  if cell.local>0:
+   dst=out[at..at+cell.local]
+   for k,b in data[cell.start..stop]: dst[k]=b
+  if cell.local<cell.n:
+   next=_overflow(out,data[stop..ends[i]],zero,page)?
+   bytes.write_u32_be(out[..],at+cell.local,next)
+ bytes.write_u16_be(out[..],base+h+5,pos)
+
+// Promote index keys once. Table separators copy the maximum rowid on the left.
+_Tree._level(out *Buf,zero str,root uint,children const []_Child,up *Vec<_Child>,
+ offset uint=0,partial bool=false)!toolarge uses alloc:
+ interior=children.len!=0
+ keys=if interior: children.len-1 else: ids.len
+ header=if interior: 12 else: 8
+ first=0
+ while true:
+  used=header;end=first
+  while end<keys:
+   i=if interior: children[end].key else: end
+   cost=2+_layout(i,interior).len
+   if used+cost>size: break
+   used+=cost;end++
+  // The next chunk can change the final leaf, the integer gap, or whether
+  // an index key must move so its right sibling retains two entries.
+  if partial&&(end==keys||index&&keys-end<3): return
+  if first==0&&up.len==0&&end==keys&&(root!=1||used+100<=size):
+   _pack(out,zero,root,first,end,children)?
+   return
+  // Keep room for a widening integer on a busy table leaf. Move at most
+  // 1/32 page to its sibling and leave explicit VACUUM output compact.
+  if room&&!index&&!interior&&root!=1&&end<keys&&end>first+1&&size-used<2&&2+_layout(end-1,false).len<=size/32: end--
+  // Leave two keys after the separator for the final index or interior page.
+  if (index||interior)&&end<keys&&keys-end<3: end=keys-3
+  page=_next(out.len/size+1)
+  page*size<=1<<30 else toolarge
+  if auto&&is_map(page-1,size): out.push(zero)
+  out.push(zero)
+  _pack(out,zero,page,first,end,children)?
+  key=if interior: children[end].key elif index: end else: offset+end-1
+  up.push(_Child{=page =key})
+  if end==keys: return
+  first=end+((interior||index) as uint)
+
+_Tree._validate()!corrupt|toolarge:
+ ids.len==ends.len else corrupt
+ prev=0
+ for i..ends.len:
+  prev<=ends[i]&&ends[i]<=data.len else corrupt
+  if !index&&i>0&&ids[i]<=ids[i-1]: fail corrupt
+  prev=ends[i]
+ prev==data.len else corrupt
+ data.len<=1<<30 else toolarge
+
+_Tree._levels(out *Buf,zero str,root uint,level Vec<_Child>)!toolarge uses alloc:
+ while true:
+  up=vec.new<_Child>()
+  _level(out,zero,root,level.as_const_slice(),&up)?
+  if up.len==0: return
+  level=up
+
+pkg pack(out *Buf,zero str,root uint,ids const []int,ends const []uint,data str,
+ index,auto bool,room bool=false,stream ?*Stream=none)!corrupt|toolarge uses alloc:
+ if part=stream:
+  _append(out,zero,root,ids,ends,data,index,auto,room,part)?
+  return
+ tree=_Tree{=ids =ends =data =index =auto =room size=zero.len}
+ tree._validate()?
+ tree._levels(out,zero,root,vec.new<_Child>())?
+
+// Keep only the unfinished leaf and its predecessors' separators. A table
+// separator points at an existing rowid. An index promotes the entire key.
+pkg struct Stream:
+ written uint
+ _bytes uint
+ _leaves Vec<_Child>
+ _separators Buf
+ _ends Vec<uint>
+
+Stream._promote(first uint,ends const []uint,data str) uses alloc:
+ used=0
+ for i in first.._leaves.len:
+  key=_leaves[i].key
+  if key==ends.len: break // The last child has no separator on its right.
+  start=if key==0: 0 else: ends[key-1]
+  _separators.push(data[start..ends[key]])
+  _leaves[i].key=_ends.len
+  _ends.push(_separators.len)
+  used=key+1
+ written+=used
+
+_append(out *Buf,zero str,root uint,ids const []int,ends const []uint,data str,
+ index,auto,room bool,part *Stream)!corrupt|toolarge uses alloc:
+ part.written<=ids.len&&ends.len<=ids.len-part.written else corrupt
+ data.len<=(1<<30)-part._bytes else toolarge
+ prior=part.written
+ end=prior+ends.len
+ if !index&&part.written!=0&&part.written<end: ids[part.written-1]<ids[part.written] else corrupt
+ leaf=_Tree{ids=ids[part.written..end] =ends =data =index =auto =room size=zero.len}
+ leaf._validate()?
+ first=part._leaves.len
+ leaf._level(out,zero,root,[],&part._leaves,part.written,end<ids.len)?
+ if index: part._promote(first,ends,data)
+ elif part._leaves.len!=0: part.written=part._leaves[part._leaves.len-1].key+1
+ if end!=ids.len:
+  if part.written>prior: part._bytes+=ends[part.written-prior-1]
+  return
+ part.written=end
+ if part._leaves.len==0: return
+ level=part._leaves.take()
+ tree=_Tree{=ids ends=part._ends[..] data=part._separators.as_str() =index =auto =room size=zero.len}
+ tree._levels(out,zero,root,level)?
+
+pkg discard_prefix(ends *Vec<uint>,data *Buf,count uint):
+ if count==0: return
+ start=ends[count-1]
+ bytes.copy_within(data[..],0,start,data.len-start)
+ data.truncate(data.len-start)
+ for i in count..ends.len: ends[i-count]=ends[i]-start
+ ends.truncate(ends.len-count)
+
+test "qqlite allows small integer growth without displacing large records":
+ zero=str.repeat("\x00",512)
+ for width in [10,247]:
+  ids=vec.new<int>();ends=vec.new<uint>()
+  count=if width==10: 37 else: 3
+  data=str.repeat("a",count*width)
+  for i..count:
+   ids.push(i as int)
+   ends.push((i+1)*width)
+  for room in [true,false]:
+   raw=str.repeat("\x00",1024)
+   pack(&raw,zero.as_str(),2,ids[..],ends[..],data.as_str(),false,false,room)?
+   // The wide pair is an exact fit. Moving either row would halve occupancy.
+   expected=if width==247: 2 elif room: 35 else: 36
+   assert(bytes.read_u16_be(raw[..],1027)==expected)
+
+test "qqlite streamed separators and overflow chains match one-shot page packing":
+ for size in [512,4096]:
+  zero=str.repeat("\x00",size)
+  record=str.repeat("a\x00\xff",2100)
+  ids=vec.new<int>();ends=vec.new<uint>()
+  data=Buf{}
+  for i..513:
+   ids.push((i as int)*100-4100)
+   n=if i%17==0: record.len else: 3+i%157
+   data.push(record.as_str()[..n])
+   ends.push(data.len)
+  for index in [false,true]:
+   for auto in [false,true]:
+    root=if auto: 3 else: 2
+    expected=str.repeat("\x00",size*root)
+    pack(&expected,zero.as_str(),root,ids[..],ends[..],data.as_str(),index,auto,true)?
+    for stride in [1,37,128]:
+     raw=str.repeat("\x00",size*root)
+     part=Stream{}
+     pending=Buf{}
+     offsets=vec.new<uint>()
+     first=0
+     for i..ends.len:
+      pending.push(data.as_str()[first..ends[i]])
+      offsets.push(pending.len)
+      first=ends[i]
+      if (i+1)%stride!=0&&i+1<ends.len: continue
+      before=part.written
+      pack(&raw,zero.as_str(),root,ids[..],offsets[..],pending.as_str(),index,auto,true,&part)?
+      discard_prefix(&offsets,&pending,part.written-before)
+     assert(part.written==ids.len&&offsets.len==0&&pending.len==0)
+     assert(raw.as_str()==expected.as_str())
+
+test "qqlite streamed records check the byte limit across chunks":
+ part=Stream{_bytes=1<<30}
+ zero=str.repeat("\x00",512)
+ out=str.repeat("\x00",1024)
+ pack(&out,zero.as_str(),2,[1],[1],"x",false,false,false,&part) !toolarge: return
+ assert(false)
+
+test "qqlite a cached overflow range checks every page and the deferred budget":
+ for bad in [0,1,5,10,18]:
+  owners byte[18]
+  bytes.fill(owners[..],0)
+  if bad!=0: owners[bad-1]=255
+  for start in [0,1,19]:
+   _=claim_run(owners[..],start,1,none) !corrupt: continue
+   assert(false)
+  rejected=false
+  _=claim_run(owners[..],2,18,none) catch {corrupt: rejected=true}?
+  assert(rejected);rejected=false
+  _=claim_run(owners[..],2,17,16) catch {corrupt: rejected=true}?
+  assert(rejected)
+  for i,b in owners: assert(b==(if i+1==bad: 255 else: 0))
+  left=claim_run(owners[..],2,17,19) catch {corrupt: {assert(bad>1);continue}}?
+  assert(bad<=1&&left==2)
+  for b in owners[1..]: assert(b==1)
+  _=claim_run(owners[..],17,1,none) !corrupt: continue
+  assert(false)

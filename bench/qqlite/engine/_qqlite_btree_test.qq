@@ -1,0 +1,152 @@
+/// Round-trip and corruption checks for SQLite pages.
+import _qqlite_btree as bt
+import std/bytes
+import std/str
+
+test "qqlite varints switch to eight final bits and never advance on truncation":
+ b=Buf{}
+ for v in [0,127,128,16383,16384,(1<<56)-1,1<<56,1<<63,~0]:
+  b.clear();bt.put_varint(&b,v)
+  p=0
+  assert(bt.varint(b.as_str(),&p)?==v&&p==b.len)
+  p=0
+  _=bt.varint(b.as_str()[..b.len-1],&p) !corrupt: {}
+  assert(p==0)
+ assert(b.as_str()=="\xff\xff\xff\xff\xff\xff\xff\xff\xff")
+
+test "qqlite multilevel schema, negative rowids, index promotion and overflow":
+ src=bt.records()
+ data=str.repeat("a",1510)
+ for i..48: src.add((i as int)-12,data.as_str()[..460+i%5])
+ src.add(1<<58,data.as_str())
+ w=bt.create(2,512)?
+ w.write(1,&src)?
+ w.write(2,&src,true)?
+ img=w.finish(7,3,44,55)?
+ r=bt.open(img.as_str())?
+ assert(r.page_size==512&&r.change==7&&r.schema==3&&r.user_version==44&&r.app_id==55)
+ a=r.read(1)?
+ assert(!r.complete()&&a.ids.len==49&&a.ids[0]==-12&&a.ids[48]==1<<58)
+ b=r.read(2,true)?
+ assert(r.complete()&&b.ends.len==a.ends.len)
+ for i..a.ids.len: assert(a.get(i)==src.get(i)&&b.get(i)==src.get(i))
+ view=bt.open(img.as_str())?
+ rows=view.rows(1,false)?
+ keys=view.keys(2,src.ids.len)?
+ assert(view.complete()&&rows.data.len==1510&&rows.payload_size()==src.data.len)
+ for i..src.ids.len: assert(rows.get(i,view.raw)==src.get(i)&&keys.get(i,view.raw)==src.get(i))
+ _=r.read(1) catch {corrupt: return}?
+ assert(false)
+
+_corrupt(raw str,p uint=1) bool uses alloc:
+ _=bt.read(raw,p) !corrupt: return true !_: return false
+ false
+
+test "qqlite rejects overlapping cells, child loops and broken overflow chains":
+ src=bt.records()
+ src.add(0,"abc");src.add(1,"xyz")
+ w=bt.create(1,512)?
+ w.write(1,&src)?
+ img=w.finish()?
+ bytes.write_u16_be(img[..],110,bytes.read_u16_be(img[..],108))
+ assert(_corrupt(img.as_str()))
+ data=str.repeat("b",1460)
+ src.add(2,data.as_str())
+ w=bt.create(1,512)?
+ w.write(1,&src)?
+ img=w.finish()?
+ assert(img[100]==5)
+ bytes.write_u32_be(img[..],108,1)
+ assert(_corrupt(img.as_str()))
+ w=bt.create(1,512)?
+ w.write(1,&src)?
+ img=w.finish()?
+ bytes.write_u32_be(img[..],2*512,3)
+ assert(_corrupt(img.as_str()))
+
+test "qqlite pointer maps span roots and overflow pages":
+ assert(bt.root(1,512,1)==1&&bt.root(2,512,1)==3&&bt.root(103,512,1)==104&&bt.root(104,512,1)==106)
+ empty=bt.records();src=bt.records()
+ data=str.repeat("q",512*104)
+ src.add(1,data.as_str())
+ for mode in [1,2]:
+  w=bt.create(2,512,mode)?
+  w.write(1,&empty)?
+  w.write(3,&src)?
+  img=w.finish()?
+  if true:
+   r=bt.open(img.as_str())?
+   assert(r.auto_vacuum==mode)
+   schema=r.read(1)?
+   rows=r.read(3)?
+   assert(schema.ids.len==0&&rows.get(0)==data.as_str()&&r.complete())
+  img[104*512]=3
+  assert(_corrupt(img.as_str(),3))
+
+test "qqlite empty 64 KiB root and WAL headers":
+ empty=bt.records()
+ w=bt.create(1,65536)?
+ w.write(1,&empty)?
+ img=w.finish()?
+ assert(bytes.read_u16_be(img[..],16)==1&&bytes.read_u16_be(img[..],105)==0)
+ tree=bt.read(img.as_str(),1)?
+ assert(tree.ids.len==0&&_corrupt(img.as_str()[..65535]))
+ img[18]=2;img[19]=2
+ _=bt.open(img.as_str()) catch {unsupported: return}?
+ assert(false)
+
+test "qqlite free pages cannot also be B-tree or duplicate free pages":
+ empty=bt.records()
+ w=bt.create(3,512)?
+ for i..3: w.write(i+1,&empty)?
+ img=w.finish()?
+ bytes.write_u32_be(img[..],32,2)
+ bytes.write_u32_be(img[..],36,2)
+ bytes.write_u32_be(img[..],512,0)
+ bytes.write_u32_be(img[..],516,1)
+ bytes.write_u32_be(img[..],520,3)
+ if true:
+  r=bt.open(img.as_str())?
+  schema=r.read(1)?
+  assert(schema.ids.len==0&&r.complete())
+ assert(_corrupt(img.as_str(),3))
+ bytes.write_u32_be(img[..],520,2)
+ assert(_corrupt(img.as_str()))
+
+test "qqlite rejects duplicate rowids and missing roots":
+ src=bt.records()
+ src.add(1,"a");src.add(1,"b")
+ w=bt.create(1)?
+ rejected=false
+ w.write(1,&src) catch {corrupt: rejected=true}?
+ assert(rejected)
+ _=w.finish() catch {corrupt: return}?
+ assert(false)
+
+test "qqlite accepts adjacent SQLite fragments with the correct byte count":
+ src=bt.records()
+ src.add(1,"ab");src.add(2,"xy")
+ w=bt.create(1,512)?
+ w.write(1,&src)?
+ img=w.finish()?
+ for i..4: img[500+i]=img[504+i]
+ bytes.write_u16_be(img[..],105,500)
+ bytes.write_u16_be(img[..],110,500)
+ img[107]=4
+ assert(!_corrupt(img.as_str()))
+ img[107]=3
+ assert(_corrupt(img.as_str()))
+
+test "qqlite reads SQLite pages with a fragment before the first freeblock":
+ src=bt.records()
+ src.add(1,"ab")
+ w=bt.create(1,512)?
+ w.write(1,&src)?
+ img=w.finish()?
+ bytes.write_u16_be(img[..],101,503)
+ bytes.write_u16_be(img[..],105,500)
+ bytes.write_u16_be(img[..],505,5)
+ img[107]=3
+ assert(!_corrupt(img.as_str()))
+ bytes.write_u16_be(img[..],505,6)
+ assert(_corrupt(img.as_str()))

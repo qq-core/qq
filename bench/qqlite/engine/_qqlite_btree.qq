@@ -1,0 +1,375 @@
+/// SQLite format 3 B-trees. Record fields and schema live above this layer.
+import _qqlite_pages as pages
+import _qqlite_btree_page as area
+import std/bytes
+import std/str
+import std/vec
+
+type Err=corrupt|unsupported|toolarge
+
+/// The ninth byte holds eight bits. Negative rowids take all nine bytes.
+varint(data str,p *uint) uint!corrupt:
+ i=*p
+ i<data.len else corrupt
+ v=data[i] as uint
+ if v<128 { *p=i+1;return v}
+ i+1<data.len else corrupt
+ b=data[i+1] as uint
+ v=((v&127)<<7)|(b&127)
+ if b<128 { *p=i+2;return v}
+ i+2<data.len else corrupt
+ b=data[i+2] as uint
+ v=(v<<7)|(b&127)
+ if b<128 { *p=i+3;return v}
+ for j in 3..8:
+  i+j<data.len else corrupt
+  b=data[i+j] as uint
+  v=(v<<7)|(b&127)
+  if b<128 { *p=i+j+1;return v}
+ i+8<data.len else corrupt
+ *p=i+9
+ (v<<8)|(data[i+8] as uint)
+
+put_varint(out *Buf,v uint) uses alloc:
+ if v<128 {out.push_byte(v as byte);return}
+ tmp byte[9];n=pages.encode(tmp[..],v)
+ out.push(tmp[..n])
+
+/// Contiguous payloads, with exclusive end offsets and signed rowids.
+struct Records:
+ ids Vec<int>
+ ends Vec<uint>
+ data Buf
+ _spans bool
+
+records(capacity uint=0) Records uses alloc:
+ Records{ids=vec.with_cap<int>(capacity) ends=vec.with_cap<uint>(capacity)}
+
+Records.add(id int,payload str) uses alloc:
+ data.push(payload);ids.push(id);ends.push(data.len)
+
+// Internal readers retain an offset and length in each slot. The high bit of
+// the length selects overflow data. Local payloads stay in the original image.
+Records.get(i uint,raw str="") str:
+ if _spans:
+  slot=ends[i]
+  start=slot>>32;n=slot&0x7fff_ffff
+  if slot&0x8000_0000!=0: return data.as_str()[start..start+n]
+  return raw[start..start+n]
+ start=if i==0: 0 else: ends[i-1]
+ data.as_str()[start..ends[i]]
+
+pkg Records.payload_size() uint:
+ if !_spans: return data.len
+ n=0
+ for slot in ends: n+=slot&0x7fff_ffff
+ n
+
+Records.close() uses alloc {ids.close();ends.close();data.close()}
+
+struct Writer:
+ _raw,_zero Buf
+ _done Vec<byte>
+ _auto uint
+ _room bool
+ encoding uint
+
+/// Map a logical root to its physical page, skipping auto-vacuum pointer maps.
+root(number,page_size,auto_vacuum uint) uint:
+ if auto_vacuum==0||number<2: return number
+ if page_size<512||number>1<<30: return 0
+ number+1+(number-2)/(page_size/5)
+
+/// Reserve roots including sqlite_schema. Auto-vacuum is 0 (none), 1 (full) or 2 (incremental).
+create(roots uint,page_size uint=4096,auto_vacuum uint=0,encoding uint=1) Writer!Err uses alloc:
+ reuse(roots,page_size,auto_vacuum,encoding,Buf{})?
+
+// Each root is cleared before use, including unused page space.
+pkg reuse(roots,page_size,auto_vacuum,encoding uint,raw Buf,room bool=false) Writer!Err uses alloc:
+ pages.page_size_ok(page_size)&&roots>0&&auto_vacuum<=2 else corrupt
+ 1<=encoding<=3 else unsupported
+ // shortcut: images stop before SQLite's lock-byte page, skip it when supporting larger images.
+ last=root(roots,page_size,auto_vacuum)
+ last>0&&last<=(1<<30)/page_size else toolarge
+ zero=str.repeat("\x00",page_size)
+ raw.clear()
+ raw.reserve(last*page_size)
+ for _..last: raw.push(zero.as_str())
+ done=vec.zeros<byte>(last)
+ if auto_vacuum!=0:
+  for pg in 2..last+1:
+   if pages.is_map(pg,page_size): done[pg-1]=1
+   else: pages.mark(raw[..],pg,page_size,1,0)
+ Writer{_raw=raw _zero=zero _done=done _auto=auto_vacuum _room=room =encoding}
+
+/// Table rowids must be strictly increasing. Index entries must be in SQLite key order.
+Writer.write(root uint,records const *Records,index bool=false)!Err uses alloc:
+ pack(root,records.ids[..],records.ends[..],records.data.as_str(),index)?
+
+/// Reuse the catalog's rowid arrays while serializing, without copying them.
+pkg Writer.pack(root uint,ids const []int,ends const []uint,data str,
+ index bool=false,stream ?*pages.Stream=none)!Err uses alloc:
+ _raw.len!=0&&root>0&&root<=_done.len&&_done[root-1]==0&&!(root==1&&index) else corrupt
+ pages.pack(&_raw,_zero.as_str(),root,ids,ends,data,index,_auto!=0,_room,stream) !toolarge {_raw.clear();fail toolarge}?
+ if part=stream: if part.written!=ids.len: return
+ _done[root-1]=1
+
+/// New images use rollback-journal mode, no reserved bytes and schema format 4.
+Writer.finish(change uint=1,schema uint=1,user_version uint=0,app_id uint=0,cache_pages uint=0) Buf!Err uses alloc:
+ _raw.len>0 else corrupt
+ for b in _done: b==1 else corrupt
+ _=bytes.copy_slice(_raw[..],pages.MAGIC)
+ size=_zero.len
+ bytes.write_u16_be(_raw[..],16,if size==65536: 1 else: size)
+ _=bytes.copy_slice(_raw[18..],"\x01\x01\x00\x40\x20\x20")
+ bytes.write_u32_be(_raw[..],24,change)
+ bytes.write_u32_be(_raw[..],28,_raw.len/size)
+ bytes.write_u32_be(_raw[..],40,schema)
+ bytes.write_u32_be(_raw[..],44,4)
+ if _auto!=0: bytes.write_u32_be(_raw[..],52,_done.len)
+ bytes.write_u32_be(_raw[..],56,encoding)
+ bytes.write_u32_be(_raw[..],48,cache_pages)
+ bytes.write_u32_be(_raw[..],60,user_version)
+ if _auto==2: bytes.write_u32_be(_raw[..],64,1)
+ bytes.write_u32_be(_raw[..],68,app_id)
+ bytes.write_u32_be(_raw[..],92,change)
+ _raw.take()
+
+Writer.close() uses alloc {_raw.close();_zero.close();_done.close()}
+
+struct _Scan:
+ size,leaf_depth,largest,local_limit uint
+ seen Vec<byte>
+ last int
+ has_last,index,keys_only bool
+
+/// Borrows the image. Share one reader across roots to reject multiply owned pages.
+struct Reader:
+ raw str
+ page_size,change,schema,user_version,app_id,auto_vacuum,encoding uint
+ _scan _Scan
+
+_Scan.claim(raw str,pg uint,kind byte,parent uint) uint!corrupt:
+ pg>0&&pg<=seen.len&&seen[pg-1]==0 else corrupt
+ if pg==1: kind==1 else corrupt
+ elif largest!=0:
+  (pg<=largest)==(kind==1) else corrupt
+  off=pages.map_offset(pg,size)
+  raw[off]==kind&&bytes.read_u32_be(raw,off+1)==parent else corrupt
+ seen[pg-1]=1
+ (pg-1)*size
+
+_Scan.freelist(raw str)!corrupt:
+ trunk=bytes.read_u32_be(raw,32)
+ count=bytes.read_u32_be(raw,36)
+ count<seen.len else corrupt
+ while trunk!=0:
+  start=claim(raw,trunk,2,0)?
+  trunk=next_trunk(raw,raw[start..start+size],&count)?
+ count==0 else corrupt
+
+_Scan.next_trunk(raw,page str,count *uint) uint!corrupt:
+ page.len==size else corrupt
+ n=bytes.read_u32_be(page,4)
+ n<=size/4-2&&n<*count else corrupt
+ for i..n:
+  leaf=bytes.read_u32_be(page,8+i*4)
+  _=claim(raw,leaf,2,0)?
+ *count-=n+1
+ bytes.read_u32_be(page,0)
+
+open(raw str,offline bool=false,physical uint=0) Reader!Err uses alloc:
+ _open(raw,offline,physical,false)?
+
+// With a positioned reader, reserve the free list and schema tree together
+// before exposing any table roots. Pointer maps still need a full image.
+pkg header(raw str,physical uint) Reader!Err uses alloc:
+ physical>raw.len else unsupported
+ _open(raw,false,physical,true)?
+
+_open(raw str,offline bool,physical uint,positioned bool) Reader!Err uses alloc:
+ size=pages.declared_size(raw,raw.len)?
+ raw[18]==raw[19]&&(raw[18]==1||offline&&raw[18]==2)&&raw[20]==0 else unsupported
+ for i in 72..92: if raw[i]!=0: fail unsupported
+ fmt=bytes.read_u32_be(raw,44)
+ enc=bytes.read_u32_be(raw,56)
+ fmt<=4&&enc<=3 else unsupported
+ if fmt==0||enc==0: raw[100]==13&&bytes.read_u16_be(raw,103)==0 else corrupt
+ count=raw.len/size
+ total=count
+ if physical!=0:
+  raw.len==size&&physical%size==0&&size<=physical<=1<<30 else corrupt
+  bytes.read_u32_be(raw,52)==0 else unsupported
+  if !positioned: raw[100]==13&&bytes.read_u32_be(raw,32)==0 else unsupported
+  total=physical/size
+ change=bytes.read_u32_be(raw,24)
+ n=bytes.read_u32_be(raw,28)
+ n==0||change!=bytes.read_u32_be(raw,92)||n==total else corrupt
+ largest=bytes.read_u32_be(raw,52)
+ incremental=bytes.read_u32_be(raw,64)!=0
+ largest<=count&&(largest!=0||!incremental) else corrupt
+ scan=_Scan{=size =largest seen=vec.zeros<byte>(count)}
+ if largest!=0:
+  !pages.is_map(largest,size) else corrupt
+  map_pg=2
+  while map_pg<=count {scan.seen[map_pg-1]=1;map_pg+=size/5+1}
+ if !positioned: scan.freelist(raw)?
+ auto=if largest==0: 0 elif incremental: 2 else: 1
+ if enc==0: enc=1
+ Reader{=raw page_size=size =change schema=bytes.read_u32_be(raw,40)
+  user_version=bytes.read_u32_be(raw,60) app_id=bytes.read_u32_be(raw,68)
+  auto_vacuum=auto encoding=enc _scan=scan}
+
+_Scan.overflow(raw str,pg,n,parent uint,out *Buf)!corrupt uses alloc:
+ kind byte=3
+ while n>0:
+  start=claim(raw,pg,kind,parent)?
+  take=n;take min=size-4
+  out.push(raw[start+4..start+4+take])
+  kind=4;parent=pg
+  pg=bytes.read_u32_be(raw,start)
+  n-=take
+ pg==0 else corrupt
+
+_Scan.cell(raw,page str,pos,pg uint,interior bool,out *Records,frame *area.Frame)!corrupt uses alloc:
+ p=pos
+ id int=0
+ if interior:
+  p+=4
+  if !index:
+   key=varint(page,&p)? as int
+   key>=last else corrupt
+   last=key
+   frame.add(pos,p-pos)?
+   return
+ p<page.len else corrupt
+ n=page[p] as uint
+ if n<128: p++
+ else:
+  n=varint(page,&p)?
+  n<=raw.len else corrupt
+ if !index:
+  id=varint(page,&p)? as int
+  if has_last&&id<=last: fail corrupt
+  has_last=true;last=id
+ local=if n<=local_limit: n else: pages.local_size(size,n,index)
+ len=p-pos+local+(if local<n: 4 else: 0)
+ len max=4
+ frame.add(pos,len)?
+ if !keys_only: out.ids.push(id)
+ if out._spans&&local==n:
+  out.ends.push((((pg-1)*size+p)<<32)|n)
+ else:
+  base=out.data.len
+  out.data.push(page[p..p+local])
+  if local<n: overflow(raw,bytes.read_u32_be(page,p+local),n-local,pg,&out.data)?
+  out.ends.push(if out._spans: (base<<32)|0x8000_0000|n else: out.data.len)
+
+_Scan.walk(raw str,pg,depth,parent uint,out *Records)!corrupt uses alloc:
+ depth<=32 else corrupt
+ start=claim(raw,pg,if depth==1: 1 else: 5,parent)?
+ page=raw[start..start+size]
+ f=area.frame(page,index,pg==1,depth==1)?
+ if !f.interior:
+  if leaf_depth!=0&&depth!=leaf_depth: fail corrupt
+  leaf_depth=depth
+ for i..f.n:
+  pos=f.offset(page,i)?
+  if f.interior: walk(raw,bytes.read_u32_be(page,pos),depth+1,pg,out)?
+  cell(raw,page,pos,pg,f.interior,out,&f)?
+ f.finish()?
+ if f.interior: walk(raw,bytes.read_u32_be(page,if pg==1: 108 else: 8),depth+1,pg,out)?
+
+Reader.read(root uint,index bool=false) Records!Err uses alloc:
+ _read(root,index,false,0,false)?
+
+pkg Reader.rows(root uint,index bool) Records!Err uses alloc:
+ _read(root,index,false,0,true)?
+
+// Secondary keys already include the row locator. Skip the dummy rowid array.
+pkg Reader.keys(root,count uint) Records!Err uses alloc:
+ count<=raw.len/4 else corrupt
+ _read(root,true,true,count,true)?
+
+Reader._read(root uint,index,keys_only bool,count uint,spans bool) Records!Err uses alloc:
+ raw.len==_scan.size*_scan.seen.len&&!(root==1&&index) else corrupt
+ _scan.local_limit=if index: (_scan.size-12)*64/255-23 else: _scan.size-35
+ _scan.has_last=false;_scan.index=index;_scan.keys_only=keys_only;_scan.leaf_depth=0
+ out=Records{ends=vec.with_cap<uint>(count) _spans=spans}
+ _scan.walk(raw,root,1,0,&out)?
+ out
+
+// Point probes into an already validated snapshot can share ancestor pages.
+pkg Reader.claim(pg,parent uint,repeat bool=false) uint!corrupt:
+ pg>1&&raw.len==_scan.size*_scan.seen.len else corrupt
+ start=_scan.claim(raw,pg,if parent==0: 1 else: 5,parent)?
+ if repeat: _scan.seen[pg-1]=0
+ start
+
+// Catalog traversal ends before roots outside a pinned prefix can be claimed.
+pkg Reader.pin(pg uint,index bool,physical uint)!Err uses alloc:
+ if physical!=0: _scan.seen.grow_zeros(physical/page_size)
+ start=_scan.claim(raw,pg,1,0)?
+ if start<raw.len:
+  if index: raw[start]==2||raw[start]==10 else corrupt
+  else: raw[start]==5||raw[start]==13 else corrupt
+
+// Disjoint metadata and roots are pinned before any deferred descent.
+pkg Reader.reserved() Vec<byte> uses alloc: vec.from<byte>(_scan.seen[..])
+
+pkg struct Descent:
+ _scan _Scan
+ page_size uint
+ _available ?uint
+ _catalog bool
+
+pkg Descent.next_trunk(raw,page str,count *uint) uint!corrupt:
+ _scan.largest==0 else corrupt
+ _scan.next_trunk(raw,page,count)?
+
+pkg Reader.catalog(d Descent)!corrupt:
+ d._catalog&&d.page_size==page_size&&d._scan.seen.len>1&&d._scan.seen[0]!=0&&_scan.largest==0 else corrupt
+ drop_val(&_scan)
+ _scan=_Scan{size=page_size seen=d._scan.seen.take()}
+
+pkg Descent.claim(raw str,pg,parent uint,kind byte=0) uint!corrupt:
+ pg>1||_catalog&&pg==1&&parent==0&&kind==0 else corrupt
+ _scan.largest==0||raw.len==_scan.size*_scan.seen.len else corrupt
+ if kind==0: kind=if parent==0: 1 else: 5
+ if left=_available:
+  left>0 else corrupt
+  _available=left-1
+ _scan.claim(raw,pg,kind,parent)?
+
+pkg Descent.claim_run(pg,count uint)!corrupt:
+ _scan.largest==0 else corrupt
+ _available=pages.claim_run(_scan.seen[..],pg,count,_available)?
+
+// A metadata-only read still checks the first overflow reference and
+// reserves room for every page implied by the verified record size.
+pkg Descent.reserve_tail(raw str,pg,parent,n uint)!corrupt:
+ _=claim(raw,pg,parent,3)?
+ n!=0 else corrupt
+ left=_available??0
+ if _available==none: left=str.count(_scan.seen[..] as str,"\x00")
+ extra=(n-1)/(page_size-4)
+ extra<=left else corrupt
+ _available=left-extra
+
+pkg descend(raw str,reserved const []byte,root uint,catalog bool=false) Descent!Err uses alloc:
+ (root>1||catalog&&root==1)&&root<=reserved.len&&reserved[root-1]!=0 else corrupt
+ raw.len>=100 else corrupt
+ size=bytes.read_u16_be(raw,16)
+ if size==1: size=65536
+ pages.page_size_ok(size)&&(size*reserved.len==raw.len||raw.len<=size&&bytes.read_u32_be(raw,52)==0) else corrupt
+ scan=_Scan{=size largest=bytes.read_u32_be(raw,52) seen=vec.from<byte>(reserved)}
+ scan.seen[root-1]=0
+ Descent{page_size=size _scan=scan _catalog=catalog}
+
+/// All pages must belong to a B-tree, overflow chain or the free list.
+Reader.complete() bool: bytes.find_byte(_scan.seen[..],0)==none
+Reader.close() uses alloc: _scan.seen.close()
+
+read(raw str,root uint,index bool=false) Records!Err uses alloc:
+ r=open(raw)?
+ r.read(root,index)?
