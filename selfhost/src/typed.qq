@@ -27,7 +27,9 @@ pkg binary(sm *Sema, op, lhs, rhs, ty uint) uint uses alloc:
 
 pkg call(sm *Sema, callee, first, ty uint, child uint=NO) uint uses alloc:
  n=sm.ctx.cargs.len-first
- sm.add_typed_expr(Expr{kind=EK_CALL a=callee d=first ival=n},ExprInfo{ty=ty r2=child iface_impl=NO ord_n=n})
+ // The shared positional map only covers the first 64 slots.
+ order=if n>64: coll.arg_order(sm,n,n) else: 0
+ sm.add_typed_expr(Expr{kind=EK_CALL a=callee d=first ival=n},ExprInfo{ty=ty r2=child iface_impl=NO ord_s=order ord_n=n})
 
 pkg builtin(sm *Sema, op uint, name str, args const []uint, ty uint=T_VOID, child uint=NO) uint uses alloc:
  cal=sm.add_typed_expr(Expr{kind=EK_IDENT s=name},ExprInfo{ty=T_U64 rk=RK_BUILTIN r1=op r2=child iface_impl=NO})

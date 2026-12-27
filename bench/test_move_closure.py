@@ -219,7 +219,17 @@ def main() -> None:
         nested = f'\ntest "nested indexes":\n move=0\n a=[0]\n assert(({index})==0)\n'
         (directory / "valid.qq").write_text(VALID + nested, encoding="utf-8")
         (directory / "imported.qq").write_text('import flags.*\ntest "imported": assert(move || true)\n', encoding="utf-8")
+        # The generated invoke method forwards more arguments than the shared positional map holds.
+        types = ",".join(["uint"] * 65)
+        names = ",".join(f"x{i}" for i in range(65))
+        values = ",".join(map(str, range(65)))
+        wide = directory / "wide.qq"
+        wide.write_text(f"""main() uses alloc panic:
+ f OwnedFn({types}) uint=move |{names}| {{ x63+x64 }}
+ assert(f({values})==127)
+""", encoding="utf-8")
         for exe in (args.qqc.resolve(), args.qq.resolve()):
+            subprocess.run([exe, "run", "--release", "-t", "native", wide], cwd=ROOT, env=env, check=True, timeout=60)
             for name in ("valid.qq", "imported.qq"):
                 subprocess.run([exe, "test", "-t", "interp", directory / name], cwd=ROOT, env=env, check=True, timeout=60)
     print("PASS owned closure diagnostics and contextual move operators in both compilers")
