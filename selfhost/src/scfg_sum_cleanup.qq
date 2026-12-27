@@ -1,0 +1,105 @@
+/// Statement and scope traversal for Safety CFG summaries.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*;import scfg_sum_path.*
+import scfg_sum.*;import scfg_sum_close.*;import scfg_slots.*;import scfg_nested;import scfg_sum_match
+
+_record_assign_store(w *SumWalk,lhs,rhs uint) uses alloc:
+ sm=w.sm;ex=sm.ctx.exprs[lhs];ei=sm.einfo[lhs]
+ r=expr_masks(w,rhs);gbit=global_root_bit(sm,lhs)
+ w.cur.glob_mut|=gbit
+ if ei.rk==RK_LOCAL:
+  scfg_nested.bind_mask(w,ei.r1,r)
+  return
+ store_ty=is_view_ty(sm,sm.einfo[rhs].ty)
+ if gbit!=0&&store_ty: mark_effect(w,r,SLOT_GLOBAL)
+ if ei.rk==RK_GLOBAL: return
+ l=expr_masks(w,lhs);lu=l.b|l.a
+ is_fld=ex.kind==EK_FIELD||ei.rk==RK_SELF_FIELD
+ is_vf=is_fld&&ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
+ non_own=false
+ if is_vf:
+  if ex.kind==EK_FIELD&&ex.a<sm.einfo.len:
+   bt=sm.einfo[ex.a].ty
+   if bt<sm.tys.len&&sm.tys[bt].kind==K_PTR: bt=sm.tys[bt].a
+   non_own=!is_owns_ty(sm,bt)
+  elif ei.rk==RK_SELF_FIELD:
+   rv=sm.fns[w.fid].recv;non_own=rv<w.non_own_recv.len&&w.non_own_recv[rv]!=0
+ direct=(ex.kind==EK_IDENT&&ei.rk==RK_SELF_FIELD)||(ex.kind==EK_FIELD&&is_receiver_ident(w,ex.a))
+ intra_d=if is_vf&&direct: self_field_root(w,lhs) else: NO
+ intra_s=if intra_d!=NO&&((r.b|r.a) & 1)!=0: self_field_root(w,rhs) else: NO
+ if intra_d!=NO&&intra_s!=NO&&intra_d!=intra_s:
+  ek=if (r.b & 1)==0&&(r.a & 1)!=0: 3 as byte else: 0 as byte
+  if add_intra_edge(w.sum,w.fid,intra_d,intra_s,ek): w.changed=true
+  mark_effect(w,l,SLOT_SCALAR,lhs,true);if (lu&1)!=0: mark_self_scalar(w,lhs)
+ elif (is_fld&&((is_scalar_ty(sm,ei.ty)&&!scalar_metadata_receiver(w,lhs))||non_own))||(ex.kind==EK_DEREF&&ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)):
+  mark_effect(w,l,SLOT_SCALAR,lhs,true);if (lu&1)!=0: mark_self_scalar(w,lhs)
+ else:
+  mark_effect(w,l,SLOT_MUTATE,lhs,true)
+  if (lu&1)!=0: mark_self_mut(w,lhs)
+  if (lu&2)!=0: mark_param0_mut(w,lhs)
+ if store_ty&&ex.kind==EK_FIELD&&ex.a<sm.einfo.len&&sm.einfo[ex.a].rk==RK_LOCAL:
+  scfg_nested.bind_mask(w,sm.einfo[ex.a].r1,r,false)
+ if store_ty: add_store_edges(w,l,r,lhs,0,rhs,0,false)
+
+pkg if_masks(w *SumWalk,idx,ty uint) SumMask uses alloc:
+ sm=w.sm;d=sm.ctx.ifs[idx];m=expr_masks(w,d.cond)
+ if d.has_bind&&idx<sm.if_var.len: scfg_nested.bind_mask(w,sm.if_var[idx],m)
+ entry=w.closed;out=stmts_scan(w,d.th_s,d.th_n,ty);common=w.closed
+ for i..d.el_n:
+  w.closed=entry;j=d.el_s+i;el=sm.ctx.elifs[j];em=expr_masks(w,el.cond)
+  if el.has_bind&&j<sm.elif_var.len: scfg_nested.bind_mask(w,sm.elif_var[j],em)
+  branch=stmts_scan(w,el.b_s,el.b_n,ty);out=sum_join(w,out,branch);common=common_closes(w,common)
+ w.closed=entry;other=stmts_scan(w,d.eb_s,d.eb_n,ty);w.closed=common_closes(w,common)
+ sum_join(w,out,other)
+
+pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
+ sm=w.sm;last=SumMask{};w.depth++
+ if filter!=NO: _=expr_masks(w,filter)
+ for i..n:
+  sid=sm.ctx.ids[s+i];st=sm.ctx.stmts[sid];k=st.kind;before=w.closed
+  is_t=res_ty!=NO&&res_ty!=T_VOID&&i+1==n
+  last=SumMask{}
+  if k==SK_EXPR:
+   m=if is_t: payload_masks(w,st.a,res_ty) else: expr_masks(w,st.a,s+i+1,n-i-1)
+   if is_t: last=m
+  elif k==SK_DECL||k==SK_USE:
+   ve=if k==SK_DECL: st.b else: st.a
+   if ve!=NO:
+    si=sm.sinfo[sid];m=payload_masks(w,ve,si.var_ty)
+    scfg_nested.bind_mask(w,si.var_id,m)
+  elif k==SK_ASSIGN: _record_assign_store(w,st.a,st.c)
+  elif k==SK_INCDEC:
+   ei0=sm.einfo[st.a]
+   if ei0.rk==RK_LOCAL&&(is_scalar_ty(sm,ei0.ty)||(ei0.ty<sm.tys.len&&sm.tys[ei0.ty].kind==K_PTR)): continue
+   m=expr_masks(w,st.a)
+   record_incdec(w,st.a,m)
+  elif k in SK_RETURN,SK_FAIL,SK_GUARD:
+   if k==SK_GUARD {_=expr_masks(w,st.a);before=w.closed}
+   exit=exit_operand(st)
+   if exit.value!=NO:
+    use saved=guard_locals(w,k==SK_GUARD)
+    if exit.returns {pm=payload_masks(w,exit.value,sm.fns[w.fid].ret);record_return(w,pm)} else {_=expr_masks(w,exit.value)}
+    if k==SK_GUARD {record_guard_exit(w,before,&saved);continue}
+  elif k==SK_IF: last=if_masks(w,st.a,if is_t: res_ty else: NO)
+  elif k==SK_WHILE:
+   m=expr_masks(w,st.a)
+   if st.flag&&sid<sm.sinfo.len: scfg_nested.bind_mask(w,sm.sinfo[sid].var_id,m)
+   _=stmts_scan(w,st.b,st.c,NO)
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
+   _=expr_masks(w,st.a)
+   if k==SK_FOR_RANGE: _=expr_masks(w,st.b)
+   _=stmts_scan(w,st.c,st.d,NO,if k==SK_FOR_RANGE: st.filter else: st.b)
+  elif k==SK_MATCH:
+   last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,if i>0: sm.ctx.ids[s+i-1] else: NO)
+  elif k==SK_TRUST:
+   m=stmts_scan(w,st.a,st.b,if is_t: res_ty else: NO)
+   if is_t: last=m
+  elif k==SK_WITH:
+   m=expr_masks(w,st.a);lid=sm.sinfo[sid].var_id
+   scfg_nested.bind_mask(w,lid,m)
+  elif k==SK_UNPACK:
+   m=expr_masks(w,st.c);ui=sm.sinfo[sid]
+   if ui.var_id!=NO:
+    for j..ui.extra {lid=sm.tids[ui.var_id+j];scfg_nested.bind_mask(w,lid,m)}
+  close_branch(w,st,before)
+ w.depth--
+ last
