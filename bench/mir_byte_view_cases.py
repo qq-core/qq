@@ -25,11 +25,19 @@ byte_equal(a,b const []byte,i,d uint) bool: a[i]==b[1/d]
 byte_members(s const []byte,i uint) bool: s[i] in '!',17,255
 byte_chain(s const []byte,i uint) bool: 0<s[i]<=128
 byte_add(s const []byte,i uint) bool: s[i]+1==0
+
+mutable_bytes(s bytes,i uint) uint:
+ if i>=s.len: return s.len
+ (s[i] as uint)+256
+
+mutable_slice(s []byte,i uint) uint:
+ if i<s.len: return (s[i] as uint)+s.len
+ 256
 """
 
 UNSUPPORTED = (
-    "mutable_bytes(s bytes) uint: s.len\n",
-    "mutable_slice(s []byte) uint: s.len\n",
+    "store_bytes(s bytes,i uint) uint { s[i]=0; s.len }\n",
+    "store_slice(s []byte,i uint) uint { s[i]=0; s.len }\n",
     "signed_byte(s const []i8) uint: s.len\n",
     "wide_slice(s const []word) uint: s.len\n",
     "view_identity(a,b const []byte) bool uses mem: a.ptr==b.ptr\n",
@@ -72,3 +80,5 @@ def expected(data, mask, first):
             yield first + 6, (v, i), int(not valid), int(valid and view[i] in (33, 17, 255))
             yield first + 7, (v, i), int(not valid), int(valid and 0 < view[i] <= 128)
             yield first + 8, (v, i), int(not valid), int(valid and view[i] == 255)
+            yield first + 9, (v, i), 0, view[i] + 256 if valid else len(view)
+            yield first + 10, (v, i), 0, view[i] + len(view) if valid else 256
