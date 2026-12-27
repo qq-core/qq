@@ -1,0 +1,94 @@
+// The process cases are driven by bench/test_fs_file_lock.py.
+import std/fs
+import std/io
+
+_check_closed(f *fs.File) uses io:
+ denied=0
+ f.lock_shared() !io {denied+=1}
+ f.lock_exclusive() !io {denied+=1}
+ _=f.try_lock_shared() !io {denied+=1;false}
+ _=f.try_lock_exclusive() !io {denied+=1;false}
+ f.unlock() !io {denied+=1}
+ assert(denied==5)
+
+_lock_until_drop() !open|io uses io:
+ scoped=fs.open_rw("data")?
+ scoped.lock_exclusive()?
+
+_local() !open|io uses io mem:
+ a=fs.open_rw("data")?
+ b=fs.open_rw("data")?
+ _=a.seek(1,fs.SEEK_SET)?
+ a.unlock()?
+ a.lock_shared()?
+ assert(b.try_lock_shared()?)
+ repeated=false
+ a.lock_shared() !io {repeated=true}
+ assert(repeated)
+ upgrade=false
+ _=a.try_lock_exclusive() !io {upgrade=true;false}
+ assert(upgrade)
+ b.unlock()?
+ moved=a
+ assert(!b.try_lock_exclusive()?)
+ assert(b.try_lock_shared()?)
+ b.unlock()?
+ assert(moved.seek(0,fs.SEEK_CUR)? ==1)
+ moved.unlock()?
+ moved.unlock()?
+ assert(b.try_lock_exclusive()?)
+ assert(!moved.try_lock_shared()?)
+ b.close()
+ closed=fs.File{fd=-1}
+ _check_closed(&closed)
+ moved.lock_exclusive()?
+ moved.unlock()?
+ _lock_until_drop()?
+ moved.lock_exclusive()?
+ moved.unlock()?
+ io.print("lifecycle ok\n")
+
+_await_control(expected byte)!io uses io:
+ message byte[1]
+ n=io.read_stdin_bytes(message[..]) !read: fail io
+ n==1&&message[0]==expected else io
+
+_hold() !open|io|write uses io:
+ f=fs.open_rw("data")?
+ f.lock_shared()?
+ fs.write_all("held","")?
+ _await_control('r')?
+ f.unlock()?
+ io.print("holder ok\n")
+
+_contend(shared bool) !open|io uses io:
+ f=fs.open_rw("data")?
+ if shared:
+  assert(f.try_lock_shared()?)
+  f.unlock()?
+ else: assert(!f.try_lock_shared()?)
+ assert(!f.try_lock_exclusive()?)
+ if shared: assert(f.size()? ==5)
+ io.print(if shared: "contention ok\n" else: "exclusive ownership ok\n")
+
+_wait() !open|io|write uses io:
+ f=fs.open_rw("data")?
+ assert(!f.try_lock_exclusive()?)
+ fs.write_all("waiting","")?
+ f.lock_exclusive()?
+ assert(fs.exists("release"))
+ fs.write_all("acquired","")?
+ _await_control('d')?
+ f.unlock()?
+ io.print("handoff ok\n")
+
+main() int uses alloc io mem:
+ if args_len()!=2: return 1
+ mode=arg(1)
+ if mode=="local": _local() !_: return 2
+ elif mode=="holder": _hold() !_: return 3
+ elif mode=="contend": _contend(true) !_: return 4
+ elif mode=="verify": _contend(false) !_: return 8
+ elif mode=="waiter": _wait() !_: return 5
+ else: return 7
+ 0

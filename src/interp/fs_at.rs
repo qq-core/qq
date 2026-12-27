@@ -42,6 +42,15 @@ impl Vm<'_> {
     pub(super) fn rt_fs_at(&mut self, a: &[u64]) -> Option<u64> {
         let name = self.slice_range(a[2], a[3])?;
         let other = self.slice_range(a[4], a[5])?;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if a[1] & 255 == 15 {
+            let result = if name.is_empty() && other.is_empty() {
+                self.files.get(&(a[0] as i64)).map_or(-2, |file| lock_file(file, a[1] >> 8))
+            } else {
+                -2
+            };
+            return Some(result as u64);
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let result = unix::call(&mut self.files, a[0] as i64, a[1], &self.mem[name], &self.mem[other]);
         #[cfg(windows)]
@@ -49,6 +58,38 @@ impl Vm<'_> {
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let result = { let _ = (name, other); -2i64 };
         Some(result as u64)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn lock_file(file: &std::fs::File, mode: u64) -> i64 {
+    use std::fs::TryLockError;
+    use std::io::ErrorKind;
+    loop {
+        let result = match mode {
+            1 => file.lock_shared().map_err(TryLockError::Error),
+            2 => file.lock().map_err(TryLockError::Error),
+            3 => file.try_lock_shared(),
+            4 => file.try_lock(),
+            5 => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::io::AsRawHandle;
+                    // SAFETY: the owned file keeps its handle alive. The lock range starts at zero.
+                    let released = unsafe { UnlockFile(file.as_raw_handle().cast(), 0, 0, u32::MAX, u32::MAX) != 0 };
+                    return if released { 0 } else { -2 };
+                }
+                #[cfg(not(windows))]
+                file.unlock().map_err(TryLockError::Error)
+            }
+            _ => return -2,
+        };
+        return match result {
+            Ok(()) => 0,
+            Err(TryLockError::WouldBlock) => 1,
+            Err(TryLockError::Error(error)) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(TryLockError::Error(_)) => -2,
+        };
     }
 }
 
@@ -278,6 +319,7 @@ unsafe extern "system" {
     fn GetFileInformationByHandleEx(handle: *mut std::ffi::c_void, kind: i32,
         info: *mut FileIdInfo, size: u32) -> i32;
     fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    fn UnlockFile(handle: *mut std::ffi::c_void, off_lo: u32, off_hi: u32, len_lo: u32, len_hi: u32) -> i32;
 }
 
 #[cfg(windows)]

@@ -1,7 +1,23 @@
 /// Guest file descriptors and checked byte transfers for the interpreter.
 import ast.*; import interp_rt.*; import tys.*
 
-pkg host_fd(vm *Vm, gfd uint) int { if gfd < 3 || gfd - 3 >= vm.fds.len: return -1; vm.fds[gfd - 3] }
+pkg struct FileSlot:
+ hfd int
+ generation uint
+
+pkg host_fd(vm *Vm,gfd uint) int {if gfd < 3||gfd - 3>=vm.fds.len: return -1;vm.fds[gfd - 3].hfd}
+
+_free_fd_slot(vm *Vm) uint:
+ for i..vm.fds.len:
+  if vm.fds[i].hfd < 0: return i
+ NO
+
+_put_fd(vm *Vm,slot uint,hfd int) uint uses alloc:
+ if slot!=NO:
+  vm.fds[slot].hfd=hfd
+  return slot+3
+ vm.fds.push(FileSlot{=hfd})
+ vm.fds.len+2
 
 _written(vm *Vm, addr, n uint) uses alloc mem:
  interp_mem.mark_init(vm, addr, n, true)
@@ -10,18 +26,19 @@ _written(vm *Vm, addr, n uint) uses alloc mem:
 pkg call_fd(vm *Vm, bid, a0, a1, a2, a3, p0, p1 uint) uint uses alloc mem io net:
  if !req_os(vm): return 0
  if bid == BI_OPEN_FD:
-  slot = NO
-  for i..vm.fds.len { if vm.fds[i] < 0 { slot = i; break } }
+  slot=_free_fd_slot(vm)
   if slot == NO && vm.fds.len >= MAX_FDS { trap(vm, TRAP_LIMIT); return -1 as uint }
   s = rd_gstr(vm, a0, p0); if vm.flow != FL_NONE: return 0
   if a1 > 5: return -1 as uint
   hfd = open_fd(s, a1, a2); if hfd < 0: return -1 as uint
-  if slot != NO { vm.fds[slot] = hfd; return 3 + slot }
-  gfd = 3 + vm.fds.len; vm.fds.push(hfd); return gfd
+  return _put_fd(vm,slot,hfd)
  if bid == BI_CLOSE_FD:
   if a0 >= interp_net.SOCK_FD_BASE: return interp_net.sock_close(vm, a0)
   hfd = host_fd(vm, a0); if hfd < 0: return -1 as uint
-  vm.fds[a0 - 3] = -1; return close_fd(hfd) as uint
+  slot=a0 - 3
+  vm.fds[slot].hfd=-1
+  vm.fds[slot].generation++
+  return close_fd(hfd) as uint
  hfd = if bid == BI_READ_FD && a0 == 0 && !vm.redirect: 0 else: host_fd(vm, a0)
  sock = a0 >= interp_net.SOCK_FD_BASE && (bid in BI_READ_FD, BI_WRITE_FD)
  if hfd < 0 && !sock && bid != BI_PATH_STAT: return -1 as uint
@@ -48,19 +65,38 @@ pkg call_fd(vm *Vm, bid, a0, a1, a2, a3, p0, p1 uint) uint uses alloc mem io net
  if got > 0 && got <= a2: _written(vm, a1, got)
  got
 
-pkg call_fs_at(vm *Vm, guest int, op uint, name, other str) int uses alloc io:
+// Keep a blocking lock cooperative while another guest can run or a timer can expire.
+_lock_fd(vm *Vm,gfd uint,hfd int,op uint) int uses alloc mem io sync:
+ mode=op>>8
+ if hfd < 0||mode < 1||mode > 5: return -2
+ if mode <=2:
+  slot=gfd - 3
+  generation=vm.fds[slot].generation
+  probe=op+(2 <<8)
+  spins=0
+  while interp_mt.should_yield_io(vm):
+   result=sys_fs_at(hfd,probe,"","")
+   if result!=1: return result
+   interp_mt.yield_io(vm)
+   if vm.flow!=FL_NONE||vm.fds[slot].generation!=generation: return -2
+   spins++
+   if (spins & 7)==0: sleep_ns(1_000_000)
+ sys_fs_at(hfd,op,"","")
+
+pkg call_fs_at(vm *Vm,guest int,op uint,name,other str) int uses alloc mem io sync:
  hfd = if guest == -1: -1 else: host_fd(vm, guest as uint)
  if guest != -1 && hfd < 0: return -2
  act = op & 255; raw_op = op
+ if act==15:
+  if name.len!=0||other.len!=0: return -2
+  return _lock_fd(vm,guest as uint,hfd,op)
  if act == 6 || (act == 8 && (op >> 8 != 0 || sys_fs_at(-1, 0, "", "") != 2)):
   haux = host_fd(vm, op >> 8); if haux < 0: return -2
   raw_op = (op & 255) | ((haux as uint) << 8)
  if act in 1,2,9,12:
-  slot = NO
-  for i..vm.fds.len { if vm.fds[i] < 0 { slot = i; break } }
+  slot=_free_fd_slot(vm)
   if slot == NO && vm.fds.len >= MAX_FDS { trap(vm, TRAP_LIMIT); return -2 }
   fd = sys_fs_at(hfd, raw_op, name, other)
   if fd < 0: return fd
-  if slot != NO { vm.fds[slot] = fd; return (slot + 3) as int }
-  vm.fds.push(fd); return (vm.fds.len + 2) as int
+  return _put_fd(vm,slot,fd) as int
  sys_fs_at(hfd, raw_op, name, other)

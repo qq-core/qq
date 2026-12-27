@@ -67,7 +67,7 @@ builtin_effects(b uint) uint:
  0
 
 _std_mod_eff(nm str) uint:
- if nm in "io", "fs", "fs_at", "fs_ops", "fs_walk", "os", "log", "kv", "web", "webaudio", "webgl", "window": return EFF_IO
+ if nm in "io","fs","fs_at","_fs_mkdir","fs_ops","fs_walk","os","log","kv","web","webaudio","webgl","window": return EFF_IO
  if nm in "metal", "window_macos": return EFF_IO | EFF_STATE
  if nm in "webaudio_abi", "webgl_abi": return EFF_IO | EFF_MEM
  if nm == "net": return EFF_NET
