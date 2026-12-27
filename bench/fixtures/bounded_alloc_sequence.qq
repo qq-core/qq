@@ -1,0 +1,78 @@
+import std/alloc
+
+const WIDTH=13
+struct Cell: tag uint,code byte
+
+_tag(b byte) uint: 0x9234567800000000|((b as uint)<<24)|((255-b) as uint)
+_cell<T>(b byte) T: if T.is_int: _tag(b) else: Cell{tag=_tag(b) code=b}
+_value<T>(v T) byte: if T.is_int: (v>>24) as byte else: v.code
+_matches<T>(v T,b byte) bool: if T.is_int: v==_tag(b) else: v.tag==_tag(b)&&v.code==b
+_equal<T>(a,b T) bool: if T.is_int: a==b else: a.tag==b.tag&&a.code==b.code
+_get(row,pos uint) byte uses mem: load((row+pos) as const *byte)
+
+_apply<T>(v *alloc.Fixed<T>,row uint) byte uses mem:
+ op=_get(row,0)
+ n=_get(row,1)
+ if op==0:
+  extra=if n==255: ~0 else: n as uint
+  v.try_reserve(extra) !oom: return 253
+ elif op==1:
+  first=_cell<T>(_get(row,2))
+  batch T[5]=[first,_cell<T>(_get(row,3)),_cell<T>(_get(row,4)),_cell<T>(_get(row,5)),_cell<T>(_get(row,6))]
+  v.try_extend(batch[..n]) !oom: return 253
+ elif op==2:
+  v.try_push(_cell<T>(_get(row,2))) !oom: return 253
+ elif op==3:
+  if item=v.pop():
+   found=_value(item)
+   return if _matches(item,found): found else: 255
+  return 254
+ else: v.clear()
+ 252
+
+_verify<T>(v *alloc.Fixed<T>,prior []T,row,address,capacity uint) uint uses mem:
+ if (v.data.ptr as uint)!=address||v.data.len!=capacity: return 8
+ if v.len!=_get(row,8) as uint: return 2
+ live=v.slice()
+ if live.len!=v.len||(live.len>0&&(live.ptr as uint)!=address): return 3
+ for j..live.len:
+  if !_matches(live[j],_get(row,9+j)): return 4
+ popped=_get(row,0)==3&&_get(row,7)!=254
+ for j..v.data.len:
+  want=_get(row,9+j)
+  got=v.data[j]
+  if want==0:
+   if !(popped&&j==v.len)&&!_equal(got,prior[j]): return 5
+   prior[j]=got
+  elif !_matches(got,want): return 5
+ 0
+
+_sequence<T>(buf []T,table,start,steps uint) uint uses mem:
+ address=buf.ptr as uint
+ capacity=buf.len
+ v=alloc.fixed(buf)
+ prior T[4]
+ for i..steps:
+  row=table+(start+i)*WIDTH
+  code=_apply(&v,row)
+  if code!=_get(row,7): return (start+i+1)*16+1
+  fault=_verify(&v,prior[..],row,address,capacity)
+  if fault!=0: return (start+i+1)*16+fault
+ 0
+
+_trial<T>(cap,table,start,steps uint) uint uses mem:
+ storage T[6]=[_cell<T>(250),_cell<T>(224),_cell<T>(225),_cell<T>(226),_cell<T>(227),_cell<T>(251)]
+ result=_sequence(storage[1..1+cap],table,start,steps)
+ if result!=0: return result
+ if !_matches(storage[0],250)||!_matches(storage[5],251): return (start+steps)*16+6
+ for i..4:
+  if i>=cap&&!_matches(storage[1+i],(224+i) as byte): return (start+steps)*16+7
+ 0
+
+run<T>(table uint) uint uses mem:
+ steps=load(table as const *uint)
+ caps byte[5]=[3,0,1,2,4]
+ for i..5:
+  result=_trial<T>(caps[i] as uint,table+8,i*steps,steps)
+  if result!=0: return result
+ 0

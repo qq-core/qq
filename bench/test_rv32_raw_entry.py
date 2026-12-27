@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 LOAD = 0x80000000
@@ -71,12 +72,22 @@ def observe(emulator, image, work, value, called):
     cmd = [emulator, "-M", "virt", "-bios", "none", "-display", "none", "-monitor", "none", "-serial", "none",
            "-kernel", kernel, *args, "-singlestep", "-d", "in_asm,cpu",
            "-dfilter", ",".join(f"{pc:#x}+4" for pc in sites), "-D", trace]
-    try:
-        result = subprocess.run(cmd, capture_output=True, timeout=1.5)
-        raise AssertionError(result)
-    except subprocess.TimeoutExpired:
-        pass
-    state = trace.read_text()
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as qemu:
+        deadline = time.monotonic() + 10
+        try:
+            while time.monotonic() < deadline:
+                if qemu.poll() is not None:
+                    _, stderr = qemu.communicate()
+                    raise AssertionError(f"QEMU exited with {qemu.returncode} before the register trace: {stderr!r}")
+                if trace.is_file():
+                    state = trace.read_text()
+                    if re.search(r"\bx\s*31/t6\s+[0-9a-f]+", state):
+                        break
+                time.sleep(0.025)
+            else:
+                raise TimeoutError("QEMU produced no complete terminal register trace in 10 seconds")
+        finally:
+            qemu.kill()
     pc = re.search(r"^\s*pc\s+([0-9a-f]+)", state, re.M)
     assert pc, state
     address = int(pc[1], 16)

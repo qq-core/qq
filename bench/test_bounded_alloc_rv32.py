@@ -132,14 +132,17 @@ main() int uses mem mmio:
 """
 
 
-def boot(qemu, image):
+def boot(qemu, image, *, loader=None):
     if not qemu:
         return run_raw_rv32_kernel(image), b""
-    result = subprocess.run(
-        [qemu, "-M", "virt", "-bios", "none", "-display", "none", "-monitor", "none",
-         "-serial", "stdio", "-no-reboot", "-kernel", image],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
-    )
+    cwd = image.parent if loader is not None else None
+    emulator = Path(qemu).absolute() if cwd is not None else qemu
+    kernel = image.name if cwd is not None else image
+    cmd = [emulator, "-M", "virt", "-bios", "none", "-display", "none", "-monitor", "none",
+           "-serial", "stdio", "-no-reboot", "-kernel", kernel]
+    if loader is not None:
+        cmd += ["-device", loader]
+    result = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     return (result.stdout, result.returncode), result.stderr
 
 
