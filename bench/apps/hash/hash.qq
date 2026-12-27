@@ -34,7 +34,8 @@ struct Part: records str.Buf,spans vec.Vec<Span>
 scan(shared par.Shared<Input>) ?Part uses alloc io sync:
  input=shared.as_ref()
  files=input.files[..]
- chunk byte[131072]
+ // Keep the read buffer off the interpreter's worker stack.
+ chunk=vec.zeros<byte>(131072)
  records=str.buf_with_cap(80)
  spans=vec.new<Span>()
  while true:
