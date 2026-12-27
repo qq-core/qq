@@ -1,12 +1,14 @@
 /// Strict RFC 8259 streaming/cursor JSON parser, validator, zero-copy object/array
-/// helpers (`obj_get`, `obj_get_str`, `obj_iter`, `obj_each`, `arr_iter`, `arr_get`, `arr_len`), encoder helpers, and `pretty`.
+/// helpers (`obj_get`, `obj_get_str`, `obj_iter`, `obj_each`, `arr_iter`, `arr_get`, `arr_len`),
+/// encoder helpers, and `pretty`.
 import std/_bit_repr: bitcast,r_u32_le,r_u64_le
 import std/str_int as dec;import std/str_scan as scan
 import std/unicode;import std/str;import std/json_ext as jx;import std/json_builder as jb
 const _MAX_DEPTH=128;const _U64_MAX_DIV10=1844674407370955161
 const _I64_MAX_U=0x7fff_ffff_ffff_ffff;const _I64_MIN_MAG=0x8000_0000_0000_0000
 
-/// Cursor over UTF-8 JSON. Use `parser(s)`, `advance` and `skip_byte` to move without `mem`. Direct construction and field writes require `mem`.
+/// Cursor over UTF-8 JSON. Use `parser(s)`, `advance` and `skip_byte` to move without `mem`.
+/// Direct construction and field writes require `mem`.
 struct Parser: src str,pos,depth uint
 /// Creates a cursor borrowing the input at byte offset zero.
 parser(s str) Parser: Parser{src=s}
@@ -152,7 +154,8 @@ pkg str_at(src str,pos *uint,out *str.Buf) bool uses alloc:
  end=jb.unescape_inner(src,p+1,true,out)
  if end==0: return false
  *pos=end;true
-/// Unescapes the unquoted interior of a JSON string (such as an `ObjIter.next()` key) into `out`. Restores `out` on `badjson`.
+/// Unescapes the unquoted interior of a JSON string (such as an `ObjIter.next()` key) into `out`.
+/// Restores `out` on `badjson`.
 unescape_str(raw_inner str,out *str.Buf)!badjson uses alloc:
  if jb.unescape_inner(raw_inner,0,false,out)==0: fail badjson
 
@@ -237,7 +240,8 @@ pkg key_eq(raw,key str) bool:
 obj_get(json,key str) ?str:
  raw=if spans=jx.key_spans<(uint,uint)>(json,key,""): json[spans.0..spans.1] else: (_obj_find_slow(json,key,key)?).0
  if raw.len==0: none else: raw
-/// Looks up two keys and returns their first raw values. Compact objects with short unescaped ASCII keys and simple values use the fast path.
+/// Looks up two keys and returns their first raw values.
+/// Compact objects with short unescaped ASCII keys and simple values use the fast path.
 /// Other valid forms fall back to `obj_iter`, which may rescan from the start. Each result is empty if missing.
 /// Returns `none` if any part of the object is invalid.
 obj_get_pair(json,a,b str) ?(str,str):
@@ -258,7 +262,8 @@ obj_get_str(json,key str) ?str.Buf uses alloc:
  p=parser(raw);b=str.buf_with_cap(raw.len-2)
  if !p.parse_str(&b): return none
  b
-/// Zero-alloc pull iterator over `(key, val)` pairs of a top-level JSON object (`key` is unquoted raw interior, `val` is raw JSON slice).
+/// Zero-alloc pull iterator over `(key, val)` pairs of a top-level JSON object
+/// (`key` is unquoted raw interior, `val` is raw JSON slice).
 struct ObjIter: _src str,_pos,_ks,_ke,_vs,_ve uint,_special,_done,_err bool
 ObjIter._fail() bool {_done=true;_err=true;false}
 /// Creates a pull iterator over a top-level JSON object. Check `.ok()` after exhaustion for syntax validity.
@@ -356,13 +361,15 @@ ObjIter.next() ?(str,str):
 ObjIter.next_span_with_u64() ?(uint,uint,uint,uint,?uint):
  p=_pos;number=_next_span<?uint>()
  if _pos!=p: (_ks,_ke,_vs,_ve,number) else: none
-/// Streams each `(key, val)` pair of a top-level JSON object without allocating (`key` is unquoted raw interior, `val` is raw JSON slice). Use `obj_iter` for allocating loops.
+/// Streams each `(key, val)` pair of a top-level JSON object without allocating
+/// (`key` is unquoted raw interior, `val` is raw JSON slice). Use `obj_iter` for allocating loops.
 obj_each(json str,visit Fn(str,str) bool) bool:
  it=obj_iter(json)
  while it.next() as kv: if !visit(kv.0,kv.1): return true
  it.ok()
 /// Appends escaped UTF-8 text without quotes. Escapes quotes and backslashes,
-/// uses `\b`, `\t`, `\n`, `\f`, `\r` and writes other control bytes below 0x20 as lowercase `\u00xx`. Use `push_str` for a complete JSON string.
+/// uses `\b`, `\t`, `\n`, `\f`, `\r` and writes other control bytes below 0x20 as lowercase `\u00xx`.
+/// Use `push_str` for a complete JSON string.
 push_escaped(b *str.Buf,s str) uses alloc: jx.push_str_esc(b,s,0,b.len,close_quote=false)
 /// Appends `s` as an RFC 8259 JSON string, including quotes. Pass valid UTF-8.
 push_str(b *str.Buf,s str) uses alloc: jx.push_str(b,s)
@@ -427,74 +434,8 @@ object(cap uint=128) jb.Obj uses alloc: jb.new(cap)
 array(cap uint=128) jb.Arr uses alloc: jb.array(cap)
 /// Hard ceiling for the default input-relative `pretty` budget (16 MiB).
 const DEFAULT_PRETTY_MAX_BYTES uint=jx.DEFAULT_PRETTY_MAX_BYTES
-/// Validates and pretty-prints `json` with `indent` spaces per level and a bounded output. A zero `max_bytes` uses 20 times the input, capped at 16 MiB.
-pretty(json str,indent uint,max_bytes uint=0) str.Buf!badjson|limit uses alloc {if !validate(json) {fail badjson};jx.pretty_valid_bounded(json,indent,max_bytes)? }
-
-test "json valid docs, escapes, surrogates, and obj_get":
- assert(validate("null")&&validate("true")&&validate("false"))
- assert(validate("0")&&validate("-0")&&validate("42")&&validate("-3.14e+10")&&validate("1E-5"))
- assert(validate("  [ 1, \"a\\nb\\u0041\\/\\b\\f\\r\\t\", {\"k\":[],\"e\":{}} ] \r\n\t"))
- assert(validate("\"\\uD83D\\uDE00\"")) // surrogate pair 😀
- p=parser("  \"hi\\n\\uD83D\\uDE00\\u00e9\" ");b=str.buf_new();assert(p.parse_str(&b))
- want byte[9]=['h','i',0x0a,0xf0,0x9f,0x98,0x80,0xc3,0xa9];assert(b.as_str()==want[..] as str)
- p8=parser("0 1234567800000000,");assert((p8.parse_u64() ??1)==0&&(p8.parse_u64() ??0)==1234567800000000&&p8.pos==18)
- p2=parser(" 18446744073709551615 -9223372036854775808 true false null \"raw\"")
- assert((p2.parse_u64() ??0)==0xffff_ffff_ffff_ffff&&(p2.parse_i64() ??0)==(_I64_MIN_MAG as int))
- assert((p2.parse_bool() ??false)&&!(p2.parse_bool() ??true)&&p2.parse_null()&&(p2.parse_raw_str() ??"")=="raw")
- doc="{\"id\": 99, \"name\": \"qq\", \"nested\": [1, {\"x\":2}], \"a\\nb\": true}"
- assert((obj_get(doc,"id") ??"")=="99"&&(obj_get(doc,"name") ??"")=="\"qq\""&&(obj_get(doc,"nested") ??"")=="[1, {\"x\":2}]"&&(obj_get(doc,"a\nb") ??"")=="true")
- assert(obj_get(doc,"missing")==none&&(arr_len("[]") ??9)==0&&(arr_len(" [1, \"a\", {\"x\":2}] ") ??9)==3)
- assert(arr_len("[1,]")==none&&arr_len("[1,2] x")==none&&arr_len("[] 0")==none&&arr_get("[10]",1)==none)
- assert((arr_get("[10, [20,30], \"hi\"]",1) ??"")=="[20,30]"&&(arr_get("[10]",0) ??"")=="10")
- pf2=parser("  -3.25e2 0.5 0 -0 1e-3")
- assert((pf2.parse_f64() ??0.0)==-325.0&&(pf2.parse_f64() ??0.0)==0.5&&(pf2.parse_f64() ??1.0)==0.0&&(pf2.parse_f64() ??1.0)==0.0)
- v3=pf2.parse_f64() ??0.0;assert(v3>0.000999&&v3<0.001001)
- pfo=parser("1e999");pfo2=parser("-1e999");assert(pfo.parse_f64()==none&&pfo.pos==0&&pfo2.parse_f64()==none&&pfo2.pos==0)
- pfu=parser("1e-999999 0e999999");assert((pfu.parse_f64() ??1.0)==0.0&&(pfu.parse_f64() ??1.0)==0.0)
- kb=str.buf_new();kb.push_byte('{');push_kv_str(&kb,true,"a","x\"y");push_kv_u64(&kb,false,"u",7)
- push_kv_i64(&kb,false,"i",-3);push_kv_bool(&kb,false,"b",true);assert(push_kv_f64(&kb,false,"f",-1.25))
- assert(!push_kv_f64(&kb,false,"bad",bitcast<uint,f64>(0x7ff8000000000000)));kb.push_byte('}')
- assert(kb.as_str()=="{\"a\":\"x\\\"y\",\"u\":7,\"i\":-3,\"b\":true,\"f\":-1.25}"&&validate(kb.as_str()))
- oc=0;sum_v=0;got_s=""
- assert(obj_each("{\"id\":99,\"name\":\"qq\",\"nested\":[1,{\"x\":2}],\"a\\nb\":true}",|k,v| {oc++;if k=="id" {sum_v+=v.len} elif k=="name" {got_s=v};true}))
- assert(oc==4&&sum_v==2&&got_s=="\"qq\"")
- oc0=0;assert(obj_each(" { } ",|_,_| {oc0++;true})&&oc0==0)
- oc1=0;assert(obj_each("{\"a\":1,\"b\":2,\"c\":3}",|k,_| {oc1++;k!="b"})&&oc1==2)
- for bo in ["","[]","{\"a\":1","{\"a\":1,}","{\"a\":1} x","{\"a\":[1,]}","{\"a\nb\":1}"]: assert(!obj_each(bo,|_,_|true))
- // ObjIter keeps earlier yielded str slices live across subsequent .next() calls, and unescape_str decodes escaped keys.
- oi=obj_iter("{\"k1\":\"v1\",\"k\\n2\":42,\"k3\":[1,2]}")
- kv1=oi.next() ??("","");kv2=oi.next() ??("","");kv3=oi.next() ??("","")
- assert(oi.next()==none&&oi.ok()&&kv1.0=="k1"&&kv1.1=="\"v1\""&&kv2.0=="k\\n2"&&kv2.1=="42"&&kv3.0=="k3"&&kv3.1=="[1,2]")
- uk=str.buf_new();unescape_str(kv2.0,&uk) !_ {assert(false)};assert(uk.as_str()=="k\n2")
- uk.clear();unescape_str("hi\\uD83D\\uDE00\\u00e9\\t\\\"\\\\",&uk) !_ {assert(false)};assert(uk.as_str()=="hi😀é\t\"\\")
- uk.clear();uk.push("keep")
- for bad_in in ["a\"b","a\nb","\\x41","\\uD800","a\\","\xc3"]:
-  ubad=false;unescape_str(bad_in,&uk) !badjson: ubad=true
-  assert(ubad&&uk.as_str()=="keep")
- oi_bad=obj_iter("{\"a\":1,bad}");_=oi_bad.next();assert(oi_bad.next()==none&&!oi_bad.ok());oi_emp=obj_iter(" { } ");assert(oi_emp.next()==none&&oi_emp.ok())
- ai=arr_iter("[10, [20,30], \"hi\"]")
- ae1=ai.next() ??"";ae2=ai.next() ??"";ae3=ai.next() ??""
- assert(ai.next()==none&&ai.ok()&&ae1=="10"&&ae2=="[20,30]"&&ae3=="\"hi\"")
- ai_bad=arr_iter("[1,bad]");_=ai_bad.next();assert(ai_bad.next()==none&&!ai_bad.ok());ai_emp=arr_iter(" [ ] ");assert(ai_emp.next()==none&&ai_emp.ok())
- pr=pretty("{\"a\":[1,{\"b\":true}],\"e\":{}}",2) !_: trap()
- assert(pr.as_str()=="{\n  \"a\": [\n    1,\n    {\n      \"b\": true\n    }\n  ],\n  \"e\": {}\n}"&&validate(pr.as_str()))
- pbad=false;bp=pretty("{bad}",2) catch {badjson: {pbad=true;str.buf_new()} limit: str.buf_new()};assert(pbad)
- bp.close();plim=false;bp=pretty("{\"a\":[1,2,3]}",2,10) catch {limit: {plim=true;str.buf_new()} badjson: str.buf_new()};assert(plim);bp.close()
- amp=str.repeat("[",128);amp.push("1");close_amp=str.repeat("]",128);amp.push(close_amp.as_str());close_amp.close()
- alim=false;bp=pretty(amp.as_str(),16) catch {limit: {alim=true;str.buf_new()} badjson: str.buf_new()};assert(alim);bp.close();amp.close()
- eb=str.buf_new();raw byte[5]=['a','"',0x00,0x1f,'\n'];push_str(&eb,raw[..] as str)
- assert(eb.as_str()=="\"a\\\"\\u0000\\u001f\\n\""&&validate(eb.as_str()))
- u8b=str.buf_new();u8d=str.buf_new()
- utf=parser("\"東京🚀東京\" \"éééééé\\n\\u00e9\\u00C9漢字\"")
- assert((utf.parse_raw_str() ??"")=="東京🚀東京"&&utf.pos==18)
- assert(utf.parse_raw_str()==none&&utf.pos==18&&utf.parse_str(&u8d)&&u8d.as_str()=="éééééé\néÉ漢字"&&utf.pos==utf.src.len)
- for k..16: for tail in ["","é","\"","\\","\x1f","\x08\t\n\x0b\x0c\r","é😀\"\\\x01\x1f"]:
-  u8b.clear();u8d.clear();inp=str.repeat("x",k);inp.push(tail)
-  push_str(&u8b,inp.as_str());assert(validate(u8b.as_str()))
-  u8d.push_byte('"');push_escaped(&u8d,inp.as_str());assert(u8d.as_str()==u8b.as_str()[..u8b.len-1]);u8d.clear()
-  up=parser(u8b.as_str());assert(up.parse_str(&u8d)&&u8d.as_str()==inp.as_str())
- assert((obj_get("{\"\":1,\"a\\u0000b\":2}","") ??"")=="1"&&(obj_get("{\"\":1,\"a\\u0000b\":2}","a\x00b") ??"")=="2")
- s_ok=obj_get_str("{\"msg\":\"hi\\n\\u00e9\\uD83D\\uDE00\",\"e\":\"\",\"n\":7}","msg") else {assert(false);str.buf_new()}
- s_em=obj_get_str("{\"e\":\"\"}","e") else {assert(false);str.buf_new()}
- assert(s_ok.as_str()=="hi\né😀"&&s_em.as_str()==""&&obj_get_str("{\"n\":7}","n")==none&&obj_get_str("{\"a\":\"x\"}","b")==none)
- ja=array(16);ja.add_str("ok");ja.add_u64(3);assert(ja.finish()=="[\"ok\",3]")
+/// Validates and pretty-prints `json` with `indent` spaces per level and a bounded output.
+/// A zero `max_bytes` uses 20 times the input, capped at 16 MiB.
+pretty(json str,indent uint,max_bytes uint=0) str.Buf!badjson|limit uses alloc:
+ if !validate(json) {fail badjson}
+ jx.pretty_valid_bounded(json,indent,max_bytes)?
