@@ -106,7 +106,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
    if op.subkind==SC_TRUST_ENTER: st.trust_depth++
    elif op.subkind==SC_TRUST_EXIT && st.trust_depth>0: st.trust_depth--
   SC_ASSIGN:
-   if op.src!=NO: check_read(sm, cfg, st, op.src, op.span, emit, out)
+   if op.src!=NO {if offset_alias(sm,cfg,st,sum,op,emit,out) {return};check_read(sm,cfg,st,op.src,op.span,emit,out)}
    // Self-contained captures are required even inside trust.
    if emit && op.src==NO && op.origin_expr<sm.ctx.exprs.len && sm.ctx.exprs[op.origin_expr].kind==EK_STRUCT:
     _check_capture(sm,cfg,op,out)

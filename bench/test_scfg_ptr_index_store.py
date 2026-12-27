@@ -1,14 +1,39 @@
 #!/usr/bin/env python3
-"""Check pointer-index writes invalidate pointee borrows in both SCFG solvers."""
+"""Check pointer-index writes and pointer offset evaluation in both SCFG solvers."""
 import argparse
 from collections import Counter
 from pathlib import Path
 import tempfile
 
+from cases.store_alias import CASES
 from test_scfg_cutover_gate import ROOT, check
 
 
+def offset_cases():
+    matrix = {c.name: c.code for c in CASES}
+    for name, col in (("add", 7), ("sub", 14), ("call", 9)):
+        yield "offset_" + name, matrix["store_alias_offset_" + name], [("E132", 8, col)]
+    yield "scalar_offset", matrix["store_alias_scalar_offset"], []
+    head, _ = matrix["store_alias_offset_add"].split("  _=p+")
+    for name, expr, col in (
+        ("field", "_=b.ptr+grow(&b)", 11),
+        ("alias", "alias=&b; _=p+grow(alias)", 17),
+        ("cast", "_=(p as *byte)+grow(&b)", 18),
+        ("nested", "_=p+(grow(&b)+1)", 8),
+        ("late", "_=p+(1+grow(&b))", 10),
+        ("branch", "_=p+(if b.len>1: grow(&b) else: 0)", 20),
+        ("sibling", 'c=str.repeat("x",16); _=p+grow(&c)', 0),
+        ("integer", "_=b.len+grow(&b)", 0),
+        ("length", "_=p+b.len", 0),
+    ):
+        yield "offset_" + name, head + f"  {expr}\n", [("E132", 8, col)] if col else []
+    untrusted = head.replace("paint() uses alloc:", "paint() uses alloc mem:").replace(" trust:\n  p=", " p=")
+    yield "offset_mem", untrusted + " _=p+grow(&b)\n", [("E132", 7, 6)]
+    yield "earlier_mutation", untrusted + " _=grow(&b); _=p+1\n", [("E130", 7, 16)]
+
+
 def cases():
+    yield from offset_cases()
     yield "pointee_write", """f() uint uses mem:
  a=1
  p=&a

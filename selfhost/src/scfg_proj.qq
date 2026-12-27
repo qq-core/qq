@@ -410,3 +410,23 @@ pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old con
    else:
     for ci..copied.len { d=copied[ci]; _=st.add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
   _assign_invalidate(sm, cfg, st, old, tgt, prefix, op.span, is_sc)
+
+// A pointer offset needs its base throughout evaluation, including in trust.
+// Only the binary operation has a distinct RHS place. A rejected result
+// has no pointer to propagate into the later store or call.
+pkg offset_alias(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op ScfgOp,emit bool,out *Vec<ScfgDiag>) bool uses alloc:
+ if op.place==NO||op.dst==op.place||!scfg_ptr_index.parameter_offset(sm,op.origin_expr): return false
+ ex=sm.ctx.exprs[op.origin_expr]
+ if !check_index_alias_e132(sm,cfg,st,sum,op.src,ex.b,ex.c): return false
+ if !emit: return true
+ key=place_key(cfg,op.src)
+ span=op.span
+ if st.current_op>=2:
+  p=cfg.ops[st.current_op-2]
+  if p.dst==op.place&&p.origin_expr==ex.c: span=p.span
+ for d in st.deps:
+  if d.place!=key||d.gen<2||d.gen-1>=st.current_op: continue
+  p=cfg.ops[d.gen-2]
+  if p.kind==SC_CALL&&p.span.file==op.span.file&&p.span.start>=op.span.start {span=p.span;break}
+ emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,key,span,span,span)
+ true

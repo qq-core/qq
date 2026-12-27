@@ -19,6 +19,25 @@ pub(super) fn pure_value(c: &Checked, cfg: &Scfg, facts: &Facts, op: ScfgOp) -> 
     value_ty(c, cfg, op).is_some_and(|ty| !is_view_ty(c, ty) && !facts.owns(ty))
 }
 
+// The pointer must stay valid while its offset is evaluated, including in trust.
+// Only the binary operation has a distinct RHS place. A rejected result
+// has no pointer to propagate into the later store or call.
+pub(super) fn offset_alias(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, op: ScfgOp, out: Option<&mut Vec<Diag>>) -> bool {
+    if op.place == SC_NO || op.dst == op.place || !ptr_index::parameter_offset(c, op.origin_expr) { return false; }
+    let Expr::Binary { lhs, rhs, .. } = *c.program.arena.get_expr(ExprId(op.origin_expr)).0 else { return false };
+    if !alias::index_alias(c, cfg, st, sum, op.src, lhs, rhs) { return false; }
+    if let Some(out) = out {
+        let key = place_key(cfg, op.src);
+        let site = st.deps.iter().filter(|d| d.place == key && d.reset_op > 0 && d.reset_op < st.current_op)
+            .filter_map(|d| cfg.ops.get(d.reset_op as usize - 1))
+            .find(|p| p.kind == SC_CALL && p.span.file == op.span.file && p.span.start >= op.span.start);
+        let last = st.current_op.checked_sub(2).and_then(|i| cfg.ops.get(i as usize));
+        let span = site.or_else(|| last.filter(|p| p.dst == op.place && p.origin_expr == rhs.0)).map_or(op.span, |p| p.span);
+        emit(out, diag(DIAG_ALIAS_MUT, cfg, key, span, span, span));
+    }
+    true
+}
+
 pub(super) fn invalidate_store(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, target: u64) {
     if projection::slice_rebind(c, cfg, st, op.dst, target) { return; }
     let except = saved_pointer(c, cfg, st, op, target)

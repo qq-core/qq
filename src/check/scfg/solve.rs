@@ -286,6 +286,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             else if op.subkind == SC_TRUST_EXIT && st.trust > 0 { st.trust -= 1; }
         }
         SC_ASSIGN => {
+            if assign::offset_alias(c, cfg, st, sum, op, emit_it.then_some(out)) { return; }
             check_read(cfg, st, op.src, op.span, emit_it, out);
             // Self-contained captures are required even inside trust.
             if emit_it && op.src == SC_NO && op.origin_expr != SC_NO
