@@ -125,7 +125,7 @@ wide(t ?Wide) Pair:
  Pair{0,0}
 
 struct Row: value ?Tag
-sum(t Tag,p,q const *byte) uint: t.a as uint+*p as uint+*q as uint
+sum(t Tag,p,q const *byte) uint: t.a as uint+2*(*p as uint)+*q as uint
 last(rows Row[2]) uint:
  if rows[0].value==none: return 0
  if v=rows[1].value: return v.c as uint
@@ -136,22 +136,25 @@ reuse(out *uint):
  a=[Tag{2,3,5},Tag{7,11,13}]
  x=sum(a[0],&a[0].b,&a[1].a)
  y=last([Row{value=a[0]},Row{value=a[1]}])
- *out=x+y
+ p=&a[0].b;q=&a[1].a
+ z=sum(a[0],q,p)
+ w=last([Row{value=a[0]},Row{value=a[1]}])
+ *out=x+y+z+w
 
 main() uses io:
  total uint=0
  reuse(&total)
- assert(total==25)
+ assert(total==60)
  n=args_len()
  p=Pair{7,9}
  t=Tag{2,3,5}
  w=Wide{tag=Tag{11,13,17}}
  px=&p.x;py=&p.y
- record(n,n,n,px,py)
+ record(n,n,n,px,if n>0: py else: px)
  p=small(t)
  print_u(p.x+p.y)
  px=&p.x;py=&p.y
- record(n,n,n,px,py)
+ record(n,n,n,px,if n>0: py else: px)
  p=wide(w)
  print_u(p.x+p.y)
 """

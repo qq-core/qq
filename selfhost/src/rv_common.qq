@@ -17,6 +17,7 @@ EBREAK_W word = 0x00100073; WFI_W word = 0x10500073; FENCE_W word = 0x0330000f
 FX_FN = 1; FX_RT = 2; FX_TRAP = 3; FX_RO = 4; FX_GLOB = 5; FX_FNADDR = 6; FX_EPILOG = 7
 RT_MEMMOVE = 1; RT_MEMSET = 2; RT_STR_EQ = 3; RT_CRC32_SW = 4
 MAX_FRAME = 0x7fff0000; VAL_A0 = 0xffffffffffffffff
+SLOT_REG=(1 as uint) <<63
 SLOT_ADDR = (1 as uint) << 62; SLOT_IMM = (1 as uint) << 61; SLOT_MASK = SLOT_IMM - 1
 
 struct RvOut: ok bool, err str, data Buf, code_len uint
@@ -418,7 +419,11 @@ push_imp(g *RGen, lid uint, init bool) uses alloc:
  if fl!=0: set_drop_flag(g,ld.flag_lid,init as uint)
  g.clean.push(Cleanup{is_use=true =lid cfid=ld.cfid flag_lid=fl})
 
-ld_slot(g *RGen, dst, sv uint) uses alloc { if (sv & SLOT_ADDR) != 0: fp_addr(g, dst, sv & SLOT_MASK) elif (sv & SLOT_IMM) != 0: g.a.li(dst, sv & SLOT_MASK) else: ld_w_fp(g, dst, sv) }
+ld_slot(g *RGen,dst,sv uint) uses alloc:
+ if (sv&SLOT_ADDR)!=0: fp_addr(g,dst,sv&SLOT_MASK)
+ elif (sv&SLOT_IMM)!=0: g.a.li(dst,sv&SLOT_MASK)
+ elif (sv&SLOT_REG)!=0: g.a.mv(dst,sv&SLOT_MASK)
+ else: ld_w_fp(g,dst,sv)
 dispatch_slots(g *RGen, slots const []uint, is_ind bool, fn_slot, fx_kind, fx_id uint) uses alloc:
  n = slots.len; ws = if g.a.rv64: 8 else: 4; extra = 0
  if n > 8 { extra = pool.align_u((n - 8) * ws, 16); rv64_gen.reserve_stack(&g.a, extra, g.a.rv64 && !g.is_raw); for k in 8..n { ld_slot(g, T0, slots[k]); g.a.store_sz(T0, SP, ((k - 8) * ws) as int, ws) } }

@@ -22,21 +22,32 @@ pkg result_slot(g *RGen,dst,ty uint) uint uses alloc:
 
 pkg descriptor(g *RGen,av,pt uint) uint:
  ei=g.sm.einfo[av]
- if ei.ty!=pt||!(g.sm.tys[pt].kind in K_STR,K_BYTES,K_SLICE): return 0
- if g.sm.ctx.exprs[av].kind!=EK_IDENT||ei.rk!=RK_LOCAL||g.loc_reg[ei.r1]!=0: return 0
+ if g.sm.ctx.exprs[av].kind!=EK_IDENT||ei.rk!=RK_LOCAL: return 0
+ ptr=g.sm.is_ptr(pt)&&g.sm.is_ptr(ei.ty)
+ if !ptr&&(!g.release||g.a.bt.active||ei.ty!=pt||!(g.sm.tys[pt].kind in K_STR,K_BYTES,K_SLICE)): return 0
  if drop_plan.expr_acts(g.sm,av).1!=0||drop_plan.has_temp(g.sm,av): return 0
+ reg=g.loc_reg[ei.r1]
+ if reg!=0: return if ptr: SLOT_REG|reg else: 0
  off=g.loc_off[ei.r1]
- if off==0: 0 else: SLOT_ADDR|off
+ if ptr||off==0: off else: SLOT_ADDR|off
 
 pkg descriptor_suffix(g *RGen,ex Expr,ei ExprInfo,f FnInfo) uint:
  i=ex.ival
- if !g.release||g.is_raw||g.a.bt.active: return i
- // The callee copies descriptor arguments on entry. A caller slot can stay
- // live until then only across argument evaluations that cannot change it.
+ if g.is_raw: return i
+ // Delay pointer loads and descriptor copies only across pure arguments.
  while i > 0:
   ai=i - 1;av=g.sm.ctx.cargs[ex.d+ai].val
-  pt=g.sm.fparams[f.par_s+g.sm.arg_slot(ei.ord_s,ei.ord_n,ai)].ty
-  if descriptor(g,av,pt)==0:
+  pi=g.sm.arg_slot(ei.ord_s,ei.ord_n,ai)
+  pt=g.sm.fparams[f.par_s+pi].ty;slot=descriptor(g,av,pt)
+  if (slot&SLOT_REG)!=0:
+   reg=slot&SLOT_MASK
+   if !rv_reg.is_callee_saved(reg):
+    // Evaluating arguments can clobber A0. Dispatch loads stack arguments first,
+    // then A0 through A7 in order, so an earlier destination must not overwrite reg.
+    if reg<=A0||reg>A7: break
+    dst=pi+(has_sret(g.sm,f.ret) as uint)+((g.sm.einfo[ex.a].rk==RK_METHOD) as uint)
+    if dst<8&&dst>reg-A0: break
+  elif slot==0:
    k=g.sm.ctx.exprs[av].kind
    if !(k in EK_IDENT,EK_INT,EK_CHAR,EK_BOOL,EK_FLOAT)||!rv_reg.can_simple(g,av,pt): break
   i=ai
