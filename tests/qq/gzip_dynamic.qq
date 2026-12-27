@@ -7,11 +7,11 @@ import std/str
 // The 29-byte candidate fits level 6's budget. Level 9 reaches an older 30-byte candidate.
 // The short final tail keeps the probe below adaptive-search reduction.
 _profile_chunk() str.Buf uses alloc:
- n=65535; raw=str.buf_with_cap(n); x=0x9e3779b97f4a7c15; base byte[256]
+ n=65535;raw=str.buf_with_cap(n);x=0x9e3779b97f4a7c15;base byte[256]
  for i..256: base[i]=i as byte
  for i..255:
-  x^=x<<13; x^=x>>7; x^=x<<17; j=i+(x%(256-i))
-  t=base[i]; base[i]=base[j]; base[j]=t
+  x^=x<<13;x^=x>>7;x^=x<<17;j=i+(x%(256-i))
+  t=base[i];base[i]=base[j];base[j]=t
  for i..40000: raw.push_byte(base[i&255])
  prefix byte[200]
  for i..200: prefix[i]=base[i]
@@ -19,57 +19,57 @@ _profile_chunk() str.Buf uses alloc:
  for rec..200:
   m=if rec==130: 30 elif rec==170: 29 else: 20
   record_len=if rec==130||rec==170: 32 else: 24
-  start=raw.len; raw.push(prefix[..m] as str); raw.push_byte((255-m) as byte)
+  start=raw.len;raw.push(prefix[..m] as str);raw.push_byte((255-m) as byte)
   while raw.len<start+record_len:
-   x^=x<<13; x^=x>>7; x^=x<<17; raw.push_byte((x&0xff) as byte)
+   x^=x<<13;x^=x>>7;x^=x<<17;raw.push_byte((x&0xff) as byte)
  raw.push(prefix[..] as str)
- while raw.len<n: { x^=x<<13; x^=x>>7; x^=x<<17; raw.push_byte((x&0xff) as byte) }
+ while raw.len<n {x^=x<<13;x^=x>>7;x^=x<<17;raw.push_byte((x&0xff) as byte)}
  raw
 
 _profile_input(n uint) str.Buf uses alloc:
  raw=str.buf_with_cap(n)
  for _..(n/65535):
-  chunk=_profile_chunk(); raw.push(chunk.as_str()); chunk.close()
+  chunk=_profile_chunk();raw.push(chunk.as_str());chunk.close()
  raw
 
 test "dynamic Huffman level profiles pass the independent decoder":
- skew=str.buf_with_cap(2048); x=0x9e3779b97f4a7c15
+ skew=str.buf_with_cap(2048);x=0x9e3779b97f4a7c15
  for _..2048:
-  x^=x<<13; x^=x>>7; x^=x<<17
+  x^=x<<13;x^=x>>7;x^=x<<17
   skew.push_byte(if x%10<8: 65 else: (66+(x%63)) as byte)
  raw=skew.as_str()
  for level in [1,6,9]:
-  d=enc.deflate_str_level(raw,level); ud=gzip.inflate_str(d.as_str(),raw.len)?; assert(ud.as_str()==raw)
-  g=enc.compress_str_level(raw,level); ug=gzip.decompress_str(g.as_str(),raw.len)?; assert(ug.as_str()==raw)
+  d=enc.deflate_str_level(raw,level);ud=gzip.inflate_str(d.as_str(),raw.len)?;assert(ud.as_str()==raw)
+  g=enc.compress_str_level(raw,level);ug=gzip.decompress_str(g.as_str(),raw.len)?;assert(ug.as_str()==raw)
 
 test "one-shot gzip uses dynamic Huffman and retains a one-byte final block":
- use raw = str.repeat("abcdefghijklmno\n", 4096)
- data = raw.as_str()
- use one = enc.compress_str(data)
- assert((one[10] & 7) == 4)
- use encoder = enc.encoder()
- use stream = str.buf_new()
- encoder.write(data[..65535], &stream)
- encoder.write(data[65535..], &stream)
+ use raw=str.repeat("abcdefghijklmno\n",4096)
+ data=raw.as_str()
+ use one=enc.compress_str(data)
+ assert((one[10] & 7)==4)
+ use encoder=enc.encoder()
+ use stream=str.buf_new()
+ encoder.write(data[..65535],&stream)
+ encoder.write(data[65535..],&stream)
  encoder.finish(&stream)
- assert(one.as_str() == stream.as_str())
- use decoded = gzip.decompress_str(one.as_str(), data.len)?
- assert(decoded.as_str() == data)
+ assert(one.as_str()==stream.as_str())
+ use decoded=gzip.decompress_str(one.as_str(),data.len)?
+ assert(decoded.as_str()==data)
 
 _stream_history_ok(level uint) bool!badgzip|baddeflate|bomb|crc uses alloc:
  use raw=str.buf_with_cap(66000)
  for i..66000: raw.push_byte(((i+(i/16384)*19)&255) as byte)
  data=raw.as_str()
- e=enc.encoder(level); one=str.buf_new(); pos=0
+ e=enc.encoder(level);one=str.buf_new();pos=0
  while pos<data.len:
-  end=pos+65535; if end>data.len: end=data.len
-  e.write(data[pos..end],&one); pos=end
- e.finish(&one); plain=gzip.decompress_str(one.as_str(),data.len)?
+  end=pos+65535;if end>data.len: end=data.len
+  e.write(data[pos..end],&one);pos=end
+ e.finish(&one);plain=gzip.decompress_str(one.as_str(),data.len)?
  if plain.as_str()!=data: return false
- members=str.buf_new(); pos=0
+ members=str.buf_new();pos=0
  while pos<data.len:
-  end=pos+65535; if end>data.len: end=data.len
-  part=enc.compress_str_level(data[pos..end],level); members.push(part.as_str()); pos=end
+  end=pos+65535;if end>data.len: end=data.len
+  part=enc.compress_str_level(data[pos..end],level);members.push(part.as_str());pos=end
  one.len<members.len
 
 test "streaming gzip retains history at level 1": assert(_stream_history_ok(1)?)
@@ -77,15 +77,15 @@ test "streaming gzip retains history at level 6": assert(_stream_history_ok(6)?)
 test "streaming gzip retains history at level 9": assert(_stream_history_ok(9)?)
 
 _stream_size(raw str) uint uses alloc:
- e=enc.encoder(6); out=str.buf_new(); e.write(raw[..65535],&out); e.write(raw[65535..],&out); e.finish(&out)
+ e=enc.encoder(6);out=str.buf_new();e.write(raw[..65535],&out);e.write(raw[65535..],&out);e.finish(&out)
  out.len
 
 test "streaming dynamic block hashes matches across the history boundary":
- prefix=str.buf_with_cap(65535); x=0x9e3779b97f4a7c15
- for _..65533: { x^=x<<13; x^=x>>7; x^=x<<17; prefix.push_byte((x&255) as byte) }
+ prefix=str.buf_with_cap(65535);x=0x9e3779b97f4a7c15
+ for _..65533 {x^=x<<13;x^=x>>7;x^=x<<17;prefix.push_byte((x&255) as byte)}
  use tail=str.repeat("AB",300)
- hit=str.buf_new(); hit.push(prefix.as_str()); hit.push("AB"); hit.push(tail.as_str())
- miss=str.buf_new(); miss.push(prefix.as_str()); miss.push("XY"); miss.push(tail.as_str())
+ hit=str.buf_new();hit.push(prefix.as_str());hit.push("AB");hit.push(tail.as_str())
+ miss=str.buf_new();miss.push(prefix.as_str());miss.push("XY");miss.push(tail.as_str())
  assert(_stream_size(hit.as_str())<_stream_size(miss.as_str()))
 
 test "dynamic RFC 1951 chunks and concatenated RFC 1952 members decode":
@@ -97,20 +97,22 @@ test "dynamic RFC 1951 chunks and concatenated RFC 1952 members decode":
  split=raw.len/2
  first=enc.compress_str_level(raw.as_str()[..split],6)
  second=enc.compress_str_level(raw.as_str()[split..],6)
- both=str.buf_new(); both.push(first.as_str()); both.push(second.as_str())
+ both=str.buf_new();both.push(first.as_str());both.push(second.as_str())
  joined=gzip.decompress_str(both.as_str(),raw.len)?
  assert(joined.as_str()==raw.as_str())
 
 _assert_level_profiles(data str)!baddeflate|bomb:
- use a=enc.deflate_str_level(data,1); use b=enc.deflate_str_level(data,6); use c=enc.deflate_str_level(data,9)
- use ua=gzip.inflate_str(a.as_str(),data.len)?; use ub=gzip.inflate_str(b.as_str(),data.len)?; use uc=gzip.inflate_str(c.as_str(),data.len)?
+ use a=enc.deflate_str_level(data,1);use b=enc.deflate_str_level(data,6);use c=enc.deflate_str_level(data,9)
+ use ua=gzip.inflate_str(a.as_str(),data.len)?
+ use ub=gzip.inflate_str(b.as_str(),data.len)?
+ use uc=gzip.inflate_str(c.as_str(),data.len)?
  assert((a[0]&7)==4&&(b[0]&7)==4&&(c[0]&7)==4)
  assert(ua.as_str()==data&&ub.as_str()==data&&uc.as_str()==data)
  assert(a.as_str()!=b.as_str())
  assert(b.as_str()!=c.as_str())
 
 _high_entropy(data str) bool:
- freq uint[256]; distinct=0; peak=0
+ freq uint[256];distinct=0;peak=0
  for i..data.len:
   b=data[i] as uint
   if freq[b]==0: distinct++
@@ -119,9 +121,9 @@ _high_entropy(data str) bool:
  distinct>200&&peak*128<data.len
 
 test "level profiles avoid dynamic coding for seeded high-entropy input":
- data=str.buf_with_cap(8192); x=0x9e3779b97f4a7c15
+ data=str.buf_with_cap(8192);x=0x9e3779b97f4a7c15
  for i..8192:
-  x^=x<<13; x^=x>>7; x^=x<<17; data.push_byte(x as byte)
+  x^=x<<13;x^=x>>7;x^=x<<17;data.push_byte(x as byte)
  assert(_high_entropy(data.as_str()))
  for level in [1,6,9]:
   encoded=enc.deflate_str_level(data.as_str(),level)
@@ -130,14 +132,14 @@ test "level profiles avoid dynamic coding for seeded high-entropy input":
   assert(decoded.as_str()==data.as_str())
 
 test "level profiles affect inputs above the fixed chunk size":
- use data=_profile_input(131070); _assert_level_profiles(data.as_str())?
+ use data=_profile_input(131070);_assert_level_profiles(data.as_str())?
 
 test "lazy match emits only one current-position chain link":
  raw="AAABZ!AAAABZ012345678901234567890123456789"
- use compressed=dynamic.deflate_level(raw,6); use decoded=gzip.inflate_str(compressed.as_str(),raw.len)?
+ use compressed=dynamic.deflate_level(raw,6);use decoded=gzip.inflate_str(compressed.as_str(),raw.len)?
  assert(decoded.as_str()==raw&&compressed.len<35)
 
 test "lazy lookahead includes the current position for a longer overlap":
- use data=str.buf_new(); data.push("AAAB!"); use tail=str.repeat("A",65530); data.push(tail.as_str())
- use compressed=enc.compress_str_level(data.as_str(),6); use decoded=gzip.decompress_str(compressed.as_str(),data.len)?
+ use data=str.buf_new();data.push("AAAB!");use tail=str.repeat("A",65530);data.push(tail.as_str())
+ use compressed=enc.compress_str_level(data.as_str(),6);use decoded=gzip.decompress_str(compressed.as_str(),data.len)?
  assert(decoded.as_str()==data.as_str()&&compressed.len<261)
