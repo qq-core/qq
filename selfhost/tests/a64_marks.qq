@@ -120,3 +120,12 @@ test "A64 keeps the input sign when a product extract reaches bit 32":
   _=a64_for.peep_mark(code.ptr,targets.ptr,code.len)
   _=a64_opt7.peep_p2(code.ptr,targets.ptr,code.len,1,0,false,false)
   assert(code[0]==(if wide==0: 0 else: 0x93407c00))
+
+test "A64 keeps the zero flag for an immediate conditional compare":
+ // cmp x1,#0 or tst x1,#1 followed by b.eq, ccmp x1,#1,#0,ne and cset x0,eq
+ for op in [0xf100003f,0xf240003f]:
+  code word[5]=[op as word,0x54000060,0xfa411820,0x9a9f17e0,0xd65f03c0]
+  targets uint[6]
+  _=a64_for.peep_mark(code.ptr,targets.ptr,code.len)
+  _=a64_opt7.peep_p2(code.ptr,targets.ptr,code.len,1,0,false,false)
+  assert(code[0]==op as word&&code[1]==0x54000060)

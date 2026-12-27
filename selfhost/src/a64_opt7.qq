@@ -309,32 +309,24 @@ peep_p2(wp *word, tp *uint, tot, nw, body uint, has_jtab, ret_x1 bool) uint:
          w3 = wp[k] as uint; is_ccmp_ez = (w3 & 0xffe00410) == 0xfa400000 && ((w3 >> 12) & 14) == 0
          if is_ccmp_ez || (w3 & 0xffffefe0) == 0x9a9f07e0 || (w3 & 0xff00001e) == 0x54000000:
           k2 = k + 1; while k2 < tot && wp[k2] == 0 { k2++ }
-          if is_ccmp_ez || k2 >= tot || !((wp[k2] as uint & 0xff000010) == 0x54000000 || (wp[k2] as uint & 0x7fe00800) == 0x1a800000 || (wp[k2] as uint & 0xffa00c00) == 0x1e200c00 || (wp[k2] as uint & 0xffe00410) == 0xfa400000 || (wp[k2] == 0xd503201f && (tp[k2 >> 6] & (1 << (k2 & 63))) == 0)):
+          if is_ccmp_ez||k2>=tot||!a64_opt6_p1_mem.p1_reads_nzcv(wp,tp,k2):
            if ((w1 & 0xfffffc00) == 0x92400000 || hi == 0x9a) && (w3 & 0xffffffe0) == 0x9a9f07e0 && (w3 & 31) == rd:
             wp[j] = 0; wp[k] = 0; res |= 1; if rd != 0 { i = k + 1; continue }
            elif hi != 0x9a:
             wp[i] = (w1 | 0x60000000) as word; wp[j] = 0; res |= 1; i = j + 1; continue
-    // 2g2/2g3. `tst Rn, #(1<<k); b.eq/ne` -> `tbz/tbnz` AND `cmp rn, #0; b.eq/ne` -> `cbz/cbnz`
-    elif hi == 0xf2 && (w1 & 0xffc0fc1f) == 0xf240001f:
+    // CBZ and TBZ preserve the old flags. A following CCMP reads the flags from CMP or TST.
+    elif (w1 & 0xffc0fc1f)==0xf240001f||(w1 & 0xfffffc1f)==0xf100001f:
+     bit_test=hi==0xf2;rn=(w1>>5) & 31
+     if !bit_test&&rn==31 {i++;continue}
      j = i + 1; while j < tot && wp[j] == 0 { j++ }
      if j < tot && (tp[j >> 6] & (1 << (j & 63))) == 0 && ((wp[j] as uint) & 0xff00001e) == 0x54000000:
       w2 = wp[j] as uint; nd = ((((w2 >> 5) & 0x7ffff) << 45) as int) >> 45
-      if nd >= -8192 && nd < 8192:
+      if !bit_test||(nd>=-8192&&nd < 8192):
        k2 = j + 1; while k2 < tot && wp[k2] == 0 { k2++ }
-       if k2 >= tot || !((wp[k2] as uint & 0xff000010) == 0x54000000 || (wp[k2] as uint & 0x7fe00800) == 0x1a800000 || (wp[k2] as uint & 0xffa00c00) == 0x1e200c00 || (wp[k2] as uint & 0xffe00c10) == 0xfa400000 || (wp[k2] == 0xd503201f && (tp[k2 >> 6] & (1 << (k2 & 63))) == 0)):
-        wp[j] = encode_tbz((w1 >> 5) & 31, (64 - ((w1 >> 16) & 63)) & 63, nd, (w2 & 1) != 0); _del7(wp, tp, tot, moff, i)
-        res |= 5; i = j + 1; continue
-    elif hi == 0xf1 && (w1 & 0xfffffc1f) == 0xf100001f:
-     rn = (w1 >> 5) & 31
-     if rn < 31:
-      j = i + 1; while j < tot && wp[j] == 0 { j++ }
-      if j < tot && (tp[j >> 6] & (1 << (j & 63))) == 0 && ((wp[j] as uint) & 0xff00001e) == 0x54000000:
-       k2 = j + 1; while k2 < tot && wp[k2] == 0 { k2++ }
-       if k2 >= tot || !((wp[k2] as uint & 0xff000010) == 0x54000000 || (wp[k2] as uint & 0x7fe00800) == 0x1a800000 || (wp[k2] as uint & 0xffa00c00) == 0x1e200c00 || (wp[k2] as uint & 0xffe00c10) == 0xfa400000 || (wp[k2] == 0xd503201f && (tp[k2 >> 6] & (1 << (k2 & 63))) == 0)):
-        w2 = wp[j] as uint
-        wp[j] = ((if (w2 & 1) != 0: 0xb5000000 else: 0xb4000000) | (w2 & 0x00ffffe0) | rn) as word; _del7(wp, tp, tot, moff, i)
-        res |= 5; i = j + 1; continue
-     i++; continue
+       if k2>=tot||!a64_opt6_p1_mem.p1_reads_nzcv(wp,tp,k2):
+        nz=(w2 & 1)!=0
+        wp[j]=if bit_test: encode_tbz(rn,(64 - ((w1>>16) & 63)) & 63,nd,nz) elif nz: encode_cbnz(rn,nd) else: encode_cbz(rn,nd)
+        _del7(wp,tp,tot,moff,i);res|=5;i=j+1;continue
    // 2g4. Fold extensions into a following store or preceding load or multiply.
    elif (hi == 0x53 && ((w1 & 0xfffffc00) in 0x53001c00, 0x53003c00)) || (hi == 0x2a && (w1 & 0xffe0ffe0) == 0x2a0003e0) || (hi == 0x93 && !has_jtab && _sign_ext(w1)):
     rd = w1 & 31

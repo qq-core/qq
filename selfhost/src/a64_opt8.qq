@@ -13,10 +13,6 @@ fp_not_live_in(wp *word, tp *uint, tot, body, r uint) bool:
 _fp_dead8(wp *word, tp *uint, tot, start, d uint, has_imp bool) bool:
  a64_opt9_cfg.dead_paths(wp,tp,tot,start,d,.fp,has_imp=has_imp)
 
-_nzcv_read8(wp *word, tp *uint, k uint) bool:
- w = trust { wp[k] as uint }
- (w & 0xff000010) == 0x54000000 || (w & 0x7fe00800) == 0x1a800000 || (w & 0xffa00c00) == 0x1e200c00 || (w & 0xffe00410) == 0xfa400000 || (w == 0xd503201f && (trust { tp[k >> 6] } & (1 << (k & 63))) == 0)
-
 /// Rewrites `fsqrt + movz qNaN + fmov + fcmp + fcsel` into `fcmp #0.0; b.lt cold; fsqrt` + cold stub.
 peep_sqrt_cold(words *Vec<word>, tp *uint, sw, body, tot uint, ret_x1, has_imp bool) bool uses alloc:
  has_chg = false; i = body; orig_tot = tot; wp0 = trust { (words.ptr as uint + sw * 4) as *word }
@@ -35,7 +31,7 @@ peep_sqrt_cold(words *Vec<word>, tp *uint, sw, body, tot uint, ret_x1, has_imp b
   i4 = i3 + 1; trust { while i4 < orig_tot && wp[i4] == 0: i4++ }; if i4 >= orig_tot || (trust { tp[i4 >> 6] } & (1 << (i4 & 63))) != 0 { i++; continue }
   w4 = trust { wp[i4] as uint }; dOut = w4 & 31; if w4 != ((if dbl != 0: 0x1e607c00 else: 0x1e207c00) | (dS << 16) | (dA << 5) | dOut) { i++; continue }
   k_nx = i4 + 1; trust { while k_nx < orig_tot && wp[k_nx] == 0: k_nx++ }
-  if k_nx >= orig_tot || _nzcv_read8(wp, tp, k_nx) || !a64_opt9.gpr_dead9(wp, tp, orig_tot, i4 + 1, 16, ret_x1) { i = i4 + 1; continue }
+  if k_nx>=orig_tot||a64_opt6_p1_mem.p1_reads_nzcv(wp,tp,k_nx)||!a64_opt9.gpr_dead9(wp,tp,orig_tot,i4+1,16,ret_x1) {i=i4+1;continue}
   if (dA != dOut && !_fp_dead8(wp, tp, orig_tot, i4 + 1, dA, has_imp)) || (dS != dOut && !_fp_dead8(wp, tp, orig_tot, i4 + 1, dS, has_imp)) { i = i4 + 1; continue }
   cold_off = words.len - sw; if cold_off - i1 >= 260000 { i = i4 + 1; continue }
   words.push(want_mov as word); words.push(((if dbl != 0: 0x9e670200 else: 0x1e270200) | dOut) as word); words.push(encode_b((k_nx as int) - ((cold_off + 2) as int)))
@@ -346,7 +342,7 @@ peep_loop_opt(wp *word, tp *uint, tr_p *uint, sw, body, tot, st_tr, tr_n uint, h
           j = k + 1; while j < inc_k && wp[j] == 0: j++
           if j >= inc_k || wp[j] != 0xd503201f || (tp[j >> 6] & (1 << (j & 63))) != 0: continue
           k2 = j + 1; while k2 < tot && wp[k2] == 0: k2++
-          if k2 < tot && _nzcv_read8(wp, tp, k2): continue
+          if k2 < tot&&a64_opt6_p1_mem.p1_reads_nzcv(wp,tp,k2): continue
           for ti in st_tr..tr_n:
            tw = tr_p[ti]
            if (tw >> 16) == sw + j && ((tw >> 5) & 31) == CC_HS { wp[k] = 0; wp[j] = 0; chg = true; break }
