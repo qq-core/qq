@@ -90,8 +90,8 @@ Scan._candidate(path str,entries const *Vec<lsp_workspace.Document>,problem *str
    return none
   return _accept(size,"",problem)
  text=fs.read_limit(path,load_overlay.EDITOR_MAX_FILE_BYTES) catch:
-  limit: { *problem="source exceeds the 1 MiB file limit"; return none }
-  _: { *problem="cannot read workspace source"; return none }
+  limit: { *problem="source exceeds the 1 MiB file limit";return none}
+  _: { *problem="cannot read workspace source";return none}
  _accept(text.len,text.as_str(),problem)
 
 Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
