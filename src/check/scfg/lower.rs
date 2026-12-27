@@ -47,6 +47,9 @@ impl<'a> Walker<'a> {
                 let src = self.place(id);
                 op(SC_COPY).data(dst, src, src)
             }
+            // Checked constants do not evaluate the receiver used to resolve the field.
+            Expr::Field { .. } if matches!(self.c.expr_res.get(&id), Some(ExprRes::TypeSize(_) | ExprRes::TypeAlign(_)
+                | ExprRes::Const(_) | ExprRes::ConstStr(_) | ExprRes::FloatConst(_))) => assign,
             Expr::Unary { inner, .. } | Expr::Deref(inner) | Expr::Field { base: inner, .. }
             | Expr::GenericRef { base: inner, .. } => {
                 let recv = matches!(e, Expr::Field { .. }) && (callback || self.callback_field(id));

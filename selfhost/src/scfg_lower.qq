@@ -107,6 +107,8 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,callback bool=
  w.depth++; ex=w.sm.ctx.exprs[eid]; k=ex.kind; w.cfg.cover_expr(k)
  if callback && computed_receiver(w.sm,eid): take=true
  dst=mk_temp(w);a=NO;b=NO;truth ?bool=none
+ if k==EK_FIELD&&constant_field(w.sm,eid,ex.a):
+  expr_op(w,SC_ASSIGN,0,eid,dst,NO,NO,0,0,0,0);w.depth--;return Lowered{place=dst}
  match k:
   EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR,EK_NONE,EK_DOTIDENT:
    if k==EK_BOOL: truth=ex.flag

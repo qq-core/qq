@@ -373,6 +373,12 @@ pkg is_div_builtin(sm *Sema, eid uint) bool:
 pkg is_send_call_name(nm str) bool:
  nm in "go","go_void","send","spawn","pool_spawn","pool_submit","for_each","map","reduce","join","join2","shared","shared_lock","locked","oneshot","with","with_mut","chan"
 
+// Named string constants share the slice length resolution with runtime views.
+pkg constant_field(sm *Sema,id,base uint) bool:
+ if id>=sm.einfo.len: return false
+ rk=sm.einfo[id].rk
+ (rk in RK_CONST,RK_CONST_STR)||(rk==RK_SLICE_LEN&&base<sm.einfo.len&&sm.einfo[base].rk==RK_CONST_STR)
+
 pkg is_scalar_expr(sm *Sema, eid, ty uint) bool:
  if eid>=sm.einfo.len || sm.einfo[eid].rk in RK_FN,RK_FNVAL,RK_METHOD,RK_BUILTIN,RK_EXTERN,RK_IFACE_CALL,RK_CLOSURE: return false
  ty<sm.tys.len && sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT,K_STR,K_BYTES

@@ -131,7 +131,33 @@ run(text str) uint uses mem:
 """, [("E130", 7, 4)]
 
 
+def metadata_reads():
+    stale = """import std/str
+f() uint uses alloc:
+ b=str.buf_from("x")
+ v=b.as_str()
+ b.push("more")
+"""
+    yield "stale_layout", stale + " v.size+v.align\n", []
+    yield "stale_length", stale + " v.len\n", [("E130", 6, 2)]
+    yield "closed_layout", """import std/str
+f() uint uses alloc:
+ b=str.buf_from("x")
+ b.close()
+ assert(b.has_close)
+ b.size+b.align
+""", []
+    yield "closed_size_field", """struct Item: size uint
+Item.close(): _=size
+f() uint:
+ v=Item{7}
+ v.close()
+ v.size
+""", [("E123", 6, 2)]
+
+
 def cases():
+    yield from metadata_reads()
     yield from wide_projections()
     yield from mixed_siblings()
     head = """import std/vec
