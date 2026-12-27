@@ -1,0 +1,283 @@
+import ast.*;import mir_ir.*;import mir_gvn;import mir_replay;import mir_alloc;import mir_run.*;import std/vec
+
+_opt(m const *Mir) Mir uses alloc:
+ o=mir_gvn.optimize(m) else {assert(false);return Mir{}}
+ assert(mir_replay.verify(&o)!=none)
+ o
+
+_count(m const *Mir,op byte) uint:
+ n=0
+ for v in m.code: if v.op==op: n++
+ n
+
+_op(m *Mir,op byte,x,y uint) uint uses alloc:
+ ty byte=if is_cmp(op): BIT else: NUM
+ m.add(Inst{=op =ty =x =y})
+
+_jump(m *Mir,target uint,args const []uint) uses alloc:
+ e=m.edge(target,args)
+ m.blocks[m.blocks.len-1].term=Exit{kind=JUMP yes=e}
+
+_ret(m *Mir,value uint): m.blocks[m.blocks.len-1].term=Exit{kind=RET =value}
+
+_compare(m,o const *Mir,args const []uint,status byte=DONE) uses alloc:
+ for regs in [0,1,4,16]:
+  p=mir_alloc.allocate(m,regs) else {assert(false);return}
+  q=mir_alloc.allocate(o,regs) else {assert(false);return}
+  use a=vec.new<Event>();use b=vec.new<Event>()
+  x=trace(m,&p,args,["","xyz"],64,&a)
+  y=trace(o,&q,args,["","xyz"],64,&b)
+  assert(x.status==status&&y.status==x.status&&y.value==x.value)
+  assert(a.len==b.len)
+  for i,e in a: assert(e.op==b[i].op&&e.slot==b[i].slot&&e.value==b[i].value)
+
+// Neither intermediate block carries the sum or the checked quotient.
+_diamond() Mir uses alloc:
+ m=Mir{result=NUM};_=m.start()
+ a=m.param(NUM);b=m.param(NUM)
+ sum=_op(&m,BO_ADD,a,b);q=_op(&m,BO_DIV,sum,b);less=_op(&m,BO_LT,q,a)
+ yes=m.edge(1,[a,b]);no=m.edge(2,[b,a])
+ m.blocks[0].term=Exit{kind=BRANCH value=less =yes =no}
+ _=m.start()
+ x=m.param(NUM);y=m.param(NUM)
+ _jump(&m,3,[x,y,x])
+ _=m.start()
+ d=m.param(NUM);n=m.param(NUM)
+ _jump(&m,3,[n,d,d])
+ _=m.start()
+ u=m.param(NUM);v=m.param(NUM);extra=m.param(NUM)
+ add=_op(&m,BO_ADD,v,u);again=_op(&m,BO_DIV,add,v)
+ result=_op(&m,BO_ADD,extra,again)
+ _ret(&m,result)
+ m
+
+test "a dominating value crosses both arms with permuted parallel assignments":
+ use m=_diamond()
+ use o=_opt(&m)
+ assert(_count(&o,BO_ADD)==2&&_count(&o,BO_DIV)==1)
+ for x in [0,1,13,~0]:
+  for y in [0,1,4,~0]: _compare(&m,&o,[x,y],if y==0: DIV_ZERO else: DONE)
+ // The redundant row is still part of the input's proof obligations.
+ m.code[m.code.len-2].proof=RANGE
+ assert(mir_gvn.optimize(&m)==none)
+
+test "a sibling cannot supply a missing quotient and mask the first failing operation":
+ m=Mir{result=NUM};_=m.start()
+ take=m.param(BIT);a=m.param(NUM);d=m.param(NUM);s=m.param(TEXT)
+ yes=m.edge(1,[a,d]);no=m.edge(2,[a,d,s])
+ m.blocks[0].term=Exit{kind=BRANCH value=take =yes =no}
+ _=m.start()
+ x=m.param(NUM);y=m.param(NUM)
+ _=_op(&m,BO_DIV,x,y)
+ _jump(&m,3,[x,y])
+ _=m.start()
+ i=m.param(NUM);denom=m.param(NUM);text=m.param(TEXT)
+ _=m.add(Inst{op=INDEX ty=NUM x=text y=i})
+ _jump(&m,3,[i,denom])
+ _=m.start()
+ n=m.param(NUM);b=m.param(NUM)
+ q=_op(&m,BO_DIV,n,b)
+ _ret(&m,q)
+ use o=_opt(&m)
+ assert(_count(&o,BO_DIV)==2)
+ _compare(&m,&o,[0,0,0,0],BOUNDS)
+ _compare(&m,&o,[0,1,0,1],DIV_ZERO)
+ _compare(&m,&o,[1,0,0,0],DIV_ZERO)
+ _compare(&m,&o,[0,2,1,1])
+
+// The late back edge changes x after the header has forwarded both operands.
+// Only the square remains invariant on every trip through the body.
+_cycle() Mir uses alloc:
+ m=Mir{result=NUM};_=m.start()
+ a=m.param(NUM);b=m.param(NUM);n=m.param(NUM)
+ square=_op(&m,BO_MUL,b,b);sum=_op(&m,BO_ADD,a,b)
+ init=_op(&m,BO_XOR,square,sum)
+ _jump(&m,1,[a,b,n,init])
+ _=m.start()
+ x=m.param(NUM);y=m.param(NUM);count=m.param(NUM);acc=m.param(NUM)
+ zero=m.lit(0);more=_op(&m,BO_NE,count,zero)
+ yes=m.edge(2,[x,y,count,acc]);no=m.edge(4,[acc])
+ m.blocks[1].term=Exit{kind=BRANCH value=more =yes =no}
+ _=m.start()
+ u=m.param(NUM);v=m.param(NUM);left=m.param(NUM);total=m.param(NUM)
+ sq=_op(&m,BO_MUL,v,v);add=_op(&m,BO_ADD,v,u)
+ term=_op(&m,BO_XOR,sq,add);next=_op(&m,BO_ADD,total,term)
+ _jump(&m,3,[u,v,left,next])
+ _=m.start()
+ p=m.param(NUM);q=m.param(NUM);j=m.param(NUM);r=m.param(NUM)
+ one=m.lit(1);inc=_op(&m,BO_ADD,p,one);dec=_op(&m,BO_SUB,j,one)
+ _jump(&m,1,[inc,q,dec,r])
+ _=m.start()
+ result=m.param(NUM)
+ _ret(&m,result)
+ m
+
+test "late back edge disagreement revokes transitive copies but keeps the invariant":
+ use m=_cycle()
+ use o=_opt(&m)
+ assert(_count(&o,BO_MUL)==1&&_count(&o,BO_ADD)==4)
+ for n in [0,1,2,11,~0]:
+  for x in [0,~0]: _compare(&m,&o,[x,7,n],if n==~0: LIMIT else: DONE)
+
+test "modular cancellation preserves checked operands, mutable loads and ordered cleanup":
+ m=Mir{result=NUM};_=m.start()
+ owner=m.param(OWN);port=m.param(PORT);d=m.param(NUM)
+ x=m.add(Inst{op=VOLATILE_LOAD ty=NUM x=port})
+ loan=m.add(Inst{op=BORROW ty=EXCLUSIVE x=owner})
+ before=m.add(Inst{op=READ ty=NUM x=loan})
+ _=m.add(Inst{op=WRITE ty=UNIT x=loan y=x})
+ after=m.add(Inst{op=READ ty=NUM x=loan})
+ _=m.add(Inst{op=END_BORROW ty=UNIT x=loan})
+ _=m.add(Inst{op=VOLATILE_STORE ty=UNIT x=port y=before})
+ y=m.add(Inst{op=VOLATILE_LOAD ty=NUM x=port})
+ q=_op(&m,BO_DIV,x,d);sum=_op(&m,BO_ADD,after,q);restored=_op(&m,BO_SUB,sum,q)
+ diff=_op(&m,BO_XOR,y,restored);value=_op(&m,BO_XOR,restored,diff)
+ mask=_op(&m,BO_OR,value,x);absorbed=_op(&m,BO_AND,mask,value)
+ _=m.add(Inst{op=DROP ty=UNIT x=owner})
+ _ret(&m,absorbed)
+ use o=_opt(&m)
+ assert(_count(&o,BO_SUB)==0&&_count(&o,BO_XOR)==1&&_count(&o,BO_AND)==0)
+ assert(_count(&o,READ)==2&&_count(&o,VOLATILE_LOAD)==2&&_count(&o,BO_DIV)==1)
+ _compare(&m,&o,[1,~0,1])
+ _compare(&m,&o,[42,3,0],DIV_ZERO)
+
+test "shift immediates keep their width and comparison direction is part of the value":
+ m=Mir{result=BIT};_=m.start()
+ a=m.param(NUM);n=m.param(NUM)
+ lo=_op(&m,LOW_BITS,a,63);hi=_op(&m,SHR_IMM,a,63)
+ flag=_op(&m,BO_LT,lo,hi)
+ _jump(&m,1,[flag,a,n])
+ _=m.start()
+ p=m.param(BIT);b=m.param(NUM);count=m.param(NUM)
+ high=_op(&m,SHR_IMM,b,63);low=_op(&m,LOW_BITS,b,63)
+ swapped=_op(&m,BO_GT,high,low);other=_op(&m,BO_GT,low,high)
+ both=_op(&m,BO_EQ,p,swapped);diff=_op(&m,BO_NE,other,both)
+ shifted=_op(&m,BO_SHR,b,count);bit=_op(&m,BO_NE,shifted,high)
+ result=_op(&m,BO_EQ,diff,bit)
+ _ret(&m,result)
+ use o=_opt(&m)
+ assert(_count(&o,LOW_BITS)==1&&_count(&o,SHR_IMM)==1&&_count(&o,BO_GT)==1)
+ for x in [0,1,1<<63,~0]:
+  for k in [0,63,64,~0]: _compare(&m,&o,[x,k])
+
+test "both arms of a shared target must agree on operand order":
+ m=Mir{result=NUM};_=m.start()
+ x=m.param(NUM);y=m.param(NUM);take=m.param(BIT)
+ _=_op(&m,BO_DIV,x,y)
+ yes=m.edge(1,[x,y]);no=m.edge(1,[y,x])
+ m.blocks[0].term=Exit{kind=BRANCH value=take =yes =no}
+ _=m.start()
+ a=m.param(NUM);b=m.param(NUM)
+ result=_op(&m,BO_DIV,a,b)
+ _ret(&m,result)
+ use o=_opt(&m)
+ _compare(&m,&o,[0,1,0],DIV_ZERO)
+ _compare(&m,&o,[0,1,1])
+ _compare(&m,&o,[1,0,0],DIV_ZERO)
+ _compare(&m,&o,[7,3,0])
+
+test "equivalent products on sibling paths reuse the existing join name":
+ m=Mir{result=NUM};_=m.start()
+ x=m.param(NUM);y=m.param(NUM);take=m.param(BIT)
+ yes=m.edge(1,[x,y]);no=m.edge(2,[x,y])
+ m.blocks[0].term=Exit{kind=BRANCH value=take =yes =no}
+ for arm..2:
+  _=m.start()
+  u=m.param(NUM);v=m.param(NUM)
+  z=if arm==0: _op(&m,BO_MUL,u,v) else: _op(&m,BO_MUL,v,u)
+  _jump(&m,3,[u,v,z])
+ _=m.start()
+ a=m.param(NUM);b=m.param(NUM);carried=m.param(NUM)
+ repeated=_op(&m,BO_MUL,a,b)
+ result=_op(&m,BO_ADD,repeated,carried)
+ _ret(&m,result)
+ use o=_opt(&m)
+ assert(_count(&o,BO_MUL)==2&&o.args.len==m.args.len)
+ for take_left..2: _compare(&m,&o,[~0,3,take_left])
+
+test "a colliding literal never supplies a view length or forces a long live range":
+ for gap in [false,true]:
+  m=Mir{result=NUM};_=m.start()
+  text=m.param(TEXT)
+  // This literal and LENGTH(0) have the same expression hash.
+  salt=m.lit(0x9b8ba4cba659b700)
+  n=m.add(Inst{op=LENGTH ty=NUM x=text})
+  sum=_op(&m,BO_ADD,n,salt)
+  _jump(&m,1,[text,sum])
+  if gap:
+   _=m.start()
+   src=m.param(TEXT);base=m.param(NUM)
+   _jump(&m,2,[src,base])
+  _=m.start()
+  view=m.param(TEXT);prior=m.param(NUM)
+  again=m.add(Inst{op=LENGTH ty=NUM x=view})
+  result=_op(&m,BO_ADD,prior,again)
+  _ret(&m,result)
+  use o=_opt(&m)
+  assert(_count(&o,LENGTH)==(if gap: 2 else: 1))
+  for i..2: _compare(&m,&o,[i])
+
+// Block 5 reaches the join from a later sibling. Threading the square
+// creates a parameter there before that sibling has been numbered.
+_late_sibling() Mir uses alloc:
+ m=Mir{result=NUM};_=m.start()
+ x=m.param(NUM);d=m.param(NUM);n=m.param(NUM)
+ sq=_op(&m,BO_MUL,x,x)
+ _jump(&m,1,[x,d,n,sq])
+ _=m.start()
+ a=m.param(NUM);b=m.param(NUM);left=m.param(NUM);prior=m.param(NUM)
+ zero=m.lit(0);more=_op(&m,BO_NE,left,zero)
+ body=m.edge(2,[a,b,left,prior]);done=m.edge(6,[prior])
+ m.blocks[1].term=Exit{kind=BRANCH value=more yes=body no=done}
+ _=m.start()
+ u=m.param(NUM);v=m.param(NUM);j=m.param(NUM);acc=m.param(NUM)
+ one=m.lit(1);last=_op(&m,BO_EQ,j,one)
+ skip=m.edge(5,[u,v,j,acc]);take=m.edge(3,[u,v,j,acc])
+ m.blocks[2].term=Exit{kind=BRANCH value=last yes=skip no=take}
+ _=m.start()
+ p=m.param(NUM);q=m.param(NUM);i=m.param(NUM);r=m.param(NUM)
+ early=_op(&m,BO_DIV,p,q);sum=_op(&m,BO_ADD,early,r)
+ _jump(&m,4,[p,q,i,sum])
+ _=m.start()
+ num=m.param(NUM);den=m.param(NUM);count=m.param(NUM);total=m.param(NUM)
+ quotient=_op(&m,BO_DIV,num,den);square=_op(&m,BO_MUL,num,num)
+ pair=_op(&m,BO_XOR,quotient,square);out=_op(&m,BO_ADD,total,pair)
+ unit=m.lit(1);dec=_op(&m,BO_SUB,count,unit);next=_op(&m,BO_SUB,den,unit)
+ _jump(&m,1,[num,next,dec,out])
+ _=m.start()
+ s=m.param(NUM);t=m.param(NUM);k=m.param(NUM);base=m.param(NUM)
+ late=_op(&m,BO_MUL,s,s);value=_op(&m,BO_XOR,base,late)
+ _jump(&m,4,[s,t,k,value])
+ _=m.start()
+ result=m.param(NUM)
+ _ret(&m,result)
+ m
+
+test "a synthetic live-in on a later sibling cannot make a changing divisor invariant":
+ use m=_late_sibling()
+ use o=_opt(&m)
+ use again=_opt(&o)
+ _check_loop(&m,&o)
+ _check_loop(&m,&again)
+
+_check_loop(m,body const *Mir) uses alloc:
+ assert(_count(body,BO_MUL)==1&&_count(body,BO_DIV)==2)
+ for count in [0,1,2,5]:
+  for d in [0,1,2,6]: _compare(m,body,[~0,d,count],if count>d: DIV_ZERO else: DONE)
+
+test "reused checks retain their first site and shifted checked operations keep their own":
+ use m=_diamond()
+ for id,v in m.code:
+  if can_trap(v.op): m.record_trap(id,id*3)
+ use o=_opt(&m)
+ use again=_opt(&o)
+ assert(m.traps.len==2&&o.traps.len==1&&again.traps.len==1)
+ assert(o.traps[0].node==m.traps[0].node&&again.traps[0].node==m.traps[0].node)
+ use n=_late_sibling()
+ for id,v in n.code:
+  if can_trap(v.op): n.record_trap(id,id*3)
+ use kept=_opt(&n)
+ assert(kept.traps.len==2)
+ for i,site in kept.traps:
+  assert(site.node==n.traps[i].node&&site.inst!=n.traps[i].inst)
+  assert(kept.code[site.inst].op==BO_DIV)

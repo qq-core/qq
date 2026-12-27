@@ -1,0 +1,236 @@
+/// Global value numbering for closed SSA. A value from another block
+/// needs a local name even when its definition dominates the use.
+import ast.*;import mir_ir.*;import mir_replay;import std/vec;import std/map
+
+struct Link: id,next uint
+struct Links: head Vec<uint>,links Vec<Link>
+
+Links.close() uses alloc {head.close();links.close()}
+
+Links.add(to,id uint) uses alloc:
+ links.push(Link{=id next=head[to]})
+ head[to]=links.len
+
+// The verifier guarantees a forward incoming edge for every non-entry
+// block. Its arguments propose origins. A different incoming value, even
+// on a back edge, invalidates the proposal and every copy relying on it.
+_origins(m const *Mir,pred *Links) Vec<uint> uses alloc:
+ use copies=Links{head=vec.zeros<uint>(m.code.len)}
+ use work=vec.new<uint>()
+ root=vec.with_cap<uint>(m.code.len)
+ for i..m.code.len: root.push(i)
+ for bi,b in m.blocks:
+  for arm..edges(b.term):
+   e=edge_at(b.term,arm);base=m.blocks[e.target].first
+   first=pred.head[e.target]==0
+   pred.add(e.target,2*bi+arm)
+   for i..e.count:
+    id=base+i;a=m.args[e.first+i]
+    if !(m.code[id].ty in NUM,BIT,TEXT): continue
+    if first: root[id]=root[a]
+    elif root[id]==id: continue
+    elif root[id]!=root[a] {root[id]=id;work.push(id);continue}
+    if root[a]!=a: copies.add(a,id)
+ while a=work.pop():
+  p=copies.head[a]
+  while p!=0:
+   link=copies.links[p-1];p=link.next;id=link.id
+   if root[id]!=id {root[id]=id;work.push(id)}
+ root
+
+// Normalize only the lookup key. In particular an immediate is not an ID.
+_key(v Inst,root const []uint) Inst:
+ n=arity(v.op)
+ if n>0: v.x=root[v.x]
+ if n>1: v.y=root[v.y]
+ swap=(v.op in BO_ADD,BO_MUL,BO_AND,BO_OR,BO_XOR,BO_EQ,BO_NE)&&v.x>v.y
+ if swap||(v.op in BO_GT,BO_GE):
+  x=v.x;v.x=v.y;v.y=x
+  if v.op==BO_GT: v.op=BO_LT
+  elif v.op==BO_GE: v.op=BO_LE
+ v
+
+_equal(a,b Inst) bool: a.op==b.op&&a.ty==b.ty&&a.x==b.x&&a.y==b.y
+
+// Cancellation holds modulo 2^64. Keep every operand evaluation, including
+// a checked division whose result no longer contributes to the answer.
+_cancel(op byte,v Inst,x,y uint) uint:
+ if op==BO_ADD&&v.op==BO_SUB&&v.y==y: return v.x
+ if (op==BO_SUB&&v.op==BO_ADD)||(op==BO_XOR&&v.op==BO_XOR):
+  if v.x==y: return v.y
+  if v.y==y: return v.x
+ if (op in BO_AND,BO_OR)&&(v.op in BO_AND,BO_OR)&&(v.x==y||v.y==y):
+  return if op==v.op: x else: y
+ ABSENT
+
+_simplify(m const *Mir,k Inst,root const []uint) uint:
+ if !(k.op in BO_ADD,BO_SUB,BO_XOR,BO_AND,BO_OR): return ABSENT
+ x=_cancel(k.op,_key(m.code[k.x],root),k.x,k.y)
+ if x!=ABSENT||k.op==BO_SUB: return x
+ _cancel(k.op,_key(m.code[k.y],root),k.y,k.x)
+
+struct Numbering:
+ pred,extra Links
+ root,alias,seen,work Vec<uint>
+ table,names map.U64Map
+ size,budget uint
+ changed bool
+
+Numbering.close() uses alloc:
+ pred.close();extra.close();root.close();alias.close()
+ seen.close();work.close();table.close();names.close()
+
+// Walk predecessors only on a hash hit. A path reaching entry without a
+// local name disproves dominance. Revisit cycles once and publish the new
+// parameters only after every incoming path agrees. A linear edge budget
+// bounds both the search and argument growth on deeply nested diamonds.
+Numbering._reuse(bi,value,id uint,op byte) uint uses alloc:
+ if here=names.get(bi*size+value): return here
+ if op==LIT: return ABSENT
+ work.clear();work.push(bi);seen[bi]=id+1
+ i=0
+ while i<work.len:
+  b=work[i];i++
+  if b==0: return ABSENT
+  p=pred.head[b]
+  while p!=0:
+   if budget==0: return ABSENT
+   budget--
+   link=pred.links[p-1];p=link.next;src=link.id>>1
+   if seen[src]==id+1||names.has(src*size+value): continue
+   // A view length is cheap to read. Extending its live range
+   // through unrelated blocks can cost more moves than a fresh read.
+   if op==LENGTH: return ABSENT
+   seen[src]=id+1;work.push(src)
+ first=size+extra.links.len
+ for j..work.len:
+  b=work[j]
+  names.set(b*size+value,size+extra.links.len)
+  extra.add(b,value)
+ first
+
+Numbering._alias(id,value,local uint):
+ root[id]=value;alias[id]=local+1;changed=true
+
+// Revocation can hide a valid copy of a changing loop parameter. Restore
+// it after numbering the producer. This also recognizes the same computed
+// value arriving from different arms. Never speculate through a back edge.
+Numbering._param(m const *Mir,bi,id uint) uint:
+ if root[id]!=id: return root[root[id]]
+ p=pred.head[bi];value=ABSENT
+ while p!=0:
+  link=pred.links[p-1];p=link.next;src=link.id>>1
+  if src>=bi: return id
+  e=edge_at(m.blocks[src].term,link.id&1)
+  x=root[m.args[e.first+id-m.blocks[bi].first]]
+  if value!=ABSENT&&value!=x: return id
+  value=x
+ if value==ABSENT: id else: value
+
+Numbering.visit(m const *Mir,bi,id uint) uses alloc:
+ v=m.code[id];base=bi*size
+ if v.op==PARAM:
+  if v.ty in NUM,BIT,TEXT:
+   value=_param(m,bi,id);root[id]=value
+   names.set(base+value,id)
+  return
+ // Never number reads, writes, loans or cleanup. An already loaded
+ // scalar is still an immutable operand of subsequent expressions.
+ if !(binary(v.op)||immediate(v.op)||(v.op in LIT,LENGTH)):
+  if v.ty==NUM: names.set(base+id,id)
+  return
+ k=_key(v,root[..])
+ simple=_simplify(m,k,root[..])
+ if simple!=ABSENT:
+  if local=names.get(base+simple):
+   _alias(id,simple,local)
+   return
+ hash=k.x*0x9e3779b97f4a7c15^k.y*0xd6e8feb86659fd93^((k.op as uint)<<8)^(k.ty as uint)
+ if old=table.get(hash):
+  if _equal(k,_key(m.code[old],root[..])):
+   local=_reuse(bi,old,id,k.op)
+   if local!=ABSENT: _alias(id,old,local)
+   else:
+    // Equal computations on sibling paths share a value number,
+    // even when neither one dominates the other.
+    root[id]=old;names.set(base+old,id)
+   return
+ table.set(hash,id)
+ names.set(base+id,id)
+
+Numbering._edge(src const *Mir,dst *Mir,ids const []uint,bi uint,e Edge) Edge uses alloc:
+ first=dst.args.len
+ for i..e.count: dst.args.push(ids[src.args[e.first+i]])
+ p=extra.head[e.target]
+ while p!=0:
+  link=extra.links[p-1];p=link.next
+  local=names.get(bi*size+link.id) else {assert(false);break}
+  dst.args.push(ids[local])
+ Edge{target=e.target =first count=dst.args.len-first}
+
+Numbering.rewrite(m const *Mir) Mir uses alloc:
+ out=Mir{result=m.result}
+ use ids=vec.zeros<uint>(size+extra.links.len)
+ for bi,b in m.blocks:
+  _=out.start()
+  for id in b.first..b.first+b.params: ids[id]=out.param(m.code[id].ty)
+  p=extra.head[bi]
+  while p!=0:
+   link=extra.links[p-1]
+   ids[size+p-1]=out.param(m.code[link.id].ty)
+   p=link.next
+  for id in b.first+b.params..b.end:
+   if alias[id]!=0 {ids[id]=ids[alias[id]-1];continue}
+   v=m.code[id];n=arity(v.op);v.proof=CHECKED
+   if n>0: v.x=ids[v.x]
+   if n>1: v.y=ids[v.y]
+   ids[id]=out.add(v)
+   if m.traps.len!=0&&can_trap(v.op):
+    if node=m.trap_node(id): out.record_trap(ids[id],node)
+  t=b.term
+  if t.kind!=JUMP: t.value=ids[t.value]
+  if t.kind!=RET: t.yes=_edge(m,&out,ids[..],bi,t.yes)
+  if t.kind==BRANCH: t.no=_edge(m,&out,ids[..],bi,t.no)
+  out.blocks[bi].term=t
+ out
+
+// Most short bodies have no repeated operation or cancellation pair.
+// Group algebraic partners and swapped comparisons in this cheap filter.
+_candidate(m const *Mir) bool:
+ seen=0
+ for v in m.code:
+  op=v.op
+  if !(binary(op)||immediate(op)||op==LENGTH): continue
+  if op==BO_SUB: op=BO_ADD
+  elif op==BO_OR: op=BO_AND
+  elif op==BO_GT: op=BO_LT
+  elif op==BO_GE: op=BO_LE
+  bit=1<<(op as uint)
+  if (seen&bit)!=0: return true
+  seen|=bit
+ false
+
+// Runs after local folding and before liveness and proof reconstruction.
+// Input is verified. The caller can retain the original on a miss.
+pkg transform(m const *Mir) ?Mir uses alloc:
+ n=m.blocks.len;size=m.code.len
+ if n==0||size>(~0)/n||!_candidate(m): return none
+ use s=Numbering{
+  pred=Links{head=vec.zeros<uint>(n)} extra=Links{head=vec.zeros<uint>(n)}
+  alias=vec.zeros<uint>(size) seen=vec.zeros<uint>(n)
+  table=map.u64_new_fast() names=map.u64_new_fast()
+  =size budget=size+m.args.len+n}
+ roots=_origins(m,&s.pred)
+ s.root=roots
+ for bi,b in m.blocks:
+  for id in b.first..b.end: s.visit(m,bi,id)
+ if !s.changed: return none
+ s.rewrite(m)
+
+optimize(m const *Mir) ?Mir uses alloc:
+ input=mir_replay.verify(m) else return none
+ out=transform(input.body) else:
+  return Mir{result=m.result code=vec.from(m.code[..]) args=vec.from(m.args[..])
+   blocks=vec.from(m.blocks[..]) traps=vec.from(m.traps[..])}
+ if checked=mir_replay.verify(&out): return out
+ none
