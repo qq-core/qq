@@ -169,27 +169,34 @@ test "TLS cannot send a close or KeyUpdate reply past the outgoing limit":
   else: client.shutdown()
   assert(server.conn.read_into_deadline(buf[..],net.deadline_after(5000)?)?==0)
 
-test "TLS polling carries the empty record limit across turns and closes on invalid input":
- for invalid in [false,true]:
-  client,server=_pair()?
-  use stream=tls_io.stream(client)?
-  wire byte[64]
-  buf byte[8]
-  buf[0]=123
-  if invalid:
-   n=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,"bad",wire[..])?
-   wire[n-1]^=1
-   assert(server.conn.write_str(wire[..n] as str)?==n)
+test "Timed and polled TLS reads retire a failed record before changing adapters":
+ for mode in ["poll","read","record"]:
+  for invalid in [false,true]:
+   client,server=_pair()?
+   wire byte[64]
+   if invalid:
+    n=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,"bad",wire[..])?
+    wire[n-1]^=1
+    assert(server.conn.write_str(wire[..n] as str)?==n)
+   else:
+    use all=str.buf_new()
+    for _..17:
+     n=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,"",wire[..])?
+     all.push_bytes(wire[..n])
+    assert(server.conn.write_str(all.as_str())?==all.len)
    rejected=false
-   _=_read(&stream,buf[..]) !badtag {rejected=true;0}
-   assert(rejected)
-  else:
-   use all=str.buf_new()
-   for _ in 0..17:
-    n=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,"",wire[..])?
-    all.push_bytes(wire[..n])
-   assert(server.conn.write_str(all.as_str())?==all.len)
-   rejected=false
-   _=_read(&stream,buf[..]) !badrec {rejected=true;0}
-   assert(rejected)
-  assert(stream.fd()==-1&&buf[0]==123&&stream.buffered()==0&&!stream.eof())
+   buf byte[1]=[123]
+   if mode=="poll":
+    use stream=tls_io.stream(client)?
+    _=_read(&stream,buf[..]) !badtag {rejected=invalid;0} !badrec {rejected=!invalid;0}
+    assert(stream.fd()==-1&&stream.buffered()==0&&!stream.eof())
+   else:
+    dl=net.deadline_after(5000)?
+    if mode=="read":
+     _=client.read_deadline(buf[..],dl) !badtag {rejected=invalid;0} !badrec {rejected=!invalid;0}
+    else:
+     use out=str.buf_from("prior")
+     _=client.read_record_deadline(&out,dl) !badtag {rejected=invalid;0} !badrec {rejected=!invalid;0}
+     assert(out.as_str()=="prior")
+    assert(client.fd()==-1)
+   assert(rejected&&buf[0]==123)
