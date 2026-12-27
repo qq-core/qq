@@ -20,10 +20,14 @@ pub(super) fn inline_slot(
         && matches!(c.expr_res.get(&base), Some(ExprRes::Local(_)))
         && matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) && expr_key(c, cfg, base, 0) == root
         && storage(c, c.ty_of(base), &mut 64) & (OWNED | EXTERNAL) == 0
-        // Method receivers can produce a loan without an explicit address.
-        && !cfg.ops.iter().any(|op| op.kind == SC_CALL && root_key(cfg, op.place) == root
-            || matches!(op.kind, SC_COPY | SC_MOVE) && matches!(op.flags, SC_BIND_PAYLOAD | SC_BIND_INTERIOR)
-                && root_key(cfg, op.dst) == root)
+        && local_copy(cfg, root)
+}
+
+pub(super) fn local_copy(cfg: &Scfg, root: u64) -> bool {
+    // Method receivers can produce a loan without an explicit address.
+    !cfg.ops.iter().any(|op| op.kind == SC_CALL && root_key(cfg, op.place) == root
+        || matches!(op.kind, SC_COPY | SC_MOVE) && matches!(op.flags, SC_BIND_PAYLOAD | SC_BIND_INTERIOR)
+            && root_key(cfg, op.dst) == root)
 }
 
 // Only Vec and Buf have a checked storage pointer whose copies stay tied to the owner.

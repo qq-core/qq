@@ -398,9 +398,9 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
    scfg_table.reads(sm,cfg,st,ae,&nmuts)
    for key in nmuts: vals.push(_Place{key,g,ae,false,false,false})
    if dep_m!=0&&op.place!=NO&&arg.kind==EK_SLICE&&scfg_table.receiver_borrows(sm,cfg,st,op,ae,apk): return true
+   if !am&&kind==K_STRUCT&&scfg_alias_proof.scalar_copy(sm,cfg,st,sum,op,ae,pi,apk) {g++;continue}
    indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
-   for di..st.deps.len:
-    d=st.deps[di]
+   for d in st.deps:
     hit=scfg_reach.matches(d.place,ak)||scfg_reach.matches(d.place,apk)
     if hit&&dep_physical(d):
      dm=if d.kind==0&&dep_m!=0&&sm.tys[at].kind==K_PTR&&sm.tys[sm.tys[at].a].kind==K_STRUCT: 0 as byte else: dep_m

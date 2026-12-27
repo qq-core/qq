@@ -2,7 +2,7 @@
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_sum_path.*; import scfg_sum_replace
 import safety_flags; import safety_util; import safety_arena; import drop_plan; import scfg_slot_load
 import scfg_return_globals; import scfg_sum_close.*; import scfg_drop_mut; import std/vec; import scfg_slots.*; import scfg_nested
-import scfg_sum_match
+import scfg_sum_match;import scfg_scalar_projection
 _returned(w *SumWalk, m SumMask) uses alloc:
  scfg_nested.record_returns(w,m.lambdas)
  if m.globals.end!=0: scfg_return_globals.record(w,m.globals)
@@ -494,4 +494,5 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
   sum.stores.clear(); sum.iface_stores.clear(); sum.fnptr_stores.clear(); sum.intra_edges.clear()
   sum.invoke_args.clear(); sum.close_paths.clear(); sum.capture_writes.clear(); sum.return_closures.clear()
   rebuild_store_index(&sum, nf)
+ elif !const_validation: sum.scalar_projections=scfg_scalar_projection.collect(sm)
  sum

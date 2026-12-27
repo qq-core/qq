@@ -140,3 +140,36 @@ pkg literal_choice(sm *Sema,sum const *ScfgSum,op ScfgOp,id uint) bool:
   x=sm.ctx.elifs[b.el_s+j]
   if x.has_bind||!_choice(sm,x.b_s,x.b_n,f.par_n)||!scfg_table.read_expr(sm,x.cond,0,&budget,true): return false
  true
+
+// Retain the copied slot and all argument evaluation reads. The proof
+// covers only hidden payload dependencies on an unaddressed local.
+pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op ScfgOp,ae,pi,key uint) bool:
+ if st.saturated||key_root_kind(key)!=SC_ROOT_LOCAL||key!=key_root_only(key): return false
+ info=sm.einfo[ae]
+ if info.rk!=RK_LOCAL||st.is_addressed(key)||is_move_ty(sm,info.ty)||is_owns_ty(sm,info.ty): return false
+ e=sm.ctx.exprs[op.origin_expr];ce=sm.einfo[e.a]
+ if op.place!=NO:
+  method=sm.ctx.exprs[e.a]
+  if ce.rk!=RK_METHOD||method.kind!=EK_FIELD||method.a>=sm.einfo.len: return false
+  if sm.ctx.exprs[method.a].kind!=EK_IDENT||!(sm.einfo[method.a].rk in RK_LOCAL,RK_SELF): return false
+ elif ce.rk!=RK_FN: return false
+ if !sum.scalar_projections.scalar_projection_only(ce.r1,pi)||!scfg_table.local_copy(cfg,key): return false
+ f=sm.fns[ce.r1];cs=sum.fns[ce.r1]
+ // Use the full formal index for wide signatures.
+ if !sum.converged||cs.ret_all||cs.glob_all||f.has_trust||f.has_arena_trust: return false
+ if (cs.ret_a|cs.ret_b|cs.glob_p|cs.glob_mut|cs.close_borrow|cs.must_close)!=0: return false
+ if ce.r1>=sum.store_n.len||sum.store_n[ce.r1]!=0||slot_must_close(sum,ce.r1,pi+1): return false
+ if (f.recv!=NO)!=(op.place!=NO)||f.recv!=NO&&f.recv>=RECV_ENUM: return false
+ if pi>=f.par_n||sm.fparams[f.par_s+pi].ty!=info.ty||f.par_n!=e.ival||e.ival!=op.target: return false
+ slot=slot_facts(sum,cs,pi+1)
+ if slot.ret_b||slot.ret_a||slot.mut_p||slot.scalar_mut||slot.close_p||slot.reset_p||slot.glob_p||slot.invoke_p:
+  return false
+ for i..e.ival:
+  if sm.fparams[f.par_s+i].has_def: return false
+  id=sm.ctx.cargs[e.d+i].val;k=sm.ctx.exprs[id].kind
+  if k==EK_IDENT:
+   if id>=sm.einfo.len||!(sm.einfo[id].rk in RK_LOCAL,RK_SELF): return false
+  elif !(k in EK_INT,EK_BOOL,EK_FLOAT,EK_CHAR,EK_STR): return false
+ for d in st.deps:
+  if key_root_only(d.place)==key&&d.kind>=SC_DEP_TABLE: return false
+ true

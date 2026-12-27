@@ -419,7 +419,8 @@ pub(super) fn check_alias(
         table::reads(c, cfg, st, arg.expr, group, &mut vals);
         if dep_mut && op.place != SC_NO && matches!(expr, Expr::Slice { .. })
             && table::receiver_borrows(c, cfg, st, op, arg.expr, direct) { return true; }
-        if (ref_ty(c, ty) || is_view_ty(c, ty)) && key != u64::MAX {
+        if (ref_ty(c, ty) || is_view_ty(c, ty)) && key != u64::MAX
+            && (mutable || !proof::scalar_copy(c, cfg, st, facts, sum, op, arg)) {
             let indexed = table::indexed_strings(c, cfg, st, arg.expr, temp, direct);
             let record = matches!(c.types.get(ty),
                 Ty::Ptr { inner, .. } if matches!(c.types.get(*inner), Ty::Struct(_)));

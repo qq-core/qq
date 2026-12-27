@@ -174,3 +174,52 @@ pub(super) fn literal_choice(c: &Checked, facts: &Facts, sum: &Summary, op: Scfg
         && elifs.iter().all(|(n, id, body)| n.is_none() && choice(body)
             && write::read_expr(c, facts, *id, 0, &mut budget, true))
 }
+
+// The copied slot is still checked. Only skip its backing when the exact
+// formal reads scalar projections and no operand can mutate during evaluation.
+pub(super) fn scalar_copy(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum: &Summary, op: ScfgOp,
+    arg: super::super::super::args::ActualArg,
+) -> bool {
+    let ty = c.ty_of(arg.expr);
+    if !matches!(c.types.get(ty), Ty::Struct(_)) || st.saturated
+        || !matches!(c.expr_res.get(&arg.expr), Some(ExprRes::Local(_))) || facts.owns(ty) || facts.moves(ty) {
+        return false;
+    }
+    let Some(i) = arg.param else { return false };
+    let arena = &c.program.arena;
+    let Expr::Call { callee, args, .. } = arena.get_expr(ExprId(op.origin_expr)).0 else { return false };
+    let id = match c.expr_res.get(callee) {
+        Some(ExprRes::Fn(fid)) if op.place == SC_NO => *fid,
+        Some(ExprRes::MethodCall { func, .. }) if op.place != SC_NO => {
+            let Some(recv) = call::receiver(c, op) else { return false };
+            if !matches!(arena.get_expr(recv).0, Expr::Ident(_))
+                || !matches!(c.expr_res.get(&recv), Some(ExprRes::Local(_))) { return false; }
+            *func
+        }
+        _ => return false,
+    };
+    if !sum.scalar_projections.scalar_projection_only(id, i) { return false; }
+    let key = expr_key(c, cfg, arg.expr, 0);
+    if root_kind(key) != SC_ROOT_LOCAL || key != root_only(key) || st.is_addressed(key)
+        || !write::local_copy(cfg, key) { return false; }
+    let sig = &c.fns[id.0 as usize];
+    let cs = sum.fns[id.0 as usize];
+    // Keep the full formal index for a wide signature. The positional
+    // masks alone collapse all of its high slots onto the same bit.
+    if !sum.converged || sum.indexed_stores != sum.stores.len() || cs.ret_all || cs.glob_all
+        || cs.ret_a | cs.ret_b | cs.glob_p | cs.glob_mut | cs.close_borrow | cs.must_close != 0
+        || sig.has_trust || sig.has_arena_trust || sum.must_close(id.0, (i + 1) as u32)
+        || !super::super::super::summary::call_store_edges(c, sum, op.origin_expr).is_empty()
+        || sig.recv.is_some() != (op.place != SC_NO) || sig.recv_enum.is_some()
+        || sig.params.get(i).is_none_or(|p| p.1 != ty)
+        || sig.params.len() != args.len() || args.len() != op.target as usize
+        || sig.defaults.iter().any(Option::is_some) || sum.slot_facts(cs, i + 1) != Default::default() {
+        return false;
+    }
+    args.iter().all(|a| match arena.get_expr(a.value).0 {
+        Expr::Ident(_) => matches!(c.expr_res.get(&a.value), Some(ExprRes::Local(_))),
+        Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Char(_) | Expr::Str(_) => true,
+        _ => false,
+    }) && !st.deps.iter().any(|d| root_only(d.place) == key && d.kind >= TABLE)
+}

@@ -14,6 +14,7 @@ pub(super) use slots::*;
 
 #[path = "summary_open_world.rs"] mod open_world;
 use open_world::*;
+#[path = "scalar_projection.rs"] mod scalar_projection;
 mod slot_load; pub(crate) use slot_load::call_summary;
 pub(super) use slot_load::body_summary;
 #[path = "summary_invocation.rs"] mod invocation;
@@ -70,6 +71,7 @@ pub(super) struct CaptureWrite { pub slot: u32, pub expr: u32, pub flags: u16, p
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Summary {
+    pub(super) scalar_projections: scalar_projection::ScalarProjections,
     pub(super) slots: SlotTable,
     externs: Vec<FnSummary>,
     pub(super) return_globals: Vec<Vec<super::solve::ReturnGlobal>>,
@@ -364,14 +366,18 @@ pub(crate) fn build_summaries(c: &Checked, _sm: &SourceMap, facts: &super::Facts
     // Permit ordinary SCCs to reach their fixed point while keeping a finite cap
     // for mutually recursive or adversarial call graphs.
     let budget = c.fns.len().saturating_mul(2).saturating_add(8).clamp(16, 512);
-    let sum = build_summaries_impl::<true>(c, facts, budget);
+    let mut sum = build_summaries_impl::<true>(c, facts, budget);
     #[cfg(test)]
     assert_eq!(sum, build_summaries_impl::<false>(c, facts, budget));
+    if sum.converged && !facts.const_validation {
+        sum.scalar_projections = scalar_projection::ScalarProjections::collect(c, facts);
+    }
     sum
 }
 
 fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Facts, budget: usize) -> Summary {
     let mut sum = Summary {
+        scalar_projections: scalar_projection::ScalarProjections::default(),
         slots: SlotTable::default(), externs: Vec::new(), return_globals: Vec::new(), converged: false,
         open_world: c.library_mode || !c.fns.iter().any(|f| f.module == 0 && !f.is_test && f.recv.is_none() && f.recv_enum.is_none() && f.name == "main"),
         fns: c.fns.iter().map(|f| {

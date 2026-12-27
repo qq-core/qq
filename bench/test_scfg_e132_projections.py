@@ -1,0 +1,127 @@
+"""Check which parts of a copied record can be observed by the callee."""
+
+
+def scalar_reads():
+    prelude = """struct View: data str,n uint
+"""
+    values = """f(dst bytes,s str) uint:
+ r=View{dst[..] as str,7}
+ safe=View{s,8}
+"""
+    stamp = """stamp(dst bytes,v,w View) uint:
+ dst[0]=65
+ v.n+(w.data[0] as uint)
+"""
+    for name, args, conflict in (
+        ("scalar", "dst,r,safe", False),
+        ("observed", "dst,safe,r", True),
+        ("both", "dst,r,r", True),
+        ("named", "w=safe,dst=dst,v=r", False),
+        ("named_observed", "w=r,dst=dst,v=safe", True),
+        ("literal", "dst,View{dst[..] as str,9},safe", True),
+    ):
+        yield "projection_" + name, prelude + stamp + values + f" stamp({args})\n", conflict
+    for name, body, conflict in (
+        ("scalar_local", "v.n", False),
+        ("forward", "v.n+keep(v)", True),
+        ("guard", "if v.n==0: 0 else: v.data.len", True),
+        ("field", "v.n+(v.data[0] as uint)", True),
+        ("length", "v.n+v.data.len", True),
+        ("store", "\n _=keep(v)\n v.n", True),
+        ("defer", "\n defer { _=keep(v) }\n v.n", True),
+    ):
+        fn = "keep(v View) uint: v.data.len\nstamp(dst bytes,v View) uint:\n dst[0]=65\n "
+        yield "projection_" + name, prelude + fn + body + "\n" + values + " stamp(dst,r)\n", conflict
+    yield "projection_nested", prelude + """take(v View,i uint) uint: v.n+i
+bump(dst bytes) uint:
+ dst[0]=65
+ 0
+""" + values + " take(r,bump(dst))\n", True
+    yield "projection_inline", prelude + """struct Wrap: view View,tag uint
+stamp(dst bytes,v Wrap) uint:
+ dst[0]=65
+ v.view.n+v.tag
+""" + values + " w=Wrap{r,1}\n stamp(dst,w)\n", False
+
+    yield "projection_pointer", """struct Item: n uint
+struct View: ptr *Item,n uint
+stamp(dst *Item,v View) uint:
+ dst.n=1
+ v.ptr.n+v.n
+f(dst *Item) uint:
+ r=View{dst,7}
+ stamp(dst,r)
+""", True
+    yield "projection_slot", prelude + """stamp(dst *uint,v View) uint:
+ *dst=1
+ v.n
+f(s str) uint:
+ r=View{s,7}
+ stamp(&r.n,r)
+""", True
+    yield "projection_default", prelude + """stamp(dst bytes,v View,i uint=7) uint:
+ dst[0]=65
+ v.n+i
+""" + values + " stamp(dst,r)\n", True
+    yield "projection_addr", prelude + """stamp(dst bytes,v View) byte:
+ dst[0]=65
+ trust { *(v.n as *byte) }
+f(dst bytes) byte:
+ r=View{dst[..] as str,trust { dst.ptr as uint }}
+ stamp(dst,r)
+""", True
+
+    receiver = prelude + """struct Host: id uint
+stamp(dst bytes,v View,h *Host) uint:
+ dst[0]=65
+ v.n+h.id
+Host.f(dst bytes) uint:
+ r=View{dst[..] as str,7}
+ stamp(dst,r,self)
+"""
+    yield "projection_self", receiver, False
+    yield "projection_self_read", receiver.replace("v.n+h.id", "v.data.len+h.id"), True
+
+    method = prelude + """struct Host: data byte[8]
+Host.stamp(v View) uint:
+ data[0]=65
+ v.n
+f(h *Host) uint:
+ r=View{h.data[..] as str,7}
+ h.stamp(r)
+"""
+    yield "projection_method", method, False
+    yield "projection_method_read", method.replace(" v.n", " v.n+v.data.len"), True
+    direct = method.replace("data byte[8]", "data byte[8], view View")
+    yield "projection_method_field", direct.replace("h.stamp(r)", "h.stamp(h.view)"), True
+
+    pad = ",".join(f"p{i}" for i in range(64))
+    head = f"stamp(dst bytes,{pad} uint,v,w View) uint:\n dst[0]=65\n v.n+w.data.len\n"
+    for name, args, overlap in (("wide", "r,safe", False), ("wide_read", "safe,r", True)):
+        call = " stamp(dst," + "0," * 64 + args + ")\n"
+        yield "projection_" + name, prelude + head + values + call, overlap
+
+    yield "projection_enum", """enum E: A,B
+struct View: data str,n uint
+E.stamp(dst bytes,v View) uint:
+ dst[0]=65
+ v.n
+f(h *E,dst bytes) uint:
+ r=View{dst[..] as str,7}
+ h.stamp(dst,r)
+""", True
+
+    saved = """struct View: data *uint,n uint
+View.ptr() *View: self
+stamp(p *View,v View) uint:
+ p.n=1
+ *p.data=2
+ v.n
+f() uint:
+ x=3
+ r=View{&x,7}
+ p=r.ptr()
+ stamp(p,r)
+"""
+    yield "projection_implicit_borrow", saved, True
+    yield "projection_explicit_borrow", saved.replace("r.ptr()", "&r"), True

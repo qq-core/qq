@@ -1,7 +1,7 @@
 /// Summary types, store/intra-field edge tables, path codecs, and call/indirect lookup helpers.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
 import safety_flags; import safety_util; import safety_arena; import closure
-import std/vec; import std/str; import scfg_slots.*
+import std/vec;import std/str;import scfg_slots.*;import scfg_scalar_projection.*
 
 MAX_STORE_PATH = 0x0fffffff
 
@@ -45,6 +45,7 @@ struct ScfgIntraEdge:
  kind byte
 
 struct ScfgSum:
+ scalar_projections ScalarProjections
  slots SlotTable
  fns,extern_sums Vec<ScfgFnSum>
  iface_sums Vec<ScfgFnSum>
@@ -69,6 +70,7 @@ ScfgSum.close() uses alloc:
  slots.close(); fns.close(); extern_sums.close(); iface_sums.close(); iface_has.close(); iface_stores.close(); stores.close(); return_globals.close()
  invoke_args.close(); close_paths.close(); capture_writes.close(); return_closures.close()
  store_s.close(); store_n.close(); intra_edges.close(); fnptr_tys.close(); fnptr_sums.close(); fnptr_stores.close()
+ scalar_projections.close()
 
 pkg slot_must_close(sum const *ScfgSum, fid,slot uint) bool:
  if slot<63: (sum.fns[fid].must_close & (1<<slot))!=0 else: sum.slots.must_close(sum.fns[fid].wide, slot)

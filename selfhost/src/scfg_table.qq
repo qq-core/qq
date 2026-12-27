@@ -18,6 +18,9 @@ pkg inline_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,p const *ScfgPlace,
  t=sm.einfo[e.a].ty;budget=64
  if t>=sm.tys.len||sm.tys[t].kind!=K_STRUCT||local_root_key(sm,cfg.fn_id,sm.einfo[e.a].r1)!=root: return false
  if (_storage(sm,t,&budget) & (OWNED|EXTERNAL))!=0: return false
+ local_copy(cfg,root)
+
+pkg local_copy(cfg const *Scfg,root uint) bool:
  // Method receivers can produce a loan without an explicit address.
  for op in cfg.ops:
   if op.kind==SC_CALL&&root_key(cfg,op.place)==root: return false

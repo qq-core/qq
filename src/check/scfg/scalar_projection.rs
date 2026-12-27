@@ -1,0 +1,354 @@
+//! Positive facts for by-value record formals used only through scalar reads.
+use super::super::Facts;
+use crate::ast::{AssignOp, Decl, Expr, ExprId, FPart, GuardAction, Stmt, StmtId};
+use crate::check::{Checked, ExprRes, FnSig, fx::FxSet};
+use crate::types::{FnId, Ty, TyId};
+
+const BLOCKED: u8 = 0;
+const UNREAD: u8 = 1;
+const READ: u8 = 2;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::check::scfg) struct ScalarProjections(Vec<(u32, usize)>);
+
+impl ScalarProjections {
+    pub(super) fn collect(c: &Checked, facts: &Facts) -> Self {
+        let declared: FxSet<_> = c
+            .program
+            .modules
+            .iter()
+            .enumerate()
+            .flat_map(|(mi, module)| {
+                module.decls.iter().filter_map(move |d| match d {
+                    Decl::Fn(f) => Some((mi, f.span.file, f.span.start)),
+                    _ => None,
+                })
+            })
+            .collect();
+        let mut out = Self::default();
+        let mut states = Vec::new();
+        for (fid, _, req, ens, body) in &c.fn_bodies {
+            if body.is_empty() || !req.is_empty() || !ens.is_empty() {
+                continue;
+            }
+            let Some(sig) = c.fns.get(fid.0 as usize) else { continue };
+            if sig.id != *fid || sig.has_trust || !declared.contains(&(sig.module, sig.span.file, sig.span.start)) {
+                continue;
+            }
+            states.clear();
+            states.extend(sig.params.iter().enumerate().map(|(i, (name, ty, implicit))| {
+                let record = matches!(c.types.get(*ty), Ty::Struct(sid) if !c.types.structs[sid.0 as usize].opaque);
+                if record
+                    && !facts.moves(*ty)
+                    && !implicit
+                    && name != "_"
+                    && sig.default_of(i).is_none()
+                    && sig.params.iter().filter(|p| p.0 == *name).count() == 1
+                {
+                    UNREAD
+                } else {
+                    BLOCKED
+                }
+            }));
+            if !states.contains(&UNREAD) {
+                continue;
+            }
+            let mut scan = Scan {
+                c,
+                sig,
+                states: &mut states,
+                unsupported: false,
+            };
+            scan.block(body, scalar(c, sig.ret) || sig.ret == c.types.void, 0);
+            if !scan.unsupported {
+                out.0.extend(
+                    scan.states
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &state)| (state == READ).then_some((fid.0, i))),
+                );
+            }
+        }
+        out.0.sort_unstable();
+        out
+    }
+}
+
+fn scalar(c: &Checked, ty: TyId) -> bool {
+    matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
+}
+
+struct Scan<'a> {
+    c: &'a Checked,
+    sig: &'a FnSig,
+    states: &'a mut [u8],
+    unsupported: bool,
+}
+
+impl Scan<'_> {
+    fn formal(&self, name: &str) -> Option<usize> {
+        self.sig.params.iter().position(|p| p.0 == name)
+    }
+
+    // Rust's checked local resolution carries the name. Veto any explicit shadow
+    // or redefinition with that name before relying on it as a formal identity.
+    fn block_name(&mut self, name: &str) {
+        if let Some(i) = self.formal(name) {
+            self.states[i] = BLOCKED;
+        }
+    }
+
+    fn projection(&self, mut id: ExprId) -> Option<usize> {
+        let mut projected = false;
+        while let Expr::Field { base, .. } = self.c.program.arena.get_expr(id).0 {
+            let ExprRes::FieldAccess(sid, field) = self.c.expr_res.get(&id)? else {
+                return None;
+            };
+            if self.c.types.get(self.c.ty_of(*base)) != &Ty::Struct(*sid) {
+                return None;
+            }
+            let record = &self.c.types.structs[sid.0 as usize];
+            if record.opaque || record.fields.get(*field)?.ty != self.c.ty_of(id) {
+                return None;
+            }
+            projected = true;
+            id = *base;
+        }
+        if !projected {
+            return None;
+        }
+        let ExprRes::Local(name) = self.c.expr_res.get(&id)? else {
+            return None;
+        };
+        let i = self.formal(name)?;
+        (self.sig.params[i].1 == self.c.ty_of(id)).then_some(i)
+    }
+
+    fn expr(&mut self, id: ExprId, observe: bool, depth: usize) {
+        if self.unsupported {
+            return;
+        }
+        if depth == 128 {
+            self.unsupported = true;
+            return;
+        }
+        let observe = observe && scalar(self.c, self.c.ty_of(id));
+        if observe && let Some(i) = self.projection(id) {
+            if self.states[i] == UNREAD {
+                self.states[i] = READ;
+            }
+            return;
+        }
+        let depth = depth + 1;
+        match self.c.program.arena.get_expr(id).0 {
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Char(_)
+            | Expr::Bool(_)
+            | Expr::Str(_)
+            | Expr::None
+            | Expr::DotIdent(_) => {}
+            Expr::Ident(name) => match self.c.expr_res.get(&id) {
+                Some(ExprRes::Local(name)) => self.block_name(name),
+                Some(ExprRes::WithField(..)) | None => self.block_name(name),
+                _ => {}
+            },
+            Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => self.expr(*inner, observe, depth),
+            Expr::Binary { lhs, rhs, .. } => {
+                let observed = observe && scalar(self.c, self.c.ty_of(*lhs)) && scalar(self.c, self.c.ty_of(*rhs));
+                self.expr(*lhs, observed, depth);
+                self.expr(*rhs, observed, depth);
+            }
+            Expr::ChainedCmp { vals, .. } => {
+                let observed = observe && vals.iter().all(|&value| scalar(self.c, self.c.ty_of(value)));
+                for &value in vals {
+                    self.expr(value, observed, depth);
+                }
+            }
+            Expr::InList { val, items } => {
+                let observed = observe
+                    && scalar(self.c, self.c.ty_of(*val))
+                    && items.iter().all(|&value| scalar(self.c, self.c.ty_of(value)));
+                self.expr(*val, observed, depth);
+                for &value in items {
+                    self.expr(value, observed, depth);
+                }
+            }
+            Expr::Field { base, .. }
+            | Expr::GenericRef { base, .. }
+            | Expr::AddrOf(base)
+            | Expr::Deref(base)
+            | Expr::Try(base) => self.expr(*base, false, depth),
+            Expr::Index { base, idx, .. } | Expr::Coalesce { lhs: base, rhs: idx } => {
+                self.expr(*base, false, depth);
+                self.expr(*idx, false, depth);
+            }
+            Expr::Slice { base, start, end } => {
+                self.expr(*base, false, depth);
+                for value in [*start, *end].into_iter().flatten() {
+                    self.expr(value, false, depth);
+                }
+            }
+            Expr::Call { callee, args, .. } => {
+                self.expr(*callee, false, depth);
+                for a in args {
+                    self.expr(a.value, false, depth);
+                }
+            }
+            Expr::StructLit { fields, .. } => {
+                for f in fields {
+                    self.expr(f.value, false, depth);
+                }
+            }
+            Expr::ArrayLit(items) => {
+                for &value in items {
+                    self.expr(value, false, depth);
+                }
+            }
+            Expr::FStr(parts) => {
+                for p in parts {
+                    if let FPart::Expr(value, _) = p {
+                        self.expr(*value, false, depth);
+                    }
+                }
+            }
+            Expr::IfExpr {
+                cond_bind,
+                cond,
+                then_body,
+                elifs,
+                else_body,
+            } => {
+                if cond_bind.is_some() || elifs.iter().any(|(bind, _, _)| bind.is_some()) {
+                    self.unsupported = true;
+                    return;
+                }
+                self.expr(*cond, true, depth);
+                self.block(then_body, observe, depth);
+                for (_, c, b) in elifs {
+                    self.expr(*c, true, depth);
+                    self.block(b, observe, depth);
+                }
+                self.block(else_body, observe, depth);
+            }
+            Expr::Lambda { .. } | Expr::Trust { .. } | Expr::MatchExpr { .. } | Expr::Catch { .. } => {
+                self.unsupported = true
+            }
+        }
+    }
+
+    fn block(&mut self, body: &[StmtId], observe_tail: bool, depth: usize) {
+        if depth == 128 {
+            self.unsupported = true;
+            return;
+        }
+        let depth = depth + 1;
+        for (n, &sid) in body.iter().enumerate() {
+            if self.unsupported {
+                break;
+            }
+            let observe = n + 1 != body.len() || observe_tail;
+            let arena = &self.c.program.arena;
+            match arena.get_stmt(sid).0 {
+                Stmt::Expr(value) => self.expr(*value, observe, depth),
+                Stmt::Assign { target, op, value } => {
+                    let discard =
+                        *op == AssignOp::Set && matches!(arena.get_expr(*target).0, Expr::Ident(n) if n == "_");
+                    self.expr(*target, false, depth);
+                    self.expr(*value, discard, depth);
+                }
+                Stmt::IncDec { target, .. } => self.expr(*target, false, depth),
+                Stmt::DeclVar { name, value, .. } => {
+                    if let Some(value) = value {
+                        self.expr(*value, false, depth);
+                    }
+                    self.block_name(name);
+                }
+                Stmt::UseBind { name, value } => {
+                    self.expr(*value, false, depth);
+                    self.block_name(name);
+                }
+                Stmt::Return(value) => {
+                    if let Some(value) = value {
+                        self.expr(*value, scalar(self.c, self.sig.ret), depth);
+                    }
+                }
+                Stmt::Fail(_) => {
+                    if let Some(&value) = arena.fail_payloads.get(&sid) {
+                        self.expr(value, false, depth);
+                    }
+                }
+                Stmt::Guard { cond, action } => {
+                    self.expr(*cond, true, depth);
+                    if let GuardAction::Return(Some(value)) = action {
+                        self.expr(*value, scalar(self.c, self.sig.ret), depth);
+                    }
+                    if let Some(&value) = arena.fail_payloads.get(&sid) {
+                        self.expr(value, false, depth);
+                    }
+                }
+                Stmt::If {
+                    cond_bind,
+                    cond,
+                    then_body,
+                    elifs,
+                    else_body,
+                } => {
+                    if cond_bind.is_some() || elifs.iter().any(|(bind, _, _)| bind.is_some()) {
+                        self.unsupported = true;
+                        break;
+                    }
+                    self.expr(*cond, true, depth);
+                    self.block(then_body, observe, depth);
+                    for (_, c, b) in elifs {
+                        self.expr(*c, true, depth);
+                        self.block(b, observe, depth);
+                    }
+                    self.block(else_body, observe, depth);
+                }
+                Stmt::While { bind, cond, invs, body } => {
+                    if bind.is_some() || !invs.is_empty() {
+                        self.unsupported = true;
+                        break;
+                    }
+                    self.expr(*cond, true, depth);
+                    self.block(body, true, depth);
+                }
+                Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    filter,
+                    invs,
+                    body,
+                    ..
+                } => {
+                    if !invs.is_empty() {
+                        self.unsupported = true;
+                        break;
+                    }
+                    self.block_name(var);
+                    self.expr(*start, false, depth);
+                    self.expr(*end, false, depth);
+                    if let Some(filter) = filter {
+                        self.expr(*filter, true, depth);
+                    }
+                    self.block(body, true, depth);
+                }
+                Stmt::Break | Stmt::Continue => {}
+                Stmt::ForIter { .. }
+                | Stmt::Match { .. }
+                | Stmt::Defer(_)
+                | Stmt::Trust { .. }
+                | Stmt::With(_)
+                | Stmt::Unpack { .. } => self.unsupported = true,
+            }
+        }
+    }
+}
+
+impl ScalarProjections {
+    pub(in crate::check::scfg) fn scalar_projection_only(&self, function_id: FnId, formal_index: usize) -> bool {
+        self.0.binary_search(&(function_id.0, formal_index)).is_ok()
+    }
+}

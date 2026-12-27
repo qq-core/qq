@@ -7,9 +7,11 @@ import tempfile
 
 if __package__:
     from .test_scfg_e132_calls import byte_windows, selectors, lookup_reads
+    from .test_scfg_e132_projections import scalar_reads
     from .test_scfg_cutover_gate import ROOT, check
 else:
     from test_scfg_e132_calls import byte_windows, selectors, lookup_reads
+    from test_scfg_e132_projections import scalar_reads
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -19,6 +21,7 @@ def cases():
     yield from nested_writes()
     yield from receiver_views()
     yield from byte_windows()
+    yield from scalar_reads()
     yield from selectors()
     yield from lookup_reads()
     pad = ",".join(f"f{i}" for i in range(31))

@@ -1,0 +1,155 @@
+/// Positive facts for by-value record formals used only through scalar reads.
+import ast.*;import tys.*;import std/vec
+
+_BLOCKED=0 as byte
+_UNREAD=1 as byte
+_READ=2 as byte
+
+struct ScalarProjection: function_id,formal_index uint
+pkg struct ScalarProjections: entries Vec<ScalarProjection>
+pkg ScalarProjections.close() uses alloc: entries.close()
+
+pkg ScalarProjections.scalar_projection_only(function_id,formal_index uint) bool:
+ lo=0;hi=entries.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2;e=entries[mid]
+  if e.function_id<function_id||(e.function_id==function_id&&e.formal_index<formal_index): lo=mid+1
+  else: hi=mid
+ lo<entries.len&&entries[lo].function_id==function_id&&entries[lo].formal_index==formal_index
+
+_scalar(sm const *Sema,ty uint) bool: ty<sm.tys.len&&sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT
+_expr_scalar(sm const *Sema,eid uint) bool: eid<sm.einfo.len&&_scalar(sm,sm.einfo[eid].ty)
+
+struct Scan: sm const *Sema,par_s,ret uint,states *Vec<byte>,unsupported bool
+
+_block_name(w *Scan,name str):
+ for i..w.states.len:
+  if w.sm.fparams[w.par_s+i].name==name: w.states[i]=_BLOCKED
+
+_projection(w *Scan,eid uint) uint:
+ sm=w.sm;id=eid
+ while sm.ctx.exprs[id].kind==EK_FIELD:
+  base=sm.ctx.exprs[id].a;ei=sm.einfo[id]
+  if ei.rk!=RK_FIELD||ei.r3!=0||ei.r1>=sm.structs.len||base>=sm.einfo.len||base>=sm.ctx.exprs.len: return NO
+  bt=sm.einfo[base].ty
+  if bt>=sm.tys.len||sm.tys[bt].kind!=K_STRUCT||sm.tys[bt].a!=ei.r1: return NO
+  record=sm.structs[ei.r1]
+  if record.is_opaque||ei.r2>=record.f_n||sm.sfields[record.f_s+ei.r2].ty!=ei.ty: return NO
+  id=base
+ if id==eid||sm.ctx.exprs[id].kind!=EK_IDENT: return NO
+ ei=sm.einfo[id]
+ if ei.rk!=RK_LOCAL||ei.r1>=w.states.len||sm.fparams[w.par_s+ei.r1].ty!=ei.ty: return NO
+ ei.r1
+
+_expr(w *Scan,eid uint,observe bool,depth uint):
+ if eid==NO||w.unsupported: return
+ sm=w.sm
+ if depth==128||eid>=sm.ctx.exprs.len||eid>=sm.einfo.len {w.unsupported=true;return}
+ e=sm.ctx.exprs[eid];ei=sm.einfo[eid];k=e.kind;next=depth+1
+ observed=observe&&_scalar(sm,ei.ty)
+ if observed:
+  i=_projection(w,eid)
+  if i!=NO:
+   if w.states[i]==_UNREAD: w.states[i]=_READ
+   return
+ if k==EK_IDENT:
+  if ei.rk==RK_LOCAL&&ei.r1<w.states.len: w.states[ei.r1]=_BLOCKED
+  elif ei.rk in RK_WITH_FIELD,RK_NONE: _block_name(w,e.s)
+ elif k in EK_INT,EK_FLOAT,EK_CHAR,EK_BOOL,EK_STR,EK_NONE,EK_DOTIDENT: return
+ elif k in EK_UNARY,EK_CAST: _expr(w,e.b,observed,next)
+ elif k==EK_BINARY:
+  both=observed&&_expr_scalar(sm,e.b)&&_expr_scalar(sm,e.c)
+  _expr(w,e.b,both,next);_expr(w,e.c,both,next)
+ elif k in EK_CHAINED,EK_IN:
+  s=if k==EK_CHAINED: e.a else: e.b;n=if k==EK_CHAINED: e.b else: e.c
+  all=observed&&(k==EK_CHAINED||_expr_scalar(sm,e.a))
+  for i..n: all=all&&_expr_scalar(sm,sm.ctx.ids[s+i])
+  if k==EK_IN: _expr(w,e.a,all,next)
+  for i..n: _expr(w,sm.ctx.ids[s+i],all,next)
+ elif k in EK_FIELD,EK_GENERIC_REF,EK_ADDROF,EK_DEREF,EK_TRY: _expr(w,e.a,false,next)
+ elif k in EK_INDEX,EK_COALESCE:
+  _expr(w,e.a,false,next);_expr(w,e.b,false,next)
+ elif k==EK_SLICE:
+  _expr(w,e.a,false,next);_expr(w,e.b,false,next);_expr(w,e.c,false,next)
+ elif k==EK_CALL:
+  _expr(w,e.a,false,next)
+  for i..e.ival: _expr(w,sm.ctx.cargs[e.d+i].val,false,next)
+ elif k==EK_STRUCT:
+  for i..e.c: _expr(w,sm.ctx.lfields[e.b+i].val,false,next)
+ elif k in EK_ARRAY,EK_FSTR:
+  n=if k==EK_ARRAY: e.b else: e.c
+  for i..n: _expr(w,sm.ctx.ids[e.a+i],false,next)
+ elif k==EK_IF: _branches(w,e.a,observed,next)
+ else: w.unsupported=true
+
+_branches(w *Scan,idx uint,observed bool,depth uint):
+ sm=w.sm;d=sm.ctx.ifs[idx]
+ if d.has_bind {w.unsupported=true;return}
+ _expr(w,d.cond,true,depth)
+ _block(w,d.th_s,d.th_n,observed,depth)
+ for i..d.el_n:
+  el=sm.ctx.elifs[d.el_s+i]
+  if el.has_bind {w.unsupported=true;return}
+  _expr(w,el.cond,true,depth)
+  _block(w,el.b_s,el.b_n,observed,depth)
+ _block(w,d.eb_s,d.eb_n,observed,depth)
+
+_block(w *Scan,s,n uint,observe_tail bool,depth uint):
+ if depth==128 {w.unsupported=true;return}
+ sm=w.sm;next=depth+1
+ for i..n:
+  if w.unsupported: return
+  sid=sm.ctx.ids[s+i];st=sm.ctx.stmts[sid];k=st.kind;observe=i+1<n||observe_tail
+  if k==SK_EXPR: _expr(w,st.a,observe,next)
+  elif k==SK_ASSIGN:
+   ex=sm.ctx.exprs[st.a];discard=st.b==AO_SET&&ex.kind==EK_IDENT&&ex.s=="_"
+   _expr(w,st.a,false,next);_expr(w,st.c,discard,next)
+  elif k==SK_INCDEC: _expr(w,st.a,false,next)
+  elif k in SK_DECL,SK_USE:
+   _expr(w,if k==SK_DECL: st.b else: st.a,false,next)
+   _block_name(w,st.s)
+  elif k==SK_RETURN: _expr(w,st.a,_scalar(sm,w.ret),next)
+  elif k==SK_FAIL: _expr(w,st.a,false,next)
+  elif k==SK_GUARD:
+   _expr(w,st.a,true,next)
+   if st.b in GK_RETURN,GK_FAIL: _expr(w,st.c,st.b==GK_RETURN&&_scalar(sm,w.ret),next)
+  elif k==SK_IF: _branches(w,st.a,observe,next)
+  elif k==SK_WHILE:
+   if st.flag||st.f!=0 {w.unsupported=true;return}
+   _expr(w,st.a,true,next)
+   _block(w,st.b,st.c,true,next)
+  elif k==SK_FOR_RANGE:
+   if st.f!=0 {w.unsupported=true;return}
+   _block_name(w,st.s)
+   _expr(w,st.a,false,next);_expr(w,st.b,false,next);_expr(w,st.filter as uint,true,next)
+   _block(w,st.c,st.d,true,next)
+  elif !(k in SK_BREAK,SK_CONT): w.unsupported=true
+
+_eligible(sm const *Sema,f const *FnInfo,i uint) bool:
+ p=sm.fparams[f.par_s+i]
+ if p.use_fields||p.has_def||p.name=="_"||p.ty>=sm.tys.len: return false
+ ty=sm.tys[p.ty]
+ if ty.kind!=K_STRUCT||sm.structs[ty.a].is_opaque||p.ty>=sm.non_copy.len||sm.non_copy[p.ty]!=0: return false
+ for j..f.par_n:
+  if j!=i&&sm.fparams[f.par_s+j].name==p.name: return false
+ true
+
+pkg collect(sm const *Sema) ScalarProjections uses alloc:
+ out=ScalarProjections{entries=vec.new<ScalarProjection>()}
+ use states=vec.new<byte>()
+ for fid..sm.fns.len:
+  f const *FnInfo=&sm.fns[fid]
+  if f.decl==0||f.cap_n!=0||f.body_n==0||f.req_n!=0||f.ens_n!=0||f.has_trust||f.erased_helper: continue
+  par_s=f.par_s;par_n=f.par_n;ret=f.ret;body_s=f.body_s;body_n=f.body_n
+  states.clear();any=false
+  for i..par_n:
+   eligible=_eligible(sm,f,i)
+   states.push(if eligible: _UNREAD else: _BLOCKED)
+   any=any||eligible
+  if !any: continue
+  w=Scan{=sm =par_s =ret states=&states}
+  _block(&w,body_s,body_n,_scalar(sm,ret)||ret==T_VOID,0)
+  if w.unsupported: continue
+  for i..par_n:
+   if states[i]==_READ: out.entries.push(ScalarProjection{function_id=fid formal_index=i})
+ out
