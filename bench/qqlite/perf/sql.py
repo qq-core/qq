@@ -1,0 +1,249 @@
+"""Compare prepared SQL on SQLite 3.55 files with one executable per provider.
+
+Compile sql.c once with the 3.55.0 headers. Link the same object to each SQLite-compatible library.
+Run with --program sqlite=PATH --program other=PATH. SQLite must also back the Python interpreter.
+The read workloads include a join on indexed columns. Each provider chooses its own plan.
+Cold and warm reopen refer to Linux file page residency. Neither flushes the device cache.
+"""
+
+from contextlib import closing, contextmanager
+import ctypes
+from hashlib import sha256
+import json
+import mmap
+import os
+from pathlib import Path
+import random
+import shutil
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+from time import perf_counter_ns
+
+from common import SQLITE_ID, arguments, measure, positive, setup
+
+POINT = "SELECT id,bucket,amount FROM t WHERE id=?1"
+CASES = {
+    "point": ("read", POINT),
+    "range": ("read", "SELECT id,amount FROM t WHERE id BETWEEN ?1 AND ?1+31 ORDER BY id"),
+    "bulk": ("write", "INSERT INTO t VALUES(?1,?1%127,?1*617-300000)"),
+    "join": ("read", "SELECT t.id,t.amount,g.weight FROM groups_t g JOIN t ON t.bucket=g.id "
+                     "WHERE g.id=?1 ORDER BY t.id"),
+    "aggregate": ("read", "SELECT bucket,count(*),sum(amount) FROM t WHERE id>=?1 GROUP BY bucket ORDER BY bucket"),
+    "update": ("write", "UPDATE t SET amount=amount+100 WHERE id=?1"),
+    "delete": ("write", "DELETE FROM t WHERE id=?1"),
+    "wal": ("read", POINT),
+    "cold": ("reopen", POINT),
+    "warm": ("reopen", POINT),
+}
+
+
+def bindings(case, rows, batch, seed):
+    rng = random.Random(seed)
+    keys = rng.sample(range(1, rows + 1), batch)
+    if case == "bulk":
+        return list(range(rows + 1, rows + 1 + batch))
+    if case == "join":
+        return [key % 127 for key in keys]
+    if case == "aggregate":
+        return keys[:4]
+    if case in ("cold", "warm"):
+        return keys[:1]
+    if case == "wal":
+        if 1 in keys:
+            keys[keys.index(1)] = keys[0]
+        keys[0] = 1
+    return keys
+
+
+def configure(db):
+    db.execute("PRAGMA synchronous=FULL")
+    db.execute("PRAGMA cache_size=-2048")
+    db.execute("PRAGMA wal_autocheckpoint=1000")
+
+
+def seed_database(path, page, journal, rows):
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(f"PRAGMA page_size={page}")
+        db.execute("PRAGMA journal_mode=" + journal)
+        configure(db)
+        db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY,bucket INTEGER,amount INTEGER)")
+        db.execute("CREATE INDEX ix ON t(bucket)")
+        db.execute("CREATE TABLE groups_t(id INTEGER PRIMARY KEY,weight INTEGER)")
+        db.executemany("INSERT INTO groups_t VALUES(?,?)", ((i, i * 11 + 3) for i in range(127)))
+        db.executemany(CASES["bulk"][1], ({"1": i} for i in range(1, rows + 1)))
+        db.commit()
+
+
+def snapshot(path):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise ValueError("SQLite integrity check failed")
+        queries = ("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY rowid",
+                   "SELECT * FROM t NOT INDEXED ORDER BY id", "SELECT * FROM groups_t ORDER BY id",
+                   "PRAGMA page_size", "PRAGMA journal_mode")
+        # Serialize before comparison so a wrong numeric type cannot compare equal in Python.
+        state = [db.execute(sql).fetchall() for sql in queries]
+        return json.dumps(state, separators=(",", ":"), allow_nan=False).encode()
+
+
+def oracle(path, case, sql, keys):
+    # Use the same width, integer fields and end marker as the native runner.
+    expected = bytearray()
+    with closing(sqlite3.connect(path)) as db:
+        configure(db)
+        if case == "wal":
+            commit_frame(db)
+        if case == "join":
+            plan = db.execute("EXPLAIN QUERY PLAN " + sql, {"1": keys[0]}).fetchall()
+            if not any("USING INDEX ix" in row[-1] for row in plan):
+                raise ValueError(f"SQLite did not use the join index, {plan}")
+        for key in keys:
+            for row in db.execute(sql, {"1": key}):
+                expected.extend(struct.pack(f"={len(row)+1}q", len(row), *row))
+            expected.extend(struct.pack("=q", 0))
+        db.commit()
+    return bytes(expected), snapshot(path)
+
+
+def commit_frame(db):
+    db.execute("UPDATE t SET amount=amount+13 WHERE id=1")
+    db.commit()
+
+
+@contextmanager
+def active_writer(path, enabled):
+    if not enabled:
+        yield
+        return
+    with closing(sqlite3.connect(path)) as db:
+        configure(db)
+        commit_frame(db)
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("UPDATE t SET amount=amount+19 WHERE id=1")
+        if Path(str(path) + "-wal").stat().st_size <= 32:
+            raise ValueError("missing committed WAL frame")
+        yield
+        db.rollback()
+
+
+def cache_state(path, cold):
+    # Touch or evict only this private file. Verify Linux page residency before open.
+    with path.open("r+b") as f:
+        size = path.stat().st_size
+        if cold:
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        else:
+            f.read()
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY) as m:
+            address = ctypes.addressof(ctypes.c_char.from_buffer(m))
+            count = (size + mmap.PAGESIZE - 1) // mmap.PAGESIZE
+            flags = (ctypes.c_ubyte * count)()
+            lib = ctypes.CDLL(None, use_errno=True)
+            if lib.mincore(ctypes.c_void_p(address), ctypes.c_size_t(size), flags):
+                raise OSError(ctypes.get_errno(), "mincore failed")
+            resident = sum(value & 1 for value in flags)
+    if resident != (0 if cold else count):
+        raise ValueError(f"unexpected page cache state, {resident} of {count} pages resident")
+
+
+def benchmark(root, template, case, args, programs, providers):
+    mode, sql = CASES[case]
+    keys = bindings(case, args.rows, args.batch, args.seed)
+    data = "".join(f"{n}\n" for n in keys).encode()
+    journal = "wal" if case == "wal" else args.journal
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        expected, state = oracle(shutil.copyfile(template, Path(work) / "ref.db"), case, sql, keys)
+
+    def run(name, exe):
+        with tempfile.TemporaryDirectory(dir=root) as work:
+            path = Path(work) / "test.db"
+            shutil.copyfile(template, path)
+            # Keep dirty pages from setup out of the first measured transaction.
+            with path.open("r+b") as clone:
+                os.fsync(clone.fileno())
+            with active_writer(path, case == "wal"):
+                if mode == "reopen":
+                    cache_state(path, case == "cold")
+                start = perf_counter_ns()
+                cmd = [exe, path, mode, str(args.page), journal, sql]
+                p = subprocess.run(cmd, input=data, capture_output=True, timeout=120)
+                wall = perf_counter_ns() - start
+                if p.returncode or p.stderr:
+                    raise ValueError(f"{name} failed {case} ({p.returncode}) {p.stderr[:400]!r}")
+                source, row, results = p.stdout.split(b"\n", 2)
+                ns, connection = map(int, row.split())
+                if not source or providers.setdefault(name, source.decode()) != source.decode():
+                    raise ValueError(f"{name} changed provider")
+                if not 0 < ns <= connection <= wall:
+                    raise ValueError(f"{name} has invalid timing for {case}")
+                if results != expected:
+                    raise ValueError(f"{name} returned different bytes for {case}")
+            if snapshot(path) != state:
+                raise ValueError(f"{name} changed database contents for {case}")
+        return dict(elapsed_ns=ns, connection_ns=connection, batch_wall_ns=wall)
+
+    return dict(sql=sql, mode=mode, journal=journal, bindings=len(keys), bindings_sha256=sha256(data).hexdigest(),
+                input_sha256=sha256(template.read_bytes()).hexdigest(), state_sha256=sha256(state).hexdigest(),
+                output_sha256=sha256(expected).hexdigest(), programs=measure(programs, args.rounds, run))
+
+
+def libraries(exe):
+    # A driver digest alone cannot identify code in dynamic libraries.
+    if not sys.platform.startswith("linux") or not shutil.which("ldd"):
+        return None
+    result = subprocess.run(["ldd", exe], capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        return None
+    digests = {}
+    for line in result.stdout.splitlines():
+        name, sep, target = line.partition(" => ")
+        path = Path((target if sep else line).rsplit(" (", 1)[0].strip())
+        if path.is_absolute():
+            digests[name.strip() if sep else str(path)] = sha256(path.read_bytes()).hexdigest()
+    return digests
+
+
+def main():
+    parser = arguments(__doc__)
+    parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--rows", type=positive, default=4096)
+    parser.add_argument("--batch", type=positive, default=128, help="maximum bindings per statement")
+    parser.add_argument("--page", type=int, choices=[1 << n for n in range(9, 17)], default=4096)
+    parser.add_argument("--journal", choices=("delete", "wal"), default="delete")
+    parser.add_argument("--seed", type=int, default=13091)
+    args = parser.parse_args()
+    if args.batch > args.rows:
+        parser.error("batch exceeds row count")
+    selected = dict.fromkeys(args.case or CASES)
+    if not sys.platform.startswith("linux") and ("cold" in selected or "warm" in selected):
+        parser.error("cold and warm runs require Linux mincore, select other cases with --case")
+    programs, report = setup(args)
+    providers, results = {}, {}
+    linked = {k: libraries(v) for k, v in programs.items()}
+    identities = {(report["executable_sha256"][k], tuple(sorted((libs or {}).values()))) for k, libs in linked.items()}
+    if len(identities) != len(programs):
+        parser.error("two programs have identical executable and library hashes")
+    report["library_sha256"] = linked
+    report.update(unit="ns per batch", rows=args.rows, seed=args.seed, page_size=args.page,
+                  synchronous="FULL", cache_size=-2048, wal_autocheckpoint=1000, providers=providers, cases=results,
+                  elapsed_ns="Prepare through finalise, including BEGIN and COMMIT for writes. Reopen includes open, "
+                             "settings and close.",
+                  connection_ns="Open through close, including any last-close checkpoint")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        for case in selected:
+            journal = "wal" if case == "wal" else args.journal
+            template = root / (journal + ".db")
+            if not template.exists():
+                seed_database(template, args.page, journal, args.rows)
+            results[case] = benchmark(root, template, case, args, programs, providers)
+    if SQLITE_ID not in providers.values():
+        raise ValueError("include the C SQLite 3.55.0 driver as a reference")
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
