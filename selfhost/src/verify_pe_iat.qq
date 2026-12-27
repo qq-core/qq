@@ -1,0 +1,77 @@
+/// Independent named-import checks for direct Win64 images.
+import verify_mc_a64: McVerifyRes
+import verify_x64_decode: read_u16,read_u32,read_u64
+
+_fail(msg str,off uint) McVerifyRes: McVerifyRes{err=msg err_off=off}
+
+// Return the next two-byte boundary. A name and its terminator must be in .idata.
+_next(data str,start,end uint,dll bool) uint:
+ i=start
+ while i<end&&data[i]!=0:
+  c=data[i]
+  if !str.is_alnum(c)&&c!='.'&&!(if dll: c in '-','+' else: c=='$'): return 0
+  i++
+ if i==end||i==start: return 0
+ if dll:
+  if i-start<=4||data[i-5]=='.'||!str.eq_ignore_ascii(data[i-4..i],".dll"): return 0
+ elif !str.is_alpha(data[start]): return 0
+ i++
+ if (i&1)!=0:
+  if i>=end||data[i]!=0: return 0
+  i++
+ i
+
+// The caller has bounded the optional header and section table.
+pkg check(data str,opt,opt_sz,nsect,iat,sz uint,iat_off *uint) McVerifyRes:
+ p=data.ptr
+ n=read_u32(p,opt+108)
+ if n>(opt_sz-112)/8: return _fail("PE data directories exceed optional header",opt+108)
+ dir=if n>1: read_u32(p,opt+120) else: 0
+ size=if n>1: read_u32(p,opt+124) else: 0
+ sh=0
+ for i..nsect:
+  s=opt+opt_sz+40*i
+  if data[s..s+8]!=".idata\x00\x00": continue
+  if sh!=0: return _fail("duplicate PE .idata section",s)
+  sh=s
+ if sh==0:
+  if (dir|size|iat|sz)!=0: return _fail("missing PE .idata section",opt+120)
+  return McVerifyRes{ok=true}
+ vsz=read_u32(p,sh+8);base=read_u32(p,sh+12)
+ rsz=read_u32(p,sh+16);off=read_u32(p,sh+20)
+ flags=read_u32(p,sh+36)
+ if off<opt+opt_sz+40*nsect||vsz>rsz||off+rsz>data.len||base+vsz>read_u32(p,opt+56):
+  return _fail("PE .idata section out of bounds",sh)
+ if (flags&0xe0000040)!=0xc0000040||base==0||((base|off)&7)!=0: return _fail("invalid PE .idata section",sh)
+ if dir!=base||size<40||size%20!=0||size>vsz: return _fail("invalid PE import directory",opt+120)
+ if ((iat|sz)&7)!=0||sz==0||iat<dir+size+sz||iat+sz>base+vsz:
+  return _fail("invalid PE import address table",opt+208)
+ // Decode the unbound IAT and ILT as two contiguous copies of the same null-terminated tables.
+ first=off+(iat-base);end=off+vsz
+ if data[first-sz..first]!=data[first..first+sz]: return _fail("PE import lookup and address tables differ",first)
+ last=off+size-20
+ for i in last..last+20:
+  if data[i]!=0: return _fail("missing PE import directory terminator",last)
+ d=off;name=first+sz
+ while d<last:
+  if read_u64(p,d+4)!=0||read_u32(p,d+12)!=base+(name-off): return _fail("invalid PE import descriptor",d)
+  next=_next(data,name,end,true)
+  if next==0: return _fail("invalid PE import DLL name",name)
+  name=next;d+=20
+ d=off;slot=0
+ while d<last:
+  if read_u32(p,d)!=iat-sz+slot||read_u32(p,d+16)!=iat+slot: return _fail("invalid PE thunk table RVA",d)
+  start=slot
+  while true:
+   if slot>=sz: return _fail("unterminated PE import table",first+slot)
+   v=read_u64(p,first+slot)
+   if v==0: break
+   if v!=base+(name-off)||name+2>=end||read_u16(p,name)!=0: return _fail("invalid PE hint/name RVA",first+slot)
+   next=_next(data,name+2,end,false)
+   if next==0: return _fail("invalid PE import symbol",name+2)
+   name=next;slot+=8
+  if start==slot: return _fail("empty PE import table",first+slot)
+  slot+=8;d+=20
+ if slot!=sz||name!=end: return _fail("inconsistent PE import table sizes",first+slot)
+ *iat_off=first
+ McVerifyRes{ok=true}

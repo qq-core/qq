@@ -206,7 +206,7 @@ _check_fn(
  (true, "", 0)
 
 _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
- iat_rva,iat_sz uint,plt verify_elf_dyn.Plt) McVerifyRes uses alloc mem:
+ iat_rva,iat_sz uint,plt verify_elf_dyn.Plt,iat_off uint=0) McVerifyRes uses alloc mem:
  p=data.ptr; muls=vec.new<uint>()
  idx_of = vec.zeros<word>(text_sz)
  bw = (text_sz + 63) / 64
@@ -252,7 +252,8 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
    if !is_pe || iat_sz == 0: return _fail("RIP-relative indirect call outside PE IAT", text_off + off)
    rva = ((text_va + nx) as int + d.imm) as uint
    if rva < iat_rva || iat_sz < 8 || rva - iat_rva > iat_sz - 8 || ((rva - iat_rva) & 7) != 0: return _fail("PE IAT call target outside IAT directory", text_off + off)
-   syscalls++
+   if read_u64(p,iat_off+(rva-iat_rva))==0: return _fail("PE call targets import terminator",text_off+off)
+   indirect_calls++
   elif k == XK_CALL_IND || k == XK_JMP_IND: indirect_calls++
   elif k == XK_UD2: traps++
   elif k == XK_LEA_RIP:
@@ -363,6 +364,9 @@ verify_pe(data str) McVerifyRes uses alloc mem:
  entry_rva = read_u32(p, opt + 16); ndirs = read_u32(p, opt + 108)
  iat_rva = if ndirs > 12: read_u32(p, opt + 208) else: 0
  iat_sz = if ndirs > 12: read_u32(p, opt + 212) else: 0
+ iat_off=0
+ iv=verify_pe_iat.check(data,opt,opt_sz,nsect,iat_rva,iat_sz,&iat_off)
+ if !iv.ok: return iv
  text_off = 0; text_sz = 0; text_rva = 0; has_text = false
  for si..nsect:
   sh = opt + opt_sz + si * 40
@@ -371,4 +375,4 @@ verify_pe(data str) McVerifyRes uses alloc mem:
    text_sz = if vsz < rsz: vsz else: rsz; text_rva = rva; text_off = roff; has_text = true; break
  if !has_text || text_sz == 0 || text_off > data.len || text_sz > data.len - text_off: return _fail("invalid or missing PE32+ .text section", text_off)
  if entry_rva < text_rva || entry_rva - text_rva >= text_sz: return _fail("PE32+ entry point outside .text", opt + 16)
- _verify_x64_text(data, text_off, text_sz, text_rva, entry_rva - text_rva, true, iat_rva, iat_sz, verify_elf_dyn.Plt{})
+ _verify_x64_text(data,text_off,text_sz,text_rva,entry_rva-text_rva,true,iat_rva,iat_sz,verify_elf_dyn.Plt{},iat_off)

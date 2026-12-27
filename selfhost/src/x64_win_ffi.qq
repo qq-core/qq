@@ -1,0 +1,90 @@
+/// C argument and result placement for Windows x64 imports.
+import tys.*
+import x64_asm.*
+import x64_gen.*
+
+struct Arg: ty,size,slot uint,copy bool
+
+_abi_type(g *XGen,ty uint,result bool) bool:
+ if !g.extern_types.ok(g.sm,ty,result): return false
+ // Check callbacks inside pointees and record fields as well as direct arguments.
+ for id in g.extern_types.todo:
+  t=g.sm.tys[id]
+  if t.kind!=K_FNPTR: continue
+  if !(g.sm.tys[t.c].kind in K_VOID,K_INT,K_PTR): return false
+  for i..t.b:
+   if !(g.sm.tys[g.sm.tids[t.a+i]].kind in K_INT,K_PTR): return false
+ true
+
+_stage(g *XGen,ex ast.Expr,ei ExprInfo,xe ExtInfo,args *Vec<Arg>,hidden uint) bool:
+ stack=hidden+xe.par_n>4
+ for pi..xe.par_n:
+  ty=g.sm.tids[xe.par_s+pi]
+  if !_abi_type(g,ty,false): return false
+  size=g.sm.ty_size(ty)
+  if size==0||size>0x7fff0000: return false
+  copy=!(size in 1,2,4,8)
+  // The last scalar can stay in RAX until the argument registers are assigned.
+  keep=pi+1==xe.par_n&&ei.ord_s==0&&!stack&&is_scalar(g.sm,ty)
+  slot=if keep: 0 else: alloc_tmp(g,pool.align_u(size,8),if copy: 16 else: 8)
+  args.push(Arg{=ty =size =slot =copy})
+ // Evaluate in source order before loading argument registers.
+ for ai..ex.ival:
+  pi=g.sm.arg_slot(ei.ord_s,ei.ord_n,ai)
+  a=args[pi]
+  scalar=is_scalar(g.sm,a.ty)
+  x64_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+ai].val,a.ty,if scalar: 0 else: a.slot)
+  if scalar&&a.slot!=0: st64_fp(g,RAX,a.slot)
+ true
+
+_reg(g *XGen,a Arg,i uint):
+ r=x64_rt_linux.arg_reg(true,i)
+ if a.copy: fp_addr(g,r,a.slot)
+ elif g.sm.is_float(a.ty):
+  if a.slot==0: g.a.mov_xr(a.size==8,i,RAX)
+  elif g.a.fn_raw_rbp: x64_fp.ld_s_mem(&g.a,true,i,RBP,0-(a.slot as int))
+  else {ld64_fp(g,R11,a.slot);g.a.mov_xr(true,i,R11)}
+ elif a.slot==0: g.a.mov_rr(r,RAX)
+ else: ld64_fp(g,r,a.slot)
+
+_result(g *XGen,ty,dst,tmp,size,hidden uint):
+ if g.sm.is_float(ty): g.a.mov_rx(ty==T_F64,RAX,0)
+ elif ty==T_BOOL: g.a.movzx8(RAX,RAX)
+ elif g.sm.tys[ty].kind==K_ENUM: g.a.mov_rr32(RAX,RAX)
+ elif tmp==0: norm_reg(g,RAX,ty)
+ else:
+  if hidden==0: st64_fp(g,RAX,tmp)
+  if dst!=0: emit_copy_fp(g,dst,tmp,size)
+  fp_addr(g,RAX,if dst!=0: dst else: tmp)
+
+pkg emit(g *XGen,ex ast.Expr,ei ExprInfo,xid,dst uint) uses alloc mem:
+ if !g.is_win:
+  set_err(g,"x86_64 backend does not support extern calls")
+  return
+ xe=g.sm.externs[xid]
+ size=g.sm.ty_size(xe.ret)
+ if !_abi_type(g,xe.ret,true)||size>0x7fff0000:
+  set_err(g,"unsupported Windows x64 extern result type")
+  return
+ tmp=if is_scalar(g.sm,xe.ret): 0 else: alloc_tmp(g,pool.align_u(size,8),16)
+ hidden=(tmp!=0&&!(size in 1,2,4,8)) as uint
+ use args=vec.with_cap<Arg>(xe.par_n)
+ if !_stage(g,ex,ei,xe,&args,hidden):
+  set_err(g,"unsupported Windows x64 extern parameter type")
+  return
+ // The function frame already holds the 32-byte home area.
+ count=hidden+xe.par_n
+ extra=if count>4: pool.align_u((count-4)*8,16) else: 0
+ if extra!=0:
+  x64_rt_linux.reserve_stack(&g.a,extra)
+  for i in 4-hidden..args.len:
+   a=args[i]
+   if a.copy: fp_addr(g,R11,a.slot) else: ld64_fp(g,R11,a.slot)
+   g.a.store(RSP,(32+(i+hidden-4)*8) as int,R11,8)
+ if hidden!=0: fp_addr(g,RCX,tmp)
+ regs=if args.len<4-hidden: args.len else: 4-hidden
+ for i..regs: _reg(g,args[i],i+hidden)
+ site=g.a.call_rip()
+ g.a.add_fix(FX_EXT,site,xid)
+ if extra!=0: g.a.add_i(RSP,extra as int)
+ _result(g,xe.ret,dst,tmp,size,hidden)

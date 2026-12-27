@@ -20,6 +20,7 @@ struct XGen:
  sites Vec<x64_bt.Site>
  inline_parent uint
  a Asm
+ extern_types ffi_ty.Types
  ro Buf
  ro_map map.StrMap
  glob_off, fn_pos, fn_end, ca_off, vtbl_off Vec<uint>
@@ -143,29 +144,24 @@ pkg patch_linux(g *XGen,rpos *Vec<uint>) bool:
  lay=elf64.compute_layout(elf64.BASE_VA,elf64.PAGE_X64,g.a.pos(),g.ro.len,0)
  _patch_all(g,rpos,0,lay.text_va,lay.ro_va,lay.bss_va,0,0,0)
 
-emit_windows_ex(sm *Sema, entry uint, release, is_test, unchecked bool) X64Out uses alloc mem:
- g = _init_gen(sm, release, true, false, unchecked)
- _emit_reach_fns(&g, entry, is_test)
- if g.err.len > 0 { em = g.err; drop_val(&g); return _err_out(em) }
- main_pos = x64_entry.emit_main(&g, entry, is_test)
- use imps = vec.new<str>(); use bc = vec.new<str>(); use ws = vec.new<str>()
- rt = x64_rt_win.emit_runtime(&g.a, g.glob_sz, g.rt_used & (~x64_vec.FAST_RT_MASK), g.has_trap, g.need_chkstk, g.need_hs, g.need_cap, g.need_fs_at, g.need_crc_str, &imps, &bc, &ws, &g.ro, g.a.need_cv_wait_timeout)
- if rt.err.len > 0 { em = rt.err; drop_val(&rt); drop_val(&g); return _err_out(em) }
- x64_vec.emit_fast_rt(&g.a, g.rt_used, true, &rt.rt_pos)
- ent_off = x64_rt_win.emit_entry(&g.a, &imps, &ws, main_pos, rt.argc_off)
- dlls = pe.Dlls{k32=&imps bc=&bc ws=&ws}
- lay = pe.compute_layout(g.a.pos(), g.ro.len, 0, rt.data_sz, &dlls) !_:
-  drop_val(&rt); drop_val(&g); return _err_out("x86_64-windows PE32+ layout overflow")
- base = pe.IMAGE_BASE
- ok = _patch_all(&g, &rt.rt_pos, rt.chkstk_pos,
-                 base + lay.text_rva, base + lay.ro_rva, base + lay.data_rva,
-                 base + lay.iat_rva, base + lay.bc_iat_rva, base + lay.ws_iat_rva)
- dsz = rt.data_sz; drop_val(&rt)
- if !ok { drop_val(&g); return _err_out("x86_64-windows rel32 fixup overflow") }
- out = pe.emit_pe(&lay, ent_off, g.a.code.as_str(), g.ro.as_str(), "", dsz, &dlls) !_:
-  drop_val(&g); return _err_out("x86_64-windows PE32+ emit overflow")
- drop_val(&g)
- X64Out{ok=true err="" data=out}
+pkg patch_windows(g *XGen,rpos *Vec<uint>,chk uint,lay const *pe.PeLayout) bool:
+ base=pe.IMAGE_BASE
+ _patch_all(g,rpos,chk,base+lay.text_rva,base+lay.ro_rva,base+lay.data_rva,base+lay.iat_rva,0,0)
+
+emit_windows_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
+ link ?const *pkg_link.Direct) X64Out uses alloc mem:
+ use g=_init_gen(sm,release,true,false,unchecked)
+ if sm.externs.len>0: g.extern_types=ffi_ty.types(sm,false)
+ _emit_reach_fns(&g,entry,is_test)
+ if g.err.len>0: return _err_out(g.err)
+ main_pos=x64_entry.emit_main(&g,entry,is_test)
+ use imps=vec.new<str>();use bc=vec.new<str>();use ws=vec.new<str>()
+ use rt=x64_rt_win.emit_runtime(&g.a,g.glob_sz,g.rt_used & (~x64_vec.FAST_RT_MASK),g.has_trap,
+  g.need_chkstk,g.need_hs,g.need_cap,g.need_fs_at,g.need_crc_str,&imps,&bc,&ws,&g.ro,g.a.need_cv_wait_timeout)
+ if rt.err.len>0: return _err_out(rt.err)
+ x64_vec.emit_fast_rt(&g.a,g.rt_used,true,&rt.rt_pos)
+ ent_off=x64_rt_win.emit_entry(&g.a,&imps,&ws,main_pos,rt.argc_off)
+ pe_iat.emit(&g,sm,&rt,ent_off,link,&imps,&bc,&ws)
 
 emit_raw_ex(sm *Sema, entry uint, release, unchecked bool) X64Out uses alloc mem:
  g = _init_gen(sm, release, false, true, unchecked)
@@ -391,7 +387,10 @@ begin_frame_pub(g *XGen) uint uses alloc: _begin_frame(g)
 pkg patch_frame_pub(g *XGen, p uint) uses alloc: _patch_frame(g, p)
 finish_frame_pub(g *XGen, p uint) uses alloc mem { _finish_epilog(g); _patch_frame(g, p) }
 
-_frameless_fixes_ok(a *Asm, sf uint) bool { for i in sf..a.fixes.len { k = a.fixes[i].kind; if k == FX_FN || k == FX_RT || k == FX_TRAP || k == FX_CHKSTK: return false }; true }
+_frameless_fixes_ok(a *Asm,sf uint) bool:
+ for i in sf..a.fixes.len:
+  if a.fixes[i].kind in FX_FN,FX_RT,FX_TRAP,FX_CHKSTK,FX_EXT: return false
+ true
 
 _alloc_loc_slot(g *XGen, sz, al uint) uint:
  s = if sz == 0: 1 else: sz; a = if al < 1: 1 elif al > 16: 16 else: al

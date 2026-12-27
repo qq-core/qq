@@ -1,0 +1,194 @@
+/// PE32+ named imports. Runtime and C calls share one contiguous import address table.
+import a64_asm: put16,put32,put64
+import x64_asm: Asm,FX_EXT,FX_IAT,FX_IAT_BC,FX_IAT_WS
+import x64_gen: XGen,X64Out,patch_windows
+import x64_rt_linux: RtOut
+
+_KERNEL=0
+_BCRYPT=1
+_WINSOCK=2
+_CRT=3
+
+struct Dll: stem str,names Vec<str>,tab,off uint
+struct Slot: dll,index uint
+pkg struct Plan:
+ dlls Vec<Dll>
+ dir_sz,ilt_off,iat_off,iat_sz,hn_off,tot uint
+ err str
+
+Plan.close() uses alloc: dlls.close()
+
+// The loader compares DLL names without case. Export names are case sensitive.
+Plan._dll(raw str) uint:
+ stem=raw
+ if raw.len>=4&&str.eq_ignore_ascii(raw[raw.len-4..],".dll"): stem=raw[..raw.len-4]
+ elif str.eq_ignore_ascii(raw,"c")||str.eq_ignore_ascii(raw,"m")||str.eq_ignore_ascii(raw,"ucrt"): return _CRT
+ if stem.len==0||stem[stem.len-1]=='.': return ast.NO
+ for i..dlls.len:
+  if str.eq_ignore_ascii(dlls[i].stem,stem): return i
+ dlls.push(Dll{=stem})
+ dlls.len-1
+
+// Exact names in supported system catalogs take precedence over the fallback DLL.
+// An export outside the catalogs needs one unambiguous library name.
+struct Providers: named,custom,sqlite,shell,legacy uint,with_ucrt bool
+
+_one(old,id uint) uint: if old==ast.NO||old==id: id else: ast.NO-1
+
+// Recognize the Windows, upstream and distribution DLL stems, including libsqlite3-0.
+_sqlite(stem str) bool:
+ if str.eq_ignore_ascii(stem,"winsqlite3"): return true
+ base=stem
+ if i=str.last_index_of_byte(stem,'-'):
+  if i+1==stem.len: return false
+  for ch in stem[i+1..] {if !str.is_digit(ch): return false}
+  base=stem[..i]
+ str.eq_ignore_ascii(base,"sqlite3")||str.eq_ignore_ascii(base,"libsqlite3")
+
+Plan._providers(p *Providers,libs const []str):
+ for lib in libs:
+  d=_dll(lib)
+  if d==ast.NO {err="Windows library name needs a nonempty DLL stem";return}
+  stem=dlls[d].stem
+  if _sqlite(stem) {p.sqlite=_one(p.sqlite,d);continue}
+  p.named=_one(p.named,d)
+  if d==_CRT: p.with_ucrt=true
+  elif str.eq_ignore_ascii(stem,"msvcrt"): p.legacy=d
+  elif str.eq_ignore_ascii(stem,"shlwapi"): p.shell=d
+  elif d>_CRT: p.custom=_one(p.custom,d)
+
+Providers.resolve(n str) uint:
+ if sqlite!=ast.NO&&sqlite_imports.owns(n,custom!=ast.NO): return sqlite
+ if pe_exports.kernel(n): return _KERNEL
+ if pe_exports.bcrypt(n): return _BCRYPT
+ if pe_exports.winsock(n): return _WINSOCK
+ if shell!=ast.NO&&pe_exports.shell(n): return shell
+ ucrt=pe_crt_exports.ucrt(n)
+ if legacy!=ast.NO&&pe_crt_exports.legacy(n):
+  if ucrt&&with_ucrt: return ast.NO
+  return legacy
+ if ucrt: return _CRT
+ if custom!=ast.NO: return custom
+ named
+
+Plan._bind(a *Asm,sm const *tys.Sema,p Providers,slots *Vec<Slot>) ?uint:
+ use seen=map.str_new()
+ // Store the extern ID until the DLL and its ordinal in our table are known.
+ for i..a.fixes.len:
+  if a.fixes[i].kind!=FX_EXT: continue
+  xid=a.fixes[i].a
+  n=sm.externs[xid].link
+  if old=seen.get(n) {a.fixes[i].a=old;continue}
+  seen.set(n,slots.len)
+  a.fixes[i].a=slots.len
+  slots.push(Slot{ast.NO,xid})
+ for d.._CRT:
+  for i..dlls[d].names.len:
+   if id=seen.get(dlls[d].names[i]): slots[id]=Slot{d,i}
+ for i..slots.len:
+  if slots[i].dll!=ast.NO: continue
+  n=sm.externs[slots[i].index].link
+  d=p.resolve(n)
+  if d>=dlls.len: return slots[i].index
+  slots[i]=Slot{d,dlls[d].names.len}
+  dlls[d].names.push(n)
+ none
+
+Plan._layout() !overflow:
+ for d..dlls.len:
+  n=dlls[d].names.len
+  if n==0: continue
+  n<0x1fff_ffff else overflow
+  dlls[d].tab=iat_sz
+  iat_sz=pe.add32(iat_sz,(n+1)*8)?
+  dir_sz=pe.add32(dir_sz,20)?
+ if dir_sz==0: return
+ dir_sz=pe.add32(dir_sz,20)?
+ ilt_off=pe.align32(dir_sz,8)?
+ iat_off=pe.add32(ilt_off,iat_sz)?
+ cur=pe.add32(iat_off,iat_sz)?
+ for d..dlls.len:
+  if dlls[d].names.len==0: continue
+  dlls[d].off=cur
+  cur=pe.align32(pe.add32(cur,pe.add32(dlls[d].stem.len,5)?)?,2)?
+ hn_off=cur
+ for d..dlls.len:
+  for n in dlls[d].names: cur=pe.align32(pe.add32(cur,pe.add32(n.len,3)?)?,2)?
+ tot=cur
+
+Plan._flatten(a *Asm,slots const []Slot):
+ for i..a.fixes.len:
+  fx=&a.fixes[i]
+  if fx.kind==FX_EXT:
+   slot=slots[fx.a]
+   fx.a=dlls[slot.dll].tab/8+slot.index
+  elif fx.kind==FX_IAT_BC: fx.a+=dlls[_BCRYPT].tab/8
+  elif fx.kind==FX_IAT_WS: fx.a+=dlls[_WINSOCK].tab/8
+  else: continue
+  fx.kind=FX_IAT
+
+_plan(a *Asm,sm *tys.Sema,link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) Plan uses alloc mem:
+ im=Plan{}
+ im.dlls.push(Dll{stem="KERNEL32" names=k32.take()})
+ im.dlls.push(Dll{stem="bcrypt" names=bc.take()})
+ im.dlls.push(Dll{stem="WS2_32" names=ws.take()})
+ im.dlls.push(Dll{stem="ucrtbase"})
+ p=Providers{named=ast.NO custom=ast.NO sqlite=ast.NO shell=ast.NO legacy=ast.NO}
+ if inputs=link:
+  imports=false
+  for fx in a.fixes {if fx.kind==FX_EXT {imports=true;break}}
+  im.err=inputs.issue(imports)
+  if im.err.len>0: return im
+  if !inputs.blocked:
+   if imports||!inputs.mixed: im._providers(&p,inputs.requested[..])
+   if im.err.len==0: im._providers(&p,inputs.libs[..])
+   if im.err.len>0: return im
+ use slots=vec.new<Slot>()
+ if sm.externs.len>0:
+  if xid=im._bind(a,sm,p,&slots):
+   im.close()
+   name=sm.externs[xid].link
+   err=pool.join3(&sm.ctx.sp,"cannot select a Windows DLL for '",name,"', specify one provider with -l")
+   return Plan{=err}
+ im._layout() !_: {im.err="Windows import table exceeds 32-bit RVAs";return im}
+ if slots.len>0||im.dlls[_BCRYPT].names.len>0||im.dlls[_WINSOCK].names.len>0: im._flatten(a,slots[..])
+ im
+
+_name(b *Buf,s str):
+ b.push(s);b.push_byte(0)
+ if (b.len&1)!=0: b.push_byte(0)
+
+pkg Plan.emit(rva uint) Buf uses alloc:
+ out=str.buf_with_cap(tot)
+ for d..dlls.len:
+  lib=&dlls[d]
+  if lib.names.len==0: continue
+  put32(&out,rva+ilt_off+lib.tab);put32(&out,0);put32(&out,0)
+  put32(&out,rva+lib.off);put32(&out,rva+iat_off+lib.tab)
+ // Terminate the directory and align both null-terminated thunk arrays.
+ while out.len<ilt_off: out.push_byte(0)
+ for _..2:
+  cur=hn_off
+  for d..dlls.len:
+   if dlls[d].names.len==0: continue
+   for n in dlls[d].names:
+    put64(&out,rva+cur)
+    cur=pool.align_u(cur+3+n.len,2)
+   put64(&out,0)
+ for d..dlls.len:
+  if dlls[d].names.len!=0 {out.push(dlls[d].stem);_name(&out,".dll")}
+ for d..dlls.len:
+  for n in dlls[d].names {put16(&out,0);_name(&out,n)}
+ out
+
+pkg emit(g *XGen,sm *tys.Sema,rt *RtOut,entry uint,
+ link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) X64Out uses alloc mem:
+ use dlls=_plan(&g.a,sm,link,k32,bc,ws)
+ if dlls.err.len>0: return X64Out{err=sm.ctx.sp.dup(dlls.err)}
+ lay=pe.compute_layout(g.a.pos(),g.ro.len,0,rt.data_sz,&dlls) !_:
+  return X64Out{err="x86_64-windows PE32+ layout overflow"}
+ if !patch_windows(g,&rt.rt_pos,rt.chkstk_pos,&lay):
+  return X64Out{err="x86_64-windows rel32 fixup overflow"}
+ out=pe.emit_pe(&lay,entry,g.a.code.as_str(),g.ro.as_str(),"",rt.data_sz,&dlls) !_:
+  return X64Out{err="x86_64-windows PE32+ emit overflow"}
+ X64Out{ok=true err="" data=out}

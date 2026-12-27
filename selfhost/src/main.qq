@@ -64,7 +64,7 @@ _def_out(sp *Pool, t, src str) str:
  else: "a.out"
 
 _check_link_flags(sub,target str,fl const *Flags) bool uses io:
- if _is_clink(target)||(fl.link_dirs.len==0&&fl.link_libs.len==0): return true
+ if _is_clink(target)||(fl.link_dirs.len==0&&(fl.link_libs.len==0||receipt.has_direct_link(target))): return true
  io.eprint("qq "); io.eprint(sub); io.eprintln(": -l/-L requires a C-linked target (-t native, dylib, so, or dll)")
  false
 
@@ -197,11 +197,11 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
 _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,unchecked bool,out str,
  exports const []str,link_dirs const []str,link_libs const []str,groups const []SourceGroup,stage_root str,
  trace bool=false,runner ?*str=none,simd bool=false,debug ?trap_table.Options=none,reuse bool=false,
- verify_out bool=false) int:
+ verify_out bool=false,link ?const *pkg_link.Direct=none) int:
  opts=debug ??trap_table.Options{}
  if receipt.is_native(tgt):
   use files=vec.new<str>()
-  return receipt.emit_native(sp,sm,entry,tgt,release,is_test,unchecked,out,opts,&files,verify_out)
+  return receipt.emit_native(sp,sm,entry,tgt,release,is_test,unchecked,out,opts,&files,verify_out,link=link)
  if tgt == "aarch64-raw":
   use r = a64_gen.emit_raw_ex(sm, entry, release, unchecked)
   return if write_buf_out(out, r.ok, r.err, &r.buf, false): 0 else: 1
@@ -272,10 +272,12 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
   if ir.unsupported { io.eprintln("qq run: unsupported op in interp (use -t aarch64|native)"); return 2 }
   if ir.err_tag!=0 { io.eprintln(f"qq [interp]: returned error '{sm.tag_name(ir.err_tag)}' (0x{ir.err_tag:08x})"); return 1 }
   diff_trace.print_trap(&sm,&ir); return 1
- auto_link=_auto_c_link(fl)
- if _has_c_inputs(fl.target)||auto_link:
+ auto_link=_auto_c_link(fl);direct_target=receipt.has_direct_link(fl.target)
+ use direct=pkg_link.Direct{}
+ if _has_c_inputs(fl.target)||auto_link||direct_target:
   plan=pkg_link.Plan{}
-  if !plan.read(paths,fl.files[0],false,ctx.grants[..],allow_direct=auto_link): return 1
+  if !plan.read(paths,fl.files[0],false,ctx.grants[..],allow_direct=auto_link||direct_target): return 1
+  if direct_target: plan.direct(paths,fl.link_libs[..],&direct,false,false)
   if auto_link&&plan.has_inputs():
    if fl.verify_out:
     io.eprintln("qq build: --verify-output cannot use package C link inputs")
@@ -288,11 +290,13 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  nmir=0
  rc=if cmd=="build"&&(fl.mir||fl.verify_out||fl.receipt.len>0)&&receipt.can_verify(fl.target):
   receipt.build_direct(paths,&sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
-   fl.exports[..],fl.simd,fl.debug,if fl.mir: &nmir else: none)
+   fl.exports[..],fl.simd,fl.debug,if fl.mir: &nmir else: none,link=&direct)
  elif cmd=="build" && _is_web(fl.target):
   wasm_web.bundle(paths,&sm,fl.release,fl.unchecked,out,str.path_stem(fl.files[0]),fl.exports[..],fl.simd)
  elif cmd=="build" && _is_clib(fl.target): _emit_clib(paths,&sm,fl,out)
- else: _emit_target(paths,&sm,sm.main_fn,fl.target,fl.opt,fl.release,false,fl.unchecked,out,fl.exports[..],fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,runner=runner,simd=fl.simd,debug=fl.debug)
+ else: _emit_target(paths,&sm,sm.main_fn,fl.target,fl.opt,fl.release,false,fl.unchecked,out,fl.exports[..],
+  fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,runner=runner,simd=fl.simd,
+  debug=fl.debug,link=&direct)
  if cmd=="build" && rc==0 && fl.receipt.len>0 && !receipt.can_verify(fl.target):
   rc=receipt.emit_file_receipt(paths,&sm,fl.files[..],fl.target,fl.release,out,fl.receipt)
  t3=os.now_ns()
@@ -427,14 +431,15 @@ _cmd_test(st,n uint,cmd str) int:
   groups=vec.new<SourceGroup>()
   defer: close_groups(&groups)
   stage_root=""
-  target=fl.target;compare=diff_tgt
-  if _is_clink(link_target)||auto_link:
+  target=fl.target;compare=if fl.diff: diff_tgt else: ""
+  direct_target=receipt.has_direct_link(target)||receipt.has_direct_link(compare);use direct=pkg_link.Direct{}
+  if _is_clink(link_target)||auto_link||direct_target:
    dirs.extend_slice(fl.link_dirs[..]);libs.extend_slice(fl.link_libs[..])
    plan=pkg_link.Plan{}
-   ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=auto_link&&!_is_clink(link_target))
+   ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=(auto_link||direct_target)&&!_is_clink(link_target))
+   if ready&&direct_target: plan.direct(&sp,fl.link_libs[..],&direct,compare.len!=0,fl.link_dirs.len!=0)
    if ready&&(auto_link||compare=="aarch64")&&(plan.has_inputs()||libs.len>0):
-    target="native"
-    compare=""
+    target="native";compare=""
    if ready&&(_is_clink(link_target)||_is_clink(target)):
     ready=plan.collect(&sp,fpath,&dirs,&libs,&groups,&stage_root)
    if !ready:
@@ -448,11 +453,12 @@ _cmd_test(st,n uint,cmd str) int:
   js_p = ""; dbin = ""; tr_p = if fl.trace: tmp_path(&sp, "trc", ".bin") else: ""
   entry_id = if run_main: sm.main_fn else: ast.NO
   bok=if use_interp: true else: _emit_target(&sp,&sm,entry_id,target,"0",fl.release,!run_main,fl.unchecked,
-   bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,reuse=reuse,verify_out=fl.verify_out)==0
+   bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,reuse=reuse,
+   verify_out=fl.verify_out,link=&direct)==0
   if bok&&fl.diff&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
    if _emit_target(&sp,&sm,ast.NO,compare,"0",fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
-    stage_root,reuse=reuse)!=0: bok=false
+    stage_root,reuse=reuse,link=&direct)!=0: bok=false
   if !bok:
    total += cases.len; failed += cases.len
    for ti..cases.len:

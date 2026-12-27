@@ -2,233 +2,160 @@
 /// Emits fixed-base image (`0x140000000`, `RELOCS_STRIPPED`, `NX_COMPAT = 0x0100`) with
 /// overflow-checked 32-bit RVA/offset arithmetic.
 
-import a64_asm: put16, put32, put64
-FILE_ALIGN = 0x200
-SECT_ALIGN = 0x1000
-IMAGE_BASE = 0x140000000
-DLL_NX_COMPAT = 0x0100
+import a64_asm: put16,put32,put64
+FILE_ALIGN=0x200
+SECT_ALIGN=0x1000
+IMAGE_BASE=0x140000000
+DLL_NX_COMPAT=0x0100
 
-_U32_MAX = 0xffffffff
-_DOS_SZ = 0x40
-_OPT_SZ = 0xf0
-_MACHINE_AMD64 = 0x8664
-_CHAR_EXE = 0x0023 // RELOCS_STRIPPED | EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
-_MAGIC_PE32P = 0x020b
-_SUBSYS_CUI = 3
-_SCN_TEXT = 0x60000020
-_SCN_RDATA = 0x40000040
-_SCN_DATA = 0xc0000040
-_SCN_IDATA = 0xc0000040
-_SCN_BSS = 0xc0000080
+_U32_MAX=0xffffffff
+_DOS_SZ=0x40
+_OPT_SZ=0xf0
+_MACHINE_AMD64=0x8664
+_CHAR_EXE=0x0023 // RELOCS_STRIPPED | EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+_MAGIC_PE32P=0x020b
+_SUBSYS_CUI=3
+_SCN_TEXT=0x60000020
+_SCN_RDATA=0x40000040
+_SCN_DATA=0xc0000040
+_SCN_IDATA=0xc0000040
+_SCN_BSS=0xc0000080
 
 struct PeLayout:
- text_rva, ro_rva, data_rva, idata_rva, iat_rva, bc_iat_rva, ws_iat_rva, text_off, ro_off, data_off, idata_off uint
- im IdMet
+ text_rva,ro_rva,data_rva,idata_rva,iat_rva,text_off,ro_off,data_off,idata_off uint
 
 _u32(v uint) uint !overflow:
- v <= _U32_MAX else overflow
+ v <=_U32_MAX else overflow
  v
 
-_add32(a, b uint) uint !overflow:
- a <= _U32_MAX && b <= _U32_MAX - a else overflow
- a + b
+pkg add32(a,b uint) uint !overflow:
+ a <=_U32_MAX&&b <=_U32_MAX - a else overflow
+ a+b
 
-_align32(v, a uint) uint !overflow:
- if a <= 1: return _u32(v)?
- rem = v % a
- if rem == 0: _u32(v)? else: _add32(v, a - rem)?
+pkg align32(v,a uint) uint !overflow:
+ if a <=1: return _u32(v)?
+ rem=v%a
+ if rem==0: _u32(v)? else: add32(v,a - rem)?
 
-_DLL_COUNT = 3
-_dll(i uint) str:
- if i == 0: "KERNEL32.dll" elif i == 1: "bcrypt.dll" else: "WS2_32.dll"
-
-struct Dlls: k32, bc, ws *Vec<str>
-
-Dlls._names(i uint) *Vec<str>:
- if i == 0: k32 elif i == 1: bc else: ws
-
-struct IdMet:
- dir_sz, ilt_off, iat_off, iat_sz, hn_off, tot uint
- tab, dll uint[_DLL_COUNT]
-
-_idata_metrics(dlls *Dlls) IdMet !overflow:
- im IdMet
- for d.._DLL_COUNT:
-  names = dlls._names(d)
-  if names.len == 0: continue
-  names.len <= (_U32_MAX / 8) - 1 else overflow
-  im.tab[d] = im.iat_sz
-  im.iat_sz = _add32(im.iat_sz, (names.len + 1) * 8)?
-  im.dir_sz += 20
- if im.dir_sz == 0: return im
- im.dir_sz += 20
- im.ilt_off = _align32(im.dir_sz, 8)?
- im.iat_off = _add32(im.ilt_off, im.iat_sz)?
- cur = _add32(im.iat_off, im.iat_sz)?
- for d.._DLL_COUNT:
-  if dlls._names(d).len == 0: continue
-  im.dll[d] = cur
-  cur = _align32(_add32(cur, _dll(d).len + 1)?, 2)?
- im.hn_off = cur
- for d.._DLL_COUNT:
-  names = dlls._names(d)
-  for i..names.len:
-   cur = _align32(_add32(cur, _add32(names[i].len, 3)?)?, 2)?
- im.tot = cur
- im
-
-_hdr_sz(has_data, has_idata bool) uint:
+_hdr_sz(has_data,has_idata bool) uint:
  // 64 (DOS) + 4 (PE) + 20 (COFF) + 240 (Opt64) + nsects * 40
- ns = 3 + (if has_data: 1 else: 0) + (if has_idata: 1 else: 0)
- if ns <= 4: 0x200 else: 0x400
+ ns=3+(if has_data: 1 else: 0)+(if has_idata: 1 else: 0)
+ if ns <=4: 0x200 else: 0x400
 
-compute_layout(text_len, ro_len, data_len, bss_len uint, dlls *Dlls) PeLayout !overflow:
- has_data = data_len > 0
- im = _idata_metrics(dlls)?
- has_idata = im.tot > 0
- hsz = _hdr_sz(has_data, has_idata)
- text_rva = SECT_ALIGN
- text_vsz = _u32(if text_len == 0: 1 else: text_len)?
- text_rsz = _align32(text_vsz, FILE_ALIGN)?
- text_off = hsz
+compute_layout(text_len,ro_len,data_len,bss_len uint,im *pe_iat.Plan) PeLayout !overflow:
+ has_data=data_len > 0
+ has_idata=im.tot > 0
+ hsz=_hdr_sz(has_data,has_idata)
+ text_rva=SECT_ALIGN
+ text_vsz=_u32(if text_len==0: 1 else: text_len)?
+ text_rsz=align32(text_vsz,FILE_ALIGN)?
+ text_off=hsz
 
- ro_rva = _align32(_add32(text_rva, text_vsz)?, SECT_ALIGN)?
- ro_vsz = _u32(if ro_len == 0: 1 else: ro_len)?
- ro_off = _add32(text_off, text_rsz)?
- ro_rsz = _align32(ro_vsz, FILE_ALIGN)?
- prev_rva = _add32(ro_rva, ro_vsz)?
- prev_off = _add32(ro_off, ro_rsz)?
+ ro_rva=align32(add32(text_rva,text_vsz)?,SECT_ALIGN)?
+ ro_vsz=_u32(if ro_len==0: 1 else: ro_len)?
+ ro_off=add32(text_off,text_rsz)?
+ ro_rsz=align32(ro_vsz,FILE_ALIGN)?
+ prev_rva=add32(ro_rva,ro_vsz)?
+ prev_off=add32(ro_off,ro_rsz)?
 
- data_rva = 0; data_off = 0
+ data_rva=0;data_off=0
  if has_data:
-  data_rva = _align32(prev_rva, SECT_ALIGN)?
-  dv = _u32(data_len)?
-  data_off = prev_off
-  dr = _align32(dv, FILE_ALIGN)?
-  prev_rva = _add32(data_rva, dv)?
-  prev_off = _add32(data_off, dr)?
+  data_rva=align32(prev_rva,SECT_ALIGN)?
+  dv=_u32(data_len)?
+  data_off=prev_off
+  dr=align32(dv,FILE_ALIGN)?
+  prev_rva=add32(data_rva,dv)?
+  prev_off=add32(data_off,dr)?
 
- iat_rel = im.iat_off; idata_vsz = im.tot
- idata_rva = 0; iat_rva = 0; bc_iat_rva = 0; ws_iat_rva = 0; idata_off = prev_off
+ iat_rel=im.iat_off;idata_vsz=im.tot
+ idata_rva=0;iat_rva=0;idata_off=prev_off
  if has_idata:
-  idata_rva = _align32(prev_rva, SECT_ALIGN)?
-  iat_rva = _add32(idata_rva, iat_rel)?
-  if dlls.bc.len > 0: bc_iat_rva = _add32(iat_rva, im.tab[1])?
-  if dlls.ws.len > 0: ws_iat_rva = _add32(iat_rva, im.tab[2])?
-  ir = _align32(idata_vsz, FILE_ALIGN)?
-  prev_rva = _add32(idata_rva, idata_vsz)?
-  prev_off = _add32(idata_off, ir)?
- _= _u32(prev_off)?
+  idata_rva=align32(prev_rva,SECT_ALIGN)?
+  iat_rva=add32(idata_rva,iat_rel)?
+  ir=align32(idata_vsz,FILE_ALIGN)?
+  prev_rva=add32(idata_rva,idata_vsz)?
+  prev_off=add32(idata_off,ir)?
+ _=_u32(prev_off)?
 
- bss_rva = _align32(prev_rva, SECT_ALIGN)?
- bss_vsz = _align32(_u32(if bss_len < 16: 16 else: bss_len)?, 16)?
- _= _align32(_add32(bss_rva, bss_vsz)?, SECT_ALIGN)?
- if !has_data: data_rva = bss_rva
+ bss_rva=align32(prev_rva,SECT_ALIGN)?
+ bss_vsz=align32(_u32(if bss_len < 16: 16 else: bss_len)?,16)?
+ _=align32(add32(bss_rva,bss_vsz)?,SECT_ALIGN)?
+ if !has_data: data_rva=bss_rva
  PeLayout{
   text_rva=text_rva ro_rva=ro_rva data_rva=data_rva
-  idata_rva=idata_rva iat_rva=iat_rva bc_iat_rva=bc_iat_rva ws_iat_rva=ws_iat_rva im=im
+  idata_rva=idata_rva iat_rva=iat_rva
   text_off=text_off ro_off=ro_off data_off=data_off idata_off=idata_off
  }
 
-_pad_off(b *Buf, off uint):
+_pad_off(b *Buf,off uint):
  while b.len < off: b.push_byte(0)
 
-_put_sect(b *Buf, nm str, vsz, rva, rsz, roff, ch uint):
- n = if nm.len < 8: nm.len else: 8
+_put_sect(b *Buf,nm str,vsz,rva,rsz,roff,ch uint):
+ n=if nm.len < 8: nm.len else: 8
  for i..n: b.push_byte(nm[i])
  for _i..(8 - n): b.push_byte(0)
- put32(b, vsz); put32(b, rva); put32(b, rsz); put32(b, roff)
- put32(b, 0); put32(b, 0); put16(b, 0); put16(b, 0); put32(b, ch)
+ put32(b,vsz);put32(b,rva);put32(b,rsz);put32(b,roff)
+ put32(b,0);put32(b,0);put16(b,0);put16(b,0);put32(b,ch)
 
-_name(b *Buf, s str):
- b.push(s); b.push_byte(0)
- if (b.len & 1) != 0: b.push_byte(0)
+emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan) Buf !overflow uses alloc mem:
+ has_data=data.len > 0
+ has_idata=im.tot > 0
+ nsect=3+(if has_data: 1 else: 0)+(if has_idata: 1 else: 0)
+ hsz=_hdr_sz(has_data,has_idata)
+ text_vsz=_u32(if text.len==0: 1 else: text.len)?
+ text_rsz=align32(text_vsz,FILE_ALIGN)?
+ ro_vsz=_u32(if ro.len==0: 1 else: ro.len)?
+ ro_rsz=align32(ro_vsz,FILE_ALIGN)?
+ data_rsz=if has_data: align32(_u32(data.len)?,FILE_ALIGN)? else: 0
+ idata_vsz=im.tot
+ idata_rsz=if has_idata: align32(idata_vsz,FILE_ALIGN)? else: 0
+ bss_prev=0
+ if has_idata: bss_prev=add32(l.idata_rva,idata_vsz)?
+ elif has_data: bss_prev=add32(l.data_rva,_u32(data.len)?)?
+ else: bss_prev=add32(l.ro_rva,ro_vsz)?
+ bss_rva=align32(bss_prev,SECT_ALIGN)?
+ bss_vsz=align32(_u32(if bss_len < 16: 16 else: bss_len)?,16)?
+ img_sz=align32(add32(bss_rva,bss_vsz)?,SECT_ALIGN)?
+ total=add32(l.idata_off,idata_rsz)?
+ entry_rva=add32(l.text_rva,entry_off)?
+ init_sz=add32(add32(ro_rsz,data_rsz)?,idata_rsz)?
+ idata=im.emit(l.idata_rva)
 
-_build_idata(idata_rva uint, im *IdMet, dlls *Dlls) Buf:
- if im.tot == 0: return str.buf_new()
- out = str.buf_with_cap(im.tot)
- for d.._DLL_COUNT:
-  if im.dll[d] == 0: continue
-  put32(&out, idata_rva + im.ilt_off + im.tab[d]); put32(&out, 0); put32(&out, 0)
-  put32(&out, idata_rva + im.dll[d]); put32(&out, idata_rva + im.iat_off + im.tab[d])
- _pad_off(&out, im.ilt_off) // Includes the terminating null descriptor.
- for _t..2:
-  cur = im.hn_off
-  for d.._DLL_COUNT:
-   names = dlls._names(d)
-   if names.len == 0: continue
-   for i..names.len:
-    put64(&out, idata_rva + cur)
-    cur += 3 + names[i].len
-    cur += cur & 1
-   put64(&out, 0)
- for d.._DLL_COUNT:
-  if im.dll[d] != 0: _name(&out, _dll(d))
- for d.._DLL_COUNT:
-  names = dlls._names(d)
-  for i..names.len { put16(&out, 0); _name(&out, names[i]) }
- out
-
-emit_pe(l *PeLayout, entry_off uint, text, ro, data str, bss_len uint, dlls *Dlls) Buf !overflow uses alloc mem:
- has_data = data.len > 0
- im = &l.im
- has_idata = im.tot > 0
- nsect = 3 + (if has_data: 1 else: 0) + (if has_idata: 1 else: 0)
- hsz = _hdr_sz(has_data, has_idata)
- text_vsz = _u32(if text.len == 0: 1 else: text.len)?
- text_rsz = _align32(text_vsz, FILE_ALIGN)?
- ro_vsz = _u32(if ro.len == 0: 1 else: ro.len)?
- ro_rsz = _align32(ro_vsz, FILE_ALIGN)?
- data_rsz = if has_data: _align32(_u32(data.len)?, FILE_ALIGN)? else: 0
- idata_vsz = im.tot
- idata_rsz = if has_idata: _align32(idata_vsz, FILE_ALIGN)? else: 0
- bss_prev = 0
- if has_idata: bss_prev = _add32(l.idata_rva, idata_vsz)?
- elif has_data: bss_prev = _add32(l.data_rva, _u32(data.len)?)?
- else: bss_prev = _add32(l.ro_rva, ro_vsz)?
- bss_rva = _align32(bss_prev, SECT_ALIGN)?
- bss_vsz = _align32(_u32(if bss_len < 16: 16 else: bss_len)?, 16)?
- img_sz = _align32(_add32(bss_rva, bss_vsz)?, SECT_ALIGN)?
- total = _add32(l.idata_off, idata_rsz)?
- entry_rva = _add32(l.text_rva, entry_off)?
- init_sz = _add32(_add32(ro_rsz, data_rsz)?, idata_rsz)?
- idata = _build_idata(l.idata_rva, im, dlls)
-
- b = str.buf_with_cap(total)
+ b=str.buf_with_cap(total)
  // 64-byte DOS header
  b.push("MZ")
  for _i..58: b.push_byte(0)
- put32(&b, _DOS_SZ)
+ put32(&b,_DOS_SZ)
  // PE signature + 20-byte COFF header
- b.push("PE"); b.push_byte(0); b.push_byte(0)
- put16(&b, _MACHINE_AMD64); put16(&b, nsect)
- put32(&b, 0); put32(&b, 0); put32(&b, 0)
- put16(&b, _OPT_SZ); put16(&b, _CHAR_EXE)
+ b.push("PE");b.push_byte(0);b.push_byte(0)
+ put16(&b,_MACHINE_AMD64);put16(&b,nsect)
+ put32(&b,0);put32(&b,0);put32(&b,0)
+ put16(&b,_OPT_SZ);put16(&b,_CHAR_EXE)
  // Optional64 header (240 bytes)
- put16(&b, _MAGIC_PE32P); b.push_byte(1); b.push_byte(0)
- put32(&b, text_rsz); put32(&b, init_sz); put32(&b, bss_vsz)
- put32(&b, entry_rva); put32(&b, l.text_rva)
- put64(&b, IMAGE_BASE); put32(&b, SECT_ALIGN); put32(&b, FILE_ALIGN)
- put16(&b, 6); put16(&b, 0); put16(&b, 0); put16(&b, 0); put16(&b, 6); put16(&b, 0)
- put32(&b, 0); put32(&b, img_sz); put32(&b, hsz); put32(&b, 0)
- put16(&b, _SUBSYS_CUI); put16(&b, DLL_NX_COMPAT)
- put64(&b, 0x100000); put64(&b, 0x4000); put64(&b, 0x100000); put64(&b, 0x1000)
- put32(&b, 0); put32(&b, 16)
+ put16(&b,_MAGIC_PE32P);b.push_byte(1);b.push_byte(0)
+ put32(&b,text_rsz);put32(&b,init_sz);put32(&b,bss_vsz)
+ put32(&b,entry_rva);put32(&b,l.text_rva)
+ put64(&b,IMAGE_BASE);put32(&b,SECT_ALIGN);put32(&b,FILE_ALIGN)
+ put16(&b,6);put16(&b,0);put16(&b,0);put16(&b,0);put16(&b,6);put16(&b,0)
+ put32(&b,0);put32(&b,img_sz);put32(&b,hsz);put32(&b,0)
+ put16(&b,_SUBSYS_CUI);put16(&b,DLL_NX_COMPAT)
+ put64(&b,0x100000);put64(&b,0x4000);put64(&b,0x100000);put64(&b,0x1000)
+ put32(&b,0);put32(&b,16)
  for idx..16:
-  if has_idata && idx == 1 { put32(&b, l.idata_rva); put32(&b, im.dir_sz) }
-  elif has_idata && idx == 12 { put32(&b, l.iat_rva); put32(&b, im.iat_sz) }
-  else { put32(&b, 0); put32(&b, 0) }
+  if has_idata&&idx==1 {put32(&b,l.idata_rva);put32(&b,im.dir_sz)}
+  elif has_idata&&idx==12 {put32(&b,l.iat_rva);put32(&b,im.iat_sz)}
+  else {put32(&b,0);put32(&b,0)}
  // Section headers
- _put_sect(&b, ".text", text_vsz, l.text_rva, text_rsz, l.text_off, _SCN_TEXT)
- _put_sect(&b, ".rdata", ro_vsz, l.ro_rva, ro_rsz, l.ro_off, _SCN_RDATA)
- if has_data: _put_sect(&b, ".data", data.len, l.data_rva, data_rsz, l.data_off, _SCN_DATA)
- if has_idata: _put_sect(&b, ".idata", idata_vsz, l.idata_rva, idata_rsz, l.idata_off, _SCN_IDATA)
- _put_sect(&b, ".bss", bss_vsz, bss_rva, 0, 0, _SCN_BSS)
+ _put_sect(&b,".text",text_vsz,l.text_rva,text_rsz,l.text_off,_SCN_TEXT)
+ _put_sect(&b,".rdata",ro_vsz,l.ro_rva,ro_rsz,l.ro_off,_SCN_RDATA)
+ if has_data: _put_sect(&b,".data",data.len,l.data_rva,data_rsz,l.data_off,_SCN_DATA)
+ if has_idata: _put_sect(&b,".idata",idata_vsz,l.idata_rva,idata_rsz,l.idata_off,_SCN_IDATA)
+ _put_sect(&b,".bss",bss_vsz,bss_rva,0,0,_SCN_BSS)
  // Payloads
- _pad_off(&b, l.text_off); if text.len > 0: b.push(text)
- _pad_off(&b, l.ro_off); if ro.len > 0: b.push(ro)
- if has_data { _pad_off(&b, l.data_off); b.push(data) }
- if has_idata { _pad_off(&b, l.idata_off); b.push(idata.as_str()) }
- _pad_off(&b, total)
+ _pad_off(&b,l.text_off);if text.len > 0: b.push(text)
+ _pad_off(&b,l.ro_off);if ro.len > 0: b.push(ro)
+ if has_data {_pad_off(&b,l.data_off);b.push(data)}
+ if has_idata {_pad_off(&b,l.idata_off);b.push(idata.as_str())}
+ _pad_off(&b,total)
  idata.close()
  b

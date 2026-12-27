@@ -35,13 +35,12 @@ emit_call(g *XGen, eid uint, ex ast.Expr, dst uint) uses alloc mem:
  if ei.rk == RK_PUSH_FSTR: fstr_push.emit_x64(g, ex, ei, ci)
  elif ci.rk==RK_FN||ci.rk==RK_METHOD {if !x64_opt4.try_inline_vec_call(g,eid,ex,ei,ci,dst): _emit_fn_call(g,ex,ei,ci,dst)}
  elif ci.rk == RK_IFACE_CALL: _emit_iface_call(g, ex, ei, ci, dst)
- elif ci.rk == RK_EXTERN: set_err(g, "x86_64 backend does not support extern calls")
+ elif ci.rk==RK_EXTERN: x64_win_ffi.emit(g,ex,ei,ci.r1,dst)
  elif ci.rk == RK_BUILTIN: _emit_bi(g, ex, ei.ty, ci.r1, ci.r2, dst)
  elif ci.rk == RK_ENUM_VAL: _emit_enum_call(g, ex, ei, ci.r1, ci.r2, dst)
  else: _emit_ind_call(g, ex, ci.ty, dst)
  if g.clean.len > cb: drop_temp.x64_finish_call(g, ex, cb, ei.fallible)
  emit_expr_acts(g, eid)
-
 _SLOT_ADDR = (1 as uint) << 62; _SLOT_IMM = (1 as uint) << 61; _SLOT_REG = (1 as uint) << 60; _SLOT_MASK = _SLOT_REG - 1
 _is_cs_reg(w bool, r uint) bool: r == RBX || (r >= R12 && r <= R15) || (w && (r == RDI || r == RSI))
 _last_impure(sm *Sema, ex ast.Expr) uint { m = 0; for i..ex.ival { if !x64_opt.is_call_free(sm, sm.ctx.cargs[ex.d + i].val): m = i + 1 }; m }
@@ -208,7 +207,8 @@ _emit_ind_call(g *XGen, ex ast.Expr, cty_id, dst uint):
  li = _last_impure(g.sm, ex)
  for i..ex.ival { pt = if i < cty.b: g.sm.tids[cty.a + i] else: ast.NO; slots.push(_eval_arg_slot(g, g.sm.ctx.cargs[ex.d + i].val, pt, sret_d, i + 1 >= li)) }
  _dispatch_slots(g, &slots, true, fns, 0, 0)
- if has_sret: fp_addr(g, RAX, sret_d)
+ if has_sret: fp_addr(g,RAX,sret_d)
+ elif g.is_win&&!is_cl&&g.sm.externs.len!=0: norm_reg(g,RAX,rt)
 _emit_enum_call(g *XGen, ex ast.Expr, ei ExprInfo, eid, vi, dst uint):
  en = g.sm.enums[eid]
  if !en.is_tagged { g.a.mov_ri64(RAX, vi); return }
