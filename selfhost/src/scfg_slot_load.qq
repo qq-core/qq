@@ -2,6 +2,13 @@
 import ast.*;import tys.*;import scfg_sum_util.*
 import safety_flags;import safety_util;import std/str
 
+// A value removed from a Vec slot does not depend on the slot when its payload is Send.
+_taken_vec_slot(sm *Sema,fid uint) bool:
+ f const *FnInfo=&sm.fns[fid]
+ if f.recv>=sm.structs.len||f.par_n!=1||sm.fparams[f.par_s].ty!=T_U64: return false
+ s const *SInfo=&sm.structs[f.recv]
+ s.module==f.module&&s.is_mono&&s.orig_mod==f.module&&s.orig_name=="Vec"&&s.orig_n==1&&sm.tids[s.orig_s]==f.ret&&safety_util.std_short_name(sm.ctx,s.module)=="vec"
+
 _uninit_payload(sm *Sema,fid,ty uint,name str) bool:
  if !safety_flags.is_uninit_method(sm,fid,name): return false
  f const *FnInfo=&sm.fns[fid];si const *SInfo=&sm.structs[f.recv]
@@ -55,6 +62,7 @@ pkg owned_slot_result(sm *Sema,fid uint,result ScfgFnSum) ScfgFnSum uses alloc:
  if ty==NO||ty==T_ERR||f.fallible||f.err_n!=0: return result
  independent=if f.name=="take_live":
   _uninit_payload(sm,fid,ty,"take_live")&&safety_util.is_send_ty0(sm,ty)
+ elif f.name=="_take_slot": _taken_vec_slot(sm,fid)&&safety_util.is_send_ty0(sm,ty)
  elif f.name in "pop","clone": safety_flags.std_owned_transfer(sm,fid,true)
  elif f.name=="replace"&&f.par_n==1&&sm.fparams[f.par_s].ty==ty:
   safety_flags.cell_method_elem(sm,fid,"Cell","replace")==ty&&safety_util.is_send_ty0(sm,ty)

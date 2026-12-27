@@ -26,6 +26,18 @@ fn uninit_payload(c: &Checked, sig: &FnSig, ty: TyId) -> Option<StructId> {
         && record.generic_origin.as_ref().is_some_and(|(_, _, args)| args.as_slice() == [ty])).then_some(sid)
 }
 
+// A value removed from a Vec slot does not depend on the slot when its payload is Send.
+fn taken_vec_slot(c: &Checked, sig: &FnSig) -> Option<TyId> {
+    let sid = sig.recv?;
+    let s = &c.types.structs[sid.0 as usize];
+    let (module, name, args) = s.generic_origin.as_ref()?;
+    let [item] = args.as_slice() else { return None };
+    (*module == sig.module && s.module == sig.module && name == "Vec"
+        && std_short_name(&c.program.modules, *module) == Some("vec")
+        && matches!(sig.params.as_slice(), [(_, i, _)] if *i == c.types.u64_)
+        && sig.ret == *item).then_some(*item)
+}
+
 // A moved Send payload or an additional SDK reference owns its result.
 // Keep the receiver effects and every other source in the summary.
 pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary) -> FnSummary {
@@ -34,6 +46,7 @@ pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary)
         return result;
     }
     let payload = match sig.name.as_str() {
+        "_take_slot" => taken_vec_slot(c, sig),
         "take_live" if uninit_payload(c, sig, sig.ret).is_some() => Some(sig.ret),
         "pop" | "swap_remove" | "take" | "into_iter" | "next" => std_vec_payload(&c.types, &c.program.modules, sig),
         "clone" => std_clone_payload(&c.types, &c.program.modules, sig),

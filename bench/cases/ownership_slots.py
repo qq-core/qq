@@ -63,6 +63,15 @@ main() uses alloc:
  v.reserve(20)
  assert(size(&v,1)==3)
 """),
+    _case("set_heap_owner", """import std/str
+import std/vec
+struct Entry: buf str.Buf
+main() uses alloc:
+ v=vec.new<Entry>()
+ v.push(Entry{str.buf_from("old-0123456789abcdefghijklmnop")})
+ v.set(0,Entry{str.buf_from("next-0123456789abcdefghijklmnop")})
+ assert(v[0].buf.len==31)
+"""),
     _case("pending", "import std/vec\n" + _TRACE + """struct Triple: a,b,c Leaf
 
 gate(ok bool) Leaf!bad uses state:
