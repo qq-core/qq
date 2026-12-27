@@ -11,31 +11,33 @@ _back_edge(d verify_x64_decode.XDec,off uint) bool:
  delta=(d.len as int)+d.imm
  delta<=0&&delta>=0-(off as int)
 
-_back_jump(body str) bool:
+_back_jumps_fit(body str,budget uint) bool:
  off=0
  while off<body.len:
   d=verify_x64_decode.decode(body.ptr,off,body.len)
-  if !d.ok||d.len==0: return true
-  if d.kind==verify_x64_decode.XK_JMP&&_back_edge(d,off): return true
+  if !d.ok||d.len==0: return false
+  if d.kind==verify_x64_decode.XK_JMP&&_back_edge(d,off):
+   if budget==0: return false
+   budget--
   off+=d.len
- false
+ true
 
-// Keep a direct SIMD reduction or reciprocal multiply. If its loop back
-// edges are all conditional, keep it when MIR adds an unconditional one.
-// Inspect instructions only on a size win or tie.
+// Keep a direct SIMD reduction or reciprocal multiply. When the direct
+// body has a conditional latch, cap unconditional back edges at its count.
+// A second loop may already have an unconditional back edge.
 _scalar(body,replacement str) bool:
  off=0
  conditional=false
- jump=false
+ jumps=0
  while off<body.len:
   d=verify_x64_decode.decode(body.ptr,off,body.len)
   if !d.ok||d.len==0||d.kind==verify_x64_decode.XK_MUL: return false
   if d.xmask!=0&&d.kind!=verify_x64_decode.XK_XMM_LOAD: return false
   if (d.kind in verify_x64_decode.XK_JCC,verify_x64_decode.XK_JMP)&&_back_edge(d,off):
    if d.kind==verify_x64_decode.XK_JCC: conditional=true
-   else: jump=true
+   else: jumps++
   off+=d.len
- !conditional||jump||!_back_jump(replacement)
+ !conditional||_back_jumps_fit(replacement,jumps)
 
 pkg struct Body: fid uint,code Buf,fixes Vec<Fix>
 Body.close() uses alloc {code.close();fixes.close()}

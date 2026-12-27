@@ -249,3 +249,23 @@ main() int uses io:
  f fn(uint,uint,uint,uint,uint) bool=absent
  f(arg(1).len,1,2,3,4) as int
 ",1)
+
+test "MIR preserves a conditional latch alongside an unconditional back edge":
+ _check(r"struct Weight: x uint,on bool,y uint
+fold(s str,p Weight,seed uint) uint:
+ a=seed
+ for i..s.len:
+  if p.on: a+=p.x*(s[i] as uint)
+  else: a^=(s[i] as uint)+p.y
+ n=p.y&3
+ more=n!=0
+ while more:
+  a^=n
+  n--
+  more=n!=0
+ a
+main() int uses io:
+ f fn(str,Weight,uint) uint=fold
+ n=arg(2).len
+ f(arg(1),Weight{n,n!=0,arg(3).len},7) as int
+",0)
