@@ -161,9 +161,9 @@ is_utf8(s str) bool:
 hash(s str) { h=0xcbf29ce484222325; for b in s { h^=b; h*=0x100000001b3 }; h }
 /// Parses exactly eight decimal digits at offset i, without separators.
 read_digits8(s str,i uint) ?uint:
- if i>s.len||s.len-i<8: return none
- d=trust { _u64_le(s.ptr,i) }^str_int.EIGHT_ZEROS
- if str_int.nondigits(d)!=0: none else: str_int.swar8(d)
+ if s.len>=8&&i<s.len-7:
+  d=str_scan.u64_at(s,i)^str_int.EIGHT_ZEROS;if str_int.nondigits(d)==0: return str_int.swar8(d)
+ none
 /// Parses an unsigned decimal integer without allocation. Allows `_` separators and checks overflow.
 parse_u64(s str) uint!badint:
  n=s.len; n>0 else badint
