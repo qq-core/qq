@@ -143,11 +143,13 @@ _liveness(cp const *byte, ip const *XInsn, m, tu uint, has_j bool, lin, lout, ir
     elif k == XI_RET { lo = 0 }
    lout[i] = lo; lo = rd | (lo & ~wr); lin[i] = lo
   return
- // Single reverse pass computes (ird, iwr) and pass 1 simultaneously. Acyclic CFGs finish here.
- lin[m] = _ALL; lout[m] = _ALL; next_in = _ALL; has_back = false; max_b = 0; i = m
+ // Forward edges have known inputs on the first reverse scan. Only back edges need another pass.
+ lin[m]=_ALL;lout[m]=_ALL;next_in=_ALL;head=0;last=m;i=m
  while i > 0:
   i--; p = &ip[i]; k = p.kind
-  if k == XI_DEAD { ird[i] = 0; iwr[i] = 0; lout[i] = next_in; lin[i] = next_in; continue }
+  if k==XI_DEAD:
+   if head!=0 {ird[i]=0;iwr[i]=0}
+   lout[i]=next_in;lin[i]=next_in;continue
   rd = 0; wr = 0; lo = next_in
   if k == XI_MOV_RR || k == XI_LEA || k == XI_LOAD || k == XI_LOAD_S || k == XI_MOVZX8 || k == XI_MOV32 { rd = 1 << (p.r2 as uint); wr = 1 << (p.r1 as uint) }
   elif k == XI_STORE { rd = (1 << (p.r1 as uint)) | (1 << (p.r2 as uint)) }
@@ -156,23 +158,37 @@ _liveness(cp const *byte, ip const *XInsn, m, tu uint, has_j bool, lin, lout, ir
   elif k == XI_ALU_RI { rd = 1 << (p.r1 as uint); wr = (if (p.sz as uint) != ALU_CMP: 1 << (p.r1 as uint) else: 0) | _FL }
   elif k == XI_TEST { rd = (1 << (p.r1 as uint)) | (1 << (p.r2 as uint)); wr = _FL }
   elif k == XI_CMP_M { rd = if p.sz <= 1: (1 << (p.r1 as uint)) | (1 << (p.r2 as uint)) else: 1 << (p.r1 as uint); wr = _FL }
-  elif k == XI_JMP32 || k == XI_JMP8 { t = p.aux as uint; if t > i { lo = lin[t] } else { lo = 0; if !has_back { has_back = true; max_b = i + 1 } } }
-  elif k == XI_JCC32 || k == XI_JCC8 { rd = _FL; t = p.aux as uint; if t > i { lo = next_in | lin[t] } else { if !has_back { has_back = true; max_b = i + 1 } } }
+  elif k>=XI_JMP32&&k<=XI_JCC8:
+   if k==XI_JCC32||k==XI_JCC8: rd=_FL else: lo=0
+   t=p.aux as uint
+   if t>i: lo|=lin[t] elif head==0: head=i+1
+   // Branches write no registers. Use their write slots to link earlier branches by index plus one.
+   if head!=0:
+    if last!=m: iwr[last]=i+1
+    last=i
   else:
    rd, wr = _insn_rw(cp, p)
    if k == XI_SETCC { nx = _next_in_block(ip, m, i, is_tgt); if nx < m && ip[nx].kind == XI_MOVZX8 && ip[nx].r1 == p.r1 && ip[nx].r2 == p.r1 { rd = _FL; wr = 1 << (p.r1 as uint) } }
    elif k == XI_RET { lo = 0 }
-  ird[i] = rd; iwr[i] = wr
-  li = rd | (lo & ~wr); lout[i] = lo; lin[i] = li; next_in = li
- if !has_back: return
+  if head!=0 {ird[i]=rd;iwr[i]=wr}
+  li=rd|(lo&~wr);lout[i]=lo;lin[i]=li;next_in=li
+ if head==0: return
  for _it..19:
-  chg = false; i = max_b; next_in = lin[max_b]
-  while i > 0:
-   i--; k = ip[i].kind
-   lo = if k <= XI_JCC8 { if k == XI_JMP32 || k == XI_JMP8: lin[ip[i].aux as uint] elif k == XI_JCC32 || k == XI_JCC8: next_in | lin[ip[i].aux as uint] else: next_in } elif k == XI_RET: 0 else: next_in
-   li = ird[i] | (lo & ~iwr[i]); lout[i] = lo
-   if li != lin[i] { lin[i] = li; chg = true }
-   next_in = li
+  chg=false;cursor=head
+  while cursor!=0:
+   i=cursor-1;cursor=iwr[i]
+   lo=lin[ip[i].aux as uint]
+   if ird[i]!=0: lo|=lin[i+1]
+   lout[i]=lo;li=lo|ird[i]
+   if li==lin[i]: continue
+   lin[i]=li;chg=true
+   // Propagate only until the fallthrough input is unchanged or the next branch takes over.
+   while i>cursor:
+    i--
+    if ip[i].kind==XI_RET: break
+    lout[i]=li;li=ird[i]|(li&~iwr[i])
+    if li==lin[i]: break
+    lin[i]=li
   if !chg: return
  for i..m { lin[i] = _ALL; lout[i] = _ALL } // No fixed point yet. Preserve every register and flags.
 
