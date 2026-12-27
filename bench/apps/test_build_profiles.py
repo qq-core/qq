@@ -68,7 +68,7 @@ class ReleaseProfileTest(unittest.TestCase):
         artifact.write_bytes(b"hyper")
         args = SimpleNamespace(qq="qq", cpus=[0], c_prefix=None)
         with patch.object(build.sp, "run") as run, patch.object(build, "rust_tool", side_effect=Path):
-            record = build.build(self.work, "hyper", args, {"rust/src/main.rs": 1, "check.py": 1}, {})
+            record = build.build(self.work, "hyper", args, {"rust/src/main.rs": 1, "check.py": 1}, {}, go=None)
         flags = [f"{build.ROOT}=.", f"{self.work}=./out", f"{self.work / 'cache'}=./cargo"]
         child = self.check_settings(run.call_args_list[0], "\x1f".join("--remap-path-prefix=" + f for f in flags))
         self.assertEqual(child["RUSTC"], "rustc")
