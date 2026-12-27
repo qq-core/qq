@@ -178,6 +178,16 @@ key_mi_buf(buf []byte, mi uint, name str, sp *Pool) str uses alloc mem:
   return _write_mi(buf.ptr, mi, name)
  _write_mi(sp.alloc_bytes(8 + name.len), mi, name)
 
+// A lookup borrows a module key only until the next lookup.
+pkg struct LookupKey: buf byte[128],spill Buf
+LookupKey.close() uses alloc: spill.close()
+pkg LookupKey.make(mi uint,name str) str uses alloc mem:
+ if name.len<=buf.len-8: return _write_mi(buf.ptr,mi,name)
+ n=8+name.len
+ assert(n>=name.len)
+ spill.reserve(n)
+ _write_mi(spill.ptr,mi,name)
+
 key_mi2(sp *Pool, mi uint, a str, b str) str uses alloc mem:
  first=9+a.len; tot=first+b.len; assert(first>=a.len&&tot>=first)
  p=sp.alloc_bytes(tot)

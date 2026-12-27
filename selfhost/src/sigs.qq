@@ -119,13 +119,9 @@ push_mod_hdr_p(ctx *Ctx,m Mod,lines bool,pref str,sb *Buf,show_reexports bool=tr
  else { sb.push(m.name); sb.push(".qq\n") }
  if show_reexports: sigs_reexports.push(ctx,m,SigsOpts{=lines},sb)
 
-lookup_fn_id(sm *Sema,mi uint,fd FnDecl) uint uses alloc mem:
+lookup_fn_id(sm const *Sema,mi uint,fd FnDecl,skip_generic bool=false) uint uses alloc mem:
  if fd.rtp_n!=0||fd.tp_n!=0: return NO
- kb byte[128]
- if fd.recv.len==0: return sm.fn_map.get(key_mi_buf(kb,mi,fd.name,&sm.ctx.sp)) ?? NO
- k=key_mi_buf(kb,mi,fd.recv,&sm.ctx.sp)
- sid=if s=sm.struct_map.get(k): s elif eid=sm.enum_map.get(k): RECV_ENUM|eid else: return NO
- sm.method_map.get(key_mi_buf(kb,sid,fd.name,&sm.ctx.sp)) ?? NO
+ imports.lookup_fn(sm,mi,fd.recv,fd.name,skip_generic) ??NO
 
 /// Formatted signatures with `--no-deps`, `--no-std`, `--pub`, `--layout`, `--lines`, and `--json`.
 format_sigs_opts(sm *Sema, opts SigsOpts) Buf uses alloc mem:

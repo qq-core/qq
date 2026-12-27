@@ -22,25 +22,18 @@ _method(sm const *Sema,lib *Library,sp *Pool,mi uint,recv,name str) bool uses al
  if i=sm.gmethod_map.get(key_mi2(sp,mi,recv,name)):
   _add(lib,sm.ctx,sm.gmethods[i])
   return true
- kb byte[128]; k=key_mi_buf(kb,mi,recv,sp)
- rid=if sid=sm.struct_map.get(k): sid elif eid=sm.enum_map.get(k): RECV_ENUM|eid else: return false
- fid=sm.method_map.get(key_mi_buf(kb,rid,name,sp)) else return false
+ fid=imports.lookup_fn(sm,mi,recv,name) else return false
  lib.fids.push(fid)
  true
-
-_module(sm const *Sema,sp *Pool,mi uint,q str) uint uses alloc mem:
- kb byte[128]
- sm.alias_map.get(key_mi_buf(kb,mi,q,sp)) ?? (sm.mod_map.get(q) ?? NO)
 
 _receiver(sm const *Sema,lib *Library,sp *Pool,mi uint,mod,recv,name str) uses alloc mem:
  if recv.len==0: return
  target=NO
- if mod.len>0: target=_module(sm,sp,mi,mod)
+ if mod.len>0: target=sm.lookup_mod(mi,mod)
  else:
   if _method(sm,lib,sp,mi,recv,name): return
-  kb byte[128]; k=key_mi_buf(kb,mi,recv,sp)
-  target=imports.imported(sm,mi,recv,k,imports.PK_TYPE)
-  if target==NO: target=imports.imported(sm,mi,recv,k,imports.PK_GTYPE)
+  target=imports.imported(sm,mi,recv,imports.PK_TYPE,false)
+  if target==NO: target=imports.imported(sm,mi,recv,imports.PK_GTYPE,false)
   if target==NO: target=imports.resolve_prelude(sm,mi,recv,imports.PK_ANY)
  if target!=NO && !imports.hidden(sm.ctx,mi,target,recv) && !is_priv(name): _=_method(sm,lib,sp,target,recv,name)
 
@@ -52,13 +45,13 @@ _follow(sm const *Sema,lib *Library,sp *Pool,mi uint,c refs.CalRef) uses alloc m
   if recv=c.recv:
    _receiver(sm,lib,sp,mi,c.recv_mod,recv,name)
    return
-  target=_module(sm,sp,mi,c.qual)
+  target=sm.lookup_mod(mi,c.qual)
   if target==NO && is_upper(c.qual): _receiver(sm,lib,sp,mi,"",c.qual,name)
   if target==NO || imports.hidden(sm.ctx,mi,target,name): return
  else:
   if recv=c.recv: if _method(sm,lib,sp,mi,recv,name): return
   if !imports.has_sym(sm,mi,name,imports.PK_CALLABLE):
-   target=imports.imported(sm,mi,name,key_mi_buf(kb,mi,name,sp),imports.PK_CALLABLE)
+   target=imports.imported(sm,mi,name,imports.PK_CALLABLE,false)
    if target>=sm.ctx.mods.len: return
  k=key_mi_buf(kb,target,name,sp)
  if fid=sm.fn_map.get(k): lib.fids.push(fid)

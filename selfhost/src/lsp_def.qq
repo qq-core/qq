@@ -29,11 +29,11 @@ _decl(sm const *Sema,root,mi uint,nm str,pk uint) ?Location:
  if found==NO: none else: _loc(ctx,m.file,ctx.decls[found].name)
 
 // Recover folded constants with the checker's lookup order.
-pkg bound_name(sm *Sema,root uint,qual,name str,pk uint) ?Location:
+pkg bound_name(sm const *Sema,root uint,qual,name str,pk uint) ?Location:
  mi=root
  if qual.len>0: mi=sm.lookup_mod(root,qual)
  elif !imports.has_sym(sm,root,name,pk):
-  mi=imports.resolve_imported(sm,root,name,pk,0,0,0,false)
+  mi=imports.imported(sm,root,name,pk)
   if mi==NO&&(pk in imports.PK_TYPE,imports.PK_GTYPE): mi=imports.resolve_prelude(sm,root,name,pk)
  _decl(sm,root,mi,name,pk)
 

@@ -88,7 +88,7 @@ Cursor._direct_decls(sm *Sema,mi uint,recv_id,via uint,exporter uint=NO,names ?*
    if !sym.exposes(ctx,imp,d.name): continue
    if parsed=names:
     if !parsed.allows(imp.kind,d.name,mi): continue
-   elif imports.resolve_imported(sm,root,d.name,imports.PK_ANY,0,0,0,false)!=mi: continue
+   elif imports.imported(sm,root,d.name,imports.PK_ANY)!=mi: continue
   if !_begin_item(d.name,k): continue
   if d.kind in DK_FN,DK_EXTERN:
    tmp.clear()

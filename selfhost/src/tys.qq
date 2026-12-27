@@ -387,7 +387,9 @@ Sema.can_widen(fr uint, to uint) bool:
 Sema.unify(a uint, b uint) uint { if a == T_VOID || a == T_ERR: return b; if b == T_VOID || b == T_ERR: return a; if can_widen(a, b): b else: a }
 
 Sema.lookup_mod(from_m uint, nm str) uint uses alloc mem:
- if alias_map.len > 0 { kb byte[128]; if mi = alias_map.get(pool.key_mi_buf(kb, from_m, nm, &ctx.sp)) { return mi } }
+ if alias_map.len>0:
+  use key=pool.LookupKey{}
+  if mi=alias_map.get(key.make(from_m,nm)): return mi
  mod_map.get(nm) ?? NO
 
 Sema.lookup_member_mod(from_m uint,nm,item str) uint uses alloc mem { mi=lookup_mod(from_m,nm); exports.owner(mi,item) }

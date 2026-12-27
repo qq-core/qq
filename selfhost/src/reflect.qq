@@ -166,7 +166,7 @@ _declares_value(sm *Sema, mi uint, nm str) bool:
 pkg has_non_fn_val(sm *Sema, mi uint, nm str, early bool=false) bool uses alloc mem io:
  kb byte[128]; lk = key_mi_buf(kb, mi, nm, &sm.ctx.sp)
  if sm.glob_map.has(lk) || sm.const_map.has(lk) || sm.const_arr_map.has(lk): return true
- if imports.resolve_imported(sm, mi, nm, imports.PK_ASSIGN, 0, 0, 0, false) < imports.IMP_AMBIG: return true
+ if imports.imported(sm,mi,nm,imports.PK_ASSIGN) < imports.IMP_AMBIG: return true
  // Module constants are evaluated before globals and fixed arrays enter the value maps.
  if !early: return false
  if _declares_value(sm,mi,nm): return true
@@ -203,7 +203,7 @@ rf_eval_type(ec *ExpCtx, id uint) uint uses alloc mem io:
    nm = be.s; kb byte[128]; lk = key_mi_buf(kb, ec.mi, nm, &ctx.sp)
    if sm.gstruct_map.has(lk) || sm.genum_map.has(lk): tmi = ec.mi
    else:
-    itmi = imports.resolve_imported(sm, ec.mi, nm, imports.PK_GTYPE, ex.file, ex.line, ex.col, false)
+    itmi=imports.imported(sm,ec.mi,nm,imports.PK_GTYPE)
     if itmi < imports.IMP_AMBIG: tmi = itmi
     elif itmi == NO: tmi = imports.resolve_prelude(sm, ec.mi, nm, imports.PK_GTYPE)
   elif be.kind == EK_FIELD:
@@ -382,7 +382,7 @@ pkg comptime_err_shadowed(sm *Sema, fid uint) bool uses alloc mem io:
  ce = "comptime_error"; f = sm.fns[fid]
  if mono.subst_lookup(sm, f.sub_s, f.sub_n, ce) != NO: return true
  if imports.has_sym(sm, f.module, ce, imports.PK_CALLABLE): return true
- if imports.resolve_imported(sm, f.module, ce, imports.PK_CALLABLE, 0, 0, 0, false) != NO: return true
+ if imports.imported(sm,f.module,ce,imports.PK_CALLABLE)!=NO: return true
  if f.recv != NO:
   kb byte[128]
   if sm.method_map.has(pool.key_mi_buf(kb, f.recv, ce, &sm.ctx.sp)) || mono.method_template(sm, f.recv, ce) != NO: return true

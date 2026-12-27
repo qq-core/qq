@@ -274,7 +274,7 @@ _named_variant(fc *FnCtx,id uint,ex Expr,eid uint,as_cal bool) uint:
 shadows_type(fc *FnCtx,nm str) bool uses alloc mem io:
  if nm=="self"||(fc.cap_n>0&&closure.lookup_capture(fc,nm)!=NO)||find_with_field(fc,nm)!=NO||(fc.recv<RECV_ENUM&&fc.sm.field_idx(fc.recv,nm)!=NO): return true
  if imports.has_sym(fc.sm,fc.module,nm,imports.PK_BODY_ASSIGN): return true
- imports.resolve_imported(fc.sm,fc.module,nm,imports.PK_BODY_ASSIGN,0,0,0,false)<imports.IMP_AMBIG
+ imports.imported(fc.sm,fc.module,nm,imports.PK_BODY_ASSIGN)<imports.IMP_AMBIG
 
 as_mod_prefix(fc *FnCtx,eid uint) uint uses alloc mem io:
  ex=fc.sm.ctx.exprs[eid]
@@ -312,7 +312,7 @@ _check_field(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
    kb byte[128]
    enid=fc.sm.enum_map.get(pool.key_mi_buf(kb,fc.module,be.s,&fc.sm.ctx.sp)) ?? NO
    if enid==NO:
-    etmi=imports.resolve_imported(fc.sm,fc.module,be.s,imports.PK_ENUM,be.file,be.line,be.col,false)
+    etmi=imports.imported(fc.sm,fc.module,be.s,imports.PK_ENUM)
     if etmi<imports.IMP_AMBIG: enid=fc.sm.enum_map.get(pool.key_mi_buf(kb,etmi,be.s,&fc.sm.ctx.sp)) ?? NO
    if enid!=NO&&!shadows_type(fc,be.s): return _named_variant(fc,id,ex,enid,as_cal)
   elif fc.sm.enum_map.len>0&&be.kind==EK_FIELD:

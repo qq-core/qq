@@ -101,21 +101,6 @@ _same_edges(ctx const *Ctx,tmp *Ctx,refs_mask byte,prelude,fi uint,peers ?const 
  for i..peer_names.len: if (*peer_names)[i] != refs[i]: return false
  true
 
-_lookup_fn_id(sm *Sema, mi uint, fd FnDecl, fdi uint) uint uses alloc mem:
- kb byte[128]
- fid = NO
- if fd.recv.len > 0:
-  if sm.gstruct_map.has(pool.key_mi_buf(kb, mi, fd.recv, &sm.ctx.sp)) || sm.genum_map.has(pool.key_mi_buf(kb, mi, fd.recv, &sm.ctx.sp)): return NO
-  rid = NO
-  if sid = sm.struct_map.get(pool.key_mi_buf(kb, mi, fd.recv, &sm.ctx.sp)): rid = sid
-  elif eid = sm.enum_map.get(pool.key_mi_buf(kb, mi, fd.recv, &sm.ctx.sp)): rid = RECV_ENUM | eid
-  if rid == NO: return NO
-  fid = sm.method_map.get(pool.key_mi_buf(kb, rid, fd.name, &sm.ctx.sp)) ?? NO
- else:
-  fid = sm.fn_map.get(pool.key_mi_buf(kb, mi, fd.name, &sm.ctx.sp)) ?? NO
- if fid == NO || (sm.fns[fid].decl as uint) != fdi + 1: return NO
- fid
-
 _lookup_test_id(sm const *Sema, mi, tord uint) uint:
  seen = 0
  for k..sm.fns.len:
@@ -194,8 +179,9 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
    fa = sm.ctx.fndecls[da.a]; fb = tmp.fndecls[db.a]
    if !serve_inc_ast.same_stmts(sm.ctx, &tmp, fa.body_s, fa.body_n, fb.body_s, fb.body_n):
     if fa.tp_n > 0 || fa.rtp_n > 0 || (fa.recv.len > 0 && fa.name == "close"): return false
-    fid = _lookup_fn_id(&sm, fi, fa, da.a)
-    if fid == NO || sm.fns[fid].body_s != fa.body_s || !_fn_eligible(&sm, base, fid): return false
+    fid=sigs.lookup_fn_id(&sm,fi,fa,true)
+    if fid==NO||(sm.fns[fid].decl as uint)!=da.a+1: return false
+    if sm.fns[fid].body_s!=fa.body_s||!_fn_eligible(&sm,base,fid): return false
     if serve_inc_ast.has_lambda_stmts(sm.ctx, fa.body_s, fa.body_n) || serve_inc_ast.has_lambda_stmts(&tmp, fb.body_s, fb.body_n): return false
     if reflect_scan.stmts_need_reflect(&sm, fi, 0, 0, fa.body_s, fa.body_n): return false
     changed_decl[di] = 1; changed.push(_ChangedItem{=di fid is_fn=true})

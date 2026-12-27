@@ -269,7 +269,7 @@ _default_atom(sm *Sema,mi,id uint) uint uses alloc mem io:
  from=mi
  if e.kind==EK_IDENT:
   if !imports.has_sym(sm,mi,e.s,imports.PK_VALUE):
-   from=imports.resolve_imported(sm,mi,e.s,imports.PK_VALUE,e.file,e.line,e.col,false)
+   from=imports.imported(sm,mi,e.s,imports.PK_VALUE)
  elif e.kind==EK_FIELD:
   // A type property or .len can shadow a module of the same name.
   if e.s=="len" || reflect.is_any_ty_prop(e.s): return NO

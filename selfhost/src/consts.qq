@@ -460,7 +460,7 @@ _lookup_untyped(fc *chk.FnCtx, eid uint, out_mod *uint) uint uses alloc mem io:
   if sm.consts[cid].untyped { *out_mod=mi; return cid }
   return NO
  if k==EK_FIELD || sm.const_arr_map.has(lk): return NO
- mi=imports.resolve_imported(sm,fc.module,name,imports.PK_VALUE,0,0,0,false)
+ mi=imports.imported(sm,fc.module,name,imports.PK_VALUE)
  if mi>=imports.IMP_AMBIG: return NO
  ik=key_mi_buf(kb,mi,name,&sm.ctx.sp)
  if sm.glob_map.has(ik): return NO

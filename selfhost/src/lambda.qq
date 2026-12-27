@@ -109,7 +109,7 @@ resolve_generic_type_node(fc *FnCtx, ex Expr) uint uses alloc mem io:
   nm = be.s; kb byte[128]
   lk = pool.key_mi_buf(kb, fc.module, nm, &sm.ctx.sp)
   if !sm.gstruct_map.has(lk) && !sm.genum_map.has(lk):
-   itmi = imports.resolve_imported(sm, fc.module, nm, imports.PK_GTYPE, ex.file, ex.line, ex.col, false)
+   itmi=imports.imported(sm,fc.module,nm,imports.PK_GTYPE)
    if itmi == imports.IMP_AMBIG: return NO
    if itmi != NO: tmi = itmi
    else:

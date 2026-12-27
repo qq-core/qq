@@ -41,7 +41,7 @@ _variant(sm *Sema,root uint,b Expr,owner uint) uint uses alloc mem io:
  if owner!=NO: return sm.enum_map.get(pool.key_mi_buf(kb,owner,b.s,&sm.ctx.sp)) ??NO
  if b.kind!=EK_IDENT: return NO
  if ei=sm.enum_map.get(pool.key_mi_buf(kb,root,b.s,&sm.ctx.sp)): return ei
- mi=imports.resolve_imported(sm,root,b.s,imports.PK_ENUM,b.file,b.line,b.col,false)
+ mi=imports.imported(sm,root,b.s,imports.PK_ENUM)
  if mi>=sm.ctx.mods.len: return NO
  sm.enum_map.get(pool.key_mi_buf(kb,mi,b.s,&sm.ctx.sp)) ??NO
 
@@ -67,7 +67,7 @@ _type_property(sm *Sema,root,id uint,prop str) bool uses alloc mem io:
   if reflect.has_non_fn_val(sm,root,b.s,true): return false
   if scalar_by_name(b.s)!=NO: return true
   if !imports.has_sym(sm,root,b.s,imports.PK_TYPE):
-   mi=imports.resolve_imported(sm,root,b.s,imports.PK_TYPE,b.file,b.line,b.col,false)
+   mi=imports.imported(sm,root,b.s,imports.PK_TYPE)
    if mi==NO: mi=imports.resolve_prelude(sm,root,b.s,imports.PK_TYPE)
  elif b.kind==EK_FIELD&&b.a<ctx.exprs.len:
   base=ctx.exprs[b.a]

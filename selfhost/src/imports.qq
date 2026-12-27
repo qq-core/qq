@@ -180,7 +180,7 @@ validate_imports(sm *Sema) uses alloc mem io:
      msg=f"module '{label}' has no symbol '{it.name}{suggest.std_suffix(ctx,sdk)}"
      err_code(ctx,"E108",m.file,it.line,it.col,ctx.sp.take(&msg))
 
-_scan_ro(sm const *Sema, mi, head uint, nm str, pk uint, out1 *uint) uint:
+_scan_ro(sm const *Sema,mi,head uint,nm str,pk uint) (uint,uint):
  hit0 = NO; hit1 = NO; cur = head
  while cur != NO:
   nd = sm.imp_nodes[cur]
@@ -189,11 +189,21 @@ _scan_ro(sm const *Sema, mi, head uint, nm str, pk uint, out1 *uint) uint:
    // Nodes are reversed. Keep the two earliest distinct owners.
    if owner != hit0 { hit1 = hit0; hit0 = owner }
   cur = nd.next
- *out1 = hit1; hit0
+ (hit0,hit1)
 
-_scan_list(sm *Sema, mi, head uint, nm str, pk uint, fi, ln, col uint, rep bool, scope ?*chk.FnCtx) uint:
- hit1 = NO
- hit0 = _scan_ro(sm, mi, head, nm, pk, &hit1)
+_owners(sm const *Sema,mi uint,nm str,pk uint) (uint,uint) uses alloc mem:
+ if mi>=sm.has_imp.len||sm.has_imp[mi]==0||is_priv(nm): return (NO,NO)
+ if (sm.has_imp[mi] & IK_LIST)!=0:
+  use key=LookupKey{}
+  if sh=sm.sel_head.get(key.make(mi,nm)):
+   a,b=_scan_ro(sm,mi,sh,nm,pk)
+   if a!=NO: return (a,b)
+ _scan_ro(sm,mi,sm.glob_head[mi],nm,pk)
+
+/// Resolves an unqualified symbol via selective (`: X`) then wildcard (`.*`) imports.
+/// Returns target module index, `ast.NO` if not found, or `IMP_AMBIG` if ambiguous (`E118` emitted).
+resolve_imported(sm *Sema,mi uint,nm str,pk,fi,ln,col uint,rep bool,scope ?*chk.FnCtx=none) uint uses alloc mem io:
+ hit0,hit1=_owners(sm,mi,nm,pk)
  if hit1 != NO:
   if rep:
    a = _ambiguity_qualifier(sm, mi, hit0, nm, scope)
@@ -210,20 +220,6 @@ _scan_list(sm *Sema, mi, head uint, nm str, pk uint, fi, ln, col uint, rep bool,
     err_code(sm.ctx, "E118", fi, ln, col, join3(sp, p1, p2, p3))
   return IMP_AMBIG
  hit0
-
-/// Resolves an unqualified symbol via selective (`: X`) then wildcard (`.*`) imports.
-/// Returns target module index, `ast.NO` if not found, or `IMP_AMBIG` if ambiguous (`E118` emitted).
-resolve_imported(sm *Sema, mi uint, nm str, pk uint, fi, ln, col uint, rep bool, scope ?*chk.FnCtx=none) uint uses alloc mem io:
- if mi >= sm.has_imp.len || sm.has_imp[mi] == 0 || is_priv(nm): return NO
- if (sm.has_imp[mi] & IK_LIST) != 0:
-  kbuf byte[128]
-  sk = key_mi_buf(kbuf, mi, nm, &sm.ctx.sp)
-  if sh = sm.sel_head.get(sk):
-   r = _scan_list(sm, mi, sh, nm, pk, fi, ln, col, rep, scope)
-   if r != NO: return r
- gh = sm.glob_head[mi]
- if gh == NO: return NO
- _scan_list(sm, mi, gh, nm, pk, fi, ln, col, rep, scope)
 
 /// Resolves lazy prelude `Vec` -> `std/vec` and `Buf` -> `std/str` if loaded.
 resolve_prelude(sm const *Sema, mi uint, nm str, pk uint) uint uses alloc mem:
@@ -253,8 +249,8 @@ _qualifier_shadowed(sm *Sema, mi uint, name str, scope ?*chk.FnCtx) bool uses al
  if fc=scope:
   if fc.lookup(name)!=NO || cexpr.shadows_type(fc,name) || mono.subst_lookup(sm,fc.sub_s,fc.sub_n,name)!=NO: return true
  if scalar_by_name(name)!=NO || has_sym(sm,mi,name,PK_TYPE) || has_sym(sm,mi,name,PK_GTYPE) || has_sym(sm,mi,name,PK_BODY_ASSIGN): return true
- if resolve_imported(sm,mi,name,PK_TYPE,0,0,0,false)!=NO || resolve_imported(sm,mi,name,PK_GTYPE,0,0,0,false)!=NO: return true
- if resolve_imported(sm,mi,name,PK_BODY_ASSIGN,0,0,0,false)!=NO: return true
+ if imported(sm,mi,name,PK_TYPE)!=NO||imported(sm,mi,name,PK_GTYPE)!=NO: return true
+ if imported(sm,mi,name,PK_BODY_ASSIGN)!=NO: return true
  resolve_prelude(sm,mi,name,PK_TYPE)!=NO || resolve_prelude(sm,mi,name,PK_GTYPE)!=NO
 
 // Choose a spelling that resolves to the same declaration in the edited signature.
@@ -336,20 +332,24 @@ lookup_const_arr(sm *Sema, mi uint, nm str, fi, ln, col uint, rep bool) uint use
  k1 = key_mi_buf(kbuf, itmi, nm, &sm.ctx.sp)
  sm.const_arr_map.get(k1) ?? NO
 
-// Read-only lookup for queries that cannot emit a new ambiguity diagnostic.
-pkg imported(sm const *Sema, mi uint, nm, k0 str, pk uint, keep_ambiguous bool=false) uint:
- if mi >= sm.has_imp.len || sm.has_imp[mi] == 0 || is_priv(nm): return NO
- h1 = NO; itmi = NO
- if (sm.has_imp[mi] & IK_LIST) != 0:
-  if sh = sm.sel_head.get(k0): itmi = _scan_ro(sm, mi, sh, nm, pk, &h1)
- if itmi == NO && h1 == NO && sm.glob_head[mi] != NO: itmi = _scan_ro(sm, mi, sm.glob_head[mi], nm, pk, &h1)
- if h1 != NO: return if keep_ambiguous: IMP_AMBIG else: NO
- itmi
+// Callers checking an incremental edit also exclude receivers with a generic declaration.
+pkg lookup_fn(sm const *Sema,mi uint,recv,name str,skip_generic bool=false) ?uint uses alloc mem:
+ use key=LookupKey{}
+ if recv.len==0: return sm.fn_map.get(key.make(mi,name))
+ k=key.make(mi,recv)
+ if skip_generic&&(sm.gstruct_map.has(k)||sm.genum_map.has(k)): return none
+ sid=if s=sm.struct_map.get(k): s elif eid=sm.enum_map.get(k): RECV_ENUM|eid else: return none
+ sm.method_map.get(key.make(sid,name))
 
-pkg bare_error_tag(sm *Sema,mi uint,tag str) bool uses alloc mem:
+// Diagnostic-free callers may still need to distinguish ambiguity from a miss.
+pkg imported(sm const *Sema,mi uint,nm str,pk uint,keep_ambiguous bool=true) uint uses alloc mem:
+ a,b=_owners(sm,mi,nm,pk)
+ if b==NO: a elif keep_ambiguous: IMP_AMBIG else: NO
+
+pkg bare_error_tag(sm const *Sema,mi uint,tag str) bool uses alloc mem:
  if sm.ealias_map.len==0: return true
- kb byte[128]; key=key_mi_buf(kb,mi,tag,&sm.ctx.sp)
- sm.ealias_map.get(key)==none && imported(sm,mi,tag,key,PK_ERRALIAS,true)==NO
+ use key=LookupKey{}
+ sm.ealias_map.get(key.make(mi,tag))==none&&imported(sm,mi,tag,PK_ERRALIAS)==NO
 
 lookup_err_alias(sm *Sema, mi uint, nm str, fi, ln, col uint, rep bool) uint uses alloc mem io:
  kbuf byte[128]
