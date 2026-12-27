@@ -179,8 +179,13 @@ def schedule_seed(variant, workers, rounds):
 
 
 def thread_environment(group, workers):
+    programs = GROUPS[group]
     settings = {"go": "GOMAXPROCS", "blood": "BLOOD_THREADS"}
-    return {key: str(workers) for name, key in settings.items() if name in GROUPS[group]}
+    overrides = {key: str(workers) for name, key in settings.items() if name in programs}
+    if "rust" in programs:
+        # Keep the standard worker stack size. A null value records an unset override.
+        overrides["RUST_MIN_STACK"] = None
+    return overrides
 
 
 def storage(root, output):
@@ -218,7 +223,7 @@ def measure(args):
     overrides = thread_environment(state["group"], args.workers)
     report["thread_environment"] = overrides
     report["manifest_umask"] = f"{MANIFEST_UMASK:04o}"
-    child_env = {**os.environ, **overrides} if overrides else None
+    child_env = {key: value for key, value in {**os.environ, **overrides}.items() if value is not None}
     rows = schedule(rounds, seed, size)
     with tempfile.TemporaryDirectory(dir=work) as td:
         dst = Path(td) / "manifest"

@@ -136,11 +136,17 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((saved, receipt), (self.result.read_bytes(), self.receipt.read_bytes()))
 
     def test_runtime_parallelism_is_pinned_for_warmups_and_timed_runs(self):
-        with (patch.dict(os.environ, GOMAXPROCS="17", BLOOD_THREADS="19"),
+        inherited = {"GOMAXPROCS": "17", "BLOOD_THREADS": "19", "RUST_MIN_STACK": "33554432"}
+        with (patch.dict(os.environ, inherited),
               patch.object(run, "vmhwm", side_effect=self.observe) as warmups,
               patch.object(run, "run_binary", side_effect=self.sample) as samples):
             run.measure(self.args)
-            self.assertEqual((os.environ["GOMAXPROCS"], os.environ["BLOOD_THREADS"]), ("17", "19"))
+            self.assertEqual({key: os.environ[key] for key in inherited}, inherited)
+        rust_warmups = [call for call in warmups.call_args_list if call.args[0][0].name == "rust"]
+        rust_samples = [call for call in samples.call_args_list if call.args[1].name == "rust"]
+        self.assertEqual((len(rust_warmups), len(rust_samples)), (2, self.args.rounds * 2))
+        for call in rust_warmups + rust_samples:
+            self.assertTrue("RUST_MIN_STACK" not in call.kwargs["env"], "child inherited the stack override")
         settings = {"go": "GOMAXPROCS", "blood": "BLOOD_THREADS"}
         for name, key in settings.items():
             observed = [call for call in warmups.call_args_list if call.args[0][0].name == name]
@@ -149,7 +155,7 @@ class ReportTest(unittest.TestCase):
             for call in observed + timed:
                 self.assertEqual(call.kwargs.get("env", {}).get(key), "1")
         data = json.loads(self.result.read_bytes())
-        self.assertEqual(data["thread_environment"], dict.fromkeys(settings.values(), "1"))
+        self.assertEqual(data["thread_environment"], {**dict.fromkeys(settings.values(), "1"), "RUST_MIN_STACK": None})
 
     def test_memory_warmup_uses_the_timed_launch_directory(self):
         with tempfile.TemporaryDirectory() as caller, contextlib.chdir(caller):
