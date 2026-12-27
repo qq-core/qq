@@ -77,7 +77,8 @@ _trailer_response(method,status str) bool!net|badh2 uses io net alloc:
  h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
  first=str.buf_new(); hpack.enc_header(&first,":status",status,false)
  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,first.as_str())?
- trailer=str.buf_new(); hpack.enc_header(&trailer,"repr-digest","sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",false)
+ trailer=str.buf_new()
+ hpack.enc_header(&trailer,"repr-digest","sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",false)
  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,trailer.as_str())?
  rq=h2.request(method,"example.test","http","/")
  _=cli.send_timeout(&cfg,&rq,0,2000) !badh2 { return false } !limit { return false }
@@ -207,13 +208,19 @@ _zero_window_peer(raw uint):
  initial=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
  request=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
  update=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
- if initial.ftype!=h2.FT_SETTINGS||initial.payload.len<6||initial.payload[..6]!="\x00\x04\x00\x00\x00\x00"||request.ftype!=h2.FT_HEADERS||update.ftype!=h2.FT_WINUPD||update.sid!=1||update.payload!="\x00\x00\xff\xff" { a.ok=0; srv.close(); return }
+ if (initial.ftype!=h2.FT_SETTINGS||initial.payload.len<6||
+  initial.payload[..6]!="\x00\x04\x00\x00\x00\x00"||request.ftype!=h2.FT_HEADERS||
+  update.ftype!=h2.FT_WINUPD||update.sid!=1||update.payload!="\x00\x00\xff\xff"):
+  a.ok=0
+  srv.close()
+  return
  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"",dl) !_: { a.ok=0; srv.close(); return }
  h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,"\x88",dl) !_: { a.ok=0; srv.close(); return }
  h2.write_frame_deadline(&srv,h2.FT_DATA,h2.FL_END_STREAM,1,"body",dl) !_: { a.ok=0; srv.close(); return }
  ack=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
  credit=h2.read_frame_deadline(&srv,16384,dl) !_: { a.ok=0; srv.close(); return }
- a.ok=(ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK&&credit.ftype==h2.FT_WINUPD&&credit.sid==0&&credit.payload=="\x00\x00\x00\x04") as uint
+ a.ok=(ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK&&
+  credit.ftype==h2.FT_WINUPD&&credit.sid==0&&credit.payload=="\x00\x00\x00\x04") as uint
  srv.close()
 
 test "HTTP/2 grants a zero initial stream window for synchronous responses":
@@ -234,7 +241,9 @@ test "HTTP/2 asterisk OPTIONS omits authority":
  assert(hs.len==4)
  assert(h2.validate_req_headers(pool.as_str(),&hs))
  assert(hpack.hdr_name(pool.as_str(),hs[3])=="host")
- bad_host=str.buf_new(); hpack.enc_header(&bad_host,":method","OPTIONS",false); hpack.enc_header(&bad_host,":scheme","http",false)
+ bad_host=str.buf_new()
+ hpack.enc_header(&bad_host,":method","OPTIONS",false)
+ hpack.enc_header(&bad_host,":scheme","http",false)
  hpack.enc_header(&bad_host,":path","*",false); hpack.enc_header(&bad_host,"host","evil.com@victim.com",false)
  pool.clear(); hs.clear(); hpack.decode_block(bad_host.as_str(),8,&pool,&hs)?
  assert(!h2.validate_req_headers(pool.as_str(),&hs))
@@ -250,12 +259,15 @@ test "HTTP/2 asterisk OPTIONS omits authority":
  host_rejected=false
  _=cli.send_timeout(&cfg,&bad_host_req,0,2000) !badh2: { host_rejected=true; h2.H2Resp{} } !_: h2.H2Resp{}
  assert(host_rejected&&cli.next_sid==1&&!cli.dead)
- h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?; h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x89")?
+ h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
+ h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x89")?
  resp=cli.send_timeout(&cfg,&rq,0,2000)?; assert(resp.status==204)
- pre byte[24]; srv.read_exact(pre[..])?; _=h2.read_frame(&srv,16384)?; req=h2.read_frame(&srv,16384)?; ack=h2.read_frame(&srv,16384)?
+ pre byte[24]; srv.read_exact(pre[..])?; _=h2.read_frame(&srv,16384)?
+ req=h2.read_frame(&srv,16384)?; ack=h2.read_frame(&srv,16384)?
  assert(req.ftype==h2.FT_HEADERS&&req.sid==1&&ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK)
  pool.clear(); hs.clear(); hpack.decode_block(req.payload.as_str(),8,&pool,&hs)?
- assert(hs.len==4&&h2.validate_req_headers(pool.as_str(),&hs)&&hpack.hdr_name(pool.as_str(),hs[2])==":path"&&hpack.hdr_name(pool.as_str(),hs[3])=="host")
+ assert(hs.len==4&&h2.validate_req_headers(pool.as_str(),&hs)&&
+  hpack.hdr_name(pool.as_str(),hs[2])==":path"&&hpack.hdr_name(pool.as_str(),hs[3])=="host")
  resp.close(); cli.close(); srv.close(); ln.close()
 
 test "HTTP/2 accepts a file request without authority":

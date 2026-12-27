@@ -15,7 +15,9 @@ pkg enc_lower_hdr(out *str.Buf,name,val str) uses alloc:
   low=tmp[..name.len] as str; hpack.enc_header(out,low,val,_is_sensitive(low)); return
  ln=str.to_lower(name); low=ln.as_str(); hpack.enc_header(out,low,val,_is_sensitive(low))
 
-_is_sensitive(low str) bool: (low.len==6&&low=="cookie")||(low.len==13&&low=="authorization")||(low.len==19&&low=="proxy-authorization")
+_is_sensitive(low str) bool:
+ ((low.len==6&&low=="cookie")||(low.len==13&&low=="authorization")||
+  (low.len==19&&low=="proxy-authorization"))
 _has_upper(s str) bool { for c in s { if 'A'<=c<='Z': return true }; false }
 
 pkg emit_ordered(out *str.Buf,ps str,hdrs *vec.Vec<hpack.Hdr>,ord str) uses alloc:
@@ -31,21 +33,34 @@ pkg emit_ordered(out *str.Buf,ps str,hdrs *vec.Vec<hpack.Hdr>,ord str) uses allo
     already=if n<=64: (sent_m&(1<<i))!=0 elif i<sent.len: sent[i]!=0 else: false
     if already||h.nlen!=tok.len: continue
     nm=ps[h.noff..h.noff+h.nlen]
-    if str.eq_ignore_ascii(nm,tok) { enc_lower_hdr(out,nm,ps[h.voff..h.voff+h.vlen]); if n<=64: sent_m|=1<<i elif i<sent.len: sent.set(i,1) }
+    if str.eq_ignore_ascii(nm,tok):
+     enc_lower_hdr(out,nm,ps[h.voff..h.voff+h.vlen])
+     if n<=64: sent_m|=1<<i
+     elif i<sent.len: sent.set(i,1)
   if p<ord.len: p++
  for i,h in hdrs:
   unsent=if n<=64: (sent_m&(1<<i))==0 elif i<sent.len: sent[i]==0 else: true
   if unsent: enc_lower_hdr(out,ps[h.noff..h.noff+h.nlen],ps[h.voff..h.voff+h.vlen])
 
-pkg is_tchar_low(c byte) bool { bits=if c<64: 0x03ff_6cfa_0000_0000 else: 0x57ff_ffff_c000_0000; c<128&&((bits>>(c as uint&63))&1)!=0 }
+pkg is_tchar_low(c byte) bool:
+ bits=if c<64: 0x03ff_6cfa_0000_0000 else: 0x57ff_ffff_c000_0000
+ c<128&&((bits>>(c as uint&63))&1)!=0
 pkg valid_h2_name(nm str) bool { if nm.len==0: return false; for c in nm { if !is_tchar_low(c): return false }; true }
 pkg valid_h2_val(v str) bool:
  if v.len>0&&(v[0] in ' ','\t'||v[v.len-1] in ' ','\t'): return false
  http_wire.clean(v,false)
 pkg is_conn_hdr_low(nm str) bool:
- if nm.len==7: nm=="upgrade" elif nm.len==10: nm=="connection"||nm=="keep-alive" elif nm.len==16: nm=="proxy-connection" elif nm.len==17: nm=="transfer-encoding" else: false
+ if nm.len==7: nm=="upgrade"
+ elif nm.len==10: nm=="connection"||nm=="keep-alive"
+ elif nm.len==16: nm=="proxy-connection"
+ elif nm.len==17: nm=="transfer-encoding"
+ else: false
 pkg is_conn_hdr(nm str) bool:
- if nm.len==7: str.eq_ignore_ascii(nm,"upgrade") elif nm.len==10: str.eq_ignore_ascii(nm,"connection")||str.eq_ignore_ascii(nm,"keep-alive") elif nm.len==16: str.eq_ignore_ascii(nm,"proxy-connection") elif nm.len==17: str.eq_ignore_ascii(nm,"transfer-encoding") else: false
+ if nm.len==7: str.eq_ignore_ascii(nm,"upgrade")
+ elif nm.len==10: str.eq_ignore_ascii(nm,"connection")||str.eq_ignore_ascii(nm,"keep-alive")
+ elif nm.len==16: str.eq_ignore_ascii(nm,"proxy-connection")
+ elif nm.len==17: str.eq_ignore_ascii(nm,"transfer-encoding")
+ else: false
 
 pkg valid_scheme(s str) bool:
  if s.len==0: return false
@@ -106,7 +121,8 @@ pkg valid_req(method,authority,scheme,path,body str,hdr_buf str,hdrs *vec.Vec<hp
  true
 
 // RFC 9113 §6.5.2 counts 32 bytes per field in addition to the decoded name and value.
-_fields(dt *hpack.DynTable,block str,limit uint,buf *str.Buf,hs *vec.Vec<hpack.Hdr>,required_floor ?uint=none) bool uses alloc:
+_fields(dt *hpack.DynTable,block str,limit uint,buf *str.Buf,
+ hs *vec.Vec<hpack.Hdr>,required_floor ?uint=none) bool uses alloc:
  // After an acknowledged reduction only a leading size update can bring the table within bounds.
  if dt.max_size>dt.hard_max&&(block.len==0||(block[0]&0xe0)!=0x20): return false
  if floor=required_floor:
