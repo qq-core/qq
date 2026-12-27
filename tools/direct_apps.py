@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
+import gzip
 import subprocess
 from threading import Timer
 
@@ -11,14 +12,12 @@ from apps.http.check import contract
 from apps.rg import fixtures as search
 
 
-def _run(command, folder, *args, error=None, quiet=False):
+def _run(command, folder, *args, status=0, stderr=b"", quiet=False):
     p = subprocess.run([*command, *args], cwd=folder, capture_output=True, timeout=30)
-    if error is not None:
-        if (p.returncode, p.stdout, p.stderr) != (1, b"", error):
-            raise ValueError(f"{args!r} expected {error!r}, exit {p.returncode}, stderr {p.stderr[:160]!r}")
-    elif p.returncode or p.stderr:
-        raise ValueError(f"{args!r} exit {p.returncode}, stdout {len(p.stdout)} bytes, stderr {p.stderr[:240]!r}")
-    if quiet and p.stdout:
+    if (p.returncode, p.stderr) != (status, stderr):
+        raise ValueError(f"{args!r} expected exit {status} and stderr {stderr!r}, "
+                         f"got exit {p.returncode} and stderr {p.stderr[:160]!r}")
+    if (quiet or status) and p.stdout:
         raise ValueError(f"{args!r} unexpected stdout {p.stdout[:160]!r}")
     return p.stdout
 
@@ -41,21 +40,30 @@ def _hash(command, folder, *, windows=False):
         (tree / "empty-dir").mkdir()
     else:
         hashes.create_edge(tree)
-    expected, _, _ = hashes.reference(tree)
-    for workers in ("1", "4"):
-        mode = "--no-fsync" if windows or workers == "1" else "--durable"
-        manifest = "manifest-" + workers
-        _run(command, folder, "tree", manifest, workers, mode, quiet=True)
-        if (folder / manifest).read_bytes() != expected:
-            raise ValueError(f"wrong manifest with {workers} workers")
+    destination = folder / "manifest"
+
+    def publish(root, workers, mode, expected, status=0, stderr=b""):
+        if destination.exists():
+            destination.write_bytes(b"original")
+        before = set(folder.iterdir()) | {destination}
+        _run(command, folder, root, destination.name, workers, mode, quiet=True, status=status, stderr=stderr)
+        if set(folder.iterdir()) != before or destination.read_bytes() != expected:
+            raise ValueError(f"wrong manifest or leftover file for {root} {workers} {mode}")
+
+    expected = hashes.reference(tree)[0]
+    for mode in (("--no-fsync",) if windows else ("--no-fsync", "--durable")):
+        for workers in ("1", "4"):
+            publish("tree", workers, mode, expected)
+    for sparse in ("empty-dir", "a"):
+        publish("tree/" + sparse, "4", "--no-fsync", hashes.reference(tree / sparse)[0])
+    publish("tree", "1", "--sync", b"original", status=2)
+    rejected = b"could not publish manifest\n"
     if windows:
         # Without a pinned directory sync handle, durable publication must fail before staging.
-        destination = folder / "durable"
-        destination.write_bytes(b"original")
-        before = set(folder.iterdir())
-        _run(command, folder, "tree", destination.name, "4", "--durable", error=b"could not publish manifest\n")
-        if set(folder.iterdir()) != before or destination.read_bytes() != b"original":
-            raise ValueError("rejected durable write changed the output directory")
+        publish("tree", "4", "--durable", b"original", status=1, stderr=rejected)
+    else:
+        (folder / "root-link").symlink_to("tree", target_is_directory=True)
+        publish("root-link///", "1", "--no-fsync", b"original", status=1, stderr=rejected)
 
 
 def _windows_search(folder):
@@ -84,16 +92,22 @@ def _windows_search(folder):
 
 def _rg(command, folder, *, windows=False):
     sample = _windows_search(folder) if windows else search.controls(folder)
+    # A match in the first chunk must be withheld if a later chunk contains a NUL.
+    (folder / "wide/late").write_bytes(b"spin_lock\n" + b"z" * 65536 + b"\0")
+    _run(command, folder, "0", "fixed", "spin_lock", status=2)
+    _run(command, folder, "1", "regex", "[", status=2)
     queries = dict(search.QUERIES, coverage=search.COVERAGE_QUERY)
-    for mode in ([], ["repo"]):
+    for mode in ("byte", "repo"):
+        flags = ["repo"] if mode == "repo" else []
         for name, args in queries.items():
             expected = search.canonical({
                 p.encode(): search.line_count(blob, *args)
-                for p, blob in sample.items() if not mode or search.included(p)
+                for p, blob in sample.items() if mode == "byte" or search.included(p)
             })
-            actual = _run(command, folder, "4", *args, *mode)
-            if search.normalize(actual) != expected:
-                raise ValueError(f"wrong {name} matches in {mode or 'byte'} mode")
+            for workers in ("1", "4"):
+                actual = _run(command, folder, workers, *args, *flags)
+                if search.normalize(actual) != expected:
+                    raise ValueError(f"wrong {name} matches in {mode} mode with workers={workers}")
 
 
 def _http(command, folder):
@@ -123,15 +137,37 @@ def _gzip(command, folder):
     # Cross two input blocks and include a tail that does not fill a word.
     content = bytes(range(256)) * 513 + b"last"
     (folder / "input").write_bytes(content)
+    limit = b"qq-gzip: decoded byte limit exceeded\n"
     for level in ("1", "6", "9"):
         output = f"level-{level}.gz"
         _run(command, folder, "input", output, level, quiet=True)
         if decode_single_member((folder / output).read_bytes()) != content:
             raise ValueError(f"gzip level {level} did not round-trip")
         _run(command, folder, "-t", output, str(len(content)), quiet=True)
-        _run(command, folder, "-t", output, str(len(content) - 1), error=b"qq-gzip: decoded byte limit exceeded\n")
+        _run(command, folder, "-t", output, str(len(content) - 1), status=1, stderr=limit)
         if (folder / "input").read_bytes() != content:
             raise ValueError(f"gzip level {level} altered the input")
+
+    output = folder / "plain"
+    _run(command, folder, "-d", "level-6.gz", output.name, str(len(content)), quiet=True)
+    if output.read_bytes() != content:
+        raise ValueError("wrong single-member gzip extraction")
+
+    # A stored member spans a read. Both members share the same decoded byte limit.
+    joined = gzip.compress(content[:65536], compresslevel=0, mtime=0) + gzip.compress(content[65536:], mtime=0)
+    source = folder / "joined.gz"
+    source.write_bytes(joined)
+    output.write_bytes(b"original")
+    before = set(folder.iterdir())
+    args = ("-d", source.name, output.name)
+    _run(command, folder, *args, str(len(content) - 1), status=1, stderr=limit)
+    if output.read_bytes() != b"original" or set(folder.iterdir()) != before:
+        raise ValueError("failed extraction changed the output directory")
+    _run(command, folder, *args, str(len(content)), quiet=True)
+    if output.read_bytes() != content:
+        raise ValueError("wrong concatenated gzip extraction")
+    if source.read_bytes() != joined or set(folder.iterdir()) != before:
+        raise ValueError("gzip extraction changed its input or left a staging file")
 
 
 def _data(command, folder):
@@ -143,7 +179,7 @@ def _data(command, folder):
         raise RuntimeError("data controls require tomllib (Python 3.11 or later)") from e
 
     for fixture, expected in data.controls(folder / "controls"):
-        actual = _run(command, fixture, "keyed", *data.INPUTS, error=b"" if expected is None else None)
+        actual = _run(command, fixture, "keyed", *data.INPUTS, status=int(expected is None))
         if expected is not None and actual != expected:
             raise ValueError(f"wrong report for {fixture.name}")
 
