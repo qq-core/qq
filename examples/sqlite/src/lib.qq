@@ -107,7 +107,8 @@ _connect(path str,flags i32,busy_timeout_ms uint) *sqlite3!Error uses io alloc m
  name.push(path)
  name.push_byte(0)
  db=0 as *sqlite3
- rc=_open(name.ptr as uint,&db,flags)
+ // SQLite writes the connection handle without retaining the output slot.
+ rc=trust {_open(name.ptr as uint,&db,flags)}
  if rc!=_OK||db==(0 as *sqlite3)||(busy_timeout_ms!=0&&_busy_timeout(db,busy_timeout_ms as i32)!=_OK):
   if db!=(0 as *sqlite3): _=_close(db)
   fail open_failed
@@ -116,7 +117,8 @@ _connect(path str,flags i32,busy_timeout_ms uint) *sqlite3!Error uses io alloc m
 // The C adapter converts the tail pointer to a byte offset.
 _compile(db *sqlite3,addr,n uint) (*sqlite3_stmt,uint)!Error uses io mem:
  stmt=0 as *sqlite3_stmt
- end=_prepare(db,addr,n as i32,&stmt)
+ // The adapter writes the statement handle without retaining the output slot.
+ end=trust {_prepare(db,addr,n as i32,&stmt)}
  if end<0||stmt==(0 as *sqlite3_stmt):
   if stmt!=(0 as *sqlite3_stmt): _=_finalize(stmt)
   fail prepare_failed

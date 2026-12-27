@@ -150,6 +150,12 @@ main() i32 uses alloc io:
  if _reject("SELECT 7; ; \xef\xbb\xbfSELECT 8")!="bad_sql": return 34
  if _reject("SELECT 7; \x0b")!="success": return 35
  if _reject("SELECT 7; \x0bSELECT 8")!="bad_sql": return 36
+ if _reject("/* café */ SELECT 'λ'; -- done")!="success": return 39
+ if _reject("/* café */ SELECT 'λ'; SELECT 8")!="bad_sql": return 40
+ sql="SELECT 71"
+ bounded=sqlite.query(_PATH,sqlite.Command{sql=sql[..8]}) !_: return 41
+ defer: bounded.close()
+ if bounded.integer(0,0)!=7: return 42
  if _reject("SELECT FROM")!="prepare_failed": return 19
  if _reject("DELETE FROM qq_item")!="wrong_mode"||!_control("COMMIT; -- trailing comment"): return 20
  if _error("bad\x00path",sqlite.Command{sql="SELECT 1"})!="bad_path": return 21
@@ -245,7 +251,8 @@ def check_abi(cc, generated, sources, flags, project):
         r'\b((?:qqx_|qq_ext)\d+)\([^\n;]*\)\s+QQ_SYM\("(\w+)"\);',
         generated.read_text(encoding="utf-8"),
     ) if symbol.startswith(("sqlite3_", "qq_sqlite_"))}
-    assert {"sqlite3_busy_timeout", "sqlite3_step"} <= aliases.keys(), aliases
+    required = {"qq_sqlite_open", "qq_sqlite_prepare", "sqlite3_busy_timeout", "sqlite3_step"}
+    assert required <= aliases.keys(), aliases
     checked = generated.with_suffix(".abi.c")
     checked.write_text(
         f'#include "{generated.name}"\n#include <sqlite3.h>\n'
@@ -280,6 +287,13 @@ def check_vendored(qq, compilers, package, version, env):
         build_native(compiler, client, out, cold)
         result = run([out], root / target, env=cold)
         assert result.stdout.strip() == "42", result.stdout
+
+
+def check_cutover(compilers, env):
+    sources = [ROOT / "examples/sqlite/src" / name for name in ("lib.qq", "main.qq")]
+    for compiler, _ in compilers:
+        for source in sources:
+            run([compiler, "check", "--no-cache", "--safety-cfg-cutover", source], ROOT, env=env)
 
 
 def check(qq: Path, seed: Path | None = None, cc: str | None = None):
@@ -327,29 +341,27 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
             compilers.append((seed, "seed"))
         for compiler, _ in compilers:
             check_private_handles(compiler, client, env)
+        check_cutover(compilers, env)
         for name, project in (("demo", package), ("boundaries", client)):
             builds = {}
             for compiler, target in compilers:
                 out = root / f"{name}-{target}"
                 build_native(compiler, project, out, env)
                 builds[target] = (out, env)
-            c_src = root / f"{name}.c"
-            run([qq, "build", "-t", "c11", "-o", c_src, "src/main.qq"], project, env=env)
-            if name == "boundaries":
-                check_abi(cc, c_src, sources, cflags, project)
-                if seed:
-                    seed_src = root / "seed-boundaries.c"
-                    run([seed, "build", "-t", "c11", "-o", seed_src, "src/main.qq"], project, env=env)
-                    check_abi(cc, seed_src, sources, cflags, project)
-            san = root / f"{name}-sanitized"
-            run([
-                cc, "-std=c11", "-O1", "-g", "-fno-strict-aliasing",
-                "-ffp-contract=off", "-Werror", "-Wno-unused-variable",
-                "-Wno-unused-function", "-fsanitize=address,undefined",
-                "-fno-omit-frame-pointer", *cflags, c_src, *sources, "-pthread", "-lm",
-                *libs, "-o", san,
-            ], project)
-            builds["sanitized"] = (san, san_env)
+                c_src = out.with_suffix(".c")
+                run([compiler, "build", "-t", "c11", "-o", c_src, "src/main.qq"], project, env=env)
+                if name == "boundaries":
+                    check_abi(cc, c_src, sources, cflags, project)
+                sanitized = f"{target}-sanitized"
+                san = root / f"{name}-{sanitized}"
+                run([
+                    cc, "-std=c11", "-O1", "-g", "-fno-strict-aliasing",
+                    "-ffp-contract=off", "-Werror", "-Wno-unused-variable",
+                    "-Wno-unused-function", "-fsanitize=address,undefined",
+                    "-fno-omit-frame-pointer", *cflags, c_src, *sources, "-pthread", "-lm",
+                    *libs, "-o", san,
+                ], project)
+                builds[sanitized] = (san, san_env)
             for target, (executable, config) in builds.items():
                 workdir = root / target
                 workdir.mkdir(exist_ok=True)
