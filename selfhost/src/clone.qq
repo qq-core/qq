@@ -163,4 +163,10 @@ clone_expr(ctx *Ctx,id uint) uint uses alloc:
    ca=ctx.carms[ex.b+i]
    ca.b_s=clone_stmts(ctx,ca.b_s,ca.b_n)
    ctx.carms[ne.b+i]=ca
- add_e(ctx,ne)
+ nid=_copy(&ctx.exprs,id,1)
+ dst=&ctx.exprs[nid]
+ dst.a=ne.a
+ dst.b=ne.b
+ dst.c=ne.c
+ dst.d=ne.d
+ nid
