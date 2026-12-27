@@ -528,6 +528,29 @@ def mutate_rv64(probe_exe: Path, raw: bytes, foff: int, fsz: int, td: Path):
                            sd(0, 31, -8), ld(1, 2, 24), addi(2, 2, 32), 0x00008067]
     run_probe(probe_exe, "riscv64-linux", rv64_test_elf(unguarded_add_t6_ra),
               td, "unguarded_add_t6_saved_launder", "untracked store may overwrite RV64 saved register")
+    # A save must stay inside the frame until its matching load, including across nested allocations.
+    push, pop, ret = addi(2, 2, -16), addi(2, 2, 16), 0x00008067
+    saved = [push, sd(8, 2, 0), addi(8, 0, 0)]
+    restore = [ld(8, 2, 0), pop, ret]
+    size = addi(31, 0, 16)
+    for kind, release in (("addi", [pop]), ("add", [size, add_r(2, 2, 31)]),
+                          ("alias", [addi(5, 2, 0), size, add_r(2, 5, 31)])):
+        check_entry(f"{kind}_reallocated_save", saved + release + [push] + restore, "at stack release")
+        check_entry(f"{kind}_nested_save", saved + [push] + release + restore)
+
+    # FP comparisons replace integer state. Arithmetic on an equally numbered FP register leaves it intact.
+    def fcmp(rd, mode, double):
+        return ((0x50 + double) << 25) | (1 << 20) | (mode << 12) | (rd << 7) | 0x53
+
+    check_entry("feq_d_s0", [fcmp(8, 2, True), ret], "clobbered unsaved RV64 callee-saved")
+    check_entry("flt_s_sp", [fcmp(2, 1, False), ret], "untracked RV64 stack pointer write")
+    check_entry("fle_d_t6", [push, size, fcmp(31, 0, True), add_r(2, 2, 31), ret],
+                "untracked RV64 stack pointer modification")
+    check_entry("feq_s_alias", [push, addi(5, 2, 16), fcmp(5, 2, False), addi(2, 5, 0), ret],
+                "untracked RV64 stack pointer modification")
+    check_entry("flt_d_saved", [push, sd(8, 2, 0), fcmp(8, 1, True)] + restore)
+    check_entry("fadd_s_f31", [push, size, 0x00100FD3, add_r(2, 2, 31), ret])
+
     # 17. Non-ra call link registers (e.g. jal sp / jal t0 / jalr sp) must be rejected.
     run_probe(probe_exe, "riscv64-linux", rv64_test_elf([jal(2, 8), 0x00008067, 0x00008067]),
               td, "jal_sp_clobbers_sp", "unsupported RV64 call link register")
