@@ -72,10 +72,10 @@ pkg scan_ex(v *Ver, id uint, w *Walk, nloc uint) uses alloc:
    ei = &v.sm.einfo[cur]; rk = ei.rk; r1 = ei.r1; ety = ei.ty
    if rk == RK_LOCAL:
     if ety >= T_STR:
-     if !v.has_sl && is_sl_ty(v.sm, ety): v.has_sl = true
+     if w.collect_fs&&!v.has_sl&&is_sl_ty(v.sm,ety): v.has_sl=true
      if r1 < 64 && v.sm.tys[ety].kind == K_PTR && v.sm.vec_buf_elem(ety) != NO:
       w.addr |= 1 << r1
-   elif rk == RK_SELF_FIELD && v.fslots.len < MAX_FSLOTS && is_scalar(v.sm, ety):
+   elif rk==RK_SELF_FIELD&&w.collect_fs&&v.fslots.len < MAX_FSLOTS&&is_scalar(v.sm,ety):
     _scan_add_fs(v, nloc, cur, false)
    return
   if k == EK_UNARY || k == EK_CAST { cur = eb; continue }
@@ -85,7 +85,7 @@ pkg scan_ex(v *Ver, id uint, w *Walk, nloc uint) uses alloc:
    if rl < 64: w.addr |= 1 << rl
    cur = ea; continue
   if k == EK_FIELD:
-   if v.fslots.len < MAX_FSLOTS:
+   if w.collect_fs&&v.fslots.len < MAX_FSLOTS:
     ei = &v.sm.einfo[cur]; erk = ei.rk; er1 = ei.r1; ety = ei.ty; eslen = ex.s == "len"
     if (erk == RK_SLICE_LEN && er1 == NO) || (erk == RK_FIELD && eslen && v.sm.vec_buf_elem(v.sm.einfo[ea].ty) != NO):
      _scan_add_fs(v, nloc, ea, true)
@@ -102,12 +102,12 @@ pkg scan_ex(v *Ver, id uint, w *Walk, nloc uint) uses alloc:
     bt = v.sm.einfo[ea].ty; bk = v.sm.tys[bt].kind
     if bk == K_ARRAY || is_sl_ty(v.sm, bt):
      w.has_obs = true
-     if v.fslots.len < MAX_FSLOTS && bk != K_ARRAY: _scan_add_fs(v, nloc, ea, true)
+     if w.collect_fs&&v.fslots.len < MAX_FSLOTS&&bk!=K_ARRAY: _scan_add_fs(v,nloc,ea,true)
    scan_ex(v, ea, w, nloc)
    cur = eb; continue
   if k == EK_SLICE:
    bt = v.sm.einfo[ea].ty
-   if v.fslots.len < MAX_FSLOTS && is_sl_ty(v.sm, bt): _scan_add_fs(v, nloc, ea, true)
+   if w.collect_fs&&v.fslots.len < MAX_FSLOTS&&is_sl_ty(v.sm,bt): _scan_add_fs(v,nloc,ea,true)
    scan_ex(v, ea, w, nloc)
    scan_ex(v, eb, w, nloc)
    cur = ec; continue
@@ -181,7 +181,7 @@ pkg scan_blk(v *Ver, s, n uint, w *Walk, nloc uint) uses alloc:
    if k == SK_ASSIGN: scan_ex(v, sc, w, nloc)
   elif k == SK_DECL:
    vt = v.sm.sinfo[sid].var_ty
-   if !v.has_sl && is_sl_ty(v.sm, vt): v.has_sl = true
+   if w.collect_fs&&!v.has_sl&&is_sl_ty(v.sm,vt): v.has_sl=true
    scan_ex(v, sb, w, nloc)
   elif k == SK_IF: _scan_if(v, sa, w, nloc)
   elif k == SK_GUARD:
@@ -210,11 +210,11 @@ pkg scan_blk(v *Ver, s, n uint, w *Walk, nloc uint) uses alloc:
   elif k == SK_USE:
    scan_ex(v, sa, w, nloc)
    si = &v.sm.sinfo[sid]; ul = si.var_id; ut = si.var_ty
-   if !v.has_sl && is_sl_ty(v.sm, ut): v.has_sl = true
+   if w.collect_fs&&!v.has_sl&&is_sl_ty(v.sm,ut): v.has_sl=true
    if ul < 64 && v.sm.is_ptr(ut): w.addr |= 1 << ul
   elif k == SK_UNPACK:
    scan_ex(v, sc, w, nloc)
-   if !v.has_sl:
+   if w.collect_fs&&!v.has_sl:
     si = &v.sm.sinfo[sid]; vt = si.var_ty; xt = si.extra
     if vt != NO && v.sm.tys[vt].kind == K_STRUCT:
      fs = v.sm.structs[v.sm.tys[vt].a].f_s

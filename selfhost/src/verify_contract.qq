@@ -1,6 +1,6 @@
 /// Interprocedural `req`/`ens` contract verification, postcondition propagation, and proof-driven elision.
 import ast.*; import tys.*; import verify_smt.*; import verify_rel.*
-import verify_fields: is_sl_ty
+import verify_fields: is_sl_ty,scan_ex,scan_blk
 import bk_util: is_scalar
 import verify: Ver, ver_eval, ver_trunc, ver_pure, ver_rec, ver_refine, ver_env_new, ver_env_put, ver_mut_ex, ver_mut_blk, ver_cmp_sg, ver_cmp_ev
 import verify_ip: IpRet, IP_TOP, IP_CYCLE, IP_HAS_RET, IP_RET_SL, MAX_RET_RELS
@@ -285,10 +285,12 @@ _compute_imm(v *Ver, fid uint) uses alloc:
  w = Walk{want_mut=true}; ver_mut_blk(v, f.body_s, f.body_n, &w)
  for qi..f.req_n: ver_mut_ex(v, v.ctx.ids[f.req_s + qi], &w)
  for ei..f.ens_n: ver_mut_ex(v, v.ctx.ids[f.ens_s + ei], &w)
- sc = Walk{}; sc.collect_fs = false
- for qi..f.req_n: walk_ex(v.ctx, v.sm, &v.fn_pure, v.ctx.ids[f.req_s + qi], &sc, false, &v.fslots, umin(f.nlocals, MAX_LOC))
- for ei..f.ens_n: walk_ex(v.ctx, v.sm, &v.fn_pure, v.ctx.ids[f.ens_s + ei], &sc, false, &v.fslots, umin(f.nlocals, MAX_LOC))
- walk_blk(v.ctx, v.sm, &v.fn_pure, f.body_s, f.body_n, &sc, false, &v.fslots, umin(f.nlocals, MAX_LOC))
+ // This can run inside another function's proof. Keep its field and slice state intact.
+ sc=Walk{}
+ nloc=umin(f.nlocals,MAX_LOC)
+ for qi..f.req_n: scan_ex(v,v.ctx.ids[f.req_s+qi],&sc,nloc)
+ for ei..f.ens_n: scan_ex(v,v.ctx.ids[f.ens_s+ei],&sc,nloc)
+ scan_blk(v,f.body_s,f.body_n,&sc,nloc)
  am = sc.addr
  iv = 0; il = 0
  for i..rm:

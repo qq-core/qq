@@ -178,25 +178,6 @@ is_ind_cal(rk uint) bool { !(rk in RK_FN, RK_EXTERN, RK_BUILTIN, RK_ENUM_VAL, RK
 root_loc(ctx *Ctx, sm *Sema, id uint) uint { cur = id; d = 0; while cur != NO && d < 32 { ex = &ctx.exprs[cur]; ei = &sm.einfo[cur]; if ex.kind == EK_IDENT && ei.rk == RK_LOCAL { return ei.r1 }; if ex.kind in EK_FIELD, EK_INDEX, EK_SLICE { cur = ex.a } else { return NO }; d++ }; NO }
 root_self(ctx *Ctx, sm *Sema, id uint) uint { cur = id; d = 0; while cur != NO && d < 32 { ex = &ctx.exprs[cur]; ei = &sm.einfo[cur]; if ex.kind == EK_IDENT && ei.rk == RK_SELF_FIELD { return ei.r2 }; if ex.kind in EK_FIELD, EK_INDEX, EK_SLICE { cur = ex.a } else { return NO }; d++ }; NO }
 lhs_mem(ctx *Ctx, sm *Sema, id uint) bool { cur = id; d = 0; while cur != NO && d < 32 { ex = &ctx.exprs[cur]; if ex.kind == EK_DEREF { return true }; if ex.kind in EK_FIELD, EK_INDEX { bt = sm.einfo[ex.a].ty; if sm.is_ptr(bt) || (ex.kind == EK_INDEX && (sm.is_slice_like(bt) || sm.vec_buf_elem(bt) != NO)) { return true }; cur = ex.a } else { return false }; d++ }; true }
-match_fs(ctx *Ctx, sm *Sema, id, nloc uint, is_len bool) FSlot:
- if id == NO || id >= ctx.exprs.len { return FSlot{} }
- ex = &ctx.exprs[id]; ei = &sm.einfo[id]
- if ex.kind == EK_IDENT && ei.rk == RK_SELF_FIELD { return FSlot{kind=FK_SELF f1=ei.r2 f2=NO =is_len is_mem=true} }
- if ex.kind == EK_FIELD && ei.rk == RK_FIELD && ex.a < ctx.exprs.len:
-  be = &ctx.exprs[ex.a]; bi = &sm.einfo[ex.a]
-  if be.kind == EK_IDENT && bi.rk == RK_LOCAL && bi.r1 < nloc { return FSlot{kind=FK_LOC_F root=bi.r1 f1=ei.r2 f2=NO =is_len is_mem=ei.r3 != 0} }
-  if be.kind == EK_IDENT && bi.rk == RK_SELF_FIELD { return FSlot{kind=FK_SELF_F f1=bi.r2 f2=ei.r2 =is_len is_mem=true} }
-  if be.kind == EK_FIELD && bi.rk == RK_FIELD && be.a < ctx.exprs.len { b2 = &ctx.exprs[be.a]; bi2 = &sm.einfo[be.a]; if b2.kind == EK_IDENT && bi2.rk == RK_LOCAL && bi2.r1 < nloc { return FSlot{kind=FK_LOC_FF root=bi2.r1 f1=bi.r2 f2=ei.r2 =is_len is_mem=(ei.r3 != 0) || (bi.r3 != 0)} } }
- FSlot{}
-fs_index(slots *Vec<FSlot>, fs FSlot) uint:
- if fs.kind == 0: return NO
- for i..slots.len:
-  x = &slots[i]
-  if x.kind == fs.kind && x.root == fs.root && x.f1 == fs.f1 && x.f2 == fs.f2 && x.is_len == fs.is_len: return i
- NO
-
-add_fs(fs_v *Vec<FSlot>, fs FSlot) uses alloc:
- if fs.kind != 0 && fs_v.len < MAX_FSLOTS && fs_index(fs_v, fs) == NO: fs_v.push(fs)
 
 _pure_ex(ctx *Ctx, sm *Sema, pf *Vec<byte>, id, dep uint) bool:
  if id == NO { return true }
@@ -236,89 +217,7 @@ fn_is_pure(ctx *Ctx, sm *Sema, pf *Vec<byte>, fid, dep uint) bool:
  if f.recv != NO || f.has_trust || f.calls_extern || (f.inf_eff & (EFF_MEM | EFF_ALLOC | EFF_IO | EFF_NET | EFF_MMIO | EFF_SYNC | EFF_STATE)) != 0 { pf[fid] = 3; return false }
  for i..f.par_n { pt = sm.fparams[f.par_s + i].ty; if !(sm.is_int(pt) || pt == T_BOOL || pt == T_STR || sm.tys[pt].kind == K_FLOAT) { pf[fid] = 3; return false } }
  pf[fid] = 1; ok = _pure_blk(ctx, sm, pf, f.body_s, f.body_n, dep); pf[fid] = if ok: 2 else: 3; ok
-walk_ex(ctx *Ctx, sm *Sema, pf *Vec<byte>, id uint, w *Walk, dir bool, fsv *Vec<FSlot>, nloc uint) uses alloc:
- if id == NO { return }
- ex = &ctx.exprs[id]; k = ex.kind; ea = ex.a; eb = ex.b; ec = ex.c
- if k == EK_IDENT { ei = sm.einfo[id]; if !w.want_mut { if ei.rk == RK_LOCAL && ei.r1 < 64 && sm.is_ptr(ei.ty) && sm.vec_buf_elem(ei.ty) != NO { w.addr |= 1 << ei.r1 }; if w.collect_fs && ei.rk == RK_SELF_FIELD && is_scalar(sm, ei.ty) { add_fs(fsv, match_fs(ctx, sm, id, nloc, false)) } } }
- elif k in EK_UNARY, EK_CAST { walk_ex(ctx, sm, pf, eb, w, dir, fsv, nloc) }
- elif k in EK_DEREF, EK_TRY { walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc) }
- elif k == EK_FIELD { if w.collect_fs { ei = sm.einfo[id]; if (ei.rk == RK_SLICE_LEN && ei.r1 == NO) || (ei.rk == RK_FIELD && ex.s == "len" && sm.vec_buf_elem(sm.einfo[ea].ty) != NO) { add_fs(fsv, match_fs(ctx, sm, ea, nloc, true)) } elif ei.rk == RK_FIELD && is_scalar(sm, ei.ty) { add_fs(fsv, match_fs(ctx, sm, id, nloc, false)) } }; walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc) }
- elif k == EK_ADDROF { if !w.want_mut { rl = root_loc(ctx, sm, ea); if rl < 64 { w.addr |= 1 << rl } }; walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc) }
- elif k == EK_BINARY { if !w.want_mut && !w.has_obs && (ea in BO_DIV, BO_REM) && sm.tys[sm.einfo[id].ty].kind == K_INT { w.has_obs = true }; walk_ex(ctx, sm, pf, eb, w, dir, fsv, nloc); walk_ex(ctx, sm, pf, ec, w, dir, fsv, nloc) }
- elif k == EK_INDEX { if !w.want_mut && !ex.flag { bt = sm.einfo[ea].ty; bk = sm.tys[bt].kind; if bk == K_ARRAY || sm.is_slice_like(bt) || sm.vec_buf_elem(bt) != NO { w.has_obs = true; if w.collect_fs && bk != K_ARRAY { add_fs(fsv, match_fs(ctx, sm, ea, nloc, true)) } } }; walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc); walk_ex(ctx, sm, pf, eb, w, dir, fsv, nloc) }
- elif k == EK_SLICE { walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc); walk_ex(ctx, sm, pf, eb, w, dir, fsv, nloc); walk_ex(ctx, sm, pf, ec, w, dir, fsv, nloc) }
- elif k == EK_COALESCE { walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc); walk_ex(ctx, sm, pf, eb, w, dir, fsv, nloc) }
- elif k == EK_FSTR { for i..ec { pe = ctx.ids[ea + i]; if pe != NO: walk_ex(ctx, sm, pf, pe, w, dir, fsv, nloc) } }
- elif k in EK_CHAINED, EK_ARRAY { for i..eb { walk_ex(ctx, sm, pf, ctx.ids[ea + i], w, dir, fsv, nloc) } }
- elif k == EK_IN { walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc); for i..ec { walk_ex(ctx, sm, pf, ctx.ids[eb + i], w, dir, fsv, nloc) } }
- elif k == EK_STRUCT { for i..ec { walk_ex(ctx, sm, pf, ctx.lfields[eb + i].val, w, dir, fsv, nloc) } }
- elif k == EK_CALL:
-  ed = ex.d; eiv = ex.ival; ci = &sm.einfo[ea]; rk = ci.rk; r1 = ci.r1
-  if !w.want_mut && !w.has_obs && rk == RK_BUILTIN && r1 == BI_ASSERT: w.has_obs = true
-  if w.want_mut && !((rk == RK_BUILTIN && is_pure_bi(r1)) || (rk == RK_FN && fn_is_pure(ctx, sm, pf, r1, 0))): w.mem = true
-  if (rk in RK_METHOD, RK_IFACE_CALL) && ctx.exprs[ea].kind == EK_FIELD:
-   ra = ctx.exprs[ea].a; rl = root_loc(ctx, sm, ra)
-   if rl < 64 { if w.want_mut: w.mask |= 1 << rl else: w.addr |= 1 << rl }
-   walk_ex(ctx, sm, pf, ra, w, dir, fsv, nloc)
-  elif is_ind_cal(rk): walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc)
-  for i..eiv: walk_ex(ctx, sm, pf, ctx.cargs[ed + i].val, w, dir, fsv, nloc)
- elif k == EK_IF: _walk_if(ctx, sm, pf, ea, w, dir, fsv, nloc)
- elif k == EK_MATCH: _walk_match(ctx, sm, pf, ea, eb, ec, w, dir, fsv, nloc)
- elif k == EK_TRUST: walk_blk(ctx, sm, pf, ea, eb, w, dir, fsv, nloc)
- elif k == EK_CATCH { walk_ex(ctx, sm, pf, ea, w, dir, fsv, nloc); for i..ec { ca = ctx.carms[eb + i]; walk_blk(ctx, sm, pf, ca.b_s, ca.b_n, w, dir, fsv, nloc) } }
- elif k == EK_LAMBDA:
-  ei = &sm.einfo[id]
-  if ei.rk == RK_CLOSURE:
-   if w.want_mut: w.mem = true
-   for ci..ei.r4 { ol = sm.caps[ei.r3 + ci].outer_lid; if ol < 64 { if w.want_mut: w.mask |= 1 << ol else: w.addr |= 1 << ol } }
 
-_walk_if(ctx *Ctx, sm *Sema, pf *Vec<byte>, if_id uint, w *Walk, dir bool, fsv *Vec<FSlot>, nloc uint) uses alloc:
- ifd = ctx.ifs[if_id]; walk_ex(ctx, sm, pf, ifd.cond, w, dir, fsv, nloc)
- if w.want_mut && ifd.has_bind && sm.if_var[if_id] < 64: w.mask |= 1 << sm.if_var[if_id]
- walk_blk(ctx, sm, pf, ifd.th_s, ifd.th_n, w, dir, fsv, nloc)
- for i..ifd.el_n:
-  el = ctx.elifs[ifd.el_s + i]; walk_ex(ctx, sm, pf, el.cond, w, dir, fsv, nloc)
-  if w.want_mut && el.has_bind && sm.elif_var[ifd.el_s + i] < 64: w.mask |= 1 << sm.elif_var[ifd.el_s + i]
-  walk_blk(ctx, sm, pf, el.b_s, el.b_n, w, dir, fsv, nloc)
- walk_blk(ctx, sm, pf, ifd.eb_s, ifd.eb_n, w, dir, fsv, nloc)
-_walk_match(ctx *Ctx, sm *Sema, pf *Vec<byte>, sc uint, a_s uint, a_n uint, w *Walk, dir bool, fsv *Vec<FSlot>, nloc uint) uses alloc { walk_ex(ctx, sm, pf, sc, w, dir, fsv, nloc); for j..a_n { ar = ctx.arms[a_s + j]; if w.want_mut { for q..ar.p_n { pi = &sm.pinfo[ar.p_s + q]; for r..pi.b_n { pb = sm.pbinds[pi.b_s + r]; if pb.var_id < 64 { w.mask |= 1 << pb.var_id } } } }; walk_blk(ctx, sm, pf, ar.b_s, ar.b_n, w, dir, fsv, nloc) } }
-walk_blk(ctx *Ctx, sm *Sema, pf *Vec<byte>, s uint, n uint, w *Walk, dir bool, fsv *Vec<FSlot>, nloc uint) uses alloc:
- for i..n:
-  sid = ctx.ids[s + i]; st = &ctx.stmts[sid]; k = st.kind; sa = st.a; sb = st.b; sc = st.c
-  if k == SK_BREAK && dir { w.brk = true }
-  elif k in SK_EXPR, SK_RETURN, SK_WITH { walk_ex(ctx, sm, pf, sa, w, dir, fsv, nloc) }
-  elif k == SK_USE { walk_ex(ctx, sm, pf, sa, w, dir, fsv, nloc); if w.want_mut { w.mem = true }; si = sm.sinfo[sid]; ul = si.var_id; if ul < 64 { if sm.is_ptr(si.var_ty) { w.addr |= 1 << ul }; if w.want_mut { w.mask |= 1 << ul } } }
-  elif k == SK_DECL { if w.want_mut && sm.sinfo[sid].var_id < 64 { w.mask |= 1 << sm.sinfo[sid].var_id }; walk_ex(ctx, sm, pf, sb, w, dir, fsv, nloc) }
-  elif k == SK_UNPACK { si = &sm.sinfo[sid]; if w.want_mut && si.var_id != NO { for j..si.extra { ul = sm.tids[si.var_id + j]; if ul < 64 { w.mask |= 1 << ul } } }; walk_ex(ctx, sm, pf, sc, w, dir, fsv, nloc) }
-  elif k in SK_ASSIGN, SK_INCDEC:
-   if k == SK_ASSIGN && (sb in AO_DIV, AO_REM): w.has_obs = true
-   if w.want_mut:
-    rl = root_loc(ctx, sm, sa)
-    if rl < 64 && ctx.exprs[sa].kind != EK_INDEX: w.mask |= 1 << rl
-    rs = root_self(ctx, sm, sa)
-    if rs != NO { if ctx.exprs[sa].kind == EK_IDENT && rs < 64: w.self_mask |= 1 << rs else: w.mem = true }
-    if lhs_mem(ctx, sm, sa): w.mem = true
-   walk_ex(ctx, sm, pf, sa, w, dir, fsv, nloc)
-   if k == SK_ASSIGN: walk_ex(ctx, sm, pf, sc, w, dir, fsv, nloc)
-  elif k == SK_GUARD { if dir && sb == GK_BREAK { w.brk = true }; walk_ex(ctx, sm, pf, sa, w, dir, fsv, nloc); walk_ex(ctx, sm, pf, sc, w, dir, fsv, nloc) }
-  elif k == SK_IF { _walk_if(ctx, sm, pf, sa, w, dir, fsv, nloc) }
-  elif k == SK_MATCH { _walk_match(ctx, sm, pf, sa, sb, sc, w, dir, fsv, nloc) }
-  elif k == SK_WHILE { se = st.e; sf = st.f; if w.want_mut && st.flag && sm.sinfo[sid].var_id < 64 { w.mask |= 1 << sm.sinfo[sid].var_id }; if sf > 0 { w.has_obs = true; for q..sf { walk_ex(ctx, sm, pf, ctx.ids[se + q], w, false, fsv, nloc) } }; walk_ex(ctx, sm, pf, sa, w, false, fsv, nloc); walk_blk(ctx, sm, pf, sb, sc, w, false, fsv, nloc) }
-  elif k in SK_FOR_RANGE, SK_FOR_ITER:
-   sd = st.d; se = st.e; sf = st.f; filter = st.filter; has_idx = st.flag
-   if w.want_mut:
-    si = &sm.sinfo[sid]
-    if si.var_id < 64: w.mask |= 1 << si.var_id
-    if k == SK_FOR_ITER && has_idx && si.var2_id < 64: w.mask |= 1 << si.var2_id
-   if sf > 0:
-    w.has_obs = true
-    for q..sf: walk_ex(ctx, sm, pf, ctx.ids[se + q], w, false, fsv, nloc)
-   walk_ex(ctx, sm, pf, sa, w, false, fsv, nloc)
-   walk_ex(ctx, sm, pf, sb, w, false, fsv, nloc)
-   if k == SK_FOR_RANGE: walk_ex(ctx, sm, pf, filter, w, false, fsv, nloc)
-   walk_blk(ctx, sm, pf, sc, sd, w, false, fsv, nloc)
-  elif k == SK_DEFER { walk_blk(ctx, sm, pf, sa, sb, w, false, fsv, nloc) }
-  elif k == SK_TRUST { walk_blk(ctx, sm, pf, sa, sb, w, dir, fsv, nloc) }
 emask(ctx *Ctx, sm *Sema, id uint, w *Walk):
  if id == NO || w.vmem: return
  ex = &ctx.exprs[id]; ei = &sm.einfo[id]; k = ex.kind; ea = ex.a; eb = ex.b; ec = ex.c
