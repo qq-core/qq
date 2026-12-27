@@ -25,7 +25,7 @@ EXPECTED = Counter((str(SOURCES[0]), name) for name in (
     "EDNS option lengths are bounded by RDLEN and unknown options remain opaque",
     "DNS label boundaries survive the local bitmap cutoff and the last 14-bit offset",
     "Truncated domain-name RDATA does not bleed label-start bits into later compression pointers",
-    "DNS decoding rejects SRV target compression forbidden by RFC 2782",
+    "DNS receives legacy compressed SRV targets and marks their labels",
     "Valid uncompressed SRV targets remain compression pointer sources",
     "RFC 2163 PX names remain compression pointer sources",
     "PX second field can decode its compressed first-field name standalone",
@@ -94,7 +94,7 @@ def check(compiler: Path, target: str, strict: bool, expected: Counter) -> None:
         skipped = report.get("skipped", 0)
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{compiler.name} {target} emitted malformed test JSON: {error}") from error
-    expected_total = expected.total()
+    expected_total = sum(expected.values())
     if (actual != expected or total != expected_total or passed != expected_total
             or failed != 0 or skipped != 0
             or any(case.get("ok") is not True or case.get("skipped") for case in cases)):
@@ -116,7 +116,7 @@ def main() -> int:
             (args.selfhost, "wasm32", False, "Selfhost WASM"))
     for compiler, target, strict, label in runs:
         check(compiler, target, strict, expected)
-        print(f"PASS {label} {expected.total()} DNS tests", flush=True)
+        print(f"PASS {label} {sum(expected.values())} DNS tests", flush=True)
     return 0
 
 

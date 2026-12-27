@@ -315,15 +315,18 @@ decode_mx(pkt const []byte,rdata const []byte,rdata_off uint) (uint,Buf)!bad_dns
  if end!=rdata_off+rdata.len: fail bad_dns
  (pref,name)
 
-/// Decodes an RFC 2782 SRV record RDATA into `Srv{priority, weight, port, target}`.
+/// Decodes RFC 2782 SRV fields and legacy compressed Target names per RFC 3597 §4.
 decode_srv(pkt const []byte,rdata const []byte,rdata_off uint) Srv!bad_dns uses alloc:
  if rdata.len < 7||rdata_off > pkt.len||rdata.len > pkt.len - rdata_off: fail bad_dns
  priority=read_u16_be(rdata,0)
  weight=read_u16_be(rdata,2)
  port=read_u16_be(rdata,4)
  target=Buf{}
- end=dns_name.decode_name_uncompressed(pkt,rdata_off+6,rdata_off+rdata.len,&target)?
- if end!=rdata_off+rdata.len: fail bad_dns
+ off=rdata_off+6; limit=rdata_off+rdata.len
+ end=dns_name.decode_name_uncompressed(pkt,off,limit,&target) !bad_dns {
+  dns_name.decode_name(pkt[..limit],off,&target)?
+ }
+ if end!=limit: fail bad_dns
  Srv{=priority weight port target}
 
 test "dns query and full message roundtrip with EDNS0":

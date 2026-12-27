@@ -201,7 +201,7 @@ pkg Names.mark_rdata(pkt const []byte,rtype,rclass,p,rdlen,limit uint) uses allo
   if second!=rd_end: _clear_range(pkt,p+2,first)
   elif rd_end<=limit: _commit_range(pkt,first,second)
  elif rtype==33&&rdlen>=7:
-  end=_walk(pkt,p+6,rd_end,none,false,false) !bad_dns: return
+  end=_walk(pkt,p+6,rd_end,none,false) !bad_dns: return
   if end==rd_end: _commit_range(pkt,p+6,end)
  elif rtype==39:
   end=_walk(pkt,p,rd_end,none,false,false) !bad_dns: return
@@ -222,7 +222,7 @@ pkg Names.validate_rdata(pkt const []byte,rtype,p,rdlen uint)!bad_dns uses alloc
   _walk(pkt,first,end,none)?==end else bad_dns
  elif rtype==33:
   rdlen>=7 else bad_dns
-  _walk(pkt,p+6,end,none,true,false)?==end else bad_dns
+  _walk(pkt,p+6,end,none,true)?==end else bad_dns
  elif rtype==6:
   mname=_walk(pkt,p,end,none)?
   rname=_walk(pkt,mname,end,none)?
