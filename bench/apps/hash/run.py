@@ -225,7 +225,8 @@ def measure(args):
         for name, mode in cases:
             dst.write_bytes(b"warmup")
             cmd = [work / "bin" / name, root, dst, str(args.workers), mode]
-            done, peak = vmhwm(cmd, cwd=work, timeout=180, env=child_env)
+            # Match the timer’s inherited directory for relative runtime configuration.
+            done, peak = vmhwm(cmd, cwd=None, timeout=180, env=child_env)
             if (done.returncode or done.stdout or done.stderr or dst.read_bytes() != expected or
                     list(Path(td).iterdir()) != [dst]):
                 raise AssertionError((name, mode, "warmup failed", done.stderr))

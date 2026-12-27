@@ -148,6 +148,27 @@ class ReportTest(unittest.TestCase):
         data = json.loads(self.result.read_bytes())
         self.assertEqual(data["thread_environment"], dict.fromkeys(settings.values(), "1"))
 
+    def test_memory_warmup_uses_the_timed_launch_directory(self):
+        with tempfile.TemporaryDirectory() as caller, contextlib.chdir(caller):
+            Path("runtime.conf").write_bytes(b"provider settings")
+
+            def check_config(cwd=None):
+                path = Path(cwd or ".") / "runtime.conf"
+                self.assertTrue(path.is_file(), f"relative configuration missing from {path.parent}")
+                self.assertEqual(path.read_bytes(), b"provider settings")
+
+            def observe(command, cwd, timeout, env=None):
+                check_config(cwd)
+                return self.observe(command, cwd, timeout, env)
+
+            def sample(*args, **kwargs):
+                check_config()
+                return self.sample(*args, **kwargs)
+
+            with (patch.object(run, "vmhwm", side_effect=observe),
+                  patch.object(run, "run_binary", side_effect=sample)):
+                run.measure(self.args)
+
     def test_qq_receipt_and_safety_must_match_before_sampling_or_replay(self):
         run.measure(self.args)
         qq = self.info["binaries"]["qq"]
