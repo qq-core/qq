@@ -117,23 +117,14 @@ def _c11_build(data, legacy):
     primary = data["build"]
     debug, plain = data["map_builds"]
     build.same_source(primary, debug, plain)
-    if (primary["target"] != "instrumented-c11" or primary["flags"] != FLAGS
-            or not re.fullmatch("[0-9a-f]{64}", primary["instrumented_c_sha256"])):
+    build.validate_receipt(primary, "instrumented-c11", FLAGS, legacy=legacy)
+    if not re.fullmatch("[0-9a-f]{64}", primary["instrumented_c_sha256"]):
         raise ValueError("unexpected diagnostic build")
-    for r in (primary, debug, plain):
-        for field in ("artifact_sha256", "compiler_sha256", "source_sha256"):
-            if not re.fullmatch("[0-9a-f]{64}", r[field]):
-                raise ValueError(f"invalid {field} in capture")
-    for r, suffix in ((debug, ["-g"]), (plain, [])):
-        if (type(r["schema"]) is not int or r["schema"] != 1 or r["target"] != "c11" or r["release"] is not True
-                or type(r["artifact_bytes"]) is not int or r["artifact_bytes"] <= 0
-                or r["flags"] != ["-t", "c11", "--release", "-O3", *suffix]):
-            raise ValueError("unexpected diagnostic map build")
+    for r, lines in ((debug, True), (plain, False)):
+        build.validate_receipt(r, "c11", build.flags("c11", lines))
     if legacy:
         data["warnings"].append("Legacy timing capture lacks the Clang identity and byte count.")
-    elif (type(primary["schema"]) is not int or primary["schema"] != 1 or primary["release"] is not True
-          or type(primary["artifact_bytes"]) is not int or primary["artifact_bytes"] <= 0
-          or not re.fullmatch("[0-9a-f]{64}", primary["clang_sha256"])):
+    elif not re.fullmatch("[0-9a-f]{64}", primary["clang_sha256"]):
         raise ValueError("invalid diagnostic artifact")
 
 

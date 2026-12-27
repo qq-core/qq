@@ -155,5 +155,27 @@ class AllocationComparison(unittest.TestCase):
                 self.assertIn(b"non-finite", ret.stderr)
 
 
+class ReceiptMetadata(unittest.TestCase):
+    def test_validate_counts_and_verified_flag_in_every_build(self):
+        limit = 2**64-1
+        invalid = dict(artifact_bytes=limit+1, bounds_proved=-1, bounds_retained=True,
+                       reachable_extern_count="0", verified_syscalls=limit+1, backend_verified=1)
+        for data in (capture(10, False), events_capture(False), direct(("qqf_0", "walk", 4, 8, 1, 16))):
+            for receipt in (data["build"], *data["map_builds"]):
+                receipt.update(artifact_bytes=limit, bounds_proved=0, bounds_retained=limit,
+                               reachable_extern_count=0, verified_syscalls=limit, backend_verified=True,
+                               extension={"version": 2})
+                compare.compare(data, data, 1)
+                for field, bad in invalid.items():
+                    with self.subTest(method=data["method"], flags=receipt["flags"], field=field):
+                        allowed = receipt[field]
+                        try:
+                            receipt[field] = bad
+                            with self.assertRaisesRegex(ValueError, field):
+                                compare.compare(data, data, 1, "unmatched")
+                        finally:
+                            receipt[field] = allowed
+
+
 if __name__ == "__main__":
     unittest.main()

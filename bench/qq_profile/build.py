@@ -66,6 +66,31 @@ COUNTERS = ("calls", "alloc_calls", "realloc_calls", "requested_bytes")
 DIRECT_ALLOCATIONS = "direct.allocations"
 UNITS = {"macos.sample": "thread_samples", "linux.perf": "cpu_samples",
          "linux.sigprof": "cpu_samples", DIRECT_ALLOCATIONS: "requested_bytes"}
+_RECEIPT_COUNTS = ("bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count",
+                   "verified_functions", "verified_instructions", "verified_branches", "verified_syscalls",
+                   "verified_indirect_calls")
+
+
+def validate_receipt(row, target, options, *, legacy=False):
+    for field in ("artifact_sha256", "compiler_sha256", "source_sha256"):
+        value = row[field]
+        if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError(f"invalid {field} in capture")
+    if row["target"] != target or row["flags"] != options:
+        raise ValueError("unexpected build target or flags")
+    if not legacy and (type(row["schema"]) is not int or row["schema"] != 1 or row["release"] is not True):
+        raise ValueError("unexpected build schema or release mode")
+    if not legacy or "artifact_bytes" in row:
+        size = row["artifact_bytes"]
+        if type(size) is not int or not 0 < size < 2**64:
+            raise ValueError("invalid artifact_bytes in capture")
+    for field in _RECEIPT_COUNTS:
+        if field in row:
+            count = row[field]
+            if type(count) is not int or not 0 <= count < 2**64:
+                raise ValueError(f"invalid {field} in capture")
+    if "backend_verified" in row and type(row["backend_verified"]) is not bool:
+        raise ValueError("invalid backend_verified in capture")
 
 
 def validate_run(profile):
@@ -109,13 +134,7 @@ def validate(profile):
         expected = [(debug, "c11", True), (plain, "c11", False), (primary, "native", False)]
     same_source(primary, *profile["map_builds"])
     for r, target, debug in expected:
-        for field in ("artifact_sha256", "compiler_sha256", "source_sha256"):
-            if not re.fullmatch("[0-9a-f]{64}", r[field]):
-                raise ValueError(f"invalid {field} in capture")
-        if (type(r["schema"]) is not int or r["schema"] != 1 or r["target"] != target or r["release"] is not True
-                or type(r["artifact_bytes"]) is not int or r["artifact_bytes"] <= 0
-                or r["flags"] != flags(target, debug) + (["--allocations"] if direct else [])):
-            raise ValueError("unexpected build target or flags")
+        validate_receipt(r, target, flags(target, debug) + (["--allocations"] if direct else []))
 
 
 def c_string(literal):
