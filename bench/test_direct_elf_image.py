@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link, verify and run x86-64 and AArch64 ELF images with C imports."""
+"""Link, verify and run x86-64, AArch64 and RV64 ELF images with C imports."""
 
 import argparse
 from pathlib import Path
@@ -13,7 +13,12 @@ from direct_host import direct_runner
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = ("x86_64-linux", "aarch64-linux")
+LOADERS = {
+    "x86_64-linux": "/lib64/ld-linux-x86-64.so.2",
+    "aarch64-linux": "/lib/ld-linux-aarch64.so.1",
+    "riscv64-linux": "/lib/ld-linux-riscv64-lp64d.so.1",
+}
+TARGETS = tuple(LOADERS)
 
 
 def _run(args, settings):
@@ -24,22 +29,21 @@ def _run(args, settings):
 
 def dynamic_runner(target, root, sysroot=None, libdir=None):
     prefix = direct_runner(target, root)
+    loader = LOADERS[target]
     if prefix == ():
-        if target == TARGETS[0]:
-            return prefix if Path("/lib64/ld-linux-x86-64.so.2").is_file() else None
-        return prefix if Path("/lib/ld-linux-aarch64.so.1").is_file() else None
-    if prefix is None or target != TARGETS[1]:
+        return prefix if Path(loader).is_file() else None
+    if prefix is None or target == "x86_64-linux":
         return None
-    sysroot = (sysroot or Path("/usr/aarch64-linux-gnu")).resolve()
+    triplet = target + "-gnu"
+    sysroot = (sysroot or Path("/usr") / triplet).resolve()
     dirs = (libdir.resolve(),) if libdir else (
-        sysroot / "lib", sysroot / "lib/aarch64-linux-gnu", sysroot / "usr/lib/aarch64-linux-gnu",
-        Path("/usr/lib/aarch64-linux-gnu"),
+        sysroot / "lib", sysroot / "lib" / triplet, sysroot / "usr/lib" / triplet, Path("/usr/lib") / triplet,
     )
     library = next((path for path in dirs if (path / "libsqlite3.so.0").is_file()), None)
-    if (sysroot / "lib/ld-linux-aarch64.so.1").is_file() and library is not None:
+    if (sysroot / loader.lstrip("/")).is_file() and library is not None:
         return (*prefix, "-L", str(sysroot), "-E", f"LD_LIBRARY_PATH={library}")
     if libdir:
-        raise AssertionError(f"AArch64 loader or SQLite is missing in {sysroot} and {dirs}")
+        raise AssertionError(f"{target} loader or SQLite is missing in {sysroot} and {dirs}")
     return None
 
 
@@ -66,7 +70,8 @@ def _inspect(exe, target, settings):
     tool = _objdump_cmd()
     if Path(tool).name.startswith("llvm-objdump"):
         dump = _run([tool, "-d", "--section=.plt", exe], settings)
-        assert (b"jmp" if target == TARGETS[0] else b"adrp") in dump, (target, dump)
+        mnemonic = {"x86_64-linux": b"jmp", "aarch64-linux": b"adrp", "riscv64-linux": b"auipc"}
+        assert mnemonic[target] in dump, (target, dump)
 
 
 def _exercise(generator, target, args, work, settings):
@@ -74,14 +79,31 @@ def _exercise(generator, target, args, work, settings):
     _run([generator, target, exe], settings)
     exe.chmod(0o700)
     _inspect(exe, target, settings)
-    data = bytearray(exe.read_bytes())
+    data = exe.read_bytes()
+    malformed = work / f"{target}-invalid"
+
+    def reject(offset, mask, reason):
+        changed = bytearray(data)
+        changed[offset] ^= mask
+        malformed.write_bytes(changed)
+        result = subprocess.run([generator, target, malformed, "verify"], env=settings, capture_output=True, timeout=20)
+        assert result.returncode == 1 and reason in result.stderr, (target, offset, result)
+
     slot = _section_offset(data, b".rela.plt")
-    data[slot] ^= 8
-    malformed = work / f"{target}-bad-relocation"
-    malformed.write_bytes(data)
-    result = subprocess.run([generator, target, malformed, "verify"], env=settings, capture_output=True, timeout=20)
-    assert result.returncode == 1 and b"jump slot relocation" in result.stderr, (target, result)
-    runner = dynamic_runner(target, ROOT, args.aarch64_sysroot, args.aarch64_libs)
+    reject(slot, 8, b"jump slot relocation")
+    if target == "riscv64-linux":
+        assert struct.unpack_from("<I", data, 48)[0] == 4  # EF_RISCV_FLOAT_ABI_DOUBLE
+        assert struct.unpack_from("<I", data, slot + 8)[0] == 5  # R_RISCV_JUMP_SLOT
+        reject(48, 4, b"double-float ABI")
+        reject(slot + 8, 2, b"jump slot relocation")
+        reject(_section_offset(data, b".plt") + 8, 0x80, b"PLT stub")
+        # Move the fixture's first JALR four bytes into the PLT slot, then try a tail jump.
+        text = _section_offset(data, b".text")
+        call = next(i for i in range(text, slot, 4) if struct.unpack_from("<I", data, i)[0] & 0xfffff == 0x80e7)
+        reject(call + 2, 0x40, b"direct JALR target out of bounds")
+        reject(call, 0x80, b"direct JALR target out of bounds")
+    arch = target.split("-")[0]
+    runner = dynamic_runner(target, ROOT, getattr(args, arch + "_sysroot", None), getattr(args, arch + "_libs", None))
     if runner is None:
         print(f"PASS {target} ELF inspection and verifier rejection, SKIP execution without a hosted runner")
         return
@@ -92,8 +114,9 @@ def _exercise(generator, target, args, work, settings):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    parser.add_argument("--aarch64-sysroot", type=Path)
-    parser.add_argument("--aarch64-libs", type=Path)
+    for arch in ("aarch64", "riscv64"):
+        parser.add_argument(f"--{arch}-sysroot", type=Path)
+        parser.add_argument(f"--{arch}-libs", type=Path)
     args = parser.parse_args()
     host = next((target for target in TARGETS if direct_runner(target, ROOT) == ()), None)
     if sys.platform != "linux" or host is None:

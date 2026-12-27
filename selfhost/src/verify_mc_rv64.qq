@@ -184,9 +184,6 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       ok,msg=rv_check_ret(&st)
       if !ok: return _fail(msg,off+pc * 4)
       break
-     has_target,direct_target=_rv_jalr_target(p,off,pc,va)
-     if has_target&&!_text_pc(direct_target,va,size):
-      return _fail("RV64 direct JALR target out of bounds",off+pc * 4)
      if rd!=0:
       if rd!=1: return _fail("unsupported RV64 indirect-call link register",off+pc * 4)
       if st.sp > 0||(st.sp & 15)!=0: return _fail("misaligned RV64 stack at indirect call",off+pc * 4)
@@ -195,6 +192,9 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       rv_call(&st)
       if rd==1 {st.ra_ok=true;st.ra_pc=pc+1}
       pc++;st.pc=pc;continue
+     has_target,direct_target=_rv_jalr_target(p,off,pc,va)
+     if has_target&&!_text_pc(direct_target,va,size):
+      return _fail("RV64 direct JALR target out of bounds",off+pc * 4)
      if has_target:
       tu=((direct_target as uint) - va)/4
       if tu!=entry&&rv_bget(is_nr,tu):
@@ -363,7 +363,7 @@ _is_term_word(w uint) bool:
  if op==0x6f&&((w>>7) & 31)==0: return true
  op==0x67&&((w>>7) & 31)==0
 
-_verify_text(p const *byte,off,size,va,entry uint) McVerifyRes uses alloc mem:
+_verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVerifyRes uses alloc mem:
  n=size/4
  if n==0||entry>=n: return _fail("invalid RV64 .text entry",off)
  branches=vec.with_cap<_RvBr>(256);syscalls=0;indirect_calls=0
@@ -386,24 +386,24 @@ _verify_text(p const *byte,off,size,va,entry uint) McVerifyRes uses alloc mem:
    elif op==0x63: is_br[br.target>>6]|=1 <<(br.target & 63)
   elif op==0x73&&w==0x00000073: syscalls++
   if op==0x17&&i+1 < n:
-   has_target,t=_rv_jalr_target(p,off,i+1,va)
-   if has_target:
-    if !_text_pc(t,va,size): return _fail("RV64 direct JALR target out of bounds",off+i * 4)
-    nx=_u32(p,off+(i+1) * 4)
-    if ((nx>>7) & 31)==1:
-     ti=((t as uint) - va)/4
-     if (is_fn[ti>>6] & (1 <<(ti & 63)))==0 {is_fn[ti>>6]|=1 <<(ti & 63);fns.push(ti)}
    has_ptr,ptr=_rv_auipc_addi_target(p,off,i,va)
    if has_ptr&&_text_pc(ptr,va,size):
     ti=((ptr as uint) - va)/4
     if (is_fn[ti>>6] & (1 <<(ti & 63)))==0 {is_fn[ti>>6]|=1 <<(ti & 63);fns.push(ti)}
   if op==0x67:
-   has_target,direct_target=_rv_jalr_target(p,off,i,va)
-   if has_target&&!_text_pc(direct_target,va,size):
-    return _fail("RV64 direct JALR target out of bounds",off+i * 4)
-   if has_target&&rd==0: nr_cands.push(((direct_target as uint) - va)/4)
-   rs1=(w>>15) & 31;imm=rv_sext(w>>20,12)
-   if !has_target&&(rd==1||(rd==0&&!(rs1==1&&imm==0))): indirect_calls++
+   has_target,t=_rv_jalr_target(p,off,i,va)
+   rs1=(w>>15) & 31
+   if has_target:
+    if !_text_pc(t,va,size):
+     // Only an AUIPC/JALR call through ra may enter the start of a verified PLT slot.
+     if rd==1&&rs1==1&&t>=(va as int):
+      dst=(t as uint) - va
+      if dst>=plt.start&&dst<plt.end&&(dst-plt.start)%12==0 {indirect_calls++;continue}
+     return _fail("RV64 direct JALR target out of bounds",off+i * 4)
+    ti=((t as uint) - va)/4
+    if rd==0: nr_cands.push(ti)
+    elif !rv_bget(&is_fn,ti) {is_fn[ti>>6]|=1 <<(ti & 63);fns.push(ti)}
+   elif rd==1||(rd==0&&!(rs1==1&&rv_sext(w>>20,12)==0)): indirect_calls++
  nr_gen=vec.zeros<uint>(n);nr_q=vec.with_cap<uint>(32);ng=1
  for ci..nr_cands.len:
   tu=nr_cands[ci]
@@ -455,4 +455,6 @@ verify_elf64(data str) McVerifyRes uses alloc mem:
  if !load_text: return _fail("ELF64 .text is not in an executable PT_LOAD segment",text_off)
  if entry_va < text_va||entry_va - text_va>=text_sz||((entry_va - text_va) & 3)!=0:
   return _fail("ELF64 entry point outside .text",24)
- _verify_text(p,text_off,text_sz,text_va,(entry_va - text_va)/4)
+ plt=verify_elf_dyn.check(data,243,text_off,text_sz,text_va)
+ if plt.err.len!=0: return _fail(plt.err,plt.off)
+ _verify_text(p,text_off,text_sz,text_va,(entry_va - text_va)/4,plt)

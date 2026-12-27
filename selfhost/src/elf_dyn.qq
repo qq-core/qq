@@ -14,7 +14,7 @@ pkg struct Image:
  symbols,hashes,needed Vec<uint>
  core elf64.Layout
  interp str
- stride,plt,path,sym,strings,hash,rela,rx_end,rw,got,file_end uint
+ machine,stride,plt,path,sym,strings,hash,rela,rx_end,rw,got,file_end uint
 
 pkg Image.active() bool: symbols.len!=0
 
@@ -56,7 +56,7 @@ Image._need(seen *map.StrMap,name str) uses alloc:
  names.push(name)
  names.push_byte(0)
 
-pkg Image.finish(seen *map.StrMap,libs const []str,machine uint) uint uses alloc:
+pkg Image.finish(seen *map.StrMap,libs const []str,arch uint) uint uses alloc:
  if !active()&&libs.len==0: return ast.NO
  start=intern(seen,"__libc_start_main")
  use sp=pool.pool_new()
@@ -65,9 +65,12 @@ pkg Image.finish(seen *map.StrMap,libs const []str,machine uint) uint uses alloc
  // These libraries are implicit in the hosted C driver too.
  _need(&dsos,"libm.so.6")
  _need(&dsos,"libc.so.6")
- arm=machine==EM_AARCH64
- interp=if arm: "/lib/ld-linux-aarch64.so.1" else: "/lib64/ld-linux-x86-64.so.2"
- stride=if arm: 12 else: 8
+ machine=arch
+ interp=match machine:
+  EM_AARCH64: "/lib/ld-linux-aarch64.so.1"
+  rv64_rt.EM_RISCV: "/lib/ld-linux-riscv64-lp64d.so.1"
+  _: "/lib64/ld-linux-x86-64.so.2"
+ stride=if machine==elf64.EM_X86_64: 8 else: 12
  start
 
 pkg Image.layout(page,code,ro uint) bool:
@@ -111,6 +114,12 @@ Image._stubs(out *Buf) uses alloc:
    put16(out,0x25ff)
    put32(out,slot-(out.len+4))
    put16(out,0x9066)
+  elif machine==rv64_rt.EM_RISCV:
+   // auipc t3, hi20 / ld t3, lo12(t3) / jr t3
+   hi,lo=rv_common.split12((slot-out.len) as int)
+   put32(out,rv_common.enc_u(0x17,rv_common.T3,hi as uint))
+   put32(out,rv_common.enc_i(0x03,rv_common.T3,3,rv_common.T3,lo))
+   put32(out,0x000e0067)
   else:
    // adrp x16, page(slot) / ldr x16, [x16, lo12(slot)] / br x16
    pages=(slot>>12)-(out.len>>12)
@@ -146,7 +155,7 @@ pkg Image.payload(out *Buf) uses alloc:
  pad_off(out,hash)
  _hash_table(out)
  pad_off(out,rela)
- jump_slot=if stride==8: 7 else: 1026
+ jump_slot=if stride==8: 7 elif machine==rv64_rt.EM_RISCV: 5 else: 1026
  for i..symbols.len:
   put64(out,BASE_VA+got+8*(3+i))
   put64(out,((i+1)<<32)|jump_slot)
@@ -188,7 +197,8 @@ pkg Image.sections(b *Buf,name,first uint) uses alloc:
 _header(out *Buf,machine,entry,shoff,count,names uint) uses alloc:
  out.push("\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0")
  put16(out,2);put16(out,machine);put32(out,1)
- put64(out,entry);put64(out,_PHOFF);put64(out,shoff);put32(out,0)
+ put64(out,entry);put64(out,_PHOFF);put64(out,shoff)
+ put32(out,if machine==rv64_rt.EM_RISCV: 4 else: 0) // EF_RISCV_FLOAT_ABI_DOUBLE
  put16(out,64);put16(out,56);put16(out,PHNUM)
  put16(out,64);put16(out,count);put16(out,names)
 

@@ -1,4 +1,5 @@
 import elf64;import elf_dyn;import a64_asm;import x64_asm;import receipt
+import rv_common: A0,A7,T0,ZERO,BR_NE,BR_LTU
 import std/bytes;import std/fs;import std/io;import std/map;import std/os
 
 const VERSION=3000000
@@ -62,6 +63,32 @@ _arm(img *elf_dyn.Image) Buf uses alloc mem:
   a.words[off]=a64_asm.encode_bl((t as int)-(off as int)) as word
  img.emit(elf64.EM_AARCH64,elf64.PAGE_A64,0,bytes.u32_le_view(a.words[..]),"",16)
 
+_rv64(img *elf_dyn.Image) Buf uses alloc mem:
+ use a=rv_common.asm_new(true,48)
+ a.li(A0,(-19) as uint)
+ abs_call=a.reserve_pair()
+ a.li(T0,19)
+ abs_bad=a.b_fwd(BR_NE,A0,T0)
+ rv64_asm.fmv_d_x(&a,A0,ZERO)
+ cos_call=a.reserve_pair()
+ rv64_asm.fmv_x_d(&a,A0,A0)
+ a.li(T0,ONE_BITS)
+ cos_bad=a.b_fwd(BR_NE,A0,T0)
+ ver_call=a.reserve_pair()
+ a.li(T0,VERSION)
+ ver_bad=a.b_fwd(BR_LTU,A0,T0)
+ a.li(A0,0)
+ exit=a.j_fwd()
+ for off in [abs_bad,cos_bad,ver_bad]: a.patch_j_here(off)
+ a.li(A0,1)
+ a.patch_j_here(exit)
+ a.li(A7,94);a.ecall();a.ebreak()
+ if !img.layout(elf64.PAGE_X64,a.pos()*4,0): return str.buf_new()
+ for i,off in [abs_call,cos_call,ver_call]:
+  rv64_asm.patch_auipc_jalr(&a,off,img.core.text_va+off*4,img.target(i),false)
+ if a.overflow: return str.buf_new()
+ img.emit(rv64_rt.EM_RISCV,elf64.PAGE_X64,0,bytes.u32_le_view(a.words[..]),"",16)
+
 _verify(target,image str) bool uses alloc io mem:
  result=receipt.verify_bytes(target,image)
  if !result.ok: receipt.print_verify_err(result)
@@ -72,13 +99,20 @@ main() int uses alloc io mem:
  if os.argc()==4:
   use image=fs.read_all(os.argv(2)) !_ {return 2}
   return if _verify(target,image.as_str()): 0 else: 1
- arm=target=="aarch64-linux"
+ machine=match target:
+  "x86_64-linux": elf64.EM_X86_64
+  "aarch64-linux": elf64.EM_AARCH64
+  "riscv64-linux": rv64_rt.EM_RISCV
+  _: return 2
  use img=elf_dyn.Image{}
  use seen=map.str_new()
  for name in ["abs","cos","sqlite3_libversion_number"]: _=img.intern(&seen,name)
  libs=["sqlite3","m","c","sqlite3"]
- _=img.finish(&seen,libs[..],if arm: elf64.EM_AARCH64 else: elf64.EM_X86_64)
- use image=if arm: _arm(&img) else: _x64(&img)
+ _=img.finish(&seen,libs[..],machine)
+ use image=match machine:
+  elf64.EM_AARCH64: _arm(&img)
+  rv64_rt.EM_RISCV: _rv64(&img)
+  _: _x64(&img)
  if !_verify(target,image.as_str()): return 1
  fs.write_all(os.argv(2),image.as_str()) !_ {return 2}
  0
