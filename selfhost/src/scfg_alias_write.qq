@@ -1,0 +1,155 @@
+/// Collect the places read and written while evaluating an operand.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
+import scfg_alias.*;import scfg_alias_proof;import scfg_reach;import scfg_table;import safety_util;import std/vec
+
+_record_write(out *Vec<uint>,key,fields uint) uses alloc:
+ if key==NO: return
+ if fields==0 {out.push(key);return}
+ while fields!=0 {out.push(compose_field_key(key,ctz(fields)));fields&=fields-1}
+
+_pointer_value(sm *Sema,cfg const *Scfg,eid,key uint) uint:
+ if sm.ctx.exprs[eid].kind==EK_IDENT: return key
+ i=cfg.ops.len
+ while i>0:
+  i--;op=cfg.ops[i]
+  if op.origin_expr!=eid||op.dst==NO||!(op.kind in SC_ASSIGN,SC_MOVE,SC_COPY,SC_BORROW,SC_CALL): continue
+  dst=place_key(cfg,op.dst)
+  if key_root_kind(dst)==SC_ROOT_TEMP&&dst==key_root_only(dst): return dst
+ key
+
+_write_target(sm *Sema,cfg const *Scfg,st const *ScfgState,eid uint,out *Vec<uint>) uses alloc:
+ key=expr_place_key(sm,cfg.fn_id,eid);_record_write(out,key,0)
+ while eid<sm.ctx.exprs.len&&(sm.ctx.exprs[eid].kind in EK_FIELD,EK_DEREF):
+  eid=sm.ctx.exprs[eid].a
+  if eid>=sm.einfo.len||sm.einfo[eid].ty>=sm.tys.len||sm.tys[sm.einfo[eid].ty].kind!=K_PTR: continue
+  prefix=expr_place_key(sm,cfg.fn_id,eid);src=_pointer_value(sm,cfg,eid,prefix)
+  if src==NO: return
+  for i..st.deps.len:
+   d=st.deps[i]
+   if d.place!=src||!dep_physical(d): continue
+   p=copy_dep_place(key,d.target,prefix)
+   out.push(if p!=NO: p else: d.target)
+  return
+
+/// Scalar writes can replace a descriptor. Only a full write reaches its backing.
+_write_arg(sm *Sema,cfg const *Scfg,st const *ScfgState,eid uint,full bool,fields uint,out *Vec<uint>) uses alloc:
+ if eid>=sm.ctx.exprs.len||eid>=sm.einfo.len: return
+ first=out.len;ex=sm.ctx.exprs[eid];ty=sm.einfo[eid].ty
+ if ex.kind==EK_ADDROF: _write_target(sm,cfg,st,ex.a,out)
+ else:
+  if full: fields=0
+  key=expr_place_key(sm,cfg.fn_id,eid);_record_write(out,key,fields)
+  if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR:
+   src=_pointer_value(sm,cfg,eid,key)
+   if src==NO: return
+   first=out.len
+   for i..st.deps.len {d=st.deps[i];if d.place==src&&dep_physical(d): _record_write(out,d.target,fields)}
+ if full: scfg_reach.extend(&st.deps,out,first,scfg_reach.BACKING)
+
+_collect_stmt_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
+ s,n,depth uint,out *OperandEffects) uses alloc:
+ if depth>=16: return
+ for i..n:
+  sid=sm.ctx.ids[s+i];stmt=sm.ctx.stmts[sid];sk=stmt.kind
+  if sk in SK_EXPR,SK_RETURN,SK_WITH,SK_USE,SK_DECL:
+   collect_nested_muts(sm,cfg,st,sum,if sk==SK_DECL: stmt.b else: stmt.a,depth+1,out)
+  elif sk==SK_ASSIGN:
+   _write_target(sm,cfg,st,stmt.a,&out.writes)
+   collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
+   collect_nested_muts(sm,cfg,st,sum,stmt.c,depth+1,out)
+  elif sk==SK_INCDEC: _write_target(sm,cfg,st,stmt.a,&out.writes)
+  elif sk==SK_DEFER||sk==SK_TRUST: _collect_stmt_muts(sm,cfg,st,sum,stmt.a,stmt.b,depth+1,out)
+  elif sk==SK_IF:
+   d=sm.ctx.ifs[stmt.a];collect_nested_muts(sm,cfg,st,sum,d.cond,depth+1,out)
+   _collect_stmt_muts(sm,cfg,st,sum,d.th_s,d.th_n,depth+1,out)
+   for j..d.el_n:
+    el=sm.ctx.elifs[d.el_s+j]
+    collect_nested_muts(sm,cfg,st,sum,el.cond,depth+1,out)
+    _collect_stmt_muts(sm,cfg,st,sum,el.b_s,el.b_n,depth+1,out)
+   _collect_stmt_muts(sm,cfg,st,sum,d.eb_s,d.eb_n,depth+1,out)
+  elif sk==SK_WHILE:
+   collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
+   _collect_stmt_muts(sm,cfg,st,sum,stmt.b,stmt.c,depth+1,out)
+  elif sk in SK_FOR_RANGE,SK_FOR_ITER:
+   collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
+   collect_nested_muts(sm,cfg,st,sum,stmt.b,depth+1,out)
+   if sk==SK_FOR_RANGE: collect_nested_muts(sm,cfg,st,sum,stmt.filter,depth+1,out)
+   _collect_stmt_muts(sm,cfg,st,sum,stmt.c,stmt.d,depth+1,out)
+  elif sk==SK_MATCH:
+   collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
+   for j..stmt.c {ar=sm.ctx.arms[stmt.b+j];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth+1,out)}
+
+pkg collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
+ eid,depth uint,out *OperandEffects) uses alloc:
+ if eid==NO||eid>=sm.ctx.exprs.len||depth>=16: return
+ ex=sm.ctx.exprs[eid];k=ex.kind
+ if k<=EK_NONE||k==EK_DOTIDENT||k==EK_IDENT: return
+ if k in EK_FIELD,EK_DEREF,EK_ADDROF,EK_TRY,EK_GENERIC_REF {collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out);return}
+ if k in EK_CAST,EK_UNARY {collect_nested_muts(sm,cfg,st,sum,ex.b,depth+1,out);return}
+ if out.indexed&&(k in EK_INDEX,EK_SLICE):
+  out.reads.clear();_write_arg(sm,cfg,st,ex.a,true,0,&out.reads)
+  slot=scfg_table.indexed_slot(sm,eid)
+  out.evals.read(&out.reads,if slot.valid: expr_place_key(sm,cfg.fn_id,slot.base) else: NO,slot.index)
+ if k in EK_BINARY,EK_INDEX,EK_COALESCE:
+  collect_nested_muts(sm,cfg,st,sum,if k==EK_BINARY: ex.b else: ex.a,depth+1,out)
+  collect_nested_muts(sm,cfg,st,sum,if k==EK_BINARY: ex.c else: ex.b,depth+1,out)
+  return
+ if k==EK_SLICE:
+  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
+  if ex.b!=NO: collect_nested_muts(sm,cfg,st,sum,ex.b,depth+1,out)
+  if ex.c!=NO: collect_nested_muts(sm,cfg,st,sum,ex.c,depth+1,out)
+  return
+ if k==EK_STRUCT:
+  for i..ex.c: collect_nested_muts(sm,cfg,st,sum,sm.ctx.lfields[ex.b+i].val,depth+1,out)
+  return
+ if k==EK_IN:
+  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
+  for i..ex.c: collect_nested_muts(sm,cfg,st,sum,sm.ctx.ids[ex.b+i],depth+1,out)
+  return
+ if k in EK_ARRAY,EK_FSTR,EK_CHAINED:
+  n=if k==EK_FSTR: ex.c else: ex.b
+  for i..n: collect_nested_muts(sm,cfg,st,sum,sm.ctx.ids[ex.a+i],depth+1,out)
+  return
+ if k==EK_IF:
+  d=sm.ctx.ifs[ex.a]
+  collect_nested_muts(sm,cfg,st,sum,d.cond,depth+1,out)
+  _collect_stmt_muts(sm,cfg,st,sum,d.th_s,d.th_n,depth+1,out)
+  for i..d.el_n:
+   el=sm.ctx.elifs[d.el_s+i]
+   collect_nested_muts(sm,cfg,st,sum,el.cond,depth+1,out)
+   _collect_stmt_muts(sm,cfg,st,sum,el.b_s,el.b_n,depth+1,out)
+  _collect_stmt_muts(sm,cfg,st,sum,d.eb_s,d.eb_n,depth+1,out)
+  return
+ if k==EK_TRUST {_collect_stmt_muts(sm,cfg,st,sum,ex.a,ex.b,depth+1,out);return}
+ if k==EK_MATCH:
+  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
+  for i..ex.c {ar=sm.ctx.arms[ex.b+i];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth+1,out)}
+  return
+ if k==EK_CATCH:
+  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
+  for i..ex.c {ar=sm.ctx.carms[ex.b+i];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth+1,out)}
+  return
+ if k==EK_CALL:
+  ce_id=call_callee_expr(sm,eid);ce=sm.ctx.exprs[ce_id];cs=call_summary(sm,sum,eid);cei=sm.einfo[ex.a]
+  full=cs.mut_p|cs.close_p;mm=full|cs.scalar_mut
+  fields=scfg_table.receiver_fields(sm,cei,cs.scalar_self_fmask)
+  if scfg_alias_proof.implicit_receiver(sm,cei)&&!cs.is_arena&&(mm & 1)!=0:
+   _record_write(&out.writes,(SC_ROOT_PARAM as uint)<<56,fields)
+  if ce.kind==EK_FIELD&&ce.a<sm.einfo.len:
+   collect_nested_muts(sm,cfg,st,sum,ce.a,depth+1,out)
+   if !cs.is_arena&&((cs.ret_a & 1)==0||(cs.ret_b & 1)!=0)&&(mm & 1)!=0:
+    _write_arg(sm,cfg,st,ce.a,(full & 1)!=0,fields,&out.writes)
+  for i..ex.ival:
+   av=sm.ctx.cargs[ex.d+i].val
+   collect_nested_muts(sm,cfg,st,sum,av,depth+1,out)
+   pi=safety_util.arg_to_param(sm,eid,i);effect=slot_facts(sum,cs,pi+1)
+   av_ty=if av<sm.einfo.len: sm.einfo[av].ty else: NO
+   if is_scalar_ty(sm,av_ty)&&sm.ctx.exprs[av].kind==EK_INDEX: continue
+   if (!effect.ret_a||effect.ret_b)&&!is_arena_ty(sm,av_ty)&&(effect.mut_p||effect.scalar_mut||effect.close_p):
+    start=out.writes.len
+    _write_arg(sm,cfg,st,av,effect.mut_p||effect.close_p,0,&out.writes)
+    if out.indexed&&out.writes.len>start:
+     slot=scfg_alias_proof.address_slot(sm,av)
+     if slot.valid: out.evals.address(&out.writes,start,expr_place_key(sm,cfg.fn_id,slot.base),slot.index)
+  if cs.glob_mut!=0:
+   for gi..63 {if (cs.glob_mut & (1<<gi))!=0: out.writes.push(((SC_ROOT_GLOBAL as uint)<<56)|gi)}
