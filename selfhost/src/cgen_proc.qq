@@ -3,14 +3,21 @@ import ast.*; import cgen.*; import tys.*
 import cgen_capture
 
 pkg is_capture_proc(sm const *Sema, f const *FnInfo) bool:
- if f.ret != T_I64 || f.par_n != 5 || f.name != "_capture_proc" || f.recv != ast.NO || f.fallible: return false
+ f.par_n == 5 && f.name == "_capture_proc" && _is_capture_proc(sm, f)
+
+pkg is_capture_proc_timeout(sm const *Sema, f const *FnInfo) bool:
+ f.par_n == 6 && f.name == "_capture_proc_timeout" && _is_capture_proc(sm, f)
+
+_is_capture_proc(sm const *Sema, f const *FnInfo) bool:
+ if f.ret != T_I64 || f.recv != ast.NO || f.fallible: return false
  if f.req_n != 0 || f.ens_n != 0 || !safety_util.is_std_mod(sm.ctx, f.module): return false
  file = sm.ctx.mods[f.module].file
  if file >= sm.ctx.files.len || c_hdr.path_base(sm.ctx.files[file].path) != "os.qq": return false
  p = sm.fparams[f.par_s].ty
  if !sm.is_ptr(p) || sm.is_const_ptr(p) || sm.tys[p].a != T_U64: return false
  if sm.fparams[f.par_s + 1].ty != p || sm.fparams[f.par_s + 2].ty != T_U64 || sm.fparams[f.par_s + 3].ty != T_U64: return false
- op = sm.fparams[f.par_s + 4].ty
+ if f.par_n == 6 && sm.fparams[f.par_s + 4].ty != T_U64: return false
+ op = sm.fparams[f.par_s + f.par_n - 1].ty
  sm.is_ptr(op) && !sm.is_const_ptr(op) && sm.tys[sm.tys[op].a].kind == K_ARRAY && sm.tys[sm.tys[op].a].a == T_U64 && sm.tys[sm.tys[op].a].b == 5
 
 pkg has_capture_proc(sm const *Sema, r const *reach.Reach) bool:
