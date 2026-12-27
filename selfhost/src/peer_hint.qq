@@ -5,29 +5,84 @@ ARRAY=0
 RANKED_ARM=1
 ARM=2
 
+FIT_SEED=1
+FIT_INT=2
+FIT_UINT=4
+
+struct _IntAtom: mag uint,neg,ovf bool
+
+_atom(fc *FnCtx,id uint) ?_IntAtom uses alloc mem io:
+ sm=fc.sm
+ e=sm.ctx.exprs[id]
+ neg=e.kind==EK_UNARY&&e.a==UO_NEG
+ lit=if neg: e.b else: id
+ le=sm.ctx.exprs[lit]
+ if le.kind==EK_INT: return _IntAtom{mag=le.ival neg=neg&&le.ival!=0}
+ if le.kind in EK_IDENT,EK_FIELD:
+  cid=consts.untyped_id(fc,lit)
+  if cid!=NO&&!sm.consts[cid].is_float:
+   c=sm.consts[cid]
+   return _IntAtom{mag=c.mag neg=c.mag!=0&&neg!=c.is_neg ovf=c.ovf}
+ none
+
+// Only exact leaves carry a width through a conditional. An arithmetic
+// expression can change value when evaluated at a different width.
+_nested_int_fits(fc *FnCtx,id uint,t Ty,depth uint) ?uint uses alloc mem io:
+ if depth>32: return none
+ ctx=fc.sm.ctx
+ e=ctx.exprs[id]
+ if e.kind==EK_IF:
+  d=ctx.ifs[e.a]
+  if d.has_bind: return none
+  fits=FIT_SEED|FIT_INT|FIT_UINT
+  for i..d.el_n + 2:
+   bs=d.th_s
+   bn=d.th_n
+   if i==d.el_n + 1:
+    bs=d.eb_s
+    bn=d.eb_n
+   elif i>0:
+    el=ctx.elifs[d.el_s + i - 1]
+    if el.has_bind: return none
+    bs=el.b_s
+    bn=el.b_n
+   if bn!=1: return none
+   st=ctx.stmts[ctx.ids[bs]]
+   if st.kind!=SK_EXPR: return none
+   mask=_nested_int_fits(fc,st.a,t,depth + 1) else return none
+   fits &= mask
+  return fits
+ n=_atom(fc,id) else return none
+ fits=0
+ if consts.exact_fits(n.mag,n.neg,n.ovf,t.a,t.flag): fits|=FIT_SEED
+ if consts.exact_fits(n.mag,n.neg,n.ovf,64,true): fits|=FIT_INT
+ if consts.exact_fits(n.mag,n.neg,n.ovf,64,false): fits|=FIT_UINT
+ fits
+
 _hint(fc *FnCtx,id,seed,peer uint) uint uses alloc mem io:
  sm=fc.sm
  if sm.is_float(seed): return seed
- if peer!=ARM:
+ k=sm.ctx.exprs[id].kind
+ int_seed=sm.is_int(seed)
+ if peer!=ARM||(int_seed&&k in EK_IF,EK_BINARY,EK_UNARY):
   rank=numeric.rank(fc,id)
-  if rank==numeric.INT_EXPR: return NO
-  if rank>numeric.NEG: return seed
- if sm.is_int(seed):
-  e=sm.ctx.exprs[id];neg=e.kind==EK_UNARY&&e.a==UO_NEG
-  lit=if neg: e.b else: id;le=sm.ctx.exprs[lit];ok=false;mag=0;ovf=false
-  if le.kind==EK_INT {mag=le.ival;ok=true}
-  elif le.kind==EK_IDENT||le.kind==EK_FIELD:
-   cid=consts.untyped_id(fc,lit)
-   if cid!=NO&&!sm.consts[cid].is_float {c=sm.consts[cid];mag=c.mag;neg=neg!=c.is_neg;ovf=c.ovf;ok=true}
-  if ok:
-   if mag==0: neg=false
+  if rank==numeric.INT_EXPR:
+   if peer==ARRAY||k!=EK_IF||!int_seed: return NO
+   fits=_nested_int_fits(fc,id,sm.tys[seed],0) else return NO
+   if (fits&FIT_SEED)!=0: return seed
+   if (fits&FIT_UINT)!=0&&sm.can_widen(seed,T_U64): return T_U64
+   if (fits&FIT_INT)!=0&&sm.can_widen(seed,T_I64): return T_I64
+   return seed
+  if peer!=ARM&&rank>numeric.NEG: return seed
+ if int_seed:
+  if n=_atom(fc,id):
    t=sm.tys[seed]
-   if !consts.exact_fits(mag,neg,ovf,t.a,t.flag):
-    wide=if neg||(t.flag&&!ovf&&mag < (1 <<63)): T_I64 else: T_U64
+   if !consts.exact_fits(n.mag,n.neg,n.ovf,t.a,t.flag):
+    wide=if n.neg||(t.flag&&!n.ovf&&n.mag < (1 <<63)): T_I64 else: T_U64
     if sm.can_widen(seed,wide):
      if peer==ARRAY: return NO
      // A positive atom must get an int hint to join with a signed peer.
-     if consts.exact_fits(mag,neg,ovf,64,wide==T_I64): return wide
+     if consts.exact_fits(n.mag,n.neg,n.ovf,64,wide==T_I64): return wide
  seed
 
 pkg for_array(fc *FnCtx,id,seed uint) uint uses alloc mem io: _hint(fc,id,seed,ARRAY)

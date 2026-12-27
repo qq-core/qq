@@ -9,6 +9,7 @@ import tempfile
 from test_branch_peer_inference import ROOT, run
 
 RUNTIME = """LIMIT=128*2
+NEG_ENDPOINT=-128
 wide_if(c bool,v byte): if c: v else: LIMIT
 wide_if_rev(c bool,v byte): if c: LIMIT else: v
 wide_match(c bool,v byte): match c { true => v, false => 256 }
@@ -25,7 +26,43 @@ same_type<T,U>(a T,b U) bool:
  _=b
  T.type_id==U.type_id
 
+id<T>(x T) T: x
+nested_byte(c,d bool,v byte) byte: id((if !c: (if d: 1 else: 2) else: v))
+
+nested_literals(c,d bool,v byte,s i8):
+ a=if c: v else: (if d: 1 elif c: 2 else: 3)
+ b=if !c: (if d: 1 elif c: 2 else: 3) else: v
+ assert(same_type(a,v) && same_type(b,v) && a==b)
+ wide=match c { true => v, false => (if d: LIMIT else: 2) }
+ wide_rev=match c { false => (if d: LIMIT else: 2), true => v }
+ assert(same_type(wide,0 as uint) && same_type(wide,wide_rev) && wide==wide_rev)
+ signed=if c: v else: (if d: LIMIT else: -1)
+ signed_rev=if !c: (if d: LIMIT else: -1) else: v
+ assert(same_type(signed,0 as int) && same_type(signed,signed_rev) && signed==signed_rev)
+ narrow_signed=if c: s else: (if d: -NEG_ENDPOINT else: NEG_ENDPOINT)
+ narrow_rev=if !c: (if d: -NEG_ENDPOINT else: NEG_ENDPOINT) else: s
+ assert(same_type(narrow_signed,0 as int) && same_type(narrow_signed,narrow_rev) && narrow_signed==narrow_rev)
+ if !c && d: assert(wide==256 && signed==256 && narrow_signed==128)
+ if !c && !d: assert(wide==2 && signed==-1 && narrow_signed==-128)
+
+arithmetic(c,d bool,v byte):
+ a=if c: v else: 256-1
+ b=if !c: 256-1 else: v
+ assert(same_type(a,0 as uint) && same_type(a,b) && a==b)
+ x=if c: v else: (if d: (255+1)/2 else: 2)
+ y=if !c: (if d: (255+1)/2 else: 2) else: v
+ narrow byte=if c: v else: (if d: (255+1)/2 else: 2)
+ assert(same_type(x,0 as uint) && same_type(x,y) && x==y)
+ if !c && d: assert(a==255 && x==128 && narrow==0)
+
 main() uint uses panic:
+ assert(nested_byte(false,true,7)==1 && nested_byte(false,false,7)==2 && nested_byte(true,true,7)==7)
+ nested_literals(false,true,7,-7)
+ nested_literals(false,false,7,-7)
+ nested_literals(true,true,7,-7)
+ arithmetic(false,true,7)
+ arithmetic(false,false,7)
+ arithmetic(true,true,7)
  a=wide_if(false,7)
  b=wide_if_rev(true,7)
  c=wide_match(false,7)
@@ -50,9 +87,12 @@ main() uint uses panic:
 ERRORS = {
     "return": ("pick(c bool,v byte) byte: if c: v else: 256", "256", "byte"),
     "local": ("pick(c bool,v byte):\n n byte=if c: 256 else: v\n n", "256", "byte"),
+    "nested": ("pick(c,d bool,v byte) byte: if c: v else: (if d: 256 else: 2)", "256", "byte"),
     "optional": ("pick(c bool,v byte) ?byte: if c: v else: 256", "256", "byte"),
     "match": ("pick(c bool,v byte) byte: match c { false => 256, true => v }", "256", "byte"),
     "unsigned": ("pick(c bool,v uint): if c: -1 else: v", "-1", "uint"),
+    "unsigned_nested": ("pick(c,d bool,v uint): if c: v else: (if d: -1 else: 0)", "-1", "uint"),
+    "unsigned_nested_rev": ("pick(c,d bool,v uint): if !c: (if d: -1 else: 0) else: v", "-1", "uint"),
     "signed": ("pick(c bool,v i8): match c { true => v, false => 0xffffffffffffffff }",
                "18446744073709551615", "i8"),
 }
