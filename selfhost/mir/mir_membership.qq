@@ -1,0 +1,58 @@
+import ast.*;import mir_ir.*
+
+// The hit and miss blocks each pass one literal to the returned parameter.
+// Other live-ins are immaterial because the join does no work.
+_member_leaf(m const *Mir,i,value uint) bool:
+ b=m.blocks[i];t=b.term;edge=t.yes
+ if t.kind!=JUMP||edge.target+1!=m.blocks.len||b.end!=b.first+b.params+1: return false
+ join=m.blocks[edge.target];id=b.end-1;v=m.code[id]
+ (join.term.kind==RET&&join.end==join.first+join.params&&v.op==LIT&&v.x==value&&
+  m.args[edge.first+(join.term.value-join.first)]==id)
+
+// Check the complete equality chain before replacing it. Every parameter
+// on a continuing edge must be a copy of the sole unsigned input.
+pkg simplify(m const *Mir) ?Mir uses alloc:
+ if m.result!=BIT||m.blocks.len<6||m.blocks[0].params!=1||m.code[0].ty!=NUM: return none
+ n=m.blocks.len-3
+ if !_member_leaf(m,n,1)||!_member_leaf(m,n+1,0): return none
+ lo=~0;hi=0
+ for i..n:
+  b=m.blocks[i];at=b.first+b.params;t=b.term
+  if b.end!=at+2||t.kind!=BRANCH||t.value!=at+1||t.yes.target!=n: return none
+  lit=m.code[at];cmp=m.code[at+1]
+  if lit.op!=LIT||cmp.op!=BO_EQ||cmp.x>=at||cmp.y!=at: return none
+  if t.no.target!=(if i+1<n: i+1 else: n+1): return none
+  for j..t.no.count: if m.args[t.no.first+j]>=at: return none
+  lo min=lit.x;hi max=lit.x
+ if hi-lo>=64: return none
+ mask=0
+ for i..n: mask|=1<<(m.code[m.blocks[i].end-2].x-lo)
+ interval=popcnt(mask)==hi-lo+1
+ if !interval&&n<4: return none
+ if !interval&&hi<58 {mask<<=lo;lo=0}
+ out=Mir{result=BIT}
+ _=out.start();x=out.param(NUM)
+ if lo!=0:
+  base=out.lit(lo)
+  x=out.add(Inst{op=BO_SUB ty=NUM =x y=base})
+ result=0
+ if interval:
+  span=out.lit(hi-lo)
+  result=out.add(Inst{op=BO_LE ty=BIT =x y=span})
+ else:
+  // The shift masks its count. A hit worth 64 exceeds x only for
+  // x below 64. When the mask needs its top six bits, compare a
+  // hit worth one with x>>6 instead.
+  scaled=hi-lo<58
+  bits=out.lit(if scaled: mask<<6 else: mask)
+  shifted=out.add(Inst{op=BO_SHR ty=NUM x=bits y=x})
+  bit=0
+  if scaled:
+   limit=out.lit(64)
+   bit=out.add(Inst{op=BO_AND ty=NUM x=shifted y=limit})
+  else:
+   bit=out.add(Inst{op=LOW_BITS ty=NUM x=shifted y=1})
+   x=out.add(Inst{op=SHR_IMM ty=NUM =x y=6})
+  result=out.add(Inst{op=BO_GT ty=BIT x=bit y=x})
+ out.blocks[0].term=Exit{kind=RET value=result}
+ out

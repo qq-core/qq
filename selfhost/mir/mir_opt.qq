@@ -2,7 +2,7 @@
 /// check elimination. Both inputs and outputs pass the same verifier.
 import mir_alloc;import mir_forward;import mir_constants
 import ast.*;import mir_ir.*;import mir_replay.*;import std/vec;import std/map
-import mir_entry;import mir_bce;import mir_coalesce;import mir_gvn;import mir_rotate
+import mir_entry;import mir_bce;import mir_coalesce;import mir_gvn;import mir_rotate;import mir_membership
 
 // Hash collisions can cost a CSE opportunity. Only full equality permits reuse.
 _number(m *Mir,table *map.U64Map,ins Inst) uint uses alloc:
@@ -273,6 +273,7 @@ _propose(m const *Mir,entry ?*Vec<mir_entry.Argument>=none) ?Mir uses alloc:
   if args.len!=input.body.blocks[0].params: return none
   for i..args.len:
    if !(input.body.code[i].ty in NUM,BIT,TEXT): return none
+ if simpler=mir_membership.simplify(input.body): return simpler
  _fold(input.body,entry)
 
 optimize(m const *Mir) ?Mir uses alloc:

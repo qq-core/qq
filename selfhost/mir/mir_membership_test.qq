@@ -1,0 +1,35 @@
+import ast;import lex;import prs;import chk;import mir_ir.*;import mir_lower;import mir_opt;import mir_alloc;import mir_run
+
+test "integer membership rejects aliases and preserves short circuit traps":
+ src=r"dense(x uint) bool: x in 103,100,102,101,102
+small(x uint) bool: x in 9,6,8,5,57
+offset(x uint) bool: x in 163,100,102,100,119
+high(x uint) bool: x in 0xffff_ffff_ffff_ffff,0xffff_ffff_ffff_ffc0,0xffff_ffff_ffff_ffe0,0xffff_ffff_ffff_ffc1
+scaled(x uint) bool: x in 100,102,119,157
+wide(x uint) bool: x in 100,101,119,164
+checked(x uint) bool: x in 1,2,3,24/(x-1),20/(x-5)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="membership.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"membership",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==7)
+ for i..7:
+  m,args=mir_lower.lower_entry(&sm,i) else {assert(false);return}
+  p=mir_alloc.allocate(&m,2) else {assert(false);return}
+  o,q,kept=mir_opt.optimize_entry_and_allocate(&m,2,args) else {assert(false);return}
+  assert(kept.len==1&&kept[0].slot==0&&kept[0].off==ast.NO)
+  assert((o.blocks.len==1)==(i<5))
+  for x in [0,1,2,4,5,6,7,8,9,57,69,70,72,73,93,99,100,101,102,103,104,119,121,157,162,163,164,166,221,227,~64,~63,~62,~31,~0]:
+   a=mir_run.run(&m,&p,[x],[],20)
+   b=mir_run.run(&o,&q,[x],[],20)
+   assert(a.status==(if i==6&&x==5: DIV_ZERO else: DONE))
+   assert(a.status==b.status&&a.value==b.value)
+  if i==1:
+   // Feed a literal to the next test instead of the original input.
+   e=m.blocks[0].term.no
+   m.args[e.first+1]=m.blocks[0].end-2
+   altered,r=mir_opt.optimize_and_allocate(&m,2) else {assert(false);return}
+   got=mir_run.run(&altered,&r,[6],[],20)
+   assert(got.status==DONE&&got.value==0)
