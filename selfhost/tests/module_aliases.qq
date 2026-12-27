@@ -1,0 +1,30 @@
+import ast.*
+import imports
+import tys
+
+test "module lookup keeps stored aliases without retaining lookup keys":
+ use name=str.buf_new()
+ for _..121: name.push_byte('a')
+ _check(name.as_str())
+
+_check(alias str) uses alloc mem:
+ use ctx=ctx_new()
+ ctx.mods.push(Mod{name="root" imp_n=2})
+ ctx.mods.push(Mod{name="lib"})
+ ctx.mods.push(Mod{name=alias})
+ ctx.mods.push(Mod{name="short"})
+ ctx.imports.push(Import{path="short" alias=alias[..120] target=3})
+ ctx.imports.push(Import{path="lib" alias=alias target=1})
+ sm=tys.sema_new(&ctx)
+ sm.mod_map.set(alias,2)
+ assert(sm.lookup_mod(0,alias)==2)
+ imports.reg_imports(&sm)
+ before=ctx.sp.mark()
+ for _..8:
+  assert(sm.lookup_mod(0,alias[..120])==3)
+  assert(sm.lookup_mod(0,alias)==1)
+  assert(sm.lookup_mod(1,alias)==2)
+  assert(sm.lookup_mod(1,alias[..120])==NO)
+ after=ctx.sp.mark()
+ assert(before.n==after.n&&before.used==after.used)
+ drop_val(&sm)
