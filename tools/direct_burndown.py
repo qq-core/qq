@@ -21,7 +21,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
 
-from direct_host import direct_runner
+from direct_host import direct_runner, unique_fields, verified_artifact, wine_drive
 import safety_matrix as matrix
 if __package__:
     from .direct_apps import APPS, for_target
@@ -37,26 +37,30 @@ WINDOWS = "x86_64-windows"
 MAIN = "selfhost/src/main.qq"
 SUITES = ("tests", "std", "apps", "safety", "selfhost")
 VERIFY = "error[verify-output]:"
+LOADER = re.compile(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory")
 
 
-def classify(detail, default):
+def classify(error, default):
+    if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+        return "timeout"
+    detail = str(error)
     if VERIFY in detail:
         reason = (detail.split(VERIFY, 1)[1].strip() or "unspecified").splitlines()[0]
         return "verify-output/" + reason.split(" at offset ")[0]
-    if re.search(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory", detail):
+    if LOADER.search(detail):
         return "missing loader"
     if ("cannot select a Windows DLL for" in detail
             or ("extern" in detail and ("does not support" in detail or "unsupported" in detail))):
         return "extern"
     if "unknown flag" in detail or "unsupported target" in detail:
         return "unsupported CLI"
-    if "timeout" in detail.lower() or "timed out" in detail.lower():
-        return "timeout"
     trap = re.search(r"(?:qq trap |trap:)(0x[0-9a-fA-F]+)", detail)
     if trap:
         return "trap/" + trap[1]
     codes = sorted(set(matrix.DIAG_RE.findall(detail)))
-    return "diagnostic/" + "+".join(codes) if codes else default
+    if codes:
+        return "diagnostic/" + "+".join(codes)
+    return "timeout" if "timed out" in detail.lower() else default
 
 
 class Report:
@@ -78,7 +82,9 @@ class Report:
         counts = self.counts.setdefault(key, {"total": 0, "passed": 0})
         counts["total"] += 1
         if failure:
-            self.gaps.append(dict(target=target, suite=suite, name=name, cluster=failure, detail=detail[:800]))
+            if len(detail) > 800:
+                detail = detail[:395] + "\n...\n" + detail[-400:]
+            self.gaps.append(dict(target=target, suite=suite, name=name, cluster=failure, detail=detail))
         else:
             counts["passed"] += 1
 
@@ -97,14 +103,14 @@ class Report:
 
 def parse_tests(p, path, target, release):
     """A missing row or contradictory process status must not turn into a passing file."""
-    data = json.loads(p.stdout)
+    data = json.loads(p.stdout, object_pairs_hook=unique_fields)
     if not isinstance(data, dict):
         raise ValueError("expected a test report")
     if (data.get("target", target) != target or data.get("release", release) is not release
             or data.get("backend_verified", True) is not True):
         raise ValueError("test report contradicts the requested build")
-    if not p.returncode and VERIFY.encode() in p.stderr:
-        raise ValueError("verification failed despite successful exit")
+    # The test CLI redirects child stdout and stderr to its stderr. A passing
+    # case can print any text, including a complete example diagnostic.
     cases = data.get("cases", [])
     if not isinstance(cases, list) or not all(
             isinstance(row, dict) and row.get("file") == path and isinstance(row.get("name"), str)
@@ -123,23 +129,37 @@ def parse_tests(p, path, target, release):
     return cases
 
 
+def case_failure(detail):
+    # A program can print any text before trapping. Its final trap takes
+    # precedence over earlier diagnostic examples and timeout messages.
+    last = re.search(r"qq trap (0x[0-9a-fA-F]+)(?: \([^\n)]*\)(?: at [^\n]*)?)?\s*\Z", detail)
+    return "trap/" + last[1] if last else classify(detail, "test failure")
+
+
 def isolate(cmd, child, cwd, path, name, cluster, detail, target, release):
     # One unsupported call prevents every test in the same driver from running.
     # Keep the original failure in the totals even if the test passes alone.
     try:
         p = subprocess.run([*cmd, "-k", name], env=child, cwd=cwd, capture_output=True, timeout=120)
+        if p.returncode and not p.stdout.strip():
+            error = p.stderr.decode(errors="replace").strip()
+            return classify(error, "isolation failed"), f"Isolated run exited {p.returncode}: {error}"
         rows = parse_tests(p, path, target, release)
-    except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as e:
-        return cluster, f"{detail}\nIsolated run failed to report results: {e}"
+    except (subprocess.TimeoutExpired, TimeoutError) as e:
+        return "isolation timeout", str(e)
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        return "isolation failed", f"Isolated run failed to report results: {e}\nFile output: {detail}"
     if len(rows) == 1 and rows[0]["name"] == name:
         if rows[0]["ok"]:
             return "shared driver/" + cluster, f"{detail}\nPasses in isolation"
         if rows[0].get("skipped"):
-            return cluster, f"{detail}\nSkipped in isolation"
-        reason = p.stderr.decode(errors="replace").strip() or rows[0].get("detail", "")
-        if reason != detail:
-            return cluster, f"{detail}\nIsolated failure: {reason}"
-    return cluster, detail
+            return "skipped in isolation", f"Skipped in isolation\nFile output: {detail}"
+        reason = rows[0].get("detail") or p.stderr.decode(errors="replace").strip()
+        if not reason:
+            return "test failure", "Failed in isolation without a diagnostic"
+        return case_failure(reason), reason
+    # -k is a substring filter. Do not assign a sibling's first trap to this case.
+    return "ambiguous test output", f"Filter did not select just this case\nFile output: {detail}"
 
 
 def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT):
@@ -160,7 +180,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
         try:
             p = subprocess.run(cmd, env=child, cwd=cwd, capture_output=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
-            driver_error(report, target, suite, label, expected, str(e), "driver")
+            driver_error(report, target, suite, label, expected, str(e), classify(e, "driver"))
             continue
         stderr = p.stderr.decode(errors="replace").strip()
         try:
@@ -171,7 +191,9 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 raise ValueError(f"unexpected or duplicate test results: {dict(extra)}")
         except (KeyError, TypeError, ValueError) as e:
             detail = f"exit {p.returncode}, {e}\n{stderr}"
-            driver_error(report, target, suite, label, expected, detail, "invalid test report")
+            error = stderr if p.returncode and not p.stdout.strip() else ""
+            cluster = classify(error, "invalid test report")
+            driver_error(report, target, suite, label, expected, detail, cluster)
             continue
         for missing in (expected - actual).elements():
             report.record(target, suite, label + " / " + missing, "incomplete test report", stderr)
@@ -181,9 +203,10 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 report.record(target, suite, name, "skipped", stderr)
             elif not case["ok"]:
                 detail = case.get("detail") or stderr
-                cluster = classify(detail, "test failure")
-                if len(cases) > 1 and (cluster in ("extern", "missing loader")
-                                       or cluster.startswith("verify-output/")):
+                cluster = case_failure(detail)
+                # A test file can contain several distinct traps. Only a
+                # case-specific detail belongs to that case without a replay.
+                if len(cases) > 1 and not case.get("detail") and stderr:
                     cluster, detail = isolate(cmd, child, cwd, path, case["name"], cluster, detail,
                                               target, report.release)
                 report.record(target, suite, name, cluster, detail)
@@ -191,24 +214,9 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 report.record(target, suite, name)
 
 
-def driver_error(report, target, suite, label, expected, detail, reason):
-    cluster = classify(detail, reason)
+def driver_error(report, target, suite, label, expected, detail, cluster):
     for name in expected.elements() if expected else [""]:
         report.record(target, suite, label + (" / " + name if name else ""), cluster, detail)
-
-
-def matches_target(data, target):
-    # Check the artifact itself, independently of the compiler's target label.
-    if len(data) < 64:
-        return False
-    if target == WINDOWS:
-        pe = int.from_bytes(data[60:64], "little")
-        return (data[:2] == b"MZ" and data[pe:pe + 6] == b"PE\0\0\x64\x86"
-                and data[pe + 24:pe + 26] == b"\x0b\x02")
-    if target == "aarch64":
-        return data[:8] == b"\xcf\xfa\xed\xfe\x0c\0\0\x01" and int.from_bytes(data[12:16], "little") == 2
-    machine = {"x86_64-linux": 62, "aarch64-linux": 183, "riscv64-linux": 243}
-    return data[:7] == b"\x7fELF\x02\x01\x01" and int.from_bytes(data[18:20], "little") == machine[target]
 
 
 def build(report, target, suite, source, folder, child):
@@ -219,17 +227,9 @@ def build(report, target, suite, source, folder, child):
         p = subprocess.run(cmd, cwd=ROOT, env=child, capture_output=True, timeout=180)
         if p.returncode or VERIFY.encode() in p.stderr:
             raise ValueError(f"exit {p.returncode}\n{p.stderr.decode(errors='replace')}")
-        receipt = json.loads(p.stdout)
-        data = binary.read_bytes()
-        if not matches_target(data, target):
-            raise ValueError(f"wrong artifact format or CPU for {target}")
-        if (not isinstance(receipt, dict) or receipt.get("target") != target
-                or receipt.get("backend_verified") is not True or receipt.get("release") is not report.release
-                or receipt.get("artifact_bytes") != len(data)
-                or receipt.get("artifact_sha256") != hashlib.sha256(data).hexdigest()):
-            raise ValueError("receipt does not match the requested build or artifact")
+        verified_artifact(p.stdout, binary, target, report.release)
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as e:
-        report.record(target, suite, source, classify(str(e), "build"), str(e))
+        report.record(target, suite, source, classify(e, "build"), str(e))
         return None
     report.record(target, suite, source)
     return binary
@@ -268,7 +268,7 @@ def run_binary(report, target, family, source, oracle, child):
                 oracle([*runner, binary], folder)
         except (AssertionError, HTTPException, OSError, KeyError, TypeError, ValueError, RuntimeError,
                 subprocess.SubprocessError, zlib.error) as e:
-            cluster = classify(str(e), "output/" + Path(source).stem)
+            cluster = classify(e, "output/" + Path(source).stem)
             report.record(target, family + " runs", source, cluster, repr(e))
         else:
             report.record(target, family + " runs", source)
@@ -281,7 +281,7 @@ def run_programs(report, target, paths, child):
             if not has_main(report.compiler, path, child):
                 continue
         except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as e:
-            report.record(target, "entry discovery", source, classify(str(e), "sigs"), str(e))
+            report.record(target, "entry discovery", source, classify(e, "sigs"), str(e))
             continue
         if direct_programs.runnable(path, target):
             run_binary(report, target, "test program", source, partial(direct_programs.exercise, path), child)
@@ -310,8 +310,32 @@ def profiles(case):
 def evaluate(report, case, tag, work, child, runner=None):
     try:
         return matrix.run_case(report.compiler, tag, case, work, child, False, runner_override=runner)
+    except (subprocess.TimeoutExpired, TimeoutError) as e:
+        return matrix.RunResult(False, "TIMEOUT", str(e))
     except (OSError, UnicodeError, subprocess.SubprocessError) as e:
         return matrix.RunResult(False, "matrix execution", str(e))
+
+
+def matrix_failure(result, *, direct=False):
+    # Each run uses a single profile. Its status identifies the failing phase
+    # even when a running program prints examples of compiler diagnostics.
+    if result.ok:
+        return ""
+    phase = result.summary.partition(":")[2]
+    if result.summary in ("TIMEOUT", "no-wl:TIMEOUT") or phase in ("b-timeout", "r-timeout"):
+        return "timeout"
+    if phase == "receipt":
+        return "invalid build receipt"
+    if phase.startswith("build("):
+        return classify(result.detail, "build")
+    trap = re.fullmatch(r"(?:trap:|got )(0x[0-9a-f]+)", phase)
+    if trap:
+        return "trap/" + trap[1]
+    if phase == "exit0":
+        return "safety runtime"
+    if direct and phase:
+        return "missing loader" if LOADER.search(result.detail) else "safety runtime"
+    return classify(result.detail, result.summary)
 
 
 def run_matrix(report, cases, child, work):
@@ -320,7 +344,7 @@ def run_matrix(report, cases, child, work):
         if not modes:
             kind = "check" if case.kind == "check" else "interp"
             result = evaluate(report, case, kind, work, child)
-            cluster = "" if result.ok else classify(result.detail, result.summary)
+            cluster = matrix_failure(result)
             report.record(kind, "safety", case.name, cluster, result.summary + "\n" + result.detail)
             continue
         for target, runner in report.targets.items():
@@ -334,52 +358,40 @@ def run_matrix(report, cases, child, work):
                 explicit = replace(case, profiles=(profile,))
                 result = evaluate(report, explicit, f"{target}-{idx}", work, child, runner)
                 detail = result.summary + "\n" + result.detail
-                failure = "" if result.ok else classify(detail, "safety runtime")
+                failure = matrix_failure(result, direct=True)
                 report.record(target, suite, case.name + " / " + mode, failure, detail)
-
-
-def wine_drive(wine):
-    prefix = Path(os.environ.get("WINEPREFIX", Path.home() / ".wine"))
-    drive = prefix / "drive_c"
-    if not wine.is_file() or not os.access(wine, os.X_OK):
-        raise ValueError("--wine requires a Wine executable")
-    if not drive.is_dir() or (prefix / "dosdevices/z:").resolve() != Path("/"):
-        raise ValueError("--wine requires an initialized WINEPREFIX with drive_c and Z: mapped to /")
-    # A cold launch starts persistent Wine services that inherit the first
-    # command's output pipes. Start them without holding a test's pipes open.
-    try:
-        with tempfile.TemporaryFile() as diagnostics:
-            p = subprocess.run([wine, "cmd", "/d", "/c", "exit 0"], stdin=subprocess.DEVNULL,
-                               stdout=diagnostics, stderr=subprocess.STDOUT, timeout=90)
-            if p.returncode:
-                diagnostics.seek(0)
-                raise ValueError(f"Wine startup exited {p.returncode}: {diagnostics.read(400)!r}")
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise ValueError(f"Wine startup failed: {e}") from e
-    return drive
 
 
 def analyze(args):
     targets = {name: direct_runner(name, ROOT, test_driver=True) for name in args.target or TARGETS}
-    drive = None
     if args.wine:
         if WINDOWS not in targets or os.name == "nt":
             raise ValueError("--wine is for the x86_64-windows target on a non-Windows host")
-        drive = wine_drive(args.wine)
         targets[WINDOWS] = (str(args.wine),)
     if not args.target:
         targets = {name: runner for name, runner in targets.items() if runner is not None}
     if not targets:
         raise ValueError("no runnable direct target")
     digest = hashlib.sha256(args.bin.read_bytes()).hexdigest()
-    report = Report(args.bin, args.std, targets, release=not args.dev, drive=drive)
+    report = Report(args.bin, args.std, targets, release=not args.dev)
+    failure = partial(report.record, WINDOWS, "execution", "Wine helper", "wine helper")
+    with wine_drive(args.wine, failure) if args.wine else nullcontext() as drive:
+        report.drive = drive
+        sweep(args, report)
+    if digest != hashlib.sha256(args.bin.read_bytes()).hexdigest():
+        raise ValueError("compiler changed during the run")
+    return dict(compiler_sha256=digest, **report.result())
+
+
+def sweep(args, report):
+    drive = report.drive
     suites = args.suite or SUITES
     child = dict(os.environ, QQ_STD=str(args.std))
 
     def selected(name):
         return not args.filter or any(term in name for term in args.filter)
 
-    for target, runner in targets.items():
+    for target, runner in report.targets.items():
         if runner is None and any(suite != "selfhost" for suite in suites):
             report.record(target, "execution", target, "missing runner")
         selfhost = "selfhost" in suites and selected(MAIN)
@@ -422,9 +434,6 @@ def analyze(args):
             run_matrix(report, cases, child, work)
     if not report.blocked and not any(not key.endswith(("/test compiler", "/execution")) for key in report.counts):
         raise ValueError("no matching cases")
-    if digest != hashlib.sha256(args.bin.read_bytes()).hexdigest():
-        raise ValueError("compiler changed during the run")
-    return dict(compiler_sha256=digest, **report.result())
 
 
 def main():

@@ -1,10 +1,15 @@
 """Select an executable runner for direct native compiler targets."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import hashlib
+import json
 import os
 from pathlib import Path
 import platform
 import shutil
+import subprocess
+import tempfile
 
 
 def direct_runner(target: str, root: Path, *, test_driver: bool = False) -> tuple[str, ...] | None:
@@ -36,3 +41,81 @@ def direct_runner(target: str, root: Path, *, test_driver: bool = False) -> tupl
         if runner:
             return (runner,)
     return None
+
+
+def matches_target(data, target):
+    # Check the artifact itself, independently of the compiler's target label.
+    if len(data) < 64:
+        return False
+    if target == "x86_64-windows":
+        pe = int.from_bytes(data[60:64], "little")
+        return (data[:2] == b"MZ" and data[pe:pe + 6] == b"PE\0\0\x64\x86"
+                and data[pe + 24:pe + 26] == b"\x0b\x02")
+    if target == "aarch64":
+        return data[:8] == b"\xcf\xfa\xed\xfe\x0c\0\0\x01" and int.from_bytes(data[12:16], "little") == 2
+    machine = {"x86_64-linux": 62, "aarch64-linux": 183, "riscv64-linux": 243}
+    return data[:7] == b"\x7fELF\x02\x01\x01" and int.from_bytes(data[18:20], "little") == machine[target]
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
+def verified_artifact(raw: str | bytes, binary: Path, target: str, release: bool) -> None:
+    receipt = json.loads(raw, object_pairs_hook=unique_fields)
+    data = binary.read_bytes()
+    if not matches_target(data, target):
+        raise ValueError(f"wrong artifact format or CPU for {target}")
+    if (not isinstance(receipt, dict) or receipt.get("target") != target
+            or receipt.get("backend_verified") is not True or receipt.get("release") is not release
+            or type(receipt.get("artifact_bytes")) is not int or receipt["artifact_bytes"] != len(data)
+            or receipt.get("artifact_sha256") != hashlib.sha256(data).hexdigest()
+            or any(type(receipt.get(key)) is not int or receipt[key] <= 0
+                   for key in ("verified_functions", "verified_instructions"))):
+        raise ValueError("receipt does not match the requested build or artifact")
+
+
+@contextmanager
+def wine_drive(wine: Path, on_error):
+    """Keep an initialized Wine prefix active for one sweep and report cleanup failures separately."""
+    prefix = Path(os.environ.get("WINEPREFIX", Path.home() / ".wine"))
+    drive = prefix / "drive_c"
+    if not wine.is_file() or not os.access(wine, os.X_OK):
+        raise ValueError("--wine requires a Wine executable")
+    if not drive.is_dir() or (prefix / "dosdevices/z:").resolve() != Path("/"):
+        raise ValueError("--wine requires an initialized WINEPREFIX with drive_c and Z: mapped to /")
+    # A cold launch can leave background Wine services holding a test's output
+    # pipes. Keep this prefix active across builds and check-only cases, with
+    # stdin open until the sweep ends. Never stop a shared Wine server.
+    # A bare cmd may start through start.exe. Hold the actual process so a
+    # background launcher cannot outlive the command and hide lost readiness.
+    command = [wine, r"C:\windows\system32\cmd.exe", "/d", "/q", "/c"]
+    with tempfile.TemporaryFile() as log:
+        try:
+            hold = subprocess.Popen([*command, "set /p qq_wait="],
+                                    stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+        except OSError as e:
+            raise ValueError(f"Wine startup failed: {e}") from e
+        try:
+            try:
+                ready = subprocess.run([*command, "exit 0"], stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=subprocess.STDOUT, timeout=90)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                raise ValueError(f"Wine startup failed: {e}") from e
+            if ready.returncode or hold.poll() is not None:
+                log.seek(0)
+                raise ValueError(f"Wine startup failed: {log.read(400)!r}")
+            yield drive
+            if hold.poll() is not None:
+                on_error(f"Wine helper exited during the run: {hold.returncode}")
+        finally:
+            hold.stdin.close()
+            try:
+                hold.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                hold.kill()
+                hold.wait()
+                on_error("Wine helper did not exit")

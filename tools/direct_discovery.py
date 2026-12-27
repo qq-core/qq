@@ -24,8 +24,10 @@ def has_main(compiler, source, child):
 # behind consistent totals. Skip literals and comments, including nested quotes
 # inside interpolated expressions.
 _TOKEN = re.compile(
-    rb'''//[^\n]*|'(?:\\.|[^'\\\n])+'|\btest[ \t]*(?:"(?P<name>(?:[^"\\\r\n]|\\.)*)"|r"(?P<raw>[^"]*)")'''
-    rb'''|\b(?P<fmt>f")|\br"[^"]*"|"(?:[^"\\\r\n]|\\.)*"'''
+    rb'''//[^\n]*|'(?:\\.|[^'\\\n])+'|test(?:[ \t]*"(?P<name>(?:[^"\\\r\n]|\\.)*)"|[ \t]+r"(?P<raw>[^"]*)")'''
+    rb'''|(?P<fmt>f")|r"[^"]*"|"(?:[^"\\\r\n]|\\.)*"'''
+    # Identifiers consume their digits, decimals stop before the next keyword.
+    rb'|[A-Za-z_]\w*|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?'
 )
 
 

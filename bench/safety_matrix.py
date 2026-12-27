@@ -18,10 +18,10 @@ from typing import Optional
 
 if __package__:
     from .cases import Case, build_cases, ALL_RT_PROFILES, ALL_RT_INTERP_PROFILES, DEV_RT_PROFILES, NAT_O3_PROFILES
-    from .direct_host import direct_runner
+    from .direct_host import direct_runner, verified_artifact
 else:
     from cases import Case, build_cases, ALL_RT_PROFILES, ALL_RT_INTERP_PROFILES, DEV_RT_PROFILES, NAT_O3_PROFILES
-    from direct_host import direct_runner
+    from direct_host import direct_runner, verified_artifact
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STD_DIR = os.path.join(ROOT, "std")
@@ -192,14 +192,16 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                 continue
         else:
             out_bin = os.path.join(out_dir, f"{case.name}_{pname}")
-            bcmd = [qq_bin, "build", *flags, "-o", out_bin, src]
+            verify = runner_override is not None and "--verify-output" in flags
+            proof = ["--receipt", "-"] if verify else []
+            bcmd = [qq_bin, "build", *flags, *proof, "-o", out_bin, src]
             try:
                 bp = _run_cmd(bcmd, env)
             except subprocess.TimeoutExpired:
                 failures.append(f"{pname}:b-timeout")
                 details.append(f"[{pname}] build timeout")
                 continue
-            if bp.returncode != 0:
+            if bp.returncode != 0 or (verify and "error[verify-output]:" in bp.stderr):
                 bout = (bp.stdout + "\n" + bp.stderr).strip()
                 codes = sorted(set(DIAG_RE.findall(bout)))
                 tag = ",".join(codes) if codes else _fmt_rc(bp.returncode)
@@ -208,6 +210,13 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                 continue
 
             try:
+                if verify:
+                    try:
+                        verified_artifact(bp.stdout, Path(out_bin), pname, "--release" in flags)
+                    except (OSError, ValueError) as e:
+                        failures.append(f"{pname}:receipt")
+                        details.append(f"[{pname}] invalid build receipt: {e}")
+                        continue
                 rp = _run_cmd([*runner, out_bin], env, timeout=10.0, cwd=out_dir)
             except subprocess.TimeoutExpired:
                 failures.append(f"{pname}:r-timeout")
