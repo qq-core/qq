@@ -107,22 +107,32 @@ def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomi
     return dict(warmup=warmup, rounds=rounds)
 
 
-def summarize(results, programs, expected_size, decode):
+def summary_rows(results, programs, expected_size):
     warmup = {row["program"]: row for row in results["warmup"]}
-    summary = {}
+    times = {name: [] for name in programs}
+    for round_ in results["rounds"]:
+        for sample in round_:
+            times[sample["program"]].append(sample["wall_ns"])
+    rows = {}
     for name in programs:
-        size, peak = warmup[name]["output_bytes"], warmup[name]["vmhwm_kib"]
-        times = [row["wall_ns"] for round_ in results["rounds"] for row in round_ if row["program"] == name]
-        q1, median, q3 = statistics.quantiles(times, n=4, method="inclusive")
-        speed = 1e9 * expected_size / median
+        q1, median, q3 = statistics.quantiles(times[name], n=4, method="inclusive")
+        rows[name] = dict(output_bytes=warmup[name]["output_bytes"], q1_wall_ns=q1, median_wall_ns=median,
+                          q3_wall_ns=q3, bytes_per_second=1e9 * expected_size / median,
+                          vmhwm_kib=warmup[name]["vmhwm_kib"])
+    return rows
+
+
+def summarize(results, programs, expected_size, decode):
+    summary = summary_rows(results, programs, expected_size)
+    for name, row in summary.items():
+        size, peak = row["output_bytes"], row["vmhwm_kib"]
+        median, speed = row["median_wall_ns"], row["bytes_per_second"]
         ratio = "" if decode else f" ratio={size / expected_size:.9f}"
         print(f"median {name} output_bytes={size}{ratio} wall_s={median / 1e9:.6f} "
               f"MB_s={speed / 1e6:.2f} MiB_s={speed / MIB:.2f} "
               f"sampled_VmHWM_KiB={peak or 'unavailable'} verified=all")
-        summary[name] = dict(output_bytes=size, q1_wall_ns=q1, median_wall_ns=median, q3_wall_ns=q3,
-                             bytes_per_second=speed, vmhwm_kib=peak)
         if name != "qq" and not decode:
-            diff = warmup["qq"]["output_bytes"] - size
+            diff = summary["qq"]["output_bytes"] - size
             print(f"reference={name} qq_minus_reference_bytes={diff:+d} qq_relative_pct={100 * diff / size:+.6f} "
                   f"qq_within_1pct={100 * abs(diff) <= size}")
     return summary

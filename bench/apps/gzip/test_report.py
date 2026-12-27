@@ -1,0 +1,78 @@
+"""Check replay against a balanced ledger with known quartiles and output bytes."""
+
+import copy
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from apps.flagship import order
+from apps.gzip.report import replay
+
+
+def recorded(operation="decompress", rounds=12):
+    names = ["qq", "gzip", "flate2-rust-backend"]
+    original = dict(path="/corpus", bytes=240, sha256="a" * 64)
+    compressed = dict(path="/archive", bytes=91, sha256="b" * 64)
+    decode = operation == "decompress"
+    safety = {field: 0 for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern",
+                                    "ownership_errors", "possible_leaks", "disproved")}
+    receipt = dict(schema=1, target="native", release=True, backend_verified=False,
+                   artifact_bytes=150, source_sha256="c" * 64, artifact_sha256="d" * 64)
+    build = dict(argv=["/qq", "build", "--release", "--receipt", "/receipt", "-o", "/qq-gzip", "/main.qq"],
+                 receipt=receipt, safety=safety, compiler_sha256="e" * 64)
+    rows = []
+    for i in range(-1, rounds):
+        row = []
+        for name in order(names, i):
+            sample = dict(program=name, output_bytes=240 if decode else 100,
+                          output_sha256=original["sha256"] if decode else "f" * 64)
+            if i < 0:
+                sample["vmhwm_kib"] = None
+            else:
+                sample["wall_ns"] = 100 + 4 * i
+            row.append(sample)
+        rows.append(row)
+    metrics = dict(output_bytes=240 if decode else 100, q1_wall_ns=111, median_wall_ns=122,
+                   q3_wall_ns=133, bytes_per_second=1e9 * 240 / 122, vmhwm_kib=None)
+    programs = {name: dict(argv=[f"/{name}", original["path"]], output=f"/{name}.out", stdout=False)
+                for name in names}
+    return dict(schema=1, operation=operation, input=original, timed_input=compressed if decode else original,
+                programs=programs, sha256=dict.fromkeys(names, "d" * 64),
+                block_size=6, balanced=rounds % 6 == 0, qq=build, warmup=rows[0], rounds=rows[1:],
+                summary={name: metrics.copy() for name in names} if rounds >= 9 else None)
+
+
+class GzipReportTest(unittest.TestCase):
+    def test_replay_uses_recorded_order_and_saved_samples(self):
+        report = json.loads(json.dumps(recorded(), sort_keys=True))
+        self.assertEqual(replay(report), dict(operation="decompress", rounds=12, balanced=True,
+                                             summary=report["summary"]))
+        compression = recorded("compress")
+        compression["rounds"][0][0]["output_sha256"] = "c" * 64
+        self.assertEqual(replay(compression)["summary"]["qq"]["output_bytes"], 100)
+        self.assertIsNone(replay(recorded(rounds=3))["summary"])
+
+    def test_wrong_output_order_memory_and_summary_fail(self):
+        original = recorded()
+        for field, value, error in (("output_sha256", "f" * 64, "qq output mismatch"),
+                                    ("vmhwm_kib", 300, "qq invalid timing sample"),
+                                    ("program", "gzip", "round 7 order mismatch")):
+            with self.subTest(field=field):
+                report = copy.deepcopy(original)
+                report["rounds"][6][0][field] = value
+                with self.assertRaisesRegex(ValueError, error):
+                    replay(report)
+        invalid = copy.deepcopy(original)
+        invalid["programs"]["qq"] = None
+        with self.assertRaisesRegex(ValueError, "invalid program record"):
+            replay(invalid)
+        original["summary"]["qq"]["median_wall_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "summary differs"):
+            replay(original)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,114 @@
+"""Check saved gzip results and recompute their summaries."""
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from apps.flagship import order
+from apps.gzip.measurements import summary_rows
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def positive(n):
+    return type(n) is int and n > 0
+
+
+def is_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def valid_argv(argv):
+    return isinstance(argv, list) and bool(argv) and all(isinstance(arg, str) and arg for arg in argv)
+
+
+def check_release(report):
+    qq = report["qq"]
+    argv, receipt = qq["argv"], qq["receipt"]
+    require(valid_argv(argv) and len(argv) == 8 and argv[1:4] == ["build", "--release", "--receipt"]
+            and argv[5] == "-o",
+            "expected qq build --release")
+    require(type(receipt["schema"]) is int and receipt["schema"] == 1
+            and receipt["target"] == "native" and receipt["release"] is True
+            and receipt["backend_verified"] is False and positive(receipt["artifact_bytes"])
+            and is_sha256(qq["compiler_sha256"]) and is_sha256(receipt["source_sha256"])
+            and is_sha256(receipt["artifact_sha256"]) and receipt["artifact_sha256"] == report["sha256"]["qq"],
+            "release receipt mismatch")
+    require(all(type(qq["safety"][field]) is int and qq["safety"][field] == 0
+                for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern",
+                              "ownership_errors", "possible_leaks", "disproved")), "qq safety check failed")
+
+
+def replay(report):
+    require(type(report["schema"]) is int and report["schema"] == 1, "unknown report schema")
+    operation = report["operation"]
+    require(operation in ("compress", "decompress"), "unknown operation")
+    source, timed = report["input"], report["timed_input"]
+    for item in (source, timed):
+        require(positive(item["bytes"]) and is_sha256(item["sha256"]), "invalid input identity")
+    if operation == "compress":
+        require(timed == source, "compression input mismatch")
+
+    programs, hashes = report["programs"], report["sha256"]
+    require(isinstance(programs, dict) and isinstance(hashes, dict) and len(programs) >= 2 and "qq" in programs,
+            "invalid program set or digests")
+    for name, job in programs.items():
+        require(isinstance(job, dict) and valid_argv(job.get("argv")) and type(job.get("stdout")) is bool
+                and isinstance(job.get("output"), str) and job["output"] and is_sha256(hashes.get(name)),
+                f"invalid program record for {name}")
+    check_release(report)
+    count = len(programs)
+    rounds = report["rounds"]
+    block = count * (1 + count % 2)
+    require(bool(rounds) and type(report["block_size"]) is int and report["block_size"] == block
+            and report["balanced"] is (len(rounds) % block == 0), "invalid round count or balance")
+
+    # The first recorded round determines the base order even if JSON keys are sorted.
+    first = [s["program"] for s in rounds[0]]
+    require(len(first) == count and set(first) == set(programs), "first round program mismatch")
+    names = [name for _, name in sorted(zip(order(range(count), 0), first))]
+    sizes = {}
+    for number, row in enumerate([report["warmup"], *rounds]):
+        label = f"round {number}" if number else "warmup"
+        require([s["program"] for s in row] == order(names, number - 1), f"{label} order mismatch")
+        for sample in row:
+            name = sample["program"]
+            size, digest = sample["output_bytes"], sample["output_sha256"]
+            require(positive(size) and is_sha256(digest) and sizes.setdefault(name, size) == size,
+                    f"{label} {name} output identity mismatch")
+            if operation == "decompress":
+                require(size == source["bytes"] and digest == source["sha256"], f"{label} {name} output mismatch")
+            if number:
+                require(positive(sample["wall_ns"]) and "vmhwm_kib" not in sample,
+                        f"{label} {name} invalid timing sample")
+            else:
+                peak = sample["vmhwm_kib"]
+                require("wall_ns" not in sample and (peak is None or positive(peak)), f"{label} {name} invalid VmHWM")
+
+    summary = summary_rows(report, names, source["bytes"]) if len(rounds) >= 9 else None
+    require(summary == report["summary"], "summary differs from saved samples")
+    return dict(operation=operation, rounds=len(rounds), balanced=report["balanced"], summary=summary)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     epilog="Replay uses the saved JSON. Artifact digests are recorded values.")
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    try:
+        result = replay(json.loads(args.report.read_bytes()))
+    except (IndexError, KeyError, OSError, TypeError, ValueError) as exc:
+        parser.exit(1, f"gzip report failed ({exc})\n")
+    print(json.dumps(result, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
