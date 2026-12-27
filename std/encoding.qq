@@ -36,39 +36,47 @@ hex_decode(s str) str.Buf!bad_hex uses alloc:
  hex_decode_into(s,&b)?
  b
 
-_b64_enc_str(s str,dst *str.Buf,alpha str,pad bool) uses alloc:
+// Short input fits in 256 output bytes. Long input uses a 4096-byte block.
+_b64_enc_str<B>(s str,dst *str.Buf,alpha str,pad bool) uses alloc:
  n=s.len
  if n==0||alpha.len<64: return
- if n>0x1fff_ffff_ffff_ffff { dst.reserve(0x8000_0000_0000_0000); return }
- dst.reserve(((n+2)/3)*4)
- wbuf byte[4096]; i=0
- while i<=n&&n-i>=3074:
-  blk=s[i..i+3074]
-  if blk.len<3074: break
-  for k..256:
-   j=k*12; o=k<<4
-   v0=bswap64((blk[j] as uint)|((blk[j+1] as uint)<<8)|((blk[j+2] as uint)<<16)|((blk[j+3] as uint)<<24)|((blk[j+4] as uint)<<32)|((blk[j+5] as uint)<<40)|((blk[j+6] as uint)<<48)|((blk[j+7] as uint)<<56))
-   v1=bswap64((blk[j+6] as uint)|((blk[j+7] as uint)<<8)|((blk[j+8] as uint)<<16)|((blk[j+9] as uint)<<24)|((blk[j+10] as uint)<<32)|((blk[j+11] as uint)<<40)|((blk[j+12] as uint)<<48)|((blk[j+13] as uint)<<56))
-   wbuf[o]=alpha[v0>>58]; wbuf[o+1]=alpha[(v0>>52)&63]; wbuf[o+2]=alpha[(v0>>46)&63]; wbuf[o+3]=alpha[(v0>>40)&63]
-   wbuf[o+4]=alpha[(v0>>34)&63]; wbuf[o+5]=alpha[(v0>>28)&63]; wbuf[o+6]=alpha[(v0>>22)&63]; wbuf[o+7]=alpha[(v0>>16)&63]
-   wbuf[o+8]=alpha[v1>>58]; wbuf[o+9]=alpha[(v1>>52)&63]; wbuf[o+10]=alpha[(v1>>46)&63]; wbuf[o+11]=alpha[(v1>>40)&63]
-   wbuf[o+12]=alpha[(v1>>34)&63]; wbuf[o+13]=alpha[(v1>>28)&63]; wbuf[o+14]=alpha[(v1>>22)&63]; wbuf[o+15]=alpha[(v1>>16)&63]
-  dst.push(wbuf[..] as str); i+=3072
- wp=0
- while i<=n&&n-i>=3:
-  v=((s[i] as uint)<<16)|((s[i+1] as uint)<<8)|(s[i+2] as uint)
-  if wp<=4092 { wbuf[wp]=alpha[(v>>18)&63]; wbuf[wp+1]=alpha[(v>>12)&63]; wbuf[wp+2]=alpha[(v>>6)&63]; wbuf[wp+3]=alpha[v&63]; wp+=4 }
-  i+=3
- if wp>0 { dst.push(wbuf[..wp] as str); wp=0 }
- rem=n-i
- if rem==1&&i<n:
-  v=(s[i] as uint)<<16; wbuf[0]=alpha[(v>>18)&63]; wbuf[1]=alpha[(v>>12)&63]; wp=2
-  if pad { wbuf[2]='='; wbuf[3]='='; wp=4 }
-  dst.push(wbuf[..wp] as str)
- elif rem==2&&i<n&&n-i>=2:
-  v=((s[i] as uint)<<16)|((s[i+1] as uint)<<8); wbuf[0]=alpha[(v>>18)&63]; wbuf[1]=alpha[(v>>12)&63]; wbuf[2]=alpha[(v>>6)&63]; wp=3
-  if pad { wbuf[3]='='; wp=4 }
-  dst.push(wbuf[..wp] as str)
+ if B.size==256&&n>192: return
+ wbuf B;i=0
+ if B.size==4096:
+  if n>0x1fff_ffff_ffff_ffff {dst.reserve(0x8000_0000_0000_0000);return}
+  dst.reserve(((n+2)/3)*4)
+  while i<=n&&n-i>=3074:
+   blk=s[i..i+3074]
+   if blk.len<3074: break
+   for k..256:
+    j=k*12;o=k<<4
+    v0=bswap64((blk[j] as uint)|((blk[j+1] as uint)<<8)|((blk[j+2] as uint)<<16)|((blk[j+3] as uint)<<24)|
+      ((blk[j+4] as uint)<<32)|((blk[j+5] as uint)<<40)|((blk[j+6] as uint)<<48)|((blk[j+7] as uint)<<56))
+    v1=bswap64((blk[j+6] as uint)|((blk[j+7] as uint)<<8)|((blk[j+8] as uint)<<16)|((blk[j+9] as uint)<<24)|
+      ((blk[j+10] as uint)<<32)|((blk[j+11] as uint)<<40)|((blk[j+12] as uint)<<48)|((blk[j+13] as uint)<<56))
+    wbuf[o]=alpha[v0>>58];wbuf[o+1]=alpha[(v0>>52)&63];wbuf[o+2]=alpha[(v0>>46)&63];wbuf[o+3]=alpha[(v0>>40)&63]
+    wbuf[o+4]=alpha[(v0>>34)&63];wbuf[o+5]=alpha[(v0>>28)&63];wbuf[o+6]=alpha[(v0>>22)&63];wbuf[o+7]=alpha[(v0>>16)&63]
+    wbuf[o+8]=alpha[v1>>58];wbuf[o+9]=alpha[(v1>>52)&63];wbuf[o+10]=alpha[(v1>>46)&63];wbuf[o+11]=alpha[(v1>>40)&63]
+    wbuf[o+12]=alpha[(v1>>34)&63];wbuf[o+13]=alpha[(v1>>28)&63];wbuf[o+14]=alpha[(v1>>22)&63];wbuf[o+15]=alpha[(v1>>16)&63]
+   dst.push(wbuf[..] as str);i+=3072
+ rest=s[i..]
+ groups=rest.len/3
+ if groups>B.size/4: return
+ for k..groups:
+  j=k*3;wp=k*4
+  v=((rest[j] as uint)<<16)|((rest[j+1] as uint)<<8)|(rest[j+2] as uint)
+  wbuf[wp]=alpha[(v>>18)&63];wbuf[wp+1]=alpha[(v>>12)&63];wbuf[wp+2]=alpha[(v>>6)&63];wbuf[wp+3]=alpha[v&63]
+ j=groups*3
+ wp=groups*4
+ if j<rest.len:
+  // A 3073-byte remainder can fill the bulk buffer before its last byte.
+  if B.size==4096&&wp>B.size-4 {dst.push(wbuf[..wp] as str);wp=0}
+  a=rest[j] as uint;pair=rest.len-j==2;b=if pair: rest[j+1] as uint else: 0
+  wbuf[wp]=alpha[a>>2];wbuf[wp+1]=alpha[((a&3)<<4)|(b>>4)]
+  if pair||pad: wbuf[wp+2]=if pair: alpha[(b&15)<<2] else: '='
+  if pad: wbuf[wp+3]='='
+  wp+=if pad: 4 elif pair: 3 else: 2
+ if wp>0: dst.push(wbuf[..wp] as str)
 
 _b64_dec_str(s str,dst *str.Buf,lp const *byte[256],padded bool) bool uses alloc:
  n=s.len
@@ -134,7 +142,9 @@ enum Base64: Standard, Raw, Url, UrlPad
 
 _encode_into(s str,dst *str.Buf,mode Base64) uses alloc:
  alpha=if mode in Base64.Url, Base64.UrlPad: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" else: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
- _b64_enc_str(s,dst,alpha,(mode in Base64.Standard, Base64.UrlPad))
+ pad=mode in Base64.Standard,Base64.UrlPad
+ if s.len<=192: _b64_enc_str<byte[256]>(s,dst,alpha,pad)
+ else: _b64_enc_str<byte[4096]>(s,dst,alpha,pad)
 
 _encode(s str,mode Base64) str.Buf uses alloc:
  b=str.buf_new()
