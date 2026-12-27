@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Paired behavioral checks for standalone initialization, const and frame validation.
 
-Both compiler paths are required. All cases use default check mode. Comparison
-frame cases also require matching diagnostics from SCFG-only checks.
+Both compiler paths use default check mode. Selected initialization, const,
+global, and comparison frame cases also require matching SCFG-only diagnostics.
 """
 from __future__ import annotations
 
@@ -37,6 +37,16 @@ COMPARISON_FRAMES = (
     "validation_frame_scoped_without_locals",
     "validation_frame_two_owners_",
 )
+
+
+CUTOVER_VALIDATION_CASES = {
+    "validation_nonnull_generic_literal",
+    "validation_nonnull_struct_explicit",
+    "a5_c8_const_mut_err",
+    "a5_c8_const_ro_ok",
+    "validation_nonnull_global_resource",
+    "state_global_init_rejected",
+}
 
 
 def diagnostics(output, directory):
@@ -311,12 +321,15 @@ def cases():
         result.append(check_case("frame_two_owners_" + label,
                                  "import std/str\nf() bool uses alloc:\n"
                                  f" pad byte[{size}]\n _=pad[0]\n str.buf_from(\"a\")==str.buf_from(\"b\")", expected))
-    if len({case.name for case in result}) != len(result):
+    case_names = {case.name for case in result}
+    if len(case_names) != len(result):
         raise ValueError("duplicate validator case name")
+    if missing := CUTOVER_VALIDATION_CASES - case_names:
+        raise ValueError(f"missing cutover validator cases {sorted(missing)}")
     return result
 
 
-def comparison_cutover(binary, case, source, root, ordinary):
+def check_cutover_parity(binary, case, source, root, ordinary):
     directory = source.parent
     found = []
     try:
@@ -422,8 +435,8 @@ def main(argv=None):
                 except (OSError, subprocess.SubprocessError) as error:
                     row = dict(case=case.name, compiler=name, expected=case.expected,
                                ok=False, summary=type(error).__name__, detail=str(error), diagnostics=[])
-                if case.name.startswith(COMPARISON_FRAMES):
-                    check = comparison_cutover(binary, case, source, root, row["diagnostics"])
+                if case.name in CUTOVER_VALIDATION_CASES or case.name.startswith(COMPARISON_FRAMES):
+                    check = check_cutover_parity(binary, case, source, root, row["diagnostics"])
                     row["cutover"] = check
                     if not check["ok"]:
                         print(f"FAIL SCFG-only {name} {case.name} {check['detail']}")
@@ -451,7 +464,7 @@ def main(argv=None):
         args.json_output.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Validator checks {len(rows) - failed}/{len(rows)} passed across {len(selected)} paired cases")
     if cutover:
-        print(f"SCFG-only comparison frame checks {len(cutover) - cutover_failed}/{len(cutover)} passed")
+        print(f"SCFG-only validation parity {len(cutover) - cutover_failed}/{len(cutover)} passed")
     if incremental:
         print(f"Incremental validation {len(incremental) - incremental_failed}/{len(incremental)} passed")
     return int(not report["ok"])
