@@ -1,0 +1,66 @@
+// Recognize conditional updates to promoted 64-bit counters.
+
+import ast.*;import tys.*
+import wasm_gen: WGen
+import wasm_iface: IvalArm
+
+_promoted(g *WGen,eid,exclude uint) uint:
+ if g.sm.ctx.exprs[eid].kind!=EK_IDENT: return NO
+ ei=g.sm.einfo[eid]
+ if ei.rk!=RK_LOCAL||ei.r1==exclude||!wasm_reg.is_prom(g,ei.r1): return NO
+ ei.r1
+
+_safe_atom(g *WGen,eid uint) bool:
+ if wasm_cond.is_pure_cheap(g,eid): return true
+ ex=g.sm.ctx.exprs[eid]
+ if ex.kind!=EK_INDEX||ex.flag: return false
+ bt=g.sm.einfo[ex.a].ty
+ if g.sm.tys[bt].kind!=K_PTR||g.sm.vec_buf_elem(bt)!=NO: return false
+ wasm_cond.is_pure_cheap(g,ex.a)&&wasm_cond.is_pure_cheap(g,ex.b)
+
+// A lone comparison uses its condition directly. Multiple arms need disjoint constant intervals.
+pkg recognize(g *WGen,cond,s uint,single bool) IvalArm:
+ sm=g.sm
+ st=sm.ctx.stmts[sm.ctx.ids[s]]
+ if st.kind!=SK_INCDEC: return IvalArm{}
+ dst=_promoted(g,st.a,NO)
+ if dst==NO: return IvalArm{}
+ ty=sm.tys[sm.einfo[st.a].ty]
+ if ty.kind!=K_INT||ty.a!=64: return IvalArm{}
+ inc=st.flag;dst_wl=g.loc_wloc[dst]
+ ex=sm.ctx.exprs[cond];k=ex.kind
+ if single&&k==EK_BINARY:
+  if !is_cmp(ex.a)||!_safe_atom(g,ex.b)||!_safe_atom(g,ex.c): return IvalArm{}
+  lt=sm.einfo[ex.b].ty;rt=sm.einfo[ex.c].ty
+  if sm.is_str_like(lt)||sm.is_str_like(rt)||sm.is_float(sm.unify(lt,rt)): return IvalArm{}
+  return IvalArm{ok=true inc=inc dst_wl=dst_wl}
+ if k==EK_BINARY&&ex.a==BO_EQ:
+  l=ex.b;r=ex.c;lc=wasm_reg.const_u64(sm,l);rc=wasm_reg.const_u64(sm,r)
+  if lc.ok==rc.ok: return IvalArm{}
+  x=_promoted(g,if rc.ok: l else: r,dst);cv=if rc.ok: rc.v else: lc.v
+  if x==NO: return IvalArm{}
+  ct=sm.unify(sm.einfo[l].ty,sm.einfo[r].ty);t=sm.tys[ct]
+  if t.kind!=K_INT: return IvalArm{}
+  v=wasm_reg.norm_const(cv,t)
+  return IvalArm{ok=true sg=t.flag inc=inc xlid=x dst_wl=dst_wl lo=v hi=v}
+ if k==EK_CHAINED&&ex.d==2:
+  v0=sm.ctx.ids[ex.a];v1=sm.ctx.ids[ex.a+1];v2=sm.ctx.ids[ex.a+2]
+  o1=sm.ctx.ids[ex.c];o2=sm.ctx.ids[ex.c+1]
+  x=_promoted(g,v1,dst)
+  if x==NO: return IvalArm{}
+  a=v0;b=v2;lt1=o1==BO_LT;lt2=o2==BO_LT
+  if (o1==BO_GE||o1==BO_GT)&&(o2==BO_GE||o2==BO_GT) {a=v2;b=v0;lt1=o2==BO_GT;lt2=o1==BO_GT}
+  elif !((o1==BO_LE||o1==BO_LT)&&(o2==BO_LE||o2==BO_LT)): return IvalArm{}
+  xt=sm.einfo[v1].ty;c1=sm.unify(sm.einfo[v0].ty,xt);c2=sm.unify(xt,sm.einfo[v2].ty)
+  if c1!=c2: return IvalArm{}
+  t=sm.tys[c1];if t.kind!=K_INT: return IvalArm{}
+  ca=wasm_reg.const_u64(sm,a);cb=wasm_reg.const_u64(sm,b)
+  if !ca.ok||!cb.ok: return IvalArm{}
+  lo=wasm_reg.norm_const(ca.v,t);hi=wasm_reg.norm_const(cb.v,t);sg=t.flag
+  min_v=if sg: 0x8000000000000000 else: 0;max_v=if sg: 0x7fffffffffffffff else: 0xffffffffffffffff
+  if (lt1&&lo==max_v)||(lt2&&hi==min_v): return IvalArm{}
+  if lt1: lo++
+  if lt2: hi--
+  if (if sg: (lo as int) > (hi as int) else: lo > hi)||hi - lo==0xffffffffffffffff: return IvalArm{}
+  return IvalArm{ok=true sg=sg inc=inc xlid=x dst_wl=dst_wl lo=lo hi=hi}
+ IvalArm{}
