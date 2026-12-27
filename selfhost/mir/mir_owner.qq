@@ -111,8 +111,7 @@ pkg assign(sm const *Sema,s Shape,m *Mir,slots *Vec<uint>,sid uint,choice uint=N
    return true
   if m.code[old].ty!=PENDING || kind==drop_plan.REP_STATIC: return false
   release(m,old)
- next=m.add(Inst{op=MOVE ty=OWN x=src})
- slots[dst]=next
+ slots[dst]=src
  true
 
 // Scope exit is in reverse declaration order. Bindings from the parent
