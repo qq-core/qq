@@ -23,7 +23,6 @@ Emit.patch(off,target uint) bool:
  if (w&127)==0x63:
   if d< -1024||d>=1024:
    entry.retry=a.short_br
-   a.short_br=false
    return false
   a.words[off]=enc_b((w>>12)&7,(w>>15)&31,(w>>20)&31,d*4) as word
  else:
@@ -104,6 +103,8 @@ Emit.index_byte(dst,y uint) uses alloc:
 Emit.start(regs,slots,count uint) bool uses alloc:
  // The positive restore must fit in a signed 12-bit immediate.
  if regs>(if entry.active: 12 else: 8)||slots>254||count>256: return false
+ if entry.active: a.short_br=!entry.retry
+ a.a0_off=0
  frame=mir_abi.frame(slots)
  if frame!=0: a.addi(SP,SP,-(frame as int))
  true

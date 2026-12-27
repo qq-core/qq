@@ -133,6 +133,7 @@ Emit.index_byte(dst,y uint) uses alloc:
 
 Emit.start(regs,slots,count uint) bool uses alloc:
  if regs>(if entry.active: 15 else: 12)||slots>480||count>4096: return false
+ zeroed=0;zero_end=0;a.no_retarget=0
  frame=mir_abi.frame(slots)
  if frame!=0: a.sub_imm(SP,SP,frame)
  true

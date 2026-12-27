@@ -1,0 +1,96 @@
+import ast;import chk;import lex;import prs;import tys
+import mir_a64;import mir_rv64
+import a64_asm as arm;import rv_common as rv;import rv64_asm: imm_b,imm_j
+
+struct Arm: sm const *tys.Sema,a arm.Asm,release,unchecked,has_trap bool
+Arm.close() uses alloc: a.close()
+struct Rv: sm const *tys.Sema,a rv.Asm,release,unchecked,has_trap bool
+Rv.close() uses alloc {a.words.close();a.fixups.close()}
+
+_body(src str,wide bool) uses io alloc mem:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="layout.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"layout",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for mode..2:
+  use a=Arm{sm=&sm release=true}
+  use r=Rv{sm=&sm release=true a=rv.Asm{rv64=true}}
+  a.a.bt.compact=mode!=0;r.a.bt.compact=mode!=0
+  a.a.nop();r.a.nop()
+  assert(mir_a64.typed(&a,0)&&mir_rv64.typed(&r,0))
+  assert(a.has_trap&&r.has_trap&&a.a.fixups.len==1&&r.a.fixups.len==1)
+  assert(a.a.words[0]==arm.NOP&&r.a.words[0]==rv.NOP)
+  use ac=mir_a64.Emit{}
+  backwards=0
+  for i,w in a.a.words:
+   here=ac.branch_target(w as uint,i)
+   if here<0||(here as uint)>=i: continue
+   assert((w&0xff000010)==0x54000000||(w&0x7e000000)==0x34000000||(w&0x7e000000)==0x36000000)
+   assert((i-(here as uint)>=1024)==wide)
+   backwards++
+  assert(backwards==1)
+  _rv_layout(&r,wide)
+
+_rv_layout(r const *Rv,wide bool):
+ f=r.a.fixups[0]
+ assert(f.kind==rv.FX_TRAP&&f.tail&&f.idx+2==r.a.words.len)
+ if wide:
+  // Rotation crosses the short latch range. In the earlier layout the
+  // entry division still needs a long branch to its checked exit.
+  far=0
+  for i in 2..f.idx:
+   if (f.idx-i)<1024||r.a.words[i]!=rv.enc_j(rv.ZERO,((f.idx-i)*4) as int) as word: continue
+   assert(r.a.words[i-1]==rv.enc_b(rv.BR_NE,rv.A3,rv.ZERO,8) as word)
+   far++
+  assert(far==1)
+ backwards=0
+ for w in r.a.words:
+  n=w as uint
+  if (n&127)==0x63&&imm_b(n)<0:
+   assert(!wide);backwards++
+  elif (n&127)==0x6f&&imm_j(n)<0:
+   assert(wide);backwards++
+ assert(backwards==1)
+
+test "typed loop rotation respects the native branch ranges":
+ for n in [480,530]:
+  use text=str.buf_new()
+  text.push(r"fold(k,a,b,d uint) uint:
+ x=(a|0xfedcba9800000000)/d
+ y=b
+ for i..k:
+")
+  text.push(r"  x=if i&7!=0: x*b+y else: x+a
+")
+  for _..n: text.push(r"  x+=a;x^=b
+")
+  text.push(r"  y^=x+i
+ (x^((y<<17)|y))+a
+")
+  _body(text.as_str(),n==530)
+
+// A materialized Boolean branches once when its true edge has no copies.
+test "typed Boolean edges branch directly to the true body":
+ src=r"pick(on bool) uint:
+ if on: return 3
+ 9
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="edge.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"edge",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ use a=Arm{sm=&sm release=true}
+ use r=Rv{sm=&sm release=true a=rv.Asm{rv64=true}}
+ assert(mir_a64.typed(&a,0)&&mir_rv64.typed(&r,0))
+ first=a.a.words[0] as uint
+ assert((first&0xff00001f)==arm.encode_cbnz(arm.X0,0))
+ at=(first>>5)&0x7ffff
+ assert(at>1&&at<a.a.words.len)
+ first=r.a.words[0] as uint
+ assert((first&0x01fff07f)==(rv.enc_b(rv.BR_NE,rv.A0,rv.ZERO,0) as uint))
+ d=imm_b(first)
+ assert(d>4&&(d as uint)/4<r.a.words.len)

@@ -78,9 +78,9 @@ pkg argument<T>(cpu *T,i,ty,dst uint) uses alloc:
 
 // Share stubs only for checks with the same runtime identity. A compact
 // key also identifies the original source file and line.
-_body<T>(g *mir_native.Function<T>,sm const *tys.Sema,m const *Mir,p *mir_alloc.Plan) bool uses alloc:
+_body<T>(g *mir_native.Function<T>,sm const *tys.Sema,m const *Mir,p *mir_alloc.Plan,first bool) bool uses alloc:
  g.cpu.entry.ready=false;g.cpu.entry.record_slot=0
- if g.cpu.entry.retry||p.moves.len==0:
+ if !first||p.moves.len==0:
   if !mir_flow.emit(g,m,p): return false
  else:
   home=ABSENT
@@ -172,20 +172,27 @@ _emit<G,T>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Arg
   for i..cpu.entry.args.len: cpu.entry.args[i].slot++
  use g=mir_native.Function<T>{=cpu external=true}
  if !g.cpu.entry.bind(&m,&p,abi.pool,abi.limit,abi.regs): return false
- if !_body(&g,gen.sm,&m,&p):
-  // Only an out-of-range short branch requests one new encoding.
-  // Retain the verified plan and bindings, discard the private emission.
-  if !g.cpu.entry.retry: return false
-  g.cpu.a.words.clear();g.cpu.a.fixups.clear()
-  g.fix.clear();g.traps.clear();g.used=0
-  if !_body(&g,gen.sm,&m,&p): return false
  out=&gen.a
+ first=true;long=false
+ while true:
+  encoded=_body(&g,gen.sm,&m,&p,first)
+  if encoded:
+   if b=old:
+    if g.cpu.a.words.len<=out.words.len-b.start&&(!b.calls||mir_flow.inline_ok(&m)):
+     words=out.words[b.start..]
+     // Call placeholders omit the callee instructions from the cost.
+     if g.cpu.scalar(words)&&(b.calls||g.cpu.loop_ok(words,out.fixups[b.fixes..],b.start)): break
+   else: break
+  // Retry with the former layout if rotation cannot be encoded or
+  // loses the selection check. RV64 may then widen a short branch.
+  if !g.limit_rotation&&g.loop.enlarged:
+   g.limit_rotation=true;g.cpu.entry.retry=false
+  elif encoded||long||!g.cpu.entry.retry: return false
+  else: long=true
+  // Keep the verified homes and copies. Publish only the accepted body.
+  g.cpu.a.words.clear();g.cpu.a.fixups.clear();g.cpu.a.overflow=false
+  g.fix.clear();g.traps.clear();g.used=0;first=false
  if b=old:
-  if g.cpu.a.words.len>out.words.len-b.start||b.calls&&!mir_flow.inline_ok(&m): return false
-  words=out.words[b.start..]
-  if !g.cpu.scalar(words): return false
-  // Call placeholders omit the callee instructions from the cost.
-  if !b.calls&&!g.cpu.loop_ok(words,out.fixups[b.fixes..],b.start): return false
   out.words.truncate(b.start);out.fixups.truncate(b.fixes)
   out.bt.bare=b.bare
  base=out.pos()

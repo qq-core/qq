@@ -1,7 +1,7 @@
 /// Emit a checked scalar plan as leaf functions. Each encoder supplies
 /// register operations, branch fixups and a bounded ABI frame. All targets
 /// process the same edge moves and return the first failing check.
-import bk_util;import mir_ir.*;import mir_flow;import mir_alloc.*;import std/str;import std/vec
+import ast;import bk_util;import mir_ir.*;import mir_flow;import mir_alloc.*;import std/str;import std/vec
 
 // With one entry view, every TEXT parameter is a copy of that value.
 // Unpack only when the entry reads its length once into a distinct
@@ -37,7 +37,7 @@ struct Patch: off,label,inst uint
 struct Function<T>:
  cpu T
  regs,blocks,cycle,next,used,held uint
- external bool
+ external,near,limit_rotation bool
  loop Loop
  fix,traps Vec<Patch>
  labels Vec<uint>
@@ -151,13 +151,14 @@ Function<T>.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses allo
 // to the original comparison and the exit falls through to cleanup.
 // A native function has status labels DONE through BAD.
 LOOP_EXIT=BAD+1
-struct Loop: body,exit,op uint,step Step,literal ?uint
+struct Loop: body,exit,op uint,step Step,literal ?uint,enlarged bool
 
 Function<T>.arrange(m const *Mir,p const *Plan,order *mir_flow.Layout) Loop:
  n=m.blocks.len
- // Keep the complete layout within a short RV64 branch. Allow up to
- // 16 words per scalar step including spills, edge code and trap stubs.
- if n<4||m.code.len+p.moves.len+n>=64: return Loop{}
+ // Typed entries check the actual displacement of every branch.
+ // Keep the original budget for standalone emission and for retries.
+ enlarged=!near
+ if n<4||enlarged&&(!external||limit_rotation): return Loop{}
  end=m.blocks[order.id(n-1)].term
  if end.kind!=JUMP: return Loop{}
  bi=end.yes.target
@@ -182,11 +183,14 @@ Function<T>.arrange(m const *Mir,p const *Plan,order *mir_flow.Layout) Loop:
  if body<=h+1||m.blocks[order.id(body-1)].term.kind!=RET: return Loop{}
  for i in h..n: order.ranks[order.ids[i]]=if i<body: i+(n-body) else: h+(i-body)
  for i,pos in order.ranks: order.ids[pos]=i
- Loop{body=h exit=order.rank(t.no.target) op=m.code[t.value].op step=s =literal}
+ Loop{body=h exit=order.rank(t.no.target) op=m.code[t.value].op step=s =literal =enlarged}
 
 Function<T>.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
  regs=p.regs;blocks=m.blocks.len;cycle=p.regs+p.slots;held=ABSENT
  if !cpu.start(regs,p.slots,m.blocks[0].params): return false
+ // Allow up to 16 words per step for RV64 short branches. This
+ // includes spilled operands, edge copies and trap stubs.
+ near=m.code.len+p.moves.len+blocks<64
  loop=arrange(m,p,order)
  labels.reset_zeros(blocks+LOOP_EXIT+(loop.body!=0) as uint)
  true
@@ -226,7 +230,11 @@ Function<T>.compare(op uint,s Step,target uint,literal ?uint,dead bool) uint use
  fix.push(Patch{=off label=target})
  ABSENT
 Function<T>.condition(src,target uint) uint uses alloc:
- x=left(src);cpu.if_zero(x)
+ x=left(src)
+ if target==ABSENT||!near: return cpu.if_zero(x)
+ off=cpu.unless_imm(ast.BO_EQ,x,0)
+ fix.push(Patch{=off label=target})
+ ABSENT
 Function<T>.otherwise(off uint) bool:
  here=cpu.pos();cpu.patch(off,here)
 
