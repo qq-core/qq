@@ -338,11 +338,18 @@ choose(s,t str,on bool,q uint) uint:
  u=if on: s else: t
  u[q] as uint
 stable(s,t str,q,r,n uint) uint:
- x=0
+ x=0;u=s
  for j..n:
   if (j&1)==0: x+=(s[q] as uint)+3*(t[r] as uint)
   else: x+=(t[r] as uint)+3*(s[q] as uint)
+  u=t
  x
+late(s,t str,q,r,n uint) uint:
+ x=0;u=s
+ for j..n:
+  x+=(s[q] as uint)+(t[r] as uint)
+  u=t
+ x+u.len
 "
  use ctx=ast.ctx_new()
  sm=_checked(&ctx,src)
@@ -353,11 +360,11 @@ _view_routes(sm *tys.Sema) uses alloc:
   c=cgen.CGen{sm=sm out=str.buf_new() release=true}
   c.traps.on=mode!=0
   c.out.push("body")
-  assert(!mir_c11.select(&c,0)&&!mir_c11.select(&c,1))
+  assert(!mir_c11.select(&c,0)&&!mir_c11.select(&c,1)&&!mir_c11.select(&c,3))
   assert(c.out.as_str()=="body"&&!c.need_idx&&!c.need_div&&c.traps.sites.len==0)
   assert(mir_c11.select(&c,2)&&c.out.len>4&&c.need_idx)
   assert(c.traps.sites.len==4*mode)
-  for fid..2:
+  for fid in [0,1,3]:
    n=c.out.len
    assert(mir_c11.typed(&c,fid)&&c.out.len>n)
 
