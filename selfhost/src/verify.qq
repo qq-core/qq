@@ -46,7 +46,6 @@ struct Ver:
  root_unknown,std_unknown,dependency_unknown uint
  root_mods Vec<bool>
  loop_def_base,fn_def_n,dst_lid,dst_ty,ind_nc,ind_mask uint
- fn_name str
  peek,want_obs,track_elid,div_only,assume_req,in_ind bool
  want_val,has_smt,fs_self,fs_len,has_sl,in_tail,tail_ok,req_exact bool
  if_val,ret_slen Val
@@ -61,7 +60,6 @@ struct Ver:
  elid,fn_pure Vec<byte>
  elid_trail Vec<uint>
  obs Vec<Ob>
- fn_names Vec<str>
  pc,pm,spc Vec<uint>
  pn,pv,spn,spv Vec<bool>
  smt_q Vec<SmtGoal>
@@ -230,7 +228,7 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal) 
   origin=if g.gl==GL_BOOL: g.e1 elif kind in OK_DIV,OK_MOD,OK_BOUNDS: eid else: NO
   file=if origin<v.ctx.exprs.len&&v.ctx.exprs[origin].line==ln: v.ctx.exprs[origin].file
   elif v.fid<v.sm.fns.len: v.sm.fns[v.fid].file else: NO
-  v.obs.push(Ob{fn_name=v.fn_name file line=ln kind status=eff detail=if eff==ST_DISPROVED: det else: ""})
+  v.obs.push(Ob{=file name_id=v.fid line=ln kind status=eff detail=if eff==ST_DISPROVED: det else: ""})
  if eff==ST_PROVED: v.proved++
  elif eff==ST_DISPROVED: v.disproved++
  elif eff==ST_UNKNOWN:
@@ -246,12 +244,12 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal) 
  else: v.assumed++
  if el: v.elidable++
  if v.has_smt&&eff!=ST_ASSUMED&&g.gl!=0:
-  g.dir=v.opts.smt_dir;g.fn_name=v.fn_name;g.fid=v.fid;g.kind=kind;g.idx=v.smt_idx;v.smt_idx++
+  g.fid=v.fid;g.kind=kind;g.idx=v.smt_idx;v.smt_idx++
   prior=if g.gl==GL_BOUNDS&&v.reads.len > v.read_base: _prior_read(v,g.e1,g.e2) else: NO
   v.paths.push(SmtPath{start=v.spc.len count=v.pc.len =prior});v.smt_q.push(g)
   for i..v.pc.len {v.spc.push(v.pc[i]);v.spn.push(v.pn[i]);v.spv.push(v.pv[i])}
 
-_verify_fn(v *Ver,fid uint,f FnInfo,fn_name str) uses alloc:
+_verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
  eff_n=f.body_n
  if v.tail_ok:
   if !v.ip.cur_has_ec&&v.ip.active_pass>=2&&fid < v.ip.last_chk.len: eff_n=v.ip.last_chk[fid]
@@ -268,7 +266,7 @@ _verify_fn(v *Ver,fid uint,f FnInfo,fn_name str) uses alloc:
  scan_blk(v,f.body_s,f.body_n,&sc,nloc)
  if !sc.has_obs: return
 
- v.fid=fid;v.fn_name=fn_name;v.addr_mask=sc.addr;v.par_mut_mask=sc.addr;v.req_exact=true
+ v.fid=fid;v.addr_mask=sc.addr;v.par_mut_mask=sc.addr;v.req_exact=true
  v.inv_ctx=InvCtx{iv=NO elem=NO};v.inv_st.clear();v.defers.clear()
  v.loop_def_base=0;v.fn_def_n=0;v.dst_lid=NO;v.want_val=false
  v.ind_nc=0;v.ind_mask=0;v.in_tail=false;v.ret_src_eid=NO;v.ret_rel_n=0
@@ -292,7 +290,7 @@ _verify_fn(v *Ver,fid uint,f FnInfo,fn_name str) uses alloc:
   if !con_req_is_exact(v.ctx,v.sm,re): v.req_exact=false
   req_ok=con_req_is_proved(v,fid,i)
   ver_rec(v,&env,OK_REQ,v.ctx.exprs[re].line,if req_ok: ST_PROVED else: ST_ASSUMED,
-   if req_ok: "" else: "precondition assumed",if req_ok: 1 else: NO,ver_mk_goal(GL_BOOL,re))
+   "",if req_ok: 1 else: NO,ver_mk_goal(GL_BOOL,re))
   if v.assume_req||req_ok {refine(v,&env,re,true);if v.has_smt: _=ver_push_pc(v,re,false)}
   elif !expr_pure(v.ctx,re) {mw=Walk{want_mut=true};mut_ex(v,re,&mw,false);ver_havoc_mut(v,&env,mw)}
  eon=ens_on(v)
@@ -312,8 +310,7 @@ pkg ver_mut_ex(v *Ver,id uint,w *Walk): mut_ex(v,id,w,false)
 pkg ver_mut_blk(v *Ver,s,n uint,w *Walk): mut_blk(v,s,n,w,false)
 pkg ver_run_fn(v *Ver,fid uint) uses alloc:
  f=v.sm.fns[fid]
- nm=if fid < v.fn_names.len: v.fn_names[fid] else: f.name
- _verify_fn(v,fid,f,nm)
+ _verify_fn(v,fid,f)
 pkg ver_refine(v *Ver,e *Env,id uint,tr bool) uses alloc:
  refine(v,e,id,tr)
 pkg ver_cmp_ev(e *Env,op uint,ae,be Ev,sg bool) uint: cmp_ev(e,op,ae,be,sg)
@@ -343,35 +340,39 @@ compute_elidable_ex(ctx *Ctx,sm *Sema,fn_live *Vec<bool>,div_only,assume_req boo
 run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
  report_files ?const *Vec<bool> =none) VerRes uses alloc mem io:
  ctx=sm.ctx
+ use names=vec.new<str>()
  v=_ver_new(ctx,sm,opts,true,false)
  if rootmods=roots:
   v.root_mods=vec.new<bool>()
   for root in *rootmods: v.root_mods.push(root)
  v.assume_req=true
  h=crypto.sha256_init()
+ // Function IDs index the first slots. Names for extern obligations follow.
+ if !opts.counts_only: names.grow_fill(sm.fns.len,"")
  for xi..sm.externs.len:
   ex=sm.externs[xi]
   if ex.req_n==0&&ex.ens_n==0: continue
   if opts.counts_only {v.assumed+=ex.req_n+ex.ens_n;continue}
   cert_hash_ext(&h,ctx,ex)
+  name_id=names.len
+  names.push(ex.name)
   for j..ex.req_n:
    re=ctx.ids[ex.req_s+j]
-   v.obs.push(Ob{fn_name=ex.name file=ctx.exprs[re].file line=ctx.exprs[re].line
+   v.obs.push(Ob{=name_id file=ctx.exprs[re].file line=ctx.exprs[re].line
     kind=OK_FFI status=ST_ASSUMED detail="extern req"})
    v.assumed++
   for j..ex.ens_n:
    ee=ctx.ids[ex.ens_s+j]
-   v.obs.push(Ob{fn_name=ex.name file=ctx.exprs[ee].file line=ctx.exprs[ee].line
+   v.obs.push(Ob{=name_id file=ctx.exprs[ee].file line=ctx.exprs[ee].line
     kind=OK_FFI status=ST_ASSUMED detail="extern ens"})
    v.assumed++
  if !opts.counts_only:
-  v.fn_names.reserve(sm.fns.len)
   for fid..sm.fns.len:
    f=sm.fns[fid]
    name=if !drop_plan.is_helper(sm,fid)&&!(opts.no_tests&&f.is_test)&&f.recv!=NO:
     pool.join3(&ctx.sp,sm.recv_name(f.recv),".",f.name)
    else: f.name
-   v.fn_names.push(name)
+   names[fid]=name
    if !drop_plan.is_helper(sm,fid)&&!(opts.no_tests&&f.is_test): cert_hash_fn(&h,ctx,f,name)
  use live=vec.new<bool>()
  ip_exec(&v,&live,opts.no_tests)
@@ -379,17 +380,18 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
   root_unknown=v.root_unknown std_unknown=v.std_unknown dependency_unknown=v.dependency_unknown}
  if opts.counts_only: return res
  if v.smt_q.len > 0:
+  dir=opts.smt_dir
   tpc=vec.new<uint>();tpn=vec.new<bool>();tpv=vec.new<bool>()
   for i..v.smt_q.len:
    tpc.clear();tpn.clear();tpv.clear()
    p=v.paths[i];ps=p.start;pl=p.count
    for j..pl {tpc.push(v.spc[ps+j]);tpn.push(v.spn[ps+j]);tpv.push(v.spv[ps+j])}
-   path=smt_emit(ctx,sm,v.smt_q[i],&tpc,&tpn,&tpv,if p.prior < i: &v.smt_q[p.prior] else: none)
+   path=smt_emit(ctx,sm,v.smt_q[i],&tpc,&tpn,&tpv,dir,&names,if p.prior < i: &v.smt_q[p.prior] else: none)
    if path.len>0 {res.smt_failed_path=path;return res}
- cert=cert_finish(&h,&v.obs,&ctx.sp)
+ cert=cert_finish(&h,&v.obs,&ctx.sp,names[..])
  st=RepStats{=proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed
   elidable=v.elidable cert brief=opts.brief json=opts.json}
- res.text=verify_report.format(&v.obs,st,ctx,report_files)
+ res.text=verify_report.format(&v.obs,st,ctx,&names,report_files)
  res
 
 /// Counts static bounds obligations proved/elidable vs retained across live functions.

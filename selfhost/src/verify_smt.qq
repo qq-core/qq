@@ -23,8 +23,8 @@ struct FSlot: kind,root,f1,f2 uint,is_len,is_mem bool
 struct Walk: has_obs,mem,brk,want_mut,vmem,collect_fs bool,addr,mask,self_mask,vmask uint
 struct Env: nloc uint,vals Vec<Val>,rels Vec<Rel>,offs Vec<OffRel>,sums Vec<SumRel>,bloom uint,dead,over,br bool
 Env.close() uses alloc {vals.close();rels.close();offs.close();sums.close()}
-struct Ob: fn_name str,file,line,kind,status uint,detail str
-struct SmtGoal: dir,fn_name str,fid,kind,idx,gl,e1,e2,bits,clen,ret_lid,ret_expr uint,sg,has_clen bool
+struct Ob: name_id,file,line,kind,status uint,detail str
+struct SmtGoal: fid,kind,idx,gl,e1,e2,bits,clen,ret_lid,ret_expr uint,sg,has_clen bool
 struct Smt: ctx *Ctx,sm *Sema,decls,out Buf,vmask,lmask,fresh,depth uint
 Smt.close() uses alloc {decls.close();out.close()}
 
@@ -401,9 +401,10 @@ _emit_bounds(e *Smt,g SmtGoal):
 
 _mk_dir_ok(d str) uses io {fs.make_dir(d) !_: return}
 // Return the path of the first goal that could not be published.
-smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,pc *Vec<uint>,pn *Vec<bool>,pv *Vec<bool>,
+smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,pc *Vec<uint>,pn *Vec<bool>,pv *Vec<bool>,dir str,names const *Vec<str>,
  earlier ?const *SmtGoal=none) str uses alloc io:
- if g.idx==0 {_mk_dir_ok(g.dir)}
+ if g.idx==0 {_mk_dir_ok(dir)}
+ fn_name=names[g.fid]
  use em=Smt{=ctx sm decls=str.buf_with_cap(256) out=str.buf_with_cap(512)}
  for i..pc.len {if pv[i] {em.out.push(if pn[i]: "(assert (not " else: "(assert ");
   _emit_bool(&em,pc[i]);em.out.push(if pn[i]: "))\n" else: ")\n")}}
@@ -421,7 +422,7 @@ smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,pc *Vec<uint>,pn *Vec<bool>,pv *Vec<bool>,
  em.out.push("))\n")
  use full=str.buf_with_cap(em.decls.len+em.out.len+256)
  full.push("(set-option :produce-models true)\n(set-logic QF_BV)\n; ");
- _san(&full,g.fn_name);full.push(f" {kind_name(g.kind)}\n{em.decls.as_str()}")
+ _san(&full,fn_name);full.push(f" {kind_name(g.kind)}\n{em.decls.as_str()}")
  f=sm.fns[g.fid];np=umin(f.par_n,64)
  for i..np:
   if (em.vmask & (1 <<i))==0 {continue}
@@ -431,9 +432,9 @@ smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,pc *Vec<uint>,pn *Vec<bool>,pv *Vec<bool>,
    full.push(f"(assert (and (bvsge v_{i} #x{smin_u(ty.a):016x}) (bvsle v_{i} #x{smax_u(ty.a):016x})))\n")
    } else {full.push(f"(assert (bvule v_{i} #x{wmask(ty.a):016x}))\n")}}
  full.push(f"{em.out.as_str()}(check-sat)\n(exit)\n")
- use pb=str.buf_with_cap(g.dir.len+96);pb.push(g.dir)
- if g.dir.len > 0&&g.dir[g.dir.len - 1]!='/' {pb.push_byte('/')}
- _san(&pb,g.fn_name);pb.push(f"_{kind_name(g.kind)}_s{g.idx}.smt2")
+ use pb=str.buf_with_cap(dir.len+96);pb.push(dir)
+ if dir.len > 0&&dir[dir.len - 1]!='/' {pb.push_byte('/')}
+ _san(&pb,fn_name);pb.push(f"_{kind_name(g.kind)}_s{g.idx}.smt2")
  fs.write_atomic_ex(pb.as_str(),full.as_str(),0o644,false,true) !_: return ctx.sp.dup(pb.as_str())
  ""
 
@@ -449,11 +450,11 @@ cert_hash_ext(h *crypto.Sha256,ctx *Ctx,ex ExtInfo):
  _hs(h,"ext");_hs(h,ex.name);_hs(h,ex.link);_hu(h,ex.par_n);_hu(h,ex.ret);_hu(h,ex.req_n);_hu(h,ex.ens_n)
  for i..ex.req_n {e=ctx.exprs[ctx.ids[ex.req_s+i]];_hu(h,e.kind);_hu(h,e.line);_hu(h,e.col)}
  for i..ex.ens_n {e=ctx.exprs[ctx.ids[ex.ens_s+i]];_hu(h,e.kind);_hu(h,e.line);_hu(h,e.col)}
-cert_finish(h *crypto.Sha256,obs *Vec<Ob>,sp *pool.Pool) str uses alloc:
+cert_finish(h *crypto.Sha256,obs *Vec<Ob>,sp *pool.Pool,names const []str) str uses alloc:
  lines=vec.with_cap<str>(obs.len);lb=str.buf_new()
  for o in *obs:
   lb.clear()
-  lb.push(f"{o.fn_name}|{kind_name(o.kind)}|{o.line}|{status_name(o.status)}\n")
+  lb.push(f"{names[o.name_id]}|{kind_name(o.kind)}|{o.line}|{status_name(o.status)}\n")
   lines.push(sp.dup(lb.as_str()))
  pool.sort_strs(&lines);_hs(h,"obs");for s in lines {_hs(h,s)}
  dig byte[32];h.finish_into(dig[..]);hb=str.buf_with_cap(64);hb.push_hex_slice(dig[..]);sp.take(&hb)
