@@ -443,18 +443,6 @@ _emit_fn_sig(g *CGen, fid uint):
  if !any: w(g, "void")
  wb(g, ')')
 
-// User link names cannot start with a dot. The final numeric ID keeps truncated names distinct.
-_profile_symbol(g *CGen,fid uint,name *Buf):
- name.clear()
- f=&g.sm.fns[fid]
- if f.module>0&&f.module<g.sm.ctx.mods.len:
-  name.push(g.sm.ctx.mods[f.module].name);name.push_byte('.')
- diff_trace.push_fn_name(g.sm,fid,name)
- w(g,"\n#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qq.")
- start=if name.len>96: name.len-96 else: 0
- for b in name.as_str()[start..]: wb(g,if str.is_alnum(b)||b=='.': b else: '_')
- wb(g,'.');wu(g,fid);w(g,"\")\n#endif\n")
-
 _emit_fn_decls(g *CGen, r *reach.Reach):
  use name=str.buf_new()
  for i..g.sm.fns.len:
@@ -466,7 +454,7 @@ _emit_fn_decls(g *CGen, r *reach.Reach):
    if c.stmts >= 96 && c.caller != 0 && !g.usage.addressed[c.caller - 1] && g.usage.costs[c.caller - 1].caller != 0:
     w(g, "#ifdef __clang__\n__attribute__((noinline))\n#endif\n")
   _emit_fn_sig(g,i)
-  if g.has_lines(): _profile_symbol(g,i,&name)
+  if g.has_lines(): cgen_rt.profile_symbol(g,i,&name)
   w(g,";\n")
 
 _emit_iimpls(g *CGen, r *reach.Reach):

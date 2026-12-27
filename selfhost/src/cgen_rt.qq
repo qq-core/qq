@@ -368,3 +368,15 @@ pkg debug_paths(ctx *Ctx) Vec<str> uses alloc mem:
   if i < ctx.mods.len && ctx.mods[i].is_std: p = pool.join2(&ctx.sp, "std/", c_hdr.path_base(p))
   paths.push(p)
  paths
+
+// User link names cannot start with a dot. The final numeric ID keeps truncated names distinct.
+pkg profile_symbol(g *CGen,fid uint,name *Buf):
+ name.clear()
+ f=&g.sm.fns[fid]
+ if f.module>0&&f.module<g.sm.ctx.mods.len:
+  name.push(g.sm.ctx.mods[f.module].name);name.push_byte('.')
+ diff_trace.push_fn_name(g.sm,fid,name)
+ w(g,"\n#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qq.")
+ start=if name.len>96: name.len-96 else: 0
+ for b in name.as_str()[start..]: wb(g,if str.is_alnum(b)||b=='.': b else: '_')
+ wb(g,'.');wu(g,fid);w(g,"\")\n#endif\n")
