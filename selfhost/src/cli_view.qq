@@ -22,16 +22,16 @@ _head(file str) Buf!exec|limit|io uses io alloc mem:
 
 _read(lang uint,file str,head bool=false) ?Buf uses io mem alloc:
  if head:
-  data=_head(file) !_ { _=_error("cannot read HEAD for ",file);return none }
+  data=_head(file) !_ {_=_error("cannot read HEAD for ",file);return none}
   label=f"HEAD:{file}"
   return view_render.project(lang,label,data)
- if !fs.is_file(file) { _=_error("expected a regular file: ",file);return none }
- data=fs.read_buf(file) !_ { _=_error("cannot read ",file);return none }
+ if !fs.is_file(file) {_=_error("expected a regular file: ",file);return none}
+ data=fs.read_buf(file) !_ {_=_error("cannot read ",file);return none}
  view_render.project(lang,file,data)
 
 _stage(text str) Buf!io uses io alloc:
  f,p=fs.temp_file_new("qq_view_")?
- f.write_all(text) !_ { f.close();_=fs.remove(p);fail io }
+ f.write_all(text) !_ {f.close();_=fs.remove(p);fail io}
  f.close()
  p
 
@@ -42,7 +42,12 @@ _diff(lang uint,left,right str)!io uses io alloc:
  defer _=fs.remove(p)
  q=_stage(right)?
  defer _=fs.remove(q)
- diff=os.capture(["git","diff","--no-index","--no-ext-diff","--no-textconv","--no-color","--text","-U3","--",p.as_str(),q.as_str()]) !_: fail io
+ // Compare outside the caller's repository and pin the unified diff settings.
+ diff=os.capture([
+  "git","--git-dir=","-c","core.attributesFile=","-c","diff.suppressBlankEmpty=false",
+  "diff","--no-index","--no-ext-diff","--no-textconv","--no-color","--text","--diff-algorithm=myers",
+  "--indent-heuristic","--inter-hunk-context=0","-U3","--",p.as_str(),q.as_str()
+ ]) !_: fail io
  diff.code==1 else io
  start=str.find(diff.stdout,"\n@@ ") else io
  ext=if lang==PY: "py" elif lang==JS: "ts" else: "go"

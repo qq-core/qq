@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 
@@ -88,6 +89,36 @@ def check_review(run, tmp):
         diff = run("view", "--style", style, "--diff", "--", before.name, after.name, cwd=tmp)
         assert diff.startswith(f"--- before.{ext}\n+++ after.{ext}\n@@ ") and r"head\r\ntail" in diff, diff
     assert before.read_bytes() == src and after.read_bytes() == edited
+    _check_diff_preferences(run, tmp / "diff_preferences")
+
+
+def _check_diff_preferences(run, repo):
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, timeout=30)
+
+    git("init", "-q")
+    src = "".join(f"item{i}() uint: {i}\n\n" for i in range(1, 15))
+    (repo / "before.qq").write_text(src, encoding="utf-8")
+    edited = src.replace(": 3\n", ": 30\n").replace(": 8\n", ": 80\n")
+    (repo / "after.qq").write_text(edited, encoding="utf-8")
+    args = {style: ("view", "--style", style, "--diff", "before.qq", "after.qq") for style in ("python", "js", "go")}
+    expected = {style: run(*command, cwd=repo) for style, command in args.items()}
+    assert all(diff.count("\n@@ ") == 2 for diff in expected.values()), expected
+
+    (repo / ".git/info/attributes").write_text("* diff=fixture\n", encoding="utf-8")
+    for key, value in (
+        ("diff.fixture.xfuncname", "^[[:space:]]+return"),
+        ("diff.interHunkContext", "20"),
+        ("diff.suppressBlankEmpty", "true"),
+        ("diff.algorithm", "histogram"),
+        ("diff.indentHeuristic", "false"),
+    ):
+        git("config", "--local", key, value)
+    for style, command in args.items():
+        actual = run(*command, cwd=repo)
+        assert actual == expected[style], (style, expected[style], actual)
 
 
 def check_cost(run, tmp):
