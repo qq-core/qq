@@ -312,8 +312,10 @@ MetalCtx.render(rects []gfx.SdfRect, clear_rgba word, out_rgba []byte) !MetalErr
     if nb == 0: good = false
     else { release(_rect_buf); _rect_buf = nb; _rect_ptr = msg0(nb, _rt.s_cont); _rect_cap = ncap }
   if good && rects.len > 0:
-   if _rect_ptr == 0: good = false
-   else: memcpy(_rect_ptr as *byte, rects.ptr as const *byte, rects.len * 64)
+   // The Metal buffer owns the mapped memory for the duration of the copy.
+   contents uint=_rect_ptr
+   if contents==0: good=false
+   else: memcpy(contents as *gfx.SdfRect,rects.ptr,rects.len * 64)
   if good:
    cb = msg0(_queue, _rt.s_cmd)
    enc = if cb != 0: msg1(cb, _rt.s_enc, _rpd) else: 0
