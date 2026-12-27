@@ -17,6 +17,18 @@ impl Checker<'_> {
         }
     }
 
+    // Require pointer-backed storage without a packed field on the inline path.
+    fn const_field_can_borrow(&self, arena: &Arena, mut id: ExprId) -> bool {
+        while let (Expr::Field { base, .. }, Some(ExprRes::FieldAccess(sid, _))) =
+            (arena.get_expr(id).0, self.expr_res.get(&id))
+        {
+            if self.types.structs[sid.0 as usize].packed { return false; }
+            if self.is_ty(*base, |t| matches!(t, Ty::Ptr { .. })) { return true; }
+            id = *base;
+        }
+        false
+    }
+
     pub(super) fn const_check_value(&mut self, arena: &Arena, id: ExprId, target_ty: Option<TyId>, facts: &ConstFacts, cx: &ConstCtx, owning_bind: bool) {
         if cx.skip_checks || cx.fn_has_mem { return; }
         if let Some(tt) = target_ty && tt != NO_TY && !contains_mut_ptr(&self.types, tt, &mut Vec::new()) { return; }
@@ -42,13 +54,18 @@ impl Checker<'_> {
                 for arm in arms { self.const_check_tail(arena, &arm.body, target_ty, facts, cx); }
             }
             _ if self.const_rooted(arena, id, facts, cx) => {
-                let buf_field = owning_bind
-                    && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
+                let owning_field = owning_bind
+                    && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)));
+                let buf_field = owning_field
                     && matches!(self.types.get(ty), Ty::Struct(sid) if self.is_str_buf(*sid));
-                let owning_move = buf_field
+                let owning_move = owning_field
                     || (owning_bind && matches!(arena.get_expr(id).0, Expr::Index { .. } | Expr::Deref(_)));
                 let msg = if buf_field {
                     "cannot move 'str.Buf' from 'const' storage. Borrow with '.as_str()' and keep the owner alive"
+                } else if owning_field {
+                    if self.const_field_can_borrow(arena, id) {
+                        "cannot move an owning value out of 'const' storage. For read-only access, borrow it with '&' and keep the owner alive"
+                    } else { "cannot move an owning value out of 'const' storage" }
                 } else if owning_move {
                     "cannot move an owning value out of 'const' storage. For read-only access, borrow it with '&'"
                 } else if matches!(self.types.get(ty), Ty::Closure { .. }) {

@@ -21,6 +21,15 @@ _std_buf(sm *Sema,ty uint) bool:
  si const *SInfo=&sm.structs[sm.tys[ty].a]
  si.name=="Buf" && safety_util.std_short_name(sm.ctx,si.module)=="str"
 
+// Require pointer-backed storage without a packed field on the inline path.
+_field_can_borrow(sm *Sema,id uint) bool:
+ while sm.ctx.exprs[id].kind==EK_FIELD && sm.einfo[id].rk==RK_FIELD:
+  ei const *ExprInfo=&sm.einfo[id]
+  if sm.structs[ei.r1].is_packed: return false
+  if ei.r3!=0: return true
+  id=sm.ctx.exprs[id].a
+ false
+
 check_value(sm *Sema,id,tty uint,facts const *ConstFacts,cx const *ConstCtx,owning_bind bool=false) uses alloc mem io:
  if cx.skip_checks || cx.fn_has_mem || id==NO: return
  if tty!=NO && !safety_util.contains_mut_ptr0(sm,tty): return
@@ -45,10 +54,15 @@ check_value(sm *Sema,id,tty uint,facts const *ConstFacts,cx const *ConstCtx,owni
   for i..count { ar=ctx.carms[first+i]; check_tail(sm,ar.b_s,ar.b_n,tty,facts,cx) }
   return
  if rooted(sm,id,facts,cx):
-  buf_field=owning_bind && k==EK_FIELD && sm.einfo[id].rk==RK_FIELD && _std_buf(sm,ty)
-  owning_move=buf_field || (owning_bind && (k in EK_INDEX,EK_DEREF))
+  owning_field=owning_bind && k==EK_FIELD && sm.einfo[id].rk==RK_FIELD
+  buf_field=owning_field && _std_buf(sm,ty)
+  owning_move=owning_field || (owning_bind && (k in EK_INDEX,EK_DEREF))
   msg=if buf_field:
    "cannot move 'str.Buf' from 'const' storage. Borrow with '.as_str()' and keep the owner alive"
+  elif owning_field:
+   if _field_can_borrow(sm,id):
+    "cannot move an owning value out of 'const' storage. For read-only access, borrow it with '&' and keep the owner alive"
+   else: "cannot move an owning value out of 'const' storage"
   elif owning_move:
    "cannot move an owning value out of 'const' storage. For read-only access, borrow it with '&'"
   elif sm.tys[ty].kind==K_CLOSURE:

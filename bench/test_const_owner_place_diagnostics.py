@@ -11,7 +11,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CONST_COPY = "cannot copy mutable pointer or slice out of 'const' target"
-CONST_MOVE = "cannot move an owning value out of 'const' storage. For read-only access, borrow it with '&'"
+CONST_OWNER = "cannot move an owning value out of 'const' storage"
+CONST_MOVE = CONST_OWNER + ". For read-only access, borrow it with '&'"
+CONST_FIELD_MOVE = CONST_MOVE + " and keep the owner alive"
 LEGACY_MOVE = "cannot move owning value out of indexed/dereferenced place; borrow with '&' instead"
 SCFG_MOVE = "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead"
 CONST_BUF_MOVE = "cannot move 'str.Buf' from 'const' storage. Borrow with '.as_str()' and keep the owner alive"
@@ -26,6 +28,20 @@ _get(p const *Entry) uint:
 main() uint uses alloc io:
  entry=Entry{key=str.buf_from("hi")}
  io.println(f"{_get(&entry)}")
+ 0
+"""
+VECTOR_FIELD = """import std/vec
+import std/io
+struct Row: nums vec.Vec<uint>
+_count(p const *Row) uint uses alloc:
+ nums = p.nums
+ nums.len
+main() uint uses alloc io:
+ nums = vec.new<uint>()
+ nums.push(10)
+ nums.push(20)
+ row = Row{nums}
+ io.println(f"{_count(&row)}")
  0
 """
 USER_BUF = """struct Buf: ptr *byte, len,cap uint
@@ -95,6 +111,58 @@ main() uint uses io alloc:
     view = from_vec.replace("deps.ref(0).name", "deps.ref(0).name.as_str()")
     yield "vec_const_field_view", view, [], [], [], "http"
 
+    vector = [("E114", 5, 9, CONST_FIELD_MOVE)]
+    yield "vec_field", VECTOR_FIELD, vector, vector, [("E123", 5, 9, FIELD_MOVE)], None
+    yield "vec_field_borrow", VECTOR_FIELD.replace("nums = p.nums", "nums = &p.nums"), [], [], [], "2"
+
+    nested = """import std/vec
+struct Row: nums vec.Vec<uint>
+struct Outer: marker byte, row Row
+count(p const *Outer) uint uses alloc:
+ nums = p.row.nums
+ nums.len
+"""
+    site = [("E123", 5, 9, FIELD_MOVE)]
+    yield "nested_vec_field", nested, vector, vector, site, None
+    yield "nested_vec_field_borrow", nested.replace("= p.row.nums", "= &p.row.nums"), [], [], [], None
+
+    no_hint = [("E114", 5, 9, CONST_OWNER)]
+    packed = nested.replace("struct Outer", "packed struct Outer")
+    yield "packed_vec_field", packed, no_hint, no_hint, site, None
+    temporary = nested.replace("p const *Outer", "b bool,p const *Outer,q const *Outer").replace(
+        "p.row.nums", "(if b {p.row} else {q.row}).nums")
+    yield "temporary_vec_field", temporary, no_hint, no_hint, site, None
+
+    temporary_vector = """import std/vec
+struct Row: nums vec.Vec<uint>
+make() vec.Vec<Row> uses alloc:
+ xs=vec.new<Row>()
+ xs.push(Row{nums=vec.new<uint>()})
+ xs
+count() uint uses alloc:
+ nums = make().ref(0).nums
+ nums.len
+"""
+    err = [("E114", 8, 9, CONST_FIELD_MOVE)]
+    lifetime = ("E122", 8, 9, "cannot keep a view of a temporary owner (bind the owner first)")
+    sites = [("E123", 8, 9, FIELD_MOVE), ("E122", 8, 2), ("E122", 9, 2)]
+    yield "temporary_vec_receiver", temporary_vector, err + [lifetime], err, sites, None
+    named = temporary_vector.replace("nums = make().ref(0).nums", "owner = make()\n nums = &owner.ref(0).nums")
+    yield "named_vec_receiver_borrow", named, [], [], [], None
+
+    explicit = VECTOR_FIELD.replace("nums = p.nums", "nums vec.Vec<uint> = p.nums")
+    copy = [("E114", 5, 23, CONST_COPY)]
+    site = [("E123", 5, 23, FIELD_MOVE)]
+    yield "vec_field_explicit", explicit, copy + site, copy, site, None
+
+    closure = """struct W: cb Fn() uint
+f(p const *W) uses alloc:
+ v=p.cb
+ _=v()
+"""
+    err = [("E114", 3, 4, "cannot use a closure from 'const' storage, use 'fn' for noncapturing callbacks")]
+    yield "closure_field", closure, err, err, [], None
+
     same_line = """import std/str
 struct Entry: key str.Buf
 f(p const *Entry,q *Entry) uint uses alloc { a=p.key; b=q.key; a.len+b.len }
@@ -108,8 +176,8 @@ f(p const *Entry,q *Entry) uint uses alloc { a=p.key; b=q.key; a.len+b.len }
     yield "buf_field_explicit", explicit, copy + [("E123", 5, 18, FIELD_MOVE)], copy, [("E123", 5, 18, FIELD_MOVE)], None
 
     user = FIELD[:FIELD.index("main()")].replace("import std/str", 'import "./str"').replace("import std/io\n", "")
-    copy = [("E114", 4, 8, CONST_COPY)]
-    yield "user_buf_field", user, copy + [("E123", 4, 8, FIELD_MOVE)], copy, [("E123", 4, 8, FIELD_MOVE)], None
+    err = [("E114", 4, 8, CONST_FIELD_MOVE)]
+    yield "user_buf_field", user, err, err, [("E123", 4, 8, FIELD_MOVE)], None
 
     mutable = INDEX.replace("entries const []Entry", "entries []Entry").replace("as_const_slice", "as_slice")
     yield "mutable", mutable, [("E123", 11, 13, LEGACY_MOVE)], [("E123", 11, 13, SCFG_MOVE)], [("E123", 11, 13)], None
@@ -156,6 +224,7 @@ def check(binary, folder, file, mode, expected, sites, env):
     actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in report.get("errors", [])]
     assert (actual, report["ok"], result.returncode) == (expected, not expected, int(bool(expected))), report
     assert all(row["file"] == file for row in report.get("errors", [])), report
+    assert all(not row.get("fix") for row in report.get("errors", []) if row["code"] == "E114"), report
     if mode == "shadow":
         shadow = report["safety_cfg_shadow"]
         assert shadow["replay_ok"] and shadow["findings_count"] == len(sites), shadow
