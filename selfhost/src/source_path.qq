@@ -277,6 +277,8 @@ linux_cross_runner(sp *Pool, tgt str, mac, win bool) str uses io alloc mem:
  tool=""; alt=""
  if tgt=="aarch64-linux" && host!=elf64.EM_AARCH64 { tool="qemu-aarch64"; alt="qemu-aarch64-static" }
  elif (tgt in "x86_64-linux","x64-linux") && host!=elf64.EM_X86_64 { tool="qemu-x86_64"; alt="qemu-x86_64-static" }
+ elif (tgt in "riscv64-linux","rv64-linux")&&host!=rv64_rt.EM_RISCV:
+  tool="qemu-riscv64";alt="qemu-riscv64-static"
  else: return ""
  path=os.env_or("PATH","")
  for cand in [tool, alt]:

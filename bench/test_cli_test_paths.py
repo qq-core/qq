@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from direct_host import direct_runner
 from seed_fixture import seed_copy
 
 
@@ -40,6 +41,15 @@ def check(compiler, root, sdk, *, forwarded=None):
     expected = [('nested.qq', 'sibling', True), ('alpha.qq', 'nested', True), ('zeta.qq', 'leaf', True)]
     assert cases(run('specs'), passed=3) == expected
     assert cases(run('specs', target='native'), passed=3) == expected
+    if forwarded is None:
+        for target, flags in (('native', ()), ('interp', ()), ('x86_64-linux', ('--doc',)),
+                              ('x86_64-linux', ('--trace',))):
+            rejected = run('specs', '--verify-output', *flags, target=target)
+            assert rejected.returncode == 2 and '--verify-output' in rejected.stderr, rejected
+        for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', 'aarch64', 'x86_64-windows'):
+            if direct_runner(target, sdk.parent, test_driver=True) is not None:
+                actual = run('specs', '-k', 'nested', '--verify-output', '--release', target=target)
+                assert cases(actual, passed=1) == expected[1:2], actual
     assert cases(run('x.qq', 'specs', 'specs/nested', 'specs/zeta.qq'), passed=4) == [
         ('x.qq', 'explicit', True), *expected,
     ]

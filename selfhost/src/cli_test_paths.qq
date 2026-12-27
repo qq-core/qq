@@ -4,7 +4,7 @@ import pool.*; import source_path; import std/sort
 const MAX_PATHS=4096
 const MAX_DEPTH=64
 
-pkg first_directory(paths const *Vec<str>) ?uint uses io:
+first_directory(paths const *Vec<str>) ?uint uses io:
  for i..paths.len:
   if fs.is_dir(paths[i]): return i
  none
@@ -58,7 +58,7 @@ _collect(sp *Pool,path str,roots *Vec<str>,left *uint,win bool) str uses io allo
   return "cannot enumerate test directory"
  issue
 
-pkg expand_paths(sp *Pool,paths const *Vec<str>,roots *Vec<str>,first uint) bool uses io alloc mem:
+expand_paths(sp *Pool,paths const *Vec<str>,roots *Vec<str>,first uint) bool uses io alloc mem:
  win=source_path.on_windows()
  left=MAX_PATHS
  for i..paths.len:
@@ -72,3 +72,15 @@ pkg expand_paths(sp *Pool,paths const *Vec<str>,roots *Vec<str>,first uint) bool
    sort.sort_by(roots[start..],sort.cmp_str)
   else: roots.push(path)
  true
+
+pkg select(paths *Pool,fl *main.Flags,ws *test_roots.Workspace,selected *Vec<str>) ?*Vec<str>:
+ if fl.workspace&&fl.files.len>0 {io.eprintln("qq test --workspace: do not pass explicit files");return none}
+ if fl.files.len==0:
+  if fl.workspace:
+   if !test_roots.project_workspace(paths,&fl.files,ws,fl.affected): return none
+  elif !test_roots.project(paths,&fl.files,fl.affected.len>0): return none
+ elif i=first_directory(&fl.files):
+  if fl.affected.len>0 {io.eprintln("qq test --affected: specify one root file");return none}
+  if !expand_paths(paths,&fl.files,selected,i): return none
+  return selected
+ &fl.files
