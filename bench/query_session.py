@@ -255,8 +255,8 @@ def check_link_targets(qq, cwd):
     for name in ("a", "b"):
         d = cwd / name / "lib"
         d.mkdir(parents=True)
-        (d / "widget.qq").write_text("struct Item: n uint\nwho() uint: 1\n")
-        (d / "read.qq").write_text("import widget\nread() uint: widget.Item{1}.n\n")
+        (d / "widget.qq").write_text("struct Item: n uint, p ?const *uint\nwho() uint: 1\n")
+        (d / "read.qq").write_text("import widget\nread() uint: widget.Item{1, none}.n\n")
     link = cwd / "via"
 
     def point(name):
