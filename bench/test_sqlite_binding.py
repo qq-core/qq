@@ -183,6 +183,13 @@ def run(args, cwd, expected=0, env=None):
     return proc
 
 
+def pkg_config_flags(tool, mode, packages, cwd):
+    output = subprocess.check_output([tool, mode, *packages], cwd=cwd, timeout=60)
+    # pkgconf can escape each byte of a UTF-8 character.
+    args = shlex.split(output.decode("utf-8", errors="surrogateescape"))
+    return [arg.encode("utf-8", errors="surrogateescape").decode("utf-8") for arg in args]
+
+
 def verify_database(project, storage):
     path = (project / "qq.sqlite").as_uri()
     with closing(sqlite3.connect(path + "?mode=ro", uri=True)) as db:
@@ -302,8 +309,8 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
         assert packages == ["sqlite3"], packages
         assert link["pkg_config_headers"] == packages, link
         sources = [package / path for path in link["c_sources"]]
-        cflags = shlex.split(run([pkg_config, "--cflags", *packages], package).stdout)
-        libs = shlex.split(run([pkg_config, "--libs", *packages], package).stdout)
+        cflags = pkg_config_flags(pkg_config, "--cflags", packages, package)
+        libs = pkg_config_flags(pkg_config, "--libs", packages, package)
         run([qq, "sync"], client, env=env)
         verified = run([qq, "pkg-verify", "--json"], client, env=env)
         assert json.loads(verified.stdout) == {"ok": True, "n": 1}, verified.stdout
