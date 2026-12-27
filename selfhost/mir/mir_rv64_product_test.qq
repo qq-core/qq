@@ -1,0 +1,12 @@
+import ast;import rv_common as rv;import mir_rv64
+
+test "a multiword RV64 product preserves a spilled left operand":
+ use cpu=mir_rv64.Emit{a=rv.asm_new(true,4)}
+ assert(!cpu.imm_ok(ast.BO_MUL,2047,false))
+ assert(cpu.imm_ok(ast.BO_MUL,8193,false))
+ assert(cpu.imm(ast.BO_MUL,rv.T0,rv.T0,8193)==rv.T0)
+ use want=rv.asm_new(true,2)
+ want.slli(rv.T1,rv.T0,13)
+ want.add(rv.T0,rv.T1,rv.T0)
+ assert(cpu.a.words.len==want.words.len)
+ for i..want.words.len: assert(cpu.a.words[i]==want.words[i])

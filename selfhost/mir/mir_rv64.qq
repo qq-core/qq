@@ -39,7 +39,9 @@ Emit.imm_ok(op,n uint,branch bool) bool:
  if op==INDEX: return n<2048
  if branch: return n==0
  if op in ast.BO_SHL,ast.BO_SHR: return true
- if op==ast.BO_MUL: return popcnt(n)==1
+ if op==ast.BO_MUL:
+  // Two words beat a multiply with a multiword literal.
+  return n==~0||popcnt(n)==1||(!fits12(n as int)&&(popcnt(n-1)==1||popcnt(n+1)==1))
  if op in ast.BO_GT,ast.BO_LE: return n!=~0&&fits12((n+1) as int)
  if ast.is_cmp(op): return fits12(n as int)
  rv_int.imm_code(op,n)!=ast.NO
@@ -57,7 +59,7 @@ Emit.imm(op,dst,x,n uint) uint uses alloc:
   INDEX {r=data();a.lbu(dst,r,n as int)}
   ast.BO_SHL: a.slli(dst,x,n)
   ast.BO_SHR: a.srli(dst,x,n)
-  ast.BO_MUL: a.slli(dst,x,ctz(n))
+  ast.BO_MUL: a.mul_imm(dst,x,n,T1)
   ast.BO_EQ,ast.BO_NE:
    if n!=0 {a.xori(dst,x,v);x=dst}
    if op==ast.BO_EQ: a.seqz(dst,x)
