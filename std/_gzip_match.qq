@@ -10,12 +10,13 @@ pkg const MID_CHAIN=14
 pkg const MID_LOOK=8
 pkg const SCAN_SIZE=2*WINDOW_SIZE
 const _LOOK_SUFFIX=16
+const _HASH_MUL=0x9e3779b1
 
 pkg hash_key(s str,p uint) uint:
  if s.len-p>=4: return bytes.read_u32_le(s,p)&0xffffff
  (s[p] as uint)|((s[p+1] as uint)<<8)|((s[p+2] as uint)<<16)
 
-pkg slot<H>(key uint) uint: (key*0x9e3779b1>>(32-ctz(H.size/4)))&(H.size/4-1)
+pkg slot<H>(key uint) uint: (key*_HASH_MUL>>(32-ctz(H.size/4)))&(H.size/4-1)
 
 pkg hash<H>(s str,p uint) uint: slot<H>(hash_key(s,p))
 
@@ -78,31 +79,28 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
   v=prev[(cand+shift)&(R.size/4-1)] as uint;chain--
  (ml,dist)
 
-_scan_link<H,R>(links []u32,absolute,key uint):
- h=slot<H>(key&0xffffff);p=H.size/4+(absolute&(R.size/4-1))
- links[p]=links[h];links[h]=(absolute+1) as u32
-
 // Each search starts at its own link or the next position's link.
 // Prepare the saved heads in input order for one bounded range of positions.
 pkg prescan<H,R>(s str,first,stop,base uint,table []u32):
- links=table[..H.size/4+R.size/4]
+ if first==stop: return
+ hs=H.size/4;rs=R.size/4
+ shift=32-ctz(hs);hm=hs-1;rm=rs-1
+ head=table[..hs];tail=table[hs..hs+rs]
  p=first
- if stop-first>=4&&s.len-first>=8:
-  end=stop;end min=s.len-4
-  for _..((end-first)>>2):
-   word=bytes.read_u64_le(s,p);absolute=base+p
-   _scan_link<H,R>(links,absolute,word)
-   _scan_link<H,R>(links,absolute+1,word>>8)
-   _scan_link<H,R>(links,absolute+2,word>>16)
-   _scan_link<H,R>(links,absolute+3,word>>24)
-   p+=4
- if p==stop: return
- key=hash_key(s,p)
- while true:
-  _scan_link<H,R>(links,base+p,key)
-  p++
-  if p==stop: break
-  key=(key>>8)|((s[p+2] as uint)<<16)
+ key=(s[first] as uint)|((s[first+1] as uint)<<8)
+ // A span ends at either the ring wrap or the final complete triple.
+ while p<stop:
+  at=(base+p)&rm
+  count=rs-at;count min=stop-p
+  ring=tail[at..at+count]
+  incoming=s[p+2..p+2+count]
+  next=base+p+1
+  for i..count:
+   key|=(incoming[i] as uint)<<16
+   h=((key*_HASH_MUL)>>shift)&hm
+   ring[i]=head[h];head[h]=next as u32
+   key>>=8;next++
+  p+=count
 
 _test_prescan(s str,first,stop,base uint):
  use want=vec.zeros<u32>(24)
@@ -128,6 +126,14 @@ test "gzip scan word groups preserve colliding links across a ring wrap":
  raw="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
  for first..4:
   for shift..5: _test_prescan(raw,first,raw.len-2,(65536+shift)-(first+2))
+ // Preserve distinct colliding triples when the next call reaches the input end.
+ s="\xef\x12\x80\x48\x42\x81"
+ use table=vec.zeros<u32>(24)
+ table[0]=7;table[10]=0x1234
+ prescan<u32[8],u32[16]>(s,1,3,14,table[..])
+ assert(table[0]==17&&table[23]==7&&table[8]==16&&table[9]==0&&table[10]==0x1234)
+ prescan<u32[8],u32[16]>(s,3,4,14,table[..])
+ assert(table[0]==18&&table[23]==7&&table[8]==16&&table[9]==17&&table[10]==0x1234)
 
 test "gzip prescan recovers the shifted head at its frontier":
  s="abcdefghijklmnopabcdefghijklmnop"
