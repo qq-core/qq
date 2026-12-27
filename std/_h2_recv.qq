@@ -19,16 +19,16 @@ pkg strip_pad(s str,padded bool) ?str:
  if n>s.len-1: none else: s[1..s.len-n]
 
 // The connection keeps a partial frame across requests and leaves later frames in the socket.
-pkg struct Reader: header byte[9], header_len, received uint, payload str.Buf
+pkg struct Reader: header byte[9],header_len,received uint,payload str.Buf
 
 Reader._begin(max_frame uint)!badh2 uses alloc:
  n=_size(header[..])
  n<=max_frame else badh2
- b=str.repeat("\x00",n); payload.close(); payload=b
+ b=str.repeat("\x00",n);payload.close();payload=b
 
 Reader._take() (byte,byte,word,str.Buf):
  sid=_stream_id(header[..])
- header_len=0; received=0
+ header_len=0;received=0
  (header[3],header[4],sid,payload.take())
 
 _read(c *net.TcpStream,dst bytes,dl uint) ?uint!net|badh2 uses io net:

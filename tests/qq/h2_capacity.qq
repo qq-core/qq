@@ -16,22 +16,22 @@ _capacity_pair(cfg *h2.H2Config,settings str,dl uint) (h2.H2Conn,net.TcpStream)!
  _ok(&srv,1,dl)?
  get=h2.request("GET","one.test","http","/")
  _=cli.send_timeout(cfg,&get,0,net.deadline_remaining(dl))?
- pre byte[24]; srv.read_exact_deadline(pre[..],dl)?
+ pre byte[24];srv.read_exact_deadline(pre[..],dl)?
  for kind in [h2.FT_SETTINGS,h2.FT_WINUPD,h2.FT_HEADERS,h2.FT_SETTINGS]:
   f=h2.read_frame_deadline(&srv,16384,dl)?
   assert(f.ftype==kind)
  (cli,srv)
 
-struct _StreamOverflowPeer: srv *net.TcpStream, dl uint, ok uint
+struct _StreamOverflowPeer: srv *net.TcpStream,dl uint,ok uint
 
 _stream_overflow_peer(raw uint):
  a=raw as *_StreamOverflowPeer
  while true:
-  f=h2.read_frame_deadline(a.srv,16384,a.dl) !_: { a.ok=0; return }
+  f=h2.read_frame_deadline(a.srv,16384,a.dl) !_: {a.ok=0;return}
   if f.ftype==h2.FT_HEADERS&&f.sid==3: break
  sent=0
  while sent<65535:
-  f=h2.read_frame_deadline(a.srv,16384,a.dl) !_: { a.ok=0; return }
+  f=h2.read_frame_deadline(a.srv,16384,a.dl) !_: {a.ok=0;return}
   if f.ftype!=h2.FT_DATA||f.sid!=3||f.flags!=0: return
   sent+=f.payload.len
  if sent!=65535: return
@@ -39,7 +39,7 @@ _stream_overflow_peer(raw uint):
  h2.write_frame_deadline(a.srv,h2.FT_WINUPD,0,3,"\x00\x00\x00\x01",a.dl) !_: return
  a.ok=1
 
-struct _UploadPeer: srv net.TcpStream, dl, split uint
+struct _UploadPeer: srv net.TcpStream,dl,split uint
 
 _retire_send_window_peer(a _UploadPeer) bool uses alloc io net:
  while true:
@@ -57,11 +57,11 @@ _retire_send_window_peer(a _UploadPeer) bool uses alloc io net:
   if f.ftype==h2.FT_HEADERS&&f.sid==5: break
  while true:
   f=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
-  if f.ftype==h2.FT_DATA&&f.sid==5 { if f.flags!=0||f.payload.as_str()!="xy": return false; break }
+  if f.ftype==h2.FT_DATA&&f.sid==5 {if f.flags!=0||f.payload.as_str()!="xy": return false;break}
  h2.write_frame_deadline(&a.srv,h2.FT_WINUPD,0,5,"\x00\x00\x00\x01",a.dl) !_: return false
  while true:
   f=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
-  if f.ftype==h2.FT_DATA&&f.sid==5&&(f.flags&h2.FL_END_STREAM)!=0 { if f.payload.as_str()!="z": return false; break }
+  if f.ftype==h2.FT_DATA&&f.sid==5&&(f.flags&h2.FL_END_STREAM)!=0 {if f.payload.as_str()!="z": return false;break}
  h2.write_frame_deadline(&a.srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,5,"\x88",a.dl) !_: return false
  true
 
@@ -86,26 +86,26 @@ _upload_control_peer(a _UploadPeer) bool uses alloc io net:
 _upload_ack(f const *h2.Frame) bool: f.ftype==h2.FT_PING&&f.flags==h2.FL_ACK&&f.sid==0&&f.payload=="uploadok"
 _upload_data(f const *h2.Frame) bool: f.ftype==h2.FT_DATA&&f.sid==3&&f.flags==h2.FL_END_STREAM&&f.payload=="bcd"
 
-struct _PausedCreditPeer: srv *net.TcpStream, dl uint, ok uint
+struct _PausedCreditPeer: srv *net.TcpStream,dl uint,ok uint
 
 _paused_credit_peer(raw uint):
- a=raw as *_PausedCreditPeer; got=0; headers=false
+ a=raw as *_PausedCreditPeer;got=0;headers=false
  while got<65536:
-  f=h2.read_frame_deadline(a.srv,16384,a.dl) !_: { a.ok=0; return }
+  f=h2.read_frame_deadline(a.srv,16384,a.dl) !_: {a.ok=0;return}
   if f.ftype==h2.FT_SETTINGS&&(f.flags&h2.FL_ACK)!=0: continue
   if f.ftype==h2.FT_HEADERS:
-   if headers||f.sid!=3: { a.ok=0; return }
+   if headers||f.sid!=3 {a.ok=0;return}
    headers=true
   elif f.ftype==h2.FT_DATA:
-   if !headers||f.sid!=3||got+f.payload.len>65536 { a.ok=0; return }
-   if ((f.flags&h2.FL_END_STREAM)!=0)!=(got+f.payload.len==65536) { a.ok=0; return }
+   if !headers||f.sid!=3||got+f.payload.len>65536 {a.ok=0;return}
+   if ((f.flags&h2.FL_END_STREAM)!=0)!=(got+f.payload.len==65536) {a.ok=0;return}
    got+=f.payload.len
-  else: { a.ok=0; return }
- h2.write_frame_deadline(a.srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,3,"\x88",a.dl) !_: { a.ok=0; return }
+  else {a.ok=0;return}
+ h2.write_frame_deadline(a.srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,3,"\x88",a.dl) !_: {a.ok=0;return}
  a.ok=1
 
 test "Zero concurrent streams defers HEADERS until the peer grants capacity":
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x03\x00\x00\x00\x00",dl)?
  h2.write_frame_deadline(&srv,h2.FT_PING,0,0,"pingtest",dl)?
  h2.write_frame_deadline(&srv,h2.FT_WINUPD,0,0,"\x00\x00\x00\x06",dl)?
@@ -123,11 +123,11 @@ test "Zero concurrent streams defers HEADERS until the peer grants capacity":
  assert(str.starts_with(h.payload.as_str(),"\x3f\x21\x82"))
 
 test "An early final response releases a blocked upload before the next GET":
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
  // One stream at a time, four bytes of stream credit.
  cli,srv=_capacity_pair(&cfg,"\x00\x03\x00\x00\x00\x01\x00\x04\x00\x00\x00\x04",dl)?
  post=h2.request("POST","one.test","http","/upload")
- post.set_body("0123456789"); post.header("content-length","10")
+ post.set_body("0123456789");post.header("content-length","10")
  _ok(&srv,3,dl)?
  first=cli.send_timeout(&cfg,&post,0,net.deadline_remaining(dl))?
  assert(first.status==200&&cli.peer_conn_win==65531)
@@ -161,10 +161,10 @@ _early_stop_peer(a _UploadPeer) bool uses alloc io net:
  true
 
 test "A complete response survives a peer NO_ERROR stop with upload credit remaining":
- cfg=h2.default_config(); dl=net.deadline_after(3000)?
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x04\x00\x00\x00\x00",dl)?
  peer=par.go(_early_stop_peer,_UploadPeer{srv dl 0})?
- post=h2.request("POST","one.test","http","/upload"); post.set_body("abcd")
+ post=h2.request("POST","one.test","http","/upload");post.set_body("abcd")
  first=cli.send_timeout(&cfg,&post,2,net.deadline_remaining(dl))?
  assert(first.status==200&&first.body=="ok"&&!cli.dead&&cli.peer_conn_win==65535)
  get=h2.request("GET","one.test","http","/")
@@ -172,14 +172,14 @@ test "A complete response survives a peer NO_ERROR stop with upload credit remai
  assert(next.status==200&&peer.join())
 
 test "A NO_ERROR reset after a CONNECT half-close stops the tunnel":
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x04\x00\x00\x00\x00",dl)?
  h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,3,"\x88",dl)?
  h2.write_frame_deadline(&srv,h2.FT_DATA,h2.FL_END_STREAM,3,"ok",dl)?
  h2.write_frame_deadline(&srv,h2.FT_RST,0,3,"\x00\x00\x00\x00",dl)?
- tunnel=h2.request("CONNECT","one.test:443","",""); tunnel.set_body("upload")
+ tunnel=h2.request("CONNECT","one.test:443","","");tunnel.set_body("upload")
  stopped=false
- _=cli.send_timeout(&cfg,&tunnel,2,net.deadline_remaining(dl)) !badh2 { stopped=true; h2.H2Resp{} }
+ _=cli.send_timeout(&cfg,&tunnel,2,net.deadline_remaining(dl)) !badh2 {stopped=true;h2.H2Resp{}}
  assert(stopped&&!cli.dead&&cli.peer_conn_win==65535)
  _ok(&srv,5,dl)?
  get=h2.request("GET","one.test","http","/")
@@ -204,15 +204,15 @@ _shrink_upload_window_peer(a _UploadPeer) bool uses alloc io net:
  cancel.ftype==h2.FT_RST&&cancel.sid==3&&cancel.payload=="\x00\x00\x00\x08"
 
 test "An early response finishes when SETTINGS makes the upload window negative":
- cfg=h2.default_config(); dl=net.deadline_after(3000)?
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x04\x00\x00\x00\x04",dl)?
  peer=par.go(_shrink_upload_window_peer,_UploadPeer{srv dl 0})?
- post=h2.request("POST","one.test","http","/upload"); post.set_body("abcdefgh")
+ post=h2.request("POST","one.test","http","/upload");post.set_body("abcdefgh")
  first=cli.send_timeout(&cfg,&post,0,net.deadline_remaining(dl))?
  assert(first.status==200&&!cli.dead&&cli.peer_init_win==0&&cli.peer_conn_win==65531&&peer.join())
 
 test "A split PING after an early response stays aligned for the next request":
- cfg=h2.default_config(); dl=net.deadline_after(3000)?
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x04\x00\x00\x00\x00",dl)?
  wire=str.buf_new()
  h2.encode_frame(&wire,h2.FT_WINUPD,0,3,"\x00\x00\x00\x04")?
@@ -220,7 +220,7 @@ test "A split PING after an early response stays aligned for the next request":
  split=wire.len+11
  h2.encode_frame(&wire,h2.FT_PING,0,0,"afterend")?
  _=srv.write_str_deadline(wire.as_str()[..split],dl)?
- post=h2.request("POST","one.test","http","/upload"); post.set_body("abcd")
+ post=h2.request("POST","one.test","http","/upload");post.set_body("abcd")
  first=cli.send_timeout(&cfg,&post,0,net.deadline_remaining(dl))?
  assert(first.status==200&&cli.peer_conn_win==65531)
  head=h2.read_frame_deadline(&srv,16384,dl)?
@@ -249,7 +249,7 @@ test "Uploads wait for both connection and stream credit in either order":
   h2.write_frame_deadline(&srv,h2.FT_WINUPD,0,0,"\x00\x00\x00\x0a",dl)?
   if !stream_first: h2.write_frame_deadline(&srv,h2.FT_WINUPD,0,3,"\x00\x00\x00\x0a",dl)?
   _ok(&srv,3,dl)?
-  post=h2.request("POST","one.test","http","/up"); post.set_body("0123456789")
+  post=h2.request("POST","one.test","http","/up");post.set_body("0123456789")
   resp=cli.send_timeout(&cfg,&post,0,net.deadline_remaining(dl))?
   assert(resp.status==200&&cli.peer_conn_win==0&&cli.peer_init_win==(if stream_first: 4 else: 0))
   head=h2.read_frame_deadline(&srv,16384,dl)?
@@ -261,30 +261,30 @@ test "Uploads wait for both connection and stream credit in either order":
   assert(data.ftype==h2.FT_DATA&&data.sid==3&&data.payload=="0123456789"&&data.flags==h2.FL_END_STREAM)
 
 test "Peer header list limits reject oversized later requests before sending":
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
  // These four pseudo-headers total 173 bytes including the RFC overhead.
  cli,srv=_capacity_pair(&cfg,"\x00\x06\x00\x00\x00\xad",dl)?
- get=h2.request("GET","one.test","http","/"); _ok(&srv,3,dl)?
+ get=h2.request("GET","one.test","http","/");_ok(&srv,3,dl)?
  resp=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl))?
  assert(resp.status==200)
- big=h2.request("GET","one.test","http","/"); big.header("x","y")
+ big=h2.request("GET","one.test","http","/");big.header("x","y")
  rejected=false
- _=cli.send_timeout(&cfg,&big,0,200) !limit { rejected=true; h2.H2Resp{} } !_: h2.H2Resp{}
+ _=cli.send_timeout(&cfg,&big,0,200) !limit {rejected=true;h2.H2Resp{}} !_: h2.H2Resp{}
  assert(rejected&&!cli.dead&&cli.next_sid==5)
 
 test "A pending stream rechecks a newly lowered peer header limit":
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x03\x00\x00\x00\x00",dl)?
  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\xad",dl)?
- big=h2.request("GET","one.test","http","/"); big.header("x","y")
+ big=h2.request("GET","one.test","http","/");big.header("x","y")
  rejected=false
- _=cli.send_timeout(&cfg,&big,0,500) !limit { rejected=true; h2.H2Resp{} } !_: h2.H2Resp{}
+ _=cli.send_timeout(&cfg,&big,0,500) !limit {rejected=true;h2.H2Resp{}} !_: h2.H2Resp{}
  ack=h2.read_frame_deadline(&srv,16384,dl)?
  assert(rejected&&!cli.dead&&cli.next_sid==3&&ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK)
 
 test "A reset cancels one response while retaining HPACK state and connection credit":
  for code in ["\x00\x00\x00\x00","\x00\x00\x00\x08"]:
-  cfg=h2.default_config(); dl=net.deadline_after(2000)?
+  cfg=h2.default_config();dl=net.deadline_after(2000)?
   cli,srv=_capacity_pair(&cfg,"",dl)?
   get=h2.request("GET","one.test","http","/")
   // Insert x=v, receive two bytes plus padding, then cancel before END_STREAM.
@@ -292,7 +292,7 @@ test "A reset cancels one response while retaining HPACK state and connection cr
   h2.write_frame_deadline(&srv,h2.FT_DATA,h2.FL_PADDED,3,"\x01ab\x00",dl)?
   h2.write_frame_deadline(&srv,h2.FT_RST,0,3,code,dl)?
   canceled=false
-  _=cli.send_timeout(&cfg,&get,2,net.deadline_remaining(dl)) !badh2 { canceled=true; h2.H2Resp{} }
+  _=cli.send_timeout(&cfg,&get,2,net.deadline_remaining(dl)) !badh2 {canceled=true;h2.H2Resp{}}
   assert(canceled&&!cli.dead&&!cli.c.nonblock)
   h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,5,"\x88\xbe",dl)?
   next=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl))?
@@ -304,40 +304,40 @@ test "A reset cancels one response while retaining HPACK state and connection cr
   assert(credit.ftype==h2.FT_WINUPD&&credit.sid==0&&credit.payload=="\x00\x00\x00\x04")
 
 test "Graceful GOAWAY lets a covered stream finish but its limit cannot increase":
- cfg=h2.default_config(); get=h2.request("GET","one.test","http","/")
+ cfg=h2.default_config();get=h2.request("GET","one.test","http","/")
  for increase in [false,true]:
   dl=net.deadline_after(2000)?
   cli,srv=_capacity_pair(&cfg,"",dl)?
   // RFC 9113 §6.8 recommends the maximum ID first, even on a short connection.
-  high="\x7f\xff\xff\xff\x00\x00\x00\x00"; current="\x00\x00\x00\x03\x00\x00\x00\x00"
+  high="\x7f\xff\xff\xff\x00\x00\x00\x00";current="\x00\x00\x00\x03\x00\x00\x00\x00"
   h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,high,dl)?
   h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,current,dl)?
   h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,if increase: high else: current,dl)?
   _ok(&srv,3,dl)?
   rejected=false
-  response=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 { rejected=true; h2.H2Resp{} }
+  response=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {rejected=true;h2.H2Resp{}}
   assert(rejected==increase&&cli.dead&&!cli.c.nonblock&&cli.got_goaway&&cli.goaway_last==3)
   if !increase: assert(response.status==200)
   stopped=false
-  _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 { stopped=true; h2.H2Resp{} }
+  _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {stopped=true;h2.H2Resp{}}
   assert(stopped&&cli.next_sid==5)
 
 test "A paused or excluded request stops at GOAWAY":
- cfg=h2.default_config(); get=h2.request("GET","one.test","http","/")
+ cfg=h2.default_config();get=h2.request("GET","one.test","http","/")
  for paused in [false,true]:
   dl=net.deadline_after(2000)?
   cli,srv=_capacity_pair(&cfg,if paused: "\x00\x03\x00\x00\x00\x00" else: "",dl)?
   h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,"\x00\x00\x00\x00\x00\x00\x00\x00",dl)?
   h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x03\x00\x00\x00\x01",dl)?
   refused=false
-  _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 { refused=true; h2.H2Resp{} }
+  _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {refused=true;h2.H2Resp{}}
   assert(refused&&cli.dead&&!cli.c.nonblock&&cli.got_goaway&&cli.goaway_last==0)
   if paused: assert(cli.next_sid==3&&srv.poll_events(net.POLL_IN,0)?==0)
   else: assert(cli.next_sid==5)
 
 test "The largest odd 31-bit stream ID is valid":
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
- cli,srv=_capacity_pair(&cfg,"",dl)?; cli.next_sid=0x7fff_ffff
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
+ cli,srv=_capacity_pair(&cfg,"",dl)?;cli.next_sid=0x7fff_ffff
  get=h2.request("GET","one.test","http","/")
  _ok(&srv,0x7fff_ffff,dl)?
  response=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl))?
@@ -346,64 +346,64 @@ test "The largest odd 31-bit stream ID is valid":
 
 test "Server SETTINGS rejects ENABLE_PUSH and duplicate SETTINGS ACK":
  for id in [0,2]:
-  bad=h2.H2Config{}; bad.add_setting(id as half,1); refused=false
-  _=h2.connect_h2c("127.0.0.1",1,&bad) !badh2 { refused=true; h2.H2Conn{} } !_: h2.H2Conn{}
+  bad=h2.H2Config{};bad.add_setting(id as half,1);refused=false
+  _=h2.connect_h2c("127.0.0.1",1,&bad) !badh2 {refused=true;h2.H2Conn{}} !_: h2.H2Conn{}
   assert(refused)
- cfg=h2.default_config(); cfg.clear_settings(); cfg.add_setting(5,16384 as half)
- ln=net.listen("127.0.0.1",0)?; cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?; srv=ln.accept()?
- pre byte[24]; srv.read_exact(pre[..])?; sent=h2.read_frame(&srv,16384)?
+ cfg=h2.default_config();cfg.clear_settings();cfg.add_setting(5,16384 as half)
+ ln=net.listen("127.0.0.1",0)?;cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?;srv=ln.accept()?
+ pre byte[24];srv.read_exact(pre[..])?;sent=h2.read_frame(&srv,16384)?
  assert(sent.ftype==h2.FT_SETTINGS&&sent.payload=="\x00\x05\x00\x00\x40\x00\x00\x02\x00\x00\x00\x00")
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
- cli,srv=_capacity_pair(&cfg,"",dl)?; get=h2.request("GET","one.test","http","/")
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
+ cli,srv=_capacity_pair(&cfg,"",dl)?;get=h2.request("GET","one.test","http","/")
  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,h2.FL_ACK,0,"",dl)?
  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,h2.FL_ACK,0,"",dl)?
  _ok(&srv,3,dl)?
  rejected=false
- _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 { rejected=true; h2.H2Resp{} }
+ _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {rejected=true;h2.H2Resp{}}
  assert(rejected&&cli.dead)
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
- cli,srv=_capacity_pair(&cfg,"",dl)?; get=h2.request("GET","one.test","http","/")
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
+ cli,srv=_capacity_pair(&cfg,"",dl)?;get=h2.request("GET","one.test","http","/")
  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x04\x00\x00\x00\x04\x00\x04\x00\x00\x00\x08",dl)?
  _ok(&srv,3,dl)?
  accepted=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl))?
  assert(accepted.status==200&&cli.peer_init_win==8)
 
 test "Initial stream receive window applies before its SETTINGS ACK":
- cfg=h2.default_config(); cfg.clear_settings(); cfg.add_setting(2 as half,0); cfg.add_setting(4 as half,4)
- ln=net.listen("127.0.0.1",0)?; cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?; srv=ln.accept()?
+ cfg=h2.default_config();cfg.clear_settings();cfg.add_setting(2 as half,0);cfg.add_setting(4 as half,4)
+ ln=net.listen("127.0.0.1",0)?;cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?;srv=ln.accept()?
  h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,"\x88")?
  h2.write_frame(&srv,h2.FT_DATA,h2.FL_END_STREAM,1,"12345")?
- get=h2.request("GET","one.test","http","/"); rejected=false
- _=cli.send(&cfg,&get,8) !badh2 { rejected=true; h2.H2Resp{} } !_: h2.H2Resp{}
+ get=h2.request("GET","one.test","http","/");rejected=false
+ _=cli.send(&cfg,&get,8) !badh2 {rejected=true;h2.H2Resp{}} !_: h2.H2Resp{}
  assert(rejected&&cli.dead)
 
 test "Repeated peer SETTINGS apply the final value in order":
- cfg=h2.default_config(); dl=net.deadline_after(2000)?
+ cfg=h2.default_config();dl=net.deadline_after(2000)?
  settings="\x00\x06\x00\x00\x00\x00\x00\x06\x00\x00\x00\xad"
  cli,srv=_capacity_pair(&cfg,settings,dl)?
- big=h2.request("GET","one.test","http","/"); big.header("x","y")
+ big=h2.request("GET","one.test","http","/");big.header("x","y")
  rejected=false
- _=cli.send_timeout(&cfg,&big,0,net.deadline_remaining(dl)) !limit { rejected=true; h2.H2Resp{} }
+ _=cli.send_timeout(&cfg,&big,0,net.deadline_remaining(dl)) !limit {rejected=true;h2.H2Resp{}}
  assert(rejected&&!cli.dead&&cli.next_sid==3)
 
 test "An active upload rejects stream-window overflow":
- cfg=h2.default_config(); dl=net.deadline_after(3000)?
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
  cli,srv=_capacity_pair(&cfg,"",dl)?
  peer=_StreamOverflowPeer{srv=&srv dl ok=0}
  th=sync.spawn(_stream_overflow_peer,(&peer) as uint) !_: trap()
- post=h2.request("POST","one.test","http","/up"); body=str.repeat("x",65536); post.set_body(body.as_str())
+ post=h2.request("POST","one.test","http","/up");body=str.repeat("x",65536);post.set_body(body.as_str())
  rejected=false
- _=cli.send_timeout(&cfg,&post,0,net.deadline_remaining(dl)) !badh2 { rejected=true; h2.H2Resp{} }
+ _=cli.send_timeout(&cfg,&post,0,net.deadline_remaining(dl)) !badh2 {rejected=true;h2.H2Resp{}}
  _=th.join()
  assert(peer.ok==1&&rejected&&cli.dead&&cli.peer_init_win==65535)
  cli.close()
 
 _upload_control_order(split uint) bool!net|badh2|limit|eof uses alloc io net sync:
- cfg=h2.default_config(); dl=net.deadline_after(3000)?
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x04\x00\x00\x00\x01",dl)?
  peer=par.go(_upload_control_peer,_UploadPeer{srv dl split}) !_: trap()
- req=h2.request("POST","one.test","http","/upload"); req.set_body("abcd")
+ req=h2.request("POST","one.test","http","/upload");req.set_body("abcd")
  resp=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl))?
  ok=peer.join()
  resp.status==200&&ok
@@ -416,27 +416,28 @@ test "A split PING does not block credited HTTP/2 upload DATA":
  assert(_upload_control_order(12)?)
 
 test "A completed upload retires its stream window before the response":
- cfg=h2.default_config(); dl=net.deadline_after(3000)?
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x04\x00\x00\x00\x00",dl)?
  peer=par.go(_retire_send_window_peer,_UploadPeer{srv dl 0})?
- post=h2.request("POST","one.test","http","/upload"); post.set_body("x")
+ post=h2.request("POST","one.test","http","/upload");post.set_body("x")
  first=cli.send_timeout(&cfg,&post,0,net.deadline_remaining(dl))?
  assert(first.status==200&&cli.peer_init_win==2)
- next=h2.request("POST","one.test","http","/next"); next.set_body("xyz")
+ next=h2.request("POST","one.test","http","/next");next.set_body("xyz")
  last=cli.send_timeout(&cfg,&next,0,net.deadline_remaining(dl))?
  assert(last.status==200&&peer.join())
 
 test "A header-limit retry retains paused connection credit for the next upload":
- cfg=h2.default_config(); dl=net.deadline_after(3000)?
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
  cli,srv=_capacity_pair(&cfg,"\x00\x03\x00\x00\x00\x00\x00\x04\x00\x00\xff\xff\x00\x06\x00\x00\x00\xae",dl)?
  h2.write_frame_deadline(&srv,h2.FT_WINUPD,0,0,"\x00\x00\x00\x01",dl)?
- h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x03\x00\x00\x00\x01\x00\x04\x00\x01\x00\x00\x00\x06\x00\x00\x00\xae",dl)?
- big=h2.request("GET","one.test","http","/"); big.header("x","y")
+ h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,
+  "\x00\x03\x00\x00\x00\x01\x00\x04\x00\x01\x00\x00\x00\x06\x00\x00\x00\xae",dl)?
+ big=h2.request("GET","one.test","http","/");big.header("x","y")
  rejected=false
- _=cli.send_timeout(&cfg,&big,0,net.deadline_remaining(dl)) !limit { rejected=true; h2.H2Resp{} }
+ _=cli.send_timeout(&cfg,&big,0,net.deadline_remaining(dl)) !limit {rejected=true;h2.H2Resp{}}
  assert(rejected&&!cli.dead&&cli.next_sid==3)
- peer=_PausedCreditPeer{srv=&srv dl ok=0}; th=sync.spawn(_paused_credit_peer,(&peer) as uint) !_: trap()
- upload=h2.request("POST","one.test","http","/"); body=str.repeat("x",65536); upload.set_body(body.as_str())
+ peer=_PausedCreditPeer{srv=&srv dl ok=0};th=sync.spawn(_paused_credit_peer,(&peer) as uint) !_: trap()
+ upload=h2.request("POST","one.test","http","/");body=str.repeat("x",65536);upload.set_body(body.as_str())
  result=cli.send_timeout(&cfg,&upload,0,net.deadline_remaining(dl))?
  _=th.join()
  assert(peer.ok==1&&result.status==200&&!cli.dead&&cli.next_sid==5&&cli.peer_conn_win==0)
