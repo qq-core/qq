@@ -27,9 +27,11 @@ FLOATS = b"9223372036854775808\n18446744073709551615\n0\n"
 # On the first run the callback returns none at 5, so the capture never records 7.
 SUCCESS = b"16777216\n9223372036854775808\n11\n313\n99\n35\n6\n"
 RECOVERED = b"16777220\n9223373136366403584\n8\n3238\n12\n57\n5\n"
+# Global initialization copies 1, closes the local mark (2), runs defer (3), then copies 123.
+INITIAL = b"123\n"
 CASES = (
-    ("success", b"28\n5323145\n459\n126\n-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS, None),
-    ("early return", b"31\n5323456\n388\n165\n4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED, None),
+    ("success", INITIAL + b"28\n5323145\n459\n126\n-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS, None),
+    ("early return", INITIAL + b"31\n5323456\n388\n165\n4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED, None),
     ("assert", b"", 1),
     ("index", b"", 5),
     ("division", b"", 16),
@@ -61,7 +63,7 @@ def cutover(compiler):
     if functions.keys() != globals_.keys() or math not in functions or not functions[math][2]:
         raise ValueError(f"{compiler} incomplete file coverage for {SOURCE} and its imports")
     # Imported math functions alone would satisfy the nonzero solver count.
-    if functions[source][1] or functions[source][2] < 14 or globals_[source] != 1:
+    if functions[source][1] or functions[source][2] < 16 or globals_[source] != 2:
         raise ValueError(f"{compiler} incomplete coverage of {SOURCE}")
     return functions, globals_, marker["fns_checked"]
 

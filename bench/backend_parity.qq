@@ -1,5 +1,22 @@
 import std/math
 
+// Only the initializer calls Digit.close. The projections copy before it clears the value.
+struct Digit: value uint
+Digit.close():
+ assert(value!=0)
+ value=0
+
+struct Mark: p *uint
+Mark.close(): *p=*p*10+2
+
+mut initial=if true:
+ order=Digit{1}.value
+ if order==1:
+  defer: order=order*10+3
+  use mark=Mark{&order}
+ Digit{order}.value
+else: 0
+
 // One argument count selects each path without recompiling the program.
 mut trace=0
 struct Owner: tag uint,arr uint[2]
@@ -90,6 +107,7 @@ main() int!missing uses io state panic:
   return (project(n-9)?) as int
  if n>=12: return pair(xs[..3],(n-9)%5,n>>4) as int
  if n>=9: return apply("abc",n-7,n>>4,n) as int
+ print_u(initial)
  v=recover(n)
  print_u(v)
  print_u(trace)
