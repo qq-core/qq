@@ -278,7 +278,7 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
  st=pos;saved=d._pool.len;multi=false
  while pos < src.len:
   b=src[pos]
-  if b in ',',']','}','[','{','\t': break
+  if b in ',',']','}','[','{': break
   if b==':'&&_flow_colon_sep(pos): break
   if b=='#'&&pos > st&&(src[pos - 1]==' '||src[pos - 1]=='\t'): break
   if b=='\r'||b=='\n':

@@ -83,9 +83,6 @@ test "YAML flow sequences accept bounded implicit plain-key pairs":
  for unsupported in ["[: value]","[ : value]","[? : value]","[?]","{?}"]:
   rejected=false;_=yaml.parse(unsupported) !bad_yaml {rejected=true}
   assert(rejected)
- for invalid in ["[a\tb: v]","{a\tb: v}"]:
-  rejected=false;_=yaml.parse(invalid) !bad_yaml {rejected=true}
-  assert(rejected)
  d=yaml.parse("[:x, :: x]")?
  assert((d.as_str(d.at(d.root(),0) ??999) ??"")==":x")
  p=d.at(d.root(),1) ??999
@@ -228,6 +225,22 @@ test "YAML flow tabs separate tokens":
  assert((d.as_str(d.at(d.root(),3) ??999) ??"")=="y")
  d=yaml.parse("{a: b,\tc: d}")?
  assert((d.as_str(d.get(d.root(),"c") ??999) ??"")=="d")
+
+test "YAML flow plain keys keep internal tabs and trim separation":
+ d=yaml.parse("[plain\tkey: value, plain\t : {inner\tkey: \tcolor\t}]")?
+ first=d.at(d.root(),0) else {assert(false);return}
+ assert(d.as_str(d.get(first,"plain\tkey") ??999)=="value")
+ second=d.at(d.root(),1) else {assert(false);return}
+ inner=d.get(second,"plain") else {assert(false);return}
+ assert(d.as_str(d.get(inner,"inner\tkey") ??999)=="color")
+
+test "YAML flow plain values keep tabs through comments and folding":
+ d=yaml.parse("[a\tb#literal\t# comment\n, a\tb\t\n c\td, a\tb:c]")?
+ assert(d.as_str(d.at(d.root(),0) ??999)=="a\tb#literal")
+ assert(d.as_str(d.at(d.root(),1) ??999)=="a\tb c\td")
+ assert(d.as_str(d.at(d.root(),2) ??999)=="a\tb:c")
+ rejected=false;_=yaml.parse("[a\t[b]]") !bad_yaml {rejected=true}
+ assert(rejected)
 
 test "YAML late nested key retries the complete root sequence":
  key=str.repeat("k",1025)

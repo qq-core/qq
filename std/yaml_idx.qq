@@ -170,7 +170,7 @@ pkg plain_end(s str,i uint) uint:
 pkg flow_plain_key_end(s str,pos uint) uint:
  st=pos
  while pos<s.len:
-  if s[pos] in ',','}',']','[','{','\t','\r','\n': break
+  if s[pos] in ',','}',']','[','{','\r','\n': break
   if s[pos]==':'&&(pos+1>=s.len||s[pos+1] in ' ','\t',',',']','}','[','{','\r','\n'): break
   if s[pos]=='#'&&pos>st&&(s[pos-1]==' '||s[pos-1]=='\t'): break
   pos++
