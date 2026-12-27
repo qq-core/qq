@@ -277,7 +277,7 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
     } else { None };
 
     if payloads { super::payload::check_targets(checked, &fns, main_fn, init_fn)?; }
-    let super::extern_abi::Lowered { externs, extern_records, extern_record_ptrs, callbacks } =
+    let super::extern_abi::Lowered { externs, extern_records, extern_ptrs, callbacks } =
         super::extern_abi::lower(checked)?;
 
     let mut addr_taken_fns: Vec<FnId> = fns
@@ -299,7 +299,7 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
         fns,
         externs,
         extern_records,
-        extern_record_ptrs,
+        extern_ptrs,
         callbacks,
         rodata: rodata.bytes,
         globals_size,

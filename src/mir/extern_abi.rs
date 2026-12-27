@@ -1,4 +1,4 @@
-//! Preserve aggregate layout at the boundary between word-based MIR and C.
+//! Preserve foreign types at the boundary between word-based MIR and C.
 use super::{ExternFn, ExternTy};
 use crate::check::{Checked, ExprRes};
 use crate::types::{FnId, Layout, Ty, TyId, TypeArena};
@@ -13,8 +13,8 @@ pub struct ExternRecord {
 }
 
 #[derive(Debug, Clone)]
-pub struct ExternRecordPtr {
-    pub record: usize,
+pub struct ExternPtr {
+    pub pointee: ExternTy,
     // Outermost pointer first. Each qualifier applies to its pointee.
     pub qualifiers: Vec<bool>,
 }
@@ -133,8 +133,8 @@ impl Records {
     }
 
     // The full set of by-value records is known only after lowering all signatures.
-    fn record_pointers(&mut self, types: &TypeArena, externs: &[ExternFn]) -> HashMap<TyId, ExternRecordPtr> {
-        if self.ids.is_empty() && !types.structs.iter().any(|s| s.opaque) { return HashMap::new(); }
+    fn pointers(&mut self, types: &TypeArena, externs: &[ExternFn]) -> HashMap<TyId, ExternPtr> {
+        if externs.is_empty() { return HashMap::new(); }
         let signatures = externs.iter().flat_map(|ex| ex.params.iter().chain([&ex.ret]))
             .chain(self.callbacks.sigs.iter().flat_map(|sig| sig.params.iter().chain([&sig.ret])));
         let fields = self.defs.iter().flat_map(|record| record.fields.iter().map(|(_, ty, _)| ty));
@@ -151,18 +151,27 @@ impl Records {
                 qualifiers.push(is_const);
                 id = inner;
             }
-            let Ty::Struct(sid) = *types.get(id) else { return None };
-            let s = &types.structs[sid.0 as usize];
-            let record = if s.opaque {
-                *tags.entry(&s.name).or_insert_with(|| {
-                    let index = self.defs.len() + opaque.len();
-                    opaque.push(ExternRecord { name: Some(s.name.clone()), fields: Vec::new(), packed: false, layout: None });
-                    index
-                })
+            let pointee = if let Ty::Struct(sid) = *types.get(id) {
+                let s = &types.structs[sid.0 as usize];
+                let record = if s.opaque {
+                    *tags.entry(&s.name).or_insert_with(|| {
+                        let index = self.defs.len() + opaque.len();
+                        opaque.push(ExternRecord { name: Some(s.name.clone()), fields: Vec::new(), packed: false, layout: None });
+                        index
+                    })
+                } else {
+                    *self.ids.get(&id)?
+                };
+                ExternTy::Record(record)
             } else {
-                *self.ids.get(&id)?
+                use ExternTy::*;
+                match self.known(types, id)? {
+                    Void if qualifiers.len() > 1 => Void,
+                    ty @ (Bool | Int { .. } | F32 | F64 | Callback(_)) => ty,
+                    _ => return None,
+                }
             };
-            Some((source, ExternRecordPtr { record, qualifiers: std::mem::take(&mut qualifiers) }))
+            Some((source, ExternPtr { pointee, qualifiers: std::mem::take(&mut qualifiers) }))
         }).collect();
         self.defs.extend(opaque);
         pointers
@@ -217,7 +226,7 @@ impl Records {
 pub(super) struct Lowered {
     pub externs: Vec<ExternFn>,
     pub extern_records: Vec<ExternRecord>,
-    pub extern_record_ptrs: HashMap<TyId, ExternRecordPtr>,
+    pub extern_ptrs: HashMap<TyId, ExternPtr>,
     pub callbacks: Callbacks,
 }
 
@@ -236,7 +245,7 @@ pub(super) fn lower(c: &Checked) -> Result<Lowered, String> {
         });
     }
     Ok(Lowered {
-        extern_record_ptrs: records.record_pointers(&c.types, &externs),
+        extern_ptrs: records.pointers(&c.types, &externs),
         externs,
         extern_records: records.defs,
         callbacks: records.callbacks,

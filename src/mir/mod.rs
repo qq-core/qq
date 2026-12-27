@@ -21,7 +21,7 @@ mod trap;
 pub use trap::Bound;
 pub(crate) use trap::Symbols;
 
-pub use extern_abi::{Callbacks, ExternRecord, ExternRecordPtr, ExternSig};
+pub use extern_abi::{Callbacks, ExternRecord, ExternPtr, ExternSig};
 pub use fmt::sanitize_name;
 pub use lower::{lower, lower_opts, try_lower_opts};
 pub(crate) use lower::try_lower_traced;
@@ -369,7 +369,7 @@ pub struct MirProgram {
     pub fns: Vec<MirFn>,
     pub externs: Vec<ExternFn>,
     pub extern_records: Vec<ExternRecord>,
-    pub extern_record_ptrs: HashMap<TyId, ExternRecordPtr>,
+    pub extern_ptrs: HashMap<TyId, ExternPtr>,
     pub callbacks: Callbacks,
     /// Read-only constant bytes (strings). Always non-empty (at least 1 byte).
     pub rodata: Vec<u8>,

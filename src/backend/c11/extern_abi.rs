@@ -1,6 +1,6 @@
 //! Let the C compiler classify aggregate arguments and results for the host ABI.
 use super::{Used, analyze::LK};
-use crate::mir::{ExternRecordPtr, ExternSig, ExternTy, MirProgram};
+use crate::mir::{ExternPtr, ExternSig, ExternTy, MirProgram};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
@@ -23,9 +23,9 @@ pub(super) fn extern_repr(ty: ExternTy) -> (&'static str, LK) {
     }
 }
 
-fn record_ptr(prog: &MirProgram, ty: ExternTy) -> Option<&ExternRecordPtr> {
+fn typed_ptr(prog: &MirProgram, ty: ExternTy) -> Option<&ExternPtr> {
     let ExternTy::Ptr { source: Some(id), .. } = ty else { return None };
-    prog.extern_record_ptrs.get(&id)
+    prog.extern_ptrs.get(&id)
 }
 
 fn c_type(s: &mut String, prog: &MirProgram, ty: ExternTy) {
@@ -33,10 +33,11 @@ fn c_type(s: &mut String, prog: &MirProgram, ty: ExternTy) {
         let _ = write!(s, "qq_rec{n}");
     } else if let ExternTy::Callback(n) = ty {
         let _ = write!(s, "qq_cb{n}");
-    } else if let Some(ptr) = record_ptr(prog, ty) {
+    } else if let Some(ptr) = typed_ptr(prog, ty) {
         let mut qualifiers = ptr.qualifiers.iter().rev();
         if qualifiers.next() == Some(&true) { s.push_str("const "); }
-        let _ = write!(s, "qq_rec{}*", ptr.record);
+        c_type(s, prog, ptr.pointee);
+        s.push('*');
         for &is_const in qualifiers { s.push_str(if is_const { " const*" } else { "*" }); }
     } else {
         s.push_str(extern_repr(ty).0);
@@ -93,7 +94,9 @@ fn emit_types(s: &mut String, prog: &MirProgram, used: &Used) {
     let mut forward = live.clone();
     let mut mark = |ty, live: &mut [bool]| {
         if let ExternTy::Record(n) = ty { live[n] = true; }
-        else if let Some(ptr) = record_ptr(prog, ty) { forward[ptr.record] = true; }
+        else if let Some(ExternPtr { pointee: ExternTy::Record(n), .. }) = typed_ptr(prog, ty) {
+            forward[*n] = true;
+        }
     };
     for &i in &used.externs {
         let ex = &prog.externs[i as usize];
@@ -197,7 +200,7 @@ fn bridge(s: &mut String, prog: &MirProgram, id: u32, params: &[ExternTy], ret: 
         Record(n) => { let _ = write!(s, "qq_rec{n} r="); }
         Callback(_) => s.push_str("return (uint64_t)(uintptr_t)"),
         Void => {}
-        _ if record_ptr(prog, ret).is_some() => { let _ = write!(s, "return ({result})"); }
+        _ if typed_ptr(prog, ret).is_some() => { let _ = write!(s, "return ({result})"); }
         _ => s.push_str("return "),
     }
     if indirect { let _ = write!(s, "((qq_cb{id})(uintptr_t)fp)("); }
@@ -205,7 +208,7 @@ fn bridge(s: &mut String, prog: &MirProgram, id: u32, params: &[ExternTy], ret: 
     for (i, &ty) in params.iter().enumerate() {
         if i != 0 { s.push(','); }
         if let Callback(n) = ty { let _ = write!(s, "(qq_cb{n})(uintptr_t)"); }
-        else if record_ptr(prog, ty).is_some() {
+        else if typed_ptr(prog, ty).is_some() {
             s.push('('); c_type(s, prog, ty); s.push(')');
         }
         let prefix = if matches!(ty, Record(_)) { 'v' } else { 'a' };
@@ -279,7 +282,7 @@ pub(super) fn emit(s: &mut String, prog: &MirProgram, used: &Used) {
     for &i in &used.externs {
         let ex = &prog.externs[i as usize];
         let adapter = ex.params.iter().chain([&ex.ret]).any(|&ty| {
-            matches!(ty, ExternTy::Record(_) | ExternTy::Callback(_)) || record_ptr(prog, ty).is_some()
+            matches!(ty, ExternTy::Record(_) | ExternTy::Callback(_)) || typed_ptr(prog, ty).is_some()
         });
         s.push_str("extern ");
         c_type(s, prog, ex.ret);

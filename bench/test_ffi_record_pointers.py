@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check C type identity for qualified record pointers in the extern ABI."""
+"""Check C type identity for pointers in extern declarations and callbacks."""
 
 import argparse
 import os
@@ -16,7 +16,7 @@ from seed_fixture import seed_copy
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """\
 struct Packet: value int, next const *Packet, visit fn(const *Packet) int
-struct Context: packet const *const *Packet
+struct Context: packet const *const *Packet, factor const *i32
 
 extern qqffi_packet() Packet
 extern qqffi_identity(p const *Packet) const *Packet
@@ -30,15 +30,49 @@ extern qqffi_writable_identity(p **Packet) **Packet
 extern qqffi_inner_const(p *(const *Packet)) *(const *Packet)
 extern qqffi_outer_const(p const **Packet) const **Packet
 
+extern scalar_inner() *(const *bool)
+extern scalar_outer() const **bool
+extern scalar_apply_inner(p *(const *bool), cb fn(*(const *bool)) *(const *bool)) *(const *bool)
+extern scalar_apply_outer(p const **bool, cb fn(const **bool) const **bool) const **bool
+extern scalar_c_inner() fn(*(const *bool)) *(const *bool)
+extern scalar_c_outer() fn(const **bool) const **bool
+extern fn_slot() const *fn(const *bool) bool
+extern fn_slot_apply(slot const *fn(const *bool) bool, cb fn(const *fn(const *bool) bool) const *fn(const *bool) bool) const *fn(const *bool) bool
+extern fn_slot_cb() fn(const *fn(const *bool) bool) const *fn(const *bool) bool
+extern flag_value(yes bool) const *bool
+extern raw_slot() const **void
+extern raw_identity(slot const **void) const **void
+extern unsigned_byte_relay(p const *byte, cb fn(const *byte) byte) byte
+
 visit(p const *Packet) int: 2*p.value
 visit_slot(p const *const *Packet) const *const *Packet: p
+pass_inner(p *(const *bool)) *(const *bool): p
+pass_outer(p const **bool) const **bool: p
+pass_byte(p const *byte) byte: *p
+pass_slot(slot const *fn(const *bool) bool) const *fn(const *bool) bool: slot
+
+scalar_pointers() int uses mem:
+ pi=scalar_inner()
+ if scalar_apply_inner(pi,pass_inner)!=pi||scalar_c_inner()(pi)!=pi: return 9
+ po=scalar_outer()
+ if scalar_apply_outer(po,pass_outer)!=po||scalar_c_outer()(po)!=po: return 10
+ slot=fn_slot()
+ if fn_slot_apply(slot,pass_slot)!=slot||fn_slot_cb()(slot)!=slot: return 11
+ f=*slot
+ if f(flag_value(false))||!f(flag_value(true)): return 12
+ raw=raw_slot()
+ if raw_identity(raw)!=raw: return 13
+ b byte=234
+ if unsigned_byte_relay(&b,pass_byte)!=234: return 14
+ 0
 
 main() int uses mem:
  seed=qqffi_packet()
  p=Packet{value=7, next=seed.next, visit=visit}
  ref const *Packet=&p
  if qqffi_identity(ref)!=ref: return 2
- if qqffi_probe(p, Context{packet=&ref})!=36: return 1
+ factor i32=2
+ if qqffi_probe(p, Context{packet=&ref,factor=&factor})!=36: return 1
  slot=qqffi_slot()
  if qqffi_slot_identity(slot)!=slot: return 3
  if qqffi_apply_slot(slot,visit_slot)!=slot: return 4
@@ -48,20 +82,30 @@ main() int uses mem:
  if qqffi_writable_identity(writable)!=writable: return 6
  if qqffi_inner_const(0 as *(const *Packet))==0 as *(const *Packet): return 7
  if qqffi_outer_const(writable)!=writable: return 8
- 0
+ scalar_pointers()
 """
 
 CHECKED = """\
 #include "program.c"
+#include <stdbool.h>
+typedef const struct Packet *const *(*slot_fn)(const struct Packet *const *);
+typedef const bool **(*inner_cb)(const bool **);
+typedef bool *const *(*outer_cb)(bool *const *);
+typedef bool (*flag_cb)(const bool *);
+typedef flag_cb const *(*flag_slot_cb)(flag_cb const *);
+typedef uint8_t (*byte_cb)(const uint8_t *);
 _Static_assert(_Generic(((struct Packet *)0)->next, const struct Packet *: 1, default: 0),
                "Packet.next pointee type");
 _Static_assert(_Generic(((struct Packet *)0)->visit, int64_t (*)(const struct Packet *): 1, default: 0),
                "Packet.visit parameter type");
 _Static_assert(_Generic(((struct Context *)0)->packet, const struct Packet *const *: 1, default: 0),
                "Context.packet pointee type and qualifiers");
+_Static_assert(_Generic(((struct Context *)0)->factor, const int32_t *: 1, default: 0),
+               "Context.factor pointee type");
 """
 
 COMPANION = """\
+#include <stdbool.h>
 #include <stdint.h>
 
 struct Packet {
@@ -70,7 +114,7 @@ struct Packet {
     int64_t (*visit)(const struct Packet *);
 };
 
-struct Context { const struct Packet *const *packet; };
+struct Context { const struct Packet *const *packet; const int32_t *factor; };
 typedef const struct Packet *const *(*slot_fn)(const struct Packet *const *);
 
 static int64_t read_packet(const struct Packet *p) { return p->value; }
@@ -97,10 +141,42 @@ struct Packet *const *qqffi_outer_const(struct Packet *const *p) { return *p == 
 
 int64_t qqffi_probe(struct Packet p, struct Context c) {
     const struct Packet *original = *c.packet;
-    if (p.next != &tail || original->next != &tail || original->value != p.value)
+    if (p.next != &tail || original->next != &tail || original->value != p.value || *c.factor != 2)
         return 0;
     return p.visit(p.next) + p.visit(original);
 }
+
+typedef const bool **(*inner_cb)(const bool **);
+typedef bool *const *(*outer_cb)(bool *const *);
+typedef bool (*flag_cb)(const bool *);
+typedef flag_cb const *(*flag_slot_cb)(flag_cb const *);
+typedef uint8_t (*byte_cb)(const uint8_t *);
+
+static bool yes = true;
+static const bool no = false;
+static const bool *inner = &yes;
+static bool *outer = &yes;
+static void *raw = &yes;
+
+static const bool **read_inner(const bool **p) { return **p ? p : 0; }
+static bool *const *read_outer(bool *const *p) { return **p ? p : 0; }
+static bool read_flag(const bool *p) { return *p; }
+static flag_cb const *read_flag_slot(flag_cb const *p) { return p; }
+static flag_cb flag = read_flag;
+
+const bool **scalar_inner(void) { return &inner; }
+bool *const *scalar_outer(void) { return &outer; }
+inner_cb scalar_c_inner(void) { return read_inner; }
+outer_cb scalar_c_outer(void) { return read_outer; }
+const bool **scalar_apply_inner(const bool **p, inner_cb cb) { return cb(p); }
+bool *const *scalar_apply_outer(bool *const *p, outer_cb cb) { return cb(p); }
+flag_cb const *fn_slot(void) { return &flag; }
+flag_cb const *fn_slot_apply(flag_cb const *slot, flag_slot_cb cb) { return cb(slot); }
+flag_slot_cb fn_slot_cb(void) { return read_flag_slot; }
+const bool *flag_value(bool value) { return value ? &yes : &no; }
+void *const *raw_slot(void) { return &raw; }
+void *const *raw_identity(void *const *slot) { return *slot == &yes ? slot : 0; }
+uint8_t unsigned_byte_relay(const uint8_t *p, byte_cb cb) { return cb(p); }
 """
 
 SYMBOL_TYPES = {
@@ -113,6 +189,19 @@ SYMBOL_TYPES = {
     "qqffi_writable_identity": "struct Packet **(*)(struct Packet **)",
     "qqffi_inner_const": "const struct Packet **(*)(const struct Packet **)",
     "qqffi_outer_const": "struct Packet *const *(*)(struct Packet *const *)",
+    "scalar_inner": "const bool **(*)(void)",
+    "scalar_outer": "bool *const *(*)(void)",
+    "scalar_apply_inner": "const bool **(*)(const bool **, inner_cb)",
+    "scalar_apply_outer": "bool *const *(*)(bool *const *, outer_cb)",
+    "scalar_c_inner": "inner_cb (*)(void)",
+    "scalar_c_outer": "outer_cb (*)(void)",
+    "fn_slot": "flag_cb const *(*)(void)",
+    "fn_slot_apply": "flag_cb const *(*)(flag_cb const *, flag_slot_cb)",
+    "fn_slot_cb": "flag_slot_cb (*)(void)",
+    "flag_value": "const bool *(*)(bool)",
+    "raw_slot": "void *const *(*)(void)",
+    "raw_identity": "void *const *(*)(void *const *)",
+    "unsigned_byte_relay": "uint8_t (*)(const uint8_t *, byte_cb)",
 }
 
 
@@ -124,7 +213,7 @@ def check_source(generated):
         )
     }
     return (
-        CHECKED + "typedef const struct Packet *const *(*slot_fn)(const struct Packet *const *);\n"
+        CHECKED
         + "".join(
             f'_Static_assert(__builtin_types_compatible_p(__typeof__(&{aliases[symbol]}), '
             f'{typ}), "{symbol} exact C type");\n'
@@ -173,7 +262,7 @@ def main():
                 label = f"{stage} {cc}"
                 built = run(f"{label} compile and link", [cc, *flags, checked, companion, "-o", exe])
                 if built and run(f"{label} runtime", [exe]):
-                    print(f"PASS {label} extern record pointers")
+                    print(f"PASS {label} C record and scalar pointer types")
                 else:
                     ok = False
     return int(not ok)
