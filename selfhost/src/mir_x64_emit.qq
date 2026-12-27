@@ -10,21 +10,13 @@ _VOLATILE=6
 struct Cpu:
  core mir_x64.Emit
  inputs Vec<mir_entry.Argument>
- stack,saved uint
- fields,failed bool
+ home uint[REGS]
+ stack uint
+ failed bool
 
 Cpu.close() uses alloc {inputs.close();core.close()}
-Cpu.reg(i uint) uint:
- // Two free registers let a record produce up to three fields before
- // reusing its pointer. Save only actual conflicts in larger layouts.
- if !fields&&inputs.len<2&&i<4:
-  first=[RDI,R10,R11,RSI]
-  return first[i]
- if fields&&i<4:
-  first=[R10,R11,RDI,RSI]
-  return first[i]
- regs=[RDI,RSI,R10,R11,R8,R9,RBX,R12,R13,R14,R15]
- regs[i]
+Cpu.reg(i uint) uint: home[i]
+_callee(r uint) bool: r==RBX||r>=R12
 
 Cpu.tmp(i uint) uint: core.tmp(i)
 Cpu.reload(r,off uint) uses alloc: core.reload(r,off)
@@ -40,6 +32,7 @@ Cpu.bits(dst,x,n uint,low bool) uses alloc: core.bits(dst,x,n,low)
 Cpu.imm_ok(op,n uint,branch bool) bool: core.imm_ok(op,n,branch)
 Cpu.imm(op,dst,x,n uint) uint uses alloc: core.imm(op,dst,x,n)
 Cpu.unless_imm(op,x,n uint) uint uses alloc: core.unless_imm(op,x,n)
+Cpu.fuse(dst,x,y,add uint,k ?uint,sub bool) bool uses alloc: core.fuse(dst,x,y,add,k,sub)
 Cpu.binary_op(op,dst,x,y uint) uint uses alloc: core.binary_op(op,dst,x,y)
 
 // Scalar and byte view arguments are immutable for the whole leaf.
@@ -48,45 +41,44 @@ Cpu.length(dst uint) uses alloc: core.length(dst)
 Cpu.outside(y uint) uint uses alloc: core.outside(y)
 Cpu.index_byte(dst,y uint) uses alloc: core.index_byte(dst,y)
 
-// A projected argument can still need its incoming pointer after the
-// allocator has reused that register for an earlier entry parameter.
+// Spills load first. Give each incoming register to the last field
+// read from it, or the plain argument. Permuting all locations once
+// preserves the replayed moves and needs no argument shuffles on stack.
 pkg Cpu.bind(p const *mir_alloc.Plan) bool:
  if inputs.len>MAX_LOCALS||inputs.len>p.steps.len||p.regs>REGS: return false
- for arg in inputs: if arg.off!=ast.NO {fields=true;break}
- written=0
- for i,arg in inputs:
+ home=[RDI,RSI,R10,R11,R8,R9,RBX,R12,R13,R14,R15]
+ taken=0
+ i=inputs.len
+ while i!=0:
+  i--
+  arg=inputs[i]
   if arg.slot>=MAX_LOCALS||(arg.off!=ast.NO&&arg.off>0x7fffffff): return false
-  // The shared emitter loads all spills first using only RAX.
   loc=p.steps[i].dst
-  if loc>=p.regs: continue
-  if arg.slot<_VOLATILE: saved|=written&(1<<x64_rt_linux.arg_reg(false,arg.slot))
-  written|=1<<reg(loc)
+  if loc>=p.regs||arg.slot>=_VOLATILE: continue
+  r=x64_rt_linux.arg_reg(false,arg.slot)
+  // RDX and RCX remain scratch registers outside the allocation.
+  if r==RDX||r==RCX||taken&(1<<r)!=0: continue
+  taken|=1<<r
+  for j..REGS:
+   if home[j]==r {home[j]=home[loc];home[loc]=r;break}
  true
 
 Cpu.start(regs,slots,count uint) bool uses alloc:
  if regs>REGS||slots>480||count!=inputs.len: return false
  core.a.begin_fl()
  core.frame=slots*8
- for i in _VOLATILE..regs: core.a.push(reg(i))
- mask=saved
- while mask!=0:
-  core.a.push(ctz(mask));mask&=mask-1
- if core.frame!=0: core.a.sub_i(RSP,core.frame as int)
- core.frame+=popcnt(saved)*8
  stack=core.frame+8
- if regs>_VOLATILE: stack+=(regs-_VOLATILE)*8
+ for i..regs:
+  r=reg(i)
+  if _callee(r) {core.a.push(r);stack+=8}
+ if core.frame!=0: core.a.sub_i(RSP,core.frame as int)
  true
 
 Cpu.argument(i,ty,dst uint) uint uses alloc:
  arg=inputs[i]
  src=dst
  if arg.slot>=_VOLATILE: core.a.load(dst,RSP,(stack+(arg.slot-_VOLATILE)*8) as int,8)
- else:
-  r=x64_rt_linux.arg_reg(false,arg.slot)
-  if saved&(1<<r)==0: src=r
-  else:
-   off=core.frame-8*(1+popcnt(saved&((1<<r)-1)))
-   core.a.load(dst,RSP,off as int,8)
+ else: src=x64_rt_linux.arg_reg(false,arg.slot)
  if arg.off!=ast.NO: core.a.load(dst,src,arg.off as int,if ty==BIT: 1 else: 8)
  else: core.a.mov_rr(dst,src)
  if ty==BIT:
@@ -101,7 +93,10 @@ Cpu.finish(regs uint) bool uses alloc:
  if failed: return false
  if core.frame!=0: core.a.add_i(RSP,core.frame as int)
  i=regs
- while i>_VOLATILE {i--;core.a.pop(reg(i))}
+ while i!=0:
+  i--
+  r=reg(i)
+  if _callee(r): core.a.pop(r)
  core.a.ret_()
  !core.a.overflow
 

@@ -37,6 +37,7 @@ Emit.imm_ok(op,n uint,branch bool) bool:
  if branch||!binary(op)||can_trap(op): return false
  if op in ast.BO_SHL,ast.BO_SHR: return true
  if op==ast.BO_AND&&n==0xffffffff: return true
+ if op==ast.BO_MUL&&popcnt(n)==1: return true
  x64_rt_linux.x64_i32(n as int)
 
 Emit.unless_imm(op,x,n uint) uint uses alloc:
@@ -46,7 +47,12 @@ Emit.imm(op,dst,x,n uint) uint uses alloc:
  v=n as int
  if ast.is_cmp(op):
   a.cmp_i(x,v);a.setcc(x64_scalar.int_cc(op,false),dst);a.movzx8(dst,dst)
- elif op==ast.BO_MUL: a.imul_i(dst,x,v)
+ elif op==ast.BO_MUL:
+  // Shift a power of two in place or when it replaces a wide immediate.
+  // A short multiply fits in four bytes. R13 needs a displacement in LEA.
+  if popcnt(n)==1&&(dst==x||n>=128) {a.mov_rr(dst,x);a.shl_i(dst,ctz(n))}
+  elif (n in 2,3,5,9)&&x!=R13: a.lea_idx(dst,x,x,ctz(n-1),0)
+  else: a.imul_i(dst,x,v)
  elif op==ast.BO_AND&&(n in 255,65535,0xffffffff): bits(dst,x,popcnt(n),true)
  elif op==ast.BO_ADD&&dst!=x: a.lea(dst,x,v)
  elif op==ast.BO_SUB&&dst!=x&&x64_rt_linux.x64_i32(0-v): a.lea(dst,x,0-v)
@@ -62,6 +68,12 @@ Emit.imm(op,dst,x,n uint) uint uses alloc:
    ast.BO_XOR: a.xor_i(dst,v)
    _: return ABSENT
  dst
+
+Emit.fuse(dst,x,y,add uint,k ?uint,sub bool) bool uses alloc:
+ n=k else return false
+ if sub||y!=ABSENT||!(n in 1,2,4,8): return false
+ a.lea_idx(dst,add,x,ctz(n),0)
+ true
 
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
  if ast.is_cmp(op):
