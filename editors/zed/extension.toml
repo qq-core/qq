@@ -1,6 +1,6 @@
 id = "qq"
 name = "qq"
-version = "0.2.5"
+version = "0.2.6"
 schema_version = 1
 authors = ["The qq contributors"]
 description = "Edit, run, test and debug qq programs with the qq compiler."
