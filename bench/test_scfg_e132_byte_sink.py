@@ -44,6 +44,19 @@ f() uint uses io:
     user = reader.replace("import std/io\n", other).replace("io.read_bytes_fd", "read_bytes_fd")
     yield "user", user, [("E132", 11, 4)]
     yield "later", reader.replace("0,dst", "buf=dst,fd=dst[0] as uint"), [("E132", 11, 4)]
+    timed = (reader.replace("read(dst bytes)", "read(dst bytes,limit uint)")
+             .replace("bytes.copy_slice(dst,src)", "bytes.copy_slice(dst,src[..limit])")
+             .replace("read(b[..1])", "read(limit=1,dst=b[..1])")
+             .replace("read(b[1..])", "read(limit=1,dst=b[1..])"))
+    yield "scalar_named", timed, False
+    retain_timed = timed.replace(" bytes.copy_slice(dst,src[..limit])", " src=dst[..] as str\n dst.len")
+    yield "scalar_retain", retain_timed, [("E132", 12, 4)]
+    guard = "struct Guard: text str\nGuard.close(): _=text.len\n"
+    scoped = timed.replace("f() uint uses io:", guard + "f() uint uses io:").replace(
+        " b byte[2]", " b byte[2]\n use g=Guard{text=\"kept\"}")
+    yield "scalar_scoped", scoped, False
+    expose = scoped.replace('Guard{text="kept"}', 'Guard{text=b[..] as str}')
+    yield "scalar_scoped_expose", expose, [("E132", 14, 4)]
 
 
 def byte_sinks(binaries, folder):

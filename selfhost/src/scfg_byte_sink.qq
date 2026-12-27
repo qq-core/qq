@@ -24,7 +24,11 @@ pkg isolated(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,fid,dst,temp
   if d.storage_place!=0||d.storage_tail!=0: return false
   seen=true
  f=sm.fns[cfg.fn_id]
- if !seen||f.has_trust||f.has_arena_trust||f.req_n!=0||f.ens_n!=0: return false
+ if !seen||f.has_trust||f.has_arena_trust||f.req_n!=0||f.ens_n!=0||fid>=sm.fns.len: return false
+ writer=sm.fns[fid]
+ for i in 1..writer.par_n:
+  param=sm.fparams[writer.par_s+i]
+  if param.use_fields||!is_scalar_ty(sm,param.ty): return false
  budget=1024
  if !_byte_writer(sm,fid,0,0,&budget): return false
  out=Output{sm,lid,fid,&budget,false}
@@ -78,7 +82,7 @@ struct Output: sm *Sema,dst,writer uint,budget *uint,record bool
 _byte_writer(sm *Sema,fid,param,d uint,budget *uint) bool:
  if d>24||fid>=sm.fns.len: return false
  f=sm.fns[fid]
- if param>=f.par_n||!_checked(sm,fid)||d==0&&(f.recv==NO||f.par_n!=1): return false
+ if param>=f.par_n||!_checked(sm,fid)||d==0&&f.recv==NO: return false
  p=sm.fparams[f.par_s+param]
  if p.ty>=sm.tys.len||p.use_fields||f.body_n==0: return false
  if p.ty!=T_BYTES&&(!sm.is_mut_slice(p.ty)||sm.tys[p.ty].a!=T_U8): return false
@@ -140,12 +144,17 @@ _call(p *Output,id,d uint) bool:
  if p.record&&p.writer==NO:
   if count!=1||p.sm.ctx.exprs[e.a].kind!=EK_FIELD: return false
   arg=p.sm.ctx.exprs[p.sm.ctx.cargs[args].val]
-  return arg.kind==EK_SLICE&&arg.b==NO&&arg.c==NO&&_array(p,arg.a)&&_byte_writer(p.sm,resolved_callee_fid(p.sm,id),0,0,p.budget)
+  if arg.kind!=EK_SLICE||arg.b!=NO||arg.c!=NO||!_array(p,arg.a): return false
+  fid=resolved_callee_fid(p.sm,id)
+  return fid<p.sm.fns.len&&p.sm.fns[fid].par_n==1&&_byte_writer(p.sm,fid,0,0,p.budget)
  if p.writer==NO&&(count!=e.ival||!(p.sm.einfo[e.a].rk in RK_FN,RK_METHOD)): return false
+ seen=false
  for i..count:
   v=p.sm.ctx.cargs[args+i].val
   if p.writer!=NO&&_slice(p,v):
-   if count!=1||resolved_callee_fid(p.sm,id)!=p.writer||!_bounds(p,v,d): return false
+   if seen||count!=e.ival||safety_util.arg_to_param(p.sm,id,i)!=0||p.record&&count!=1: return false
+   if resolved_callee_fid(p.sm,id)!=p.writer||!_bounds(p,v,d): return false
+   seen=true
   elif p.writer==NO&&_dest(p,v):
    if !_forward(p,id,safety_util.arg_to_param(p.sm,id,i),d): return false
   elif !_expr(p,v,d): return false
@@ -199,6 +208,8 @@ _block(p *Output,s,n,d uint) bool:
    if st.a!=NO: return false
   elif st.kind==SK_DECL:
    if st.b!=NO&&!_expr(p,st.b,d+1): return false
+  elif st.kind==SK_USE&&p.writer!=NO&&!p.record:
+   if p.sm.is_ptr(p.sm.einfo[st.a].ty)||!_expr(p,st.a,d+1): return false
   elif st.kind==SK_ASSIGN:
    e=p.sm.ctx.exprs[st.a]
    if p.writer==NO&&st.b==AO_SET&&e.kind==EK_INDEX&&_dest(p,e.a):
