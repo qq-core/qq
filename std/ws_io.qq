@@ -118,10 +118,12 @@ Reader.tls_read_ready(conn *tls_net.TlsStream) bool!net uses net:
  _event!=none||buffered()>0||conn.read_ready()?
 
 /// Write queued frames through TLS under one record and message deadline.
-flush_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint)!net|timeout|badlen|seqovf|closed uses alloc io net:
+flush_tls(session *ws.Session,conn *tls_net.TlsStream,
+ deadline_ns uint)!net|timeout|badlen|seqovf|closed uses alloc io net:
  _flush_tls(session,conn,deadline_ns,false)?
 
-_flush_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint,reply_only bool)!net|timeout|badlen|seqovf|closed uses alloc io net:
+_flush_tls(session *ws.Session,conn *tls_net.TlsStream,
+ deadline_ns uint,reply_only bool)!net|timeout|badlen|seqovf|closed uses alloc io net:
  while session.has_output(reply_only):
   clock_ns()<deadline_ns else timeout
   n=session.pending().len
@@ -129,7 +131,8 @@ _flush_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint,reply_on
   session.advance(n)?
 
 /// Read through TLS with one deadline for all fragments and replies. A TLS close without a WebSocket close returns eof.
-/// A timeout keeps partial frames and any event awaiting a reply. An interrupted record read can close TCP and return net.
+/// A timeout keeps partial frames and any event awaiting a reply.
+/// An interrupted record read can close TCP and return net.
 Reader.read_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint) ws.Event!TlsErr uses alloc io net:
  _flush_tls(session,conn,deadline_ns,_event!=none)?
  if _event!=none: if event=opt.take(&self._event): return event

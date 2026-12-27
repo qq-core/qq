@@ -112,7 +112,8 @@ def main():
         for compiler in (args.qq, args.qqc):
             subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", generated, source],
                            env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=120)
-            subprocess.run([args.cc, "-std=c11", "-O0", "-pthread", generated, ROOT / "bench/fixtures/ws_control_clock.c",
+            subprocess.run([args.cc, "-std=c11", "-O0", "-pthread", generated,
+                            ROOT / "bench/fixtures/ws_control_clock.c",
                             "-Wl,--wrap=clock_gettime,--wrap=send", "-o", binary], check=True, timeout=120)
             for mode in ("tcp", "tls", "poll", "tcp_ping", "tcp_wait", "drained", "tls_ping", "tls_wait"):
                 subprocess.run([binary, mode], timeout=15, check=True)
