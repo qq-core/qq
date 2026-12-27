@@ -20,34 +20,34 @@ pkg struct CancelWatch:
  _hub par.SharedLock<_WaitHub>
  _slot uint
 
-struct _CancelLink: token par.Shared<sync.Atomic>, parent ?par.Shared<_CancelLink>
+struct _CancelLink: token par.Shared<sync.Atomic>,parent ?par.Shared<_CancelLink>
 // Context metadata is immutable. The flag and wake hub manage their own synchronization.
-struct _ContextState: deadline ?time.Instant, canceled ?par.Shared<sync.Atomic>, parents ?par.Shared<_CancelLink>, hub par.SharedLock<_WaitHub>
+struct _ContextState: deadline ?time.Instant,canceled ?par.Shared<sync.Atomic>,parents ?par.Shared<_CancelLink>,hub par.SharedLock<_WaitHub>
 struct Context: _state par.Shared<_ContextState>
 
 _hub() par.SharedLock<_WaitHub> uses alloc sync: par.shared_lock(_WaitHub{watches=vec.new<_WatchSlot>()})
 
-_new(dl ?time.Instant, canceled ?par.Shared<sync.Atomic>, parents ?par.Shared<_CancelLink>, hub par.SharedLock<_WaitHub>) Context uses alloc sync:
- Context{_state=par.shared(_ContextState{deadline=dl, canceled=canceled, parents=parents, hub=hub})}
+_new(dl ?time.Instant,canceled ?par.Shared<sync.Atomic>,parents ?par.Shared<_CancelLink>,hub par.SharedLock<_WaitHub>) Context uses alloc sync:
+ Context{_state=par.shared(_ContextState{deadline=dl,canceled=canceled,parents=parents,hub=hub})}
 
 /// Create a context with no deadline or cancellation parent.
-background() Context uses alloc sync: _new(none, none, none, _hub())
+background() Context uses alloc sync: _new(none,none,none,_hub())
 
 /// Clone a context handle. Both handles observe the same deadline and cancellation state.
 Context.clone() Context uses sync: Context{_state=_state.clone()}
 
 /// Use the earlier of `dl` and the inherited deadline.
-with_deadline(parent ?*Context, dl time.Instant) Context uses alloc sync:
+with_deadline(parent ?*Context,dl time.Instant) Context uses alloc sync:
  if p=parent:
   use_dl ?time.Instant=dl
   if prev=p.deadline(): if prev.ns<dl.ns: use_dl=prev
   hub,chain=_parent_parts(p._state.as_ref())
-  return _new(use_dl, none, chain, hub)
- _new(dl, none, none, _hub())
+  return _new(use_dl,none,chain,hub)
+ _new(dl,none,none,_hub())
 
 /// Set a timeout from now, preserving any earlier inherited deadline.
-with_timeout(parent ?*Context, d time.Dur) Context uses alloc io sync:
- with_deadline(parent, time.now().add(d))
+with_timeout(parent ?*Context,d time.Dur) Context uses alloc io sync:
+ with_deadline(parent,time.now().add(d))
 
 /// Add a cancellation scope. Cancel it with `Context.cancel()`.
 with_cancel(parent ?*Context) Context uses alloc sync:
@@ -55,9 +55,9 @@ with_cancel(parent ?*Context) Context uses alloc sync:
   dl=p.deadline()
   hub,chain=_parent_parts(p._state.as_ref())
   token=par.shared(sync.atomic(0))
-  return _new(dl, token, chain, hub)
+  return _new(dl,token,chain,hub)
  token=par.shared(sync.atomic(0))
- _new(none, token, none, _hub())
+ _new(none,token,none,_hub())
 
 _deep_context(parent *Context,n uint) Context uses alloc sync:
  if n==0: return parent.clone()
@@ -73,6 +73,11 @@ _parent_parts(s const *_ContextState) (par.SharedLock<_WaitHub>,?par.Shared<_Can
 /// Return the effective monotonic deadline, or none if no deadline applies.
 Context.deadline() ?time.Instant:
  _state.as_ref().deadline
+
+// The parent chain holds only cancellation tokens. Deadline-only ancestors add no links.
+pkg Context.can_cancel() bool:
+ s=_state.as_ref()
+ s.canceled!=none||s.parents!=none
 
 /// Return none without a deadline, zero once it has elapsed.
 Context.remaining() ?time.Dur uses io:
@@ -195,15 +200,15 @@ _CancelLink.close() uses alloc sync:
   pending=node._take_parent()
 
 _wait_context(c Context) uses alloc sync: c.wait_cancelled()
-struct _WaitContextArg: ctx Context, ready par.Shared<sync.Atomic>
+struct _WaitContextArg: ctx Context,ready par.Shared<sync.Atomic>
 _wait_context_ready(a _WaitContextArg) uses alloc sync:
  announced=sync.atomic(0)
  hub=a.ctx._state.as_ref().hub.clone()
  // Announce under the hub lock so a notifier cannot pass the waiter before it sleeps.
  hub.wait_signal(|| {
-  if a.ctx.is_canceled() { false }
+  if a.ctx.is_canceled() {false}
   else {
-   if announced.xchg(1)==0 { _=a.ready.as_ref().inc() }
+   if announced.xchg(1)==0 {_=a.ready.as_ref().inc()}
    true
   }
  })
@@ -220,13 +225,13 @@ test "contexts support shared reads across workers":
 test "shared cancellation wakes a worker":
  for _ in 0..16:
   ctx=with_cancel(none)
-  waiter=par.go_void(_wait_context, ctx.clone())?
-  par.go_void(_cancel_context, ctx.clone())?
+  waiter=par.go_void(_wait_context,ctx.clone())?
+  par.go_void(_cancel_context,ctx.clone())?
   waiter.join()
   assert(ctx.is_canceled()&&ctx.done())
 
 test "shared cancellation wakes all waiters":
- n=16; ctx=with_cancel(none); ready=par.shared(sync.atomic(0)); scope=par.scope()
+ n=16;ctx=with_cancel(none);ready=par.shared(sync.atomic(0));scope=par.scope()
  defer ctx.cancel()
  for _ in 0..n: scope.go(_wait_context_ready,_WaitContextArg{ctx=ctx.clone(),ready=ready.clone()})?
  i=0
@@ -243,6 +248,7 @@ test "shared cancellation wakes all waiters":
 test "ancestor cancellation wakes a child waiter":
  parent=with_cancel(none)
  child=with_deadline(&parent,time.Instant{ns=0})
+ assert(parent.can_cancel()&&child.can_cancel())
  waiter=par.go_void(_wait_context,child.clone())?
  parent.cancel()
  waiter.join()
@@ -256,8 +262,8 @@ test "deep context chains retain cancellation ancestors":
 
 test "background, earliest deadline, and timeout saturation":
  bg=background()
- assert(bg.deadline()==none&&bg.remaining()==none&&!bg.done())
- bg.cancel(); assert(!bg.done())
+ assert(bg.deadline()==none&&bg.remaining()==none&&!bg.done()&&!bg.can_cancel())
+ bg.cancel();assert(!bg.done())
  outer=with_deadline(none,time.Instant{ns=17})
  later=with_deadline(&outer,time.Instant{ns=32})
  assert((later.deadline()??time.Instant{}).ns==17)
@@ -267,12 +273,12 @@ test "background, earliest deadline, and timeout saturation":
  saturated=with_timeout(none,longest)
  assert((saturated.deadline()??time.Instant{}).ns==longest.ns)
  inherited=with_timeout(&earlier,longest)
- assert((inherited.deadline()??time.Instant{}).ns==3)
+ assert((inherited.deadline()??time.Instant{}).ns==3&&!inherited.can_cancel())
  now=with_timeout(none,time.from_ns(0))
  assert(now.is_expired()&&now.done()&&!now.is_canceled())
  assert((now.remaining()??time.from_ns(1)).is_zero())
  caught=false
- now.err() !deadline { caught=true } !canceled { assert(false) }
+ now.err() !deadline {caught=true} !canceled {assert(false)}
  assert(caught)
 
 test "cancellation notifies only live watch slots after reuse":
