@@ -15,7 +15,9 @@ pkg field_stop_mask(x uint) uint:
  ((x-_ONES)|((x^_QUOTE)-_ONES)|((x^_CR)-_ONES)|((x^_LF)-_ONES))&~x
 
 // Nineteen decimal digits fit in uint. The caller handles longer fields and CSV errors.
-pkg u64_field(s str,pos uint,d byte) ?(uint,uint,bool):
+// Leave the cursor untouched on a miss so the full reader can consume the original field.
+pkg u64_field(s str,cursor *uint,d byte,trailing *bool) ?uint:
+ pos=*cursor
  quoted=s[pos]=='"'
  if !quoted&&d-'0'<=9: return none
  start=pos+(quoted as uint)
@@ -32,13 +34,20 @@ pkg u64_field(s str,pos uint,d byte) ?(uint,uint,bool):
     // Valid lower lanes cannot carry into the first nondigit lane.
     n=ctz(bad)>>3
     if n>=5&&(x>>(n*8)) as byte==d:
-     return (str_int.swar8(str_int.head_digits(x,n)),i+n+1,true)
+     *cursor=i+n+1
+     *trailing=true
+     return str_int.swar8(str_int.head_digits(x,n))
   elif fourth==d||(fifth==d&&fourth-'0'<=9):
    a=prefix[0]-'0';b=prefix[1]-'0';c=prefix[2]-'0'
    if a<=9&&b<=9&&c<=9:
     value=(a as uint)*100+(b as uint)*10+(c as uint)
-    if fourth==d: return (value,start+4,true)
-    return (value*10+((fourth-'0') as uint),start+5,true)
+    if fourth==d:
+     *cursor=start+4
+     *trailing=true
+     return value
+    *cursor=start+5
+    *trailing=true
+    return value*10+((fourth-'0') as uint)
  for c in s[i..start+count]:
   digit=(c-'0') as uint
   if digit>9: break
@@ -47,11 +56,27 @@ pkg u64_field(s str,pos uint,d byte) ?(uint,uint,bool):
  if quoted:
   if i==s.len||s[i]!='"': return none
   i++
- if i==s.len: return (v,i,false)
- c=s[i]
- if c==d||c=='\n': return (v,i+1,c==d)
- if c=='\r'&&s.len-i>=2&&s[i+1]=='\n': return (v,i+2,false)
- none
+ more=false
+ if i<s.len:
+  c=s[i]
+  if c==d||c=='\n':
+   more=c==d
+   i++
+  elif c=='\r'&&s.len-i>=2&&s[i+1]=='\n': i+=2
+  else: return none
+ *cursor=i
+ *trailing=more
+ v
+
+test "unsigned CSV advances from the current offset only after a complete field":
+ s="1,123,4567,12345678x"
+ pos uint=2
+ more=false
+ assert(u64_field(s,&pos,',',&more)==123&&pos==6&&more)
+ assert(u64_field(s,&pos,',',&more)==4567&&pos==11&&more)
+ assert(u64_field(s,&pos,',',&more)==none&&pos==11&&more)
+ more=false
+ assert(u64_field(s,&pos,',',&more)==none&&pos==11&&!more)
 
 // Set only the high bits of lanes that are non-ASCII or below 0x20. Setting each high bit prevents borrow between lanes.
 pkg nonprintable_ascii(x uint) uint:
