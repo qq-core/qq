@@ -6,13 +6,14 @@ import std/web
 import std/gfx
 import std/math
 
-const WIDTH word = 840
-const HEIGHT word = 520
-const COUNT uint = 96
-const G = 2400.0
-const SOFT = 144.0
-const DT = 0.008333333333333333
-const BG word = 0xff1e1008
+const WIDTH word=840
+const HEIGHT word=520
+const COUNT uint=96
+const G=2400.0
+const SOFT=144.0
+const DT=0.008333333333333333
+const BG word=0xff1e1008
+const DRIFT_NOTE="ppm, external pointer forces can change it"
 
 struct Body:
  x,y,vx,vy,ax,ay,m f64
@@ -38,15 +39,15 @@ mut _lab Lab
 _sim_name(p uint) str:
  if p==0: "Accretion disc" elif p==1: "Cluster encounter" else: "Cold collapse"
 
-_forces(s *Sim, pointer bool = false, px f64 = 0, py f64 = 0, repel bool = false):
- s.pointer=pointer; s.px=px; s.py=py; s.repel=repel
+_forces(s *Sim,pointer bool=false,px f64=0,py f64=0,repel bool=false):
+ s.pointer=pointer;s.px=px;s.py=py;s.repel=repel
  for i..COUNT:
   s.bodies[i].ax=0
   s.bodies[i].ay=0
  for i..COUNT:
-  x=s.bodies[i].x; y=s.bodies[i].y; mi=s.bodies[i].m
+  x=s.bodies[i].x;y=s.bodies[i].y;mi=s.bodies[i].m
   for j in i+1..COUNT:
-   dx=s.bodies[j].x-x; dy=s.bodies[j].y-y
+   dx=s.bodies[j].x-x;dy=s.bodies[j].y-y
    r2=dx*dx+dy*dy+SOFT
    f=G/(r2*math.sqrt(r2))
    s.bodies[i].ax+=dx*f*s.bodies[j].m
@@ -54,7 +55,7 @@ _forces(s *Sim, pointer bool = false, px f64 = 0, py f64 = 0, repel bool = false
    s.bodies[j].ax-=dx*f*mi
    s.bodies[j].ay-=dy*f*mi
   if pointer:
-   dx=px-x; dy=py-y; r2=dx*dx+dy*dy+900.0
+   dx=px-x;dy=py-y;r2=dx*dx+dy*dy+900.0
    f=(if repel: -1.0 else: 1.0)*G*90.0/(r2*math.sqrt(r2))
    s.bodies[i].ax+=dx*f
    s.bodies[i].ay+=dy*f
@@ -65,16 +66,16 @@ _energy(s const *Sim) f64:
   b=s.bodies[i]
   e+=0.5*b.m*(b.vx*b.vx+b.vy*b.vy)
   for j in i+1..COUNT:
-   dx=s.bodies[j].x-b.x; dy=s.bodies[j].y-b.y
+   dx=s.bodies[j].x-b.x;dy=s.bodies[j].y-b.y
    e-=G*b.m*s.bodies[j].m/math.sqrt(dx*dx+dy*dy+SOFT)
  e
 
 _momentum(s const *Sim) (f64,f64):
- x=0.0; y=0.0
- for b in s.bodies { x+=b.m*b.vx; y+=b.m*b.vy }
+ x=0.0;y=0.0
+ for b in s.bodies {x+=b.m*b.vx;y+=b.m*b.vy}
  (x,y)
 
-_reset(s *Sim, preset uint):
+_reset(s *Sim,preset uint):
  *s=Sim{}
  for i..COUNT:
   group=if i<COUNT/2: 0 else: 1
@@ -86,7 +87,7 @@ _reset(s *Sim, preset uint):
   if preset==1: r*=0.54
   b=Body{x=cx+math.cos(phase)*r y=cy+math.sin(phase)*r m=0.45}
   if k==0:
-   b.x=cx; b.y=cy; b.m=if preset==1: 100.0 else: 180.0
+   b.x=cx;b.y=cy;b.m=if preset==1: 100.0 else: 180.0
   elif preset!=2:
    star=if preset==1: 100.0 else: 180.0
    v=math.sqrt(G*star*r*r/((r*r+SOFT)*math.sqrt(r*r+SOFT)))
@@ -95,16 +96,16 @@ _reset(s *Sim, preset uint):
   if preset==1:
    b.vx+=if group==0: 14.0 else: -14.0
    b.vy+=if group==0: -5.0 else: 5.0
-  for j..8 { b.hx[j]=b.x; b.hy[j]=b.y }
+  for j..8 {b.hx[j]=b.x;b.hy[j]=b.y}
   s.bodies[i]=b
  // Remove centre-of-mass drift without changing relative velocities.
- mx,my=_momentum(s); mass=0.0
+ mx,my=_momentum(s);mass=0.0
  for b in s.bodies: mass+=b.m
- for i..COUNT { s.bodies[i].vx-=mx/mass; s.bodies[i].vy-=my/mass }
+ for i..COUNT {s.bodies[i].vx-=mx/mass;s.bodies[i].vy-=my/mass}
  _forces(s)
  s.energy0=_energy(s)
 
-_tick(s *Sim, pointer bool = false, px f64 = 0, py f64 = 0, repel bool = false):
+_tick(s *Sim,pointer bool=false,px f64=0,py f64=0,repel bool=false):
  // The previous second kick is reusable until the external force changes.
  if s.pointer!=pointer||(pointer&&(s.px!=px||s.py!=py||s.repel!=repel)):
   _forces(s,pointer,px,py,repel)
@@ -121,9 +122,9 @@ _tick(s *Sim, pointer bool = false, px f64 = 0, py f64 = 0, repel bool = false):
  s.time+=DT
  if s.ticks%8==0:
   s.head=(s.head+1)%8
-  for i..COUNT { s.bodies[i].hx[s.head]=s.bodies[i].x; s.bodies[i].hy[s.head]=s.bodies[i].y }
+  for i..COUNT {s.bodies[i].hx[s.head]=s.bodies[i].x;s.bodies[i].hy[s.head]=s.bodies[i].y}
 
-_colour(i uint, alpha byte = 255) word:
+_colour(i uint,alpha byte=255) word:
  if i==0||(_lab.preset==1&&i==COUNT/2): gfx.rgba(255,204,121,alpha)
  elif i%3==0: gfx.rgba(133,211,255,alpha)
  elif i%3==1: gfx.rgba(92,230,186,alpha)
@@ -159,15 +160,16 @@ _publish() uses io alloc state:
  mode=if _lab.gpu: "WebGPU" else: "Canvas2D software rasteriser"
  state=if _lab.paused: "paused" else: "running"
  force=if _lab.repel: "repel" else: "attract"
- drift=(_energy(&_sim)-_sim.energy0)/math.abs(_sim.energy0)*1000000.0
- web.set_text(status,f"{mode} | {COUNT} bodies | {_sim.ticks} steps | {state} | drag to {force}\nEnergy drift {(drift as int)} ppm, external pointer forces can change it")
+ drift=((_energy(&_sim)-_sim.energy0)/math.abs(_sim.energy0)*1000000.0) as int
+ web.set_text(status,
+  f"{mode} | {COUNT} bodies | {_sim.ticks} steps | {state} | drag to {force}\nEnergy drift {drift} {DRIFT_NOTE}")
  web.set_attr(status,"data-ticks",f"{_sim.ticks}")
  web.set_attr(status,"data-paused",if _lab.paused: "1" else: "0")
  web.set_attr(status,"data-preset",f"{_lab.preset}")
  web.set_attr(status,"data-force",force)
  web.set_attr(status,"data-trails",if _lab.trails: "1" else: "0")
  web.set_attr(status,"data-down",if _lab.down: "1" else: "0")
- web.set_attr(status,"data-drift",f"{drift as int}")
+ web.set_attr(status,"data-drift",f"{drift}")
  web.set_attr(status,"data-body-x",f"{(_sim.bodies[1].x*1000.0) as int}")
  web.set_attr(status,"data-backend",if _lab.gpu: "webgpu" else: "canvas2d")
  web.set_text(web.by_id("pause"),if _lab.paused: "Resume" else: "Pause")
@@ -177,11 +179,14 @@ _publish() uses io alloc state:
 _present() uses io alloc state:
  dl=gfx.draw_list_new(1200)
  _scene(&dl)
- _lab.gpu=web.gpu_present(_lab.cv,dl.as_rects(),WIDTH,HEIGHT,BG)
- if _lab.gpu:
+ gpu=web.gpu_present(_lab.cv,dl.as_rects(),WIDTH,HEIGHT,BG)
+ _lab.gpu=gpu
+ if gpu:
   _publish()
   return
- if !_lab.ctx.valid(): _lab.ctx=web.canvas_ctx(_lab.cv,WIDTH,HEIGHT)
+ if !_lab.ctx.valid():
+  ctx=web.canvas_ctx(_lab.cv,WIDTH,HEIGHT)
+  _lab.ctx=ctx
  fb=gfx.fb_new(WIDTH,HEIGHT)
  fb.clear(BG)
  fb.rasterize(&dl)
@@ -194,8 +199,8 @@ on_frame(ts f64) uses io alloc state:
   return
  if _lab.last>=0&&!_lab.paused:
   elapsed=(ts-_lab.last)/1000.0
-  elapsed max= 0.0
-  elapsed min= 0.1
+  elapsed max=0.0
+  elapsed min=0.1
   _lab.acc+=elapsed
   while _lab.acc>=DT:
    _tick(&_sim,_lab.down,_lab.px,_lab.py,_lab.repel)
@@ -205,14 +210,14 @@ on_frame(ts f64) uses io alloc state:
  web.request_frame(on_frame)
 
 on_pointer(kind word,x,y f64) uses io alloc state:
- _lab.px=x; _lab.py=y
+ _lab.px=x;_lab.py=y
  if kind==web.PTR_DOWN: _lab.down=true
  elif kind==web.PTR_UP: _lab.down=false
  if _lab.paused: _present()
 
 pause() uses io alloc state:
  _lab.paused=!_lab.paused
- _lab.acc=0; _lab.last=-1
+ _lab.acc=0;_lab.last=-1
  _present()
 
 step() uses io alloc state:
@@ -223,7 +228,7 @@ step() uses io alloc state:
 
 reset() uses io alloc state:
  _reset(&_sim,_lab.preset)
- _lab.acc=0; _lab.last=-1; _lab.down=false
+ _lab.acc=0;_lab.last=-1;_lab.down=false
  _present()
 
 trails() uses io alloc state:
@@ -273,17 +278,28 @@ main() uses io alloc state:
  web.set_style(bar,"flex-wrap","wrap")
  web.set_style(bar,"gap","8px")
  web.set_style(bar,"margin-bottom","14px")
- for b in [web.button(bar,"pause","Pause",pause),web.button(bar,"step","Step",step),web.button(bar,"reset","Reset",reset),web.button(bar,"preset","Next preset",preset),web.button(bar,"trails","Trails on",trails),web.button(bar,"force","Attract",force)]:
+ for b in [
+  web.button(bar,"pause","Pause",pause),
+  web.button(bar,"step","Step",step),
+  web.button(bar,"reset","Reset",reset),
+  web.button(bar,"preset","Next preset",preset),
+  web.button(bar,"trails","Trails on",trails),
+  web.button(bar,"force","Attract",force)
+ ]:
   web.set_style(b,"padding","9px 14px")
  stage=web.node(root,"div","orbit-stage")
  _lab=Lab{cv=_canvas(stage) trails=true last=-1}
- _lab.gpu=web.gpu_init(_lab.cv,WIDTH,HEIGHT)
- if !_lab.gpu: _lab.ctx=web.canvas_ctx(_lab.cv,WIDTH,HEIGHT)
+ gpu=web.gpu_init(_lab.cv,WIDTH,HEIGHT)
+ _lab.gpu=gpu
+ if !gpu:
+  ctx=web.canvas_ctx(_lab.cv,WIDTH,HEIGHT)
+  _lab.ctx=ctx
  status=web.node(root,"pre","orbit-status")
  web.set_style(status,"white-space","pre-wrap")
  web.set_style(status,"overflow-wrap","anywhere")
  _=web.node(root,"p",label="Space pause · N single step · R reset · 1/2/3 presets · T trails · A attract/repel")
- _=web.node(root,"p",label="A fixed 1/120 s leapfrog step and softened gravity keep close encounters finite. Without pointer forces, energy drift measures integration error.")
+ _=web.node(root,"p",label=r"A fixed 1/120 s leapfrog step and softened gravity keep close encounters finite.
+Without pointer forces, energy drift measures integration error.")
  _reset(&_sim,0)
  web.on_pointer(_lab.cv,on_pointer)
  web.on_keydown(_lab.cv,on_key)

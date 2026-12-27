@@ -4,7 +4,7 @@ import std/web
 import std/gfx
 import std/ui
 
-struct Audio: mute bool, channels uint
+struct Audio: mute bool,channels uint
 struct Controls:
  volume f64
  fps uint
@@ -12,155 +12,154 @@ struct Controls:
  offset int
  dark_mode bool
 
-struct Settings: controls Controls, audio Audio
+struct Settings: controls Controls,audio Audio
 
 struct App:
  cv web.El
- ctx web.Ctx2d
- gpu, watching bool
+ gpu,watching bool
  active word
- mx, my f32
+ mx,my f32
  retry_at f64
- live, saved Settings
+ live,saved Settings
 
 mut _app App
 
 default_cfg() Settings:
- Settings{controls = Controls{volume = 0.25, fps = 60, gain = 0.5, offset = -4}, audio = Audio{channels = 2}}
+ Settings{controls=Controls{volume=0.25,fps=60,gain=0.5,offset=-4},audio=Audio{channels=2}}
 
-App.dashboard(u *ui.Ui, inp ui.Input) (bool, bool, bool) uses alloc:
- u.begin_frame(inp, 320, 240)
+App.dashboard(u *ui.Ui,inp ui.Input) (bool,bool,bool) uses alloc:
+ u.begin_frame(inp,320,240)
  u.begin_panel("Settings")
- changed = u.edit(&live.controls)
- u.label_kv("title", if gpu: "qq-webgpu" else: "qq-web-ui")
+ changed=u.edit(&live.controls)
+ u.label_kv("title",if gpu: "qq-webgpu" else: "qq-web-ui")
  u.begin_panel("audio")
- if u.edit(&live.audio): changed = true
+ if u.edit(&live.audio): changed=true
  u.end_panel()
- u.begin_row(6, 0)
- applied = u.button("Apply")
- reset = u.button("Reset")
+ u.begin_row(6,0)
+ applied=u.button("Apply")
+ reset=u.button("Reset")
  u.end_row()
  u.end_panel()
  u.end_frame()
- (changed, applied, reset)
+ (changed,applied,reset)
 
 // Only Canvas2D needs pixel storage. Reuse it across a batch of frames.
 App.buffer() gfx.Framebuffer uses alloc:
- if gpu: gfx.fb_new(0, 0) else: gfx.fb_new(320, 240)
+ if gpu: gfx.fb_new(0,0) else: gfx.fb_new(320,240)
 
-App.present(u *ui.Ui, fb *gfx.Framebuffer, inp ui.Input, retry bool = false) word uses io alloc:
- gpu = web.gpu_init(cv, 320, 240)
- _, applied, reset = dashboard(u, inp)
- if applied: saved = live
+present(u *ui.Ui,fb *gfx.Framebuffer,inp ui.Input,retry bool=false) word uses io alloc state:
+ gpu=web.gpu_init(_app.cv,320,240)
+ _app.gpu=gpu
+ _,applied,reset=_app.dashboard(u,inp)
+ if applied: _app.saved=_app.live
  if reset:
-  live = saved
-  _ = dashboard(u, ui.input_new(mx = inp.mx, my = inp.my))
- dl = u.draw_list()
- if gpu && web.gpu_present(cv, dl.as_rects(), 320, 240, u.theme.bg): return 0
- gpu = false
+  _app.live=_app.saved
+  _=_app.dashboard(u,ui.input_new(mx=inp.mx,my=inp.my))
+ dl=u.draw_list()
+ if gpu&&web.gpu_present(_app.cv,dl.as_rects(),320,240,u.theme.bg): return 0
+ _app.gpu=false
  if retry: return 0
- ctx = web.canvas_ctx(cv, 320, 240)
- if fb.w == 320 && fb.h == 240: return raster(fb, dl, ctx, u.theme.bg)
- fallback = gfx.fb_new(320, 240)
- raster(&fallback, dl, ctx, u.theme.bg)
+ ctx=web.canvas_ctx(_app.cv,320,240)
+ if fb.w==320&&fb.h==240: return raster(fb,dl,ctx,u.theme.bg)
+ fallback=gfx.fb_new(320,240)
+ raster(&fallback,dl,ctx,u.theme.bg)
 
-raster(fb *gfx.Framebuffer, dl const *gfx.DrawList, ctx web.Ctx2d, bg word) word uses io:
+raster(fb *gfx.Framebuffer,dl const *gfx.DrawList,ctx web.Ctx2d,bg word) word uses io:
  fb.clear(bg)
  fb.rasterize(dl)
- web.blit(ctx, fb)
+ web.blit(ctx,fb)
  fb.checksum()
 
-App.redraw(inp ui.Input, retry bool = false) uses io alloc:
- u = ui.new(active = if inp.pressed: 0 else: active)
- fb = gfx.fb_new(0, 0)
- crc = present(&u, &fb, inp, retry)
- active = u.active
- if retry && !gpu: return
- st = web.by_id("status")
- if !gpu: web.set_text(st, f"live crc=0x{crc:08x}")
- else: web.set_text(st, f"live mode=webgpu rects={u.rect_count()}")
+redraw(inp ui.Input,retry bool=false) uses io alloc state:
+ u=ui.new(active=if inp.pressed: 0 else: _app.active)
+ fb=gfx.fb_new(0,0)
+ crc=present(&u,&fb,inp,retry)
+ _app.active=u.active
+ if retry&&!_app.gpu: return
+ st=web.by_id("status")
+ if !_app.gpu: web.set_text(st,f"live crc=0x{crc:08x}")
+ else: web.set_text(st,f"live mode=webgpu rects={u.rect_count()}")
 
-App.watch_gpu() uses io alloc state:
- if watching || !gpu: return
- watching = true
+watch_gpu() uses io alloc state:
+ if _app.watching||!_app.gpu: return
+ _app.watching=true
  web.request_frame(on_frame)
 
-on_ptr(kind word, x, y f64) uses io alloc state:
- pressed = kind == web.PTR_DOWN
- down = pressed || (kind == web.PTR_MOVE && _app.active != 0)
- _app.mx = x as f32
- _app.my = y as f32
- _app.redraw(ui.input_new(_app.mx, _app.my, down, pressed, kind == web.PTR_UP))
- _app.watch_gpu()
+on_ptr(kind word,x,y f64) uses io alloc state:
+ pressed=kind==web.PTR_DOWN
+ down=pressed||(kind==web.PTR_MOVE&&_app.active!=0)
+ _app.mx=x as f32
+ _app.my=y as f32
+ redraw(ui.input_new(_app.mx,_app.my,down,pressed,kind==web.PTR_UP))
+ watch_gpu()
 
 on_frame(ms f64) uses io alloc state:
- retry = !_app.gpu
- changed = !retry && !web.gpu_ready(_app.cv)
- if retry && ms >= _app.retry_at:
+ retry=!_app.gpu
+ changed=!retry&&!web.gpu_ready(_app.cv)
+ if retry&&ms>=_app.retry_at:
   // Keep the displayed software frame while retrying the GPU.
-  _app.retry_at = ms + 250.0
-  changed = web.gpu_init(_app.cv, 320, 240)
- if changed: _app.redraw(ui.input_new(_app.mx, _app.my, down = _app.active != 0), retry)
+  _app.retry_at=ms+250.0
+  changed=web.gpu_init(_app.cv,320,240)
+ if changed: redraw(ui.input_new(_app.mx,_app.my,down=_app.active!=0),retry)
  web.request_frame(on_frame)
 
 main() uses io alloc state:
- assert(gfx.SdfRect.size == 64)
- wrap = web.node(web.body(), "main")
- web.set_style(wrap, "max-width", "360px")
- web.set_style(wrap, "margin", "24px auto")
- _ = web.node(wrap, "h2", label = "qq Reflected SDF UI (WASM)")
- cv = web.surface(wrap, 320, 240, "ui")
- web.set_style(cv, "width", "320px")
- web.set_style(cv, "height", "240px")
- st = web.node(wrap, "pre", "status")
- web.set_style(st, "white-space", "pre-wrap")
- web.set_style(st, "overflow-wrap", "anywhere")
- app = App{=cv live = default_cfg()}
- gpu = web.gpu_init(cv, 320, 240)
- app.gpu = gpu
- if !gpu: app.ctx = web.canvas_ctx(cv, 320, 240)
- u = ui.new()
- fb = app.buffer()
- if gpu: assert(fb.as_bytes().len == 0)
- else: assert(app.ctx.valid() && fb.w == 320 && fb.h == 240)
+ assert(gfx.SdfRect.size==64)
+ wrap=web.node(web.body(),"main")
+ web.set_style(wrap,"max-width","360px")
+ web.set_style(wrap,"margin","24px auto")
+ _=web.node(wrap,"h2",label="qq Reflected SDF UI (WASM)")
+ cv=web.surface(wrap,320,240,"ui")
+ web.set_style(cv,"width","320px")
+ web.set_style(cv,"height","240px")
+ st=web.node(wrap,"pre","status")
+ web.set_style(st,"white-space","pre-wrap")
+ web.set_style(st,"overflow-wrap","anywhere")
+ gpu=web.gpu_init(cv,320,240)
+ _app=App{=cv =gpu live=default_cfg()}
+ u=ui.new()
+ fb=_app.buffer()
+ if gpu: assert(fb.as_bytes().len==0)
+ else:
+  ctx=web.canvas_ctx(cv,320,240)
+  assert(ctx.valid()&&fb.w==320&&fb.h==240)
  // Two idle frames must agree. Toggling dark mode adds one check mark.
- crc1 = app.present(&u, &fb, ui.input_new())
- n1 = u.rect_count()
- idle = app.present(&u, &fb, ui.input_new())
- assert(n1 > 20 && u.rect_count() == n1 && crc1 == idle)
- _ = app.present(&u, &fb, ui.input_new(mx = 24, my = 113, pressed = true, released = true))
- assert(app.live.controls.dark_mode)
- crc2 = app.present(&u, &fb, ui.input_new())
- n2 = u.rect_count()
- assert(n2 == n1 + 1 && gpu == web.gpu_ready(cv))
- if !gpu: assert(crc1 != 0 && crc2 != 0 && crc1 != crc2)
- app.saved = app.live
- _app = app
- web.on_pointer(cv, on_ptr)
- _app.watch_gpu()
- status =
+ crc1=present(&u,&fb,ui.input_new())
+ n1=u.rect_count()
+ idle=present(&u,&fb,ui.input_new())
+ assert(n1 > 20&&u.rect_count()==n1&&crc1==idle)
+ _=present(&u,&fb,ui.input_new(mx=24,my=113,pressed=true,released=true))
+ assert(_app.live.controls.dark_mode)
+ crc2=present(&u,&fb,ui.input_new())
+ n2=u.rect_count()
+ assert(n2==n1+1&&gpu==web.gpu_ready(cv))
+ if !gpu: assert(crc1!=0&&crc2!=0&&crc1!=crc2)
+ _app.saved=_app.live
+ web.on_pointer(cv,on_ptr)
+ watch_gpu()
+ status=
   if gpu: f"WEB_UI_OK mode=webgpu rects={n1}->{n2} bytes={n2 * gfx.SdfRect.size}"
   else: f"WEB_UI_OK crc1=0x{crc1:08x} crc2=0x{crc2:08x} rects={n2}"
- web.set_text(st, status)
+ web.set_text(st,status)
  web.log(status)
 
 test "web_ui reflected draw list and 64-byte SdfRect layout":
- assert(gfx.SdfRect.size == 64)
- app = App{live = default_cfg()}
- u = ui.new()
- _ = app.dashboard(&u, ui.input_new())
- n = u.rect_count()
- assert(n > 20 && u.draw_list().as_rects().len == n)
- changed, _, _ = app.dashboard(&u, ui.input_new(mx = 24, my = 113, pressed = true, released = true))
- assert(changed && app.live.controls.dark_mode && u.rect_count() == n + 1)
+ assert(gfx.SdfRect.size==64)
+ app=App{live=default_cfg()}
+ u=ui.new()
+ _=app.dashboard(&u,ui.input_new())
+ n=u.rect_count()
+ assert(n > 20&&u.draw_list().as_rects().len==n)
+ changed,_,_=app.dashboard(&u,ui.input_new(mx=24,my=113,pressed=true,released=true))
+ assert(changed&&app.live.controls.dark_mode&&u.rect_count()==n+1)
 
 test "web_ui keeps a held slider across renderer changes":
- app = App{live = default_cfg(), gpu = true}
- u = ui.new()
- _ = app.dashboard(&u, ui.input_new(mx = 180, my = 33, down = true, pressed = true))
- active = u.active
- before = app.live.controls.volume
- assert(active != 0)
- app.gpu = false
- changed, _, _ = app.dashboard(&u, ui.input_new(mx = 245, my = 33, down = true))
- assert(changed && u.active == active && app.live.controls.volume > before)
+ app=App{live=default_cfg(),gpu=true}
+ u=ui.new()
+ _=app.dashboard(&u,ui.input_new(mx=180,my=33,down=true,pressed=true))
+ active=u.active
+ before=app.live.controls.volume
+ assert(active!=0)
+ app.gpu=false
+ changed,_,_=app.dashboard(&u,ui.input_new(mx=245,my=33,down=true))
+ assert(changed&&u.active==active&&app.live.controls.volume > before)
