@@ -468,8 +468,8 @@ def check_load_traps(qq: Path, node: str, target: str, root: Path):
     driver = root / "load_traps.qq"
     driver.write_text(LOAD_TRAP_DRIVER)
     binary = root / "load_traps"
-    command = [str(qq), "build", "-t", target, "-o", str(binary), str(driver),
-               str(ROOT / "selfhost/src/wasm_peep.qq")]
+    command = [str(qq), "build", "-t", target, "-o", str(binary),
+               str(ROOT / "selfhost/src/wasm_peep.qq"), str(driver)]
     environment = dict(os.environ, QQ_STD=str(ROOT / "std"))
     subprocess.run(command, cwd=ROOT, env=environment, check=True, timeout=60)
     subprocess.run([str(binary), *(item["path"] for item in fixtures)],
