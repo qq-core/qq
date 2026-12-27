@@ -51,3 +51,9 @@ imm_code(op,n uint,flip bool=false) uint:
  if base==0: return NO
  enc=encode_logical_imm(n)
  if enc==NO: NO else: base|(enc<<10)
+
+// CMN with a nonzero magnitude gives the same flags as CMP with its negation.
+cmp_imm_code(n uint) uint:
+ neg=n>>63!=0
+ enc=encode_add_sub_imm(if neg: 0-n else: n)
+ if enc==NO: NO else: enc|(if neg: 0xb1000000 else: 0xf1000000)

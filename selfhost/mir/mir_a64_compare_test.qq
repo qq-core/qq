@@ -1,0 +1,22 @@
+import ast;import chk;import lex;import prs;import tys
+import a64_asm as arm;import mir_a64
+
+struct Arm: sm const *tys.Sema,a arm.Asm,release,unchecked,has_trap bool
+Arm.close() uses alloc: a.close()
+
+test "AArch64 MIR compares wrapped unsigned immediates without materializing a constant":
+ src=r"below(x uint) bool: x<0xffffffffffffffff
+choose(x,a,b uint) uint:
+ if x>=0xffffffffff001000: return a+19
+ b^x
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="compare.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"compare",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for i,imm in [0x00000400,0x007ffc00]:
+  use a=Arm{sm=&sm release=true}
+  assert(mir_a64.typed(&a,i))
+  assert(a.a.words[0]==(0xb100001f|imm) as word)

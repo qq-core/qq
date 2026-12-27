@@ -57,13 +57,13 @@ Emit.unless(op,x,y uint) uint uses alloc:
 
 Emit.imm_ok(op,n uint,branch bool) bool:
  if op==INDEX: return n<4096
- if ast.is_cmp(op): return encode_add_sub_imm(n)!=ast.NO
+ if ast.is_cmp(op): return a64_scalar.cmp_imm_code(n)!=ast.NO
  if op==ast.BO_MUL: return popcnt(n)==1||popcnt(n-1)==1
  if op in ast.BO_SHL,ast.BO_SHR: return true
  a64_scalar.imm_code(op,n,true)!=ast.NO
 
 Emit.cmp_constant(op,x,n uint) uint uses alloc:
- a.alu_imm(0xf1000000,31,x,encode_add_sub_imm(n))
+ a.alu_imm(a64_scalar.cmp_imm_code(n),31,x,0)
  a64_scalar.int_cc(op,false)
 Emit.unless_imm(op,x,n uint) uint uses alloc:
  if op==INDEX:
