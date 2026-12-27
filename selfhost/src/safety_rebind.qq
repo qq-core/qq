@@ -1,0 +1,180 @@
+/// Follow pointer fields in wrapper literals and track writes through them.
+import ast.*;import safety_state.*;import tys.*
+
+// A copied pointer keeps its parameter origin.
+_path(sm *Sema,id uint) bool:
+ while id!=NO&&sm.ctx.exprs[id].kind==EK_FIELD: id=sm.ctx.exprs[id].a
+ id!=NO&&sm.ctx.exprs[id].kind<=EK_IDENT
+
+// Neither the use nor its arguments may rebind a field before it is read.
+immediate(sm *Sema,next uint) bool:
+ ctx=sm.ctx;n=&ctx.stmts[next]
+ if n.kind==SK_ASSIGN: return _path(sm,n.a)&&_path(sm,n.c)
+ if n.kind==SK_DECL: return _path(sm,n.b)
+ if !(n.kind in SK_RETURN,SK_EXPR)||n.a==NO: return false
+ e=&ctx.exprs[n.a]
+ if e.kind!=EK_CALL: return _path(sm,n.a)
+ if !(sm.einfo[e.a].rk in RK_FN,RK_METHOD)||!_path(sm,e.a): return false
+ for i..e.ival: if !_path(sm,ctx.cargs[e.d+i].val): return false
+ true
+
+_literal(fl *safety_sum.FlowCtx,id uint) uint:
+ sm=fl.sm;ctx=sm.ctx
+ if ctx.exprs[id].kind==EK_STRUCT: return id
+ if fl.record==0||sm.einfo[id].rk!=RK_LOCAL: return NO
+ sid=fl.record-1;s=&ctx.stmts[sid]
+ local=if s.kind==SK_DECL: sm.sinfo[sid].var_id else: sm.einfo[s.a].r1
+ if local!=sm.einfo[id].r1: return NO
+ if s.kind==SK_DECL: s.b else: s.c
+
+_argument(sm *Sema,lit,idx uint,setter bool) uint:
+ ctx=sm.ctx;e=&ctx.exprs[lit];order=sm.einfo[lit].ord_s;arg=NO
+ for i..e.c:
+  val=ctx.lfields[e.b+i].val
+  addr=setter&&ctx.exprs[val].kind==EK_ADDROF&&sm.einfo[ctx.exprs[val].a].rk==RK_LOCAL
+  if !addr&&!_path(sm,val): return NO
+  slot=if order==0: i else: sm.tids[order+i]
+  if slot==idx&&(addr||(sm.einfo[val].rk in RK_LOCAL,RK_SELF)): arg=val
+ if arg==NO: return NO
+ a=&sm.einfo[arg]
+ if a.ty!=NO&&sm.is_ptr(a.ty): arg else: NO
+
+pointer(fl *safety_sum.FlowCtx,id uint) uint:
+ sm=fl.sm;ei=&sm.einfo[id]
+ if ei.rk!=RK_FIELD||ei.ty==NO||!sm.is_ptr(ei.ty): return NO
+ lit=_literal(fl,sm.ctx.exprs[id].a)
+ if lit==NO: return NO
+ _argument(sm,lit,ei.r2,false)
+
+// For a single write through self.a, keep the destination separate from a
+// possible self.b source. Neither expression can rebind either pointer.
+_indirect(sm *Sema,lit,id uint) uint:
+ if sm.einfo[id].rk!=RK_FIELD: return NO
+ p=sm.ctx.exprs[id].a;ei=&sm.einfo[p]
+ if ei.ty==NO||!sm.is_ptr(ei.ty): return NO
+ if !safety_cursor.self_field(sm,p): return NO
+ _argument(sm,lit,ei.r2,true)
+
+setter(fl *safety_sum.FlowCtx,recv,fid,n uint) (uint,uint):
+ sm=fl.sm;f=&sm.fns[fid];start=f.par_s
+ if f.recv==NO||n!=f.par_n||n>1||f.ret!=T_VOID||f.has_trust||f.has_arena_trust: return (NO,NO)
+ sid=safety_pointer.single_body(sm,fid)
+ if sid==NO: return (NO,NO)
+ s=sm.ctx.stmts[sid]
+ if s.kind!=SK_ASSIGN||s.b!=AO_SET: return (NO,NO)
+ ty=sm.einfo[s.a].ty
+ if ty==NO||ty!=sm.einfo[s.c].ty||!(sm.is_slice_like(ty)||sm.is_ptr(ty)): return (NO,NO)
+ lit=_literal(fl,recv)
+ if lit==NO: return (NO,NO)
+ dst=_indirect(sm,lit,s.a)
+ if n==1&&sm.einfo[s.c].rk==RK_LOCAL&&sm.fparams[start].ty==ty: return (dst,NO)
+ if n==0:
+  src=_indirect(sm,lit,s.c)
+  if src!=NO: return (dst,src)
+ (NO,NO)
+
+// A direct &p in a fresh wrapper identifies one whole local. Borrow edges
+// alone cannot prove this: projections and merged alternatives can be absent.
+struct PointerSlot: wrapper,off,target uint
+
+forget_slot(sc *SCtx,v uint):
+ slots=&sc.dl.pointer_slots;i=slots.len
+ while i>0:
+  i--
+  if slots[i].wrapper==v: _=slots.swap_remove(i)
+
+_literal_slot(sc *SCtx,v,lit uint) ?PointerSlot uses alloc:
+ sm=sc.sm;ty=sm.einfo[lit].ty
+ if sc.in_trust||sc.fn_has_mem||sc.defer_base!=0||ty==NO||sm.tys[ty].kind!=K_STRUCT: return none
+ si=sm.structs[sm.tys[ty].a]
+ field=NO
+ for i..si.f_n:
+  ft=sm.sfields[si.f_s+i].ty
+  if T_BOOL<=ft<=T_F64: continue
+  if field!=NO||ft==NO||!sm.is_ptr(ft)||sm.is_const_ptr(ft): return none
+  pt=sm.tys[ft].a
+  if pt==NO||!sm.is_ptr(pt)||sm.is_const_ptr(pt)||!(T_BOOL<=sm.tys[pt].a<=T_F64): return none
+  field=i
+ if field==NO||sc.sum.is_owning_ty(sm,ty): return none
+ arg=_argument(sm,lit,field,true)
+ if arg==NO||sm.ctx.exprs[arg].kind!=EK_ADDROF: return none
+ dest=sm.einfo[sm.ctx.exprs[arg].a];f=sm.sfields[si.f_s+field]
+ if dest.rk!=RK_LOCAL||dest.ty!=sm.tys[f.ty].a||dest.r1>=sc.is_param.len||sc.is_param[dest.r1]!=0: return none
+ PointerSlot{v f.off dest.r1}
+
+_remember(sc *SCtx,slot PointerSlot) uses alloc:
+ forget_slot(sc,slot.wrapper)
+ sc.dl.pointer_slots.push(slot)
+
+bind_slot(sc *SCtx,v,lit uint) uses alloc:
+ if slot=_literal_slot(sc,v,lit): _remember(sc,slot)
+
+_slot_ready(sc *SCtx,st *State,v uint) bool:
+ if v>=st.flags.len||(st.flags[v] & (FL_MOVED|FL_RAII|FL_STORED))!=0: return false
+ if v<st.inv_own.len&&st.inv_own[v].own!=NO: return false
+ for e in st.arena: if e.src==v: return false
+ for e in st.glob_alias: if e.src==v: return false
+ !state_is_path_closed(sc,st,v,"")&&!state_is_path_deferred(sc,st,v,"")
+
+_slot(sc *SCtx,st *State,arg uint) ?PointerSlot uses alloc:
+ sm=sc.sm
+ if sm.ctx.exprs[arg].kind==EK_STRUCT: return _literal_slot(sc,NO,arg)
+ if sm.einfo[arg].rk!=RK_LOCAL: return none
+ w=sm.einfo[arg].r1
+ for slot in sc.dl.pointer_slots:
+  if slot.wrapper!=w: continue
+  for e in st.borrows:
+   if e.src==w&&e.own==slot.target&&!e.inherited: return slot
+ none
+
+struct Rebind: slot PointerSlot,src,owners uint,escape,param bool
+
+// Only an unconditional *w.field = src can replace the old binding. Take
+// the source's facts from argument evaluation, before ordinary invalidation.
+rebind(sc *SCtx,st *State,id,fid,om,am uint) ?Rebind uses alloc:
+ if sc.in_trust||sc.fn_has_mem||sc.defer_base!=0: return none
+ sm=sc.sm;ctx=sm.ctx;f=&sm.fns[fid]
+ if f.recv!=NO||f.par_n!=2||f.ret!=T_VOID||f.fallible||f.err_n!=0: return none
+ if f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff)&EFF_MEM)!=0: return none
+ sid=safety_pointer.single_body(sm,fid)
+ if sid==NO: return none
+ s=ctx.stmts[sid]
+ if s.kind!=SK_ASSIGN||s.b!=AO_SET||ctx.exprs[s.a].kind!=EK_DEREF: return none
+ field=ctx.exprs[s.a].a;dst=sm.einfo[field];rhs=sm.einfo[s.c]
+ if dst.rk!=RK_FIELD||rhs.rk!=RK_LOCAL||sm.einfo[s.a].ty!=rhs.ty: return none
+ base=sm.einfo[ctx.exprs[field].a]
+ if base.rk!=RK_LOCAL||base.r1>=2||rhs.r1!=1-base.r1: return none
+ if !sc.sum.stores_into(fid,base.r1+1,rhs.r1+1): return none
+ wi=if safety_util.arg_to_param(sm,id,0)==base.r1: 0 else: 1
+ j=1-wi;start=ctx.exprs[id].d
+ if safety_util.arg_to_param(sm,id,wi)!=base.r1||safety_util.arg_to_param(sm,id,j)!=rhs.r1: return none
+ if ctx.cargs[start+wi].is_def||ctx.cargs[start+j].is_def: return none
+ arg=ctx.cargs[start+wi].val;src=ctx.cargs[start+j].val
+ ty=sm.einfo[arg].ty
+ if ty!=base.ty||ty==NO||sm.tys[ty].kind!=K_STRUCT: return none
+ if sm.tys[ty].a!=dst.r1||sm.einfo[src].ty!=rhs.ty: return none
+ slot=_slot(sc,st,arg) else return none
+ if slot.off!=sm.sfields[sm.structs[dst.r1].f_s+dst.r2].off: return none
+ v=slot.target
+ if !_slot_ready(sc,st,v)||(slot.wrapper!=NO&&!_slot_ready(sc,st,slot.wrapper)): return none
+ from=sm.einfo[safety_util.unwrap_addr(ctx,src)]
+ if from.rk!=RK_LOCAL||from.r1==v||!_slot_ready(sc,st,from.r1): return none
+ idx=om+j
+ if sc.c_oan[idx]!=0: return none
+ for i..sc.c_obn[idx]:
+  owner=sc.c_bp[sc.c_obs[idx]+i]
+  if owner==v||owner==slot.wrapper: return none
+ sc.dl.proof_uses++
+ escape=(am&(1<<j))!=0
+ Rebind{slot src idx escape safety_view.is_param_alias_expr(sc,st,src)}
+
+apply_rebind(sc *SCtx,st *State,r Rebind) uses alloc:
+ // Keep the call's escape checks and every other invalidation in force.
+ use own=own_new()
+ start=sc.c_obs[r.owners];n=sc.c_obn[r.owners]
+ own.b.extend_slice(sc.c_bp[start..start+n])
+ state_bind_ref(st,r.slot.target,r.escape,r.param,&own)
+ if n!=0: safety_pointee.mark_inherited(sc,st,r.src,n)
+ bind_globals(sc,r.slot.target,r.src,st)
+ // The callee wrote through the field of a copy, leaving the wrapper intact.
+ if r.slot.wrapper!=NO: _remember(sc,r.slot)
