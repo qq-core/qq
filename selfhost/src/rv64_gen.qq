@@ -183,6 +183,7 @@ _emit_fn(g *RGen, fid uint):
   g.rt_used |= 1 << RT_CAPTURE_PROC
   emit_call_fix(&g.a, FX_RT, RT_CAPTURE_PROC, true); return
  if rv64_tco.try_emit_shrinkwrap(g, fid): return
+ wide=bk_scan.widen(g.sm,fid,g.release&&!g.a.bt.active&&!g.is_raw,true)
  hs = rv_reg.plan_fn(g, fid)
  tco_k = rv64_tco.setup_tco_acc(g, fid)
  nslots = (if hs: 1 else: 0) + (if f.recv != NO: 1 else: 0) + f.par_n
@@ -197,6 +198,7 @@ _emit_fn(g *RGen, fid uint):
   g.clean.len = 0; g.loops.len = 0; g.brks.len = 0; g.cnts.len = 0
   g.tcur = t0; g.tmax = m0; g.tpin = p0
   _emit_fn_once(g, fid, f, hs, any_agg, false, tco_k)
+ if mark=wide: bk_scan.restore(g.sm,fid,f,mark)
  g.tco_pos = NO; g.tco_acc_reg = 0
 
 _emit_init(g *RGen, glive const []bool):

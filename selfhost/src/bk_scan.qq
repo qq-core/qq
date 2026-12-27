@@ -58,6 +58,67 @@ pkg direction(sm *Sema,fid uint) ?bool:
  if dec.kind!=SK_INCDEC||dec.flag||!is_local(sm,dec.a,2)||!_hit(sm,lp.b+1,2): return none
  true
 
+pkg struct ScanMark: exprs,stmts,ids,args,types uint
+
+pkg restore(sm *Sema,fid uint,f FnInfo,m ScanMark):
+ sm.fns[fid]=f;sm.ctx.exprs.len=m.exprs;sm.einfo.len=m.exprs;sm.ctx.stmts.len=m.stmts;sm.sinfo.len=m.stmts
+ sm.ctx.ids.len=m.ids;sm.ctx.cargs.len=m.args;sm.tys.len=m.types
+
+// Skip only full words without matches. The original loop selects the first or last
+// matching byte even when the subtraction borrows into an adjacent lane.
+_word_local(sm *Sema,lid,value uint) uint uses alloc:
+ typed.stmt(sm,Stmt{kind=SK_DECL a=NO b=value},StmtInfo{var_id=lid var2_id=NO var_ty=T_U64 is_new=true extra=NO})
+
+pkg widen(sm *Sema,fid uint,enabled,align bool) ?ScanMark uses alloc mem:
+ if !enabled||sm.fns[fid].nlocals!=3||sm.ctx.exprs.len!=sm.einfo.len||sm.ctx.stmts.len!=sm.sinfo.len: return none
+ rev=direction(sm,fid)?
+ mark=ScanMark{sm.ctx.exprs.len,sm.ctx.stmts.len,sm.ctx.ids.len,sm.ctx.cargs.len,sm.tys.len}
+ // Temporary pointer types stay out of the shared interning table.
+ sm.tys.push(Ty{kind=K_PTR a=T_U8 flag=true});sm.tys.push(Ty{kind=K_PTR a=T_U64 flag=true})
+ f=sm.fns[fid];start=f.body_s;tail=sm.ctx.ids[start+f.body_n-2]
+ idx=typed.local(sm,2,T_U64,"")
+ ch=typed.local(sm,1,T_U8,"");src=typed.local(sm,0,sm.fparams[f.par_s].ty,"")
+ zero=typed.integer(sm,0,T_U64);step=typed.integer(sm,8,T_U64)
+ one=typed.integer(sm,0x0101010101010101,T_U64);init_one=_word_local(sm,6,one);ones=typed.local(sm,6,T_U64,"")
+ shift=typed.integer(sm,7,T_U64);high=typed.binary(sm,BO_SHL,ones,shift,T_U64)
+ init=sm.ctx.ids[start];room=idx;lp=sm.ctx.stmts[tail]
+ if !rev:
+  init=_word_local(sm,2,zero)
+  room=typed.binary(sm,BO_SUB,lp.b,idx,T_U64)
+  lp.a=idx;tail=typed.stmt(sm,lp,sm.sinfo[tail])
+ c=typed.cast(sm,ch,T_U64);pattern=typed.binary(sm,BO_MUL,c,ones,T_U64);pat=_word_local(sm,3,pattern)
+ ptr=sm.add_typed_expr(Expr{kind=EK_FIELD a=src s="ptr"},ExprInfo{ty=mark.types rk=RK_SLICE_PTR iface_impl=NO})
+ p=typed.cast(sm,ptr,T_U64);base=_word_local(sm,5,p);base_id=typed.local(sm,5,T_U64,"")
+ off=if rev: typed.binary(sm,BO_SUB,idx,step,T_U64) else: idx
+ addr=typed.binary(sm,BO_ADD,base_id,off,T_U64)
+ ap=typed.cast(sm,addr,mark.types+1);load_word=typed.builtin(sm,BI_LOAD,"load",[ap],T_U64)
+ pat_id=typed.local(sm,3,T_U64,"");v=typed.binary(sm,BO_XOR,load_word,pat_id,T_U64);read=_word_local(sm,4,v)
+ x=typed.local(sm,4,T_U64,"")
+ inv=sm.add_typed_expr(Expr{kind=EK_UNARY a=UO_BNOT b=x},ExprInfo{ty=T_U64 iface_impl=NO})
+ diff=typed.binary(sm,BO_SUB,x,ones,T_U64);hits=typed.binary(sm,BO_AND,diff,inv,T_U64)
+ lanes=typed.binary(sm,BO_AND,hits,high,T_U64);cond=typed.binary(sm,BO_EQ,lanes,zero,T_BOOL)
+ empty=StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO}
+ check=typed.stmt(sm,Stmt{kind=SK_GUARD a=cond b=GK_BREAK c=NO},empty)
+ advance=typed.stmt(sm,Stmt{kind=SK_ASSIGN a=idx b=if rev: AO_SUB else: AO_ADD c=step},empty)
+ body=sm.ctx.ids.len;sm.ctx.ids.push(read);sm.ctx.ids.push(check);sm.ctx.ids.push(advance)
+ enough=typed.binary(sm,BO_GE,room,step,T_BOOL)
+ word_loop=typed.stmt(sm,Stmt{kind=SK_WHILE a=enough b=body c=3},empty)
+ prefix=NO
+ if align:
+  // Peel single bytes until the next word is naturally aligned.
+  edge=typed.binary(sm,BO_ADD,base_id,idx,T_U64)
+  mask=typed.binary(sm,BO_AND,edge,shift,T_U64)
+  mis=typed.binary(sm,BO_NE,mask,zero,T_BOOL);peel=typed.binary(sm,BO_LAND,enough,mis,T_BOOL)
+  pair=lp.b
+  if !rev:
+   pair=sm.ctx.ids.len;hit=sm.ctx.ids[lp.c];sm.ctx.ids.push(hit)
+   inc=typed.stmt(sm,Stmt{kind=SK_INCDEC a=idx flag=true},empty);sm.ctx.ids.push(inc)
+  prefix=typed.stmt(sm,Stmt{kind=SK_WHILE a=peel b=pair c=2},empty)
+ sm.fns[fid].body_s=sm.ctx.ids.len;sm.fns[fid].body_n=if align: 8 else: 7;sm.fns[fid].nlocals=7
+ end=sm.ctx.ids[start+f.body_n-1]
+ for id in [init,base,prefix,init_one,pat,word_loop,tail,end] {if id!=NO: sm.ctx.ids.push(id)}
+ mark
+
 pkg reverse(sm *Sema,cur_fn,eid uint) ?bool:
  ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
  if ex.kind!=EK_CALL||ex.ival!=2||ei.fallible||ei.rk==RK_PUSH_FSTR: return none
