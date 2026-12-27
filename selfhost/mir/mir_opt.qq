@@ -168,7 +168,9 @@ _facts(m *Mir,kind uint) uses alloc:
  use seen=vec.zeros<bool>(m.blocks.len)
  use dest=vec.zeros<uint>(if kind==NONZERO: 0 else: m.code.len)
  use d=Dependencies{}
+ use rs=vec.new<Range>()
  for bi..m.blocks.len:
+  if rs.len!=0: rs.clear()
   b=m.blocks[bi]
   for arm..edges(b.term):
    e=edge_at(b.term,arm);dst=m.blocks[e.target]
@@ -180,7 +182,7 @@ _facts(m *Mir,kind uint) uses alloc:
     if param.ty!=NUM: continue
     proof=if first: kind else: claim(param,kind)
     if proof==CHECKED: continue
-    text,parent,limit=evidence(m,b.term,arm,a,proof)
+    text,parent,limit=edge_evidence(m,&b,arm,a,proof,&rs)
     if first:
      if text==ABSENT: continue
      if kind==NONZERO: m.code[id].nonzero=true

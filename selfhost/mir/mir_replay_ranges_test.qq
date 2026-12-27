@@ -71,3 +71,20 @@ test "an inclusive lower bound needs a positive literal on every incoming arm":
   assert(mir_replay.verify(&m)==none)
   m.code[i]=v
  assert(guards==2&&divs==1&&mir_replay.verify(&m)!=none)
+
+test "a transported range starts fresh on each predecessor":
+ src="f(d uint,pick bool) uint:\n x=if pick: 3<<(d&31) else: (~0)>>(d&63)\n 84/x\n"
+ use bodies=mir_source.parse(src) else {assert(false);return}
+ use m=mir_opt.optimize(&bodies[0]) else {assert(false);return}
+ shifts=0;divs=0
+ for i..m.code.len:
+  v=m.code[i]
+  if v.op==BO_DIV {assert(v.proof==GUARD);divs++}
+  if !(v.op in BO_SHL,BO_SHR): continue
+  shifts++
+  lit=m.code[v.x]
+  assert(lit.op==LIT)
+  m.code[v.x].x=if v.op==BO_SHL: 1<<63 else: 1
+  assert(mir_replay.verify(&m)==none)
+  m.code[v.x]=lit
+ assert(shifts==2&&divs==1&&mir_replay.verify(&m)!=none)

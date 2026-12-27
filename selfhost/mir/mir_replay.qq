@@ -121,11 +121,25 @@ pkg carries(m const *Mir,e Edge,dst Block,v Inst,proof,text uint) bool:
  id=if proof==LT_LEN: v.y-1 else: v.x
  text==m.args[e.first+(id-dst.first)]
 
+// A computed argument can survive reuse in another block. Replay the
+// source block once for both arms. Parameters start at the full range,
+// independent of the incoming claims currently being checked.
+pkg edge_evidence(m const *Mir,b const *Block,arm,arg,proof uint,rs *Vec<Range>) (uint,uint,word) uses alloc:
+ text,parent,limit=evidence(m,b.term,arm,arg,proof)
+ if proof==NONZERO&&text==ABSENT:
+  op=m.code[arg].op
+  if binary(op)||immediate(op):
+   fill_prefix(m,rs,b.first,b.end)
+   if rs[arg-b.first].lo!=0: return (0,ABSENT,0)
+ (text,parent,limit)
+
 // Validate every arm, including duplicate targets and loop back edges.
 _incoming(m const *Mir) bool uses alloc:
  use seen=vec.zeros<bool>(m.blocks.len)
+ use rs=vec.new<Range>()
  next=0
  for bi,b in m.blocks:
+  if rs.len!=0: rs.clear()
   if bi!=0&&!seen[bi]: return false
   for arm..edges(b.term):
    e=edge_at(b.term,arm)
@@ -139,7 +153,7 @@ _incoming(m const *Mir) bool uses alloc:
      for kind in [LE_LEN,LT_LEN,NONZERO]:
       proof=claim(param,kind)
       if proof==CHECKED: continue
-      text,_,limit=evidence(m,b.term,arm,arg,proof)
+      text,_,limit=edge_evidence(m,&b,arm,arg,proof,&rs)
       if !carries(m,e,dst,param,proof,text): return false
       if kind==LT_LEN&&param.offset_limit>limit: return false
    next+=e.count
