@@ -190,17 +190,22 @@ The audit counts source declarations and calls, including unused code. Its JSON 
 
 ### Typed error payloads (`Evolving`)
 
-Both compilers check typed error payloads. Save this as `offset.qq` and run `qq sigs --json offset.qq`.
+An error can carry the byte offset where parsing stopped. Save this as `offset.qq` and run `qq run offset.qq`.
 
 ```qq
 type Read=eof|bad(uint)
 read() uint!Read: fail bad(3)
-recover() uint: read() !bad(n): n !eof: 0
+recover() uint: read() catch {bad(n): n,eof: 0}
+main(): assert(recover()==3)
 ```
 
-Each entry in `err_aliases` has a `name` and a `tags` array. Here `Read` has `"tags":["bad","eof"]` and `read` has `"errs":["bad","eof"]`. Both include `"err_payloads":{"bad":"uint"}`. This optional object maps only tags with payloads to their displayed types. Checked generic signatures can keep alias names and type parameters. An unspecified error set can appear as `["*"]`.
+`qq sigs --json offset.qq` lists the tags and their payload types. Here `Read` has `"tags":["bad","eof"]` and `read` has `"errs":["bad","eof"]`. Both include `"err_payloads":{"bad":"uint"}`. This optional object maps only tags with payloads to their displayed types. Checked generic signatures can keep alias names and type parameters. An unspecified error set can appear as `["*"]`.
 
-`build`, `run` and `test` reject payload declarations and `fail tag(value)` in any loaded module, even in unused code. This includes interpreter runs. `qq test --json` reports a failed `<compile>` case.
+A payload can be a number, a record, an enum or an owner such as `str.Buf` or `Vec<T>`. Use a self-contained value or static text. Copy borrowed data into an owner before raising the error.
+
+`fail msg(buf)` moves `buf` into the error. `?` passes it on. A handler such as `catch msg(b): b.len` owns `b` and closes it when the handler exits unless it moves the value on. A handler that discards the payload, such as `catch _: 0`, closes it before the handler body runs.
+
+Functions and methods can return typed errors. Callback error sets still require bare tags. A global initializer must handle a typed error with `catch`. If one escapes `main` or a test, the runner closes the payload and reports the tag.
 
 ### `qq map --json` / `qq m --json` (`Stable v0.7+`)
 
