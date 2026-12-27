@@ -181,11 +181,11 @@ static bool skip_line_comment(TSLexer *l) {
     return true;
 }
 
-// Peek through comment lines, but keep the comment nodes in the tree.
+// Peek through blank and comment lines, but keep the comment nodes in the tree.
 static unsigned next_line(TSLexer *l) {
     do {
         unsigned col = spaces(l);
-        if (!skip_line_comment(l)) return col;
+        if (l->lookahead != '\n' && l->lookahead != '\r' && !skip_line_comment(l)) return col;
     } while (newline(l));
     return 0;
 }
@@ -327,7 +327,12 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
     }
     if (valid[INDENT] && valid[DEDENT] && valid[NEWLINE]) return false;
     if (valid[NEXT_FIELD] || valid[NEXT_EFFECT] || valid[PKG_FIELD] || valid[READONLY_FIELD]) {
-        while (l->lookahead == ' ' || l->lookahead == '\t') l->advance(l, true);
+        // After the opening indent or separator, a comment can leave a
+        // newline before the first field. Keep separators between fields.
+        bool first_field = valid[PKG_FIELD] && !valid[NEWLINE];
+        while (l->lookahead == ' ' || l->lookahead == '\t' ||
+               (first_field && (l->lookahead == '\n' || l->lookahead == '\r')))
+            l->advance(l, true);
         if (valid[NEXT_FIELD] && ident_start(l->lookahead)) {
             l->mark_end(l);
             l->result_symbol = NEXT_FIELD;

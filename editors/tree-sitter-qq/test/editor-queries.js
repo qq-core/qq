@@ -73,5 +73,13 @@ module.exports = function checkEditorQueries(parser, file) {
   assert.deepEqual(generic('function.call'), ['count'])
   assert.ok(generic('type').includes('Box'))
 
+  // The indent belongs to the first field, even past blank and comment lines.
+  fs.writeFileSync(file, 'struct Data:\n\n /// Number of entries.\n readonly Count: uint\npkg read(): return\n')
+  output(parse(parser, [file]))
+  const fields = captures('highlights')
+  assert.deepEqual(fields('keyword'), ['struct', 'readonly', 'pkg', 'return'])
+  assert.deepEqual(fields('property'), ['Count'])
+  assert.deepEqual(fields('function'), ['read'])
+
   console.log('editor queries distinguish entry points, calls, names, operators and nested suites')
 }
