@@ -158,28 +158,8 @@ pub(super) fn indexed(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, old: 
     true
 }
 
-// Fixed arrays passed by value live in this frame. Follow the typed borrow
-// through inline fields only. A copied slice field still belongs to the caller.
-pub(super) fn frame_array(c: &Checked, cfg: &Scfg, d: &Dep) -> bool {
-    if !d.lifetime() || root_kind(d.target) != SC_ROOT_PARAM { return false; }
-    let slot = (d.target & 0x00ff_ffff) as usize;
-    let Some(mut ty) = slot.checked_sub(1).and_then(|i| cfg.function(c)?.params.get(i)).map(|p| p.1) else { return false };
-    if !matches!(c.types.get(ty), Ty::Array { .. } | Ty::Struct(_)) { return false; }
-    let Some(op) = cfg.ops.iter().find(|op| op.kind == SC_BORROW && op.subkind == 0 && op.span == d.origin
-        && place_key(cfg, op.place) == d.target) else { return false };
-    let place = cfg.places[op.place as usize];
-    for pr in &cfg.projections[place.projection_start as usize..(place.projection_start + place.projection_len) as usize] {
-        ty = match (pr.kind, c.types.get(ty)) {
-            (SC_PROJ_FIELD, Ty::Struct(id)) => {
-                let Some(field) = c.types.structs[id.0 as usize].fields.get(pr.value as usize) else { return false };
-                field.ty
-            }
-            (SC_PROJ_INDEX, Ty::Array { inner, .. }) => *inner,
-            _ => return false,
-        };
-    }
-    matches!(c.types.get(ty), Ty::Array { .. })
-}
+mod frame;
+pub(super) use frame::frame_array;
 
 // Keep address identity separate from loans carried by the stored value.
 pub(super) fn local_address(deps: &[Dep], key: u64) -> Option<u64> {

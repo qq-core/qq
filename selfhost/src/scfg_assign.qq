@@ -168,13 +168,13 @@ pkg view_slot(sm *Sema,st const *ScfgState,key,arg uint) uint:
  if ty>=sm.tys.len||!(sm.tys[ty].kind in K_SLICE,K_STR,K_BYTES,K_PTR): return NO
  local_address(&st.deps,key)
 
-// A borrow of an inline array parameter points into the current frame.
+// An explicit address or a view into an inline array borrows the parameter slot.
+// Stop at any indirection. Copied descriptors still refer to the caller's storage.
 pkg frame_array(sm *Sema,cfg const *Scfg,d ScfgDep) bool:
  if !dep_lifetime(d)||key_root_kind(d.target)!=SC_ROOT_PARAM||cfg.fn_id>=sm.fns.len: return false
  slot=d.target & 0x00ffffff;f=sm.fns[cfg.fn_id]
  if slot==0||slot>f.par_n: return false
  ty=sm.fparams[f.par_s+slot-1].ty
- if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_STRUCT): return false
  for i..cfg.ops.len:
   op=cfg.ops[i]
   if op.kind!=SC_BORROW||op.subkind!=0||!same_site(op.span,d.origin)||place_key(cfg,op.place)!=d.target: continue
@@ -187,8 +187,38 @@ pkg frame_array(sm *Sema,cfg const *Scfg,d ScfgDep) bool:
     ty=sm.sfields[sm.structs[t.a].f_s+pr.value].ty
    elif pr.kind==SC_PROJ_INDEX&&t.kind==K_ARRAY: ty=t.a
    else: return false
-  return ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY
+  if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY: return true
+  if op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_ADDROF: return false
+  if d.place==place_key(cfg,op.dst)||!scfg_sum_util.is_view_ty(sm,ty): return true
+  return _address_copy(sm,cfg,d,op.dst)
  false
+
+// Follow plain copies back to the borrow, stopping at any load or projection.
+_address_copy(sm *Sema,cfg const *Scfg,d ScfgDep,src uint) bool:
+ key=d.place;target=place_key(cfg,src)
+ for i..cfg.ops.len:
+  if key==NO||key!=key_root_only(key): return false
+  op=cfg.ops[cfg.ops.len-1-i]
+  if place_key(cfg,op.dst)!=key: continue
+  pid=op.src
+  if op.kind in SC_COPY,SC_MOVE:
+   if op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_IDENT: return false
+  elif op.kind==SC_CALL&&op.target==1&&_identity_arg(sm,op.origin_expr): pid=cfg.values[op.aux]
+  elif op.kind!=SC_ASSIGN: return false
+  key=place_key(cfg,pid)
+  if key==target: return true
+ false
+
+// A recursive field can have the same pointer type as its parent.
+_identity_arg(sm *Sema,eid uint) bool:
+ fid=scfg_sum_util.resolved_callee_fid(sm,eid)
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.par_n!=1||f.ret!=sm.fparams[f.par_s].ty||f.fallible||f.err_n!=0: return false
+ if f.req_n!=0||f.ens_n!=0||f.body_n!=1: return false
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if !(st.kind in SK_EXPR,SK_RETURN)||st.a>=sm.ctx.exprs.len: return false
+ sm.ctx.exprs[st.a].kind==EK_IDENT&&sm.einfo[st.a].rk==RK_LOCAL&&sm.einfo[st.a].r1==0
 
 // A definite replacement through an alias reopens the selected field as well.
 pkg replace_owner(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) uses alloc:

@@ -42,6 +42,55 @@ read() uint uses mem:
  write(&e,0)
  *saved
 """, [("E130", 8, 3)]
+    yield from frame_address()
+
+
+def frame_address():
+    yield "scalar_slot", "read(item uint,out *?*uint): *out=&item\n", [("E122", 1, 30)]
+    record = "struct Input: count uint\n"
+    yield "value_slot", record + "read(item Input,out *?*uint): *out=&item.count\n", [("E122", 2, 31)]
+    yield "pointer_field", record + "read(item *Input,out *?*uint): *out=&item.count\n", []
+    yield "global_field", record + """mut saved ?*uint=none
+read(item Input) uses state: saved=&item.count
+""", [("E122", 3, 30)]
+    yield "indirect_global", """import std/str
+struct Input: data str.Buf, count uint
+
+invoke(call fn(Input) uint) uint uses alloc:
+ call(Input{data=str.buf_from("ok")})
+mut saved ?*uint=none
+read(item Input) uint uses state alloc:
+ saved=&item.count
+ item.data.len
+run() uint uses alloc state: invoke(read)
+""", [("E122", 5, 2), ("E122", 8, 2)]
+    yield "descriptors", """struct Data: count *uint, word str, values []uint
+struct Row: cells Data[2]
+read(item Data,out *?*uint): *out=item.count
+text(p *str) str: *p
+caller_data(row Row) str: text(&row.cells[1].word)
+caller_slice(row Row) *uint: &row.cells[0].values[1]
+caller_array(row *Row) **uint: &row.cells[1].count
+slot(row Row) *str: &row.cells[1].word
+direct(p *uint) **uint: &p
+""", [("E122", 8, 1), ("E122", 9, 1)]
+    yield "indexed_forward", """struct Cell: word str
+struct Grid: row Cell[2]
+identity(p *str) *str: p
+value(p *str) str: *p
+copied(g Grid,i uint) *str { p=&g.row[i].word; p }
+relay(g Grid) *str: identity(&g.row[0].word)
+loaded(g Grid) str { p=&g.row[1].word; value(p) }
+known(g Grid) *str { f=identity; f(&g.row[0].word) }
+""", [("E122", 5, 1), ("E122", 6, 1), ("E122", 8, 1)]
+    yield "recursive_field", """struct Item: next *Item, value uint
+next(p *Item) *Item: p.next
+follow(item Item) *Item: next(&item)
+""", []
+    yield "copied_slot", record + """read(item Input,out *?*uint):
+ p=&item.count
+ *out=p
+""", [("E122", 4, 2)]
 
 
 def main():
