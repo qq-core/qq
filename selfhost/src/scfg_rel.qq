@@ -72,7 +72,7 @@ Guard._whole(pid,key uint) bool:
  pid<cfg.places.len && cfg.places[pid].projection_n==0 && root_key(cfg,pid)==key
 
 Guard._stable_limit(key,done,at uint) bool:
- // The end is captured once. Scan all operations lowered before the
+ // Both endpoints are captured once. Scan all operations lowered before the
  // exit block, including writes after the current borrow and in defers.
  for i in at+1..cfg.ops.len:
   op=cfg.ops[i]
@@ -84,10 +84,8 @@ Guard._stable_limit(key,done,at uint) bool:
    if op.subkind==3 || (op.origin_expr<sm.ctx.exprs.len && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF): return false
  true
 
-Guard._range_limit(edge ScfgOp,at uint) ?ScfgBound:
- hi=_operand(edge.origin_expr) else return none
- if hi.is_var && (st.is_addressed(hi.val) || !_stable_limit(hi.val,edge.target2,at)): return none
- hi
+Guard._stable(bound ScfgBound,edge ScfgOp,at uint) bool:
+ !bound.is_var||(!st.is_addressed(bound.val)&&_stable_limit(bound.val,edge.target2,at))
 
 // Require every leaf to be pure, even on the right of a short circuit.
 Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
@@ -171,10 +169,22 @@ _disjoint(p const *Proof,st const *ScfgState,a,b Region) bool:
  if a.point && b.point: return false
  _before(*p,st,b,a) || _empty(*p,st,a) || _empty(*p,st,b)
 
-_range_disjoint(p Proof,st const *ScfgState,a,b Region,index uint,hi ScfgBound) bool:
- i=p._slot(ScfgBound{val=index is_var=true}); n=p._slot(hi)
- if i==NO || n==NO: return false
- p.facts.assume(i,R_LTU,n)
+Guard._range_disjoint(p Proof,a,b Region,index uint,hi ScfgBound,edge ScfgOp,at uint) bool:
+ i=p._slot(ScfgBound{val=index is_var=true})
+ if i==NO: return false
+ if _stable(hi,edge,at):
+  n=p._slot(hi)
+  if n!=NO:
+   p.facts.assume(i,R_LTU,n)
+   if _disjoint(&p,st,a,b): return true
+ if at==0: return false
+ call=cfg.ops[at-1]
+ if call.kind!=SC_CALL||call.subkind!=5||call.block!=edge.block||call.dst!=edge.src: return false
+ lo=_operand(call.origin_expr) else return false
+ if !_stable(lo,edge,at): return false
+ start=p._slot(lo)
+ if start==NO: return false
+ p.facts.assume(start,R_LEU,i)
  _disjoint(&p,st,a,b)
 
 pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
@@ -202,8 +212,11 @@ pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
    if edge.flags==SC_RANGE_GUARD && block==edge.target:
     index=local_root_key(sm,cfg.fn_id,edge.aux)
     if edge.aux>0x00ffffff || key_root_kind(index)!=SC_ROOT_LOCAL || st.is_addressed(index) || !g._unchanged(index): break
-    hi=g._range_limit(edge,stop) else break
-    return _range_disjoint(p,st,a,b,index,hi) && (!p.forked || _range_disjoint(other,st,a,b,index,hi))
+    // A pure end expression preserves the captured start even when taking
+    // an element address hides the length from the upper-bound proof.
+    hi=g._operand(edge.origin_expr) else break
+    if !g._range_disjoint(p,a,b,index,hi,edge,stop): return false
+    return !p.forked||g._range_disjoint(other,a,b,index,hi,edge,stop)
    if edge.flags!=SC_GUARD: break
    truth=block==edge.target
    if !p.forked: other=p

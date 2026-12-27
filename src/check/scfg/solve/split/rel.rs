@@ -86,18 +86,32 @@ impl Guard<'_> {
         }
     }
 
-    fn range(&self, edge: ScfgOp, at: usize) -> Option<(Bound, Bound)> {
+    fn range(&self, edge: ScfgOp, at: usize) -> Option<(Bound, Option<Bound>)> {
         let index = (u64::from(SC_ROOT_LOCAL) << 56) | u64::from(edge.aux);
         if edge.aux > 0x00ff_ffff || self.st.is_addressed(index) || !self.unchanged(index) { return None; }
+        // Reading the end must be pure so the start still names the captured value.
+        // Taking an element address can hide the length without invalidating the start.
         let hi = self.operand(ExprId(edge.origin_expr))?;
-        if hi.variable && (self.st.is_addressed(hi.val) || !self.stable_limit(hi.val, edge.target2, at)) {
+        Some((Bound { val: index, variable: true }, self.stable(hi, edge, at)))
+    }
+
+    fn stable(&self, bound: Bound, edge: ScfgOp, at: usize) -> Option<Bound> {
+        if bound.variable && (self.st.is_addressed(bound.val) || !self.stable_limit(bound.val, edge.target2, at)) {
             return None;
         }
-        Some((Bound { val: index, variable: true }, hi))
+        Some(bound)
+    }
+
+    fn range_start(&self, edge: ScfgOp, at: usize) -> Option<Bound> {
+        let call = self.cfg.ops.get(at.checked_sub(1)?)?;
+        if call.kind != SC_CALL || call.subkind != 5 || call.block != edge.block || call.dst != edge.src {
+            return None;
+        }
+        self.stable(self.operand(ExprId(call.origin_expr))?, edge, at)
     }
 
     fn stable_limit(&self, key: u64, done: u32, at: usize) -> bool {
-        // The end is captured once. Scan all operations lowered before the
+        // Both endpoints are captured once. Scan all operations lowered before the
         // exit block, including writes after the current borrow and in defers.
         let whole = |p| self.cfg.places.get(p as usize).is_some_and(|s| s.projection_len == 0)
             && root_key(self.cfg, p) == key;
@@ -254,8 +268,13 @@ pub(super) fn prove(c: &Checked, cfg: &Scfg, st: &State, a: &Region, b: &Region)
             if edge.flags == SC_RANGE_GUARD && block == edge.target {
                 let Some((i, hi)) = guard.range(edge, stop) else { break };
                 let within = |mut p: Proof| {
-                    let (Some(x), Some(y)) = (p.slot(i), p.slot(hi)) else { return false };
-                    p.facts.assume(x, Rel::LtU, y);
+                    let Some(x) = p.slot(i) else { return false };
+                    if let Some(y) = hi.and_then(|v| p.slot(v)) {
+                        p.facts.assume(x, Rel::LtU, y);
+                        if disjoint(p) { return true; }
+                    }
+                    let Some(lo) = guard.range_start(edge, stop).and_then(|v| p.slot(v)) else { return false };
+                    p.facts.assume(lo, Rel::LeU, x);
                     disjoint(p)
                 };
                 return within(proof) && (!proof.forked || within(other));
