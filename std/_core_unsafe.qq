@@ -90,6 +90,14 @@ pkg seal(p const *cell.SyncCell<uint>) uses sync:
   cur=word_load(p)
   if (cur&CLOSED)!=0||word_cas(p,cur,cur|CLOSED)==cur: return
 
+// The caller must check that the live slot contains a payload before casting.
+// Its payload starts at the slot address. Both pointer types must have the same access and payload type.
+pkg opt_payload<T,P,R>(slot P) R:
+ if (mem.Uninit<(P,R)>.type_id!=mem.Uninit<(*?T,*T)>.type_id&&
+  mem.Uninit<(P,R)>.type_id!=mem.Uninit<(const *?T,const *T)>.type_id):
+  comptime_error("optional payload pointers require matching access and payload type")
+ trust {slot as R}
+
 // Raw storage never owns its elements. The owner checks the element
 // count, initializes slots and retires all live values before release.
 // Zero-sized slots have no backing allocation, even when they have destructors.

@@ -2,17 +2,15 @@
 
 import std/_core_unsafe as raw
 
-// The compiler puts the payload at the start of the slot. Check the tag before casting.
-
 /// Borrows a read-only pointer to the optional payload. Finish using it before replacing or moving the slot.
 as_ref<T>(slot const *?T) ?const *T:
  if *slot==none: return none
- trust {slot as const *T}
+ raw.opt_payload<T,const *?T,const *T>(slot)
 
 /// Borrows a mutable pointer to the optional payload. Finish using it before replacing or moving the slot.
 as_mut<T>(slot *?T) ?*T:
  if *slot==none: return none
- trust {slot as *T}
+ raw.opt_payload<T,*?T,*T>(slot)
 
 /// Move the payload out of an optional slot and leave it empty.
 take<T>(slot *?T) ?T: raw.replace<?T>(slot,none)
