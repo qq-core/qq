@@ -17,8 +17,7 @@ from verify_output import PROBE_QQ, parse_elf64_text, text_entry_word
 from wasm_wasi import imports, leb, name, sections
 
 
-EXTRA = """
-struct Record: x uint, ok bool, unused,y uint
+EXTRA = """struct Record: x uint,ok bool,unused,y uint
 rotate_fields(r Record,s Record,k uint) uint:
  x=r.x
  y=s.y
@@ -31,6 +30,14 @@ read_field(r Record,s str,i uint) uint:
 wide(a,b,c,d,e,f,g,h uint,r Record,z uint) uint:
  n=if r.ok: r.x else: r.y
  (a*b+c*d+e*f+g*h+n)^(z<<3)
+stack_pair(a,b,c,d,e,f,i,j uint,s const []byte,r Record) uint:
+ n=a*b+c*d+e*f
+ if r.ok:
+  q=n/r.x
+  return q^((s[i] as uint)<<8)^(s[j] as uint)
+ x=s[i] as uint
+ y=s[j] as uint
+ (n+(x<<8)+y)/r.y
 """
 RECORDS = ((0xdeadc0de01010202, 1, 0), (0, 0, 0x9000000000000004), (0, 1, 79), (7, 0, 0), (19, 0, 3))
 # The bool has nonzero padding. Reading it as a word changes the branch.
@@ -59,6 +66,23 @@ def cases():
         for tail in (2, (1 << 61) | (1 << 47), MASK):
             args = (*range(1, 9), i, tail)
             yield base + 2, args, 0, ((100 + (x if ok else y)) ^ (tail << 3)) & MASK
+
+        # The stack supplies two different descriptors. Division precedes
+        # both loads on the true arm and follows both on the false arm.
+        # -43 + 12 + 30 wraps to MASK, so adding a nonzero byte pair wraps again.
+        last = len(DATA) - 1
+        for view, first, second in (
+            (0, 0, 0), (0, 1, last), (0, last, 1), (1, 0, 0),
+            (0, len(DATA), 0), (0, 0, len(DATA)), (0, 1 << 32, 1), (0, 1, 1 << 32), (0, MASK, 0), (0, 0, MASK),
+        ):
+            args = (MASK, 43, 3, 4, 5, 6, first, second, view, i)
+            bounds = view == 1 or max(first, second) >= len(DATA)
+            if bounds or d == 0:
+                trap = 16 if (ok and d == 0) or not bounds else 5
+                yield base + 3, args, trap, 0
+            else:
+                pair = (DATA[first] << 8) | DATA[second]
+                yield base + 3, args, 0, (MASK // d) ^ pair if ok else ((MASK + pair) & MASK) // d
 
 
 def arguments(kinds, args, views, records):
