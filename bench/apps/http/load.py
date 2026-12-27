@@ -67,7 +67,7 @@ def server(measure, exe, cpus, result):
 
 def validate(measure, exe, cpus, cases):
     with server(measure, exe, cpus, {}) as port:
-        fixed = contract(port)
+        fixed = contract(port, check_rejection_head=exe.name == "qq")
     with server(measure, exe, cpus, {}) as port:
         exact = check_workloads(port, cases)
     return sha256(bytes.fromhex(fixed) + bytes.fromhex(exact)).hexdigest()

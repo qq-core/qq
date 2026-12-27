@@ -84,7 +84,29 @@ def check_pipeline(port, digest):
         require(line.startswith((b"HTTP/1.1 400 ", b"HTTP/1.1 413 ")), ("body limit", line))
 
 
-def contract(port):
+def check_head(port):
+    """Check header-only rejections on closing and pipelined connections."""
+    host = "127.0.0.1"
+    prefix = f" /usage HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: "
+    closing = f"{prefix}close\r\n\r\n"
+    keep = f"{prefix}keep-alive\r\n\r\n"
+    for pipelined in (False, True):
+        requests = f"HEAD{keep}GET{closing}" if pipelined else f"HEAD{closing}"
+        with create_connection((host, port), timeout=10) as conn, conn.makefile("rb") as reader:
+            conn.sendall(requests.encode("ascii"))
+            states = ("keep-alive", "close") if pipelined else ("close",)
+            for state in states:
+                line = reader.readline(1024)
+                require(line.startswith(b"HTTP/1.1 400 "), ("HEAD rejection status", line))
+                headers = parse_headers(reader)
+                require(headers.get("Content-Type") == "application/json", headers.items())
+                require(headers.get("Content-Length") == "2", headers.items())
+                require(headers.get("Connection") == state, (state, headers.items()))
+            body = reader.read(3)
+            require(body == (b"{}" if pipelined else b""), ("HEAD rejection payload", body))
+
+
+def contract(port, *, check_rejection_head=False):
     """Compare both counters byte for byte and check atomicity across clients."""
     digest = sha256()
     conn = connection(port)
@@ -112,6 +134,8 @@ def contract(port):
         conn.close()
 
     check_pipeline(port, digest)
+    if check_rejection_head:
+        check_head(port)
 
     # Earlier requests use counters outside the 10–63 range of the spread workload.
     check_concurrent(port, digest, [(7, 9, 3)], repeats=32)

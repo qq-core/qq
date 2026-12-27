@@ -23,8 +23,14 @@ Worker.update(req const *http.Req) ?Totals uses alloc sync:
  r=(*table)[u.region+63].add(u.units)
  Totals{u.account u.region a+u.units r+u.units}
 
-reject(c *http.Conn) bool uses alloc io net:
- c.write_resp(400,"application/json","{}",true) !net: return false
+const REJECT_BODY="{}"
+
+reject(c *http.Conn,head bool=false) bool uses alloc io net:
+ if head:
+  keep=if c.is_open(): "keep-alive" else: "close"
+  prefix=f"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {REJECT_BODY.len}\r\n"
+  _=c.write_raw(f"{prefix}Connection: {keep}\r\n\r\n") !net: return false
+ else: c.write_resp(400,"application/json",REJECT_BODY,true) !net: return false
  c.is_open()
 
 Worker.service(c *http.Conn,body *str.Buf,ready uint) bool uses alloc io net sync:
@@ -35,7 +41,7 @@ Worker.service(c *http.Conn,body *str.Buf,ready uint) bool uses alloc io net syn
    body.clear()
    serde.to_json(&totals,body)
    c.write_resp(200,"application/json",body.as_str(),true) !_: return false
-  elif !reject(c): return false
+  elif !reject(c,req.method()=="HEAD"): return false
   if c.buffered()==0: return c.is_open()
  false
 
