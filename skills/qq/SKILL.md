@@ -117,9 +117,10 @@ test "each worker increments once":
 
 ## Verify a change
 
-- Run `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FILE` and `qq d FILE`. Use `qq test specs -k NAME` to run matching tests under `specs` and its subdirectories.
-- In a test for one expected tag, write `_=parse("bad") catch { invalid: return }?` and then `assert(false)`. The trailing `?` fails the test on other tags.
-- Use `qq fmt --check FILE` to validate formatting and `qq fmt -w FILE` to rewrite it. Add `--no-cache` for a fresh compile. Inspect `qq safety --json FILE` for unresolved obligations.
-- For packages, run `qq add SOURCE --dry-run --json`, grant only needed effects under `[allow-unsafe]` and verify with `qq pkg-verify --json`.
+- Run `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FILE`, `qq d FILE`. Filter recursively with `qq test specs -k NAME`.
+- Expect `invalid` with `_=parse("bad") catch { invalid: return }?` then `assert(false)`. Other tags fail via `?`.
+- Use `qq fmt --check FILE` or `qq fmt -w FILE`. Rebuild with `--no-cache`. Check obligations with `qq safety --json FILE`.
+- Use F5 or **qq: Debug Test** in VS Code. `qq dap` takes a `program` path and optional exact `test` name.
+- Run `qq add SOURCE --dry-run --json` and `qq pkg-verify --json`. Minimize `[allow-unsafe]` grants.
 
-Read [SPEC.md](../../SPEC.md) for language rules and [STABILITY.md](../../STABILITY.md) for module contracts.
+See [language rules](../../SPEC.md) and [module contracts](../../STABILITY.md).

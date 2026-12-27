@@ -1,0 +1,73 @@
+/// Translate a source launch into the native adapter's executable launch.
+import pool.*
+
+_fail(issue *Buf,reason str) bool {issue.push(reason);false}
+
+_valid_path(path str) bool:
+ path.len>0&&!str.contains(path,"\x00")&&!str.contains(path,"\n")&&!str.contains(path,"\r")
+
+_push_args(out *Buf,raw str,is_test bool) bool:
+ out.push(",\"args\":[")
+ if is_test: out.push("\"0\"")
+ it=json.arr_iter(raw)
+ comma=is_test
+ while it.next() as item:
+  use decoded=Buf{}
+  p=json.parser(item)
+  if !p.parse_str(&decoded)||str.contains(decoded.as_str(),"\x00"): return false
+  if comma: out.push_byte(',')
+  out.push(item)
+  comma=true
+ out.push_byte(']')
+ it.ok()
+
+_lldb(out *Buf,printer str):
+ out.push(",\"disableASLR\":false,\"initCommands\":[\"settings set target.disable-aslr false\"")
+ out.push(",\"settings set symbols.enable-external-lookup false\"")
+ if printer.len>0:
+  use cmd=Buf{}
+  cmd.push("command script import ")
+  json.push_str(&cmd,printer)
+  out.push_byte(',')
+  json.push_str(out,cmd.as_str())
+ out.push_byte(']')
+
+pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
+ path=json.obj_get_str(args,"program") else return _fail(issue,"Set program to a .qq source file.")
+ if !_valid_path(path.as_str())||!str.ends_with(path.as_str(),".qq"):
+  return _fail(issue,"Set program to a .qq source file.")
+ use sp=pool_new()
+ cwd=pkg_cache.canon(&sp,".")
+ if json.obj_get(args,"cwd")!=none:
+  dir=json.obj_get_str(args,"cwd") else return _fail(issue,"Expected a working directory.")
+  if !_valid_path(dir.as_str()): return _fail(issue,"Expected a working directory.")
+  cwd=pkg_cache.canon(&sp,dir.as_str())
+ if !fs.is_dir(cwd): return _fail(issue,"Cannot open the working directory.")
+ src=path.as_str()
+ if src[0]!='/': src=pkg_cache.join_raw(&sp,cwd,src)
+ _=fs.size(src) !_: return _fail(issue,"Cannot open the qq source file.")
+ named=json.obj_get(args,"test") ??""
+ line=json.obj_get(args,"testLine") ??""
+ if named.len>0&&(named[0]!='"'||line.len>0): return _fail(issue,"Expected a single test name.")
+ if line.len>0:
+  n=str.parse_u64_strict(line) !_: return _fail(issue,"Expected a test declaration line.")
+  if n==0: return _fail(issue,"Test lines start at 1.")
+ selector=if named.len>0: named else: line
+ stop=json.obj_get(args,"stopOnEntry") ??"false"
+ if !(stop in "true","false"): return _fail(issue,"Expected true or false for stopOnEntry.")
+ out.push(f"{{\"seq\":{seq},\"type\":\"request\",\"command\":\"launch\",\"arguments\":{{\"program\":")
+ if backend=="gdb-cli":
+  use filename=Buf{}
+  json.push_str(&filename,bin)
+  json.push_str(out,filename.as_str())
+ else: json.push_str(out,bin)
+ out.push(",\"cwd\":");json.push_str(out,cwd)
+ if !_push_args(out,json.obj_get(args,"args") ??"[]",selector.len>0):
+  return _fail(issue,"Expected an array of strings for args.")
+ if backend!="lldb": out.push(",\"stopAtBeginningOfMainSubprogram\":")
+ else:
+  _lldb(out,printer)
+  out.push(",\"stopOnEntry\":")
+ out.push(stop)
+ out.push("}}")
+ dap_build.build(src,bin,selector,issue)

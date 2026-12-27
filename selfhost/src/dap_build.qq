@@ -1,0 +1,17 @@
+/// Compile in a child so compiler diagnostics can never enter the DAP stream.
+import pool.*
+
+pkg build(path,bin,selector str,issue *Buf) bool:
+ use sp=pool_new()
+ exe=cli_dap.compiler_path(&sp)
+ use args=vec.new<str>()
+ if selector.len==0: args.extend_slice([exe,"build","-g","-O0","-t","native","-o",bin,path])
+ else: args.extend_slice([exe,"dap","--build-test",bin,path,selector])
+ result=os.capture(args[..]) !_ {
+  issue.push("Could not run the qq compiler.")
+  return false
+ }
+ if result.ok()&&fs.is_file(bin): return true
+ issue.push("The qq debug build failed.")
+ if result.stderr.len>0 {issue.push("\n");issue.push(str.trim_right(result.stderr.as_str()))}
+ false

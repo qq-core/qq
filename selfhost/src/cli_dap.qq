@@ -1,0 +1,116 @@
+/// Start the native debugger with stdio reserved for DAP messages.
+import pool.*;import std/signal
+
+const USAGE="usage: qq dap [--adapter auto|lldb|gdb] [--formatters DIR]"
+
+_tool(sp *Pool,name str) str:
+ dirs=str.split_by(os.env_or("PATH",""),':')
+ while dirs.next() as dir:
+  if !str.starts_with(dir,"/"): continue
+  path=pkg_cache.join_raw(sp,dir,name)
+  st=fs.stat(path) !_: continue
+  if st.mode&0o170000==0o100000&&st.mode&0o111!=0: return path
+ ""
+
+_lldb(sp *Pool) str:
+ for name in ["lldb-dap","lldb-dap-22","lldb-dap-21","lldb-dap-20","lldb-dap-19"]:
+  path=_tool(sp,name)
+  if path.len>0: return path
+ ""
+
+pkg compiler_path(sp *Pool) str:
+ name=os.argv(0)
+ path=source_path.resolve_exe(sp,name)
+ if path.len==0&&!str.contains(name,"/"): path=_tool(sp,name)
+ if path.len>0: path else: name
+
+_script(sp *Pool,dir str,gdb bool) str:
+ if dir.len==0: return ""
+ file=pkg_cache.join_raw(sp,dir,if gdb: "qq_gdb.py" else: "qq_lldb.py")
+ if fs.is_file(file)&&fs.is_file(pkg_cache.join_raw(sp,dir,"qq_debug.py")): return file
+ ""
+
+_printer(sp *Pool,exe,dir str,gdb bool) str:
+ if dir.len>0: return _script(sp,pkg_cache.canon(sp,dir),gdb)
+ // Never import a debugger script from the workspace by default.
+ if !source_path.is_absolute(exe): return ""
+ for rel in ["../share/qq/debug","../editors/vscode"]:
+  base=pkg_cache.join_raw(sp,str.path_dir(exe),rel)
+  file=_script(sp,pkg_cache.canon(sp,base),gdb)
+  if file.len>0: return file
+ ""
+
+// GDB 14 and 15 insert the executable name directly into a CLI file command.
+// Since GDB 16 the adapter escapes this argument. Ordinary paths work on both.
+_gdb_kind(tool,bin str) str:
+ for c in bin:
+  if c in ' ','\t','\'','"','\\':
+   ver=os.capture([tool,"-q","-nx","-batch","-ex","python print(gdb.VERSION.split('.')[0])"],4096) !_: return "gdb"
+   major=str.parse_u64_strict(str.trim(ver.stdout.as_str())) !_: return "gdb"
+   if ver.ok()&&major<16: return "gdb-cli"
+   break
+ "gdb"
+
+// Use a private FIFO so the shell can reap its debugger even on a failed build.
+// Pass paths as arguments. Only the worker writes launch errors to the editor on fd 3.
+_pipe() Buf:
+ str.join([
+  "qq=$1 bin=$2 kind=$3 script=$4 fifo=$2.in",
+  "shift 4",
+  "/usr/bin/mkfifo -m 600 \"$fifo\" || exit 1",
+  "\"$@\" <\"$fifo\" &",
+  "adapter=$!",
+  "\"$qq\" dap --pipe \"$bin\" \"$kind\" \"$script\" 3>&1 >\"$fifo\"",
+  "rc=$?",
+  "if [ \"$rc\" != 0 ]; then",
+  "  kill \"$adapter\" 2>/dev/null",
+  "  wait \"$adapter\" 2>/dev/null",
+  "  [ \"$rc\" = 42 ] && exit 0",
+  "  exit \"$rc\"",
+  "fi",
+  "wait \"$adapter\"",
+ ],"\n")
+
+pkg run(st,n uint) int:
+ if n==st+4&&os.argv(st)=="--pipe": return dap_io.forward(os.argv(st+1),os.argv(st+2),os.argv(st+3))
+ if n==st+4&&os.argv(st)=="--build-test": return dap_test.build(os.argv(st+1),os.argv(st+2),os.argv(st+3))
+ kind="auto";dir=""
+ i=st
+ while i<n:
+  if i+1==n: return cli_aux.check_usage(st,n,USAGE)
+  arg=os.argv(i);val=os.argv(i+1)
+  if arg=="--adapter"&&(val in "auto","lldb","gdb"): kind=val
+  elif arg=="--formatters"&&val.len>0: dir=val
+  else: return cli_aux.check_usage(st,n,USAGE)
+  i+=2
+ if os.is_windows(): return dap_io.unavailable("qq dap requires a POSIX host.")
+ use sp=pool_new()
+ exe=compiler_path(&sp)
+ tool=if kind=="gdb": "" else: _lldb(&sp)
+ gdb=tool.len==0&&kind!="lldb"
+ if gdb: tool=_tool(&sp,"gdb")
+ // Some LLDB 18 builds abort on shutdown. Prefer GDB to this fallback.
+ if tool.len==0&&kind!="gdb":
+  gdb=false
+  tool=_tool(&sp,"lldb-dap-18")
+  if tool.len==0: tool=_tool(&sp,"lldb-vscode")
+ if tool.len==0: return dap_io.unavailable("Install lldb-dap or GDB with DAP support and put it on PATH.")
+ printer=_printer(&sp,exe,dir,gdb)
+ if dir.len>0&&printer.len==0: return dap_io.unavailable("Missing qq debugger scripts in --formatters directory.")
+ if str.contains(printer,"\n")||str.contains(printer,"\r")||str.contains(printer,"\x60"):
+  return dap_io.unavailable("Unsupported character in the debugger script path.")
+ work=fs.temp_dir_new("qq_dap_") !_: return dap_io.unavailable("Cannot create a temporary debug directory.")
+ defer: fs.remove_all(work.as_str()) !_: io.eprintln("qq dap: could not remove temporary debug files")
+ bin=pkg_cache.join_raw(&sp,work.as_str(),"program")
+ use args=vec.new<str>()
+ use pipe=_pipe()
+ backend=if gdb: _gdb_kind(tool,bin) else: "lldb"
+ args.extend_slice(["/bin/sh","-c",pipe.as_str(),"qq-dap",exe,bin,backend,printer,tool])
+ if gdb:
+  args.extend_slice(["-q","-nx","-iex","set debuginfod enabled off","-iex","set breakpoint pending on"])
+  if printer.len>0 {args.push("-iex");args.push(join2(&sp,"source ",printer))}
+  args.push("--interpreter=dap")
+ // Editors can send SIGTERM immediately after a disconnect reply. Let the
+ // session finish closing its pipes and remove its temporary directory.
+ _=signal.install()
+ os.exec(args[..])

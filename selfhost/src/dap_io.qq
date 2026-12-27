@@ -1,0 +1,96 @@
+/// Reuse the LSP byte reader. DAP envelopes use request_seq and command.
+import std/net
+
+_send(fd int,body str) bool:
+ use header=str.buf_with_cap(32)
+ header.push(f"Content-Length: {body.len}\r\n\r\n")
+ io.write_all_fd(fd,header.as_str())&&io.write_all_fd(fd,body)
+
+_error(fd int,seq uint,command,reason str) bool:
+ use out=Buf{}
+ out.push(f"{{\"seq\":0,\"type\":\"response\",\"request_seq\":{seq},\"command\":")
+ json.push_str(&out,command)
+ out.push(",\"success\":false,\"message\":")
+ json.push_str(&out,reason)
+ out.push_byte('}')
+ _send(fd,out.as_str())
+
+_seq(raw str) ?uint:
+ s=json.obj_get(raw,"seq")?
+ str.parse_u64_strict(s) !_: return none
+
+pkg unavailable(reason str) int:
+ io.eprint("qq dap: ");io.eprintln(reason)
+ use rd=lsp_wire.Reader{}
+ use body=Buf{}
+ if rd.read_msg(&body):
+  if seq=_seq(body.as_str()): _=_error(1,seq,"initialize",reason)
+ 1
+
+// LLDB through 20 can wait forever for its event thread on a disconnect
+// before target creation. Tell our parent to stop its unused child.
+_UNUSED=42
+
+_disconnect(seq uint) int:
+ use out=Buf{}
+ out.push(f"{{\"seq\":0,\"type\":\"response\",\"request_seq\":{seq},\"command\":\"disconnect\",\"success\":true}}")
+ if _send(3,out.as_str()): _UNUSED else: 1
+
+pkg forward(bin,backend,printer str) int:
+ gdb=backend!="lldb"
+ use rd=lsp_wire.Reader{}
+ use msg=Buf{}
+ use launch=Buf{}
+ use pending=net.poller()
+ pending.add(0,net.POLL_IN)
+ // No write readiness requested. A closed debugger still reports a pipe error.
+ pending.add(1,0)
+ use config=Buf{}
+ started=false
+ while true:
+  if rd.buf.len==rd.pos:
+   _=pending.wait(-1) !net: return 1
+   if pending.revents(1)!=0: return 0
+  if !rd.read_msg(&msg): return if started: 0 else: _UNUSED
+  raw=msg.as_str()
+  if !json.validate(raw): return 1
+  kind=json.obj_get_str(raw,"type") else return 1
+  if kind.as_str()!="request":
+   if !_send(1,raw): return 1
+   continue
+  cmd=json.obj_get_str(raw,"command") else return 1
+  name=cmd.as_str()
+  if name=="launch":
+   seq=_seq(raw) else return 1
+   if started||launch.len>0:
+    if !_error(3,seq,name,"A debug session is already running."): return 1
+    continue
+   args=json.obj_get(raw,"arguments") ??""
+   use issue=Buf{}
+   if !dap_launch.prepare(&launch,&issue,seq,args,bin,backend,printer):
+    if !_error(3,seq,name,issue.as_str()): return 1
+    launch.clear()
+    continue
+   if gdb&&config.len==0: continue
+  elif name=="configurationDone"&&gdb&&!started:
+   if config.len>0:
+    seq=_seq(raw) else return 1
+    if !_error(3,seq,name,"Configuration is already complete."): return 1
+    continue
+   config.push(raw)
+   if launch.len==0: continue
+  elif name=="disconnect"&&!started:
+   seq=_seq(raw) else return 1
+   return _disconnect(seq)
+  if launch.len>0&&(!gdb||config.len>0):
+   // GDB 15 runs on launch. Other versions start on configurationDone.
+   // Always send launch first, after registering the initial breakpoints.
+   if !_send(1,launch.as_str()): return 1
+   launch.clear()
+   started=true
+   if config.len>0&&!_send(1,config.as_str()): return 1
+   config.clear()
+   continue
+  if !_send(1,raw): return 1
+  if name=="disconnect": return 0
+ 0

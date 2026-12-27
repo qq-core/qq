@@ -131,7 +131,7 @@ def main():
         src = Path(temp) / "printer_values.qq"
         src.write_text(PROGRAM, encoding="utf-8")
         exe = Path(temp) / "values"
-        run([args.qq, "build", "-g", "-t", "native", "-o", exe, src])
+        run([args.qq, "build", "-g", "-O0", "-t", "native", "-o", exe, src])
         printers = Path(temp) / "printer files"
         printers.mkdir()
         for name in ("qq_debug.py", "qq_lldb.py", "qq_gdb.py"):

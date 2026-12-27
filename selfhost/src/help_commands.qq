@@ -1,12 +1,18 @@
 /// Resolve only the selected row. Command aliases share a handler and help.
-import cli_aux.*; import cli_verify; import help_codegen
+import cli_aux.*;import cli_verify;import help_codegen
 
 /// A command with a shared usage constant supplies it as a prefix.
 pkg struct Entry:
  run fn(uint,uint) int
  text,prefix str
 
-pkg const OVERVIEW=" <cmd> [flags] [files...]   qq help <cmd>\nc=check --compact | t=test --fail-only | d=test --diff --fail-only | bench | doctor\ns=sigs --no-deps --lines | m=map --summary | x=context --dense | v=verify --brief\nlint [--fix] | build | run | sym Name | refs Name | impact Name | ownership Name [--full] | guide std [mod...] | std [mod...] | find query... | explain E### | fmt | view | doc | audit | safety | cost | init | serve | lsp | refactor | update | version\nget | add | rm | sync | tidy | list | pkg-verify | cache | info | vendor | why\n"
+pkg const OVERVIEW=r" <cmd> [flags] [files...]   qq help <cmd>
+c=check --compact | t=test --fail-only | d=test --diff --fail-only | bench | doctor
+s=sigs --no-deps --lines | m=map --summary | x=context --dense | v=verify --brief
+lint [--fix] | build | run | sym Name | refs Name | impact Name | ownership Name [--full] | guide std [mod...] | std [mod...] | find query...
+explain E### | fmt | view | doc | audit | safety | cost | init | serve | lsp | dap | refactor | update | version
+get | add | rm | sync | tidy | list | pkg-verify | cache | info | vendor | why
+"
 
 _check(st,n uint) int: cmd_check(st,n,os.argv(1)=="c")
 _sigs(st,n uint) int: cmd_sigs(st,n,os.argv(1)=="s")
@@ -111,6 +117,12 @@ JSON includes policy_failures when policies are set and source checking runs.
   "usage: qq init [--lib] <name> [--json]\nCreate qq.toml and src/main.qq or an importable src/lib.qq. Run qq d inside the new directory.\n  ex: qq init --lib units\n"}
  elif cmd=="serve": Entry{serve.run,
   "usage: qq serve [files...]\nOne UTF-8 request per line (max 4096 bytes before LF). One JSON reply per request. EOF exits.\nc | safety | cost [--fn Name] | s | x Name [-b N] | refs Name [--count] | impact Name [--tests] [--count] | ownership Name [--full] | find TERMS...\n  ex: printf 'c\\nfind parse decimal\\nx main -b 512\\n' | qq serve src/main.qq\n"}
+ elif cmd=="dap": Entry{cli_dap.run,
+  r"
+Run the Debug Adapter Protocol over stdio with lldb-dap or GDB.
+Set launch.program to a .qq source file. Optional args, cwd, stopOnEntry and test select how it runs.
+  ex: qq dap --adapter lldb
+",prefix=cli_dap.USAGE}
  elif cmd=="lsp": Entry{_lsp,
   "usage: qq lsp\nRun the qq Language Server Protocol server over stdio.\n  ex: qq lsp\n"}
  elif cmd=="refactor": Entry{cli_refactor.run,

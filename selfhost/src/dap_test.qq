@@ -1,0 +1,49 @@
+/// Build one checked test with the normal test hooks and package link inputs.
+import pkg_link_stage.*;import pool.*
+
+_select(sm *tys.Sema,selector str) bool:
+ by_name=str.starts_with(selector,"\"")
+ name=Buf{}
+ if by_name:
+  p=json.parser(selector)
+  if !p.parse_str(&name)||p.pos!=selector.len: return false
+ line=if by_name: 0 else: str.parse_u64(selector) !_: return false
+ found=false
+ for i..sm.fns.len:
+  f=sm.fns[i]
+  if !f.is_test: continue
+  if f.module==0&&(if by_name: f.name==name.as_str() else: f.line==line):
+   if found: return false
+   found=true
+  else: sm.fns[i].is_test=false
+ found
+
+pkg build(out,path,selector str) int:
+ if fs.path_kind(out)!=fs.PK_MISSING: return 1
+ ctx=ast.ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
+ use files=vec.new<str>()
+ files.push(path)
+ if !load.load_files(&ctx,&files,true): return 1
+ use sm=chk.check(&ctx)
+ if sm.ctx.errs!=0: return 1
+ if err_payload.has_payloads(&sm):
+  io.eprintln("qq dap: typed error payloads are not yet supported in test drivers")
+  return 1
+ if !_select(&sm,selector):
+  io.eprintln("qq dap: expected exactly one matching test in the selected file")
+  return 1
+ use sp=pool_new()
+ use dirs=vec.new<str>()
+ use libs=vec.new<str>()
+ groups=vec.new<SourceGroup>()
+ defer: close_groups(&groups)
+ stage=""
+ defer: pkg_link.cleanup_stage(stage)
+ plan=pkg_link.Plan{}
+ if !plan.read(&sp,path,true,ctx.grants[..]): return 1
+ if !plan.collect(&sp,path,&dirs,&libs,&groups,&stage): return 1
+ test_hooks.install(&sm,true)
+ drop_emit.materialize_views(&sm)
+ src=cgen.emit_c_ex(&sm,ast.NO,false,true,false,debug=true)
+ mac=fs.is_dir("/System/Library/CoreServices")
+ if c_link.compile_c(&sp,src,out,"0","native",mac,os.is_windows(),dirs[..],libs[..],groups[..],stage,false,true): 0 else: 1
