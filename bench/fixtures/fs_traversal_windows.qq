@@ -42,7 +42,41 @@ check_walk() int uses io alloc:
  leaf=fs.read_all(matches[0].as_str()) !_: return 19
  if leaf.as_str()!="nested": return 20
  0
+
+temp_target(base,path,prefix str) str.Buf!io uses alloc:
+ n=prefix.len+16
+ path.len>=n else io
+ leaf=path[path.len-n..]
+ str.starts_with(leaf,prefix) else io
+ sep=if str.ends_with(base,"\\"): "" else: "\\"
+ f"{base}{sep}{leaf}"
+
+check_temp_root()!io uses io alloc:
+ base=os.temp_dir()
+ fs.is_dir(base) else io
+ path=fs.temp_file_path("path-")?
+ !fs.exists(path.as_str()) else io
+ expected=temp_target(base,path.as_str(),"path-")?
+ fs.write_all(path.as_str(),"generated path") !_: fail io
+ defer _=fs.remove(path.as_str())
+ data=fs.read_all(expected.as_str()) !_: fail io
+ data.as_str()=="generated path" else io
+ file,name=fs.temp_file_new("file-")?
+ defer _=fs.remove(name.as_str())
+ file.write_all("created file") !_: fail io
+ file.close_checked() !_: fail io
+ target=temp_target(base,name.as_str(),"file-")?
+ contents=fs.read_all(target.as_str()) !_: fail io
+ contents.as_str()=="created file" else io
+ dir=fs.temp_dir_new("dir-")?
+ defer _=fs.remove_dir(dir.as_str())
+ dir_target=temp_target(base,dir.as_str(),"dir-")?
+ fs.is_dir(dir_target.as_str()) else io
+
 main() int uses io alloc:
+ if arg(1)=="--temp-root":
+  check_temp_root() !io: return 26
+  return 0
  if sys_read_dir(".", -2)!=none: return 1
  d=fs.list_dir(".")?
  if d.len()==0: return 2

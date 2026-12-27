@@ -49,11 +49,6 @@ pkg read_file_limit(f *fs.File,max_bytes,hint uint) str.Buf!read|limit uses io a
  io.read_limit_fd(f.fd as uint,max_bytes,&b)?
  b
 
-pkg push_join(b *str.Buf,dir,nm str) uses alloc:
- b.push(dir)
- if dir.len>0&&dir[dir.len-1]!='/': b.push_byte('/')
- b.push(nm)
-
 // Bare Windows drives resolve names relative to that drive's working directory.
 pkg push_child_prefix(b *str.Buf,dir str,win bool,sep byte) uses io alloc:
  b.push(dir)
@@ -219,9 +214,16 @@ _valid_prefix(p str) bool:
  for c in p {if c in '/','\\',0: return false}
  true
 
-_temp_name(b *str.Buf,base,prefix str)!io uses io alloc:
+_temp_base(base str) (bool,str.Buf) uses io alloc:
+ // Win32 canonicalization can discard the exact spelling of namespace components.
+ if paths.win_namespace(base)&&(fs_at.windows()||(windows_path(base) !io: false)):
+  return (true,str.buf_new())
+ (false,fs.real_path(base) !io: str.buf_new())
+
+_temp_name(b *str.Buf,base,prefix str,namespace bool)!io uses io alloc:
  b.clear()
- push_join(b,base,prefix)
+ push_child_prefix(b,base,namespace,if namespace: '\\' else: '/')
+ b.push(prefix)
  rnd byte[8]
  rand.fill_random(rnd[..]) !rand: fail io
  b.push_hex_slice(rnd[..])
@@ -229,21 +231,21 @@ _temp_name(b *str.Buf,base,prefix str)!io uses io alloc:
 pkg temp_file_path_impl(prefix str) str.Buf!io uses io alloc:
  _valid_prefix(prefix) else io
  base=os.temp_dir()
- resolved=fs.real_path(base) !io: str.buf_new()
+ namespace,resolved=_temp_base(base)
  if resolved.len>0: base=resolved.as_str()
  b=str.buf_new()
- _temp_name(&b,base,prefix)?
+ _temp_name(&b,base,prefix,namespace)?
  b
 
 pkg temp_file_new_impl(prefix str) (fs.File,str.Buf)!io uses io alloc:
  _valid_prefix(prefix) else io
  base=os.temp_dir()
- resolved=fs.real_path(base) !io: str.buf_new()
+ namespace,resolved=_temp_base(base)
  if fs_at.supported() {resolved.len>0 else io}
  if resolved.len>0: base=resolved.as_str()
  b=str.buf_new()
  for _..16:
-  _temp_name(&b,base,prefix)?
+  _temp_name(&b,base,prefix,namespace)?
   fp=b.as_str()
   f=fs.create_excl(fp) !open {if sys_path_kind(fp)==fs.PK_MISSING {fail io};continue}
   return (f,b)
@@ -337,13 +339,13 @@ pkg temp_dir_new_impl(prefix str) str.Buf!io uses io alloc:
  _valid_prefix(prefix) else io
  base=os.temp_dir()
  at=fs_at.supported()
- resolved=fs.real_path(base) !io: str.buf_new()
+ namespace,resolved=_temp_base(base)
  if at {resolved.len>0 else io}
  if resolved.len>0: base=resolved.as_str()
  defer resolved.close()
  b=str.buf_new()
  for _..16:
-  _temp_name(&b,base,prefix)?
+  _temp_name(&b,base,prefix,namespace)?
   dp=b.as_str()
   if at:
    pair=fs_at.parent(dp)?;parent=pair.0;name=pair.1

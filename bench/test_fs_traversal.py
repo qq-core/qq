@@ -195,11 +195,16 @@ def windows_aliases(qq, tmp, settings):
         assert os.path.samefile(work / "src", work / "hard")
         assert (work / "different").read_bytes() == b"same"
         assert not os.path.samefile(work / "src", work / "different")
+        for name, suffix in [("literal.dot.", ""), ("literal space ", "\\")]:
+            (work / name).mkdir()
+            temp = rf"\\?\C:\qq-traversal\{name}" + suffix
+            run([wine, exe, "--temp-root"], work, dict(private, TMPDIR=temp))
+            assert not list((work / name).iterdir())
     finally:
         server = wine.with_name("wineserver64")
         if server.is_file():
             run([server, "-k"], work, private, expect=None)
-    print("PASS Windows file aliases and walk roots under Wine64")
+    print("PASS Windows file aliases, walk roots and exact temporary paths under Wine64")
 
 
 def traversal(cmd, work, settings):
