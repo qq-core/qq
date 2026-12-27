@@ -1,0 +1,81 @@
+// Borrow arguments for one invocation. Text, blobs and errors leave the callback by value.
+import std/str
+import std/vec
+
+enum Result: null,integer(int),real(f64),text(str.Buf),blob(str.Buf),err(str.Buf)
+
+struct _Entry<F>:
+ name str.Buf
+ arity int
+ ctx uint
+ call ?F
+ destroy fn(uint)
+
+_Entry<F>.close() uses alloc:
+ name.close()
+ destroy(ctx)
+
+struct _Table<F>: items vec.Vec<_Entry<F>>
+
+_Table<F>.index(name str,arity int,fallback bool=false) ?uint:
+ any ?uint=none
+ for i..items.len:
+  if !str.eq_ignore_ascii(items[i].name.as_str(),name): continue
+  if items[i].arity==arity: return i
+  if fallback&&items[i].arity==-1: any=i
+ any
+
+_Table<F>.has(name str,arity int,fallback bool=false) bool:
+ i=index(name,arity,fallback) else return false
+ items[i].call!=none
+
+_Table<F>.put(name str,arity int,ctx uint,call ?F,destroy fn(uint)) uses alloc:
+ entry=_Entry<F>{name=str.buf_from(name) =arity ctx call destroy}
+ if i=index(name,arity): items.set(i,entry)
+ else: items.push(entry)
+
+// The database owns the registry. Validate names and arities before registration.
+// A registration takes ownership of ctx, including the cleanup for a deleted overload.
+// The caller must keep the registry live and unchanged during each invocation.
+struct Registry<T>:
+ _functions _Table<fn(uint,const []T) Result>
+ _collations _Table<fn(uint,str,str) int>
+
+Registry<T>.close() uses alloc:
+ _functions.items.close()
+ _collations.items.close()
+
+Registry<T>.create_function(name str,arity int,ctx uint,call fn(uint,const []T) Result,destroy fn(uint)) uses alloc:
+ _functions.put(name,arity,ctx,call,destroy)
+
+Registry<T>.create_collation(name str,ctx uint,cmp fn(uint,str,str) int,destroy fn(uint)) uses alloc:
+ _collations.put(name,0,ctx,cmp,destroy)
+
+// Deleting an existing exact overload blocks both variadic and built-in fallback.
+// Deleting an absent overload is a no-op and releases the supplied context immediately.
+Registry<T>.delete_function(name str,arity int,ctx uint,destroy fn(uint),builtin bool=false) uses alloc:
+ if !_functions.has(name,arity)&&!builtin {destroy(ctx);return}
+ _functions.put(name,arity,ctx,none,destroy)
+
+Registry<T>.delete_collation(name str,ctx uint,destroy fn(uint)) uses alloc:
+ _collations.put(name,0,ctx,none,destroy)
+
+Registry<T>.has_exact(name str,arity int) bool: _functions.has(name,arity)
+Registry<T>.has_function(name str,argc uint) bool: _functions.has(name,argc as int,true)
+Registry<T>.has_collation(name str) bool: _collations.has(name,0)
+
+Registry<T>.masked(name str,argc uint) bool:
+ i=_functions.index(name,argc as int,true) else return false
+ _functions.items[i].call==none
+
+Registry<T>.invoke(name str,args const []T) ?Result uses alloc:
+ i=_functions.index(name,args.len as int,true) else return none
+ f=&_functions.items[i]
+ call=f.call else return none
+ call(f.ctx,args)
+
+Registry<T>.compare(name,a,b str) ?int uses alloc:
+ i=_collations.index(name,0) else return none
+ f=&_collations.items[i]
+ cmp=f.call else return none
+ cmp(f.ctx,a,b)

@@ -1,0 +1,76 @@
+import hooks
+import std/str
+
+enum _Param: null,integer(int),real(f64),text(str),blob(const []byte)
+
+_destroy(ctx uint) uses mem:
+ p=ctx as *uint
+ *p+=1
+
+_copy(ctx uint,args const []_Param) hooks.Result uses alloc:
+ match args[0]:
+  .text(s): hooks.Result.text(str.buf_from(s))
+  .blob(b): hooks.Result.blob(str.buf_from(b))
+  _: hooks.Result.err(str.buf_from("expected bytes"))
+
+_arity(ctx uint,args const []_Param) hooks.Result: hooks.Result.integer(args.len as int)
+_length(ctx uint,a,b str) int: (a.len as int)-(b.len as int)
+
+test "deleting an exact overload blocks variadic dispatch until replacement":
+ drops=0
+ ctx=trust { &drops as uint}
+ r=hooks.Registry<_Param>{}
+ r.create_function("flex",-1,ctx,_arity,_destroy)
+ r.create_function("FLEx",1,ctx,_copy,_destroy)
+ assert(r.has_exact("Flex",1)&&!r.has_exact("Flex",2))
+ arg=[_Param.integer(13)]
+ failure=r.invoke("flex",arg) else fail missing
+ match &failure:
+  .err(msg): assert(msg.as_str()=="expected bytes")
+  _: assert(false)
+ r.delete_function("flex",2,ctx,_destroy)
+ assert(drops==1&&r.has_function("Flex",2))
+ r.delete_function("fLeX",1,ctx,_destroy)
+ assert(drops==2&&r.masked("flex",1)&&!r.has_function("flex",1))
+ assert(r.invoke("flex",arg)==none)
+ r.delete_function("flex",1,ctx,_destroy)
+ assert(drops==3)
+ r.create_function("flex",-1,ctx,_arity,_destroy)
+ assert(drops==4&&r.masked("flex",1)&&!r.masked("flex",2))
+ pair=[_Param.null,_Param.null]
+ val=r.invoke("flex",pair) else fail missing
+ match &val:
+  .integer(n): assert(n==2)
+  _: assert(false)
+ r.create_function("flex",1,ctx,_copy,_destroy)
+ assert(drops==5&&r.has_exact("Flex",1)&&!r.masked("flex",1))
+ r.close()
+ assert(drops==7)
+
+test "copied names and owned callback results survive replacement, table growth and close":
+ drops=0
+ ctx=trust { &drops as uint}
+ r=hooks.Registry<_Param>{}
+ name=str.buf_from("length")
+ r.create_collation(name.as_str(),ctx,_length,_destroy)
+ name.close()
+ r.create_collation("LENGTH",ctx,_length,_destroy)
+ assert(drops==1&&r.has_collation("length"))
+ c=r.compare("Length","a\0b","ab") else fail missing
+ assert(c==1)
+ r.delete_collation("length",ctx,_destroy)
+ assert(!r.has_collation("length")&&drops==2)
+ assert(r.compare("Length","abc","de")==none)
+ r.create_function("copy",1,ctx,_copy,_destroy)
+ use src=str.buf_from("a\0b")
+ args=[_Param.text(src.as_str())]
+ value=r.invoke("copy",args) else fail missing
+ src.clear()
+ for i..32: r.create_function("other",i as int,ctx,_arity,_destroy)
+ r.create_function("copy",1,ctx,_arity,_destroy)
+ assert(drops==3)
+ r.close()
+ assert(drops==37)
+ match &value:
+  .text(s): assert(s.as_str()=="a\0b")
+  _: assert(false)
