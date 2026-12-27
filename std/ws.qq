@@ -97,29 +97,24 @@ verify_server_handshake(key str,status uint,connection,upgrade,accept str) bool 
 
 /// Fast in-place RFC 6455 §5.3 XOR masking (8 bytes/iter via LE u64 words).
 mask_bytes(buf []byte,mask byte[4]):
- n=buf.len
- if n < 8:
-  for i..n: buf[i]^=mask[i & 3]
-  return
- m32=bytes.read_u32_le(mask,0)
- if m32==0: return
- m64=m32|(m32 <<32)
- _mask_words(buf,m64)
+ tail=buf.len & ~7
+ if tail!=0:
+  m32=bytes.read_u32_le(mask,0)
+  if m32==0: return
+  _mask_words(buf,m32|(m32 <<32))
+ rest=buf[tail..]
+ for i..rest.len: rest[i]^=mask[i & 3]
 
 _mask_words(buf []byte,m64 uint):
- for k..(buf.len/8):
-  i=k * 8
-  // This guard lets direct backends combine the checked byte accesses into word operations.
-  if i > buf.len||buf.len - i < 8: break
+ if buf.len<8: return
+ last=buf.len-8
+ i=0
+ while i<=last:
   v=((buf[i] as uint)|((buf[i+1] as uint)<<8)|((buf[i+2] as uint)<<16)|((buf[i+3] as uint)<<24)|
    ((buf[i+4] as uint)<<32)|((buf[i+5] as uint)<<40)|((buf[i+6] as uint)<<48)|((buf[i+7] as uint)<<56))^m64
   buf[i]=v as byte;buf[i+1]=(v>>8) as byte;buf[i+2]=(v>>16) as byte;buf[i+3]=(v>>24) as byte
   buf[i+4]=(v>>32) as byte;buf[i+5]=(v>>40) as byte;buf[i+6]=(v>>48) as byte;buf[i+7]=(v>>56) as byte
- rem=buf.len & 7
- if rem!=0:
-  // Keep the low bytes of the last word unchanged where it overlaps the previous word.
-  i=buf.len - 8
-  bytes.write_u64_le(buf,i,bytes.read_u64_le(buf,i)^(m64 <<((8 - rem) * 8)))
+  i+=8
 
 // Align long appends to an 8-byte boundary while keeping the mask in phase.
 _mask_payload(buf []byte,mask byte[4],start uint):
@@ -331,7 +326,7 @@ test "ws rfc6455 handshake, framing, masking, and adversarial checks":
   assert(_rt_frame(true,OP_TEXT,plen,true,m))
  assert(_rt_frame(false,OP_CONT,37,true,m))
  // A round trip alone cannot detect the same mask offset error in both directions.
- for size in 8..24:
+ for size..24:
   wire=str.repeat("x",size+2)
   mask_bytes(wire[1..size+1],m)
   assert(wire[0]=='x'&&wire[size+1]=='x')
