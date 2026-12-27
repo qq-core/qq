@@ -6,6 +6,9 @@ _word(sm const *Sema,ty uint) byte:
  if ty==T_U64: return NUM
  if ty==T_BOOL: return BIT
  if sm.is_ptr(ty): return PORT
+ // A view is an incoming descriptor address. No new descriptor or
+ // conversion can outlive its frame at a terminal transfer.
+ if sm.is_slice_like(ty): return TEXT
  0
 
 _result(t uint) byte:
@@ -16,11 +19,17 @@ _result(t uint) byte:
 
 _slots(f FnInfo) uint: f.par_n+(f.recv!=NO) as uint
 
-_abi(sm const *Sema,f FnInfo,limit uint) bool:
- if f.decl==0||f.is_test||f.fallible||f.cap_n!=0||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
+_abi(sm const *Sema,f FnInfo,limit uint,single bool) bool:
+ if f.decl==0||f.is_test||f.cap_n!=0||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
  if f.ret_lid!=NO||_slots(f)>limit||test_hooks.is_thread(&f): return false
+ if f.fallible:
+  if !single: return false
+  start=if f.has_err_exp: f.exp_e_s else: f.err_s
+  count=if f.has_err_exp: f.exp_e_n else: f.err_n
+  for i..count: if err_payload.ty(sm,start+i)!=NO: return false
  for i..f.par_n:
-  if _word(sm,sm.fparams[f.par_s+i].ty)==0: return false
+  kind=_word(sm,sm.fparams[f.par_s+i].ty)
+  if kind==0||(!single&&kind==TEXT): return false
  true
 
 // Replay the terminal signature against the callee after allocation.
@@ -31,6 +40,7 @@ matches(sm const *Sema,m const *Mir,target uint) bool:
 signature(sm const *Sema,m const *Mir,bi,target uint) bool:
  if bi>=m.blocks.len||target>=sm.fns.len: return false
  b=m.blocks[bi];g=sm.fns[target]
+ if g.fallible&&m.blocks.len!=2: return false
  if b.first>m.code.len||b.end>m.code.len||b.end<b.first||b.params>b.end-b.first: return false
  if b.term.kind==TAIL:
   if b.term.value!=target||b.params!=_slots(g)||m.result!=_result(g.ret): return false
@@ -66,7 +76,7 @@ _receiver(sm const *Sema,f FnInfo,id,recv uint) ?uint:
  if !sm.is_ptr(ty)||sm.source_record(ty)!=recv: return none
  _parameter(sm,f,base)
 
-struct Inputs: base,mask uint
+struct Inputs: base,mask uint,compute bool
 Inputs.slot(i uint) uint:
  if i>=64||mask&(1<<i)==0: return ABSENT
  base+popcnt(mask&((1<<i)-1))
@@ -102,10 +112,27 @@ _operand(sm const *Sema,f FnInfo,m *Mir,inputs Inputs,id,ty uint) ?uint uses all
  if a.rk==RK_CONST&&a.r2==0: return m.lit(a.r1,_word(sm,ty))
  if ty==T_U64&&ex.kind==EK_INT: return m.lit(ex.ival)
  if ty==T_BOOL&&ex.kind==EK_BOOL: return m.lit(ex.flag as uint,BIT)
+ if !inputs.compute: return none
+ // A transfer may only reorder total computations. A checked division,
+ // short circuit or effect still needs the original evaluation order.
+ if ex.kind==EK_BINARY&&binary(ex.a)&&!can_trap(ex.a):
+  t=sm.einfo[ex.b].ty
+  if !(t in T_U64,T_BOOL)||(t==T_BOOL&&!(ex.a in BO_EQ,BO_NE)): return none
+  if is_cmp(ex.a)!=(ty==T_BOOL): return none
+  x=_operand(sm,f,m,inputs,ex.b,t) else return none
+  y=_operand(sm,f,m,inputs,ex.c,t) else return none
+  return m.add(Inst{op=ex.a as byte ty=_word(sm,ty) =x =y})
+ if ex.kind==EK_UNARY&&(ex.a in UO_NOT,UO_BNOT):
+  x=_operand(sm,f,m,inputs,ex.b,ty) else return none
+  if ex.a==UO_NOT:
+   zero=m.lit(0,BIT)
+   return m.add(Inst{op=BO_EQ ty=BIT =x y=zero})
+  mask=m.lit(~0)
+  return m.add(Inst{op=BO_XOR ty=NUM =x y=mask})
  none
 
 // The callee must also match the target in the original compiled body.
-// Literal and parameter operands have no effects, so named arguments can
+// Accepted operands are total and effect free, so named arguments can
 // be visited in parameter order without changing evaluation order.
 lower(sm const *Sema,fid,target,limit uint) ?Mir uses alloc:
  chain(sm,fid,[target],limit)
@@ -117,24 +144,30 @@ _inputs(sm const *Sema,f FnInfo,m *Mir) uses alloc:
 chain(sm const *Sema,fid uint,targets const []uint,limit uint) ?Mir uses alloc:
  if sm.ctx.errs!=0||fid>=sm.fns.len: return none
  f=sm.fns[fid]
- if f.body_n!=targets.len||f.has_trust||_result(f.ret)==0||!_abi(sm,f,limit): return none
+ if f.body_n!=targets.len||f.has_trust||_result(f.ret)==0||!_abi(sm,f,limit,targets.len==1): return none
  if fid>=sm.drops.fn_has_drop.len||sm.drops.fn_has_drop[fid]!=0: return none
  m=Mir{result=_result(f.ret)}
  _=m.start();_inputs(sm,f,&m)
  if limit>64: return none
  use needed=vec.new<uint>()
  if targets.len>1&&!_live(sm,f,&needed): return none
- inputs=Inputs{mask=~0}
+ inputs=Inputs{mask=~0 compute=targets.len==1}
  for i,target in targets:
   if target>=sm.fns.len||target==fid: return none
   last=i+1==targets.len
   st=sm.ctx.stmts[sm.ctx.ids[f.body_s+i]]
   if (st.kind!=SK_EXPR&&!(last&&st.kind==SK_RETURN))||st.a==NO: return none
-  ex=sm.ctx.exprs[st.a];info=sm.einfo[st.a]
-  if ex.kind!=EK_CALL||info.fallible||info.ty!=(if last: f.ret else: T_VOID): return none
+  // A checked '?' can return the original tag directly. Local handlers,
+  // optional unwraps and result conversions must stay in the caller.
+  id=st.a
+  if f.fallible:
+   if sm.ctx.exprs[id].kind!=EK_TRY||sm.einfo[id].rk==RK_OPT_TRY||sm.einfo[id].ty!=f.ret: return none
+   id=sm.ctx.exprs[id].a
+  ex=sm.ctx.exprs[id];info=sm.einfo[id]
+  if ex.kind!=EK_CALL||info.fallible!=f.fallible||info.ty!=(if last: f.ret else: T_VOID): return none
   ref=sm.einfo[ex.a];g=sm.fns[target]
   if ref.r1!=target||ref.rk!=(if g.recv==NO: RK_FN else: RK_METHOD): return none
-  if g.ret!=info.ty||ex.ival!=g.par_n||!_abi(sm,g,limit): return none
+  if g.ret!=info.ty||g.fallible!=f.fallible||ex.ival!=g.par_n||!_abi(sm,g,limit,targets.len==1): return none
   if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
   first=m.args.len
   if g.recv!=NO:
@@ -143,7 +176,7 @@ chain(sm const *Sema,fid uint,targets const []uint,limit uint) ?Mir uses alloc:
    if src==ABSENT: return none
    m.args.push(src)
   for j..g.par_n:
-   arg=_operand(sm,f,&m,inputs,sm.call_arg(st.a,j),sm.fparams[g.par_s+j].ty) else return none
+   arg=_operand(sm,f,&m,inputs,sm.call_arg(id,j),sm.fparams[g.par_s+j].ty) else return none
    if arg==ABSENT: return none
    m.args.push(arg)
   if !last:

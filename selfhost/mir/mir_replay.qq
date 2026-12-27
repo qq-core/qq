@@ -170,7 +170,11 @@ pkg input(m const *Mir,transfer bool,abi uint=0) ?VerifiedMir uses alloc:
   for id in b.first..b.end:
    if call&&id==site: continue
    v=m.code[id]
-   if !(v.ty in NUM,BIT,PORT)||!(v.op in PARAM,LIT)||_has_claims(v)||!_inst(m,b,id): return none
+   if !(v.ty in NUM,BIT,PORT)&&!(v.ty==TEXT&&m.blocks.len==2): return none
+   if v.proof!=CHECKED||!_inst(m,b,id): return none
+   if v.op in PARAM,LIT:
+    if _has_claims(v): return none
+   elif m.blocks.len!=2||!binary(v.op)||can_trap(v.op): return none
   next=b.end
  if next!=m.code.len||!_incoming(m): return none
  VerifiedMir{body=m}

@@ -1,17 +1,23 @@
 import ast;import lex;import prs;import chk;import mir_ir.*
-import mir_alloc;import mir_locations;import mir_transfer
+import mir_alloc;import mir_locations;import mir_transfer;import mir_flow
 
-struct Machine: cells uint[7],target uint
+struct Machine: cells uint[8],target uint
 Machine.literal(dst,x uint): cells[dst]=x
 Machine.copy(dst,src uint): cells[dst]=cells[src]
 Machine.transfer(id uint): target=id
+Machine.imm_ok(op,n uint,branch bool) bool: !branch&&n<256
+Machine.binary(op uint,s mir_alloc.Step,literal ?uint) bool:
+ y=literal??cells[s.y]
+ n=eval(op,cells[s.x],y) else return false
+ cells[s.dst]=n
+ true
 
 test "terminal ABI copies rotate a pointer and reject a stale target or cycle":
  src=r"struct Slot: n uint
 store(a,b uint,p *Slot,c,d uint,on bool):
  if on: p.n=a+b+c+d
 wrap(p *Slot,x,y,z uint): store(d=73,b=z,on=true,c=y,p=p,a=x)
-wide(p *Slot,x,y,z uint): store(x,z,p,y,x+1,true)
+wide(p *Slot,x,y,z uint): store(x,z,p,y,x/y,true)
 "
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="calls.qq" =src})
@@ -39,3 +45,106 @@ wide(p *Slot,x,y,z uint): store(x,z,p,y,x+1,true)
  assert(!mir_transfer.emit(&a,&sm,&m,&p,0,6)&&a.target==ABSENT)
  m.args[2]=m.args[0]
  assert(mir_alloc.allocate(&m,6,transfer=true)==none)
+
+test "terminal propagation keeps incoming view addresses and rejects conversions, handlers and payload errors":
+ src=r"probe(a,b str,k uint) uint !short:
+ k<a.len&&k<b.len else short
+ (a[k] as uint)*257+b[k] as uint
+through(a,b str,k uint) uint !short: return probe(b,a,k)?
+cut(a,b str,k uint) uint !short: probe(b,a[..],k)?
+catch_local(a,b str,k uint) uint: probe(b,a,k) !short: 5
+typed(a str) uint !short(uint):
+ if a.len==0: fail short(7)
+ a.len
+pass(a str) uint !short(uint): typed(a)?
+read(s str): assert(s.len!=0)
+twice(s str):
+ read(s)
+ read(s)
+check(k uint): assert(k!=0)
+next(k uint) uint !limit:
+ if k==7: fail limit
+ k+1
+series(k uint) uint !limit:
+ check(k)
+ next(k)?
+borrow(s const []byte,p const *uint) uint !short:
+ s.len>0 else short
+ *p+s[0] as uint
+coerce(s const []byte,p *uint) uint !short: borrow(s,p)?
+convert(s []byte,p const *uint) uint !short: borrow(s,p)?
+inferred(s str) uint:
+ if s.len==0: fail short(9)
+ s.len
+indirect(s str) uint: inferred(s)?
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="views.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"cells",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==16)
+ assert(mir_bridge_tail.lower(&sm,2,0,6)==none)
+ assert(mir_bridge_tail.lower(&sm,3,0,6)==none)
+ assert(mir_bridge_tail.lower(&sm,5,4,6)==none)
+ assert(mir_bridge_tail.chain(&sm,7,[6,6],6)==none)
+ assert(mir_bridge_tail.chain(&sm,10,[8,9],6)==none)
+ assert(mir_bridge_tail.lower(&sm,12,11,6)==none)
+ assert(mir_bridge_tail.lower(&sm,13,11,6)==none)
+ assert(mir_bridge_tail.lower(&sm,15,14,6)==none)
+ use m=mir_bridge_tail.lower(&sm,1,0,6) else {assert(false);return}
+ use p=mir_alloc.allocate(&m,6,transfer=true) else {assert(false);return}
+ a=Machine{target=ABSENT}
+ a.cells[0]=93;a.cells[1]=17;a.cells[2]=11
+ assert(mir_transfer.emit(&a,&sm,&m,&p,0,6))
+ assert(a.target==0&&a.cells[0]==17&&a.cells[1]==93&&a.cells[2]==11)
+ m.code[0].ty=PORT;m.code[m.blocks[1].first+1].ty=PORT
+ assert(mir_locations.valid(&m,&p,transfer=true))
+ a.target=ABSENT
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,0,6)&&a.target==ABSENT)
+
+test "terminal numeric arguments preserve a live shift input":
+ src=r"struct Slot: n uint
+store(a,b uint,p *Slot,c,d uint,on bool):
+ if on: p.n=a+b+c+d
+relay(x,y uint,p *Slot,k uint): store((x<<k)|3,k,p,y+k,k>>x,y!=3)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="numeric.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"numeric",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==2)
+ use m=mir_bridge_tail.lower(&sm,1,0,6) else {assert(false);return}
+ use p=mir_alloc.allocate(&m,7,transfer=true) else {assert(false);return}
+ a=Machine{target=ABSENT}
+ for i,x in [3,9,411,67]: a.cells[i]=x
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,0,6))
+ assert(mir_transfer.emit(&a,&sm,&m,&p,0,6,1)&&a.target==0)
+ for i,x in [27,67,411,76,8,1]: assert(a.cells[i]==x)
+ m.code[4].op=ast.BO_DIV
+ assert(!mir_locations.valid(&m,&p,transfer=true))
+
+test "a trailing literal can supply a copy before a zero-argument transfer":
+ src="done() uint: 19\n"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="edge.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"edge",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==1)
+ use m=Mir{result=NUM}
+ _=m.start()
+ _=m.lit(41)
+ m.blocks[0].term=Exit{kind=JUMP yes=Edge{target=1}}
+ _=m.start()
+ m.blocks[1].term=Exit{kind=TAIL}
+ use p=mir_alloc.allocate(&m,6,transfer=true) else {assert(false);return}
+ p.moves.push(mir_alloc.Move{src=p.steps[0].dst dst=1})
+ p.tails[0].yes.end=1
+ assert(mir_locations.valid(&m,&p,transfer=true))
+ a=Machine{target=ABSENT}
+ assert(mir_transfer.emit(&a,&sm,&m,&p,0,6))
+ assert(a.target==0&&a.cells[1]==41)
+ use order=mir_flow.linear_layout(&m,&p)
+ assert(order.last[0]==1&&mir_flow.right_literal(&a,&m,&p,&order,0,false)==none)

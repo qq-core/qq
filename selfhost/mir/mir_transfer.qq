@@ -1,19 +1,31 @@
 /// A terminal call has no live outs. The callee may clobber every
 /// volatile register and perform its full set of declared effects.
-import mir_ir.*;import mir_alloc;import mir_locations;import tys
+import mir_ir.*;import mir_alloc;import mir_locations;import mir_flow;import tys
 
 // Keep the ABI inputs and outputs in ordinal locations. The parallel
 // copy scheduler reserves one extra location for cycles.
-pkg emit<T>(g *T,sm const *tys.Sema,m const *Mir,p const *mir_alloc.Plan,target,regs uint) bool uses alloc:
- if p.slots!=0||p.regs>regs||!mir_locations.valid(m,p,transfer=true): return false
- if !mir_bridge_tail.matches(sm,m,target): return false
+pkg emit<T>(g *T,sm const *tys.Sema,m const *Mir,p const *mir_alloc.Plan,target,regs uint,extra uint=0) bool uses alloc:
+ if regs>64||extra>64-regs||p.slots!=0||p.regs>regs+extra: return false
+ if !mir_locations.valid(m,p,transfer=true): return false
+ if !mir_bridge_tail.matches(sm,m,target)||m.blocks[0].params>regs||m.blocks[1].params>regs: return false
  first=m.blocks[0]
- for id in first.params..first.end: g.literal(p.steps[id].dst,m.code[id].x)
+ if first.end!=first.params:
+  use order=mir_flow.linear_layout(m,p)
+  literal ?uint=none
+  for id in first.params..first.end:
+   v=m.code[id];s=p.steps[id]
+   if v.op==LIT:
+    literal=if id+1<first.end: mir_flow.right_literal(g,m,p,&order,id,false) else: none
+    if literal==none: g.literal(s.dst,v.x)
+   else:
+    if !g.binary(v.op,s,literal): return false
+    literal=none
  for mv in p.moves: g.copy(mv.dst,mv.src)
  g.transfer(target)
  true
 
-select<T>(g *T,sm const *tys.Sema,fid,target,regs uint) bool uses alloc:
+select<T>(g *T,sm const *tys.Sema,fid,target,regs uint,extra uint=0) bool uses alloc:
+ if regs>64||extra>64-regs: return false
  use m=mir_bridge_tail.lower(sm,fid,target,regs) else return false
- use p=mir_alloc.allocate(&m,regs,transfer=true) else return false
- emit(g,sm,&m,&p,target,regs)
+ use p=mir_alloc.allocate(&m,regs+extra,transfer=true) else return false
+ emit(g,sm,&m,&p,target,regs,extra)

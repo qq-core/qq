@@ -2,46 +2,65 @@
 /// continuations preserve the nonvolatile homes before the first move.
 import mir/mir_transfer;import mir/mir_sequence;import x64_asm.*;import mir_bridge: Body
 
-struct Out: a Asm,kept uint
-Out.close() uses alloc: a.close()
+import ast;import mir/mir_alloc;import mir/mir_x64;import mir/mir_ir: ABSENT
+
+struct Out: core mir_x64.Emit,kept uint
+Out.close() uses alloc: core.close()
 _saved(i uint) uint: [RBX,R12,R13,R14,R15][i]
 Out.reg(i uint) uint:
  if i<6: return x64_rt_linux.arg_reg(false,i)
- if i==6+kept: return RAX
+ if kept==0&&i==6: return R11
+ if kept==0||i==6+kept: return RAX
  _saved(i-6)
 
-Out.copy(dst,src uint) uses alloc: a.mov_rr(reg(dst),reg(src))
-Out.literal(dst,n uint) uses alloc: a.mov_ri64(reg(dst),n)
+Out.copy(dst,src uint) uses alloc: core.copy(reg(dst),reg(src))
+Out.literal(dst,n uint) uses alloc: core.literal(reg(dst),n)
+Out.imm_ok(op,n uint,branch bool) bool: core.imm_ok(op,n,branch)
+Out.binary(op uint,s mir_alloc.Step,literal ?uint) bool uses alloc:
+ dst=reg(s.dst);x=reg(s.x)
+ if n=literal: return core.imm(op,dst,x,n)!=ABSENT
+ // The variable shift selector reserves RCX. It may still contain the
+ // fourth incoming argument and cannot serve as the shift destination.
+ shift=op in ast.BO_SHL,ast.BO_SHR
+ if shift:
+  core.copy(R10,RCX)
+  if x==RCX: x=R10
+ r=core.binary_op(op,if shift&&dst==RCX: RAX else: dst,x,reg(s.y))
+ if r==ABSENT: return false
+ if shift&&dst!=RCX: core.copy(RCX,R10)
+ core.copy(dst,r)
+ true
+
 Out.preserve(n uint) uses alloc:
  kept=n
- for i..n: a.push(_saved(i))
+ for i..n: core.a.push(_saved(i))
  // The return address occupies one word on entry.
- if n&1==0: a.push(R11)
+ if n&1==0: core.a.push(R11)
 
 Out.restore() uses alloc:
- if kept&1==0: a.pop(R11)
+ if kept&1==0: core.a.pop(R11)
  i=kept
- while i!=0 {i--;a.pop(_saved(i))}
+ while i!=0 {i--;core.a.pop(_saved(i))}
 
 Out.call(fid uint) uses alloc:
- pos=a.call_rel32()
- a.add_fix(FX_FN,pos,fid)
+ pos=core.a.call_rel32()
+ core.a.add_fix(FX_FN,pos,fid)
 
 Out.transfer(fid uint) uses alloc:
- a.u8(0xe9)
- pos=a.rel32_slot()
- a.add_fix(FX_FN,pos,fid)
+ core.a.u8(0xe9)
+ pos=core.a.rel32_slot()
+ core.a.add_fix(FX_FN,pos,fid)
 
 pkg select(sm const *tys.Sema,fid,size uint,fixes const []Fix) ?Body uses alloc:
  if fixes.len==0||fixes[0].kind!=FX_FN||fixes.len!=sm.fns[fid].body_n: return none
  use out=Out{}
  if fixes.len==1:
-  if !mir_transfer.select(&out,sm,fid,fixes[0].a,6): return none
+  if !mir_transfer.select(&out,sm,fid,fixes[0].a,6,1): return none
  else:
   use targets=vec.with_cap<uint>(fixes.len)
   for fx in fixes:
    if fx.kind!=FX_FN: return none
    targets.push(fx.a)
   if !mir_sequence.select(&out,sm,fid,targets[..],6,5): return none
- if out.a.code.len>size: return none
- Body{=fid code=out.a.code.take() fixes=out.a.fixes.take()}
+ if out.core.a.code.len>size: return none
+ Body{=fid code=out.core.a.code.take() fixes=out.core.a.fixes.take()}

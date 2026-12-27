@@ -31,13 +31,18 @@ _copy_uses(m const *Mir,p const *Plan,last *Vec<uint>) uses alloc:
     id=at[p.moves[i].src]
     if id>=b.first&&id<b.end: last[id]=b.end
 
+// A straight-line plan needs only last uses, including edge copies.
+pkg linear_layout(m const *Mir,p const *Plan) Layout uses alloc:
+ order=Layout{last=last_uses(m)}
+ _copy_uses(m,p,&order.last)
+ order
+
 // An iterative reverse postorder puts the false arm on the fallthrough
 // path and avoids mistaking forward joins for loop headers. A complemented
 // block ID on the stack marks the end of its visit.
 _layout(m const *Mir,p const *Plan) Layout uses alloc:
  n=m.blocks.len
- layout=Layout{last=last_uses(m)}
- _copy_uses(m,p,&layout.last)
+ layout=linear_layout(m,p)
  if n<3: return layout
  layout.ids=vec.zeros<uint>(n);layout.ranks=vec.filled<uint>(n,ABSENT)
  use stack=vec.with_cap<uint>(n)
@@ -149,6 +154,7 @@ pkg inputs(op uint,s Step,held uint) Step:
 // A single adjacent use can read its right operand as an immediate.
 // Keep the literal if it reaches an edge, both inputs or a later use.
 pkg right_literal<T>(g *T,m const *Mir,p const *Plan,order const *Layout,id uint,branch bool) ?uint:
+ if id>=m.code.len||id+1>=m.code.len: return none
  v=m.code[id]
  if v.op!=LIT||order.last[id]!=id+1: return none
  w=m.code[id+1]
