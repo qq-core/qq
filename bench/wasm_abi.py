@@ -9,6 +9,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if __package__:
+    from .wasm_abi_bindings import DOC_SOURCE, check_binding_docs, typescript_check
+else:
+    from wasm_abi_bindings import DOC_SOURCE, check_binding_docs, typescript_check
 
 ROOT = Path(__file__).resolve().parents[1]
 SCALARS = (("flag", "bool"), ("byte", "byte"), ("signed_byte", "i8"),
@@ -285,26 +289,6 @@ console.log('scalar ABI edge cases passed');
     subprocess.run([node, "--input-type=module"], input=script, text=True, check=True, timeout=30)
 
 
-def typescript_check(wasm: Path, tsc: Path):
-    consumer = wasm.parent / "consumer.mts"
-    consumer.write_text("""import { bindExports } from BINDINGS;
-declare const instance: WebAssembly.Instance;
-const api = bindExports(instance);
-const wide: bigint = api.as_wide(9007199254740993n);
-const safe: bigint = api.as_wide(Number.MAX_SAFE_INTEGER);
-// @ts-expect-error uint parameters reject strings
-api.as_wide('1');
-// @ts-expect-error generated declarations reject missing exports
-api.missing_export();
-""".replace("BINDINGS", json.dumps("./" + wasm.with_suffix(".mjs").name)))
-    for resolution, module in (("NodeNext", "NodeNext"), ("Bundler", "ESNext")):
-        subprocess.run([str(tsc), "--strict", "--noEmit", "--target", "ES2022",
-                        "--module", module, "--moduleResolution", resolution,
-                        "--lib", "ES2022,DOM", str(consumer)],
-                       cwd=wasm.parent, check=True, timeout=30)
-        print(resolution, "strict TypeScript bindings passed")
-
-
 def check(qq: Path, node: str, target: str, release: bool, tsc: Path | None = None):
     with tempfile.TemporaryDirectory() as temp:
         roots = [Path(temp) / "first", Path(temp) / "second"]
@@ -316,6 +300,7 @@ def check(qq: Path, node: str, target: str, release: bool, tsc: Path | None = No
             out = root / ("bundle" if target == "web" else "app.wasm")
             build(qq, target, release, out, source, verify=True)
             outputs.append(out / "app.wasm" if target == "web" else out)
+        check_binding_docs(outputs[0], True, True)
         node_check(outputs[0], node)
         if tsc:
             typescript_check(outputs[0], tsc)
@@ -323,6 +308,14 @@ def check(qq: Path, node: str, target: str, release: bool, tsc: Path | None = No
             first, second = [out.with_suffix(suffix).read_bytes() for out in outputs]
             assert first == second, (target, release, suffix)
             assert b"/tmp/" not in first, (target, release, suffix)
+        if release:
+            probe = roots[0] / "binding_docs.qq"
+            probe.write_text(DOC_SOURCE)
+            for name, inputs, results in (("narrow", False, False), ("wide_input", True, False),
+                                          ("wide_result", False, True)):
+                out = roots[0] / (name if target == "web" else f"{name}.wasm")
+                build(qq, target, release, out, probe, exports=[name])
+                check_binding_docs(out / "app.wasm" if target == "web" else out, inputs, results)
         source = roots[0] / "app.qq"
         plain = roots[0] / "plain.wasm"
         build(qq, "wasm32", release, plain, source, exports=[])

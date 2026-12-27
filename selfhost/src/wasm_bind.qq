@@ -68,10 +68,22 @@ _javascript(abi str) Buf uses alloc:
  out.push("\n return Object.freeze(api);\n}\n");out
 
 _typescript(sm const *Sema,items const *Vec<wasm_abi.Export>) Buf uses alloc mem:
+ wide_inputs=false;wide_results=false
+ for e in *items:
+  f=sm.fns[e.fid]
+  if !wide_results:
+   t=sm.tys[f.ret]
+   wide_results=t.kind==K_INT&&t.a>32
+  if !wide_inputs:
+   for p..f.par_n:
+    t=sm.tys[sm.fparams[f.par_s+p].ty]
+    if t.kind==K_INT&&t.a>32 {wide_inputs=true;break}
+  if wide_inputs&&wide_results: break
  out=str.buf_with_cap(256+items.len*64)
- out.push("/** Generated scalar bindings. Initialize the instance before binding. */\n")
- out.push("/** 64-bit integer inputs accept BigInt or safe integer Numbers. Results use BigInt. */\n")
- out.push("export interface QqExports {\n")
+ out.push("/**\n * Generated scalar bindings. Initialize the instance before binding.\n")
+ if wide_inputs: out.push(" * 64-bit integer inputs accept BigInt or safe integer Numbers.\n")
+ if wide_results: out.push(" * 64-bit integer results use BigInt.\n")
+ out.push(" */\nexport interface QqExports {\n")
  for e in *items:
   f=sm.fns[e.fid]
   out.push(" ");json.push_str(&out,f.name);out.push(": (")
