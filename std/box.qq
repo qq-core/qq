@@ -48,10 +48,14 @@ Box<T>.take() T uses alloc:
 
 /// Drop the inner value (if owning) and free the heap allocation. Safe to call after `take()` or `close()`.
 Box<T>.close() uses alloc:
- if _p as uint==0: return
- p=_p; raw.clear(&_p)
- if T.has_close { q=p; drop_val(q) }
- trust { free(p as *byte) }
+ if T.has_close:
+  if _p as uint==0: return
+  p=_p
+  raw.clear(&_p)
+  q=p
+  drop_val(q)
+  trust {free(p as *byte)}
+ else: raw.dispose(&_p)
 
 struct _BProbe: p, tag uint
 _BProbe.close() uses mem { if p != 0 { q = p as *uint; *q += tag } }

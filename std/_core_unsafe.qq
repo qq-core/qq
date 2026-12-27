@@ -56,7 +56,8 @@ pkg empty<T>() *T: trust {0 as *T}
 pkg clear<T>(slot **T): *slot=empty<T>()
 pkg clear_pair<T,U>(a **T,b **U) { *a=empty<T>();*b=empty<U>()}
 pkg dispose<T>(s **T) uses alloc:
- trust {p=load(s);store(s,0 as *T);if p as uint!=0: free(p as *byte)}
+ // The aligned slot holds the allocation address or null.
+ trust {addr=(*s) as uint;*s=0 as *T;if addr!=0: free(addr as *byte)}
 
 // The underlying cell never escapes. Only atomic operations observe its word.
 pkg word_new(v uint) cell.SyncCell<uint>: trust {cell.sync_cell(v)}
