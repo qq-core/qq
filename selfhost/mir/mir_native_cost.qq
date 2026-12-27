@@ -1,0 +1,88 @@
+import std/vec
+
+struct Loop: head,last uint
+struct Loops: first Loop;second ?Loop
+struct Range: lo,hi uint
+struct Code: words const []word;exits const []byte
+Code.terminal(i uint) bool: i<exits.len&&exits[i]!=0
+
+// A recorded trap transfer cannot return to the loop. Its word may
+// still be a NOP in the ordinary or MIR emission.
+_exits<F>(n,base,trap,width uint,fixes const []F) Vec<byte> uses alloc:
+ if fixes.len==0: return vec.new<byte>()
+ out=vec.zeros<byte>(n)
+ for f in fixes:
+  if f.kind!=trap||f.idx<base: continue
+  for j in f.idx-base..f.idx-base+width:
+   if j<n: out[j]=1
+ out
+Range.step() Range: if hi==0: Range{} else: Range{lo+1,hi+1}
+Range.join(b Range) Range:
+ if hi==0: return b
+ if b.hi==0: return Range{lo,hi}
+ Range{if lo<b.lo: lo else: b.lo,if hi>b.hi: hi else: b.hi}
+
+// Several branches can return to the same header. A second disjoint
+// loop may be the remainder of an unrolled loop.
+_loops<A>(arch const *A,code Code) ?Loops:
+ first=Loop{code.words.len,code.words.len};second ?Loop=none
+ for i,w in code.words:
+  if code.terminal(i): continue
+  t=arch.branch_target(w as uint,i)
+  if t<0||(t as uint)>i: continue
+  j=t as uint
+  if code.terminal(j): continue
+  if b=second:
+   if j!=b.head: return none
+   second=Loop{j,i}
+  elif first.head==code.words.len||first.head==j: first=Loop{j,i}
+  elif j>first.last: second=Loop{j,i}
+  else: return none
+ if first.head==code.words.len: none else: Loops{first,second}
+
+// Removing the edges that return to the header leaves forward edges.
+// Visit them in reverse order to bound returning paths. An entry into
+// the middle leaves the comparison to the size gate.
+_range<A>(arch const *A,code Code,loop Loop,paths *Vec<Range>) ?Range uses alloc:
+ paths.clear();paths.reserve(loop.last-loop.head+1)
+ i=loop.last+1
+ while i>loop.head:
+  i--
+  if code.terminal(i):
+   paths.push(Range{})
+   continue
+  w=code.words[i] as uint
+  t=arch.branch_target(w,i)
+  r=Range{}
+  if t==(loop.head as int): r=Range{1,1}
+  elif t>(i as int)&&(t as uint)<=loop.last: r=paths[loop.last-(t as uint)].step()
+  if i<loop.last&&arch.falls_through(w): r=r.join(paths[loop.last-i-1].step())
+  paths.push(r)
+ r=paths[paths.len-1]
+ if r.hi==0: return none
+ for i,w in code.words:
+  if i>=loop.head&&i<=loop.last: continue
+  if code.terminal(i): continue
+  t=arch.branch_target(w as uint,i)
+  if t<0: continue
+  j=t as uint
+  if j>loop.head&&j<=loop.last&&paths[loop.last-j].hi!=0: return none
+ r
+
+// A shorter function can do more work on each trip. Compare the
+// returning paths of two single loops and preserve a proven second
+// ordinary loop because the amount of work per pass may differ.
+pkg permits<A,F>(arch const *A,ordinary,candidate const []word,prior,next const []F,
+ base,trap,width uint) bool uses alloc:
+ use e=_exits(candidate.len,0,trap,width,next)
+ new=Code{candidate,e[..]}
+ next_loops=_loops(arch,new) else return true
+ if next_loops.second!=none: return true
+ use q=_exits(ordinary.len,base,trap,width,prior)
+ old=Code{ordinary,q[..]}
+ old_loops=_loops(arch,old) else return true
+ use paths=vec.new<Range>()
+ new_cost=_range(arch,new,next_loops.first,&paths) else return true
+ old_cost=_range(arch,old,old_loops.first,&paths) else return true
+ if second=old_loops.second: return _range(arch,old,second,&paths)==none
+ new_cost.hi<=old_cost.lo

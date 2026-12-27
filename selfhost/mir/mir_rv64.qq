@@ -1,7 +1,7 @@
 /// RV64IM leaves reserve t0 through t2 for spilled operands and
 /// addressing. Typed entries can bind all eight argument registers.
 import ast;import rv_common.*;import rv_int;import mir_ir.*;import mir_native;import std/str
-import mir_abi
+import mir_abi;import mir_native_cost;import rv64_asm: imm_b,imm_j,is_j
 
 struct Emit: a Asm,frame,base uint,entry mir_abi.Entry
 Emit.close() uses alloc {a.words.close();a.fixups.close();entry.close()}
@@ -136,6 +136,12 @@ typed<G>(g *G,fid uint,regs uint=12) bool uses alloc:
  if !g.a.rv64: return false
  mir_abi.leaf(g,fid,regs,Emit{a=Asm{rv64=true short_br=true}},_abi())
 
+Emit.branch_target(w,i uint) int:
+ d=if (w&127)==0x63: imm_b(w) elif is_j(w): imm_j(w) else: return -1
+ if (d&3)!=0: return -1
+ (i as int)+d/4
+Emit.falls_through(w uint) bool: !is_j(w)&&(w&127)!=0x67&&(w&127)!=0x73
+
 // Vector arithmetic, vector memory and the three high multiplies
 // have no equivalent in the scalar emitter.
 Emit.scalar(words const []word) bool:
@@ -144,6 +150,9 @@ Emit.scalar(words const []word) bool:
   if (w&127) in 0x07,0x27,0x57: return false
   if (w&0xfe00007f)==0x02000033&&((w>>12)&7) in 1,2,3: return false
  true
+
+Emit.loop_ok(words const []word,fixes const []Fixup,base uint) bool uses alloc:
+ mir_native_cost.permits(self,words,a.words[..],fixes,a.fixups[..],base,FX_TRAP,2)
 
 select<G>(g *G,fid uint,body mir_abi.Body) bool uses alloc:
  if !g.a.rv64||g.err.len!=0: return false

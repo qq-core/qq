@@ -156,7 +156,10 @@ _emit<G,T>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Arg
  out=&gen.a
  if b=old:
   if g.cpu.a.words.len>out.words.len-b.start||b.calls&&!mir_flow.inline_ok(&m): return false
-  if !g.cpu.scalar(out.words[b.start..]): return false
+  words=out.words[b.start..]
+  if !g.cpu.scalar(words): return false
+  // Call placeholders omit the callee instructions from the cost.
+  if !b.calls&&!g.cpu.loop_ok(words,out.fixups[b.fixes..],b.start): return false
   out.words.truncate(b.start);out.fixups.truncate(b.fixes)
   out.bt.bare=b.bare
  base=out.pos()

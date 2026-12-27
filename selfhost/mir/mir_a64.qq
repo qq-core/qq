@@ -1,7 +1,7 @@
 /// AAPCS64 leaves reserve x16 and x17 for spilled operands. Typed
 /// entries use x15 for residue and bounds checks, standalone entries x1.
 import ast;import a64_asm.*;import a64_scalar;import mir_ir.*;import mir_native;import std/str
-import mir_abi
+import mir_abi;import mir_native_cost;import a64_opt9: br_tgt9
 
 ARGS=1;VIEWS=2;COUNT=3;TMP=16
 struct Emit: a Asm,frame,base,zeroed,zero_end uint,entry mir_abi.Entry
@@ -163,12 +163,20 @@ _abi() mir_abi.Target: mir_abi.Target{X0,(1<<X15)-1,32768,15}
 typed<G>(g *G,fid uint,regs uint=15) bool uses alloc:
  mir_abi.leaf(g,fid,regs,Emit{},_abi())
 
+Emit.branch_target(w,i uint) int: br_tgt9(i,w)
+Emit.falls_through(w uint) bool:
+ ((w&0xfc000000)!=0x14000000&&(w&0xff00001e)!=0x5400000e&&
+ (w&0xfe000000)!=0xd6000000&&(w&0xffe0001f)!=0xd4200000)
+
 // Preserve SIMD code and high multiplies used by reciprocal division.
 Emit.scalar(words const []word) bool:
  for ins in words:
   w=ins as uint
   if (w&0x0c000000)==0x0c000000||(w&0xff60fc00)==0x9b407c00: return false
  true
+
+Emit.loop_ok(words const []word,fixes const []Fixup,base uint) bool uses alloc:
+ mir_native_cost.permits(self,words,a.words[..],fixes,a.fixups[..],base,FX_TRAP,1)
 
 select<G>(g *G,fid uint,body mir_abi.Body,traps uint) bool uses alloc:
  if g.has_err||traps>g.trap_brs.len: return false

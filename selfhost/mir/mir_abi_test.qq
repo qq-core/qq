@@ -410,3 +410,62 @@ test "aarch64 counted loop tests the unsigned bound directly":
   assert(d>0&&i+d<a.a.words.len)
   branches++
  assert(branches==1)
+
+test "native selection compares split latches before taking a size win":
+ old=[arm.encode_cbz(arm.X0,9),arm.encode_cbz(arm.X14,4),arm.NOP,arm.encode_cbnz(arm.X2,-2),arm.encode_b(5),
+  arm.NOP,arm.encode_cbnz(arm.X2,-5),arm.NOP,arm.NOP,0xd65f03c0 as word]
+ next=[arm.encode_cbz(arm.X0,6),arm.NOP,arm.NOP,arm.NOP,arm.encode_cbnz(arm.X2,-3),arm.NOP,0xd65f03c0 as word]
+ use a=mir_a64.Emit{}
+ a.a.words.extend_slice(next[..])
+ assert(a.scalar(old[..])&&!a.loop_ok(old[..],[],0))
+ // A branch into the middle leaves the comparison to the size gate.
+ old[0]=arm.encode_cbz(arm.X0,2)
+ assert(a.loop_ok(old[..],[],0))
+ old[0]=arm.encode_cbz(arm.X0,9)
+ a.a.words[4]=arm.encode_cbnz(arm.X2,-2)
+ assert(a.loop_ok(old[..],[],0))
+ // The ordinary body runs two separate loops, as in an unrolled loop and its tail.
+ old[6]=arm.encode_cbnz(arm.X2,-1)
+ assert(!a.loop_ok(old[..],[],0))
+ old[5]=0xd65f03c0 as word
+ assert(a.loop_ok(old[..],[],0))
+
+ _rv_lap_cost()
+
+_rv_lap_cost() uses alloc:
+ old=[_rv_cost_branch(9),_rv_cost_branch(4),rv.NOP,_rv_cost_branch(-2),rv.enc_j(rv.ZERO,20) as word,
+  rv.NOP,_rv_cost_branch(-5),rv.NOP,rv.NOP,0x8067 as word]
+ next=[_rv_cost_branch(6),rv.NOP,rv.NOP,rv.NOP,_rv_cost_branch(-3),rv.NOP,0x8067 as word]
+ use r=mir_rv64.Emit{a=rv.Asm{rv64=true}}
+ r.a.words.extend_slice(next[..])
+ assert(r.scalar(old[..])&&!r.loop_ok(old[..],[],0))
+ old[0]=_rv_cost_branch(2)
+ assert(r.loop_ok(old[..],[],0))
+ old[0]=_rv_cost_branch(9)
+ r.a.words[4]=_rv_cost_branch(-2)
+ assert(r.loop_ok(old[..],[],0))
+ old[6]=_rv_cost_branch(-1)
+ assert(!r.loop_ok(old[..],[],0))
+ old[5]=0x8067 as word
+ assert(r.loop_ok(old[..],[],0))
+
+_rv_cost_branch(d int) word: rv.enc_b(rv.BR_NE,rv.A0,rv.ZERO,d*4) as word
+
+test "native selection distinguishes backward trap branches from loop latches":
+ old=[arm.encode_b(2),arm.NOP,arm.NOP,arm.encode_cbnz(arm.X2,-2),arm.encode_cbnz(arm.X2,-2),0xd65f03c0 as word]
+ next=[arm.NOP,arm.NOP,arm.NOP,arm.encode_cbnz(arm.X2,-3),0xd65f03c0 as word]
+ use a=mir_a64.Emit{}
+ a.a.words.extend_slice(next[..])
+ assert(a.loop_ok(old[..],[],0))
+ use af=arm.Asm{}
+ af.add_fix(arm.FX_TRAP,8,0,0,false)
+ assert(!a.loop_ok(old[..],af.fixups[..],7))
+
+ prior=[rv.enc_j(rv.ZERO,12) as word,rv.NOP,rv.NOP,rv.NOP,_rv_cost_branch(-3),_rv_cost_branch(-2),0x8067 as word]
+ candidate=[rv.NOP,rv.NOP,rv.NOP,_rv_cost_branch(-3),0x8067 as word]
+ use r=mir_rv64.Emit{a=rv.Asm{rv64=true}}
+ r.a.words.extend_slice(candidate[..])
+ assert(r.loop_ok(prior[..],[],0))
+ use fx=rv.Asm{rv64=true}
+ fx.add_fix(rv.FX_TRAP,8,0,0,true)
+ assert(!r.loop_ok(prior[..],fx.fixups[..],7))
