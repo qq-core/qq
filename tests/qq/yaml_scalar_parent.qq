@@ -1,0 +1,23 @@
+import std/yaml
+
+test "YAML plain scalars keep the enclosing indentation after an over-indented first line":
+ root=yaml.parse("  first\n second\n")?
+ assert(root.as_str(root.root())=="first second")
+ d=yaml.parse("outer:\n  v:\n      first\n   \tsecond\n  next: 1\nitems:\n  -\n      first\n   second\n")?
+ assert(d.as_str(d.get_path("outer.v") ??999)=="first second")
+ assert(d.as_int(d.get_path("outer.next") ??999)==1)
+ assert(d.as_str(d.get_path("items.0") ??999)=="first second")
+
+test "YAML block scalar indentation is relative to the enclosing level":
+ d=yaml.parse("outer:\n  v:\n      |2\n     text\nauto:\n  >-\n first\n second\n")?
+ assert(d.as_str(d.get_path("outer.v") ??999)==" text\n")
+ assert(d.as_str(d.get_path("auto") ??999)=="first second")
+ _=yaml.parse("v:\n  |2\n text\n") !bad_yaml: return
+ trap()
+
+test "YAML anchors keep mapping indentation and leave sequence siblings separate":
+ d=yaml.parse("v:\n  &a\n- x\ncopy: *a\n")?
+ assert(d.as_str(d.get_path("v.0") ??999)=="x"&&d.as_str(d.get_path("copy.0") ??999)=="x")
+ seq=yaml.parse("-\n  &a\n- tail\n- *a\n")?
+ assert(seq.len(seq.root())==3&&seq.kind(seq.get_path("0") ??999)==.null)
+ assert(seq.as_str(seq.get_path("1") ??999)=="tail"&&seq.kind(seq.get_path("2") ??999)==.null)

@@ -297,15 +297,15 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
   id=_classify(d,str.trim_right(src[st..pos]))?;_end_anchor(aidx,id);return id
  d._pool.push(str.trim_right(src[st..pos]))
  id=d._new_node(Kind.str_,saved,d._pool.len - saved)?;_end_anchor(aidx,id);id
-_P._inline(d *Doc,pcol,depth,min_ind uint,aidx ?uint=none) uint!bad_yaml uses alloc:
+_P._inline(d *Doc,depth,min_ind uint,aidx ?uint=none,indentless_seq bool=false) uint!bad_yaml uses alloc:
  if depth > max_depth: fail bad_yaml
  _hws()
  if _eol(pos)||src[pos]=='#':
   _skip_eol()?;_skip_blanks()?
-  if pos < src.len&&!ended {nc=_col();if nc > pcol||(nc==pcol&&_dash(pos)): return _block(d,nc,depth+1,aidx)? }
+  if pos < src.len&&!ended {nc=_col();if nc>=min_ind||(indentless_seq&&nc+1==min_ind&&_dash(pos)): return _block(d,nc,depth+1,min_ind,aidx,indentless_seq)? }
   id=d._new_node(Kind.null)?;_end_anchor(aidx,id);return id
  c=src[pos]
- if c=='&' {idx=_start_anchor(d,aidx)?;return _inline(d,pcol,depth,min_ind,idx)? }
+ if c=='&' {idx=_start_anchor(d,aidx)?;return _inline(d,depth,min_ind,idx,indentless_seq)? }
  if c=='*' {id=_resolve_alias(d,aidx,depth)?;_skip_eol()?;return id}
  if c=='|'||c=='>' {id=_block_scalar(d,min_ind)?;_end_anchor(aidx,id);return id}
  if c=='['||c=='{' {id=_flow(d,depth,aidx)?;_skip_eol()?;return id}
@@ -346,10 +346,10 @@ _P._block_seq(d *Doc,col,depth uint,aidx ?uint) uint!bad_yaml uses alloc:
   pos++;_hws()
   item=if _eol(pos)||src[pos]=='#':
    _skip_eol()?;_skip_blanks()?
-   if pos < src.len&&!ended&&_col() > col: _block(d,_col(),depth+1)? else: d._new_node(Kind.null)?
+   if pos < src.len&&!ended&&_col() > col: _block(d,_col(),depth+1,col+1)? else: d._new_node(Kind.null)?
   elif _dash(pos): _block_seq(d,_col(),depth+1,none)?
   elif yi.map_colon(src,pos)!=none: _block_map(d,_col(),depth+1,none)?
-  else: _inline(d,col,depth+1,col+1)?
+  else: _inline(d,depth+1,col+1)?
   d._append(id,0,0,item)
  _end_anchor(aidx,id);id
 _P._block_map(d *Doc,col,depth uint,aidx ?uint) uint!bad_yaml uses alloc:
@@ -366,14 +366,14 @@ _P._block_map(d *Doc,col,depth uint,aidx ?uint) uint!bad_yaml uses alloc:
   else {st=pos;pos=colon;d._intern(str.trim_right(src[st..pos]))}
   _hws();if pos>=src.len||src[pos]!=':': fail bad_yaml
   if pos-ks>1024&&!yi.implicit_key_fits(src[ks..pos]): fail bad_yaml
-  pos++;val=_inline(d,col,depth+1,col+1)?
+  pos++;val=_inline(d,depth+1,col+1,none,true)?
   d._append_map(id,ko,kl,val,max_map_entries)?
  _end_anchor(aidx,id);id
-_P._block(d *Doc,col,depth uint,aidx ?uint=none) uint!bad_yaml uses alloc:
+_P._block(d *Doc,col,depth,min_ind uint,aidx ?uint=none,indentless_seq bool=false) uint!bad_yaml uses alloc:
  if depth > max_depth: fail bad_yaml
  if _dash(pos): return _block_seq(d,col,depth,aidx)?
  if yi.map_colon(src,pos)!=none: return _block_map(d,col,depth,aidx)?
- _inline(d,col,depth,col,aidx)?
+ _inline(d,depth,min_ind,aidx,indentless_seq)?
 _P._document(d *Doc) uint!bad_yaml uses alloc:
  _skip_blanks()?
  if ended||pos>=src.len: return d._new_node(Kind.null)?
@@ -393,10 +393,10 @@ _P._document(d *Doc) uint!bad_yaml uses alloc:
   if _eol(pos)||src[pos]=='#' {_skip_eol()?;_skip_blanks()?;beside=false;continue}
   if src[pos]=='%'||(_doc_marker(pos)&&_col()==0): fail bad_yaml
   if src[pos]=='&' {anchor=_start_anchor(d,anchor)?;_hws();beside=true;continue}
-  if !beside: return _block(d,_col(),0,anchor)?
+  if !beside: return _block(d,_col(),0,0,anchor)?
   // A marker or anchor on this line does not set the indentation of the root scalar.
   if _dash(pos)||yi.map_colon(src,pos)!=none: fail bad_yaml
-  return _inline(d,0,0,0,anchor)?
+  return _inline(d,0,0,anchor)?
  d._new_node(Kind.null)?
 /// Parses one YAML 1.2 Core Schema document. A `%YAML 1.2` directive requires a `---` document start.
 /// Rejects tabs in indentation, bad dedent, duplicate keys, cyclic/bomb aliases, and depth > `max_depth`.
