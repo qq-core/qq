@@ -97,7 +97,14 @@ clone_stmt(ctx *Ctx,id uint) uint uses alloc:
   ns.a=clone_expr(ctx,st.a)
  elif k==SK_UNPACK:
   ns.c=clone_expr(ctx,st.c)
- add_s(ctx,ns)
+ nid=_copy(&ctx.stmts,id,1)
+ dst=&ctx.stmts[nid]
+ dst.a=ns.a
+ dst.b=ns.b
+ dst.c=ns.c
+ dst.e=ns.e
+ dst.filter=ns.filter
+ nid
 
 clone_expr(ctx *Ctx,id uint) uint uses alloc:
  ex=ctx.exprs[id]
