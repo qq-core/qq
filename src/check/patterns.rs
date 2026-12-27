@@ -335,10 +335,12 @@ impl Checker<'_> {
                         for b in binds.iter().filter(|b| *b != "_") { ctx.define(b, ty); }
                     }
                 } else if ctx.report && scrut_ty != self.types.error {
-                    if *dot || !binds.is_empty() || (name.contains('.') && !self.pattern_const(ctx, scrut_ty, name, span)) {
-                        self.diags.error("E107", span, format!("variant pattern '{name}' cannot match '{}'", self.types.display(scrut_ty)));
-                    } else if !name.contains('.') {
-                        let _ = self.pattern_const(ctx, scrut_ty, name, span);
+                    let explicit_variant = *dot || !binds.is_empty();
+                    if explicit_variant || !self.pattern_const(ctx, scrut_ty, name, span) {
+                        let msg = if explicit_variant || name.contains('.') {
+                            format!("variant pattern '{name}' cannot match '{}'", self.types.display(scrut_ty))
+                        } else { format!("unknown constant '{name}' in match pattern") };
+                        self.diags.error("E107", span, msg);
                     }
                 }
             }

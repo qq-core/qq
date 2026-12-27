@@ -234,10 +234,12 @@ _check(fc *chk.FnCtx, st uint, pid, fi, ln, col uint, bind bool) uses alloc mem 
      err_code(sm.ctx, "E116", fi, ln, col, pool.join3(&sm.ctx.sp, "non-string constant '", pt.s, "' cannot match this type"))
    sm.pinfo[pid].vid = c.val; sm.pinfo[pid].is_const = true; sm.pinfo[pid].is_str = false
    return
-  if sty.kind != K_ENUM && !str.contains(pt.s, "."): return
  if fc.report:
-  msg = if sty.kind == K_ENUM: pool.join3(&sm.ctx.sp, "unknown enum variant '", pt.s, "'") else:
-   text=f"variant pattern '{pt.s}' cannot match '{sm.fmt_ty(st)}'"
+  msg = if sty.kind == K_ENUM: pool.join3(&sm.ctx.sp, "unknown enum variant '", pt.s, "'")
+  elif !pt.dot && pt.b_n == 0 && !str.contains(pt.s, "."):
+   pool.join3(&sm.ctx.sp, "unknown constant '", pt.s, "' in match pattern")
+  else:
+   text = f"variant pattern '{pt.s}' cannot match '{sm.fmt_ty(st)}'"
    sm.ctx.sp.take(&text)
   err_code(sm.ctx, "E107", fi, ln, col, msg)
 
