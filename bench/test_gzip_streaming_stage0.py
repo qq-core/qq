@@ -14,6 +14,7 @@ SOURCES = ("tests/qq/gzip_dynamic.qq", "tests/qq/gzip_verify.qq", "std/_gzip_dyn
 EXPECTED = Counter({
     ("std/_gzip_match.qq", "gzip scan word groups agree with scalar insertion over short slices"): 1,
     ("std/_gzip_match.qq", "gzip scan word groups preserve colliding links across a ring wrap"): 1,
+    ("std/_gzip_match.qq", "gzip prescan recovers the shifted head at its frontier"): 1,
     ("std/_gzip_dynamic.qq", "length-limited canonical Huffman code construction"): 1,
     ("std/_gzip_dynamic.qq", "RFC 1951 maps lengths 257 and 258 to symbols 284 and 285"): 1,
     ("std/_gzip_dynamic.qq", "full-window suffix lookup finds runs hidden by repeated prefixes"): 1,

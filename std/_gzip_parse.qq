@@ -1,0 +1,91 @@
+/// Tokenizes DEFLATE blocks after ordered hash insertion.
+
+import std/bytes
+import std/_gzip_match as gm
+
+pkg const SMALL_HEADS=32768
+
+// RFC 1951 §3.2.5 assigns four length codes and two distance codes per nonzero extra-bit width.
+pkg length_code(n uint) uint:
+ if n==258: return 285
+ if n<=10: return 257+n-3
+ x=n-3;eb=61-clz(x)
+ sym=257+4*(eb+1)+((x>>eb)&3)
+ sym|((x&((1<<eb)-1))<<9)|(eb<<14)
+
+pkg distance_code(n uint) uint:
+ if n<=4: return n-1
+ x=n-1;eb=62-clz(x)
+ sym=2*(eb+1)+((x>>eb)&1)
+ sym|((x&((1<<eb)-1))<<5)|(eb<<18)
+
+// Estimate literal and match widths from the smoothed symbol frequencies.
+pkg prefer_literals(s str,pos,ml,dist,used uint,lf const []uint) bool:
+ if ml<3||ml>4||dist<=4: return false
+ scale=clz(used+lf.len)
+ first_two=clz(lf[s[pos] as uint]+1)+clz(lf[s[pos+1] as uint]+1)
+ cost=first_two+clz(lf[s[pos+2] as uint]+1)-3*scale
+ if ml==4: cost+=clz(lf[s[pos+3] as uint]+1)-scale
+ length_bits=clz(lf[254+ml]+1)-scale
+ distance_bits=62-clz(dist-1)
+ cost<=length_bits+5+distance_bits
+
+// Record each predecessor before advancing the bucket head. A lazy lookup
+// can then read the same head the online parser would see at the next byte.
+pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
+ hs=H.size/4;pos=start;n=s.len;scan_from=if start>0: start-2 else: 0
+ scan_end=if n<3: 0 else: n-2
+ used=0;extra_bits=0;pending=0;pending_d=0;collisions=0
+ // Complete the scan even when the last match skips over the refill point.
+ while pos<n||scan_from<scan_end:
+  // The 64 KiB ring spans the 32 KiB history and the next 32 KiB.
+  stop=if pos+gm.WINDOW_SIZE<scan_end: pos+gm.WINDOW_SIZE else: scan_end
+  if scan_from<stop: gm.prescan<H,u32[gm.SCAN_SIZE]>(s,scan_from,stop,base,table)
+  scan_from=stop
+  // Leave the next complete triple available for the final lazy lookup.
+  parse_end=if stop<scan_end: stop-1 else: n
+  head=table[..hs];prev=table[hs..hs+gm.SCAN_SIZE];tokens=table[hs+gm.SCAN_SIZE..]
+  while pos<parse_end:
+   ml=pending;dist=pending_d;pending=0;pending_d=0
+   absolute=base+pos
+   if ml==0&&n-pos>=3:
+    v=prev[absolute&(gm.SCAN_SIZE-1)] as uint;budget=if P.size>0: gm.MID_CHAIN else: gm.FAST_CHAIN
+    // Each link points to an earlier input position. Zero is the empty link.
+    oldest=if absolute>=gm.WINDOW_SIZE: absolute+1-gm.WINDOW_SIZE else: 1
+    while v>=oldest&&budget>0:
+     if s[v-1-base]==s[pos]:
+      lim=if n-pos>258: 258 else: n-pos
+      key=gm.hash_key(s,pos)
+      if P.size==0: ml,dist=gm.best<u32[1],u32[gm.SCAN_SIZE],byte[0]>(s,base,pos,lim,v,0,key,head,prev,budget)
+      else: ml,dist=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,pos,lim,v,0,key,head,prev,budget,stop)
+      break
+     v=prev[(v-1)&(gm.SCAN_SIZE-1)] as uint;budget--
+     if H.size/4==SMALL_HEADS: collisions++
+   if P.size>0:
+    if prefer_literals(s,pos,ml,dist,used,lf): ml=0
+    if 3<=ml<32&&n-pos>ml+1:
+     deep=ml<8||n-pos>9&&bytes.read_u64_le(s,pos+1)==(s[pos+1] as uint)*0x0101010101010101
+     extra=if deep: 0 else: 1
+     if n-pos>ml+1+extra:
+      v=prev[(absolute+1)&(gm.SCAN_SIZE-1)] as uint
+      if v>0&&absolute+2-v<=gm.WINDOW_SIZE:
+       lim=if n-pos>259: 258 else: n-pos-1
+       key=gm.hash_key(s,pos+1);chain=if deep: gm.MID_LOOK else: gm.FAST_CHAIN
+       k,d=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,pos+1,lim,v,ml+extra,key,head,prev,chain,stop)
+       if d!=0&&(k>ml+1||d<=dist*4):
+        if deep {pending=k;pending_d=d}
+        ml=0
+   elif 3<=ml<32&&n-pos>ml+2:
+    v=prev[(absolute+1)&(gm.SCAN_SIZE-1)] as uint
+    if v>0&&absolute+2-v<=gm.WINDOW_SIZE:
+     lim=if n-pos>259: 258 else: n-pos-1
+     k,d=gm.best<u32[1],u32[gm.SCAN_SIZE],byte[0]>(s,base,pos+1,lim,v,ml+1,gm.hash_key(s,pos+1),head,prev,gm.FAST_CHAIN)
+     if d!=0&&(k>ml+1||d<=dist*4) {pending=k;pending_d=d;ml=0}
+   if ml>=3:
+    c=length_code(ml);ds=distance_code(dist)
+    tokens[used]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32
+    lf[c&511]++;df[ds&31]++;extra_bits+=(c>>14)+(ds>>18);pos+=ml
+   else:
+    b=s[pos] as uint;tokens[used]=b as u32;lf[b]++;pos++
+   used++
+ (used,extra_bits,collisions)

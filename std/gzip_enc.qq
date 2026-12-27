@@ -398,7 +398,7 @@ encoder(level uint=6) Encoder: Encoder{_level=level}
 // Hold the last block until finish so only that block sets BFINAL.
 // After the first block, pending starts with the previous 32 KiB of history.
 Encoder._block(dst *str.Buf,last bool) uses alloc:
- table=if _started: _window.take() else: dynamic.window(_pending.len)
+ table=if _started: _window.take() else: dynamic.window(_pending.len,_level)
  s=_pending.as_str(); start=if _started: _WSIZE else: 0; n=s.len-start
  if !_started: _header(dst)
  _crc=bytes.crc32(s[start..],_crc); _size+=n as word

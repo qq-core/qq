@@ -5,6 +5,9 @@ import std/bytes
 pkg const WINDOW_SIZE=32768
 pkg const FAST_CHAIN=4
 pkg const BEST_CHAIN=128
+pkg const MID_CHAIN=14
+pkg const MID_LOOK=8
+pkg const SCAN_SIZE=2*WINDOW_SIZE
 const _LOOK_SUFFIX=16
 
 pkg hash_key(s str,p uint) uint:
@@ -15,12 +18,21 @@ pkg slot<H>(key uint) uint: (key*0x9e3779b1>>(32-ctz(H.size/4)))&(H.size/4-1)
 
 pkg hash<H>(s str,p uint) uint: slot<H>(hash_key(s,p))
 
+// Recover the latest head that was visible before the query position was inserted.
+_shift_head<H,R,P>(s str,base,pos,shift uint,head,prev const []u32,stop uint) uint:
+ q=pos+shift
+ if P.size!=2: return head[hash<H>(s,q)] as uint
+ v=if q<stop: prev[(base+q)&(R.size/4-1)] as uint else: head[hash<H>(s,q)] as uint
+ while v>base+pos: v=prev[(v-1)&(R.size/4-1)] as uint
+ v
+
 // Start a full search at the first distinct byte after a run when available.
 // First retain a short nearby match in case no older run extends as far.
-pkg best<H,R>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain uint) (uint,uint):
+// The fast profile uses no shifted head. The scanned profile restores its saved head.
+pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,stop uint=0) (uint,uint):
  absolute=base+pos
  dist=0;shift=0
- if chain>FAST_CHAIN&&s[pos]==s[pos+1]&&s[pos]==s[pos+2]:
+ if P.size>0&&chain>FAST_CHAIN&&s[pos]==s[pos+1]&&s[pos]==s[pos+2]:
   run=3
   while run<lim&&s[pos+run]==s[pos]: run++
   if run>ml&&pos>0&&s[pos-1]==s[pos] {ml=run;dist=1}
@@ -35,11 +47,11 @@ pkg best<H,R>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain uint)
   if ml==lim: return (ml,dist)
   if run<lim:
    shift=run-2
-   v=head[hash<H>(s,pos+shift)] as uint
- elif chain==BEST_CHAIN&&ml>=8:
+   v=_shift_head<H,R,P>(s,base,pos,shift,head,prev,stop)
+ elif P.size>0&&chain==BEST_CHAIN&&ml>=8:
   // A longer lookahead must match the triple ending at pos+ml.
   shift=ml-2
-  v=head[hash<H>(s,pos+shift)] as uint
+  v=_shift_head<H,R,P>(s,base,pos,shift,head,prev,stop)
   chain=_LOOK_SUFFIX
  end=if ml==0: 0 else: bytes.read_u32_le(s,pos+ml-3)
  while v>shift&&chain>0:
@@ -69,7 +81,7 @@ _scan_link<H,R>(links []u32,absolute,key uint):
  h=slot<H>(key&0xffffff);p=H.size/4+(absolute&(R.size/4-1))
  links[p]=links[h];links[h]=(absolute+1) as u32
 
-// A level-one search starts at its own link or the next position's link.
+// Each search starts at its own link or the next position's link.
 // Prepare the saved heads in input order for one bounded range of positions.
 pkg prescan<H,R>(s str,first,stop,base uint,table []u32):
  links=table[..H.size/4+R.size/4]
@@ -114,3 +126,12 @@ test "gzip scan word groups preserve colliding links across a ring wrap":
  raw="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
  for first..4:
   for shift..5: _test_prescan(raw,first,raw.len-2,(65536+shift)-(first+2))
+
+test "gzip prescan recovers the shifted head at its frontier":
+ s="abcdefghijklmnopabcdefghijklmnop"
+ base=0x7000fff5;pos=9;shift=4
+ for stop in [pos+shift,pos+shift+1]:
+  table u32[65]
+  prescan<u32[1],u32[64]>(s,0,stop,base,table[..])
+  seen=_shift_head<u32[1],u32[64],byte[2]>(s,base,pos,shift,table[..1],table[1..],stop)
+  assert(seen==base+pos)
