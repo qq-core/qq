@@ -60,10 +60,11 @@ pkg remember_callback_error_type(fc *FnCtx,id,actual,expected uint,owned bool) u
  if constraint==NO: _=sm.erased.callback_error_types.remove(fid)
  else: sm.erased.callback_error_types.set(fid,constraint)
 
-_errors_outside_contract(sm const *Sema,start,count,allowed_start,allowed_count uint) bool:
+_errors_outside_contract(sm const *Sema,start,count,allowed_start,allowed_count uint,closed bool=true) bool:
  for i..count:
   slot=start+i
   declared=_slot(sm,allowed_start,allowed_count,sm.strs[slot])
+  if declared==NO&&!closed: continue
   if declared!=NO:
    expected=ty(sm,declared); actual=ty(sm,slot)
    if actual==expected || actual==T_ERR || expected==T_ERR: continue
@@ -88,6 +89,8 @@ pkg propagation_refusal(sm const *Sema,fid,start,count uint) str:
  f=sm.fns[fid]
  if f.has_err_exp&&_errors_outside_contract(sm,start,count,f.exp_e_s,f.exp_e_n):
   return "The caller's declared error set does not cover every tag and payload type"
+ elif !f.has_err_exp&&_errors_outside_contract(sm,start,count,f.err_s,f.err_n,closed=false):
+  return "This body uses the same error tag with an incompatible payload"
  ""
 
 _display_member(sm *Sema,t uint,qualified bool=false) Buf:

@@ -395,8 +395,8 @@ fn error_label(types: &TypeArena, set: &ErrSet) -> String {
     set.iter().map(|tag| set.payload(tag).map_or_else(|| tag.clone(), |ty| format!("{tag}({})", types.display(ty)))).collect::<Vec<_>>().join("|")
 }
 
-fn errors_outside_contract(actual: &ErrSet, allowed: &ErrSet, error_ty: TyId) -> bool {
-    actual.iter().any(|tag| allowed.member(tag).is_none_or(|(expected, _)| {
+fn propagation_conflicts(actual: &ErrSet, known: &ErrSet, closed: bool, error_ty: TyId) -> bool {
+    actual.iter().any(|tag| known.member(tag).map_or(closed, |(expected, _)| {
         let actual = actual.payload(tag);
         actual != expected && ![actual, expected].contains(&Some(error_ty))
     }))
@@ -429,22 +429,29 @@ impl Checker<'_> {
         };
         match contract {
             None => Some("This callback cannot propagate errors"),
-            Some(CallableErrors::Closed(set)) if set.is_empty() || errors_outside_contract(actual, set, self.types.error) =>
+            Some(CallableErrors::Closed(set)) if set.is_empty() || propagation_conflicts(actual, set, true, self.types.error) =>
                 Some("The callback's error set does not cover every tag and payload type"),
             _ => None,
         }
+    }
+
+    fn propagation_refusal(&self, fid: FnId, actual: &ErrSet) -> Option<&'static str> {
+        if let Some(reason) = self.callback_propagation_refusal(fid, actual) { return Some(reason); }
+        let f = &self.fns[fid.0 as usize];
+        let closed = f.errs_explicit.is_some();
+        let known = f.errs_explicit.as_ref().unwrap_or(&f.errs);
+        propagation_conflicts(actual, known, closed, self.types.error).then_some(if closed {
+            "The caller's declared error set does not cover every tag and payload type"
+        } else {
+            "This body uses the same error tag with an incompatible payload"
+        })
     }
 
     pub(super) fn emit_e112(&mut self, expr: &Expr, span: Span, id: ExprId, ctx: &fx::FnCtx, caught: bool) {
         let Some(errs) = self.expr_err.get(&id) else { return };
         let reason = if caught { "Adding '?' would bypass the outer handler" }
             else if ctx.in_defer { "A 'defer' block cannot propagate errors" }
-            else if let Some(reason) = ctx.fn_id.and_then(|fid| self.callback_propagation_refusal(fid, errs)) { reason }
-            else if let Some(allowed) = ctx.fn_id.and_then(|fid| self.fns[fid.0 as usize].errs_explicit.as_ref())
-                && errors_outside_contract(errs, allowed, self.types.error)
-            {
-                "The caller's declared error set does not cover every tag and payload type"
-            } else { "" };
+            else { ctx.fn_id.and_then(|fid| self.propagation_refusal(fid, errs)).unwrap_or("") };
         let msg = if errs.is_empty() {
             if reason.is_empty() { "unhandled fallible expression (use '?' or 'catch')".into() } else { "unhandled error".into() }
         } else {

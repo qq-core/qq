@@ -136,12 +136,23 @@ CALLBACK_REPAIRS = (
 )
 
 
-def check_callback_repairs(compilers, path, settings, flags):
+INFERRED_REPAIRS = (
+    ("earlier inferred payload", "action(flag bool) uint:\n if flag: fail bad(byte(1))\n CALL", "bad(uint)", "payload"),
+    ("later inferred bare tag", "action(flag bool) uint:\n value = CALL\n if flag: fail bad\n value", "bad(uint)", "payload"),
+    ("inferred owned propagation", "other() uint!bad(byte): fail bad(byte(1))\n"
+     "action(flag bool) uses alloc:\n cb = move || {\n  if flag: return other()?\n  CALL\n }\n _=cb", "bad(uint)", "payload"),
+    ("compatible inferred payload", "action(flag bool) uint:\n if flag: fail bad(uint(1))\n CALL", "bad(uint)", ""),
+    ("new inferred tag", "action(flag bool) uint:\n if flag: fail other(byte(1))\n CALL", "bad(uint)", ""),
+)
+
+
+def check_propagation_repairs(compilers, path, settings, flags):
     reasons = {
         "contract": "The callback's error set does not cover every tag and payload type",
         "infallible": "This callback cannot propagate errors",
+        "payload": "This body uses the same error tag with an incompatible payload",
     }
-    for name, body, tag, reason in CALLBACK_REPAIRS:
+    for name, body, tag, reason in CALLBACK_REPAIRS + INFERRED_REPAIRS:
         statement = "bad(7)" if tag == "bad(uint)" else "bad"
         template = f"read() uint!{tag}: fail {statement}\n{body}\n"
         call = template.index("CALL")
@@ -157,6 +168,10 @@ def check_callback_repairs(compilers, path, settings, flags):
         if reason:
             assert error["msg"] == f"{message}. Use 'catch' here. {reasons[reason]}", (name, error)
             assert not error.get("fix") and not row.get("edits"), (name, row)
+            if reason == "payload":
+                path.write_text(template.replace("CALL", "read()?"), encoding="utf-8")
+                for exe in compilers:
+                    assert run(exe, path, settings, *flags)[0] == "E116", (name, exe)
             repaired = template.replace("CALL", "read() catch {bad: 0}")
         else:
             assert error["msg"] == f"{message}: {TIP}" and row["edits"], (name, row)
@@ -200,8 +215,9 @@ def main() -> None:
         for flags in ((), ("--safety-cfg-cutover",)):
             for exe in compilers:
                 check_declared_caller(exe, path, settings, flags)
-            check_callback_repairs(compilers, root / "callback.qq", settings, flags)
-    print(f"PASS {len(CASES) + len(DECLARED_CALLERS) + len(CALLBACK_REPAIRS)} E112 cases in both compilers")
+            check_propagation_repairs(compilers, root / "propagation.qq", settings, flags)
+    count = len(CASES) + len(DECLARED_CALLERS) + len(CALLBACK_REPAIRS) + len(INFERRED_REPAIRS)
+    print(f"PASS {count} E112 cases in both compilers")
 
 
 if __name__ == "__main__":
