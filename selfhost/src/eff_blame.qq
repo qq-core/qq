@@ -122,45 +122,44 @@ _scan_match(sc _Scan, scrut, a_s, a_n uint, in_trust bool) _Hit uses alloc mem:
  for i..a_n { ar = sc.sm.ctx.arms[a_s + i]; h = _scan_stmts(sc, ar.b_s, ar.b_n, in_trust); if h.ok: return h }
  _Hit{}
 
-_scan_stmt(sc _Scan, sid uint, in_trust bool) _Hit uses alloc mem:
- sm = sc.sm; ctx = sm.ctx; st = ctx.stmts[sid]; k = st.kind; loc = SourceLoc{st.file, st.line, st.col}
- if k == SK_TRUST: return if sc.bit == EFF_MEM: _Hit{} else: _scan_stmts(sc, st.a, st.b, true)
- if k in SK_EXPR, SK_WITH: return _scan_expr(sc, st.a, in_trust)
- if k == SK_UNPACK: return _scan_expr(sc, st.c, in_trust)
- if k == SK_RETURN: return if st.a != NO: _scan_expr(sc, st.a, in_trust) else: _Hit{}
- if k == SK_DECL:
-  if st.b != NO: return _scan_expr(sc, st.b, in_trust)
-  vt = sm.sinfo[sid].var_ty
-  if sc.bit == EFF_MEM && !in_trust && vt != NO && safety_chk.has_no_empty_std(sm, sc.from_mod, vt, 0):
-   msg = f"uninitialized protected std type '{sm.fmt_ty(vt)}' requires mem"
-   return _Hit{true, loc, ctx.sp.take(&msg)}
+_scan_stmt(sc _Scan,sid uint,in_trust bool) _Hit uses alloc mem:
+ sm=sc.sm;ctx=sm.ctx;st=ctx.stmts[sid];k=st.kind;loc=SourceLoc{st.file,st.line,st.col}
+ if k==SK_TRUST: return if sc.bit==EFF_MEM: _Hit{} else: _scan_stmts(sc,st.a,st.b,true)
+ if k in SK_EXPR,SK_WITH,SK_RETURN,SK_FAIL: return _scan_expr(sc,st.a,in_trust)
+ if k==SK_UNPACK: return _scan_expr(sc,st.c,in_trust)
+ if k==SK_DECL:
+  if st.b!=NO: return _scan_expr(sc,st.b,in_trust)
+  vt=sm.sinfo[sid].var_ty
+  if sc.bit==EFF_MEM&&!in_trust&&vt!=NO&&safety_chk.has_no_empty_std(sm,sc.from_mod,vt,0):
+   msg=f"uninitialized protected std type '{sm.fmt_ty(vt)}' requires mem"
+   return _Hit{true,loc,ctx.sp.take(&msg)}
   return _Hit{}
- if k == SK_USE:
-  h = _scan_expr(sc, st.a, in_trust); if h.ok: return h
-  return _drop_hit(sc, sm.sinfo[sid].extra, in_trust, loc, "cleanup")
- if k == SK_ASSIGN:
-  h = _lval_mem(sc, st.a, st.b == AO_ADD || st.b == AO_SUB, loc, in_trust); if h.ok: return h
-  h = _scan_expr(sc, st.a, in_trust); if h.ok: return h
-  return _scan_expr(sc, st.c, in_trust)
- if k == SK_INCDEC:
-  h = _lval_mem(sc, st.a, true, loc, in_trust); if h.ok: return h
-  return _scan_expr(sc, st.a, in_trust)
- if k == SK_GUARD:
-  h = _scan_expr(sc, st.a, in_trust); if h.ok: return h
-  return if st.b == GK_RETURN && st.c != NO: _scan_expr(sc, st.c, in_trust) else: _Hit{}
- if k == SK_IF: return _scan_if(sc, st.a, in_trust)
- if k == SK_WHILE:
-  h = _scan_expr(sc, st.a, in_trust); if h.ok: return h
-  for q..st.f { h = _scan_expr(sc, ctx.ids[st.e + q], in_trust); if h.ok: return h }
-  return _scan_stmts(sc, st.b, st.c, in_trust)
- if k in SK_FOR_RANGE, SK_FOR_ITER:
-  h = _scan_expr(sc, st.a, in_trust); if h.ok: return h
-  if st.b != NO { h = _scan_expr(sc, st.b, in_trust); if h.ok: return h }
-  if k == SK_FOR_RANGE && st.filter != NO { h = _scan_expr(sc, st.filter as uint, in_trust); if h.ok: return h }
-  for q..st.f { h = _scan_expr(sc, ctx.ids[st.e + q], in_trust); if h.ok: return h }
-  return _scan_stmts(sc, st.c, st.d, in_trust)
- if k == SK_MATCH: return _scan_match(sc, st.a, st.b, st.c, in_trust)
- if k == SK_DEFER: return _scan_stmts(sc, st.a, st.b, in_trust)
+ if k==SK_USE:
+  h=_scan_expr(sc,st.a,in_trust);if h.ok: return h
+  return _drop_hit(sc,sm.sinfo[sid].extra,in_trust,loc,"cleanup")
+ if k==SK_ASSIGN:
+  h=_lval_mem(sc,st.a,st.b==AO_ADD||st.b==AO_SUB,loc,in_trust);if h.ok: return h
+  h=_scan_expr(sc,st.a,in_trust);if h.ok: return h
+  return _scan_expr(sc,st.c,in_trust)
+ if k==SK_INCDEC:
+  h=_lval_mem(sc,st.a,true,loc,in_trust);if h.ok: return h
+  return _scan_expr(sc,st.a,in_trust)
+ if k==SK_GUARD:
+  h=_scan_expr(sc,st.a,in_trust);if h.ok: return h
+  return if st.b in GK_RETURN,GK_FAIL: _scan_expr(sc,st.c,in_trust) else: _Hit{}
+ if k==SK_IF: return _scan_if(sc,st.a,in_trust)
+ if k==SK_WHILE:
+  h=_scan_expr(sc,st.a,in_trust);if h.ok: return h
+  for q..st.f {h=_scan_expr(sc,ctx.ids[st.e+q],in_trust);if h.ok: return h}
+  return _scan_stmts(sc,st.b,st.c,in_trust)
+ if k in SK_FOR_RANGE,SK_FOR_ITER:
+  h=_scan_expr(sc,st.a,in_trust);if h.ok: return h
+  if st.b!=NO {h=_scan_expr(sc,st.b,in_trust);if h.ok: return h}
+  if k==SK_FOR_RANGE&&st.filter!=NO {h=_scan_expr(sc,st.filter as uint,in_trust);if h.ok: return h}
+  for q..st.f {h=_scan_expr(sc,ctx.ids[st.e+q],in_trust);if h.ok: return h}
+  return _scan_stmts(sc,st.c,st.d,in_trust)
+ if k==SK_MATCH: return _scan_match(sc,st.a,st.b,st.c,in_trust)
+ if k==SK_DEFER: return _scan_stmts(sc,st.a,st.b,in_trust)
  _Hit{}
 
 _scan_call(sc _Scan, id uint, ex Expr, in_trust bool) _Hit uses alloc mem:

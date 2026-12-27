@@ -1113,6 +1113,22 @@ bad(s Sink) uses state:
         selfhost_strict=True,
     ),
     Case(
+        "e105_origin_failure_payload", "cap", "check", "err:E105",
+        """import std/str
+direct() uint!bad(str.Buf):
+ fail bad(str.buf_from("here"))
+guarded(ok bool) uint!bad(str.Buf):
+ ok else fail bad(str.buf_from("there"))
+ value=str.buf_from("later")
+ value.len
+""",
+        min_count=2, must_contain=(
+            ":3:11: note: calling 'str.buf_from' requires alloc",
+            ":5:19: note: calling 'str.buf_from' requires alloc",
+        ),
+        selfhost_strict=True,
+    ),
+    Case(
         "e105_origin_imported_field_chain", "cap", "check", "err:E105",
         """import std/json
 _advance(s str) uint:

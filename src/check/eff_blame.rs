@@ -215,6 +215,7 @@ impl BlameScan<'_, '_> {
 
     fn stmt(&self, sid: StmtId, in_trust: bool) -> Option<(Span, String)> {
         let (st, span) = self.arena.get_stmt(sid);
+        let fail_value = || self.expr(*self.arena.fail_payloads.get(&sid)?, in_trust);
         match st {
             Stmt::Trust { body, .. } => if self.bit == Effects::MEM { None } else { self.stmts(body, true) },
             Stmt::Expr(e) | Stmt::With(e) | Stmt::Unpack { value: e, .. } | Stmt::Return(Some(e)) => self.expr(*e, in_trust),
@@ -231,8 +232,12 @@ impl BlameScan<'_, '_> {
                 .or_else(|| self.expr(*value, in_trust)),
             Stmt::IncDec { target, .. } => self.check_lval_mem(*target, true, span, in_trust)
                 .or_else(|| self.expr(*target, in_trust)),
-            Stmt::Guard { cond, action } => self.expr(*cond, in_trust)
-                .or_else(|| match action { GuardAction::Return(Some(e)) => self.expr(*e, in_trust), _ => None }),
+            Stmt::Fail(_) => fail_value(),
+            Stmt::Guard { cond, action } => self.expr(*cond, in_trust).or_else(|| match action {
+                GuardAction::Return(Some(e)) => self.expr(*e, in_trust),
+                GuardAction::Fail(_) => fail_value(),
+                _ => None,
+            }),
             Stmt::If { cond, then_body, elifs, else_body, .. } => self.expr(*cond, in_trust)
                 .or_else(|| self.stmts(then_body, in_trust))
                 .or_else(|| elifs.iter().find_map(|(_, c, b)| self.expr(*c, in_trust).or_else(|| self.stmts(b, in_trust))))
