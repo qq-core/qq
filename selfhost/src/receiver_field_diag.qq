@@ -1,0 +1,25 @@
+/// Attribute an assignment mismatch to an implicitly selected receiver field.
+import ast.*;import chk.*;import tys.*
+
+_diag_matches(sm *Sema,i,fi,ln,col uint) bool:
+ d=sm.ctx.diags[i]
+ d.code=="E116"&&d.file==fi&&d.line==ln&&d.col==col
+
+pkg hint(fc *FnCtx,id,fi,ln,col,first uint) uses alloc mem io:
+ sm=fc.sm
+ if !fc.report||id==NO||first>=sm.ctx.diags.len: return
+ ei=sm.einfo[id]
+ if ei.rk!=RK_SELF_FIELD||ei.r1>=sm.structs.len: return
+ sf=sm.structs[ei.r1]
+ if ei.r2>=sf.f_n: return
+ use field_buf=str.buf_from(sm.sfields[sf.f_s+ei.r2].name)
+ field=field_buf.as_str()
+ for i in first..sm.ctx.diags.len:
+  if !_diag_matches(sm,i,fi,ln,col): continue
+  use old_buf=str.buf_from(sm.ctx.diags[i].msg)
+  old=old_buf.as_str()
+  msg=pool.join2(&sm.ctx.sp,old," (name '")
+  msg=pool.join2(&sm.ctx.sp,msg,field)
+  msg=pool.join3(&sm.ctx.sp,msg,"' resolves to receiver field 'self.",field)
+  msg=pool.join2(&sm.ctx.sp,msg,"'. Declare a local with an explicit type or use a different name)")
+  sm.ctx.diags[i].msg=msg

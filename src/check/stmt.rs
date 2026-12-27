@@ -1,3 +1,4 @@
+mod receiver_field;
 mod return_flow;
 mod zero;
 use super::{collect::*, fx::*, *};
@@ -392,7 +393,9 @@ impl Checker<'_> {
             if may_refine && vt != tt && tt == self.types.u64_
                 && self.refine_zero(arena, ctx, prior, target, value, vt) { tt = vt; rhs_exp = vt; }
             self.closure_assignment(arena, ctx, Some(target), value, vt, rhs_exp);
+            let first = self.diags.items.len();
             self.check_assignment_compat(arena, ctx, (op == AssignOp::Set).then_some(target), value, (vt, rhs_exp), span);
+            if ctx.report { self.hint_receiver_field(arena, target, span, first); }
         }
         let allow_bool_bit = tt == self.types.bool_ && matches!(op, AssignOp::And | AssignOp::Or | AssignOp::Xor);
         if !matches!(op, AssignOp::Set | AssignOp::QQ) && !allow_bool_bit { self.check_operands(ctx, &[tt], span, before, false); }

@@ -1,6 +1,6 @@
 /// Checker-facing safety helpers: cast whitelist, std struct invariants, const-array/arm/catch/tail typing.
 
-import ast.*; import safety_util.*; import tys.*
+import ast.*; import safety_util.*; import tys.*; import receiver_field_diag
 import err_payload
 struct ArmRes: ty uint, af byte, div bool
 
@@ -451,7 +451,9 @@ check_assign_rhs(fc *chk.FnCtx, tt uint, st *Stmt, s,n uint) uint uses alloc mem
   if vt!=tt && tt==T_U64 && zero.refinement_op(op) && zero.refine(fc,st,s,n,vt):
    tt=vt; rexp=vt
   if fc.sm.tys[vt].kind==K_CLOSURE: closure.check_use(fc,st.c,vt,rexp,st.a)
+  first=fc.sm.ctx.diags.len
   _=ccall.check_iface_box(fc,st.c,vt,rexp,st.file,st.line,st.col,assignment=if op==AO_SET&&vt==T_I64&&rexp==T_U64: st.a else: NO)
+  receiver_field_diag.hint(fc,st.a,st.file,st.line,st.col,first)
  tt
 
 emit_e112(fc *chk.FnCtx, id uint, caught bool) uses alloc mem io:

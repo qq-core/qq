@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Check implicit receiver-field assignment diagnostics in both compilers."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+HINT = "name 'flags' resolves to receiver field 'self.flags'"
+MISMATCH = "type mismatch: expected 'uint', got 'str'"
+IMPLICIT_MISMATCH = f"{MISMATCH} ({HINT}. Declare a local with an explicit type or use a different name)"
+COALESCE = "coalescing assignment '??=' requires an optional target"
+
+CASES = {
+    "bare_bad": """struct S: flags uint
+S.set():
+ flags = "bad"
+main():
+ s = S{0}
+ s.set()
+""",
+    "bare_valid": """struct S: flags uint
+S.set(v uint):
+ flags = v
+main():
+ s = S{0}
+ s.set(7)
+""",
+    "typed_local": """struct S: flags uint
+S.set():
+ flags uint = "bad"
+main():
+ s = S{0}
+ s.set()
+""",
+    "explicit_field": """struct S: flags uint
+S.set():
+ self.flags = "bad"
+main():
+ s = S{0}
+ s.set()
+""",
+    "bad_coalesce_target": """struct S: flags uint
+S.set():
+ flags ??= 1
+main():
+ s = S{0}
+ s.set()
+""",
+    "bad_coalesce_target_and_value": """struct S: flags uint
+S.set():
+ flags ??= "bad"
+main():
+ s = S{0}
+ s.set()
+""",
+}
+
+EXPECTED = {
+    "bare_bad": (IMPLICIT_MISMATCH,),
+    "bare_valid": (),
+    "typed_local": (MISMATCH,),
+    "explicit_field": (MISMATCH,),
+    "bad_coalesce_target": (COALESCE,),
+    "bad_coalesce_target_and_value": (COALESCE, IMPLICIT_MISMATCH),
+}
+
+
+def invoke(exe, args, source, env):
+    return subprocess.run(
+        [str(exe), *args, str(source)], cwd=source.parent, env=env,
+        capture_output=True, text=True, timeout=60,
+    )
+
+
+def payload(result):
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise AssertionError(f"invalid JSON: {result.stdout!r} {result.stderr!r}") from exc
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate-qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--old-qqc", type=Path)
+    parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--std", type=Path, default=ROOT / "std")
+    args = parser.parse_args()
+    args.candidate_qqc = args.candidate_qqc.resolve()
+    if args.old_qqc:
+        args.old_qqc = args.old_qqc.resolve()
+    args.selfhost = args.selfhost.resolve()
+    args.std = args.std.resolve()
+    env = dict(os.environ, QQ_STD=str(args.std.resolve()), QQ_NO_CACHE="1")
+    failures = []
+
+    with tempfile.TemporaryDirectory(prefix="qq-receiver-field-") as scratch:
+        for name, source_text in CASES.items():
+            source = Path(scratch) / f"{name}.qq"
+            source.write_text(source_text, encoding="utf-8")
+            for flags in ((), ("--safety-cfg-cutover",)):
+                command = ["check", "--json", *flags]
+                candidate = invoke(args.candidate_qqc, command, source, env)
+                selfhost = invoke(args.selfhost, command, source, env)
+                if (candidate.returncode, candidate.stdout, candidate.stderr) != (
+                    selfhost.returncode, selfhost.stdout, selfhost.stderr
+                ):
+                    failures.append(f"{name} JSON parity failed for {flags}")
+                data = payload(candidate)
+                expected = [("E116", 3, 2, message) for message in EXPECTED[name]]
+                errors = [(d["code"], d["line"], d["col"], d["msg"]) for d in data.get("errors", [])]
+                if candidate.returncode != bool(expected) or data["ok"] != (not expected) or errors != expected:
+                    failures.append(f"{name} unexpected diagnostics for {flags}: {candidate.stdout}")
+
+            candidate = invoke(args.candidate_qqc, ["check", "--compact"], source, env)
+            selfhost = invoke(args.selfhost, ["check", "--compact"], source, env)
+            if (candidate.returncode, candidate.stdout, candidate.stderr) != (
+                selfhost.returncode, selfhost.stdout, selfhost.stderr
+            ):
+                failures.append(f"{name} compact parity failed")
+
+        if args.old_qqc:
+            old = invoke(args.old_qqc, ["check", "--json"], Path(scratch) / "bare_bad.qq", env)
+            old_data = payload(old)
+            old_msg = old_data["errors"][0]["msg"] if old_data.get("errors") else ""
+            if old.returncode != 1 or HINT in old_msg:
+                failures.append(f"sealed Stage 0 unexpectedly contains the new hint: {old.stdout}")
+
+    if failures:
+        raise SystemExit("\n".join(failures))
+    print("PASS receiver-field diagnostics across Stage 0 and Selfhost in ordinary, cutover, and compact modes")
+
+
+if __name__ == "__main__":
+    main()
