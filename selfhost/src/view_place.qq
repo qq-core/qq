@@ -56,9 +56,10 @@ update(use v *View,st Stmt,op str) uses alloc:
 through(use v *View,st Stmt) uses alloc:
  _save(v,st.a);indirect(v,place_slot);v.put(" = ");v.expr(st.c)
 
-missing(use v *View,condition uint,name str) uses alloc:
+missing(use v *View,condition uint,name str,source str="") uses alloc:
  if lang==JS: v.put("const ")
- v.put(name);v.put(if lang==GO: " := " else: " = ");v.expr(condition);v.line(seen)
+ if source.len>0: view_sites.word(v,source,name) else: v.put(name)
+ v.put(if lang==GO: " := " else: " = ");v.expr(condition);v.line(seen)
  v.put(if lang==JS: "if (" else: "if ");v.put(name)
  v.put(v.style(" is None"," === null)"," == nil"));v.begin()
 

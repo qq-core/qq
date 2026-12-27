@@ -377,12 +377,14 @@ _let_else(use v *View,st Stmt,written bool):
  discard=name=="$discard"
  // A shadow can still refer to the outer binding on the failure path.
  if !discard&&(v.known(name)||v.field(name)||has_name(globals.as_slice(),name)) {raw=true;return}
+ if lang==GO&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")) {raw=true;return}
  if !discard:
+  if lang==GO: return view_optional.let_else(v,st,b)
   if lang==JS: v.put(if written: "let " else: "const ")
-  v.put(name);v.put(if lang==GO: " := " else: " = ");v.expr(b.cond);v.line(seen)
+  v.put(name);v.put(" = ");v.expr(b.cond);v.line(seen)
  v.put(if lang==JS: "if (" else: "if ")
  if discard: v.expr(b.cond,if lang==PY: 5 elif lang==JS: 8 else: 4)
- else: v.put(name)
+ else {mark=sites.len;v.put(name);sites.truncate(mark)}
  v.put(v.style(" is None"," === null)"," == nil"));v.begin()
  _block(v,b.eb_s,b.eb_n);v.end_block()
  if !discard: names.push(_binding(v,name,st.b,NO))

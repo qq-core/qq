@@ -1,7 +1,75 @@
 const assert = require('node:assert/strict')
 
+function checkGuardPayload(read, style) {
+  const fixture = `pick(calls *uint,value ?uint) ?uint:
+ *calls+=1
+ value
+step(calls *uint,input ?uint) uint:
+ let value=pick(calls,
+  input) else: // missing
+  return 41
+ value++
+ value
+flag(input ?bool) bool:
+ let active=input else: return false
+ active
+at(items []uint,index uint) uint:
+ let item=items?[index] else: return 13
+ item+1
+helper(items []uint,index uint) uint:
+ let get_optional=items?[index] else: return 17
+ get_optional
+unused(input ?uint) uint:
+ let ignored=input else: return 19
+ 18
+`
+  for (const source of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const {text, lines, sites, mixed, paused} = read(source, style)
+    assert.ok(!mixed && !paused, text)
+    const row = (s, at) => s.slice(0, at).split('\n').length
+    for (const token of ['value=pick', 'input) else', '41', 'active=input', 'item=items', 'get_optional=items']) {
+      const at = source.indexOf(token)
+      const matches = sites.filter(s => s.start === at)
+      assert.equal(matches.length, 1, token)
+      for (const s of matches) assert.equal(lines[row(text, s.at) - 1], row(source, at), token)
+      if (style === 3 && token.includes('=')) {
+        assert.equal(matches[0].sourceValue, token.split('=')[0])
+        assert.match(matches[0].value, /^qq_value\d+$/)
+      }
+    }
+    if (style === 3) {
+      assert.match(text, /qq_value\d+ := pick\(\s*calls,\s+input,?\s*\)/)
+      assert.match(text, /if (qq_value\d+) == nil \{ \/\/ missing\s+return 41\s+\}\s+value := \*\1/)
+      assert.match(text, /active := \*qq_value\d+/)
+      assert.match(text, /item := \*qq_value\d+/)
+      assert.match(text, /(qq_value\d+) := get_optional\(items, index\)[\s\S]*?get_optional := \*\1/)
+      assert.match(text, /ignored := \*qq_value\d+\s+_ = ignored/)
+    }
+  }
+  if (style === 3) {
+    const generic = read(`pick<str>(value str) ?str: value
+step(input uint) uint:
+ let value=pick<uint>(input) else: return 1
+ value
+`, style)
+    assert.ok(generic.mixed && !generic.paused, generic.text)
+    assert.match(generic.text, /qq \| +let value=pick<uint>\(input\)/)
+    for (const source of [
+      'probe(nil ?uint) uint:\n let x=nil else: return 1\n x\n',
+      'probe<nil>(input ?uint) uint:\n let x=input else: return 1\n x\n',
+      'probe(input ?uint) uint:\n let nil=input else: return 1\n nil\n',
+      'probe(items [2]uint,i uint) uint:\n let x=items?[i] else: return 1\n x\n'
+    ]) {
+      const raw = read(source, style)
+      assert.ok(raw.mixed && !raw.paused, raw.text)
+      assert.match(raw.text, /qq \| +let /)
+    }
+  }
+}
+
 module.exports = function checkOptionals(read, style) {
   require('./optional-tuple.test')(read, style)
+  checkGuardPayload(read, style)
   const source = `pick(x ?uint) ?uint: x
 fallback() uint: 7
 choose(previous uint, value ?uint) uint:

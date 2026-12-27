@@ -68,6 +68,37 @@ pkg reassign(use v *View,st Stmt,b IfData) uses alloc:
  if !exits: v.end_block()
  if !named {names.truncate(mark);destination=saved}
 
+// A binding's inferred type may refer to a type parameter in another scope.
+_guard_input(use v *View,id uint) bool:
+ with tree
+ e=exprs[id]
+ if e.kind==EK_CALL:
+  if exprs[e.a].kind!=EK_IDENT: return false
+  di=view_names.declaration(v,e)
+  if di==NO: return false
+  f=fndecls[di]
+  return f.recv.len==0&&f.tp_n==0&&f.rtp_n==0
+ indexed=e.kind==EK_INDEX&&e.flag
+ if indexed: e=exprs[e.a]
+ if e.kind!=EK_IDENT: return false
+ if item=v.binding(e.s): return !item.has_initial&&(!indexed||item.ty<tys.len&&tys[item.ty].kind==TE_SLICE)
+ false
+
+// Evaluate the optional before the new name enters scope.
+pkg let_else(use v *View,st Stmt,b IfData) uses alloc:
+ if st.s in "nil","len"||!view_block.exits(tree,b.eb_s,b.eb_n) {raw=true;return}
+ if !v.available(st.s)||!_guard_input(v,b.cond) {raw=true;return}
+ ty=_payload(v,b.cond)
+ if ty==NO||view_names.type_parameter(v,tree.tys[ty].s) {raw=true;return}
+ tmp=view_names.generated(v,"qq_value",st.b)
+ missing(v,b.cond,tmp,source=st.s)
+ view_block.emit_body(v,b.eb_s,b.eb_n);v.end_block();v.line(seen)
+ mark=sites.len;v.put(st.s,true)
+ v.put(" := *");v.put(tmp);v.line(seen)
+ // A qq binding may be unused even though Go requires a local use.
+ v.put("_ = ");v.put(st.s,true);sites.truncate(mark)
+ names.push(Binding{name=st.s ty=ty})
+
 // Checked indexing adds one layer outside the element type. A call or
 // binding instead names the optional itself. An exiting handler has
 // already left the successful value in its temporary.
