@@ -102,7 +102,7 @@ display(s str) str:
  if n == 0: "dry" else: "ok"
 
 test "the display recognises the offline code":
- assert(humidity("100")? == 100)
+ assert(display("100") == "ok")
  assert(display("0") == "dry")
  assert(display("1_0") == "check the digits")
  assert(display("101") == "out of range")
@@ -119,9 +119,11 @@ test "the display recognises the offline code":
 
 Try tracing `"101"` and `"0"` the same way. Only one of them reaches the last line of `display`.
 
-`str.parse_u64_strict` accepts decimal digits and rejects an empty string, separators and overflow. The `?` after that call passes `badint` to the caller. For an error with a payload it passes the value along too.
+`str.parse_u64_strict` accepts decimal digits and rejects an empty string, separators and overflow. The `?` after that call passes `badint` to the caller. Notice where we handle `high`. The display knows what 255 means, so it can interpret the number before the test sees the result.
 
-Save this example as `humidity.qq` and run `qq sigs --no-deps --json humidity.qq`. Look for `"err_payloads":{"high":"uint"}`. The [stability guide](../../STABILITY.md) covers the evolving payload format.
+Save this example as `humidity.qq`. Change `n > 100` to `n >= 100` and run `qq test humidity.qq`. Which assertion catches the change? The first one does. A reading of exactly 100 is valid. Restore `>` and try again.
+
+Now run `qq sigs --no-deps --json humidity.qq`. Look for `"err_payloads":{"high":"uint"}`. The [stability guide](../../STABILITY.md) covers the evolving payload format.
 
 ## Declare and propagate separately
 
@@ -246,27 +248,36 @@ If both errors should clear the preview, `peak(s) catch {badquote|badint: none}`
 
 ## Keep a rejected field
 
-A byte offset or a number usually tells the caller enough. To report the original text after the caller reuses its input buffer, copy the text into an owner on the error path.
+Suppose the sensor sends `"7%"` and then `"34"`. We'd like to show the first field to the person investigating the bad reading. If we reuse the same buffer for the next field, when should we take a copy?
 
 ```qq test
 import std/str
 
-parse(s str) uint!rejected(str.Buf) uses alloc:
- str.parse_u64_strict(s) catch badint: fail rejected(str.buf_from(s))
-
 test "report the rejected text":
  input = str.buf_from("7%")
- _ = parse(input) catch rejected(text):
+ _ = str.parse_u64_strict(input) catch badint:
+  text = str.buf_from(input)
   input.clear()
   input.push("34")
   assert(text.as_str() == "7%")
+  assert(str.parse_u64_strict(input)? == 34)
   return
  assert(false)
 ```
 
 *Listing 1.4i. Keeping the rejected text after the input changes*
 
-`fail` moves the buffer into the error. The handler owns `text`. Reusing `input` leaves the copy intact. qq closes the copy when the handler returns. If a handler discards the payload with `catch _: ...`, qq closes it before running the handler. The [language specification](../../SPEC.md) covers cleanup on early returns and propagation.
+The percent sign makes the parse fail. Inside `catch badint`, we still have the original bytes. `str.buf_from(input)` copies them into a second buffer. Now we can clear `input` and put the next field in it. The two assertions check both sides of that change. We can still read `"7%"` from `text` and parse 34 from `input`.
+
+Why put the copy inside the handler? Change the first field to `"74"` and run `qq test main.qq`. This time the parser succeeds. We skip the whole handler, including the copy, and reach `assert(false)`. The test expected a rejected field. Put the percent sign back and run the test again.
+
+### When only the parser sees the field
+
+What if the parser reads the field into a private buffer? The caller can't copy it after the call. Instead, the parser can copy the field `s` into an error with the tag `rejected(str.Buf)`. The statement `fail rejected(str.buf_from(s))` gives the error its own buffer.
+
+Just as `high(value)` gave us a number, `catch rejected(text):` gives us a buffer. The handler owns it. A caller that uses `?` instead passes the tag and its buffer on together. The [stability guide](../../STABILITY.md#typed-error-payloads-evolving) explains when qq closes the buffer.
+
+If you're using v0.8.21, you can run Listings 1.4d and 1.4i as written. That release can check a program with a `str.Buf` payload, but it can't run it. Keep the input in the caller and copy it in the handler as we did in Listing 1.4i.
 
 ## Accept a limit on the command line
 
