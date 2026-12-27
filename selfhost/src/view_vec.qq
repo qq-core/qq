@@ -2,6 +2,35 @@
 import ast.*
 import view_expr.*
 
+// A workspace may supply its own std/vec. A bare prelude type rejects
+// every selected or wildcard import that could supply Vec.
+pkg bare_namespace(ctx const *Ctx,prelude_only bool) bool:
+ for d in ctx.decls: if d.name=="Vec"&&d.kind!=DK_TEST: return false
+ for m in ctx.imports if prelude_only||m.path!="std/vec":
+  if m.kind==IK_ALL: return false
+  for i..m.item_n: if ctx.imp_items[m.item_s+i].name=="Vec": return false
+ true
+
+// An unqualified Vec can come from the prelude. A local or imported type wins.
+pkg namespace(ctx const *Ctx,name str,write bool=false) bool:
+ if name.len>0:
+  for m in ctx.imports: if import_alias(m)==name: return m.path=="std/vec"
+  // An implicit module could be a sibling file. Only infer types from its spelling.
+  if write||name!="vec": return false
+  for item in ctx.imp_items: if item.name==name: return false
+  for d in ctx.decls: if d.name==name&&d.kind in DK_CONST,DK_GLOBAL,DK_STRUCT,DK_ENUM: return false
+  return true
+ bare_namespace(ctx,false)
+
+pkg factory(use v *View,e Expr,write bool=false) uint:
+ with tree
+ if e.kind!=EK_CALL||e.c!=1: return NO
+ callee=exprs[e.a]
+ if callee.kind!=EK_FIELD||!(callee.s in "new","with_cap","zeros","filled","from"): return NO
+ module=exprs[callee.a]
+ if module.kind!=EK_IDENT||v.known(module.s)||v.field(module.s)||!namespace(tree,module.s,write): return NO
+ ids[e.b]
+
 // Restrict the extra Go read to a stable local name or its direct field.
 // An index or a call on the left could evaluate the receiver twice.
 _owner(use v *View,owner Expr) uint:
@@ -47,7 +76,7 @@ _element(use v *View,id uint) uint:
  if base.kind==EK_IDENT:
   if b=v.binding(base.s):
    elem=view_names.go_vec_type_element(tree,b.ty,write=true)
-   if elem==NO&&b.has_initial&&b.has_vec_elem: return view_names.vec_factory(v,exprs[b.initial],write=true)
+   if elem==NO&&b.has_initial&&b.has_vec_elem: return factory(v,exprs[b.initial],write=true)
    return elem
   if base.s=="self": return NO
   return _receiver_element(v,base.s)
