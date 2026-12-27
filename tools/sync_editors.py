@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Check editor release inputs, or refresh generated lists, versions and query copies."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import runpy
+import sys
+import textwrap
+import xml.etree.ElementTree as ET
+from zipfile import BadZipFile, ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+TREE = "editors/tree-sitter-qq"
+CODE = "editors/vscode"
+TM = f"{CODE}/syntaxes/qq.tmLanguage.json"
+SUBLIME = "editors/sublime/qq.sublime-syntax"
+QUERIES = {
+    "editors/zed/languages/qq": "highlights indents brackets outline runnables",
+    "editors/nvim/queries/qq": "highlights indents folds locals textobjects",
+}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def replace(text, pattern, value, label):
+    result, count = re.subn(pattern, lambda _: value, text, flags=re.MULTILINE)
+    require(count == 1, f"Expected one {label}, found {count}")
+    return result
+
+
+def read(path):
+    return path.read_bytes().decode("utf-8")
+
+
+def keywords(source):
+    """Read all slots, including holes. The packed word and token must agree at each index."""
+    def table(name):
+        match = re.search(rf"const {name}\s+\w+\[(\d+)\]\s*=\s*\[([^]]+)\]", source)
+        require(match, f"Cannot find {name} in lex.qq")
+        entries = [v.strip() for v in match[2].strip().rstrip(",").split(",")]
+        require(len(entries) == int(match[1]), f"Incorrect {name} length in lex.qq")
+        return entries
+
+    words, tokens = table("_KW_W"), table("_KW_T")
+    require(len(words) == len(tokens), "Keyword tables have different lengths in lex.qq")
+    result = set()
+    for i, (packed, token) in enumerate(zip(words, tokens)):
+        word = int(packed, 0).to_bytes(8, "little").lstrip(b"\0").decode("ascii")
+        require(token == ("TK_" + word.upper() if word else "0"), f"Keyword tables disagree in lex.qq slot {i}")
+        if word:
+            require(word not in result, f"Duplicate keyword {word} in lex.qq")
+            result.add(word)
+    return result
+
+
+def ordered(words, preferred):
+    """Keep related names together. Include new compiler names even without an ordering hint."""
+    first = preferred.split()
+    return [w for w in first if w in words] + sorted(set(words).difference(first))
+
+
+def vocabulary(root):
+    source = read(root / "selfhost/src/tys.qq")
+
+    def body(name):
+        match = re.search(rf"^{name}\(nm str\) uint:\n((?: [^\n]+(?:\n|$))+)", source, re.M)
+        require(match, f"Cannot read {name} in tys.qq")
+        return match[1]
+
+    def names(name):
+        values = re.findall(r'\bnm\s*==\s*"(\w+)"', body(name))
+        require(values and len(values) == len(set(values)), f"Unexpected spelling table in {name}")
+        return values
+
+    builtins = names("builtin_id")
+    # BI_CAST is internal. The remaining IDs have a callable spelling.
+    ids = set(re.findall(r"\bBI_[A-Z0-9_]+", body("builtin_id")))
+    public = set(re.findall(r"\b(BI_[A-Z0-9_]+)\s*=\s*\d+", source)) - {"BI_COUNT", "BI_CAST"}
+    require(ids == public and len(builtins) >= len(ids), "Check the builtin_id table in tys.qq")
+    scalar = body("scalar_by_name")
+    small = re.findall(r"b\s*==\s*'([ui])':\s*T_([UI]8)\b", scalar)
+    require("nm[1] != '8'" in scalar and len(small) == 2, "Check two-letter types in scalar_by_name")
+    require({(prefix, kind) for prefix, kind in small} == {("u", "U8"), ("i", "I8")},
+            "Check two-letter type mappings in scalar_by_name")
+    types = names("scalar_by_name") + [kind.lower() for _, kind in small]
+    reserved = keywords(read(root / "selfhost/src/lex.qq"))
+    control = "if elif else while for in match return fail catch break continue defer trust".split()
+    literals = "true false none".split()
+    require(set(control + literals) <= reserved, "Check keyword classifications against lex.qq")
+    declarations = reserved.difference(control + literals)
+    groups = {
+        "control": control,
+        "literal": literals,
+        "declaration": ordered(declarations, "struct packed enum iface type const mut fn extern import pub uses "
+                                             "test as"),
+        "primitive": ordered(types, "void bool byte half word uint int usize isize "
+                                    "u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 str bytes"),
+        "builtin": builtins,
+        "effect": ordered(names("eff_bit"), "alloc mem io net mmio panic trap sync state div"),
+    }
+    return reserved, groups
+
+
+def tree_sitter(root, reserved, groups):
+    grammar = read(root / TREE / "grammar.js")
+    grammar = re.sub(r"(?m)^[ \t]*//[^\n]*", "", grammar)
+    words = set(re.findall(r"(?<!field\()'([a-z][a-z0-9_]*)'", grammar))
+    contextual = set("pkg req ens inv arena use with move let".split())
+    expected = reserved | contextual | set(groups["effect"]) | {"qq"}
+    require(words == expected, f"Tree-sitter grammar keyword drift: {sorted(expected ^ words)}")
+    effects = re.search(r"^ +effect: .*?choice\(([^)]+)\)", grammar, re.M)
+    require(effects and set(re.findall(r"'(\w+)'", effects[1])) == set(groups["effect"]),
+            "Update the Tree-sitter effect rule for eff_bit in tys.qq")
+
+    text = read(root / TREE / "queries/highlights.scm")
+    # Semicolons inside quoted anonymous tokens are part of the query.
+    active = re.sub(r'("(?:\\.|[^"\\])*")|;[^\n]*', r'\1', text)
+    keyword_groups = re.findall(r'\[([^][]+)\] @keyword\b', active)
+    tokens = set(re.findall(r'"(\w+)"', " ".join(keyword_groups)))
+    tokens.update(re.findall(r'keyword: "(\w+)" @keyword\b', active))
+    # The grammar groups literals into named nodes. Casts use an operator capture.
+    for node, expected in (("boolean", {"true", "false"}), ("none", {"none"})):
+        rule = re.search(rf"^ +{node}: (.+)$", grammar, re.M)
+        require(rule and set(re.findall(r"'(\w+)'", rule[1])) == expected and
+                f"({node}) @constant.builtin" in active, f"Check Tree-sitter {node} capture")
+        tokens.update(expected)
+    require(re.search(r'\[[^][]*"as"[^][]*\] @operator', active), "Check Tree-sitter as capture")
+    tokens.add("as")
+    require(tokens == reserved | contextual, f"Tree-sitter keyword drift: {sorted(tokens ^ (reserved | contextual))}")
+    for capture, group in (("function", "builtin"), ("type", "primitive")):
+        require(f"(identifier) @{capture}.builtin" in active, f"Missing {capture} builtin capture")
+        prefix = f"(#any-of? @{capture}.builtin"
+        require(active.count(prefix) == 1, f"Expected one active {capture} builtin predicate")
+        names = " ".join(f'"{name}"' for name in groups[group])
+        lines = textwrap.fill(names, 112, initial_indent="    ", subsequent_indent="    ")
+        text = replace(text, re.escape(prefix) + r"[^)]*\)", prefix + "\n" + lines + ")", prefix)
+    return text
+
+
+def chunks(words, limit):
+    row = []
+    for word in words:
+        if row and len("|".join(row + [word])) > limit:
+            yield "|".join(row)
+            row = []
+        row.append(word)
+    yield "|".join(row)
+
+
+def sublime(text, groups):
+    active = re.sub(r"(?m)^[ \t]*#[^\n]*", "", text)
+    main = re.search(r"^  main:\n((?:    .+\n)+)", active, re.M)
+    require(main and "    - include: names\n" in main[1], "Missing Sublime names in main")
+    rules = re.search(r"^  names:\n((?:    .+\n)+)", active, re.M)
+    require(rules, "Missing Sublime names context")
+    for name, values in groups.items():
+        if name == "builtin":
+            # Extended mode ignores the line breaks between alternatives.
+            rows = "|\n    ".join(chunks(values, 111))
+            text = replace(text, r"^  builtin: \|-\n(?:    .+\n)+", "  builtin: |-\n    " + rows + "\n", name)
+        else:
+            text = replace(text, rf"^  {name}: '[^'\n]*'$", f"  {name}: '{'|'.join(values)}'", name)
+        require("{{" + name + "}}" in rules[1], f"Unused Sublime syntax variable {name}")
+    return text
+
+
+def textmate(text, groups):
+    data = json.loads(text)
+    repo = data["repository"]
+    includes = [p.get("include") for p in data["patterns"]]
+    required = ["#comments", "#strings", "#declarations", "#effects", "#keywords", "#types", "#functions"]
+    require([key for key in includes if key in required] == required, "Missing or reordered TextMate syntax rules")
+    functions = repo["functions"]["patterns"]
+    require(functions[-2].get("include") == "#builtins" and functions[-1].get("name") == "entity.name.function.qq",
+            "TextMate must check builtins before the generic call rule")
+    scopes = {
+        "keyword.control.qq": groups["control"],
+        "keyword.declaration.qq": groups["declaration"],
+        "constant.language.qq": groups["literal"],
+        "storage.type.primitive.qq": groups["primitive"],
+        "storage.modifier.effect.qq": groups["effect"],
+    }
+    for scope, values in scopes.items():
+        group = {"storage.type.primitive.qq": "types", "storage.modifier.effect.qq": "effects"}.get(scope, "keywords")
+        patterns = repo[group]["patterns"]
+        old = [p["match"] for p in patterns if p.get("name") == scope and p.get("match", "").startswith(r"\b(")]
+        require(len(old) == 1, f"Cannot identify the TextMate {scope} pattern")
+        match = json.dumps(r"\b(" + "|".join(values) + r")\b")
+        text = replace(text, re.escape(json.dumps(old[0])), match, scope)
+    patterns = []
+    for row in chunks(groups["builtin"], 60):
+        patterns.append({"name": "support.function.builtin.qq", "match": rf"\b(?:{row})(?=\s*(?:<[^>]*>)?\s*\()"})
+    block = textwrap.indent(json.dumps({"patterns": patterns}, indent=2), "    ").lstrip()
+    text = replace(text, r'^    "builtins": \{\n[\s\S]*?^    \},', '    "builtins": ' + block + ",", "builtins")
+    json.loads(text)
+    return text
+
+
+def generated(root):
+    reserved, groups = vocabulary(root)
+    expected = {}
+    highlight = tree_sitter(root, reserved, groups).encode()
+    expected[f"{TREE}/queries/highlights.scm"] = highlight
+    for folder, queries in QUERIES.items():
+        for name in queries.split():
+            path = f"{TREE}/queries/{name}.scm"
+            data = highlight if name == "highlights" else (root / path).read_bytes()
+            require(data.strip(), f"Empty query: {path}")
+            expected[f"{folder}/{name}.scm"] = data
+    expected[TM] = textmate(read(root / TM), groups).encode()
+    expected[SUBLIME] = sublime(read(root / SUBLIME), groups).encode()
+
+    # Editor packages have their own release cycle. The VSIX owns the editor version.
+    package = json.loads(read(root / CODE / "package.json"))
+    version = package["version"]
+    require(re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version), f"Invalid editor version: {version}")
+    for base in (TREE, CODE):
+        path = base + "/package-lock.json"
+        lock = json.loads(read(root / path))
+        lock["version"] = lock["packages"][""]["version"] = version
+        expected[path] = (json.dumps(lock, indent=2, ensure_ascii=False) + "\n").encode()
+    for name in ("package.json", "tree-sitter.json"):
+        path = f"{TREE}/{name}"
+        text = read(root / path)
+        target = f'"version": "{version}"'
+        expected[path] = replace(text, r'"version": "[^"]*"', target, path).encode()
+    path = "editors/zed/extension.toml"
+    expected[path] = replace(read(root / path), r'^version = "[^"]*"$', f'version = "{version}"', path).encode()
+    return expected
+
+
+def check_vsix(root, archive):
+    """Check the packaged bytes as well as the links from the VSIX to its contents."""
+    code = root / CODE
+    package = json.loads(read(code / "package.json"))
+    with ZipFile(archive) as z:
+        files = z.namelist()
+        require(len(files) == len(set(files)), "Duplicate VSIX file")
+        manifest = ET.fromstring(z.read("extension.vsixmanifest"))
+        identity = manifest.find("./{*}Metadata/{*}Identity")
+        require(identity is not None, "Missing VSIX identity")
+        for field, key in (("Id", "name"), ("Publisher", "publisher"), ("Version", "version")):
+            require(identity.get(field) == package[key], f"VSIX {field} differs from package.json")
+        assets = {(a.get("Type"), a.get("Path")) for a in manifest.findall("./{*}Assets/{*}Asset")}
+        require(("Microsoft.VisualStudio.Code.Manifest", "extension/package.json") in assets,
+                "Missing VSIX package manifest asset")
+        check_icons = runpy.run_path(str(code / "test_package_vsix.py"))["check_icons"]
+        problems = check_icons(z, package, manifest)
+        require(not problems, ", ".join(problems))
+        paths = {"package.json", "media/icon.png", "syntaxes/qq.tmLanguage.json"}
+        for lang in package["contributes"]["languages"]:
+            paths.update(lang["icon"][k] for k in ("dark", "light"))
+        themes = package["contributes"]["iconThemes"]
+        for theme in themes:
+            path = Path(theme["path"])
+            paths.add(path)
+            data = json.loads(read(code / path))
+            for item in data["iconDefinitions"].values():
+                paths.add(path.parent / item["iconPath"])
+        for path in paths:
+            name = Path(path).as_posix()
+            require(z.read("extension/" + name) == (code / path).read_bytes(), f"Stale VSIX file: {name}")
+
+
+def drift(root, sync=False):
+    expected = generated(root)
+    changed = []
+    for name, data in expected.items():
+        path = root / name
+        if path.is_file() and path.read_bytes() == data:
+            continue
+        changed.append(name)
+        if sync:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    return changed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true", help="report drift without changing files")
+    mode.add_argument("--sync", action="store_true", help="update generated editor files")
+    parser.add_argument("--vsix", type=Path, help="also require a matching packaged extension")
+    args = parser.parse_args()
+    if args.sync and args.vsix:
+        parser.error("Use --check --vsix after packaging")
+    try:
+        changed = drift(ROOT, args.sync)
+        for path in changed:
+            print(("Updated " if args.sync else "Out of sync: ") + path)
+        if changed and not args.sync:
+            print("Run python3 -B tools/sync_editors.py --sync", file=sys.stderr)
+            return 1
+        if args.vsix:
+            check_vsix(ROOT, args.vsix)
+    except (ValueError, KeyError, OSError, BadZipFile, ET.ParseError, OverflowError) as exc:
+        print(f"Editor check failed: {exc}", file=sys.stderr)
+        return 1
+    print("Editor sources match" + (" and VSIX verified" if args.vsix else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

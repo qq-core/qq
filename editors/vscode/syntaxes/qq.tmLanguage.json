@@ -6,6 +6,8 @@
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#numbers" },
+    { "include": "#declarations" },
+    { "include": "#effects" },
     { "include": "#keywords" },
     { "include": "#types" },
     { "include": "#functions" },
@@ -64,21 +66,46 @@
     },
     "numbers": {
       "patterns": [
-        { "name": "constant.numeric.hex.qq", "match": "\\b0x[0-9a-fA-F_]+\\b" },
-        { "name": "constant.numeric.binary.qq", "match": "\\b0b[01_]+\\b" },
-        { "name": "constant.numeric.octal.qq", "match": "\\b0o[0-7_]+\\b" },
+        { "name": "constant.numeric.hex.qq", "match": "\\b0[xX][0-9a-fA-F_]+\\b" },
+        { "name": "constant.numeric.binary.qq", "match": "\\b0[bB][01_]+\\b" },
+        { "name": "constant.numeric.octal.qq", "match": "\\b0[oO][0-7_]+\\b" },
         { "name": "constant.numeric.float.qq", "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9_]+)\\b|\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" },
         { "name": "constant.numeric.integer.qq", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "declarations": {
+      "match": "^(pub|pkg|extern|fn)\\s+(?:(extern)\\s+)?(?:(fn)\\s+)?(?:(\"[^\"]*\")\\s+)?(!\\s*)?([a-z_]\\w*)(?=\\s*[<(])",
+      "captures": {
+        "1": { "name": "keyword.declaration.qq" },
+        "2": { "name": "keyword.declaration.qq" },
+        "3": { "name": "keyword.declaration.qq" },
+        "4": { "name": "string.quoted.double.qq" },
+        "5": { "name": "keyword.operator.qq" },
+        "6": { "name": "entity.name.function.qq" }
+      }
+    },
+    "effects": {
+      "begin": "\\buses\\b",
+      "beginCaptures": { "0": { "name": "keyword.declaration.qq" } },
+      "end": "(?=[^\\w,\\s])|$",
+      "patterns": [
+        {
+          "name": "storage.modifier.effect.qq",
+          "match": "\\b(alloc|mem|io|net|mmio|panic|trap|sync|state|div)\\b"
+        }
       ]
     },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.qq",
-          "match": "\\b(if|elif|else|while|for|in|match|return|fail|catch|break|continue|defer|trust|move)\\b"
+          "match": "\\b(if|elif|else|while|for|in|match|return|fail|catch|break|continue|defer|trust)\\b"
         },
         { "name": "keyword.control.qq", "match": "\\bcomptime(?=\\s+(if|match)\\b)" },
-        { "name": "keyword.control.qq", "match": "(?<!\\.)\\blet(?=[ \\t]+[A-Za-z_][A-Za-z0-9_]*[ \\t]*=(?!=)(?:\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'|/(?!/)|[^\"'/;\\r\\n])*?\\belse[ \\t]*[:{])" },
+        {
+          "name": "keyword.control.qq",
+          "match": "(?<!\\.)\\blet(?=[ \\t]+[A-Za-z_][A-Za-z0-9_]*[ \\t]*=(?!=)(?:\"(?:\\\\.|[^\"\\\\\r\n])*\"|'(?:\\\\.|[^'\\\\\r\n])*'|/(?!/)|[^\"'/;\r\n])*?\\belse[ \\t]*[:{])"
+        },
         {
           "name": "keyword.control.qq",
           "match": "(?<!\\.)\\buse(?=\\s+[A-Za-z_])"
@@ -89,8 +116,11 @@
         },
         {
           "name": "keyword.declaration.qq",
-          "match": "\\b(struct|packed|enum|iface|type|const|mut|fn|extern|import|pub|uses|req|ens|inv|test|as|mmio|pkg)\\b"
+          "match": "\\b(struct|packed|enum|iface|type|const|mut|fn|extern|import|pub|uses|test|as)\\b"
         },
+        { "name": "keyword.control.qq", "match": "(?<!\\.)\\bmove(?=\\s*\\|)" },
+        { "name": "keyword.declaration.qq", "match": "^pkg(?=\\s+[A-Za-z_])" },
+        { "name": "keyword.declaration.qq", "match": "(?<!\\.)\\b(?:req|ens|inv)(?=\\s+[^=\\s])" },
         { "name": "constant.language.qq", "match": "\\b(true|false|none)\\b" }
       ]
     },
@@ -104,8 +134,89 @@
         { "name": "entity.name.type.qq", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
       ]
     },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:arg|alloc|assert|alignof|asm_u32|align_up|args_len)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:atomic_add|atomic_cas|atomic_sub|atomic_load|atomic_xchg)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:atomic_store|bswap32|bswap64|clz|ctz|clock_ns|close_fd)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:cond_new|crc32_u8|cond_free|cond_wait|cpu_count|crc32_u32)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:crc32_u64|chmod_exec|cond_signal|cond_broadcast)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:comptime_error|cond_wait_timeout|drop_val|exit|eputs|free)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:file_size|file_sync|file_stat|file_exists|fd_set_nonblock)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:getenv|load|mkdir|memcpy|memzero|mutex_new|mutex_free)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:mutex_lock|mutex_unlock|open_fd|puts|popcnt|print_u|print_i)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:print_f|poll_fds|pread_fd|path_stat|pwrite_fd|realloc)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:read_fd|run_proc|remove_file|store|sizeof|seek_fd|sleep_ns)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:sys_fs_at|sys_rmdir|sys_getpid|sys_random|sys_rename)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:signal_take|sys_reactor|sys_unix_ms|sys_clock_ms)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:sha256_block|sys_read_dir|sys_realpath|sys_path_kind)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:sys_hash_seed|signal_install|trap|tcp_accept|tcp_listen)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:tcp_connect|thread_join|truncate_fd|thread_spawn)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:tcp_local_port|umulh|write_fd)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        }
+      ]
+    },
     "functions": {
       "patterns": [
+        {
+          "match": "(\\??\\.)\\s*([a-z_]\\w*)(?=\\s*(?:<[^>]*>)?\\s*\\()",
+          "captures": {
+            "1": { "name": "keyword.operator.qq" },
+            "2": { "name": "entity.name.function.qq" }
+          }
+        },
+        { "name": "entity.name.function.qq", "match": "^!?[a-z_]\\w*(?=\\s*(?:<[^>]*>)?\\s*\\()" },
+        { "include": "#builtins" },
         { "name": "entity.name.function.qq", "match": "\\b[a-z_][a-zA-Z0-9_]*(?=\\s*(<[^>]*>)?\\s*\\()" }
       ]
     },
