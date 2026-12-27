@@ -1,3 +1,6 @@
+from . import Variant
+
+
 def suites(c):
     return [
         ("diff_fuzz", [*c.sh, "--stage0", c.qqc, "--batches", "4", "--jobs", "1", "--all-qemu"]),
@@ -28,4 +31,8 @@ def suites(c):
         ("test_x64_wrapper_inline", c.sh),
         ("test_x64_in_fast", ["--compiler", c.qq]),
         ("test_fd_width_direct", [*c.sh, "--require-wasi"]),
+        # Split the five release compiler builds to fit the per-job timeout.
+        ("verify_output", (*c.sh, "--group", "fixtures")),
+        ("verify_output_x64", Variant("verify_output", (*c.sh, "--group", "x64"), lambda: None)),
+        ("verify_output_a64_rv64", Variant("verify_output", (*c.sh, "--group", "a64-rv64"), lambda: None)),
     ]

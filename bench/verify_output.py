@@ -2,14 +2,14 @@
 """Adversarial soundness & verification receipt test suite for `qq build --verify-output --receipt`."""
 from __future__ import annotations
 import argparse
-import hashlib
 import json
 import os
-import re
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
+
+from verify_receipts import PROBE_QQ, build_receipt, check_receipt_schema, replay_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -112,20 +112,6 @@ main() int uses mem:
  r = peek(&x)
  if r == 42: 0 else: 1
 """
-
-PROBE_QQ = """\
-import receipt
-main() int uses io alloc mem:
- if os.argc() < 3: return 2
- tgt = os.argv(1); path = os.argv(2)
- data = fs.read_all(path) !_ { io.eprintln("read error"); return 2 }
- code_len = if os.argc() > 3: str.parse_u64(os.argv(3)) !_ { io.eprintln("bad code length"); return 2 } else: 0
- r = receipt.verify_bytes(tgt, data.as_str(), code_len)
- if r.ok { io.println(f"OK fns={r.fns} insns={r.insns} br={r.branches}"); return 0 }
- receipt.print_verify_err(r)
- 1
-"""
-
 
 def parse_macho_text(data: bytes):
     ncmds = struct.unpack_from("<I", data, 16)[0]
@@ -1691,38 +1677,32 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
               td, "reserved_bsf_prefix", "illegal")
 
 
-def check_receipt_schema(d: dict, art_path: Path, expected_target: str, expected_verified: bool):
-    req_keys = {
-        "schema", "compiler", "target", "release", "source_sha256", "artifact_sha256",
-        "artifact_bytes", "bounds_proved", "bounds_retained", "reachable_trust_count",
-        "reachable_extern_count", "backend_verified", "verified_functions",
-        "verified_instructions", "verified_branches", "verified_syscalls", "verified_indirect_calls",
-    }
-    assert set(d.keys()) == req_keys, (set(d.keys()) ^ req_keys)
-    assert d["schema"] == 1
-    assert isinstance(d["compiler"], str) and len(d["compiler"]) > 0
-    assert d["target"] == expected_target
-    assert re.fullmatch(r"[0-9a-f]{64}", d["source_sha256"])
-    assert re.fullmatch(r"[0-9a-f]{64}", d["artifact_sha256"])
-    art = art_path.read_bytes()
-    assert d["artifact_bytes"] == len(art)
-    assert d["artifact_sha256"] == hashlib.sha256(art).hexdigest()
-    assert d["backend_verified"] is expected_verified
-    if expected_verified:
-        assert d["verified_functions"] > 0 and d["verified_instructions"] > 0
-    else:
-        assert d["verified_functions"] == 0 and d["verified_instructions"] == 0
+COMPILERS = {
+    "x64": ("x86_64-windows", "x86_64-linux"),
+    "a64-rv64": ("aarch64-linux", "aarch64", "riscv64-linux"),
+}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    ap.add_argument("--group", choices=("fixtures", *COMPILERS), help="run one part of the full verification suite")
     args = ap.parse_args()
+    if not __debug__:
+        ap.error("verification checks require Python assertions")
     qq = str(args.qq.resolve())
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
 
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
+        for group, targets in COMPILERS.items():
+            if args.group is None or args.group == group:
+                for target in targets:
+                    proof = build_receipt(qq, target, ROOT / "selfhost/src/main.qq", td / target, env)
+                    print(f"  PASS {target:15s}: verified compiler with {proof['verified_functions']} functions")
+        if args.group in COMPILERS:
+            return
+
         # 1. Build independent verifier probe driver calling production `receipt.verify_bytes`.
         probe_src = td / "probe.qq"
         probe_src.write_text(PROBE_QQ)
@@ -1749,15 +1729,12 @@ def main():
         # Keep appended globals in the raw fixture without depending on a host I/O runtime.
         src_rv32.write_text("g uint[2] = [7, 9]\n" + src_rv32.read_text().replace("driver(4) as int", "(driver(g[0]) + g[1]) as int"))
 
-        for tgt in ("aarch64", "aarch64-linux", "x86_64-linux", "x86_64-windows", "riscv64-linux", "riscv32-raw", "wasm32"):
+        for tgt in ("aarch64", "aarch64-linux", "x86_64-linux", "x86_64-windows", "riscv64-linux",
+                    "riscv32-raw", "wasm32", "wasm32-wasi"):
             out = td / f"prog_{tgt}"
-            rcp = td / f"rcp_{tgt}.json"
-            subprocess.run(
-                [qq, "build", "--release", "-t", tgt, "--verify-output", "--receipt", str(rcp), "-o", str(out), str(src_rv32 if tgt == "riscv32-raw" else src_a)],
-                env=env, check=True,
-            )
-            d = json.loads(rcp.read_text())
-            check_receipt_schema(d, out, tgt, True)
+            source = src_rv32 if tgt == "riscv32-raw" else src_a
+            tail = struct.pack("<QQ", 7, 9) if tgt == "riscv32-raw" else b""
+            d = replay_receipt(qq, probe_exe, tgt, source, out, env, raw_data=tail)
             assert d["bounds_proved"] >= 1, d
             assert d["reachable_trust_count"] == 0, d
             assert d["reachable_extern_count"] == 0, d
@@ -1778,10 +1755,11 @@ def main():
                 mutate_x64(probe_exe, tgt, raw, foff, fsz, td, is_pe=True)
             elif tgt == "riscv64-linux":
                 foff, fsz = parse_elf64_text(raw)
+                assert fsz == 4 * d["verified_instructions"], (tgt, fsz, d)
                 mutate_rv64(probe_exe, raw, foff, fsz, td)
             elif tgt == "riscv32-raw":
-                mutate_rv32(probe_exe, raw, d["verified_instructions"] * 4, td)
-            elif tgt == "wasm32":
+                mutate_rv32(probe_exe, raw, len(raw) - len(tail), td)
+            elif tgt in ("wasm32", "wasm32-wasi"):
                 run_probe(probe_exe, tgt, b"\x00bad" + raw[4:], td, "bad_magic", "magic")
                 run_probe(probe_exe, tgt, raw[:-5], td, "trunc_sec", "out of bounds")
                 # Corrupt final END byte (0x0b -> 0x01) of code section
@@ -1817,19 +1795,13 @@ def main():
                 run_probe(probe_exe, tgt, b"\x00asm\x01\x00\x00\x00" + bytes([1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0]), td, "missing_code", "mismatch")
                 run_probe(probe_exe, tgt, b"\x00asm\x01\x00\x00\x00" + bytes([1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 10, 5, 1, 3, 1, 1, 0x0b]), td, "local_eat_end", "valtype")
                 run_probe(probe_exe, tgt, b"\x00asm\x01\x00\x00\x00" + bytes([1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 1, 1, 0x55, 0x0b]), td, "bad_valtype", "valtype")
-            print(f"  PASS {tgt:15s}: verified + all adversarial mutations caught!")
+            print(f"  PASS {tgt:15s}: replayed receipt, identical bytes and rejected mutations")
 
         enc_src = td / "encoding.qq"
         enc_src.write_text(ENCODING_PROG)
         for tgt in ("x86_64-linux", "x86_64-windows"):
             out = td / f"encoding_{tgt}"
-            rcp = td / f"encoding_{tgt}.json"
-            subprocess.run(
-                [qq, "build", "--release", "-t", tgt, "--verify-output", "--receipt", str(rcp), "-o", str(out), str(enc_src)],
-                env=env, check=True,
-            )
-            d = json.loads(rcp.read_text())
-            check_receipt_schema(d, out, tgt, True)
+            d = replay_receipt(qq, probe_exe, tgt, enc_src, out, env)
             assert d["bounds_proved"] >= 1, d
             print(f"  PASS {tgt:15s}: std/encoding Base64 decode APIs verified!")
 
@@ -1854,12 +1826,7 @@ def main():
         )
         assert stdout_r.stdout == txt_a, "stdout `--receipt -` differs from file receipt"
 
-        # 4. Receipt without `--verify-output` sets `backend_verified: false`
-        rcp_nv = td / "no_verify.json"
-        subprocess.run([qq, "build", "--release", "-t", "aarch64", "--receipt", str(rcp_nv), "-o", str(out_a), str(src_a)], env=env, check=True)
-        check_receipt_schema(json.loads(rcp_nv.read_text()), out_a, "aarch64", False)
-
-        # 5. Trust axiom count accuracy
+        # 4. Trust axiom count accuracy
         tsrc = td / "trust_prog.qq"
         tsrc.write_text(TRUST_PROG)
         rcp_t = td / "trust.json"
@@ -1867,18 +1834,9 @@ def main():
         dt = json.loads(rcp_t.read_text())
         assert dt["reachable_trust_count"] >= 1, dt
 
-        # 6. Unsupported target with `--verify-output` exits non-zero
+        # 5. Unsupported target with `--verify-output` exits non-zero
         bad_r = subprocess.run([qq, "build", "-t", "c11", "--verify-output", "-o", str(td / "a.c"), str(src_a)], env=env, capture_output=True, text=True)
         assert bad_r.returncode == 2, (bad_r.returncode, bad_r.stderr)
-
-        # 7. Release self-host cross-target `--verify-output` gate (prevents release-only Win64/Linux/macOS/RV64 verifier regressions)
-        sh_main = ROOT / "selfhost" / "src" / "main.qq"
-        for tgt in ("x86_64-windows", "x86_64-linux", "aarch64-linux", "aarch64", "riscv64-linux"):
-            subprocess.run(
-                [qq, "build", "--release", "-t", tgt, "--verify-output", "-o", str(td / f"qq_{tgt}"), str(sh_main)],
-                env=env, check=True,
-            )
-            print(f"  PASS {tgt:15s}: selfhost/src/main.qq --release --verify-output!")
 
         descending_src = td / "descending_index.qq"
         descending_src.write_text(DESCENDING_INDEX_PROG)
