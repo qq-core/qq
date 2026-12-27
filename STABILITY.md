@@ -56,6 +56,8 @@ Each public module in `std/` has an API stability tier. These tiers describe API
 | `Evolving` | `csv`, `encoding`, `gzip`, `gzip_enc`, `gzip_tables`, `html`, `html_scan`, `json`, `json_builder`, `json_ext`, `json_view`, `png`, `regex`, `regex_ext`, `regex_glob`, `serde`, `serde_map`, `serde_view`, `tar`, `template`, `template_compile`, `template_html`, `toml`, `toml_idx`, `toml_scalar`, `unicode`, `xml`, `xml_decl`, `xml_name`, `yaml`, `yaml_idx`, `zip` | Resource limits, malformed inputs, [streaming gzip checks](bench/apps/gzip/test_cli.py) and [bounded parser fuzzing](bench/fuzz_tier3_parsers.py) |
 | `Evolving` | `deflate` | [Incremental zlib and raw DEFLATE checks](tests/qq/deflate.qq) |
 | `Evolving` | `ws_session` | [WebSocket frame and close handling](tests/qq/ws_session.qq) |
+| `Evolving` | `tls_io` | [Nonblocking TLS records and shutdown checks](tests/qq/tls_io.qq) |
+| `Evolving` | `ws_io` | [TCP](tests/qq/ws_session_tcp.qq) and [TLS](tests/qq/ws_session_poll_tls.qq) WebSocket transport checks |
 | `Evolving` | `cookies`, `dns`, `dns_name`, `h2`, `h2_hdr`, `hpack`, `http`, `http_frame`, `http_host`, `http_tls`, `http_wire`, `multipart`, `tls`, `tls13`, `tls_hs`, `tls_net`, `url`, `ws`, `ws_wire` | Framing, resource limits, [TLS WebPKI validation](bench/test_tls_webpki.py) and [protocol fuzzing](bench/fuzz_wave2b_proto.py) |
 | `Evolving` | `log`, `math`, `math3d`, `math_f32`, `stats`, `testing` | Cross-backend tests and boundary values |
 | `Evolving` | `gfx`, `ui`, `web`, `webaudio`, `webaudio_abi`, `webgl`, `webgl_abi`, `webgl_const`, `window` | Headless rendering and [browser tests](bench/web_features.py) |
