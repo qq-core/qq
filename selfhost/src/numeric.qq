@@ -282,7 +282,7 @@ _float_pair(fc *FnCtx,a,b uint,e Expr) uses alloc mem io:
 
 // Only binary equality and membership lower byte views to content comparisons.
 // Return true to report an unsupported byte chain once at its first operand.
-_cmp_pair(fc *FnCtx,a,b uint,e Expr,equality bool,direct bool=false) bool uses alloc mem io:
+_cmp_pair(fc *FnCtx,a,b uint,e Expr,equality bool,direct bool=false,op uint=NO) bool uses alloc mem io:
  if !fc.report || a==T_ERR || b==T_ERR: return false
  sm=fc.sm
  // Integer signs are checked on each adjacent pair. Aggregate addresses are never values to compare.
@@ -303,7 +303,7 @@ _cmp_pair(fc *FnCtx,a,b uint,e Expr,equality bool,direct bool=false) bool uses a
    "cannot compare non-byte slices, compare lengths and elements explicitly"
   elif !av || !bv: "byte comparison requires 'str', 'bytes', '[]byte' or 'str.Buf' on both sides"
   elif !equality && !direct: return true
-  elif !equality: "to order byte views, compare 'str.cmp(a, b)' with 0"
+  elif !equality: pool.join3(&sm.ctx.sp,"to order byte views, use 'str.cmp(a, b) ",binary_op(op)," 0'")
   else: return false
  err_code(sm.ctx,"E116",e.file,e.line,e.col,msg)
  false
@@ -385,7 +385,7 @@ comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
   x=ctx.exprs[if member: e.a else: ctx.ids[e.a]]
   msg =
    if optional: "use separate '==' or '!=' comparisons for optionals"
-   else: "split chained byte comparisons with '&&'. Use 'str.cmp(a, b)' for ordering"
+   else: "split chained byte comparisons with '&&'. For ordering, compare each 'str.cmp(a, b)' result with 0"
   err_code(ctx,"E116",x.file,x.line,x.col,msg)
  T_BOOL
 
@@ -457,7 +457,7 @@ binary(fc *FnCtx, ex Expr, ein,peer uint) uint uses io alloc mem:
    elif op in BO_ADD,BO_SUB: msg="pointer offset requires an integer"
    err_code(fc.sm.ctx,"E116",ex.file,ex.line,ex.col,msg)
   return T_ERR
- if ic: _=_cmp_pair(fc,lt,rt,ex,op==BO_EQ||op==BO_NE,true)
+ if ic: _=_cmp_pair(fc,lt,rt,ex,op==BO_EQ||op==BO_NE,true,op)
  else: _float_pair(fc,lt,rt,ex)
  if fc.report && ((BO_OR<=op<=BO_SHR)||op==BO_REM) && (fc.sm.is_float(lt)||fc.sm.is_float(rt)):
   err_code(fc.sm.ctx,"E116",ex.file,ex.line,ex.col,"invalid binary operator on float")

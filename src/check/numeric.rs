@@ -207,11 +207,11 @@ impl Checker<'_> {
                 if let Some(p) = previous { self.check_cmp_signs(ctx, p, vt, span); }
                 previous = Some(vt);
             } else if !both { self.check_cmp_signs(ctx, ty, vt, span); }
-            if id != skip && !optional { byte_chain |= self.check_cmp_pair(ctx, ty, vt, span, member, false); }
+            if id != skip && !optional { byte_chain |= self.check_cmp_pair(ctx, ty, vt, span, member, None); }
         }
         if ctx.report && (optional || byte_chain) {
             let msg = if optional { "use separate '==' or '!=' comparisons for optionals" }
-                else { "split chained byte comparisons with '&&'. Use 'str.cmp(a, b)' for ordering" };
+                else { "split chained byte comparisons with '&&'. For ordering, compare each 'str.cmp(a, b)' result with 0" };
             self.diags.error("E116", arena.get_expr(head).1, msg);
         }
         self.types.bool_
@@ -219,8 +219,9 @@ impl Checker<'_> {
 
     // Only binary equality and membership lower byte views to content comparisons.
     // Return true to report an unsupported byte chain once at its first operand.
-    fn check_cmp_pair(&mut self, ctx: &FnCtx, a: TyId, b: TyId, span: Span, equality: bool, direct: bool) -> bool {
+    fn check_cmp_pair(&mut self, ctx: &FnCtx, a: TyId, b: TyId, span: Span, equality: bool, op: Option<BinOp>) -> bool {
         if !ctx.report || a == self.types.error || b == self.types.error { return false; }
+        let direct = op.is_some();
         let both_ptr = matches!(self.types.get(a), Ty::Ptr { .. }) && matches!(self.types.get(b), Ty::Ptr { .. });
         let (ab, bb) = if both_ptr { (false, false) } else { (self.is_str_buf_ty(a), self.is_str_buf_ty(b)) };
         let (av, bv) = (self.types.is_slice_like(a) || ab, self.types.is_slice_like(b) || bb);
@@ -238,7 +239,15 @@ impl Checker<'_> {
             "cannot compare non-byte slices, compare lengths and elements explicitly"
         } else if !av || !bv { "byte comparison requires 'str', 'bytes', '[]byte' or 'str.Buf' on both sides" }
         else if !equality && !direct { return true; }
-        else if !equality { "to order byte views, compare 'str.cmp(a, b)' with 0" }
+        else if !equality {
+            match op {
+                Some(BinOp::Lt) => "to order byte views, use 'str.cmp(a, b) < 0'",
+                Some(BinOp::Le) => "to order byte views, use 'str.cmp(a, b) <= 0'",
+                Some(BinOp::Gt) => "to order byte views, use 'str.cmp(a, b) > 0'",
+                Some(BinOp::Ge) => "to order byte views, use 'str.cmp(a, b) >= 0'",
+                _ => "to order byte views, compare 'str.cmp(a, b)' with 0",
+            }
+        }
         else { return false };
         self.diags.error("E116", span, msg);
         false
@@ -350,7 +359,7 @@ impl Checker<'_> {
             }
             return self.types.error;
         }
-        if is_cmp { self.check_cmp_pair(ctx, lt, rt, span, matches!(op, BinOp::Eq | BinOp::Ne), true); }
+        if is_cmp { self.check_cmp_pair(ctx, lt, rt, span, matches!(op, BinOp::Eq | BinOp::Ne), Some(op)); }
         else { self.check_float_pair(ctx, lt, rt, span); }
         if ctx.report && matches!(op, BinOp::Rem | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr)
             && (self.types.is_float(lt) || self.types.is_float(rt)) {
