@@ -135,7 +135,7 @@ def check_inlay_viewport(c, root):
     visible = ' _="🦘é"; visible_value=n'
     quiet_call = " _=_mixed<Quiet>(Quiet{value=1})"
     lines = [
-        "before():", " before_value=1", " _=before_value",
+        "before(x ?void):", " if before_value=x:", "  _=before_value",
         "_visible(", " n uint,", ") uint:", " // The body starts below the viewport.",
         visible, " print_u(visible_value)", " visible_value",
         "struct Quiet: value uint", "Quiet.get() uint: self.value",
@@ -163,6 +163,7 @@ def check_inlay_viewport(c, root):
     assert hints((sig, 0), effect) == []
     assert hints(local, (body + 1, 0)) == [(*local, ": uint")]
     assert hints((body, 0), local) == hints(local, local) == []
+    assert hints((1, 0), (2, 0)) == [(1, len(" if before_value"), ": void")]
 
     mixed = lines.index("_mixed<T>(x T) uint: x.get()")
     single = (mixed + 1, len("_single<T>(x T) uint"), "uses io")
@@ -172,6 +173,35 @@ def check_inlay_viewport(c, root):
         "start": {"line": at, "character": 0}, "end": {"line": at + 1, "character": 0},
     }})
     assert hints((mixed, 0), (mixed + 3, 0)) == [(mixed, len("_mixed<T>(x T) uint"), "uses io"), single]
+    assert not c.edit("Close", uri=uri)
+
+    source = (
+        "_value<T>(x T) T:\n chosen=x\n fixed=1\n _=fixed\n chosen\n"
+        "_unused<T>(x T) T:\n missing=x\n missing\n"
+        "struct Carrier<T>: value T\nCarrier.get() T:\n item=self.value\n item\n"
+        "struct Pair: first uint, second bool\n_probe(p const *Pair):\n"
+        " for field in Pair.fields:\n  picked=*field.ptr(p)\n  common=1\n  _=picked\n  _=common\n"
+        "main():\n _=_value<uint>(1)\n carrier=Carrier<uint>{value=1}\n _=carrier.get()\n"
+        " pair=Pair{first=1 second=true}\n _probe(&pair)\n"
+    )
+    rows = source.splitlines()
+
+    def binding(name, ty):
+        i, = (i for i, row in enumerate(rows) if row.lstrip().startswith(name + "="))
+        return (i, units(rows[i].split("=")[0]), ": " + ty)
+
+    stable = [binding(name, "uint") for name in ("fixed", "item", "common")]
+    chosen = binding("chosen", "uint")
+    viewport = ((0, 0), (rows.index("main():"), 0))
+    assert not c.edit("Open", source, 3, uri)
+    assert hints((1, 0), chosen[:2]) == [] and hints(chosen[:2], (2, 0)) == [chosen]
+    assert (found := hints(*viewport)) == [chosen, *stable], found
+    at = rows.index(" _=_value<uint>(1)")
+    other = ' _=_value<str>("a")'
+    assert not change(c, uri, 4, replace(at, 0, 0, other + "\n"))
+    assert hints(*viewport) == stable
+    assert not change(c, uri, 5, replace(at + 1, 0, len(rows[at]), other))
+    assert hints(*viewport) == [binding("chosen", "str"), *stable]
     assert not c.edit("Close", uri=uri)
 
 

@@ -1,5 +1,5 @@
 /// Inferred local types and effects from the checked editor snapshot.
-import ast.*; import tys.*
+import ast.*;import tys.*
 import err_payload
 
 struct Range: first,last uint
@@ -33,15 +33,40 @@ _name(src,name str) ?uint:
  at=trust {(name.ptr as uint)-(src.ptr as uint)}
  if at<=src.len&&name.len<=src.len-at: at else: none
 
-_local(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,name str,ty uint) uses alloc mem:
- if ty>=sm.tys.len: return
- at=_name(src,name) else return
- loc=_location(src,li,r,at+name.len) else return
+struct BindingHint: at,ty,seen uint
+
+struct LocalHints:
+ json Buf
+ positions map.U64Map
+ candidates Vec<BindingHint>
+ instance uint
+
+LocalHints.close() uses alloc:
+ json.close();positions.close();candidates.close()
+
+_type_hint(sm *Sema,out *Buf,loc (uint,uint),ty uint) uses alloc mem:
  text=Buf{};text.push(": ");text.push(sm.fmt_ty(ty))
  _hint(out,loc,text.as_str())
 
-_bind(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,name str,ty uint) uses alloc mem:
- _local(sm,src,li,r,out,name,ty)
+LocalHints.record(at,ty uint) uses alloc:
+ if i=positions.get(at):
+  c=&candidates[i]
+  // A binding must have the same type in every checked copy at this position.
+  if c.ty!=ty||c.seen+1<instance: c.ty=NO
+  c.seen=instance
+ elif instance==1:
+  positions.set(at,candidates.len)
+  candidates.push(BindingHint{at ty seen=1})
+
+_local(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,name str,ty uint) uses alloc mem:
+ if ty==T_ERR||ty>=sm.tys.len: return
+ at=_name(src,name) else return
+ end=at+name.len
+ if out.instance!=0:
+  out.record(end,ty)
+  return
+ loc=_location(src,li,r,end) else return
+ _type_hint(sm,&out.json,loc,ty)
 
 _catch_ty(sm *Sema,err_id uint,arm CatchArm) uint:
  if !arm.is_payload: return T_STR
@@ -55,7 +80,7 @@ _catch_ty(sm *Sema,err_id uint,arm CatchArm) uint:
   ty=next
  ty
 
-_unpack(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,st Stmt,si StmtInfo) uses alloc mem:
+_unpack(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,st Stmt,si StmtInfo) uses alloc mem:
  if si.var_id==NO||si.extra==0: return
  n=if si.extra<st.b: si.extra else: st.b
  if st.a>sm.ctx.strs.len||n>sm.ctx.strs.len-st.a: return
@@ -75,23 +100,23 @@ _unpack(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,st Stmt,si Stmt
  for i..n:
   if sm.unpack_new(si,i): _local(sm,src,li,r,out,sm.ctx.strs[st.a+i],sm.unpack_ty(si,i))
 
-_branch(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,id,depth uint) uses alloc mem:
+_branch(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,id,depth uint) uses alloc mem:
  ctx=sm.ctx
  if depth>128||id>=ctx.ifs.len: return
  f=ctx.ifs[id]
  _expr(sm,src,li,r,out,f.cond,depth+1)
- if f.has_bind && id<sm.if_ty.len: _bind(sm,src,li,r,out,f.bind,sm.if_ty[id])
+ if f.has_bind&&id<sm.if_ty.len: _local(sm,src,li,r,out,f.bind,sm.if_ty[id])
  _block(sm,src,li,r,out,f.th_s,f.th_n,depth+1)
  for i..f.el_n:
   ei=f.el_s+i
   if ei>=ctx.elifs.len||ei>=sm.elif_ty.len: continue
   e=ctx.elifs[ei]
   _expr(sm,src,li,r,out,e.cond,depth+1)
-  if e.has_bind: _bind(sm,src,li,r,out,e.bind,sm.elif_ty[ei])
+  if e.has_bind: _local(sm,src,li,r,out,e.bind,sm.elif_ty[ei])
   _block(sm,src,li,r,out,e.b_s,e.b_n,depth+1)
  _block(sm,src,li,r,out,f.eb_s,f.eb_n,depth+1)
 
-_arms(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,id,start,n,depth uint) uses alloc mem:
+_arms(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,id,start,n,depth uint) uses alloc mem:
  ctx=sm.ctx
  _expr(sm,src,li,r,out,id,depth+1)
  for i..n:
@@ -109,7 +134,7 @@ _arms(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,id,start,n,depth 
     if pb.var_id!=NO: _local(sm,src,li,r,out,ctx.strs[pat.b_s+k],pb.ty)
   _block(sm,src,li,r,out,arm.b_s,arm.b_n,depth+1)
 
-_expr(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,id,depth uint) uses alloc mem:
+_expr(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,id,depth uint) uses alloc mem:
  ctx=sm.ctx
  if id>=ctx.exprs.len||depth>128: return
  e=ctx.exprs[id]
@@ -149,7 +174,7 @@ _expr(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,id,depth uint) us
   _expr(sm,src,li,r,out,e.a,depth+1);_expr(sm,src,li,r,out,e.b,depth+1)
   if e.kind==EK_SLICE: _expr(sm,src,li,r,out,e.c,depth+1)
 
-_stmt(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,sid,depth uint) uses alloc mem:
+_stmt(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,sid,depth uint) uses alloc mem:
  ctx=sm.ctx
  if sid>=ctx.stmts.len||depth>128: return
  st=ctx.stmts[sid]
@@ -161,7 +186,7 @@ _stmt(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,sid,depth uint) u
  elif st.kind in SK_USE,SK_FOR_RANGE,SK_FOR_ITER,SK_WHILE:
   if st.s.len>0: _local(sm,src,li,r,out,st.s,si.var_ty)
   if st.kind==SK_FOR_ITER&&st.flag&&st.s2.len>0&&si.var2_id!=NO&&st.a<sm.einfo.len:
-   it=sm.einfo[st.a].ty; elem=sm.vec_buf_elem(it)
+   it=sm.einfo[st.a].ty;elem=sm.vec_buf_elem(it)
    if elem==NO&&!sm.is_ptr(it): elem=sm.elem_ty(it)
    if elem!=NO: _local(sm,src,li,r,out,st.s2,T_U64)
  if st.kind==SK_EXPR: _expr(sm,src,li,r,out,st.a,depth+1)
@@ -189,7 +214,7 @@ _stmt(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,sid,depth uint) u
   if st.e<=ctx.ids.len&&st.f<=ctx.ids.len-st.e:
    for i..st.f: _expr(sm,src,li,r,out,ctx.ids[st.e+i],depth+1)
 
-_block(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,start,n,depth uint) uses alloc mem:
+_block(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,start,n,depth uint) uses alloc mem:
  if depth>128||start>sm.ctx.ids.len||n>sm.ctx.ids.len-start: return
  for i..n: _stmt(sm,src,li,r,out,sm.ctx.ids[start+i],depth+1)
 
@@ -202,28 +227,73 @@ _first(decls const []Decl,at uint) uint:
   else: hi=mid
  lo
 
-// Build the effect table only when the editor first asks for a visible signature.
-struct Effects: rows Vec<word>
+struct Function: effect,body,hint_s,hint_n word
+struct Body: fid,next word
+struct CheckedHint: at,ty word
 
-pkg Effects.clear() uses alloc: rows.clear()
-pkg Effects.close() uses alloc: rows.close()
+// The active snapshot owns the checked bodies and their inferred effects.
+struct Cache:
+ rows Vec<Function>
+ bodies Vec<Body>
+ types Vec<CheckedHint>
 
-Effects._get(sm const *Sema,di uint) uint uses alloc:
- if rows.len==0:
-  rows.reset_zeros(sm.ctx.fndecls.len)
-  for i..sm.fns.len:
-   f=&sm.fns[i]
-   if f.decl==0: continue
-   key=(f.decl as uint)-1
-   val=(f.inf_eff+1) as word
-   old=rows[key]
-   if old==0: rows[key]=val
-   // Only report an effect set shared by every checked specialization.
-   elif old!=val&&old!=NO: rows[key]=NO as word
- entry=rows[di] as uint
+pkg Cache.clear() uses alloc:
+ rows.clear();bodies.clear();types.clear()
+pkg Cache.close() uses alloc:
+ rows.close();bodies.close();types.close()
+
+Cache._prepare(sm const *Sema,file uint) uses alloc:
+ if rows.len!=0: return
+ rows.grow_fill(sm.ctx.fndecls.len,Function{})
+ for i..sm.fns.len:
+  f=&sm.fns[i]
+  if f.decl==0||f.file!=file: continue
+  key=(f.decl as uint)-1
+  val=(f.inf_eff+1) as word
+  old=rows[key].effect
+  if old==0: rows[key].effect=val
+  // Only report an effect set shared by every checked specialization.
+  elif old!=val&&old!=NO: rows[key].effect=NO as word
+  // Generic and expanded bodies use different statement IDs from the declaration.
+  if f.is_mono||f.body_s!=sm.ctx.fndecls[key].body_s:
+   bodies.push(Body{fid=i as word next=rows[key].body})
+   rows[key].body=bodies.len as word
+
+Cache._effects(di uint) uint:
+ entry=rows[di].effect as uint
  if entry!=0&&entry!=NO: entry-1 else: 0
 
-pkg hints(sm *Sema,root uint,params str,li const *sigs.LineIdx,effects *Effects) Buf uses alloc mem:
+Cache._remember(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,di uint) uses alloc mem:
+ // Record byte offsets once. Later requests convert only visible hints to UTF-16.
+ next=rows[di].body as uint
+ while next!=0:
+  row=bodies[next-1]
+  f=&sm.fns[row.fid]
+  out.instance++
+  _block(sm,src,li,r,out,f.body_s,f.body_n,0)
+  if out.candidates.len==0: break
+  next=row.next
+ start=types.len
+ for c in out.candidates:
+  if c.ty!=NO&&c.seen==out.instance: types.push(CheckedHint{at=c.at as word ty=c.ty as word})
+ rows[di].hint_s=(start+1) as word
+ rows[di].hint_n=(types.len-start) as word
+ out.positions.clear();out.candidates.clear();out.instance=0
+
+Cache._locals(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *LocalHints,di uint) uses alloc mem:
+ if rows[di].body==0:
+  if rows[di].effect==0: return
+  fd=&sm.ctx.fndecls[di]
+  _block(sm,src,li,r,out,fd.body_s,fd.body_n,0)
+  return
+ if rows[di].hint_s==0: _remember(sm,src,li,r,out,di)
+ start=(rows[di].hint_s as uint)-1
+ for i in start..start+rows[di].hint_n:
+  entry=types[i]
+  loc=_location(src,li,r,entry.at as uint) else continue
+  _type_hint(sm,&out.json,loc,entry.ty as uint)
+
+pkg hints(sm *Sema,root uint,params str,li const *sigs.LineIdx,cache *Cache) Buf uses alloc mem:
  if root>=sm.ctx.mods.len: return str.buf_from("[]")
  r=_range(params,li) else return str.buf_from("[]")
  m=sm.ctx.mods[root];src=sm.ctx.files[m.file].src
@@ -231,7 +301,9 @@ pkg hints(sm *Sema,root uint,params str,li const *sigs.LineIdx,effects *Effects)
  lo=li.offs[r.first>>32]
  end_line=(r.last>>32)+(if (r.last&NO)!=0: 1 else: 0)
  first=base+_first(sm.ctx.decls[base..base+count],lo);last=first
- out=Buf{};out.push_byte('[')
+ use out=LocalHints{positions=map.u64_new_fast()}
+ out.json.push_byte('[')
+ if first<base+count: cache._prepare(sm,m.file)
  for i in first..base+count:
   if sm.ctx.decls[i].line>end_line: break
   last=i+1
@@ -240,17 +312,16 @@ pkg hints(sm *Sema,root uint,params str,li const *sigs.LineIdx,effects *Effects)
   fd=&sm.ctx.fndecls[di]
   if fd.eff_n!=0: continue
   loc=_location(src,li,r,fd.eff_at as uint) else continue
-  eff=effects._get(sm,di)
+  eff=cache._effects(di)
   if (eff & EFF_ENF)==0: continue
   text=Buf{};text.push("uses ");sigs.push_eff(&text,eff,' ')
-  _hint(&out,loc,text.as_str())
+  _hint(&out.json,loc,text.as_str())
  // The JSON owns the formatted type labels. Release their temporary pool storage.
  mark=sm.ctx.sp.mark()
  defer sm.ctx.sp.rewind(mark)
  for i in first..last:
   if sm.ctx.decls[i].kind!=DK_FN: continue
   di=sm.ctx.decls[i].a
-  fd=&sm.ctx.fndecls[di]
-  _block(sm,src,li,r,&out,fd.body_s,fd.body_n,0)
- out.push_byte(']')
- out
+  cache._locals(sm,src,li,r,&out,di)
+ out.json.push_byte(']')
+ out.json.take()
