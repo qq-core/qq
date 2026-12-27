@@ -95,7 +95,11 @@ _rewrite(src const *Mir,live const []bool,paths *mir_forward.Paths) Mir uses all
    v=src.code[id]; n=arity(v.op); v.proof=CHECKED
    if n>0: v.x=ids[v.x]
    if n>1: v.y=ids[v.y]
+   at=dst.code.len
    ids[id]=if live.len==0: _number(&dst,&table,v) else: dst.add(v)
+   // A reused instruction keeps its earlier site. A folded check has no site.
+   if src.traps.len!=0 && ids[id]==at && can_trap(dst.code[at].op):
+    if node=src.trap_node(id): dst.record_trap(at,node)
   t=flow.exit(i,b.term)
   if t.kind!=JUMP: t.value=ids[t.value]
   if t.kind!=RET: t.yes=paths.edge(src,&dst,t.yes,ids[..])

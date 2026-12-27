@@ -12,6 +12,7 @@ pkg struct Walk:
  fields mir_entry.Fields
  base, depth, expanded uint
  returns InlineReturn
+ locations bool
 Walk.close() uses alloc { locals.close(); fields.close() }
 
 pkg Walk.argument(sm const *tys.Sema,slot,source uint,ty byte,args ?*Vec<mir_entry.Argument>) bool uses alloc:
@@ -21,6 +22,11 @@ pkg Walk.argument(sm const *tys.Sema,slot,source uint,ty byte,args ?*Vec<mir_ent
  value=m.param(ty); locals[slot]=value
  if layout=args: layout.push(mir_entry.Argument{=slot off=ast.NO})
  true
+
+pkg Walk.add_at(v Inst,node uint,statement bool=false) uint uses alloc:
+ id=m.add(v)
+ if locations && node!=ABSENT && can_trap(v.op): m.record_trap(id,(node<<1)|(statement as uint))
+ id
 
 pkg Walk.here() uint: m.blocks.len-1
 pkg Walk.open() bool { b=self.here(); m.blocks[b].term.kind==0 }

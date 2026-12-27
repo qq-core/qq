@@ -1,4 +1,5 @@
 import ast;import lex;import tok;import prs;import chk;import mir_ir.*
+import mir_diagnostics
 import mir_entry;import mir_lower;import mir_owner;import mir_opt;import mir_alloc;import mir_run;import std/vec
 
 test "entry fields follow parameter order through branches loops and calls":
@@ -130,3 +131,54 @@ test "typed entries keep operands of unused checked operations":
  args=vec.new<mir_entry.Argument>()
  for i..5: args.push(mir_entry.Argument{slot=i off=ast.NO})
  assert(mir_opt.optimize_entry_and_allocate(&m,1,args)==none)
+
+
+test "checked trap origins survive inlining and retain the first identical operation":
+ src=r"import origin_div.*
+run(s str,i,j,n,d,e uint) uint:
+ p=s[i] as uint
+ if n==0:
+  a=p/d
+  return a+p/d
+ if n==1: return (s[j] as uint)/e
+ q=n
+ q/=d
+ q%=e
+ q+rem(n,j)+n/8
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="origin_div.qq" src="rem(x,d uint) uint: x%d\n"})
+ ctx.files.push(ast.File{path="origins.qq" =src})
+ for file,name in ["origin_div","origins"]:
+  tokens=vec.new<tok.Tok>();use indents=vec.new<uint>()
+  lexer=lex.Lexer{ctx=&ctx =file out=&tokens indents=&indents}
+  lexer.scan();_=prs.parse_module(&ctx,name,file,tokens)
+ assert(ctx.imports.len==1)
+ ctx.imports[0].target=0
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==2)
+ plain,_=mir_lower.lower_entry(&sm,1) else {assert(false);return}
+ assert(plain.traps.len==0)
+ m,args=mir_lower.lower_entry(&sm,1,locations=true) else {assert(false);return}
+ assert(m.traps.len==9)
+ for width in [0,4]:
+  opt,p,kept=mir_opt.optimize_entry_and_allocate(&m,width,vec.from(args[..])) else {assert(false);return}
+  assert(kept.len==6)
+  sites=0 as uint
+  for id,v in opt.code:
+   if !can_trap(v.op) || v.proof!=CHECKED:
+    assert(mir_diagnostics.trap_location(&sm,&opt,id)==none)
+    continue
+   file,line=mir_diagnostics.trap_location(&sm,&opt,id) else {assert(false);return}
+   bit=0 as uint
+   lines=[3,7,5,7,9,1,10]
+   ops=[INDEX,INDEX,ast.BO_DIV,ast.BO_DIV,ast.BO_DIV,ast.BO_REM,ast.BO_REM]
+   for i,op in ops:
+    if v.op==op && line==lines[i] && file==(if i==5: 0 else: 1): bit=1<<i
+   assert(bit!=0 && sites&bit==0)
+   sites|=bit
+  assert(sites==127&&opt.traps.len==7)
+  assert(mir_run.run(&opt,&p,[0,0,1,0,2,3],["ab"],128).value==96)
+  assert(mir_run.run(&opt,&p,[0,0,3,1,2,3],["ab"],128).status==BOUNDS)
+  assert(mir_run.run(&opt,&p,[0,0,1,2,0,3],["ab"],128).status==DIV_ZERO)
+  assert(mir_run.run(&opt,&p,[0,0,0,2,2,3],["ab"],128).status==DIV_ZERO)

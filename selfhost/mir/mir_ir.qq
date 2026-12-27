@@ -25,6 +25,8 @@ struct Inst:
  offset_limit word
  x, y uint
 
+struct TrapOrigin: inst, node uint
+
 struct Edge: target, first, count uint
 struct Exit: kind byte, value uint, yes, no Edge
 struct Block:
@@ -35,10 +37,11 @@ struct Mir:
  code Vec<Inst>
  blocks Vec<Block>
  args Vec<uint>
+ traps Vec<TrapOrigin>
  result byte
 
 Mir.close() uses alloc:
- code.close(); blocks.close(); args.close()
+ code.close(); blocks.close(); args.close(); traps.close()
 
 Mir.start() uint uses alloc:
  n=code.len
@@ -52,6 +55,18 @@ Mir.add(v Inst) uint uses alloc:
  blocks[last].end=id+1
  if v.op==PARAM: blocks[last].params++
  id
+
+// Builders append locations in instruction order. The low node bit selects a statement.
+pkg Mir.record_trap(inst,node uint) uses alloc: traps.push(TrapOrigin{=inst =node})
+
+pkg Mir.trap_node(inst uint) ?uint:
+ lo=0; hi=traps.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2
+  if traps[mid].inst<inst: lo=mid+1
+  else: hi=mid
+ if lo<traps.len && traps[lo].inst==inst: return traps[lo].node
+ none
 
 Mir.param(ty byte) uint uses alloc: add(Inst{op=PARAM =ty})
 Mir.lit(x uint,ty byte=NUM) uint uses alloc: add(Inst{op=LIT =ty =x})

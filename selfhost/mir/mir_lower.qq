@@ -11,9 +11,9 @@ _charge(w *Walk,n uint=1) bool:
  w.expanded+=n
  true
 
-_bin(w *Walk,op,x,y uint) uint uses alloc:
+_bin(w *Walk,op,x,y uint,node uint=ABSENT,statement bool=false) uint uses alloc:
  if !binary(op) || x==ABSENT || y==ABSENT: return ABSENT
- w.m.add(Inst{op=op as byte ty=(if is_cmp(op): BIT else: NUM) =x =y})
+ w.add_at(Inst{op=op as byte ty=(if is_cmp(op): BIT else: NUM) =x =y},node,statement)
 
 // A branch in the second operand must transport the first operand as
 // a block parameter. A temporary local participates in every snapshot.
@@ -153,11 +153,11 @@ _value(sm const *Sema,w *Walk,st Stmt) uint uses alloc:
  if st.kind==SK_MATCH: return _match(sm,w,st.a,st.b,st.c)
  ABSENT
 
-_byte_index(sm const *Sema,w *Walk,ex Expr) uint uses alloc:
+_byte_index(sm const *Sema,w *Walk,ex Expr,id uint) uint uses alloc:
  if ex.flag: return ABSENT
  x,y=_pair(sm,w,ex.a,ex.b)
  if x==ABSENT || y==ABSENT: return ABSENT
- w.m.add(Inst{op=INDEX ty=NUM =x =y})
+ w.add_at(Inst{op=INDEX ty=NUM =x =y},id)
 
 _expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
  if id==NO || id>=sm.einfo.len: return ABSENT
@@ -166,7 +166,7 @@ _expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
  // Comparisons may widen checked byte reads and unsigned literals.
  if compare && (info.ty in T_U8,T_U16,T_U32):
   if ex.kind==EK_INT || (info.ty==T_U8 && ex.kind==EK_CHAR): return w.m.lit(ex.ival)
-  if info.ty==T_U8 && ex.kind==EK_INDEX: return _byte_index(sm,w,ex)
+  if info.ty==T_U8 && ex.kind==EK_INDEX: return _byte_index(sm,w,ex,id)
  if ty==0: return ABSENT
  if ex.kind==EK_INT && ty==NUM: return w.m.lit(ex.ival)
  if ex.kind==EK_IDENT && info.rk==RK_CONST && info.ty==T_U64 && info.r2==0: return w.m.lit(info.r1)
@@ -183,7 +183,7 @@ _expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
   if ex.a==BO_LOR: return _choose(sm,w,ex.b,NO,ex.c)
   if !binary(ex.a): return ABSENT
   x,y=_pair(sm,w,ex.b,ex.c,is_cmp(ex.a))
-  return _bin(w,ex.a,x,y)
+  return _bin(w,ex.a,x,y,id)
  if ex.kind in EK_CHAINED,EK_IN: return _choose(sm,w,id,NO,NO)
  if ex.kind==EK_IF: return _conditional(sm,w,sm.ctx.ifs[ex.a])
  if ex.kind==EK_MATCH: return _match(sm,w,ex.a,ex.b,ex.c)
@@ -197,7 +197,7 @@ _expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
   if x!=ABSENT: return w.m.add(Inst{op=LENGTH ty=NUM =x})
  if ex.kind==EK_CAST && ty==NUM:
   src=sm.ctx.exprs[ex.b]
-  if src.kind==EK_INDEX && sm.einfo[ex.b].ty==T_U8: return _byte_index(sm,w,src)
+  if src.kind==EK_INDEX && sm.einfo[ex.b].ty==T_U8: return _byte_index(sm,w,src,ex.b)
  ABSENT
 
 // A chain continues on success with the right operand as the new left.
@@ -439,10 +439,10 @@ _assign(sm const *Sema,w *Walk,id uint,st Stmt,si StmtInfo) bool uses alloc:
   if lid>=w.locals.len || rhs==ABSENT: return false
   if op!=AO_SET:
    x=mir_owner.access(w.m,w.locals[lid])
-   rhs=_bin(w,ao_to_bo(op),x,rhs)
+   rhs=_bin(w,ao_to_bo(op),x,rhs,id,true)
   return rhs!=ABSENT && mir_owner.access(w.m,w.locals[lid],rhs)!=ABSENT
  if e.rk!=RK_LOCAL || e.r1>=w.locals.len-w.base: return false
- if op!=AO_SET: rhs=_bin(w,ao_to_bo(op),w.locals[w.base+e.r1],rhs)
+ if op!=AO_SET: rhs=_bin(w,ao_to_bo(op),w.locals[w.base+e.r1],rhs,id,true)
  _set(w,e.r1,rhs,scalar_type(sm,e.ty))
 
 _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
@@ -467,9 +467,9 @@ _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
   else: return false
  true
 
-_build(sm const *Sema,f FnInfo,m *Mir,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>) bool uses alloc:
+_build(sm const *Sema,f FnInfo,m *Mir,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>,sites bool) bool uses alloc:
  _=m.start()
- use w=Walk{=m =owner locals=vec.filled<uint>(f.nlocals,ABSENT)}
+ use w=Walk{=m =owner locations=sites locals=vec.filled<uint>(f.nlocals,ABSENT)}
  for i..f.par_n:
   param=sm.fparams[f.par_s+i]
   if param.has_def: return false
@@ -478,20 +478,20 @@ _build(sm const *Sema,f FnInfo,m *Mir,owner mir_owner.Shape,args ?*Vec<mir_entry
  outer=Cycle{stop=ABSENT skip=ABSENT}
  _stmts(sm,&w,&outer,f.body_s,f.body_n,true) && outer.stop==ABSENT && outer.skip==ABSENT
 
-_lower(sm const *Sema,fid uint,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>) ?Mir uses alloc:
+_lower(sm const *Sema,fid uint,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>,locations bool) ?Mir uses alloc:
  if sm.ctx.errs!=0 || fid>=sm.fns.len: return none
  f=sm.fns[fid]
  if !_supported(f): return none
  m=Mir{result=scalar_type(sm,f.ret)}
- if !_build(sm,f,&m,owner,args): return none
+ if !_build(sm,f,&m,owner,args,locations): return none
  if v=mir_replay.verify(&m): return m
  none
 
-lower(sm const *Sema,fid uint,owner mir_owner.Shape) ?Mir uses alloc: _lower(sm,fid,owner,none)
+lower(sm const *Sema,fid uint,owner mir_owner.Shape) ?Mir uses alloc: _lower(sm,fid,owner,none,false)
 
-lower_entry(sm const *Sema,fid uint) ?(Mir,Vec<mir_entry.Argument>) uses alloc:
+lower_entry(sm const *Sema,fid uint,locations bool=false) ?(Mir,Vec<mir_entry.Argument>) uses alloc:
  if fid>=sm.fns.len || sm.fns[fid].has_trust: return none
  if fid>=sm.drops.fn_has_drop.len || sm.drops.fn_has_drop[fid]!=0: return none
  use args=vec.new<mir_entry.Argument>()
- m=_lower(sm,fid,mir_owner.Shape{},&args) else return none
+ m=_lower(sm,fid,mir_owner.Shape{},&args,locations) else return none
  (m,args.take())

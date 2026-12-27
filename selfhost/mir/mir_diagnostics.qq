@@ -1,0 +1,24 @@
+/// Resolve checked MIR operations against the semantic tree used for lowering.
+import ast.*;import tys.*;import mir_ir.*
+
+_location(sm const *Sema,file,line uint) ?(uint,uint):
+ if file>=sm.ctx.files.len||file>0xffffff||line==0||line>0xffffffff: return none
+ (file,line)
+
+trap_location(sm const *Sema,m const *Mir,inst uint) ?(uint,uint):
+ if inst>=m.code.len: return none
+ v=m.code[inst]
+ if !can_trap(v.op)||v.proof!=CHECKED: return none
+ node=m.trap_node(inst) else return none
+ id=node>>1
+ if (node&1)!=0:
+  if id>=sm.ctx.stmts.len: return none
+  st=sm.ctx.stmts[id]
+  if st.kind!=SK_ASSIGN||ao_to_bo(st.b)!=v.op: return none
+  return _location(sm,st.file,st.line)
+ if id>=sm.ctx.exprs.len: return none
+ ex=sm.ctx.exprs[id]
+ if v.op==INDEX:
+  if ex.kind!=EK_INDEX: return none
+ elif ex.kind!=EK_BINARY||ex.a!=v.op: return none
+ _location(sm,ex.file,ex.line)
