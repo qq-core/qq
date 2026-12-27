@@ -94,11 +94,23 @@ def raise_io(error):
     raise error
 
 
-def fingerprint(tree):
+def scan_projection(tree, page_size, visit=None):
+    """Hash the tree and count file pages for each cache budget."""
     h = hashlib.sha256()
-    for _ in files(tree, h):
-        pass
-    return h.hexdigest()
+    pages = dict(page_size=page_size, byte=0, repo=0)
+    for rel, data in files(tree, h):
+        rule = rel in RULES
+        if rule and data != RULES[rel]:
+            raise ValueError(f"Unexpected contents in {rel}")
+        repo = rule or included(rel)
+        count = (len(data) + page_size - 1) // page_size
+        # Both budgets include the ignore files. Byte covers the full tree.
+        pages["byte"] += count
+        if repo:
+            pages["repo"] += count
+        if visit is not None and not rule:
+            visit(rel, data, repo)
+    return h.hexdigest(), pages
 
 
 def line_count(data, kind, pattern):
@@ -135,21 +147,19 @@ def normalize(output):
 def reference(work):
     stats = {mode: dict(files=0, bytes=0, results={}) for mode in ("byte", "repo")}
     counts = {mode: {k: {} for k in REFERENCE_CASES} for mode in stats}
-    h = hashlib.sha256()
-    for rel, data in files(work / "linux", h):
+
+    def count_lines(rel, data, repo):
         key = os.fsencode(rel)
-        if rel in RULES:
-            if data != RULES[rel]:
-                raise ValueError(f"Unexpected contents in {rel}")
-            continue
         results = {k: line_count(data, *q) for k, q in QUERIES.items()}
         results["coverage"] = data.count(b"\n") + (bool(data) and not data.endswith(b"\n"))
-        for mode in ("byte", "repo") if included(rel) else ("byte",):
+        for mode in ("byte", "repo") if repo else ("byte",):
             stats[mode]["files"] += 1
             stats[mode]["bytes"] += len(data)
             for k, n in results.items():
                 if n:
                     counts[mode][k][key] = n
+
+    tree_sha256, pages = scan_projection(work / "linux", os.sysconf("SC_PAGE_SIZE"), count_lines)
     if (stats["byte"]["files"], stats["byte"]["bytes"]) != (70551, 1404213583):
         raise ValueError("Unexpected Linux projection")
     for mode, info in stats.items():
@@ -162,8 +172,8 @@ def reference(work):
             (work / f"{mode}-{k}.out").write_bytes(expected)
             info["results"][k] = dict(files=len(hits), lines=sum(hits.values()),
                                       sha256=hashlib.sha256(expected).hexdigest())
-    return dict(url=URL, archive_sha256=SHA256, tree_sha256=h.hexdigest(), tiers=stats,
-                queries=QUERIES)
+    return dict(url=URL, archive_sha256=SHA256, tree_sha256=tree_sha256, tiers=stats,
+                queries=QUERIES, cache_pages=pages)
 
 
 def controls(folder):

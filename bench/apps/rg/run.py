@@ -57,6 +57,10 @@ def verify(work, info):
     selected = tiers(info)
     if set(info["programs"]) != set(selected["byte"]):
         raise ValueError("Incomplete program set")
+    cache_pages = info["corpus"].get("cache_pages")
+    if (not isinstance(cache_pages, dict)
+            or any(type(cache_pages.get(k)) is not int or cache_pages[k] <= 0 for k in ("page_size", *TIERS))):
+        raise ValueError("Missing or invalid cache page counts. Run prepare again.")
     verify_receipts(work, info, HERE / SOURCES["qq"][0])
     if snapshot(info["vs_rg"]) != info["sources"] or digest(work / "sample") != info["launcher_sha256"]:
         raise ValueError("Source or timing launcher changed")
@@ -65,8 +69,11 @@ def verify(work, info):
     for name, exe in executables(work, info["programs"]).items():
         if digest(exe) != info["programs"][name]["sha256"]:
             raise ValueError(f"Executable changed for {name}")
-    if fixtures.fingerprint(work / "linux") != info["corpus"]["tree_sha256"]:
+    tree_sha256, observed_pages = fixtures.scan_projection(work / "linux", cache_pages["page_size"])
+    if tree_sha256 != info["corpus"]["tree_sha256"]:
         raise ValueError("The prepared corpus changed")
+    if observed_pages != cache_pages:
+        raise ValueError("The prepared cache page counts disagree with the corpus")
     if info["corpus"]["queries"] != {k: list(v) for k, v in fixtures.QUERIES.items()}:
         raise ValueError("Search queries changed")
     for mode, programs in selected.items():
@@ -114,7 +121,7 @@ def pcre2_runtime(work, info):
     return libraries
 
 
-def sample(work, name, mode, query, cache, cpus, expected, file_count):
+def sample(work, name, mode, query, cache, cpus, expected, file_count, cache_pages):
     exe = work / "bin" / name
     command = checks.command(exe, name, len(cpus), mode, fixtures.QUERIES[query])
     args = ["taskset", "-c", ",".join(map(str, cpus)), work / "sample", cache, *command]
@@ -127,11 +134,11 @@ def sample(work, name, mode, query, cache, cpus, expected, file_count):
         raise ValueError("Unexpected corpus size")
     data = dict(name=name, ns=ns, peak_kib=kib or None, involuntary_switches=switches,
                 input_blocks=blocks, resident=resident, pages=pages)
-    validate_sample(data, cache)
+    validate_sample(data, mode, cache, cache_pages)
     return data
 
 
-def validate_sample(data, cache):
+def validate_sample(data, mode, cache, cache_pages):
     resident, pages = data["resident"], data["pages"]
     metrics = ("ns", "pages", "resident", "involuntary_switches", "input_blocks")
     peak = data["peak_kib"]
@@ -139,22 +146,30 @@ def validate_sample(data, cache):
             or data["ns"] == 0 or pages == 0 or resident > pages
             or peak is not None and (type(peak) is not int or peak <= 0)):
         raise ValueError("Invalid timing, memory or page counts")
-    if (resident if cache == "cold" else pages - resident) > pages // 100:
-        raise ValueError(f"Failed to establish {cache} page-cache state, {resident}/{pages} resident")
+    if pages != cache_pages["byte"]:
+        raise ValueError(f"Unexpected full-tree page count, got {pages}, expected {cache_pages['byte']}")
+    # The launcher reports aggregate observations. In the worst case all
+    # resident cold pages or missing warm pages belong to the selected tier.
+    outside_target = resident if cache == "cold" else pages - resident
+    limit = cache_pages[mode] // 100
+    if outside_target > limit:
+        raise ValueError(f"Failed to establish {cache} page-cache state for {mode}: "
+                         f"{outside_target} pages outside target in the full tree, limit {limit}")
 
 
 def record(work, info, cohort, mode, query, cache, rounds, batch):
     programs = tiers(info)[mode]
     expected = (work / f"{mode}-{query}.out").read_bytes()
     files = info["corpus"]["tiers"]["byte"]["files"] + len(fixtures.RULES)
+    cache_pages = info["corpus"]["cache_pages"]
     dest = work / "runs" / f"{mode}-{query}-{cache}.jsonl"
-    done = read_rounds(dest, cohort, programs)
+    done = read_rounds(dest, cohort, programs, cache_pages)
     stop = min(rounds, len(done) + batch)
     pending = []
     for i in range(len(done), stop):
         names = order(programs, i)
         stamp = datetime.now(timezone.utc).isoformat()
-        data = [sample(work, name, mode, query, cache, cohort["host"]["cpus"], expected, files)
+        data = [sample(work, name, mode, query, cache, cohort["host"]["cpus"], expected, files, cache_pages)
                 for name in names]
         row = dict(cohort=cohort, index=i, start=stamp, mode=mode, query=query, cache=cache, samples=data)
         if i == 0:
@@ -170,7 +185,7 @@ def record(work, info, cohort, mode, query, cache, rounds, batch):
     return dest, done, pending
 
 
-def read_rounds(path, cohort, programs):
+def read_rounds(path, cohort, programs, cache_pages):
     rows = []
     if path.exists():
         for index, line in enumerate(path.read_text().splitlines()):
@@ -186,7 +201,7 @@ def read_rounds(path, cohort, programs):
                         or any(n is not None and (type(n) is not int or n <= 0) for n in memory.values())):
                     raise ValueError(f"Invalid isolated VmHWM readings at {path}")
             for entry in row["samples"]:
-                validate_sample(entry, row["cache"])
+                validate_sample(entry, row["mode"], row["cache"], cache_pages)
             rows.append(row)
     return rows
 
@@ -213,11 +228,14 @@ def measure(args):
     rounds = dict.fromkeys(TIERS, args.blocks * BLOCK)
     cohort = dict(host=host(cpus, work), prepared_sha256=prepared_sha256, rounds=rounds)
     verify(work, info)
+    cache_pages = info["corpus"]["cache_pages"]
+    if cohort["host"]["pagesize"] != cache_pages["page_size"]:
+        raise ValueError("Host page size differs from prepare. Run prepare again.")
     cohort["pcre2_runtime"] = pcre2_runtime(work, info)
     os.environ.update(GOMAXPROCS=str(len(cpus)), BLOOD_THREADS=str(len(cpus)))
     (work / "runs").mkdir(exist_ok=True)
     for path in (work / "runs").glob("*.jsonl"):
-        read_rounds(path, cohort, tiers(info)[path.name.split("-", 1)[0]])
+        read_rounds(path, cohort, tiers(info)[path.name.split("-", 1)[0]], cache_pages)
     records = [record(work, info, cohort, mode, query, cache, rounds[mode], args.batch)
                for mode, query, cache in cases(args)]
     verify(work, info)
@@ -239,6 +257,7 @@ def report(args):
     prepared = work / "prepared.json"
     info, prepared_sha256 = read_prepared(prepared)
     verify(work, info)
+    cache_pages = info["corpus"]["cache_pages"]
     selected = list(cases(args))
     first = work / "runs" / ("-".join(selected[0]) + ".jsonl")
     if not first.is_file() or first.stat().st_size == 0:
@@ -246,7 +265,8 @@ def report(args):
     cohort = json.loads(first.read_text().splitlines()[0])["cohort"]
     rounds = cohort["rounds"]["byte"]
     if (cohort["prepared_sha256"] != prepared_sha256 or type(rounds) is not int or rounds < BLOCK or rounds % BLOCK
-            or cohort["rounds"] != dict.fromkeys(TIERS, rounds)):
+            or cohort["rounds"] != dict.fromkeys(TIERS, rounds)
+            or cohort["host"]["pagesize"] != cache_pages["page_size"]):
         raise ValueError("Incompatible measurements")
     if cohort.get("pcre2_runtime") != pcre2_runtime(work, info):
         raise ValueError("Runtime PCRE2 libraries differ from the measurement cohort")
@@ -255,7 +275,7 @@ def report(args):
     for mode, k, cache in selected:
         programs = tiers(info)[mode]
         path = work / f"runs/{mode}-{k}-{cache}.jsonl"
-        rows = read_rounds(path, cohort, programs)
+        rows = read_rounds(path, cohort, programs, cache_pages)
         if len(rows) != cohort["rounds"][mode]:
             raise ValueError(f"Expected {cohort['rounds'][mode]} complete rounds in {path}")
         for name in programs:
@@ -273,7 +293,9 @@ def report(args):
                          f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
                          f"separate VmHWM {vmhwm} KiB")
     labels = ["-".join(case) for case in selected]
-    out = dict(cohort=cohort, cases=labels, results=results, vmhwm="One untimed run per case without cache control")
+    out = dict(cohort=cohort, cases=labels, results=results, cache_pages=cache_pages,
+               residency="Fractions cover the full tree. Each tier sets its own cache limit.",
+               vmhwm="One untimed run per case without cache control")
     suffix = ""
     if args.tier or args.query or args.cache:
         suffix = f"-{args.tier or 'all'}-{args.query or 'all'}-{args.cache or 'all'}"

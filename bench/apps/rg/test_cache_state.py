@@ -1,0 +1,64 @@
+"""Checks for the search runner's conservative cache limits."""
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import run
+
+CACHE_PAGES = dict(page_size=4096, byte=1000, repo=850)
+
+
+def sample(name, pages, resident):
+    return dict(name=name, ns=1, peak_kib=1, involuntary_switches=0,
+                input_blocks=0, resident=resident, pages=pages)
+
+
+class CacheState(unittest.TestCase):
+    def test_tier_limit_for_cold_and_warm_runs(self):
+        for cache in ("cold", "warm"):
+            with self.subTest(cache=cache):
+                at_limit = sample("qq", 1000, 8 if cache == "cold" else 992)
+                above_limit = sample("qq", 1000, 9 if cache == "cold" else 991)
+                run.validate_sample(at_limit, "repo", cache, CACHE_PAGES)
+                run.validate_sample(above_limit, "byte", cache, CACHE_PAGES)
+                with self.assertRaisesRegex(ValueError, "9 pages outside target in the full tree, limit 8"):
+                    run.validate_sample(above_limit, "repo", cache, CACHE_PAGES)
+
+    def test_replay_rejects_wrong_full_tree_page_count(self):
+        cohort = {"host": {"pagesize": 4096}}
+        row = dict(cohort=cohort, index=0, mode="repo", query="literal", cache="warm",
+                   vmhwm_kib={"qq": 1, "rg": 1},
+                   samples=[sample("qq", 1000, 1000), sample("rg", 1000, 1000)])
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "repo-literal-warm.jsonl"
+            path.write_text(json.dumps(row) + "\n")
+            self.assertEqual(run.read_rounds(path, cohort, ("qq", "rg"), CACHE_PAGES), [row])
+            row["samples"][1].update(pages=999, resident=999)
+            path.write_text(json.dumps(row) + "\n")
+            with self.assertRaisesRegex(ValueError, "Unexpected full-tree page count, got 999, expected 1000"):
+                run.read_rounds(path, cohort, ("qq", "rg"), CACHE_PAGES)
+
+    def test_projection_rounds_each_file_and_includes_ignore_rules(self):
+        with TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            (tree / "drivers/net").mkdir(parents=True)
+            run.fixtures.add_rules(tree)
+            (tree / "empty.c").touch()
+            (tree / "exact.c").write_bytes(b"a" * 4)
+            (tree / "partial.c").write_bytes(b"b" * 5)
+            (tree / "excluded.dts").write_bytes(b"c" * 9)
+            visited = {}
+            tree_hash, pages = run.fixtures.scan_projection(
+                tree, 4, lambda rel, data, repo: visited.update({rel: (len(data), repo)})
+            )
+            self.assertEqual((tree_hash, pages), run.fixtures.scan_projection(tree, 4))
+            rule_pages = sum(1 + (len(rule) - 1) // 4 for rule in run.fixtures.RULES.values())
+            self.assertEqual(pages, dict(page_size=4, byte=rule_pages + 6, repo=rule_pages + 3))
+            self.assertEqual(visited,
+                             {"empty.c": (0, True), "exact.c": (4, True), "partial.c": (5, True),
+                              "excluded.dts": (9, False)})
+
+
+if __name__ == "__main__":
+    unittest.main()
