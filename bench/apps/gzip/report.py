@@ -4,7 +4,7 @@ import argparse
 import json
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -32,17 +32,33 @@ def valid_argv(argv):
     return isinstance(argv, list) and bool(argv) and all(isinstance(arg, str) and arg for arg in argv)
 
 
+def canonical_path(value):
+    path = PurePosixPath(value)
+    if path.is_absolute() and ".." not in path.parts and "\0" not in value and str(path) == value:
+        return path
+    return None
+
+
 def check_release(report):
-    qq = report["qq"]
+    qq, hashes = report["qq"], report["sha256"]
     argv, receipt = qq["argv"], qq["receipt"]
     require(valid_argv(argv) and len(argv) == 8 and argv[1:4] == ["build", "--release", "--receipt"]
             and argv[5] == "-o",
             "expected qq build --release")
+    built, source = map(canonical_path, argv[6:])
+    require(source is not None and source.parts[-4:] == ("bench", "apps", "gzip", "main.qq"),
+            "invalid qq release source path")
+    require(built is not None and built.name and argv[4] == str(built.with_suffix(".json")),
+            "invalid qq release receipt path")
+    # Older reports may time a byte-identical copy of the recorded release.
+    if "commands" in hashes:
+        require(is_sha256(hashes["commands"]), "invalid recorded gzip command identity")
+        require(report["programs"]["qq"]["argv"][0] == argv[6], "timed qq executable differs from release output")
     require(type(receipt["schema"]) is int and receipt["schema"] == 1
             and receipt["target"] == "native" and receipt["release"] is True
             and receipt["backend_verified"] is False and positive(receipt["artifact_bytes"])
             and is_sha256(qq["compiler_sha256"]) and is_sha256(receipt["source_sha256"])
-            and is_sha256(receipt["artifact_sha256"]) and receipt["artifact_sha256"] == report["sha256"]["qq"],
+            and is_sha256(receipt["artifact_sha256"]) and receipt["artifact_sha256"] == hashes["qq"],
             "release receipt mismatch")
     require(all(type(qq["safety"][field]) is int and qq["safety"][field] == 0
                 for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern",

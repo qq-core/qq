@@ -30,7 +30,8 @@ def recorded(operation="decompress", rounds=12, *, schema=1, four_arms=False):
                                     "ownership_errors", "possible_leaks", "disproved")}
     receipt = dict(schema=1, target="native", release=True, backend_verified=False,
                    artifact_bytes=150, source_sha256="c" * 64, artifact_sha256="d" * 64)
-    build = dict(argv=["/qq", "build", "--release", "--receipt", "/receipt", "-o", "/qq-gzip", "/main.qq"],
+    build = dict(argv=["/qq", "build", "--release", "--receipt", "/qq-gzip.json", "-o", "/qq-gzip",
+                       "/repo/bench/apps/gzip/main.qq"],
                  receipt=receipt, safety=safety, compiler_sha256="e" * 64)
     rows = []
     for i, ordered in enumerate(schedule(names, rounds, kind), -1):
@@ -124,6 +125,31 @@ class GzipReportTest(unittest.TestCase):
         decoded["programs"]["qq"]["argv"][-1] = "241"
         with self.assertRaisesRegex(ValueError, "command mismatch for qq"):
             replay(decoded)
+
+    def test_release_paths_preserve_archived_copies(self):
+        report = recorded("compress", schema=2)
+        build, timed = report["qq"]["argv"], report["programs"]["qq"]["argv"]
+        timed[0] = "/relocated/qq-gzip"
+        self.assertEqual(replay(report)["summary"], report["summary"])
+        report["sha256"]["commands"] = "e" * 64
+        with self.assertRaisesRegex(ValueError, "timed qq executable differs from release output"):
+            replay(report)
+        timed[0] = build[6]
+        self.assertEqual(replay(report)["summary"], report["summary"])
+        for index, value, error in (
+            (7, "/other/main.qq", "release source path"),
+            (7, "bench/apps/gzip/main.qq", "release source path"),
+            (7, "/repo/../bench/apps/gzip/main.qq", "release source path"),
+            (4, "/unrelated.json", "release receipt path"),
+        ):
+            with self.subTest(value=value):
+                changed = copy.deepcopy(report)
+                changed["qq"]["argv"][index] = value
+                with self.assertRaisesRegex(ValueError, error):
+                    replay(changed)
+        report["sha256"]["commands"] = None
+        with self.assertRaisesRegex(ValueError, "invalid recorded gzip command identity"):
+            replay(report)
 
     def test_python_commands_cover_inline_and_external_reference_modes(self):
         report = recorded("compress", schema=2)
