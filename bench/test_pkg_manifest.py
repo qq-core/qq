@@ -170,6 +170,46 @@ def check_remove_last_workspace_dep(qq: Path, root: Path) -> None:
         assert not lock.exists() and not (app / "qq.lock").exists()
 
 
+def check_implicit_workspace_root(qq: Path, root: Path) -> None:
+    member = root / "member"
+    (member / "src").mkdir(parents=True)
+    (member / "qq.toml").write_text('name = "member"\n')
+    (member / "src/main.qq").write_text('test "member": assert(true)\n')
+    settings = dict(QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"), QQ_STD=str(ROOT / "std"))
+    workspace = '[workspace]\nmembers = ["member"]\n'
+
+    def run(cwd: Path, names: set[str]) -> None:
+        p = subprocess.run([qq, "test", "--workspace", "-t", "interp", "--json"], cwd=cwd,
+                           env=settings, capture_output=True, text=True, timeout=20)
+        assert p.returncode == 0 and not p.stderr, (cwd, p)
+        report = json.loads(p.stdout)
+        assert report["total"] == report["passed"] == len(names), report
+        assert {row["name"] for row in report["cases"]} == names, report
+
+    for key, directory in (("", "src"), ("src", "code"), ("src_dir", "code")):
+        (root / "qq.toml").write_text((f'{key} = "{directory}"\n' if key else "") + workspace)
+        library = root / directory / "lib.qq"
+        library.parent.mkdir(exist_ok=True)
+        library.write_text('test "root library": assert(true)\n')
+        for cwd in root, member:
+            run(cwd, {"root library", "member"})
+        library.unlink()
+
+    if os.name == "posix":
+        src = root / "src"
+        (root / "qq.toml").write_text(workspace)
+        (src / "main.qq").write_text('test "unlisted": assert(false)\n')
+        (src / "qq.toml").symlink_to(member / "qq.toml")
+        run(root, {"member"})
+        (root / "qq.toml").write_text('src_dir = "code"\n' + workspace)
+        (root / "code/lib.qq").write_text('test "root library": assert(true)\n')
+        run(root, {"root library", "member"})
+
+        (root / "qq.toml").write_text(workspace)
+        src.rename(root / "unlisted")
+        src.symlink_to(root / "unlisted", target_is_directory=True)
+        run(root, {"member"})
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -178,4 +218,5 @@ if __name__ == "__main__":
         check_cache_home(compiler, root)
         check(compiler, root)
         check_remove_last_workspace_dep(compiler, root)
+        check_implicit_workspace_root(compiler, root / "implicit-workspace-root")
     print("PASS qq cache defaults, sync manifest diagnostics, local metadata and workspace edits")

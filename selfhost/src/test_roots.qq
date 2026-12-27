@@ -140,20 +140,21 @@ Workspace.resolve(ctx const *ast.Ctx,query str) (uint,str) uses io alloc mem:
    return impact.resolve_fn(ctx,join2(&sp,m.name,suffix))
  (0,"function not found")
 
-_entry_declared(doc const *toml.Doc) bool:
- if i=doc.find("","entry"): return doc.val_kind(i)!=.str_||doc.val(i).len>0
+_path_declared(doc const *toml.Doc,key str) bool:
+ if i=doc.find("",key): return doc.val_kind(i)!=.str_||doc.val(i).len>0
  false
 
-_member(sp *Pool,dir str,roots *Vec<str>,ws *Workspace,allow_virtual bool=false) bool uses io alloc mem:
+_member(sp *Pool,dir str,roots *Vec<str>,ws *Workspace,root_declared ?bool=none) bool uses io alloc mem:
  mf=load.discover_manifest(sp,dir,source_path.volume(dir)!=0)
  if mf.err.len>0 { io.eprintln(mf.err); return false }
  if !mf.found || mf.root!=dir { io.eprint("qq test --workspace: missing member manifest: "); io.eprintln(dir); return false }
  entry=mf.entry; src=mf.src_dir; kind=fs.path_kind(entry); candidate_target=""
- nested=pkg_workspace.nested_entry(sp,entry,dir)
+ implicit_root=if declared=root_declared: !declared else: false
+ nested=pkg_workspace.nested_entry(sp,entry,dir,block_link=implicit_root)
  nested_default=false
  if nested||kind==fs.PK_MISSING||ws.prefix.len>0||fs.path_kind(src)==fs.PK_MISSING:
   doc=toml.parse(mf.text) !_ { io.eprintln("bad_manifest"); return false }
-  configured=_entry_declared(&doc)
+  configured=_path_declared(&doc,"entry")
   nested_default=nested&&!configured
   if nested_default: kind=fs.PK_MISSING
   name=doc.get("","name") ?? (doc.get("package","name") ?? path_base(dir))
@@ -167,7 +168,7 @@ _member(sp *Pool,dir str,roots *Vec<str>,ws *Workspace,allow_virtual bool=false)
    err=""; base=pkg_cache.dir_src_dir(sp,dir,&err)
    if err.len>0 { io.eprintln(err); return false }
    target=entry
-   if !fallback||!pkg_workspace.nested_package(sp,base,dir):
+   if !fallback||!pkg_workspace.nested_package(sp,base,dir,block_link=implicit_root):
     for stem in ["lib",name,"main"]:
      if stem.len==0: continue
      file=pkg_cache.join_raw(sp,base,join2(sp,stem,".qq"))
@@ -178,7 +179,7 @@ _member(sp *Pool,dir str,roots *Vec<str>,ws *Workspace,allow_virtual bool=false)
      break
    if qualified: candidate_target=target
  if kind!=fs.PK_FILE:
-  if allow_virtual&&nested_default&&kind==fs.PK_MISSING: return true
+  if implicit_root || (root_declared!=none&&nested_default&&kind==fs.PK_MISSING): return true
   io.eprint("qq test --workspace: missing project entry: ");io.eprintln(mf.entry);return false
  if !_append(sp,roots,entry,src,dir,false,workspace=true): return false
  if candidate_target.len>0:
@@ -200,14 +201,13 @@ project_workspace(sp *Pool, roots *Vec<str>, ws *Workspace, query str) bool uses
  if !pkg_manifest.read_deps(sp,root,&deps,&err,raw=&text,meta=&meta):
   io.eprintln(err); return false
  doc=toml.parse(text) !_ { io.eprintln("bad_manifest"); return false }
- root_entry=meta.name.len>0||_entry_declared(&doc)
- if !root_entry:
-  // A default entry belongs to the root unless src has its own manifest.
+ root_declared=meta.name.len>0||_path_declared(&doc,"entry")
+ // A linked default path cannot make a workspace-only root into a project.
+ skip_root=false
+ if !root_declared&&!_path_declared(&doc,"src")&&!_path_declared(&doc,"src_dir"):
   src=pkg_cache.join_raw(sp,root,"src")
-  manifest=pkg_cache.join_raw(sp,src,"qq.toml")
-  has_manifest=fs.path_kind(manifest)==fs.PK_LINK||pkg_workspace.nested_manifest(sp,src)
-  root_entry=!has_manifest&&fs.path_kind(pkg_cache.join_raw(sp,src,"main.qq"))==fs.PK_FILE
- if root_entry&&!_member(sp,root,roots,ws,allow_virtual=true): return false
+  skip_root=fs.path_kind(src)==fs.PK_LINK||fs.path_kind(pkg_cache.join_raw(sp,src,"main.qq"))==fs.PK_LINK
+ if !skip_root&&!_member(sp,root,roots,ws,root_declared): return false
  for member in members:
   dir=pkg_cache.join_raw(sp,root,member)
   if !_member(sp,dir,roots,ws): return false
