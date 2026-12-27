@@ -12,6 +12,15 @@ from safety_cfg_cutover import ROOT, check_report
 
 
 CASES = {
+    "scalar_field_result": ("""struct Box: op fn() bool
+f(b Box) bool: b.op()
+via_result(b Box) ?bool:
+ value=b.op()
+ value
+via_function(b Box) bool:
+ op=b.op
+ op()
+""", []),
     "callback_stack_escape": ("""_run_cb(p *byte, f Fn(*byte)):
  f(p)
 
