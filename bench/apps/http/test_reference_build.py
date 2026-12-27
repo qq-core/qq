@@ -110,6 +110,12 @@ class ReferenceBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reference executable changed"):
             read_references(self.path, ["nethttp"])
 
+    def test_rejects_dangling_reference_manifest(self):
+        self.save_manifest()
+        (self.path / REFERENCE_MANIFEST).symlink_to(self.path / "missing.json")
+        with self.assertRaisesRegex(ValueError, "reference build manifest must be a regular file"):
+            read_references(self.path, ["nethttp"])
+
     def test_reuse_keeps_origin_and_rejects_missing_or_changed_manifest(self):
         self.manifest["cohort_builds"] = {"nethttp": {"sha256": "1" * 64, "build_cpus": [7], "base_commit": "b" * 40}}
         self.save_manifest()
@@ -133,6 +139,17 @@ class ReferenceBuildTest(unittest.TestCase):
         lineage = replayed["nethttp"]["reference_build"]
         self.assertEqual(lineage["origin_manifest_sha256"], "1" * 64)
         self.assertEqual(lineage["manifest_sha256"], digest(out / "build.json"))
+        wrong_origin = {**row["reference_build"], "base_commit": "c" * 40}
+        for field, update, message in (
+                ("reference_build", wrong_origin, "reference build origin changed"),
+                ("reference_build", [], "invalid reference build record"),
+                ("stripped_bytes", row["stripped_bytes"] + 1, "reference executable metadata changed")):
+            with self.subTest(field=field), patch.dict(row, {field: update}):
+                (out / "build.json").write_text(json.dumps(manifest))
+                with self.assertRaisesRegex(ValueError, message):
+                    verify(out, manifest)
+                with self.assertRaisesRegex(ValueError, message):
+                    read_references(out, ["nethttp"])
         retained.write_bytes(raw + b"\n")
         with self.assertRaisesRegex(ValueError, "reference build manifest changed"):
             verify(out, manifest)

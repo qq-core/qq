@@ -13,7 +13,7 @@ import resource
 import shutil
 import sys
 
-from build import LABEL, REFERENCE_MANIFEST, ROOT, digest, fingerprints, tool
+from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
 from apps.flagship import check_compiler, order
 from apps.runtime import capture_runtime
 from check import PROFILES, bodies, require, response_bytes, workload
@@ -53,16 +53,9 @@ def hardware(server, client):
 def verify(build, manifest):
     require(manifest["harness"] == fingerprints(manifest["harness"]), "harness changed after build")
     require(digest(build / "measure") == manifest["launcher_sha256"], "launcher changed after build")
-    reference_hash = None
+    verify_reference_receipts(build, manifest)
     for name, row in manifest["arms"].items():
         require(name in LABEL and row["label"] == LABEL[name], (name, "server label"))
-        if "reference_build" in row:
-            if reference_hash is None:
-                ref = build / REFERENCE_MANIFEST
-                require(ref.is_file(), "reference build manifest is missing")
-                reference_hash = digest(ref)
-            require(name != "qq" and row["reference_build"]["manifest_sha256"] == reference_hash,
-                    (name, "reference build manifest changed"))
         if name == "qq":
             require(digest((build / name).with_suffix(".json")) == row["receipt_sha256"], "receipt changed")
             receipt = read(build / (name + ".json"))

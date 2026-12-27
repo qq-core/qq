@@ -211,9 +211,48 @@ def build(out, name, args, tokens, libs, go):
                 qq_pretty_prod_o200k=tokens["pretty"] if name == "qq" else None, **settings)
 
 
+def reference_build(manifest, name, manifest_hash):
+    row = manifest["arms"][name]
+    if "reference_build" in row:
+        origin = row["reference_build"]
+        require(isinstance(origin, dict), (name, "invalid reference build record"))
+    else:
+        archived = manifest.get("cohort_builds", {}).get(name, {})
+        tools = {key: manifest["tools"][key] for key in (*REFERENCE_TOOLS[name], "strip")}
+        origin = dict(origin_manifest_sha256=archived.get("sha256", manifest_hash),
+                      base_commit=archived.get("base_commit", manifest["base_commit"]),
+                      build_cpus=archived.get("build_cpus", manifest["build_cpus"]), tools=tools)
+    return dict(origin, manifest_sha256=manifest_hash)
+
+
+def verify_reference_receipts(directory, manifest):
+    reused = {name: row for name, row in manifest["arms"].items() if "reference_build" in row}
+    path = directory / REFERENCE_MANIFEST
+    require(not path.is_symlink(), "reference build manifest must be a regular file")
+    if not reused:
+        require(not path.exists(), "unexpected reference build manifest")
+        return
+    require(path.is_file(), "reference build manifest is missing")
+    raw = path.read_bytes()
+    manifest_hash = sha256(raw).hexdigest()
+    donor = json.loads(raw)
+    recounted = {"prod_o200k", "test_o200k", "reference_build"}
+    for name, row in reused.items():
+        origin = row["reference_build"]
+        require(name in REFERENCE_TOOLS and isinstance(origin, dict), (name, "invalid reference build record"))
+        require(origin.get("manifest_sha256") == manifest_hash, (name, "reference build manifest changed"))
+        require(name in donor["arms"], f"Reference build is missing {name}")
+        require(origin == reference_build(donor, name, manifest_hash),
+                (name, "reference build origin changed"))
+        expected = {key: value for key, value in donor["arms"][name].items() if key not in recounted}
+        actual = {key: value for key, value in row.items() if key not in recounted}
+        require(actual == expected, (name, "reference executable metadata changed"))
+
+
 def read_references(directory, names):
     raw = (directory / "build.json").read_bytes()
     manifest = json.loads(raw)
+    verify_reference_receipts(directory, manifest)
     manifest_hash = sha256(raw).hexdigest()
     rows = {}
     for name in names:
@@ -225,14 +264,7 @@ def read_references(directory, names):
         binary = directory / name
         require(binary.is_file() and binary.stat().st_size == row["stripped_bytes"]
                 and digest(binary) == row["binary_sha256"], f"{name} reference executable changed")
-        origin = row.get("reference_build")
-        if origin is None:
-            archived = manifest.get("cohort_builds", {}).get(name, {})
-            tools = {key: manifest["tools"][key] for key in (*REFERENCE_TOOLS[name], "strip")}
-            origin = dict(origin_manifest_sha256=archived.get("sha256", manifest_hash),
-                          base_commit=archived.get("base_commit", manifest["base_commit"]),
-                          build_cpus=archived.get("build_cpus", manifest["build_cpus"]), tools=tools)
-        rows[name] = dict(row, reference_build=dict(origin, manifest_sha256=manifest_hash))
+        rows[name] = dict(row, reference_build=reference_build(manifest, name, manifest_hash))
     return rows, raw
 
 
