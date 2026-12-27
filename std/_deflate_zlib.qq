@@ -1,10 +1,42 @@
 /// RFC 1950 checks shared by PNG and streaming zlib.
 
+import std/bytes
+import std/str_scan as scan
+
+const _MASK=0x00ff00ff00ff00ff
+const _ONES=0x0001000100010001
+const _WEIGHTS=0x0008000600040002
+
+_finish(s const []byte,a,b uint) word:
+ for x in s {a+=x as uint;b+=a}
+ (((b%65521)<<16)|(a%65521)) as word
+
 pkg adler32(data const []byte,initial word=1) word:
  a=(initial as uint)&65535;b=(initial as uint)>>16;i=0
- // At most 5552 bytes fit before a 32-bit sum needs reduction.
- while i<data.len:
-  n=data.len-i;n min=5552
-  for x in data[i..i+n] {a+=x as uint;b+=a}
-  a%=65521;b%=65521;i+=n
- ((b<<16)|a) as word
+ if data.len<48: return _finish(data,a,b)
+ src=data as str
+ end=data.len-47
+ while i<end:
+  // With 114 groups and a short tail, even a 32-bit sum fits before reduction.
+  stop=i+114*48;stop min=end
+  // One 16-bit lane per adjacent pair. The odd byte contributes one less to the weighted sum.
+  // Six words keep the largest product lane at most 6*510*(8+6+4+2) = 61200.
+  while i<stop:
+   pairs=0;odd=0;prefix=0
+   for _..6:
+    x=scan.u64_at(src,i)
+    o=(x>>8)&_MASK
+    // Each earlier word contributes to all eight sums in this word.
+    prefix+=pairs
+    pairs+=(x&_MASK)+o;odd+=o;i+=8
+   b+=a*48+(((prefix*_ONES)>>48)<<3)+((pairs*_WEIGHTS-odd*_ONES)>>48)
+   a+=(pairs*_ONES)>>48
+  if i<end {a%=65521;b%=65521}
+ _finish(data[i..],a,b)
+
+test "Adler-32 holds carries within each lane and composes across the reduction boundary":
+ a byte[5553]
+ bytes.fill(a[..],255)
+ a[47]=47;a[144]=144;a[5552]=176
+ for cut in [0,47,48,144,5471,5472,5552]:
+  assert(adler32(a[cut..],adler32(a[..cut]))==0xe9569afd)
