@@ -80,18 +80,22 @@ pkg decode_into(s str,out *str.Buf,max_out uint,raw bool) uint uses alloc:
  rc=gzip.inflate_chunk(s,&p,out,max_out,&lit,&dst,&state)
  if rc==OK&&p!=s.len: BAD else: rc
 
-struct _Input: pos,end uint, eof bool
+struct _Input<R>: src *R, buf vec.Vec<byte>, end uint, eof bool
 
-_Input.refill<R>(src *R,data []byte)!read|badgzip uses io:
- if eof||end-pos==data.len: fail badgzip
+_Input<R>.close() uses alloc: buf.close()
+
+_Input<R>.refill(pos uint) uint!read|badgzip uses io:
+ if eof||end-pos==buf.len: fail badgzip
  if pos>0:
-  mem.copy_within(data,0,pos,end-pos)
-  end-=pos; pos=0
- while end<data.len:
-  n=src.read(data[end..])?
-  if n>data.len-end: fail read
+  mem.copy_within(buf[..],0,pos,end-pos)
+  end-=pos
+ while end<buf.len:
+  source=self.src
+  n=source.read(self.buf[end..])?
+  if n>buf.len-end: fail read
   if n==0 { eof=true; break }
   end+=n
+ 0
 
 struct _Discard:
 _Discard.write_all(s str)!write {}
@@ -100,23 +104,23 @@ _Discard.write_all(s str)!write {}
 _stream<R,W,M>(src *R,writer *W,max_out uint) (uint,uint)!read|write|badgzip|bomb|crc uses io alloc:
  lf u32[huff.FSIZE]; lc uint[16]; ls half[288]; df u32[huff.DSIZE]; dc uint[16]; ds half[32]
  lit=gzip.table(lf[..],lc[..],ls[..]); dst=gzip.table(df[..],dc[..],ds[..])
- use buf=vec.zeros<byte>(_HISTORY); use out=str.buf_with_cap(OUT_CAP+SLACK)
- input _Input
+ use input=_Input<R>{=src buf=vec.zeros<byte>(_HISTORY)}
+ use out=str.buf_with_cap(OUT_CAP+SLACK)
  state gzip.Blocks
- members=0; total=0
+ p=0; members=0; total=0
  while true:
-  if input.pos==input.end&&!input.eof: input.refill(src,buf[..])?
-  if input.pos==input.end: break
+  if p==input.end&&!input.eof: p=input.refill(p)?
+  if p==input.end: break
   h _Header
   while true:
-   rc=h.read(buf[..input.end] as str,&input.pos)
+   rc=h.read(input.buf[..input.end] as str,&p)
    if rc==OK: break
    if rc==CRC: fail crc
    if rc!=MORE: fail badgzip
-   input.refill(src,buf[..])?
+   p=input.refill(p)?
   start=total; sum word=0
   while true:
-   rc=gzip.inflate_chunk(buf[..input.end] as str,&input.pos,&out,max_out-total,&lit,&dst,&state,true,input.eof)
+   rc=gzip.inflate_chunk(input.buf[..input.end] as str,&p,&out,max_out-total,&lit,&dst,&state,true,input.eof)
    if rc==OK: break
    if rc==BOMB: fail bomb
    if rc!=MORE: fail badgzip
@@ -127,10 +131,10 @@ _stream<R,W,M>(src *R,writer *W,max_out uint) (uint,uint)!read|write|badgzip|bom
     sum=crc32(chunk,sum); total+=drop
     if M.size!=0: writer.write_all(chunk)?
     mem.copy_within(out[..],0,drop,_HISTORY); out.truncate(_HISTORY)
-   else: input.refill(src,buf[..])?
+   else: p=input.refill(p)?
   sum=crc32(out.as_str(),sum); total+=out.len
-  if input.end-input.pos<8: input.refill(src,buf[..])?
-  rc=_trailer(buf[..input.end] as str,&input.pos,sum,total-start)
+  if input.end-p<8: p=input.refill(p)?
+  rc=_trailer(input.buf[..input.end] as str,&p,sum,total-start)
   if rc==CRC: fail crc
   if rc!=OK: fail badgzip
   if M.size!=0&&out.len>0: writer.write_all(out.as_str())?
