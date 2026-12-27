@@ -105,6 +105,13 @@ _match(sm const *Sema,w *Walk,scrut,s,n uint) uint uses alloc:
  w.m.param(ty)
 
 _call(sm const *Sema,w *Walk,ex Expr,info ExprInfo) uint uses alloc:
+ if ex.kind==EK_CALL&&ex.a<sm.einfo.len&&sm.einfo[ex.a].rk==RK_BUILTIN:
+  op=sm.einfo[ex.a].r1
+  if ex.ival!=1||op<BI_POPCNT||op>BI_BSWAP64||w.depth>=8||w.owner.ty!=0: return ABSENT
+  w.depth++
+  v=_expr(sm,w,sm.ctx.cargs[ex.d].val)
+  w.depth--
+  return mir_lower_unsigned.bit_constant(w.m,op,v)
  call=mir_inline.begin(sm,w,ex,info,INLINE_STMTS) else return ABSENT
  f=sm.fns[call.fid]
  for i..f.par_n:

@@ -1,0 +1,23 @@
+import mir_source;import mir_opt;import mir_ir.*;import mir_alloc;import mir_run
+
+test "word intrinsics preserve narrow wrap, zero counts and nested argument traps":
+ src=r"decode(x,d uint) uint:
+ z=(((255 as byte)+1) as uint)
+ k=ctz(size(x/d)/8)
+ tag=bswap32(0x10203040 as word) as uint
+ (x>>k)+tag+bswap64(3)+ctz(z)+clz(z)+popcnt(~z)
+size(x uint) uint: 1<<19
+"
+ use graphs=mir_source.parse(src) else {assert(false);return}
+ m=&graphs[0]
+ use o=mir_opt.optimize(m) else {assert(false);return}
+ for g in [m,&o]:
+  for regs in [0,1,8]:
+   use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+   for x in [0,1,65535,65536,~0]:
+    for d in [0,1,37]:
+     v=mir_run.run(g,&p,[x,d],[],64)
+     if d==0: assert(v.status==DIV_ZERO)
+     else: assert(v.status==DONE&&v.value==(x>>16)+0x0300000040302010+192)
+ if g=mir_source.parse("f(x uint) uint: ctz(x)\n"): assert(false)
+ if g=mir_source.parse("f(x uint) uint { d=0; x+ctz(1/d) }\n"): assert(false)

@@ -22,3 +22,27 @@ pkg truncate(m *Mir,id,bits uint) uint uses alloc:
   return if n==v.x: id else: m.lit(n)
  if v.op==INDEX||(v.op==LOW_BITS&&v.y<=bits): return id
  m.add(Inst{op=LOW_BITS ty=NUM x=id y=bits})
+
+// Reuse word evaluation without duplicating shared expressions indefinitely.
+// An unknown value or a failing operation leaves the original call in place.
+_known(m const *Mir,id uint,left *uint) ?uint:
+ if id==ABSENT||*left==0: return none
+ *left-=1
+ v=m.code[id]
+ if v.op==LIT: return v.x
+ if !binary(v.op)&&!immediate(v.op): return none
+ x=_known(m,v.x,left) else return none
+ if immediate(v.op): return eval(v.op,x,v.y)
+ y=_known(m,v.y,left) else return none
+ eval(v.op,x,y)
+
+pkg bit_constant(m *Mir,op,id uint) uint uses alloc:
+ left=15
+ x=_known(m,id,&left) else return ABSENT
+ match op:
+  BI_POPCNT: m.lit(popcnt(x))
+  BI_CLZ: m.lit(clz(x))
+  BI_CTZ: m.lit(ctz(x))
+  BI_BSWAP32: m.lit(bswap32(x as word) as uint)
+  BI_BSWAP64: m.lit(bswap64(x))
+  _: ABSENT
