@@ -1,29 +1,52 @@
-/// Keep continued scalar operands on their source rows.
+/// Keep continued operands on their source rows.
 import ast.*
 import view_expr.*
 
+// A nested binary may use the parent split or keep its existing scalar layout.
+const NESTED byte=1
+const ACTIVE byte=2
+
 _supported(op uint) bool: BO_LOR<=op<=BO_MUL
-_atom(kind uint) bool: kind in EK_IDENT,EK_INT,EK_FLOAT,EK_CHAR,EK_BOOL
+_atom(ctx const *Ctx,offs const []uint,e const *Expr,calls bool) bool:
+ if e.kind in EK_IDENT,EK_INT,EK_FLOAT,EK_CHAR,EK_BOOL: return true
+ if !calls: return false
+ // A call can have complex arguments. Its closing delimiter proves that the
+ // entire call belongs to this row, even if the target expands it visually.
+ if e.kind==EK_CALL: return e.end>0&&(e.line>=offs.len||e.end as uint<=offs[e.line])
+ if e.kind==EK_FIELD:
+  base=&ctx.exprs[e.a]
+  if e.line==0||e.line>offs.len||e.line!=base.line: return false
+  start=suggest.name_start(ctx,*e) else return false
+  if start<offs[e.line-1]||e.line<offs.len&&start+e.s.len>offs[e.line]: return false
+  return _atom(ctx,offs,base,calls)
+ if e.kind==EK_TRY:
+  input=&ctx.exprs[e.a]
+  return e.line==input.line&&_atom(ctx,offs,input,calls)
+ false
 
 // Restrict a continuation to operators that render their operands in source order.
 // Leave block-valued operands and rewrites with their existing renderer.
-_linear(ctx const *Ctx,id uint) bool:
+_linear(ctx const *Ctx,offs const []uint,id uint,calls bool) bool:
  with ctx
  e=&exprs[id]
- if _atom(e.kind): return true
- if e.kind==EK_UNARY: return _atom(exprs[e.b].kind)&&e.line==exprs[e.b].line
- e.kind==EK_BINARY&&_operands(ctx,e.a,e.b,e.c)
+ if e.kind==EK_UNARY: return e.line==exprs[e.b].line&&_atom(ctx,offs,&exprs[e.b],calls)
+ if e.kind==EK_BINARY: return _operands(ctx,offs,e.a,e.b,e.c,calls)
+ _atom(ctx,offs,e,calls)
 
-_operands(ctx const *Ctx,op,left,right uint) bool:
+_operands(ctx const *Ctx,offs const []uint,op,left,right uint,calls bool) bool:
  if !_supported(op): return false
  lhs=&ctx.exprs[left]
  if lhs.kind==EK_BOOL&&(op==BO_LAND&&!lhs.flag||op==BO_LOR&&lhs.flag): return false
- _linear(ctx,left)&&_linear(ctx,right)
+ _linear(ctx,offs,left,calls)&&_linear(ctx,offs,right,calls)
 
-pkg start(use v *View,e Expr,wrapped bool) uint uses alloc:
+pkg start(use v *View,e Expr,wrapped,owns_rows bool) uint uses alloc:
  last=tree.exprs[e.c].line
  last max=e.line
- if last<=seen||!_operands(tree,e.a,e.b,e.c): return 0
+ if last<=seen: return 0
+ // A same-row call may be inside an expression flattened by its caller.
+ // An enclosing binary must own the full split before a child can claim rows.
+ calls=owns_rows&&last>e.line&&!inline_branch
+ if !_operands(tree,idx.offs.as_slice(),e.a,e.b,e.c,calls): return 0
  if !view_call_rows.continuation(v,last): return 0
  first=e.line>seen
  parens=!wrapped&&(lang==PY||first)

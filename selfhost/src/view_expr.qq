@@ -15,7 +15,7 @@ struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 struct View:
  tree *Ctx
  callback_types view_specialize.Args
- inline_qq,reordered bool,record_ends Vec<uint>
+ inline_qq,reordered,inline_branch bool,record_ends Vec<uint>
  sites Vec<Site>
  src str
  idx sigs.LineIdx
@@ -242,7 +242,7 @@ View._operand_prec(op,id,prec uint) uint:
  if lang==PY&&e.kind==EK_UNARY&&e.a==UO_NOT: return 2
  prec
 
-View.binary(e Expr,outer uint,tight bool=false,continued bool=false) uses alloc:
+View.binary(e Expr,outer uint,tight bool=false,layout byte=0) uses alloc:
  with tree
  if e.a==BO_LAND&&exprs[e.b].kind==EK_BOOL&&!exprs[e.b].flag {put(style("False","false","false"));return}
  if e.a==BO_LOR&&exprs[e.b].kind==EK_BOOL&&exprs[e.b].flag {put(style("True","true","true"));return}
@@ -253,27 +253,29 @@ View.binary(e Expr,outer uint,tight bool=false,continued bool=false) uses alloc:
  num=if division||rem: _both(e) else: 0
  if (division||rem)&&(num==0||(lang==PY&&num==_INT)):
   put(if num==0: "qq." else: "trunc_");put(if rem: "rem(" else: "div(")
-  hint(view_layout.ARGS);expr(e.b);comma();expr(e.c);hint(view_layout.END);put(")")
+  hint(view_layout.ARGS);expr(e.b,layout=view_bin_rows.NESTED);comma()
+  expr(e.c,layout=view_bin_rows.NESTED);hint(view_layout.END);put(")")
   return
  whole=lang==JS&&division&&num!=_FLOAT
  wrap=prec<outer&&!whole
  if whole: put("Math.trunc(")
  if wrap: put("(")
- split=if continued: 0 else: view_bin_rows.start(self,e,wrap)
+ split=if layout==view_bin_rows.ACTIVE: 0 else: view_bin_rows.start(self,e,wrap,layout==0)
  if lang==PY&&(e.a in BO_EQ,BO_NE)&&exprs[e.b].kind==EK_NONE:
   left=e.b;e.b=e.c;e.c=left
  left=if lang==PY&&prec==3: 4 else: prec
  lhs=if view_names.dot(tree,exprs[e.b]): view_names.expr_type(self,e.c) else: NO
  rhs=if view_names.dot(tree,exprs[e.c]): view_names.expr_type(self,e.b) else: NO
- rows=continued||split!=0
- expr(e.b,_operand_prec(e.a,e.b,left),lang==GO&&(tight||view_go.tighter(tree,e.b,prec)),lhs,rows)
+ rows=layout==view_bin_rows.ACTIVE||split!=0
+ child=if rows: view_bin_rows.ACTIVE else: view_bin_rows.NESTED
+ expr(e.b,_operand_prec(e.a,e.b,left),lang==GO&&(tight||view_go.tighter(tree,e.b,prec)),lhs,child)
  if lang==PY&&(e.a in BO_EQ,BO_NE)&&exprs[e.c].kind==EK_NONE:
   put(if e.a==BO_EQ: " is " else: " is not ")
  elif lang==PY&&division&&num!=_FLOAT: put(" // ")
  else:
   row=if rows: exprs[e.c].line else: 0
   view_bin_rows.operator(self,e.a,tight&&prec>=4&&!view_go.clash(tree,e),row)
- expr(e.c,_operand_prec(e.a,e.c,prec+1),lang==GO&&(tight||view_go.tighter(tree,e.c,prec)),rhs,rows)
+ expr(e.c,_operand_prec(e.a,e.c,prec+1),lang==GO&&(tight||view_go.tighter(tree,e.c,prec)),rhs,child)
  if split!=0: view_bin_rows.finish(self,split)
  if whole||wrap: put(")")
 View.binding(name str) ?Binding:
@@ -381,7 +383,7 @@ View._recover(e Expr):
  if lang==JS {put("\"");put(tag);put("\"")} else: put(tag)
  put(", ")
  put(callback);closure_expr(st.a,if lang==JS: 1 else: 0);put(if lang==GO: " })" else: ")")
-View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,continued bool=false) uses alloc:
+View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,layout byte=0) uses alloc:
  with tree
  if raw||id==NO: return
  if d=destination: if d.id==id: return view_place.indirect(self,names[d.slot].name)
@@ -407,7 +409,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,continued bool=
  elif k==EK_CHAR&&lang!=GO:
   helper("byte");out.push_u64(e.ival);put(")")
  elif k in EK_CHAR,EK_FLOAT: doc_expr.write(tree,id,0,&out)
- elif k==EK_BINARY: binary(e,outer,tight,continued)
+ elif k==EK_BINARY: binary(e,outer,tight,layout)
  elif k==EK_IN: view_chain.membership(self,id,outer)
  elif k==EK_CHAINED&&lang==GO&&!view_chain.go_simple(tree,id): raw=true
  elif k==EK_CHAINED&&lang!=PY&&view_chain.effectful(tree,e,lang): view_chain.render(self,e)

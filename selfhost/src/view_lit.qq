@@ -209,6 +209,10 @@ _bound_inline(use v *View,b IfData,expected uint) bool uses alloc:
 pkg inline_if(use v *View,b IfData,expected uint=NO) uses alloc:
  with tree
  prior=reordered;reordered=prior||lang==PY||lang==JS&&b.has_bind;defer {reordered=prior}
+ // These arms share their caller's rows until the whole conditional can be laid out.
+ outer_branch=inline_branch
+ inline_branch=true
+ defer {inline_branch=outer_branch}
  if b.bind=="$v"&&b.eb_n==1:
   alt=stmts[ids[b.eb_s]]
   if alt.kind==SK_EXPR:

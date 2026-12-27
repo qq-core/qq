@@ -77,6 +77,7 @@ test_name(strings str,s str) bool: text.contains(s,strings)
   }
   assert.ok(!sites.some(s => s.sourceValue === 'text' && s.start === source.indexOf('text')))
   checkRangeRows(read, preview, style)
+  checkContinuedCalls(read, preview, style)
 }
 
 function checkRangeRows(read, preview, style) {
@@ -131,5 +132,69 @@ run() uint:
       /(qq_start\w*) := uint\(start\)[\s\S]*?return \1, uint\(end\(&start\)\)/.source
     ]
     assert.match(text, new RegExp(ordered.join('')))
+  }
+}
+
+function checkContinuedCalls(read, preview, style) {
+  const fixture = `inverse(n uint) uint: 10 / n
+probe(hit bool, n uint) bool:
+ return (hit || // skip division when the answer is known
+  // next operand π🌲
+  inverse(n) > 1)
+positive(n uint) ?bool: n > 0
+test "continued call":
+ assert(positive(1)? &&
+  !positive(0)?)
+identity(flag bool) bool: flag
+inline_branch(flag, allowed bool) bool:
+ identity(if flag:
+  (allowed &&
+   positive(42)?)
+ else: positive(43)?)
+struct Limits: lower,upper uint
+struct Sample: limits Limits
+inside(first bool,stage Sample,value uint) bool:
+ (first ||
+  stage.limits.lower <= value &&
+  value <= stage.limits.upper)
+number(n uint) uint: n
+partial(stage Sample) uint:
+ number(
+  (stage.limits.lower & 15)
+  |(stage.limits.upper << 4)
+  |((true as uint) << 8)
+ )
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const source of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, style), view)
+    for (const token of ['inverse(n)', 'positive(1)', 'positive(0)', '0)?',
+      'stage.limits.lower', 'lower <=', 'value <= stage', 'upper)']) {
+      const at = source.lastIndexOf(token)
+      const hits = sites.filter(site => site.start === at)
+      assert.equal(hits.length, 1, token)
+      assert.equal(view.lines[row(view.text, hits[0].at) - 1], row(source, at), token)
+    }
+    // The fallback can stay on the conditional row or claim its own row.
+    // A partial split cannot give it the true arm's row.
+    const fallback = source.lastIndexOf('positive(43)')
+    const hit = sites.filter(site => site.start === fallback)
+    assert.equal(hit.length, 1)
+    const owner = view.lines[row(view.text, hit[0].at) - 1]
+    assert.ok([row(source, fallback), row(source, source.indexOf('identity(if flag:'))].includes(owner),
+      `fallback moved to source row ${owner}`)
+    const first = row(source, source.indexOf('(stage.limits.lower & 15)'))
+    const bit = sites.find(site => site.start === source.indexOf('8)'))
+    assert.ok(bit, view.text)
+    const last = row(source, source.indexOf('8)'))
+    const ownerRow = view.lines[row(view.text, bit.at) - 1]
+    assert.ok(ownerRow === first || ownerRow === last, `last operand moved to ${ownerRow}`)
+    for (const comment of ['skip division when the answer is known', 'next operand π🌲']) {
+      assert.equal(view.text.split(comment).length, 2, comment)
+      assert.equal(view.lines[row(view.text, view.text.indexOf(comment)) - 1], row(source, source.indexOf(comment)),
+        comment)
+    }
   }
 }
