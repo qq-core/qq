@@ -7,9 +7,6 @@ _index(name str) ?uint:
  i=str.parse_u64_strict(name[1..]) !_ {return none}
  i
 
-// The parser keeps the numeric token span alongside the normalized name.
-_slot(e Expr) ?uint: if e.c>0: e.ival else: _index(e.s)
-
 _unptr(ctx const *Ctx,ty uint) uint:
  if ty<ctx.tys.len&&ctx.tys[ty].kind==TE_PTR: ctx.tys[ty].a else: ty
 
@@ -36,15 +33,15 @@ _arity(use v *View,id,ty uint) uint:
  if value.kind==EK_STRUCT&&value.a==NO&&value.flag: value.c else: 0
 
 pkg tuple_destination(use v *View,e Expr) bool:
- if _slot(e)==none: return false
+ if _index(e.s)==none: return false
  _arity(v,e.a,view_names.expr_type(v,e.a))>0
 
 pkg render(use v *View,e Expr) bool uses alloc:
  with tree
- i=_slot(e) else return false
+ i=_index(e.s) else return false
  ty=view_names.expr_type(v,e.a)
  arity=_arity(v,e.a,ty)
- numeric=e.c>0
+ numeric=e.end!=0
  if arity==0&&!numeric: return false
  t=_unptr(tree,ty)
  known_record=arity==0&&t<tys.len&&!(tys[t].kind==TE_NAMED&&view_names.type_parameter(v,tys[t].s))&&view_names.local_field(tree,ty,e.s)!=none
@@ -52,8 +49,8 @@ pkg render(use v *View,e Expr) bool uses alloc:
  tuple_value=arity>0&&i<arity&&(lang!=GO||exprs[e.a].kind in EK_IDENT,EK_FIELD,EK_STRUCT,EK_INDEX,EK_DEREF)
  // Keep an unproved selector in qq even when the rest of the expression projects.
  keep=!(known_record||tuple_value)||exprs[e.a].kind==EK_TRY
- source=if numeric: e.b else: suggest.name_start(tree,e) ??NO
- size=if numeric: e.c else: e.s.len
+ source=if numeric: lex_source.selector_number_start(src,e.end) ??NO else: suggest.name_start(tree,e) ??NO
+ size=if numeric&&source!=NO: e.end-source else: e.s.len
  pointer=!keep&&ty<tys.len&&tys[ty].kind==TE_PTR&&lang!=GO
  if pointer: v.helper("deref")
  v.expr(e.a,11)

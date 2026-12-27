@@ -15,6 +15,13 @@ pkg scalar_end(s str, at uint) uint:
  while i<s.len && (s[i]&192)==128: i++
  i
 
+// Decimal and radix selector tokens follow a dot or trivia and end in a name byte.
+pkg selector_number_start(s str,end uint) ?uint:
+ if end>s.len: return none
+ at=end
+ while at>0&&(str.is_alnum(s[at-1])||s[at-1]=='_'): at--
+ if at<end&&str.is_digit(s[at]): at else: none
+
 // Return the exclusive end, closing quote status and line position after the literal.
 // In an interpolation, q=1 denotes a string delimited by escaped double quotes.
 pkg scan_fstr(s str, st uint, ln uint=1, ls uint=0) (uint, bool, uint, uint):

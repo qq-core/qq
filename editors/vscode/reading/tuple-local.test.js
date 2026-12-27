@@ -73,6 +73,12 @@ _local() uint:
  p.0
 _interpolated(p (uint,str)) Buf: f"🐴{p.0x1}"
 _dereferenced(p const *(uint,str)) uint: (*p).0
+_radix(p (uint,str)) str: p. 0B_01
+_decimal(p (uint,str)) uint: p.0_0
+_label(prefix str,name str) str: prefix+name
+_escaped(p (uint,str)) Buf: f"{_label(\\"🐴\\",p. 0X_1)}"
+_explicit_zero(p (uint,str)) uint: p._0
+_chained(p ((uint,str),bool)) str: p.0.0O_1
 `.replaceAll('\n', eol)
     const { sites, ...view } = read(source, style)
     assert.ok(!view.paused && !view.mixed, view.text)
@@ -85,14 +91,18 @@ _dereferenced(p const *(uint,str)) uint: (*p).0
       style === 3 ? '(*p).First' : 'deref(p)[0]',
       ["(9, \"nine\")[0]", '[9, "nine"][0]', 'tuple(9, "nine").First'][style - 1]
     ]) assert.ok(view.text.includes(expression), view.text)
+    const rows = source.split(eol)
     for (const [line, authored, go, other] of [
       [3, '0', 'First', '0'], [4, '2', 'V3', '2'], [5, '0', '_0', '_0'],
       [6, '_1', 'Second', '1'], [7, '0', 'First', '0'], [7, '1', 'Second', '1'],
       [8, '0', 'First', '0'], [9, '0', 'First', '0'], [12, '0', 'First', '0'],
-      [13, '0x1', 'Second', '1'], [14, '0', 'First', '0']
+      [13, '0x1', 'Second', '1'], [14, '0', 'First', '0'],
+      [15, '0B_01', 'Second', '1'], [16, '0_0', 'First', '0'], [18, '0X_1', 'Second', '1'],
+      [19, '_0', 'First', '0'], [20, '0', 'First', '0'], [20, '0O_1', 'Second', '1']
     ]) {
-      const rows = source.split(eol)
-      const start = rows.slice(0, line - 1).join(eol).length + eol.length + rows[line - 1].indexOf(`.${authored}`) + 1
+      const selector = rows[line - 1].match(new RegExp(`\\.\\s*${authored}\\b`))
+      assert.ok(selector, `${line} ${authored}`)
+      const start = rows.slice(0, line - 1).join(eol).length + eol.length + selector.index + selector[0].length - authored.length
       const matches = sites.filter(site => site.start === start)
       assert.equal(matches.length, 1, `${line} ${authored} ${view.text}`)
       const [site] = matches
@@ -100,11 +110,11 @@ _dereferenced(p const *(uint,str)) uint: (*p).0
       assert.equal(site.value, style === 3 ? go : other)
       assert.equal(view.lines[view.text.slice(0, site.at).split('\n').length - 1], line)
     }
-    const continued = `_continued(p (uint,str)) uint:\n (\n  p.\n  0\n )\n`.replaceAll('\n', eol)
+    const continued = `_continued(p (uint,str)) uint:\n (\n  p.\n  0x0\n )\n`.replaceAll('\n', eol)
     const keepRows = read(continued, style)
-    assert.match(keepRows.text, /qq \|   0/)
-    const number = keepRows.sites.find(site => site.start === continued.indexOf('  0') + 2)
-    assert.equal(number.value, '0')
+    assert.match(keepRows.text, /qq \|   0x0/)
+    const number = keepRows.sites.find(site => site.start === continued.indexOf('  0x0') + 2)
+    assert.equal(number.value, '0x0')
     assert.equal(keepRows.lines[keepRows.text.slice(0, number.at).split('\n').length - 1], 4)
   }
   const map = read('import std/map: Map\n_scan(m const *Map<uint,uint>) uint:\n for pair in m: return pair.0 + *pair.1\n 0\n', style)
