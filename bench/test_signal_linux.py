@@ -15,7 +15,8 @@ from pathlib import Path
 from direct_linux import programs, started
 
 ACCEPT_TERMINAL = "signal_accept_terminal_linux"
-CASES = ("signal_linux", "signal_waiters_linux", "signal_accept_linux", ACCEPT_TERMINAL, "signal_sleep_linux")
+READY_CASES = ("signal_linux", "signal_waiters_linux", "signal_accept_linux", "signal_net_read_deadline_linux")
+CASES = (*READY_CASES, ACCEPT_TERMINAL, "signal_sleep_linux")
 
 
 def check_accept_terminal(command):
@@ -70,6 +71,20 @@ def check_sleep(command):
         return proc.returncode
 
 
+def interrupt(command, *, marker=b"READY\n", ready_fd=True, expect_zero=False):
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        with started(command, marker=marker, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            if ready_fd:
+                proc.stdin.write(b"x")
+                proc.stdin.flush()
+            proc.send_signal(signum)
+            proc.wait(timeout=5)
+            out, err = proc.communicate(timeout=1)
+            expected = 0 if expect_zero else signum
+            if (proc.returncode, out, err) != (expected, b"", b""):
+                raise RuntimeError(f"{signum.name} exit {proc.returncode}, stdout {out[:120]!r}, stderr {err[:120]!r}")
+
+
 def check(commands) -> int:
     for command in commands:
         executable = command[-1]
@@ -94,20 +109,11 @@ def check(commands) -> int:
             print(f"{executable}: sleep preserved its duration across signals")
             continue
         is_accept = name.startswith("signal_accept")
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            try:
-                with started(command, stdin=subprocess.PIPE) as proc:
-                    proc.stdin.write(b"x")
-                    proc.stdin.flush()
-                    proc.send_signal(sig)
-                    status = proc.wait(timeout=5)
-            except (RuntimeError, subprocess.TimeoutExpired) as error:
-                print(f"{executable}: signal {sig} failed: {error}", file=sys.stderr)
-                return 1
-            expected = 0 if is_accept else sig
-            if status != expected:
-                print(f"{executable}: signal {sig} returned {status}, expected {expected}", file=sys.stderr)
-                return 1
+        try:
+            interrupt(command, expect_zero=is_accept)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            print(f"{executable}: signal failed: {error}", file=sys.stderr)
+            return 1
         case = "concurrent accept" if is_accept else "poll"
         print(f"{executable}: ready-fd {case} wake passed for INT, TERM, HUP")
     return 0
@@ -123,8 +129,7 @@ def main() -> int:
     if args.commands:
         return check(map(shlex.split, args.commands))
     with tempfile.TemporaryDirectory(prefix="qq-signal-linux-") as directory:
-        cases = (*CASES, "signal_net_read_deadline_linux")
-        return check(programs(args.qq.resolve(), Path(directory), cases))
+        return check(programs(args.qq.resolve(), Path(directory), CASES))
 
 
 if __name__ == "__main__":

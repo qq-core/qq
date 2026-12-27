@@ -113,21 +113,26 @@ def exercise(prefix, label, work, env):
             complete(waiter, "waiter", work)
     if (work / "data").read_bytes() != DATA:
         raise AssertionError("file locking changed the data")
-    print(f"PASS {label}", flush=True)
+    if label:
+        print(f"PASS {label}", flush=True)
+
+
+def exercise_guest(prefix, mode, case, env=None):
+    case.mkdir()
+    (case / "data").write_bytes(DATA)
+    if mode == "raw":
+        (case / "replacement").write_bytes(DATA)
+    with child(prefix, mode, case, env) as proc:
+        complete(proc, mode, case)
 
 
 def exercise_interp(compiler, work, env):
     work.mkdir()
     for mode, label in (("guest", "blocking guest deadline"), ("raw", "raw action and descriptor reuse")):
-        case = work / mode
-        case.mkdir()
-        (case / "data").write_bytes(DATA)
         prefix = [str(compiler), "run", "-t", "interp", "--strict-borrows"]
         if mode == "raw":
-            (case / "replacement").write_bytes(DATA)
             prefix.append("--interleave=1")
-        with child([*prefix, str(INTERP_SOURCE), "--"], mode, case, env) as proc:
-            complete(proc, mode, case)
+        exercise_guest([*prefix, str(INTERP_SOURCE), "--"], mode, work / mode, env)
         print(f"PASS selfhost interp {label} (native host)", flush=True)
 
 

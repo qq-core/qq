@@ -306,6 +306,28 @@ def runner(qq: Path, target: str, work: Path, settings: dict, source: Path,
     return [emulator, binary] if emulator else [binary]
 
 
+def exercise_link_count(prefix, folder, mode, settings=None):
+    path, alias = folder / "original", folder / "alias"
+    fixture(path, 0o640)
+    os.link(path, alias)
+    with path.open("rb") as witness:
+        before, data = os.fstat(witness.fileno()), witness.read()
+        witness.seek(0)
+        run = command([*prefix, mode], folder, settings)
+        after = os.fstat(witness.fileno())
+        intact = (before.st_mode == after.st_mode and before.st_mtime_ns == after.st_mtime_ns
+                  and witness.read() == data)
+    if run["code"] or run["timed_out"] or run["stderr"] or run["stdout"] != mode + "\n":
+        raise RuntimeError(f"{mode} link count failed " + json.dumps(run))
+    if mode == "linked":
+        valid = (after.st_nlink == 0 and not alias.exists()
+                 and path.stat().st_nlink == 1 and path.read_bytes() == b"new")
+    else:
+        valid = after.st_nlink == 2 and same_inode(before, path.stat()) and path.samefile(alias)
+    if before.st_nlink != 2 or not (intact and valid):
+        raise RuntimeError(f"{mode} link count changed file contents, metadata or names")
+
+
 def check_link_count(qq: Path, work: Path, settings: dict, targets: list[str], stage0: bool) -> None:
     effect = work / "link_effect.qq"
     effect.write_text("import std/fs\nquery(f *fs.File) uint!io|unsupported: f.link_count()?\n")
@@ -317,26 +339,8 @@ def check_link_count(qq: Path, work: Path, settings: dict, targets: list[str], s
         folder = work / ("links_" + target)
         folder.mkdir()
         prefix = runner(qq, target, folder, settings, ROOT / "tests/qq/fs_link_count.qq", stage0)
-        path, alias = folder / "original", folder / "alias"
-        fixture(path, 0o640)
-        os.link(path, alias)
         mode = "unsupported" if target == "wasm32" else "linked"
-        with path.open("rb") as witness:
-            before, data = os.fstat(witness.fileno()), witness.read()
-            witness.seek(0)
-            run = command([*prefix, mode], folder, settings)
-            after = os.fstat(witness.fileno())
-            intact = (before.st_mode == after.st_mode and before.st_mtime_ns == after.st_mtime_ns
-                      and witness.read() == data)
-        if run["code"] or run["timed_out"] or run["stderr"] or run["stdout"] != mode + "\n":
-            raise RuntimeError(f"{target} link count failed " + json.dumps(run))
-        if mode == "linked":
-            valid = (after.st_nlink == 0 and not alias.exists()
-                     and path.stat().st_nlink == 1 and path.read_bytes() == b"new")
-        else:
-            valid = after.st_nlink == 2 and same_inode(before, path.stat()) and path.samefile(alias)
-        if before.st_nlink != 2 or not (intact and valid):
-            raise RuntimeError(f"{target} link count changed file contents, metadata or names")
+        exercise_link_count(prefix, folder, mode, settings)
         print(f"{target} link count {mode}", flush=True)
 
 
