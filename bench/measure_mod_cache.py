@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import resource
 import shutil
 from statistics import median
@@ -24,6 +25,10 @@ EDITED_TEXT = b'Write the qq compiler version.'
 SOURCE_DIRS = ('selfhost/src', 'selfhost/mir', 'std')
 RECORDS = ('.ok', '.graph', '.qmi', '.obj')
 RELEASE_TARGET = 'x86_64-linux'
+BUILD_PHASES = re.compile(
+    rb'^timings: load=(?P<load_ms>\d+\.\d\d)ms check=(?P<check_ms>\d+\.\d\d)ms '
+    rb'emit=(?P<emit_ms>\d+\.\d\d)ms total=(?P<total_ms>\d+\.\d\d)ms$',
+)
 ORIGINAL = (('disabled', False), ('cold', True), ('repeat', True))
 EDITED = (('edited_disabled', False), ('first_edit', True), ('edited_repeat', True))
 
@@ -61,6 +66,19 @@ def run(command, settings, work):
     return result
 
 
+def build_timings(stderr):
+    matches, diagnostics = [], []
+    for line in stderr.splitlines(keepends=True):
+        match = BUILD_PHASES.fullmatch(line.rstrip(b'\r\n'))
+        if match:
+            matches.append(match)
+        else:
+            diagnostics.append(line)
+    if len(matches) != 1:
+        raise RuntimeError(f'Expected one set of build phase timings, got {len(matches)}')
+    return {phase: float(value) for phase, value in matches[0].groupdict().items()}, b''.join(diagnostics)
+
+
 def snapshot(cache):
     records = {}
     for path in cache.rglob('*'):
@@ -73,7 +91,7 @@ def snapshot(cache):
 def sample(qq, mode, work, cache, trial):
     out = work / 'compiler'
     command = [qq, 'check', '--json', ROOT_FILE] if mode == 'check' else [
-        qq, 'build', '--release', '-t', RELEASE_TARGET, '-o', out, ROOT_FILE,
+        qq, 'build', '--release', '--timings', '-t', RELEASE_TARGET, '-o', out, ROOT_FILE,
     ]
     settings = {'PATH': '', 'QQ_STD': str(work / 'std'), 'QQ_CACHE_DIR': str(cache), 'HOME': str(work),
                 'TMPDIR': str(work / 'tmp'), 'XDG_CACHE_HOME': str(work / 'xdg')}
@@ -107,15 +125,19 @@ def sample(qq, mode, work, cache, trial):
             writes = Counter(f.suffix for f, mtime in snapshot(cache).items() if before.get(f) != mtime)
             if not enabled and writes:
                 raise RuntimeError(f'Disabled run wrote cache records: {dict(writes)}')
+            phases = {}
             if mode == 'build':
+                phases, stderr = build_timings(result.stderr)
+                build_diagnostics = (result.stdout, stderr)
                 expected = EDITED_TEXT if name.startswith('edited_') or name == 'first_edit' else BASE_TEXT
                 result = run([out, 'help', 'version'], settings, work)
                 if result.stderr or expected not in result.stdout:
                     raise RuntimeError(f'Selfhost output did not reflect the expected source in {name}')
                 output = [digest(out), hashlib.sha256(result.stdout).hexdigest()]
+                output.extend(hashlib.sha256(stream).hexdigest() for stream in build_diagnostics)
             else:
                 output = [hashlib.sha256(result.stdout).hexdigest(), hashlib.sha256(result.stderr).hexdigest()]
-            rows[name] = dict(wall_ms=wall / 1e6, cpu_ms=cpu * 1000, output=output, writes=dict(writes))
+            rows[name] = dict(wall_ms=wall / 1e6, cpu_ms=cpu * 1000, output=output, writes=dict(writes), **phases)
     finally:
         edited_source.write_bytes(original)
         os.utime(edited_source, ns=times)
@@ -166,7 +188,10 @@ def main():
                 shutil.rmtree(cache)
     if digest(qq) != compiler_sha:
         raise RuntimeError('Compiler image changed during the benchmark')
-    centers = {name: {metric: median(row[name][metric] for row in results) for metric in ('wall_ms', 'cpu_ms')}
+    metrics = ['wall_ms', 'cpu_ms']
+    if args.mode == 'build':
+        metrics.extend(BUILD_PHASES.groupindex)
+    centers = {name: {metric: median(row[name][metric] for row in results) for metric in metrics}
                for name in results[0]}
     print(json.dumps(dict(host=host(), cpu=cpu_model(), cores=sorted(os.sched_getaffinity(0)),
                           compiler_sha256=compiler_sha, **inputs, mode=args.mode,
