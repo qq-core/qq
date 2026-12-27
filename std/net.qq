@@ -285,21 +285,29 @@ pkg wake_pair() (TcpStream,TcpStream)!net uses io net:
 _wake_loopback() (TcpStream,TcpStream)!net uses io net:
  nonce byte[16]
  rand.fill_random(nonce[..]) !rand: fail net
- ln=listen("127.0.0.1",0)?;port=ln.port()?
- tx=connect("127.0.0.1",port)?;_=tx.write_bytes(nonce[..])?
+ ln=listen("127.0.0.1",0)?
+ end=deadline_after(3000)?
+ tx=connect_timeout("127.0.0.1",ln.port()?,deadline_remaining(end))?
+ tx.set_nonblock(true)?
+ _=tx.write_str_deadline(nonce[..] as str,end)?
+ rx=_wake_accept(&ln,nonce,end)?
+ (rx,tx)
+
+// A failed child may have been the only queued connection. Bound every retry by the original deadline.
+_wake_accept(ln *TcpListener,nonce byte[16],end uint) TcpStream!net uses io net:
+ ln.set_nonblock(true)?
  got byte[16]
  for _..16:
-  c=ln.accept()?;ok=true
-  c.set_nonblock(true) !net: ok=false
-  off=0
-  while ok&&off<16:
-   c.poll_read(500) else {ok=false;break}
-   n=c.read_into(got[off..]) !net {ok=false;0}
-   (ok&&n>0) else {ok=false;break}
-   off+=n
-  if ok&&off==16:
-   diff byte=0;for j..16: diff|=got[j]^nonce[j]
-   if diff==0 {tx.set_nonblock(true)?;return (c,tx)}
+  ms=deadline_remaining(end)
+  ms>0&&ln.poll_read(ms) else net
+  c=ln.accept() !net: continue
+  c.set_nonblock(true) !net: continue
+  limit=deadline_after(500)?
+  if limit>end: limit=end
+  c.read_exact_deadline(got[..],limit) !net|eof: continue
+  diff byte=0
+  for j..16: diff|=got[j]^nonce[j]
+  if diff==0&&clock_ns()<limit: return c
  fail net
 
 struct _PollWake: rx,tx TcpStream
@@ -373,6 +381,26 @@ Poller.close() uses alloc io sync:
 
 _bad_listen(h str,p uint) bool uses io net { _l=listen(h,p) !net { return true }; false }
 _bad_conn(h str,p uint) bool uses io net { _c=connect(h,p) !net { return true }; false }
+
+test "Loopback wake setup skips a short child and bounds retries after losing the only child":
+ ln=listen("127.0.0.1",0)?
+ port=ln.port()?
+ nonce byte[16]
+ short=connect("127.0.0.1",port)?
+ _=short.write_str("x")?
+ short.close()
+ use tx=connect("127.0.0.1",port)?
+ _=tx.write_str_timeout(nonce[..] as str,3000)?
+ use rx=_wake_accept(&ln,nonce,deadline_after(3000)?)?
+ assert(rx.nonblock)
+ lost=connect("127.0.0.1",port)?
+ lost.close()
+ use silent=connect("127.0.0.1",port)?
+ _unexpected=_wake_accept(&ln,nonce,deadline_after(100)?) !net {
+  assert(silent.read_into_deadline(nonce[..],deadline_after(3000)?)?==0)
+  return
+ }
+ assert(false)
 
 test "net loopback, guards, Poller, timeout clamp, and short-read":
  ln=listen("127.0.0.1",0)?; p=ln.port()?
