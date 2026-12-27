@@ -63,7 +63,7 @@ pkg void_body(g *XGen,fid uint) (bool,bool):
   id=sm.ctx.ids[f.body_s+i];sid=_one(sm,id)
   if sid==NO: return (false,false)
   if _mutation(sm,sid,f.par_n,&nl,&nodes): continue
-  if f.recv==NO||g.loops.len==0||g.inl_depth!=0||drop_plan.stmt_acts(sm,sid).1!=0: return (false,false)
+  if f.recv==NO||g.inl_depth!=0||drop_plan.stmt_acts(sm,sid).1!=0: return (false,false)
   st=sm.ctx.stmts[sid]
   if st.kind==SK_EXPR:
    arg=x64_opt4.assert_arg(sm,sid)
