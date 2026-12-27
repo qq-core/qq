@@ -77,6 +77,8 @@ can_inline_c(g *CGen, eid uint) bool:
   return can_inline_c(g, eb)
  if k == EK_BINARY:
   op = trust { sm.ctx.exprs.ptr[eid].a }; eb = trust { sm.ctx.exprs.ptr[eid].b }; ec = trust { sm.ctx.exprs.ptr[eid].c }
+  // A checked division with a source location needs its own C statement.
+  if g.has_lines()&&op in BO_DIV,BO_REM: return false
   if op == BO_LAND || op == BO_LOR: return can_inline_c(g, eb) && can_inline_c(g, ec)
   return can_inline_c(g, eb) && can_inline_c(g, ec) && (trust { sm.ctx.exprs.ptr[eb].kind } <= EK_NONE || is_pure_expr(g, ec))
  if k == EK_FIELD:

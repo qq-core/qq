@@ -363,10 +363,12 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
   if t.kind == K_INT && is_elid(g, eid):
    ew(g, "(("); ew(g, cty(g, op_ty)); ew(g, ")((("); ew(g, ic); ew(g, ")("); _emit_lhs(g, ltm, eb)
    ew(g, if op == BO_DIV: "))/((" else: "))%(("); ew(g, ic); ew(g, ")("); emit_expr(g, ec); ew(g, "))))"); return
-  ex=g.sm.ctx.exprs[eid]
+  ex=g.sm.ctx.exprs[eid];m=g.eb.len
   cgen_trap.division(g,sg,op,cty(g,op_ty),ic,ex.file,ex.line,true)
   _emit_lhs(g,ltm,eb)
-  ew(g, "),("); ew(g, ic); ew(g, ")("); emit_expr(g, ec); ew(g, ")))"); return
+  ew(g,"),(");ew(g,ic);ew(g,")(");emit_expr(g,ec);ew(g,")))")
+  if g.has_lines(): cgen_trap.checked_temp(g,eid,op_ty,m)
+  return
  if op == BO_SHL || op == BO_SHR:
   tc = cty(g, op_ty)
   if op == BO_SHR && t.kind == K_INT && t.flag:

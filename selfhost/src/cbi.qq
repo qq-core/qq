@@ -102,7 +102,7 @@ _eval_ord(g *CGen, ex ast.Expr, ei ExprInfo, par_s uint, flat bool, last uint=as
   if ai < end && ai + 1 < ex.ival && _deferred(g, av):
    _save(g, m, cgen.cty(g, pt))
   g.aoff.push(m); g.alen.push(g.eb.len - m)
- if g.debug: cgen_trap.note(g,ex.line)
+ if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
  ab
 
 _w_ord(g *CGen, ei ExprInfo, par_n, ab, n_ev uint, any0 bool, ext uint = ast.NO):
@@ -254,7 +254,7 @@ _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
  if bid in BI_ASSERT,BI_TRAP:
   m=g.eb.len
   if bid==BI_ASSERT: _a_eb(g,ex,0,T_BOOL)
-  if g.debug: cgen_trap.note(g,ex.line)
+  if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
   if bid==BI_ASSERT {w(g,"if(!(");eb_flush(g,m);w(g,"))")}
   cgen_trap.raise_trap(g,if bid==BI_ASSERT: 1 else: 4,ex.file,ex.line)
   return

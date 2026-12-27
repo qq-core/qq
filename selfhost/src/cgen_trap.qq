@@ -10,9 +10,10 @@ pkg contract(g *CGen, post bool) uses alloc mem:
   if post { if !g.con.need_ens(fid, i, g.release, g.unchecked): continue }
   elif !g.con.need_req(fid, i, g.release, g.unchecked): continue
   eid = g.sm.ctx.ids[start + i]; line = g.sm.ctx.exprs[eid].line
-  if g.has_lines(): mark(g,file,line)
   if g.trace: diff_trace.c_emit_line(g, line)
   m = g.eb.len; cval.emit_expr(g, eid)
+  // A successful check inside the predicate can change the current line.
+  if g.has_lines(): mark(g,file,line)
   w(g,"if(!(");eb_flush(g,m);w(g,"))")
   raise_trap(g,if post: 3 else: 2,file,line)
 
@@ -61,7 +62,17 @@ pkg bounds(g *CGen,ex ast.Expr,delayed bool=false) uses alloc mem:
  if delayed {ewu(g,v);ewb(g,',')}
  else {wu(g,v);wb(g,',')}
 
+// Finish operands before assigning the check's source line. Buffered expressions
+// can become macro arguments, where C11 does not permit a #line directive.
+pkg checked_temp(g *CGen,eid,ty,start uint) uses alloc mem:
+ if g.has_lines():
+  ex=g.sm.ctx.exprs[eid]
+  emit_line_dir(g,ex.file,ex.line)
+ id=cframe.temp_lhs(g,ty,false)
+ eb_flush(g,start);w(g,";\n");ew_tm(g,id)
+
 pkg division(g *CGen,sg bool,op uint,tc,ic str,file,line uint,delayed bool) uses alloc mem:
+ if !delayed&&g.has_lines(): emit_line_dir(g,file,line)
  fn_=cgen.division(g,sg,op)
  active=g.debug||g.traps.on
  id=if g.traps.on: cgen_release_traps.add(&g.traps,0x10,file,line) else: line
@@ -74,7 +85,8 @@ pkg leave(g *CGen) uses alloc mem:
  if g.need_trap: w(g,"qq_top=qq_here.prev;\n")
 
 pkg note(g *CGen,line uint) uses alloc mem:
- if g.need_trap&&line!=0&&g.cur_fn!=ast.NO:
+ // Global initializers own a frame too.
+ if g.need_trap&&line!=0:
   w(g,"qq_here.line="); wu(g,line); wb(g,';')
 
 pkg mark(g *CGen,file,line uint) uses alloc mem:

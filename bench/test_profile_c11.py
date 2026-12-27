@@ -31,6 +31,21 @@ COMPACT = "qq trap 0x01 (assert) at probe.qq:8\n"
 TRACE = "qq trap 0x01 (assert)\n  in main (probe.qq:8)\n"
 
 
+def backtrace(exe, stop, args=""):
+    if not shutil.which("gdb"):
+        print("SKIP C11 unwind, gdb unavailable")
+        return
+    cmd = ["gdb", "-nx", "-q", "-batch", "-ex", "set debuginfod enabled off",
+           "-ex", f"break {stop}", "-ex", f"run {args}", "-ex", "bt", exe]
+    result = subprocess.run(cmd, cwd=exe.parent, text=True, capture_output=True, timeout=20)
+    if "ptrace: Operation not permitted" in result.stderr:
+        print("SKIP C11 unwind, ptrace unavailable")
+        return
+    frames = [s for s in result.stdout.splitlines() if s.startswith("#")]
+    assert result.returncode == 0 and frames, result
+    return frames
+
+
 def check_unwind(exe):
     if not sys.platform.startswith("linux"):
         return
@@ -40,20 +55,66 @@ def check_unwind(exe):
         assert leaf, symbols
         where = subprocess.check_output(["addr2line", "-e", exe, leaf[1]], text=True, timeout=10)
         assert "probe.qq:2" in where, where
-    if not shutil.which("gdb"):
-        print("SKIP mixed callback unwind, gdb unavailable")
+    frames = backtrace(exe, "probe.qq:2")
+    if not frames:
         return
-    cmd = ["gdb", "-nx", "-q", "-batch", "-ex", "set debuginfod enabled off",
-           "-ex", "break probe.qq:2", "-ex", "run", "-ex", "bt", exe]
-    result = subprocess.run(cmd, cwd=exe.parent, text=True, capture_output=True, timeout=20)
-    if "ptrace: Operation not permitted" in result.stderr:
-        print("SKIP mixed callback unwind, ptrace unavailable")
-        return
-    frames = [s for s in result.stdout.splitlines() if s.startswith("#")]
-    assert result.returncode == 0 and len(frames) >= 5, result
+    assert len(frames) >= 5, frames
     for frame, site in zip(frames, ("probe.qq:2", "bridge.c:", "probe.qq:3", "bridge.c:", "probe.qq:4")):
         assert site in frame, frames
     print("PASS mixed qq and C callback unwind")
+
+
+def check_locations(qq, root, settings):
+    src = root / "src/checks.qq"
+    exe = root / "checks"
+    # A successful inner check must leave the failed predicate and initializer at their own locations.
+    src.write_text("""probe(s str) uint req (s.len>0&&
+ s[0]==0):
+ 1
+mut x=(1+
+ probe("a"))
+main() uses io state:
+ print_u(x)
+""")
+    cmd = [qq, "build", "-t", "native", "-o", exe, "src/checks.qq"]
+    subprocess.run([*cmd, "--release", "-g"], cwd=root, env=settings, check=True, timeout=60)
+    err = subprocess.run([exe], text=True, capture_output=True, timeout=10)
+    expected = "qq trap 0x02 (req)\n  in probe (checks.qq:1)\n  in <init> (checks.qq:5)\n"
+    assert (err.returncode, err.stdout, err.stderr) == (1, "", expected), err
+    if not sys.platform.startswith("linux"):
+        return
+    # A checked expression can reach a callback macro. Directives in an argument are undefined in C11.
+    src.write_text("""read(x uint) uint: x+11
+main() uses io:
+ n=args_len()
+ f fn(uint) uint=read
+ assert(n==1||
+  10/(n-1)==10)
+ print_u(f(
+  100/n))
+""")
+    data = root / "checks.c"
+    subprocess.run([qq, "build", "-t", "c11", "--profile", "-o", data, src], cwd=root, env=settings,
+                   check=True, timeout=60)
+    subprocess.run([settings["QQ_CLANG"], "-std=c11", "-pedantic-errors", "-O3", data, "-o", exe],
+                   cwd=root, check=True, timeout=60)
+    assert subprocess.check_output([exe], timeout=10) == b"111\n"
+    # Stop inside the reporter so the test covers the actual failing call after optimization.
+    src.write_text("""main() uses io:
+ n=args_len()
+ if n==1: print_u("z"[n] as uint)
+ elif n==2: print_u("z"[..n].len)
+ else: print_u(
+  4/(n-3))
+""")
+    subprocess.run([*cmd, "--profile"], cwd=root, env=settings, check=True, timeout=60)
+    for args, line in (("", 3), ("a", 4), ("a b", 6)):
+        frames = backtrace(exe, ".qq.fail", args)
+        if not frames:
+            return
+        site = next((frame for frame in frames if "checks.qq:" in frame), "")
+        assert re.search(rf"checks\.qq:{line}\b", site), frames
+    print("PASS optimized native check locations and nested initializer frames")
 
 
 def library(qq, root, settings):
@@ -135,6 +196,7 @@ def suite(qq, root, clang):
             if flags == ["--profile"]:
                 check_unwind(exe)
     print("PASS optimized C11 frame flags, symbols and trap diagnostics")
+    check_locations(qq, root, settings)
     library(qq, root, settings)
 
 

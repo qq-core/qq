@@ -35,8 +35,7 @@ pkg emit(g *CGen, eid, lhs, rhs, ty uint) bool uses alloc mem:
  if widen: ewb(g, ')')
  if m.checked:
   // Preserve the read and the trap before any later operand can change an index or the bytes.
-  id = cframe.temp_lhs(g, ty, false)
-  eb_flush(g, start); w(g, ";\n"); ew_tm(g, id)
+  cgen_trap.checked_temp(g,m.first.ieid,ty,start)
  true
 
 pkg helpers(g *CGen) uses alloc mem:
