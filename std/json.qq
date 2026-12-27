@@ -280,7 +280,7 @@ ObjIter._next_span<R>() R:
  if p>=n||s[p]!='"' {_fail();return if R.kind=="bool": false else: none}
  start=p+1
  if n>=8&&n-start>=3:
-  w=jx.pair_window(s,start)
+  w=if start<=n-8: scan.u64_at(s,start) else: jx.pair_window(s,start)
   m=(jx.str_marks(w)|w)&_SWAR_HIGH
   shift=ctz(m|0x8000_0000_0000_0000)&56
   e=0

@@ -45,3 +45,11 @@ test "JSON raw and unsigned reads share cursor and error state":
    e=it.next_span_with_u64() else trap()
    assert(src[e.0..e.1]=="e"&&e.4==3&&it.ok())
   assert(it.next()==none&&it.next_span_with_u64()==none)
+
+test "JSON never treats the opening quote and a leading colon as an empty member name":
+ for doc in ["  {\":x1}","{\":x12345}","{\":x1,\"b\":2}"]:
+  raw=json.obj_iter(doc)
+  typed=json.obj_iter(doc)
+  assert(raw.next()==none&&!raw.ok())
+  assert(typed.next_span_with_u64()==none&&!typed.ok())
+  assert(json.obj_get_pair(doc,"","b")==none)
