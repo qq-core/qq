@@ -1,0 +1,82 @@
+import ast;import chk;import cgen;import lex;import mir_c11;import prs;import tys;import std/str
+
+test "C11 packs intermediates while preserving the scalar schedule":
+ src=r"reversed(s str,i,n uint) uint:
+ if i>s.len||s.len-i<5: return 7
+ v=((s[i+4] as uint)<<24)|((s[i+3] as uint)<<16)|((s[i+2] as uint)<<8)|(s[i+1] as uint)
+ if v==n: return 1
+ if v>n: return v+n
+ v-n
+
+big(s str,i,n uint) uint:
+ if i>s.len||s.len-i<11: return 7
+ v=((s[i+10] as uint)|((s[i+9] as uint)<<8)|((s[i+8] as uint)<<16)|((s[i+7] as uint)<<24)|
+    ((s[i+6] as uint)<<32)|((s[i+5] as uint)<<40)|((s[i+4] as uint)<<48)|((s[i+3] as uint)<<56))
+ v+n
+
+ordered(s str,i,n uint) uint:
+ if i>s.len||s.len-i<4: return 7
+ a=s[i] as uint
+ q=17/n
+ v=a|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
+ v^q
+
+shared(s str,i,n uint) uint:
+ if i>s.len||s.len-i<4: return 7
+ a=s[i] as uint
+ v=a|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
+ v+a+n
+
+multiple(s str,i,n uint) uint:
+ if n==0:
+  if i>s.len||s.len-i<4: return 7
+  v=(s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
+  return v+1
+ if n==1:
+  if i>s.len||s.len-i<4: return 7
+  v=(s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
+  return v^1
+ if i>s.len||s.len-i<4: return 7
+ (s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
+
+two(s str,i,n uint) uint:
+ if i>s.len||s.len-i<8: return 7
+ a=(s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
+ b=(s[i+4] as uint)|((s[i+5] as uint)<<8)|((s[i+6] as uint)<<16)|((s[i+7] as uint)<<24)
+ (a+b)^n
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="spans.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"spans",0,tokens)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for stripped in [false,true]: _select(&sm,stripped)
+
+_select(sm *tys.Sema,stripped bool) uses alloc:
+ g=cgen.CGen{sm=sm out=str.buf_new() release=true}
+ g.traps.on=!stripped
+ assert(mir_c11.select(&g,0))
+ assert(str.contains(g.out.as_str(),"qq_pack=((uint64_t)qq_bytes[1])"))
+ assert(str.contains(g.out.as_str(),"qq_bytes[4]<<24"))
+ a=g.out.len
+ assert(mir_c11.select(&g,1))
+ b=g.out.as_str()[a..]
+ assert(str.contains(b,"qq_pack=((((uint64_t)qq_bytes[6])"))
+ assert(str.contains(b,"qq_bytes[3]<<24))<<32)+(")&&!str.contains(b,"qq_le32("))
+ a=g.out.len
+ for fid in [2,3]: assert(mir_c11.select(&g,fid))
+ assert(!str.contains(g.out.as_str()[a..],"qq_pack"))
+ if stripped: assert(g.traps.sites.len==0)
+ else: assert(g.traps.sites.len==1&&g.traps.sites[0].code==16)
+ a=g.out.len
+ assert(mir_c11.select(&g,4))
+ b=g.out.as_str()[a..]
+ i=str.find(b,"qq_pack=((uint64_t)qq_bytes[") else {assert(false);return}
+ assert(str.contains(b[i+1..],"qq_pack=((uint64_t)qq_bytes["))
+ assert(str.contains(b,"return qq_le32("))
+ a=g.out.len
+ assert(mir_c11.select(&g,5))
+ b=g.out.as_str()[a..]
+ i=str.find(b,"qq_pack=((uint64_t)qq_bytes[0])") else {assert(false);return}
+ assert(str.contains(b[i+1..],"qq_pack=((uint64_t)qq_bytes[4])"))

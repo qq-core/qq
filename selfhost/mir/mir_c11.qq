@@ -17,7 +17,8 @@ struct Emit:
  bindings Vec<Binding>
  base uint
  sites Vec<uint>
-Emit.close() uses alloc {out.close();bindings.close();sites.close()}
+ spans Vec<mir_combine.Span>
+Emit.close() uses alloc {out.close();bindings.close();sites.close();spans.close()}
 Emit.move(src,dst uint) uses alloc: out.push(f"r[{dst}]=r[{src}];\n")
 Emit.jump(target,next uint) uses alloc: out.push(f"goto b{target};\n")
 
@@ -44,6 +45,17 @@ Emit.index(y uint,literal ?uint) uses alloc:
 
 Emit.product(dst uint,s Step,add uint,k ?uint,sub bool) bool: false
 Emit.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
+ if spans.len!=0:
+  i=spans.len-1
+  if inst>=spans[i].first:
+   if inst==spans[i].first:
+    load_span(spans[i],s.x,s.y,literal)
+    return true
+   if inst==spans[i].last:
+    out.push(f"r[{s.dst}]=qq_pack;\n")
+    _=spans.pop()
+    return true
+   if spans[i].contains(inst): return true
  if v.op==LIT: out.push(f"r[{s.dst}]={v.x}ULL;\n")
  elif v.op==SHR_IMM: out.push(f"r[{s.dst}]=r[{s.x}]>>{v.y};\n")
  elif v.op==LOW_BITS: out.push(f"r[{s.dst}]=r[{s.x}]&{(1<<v.y)-1}ULL;\n")
@@ -82,6 +94,11 @@ Emit.start(m const *Mir,p const *Plan,order const *mir_flow.Layout) bool uses al
  t=m.blocks[order.id(last)].term
  if last>1&&t.kind==JUMP&&order.rank(t.yes.target)<last: latch=last
  out.push(f"uint64_t r[{p.regs+p.slots+1}];\n")
+ for i..m.blocks[0].params:
+  if m.code[i].ty!=TEXT: continue
+  _spans(m,p,order)
+  break
+ if spans.len!=0: out.push("const uint8_t *qq_bytes;uint64_t qq_pack;\n")
  true
 Emit.argument(i,ty,dst uint) uses alloc:
  if direct:
@@ -103,7 +120,7 @@ Emit.result(src uint) uses alloc:
  else: out.push(f"*out=r[{src}];return 0;\n")
 Emit.condition(src,target uint) uint uses alloc {out.push(f"if(r[{src}])");arm(target)}
 Emit.otherwise(mark uint) bool uses alloc {out.push("}\n");true}
-Emit.finish() bool: true
+Emit.finish() bool: spans.len==0
 Emit.append(buf *str.Buf,fid uint) uses alloc:
  // The entry jumps explicitly. Put a final loop latch before the
  // header so a C optimizer can simplify the inner join first.
@@ -209,6 +226,71 @@ _checked_pack(g *cgen.CGen,m const *Mir,roots const []uint) bool uses alloc:
   if read.width==0||!read.checked||!(read.first.bkind in tys.K_SLICE,tys.K_STR,tys.K_BYTES): continue
   if _checked_lane(g.sm,id,checks[..]): return true
  false
+
+// An omitted lane may only feed the assembled result. The layout's
+// last uses include spills and edge copies. Within the span, check
+// that every remaining read still has its original value.
+_safe_span(m const *Mir,p const *Plan,k mir_combine.Span,last const []uint,missing *Vec<uint>) bool:
+ tag=k.last+1
+ for id in k.first..tag:
+  v=m.code[id];s=p.steps[id]
+  if s.save!=ABSENT:
+   if missing[s.dst]==tag: return false
+   missing[s.save]=0
+  if id==k.last: return true
+  if k.contains(id):
+   if last[id]>k.last: return false
+   missing[s.dst]=tag
+   continue
+  n=arity(v.op)
+  if (n>0&&missing[s.x]==tag)||(n>1&&missing[s.y]==tag): return false
+  missing[s.dst]=0
+ false
+
+// Collect in reverse layout order so the emitter can consume one span
+// at a time. A later root takes priority over its own subexpressions.
+Emit._spans(m const *Mir,p const *Plan,order const *mir_flow.Layout) uses alloc:
+ use missing=vec.new<uint>()
+ pos=m.blocks.len
+ while pos!=0:
+  pos--
+  b=m.blocks[order.id(pos)]
+  if direct:
+   if tail=mir_combine.read(m,b):
+    if tail.width in 4,8: continue
+  id=b.end
+  first=b.first+b.params
+  while id>first:
+   id--
+   if b.term.kind==RET&&b.term.value==id: continue
+   k=mir_combine.span(m,id) else continue
+   if k.first<first: continue
+   if missing.len==0: missing.grow_zeros(p.regs+p.slots)
+   if !_safe_span(m,p,k,order.last[..],&missing): continue
+   spans.push(k)
+   id=k.first
+
+// The first lane uses index+anchor. Recover the common index so the
+// C compiler can use one address and constant byte displacements.
+Emit.load_span(k mir_combine.Span,view,idx uint,literal ?uint) uses alloc:
+ out.push(f"qq_bytes=text[r[{view}]].data+(");index(idx,literal)
+ if k.anchor!=0: out.push(f"-{k.anchor}ULL")
+ out.push(");\nqq_pack=")
+ if k.read.big&&k.read.width==8:
+  // Independent halves let C compilers combine reads without requiring
+  // a byte swap after assembling an unaligned 64-bit value.
+  out.push("((");pack_lanes(k.read,4,8);out.push(")<<32)+(")
+  pack_lanes(k.read,0,4);out.push_byte(')')
+ else: pack_lanes(k.read,0,k.read.width)
+ out.push(";\n")
+
+Emit.pack_lanes(k mir_combine.Read,first,end uint) uses alloc:
+ for i in first..end:
+  if i!=first: out.push_byte('|')
+  lane=if k.big: k.width-1-i else: i
+  out.push("((uint64_t)qq_bytes[");out.push_u64(k.offset+lane);out.push_byte(']')
+  if i!=first: out.push(f"<<{8*(i-first)}")
+  out.push_byte(')')
 
 struct Pack{}
 Pack.terminal(g *Emit,m const *Mir,p const *Plan,b Block) bool uses alloc:

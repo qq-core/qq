@@ -1,8 +1,16 @@
-/// Combine a returned integer assembled from adjacent bytes of one view.
-/// Only the emitter calls this after replaying the graph and allocation.
+/// Find integers assembled from adjacent bytes of one checked view.
 import ast;import mir_ir.*
 
 struct Read: view,index,offset,width uint,big bool
+
+_offset(m const *Mir,id uint) ?(uint,uint):
+ ix=m.code[id]
+ if ix.op!=ast.BO_ADD: return (id,0)
+ y=m.code[ix.y]
+ if y.op==LIT: return (ix.x,y.x)
+ x=m.code[ix.x]
+ if x.op==LIT: return (ix.y,x.x)
+ none
 
 struct Lanes:
  view,index,seen,count,visits uint
@@ -22,23 +30,16 @@ Lanes.walk(m const *Mir,id uint) bool:
   pos=shift.x>>3
   v=m.code[v.x]
  if v.op!=INDEX||v.proof!=GUARD||seen&(1<<pos)!=0: return false
- i=v.y
- ix=m.code[i]
- off=0
- if ix.op==ast.BO_ADD:
-  i=ix.x;delta=m.code[ix.y]
-  if delta.op!=LIT {i=ix.y;delta=m.code[ix.x]}
-  if delta.op!=LIT: return false
-  off=delta.x
+ i,off=_offset(m,v.y) else return false
  if count==0 {view=v.x;index=i}
  if v.x!=view||i!=index: return false
  offsets[pos]=off;seen|=1<<pos;count++
  true
 
-read(m const *Mir,b Block) ?Read:
- if b.term.kind!=RET||m.code[b.term.value].op!=ast.BO_OR: return none
+_shape(m const *Mir,id uint) ?Read:
+ if m.code[id].op!=ast.BO_OR: return none
  lanes=Lanes{}
- if !lanes.walk(m,b.term.value): return none
+ if !lanes.walk(m,id): return none
  n=lanes.count
  if !(n in 2,4,8)||lanes.seen!=(1<<n)-1: return none
  big=lanes.offsets[0]>lanes.offsets[n-1]
@@ -49,8 +50,50 @@ read(m const *Mir,b Block) ?Read:
  if start>v.offset_limit||n-1>v.offset_limit-start: return none
  for i..n:
   if lanes.offsets[if big: n-i-1 else: i]!=start+i: return none
- // Replacing the entire block must preserve the first failing check.
- for id in b.first+b.params..b.end:
-  ins=m.code[id]
-  if effect(ins.op)||(can_trap(ins.op)&&ins.proof==CHECKED): return none
  Read{view=lanes.view index=lanes.index offset=start width=n =big}
+
+_clear(m const *Mir,first,end uint) bool:
+ for id in first..end:
+  ins=m.code[id]
+  if effect(ins.op)||(can_trap(ins.op)&&ins.proof==CHECKED): return false
+ true
+
+read(m const *Mir,b Block) ?Read:
+ if b.term.kind!=RET: return none
+ k=_shape(m,b.term.value) else return none
+ // Replacing the entire block must preserve the first failing check.
+ if !_clear(m,b.first+b.params,b.end): return none
+ k
+
+pkg struct Span:
+ read Read
+ first,last,anchor,members uint
+
+pkg Span.contains(id uint) bool:
+ id>=first&&id<=last&&(members&(1<<(last-id)))!=0
+
+// The match bounds this walk to eight lanes. Leave sparse spans to the
+// scalar emitter so the set of replaced instructions fits in one word.
+_members(m const *Mir,id,last uint) uint:
+ if last-id>=64: return 0
+ bit=1<<(last-id)
+ v=m.code[id]
+ if !(v.op in ast.BO_OR,ast.BO_SHL): return bit
+ x=_members(m,v.x,last)
+ if x==0: return 0
+ if v.op==ast.BO_SHL: return bit|x
+ y=_members(m,v.y,last)
+ if y==0: return 0
+ bit|x|y
+
+pkg span(m const *Mir,id uint) ?Span:
+ v=m.code[id]
+ if v.op!=ast.BO_OR||(m.code[v.x].op!=ast.BO_OR&&m.code[v.y].op!=ast.BO_OR): return none
+ k=_shape(m,id) else return none
+ if !(k.width in 4,8): return none
+ members=_members(m,id,id)
+ if members==0: return none
+ first=id-(63-clz(members))
+ if !_clear(m,first,id): return none
+ _,anchor=_offset(m,m.code[first].y) else return none
+ Span{read=k =first last=id =anchor =members}
