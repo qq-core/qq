@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify direct release artifacts for whole programs and standard library workloads."""
+"""Verify direct and MIR artifacts for whole programs and standard library workloads."""
 import argparse
 from contextlib import closing
 import gzip
@@ -27,6 +27,8 @@ from stdlib_cases.png_gzip_tar import cases_png_gzip_tar
 from stdlib_cases.serde_containers import cases_serde_containers
 from stdlib_cases.text_formats_w2 import cases_text_formats_w2
 from stdlib_cases.wave3 import cases_wave3
+from test_x64_mixed_params import EXPECTED as MIXED_OUTPUT, SOURCE as MIXED_SOURCE
+from verify_output import parse_elf64_text
 from verify_receipts import build_probe, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +36,9 @@ NATIVE = (*TARGETS, "x86_64-windows", "aarch64")
 PORTABLE = (*NATIVE, "wasm32")
 WASI = "wasm32-wasi"
 ATOMIC_SOURCE = "bench/sync_atomic.qq"
+# Exercise success, failure, wide offsets and the atomic fallback in the dev profile too.
+DEV_MIR = {"bench/apps/gzip/main.qq", "bench/apps/terrain/terrain.qq", "bench/fs_wide_seek.qq", ATOMIC_SOURCE,
+           MIXED_SOURCE}
 # These cases use mutexes or directory operations missing from the WASI runtime.
 NO_WASI = {"fs_path_os_io_adversarial_w2", "context_chain_w3", "bufio_adversarial_w3", "glob_adversarial_w3"}
 HOSTED = (*PORTABLE, WASI)
@@ -138,6 +143,7 @@ def programs(tmp):
         if kind == "app":
             folder.mkdir()
         yield kind, source, targets, app_samples(folder, source) if kind == "app" else ()
+    yield "abi", MIXED_SOURCE, (*TARGETS, WASI), (Sample((), MIXED_OUTPUT),)
     folder = tmp / "fs_wide_seek"
     folder.mkdir()
     (folder / "wide-seek-input").write_bytes(b"abcdefghijk")
@@ -154,6 +160,28 @@ def programs(tmp):
             source.write_text(case.source(sandbox), encoding="utf-8")
             targets = PORTABLE if case.name in NO_WASI else HOSTED
             yield "std", source, targets, (Sample(case.args, b"OK\n", sandbox=sandbox),)
+
+
+def mixed_bounds(target, release):
+    if target == WASI:
+        trap = b"qq trap 0x00000005\n"
+    elif release:
+        site, = (n for n, line in enumerate(MIXED_SOURCE.read_bytes().splitlines(), 1) if b"text[i]" in line)
+        trap = f"qq trap 0x05 (bounds) at {MIXED_SOURCE.name}:{site}\n".encode()
+    else:
+        trap = b"qq trap 0x05\n"
+    return Sample(("bounds",), stderr=trap, status=1)
+
+
+def configurations(source, targets, fixture, live):
+    for target in targets:
+        atomic = source == ATOMIC_SOURCE and target in ("aarch64-linux", "aarch64")
+        dev = atomic or source == MIXED_SOURCE or (target == "x86_64-linux" and source in DEV_MIR)
+        for release in ((False, True) if dev else (True,)):
+            samples = fixture if target in live else ()
+            if samples and source == MIXED_SOURCE:
+                samples = (*samples, mixed_bounds(target, release))
+            yield target, release, samples
 
 
 def check_server(command, cwd):
@@ -234,8 +262,9 @@ def kernel_data():
 def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=None, probe=None,
            release=True):
     with tempfile.TemporaryDirectory() as td:
-        checked = output if output is not None else Path(td) / "checked"
-        plain = Path(td) / "plain"
+        work = Path(td).resolve()
+        checked = output if output is not None else work / "checked"
+        plain = work / "plain"
         cmd = [qq, "build", *(["--release"] if release else []), "-t", target, source]
         if target == "riscv32-raw":
             cmd += ["--freestanding", "--stack-limit", "4096"]
@@ -277,13 +306,32 @@ def source_facts(proof, reference, source, target):
 
 
 def check_mir(qq, source, target, direct, *, output=None, samples=(), probe=None):
-    proof, selected = verify(qq, source, target, mir=True, output=output, samples=samples, probe=probe)
+    proof, selected = verify(qq, source, target, mir=True, output=output, samples=samples, probe=probe,
+                             release=direct["release"])
     if not selected and proof != direct:
-        raise ValueError("MIR fallback changed the release artifact or its verification receipt")
+        raise ValueError("MIR fallback changed the artifact or its verification receipt")
     if any(proof[key] != direct[key] for key in SOURCE_FACTS):
         raise ValueError("MIR selection changed source, bounds or reachability facts")
     # A selected body can have the same encoding. Require distinct output somewhere in each suite.
     return selected, proof["artifact_sha256"] != direct["artifact_sha256"]
+
+
+def elf_text(path):
+    image = path.read_bytes()
+    offset, size = parse_elf64_text(image)
+    if not size or offset + size > len(image):
+        raise ValueError(f"invalid .text range in {path}")
+    return image[offset:offset + size]
+
+
+def x64_pair(qq, source, samples, probe, release):
+    with tempfile.TemporaryDirectory() as td:
+        work = Path(td).resolve()
+        direct, mir = work / "direct", work / "mir"
+        proof, _ = verify(qq, source, "x86_64-linux", output=direct, samples=samples, probe=probe, release=release)
+        selected, changed = check_mir(qq, source, "x86_64-linux", proof, output=mir, samples=samples, probe=probe)
+        # An ELF metadata change alone does not demonstrate different machine code.
+        return proof, selected, changed and elf_text(direct) != elf_text(mir)
 
 
 def main():
@@ -304,12 +352,14 @@ def main():
         wasmtime = Path(exe).resolve()
     live = (WASI,) if wasmtime else TARGETS if args.run_linux else ()
     count = fallback = executed = runs = atomic_dev = 0
-    changed = set()
+    changed = {True: set(), False: set()}
+    dev_sources = set()
     exercised = set()
     with tempfile.TemporaryDirectory() as td:
         direct = direct_runner("x86_64-linux", ROOT) == ()
-        probe = build_probe(qq, ROOT, Path(td), os.environ, direct=direct)
-        for kind, source, targets, fixture in programs(Path(td)):
+        work = Path(td).resolve()
+        probe = build_probe(qq, ROOT, work, os.environ, direct=direct)
+        for kind, source, targets, fixture in programs(work):
             if wasmtime:
                 if WASI not in targets:
                     continue
@@ -321,37 +371,46 @@ def main():
                     targets = tuple(target for target in targets if target not in ("aarch64", WASI))
             if live and kind != "example" and (not fixture or not set(live).issubset(targets)):
                 raise ValueError(f"incomplete runtime coverage for {source}")
-            reference = None
-            for target in targets:
-                samples = fixture if target in live else ()
+            references = {}
+            for target, release, samples in configurations(source, targets, fixture, live):
                 try:
-                    if source == ATOMIC_SOURCE and target in ("aarch64-linux", "aarch64"):
-                        verify(qq, source, target, samples=samples, probe=probe, release=False)
-                        atomic_dev += 1
-                        if samples:
-                            executed += 1
-                            runs += len(samples)
-                    proof, _ = verify(qq, source, target, samples=samples, wasmtime=wasmtime, probe=probe)
-                    reference = source_facts(proof, reference, source, target)
                     if target == "x86_64-linux":
-                        selected, different = check_mir(qq, source, target, proof, samples=samples, probe=probe)
-                        count += 1
+                        proof, selected, different = x64_pair(qq, source, samples, probe, release)
+                        binaries = 2
                         if different:
-                            changed.add(kind)
+                            changed[release].add(kind)
+                        if not release:
+                            dev_sources.add(source)
                         elif not selected:
                             fallback += 1
+                    else:
+                        proof, _ = verify(qq, source, target, samples=samples, wasmtime=wasmtime,
+                                          probe=probe, release=release)
+                        binaries = 1
+                        if not release and source == ATOMIC_SOURCE:
+                            atomic_dev += 1
+                    if source == MIXED_SOURCE and not proof["bounds_retained"]:
+                        raise ValueError("missing bounds check on the overflow argument")
+                    references[release] = source_facts(proof, references.get(release), source, target)
+                    if release:
+                        count += binaries
                     if samples:
                         exercised.add((kind, target))
-                        binaries = 2 if target == "x86_64-linux" else 1
                         executed += binaries
                         runs += binaries * len(samples)
-                except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as exc:
-                    raise RuntimeError(f"{source} {target} verification failed") from exc
-                count += 1
-    if not wasmtime and changed != {"app", "std"}:
-        raise ValueError(f"incomplete MIR coverage: changed {sorted(changed)}, fallback {fallback}")
+                except (AssertionError, OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
+                    profile = "release" if release else "dev"
+                    raise RuntimeError(f"{source} {target} {profile} verification failed") from exc
+    if not wasmtime:
+        if missing := DEV_MIR - dev_sources:
+            raise ValueError(f"missing dev MIR pairs: {sorted(map(str, missing))}")
+        for release, kinds in changed.items():
+            if missing := {"app", "std"} - kinds:
+                profile = "release" if release else "dev"
+                raise ValueError(f"no distinct {profile} MIR machine code for {sorted(missing)}")
+        print(f"PASS {len(dev_sources)} x86-64 dev pairs match ordinary builds and verifier counts")
     if live:
-        missing = {(kind, target) for kind in ("app", "std") for target in live} - exercised
+        missing = {(kind, target) for kind in ("app", "std", "abi") for target in live} - exercised
         if missing:
             raise ValueError(f"missing executions: {sorted(missing)}")
         print(f"PASS {runs} executions of {executed} verified binaries produced the expected output")
