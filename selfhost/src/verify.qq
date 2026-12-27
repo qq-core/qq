@@ -6,19 +6,19 @@ import verify_report: RepStats
 import verify_rel.*
 import verify_ip.*
 import verify_contract.*
-import verify_fields: is_sl_ty, scan_ex, scan_blk
+import verify_fields: is_sl_ty,scan_ex,scan_blk
 import verify_scan.*
 import verify_refine.*
 import verify_eval: eval_ex
 import verify_exec: exec_blk
 
 struct VerOpts:
- brief, no_tests, json, counts_only bool
+ brief,no_tests,json,counts_only bool
  smt_dir str
 
 struct VerRes:
- proved, disproved, unknown, assumed uint
- root_unknown, std_unknown, dependency_unknown uint
+ proved,disproved,unknown,assumed uint
+ root_unknown,std_unknown,dependency_unknown uint
  text,smt_failed_path str
 
 struct JoinAcc:
@@ -27,11 +27,11 @@ struct JoinAcc:
  live bool
 
 struct InvCtx:
- s, n, iv, elem, base uint
+ s,n,iv,elem,base uint
 
 struct DeferItem:
  is_use bool
- s, n, lid uint
+ s,n,lid uint
 
 struct SmtRead: goal,mask uint
 struct SmtPath: start,count,prior uint
@@ -41,102 +41,104 @@ struct Ver:
  sm *Sema
  opts VerOpts
  field_masks FieldMasks
- fid, addr_mask, fs_roots, smt_idx, par_mut_mask uint
- proved, disproved, unknown, assumed, elidable uint
- root_unknown, std_unknown, dependency_unknown uint
+ fid,addr_mask,fs_roots,smt_idx,par_mut_mask uint
+ proved,disproved,unknown,assumed,elidable uint
+ root_unknown,std_unknown,dependency_unknown uint
  root_mods Vec<bool>
- loop_def_base, fn_def_n, dst_lid, dst_ty, ind_nc, ind_mask uint
+ loop_def_base,fn_def_n,dst_lid,dst_ty,ind_nc,ind_mask uint
  fn_name str
- peek, want_obs, track_elid, div_only, assume_req, in_ind bool
- want_val, has_smt, fs_self, fs_len, has_sl, in_tail, tail_ok, req_exact bool
- if_val, ret_slen Val
+ peek,want_obs,track_elid,div_only,assume_req,in_ind bool
+ want_val,has_smt,fs_self,fs_len,has_sl,in_tail,tail_ok,req_exact bool
+ if_val,ret_slen Val
  inv_ctx InvCtx
- ind_cands, ret_rels Rel[8]
- ret_src_eid, ret_rel_n uint
+ ind_cands,ret_rels Rel[8]
+ ret_src_eid,ret_rel_n uint
  ip IpState
  con ConState
  fslots Vec<FSlot>
  inv_st Vec<uint>
  defers Vec<DeferItem>
- elid, fn_pure Vec<byte>
+ elid,fn_pure Vec<byte>
  elid_trail Vec<uint>
  obs Vec<Ob>
  fn_names Vec<str>
  pc,pm,spc Vec<uint>
- pn, pv, spn, spv Vec<bool>
+ pn,pv,spn,spv Vec<bool>
  smt_q Vec<SmtGoal>
  paths Vec<SmtPath>
  reads Vec<SmtRead>
  read_base uint
  epool Vec<Env>
 
-pkg ver_trunc(sm *Sema, v Val, tid uint) Val:
+pkg ver_trunc(sm *Sema,v Val,tid uint) Val:
  if v_empty_p(v): return v
- t = &sm.tys[tid]
- if t.kind == K_INT: v_trunc(v, t.a, t.flag)
- elif t.kind == K_BOOL: (if v.hi == 0: v_exact(0) elif v.lo > 0: v_exact(1) else: v_bool())
+ t=&sm.tys[tid]
+ if t.kind==K_INT: v_trunc(v,t.a,t.flag)
+ elif t.kind==K_BOOL: (if v.hi==0: v_exact(0) elif v.lo > 0: v_exact(1) else: v_bool())
  else: v
 
-pkg ver_cmp_sg(sm *Sema, ta uint, tb uint) uint:
- if !is_scalar(sm, ta) || !is_scalar(sm, tb): return 2
- if sm.is_int(ta) && sm.is_int(tb) && sm.is_signed(ta) != sm.is_signed(tb) && !sm.can_widen(ta, tb) && !sm.can_widen(tb, ta): return 2
- if sm.is_signed(sm.unify(ta, tb)): 1 else: 0
+pkg ver_cmp_sg(sm *Sema,ta uint,tb uint) uint:
+ if !is_scalar(sm,ta)||!is_scalar(sm,tb): return 2
+ if sm.is_int(ta)&&sm.is_int(tb)&&sm.is_signed(ta)!=sm.is_signed(tb)&&!sm.can_widen(ta,tb)&&!sm.can_widen(tb,ta):
+  return 2
+ if sm.is_signed(sm.unify(ta,tb)): 1 else: 0
 
-pkg ver_mk_goal(gl, e1 uint, e2=NO, sg bool=false, bits=64, hcl bool=false, cl=0, rl=NO, re=NO) SmtGoal:
+pkg ver_mk_goal(gl,e1 uint,e2=NO,sg bool=false,bits=64,hcl bool=false,cl=0,rl=NO,re=NO) SmtGoal:
  SmtGoal{=gl e1 e2 bits clen=cl ret_lid=rl ret_expr=re sg has_clen=hcl}
 
-pkg ver_env_new(v *Ver, nloc uint) Env uses alloc:
- ns = if v.fslots.len > 0: nloc * 2 + v.fslots.len elif v.has_sl: nloc * 2 else: nloc
- e = env_pop(&v.epool, nloc, v.fslots.len)
- e.vals.grow_fill(ns, v_top())
+pkg ver_env_new(v *Ver,nloc uint) Env uses alloc:
+ ns=if v.fslots.len > 0: nloc * 2+v.fslots.len elif v.has_sl: nloc * 2 else: nloc
+ e=env_pop(&v.epool,nloc,v.fslots.len)
+ e.vals.grow_fill(ns,v_top())
  e
 
-pkg ver_env_clone(v *Ver, e *Env) Env uses alloc:
- env_clone(&v.epool, e, v.fslots.len)
+pkg ver_env_clone(v *Ver,e *Env) Env uses alloc:
+ env_clone(&v.epool,e,v.fslots.len)
 
-pkg ver_env_put(v *Ver, e Env) uses alloc:
- if v.epool.len >= 32: return
+pkg ver_env_put(v *Ver,e Env) uses alloc:
+ if v.epool.len>=32: return
  v.epool.push(e)
 
-pkg ver_env_take(v *Ver, dst *Env, src Env) uses alloc:
- old = Env{}
- trust { memcpy((&old) as *byte, dst as const *byte, Env.size); *dst = src }
- ver_env_put(v, old)
+pkg ver_env_take(v *Ver,dst *Env,src Env) uses alloc:
+ old=Env{}
+ trust {memcpy((&old) as *byte,dst as const *byte,Env.size);*dst=src}
+ ver_env_put(v,old)
 
-pkg ver_env_join(a *Env, b *Env) uses alloc:
+pkg ver_env_join(a *Env,b *Env) uses alloc:
  if b.dead: return
- if !a.dead && a.rels.len == 0 && b.rels.len == 0 && a.offs.len == 0 && b.offs.len == 0 && a.sums.len == 0 && b.sums.len == 0:
-  n = a.vals.len
+ if !a.dead&&a.rels.len==0&&b.rels.len==0&&a.offs.len==0&&b.offs.len==0&&a.sums.len==0&&b.sums.len==0:
+  n=a.vals.len
   trust:
-   ap = a.vals.ptr; bp = b.vals.ptr
+   ap=a.vals.ptr;bp=b.vals.ptr
    for i..n:
-    if ap[i].lo != bp[i].lo || ap[i].hi != bp[i].hi || ap[i].slo != bp[i].slo || ap[i].shi != bp[i].shi || ap[i].tn.val != bp[i].tn.val || ap[i].tn.mask != bp[i].tn.mask:
-     ap[i] = v_join(ap[i], bp[i])
-  a.over = a.over || b.over; a.br = a.br || b.br; return
- env_join_into(a, b)
+    if (ap[i].lo!=bp[i].lo||ap[i].hi!=bp[i].hi||ap[i].slo!=bp[i].slo||ap[i].shi!=bp[i].shi||
+     ap[i].tn.val!=bp[i].tn.val||ap[i].tn.mask!=bp[i].tn.mask):
+     ap[i]=v_join(ap[i],bp[i])
+  a.over=a.over||b.over;a.br=a.br||b.br;return
+ env_join_into(a,b)
 
-pkg ver_push_pc(v *Ver, eid uint, neg bool) bool uses alloc:
- if !v.has_smt || v.peek || v.in_ind || eid == NO: return false
- w = Walk{}; emask(v.ctx, v.sm, eid, &w)
- v.pc.push(eid); v.pn.push(neg); v.pv.push(!w.vmem); v.pm.push(w.vmask)
+pkg ver_push_pc(v *Ver,eid uint,neg bool) bool uses alloc:
+ if !v.has_smt||v.peek||v.in_ind||eid==NO: return false
+ w=Walk{};emask(v.ctx,v.sm,eid,&w)
+ v.pc.push(eid);v.pn.push(neg);v.pv.push(!w.vmem);v.pm.push(w.vmask)
  true
 
-pkg ver_pop_pc(v *Ver, ok bool):
- if ok { _ = v.pc.pop(); _ = v.pn.pop(); _ = v.pv.pop(); _ = v.pm.pop() }
+pkg ver_pop_pc(v *Ver,ok bool):
+ if ok {_=v.pc.pop();_=v.pn.pop();_=v.pv.pop();_=v.pm.pop()}
 
 pkg ver_pv_snap(v *Ver) uint:
- if !v.has_smt || v.in_ind: return 0
- m = 0; n = umin(v.pv.len, 64)
- for i..n { if v.pv[i]: m |= 1 << i }
+ if !v.has_smt||v.in_ind: return 0
+ m=0;n=umin(v.pv.len,64)
+ for i..n {if v.pv[i]: m|=1 <<i}
  m
 
-pkg ver_pv_rest(v *Ver, m uint):
- if v.has_smt && !v.in_ind:
-  for i..v.pv.len: v.pv[i] = i < 64 && ((m & (1 << i)) != 0)
+pkg ver_pv_rest(v *Ver,m uint):
+ if v.has_smt&&!v.in_ind:
+  for i..v.pv.len: v.pv[i]=i < 64&&((m & (1 <<i))!=0)
 
-pkg ver_pv_kill(v *Ver, mask uint):
- if v.has_smt && !v.peek && !v.in_ind && mask != 0:
-  for i..v.pv.len { if v.pv[i] && (v.pm[i] & mask) != 0: v.pv[i] = false }
+pkg ver_pv_kill(v *Ver,mask uint):
+ if v.has_smt&&!v.peek&&!v.in_ind&&mask!=0:
+  for i..v.pv.len {if v.pv[i]&&(v.pm[i] & mask)!=0: v.pv[i]=false}
   for i in v.read_base..v.reads.len:
    if (v.reads[i].mask & mask)!=0: v.reads[i].mask=0
 
@@ -159,163 +161,164 @@ _prior_read(v *Ver,ix,ba uint) uint:
   if v.sm.einfo[g.e1].r1==ii.r1&&v.sm.einfo[g.e2].r1==bi.r1: return r.goal
  NO
 
-pkg ver_forget_loc_fs(v *Ver, e *Env, lid uint, keep_len bool):
- if (v.field_masks.roots & (1 << lid)) == 0: return
+pkg ver_forget_loc_fs(v *Ver,e *Env,lid uint,keep_len bool):
+ if (v.field_masks.roots & (1 <<lid))==0: return
  for j..v.fslots.len:
-  fs = &v.fslots[j]
-  if keep_len && fs.is_len && !fs.is_mem: continue
-  if (fs.kind in FK_LOC_F, FK_LOC_FF) && fs.root == lid: env_forget(e, e.nloc * 2 + j)
+  fs=&v.fslots[j]
+  if keep_len&&fs.is_len&&!fs.is_mem: continue
+  if (fs.kind in FK_LOC_F,FK_LOC_FF)&&fs.root==lid: env_forget(e,e.nloc * 2+j)
 
-pkg ver_kill_loc(v *Ver, e *Env, lid uint, keep_len bool):
- if lid >= e.nloc { e.over = true; return }
- if lid < 64: v.par_mut_mask |= 1 << lid
- env_forget(e, lid)
- if !keep_len && e.nloc + lid < e.vals.len: env_forget(e, e.nloc + lid)
- ver_forget_loc_fs(v, e, lid, keep_len)
- if v.has_smt: ver_pv_kill(v, 1 << lid)
+pkg ver_kill_loc(v *Ver,e *Env,lid uint,keep_len bool):
+ if lid>=e.nloc {e.over=true;return}
+ if lid < 64: v.par_mut_mask|=1 <<lid
+ env_forget(e,lid)
+ if !keep_len&&e.nloc+lid < e.vals.len: env_forget(e,e.nloc+lid)
+ ver_forget_loc_fs(v,e,lid,keep_len)
+ if v.has_smt: ver_pv_kill(v,1 <<lid)
 
-_havoc_mask(v *Ver, e *Env, mask uint, keep_len bool=false):
- if mask == 0: return
- v.par_mut_mask |= mask
- v.field_masks.forget(e, &v.fslots, mask, keep_len)
- if v.has_smt: ver_pv_kill(v, mask)
+_havoc_mask(v *Ver,e *Env,mask uint,keep_len bool=false):
+ if mask==0: return
+ v.par_mut_mask|=mask
+ v.field_masks.forget(e,&v.fslots,mask,keep_len)
+ if v.has_smt: ver_pv_kill(v,mask)
 
-pkg ver_havoc_mem(v *Ver, e *Env):
+pkg ver_havoc_mem(v *Ver,e *Env):
  if v.peek: return
- if v.addr_mask != 0: _havoc_mask(v, e, v.addr_mask)
- if v.field_masks.mem != 0: env_forget_fields(e, v.field_masks.mem)
- e.over = true
+ if v.addr_mask!=0: _havoc_mask(v,e,v.addr_mask)
+ if v.field_masks.mem!=0: env_forget_fields(e,v.field_masks.mem)
+ e.over=true
 
-pkg ver_havoc_other_mem(v *Ver, e *Env):
+pkg ver_havoc_other_mem(v *Ver,e *Env):
  if v.peek: return
- if v.addr_mask != 0: _havoc_mask(v, e, v.addr_mask)
- if v.field_masks.other != 0: env_forget_fields(e, v.field_masks.other)
+ if v.addr_mask!=0: _havoc_mask(v,e,v.addr_mask)
+ if v.field_masks.other!=0: env_forget_fields(e,v.field_masks.other)
 
-pkg ver_havoc_self(v *Ver, e *Env, smask uint):
- if smask == 0 || v.peek: return
- ver_havoc_other_mem(v, e)
+pkg ver_havoc_self(v *Ver,e *Env,smask uint):
+ if smask==0||v.peek: return
+ ver_havoc_other_mem(v,e)
  if v.fs_self:
   for j..v.fslots.len:
-   fs = &v.fslots[j]
-   if fs.kind == FK_SELF && (fs.f1 >= 64 || ((smask & (1 << fs.f1)) != 0)): env_forget(e, e.nloc * 2 + j)
+   fs=&v.fslots[j]
+   if fs.kind==FK_SELF&&(fs.f1>=64||((smask & (1 <<fs.f1))!=0)): env_forget(e,e.nloc * 2+j)
 
-pkg ver_havoc_mut(v *Ver, e *Env, w Walk):
- if w.mask != 0: _havoc_mask(v, e, w.mask)
- if w.mem: ver_havoc_mem(v, e)
- elif w.self_mask != 0 { ver_havoc_self(v, e, w.self_mask); e.over = true }
- elif w.mask != 0: e.over = true
+pkg ver_havoc_mut(v *Ver,e *Env,w Walk):
+ if w.mask!=0: _havoc_mask(v,e,w.mask)
+ if w.mem: ver_havoc_mem(v,e)
+ elif w.self_mask!=0 {ver_havoc_self(v,e,w.self_mask);e.over=true}
+ elif w.mask!=0: e.over=true
 
-pkg ver_havoc_mut_force(v *Ver, e *Env, w Walk):
- op = v.peek; v.peek = false; ver_havoc_mut(v, e, w); v.peek = op
+pkg ver_havoc_mut_force(v *Ver,e *Env,w Walk):
+ op=v.peek;v.peek=false;ver_havoc_mut(v,e,w);v.peek=op
 
-pkg ver_run_defers(v *Ver, e *Env, base uint) uses alloc:
- if v.peek || e.dead || v.defers.len <= base: return
- i = v.defers.len
+pkg ver_run_defers(v *Ver,e *Env,base uint) uses alloc:
+ if v.peek||e.dead||v.defers.len <=base: return
+ i=v.defers.len
  while i > base:
-  i--; d = v.defers[i]
-  if d.is_use { ver_havoc_mem(v, e); if d.lid < e.nloc: ver_kill_loc(v, e, d.lid, false) }
-  else { w = Walk{want_mut=true}; mut_blk(v, d.s, d.n, &w, false); ver_havoc_mut(v, e, w) }
+  i--;d=v.defers[i]
+  if d.is_use {ver_havoc_mem(v,e);if d.lid < e.nloc: ver_kill_loc(v,e,d.lid,false)}
+  else {w=Walk{want_mut=true};mut_blk(v,d.s,d.n,&w,false);ver_havoc_mut(v,e,w)}
 
-pkg ver_rec(v *Ver, e *Env, kind uint, ln uint, st uint, det str, eid uint, g SmtGoal) uses alloc:
- if v.peek || e.dead: return
- eff = if st == ST_DISPROVED && (e.over || e.br): ST_UNKNOWN else: st
- el = eff == ST_PROVED && kind != OK_FFI && (kind != OK_REQ || eid == 1)
- if v.track_elid && eid < v.elid.len && (kind in OK_DIV, OK_MOD, OK_BOUNDS):
-  if eff == ST_PROVED && v.elid[eid] == 0 { v.elid[eid] = 1; v.elid_trail.push(eid) }
-  elif eff != ST_PROVED { if v.elid[eid] == 0: v.elid_trail.push(eid); v.elid[eid] = 2 }
+pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal) uses alloc:
+ if v.peek||e.dead: return
+ eff=if st==ST_DISPROVED&&(e.over||e.br): ST_UNKNOWN else: st
+ el=eff==ST_PROVED&&kind!=OK_FFI&&(kind!=OK_REQ||eid==1)
+ if v.track_elid&&eid < v.elid.len&&(kind in OK_DIV,OK_MOD,OK_BOUNDS):
+  if eff==ST_PROVED&&v.elid[eid]==0 {v.elid[eid]=1;v.elid_trail.push(eid)}
+  elif eff!=ST_PROVED {if v.elid[eid]==0: v.elid_trail.push(eid);v.elid[eid]=2}
  if !v.want_obs: return
  if !v.opts.counts_only:
-  origin = if g.gl==GL_BOOL: g.e1 elif kind in OK_DIV,OK_MOD,OK_BOUNDS: eid else: NO
-  file = if origin<v.ctx.exprs.len && v.ctx.exprs[origin].line==ln: v.ctx.exprs[origin].file
+  origin=if g.gl==GL_BOOL: g.e1 elif kind in OK_DIV,OK_MOD,OK_BOUNDS: eid else: NO
+  file=if origin<v.ctx.exprs.len&&v.ctx.exprs[origin].line==ln: v.ctx.exprs[origin].file
   elif v.fid<v.sm.fns.len: v.sm.fns[v.fid].file else: NO
-  v.obs.push(Ob{fn_name=v.fn_name file line=ln kind status=eff detail=if eff == ST_DISPROVED: det else: ""})
- if eff == ST_PROVED: v.proved++
- elif eff == ST_DISPROVED: v.disproved++
- elif eff == ST_UNKNOWN:
+  v.obs.push(Ob{fn_name=v.fn_name file line=ln kind status=eff detail=if eff==ST_DISPROVED: det else: ""})
+ if eff==ST_PROVED: v.proved++
+ elif eff==ST_DISPROVED: v.disproved++
+ elif eff==ST_UNKNOWN:
   v.unknown++
-  if v.fid < v.sm.fns.len && v.sm.fns[v.fid].module < v.ctx.mods.len:
+  if v.fid < v.sm.fns.len&&v.sm.fns[v.fid].module < v.ctx.mods.len:
    mi=v.sm.fns[v.fid].module
    if v.ctx.mods[mi].is_std: v.std_unknown++
    elif v.root_mods.len>0:
-    if mi<v.root_mods.len && v.root_mods[mi]: v.root_unknown++
+    if mi<v.root_mods.len&&v.root_mods[mi]: v.root_unknown++
     else: v.dependency_unknown++
    else: v.root_unknown++
   else: v.dependency_unknown++
  else: v.assumed++
  if el: v.elidable++
- if v.has_smt && eff != ST_ASSUMED && g.gl != 0:
-  g.dir = v.opts.smt_dir; g.fn_name = v.fn_name; g.fid = v.fid; g.kind = kind; g.idx = v.smt_idx; v.smt_idx++
+ if v.has_smt&&eff!=ST_ASSUMED&&g.gl!=0:
+  g.dir=v.opts.smt_dir;g.fn_name=v.fn_name;g.fid=v.fid;g.kind=kind;g.idx=v.smt_idx;v.smt_idx++
   prior=if g.gl==GL_BOUNDS&&v.reads.len > v.read_base: _prior_read(v,g.e1,g.e2) else: NO
   v.paths.push(SmtPath{start=v.spc.len count=v.pc.len =prior});v.smt_q.push(g)
-  for i..v.pc.len { v.spc.push(v.pc[i]); v.spn.push(v.pn[i]); v.spv.push(v.pv[i]) }
+  for i..v.pc.len {v.spc.push(v.pc[i]);v.spn.push(v.pn[i]);v.spv.push(v.pv[i])}
 
-_verify_fn(v *Ver, fid uint, f FnInfo, fn_name str) uses alloc:
- eff_n = f.body_n
+_verify_fn(v *Ver,fid uint,f FnInfo,fn_name str) uses alloc:
+ eff_n=f.body_n
  if v.tail_ok:
-  if !v.ip.cur_has_ec && v.ip.active_pass >= 2 && fid < v.ip.last_chk.len: eff_n = v.ip.last_chk[fid]
-  else { while eff_n > 0 && !chk_blk(v, f.body_s + eff_n - 1, 1): eff_n-- }
-  if eff_n == 0: return
- nloc = umin(f.nlocals, MAX_LOC); np = umin(f.par_n, nloc)
- v.fslots.clear(); v.fs_self = false; v.fs_len = false; v.has_sl = false
- sc = Walk{collect_fs=true}
- sc.has_obs = !v.want_obs || v.ip.cur_ret_fid == fid || v.ip.cur_has_ec || f.req_n > 0 || f.ens_n > 0 || con_has_req_edge(&v.con, fid)
- if v.want_obs || v.assume_req || f.req_n > 0:
-  for i..f.req_n: scan_ex(v, v.ctx.ids[f.req_s + i], &sc, nloc)
- if v.want_obs || v.track_elid || v.ip.active_pass == 1:
-  for i..f.ens_n: scan_ex(v, v.ctx.ids[f.ens_s + i], &sc, nloc)
- scan_blk(v, f.body_s, f.body_n, &sc, nloc)
+  if !v.ip.cur_has_ec&&v.ip.active_pass>=2&&fid < v.ip.last_chk.len: eff_n=v.ip.last_chk[fid]
+  else {while eff_n > 0&&!chk_blk(v,f.body_s+eff_n - 1,1): eff_n--}
+  if eff_n==0: return
+ nloc=umin(f.nlocals,MAX_LOC);np=umin(f.par_n,nloc)
+ v.fslots.clear();v.fs_self=false;v.fs_len=false;v.has_sl=false
+ sc=Walk{collect_fs=true}
+ sc.has_obs=!v.want_obs||v.ip.cur_ret_fid==fid||v.ip.cur_has_ec||f.req_n > 0||f.ens_n > 0||con_has_req_edge(&v.con,fid)
+ if v.want_obs||v.assume_req||f.req_n > 0:
+  for i..f.req_n: scan_ex(v,v.ctx.ids[f.req_s+i],&sc,nloc)
+ if v.want_obs||v.track_elid||v.ip.active_pass==1:
+  for i..f.ens_n: scan_ex(v,v.ctx.ids[f.ens_s+i],&sc,nloc)
+ scan_blk(v,f.body_s,f.body_n,&sc,nloc)
  if !sc.has_obs: return
 
- v.fid = fid; v.fn_name = fn_name; v.addr_mask = sc.addr; v.par_mut_mask = sc.addr; v.req_exact = true
- v.inv_ctx = InvCtx{iv=NO elem=NO}; v.inv_st.clear(); v.defers.clear()
- v.loop_def_base = 0; v.fn_def_n = 0; v.dst_lid = NO; v.want_val = false
- v.ind_nc = 0; v.ind_mask = 0; v.in_tail = false; v.ret_src_eid = NO; v.ret_rel_n = 0
- if v.has_smt { v.pc.clear(); v.pm.clear(); v.pn.clear(); v.pv.clear() }
+ v.fid=fid;v.fn_name=fn_name;v.addr_mask=sc.addr;v.par_mut_mask=sc.addr;v.req_exact=true
+ v.inv_ctx=InvCtx{iv=NO elem=NO};v.inv_st.clear();v.defers.clear()
+ v.loop_def_base=0;v.fn_def_n=0;v.dst_lid=NO;v.want_val=false
+ v.ind_nc=0;v.ind_mask=0;v.in_tail=false;v.ret_src_eid=NO;v.ret_rel_n=0
+ if v.has_smt {v.pc.clear();v.pm.clear();v.pn.clear();v.pv.clear()}
  for i..np:
-  pt = v.sm.fparams[f.par_s + i].ty
-  if pt >= T_STR:
-   if !v.has_sl && is_sl_ty(v.sm, pt): v.has_sl = true
-   if v.sm.tys[pt].kind == K_PTR && v.sm.vec_buf_elem(pt) != NO: v.addr_mask |= 1 << i
- v.field_masks = field_masks(&v.fslots, v.addr_mask)
- v.fs_roots = v.field_masks.roots
+  pt=v.sm.fparams[f.par_s+i].ty
+  if pt>=T_STR:
+   if !v.has_sl&&is_sl_ty(v.sm,pt): v.has_sl=true
+   if v.sm.tys[pt].kind==K_PTR&&v.sm.vec_buf_elem(pt)!=NO: v.addr_mask|=1 <<i
+ v.field_masks=field_masks(&v.fslots,v.addr_mask)
+ v.fs_roots=v.field_masks.roots
 
- env = ver_env_new(v, nloc)
- if f.nlocals > MAX_LOC: env.over = true
- for i..np { pt = v.sm.fparams[f.par_s + i].ty; env.vals[i] = v_for_ty(v.sm, pt) }
- if v.ip.active_pass >= 2: ip_seed_entry(v, &env, fid, nloc, np)
- if v.ip.cur_ret_fid == fid: ip_begin_ret(v, fid, np)
- if f.ens_n > 0: con_begin_fn_ens(v, fid)
+ env=ver_env_new(v,nloc)
+ if f.nlocals > MAX_LOC: env.over=true
+ for i..np {pt=v.sm.fparams[f.par_s+i].ty;env.vals[i]=v_for_ty(v.sm,pt)}
+ if v.ip.active_pass>=2: ip_seed_entry(v,&env,fid,nloc,np)
+ if v.ip.cur_ret_fid==fid: ip_begin_ret(v,fid,np)
+ if f.ens_n > 0: con_begin_fn_ens(v,fid)
  for i..f.req_n:
-  re = v.ctx.ids[f.req_s + i]
-  if !con_req_is_exact(v.ctx, v.sm, re): v.req_exact = false
-  req_ok = con_req_is_proved(v, fid, i)
-  ver_rec(v, &env, OK_REQ, v.ctx.exprs[re].line, if req_ok: ST_PROVED else: ST_ASSUMED, if req_ok: "" else: "precondition assumed", if req_ok: 1 else: NO, ver_mk_goal(GL_BOOL, re))
-  if v.assume_req || req_ok { refine(v, &env, re, true); if v.has_smt: _ = ver_push_pc(v, re, false) }
-  elif !expr_pure(v.ctx, re) { mw = Walk{want_mut=true}; mut_ex(v, re, &mw, false); ver_havoc_mut(v, &env, mw) }
- eon = ens_on(v)
- hr = f.ret != T_VOID && (eon || v.ip.cur_ret_fid == fid)
- v.in_tail = v.tail_ok
- exec_blk(v, &env, f.body_s, eff_n, if hr: 2 else: 0)
- v.in_tail = false
- if !env.dead && (eon || (v.ip.cur_ret_fid == fid && f.ret != T_VOID)):
-  ret_val(v, &env, if f.ret != T_VOID: ev_x(0) else: ev_top(), NO)
- ver_env_put(v, env)
+  re=v.ctx.ids[f.req_s+i]
+  if !con_req_is_exact(v.ctx,v.sm,re): v.req_exact=false
+  req_ok=con_req_is_proved(v,fid,i)
+  ver_rec(v,&env,OK_REQ,v.ctx.exprs[re].line,if req_ok: ST_PROVED else: ST_ASSUMED,
+   if req_ok: "" else: "precondition assumed",if req_ok: 1 else: NO,ver_mk_goal(GL_BOOL,re))
+  if v.assume_req||req_ok {refine(v,&env,re,true);if v.has_smt: _=ver_push_pc(v,re,false)}
+  elif !expr_pure(v.ctx,re) {mw=Walk{want_mut=true};mut_ex(v,re,&mw,false);ver_havoc_mut(v,&env,mw)}
+ eon=ens_on(v)
+ hr=f.ret!=T_VOID&&(eon||v.ip.cur_ret_fid==fid)
+ v.in_tail=v.tail_ok
+ exec_blk(v,&env,f.body_s,eff_n,if hr: 2 else: 0)
+ v.in_tail=false
+ if !env.dead&&(eon||(v.ip.cur_ret_fid==fid&&f.ret!=T_VOID)):
+  ret_val(v,&env,if f.ret!=T_VOID: ev_x(0) else: ev_top(),NO)
+ ver_env_put(v,env)
 
-pkg ver_eval(v *Ver, e *Env, id uint) Ev uses alloc: eval_ex(v, e, id)
-pkg ver_exec_blk(v *Ver, e *Env, s uint, n uint, rm uint) uses alloc: exec_blk(v, e, s, n, rm)
-pkg ver_len_of(v *Ver, e *Env, base, bt uint) Ev uses alloc: len_of(v, e, base, bt)
-pkg ver_pure(ctx *Ctx, id uint) bool: expr_pure(ctx, id)
-pkg ver_mut_ex(v *Ver, id uint, w *Walk): mut_ex(v, id, w, false)
-pkg ver_mut_blk(v *Ver, s, n uint, w *Walk): mut_blk(v, s, n, w, false)
-pkg ver_run_fn(v *Ver, fid uint) uses alloc:
- f = v.sm.fns[fid]
- nm = if fid < v.fn_names.len: v.fn_names[fid] else: f.name
- _verify_fn(v, fid, f, nm)
-pkg ver_refine(v *Ver, e *Env, id uint, tr bool) uses alloc:
- refine(v, e, id, tr)
-pkg ver_cmp_ev(e *Env, op uint, ae, be Ev, sg bool) uint: cmp_ev(e, op, ae, be, sg)
+pkg ver_eval(v *Ver,e *Env,id uint) Ev uses alloc: eval_ex(v,e,id)
+pkg ver_exec_blk(v *Ver,e *Env,s uint,n uint,rm uint) uses alloc: exec_blk(v,e,s,n,rm)
+pkg ver_len_of(v *Ver,e *Env,base,bt uint) Ev uses alloc: len_of(v,e,base,bt)
+pkg ver_pure(ctx *Ctx,id uint) bool: expr_pure(ctx,id)
+pkg ver_mut_ex(v *Ver,id uint,w *Walk): mut_ex(v,id,w,false)
+pkg ver_mut_blk(v *Ver,s,n uint,w *Walk): mut_blk(v,s,n,w,false)
+pkg ver_run_fn(v *Ver,fid uint) uses alloc:
+ f=v.sm.fns[fid]
+ nm=if fid < v.fn_names.len: v.fn_names[fid] else: f.name
+ _verify_fn(v,fid,f,nm)
+pkg ver_refine(v *Ver,e *Env,id uint,tr bool) uses alloc:
+ refine(v,e,id,tr)
+pkg ver_cmp_ev(e *Env,op uint,ae,be Ev,sg bool) uint: cmp_ev(e,op,ae,be,sg)
 
-_ver_new(ctx *Ctx, sm *Sema, opts VerOpts, wobs, telid bool) Ver uses alloc:
+_ver_new(ctx *Ctx,sm *Sema,opts VerOpts,wobs,telid bool) Ver uses alloc:
  Ver{
   =ctx sm opts want_obs=wobs track_elid=telid tail_ok=!wobs assume_req=false
   has_smt=opts.smt_dir.len > 0 dst_lid=NO ret_src_eid=NO inv_ctx=InvCtx{iv=NO elem=NO}
@@ -324,73 +327,80 @@ _ver_new(ctx *Ctx, sm *Sema, opts VerOpts, wobs, telid bool) Ver uses alloc:
   ip=ip_new() con=con_new()
  }
 
-compute_elidable_ex(ctx *Ctx, sm *Sema, fn_live *Vec<bool>, div_only, assume_req bool, out *Vec<bool>, con *ConElid, roots ?const *Vec<uint> = none) uses alloc:
- v = _ver_new(ctx, sm, VerOpts{brief=true}, false, true)
- v.div_only = div_only; v.assume_req = assume_req
- ip_exec(&v, fn_live, false, roots)
- con_fill_elid(&v, con)
- any = false
+compute_elidable_ex(ctx *Ctx,sm *Sema,fn_live *Vec<bool>,div_only,assume_req bool,
+ out *Vec<bool>,con *ConElid,roots ?const *Vec<uint> =none) uses alloc:
+ v=_ver_new(ctx,sm,VerOpts{brief=true},false,true)
+ v.div_only=div_only;v.assume_req=assume_req
+ ip_exec(&v,fn_live,false,roots)
+ con_fill_elid(&v,con)
+ any=false
  for eid in v.elid_trail:
-  if v.elid[eid] == 1 { any = true; break }
- if !any { out.clear(); return }
+  if v.elid[eid]==1 {any=true;break}
+ if !any {out.clear();return}
  out.reset_zeros(ctx.exprs.len)
- for eid in v.elid_trail if v.elid[eid] == 1: out[eid] = true
+ for eid in v.elid_trail if v.elid[eid]==1: out[eid]=true
 
-run_verify(sm *Sema, opts VerOpts, roots ?const *Vec<bool> = none,
-           report_files ?const *Vec<bool> = none) VerRes uses alloc mem io:
- ctx = sm.ctx
- v = _ver_new(ctx, sm, opts, true, false)
+run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
+ report_files ?const *Vec<bool> =none) VerRes uses alloc mem io:
+ ctx=sm.ctx
+ v=_ver_new(ctx,sm,opts,true,false)
  if rootmods=roots:
   v.root_mods=vec.new<bool>()
   for root in *rootmods: v.root_mods.push(root)
- v.assume_req = true
- h = crypto.sha256_init()
+ v.assume_req=true
+ h=crypto.sha256_init()
  for xi..sm.externs.len:
-  ex = sm.externs[xi]
-  if ex.req_n == 0 && ex.ens_n == 0: continue
-  if opts.counts_only { v.assumed += ex.req_n + ex.ens_n; continue }
-  cert_hash_ext(&h, ctx, ex)
+  ex=sm.externs[xi]
+  if ex.req_n==0&&ex.ens_n==0: continue
+  if opts.counts_only {v.assumed+=ex.req_n+ex.ens_n;continue}
+  cert_hash_ext(&h,ctx,ex)
   for j..ex.req_n:
-   re = ctx.ids[ex.req_s + j]
-   v.obs.push(Ob{fn_name=ex.name file=ctx.exprs[re].file line=ctx.exprs[re].line kind=OK_FFI status=ST_ASSUMED detail="extern req"})
+   re=ctx.ids[ex.req_s+j]
+   v.obs.push(Ob{fn_name=ex.name file=ctx.exprs[re].file line=ctx.exprs[re].line
+    kind=OK_FFI status=ST_ASSUMED detail="extern req"})
    v.assumed++
   for j..ex.ens_n:
-   ee = ctx.ids[ex.ens_s + j]
-   v.obs.push(Ob{fn_name=ex.name file=ctx.exprs[ee].file line=ctx.exprs[ee].line kind=OK_FFI status=ST_ASSUMED detail="extern ens"})
+   ee=ctx.ids[ex.ens_s+j]
+   v.obs.push(Ob{fn_name=ex.name file=ctx.exprs[ee].file line=ctx.exprs[ee].line
+    kind=OK_FFI status=ST_ASSUMED detail="extern ens"})
    v.assumed++
  if !opts.counts_only:
   v.fn_names.reserve(sm.fns.len)
   for fid..sm.fns.len:
-   f = sm.fns[fid]
-   name = if !drop_plan.is_helper(sm, fid) && !(opts.no_tests && f.is_test) && f.recv != NO: pool.join3(&ctx.sp, sm.recv_name(f.recv), ".", f.name) else: f.name
+   f=sm.fns[fid]
+   name=if !drop_plan.is_helper(sm,fid)&&!(opts.no_tests&&f.is_test)&&f.recv!=NO:
+    pool.join3(&ctx.sp,sm.recv_name(f.recv),".",f.name)
+   else: f.name
    v.fn_names.push(name)
-   if !drop_plan.is_helper(sm, fid) && !(opts.no_tests && f.is_test): cert_hash_fn(&h, ctx, f, name)
- use live = vec.new<bool>()
- ip_exec(&v, &live, opts.no_tests)
- res=VerRes{proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed root_unknown=v.root_unknown std_unknown=v.std_unknown dependency_unknown=v.dependency_unknown}
+   if !drop_plan.is_helper(sm,fid)&&!(opts.no_tests&&f.is_test): cert_hash_fn(&h,ctx,f,name)
+ use live=vec.new<bool>()
+ ip_exec(&v,&live,opts.no_tests)
+ res=VerRes{proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed
+  root_unknown=v.root_unknown std_unknown=v.std_unknown dependency_unknown=v.dependency_unknown}
  if opts.counts_only: return res
  if v.smt_q.len > 0:
-  tpc = vec.new<uint>(); tpn = vec.new<bool>(); tpv = vec.new<bool>()
+  tpc=vec.new<uint>();tpn=vec.new<bool>();tpv=vec.new<bool>()
   for i..v.smt_q.len:
-   tpc.clear(); tpn.clear(); tpv.clear()
+   tpc.clear();tpn.clear();tpv.clear()
    p=v.paths[i];ps=p.start;pl=p.count
-   for j..pl { tpc.push(v.spc[ps + j]); tpn.push(v.spn[ps + j]); tpv.push(v.spv[ps + j]) }
+   for j..pl {tpc.push(v.spc[ps+j]);tpn.push(v.spn[ps+j]);tpv.push(v.spv[ps+j])}
    path=smt_emit(ctx,sm,v.smt_q[i],&tpc,&tpn,&tpv,if p.prior < i: &v.smt_q[p.prior] else: none)
-   if path.len>0 { res.smt_failed_path=path; return res }
- cert = cert_finish(&h, &v.obs, &ctx.sp)
- st = RepStats{=proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed elidable=v.elidable cert brief=opts.brief json=opts.json}
+   if path.len>0 {res.smt_failed_path=path;return res}
+ cert=cert_finish(&h,&v.obs,&ctx.sp)
+ st=RepStats{=proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed
+  elidable=v.elidable cert brief=opts.brief json=opts.json}
  res.text=verify_report.format(&v.obs,st,ctx,report_files)
  res
 
 /// Counts static bounds obligations proved/elidable vs retained across live functions.
-bounds_stats(ctx *Ctx, sm *Sema, fn_live *Vec<bool>, assume_req bool, roots ?const *Vec<uint> = none) (uint, uint) uses alloc:
- v = _ver_new(ctx, sm, VerOpts{brief=true}, false, true)
- v.assume_req = assume_req
- ip_exec(&v, fn_live, true, roots)
- pr = 0; rt = 0
+bounds_stats(ctx *Ctx,sm *Sema,fn_live *Vec<bool>,assume_req bool,roots ?const *Vec<uint> =none) (uint,uint) uses alloc:
+ v=_ver_new(ctx,sm,VerOpts{brief=true},false,true)
+ v.assume_req=assume_req
+ ip_exec(&v,fn_live,true,roots)
+ pr=0;rt=0
  for eid in v.elid_trail:
-  k = ctx.exprs[eid].kind
-  if k != EK_INDEX && k != EK_SLICE: continue
-  if v.elid[eid] == 1 { pr++; v.elid[eid] = 3 }
-  elif v.elid[eid] == 2 { rt++; v.elid[eid] = 3 }
- (pr, rt)
+  k=ctx.exprs[eid].kind
+  if k!=EK_INDEX&&k!=EK_SLICE: continue
+  if v.elid[eid]==1 {pr++;v.elid[eid]=3}
+  elif v.elid[eid]==2 {rt++;v.elid[eid]=3}
+ (pr,rt)
