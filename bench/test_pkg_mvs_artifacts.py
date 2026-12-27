@@ -196,7 +196,9 @@ def _receiver_range_choices(project, package):
 
     # The preferred trial may still reach the blocker or fail to prepare.
     for retry in ("reopens", "unavailable"):
-        receiver, reporter, floor, blocker = (f"{retry}_{name}" for name in ("receiver", "reporter", "floor", "blocker"))
+        receiver, reporter, floor, blocker = (
+            f"{retry}_{name}" for name in ("receiver", "reporter", "floor", "blocker")
+        )
         package(reg, receiver, old, **{blocker: old})
         edge = {blocker: old} if retry == "reopens" else {"missing_trial_child": old}
         package(reg, receiver, minimum, **edge)
