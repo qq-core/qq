@@ -8,6 +8,12 @@ import std/vec
 /// Decodes a present field. Omission fails with `missing`. Use `?T` to accept an explicit null.
 decode<T>(field view.Field) T!serde.SerdeErr uses alloc:
  src=view.raw(field) else missing
+ if T.kind=="str":
+  // A present Field spans exactly one JSON value with UTF-8 already validated.
+  if src[0]!='"': fail badtype
+  text=src[1..src.len-1]
+  if str.index_of_byte(text,'\\')!=none: fail badjson
+  return text
  serde.from_json<T>(src)?
 
 /// Returns `none` only for an omitted field. With `present<?T>`, a JSON null returns a present outer value

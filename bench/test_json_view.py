@@ -29,6 +29,8 @@ EXPECTED = Counter({
     (SOURCES[1], "PATCH keeps omissions, clears nulls and replaces optional owners only on success"): 1,
     (SOURCES[1], "optional and required nullable fields distinguish absence and bad values"): 1,
     (SOURCES[1], "a discriminator selects one payload type even when the payload comes first"): 1,
+    (SOURCES[1], "typed text returns the original unescaped bytes across a helper boundary"): 1,
+    (SOURCES[1], "the raw string decoder preserves missing, nonstrings and escape errors"): 1,
     (SOURCES[2], "sparse updates round-trip omission, null and owned text with wire names"): 1,
     (SOURCES[2], "omission applies only to root fields and explicit empty mappings check the field count"): 1,
     (SOURCES[2], "invalid aliases and late encoding errors leave the output prefix unchanged"): 1,

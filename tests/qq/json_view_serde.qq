@@ -1,4 +1,5 @@
-import std/json_view: Field,read
+import std/json
+import std/json_view: Field,read,read_as
 import std/serde_view as sv
 import std/str
 
@@ -71,3 +72,49 @@ test "a discriminator selects one payload type even when the payload comes first
   bad=false
   _=_event(s) !badtype {bad=true} !_ {assert(false)}
   assert(bad)
+
+struct Text: text Field
+
+_borrow(source str) str! uses alloc:
+ fields=read<Text>(source)?
+ sv.decode<str>(fields.text)?
+
+_status(field Field) uint uses alloc:
+ _=sv.decode<str>(field) catch {missing: return 1,badtype: return 2,badjson: return 3,_: return 9}
+ 0
+
+test "typed text returns the original unescaped bytes across a helper boundary":
+ values=["","a","aaaaaaa","aaaaaaaa","aaaaaaaaa","aaaaaaaaaaaaaaa","aaaaaaaaaaaaaaaa",
+  "λ漢😃","aaaaaaaaλ漢😃aaaaaaaa"]
+ for value in values:
+  out=str.buf_from(" { \"te\\u0078t\" : ")
+  start=out.len
+  json.push_str(&out,value)
+  out.push(" , \"ignored\" : true } \t")
+  source=out.as_str()
+  borrow=_borrow(source)?
+  assert(borrow==value)
+  if value.len>0: assert(borrow.ptr==source[start+1..].ptr)
+
+ compact=str.buf_from("{\"alias\":\"fast\"}")
+ source=compact.as_str()
+ fields=read_as<Text>(source,["alias"],unique=true)?
+ mapped=sv.decode<str>(fields.text)?
+ assert(mapped=="fast"&&mapped.ptr==source[10..].ptr)
+
+test "the raw string decoder preserves missing, nonstrings and escape errors":
+ assert(_status(read<Text>("{}")?.text)==1)
+ for input in ["null","false","true","0","-2.1e2","{}","[]","[\"x\"]"]:
+  out=str.buf_from("{\"text\":")
+  out.push(input)
+  out.push_byte('}')
+  assert(_status(read<Text>(out.as_str())?.text)==2)
+ escapes=[("a\\nb","a\nb"),("a\\\\b","a\\b"),("\\u03bb\\ud83d\\ude03","λ😃"),
+  ("aaaaaaaaaaaaaa\\\"b","aaaaaaaaaaaaaa\"b")]
+ for pair in escapes:
+  out=str.buf_from("{\"text\":\"")
+  out.push(pair.0)
+  out.push("\"}")
+  f=read<Text>(out.as_str())?.text
+  assert(_status(f)==3)
+  assert(sv.decode<str.Buf>(f)?.as_str()==pair.1)
