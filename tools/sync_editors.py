@@ -4,10 +4,13 @@
 import argparse
 import json
 from pathlib import Path
+import posixpath
 import re
 import runpy
+import stat
 import sys
 import textwrap
+from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
@@ -34,6 +37,7 @@ def replace(text, pattern, value, label):
 
 
 def read(path):
+    require(path.is_file(), f"Expected a regular file: {path}")
     return path.read_bytes().decode("utf-8")
 
 
@@ -68,13 +72,18 @@ def vocabulary(root):
     source = read(root / "selfhost/src/tys.qq")
 
     def body(name, module=source):
-        match = re.search(rf"^(?:pkg )?{name}\(nm str\) uint:\n((?: [^\n]+(?:\n|$))+)", module, re.M)
+        module = re.sub(r"//[^\n]*", "", module)
+        match = re.search(rf"^(?:pkg )?{name}\(nm str\) uint:\n((?:[ \t][^\n]*(?:\n|$)|\n)+)", module, re.M)
         require(match, f"Cannot read the compiler's {name} table")
-        return re.sub(r"//[^\n]*", "", match[1])
+        return match[1]
 
     def names(table):
-        values = re.findall(r'\bnm\s*==\s*"(\w+)"', table)
-        require(values and len(values) == len(set(values)), "Expected unique compiler spellings")
+        # Read comparisons and membership lists. Reject unrecognized spellings before writing a partial list.
+        word = r'"[A-Za-z_][A-Za-z0-9_]*"'
+        tests = re.findall(rf'\bnm\b\s*(?:==\s*{word}|in\s+{word}(?:\s*,\s*{word})*)', table)
+        values = re.findall(r'"(\w+)"', " ".join(tests))
+        require(values and table.count('"') == 2 * len(values), "Check compiler name comparisons")
+        require(len(values) == len(set(values)), "Expected unique compiler spellings")
         return values
 
     require(re.search(r"^builtin_id\(nm str\) uint:\s*builtin_names\.lookup\(nm\)\s*$", source, re.M),
@@ -178,6 +187,12 @@ def sublime(text, groups):
         else:
             text = replace(text, rf"^  {name}: '[^'\n]*'$", f"  {name}: '{'|'.join(values)}'", name)
         require("{{" + name + "}}" in rules[1], f"Unused Sublime syntax variable {name}")
+
+    # A generic call matches every builtin name. Sublime picks the first rule at the same offset.
+    calls = re.findall(r"^    - match: '([^']+\{\{call\}\})'\n      scope: (\S+)$", rules[1], re.M)
+    require(calls == [(r"\b(?x:{{builtin}}){{call}}", "support.function.builtin.qq"),
+                      (r"\b{{id}}{{call}}", "variable.function.qq")],
+            "Sublime must check builtins before the generic call rule")
     return text
 
 
@@ -248,6 +263,65 @@ def generated(root):
     return expected
 
 
+def check_guide(archive, assets):
+    name = "extension/README.md"
+    require(("Microsoft.VisualStudio.Services.Content.Details", name) in assets, "Missing VSIX README asset")
+    guide = archive.read(name).decode("utf-8")
+    require(guide.strip(), "Empty VSIX README")
+    # The packaged guide cannot resolve checkout links above the extension directory.
+    prose = re.sub(r"(?ms)^```.*?^```|`[^`\n]+`", "", guide)
+    for target in re.findall(r"(?:\[[^\]\n]*\]\(\s*|^\[[^\]\n]+\]:\s*)<?([^\s)>]+)", prose, re.M):
+        link = urlsplit(target)
+        if link.scheme or link.netloc or not link.path:
+            continue
+        path = posixpath.normpath(posixpath.join("extension", unquote(link.path)))
+        require(path.startswith("extension/") and path in archive.namelist(), f"Unresolved VSIX README link: {target}")
+
+
+def check_notices(code, archive):
+    # The extension bundles its JavaScript, but ships license files from node_modules.
+    # A clean checkout can check coverage using the lockfile without installing npm packages.
+    packages = json.loads(read(code / "package-lock.json"))["packages"]
+    notices = {name.removeprefix("extension/"): archive.read(name)
+               for name in archive.namelist() if name.startswith("extension/node_modules/")
+               and posixpath.basename(name).lower().startswith("license")}
+    for path, data in notices.items():
+        require(data.strip(), f"Empty VSIX dependency license: {path}")
+    covered = {posixpath.dirname(path) for path in notices}
+    for path, package in packages.items():
+        if path and not package.get("optional"):
+            require(path in covered, f"Missing VSIX dependency license: {path}")
+
+    # At package time also compare nested notices from bundled dependencies.
+    for local in (code / "node_modules").rglob("[Ll]*"):
+        if local.name.lower().startswith("license") and local.is_file():
+            name = local.relative_to(code).as_posix()
+            require(notices.get(name) == local.read_bytes(), f"Stale VSIX dependency license: {name}")
+
+
+def check_contents(root, archive, manifest, assets, package):
+    types = ET.fromstring(archive.read("[Content_Types].xml"))
+    declared = {item.get("Extension", "").lstrip(".") for item in types.findall("{*}Default") if item.get("ContentType")}
+    require({"vsixmanifest", "json", "png", "svg", "js", "wasm"} <= declared, "Incomplete VSIX content types")
+    license_path = "extension/LICENSE.txt"
+    require(manifest.findtext("./{*}Metadata/{*}License") == license_path
+            and ("Microsoft.VisualStudio.Services.Content.License", license_path) in assets, "Missing VSIX license asset")
+    require(archive.read(license_path) == (root / "LICENSE").read_bytes(), "Stale VSIX license")
+    check_guide(archive, assets)
+    check_notices(root / CODE, archive)
+
+    # A release build has local output to compare. A source checkout can still verify the packaged runtime.
+    entry = Path(package["main"]).as_posix()
+    for path in (entry, "dist/reader/app.wasm"):
+        data = archive.read("extension/" + path)
+        require(data, f"Empty VSIX file: {path}")
+        valid = b"vscode" in data if path == entry else data.startswith(b"\0asm\x01\0\0\0")
+        require(valid, f"Invalid VSIX file: {path}")
+        local = root / CODE / path
+        if local.is_file():
+            require(data == local.read_bytes(), f"Stale VSIX file: {path}")
+
+
 def check_vsix(root, archive):
     """Check the packaged bytes as well as the links from the VSIX to its contents."""
     code = root / CODE
@@ -263,14 +337,20 @@ def check_vsix(root, archive):
         assets = {(a.get("Type"), a.get("Path")) for a in manifest.findall("./{*}Assets/{*}Asset")}
         require(("Microsoft.VisualStudio.Code.Manifest", "extension/package.json") in assets,
                 "Missing VSIX package manifest asset")
+        check_contents(root, z, manifest, assets, package)
         check_icons = runpy.run_path(str(code / "test_package_vsix.py"))["check_icons"]
         problems = check_icons(z, package, manifest)
         require(not problems, ", ".join(problems))
-        paths = {"package.json", "media/icon.png", "syntaxes/qq.tmLanguage.json"}
-        for lang in package["contributes"]["languages"]:
+        paths = {"package.json", "media/icon.png", "qq_debug.py", "qq_lldb.py", "qq_gdb.py"}
+        contributions = package["contributes"]
+        grammars = {item["language"]: item["path"] for item in contributions["grammars"]}
+        require(Path(grammars["qq"]) == Path(TM).relative_to(CODE), "Missing qq TextMate registration")
+        paths.update(grammars.values())
+        for lang in contributions["languages"]:
+            if "configuration" in lang:
+                paths.add(lang["configuration"])
             paths.update(lang["icon"][k] for k in ("dark", "light"))
-        themes = package["contributes"]["iconThemes"]
-        for theme in themes:
+        for theme in contributions["iconThemes"]:
             path = Path(theme["path"])
             paths.add(path)
             data = json.loads(read(code / path))
@@ -282,16 +362,46 @@ def check_vsix(root, archive):
 
 
 def drift(root, sync=False):
+    root = root.resolve()
+    linked = {}
+
+    def check_path(path):
+        name = path.relative_to(root)
+        try:
+            resolved = path.resolve()
+        except RuntimeError as exc:  # Symbolic link loop on Python before 3.13.
+            raise ValueError(f"Cannot resolve symbolic link: {name}") from exc
+        require(resolved == path, f"Replace the symbolic link with a plain file or directory: {name}")
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        require(stat.S_ISREG(info.st_mode), f"Expected a regular file: {name}")
+        if info.st_nlink > 1:
+            key = info.st_dev, info.st_ino
+            other = linked.setdefault(key, name)
+            require(name == other, f"Replace the hard link between {name} and {other} with separate copies")
+        return info
+
+    # Check canonical queries too. A source linked back to a copy would hide drift.
+    for path in (root / TREE / "queries").glob("*.scm"):
+        check_path(path)
     expected = generated(root)
     changed = []
     for name, data in expected.items():
         path = root / name
-        if path.is_file() and path.read_bytes() == data:
+        info = check_path(path)
+        if info and path.read_bytes() == data:
             continue
+        # Staging trees can share unchanged files with another checkout.
+        if sync and info:
+            require(info.st_nlink == 1, f"Refusing to write through a hard link: {name}")
         changed.append(name)
-        if sync:
+    if sync:
+        for name in changed:
+            path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+            path.write_bytes(expected[name])
     return changed
 
 

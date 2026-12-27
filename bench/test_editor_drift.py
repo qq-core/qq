@@ -2,7 +2,9 @@
 """Exercise editor synchronization against the checkout and isolated release regressions."""
 
 import argparse
+import errno
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -113,35 +115,132 @@ def check_repairs(root):
         expect_rejection(lambda: sync.drift(root), reason)
         (root / name).write_bytes(before)
 
-    # Changing the compiler alone must invalidate each syntax, including both query consumers.
-    change(root, "selfhost/src/builtin_names.qq", '"assert"', '"expect"')
+    # Both lists can be up to date while the generic rule shadows every builtin.
+    syntax = root / sync.SUBLIME
+    generic = "    - match: '\\b{{id}}{{call}}'\n      scope: variable.function.qq\n"
+    marker = "    - match: '\\b(?x:{{builtin}}){{call}}'"
+    reordered = sync.read(syntax).replace(generic, "").replace(marker, generic + marker)
+    syntax.write_bytes(reordered.encode())
+    expect_rejection(lambda: sync.drift(root), "Sublime must check builtins")
+    syntax.write_bytes(original[sync.SUBLIME])
+
+    # A comment or blank line inside a lookup must not truncate its table.
+    header = "scalar_by_name(nm str) uint:\n"
+    change(root, "selfhost/src/tys.qq", header, header + ' // nm == "ignored"\n\n')
+    sync.require(not sync.drift(root), "Compiler table layout changed the syntax definitions")
+
+    # Adding aliases to an existing builtin leaves its ID and old spelling unchanged.
+    change(root, "selfhost/src/builtin_names.qq", '"assert"', '"assert" || nm in "affirm","attest"')
     expected = {sync.TM, sync.SUBLIME, highlight} | {f"{folder}/highlights.scm" for folder in sync.QUERIES}
-    sync.require(set(sync.drift(root)) == expected, "Builtin changes failed to reach all syntax definitions")
+    sync.require(set(sync.drift(root, sync=True)) == expected, "Builtin changes failed to reach all syntax definitions")
+    for name in expected:
+        text = sync.read(root / name)
+        sync.require(all(word in text for word in ("assert", "affirm", "attest")), f"Incomplete builtin list in {name}")
     change(root, f"{tree}/grammar.js", "'packed'", "'other'")
     expect_rejection(lambda: sync.drift(root, sync=True), "packed")
     change(root, "selfhost/src/lex.qq", "TK_IMPORT", "TK_OTHER")
     expect_rejection(lambda: sync.drift(root), "Keyword tables disagree")
 
 
+def try_link(create, *args, **kwargs):
+    try:
+        create(*args, **kwargs)
+    except OSError as exc:
+        # Some filesystems lack links. Windows can require developer mode for symbolic links.
+        if exc.errno in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM) or getattr(exc, "winerror", None) == 1314:
+            return False
+        raise
+    return True
+
+
+def check_copies(directory):
+    root = directory / "linked"
+    fixture(root)
+    source = root / sync.TREE / "queries/folds.scm"
+    target = root / "editors/nvim/queries/qq/folds.scm"
+    earlier = root / "editors/zed/languages/qq/outline.scm"
+
+    def no_repair(reason):
+        earlier.unlink()
+        expect_rejection(lambda: sync.drift(root, sync=True), reason)
+        sync.require(not earlier.exists(), "Partial editor sync")
+        shutil.copyfile(source.with_name(earlier.name), earlier)
+
+    target.unlink()
+    target.mkdir()
+    no_repair("regular file")
+    target.rmdir()
+    if try_link(os.link, source, target):
+        expect_rejection(lambda: sync.drift(root), "hard link")
+        target.unlink()
+    other = directory / target.name
+    shutil.copyfile(source, other)
+    if try_link(os.link, other, target):
+        sync.require(not sync.drift(root, sync=True), "Unchanged staging copies should pass")
+        other.write_bytes(b"old")
+        no_repair("hard link")
+        sync.require(other.read_bytes() == b"old", "Rewrote another checkout")
+        target.unlink()
+
+    if try_link(target.symlink_to, source):
+        expect_rejection(lambda: sync.drift(root), "symbolic link")
+        target.unlink()
+    source.rename(target)
+    if try_link(source.symlink_to, target):
+        expect_rejection(lambda: sync.drift(root), "symbolic link")
+        source.unlink()
+    shutil.copyfile(target, source)
+
+    outside = directory / "other"
+    target.parent.rename(outside)
+    if try_link(target.parent.symlink_to, outside, target_is_directory=True):
+        stale = outside / target.name
+        stale.write_bytes(b"old")
+        no_repair("symbolic link")
+        sync.require(stale.read_bytes() == b"old", "Rewrote a linked directory")
+
+
 def check_archive(archive, directory):
     sync.check_vsix(ROOT, archive)
-    # Check the packaged files themselves. A present but outdated icon must fail too.
-    bad = directory / "broken.vsix"
-    icon = "extension/media/icon.png"
     with ZipFile(archive) as source:
-        for name, reason in (("extension.vsixmanifest", "vsixmanifest"), ("extension/package.json", "package.json"),
-                             (icon, "256"), (None, "Stale VSIX file")):
-            with ZipFile(bad, "w") as out:
-                for item in source.namelist():
-                    if item == name or not (item.startswith("extension/media/") or item in {
-                        "extension.vsixmanifest", "extension/package.json", "extension/syntaxes/qq.tmLanguage.json"
-                    }):
-                        continue
-                    data = source.read(item)
-                    if name is None and item == icon:
-                        data += b"\0"
+        files = {name: source.read(name) for name in source.namelist()}
+
+    # Change one entry at a time so a missing asset cannot mask a different regression.
+    def reject(name, replacement, reason):
+        bad = directory / "broken.vsix"
+        with ZipFile(bad, "w") as out:
+            for item, data in files.items():
+                if item == name:
+                    data = replacement
+                if data is not None:
                     out.writestr(item, data)
-            expect_rejection(lambda: sync.check_vsix(ROOT, bad), reason)
+        expect_rejection(lambda: sync.check_vsix(ROOT, bad), reason)
+
+    for name in ("[Content_Types].xml", "extension.vsixmanifest", "extension/package.json",
+                 "extension/README.md", "extension/LICENSE.txt", "extension/language-configuration.json",
+                 "extension/syntaxes/qq-go.tmLanguage.json",
+                 "extension/qq_debug.py", "extension/qq_lldb.py", "extension/qq_gdb.py"):
+        reject(name, None, name)
+    icon = "extension/media/icon.png"
+    reject(icon, None, "256")
+    reject(icon, files[icon] + b"\0", "Stale VSIX file")
+    reject("extension/qq_debug.py", b"# older version\n", "Stale VSIX file")
+    entry = Path(json.loads(files["extension/package.json"])["main"]).as_posix()
+    reject("extension/" + entry, None, entry)
+    reject("extension/" + entry, b"x", "Invalid VSIX file")
+    reject("extension/dist/reader/app.wasm", b"", "Empty VSIX file")
+    reject("extension/dist/reader/app.wasm", b"x", "Invalid VSIX file")
+    reject("[Content_Types].xml", b"<Types/>", "Incomplete VSIX content types")
+    reject("extension/LICENSE.txt", b"old", "Stale VSIX license")
+    notice = "extension/node_modules/vscode-languageclient/License.txt"
+    reject(notice, None, "Missing VSIX dependency license")
+    reject(notice, b" ", "Empty VSIX dependency license")
+    if (ROOT / sync.CODE / notice.removeprefix("extension/")).is_file():
+        reject(notice, b"old", "Stale VSIX dependency license")
+    manifest = files["extension.vsixmanifest"].replace(b"Microsoft.VisualStudio.Services.Content.Details", b"Missing")
+    reject("extension.vsixmanifest", manifest, "Missing VSIX README asset")
+    reject("extension/README.md", b" ", "Empty VSIX README")
+    reject("extension/README.md", b"[debugger setup](../../docs/debugging.md)", "Unresolved VSIX README link")
 
 
 def main():
@@ -152,6 +251,7 @@ def main():
         check_sources()
         with tempfile.TemporaryDirectory() as directory:
             check_repairs(Path(directory))
+            check_copies(Path(directory))
             if args.vsix:
                 check_archive(args.vsix, Path(directory))
     except (ValueError, KeyError, OSError, BadZipFile, ET.ParseError, OverflowError) as exc:
