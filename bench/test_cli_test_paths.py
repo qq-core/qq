@@ -20,7 +20,7 @@ def put(path, text):
 def check(compiler, root, sdk, *, forwarded=None):
     put(root / 'x.qq', 'test "explicit": assert(7==7)\n')
     put(root / 'specs' / 'zeta.qq', 'test "leaf": assert(3==3)\n')
-    put(root / 'specs' / 'nested' / 'alpha.qq', 'test "nested": assert(2==2)\n')
+    put(root / 'specs' / 'nested' / 'alpha.qq', 'test "nested": assert(args_len()==0&&arg(0)=="")\n')
     put(root / 'specs' / 'nested.qq', 'test "sibling": assert(4==4)\n')
     put(root / 'specs' / 'ignored.txt', 'unparsed content\n')
     put(root / 'other' / 'hidden.qq', 'test "outside directory": assert(false)\n')

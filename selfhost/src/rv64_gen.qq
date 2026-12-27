@@ -272,7 +272,11 @@ _emit_start(g *RGen, entry uint, is_test bool, argc_off uint) uint:
   j_pe = g.a.b_fwd(BR_EQ, A1, ZERO); lp = g.a.pos()
   g.a.add(T1, A0, T0); g.a.lbu(T2, T1, 0); g.a.addi(T2, T2, -48)
   g.a.mul(S1, S1, T3); g.a.add(S1, S1, T2); g.a.addi(T0, T0, 1); g.a.b_pos(BR_LTU, T0, A1, lp)
-  g.a.patch_j_here(j_pe); g.a.patch_j_here(j_all)
+  g.a.patch_j_here(j_pe)
+  // Keep argv[argc] in place so the environment still follows the argument list.
+  g.a.ld(T1,SP,0);g.a.addi(T1,T1,-2);g.a.addi(T2,SP,24)
+  emit_glob_addr(&g.a,T0,argc_off);g.a.sd(T1,T0,0);g.a.sd(T2,T0,8)
+  g.a.patch_j_here(j_all)
   ti = 0
   for fi..g.sm.fns.len:
    if !g.sm.fns[fi].is_test: continue

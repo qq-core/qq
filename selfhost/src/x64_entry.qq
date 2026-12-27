@@ -91,7 +91,17 @@ pkg emit_main(g *XGen, entry uint, is_test bool) uint uses alloc mem:
   g.a.load_idx(R8, RAX, RCX, 0, 0, 1)
   g.a.sub_i(R8, ('0' as uint) as int); g.a.imul_i(R12, R12, 10)
   g.a.add(R12, R8); g.a.add_i(RCX, 1); g.a.jmp_pos(lp)
-  g.a.patch_here(j_pe); g.a.patch_here(j_all)
+  g.a.patch_here(j_pe)
+  // The driver consumes the executable and selector before test globals run.
+  launches=g.need_cap||rt_bit(g.rt_used,RT_RUN_PROC)
+  args=if g.is_win: pool.align_u(g.glob_sz,8) else: linux_abi.argc_offset(g.glob_sz,launches)
+  lea_glob(&g.a,RAX,args)
+  count int=if g.is_win: 16 else: 0
+  g.a.load(RDX,RAX,count,8);g.a.sub_i(RDX,2);g.a.store(RAX,count,RDX,8)
+  // Win64 uses packed 32-bit offsets and a separate executable override for arg(0).
+  g.a.load(RDX,RAX,8,8);g.a.add_i(RDX,if g.is_win: 8 else: 16);g.a.store(RAX,8,RDX,8)
+  if g.is_win {g.a.xor32(RDX,RDX);g.a.store(RAX,32,RDX,8)}
+  g.a.patch_here(j_all)
   use dones = vec.new<uint>(); ti = 0
   for fi..g.sm.fns.len:
    if !g.sm.fns[fi].is_test: continue
