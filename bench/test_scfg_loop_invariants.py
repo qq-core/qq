@@ -33,6 +33,19 @@ def cases():
         ("E130", 5, 3)]
     yield "trust_return", borrowed + " n+=1\n defer { _=*p }\n trust { return 1 }\n", [("E130", 5, 13)]
     yield "trust_frame", "f() *uint:\n n=1\n trust { return &n }\n", [("E122", 3, 10)]
+
+    # The break carries the replacement. Only the conditional loop has a zero-iteration exit.
+    for guard, expected in (("true", []), ("ready", [("E123", 8, 2)])):
+        yield "reset_on_break_" + guard, f"""struct Ticket: n uint
+Ticket.close(): n=0
+read(t Ticket,ready bool) uint:
+ saved=t
+ while {guard}:
+  t=Ticket{{saved.n}}
+  break
+ t.n
+""", expected
+
     # The post-check sees the binding after body defers and before its implicit close.
     yield "repair", _BOUND_WHILE + "  defer x=Leaf{i}\n  x.close()\n  continue\n", []
     yield "close", _BOUND_WHILE + "  defer x.close()\n  continue\n", [("E123", 10, 23)]
