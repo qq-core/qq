@@ -3,7 +3,7 @@ import ast.*
 import view_expr.*
 import view_trust
 import consts
-import tys: scalar_by_name,T_U8,T_I8,T_I64
+import tys: scalar_by_name,T_U8,T_U64,T_I8,T_I64
 
 unpack(use v *View,slot,n uint) uses alloc:
  // A tuple can carry different types in each slot. A Go array cannot.
@@ -273,6 +273,41 @@ pkg inferred_type(use v *View,f FnDecl,id uint) uses alloc:
    if ty!=NO {v.ty(ty);return}
  if !infer_block_value(v,f.body_s,f.body_n-1,id): v.put("auto")
 
+_inline_number(use v *View,ty uint) uint:
+ with tree
+ if ty>=tys.len: return NO
+ t=tys[ty]
+ if t.kind!=TE_NAMED||!(t.s in "uint","int","byte")||view_type_scope.parameter_at(v,t.s): return NO
+ scalar_by_name(t.s)
+
+_inline_peer(use v *View,id uint) uint:
+ with tree
+ e=exprs[id]
+ if e.kind==EK_IDENT:
+  b=v.binding(e.s) else return NO
+  if b.ty==NO-1&&b.origin>0&&exprs[b.origin-1].kind==EK_INT: return T_U64
+  return _inline_number(v,b.ty)
+ if e.kind==EK_CAST: return _inline_number(v,e.a)
+ if e.kind!=EK_CALL||exprs[e.a].kind!=EK_IDENT: return NO
+ di=view_names.declaration(v,e)
+ if di==NO: return NO
+ f=fndecls[di]
+ if f.tp_n>0||f.rtp_n>0||f.fallible: return NO
+ _inline_number(v,f.ret)
+
+_inline_spelling(ty uint) str:
+ if ty==T_U64: "uint" elif ty==T_I64: "int" elif ty==T_U8: "byte" else: "auto"
+
+// One typed arm can constrain an integer literal when both agree with the call context.
+_inline_numeric_type(use v *View,literal,operand,expected uint) uint:
+ with tree
+ if view_scope.implicit(v): return NO
+ ty=_inline_peer(v,operand)
+ if ty==NO||expected!=NO&&_inline_number(v,expected)!=ty||!_default_fits(tree,literal,ty): return NO
+ name=_inline_spelling(ty)
+ if !v.available(name,true)||view_names.type_parameter(v,name): return NO
+ ty
+
 branch_type(use v *View,e Expr) uses alloc:
  // An inferred annotation may refer to a type on another source row.
  mark=sites.len;first=lines.len;offset=row_start
@@ -310,14 +345,26 @@ match_type(use v *View,e Expr) bool uses alloc:
  if all_numeric {v.put(if negative: "int" else: "uint");return true}
  false
 
-// A closed conditional with literal alternatives needs no synthetic closure.
-choose(use v *View,b IfData) bool uses alloc:
+// Inspect the arms once before choosing an eager helper or a lazy closure.
+pkg inline_head(use v *View,b IfData,expected uint,predicate bool) bool uses alloc:
  with tree
- if b.has_bind||b.el_n>0||b.th_n!=1||b.eb_n!=1: return false
- yes=stmts[ids[b.th_s]];no=stmts[ids[b.eb_s]]
- if yes.kind!=SK_EXPR||no.kind!=SK_EXPR||!view_lit.constant(tree,yes.a)||!view_lit.constant(tree,no.a): return false
- v.put("choose(");v.expr(b.cond);v.put(", ");v.expr(yes.a);v.put(", ");v.expr(no.a);v.put(")")
- true
+ if predicate {out.push("func() bool { ");return false}
+ if !b.has_bind&&b.el_n==0&&b.th_n==1&&b.eb_n==1:
+  yes=stmts[ids[b.th_s]];no=stmts[ids[b.eb_s]]
+  if yes.kind==SK_EXPR&&no.kind==SK_EXPR:
+   if view_lit.constant(tree,yes.a)&&view_lit.constant(tree,no.a):
+    v.put("choose(");v.expr(b.cond);v.put(", ");v.expr(yes.a);v.put(", ");v.expr(no.a);v.put(")")
+    return true
+   first=exprs[yes.a].kind==EK_INT;last=exprs[no.a].kind==EK_INT
+   if first!=last:
+    lit=if first: yes.a else: no.a
+    peer=if first: no.a else: yes.a
+    ty=_inline_numeric_type(v,lit,peer,expected)
+    if ty!=NO:
+     out.push("func() ");out.push(_inline_spelling(ty));out.push(" { ")
+     return false
+ out.push("func() auto { ")
+ false
 
 result_type(use v *View,id uint,fallible bool=false) uses alloc:
  with tree

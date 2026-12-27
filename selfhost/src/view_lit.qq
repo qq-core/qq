@@ -236,8 +236,7 @@ pkg inline_if(use v *View,b IfData,expected uint=NO) uses alloc:
  elif !value_arms(v,b) {raw=true;return}
  cond=b.cond;body=b.th_s
  if v.lang==PY&&view_py.extremum(v,b): return
- if v.lang==GO&&view_go.choose(v,b): return
- if v.lang==GO: v.put(if predicate: "func() bool { " else: "func() auto { ")
+ if v.lang==GO&&view_go.inline_head(v,b,expected,predicate): return
  if v.lang==PY: v.hint(view_layout.CONDITION)
  for i..b.el_n+1:
   if i>0:

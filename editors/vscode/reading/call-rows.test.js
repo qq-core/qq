@@ -1,5 +1,39 @@
 const assert = require('node:assert/strict')
 
+function numericChoice(read, preview, style) {
+  const fixture = `// Inline choices 🧩
+take(n uint) uint: n
+take_byte(n byte) byte: n
+next(n uint) uint: n+5
+probe(n uint) uint:
+ take(if n==0: 349 else: n)+take(if n==0: next(n) else: 451)
+width(n byte) byte: take_byte(if n==0: 255 else: n)
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const declarations = [...view.text.matchAll(/func\(\) (uint|byte) \{ if /g)]
+    assert.deepEqual(declarations.map(m => m[1]), ['uint', 'uint', 'byte'])
+    for (const match of declarations) {
+      const start = match.index + 'func() '.length
+      assert.ok(sites.every(s => s.at < start || s.at >= start + match[1].length), match[0])
+    }
+    for (const literal of ['349', '451', '255']) {
+      const hits = sites.filter(s => s.start === source.indexOf(literal))
+      assert.equal(hits.length, 1, literal)
+      assert.equal(hits[0].value, literal)
+      assert.equal(view.lines[row(view.text, hits[0].at) - 1], row(source, hits[0].start), literal)
+    }
+    for (const site of sites) {
+      assert.equal(view.text.slice(site.at, site.at + site.value.length), site.value)
+      assert.equal(view.lines[row(view.text, site.at) - 1], row(source, site.start), site.value)
+    }
+  }
+}
+
 module.exports = function (read, preview, style) {
   const source = `triple(x,y,z uint) uint: x+y+z
 score(left,right uint) uint:
@@ -58,6 +92,7 @@ probe(v ?uint) uint:
   }
   if (style === 3) {
     assert.match(view.text, /bump\(v\),\s+\)/)
+    numericChoice(read, preview, style)
     const next = read(`pair(x,y uint) uint: x+y
 probe(x uint) uint:
  if x==0: return 7
