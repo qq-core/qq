@@ -19,6 +19,8 @@ PATTERNS = {
     "alternation": ("regex", "spin_lock|start_kernel"),
     "distinct_pairs": ("regex", "spin_lock|EXPORT_SYMBOL_GPL|literal[.]"),
     "quantified_prefix": ("regex", "spin_lock?s?"),
+    "interior_literal": ("regex", "[a-z]pin_locks?"),
+    "required_after_branch": ("regex", "^([A-Z]+ )?timeout$"),
     "repeated_group": ("regex", "^(a|b)*c$"),
     "terminal": fixtures.COVERAGE_QUERY,
     "optional": ("regex", "x?"),

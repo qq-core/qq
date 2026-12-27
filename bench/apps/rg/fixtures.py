@@ -207,6 +207,9 @@ def controls(folder):
     for name in ("bom-root.c", "bom/edge/bom-root.c", "bom/first.c", "bom/deeper/first.c",
                  "bom/later.c", "bom/\ufefflater.c"):
         sample["edge/" + name] = b"spin_lock\n"
+    # Put a matching line just before, at and just after the initial prefilter probe.
+    for offset in (511, 512, 513):
+        sample[f"deep/prefilter-{offset}"] = b"timeout\n" + b"x" * (offset - 9) + b"\ntimeout\n"
     for i in range(32):
         sample[f"d{i}/edge"] = b"x" * (65520 + i) + b"spin_lock\nEXPORT_SYMBOL(_a1)\n"
     # Sharing file batches must preserve path bytes and the short final batch.

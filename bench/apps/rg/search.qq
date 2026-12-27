@@ -9,14 +9,25 @@ import std/sync
 import std/vec
 
 struct Query: fixed bool,needle str.Buf,re regex.Regex
-struct Search:
- query Query
- tail,output str.Buf
+struct Search: query Query,tail,output str.Buf
+
+// A match reaches the last instruction. Only forward branches can skip a literal.
+_required(r const *regex.Regex) str.Buf uses alloc:
+ if r.pfx_len!=0||r.tmask.len==268: return str.buf_from(r.pfx[..r.pfx_len] as str)
+ first=0;start=0;size=0
+ for i..r.ops.len:
+  op=r.ops[i]
+  if (op.kind in re.OP_JMP,re.OP_SPLIT)&&op.a>first: first=op.a
+  if op.kind==re.OP_SPLIT&&op.b>first: first=op.b
+  if i>=first&&(op.kind!=re.OP_CHAR||op.b!=0): first=i+1
+  if i>=first+size {start=first;size=i-first+1}
+ key=str.buf_with_cap(size)
+ for i in start..start+size: key.push_byte(r.ops[i].a as byte)
+ key
 
 // After 256 transition masks, four words per possible first byte give up to three second-byte sets.
 Query._count_pairs(data str) ?uint uses alloc:
- n=re.fc_cnt
- if n==0||n>3: return none
+ n=re.fc_cnt;if n==0||n>3: return none
  keys byte[6];offsets uint[3]
  for i..n:
   found=false;keys[2*i]=re.fc[i]
@@ -39,24 +50,26 @@ Query._count_pairs(data str) ?uint uses alloc:
   pos=end+1
  hits
 
-// A required prefix skips whole lines. Keep the start of the candidate line
-// for assertions that depend on the bytes before that prefix.
 Query.count(data str,wide *WideMatch) uint uses alloc:
- key=needle.as_str()
- if key.len==0&&re.tmask.len==268:
-  if total=_count_pairs(data[..]): return total
- pos=0
- hits=0
+ key=needle.as_str();pos=0;hits=0
+ if fixed:
+  while str.find(data[pos..],key) as off:
+   pos+=off+key.len;hits++
+   pos=if lf=str.index_of_byte(data[pos..],'\n'): pos+lf+1 else: data.len
+  return hits
+ if key.len==0&&re.tmask.len==268 {if total=_count_pairs(data[..]): return total}
+ probe=if key.len==0: data.len else: 0;backoff=512
  while pos<data.len:
   start=pos
-  if key.len!=0:
+  if pos>=probe:
    i=str.find(data[pos..],key) else break
    pos+=i
-   if fixed: pos+=key.len
-   elif re.has_bm_match&&!re.has_anchor: start=pos
-   elif prev=str.last_index_of_byte(data[start..pos],'\n'): start+=prev+1
+   if re.pfx_len!=0&&re.has_bm_match&&!re.has_anchor: start=pos
+   elif prev=str.last_index_of_byte(data[start..pos],'\n') {start+=prev+1;backoff=512}
+   // Back off when the literal skips no lines.
+   elif re.pfx_len==0 {probe=pos+backoff;backoff*=2}
   end=if n=str.index_of_byte(data[pos..],'\n'): pos+n else: data.len
-  if fixed||(if re.has_bm_match: re.is_match(data[start..end]) else: wide.match_line(&re,data[start..end])): hits++
+  if (if re.has_bm_match: re.is_match(data[start..end]) else: wide.match_line(&re,data[start..end])): hits++
   pos=end+1
  hits
 
@@ -117,13 +130,7 @@ StreamMatch.finish(r const *regex.Regex) bool:
  mode=if !r.has_anchor: 0 elif started: 128 else: 192
  (_mask_closure(r.eps.as_const_slice(),mode,last)&r.match_bit)!=0
 
-struct WideMatch:
- states vec.Vec<uint>
- head,live,epoch uint
- before byte
- started,found bool
-
-wide_match(n uint) WideMatch uses alloc: WideMatch{states=vec.zeros<uint>(n*3)}
+struct WideMatch: states vec.Vec<uint>,head,live,epoch uint,before byte,started,found bool
 
 WideMatch.reset():
  head=0;live=0;started=false;found=false
@@ -361,14 +368,8 @@ _ignore_basename(s str) ?(str.Buf,bool) uses alloc:
  if kept>4||out.len>512: return (str.buf_from(s),false)
  (out,kept>0)
 
-enum Job:
- Directory(Folder)
- Files(str.Buf)
-
-struct Work:
- stacks vec.Vec<vec.Vec<Job>>
- pending uint
- failed bool
+enum Job: Directory(Folder),Files(str.Buf)
+struct Work: stacks vec.Vec<vec.Vec<Job>>,pending uint,failed bool
 
 struct Worker: id uint,repo,parallel bool,work par.SharedLock<Work>,ready par.Shared<sync.Chan<byte>>,search Search
 struct Report: ok bool,data str.Buf
@@ -459,7 +460,7 @@ Worker.directory(folder Folder,block bytes,pike *WideMatch)!io uses io alloc syn
 run(job Worker) Report uses io alloc sync:
  block=vec.zeros<byte>(65536)
  q=&job.search.query
- wide=if q.fixed||q.re.has_bm_match: WideMatch{} else: wide_match(q.re.ops.len)
+ wide=if q.fixed||q.re.has_bm_match: WideMatch{} else: WideMatch{states=vec.zeros<uint>(q.re.ops.len*3)}
  while job.next() as task:
   job.visit(task,block.as_slice(),&wide) !io:
    guard=job.work.lock()
@@ -488,7 +489,7 @@ main() int uses io alloc sync panic:
  tasks=vec.with_cap<par.Future<Report>>(n)
  for i..n:
   re=if fixed: regex.Regex{} else: regex.compile(pattern) !_: return 2
-  needle=if fixed: str.buf_from(pattern) else: str.buf_from(re.pfx[..re.pfx_len] as str)
+  needle=if fixed: str.buf_from(pattern) else: _required(&re)
   search=Search{query=Query{=fixed needle re}}
   worker=Worker{id=i parallel=n>1 repo=args_len()==5 work=work.clone() ready=ready.clone() search=search}
   task=par.go(run,worker) !_: return 1
