@@ -36,14 +36,17 @@ def main() -> None:
         (sdk / "str.qq").write_text(STR)
         source = root / "main.qq"
         source.write_text(SOURCE)
-        target = "x86_64-linux"
-        exe = root / target
-        subprocess.run([args.compiler, "build", "--release", "-t", target, "--verify-output", "-o", exe, source],
-                       env=dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE="1"), check=True)
-        runner = direct_runner(target, ROOT)
-        if runner is not None:
+        for target in ("x86_64-linux", "aarch64-linux"):
+            exe = root / target
+            subprocess.run([args.compiler, "build", "--release", "-t", target, "--verify-output", "-o", exe, source],
+                           env=dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE="1"), check=True)
+            runner = direct_runner(target, ROOT)
+            if runner is None:
+                print(f"SKIP {target} execution (no runner)")
+                continue
             for digits in ("123", "12345678"):
                 subprocess.run([*runner, exe, digits], check=True)
+            print(f"PASS {target} SDK calls")
 
 
 if __name__ == "__main__":
