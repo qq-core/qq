@@ -4,7 +4,7 @@
 import mir_ir.*; import std/vec
 
 _ONE=1; _MANY=2
-struct Value: state byte, bits uint
+struct Value: state byte,fixed bool,bits uint
 struct Use: dst, next uint
 
 pkg struct Flow:
@@ -34,19 +34,26 @@ Solver._merge(id uint,new Value) uses alloc:
  if new.state==0 || old.state==_MANY: return
  if old.state==_ONE && new.state==_ONE && old.bits==new.bits: return
  f.values[id]=if old.state==0: new else: Value{state=_MANY}
- work.push(id)
+ // Each new use reads the current value when it is registered.
+ // Only earlier uses need to be revisited after a change.
+ if heads.len!=0&&heads[id]!=0: work.push(id)
+
+// A later incoming edge can disagree even when this argument is fixed.
+Solver._parameter(id,dst uint) uses alloc:
+ v=f.values[id];v.fixed=false;_merge(dst,v)
 
 Solver._use(id,dst uint) uses alloc:
- if f.values[id].state==_MANY: return
+ if f.values[id].state==_MANY||f.values[id].fixed: return
+ if heads.len==0: heads.reset_zeros(f.values.len)
  uses_of.push(Use{=dst next=heads[id]})
  heads[id]=uses_of.len
 
 Solver._compute(id uint,v Inst) uses alloc:
- x=f.values[v.x]; y=if immediate(v.op): Value{state=_ONE bits=v.y} else: f.values[v.y]
+ x=f.values[v.x];y=if immediate(v.op): Value{state=_ONE fixed=true bits=v.y} else: f.values[v.y]
  if x.state==0 || y.state==0: return
  if x.state==_ONE && y.state==_ONE:
   if bits=eval(v.op,x.bits,y.bits):
-   _merge(id,Value{state=_ONE =bits})
+   _merge(id,Value{state=_ONE fixed=x.fixed&&y.fixed =bits})
    return
  // Division by zero leaves the original trapping operation in place.
  _merge(id,Value{state=_MANY})
@@ -68,7 +75,7 @@ Solver._enable(m const *Mir,i uint) uses alloc:
   for j..e.count:
    arg=m.args[e.first+j]; dest=m.blocks[e.target].first+j
    _use(arg,dest)
-   v=f.values[arg]; _merge(dest,v)
+   _parameter(arg,dest)
 
 Solver._enter(m const *Mir,i uint) uses alloc:
  b=m.blocks[i]
@@ -78,7 +85,7 @@ Solver._enter(m const *Mir,i uint) uses alloc:
    _use(v.x,id)
    if binary(v.op): _use(v.y,id)
    _compute(id,v)
-  elif v.op==LIT: _merge(id,Value{state=_ONE bits=v.x})
+  elif v.op==LIT: f.values[id]=Value{state=_ONE fixed=true bits=v.x}
   elif v.op!=PARAM || i==0: _merge(id,Value{state=_MANY})
  if b.term.kind==BRANCH: _use(b.term.value,m.code.len+i)
  _enable(m,i)
@@ -89,7 +96,7 @@ Solver._revisit(m const *Mir,id uint) uses alloc:
   u=uses_of[link-1]; link=u.next
   if u.dst>=m.code.len: _enable(m,u.dst-m.code.len)
   elif m.code[u.dst].op==PARAM:
-   v=f.values[id]; _merge(u.dst,v)
+   _parameter(id,u.dst)
   else: _compute(u.dst,m.code[u.dst])
 
 pkg solve(m const *Mir) Flow uses alloc:
@@ -97,7 +104,7 @@ pkg solve(m const *Mir) Flow uses alloc:
  if n<2: return Flow{}
  f=Flow{rank=vec.zeros<uint>(n) arms=vec.zeros<uint>(n) values=vec.filled<Value>(m.code.len,Value{})}
  f.order.push(0); f.rank[0]=1
- use s=Solver{f=&f heads=vec.zeros<uint>(m.code.len)}
+ use s=Solver{f=&f}
  next=0
  while next<f.order.len || s.work.len!=0:
   if next<f.order.len:
