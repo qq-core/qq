@@ -22,7 +22,7 @@ _dec_end(s str,p uint,lead_zero bool) uint:
 
 // An invalid pair yields 100, outside every two-digit field.
 _pair(s str,o uint) uint:
- a=s[o]-'0'; b=s[o+1]-'0'
+ a=s[o]-'0';b=s[o+1]-'0'
  if a>9||b>9: 100 else: (a as uint)*10+(b as uint)
 
 pkg dig2(s str,o,lo,hi uint) bool:
@@ -42,10 +42,10 @@ _leap_minute(zone str,minute,day,last,month uint) bool:
 
 _time_kind(t str,day,last,month uint) toml.ValKind:
  if t.len<8||t[2]!=':'||t[5]!=':': return .none_
- h=_pair(t,0); m=_pair(t,3); sec=_pair(t,6)
+ h=_pair(t,0);m=_pair(t,3);sec=_pair(t,6)
  if h>23||m>59||sec>60: return .none_
  i=8
- if i<t.len&&t[i]=='.' { i++; fd=i; while i<t.len&&'0'<=t[i]<='9': i++; if i==fd: return .none_ }
+ if i<t.len&&t[i]=='.' {i++;fd=i;while i<t.len&&'0'<=t[i]<='9': i++;if i==fd: return .none_}
  if i==t.len: return if day==0: .time else: .datetime
  if day==0: return .none_
  zone=t[i..]
@@ -55,9 +55,9 @@ _time_kind(t str,day,last,month uint) toml.ValKind:
  if sec==60&&!_leap_minute(zone,h*60+m,day,last,month): return .none_
  .offset_datetime
 
-_days_in_month(y, m uint) uint:
- if m in 4, 6, 9, 11: 30
- elif m == 2: if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0): 29 else: 28
+_days_in_month(y,m uint) uint:
+ if m in 4,6,9,11: 30
+ elif m==2: if y%4==0&&(y%100!=0||y%400==0): 29 else: 28
  else: 31
 
 // Decimal syntax is checked by _dec_end. All bases share signed bounds.
@@ -93,10 +93,10 @@ _bare_slow(v str) toml.ValKind:
   return if integer(v)!=none: .int_ else: .none_
  if n>=10&&v[4]=='-'&&v[7]=='-':
   y=0
-  for k..4 { if v[k]<'0'||v[k]>'9': return .none_; y=y*10+((v[k]-'0') as uint) }
+  for k..4 {if v[k]<'0'||v[k]>'9': return .none_;y=y*10+((v[k]-'0') as uint)}
   mo=_pair(v,5)
   if mo==0||mo>12: return .none_
-  last=_days_in_month(y,mo); day=_pair(v,8)
+  last=_days_in_month(y,mo);day=_pair(v,8)
   if day==0||day>last: return .none_
   return if n==10: .date elif v[10] in 'T','t',' ': _time_kind(v[11..],day,last,mo) else: .none_
  if n>=8&&v[2]==':': return _time_kind(v,0,0,0)
@@ -118,12 +118,12 @@ _bare_slow(v str) toml.ValKind:
  if p<19||integer(v)!=none: .int_ else: .none_
 
 pkg bare_kind(v str) toml.ValKind:
- n=v.len; if n==0: return .none_
+ n=v.len;if n==0: return .none_
  c0=v[0]
  if c0=='t': return if v=="true": .bool_ else: .none_
  if c0=='f': return if v=="false": .bool_ else: .none_
  if '0'<=c0<='9'&&n<=18&&(n==1||c0!='0'):
-  ok=true; for c in v { if c<'0'||c>'9' { ok=false; break } }; if ok: return .int_
+  ok=true;for c in v {if c<'0'||c>'9' {ok=false;break}};if ok: return .int_
  _bare_slow(v)
 
 _parse_hex_cp(s str,i,cnt uint) ?uint:
@@ -138,16 +138,16 @@ _parse_hex_cp(s str,i,cnt uint) ?uint:
 pkg newline(s str,i uint,ln *uint) ?uint:
  if i<s.len&&s[i]=='\r': i++
  if i>=s.len||s[i]!='\n': return none
- *ln+=1; i+1
+ *ln+=1;i+1
 
 // Only multiline basic strings can continue across a physical line break.
 pkg escape(s str,i uint,pool *str.Buf,skip bool,ln ?*uint) ?uint uses alloc:
- n=s.len; if i>=n: return none
+ n=s.len;if i>=n: return none
  e=s[i]
  if e in 'u','U':
   un=if e=='u': 4 else: 8
   cp=_parse_hex_cp(s,i+1,un)?
-  if skip { if !unicode.is_scalar(cp): return none }
+  if skip {if !unicode.is_scalar(cp): return none}
   else: unicode.push(pool,cp) !_: return none
   return i+1+un
  if e in ' ','\t','\r','\n':
@@ -160,18 +160,18 @@ pkg escape(s str,i uint,pool *str.Buf,skip bool,ln ?*uint) ?uint uses alloc:
    else: break
   if *line==before: return none
   return i
- b=match e { '"': '"' '\\': '\\' 'n': '\n' 'r': '\r' 't': '\t' 'b': 8 'f': 12 _: return none }
+ b=match e {'"': '"' '\\': '\\' 'n': '\n' 'r': '\r' 't': '\t' 'b': 8 'f': 12 _: return none}
  if !skip: pool.push_byte(b)
  i+1
 
 // Stops at the first control byte other than tab or at the end of the source.
 pkg comment_end(s str,i uint) uint:
- n=s.len; ones=0x0101_0101_0101_0101; high=ones<<7
+ n=s.len;ones=0x0101_0101_0101_0101;high=ones<<7
  while i<n:
   if n-i>=8:
    w=str_scan.u64_at(s,i)
    m=((w-32*ones)|((w&~high)+ones))&~w&high
-   if m==0 { i+=8; continue }
+   if m==0 {i+=8;continue}
    i+=ctz(m)>>3
   b=s[i]
   if (b<32&&b!='\t')||b==127: return i
@@ -180,7 +180,7 @@ pkg comment_end(s str,i uint) uint:
 
 // Skips bytes that need no string decoding. Only the first marked byte is exact.
 pkg str_stop(s,classes str,i,quote,escape uint) uint:
- n=s.len; ones=0x0101_0101_0101_0101
+ n=s.len;ones=0x0101_0101_0101_0101
  if n>=8:
   last=n-8
   while i<=last:
