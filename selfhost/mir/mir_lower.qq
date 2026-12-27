@@ -155,7 +155,6 @@ _value(sm const *Sema,w *Walk,st Stmt) uint uses alloc:
  ABSENT
 
 _byte_index(sm const *Sema,w *Walk,ex Expr,id uint) uint uses alloc:
- if ex.flag: return ABSENT
  x,y=_pair(sm,w,ex.a,ex.b)
  if x==ABSENT||y==ABSENT: return ABSENT
  w.add_at(Inst{op=INDEX ty=NUM =x =y},id)
@@ -164,10 +163,11 @@ _expr(sm const *Sema,w *Walk,id uint) uint uses alloc:
  if id==NO||id>=sm.einfo.len: return ABSENT
  ex=sm.ctx.exprs[id];info=sm.einfo[id];bits=width(info.ty)
  if info.fallible||(bits==0&&scalar_type(sm,info.ty)==0): return ABSENT
- if bits!=0:
-  if ex.kind in EK_INT,EK_CHAR: return w.m.lit(ex.ival&mask(bits))
-  if ex.kind==EK_IDENT&&info.rk==RK_CONST&&info.r2==0: return w.m.lit(info.r1&mask(bits))
-  if info.ty==T_U8&&ex.kind==EK_INDEX: return _byte_index(sm,w,ex,id)
+ if info.rk==RK_CONST&&info.r2==0:
+  if bits!=0: return w.m.lit(info.r1&mask(bits))
+  if info.ty==T_BOOL: return w.m.lit(info.r1,BIT)
+ if bits!=0&&(ex.kind in EK_INT,EK_CHAR): return w.m.lit(ex.ival&mask(bits))
+ if info.ty==T_U8&&ex.kind==EK_INDEX&&!ex.flag: return _byte_index(sm,w,ex,id)
  if ex.kind==EK_BOOL: return w.m.lit(ex.flag as uint,BIT)
  if ex.kind==EK_IDENT&&info.rk==RK_LOCAL&&info.r1<w.locals.len-w.base: return w.locals[w.base+info.r1]
  if ex.kind==EK_CALL: return _call(sm,w,ex,info)

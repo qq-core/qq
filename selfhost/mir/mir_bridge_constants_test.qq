@@ -1,0 +1,35 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_opt;import mir_alloc;import mir_run
+
+test "qualified constants retain checked widths beside a same-named field":
+ lib=r"const TOP=0xffff_ffff_ffff_ffff
+const BYTE=0x1ff as byte
+const USE=true
+"
+ src=r"import spec
+const TOP=0
+struct Row: TOP uint
+rank(a Row,x uint) uint:
+ v=(x as byte)+spec.BYTE
+ if spec.USE&&v==0: return spec.TOP
+ a.TOP+(v as uint)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="spec.qq" src=lib})
+ ctx.files.push(ast.File{path="app.qq" =src})
+ for i,name in ["spec","app"]:
+  tokens=lex.lex_vec(&ctx,i,ctx.files[i].src)
+  _=prs.parse_module(&ctx,name,i,tokens)
+ ctx.imports[0].target=0
+ use sm=chk.check(&ctx)
+ assert(sm.ctx.errs==0&&sm.fns.len==1)
+ m,args=mir_lower.lower_entry(&sm,0) else {assert(false);return}
+ defer {m.close();args.close()}
+ use o=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&o]:
+  for regs in [0,1,8]:
+   use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+   for x in [0,1,2,255,256,257,~0]:
+    v=(x-1)&255
+    got=mir_run.run(g,&p,[37,x],[],32)
+    assert(got.status==DONE&&got.value==(if v==0: ~0 else: 37+v))
