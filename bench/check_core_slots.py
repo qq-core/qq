@@ -79,6 +79,35 @@ main() uses mem panic alloc state:
  slot.dispose(&saved)
  assert((saved as uint)==0&&trace==expected)
 """
+# Zero-sized owners have no backing storage and still need one close each.
+ZERO_OWNER = """import _core_unsafe as slot
+extern nondet_uint() uint uses mem
+mut retired=0
+struct Owner:
+Owner.close() uses state: retired++
+
+exchange() uses state panic:
+ a=Owner{}
+ b=Owner{}
+ old=slot.replace(&a,Owner{})
+ slot.swap(&a,&b)
+ assert(retired==0)
+ old.close()
+ assert(retired==1)
+
+main() uses mem panic alloc state:
+ assert(Owner.size==0)
+ exchange()
+ assert(retired==3)
+ n=nondet_uint()%8; start=nondet_uint()%8
+ if start>n: return
+ p=slot.storage<Owner>(n)
+ assert((p as uint)==0)
+ slot.retire(&p,start,n)
+ assert((p as uint)==0&&retired==3+n-start)
+ slot.retire(&p,0,0)
+ assert((p as uint)==0&&retired==3+n-start)
+"""
 # The prefix length and every payload word are independent symbolic inputs.
 # Each eight-byte slot has padding between the tag and the payload.
 OWNER_ROTATE = """import _core_unsafe as slot
@@ -236,6 +265,7 @@ def main():
             for fp, key in (("f32", "i32"), ("f64", "int")):
                 check(folder, compiler, flags, f"keys_{fp}", FLOAT_KEYS.format(fp=fp, key=key))
             check(folder, compiler, flags, "retire", RETIRE)
+            check(folder, compiler, flags, "zero_owner", ZERO_OWNER)
             check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
             check(folder, compiler, flags, "arena", ARENA)
 
