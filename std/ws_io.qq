@@ -1,6 +1,7 @@
 /// TCP and TLS adapters for an upgraded WebSocket. Keep one Reader with each session and transport.
 import std/async
 import std/net
+import std/opt
 import std/str
 import std/tls13
 import std/tls_net
@@ -12,10 +13,15 @@ type TcpErr=SessionErr|net|timeout|eof
 type TlsErr=TcpErr|badrec|badtag|seqovf|badtls
 
 /// Bytes read beyond the current frame stay here until the next poll or read.
-struct Reader: _data byte[4096],_pos,_end uint,_upgrade str.Buf
+struct Reader: _data byte[4096],_pos,_end uint,_upgrade str.Buf,_event ?ws.Event
 
-/// Release the upgrade buffer and discard unread bytes. The caller still owns the transport.
-Reader.close() uses alloc {_upgrade.close();_pos=0;_end=0}
+/// Discard unread bytes and any event waiting on a reply. The caller still owns the transport.
+Reader.close() uses alloc:
+ if event=opt.take(&self._event): event.close()
+ _upgrade.close();_pos=0;_end=0
+
+// Once a control frame is consumed, retry its reply before exposing the event or reading another frame.
+Reader._hold(event ws.Event) uses alloc: _=opt.replace(&self._event,event)
 
 /// Count unread bytes already held here, excluding any plaintext still in TLS.
 Reader.buffered() uint: _end-_pos
@@ -23,7 +29,7 @@ Reader.buffered() uint: _end-_pos
 /// Start with bytes read past the HTTP upgrade response or request.
 /// A TLS record can carry up to 16 KiB. Keep the extra space only during handoff.
 Reader.prime(data const []byte)!wouldblock|badlen uses alloc:
- buffered()==0 else wouldblock
+ buffered()==0&&_event==none else wouldblock
  data.len<=tls13.MAX_PLAINTEXT else badlen
  if data.len>_data.len: _upgrade.push_bytes(data)
  else: for i..data.len: _data[i]=data[i]
@@ -66,11 +72,14 @@ Reader._wait(session *ws.Session,fd int,until uint) async.Step:
 /// A delivered event requests another turn so application code can queue a response.
 /// On a protocol error, poll again to drain any remaining close bytes.
 Reader.poll_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) (async.Step,?ws.Event)!TcpErr uses alloc io:
- if session.finished(): return (async.done(),none)
+ if _event==none&&session.finished(): return (async.done(),none)
  conn.open&&conn.nonblock&&conn.fd>=0 else net
  clock_ns()<deadline_ns else timeout
  writing=session.pending().len>0
  if writing: _try_write(session,conn)?
+ if _event!=none:
+  if session.pending().len>0: return (async.wait_write_until(conn.fd,deadline_ns),none)
+  return (async.ready(),opt.take(&self._event))
  defer {if !writing&&session.has_rejection(): _try_write(session,conn) !_ {}}
  if session.wants_read()&&_fill(conn)?:
   if event=_feed(session)?: return (async.ready(),event)
@@ -83,10 +92,11 @@ flush_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint)!net|timeout|
   n=conn.write_str_deadline(session.pending(),deadline_ns)?
   session.advance(n)?
 
-/// Flush queued frames and receive a message or control event. Idle read timeouts keep partial input.
+/// Receive a message or control event. A timeout preserves partial input and any event awaiting a reply.
 /// A TCP EOF before the close handshake returns eof. Write failure can close the stream.
 Reader.read_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) ws.Event!TcpErr uses alloc io net:
  flush_tcp(session,conn,deadline_ns)?
+ if _event!=none: if event=opt.take(&self._event): return event
  session.wants_read() else closed
  defer {if session.has_rejection(): flush_tcp(session,conn,deadline_ns) !_ {}}
  while true:
@@ -96,13 +106,13 @@ Reader.read_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) ws.Eve
    n>0 else eof
    _pos=0;_end=n
   if event=_feed(session)?:
-   flush_tcp(session,conn,deadline_ns)?
+   flush_tcp(session,conn,deadline_ns) !timeout {_hold(event);fail timeout} !net {_hold(event);fail net}
    return event
  fail net
 
 /// True for buffered wire bytes, TLS plaintext or TCP readiness. A record can still be incomplete.
 Reader.tls_read_ready(conn *tls_net.TlsStream) bool!net uses net:
- buffered()>0||conn.read_ready()?
+ _event!=none||buffered()>0||conn.read_ready()?
 
 /// Write queued frames through TLS under one record and message deadline.
 flush_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint)!net|timeout|badlen|seqovf|closed uses alloc io net:
@@ -113,9 +123,10 @@ flush_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint)!net|time
   session.advance(n)?
 
 /// Read through TLS with one deadline for all fragments and replies. A TLS close without a WebSocket close returns eof.
-/// An idle wait between records returns timeout and preserves partial frames. An interrupted record read can close TCP and return net.
+/// A timeout keeps partial frames and any event awaiting a reply. An interrupted record read can close TCP and return net.
 Reader.read_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint) ws.Event!TlsErr uses alloc io net:
  flush_tls(session,conn,deadline_ns)?
+ if _event!=none: if event=opt.take(&self._event): return event
  session.wants_read() else closed
  defer {if session.has_rejection(): flush_tls(session,conn,deadline_ns) !_ {}}
  while true:
@@ -127,7 +138,7 @@ Reader.read_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint) ws
    n>0 else eof
    _pos=0;_end=n
   if event=_feed(session)?:
-   flush_tls(session,conn,deadline_ns)?
+   flush_tls(session,conn,deadline_ns) !timeout {_hold(event);fail timeout} !net {_hold(event);fail net}
    return event
  fail net
 
@@ -142,11 +153,14 @@ _try_tls_write(session *ws.Session,conn *tls_io.Stream)!TlsErr uses alloc io:
 /// Poll an established nonblocking TLS stream once, keeping partial records across timeouts.
 /// Drain the TLS output before reporting a completed close. The caller owns the final TLS shutdown.
 Reader.poll_tls(session *ws.Session,conn *tls_io.Stream,deadline_ns uint) (async.Step,?ws.Event)!TlsErr uses alloc io:
- if session.finished()&&conn.pending()==0: return (async.done(),none)
+ if _event==none&&session.finished()&&conn.pending()==0: return (async.done(),none)
  conn.fd()>=0 else closed
  clock_ns()<deadline_ns else timeout
  writing=conn.pending()!=0||session.pending().len>0
  if writing: _try_tls_write(session,conn)?
+ if _event!=none:
+  if session.pending().len>0||conn.pending()>0: return (async.wait_write_until(conn.fd(),deadline_ns),none)
+  return (async.ready(),opt.take(&self._event))
  defer {if !writing&&session.has_rejection(): _try_tls_write(session,conn) !_ {}}
  if session.wants_read():
   if buffered()==0:
