@@ -1,74 +1,78 @@
 /// C11 runtime helpers for symlink-safe `chmod_exec` and streaming pipe `capture_proc`.
-import ast.*; import cgen.*; import tys.*
+import ast.*;import cgen.*;import tys.*
 import cgen_capture
 
-pkg is_capture_proc(sm const *Sema, f const *FnInfo) bool:
- f.par_n == 5 && f.name == "_capture_proc" && _is_capture_proc(sm, f)
+pkg is_capture_proc(sm const *Sema,f const *FnInfo) bool:
+ f.par_n==5&&f.name=="_capture_proc"&&_is_capture_proc(sm,f)
 
-pkg is_capture_proc_timeout(sm const *Sema, f const *FnInfo) bool:
- f.par_n == 6 && f.name == "_capture_proc_timeout" && _is_capture_proc(sm, f)
+pkg is_capture_proc_timeout(sm const *Sema,f const *FnInfo) bool:
+ f.par_n==6&&f.name=="_capture_proc_timeout"&&_is_capture_proc(sm,f)
 
-_is_capture_proc(sm const *Sema, f const *FnInfo) bool:
- if f.ret != T_I64 || f.recv != ast.NO || f.fallible: return false
- if f.req_n != 0 || f.ens_n != 0 || !safety_util.is_std_mod(sm.ctx, f.module): return false
- file = sm.ctx.mods[f.module].file
- if file >= sm.ctx.files.len || c_hdr.path_base(sm.ctx.files[file].path) != "os.qq": return false
- p = sm.fparams[f.par_s].ty
- if !sm.is_ptr(p) || sm.is_const_ptr(p) || sm.tys[p].a != T_U64: return false
- if sm.fparams[f.par_s + 1].ty != p || sm.fparams[f.par_s + 2].ty != T_U64 || sm.fparams[f.par_s + 3].ty != T_U64: return false
- if f.par_n == 6 && sm.fparams[f.par_s + 4].ty != T_U64: return false
- op = sm.fparams[f.par_s + f.par_n - 1].ty
- sm.is_ptr(op) && !sm.is_const_ptr(op) && sm.tys[sm.tys[op].a].kind == K_ARRAY && sm.tys[sm.tys[op].a].a == T_U64 && sm.tys[sm.tys[op].a].b == 5
+_is_capture_proc(sm const *Sema,f const *FnInfo) bool:
+ if f.ret!=T_I64||f.recv!=ast.NO||f.fallible: return false
+ if f.req_n!=0||f.ens_n!=0||!safety_util.is_std_mod(sm.ctx,f.module): return false
+ file=sm.ctx.mods[f.module].file
+ if file>=sm.ctx.files.len||c_hdr.path_base(sm.ctx.files[file].path)!="os.qq": return false
+ p=sm.fparams[f.par_s].ty
+ if !sm.is_ptr(p)||sm.is_const_ptr(p)||sm.tys[p].a!=T_U64: return false
+ if sm.fparams[f.par_s+1].ty!=p||sm.fparams[f.par_s+2].ty!=T_U64||sm.fparams[f.par_s+3].ty!=T_U64: return false
+ if f.par_n==6&&sm.fparams[f.par_s+4].ty!=T_U64: return false
+ op=sm.fparams[f.par_s+f.par_n - 1].ty
+ if !sm.is_ptr(op)||sm.is_const_ptr(op): return false
+ out=sm.tys[op].a
+ sm.tys[out].kind==K_ARRAY&&sm.tys[out].a==T_U64&&sm.tys[out].b==5
 
-pkg has_capture_proc(sm const *Sema, r const *reach.Reach) bool:
+pkg has_capture_proc(sm const *Sema,r const *reach.Reach) bool:
  for i..sm.fns.len:
-  if r.fn_live[i] && is_capture_proc(sm, &sm.fns[i]): return true
+  if r.fn_live[i]&&is_capture_proc(sm,&sm.fns[i]): return true
  false
 
 pkg emit_chmod_exec(g *CGen) uses alloc mem:
- w(g, "static int64_t qq_chmod_exec(qqt_str s){\n")
- w(g, " if(!s.len||s.len==UINT64_MAX)return -1;\n")
- w(g, " for(uint64_t i=0;i<s.len;i++)if(!s.ptr[i])return -1;\n")
- w(g, " uint64_t t=s.len;int need_dir=0;\n")
- w(g, " while(t>1){\n")
- w(g, "  if(s.ptr[t-1]=='/'){need_dir=1;t--;}\n")
- w(g, "  else if(t>=2&&s.ptr[t-2]=='/'&&s.ptr[t-1]=='.'){need_dir=1;t-=2;}\n")
- w(g, "  else break;\n")
- w(g, " }\n")
- w(g, " if(!t&&s.ptr[0]=='/')t=1;\n")
- w(g, " char *r=qq_cstr((qqt_str){s.ptr,t});int64_t rc=-1;\n")
- w(g, "#ifdef _WIN32\n")
- w(g, " DWORD attr=GetFileAttributesA(r);\n")
- w(g, " if(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_REPARSE_POINT)&&(!need_dir||(attr&FILE_ATTRIBUTE_DIRECTORY)))rc=0;\n")
- w(g, "#elif defined(__linux__)\n")
- w(g, " int fd=open(r,O_PATH|O_NOFOLLOW|O_CLOEXEC);\n")
- w(g, " if(fd>=0){\n")
- w(g, "  struct stat st;\n")
- w(g, "  if(fstat(fd,&st)==0&&!S_ISLNK(st.st_mode)&&(!need_dir||S_ISDIR(st.st_mode))){\n")
- w(g, "   mode_t m=(st.st_mode&07777)|((st.st_mode&0444)>>2);\n")
- w(g, "   char fp[64];snprintf(fp,sizeof(fp),\"/proc/self/fd/%d\",fd);\n")
- w(g, "   if(chmod(fp,m)==0)rc=0;\n")
- w(g, "   else if(errno==ENOENT||errno==ENOTDIR){\n")
- w(g, "    int rfd=open(r,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);\n")
- w(g, "    if(rfd>=0){\n")
- w(g, "     struct stat st2;\n")
- w(g, "     if(fstat(rfd,&st2)==0&&!S_ISLNK(st2.st_mode)&&st2.st_dev==st.st_dev&&st2.st_ino==st.st_ino&&fchmod(rfd,m)==0)rc=0;\n")
- w(g, "     close(rfd);\n    }\n   }\n  }\n  close(fd);\n }\n")
- w(g, "#elif defined(__APPLE__)\n")
- w(g, " int fd=open(r,O_EVTONLY|O_NOFOLLOW|O_CLOEXEC);\n")
- w(g, " if(fd>=0){\n")
- w(g, "  struct stat st;\n")
- w(g, "  if(fstat(fd,&st)==0&&!S_ISLNK(st.st_mode)&&(!need_dir||S_ISDIR(st.st_mode))){\n")
- w(g, "   mode_t m=(st.st_mode&07777)|((st.st_mode&0444)>>2);\n")
- w(g, "   if(fchmod(fd,m)==0)rc=0;\n  }\n  close(fd);\n }\n")
- w(g, "#else\n")
- w(g, " int fd=open(r,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);\n")
- w(g, " if(fd>=0){\n")
- w(g, "  struct stat st;\n")
- w(g, "  if(fstat(fd,&st)==0&&!S_ISLNK(st.st_mode)&&(!need_dir||S_ISDIR(st.st_mode))){\n")
- w(g, "   mode_t m=(st.st_mode&07777)|((st.st_mode&0444)>>2);\n")
- w(g, "   if(fchmod(fd,m)==0)rc=0;\n  }\n  close(fd);\n }\n")
- w(g, "#endif\n free(r);return rc;\n}\n")
+ w(g,"static int64_t qq_chmod_exec(qqt_str s){\n")
+ w(g," if(!s.len||s.len==UINT64_MAX)return -1;\n")
+ w(g," for(uint64_t i=0;i<s.len;i++)if(!s.ptr[i])return -1;\n")
+ w(g," uint64_t t=s.len;int need_dir=0;\n")
+ w(g," while(t>1){\n")
+ w(g,"  if(s.ptr[t-1]=='/'){need_dir=1;t--;}\n")
+ w(g,"  else if(t>=2&&s.ptr[t-2]=='/'&&s.ptr[t-1]=='.'){need_dir=1;t-=2;}\n")
+ w(g,"  else break;\n")
+ w(g," }\n")
+ w(g," if(!t&&s.ptr[0]=='/')t=1;\n")
+ w(g," char *r=qq_cstr((qqt_str){s.ptr,t});int64_t rc=-1;\n")
+ w(g,"#ifdef _WIN32\n")
+ w(g," DWORD attr=GetFileAttributesA(r);\n")
+ w(g," if(attr!=INVALID_FILE_ATTRIBUTES&&!(attr&FILE_ATTRIBUTE_REPARSE_POINT)")
+ w(g,"&&(!need_dir||(attr&FILE_ATTRIBUTE_DIRECTORY)))rc=0;\n")
+ w(g,"#elif defined(__linux__)\n")
+ w(g," int fd=open(r,O_PATH|O_NOFOLLOW|O_CLOEXEC);\n")
+ w(g," if(fd>=0){\n")
+ w(g,"  struct stat st;\n")
+ w(g,"  if(fstat(fd,&st)==0&&!S_ISLNK(st.st_mode)&&(!need_dir||S_ISDIR(st.st_mode))){\n")
+ w(g,"   mode_t m=(st.st_mode&07777)|((st.st_mode&0444)>>2);\n")
+ w(g,"   char fp[64];snprintf(fp,sizeof(fp),\"/proc/self/fd/%d\",fd);\n")
+ w(g,"   if(chmod(fp,m)==0)rc=0;\n")
+ w(g,"   else if(errno==ENOENT||errno==ENOTDIR){\n")
+ w(g,"    int rfd=open(r,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);\n")
+ w(g,"    if(rfd>=0){\n")
+ w(g,"     struct stat st2;\n")
+ w(g,"     if(fstat(rfd,&st2)==0&&!S_ISLNK(st2.st_mode)&&st2.st_dev==st.st_dev")
+ w(g,"&&st2.st_ino==st.st_ino&&fchmod(rfd,m)==0)rc=0;\n")
+ w(g,"     close(rfd);\n    }\n   }\n  }\n  close(fd);\n }\n")
+ w(g,"#elif defined(__APPLE__)\n")
+ w(g," int fd=open(r,O_EVTONLY|O_NOFOLLOW|O_CLOEXEC);\n")
+ w(g," if(fd>=0){\n")
+ w(g,"  struct stat st;\n")
+ w(g,"  if(fstat(fd,&st)==0&&!S_ISLNK(st.st_mode)&&(!need_dir||S_ISDIR(st.st_mode))){\n")
+ w(g,"   mode_t m=(st.st_mode&07777)|((st.st_mode&0444)>>2);\n")
+ w(g,"   if(fchmod(fd,m)==0)rc=0;\n  }\n  close(fd);\n }\n")
+ w(g,"#else\n")
+ w(g," int fd=open(r,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);\n")
+ w(g," if(fd>=0){\n")
+ w(g,"  struct stat st;\n")
+ w(g,"  if(fstat(fd,&st)==0&&!S_ISLNK(st.st_mode)&&(!need_dir||S_ISDIR(st.st_mode))){\n")
+ w(g,"   mode_t m=(st.st_mode&07777)|((st.st_mode&0444)>>2);\n")
+ w(g,"   if(fchmod(fd,m)==0)rc=0;\n  }\n  close(fd);\n }\n")
+ w(g,"#endif\n free(r);return rc;\n}\n")
 
 pkg emit_run_proc(g *CGen) uses alloc mem:
  w(g,r"static int64_t qq_run_proc(uint64_t *ptrs, uint64_t *lens, uint64_t argc) {
@@ -84,10 +88,10 @@ pkg emit_run_proc(g *CGen) uses alloc mem:
 
 pkg emit_capture_proc(g *CGen) uses alloc mem:
  cgen_capture.emit(g)
- w(g, "static int64_t qq_capture_proc(uint64_t *ptrs,uint64_t *lens,uint64_t argc,uint64_t max_b,void *out_p){\n")
- w(g, " uint64_t res[5]={0,0,0,0,0};if(!out_p)return -1;memcpy(out_p,res,sizeof(res));\n")
- w(g, " if(!argc||argc>=((uint64_t)((size_t)-1)/sizeof(char*))-1)return -1;\n")
- w(g, " char **av=(char**)malloc(((size_t)argc+1)*sizeof(char*));if(!av)return -3;\n")
- w(g, " for(uint64_t i=0;i<argc;i++)av[i]=qq_cstr((qqt_str){(uint8_t*)(uintptr_t)ptrs[i],lens[i]});\n")
- w(g, " av[argc]=NULL;\n")
+ w(g,"static int64_t qq_capture_proc(uint64_t *ptrs,uint64_t *lens,uint64_t argc,uint64_t max_b,void *out_p){\n")
+ w(g," uint64_t res[5]={0,0,0,0,0};if(!out_p)return -1;memcpy(out_p,res,sizeof(res));\n")
+ w(g," if(!argc||argc>=((uint64_t)((size_t)-1)/sizeof(char*))-1)return -1;\n")
+ w(g," char **av=(char**)malloc(((size_t)argc+1)*sizeof(char*));if(!av)return -3;\n")
+ w(g," for(uint64_t i=0;i<argc;i++)av[i]=qq_cstr((qqt_str){(uint8_t*)(uintptr_t)ptrs[i],lens[i]});\n")
+ w(g," av[argc]=NULL;\n")
  w(g," return qq_capture_argv(av,argc,max_b,out_p);\n}\n")
