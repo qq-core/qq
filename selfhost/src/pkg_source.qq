@@ -1,0 +1,38 @@
+/// Compare manifest requirements with the sources recorded in qq.lock.
+
+import pkg_manifest.*;import pool.*
+
+// Transitive paths in the lock are relative to the project root.
+pkg project_path(sp *Pool,root,local str) str uses io alloc mem:
+ project=fs.real_path(root) !_: str.buf_new()
+ target=fs.real_path(local) !_: str.buf_new()
+ if project.len>0&&target.len>0: return pkg_paths.relative(sp,project.as_str(),target.as_str())
+ source_path.logical(sp,local,source_path.volume(root)>0)
+
+// Keep the version separate so a range change can reuse the registry without retaining the old release.
+pkg registry_pin(name,source,registry str) ?(str,str):
+ if !str.starts_with(source,"registry:"): return none
+ h=str.last_index_of_byte(source,'#') else return none
+ base=strip_trail_slash(source[9..h])
+ if registry.len>0&&base!=registry: return none
+ frag=source[h+1..]
+ if frag.len<=name.len||frag[name.len]!='@'||!str.starts_with(frag,name): return none
+ (base,frag[name.len+1..])
+
+pkg matches(sp *Pool,root str,d Dep,source,registry str,base str="",direct bool=false) bool uses io alloc mem:
+ if d.kind==SPEC_PATH:
+  if !str.starts_with(source,"path:"): return false
+  pin=source[5..]
+  if direct&&pin==d.val: return true
+  a=pkg_paths.join(sp,base,d.val)
+  if !direct&&pin==project_path(sp,root,a): return true
+  b=pkg_paths.join(sp,root,pin)
+  if fs.path_kind(a)!=fs.PK_DIR||fs.path_kind(b)!=fs.PK_DIR: return false
+  actual=pkg_cache.canon(sp,a)
+  return actual.len>0&&actual==pkg_cache.canon(sp,b)
+ if d.kind==SPEC_GIT:
+  if d.rev.len==0: return false
+  return source==join3(sp,join2(sp,"git:",d.val),"#",d.rev)
+ if d.kind==SPEC_URL: return str.starts_with(source,"url:")&&source[4..]==d.val
+ _,version=registry_pin(d.name,source,registry) else return false
+ pkg_semver.satisfies(version,d.val)
