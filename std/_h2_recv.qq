@@ -1,7 +1,11 @@
+import std/_core_unsafe: append_zeroes
 import std/_h2_frame: STREAM_ID_MASK
 import std/bytes: read_u32_be
 import std/net
 import std/str
+
+const _CHUNK=16384
+const _READ_AHEAD=262144
 
 _size(s const []byte) uint: read_u32_be(s,0)>>8
 _stream_id(s const []byte) word: (read_u32_be(s,5)&STREAM_ID_MASK) as word
@@ -21,10 +25,15 @@ pkg strip_pad(s str,padded bool) ?str:
 // The connection keeps a partial frame across requests and leaves later frames in the socket.
 pkg struct Reader: header byte[9],header_len,received uint,payload str.Buf
 
-Reader._begin(max_frame uint)!badh2 uses alloc:
+Reader._length(max_frame uint) uint!badh2:
  n=_size(header[..])
  n<=max_frame else badh2
- b=str.repeat("\x00",n);payload.close();payload=b
+ n
+
+Reader._small(n uint) uses alloc:
+ if payload.len!=n:
+  payload.close()
+  payload=str.repeat("\x00",n)
 
 Reader._take() (byte,byte,word,str.Buf):
  sid=_stream_id(header[..])
@@ -42,28 +51,65 @@ _read(c *net.TcpStream,dst bytes,dl uint) ?uint!net uses io net:
  } !net: fail net
  n
 
-Reader._ready_header(c *net.TcpStream,max_frame,dl uint) bool!net|badh2|eof uses alloc io net:
+_read_mode(c *net.TcpStream,dst bytes,dl uint,wait bool) ?uint!net uses io net:
+ if wait: return c.read_after_poll(dst,dl,0,true)?
+ _read(c,dst,dl)?
+
+Reader._ready_header(c *net.TcpStream,dl uint) bool!net|eof uses io net:
  c.nonblock else net
- if header_len<9:
-  while header_len<9:
-   n=_read(c,header[header_len..],dl)? else return false
-   n>0 else eof
-   header_len+=n
-  _begin(max_frame)?
+ while header_len<9:
+  n=_read(c,header[header_len..],dl)? else return false
+  n>0 else eof
+  header_len+=n
+ true
+
+// Wait for payload bytes before reserving the first large read window.
+Reader._prime(c *net.TcpStream,n,dl uint,wait bool) bool!net|eof uses alloc io net:
+ chunk byte[_CHUNK]
+ while received<_CHUNK:
+  want=_CHUNK-received
+  got=_read_mode(c,chunk[..want],dl,wait)? else return false
+  got>0 else eof
+  if got==_CHUNK:
+   cap=n;cap min=_CHUNK+_READ_AHEAD
+   payload.close()
+   payload=str.buf_with_cap(cap)
+  payload.push_bytes(chunk[..got])
+  received+=got
+  if wait&&got<want: fail eof
+ true
+
+Reader._large(c *net.TcpStream,n,dl uint,wait bool) bool!net|eof uses alloc io net:
+ if received<_CHUNK&&!_prime(c,n,dl,wait)?: return false
+ while received<n:
+  if received==payload.len:
+   more=n-received;more min=_READ_AHEAD
+   append_zeroes(&payload,more)
+  want=payload.len-received
+  got=_read_mode(c,payload[received..],dl,wait)? else return false
+  got>0 else eof
+  received+=got
+  if wait&&got<want: fail eof
  true
 
 // Stage the header without consuming its payload.
-pkg Reader.try_head(c *net.TcpStream,max_frame,dl uint) ?(byte,word)!net|badh2|eof uses alloc io net:
- if !_ready_header(c,max_frame,dl)?: return none
+pkg Reader.try_head(c *net.TcpStream,max_frame,dl uint) ?(byte,word)!net|badh2|eof uses io net:
+ if !_ready_header(c,dl)?: return none
+ _=_length(max_frame)?
  (header[3],_stream_id(header[..]))
 
 // Consume available bytes without waiting for an incomplete frame.
 pkg Reader.try_next(c *net.TcpStream,max_frame,dl uint) ?(byte,byte,word,str.Buf)!net|badh2|eof uses alloc io net:
- if !_ready_header(c,max_frame,dl)?: return none
- while received<payload.len:
-  n=_read(c,payload[received..],dl)? else return none
-  n>0 else eof
-  received+=n
+ if !_ready_header(c,dl)?: return none
+ n=_length(max_frame)?
+ if n>_CHUNK:
+  if !_large(c,n,dl,false)?: return none
+ else:
+  _small(n)
+  while received<n:
+   got=_read(c,payload[received..],dl)? else return none
+   got>0 else eof
+   received+=got
  _take()
 
 // With no upload work ready, finish the same frame under the caller's deadline.
@@ -71,11 +117,14 @@ pkg Reader.next(c *net.TcpStream,max_frame,dl uint) (byte,byte,word,str.Buf)!net
  if header_len<9:
   n=c.read_after_poll(header[header_len..],dl,0,true)?
   if n!=9-header_len {header_len+=n;fail eof}
-  _begin(max_frame)?
   header_len=9
- if received<payload.len:
-  received+=c.read_after_poll(payload[received..],dl,0,true)?
-  received==payload.len else eof
+ n=_length(max_frame)?
+ if n>_CHUNK: _=_large(c,n,dl,true)?
+ else:
+  _small(n)
+  if received<n:
+   received+=c.read_after_poll(payload[received..],dl,0,true)?
+   received==n else eof
  _take()
 
 pkg Reader.partial() bool: header_len!=0
@@ -161,3 +210,53 @@ test "H2 Reader exact reads preserve progress when the peer closes":
   assert(reader.header_len==(if cut<9: cut else: 9))
   assert(reader.received==(if cut<9: 0 else: cut-9))
   pay.close();rx.close()
+
+test "H2 Reader grows a large payload only with bytes received":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ hdr="\x04\x40\x08\x00\x01\x00\x00\x00\x01"
+ _=tx.write_str_deadline(hdr,dl)?
+ assert(rx.poll_read(net.deadline_remaining(dl)))
+ ht,id=reader.try_head(&rx,524288,dl)? else {trap()}
+ assert(ht==0&&id==1&&reader.partial()&&reader.payload.cap==0)
+ assert(reader.try_next(&rx,524288,dl)?==none&&reader.payload.cap==0)
+ _=tx.write_str_deadline("first",dl)?
+ while reader.received<5:
+  assert(rx.poll_read(net.deadline_remaining(dl)))
+  assert(reader.try_next(&rx,524288,dl)?==none)
+ assert(reader.payload.as_str()=="first"&&reader.payload.cap<=64)
+ rest=str.repeat("z",_CHUNK+_READ_AHEAD+3)
+ split=_CHUNK+1
+ _=tx.write_str_deadline(rest.as_str()[..split],dl)?
+ while reader.received<5+split:
+  assert(rx.poll_read(net.deadline_remaining(dl)))
+  assert(reader.try_next(&rx,524288,dl)?==none)
+ assert(reader.payload.cap<=_CHUNK+_READ_AHEAD)
+ before=rest.len-7
+ while split<before:
+  end=split+_CHUNK;end min=before
+  _=tx.write_str_deadline(rest.as_str()[split..end],dl)?
+  split=end
+  while reader.received<5+split:
+   assert(rx.poll_read(net.deadline_remaining(dl)))
+   assert(reader.try_next(&rx,524288,dl)?==none)
+ assert(reader.payload.len==_CHUNK+_READ_AHEAD+8)
+ _=tx.write_str_deadline(rest.as_str()[split..],dl)?
+ _=tx.write_str_deadline(_ping,dl)?
+ ty,fl,sid,pay=reader.next(&rx,524288,dl)?
+ assert(ty==0&&fl==1&&sid==1&&pay.len==_CHUNK+_READ_AHEAD+8)
+ assert(pay.as_str()[..5]=="first"&&pay.as_str()[5..]==rest.as_str())
+ k,_,_,ping=reader.next(&rx,524288,dl)?
+ assert(k==6&&ping.as_str()=="pingbody"&&!reader.partial())
+
+test "H2 Reader keeps received bytes on a short large frame":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ _=tx.write_str_deadline("\x00\x40\x08\x00\x01\x00\x00\x00\x01end",dl)?
+ tx.close()
+ ended=false
+ _=reader.next(&rx,32768,dl) !eof {ended=true;(0 as byte,0 as byte,0 as word,str.Buf{})}
+ assert(ended&&reader.partial()&&reader.received==3)
+ assert(reader.payload.as_str()=="end"&&reader.payload.cap<=64)
