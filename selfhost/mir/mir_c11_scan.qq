@@ -1,0 +1,30 @@
+/// Emit a byte search only after replay has checked the original loop.
+import ast;import mir_entry;import mir_ir;import mir_scan;import std/str
+
+pkg select(m const *mir_ir.Mir,args const []mir_entry.Argument) ?mir_scan.Search:
+ if args.len>3: return none
+ s=mir_scan.search(m) else return none
+ for a in args: if a.off!=ast.NO: return none
+ s
+
+pkg emit(out *str.Buf,m const *mir_ir.Mir,args const []mir_entry.Argument,
+ s mir_scan.Search,base uint,checked bool) uses alloc:
+ view=f"qqv_{args[s.view].slot}"
+ start=if s.start<args.len: f"qqv_{args[s.start].slot}" else: f"{m.code[s.start].x}ULL"
+ limit=if s.limit==mir_ir.ABSENT: f"{view}.len" else: f"qqv_{args[s.limit].slot}"
+ out.push(f"uint64_t i={start};\n")
+ out.push("\n#if __STDC_HOSTED__ && defined(__PTRDIFF_MAX__) && (defined(__clang__) || defined(__GNUC__))\n")
+ out.push(f"uint64_t n={limit};\n")
+ out.push(f"if(i<n&&n<={view}.len&&n<=__PTRDIFF_MAX__&&n-i>=16ULL){{\n")
+ out.push(f"uint64_t j=0ULL;for(;j<12ULL&&{view}.ptr[i]!={s.needle}U;j++)i++;\n")
+ out.push("if(j==12ULL){\n")
+ out.push(f"const uint8_t *p={view}.ptr+i,*q=__builtin_memchr(p,{s.needle},n-i);\n")
+ out.push("i=q?i+(uint64_t)(q-p):n;\n}\n}else\n#endif\n")
+ // Two separate exits retain the existing scalar loop shape in host C compilers.
+ out.push(f"while(1){{\nif(!(i<{limit}))break;\n")
+ if checked:
+  if base==mir_ir.ABSENT: out.push(f"uint64_t k=qq_idx((uint64_t)i,{view}.len);\n")
+  else: out.push(f"uint64_t k=qq_idx({base},(uint64_t)i,{view}.len);\n")
+  out.push(f"const uint8_t *p=&{view}.ptr[k];\nif(!(*p!={s.needle}U))break;\n")
+ else: out.push(f"if(!({view}.ptr[i]!={s.needle}U))break;\n")
+ out.push("{\ni++;\n}\n}\nreturn i;\n")

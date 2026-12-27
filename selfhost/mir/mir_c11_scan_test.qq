@@ -1,0 +1,61 @@
+import ast;import cgen;import cgen_release_traps;import chk;import lex;import mir_c11;import prs;import tys
+import std/str
+
+test "C11 scans preserve the first failing byte and its site":
+ src=r"find(ignored bool,n uint,s str,start uint) uint:
+  i=start
+  while n>i&&254!=s[i]: i++
+  i
+
+whole(s str,start uint) uint:
+  i=start
+  while i<s.len&&s[i]!=0: i++
+  i
+
+read_first(s str,start,n uint) uint:
+  i=start
+  while s[i]!=0&&i<n: i++
+  i
+
+advance_limit(s str,start,end uint) uint:
+  i=start
+  n=end
+  while i<n&&s[i]!=0:
+    i++
+    n=i
+  i
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="scan.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"scan",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for metadata in [true,false]: _test_scans(&sm,metadata)
+
+_test_scans(sm *tys.Sema,metadata bool) uses alloc:
+ g=cgen.CGen{=sm out=str.buf_new() release=true}
+ g.traps.on=metadata
+ if metadata: _=cgen_release_traps.add(&g.traps,16,0,1)
+ assert(mir_c11.select(&g,0)&&g.need_idx)
+ assert(str.contains(g.out.as_str(),"uint64_t i=qqv_3;"))
+ assert(str.contains(g.out.as_str(),"uint64_t n=qqv_1;"))
+ assert(str.contains(g.out.as_str(),"__builtin_memchr("))
+ assert(str.contains(g.out.as_str(),"qqv_2.ptr["))
+ if metadata:
+  assert(str.contains(g.out.as_str(),"qq_idx(1,(uint64_t)i,qqv_2.len)"))
+  assert(g.traps.sites.len==2)
+  assert(g.traps.sites[0].code==16&&g.traps.sites[0].line==1)
+  assert(g.traps.sites[1].code==5&&g.traps.sites[1].line==3)
+ else:
+  assert(str.contains(g.out.as_str(),"qq_idx((uint64_t)i,qqv_2.len)"))
+  assert(g.traps.sites.len==0)
+ n=g.traps.sites.len
+ g.out.clear();g.need_idx=false
+ assert(mir_c11.select(&g,1)&&!g.need_idx)
+ assert(str.contains(g.out.as_str(),"__builtin_memchr("))
+ assert(!str.contains(g.out.as_str(),"qq_idx(")&&g.traps.sites.len==n)
+ for fid in [2,3]:
+  g.out.clear();g.need_idx=false
+  assert(mir_c11.select(&g,fid))
+  assert(!str.contains(g.out.as_str(),"__builtin_memchr("))

@@ -1,0 +1,84 @@
+/// Recognize a byte search in verified block SSA. Both exits return the
+/// current index, and advancing the loop can only add one to that index.
+import ast;import mir_ir.*
+
+pkg struct Search: view,start,limit,read,needle uint
+
+_param(b Block,id uint) bool: id>=b.first&&id-b.first<b.params
+
+_from(m const *Mir,e Edge,id uint) uint:
+ b=m.blocks[e.target]
+ if !_param(b,id): return ABSENT
+ m.args[e.first+id-b.first]
+
+struct Bound: index,limit uint,enter,stop Edge
+
+_bound(t Exit,v Inst) ?Bound:
+ match v.op:
+  ast.BO_LT: Bound{v.x,v.y,t.yes,t.no}
+  ast.BO_GE: Bound{v.x,v.y,t.no,t.yes}
+  ast.BO_GT: Bound{v.y,v.x,t.yes,t.no}
+  ast.BO_LE: Bound{v.y,v.x,t.no,t.yes}
+  _: none
+
+// Strip the two consecutive parameter lists on the back edge.
+_back(m const *Mir,a,b,c Edge,id uint) uint:
+ x=_from(m,c,id)
+ y=_from(m,b,x)
+ _from(m,a,y)
+
+pkg search(m const *Mir) ?Search:
+ if m.blocks.len!=5||m.result!=NUM: return none
+ entry=m.blocks[0]
+ head_id=entry.term.yes.target
+ if entry.term.kind!=JUMP||head_id==0: return none
+ for i in entry.first+entry.params..entry.end:
+  if !(m.code[i].op in LIT,LENGTH): return none
+ head=m.blocks[head_id]
+ t=head.term
+ if t.kind!=BRANCH||head.end==head.first+head.params||t.value!=head.end-1: return none
+ bound=_bound(t,m.code[t.value]) else return none
+ probe_id=bound.enter.target;stop_id=bound.stop.target
+ if probe_id in 0,head_id,stop_id||stop_id in 0,head_id: return none
+ probe=m.blocks[probe_id];u=probe.term
+ if u.kind!=BRANCH||u.value!=probe.end-1||probe.end-probe.first-probe.params!=3: return none
+ cmp=m.code[u.value]
+ if !(cmp.op in ast.BO_EQ,ast.BO_NE): return none
+ hit=if cmp.op==ast.BO_EQ: u.yes else: u.no
+ skip=if cmp.op==ast.BO_EQ: u.no else: u.yes
+ if hit.target!=stop_id||skip.target in 0,head_id,probe_id,stop_id: return none
+ read=cmp.x;lit=cmp.y
+ if m.code[read].op!=INDEX {read=cmp.y;lit=cmp.x}
+ v=m.code[read];k=m.code[lit]
+ if v.op!=INDEX||k.op!=LIT||k.x>255: return none
+ view=_from(m,bound.enter,v.x)
+ if view==ABSENT||_from(m,bound.enter,v.y)!=bound.index: return none
+ if !_param(head,bound.index)||m.code[bound.index].ty!=NUM||m.code[view].ty!=TEXT: return none
+ stop=m.blocks[stop_id]
+ if stop.params!=1||stop.end!=stop.first+1||stop.term.kind!=RET||stop.term.value!=stop.first: return none
+ if _from(m,bound.stop,stop.first)!=bound.index||_from(m,hit,stop.first)!=v.y: return none
+
+ step=m.blocks[skip.target];back=step.term.yes
+ if step.term.kind!=JUMP||back.target!=head_id||step.end-step.first-step.params!=2: return none
+ next=_from(m,back,bound.index)
+ if next!=step.end-1: return none
+ add=m.code[next]
+ if add.op!=ast.BO_ADD: return none
+ idx=add.x;one=add.y
+ if m.code[one].op!=LIT {idx=add.y;one=add.x}
+ if m.code[one].op!=LIT||m.code[one].x!=1||_from(m,skip,idx)!=v.y: return none
+ if _back(m,bound.enter,skip,back,view)!=view: return none
+ s=_from(m,entry.term.yes,bound.index)
+ txt=_from(m,entry.term.yes,view)
+ if s==ABSENT||txt==ABSENT||!_param(entry,txt)||!(_param(entry,s)||m.code[s].op==LIT): return none
+
+ limit=ABSENT
+ ins=m.code[bound.limit]
+ if _param(head,bound.limit):
+  if head.end-head.first-head.params!=1||_back(m,bound.enter,skip,back,bound.limit)!=bound.limit:
+   return none
+  n=_from(m,entry.term.yes,bound.limit)
+  if _param(entry,n): limit=n
+  elif n==ABSENT||m.code[n].op!=LENGTH||m.code[n].x!=txt: return none
+ elif ins.op!=LENGTH||ins.x!=view||head.end-head.first-head.params!=2: return none
+ Search{view=txt start=s =limit =read needle=k.x}
