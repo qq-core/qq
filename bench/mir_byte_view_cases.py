@@ -24,6 +24,7 @@ byte_scan(s const []byte,i,end uint) uint:
 byte_equal(a,b const []byte,i,d uint) bool: a[i]==b[1/d]
 byte_members(s const []byte,i uint) bool: s[i] in '!',17,255
 byte_chain(s const []byte,i uint) bool: 0<s[i]<=128
+byte_add(s const []byte,i uint) bool: s[i]+1==0
 """
 
 UNSUPPORTED = (
@@ -36,7 +37,7 @@ UNSUPPORTED = (
     "optional_byte(s const []byte,i uint) bool: s?[i]!=none\n",
     "return_view(s const []byte) const []byte: s\n",
     "default_view() uint { s const []byte; s.len }\n",
-    "byte_add(s const []byte,i uint) bool: s[i]+1==0\n",
+    "signed_add(s const []byte,i uint) bool: (s[i] as i8)+1==0\n",
 )
 
 
@@ -70,3 +71,4 @@ def expected(data, mask, first):
             valid = i < len(view)
             yield first + 6, (v, i), int(not valid), int(valid and view[i] in (33, 17, 255))
             yield first + 7, (v, i), int(not valid), int(valid and 0 < view[i] <= 128)
+            yield first + 8, (v, i), int(not valid), int(valid and view[i] == 255)
