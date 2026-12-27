@@ -30,10 +30,12 @@ read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint) (byte,uint)!
 read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,dl uint)!net|eof|badrec|badtls uses io alloc net:
  _read_plain_hs(conn,htype,out,dl,false)?
 
-pkg read_plain_hs_after_client_hello(conn *net.TcpStream,htype byte,out *str.Buf,dl uint)!net|eof|badrec|badtls uses io alloc net:
+pkg read_plain_hs_after_client_hello(conn *net.TcpStream,htype byte,
+ out *str.Buf,dl uint)!net|eof|badrec|badtls uses io alloc net:
  _read_plain_hs(conn,htype,out,dl,true)?
 
-_read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,dl uint,allow_ccs bool)!net|eof|badrec|badtls uses io alloc net:
+_read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,
+ dl uint,allow_ccs bool)!net|eof|badrec|badtls uses io alloc net:
  out.clear();rec=str.buf_new();skips=0;recs=0
  while true:
   ct,rl=read_rec_buf(conn,tls13.MAX_PLAINTEXT,&rec,dl)?
@@ -75,7 +77,8 @@ check_alert(lvl,desc byte)!eof|badrec|badtls:
  lvl!=ALERT_FATAL else badtls
  if desc==ALERT_CLOSE_NOTIFY: fail eof
  desc==ALERT_USER_CANCELED else badtls
-skip_hs_alert(ict byte,pn uint,pt []byte) bool!eof|badrec|badtls: if ict==tls13.CT_ALERT {if pn!=2 {fail badrec};check_alert(pt[0],pt[1])?;true} else {false}
+skip_hs_alert(ict byte,pn uint,pt []byte) bool!eof|badrec|badtls:
+ if ict==tls13.CT_ALERT {if pn!=2 {fail badrec};check_alert(pt[0],pt[1])?;true} else {false}
 
 // RFC 8446 §5.1 permits fragments and coalescing, but no other record type
 // may interrupt a handshake message. Discard ticket bodies as they arrive.
@@ -153,7 +156,8 @@ pkg wire_size(header str) uint!badrec:
 pkg struct RecordInput: _post _Post,_skipped uint
 
 // A true result requests one KeyUpdate reply before the next application write.
-pkg RecordInput.accept(rx *tls13.TrafficState,wire str,peer_eof *bool,out *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
+pkg RecordInput.accept(rx *tls13.TrafficState,wire str,
+ peer_eof *bool,out *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
  rx.seq<_KEY_UPDATE_LIMIT else badrec
  pt byte[_REC_PT_CAP]
  ict,pn=tls13.decrypt_record_str(rx,wire,pt[..])?
@@ -175,7 +179,8 @@ pkg RecordInput.accept(rx *tls13.TrafficState,wire str,peer_eof *bool,out *str.B
  false
 
 // One absolute deadline covers header, body, skipped records and any control reply.
-read_rec_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,peer_eof *bool,out *str.Buf,dl uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls uses io alloc net:
+read_rec_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,
+ peer_eof *bool,out *str.Buf,dl uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls uses io alloc net:
  rec byte[WIRE_CAP];reader RecordInput
  start=out.len
  // Keep the transport only when the reader can start at the next record.
