@@ -1,0 +1,74 @@
+/// Classify projected places before recording reads, moves and drops.
+import ast.*
+import tys.*
+import scfg_ir.*
+import drop_plan
+import safety_flags
+
+// Index expressions always lower their base, including a missing one.
+pkg projection(kind byte,base uint) byte:
+ if kind==EK_INDEX: return SC_PROJ_INDEX
+ if base!=NO:
+  if kind==EK_FIELD: return SC_PROJ_FIELD
+  if kind==EK_DEREF: return SC_PROJ_DEREF
+ 0
+
+// Read inline scalar storage without loading sibling fields of a copied record.
+pkg scalar_local(sm *Sema,fid,eid,depth uint) bool:
+ ex=sm.ctx.exprs[eid]
+ if eid>=sm.einfo.len: return false
+ field=sm.einfo[eid]
+ if field.rk!=RK_FIELD||field.ty>=sm.tys.len||!(sm.tys[field.ty].kind in K_BOOL,K_INT,K_FLOAT): return false
+ parent=ex.a
+ while depth<512&&parent<sm.einfo.len&&parent<sm.ctx.exprs.len:
+  base=sm.einfo[parent];node=sm.ctx.exprs[parent]
+  if base.ty>=sm.tys.len||sm.tys[base.ty].kind!=K_STRUCT: return false
+  if (node.kind==EK_IDENT&&base.rk==RK_LOCAL&&local_root_kind(sm,fid,base.r1)==SC_ROOT_LOCAL&&
+   !is_move_ty(sm,base.ty)): return true
+  if node.kind!=EK_FIELD||base.rk!=RK_FIELD: return false
+  parent=node.a;depth++
+ false
+
+pkg inline_owner(sm *Sema,cfg const *Scfg,p ScfgPlace) bool:
+ if p.root_kind!=SC_ROOT_TEMP||p.projection_n==0: return false
+ for i in p.projection_s..p.projection_s+p.projection_n:
+  ex=sm.ctx.exprs[cfg.projections[i].origin_expr]
+  if ex.a>=sm.einfo.len: return false
+  ty=sm.einfo[ex.a].ty
+  if ty>=sm.tys.len: return false
+  k=sm.tys[ty].kind
+  if !(ex.kind==EK_FIELD&&k==K_STRUCT||ex.kind==EK_INDEX&&k==K_ARRAY): return false
+ true
+
+pkg return_field(sm *Sema,cfg const *Scfg,place,parent,sid,index uint) byte uses alloc mem:
+ p=cfg.places[place];b=sm.einfo[parent]
+ if (p.root_kind!=SC_ROOT_PARAM||p.root==0||cfg.fn_id>=sm.fns.len||
+  p.root>sm.fns[cfg.fn_id].par_n): return SC_TAKE_FIELD
+ if b.rk!=RK_LOCAL||b.ty>=sm.tys.len||sm.tys[b.ty].kind!=K_STRUCT: return SC_TAKE_FIELD
+ if drop_plan.explicit_close(sm,b.ty)||safety_flags.is_uninit_struct(sm,sid): return SC_TAKE_FIELD
+ s=sm.structs[sid]
+ for i..s.f_n:
+  if i!=index&&is_move_ty(sm,sm.sfields[s.f_s+i].ty): return SC_TAKE_FIELD
+ SC_RETURN_FIELD
+
+pkg external_elements(sm *Sema,fid,base uint) bool:
+ if base>=sm.einfo.len: return false
+ b=sm.einfo[base]
+ if b.ty>=sm.tys.len: return false
+ if b.rk==RK_LOCAL: return sm.tys[b.ty].kind==K_SLICE&&local_root_kind(sm,fid,b.r1)==SC_ROOT_PARAM
+ b.rk==RK_SELF_FIELD&&sm.tys[b.ty].kind==K_STRUCT&&sm.vec_buf_elem(b.ty)!=NO
+
+pkg previous_result(cfg const *Scfg,eid,fallback uint) uint:
+ i=cfg.ops.len
+ while i>0:
+  i--;o=cfg.ops[i]
+  if o.origin_expr==eid&&o.dst!=NO&&(o.kind in SC_ASSIGN,SC_MOVE,SC_COPY,SC_BORROW,SC_CALL,SC_UNINIT):
+   return o.dst
+ fallback
+
+pkg bind_source(sm *Sema,cfg const *Scfg,eid,val uint) bool:
+ // A rejected projection never transferred its owner.
+ if cfg.ops.len!=0:
+  o=cfg.ops[cfg.ops.len-1]
+  if o.kind==SC_COPY&&o.origin_expr==eid&&o.dst==val&&copy_rejects_take(o.flags): return false
+ eid<sm.ctx.exprs.len&&sm.ctx.exprs[eid].kind in EK_IDENT,EK_FIELD,EK_DEREF,EK_INDEX
