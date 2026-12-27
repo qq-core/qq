@@ -61,6 +61,11 @@ CASES = {
         "f32 lerp and smoothstep",
         "f32 trig inverse trig hypot exp ln pow accuracy and edge cases",
     ),
+    "tests/qq/math_f32_abs_bits.qq": (
+        "f32 absolute value changes only the sign bit",
+        "f32 clamp preserves NaN words and signed zero order",
+        "f32 clamp orders adjacent subnormal and normal values",
+    ),
     "std/decimal.qq": (
         "decimal exact arithmetic, parsing, rounding modes, and 128-bit range",
         "decimal word boundaries, padded blocks and exponent cancellation",

@@ -3,12 +3,12 @@ import std/math_f32
 
 _from_bits(raw word) f32:
  x f32=0
- trust { memcpy(&x,&raw,4) }
+ trust {memcpy(&x,&raw,4)}
  x
 
 _bits(x f32) word:
  raw word=0
- trust { memcpy(&raw,&x,4) }
+ trust {memcpy(&raw,&x,4)}
  raw
 
 test "f32 absolute value changes only the sign bit":
@@ -20,7 +20,7 @@ test "f32 absolute value changes only the sign bit":
   assert(_bits(math_f32.abs_f32(x))==want)
 
 test "f32 clamp preserves NaN words and signed zero order":
- sn=_from_bits(0x7f81_2345); qn=_from_bits(0xffc5_4321); nz=_from_bits(0x8000_0000)
+ sn=_from_bits(0x7f81_2345);qn=_from_bits(0xffc5_4321);nz=_from_bits(0x8000_0000)
  for raw in [0x7f80_0001 as word,0xff81_2345,0x7fc1_2345,0xffc5_4321]:
   x=_from_bits(raw)
   assert(_bits(x)==raw)
@@ -31,3 +31,13 @@ test "f32 clamp preserves NaN words and signed zero order":
  sub=_from_bits(1)
  assert(_bits(math_f32.clamp_f32(sub,sn,qn))==1)
  assert(_bits(math_f32.clamp_f32(sub,sub,nz))==0x8000_0000)
+
+_check_clamp_bits(x,lo,hi,want word):
+ got=math_f32.clamp_f32(_from_bits(x),_from_bits(lo),_from_bits(hi))
+ assert(_bits(got)==want)
+
+test "f32 clamp orders adjacent subnormal and normal values":
+ _check_clamp_bits(1,2,0x0080_0000,2)
+ _check_clamp_bits(0x8000_0001,0x8080_0000,0x8000_0002,0x8000_0002)
+ _check_clamp_bits(0x007f_ffff,0,0x0080_0000,0x007f_ffff)
+ _check_clamp_bits(0x0080_0000,0,0x007f_ffff,0x007f_ffff)
