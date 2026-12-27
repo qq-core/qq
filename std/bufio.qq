@@ -92,20 +92,6 @@ Reader._append_rest(out *str.Buf, start, left uint) uint!toolong uses alloc:
  out.push(_buffer()[_pos..]); _pos = _end
  left - n
 
-Reader._append_line_rest(out *str.Buf, start, left uint) uint!toolong uses alloc:
- n = buffered()
- if n > left:
-  if _buffer()[_pos + left] == '\n':
-   if left > 0:
-    end = if _buffer()[_pos + left - 1] == '\r': left - 1 else: left
-    out.push(_buffer()[_pos.._pos + end])
-   elif out.len > start && out[out.len - 1] == '\r': out.truncate(out.len - 1)
-   _pos += left + 1
-   return left + 1
-  out.truncate(start); fail toolong
- out.push(_buffer()[_pos..]); _pos = _end
- left - n
-
 /// Appends bytes up to and including `delim` (or EOF) into `out`.
 /// Returns `false` on clean EOF with 0 bytes. Fails `toolong` without OOM if `max_bytes` is exceeded.
 /// On `toolong`, `out` is restored. Call `skip_until(delim)` to discard the rest of the record.
@@ -125,7 +111,9 @@ Reader.read_until_into(delim byte, out *str.Buf, max_bytes uint = 1048576) bool!
 Reader.read_line_into(out *str.Buf, max_bytes uint = 1048576) bool!read|toolong uses io alloc:
  start = out.len
  while _pos < _end || _refill_for(out, start)?:
-  n = max_bytes; n min= buffered()
+  // Include LF just beyond the payload when that byte is buffered.
+  avail = buffered(); n = max_bytes; n min= avail
+  n += (n < avail) as uint
   chunk = _buffer()[_pos.._pos + n]
   if off = str.index_of_byte(chunk, '\n'):
    if off > 0:
@@ -134,9 +122,10 @@ Reader.read_line_into(out *str.Buf, max_bytes uint = 1048576) bool!read|toolong 
    elif out.len > start && out[out.len - 1] == '\r': out.truncate(out.len - 1)
    _pos += off + 1
    return true
-  next = _append_line_rest(out, start, max_bytes)?
-  if next > max_bytes: return true
-  max_bytes = next
+  // A shortened chunk still contains one byte beyond the limit and must fail.
+  if n > max_bytes { out.truncate(start); fail toolong }
+  out.push(chunk); _pos = _end
+  max_bytes -= n
  out.len > start
 
 /// Reads the next line as an owned `str.Buf`, or returns `none` on EOF.
@@ -367,13 +356,15 @@ test "bufio fs.File round-trip with tiny 3-byte refill, split CRLF, and zero-all
   split = reader_file(fs.open(ep.as_str())?, 4)
   split_line = str.buf_new()
   assert(split.read_line_into(&split_line, 4)? && split_line.as_str() == "abc")
- fs.write_all(ep.as_str(), "12345\n")?
+ fs.write_all(ep.as_str(), "12345\nok\r\n")?
  if true:
   over = reader_file(fs.open(ep.as_str())?, 4)
   over_line = str.buf_from("keep:")
   too = false
   _ = over.read_line_into(&over_line, 4) !toolong { too = true; false } !read { assert(false); false }
   assert(too && over_line.as_str() == "keep:")
+  assert(over.peek_byte()? == '5' && over.skip_until('\n')? == 2)
+  assert(over.read_line_into(&over_line, 3)? && over_line.as_str() == "keep:ok")
  fs.write_all(ep.as_str(), "1234\n")?
  if true:
   exact_split = reader_file(fs.open(ep.as_str())?, 4)
