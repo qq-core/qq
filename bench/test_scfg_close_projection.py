@@ -384,6 +384,29 @@ close(flag bool):
  a.close(); b.close()
 """, (("E123", 6, 2), ("E123", 6, 13))
 
+    named = owner + """close(flag bool):
+ a=Owner{1}
+ b=Owner{2}
+ p=if flag: &a else: &b
+ use q=p
+ if flag: return
+ _=q.n
+"""
+    yield "managed_named_choice", named, (("E123", 7, 2),)
+    yield "managed_same_owner", named.replace("else: &b", "else: &a"), ()
+    yield "managed_named_same_line", owner + """close(flag bool) {
+ a=Owner{1}; b=Owner{2}
+ c=Owner{3}; d=Owner{4}
+ p=if flag: &a else: &b
+ r=if flag: &c else: &d
+ use q=p; use s=r
+}
+""", (("E123", 8, 2), ("E123", 8, 11))
+    yield "managed_incoming_choice", owner + """close(a,b *Owner,flag bool):
+ p=if flag: a else: b
+ use q=p
+""", ()
+
 
 def check(binary: Path, source_path: Path, columns: bool = False) -> tuple[tuple, ...]:
     result = subprocess.run(

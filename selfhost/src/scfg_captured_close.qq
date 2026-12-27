@@ -80,7 +80,11 @@ _ambiguous(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint) bool uses a
  use keys=vec.new<uint>()
  definite=false
  first=scfg_assign.selection(sm,cfg,&st.deps,pid,&keys,&definite,true,ptr)
- if first==NO||keys.len<=first+1: return false
+ if first==NO: return false
+ ambiguous_targets(cfg,st,&keys,first)
+
+pkg ambiguous_targets(cfg const *Scfg,st const *ScfgState,keys const *Vec<uint>,first uint) bool:
+ if keys.len<=first+1: return false
  // An indexed copy carries the table's per-slot loans at the root as well.
  // Those mirrors alone do not establish a choice of cleanup targets.
  if first==1:

@@ -128,6 +128,10 @@ fn ambiguous(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> bool 
         return false;
     }
     let Some((keys, first, _)) = assign::selection(c, cfg, &st.deps, pid, true, ptr) else { return false };
+    ambiguous_targets(cfg, st, &keys, first)
+}
+
+pub(super) fn ambiguous_targets(cfg: &Scfg, st: &State, keys: &[u64], first: usize) -> bool {
     let targets = &keys[first..];
     if targets.len() < 2 { return false; }
     // An indexed copy carries the table's per-slot loans at the root as well.

@@ -102,12 +102,27 @@ fn close_selected(cfg: &Scfg, st: &mut State, op: ScfgOp, mask: u64, (keys, defi
     for key in extra { mark_closed(cfg, st, key, op.span, emit_it, out); }
 }
 
+fn managed_binding_span(c: &Checked, cfg: &Scfg, op: ScfgOp, key: u64) -> ScfgSpan {
+    let (crate::ast::Stmt::UseBind { value, .. }, _) = c.program.arena.get_stmt(crate::ast::StmtId(op.aux)) else {
+        return op.span;
+    };
+    cfg.ops.iter().find(|o| o.kind == SC_COPY && o.place == SC_NO && o.origin_expr == value.0
+        && place_key(cfg, o.dst) == key).map_or(op.span, |o| o.span)
+}
+
 // Resolve the copied binding at cleanup, even if its initializer now names a different owner.
 pub(super) fn managed_pointer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     let Some(fid) = c.stmt_close.get(&crate::ast::StmtId(op.aux)) else { return };
     let effects = sum.fns[fid.0 as usize];
     drop_mut::writes(st, effects.glob_mut);
     if let Some((keys, first, definite)) = assign::selection(c, cfg, &st.deps, op.place, true, true) {
+        if emit_it && !definite && captured_close::ambiguous_targets(cfg, st, &keys, first) {
+            let key = place_key(cfg, op.place);
+            let span = managed_binding_span(c, cfg, op, key);
+            let item = diag(captured_close::DIAG_AMBIGUOUS_CLOSE, cfg, key, span,
+                ScfgSpan::default(), ScfgSpan::default());
+            diagnostic_sites::emit_exact(out, item);
+        }
         close_selected(cfg, st, op, effects.close_borrow, (&keys[first..], definite), emit_it, out);
     } else {
         let key = place_key(cfg, op.place);
