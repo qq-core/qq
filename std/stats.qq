@@ -74,10 +74,18 @@ Stats.variance() ?f64: if _n==0: none else: _m2/(_n as f64)
 Stats.sample_variance() ?f64: if _n<2: none else: _m2/((_n-1) as f64)
 
 /// Population standard deviation, or `none` for an empty accumulator.
+/// It can remain positive when the population variance rounds to zero.
 Stats.stddev() ?f64:
  if _n==0: return none
- v=_m2/(_n as f64)
- if v<=0.0: 0.0 else: math.sqrt(v)
+ n=_n as f64
+ v=_m2/n
+ // The smallest normal can be the rounded result of a subnormal quotient.
+ if v<=2.2250738585072014e-308:
+  if _m2<=0.0: return 0.0
+  // Scaling by 2^128 keeps even the smallest positive quotient normal.
+  scale=18446744073709551616.0 // 2^64
+  return math.sqrt((_m2*(scale*scale))/n)/scale
+ math.sqrt(v)
 
 /// Smallest accepted sample, or `none` for an empty accumulator.
 Stats.min() ?f64: if _n==0: none else: _lo

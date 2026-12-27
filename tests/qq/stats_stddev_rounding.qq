@@ -1,0 +1,29 @@
+import std/math
+import std/stats
+
+test "stats keeps nonzero deviation when population variance rounds to zero":
+ s=stats.new()
+ tiny=math.f64_from_bits(0x1e60_0000_0000_0000)
+ assert(s.push(-tiny)&&s.push(tiny))
+ for _..6: assert(s.push(0.0))
+ assert(s.variance()==0.0)
+ assert(s.stddev()==tiny*0.5)
+
+test "stats computes deviation before rounding a subnormal variance":
+ s=stats.new()
+ tiny=math.f64_from_bits(0x1e60_0000_0000_0000)
+ assert(s.push(-3.0*tiny)&&s.push(3.0*tiny))
+ for _..6: assert(s.push(0.0))
+ assert(s.variance()==math.f64_from_bits(2))
+ assert(s.stddev()==tiny*1.5)
+
+test "stats scales a quotient that rounds up to the smallest normal":
+ s=stats.new()
+ for bits in [0x1f44_8f40_0000_0000,0x1f50_aee0_0000_0000,0x200f_ffff_e800_0000]:
+  x=math.f64_from_bits(bits)
+  pair=stats.new()
+  assert(pair.push(-x)&&pair.push(x))
+  s=s.merge(pair)?
+ assert(s.push(0.0)&&s.push(0.0))
+ assert(s.variance()==math.f64_from_bits(0x0010_0000_0000_0000))
+ assert(s.stddev()==math.f64_from_bits(0x1fff_ffff_ffff_ffff))
