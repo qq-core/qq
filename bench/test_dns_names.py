@@ -23,6 +23,7 @@ EXPECTED = Counter((str(SOURCES[0]), name) for name in (
     "DNS message length excludes the destination prefix and includes record metadata",
     "An encoder cannot emit a misplaced, repeated or non-root EDNS OPT record",
     "EDNS option lengths are bounded by RDLEN and unknown options remain opaque",
+    "EDNS0 advertised UDP size follows the 512-byte minimum",
     "DNS label boundaries survive the local bitmap cutoff and the last 14-bit offset",
     "Truncated domain-name RDATA does not bleed label-start bits into later compression pointers",
     "DNS receives legacy compressed SRV targets and marks their labels",

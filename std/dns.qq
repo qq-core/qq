@@ -212,7 +212,8 @@ encode_message(msg const *Message) Buf!bad_name uses alloc:
 /// bounds checks, and safe RFC 1035 escaping of literal `.`, `\`, and control bytes inside labels.
 decode_name(pkt const []byte,off uint,out *Buf) uint!bad_dns uses alloc: dns_name.decode_name(pkt,off,out)?
 
-_decode_rrs(pkt const []byte,off *uint,cnt uint,out *Vec<Record>,names *dns_name.Names,question str,allow_opt bool)!bad_dns uses alloc:
+_decode_rrs(pkt const []byte,off *uint,cnt uint,out *Vec<Record>,
+ names *dns_name.Names,question str,allow_opt bool)!bad_dns uses alloc:
  for _..cnt:
   name=Buf{}
   p=names.read(pkt,*off,&name,question)?
@@ -379,7 +380,8 @@ test "dns multi-hop compression, MX, SRV, TXT, and CNAME decoding":
  a0=&msg.answers[0]
  mx_pref,mx_host=decode_mx(pkt,a0.rdata.as_str(),a0.rdata_off)?
  assert(mx_pref==10&&mx_host.as_str()=="mail.example.com")
- srv=decode_srv(pkt,msg.answers[1].rdata.as_str(),msg.answers[1].rdata_off)?; assert(srv.priority==5&&srv.weight==10&&srv.port==443&&srv.target.as_str()=="api.example.com")
+ srv=decode_srv(pkt,msg.answers[1].rdata.as_str(),msg.answers[1].rdata_off)?
+ assert(srv.priority==5&&srv.weight==10&&srv.port==443&&srv.target.as_str()=="api.example.com")
  txt=decode_txt(msg.answers[2].rdata.as_str())?; assert(txt.as_str()=="v=spf1 all")
  // CNAME/domain RDATA pointer decompression check
  w2=writer()
@@ -395,12 +397,16 @@ test "dns multi-hop compression, MX, SRV, TXT, and CNAME decoding":
 test "dns RFC 5952 IPv6 canonical formatting":
  ip0=format_ipv6("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")?;assert(ip0.as_str()=="::")
  ip1=format_ipv6("\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01")?;assert(ip1.as_str()=="::1")
- ip2=format_ipv6("\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01")?;assert(ip2.as_str()=="2001:db8::1")
+ ip2=format_ipv6("\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01")?
+ assert(ip2.as_str()=="2001:db8::1")
  // Single zero group must NOT be compressed (RFC 5952 §4.2.2).
- ip3=format_ipv6("\x20\x01\x0d\xb8\x00\x00\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01")?;assert(ip3.as_str()=="2001:db8:0:1:1:1:1:1")
+ ip3=format_ipv6("\x20\x01\x0d\xb8\x00\x00\x00\x01\x00\x01\x00\x01\x00\x01\x00\x01")?
+ assert(ip3.as_str()=="2001:db8:0:1:1:1:1:1")
  // Equal-length zero runs: compress the FIRST run (RFC 5952 §4.2.3).
- ip4=format_ipv6("\x20\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01")?;assert(ip4.as_str()=="2001:0:0:1::1")
- ip5=format_ipv6("\x20\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x02\x00\x03")?;assert(ip5.as_str()=="2001::1:0:0:2:3")
+ ip4=format_ipv6("\x20\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01")?
+ assert(ip4.as_str()=="2001:0:0:1::1")
+ ip5=format_ipv6("\x20\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x02\x00\x03")?
+ assert(ip5.as_str()=="2001::1:0:0:2:3")
 
 test "dns hardened rejection of pointer cycles, bombs, truncation, and bad names":
  // 1. Self-referential pointer loop (0xC0 0x0C at offset 12)
@@ -413,7 +419,10 @@ test "dns hardened rejection of pointer cycles, bombs, truncation, and bad names
  oob="\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\xc0\xff\x00\x01\x00\x01"
  bad=false;_=decode(oob) !bad_dns {bad=true};assert(bad)
  // 4. Reserved label bits 0x40 and 0x80
- for rb in ["\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x40\x00\x00\x01\x00\x01","\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x80\x00\x00\x01\x00\x01"]:
+ for rb in [
+  "\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x40\x00\x00\x01\x00\x01",
+  "\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x80\x00\x00\x01\x00\x01"
+ ]:
   bad=false;_=decode(rb) !bad_dns {bad=true};assert(bad)
  // 5. Truncated header and forged ancount=65535
  bad=false;_=decode("\x00\x01\x00\x00") !bad_dns {bad=true};assert(bad)
@@ -469,7 +478,8 @@ test "dns label escaping, strict pointer targets, OPT validation, and raw octets
  mid2=writer()
  mid2.u16_be(0x3334);mid2.u16_be(0x8180);mid2.u16_be(1);mid2.u16_be(1);mid2.u16_be(0);mid2.u16_be(0)
  mid2.str("\x01a\x00");mid2.u16_be(0x0000);mid2.u16_be(CLASS_IN)
- mid2.u16_be(0xc00f);mid2.u16_be(TYPE_A);mid2.u16_be(CLASS_IN);mid2.u32_be(60);mid2.u16_be(4);mid2.str("\x01\x02\x03\x04")
+ mid2.u16_be(0xc00f);mid2.u16_be(TYPE_A);mid2.u16_be(CLASS_IN)
+ mid2.u32_be(60);mid2.u16_be(4);mid2.str("\x01\x02\x03\x04")
  bad=false;_=decode(mid2.as_str()) !bad_dns {bad=true};assert(bad)
  // RFC 6891 permits one OPT record in the additional section, with the root owner.
  for i..4:
