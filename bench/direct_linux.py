@@ -30,10 +30,9 @@ def programs(qq, directory, cases, targets=TARGETS, *, a64_cpu=None):
             yield (*runner, str(binary))
 
 
-def wait_ready(pipe):
+def wait_ready(pipe, marker=b"READY\n"):
     # A partial marker must not turn the setup deadline into a blocking readline.
     deadline = time.monotonic() + 5
-    marker = b"READY\n"
     seen = b""
     while len(seen) < len(marker):
         timeout = deadline - time.monotonic()
@@ -48,11 +47,11 @@ def wait_ready(pipe):
 
 
 @contextmanager
-def started(command, **options):
+def started(command, *, marker=b"READY\n", **options):
     with subprocess.Popen(command, stdout=subprocess.PIPE, **options) as proc:
         try:
             try:
-                wait_ready(proc.stdout)
+                wait_ready(proc.stdout, marker)
             except RuntimeError as error:
                 try:
                     status = f"exit {proc.wait(timeout=0.1)}"

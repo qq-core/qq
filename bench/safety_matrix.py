@@ -166,7 +166,8 @@ def paired_seed_case(case: Case) -> Case:
     return replace(case, profiles=profiles)
 
 
-def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str]) -> RunResult:
+def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str], *,
+             runner_override: tuple[str, ...] | None = None) -> RunResult:
     want_trap: Optional[int] = None
     if case.expected.startswith("trap:"):
         want_trap = int(case.expected.split(":", 1)[1], 0)
@@ -175,7 +176,9 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
     details: list[str] = []
     ran = 0
     for orig_pname, orig_flags in case.profiles:
-        resolved = _host_profile(orig_pname, orig_flags, case.requires_extern)
+        # An explicit direct target must never switch to the host profile or lose an extern case.
+        resolved = ((orig_pname, orig_flags, runner_override) if runner_override is not None
+                    else _host_profile(orig_pname, orig_flags, case.requires_extern))
         if resolved is None:
             continue
         pname, flags, runner = resolved
@@ -239,7 +242,8 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
     return RunResult(False, ", ".join(failures[:3]) + ("..." if len(failures) > 3 else ""), "\n".join(details))
 
 
-def run_case(qq_bin: str, tag: str, case: Case, tmp_dir: str, env: dict[str, str], allow_xfail: bool) -> RunResult:
+def run_case(qq_bin: str, tag: str, case: Case, tmp_dir: str, env: dict[str, str], allow_xfail: bool, *,
+             runner_override: tuple[str, ...] | None = None) -> RunResult:
     sub = os.path.join(tmp_dir, tag, case.name)
     os.makedirs(sub)
     for rel, content in case.extra_files:
@@ -256,7 +260,7 @@ def run_case(qq_bin: str, tag: str, case: Case, tmp_dir: str, env: dict[str, str
     if case.kind == "check":
         res = eval_check(qq_bin, case, src, cenv, cwd=ccwd)
     else:
-        res = eval_run(qq_bin, case, src, sub, env)
+        res = eval_run(qq_bin, case, src, sub, env, runner_override=runner_override)
     if not res.ok and allow_xfail and case.selfhost_strict:
         res.xfail = True
     return res
