@@ -182,16 +182,20 @@ emit_fn_params(g *XGen,f *FnInfo,has_sret,any_agg,big_agg,any_sp bool,nslots,n_a
    pt=g.sm.fparams[f.par_s+i].ty
    _emit_stack_param(g,i,pt,_stack_param_off(implicit+i,n_arg,sbase))
   return
- use raw=vec.with_cap<uint>(nslots);m_raw=g.tcur
- for k..nslots:
+ // Only the register arguments can be clobbered by a parameter copy.
+ n_reg=if nslots < n_arg: nslots else: n_arg
+ use raw=vec.with_cap<uint>(n_reg);m_raw=g.tcur
+ for k..n_reg:
   ro=alloc_tmp(g,8,8);raw.push(ro)
-  if k < n_arg: st64_fp(g,x64_rt_linux.arg_reg(w,k),ro)
-  else {g.a.load(R11,RBP,(sbase+(k - n_arg) * 8) as int,8);st64_fp(g,R11,ro)}
+  st64_fp(g,x64_rt_linux.arg_reg(w,k),ro)
  sl=0
  if has_sret {ld64_fp(g,R11,raw[sl]);st_sret(g,R11);sl++}
  if f.recv!=NO {ld64_fp(g,R11,raw[sl]);st_self(g,R11);sl++}
  for i..f.par_n:
-  pt=g.sm.fparams[f.par_s+i].ty;ld64_fp(g,R11,raw[sl]);sl++
+  pt=g.sm.fparams[f.par_s+i].ty
+  if sl < n_reg: ld64_fp(g,R11,raw[sl])
+  else: g.a.load(R11,RBP,_stack_param_off(sl,n_arg,sbase),8)
+  sl++
   if is_sp_param(g,i):
    pl=g.sp_ptr[i];ll=g.sp_len[i]
    if g.loc_wt[pl] > 0 {g.a.load(RAX,R11,0,8);st_loc(g,RAX,pl,T_U64)}

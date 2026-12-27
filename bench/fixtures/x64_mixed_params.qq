@@ -39,6 +39,31 @@ Counter.report(s str,small Tiny,pair Pair,f f32,narrow i16,wide u16,flag bool,ta
  else: hi-=223
  Result{low=lo high=hi}
 
+_fill_wide(data []byte,salt uint):
+ for i..data.len: data[i]=(i * 17+salt) as byte
+
+_check_wide(data const []byte,salt uint,flipped bool):
+ for i..data.len:
+  want=(i * 17+salt) as byte
+  if flipped&&i+1==data.len: want^=128
+  assert(data[i]==want)
+
+Counter.report_wide(c byte[72],b byte[65],text str,early f64,narrow i8,
+ a byte[64],late f32,d byte[96],e byte[97]) Result:
+ lo=seed as int * 17+(early * 8.0) as int * 3+text.len as int * 5+text[0] as int * 7
+ hi=bias as int * 19+(late * 8.0) as int * 11+narrow as int * 13
+ a[63]^=128
+ b[64]^=128
+ c[71]^=128
+ d[95]^=128
+ e[96]^=128
+ _check_wide(a[..],3,true)
+ _check_wide(b[..],5,true)
+ _check_wide(c[..],7,true)
+ _check_wide(d[..],11,true)
+ _check_wide(e[..],13,true)
+ Result{low=lo high=hi}
+
 large(s str,p Pair,big Big,k u8) uint:
  ((s[0] as uint) * 157+s.len * 163+p.x * 167+p.y * 173+(k as uint) * 179+
  (big.a * 181+big.b * 191+big.c * 193+big.d * 197+big.e * 199))
@@ -69,3 +94,21 @@ main() uses io:
  print_i(out1.low)
  print_i(out1.high)
  print_u(large("mu",p,Big{a=229 b=233 c=239 d=241 e=251},211))
+ a64 byte[64]
+ a65 byte[65]
+ a72 byte[72]
+ a96 byte[96]
+ a97 byte[97]
+ _fill_wide(a64[..],3)
+ _fill_wide(a65[..],5)
+ _fill_wide(a72[..],7)
+ _fill_wide(a96[..],11)
+ _fill_wide(a97[..],13)
+ wide=counter.report_wide(a72,a65,"slots",-5.875,-101,a64,7.625,a96,a97)
+ print_i(wide.low)
+ print_i(wide.high)
+ _check_wide(a64[..],3,false)
+ _check_wide(a65[..],5,false)
+ _check_wide(a72[..],7,false)
+ _check_wide(a96[..],11,false)
+ _check_wide(a97[..],13,false)

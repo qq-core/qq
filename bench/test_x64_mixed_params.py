@@ -17,9 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "bench/fixtures/x64_mixed_params.qq"
 LINUX = "x86_64-linux"
 WINDOWS = "x86_64-windows"
-EXPECTED = b"202\n12615\n-10248635423\n-635202533\n101000203\n311000503\n166612\n6575245\n155977\n7005424\n336699\n"
+EXPECTED = (
+    b"202\n12615\n-10248635423\n-635202533\n"
+    b"101000203\n311000503\n166612\n6575245\n155977\n7005424\n336699\n11110\n13019\n"
+)
 FRAME_OPERAND = re.compile(r"\[rbp([+-])(0x[0-9a-f]+|[0-9]+)\]")
-SYMBOL = re.compile(r"^[0-9a-f]+ <mixed>:\n((?:[ \t]+[^\n]+\n)+)", re.MULTILINE)
 INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s+([a-z0-9]+)\s+(.*)$")
 
 
@@ -31,11 +33,9 @@ def frame_disp(operand):
     return None
 
 
-def check_shape(objdump, exe):
-    syntax = "--x86-asm-syntax=intel" if "llvm" in Path(objdump).name else "-Mintel"
-    dis = subprocess.check_output([objdump, "-d", syntax, "--no-show-raw-insn", exe], text=True)
-    body = SYMBOL.search(dis.lower())
-    assert body, "missing mixed symbol"
+def check_overflow_load(dis, name):
+    body = re.search(rf"^[0-9a-f]+ <{re.escape(name)}>:\n((?:[ \t]+[^\n]+\n)+)", dis, re.MULTILINE)
+    assert body, f"missing {name} symbol"
     code = []
     for line in body[1].splitlines():
         match = INSTRUCTION.fullmatch(line)
@@ -46,11 +46,19 @@ def check_shape(objdump, exe):
     for (op, dst, src), (next_op, next_dst, next_src) in zip(code, code[1:]):
         if frame_disp(src) != 16:
             continue
-        # The first overflow argument is an i8. Its unconverted qword has no local home.
+        # Both functions place an i8 in the first overflow slot. A qword home
+        # at this point only saves a raw argument for later unpacking.
         if op == next_op == "mov" and dst == next_src and next_dst.startswith("qwordptr[rbp-"):
-            raise AssertionError("mixed stages the first overflow argument in a temporary qword")
+            raise AssertionError(f"{name} stages the first overflow argument in a temporary qword")
         return
-    raise AssertionError("mixed does not read the first overflow argument")
+    raise AssertionError(f"{name} does not read the first overflow argument")
+
+
+def check_shape(objdump, exe):
+    syntax = "--x86-asm-syntax=intel" if "llvm" in Path(objdump).name else "-Mintel"
+    dis = subprocess.check_output([objdump, "-d", syntax, "--no-show-raw-insn", exe], text=True).lower()
+    for name in ("mixed", "counter.report_wide"):
+        check_overflow_load(dis, name)
 
 
 def check_run(runner, exe, target, release):
