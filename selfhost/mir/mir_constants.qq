@@ -8,7 +8,8 @@ struct Value: state byte,fixed bool,bits uint
 struct Use: dst,next uint
 
 pkg struct Flow:
- order,rank,arms Vec<uint>
+ order,rank Vec<uint>
+ arms Vec<byte>
  values Vec<Value>
 
 Flow.close() uses alloc:
@@ -29,18 +30,22 @@ struct Solver:
 
 Solver.close() uses alloc {heads.close();work.close();uses_of.close()}
 
-Solver._merge(id uint,new Value) uses alloc:
- old=f.values[id]
- if new.state==0||old.state==_MANY: return
- if old.state==_ONE&&new.state==_ONE&&old.bits==new.bits: return
- f.values[id]=if old.state==0: new else: Value{state=_MANY}
- // Each new use reads the current value when it is registered.
- // Only earlier uses need to be revisited after a change.
+// Entry operands are varying and every other block has an enabled
+// predecessor before it runs. A registered constant can only widen.
+Solver._vary(id uint) uses alloc:
+ if f.values[id].state==_MANY: return
+ f.values[id]=Value{state=_MANY}
  if heads.len!=0&&heads[id]!=0: work.push(id)
 
-// A later incoming edge can disagree even when this argument is fixed.
 Solver._parameter(id,dst uint) uses alloc:
- v=f.values[id];v.fixed=false;_merge(dst,v)
+ old=f.values[dst];v=f.values[id]
+ if old.state==_MANY: return
+ if old.state==0:
+  // Even a literal can disagree with a later incoming edge.
+  v.fixed=false;f.values[dst]=v
+ elif v.state==_MANY||old.bits!=v.bits:
+  _vary(dst);return
+ _use(id,dst)
 
 Solver._use(id,dst uint) uses alloc:
  if f.values[id].state==_MANY||f.values[id].fixed: return
@@ -48,22 +53,22 @@ Solver._use(id,dst uint) uses alloc:
  uses_of.push(Use{=dst next=heads[id]})
  heads[id]=uses_of.len
 
-Solver._compute(id uint,v Inst) uses alloc:
+Solver._compute(id uint,v Inst) Value uses alloc:
  x=f.values[v.x];y=if unary_numeric(v.op): Value{state=_ONE fixed=true bits=v.y} else: f.values[v.y]
- if x.state==0||y.state==0: return
  if x.state==_ONE&&y.state==_ONE:
   if bits=eval(v.op,x.bits,y.bits):
-   _merge(id,Value{state=_ONE fixed=x.fixed&&y.fixed =bits})
-   return
- // Division by zero leaves the original trapping operation in place.
- _merge(id,Value{state=_MANY})
+   _use(v.x,id)
+   if binary(v.op)&&v.y!=v.x: _use(v.y,id)
+   return Value{state=_ONE fixed=x.fixed&&y.fixed =bits}
+ // Leave division by zero in place.
+ Value{state=_MANY}
 
 // Discovery order keeps a forward incoming edge for every surviving
 // block, even if its original forward predecessor became unreachable.
 Solver._enable(m const *Mir,i uint) uses alloc:
  t=m.blocks[i].term
  for arm..edges(t):
-  bit=1<<arm
+  bit=(1<<arm) as byte
   if (f.arms[i]&bit)!=0: continue
   if t.kind==BRANCH:
    c=f.values[t.value]
@@ -72,21 +77,15 @@ Solver._enable(m const *Mir,i uint) uses alloc:
   e=edge_at(t,arm)
   if f.rank[e.target]==0:
    f.order.push(e.target);f.rank[e.target]=f.order.len
-  for j..e.count:
-   arg=m.args[e.first+j];dest=m.blocks[e.target].first+j
-   _use(arg,dest)
-   _parameter(arg,dest)
+  for j..e.count: _parameter(m.args[e.first+j],m.blocks[e.target].first+j)
 
 Solver._enter(m const *Mir,i uint) uses alloc:
  b=m.blocks[i]
  for id in b.first..b.end:
   v=m.code[id]
-  if binary(v.op)||unary_numeric(v.op):
-   _use(v.x,id)
-   if binary(v.op): _use(v.y,id)
-   _compute(id,v)
+  if binary(v.op)||unary_numeric(v.op) {value=_compute(id,v);f.values[id]=value}
   elif v.op==LIT: f.values[id]=Value{state=_ONE fixed=true bits=v.x}
-  elif v.op!=PARAM||i==0: _merge(id,Value{state=_MANY})
+  elif v.op!=PARAM||i==0: f.values[id]=Value{state=_MANY}
  if b.term.kind==BRANCH: _use(b.term.value,m.code.len+i)
  _enable(m,i)
 
@@ -95,14 +94,12 @@ Solver._revisit(m const *Mir,id uint) uses alloc:
  while link!=0:
   u=uses_of[link-1];link=u.next
   if u.dst>=m.code.len: _enable(m,u.dst-m.code.len)
-  elif m.code[u.dst].op==PARAM:
-   _parameter(id,u.dst)
-  else: _compute(u.dst,m.code[u.dst])
+  else: _vary(u.dst)
 
 pkg solve(m const *Mir) Flow uses alloc:
  n=m.blocks.len
  if n<2: return Flow{}
- f=Flow{rank=vec.zeros<uint>(n) arms=vec.zeros<uint>(n) values=vec.filled<Value>(m.code.len,Value{})}
+ f=Flow{rank=vec.zeros<uint>(n) arms=vec.zeros<byte>(n) values=vec.filled<Value>(m.code.len,Value{})}
  f.order.push(0);f.rank[0]=1
  use s=Solver{f=&f}
  next=0
