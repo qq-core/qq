@@ -1,0 +1,40 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_opt;import mir_alloc;import mir_run
+
+test "field slots stay aligned across skipped siblings and repeated record parameters":
+ src=r"struct Split: label str, pick bool, extra byte, low uint, gap byte[5], high uint
+struct Shared: empty byte[0], value uint
+sum(a Split,seed uint,b Split,n uint) uint:
+ y=seed
+ for i..n:
+  if a.pick: y+=a.low*i+b.high
+  else: y+=a.high+b.low*i
+ if b.pick: return y
+ y^b.high
+text(a Split) uint: a.label.len
+ambiguous(a Shared) uint: a.value
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="split.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"split",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(sm.ctx.errs==0&&sm.fns.len==3)
+ for id in [1,2]: assert(mir_lower.lower_entry(&sm,id)==none)
+ m,args=mir_lower.lower_entry(&sm,0) else {assert(false);return}
+ defer {m.close();args.close()}
+ assert(args.len==8)
+ for i,a in args:
+  assert(a.slot==[0,0,0,1,2,2,2,3][i]&&a.off==[16,24,40,ast.NO,16,24,40,ast.NO][i])
+ use o=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&o]:
+  for width in [0,1,2,8]:
+   use p=mir_alloc.allocate(g,width) else {assert(false);return}
+   for flags..4:
+    left=flags&1;right=flags>>1
+    for n..8:
+     want=~5
+     for i..n: want+=if left!=0: 3*i+13 else: 7+11*i
+     if right==0: want^=13
+     got=mir_run.run(g,&p,[left,3,7,~5,right,11,13,n],[],128)
+     assert(got.status==DONE&&got.value==want)

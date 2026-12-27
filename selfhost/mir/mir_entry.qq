@@ -24,7 +24,9 @@ pkg Fields.bind(sm const *Sema,m *Mir,locals *Vec<uint>,slot,t uint,args *Vec<Ar
  first[slot]=locals.len
  for i..r.f_n:
   f=sm.sfields[r.f_s+i]
-  if !(f.ty in T_U64,T_BOOL): return false
+  // Offset alone cannot identify a member after a zero-sized field.
+  if i!=0&&sm.sfields[r.f_s+i-1].off==f.off: return false
+  if !(f.ty in T_U64,T_BOOL) {locals.push(ABSENT);continue}
   locals.push(m.param(if f.ty==T_U64: NUM else: BIT))
   args.push(Argument{=slot off=f.off})
  true
