@@ -53,7 +53,7 @@ All six local programs exclude an entire file if any block contains a NUL. The c
 
 A repeated group on a long line checks that the C and Zig programs retry with the PCRE2 interpreter when they exhaust its JIT stack. Other checks cover block splits, optional prefixes, blank lines, raw bytes, nested ignore rules, links, wide directories and malformed arguments.
 
-qq uses `fs.list_dir`, worker-local stacks with stealing and a bounded wakeup channel. Workers share batches of 16 files in large directories when the queue runs low. Each worker reuses a 64 KiB `File.read_into` buffer and carries unfinished lines across reads. Required literal prefixes skip lines with no possible match. The regex engine checks the whole candidate line. The applications differ in directory traversal, buffering and library choices. Treat the results as end-to-end search times.
+qq uses `fs.list_dir`, worker-local stacks with stealing and a bounded wakeup channel. Workers share batches of 16 files in large directories when the queue runs low. Each worker reuses a 64 KiB `File.read_into` buffer and carries unfinished lines across reads. A required literal lets qq skip lines that cannot match. The regex engine checks candidate lines. For an unanchored pattern using the bitmask matcher, matching can start at a required prefix within the line. The applications differ in directory traversal, buffering and library choices. Treat the results as end-to-end search times.
 
 ## Measurements
 
