@@ -1,36 +1,61 @@
-/// Compresses a file into one gzip member with 32 KiB of history across dynamic blocks.
+/// Compresses a file or stdin into one gzip member with 32 KiB of history across dynamic blocks.
 /// Streams concatenated members through a cumulative output limit for testing and extraction.
-/// Rejects canonical input aliases and publishes output atomically.
+/// Rejects canonical aliases of a named input and publishes output atomically.
 
-import std/bufio
 import std/fs
 import std/gzip
 import std/gzip_enc
+import std/io
 import std/str
 
 _error(message str,status int=1) int uses io:
  eputs(message)
  status
 
-_verify_input(name str) bufio.Reader!open uses io alloc:
- if name=="-": return bufio.reader_stdin()
- bufio.reader_file(fs.open(name)?)
+struct _Input: file ?*fs.File
 
-_compress(src *fs.File,dst *fs.AtomicFile,level uint)!read|write uses io alloc:
+_Input.read(dst bytes) uint!read uses io:
+ if f=file: return f.read(dst)?
+ io.read_stdin_bytes(dst)?
+
+_compress(src *_Input,dst *fs.AtomicFile,level uint)!read|write uses io alloc:
  buf byte[65535]
  enc=gzip_enc.encoder(level)
  out=str.buf_new()
  while true:
-  n=src.read_into(buf[..])?
+  n=src.read(buf[..])?
   if n==0: enc.finish(&out)
   else: enc.write(buf[..n] as str,&out)
   dst.write_all(out.as_str())?
   if n==0: break
   out.clear()
 
+_output(src *_Input,source ?str,target str,decode bool,level,limit uint) int!read|write|badgzip|bomb|crc uses io alloc:
+ kind=fs.path_kind(target)
+ mode=0o644
+ if kind!=fs.PK_MISSING:
+  dst_path=fs.real_path(target) !io: return _error("qq-gzip: cannot resolve output path")
+  if path=source:
+   if path==dst_path.as_str(): return _error("qq-gzip: output aliases input")
+  if kind==fs.PK_FILE:
+   info=fs.stat(target) !io: return _error("qq-gzip: cannot read output permissions")
+   mode=info.mode&0o777
+ // Atomic creation requires a nonzero mode. A staged file can be set to zero after opening.
+ use dst=fs.atomic_file(target,if mode==0: 0o600 else: mode) !open|io: return _error("qq-gzip: cannot create output")
+ if mode==0: dst.set_mode(0) !io|unsupported: return _error("qq-gzip: cannot set output permissions")
+ if decode: _=gzip.decompress_to(src,&dst,limit)?
+ else: _compress(src,&dst,level)?
+ dst.commit() !write|io: return _error("qq-gzip: cannot publish output")
+ 0
+
+_process(src *_Input,source,target ?str,decode bool,level,limit uint) int!read|write|badgzip|bomb|crc uses io alloc:
+ if dst=target: return _output(src,source,dst,decode,level,limit)?
+ _=gzip.verify(src,limit)?
+ 0
+
 _usage() int uses io:
- eputs("usage: qq-gzip INPUT OUTPUT [LEVEL 1|6|9]")
- eputs("       qq-gzip -d INPUT OUTPUT [MAX_BYTES]")
+ eputs("usage: qq-gzip INPUT|- OUTPUT [LEVEL 1|6|9]")
+ eputs("       qq-gzip -d INPUT|- OUTPUT [MAX_BYTES]")
  _error("       qq-gzip -t INPUT|- [MAX_BYTES]",2)
 
 _run() int!read|write|badgzip|bomb|crc|badint uses io alloc:
@@ -47,30 +72,16 @@ _run() int!read|write|badgzip|bomb|crc|badint uses io alloc:
   else:
    level=match arg(last) {"1": 1 "6": 6 "9": 9 _: 0}
    if level==0: return _error("qq-gzip: level must be 1, 6, or 9",2)
- if verify:
-  use input=_verify_input(arg(2)) !open: return _error("qq-gzip: cannot open input")
-  _=gzip.verify(&input,limit)?
-  return 0
- source=arg(last-2)
- target=arg(last-1)
+ source=arg(if decode||verify: 2 else: 1)
+ target ?str=if verify: none else: arg(last-1)
+ if source=="-":
+  input _Input
+  return _process(&input,none,target,decode,level,limit)?
  use src=fs.open(source) !open: return _error("qq-gzip: cannot open input")
- src_path=fs.real_path(source) !io: return _error("qq-gzip: cannot resolve input path")
- kind=fs.path_kind(target)
- mode=0o644
- if kind!=fs.PK_MISSING:
-  dst_path=fs.real_path(target) !io: return _error("qq-gzip: cannot resolve output path")
-  if src_path.as_str()==dst_path.as_str(): return _error("qq-gzip: output aliases input")
-  if kind==fs.PK_FILE:
-   info=fs.stat(target) !io: return _error("qq-gzip: cannot read output permissions")
-   mode=info.mode&0o777
- // Atomic creation requires a nonzero mode. A staged file can be set to zero after opening.
- use dst=fs.atomic_file(target,if mode==0: 0o600 else: mode) !open|io: return _error("qq-gzip: cannot create output")
- if mode==0: dst.set_mode(0) !io|unsupported: return _error("qq-gzip: cannot set output permissions")
- if decode:
-  _=gzip.decompress_to(&src,&dst,limit)?
- else: _compress(&src,&dst,level)?
- dst.commit() !write|io: return _error("qq-gzip: cannot publish output")
- 0
+ input=_Input{file=&src}
+ if verify: return _process(&input,none,target,decode,level,limit)?
+ path=fs.real_path(source) !io: return _error("qq-gzip: cannot resolve input path")
+ _process(&input,path.as_str(),target,decode,level,limit)?
 
 main() int uses io alloc:
  _run() catch {

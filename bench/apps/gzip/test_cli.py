@@ -150,6 +150,12 @@ def main() -> int:
                 raise AssertionError(f"level {level} output failed: {result.stderr}")
             if (encoded[10] & 0x06) != 0x04:
                 raise AssertionError(f"level {level} did not start with a dynamic DEFLATE block")
+        pipe_bytes = b"\x00\r\n\x1a\xff" + bytes(range(256)) * 384
+        pipe_output = root / "pipe.gz"
+        piped = subprocess.run([binary, "-", pipe_output], input=pipe_bytes, capture_output=True, env=child_env)
+        if (piped.returncode or piped.stdout or piped.stderr
+                or decode_single_member(pipe_output.read_bytes()) != pipe_bytes):
+            raise AssertionError(f"stdin compression failed: {piped}")
         joined = root / "joined.gz"
         first = (root / "output-6.gz").read_bytes()
         last = gzip.compress(original, mtime=0)
@@ -162,14 +168,16 @@ def main() -> int:
             if done.returncode != status or done.stdout or bool(done.stderr) != bool(status):
                 raise AssertionError(f"expected status {status} and diagnostics only on failure, got {done}")
 
-        def extract(status, *limits):
+        def extract(status, *limits, data=None):
             output = root / "plain"
             output.write_bytes(b"previous")
             files = set(root.iterdir())
-            done = subprocess.run([binary, "-d", joined, output, *limits], capture_output=True, env=child_env)
+            source = joined if data is None else "-"
+            done = subprocess.run([binary, "-d", source, output, *limits], input=data,
+                                  capture_output=True, env=child_env)
             if done.returncode != status or done.stdout or bool(done.stderr) != bool(status):
                 raise AssertionError(f"unexpected extraction result {done}")
-            expected = b"previous" if status else gzip.decompress(joined.read_bytes())
+            expected = b"previous" if status else gzip.decompress(joined.read_bytes() if data is None else data)
             if output.read_bytes() != expected or set(root.iterdir()) != files:
                 raise AssertionError("extraction changed the wrong bytes or left a staging file")
 
@@ -183,6 +191,11 @@ def main() -> int:
         extract(0, str(total))
         extract(1, str(total - 1))
         extract(2, "18446744073709551616")
+        pipe_members = gzip.compress(pipe_bytes, compresslevel=0, mtime=0) + last
+        pipe_total = len(pipe_bytes) + len(original)
+        extract(0, str(pipe_total), data=pipe_members)
+        extract(1, str(pipe_total - 1), data=pipe_members)
+        extract(1, data=pipe_members[:-1])
         before = joined.read_bytes()
         same = subprocess.run([binary, "-d", joined, joined], capture_output=True, env=child_env)
         if same.returncode != 1 or joined.read_bytes() != before:
@@ -192,6 +205,7 @@ def main() -> int:
         joined.write_bytes(damaged)
         test_members(1)
         extract(1)
+        extract(1, data=damaged)
         if joined.read_bytes() != damaged:
             raise AssertionError("verification changed its input")
         joined.write_bytes(gzip.compress(b"", mtime=0))
