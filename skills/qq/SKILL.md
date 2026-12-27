@@ -9,7 +9,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 ## Syntax
 
-- Import modules at file scope. `import std/fs` and `use f=fs.open(path)?` open a file and close it at scope exit. Functions start with their name, not `fn`. Write `add(x,y uint) uint: x+y`. Effects follow the result. Use `rc int=0` for signed exit codes.
+- `import std/fs` at file scope. `use f=fs.open(path)?` closes `f` at scope exit. Functions start with their name. For `struct Pt: x int`, write `Pt.get() int: x` at column zero. Effects follow the result. Use `rc int=0` for signed exit codes.
 - `byte`, `half`, `word`, `uint` are unsigned. `int` is signed. `u as byte` truncates. `T[N]` is an array, `[]T` a writable slice and `const []T` read-only. `str` and `const []byte` coerce to each other as read-only views. `bytes` is writable. Byte literals include `'a'`, `'\\'` and `'\n'`.
 - After `:` write one statement or indent one space. Brace blocks as `if ok { ... }`. Use `if true:` for a short scope and `v=if ok: a else: b` for a value. `x=opt else return 0` unwraps. Fields omit `pub`. A record literal is `Pt{1,2}` or `p Pt=.{1,2}`. `break` and `continue` need loops. Indent after `move ||:`. Brace multiline closure arguments.
 - Chain branches with `elif`. Use `pub import parse: decode` to re-export a public name. At statement start, `use name = value` declares an ownership binding.
