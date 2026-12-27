@@ -65,7 +65,7 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
      v=prev[(v-1)&(gm.SCAN_SIZE-1)] as uint;budget--
      if H.size/4==SMALL_HEADS: collisions++
    if P.size>0:
-    if prefer_literals(s,pos,ml,dist,used,lf): ml=0
+    if 3<=ml<=4&&prefer_literals(s,pos,ml,dist,used,lf): ml=0
     if 3<=ml<32&&n-pos>ml+1:
      next=pos+1
      prefix=if ml>=8&&n - pos > 9: bytes.read_u64_le(s,next) else: 0
@@ -88,11 +88,18 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
         chain=if deep: gm.MID_LOOK else: gm.FAST_CHAIN
         key=gm.hash_key(s,next)
         k,d=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,next,lim,v,ml+extra,key,head,prev,chain,stop)
-      if d!=0&&(k > ml+1||d <=dist * 4):
-       if deep||saved:
-        pending=k
-        pending_d=d
-       ml=0
+      if d!=0:
+       // The next triple can find a longer match beyond this chain.
+       // Keep its end and distance. A previous match token is always larger than a byte.
+       if k<258&&d<=pos&&s[pos-d]==s[pos]:
+        dist=d;ml=k+1
+        while ml<258&&used>0&&dist<pos&&tokens[used-1]==s[pos-dist-1] as u32:
+         used--;pos--;ml++;lf[s[pos] as uint]--
+       elif k>ml+1||d<=dist*4:
+        if deep||saved:
+         pending=k
+         pending_d=d
+        ml=0
    elif 3<=ml<32&&n-pos>ml+2:
     v=prev[(absolute+1)&(gm.SCAN_SIZE-1)] as uint
     if v>0&&absolute+2-v<=gm.WINDOW_SIZE:
@@ -275,3 +282,36 @@ test "gzip saved suffix enforces the warm window at an exact match limit":
   else:
    assert(tokens[0]==_saved_match(8,start-loc-1024))
    assert(_saved_token_at(tokens,start,start+8)==200)
+
+test "gzip matches absorb literals within the block, window and length limits":
+ for prefix in ["","\xfb","\xfa","\xf9\xfa","\x00\xf9\xfa"]:
+  start=gm.WINDOW_SIZE - 2+prefix.len
+  start min=gm.WINDOW_SIZE
+  for count in [5,256,257,258]:
+   use raw=vec.zeros<byte>(start+2+count)
+   for i..prefix.len: raw[i]=prefix[i]
+   _saved_series(raw[..],prefix.len,count)
+   // Hide the first two triples behind matches of length three and four.
+   // A five-byte suffix beats the nearby match by one byte before extension.
+   for i..gm.MID_CHAIN:
+    p=start - 16 * (i+1)
+    raw[p]=249;raw[p+1]=250;raw[p+2]=1;raw[p+3]=254
+    raw[p+4]=250;raw[p+5]=1;raw[p+6]=200;raw[p+7]=if i==0: 2 else: 254
+   raw[start]=249;raw[start+1]=250
+   _saved_series(raw[..],start+2,count)
+   s=raw[..] as str
+   off=SMALL_HEADS+gm.SCAN_SIZE
+   use table=vec.zeros<u32>(off+2+count)
+   base=65535
+   gm.prescan<u32[SMALL_HEADS],u32[gm.SCAN_SIZE]>(s,0,start-2,base,table[..])
+   lf uint[286];df uint[30]
+   used,bits,_=parse<u32[SMALL_HEADS],byte[1]>(s,start,base,table[..],lf[..],df[..])
+   gain=if prefix.len>=2: 2 elif prefix=="\xfa": 1 else: 0
+   if count==5&&gain==0:
+    assert(used==4&&table[off]==249&&table[off+1]==_saved_match(4,13))
+    continue
+   gain min=258 - count
+   assert(used==3 - gain)
+   assert(table[off+used - 1]==_saved_match(count+gain,start+2 - prefix.len))
+   assert(lf[249]+lf[250]==used - 1&&lf[length_code(count+gain) & 511]==1)
+   assert(bits==13+(length_code(count+gain)>>14)&&df[29]==1)
