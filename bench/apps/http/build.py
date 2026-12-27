@@ -18,6 +18,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 from agent_cost.compare_langs import tokenize_batch
 from apps.flagship import cargo_release, cargo_release_env, check_qq as check_app
+from apps.flagship import source_revision
 
 LABEL = {
     "qq": "qq",
@@ -310,7 +311,7 @@ def main():
         tools["qq"]["source_sha256"] = receipt["source_sha256"]
         require(tools["qq"]["sha256"] == digest(args.qq), "qq compiler changed during build")
         require(tools["qq"]["std"] == fingerprints(tools["qq"]["std"], ROOT / "std"), "SDK source changed")
-    commit = sp.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()
+    commit = source_revision()
     files = fingerprints(["../flagship.py", "../runtime.py", "check.py", "build.py", "measure.c", "load.py", "run.py"])
     manifest = dict(base_commit=commit, tools=tools, arms=rows, build_cpus=args.cpus, harness=files,
                     launcher_sha256=digest(launcher))

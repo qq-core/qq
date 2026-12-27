@@ -209,7 +209,9 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         for path, sha in arm["files"].items():
             line(f'  - `{path}` has SHA-256 `{sha}`.')
     line()
-    line(f'The source checkout is `{manifest["base_commit"]}`. The build manifest SHA-256 is `{cfg["build"]}`.')
+    base = manifest["base_commit"]
+    revision = f"The source checkout is `{base}`." if base else "Source archive has no Git revision."
+    line(f'{revision} The build manifest SHA-256 is `{cfg["build"]}`.')
     line()
     if "qq" in tools:
         qq, safety = tools["qq"], tools["qq"]["safety"]

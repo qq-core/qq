@@ -3,10 +3,13 @@
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import build
 from build import (LABEL, REFERENCE_MANIFEST, copy_reference, digest, fingerprints,
                    go_toolchain, inputs, prepare, read_references)
 from run import verify
@@ -68,6 +71,31 @@ class ReferenceBuildTest(unittest.TestCase):
         with patch("build.sp.check_output", side_effect=[json.dumps(dict(choice, GOVERSION="go1.27.4")), version]):
             with self.assertRaisesRegex(ValueError, "Go toolchain version changed"):
                 go_toolchain(self.path)
+
+    def test_archive_without_git_metadata_keeps_exact_input_receipts(self):
+        self.save_manifest()
+        archive = self.path / "unpacked"
+        archive.mkdir()
+        out = self.path / "built"
+        argv = ["build.py", str(out), "--arms", "nethttp", "--cpus", "0",
+                "--reuse-references", str(self.path)]
+
+        def launcher(cmd, *, check):
+            self.assertTrue(check)
+            self.assertEqual(cmd[0], "clang")
+            cmd[-1].write_bytes(b"launcher")
+
+        with (patch.object(build, "ROOT", archive), patch("apps.flagship.ROOT", archive),
+              patch.object(sys, "argv", argv), patch.dict(os.environ, {}, clear=True),
+              patch("build.os.sched_getaffinity", return_value={0}),
+              patch("build.tool", return_value={}),
+              patch.object(build, "sp", SimpleNamespace(run=launcher, check_output=build.sp.check_output)),
+              patch("build.token_counts", return_value={"go/usage.go": 8, "go/http.go": 7, "check.py": 6})):
+            build.main()
+        manifest = json.loads((out / "build.json").read_bytes())
+        self.assertIsNone(manifest["base_commit"])
+        self.assertEqual(manifest["arms"]["nethttp"]["reference_build"]["base_commit"], "a" * 40)
+        verify(out, manifest)
 
     def test_rejects_changed_dependency_lock_and_executable(self):
         files = self.manifest["arms"]["nethttp"]["files"]
