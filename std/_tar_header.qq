@@ -1,0 +1,109 @@
+/// USTAR field decoding, checksums and padded records.
+
+import std/str
+import std/str_scan: u64_at
+
+pkg cstr_len(f str) uint:
+ i=str.index_of_byte(f,0) else return f.len
+ // Keep embedded NULs visible to path validation.
+ j=i+1
+ while j<=f.len&&f.len-j>=8:
+  if u64_at(f,j)!=0: return f.len
+  j+=8
+ while j<f.len:
+  if f[j]!=0: return f.len
+  j++
+ i
+
+_swar_oct8(d uint) uint:
+ r=bswap64(d)
+ a=(r&0x0007_0007_0007_0007)|((r>>5)&0x0038_0038_0038_0038)
+ b=(a&0x0000_003f_0000_003f)|((a>>10)&0x0000_0fc0_0000_0fc0)
+ (b&0xfff)|((b>>20)&0xfff000)
+
+_parse_octal(f str,allow_empty bool) ?uint:
+ i=0;n=f.len
+ while i<n&&f[i]==' ': i++
+ v=0;has_dig=false
+ while i<n:
+  c=f[i]
+  if c==0||c==' ': break
+  if c<'0'||c>'7'||v>0x1fff_ffff_ffff_ffff: return none
+  v=(v<<3)|((c-'0') as uint);has_dig=true;i++
+ while i<n {c=f[i];if c!=0&&c!=' ': return none;i++}
+ if !has_dig: return if allow_empty: 0 else: none
+ v
+
+// Each 16-bit lane sums at most 128 bytes. The order within a word does not affect the final sum.
+pkg read(h str) ?(uint,uint,bool):
+ if h.len!=512: return none
+ mask=0x00ff_00ff_00ff_00ff
+ acc=0;k=0
+ while k<=504:
+  w=u64_at(h,k)
+  acc+=w&mask;acc+=(w>>8)&mask
+  k+=8
+ if acc==0: return (0,0,true)
+ wcw=u64_at(h,148)
+ t6=(wcw>>48)&0xff;t7=wcw>>56
+ cd=(wcw&0x0000_ffff_ffff_ffff)^0x0000_3030_3030_3030
+ want_chk=if (cd&0x0000_f8f8_f8f8_f8f8)==0&&(t6==0||t6==32)&&(t7==0||t7==32):
+  _swar_oct8(cd<<16)
+ else:
+  (_parse_octal(h[148..156],false) else return none)
+ pairs=acc+(acc>>16)
+ sum=(pairs&0xffff)+((pairs>>32)&0xffff)
+ c0=(wcw&mask)+((wcw>>8)&mask)
+ // Treat all eight checksum bytes as spaces.
+ sum=sum+256-((c0*0x0001_0001_0001_0001)>>48)
+ if sum!=want_chk: return none
+ mw=u64_at(h,100)
+ mt=mw>>56;md=(mw&0x00ff_ffff_ffff_ffff)^0x0030_3030_3030_3030
+ mode=if (md&0x00f8_f8f8_f8f8_f8f8)==0&&(mt==0||mt==32):
+  _swar_oct8(md<<8)
+ else:
+  (_parse_octal(h[100..108],true) else return none)
+ sh=u64_at(h,124)&0xffff_ffff;sl=u64_at(h,128)
+ st=sl>>56;dh=sh^0x3030_3030;dl=(sl&0x00ff_ffff_ffff_ffff)^0x0030_3030_3030_3030
+ size=if ((dh|dl)&0x00f8_f8f8_f8f8_f8f8)==0&&(st==0||st==32):
+  if dh==0: _swar_oct8(dl<<8) else: (_swar_oct8(dh<<32)<<21)|_swar_oct8(dl<<8)
+ else:
+  (_parse_octal(h[124..136],false) else return none)
+ return (mode,size,false)
+
+pkg zeros(b *str.Buf,n uint) uses alloc:
+ if n==0: return
+ z byte[512];b.reserve(n);rem=n
+ while rem>0 {ch=if rem>512: 512 else: rem;b.push(z[..ch] as str);rem-=ch}
+
+pkg put_oct(h []byte,off,width,val uint) uint:
+ if width==0||off>h.len||width>h.len-off: return 0
+ f=h[off..off+width]
+ if f.len==0: return 0
+ i=f.len-1;f[i]=0;v=val;s=0
+ while i>0 {i--;d=48+(v&7);f[i]=d as byte;s+=d;v>>=3}
+ s
+
+pkg emit(b *str.Buf,name,prefix str,tf byte,mode uint,body str,add_slash bool=false) uses alloc:
+ rem=body.len&511;pad=if rem>0: 512-rem else: 0
+ total=512+body.len+pad
+ h byte[512]
+ sum=2989+(tf as uint)
+ for i..name.len:
+  if i<100 {c=name[i];h[i]=c;sum+=c as uint}
+ if add_slash&&name.len<100 {h[name.len]='/';sum+=47}
+ for i..prefix.len:
+  if i<155 {c=prefix[i];h[345+i]=c;sum+=c as uint}
+ for i in 100..154: h[i]='0'
+ h[104]='6';h[105]='4';h[106]='4';h[107]=0;h[115]=0;h[123]=0;h[135]=0;h[147]=0;h[155]=' '
+ if mode!=0o644: sum=sum-350+put_oct(h[..],100,8,mode)
+ sv=body.len;si=135
+ while sv>0&&si>124&&si<=135 {si--;d=sv&7;h[si]=(48+d) as byte;sum+=d;sv>>=3}
+ h[156]=tf
+ h[257]='u';h[258]='s';h[259]='t';h[260]='a';h[261]='r';h[262]=0;h[263]='0';h[264]='0'
+ cv=sum;ci=154
+ while cv>0&&ci>148&&ci<=154 {ci--;h[ci]=48+(cv&7);cv>>=3}
+ b.reserve(total)
+ b.push(h[..] as str)
+ if body.len>0: b.push(body)
+ if pad>0: zeros(b,pad)
