@@ -1,0 +1,15 @@
+import std/signal
+
+main() int uses io sync:
+ if args_len()==1: return if signal.install(): 0 else: 1
+ if signal.install(): return 2
+ a=open_fd("/dev/null",0,0)
+ b=open_fd("/dev/null",0,0)
+ c=open_fd("/dev/null",0,0)
+ if a < 0||b < 0||c < 0: return 3
+ _=close_fd(a)
+ _=close_fd(b)
+ _=close_fd(c)
+ if !signal.install(): return 4
+ if signal.take()!=0: return 5
+ 0
