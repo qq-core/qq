@@ -89,15 +89,13 @@ _b64_dec_str(s str,dst *str.Buf,lp const *byte[256],padded bool) bool uses alloc
   if blk.len<4096: break
   for k..256:
    j=k<<4; o=k*12
-   c=(blk[j] as uint)|((blk[j+1] as uint)<<8)|((blk[j+2] as uint)<<16)|((blk[j+3] as uint)<<24)|((blk[j+4] as uint)<<32)|((blk[j+5] as uint)<<40)|((blk[j+6] as uint)<<48)|((blk[j+7] as uint)<<56)
-   v0=(*lp)[c&0xff] as uint; v1=(*lp)[(c>>8)&0xff] as uint; v2=(*lp)[(c>>16)&0xff] as uint; v3=(*lp)[(c>>24)&0xff] as uint
+   v0=(*lp)[blk[j] as uint] as uint;v1=(*lp)[blk[j+1] as uint] as uint;v2=(*lp)[blk[j+2] as uint] as uint;v3=(*lp)[blk[j+3] as uint] as uint
    bad|=v0|v1|v2|v3; t0=(v0<<18)|(v1<<12)|(v2<<6)|v3
-   v0=(*lp)[(c>>32)&0xff] as uint; v1=(*lp)[(c>>40)&0xff] as uint; v2=(*lp)[(c>>48)&0xff] as uint; v3=(*lp)[c>>56] as uint
+   v0=(*lp)[blk[j+4] as uint] as uint;v1=(*lp)[blk[j+5] as uint] as uint;v2=(*lp)[blk[j+6] as uint] as uint;v3=(*lp)[blk[j+7] as uint] as uint
    bad|=v0|v1|v2|v3; t1=(v0<<18)|(v1<<12)|(v2<<6)|v3
-   c=(blk[j+8] as uint)|((blk[j+9] as uint)<<8)|((blk[j+10] as uint)<<16)|((blk[j+11] as uint)<<24)|((blk[j+12] as uint)<<32)|((blk[j+13] as uint)<<40)|((blk[j+14] as uint)<<48)|((blk[j+15] as uint)<<56)
-   v0=(*lp)[c&0xff] as uint; v1=(*lp)[(c>>8)&0xff] as uint; v2=(*lp)[(c>>16)&0xff] as uint; v3=(*lp)[(c>>24)&0xff] as uint
+   v0=(*lp)[blk[j+8] as uint] as uint;v1=(*lp)[blk[j+9] as uint] as uint;v2=(*lp)[blk[j+10] as uint] as uint;v3=(*lp)[blk[j+11] as uint] as uint
    bad|=v0|v1|v2|v3; t2=(v0<<18)|(v1<<12)|(v2<<6)|v3
-   v0=(*lp)[(c>>32)&0xff] as uint; v1=(*lp)[(c>>40)&0xff] as uint; v2=(*lp)[(c>>48)&0xff] as uint; v3=(*lp)[c>>56] as uint
+   v0=(*lp)[blk[j+12] as uint] as uint;v1=(*lp)[blk[j+13] as uint] as uint;v2=(*lp)[blk[j+14] as uint] as uint;v3=(*lp)[blk[j+15] as uint] as uint
    bad|=v0|v1|v2|v3; t3=(v0<<18)|(v1<<12)|(v2<<6)|v3
    w8=bswap64((t0<<40)|(t1<<16)|(t2>>8)); w4=bswap32((((t2&0xff)<<24)|t3) as u32) as uint
    wbuf[o]=w8 as byte; wbuf[o+1]=(w8>>8) as byte; wbuf[o+2]=(w8>>16) as byte; wbuf[o+3]=(w8>>24) as byte
