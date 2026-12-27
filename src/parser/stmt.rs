@@ -15,6 +15,8 @@ pub(super) struct IfParts {
     pub(super) else_body: Vec<StmtId>,
 }
 
+mod match_diag;
+
 impl Parser<'_> {
     pub(super) fn parse_block(&mut self) -> Vec<StmtId> { self.parse_block_in(false, false) }
 
@@ -484,7 +486,11 @@ impl Parser<'_> {
 
     fn parse_pat_binds(&mut self) -> Vec<String> {
         if !self.eat(&TokKind::LParen) { return Vec::new(); }
-        let binds = self.parse_csv(&TokKind::RParen, |p| { let (b, _) = p.expect_ident("binding name"); (!b.is_empty()).then_some(b) });
+        let binds = self.parse_csv(&TokKind::RParen, |p| {
+            if p.recover_nested_variant_pattern() { return None; }
+            let (b, _) = p.expect_ident("binding name");
+            (!b.is_empty()).then_some(b)
+        });
         self.expect(&TokKind::RParen, "`)`");
         binds
     }

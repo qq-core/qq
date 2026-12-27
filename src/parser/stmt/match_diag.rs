@@ -1,0 +1,67 @@
+use crate::parser::{MAX_CHAIN, Parser};
+use crate::lexer::TokKind;
+
+impl Parser<'_> {
+    fn nested_variant_head(&self, at: usize) -> Option<usize> {
+        use TokKind::{Comma, Dot, Ident, LParen, RParen};
+        let tok = self.peek(at);
+        let next = self.peek(at + 1);
+        let end = match &tok.kind {
+            Dot if matches!(next.kind, Ident(_)) => at + 2,
+            Ident(name) if name != "_" => match next.kind {
+                Dot if !next.ws_before && matches!(self.peek(at + 2).kind, Ident(_))
+                    && self.peek(at + 3).kind == LParen => at + 3,
+                LParen => at + 1,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let prev = &self.tokens.get((self.pos + at).checked_sub(1)?)?.kind;
+        if tok.kind != Dot { return (*prev != Dot).then_some(end); }
+        // A unit after a name can be a spaced field access.
+        let starts_item = matches!(prev, LParen | Comma)
+            || tok.ws_before && (*prev == RParen || self.peek(end).kind == LParen);
+        starts_item.then_some(end)
+    }
+
+    pub(super) fn recover_nested_variant_pattern(&mut self) -> bool {
+        use TokKind::{Comma, Ident, LParen, RParen};
+        let Some(mut end) = self.nested_variant_head(0) else { return false; };
+        if self.peek(end).kind == LParen {
+            let mut depth = 1;
+            end += 1;
+            while end < MAX_CHAIN as usize {
+                if self.peek(end).kind == RParen {
+                    depth -= 1;
+                    end += 1;
+                    if depth == 0 { break; }
+                } else if let Some(head) = self.nested_variant_head(end) {
+                    end = head;
+                    if self.peek(end).kind == LParen {
+                        end += 1;
+                        depth += 1;
+                        continue;
+                    }
+                } else if matches!(self.peek(end).kind, Ident(_)) { end += 1; }
+                else { return false; }
+                // Payload binding lists allow optional commas.
+                if self.peek(end).kind == Comma { end += 1; }
+            }
+            if depth != 0 { return false; }
+        }
+        if !matches!(self.peek(end).kind, Comma | RParen | Ident(_)) && self.nested_variant_head(end).is_none() {
+            return false;
+        }
+        let definite_variant = self.cur().kind == TokKind::Dot
+            && matches!(self.tokens[self.pos - 1].kind, TokKind::LParen | TokKind::Comma);
+        let msg = if definite_variant {
+            "nested variant pattern. Bind the payload to a name, then match it inside this arm"
+        } else {
+            "expected a binding name. Bind the payload, then match a variant or compare a value inside this arm"
+        };
+        self.diags.error("E011", self.cur().span, msg);
+        self.prev_span = self.peek(end - 1).span;
+        self.pos += end;
+        true
+    }
+}

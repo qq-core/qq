@@ -45,6 +45,27 @@ def cases():
         yield name + "_nested", form(NESTED), [("E016", 5, 10), ("E016", 11, 4)]
         yield name + "_braced", form(BRACED), []
         yield name + "_indented", form(PAD.replace("match v {", "match v:").replace("\n }\n", "\n")), []
+    payload = """enum Inner: Nested(uint)
+enum Cmd: Serve(Inner), Stop
+enum Res: Ok(uint,Cmd), Bad
+f(x Res) uint:
+ match x:
+  .Ok(tag,INNER): 1
+  .Bad: 0
+"""
+    for name, inner in (("dot", ".Serve(n)"), ("qualified", "Cmd.Serve(n)"), ("bare", "Serve(n)"),
+                        ("unit", ".Stop"), ("deep", ".Serve(.Nested(n))")):
+        yield "nested_payload_" + name, payload.replace("INNER", inner), [("E011", 6, 11)]
+    following = payload.replace("Ok(uint,Cmd)", "Ok(uint,Cmd,uint)")
+    for name, gap in (("comma", ","), ("space", " ")):
+        yield "nested_payload_" + name, following.replace("INNER", ".Serve(n)" + gap + "tail"), [("E011", 6, 11)]
+    yield "nested_payload_space_before", payload.replace("tag,INNER", "tag .Serve(n)"), [("E011", 6, 11)]
+    yield "direct_payload", payload.replace("INNER", "cmd"), []
+    yield "literal_payload", payload.replace("INNER", "42"), [("E011", 6, 11)]
+    yield "nested_braced_sibling", """enum Cmd: Serve(uint), Stop
+enum Res: Ok(Cmd,uint), Other(uint), Bad
+f(x Res) uint: match x { .Ok(.Serve(n),tag) => tag, .Other(42) => 0, .Bad => 0 }
+""", [("E011", 3, 30), ("E011", 3, 60)]
     # A mismatched return should underline its value, including in a guard.
     yield "return_value", "main() uint: match 1 { 0: { return true }, _: 5 }\n", [("E116", 1, 36)]
     yield "guard_value", "f(v bool) uint:\n v else return true\n 1\n", [("E116", 2, 16)]

@@ -1,6 +1,7 @@
 /// Statement, block, control-flow, and match-pattern parsing.
 
 import ast.*; import pcond.*; import phead.*; import prs.*; import tok.*
+import match_diag
 
 const _AOP byte[17] = [AO_QQ,0,0,0,AO_ADD,AO_SUB,AO_MUL,AO_DIV,AO_REM,AO_AND,AO_OR,AO_XOR,AO_SHL,AO_SHR,AO_SET,AO_MAX,AO_MIN]
 
@@ -483,12 +484,13 @@ _parse_pat(p *Parser) Pat:
 _parse_pbinds(p *Parser) Span:
  if !p.eat(TK_LPAREN): return Span{}
  m = p.sc.strs.len
- while !p.at(TK_RPAREN) && !p.at_stmt_end():
-  bef = p.pos
-  b = p.expect_id("binding name")
-  if b.len > 0: p.sc.strs.push(b)
+ while !p.at(TK_RPAREN)&&!p.at_stmt_end():
+  bef=p.pos
+  if !match_diag.recover_nested_variant_pattern(p):
+   b=p.expect_id("binding name")
+   if b.len>0: p.sc.strs.push(b)
   _=p.eat(TK_COMMA)
-  if p.pos == bef: p.bump()
- _=p.expect(TK_RPAREN, "`)`")
+  if p.pos==bef: p.bump()
+ _=p.expect(TK_RPAREN,"`)`")
  p.commit_strs(m)
 pkg wrap_opt_else(p *Parser, cond uint, eb Span) uint uses alloc: _wrap_opt_else(p, cond, eb)

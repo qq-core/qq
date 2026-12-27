@@ -1,0 +1,47 @@
+import prs.*
+import tok.*
+
+_nested_variant_head(p *Parser,at uint) uint:
+ k=p.peek_kind(at);next=p.peek_kind(at+1)
+ end=if k==TK_DOT&&next==TK_IDENT: at+2
+ elif k==TK_IDENT&&next==TK_LPAREN: at+1
+ elif k==TK_IDENT&&next==TK_DOT&&!p.peek(at+1).ws&&p.peek_kind(at+2)==TK_IDENT&&p.peek_kind(at+3)==TK_LPAREN: at+3
+ else: 0
+ i=p.pos+at
+ if end==0||i==0: return 0
+ prev=p.toks[i-1].kind
+ if k==TK_IDENT: return if prev!=TK_DOT&&p.peek(at).text!="_": end else: 0
+ // A unit after a name can be a spaced field access.
+ if (prev in TK_LPAREN,TK_COMMA)||(p.peek(at).ws&&(prev==TK_RPAREN||p.peek_kind(end)==TK_LPAREN)): end else: 0
+
+pkg recover_nested_variant_pattern(p *Parser) bool uses alloc mem io:
+ end=_nested_variant_head(p,0)
+ if end==0: return false
+ if p.peek_kind(end)==TK_LPAREN:
+  depth=1
+  end++
+  while depth!=0&&end<MAX_CHAIN:
+   k=p.peek_kind(end)
+   if k==TK_RPAREN:
+    depth--
+    end++
+   else:
+    head=_nested_variant_head(p,end)
+    if head!=0:
+     end=head
+     if p.peek_kind(end)==TK_LPAREN:
+      end++
+      depth++
+      continue
+    elif k==TK_IDENT: end++
+    else: return false
+   // Payload binding lists allow optional commas.
+   if depth!=0&&p.peek_kind(end)==TK_COMMA: end++
+  if depth!=0: return false
+ if !(p.peek_kind(end) in TK_COMMA,TK_RPAREN,TK_IDENT)&&_nested_variant_head(p,end)==0: return false
+ variant=p.at(TK_DOT)&&(p.toks[p.pos-1].kind in TK_LPAREN,TK_COMMA)
+ msg=if variant: "nested variant pattern. Bind the payload to a name, then match it inside this arm"
+ else: "expected a binding name. Bind the payload, then match a variant or compare a value inside this arm"
+ p.perr(msg,"E011")
+ p.pos+=end
+ true
