@@ -409,30 +409,30 @@ Server.close() uses io: ln.close()
 
 // --- Zero-trust Post-Quantum HTTPS (HTTP/1.1 over `std/tls_net.TlsStream`) ---
 
-pkg send_tls_raw_deadline(ts *tls_net.TlsStream, req_wire, method str, max_body, hdr_dl, tot_dl uint,
- keep_alive bool = false, rbuf ?*str.Buf = none) Resp!TlsHttpErr uses io alloc net:
- ts.write_all_deadline(req_wire, tot_dl)?
- is_head = method == "HEAD"
- raw, hs, h = http_frame.read_tls(ts, max_body, http_frame.response_kind(is_head, method == "CONNECT"), hdr_dl, tot_dl, rbuf, keep_alive || rbuf != none)?
- _response(raw, hs, h, is_head)
+pkg send_tls_raw_deadline(ts *tls_net.TlsStream,req_wire,method str,max_body,hdr_dl,tot_dl uint,
+ keep_alive bool=false,rbuf ?*str.Buf=none) Resp!TlsHttpErr uses io alloc net:
+ ts.write_all_deadline(req_wire,tot_dl)?
+ is_head=method=="HEAD"
+ raw,hs,h=http_frame.read_tls(ts,max_body,http_frame.response_kind(is_head,method=="CONNECT"),hdr_dl,tot_dl,rbuf,keep_alive||rbuf!=none)?
+ _response(raw,hs,h,is_head)
 /// Sends an HTTP/1.1 request over TLS with finite deadlines, optional keep-alive framing, and leftover `rbuf`.
-send_tls(ts *tls_net.TlsStream, method, host str, port uint, path, hdrs, body str, max_body uint,
- raw_order bool = false, keep_alive bool = false, rbuf ?*str.Buf = none) Resp!TlsHttpErr uses io alloc net:
- send_tls_timeout(ts, method, host, port, path, hdrs, body, max_body, DEFAULT_TLS_REQUEST_TIMEOUT_MS, raw_order, DEFAULT_TLS_HEADER_TIMEOUT_MS, keep_alive, rbuf)?
+send_tls(ts *tls_net.TlsStream,method,host str,port uint,path,hdrs,body str,max_body uint,
+ raw_order bool=false,keep_alive bool=false,rbuf ?*str.Buf=none) Resp!TlsHttpErr uses io alloc net:
+ send_tls_timeout(ts,method,host,port,path,hdrs,body,max_body,DEFAULT_TLS_REQUEST_TIMEOUT_MS,raw_order,DEFAULT_TLS_HEADER_TIMEOUT_MS,keep_alive,rbuf)?
 /// Sends and reads one TLS HTTP exchange within total `timeout_ms` (and optional tighter `header_timeout_ms`).
-send_tls_timeout(ts *tls_net.TlsStream, method, host str, port uint, path, hdrs, body str, max_body uint,
- timeout_ms int, raw_order bool = false, header_timeout_ms ?int = none, keep_alive bool = false,
- rbuf ?*str.Buf = none) Resp!TlsHttpErr uses io alloc net:
- tot = net.deadline_after(timeout_ms)?; hdr = if h = header_timeout_ms: net.deadline_after(h)? else: tot
- rb = http_frame.build_req(method, host, port, path, hdrs, body, raw_order, 443, keep_alive)?
- send_tls_raw_deadline(ts, rb.as_str(), method, max_body, hdr, tot, keep_alive, rbuf)?
-_request_pq_deadline(method, host str, port uint, path, hdrs, body, server_pk str,
- max_body uint, sni str, raw_order bool, hdr_dl, tot_dl uint) Resp!TlsDialErr uses net io alloc:
- rb = http_frame.build_req(method, host, port, path, hdrs, body, raw_order, 443)?
- rm = net.deadline_remaining(tot_dl); if rm == 0: fail net
- ts = tls_net.dial_pq_timeout(host, port, server_pk, if sni.len > 0: sni else: host, rm)?
- r = send_tls_raw_deadline(&ts, rb.as_str(), method, max_body, hdr_dl, tot_dl)?
- ts.shutdown_deadline(tot_dl); r
+send_tls_timeout(ts *tls_net.TlsStream,method,host str,port uint,path,hdrs,body str,max_body uint,
+ timeout_ms int,raw_order bool=false,header_timeout_ms ?int=none,keep_alive bool=false,
+ rbuf ?*str.Buf=none) Resp!TlsHttpErr uses io alloc net:
+ tot=net.deadline_after(timeout_ms)?;hdr=if h=header_timeout_ms: net.deadline_after(h)? else: tot
+ rb=http_frame.build_req(method,host,port,path,hdrs,body,raw_order,443,keep_alive)?
+ send_tls_raw_deadline(ts,rb.as_str(),method,max_body,hdr,tot,keep_alive,rbuf)?
+_request_pq_deadline(method,host str,port uint,path,hdrs,body,server_pk str,
+ max_body uint,sni str,raw_order bool,hdr_dl,tot_dl uint) Resp!TlsDialErr uses net io alloc:
+ rb=http_frame.build_req(method,host,port,path,hdrs,body,raw_order,443)?
+ rm=net.deadline_remaining(tot_dl);if rm==0: fail net
+ ts=tls_net.dial_pq_timeout(host,port,server_pk,if sni.len > 0: sni else: host,rm)?
+ r=send_tls_raw_deadline(&ts,rb.as_str(),method,max_body,hdr_dl,tot_dl)?
+ ts.shutdown_deadline(tot_dl);r
 /// Post-quantum `X25519MLKEM768` + `Ed25519` + `ChaCha20-Poly1305` HTTPS request over TCP.
 request_pq(method, host str, port uint, path, hdrs, body, server_pk str,
  max_body uint = 1048576, sni str = "", raw_order bool = false) Resp!TlsDialErr uses net io alloc:
