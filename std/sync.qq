@@ -244,7 +244,7 @@ struct Chan<T>:
 chan<T>(cap uint) Chan<T> uses alloc sync:
  c=if cap==0: 1 else: cap
  if c>((~_CLOSED_BIT)/_CSlot<T>.size): vec.oom()
- sl=trust { s=alloc(c*_CSlot<T>.size) as *_CSlot<T>; for i..c { s[i].seq=atomic(i<<1) }; s }
+ sl,slab=trust {s=alloc(c*_CSlot<T>.size) as *_CSlot<T>;(s,s[..c])};for i..c: slab[i].seq=atomic(i<<1)
  mk=if (c&(c-1))==0: c-1 else: _NO_MASK
  Chan<T>{slots=sl cap=c mask=mk head=atomic(0) tail=atomic(0) wait_empty=atomic(0) wait_full=atomic(0) ops=atomic(0) closing=atomic(0) mu=mutex() not_empty=cond() not_full=cond()}
 
