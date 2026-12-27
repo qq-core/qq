@@ -10,6 +10,8 @@ import view_block
 _INDEXED=0
 _ITERATOR=1
 _MAP=2
+_MAP_ITER=3
+_MAP_DRAIN=4
 
 _typed(use v *View,ty uint) uint:
  with tree
@@ -28,14 +30,26 @@ _typed(use v *View,ty uint) uint:
  if mod=="fs"&&name in "DirList","DirIter","Lines","LinesIter": return _ITERATOR
  if mod=="iter"&&name in "Items","Refs","Slices"||mod=="vec"&&name=="VecIntoIter": return _ITERATOR
  if mod=="str"&&name in "Lines","Split","SplitByte": return _ITERATOR
- if mod=="owned_map"&&name=="Iter"||mod=="map_iter"&&name in "StrMapIter","U64MapIter","MapIter","MapRefIter","MapIntoIter": return _ITERATOR
+ if mod=="owned_map"&&name=="Iter"||mod=="map_iter"&&name in "StrMapIter","U64MapIter","MapIter","MapRefIter": return _MAP_ITER
+ if mod=="owned_map"&&name=="IntoIter"||mod=="map_iter"&&name=="MapIntoIter": return _MAP_DRAIN
  _INDEXED
+
+_element_type(ctx const *Ctx,ty uint) uint:
+ if ty>=ctx.tys.len: return NO
+ t=ctx.tys[ty]
+ if t.kind==TE_PTR {ty=t.a;if ty>=ctx.tys.len: return NO;t=ctx.tys[ty]}
+ if t.kind in TE_ARRAY,TE_SLICE: return t.a
+ view_names.go_vec_type_element(ctx,ty)
 
 _factory(use v *View,e Expr) uint:
  with tree
  callee=exprs[e.a];ns="";name=callee.s
  if callee.kind==EK_FIELD:
-  if e.ival==0&&name in "iter","iter_ref","into_iter": return _ITERATOR
+  if e.ival==0&&name in "iter","iter_ref","into_iter":
+   if iteration(v,callee.a)==_MAP: return if name=="into_iter": _MAP_DRAIN else: _MAP_ITER
+   di=view_names.declaration(v,e)
+   if di!=NO&&_element_type(tree,fndecls[di].ret)!=NO: return _INDEXED
+   return _ITERATOR
   if e.ival==0&&name=="clone"&&iteration(v,callee.a)==_MAP: return _MAP
   base=exprs[callee.a]
   if base.kind!=EK_IDENT: return _INDEXED
@@ -64,15 +78,6 @@ pkg iteration(use v *View,id uint) uint:
   kind=_factory(v,e)
   if kind!=_INDEXED: return kind
  _typed(v,view_names.expr_type(v,id))
-
-_element_type(use v *View,id uint) uint:
- with tree
- ty=view_names.expr_type(v,id)
- if ty>=tys.len: return NO
- t=tys[ty]
- if t.kind==TE_PTR {ty=t.a;if ty>=tys.len: return NO;t=tys[ty]}
- if t.kind in TE_ARRAY,TE_SLICE: return t.a
- view_names.go_vec_type_element(tree,ty)
 
 _optional_ret(use v *View,id uint) uint:
  with tree
@@ -144,6 +149,44 @@ _none(use v *View,name str):
  v.put(if lang==JS: "if (" else: "if ");v.put(name);v.put(v.style(" is None"," === null"," == nil"))
  if lang==JS: v.put(")")
  v.begin()
+
+_iteration_names(use v *View,s Stmt) uses alloc:
+ if s.flag:
+  if lang==JS&&s.s2=="_" {view_sites.word(v,s.s2,",");v.put(" ")}
+  else {v.put(s.s2);v.put(", ")}
+ if lang==JS&&s.flag&&s.s=="_": view_sites.word(v,s.s,",")
+ else: v.put(s.s)
+
+// Read the qq iterator itself to keep table order and borrowed entries intact.
+_map_header(use v *View,s Stmt,source uint,container bool) uses alloc:
+ if lang==GO&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")) {raw=true;return}
+ cursor=_generated(v,"qq_iter",s.line)
+ pair=_generated(v,"qq_entry",s.line)
+ v.put(v.style("","const ","for "));v.put(cursor);v.put(v.style(" = "," = "," := "))
+ v.expr(source,if container: 11 else: 0)
+ if seen!=s.line {raw=true;return}
+ if container: v.put(".iter()")
+ if lang==PY:
+  v.line(seen);v.put("while (")
+ else:
+  if lang==GO: v.put("; ;")
+  else {v.line(seen);v.put("while (true)")}
+  v.begin();v.line(seen)
+ if lang==JS: v.put("const ")
+ v.put(pair);v.put(if lang==JS: " = " else: " := ");v.put(cursor);v.put(".next()")
+ if lang==PY:
+  v.put(") is not None");v.begin()
+ else:
+  v.line(seen);_none(v,pair);v.line(seen);v.put("break");v.end_block()
+ v.line(seen)
+ if lang==JS: v.put(if s.flag: "let [" else: "let ")
+ _iteration_names(v,s)
+ if lang==JS&&s.flag: v.put("]")
+ declare=s.s!="_"||(s.flag&&s.s2!="_")
+ v.put(if lang==GO&&declare: " := " else: " = ")
+ if lang==GO&&!s.flag: v.put("*")
+ v.put(pair)
+ if lang==GO&&s.flag {v.put(".First, ");v.put(pair);v.put(".Second")}
 
 _prepare_exit(use v *View,id,kind uint,signal str="") uses alloc:
  if _exit_kind(v,id)!=kind {raw=true;return}
@@ -248,11 +291,17 @@ render(use v *View,s Stmt) uses alloc:
   signal=_signal(v,s)
   v.put(if lang==JS: "let " else: "");v.put(signal);v.put(if lang==GO: " := " else: " = ");v.put(v.style("False","false","false"));v.line(seen)
  kind=if range: _INDEXED else: iteration(v,s.a)
+ // A draining iterator closes any unvisited entries on drop.
+ if kind==_MAP_DRAIN {raw=true;replacement=saved;return}
  structural=kind!=_INDEXED
+ map_loop=kind in _MAP,_MAP_ITER
  // Both forms borrow the same map for iteration.
  source=if kind==_MAP&&exprs[s.a].kind==EK_ADDROF: exprs[s.a].a else: s.a
- v.put(if lang==JS: "for (" else: "for ")
- if range:
+ if !map_loop: v.put(if lang==JS: "for (" else: "for ")
+ if map_loop:
+  _map_header(v,s,source,kind==_MAP)
+  if raw {replacement=saved;return}
+ elif range:
   lo=exprs[s.a]
   zero=lo.kind==EK_INT&&lo.ival==0
   if lang==GO&&zero&&!s.flag:
@@ -292,25 +341,20 @@ render(use v *View,s Stmt) uses alloc:
  elif lang==GO:
   if s.flag||!structural {v.put(if s.flag: s.s2 else: "_");v.put(", ")}
   v.put(s.s);v.put(if s.s=="_"&&(!s.flag||s.s2=="_"): " = range " else: " := range ")
-  if exprs[source].kind==EK_STRUCT {v.put("(");v.expr(source);v.put(")")} else: v.expr(source,if kind==_MAP&&!s.flag: 11 else: 0)
-  if kind==_MAP&&!s.flag: v.put(".iter()")
+  if exprs[source].kind==EK_STRUCT {v.put("(");v.expr(source);v.put(")")} else: v.expr(source)
  else:
   if lang==JS: v.put(if s.flag: "const [" else: "const ")
-  if s.flag:
-   if lang==JS&&s.s2=="_" {view_sites.word(v,s.s2,",");v.put(" ")}
-   else {v.put(s.s2);v.put(", ")}
-  if lang==JS&&s.flag&&s.s=="_": view_sites.word(v,s.s,",")
-  else: v.put(s.s)
+  _iteration_names(v,s)
   if s.flag&&lang==JS: v.put("]")
   v.put(if lang==PY: " in " else: " of ")
   if s.flag&&!structural&&lang==PY: _helper(v,s,"enumerate")
-  v.expr(source,if kind==_MAP: 11 else: 0)
-  if kind==_MAP: v.put(if lang==PY: ".items()" else: ".entries()")
-  elif s.flag&&!structural: v.put(if lang==JS: ".entries()" else: ")")
- if lang==JS: v.put(")")
- v.begin()
+  v.expr(source)
+  if s.flag&&!structural: v.put(if lang==JS: ".entries()" else: ")")
+ if !map_loop:
+  if lang==JS: v.put(")")
+  v.begin()
  mark=names.len
- item_ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: _element_type(v,source) else: NO
+ item_ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: _element_type(tree,view_names.expr_type(v,source)) else: NO
  names.push(Binding{name=s.s ty=item_ty})
  names.push(Binding{name=s.s2 ty=if lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO})
  if guard_exit!=NO:

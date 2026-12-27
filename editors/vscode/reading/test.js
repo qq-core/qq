@@ -12,6 +12,22 @@ module.exports = function checkIterationAndTrust(read, style) {
     const header = ['', 'for ' + py + ':', 'for (const ' + js + ')', 'for ' + go + ' {'][style]
     assert.ok(text.includes(header), text)
   }
+  const mapLoop = (text, source, names) => {
+    const rows = text.split('\n')
+    const binding = style === 2 ? 'let ' + (names.includes(',') ? '[' + names + ']' : names) : names
+    const assign = style === 3 ? ' := ' : ' = '
+    assert.ok(rows.some(bind => {
+      if (!bind.trimStart().startsWith(binding + assign)) return false
+      const pair = bind.match(/\bqq_entry\d+_*\b/)?.[0]
+      if (!pair) return false
+      const next = rows.find(row => row.includes(pair + (style === 2 ? ' = ' : ' := ')))
+      const cursor = next?.match(/\b(qq_iter\d+_*)\.next\(\)/)?.[1]
+      if (!cursor || !text.includes(cursor + assign + source)) return false
+      if (style === 1) return next.endsWith(') is not None:')
+      if (!text.includes(pair + (style === 2 ? ' === null' : ' == nil'))) return false
+      return style !== 3 || bind.endsWith(names.includes(',') ? pair + '.First, ' + pair + '.Second' : '*' + pair)
+    }), text)
+  }
   const demo = project(`import std/owned_map as keys
 _sum(xs const []uint) uint: xs[0]
 test "reuse the key":
@@ -31,11 +47,12 @@ test "reuse the key":
   assert.match(demo, /require_value\(m\.get\("qq"\)\)/)
   if (style === 3) assert.match(demo, /Vec\[uint\]\{1, 2, 3\}/)
   loop(demo, 'i, x in enumerate(xs)', '[i, x] of xs.entries()', 'i, x := range xs')
-  loop(demo, 'k, v in m.items()', '[k, v] of m.entries()', 'k, v := range m')
-  loop(demo, 'pair in m.items()', 'pair of m.entries()', 'pair := range m.iter()')
-  loop(demo, 'k, v in it', '[k, v] of it', 'k, v := range it')
+  mapLoop(demo, 'm.iter()', 'k, v')
+  mapLoop(demo, 'm.iter()', 'pair')
+  mapLoop(demo, 'it', 'k, v')
   const typed = project('import std/owned_map: OwnedStrMap\n_scan(m OwnedStrMap<uint>):\n for k,v in m: _=*v')
-  loop(typed, 'k, v in m.items()', '[k, v] of m.entries()', 'k, v := range m')
+  mapLoop(typed, 'm.iter()', 'k, v')
+  assert.ok(typed.includes(style === 3 ? '*v' : 'deref(v)'), typed)
   const local = project(`struct It: pos uint
 It.next() ?(str,uint): none
 struct OwnedStrMap<T>: pos uint
@@ -43,6 +60,8 @@ OwnedStrMap<T>.iter() It: It{}
 _scan(m OwnedStrMap<uint>):
  for k,v in m: _=k`)
   loop(local, 'k, v in m', '[k, v] of m', 'k, v := range m')
+  const array = project('\nstruct Map: first uint\nMap.iter() [2]uint: [first,first+1]\n_scan(m const *Map):\n for i,v in m.iter(): _=i+v')
+  loop(array, 'i, v in enumerate(m.iter())', '[i, v] of m.iter().entries()', 'i, v := range m.iter()')
   const files = project('import std/fs\n_scan() void!io uses io alloc:\n entries=fs.walk_dir(".")?\n for name,kind in entries: _=name')
   loop(files, 'name, kind in entries', '[name, kind] of entries', 'name, kind := range entries')
   const refs = project('import std/iter as it\n_scan(xs const []uint):\n for x in it.refs(xs): _=*x')
@@ -59,9 +78,56 @@ test "map references yield pairs":
  n=owned_map.new<uint>()
  n.set("x",1)
  for a,b in &n: assert(*b==1)`)
-  loop(maps, 'k, v in c.items()', '[k, v] of c.entries()', 'k, v := range c')
-  loop(maps, 'kv in m.items()', 'kv of m.entries()', 'kv := range m.iter()')
-  loop(maps, 'a, b in n.items()', '[a, b] of n.entries()', 'a, b := range n')
+  mapLoop(maps, 'c.iter()', 'k, v')
+  mapLoop(maps, 'm.iter()', 'kv')
+  mapLoop(maps, 'n.iter()', 'a, b')
+
+  const keyedSource = `import std/map as keyed
+_scan() uint uses alloc:
+ table=keyed.new_keyed<uint,uint>(1,2)
+ result=0
+ for key,value in table:
+  result=result*10+key+value
+ for index,borrowed in table.iter_ref():
+  result+=index+*borrowed
+ result
+`
+  const keyed = read(keyedSource, style)
+  assert.ok(!keyed.paused && !keyed.mixed, keyed.text)
+  mapLoop(keyed.text, 'table.iter()', 'key, value')
+  mapLoop(keyed.text, 'table.iter_ref()', 'index, borrowed')
+  assert.doesNotMatch(keyed.text, /\.(?:items|entries)\(\)|range table/)
+  assert.ok(!keyed.sites.some(site => /^qq_(iter|entry)/.test(site.value)), keyed.text)
+  for (const [head, row, words] of [
+    ['for key,value', 5, ['key', 'value', 'table']],
+    ['for index,borrowed', 7, ['index', 'borrowed', 'table', 'iter_ref']]
+  ]) {
+    for (const word of words) {
+      const at = keyedSource.indexOf(word, keyedSource.indexOf(head))
+      const site = keyed.sites.find(site => site.start === at && site.value === word)
+      assert.ok(site, word)
+      assert.equal(keyed.lines[keyed.text.slice(0, site.at).split('\n').length - 1], row, word)
+    }
+  }
+  const draining = read('import std/map\n_drain(table *map.Map<uint,Buf>) uses alloc:\n for key,value in table.into_iter(): break\n', style)
+  assert.ok(draining.mixed && !draining.paused, draining.text)
+  assert.match(draining.text, /qq \|  for key,value in table\.into_iter\(\): break/)
+
+  for (const signature of ['_scan(table const *Map<uint,uint>,nil uint)', '_scan<nil>(table const *Map<uint,uint>)']) {
+    const shadow = read(`import std/map: Map
+${signature}:
+ for key,value in table: _=key+value
+`, style)
+    assert.ok(!shadow.paused, shadow.text)
+    if (style === 3) {
+      assert.ok(shadow.mixed, shadow.text)
+      assert.match(shadow.text, /qq \| +for key,value in table/)
+      assert.doesNotMatch(shadow.text, /== nil/)
+    } else {
+      assert.ok(!shadow.mixed, shadow.text)
+      mapLoop(shadow.text, 'table.iter()', 'key, value')
+    }
+  }
 
   if (style === 3) {
     const table = 'const LOW uint[_] = [10, 20, 30]\n'
