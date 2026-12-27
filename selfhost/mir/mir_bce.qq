@@ -16,22 +16,22 @@ _Facts._floor(m const *Mir,id uint) uint:
  v=m.code[id]
  if v.op==INDEX: ranges[v.y].lo else: v.offset_limit as uint
 
+// The first successful INDEX or incoming bound needs the witness table.
+// Both refer to the original view and index even when a proof changes.
 _Facts.record(m const *Mir,id uint,v Inst):
- view=ABSENT
- if v.op==INDEX:
-  view=v.x
-  checks[v.y]=ProvedCheck{witness_id=id}
- elif v.op==PARAM&&v.y!=0: view=v.y-1
- else: return
+ witness=ProvedCheck{witness_id=id}
+ view=v.x
+ if v.op==INDEX: checks[v.y]=witness
+ else: view=v.y-1
  prior=checks[view].witness_id
- if prior==0||_floor(m,prior)<_floor(m,id): checks[view]=ProvedCheck{witness_id=id}
+ if prior==0||_floor(m,prior)<_floor(m,id): checks[view]=witness
 
 // Keep path refinements separate from replay's ranges. Only the latter
 // can justify a RANGE annotation that a backend may rely on.
 _Facts.bound(m const *Mir,id uint) mir_replay.Range:
  r=ranges[id];v=m.code[id]
  if v.nonzero: r.lo max=1
- if mir_replay.length(v):
+ if checks.len!=0&&mir_replay.length(v):
   site=checks[v.x].witness_id
   if site!=0:
    floor=_floor(m,site)
@@ -42,7 +42,7 @@ _Facts.less(m const *Mir,x,y uint) bool:
  a=m.code[x];b=m.code[y]
  if a.op==BO_REM&&a.y==y: return true
  if !mir_replay.length(b): return false
- witness=checks[x].witness_id
+ witness=if checks.len==0: 0 else: checks[x].witness_id
  if witness!=0:
   v=m.code[witness]
   if v.op==INDEX&&v.x==b.x&&v.y==x: return true
@@ -81,33 +81,36 @@ _candidate(m const *Mir) bool:
   if is_cmp(v.op)||(can_trap(v.op)&&v.proof==CHECKED): return true
  false
 
-_copy(m const *Mir,code Vec<Inst>) Mir uses alloc:
+_copy(m const *Mir) Mir uses alloc:
+ code=vec.from(m.code[..])
  Mir{result=m.result =code blocks=vec.from(m.blocks[..]) args=vec.from(m.args[..]) traps=vec.from(m.traps[..])}
 
 // Input must already have passed replay. The normal sparse constant and
 // liveness passes can prune folded arms without changing effect order.
 pkg transform(m const *Mir) ?Mir uses alloc:
  if !_candidate(m): return none
- n=m.code.len
- use facts=_Facts{ranges=vec.with_cap<mir_replay.Range>(n) checks=vec.filled<ProvedCheck>(n,ProvedCheck{})}
- out=Mir{result=m.result code=vec.with_cap<Inst>(n)}
- changed=false
+ use facts=_Facts{ranges=vec.with_cap<mir_replay.Range>(m.code.len)}
+ // Read the original prefix until a rewrite needs a private copy.
+ out=Mir{}
  for id,original in m.code:
+  prefix=if out.code.len!=0: &out else: m
   v=original
   if is_cmp(v.op):
-   if bit=facts.compare(&out,v):
+   if bit=facts.compare(prefix,v):
     v=Inst{op=LIT ty=BIT x=bit}
   elif can_trap(v.op)&&v.proof==CHECKED:
-   v.proof=facts.prove(&out,v)
+   v.proof=facts.prove(prefix,v)
   mir_replay.advance(&facts.ranges,v)
   if (immediate(v.op)||binary(v.op))&&!can_trap(v.op)&&v.ty==NUM:
    r=facts.ranges[id]
    if r.lo==r.hi: v=Inst{op=LIT ty=NUM x=r.lo}
-  if v.op!=original.op||v.proof!=original.proof: changed=true
-  out.code.push(v)
-  facts.record(&out,id,v)
- if !changed: return none
- out.blocks=vec.from(m.blocks[..]);out.args=vec.from(m.args[..]);out.traps=vec.from(m.traps[..])
+  if v.op!=original.op||v.proof!=original.proof:
+   if out.code.len==0: out=_copy(m)
+   out.code[id]=v
+  if v.op==INDEX||(v.op==PARAM&&v.y!=0):
+   if facts.checks.len==0: facts.checks=vec.filled<ProvedCheck>(m.code.len,ProvedCheck{})
+   facts.record(m,id,v)
+ if out.code.len==0: return none
  // A folded comparison might have justified a successor's annotation.
  // Publish only if every claim still follows from the surviving operands.
  if mir_replay.verify(&out)==none: return none
@@ -116,4 +119,4 @@ pkg transform(m const *Mir) ?Mir uses alloc:
 optimize(m const *Mir) ?Mir uses alloc:
  input=mir_replay.verify(m) else return none
  if out=transform(input.body): return out
- _copy(m,vec.from(m.code[..]))
+ _copy(m)
