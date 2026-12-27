@@ -16,7 +16,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 - File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
 - Use `opt ?? v` on `none`. Exit with `opt ?? return v`, `opt ?? fail tag`, `opt ?? break` or `opt ?? continue`. Put setup before a direct exit in `opt ?? { ... }`. Inside braces, including closures and handlers, nest `if ok { ... }` and `while ok { ... }`.
 - `enum E: a b(uint)`. Match payloads. Same-type fieldless enums support `==`/`!=`. `a|b` needs identical bindings. `_: {}` is an empty statement arm. `opt==none` avoids moving. Unwrap `?T` with `if x=opt:` or `opt?`.
-- Declare errors with `type E=a|b` and return `R!E`. Raise with `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. Handle any tag with `!_: ...`. E112 marks an unhandled call. Handle `read() uint!bad(uint): fail bad(3)` with `read() !bad(n): n`. Executables support `uint` payloads on direct calls to non-generic functions with all arguments supplied. Use bare tags for other runtime cases. In test loops catch the expected tag with `continue`.
+- Use `type E=a|b`, `R!E` and `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. `!_: ...` catches any tag. E112 means unhandled. Raise `bad(uint)` with `fail bad(3)`. Bind it with `!bad(n): n`. `fail` moves owner payloads. Handlers own bound payloads. Fallible callbacks need a nonempty set (`Fn() uint!E`). DAP test drivers lack payload support. Catch expected tags with `continue` in loops.
 - Compare `str` with `==`. Use multiline raw `r"..."` and string or byte range patterns in `match`. `f"{x:08x}"` makes a `Buf` and needs `uses alloc`. See `return_from` in `qq ownership NAME --json FILE`.
 
 ## Ownership and effects
@@ -31,9 +31,9 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 ## Find standard library APIs
 
-- `qq doc --compact std/owned_set std/html std/csv`. Try `qq guide std json`.
+- `qq doc --compact std/owned_set std/html std/csv std/deflate std/zstd`. `qq guide std json`.
 - `Vec` and `str` use `.len`. `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList` and `csv.Row` use `.len()`. `v.get(i)` copies or traps. `v?[i]` optionally copies. `v.at(i)` optionally borrows. `v.as_const_slice()` borrows a slice.
-- `qq find "read line"` and `qq explain E123`. See [ai.txt](../../ai.txt).
+- `qq find "read line"`, `qq explain E123`, [ai.txt](../../ai.txt).
 - Start at `i=0`. `unicode.next_grapheme(s,&i)?` borrows one cluster.
 
 <!-- qq guide std -->
