@@ -266,3 +266,60 @@ test "an equal cost fold leaves the original field map and checked read intact":
  assert(o.code[o.blocks[0].term.value].op==BO_GE)
  assert(run(&o,&p,[42,0],["a"],32).value==1)
  assert(run(&o,&p,[42,0],[""],32).status==BOUNDS)
+
+test "a folded branch can carry a computed divisor":
+ use m=Mir{result=NUM}
+ _=m.start();a=m.param(NUM);x=m.param(NUM);key=m.lit(9);zero=m.lit(0)
+ d=m.add(Inst{op=BO_XOR ty=NUM x=x y=key})
+ checked=m.add(Inst{op=BO_REM ty=NUM x=a y=d});m.record_trap(checked,20)
+ cond=m.add(Inst{op=BO_NE ty=BIT x=d y=zero})
+ yes=m.edge(1,[a,d,zero]);no=m.edge(1,[a,d,key]);m.blocks[0].term=Exit{kind=BRANCH value=cond =yes =no}
+ _=m.start();n=m.param(NUM);p=m.param(NUM);extra=m.param(NUM);m.code[p].nonzero=true
+ q=m.add(Inst{op=BO_DIV ty=NUM proof=GUARD x=n y=p});m.record_trap(q,40)
+ out=m.add(Inst{op=BO_ADD ty=NUM x=q y=extra});m.blocks[1].term=Exit{kind=RET value=out}
+ use before=_fold(&m)
+ assert(_branches(&before)==1)
+ use folded=_bce(&before)
+ t=folded.blocks[0].term
+ assert(folded.code[t.value].op==LIT&&folded.code[t.value].x==1)
+ after,plan=mir_opt.optimize_and_allocate(&m,8) else {assert(false);return}
+ assert(_branches(&after)==0&&mir_locations.valid(&after,&plan))
+ first=_find(&after,BO_REM)
+ assert(after.code[first].proof==CHECKED&&after.trap_node(first)==20)
+ _check(&m,&after,[23,13],5)
+ _check(&m,&after,[23,9],0,DIV_ZERO)
+
+test "branch witnesses can use later checks without discarding earlier proofs":
+ for witness..3:
+  late=witness!=0
+  for independent in [false,true]:
+   use m=Mir{result=NUM}
+   _=m.start();a=m.param(NUM);x=m.param(NUM);y=m.param(NUM);mask=m.lit(7);bit=m.lit(8)
+   d=m.add(Inst{op=BO_AND ty=NUM x=x y=mask});hi=m.add(Inst{op=BO_OR ty=NUM x=y y=bit})
+   q=a
+   if independent:
+    q=m.add(Inst{op=BO_DIV ty=NUM x=a y=hi});m.record_trap(q,34)
+   cond=m.add(Inst{op=BO_LE ty=BIT x=d y=hi})
+   rem=ABSENT;carried=d
+   if late:
+    if witness==2: carried=m.add(Inst{op=BO_XOR ty=NUM x=d y=y})
+    rem=m.add(Inst{op=BO_REM ty=NUM x=a y=carried});m.record_trap(rem,57)
+   yes=m.edge(1,[q]);no=m.edge(2,[a,carried]);m.blocks[0].term=Exit{kind=BRANCH value=cond =yes =no}
+   _=m.start();out=m.param(NUM);m.blocks[1].term=Exit{kind=RET value=out}
+   _=m.start();n=m.param(NUM);p=m.param(NUM);m.code[p].nonzero=true
+   dead=m.add(Inst{op=BO_DIV ty=NUM proof=GUARD x=n y=p});m.record_trap(dead,80)
+   m.blocks[2].term=Exit{kind=RET value=dead}
+   use chosen=_bce(&m)
+   if independent: assert(chosen.code[q].proof==RANGE&&chosen.trap_node(q)==34)
+   if late:
+    assert(chosen.code[cond].op==LIT&&chosen.code[cond].x==1)
+    assert(chosen.code[rem].proof==CHECKED&&chosen.trap_node(rem)==57)
+   else: assert(chosen.code[cond].op==BO_LE)
+   use compact=_fold(&chosen)
+   assert(_branches(&compact)==if late: 0 else: 1)
+   for xval in [0,1,7]:
+    for yval in [0,3,7,~0]:
+     want=if independent: 33/(yval|8) else: 33
+     divisor=if witness==2: xval^yval else: xval
+     fails=late&&divisor==0
+     _check(&m,&compact,[33,xval,yval],if fails: 0 else: want,if fails: DIV_ZERO else: DONE)

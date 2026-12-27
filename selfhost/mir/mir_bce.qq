@@ -82,21 +82,21 @@ _candidate(m const *Mir) bool:
   if is_cmp(v.op)||(can_trap(v.op)&&v.proof==CHECKED): return true
  false
 
-// A literal branch supplies no comparison facts. Inspect only arguments
-// whose instructions already have their final form. A lost claim makes
-// the resulting graph fail incoming-edge replay, even on a dead arm.
-_loses_claim(m const *Mir,t Exit,id uint) bool:
+// A literal branch supplies no comparison facts. An argument or witness
+// missing from the current prefix can be checked at the end of the block.
+_Facts._loses_claim(m const *Mir,t Exit,end uint) bool uses alloc:
+ source=Block{=first =end}
  for arm..2:
   e=edge_at(t,arm);dst=m.blocks[e.target]
   for j..e.count:
    arg=m.args[e.first+j]
-   if arg>=id: continue
    param=m.code[dst.first+j]
    if param.ty!=NUM||(param.proof==CHECKED&&!param.nonzero&&param.y==0): continue
+   if arg>=end: return true
    for kind in [LE_LEN,LT_LEN,NONZERO]:
     proof=mir_replay.claim(param,kind)
     if proof==CHECKED: continue
-    text,_,limit=mir_replay.evidence(m,Exit{},arm,arg,proof)
+    text,_,limit=mir_replay.edge_evidence(m,&source,arm,arg,proof,&ranges)
     if !mir_replay.carries(m,e,dst,param,proof,text): return true
     if kind==LT_LEN&&param.offset_limit>limit: return true
  false
@@ -139,13 +139,18 @@ pkg transform(m const *Mir) ?Mir uses alloc:
    if v.y!=0:
     if facts.checks.len==0: facts.checks.grow_fill(end-first,ProvedCheck{})
     facts.record(m,id,v)
+  pending=ABSENT;deferred=0
   for id in first+b.params..end:
    original=m.code[id]
    prefix=if out.code.len!=0: &out else: m
    v=original
    if is_cmp(v.op):
     if bit=facts.compare(prefix,v):
-     v=Inst{op=LIT ty=BIT x=bit}
+     t=b.term
+     if t.kind==BRANCH&&t.value==id&&m.code[original.x].ty==NUM&&facts._loses_claim(prefix,t,id):
+      // A later successful operation can justify the incoming claim.
+      if id+1<end {pending=id;deferred=bit}
+     else: v=Inst{op=LIT ty=BIT x=bit}
    elif can_trap(v.op)&&v.proof==CHECKED:
     proof=facts.prove(prefix,v)
     v.proof=proof
@@ -154,15 +159,16 @@ pkg transform(m const *Mir) ?Mir uses alloc:
     r=facts.ranges[id-first]
     if r.lo==r.hi: v=Inst{op=LIT ty=NUM x=r.lo}
    if v.op!=original.op||v.proof!=original.proof:
-    if out.code.len==0:
-     t=b.term
-     if v.op==LIT&&v.ty==BIT&&t.kind==BRANCH&&t.value==id&&m.code[original.x].ty==NUM:
-      if _loses_claim(m,t,id): return none
-     out=m.copy_body()
+    if out.code.len==0: out=m.copy_body()
     out.code[id]=v
    if v.op==INDEX:
     if facts.checks.len==0: facts.checks.grow_fill(end-first,ProvedCheck{})
     facts.record(m,id,v)
+  if pending!=ABSENT:
+   prefix=if out.code.len!=0: &out else: m
+   if !facts._loses_claim(prefix,b.term,end):
+    if out.code.len==0: out=m.copy_body()
+    out.code[pending]=Inst{op=LIT ty=BIT x=deferred}
   first=end;bi++
  if out.code.len==0: return none
  // A folded comparison might have justified a successor's annotation.
