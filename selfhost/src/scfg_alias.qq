@@ -1,4 +1,5 @@
 /// E132 call/literal/index/assign aliasing checks and self-borrow helpers for Safety CFG.
+import scfg_alias_slot
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
 import safety_util
@@ -131,48 +132,6 @@ _push_expr_borrows(sm *Sema,fn_id uint,st const *ScfgState,grp,eid uint,is_mut b
     use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.EXACT)
     for key in more: vals.push(_Place{key,grp,eid,is_mut,false,false})
 
-// An element address survives unchanged pointer copies and pure identity calls.
-_saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses alloc:
- ctx=sm.ctx
- if st.saturated||key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||id>=sm.einfo.len: return NO
- for depth..8:
-  if ctx.exprs[id].kind==EK_IDENT:
-   local=expr_place_key(sm,cfg.fn_id,id)
-   if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local)||!scfg_table.local_copy(cfg,local): return NO
-   ty=sm.einfo[id].ty;id=NO
-   for o in cfg.ops:
-    if o.kind==SC_SWAP&&(root_key(cfg,o.src)==local||root_key(cfg,o.place)==local): return NO
-    if root_key(cfg,o.dst)!=local: continue
-    typed=o.kind==SC_COPY&&o.subkind==0&&o.place==NO&&o.flags==0
-    if !typed&&(o.kind!=SC_ASSIGN||o.subkind!=AO_SET)||id!=NO||cfg.places[o.dst].projection_n!=0: return NO
-    id=o.origin_expr
-    if id>=sm.einfo.len||sm.einfo[id].ty!=ty: return NO
-   if id==NO: return NO
-   continue
-  e=ctx.exprs[id]
-  if e.kind==EK_CALL:
-   if e.ival!=1||e.a>=sm.einfo.len||sm.einfo[e.a].rk!=RK_FN: return NO
-   fid=resolved_callee_fid(sm,id)
-   if fid>=sm.fns.len: return NO
-   f=sm.fns[fid];id=ctx.cargs[e.d].val
-   if f.recv!=NO||f.par_n!=1||f.req_n!=0||f.ens_n!=0||f.body_n!=1: return NO
-   if f.fallible||f.has_trust||f.has_arena_trust||(f.decl_eff|f.inf_eff)!=0: return NO
-   p=sm.fparams[f.par_s];ret=ctx.stmts[ctx.ids[f.body_s]]
-   if p.use_fields||p.ty!=f.ret||id>=sm.einfo.len||sm.einfo[id].ty!=p.ty: return NO
-   if !(ret.kind in SK_EXPR,SK_RETURN)||ret.a>=sm.einfo.len: return NO
-   if sm.einfo[ret.a].rk!=RK_LOCAL||sm.einfo[ret.a].r1!=0: return NO
-   continue
-  break
- e=ctx.exprs[id]
- if e.kind!=EK_ADDROF||e.a>=sm.einfo.len||ctx.exprs[e.a].kind!=EK_INDEX: return NO
- base=ctx.exprs[e.a].a
- if base>=sm.einfo.len||ctx.exprs[base].kind!=EK_IDENT||sm.einfo[base].rk!=RK_LOCAL: return NO
- if expr_place_key(sm,cfg.fn_id,base)!=key: return NO
- ty=sm.einfo[base].ty
- if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_SLICE): return NO
- if !scfg_table.inline_address(sm,id)||!scfg_table.stable_input(sm,cfg,key): return NO
- id
-
 _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_copy bool,guarded uint,
  writes uint,returns bool,read,fields_call uint,sum const *ScfgSum,vals const *Vec<_Place>) bool uses alloc:
  fn_id=cfg.fn_id;verified=NO
@@ -211,18 +170,7 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
     // An index guard says nothing about other dependency keys.
     if guarded!=NO&&guarded==a.key&&guarded==b.key: continue
     if overlap_copy&&a.group==0&&b.group==1: continue
-   if a.slot&&b.slot:
-    x=scfg_table.indexed_slot(sm,a.expr);y=scfg_table.indexed_slot(sm,b.expr)
-    if a.key==b.key:
-     if !x.valid:
-      saved=_saved_slot(sm,cfg,st,a.expr,a.key)
-      x=scfg_table.indexed_slot(sm,saved)
-     if !y.valid:
-      saved=_saved_slot(sm,cfg,st,b.expr,b.key)
-      y=scfg_table.indexed_slot(sm,saved)
-    if x.valid&&y.valid&&x.index!=y.index:
-     key=expr_place_key(sm,fn_id,x.base)
-     if (key & (1<<52))==0&&key==expr_place_key(sm,fn_id,y.base): continue
+   if a.slot&&b.slot&&scfg_alias_slot.distinct_slots(sm,cfg,st,a.expr,b.expr,a.key,b.key): continue
    if dynamic=proof {if _disjoint_slices(sm,fn_id,st,a.expr,b.expr,dynamic): continue}
    return true
  false

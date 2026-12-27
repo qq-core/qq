@@ -11,6 +11,8 @@ mod operand;
 pub(super) use key::{expr_key, storage_pointer};
 use operand::Effects;
 use write::nested_mutations;
+mod slot;
+use slot::{distinct_slots, indexed_slot};
 
 #[derive(Clone, Copy)]
 struct AliasPlace {
@@ -26,44 +28,6 @@ impl AliasPlace {
     fn write(key: u64, group: usize) -> Self {
         Self { key, group, mutable: true, expr: None, slot_address: false, direct: false }
     }
-}
-
-// Distinct slot addresses can be disjoint even when references loaded from them alias.
-fn indexed_slot(c: &Checked, cfg: &Scfg, eid: ExprId) -> Option<(u64, u64)> {
-    let mut id = match *c.program.arena.get_expr(eid).0 {
-        Expr::AddrOf(inner) => inner,
-        Expr::Index { .. } => eid,
-        _ => return None,
-    };
-    for _ in 0..16 {
-        match *c.program.arena.get_expr(id).0 {
-            Expr::Field { base, .. } if matches!(c.types.get(c.ty_of(base)), Ty::Struct(_))
-                && matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) => id = base,
-            Expr::Index { base, idx, .. } => {
-                let Expr::Int(n) = *c.program.arena.get_expr(idx).0 else { return None };
-                if !matches!(c.types.get(c.ty_of(base)), Ty::Array { .. } | Ty::Slice { .. } | Ty::Bytes)
-                    && c.vec_buf_elem(c.ty_of(base)).is_none() { return None; }
-                // The descriptor must be a root or one of its inline fields.
-                if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_) | Expr::Field { .. }) { return None; }
-                table::fields(c, base)?;
-                let key = expr_key(c, cfg, base, 0);
-                return (key & (1 << 52) == 0).then_some((key, n));
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-fn distinct_slots(c: &Checked, cfg: &Scfg, st: &State, a: &AliasPlace, b: &AliasPlace) -> bool {
-    let slot = |p: &AliasPlace| {
-        let id = p.expr?;
-        indexed_slot(c, cfg, id).or_else(|| {
-            if a.key != b.key { return None; }
-            indexed_slot(c, cfg, table::saved_slot(c, cfg, st, id, p.key)?)
-        })
-    };
-    slot(a).zip(slot(b)).is_some_and(|((a, i), (b, j))| a == b && i != j)
 }
 
 fn ref_ty(c: &Checked, ty: crate::types::TyId) -> bool {

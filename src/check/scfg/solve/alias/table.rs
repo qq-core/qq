@@ -280,7 +280,7 @@ pub(super) fn indexed_strings(
     seen == 3 && matches!(arena.get_expr(*param).0, Expr::Ident(_)) && stable_input(c, cfg, root)
 }
 
-fn stable_input(c: &Checked, cfg: &Scfg, root: u64) -> bool {
+pub(super) fn stable_input(c: &Checked, cfg: &Scfg, root: u64) -> bool {
     let slot = (root & 0x00ff_ffff) as usize;
     if slot == 0 || cfg.function(c).is_none_or(|f| slot > f.params.len()) { return false; }
     // Taking a sibling's address also marks the root addressed. Only an
@@ -415,59 +415,4 @@ pub(super) fn read_pair(
     exact(ptr, ty) && exact(read, value)
         && (bytes || write::storage(c, value, &mut 64) & !(write::STRING | write::BYTE) == 0)
         && *verified.get_or_insert_with(|| read::expr(c, facts, call, 0, &mut 384, true))
-}
-
-// Recover a saved element address only for a stable incoming array or slice.
-// In particular, a function returning a pointer need not return its input.
-pub(super) fn saved_slot(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, key: u64) -> Option<ExprId> {
-    let arena = &c.program.arena;
-    if st.saturated || root_kind(key) != SC_ROOT_PARAM || key != root_only(key) { return None; }
-    for _ in 0..8 {
-        if matches!(arena.get_expr(id).0, Expr::Ident(_)) {
-            let local = expr_key(c, cfg, id, 0);
-            if root_kind(local) != SC_ROOT_LOCAL || st.is_addressed(local) || !write::local_copy(cfg, local) {
-                return None;
-            }
-            let mut binding = None;
-            for o in &cfg.ops {
-                if o.kind == SC_SWAP && (root_key(cfg, o.src) == local || root_key(cfg, o.place) == local) {
-                    return None;
-                }
-                if root_key(cfg, o.dst) != local { continue; }
-                let typed = o.kind == SC_COPY && o.subkind == 0 && o.place == SC_NO && o.flags == 0;
-                if !typed && (o.kind != SC_ASSIGN || o.subkind != op_code(crate::ast::AssignOp::Set))
-                    || o.origin_expr == SC_NO || binding.is_some() || cfg.places[o.dst as usize].projection_len != 0 {
-                    return None;
-                }
-                let source = ExprId(o.origin_expr);
-                if c.ty_of(source) != c.ty_of(id) { return None; }
-                binding = Some(source);
-            }
-            id = binding?;
-            continue;
-        }
-        if let Expr::Call { callee, args, .. } = arena.get_expr(id).0 {
-            let ExprRes::Fn(fid) = c.expr_res.get(callee)? else { return None };
-            let sig = c.fns.get(fid.0 as usize)?;
-            let [(name, ty, false)] = sig.params.as_slice() else { return None };
-            let [arg] = args.as_slice() else { return None };
-            let (f, _, req, ens, body) = c.fn_bodies.get(fid.0 as usize)?;
-            if f != fid || sig.recv.is_some() || sig.recv_enum.is_some() || sig.fallible || sig.has_trust
-                || sig.has_arena_trust || sig.declared_effects.0 | sig.inferred_effects.0 != 0
-                || sig.ret != *ty || c.ty_of(arg.value) != *ty
-                || !req.is_empty() || !ens.is_empty() || body.len() != 1 { return None; }
-            let (Stmt::Expr(e) | Stmt::Return(Some(e))) = arena.get_stmt(body[0]).0 else { return None };
-            if !matches!(c.expr_res.get(e), Some(ExprRes::Local(n)) if n == name) { return None; }
-            id = arg.value;
-            continue;
-        }
-        break;
-    }
-    let Expr::AddrOf(elem) = *arena.get_expr(id).0 else { return None };
-    let Expr::Index { base, .. } = *arena.get_expr(elem).0 else { return None };
-    if !matches!(arena.get_expr(base).0, Expr::Ident(_))
-        || !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) || expr_key(c, cfg, base, 0) != key
-        || !matches!(c.types.get(c.ty_of(base)), Ty::Array { .. } | Ty::Slice { .. })
-        || write::storage(c, c.ty_of(elem), &mut 64) & !write::BYTE != 0 { return None; }
-    stable_input(c, cfg, key).then_some(id)
 }
