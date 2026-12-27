@@ -174,7 +174,7 @@ _build_edges(ctx const *Ctx) Edges:
   cnt[mi]=_sort_dedup_by_name(ctx,&dst,off[mi],cnt[mi])
  Edges{=off =dst len=cnt}
 
-_count_mod(ctx *Ctx,m Mod,nf *uint,ns *uint,ne *uint):
+_count_mod(ctx const *Ctx,m Mod,nf *uint,ns *uint,ne *uint):
  *nf=0;*ns=0;*ne=0
  for di..m.decl_n:
   dl=ctx.decls[m.decl_s+di]
