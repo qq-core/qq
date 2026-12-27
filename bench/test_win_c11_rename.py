@@ -31,21 +31,26 @@ def build(argv, directory, settings):
 def check_rename(argv, directory, settings):
     source, destination = directory / "source", directory / "destination"
 
+    def expect(label, condition):
+        if not condition:
+            raise AssertionError((argv[-1], label, "unexpected filesystem state"))
+
     def rename(label, status, before=source, after=destination):
         result = run([*argv, before.name, after.name], directory, settings)
         actual = (result.returncode, result.stdout, result.stderr)
-        assert actual == (status, b"", b""), (argv[0], label, actual)
+        if actual != (status, b"", b""):
+            raise AssertionError((argv[-1], label, actual))
 
     source.write_bytes(b"fresh file")
     rename("new destination", 0)
-    assert not source.exists() and destination.read_bytes() == b"fresh file"
+    expect("new destination", not source.exists() and destination.read_bytes() == b"fresh file")
 
     source.write_bytes(b"replacement")
     rename("existing file", 0)
-    assert not source.exists() and destination.read_bytes() == b"replacement"
+    expect("existing file", not source.exists() and destination.read_bytes() == b"replacement")
 
     rename("missing source", 1)
-    assert destination.read_bytes() == b"replacement"
+    expect("missing source", destination.read_bytes() == b"replacement")
 
     source.write_bytes(b"keep source")
     destination.unlink()
@@ -53,11 +58,11 @@ def check_rename(argv, directory, settings):
     entry = destination / "entry"
     entry.write_bytes(b"keep entry")
     rename("file onto directory", 1)
-    assert source.read_bytes() == b"keep source" and entry.read_bytes() == b"keep entry"
+    expect("file onto directory", source.read_bytes() == b"keep source" and entry.read_bytes() == b"keep entry")
 
     source.unlink()
     rename("move directory", 0, destination, source)
-    assert not destination.exists() and (source / "entry").read_bytes() == b"keep entry"
+    expect("move directory", not destination.exists() and (source / "entry").read_bytes() == b"keep entry")
 
 
 def main():
