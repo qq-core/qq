@@ -100,7 +100,7 @@ _expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
  elif k in EK_FIELD,EK_GENERIC_REF,EK_ADDROF,EK_DEREF,EK_TRY: _expr(w,e.a,false,next)
  // Bounds are evaluated by value even when the indexed place is borrowed or written.
  elif k in EK_INDEX,EK_COALESCE:
-  _expr(w,e.a,false,next);_expr(w,e.b,k==EK_INDEX,next)
+  _expr(w,e.a,false,next);_expr(w,e.b,k==EK_INDEX||observed,next)
  elif k==EK_SLICE:
   _expr(w,e.a,false,next);_expr(w,e.b,true,next);_expr(w,e.c,true,next)
  elif k==EK_CALL:
@@ -122,7 +122,16 @@ _expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
   n=if k==EK_ARRAY: e.b else: e.c
   for i..n: _expr(w,sm.ctx.ids[e.a+i],false,next)
  elif k==EK_IF: _branches(w,e.a,observed,next)
+ elif k==EK_MATCH: _match_arms(w,e.a,e.b,e.c,observed,next)
  else: w.unsupported=true
+
+_match_arms(w *Scan,scrut,start,n uint,observed bool,depth uint) uses alloc:
+ // Scalar patterns cannot bind a borrowed payload. Every arm still contributes uses.
+ if !_expr_scalar(w.sm,scrut) {w.unsupported=true;return}
+ _expr(w,scrut,true,depth)
+ for i..n:
+  arm=w.sm.ctx.arms[start+i]
+  _block(w,arm.b_s,arm.b_n,observed,depth)
 
 _branches(w *Scan,idx uint,observed bool,depth uint) uses alloc:
  sm=w.sm;d=sm.ctx.ifs[idx]
@@ -157,6 +166,7 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint) uses alloc:
    _expr(w,st.a,true,next)
    if st.b in GK_RETURN,GK_FAIL: _expr(w,st.c,st.b==GK_RETURN&&_scalar(sm,w.ret),next)
   elif k==SK_IF: _branches(w,st.a,observe,next)
+  elif k==SK_MATCH: _match_arms(w,st.a,st.b,st.c,observe,next)
   elif k==SK_WHILE:
    if st.flag||st.f!=0 {w.unsupported=true;return}
    _expr(w,st.a,true,next)

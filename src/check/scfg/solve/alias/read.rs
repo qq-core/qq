@@ -51,6 +51,15 @@ pub(super) fn expr(
     }
 }
 
+// A with binding evaluates its initializer like a local assignment.
+// Check subsequent uses through their own resolved fields and calls.
+fn read_binding(c: &Checked, facts: &Facts, id: ExprId, d: u8, budget: &mut usize) -> bool {
+    let ty = c.ty_of(id);
+    if facts.moves(ty) || facts.owns(ty) { return false; }
+    let value = match *c.program.arena.get_expr(id).0 { Expr::AddrOf(inner) => inner, _ => id };
+    expr(c, facts, value, d, budget, false)
+}
+
 fn read_block(
     c: &Checked, facts: &Facts, body: &[crate::ast::StmtId], d: u8, budget: &mut usize,
 ) -> bool {
@@ -60,15 +69,11 @@ fn read_block(
     let n = d + 1;
     body.iter().all(|&s| match c.program.arena.get_stmt(s).0 {
         Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(c, facts, *e, n, budget, false),
+        Stmt::With(e) => read_binding(c, facts, *e, n, budget),
         Stmt::Assign { target, value, .. } => {
-            let ty = c.ty_of(*value);
             matches!(c.expr_res.get(target), Some(ExprRes::Local(_)))
                 && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_))
-                && !facts.moves(ty) && !facts.owns(ty)
-                && match *c.program.arena.get_expr(*value).0 {
-                    Expr::AddrOf(id) => expr(c, facts, id, n, budget, false),
-                    _ => expr(c, facts, *value, n, budget, false),
-                }
+                && read_binding(c, facts, *value, n, budget)
         }
         Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } =>
             elifs.is_empty() && expr(c, facts, *cond, n, budget, false)

@@ -49,6 +49,14 @@ pkg read_expr(sm *Sema,id,d uint,budget *uint,caller bool=false) bool:
   return _reads_only(sm,id,n,budget)
  false
 
+// A with binding can name the same pointer as a local assignment.
+// Its initializer runs here and each subsequent use is checked in the block.
+_read_binding(sm *Sema,id,d uint,budget *uint) bool:
+ ty=sm.einfo[id].ty
+ if is_move_ty(sm,ty)||is_owns_ty(sm,ty): return false
+ value=sm.ctx.exprs[id]
+ read_expr(sm,if value.kind==EK_ADDROF: value.a else: id,d,budget)
+
 _read_block(sm *Sema,s,n,d uint,budget *uint) bool:
  if d>24||n>*budget: return false
  *budget-=n
@@ -57,12 +65,11 @@ _read_block(sm *Sema,s,n,d uint,budget *uint) bool:
   st=ctx.stmts[ctx.ids[s+i]]
   if st.kind in SK_EXPR,SK_RETURN:
    if !read_expr(sm,st.a,d+1,budget): return false
+  elif st.kind==SK_WITH:
+   if !_read_binding(sm,st.a,d+1,budget): return false
   elif st.kind==SK_ASSIGN:
-   ty=sm.einfo[st.c].ty
    if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT: return false
-   value=ctx.exprs[st.c]
-   id=if value.kind==EK_ADDROF: value.a else: st.c
-   if is_move_ty(sm,ty)||is_owns_ty(sm,ty)||!read_expr(sm,id,d+1,budget): return false
+   if !_read_binding(sm,st.c,d+1,budget): return false
   elif st.kind==SK_INCDEC:
    if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT||!is_scalar_ty(sm,sm.einfo[st.a].ty): return false
   elif st.kind==SK_WHILE:

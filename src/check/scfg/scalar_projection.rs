@@ -255,7 +255,7 @@ impl Scan<'_> {
             }
             Expr::Coalesce { lhs, rhs } => {
                 self.expr(*lhs, false, depth);
-                self.expr(*rhs, false, depth);
+                self.expr(*rhs, observe, depth);
             }
             Expr::Slice { base, start, end } => {
                 self.expr(*base, false, depth);
@@ -323,9 +323,20 @@ impl Scan<'_> {
                 }
                 self.block(else_body, observe, depth);
             }
-            Expr::Lambda { .. } | Expr::Trust { .. } | Expr::MatchExpr { .. } | Expr::Catch { .. } => {
-                self.unsupported = true
-            }
+            Expr::MatchExpr { scrut, arms } => self.match_arms(*scrut, arms, observe, depth),
+            Expr::Lambda { .. } | Expr::Trust { .. } | Expr::Catch { .. } => self.unsupported = true,
+        }
+    }
+
+    fn match_arms(&mut self, scrut: ExprId, arms: &[crate::ast::MatchArm], observe: bool, depth: usize) {
+        // Scalar patterns cannot bind a borrowed payload. Every arm still contributes uses.
+        if !scalar(self.c, self.c.ty_of(scrut)) {
+            self.unsupported = true;
+            return;
+        }
+        self.expr(scrut, true, depth);
+        for arm in arms {
+            self.block(&arm.body, observe, depth);
         }
     }
 
@@ -428,9 +439,9 @@ impl Scan<'_> {
                     }
                     self.block(body, true, depth);
                 }
+                Stmt::Match { scrut, arms } => self.match_arms(*scrut, arms, observe, depth),
                 Stmt::Break | Stmt::Continue => {}
                 Stmt::ForIter { .. }
-                | Stmt::Match { .. }
                 | Stmt::Defer(_)
                 | Stmt::Trust { .. }
                 | Stmt::With(_)

@@ -189,6 +189,8 @@ f() uint:
     make = "make(dst bytes) Meta:\n dst[0]=66\n Meta{9}\n"
     yield "projection_other_call", meta + make + operand + values + " stamp(dst,r,make(dst).tag)\n", True
 
+    yield from scalar_branches()
+    yield from with_read()
     view = """struct Row: data const []byte,n uint
 see(r *Row,v const []byte) uint: r.n+v.len
 f(r *Row) uint:
@@ -207,3 +209,56 @@ f(r *Row) uint:
     yield "view_field_mutable", view.replace("const []byte", "bytes") + " see(r,r.data)\n", True
     third = view.replace("v const []byte", "v const []byte,other *Row").replace("r.n+", "r.n+other.n+")
     yield "view_field_third", third + " see(r,r.data,r)\n", True
+
+
+def scalar_branches():
+    setup = """struct Row: s str,n uint
+put(dst bytes,r Row) uint:
+ if dst.len==0: return 0
+ dst[0]=65
+"""
+    caller = """f(dst bytes) uint:
+ a=Row{dst[..] as str,1}
+ put(dst,a)
+"""
+    for name, expr, conflict in (
+        ("fallback", "x ?uint=none\n x??r.n", False),
+        ("fallback_view", "x ?uint=none\n x??r.s.len", True),
+        ("match", "match r.n {0: 1,_: 2}", False),
+        ("match_expr", "k=match r.n {0: r.n,_: 2}\n k", False),
+        ("match_view", "match r.n {0: 1,_: r.s.len}", True),
+        ("match_expr_view", "k=match r.n {0: r.s.len,_: 2}\n k", True),
+        ("match_input", "match r.s.len {0: 1,_: r.n}", True),
+    ):
+        yield "scalar_" + name, setup + " " + expr + "\n" + caller, conflict
+
+
+def with_read():
+    setup = """struct Tree: key str,count uint
+struct View: tree *Tree
+change(use v *View) *Tree { tree.key=""; tree }
+Tree.touch() bool { count++; true }
+read(use v *View,name str) bool:
+ with tree
+"""
+    caller = """ key==name
+outer(v *View) bool:
+ read(v,v.tree.key)
+"""
+    yield "with_key", setup + caller, False
+    yield "with_computed", setup.replace("with tree", "with change(v)") + caller, True
+    for name, write in (
+        ("assign", 'key=""'),
+        ("inc", "count++"),
+        ("defer", 'defer { key="" }'),
+        ("method", "if tree.touch(): return true"),
+        ("address", 'p=&key; *p=""'),
+    ):
+        yield "with_" + name, setup + " " + write + "\n" + caller, True
+    copy = """struct Tree: key str
+struct View: tree Tree
+read(use v *View,name str) bool:
+ with tree
+"""
+    yield "with_copy", copy + caller, False
+    yield "with_borrow", copy.replace("with tree", "with &tree") + caller, False
