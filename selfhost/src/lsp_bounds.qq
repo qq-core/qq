@@ -14,7 +14,7 @@ _found(q *lsp_def.Search,ctx const *Ctx,e Expr,loc lsp_def.Location) uses alloc 
  if q.target.file==NO: q.handled_bound=true
  q.record(ctx,e.file,e.s,loc)
 
-_record(sm *Sema,q *lsp_def.Search,root uint,e Expr,qual str="",kind uint=imports.PK_CONST) uses alloc mem io:
+_record(sm const *Sema,q *lsp_def.Search,root uint,e Expr,qual str="",kind uint=imports.PK_CONST) uses alloc mem io:
  if q.wants(e.s):
   if loc=lsp_def.bound_name(sm,root,qual,e.s,kind): _found(q,sm.ctx,e,loc)
 
@@ -35,22 +35,22 @@ _type(sm *Sema,q *lsp_def.Search,root,id uint) uses alloc mem io:
  elif e.kind==EK_STRUCT&&e.flag:
   for i..e.c: _type(sm,q,root,ctx.lfields[e.b+i].val)
 
-_variant(sm *Sema,root uint,b Expr,owner uint) uint uses alloc mem io:
+_variant(sm const *Sema,root uint,b Expr,owner uint) uint uses alloc mem io:
  if sm.enums.len==0: return NO
- kb byte[128]
- if owner!=NO: return sm.enum_map.get(pool.key_mi_buf(kb,owner,b.s,&sm.ctx.sp)) ??NO
+ use key=pool.LookupKey{}
+ if owner!=NO: return sm.enum_map.get(key.make(owner,b.s)) ??NO
  if b.kind!=EK_IDENT: return NO
- if ei=sm.enum_map.get(pool.key_mi_buf(kb,root,b.s,&sm.ctx.sp)): return ei
+ if ei=sm.enum_map.get(key.make(root,b.s)): return ei
  mi=imports.imported(sm,root,b.s,imports.PK_ENUM)
  if mi>=sm.ctx.mods.len: return NO
- sm.enum_map.get(pool.key_mi_buf(kb,mi,b.s,&sm.ctx.sp)) ??NO
+ sm.enum_map.get(key.make(mi,b.s)) ??NO
 
 _decl_token(q *lsp_def.Search,ctx const *Ctx,e Expr,fi uint,label str) uses alloc mem:
  if !q.wants(e.s): return
  if at=suggest.name_start(ctx,Expr{file=fi s=label}): _found(q,ctx,e,lsp_def.Location{fi at at+label.len NO})
  else: _exclude(q,ctx,e)
 
-_enum(sm *Sema,q *lsp_def.Search,e,b Expr,ei,v uint) uses alloc mem:
+_enum(sm const *Sema,q *lsp_def.Search,e,b Expr,ei,v uint) uses alloc mem:
  ctx=sm.ctx;en=sm.enums[ei];fi=ctx.mods[en.module].file
  if b.kind==EK_FIELD: _exclude(q,ctx,ctx.exprs[b.a])
  _decl_token(q,ctx,b,fi,ctx.decls[en.decl_idx].name)
