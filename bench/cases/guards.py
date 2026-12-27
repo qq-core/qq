@@ -47,6 +47,25 @@ main():
         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
     Case(
+        "optional_guard_underscore", "cap", "run", "pass",
+        """guard(p ?uint) uint:
+ if _=p:
+  _++
+  return _
+ 0
+struct Item: id uint
+next(n uint) ?Item: if n<3: Item{n+2} else: none
+main():
+ assert(guard(4)==5 && guard(0)==1 && guard(none)==0)
+ n=0
+ total=0
+ while _=next(n):
+  total=total*10+_.id
+  n++
+ assert(total==234)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
         "while_short_circuit_order", "arith", "run", "pass",
         """tick(p *uint) bool { *p+=1; true }
 gate(i,stop uint) ?bool: if i==stop: none else: true

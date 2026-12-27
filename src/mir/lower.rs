@@ -484,6 +484,9 @@ fn collect_expr_addr(c: &Checked, id: ExprId, out: &mut HashSet<String>) {
         Expr::Lambda { .. } => if let Some(crate::check::ExprRes::Closure { captures, .. }) = c.expr_res.get(&id) {
             for (cn, oc, is_s) in captures { if oc.is_none() && !is_s { out.insert(cn.clone()); } }
         },
+        // A guard named `_` needs aggregate storage only on a read or cleanup.
+        Expr::Ident(n) if n == "_" && matches!(c.expr_res.get(&id), Some(crate::check::ExprRes::Local(_)))
+            && !c.types.is_scalar(c.ty_of(id)) => { out.insert(n.clone()); }
         Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) | Expr::None | Expr::Ident(_) | Expr::DotIdent(_) | Expr::GenericRef { .. } => {}
     }
 }

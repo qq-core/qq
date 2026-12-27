@@ -60,8 +60,10 @@ impl Lowerer<'_> {
         val
     }
     pub(super) fn bind_cond_var(&mut self, cond: ExprId, bind: Option<(&str, Option<TyId>)>, val: Val, val_ty: TyId) {
-        let site = crate::check::implicit::Binding::Cond(cond);
-        if let Some((bn, hint)) = bind && (bn != "_" || self.c.drops.implicit.by_site.contains_key(&site)) {
+        if let Some((bn, hint)) = bind {
+            let site = Binding::Cond(cond);
+            if bn == "_" && !self.c.types.is_scalar(val_ty) && !self.addr_taken.contains(bn)
+                && !self.c.drops.implicit.by_site.contains_key(&site) { return; }
             let ty = hint.filter(|&t| t != self.c.types.error).unwrap_or(val_ty);
             let loc = self.bind_var_shadow(bn, ty);
             self.write_var(loc, val, val_ty);
