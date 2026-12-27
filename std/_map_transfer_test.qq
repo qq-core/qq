@@ -1,0 +1,30 @@
+import std/map
+import std/str
+
+mut _closed uint[41]
+struct _Entry: marker byte,id uint,text str.Buf
+_Entry.close() uses alloc state panic:
+ assert(marker==(id as byte)&&text.as_str()=="entry")
+ _closed[id]++
+ text.close()
+
+_entry(id uint) _Entry uses alloc: _Entry{id as byte id str.buf_from("entry")}
+
+test "map table transfer leaves the source reusable and closes each entry once":
+ for i..41: _closed[i]=0
+ m=map.with_cap_fast<uint,_Entry>(40)
+ for i..40: m.set(i,_entry(i))
+ for i in [3,8,14,27]: assert(m.remove(i))
+ it=m.into_iter()
+ assert(m.len==0&&m.cap==0)
+ m.set(40,_entry(40))
+ for _..7:
+  pair=it.next() else trap()
+  assert(pair.0==pair.1.id)
+ it.close()
+ for i..40: assert(_closed[i]==1)
+ assert(_closed[40]==0)
+ entries=m.into_entries()
+ assert(m.len==0&&m.cap==0&&entries.len==1&&entries[0].0==40&&entries[0].1.id==40)
+ entries.close()
+ assert(_closed[40]==1)

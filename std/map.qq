@@ -472,7 +472,8 @@ Map<K,V>.iter_ref() map_iter.MapRefIter<K,V>:
  if K.has_close: comptime_error("Map.iter_ref requires non-owning key type, use into_iter")
  else: map_iter.refs(ctrl,slots,cap>>3)
 /// Empties the map without cloning. The iterator owns the entries and drops any left on close.
-Map<K,V>.into_iter() map_iter.MapIntoIter<K,V>: trust { it=map_iter.MapIntoIter<K,V>{ctrl=ctrl slots=slots ng=cap>>3}; ctrl=0 as *uint; slots=0 as *map_iter.Slot<K,V>; len=0; cap=0; fill=0; it }
+Map<K,V>.into_iter() map_iter.MapIntoIter<K,V> {c=ctrl;s=slots;ng=cap>>3;storage.clear_pair(&ctrl,&slots)
+ len=0;cap=0;fill=0;map_iter.owned(c,s,ng)}
 /// Moves all live `(K, V)` entries into a `Vec<(K, V)>` and frees this map's table without cloning.
 Map<K,V>.into_entries() Vec<(K,V)> uses alloc:
  out=vec.with_cap<(K,V)>(len); if cap==0: return out
@@ -481,8 +482,7 @@ Map<K,V>.into_entries() Vec<(K,V)> uses alloc:
    for gi..(cap>>3):
     lm=ctrl[gi]&SWAR_HIGH
     while lm!=0 { os=ctz(lm)>>3; lm&=lm-1; sp=slots+((gi<<3)+os)*map_iter.Slot<K,V>.size; out.push((sp.key.take(),sp.val.take())) }
-  free(ctrl as *byte); ctrl=0 as *uint; slots=0 as *map_iter.Slot<K,V>
- cap=0; len=0; fill=0; out
+ cap=0;len=0;fill=0;slots=storage.empty<map_iter.Slot<K,V>>();storage.dispose(&ctrl);out
 
 test "Map<K, V>, StrMap, U64Map core operations":
  sm=str_new(); sm2=str_new(); sm.set("a",1); assert(sm.inc("a",4)==5&&sm.inc("b",3)==3&&sm.len==2)

@@ -121,3 +121,6 @@ MapIntoIter<K,V>.close() uses alloc:
 pkg items<K,V>(ctrl const *uint,slots const *Slot<K,V>,ng uint) MapIter<K,V>: MapIter<K,V>{=ctrl slots ng}
 pkg refs<K,V>(ctrl const *uint,slots const *Slot<K,V>,ng uint) MapRefIter<K,V>: MapRefIter<K,V>{=ctrl slots ng}
 pkg numbers(ctrl,kv const *uint,ng uint) U64MapIter: U64MapIter{=ctrl kv ng}
+
+// The detached table owns each marked slot. The iterator drops any slots it does not yield.
+pkg owned<K,V>(ctrl *uint,slots *Slot<K,V>,ng uint) MapIntoIter<K,V>: MapIntoIter<K,V>{=ctrl slots ng}
