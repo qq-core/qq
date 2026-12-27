@@ -364,8 +364,18 @@ Docs.inlay(params str) Buf uses io alloc mem:
 
 Docs.workspace_symbols(query str,problem *str) Buf uses io alloc mem:
  if roots.len==0:
-  if folders_explicit||entries.len==0: return str.buf_from("[]")
-  _load(0)
+  if folders_explicit: return str.buf_from("[]")
+  // Infer a project from a local document even if a virtual document opened first.
+  i=0
+  while i<entries.len:
+   path=entries[i].path
+   if path.len>0&&fs.path_kind(source_path.parent(path,win))!=fs.PK_MISSING: break
+   i++
+  if i==entries.len: return str.buf_from("[]")
+  _load(i)
+  if sm.ctx.files.len==0:
+   *problem="cannot discover the project source directory"
+   return Buf{}
  lsp_workspace_symbols.search(sm.ctx,&entries,&roots,win,query,problem)
 
 run_lsp() int uses io alloc mem:
