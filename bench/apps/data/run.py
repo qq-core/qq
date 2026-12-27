@@ -12,7 +12,7 @@ from pathlib import Path
 
 import fixtures
 from build import HERE, PROGRAMS, ROOT, SOURCES, build, digest, qq_build, snapshot
-from apps.flagship import order, verify_receipts
+from apps.flagship import order, verify_receipts, vmhwm
 
 MIN_BYTES = 500 * 1024**2
 MAX_RSS_KIB = 64 * 1024
@@ -74,15 +74,33 @@ def prepare(args, qq):
     print(f"{info['stream_bytes']:,} stream bytes, expected SHA-256 {info['inputs']['expected.out']['sha256']}")
 
 
+def check_output(name, result, expected):
+    if result.returncode or result.stdout != expected:
+        raise ValueError(f"{name} failed byte comparison or exited {result.returncode}: {result.stderr[:200]!r}")
+
+
 def sample(work, cpu, name, expected):
     cmd = ["taskset", "-c", str(cpu), work / "sample", *command(work, name, work)]
     p = subprocess.run(cmd, capture_output=True, timeout=130)
-    if p.returncode or p.stdout != expected:
-        raise ValueError(f"{name} failed byte comparison or exited {p.returncode}: {p.stderr[:200]!r}")
+    check_output(name, p, expected)
     ns, kib, switches = map(int, p.stderr.split())
     if ns <= 0 or not 0 <= kib < MAX_RSS_KIB:
         raise ValueError(f"{name} exceeded the RSS limit or failed timing: {ns} ns, {kib} KiB")
     return dict(program=name, ns=ns, peak_kib=kib or None, involuntary_switches=switches)
+
+
+def memory_sample(work, cpu, name, expected):
+    # Let the child inherit the pin so /proc observes the workload process directly.
+    previous = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {cpu})
+    try:
+        result, peak = vmhwm(command(work, name, work), cwd=None, timeout=120)
+    finally:
+        os.sched_setaffinity(0, previous)
+    check_output(name, result, expected)
+    if peak is not None and not 0 < peak < MAX_RSS_KIB:
+        raise ValueError(f"{name} exceeded the RSS limit or failed observation: {peak} KiB VmHWM")
+    return peak
 
 
 def verify(work, info):
@@ -130,8 +148,10 @@ def measure(args):
     for i in range(args.rounds):
         rounds.append([sample(work, args.cpu, name, expected) for name in order(PROGRAMS, i)])
         print(f"Completed round {i + 1}/{args.rounds}", flush=True)
+    memory = {name: memory_sample(work, args.cpu, name, expected) for name in PROGRAMS}
     verify(work, info)
     info["rounds"] = rounds
+    info["vmhwm_kib"] = memory
     full = info["stream_bytes"] >= MIN_BYTES
     if full and any(s["peak_kib"] is None for s in info["warmup"]):
         raise ValueError("Missing warmup RSS")
@@ -143,21 +163,24 @@ def measure(args):
         peaks = [s["peak_kib"] for s in observations]
         if full and None in peaks:
             raise ValueError(f"{name} missing peak RSS")
+        if full and memory[name] is None:
+            raise ValueError(f"{name} missing separate VmHWM")
         result[name] = dict(median_ms=median, q1_ms=q1, q3_ms=q3, iqr_ms=q3-q1,
                             mib_s=info["stream_bytes"] * 1000 / (1024**2 * median),
-                            peak_kib=max(peaks) if None not in peaks else None)
+                            peak_kib=max(peaks) if None not in peaks else None, vmhwm_kib=memory[name])
     info["summary"] = result
     info["full_size"] = full
     with path.open("x") as out:
         json.dump(info, out, indent=2)
         out.write("\n")
     print("Full workload" if full else "Small smoke run below 500 MiB")
-    print("program           median_ms    IQR_ms     MiB/s   peak_KiB      bytes  build_s  prod_o200k")
+    print("program           median_ms    IQR_ms     MiB/s  wait4_KiB  VmHWM_KiB"
+          "      bytes  build_s  prod_o200k")
     for name, row in result.items():
         exe = info["programs"][name]
         tokens = info["sizes"][exe["source"]]["prod_o200k"]
         print(f"{LABELS[name]:17} {row['median_ms']:9.2f} {row['iqr_ms']:9.2f}"
-              f" {row['mib_s']:9.2f} {row['peak_kib'] or 'n/a':>10}"
+              f" {row['mib_s']:9.2f} {row['peak_kib'] or 'n/a':>10} {row['vmhwm_kib'] or 'n/a':>10}"
               f" {exe['bytes']:10} {exe['compile_ns']/1e9:8.3f} {tokens:11}")
     print("Each program has test_o200k = 0 for language-specific tests.")
     print(f"Shared fixture and oracle use {info['sizes']['shared_fixture_o200k']} o200k_base tokens")
