@@ -9,7 +9,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import build_qq, compile_one, digest, source_revision, source_sizes, source_snapshot
+from apps.flagship import (build_qq, cargo_release, compile_one, digest, source_revision, source_sizes,
+                           source_snapshot)
 from measure import require_tools, run
 from checks import BYTE, REPO
 
@@ -66,7 +67,7 @@ def build_all(work, qq, header):
     c = ["clang", "-std=c17", "-pthread", "-O3", "-DNDEBUG", "-flto=thin", "-fuse-ld=lld",
          "-I", header.parent, HERE / "search.c", lib]
     programs["c"] = compile_one(work, "c", c, work)
-    rust = ["cargo", "build", "--frozen", "--release", "--jobs", "2", "--target-dir", work / "target"]
+    rust = cargo_release(work / "rust/Cargo.toml", work / "target")
     programs["rust"] = compile_one(work, "rust", rust, work / "rust", work / "target/release/search")
     go = ["go", "build", "-trimpath", "-buildvcs=false", "-p", "2", "-o", work / "go-search",
           HERE / "go/search.go"]

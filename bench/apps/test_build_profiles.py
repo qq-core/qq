@@ -1,0 +1,79 @@
+"""Check reference build commands without installed Rust tools or a network."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent), str(HERE / "hash"), str(HERE / "http")]
+from apps.hash import hash_build
+from apps.http import build
+
+
+class ReleaseProfileTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name).resolve()
+        self.settings = {"CARGO_PROFILE_RELEASE_LTO": "off", "CARGO_PROFILE_RELEASE_OPT_LEVEL": "2",
+                         "RUSTFLAGS": "-Copt-level=0", "CARGO_ENCODED_RUSTFLAGS": "-Copt-level=0",
+                         "CARGO_HOME": str(self.work / "cache"), "RUSTC": "inherited", "CARGO_INCREMENTAL": "1"}
+        child = patch.object(os, "environ", self.settings.copy())
+        child.start()
+        self.addCleanup(child.stop)
+
+    def check_settings(self, launch, flags=None):
+        child = launch.kwargs.get("env") or os.environ
+        self.assertNotIn("CARGO_PROFILE_RELEASE_LTO", child)
+        self.assertNotIn("CARGO_PROFILE_RELEASE_OPT_LEVEL", child)
+        self.assertNotIn("RUSTFLAGS", child)
+        self.assertEqual(child.get("CARGO_ENCODED_RUSTFLAGS"), flags)
+        self.assertEqual(child["CARGO_HOME"], self.settings["CARGO_HOME"])
+        self.assertEqual(child["CARGO_INCREMENTAL"], "0")
+        self.assertEqual(os.environ, self.settings)
+        return child
+
+    def check_profile(self, args, record, lto, units):
+        options = [args[i + 1] for i, a in enumerate(args) if a == "--config"]
+        profile = [value for value in options if value.startswith("profile.release.")]
+        self.assertCountEqual(profile, ["profile.release.opt-level=3", f"profile.release.lto={lto}",
+                                        f"profile.release.codegen-units={units}", "profile.release.incremental=false"])
+        self.assertIn("CARGO_PROFILE_RELEASE_*", record["cargo_environment"]["unset"])
+        self.assertEqual(record["cargo_incremental"], "0")
+
+    def test_hash_fetch_and_build_use_the_manifest_profile(self):
+        artifact = self.work / "cache/rust/release/qhash"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"qhash")
+
+        def execute(cmd, **kwargs):
+            if cmd[0] == "strip":
+                cmd[-2].write_bytes(b"stripped")
+
+        with patch.object(hash_build, "execute", side_effect=execute) as run, patch.object(
+                hash_build, "runtime_libraries", return_value={}):
+            record = hash_build.build_all(self.work, "qq", ["rust"])["rust"]
+        fetch, build_cmd, *_ = run.call_args_list
+        self.check_settings(fetch)
+        self.check_settings(build_cmd)
+        self.assertIn("target-cpu=native", record["command"])
+        self.check_profile(build_cmd.args[0], record, '"thin"', 1)
+
+    def test_hyper_remaps_paths_only_in_the_child(self):
+        artifact = self.work / "cargo/release/usage-hyper"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"hyper")
+        args = SimpleNamespace(qq="qq", cpus=[0], c_prefix=None)
+        with patch.object(build.sp, "run") as run, patch.object(build, "rust_tool", side_effect=Path):
+            record = build.build(self.work, "hyper", args, {"rust/src/main.rs": 1, "check.py": 1}, {})
+        flags = [f"{build.ROOT}=.", f"{self.work}=./out", f"{self.work / 'cache'}=./cargo"]
+        child = self.check_settings(run.call_args_list[0], "\x1f".join("--remap-path-prefix=" + f for f in flags))
+        self.assertEqual(child["RUSTC"], "rustc")
+        self.check_profile(run.call_args_list[0].args[0], record, "false", 16)
+
+
+if __name__ == "__main__":
+    unittest.main(buffer=True)

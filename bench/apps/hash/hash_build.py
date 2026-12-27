@@ -12,6 +12,8 @@ from hash_report import digest
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+sys.path.insert(0, str(REPO / "bench"))
+from apps.flagship import cargo_release, cargo_release_env
 
 
 def source_snapshot():
@@ -139,16 +141,11 @@ def build_all(work, qq, programs):
     env["ZIG_GLOBAL_CACHE_DIR"] = str(work / "cache" / "zig-global")
     manifest = HERE / "rust/Cargo.toml"
     target = work / "cache" / "rust"
-    if "rust" in programs:
-        execute(["cargo", "fetch", "--locked", "--manifest-path", manifest], env=env)
     commands = {
         "qq": [qq, "build", "--release", HERE / "hash.qq", "-o", out / "qq"],
         "c": ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O3", "-march=native",
               HERE / "hash.c", "-l:libcrypto.so.3", "-lz", "-pthread", "-o", out / "c"],
         "go": ["go", "build", "-p", "2", "-trimpath", "-o", out / "go", HERE / "hash.go"],
-        "rust": ["cargo", "build", "--frozen", "--release", "--jobs", "2",
-                 "--config", 'build.rustflags=["-C", "target-cpu=native"]',
-                 "--manifest-path", manifest, "--target-dir", target],
         "zig-fast": ["zig", "build-exe", "-j2", "-O", "fast", "-mcpu", "native",
                      f"-femit-bin={out / 'zig-fast'}", HERE / "hash.zig"],
         "zig-safe": ["zig", "build-exe", "-j2", "-O", "safe", "-mcpu", "native",
@@ -156,11 +153,15 @@ def build_all(work, qq, programs):
         "blood": ["blood", "--db", work / "cache" / "blood", "--no-color", "build",
                   "--release", "-o", out / "blood"],
     }
+    if "rust" in programs:
+        rust_env, profile = cargo_release_env(env)
+        execute(["cargo", "fetch", "--locked", "--manifest-path", manifest], env=rust_env)
+        commands["rust"] = [*cargo_release(manifest, target), "--config", 'build.rustflags=["-C", "target-cpu=native"]']
     metadata = {}
     for name in programs:
         cmd = commands[name]
         start = time.perf_counter_ns()
-        execute(cmd, cwd=HERE, timeout=600, env=env)
+        execute(cmd, cwd=HERE, timeout=600, env=rust_env if name == "rust" else env)
         build_ns = time.perf_counter_ns() - start
         if name == "rust":
             shutil.copy2(target / "release/qhash", out / name)
@@ -173,6 +174,8 @@ def build_all(work, qq, programs):
                           "sha256": digest(out / name), "bytes": (out / name).stat().st_size,
                           "stripped_sha256": digest(stripped), "stripped_bytes": stripped.stat().st_size,
                           "runtime_libraries": runtime_libraries(out / name)}
+        if name == "rust":
+            metadata[name].update(profile)
         print(f"built {name} {(metadata[name]['build_ns'] / 1e6):.1f} ms", flush=True)
     execute(["clang", "-std=c11", "-O2", HERE / "timer.c", "-o", work / "timer"])
     return metadata

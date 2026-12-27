@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -82,6 +83,28 @@ def source_sizes(qq, here, files, shared_tests):
     return result
 
 
+def cargo_release(manifest, target, *, cargo="cargo", jobs=2):
+    """Pin the manifest's release settings over any machine-wide development profile."""
+    with manifest.open("rb") as file:
+        profile = tomllib.load(file).get("profile", {}).get("release", {})
+    args = [cargo, "build", "--frozen", "--release", "--jobs", str(jobs),
+            "--manifest-path", manifest, "--target-dir", target]
+    # Keep Cargo's release defaults where the manifest does not specify a value.
+    defaults = {"opt-level": 3, "lto": False, "codegen-units": 16}
+    for key, value in defaults.items():
+        args.extend(["--config", f"profile.release.{key}={json.dumps(profile.get(key, value))}"])
+    return [*args, "--config", "profile.release.incremental=false"]
+
+
+def cargo_release_env(base=None):
+    """Keep Cargo configuration files and discard inherited release overrides."""
+    base = os.environ if base is None else base
+    child = {key: value for key, value in base.items()
+             if not any(fnmatchcase(key, pattern) for pattern in _CARGO_ENV_UNSET)}
+    child["CARGO_INCREMENTAL"] = "0"
+    return child, {"cargo_environment": {"unset": list(_CARGO_ENV_UNSET)}, "cargo_incremental": "0"}
+
+
 def compile_one(work, name, args, cwd, artifact=None):
     exe = work / "bin" / name
     if artifact is None:
@@ -89,9 +112,7 @@ def compile_one(work, name, args, cwd, artifact=None):
     cargo_release = Path(args[0]).name == "cargo" and "--release" in args
     build_env = None
     if cargo_release:
-        # Unset the overrides so Cargo can still read its configuration files.
-        build_env = {key: value for key, value in os.environ.items()
-                     if not any(fnmatchcase(key, pattern) for pattern in _CARGO_ENV_UNSET)}
+        build_env, profile = cargo_release_env()
     print(f"Building {name}", flush=True)
     start = time.monotonic_ns()
     run(args, cwd=cwd, env=build_env)
@@ -105,7 +126,7 @@ def compile_one(work, name, args, cwd, artifact=None):
                   built_sha256=original, sha256=digest(exe), bytes=exe.stat().st_size,
                   source=name)
     if cargo_release:
-        result["cargo_environment"] = dict(unset=list(_CARGO_ENV_UNSET))
+        result.update(profile)
     return result
 
 

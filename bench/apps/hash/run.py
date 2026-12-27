@@ -7,7 +7,6 @@ import os
 import random
 import statistics
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -17,7 +16,6 @@ from hash_build import (HERE, REPO, build_all, execute, host_info, online_cpus, 
                         source_snapshot, source_tokens)
 from hash_report import digest, tree_fingerprint
 
-sys.path.insert(0, str(REPO / "bench"))
 from apps.flagship import check_compiler, check_qq, source_revision, vmhwm
 
 BIN_NAMES = ("qq", "c", "go", "rust", "zig-fast", "zig-safe", "blood")

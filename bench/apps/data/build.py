@@ -8,7 +8,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import (QQ_PROGRAMS, build_qq, compile_one, digest, source_revision, source_sizes,
+from apps.flagship import (QQ_PROGRAMS, build_qq, cargo_release, compile_one, digest, source_revision, source_sizes,
                            source_snapshot)
 from measure import require_tools, run
 
@@ -90,7 +90,7 @@ def build(work, qq, local):
          "-O3", "-DNDEBUG", "-flto=thin", "-fuse-ld=lld", "-I", deps, HERE / "data.c",
          *(deps / (name + ".c") for name in C_DEPS), "-lm"]
     programs["c"] = compile_one(work, "c", c, work)
-    rust = ["cargo", "build", "--frozen", "--release", "--jobs", "2", "--target-dir", work / "target"]
+    rust = cargo_release(work / "rust/Cargo.toml", work / "target")
     programs["rust"] = compile_one(work, "rust", rust, work / "rust", work / "target/release/data")
     go = ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-p", "2",
           "-o", work / "go/data", "data.go"]

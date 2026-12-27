@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 from agent_cost.compare_langs import tokenize_batch
-from apps.flagship import check_qq as check_app
+from apps.flagship import cargo_release, cargo_release_env, check_qq as check_app
 
 LABEL = {
     "qq": "qq",
@@ -113,6 +113,7 @@ def archives(prefix):
 def prepare(out, name, qq, cpus, prefix, libs):
     dest = out / name
     cwd = HERE
+    child, settings = None, {}
     if name == "qq":
         cmd = [qq, "build", "--release", "--receipt", dest.with_suffix(".json"), "-o", dest, "http.qq"]
     elif name == "c":
@@ -122,7 +123,7 @@ def prepare(out, name, qq, cpus, prefix, libs):
         cmd += ["http.c", *[entry["path"] for entry in libs.values()], "-o", dest]
     elif name in GO:
         cwd /= "go"
-        os.environ["GOCACHE"] = str(out / f"cache-{name}")
+        child = dict(os.environ, GOCACHE=str(out / f"cache-{name}"))
         cmd = ["go", "build", "-p", str(len(cpus)), "-trimpath", "-mod=readonly", "-buildvcs=false"]
         if name == "fasthttp":
             cmd += ["-tags", "fasthttp"]
@@ -130,13 +131,14 @@ def prepare(out, name, qq, cpus, prefix, libs):
     elif name == "hyper":
         cwd /= "rust"
         # Apply the same remapping to dependencies, including their embedded caller locations.
-        cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
-        os.environ["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
+        child, settings = cargo_release_env()
+        cargo_home = Path(child.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+        child["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
             f"--remap-path-prefix={ROOT}=.", f"--remap-path-prefix={out}=./out",
             f"--remap-path-prefix={cargo_home}=./cargo",
         ])
-        os.environ["RUSTC"] = str(rust_tool("rustc"))
-        cmd = [rust_tool("cargo"), "build", "--release", "--frozen", "-j", str(len(cpus)), "--target-dir", out / "cargo"]
+        child["RUSTC"] = str(rust_tool("rustc"))
+        cmd = cargo_release(cwd / "Cargo.toml", out / "cargo", cargo=rust_tool("cargo"), jobs=len(cpus))
     else:
         cwd = out / "blood-src"
         for filename in sum(inputs(name), []):
@@ -145,17 +147,17 @@ def prepare(out, name, qq, cpus, prefix, libs):
             shutil.copyfile(HERE / filename, p)
         sp.run(["blood", "pkg", "fetch", "--offline"], cwd=cwd, check=True)
         cmd = ["blood", "build", "--release", "-o", dest]
-    return cwd, [str(arg) for arg in cmd]
+    return cwd, [str(arg) for arg in cmd], child, settings
 
 
 def build(out, name, args, tokens, libs):
     sources, deps = inputs(name)
     files = fingerprints(sources + deps)
-    cwd, cmd = prepare(out, name, args.qq, args.cpus, args.c_prefix, libs)
+    cwd, cmd, child, settings = prepare(out, name, args.qq, args.cpus, args.c_prefix, libs)
     cpu_list = ",".join(map(str, args.cpus))
     print(f"Building {LABEL[name]}", flush=True)
     start = time.monotonic_ns()
-    sp.run(["taskset", "-c", cpu_list] + cmd, cwd=cwd, check=True)
+    sp.run(["taskset", "-c", cpu_list] + cmd, cwd=cwd, env=child, check=True)
     elapsed = (time.monotonic_ns() - start) / 1e6
     exe = out / name
     if name == "qq":
@@ -181,7 +183,7 @@ def build(out, name, args, tokens, libs):
                 compile_ms=elapsed, build=[Path(cmd[0]).name,
                                            *[display_arg(s, out, args.qq, args.c_prefix) for s in cmd[1:]]],
                 prod_o200k=sum(tokens[p] for p in sources), test_o200k=tokens["check.py"],
-                qq_pretty_prod_o200k=tokens["pretty"] if name == "qq" else None)
+                qq_pretty_prod_o200k=tokens["pretty"] if name == "qq" else None, **settings)
 
 
 def main():
