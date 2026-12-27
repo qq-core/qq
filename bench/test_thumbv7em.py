@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Boot freestanding qq via C11 and Clang/LLD on QEMU MPS2-AN386.
+
+Thumb checks cover the ELF image, reset vectors and live UART. Only the RV32
+control uses qq --verify-output. Both boards run the same qq application.
+Put clang, ld.lld, qemu-system-arm and qemu-system-riscv32 on PATH.
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import select
+import struct
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ["build", "--release", "--freestanding", "--stack-limit", "4096"]
+
+# CRC-16/MODBUS of one byte supplied by the host after the UART is ready.
+APP = r"""import board
+
+main() word uses mem mmio:
+ board.init()
+ board.put('?')
+ v=board.get() as word
+ crc word=0xffff
+ for _..8:
+  mix=(crc^v)&1
+  crc>>=1
+  if mix!=0: crc^=0xa001
+  v>>=1
+ for _..4:
+  d=(crc>>12)&15
+  crc<<=4
+  board.put((if d<10: d+48 else: d+87) as byte)
+ board.put('\n')
+ board.done()
+ 0
+"""
+
+# CMSDK APB UART0. A SYSRESETREQ ends QEMU with -no-reboot.
+MPS2 = """\
+const UART=0x40004000
+init() uses mem mmio:
+ store((UART+16) as *word,16)
+ store((UART+8) as *word,3)
+wait() uses mem mmio:
+ while (load((UART+4) as const *word)&1)!=0 {}
+put(b byte) uses mem mmio:
+ wait()
+ store(UART as *word,b as word)
+get() byte uses mem mmio:
+ while (load((UART+4) as const *word)&2)==0 {}
+ load(UART as const *word) as byte
+done() uses mem mmio:
+ wait()
+ store(0xe000ed0c as *word,0x05fa0004)
+"""
+
+# NS16550A UART0 and the virt test finisher.
+VIRT = """\
+const UART=0x10000000
+init() uses mem mmio: store((UART+3) as *byte,3)
+put(b byte) uses mem mmio:
+ while (load((UART+5) as const *byte)&0x20)==0 {}
+ store(UART as *byte,b)
+get() byte uses mem mmio:
+ while (load((UART+5) as const *byte)&1)==0 {}
+ load(UART as const *byte)
+done() uses mem mmio:
+ while (load((UART+5) as const *byte)&0x40)==0 {}
+ store(0x100000 as *word,0x5555)
+"""
+
+START = """\
+.syntax unified
+.cpu cortex-m4
+.thumb
+.section .vectors, "a", %progbits
+.word 0x20010000
+.word reset
+.rept 14
+.word fault
+.endr
+.section .text.reset, "ax", %progbits
+.global reset
+.thumb_func
+reset:
+ movs r0,#0
+ movs r1,#0
+ bl main
+.thumb_func
+fault:
+ wfi
+ b fault
+"""
+
+# No CRT, copy-down or zero-fill code. Refuse images needing static RAM.
+LAYOUT = """\
+ENTRY(reset)
+PHDRS { image PT_LOAD FLAGS(5); }
+SECTIONS {
+ .vectors 0 : { KEEP(*(.vectors)) } :image
+ .text : { *(.text*) *(.rodata*) } :image
+ .data : { *(.data*) *(.bss*) *(COMMON) } :image
+ ASSERT(SIZEOF(.data)==0, "no initialized or zeroed RAM in this boot harness")
+ /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) }
+}
+"""
+
+
+def run(cwd: Path, *command, reject=None):
+    result = subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=30)
+    if reject:
+        if result.returncode != 1 or reject not in result.stderr:
+            raise AssertionError(f"expected {reject}: {result}")
+    elif result.returncode:
+        raise RuntimeError(f"{command} failed\n{result.stdout}{result.stderr}")
+
+
+def thumb_image(elf: bytes) -> tuple[int, bytes]:
+    """Extract the single read-only, executable load segment at address zero."""
+    if len(elf) < 84 or elf[:7] != b"\x7fELF\x01\x01\x01":
+        raise ValueError("expected little-endian ELF32")
+    kind, arch, version, entry, ph, _, flags, ehsize, entsize, count = struct.unpack_from("<HHIIIIIHHH", elf, 16)
+    if (kind, arch, version, flags >> 24) != (2, 40, 1, 5):
+        raise ValueError("expected an Arm EABI5 executable")
+    if (ehsize, entsize, count) != (52, 32, 1) or not 52 <= ph <= len(elf) - 32:
+        raise ValueError("unexpected program header table")
+    tag, offset, vaddr, paddr, size, mem, perm, _ = struct.unpack_from("<8I", elf, ph)
+    if (tag, vaddr, paddr, perm) != (1, 0, 0, 5) or mem != size or not 66 <= size <= 4 << 20:
+        raise ValueError("unexpected MPS2 load segment")
+    if offset < ph + 32 or offset + size > len(elf):
+        raise ValueError("truncated or overlapping segment")
+    image = elf[offset:offset + size]
+    sp, *handlers = struct.unpack_from("<16I", image)
+    if sp != 0x20010000 or handlers[0] != entry:
+        raise ValueError("incorrect initial stack or reset vector")
+    if any(h % 2 == 0 or not 64 <= h - 1 <= size - 2 for h in handlers):
+        raise ValueError("exception vector outside Thumb code")
+    return offset, image
+
+
+def boot(cwd: Path, machine: list[str], kernel: str):
+    command = [*machine, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot", "-kernel", kernel]
+    for request, expected in ((b"X", b"babe\n"), (b"\xa5", b"3b7f\n")):
+        with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, bufsize=0) as proc:
+            try:
+                if not select.select([proc.stdout], [], [], 5)[0] or proc.stdout.read(1) != b"?":
+                    raise AssertionError(f"{machine} did not issue the UART prompt")
+                reply, errors = proc.communicate(request, timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
+        if proc.returncode != 0 or reply != expected:
+            raise AssertionError(f"{machine} input {request!r} returned {proc.returncode}: {reply!r} {errors!r}")
+
+
+def application(tmp: Path, board: str):
+    tmp.mkdir()
+    (tmp / "main.qq").write_text(APP)
+    (tmp / "board.qq").write_text(board)
+
+
+def thumb(tmp: Path, compiler: Path):
+    application(tmp, MPS2)
+    (tmp / "heap.qq").write_text("main() uses alloc mem: _=alloc(1)\n")
+    run(tmp, compiler, "check", "--no-cache", "--freestanding", "heap.qq", reject="E135")
+    run(tmp, compiler, "check", "--no-cache", "--freestanding", "--stack-limit", "1", "main.qq", reject="E136")
+    (tmp / "start.S").write_text(START)
+    (tmp / "layout.ld").write_text(LAYOUT)
+    run(tmp, compiler, *BUILD, "-t", "c11", "main.qq", "-o", "app.c")
+    run(tmp, "clang", "--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft",
+        "-Oz", "-ffreestanding", "-nostdinc", "-nostdlib", "-fuse-ld=lld",
+        "-Wl,--no-undefined,--gc-sections,-T,layout.ld", "start.S", "app.c", "-o", "image.elf")
+    elf = (tmp / "image.elf").read_bytes()
+    offset, image = thumb_image(elf)
+    for index in (18, offset, offset + 4, offset + 8):
+        damaged = bytearray(elf)
+        damaged[index] ^= 1
+        try:
+            thumb_image(damaged)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted incorrect machine or vector at byte {index}")
+    (tmp / "image.bin").write_bytes(image)
+    boot(tmp, ["qemu-system-arm", "-M", "mps2-an386"], "image.bin")
+    print(f"PASS {compiler.name} C11 to Thumbv7E-M, {len(image)} bytes, ELF, vectors and UART")
+
+
+def rv32(tmp: Path, compiler: Path):
+    application(tmp, VIRT)
+    run(tmp, compiler, *BUILD, "-t", "riscv32-raw", "--verify-output", "--receipt", "rv.json",
+        "main.qq", "-o", "rv.bin")
+    raw = (tmp / "rv.bin").read_bytes()
+    report = json.loads((tmp / "rv.json").read_text())
+    if (report["target"] != "riscv32-raw" or report["backend_verified"] is not True
+            or report["reachable_extern_count"] != 0 or report["verified_syscalls"] != 0
+            or report["artifact_bytes"] != len(raw)
+            or report["artifact_sha256"] != hashlib.sha256(raw).hexdigest()):
+        raise AssertionError(report)
+    boot(tmp, ["qemu-system-riscv32", "-M", "virt", "-bios", "none"], "rv.bin")
+    print(f"PASS riscv32-raw control, {len(raw)} bytes, --verify-output and UART")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--qqc", type=Path, help="also boot the Stage 0 C11 output")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="qq-thumb-") as directory:
+        tmp = Path(directory)
+        thumb(tmp / "selfhost", args.qq.resolve())
+        if args.qqc:
+            thumb(tmp / "stage0", args.qqc.resolve())
+        rv32(tmp / "rv32", args.qq.resolve())
