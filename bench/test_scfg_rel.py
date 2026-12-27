@@ -33,6 +33,10 @@ MERGE = "merge(s[..i],s[j..])"
 CHAIN = "a<=b<=c<=d<=e<=f<=g && g<=h && a!=b"
 PRESSURE = "(((i<=s.len && i!=s.len) && (j<=s.len && j!=s.len)) && ((i<=k && j<=k) && (i<k && i==j)))"
 ACCEPT = (
+    f"if flag && i<j: {SWAP}",
+    f"if i<j && !flag: {SWAP}",
+    "if flag || i>s.len: return\n merge(s[..i],s[i..])",
+    f"if i<j:\n  if flag: {SWAP}",
     "if j==k: front(&s[i],s[j..k])",
     "if j!=k: return\n back(s[j..k],&s[i])",
     "if j<=k && k<=j: merge(s[j..k],s[..i])",
@@ -111,6 +115,10 @@ ACCEPT = (
     "for t..j: swap(&s[t],&s[j])\n j=0",
 )
 REJECT = (
+    f"if flag || i<j: {SWAP}",
+    f"if i<j || !flag: {SWAP}",
+    f"if flag && i<=j: {SWAP}",
+    f"if i<j && flag:\n  i=j\n  {SWAP}",
     "if j<=k: front(&s[i],s[j..k])",
     "if j==k:\n  k++\n  front(&s[i],s[j..k])",
     "if j==k: front(&s[i],s[j..set(&k,j)])",
@@ -225,7 +233,7 @@ def main():
             source = HEADER
             expected = []
             for i, body in enumerate(cases):
-                source += f"probe{i}(s []uint,i,j,k,a,b,c,d,e,f,g,h uint):\n {body}\n"
+                source += f"probe{i}(s []uint,i,j,k,a,b,c,d,e,f,g,h uint,flag bool):\n {body}\n"
                 if name == "reject":
                     expected.append(("E132", source.count("\n")))
             path.write_text(source)

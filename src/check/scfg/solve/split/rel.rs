@@ -136,6 +136,10 @@ impl Guard<'_> {
     fn assume(&self, proof: &mut Proof, id: ExprId, truth: bool, depth: u8, right: bool) -> Option<()> {
         if depth == 0 { return None; }
         let expr = self.c.program.arena.get_expr(id).0;
+        // A local flag contributes no ordering fact and cannot change an index.
+        if matches!(expr, Expr::Ident(_)) && self.c.ty_of(id) == self.c.types.bool_ {
+            return matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(_))).then_some(());
+        }
         if let Expr::Unary { op: UnOp::Not, inner } = *expr {
             return self.assume(proof, inner, !truth, depth - 1, right);
         }

@@ -91,6 +91,8 @@ Guard._stable(bound ScfgBound,edge ScfgOp,at uint) bool:
 Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
  if depth==0 || id>=sm.ctx.exprs.len: return false
  e=sm.ctx.exprs[id]
+ // A local flag contributes no ordering fact and cannot change an index.
+ if e.kind==EK_IDENT&&id<sm.einfo.len&&sm.einfo[id].ty==T_BOOL&&sm.einfo[id].rk==RK_LOCAL: return true
  if e.kind==EK_UNARY && e.a==UO_NOT: return _assume(p,e.b,!truth,depth-1,right)
  if e.kind==EK_CHAINED:
   if e.d>6 || e.b!=e.d+1: return false
