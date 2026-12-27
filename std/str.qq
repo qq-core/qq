@@ -243,8 +243,8 @@ Buf.push_bytes(b const []byte) uses alloc: push(b)
 /// Appends a copy of `self[lo..hi]` onto the end of the buffer (bounds-checked, safe on reallocation).
 Buf.extend_from_within(lo,hi uint) uses alloc:
  assert(lo<=hi&&hi<=len); n=hi-lo; if n==0: return
- assert(len<=cap)
- trust { src=_reserve_src(ptr+lo,n,n); memcpy(ptr+len,src,n) }
+ assert(len<=cap);if n>cap-len: reserve(n)
+ trust {memcpy(ptr+len,ptr+lo,n)}
  len+=n
 Buf._can_copy(src const *byte,extra uint) bool: (src as uint)-(ptr as uint)>=cap&&extra<=cap-len
 // Rebase an input from the live prefix if growing the buffer moves it.

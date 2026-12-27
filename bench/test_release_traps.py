@@ -116,8 +116,12 @@ put(a []byte,i,v uint):
  a[i+2]=(v>>16) as byte
  a[i+3]=(v>>24) as byte
  return
-main() uses io:
+main() uses io alloc:
  if args_len()==1: print_u(probe("a",args_len()+5,32))
+ if args_len()==2:
+  use b=str.buf_from("a")
+  b.extend_from_within(args_len(),args_len())
+  return
  a byte[4]
  put(a[..],args_len(),11)
  print_u(a[0] as uint)
@@ -132,6 +136,10 @@ main() uses io:
             r = run(*runner, exe, *(["x"] * (count - 1)), check=False)
             expected = f"qq trap 0x05 (bounds) at main.qq:{line}\n"
             assert (r.returncode, r.stdout, r.stderr) == (1, b"", expected.encode()), (target, r)
+        # An empty range must still start at or before the end of the buffer.
+        r = run(*runner, exe, "x", check=False)
+        assert (r.returncode, r.stdout) == (1, b""), (target, r)
+        assert re.fullmatch(rb"qq trap 0x01 \(assert\) at (?:std/)?str\.qq:\d+\n", r.stderr), (target, r)
 
 
 def check_foreign_name(qq, src, compilers):
