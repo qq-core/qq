@@ -354,6 +354,26 @@ pkg Plan.collect(sp *Pool,file str,dirs,libs *Vec<str>,groups *Vec<SourceGroup>,
  cleanup_stage(*stage_root);*stage_root=""
  _link_error(file,err)
 
+// Only calls in the emitted program require C-specific inputs.
+pkg struct Direct:
+ requested,libs Vec<str>
+ mixed,search,blocked bool
+
+Direct.close() uses alloc {requested.close();libs.close()}
+
+pkg Plan.direct(sp *Pool,ls const []str,out *Direct,mixed,search bool) uses alloc:
+ for lib in ls: out.requested.push(sp.dup(lib))
+ out.mixed=mixed;out.search=search
+ for spec in specs.iter_ref():
+  if spec.search.len>0||spec.pkg_config.len>0||spec.c_sources.len>0: out.blocked=true
+  for lib in spec.libs: out.libs.push(sp.dup(lib))
+
+pkg Direct.issue(imports bool) str:
+ if imports&&search: return "-L requires -t native for C link inputs"
+ if blocked&&(imports||(!mixed&&(requested.len!=0||libs.len!=0))):
+  return "direct targets support [link] libs only, use -t native for C inputs"
+ ""
+
 _strings(out *str.Buf,values const *Vec<str>):
  out.push_byte('[')
  for i..values.len:
