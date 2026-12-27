@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that generated headers share identical records and reject conflicting ones."""
+"""Check shared records and DLL declarations in generated C and C++ headers."""
 
 import argparse
 import os
@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+STRICT_FLAGS = ("-pedantic-errors", "-Wall", "-Wextra", "-Werror")
 SHARED_CALLS = """\
 int main(void) {
     readings_Reading reading = {7};
@@ -32,7 +33,7 @@ def compilers(names: tuple[str, ...]) -> list[str]:
     return list(found.values())
 
 
-def run(args, cwd: Path, settings: dict[str, str], *, reject: bool = False) -> None:
+def run(args, cwd: Path, settings: dict[str, str], *, reject: bool = False) -> str:
     result = subprocess.run(args, cwd=cwd, env=settings, text=True, capture_output=True, timeout=45)
     ok = result.returncode == 0
     if reject:
@@ -43,6 +44,7 @@ def run(args, cwd: Path, settings: dict[str, str], *, reject: bool = False) -> N
             f"Expected {expected} from {subprocess.list2cmdline(map(os.fspath, args))}\n"
             f"Exit {result.returncode}\n{result.stdout}{result.stderr}"
         )
+    return result.stdout
 
 
 def build_library(qq: Path, root: Path, settings: dict[str, str], name: str, field: str, api: str) -> Path:
@@ -58,7 +60,7 @@ def build_library(qq: Path, root: Path, settings: dict[str, str], name: str, fie
 def consumers(root: Path, settings: dict[str, str], archives: list[Path], tool: str, standard: str) -> None:
     first, second, conflict = archives
     suffix = ".cpp" if standard == "c++11" else ".c"
-    flags = [tool, f"-std={standard}", "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
+    flags = [tool, f"-std={standard}", *STRICT_FLAGS]
 
     def check(name, libraries, body="", reject=False):
         source = root / (name + suffix)
@@ -80,6 +82,53 @@ def consumers(root: Path, settings: dict[str, str], archives: list[Path], tool: 
     print(f"PASS {tool} {standard} shared record composition and conflict checks")
 
 
+def build_dll_header(qq: Path, root: Path, settings: dict[str, str], name: str, api: str) -> Path:
+    source = root / f"{name}.qq"
+    source.write_text(api, encoding="utf-8")
+    output = source.with_suffix(".c")
+    run([qq, "build", "-t", "dll", "--emit-header", "-o", output, source], root, settings)
+    return source.with_suffix(".h")
+
+
+def dll_consumers(root: Path, settings: dict[str, str], headers: tuple[Path, Path],
+                  clang: str, readers: list[str], standard: str) -> None:
+    suffix = ".cpp" if standard == "c++11" else ".c"
+    flags = [f"-std={standard}", *STRICT_FLAGS]
+
+    def check_windows(source, symbols, extra=(), *, imported=True):
+        ir = run([clang, "--target=x86_64-pc-windows-msvc", "-ffreestanding", *flags, *extra,
+                  "-S", "-emit-llvm", source, "-o", "-"], root, settings)
+        declarations = [line for line in ir.splitlines() if line.startswith("declare ")]
+        for symbol in symbols:
+            decl = next((line for line in declarations if f" @{symbol}(" in line), "")
+            assert decl and ("dllimport" in decl.split()) == imported, (source, symbol, extra, declarations)
+
+    symbols = ("QQ_API", "plain_value", "other_value")
+    for pair in (headers, headers[::-1]):
+        source = root / ("consumer_" + pair[0].stem + suffix)
+        includes = "".join(f'#include "{header.name}"\n' for header in pair)
+        source.write_text(includes + """\
+#ifdef QQ_API
+#error QQ_API leaked from a generated header
+#endif
+int64_t consume(void) { return QQ_API() + plain_value() + other_value(); }
+""", encoding="utf-8")
+        for tool in readers:
+            run([tool, *flags, "-fsyntax-only", source], root, settings)
+        check_windows(source, symbols)
+        check_windows(source, symbols, ("-DQQ_STATIC",), imported=False)
+
+    override = root / ("consumer_qq_api_override" + suffix)
+    override.write_text(f'#include "{headers[1].name}"\n' + """\
+#ifndef QQ_API
+#error The caller's QQ_API macro was removed
+#endif
+int64_t consume(void) { return other_value(); }
+""", encoding="utf-8")
+    check_windows(override, ("other_value",), ("-DQQ_API=extern",), imported=False)
+    print(f"PASS {standard} composed DLL headers, imports, and QQ_API override")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / ("qq.exe" if os.name == "nt" else "qq"))
@@ -88,7 +137,8 @@ def main() -> None:
     args = parser.parse_args()
     cc = compilers(("clang", "gcc", "cc"))
     cxx = compilers(("clang++", "g++", "c++"))
-    if not shutil.which("clang"):
+    clang = shutil.which("clang")
+    if not clang:
         if args.require_compilers:
             parser.error("Clang is required to build the libraries")
         print("SKIP generated header composition requires Clang to build the libraries")
@@ -109,9 +159,17 @@ def main() -> None:
             build_library(qq, root, settings, "second", "int", "read_second(x readings.Reading) int: x.value * 3"),
             build_library(qq, root, settings, "conflict", "f64", "read_conflict(x readings.Reading) f64: x.value"),
         ]
+        dll_headers = (
+            build_dll_header(qq, root, settings, "collision", "plain_value() int: 42\nQQ_API() int: 17\n"),
+            build_dll_header(qq, root, settings, "other", "other_value() int: 9\n"),
+        )
+        exports = dll_headers[0].with_suffix(".def").read_text(encoding="utf-8").splitlines()
+        assert exports == ["LIBRARY collision.dll", "EXPORTS", "    plain_value", '    "QQ_API"'], exports
         for standard, readers in (("c11", cc), ("c++11", cxx)):
             for tool in readers:
                 consumers(root, settings, archives, tool, standard)
+            if readers:
+                dll_consumers(root, settings, dll_headers, clang, readers, standard)
 
 
 if __name__ == "__main__":
