@@ -251,6 +251,33 @@ def execute(p, cold=False, drift=False):
     assert before == p.snapshot()
 
 
+def empty_vendor(p):
+    p.select("empty")
+    paired = seed_copy(p.base / "empty-pair", p.qqc, forward_to=p.qq)
+    for tool in p.qq, paired:
+        result = command(p, "sync", tool=tool)
+        assert result == {"ok": True, "n": 0, "cached": 0, "fetched": 0}, result
+        assert not p.lock.exists()
+        assert command(p, "vendor", tool=tool) == {"ok": True, "n": 0}
+        dest = p.app / "vendor"
+        assert not p.lock.exists() and dest.is_dir() and list(dest.iterdir()) == []
+
+    for tool in p.qq, paired:
+        for section in ("deps", "dev-deps"):
+            p.doc.write_text(f'name = "empty"\n[{section}]\nunit = "{V}"\n')
+            command(p, "vendor", fail="missing_lock", tool=tool)
+
+    p.select("workspace/app")
+    ws = p.app.parent
+    p.lock = ws / "qq.lock"
+    (ws / "qq.toml").write_text('[workspace]\nmembers = ["app", "tools"]\n')
+    tools = ws / "tools"
+    tools.mkdir()
+    (tools / "qq.toml").write_text(f'name = "tools"\n[dev-deps]\nunit = "{V}"\n')
+    for tool in p.qq, paired:
+        command(p, "vendor", cwd=p.app, fail="missing_lock", tool=tool)
+
+
 def vendor(p):
     ws = workspace(p)
     p.sync(mid=V, common=V, sibling=V)
@@ -436,7 +463,7 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
-    cases = (why, why_unlocked_target, why_transitive_unlocked_target, why_stale_dev_route,
+    cases = (empty_vendor, why, why_unlocked_target, why_transitive_unlocked_target, why_stale_dev_route,
              why_stale_local_route, vendor, shared_pin, aliases, workspace_output, cache_output, cache_pinned)
     for case in cases:
         with tempfile.TemporaryDirectory(prefix="qq-vendor-") as d:

@@ -26,18 +26,28 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "selfhost/src/main.qq"
 
 PUBLICATION_FAULTS = r"""
+static const char *pkg_test_name(const char *path) {
+    const char *root = getenv("QQ_TEST_PKG_ROOT");
+    if (!root || strncmp(path, root, strlen(root)) || path[strlen(root)] != '/') return NULL;
+    return path + strlen(root) + 1;
+}
 static int pkg_test_rename(const char *from, const char *to) {
     static unsigned manifests;
-    const char *root = getenv("QQ_TEST_PKG_ROOT"), *fault = getenv("QQ_TEST_PKG_FAULT");
-    if (root && fault && !strncmp(to, root, strlen(root)) && to[strlen(root)] == '/') {
-        const char *name = to + strlen(root) + 1;
+    const char *name = pkg_test_name(to), *fault = getenv("QQ_TEST_PKG_FAULT");
+    if (name && fault) {
         int lock = !strcmp(name, "qq.lock") && strstr(from, "qq.lock.tmp.");
         int rollback = !strcmp(name, "qq.toml") && ++manifests > 1 && !strcmp(fault, "rollback");
         if (lock || rollback) { errno = EIO; return -1; }
     }
     return rename(from, to);
 }
+static int pkg_test_unlink(const char *path) {
+    const char *name = pkg_test_name(path);
+    if (name && getenv("QQ_TEST_PKG_FAULT") && !strcmp(name, "qq.lock")) { errno = EIO; return -1; }
+    return unlink(path);
+}
 #define rename pkg_test_rename
+#define unlink pkg_test_unlink
 """
 
 # Intercept calls made by generated code only. realpath(p,NULL) also returns owned storage.

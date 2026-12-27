@@ -145,7 +145,8 @@ def check(qq: Path, qqc: Path, root: Path):
         assert p.returncode == 0 and json.loads(p.stdout)["ok"], p
     p = run(qq, nested, "why", "fixture", "--json")
     assert p.returncode == 0 and json.loads(p.stdout)["path"] == ["fixture"], p
-    outer_lock = (outer / "qq.lock").read_bytes()
+    outer_lock = outer / "qq.lock"
+    assert not outer_lock.exists()
     for member in "nested", "nested/inner":
         outer_doc.write_text(f'[workspace]\nmembers = ["normal", "{member}"]\n')
         reason = f"workspace_nested_member:{member}"
@@ -157,7 +158,7 @@ def check(qq: Path, qqc: Path, root: Path):
         for tool in qq, qqc:
             p = run(tool, normal, "run", "-t", "interp")
             assert p.returncode == 1 and reason in p.stderr, p
-        assert (outer / "qq.lock").read_bytes() == outer_lock
+        assert not outer_lock.exists()
 
     deep_root = root / "deep"
     relative = "/".join(["d"] * 64)

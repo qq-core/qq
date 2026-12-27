@@ -238,7 +238,7 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         (child / "qq.toml").write_text('name = "standalone"\nversion = "0.1.0"\n')
         result = json.loads(run("sync", "--json", cwd=child).stdout)
         assert result["ok"] and result["n"] == 0, result
-        assert (child / "qq.lock").is_file() and not (case / "qq.lock").exists()
+        assert not (child / "qq.lock").exists() and not (case / "qq.lock").exists()
 
     with tempfile.TemporaryDirectory(prefix="qq-workspace-nonmember-", dir=root) as tmp:
         case = Path(tmp)

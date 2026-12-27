@@ -156,7 +156,7 @@ def check_hardening(cli, tmp, base_env):
 
 
 def check_publication(run, work, env):
-    """Exercise the real package CLI through deterministic metadata rename failures."""
+    """Exercise the package CLI when publishing or removing metadata fails."""
     if os.name != "posix":
         return
     work.mkdir()
@@ -189,12 +189,12 @@ def check_publication(run, work, env):
         run("get", "../unit", "--json", cwd=app)
         assert before == [(p.read_bytes(), p.stat().st_mtime_ns) for p in (project, lock)]
         result = json.loads(run("rm", "unit", "--json", cwd=app, code=1))
-        assert result == dict(ok=False, err="rename_fail:" + str(lock)), result
+        assert result == dict(ok=False, err="remove_fail:" + str(lock)), result
         assert [p.read_bytes() for p in (project, lock)] == [data for data, _ in before]
         assert not list(app.glob("*.tmp.*"))
         env["QQ_TEST_PKG_FAULT"] = "rollback"
         result = json.loads(run("rm", "unit", "--json", cwd=app, code=1))
-        assert result == dict(ok=False, err="rename_fail:" + str(lock) + " rollback_fail:" + str(project)), result
+        assert result == dict(ok=False, err="remove_fail:" + str(lock) + " rollback_fail:" + str(project)), result
         assert "unit" not in project.read_text() and lock.read_bytes() == before[1][0]
         assert not list(app.glob("*.tmp.*"))
     finally:
