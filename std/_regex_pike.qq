@@ -15,10 +15,10 @@ _in_class(cs []uint,id,b uint) bool:
 _candidate(s str,sp uint,pfx,fc str,is_rng,bol_only,bol_ml bool) uint:
  if bol_only&&sp>0: return NO_CAP
  if bol_ml&&sp>0&&s[sp-1]!='\n':
-  off=str.index_of_byte(s[sp..],'\n') else return NO_CAP
+  let off=str.index_of_byte(s[sp..],'\n') else: return NO_CAP
   return sp+off+1
  if !bol_only&&pfx.len>0:
-  off=str.find(s[sp..],pfx) else return NO_CAP
+  let off=str.find(s[sp..],pfx) else: return NO_CAP
   return sp+off
  if fc.len==0: return sp
  i=if is_rng&&fc.len==2: scan_range(s,sp,fc[0],fc[1]) else: scan_fc(s,sp,fc)

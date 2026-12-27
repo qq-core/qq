@@ -18,7 +18,7 @@ _find_wild_seg(hay, seg str) ?uint:
  if sl > 1 { chk[1] = sl - 1; chk_n = 2 }
  chk_next = 0; pos = 0; lim = hn - sl; cost = 0
  while pos <= lim:
-  off = str.find(hay[pos + ao..lim + ao + al], seg[ao..ao + al]) else return none
+  let off = str.find(hay[pos + ao..lim + ao + al], seg[ao..ao + al]) else: return none
   pos += off; cost += al; mis = sl
   for ci..chk_n:
    co = chk[ci]
@@ -74,10 +74,10 @@ pkg glob(pat, s str) bool:
   if se - si < se_p - ss: return false
   si += lq; lim_s = se - rq; seg = pat[ss + lq..se_p - rq]
   if str.index_of_byte(seg, '?') == none:
-   off = str.find(s[si..lim_s], seg) else return false
+   let off = str.find(s[si..lim_s], seg) else: return false
    si += off + seg.len + rq
   else:
-   off = _find_wild_seg(s[si..lim_s], seg) else return false
+   let off = _find_wild_seg(s[si..lim_s], seg) else: return false
    si += off + seg.len + rq
  true
 
@@ -269,6 +269,6 @@ pkg with_prefix(s,pf str,tm,ep const []uint,mbit uint) bool:
     hit=active&tm[s[pos] as uint]
     pos++
     if hit!=prev: break
-  off=str.find(s[pos..],pf) else return false
+  let off=str.find(s[pos..],pf) else: return false
   pos+=off+skip
  false
