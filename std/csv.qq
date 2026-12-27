@@ -341,14 +341,15 @@ _write_field(out *str.Buf,val str,delim byte) uses alloc:
  if i<val.len: out.push(val[i..])
  out.push_byte('"')
 
-/// Appends one RFC 4180 field, rejecting NUL, quote, CR or LF as the delimiter.
+/// Appends one RFC 4180 field, rejecting NUL in data and NUL, quote, CR or LF as the delimiter.
 write_field(out *str.Buf,val str,delim byte = ',')!badquote uses alloc:
- !_bad_delim(delim) else badquote
+ !_bad_delim(delim)&&str.index_of_byte(val,0)==none else badquote
  _write_field(out,val,delim)
 
 /// Appends a row plus `\n`, quoting a lone empty field to distinguish it from a blank row.
 write_row(out *str.Buf,cols const []str,delim byte = ',')!badquote uses alloc:
  !_bad_delim(delim) else badquote
+ for col in cols { str.index_of_byte(col,0)==none else badquote }
  if cols.len==1&&cols[0].len==0 { out.push("\"\"\n"); return }
  for i,col in cols:
   if i>0: out.push_byte(delim)
@@ -490,7 +491,6 @@ test "csv RFC 4180 parsing, quoting, errors, delimiters, and roundtrip":
  assert(tout.as_str()=="a,b;\"c;d\";\"e\"\"f\"\n")
  trt=parse_all(tout.as_str(),';')?
  for i,cell in custom: assert(trt.get(0,i)==cell)
-
 test "csv writer distinguishes one empty field from a blank record":
  out=str.buf_new()
  write_row(&out,[""])?

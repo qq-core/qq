@@ -1,0 +1,11 @@
+import std/csv
+import std/str
+
+test "csv writers reject NUL field data without partial output":
+ out=str.buf_from("prefix")
+ failed=false
+ _=csv.write_field(&out,"a\x00b") !badquote { failed=true }
+ assert(failed&&out.as_str()=="prefix")
+ failed=false
+ _=csv.write_row(&out,["ok","a\x00b"],';') !badquote { failed=true }
+ assert(failed&&out.as_str()=="prefix")
