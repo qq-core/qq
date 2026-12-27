@@ -95,115 +95,136 @@ _cold_sw_apply(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *V
  cold_sw_rewrite(words, fixups, trap_brs, is_epi.ptr, sw, body, tot, sf, st_tr, pb_r, cs0, cs_n, ep_ldp, cbn, p_w, cs_w, cbs_a.ptr, insp_a.ptr, cbg_a.ptr, ex_cb.ptr, rmap.ptr, any_ex, has_fp)
  true
 
-_try_entry_guard_sw(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, sw, body, tot, sf, st_tr, pn, cs_n, cs_m, ep_ldp uint, p_w, cs_w *uint, ret_x1 bool) bool:
- wp = trust { (words.ptr as uint + sw * 4) as *word }
- g_w word[8]; gn = 0; br_k = tot; cont = tot; g_ok = true; eg_pn = pn; mv_cs = 0; mv_src = 0
- mv_map byte[10]; for z..10: mv_map[z] = 31
+// The single guard can rename arguments as it scans. Multiple guards must
+// first find scratch registers that survive every path to the early exit.
+_guard_op(w,cs,keep,clob uint,moves const []byte,multi,ret_x1 bool) (uint,uint):
+ if w==0xd503201f||w==0xd65f03c0||(w&0x1c000000)==0x14000000||(w&0x1f000000)==0x10000000||is_sp_or_fp_op_sw(w): return (0,0)
+ reads,writes,fr,fw,_=cls9(w,0,ret_x1)
+ if reads==0xffffffff||(writes&0x7ff80000)!=0||(reads&(0x7ff80000&~cs))!=0||((fr|fw)&0xff00)!=0: return (0,0)
+ if multi: return (w,reads|writes)
+ if (writes&keep)!=0: return (0,0)
+ for i..10:
+  if moves[i]<8&&(reads&(1<<(19+i)))!=0:
+   r=moves[i] as uint;if (clob&(1<<r))!=0: return (0,0)
+   w=rename_gpr9(w,19+i,r);if w==0: return (0,0)
+ (w,writes)
+
+_guard_prev(wp *word,start,end uint) uint:
+ while end>start:
+  end--
+  if trust {wp[end]!=0}: return end
+ 0xffffffff
+
+// Move a guard and its early return ahead of the prologue. Only the final
+// branch targets the prologue. Earlier branches target the early exit.
+_try_entry_guard_sw(words *Vec<word>,fixups *Vec<Fixup>,trap_brs *Vec<uint>,sw,body,tot,sf,st_tr,pn,cs_n,cs_m,ep_ldp uint,
+ p_w,cs_w *uint,ret_x1,multi bool) bool:
+ wp=trust {(words.ptr as uint+sw*4) as *word}
+ mv_cs=0;mv_src=0;mv_map byte[10];for z..10: mv_map[z]=31
+ g_w word[20];gn=0;br_idx uint[6];br_n=0;start=tot;cont=tot;g_rw=0;eg_pn=pn
  trust:
   for k in body..tot:
-   w = wp[k] as uint; if w == 0: continue
-   if gn == 0 && eg_pn < 16 && (w & 0xffe0ffe0) == 0xaa0003e0:
-    rd = w & 31; rm = (w >> 16) & 31
-    if rd >= 19 && rd <= 28 && rm < 8 && (cs_m & (1 << rd)) != 0 && (mv_cs & (1 << rd)) == 0:
-     p_w[eg_pn] = w; eg_pn++; mv_cs |= 1 << rd; mv_src |= 1 << rm; mv_map[rd - 19] = rm as byte; continue
-   if gn >= 8 || w == 0xd503201f || w == 0xd65f03c0 || (w & 0x1f000000) == 0x10000000 { g_ok = false; break }
-   if (w & 0xff000010) == 0x54000000 || (w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000:
-    nw = w
-    if (w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000:
-     r = w & 31
-     if r >= 19:
-      if r <= 28 && mv_map[r - 19] < 8 { nw = (w & ~31) | (mv_map[r - 19] as uint) }
-      else { g_ok = false; break }
-    t = br_tgt9(k, w)
-    if t <= (k as int) || (t as uint) >= tot { g_ok = false; break }
-    c0 = t as uint; while c0 < tot && wp[c0] == 0: c0++
-    if c0 >= tot { g_ok = false; break }
-    br_k = k; cont = c0; g_w[gn] = nw as word; gn++; break
-   if (w & 0x1c000000) == 0x14000000 || is_non_fp_store10(w) { g_ok = false; break }
-   iug, idg, iuf, idf, _ = cls9(w, 0, ret_x1)
-   if iug == 0xffffffff || (idg & (0x7ff80000 | mv_src)) != 0 || (iug & (0x7ff80000 & ~mv_cs)) != 0 || ((iuf | idf) & 0x0000ff00) != 0 || is_sp_or_fp_op_sw(w):
-    g_ok = false; break
-   nw = w
-   for i..10:
-    if mv_map[i] < 8 && (iug & (1 << (19 + i))) != 0:
-     nw = rename_gpr9(nw, 19 + i, mv_map[i] as uint)
-     if nw == 0 { g_ok = false; break }
-   if !g_ok: break
-   g_w[gn] = nw as word; gn++
- if !(g_ok && br_k < cont && cont < tot): return false
- exit_k = tot; fi_ex = 0xffffffff; ext_b = false; eg_ok = true; e_w word[6]; en = 0
+   w=wp[k] as uint;if w==0: continue
+   if gn==0&&eg_pn<16&&(w&0xffe0ffe0)==0xaa0003e0:
+    rd=w&31;rm=(w>>16)&31
+    if rd>=19&&rd<=28&&rm<8&&(cs_m&(1<<rd))!=0&&(mv_cs&(1<<rd))==0:
+     p_w[eg_pn]=w;eg_pn++;mv_cs|=1<<rd;mv_src|=1<<rm;mv_map[rd-19]=rm as byte;continue
+   if gn>=(if multi: 20 else: 8): return false
+   reg_test=(w&0x7e000000) in 0x34000000,0x36000000
+   if (w&0xff000010)==0x54000000||reg_test:
+    if reg_test:
+     r=w&31
+     if r>=19:
+      if (mv_cs&(1<<r))==0: return false
+      if !multi: w=(w&~31)|(mv_map[r-19] as uint)
+     g_rw|=1<<r
+    t=br_tgt9(k,w);if t<=(k as int)||(t as uint)>=tot||br_n>=6: return false
+    target=t as uint;while target<tot&&wp[target]==0: target++
+    if target>=tot: return false
+    br_idx[br_n]=gn;br_n++;g_w[gn]=w as word;gn++
+    if !multi {start=k+1;cont=target;break}
+    if start==tot: start=target
+    elif target!=start:
+     next=k+1;while next<tot&&wp[next]==0: next++
+     if next!=start||target<=start: return false
+     cont=target;break
+    continue
+   if is_non_fp_store10(w): return false
+   nw,rw=_guard_op(w,mv_cs,mv_src,0,mv_map[..],multi,ret_x1)
+   if nw==0: return false
+   g_rw|=rw;g_w[gn]=nw as word;gn++
+ if start>=cont||cont>=tot: return false
+ exit_k=_guard_prev(wp,start,cont);if exit_k>=cont: return false
+ fi_ex=fixups.len;ext_b=false;e_w word[8];en=0;e_clob=0
  trust:
-  p = cont
-  while p > br_k + 1:
-   p--; if wp[p] != 0 { exit_k = p; break }
-  if exit_k >= cont:
-   eg_ok = false
-  else:
-   ew = wp[exit_k] as uint
-   if ew == 0xd65f03c0:
-    eg_ok = true
-   elif ew == 0xd503201f:
-    want = sw + exit_k
-    for fi in sf..fixups.len:
-     fx = fixups.ptr[fi]
-     if fx.idx == want && (fx.kind == FX_FN || fx.kind == FX_RT) && fx.tail { fi_ex = fi; break }
-    if fi_ex == 0xffffffff: eg_ok = false
-   elif (ew & 0xfc000000) == 0x14000000:
-    t = br_tgt9(exit_k, ew)
-    if t < 0 || (t as uint) >= tot { ext_b = true } else { eg_ok = false }
-   else:
-    eg_ok = false
-  if eg_ok:
-   p = exit_k; while p > br_k + 1 { p--; if wp[p] != 0: break }
-   if p <= br_k || (wp[p] as uint) != ep_ldp:
-    eg_ok = false
-   else:
-    qi = cs_n
-    while qi > 0:
-     qi--; while p > br_k + 1 { p--; if wp[p] != 0: break }
-     if p <= br_k || (wp[p] as uint) != cs_w[qi] { eg_ok = false; break }
-    if eg_ok:
-     e_clob = 0
-     for k in (br_k + 1)..p:
-      w = wp[k] as uint; if w == 0: continue
-      if en >= 5 || w == 0xd503201f || w == 0xd65f03c0 || (w & 0x1c000000) == 0x14000000 || (w & 0x1f000000) == 0x10000000 { eg_ok = false; break }
-      iug, idg, iuf, idf, _ = cls9(w, 0, ret_x1)
-      if iug == 0xffffffff || (idg & 0x7ff80000) != 0 || (iug & (0x7ff80000 & ~mv_cs)) != 0 || ((iuf | idf) & 0x0000ff00) != 0 || is_sp_or_fp_op_sw(w) { eg_ok = false; break }
-      nw = w
-      for i..10:
-       if mv_map[i] < 8 && (iug & (1 << (19 + i))) != 0:
-        if (e_clob & (1 << (mv_map[i] as uint))) != 0 { eg_ok = false; break }
-        nw = rename_gpr9(nw, 19 + i, mv_map[i] as uint)
-        if nw == 0 { eg_ok = false; break }
-      if !eg_ok: break
-      e_clob |= idg; e_w[en] = nw as word; en++
-     e_w[en] = wp[exit_k]; en++
-  if eg_ok && gn + en + eg_pn <= cont:
+  ew=wp[exit_k] as uint
+  if ew==0xd503201f:
    for fi in sf..fixups.len:
-    idx = fixups.ptr[fi].idx
-    if idx >= sw && idx < sw + cont && fi != fi_ex { eg_ok = false; break }
-   for ti in st_tr..trap_brs.len:
-    oi = trap_brs.ptr[ti] >> 16
-    if oi >= sw && oi < sw + cont { eg_ok = false; break }
-   for k in cont..tot:
-    w = wp[k] as uint
-    if w == 0 || w == 0xd503201f || (w & 0x1c000000) != 0x14000000 || (w & 0xfc000000) == 0x94000000 || (w & 0xfffffc1f) == 0xd63f0000: continue
-    t = br_tgt9(k, w)
-    if t >= 0 && (t as uint) < cont { eg_ok = false; break }
-   if eg_ok:
-    bw = g_w[gn - 1] as uint; nd = en + 1
-    g_w[gn - 1] = (if (bw & 0x7e000000) == 0x36000000: (bw & 0xfff8001f) | ((nd & 0x3fff) << 5) else: (bw & 0xff00001f) | ((nd & 0x7ffff) << 5)) as word
-    if ext_b:
-     ew = e_w[en - 1] as uint; oo = (((ew & 0x03ffffff) << 38) as int) >> 38
-     no = oo + (exit_k as int) - ((gn + en - 1) as int)
-     e_w[en - 1] = ((ew & 0xfc000000) | ((no as uint) & 0x03ffffff)) as word
-    if fi_ex != 0xffffffff: fixups.ptr[fi_ex].idx = sw + gn + en - 1
-    for q..gn: wp[q] = g_w[q]
-    for q..en: wp[gn + q] = e_w[q]
-    for q..eg_pn: wp[gn + en + q] = p_w[q] as word
-    for q in (gn + en + eg_pn)..cont: wp[q] = 0
-    return true
- false
+    fx=fixups.ptr[fi]
+    if fx.idx==sw+exit_k&&(fx.kind in FX_FN,FX_RT)&&fx.tail {fi_ex=fi;break}
+   if fi_ex==fixups.len: return false
+  elif (ew&0xfc000000)==0x14000000:
+   t=br_tgt9(exit_k,ew);if t>=0&&(t as uint)<tot: return false
+   ext_b=true
+  elif ew!=0xd65f03c0: return false
+  p=_guard_prev(wp,start,exit_k);if p>=exit_k||(wp[p] as uint)!=ep_ldp: return false
+  for i..cs_n:
+   p=_guard_prev(wp,start,p);if p>=exit_k||(wp[p] as uint)!=cs_w[cs_n-1-i]: return false
+  for k in start..p:
+   w=wp[k] as uint;if w==0: continue
+   if en>=(if multi: 7 else: 5): return false
+   nw,rw=_guard_op(w,mv_cs,0,e_clob,mv_map[..],multi,ret_x1)
+   if nw==0: return false
+   g_rw|=rw;e_clob|=rw;e_w[en]=nw as word;en++
+  e_w[en]=wp[exit_k];en++
+ pre_w word[4];pre_n=0
+ if multi:
+  used=g_rw|mv_src
+  for i..10:
+   sr=mv_map[i] as uint
+   if sr>=8||(g_rw&(1<<sr))==0: continue
+   tr=31
+   for r in [14,15,16,17,10,11,12]:
+    if (used&(1<<r))==0 {tr=r;break}
+   if tr==31||pre_n>=4: return false
+   used|=1<<tr;pre_w[pre_n]=(0xaa0003e0|(sr<<16)|tr) as word;pre_n++;mv_map[i]=tr as byte
+   trust:
+    for q in pn..eg_pn:
+     if (p_w[q]&31)==19+i: p_w[q]=0xaa0003e0|(tr<<16)|(19+i)
+  for q..(gn+en-1):
+   nw=(if q<gn: g_w[q] else: e_w[q-gn]) as uint
+   for i..10:
+    if mv_map[i]<19:
+     nw=rename_gpr9(nw,19+i,mv_map[i] as uint);if nw==0: return false
+   if q<gn: g_w[q]=nw as word else: e_w[q-gn]=nw as word
+ prologue=pre_n+gn+en
+ if prologue+eg_pn>cont: return false
+ for fi in sf..fixups.len:
+  idx=fixups[fi].idx
+  if idx>=sw&&idx<sw+cont&&fi!=fi_ex: return false
+ for ti in st_tr..trap_brs.len:
+  oi=trap_brs[ti]>>16
+  if oi>=sw&&oi<sw+cont: return false
+ for k in cont..tot:
+  t=br_tgt9(k,trust {wp[k] as uint})
+  if t>=0&&(t as uint)<cont: return false
+ for bi..br_n:
+  gi=br_idx[bi];bw=g_w[gi] as uint;nd=gn-gi
+  if bi+1==br_n: nd+=en
+  mask=if (bw&0x7e000000)==0x36000000: 0xfff8001f else: 0xff00001f
+  g_w[gi]=((bw&mask)|(nd<<5)) as word
+ if ext_b:
+  delta=br_tgt9(exit_k,e_w[en-1] as uint)-((prologue-1) as int)
+  if !fits26(delta): return false
+  e_w[en-1]=(0x14000000|((delta as uint)&0x03ffffff)) as word
+ if fi_ex!=fixups.len: fixups[fi_ex].idx=sw+prologue-1
+ trust:
+  for q..pre_n: wp[q]=pre_w[q]
+  for q..gn: wp[pre_n+q]=g_w[q]
+  for q..en: wp[pre_n+gn+q]=e_w[q]
+  for q..eg_pn: wp[prologue+q]=p_w[q] as word
+  for q in (prologue+eg_pn)..cont: wp[q]=0
+ true
 
 _peep_cold_sw_body(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec<uint>, sw, body, tot, sf, st_tr, in_arg_m uint, ret_x1, has_br bool, cfg_nb *uint, tp_br *uint) bool uses alloc mem:
  wp = trust { (words.ptr as uint + sw * 4) as *word }
@@ -290,9 +311,8 @@ _peep_cold_sw_body(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pm
     sw_ok = false
  if sw_ok && _cold_sw_apply(words, fixups, trap_brs, pmp, sw, body, tot, sf, st_tr, pb_r, cs0, cs_n, cs_m, ep_ldp, in_arg_m, p_w.ptr, cs_w.ptr, is_cs_only, has_fp, ret_x1, cfg_nb, tp_br):
   return true
- if _try_entry_guard_sw(words, fixups, trap_brs, sw, body, tot, sf, st_tr, pn, cs_n, cs_m, ep_ldp, p_w.ptr, cs_w.ptr, ret_x1):
-  return true
- has_br && a64_opt14.peep_multi_guard_sw(words, fixups, trap_brs, sw, body, tot, sf, st_tr, pn, cs_n, cs_m, ep_ldp, p_w.ptr, cs_w.ptr, ret_x1)
+ if _try_entry_guard_sw(words,fixups,trap_brs,sw,body,tot,sf,st_tr,pn,cs_n,cs_m,ep_ldp,p_w.ptr,cs_w.ptr,ret_x1,multi=false): return true
+ has_br&&_try_entry_guard_sw(words,fixups,trap_brs,sw,body,tot,sf,st_tr,pn,cs_n,cs_m,ep_ldp,p_w.ptr,cs_w.ptr,ret_x1,multi=true)
 
 /// Post-emit cold-block shrink-wrapping: zero-array prologue pre-filter + cold-block / entry-guard rewrite.
 pkg peep_cold_call_sw(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec<uint>, sw, body, sf, st_tr uint, has_jtab, ret_x1 bool, cfg_nb *uint, has_br bool, in_arg_m uint, tp_br *uint) bool uses alloc mem:
@@ -306,3 +326,15 @@ pkg peep_cold_call_sw(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>,
  if w0 == 0 || !((has_br && (w0 & 0xffc07fff) == 0xa9807bfd) || (w0 & 0xffc07fff) == 0xa98053f3 || w0 == 0xf81f0ff3):
   return false
  _peep_cold_sw_body(words, fixups, trap_brs, pmp, sw, body, tot, sf, st_tr, in_arg_m, ret_x1, has_br, cfg_nb, tp_br)
+
+test "A64 relocating a guard exit preserves the signed branch range":
+ for extra..2:
+  use code=vec.zeros<word>(5)
+  code[0]=0xa9bf7bfd;code[1]=0xb4000060;code[2]=0xa8c17bfd
+  // Moving the branch from word 3 to word 1 adds two to its displacement.
+  code[3]=0x15fffffd+(extra as word);code[4]=0xd65f03c0
+  use fx=Vec<Fixup>{};use traps=Vec<uint>{};use cfg=Vec<uint>{}
+  nb=0;targets uint[1]
+  moved=peep_cold_call_sw(&code,&fx,&traps,&cfg,0,1,0,0,false,false,&nb,true,0,targets.ptr)
+  if extra==0: assert(moved&&code[1]==0x15ffffff)
+  else: assert(!moved&&code[0]==0xa9bf7bfd&&code[3]==0x15fffffe)
