@@ -185,14 +185,17 @@ on_realloc_inplace(vm *Vm,ci,p,old_len,new_len uint) uses alloc mem:
 
 _report_alias(vm *Vm,reason str,addr uint,conflict_tag uint=0) uses alloc:
  if vm.stderr.len+256 <=MAX_OUT:
-  vm.stderr.push("[interp] ALIAS VIOLATION (");vm.stderr.push(reason)
-  vm.stderr.push(") at ");interp_dpor.push_hex(&vm.stderr,addr)
+  out=vm.stderr.take()
+  out.push("[interp] ALIAS VIOLATION (");out.push(reason)
+  out.push(") at ");interp_dpor.push_hex(&out,addr)
   if vm.cur_fn!=NO&&vm.cur_fn < vm.sm.fns.len:
-   vm.stderr.push(" in ");vm.stderr.push(vm.sm.fns[vm.cur_fn].name)
+   out.push(" in ");out.push(vm.sm.fns[vm.cur_fn].name)
   if conflict_tag!=0&&vm.borrows!=0:
    cf=_bs(vm).tags[conflict_tag].fn_id as uint
-   if cf < vm.sm.fns.len {vm.stderr.push(" (prot from ");vm.stderr.push(vm.sm.fns[cf].name);vm.stderr.push_byte(')')}
-  vm.stderr.push_byte('\n')
+   if cf < vm.sm.fns.len {out.push(" (prot from ");out.push(vm.sm.fns[cf].name);out.push_byte(')')}
+  out.push_byte('\n')
+  drop_val(&vm.stderr)
+  vm.stderr=out
  trap(vm,TRAP_ALIAS)
 
 _is_anc(tags const *Vec<TagRec>,anc,node uint) bool:
