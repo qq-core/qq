@@ -1,5 +1,5 @@
 /// Marshal AArch64 extern calls using the target C calling convention.
-import a64_asm.*; import a64_gen.*; import tys.*
+import a64_asm.*;import a64_gen.*;import tys.*
 
 struct Value:
  size,align,fp_size uint
@@ -27,7 +27,7 @@ _value(sm *Sema,ty uint) Value:
  fp_size=if !scalar||sm.is_float(ty): _hfa_width(sm,ty) else: 0
  Value{=size align=sm.ty_align(ty) =fp_size =scalar indirect=fp_size==0&&size > 16}
 
-struct Layout: gp, fp, stack uint
+struct Layout: gp,fp,stack uint
 
 Layout.place(v Value,linux bool) (uint,bool):
  size=if v.indirect: 8 else: v.size
@@ -44,7 +44,7 @@ Layout.place(v Value,linux bool) (uint,bool):
  floor=if round_slot: 8 else: v.fp_size
  align=if v.indirect||floor > v.align: floor else: v.align
  off=pool.align_u(stack,align);stack=off+(if round_slot: pool.align_u(size,8) else: size)
- (off, true)
+ (off,true)
 
 struct Arg:
  v Value
@@ -52,19 +52,21 @@ struct Arg:
  spill bool
 
 _stage(g *AGen,ei ExprInfo,ex ast.Expr,args *Vec<Arg>):
- // Evaluate in source order and take a copy before evaluating later arguments.
+ // Evaluate in source order. Copy each nonempty value before evaluating the next argument.
  for i..ex.ival:
   pi=g.sm.arg_slot(ei.ord_s,ei.ord_n,i)
-  arg=args[pi];v=arg.v;slot=alloc_tmp(g,pool.align_u(v.size,8))
+  arg=args[pi];v=arg.v;slot=if v.size==0: 0 else: alloc_tmp(g,pool.align_u(v.size,8))
   if !v.scalar&&!v.indirect&&v.fp_size==0&&(v.size & 7)!=0:
    st64_fp(g,31,slot+(v.size & ~7))
   a64_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+i].val,arg.ty,0)
+  if v.size==0: continue
   if v.scalar: st64_fp(g,0,slot)
   else: a64_opt4.emit_copy_fp_dst(g,slot,0,v.size)
   args[pi].slot=slot
 
 _load_arg(g *AGen,arg Arg):
  v=arg.v;slot=arg.slot;loc=arg.loc
+ if v.size==0: return
  if arg.spill:
   if v.scalar:
    size=if g.is_linux: 8 else: v.size
@@ -90,6 +92,9 @@ _finish(g *AGen,ty,dst,slot uint,v Value):
   if v.fp_size!=0: g.a.fmov_from(v.fp_size==8,0,0)
   elif ty!=T_VOID: norm_reg(g,0,ty)
   return
+ if v.size==0:
+  if dst==0: fp_addr(g,0,slot)
+  return
  if !v.indirect:
   if v.fp_size!=0:
    ty=if v.fp_size==8: T_U64 else: T_U32
@@ -112,11 +117,66 @@ pkg emit(g *AGen,ex ast.Expr,ei ExprInfo,xid,dst uint):
  _stage(g,ei,ex,&args)
  ret=_value(g.sm,xe.ret)
  // A fresh indirect result slot keeps argument storage live until the call returns.
- slot=if ret.scalar: 0 else: alloc_tmp(g,pool.align_u(ret.size,8))
+ slot=if ret.scalar||(ret.size==0&&dst!=0): 0 else: alloc_tmp(g,pool.align_u(ret.size,8))
  stack=pool.align_u(layout.stack,16)
  if stack!=0: reserve_stack(&g.a,stack,g.is_linux)
  for arg in args: _load_arg(g,arg)
  if ret.indirect: fp_addr(g,8,slot)
- i = g.a.reserve(); g.a.add_fix(FX_EXT, i, xid, 0, false)
+ i=g.a.reserve();g.a.add_fix(FX_EXT,i,xid,0,false)
  if stack!=0: g.a.add_sub_const(SP,SP,stack,X16,false)
  _finish(g,xe.ret,dst,slot,ret)
+
+_test_gen(sm *Sema) AGen:
+ AGen{=sm a=asm_with_cap(16) ro_map=map.str_new() frameless=true}
+
+_test_empty_stage(sm *Sema,order uint):
+ g=_test_gen(sm)
+ use args=vec.with_cap<Arg>(2)
+ for i..2: args.push(Arg{ty=T_U8})
+ _stage(&g,ExprInfo{ord_s=order ord_n=2},ast.Expr{ival=2},&args)
+ assert(g.a.pos()==2&&g.a.words[0]==0xd28000e0&&g.a.words[1]==0xd2800160)
+ assert(g.tcur==0&&!g.used_fp)
+
+test "empty AArch64 extern arguments still evaluate in source order":
+ ctx=ast.ctx_new()
+ ctx.exprs.push(ast.Expr{kind=ast.EK_CHAR ival=7})
+ ctx.exprs.push(ast.Expr{kind=ast.EK_CHAR ival=11})
+ ctx.cargs.push(ast.CallArg{val=0})
+ ctx.cargs.push(ast.CallArg{val=1})
+ sm=sema_new(&ctx)
+ for i..2: sm.einfo.push(ExprInfo{ty=T_U8})
+ // The parameter-to-argument and argument-to-parameter maps both reverse the pair.
+ order=sm.tids.len
+ for i in [1,0,1,0]: sm.tids.push(i)
+ _test_empty_stage(&sm,order)
+
+_test_empty_arg(sm *Sema):
+ g=_test_gen(sm)
+ v=Value{align=8}
+ for mode..2:
+  g.is_linux=mode==1
+  for start in [0,8]:
+   layout=Layout{gp=start fp=8 stack=16}
+   loc,spill=layout.place(v,g.is_linux)
+   _load_arg(&g,Arg{=v slot=8 =loc =spill})
+   assert(layout.gp==start&&layout.fp==8&&layout.stack==16)
+ assert(g.a.pos()==0&&!g.used_fp)
+
+test "empty AArch64 extern arguments consume no register or stack slot":
+ ctx=ast.ctx_new()
+ sm=sema_new(&ctx)
+ _test_empty_arg(&sm)
+
+_test_empty_result(sm *Sema):
+ g=_test_gen(sm)
+ v=Value{align=8}
+ _finish(&g,0,16,8,v)
+ assert(g.a.pos()==0&&!g.used_fp)
+ _finish(&g,0,0,8,v)
+ // add x0, x29, #8
+ assert(g.a.pos()==1&&g.a.words[0]==0x910023a0)
+
+test "empty AArch64 extern results only materialize a requested address":
+ ctx=ast.ctx_new()
+ sm=sema_new(&ctx)
+ _test_empty_result(&sm)
