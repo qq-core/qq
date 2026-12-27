@@ -32,6 +32,7 @@ struct Walk:
  usage ?*Usage
  payloads ?*err_runtime.Sites
  lint_paths bool
+ stmt_ids,expr_ids ?*Vec<uint>
 
 // A single reachable function value is a dispatch hint. Foreign pointers still need a fallback.
 pkg candidate(callbacks const *Vec<uint>, ty uint) uint:
@@ -106,6 +107,7 @@ _walk_ss(w *Walk, s, n uint) bool:
  if w.current != 0: if u = w.usage: u.costs[w.current - 1].stmts += n
  for i..n:
   sid = ctx.ids[s + i]; st = ctx.stmts[sid]; k = st.kind
+  if ids=w.stmt_ids: ids.push(sid)
   if sites=w.payloads: sites.statement(sm,if w.current==0: NO else: w.current-1,sid)
   if u = w.usage:
    if k == SK_ASSIGN && (st.b in AO_DIV, AO_REM): u.divide = true
@@ -163,6 +165,7 @@ _walk_e(w *Walk, id uint) bool:
    ii = sm.iimpls[ei.iface_impl]
    for k..ii.fids_n: _mark_fn(w, sm.tids[ii.fids_s + k])
  if k <= EK_DOTIDENT: return false
+ if k in EK_TRY,EK_CATCH,EK_LAMBDA: if ids=w.expr_ids: ids.push(id)
  if u = w.usage:
   if k == EK_BINARY && (ex.a in BO_DIV, BO_REM): u.divide = true
   elif k == EK_CATCH: u.catches = true

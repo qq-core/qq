@@ -1,0 +1,37 @@
+/// Native test probes index a per-process bitmap. Atomic byte stores let
+/// concurrent calls record the same site without a lock or a counter.
+import cgen.*
+
+pkg runtime(g *CGen,n uint) uses alloc mem:
+ w(g,"#include <stdatomic.h>\n#define QQ_COV_N ")
+ wu(g,n)
+ w(g,"u\nstatic _Atomic unsigned char qq_cov[QQ_COV_N+1];\n")
+ w(g,"static inline void qq_hit(size_t i){atomic_store_explicit(&qq_cov[i],1,memory_order_relaxed);}\n")
+ w(g,"static int qq_cov_save(const char *path){\n")
+ w(g," FILE *f=fopen(path,\"wbx\");if(!f)return 0;\n")
+ w(g," unsigned char buf[4096];int ok=fwrite(\"QQC1\",1,4,f)==4;\n")
+ w(g," for(size_t i=0;ok&&i<QQ_COV_N;){\n")
+ w(g,"  size_t n=QQ_COV_N-i;if(n>sizeof buf)n=sizeof buf;\n")
+ w(g,"  for(size_t j=0;j<n;j++)buf[j]=atomic_load_explicit(&qq_cov[i+j],memory_order_relaxed);\n")
+ w(g,"  ok=fwrite(buf,1,n,f)==n;i+=n;\n")
+ w(g," }\n return fclose(f)==0&&ok;\n}\n")
+
+pkg hit(g *CGen,id uint) uses alloc mem:
+ if id==ast.NO: return
+ w(g,"qq_hit(");wu(g,id);w(g,");\n")
+
+// Lowering can append synthetic functions, statements and expressions.
+pkg probe(g *CGen,ids const []uint,index uint) uses alloc mem:
+ if index<ids.len: hit(g,ids[index])
+
+pkg errors(g *CGen,plan const *cli_cov.Plan,eid,rt uint) uses alloc mem:
+ if eid>=plan.errors.len: return
+ group=plan.errors[eid]
+ if group.count==0: return
+ w(g,"switch(");w_tm(g,rt);w(g,".e){\n")
+ for j..group.count:
+  id=group.start+j
+  w(g,"case ");wu(g,pool.fnv1a_32(plan.sites[id].error));w(g,"U:")
+  hit(g,id)
+  w(g,"break;\n")
+ w(g,"}\n")

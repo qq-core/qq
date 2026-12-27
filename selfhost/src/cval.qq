@@ -294,12 +294,12 @@ _emit_expr(g *CGen, eid uint) uses alloc mem:
     else { ew_tm(g, ot); ew(g, ".v") }
    return
   if !ii.fallible { emit_expr(g, ex.a); emit_expr_acts(g, eid); return }
-  m = g.eb.len; emit_expr(g, ex.a); rt = next_tmp(g)
-  w(g, "qqr_"); wu(g, ii.ty); wb(g, ' '); w_tm(g, rt); wb(g, '='); eb_flush(g, m); w(g, ";\nif("); w_tm(g, rt); w(g, ".e!=0U){\n")
+  rt=ccatch.result(g,eid,ex.a,ii.ty)
+  w(g,"if(");w_tm(g,rt);w(g,".e!=0U){\n")
   cbody.emit_fail_rt(g,rt,ex.file,ex.line);w(g,"}\n");emit_expr_acts(g,eid)
   if ii.ty != T_VOID { ew_tm(g, rt); ew(g, ".v") }
   return
- if k == EK_CATCH { _emit_catch(g, ex, ei); return }
+ if k == EK_CATCH { ccatch.emit(g,eid,ex,ei); return }
  if k == EK_COALESCE { cgen_opt.emit_coalesce(g, ex.a, ex.b, ei.ty); return }
  ewb(g, '0')
 
@@ -443,43 +443,6 @@ _emit_in(g *CGen, ex Expr):
   else { w_tm(g, tv); w(g, "=="); eb_flush(g, mi) }
   w(g, ")"); w_tm(g, tm); w(g, "=true;\n}\n")
  ew_tm(g, tm)
-
-_emit_catch(g *CGen, ex Expr, ei ExprInfo):
- ii = g.sm.einfo[ex.a]
- if !ii.fallible { emit_expr(g, ex.a); return }
- m = g.eb.len; emit_expr(g, ex.a); rt = next_tmp(g)
- w(g, "qqr_"); wu(g, ii.ty); wb(g, ' '); w_tm(g, rt); wb(g, '='); eb_flush(g, m); w(g, ";\n")
- if ei.fallible && !ex.flag:
-  res = next_tmp(g)
-  w(g, "qqr_"); wu(g, ii.ty); wb(g, ' '); w_tm(g, res); wb(g, '='); w_tm(g, rt); w(g, ";\nif("); w_tm(g, rt); w(g, ".e!=0U){\n")
-  ork = if ei.r4 == 0 && ii.ty != T_VOID: 3 else: 0
-  for i..ex.c:
-   ai = ex.b + i; ca = g.sm.ctx.carms[ai]
-   if i > 0: w(g, "else ")
-   if ca.tag_n != 0: cbody.emit_catch_cond(g, rt, ca)
-   wb(g, '{'); w_tm(g, res); w(g, ".e=0U;"); cbody.emit_catch_bind(g, rt, ai); cbody.emit_block_val(g, ca.b_s, ca.b_n, ork, res, ii.ty); wb(g, '}')
-   if ca.tag_n == 0: break
-  w(g, "}\n"); ew_tm(g, res); return
- out_id = NO; ork = 0
- if ii.ty != T_VOID:
-  out_id = next_tmp(g); ork = 2
-  w(g, cty(g, ii.ty)); wb(g, ' '); w_tm(g, out_id); w(g, "={0};\nif("); w_tm(g, rt); w(g, ".e==0U){"); w_tm(g, out_id); wb(g, '='); w_tm(g, rt); w(g, ".v;}\nelse{\n")
- else { w(g, "if("); w_tm(g, rt); w(g, ".e!=0U){\n") }
- has_w = false; ark = if ei.r4 == 0: ork else: 0
- for i..ex.c:
-  ai = ex.b + i; ca = g.sm.ctx.carms[ai]
-  if i > 0: w(g, "else ")
-  if ca.tag_n != 0: cbody.emit_catch_cond(g, rt, ca)
-  wb(g, '{'); cbody.emit_catch_bind(g, rt, ai); cbody.emit_block_val(g, ca.b_s, ca.b_n, ark, out_id, ii.ty); wb(g, '}')
-  if ca.tag_n == 0 { has_w = true; break }
- if !has_w:
-  if ex.c > 0: w(g, "else ")
-  w(g, "{\n")
-  if ex.flag: cbody.emit_fail_rt(g,rt,ex.file,ex.line)
-  else: cgen_trap.raise_trap(g,0x11,ex.file,ex.line)
-  w(g, "}\n")
- w(g, "}\n")
- if out_id != NO: ew_tm(g, out_id)
 
 reassoc_scan(g *CGen, eid, lid, d uint) uint:
  if d >= 16: return 0

@@ -2,6 +2,7 @@
 
 import cli_aux.*; import doc_compact; import pkg_link; import pkg_link_stage.*; import pool.*
 struct Flags:
+ coverage cli_coverage_flags.Options
  target, opt, out, hdr_out, def_out, filter, affected, receipt str
  debug trap_table.Options
  release,unchecked,has_out,emit_hdr,emit_def,timings,fail_only,as_json,diff,trace,has_tgt,warn_leaks bool
@@ -24,10 +25,7 @@ main() int uses io alloc mem sync net state:
   help.usage(); return 0
  if cmd in "-V","--version","version" { io.print("qq "); io.println(qq_version()); return 0 }
  if cmd == "api": return help.cmd_help(cmd)
- for hi in 2..n:
-  ha = os.argv(hi)
-  if ha == "--": break
-  if ha in "-h","--help": return help.cmd_help(cmd)
+ if help_commands.requested(cmd,2,n): return help.cmd_help(cmd)
  if entry=help_commands.lookup(cmd): return entry.run(2,n)
  io.eprint("qq: unknown command '"); io.eprint(cmd); io.eprintln("'")
  help.usage(true)
@@ -105,6 +103,8 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif allow_out && str.starts_with(a, "--emit-def="):
    if a.len <= 11 { _ = err_arg(sub, "--emit-def"); fl.target = "ERR"; return fl }
    fl.emit_def = true; fl.def_out = a[11..]
+  elif is_test && cli_coverage_flags.is_option(a):
+   if !cli_coverage_flags.parse(&fl.coverage,a,&i,n) { fl.target="ERR"; return fl }
   elif is_test && a=="--affected":
    if fl.affected.len>0 || i+1>=n || os.argv(i+1).len==0 || str.starts_with(os.argv(i+1),"-"):
     io.eprintln("qq test: expected one symbol after --affected")
@@ -192,7 +192,7 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
 _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,unchecked bool,out str,
  exports const []str,link_dirs const []str,link_libs const []str,groups const []SourceGroup,stage_root str,
  trace bool=false,runner ?*str=none,simd bool=false,debug ?trap_table.Options=none,reuse bool=false,
- verify_out bool=false,link ?const *pkg_link.Direct=none) int:
+ verify_out bool=false,link ?const *pkg_link.Direct=none,coverage ?const *cli_cov.Plan=none) int:
  opts=debug ??trap_table.Options{}
  if receipt.is_native(tgt):
   use files=vec.new<str>()
@@ -217,10 +217,10 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
    if (*path).len == 0: return 1
   return 0
  if tgt in "c11","native":
-  c_src=cgen.emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.detailed(),opts.strip,opts.symbols())
+  c_src=cgen.emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.detailed(),opts.strip,opts.symbols(),coverage=coverage)
   if tgt == "c11": return if write_file_out(out, c_src, false): 0 else: 1
   return c_link.native(sp,c_src,out,opt,_mac_host(),_win_host(),link_dirs,link_libs,groups,stage_root,
-   trace,opts.symbols(),release,reuse)
+   trace||coverage!=none,opts.symbols(),release,reuse)
  io.eprint("qq: unsupported target "); io.eprintln(tgt)
  2
 _write_wasm_runner(sp *Pool, wasm_p str, is_test, is_web, trace bool, features *wasm_web_features.Features) str:
@@ -341,11 +341,6 @@ _cmd_compile(cmd str,st,n uint) int:
  if js_p.len>0: _=remove_file(js_p)
  rc
 
-_exec_test_idx(wasm,redirect bool,runner,bin,js_p,idx_s str) int:
- if wasm { av str[3] = ["node", js_p, idx_s]; return interp_rt.exec_child(av,redirect) }
- if runner.len>0 { av str[3] = [runner, bin, idx_s]; return interp_rt.exec_child(av,redirect) }
- av str[2] = [bin, idx_s]; interp_rt.exec_child(av,redirect)
-
 _test_path(sm const *tys.Sema,fid uint,root str) str: if sm.fns[fid].module==0: root else: sm.ctx.files[sm.fns[fid].file].path
 
 _cmd_test(st,n uint,cmd str) int:
@@ -356,6 +351,9 @@ _cmd_test(st,n uint,cmd str) int:
  if cmd=="d": fl.diff=true
  if fl.affected.len>0 && fl.files.len>1 { io.eprintln("qq test --affected: specify one root file"); return 2 }
  if fl.target=="ERR": return 2
+ if fl.coverage.enabled && !fl.has_tgt: fl.target="native"
+ compatible=!fl.doc_tests && !fl.diff && !fl.trace && fl.interleave==0 && !fl.strict_borrows
+ if !cli_coverage_flags.validate(&fl.coverage,fl.target,compatible,!fl.freestanding): return 2
  if fl.verify_out&&(!fl.has_tgt||!receipt.is_native(fl.target)||fl.doc_tests||fl.trace):
   io.eprintln("qq test: --verify-output requires a direct native -t target without --doc or --trace")
   return 2
@@ -370,7 +368,8 @@ _cmd_test(st,n uint,cmd str) int:
  wasm = _is_wasm(fl.target) || _is_web(fl.target)
  use_interp = fl.target == "interp"
  runner = if wasm || use_interp: "" else: source_path.linux_cross_runner(&paths,fl.target,_mac_host(),_win_host())
- reuse = !fl.trace && !check_cache.disabled(fl.no_cache)
+ use report=cli_coverage_report.new()
+ reuse=!fl.coverage.enabled&&!fl.trace&&!check_cache.disabled(fl.no_cache)
  diff_tgt = if fl.trace: "" elif fl.target == "native": (if _mac_host(): "aarch64" else: "") else: "native"
  link_target=if fl.diff&&diff_tgt=="native": "native" else: fl.target
  if !_check_link_flags("test",link_target,&fl): return 2
@@ -382,6 +381,11 @@ _cmd_test(st,n uint,cmd str) int:
  for fi..test_files.len:
   fpath = test_files[fi]
   if check_paths && fs.is_file(fpath) && source_path.duplicate(&paths,&roots,fpath): continue
+  use coverage=cli_cov.new()
+  // A failed test can report valid hits. A root that failed before the first case cannot.
+  before=failed
+  started=false
+  defer: if !started&&failed>before: report.complete=false
   ctx = ast.ctx_new(); defer close_ctx_srcs(&ctx)
   one = vec.with_cap<str>(1); one.push(fpath)
   lok = load.load_files(&ctx, &one, true); one.close()
@@ -396,6 +400,8 @@ _cmd_test(st,n uint,cmd str) int:
    if fl.as_json: cli_test_output.push_case(&jb, &jcnt, fpath, if ctx.errs > 0: "<check>" else: "<compile>", false, false)
    else { io.print("  FAIL  "); io.print(fpath); io.println(if ctx.errs > 0: "  [check error]" else: "  [compile error]") }
    continue
+  if fl.coverage.enabled: report.prepare(&coverage,&sm)
+  defer: if fl.coverage.enabled: report.merge(&coverage)
   // Diagnose the symbol even on an empty selection. Build the graph at the first candidate.
   pending=0
   if fl.affected.len>0:
@@ -408,20 +414,11 @@ _cmd_test(st,n uint,cmd str) int:
     if fl.as_json: cli_test_output.push_case(&jb,&jcnt,fpath,"<affected>",false,false)
     if ws.issue.len>0: break
     continue
-  // Only --affected follows imports. The drivers number retained tests in order.
-  use depth=vec.new<uint>()
   use cases=vec.new<uint>()
-  use interp_bitmap = cell.new(vec.new<byte>())
-  for i..sm.fns.len:
-   f = &sm.fns[i]
-   if !f.is_test: continue
-   if (f.module==0 || (!fl.workspace && fl.affected.len>0)) && (fl.filter.len==0 || str.contains(f.name,fl.filter)):
-    if pending!=0 { impact.affected(&sm,pending,&depth); pending=0 }
-    if depth.len==0 || depth[i]!=ast.NO { cases.push(i); continue }
-   sm.fns[i].is_test=false
-  run_main = fl.trace && cases.len == 0 && fl.filter.len == 0 && fl.affected.len == 0 && sm.main_fn != ast.NO && sm.fns[sm.main_fn].module == 0
-  if run_main: cases.push(sm.main_fn)
+  run_main=cli_test_cases.select(&sm,&fl,pending,&cases)
   if cases.len==0: continue
+  use interp_bitmap = cell.new(vec.new<byte>())
+  report.selected+=cases.len
   use sp=pool_new()
   use dirs=vec.new<str>()
   use libs=vec.new<str>()
@@ -446,24 +443,24 @@ _cmd_test(st,n uint,cmd str) int:
     continue
   if !run_main: test_hooks.install(&sm,!wasm)
   drop_emit.materialize_views(&sm)
-  bin = tmp_path(&sp, "tst", if wasm: ".wasm" elif _win_host(): ".exe" else: "")
+  bin=if use_interp: "" else: tmp_path(&sp,"tst",if wasm: ".wasm" elif _win_host(): ".exe" else: "")
   js_p = ""; dbin = ""; tr_p = if fl.trace: tmp_path(&sp, "trc", ".bin") else: ""
   entry_id = if run_main: sm.main_fn else: ast.NO
   bok=if use_interp: true else: _emit_target(&sp,&sm,entry_id,target,"0",fl.release,!run_main,fl.unchecked,
    bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,reuse=reuse,
-   verify_out=fl.verify_out,link=&direct)==0
+   verify_out=fl.verify_out,link=&direct,coverage=if fl.coverage.enabled: &coverage else: none)==0
   if bok&&fl.diff&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
    if _emit_target(&sp,&sm,ast.NO,compare,"0",fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
     stage_root,reuse=reuse,link=&direct)!=0: bok=false
+  defer: cli_test_cases.cleanup(bin,js_p,dbin,tr_p,stage_root)
   if !bok:
    total += cases.len; failed += cases.len
    for ti..cases.len:
     if fl.as_json: cli_test_output.push_case(&jb, &jcnt, _test_path(&sm,cases[ti],fpath), sm.fns[cases[ti]].name, false,false)
     elif ti == 0 { io.print("  FAIL  "); io.print(fpath); io.println("  [compile error]") }
-   if !use_interp { _ = remove_file(bin) }; if js_p.len > 0 { _ = remove_file(js_p) }; if dbin.len > 0 { _ = remove_file(dbin) }; if tr_p.len > 0 { _ = remove_file(tr_p) }
-   pkg_link.cleanup_stage(stage_root)
    continue
+  started=true
   for ti..cases.len:
    total++
    fid=cases[ti]; idx_s=fmt_u(&sp,ti)
@@ -474,9 +471,10 @@ _cmd_test(st,n uint,cmd str) int:
    elif use_interp:
     if res=interp.test_fn(&sm,fid,fl.as_json,fl.release,fl.interleave,fl.strict_borrows,&fail_d,&interp_bitmap): ok=res
     else { skipped=true; ok=true }
-   else: ok=_exec_test_idx(wasm,fl.as_json,runner,bin,js_p,idx_s)==0
+   elif fl.coverage.enabled: ok=cli_test_cases.run_covered(&report,&coverage,&sp,bin,idx_s,fl.as_json)
+   else: ok=cli_test_cases.exec_idx(wasm,fl.as_json,runner,bin,js_p,idx_s)==0
    if !fl.trace && ok && fl.diff:
-    if compare.len>0: ok=_exec_test_idx(false,fl.as_json,"",dbin,"",idx_s)==0
+    if compare.len>0: ok=cli_test_cases.exec_idx(false,fl.as_json,"",dbin,"",idx_s)==0
     if ok&&!use_interp: ok=interp.test_fn(&sm,fid,fl.as_json,fl.release,fl.interleave,fl.strict_borrows,&fail_d,&interp_bitmap) ?? true
    if !ok { failed++; skipped=false }
    elif skipped: skips++
@@ -487,10 +485,11 @@ _cmd_test(st,n uint,cmd str) int:
     io.print(_test_path(&sm,fid,fpath)); io.print(" :: \""); io.print(sm.fns[fid].name)
     if !ok && fail_d.len > 0 { io.print("\"  ["); io.print(fail_d.as_str()); io.println("]") } else: io.println("\"")
     if div.diverged: diff_trace.print_div(&sm, &div)
-  if !use_interp { _ = remove_file(bin) }; if js_p.len > 0 { _ = remove_file(js_p) }; if dbin.len > 0 { _ = remove_file(dbin) }; if tr_p.len > 0 { _ = remove_file(tr_p) }
-  pkg_link.cleanup_stage(stage_root)
  if fl.workspace && fl.affected.len>0 && !matched && failed==0:
-  total++; failed++
+  total++; failed++; report.complete=false
   _=query_error(fl.affected,"function not found",false)
   if fl.as_json: cli_test_output.push_case(&jb,&jcnt,fl.files[0],"<affected>",false,false)
- cli_test_output.finish(&jb,total,failed,skips,fl.as_json,fl.fail_only)
+ use extra=str.buf_new()
+ coverage_ok=report.finish(&fl.coverage,fl.as_json,&extra)
+ status=cli_test_output.finish(&jb,total,failed,skips,fl.as_json,fl.fail_only,extra.as_str())
+ if coverage_ok: status else: 1

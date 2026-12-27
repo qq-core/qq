@@ -1,0 +1,164 @@
+/// Aggregate native test coverage sites across driver processes and roots.
+import pool.*;import std/sort;import cli_cov.*
+
+pkg struct Counts:
+ hit,total uint
+
+pkg struct Report:
+ sites Vec<Site>
+ storage Pool
+ interned,paths map.StrMap
+ strings,files Vec<str>
+ complete bool
+ selected uint
+
+pkg new() Report: Report{storage=pool_new(),interned=map.str_new(),paths=map.str_new(),complete=true}
+
+pkg Report.close() uses alloc:
+ sites.close();interned.close();paths.close();strings.close();files.close();storage.close()
+
+Report._intern(s str) uint uses alloc:
+ if n=interned.get(s): return n
+ saved=storage.dup(s)
+ index=strings.len
+ interned.set(saved,index)
+ strings.push(saved)
+ index
+
+Report._file(path str) uint uses alloc mem io:
+ if index=paths.get(path): return index
+ index=files.len
+ canonical=pkg_cache.canon(&storage,path)
+ files.push(if canonical.len>0: canonical else: norm_path(&storage,path))
+ paths.set(storage.dup(path),index)
+ index
+
+// Test-only roots and unmeasured imports are inputs too.
+pkg Report.prepare(plan *Plan,sm *tys.Sema) uses alloc mem io:
+ for m in sm.ctx.mods: _=_file(sm.ctx.files[m.file].path)
+ plan.prepare(sm)
+
+Report._add(site Site) uses alloc mem io:
+ p=_file(site.file)
+ name=_intern(site.function);kind=_intern(site.kind);err=_intern(site.error);outcome=_intern(site.outcome)
+ sites.push(Site{file=files[p] function=strings[name] kind=strings[kind] error=strings[err] outcome=strings[outcome] line=site.line col=site.col hit=site.hit})
+
+pkg Report.merge(plan const *Plan) uses alloc mem io:
+ for site in plan.sites: _add(site)
+
+_num(a,b uint) int: if a==b: 0 elif a<b: -1 else: 1
+
+_cmp(a,b const *Site) int uses mem:
+ p=sort.cmp_str(a.file,b.file);if p!=0: return p
+ l=_num(a.line,b.line);if l!=0: return l
+ c=_num(a.col,b.col);if c!=0: return c
+ f=sort.cmp_str(a.function,b.function);if f!=0: return f
+ k=sort.cmp_str(a.kind,b.kind);if k!=0: return k
+ e=sort.cmp_str(a.error,b.error);if e!=0: return e
+ sort.cmp_str(a.outcome,b.outcome)
+
+pkg Report.seal() uses mem:
+ sites.sort_by(_cmp)
+ next=0
+ for i..sites.len:
+  if next>0&&_cmp(&sites[next-1],&sites[i])==0:
+   sites[next-1].hit|=sites[i].hit
+  else:
+   if next!=i: sites[next]=sites[i]
+   next++
+ sites.truncate(next)
+
+pkg meets(hit,total,minimum uint) bool:
+ hit>=(total/100)*minimum+((total%100)*minimum+99)/100&&total>0
+
+_percent(c Counts) uint:
+ lo=0;hi=101
+ while hi-lo>1:
+  mid=lo+(hi-lo)/2
+  if meets(c.hit,c.total,mid): lo=mid
+  else: hi=mid
+ lo
+
+pkg Report.counts() Counts uses mem:
+ c=Counts{total=sites.len}
+ for s in sites: if s.hit: c.hit++
+ c
+
+_counts(out *Buf,c Counts) uses alloc:
+ out.push("\"hit\":");out.push_u64(c.hit)
+ out.push(",\"total\":");out.push_u64(c.total)
+ out.push(",\"percent\":")
+ if c.total==0: out.push("null")
+ else: out.push_u64(_percent(c))
+
+_key(out *Buf,name,value str) uses alloc:
+ sigs.push_jstr(out,name);out.push_byte(':');sigs.push_jstr(out,value)
+
+_site(out *Buf,s Site) uses alloc:
+ out.push_byte('{');_key(out,"file",s.file)
+ out.push_byte(',');_key(out,"function",s.function)
+ out.push(",\"line\":");out.push_u64(s.line)
+ out.push(",\"column\":");out.push_u64(s.col)
+ out.push_byte(',');_key(out,"kind",s.kind)
+ out.push_byte(',');_key(out,"error",s.error)
+ if s.outcome.len>0 {out.push_byte(',');_key(out,"outcome",s.outcome)}
+ out.push_byte('}')
+
+Report._append_json(out *Buf,minimum ?uint,artifact ?bool) uses alloc mem:
+ out.push(",\"coverage\":{");_key(out,"target","native")
+ out.push(",\"complete\":");out.push(if complete: "true" else: "false")
+ out.push(",\"selected_tests\":");out.push_u64(selected)
+ out.push_byte(',');c=counts();_counts(out,c)
+ if n=minimum:
+  out.push(",\"minimum\":");out.push_u64(n)
+  out.push(",\"minimum_met\":")
+  out.push(if !complete: "null" elif meets(c.hit,c.total,n): "true" else: "false")
+ if written=artifact: out.push(if written: ",\"lcov_written\":true" else: ",\"lcov_written\":false")
+ out.push(",\"by_kind\":{")
+ kinds str[2]=["function","error"]
+ for i,kind in kinds:
+  if i>0: out.push_byte(',')
+  by=Counts{}
+  for s in sites:
+   if s.kind!=kind: continue
+   by.total++
+   if s.hit: by.hit++
+  sigs.push_jstr(out,kind);out.push(":{");_counts(out,by);out.push_byte('}')
+ out.push("},\"uncovered\":[")
+ written=false
+ for s in sites:
+  if s.hit: continue
+  if written: out.push_byte(',')
+  written=true
+  _site(out,s)
+ out.push("]}")
+
+Report._print_summary(minimum ?uint) uses alloc mem io:
+ if !complete {io.eprintln("Coverage incomplete");return}
+ c=counts();use text=str.buf_new()
+ text.push("Coverage: ");text.push_u64(c.hit);text.push_byte('/');text.push_u64(c.total);text.push(" measured sites")
+ if c.total>0 {text.push(" (");text.push_u64(_percent(c));text.push("%)")}
+ io.println(text.as_str())
+ if n=minimum:
+  if !meets(c.hit,c.total,n):
+   text.clear();text.push("Coverage is below ");text.push_u64(n);text.push("%");io.eprintln(text.as_str())
+
+pkg Report.finish(opts const *cli_coverage_flags.Options,json bool,extra *Buf) bool uses alloc mem io:
+ if !opts.enabled: return true
+ seal()
+ empty=complete&&selected==0
+ if selected==0: complete=false
+ ok=complete
+ artifact ?bool=none
+ if opts.lcov.len>0:
+  if ok&&sites.len==0: io.eprintln("qq test: no measured sites for LCOV")
+  written=ok&&sites.len>0&&cli_coverage_lcov.write(opts.lcov,sites[..],files[..])
+  artifact=written
+  ok=written
+ if json: _append_json(extra,opts.minimum,artifact)
+ elif empty: io.eprintln("Coverage unavailable: no tests selected")
+ else: _print_summary(opts.minimum)
+ if n=opts.minimum:
+  c=counts()
+  if !meets(c.hit,c.total,n): return false
+ ok

@@ -1,0 +1,134 @@
+/// Index checked source sites before test selection and dead code elimination.
+import ast.*
+import std/sort
+
+struct Site:
+ file,function,kind,error,outcome str
+ line,col uint
+ hit bool
+
+struct Errors: start,count uint
+
+struct Plan:
+ strings pool.Pool
+ file,function str
+ sites Vec<Site>
+ functions,failures Vec<uint>
+ errors Vec<Errors>
+
+pkg new() Plan: Plan{strings=pool.pool_new()}
+
+Plan.close() uses alloc:
+ sites.close()
+ strings.close()
+ functions.close()
+ failures.close()
+ errors.close()
+
+// Keep the inventory independent of reachability. Otherwise removing the only
+// test of a function would remove the missed sites from the denominator too.
+Plan.prepare(sm *tys.Sema) uses alloc mem:
+ ctx=sm.ctx
+ functions.grow_fill(sm.fns.len,NO)
+ failures.grow_fill(ctx.stmts.len,NO)
+ errors.grow_fill(ctx.exprs.len,Errors{})
+ use lp=pool.pool_new()
+ use labels=map.str_new()
+ // A type must keep its module even when a different test root adds a namesake.
+ for decl in ctx.decls:
+  if decl.kind in DK_STRUCT,DK_ENUM,DK_IFACE: labels.set(lp.dup(decl.name),1)
+ use lambdas=vec.zeros<bool>(sm.fns.len)
+ use name=str.buf_new()
+ use lines=sigs.LineIdx{}
+ use empty=reach.Reach{}
+ use pending=vec.new<uint>()
+ use stmts=vec.new<uint>()
+ use exprs=vec.new<uint>()
+ prev=NO
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if f.is_test||(f.decl==0&&!lambdas[fid])||f.module>=ctx.mods.len||ctx.mods[f.module].is_std: continue
+  if f.file>=ctx.files.len||f.line==0: continue
+  if f.file!=prev:
+   prev=f.file
+   file=strings.dup(ctx.files[prev].path)
+   lines.offs.clear()
+  name.clear()
+  cost.fn_name(sm,fid,&name,&labels)
+  stmts.clear()
+  exprs.clear()
+  walk=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live
+   wl=&pending for_impact=true stmt_ids=&stmts expr_ids=&exprs}
+  reach.walk_fn(&walk,fid)
+  function=strings.dup(name.as_str()[ctx.mods[f.module].name.len+1..])
+  entry=add("function",f.line,f.col)
+  functions[fid]=entry
+  for sid in stmts: statement(sid,ctx.stmts[sid],ctx.files[prev].src,&lines)
+  for eid in exprs:
+   if ctx.exprs[eid].kind==EK_LAMBDA:
+    if fn_id=sm.lam_map.get(eid): lambdas[fn_id]=true
+   else: errors_at(sm,eid,ctx.files[prev].src,&lines)
+
+// A child writes a version and exactly one byte per site. Validate the entire
+// result before merging so a partial write cannot count towards a threshold.
+Plan.collect(path str) bool uses io alloc:
+ defer: _=remove_file(path)
+ n=sites.len+4
+ use data=fs.read_limit(path,n) !_: return false
+ if data.len!=n||data.as_str()[..4]!="QQC1": return false
+ for b in data[4..]: if b>1: return false
+ for i..sites.len: if data[i+4]!=0: sites[i].hit=true
+ true
+
+Plan.add(kind str,line,col uint,error str="",outcome str="") uint uses alloc:
+ id=sites.len
+ label=strings.dup(error)
+ sites.push(Site{=file =function =kind =line =col error=label =outcome})
+ id
+
+// A grouped handler can run for just one of its tags. Use the token span
+// when available, otherwise keep the source location of the operation.
+Plan.tag(src str,lines *sigs.LineIdx,tag str,line,col uint,outcome str) uses alloc mem:
+ at=(tag.ptr as uint)-(src.ptr as uint)
+ error_at(src,lines,tag,line,col,outcome,if tag.len>0&&at<src.len&&tag.len<=src.len-at: at else: NO)
+
+Plan.error_at(src str,lines *sigs.LineIdx,tag str,line,col uint,outcome str,at uint) uses alloc mem:
+ if at<src.len:
+  if lines.offs.len==0: sigs.build_lines_into(src,lines)
+  ln=sort.upper_bound(lines.offs[..],at)
+  _=add("error",ln,at-lines.offs[ln-1]+1,tag,outcome)
+ else: _=add("error",line,col,tag,outcome)
+
+Plan.statement(sid uint,st Stmt,src str,lines *sigs.LineIdx) uses alloc mem:
+ if st.kind==SK_FAIL||(st.kind==SK_GUARD&&st.b==GK_FAIL):
+  failures[sid]=sites.len
+  tag(src,lines,st.s,st.line,st.col,"fail")
+
+Plan.errors_at(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses alloc mem:
+ ex=sm.ctx.exprs[id]
+ inner=sm.einfo[ex.a]
+ if !inner.fallible||errors[id].count!=0: return
+ start=sites.len
+ for j..inner.err_n:
+  name=sm.strs[inner.err_s+j]
+  handled=false
+  if ex.kind==EK_CATCH:
+   for i..ex.c:
+    arm=sm.ctx.carms[ex.b+i]
+    if arm.tag_n==0:
+     if arm.b_n==0: _=add("error",ex.line,ex.col,name,"catch")
+     else:
+      st=sm.ctx.stmts[sm.ctx.ids[arm.b_s]]
+      _=add("error",st.line,st.col,name,"catch")
+     handled=true
+    else:
+     for k..arm.tag_n:
+      token=sm.ctx.strs[arm.tag_s+k]
+      if token==name {tag(src,lines,token,ex.line,ex.col,"catch");handled=true;break}
+    if handled: break
+  if !handled&&(ex.kind==EK_TRY||ex.flag):
+   // Chained calls can start at the same byte. Distinguish each propagation.
+   at=sm.ctx.exprs[ex.a].end as uint
+   if at==0||at>=src.len||src[at]!='?': at=NO
+   error_at(src,lines,name,ex.line,ex.col,"propagate",at)
+ errors[id]=Errors{start sites.len-start}

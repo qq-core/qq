@@ -1,0 +1,43 @@
+/// Parse options for native test coverage.
+pkg struct Options:
+ enabled bool
+ minimum ?uint
+ lcov str
+
+_error(message str) bool uses io:
+ io.eprint("qq test: ");io.eprintln(message)
+ false
+
+pkg is_option(arg str) bool:
+ (arg in "--coverage","--min-coverage","--lcov")||str.starts_with(arg,"--min-coverage=")||str.starts_with(arg,"--lcov=")
+
+pkg parse(options *Options,arg str,index *uint,end uint) bool uses io:
+ if arg=="--coverage" {options.enabled=true;return true}
+ min=arg=="--min-coverage"||str.starts_with(arg,"--min-coverage=")
+ flag=if min: "--min-coverage" else: "--lcov"
+ value=""
+ if arg==flag:
+  next=*index+1
+  if next>=end||str.starts_with(os.argv(next),"-"):
+   return _error(if min: "expected 0 through 100 after --min-coverage" else: "expected a path after --lcov")
+  *index=next
+  value=os.argv(next)
+ else: value=arg[flag.len+1..]
+ if min:
+  if options.minimum!=none: return _error("specify --min-coverage once")
+  percent=str.parse_u64_strict(value) !_: return _error("--min-coverage expects an integer from 0 through 100")
+  if percent>100: return _error("--min-coverage expects an integer from 0 through 100")
+  options.minimum=percent
+ else:
+  if options.lcov.len>0: return _error("specify --lcov once")
+  if value.len==0||value=="-": return _error("--lcov expects an output file path")
+  options.lcov=value
+ true
+
+pkg validate(options const *Options,target str,compatible,hosted bool) bool uses io:
+ if !options.enabled:
+  if options.minimum!=none||options.lcov.len>0: return _error("--min-coverage and --lcov require --coverage")
+  return true
+ if target!="native"||!hosted: return _error("--coverage requires the hosted C11 test target (-t native)")
+ if !compatible: return _error("--coverage cannot be combined with --doc, --diff, --trace, --interleave or --strict-borrows")
+ true

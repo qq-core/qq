@@ -8,13 +8,14 @@ pkg push_case(jb *Buf,cnt *uint,fpath,tname str,ok,skipped bool,detail str="") u
  if skipped: jb.push(",\"skipped\":true")
  jb.push(if ok&&!skipped: ",\"ok\":true}" else: ",\"ok\":false}")
 
-pkg finish(jb *Buf,total,failed,skips uint,as_json,fail_only bool) int uses alloc io:
+pkg finish(jb *Buf,total,failed,skips uint,as_json,fail_only bool,extra str="") int uses alloc io:
  passed=total-failed-skips
  use sb=str.buf_with_cap(128)
  if as_json:
   sb.push("{\"total\":"); sb.push_u64(total); sb.push(",\"passed\":"); sb.push_u64(passed); sb.push(",\"failed\":"); sb.push_u64(failed)
   if skips>0 { sb.push(",\"skipped\":"); sb.push_u64(skips) }
   if jb.len>0 { sb.push(",\"cases\":["); io.print(sb.as_str()); io.print(jb.as_str()); sb.clear(); sb.push_byte(']') }
+  if extra.len>0 { io.print(sb.as_str()); io.print(extra); sb.clear() }
   sb.push_byte('}')
  else:
   if failed==0&&fail_only { sb.push("ok "); sb.push_u64(passed) }

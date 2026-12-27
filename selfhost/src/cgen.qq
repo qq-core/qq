@@ -7,6 +7,7 @@ import mir/mir_c11
 struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_lid uint
 struct CGen:
  sm *Sema
+ coverage ?const *cli_cov.Plan
  out, eb Buf
  tmp, cur_fn uint
  jumps cloop.Targets; frame cframe.Storage
@@ -120,13 +121,13 @@ _runtime_needs(g *CGen, is_test bool):
  g.need_stdio = nt || hf || g.trace || has(g, BI_PUTS) || has(g, BI_EPUTS)
 
 emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
- trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false,mir ?*uint=none) str uses alloc mem:
+ trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false,mir ?*uint=none,coverage ?const *cli_cov.Plan=none) str uses alloc mem:
  emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace,debug,
-  strip_traps=strip_traps,profile=profile,mir=mir)
+  strip_traps=strip_traps,profile=profile,mir=mir,coverage=coverage)
 
 pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked bool,
  trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
- exports ?const *Vec<uint>=none,mir ?*uint=none) str uses alloc mem:
+ exports ?const *Vec<uint>=none,mir ?*uint=none,coverage ?const *cli_cov.Plan=none) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
  if cap < 8192: cap = 8192
  ctys = vec.filled<str>(sm.tys.len, "")
@@ -136,7 +137,7 @@ pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked boo
  r=reach.compute(sm,entry,is_test,roots=exports,callbacks=if release&&!trace: &callbacks else: none,usage=&usage)
  const_self = cgen_self.compute(sm, &r)
  g = CGen{=sm =abi =usage out=str.buf_with_cap(cap) eb=str.buf_with_cap(65536) cur_fn=NO crc_operand=NO
-  =release =unchecked =trace =debug need_capture=cgen_proc.has_capture_proc(sm, &r)
+  =release =unchecked =trace =debug =coverage need_capture=cgen_proc.has_capture_proc(sm, &r)
   clean=vec.new<Cleanup>() =ctys =callbacks elid=vec.new<bool>() con=verify_contract.con_elid_new()
   =const_self aoff=vec.with_cap<uint>(32) alen=vec.with_cap<uint>(32) clos_lids=vec.new<uint>()}
  g.traps.on=release&&!debug&&!trace&&!strip_traps
@@ -344,6 +345,7 @@ w_cstr(g *CGen, s str) uses alloc mem:
 _emit_runtime(g *CGen, library bool):
  if has(g, BI_RESET_CHILD_SIGNAL): cgen_child_signal.emit(g)
  if g.trace: diff_trace.c_emit_rt(g)
+ if plan=g.coverage: cov_emit.runtime(g,plan.sites.len)
  if g.callbacks.len != 0:
   w(g, "#define QQ_DISPATCH(target,fp,...) (((fp)!=(target))?(fp)(__VA_ARGS__):(target)(__VA_ARGS__))\n")
  cgen_trap.emit(g)

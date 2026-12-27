@@ -1,0 +1,66 @@
+/// Evaluate each fallible operand once before catch dispatch or propagation.
+import ast.*
+import cgen.*
+import tys.*
+
+pkg result(g *CGen,eid,inner,ty uint) uint uses alloc mem:
+ m=g.eb.len
+ cval.emit_expr(g,inner)
+ rt=next_tmp(g)
+ w(g,"qqr_");wu(g,ty);wb(g,' ');w_tm(g,rt);wb(g,'=');eb_flush(g,m);w(g,";\n")
+ if plan=g.coverage: cov_emit.errors(g,plan,eid,rt)
+ rt
+
+emit_catch_cond(g *CGen,rt uint,ca CatchArm) uses alloc mem:
+ w(g,"if(")
+ for i..ca.tag_n:
+  if i > 0: w(g,"||")
+  w_tm(g,rt);w(g,".e==");wu(g,g.sm.ctx.catch_hash(ca,i));wb(g,'U')
+ wb(g,')')
+
+emit_catch_bind(g *CGen,rt,ai uint) uses alloc mem:
+ if g.sm.ctx.carms[ai].bind.len==0||ai>=g.sm.carm_var.len||g.sm.carm_var[ai]==NO: return
+ vid=g.sm.carm_var[ai];es=g.sm.carm_es[ai];en=g.sm.carm_en[ai]
+ cframe.bind(g,vid,tys.T_STR)
+ if en==1 {s=g.sm.strs[es];w(g,"(qqt_str){(uint8_t*)");w_cstr(g,s);wb(g,',');wu(g,s.len);w(g,"ULL};\n");return}
+ w(g,"(qqt_str){(uint8_t*)\"unknown\",7ULL};\n")
+ for j..en:
+  s=g.sm.strs[es+j]
+  if j > 0: w(g,"else ")
+  w(g,"if(");w_tm(g,rt);w(g,".e==");wu(g,pool.fnv1a_32(s));w(g,"U)");w_lv(g,vid);w(g,"=(qqt_str){(uint8_t*)");w_cstr(g,s);wb(g,',');wu(g,s.len);w(g,"ULL};\n")
+
+pkg emit(g *CGen,eid uint,ex Expr,ei ExprInfo) uses alloc mem:
+ ii=g.sm.einfo[ex.a]
+ if !ii.fallible {cval.emit_expr(g,ex.a);return}
+ rt=result(g,eid,ex.a,ii.ty)
+ if ei.fallible&&!ex.flag:
+  res=next_tmp(g)
+  w(g,"qqr_");wu(g,ii.ty);wb(g,' ');w_tm(g,res);wb(g,'=');w_tm(g,rt);w(g,";\nif(");w_tm(g,rt);w(g,".e!=0U){\n")
+  ork=if ei.r4==0&&ii.ty!=T_VOID: 3 else: 0
+  for i..ex.c:
+   ai=ex.b+i;ca=g.sm.ctx.carms[ai]
+   if i > 0: w(g,"else ")
+   if ca.tag_n!=0: emit_catch_cond(g,rt,ca)
+   wb(g,'{');w_tm(g,res);w(g,".e=0U;");emit_catch_bind(g,rt,ai);cbody.emit_block_val(g,ca.b_s,ca.b_n,ork,res,ii.ty);wb(g,'}')
+   if ca.tag_n==0: break
+  w(g,"}\n");ew_tm(g,res);return
+ out_id=NO;ork=0
+ if ii.ty!=T_VOID:
+  out_id=next_tmp(g);ork=2
+  w(g,cty(g,ii.ty));wb(g,' ');w_tm(g,out_id);w(g,"={0};\nif(");w_tm(g,rt);w(g,".e==0U){");w_tm(g,out_id);wb(g,'=');w_tm(g,rt);w(g,".v;}\nelse{\n")
+ else {w(g,"if(");w_tm(g,rt);w(g,".e!=0U){\n")}
+ has_w=false;ark=if ei.r4==0: ork else: 0
+ for i..ex.c:
+  ai=ex.b+i;ca=g.sm.ctx.carms[ai]
+  if i > 0: w(g,"else ")
+  if ca.tag_n!=0: emit_catch_cond(g,rt,ca)
+  wb(g,'{');emit_catch_bind(g,rt,ai);cbody.emit_block_val(g,ca.b_s,ca.b_n,ark,out_id,ii.ty);wb(g,'}')
+  if ca.tag_n==0 {has_w=true;break}
+ if !has_w:
+  if ex.c > 0: w(g,"else ")
+  w(g,"{\n")
+  if ex.flag: cbody.emit_fail_rt(g,rt,ex.file,ex.line)
+  else: cgen_trap.raise_trap(g,0x11,ex.file,ex.line)
+  w(g,"}\n")
+ w(g,"}\n")
+ if out_id!=NO: ew_tm(g,out_id)

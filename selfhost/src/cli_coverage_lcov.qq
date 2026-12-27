@@ -1,0 +1,58 @@
+/// Project the measured source sites onto LCOV function entries and lines.
+import cli_cov.*
+
+_name(out *Buf,name str) uses alloc:
+ for ch in name:
+  if ch=='%': out.push("%25")
+  elif ch==',': out.push("%2C")
+  elif ch=='\n': out.push("%0A")
+  elif ch=='\r': out.push("%0D")
+  else: out.push_byte(ch)
+ out.push_byte('\n')
+
+_count(out *Buf,key str,value uint) uses alloc:
+ out.push(key);out.push_u64(value);out.push_byte('\n')
+
+_record(out *Buf,rows const []Site) uses alloc mem:
+ out.push("SF:");out.push(rows[0].file);out.push_byte('\n')
+ found=0;hit=0
+ for s in rows:
+  if s.kind!="function": continue
+  out.push("FN:");out.push_u64(s.line);out.push_byte(',');_name(out,s.function)
+  found++
+ for s in rows:
+  if s.kind!="function": continue
+  out.push(if s.hit: "FNDA:1," else: "FNDA:0,");_name(out,s.function)
+  if s.hit: hit++
+ _count(out,"FNF:",found);_count(out,"FNH:",hit)
+ i=0;found=0;hit=0
+ while i<rows.len:
+  line=rows[i].line
+  covered=false
+  while i<rows.len&&rows[i].line==line:
+   covered|=rows[i].hit
+   i++
+  found++
+  if covered: hit++
+  out.push("DA:");out.push_u64(line);out.push(if covered: ",1\n" else: ",0\n")
+ _count(out,"LF:",found);_count(out,"LH:",hit)
+ out.push("end_of_record\n")
+
+pkg write(path str,sites const []Site,inputs const []str) bool uses alloc mem io:
+ use dest=fs.real_path(path) !_: str.buf_new()
+ if dest.len>0:
+  for file in inputs:
+   if file!=dest.as_str(): continue
+   io.eprintln("qq test: --lcov would replace an input file")
+   return false
+ use out=str.buf_new()
+ i=0
+ while i<sites.len:
+  file=sites[i].file
+  if str.contains(file,"\n")||str.contains(file,"\r"):
+   io.eprintln("qq test: LCOV cannot represent a newline in a source path")
+   return false
+  start=i
+  while i<sites.len&&sites[i].file==file: i++
+  _record(&out,sites[start..i])
+ cli_aux.write_file_out(path,out.as_str(),false)

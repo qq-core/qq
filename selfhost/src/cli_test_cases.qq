@@ -1,0 +1,32 @@
+/// Select test indices before emitting a driver, then run one child per index.
+
+pkg select(sm *tys.Sema,fl const *main.Flags,symbol uint,cases *Vec<uint>) bool:
+ pending=symbol
+ // Only --affected follows imports. The drivers number retained tests in order.
+ use depth=vec.new<uint>()
+ for i..sm.fns.len:
+  f=&sm.fns[i]
+  if !f.is_test: continue
+  if (f.module==0||(!fl.workspace&&fl.affected.len>0))&&(fl.filter.len==0||str.contains(f.name,fl.filter)):
+   if pending!=0 {impact.affected(sm,pending,&depth);pending=0}
+   if depth.len==0||depth[i]!=ast.NO {cases.push(i);continue}
+  sm.fns[i].is_test=false
+ run_main=fl.trace&&cases.len==0&&fl.filter.len==0&&fl.affected.len==0&&sm.main_fn!=ast.NO&&sm.fns[sm.main_fn].module==0
+ if run_main: cases.push(sm.main_fn)
+ run_main
+
+pkg exec_idx(wasm,redirect bool,runner,bin,js_p,idx_s str) int:
+ if wasm {av str[3]=["node",js_p,idx_s];return interp_rt.exec_child(av,redirect)}
+ if runner.len>0 {av str[3]=[runner,bin,idx_s];return interp_rt.exec_child(av,redirect)}
+ av str[2]=[bin,idx_s];interp_rt.exec_child(av,redirect)
+
+pkg run_covered(report *cli_coverage_report.Report,plan *cli_cov.Plan,sp *pool.Pool,bin,index str,json bool) bool uses alloc mem io state:
+ path=cli_aux.tmp_path(sp,"cov",".bin")
+ av str[3]=[bin,index,path]
+ ok=interp_rt.exec_child(av,json)==0
+ if !plan.collect(path): report.complete=false
+ ok
+
+pkg cleanup(bin,js,other,trace,stage str) uses io alloc:
+ for path in [bin,js,other,trace]: if path.len>0: _=remove_file(path)
+ pkg_link.cleanup_stage(stage)
