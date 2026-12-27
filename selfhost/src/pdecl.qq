@@ -386,12 +386,33 @@ _starts_group_type(p *Parser, off uint=0) bool:
 _field_modifier(p *Parser, name str) bool:
  p.at_clause_kw(name,false) && p.peek_kind(1)==TK_IDENT && (p.peek_kind(2)==TK_COLON || !_starts_group_type(p,1))
 
+_misplaced_field_pub(p *Parser, variant bool) bool:
+ if !p.at(TK_PUB): return false
+ k=p.peek_kind(1)
+ if k==TK_IDENT:
+  if variant: return true
+  if p.peek_kind(2) in TK_LPAREN,TK_DOT,TK_LT: return false
+  // A missing brace can bring the next file-scope constant into the field list.
+  depth=0
+  for i in p.pos+2..p.toks.len:
+   t=p.toks[i]; k=t.kind
+   if (depth==0 && !p.toks[i-1].ends_on_line(t)) || (k in TK_NL,TK_SEMI,TK_PUB,TK_RBRACE): break
+   if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK: depth++
+   elif k in TK_RPAREN,TK_RBRACK:
+    if depth==0: break
+    depth--
+   elif depth==0 && (k in TK_EQ,TK_GTEQ): return false
+  return true
+ variant && (k in TK_STAR,TK_CONST,TK_LBRACK,TK_QUESTION,TK_QLBRACK,TK_FN,TK_LPAREN)
+
 _parse_field_grp(p *Parser, stop_rp bool):
  fm = p.ctx.fields.len; typed = false; is_pkg = false; readonly = false
  while !p.at_stmt_end() && !p.at(TK_RBRACE) && !(stop_rp && p.at(TK_RPAREN)):
   if p.ctx.fields.len > fm && (p.eat(TK_COLON) || _starts_group_type(p)) { typed = true; break }
   if !p.at_id():
-   if p.ctx.fields.len == fm: diag_hints.expected(p,"field name","E011")
+   if p.ctx.fields.len==fm:
+    if _misplaced_field_pub(p,stop_rp): p.perr("field declarations do not take a 'pub' modifier","E011")
+    else: diag_hints.expected(p,"field name","E011")
    break
   if !stop_rp:
    if _field_modifier(p,"pkg") { p.bump(); is_pkg=true }

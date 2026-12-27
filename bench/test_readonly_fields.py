@@ -108,7 +108,43 @@ def revisions(qq, cwd):
                 assert [e["code"] for e in live["errors"]] == ["E114"], live
 
 
+def field_modifier_diagnostic(compilers, cwd):
+    source = cwd / "main.qq"
+    hint = "field declarations do not take a 'pub' modifier"
+    for text, line, col, message in (
+        ("pub struct Layer:\n pub name uint\n\nmain():\n l=Layer{name=1}\n _=l.name\n", 2, 2, hint),
+        ("struct Pair { pub x: uint[(2 >= 1) as uint] }\n", 1, 15, hint),
+        ("struct Pair { pub _x uint }\n", 1, 15, hint),
+        ("enum Packet: ok(pub x uint)\n", 1, 17, hint),
+        ("enum Packet: ok(pub *uint)\n", 1, 17, hint),
+        ("struct Pair { 1 }\n", 1, 15, "expected field name, found integer"),
+    ):
+        source.write_text(text, encoding="utf-8")
+        for exe in compilers:
+            for flags in ((), ("--fix",)):
+                row = json.loads(invoke(exe, cwd, "check", "--json", *flags, "main.qq", status=1))
+                error, = row["errors"]
+                assert (error["code"], error["line"], error["col"], error["msg"]) == ("E011", line, col, message), row
+                assert "fix" not in error and not row.get("edits") and source.read_text(encoding="utf-8") == text, row
+
+    generic = "expected field name, found 'pub'"
+    for text, line, col, message in (
+        ("struct Pair { x uint\npub struct Other: a uint\n", 2, 1, generic),
+        ("struct Pair { x uint\npub value() uint: 7\n", 2, 1, generic),
+        ("struct Pair { x uint\npub LIMIT:uint=7\n", 2, 1, generic),
+        ("struct Pair { x uint\npub LIMIT:(\n uint\n)=7\n", 2, 1, generic),
+        ("struct Pair { pub x uint\n LIMIT = 7\n}\n", 1, 15, hint),
+    ):
+        source.write_text(text, encoding="utf-8")
+        for exe in compilers:
+            row = json.loads(invoke(exe, cwd, "check", "--json", "--fix", "main.qq", status=1))
+            first = row["errors"][0]
+            assert (first["code"], first["line"], first["col"], first["msg"]) == ("E011", line, col, message), row
+            assert not row.get("edits") and source.read_text(encoding="utf-8") == text, row
+
+
 def check(compilers, cwd):
+    field_modifier_diagnostic(compilers, cwd)
     (cwd / "api.qq").write_text(API, encoding="utf-8")
     source = cwd / "main.qq"
     source.write_text(VALID, encoding="utf-8")
