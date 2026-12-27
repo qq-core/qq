@@ -10,6 +10,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if __package__:
+    from . import test_safety_policy
+else:
+    import test_safety_policy
+
 
 def check(qq, sdk, scratch):
     settings = dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE='1')
@@ -174,5 +179,11 @@ if __name__ == '__main__':
         parser.add_argument(f'--{flag}', type=lambda p: Path(p).resolve(), required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qq-verify-roots-') as tmp:
-        check(args.qq, args.std, Path(tmp))
+        root = Path(tmp)
+        check(args.qq, args.std, root)
+        policy = root / 'safety-policy'
+        policy.mkdir()
+        test_safety_policy.fixtures(policy)
+        test_safety_policy.check(args.qq, args.std, policy, baseline=False)
     print('Root verification reports preserve global results, certificates and SMT goals')
+    print('Safety policy checks passed')

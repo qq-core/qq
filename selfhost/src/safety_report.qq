@@ -3,6 +3,36 @@ import ast.*; import tys.*; import cli_aux.*; import source_path.*
 
 struct Ops: calls, raw, casts, globals uint
 
+struct _Policy:
+ require_proved,deny_extern,has_limit bool
+ max_trust uint
+
+_Policy.enabled() bool: require_proved||deny_extern||has_limit
+
+_Policy.failures(v const *verify.VerRes,a audit.Counts) str[3]:
+ [
+  if require_proved&&(v.unknown!=0||v.assumed!=0): "--require-proved" else: ""
+  if deny_extern&&a.external!=0: "--deny-extern" else: ""
+  if has_limit&&a.blocks()>max_trust: "--max-trust" else: ""
+ ]
+
+_write_policy(out *Buf,checked,json bool,failures str[3]) uses alloc:
+ if json:
+  out.push(",\"policy_failures\":")
+  if !checked:
+   out.push("null")
+   return
+  out.push_byte('[')
+ first=true
+ for flag in failures:
+  if flag.len==0: continue
+  if json:
+   if !first: out.push_byte(',')
+   out.push(f"\"{flag}\"")
+   first=false
+  else: out.push(f"qq safety: policy {flag} failed\n")
+ if json: out.push_byte(']')
+
 _ptr(sm *Sema,id uint) bool:
  if id>=sm.einfo.len: return false
  t=sm.einfo[id].ty
@@ -58,7 +88,8 @@ pkg only_post_type_errors(ctx const *Ctx) bool:
 pkg snapshot(ctx const *Ctx,files *Vec<str>) (audit.Counts,audit.Counts) uses alloc mem io:
  audit.count(ctx,files)
 
-_report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,a audit.Counts,rt audit.Counts) bool uses alloc mem io:
+_report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,
+ a audit.Counts,rt audit.Counts,policy _Policy) bool uses alloc mem io:
  ctx=sm.ctx
  owners=ownership_errors(ctx)
  checked=ctx.errs==0
@@ -80,7 +111,10 @@ _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,a audit.Counts,rt
  use ax=if checked: safety_axioms.collect(&ax_sp,sm,files,&entries) else: safety_axioms.empty()
  use links=str.buf_new()
  link_ok=!checked||pkg_link.report(files,json,&links,tests,ctx.grants[..])
+ failures=if checked: policy.failures(&v,a) else: ["","",""]
  ok=checked&&v.disproved==0&&link_ok
+ for flag in failures:
+  if flag.len>0: ok=false
  blocks=a.blocks()
  total=ops.calls+ops.raw+ops.casts
  if json:
@@ -93,6 +127,7 @@ _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,a audit.Counts,rt
    safety_axioms.write_json(&ax,out)
   else: out.push(",\"unchecked_operations\":null,\"unresolved_obligations\":null,\"root_unresolved_obligations\":null,\"std_unresolved_obligations\":null,\"dependency_unresolved_obligations\":null,\"reachable_trust_count\":null,\"reachable_extern_count\":null")
   out.push(links.as_str())
+  if policy.enabled(): _write_policy(out,checked,true,failures)
   autofix.diagnostics_json(ctx,!checked,out)
   out.push("}\n")
  else:
@@ -101,23 +136,34 @@ _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,a audit.Counts,rt
   else: out.push(" verification=skipped")
   out.push(links.as_str())
   out.push_byte('\n')
+  if checked&&policy.enabled(): _write_policy(out,true,false,failures)
  ok
 
 report(sm *Sema,json bool,out *Buf,files *Vec<str>) bool uses alloc mem io:
  sm.ctx.swap_rewrites(true)
  a,rt=snapshot(sm.ctx,files)
  sm.ctx.swap_rewrites(false)
- _report(sm,files,json,out,false,a,rt)
+ _report(sm,files,json,out,false,a,rt,_Policy{})
 
 /// Share argument parsing, input resolution and diagnostics for checked reports.
 run(st,n uint,estimate bool=false) int uses io alloc mem:
  use sp=pool.pool_new()
  use files=vec.new<str>()
+ policy=_Policy{}
  json=false; tests=false; msg=""; query=""; i=st
  while i<n:
   a=os.argv(i); i++
   if a=="--json": json=true
   elif !estimate && a=="--tests": tests=true
+  elif !estimate&&a=="--require-proved": policy.require_proved=true
+  elif !estimate&&a=="--deny-extern": policy.deny_extern=true
+  elif !estimate&&a=="--max-trust":
+   if policy.has_limit: return check_usage(st,n,"qq safety: duplicate --max-trust")
+   if i==n: return check_usage(st,n,"qq safety: missing value for --max-trust")
+   limit=str.parse_u64_strict(os.argv(i)) !_: return check_usage(st,n,"qq safety: --max-trust expects an unsigned decimal count")
+   i++
+   policy.has_limit=true
+   policy.max_trust=limit
   elif estimate && a=="--fn":
    if query.len>0 || i==n || os.argv(i).len==0 || os.argv(i)[0]=='-':
     msg=cost.USAGE
@@ -138,7 +184,7 @@ run(st,n uint,estimate bool=false) int uses io alloc mem:
  sm=sema_new(&ctx)
  chk.check_into(&sm,!estimate,false,false,0)
  use costs=vec.new<safety_stack.Cost>()
- ok=if estimate: cost.report(&sm,&files,&costs,json,&out,query) else: _report(&sm,&files,json,&out,tests,pre_a,pre_rt)
+ ok=if estimate: cost.report(&sm,&files,&costs,json,&out,query) else: _report(&sm,&files,json,&out,tests,pre_a,pre_rt,policy)
  drop_val(&sm)
  io.print(out.as_str())
  if ok: 0 else: 1

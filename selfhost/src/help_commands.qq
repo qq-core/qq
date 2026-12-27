@@ -53,7 +53,17 @@ Map symbols, effects and dependencies.
  elif cmd=="ownership": Entry{_refs,
   "\nFor a generic, copy a checked name from qq cost --fn. Add --full for the signature, checked effects and cost estimates. return_owning describes the result type. return_from includes borrows and transfers. arena_from tracks arena sources. may_mutate lists possible writes. Optional may_store maps destinations to possible sources. Empty lists do not prove independence.\n  ex: qq ownership Buf.as_str --full --json std/str.qq\n",prefix=ownership.USAGE}
  elif cmd=="safety": Entry{_safety,
-  "usage: qq safety [--json] [--tests] [files...]\nCount trust blocks, typed memory operations, verification outcomes, and transitively reachable trust/mem sites and extern FFI symbols. --tests includes test dependencies and follows tests in files from one project.\nUnchecked = mem calls + raw pointer operations + mem casts, including instantiated generics. Global accesses are counted separately. E131 indicates a possible leak. Unknown or assumed obligations can remain on success.\n  ex: qq safety --json src/main.qq\n"}
+  r"usage: qq safety [--json] [--tests] [--require-proved] [--deny-extern] [--max-trust N] [files...]
+Count trust blocks, typed memory operations, verification outcomes, and reachable trust/mem sites and extern symbols.
+--tests includes test dependencies and follows tests in files from one project.
+Unchecked operations include mem calls, raw pointer operations and mem casts. Global accesses are counted separately.
+E131 indicates a possible leak. By default, success allows unknown or assumed obligations.
+--require-proved rejects reported obligations that are unknown or assumed.
+--deny-extern rejects extern functions, including unused declarations.
+--max-trust caps trust and trust arena blocks. Policies include loaded dependencies and SDK modules.
+JSON includes policy_failures when policies are set and source checking runs.
+  qq safety --json --deny-extern src/main.qq
+"}
  elif cmd=="cost": Entry{_cost,
   "\nCounts direct alloc/realloc sites per input function. --fn selects a declaration with all checked specializations or a single exact name such as main.id<uint>. Stack omits startup and externs. Unknown on recursion or indirect calls.\n  ex: qq cost --fn Buf.as_str --json std/str\n",prefix=cost.USAGE}
  elif cmd=="audit": Entry{audit.cmd_audit,
