@@ -191,14 +191,19 @@ pub(in super::super) fn format_reports(rows: &mut Vec<Diag>) {
     rows.truncate(n);
 }
 
-// The callback takes this record by value. A view carried in it can still escape.
+// A record can transfer by value. Its backing still needs an escape check.
 pub(super) fn consumed(c: &Checked, facts: &Facts, st: &State, eid: u32, arg: super::super::super::args::ActualArg, key: u64) -> bool {
     let ty = c.ty_of(arg.expr);
     if !facts.moves(ty) || !matches!(c.types.get(ty), Ty::Struct(_)) { return false; }
     let Some((Expr::Call { callee, .. }, _)) = c.program.arena.exprs.get(eid as usize) else { return false };
-    matches!(c.types.get(c.ty_of(*callee)), Ty::Closure { .. })
-        && super::super::super::args::parameter_ty(c, eid, arg.param) == Some(ty)
-        && !st.source_deps(key).any(|d| d.lifetime() && local_temp(d.target))
+    if matches!(c.types.get(c.ty_of(*callee)), Ty::Closure { .. }) {
+        return super::super::super::args::parameter_ty(c, eid, arg.param) == Some(ty)
+            && !st.source_deps(key).any(|d| d.lifetime() && local_temp(d.target));
+    }
+    let Some(ExprRes::Fn(fid)) = super::super::super::summary::resolved_call(c, eid) else { return false };
+    let Some(param) = arg.param else { return false };
+    !st.saturated && key == root_only(key) && !st.source_deps(key).any(|d| d.lifetime())
+        && super::super::super::summary_ast::global_vector_move(c, *fid, param, ty)
 }
 
 // Only the pointer used to reach an inline receiver is active during this call.

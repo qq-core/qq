@@ -46,6 +46,34 @@ fill(source str,out *vec.Vec<Row>) uses alloc:
  out.push(Row{{third,third,{a}}})
 {read}"""
 
+GLOBAL_MOVE = """import std/str
+import std/vec
+struct Row: text str.Buf, view str, marker uint
+Row.close() uses alloc: text.close()
+mut rows vec.Vec<Row>
+mut fields vec.Vec<*uint>
+
+publish(row Row) uint uses state alloc:
+ row.marker=1
+ rows.push(row)
+ rows.len
+literal() uint uses state alloc:
+ publish(Row{text=str.buf_from("kept") view="static"})
+local() uint uses state alloc:
+ row=Row{text=str.buf_from("kept")}
+ publish(row)
+borrowed() uint uses state alloc:
+ buf=str.buf_from("local")
+ publish(Row{text=str.buf_from("kept") view=buf.as_str()})
+
+publish_address(row Row) uint uses state alloc:
+ fields.push(&row.marker)
+ rows.push(row)
+ rows.len
+address() uint uses state alloc:
+ publish_address(Row{text=str.buf_from("kept")})
+"""
+
 
 # A newly stored view must preserve the lifetime of its source and earlier views.
 ORDER = """import std/str
@@ -169,6 +197,7 @@ def check(binary, path, expected, functions):
 
 
 def cases():
+    yield "global_owned_value", GLOBAL_MOVE, [("E122", 19, 2), ("E122", 26, 2)], 7
     yield "order", ORDER, [("E130", i, 2) for i in (27, 35, 40, 45, 53, 60, 70, 92, 103)], 27
     for name, owner, read, expected in CASES:
         source = SOURCE.format(owner=owner, read=read)

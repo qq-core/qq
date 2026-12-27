@@ -9,6 +9,7 @@ use crate::types::{Ty, TyId};
 mod replace;
 mod call;
 mod close;
+pub(super) use close::stability::global_vector_move;
 mod fields;
 mod nested;
 mod parameter;

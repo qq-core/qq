@@ -1,7 +1,7 @@
 /// A definite close requires the original parameter binding.
 import ast.*;import tys.*
 
-struct Watch: lid,sole_read uint,local str
+struct Watch: lid,sole_read uint,local str,scalar_fields bool
 
 _targets(sm *Sema,id uint,w Watch) bool:
  if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return false
@@ -73,6 +73,11 @@ _block(sm *Sema,start,n uint,w Watch) bool:
  for i..n:
   sid=sm.ctx.ids[start+i];st=sm.ctx.stmts[sid];k=st.kind
   if k in SK_ASSIGN,SK_INCDEC:
+   if w.scalar_fields&&k==SK_ASSIGN&&st.b==AO_SET&&st.a<sm.einfo.len:
+    lhs=sm.ctx.exprs[st.a];info=sm.einfo[st.a]
+    if lhs.kind==EK_FIELD&&info.rk==RK_FIELD&&info.ty>=T_BOOL&&info.ty<=T_F64&&_targets(sm,lhs.a,w):
+     if _expr(sm,st.c,w): return true
+     continue
    init=w.local.len!=0&&k==SK_ASSIGN&&sm.sinfo[sid].is_new
    if (!init&&_targets(sm,st.a,w))||_expr(sm,st.a,w)||(k==SK_ASSIGN&&_expr(sm,st.c,w)): return true
   elif k in SK_EXPR,SK_WITH,SK_USE,SK_RETURN,SK_FAIL:
@@ -133,3 +138,27 @@ _unchanged(sm *Sema,f FnInfo,w Watch) bool:
 
 // An address given to a writer must be the only use of this local in its statement.
 pkg unused(sm *Sema,lid,pos,address uint) bool: !_block(sm,pos,1,Watch{=lid sole_read=address})
+
+// This callee publishes the argument's value without exposing its stack slot.
+pkg global_vector_move(sm *Sema,fid,pi,ty uint) bool:
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.has_trust||f.has_arena_trust||f.req_n!=0||f.ens_n!=0||pi>=f.par_n: return false
+ if sm.fparams[f.par_s+pi].ty!=ty: return false
+ for i..f.par_n: if sm.fparams[f.par_s+i].use_fields: return false
+ for i..f.body_n:
+  st=sm.ctx.stmts[sm.ctx.ids[f.body_s+i]]
+  if st.kind!=SK_EXPR||st.a>=sm.ctx.exprs.len: continue
+  call=sm.ctx.exprs[st.a]
+  if call.kind!=EK_CALL||call.ival!=1||call.a>=sm.einfo.len: continue
+  ae=sm.ctx.cargs[call.d].val
+  if !_targets(sm,ae,Watch{lid=pi})||sm.einfo[ae].ty!=ty: continue
+  ce=sm.ctx.exprs[call.a];ei=sm.einfo[call.a]
+  if ce.kind!=EK_FIELD||ei.rk!=RK_METHOD||ei.r1>=sm.fns.len||ce.a>=sm.einfo.len: continue
+  if sm.ctx.exprs[ce.a].kind!=EK_IDENT||sm.einfo[ce.a].rk!=RK_GLOBAL: continue
+  bt=sm.einfo[ce.a].ty
+  if bt>=sm.tys.len||sm.tys[bt].kind!=K_STRUCT||sm.vec_buf_elem(bt)!=ty: continue
+  sid=sm.tys[bt].a;push=sm.fns[ei.r1]
+  if push.name!="push"||push.recv!=sid||push.module!=sm.structs[sid].module||push.par_n!=1||sm.fparams[push.par_s].ty!=ty: continue
+  return !_block(sm,f.body_s,f.body_n,Watch{lid=pi sole_read=st.a scalar_fields=true})
+ false
