@@ -89,6 +89,14 @@ read() uint uses alloc:
     ("E123", 6, "import std/vec\nf(x uint) uint!bad(Vec<uint>) uses alloc:\n v=vec.new<uint>()\n v.push(42)\n v.close()\n x>0 else fail bad(v)\n x"),
     ("E123", 6, "import std/vec\nf() uint!bad(Vec<uint>) uses alloc:\n v=vec.new<uint>()\n v.push(1)\n defer v.close()\n fail bad(v)"),
     ("E122", 5, "import std/str\nf(ok bool) str!bad(str.Buf) uses alloc:\n b=str.buf_from(\"text\")\n ok else fail bad(b)\n b"),
+    ("E130", 8, """mut count=0
+struct Item: n uint
+Item.close() uses state: count+=n
+read(a Item[1]) Item[1]!bad(Item[1]): fail bad(a)
+main() uses state:
+ p=&count
+ size=(read([Item{2}]) catch bad(a): a).len
+ assert(*p==size)"""),
 ]
 
 
@@ -211,6 +219,50 @@ def host_edges(case, compilers):
             assert json.loads(raw)["errors"][0]["code"] == code, raw
 
 
+def catch_projection(case, compilers):
+    # A selected payload moves to the projection. A named fallback must stay live.
+    case.write_text("""import std/str
+mut trace=0
+struct Mark: n uint
+Mark.close() uses state: trace=trace*10+n
+choose(n uint) Mark!bad(Mark):
+ if n>1: fail bad(Mark{n})
+ Mark{n}
+relay(n uint) Mark!bad(Mark): choose(n)?
+maybe(n uint) ?Mark!bad(Mark):
+ if n==0: return none
+ if n==2: fail bad(Mark{n})
+ Mark{n}
+peek(n uint) ?uint uses state: (maybe(n) catch bad(m): m as ?Mark)?.n
+items(n uint) Mark[1]!bad(Mark[1]):
+ if n==2: fail bad([Mark{n}])
+ [Mark{n}]
+read(n uint) str.Buf!msg(str.Buf) uses alloc:
+ if n==2: fail msg(str.buf_from("two"))
+ str.buf_from("ok")
+main() uses alloc state:
+ for i in [1,2]:
+  value=(relay(i) catch bad(m): (if m.n==i: m else: Mark{4}) as Mark).n
+  length=(read(i) catch msg(b): b).len
+  assert(value==i&&length==i+1)
+ assert(trace==12)
+ a=[Mark{5}]
+ for i in [1,2,3]:
+  count=(if i<3: (items(i) catch bad(m): m) else: a).len
+  assert(count==1)
+ assert(trace==1212&&a[0].n==5)
+ n=(choose(6) catch bad(m): (choose(7) catch bad(z): m)).n
+ assert(n==6&&trace==121276)
+ trace=0
+ for i in [0,1,2]: assert((peek(i) ?? 0)==i)
+ assert(trace==12)
+""")
+    for compiler in compilers:
+        report = json.loads(run(compiler, "check", "--warn-leaks", "--json", case))
+        assert not report.get("warnings"), report
+        run(compiler, "run", "-t", "interp", "--warn-leaks", case)
+
+
 def check(*compilers):
     with tempfile.TemporaryDirectory(prefix="qq_errors_") as root:
         case = Path(root) / "main.qq"
@@ -260,6 +312,7 @@ test "inferred payload":
             run(compiler, "run", "-t", "interp", "--warn-leaks", case)
             report = json.loads(run(compiler, "test", "-t", "interp", "--json", case))
             assert (report["total"], report["passed"]) == (1, 1), report
+        catch_projection(case, compilers)
         host_edges(case, compilers)
         nominal_conflicts(case, compilers)
         for code, line, src in INVALID:

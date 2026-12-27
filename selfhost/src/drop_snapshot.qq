@@ -1,13 +1,31 @@
 /// Select independent copies and borrowed receivers of temporary records.
 import ast.*; import tys.*
 
-// A guard or a plain if that can only fail leaves one successful constructor.
-pkg failure_guard(sm *Sema, first Stmt) bool:
- if first.kind==SK_GUARD: return first.b==GK_FAIL && !fstr.expr_may_exit(sm.ctx,first.a)
+// A payload expression can return from the factory before it raises the error.
+pkg simple_failure(sm *Sema,id uint) bool:
+ if id==NO: return true
+ ctx=sm.ctx;e=ctx.exprs[id]
+ if e.kind==EK_ARRAY:
+  for i..e.b: if !simple_failure(sm,ctx.ids[e.a+i]): return false
+ elif e.kind==EK_STRUCT:
+  for i..e.c: if !simple_failure(sm,ctx.lfields[e.b+i].val): return false
+ elif e.kind==EK_CALL:
+  if fstr.expr_may_exit(ctx,e.a): return false
+  for i..e.ival:
+   arg=ctx.cargs[e.d+i]
+   if !arg.is_def&&!simple_failure(sm,arg.val): return false
+ else: return !fstr.expr_may_exit(ctx,id)
+ true
+
+// Only a failing or absent result may bypass the final constructor.
+pkg failure_guard(sm *Sema,first Stmt) bool:
+ if first.kind==SK_GUARD: return first.b==GK_FAIL&&!fstr.expr_may_exit(sm.ctx,first.a)&&simple_failure(sm,first.c)
  if first.kind!=SK_IF: return false
  d=sm.ctx.ifs[first.a]
- if d.has_bind || d.el_n!=0 || d.eb_n!=0 || d.th_n!=1: return false
- sm.ctx.stmts[sm.ctx.ids[d.th_s]].kind==SK_FAIL && !fstr.expr_may_exit(sm.ctx,d.cond)
+ if d.has_bind||d.el_n!=0||d.eb_n!=0||d.th_n!=1||fstr.expr_may_exit(sm.ctx,d.cond): return false
+ last=sm.ctx.stmts[sm.ctx.ids[d.th_s]]
+ if last.kind==SK_FAIL: return simple_failure(sm,last.a)
+ last.kind==SK_RETURN&&last.a!=NO&&sm.ctx.exprs[last.a].kind==EK_NONE
 
 // RK_FIELD keeps the consumer in r4. A method borrows its receiver.
 pkg const FIELD_COPY=1

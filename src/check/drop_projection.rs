@@ -358,7 +358,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn receiver_dest(&self, base: ExprId, sum: &SafetySummaries) -> Dest {
-        if matches!(self.drops.implicit.temps.get(&base), Some((_, Temp::Pending)))
+        if matches!(self.drops.implicit.temps.get(&base), Some((_, Temp::Pending | Temp::Discard)))
             && sum.is_owning_expr(&self.types, &self.expr_ty, base) { Dest::Move } else { Dest::Read }
     }
 
@@ -447,15 +447,19 @@ impl Checker<'_> {
 
     // A fixed length observes the selected producer, never taking a named owner.
     // Discarding the join could destroy a borrowed branch.
-    fn length_source(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, root: ExprId) {
+    fn length_source(&mut self, arena: &Arena, sc: &mut SCtx,
+                     sum: &SafetySummaries, root: ExprId) -> Option<ExprId> {
+        let mut owner = None;
         self.projection_values(arena, &Stmt::Expr(root), &mut |this, id| {
             if !sum.is_owning_expr(&this.types, &this.expr_ty, id) { return; }
-            if this.fresh_result(arena, id, false, true, sum) {
+            if this.fresh_result(arena, id, false, true, sum, &|_| false) {
                 this.drop_temp(arena, sc, id, sc.in_trust, Temp::Discard);
+                owner.get_or_insert(id);
             } else {
                 this.warn_projection(arena, sc, sum, id);
             }
         });
+        owner
     }
 
     pub(super) fn plan_projection(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, read: ExprId, base: ExprId, dest: Dest) -> Option<ExprId> {
@@ -467,8 +471,8 @@ impl Checker<'_> {
         // A fixed length needs no storage after evaluating its by-value receiver.
         if dest != Dest::Place && sc.auto.caller.is_some() && matches!(self.expr_res.get(&read), Some(ExprRes::SliceLen))
             && self.is_ty(base, |t| matches!(t, Ty::Array { .. })) {
-            if sum.is_owning_expr(&self.types, &self.expr_ty, root) { self.length_source(arena, sc, sum, root); }
-            return None;
+            if !sum.is_owning_expr(&self.types, &self.expr_ty, root) { return None; }
+            return self.length_source(arena, sc, sum, root);
         }
         let index = matches!(arena.get_expr(read).0, Expr::Index { .. });
         if dest != Dest::Place && sc.auto.caller.is_some() && sum.is_owning_expr(&self.types, &self.expr_ty, root) {

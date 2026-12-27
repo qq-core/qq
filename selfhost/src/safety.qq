@@ -285,7 +285,7 @@ safety_block(sc *SCtx, s, n uint, st *State, dest byte, base_cm uint=NO) bool us
    sa = sc.sm.ctx.stmts[sid].a
    if (dest == drop_live.DEST_MOVE || dest == drop_live.DEST_RET) && !view_coerce.owner_view(sc.sm, sa, if dest == drop_live.DEST_RET && sc.fid != NO: sc.sm.fns[sc.fid].ret else: arm_vt):
     tail_sk = drop_live.ret_direct_vid(sc, sa, cm); sc.skip_ret_vid = tail_sk
-   elif dest == drop_live.DEST_STMT && drop_live.ret_direct_vid(sc, sa, cm) != NO { drop_live.note_no_skip(sc, sa) }
+   elif !drop_live.dest_takes(dest)&&drop_live.ret_direct_vid(sc,sa,cm)!=NO: drop_live.note_no_skip(sc,sa)
   last = _safety_stmt(sc, sid, st, if it: dest else: drop_live.DEST_STMT)
   sc.skip_ret_vid = osk
  sc.arm_view_ty = arm_vt

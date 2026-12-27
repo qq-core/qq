@@ -131,7 +131,9 @@ pkg allow_close_addr(sc *SCtx, rk, fid, pi, arg, ed, ai, eival uint) uint uses a
  if sc.sum.must_closes_slot(fid,pi+1) && _fresh_close_value(sc,sm.ctx.exprs[arg].a): arg else: NO
 
 pkg receiver_dest(sc *SCtx,id uint) byte:
- if sc.sum.is_owning_expr(sc.sm,id) && sc.dl.pend_seen.has(id): DEST_MOVE else: DEST_READ
+ // A local can have a no-skip marker without a pending temporary.
+ if sc.dl.pend_seen.has(id)&&!safety_util.is_local_expr(sc.sm,id)&&sc.sum.is_owning_expr(sc.sm,id): DEST_MOVE
+ else: DEST_READ
 
 // Standard references and locks retain ownership across trust or method calls.
 _par_owner(sm *Sema, recv uint, getter FnInfo) bool:
@@ -183,43 +185,49 @@ plan_part(sc *SCtx, pe uint) uses alloc mem:
  if !sc.sum.is_owning_expr(sm, base) || (sm.ctx.exprs[base].kind == EK_FSTR && sm.einfo[base].r3 != 0): return
  if fresh_base(sc, base, safety_field.scalar_storage(sm, sm.einfo[base].ty)): note_temp(sc, base, sc.in_trust, false, true)
 
-_projection_tail(sc *SCtx, s,n uint, warn bool) uses alloc mem io:
- if n==0 || safety_util.block_exits(sc.sm,s,n-1): return
- ctx=sc.sm.ctx; st=ctx.stmts[ctx.ids[s+n-1]]
- if st.kind==SK_EXPR: _projection_source(sc,st.a,warn)
- elif st.kind==SK_IF: _projection_if(sc,st.a,warn)
- elif st.kind==SK_MATCH: _projection_match(sc,st.b,st.c,warn)
+_projection_tail(sc *SCtx,s,n uint,owner ?*uint) uses alloc mem io:
+ if n==0||safety_util.block_exits(sc.sm,s,n-1): return
+ ctx=sc.sm.ctx;st=ctx.stmts[ctx.ids[s+n-1]]
+ if st.kind==SK_EXPR: _projection_source(sc,st.a,owner)
+ elif st.kind==SK_IF: _projection_if(sc,st.a,owner)
+ elif st.kind==SK_MATCH: _projection_match(sc,st.b,st.c,owner)
 
-_projection_if(sc *SCtx, id uint, warn bool) uses alloc mem io:
- ctx=sc.sm.ctx; d=ctx.ifs[id]
- _projection_tail(sc,d.th_s,d.th_n,warn)
- for i..d.el_n { e=ctx.elifs[d.el_s+i]; _projection_tail(sc,e.b_s,e.b_n,warn) }
- _projection_tail(sc,d.eb_s,d.eb_n,warn)
+_projection_if(sc *SCtx,id uint,owner ?*uint) uses alloc mem io:
+ ctx=sc.sm.ctx;d=ctx.ifs[id]
+ _projection_tail(sc,d.th_s,d.th_n,owner)
+ for i..d.el_n {e=ctx.elifs[d.el_s+i];_projection_tail(sc,e.b_s,e.b_n,owner)}
+ _projection_tail(sc,d.eb_s,d.eb_n,owner)
 
-_projection_match(sc *SCtx, s,n uint, warn bool) uses alloc mem io:
- for i..n { a=sc.sm.ctx.arms[s+i]; _projection_tail(sc,a.b_s,a.b_n,warn) }
+_projection_match(sc *SCtx,s,n uint,owner ?*uint) uses alloc mem io:
+ for i..n {a=sc.sm.ctx.arms[s+i];_projection_tail(sc,a.b_s,a.b_n,owner)}
 
 pkg warn_branches(sc *SCtx,id uint) bool uses alloc mem io:
  ex=sc.sm.ctx.exprs[id]
- if ex.kind==EK_IF { _projection_if(sc,ex.a,true); return true }
- if ex.kind==EK_MATCH { _projection_match(sc,ex.b,ex.c,true); return true }
+ if ex.kind==EK_IF {_projection_if(sc,ex.a,none);return true}
+ if ex.kind==EK_MATCH {_projection_match(sc,ex.b,ex.c,none);return true}
  false
 
-// Inspect result tails while retaining owner scopes and planned cleanups.
-_projection_source(sc *SCtx, id uint, warn bool) uses alloc mem io:
+// The selected fresh branches share one result type and one cleanup effect.
+_projection_source(sc *SCtx,id uint,owner ?*uint) uses alloc mem io:
  sm=sc.sm
  if !sc.sum.is_owning_expr(sm,id): return
  ex=sm.ctx.exprs[id]
- if ex.kind==EK_IF: _projection_if(sc,ex.a,warn)
- elif ex.kind==EK_MATCH: _projection_match(sc,ex.b,ex.c,warn)
- elif warn: safety_view.warn_projection(sc,id)
- elif ex.kind==EK_IDENT && sm.einfo[id].rk==RK_LOCAL: note_no_skip(sc,id)
- elif fresh_base(sc,id,false,true): note_temp(sc,id,sc.in_trust,true)
+ if ex.kind==EK_IF: _projection_if(sc,ex.a,owner)
+ elif ex.kind==EK_MATCH: _projection_match(sc,ex.b,ex.c,owner)
+ elif out=owner:
+  if ex.kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL: note_no_skip(sc,id)
+  elif fresh_base(sc,id,false,true):
+   note_temp(sc,id,sc.in_trust,true)
+   if *out==NO: *out=id
+  else: safety_view.warn_projection(sc,id)
  else: safety_view.warn_projection(sc,id)
 
 plan_projection(sc *SCtx, id, base uint, dest byte) uint uses alloc mem io:
  sm = sc.sm
- if dest != DEST_PLACE && sc.dl.fid != NO && sm.einfo[id].rk == RK_ARRAY_LEN { _projection_source(sc,sm.einfo[id].r2,false); return NO }
+ if dest!=DEST_PLACE&&sc.dl.fid!=NO&&sm.einfo[id].rk==RK_ARRAY_LEN:
+  tmp=NO
+  _projection_source(sc,sm.einfo[id].r2,&tmp)
+  return tmp
  root=view_coerce.field_root(sm,base)
  owner=view_coerce.slice_read_root(sm,root)
  if owner!=NO: return view_coerce.plan_slice_read(sc,id,owner,dest)

@@ -237,30 +237,77 @@ impl Checker<'_> {
     }
 
     pub(super) fn fresh_base(&self, arena: &Arena, id: ExprId, storage: bool, sum: &impl FreshOwnerFacts) -> bool {
-        self.fresh_result(arena, id, storage, false, sum)
+        self.fresh_result(arena, id, storage, false, sum, &|_| false)
     }
 
+    // Only the incoming payload is ours to move. A new binding with the same
+    // name belongs to its own scope, and an outer fallback stays borrowed.
     fn fresh_tail(&self, arena: &Arena, body: &[StmtId], storage: bool,
-                  length: bool, sum: &impl FreshOwnerFacts) -> bool {
+                  length: bool, sum: &impl FreshOwnerFacts, bound: &dyn Fn(&str) -> bool) -> bool {
         let Some((&last, prefix)) = body.split_last() else { return false };
         if self.stmts_diverge(arena, prefix) { return true; }
-        match arena.get_stmt(last).0 {
-            Stmt::Expr(id) | Stmt::Return(Some(id)) => self.fresh_result(arena, *id, storage, length, sum),
-            Stmt::Return(None) | Stmt::Fail(_) | Stmt::Break | Stmt::Continue => true,
-            Stmt::If { then_body, elifs, else_body, .. } => {
-                self.fresh_tail(arena, then_body, storage, length, sum)
-                    && elifs.iter().all(|(_, _, body)| self.fresh_tail(arena, body, storage, length, sum))
-                    && self.fresh_tail(arena, else_body, storage, length, sum)
+        let visible = |p: &str| bound(p) && !prefix.iter().any(|&sid| match arena.get_stmt(sid).0 {
+            Stmt::DeclVar { name, .. } | Stmt::UseBind { name, .. } => name == p,
+            Stmt::Unpack { names, shadow: true, .. } => names.iter().any(|n| n == p),
+            _ => false,
+        });
+        self.fresh_branch(arena, arena.get_stmt(last).0, storage, length, sum, &visible)
+    }
+
+    fn fresh_branch(&self, arena: &Arena, stmt: &Stmt, storage: bool,
+                    length: bool, sum: &impl FreshOwnerFacts, bound: &dyn Fn(&str) -> bool) -> bool {
+        let expr = if let Stmt::Expr(v) = stmt { Some(arena.get_expr(*v).0) } else { None };
+        let tail = |body: &[StmtId], shadow: Option<&str>| {
+            self.fresh_tail(arena, body, storage, length, sum, &|p| Some(p) != shadow && bound(p))
+        };
+        match (stmt, expr) {
+            (Stmt::If { cond_bind, then_body, elifs, else_body, .. }, _)
+            | (_, Some(Expr::IfExpr { cond_bind, then_body, elifs, else_body, .. })) => {
+                tail(then_body, cond_bind.as_deref())
+                    && elifs.iter().all(|(bind, _, body)| tail(body, bind.as_deref()))
+                    && tail(else_body, None)
             }
-            Stmt::Match { arms, .. } => arms.iter().all(|arm| self.fresh_tail(arena, &arm.body, storage, length, sum)),
-            Stmt::Trust { body, .. } => self.fresh_tail(arena, body, storage, length, sum),
+            (Stmt::Match { arms, .. }, _) | (_, Some(Expr::MatchExpr { arms, .. })) => arms.iter().all(|arm| {
+                let pat = match &arm.pat { Pattern::Or(ps) => ps.first().unwrap_or(&arm.pat), p => p };
+                self.fresh_tail(arena, &arm.body, storage, length, sum, &|p| {
+                    bound(p) && !matches!(pat, Pattern::Variant { binds, .. } if binds.iter().any(|n| n == p))
+                })
+            }),
+            (Stmt::Trust { body, .. }, _) => tail(body, None),
+            (Stmt::Return(_) | Stmt::Fail(_) | Stmt::Break | Stmt::Continue, _) => true,
+            (Stmt::Expr(id), _) => self.fresh_result(arena, *id, storage, length, sum, bound),
             _ => false,
         }
     }
 
-    fn fresh_branches<'a>(&self, arena: &Arena, branches: impl IntoIterator<Item = &'a [StmtId]>,
-                      storage: bool, length: bool, sum: &impl FreshOwnerFacts) -> bool {
-        branches.into_iter().all(|body| self.fresh_tail(arena, body, storage, length, sum))
+    // A payload expression can return from the factory before it raises the error.
+    fn simple_failure(arena: &Arena, sid: StmtId) -> bool {
+        fn simple(a: &Arena, id: ExprId) -> bool {
+            match a.get_expr(id).0 {
+                Expr::ArrayLit(items) => items.iter().all(|&v| simple(a, v)),
+                Expr::StructLit { fields, .. } => fields.iter().all(|f| simple(a, f.value)),
+                Expr::Call { callee, args, .. } => {
+                    !super::fstr::may_exit(a, *callee) && args.iter().all(|arg| simple(a, arg.value))
+                }
+                _ => !super::fstr::may_exit(a, id),
+            }
+        }
+        arena.fail_payloads.get(&sid).is_none_or(|&id| simple(arena, id))
+    }
+
+    fn failure_guard(arena: &Arena, sid: StmtId) -> bool {
+        match arena.get_stmt(sid).0 {
+            Stmt::Guard { cond, action: GuardAction::Fail(_) } =>
+                !super::fstr::may_exit(arena, *cond) && Self::simple_failure(arena, sid),
+            Stmt::If { cond_bind: None, cond, then_body, elifs, else_body }
+                if elifs.is_empty() && else_body.is_empty() && then_body.len() == 1
+                    && !super::fstr::may_exit(arena, *cond) => match arena.get_stmt(then_body[0]).0 {
+                Stmt::Fail(_) => Self::simple_failure(arena, then_body[0]),
+                Stmt::Return(Some(v)) => matches!(arena.get_expr(*v).0, Expr::None),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     // Standard ownership-transferring calls return a fresh owned value.
@@ -272,31 +319,49 @@ impl Checker<'_> {
         self.std_owned_transfer(&self.fns[fid.0 as usize], false)
     }
 
-    pub(super) fn fresh_result(&self, arena: &Arena, mut id: ExprId, storage: bool, length: bool, sum: &impl FreshOwnerFacts) -> bool {
+    pub(super) fn fresh_result(&self, arena: &Arena, mut id: ExprId, storage: bool, length: bool,
+                               sum: &impl FreshOwnerFacts, bound: &dyn Fn(&str) -> bool) -> bool {
+        let mut forwards = 0;
         let value = self.expr_ty[id.0 as usize];
         loop {
             match arena.get_expr(id).0 {
                 Expr::Try(inner) => id = *inner,
-                Expr::Cast { inner, .. } if self.expr_ty[id.0 as usize] == self.expr_ty[inner.0 as usize] => id = *inner,
-                Expr::FStr(_) => return true,
+                Expr::Cast { inner, .. } => {
+                    let (to, from) = (self.expr_ty[id.0 as usize], self.expr_ty[inner.0 as usize]);
+                    if to != from && (to == NO_TY || self.types.unwrap_opt(to) != Some(from)) { return false; }
+                    id = *inner;
+                }
+                Expr::FStr(_) | Expr::None => return true,
+                Expr::Ident(_) => return matches!(self.expr_res.get(&id), Some(ExprRes::Local(n)) if bound(n)),
                 // A move literal takes its captures. Returning a callback by
                 // value transfers that ownership even across factory branches.
                 Expr::StructLit { .. } | Expr::Call { .. } | Expr::IfExpr { .. } | Expr::MatchExpr { .. }
                 | Expr::Catch { .. } | Expr::Trust { .. } | Expr::Coalesce { .. }
                     if value != NO_TY && self.is_owned_closure(value) => return true,
-                Expr::IfExpr { then_body, elifs, else_body, .. }
+                Expr::IfExpr { .. } | Expr::MatchExpr { .. }
                     if value != NO_TY && sum.is_owning_ty(&self.types, value) => {
-                    let branches = std::iter::once(then_body.as_slice())
-                        .chain(elifs.iter().map(|(_, _, body)| body.as_slice()))
-                        .chain(std::iter::once(else_body.as_slice()));
-                    return self.fresh_branches(arena, branches, storage, length, sum);
+                    return self.fresh_branch(arena, &Stmt::Expr(id), storage, length, sum, bound);
                 }
-                Expr::MatchExpr { arms, .. }
-                    if value != NO_TY && sum.is_owning_ty(&self.types, value) => {
-                    return self.fresh_branches(arena, arms.iter().map(|arm| arm.body.as_slice()), storage, length, sum);
+                Expr::Catch { inner, arms, .. } if value != NO_TY && sum.is_owning_ty(&self.types, value) => {
+                    for arm in arms {
+                        let visible = |p: &str| if arm.bind.as_deref() == Some(p) { arm.is_payload } else { bound(p) };
+                        if !self.fresh_tail(arena, &arm.body, storage, length, sum, &visible) { return false; }
+                    }
+                    id = *inner;
                 }
                 Expr::StructLit { .. } | Expr::ArrayLit(_) => return length || self.fresh_constructor(arena, id, sum, 0),
-                Expr::Call { .. } => break,
+                // A direct fallible forwarder preserves the successful producer.
+                Expr::Call { .. } => {
+                    if forwards < 8 && let Some(f) = self.free_call(id) && self.fns[f.0 as usize].fallible
+                        && let Some(v) = self.getter_result(arena, f)
+                        && let Expr::Try(inner) = *arena.get_expr(v).0
+                        && self.expr_ty[inner.0 as usize] == value && Self::simple_call(arena, inner) {
+                        id = inner;
+                        forwards += 1;
+                        continue;
+                    }
+                    break;
+                }
                 _ => return false,
             }
         }
@@ -309,18 +374,15 @@ impl Checker<'_> {
             if let Some(f) = callee && self.fresh_storage_fn(f, sum, &mut Vec::new()) { return true; }
         }
         let Some(f) = self.free_call(id) else { return false };
+        let body = &self.fn_bodies[f.0 as usize].4;
+        if let [only] = body.as_slice() && matches!(arena.get_stmt(*only).0, Stmt::Fail(_)) {
+            return Self::simple_failure(arena, *only);
+        }
         if storage && self.fresh_storage(arena, f) { return true; }
         let result = self.getter_result(arena, f).or_else(|| self.local_constructor(arena, f)).or_else(|| {
-            let [guard, tail] = self.fn_bodies[f.0 as usize].4.as_slice() else { return None };
-            let cond = match arena.get_stmt(*guard).0 {
-                Stmt::Guard { cond, action: GuardAction::Fail(_) } => *cond,
-                Stmt::If { cond_bind: None, cond, then_body, elifs, else_body }
-                    if elifs.is_empty() && else_body.is_empty() && then_body.len() == 1
-                        && matches!(arena.get_stmt(then_body[0]).0, Stmt::Fail(_)) => *cond,
-                _ => return None,
-            };
-            let (Stmt::Expr(v) | Stmt::Return(Some(v))) = *arena.get_stmt(*tail).0 else { return None };
-            (!super::fstr::may_exit(arena, cond)).then_some(v)
+            let (&last, prefix) = body.split_last()?;
+            let (Stmt::Expr(v) | Stmt::Return(Some(v))) = *arena.get_stmt(last).0 else { return None };
+            (!prefix.is_empty() && prefix.iter().all(|&sid| Self::failure_guard(arena, sid))).then_some(v)
         });
         result.is_some_and(|v| self.fresh_constructor(arena, v, sum, 0) || self.returns_owner(arena, f, v, sum))
     }

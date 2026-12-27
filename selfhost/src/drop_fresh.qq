@@ -148,39 +148,68 @@ _fresh_storage_fn(sm *Sema,facts const *Facts,fid uint,seen *Vec<uint>) bool use
     if !_fresh_storage_fn(sm,facts,e.callee,seen) {_=seen.pop();return false}
     found=true
  _=seen.pop();found
-_fresh_tail(sm *Sema,facts const *Facts,s,n uint,storage,length bool) bool uses alloc mem:
+// Resolved local IDs distinguish a payload from a new binding with the same name.
+struct Payload:
+ vid uint
+ parent ?const *Payload
+
+_fresh_tail(sm *Sema,facts const *Facts,s,n uint,storage,length bool,bound ?const *Payload) bool uses alloc mem:
  if n==0: return false
  if safety_util.block_exits(sm,s,n-1): return true
  ctx=sm.ctx;st=ctx.stmts[ctx.ids[s+n-1]]
- if st.kind==SK_EXPR||st.kind==SK_RETURN: return st.a!=NO&&fresh_base(sm,facts,st.a,storage,length)
- if st.kind in SK_FAIL,SK_BREAK,SK_CONT: return true
- if st.kind==SK_IF: return _fresh_if(sm,facts,st.a,storage,length)
- if st.kind==SK_MATCH: return _fresh_match(sm,facts,st.b,st.c,storage,length)
- if st.kind==SK_TRUST: return _fresh_tail(sm,facts,st.a,st.b,storage,length)
+ if st.kind==SK_EXPR: return fresh_base(sm,facts,st.a,storage,length,bound)
+ if st.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT: return true
+ if st.kind==SK_IF: return _fresh_if(sm,facts,st.a,storage,length,bound)
+ if st.kind==SK_MATCH: return _fresh_match(sm,facts,st.b,st.c,storage,length,bound)
+ if st.kind==SK_TRUST: return _fresh_tail(sm,facts,st.a,st.b,storage,length,bound)
  false
-_fresh_if(sm *Sema,facts const *Facts,id uint,storage,length bool) bool uses alloc mem:
+_fresh_if(sm *Sema,facts const *Facts,id uint,storage,length bool,bound ?const *Payload) bool uses alloc mem:
  d=sm.ctx.ifs[id]
- if !_fresh_tail(sm,facts,d.th_s,d.th_n,storage,length): return false
- for i..d.el_n {e=sm.ctx.elifs[d.el_s+i];if !_fresh_tail(sm,facts,e.b_s,e.b_n,storage,length): return false}
- _fresh_tail(sm,facts,d.eb_s,d.eb_n,storage,length)
-_fresh_match(sm *Sema,facts const *Facts,s,n uint,storage,length bool) bool uses alloc mem:
- for i..n {a=sm.ctx.arms[s+i];if !_fresh_tail(sm,facts,a.b_s,a.b_n,storage,length): return false}
+ if !_fresh_tail(sm,facts,d.th_s,d.th_n,storage,length,bound): return false
+ for i..d.el_n:
+  e=sm.ctx.elifs[d.el_s+i]
+  if !_fresh_tail(sm,facts,e.b_s,e.b_n,storage,length,bound): return false
+ _fresh_tail(sm,facts,d.eb_s,d.eb_n,storage,length,bound)
+_fresh_match(sm *Sema,facts const *Facts,s,n uint,storage,length bool,bound ?const *Payload) bool uses alloc mem:
+ for i..n:
+  a=sm.ctx.arms[s+i]
+  if !_fresh_tail(sm,facts,a.b_s,a.b_n,storage,length,bound): return false
  true
 
 _fresh_std_owner(sm *Sema,fi uint) bool uses alloc:
  safety_flags.std_owned_transfer(sm,fi,false)
-pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=false) bool uses alloc mem:
- id=base
+pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=false,
+ bound ?const *Payload=none) bool uses alloc mem:
+ id=base;forwards=0
  while true:
   kind=sm.ctx.exprs[id].kind;ea=sm.ctx.exprs[id].a;eb=sm.ctx.exprs[id].b;ec=sm.ctx.exprs[id].c
   if kind==EK_TRY {id=ea;continue}
-  if kind==EK_CAST&&sm.einfo[id].ty==sm.einfo[eb].ty {id=eb;continue}
-  if kind==EK_FSTR: return true
+  if kind==EK_CAST:
+   to=sm.einfo[id].ty
+   fr=sm.einfo[eb].ty
+   if to!=fr&&(to==NO||sm.unwrap_opt(to)!=fr): return false
+   id=eb
+   continue
+  if kind in EK_FSTR,EK_NONE: return true
   // A move literal owns its captures. A by-value factory transfers them
   // even when a try expression unwraps the callback.
   if (kind in EK_STRUCT,EK_CALL,EK_IF,EK_MATCH,EK_TRUST,EK_CATCH,EK_COALESCE)&&owned.is_closure(sm,sm.einfo[base].ty): return true
-  if kind==EK_IF&&owns_ty(sm,facts,sm.einfo[base].ty): return _fresh_if(sm,facts,ea,storage,length)
-  if kind==EK_MATCH&&owns_ty(sm,facts,sm.einfo[base].ty): return _fresh_match(sm,facts,eb,ec,storage,length)
+  if kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL:
+   cur=bound
+   while p=cur:
+    if sm.einfo[id].r1==p.vid: return true
+    cur=p.parent
+   return false
+  if kind==EK_IF&&owns_ty(sm,facts,sm.einfo[base].ty): return _fresh_if(sm,facts,ea,storage,length,bound)
+  if kind==EK_MATCH&&owns_ty(sm,facts,sm.einfo[base].ty): return _fresh_match(sm,facts,eb,ec,storage,length,bound)
+  if kind==EK_CATCH&&owns_ty(sm,facts,sm.einfo[base].ty):
+   // Move the incoming payload only where its original binding is still visible.
+   for ai in eb..eb+ec:
+    a=sm.ctx.carms[ai]
+    p=Payload{vid=if a.is_payload: sm.carm_var[ai] else: NO parent=bound}
+    if !_fresh_tail(sm,facts,a.b_s,a.b_n,storage,length,&p): return false
+   id=ea
+   continue
   if kind in EK_STRUCT,EK_ARRAY: return length||_fresh_constructor(sm,facts,id)
   if kind!=EK_CALL: return false
   ck=sm.einfo[ea].rk;cr1=sm.einfo[ea].r1;cr2=sm.einfo[ea].r2
@@ -193,10 +222,23 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   if f.recv!=NO: return false
   n=f.body_n;start=f.body_s;fid=cr1
   if storage&&(_buf_result(sm,fid,sm.einfo[base].ty)||safety_field.fresh_storage(sm,fid,sm.einfo[base].ty)): return true
+  if n==1:
+   only=sm.ctx.stmts[sm.ctx.ids[start]]
+   if only.kind==SK_FAIL: return drop_snapshot.simple_failure(sm,only.a)
   v=safety_util.getter_result(sm,fid)
+  // A direct fallible forwarder preserves the successful producer.
+  if sm.fns[fid].fallible&&forwards<8&&v!=NO&&sm.ctx.exprs[v].kind==EK_TRY:
+   inner=sm.ctx.exprs[v].a
+   if sm.einfo[inner].ty==sm.einfo[base].ty&&safety_field.simple_call(sm,inner):
+    id=inner
+    forwards++
+    continue
   if v==NO&&n > 2: v=_local_constructor(sm,fid)
-  if v==NO&&n==2:
-   first=sm.ctx.stmts[sm.ctx.ids[start]];last=sm.ctx.stmts[sm.ctx.ids[start+1]]
-   if (last.kind in SK_EXPR,SK_RETURN)&&drop_snapshot.failure_guard(sm,first): v=last.a
+  if v==NO&&n>=2:
+   last=sm.ctx.stmts[sm.ctx.ids[start+n-1]]
+   if last.kind in SK_EXPR,SK_RETURN:
+    for j in start..start+n-1:
+     if !drop_snapshot.failure_guard(sm,sm.ctx.stmts[sm.ctx.ids[j]]): return false
+    v=last.a
   return v!=NO&&(_fresh_constructor(sm,facts,v)||_returns_owner(sm,facts,fid,v))
  false

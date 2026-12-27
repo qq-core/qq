@@ -414,7 +414,9 @@ impl Checker<'_> {
         if arm_view { self.check_temp_owner_view(arena, e, vt, sum, sc); }
         let borrowed = arm_view || (active_vt && self.is_borrowed_view(e, vt));
         sc.arm_view_ty = NO_TY;
-        let r = self.safety_expr(arena, e, sum, sc, st, if borrowed { Dest::Read } else { dest });
+        // A fixed array length discards only the selected fresh producer.
+        let d = if dest == Dest::Read { self.receiver_dest(e, sum) } else { dest };
+        let r = self.safety_expr(arena, e, sum, sc, st, if borrowed { Dest::Read } else { d });
         sc.arm_view_ty = vt;
         if dest == Dest::Return && !st.diverged && !matches!(arena.get_expr(e).0, Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. }) {
             sc.ret_snap = self.capture_ret_snap(arena, e, sum, sc, st);

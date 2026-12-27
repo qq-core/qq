@@ -50,9 +50,7 @@ is_borrowed_view(sm *Sema, id, ty uint) bool:
 view_dest(sc *SCtx, id, ty uint) byte:
  sm = sc.sm
  if safety.array_view(sm, sm.einfo[id].ty, ty) && safety_util.is_local_expr(sm, id): return drop_live.DEST_READ
- if owner_view(sm, id, ty):
-  if sc.dl.pend_seen.has(id) && sc.sum.is_owning_expr(sm, id): return drop_live.DEST_MOVE
-  return drop_live.DEST_READ
+ if owner_view(sm,id,ty): return drop_projection.receiver_dest(sc,id)
  drop_live.DEST_MOVE
 
 /// True iff `id` in return position is an implicit owner-to-view borrow (not moved out).
@@ -407,7 +405,9 @@ safety_tail_expr(sc *SCtx, sa uint, st *State, dest byte) bool uses alloc mem io
  if arm_view: check_temp_owner_view(sc, sa, vt)
  borrowed = arm_view || (active_vt && is_borrowed_view(sc.sm, sa, vt))
  sc.arm_view_ty = NO
- r = safety_expr.safety_expr(sc, sa, st, if borrowed: drop_live.DEST_READ else: dest)
+ // A fixed array length discards only the selected fresh producer.
+ d=if dest==drop_live.DEST_READ: drop_projection.receiver_dest(sc,sa) else: dest
+ r=safety_expr.safety_expr(sc,sa,st,if borrowed: drop_live.DEST_READ else: d)
  sc.arm_view_ty = vt
  if dest == drop_live.DEST_RET && !st.diverged && sc.cleanups.len > 0:
   ek = sc.sm.ctx.exprs[sa].kind
