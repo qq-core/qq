@@ -123,7 +123,7 @@ _quote_arg(a *Asm,imps *Vec<str>,utf8 bool) uint uses alloc:
  a.add_i(RDX, 1); j_full = _slashes(a)
  a.patch_here(j_reset); a.xor32(RDX, RDX)
  a.patch_here(j_put); a.store(RDI, 0, RAX, 1); a.add_i(RDI, 1); a.jmp_pos(lp)
- if !utf8 {a.patch_here(j_high);x64_win_args.copy_multibyte(a,imps,lp,false)}
+ if !utf8 {a.patch_here(j_high);x64_win_args.copy_multibyte(a,imps,lp)}
  a.patch_here(j_tail); a.test_(R11, R11); j_normal = a.jcc_rel32(CC_NE)
  a.xor32(RDX, RDX) // Backslashes in argv[0] are always literal.
  a.patch_here(j_normal); j_trailing = _slashes(a)

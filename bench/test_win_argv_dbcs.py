@@ -33,7 +33,7 @@ main() int uses io alloc:
  out.code
 '''
 # ソ and 表 end in 0x5c. The last byte of ャ looks like another lead byte.
-ARGS = ["a ソ", "after", '表"b', "a ソ\\", 'a 表\\"b', "a ャ\\", "a ソソ", "last"]
+ARGS = ["a ソ", "after", '表"b', "a ソ\\", 'a 表\\"b', "a ャ\\", "a ソソ", 'yen ¥" b', "", "last"]
 
 
 def build(qq, sdk, root):
@@ -58,7 +58,8 @@ def execute(programs, runner, settings):
     # child can cancel out if we only check a round trip through the compiler.
     # The second command fits in 32766 UTF-16 units but exceeds 32766 CP932 bytes.
     for args in (ARGS, ["x " + "表" * 17000, "last"]):
-        expected = "".join(arg + "\n" for arg in args).encode("cp932")
+        # CP932 maps the yen sign to a backslash after parsing the wide syntax.
+        expected = "".join(arg.replace("¥", "\\") + "\n" for arg in args).encode("cp932")
         for exe in programs:
             for mode in ("echo", "exec", "capture"):
                 p = subprocess.run([*runner, exe, mode, *args], env=settings, capture_output=True, timeout=30)
