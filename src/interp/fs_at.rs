@@ -223,9 +223,12 @@ mod unix {
             return if file.set_permissions(std::fs::Permissions::from_mode(aux as u32)).is_ok() { 0 } else { -2 };
         }
         if (aux != 0 && !matches!(act, 6 | 8 | 9)) || (act != 6 && !other.is_empty()) { return -2; }
-        if act == 10 && !name.is_empty() { return -2; }
-        if act == 10 {
+        if act == 10 || act == 16 {
+            if !name.is_empty() { return -2; }
             let Some(m) = files.get(&guest).and_then(|f| f.metadata().ok()) else { return -2 };
+            if act == 16 {
+                return if m.is_file() { i64::try_from(m.nlink()).unwrap_or(-2) } else { -2 };
+            }
             // SAFETY: geteuid has no arguments or preconditions.
             return i64::from(m.is_dir() && m.uid() == unsafe { geteuid() } && m.mode() & 0o7777 == 0o700);
         }

@@ -72,6 +72,10 @@ _kind(a *Asm, mode uint):
  a.cmp_imm(9, 4); a.b_cc(CC_NE, 2); a.movz(0, 2, 0)
  a.cmp_imm(9, 10); a.b_cc(CC_NE, 2); a.movz(0, 3, 0)
 
+_not_regular(a *Asm,mode uint) uint:
+ a.ldr_uoff(9,SP,2,_NAME+mode);a.lsr_imm(9,9,12);a.cmp_imm(9,8)
+ a.reserve()
+
 _same(a *Asm, mac bool):
  width = if mac: 4 else: 8
  a.ldr_uoff(9, SP, width, _NAME); a.ldr_uoff(10, SP, width, _OTHER); a.eor(9, 9, 10)
@@ -185,13 +189,16 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.patch_cc_here(cwd_arg, CC_EQ); a.movn(0, cwd - 1, 0)
  a.patch_b_here(fd_done); a.mov_reg(19, 0); a.mov_reg(21, 4); a.mov_reg(22, 5)
  a.mov_reg(20,10);a.lsr_imm(4,1,8)
+ // Match the entire operation so action 16 rejects auxiliary bits.
+ a.cmp_imm(1,16);links_arg=a.reserve()
  a.sub_imm(9, 20, 1); a.cmp_imm(9, 11); bad_action = a.reserve()
  a.lsr_imm(9, 4, 31); bad_aux = a.reserve()
  rename_arg = _action(a, 6); same_arg = _action(a, 8); create_arg = _action(a, 9)
  a.cmp_imm(4, 0); bad_aux_zero = a.reserve(); aux_skip = a.reserve()
  a.patch_cc_here(create_arg, CC_EQ)
  a.cmp_imm(4, 0o7777); bad_mode = a.reserve(); mode_skip = a.reserve()
- a.patch_cc_here(rename_arg, CC_EQ); a.patch_cc_here(same_arg, CC_EQ); a.patch_b_here(aux_skip); a.patch_b_here(mode_skip)
+ a.patch_cc_here(rename_arg,CC_EQ);a.patch_cc_here(same_arg,CC_EQ)
+ a.patch_b_here(aux_skip);a.patch_b_here(mode_skip)
  other_arg = _action(a, 6); a.cmp_imm(22, 0); bad_other = a.reserve()
  a.patch_cc_here(other_arg, CC_EQ)
  private_arg = _action(a, 10); set_private_arg = _action(a, 11)
@@ -205,7 +212,7 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.cmp_imm(0, 0); read_open_err = a.reserve()
  a.str_uoff(0, SP, 8, _OTHER); _sp(a, 1, _NAME)
  _call(a, imps, mac, SYS_FSTAT, "_fstat"); a.cmp_imm(0, 0); read_stat_err = a.reserve()
- a.ldr_uoff(9, SP, 2, _NAME + mode); a.lsr_imm(9, 9, 12); a.cmp_imm(9, 8); read_not_file = a.reserve()
+ read_not_file=_not_regular(a,mode)
  a.ldr_uoff(0, SP, 8, _OTHER); read_ok = a.reserve()
  a.patch_cc_here(read_stat_err, CC_NE); a.patch_cc_here(read_not_file, CC_NE)
  a.ldr_uoff(0, SP, 8, _OTHER); _call(a, imps, mac, SYS_CLOSE, "_close")
@@ -234,12 +241,20 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.cmp_imm(0, 0); same_stat_err = a.reserve()
  _same(a, mac); same_done = a.reserve()
 
- a.patch_cc_here(private_arg, CC_EQ)
+ a.patch_cc_here(private_arg,CC_EQ);a.patch_cc_here(links_arg,CC_EQ)
+ // Descriptor-only operations reject the negative AT_FDCWD sentinel.
+ bad_handle=a.reserve()
  a.cmp_imm(3, 0); private_name = a.reserve()
  a.cmp_imm(22, 0); private_other = a.reserve()
  a.mov_reg(0, 19); a.add_imm(1, SP, _NAME); _call(a, imps, mac, SYS_FSTAT, "_fstat")
  a.cmp_imm(0, 0); private_stat_err = a.reserve()
+ links=_action(a,16)
  _private(a, imps, mac, mode); private_done = a.reserve()
+ a.patch_cc_here(links,CC_EQ)
+ links_not_file=_not_regular(a,mode)
+ // st_nlink follows st_mode, both 16-bit on Darwin and 32-bit on Linux arm64.
+ width=if mac: 2 else: 4
+ a.ldr_uoff(0,SP,width,_NAME+mode+width);links_done=a.reserve()
  a.patch_cc_here(set_private_arg, CC_EQ); a.cmp_imm(22, 0); private_set_other = a.reserve()
  _set_private(a, imps, mac, mode, copy); private_set_done = a.reserve()
 
@@ -258,14 +273,15 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.patch_cc_here(missing, CC_EQ); a.movn(0, 0, 0); missing_done = a.reserve()
 
  a.patch_b_here(kind_done); a.patch_b_here(same_done); a.patch_b_here(private_done); a.patch_b_here(private_set_done)
- a.patch_cc_here(success, CC_GE)
+ a.patch_b_here(links_done);a.patch_cc_here(success,CC_GE)
  a.patch_b_here(ordinary_err); a.patch_b_here(err_done); a.patch_b_here(missing_done)
  a.add_imm(SP, SP, _FRAME)
  a.ldp_off(21, 22, SP, 32); a.ldp_off(19, 20, SP, 16); a.ldp_post(FP, LR, SP, 48); a.ret()
  a.patch_cbnz_here(bad_path, 10);
  a.patch_cbnz_here(bad_other_path, 10); a.patch_cbnz_here(bad_other, 22)
  a.patch_cc_here(private_name, CC_NE); a.patch_cc_here(private_other, CC_NE)
- a.patch_cc_here(private_set_other, CC_NE)
+ a.patch_tbnz_here(bad_handle,19,63)
+ a.patch_cc_here(private_set_other,CC_NE);a.patch_cc_here(links_not_file,CC_NE)
  a.patch_cbnz_here(bad_fd, 9); a.patch_cc_here(bad_action, CC_HI)
  a.patch_cbnz_here(bad_aux, 9); a.patch_cc_here(bad_aux_zero, CC_NE)
  a.patch_cc_here(bad_mode, CC_HI)

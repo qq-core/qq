@@ -112,6 +112,10 @@ _file_lock(a *Asm):
  a.patch_j_here(try_done);a.patch_j_here(success_done);a.patch_j_here(bad_done)
  a.ld(S1,SP,16);a.ld(RA,SP,24);a.addi(SP,SP,32);a.ret()
 
+_not_regular(a *Asm) uint:
+ a.lhu(T0,SP,(_STAT+STAT_MODE_OFF) as int);a.srli(T0,T0,12)
+ a.li(T1,8);a.b_fwd(BR_NE,T0,T1)
+
 pkg emit_linux(a *Asm) uint uses alloc:
  copy = _component(a)
  p = a.pos()
@@ -123,7 +127,9 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.addi(SP, SP, -(_FRAME as int)); a.sd(RA, SP, 0)
  a.mv(A6, A5); a.sd(A4, SP, 8)
  a.li(T0, -1 as uint); current = a.b_fwd(BR_EQ, A0, T0)
- a.srli(T0, A0, 31); bad_fd = a.b_fwd(BR_NE, T0, ZERO); valid = a.j_fwd()
+ a.srli(T0,A0,31);bad_fd=a.b_fwd(BR_NE,T0,ZERO)
+ // Only an exact 16 on a real descriptor can bypass the path dispatch.
+ a.li(T0,16);links_arg=a.b_fwd(BR_EQ,A1,T0);valid=a.j_fwd()
  a.patch_j_here(current); a.li(A0, -100 as uint)
  a.patch_j_here(valid); a.mv(A5, A0)
  a.srli(T6,A1,8)
@@ -151,8 +157,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.patch_j_here(read_action); open_err = a.b_fwd(BR_LT, A0, ZERO)
  a.sd(A0, SP, _SAVED as int); _sp(a, A1, _STAT); syscall(a, SYS_FSTAT)
  read_stat_err = a.b_fwd(BR_NE, A0, ZERO)
- a.li(T3, _STAT); a.add(T3, SP, T3); a.lhu(T0, T3, STAT_MODE_OFF as int); a.srli(T0, T0, 12)
- a.li(T1, 8); not_file = a.b_fwd(BR_NE, T0, T1)
+ not_file=_not_regular(a)
  a.ld(A0, SP, _SAVED as int); read_ok = a.j_fwd()
  a.patch_j_here(read_stat_err); a.patch_j_here(not_file)
  a.ld(A0, SP, _SAVED as int); syscall(a, SYS_CLOSE); a.li(A0, -2 as uint); read_rejected = a.j_fwd()
@@ -177,11 +182,17 @@ pkg emit_linux(a *Asm) uint uses alloc:
  _sp(a, A2, _OTHER); a.li(A3, 0x100); syscall(a, SYS_NEWFSTATAT)
  same_dst_err = a.b_fwd(BR_NE, A0, ZERO); _same(a); same_done = a.j_fwd()
 
+ // The private directory and regular file link checks share a descriptor-only fstat.
  a.patch_j_here(private_arg); bad_private = a.b_fwd(BR_NE, T6, ZERO)
+ a.mv(A0,A5);a.patch_j_here(links_arg)
  bad_private_name = a.b_fwd(BR_NE, A3, ZERO); bad_private_other = a.b_fwd(BR_NE, A6, ZERO)
- a.mv(A0, A5); _sp(a, A1, _STAT); syscall(a, SYS_FSTAT)
+ _sp(a,A1,_STAT);syscall(a,SYS_FSTAT)
  private_stat_err = a.b_fwd(BR_NE, A0, ZERO)
+ links=_action(a,16)
  _private(a); private_done = a.j_fwd()
+ a.patch_j_here(links);links_not_file=_not_regular(a)
+ // Linux RV64 st_nlink is an unsigned int immediately after st_mode.
+ a.load_sz(A0,SP,(_STAT+20) as int,4,false);links_done=a.j_fwd()
  a.patch_j_here(set_private_arg); bad_set_other = a.b_fwd(BR_NE, A6, ZERO)
  a.addi(A1, SP, _NAME as int); a.call_pos(copy); bad_set_path = a.b_fwd(BR_NE, T1, ZERO)
  a.mv(A0, A5); a.addi(A1, SP, _NAME as int); a.li(A2, 0xb0000); a.li(A3, 0); syscall(a, SYS_OPENAT)
@@ -204,6 +215,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.patch_j_here(stat_err); a.patch_j_here(kind_done); a.patch_j_here(same_done); a.patch_j_here(private_done)
  a.patch_j_here(private_set_done); a.patch_j_here(private_open_err); a.patch_j_here(private_set_err); a.patch_j_here(private_set_invalid)
  a.patch_j_here(same_src_err); a.patch_j_here(same_dst_err); a.patch_j_here(private_stat_err)
+ a.patch_j_here(links_done)
  success = a.b_fwd(BR_GE, A0, ZERO)
  a.li(T0, 1); directory_failure = a.b_fwd(BR_EQ, T5, T0)
  a.li(T0, 7); stat_failure = a.b_fwd(BR_EQ, T5, T0)
@@ -218,6 +230,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
 
  a.patch_j_here(bad_fd); a.patch_j_here(bad_action); a.patch_j_here(bad_aux_hi)
  a.patch_j_here(bad_aux_zero); a.patch_j_here(bad_mode); a.patch_j_here(bad_other)
+ a.patch_j_here(links_not_file)
  a.patch_j_here(bad_path); a.patch_j_here(bad_other_path)
  a.patch_j_here(bad_private); a.patch_j_here(bad_private_name); a.patch_j_here(bad_private_other)
  a.li(A0, -2 as uint); a.ld(RA, SP, 0); a.addi(SP, SP, _FRAME as int); a.ret()

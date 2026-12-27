@@ -212,6 +212,15 @@ File.stat() Stat!io uses io:
  words uint[3]
  file_stat(fd as uint,&words)==0 else io
  Stat{words[0] words[1] as int words[2]}
+/// Returns the current hard link count of this open regular file, even zero after unlink.
+/// Supported on Linux and macOS. The count is a snapshot and does not prevent subsequent changes.
+File.link_count() uint!io|unsupported uses io:
+ open&&fd>=0 else io
+ count=sys_fs_at(fd,16,"","")
+ if count<0:
+  fs_at.supported() else unsupported
+  fail io
+ count as uint
 /// Follows symlinks and reads metadata without reading file contents. WASI uses paths relative to preopened directory 3.
 stat(path str) Stat!io uses io:
  fs_ops.ok_path(path) else io

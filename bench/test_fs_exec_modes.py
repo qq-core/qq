@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check executable modes, PATH limits, symlink denial and File inheritance."""
+"""Check executable modes, PATH limits, symlink denial, File inheritance and link counts."""
 from __future__ import annotations
 
 import argparse
@@ -306,6 +306,40 @@ def runner(qq: Path, target: str, work: Path, settings: dict, source: Path,
     return [emulator, binary] if emulator else [binary]
 
 
+def check_link_count(qq: Path, work: Path, settings: dict, targets: list[str], stage0: bool) -> None:
+    effect = work / "link_effect.qq"
+    effect.write_text("import std/fs\nquery(f *fs.File) uint!io|unsupported: f.link_count()?\n")
+    check = command([qq, "check", "--json", effect], work, settings)
+    if check["code"] != 1 or [e["code"] for e in json.loads(check["stdout"])["errors"]] != ["E105"]:
+        raise RuntimeError("expected missing io effect " + json.dumps(check))
+
+    for target in targets:
+        folder = work / ("links_" + target)
+        folder.mkdir()
+        prefix = runner(qq, target, folder, settings, ROOT / "tests/qq/fs_link_count.qq", stage0)
+        path, alias = folder / "original", folder / "alias"
+        fixture(path, 0o640)
+        os.link(path, alias)
+        mode = "unsupported" if target == "wasm32" else "linked"
+        with path.open("rb") as witness:
+            before, data = os.fstat(witness.fileno()), witness.read()
+            witness.seek(0)
+            run = command([*prefix, mode], folder, settings)
+            after = os.fstat(witness.fileno())
+            intact = (before.st_mode == after.st_mode and before.st_mtime_ns == after.st_mtime_ns
+                      and witness.read() == data)
+        if run["code"] or run["timed_out"] or run["stderr"] or run["stdout"] != mode + "\n":
+            raise RuntimeError(f"{target} link count failed " + json.dumps(run))
+        if mode == "linked":
+            valid = (after.st_nlink == 0 and not alias.exists()
+                     and path.stat().st_nlink == 1 and path.read_bytes() == b"new")
+        else:
+            valid = after.st_nlink == 2 and same_inode(before, path.stat()) and path.samefile(alias)
+        if before.st_nlink != 2 or not (intact and valid):
+            raise RuntimeError(f"{target} link count changed file contents, metadata or names")
+        print(f"{target} link count {mode}", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -333,6 +367,9 @@ def main() -> int:
         checked = command([qq, "check", "--dead", "--warn-leaks", source], work, settings)
         if checked["code"] != 0:
             raise RuntimeError("check failed " + json.dumps(checked))
+        # Older compilers used for the inheritance baseline lack File.link_count.
+        if args.expect == "fixed":
+            check_link_count(qq, work, settings, targets, args.stage0)
         for target in targets:
             prefix = runner(qq, target, work, settings, source, args.stage0)
             with tempfile.TemporaryDirectory(prefix=target + "_", dir=work) as fixture_dir:

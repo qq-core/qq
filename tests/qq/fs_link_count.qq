@@ -1,0 +1,50 @@
+import std/fs
+
+_link_error(f *fs.File) str uses io:
+ _=f.link_count() !io: return "io" !unsupported: return "unsupported"
+ ""
+
+test "link count of a newly created file":
+ f,path=fs.temp_file_new("qq_link_")?
+ if fs.dir_ops_supported(): assert(f.link_count()? ==1)
+ else: assert(_link_error(&f)=="unsupported")
+ f.close()
+ fs.remove(path.as_str())?
+
+// The harness provides two hard links in a private directory.
+main() int uses io mem:
+ if args_len()!=2: return 90
+ f=fs.open("original")?
+ fd=f.fd
+ // Check both guards independently, even on unsupported targets.
+ closed=fs.File{=fd}
+ invalid=fs.File{fd=-1 open=true}
+ assert(_link_error(&closed)=="io"&&_link_error(&invalid)=="io")
+ if arg(1)=="unsupported":
+  assert(_link_error(&f)=="unsupported")
+  puts("unsupported")
+  return 0
+ if arg(1)!="linked": return 90
+ alias=fs.open_rw("alias")?
+ before=f.stat()?
+ assert(f.seek(3,fs.SEEK_SET)? ==3)
+ assert(f.link_count()? ==2&&alias.link_count()? ==2)
+ // Reject extra operands and descriptors that would alias fd after truncation.
+ assert(sys_fs_at(fd,16,"x","")==-2&&sys_fs_at(fd,16,"","x")==-2)
+ assert(sys_fs_at(fd,16|(1<<8),"","")==-2&&sys_fs_at(fd,16|(1<<63),"","")==-2)
+ assert(sys_fs_at(fd+0x100000000,16,"","")==-2&&sys_fs_at(fd-0x100000000,16,"","")==-2)
+ assert(sys_fs_at(-1,16,"","")==-2)
+ directory=fs.open(".")?
+ assert(_link_error(&directory)=="io")
+ directory.close_checked()?
+ fs.remove("original")?
+ assert(f.link_count()? ==1)
+ fresh=fs.create_excl("original")?
+ fresh.write_all("new")?
+ fs.remove("alias")?
+ assert(f.link_count()? ==0&&alias.link_count()? ==0&&fresh.link_count()? ==1)
+ assert(f.stat()? ==before&&f.seek(0,fs.SEEK_CUR)? ==3)
+ f.close_checked()?
+ assert(sys_fs_at(fd,16,"","")==-2)
+ puts("linked")
+ 0

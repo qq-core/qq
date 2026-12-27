@@ -85,6 +85,10 @@ _file_lock(a *Asm):
  a.patch_here(bad_path);a.patch_here(bad_fd_lo);a.patch_here(bad_fd_hi)
  a.mov_ri64(RAX,(-2 as uint));a.ret_()
 
+_not_regular(a *Asm) uint:
+ a.load(R8,RSP,560+24,4);a.shr_i(R8,12);a.cmp_i(R8,8)
+ a.jcc_rel32(CC_NE)
+
 pkg emit_linux(a *Asm) uint uses alloc:
  copy=_component(a)
  p=a.pos()
@@ -97,14 +101,15 @@ pkg emit_linux(a *Asm) uint uses alloc:
  _prolog(a)
  a.store(RSP,0,R8,8); a.store(RSP,8,R9,8)
  a.store(RSP,16,RDX,8); a.store(RSP,24,RCX,8)
- a.mov_rr(R12,RDI)
+ a.mov_rr(RBX,RAX);a.mov_rr(R12,RDI)
  a.cmp_i(R12,-1); cwd=a.jcc_rel32(CC_E)
  a.cmp_i(R12,0); bad_fd=a.jcc_rel32(CC_L)
  a.cmp_i(R12,0x7fffffff); bad_fd_hi=a.jcc_rel32(CC_A)
+ // Only an exact 16 on a real descriptor can bypass the path dispatch.
+ a.cmp_i(RSI,16);links_arg=a.jcc_rel32(CC_E)
  ok_fd=a.jmp_rel32()
  a.patch_here(cwd); a.mov_ri64(R12,_AT_FDCWD)
  a.patch_here(ok_fd)
- a.mov_rr(RBX,RAX)
  a.mov_rr(R13,RSI); a.shr_i(R13,8)
  a.cmp_i(RBX,1); bad_action=a.jcc_rel32(CC_B)
  a.cmp_i(RBX,12); bad_action_hi=a.jcc_rel32(CC_A)
@@ -147,7 +152,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.cmp_i(RAX,0); read_open_err=a.jcc_rel32(CC_S); a.store(RSP,544,RAX,8)
  a.mov_rr(RDI,RAX); a.lea(RSI,RSP,560); _sys(a,_SYS_FSTAT)
  a.cmp_i(RAX,0); read_stat_err=a.jcc_rel32(CC_S)
- a.load(R8,RSP,560+24,4); a.shr_i(R8,12); a.cmp_i(R8,8); read_not_file=a.jcc_rel32(CC_NE)
+ read_not_file=_not_regular(a)
  a.load(RAX,RSP,544,8); opened2=a.jmp_rel32()
  a.patch_here(read_open_err); read_failed=a.jmp_rel32()
  a.patch_here(read_stat_err); a.patch_here(read_not_file)
@@ -191,16 +196,20 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.mov_ri64(RAX,1); same_done=a.jmp_rel32()
  a.patch_here(same_no); a.patch_here(same_no2); a.mov_ri64(RAX,0); same_done2=a.jmp_rel32()
 
- // Check directory ownership and group/other permission bits.
- a.patch_here(private)
+ // The private directory and regular file link checks share a descriptor-only fstat.
+ a.patch_here(private);a.patch_here(links_arg)
  a.load(R8,RSP,24,8); a.test_(R8,R8); private_name=a.jcc_rel32(CC_NE)
  a.load(R8,RSP,8,8); a.test_(R8,R8); private_other=a.jcc_rel32(CC_NE)
  a.mov_rr(RDI,R12); a.lea(RSI,RSP,560); _sys(a,_SYS_FSTAT); a.cmp_i(RAX,0)
  private_stat_err=a.jcc_rel32(CC_S)
+ a.cmp_i(RBX,16);links=a.jcc_rel32(CC_E)
  a.load(R8,RSP,560+28,4); _sys(a,_SYS_GETEUID); a.cmp(R8,RAX); private_no=a.jcc_rel32(CC_NE)
  a.load(R8,RSP,560+24,4); a.mov_rr(R9,R8); a.and_i(R9,0xf000); a.cmp_i(R9,0x4000); private_type_no=a.jcc_rel32(CC_NE)
  a.and_i(R8,0xffff); a.cmp_i(R8,0x41c0); private_mode_no=a.jcc_rel32(CC_NE)
  a.mov_ri64(RAX,1); private_done=a.jmp_rel32()
+ a.patch_here(links);links_not_file=_not_regular(a)
+ // Linux x86-64 st_nlink is an unsigned long before st_mode.
+ a.load(RAX,RSP,560+16,8);links_done=a.jmp_rel32()
  a.patch_here(set_private)
  a.load(R8,RSP,8,8); a.test_(R8,R8); private_set_other=a.jcc_rel32(CC_NE)
  a.load(RDI,RSP,16,8); a.load(RSI,RSP,24,8); a.lea(RDX,RSP,32); a.call_pos(copy)
@@ -223,6 +232,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.patch_here(unlink_done); a.patch_here(unlink_done2); a.patch_here(rename_done)
  a.patch_here(create_done); a.patch_here(stat_err)
  a.patch_here(private_set_done); a.patch_here(private_set_open_failed); a.patch_here(private_set_failed); a.patch_here(private_set_invalid)
+ a.patch_here(links_done)
  a.cmp_i(RAX,0); good=a.jcc_rel32(CC_GE)
  a.cmp_i(RBX,1); map_missing=a.jcc_rel32(CC_E)
  a.cmp_i(RBX,7); not_map=a.jcc_rel32(CC_NE)
@@ -230,7 +240,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.patch_here(not_map); a.mov_ri64(RAX,(-2 as uint)); error_done=a.jmp_rel32()
  a.patch_here(missing); a.mov_ri64(RAX,(-1 as uint)); missing_done=a.jmp_rel32()
  a.patch_here(same_src_err); a.patch_here(same_dst_err)
- a.patch_here(private_stat_err)
+ a.patch_here(private_stat_err);a.patch_here(links_not_file)
  a.mov_ri64(RAX,(-2 as uint)); hard_done=a.jmp_rel32()
  a.patch_here(good); a.patch_here(same_done); a.patch_here(same_done2)
  a.patch_here(private_done); a.patch_here(private_done2)
