@@ -5,19 +5,25 @@ import std/ws_wire
 test "server handshake requires status, Connection, Upgrade, and a matching accept":
  key = "dGhlIHNhbXBsZSBub25jZQ=="
  accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
- assert(ws.verify_server_handshake(key, 101, "keep-alive, Upgrade", "WebSocket", accept))
+ assert(ws.verify_server_handshake(key,101,"keep-alive, Upgrade"," \t, WebSocket ,",accept))
  assert(!ws.verify_server_handshake(key, 200, "Upgrade", "websocket", accept))
  assert(!ws.verify_server_handshake(key, 101, "keep-alive", "websocket", accept))
  assert(!ws.verify_server_handshake(key, 101, "bad@, Upgrade", "websocket", accept))
- assert(!ws.verify_server_handshake(key, 101, "Upgrade", "h2c", accept))
- assert(!ws.verify_server_handshake(key, 101, "Upgrade", "bad@, websocket", accept))
+ for value in [""," , ","h2c","bad@, websocket","websocket/13","h2c, websocket","websocket, h2c","websocket, WebSocket"]:
+  assert(!ws.verify_server_handshake(key,101,"Upgrade",value,accept))
  assert(!ws.verify_server_handshake(key, 101, "Upgrade", "websocket", "invalid"))
 
 test "complete server response requires HTTP/1.1 and one accept field":
  key = "dGhlIHNhbXBsZSBub25jZQ=="
  accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
- good = str.buf_new(); good.push("HTTP/1.1 101 Switching Protocols\r\nConnection: keep-alive\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "); good.push(accept); good.push("\r\n\r\nframe")
- assert(ws_wire.verify_server_response(key, good.as_str())); good.close()
+ head="HTTP/1.1 101 Switching Protocols\r\nConnection: keep-alive\r\nConnection: Upgrade\r\n"
+ accepted=f"{head}Upgrade: ,\r\nUpgrade: \tWeBsOcKeT ,\r\nSec-WebSocket-Accept: {accept}\r\n\r\nframe"
+ assert(ws_wire.verify_server_response(key,accepted.as_str()))
+ for fields in ["","Upgrade: ,\r\n","Upgrade: websocket/13\r\n","Upgrade: websocket, h2c\r\n",
+  "Upgrade: h2c\r\nUpgrade: websocket\r\n","Upgrade: websocket\r\nUpgrade: h2c\r\n",
+  "Upgrade: websocket\r\nUpgrade: WebSocket\r\n"]:
+  wrong=f"{head}{fields}Sec-WebSocket-Accept: {accept}\r\n\r\n"
+  assert(!ws_wire.verify_server_response(key,wrong.as_str()))
  for framing in ["Content-Length: 0\r\n", "Transfer-Encoding: chunked\r\n"]:
   invalid = str.buf_new(); invalid.push("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "); invalid.push(accept); invalid.push("\r\n"); invalid.push(framing); invalid.push("\r\nframe")
   assert(!ws_wire.verify_server_response(key, invalid.as_str())); invalid.close()

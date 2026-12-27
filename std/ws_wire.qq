@@ -75,17 +75,14 @@ pkg has_connection_upgrade(s str) bool:
  found = connection_upgrade(s) else return false
  found
 
+// RFC 6455's client requires one selected protocol. Ignore empty HTTP list members.
 pkg websocket_upgrade(s str) ?bool:
- items = str.split_by(s, ','); found = false
+ items=str.split_by(s,',');found=false
  while items.next() as item:
-  item = field_value(item)
-  if item.len == 0: continue
-  end = http_wire.token(item, 0, item.len) else return none
-  if end < item.len:
-   if item[end] != '/': return none
-   tail = http_wire.token(item, end + 1, item.len) else return none
-   if tail != item.len: return none
-  if str.eq_ignore_ascii(item, "websocket"): found = true
+  item=field_value(item)
+  if item.len==0: continue
+  if found||!str.eq_ignore_ascii(item,"websocket"): return none
+  found=true
  found
 
 pkg has_websocket_upgrade(s str) bool:
@@ -126,6 +123,7 @@ verify_server_response(key, wire str) bool uses alloc:
    conn = conn || has
   elif str.eq_ignore_ascii(name, "upgrade"):
    has = websocket_upgrade(field) else return false
+   if up&&has: return false
    up = up || has
   elif str.eq_ignore_ascii(name, "sec-websocket-accept"):
    accepts++; accept = field
