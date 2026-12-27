@@ -3,7 +3,6 @@ import ast.*
 import tys.*
 
 struct Cursor:
- sm *Sema
  root,key uint
  prefix,probe str
  shadow,exact bool
@@ -14,14 +13,8 @@ struct Cursor:
  seen map.StrMap
 
 Cursor._begin_item(name str,kind uint) bool uses alloc mem:
- if name.len==0 || name=="_" || name[0]=='$': return false
- if probe.len>0:
-  if name==probe && !shadow:
-   shadow=true
-   binding_kind=kind
-   binding=suggest.name_start(sm.ctx,Expr{file=sm.ctx.mods[root].file s=name}) ?? NO
-  return false
- if !str.starts_with(name,prefix) || seen.has(name): return false
+ if name.len==0||name=="_"||name[0]=='$': return false
+ if !str.starts_with(name,prefix)||seen.has(name): return false
  seen.set(name,1)
  if out.len>1: out.push_byte(',')
  out.push("{\"label\":")
@@ -43,7 +36,7 @@ Cursor._add(name str,kind uint,bid uint=0) uses alloc mem:
 // LSP CompletionItemKind values. Never offer methods as free functions.
 _kind(k uint) uint:
  match k:
-  DK_FN | DK_EXTERN: 3
+  DK_FN|DK_EXTERN: 3
   DK_GLOBAL: 6
   DK_CONST: 21
   DK_STRUCT: 22
@@ -59,31 +52,31 @@ struct _ParsedImports:
 
 _ParsedImports.allows(kind uint,name str,owner uint) bool uses alloc mem:
  // A selective ambiguity still takes precedence over wildcard imports.
- if !collecting: return owner==(selected.get(name) ?? (wildcard.get(name) ?? NO))
+ if !collecting: return owner==(selected.get(name) ??(wildcard.get(name) ??NO))
  names=if kind==IK_LIST: &selected else: &wildcard
- previous=names.get(name) ?? owner
+ previous=names.get(name) ??owner
  names.set(name,if previous==owner: owner else: imports.IMP_AMBIG)
  false
 
-Cursor._decls(mi uint,receiver uint=NO,via uint=NO,partial ?*_ParsedImports=none) uses alloc mem io:
- _direct_decls(mi,receiver,via,partial=partial)
- if via!=NO: _reexports(mi,via,partial)
+Cursor._decls(sm *Sema,mi uint,receiver uint=NO,via uint=NO,partial ?*_ParsedImports=none) uses alloc mem io:
+ _direct_decls(sm,mi,receiver,via,names=partial)
+ if via!=NO: _reexports(sm,mi,via,partial)
 
-Cursor._direct_decls(mi uint,receiver,via uint,exported_from uint=NO,partial ?*_ParsedImports=none) uses alloc mem io:
+Cursor._direct_decls(sm *Sema,mi uint,recv_id,via uint,exporter uint=NO,names ?*_ParsedImports=none) uses alloc mem io:
  ctx=sm.ctx
  if mi>=ctx.mods.len: return
  m=ctx.mods[mi]
- recv=if receiver==NO: "" else: ctx.decls[receiver].name
+ recv=if recv_id==NO: "" else: ctx.decls[recv_id].name
  external=imports.outside(ctx,root,mi)
- if external && recv.len>0 && m.pkg_item(ctx,recv): return
+ if external&&recv.len>0&&m.pkg_item(ctx,recv): return
  text=ctx.files[m.file].src
  scratch=sigs.LineIdx{}
  tmp=Buf{}
  for i..m.decl_n:
   d=ctx.decls[m.decl_s+i]
-  if (mi!=root && pool.is_priv(d.name)) || (external && d.is_pkg): continue
+  if (mi!=root&&pool.is_priv(d.name))||(external&&d.is_pkg): continue
   if !str.starts_with(d.name,prefix): continue
-  if exported_from!=NO && sm.exports.owner(exported_from,d.name)!=mi: continue
+  if exporter!=NO&&sm.exports.owner(exporter,d.name)!=mi: continue
   k=_kind(d.kind)
   if k==0: continue
   if d.kind==DK_FN:
@@ -93,19 +86,19 @@ Cursor._direct_decls(mi uint,receiver,via uint,exported_from uint=NO,partial ?*_
   if via!=NO:
    imp=ctx.imports[via]
    if !sym.exposes(ctx,imp,d.name): continue
-   if names=partial:
-    if !names.allows(imp.kind,d.name,mi): continue
+   if parsed=names:
+    if !parsed.allows(imp.kind,d.name,mi): continue
    elif imports.resolve_imported(sm,root,d.name,imports.PK_ANY,0,0,0,false)!=mi: continue
   if !_begin_item(d.name,k): continue
   if d.kind in DK_FN,DK_EXTERN:
    tmp.clear()
    lsp_hover.fmt_decl(sm,d,NO,&tmp,mi)
-   out.push(",\"detail\":"); json.push_str(out,tmp.as_str())
+   out.push(",\"detail\":");json.push_str(out,tmp.as_str())
   // Index an imported file once, only after a visible declaration matches.
-  if mi!=root && scratch.offs.len==0: sigs.build_lines_into(text,&scratch)
+  if mi!=root&&scratch.offs.len==0: sigs.build_lines_into(text,&scratch)
   tmp.clear()
   if doc.emit_doc_above(text,if mi==root: lines else: &scratch,comments.at(m.file),d.line,d.col,&tmp):
-   out.push(",\"documentation\":"); json.push_str(out,str.trim_right(tmp.as_str()))
+   out.push(",\"documentation\":");json.push_str(out,str.trim_right(tmp.as_str()))
   out.push_byte('}')
 
 // Language-level names are available even before the parser has a declaration.
@@ -116,207 +109,215 @@ Cursor._language() uses alloc mem:
  _add("mmio",14)
  _add("OwnedFn",22)
 
-Cursor._members(ty uint) uses alloc mem io:
- if ty>=sm.tys.len || ty==T_ERR: return
+Cursor._members(sm *Sema,ty uint) uses alloc mem io:
+ if ty>=sm.tys.len||ty==T_ERR: return
  sid=sm.source_record(ty)
  if sid!=NO:
   s=sm.structs[sid]
   for i..s.f_n:
    nm=sm.sfields[s.f_s+i].name
-   if s.module==root || !pool.is_priv(nm): _add(nm,5)
-  _decls(s.module,s.decl_idx)
- elif sm.is_slice_like(ty) || sm.tys[ty].kind==K_ARRAY:
+   if s.module==root||!pool.is_priv(nm): _add(nm,5)
+  _decls(sm,s.module,s.decl_idx)
+ elif sm.is_slice_like(ty)||sm.tys[ty].kind==K_ARRAY:
   _add("len",5)
   _add("ptr",5)
  elif sm.tys[ty].kind==K_IFACE:
   it=sm.ifaces[sm.tys[ty].a]
   for i..it.im_n:
    nm=sm.imethods[it.im_s+i].name
-   if it.module==root || !pool.is_priv(nm): _add(nm,2)
+   if it.module==root||!pool.is_priv(nm): _add(nm,2)
  else:
   eid=sm.enum_of(ty)
-  if eid!=NO: _decls(sm.enums[eid].module,sm.enums[eid].decl_idx)
+  if eid!=NO: _decls(sm,sm.enums[eid].module,sm.enums[eid].decl_idx)
+
+Cursor._local(ctx const *Ctx,name str,kind uint) uses alloc mem:
+ if probe.len==0:
+  _add(name,kind)
+  return
+ if shadow||name!=probe||name=="_"||name[0]=='$': return
+ shadow=true
+ binding_kind=kind
+ binding=suggest.name_start(ctx,Expr{file=ctx.mods[root].file s=name}) ??NO
 
 // Visit only bindings on the AST path to the exact identifier. Walk outwards
 // so inner bindings win. A declaration does not bind its own initializer.
-Cursor._block(start,n,depth uint) bool uses alloc mem:
+Cursor._block(sm const *Sema,start,n,depth uint) bool uses alloc mem:
  ctx=sm.ctx
- if depth>256 || start>ctx.ids.len || n>ctx.ids.len-start: return false
+ if depth>256||start>ctx.ids.len||n>ctx.ids.len-start: return false
  for i..n:
-  if !_stmt(ctx.ids[start+i],depth+1): continue
+  if !_stmt(sm,ctx.ids[start+i],depth+1): continue
   j=i
   while j>0:
    j--
    sid=ctx.ids[start+j]
    if sid>=ctx.stmts.len: return false
    st=ctx.stmts[sid]
-   if st.kind in SK_DECL,SK_USE: _add(st.s,6)
-   elif st.kind==SK_ASSIGN && st.a<ctx.exprs.len:
+   if st.kind in SK_DECL,SK_USE: _local(ctx,st.s,6)
+   elif st.kind==SK_ASSIGN&&st.a<ctx.exprs.len:
     e=ctx.exprs[st.a]
-    fresh=sid<sm.sinfo.len && sm.sinfo[sid].is_new
-    if e.kind==EK_IDENT && (fresh || (probe.len>0 && !exact)): _add(e.s,6)
+    fresh=sid<sm.sinfo.len&&sm.sinfo[sid].is_new
+    if e.kind==EK_IDENT&&(fresh||(probe.len>0&&!exact)): _local(ctx,e.s,6)
    elif st.kind==SK_UNPACK:
     // One tuple assignment can both update an outer name and introduce a local.
     for k..st.b:
      if exact:
       if sid>=sm.sinfo.len: break
       si=sm.sinfo[sid]
-      if !si.is_new || si.extra!=st.b || !sm.unpack_new(si,k): continue
-     _add(ctx.strs[st.a+k],6)
+      if !si.is_new||si.extra!=st.b||!sm.unpack_new(si,k): continue
+     _local(ctx,ctx.strs[st.a+k],6)
   return true
  false
 
-Cursor._stmt(sid,d uint) bool uses alloc mem:
+Cursor._stmt(sm const *Sema,sid,d uint) bool uses alloc mem:
  ctx=sm.ctx
  if sid>=ctx.stmts.len: return false
  st=ctx.stmts[sid]
  k=st.kind
- if k==SK_DECL: return _expr(st.b,d)
- if k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN: return _expr(st.a,d)
+ if k==SK_DECL: return _expr(sm,st.b,d)
+ if k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN: return _expr(sm,st.a,d)
  if k in SK_UNPACK,SK_ASSIGN:
-  if k==SK_ASSIGN && st.b==AO_SET && st.a==key && probe.len>0:
+  if k==SK_ASSIGN&&st.b==AO_SET&&st.a==key&&probe.len>0:
    if !exact: shadow=true
-   elif sid<sm.sinfo.len && sm.sinfo[sid].is_new: _add(ctx.exprs[key].s,6)
-  return _expr(st.c,d) || (k==SK_ASSIGN && _expr(st.a,d))
- if k==SK_GUARD: return _expr(st.a,d) || (st.b==GK_RETURN && _expr(st.c,d))
- if k==SK_IF: return _branch(st.a,d)
- if k==SK_MATCH: return _arms(st.a,st.b,st.c,d)
- if k in SK_DEFER,SK_TRUST: return _block(st.a,st.b,d)
+   elif sid<sm.sinfo.len&&sm.sinfo[sid].is_new: _local(ctx,ctx.exprs[key].s,6)
+  return _expr(sm,st.c,d)||(k==SK_ASSIGN&&_expr(sm,st.a,d))
+ if k==SK_GUARD: return _expr(sm,st.a,d)||(st.b==GK_RETURN&&_expr(sm,st.c,d))
+ if k==SK_IF: return _branch(sm,st.a,d)
+ if k==SK_MATCH: return _arms(sm,st.a,st.b,st.c,d)
+ if k in SK_DEFER,SK_TRUST: return _block(sm,st.a,st.b,d)
  if k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
-  if _expr(st.a,d) || (k==SK_FOR_RANGE && _expr(st.b,d)): return true
-  found=if k==SK_WHILE: _block(st.b,st.c,d) else: _block(st.c,st.d,d)
-  if !found && k!=SK_WHILE: found=_expr(if k==SK_FOR_ITER: st.b else: st.filter,d)
+  if _expr(sm,st.a,d)||(k==SK_FOR_RANGE&&_expr(sm,st.b,d)): return true
+  found=if k==SK_WHILE: _block(sm,st.b,st.c,d) else: _block(sm,st.c,st.d,d)
+  if !found&&k!=SK_WHILE: found=_expr(sm,if k==SK_FOR_ITER: st.b else: st.filter,d)
   for i..st.f:
-   if !found: found=_expr(ctx.ids[st.e+i],d)
+   if !found: found=_expr(sm,ctx.ids[st.e+i],d)
   if found:
-   _add(st.s,6)
-   if k==SK_FOR_ITER && st.flag: _add(st.s2,6)
+   _local(ctx,st.s,6)
+   if k==SK_FOR_ITER&&st.flag: _local(ctx,st.s2,6)
    return true
  false
 
-Cursor._branch(id,d uint) bool uses alloc mem:
+Cursor._branch(sm const *Sema,id,d uint) bool uses alloc mem:
  ctx=sm.ctx
  if id>=ctx.ifs.len: return false
  f=ctx.ifs[id]
- if _expr(f.cond,d): return true
- if _block(f.th_s,f.th_n,d):
-  if f.has_bind: _add(f.bind,6)
+ if _expr(sm,f.cond,d): return true
+ if _block(sm,f.th_s,f.th_n,d):
+  if f.has_bind: _local(ctx,f.bind,6)
   return true
  for i..f.el_n:
   e=ctx.elifs[f.el_s+i]
-  if _expr(e.cond,d): return true
-  if _block(e.b_s,e.b_n,d):
-   if e.has_bind: _add(e.bind,6)
+  if _expr(sm,e.cond,d): return true
+  if _block(sm,e.b_s,e.b_n,d):
+   if e.has_bind: _local(ctx,e.bind,6)
    return true
- _block(f.eb_s,f.eb_n,d)
+ _block(sm,f.eb_s,f.eb_n,d)
 
-Cursor._arms(id,start,n,d uint) bool uses alloc mem:
+Cursor._arms(sm const *Sema,id,start,n,d uint) bool uses alloc mem:
  ctx=sm.ctx
- if _expr(id,d): return true
+ if _expr(sm,id,d): return true
  for i..n:
   a=ctx.arms[start+i]
-  if !_block(a.b_s,a.b_n,d): continue
+  if !_block(sm,a.b_s,a.b_n,d): continue
   if a.p_n>0:
    p=ctx.pats[a.p_s]
-   for j..p.b_n: _add(ctx.strs[p.b_s+j],6)
+   for j..p.b_n: _local(ctx,ctx.strs[p.b_s+j],6)
   return true
  false
 
-Cursor._expr(id,depth uint) bool uses alloc mem:
+Cursor._expr(sm const *Sema,id,depth uint) bool uses alloc mem:
  ctx=sm.ctx
- if id>=ctx.exprs.len || depth>256: return false
+ if id>=ctx.exprs.len||depth>256: return false
  if id==key: return true
  e=ctx.exprs[id]
  // Generic call sites can point at a checked clone of the lexical body.
  if exact&&e.s.len>0&&e.s.ptr==ctx.exprs[key].s.ptr&&e.kind==ctx.exprs[key].kind: return true
  d=depth+1
  k=e.kind
- if k==EK_IF: return _branch(e.a,d)
- if k==EK_MATCH: return _arms(e.a,e.b,e.c,d)
- if k==EK_TRUST: return _block(e.a,e.b,d)
+ if k==EK_IF: return _branch(sm,e.a,d)
+ if k==EK_MATCH: return _arms(sm,e.a,e.b,e.c,d)
+ if k==EK_TRUST: return _block(sm,e.a,e.b,d)
  if k==EK_LAMBDA:
-  if !_block(e.c,e.d,d): return false
-  for i..e.b: _add(ctx.lam_params[e.a+i].name,6)
+  if !_block(sm,e.c,e.d,d): return false
+  for i..e.b: _local(ctx,ctx.lam_params[e.a+i].name,6)
   return true
  if k==EK_CATCH:
-  if _expr(e.a,d): return true
+  if _expr(sm,e.a,d): return true
   for i..e.c:
    a=ctx.carms[e.b+i]
-   if _block(a.b_s,a.b_n,d): return true
+   if _block(sm,a.b_s,a.b_n,d): return true
  elif k==EK_CALL:
-  if _expr(e.a,d): return true
+  if _expr(sm,e.a,d): return true
   for i..e.ival:
-   if _expr(ctx.cargs[e.d+i].val,d): return true
+   if _expr(sm,ctx.cargs[e.d+i].val,d): return true
  elif k in EK_ARRAY,EK_CHAINED,EK_FSTR,EK_IN:
-  if k==EK_IN && _expr(e.a,d): return true
+  if k==EK_IN&&_expr(sm,e.a,d): return true
   s=if k==EK_IN: e.b else: e.a
   n=if k in EK_FSTR,EK_IN: e.c else: e.b
   for i..n:
-   if _expr(ctx.ids[s+i],d): return true
+   if _expr(sm,ctx.ids[s+i],d): return true
  elif k==EK_STRUCT:
   for i..e.c:
-   if _expr(ctx.lfields[e.b+i].val,d): return true
- elif k==EK_BINARY: return _expr(e.b,d) || _expr(e.c,d)
- elif k in EK_UNARY,EK_CAST: return _expr(e.b,d)
- elif k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY,EK_GENERIC_REF: return _expr(e.a,d)
- elif k in EK_INDEX,EK_COALESCE,EK_SLICE: return _expr(e.a,d) || _expr(e.b,d) || (k==EK_SLICE && _expr(e.c,d))
+   if _expr(sm,ctx.lfields[e.b+i].val,d): return true
+ elif k==EK_BINARY: return _expr(sm,e.b,d)||_expr(sm,e.c,d)
+ elif k in EK_UNARY,EK_CAST: return _expr(sm,e.b,d)
+ elif k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY,EK_GENERIC_REF: return _expr(sm,e.a,d)
+ elif k in EK_INDEX,EK_COALESCE,EK_SLICE: return _expr(sm,e.a,d)||_expr(sm,e.b,d)||(k==EK_SLICE&&_expr(sm,e.c,d))
  false
 
-Cursor._locals(m Mod) bool uses alloc mem:
+Cursor._locals(sm const *Sema) bool uses alloc mem:
  ctx=sm.ctx
+ m=ctx.mods[root]
  if key>=ctx.exprs.len: return false
  at=ctx.exprs[key]
  for i..m.decl_n:
   dl=ctx.decls[m.decl_s+i]
   if dl.line>at.line: break
-  if i+1<m.decl_n && ctx.decls[m.decl_s+i+1].line<at.line: continue
-  if dl.kind==DK_TEST && _block(dl.a,dl.b,0): return true
+  if i+1<m.decl_n&&ctx.decls[m.decl_s+i+1].line<at.line: continue
+  if dl.kind==DK_TEST&&_block(sm,dl.a,dl.b,0): return true
   if dl.kind!=DK_FN: continue
   f=ctx.fndecls[dl.a]
-  found=_block(f.body_s,f.body_n,0)
-  for j..f.req_n: if !found: found=_expr(ctx.ids[f.req_s+j],0)
-  for j..f.ens_n: if !found: found=_expr(ctx.ids[f.ens_s+j],0)
+  found=_block(sm,f.body_s,f.body_n,0)
+  for j..f.req_n: if !found: found=_expr(sm,ctx.ids[f.req_s+j],0)
+  for j..f.ens_n: if !found: found=_expr(sm,ctx.ids[f.ens_s+j],0)
   if !found: continue
-  for j..f.par_n: _add(ctx.params[f.par_s+j].name,6)
+  for j..f.par_n: _local(ctx,ctx.params[f.par_s+j].name,6)
   if f.recv.len>0:
    // Generic receiver templates do not have an SInfo until monomorphized.
    // Read the source declaration so its fields still shadow module values.
    for si..m.decl_n:
     sd=ctx.decls[m.decl_s+si]
     if sd.kind!=DK_STRUCT||sd.name!=f.recv: continue
-    for j..sd.d: _add(ctx.fields[sd.c+j].name,5)
+    for j..sd.d: _local(ctx,ctx.fields[sd.c+j].name,5)
   for j..f.tp_n:
    if binding_kind==5&&probe==ctx.strs[f.tp_s+j]: binding=NO
-   _add(ctx.strs[f.tp_s+j],25)
+   _local(ctx,ctx.strs[f.tp_s+j],25)
   for j..f.rtp_n:
    if binding_kind==5&&probe==ctx.strs[f.rtp_s+j]: binding=NO
-   _add(ctx.strs[f.rtp_s+j],25)
-  if f.recv.len>0: _add("self",6)
+   _local(ctx,ctx.strs[f.rtp_s+j],25)
+  if f.recv.len>0: _local(ctx,"self",6)
   return true
  false
 
 // The checker selected a local or capture. Keep the first declaration on
 // the path out of the reference, ignoring assignments to existing bindings.
-local_start(sm *Sema,root,key uint,name str="") ?uint uses alloc mem:
- m=sm.ctx.mods[root]
- sink=str.buf_new()
- c=Cursor{=sm root key exact=true binding=NO out=&sink seen=map.str_new()}
- c.probe=if name.len>0: name else: c.sm.ctx.exprs[key].s
- if !c._locals(m) || c.binding==NO: return none
+local_start(sm const *Sema,root,key uint,name str="") ?uint uses alloc mem:
+ probe=if name.len>0: name else: sm.ctx.exprs[key].s
+ if probe.len==0: return none
+ c=Cursor{root key probe=probe exact=true binding=NO}
+ if !c._locals(sm)||c.binding==NO: return none
  c.binding
 
 // An unchecked generic body can still identify a type parameter. Earlier
 // value bindings, including possible new assignments, shadow the parameter.
-pkg lexical(sm *Sema,root,key uint,name str) (bool,uint,uint) uses alloc mem:
- if root>=sm.ctx.mods.len || key>=sm.ctx.exprs.len || name.len==0: return (true,NO,0)
+pkg lexical(sm const *Sema,root,key uint,name str) (bool,uint,uint) uses alloc mem:
+ if root>=sm.ctx.mods.len||key>=sm.ctx.exprs.len||name.len==0: return (true,NO,0)
  m=sm.ctx.mods[root]
  if sm.ctx.exprs[key].file!=m.file: return (true,NO,0)
- sink=str.buf_new()
- c=Cursor{=sm root key probe=name binding=NO out=&sink seen=map.str_new()}
- if !c._locals(m): return (true,NO,0)
+ c=Cursor{root key probe=name binding=NO}
+ if !c._locals(sm): return (true,NO,0)
  (c.shadow,c.binding,c.binding_kind)
 
-shadowed(sm *Sema,root,key uint,name str) bool uses alloc mem:
+shadowed(sm const *Sema,root,key uint,name str) bool uses alloc mem:
  shadow,_,_=lexical(sm,root,key,name)
  shadow
 
@@ -333,7 +334,7 @@ _loaded(sm const *Sema,name str) uint:
 // A partial module path can still identify an import before registration.
 qualifier(sm *Sema,root,key uint) uint uses alloc mem:
  ctx=sm.ctx
- if key>=ctx.exprs.len || root>=ctx.mods.len: return NO
+ if key>=ctx.exprs.len||root>=ctx.mods.len: return NO
  m=ctx.mods[root]
  base=ctx.exprs[key]
  if base.kind!=EK_IDENT: return NO
@@ -343,7 +344,7 @@ qualifier(sm *Sema,root,key uint) uint uses alloc mem:
   if import_alias(imp)!=base.s: continue
   mi=imports.resolve_imp_mod(sm,imp)
   if mi==NO: mi=_loaded(sm,imp.path)
-  if mi>=ctx.mods.len || (target!=NO && target!=mi): return NO
+  if mi>=ctx.mods.len||(target!=NO&&target!=mi): return NO
   target=mi
  // A sibling module can be referenced without an explicit import.
  if target==NO:
@@ -353,13 +354,13 @@ qualifier(sm *Sema,root,key uint) uint uses alloc mem:
  if shadowed(sm,root,key,base.s): return NO
  for i..m.decl_n:
   dl=ctx.decls[m.decl_s+i]
-  if (dl.kind in DK_GLOBAL,DK_CONST,DK_ENUM) && dl.name==base.s: return NO
+  if (dl.kind in DK_GLOBAL,DK_CONST,DK_ENUM)&&dl.name==base.s: return NO
  target
 
 // Visit re-export owners in source order and scan each matching module once.
-Cursor._reexports(mi,via uint,partial ?*_ParsedImports=none) uses alloc mem io:
+Cursor._reexports(sm *Sema,mi,via uint,partial ?*_ParsedImports=none) uses alloc mem io:
  ctx=sm.ctx
- if mi>=ctx.mods.len || mi>=sm.exports.mods.len: return
+ if mi>=ctx.mods.len||mi>=sm.exports.mods.len: return
  m=ctx.mods[mi]
  use owners=map.u64_new()
  for i..m.imp_n:
@@ -368,26 +369,26 @@ Cursor._reexports(mi,via uint,partial ?*_ParsedImports=none) uses alloc mem io:
   for j..imp.item_n:
    name=ctx.imp_items[imp.item_s+j].name
    if !str.starts_with(name,prefix): continue
-   if via!=NO && !sym.exposes(ctx,ctx.imports[via],name): continue
+   if via!=NO&&!sym.exposes(ctx,ctx.imports[via],name): continue
    owner=sm.exports.owner(mi,name)
-   if owner==mi || owners.has(owner): continue
+   if owner==mi||owners.has(owner): continue
    owners.set(owner,1)
-   _direct_decls(owner,NO,via,exported_from=mi,partial=partial)
+   _direct_decls(sm,owner,NO,via,exporter=mi,names=partial)
 
 // A partially typed member can be a keyword (math.in) or empty (math.).
 // Resolve the receiver token even when the checker could not finish the call.
-Cursor._qual() uses alloc mem io:
+Cursor._qual(sm *Sema) uses alloc mem io:
  if key<sm.einfo.len:
   info=sm.einfo[key]
-  if info.rk!=RK_NONE || (info.ty>T_VOID && info.ty<sm.tys.len):
-   _members(info.ty)
+  if info.rk!=RK_NONE||(info.ty>T_VOID&&info.ty<sm.tys.len):
+   _members(sm,info.ty)
    return
  target=qualifier(sm,root,key)
  if target!=NO:
-  _decls(target)
-  _reexports(target,NO)
+  _decls(sm,target)
+  _reexports(sm,target,NO)
 
-Cursor._imports(m Mod,partial ?*_ParsedImports=none) uses alloc mem io:
+Cursor._imports(sm *Sema,m Mod,partial ?*_ParsedImports=none) uses alloc mem io:
  ctx=sm.ctx
  collecting=if p=partial: p.collecting else: false
  for i..m.imp_n:
@@ -396,9 +397,9 @@ Cursor._imports(m Mod,partial ?*_ParsedImports=none) uses alloc mem io:
   mi=imports.resolve_imp_mod(sm,imp)
   if mi>=ctx.mods.len: continue
   if !collecting: _add(import_alias(imp),9)
-  if imp.kind!=IK_NONE: _decls(mi,NO,via,partial)
+  if imp.kind!=IK_NONE: _decls(sm,mi,NO,via,partial)
 
-Cursor._fill(off uint) uses alloc mem io:
+Cursor._fill(sm *Sema,off uint) uses alloc mem io:
  ctx=sm.ctx
  m=ctx.mods[root]
  src=ctx.files[m.file].src
@@ -406,33 +407,33 @@ Cursor._fill(off uint) uses alloc mem io:
  if lines.offs.len==0: return
  line=sort.upper_bound(lines.offs[..],off)
  at=off
- while at>0 && str.is_alnum(src[at-1]): at--
+ while at>0&&str.is_alnum(src[at-1]): at--
  prefix=src[at..off]
- dot=at>0 && src[at-1]=='.'
+ dot=at>0&&src[at-1]=='.'
  b=at
  if dot:
   b--
-  while b>0 && str.is_alnum(src[b-1]): b--
+  while b>0&&str.is_alnum(src[b-1]): b--
  for i..ctx.exprs.len:
   e=&ctx.exprs[i]
-  if e.file!=m.file || e.line!=line: continue
-  if dot && e.kind==EK_FIELD && e.s.len>0 && e.s.ptr==src[at..].ptr:
+  if e.file!=m.file||e.line!=line: continue
+  if dot&&e.kind==EK_FIELD&&e.s.len>0&&e.s.ptr==src[at..].ptr:
    key=e.a
    break
-  if e.kind==EK_IDENT && e.s.len>0 && e.s.ptr==src[b..].ptr:
+  if e.kind==EK_IDENT&&e.s.len>0&&e.s.ptr==src[b..].ptr:
    key=i
    break
  if key>=ctx.exprs.len: return
- if dot { _qual(); return }
- _=_locals(m)
+ if dot {_qual(sm);return}
+ _=_locals(sm)
  _language()
- _decls(root)
+ _decls(sm,root)
  if sm.import_syms.first.len==0&&m.imp_n>0:
-  use names=_ParsedImports{selected=map.str_new(), wildcard=map.str_new(), collecting=true}
-  _imports(m,&names)
+  use names=_ParsedImports{selected=map.str_new(),wildcard=map.str_new(),collecting=true}
+  _imports(sm,m,&names)
   names.collecting=false
-  _imports(m,&names)
- else: _imports(m)
+  _imports(sm,m,&names)
+ else: _imports(sm,m)
  if prefix.len>0:
   for bid in 1..BI_COUNT: _add(lsp_builtins.info(bid).name,3,bid)
 
@@ -440,7 +441,7 @@ comp(sm *Sema,root,off uint,lines const *sigs.LineIdx,comments *doc_comments.Cac
  out=str.buf_new()
  out.push_byte('[')
  if root<sm.ctx.mods.len:
-  c=Cursor{=sm root lines =comments key=NO out=&out seen=map.str_new()}
-  c._fill(off)
+  c=Cursor{root key=NO lines=lines comments=comments out=&out seen=map.str_new()}
+  c._fill(sm,off)
  out.push_byte(']')
  out
