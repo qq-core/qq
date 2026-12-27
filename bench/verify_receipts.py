@@ -100,9 +100,11 @@ def replay_counts(probe, target, output, checked, *, raw_data=b""):
         # Recover the code boundary from the fixture's known data suffix so
         # a truncated instruction count cannot shorten the replay.
         raw = output.read_bytes()
-        assert raw_data and raw.endswith(raw_data), target
+        if not raw_data or not raw.endswith(raw_data):
+            raise ValueError(f"{target}: artifact does not end with the fixture data")
         size = len(raw) - len(raw_data)
-        assert size > 0 and size % 4 == 0, (target, size)
+        if size <= 0 or size % 4:
+            raise ValueError(f"{target}: invalid code size {size} before fixture data")
     counts = subprocess.check_output([probe, target, output, str(size), "counts"], text=True, timeout=10)
     expected = " ".join(str(checked[key]) for key in COUNTERS)
     if counts != expected + "\n":

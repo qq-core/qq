@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from verify_receipts import check_receipt_schema
+from verify_receipts import check_receipt_schema, replay_counts
 
 
 class ReceiptSchema(unittest.TestCase):
@@ -80,6 +80,19 @@ class ReceiptSchema(unittest.TestCase):
         self.artifact.write_bytes(old[:-1])
         with self.assertRaisesRegex(ValueError, "artifact size"):
             self.check(self.verified)
+
+    def test_raw_data_boundary(self):
+        probe = self.artifact.with_name("unused-probe")
+        for data, suffix, message in (
+            (b"CODEtail", b"", "does not end with the fixture data"),
+            (b"CODEtail", b"else", "does not end with the fixture data"),
+            (b"tail", b"tail", "invalid code size 0"),
+            (b"CODEXtail", b"tail", "invalid code size 5"),
+        ):
+            with self.subTest(data=data, suffix=suffix):
+                self.artifact.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, message):
+                    replay_counts(probe, "riscv32-raw", self.artifact, self.verified, raw_data=suffix)
 
 
 if __name__ == "__main__":
