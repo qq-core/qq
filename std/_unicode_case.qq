@@ -1,0 +1,89 @@
+// Unicode default casing. Unpaired bytes are kept distinct from all scalar values.
+import std/str
+import std/unicode
+import std/_unicode_props as props
+import std/_unicode_case_data as data
+
+// Skip Case_Ignorable before checking Cased. A modifier letter can have both properties.
+_cased(s str,pos uint,back bool) bool:
+ while (back&&pos>0)||(!back&&pos<s.len):
+  if back: pos=unicode.floor_char_boundary(s,pos-1)
+  i=pos
+  cp=(unicode.next(s,&i) !badutf8: return false) else return false
+  bits=props.get(cp as u32)
+  if bits&props.CASE_IGNORABLE==0:
+   return bits&(props.LOWERCASE|props.UPPERCASE)!=0||(bits&31)==(unicode.Category.Lt as uint)
+  if !back: pos=i
+ false
+
+// A malformed byte travels through the mapper just above the Unicode range.
+_read(s str,pos *uint) uint:
+ cp=unicode.next(s,pos) !badutf8:
+  b=s[*pos]
+  *pos+=1
+  return 0x110000+(b as uint)
+ cp ??0
+
+pkg transform(s str,upper bool) str.Buf uses alloc:
+ if unicode.ascii_end(s,0)==s.len:
+  if upper: return str.to_upper(s)
+  return str.to_lower(s)
+ out=str.buf_with_cap(s.len)
+ i=0
+ while i<s.len:
+  start=i
+  cp=_read(s,&i)
+  mapped=if upper: data.upper(cp,true) else: data.lower(cp,true)
+  if !upper&&cp==0x3a3&&_cased(s,start,true)&&!_cased(s,i,false): mapped=0x3c2
+  while true:
+   c=mapped&0x1fffff
+   unicode.push(&out,c) !badscalar: out.push_byte(c as byte)
+   mapped>>=21
+   if mapped==0: break
+ out
+
+// Each iterator keeps at most two pending scalars. End of input is outside the 21-bit value range.
+struct _Fold: i,rest uint
+
+_Fold._next(s str) uint:
+ if rest==0:
+  if i==s.len: return 0x200000
+  rest=data.fold(_read(s,&i))
+ cp=rest&0x1fffff
+ rest>>=21
+ cp
+
+pkg fold_eq(a,b str) bool:
+ i=0
+ while i<a.len&&i<b.len:
+  x=a[i];y=b[i]
+  if (x|y)>=128: break
+  if x!=y&&((x^y)!=32||!('a'<=(x|32)<='z')): return false
+  i++
+ if i==a.len||i==b.len: return a.len==b.len
+ left=_Fold{i=i};right=_Fold{i=i}
+ while true:
+  cp=left._next(a)
+  if cp!=right._next(b): return false
+  if cp==0x200000: return true
+ false
+
+test "simple case maps and full expansions differ":
+ assert(data.upper(0xdf,false)==0xdf&&data.lower(0x130,false)=='i')
+ assert(data.upper(0x10428,false)==0x10400&&data.lower(0x16ea0,false)==0x16ebb)
+ assert(data.upper(0xdfff,false)==0xdfff&&data.lower(0xffffffff,false)==0xffffffff)
+ u=transform("Straße ﬃ ᾈ\x80z",true)
+ l=transform("İ\x00Σ\xffAΣ",false)
+ assert(u.as_str()=="STRASSE FFI ἈΙ\x80Z"&&l.as_str()=="i̇\x00σ\xffaς")
+
+test "final sigma ignores marks and cased modifiers on both sides":
+ b=transform("ʰΣ AΣʰ AΣʰB A\x80Σ AΣ\x80B ἈΣ́. ΣΣ ΣΣΣ",false)
+ assert(b.as_str()=="ʰσ aςʰ aσʰb a\x80σ aς\x80b ἀς́. σς σσς")
+
+test "full default folding can align different numbers of scalars":
+ assert(fold_eq("StraßeﬃΣς","STRASSEFFIσσ"))
+ assert(fold_eq("İKǰ","i̇kǰ")&&!fold_eq("İ","i")&&!fold_eq("I","ı"))
+ assert(fold_eq("\x00ßA\x80","\x00sSa\x80")&&!fold_eq("ß","s")&&!fold_eq("\xff","�"))
+ assert(!fold_eq("É","é")&&!fold_eq("ﬃ","ffi\x00"))
+ assert(fold_eq("Aﬀi\x00ßs","afﬁ\x00sẞ")&&!fold_eq("Aﬀi","afﬃ"))
+ assert(fold_eq("ΐ𐐀","ΐ𐐨")&&!fold_eq("[","{")&&!fold_eq("\x00"," "))

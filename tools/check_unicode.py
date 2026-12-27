@@ -9,12 +9,12 @@ from unicode_data import ROOT, arguments, records
 from unicode_properties import CATEGORIES
 
 
-def run(args, source):
+def run(args, source, data=None):
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "unicode_check.qq"
         path.write_text(source, encoding="utf-8")
         os.environ["QQ_STD"] = str(ROOT / "std")
-        return subprocess.check_output([args.qq, "run", "--release", "-t", args.target, path])
+        return subprocess.check_output([args.qq, "run", "--release", "-t", args.target, path], input=data)
 
 
 def check_properties(args):
@@ -66,5 +66,105 @@ def check_properties(args):
     print(f"All {len(categories)} code points matched the UCD for category and {len(groups) + len(flags)} predicates")
 
 
+def sequence(field):
+    return "".join(chr(int(cp, 16)) for cp in field.split()).encode()
+
+
+def check_case(args):
+    # Test one scalar at a time to keep default casing independent of its neighbours.
+    lower, upper = {}, {}
+    for cp, _, fields in records(args.ucd, "UnicodeData"):
+        if fields[12]:
+            lower[cp] = chr(int(fields[12], 16)).encode()
+        if fields[11]:
+            upper[cp] = chr(int(fields[11], 16)).encode()
+    full_lower, full_upper = lower.copy(), upper.copy()
+    for cp, _, fields in records(args.ucd, "SpecialCasing"):
+        if not fields[3]:
+            full_lower[cp] = sequence(fields[0])
+            full_upper[cp] = sequence(fields[2])
+    got = run(args, """import std/unicode as u
+import std/io
+
+main()!write|short|badscalar uses io alloc:
+ out=Buf{}
+ for page..272:
+  out.clear()
+  for i..4096:
+   cp=page*4096+i
+   if !u.is_scalar(cp): continue
+   raw byte[4]
+   n=u.encode(cp,raw[..])?
+   s=raw[..n] as str
+   u.push(&out,u.to_lower(cp as u32) as uint)?
+   u.push(&out,u.to_upper(cp as u32) as uint)?
+   lo=u.to_lower_str(s)
+   hi=u.to_upper_str(s)
+   out.push_byte(lo.len as byte)
+   out.push(lo)
+   out.push_byte(hi.len as byte)
+   out.push(hi)
+  io.write_stdout(out.as_str())?
+""")
+    pos = 0
+    for cp in range(0x110000):
+        if 0xd800 <= cp <= 0xdfff:
+            continue
+        s = chr(cp).encode()
+        lo, hi = full_lower.get(cp, s), full_upper.get(cp, s)
+        expected = lower.get(cp, s) + upper.get(cp, s) + bytes([len(lo)]) + lo + bytes([len(hi)]) + hi
+        if not got.startswith(expected, pos):
+            raise ValueError(f"case mismatch for U+{cp:04X} at byte {pos}")
+        pos += len(expected)
+    if pos != len(got):
+        raise ValueError("trailing case output")
+    print("Simple and full case mappings matched for all Unicode scalars")
+
+
+def check_vectors(args, name, vectors, compare):
+    # UCD conformance cases fit a one-byte length per field. Keep failures tied to the original input.
+    data = bytearray()
+    count = 0
+    for src, want in vectors:
+        data.extend((len(src), len(want)))
+        data.extend(src)
+        data.extend(want)
+        count += 1
+    result = run(args, """import std/unicode as u
+import std/io
+
+""" + compare + """
+main()!read|badutf8|write uses io alloc:
+ buf=io.read_stdin()?
+ s=buf.as_str()
+ i=0
+ while i<s.len:
+  n=s[i] as uint;m=s[i+1] as uint
+  k=i+2+n
+  if !matches(s[i+2..k],s[k..k+m])?: break
+  i=k+m
+ io.write_stdout(f"{i}")?
+""", data)
+    i = int(result)
+    if i != len(data):
+        raise ValueError(f"{name} mismatch for {data[i+2:i+2+data[i]].hex()}")
+    print(f"{name} matched {count} cases")
+
+
+def folds(ucd):
+    for cp, _, fields in records(ucd, "CaseFolding"):
+        if fields[0] in ("C", "F"):
+            yield chr(cp).encode(), sequence(fields[1])
+
+
+def check_fold(args):
+    check_vectors(args, "Default case folding", folds(args.ucd), """matches(a,b str) bool!badutf8:
+ u.case_fold_eq(a,b)&&u.case_fold_eq(b,a)&&!u.case_fold_eq(a,b[..b.len-1])
+""")
+
+
 if __name__ == "__main__":
-    check_properties(arguments(__doc__, verify=True))
+    args = arguments(__doc__, verify=True)
+    check_properties(args)
+    check_case(args)
+    check_fold(args)

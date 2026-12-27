@@ -3,6 +3,8 @@
 import std/str
 import std/str_scan as scan
 import std/_unicode_props as props
+import std/_unicode_case_data as casing
+import std/_unicode_case as cases
 
 /// The 30 Unicode 17.0 General_Category values. Ll means lowercase letter and Nd means decimal digit.
 enum Category:
@@ -59,6 +61,26 @@ is_id_start(cp u32) bool: (props.get(cp)&props.ID_START)!=0
 
 /// Unicode 17.0 ID_Continue (UAX #31). In ASCII this covers letters, digits and underscore.
 is_id_continue(cp u32) bool: (props.get(cp)&props.ID_CONTINUE)!=0
+
+/// Simple Unicode 17.0 lowercase mapping. Unmapped values stay unchanged. Use to_lower_str for text.
+to_lower(cp u32) u32: casing.lower(cp as uint,false) as u32
+
+/// Simple Unicode 17.0 uppercase mapping. A single scalar cannot expand, so ß stays ß.
+to_upper(cp u32) u32: casing.upper(cp as uint,false) as u32
+
+/// Default Unicode lowercase, including Greek final sigma. Preserves malformed bytes and uses no locale.
+to_lower_str(s str) str.Buf uses alloc: cases.transform(s,false)
+
+/// Default Unicode uppercase, including expansions such as ß to SS. Preserves malformed bytes and uses no locale.
+to_upper_str(s str) str.Buf uses alloc: cases.transform(s,true)
+
+/// Compare text with Unicode 17.0 default full case folding. No normalization. Malformed bytes compare literally.
+case_fold_eq(a,b str) bool: cases.fold_eq(a,b)
+
+pkg ascii_end(s str,i uint) uint:
+ while s.len-i>=8&&scan.u64_at(s,i)&0x8080_8080_8080_8080==0: i+=8
+ while i<s.len&&s[i]<128: i++
+ i
 
 _no_c0_tail(s str,start uint) bool:
  i=start
