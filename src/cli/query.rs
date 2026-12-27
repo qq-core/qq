@@ -1,4 +1,5 @@
 //! Source queries and transactional edits for the bootstrap CLI.
+mod check_report;
 mod exports;
 
 use super::loader::{self, Timings, load_and_check_timed};
@@ -91,131 +92,133 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     if !dead && !export_names.is_empty() {
         return usage("qq check: --export requires --dead");
     }
+    let originals = (json && (safety_shadow || safety_cutover) && files.len() > 1).then(|| files.clone());
     let mut given = (json || jsonl).then(|| files.iter().cloned().collect::<HashSet<_>>());
     let (files, manifest_src) = match loader::query_inputs(files, fix) { Ok(f) => f, Err(e) => return usage(&format!("qq check: {e}")) };
     if manifest_src.is_some() && let Some(paths) = &mut given { paths.extend(files.iter().cloned()); }
     let opts = CheckOpts { warn_leaks, freestanding, stack_limit, safety_cfg_cutover: safety_cutover, library_mode };
+    let planned = super::project::check_groups(&files);
+    let mixed = !planned.is_empty();
+    let groups = if mixed { planned.as_slice() } else { std::slice::from_ref(&files) };
+    struct Loaded<'a> {
+        primary: bool,
+        report: check_report::Group<'a>,
+        checked: Option<crate::check::Checked>,
+    }
+    let machine = json || jsonl;
+    let keep_checked = dead || safety_shadow || safety_cutover;
+    let reuse = !fix && !show_t && !safety_shadow && !safety_cutover && !dead && !cache::disabled(no_cache);
     let (mut total_fixed, mut passes, mut aborted) = (0usize, 0, false);
     let mut tm = Timings::default();
-    let reuse = !fix && !show_t && !safety_shadow && !safety_cutover && !dead && !cache::disabled(no_cache);
-    let (ok, sm, diags, dead_out, shadow_report, cutover_report) = loop {
-        let input = loader::load_inputs(&files, None, show_t.then_some(&mut tm), &batch.edits, json || jsonl);
-        let key = input.as_ref().ok().filter(|_| reuse).and_then(|i| cache::check_key(i, &files, opts));
-        if key.as_ref().is_some_and(cache::Entry::clean) {
-            if json { stdout.print(format_args!("{{\"ok\":true}}\n")); }
-            return 0;
+    let (ok, mut single, mut multiple) = loop {
+        let (mut single, mut multiple) = (None, Vec::new());
+        if mixed { tm = Timings::default(); }
+        for (index, roots) in groups.iter().enumerate() {
+            let mut local = Timings::default();
+            let timings = if mixed { &mut local } else { &mut tm };
+            // Capture input errors for mixed human output so they stay in package order.
+            let input = loader::load_inputs(roots, None, show_t.then_some(&mut *timings), &batch.edits, machine || mixed);
+            let key = input.as_ref().ok().filter(|_| reuse).and_then(|i| cache::check_key(i, roots, opts));
+            if key.as_ref().is_some_and(cache::Entry::clean) { continue; }
+            let result = input.and_then(|i| loader::check_inputs(i, opts, show_t.then_some(timings), safety_shadow));
+            if mixed && show_t {
+                tm.lex += local.lex;
+                tm.parse += local.parse;
+                tm.scan += local.scan;
+                tm.check += local.check;
+            }
+            let (ok, sm, checked, diags) = match result {
+                Ok((s, c, d)) => (!d.has_errors(), s, keep_checked.then_some(c), d),
+                Err((s, d)) => (false, s, None, d),
+            };
+            if ok && diags.items.is_empty() && let Some(key) = key { key.mark_clean(); }
+            if ok && diags.items.is_empty() && !keep_checked && !fix { continue; }
+            let loaded = Loaded { primary: index == 0, report: check_report::Group::new(roots, sm, diags, ok), checked };
+            if mixed { multiple.push(loaded); } else { single = Some(loaded); }
         }
-        let result = input.and_then(|i| loader::check_inputs(i, opts, show_t.then_some(&mut tm), safety_shadow));
-        let (mut ok, mut sm, checked, mut diags) = match result {
-            Ok((s, c, d)) => (!d.has_errors(), s, Some(c), d),
-            Err((s, d)) => (false, s, None, d),
-        };
-        if ok && diags.items.is_empty() && let Some(key) = key { key.mark_clean(); }
+        let loaded = if mixed { multiple.as_mut_slice() } else { single.as_mut_slice() };
         if fix && passes < 8 && !aborted {
-            let n = fix::apply_fixes(&mut sm, &diags, &files, manifest_src.as_deref(), &mut batch, json || jsonl);
+            // Every group above used the same staged bytes. Apply the next round only now.
+            let n: usize = loaded.iter_mut().map(|g| {
+                let r = &mut g.report;
+                fix::apply_fixes(&mut r.sm, &r.diags, r.files, manifest_src.as_deref(), &mut batch, machine)
+            }).sum();
             total_fixed += n;
             if n > 0 && !batch.dry_run { passes += 1; continue; }
         }
-        let mut export_fids = Vec::new();
-        if let Some(c) = checked.as_ref().filter(|_| ok && !export_names.is_empty()) {
-            match exports::resolve(c, &export_names) {
-                Ok(fids) => export_fids = fids,
+        let mut exports = Vec::new();
+        if !export_names.is_empty()
+            && let Some(g) = loaded.iter_mut().find(|g| g.primary && g.report.ok)
+            && let Some(checked) = &g.checked
+        {
+            match exports::resolve(checked, &export_names) {
+                Ok(fids) => exports = fids,
                 Err(msg) => {
-                    loader::input_error(&mut sm, &mut diags, msg);
-                    ok = false;
+                    loader::input_error(&mut g.report.sm, &mut g.report.diags, msg);
+                    g.report.ok = false;
                 }
             }
         }
-        if !ok && !batch.edits.is_empty() {
+        if !batch.edits.is_empty() && loaded.iter().any(|g| !g.report.ok) {
             // Report against the actual source after discarding staged byte offsets.
             batch.edits.clear();
             total_fixed = 0;
             aborted = true;
             continue;
         }
-        let mut shadow_report = None;
-        if safety_shadow && let Some(c) = checked.as_ref() {
-            let report = crate::check::scfg::smoke::run(c, &sm, &files);
-            if report.ok {
-                eprintln!("Safety CFG shadow passed");
-            } else {
-                eprintln!("Safety CFG shadow failed");
-                ok = false;
+        for g in &mut *loaded {
+            let r = &mut g.report;
+            if safety_shadow && let Some(c) = &g.checked {
+                let report = crate::check::scfg::smoke::run(c, &r.sm, r.files);
+                r.ok &= report.ok;
+                r.shadow = Some(report);
             }
-            shadow_report = Some(report);
+            if safety_cutover {
+                let report = match &g.checked {
+                    Some(c) => crate::check::scfg::cutover::run(c, &r.sm, &mut r.diags),
+                    None => crate::check::scfg::cutover::CutoverReport::frontend_failed(0),
+                };
+                r.ok &= !r.diags.has_errors();
+                r.cutover = Some(report);
+            }
+            if r.ok && dead && !aborted && let Some(c) = &g.checked {
+                r.dead = c.format_dead(if g.primary { &exports } else { &[] });
+            }
         }
-        let mut cutover_report = None;
-        if safety_cutover {
-            let report = match checked.as_ref() {
-                Some(c) => crate::check::scfg::cutover::run(c, &sm, &mut diags),
-                None => crate::check::scfg::cutover::CutoverReport::frontend_failed(0),
-            };
-            ok = !diags.has_errors();
-            cutover_report = Some(report);
+        let mut ok = loaded.iter().all(|g| g.report.ok);
+        if mixed && !ok && !batch.edits.is_empty() {
+            batch.edits.clear();
+            total_fixed = 0;
+            aborted = true;
+            continue;
         }
         if ok {
             let failed = if aborted { Some(files[0].as_path()) } else { batch.publish().err() };
             if let Some(path) = failed {
                 // No staged line or warning belongs in an output failure.
-                let file = sm.add(path.display().to_string(), None, String::new());
-                diags.items.clear();
-                diags.error("E001", crate::span::Span::new(file, 0, 0), "fix aborted: source changed or output failed");
+                for g in &mut *loaded {
+                    g.report.diags.items.clear();
+                    g.report.dead.clear();
+                }
+                let group = loaded.iter().position(|g| g.report.files.iter().any(|f| f == path)).unwrap_or(0);
+                let r = &mut loaded[group].report;
+                let file = r.sm.add(path.display().to_string(), None, String::new());
+                r.diags.error("E001", crate::span::Span::new(file, 0, 0), "fix aborted: source changed or output failed");
                 total_fixed = 0;
-                break (false, sm, diags, String::new(), shadow_report, cutover_report);
+                ok = false;
             }
         }
-        let dead_out = if ok && dead && !aborted {
-            checked.as_ref().map_or_else(String::new, |c| c.format_dead(&export_fids))
-        } else {
-            String::new()
-        };
-        break (ok, sm, diags, dead_out, shadow_report, cutover_report);
+        break (ok, single, multiple);
     };
-    if let Some(given) = given {
-        use std::fmt::Write;
-        let mut sm = sm;
-        sdk_labels(&mut sm, &given);
-        if show_t { tm.print_json("check"); }
-        let mut out = if json { format!("{{\"ok\":{ok}") } else { diags.render_json(&sm) };
-        if json { diags.append_json_groups(&sm, &mut out); }
-        let mut extra = false;
-        if json && let Some(report) = &shadow_report {
-            out.push_str(",\"safety_cfg_shadow\":");
-            out.push_str(&report.json());
-            extra = true;
-        }
-        if json && let Some(report) = &cutover_report {
-            out.push_str(",\"safety_cfg_cutover\":");
-            out.push_str(&report.json());
-            extra = true;
-        }
-        if total_fixed > 0 {
-            out.push(if json { ',' } else { '{' });
-            let _ = write!(out, "\"fixed\":{total_fixed}");
-            if batch.dry_run { let _ = write!(out, ",\"edits\":[{}]", batch.preview); }
-            extra = true;
-        }
-        if !dead_out.is_empty() {
-            out.push(if json || extra { ',' } else { '{' });
-            let _ = write!(out, "\"dead\":\"{}\"", json_esc(dead_out.trim_end()));
-            extra = true;
-        }
-        if json || extra { out.push_str("}\n"); }
-        stdout.print(format_args!("{out}"));
-    } else {
-        if show_t { tm.print("check"); }
-        if !diags.items.is_empty() {
-            if compact { stdout.print(format_args!("{}", render_compact(&sm, &diags))); }
-            else { eprint!("{}", diags.render_human(&sm)); }
-        }
-        if total_fixed > 0 {
-            let verb = if batch.dry_run { "would apply" } else { "applied" };
-            eprintln!("qq check --fix: {verb} {total_fixed} fix(es)");
-        }
-        if !dead_out.is_empty() {
-            stdout.print(format_args!("{dead_out}"));
-        }
+    if let Some(given) = &given {
+        for g in single.iter_mut().chain(&mut multiple) { sdk_labels(&mut g.report.sm, given); }
     }
+    let style = check_report::Style {
+        json, machine, compact, mixed, safety_shadow, safety_cutover, timings: show_t.then_some(&tm),
+        originals: originals.as_deref().map(|raw| (files.as_slice(), raw)),
+    };
+    let reports = single.iter().chain(&multiple).map(|g| &g.report);
+    check_report::write(stdout, reports, style, ok, total_fixed, &batch);
     i32::from(!ok)
 }
 

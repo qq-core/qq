@@ -281,12 +281,22 @@ impl DiagBag {
     }
 
     pub(crate) fn append_json_groups(&self, sm: &SourceMap, out: &mut String) {
+        Self::append_json_groups_from(std::iter::once((self, sm)), out);
+    }
+
+    pub(crate) fn append_json_groups_from<'a>(
+        groups: impl Iterator<Item = (&'a Self, &'a SourceMap)> + Clone, out: &mut String,
+    ) {
         for (level, prefix) in [(Level::Error, ",\"errors\":["), (Level::Warning, ",\"warnings\":[")] {
-            let mut rows = self.items.iter().filter(|d| d.level == level).peekable();
-            if rows.peek().is_none() { continue; }
-            out.push_str(prefix);
-            Self::json_rows(sm, out, rows, ',');
-            out.push(']');
+            let mut started = false;
+            for (diags, sm) in groups.clone() {
+                let mut rows = diags.items.iter().filter(|d| d.level == level).peekable();
+                if rows.peek().is_none() { continue; }
+                if started { out.push(','); } else { out.push_str(prefix); }
+                Self::json_rows(sm, out, rows, ',');
+                started = true;
+            }
+            if started { out.push(']'); }
         }
     }
 
