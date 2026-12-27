@@ -5,6 +5,7 @@ Run with --program sqlite=PATH --program other=PATH. SQLite must also back the P
 The read workloads include a join on indexed columns. Each provider chooses its own plan.
 For one committed frame and one uncommitted version of the same leaf, pass --case wal --wal-spill LIBSQLITE3.
 Cold and warm reopen refer to Linux file page residency. Neither flushes the device cache.
+Every run checks the encoded rows and reopened contents. Use --exact-files to require identical file layouts too.
 """
 
 from contextlib import closing, contextmanager
@@ -17,6 +18,7 @@ from pathlib import Path
 import random
 import shutil
 import sqlite3
+from statistics import median
 import struct
 import subprocess
 import sys
@@ -25,6 +27,7 @@ from time import perf_counter_ns
 
 from common import SQLITE_ID, arguments, measure, positive, setup
 
+MAX_WORDS = 1 << 24  # Same bound as the two int64 vectors in sql.c.
 SETTINGS = ("PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA wal_autocheckpoint=1000")
 COMMITTED = "UPDATE t SET amount=amount+13 WHERE id=1"
 PENDING = "UPDATE t SET amount=amount+19 WHERE id=1"
@@ -80,8 +83,12 @@ def seed_database(path, page, journal, rows):
         db.commit()
 
 
+def read_only(path):
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+
+
 def snapshot(path):
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(read_only(path)) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("SQLite integrity check failed")
         queries = ("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY rowid",
@@ -95,20 +102,28 @@ def snapshot(path):
 def oracle(path, case, sql, keys):
     # Use the same width, integer fields and end marker as the native runner.
     expected = bytearray()
-    with closing(sqlite3.connect(path)) as db:
+    remaining = MAX_WORDS - len(keys)  # Reserve one end marker per binding.
+    write = CASES[case][0] == "write" or case == "wal"
+    with closing(sqlite3.connect(path) if write else read_only(path)) as db:
         configure(db)
         if case == "wal":
             commit_frame(db)
+        elif write:
+            db.execute("BEGIN IMMEDIATE")
         if case == "join":
             plan = db.execute("EXPLAIN QUERY PLAN " + sql, {"1": keys[0]}).fetchall()
             if not any("USING INDEX ix" in row[-1] for row in plan):
                 raise ValueError(f"SQLite did not use the join index, {plan}")
         for key in keys:
             for row in db.execute(sql, {"1": key}):
+                remaining -= len(row) + 1
+                if remaining < 0:
+                    raise ValueError(f"{case} exceeds the driver result limit, reduce --batch or --rows")
                 expected.extend(struct.pack(f"={len(row)+1}q", len(row), *row))
             expected.extend(struct.pack("=q", 0))
         db.commit()
-    return bytes(expected), snapshot(path)
+    # A read-only SQLite reopen can create an empty WAL. Compare files before reopening.
+    return bytes(expected), database_files(path), snapshot(path)
 
 
 def commit_frame(db):
@@ -178,10 +193,16 @@ def active_writer(path, enabled, args):
     if not enabled:
         yield
         return
-    with writer(path, args.wal_spill):
+    # Keep this descriptor open until SQLite releases the writer's POSIX locks.
+    # Its last-close checkpoint could otherwise hide a read that modified the main image.
+    with path.open("rb") as image, writer(path, args.wal_spill):
+        original = image.read()
         wal = Path(str(path) + "-wal")
         before = wal_frames(wal, args.page, args.wal_spill)
         yield
+        image.seek(0)
+        if not os.path.samestat(os.fstat(image.fileno()), path.stat()) or image.read() != original:
+            raise ValueError("the main database changed during the WAL read")
         if wal.read_bytes() != before:
             raise ValueError("the WAL changed during the read")
 
@@ -206,13 +227,21 @@ def cache_state(path, cold):
         raise ValueError(f"unexpected page cache state, {resident} of {count} pages resident")
 
 
+def database_files(path):
+    # Compare the main image and persistent journal bytes. The shared lock table is transient.
+    return {suffix: file.read_bytes() for suffix in ("", "-journal", "-wal")
+            if (file := Path(str(path) + suffix)).is_file()}
+
+
 def benchmark(root, template, case, args, programs, providers):
     mode, sql = CASES[case]
     keys = bindings(case, args.rows, args.batch, args.seed)
     data = "".join(f"{n}\n" for n in keys).encode()
     journal = "wal" if case == "wal" else args.journal
     with tempfile.TemporaryDirectory(dir=root) as work:
-        expected, state = oracle(shutil.copyfile(template, Path(work) / "ref.db"), case, sql, keys)
+        reference = shutil.copyfile(template, Path(work) / "ref.db")
+        expected, files, state = oracle(reference, case, sql, keys)
+    different = {name: set() for name in programs}
 
     def run(name, exe):
         with tempfile.TemporaryDirectory(dir=root) as work:
@@ -238,13 +267,26 @@ def benchmark(root, template, case, args, programs, providers):
                     raise ValueError(f"{name} has invalid timing for {case}")
                 if results != expected:
                     raise ValueError(f"{name} returned different bytes for {case}")
+            actual = database_files(path)
+            for suffix in files.keys() | actual.keys():
+                if actual.get(suffix) != files.get(suffix):
+                    different[name].add("db" + suffix)
+            if args.exact_files and different[name]:
+                details = sorted(different[name])
+                raise ValueError(f"{name} produced different database or journal bytes for {case} {details}")
             if snapshot(path) != state:
                 raise ValueError(f"{name} changed database contents for {case}")
         return dict(elapsed_ns=ns, connection_ns=connection, batch_wall_ns=wall)
 
+    timings = measure(programs, args.rounds, run)
+    for name, result in timings.items():
+        result["files_match_sqlite"] = not different[name]
+        result["different_files"] = sorted(different[name])
+        for field in ("connection_ns", "batch_wall_ns"):
+            result["median_" + field] = median(sample[field] for sample in result["samples"])
     return dict(sql=sql, mode=mode, journal=journal, bindings=len(keys), bindings_sha256=sha256(data).hexdigest(),
                 input_sha256=sha256(template.read_bytes()).hexdigest(), state_sha256=sha256(state).hexdigest(),
-                output_sha256=sha256(expected).hexdigest(), programs=measure(programs, args.rounds, run))
+                output_sha256=sha256(expected).hexdigest(), programs=timings)
 
 
 def libraries(exe):
@@ -273,7 +315,11 @@ def main():
     parser.add_argument("--seed", type=int, default=13091)
     parser.add_argument("--wal-spill", type=Path, metavar="LIBSQLITE3",
                         help="flush an uncommitted frame in the wal case with the reference SQLite shared library")
+    parser.add_argument("--exact-files", action="store_true",
+                        help="require identical database, rollback journal and WAL files before reopening")
     args = parser.parse_args()
+    if args.batch > MAX_WORDS:
+        parser.error(f"batch exceeds the driver limit of {MAX_WORDS} bindings")
     if args.batch > args.rows:
         parser.error("batch exceeds row count")
     selected = dict.fromkeys(args.case or CASES)
@@ -286,13 +332,14 @@ def main():
         report["wal_uncommitted_frames"] = int(bool(args.wal_spill))
         if args.wal_spill:
             report["wal_writer_sha256"] = sha256(args.wal_spill.read_bytes()).hexdigest()
+    report["exact_files_required"] = args.exact_files
     providers, results = {}, {}
     linked = {k: libraries(v) for k, v in programs.items()}
     identities = {(report["executable_sha256"][k], tuple(sorted((libs or {}).values()))) for k, libs in linked.items()}
     if len(identities) != len(programs):
         parser.error("two programs have identical executable and library hashes")
     report["library_sha256"] = linked
-    report.update(unit="ns per batch", rows=args.rows, seed=args.seed, page_size=args.page,
+    report.update(unit="ns per batch", rows=args.rows, batch=args.batch, seed=args.seed, page_size=args.page,
                   synchronous="FULL", cache_size=-2048, wal_autocheckpoint=1000, providers=providers, cases=results,
                   elapsed_ns="Prepare through finalise, including BEGIN and COMMIT for writes. Reopen includes open, "
                              "settings and close.",
