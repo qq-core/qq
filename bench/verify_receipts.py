@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from direct_host import unique_fields
 
 PROBE_QQ = """\
 import receipt
@@ -48,20 +49,35 @@ def check_receipt_schema(d: dict, art_path: Path, expected_target: str, expected
         assert all(d[key] == 0 for key in COUNTERS), d
 
 
-def build_receipt(qq, target, source, path, env, *, verified=True):
-    args = ["--verify-output"] if verified else []
+def build_probe(qq, root, tmp, env, *, direct=False):
+    source = tmp / "probe.qq"
+    source.write_text(PROBE_QQ, encoding="utf-8")
+    probe = tmp / "probe"
+    # The first source sets the package root for transitive compiler imports.
+    flags = ("-t", "x86_64-linux", "--verify-output") if direct else ("-t", "native", "-O2")
+    subprocess.run([qq, "build", "--release", *flags, "-o", probe,
+                    root / "selfhost/src/receipt.qq", source], cwd=root, env=env, check=True, timeout=60)
+    return probe
+
+
+def build_receipt(qq, probe, target, source, path, env, *, release=True, receipt=None, raw_data=b""):
+    args = ["--release"] if release else []
+    if probe is not None:
+        args.append("--verify-output")
     result = subprocess.run(
-        [qq, "build", "--release", "-t", target, *args, "--receipt", "-", "-o", path, source],
+        [qq, "build", *args, "-t", target, "--receipt", receipt or "-", "-o", path, source],
         stdout=subprocess.PIPE, check=True, env=env, timeout=60,
     )
-    proof = json.loads(result.stdout)
-    check_receipt_schema(proof, path, target, verified)
-    assert proof["release"] is True
+    data = result.stdout if receipt is None else receipt.read_bytes()
+    proof = json.loads(data, object_pairs_hook=unique_fields)
+    check_receipt_schema(proof, path, target, probe is not None)
+    assert proof["release"] is release
+    if probe is not None:
+        replay_counts(probe, target, path, proof, raw_data=raw_data)
     return proof
 
 
-def replay_receipt(qq, probe, target, source, output, env, *, raw_data=b""):
-    checked = build_receipt(qq, target, source, output, env)
+def replay_counts(probe, target, output, checked, *, raw_data=b""):
     size = 0
     if target == "riscv32-raw":
         # Recover the code boundary from the fixture's known data suffix so
@@ -72,10 +88,14 @@ def replay_receipt(qq, probe, target, source, output, env, *, raw_data=b""):
         assert size > 0 and size % 4 == 0, (target, size)
     counts = subprocess.check_output([probe, target, output, str(size), "counts"], text=True, timeout=10)
     expected = " ".join(str(checked[key]) for key in COUNTERS)
-    assert counts == expected + "\n", (target, expected, counts)
+    if counts != expected + "\n":
+        raise ValueError(f"{target} {output} receipt counts {expected} differ from verifier replay {counts!r}")
 
+
+def replay_receipt(qq, probe, target, source, output, env, *, raw_data=b""):
+    checked = build_receipt(qq, probe, target, source, output, env, raw_data=raw_data)
     plain = output.with_name(output.name + "_plain")
-    unchecked = build_receipt(qq, target, source, plain, env, verified=False)
+    unchecked = build_receipt(qq, None, target, source, plain, env)
     assert plain.read_bytes() == output.read_bytes(), target
     # The two receipts must describe the same source, build settings and artifact.
     for key in KEYS.difference(COUNTERS, {"backend_verified"}):

@@ -27,7 +27,7 @@ from stdlib_cases.png_gzip_tar import cases_png_gzip_tar
 from stdlib_cases.serde_containers import cases_serde_containers
 from stdlib_cases.text_formats_w2 import cases_text_formats_w2
 from stdlib_cases.wave3 import cases_wave3
-from verify_output import check_receipt_schema
+from verify_receipts import build_probe, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = (*TARGETS, "x86_64-windows", "aarch64")
@@ -191,7 +191,18 @@ def selection(stderr):
     return int(match[1])
 
 
-def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=None):
+def kernel_data():
+    # The raw kernel ends with a CRC-32 nibble table and two strings. Recover its code boundary
+    # from those bytes, independently of the number of instructions claimed by the receipt.
+    table = []
+    for value in range(16):
+        for _ in range(4):
+            value = (value >> 1) ^ (0xedb88320 if value & 1 else 0)
+        table.append(value)
+    return struct.pack("<16I", *table) + b"qq-os: hello NS16550A rv32\r\ncrc=0x\x00123456789\x00"
+
+
+def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=None, probe=None):
     with tempfile.TemporaryDirectory() as td:
         checked = output if output is not None else Path(td) / "checked"
         plain = Path(td) / "plain"
@@ -213,9 +224,9 @@ def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=N
             raise ValueError(f"wrong executable format or CPU for {target}")
         if proof["release"] is not True:
             raise ValueError("expected release build")
-        for key, value in proof.items():
-            if key.startswith(("verified_", "bounds_", "reachable_")) and (type(value) is not int or value < 0):
-                raise ValueError(f"invalid {key} count {value!r}")
+        if probe is not None:
+            data = kernel_data() if target == "riscv32-raw" else b""
+            replay_counts(probe, target, checked / member, proof, raw_data=data)
         # Wasm verification is structural and reports body bytes.
         if target not in ("wasm32", WASI, "web") and not proof["verified_branches"]:
             raise ValueError("native verifier reported no branches")
@@ -235,8 +246,8 @@ def source_facts(proof, reference, source, target):
     return facts
 
 
-def check_mir(qq, source, target, direct, *, output=None, samples=()):
-    proof, selected = verify(qq, source, target, mir=True, output=output, samples=samples)
+def check_mir(qq, source, target, direct, *, output=None, samples=(), probe=None):
+    proof, selected = verify(qq, source, target, mir=True, output=output, samples=samples, probe=probe)
     if not selected and proof != direct:
         raise ValueError("MIR fallback changed the release artifact or its verification receipt")
     if any(proof[key] != direct[key] for key in SOURCE_FACTS):
@@ -266,6 +277,8 @@ def main():
     changed = set()
     exercised = set()
     with tempfile.TemporaryDirectory() as td:
+        direct = direct_runner("x86_64-linux", ROOT) == ()
+        probe = build_probe(qq, ROOT, Path(td), os.environ, direct=direct)
         for kind, source, targets, fixture in programs(Path(td)):
             if wasmtime:
                 if WASI not in targets:
@@ -282,10 +295,10 @@ def main():
             for target in targets:
                 samples = fixture if target in live else ()
                 try:
-                    proof, _ = verify(qq, source, target, samples=samples, wasmtime=wasmtime)
+                    proof, _ = verify(qq, source, target, samples=samples, wasmtime=wasmtime, probe=probe)
                     reference = source_facts(proof, reference, source, target)
                     if target == "x86_64-linux":
-                        selected, different = check_mir(qq, source, target, proof, samples=samples)
+                        selected, different = check_mir(qq, source, target, proof, samples=samples, probe=probe)
                         count += 1
                         if different:
                             changed.add(kind)
@@ -307,7 +320,7 @@ def main():
             raise ValueError(f"missing executions: {sorted(missing)}")
         print(f"PASS {runs} executions of {executed} verified binaries produced the expected output")
     detail = "" if wasmtime else f" including {fallback} MIR fallbacks"
-    print(f"PASS {count} verified release artifacts match ordinary builds{detail}")
+    print(f"PASS {count} release artifacts match ordinary builds and verifier counts{detail}")
 
 
 if __name__ == "__main__":

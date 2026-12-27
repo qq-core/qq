@@ -2,14 +2,13 @@
 """Adversarial soundness & verification receipt test suite for `qq build --verify-output --receipt`."""
 from __future__ import annotations
 import argparse
-import json
 import os
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
-from verify_receipts import PROBE_QQ, build_receipt, check_receipt_schema, replay_receipt
+from verify_receipts import PROBE_QQ, build_probe, build_receipt, check_receipt_schema, replay_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -601,7 +600,7 @@ def mutate_rv64(probe_exe: Path, raw: bytes, foff: int, fsz: int, td: Path):
               "unsaved_s1_clobber", "clobbered unsaved RV64 callee-saved register")
 
 
-def check_rv64_sret_and_std(qq, env, td):
+def check_rv64_sret_and_std(qq, env, td, probe_exe):
     src = td / "rv64_sret_std.qq"
     src.write_text(
         "import std/os\n"
@@ -641,14 +640,11 @@ def check_rv64_sret_and_std(qq, env, td):
     )
     for rel in (True, False):
         out = td / ("rv64_sret_std_rel" if rel else "rv64_sret_std_dbg")
-        cmd = [qq, "build", "-t", "riscv64-linux", "--verify-output", "-o", str(out), str(src)]
-        if rel:
-            cmd.insert(2, "--release")
-        subprocess.run(cmd, env=env, check=True)
+        build_receipt(qq, probe_exe, "riscv64-linux", src, out, env, release=rel)
     print("  PASS riscv64-linux  : sret + std/{url,yaml,regex,template} verified (release + debug)!")
 
 
-def check_rv64_fp_rtz(qq, env, td):
+def check_rv64_fp_rtz(qq, env, td, probe_exe):
     # Exercise FCVT.L.S with RTZ and a dynamically dispatched scoped closure.
     rv_fp = td / "rv64_fcvt.qq"
     rv_fp.write_text(
@@ -662,13 +658,7 @@ def check_rv64_fp_rtz(qq, env, td):
         " 0\n"
     )
     rv_fp_out = td / "rv64_fcvt"
-    rv_fp_rcp = td / "rv64_fcvt.json"
-    subprocess.run(
-        [qq, "build", "--release", "-t", "riscv64-linux", "--verify-output", "--receipt", str(rv_fp_rcp), "-o", str(rv_fp_out), str(rv_fp)],
-        env=env, check=True,
-    )
-    rv_fp_receipt = json.loads(rv_fp_rcp.read_text())
-    check_receipt_schema(rv_fp_receipt, rv_fp_out, "riscv64-linux", True)
+    rv_fp_receipt = build_receipt(qq, probe_exe, "riscv64-linux", rv_fp, rv_fp_out, env)
     assert rv_fp_receipt["verified_indirect_calls"] > 0, rv_fp_receipt
     fp_raw = rv_fp_out.read_bytes()
     fp_off, fp_size = parse_elf64_text(fp_raw)
@@ -689,12 +679,7 @@ def check_rv64_sync_atomic(qq, env, td, probe_exe):
         " 0\n"
     )
     out = td / "rv64_sync"
-    receipt = td / "rv64_sync.json"
-    subprocess.run(
-        [qq, "build", "--release", "-t", "riscv64-linux", "--verify-output", "--receipt", str(receipt), "-o", str(out), str(src)],
-        env=env, check=True,
-    )
-    check_receipt_schema(json.loads(receipt.read_text()), out, "riscv64-linux", True)
+    build_receipt(qq, probe_exe, "riscv64-linux", src, out, env)
     raw = out.read_bytes()
     off, size = parse_elf64_text(raw)
     words = [struct.unpack_from("<I", raw, off + i * 4)[0] for i in range(size // 4)]
@@ -711,7 +696,7 @@ def check_rv64_sync_atomic(qq, env, td, probe_exe):
     run_probe(probe_exe, "riscv64-linux", bytes(bad), td, "indirect_worker_bad_frame", "misaligned RV64 stack pointer")
 
 
-def check_rv64_trap_noreturn(qq, env, td):
+def check_rv64_trap_noreturn(qq, env, td, probe_exe):
     src = td / "rv64_trap_nr.qq"
     src.write_text(
         "import std/csv\n"
@@ -723,14 +708,10 @@ def check_rv64_trap_noreturn(qq, env, td):
         " io.println(\"ok\")\n"
         " 0\n"
     )
-    for mode, flags in (("rel", ["--release"]), ("dbg", [])):
+    for mode in ("rel", "dbg"):
         out = td / f"rv64_trap_nr_{mode}"
-        rcp = td / f"rv64_trap_nr_{mode}.json"
-        subprocess.run(
-            [qq, "build", *flags, "-t", "riscv64-linux", "--verify-output", "--receipt", str(rcp), "-o", str(out), str(src)],
-            env=env, check=True,
-        )
-        check_receipt_schema(json.loads(rcp.read_text()), out, "riscv64-linux", True)
+        build_receipt(qq, probe_exe, "riscv64-linux", src, out, env,
+                      release=mode == "rel", receipt=out.with_suffix(".json"))
     print("  PASS riscv64-linux  : noreturn trap thunk verified (release + debug)!")
 
 
@@ -1695,28 +1676,15 @@ def main():
 
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
+        probe_exe = build_probe(qq, ROOT, td, env)
         for group, targets in COMPILERS.items():
             if args.group is None or args.group == group:
                 for target in targets:
-                    proof = build_receipt(qq, target, ROOT / "selfhost/src/main.qq", td / target, env)
-                    print(f"  PASS {target:15s}: verified compiler with {proof['verified_functions']} functions")
+                    proof = build_receipt(qq, probe_exe, target, ROOT / "selfhost/src/main.qq", td / target, env)
+                    print(f"  PASS {target:15s}: replayed compiler with {proof['verified_functions']} functions")
         if args.group in COMPILERS:
             return
 
-        # 1. Build independent verifier probe driver calling production `receipt.verify_bytes`.
-        probe_src = td / "probe.qq"
-        probe_src.write_text(PROBE_QQ)
-        probe_exe = td / "probe"
-        sh_src = ROOT / "selfhost/src"
-        # The first source sets the package root for transitive imports such as mir/mir_ir.
-        subprocess.run(
-            [qq, "build", "--release", "-t", "native", "-O2", "-o", probe_exe,
-             sh_src / "receipt.qq", probe_src, sh_src / "verify_mc_a64.qq", sh_src / "verify_mc_x64.qq",
-             sh_src / "verify_mc_rv64.qq", sh_src / "verify_mc_rv32.qq"],
-            cwd=ROOT, env=env, check=True,
-        )
-
-        # 2. Build real emitted binaries for every verifiable target and test adversarial mutations.
         dir_a = td / "dir_alpha"
         dir_b = td / "dir_beta"
         dir_a.mkdir(); dir_b.mkdir()
@@ -1806,32 +1774,32 @@ def main():
             print(f"  PASS {tgt:15s}: std/encoding Base64 decode APIs verified!")
 
         check_x64_frames(probe_exe, td)
-        check_rv64_fp_rtz(qq, env, td)
+        check_rv64_fp_rtz(qq, env, td, probe_exe)
         check_rv64_sync_atomic(qq, env, td, probe_exe)
-        check_rv64_trap_noreturn(qq, env, td)
-        check_rv64_sret_and_std(qq, env, td)
+        check_rv64_trap_noreturn(qq, env, td, probe_exe)
+        check_rv64_sret_and_std(qq, env, td, probe_exe)
 
         # 3. Receipt determinism across two separate directories + zero absolute host path leaks + stdout `-`
-        out_a = td / "det_a"; out_b = td / "det_b"
-        rcp_a = td / "det_a.json"; rcp_b = td / "det_b.json"
-        subprocess.run([qq, "build", "--release", "-t", "aarch64", "--verify-output", "--receipt", str(rcp_a), "-o", str(out_a), str(src_a)], env=env, check=True)
-        subprocess.run([qq, "build", "--release", "-t", "aarch64", "--verify-output", "--receipt", str(rcp_b), "-o", str(out_b), str(src_b)], env=env, check=True)
-        txt_a = rcp_a.read_text(); txt_b = rcp_b.read_text()
+        out_a, out_b = td / "det_a", td / "det_b"
+        rcp_a, rcp_b = td / "det_a.json", td / "det_b.json"
+        build_receipt(qq, probe_exe, "aarch64", src_a, out_a, env, receipt=rcp_a)
+        build_receipt(qq, probe_exe, "aarch64", src_b, out_b, env, receipt=rcp_b)
+        txt_a, txt_b = rcp_a.read_text(), rcp_b.read_text()
         assert txt_a == txt_b, f"receipt mismatch:\n{txt_a}\nvs\n{txt_b}"
         for forbidden in ("dir_alpha", "dir_beta", str(td), "/Users/", "/tmp/", "/var/"):
             assert forbidden not in txt_a, f"path leak in receipt: {forbidden}"
+        out_stdout = td / "det_stdout"
         stdout_r = subprocess.run(
-            [qq, "build", "--release", "-t", "aarch64", "--verify-output", "--receipt", "-", "-o", str(out_a), str(src_a)],
-            env=env, capture_output=True, text=True, check=True,
+            [qq, "build", "--release", "-t", "aarch64", "--verify-output", "--receipt", "-", "-o", out_stdout, src_a],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
         )
+        assert out_stdout.read_bytes() == out_a.read_bytes() == out_b.read_bytes()
         assert stdout_r.stdout == txt_a, "stdout `--receipt -` differs from file receipt"
 
         # 4. Trust axiom count accuracy
         tsrc = td / "trust_prog.qq"
         tsrc.write_text(TRUST_PROG)
-        rcp_t = td / "trust.json"
-        subprocess.run([qq, "build", "--release", "-t", "aarch64", "--verify-output", "--receipt", str(rcp_t), "-o", str(td / "trust_out"), str(tsrc)], env=env, check=True)
-        dt = json.loads(rcp_t.read_text())
+        dt = build_receipt(qq, probe_exe, "aarch64", tsrc, td / "trust_out", env)
         assert dt["reachable_trust_count"] >= 1, dt
 
         # 5. Unsupported target with `--verify-output` exits non-zero
@@ -1842,10 +1810,7 @@ def main():
         descending_src.write_text(DESCENDING_INDEX_PROG)
         for tgt in ("x86_64-linux", "x86_64-windows"):
             exe = td / f"descending_{tgt}"
-            subprocess.run(
-                [qq, "build", "--release", "-t", tgt, "--verify-output", "-o", str(exe), str(descending_src)],
-                env=env, check=True,
-            )
+            build_receipt(qq, probe_exe, tgt, descending_src, exe, env)
             if tgt == "x86_64-linux":
                 output = subprocess.check_output([str(exe)], env=env, timeout=10)
                 assert output == b"123456789012345\n-0.03125\n1.25e-08\n", output
