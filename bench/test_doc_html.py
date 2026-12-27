@@ -16,6 +16,9 @@ def page(source: str) -> ElementTree.Element:
     main = ElementTree.fromstring(source[source.index("<main>"):source.index("</main>") + 7])
     ids = [e.attrib["id"] for e in main.iter() if "id" in e.attrib]
     assert len(ids) == len(set(ids))
+    for element in main.iter():
+        if element.tag in ("section", "article"):
+            assert element.get("tabindex") == "-1", element.attrib
     assert {e.attrib["href"] for e in main.iter("a")} == {"#" + i for i in ids if i != "empty"}
     assert main.find(".//aside") is None and source.count("<script>") == 1
     return main
