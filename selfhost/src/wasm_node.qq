@@ -26,18 +26,23 @@ pkg push_stdio(sb *Buf) uses alloc:
  // Node's Windows console stream preserves Unicode regardless of the console code page.
  // Detect consoles without opening streams on pipes or files.
  sb.push("let consoleMask;\n")
- sb.push("function writeStdio(fd,s,o=0){\n")
- sb.push(" if(o===s.length)return 0;\n")
- sb.push(" const n=Math.min(s.length-o,0x7fffffff);\n")
+ sb.push("function writeStdio(fd,s,o=0,end=s.length){\n")
+ sb.push(" if(o===end)return 0;\n")
+ sb.push(" const n=Math.min(end-o,0x7fffffff);\n")
  sb.push(" if(process.platform==='win32'){\n")
  sb.push("  if(consoleMask===undefined){const {isatty}=require('node:tty');consoleMask=(isatty(1)?1:0)|(isatty(2)?2:0);}\n")
  sb.push("  if(consoleMask&fd){try{const stream=fd===1?process.stdout:process.stderr;if(!stream.writable)return -1;\n")
  sb.push("   const b=s.subarray(o,o+n);stream.write(Buffer.isBuffer(s)?b:Buffer.from(b));return n;}catch(_){return -1;}}\n }\n")
  sb.push(" for(;;){try{return fs.writeSync(fd,s,o,n,null);}catch(e){if(e?.code!=='EINTR')return -1;}}\n}\n")
- sb.push("function printStdio(fd,s){\n")
+ sb.push("function printStdio(fd,s,end){\n")
  sb.push(" if(typeof s==='string')s=Buffer.from(s);\n")
- sb.push(" for(let o=0;o<s.length;){const z=writeStdio(fd,s,o);if(z<=0)break;o+=z;}\n}\n")
- sb.push("function printLine(fd,s){const b=Buffer.allocUnsafe(s.length+1);b.set(s);b[s.length]=10;printStdio(fd,b);}\n")
+ sb.push(" const n=end??s.length;for(let o=0;o<n;){const z=writeStdio(fd,s,o,n);if(z<=0)break;o+=z;}\n}\n")
+ // POSIX writes complete before the next line can reuse this buffer.
+ // Windows console streams may retain their buffers.
+ sb.push("let lineBuf;\n")
+ sb.push("function printLine(fd,s){\n const n=s.length+1;\n")
+ sb.push(" const b=n<=4096&&process.platform!=='win32'?(lineBuf??=Buffer.allocUnsafe(4096)):Buffer.allocUnsafe(n);\n")
+ sb.push(" b.set(s);b[n-1]=10;printStdio(fd,b,n);\n}\n")
 
 pkg push_stdio_prints(sb *Buf) uses alloc:
  sb.push(" print_str(p,n){printLine(1,sl(p,n));},\n eprint_str(p,n){printLine(2,sl(p,n));},\n")

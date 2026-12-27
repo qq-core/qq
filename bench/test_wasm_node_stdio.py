@@ -28,6 +28,24 @@ main() int uses io alloc:
   eputs("pong")
   return 7
  if mode=="trap": assert(false)
+ if mode=="line-sizes":
+  use line=str.buf_with_cap(4096)
+  for _..4095: line.push_byte('x')
+  puts(line.as_str())
+  line.push_byte('y')
+  puts(line.as_str())
+  line.clear()
+  line.push_byte(255)
+  line.push_byte(0)
+  eputs(line.as_str())
+  puts(line.as_str())
+  puts("")
+  puts("end")
+  return 0
+ if mode=="short-line":
+  puts(arg(2))
+  eputs("ready")
+  return 37
  if mode=="short":
   s=arg(2)
   n=io.write_stdout_bytes(s) !write: return 23
@@ -71,7 +89,7 @@ def check_broken(cmd, sink):
     assert trapped.returncode == 1, trapped
 
 
-def check_short(cmd):
+def check_short(cmd, mode):
     import fcntl
     import select
 
@@ -79,7 +97,7 @@ def check_short(cmd):
     with os.fdopen(reader, "rb") as src, os.fdopen(writer, "wb") as dst:
         cap = fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
         os.set_blocking(writer, False)
-        with subprocess.Popen([*cmd, "short", "x" * (2 * cap)], stdin=subprocess.DEVNULL,
+        with subprocess.Popen([*cmd, mode, "x" * (2 * cap)], stdin=subprocess.DEVNULL,
                               stdout=dst, stderr=subprocess.PIPE) as child:
             dst.close()
             try:
@@ -124,12 +142,19 @@ def main():
             ordered.returncode, len(ordered.stdout), ordered.stdout[-80:], ordered.stderr)
         print("PASS exact line, raw, numeric and child output order")
 
+        lines = run(cmd, "line-sizes")
+        expected = b"x" * 4095 + b"\n" + b"x" * 4095 + b"y\n\xff\0\n\nend\n"
+        assert (lines.returncode, lines.stdout, lines.stderr) == (0, expected, b"\xff\0\n"), (
+            lines.returncode, len(lines.stdout), lines.stdout[-32:], lines.stderr)
+        print("PASS exact byte lengths across large, short and empty lines")
+
         if sys.platform == "linux":
             with open("/dev/full", "wb") as full:
                 check_broken(cmd, full)
             print("PASS full output device")
-            check_short(cmd)
-            print("PASS short write and full nonblocking pipe")
+            check_short(cmd, "short")
+            check_short(cmd, "short-line")
+            print("PASS short raw and line writes on a full nonblocking pipe")
 
 
 if __name__ == "__main__":
