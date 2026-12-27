@@ -328,8 +328,7 @@ Lexer._slow_tok(decoded *Buf) uses alloc mem io:
    _ = str.parse_u64(s[st..j]) !_ { err_at(st, "E002", "integer literal overflows u64"); 0 }
   i = en; push(tk as byte, st, en, v, tx); return
  if ch == '#' { _skip_comment(true, false); return }
- i = st + 1
- if ch >= 128 { while i < n && (sp[i] & 192) == 128: i++ }
+ i = if ch >= 128: lex_source.scalar_end(s, st) else: st + 1
  err_at(st, "E006", pool.join3(&ctx.sp, "unexpected character '", s[st..i], "'")); saw_ws = false
 
 Lexer._run() uses alloc mem io:
@@ -408,10 +407,11 @@ escape_at(s str, i uint) ?byte:
   _: none
 
 Lexer.lex_esc(st uint) byte uses alloc mem io:
- c=src[i]; i++
- if v=escape_at(src,i-1) { if c=='x': i+=2; return v }
+ s=src; at=i; c=s[at]; i++
+ if v=escape_at(s,at) { if c=='x': i+=2; return v }
  if c=='x' { err_at(st, "E007", "invalid \\xHH escape"); return 0 }
- err_at(st, "E007", "unknown escape sequence"); c
+ i=lex_source.scalar_end(s,at)
+ err_at(st,"E007",pool.join3(&ctx.sp,"unknown escape '\\",s[at..i],"'")); c
 
 Lexer.lex_fstr() uses alloc mem io:
  st=i
