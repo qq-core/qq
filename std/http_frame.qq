@@ -337,12 +337,16 @@ pkg prepare_req(buf ?[]byte,method,host str,port uint,path,eh,body str,
  (rb,0)
 
 pkg resp_prefix(status uint,extra_hdrs,body str,status_s str,
- keep_alive bool=false) str.Buf!badhttp uses alloc:
+ keep_alive bool=false,is_head bool=false,content_length ?uint=none) str.Buf!badhttp uses alloc:
  no_b=no_body_st(status)
- ehk=_http_head.check_extra_hdrs(extra_hdrs,0,0,!no_b);chunk=(ehk & 2)!=0
+ cl ?uint=if is_head: content_length elif no_b: none else: body.len
+ ehk=_http_head.check_extra_hdrs(extra_hdrs,0,0,cl!=none);chunk=(ehk & 2)!=0
  if ehk==0||status < 100||status > 599||(chunk&&_no_framing(status)): fail badhttp
  if http_host.requires_upgrade(status)&&(ehk & 32)==0: fail badhttp
- if (chunk||no_b||status==205)&&body.len > 0: fail badhttp
+ if (is_head||chunk||no_b||status==205)&&body.len > 0: fail badhttp
+ if is_head:
+  if n=cl:
+   if chunk||_no_framing(status)||(status==205&&n!=0): fail badhttp
  inline_len=if body.len <=INLINE: body.len else: 0
  cap_hint=104+extra_hdrs.len+inline_len
  b=str.buf_with_cap(cap_hint)
@@ -353,7 +357,8 @@ pkg resp_prefix(status uint,extra_hdrs,body str,status_s str,
    '0'+(status/100) as byte,'0'+(status/10%10) as byte,'0'+(status%10) as byte,' ']
   b.push(start[..] as str);b.push(status_s);b.push("\r\n")
  http_wire.push_extra(&b,extra_hdrs)
- if !chunk&&!no_b {b.push("Content-Length: ");b.push_u64(body.len);b.push("\r\n")}
+ if !chunk:
+  if n=cl {b.push("Content-Length: ");b.push_u64(n);b.push("\r\n")}
  b.push(http_host.connection(keep_alive||status==101,(ehk & 32)!=0));b.push("\r\n")
  b.len <=_http_head.MAX_BYTES else badhttp
  if inline_len > 0: b.push(body)
@@ -413,6 +418,17 @@ test "HTTP response field cap includes generated length and connection":
  assert(resp.headers.len==256)
  large=resp_prefix(200,extras.as_str(),"","OK") !badhttp: str.buf_new()
  assert(large.len==0)
+
+test "HEAD length metadata respects response status and transfer framing":
+ for status in [103,204,205]:
+  rejected=false
+  _=resp_prefix(status,"","","",is_head=true,content_length=1) !badhttp {rejected=true;str.buf_new()}
+  assert(rejected)
+ mixed=resp_prefix(200,"Transfer-Encoding: chunked\r\n","","OK",is_head=true,content_length=1) !badhttp: str.buf_new()
+ assert(mixed.len==0)
+ meta=resp_prefix(304,"","","Not Modified",is_head=true,content_length=42)?
+ parsed=http.parse_resp_buf(meta,0,true)?
+ assert(parsed.header("Content-Length")=="42"&&parsed.body()=="")
 
 test "HTTP head byte cap includes the final CRLF and excludes the body":
  base=resp_prefix(200,"X:","","OK")?

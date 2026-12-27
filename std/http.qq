@@ -178,6 +178,12 @@ Conn.write_resp_ex(status uint,extra_hdrs,body str,keep bool,
  timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
  write_resp_ex_keepalive(self,status,extra_hdrs,body,keep,timeout_ms)?
 
+/// Writes a response to HEAD without content. Set `content_length` to the corresponding GET body length if known.
+/// Select this writer for the HEAD request even when several pipelined requests have already been read.
+Conn.write_head(status uint,extra_hdrs str,keep bool,content_length ?uint=none,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
+ _write_extra_keepalive(self,status,extra_hdrs,"",keep,timeout_ms,true,content_length)?
+
 /// Writes one non-empty RFC 9112 chunk on `Conn` (for chunked `write_resp_ex` responses).
 Conn.write_chunk(data str,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
  http_wire.write_chunk_deadline(&stream,data,net.deadline_after(timeout_ms)?) !net {
@@ -199,9 +205,13 @@ write_resp_keepalive(c *Conn,status uint,ct,body str,keep bool,
 /// Writes an HTTP/1.1 response with extra headers on `c` with keep-alive control.
 write_resp_ex_keepalive(c *Conn,status uint,extra_hdrs,body str,keep bool,
  timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
+ _write_extra_keepalive(c,status,extra_hdrs,body,keep,timeout_ms)?
+
+_write_extra_keepalive(c *Conn,status uint,extra_hdrs,body str,keep bool,
+ timeout_ms int,is_head bool=false,content_length ?uint=none)!net uses alloc io net:
  if !c.stream.open||c.stream.fd < 0: fail net
  ka=keep&&c.keep_alive;dl=net.deadline_after(timeout_ms)?
- write.extra(&c.stream,status,extra_hdrs,body,dl,ka) !net {c.keep_alive=false;fail net}
+ write.extra(&c.stream,status,extra_hdrs,body,dl,ka,is_head,content_length) !net {c.keep_alive=false;fail net}
  if !ka||status==101: c.keep_alive=false
 
 Conn._send(method,host str,port uint,path,extra_hdrs,body str,keep bool,

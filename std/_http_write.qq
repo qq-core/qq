@@ -6,8 +6,9 @@ import std/net
 import std/tls_net
 
 pkg extra(c *net.TcpStream,status uint,extra_hdrs,body str,
- dl uint,keep_alive bool=false)!net uses alloc io net:
- b=http_frame.resp_prefix(status,extra_hdrs,body,status_text(status),keep_alive) !badhttp: fail net
+ dl uint,keep_alive bool=false,is_head bool=false,content_length ?uint=none)!net uses alloc io net:
+ b=http_frame.resp_prefix(status,extra_hdrs,body,status_text(status),
+  keep_alive,is_head,content_length) !badhttp: fail net
  _=c.write_str_deadline(b.as_str(),dl)?
  if body.len > http_frame.INLINE: _=c.write_str_deadline(body,dl)?
 

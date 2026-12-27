@@ -1,0 +1,50 @@
+import std/http
+import std/str
+
+test "HEAD response lengths stay with their requests when a server reads ahead":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?)?
+ srv=sv.accept_conn()?
+ wire=str.buf_from("HEAD /large HTTP/1.1\r\nHost: localhost\r\n\r\n")
+ wire.push("GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n")
+ wire.push("HEAD /empty HTTP/1.1\r\nHost: localhost\r\n\r\n")
+ _=cli.write_raw(wire.as_str(),2000)?
+ a=srv.read_req(0,2000,2000)?;b=srv.read_req(0,2000,2000)?;c=srv.read_req(0,2000,2000)?
+ assert(a.method()=="HEAD"&&a.path()=="/large"&&b.method()=="GET"&&b.path()=="/next"&&c.path()=="/empty")
+ srv.write_head(103,"Link: </main.css>; rel=preload\r\n",true,timeout_ms=2000)?
+ srv.write_head(200,"Content-Type: text/plain\r\n",true,content_length=70_000,timeout_ms=2000)?
+ srv.write_resp(200,"text/plain","next",true,2000)?
+ srv.write_head(200,"",false,content_length=0,timeout_ms=2000)?
+ assert(!srv.is_open());srv.close()
+ first=cli.read_resp(0,true,2000)?
+ assert(first.status==200&&first.header("Content-Length")=="70000"&&first.header("Content-Type")=="text/plain")
+ assert(first.body()==""&&first.should_keep_alive())
+ next=cli.read_resp(4,false,2000)?
+ assert(next.status==200&&next.header("Content-Length")=="4"&&next.body()=="next")
+ empty=cli.read_resp(0,true,2000)?
+ assert(empty.status==200&&empty.header("Content-Length")=="0"&&empty.body()=="")
+ tail byte[1]
+ assert(!cli.is_open()&&cli.read_raw(tail[..],2000)?==0)
+
+test "HEAD framing omits unknown lengths and preserves transfer metadata":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?)?
+ srv=sv.accept_conn()?
+ wire=str.buf_from("HEAD /unknown HTTP/1.1\r\nHost: localhost\r\n\r\n")
+ wire.push("HEAD /chunked HTTP/1.1\r\nHost: localhost\r\n\r\n")
+ wire.push("HEAD /none HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+ _=cli.write_raw(wire.as_str(),2000)?
+ a=srv.read_req(0,2000,2000)?;assert(a.path()=="/unknown")
+ srv.write_head(200,"",true,timeout_ms=2000)?
+ b=srv.read_req(0,2000,2000)?;assert(b.path()=="/chunked")
+ srv.write_head(200,"Transfer-Encoding: chunked\r\n",true,timeout_ms=2000)?
+ c=srv.read_req(0,2000,2000)?;assert(c.path()=="/none"&&!srv.is_open())
+ srv.write_head(204,"",true,timeout_ms=2000)?;srv.close()
+ first=cli.read_resp(0,true,2000)?
+ second=cli.read_resp(0,true,2000)?
+ last=cli.read_resp(0,true,2000)?
+ assert(first.status==200&&first.header("Content-Length")==none&&first.body()=="")
+ assert(second.header("Transfer-Encoding")=="chunked"&&second.header("Content-Length")==none&&second.body()=="")
+ assert(last.status==204&&last.header("Content-Length")==none&&last.body()=="")
+ tail byte[1]
+ assert(!cli.is_open()&&cli.read_raw(tail[..],2000)?==0)
