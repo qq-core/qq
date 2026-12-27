@@ -131,17 +131,24 @@ def main():
         td = Path(directory)
         src = td / "frame_alu.qq"
         src.write_text(source, encoding="utf-8")
-        for mode, flags in (("dev", []), ("release", ["--release"])):
-            for symbols in (False, True):
-                exe, receipt = td / mode, td / f"{mode}.json"
-                debug = ["-g"] if symbols else []
-                output([compiler, "build", str(src), "-t", TARGET, "--verify-output",
-                        "--receipt", str(receipt), "-o", str(exe), *flags, *debug])
-                assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"], (mode, symbols)
-                assert output([*runner, str(exe)]) == expected, (mode, symbols)
-                if symbols:
-                    check_shape(output([args.objdump, "-d", "-M", "intel", str(exe)]))
-    print("PASS direct x86-64 arithmetic with a frame operand in dev and release")
+        # A debug build gives named locals addressable stack slots for the debugger.
+        # Both optimized symbol modes expose register allocation to the disassembler.
+        modes = {
+            "dev": [],
+            "debug": ["-g"],
+            "release": ["--release"],
+            "release-debug": ["--release", "-g"],
+            "profile": ["--profile"],
+        }
+        for mode, flags in modes.items():
+            exe, receipt = td / mode, td / f"{mode}.json"
+            output([compiler, "build", str(src), "-t", TARGET, "--verify-output",
+                    "--receipt", str(receipt), "-o", str(exe), *flags])
+            assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"], mode
+            assert output([*runner, str(exe)]) == expected, mode
+            if mode in ("release-debug", "profile"):
+                check_shape(output([args.objdump, "-d", "-M", "intel", str(exe)]))
+    print("PASS direct x86-64 arithmetic with a frame operand in dev, debug, release and profile builds")
 
 
 if __name__ == "__main__":
