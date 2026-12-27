@@ -1,6 +1,6 @@
 /// RV64IM leaf functions. The allocator gets a4 through a7 and t3 through
 /// t6. Keep t0 through t2 free for spilled operands and address arithmetic.
-import ast; import rv_common.*; import mir_ir.*; import mir_native; import std/str
+import ast; import rv_common.*; import rv_int; import mir_ir.*; import mir_native; import std/str
 
 struct Emit: a Asm, frame uint
 Emit.close() uses alloc { a.words.close(); a.fixups.close() }
@@ -23,10 +23,8 @@ Emit.patch(off,target uint) bool:
  true
 
 Emit.unless(op,x,y uint) uint uses alloc:
- if op==ast.BO_EQ: return a.b_fwd(BR_NE,x,y)
- if op==ast.BO_NE: return a.b_fwd(BR_EQ,x,y)
- if op in ast.BO_LE,ast.BO_GT { t=x; x=y; y=t }
- a.b_fwd(if op in ast.BO_LT,ast.BO_GT: BR_GEU else: BR_LTU,x,y)
+ f3,sw=rv_int.cmp_br_f3(op,false,false)
+ a.b_fwd(f3,if sw: y else: x,if sw: x else: y)
 
 Emit.bits(dst,x,n uint,low bool) uses alloc:
  if !low: a.srli(dst,x,n)
@@ -34,24 +32,9 @@ Emit.bits(dst,x,n uint,low bool) uses alloc:
  else { a.slli(dst,x,64-n); a.srli(dst,dst,64-n) }
 
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
- match op:
-  ast.BO_EQ { a.xor_(dst,x,y); a.seqz(dst,dst) }
-  ast.BO_NE { a.xor_(dst,x,y); a.snez(dst,dst) }
-  ast.BO_LT: a.sltu(dst,x,y)
-  ast.BO_GT: a.sltu(dst,y,x)
-  ast.BO_LE { a.sltu(dst,y,x); a.xori(dst,dst,1) }
-  ast.BO_GE { a.sltu(dst,x,y); a.xori(dst,dst,1) }
-  ast.BO_ADD: a.add(dst,x,y)
-  ast.BO_SUB: a.sub(dst,x,y)
-  ast.BO_MUL: a.mul(dst,x,y)
-  ast.BO_DIV: a.divu(dst,x,y)
-  ast.BO_REM: a.remu(dst,x,y)
-  ast.BO_AND: a.and_(dst,x,y)
-  ast.BO_OR: a.or_(dst,x,y)
-  ast.BO_XOR: a.xor_(dst,x,y)
-  ast.BO_SHL: a.sll(dst,x,y)
-  ast.BO_SHR: a.srl(dst,x,y)
-  _: return ABSENT
+ if op==ast.BO_EQ { a.xor_(dst,x,y); a.seqz(dst,dst) }
+ elif op==ast.BO_NE { a.xor_(dst,x,y); a.snez(dst,dst) }
+ elif !rv_int.emit_reg_rr(&a,op,dst,x,y,false): return ABSENT
  dst
 
 Emit.view(x uint) uses alloc { a.slli(T0,x,4); a.add(T0,A2,T0) }
