@@ -1,0 +1,84 @@
+import std/str
+import std/vec
+import std/yaml
+
+/// Parsed YAML audit policy defining site SLOs, HTML checks, and DNS bounds.
+pkg struct Policy:
+ domain str.Buf
+ max_latency_ms,max_page_bytes,min_ttl,max_ttl uint
+ require_title,require_meta_desc,require_img_alt bool
+ required_dns,required_paths vec.Vec<str.Buf>
+
+_read_u64_node(doc const *yaml.Doc,path str,def uint) uint!bad_policy:
+ nid=doc.get_path(path) else return def
+ v=doc.as_int(nid) else fail bad_policy
+ if v < 0: fail bad_policy
+ v as uint
+
+_read_bool_node(doc const *yaml.Doc,path str,def bool) bool!bad_policy:
+ nid=doc.get_path(path) else return def
+ doc.as_bool(nid) else fail bad_policy
+
+_read_str_seq(doc const *yaml.Doc,path str,out *vec.Vec<str.Buf>)!bad_policy uses alloc:
+ nid=doc.get_path(path) else return
+ if doc.kind(nid)!=yaml.Kind.seq: fail bad_policy
+ for i..doc.len(nid):
+  cid=doc.at(nid,i) else fail bad_policy
+  s=doc.as_str(cid) else fail bad_policy
+  if s.len==0: fail bad_policy
+  out.push(str.buf_from(s))
+
+/// Parses a YAML 1.2 audit policy document via `std/yaml`.
+pkg parse(yaml_src str) Policy!bad_policy uses alloc:
+ doc=yaml.parse(yaml_src) !bad_yaml: fail bad_policy
+ dom_id=doc.get_path("site.domain") else fail bad_policy
+ domain=doc.as_str(dom_id) else fail bad_policy
+ if domain.len==0: fail bad_policy
+ max_latency_ms=_read_u64_node(&doc,"limits.max_latency_ms",250)?
+ max_page_bytes=_read_u64_node(&doc,"limits.max_page_bytes",65536)?
+ min_ttl=_read_u64_node(&doc,"dns.min_ttl",60)?
+ max_ttl=_read_u64_node(&doc,"dns.max_ttl",3600)?
+ if max_latency_ms==0||max_page_bytes==0||min_ttl > max_ttl: fail bad_policy
+ require_title=_read_bool_node(&doc,"html.require_title",true)?
+ require_meta_desc=_read_bool_node(&doc,"html.require_meta_desc",true)?
+ require_img_alt=_read_bool_node(&doc,"html.require_img_alt",true)?
+ required_dns=vec.new<str.Buf>()
+ required_paths=vec.new<str.Buf>()
+ _read_str_seq(&doc,"dns.required_types",&required_dns)?
+ _read_str_seq(&doc,"sitemap.required_paths",&required_paths)?
+ Policy{
+  domain=str.buf_from(domain)
+  =max_latency_ms max_page_bytes min_ttl max_ttl
+  =require_title require_meta_desc require_img_alt
+  =required_dns required_paths
+ }
+
+test "policy YAML parsing, validation, and rejection of invalid configs":
+ ok_yaml=str.join([
+  "site:\n",
+  "  domain: acme.example\n",
+  "limits:\n",
+  "  max_latency_ms: 150\n",
+  "  max_page_bytes: 4096\n",
+  "dns:\n",
+  "  min_ttl: 60\n",
+  "  max_ttl: 1800\n",
+  "  required_types: [A, MX]\n",
+  "html:\n",
+  "  require_title: true\n",
+  "  require_meta_desc: false\n",
+  "  require_img_alt: true\n",
+  "sitemap:\n",
+  "  required_paths: [\"/\", \"/docs\"]\n",
+ ],"")
+ pol=parse(ok_yaml)?
+ assert(pol.domain=="acme.example"&&pol.max_latency_ms==150&&pol.max_page_bytes==4096)
+ assert(pol.min_ttl==60&&pol.max_ttl==1800&&pol.require_title&&!pol.require_meta_desc)
+ assert(pol.required_dns.len==2&&pol.required_dns[0]=="A"&&pol.required_paths.len==2)
+ for bad in [
+  "limits:\n  max_latency_ms: 100\n",
+  "site:\n  domain: x\ndns:\n  min_ttl: 500\n  max_ttl: 100\n",
+  "site:\n\tdomain: bad\n"]:
+  failed=false
+  _=parse(bad) !bad_policy: failed=true
+  assert(failed)
