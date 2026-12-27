@@ -17,8 +17,9 @@ _operand_exits(sm *Sema,id uint,for_return bool) bool uses alloc:
 
 _block_exits(sm *Sema,start,count uint,for_return bool) bool uses alloc:
  for i..count:
-  st=sm.ctx.stmts[sm.ctx.ids[start+i]]
-  if for_return&&(st.kind in SK_RETURN,SK_FAIL): return true
+  sid=sm.ctx.ids[start+i]; st=sm.ctx.stmts[sid]
+  if for_return&&(st.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT): return true
+  if for_return&&st.kind==SK_WHILE&&sm.sinfo[sid].flag: return true
   if st.kind==SK_EXPR&&_operand_exits(sm,st.a,for_return): return true
   if for_return&&st.kind==SK_ASSIGN&&st.b==AO_SET:
    target=sm.ctx.exprs[st.a]

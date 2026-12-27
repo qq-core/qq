@@ -27,7 +27,8 @@ impl Checker<'_> {
 
     fn operand_block_exits(&self, arena: &Arena, body: &[StmtId], for_return: bool) -> bool {
         body.iter().any(|&id| match arena.get_stmt(id).0 {
-            Stmt::Return(_) | Stmt::Fail(_) if for_return => true,
+            Stmt::Return(_) | Stmt::Fail(_) | Stmt::Break | Stmt::Continue if for_return => true,
+            Stmt::While { .. } if for_return => self.forever_loops.contains(&id),
             Stmt::Expr(e) => self.operand_exits(arena, *e, for_return),
             Stmt::Assign { target, op: AssignOp::Set, value }
                 if for_return && matches!(arena.get_expr(*target).0, Expr::Ident(name) if name == "_") =>

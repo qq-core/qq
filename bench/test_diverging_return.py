@@ -127,6 +127,27 @@ main() uint uses io:
  return trust { _=match b { true: exit(41), false: exit(43) } }
 main() uint uses io: read(false)
 """, 43),
+    ("nonbreaking-loop", """read(stop bool) uint uses io:
+ return if stop {
+  while true {
+   while true: break
+   exit(47)
+  }
+ } else { return 7 }
+main() uint uses io:
+ if read(false)!=7: return 99
+ read(true)
+""", 47),
+    ("loop-transfers", """read(stop bool) uint:
+ hits=0
+ for i..3:
+  hits+=1
+  return if i==0 { continue } elif stop { break } else { return hits+20 }
+ hits+10
+main() uint:
+ if read(true)!=12: return 99
+ read(false)
+""", 22),
 )
 DIAGNOSTICS = (
     ("returning", "wait(): return\nf() uint: return wait()\n", "E116", "got 'void'"),
@@ -155,6 +176,8 @@ main() uint uses io mem: read(7 as Side)
     ("nested-return-void-arm", "wait() {}\nf(b bool) uint: return if b { return 4 } else { wait() }\n", "E116", "got 'void'"),
     ("nested-return-partial-match", "f(b bool) uint: return match b { true: return 4 }\n", "E116", "got 'void'"),
     ("nested-return-missing-value", "f(b bool) uint: return if b { return } else { return 4 }\n", "E116", "missing return value"),
+    ("breakable-loop", "f(b bool) uint: return if b { while true { break } } else { return 4 }\n", "E116", "got 'void'"),
+    ("conditional-loop", "f(b bool) uint: return if b { while b { continue } } else { return 4 }\n", "E116", "got 'void'"),
     ("discarded-shadowed", "f(b bool) uint uses panic: return if b { _=trap() } else { trap=|| {}; _=trap() }\n", "E116", "got 'void'"),
     ("discarded-partial-match", "f(b bool) uint uses panic: return match b { true: _=trap() }\n", "E116", "got 'void'"),
     ("discarded-catch-fallthrough", """ping(ok bool) !bad:
