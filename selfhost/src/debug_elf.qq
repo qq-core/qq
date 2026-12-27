@@ -5,6 +5,7 @@ pkg struct Build:
  rows Vec<dwarf_line.Row>
  fid,frames,header uint
  line,info,abbrev Buf
+ debug_cwd str
 
 pkg Build.close() uses alloc:
  w.data.close()
@@ -30,4 +31,4 @@ pkg Build.finish(sm const *tys.Sema,syms const *Vec<elf64.Sym>,text_len uint,ro 
  frames=n
  header=h
  base=elf64.compute_layout(elf64.BASE_VA,elf64.PAGE_X64,0,0,0).text_va
- dwarf_line.emit(sm,rows[..],base,text_len,&line,&info,&abbrev,syms)
+ dwarf_line.emit(sm,rows[..],base,text_len,&line,&info,&abbrev,syms,debug_cwd)

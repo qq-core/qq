@@ -63,9 +63,9 @@ _restore(w *eh_frame.Writer,a const *Asm,fx Fixup,end uint) uses alloc:
  w.cfa(SP,0)
  if after<end {w.at(after);w.resume()}
 
-pkg prepare(g *RGen,start uint,syms ?const *Vec<elf64.Sym>) debug_elf.Build uses alloc mem:
+pkg prepare(g *RGen,start uint,syms ?const *Vec<elf64.Sym>,debug_cwd str) debug_elf.Build uses alloc mem:
  if g.a.bt.has_trap: rv64_bt.emit_runtime(g)
- d=debug_elf.Build{}
+ d=debug_elf.Build{=debug_cwd}
  if sv=syms: _collect(g,sv,start,&d)
  d
 

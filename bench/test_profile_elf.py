@@ -233,24 +233,50 @@ def check(qq, src, target, remote):
 
 
 def check_source_directory(qq, root):
-    # An address with the right basename can still leave GDB unable to show source.
+    # A basename can identify neither the module nor the source file in GDB.
     src = root / "src"
-    src.mkdir()
-    (src / "main.qq").write_text(MAIN)
-    (src / "worker.qq").write_text(WORKER)
-    exe = root / "nested"
-    run(qq, "build", "--profile", "-t", "x86_64-linux", "--verify-output", "-o", exe, "src/main.qq", cwd=root)
-    assert os.fsencode(root) not in exe.read_bytes()
-    sym = next(s for s in run("readelf", "-Ws", exe).stdout.splitlines() if s.endswith(" worker.walk"))
-    path = run("addr2line", "-e", exe, sym.split()[1], cwd=root).stdout.strip()
-    assert os.path.normpath(path) == "src/worker.qq:1", path
-    if shutil.which("eu-addr2line"):
-        other = run("eu-addr2line", "-e", exe, sym.split()[1], cwd=root).stdout.strip()
-        assert os.path.normpath(other) == "src/worker.qq:1", other
-    if shutil.which("gdb"):
-        shown = run("gdb", "-nx", "-batch", "-iex", "set auto-load off", exe,
-                    "-ex", "list src/worker.qq:4", cwd=root)
-        assert "print_u(args_len())" in shown.stdout, shown
+    for module, term in (("first", "n"), ("second", "2*n")):
+        path = src / module / "worker.qq"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"walk(n uint) uint:\n if n==0: return 0\n walk(n-1)+{term}\n")
+    entry = src / "main.qq"
+    entry.write_text("""import first/worker as left
+import second/worker as right
+main() uses io:
+ print_u(left.walk(args_len()))
+ print_u(right.walk(args_len()))
+""")
+    external = root / "external"
+    external.mkdir()
+    names = ("worker.walk", "second_worker.walk")
+    cases = (
+        ("relative", ["src/main.qq"], root, root, names),
+        ("absolute", [entry], root, root, names),
+        ("mixed", [entry, "src/second/worker.qq"], root, root, ("first_worker.walk", "worker.walk")),
+        ("external", [entry], external, src, names),
+        ("external-mixed", [entry, "../src/second/worker.qq"], external, external,
+         ("first_worker.walk", "worker.walk")),
+    )
+    for target in FRAMES:
+        for mode, inputs, cwd, source_dir, symbols in cases:
+            if mode != "absolute" and target != "x86_64-linux":
+                continue
+            exe = root / f"{target}-{mode}-paths"
+            run(qq, "build", "--profile", "-t", target, "--verify-output", "-o", exe, *inputs, cwd=cwd)
+            assert os.fsencode(root) not in exe.read_bytes()
+            rows = run("readelf", "-Ws", exe).stdout.splitlines()
+            pcs = [next(row.split()[1] for row in rows if row.endswith(f" {name}")) for name in symbols]
+            paths = (src / f"{module}/worker.qq" for module in ("first", "second"))
+            labels = [f"{os.path.relpath(path, source_dir)}:1" for path in paths]
+            for tool in ("addr2line", "eu-addr2line"):
+                if tool == "addr2line" or shutil.which(tool):
+                    lookup = run(tool, "-e", exe, *pcs, cwd=source_dir).stdout.splitlines()
+                    assert list(map(os.path.normpath, lookup)) == labels, (target, mode, tool, lookup)
+            if target == "x86_64-linux" and shutil.which("gdb"):
+                shown = run("gdb", "-nx", "-batch", "-iex", "set auto-load off", exe,
+                            "-ex", f"list *0x{pcs[0]}", "-ex", f"list *0x{pcs[1]}", cwd=source_dir)
+                assert all(term in shown.stdout for term in ("walk(n-1)+n", "walk(n-1)+2*n")), (mode, shown)
+    assert (root / "x86_64-linux-relative-paths").read_bytes() == (root / "x86_64-linux-absolute-paths").read_bytes()
 
 
 def main():

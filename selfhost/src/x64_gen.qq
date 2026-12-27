@@ -135,7 +135,7 @@ emit_linux_ex(sm *Sema,entry uint,release,is_test,unchecked bool,debug ?trap_tab
  if rt.err.len > 0 { em = rt.err; drop_val(&rt); drop_val(&g); return _err_out(em) }
  x64_vec.emit_fast_rt(&g.a, g.rt_used, false, &rt.rt_pos)
  start_off = emit_start(&g.a, main_pos, rt.argc_off, g.rt_used, g.need_cap, g.has_trap || g.need_hs)
- out=x64_bt.elf(&g,main_pos,main_end,start_off,&rt)
+ out=x64_bt.elf(&g,main_pos,main_end,start_off,&rt,opts.debug_cwd)
  drop_val(&rt);drop_val(&g)
  if out.len==0: return _err_out("x86_64-linux rel32 fixup overflow")
  X64Out{ok=true err="" data=out}

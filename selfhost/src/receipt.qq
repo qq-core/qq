@@ -216,6 +216,14 @@ _finish_direct(sp *Pool, sm *tys.Sema, files *Vec<str>, tgt str, release, verify
 // Both ordinary and verified builds must select the same backend and metadata.
 pkg emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,unchecked bool,out str,
  debug trap_table.Options,files *Vec<str>,verify_out bool=false,rpath str="",mir ?*uint=none) int uses io alloc mem:
+ elf_debug=debug.symbols()&&(_is_rv64_linux(tgt)||tgt=="aarch64-linux"||_is_x64_lin(tgt))
+ use cwd=if elf_debug: dwarf_line.working_dir(sm.ctx) else: str.buf_new()
+ opts=debug;opts.debug_cwd=cwd.as_str()
+ status=_emit_native(sp,sm,entry,tgt,release,is_test,unchecked,out,opts,files,verify_out,rpath,mir)
+ status
+
+_emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,unchecked bool,out str,
+ debug trap_table.Options,files *Vec<str>,verify_out bool,rpath str,mir ?*uint) int uses io alloc mem:
  if _is_rv64_linux(tgt):
   use r=rv64_gen.emit_linux_elf_ex(sm,entry,release,is_test,unchecked,debug)
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.data,true)

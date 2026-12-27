@@ -232,12 +232,12 @@ pkg emit_runtime(g *AGen, fmt uint) uint uses alloc:
  wr = _writer(&g.a); lookup = _lookup(&g.a, records.len / 16)
  _handler(&g.a, &g.ro, table, fmt, wr, lookup)
 
-pkg elf(g *AGen,rt *a64_rt.RtOut,main,start uint,debug bool) a64_linux.LinkOut uses alloc mem:
+pkg elf(g *AGen,rt *a64_rt.RtOut,main,start uint,debug bool,debug_cwd str="") a64_linux.LinkOut uses alloc mem:
  use sp=pool.pool_new()
  use syms=if debug:
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,start,start,g.a.pos()*4)
  else: vec.new<elf64.Sym>()
- use d=debug_elf.Build{}
+ use d=debug_elf.Build{=debug_cwd}
  if debug: a64_cfi.collect(g,&syms,main,start,&d)
  a64_linux.link_elf64(&g.a,&g.fn_pos,rt,&g.ro,start*4,&syms,&d)
 

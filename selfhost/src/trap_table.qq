@@ -23,6 +23,7 @@ pkg header(code uint,b *Buf) uses alloc:
 
 pkg struct Options:
  trace,strip,profile bool
+ debug_cwd str
 
 pkg Options.symbols() bool: trace||profile
 pkg Options.detailed() bool: trace&&!strip

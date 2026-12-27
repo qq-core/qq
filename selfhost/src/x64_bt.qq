@@ -332,12 +332,12 @@ pkg emit_linux_runtime(g *XGen) RtOut uses alloc mem:
  if has_bt: _emit(g, fmt, oom_jmp)
  rt
 
-pkg elf(g *XGen,main_pos,main_end,start uint,rt *RtOut) Buf uses alloc mem:
+pkg elf(g *XGen,main_pos,main_end,start uint,rt *RtOut,debug_cwd str="") Buf uses alloc mem:
  use sp=pool.pool_new()
  use syms=if g.a.symbols:
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,1,g.init_pos,g.init_end,main_pos,main_end,start,g.a.pos())
  else: vec.new<elf64.Sym>()
- use d=debug_elf.Build{}
+ use d=debug_elf.Build{=debug_cwd}
  if g.a.symbols: x64_cfi.collect(g,&syms,start,&d)
  if !x64_gen.patch_linux(g,&rt.rt_pos): return str.buf_new()
  elf64.emit_elf64(elf64.EM_X86_64,elf64.BASE_VA,elf64.PAGE_X64,start,g.a.code.as_str(),

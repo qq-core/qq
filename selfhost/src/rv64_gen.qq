@@ -63,7 +63,7 @@ emit_linux_elf_ex(sm *Sema,entry uint,release,is_test,unchecked bool,opts trap_t
  out = if debug:
   use sp = pool.pool_new()
   use syms = elf64.collect_fn_syms(sm, &sp, &g.fn_pos, &g.fn_end, 4, g.init_pos, init_end, 0, 0, start_pos, start_end * 4)
-  link_elf64(&g, &rt, start_pos * 4, &err, &syms)
+  link_elf64(&g,&rt,start_pos * 4,&err,&syms,opts.debug_cwd)
  else: link_elf64(&g, &rt, start_pos * 4, &err)
  if err.len > 0: return err_out(err)
  RvOut{ok=true err="" data=out code_len=0}

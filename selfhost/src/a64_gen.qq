@@ -165,7 +165,7 @@ emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt tra
  imps = vec.new<str>(); main_pos = a64_entry.emit_main(&g, entry, is_test, lrt.rt.argc_off, lrt.rt.fmt_pos, NO, &imps); imps.close()
  need_hwc_rt = (g.rt_used & ((1 << a64_rt.RT_CRC32_SW) | (1 << a64_rt.RT_SHA256_BLOCK))) != 0
  start_pos = emit_start(&g.a, lrt.rt.argc_off, if need_hwc_rt: g.hwc_off else: NO, main_pos)
- out=a64_trap.elf(&g,&lrt.rt,main_pos,start_pos,opt.symbols())
+ out=a64_trap.elf(&g,&lrt.rt,main_pos,start_pos,opt.symbols(),opt.debug_cwd)
  drop_val(&lrt); drop_val(&g)
  out
 

@@ -472,10 +472,10 @@ _patch_fixups(g *RGen, rt_pos const []uint, text_va, ro_va, glob_va uint, is_raw
    return false
  if a.overflow { *err = if is_raw: "riscv64-raw branch/fixup range overflow" else: "riscv64-linux branch/fixup range overflow"; return false }
  true
-link_elf64(g *RGen, rt *RtOut, entry_off uint, err *str, syms ?const *Vec<elf64.Sym> = none) Buf uses alloc mem:
- use d=rv64_cfi.prepare(g,entry_off,syms)
- code_len=g.a.pos()*4
- lay = elf64.compute_layout(elf64.BASE_VA, elf64.PAGE_X64, code_len, g.ro.len, 0)
+link_elf64(g *RGen,rt *RtOut,entry_off uint,err *str,syms ?const *Vec<elf64.Sym> =none,
+ debug_cwd str="") Buf uses alloc mem:
+ use d=rv64_cfi.prepare(g,entry_off,syms,debug_cwd)
+ lay=elf64.compute_layout(elf64.BASE_VA,elf64.PAGE_X64,g.a.pos()*4,g.ro.len,0)
  if !_patch_fixups(g, rt.rt_pos.as_slice(), lay.text_va, lay.ro_va, lay.bss_va, false, err): return str.buf_new()
  code = bytes.u32_le_view(g.a.words[..])
  elf64.emit_elf64(EM_RISCV,elf64.BASE_VA,elf64.PAGE_X64,entry_off,code,g.ro.as_str(),"",
