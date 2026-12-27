@@ -390,7 +390,7 @@ pkg PoolState.begin_work() bool uses sync:
  _=pending.inc()
  true
 pkg PoolState.end_work() uses sync: finish_pending()
-PoolState._wait_cv() uses sync: trust { cond_wait(pcv.h,pmu.h) }
+PoolState._wait_cv() uses sync: pcv.wait(&pmu)
 PoolState._wake_locked() uses sync { pcv.broadcast() }
 PoolState._begin_close() uses sync { _=closing_f.cas(0,1); jobs.shutdown() }
 _pool_worker(raw uint) uses mem sync:
@@ -457,9 +457,12 @@ Pool.wait() uses sync:
  while p.pending.load()>0: p._wait_cv()
  _=p.waiters.dec(); p._wake_locked()
  p.pmu.unlock(); leave_state()
-
+_empty_pool_state() *PoolState: trust {0 as *PoolState}
 pkg Pool.enter_state() (const *PoolState,bool) uses sync:
- while true { cur=_life.load(); if (cur&_POOL_VALID_BIT)==0||(cur&_CLOSED_BIT)!=0: return (trust { 0 as const *PoolState },false); if _life.cas(cur,cur+1)==cur: break }
+ while true:
+  cur=_life.load()
+  if (cur&_POOL_VALID_BIT)==0||(cur&_CLOSED_BIT)!=0: return (_empty_pool_state(),false)
+  if _life.cas(cur,cur+1)==cur: break
  (_state as const *PoolState,true)
 pkg Pool.leave_state() uses sync: _=_life.sub(1)
 PoolState._finish_close() uses alloc sync:
@@ -477,9 +480,9 @@ Pool.close() uses alloc sync:
  while true:
   cur=_life.load(); if (cur&_CLOSED_BIT)!=0 { _pool_poll(&_life,_POOL_DONE_BIT,_POOL_DONE_BIT); return }
   if _life.cas(cur,cur|_CLOSED_BIT)==cur: break
- p=_state; p._begin_close(); p.pmu.lock(); p.pcv.broadcast(); p.pmu.unlock()
+ p=_state;p._begin_close();p.wake_all()
  _pool_poll(&_life,_POOL_REFS,0)
- p=trust { _state as *PoolState }; p._finish_close(); _state=trust { 0 as *PoolState }; _life.store(_CLOSED_BIT|_POOL_DONE_BIT)
+ p._finish_close();_state=_empty_pool_state();_life.store(_CLOSED_BIT|_POOL_DONE_BIT)
 
 /// Splits `[0, n)` dynamically across `p`, with synchronous fallback after close.
 par_for(p const *Pool,n uint,f fn(uint,uint,uint),ctx uint) uses mem sync:
