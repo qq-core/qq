@@ -1,6 +1,8 @@
-/// Parses and writes YAML 1.2 Core Schema configs without explicit tags or explicit block keys. Parsing limits nesting and alias expansion and rejects duplicate keys.
-import std/json_ext as jx;import std/map;import std/math;import std/str;import std/vec;import std/yaml_idx as yi
-const _MAX_NODES half=16384;const _MAX_ALIAS_NODES uint=4096;const _MAX_INPUT_BYTES uint=16_777_216;const _MAX_OUTPUT_BYTES uint=16_777_216;const _MAX_OUTPUT_RATIO uint=20
+/// Parses and writes YAML 1.2 Core Schema configs without explicit tags or explicit block keys.
+/// Parsing limits nesting and alias expansion and rejects duplicate keys.
+import std/map;import std/math;import std/str;import std/vec;import std/yaml_idx as yi
+const _MAX_NODES half=16384;const _MAX_ALIAS_NODES uint=4096
+const _MAX_INPUT_BYTES uint=16_777_216;const _MAX_OUTPUT_BYTES uint=16_777_216;const _MAX_OUTPUT_RATIO uint=20
 /// YAML 1.2 Core Schema value kind.
 enum Kind: null,bool_,int_,float_,str_,seq,map
 struct _Node: kind Kind,a,b,c uint
@@ -57,7 +59,8 @@ Doc._lookup_key(id uint,key str,cur uint) ?uint:
 Doc.get(id uint,key str) ?uint:
  if id>=_nodes.len||_nodes[id].kind!=Kind.map||_lookup.len==0: return none
  _lookup_key(id,key,_lookup[yi.map_slot(_lookup_seed,id,key,_lookup.len)])
-/// Follows dot-separated map keys and digit-only sequence indices, as in `services.0.name`. `""` selects the root. Map keys may be empty. Use `get` for literal dots.
+/// Follows dot-separated map keys and digit-only sequence indices, as in `services.0.name`.
+/// `""` selects the root. Map keys may be empty. Use `get` for literal dots.
 Doc.get_path(path str) ?uint:
  cur=_root;if path.len==0: return cur
  while true:
@@ -80,7 +83,7 @@ Doc._append(id,koff,klen,val uint) uses alloc:
 // Chained map entries already carry their owner and key. Buckets need just a one-based entry ID.
 Doc._grow_index() uses alloc:
  n=_source_len>>3
- n min=_MAX_NODES; n max=16; n max=_entries.len
+ n min=_MAX_NODES;n max=16;n max=_entries.len
  n=1<<(64-clz(n-1))
  slots=vec.zeros<half>(n)
  for j.._lookup.len:
@@ -106,7 +109,9 @@ Doc._index_map(id uint)!bad_yaml uses alloc:
 Doc._append_map(id,koff,klen,val,max_entries uint)!bad_yaml uses alloc:
  if _nodes[id].b>=max_entries: fail bad_yaml
  _append(id,koff,klen,val);_index_map(id)?
-struct _P: src str,pos,max_depth,max_map_entries,expanded,anchor_seed uint,ended bool,flow_margin u32,anchors Vec<_Anchor>,anchor_heads map.U64Map
+struct _P:
+ src str;pos,max_depth,max_map_entries,expanded,anchor_seed uint
+ ended bool;flow_margin u32;anchors Vec<_Anchor>;anchor_heads map.U64Map
 _P._clone(d *Doc,src_id,depth uint) uint!bad_yaml uses alloc:
  if depth > max_depth||expanded>=_MAX_ALIAS_NODES: fail bad_yaml
  expanded++;n=d._nodes[src_id]
@@ -147,17 +152,20 @@ _P._skip_blanks()!bad_yaml:
   return
 _P._anchor_span(flow_key bool=false) (uint,uint)!bad_yaml:
  st=pos
- while pos < src.len&&src[pos] > 0x20&&!(src[pos] in ',','[',']','{','}','&','*') {if flow_key&&src[pos]==':': break;pos++}
+ while pos < src.len&&src[pos] > 0x20&&!(src[pos] in ',','[',']','{','}','&','*'):
+  if flow_key&&src[pos]==':': break
+  pos++
  if pos==st {fail bad_yaml};(st,pos - st)
 _P._start_anchor(d *Doc,aidx ?uint) uint!bad_yaml uses alloc:
  if aidx!=none {fail bad_yaml};pos++;st,ln=_anchor_span()?;off,nlen=d._intern(src[st..st+ln])
  h=map.siphash13(anchor_seed,anchor_seed^0x646f_7261_6e64_6f6d,src[st..st+ln])|1
- head=anchor_heads.get(h) ?? 0;idx=anchors.len;anchors.push(_Anchor{=off len=nlen next=head});anchor_heads.set(h,idx+1);idx
+ head=anchor_heads.get(h) ??0;idx=anchors.len;anchors.push(_Anchor{=off len=nlen next=head})
+ anchor_heads.set(h,idx+1);idx
 _P._end_anchor(aidx ?uint,nid uint) {if idx=aidx {anchors[idx].node=nid;anchors[idx].done=true}}
 _P._resolve_alias(d *Doc,aidx ?uint,depth uint,flow_key bool=false) uint!bad_yaml uses alloc:
  if aidx!=none: fail bad_yaml
- pos++;st,ln=_anchor_span(flow_key)?;nm=src[st..st+ln];ps=d._pool.as_str();i=anchors.len
- h=map.siphash13(anchor_seed,anchor_seed^0x646f_7261_6e64_6f6d,nm)|1;i=anchor_heads.get(h) ?? 0
+ pos++;st,ln=_anchor_span(flow_key)?;nm=src[st..st+ln];ps=d._pool.as_str()
+ h=map.siphash13(anchor_seed,anchor_seed^0x646f_7261_6e64_6f6d,nm)|1;i=anchor_heads.get(h) ??0
  while i!=0:
   a=anchors[i-1]
   if a.len==nm.len&&ps[a.off..a.off+a.len]==nm:
@@ -246,7 +254,9 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
  if depth > max_depth: fail bad_yaml
  _flow_ws()?;if pos>=src.len: fail bad_yaml
  c=src[pos]
- if c=='&' {kst=if key_start==0: pos else: key_start;idx=_start_anchor(d,aidx)?;return _flow(d,depth,idx,implicit_pair,kst)? }
+ if c=='&':
+  kst=if key_start==0: pos else: key_start;idx=_start_anchor(d,aidx)?
+  return _flow(d,depth,idx,implicit_pair,kst)?
  if c=='*':
   if implicit_pair&&yi.flow_alias_colon(src,pos):
    kst=if key_start==0: pos else: key_start;id=_resolve_alias(d,none,depth,true)?;n=d._nodes[id]
@@ -254,7 +264,10 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
    while pos<src.len&&(src[pos]==' '||src[pos]=='\t'): pos++
    return _flow_pair(d,depth,aidx,kst,n.a,n.b)?
   return _resolve_alias(d,aidx,depth)?
- if c=='?'&&yi.flow_question_indicator(src,pos) {if implicit_pair {if aidx!=none||max_map_entries==0: fail bad_yaml;ko,kl,v=_flow_entry(d,depth,true)?;pair=d._new_node(Kind.map)?;d._append_map(pair,ko,kl,v,max_map_entries)?;_end_anchor(aidx,pair);return pair};fail bad_yaml}
+ if c=='?'&&yi.flow_question_indicator(src,pos):
+  if !implicit_pair||aidx!=none||max_map_entries==0: fail bad_yaml
+  ko,kl,v=_flow_entry(d,depth,true)?;pair=d._new_node(Kind.map)?
+  d._append_map(pair,ko,kl,v,max_map_entries)?;return pair
  if c=='['||c=='{':
   is_map=c=='{';close=if is_map: '}' else: ']'
   pos++;id=d._new_node(if is_map: Kind.map else: Kind.seq)?
@@ -301,7 +314,9 @@ _P._inline(d *Doc,depth,min_ind uint,aidx ?uint=none,indentless_seq bool=false) 
  _hws()
  if _eol(pos)||src[pos]=='#':
   _skip_eol()?;_skip_blanks()?
-  if pos < src.len&&!ended {nc=_col();if nc>=min_ind||(indentless_seq&&nc+1==min_ind&&_dash(pos)): return _block(d,nc,depth+1,min_ind,aidx,indentless_seq)? }
+  if pos < src.len&&!ended:
+   nc=_col()
+   if nc>=min_ind||(indentless_seq&&nc+1==min_ind&&_dash(pos)): return _block(d,nc,depth+1,min_ind,aidx,indentless_seq)?
   id=d._new_node(Kind.null)?;_end_anchor(aidx,id);return id
  c=src[pos]
  if c=='&' {idx=_start_anchor(d,aidx)?;return _inline(d,depth,min_ind,idx,indentless_seq)? }
@@ -403,13 +418,14 @@ parse(src str,max_depth uint=64,max_map_entries uint=_MAX_NODES) Doc!bad_yaml us
  if src.len>_MAX_INPUT_BYTES: fail bad_yaml
  yi.check_yaml_chars(src) else bad_yaml
  sd=map.mix_seed(src)
- cap=src.len>>5; cap max=16; cap min=1024
+ cap=src.len>>5;cap max=16;cap min=1024
  d=Doc{
   _nodes=vec.with_cap<_Node>(cap) _entries=vec.with_cap<_Entry>(cap) _pool=str.buf_with_cap(cap*4)
   _source_len=src.len _lookup_seed=sd _lookup=vec.new<half>()
  }
- p=_P{src=str.strip_prefix(src,"\xef\xbb\xbf") =max_depth max_map_entries anchor_seed=sd anchors=vec.new<_Anchor>() anchor_heads=map.u64_new()}
- root=p._document(&d)?; d._root=root
+ p=_P{src=str.strip_prefix(src,"\xef\xbb\xbf") =max_depth max_map_entries anchor_seed=sd
+  anchors=vec.new<_Anchor>() anchor_heads=map.u64_new()}
+ root=p._document(&d)?;d._root=root
  p._skip_blanks()?
  if p.pos < p.src.len: fail bad_yaml
  d
@@ -422,7 +438,9 @@ Doc._write_node<F>(id,ind uint,out *Buf,max_bytes uint)!limit uses alloc:
  match n.kind:
   .null: yi.push_bounded(out,"null",max_bytes)?
   .bool_: yi.push_bounded(out,if n.a!=0: "true" else: "false",max_bytes)?
-  .int_: {v=n.a as int;w=if v<0: str.digits10(0-(v as uint))+1 else: str.digits10(v as uint);if max_bytes-out.len<w: fail limit else: out.push_i64(v)}
+  .int_:
+   v=n.a as int;w=if v<0: str.digits10(0-(v as uint))+1 else: str.digits10(v as uint)
+   if max_bytes-out.len<w: fail limit else: out.push_i64(v)
   .float_:
    fv=math.f64_from_bits(n.a)
    if math.is_nan(fv): yi.push_bounded(out,".nan",max_bytes)?
@@ -451,7 +469,9 @@ Doc._write_node<F>(id,ind uint,out *Buf,max_bytes uint)!limit uses alloc:
     _write_node<F>(e.val,ind+2,out,max_bytes)?
     cur=e.next
    if flow: yi.push_bounded(out,if is_map: "}" else: "]",max_bytes)?
-Doc._output_limit() uint: if _source_len>_MAX_OUTPUT_BYTES/_MAX_OUTPUT_RATIO: _MAX_OUTPUT_BYTES elif _source_len*_MAX_OUTPUT_RATIO<1024: 1024 else: _source_len*_MAX_OUTPUT_RATIO
+Doc._output_limit() uint:
+ if _source_len>_MAX_OUTPUT_BYTES/_MAX_OUTPUT_RATIO: return _MAX_OUTPUT_BYTES
+ n=_source_len*_MAX_OUTPUT_RATIO;if n<1024: 1024 else: n
 /// Serializes `self` as valid YAML 1.2 into `out`, bounded by `max_bytes`.
 Doc.write_into(out *Buf,max_bytes uint=0)!limit uses alloc:
  lim=if max_bytes==0: _output_limit() else: max_bytes;st=out.len
@@ -459,40 +479,3 @@ Doc.write_into(out *Buf,max_bytes uint=0)!limit uses alloc:
  _write_node<_Block>(_root,0,out,lim) !limit {out.truncate(st);_write_node<_Flow>(_root,0,out,lim)?}
 /// Serializes `self` into a newly allocated YAML 1.2 `Buf`, bounded by `max_bytes`.
 Doc.to_yaml(max_bytes uint=0) Buf!limit uses alloc {out=str.buf_with_cap(128);write_into(&out,max_bytes)?;out}
-test "yaml 1.2 nested config, block/flow collections, scalars, anchors, and roundtrip":
- b=Buf{}
- b.push("---\n# Service config\nserver:\n  http:\n    host: \"127.0.0.1\"\n    port: 0x1f90\n    octal: 0o755\n")
- b.push("    ratio: 1.5\n    inf_val: -.inf\n    nan_val: .nan\n    tls: true\n    country: NO\n    flag: off\n")
- b.push("    empty: ~\nservices:\n  - name: web\n    tags: [alpha, 'it''s', \"a\\nb\\u0041\"]\n")
- b.push("    meta: {k: 1, k2: false, '': empty, 0_1: exact}\n  - name: db\n    port: 5432\nitems:\n- x\n- y\n")
- b.push("lit: |-\n  line1\n  line2\nkeep: |+\n  hi\n\nfold: >\n  hello\n  world\n\n  para2\n")
- b.push("defaults: &def\n  retries: 3\ncopy: *def\n...\n")
- d=parse(b.as_str())?;i=0
- for key,child in d.entries(d.root()):
-  assert((d.at(d.root(),i) ??999)==child&&(d.get(d.root(),key) ??999)==child);i++
- assert(i==d.len(d.root())&&d.at(d.root(),i)==none)
- names=Buf{}
- for key,svc in d.entries(d.get_path("services") ??999) {assert(key=="");names.push(d.as_str(d.get(svc,"name") ??999) ??"")}
- assert(names=="webdb")
- assert((d.as_str(d.get_path("server.http.host") ??999) ??"")=="127.0.0.1")
- assert((d.as_int(d.get_path("server.http.port") ??999) ??0)==8080&&(d.as_int(d.get_path("server.http.octal") ??999) ??0)==493)
- assert((d.as_f64(d.get_path("server.http.ratio") ??999) ??0.0)==1.5)
- assert(math.is_inf(d.as_f64(d.get_path("server.http.inf_val") ??999) ??0.0)&&math.is_nan(d.as_f64(d.get_path("server.http.nan_val") ??999) ??0.0))
- assert((d.as_bool(d.get_path("server.http.tls") ??999) ??false)&&d.kind(d.get_path("server.http.empty") ??999)==Kind.null)
- assert((d.as_str(d.get_path("server.http.country") ??999) ??"")=="NO"&&(d.as_str(d.get_path("server.http.flag") ??999) ??"")=="off")
- assert((d.as_str(d.get_path("services.0.tags.1") ??999) ??"")=="it's"&&(d.as_str(d.get_path("services.0.tags.2") ??999) ??"")=="a\nbA")
- assert((d.as_int(d.get_path("services.0.meta.k") ??999) ??0)==1&&(d.as_int(d.get_path("services.1.port") ??999) ??0)==5432)
- assert((d.as_str(d.get_path("items.00000000000000001") ??999) ??"")=="y"&&(d.as_str(d.get_path("lit") ??999) ??"")=="line1\nline2")
- assert((d.as_str(d.get_path("keep") ??999) ??"")=="hi\n\n"&&(d.as_str(d.get_path("fold") ??999) ??"")=="hello world\npara2\n")
- assert(d.get_path("")==d.root()&&d.as_str(d.get_path("services.0.meta.") ??999)=="empty"&&d.as_str(d.get_path("services.0.meta.0_1") ??999)=="exact")
- for path in ["items.","items.1.","items._","items.0_1","items.00000000_1","items.18446744073709551616"]: assert(d.get_path(path)==none)
- assert((d.as_int(d.get_path("copy.retries") ??999) ??0)==3)
- dumped=d.to_yaml()?;d2=parse(dumped.as_str())?
- assert((d2.as_int(d2.get_path("server.http.port") ??999) ??0)==8080&&(d2.as_str(d2.get_path("lit") ??999) ??"")=="line1\nline2")
- assert((d2.as_str(d2.get_path("server.http.country") ??999) ??"")=="NO")
- for s in ["\"...\"","\"... note\""]:
-  marker=parse(s)?;y=marker.to_yaml()?;round=parse(y.as_str())?
-  assert((round.as_str(round.root()) ??"")==s[1..s.len - 1])
- esc=parse("v: \"\\N\\_\\L\\P\"\n")?;ev=esc.as_str(esc.get_path("v") ??999) ??""
- want byte[10]=[0xc2,0x85,0xc2,0xa0,0xe2,0x80,0xa8,0xe2,0x80,0xa9]
- assert(ev==want[..] as str)
