@@ -165,7 +165,7 @@ def main():
     parser.add_argument("--server-cpus", type=int, nargs="+", default=[28, 29])
     parser.add_argument("--load-cpus", type=int, nargs="+", default=[30, 31])
     parser.add_argument("--build-cpus", type=int, nargs="+", default=[28, 29])
-    parser.add_argument("--rounds", type=int, default=9)
+    parser.add_argument("--rounds", type=int, help="expected round count when different from the default")
     parser.add_argument("--profile", choices=("spread", "hot"), default="spread")
     args = parser.parse_args()
     build, out = args.build, args.out
@@ -175,16 +175,23 @@ def main():
     settings = read(out / "settings.json")
     manifest = read(build / "build.json")
     complete = read(out / "complete.json")
-    require(settings["profile"] == args.profile and settings["rounds"] == args.rounds >= 9, "settings")
-    require(settings["smoke"] is False and settings["requests"] >= 100_000, "full batches")
+    names = list(manifest["arms"])
+    require("qq" in names and set(names) <= set(ARMS), "servers")
+    if args.rounds is None:
+        # A full design uses every position equally and reverses the order for odd server counts.
+        args.rounds = 9
+        while len(names) > 1 and (args.rounds % len(names) or args.rounds % 2):
+            args.rounds += 1
+    require(type(settings["rounds"]) is int and settings["rounds"] == args.rounds >= 9, "settings")
+    require(settings["profile"] == args.profile, "settings")
+    require(settings["smoke"] is False and type(settings["requests"]) is int and settings["requests"] >= 100_000,
+            "full batches")
     require(settings["connections"] == CONNECTIONS and settings["workers"] == workers, "grid")
     require(settings["build"] == digest(build / "build.json"), "manifest hash")
     require(complete["settings"] == digest(out / "settings.json"), "settings seal")
     require(complete["controls"] == digest(out / "controls.json"), "control seal")
     require(complete["samples"] == digest(out / "samples.ndjson"), "sample seal")
     require(manifest["build_cpus"] == args.build_cpus, "build CPUs")
-    names = list(manifest["arms"])
-    require("qq" in names and set(names) <= set(ARMS), "servers")
     verify_qq_receipt(build, manifest)
     require(settings["hardware"]["server_cpus"] == args.server_cpus, "server CPUs")
     require(settings["hardware"]["load_cpus"] == args.load_cpus, "load CPUs")

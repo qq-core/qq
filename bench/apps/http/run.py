@@ -59,6 +59,23 @@ def verify(build, manifest):
         require(digest(build / name) == row["binary_sha256"], f"{name} executable changed after build")
 
 
+def read_settings(out):
+    cfg = read(out / "settings.json")
+    require(type(cfg["rounds"]) is int and type(cfg["requests"]) is int and type(cfg["smoke"]) is bool,
+            "invalid run settings")
+    return cfg
+
+
+def block_size(names):
+    n = len(names)
+    return n if n == 1 or n % 2 == 0 else 2 * n
+
+
+def default_rounds(names):
+    block = block_size(names)
+    return (9 + block - 1) // block * block
+
+
 def schedule(names, connections, workers, rounds):
     """Balance positions and immediate predecessors within each configuration."""
     rng = random.Random(20261224)
@@ -157,7 +174,7 @@ def main():
     parser.add_argument("--load-cpus", type=int, nargs="+", required=True)
     parser.add_argument("--profile", choices=["hot", "spread"], default="spread")
     parser.add_argument("--requests", type=int, default=100_000)
-    parser.add_argument("--rounds", type=int, default=9)
+    parser.add_argument("--rounds", type=int, help="default to complete balanced blocks of at least nine rounds")
     parser.add_argument("--smoke", action="store_true", help="one short validation round")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--pause-file", type=Path, help="yield between samples if this file is present")
@@ -165,10 +182,6 @@ def main():
     out, build = args.out.resolve(), args.build.resolve()
     connections = (64, 512, 4096)
     workers = range(1, len(args.server_cpus) + 1)
-    if args.smoke:
-        args.rounds, args.requests = 1, 12_000
-    else:
-        require(args.rounds >= 9 and args.requests >= 100_000, "use --smoke for a shorter run")
     require(resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= max(connections) + 128, "raise the open file limit")
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     manifest = read(build / "build.json")
@@ -179,13 +192,21 @@ def main():
         if os.environ.get("QQ_BIN"):
             require(fingerprints(qq["std"], ROOT / "std") == qq["std"], "qq standard library changed since build")
     names = list(manifest["arms"])
+    require(names, "expected at least one server")
+    saved = read_settings(out) if args.resume else None
+    if args.smoke:
+        args.rounds, args.requests = 1, 12_000
+    else:
+        if args.rounds is None:
+            args.rounds = saved["rounds"] if saved is not None else default_rounds(names)
+        require(args.rounds >= 9 and args.requests >= 100_000, "use --smoke for a shorter run")
     payloads = [bodies(workload(args.profile, i)) for i in range(args.rounds)]
     settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
                     oha=tool(oha), rounds=args.rounds, requests=args.requests, connections=list(connections),
                     workers=list(workers), smoke=args.smoke, profile=args.profile,
                     inputs=[sha256(data).hexdigest() for data in payloads])
     if args.resume:
-        require(read(out / "settings.json") == settings, "run configuration changed")
+        require(saved == settings, "run configuration changed")
         require(not (out / "complete.json").exists(), "run already complete")
     else:
         out.mkdir(parents=True)
@@ -226,7 +247,7 @@ def main():
     verify(build, manifest)
     require(digest(oha) == settings["oha"]["sha256"], "load generator changed during run")
     require(settings["build"] == digest(build / "build.json"), "build manifest changed during run")
-    require(read(out / "settings.json") == settings and read(out / "controls.json") == controls, "run inputs changed")
+    require(read_settings(out) == settings and read(out / "controls.json") == controls, "run inputs changed")
     require(seal(out, len(jobs)) == final, "sample log changed during replay")
     save(out / "complete.json", final)
 

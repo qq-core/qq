@@ -8,7 +8,7 @@ from statistics import median, quantiles
 from build import digest
 from check import require
 from load import PERCENTILES, RSS
-from run import read, schedule, seal, verify, verify_controls, verify_rows
+from run import block_size, read, read_settings, schedule, seal, verify, verify_controls, verify_rows
 
 
 def spread(values):
@@ -65,7 +65,7 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note=""):
 
     line("# qq-http " + ("smoke check" if cfg["smoke"] else "private pilot"))
     line()
-    block = len(arms) * (2 if len(arms) % 2 else 1)
+    block = block_size(arms)
     line(f'{total:,} HTTP/1.1 requests in {len(rows)} batches of {cfg["requests"]:,}. '
          f'Each configuration ran {count} {"round" if count == 1 else "rounds"}.')
     if len(arms) > 1 and not cfg["smoke"]:
@@ -163,7 +163,7 @@ def main():
     parser.add_argument("--pause-file", type=Path)
     args = parser.parse_args()
     build, out = args.build, args.out
-    cfg = read(out / "settings.json")
+    cfg = read_settings(out)
     require(cfg["build"] == digest(build / "build.json"), "build manifest changed")
     manifest = read(build / "build.json")
     require("qq" in manifest["arms"], "an HTTP comparison requires a qq server")
