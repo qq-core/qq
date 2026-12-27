@@ -171,10 +171,11 @@ try_load_lval_to(g *RGen,eid,ty,rd uint) bool uses alloc mem:
  if sz==0: g.a.li(rd,0) else: g.a.load_sz(rd,br,off,sz,g.sm.is_signed(ty))
  true
 
-// A simple address can still trap. Only the second result allows the RHS to run first.
+// Only the second result allows the RHS to run first. Its FP registers must survive the address calculation.
 pkg lval_addr(g *RGen,id uint) (bool,bool):
- sm=g.sm;e=sm.ctx.exprs[id]
+ sm=g.sm;e=sm.ctx.exprs[id];ty=sm.einfo[id].ty
  if !_has_base(sm,id)||!is_call_free(sm,e.a)||has_blk_expr(sm,e.a): return (false,false)
+ if sm.is_float(ty)&&!can_fp_tree(g,id,ty,0): return (false,false)
  if e.kind==EK_FIELD: return (true,true)
  if !is_call_free(sm,e.b)||has_blk_expr(sm,e.b): return (false,false)
  bt=sm.einfo[e.a].ty;t=sm.tys[bt]
@@ -218,8 +219,7 @@ can_fp_tree(g *RGen, eid, tty, depth uint) bool:
  if tk == K_INT || tk == K_BOOL || tk == K_ENUM: return _no_fp_int(sm, eid, 0)
  if tk != K_FLOAT: return false
  if ex.kind == EK_IDENT && (ei.rk in RK_LOCAL,RK_SELF_FIELD): return true
- if ex.kind == EK_FIELD && ei.rk == RK_FIELD && drop_temp.field_pending(sm, ex.a).1 == NO && _no_fp_int(sm, ex.a, 0): return true
- if ex.kind == EK_INDEX && !ex.flag && drop_plan.pending_cf(sm, ex.a) == NO && _no_fp_int(sm, ex.a, 0) && _no_fp_int(sm, ex.b, 0): return true
+ if _has_base(sm,eid): return _no_fp_int(sm,ex.a,0)&&(ex.kind==EK_FIELD||_no_fp_int(sm,ex.b,0))
  if ex.kind == EK_UNARY && ex.a == UO_NEG: return can_fp_tree(g, ex.b, et, depth)
  if ex.kind == EK_CAST: return can_fp_tree(g, ex.b, et, depth)
  if ex.kind == EK_BINARY && (ex.a in BO_ADD,BO_SUB,BO_MUL,BO_DIV): return can_fp_tree(g, ex.b, et, depth) && can_fp_tree(g, ex.c, et, depth + 1)
