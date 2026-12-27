@@ -296,7 +296,9 @@ _Graph.rename(m const *Mir,p *Plan,n uint) uses alloc:
  for i,b in m.blocks:
   if nodes[i].renamed:
    name=nodes[i].names(n)
-   for id in b.first..b.end: p.steps[id]=_rename_step(p.steps[id],arity(m.code[id].op),&name)
+   for id in b.first..b.end:
+    step=_rename_step(p.steps[id],arity(m.code[id].op),&name)
+    p.steps[id]=step
    if b.term.kind!=JUMP: p.tails[i].value=name[p.tails[i].value] as uint
   for arm..edges(b.term):
    e=arcs[edge];edge++
