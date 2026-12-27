@@ -124,15 +124,34 @@ wide(t ?Wide) Pair:
  if v=t: return Pair{v.tag.a as uint,v.tag.b as uint+v.tag.c as uint}
  Pair{0,0}
 
+struct Row: value ?Tag
+sum(t Tag,p,q const *byte) uint: t.a as uint+*p as uint+*q as uint
+last(rows Row[2]) uint:
+ if rows[0].value==none: return 0
+ if v=rows[1].value: return v.c as uint
+ 0
+
+// The second call fills a recycled argument slot with several narrow stores.
+reuse(out *uint):
+ a=[Tag{2,3,5},Tag{7,11,13}]
+ x=sum(a[0],&a[0].b,&a[1].a)
+ y=last([Row{value=a[0]},Row{value=a[1]}])
+ *out=x+y
+
 main() uses io:
+ total uint=0
+ reuse(&total)
+ assert(total==25)
  n=args_len()
  p=Pair{7,9}
  t=Tag{2,3,5}
  w=Wide{tag=Tag{11,13,17}}
- record(n,n,n,&p.x,&p.y)
+ px=&p.x;py=&p.y
+ record(n,n,n,px,py)
  p=small(t)
  print_u(p.x+p.y)
- record(n,n,n,&p.x,&p.y)
+ px=&p.x;py=&p.y
+ record(n,n,n,px,py)
  p=wide(w)
  print_u(p.x+p.y)
 """

@@ -3,10 +3,10 @@ import tys.*;import ast.*;import rv_common.*;import rv64_asm.*
 
 pkg local_addr(g *RGen,eid uint) uint:
  cur=eid;ex=g.sm.ctx.exprs[cur]
- while ex.kind==EK_CAST&&g.sm.einfo[cur].ty==g.sm.einfo[ex.b].ty {cur=ex.b;ex=g.sm.ctx.exprs[cur]}
- ei=g.sm.einfo[cur]
- if ei.rk==RK_LOCAL&&drop_plan.expr_acts(g.sm,eid).1==0&&g.loc_off[ei.r1]!=0: return SLOT_ADDR|g.loc_off[ei.r1]
- 0
+ while ex.kind==EK_CAST&&drop_temp.peel_addr_cast(g.sm,cur,ex.b) {cur=ex.b;ex=g.sm.ctx.exprs[cur]}
+ if drop_plan.expr_acts(g.sm,cur).1!=0||drop_plan.has_temp(g.sm,cur): return 0
+ off=rv_inline_copy.frame_off(g,cur)
+ if off==NO||off==0: 0 else: SLOT_ADDR|off
 
 _clear_sret_tmp(g *RGen,off,ty uint) uses alloc:
  if !g.a.rv64: return
@@ -54,7 +54,7 @@ pkg eval_slot(g *RGen,av,pt uint) uint:
   rv64_expr.emit_coerce(g,av,pt,at)
   return SLOT_ADDR|at
  aex=g.sm.ctx.exprs[av]
- if aex.kind==EK_ADDROF&&drop_plan.expr_acts(g.sm,av).1==0:
+ if aex.kind==EK_ADDROF&&drop_plan.expr_acts(g.sm,av).1==0&&!drop_plan.has_temp(g.sm,av):
   ls=local_addr(g,aex.a)
   if ls!=0: return ls
  rv64_expr.emit_coerce(g,av,pt,0);sl=alloc_tmp(g,8,8);st_w_fp(g,A0,sl);sl
