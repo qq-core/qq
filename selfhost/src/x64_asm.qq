@@ -76,7 +76,6 @@ Asm._rex(w bool, r, x, b uint, force bool):
  if v != 0 || force: u8(0x40 | v)
 
 Asm._modrm(m, reg, rm uint): u8((m << 6) | ((reg & 7) << 3) | (rm & 7))
-Asm._sib(sc, idx, base uint): u8((sc << 6) | ((idx & 7) << 3) | (base & 7))
 
 Asm._mem_rm(reg, base uint, disp int):
  b3 = base & 7
@@ -127,15 +126,18 @@ Asm.lea(dst, base uint, disp int) uses alloc:
  s = code.len; _rex(true, dst, 0, base, false); u8(0x8d); _mem_rm(dst, base, disp)
  _rec(s, XI_LEA, dst as byte, base as byte, 8, disp)
 
-Asm._sib_rm(reg, base, idx, sc uint, disp int):
- if disp == 0 && (base & 7) != 5 { _modrm(0, reg, 4); _sib(sc, idx, base) }
- elif disp >= (0 - 128) && disp <= 127 { _modrm(1, reg, 4); _sib(sc, idx, base); u8(disp as uint) }
- else { _modrm(2, reg, 4); _sib(sc, idx, base); u32(disp as uint) }
+pkg Asm.sib_rm(reg,base,idx,sc uint,disp int) uses alloc:
+ if base==RBP||idx==RBP: fn_raw_rbp=true
+ rm=((reg&7)<<3)|4
+ sb=(sc<<6)|((idx&7)<<3)|(base&7)
+ mode=if disp==0&&(base&7)!=5: 0 elif -128<=disp<=127: 0x40 else: 0x80
+ u8(mode|rm);u8(sb)
+ if mode==0x40: u8(disp as uint)
+ elif mode==0x80: u32(disp as uint)
 
-Asm.lea_idx(dst, base, idx, sc uint, disp int) uses alloc:
- if base == RBP || idx == RBP: fn_raw_rbp = true
- s = code.len; _rex(true, dst, idx, base, false); u8(0x8d); _sib_rm(dst, base, idx, sc, disp)
- _rec(s, XI_LEA_IDX, dst as byte, base as byte, idx as byte, disp)
+Asm.lea_idx(dst,base,idx,sc uint,disp int) uses alloc:
+ s=code.len;_rex(true,dst,idx,base,false);u8(0x8d);sib_rm(dst,base,idx,sc,disp)
+ _rec(s,XI_LEA_IDX,dst as byte,base as byte,idx as byte,disp)
 
 Asm.lea_rip(dst uint) uint uses alloc:
  s = code.len; _rex(true, dst, 0, 0, false); u8(0x8d); _modrm(0, dst, 5); p = rel32_slot()
@@ -163,33 +165,31 @@ Asm.store(base uint, disp int, src, nb uint) uses alloc:
  else { _rex(true, src, 0, base, false); u8(0x89) }
  _mem_rm(src, base, disp); _rec(s, XI_STORE, base as byte, src as byte, nb as byte, disp)
 
-Asm.load_idx(dst, base, idx, sc uint, disp int, nb uint, checked_read bool = false) uses alloc:
- s = code.len; if base == RBP || idx == RBP: fn_raw_rbp = true
- if nb == 1 { _rex(false, dst, idx, base, false); u8(0x0f); u8(0xb6) }
- elif nb == 2 { _rex(false, dst, idx, base, false); u8(0x0f); u8(0xb7) }
- elif nb == 4 { _rex(false, dst, idx, base, false); u8(0x8b) }
- else { _rex(true, dst, idx, base, false); u8(0x8b) }
- _sib_rm(dst, base, idx, sc, disp); if checked_read: _rec(s, XI_RAW, XIR_CHECKED_READ, 0, 0, 0)
+Asm.load_idx(dst,base,idx,sc uint,disp int,nb uint,checked_read bool=false) uses alloc:
+ s=code.len
+ if nb==1 {_rex(false,dst,idx,base,false);u8(0x0f);u8(0xb6)}
+ elif nb==2 {_rex(false,dst,idx,base,false);u8(0x0f);u8(0xb7)}
+ elif nb==4 {_rex(false,dst,idx,base,false);u8(0x8b)}
+ else {_rex(true,dst,idx,base,false);u8(0x8b)}
+ sib_rm(dst,base,idx,sc,disp);if checked_read: _rec(s,XI_RAW,XIR_CHECKED_READ,0,0,0)
 
-Asm.load_s_idx(dst, base, idx, sc uint, disp int, nb uint, checked_read bool = false) uses alloc:
- s = code.len; if base == RBP || idx == RBP: fn_raw_rbp = true
- _rex(true, dst, idx, base, false)
- if nb == 1 { u8(0x0f); u8(0xbe) } elif nb == 2 { u8(0x0f); u8(0xbf) } elif nb == 4 { u8(0x63) } else { u8(0x8b) }
- _sib_rm(dst, base, idx, sc, disp); if checked_read: _rec(s, XI_RAW, XIR_CHECKED_READ, 0, 0, 0)
+Asm.load_s_idx(dst,base,idx,sc uint,disp int,nb uint,checked_read bool=false) uses alloc:
+ s=code.len
+ _rex(true,dst,idx,base,false)
+ if nb==1 {u8(0x0f);u8(0xbe)} elif nb==2 {u8(0x0f);u8(0xbf)} elif nb==4 {u8(0x63)} else {u8(0x8b)}
+ sib_rm(dst,base,idx,sc,disp);if checked_read: _rec(s,XI_RAW,XIR_CHECKED_READ,0,0,0)
 
-Asm.store_idx(base, idx, sc uint, disp int, src, nb uint) uses alloc:
- if base == RBP || idx == RBP: fn_raw_rbp = true
- if nb == 1 { _rex(false, src, idx, base, src >= 4); u8(0x88) }
- elif nb == 2 { u8(0x66); _rex(false, src, idx, base, false); u8(0x89) }
- elif nb == 4 { _rex(false, src, idx, base, false); u8(0x89) }
- else { _rex(true, src, idx, base, false); u8(0x89) }
- _sib_rm(src, base, idx, sc, disp)
+Asm.store_idx(base,idx,sc uint,disp int,src,nb uint) uses alloc:
+ if nb==1 {_rex(false,src,idx,base,src>=4);u8(0x88)}
+ elif nb==2 {u8(0x66);_rex(false,src,idx,base,false);u8(0x89)}
+ elif nb==4 {_rex(false,src,idx,base,false);u8(0x89)}
+ else {_rex(true,src,idx,base,false);u8(0x89)}
+ sib_rm(src,base,idx,sc,disp)
 
-Asm.store_idx_i(base, idx, sc uint, disp int, imm int, nb uint) uses alloc:
- if base == RBP || idx == RBP: fn_raw_rbp = true
- if nb == 1 { _rex(false, 0, idx, base, false); u8(0xc6); _sib_rm(0, base, idx, sc, disp); u8(imm as uint) }
- elif nb == 4 { _rex(false, 0, idx, base, false); u8(0xc7); _sib_rm(0, base, idx, sc, disp); u32(imm as uint) }
- else { _rex(true, 0, idx, base, false); u8(0xc7); _sib_rm(0, base, idx, sc, disp); u32(imm as uint) }
+Asm.store_idx_i(base,idx,sc uint,disp,imm int,nb uint) uses alloc:
+ _rex(nb!=1&&nb!=4,0,idx,base,false)
+ u8(if nb==1: 0xc6 else: 0xc7);sib_rm(0,base,idx,sc,disp)
+ if nb==1: u8(imm as uint) else: u32(imm as uint)
 
 // --- Integer ALU ---
 Asm.alu_rr(g, dst, src uint) uses alloc:

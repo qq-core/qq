@@ -51,21 +51,13 @@ pkg vec_alu(a *Asm, is_fp bool, esz, op, d, s uint) uses alloc:
 pkg ok_vec_op(is_fp bool, op uint) bool:
  if is_fp: op in BO_ADD,BO_SUB,BO_MUL,BO_DIV else: op in BO_ADD,BO_SUB,BO_AND,BO_OR,BO_XOR
 
-pkg ld_ups_idx(a *Asm, xd, base, idx, sc uint, disp int) uses alloc:
- xrex(a, false, xd, idx, base); a.u8(0x0f); a.u8(0x10)
- if base == RBP || idx == RBP: a.fn_raw_rbp = true
- sb = (sc << 6) | ((idx & 7) << 3) | (base & 7)
- if disp == 0 && (base & 7) != 5 { xmodrm(a, 0, xd, 4); a.u8(sb) }
- elif disp >= (0 - 128) && disp <= 127 { xmodrm(a, 1, xd, 4); a.u8(sb); a.u8(disp as uint) }
- else { xmodrm(a, 2, xd, 4); a.u8(sb); a.u32(disp as uint) }
+pkg ld_ups_idx(a *Asm,xd,base,idx,sc uint,disp int) uses alloc:
+ xrex(a,false,xd,idx,base);a.u8(0x0f);a.u8(0x10)
+ a.sib_rm(xd,base,idx,sc,disp)
 
-pkg st_ups_idx(a *Asm, base, idx, sc uint, disp int, xs uint) uses alloc:
- xrex(a, false, xs, idx, base); a.u8(0x0f); a.u8(0x11)
- if base == RBP || idx == RBP: a.fn_raw_rbp = true
- sb = (sc << 6) | ((idx & 7) << 3) | (base & 7)
- if disp == 0 && (base & 7) != 5 { xmodrm(a, 0, xs, 4); a.u8(sb) }
- elif disp >= (0 - 128) && disp <= 127 { xmodrm(a, 1, xs, 4); a.u8(sb); a.u8(disp as uint) }
- else { xmodrm(a, 2, xs, 4); a.u8(sb); a.u32(disp as uint) }
+pkg st_ups_idx(a *Asm,base,idx,sc uint,disp int,xs uint) uses alloc:
+ xrex(a,false,xs,idx,base);a.u8(0x0f);a.u8(0x11)
+ a.sib_rm(xs,base,idx,sc,disp)
 
 /// Broadcasts the low `esz` (1/2/4/8) bytes of GP register `src` into all lanes of `xmm[xd]`.
 pkg splat_gpr(a *Asm, xd, src, esz uint) uses alloc:
