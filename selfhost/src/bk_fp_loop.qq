@@ -1,0 +1,89 @@
+/// Shared recognition for ordered f64 reductions and multiply-add loops.
+import ast.*
+import tys.*
+import bk_util: is_local,not_in4,parse_f64_ptr_idx,F64Ref
+
+pkg struct Sum: total,base,offset,kind,length,ty,load uint
+
+_other(sm *Sema,e Expr,lid uint) uint:
+ if is_local(sm,e.b,lid): e.c elif is_local(sm,e.c,lid): e.b else: NO
+
+pkg sum(sm *Sema,st Stmt,i uint,nopin const []byte) ?Sum:
+ if st.d!=1: return none
+ ctx=sm.ctx;bs=ctx.stmts[ctx.ids[st.c]]
+ if bs.kind!=SK_ASSIGN||bs.b!=AO_ADD||sm.einfo[bs.a].ty!=T_F64: return none
+ total=sm.einfo[bs.a].r1
+ if !is_local(sm,bs.a,total)||total==i||nopin[total]!=0: return none
+ ix=ctx.exprs[bs.c]
+ if ix.kind!=EK_INDEX||ix.flag||sm.einfo[bs.c].ty!=T_F64: return none
+ src=sm.einfo[ix.a];base=src.r1
+ if !is_local(sm,ix.a,base)||base==i: return none
+ t=sm.tys[src.ty];elem=sm.vec_buf_elem(src.ty);kind=0
+ if t.kind==K_SLICE: kind=1
+ elif t.kind==K_ARRAY: kind=2
+ elif elem==T_F64: kind=if t.kind==K_PTR: 4 else: 3
+ elif t.kind!=K_PTR||elem!=NO: return none
+ offset=NO
+ if !is_local(sm,ix.b,i):
+  add=ctx.exprs[ix.b];if add.kind!=EK_BINARY||add.a!=BO_ADD: return none
+  id=_other(sm,add,i);if id==NO||sm.einfo[id].ty!=T_U64: return none
+  offset=sm.einfo[id].r1;if !is_local(sm,id,offset)||offset==i: return none
+ Sum{=total =base =offset =kind length=t.b ty=src.ty load=bs.c}
+
+pkg struct Axpy: b,c F64Ref,x uint
+
+// Match c[base+j] += x*b[row+j], also the inner loop of a matrix product.
+pkg axpy(sm *Sema,st Stmt,j uint) ?Axpy:
+ if st.d!=1: return none
+ ctx=sm.ctx;bs=ctx.stmts[ctx.ids[st.c]]
+ if bs.kind!=SK_ASSIGN||bs.b!=AO_ADD||sm.einfo[bs.a].ty!=T_F64: return none
+ c=parse_f64_ptr_idx(sm,bs.a,j);if !c.ok||sm.is_const_ptr(sm.einfo[ctx.exprs[bs.a].a].ty): return none
+ prod=ctx.exprs[bs.c]
+ if prod.kind!=EK_BINARY||prod.a!=BO_MUL||sm.einfo[prod.b].ty!=T_F64||sm.einfo[prod.c].ty!=T_F64: return none
+ id=prod.b;load=prod.c
+ if !is_local(sm,id,sm.einfo[id].r1) {id=prod.c;load=prod.b}
+ x=sm.einfo[id].r1;if !is_local(sm,id,x)||x==j: return none
+ b=parse_f64_ptr_idx(sm,load,j);if !b.ok: return none
+ Axpy{=b =c =x}
+
+pkg unaliased(flags const []byte,ids const []uint,mask byte=255) bool:
+ for v in ids: if v!=NO&&(v>=flags.len||(flags[v]&mask)!=0): return false
+ true
+
+pkg struct Gemm: a,b,c F64Ref,k,x,row,j,stride,lo,hi uint
+pkg struct Arg: is_imm bool,val uint
+
+// Only the scalar loaded from A and the start of B's row may be new locals.
+// Stride and inner endpoints must be invariant. Targets decide which constants fold.
+pkg arg(sm *Sema,p const *Gemm,id uint,c bk_util.OptU) ?Arg:
+ if c.ok: return Arg{is_imm=true val=c.v}
+ e=sm.einfo[id];v=e.r1
+ if e.ty!=T_U64||!is_local(sm,id,v)||!not_in4(v,p.k,p.x,p.row,p.j): return none
+ Arg{val=v}
+
+// Disjoint matrix ranges alone cannot rule out a store through a pointer
+// to a loop bound, stride or address held in a local.
+pkg stable(p const *Gemm,flags const []byte,stride,lo,hi Arg,mask byte=255) bool:
+ if !unaliased(flags,[p.x,p.row]): return false
+ if !unaliased(flags,[p.a.plid,p.a.blid,p.b.plid,p.c.plid,p.c.blid],mask): return false
+ for u in [stride,lo,hi]: if !u.is_imm&&(u.val>=flags.len||(flags[u.val]&mask)!=0): return false
+ true
+
+pkg gemm(sm *Sema,st Stmt,k uint) ?Gemm:
+ if st.d!=3: return none
+ ctx=sm.ctx;ai=ctx.ids[st.c];bi=ctx.ids[st.c+1];ji=ctx.ids[st.c+2]
+ if sm.sinfo[ai].var_ty!=T_F64 {tmp=ai;ai=bi;bi=tmp}
+ sa=ctx.stmts[ai];sb=ctx.stmts[bi];inner=ctx.stmts[ji]
+ if sa.kind!=SK_ASSIGN||!sm.sinfo[ai].is_new||sb.kind!=SK_ASSIGN||!sm.sinfo[bi].is_new: return none
+ if sm.sinfo[ai].var_ty!=T_F64||sm.sinfo[bi].var_ty!=T_U64: return none
+ if inner.kind!=SK_FOR_RANGE||inner.filter!=NO||inner.flag||inner.f!=0: return none
+ x=sm.sinfo[ai].var_id;row=sm.sinfo[bi].var_id;j=sm.sinfo[ji].var_id
+ if k==x||k==row||k==j||x==row||x==j||row==j: return none
+ a=parse_f64_ptr_idx(sm,sa.c,k);if !a.ok: return none
+ mul=ctx.exprs[sb.c]
+ if mul.kind!=EK_BINARY||mul.a!=BO_MUL||sm.einfo[sb.c].ty!=T_U64: return none
+ stride=_other(sm,mul,k);if stride==NO: return none
+ p=axpy(sm,inner,j) else return none
+ b=p.b;c=p.c;if p.x!=x||b.blid!=row: return none
+ for v in [a.plid,a.blid,b.plid,c.plid,c.blid]: if !not_in4(v,k,x,row,j): return none
+ Gemm{=a =b =c =k =x =row =j =stride lo=inner.a hi=inner.b}
