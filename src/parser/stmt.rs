@@ -93,9 +93,7 @@ impl Parser<'_> {
             let annotation = self.cur().span;
             // Bound speculative parsing to a short annotation on the current line.
             let tokens = self.tokens;
-            let len = tokens.iter().skip(self.pos).take(64)
-                .take_while(|t| !t.nl_before && !matches!(t.kind, TokKind::Newline | TokKind::Semi)).count();
-            self.tokens = &tokens[..self.pos + len];
+            self.tokens = &tokens[..self.same_line_annotation_end(true)];
             if self.depth < MAX_NEST / 2 && self.starts_explicit_type() { self.parse_type(); }
             let hint = self.diags.items.len() == mark.diags_len && self.eat(&TokKind::Eq);
             self.tokens = tokens;

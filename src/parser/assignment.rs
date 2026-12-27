@@ -3,7 +3,7 @@ use crate::lexer::TokKind;
 use crate::span::{Fix, Span};
 use crate::types::is_scalar_type_name;
 
-use super::Parser;
+use super::{MAX_NEST, Parser};
 
 impl Parser<'_> {
     pub(super) fn try_parse_unbound_use(&mut self, start: Span) -> Option<StmtId> {
@@ -341,24 +341,56 @@ impl Parser<'_> {
         Ok(self.stmt(Stmt::DeclVar { name, ty: None, value: Some(value) }, start))
     }
 
+    pub(super) fn same_line_annotation_end(&self, allow_expr_literals: bool) -> usize {
+        self.pos + self.tokens.iter().skip(self.pos).take(64).take_while(|t| {
+            !t.nl_before && !matches!(t.kind, TokKind::Newline | TokKind::Semi)
+                && (allow_expr_literals || !matches!(t.kind, TokKind::LBrace | TokKind::Str(_) | TokKind::FStr(_)))
+        }).count()
+    }
+
     /// Parses typed local declarations (`buf byte[4] = [1, 2, 3, 4]`, `x *T = ...`,
     /// `x []u8`, `x ?[]u8`, `x mod.S = ...`, `x Vec<u64>`).
     pub(super) fn try_parse_typed_decl(&mut self, start: Span, scoped: bool) -> Option<StmtId> {
-        let TokKind::Ident(s) = &self.cur().kind else { return None };
-        if !self.peek(1).ws_before { return None; }
-        let name = s.clone();
+        let TokKind::Ident(spelling) = &self.cur().kind else { return None };
+        let next = self.peek(1);
+        let colon = if next.kind == TokKind::Colon {
+            if scoped || next.nl_before || self.peek(2).nl_before
+                || self.depth >= MAX_NEST / 2 || matches!(spelling.as_str(), "use" | "let" | "req" | "ens" | "inv")
+            {
+                return None;
+            }
+            let replacement = if next.ws_before || self.peek(2).ws_before { "" } else { " " };
+            Some((next.span, replacement))
+        } else {
+            if !next.ws_before { return None; }
+            None
+        };
+        let name = spelling.clone();
         let star_spaced_rhs = self.spaced_product(self.pos + 1);
         let mark = self.save();
         self.bump();
-        if !self.starts_explicit_type() { self.restore(mark); return None; }
-        let ty = self.parse_type();
-        if self.diags.items.len() != mark.diags_len { self.restore(mark); return None; }
-        if self.eat(&TokKind::Eq) {
-            let value = Some(self.parse_assigned_value());
-            return Some(self.stmt(Stmt::DeclVar { name, ty: Some(ty), value }, start));
+        let tokens = self.tokens;
+        if colon.is_some() {
+            self.bump();
+            // Keep brace lookahead and potentially multiline literals outside the short window.
+            self.tokens = &tokens[..self.same_line_annotation_end(false)];
         }
-        if !scoped && !star_spaced_rhs && self.at_stmt_end() {
-            return Some(self.stmt(Stmt::DeclVar { name, ty: Some(ty), value: None }, start));
+        let parsed = if self.starts_explicit_type() {
+            let ty = self.parse_type();
+            let clean = self.diags.items.len() == mark.diags_len;
+            let has_initializer = clean && self.eat(&TokKind::Eq);
+            (clean && (colon.is_none() || has_initializer)).then_some((ty, has_initializer))
+        } else { None };
+        self.tokens = tokens;
+        let Some((ty, has_initializer)) = parsed else { self.restore(mark); return None };
+        if has_initializer || (!scoped && !star_spaced_rhs && self.at_stmt_end()) {
+            if let Some((span, replacement)) = colon {
+                let msg = "write 'name Type = value' for a typed local binding";
+                let fix = Fix { line: 0, at: span.start as usize, old: ":".into(), new: replacement.into() };
+                self.diags.error_fix("E010", span, msg, fix);
+            }
+            let value = has_initializer.then(|| self.parse_assigned_value());
+            return Some(self.stmt(Stmt::DeclVar { name, ty: Some(ty), value }, start));
         }
         self.restore(mark);
         None

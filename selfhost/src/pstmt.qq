@@ -139,12 +139,10 @@ _parse_use(p *Parser, ln, col uint) uint:
   if unpack!=NO: return unpack
  nm=p.expect_id("variable name")
  if !p.eat(TK_EQ):
-  mark = p.save(); annotation = p.cur(); toks = p.toks; n = 0
-  // Bound speculative parsing to a short annotation on the current line.
-  while n < 64 && p.pos + n < toks.len && p.peek(n).line == annotation.line && !(p.peek_kind(n) in TK_NL, TK_SEMI): n++
+  mark=p.save();annotation=p.cur();toks=p.toks
   hint = false
   if p.depth < MAX_NEST / 2:
-   p.toks = toks[0..p.pos+n]; p.ctx.silent = true
+   end=diag_hints.same_line_annotation_end(p);p.toks=toks[0..end];p.ctx.silent=true
    if p.starts_ty(): _ = p.parse_ty()
    hint = p.ctx.errs == mark.errs && p.eat(TK_EQ)
    p.ctx.silent = mark.silent; p.toks = toks
@@ -249,7 +247,10 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
  if !p.pending_eq && p.pos + 1 < p.toks.len && p.toks.ptr[p.pos].kind == TK_IDENT:
   t1 = &p.toks.ptr[p.pos + 1]
   if t1.kind == TK_COMMA { up = _try_unpack(p, ln, col); if up != NO: return up }
-  elif t1.ws && !p.pending_gt && p.starts_ty_at(p.pos + 1) { td = _try_typed_decl(p, ln, col, scoped); if td != NO: return td }
+  elif !p.pending_gt&&((t1.ws&&p.starts_ty_at(p.pos+1))||
+   (t1.kind==TK_COLON&&diag_hints.has_local_type_colon(p,scoped))):
+   td=_try_typed_decl(p,ln,col,scoped)
+   if td!=NO: return td
   if scoped { p.pos++; we = pexpr.parse_expr(p); return _mk_s(p, SK_WITH, ln, col, we, 0, 0) }
  lhs = pexpr.parse_expr(p)
  if p.pending_eq:
@@ -316,16 +317,16 @@ _try_unpack(p *Parser,ln,col uint,from_use bool=false,parens bool=false) uint:
 
 _try_typed_decl(p *Parser, ln, col uint, scoped bool) uint:
  star_sp = phead.spaced_product(p,p.pos+1)
- mk = p.save(); p.ctx.silent = true
- nm = p.bump_str(); ty = p.parse_ty()
- if p.ctx.errs != mk.errs { p.restore(mk); return NO }
- if p.eat(TK_EQ):
-  p.ctx.silent = mk.silent
-  val = _assigned_value(p)
-  return _mk_ss(p, SK_DECL, ln, col, ty, val, nm)
- if !scoped && !star_sp && p.at_stmt_end():
-  p.ctx.silent = mk.silent
-  return _mk_ss(p, SK_DECL, ln, col, ty, NO, nm)
+ colon=p.peek_kind(1)==TK_COLON
+ mk=p.save();p.ctx.silent=true
+ nm=p.bump_str();ty=if colon: diag_hints.parse_local_colon_type(p) else: p.parse_ty()
+ if ty==NO||p.ctx.errs!=mk.errs {p.restore(mk);return NO}
+ has_initializer=colon||p.eat(TK_EQ)
+ if has_initializer||(!scoped&&!star_sp&&p.at_stmt_end()):
+  p.ctx.silent=mk.silent
+  if colon: diag_hints.local_type_colon(p,mk.pos+1)
+  val=if has_initializer: _assigned_value(p) else: NO
+  return _mk_ss(p,SK_DECL,ln,col,ty,val,nm)
  p.restore(mk)
  NO
 

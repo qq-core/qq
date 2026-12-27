@@ -165,6 +165,39 @@ statement_comma(p *Parser,before uint,recover_line bool) uses alloc mem io:
   "E010")
  if recover_line: p.recover_line() else: _=p.bump()
 
+same_line_annotation_end(p *Parser,allow_expr_literals bool=true) uint:
+ line=p.cur_line();n=0
+ while n<64&&p.pos+n<p.toks.len:
+  t=p.peek(n)
+  if t.line!=line||(t.kind in TK_NL,TK_SEMI): break
+  if !allow_expr_literals&&(t.kind in TK_LBRACE,TK_STR,TK_FSTR): break
+  n++
+ p.pos+n
+
+has_local_type_colon(p *Parser,scoped bool) bool:
+ name=p.cur()
+ (!scoped&&name.kind==TK_IDENT&&!(name.text in "use","let","req","ens","inv")&&
+  p.peek(1).line==name.line&&p.peek(2).line==name.line)
+
+parse_local_colon_type(p *Parser) uint uses alloc mem io:
+ if p.depth>=MAX_NEST/2: return NO
+ p.bump()
+ // Keep brace lookahead and potentially multiline literals outside the short window.
+ toks=p.toks;end=same_line_annotation_end(p,allow_expr_literals=false)
+ p.toks=toks[0..end]
+ ty=NO
+ if p.starts_ty():
+  candidate=p.parse_ty()
+  if p.eat(TK_EQ): ty=candidate
+ p.toks=toks
+ ty
+
+local_type_colon(p *Parser,i uint) uses alloc mem io:
+ colon=p.toks[i]
+ replacement=if colon.ws||p.toks[i+1].ws: "" else: " "
+ err_fix_at(p.ctx,"E010",p.file,colon.line,colon.col,"write 'name Type = value' for a typed local binding",
+  FX_REPLACE,colon.start,replacement,colon.start+1)
+
 check_stmt_trailing_habit(p *Parser) uses alloc mem io:
  if p.pending_eq||p.in_arg||p.pos>=p.toks.len: return
  t=p.cur()

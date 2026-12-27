@@ -66,6 +66,46 @@ fast() uint { const WIDTH = 2; WIDTH }
         assert rc == 0 and fixed["ok"], (exe, fixed)
 
 
+def typed_local_colon(exe: Path, source: Path) -> None:
+    prefix = 'const LIMIT: uint = 10\nconst TITLE = "β"\n'
+    cases = (
+        (prefix + "main():\n total:uint=0\n _=total+LIMIT\n", "total:uint", " "),
+        ("main() { bytes :byte[2]=[0, 1]; _=bytes[0] }\n", "bytes :byte", ""),
+        ("struct Cell<T>: value T\nmain():\n c: Cell<uint>=Cell<uint>{7}\n _=c.value\n", "c: Cell", ""),
+    )
+    message = "write 'name Type = value' for a typed local binding"
+    for program, marker, replacement in cases:
+        col_at = program.index(marker) + marker.index(":")
+        line = 1 + program.count("\n", 0, col_at)
+        col = col_at - program.rfind("\n", 0, col_at)
+        start = len(program[:col_at].encode())
+        source.write_text(program, encoding="utf-8")
+        status, row = run(exe, source)
+        if status != 1 or diagnostic_signature(row) != [("E010", line, col, message)]:
+            raise AssertionError((exe, row))
+        fix = row["errors"][0]["fix"]
+        if fix != {"line": line, "p": [start, start + 1], "old": ":", "new": replacement}:
+            raise AssertionError((exe, fix))
+        raw = source.read_bytes()
+        source.write_bytes(raw[:start] + fix["new"].encode() + raw[start + 1:])
+        if run(exe, source) != (0, {"ok": True}):
+            raise AssertionError((exe, program))
+
+    unrepaired = (
+        "main():\n total: uint\n",
+        "main():\n bytes:byte[\n  2\n ]=[0, 1]\n",
+        'main():\n bytes:byte[r"a\nb".len]=[0, 1, 2]\n',
+        "main():\n use:uint=0\n _=use\n",
+        "main():\n let:uint=0\n",
+        "main():\n req:(uint)=0\n",
+    )
+    for program in unrepaired:
+        source.write_text(program, encoding="utf-8")
+        status, row = run(exe, source)
+        if status != 1 or any(error["msg"] == message for error in row["errors"]):
+            raise AssertionError((exe, row))
+
+
 ERR_MOD = """type FeedErr = bad_feed
 type FeedTyped = payload(uint)
 type _Hidden = hidden_err
@@ -313,6 +353,7 @@ def main() -> None:
             assert rc != 0 and diagnostic_signature(row)[0][0] == "E104", (exe, row)
             tuple_binding_recovery(exe, root / "paren_tuple.qq")
             local_const_recovery(exe, root / "local-const.qq")
+            typed_local_colon(exe, root / "local-type-colon.qq")
         bad_aliases = (
             ("type Via = feed.NoSuch\n", "E108"),
             ("type Via = feed.NoSuch | feed.NoSuch\n", "E108"),
