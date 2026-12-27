@@ -12,27 +12,31 @@ impl Checker<'_> {
             && self.operand_exits(arena, id, false)
     }
 
-    fn operand_exits(&self, arena: &Arena, id: ExprId, allow_match: bool) -> bool {
+    fn operand_exits(&self, arena: &Arena, id: ExprId, for_return: bool) -> bool {
         match arena.get_expr(id).0 {
             Expr::Call { .. } => matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(_)))
                 && self.is_div_call(arena, id),
             Expr::IfExpr { then_body, elifs, else_body, .. } => {
-                self.operand_if_exits(arena, then_body, elifs, else_body, allow_match)
+                self.operand_if_exits(arena, then_body, elifs, else_body, for_return)
             }
-            Expr::MatchExpr { scrut, arms } if allow_match => self.return_match_exits(arena, *scrut, arms),
-            Expr::Trust { body, .. } => self.operand_block_exits(arena, body, allow_match),
+            Expr::MatchExpr { scrut, arms } if for_return => self.return_match_exits(arena, *scrut, arms),
+            Expr::Trust { body, .. } => self.operand_block_exits(arena, body, for_return),
             _ => false,
         }
     }
 
-    fn operand_block_exits(&self, arena: &Arena, body: &[StmtId], allow_match: bool) -> bool {
+    fn operand_block_exits(&self, arena: &Arena, body: &[StmtId], for_return: bool) -> bool {
         body.iter().any(|&id| match arena.get_stmt(id).0 {
-            Stmt::Expr(e) => self.operand_exits(arena, *e, allow_match),
+            Stmt::Return(_) | Stmt::Fail(_) if for_return => true,
+            Stmt::Expr(e) => self.operand_exits(arena, *e, for_return),
+            Stmt::Assign { target, op: AssignOp::Set, value }
+                if for_return && matches!(arena.get_expr(*target).0, Expr::Ident(name) if name == "_") =>
+                self.operand_exits(arena, *value, for_return),
             Stmt::If { then_body, elifs, else_body, .. } => {
-                self.operand_if_exits(arena, then_body, elifs, else_body, allow_match)
+                self.operand_if_exits(arena, then_body, elifs, else_body, for_return)
             }
-            Stmt::Match { scrut, arms } if allow_match => self.return_match_exits(arena, *scrut, arms),
-            Stmt::Trust { body, .. } => self.operand_block_exits(arena, body, allow_match),
+            Stmt::Match { scrut, arms } if for_return => self.return_match_exits(arena, *scrut, arms),
+            Stmt::Trust { body, .. } => self.operand_block_exits(arena, body, for_return),
             _ => false,
         })
     }
@@ -43,12 +47,12 @@ impl Checker<'_> {
         then_body: &[StmtId],
         elifs: &[(Option<String>, ExprId, Vec<StmtId>)],
         else_body: &[StmtId],
-        allow_match: bool,
+        for_return: bool,
     ) -> bool {
         !else_body.is_empty()
-            && self.operand_block_exits(arena, then_body, allow_match)
-            && elifs.iter().all(|(_, _, body)| self.operand_block_exits(arena, body, allow_match))
-            && self.operand_block_exits(arena, else_body, allow_match)
+            && self.operand_block_exits(arena, then_body, for_return)
+            && elifs.iter().all(|(_, _, body)| self.operand_block_exits(arena, body, for_return))
+            && self.operand_block_exits(arena, else_body, for_return)
     }
 
     fn return_match_exits(&self, arena: &Arena, scrut: ExprId, arms: &[MatchArm]) -> bool {

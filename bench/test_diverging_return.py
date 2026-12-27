@@ -82,6 +82,51 @@ read(s Side) uint uses io:
  return match s { .Left: exit(17), .Right: exit(19), _: exit(29) }
 main() uint uses io mem: read(7 as Side)
 """, 29),
+    ("nested-return-fail", """struct Record: a, b, c uint
+read(out *uint, ok bool) Record!bad:
+ defer: *out=*out*10+1
+ return if ok {
+  defer { *out=*out*10+2 }
+  return Record{3, 4, 5}
+ } else {
+  defer { *out=*out*10+3 }
+  fail bad
+ }
+main() uint:
+ a=0
+ p=read(&a,true) !bad: return 90
+ if a!=21: return 91
+ b=0
+ _=read(&b,false) !bad: { if b!=31 { return 92 } return p.a+p.b+p.c }
+ 99
+""", 12),
+    ("nested-match-return", """struct Record: a, b, c uint
+read(key bool) Record:
+ return match key {
+  true: return Record{3, 4, 5}
+  false: return Record{6, 7, 8}
+ }
+main() uint: read(false).c
+""", 8),
+    ("nested-trust-return", "read() uint: return trust { return 7 }\nmain() uint: read()\n", 7),
+    ("discarded-branch-return", """read(b bool) uint uses io:
+ return if b { _=exit(17) } else { _=exit(19) }
+main() uint uses io: read(false)
+""", 19),
+    ("discarded-match-return", """struct Record: a, b, c uint
+read(b bool) ?Record uses io:
+ return match b {
+  true: _=exit(31)
+  false: _=exit(37)
+ }
+main() uint uses io:
+ _=read(false)
+ 99
+""", 37),
+    ("discarded-trust-return", """read(b bool) uint uses io:
+ return trust { _=match b { true: exit(41), false: exit(43) } }
+main() uint uses io: read(false)
+""", 43),
 )
 DIAGNOSTICS = (
     ("returning", "wait(): return\nf() uint: return wait()\n", "E116", "got 'void'"),
@@ -107,6 +152,21 @@ main() uint uses io mem: read(7 as Side)
 """, "E116", "got 'void'"),
     ("match-shadowed", "f(b bool) uint uses panic: return match b { true: trap(), false { trap = || {}; trap() } }\n", "E116", "got 'void'"),
     ("match-effect", "f(b bool) uint: return match b { true: trap(), false: exit(29) }\n", "E105", "undeclared effect(s): io panic"),
+    ("nested-return-void-arm", "wait() {}\nf(b bool) uint: return if b { return 4 } else { wait() }\n", "E116", "got 'void'"),
+    ("nested-return-partial-match", "f(b bool) uint: return match b { true: return 4 }\n", "E116", "got 'void'"),
+    ("nested-return-missing-value", "f(b bool) uint: return if b { return } else { return 4 }\n", "E116", "missing return value"),
+    ("discarded-shadowed", "f(b bool) uint uses panic: return if b { _=trap() } else { trap=|| {}; _=trap() }\n", "E116", "got 'void'"),
+    ("discarded-partial-match", "f(b bool) uint uses panic: return match b { true: _=trap() }\n", "E116", "got 'void'"),
+    ("discarded-catch-fallthrough", """ping(ok bool) !bad:
+ if !ok: fail bad
+read(ok bool) uint uses io:
+ return trust { _=ping(ok) !bad: exit(17) }
+""", "E116", "got 'void'"),
+    ("discarded-unmatched-enum", """enum Side: Left, Right
+read(s Side) uint uses io:
+ return trust { _=match s { .Left: exit(17), .Right: exit(19) } }
+main() uint uses io mem: read(7 as Side)
+""", "E116", "got 'void'"),
 )
 TRAP_RETURN = """struct Pair: a, b uint
 read(stop bool) ?Pair uses panic:

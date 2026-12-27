@@ -7,30 +7,34 @@ pkg coalesce_operand_exits(sm *Sema,id uint) bool uses alloc:
  // Match lowering can leave a result join even when all arms terminate.
  (sm.ctx.exprs[id].kind in EK_CALL,EK_IF)&&_operand_exits(sm,id,false)
 
-_operand_exits(sm *Sema,id uint,allow_match bool) bool uses alloc:
+_operand_exits(sm *Sema,id uint,for_return bool) bool uses alloc:
  ex=sm.ctx.exprs[id]
  if ex.kind==EK_CALL: return safety_util.expr_exits(sm,id,false)
- if ex.kind==EK_IF: return _if_exits(sm,ex.a,allow_match)
- if allow_match&&ex.kind==EK_MATCH: return _match_exits(sm,ex.a,ex.b,ex.c)
- if ex.kind==EK_TRUST: return _block_exits(sm,ex.a,ex.b,allow_match)
+ if ex.kind==EK_IF: return _if_exits(sm,ex.a,for_return)
+ if for_return&&ex.kind==EK_MATCH: return _match_exits(sm,ex.a,ex.b,ex.c)
+ if ex.kind==EK_TRUST: return _block_exits(sm,ex.a,ex.b,for_return)
  false
 
-_block_exits(sm *Sema,start,count uint,allow_match bool) bool uses alloc:
+_block_exits(sm *Sema,start,count uint,for_return bool) bool uses alloc:
  for i..count:
   st=sm.ctx.stmts[sm.ctx.ids[start+i]]
-  if st.kind==SK_EXPR&&_operand_exits(sm,st.a,allow_match): return true
-  if st.kind==SK_IF&&_if_exits(sm,st.a,allow_match): return true
-  if allow_match&&st.kind==SK_MATCH&&_match_exits(sm,st.a,st.b,st.c): return true
-  if st.kind==SK_TRUST&&_block_exits(sm,st.a,st.b,allow_match): return true
+  if for_return&&(st.kind in SK_RETURN,SK_FAIL): return true
+  if st.kind==SK_EXPR&&_operand_exits(sm,st.a,for_return): return true
+  if for_return&&st.kind==SK_ASSIGN&&st.b==AO_SET:
+   target=sm.ctx.exprs[st.a]
+   if target.kind==EK_IDENT&&target.s=="_"&&_operand_exits(sm,st.c,for_return): return true
+  if st.kind==SK_IF&&_if_exits(sm,st.a,for_return): return true
+  if for_return&&st.kind==SK_MATCH&&_match_exits(sm,st.a,st.b,st.c): return true
+  if st.kind==SK_TRUST&&_block_exits(sm,st.a,st.b,for_return): return true
  false
 
-_if_exits(sm *Sema,id uint,allow_match bool) bool uses alloc:
+_if_exits(sm *Sema,id uint,for_return bool) bool uses alloc:
  d=sm.ctx.ifs[id]
- if d.eb_n==0||!_block_exits(sm,d.th_s,d.th_n,allow_match): return false
+ if d.eb_n==0||!_block_exits(sm,d.th_s,d.th_n,for_return): return false
  for i..d.el_n:
   el=sm.ctx.elifs[d.el_s+i]
-  if !_block_exits(sm,el.b_s,el.b_n,allow_match): return false
- _block_exits(sm,d.eb_s,d.eb_n,allow_match)
+  if !_block_exits(sm,el.b_s,el.b_n,for_return): return false
+ _block_exits(sm,d.eb_s,d.eb_n,for_return)
 
 _match_exits(sm *Sema,scrut,start,count uint) bool:
  ty=sm.einfo[scrut].ty
