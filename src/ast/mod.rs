@@ -6,6 +6,7 @@ pub use ops::{AssignOp, BinOp, UnOp};
 
 use crate::span::{FileId, Span};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);
@@ -18,7 +19,7 @@ pub struct Arena {
     pub exprs: Vec<(Expr, Span)>,
     pub stmts: Vec<(Stmt, Span)>,
     pub has_payload_type: bool,
-    pub callable_sites: Vec<(Span, Option<Box<ErrSetExpr>>)>,
+    pub callable_sites: Vec<(Span, Option<Arc<ErrSetExpr>>)>,
     pub fail_payloads: std::collections::HashMap<StmtId, ExprId>,
     pub(crate) guard_exits: std::collections::HashMap<StmtId, Span>,
 }
@@ -236,9 +237,9 @@ pub enum TypeExpr {
     /// Fixed array with an integer, a constant name or a layout/length property.
     Array { inner: Box<TypeExpr>, len: ArrayLen },
     Opt(Box<TypeExpr>),
-    FnPtr { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>, fallible: bool, err_set: Option<Box<ErrSetExpr>> },
+    FnPtr { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>, fallible: bool, err_set: Option<Arc<ErrSetExpr>> },
     Closure { owned: bool, fallible: bool, params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>,
-        effects: Vec<String>, err_set: Option<Box<ErrSetExpr>> },
+        effects: Vec<String>, err_set: Option<Arc<ErrSetExpr>> },
     Tuple(Vec<TypeExpr>),
     Void,
 }

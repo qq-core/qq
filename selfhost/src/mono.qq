@@ -19,7 +19,7 @@ _ty_mono_ok(sm const *Sema, ty, d uint, budget *uint) bool:
  if k == K_FNPTR || k == K_CLOSURE:
   if t.flag:
    if c=borrowed_call.contract(sm,ty):
-    for i..c.n: if !_ty_mono_ok(sm,NO,d+1,budget): return false
+    for i..c.n: if !_ty_mono_ok(sm,err_payload.ty(sm,c.start+i),d+1,budget): return false
   rt = if k == K_CLOSURE: clos_ret(t) else: t.c
   if !_ty_mono_ok(sm, rt, d + 1, budget): return false
   for i..t.b { if !_ty_mono_ok(sm, sm.tids[t.a + i], d + 1, budget) { return false } }

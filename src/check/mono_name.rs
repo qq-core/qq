@@ -91,7 +91,7 @@ fn mangle_ty(types: &TypeArena, ty: TyId, out: &mut String) {
         Ty::Enum(eid) => push_name(out, &types.enums[eid.0 as usize].name),
         Ty::Iface(iid) => push_name(out, &types.ifaces[iid.0 as usize].name),
         Ty::FnPtr { params, ret, errors } => {
-            mangle_errors(out, errors.as_deref());
+            mangle_errors(types, out, errors.as_deref());
             push(out, "fn");
             for &p in params {
                 push(out, "_");
@@ -106,7 +106,7 @@ fn mangle_ty(types: &TypeArena, ty: TyId, out: &mut String) {
             effects,
             errors,
         } => {
-            mangle_errors(out, errors.as_deref());
+            mangle_errors(types, out, errors.as_deref());
             push(out, &format!("cl{}_", effects.0));
             for &p in params {
                 mangle_ty(types, p, out);
@@ -301,10 +301,18 @@ fn hash_ty(types: &TypeArena, modules: &[Module], ty: TyId, h: &mut Hasher) {
     }
 }
 
-fn mangle_errors(out: &mut String, errors: Option<&CallableErrors>) {
-    if let Some(tags) = errors.and_then(CallableErrors::bare_tags) {
+fn mangle_errors(types: &TypeArena, out: &mut String, errors: Option<&CallableErrors>) {
+    if let Some(tags) = errors.and_then(CallableErrors::closed_tags) {
         push(out, &format!("ce{}_", tags.iter().len()));
-        for tag in tags { push(out, &format!("{}_", tag.len())); push_name(out, tag); }
+        for tag in tags {
+            push(out, &format!("{}_", tag.len()));
+            push_name(out, tag);
+            if let Some(ty) = tags.payload(tag) {
+                push(out, "_p");
+                mangle_ty(types, ty, out);
+                push_char(out, '_');
+            }
+        }
     }
 }
 

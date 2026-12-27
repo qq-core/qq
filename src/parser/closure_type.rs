@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::ast::{ErrSetExpr, TypeExpr};
 
 use super::{Parser, TokKind};
@@ -16,8 +17,8 @@ impl Parser<'_> {
         let fallible = !return_position && !self.pending_gt && self.eat(&TokKind::Bang);
         let err_set = if fallible {
             let set = self.parse_closure_err_set();
-            // Keep bare aliases for uninstantiated declarations. Payloads have their own gate.
-            self.arena.callable_sites.push((token.span, set.as_ref().filter(|s| s.payloads.is_empty()).cloned()));
+            // Share the parsed set with the site check, including nested generic payloads.
+            self.arena.callable_sites.push((token.span, set.clone()));
             set
         } else { None };
         let TokKind::Ident(kind) = token.kind else { return TypeExpr::FnPtr { params, ret, fallible, err_set } };
@@ -26,12 +27,12 @@ impl Parser<'_> {
         TypeExpr::Closure { owned, params, ret, effects, fallible, err_set }
     }
 
-    fn parse_closure_err_set(&mut self) -> Option<Box<ErrSetExpr>> {
+    fn parse_closure_err_set(&mut self) -> Option<Arc<ErrSetExpr>> {
         if self.at(&TokKind::LBrace) && self.peek(1).kind == TokKind::RBrace {
             self.bump();
             self.bump();
-            return Some(Box::default());
+            return Some(Arc::default());
         }
-        self.starts_err_set().then(|| Box::new(self.parse_error_terms(true)))
+        self.starts_err_set().then(|| Arc::new(self.parse_error_terms(true)))
     }
 }

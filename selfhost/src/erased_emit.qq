@@ -35,26 +35,54 @@ _success(sm *Sema, lid, ty, ret uint) uint uses alloc:
  sm.if_var.push(lid+1); sm.if_ty.push(ret)
  _stmt(sm,Stmt{kind=SK_IF a=ix})
 
-_unpack(sm *Sema, fid, call uint) uses alloc:
- f=sm.fns[fid]; ty=sm.einfo[call].ty; lid=f.par_n
- empty=f.ret==T_VOID
- // A field can resolve its signature before the returned record has a layout.
- if !empty: tuple_chk.layout_record(sm,sm.tys[ty].a)
- sm.fns[fid].nlocals=lid+(if empty: 1 else: 2)
- init=_decl(sm,lid,call)
- ok=if empty: NO else: _success(sm,lid,ty,f.ret)
- start=sm.ctx.ids.len; sm.ctx.ids.push(init)
- if ok!=NO: sm.ctx.ids.push(ok)
+// A present payload selects its type. Test ordinals only to distinguish
+// tags of that type, or to distinguish a bare tag from void success.
+_failures(sm *Sema,f FnInfo,ty,t,out,lid,status uint) uses alloc:
+ n=0
+ for i..f.err_n: if err_payload.ty(sm,f.err_s+i)==t: n++
  for i..f.err_n:
+  if err_payload.ty(sm,f.err_s+i)!=t: continue
   tag=sm.strs[f.err_s+i]
-  if !empty && i+1==f.err_n:
-   last=_stmt(sm,Stmt{kind=SK_FAIL a=NO s=tag}); sm.ctx.ids.push(last)
+  value=if t==NO: NO else: typed.local(sm,lid,t,"payload")
+  n--
+  if n==0&&(t!=NO||status!=0):
+   last=_stmt(sm,Stmt{kind=SK_FAIL a=value s=tag})
+   sm.ctx.ids.push(last)
    break
-  status=if empty: typed.local(sm,lid,ty,"r") else: _part(sm,lid,ty,1)
-  code=typed.integer(sm,i+1,T_U64)
-  cond=typed.binary(sm,BO_NE,status,code,T_BOOL)
-  guard=_stmt(sm,Stmt{kind=SK_GUARD a=cond b=GK_FAIL c=NO s=tag})
+  code=if ty==T_U64: typed.local(sm,out,ty,"r") else: _part(sm,out,ty,status)
+  ordinal=typed.integer(sm,i+1,T_U64)
+  cond=typed.binary(sm,BO_NE,code,ordinal,T_BOOL)
+  guard=_stmt(sm,Stmt{kind=SK_GUARD a=cond b=GK_FAIL c=value s=tag})
   sm.ctx.ids.push(guard)
+
+_unpack(sm *Sema, fid, call uint) uses alloc:
+ f=sm.fns[fid];ty=sm.einfo[call].ty
+ // Lowering appends payload destinations after the visible parameters.
+ lid=f.par_n+err_runtime.reserved(sm,f)
+ status=if f.ret==T_VOID: 0 else: 1
+ // A field can resolve its signature before the returned record has a layout.
+ if ty!=T_U64: tuple_chk.layout_record(sm,sm.tys[ty].a)
+ init=_decl(sm,lid,call)
+ ok=if status==0: NO else: _success(sm,lid,ty,f.ret)
+ next=lid+1+status
+ use branches=Vec<uint>{}
+ if sm.err_schema.len!=0:
+  for i..f.err_n:
+   t=err_payload.slot_type(sm,f.err_s+i)
+   if t==NO: continue
+   bs=sm.ctx.ids.len
+   _failures(sm,f,ty,t,lid,next,status)
+   cond=_part(sm,lid,ty,status+1+branches.len)
+   ix=sm.ctx.ifs.len
+   sm.ctx.ifs.push(IfData{=cond bind="payload" has_bind=true th_s=bs th_n=sm.ctx.ids.len-bs})
+   sm.if_var.push(next);sm.if_ty.push(t);next++
+   stmt=_stmt(sm,Stmt{kind=SK_IF a=ix})
+   branches.push(stmt)
+ sm.fns[fid].nlocals=next
+ start=sm.ctx.ids.len; sm.ctx.ids.push(init)
+ for branch in branches: sm.ctx.ids.push(branch)
+ if ok!=NO: sm.ctx.ids.push(ok)
+ _failures(sm,f,ty,NO,lid,NO,status)
  sm.fns[fid].body_s=start; sm.fns[fid].body_n=sm.ctx.ids.len-start
 
 _dispatch(sm *Sema, fid, slot uint) uses alloc:
@@ -67,31 +95,47 @@ _dispatch(sm *Sema, fid, slot uint) uses alloc:
  if f.fallible: _unpack(sm,fid,tail)
  else: _finish(sm,fid,sm.ctx.ids.len,tail)
 
-_result(sm *Sema, ty, value, code uint) uint uses alloc:
- status=typed.integer(sm,code,T_U64)
- if ty==T_U64: return status
- payload=value
- if payload==NO:
-  ot=sm.sfields[sm.structs[sm.tys[ty].a].f_s].ty
-  payload=sm.add_typed_expr(Expr{kind=EK_NONE},ExprInfo{ty=ot rk=RK_OPT_NONE iface_impl=NO})
+_result(sm *Sema,ty,status,code,active,value uint) uint uses alloc:
+ ordinal=typed.integer(sm,code,T_U64)
+ if ty==T_U64: return ordinal
+ si=sm.structs[sm.tys[ty].a]
  first=sm.ctx.lfields.len
- sm.ctx.lfields.push(LitField{val=payload}); sm.ctx.lfields.push(LitField{val=status})
- sm.add_typed_expr(Expr{kind=EK_STRUCT a=NO b=first c=2},ExprInfo{=ty ord_n=2 iface_impl=NO})
+ for i..si.f_n:
+  v=NO
+  if i==status: v=ordinal
+  elif i==active: v=value
+  else:
+   ot=sm.sfields[si.f_s+i].ty
+   v=sm.add_typed_expr(Expr{kind=EK_NONE},ExprInfo{ty=ot rk=RK_OPT_NONE iface_impl=NO})
+  sm.ctx.lfields.push(LitField{val=v})
+ sm.add_typed_expr(Expr{kind=EK_STRUCT a=NO b=first c=si.f_n},ExprInfo{=ty ord_n=si.f_n iface_impl=NO})
 
-// A failing call leaves the result absent. Return from each handler before constructing success.
-_catch(sm *Sema, method FnInfo, call, ty uint, contract erased.Contract) uint uses alloc:
+// Catch only the concrete target's tags. Use the wider contract's ordinals
+// and payload slots so every adapter returns the same layout.
+_catch(sm *Sema,fid uint,method FnInfo,call,ty,status uint,contract erased.Contract) uint uses alloc:
  if !method.fallible: return call
  sm.einfo[call].fallible=true; sm.einfo[call].err_s=method.err_s; sm.einfo[call].err_n=method.err_n
  first=sm.ctx.carms.len
+ j=0
  for i..contract.n:
+  if j==method.err_n: break
   tag=sm.strs[contract.start+i]
-  failure=_result(sm,ty,NO,i+1)
+  if sm.strs[method.err_s+j]!=tag: continue
+  j++
+  t=err_payload.ty(sm,contract.start+i)
+  slot=NO;value=NO;lid=NO
+  if t!=NO:
+   lid=sm.fns[fid].nlocals;sm.fns[fid].nlocals++
+   value=typed.local(sm,lid,t,"payload")
+   slot=status+err_payload.ordinal(sm,contract.start,contract.n,t)
+  failure=_result(sm,ty,status,i+1,slot,value)
   ret=_stmt(sm,Stmt{kind=SK_RETURN a=failure})
   ts=sm.ctx.strs.len; sm.ctx.strs.push(tag)
   bs=sm.ctx.ids.len; sm.ctx.ids.push(ret)
-  sm.ctx.carms.push(CatchArm{tag_s=ts tag_n=1 b_s=bs b_n=1})
+  sm.ctx.carms.push(CatchArm{tag_s=ts tag_n=1 b_s=bs b_n=1 is_payload=t!=NO bind=if t==NO: "" else: "payload"})
+  sm.carm_var.push(lid);sm.carm_es.push(0);sm.carm_en.push(0)
  sm.sync_tables()
- sm.add_typed_expr(Expr{kind=EK_CATCH a=call b=first c=contract.n},ExprInfo{ty=method.ret iface_impl=NO})
+ sm.add_typed_expr(Expr{kind=EK_CATCH a=call b=first c=j},ExprInfo{ty=method.ret iface_impl=NO})
 
 _invoke(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
  f=sm.fns[a.invoke]; method=sm.fns[a.target]
@@ -106,16 +150,17 @@ _invoke(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
 
 _pack_call(sm *Sema, fid uint, method FnInfo, call uint, contract erased.Contract) uses alloc:
  f=sm.fns[fid]
- expr=_catch(sm,method,call,f.ret,contract)
+ status=if method.ret==T_VOID: 0 else: 1
+ sm.fns[fid].nlocals=f.par_n+status
+ expr=_catch(sm,fid,method,call,f.ret,status,contract)
  start=sm.ctx.ids.len
  value=NO
  if method.ret==T_VOID:
   run=typed.expr_stmt(sm,expr); sm.ctx.ids.push(run)
  else:
   init=_decl(sm,f.par_n,expr); sm.ctx.ids.push(init)
-  sm.fns[fid].nlocals=f.par_n+1
   value=typed.local(sm,f.par_n,method.ret,"r")
- tail=_result(sm,f.ret,value,0)
+ tail=_result(sm,f.ret,status,0,0,value)
  _finish(sm,fid,start,tail)
 
 _destroy(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
@@ -215,7 +260,7 @@ pkg finish_callbacks(sm *Sema) uses alloc mem:
  for i..sm.erased.borrowed.packs.len:
   p=sm.erased.borrowed.packs[i]; target=sm.fns[p.target]
   if c=borrowed_call.contract(sm,p.ty):
-   result=borrowed_call.outcome(sm,p.ty); sm.fns[p.thunk].ret=result
+   result=borrowed_call.outcome(sm,p.ty,c);sm.fns[p.thunk].ret=result
    _pack_call(sm,p.thunk,target,p.call,c)
  for i..sm.erased.borrowed.adapters.len:
   a=sm.erased.borrowed.adapters[i]

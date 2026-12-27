@@ -180,7 +180,7 @@ check_call(fc *chk.FnCtx,id uint,ex Expr,fid uint) uint uses alloc mem io:
 
 _check_fallible_call(fc *chk.FnCtx,ex Expr,fid uint) uint uses alloc mem io:
  sm=fc.sm; f=sm.fns[fid]
- if fc.report: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"fallible OwnedFn calls require an error-aware invoke ABI")
+ if fc.report: _=borrowed_call.invalid(sm,SourceLoc{ex.file ex.line ex.col},true)
  ccall.check_packed_recv(fc,ex.a,ex)
  if fc.report && ex.ival!=f.par_n: coll.arg_count(sm.ctx,ex,"closure",f.par_n)
  for i..ex.ival:

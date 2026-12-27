@@ -97,10 +97,16 @@ _thread_type(sm *Sema, ty, mode uint, seen *Vec<uint>, issue *ThreadIssue) bool 
  if mode >= 2 && safety_flags.close_uses_state(sm, ty):
   return issue.typed(ty,"'","' has a 'close()' method with 'uses state' and cannot run across threads (synchronize global state with atomics or a mutex)")
  if k == K_FNPTR:
-  if mode > 0 && safety_flags.fnptr_uses_state(sm, ty):
+  if mode == 0: return false
+  if safety_flags.fnptr_uses_state(sm, ty):
    return issue.typed(ty,"'","' may access mutable global state ('uses state') across threads")
-  if mode < 2 || !_thread_type(sm,t.c,2,seen,issue): return false
-  return issue.at_field(NO)
+  if mode >= 2 && _thread_type(sm,t.c,2,seen,issue): return issue.at_field(NO)
+  // A local channel can carry an error payload that later crosses a worker boundary.
+  if c=borrowed_call.contract(sm,ty):
+   for i..c.n:
+    result=err_payload.slot_type(sm,c.start+i)
+    if _thread_type(sm,result,2,seen,issue): return issue.at_field(NO)
+  return false
  if k in K_PTR,K_OPT,K_SLICE,K_ARRAY: return _thread_type(sm,t.a,mode,seen,issue)
  if k == K_STRUCT:
   inv = owned.invoke(sm, t.a)

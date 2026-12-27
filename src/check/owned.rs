@@ -162,7 +162,7 @@ impl Checker<'_> {
         }
         if self.types.erased_errors(ty).is_some() && self.invoke_errors(ty).is_none() {
             if ctx.report {
-                self.diags.error("E116", site.span, "fallible OwnedFn calls require an error-aware invoke ABI");
+                self.diags.error("E116", site.span, super::borrowed_call::INVALID_CONTRACT);
             }
             self.check_packed_recv(site.arena, ctx, site.callee, site.span);
             let sig = self.types.erased_signature(ty).expect("fallible erased signature");

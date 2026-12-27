@@ -474,14 +474,13 @@ impl Checker<'_> {
                     for (p, &a) in args.iter().zip(aa) { self.match_type_expr(tparams, p, a, out); }
                 }
             }
-            (TypeExpr::FnPtr { params: pp, ret: pr, .. }, Ty::FnPtr { params: ap, ret: ar, .. })
-            | (TypeExpr::Closure { params: pp, ret: pr, .. }, Ty::Closure { params: ap, ret: ar, .. })
-            | (TypeExpr::Closure { params: pp, ret: pr, owned: false, .. }, Ty::FnPtr { params: ap, ret: ar, .. }) => {
-                for (p, &a) in pp.iter().zip(ap) { self.match_type_expr(tparams, p, a, out); }
-                if let Some(r) = pr { self.match_type_expr(tparams, r, *ar, out); }
-                if let TypeExpr::Closure { owned: true, err_set: Some(pattern), .. } = pat
-                    && let Some(CallableErrors::Closed(errors)) = self.types.erased_errors(concrete)
-                {
+            (TypeExpr::FnPtr { params, ret, err_set, .. }, Ty::FnPtr { params: pp, ret: r, .. })
+            | (TypeExpr::Closure { params, ret, err_set, .. }, Ty::Closure { params: pp, ret: r, .. })
+            | (TypeExpr::Closure { params, ret, err_set, owned: false, .. }, Ty::FnPtr { params: pp, ret: r, .. }) => {
+                for (p, &a) in params.iter().zip(pp) { self.match_type_expr(tparams, p, a, out); }
+                if let Some(p) = ret { self.match_type_expr(tparams, p, *r, out); }
+                let owned = || self.types.erased_errors(concrete)?.closed_tags();
+                if let Some(pattern) = err_set && let Some(errors) = self.callback_tags(concrete).or_else(owned) {
                     for (slot, payload, _) in &pattern.payloads {
                         if let Some(tag) = pattern.add.get(*slot) && let Some(ty) = errors.payload(tag) {
                             self.match_type_expr(tparams, payload, ty, out);

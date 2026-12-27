@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 import tempfile
 
-from callable_execution import borrowed, diagnostics, pointers, run
+from callable_execution import borrowed, diagnostics, pointers, run, typed
 from test_queued_qq_fixtures import check as check_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
-ABI = "error-aware invoke ABI"
-CALLABLE_GATE = "callback error sets must resolve to one or more bare tags"
+INVALID = "fallible callback requires a resolved, nonempty set of error tags"
+CALLABLE_GATE = "callback error sets must resolve to one or more tags"
 
 SIGNATURES = """type Read=retry|timeout(uint)
 open(f OwnedFn() uint!) uses alloc: _=f
@@ -29,11 +29,11 @@ braced() OwnedFn() uint!{ fail outer }
 """
 
 REJECTIONS = (
-    ("cannot construct", ABI, "make() (OwnedFn() uint!timeout(uint)) uses alloc: move || { 1 }"),
-    ("cannot construct in a surviving arm", ABI, """make(stop bool) (OwnedFn() uint!timeout(uint))!stop uses alloc:
+    ("cannot construct", INVALID, "make() (OwnedFn() uint!{}) uses alloc: move || { 1 }"),
+    ("cannot construct in a surviving arm", INVALID, """make(stop bool) (OwnedFn() uint!{})!stop uses alloc:
  if stop: fail stop
  else: move || { 1 }"""),
-    ("cannot invoke", ABI, "invoke(f OwnedFn() uint!timeout(uint)) uint uses alloc: f()"),
+    ("cannot invoke", INVALID, "invoke(f OwnedFn() uint!{}) uint uses alloc: f()"),
     ("open versus empty", "OwnedFn", "use_it(f OwnedFn() uint!{}) uses alloc: _=f\nfwd(f OwnedFn() uint!) uses alloc: use_it(f)"),
     ("different payload types", "OwnedFn",
      "use_it(f OwnedFn() uint!bad(byte)) uses alloc: _=f\nfwd(f OwnedFn() uint!bad(uint)) uses alloc: use_it(f)"),
@@ -185,21 +185,21 @@ def nominal_mismatches(compilers, source):
 
 
 def rejected_operand_diagnostics(compilers, source):
-    abi_error = ("E116", 3, 2, f"fallible OwnedFn calls require an {ABI}")
+    invalid = ("E116", 3, 2, INVALID)
     for program, operand_error in (
         ('''later() uint: 1
-reject(cb OwnedFn(str,uint) uint!bad(byte), n uint) uint uses alloc mem:
+reject(cb OwnedFn(str,uint) uint!, n uint) uint uses alloc mem:
  cb(f"{n}", later())
 ''', ("E116", 3, 5, "type mismatch: expected 'str', got 'Buf' (bind the buffer as b and pass b.as_str())")),
-        ('''keep(cb OwnedFn(uint) uint!bad(byte)) (OwnedFn(uint) uint!bad(byte)) uses alloc: cb
-reject(cb OwnedFn(uint) uint!bad(byte)) uint uses alloc:
+        ('''keep(cb OwnedFn(uint) uint!) (OwnedFn(uint) uint!) uses alloc: cb
+reject(cb OwnedFn(uint) uint!) uint uses alloc:
  keep(cb)(true)
 ''', ("E116", 3, 11, "type mismatch: expected 'uint', got 'bool'")),
     ):
         source.write_text(program, encoding="utf-8")
         for exe in compilers:
             errors = diagnostics(exe, source)
-            assert errors == [abi_error, operand_error], (exe, errors)
+            assert errors == [invalid, operand_error], (exe, errors)
 
 
 def run_closed(compilers, source):
@@ -261,7 +261,7 @@ def doc_gates(qq, source):
     for suffix, issue in (
         ("!missing", None),
         ("!", CALLABLE_GATE),
-        ("!missing(uint)", CALLABLE_GATE),
+        ("!missing(uint)", None),
     ):
         source.write_text(f"""/// ```qq test
 /// _unused<T>(f OwnedFn() uint{suffix}, x T) uses alloc: _=f
@@ -281,10 +281,10 @@ anchor(): return
 
 def gates(compilers, source):
     for suffix in (
-        "!", "!{}", "!Read-retry-timeout", "!unknown.Read|other", "!Read-unknown.Slow", "!timeout(uint)", "!Status",
+        "!", "!{}", "!Read-retry-timeout", "!unknown.Read|other", "!Read-unknown.Slow",
+        "!timeout(T)-timeout", "!timeout(T)|unknown.Read",
     ):
-        aliases = "type Status=timeout(uint)" if suffix == "!Status" else "type Read=retry|timeout"
-        source.write_text(f"""{aliases}
+        source.write_text(f"""type Read=retry|timeout
 _unused<T>(f OwnedFn() uint{suffix}, x T) uses alloc: _=f
 main(): return
 test "infallible body": assert(true)
@@ -296,8 +296,15 @@ test "infallible body": assert(true)
                 assert CALLABLE_GATE in out.stdout + out.stderr, (exe, suffix, args, out.stdout, out.stderr)
     source.with_name("errors.qq").write_text("type Read=retry|timeout\ntype Slow=timeout\n", encoding="utf-8")
     source.write_text("""import errors as p
+type Status=timeout(uint)
 struct Reader: call OwnedFn(uint) uint!p.Read-p.Slow
 _unused<T>(f OwnedFn() uint!p.Read-p.Slow, x T) uses alloc: _=f
+_generic<T>(f OwnedFn() uint!timeout(T), g fn() uint!timeout(T), h Fn() uint!timeout(T)) uses alloc:
+ _=f
+ _=g
+ _=h
+recover(f OwnedFn(uint) uint!timeout(uint), x uint) uint uses alloc:
+ f(x) catch timeout(n): n
 make() (OwnedFn() uint) uses alloc: move || { 1 }
 read(n uint) uint!bad(uint): fail bad(n)
 main() uint uses alloc:
@@ -306,7 +313,8 @@ main() uint uses alloc:
  miss=r.call(0) !retry: 9
  hit=r.call(20) !retry: 0
  value=read(12) catch bad(v): v
- f()+miss+hit+value-43
+ expired OwnedFn(uint) uint!Status=move |n| { fail timeout(n) }
+ f()+miss+hit+value+recover(expired,7)-50
 """, encoding="utf-8")
     for exe in compilers:
         for target in ("interp", "native"):
@@ -342,6 +350,7 @@ def main():
         rejected_operand_diagnostics(compilers, source)
         borrowed(compilers, source)
         pointers(compilers, source)
+        typed(compilers, source)
         run_closed(compilers, source)
         gates(compilers, source)
         committed_sites(compilers)

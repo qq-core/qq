@@ -1,7 +1,8 @@
+use std::sync::Arc;
 use super::{collect::Checker, fx::FxMap, *};
 
-fn map_err_payload_types(es: &ErrSetExpr, mut map: impl FnMut(&TypeExpr) -> TypeExpr) -> Box<ErrSetExpr> {
-    Box::new(ErrSetExpr {
+fn map_err_payload_types(es: &ErrSetExpr, mut map: impl FnMut(&TypeExpr) -> TypeExpr) -> Arc<ErrSetExpr> {
+    Arc::new(ErrSetExpr {
         add: es.add.clone(),
         payloads: es.payloads.iter().map(|(i, ty, span)| (*i, map(ty), *span)).collect(),
         sub: es.sub.clone(),

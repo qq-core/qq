@@ -114,13 +114,21 @@ impl Checker<'_> {
             return Some(ThreadIssue::Text(format!("'{}' has a 'close()' method with 'uses state' and cannot run across threads (synchronize global state with atomics or a mutex)", self.diagnostic_type(ty))));
         }
         match *self.types.get(ty) {
-            Ty::FnPtr { ret, .. } => {
-                if mode > 0 && self.fnptr_uses_state(ty) {
+            Ty::FnPtr { ret, ref errors, .. } if mode > 0 => {
+                if self.fnptr_uses_state(ty) {
                     return Some(ThreadIssue::Text(format!(
                         "'{}' may access mutable global state ('uses state') across threads", self.diagnostic_type(ty)
                     )));
                 }
-                if mode >= 2 { self.thread_issue(ret, 2, seen).map(|issue| issue.at_field(None)) } else { None }
+                if mode >= 2 {
+                    return CallableErrors::result_types(ret, errors.as_deref())
+                        .find_map(|result| self.thread_issue(result, 2, seen))
+                        .map(|issue| issue.at_field(None));
+                }
+                // A local channel can carry an error payload that later crosses a worker boundary.
+                errors.as_deref().into_iter().flat_map(CallableErrors::payload_types)
+                    .find_map(|result| self.thread_issue(result, 2, seen))
+                    .map(|issue| issue.at_field(None))
             }
             Ty::Ptr { inner, .. } | Ty::Opt(inner) | Ty::Slice { inner, .. } | Ty::Array { inner, .. } =>
                 self.thread_issue(inner, mode, seen),

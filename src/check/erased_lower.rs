@@ -45,7 +45,7 @@ impl Checker<'_> {
                 continue;
             }
             if f.fallible { self.set_expr_err(call, f.errs.clone()); }
-            let raw = self.callback_result(ret, span);
+            let raw = self.callback_result(ret, &tags, span);
             self.fns[fid.0 as usize].ret = raw;
             self.fn_bodies[fid.0 as usize].4.clear();
             Body { ck: self, arena, fid, span }.pack_result(call, ret, &tags);
@@ -182,25 +182,40 @@ impl Body<'_, '_> {
         self.ck.stmt_var_ty.insert(id, ty);
     }
 
-    fn outcome(&mut self, result: TyId, value: Option<ExprId>, status: usize) -> ExprId {
-        let code = self.expr(Expr::Int(status as u64), self.ck.types.u64_, None);
+    // Only one value is live. Every other optional field is absent, including
+    // the success field on failure and all payload fields on success.
+    fn outcome(&mut self, result: TyId, status: usize, code: usize, active: Option<(usize, ExprId)>) -> ExprId {
+        let code = self.expr(Expr::Int(code as u64), self.ck.types.u64_, None);
         let Ty::Struct(sid) = *self.ck.types.get(result) else { return code };
-        let opt = self.ck.types.structs[sid.0 as usize].fields[0].ty;
-        let value = value.unwrap_or_else(|| self.expr(Expr::None, opt, Some(ExprRes::None)));
-        let fields = [value, code].into_iter().map(|value| LitField { name: None, name_start: 0, value }).collect();
+        let n = self.ck.types.structs[sid.0 as usize].fields.len();
+        let fields = (0..n).map(|i| {
+            let ty = self.ck.types.structs[sid.0 as usize].fields[i].ty;
+            let value = if i == status { code }
+                else if let Some((slot, expr)) = active && slot == i { expr }
+                else { self.expr(Expr::None, ty, Some(ExprRes::None)) };
+            LitField { name: None, name_start: 0, value }
+        }).collect();
         self.expr(Expr::StructLit { ty: None, fields }, result, None)
     }
 
-    // Ordinals are private to this signature. Success moves the result once.
-    // An error returns immediately, without constructing a success value.
+    // Ordinals are private to this signature. A handler returns immediately
+    // so an owning payload moves exactly once into the adapter result.
     fn pack_result(&mut self, call: ExprId, ret: TyId, errors: &ErrSet) {
         let result = self.ck.fns[self.fid.0 as usize].ret;
+        let status = usize::from(ret != self.ck.types.void);
         let resolved = if self.ck.expr_has_err[call.0 as usize] {
+            let payloads = errors.payload_types();
             let mut arms = Vec::new();
             for (i, tag) in errors.iter().enumerate() {
-                let value = self.outcome(result, None, i + 1);
+                if !self.ck.expr_err[&call].contains(tag) { continue; }
+                let active = errors.payload(tag).map(|ty| {
+                    let slot = status + 1 + payloads.iter().position(|&p| p == ty).unwrap();
+                    (slot, self.local("payload".into(), ty))
+                });
+                let value = self.outcome(result, status, i + 1, active);
                 let exit = self.arena.stmt(Stmt::Return(Some(value)), self.span);
-                arms.push(CatchArm { tags: vec![tag.clone()], bind: None, is_payload: false, body: vec![exit] });
+                let bind = active.map(|_| "payload".to_owned());
+                arms.push(CatchArm { tags: vec![tag.clone()], is_payload: bind.is_some(), bind, body: vec![exit] });
             }
             self.expr(Expr::Catch { inner: call, arms, propagate: false }, ret, None)
         } else { call };
@@ -209,9 +224,9 @@ impl Body<'_, '_> {
             None
         } else {
             self.bind("value", ret, resolved);
-            Some(self.local("value".into(), ret))
+            Some((0, self.local("value".into(), ret)))
         };
-        let value = self.outcome(result, value, 0);
+        let value = self.outcome(result, status, 0, value);
         self.stmt(Stmt::Expr(value));
     }
 
@@ -222,6 +237,30 @@ impl Body<'_, '_> {
         self.expr(Expr::Field { base, name: field.name.clone() }, field.ty, Some(ExprRes::FieldAccess(sid, slot)))
     }
 
+    // Tags with the same payload type share a field and use the ordinal to
+    // select a tag. A bare tag has no field to test in a void function.
+    fn failure_group(&mut self, result: TyId, errors: &ErrSet, ty: Option<TyId>, status: usize) -> Vec<StmtId> {
+        let mut tags = errors.iter().enumerate().filter(|(_, tag)| errors.payload(tag) == ty).peekable();
+        let mut body = Vec::new();
+        while let Some((i, tag)) = tags.next() {
+            let action = if (ty.is_some() || status != 0) && tags.peek().is_none() {
+                Stmt::Fail(tag.clone())
+            } else {
+                let lhs = self.part(result, status);
+                let rhs = self.expr(Expr::Int(i as u64 + 1), self.ck.types.u64_, None);
+                let cond = self.expr(Expr::Binary { op: BinOp::Ne, lhs, rhs }, self.ck.types.bool_, None);
+                Stmt::Guard { cond, action: GuardAction::Fail(tag.clone()) }
+            };
+            let id = self.arena.stmt(action, self.span);
+            if let Some(ty) = ty {
+                let payload = self.local("payload".into(), ty);
+                self.arena.fail_payloads.insert(id, payload);
+            }
+            body.push(id);
+        }
+        body
+    }
+
     fn unpack_result(&mut self, call: ExprId, result: TyId) {
         // A signature in an earlier field may have interned the outcome
         // before the success record had its final size and alignment.
@@ -229,24 +268,23 @@ impl Body<'_, '_> {
         let f = &self.ck.fns[self.fid.0 as usize];
         let (ret, errors) = (f.ret, f.errs.clone());
         self.bind("out", result, call);
-        let void = ret == self.ck.types.void;
-        let mut failure = Vec::new();
-        let mut tags = errors.iter().enumerate().peekable();
-        while let Some((i, tag)) = tags.next() {
-            let guard = if !void && tags.peek().is_none() {
-                Stmt::Fail(tag.clone())
-            } else {
-                let lhs = self.part(result, 1);
-                let rhs = self.expr(Expr::Int(i as u64 + 1), self.ck.types.u64_, None);
-                let cond = self.expr(Expr::Binary { op: BinOp::Ne, lhs, rhs }, self.ck.types.bool_, None);
-                Stmt::Guard { cond, action: GuardAction::Fail(tag.clone()) }
-            };
-            if void { self.stmt(guard); } else { failure.push(self.arena.stmt(guard, self.span)); }
+        let status = usize::from(ret != self.ck.types.void);
+        for (i, ty) in errors.payload_types().into_iter().enumerate() {
+            let cond = self.part(result, status + 1 + i);
+            let then_body = self.failure_group(result, &errors, Some(ty), status);
+            let branch = self.stmt(Stmt::If {
+                cond_bind: Some("payload".into()), cond, then_body, elifs: vec![], else_body: vec![],
+            });
+            self.ck.stmt_var_ty.insert(branch, ty);
         }
-        if void { return; }
+        let failure = self.failure_group(result, &errors, None, status);
+        if status == 0 {
+            self.ck.fn_bodies[self.fid.0 as usize].4.extend(failure);
+            return;
+        }
         let cond = self.part(result, 0);
         let value = self.local("value".into(), ret);
-        let tail = self.arena.stmt(Stmt::Expr(value), self.span);
+        let tail = self.arena.stmt(Stmt::Return(Some(value)), self.span);
         let branch = self.stmt(Stmt::If {
             cond_bind: Some("value".into()), cond, then_body: vec![tail], elifs: vec![], else_body: failure,
         });

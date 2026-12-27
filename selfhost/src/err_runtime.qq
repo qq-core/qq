@@ -44,7 +44,6 @@ _schema(sm const *Sema) bool:
  for fid..sm.fns.len:
   f=sm.fns[fid]
   if !typed_fn(sm,f): continue
-  if f.cap_n!=0: return false
   if !f.fallible||f.par_n+reserved(sm,f)>f.nlocals: return false
  true
 
@@ -72,6 +71,7 @@ pkg Sites.expression(sm const *Sema,fid,id uint) uses alloc:
   if _has(sm,info.err_s,info.err_n): calls.push(id)
   return
  if ex.kind==EK_TRY&&info.rk==RK_OPT_TRY&&fid!=NO&&fid>=test_start: optional.push(id)
+ // A captured target can receive payload pointers through a direct call from its adapter.
  if info.rk in RK_CLOSURE,RK_FNVAL:
   if info.r1<sm.fns.len&&typed_fn(sm,sm.fns[info.r1]): invalid=true
  if ex.kind==EK_CALL:
@@ -104,7 +104,7 @@ pkg Sites.expression(sm const *Sema,fid,id uint) uses alloc:
   flow[root]|=FORWARD
 
 pkg prepare_issue(sm *Sema) ?str uses alloc mem io:
- if err_payload.has_unsupported_callable_types(sm): return "callback error sets must resolve to one or more bare tags"
+ if err_payload.has_unsupported_callable_types(sm): return "callback error sets must resolve to one or more tags"
  if !_prepare_payloads(sm): return "cannot lower a typed error without a matching payload destination"
  none
 

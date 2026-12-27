@@ -444,12 +444,9 @@ pkg has_unsupported_callable_types(sm *Sema) bool uses alloc mem io:
   if mi>=sm.ctx.mods.len || sm.ctx.mods[mi].file!=mi || site.index>=sm.ctx.callable_errors.len: return true
   src=sm.ctx.callable_errors[site.index]
   if !src.closed || src.add_n==0: return true
-  for j..src.add_n: if err_syntax.ty(sm.ctx,src.add_s+j)!=NO: return true
-  tags,members=gather(sm,mi,src.add_s,src.add_n,src.sub_s,src.sub_n,site.at,report=false,require_resolved=true)
-  defer tags.close()
-  defer members.close()
+  // A generic payload can depend on its specialization. Only its tag matters here.
+  use tags=resolve_tags(sm,mi,src.add_s,src.add_n,src.sub_s,src.sub_n,require_resolved=true)
   if tags.len==0: return true
-  for j..tags.len: if _typed(members[..],tags[j])!=NO: return true
  false
 
 pkg residual(fc *FnCtx,id uint,e Expr,ii ExprInfo,rem Vec<str>,unhandled bool) uses alloc mem io:

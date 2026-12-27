@@ -102,18 +102,24 @@ pkg intern_closed(sm *Sema, ps,pn,ret,effects,fi,ln,col uint, report bool,tags V
  s,n=err_payload.save(sm,tags,items)
  _add(sm,sig,fi,ln,col,Contract{start=s n closed=true})
 
-_supported(sm const *Sema, c Contract) bool:
- if !c.closed || c.n==0: return false
- if sm.err_schema.len!=0:
-  for i..c.n: if err_payload.ty(sm,c.start+i)!=NO: return false
- true
+_supported(c Contract) bool: c.closed&&c.n!=0
 
-// The private function pointer is infallible. Only success carries a live return value.
-pkg outcome(sm *Sema, ret uint) uint uses alloc mem:
- if ret==T_VOID: return T_U64
+// Keep the private pointer infallible. One optional field per payload type
+// lets tags sharing a schema share storage without creating inactive owners.
+pkg outcome(sm *Sema,ret uint,c Contract) uint uses alloc mem:
+ if ret==T_VOID&&sm.err_schema.len==0: return T_U64
  parts=vec.with_cap<uint>(2)
- value=sm.mk_opt(ret)
- parts.push(value); parts.push(T_U64)
+ if ret!=T_VOID:
+  value=sm.mk_opt(ret)
+  parts.push(value)
+ parts.push(T_U64)
+ if sm.err_schema.len!=0:
+  for i..c.n:
+   t=err_payload.slot_type(sm,c.start+i)
+   if t!=NO:
+    value=sm.mk_opt(t)
+    parts.push(value)
+ if parts.len==1 {parts.close();return T_U64}
  tuple_chk.intern_tuple(sm,parts)
 
 _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
@@ -126,8 +132,10 @@ _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
  start=sm.tids.len; sm.tids.push(ip)
  for i..pn: sm.tids.push(sm.tids[ps+i])
  sm.tids.push(dp)
- bridge=if ec=errors: _supported(sm,ec) else: false
- result=if bridge: outcome(sm,ret) else: ret
+ bridge=false;result=ret
+ if ec=errors:
+  bridge=_supported(ec)
+  if bridge: result=outcome(sm,ret,ec)
  it=sm.mk_fnptr(start,pn+1,result)
  dt=sm.mk_fnptr(start+pn+1,1,T_VOID)
  sid=sm.structs.len; fs=sm.sfields.len
@@ -176,13 +184,13 @@ pkg convert(fc *chk.FnCtx, id, src, dst, mode uint) uint uses alloc mem io:
  sig=signature(sm,dst)
  if sig==NO: return src
  if ec=contract(sm,dst):
-  if !_supported(sm,ec):
+  if !_supported(ec):
    if fc.report && !fc.in_probe:
     if !sm.ctx.silent:
      for old in sm.erased.rejected: if old==id: return dst
      sm.erased.rejected.push(id)
     ex=sm.ctx.exprs[id]
-    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot construct a fallible OwnedFn without an error-aware invoke ABI")
+    _=borrowed_call.invalid(sm,SourceLoc{ex.file ex.line ex.col},true)
    return dst
  target=owned.invoke(sm,sm.tys[src].a)
  fc.record_caller(target)
@@ -303,9 +311,8 @@ _fits(sm const *Sema, target FnInfo, c Contract) bool:
  j=0
  for i..target.err_n:
   slot=target.err_s+i
-  if err_payload.ty(sm,slot)!=NO: return false
   while j<c.n && sm.strs[c.start+j]!=sm.strs[slot]: j++
-  if j==c.n: return false
+  if j==c.n||err_payload.ty(sm,c.start+j)!=err_payload.ty(sm,slot): return false
   j++
  true
 

@@ -52,7 +52,7 @@ pub(super) struct Erased {
 
 impl Checker<'_> {
     pub(super) fn invoke_errors(&self, ty: TyId) -> Option<&ErrSet> {
-        self.types.erased_errors(ty).and_then(CallableErrors::bare_tags)
+        self.types.erased_errors(ty).and_then(CallableErrors::closed_tags)
     }
 
     pub(super) fn erased_type(&mut self, mi: usize, sig: TyId, errors: Option<CallableErrors>, span: Span, report: bool) -> TyId {
@@ -88,8 +88,9 @@ impl Checker<'_> {
         let destroy = marker("destroy");
         // Keep the private function pointer infallible. A missing value carries
         // no owner on failure, even when the success type itself is optional.
-        let result = if key.as_ref().and_then(|(_, e)| e.bare_tags()).is_none() { ret }
-            else { self.callback_result(ret, span) };
+        let result = if let Some(tags) = key.as_ref().and_then(|(_, e)| e.closed_tags()) {
+            self.callback_result(ret, tags, span)
+        } else { ret };
         let fields = [
             ("env", self.types.ptr(false, self.types.u8_)),
             ("invoke", self.types.fn_ptr(params, result)),
@@ -159,7 +160,7 @@ impl Checker<'_> {
         let Some(invoke) = self.types.owned_invoke(src) else { return from };
         if self.types.erased_errors(to).is_some() && self.invoke_errors(to).is_none() {
             if ctx.report && self.erased.sites.insert(id) {
-                self.diags.error("E116", arena.get_expr(id).1, "cannot construct a fallible OwnedFn without an error-aware invoke ABI");
+                self.diags.error("E116", arena.get_expr(id).1, super::borrowed_call::INVALID_CONTRACT);
             }
             return to;
         }
@@ -172,7 +173,7 @@ impl Checker<'_> {
         let f = &self.fns[invoke.0 as usize];
         // Recover with the expected type. An exiting sibling arm must not turn the value into void.
         if let Some(allowed) = self.invoke_errors(to) {
-            if f.errs.has_payloads() || f.errs.difference(allowed).next().is_some() {
+            if !f.errs.fits(allowed) {
                 self.diags.error("E116", span, "move closure errors are outside the OwnedFn error set");
                 return to;
             }

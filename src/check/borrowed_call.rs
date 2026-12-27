@@ -4,31 +4,33 @@ use super::erased::Helper;
 use super::fx::FnCtx;
 use super::*;
 
+pub(super) const INVALID_CONTRACT: &str = "fallible callback requires a resolved, nonempty set of error tags";
+
 impl FnSig {
     // An indirect call can reach both infallible sources and sources with a narrower error set.
     pub(super) fn fits_callback_errors(&self, slot: &Ty) -> bool {
         if !self.fallible && self.errs.is_empty() { return true; }
         let (Ty::Closure { errors: Some(contract), .. } | Ty::FnPtr { errors: Some(contract), .. }) = slot else { return false };
-        contract.bare_tags().is_some_and(|tags| !self.errs.has_payloads() && self.errs.difference(tags).next().is_none())
+        contract.closed_tags().is_some_and(|tags| self.errs.fits(tags))
     }
 }
 
 impl Checker<'_> {
     pub(super) fn callback_tags(&self, ty: TyId) -> Option<&ErrSet> {
         let (Ty::Closure { errors, .. } | Ty::FnPtr { errors, .. }) = self.types.get(ty) else { return None };
-        errors.as_deref()?.bare_tags()
+        errors.as_deref()?.closed_tags()
     }
 
     pub(super) fn callback_mono_ok(&self, ty: TyId, d: u32, budget: &mut u32) -> bool {
         let (Ty::Closure { params, ret, .. } | Ty::FnPtr { params, ret, .. }) = self.types.get(ty) else { unreachable!() };
         let Some(tags) = self.callback_tags(ty) else { return false };
         self.ty_mono_ok(*ret, d+1, budget) && params.iter().all(|&p| self.ty_mono_ok(p, d+1, budget))
-            && tags.iter().all(|_| self.ty_mono_ok(self.types.void, d+1, budget))
+            && tags.iter().all(|tag| self.ty_mono_ok(tags.payload(tag).unwrap_or(self.types.void), d+1, budget))
     }
 
     pub(super) fn borrowed_type(&mut self, sig: TyId, errors: Option<CallableErrors>, span: Span, report: bool) -> TyId {
-        let Some(contract) = errors.filter(|e| e.bare_tags().is_some()) else {
-            if report { self.diags.error("E116", span, "fallible callback requires a resolved, nonempty set of error tags"); }
+        let Some(contract) = errors.filter(|e| e.closed_tags().is_some()) else {
+            if report { self.diags.error("E116", span, INVALID_CONTRACT); }
             return self.types.error;
         };
         let mut budget = super::callable_errors::TYPE_NODE_LIMIT - 1;
@@ -42,10 +44,19 @@ impl Checker<'_> {
         self.types.intern(ty)
     }
 
-    pub(super) fn callback_result(&mut self, ret: TyId, span: Span) -> TyId {
-        if ret == self.types.void { return self.types.u64_; }
-        let value = self.types.opt(ret);
-        self.intern_tuple(&[value, self.types.u64_], span)
+    // The caller and every adapter use the slot's schema. A narrower source
+    // can have different tag positions and a different set of payload types.
+    pub(super) fn callback_result(&mut self, ret: TyId, errors: &ErrSet, span: Span) -> TyId {
+        if !errors.has_payloads() {
+            if ret == self.types.void { return self.types.u64_; }
+            let value = self.types.opt(ret);
+            return self.intern_tuple(&[value, self.types.u64_], span);
+        }
+        let mut parts = Vec::new();
+        if ret != self.types.void { parts.push(self.types.opt(ret)); }
+        parts.push(self.types.u64_);
+        for ty in errors.payload_types() { parts.push(self.types.opt(ty)); }
+        self.intern_tuple(&parts, span)
     }
 
     pub(super) fn pointer_callback(&mut self, ctx: &mut FnCtx, id: ExprId, fid: FnId, expected: Option<TyId>, span: Span) -> Option<TyId> {
@@ -93,14 +104,14 @@ impl Checker<'_> {
         let (reader, result, raw) = if let Some(&entry) = self.erased.readers.get(&ty) { entry } else {
             let mut slot = self.types.get(ty).clone();
             let (Ty::Closure { ret, errors, .. } | Ty::FnPtr { ret, errors, .. }) = &mut slot else { unreachable!() };
-            let result = self.callback_result(*ret, span);
+            let tags = self.callback_tags(ty).unwrap().clone();
+            let result = self.callback_result(*ret, &tags, span);
             let ret = std::mem::replace(ret, result);
             *errors = None;
             let raw = self.types.intern(slot);
             let caller = FnCtx { module: ctx.module, ..Default::default() };
             let name = format!("__read_callback_{}", self.fns.len());
             let reader = self.register_lambda(&caller, &[], span, name, vec![("raw".into(), result, false)], Some(ret));
-            let tags = self.callback_tags(ty).unwrap().clone();
             let f = &mut self.fns[reader.0 as usize];
             f.fallible = true;
             f.errs_explicit = Some(tags.clone());

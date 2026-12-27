@@ -21,10 +21,10 @@ fn address(slots: &[(TyId, Local)], ty: TyId) -> Option<Local> {
     slots.iter().find(|s| s.0 == ty).map(|s| s.1)
 }
 
-// Only supported closed callable signatures use the ordinary tag ABI.
+// Each resolved contract supplies the tag order used by generated callback adapters.
 pub(super) fn check_runtime_types(c: &Checked) -> Result<bool, String> {
     if c.unsupported_callable {
-        return Err("callback error sets must resolve to one or more bare tags".into());
+        return Err("callback error sets must resolve to one or more tags".into());
     }
     Ok(c.has_err_payloads())
 }

@@ -54,7 +54,7 @@ impl Checker<'_> {
         &mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span,
         subst: Option<&FxMap<String, TyId>>, mode: (bool, bool),
     ) -> ErrSet {
-        self.expand_err_set(arena, mi, expr, span, subst, mode).0
+        self.expand_err_set(Some(arena), mi, expr, span, subst, mode).0
     }
 
     // Layout can intern provisional empty signatures before resolving aliases.
@@ -64,14 +64,14 @@ impl Checker<'_> {
         let files: FxMap<_, _> = self.modules.iter().enumerate().map(|(i, m)| (m.file, i)).collect();
         arena.callable_sites.iter().any(|(span, expr)| {
             let (Some(expr), Some(&mi)) = (expr, files.get(&span.file)) else { return true };
-            if !expr.payloads.is_empty() { return true; }
-            let (set, resolved) = self.expand_err_set(arena, mi, expr, *span, None, (false, false));
-            !resolved || set.is_empty() || set.has_payloads()
+            // A generic payload can depend on its specialization. Only its tag matters here.
+            let (set, resolved) = self.expand_err_set(None, mi, expr, *span, None, (false, false));
+            !resolved || set.is_empty()
         })
     }
 
     fn expand_err_set(
-        &mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span,
+        &mut self, arena: Option<&Arena>, mi: usize, expr: &ErrSetExpr, span: Span,
         subst: Option<&FxMap<String, TyId>>, (register, report): (bool, bool),
     ) -> (ErrSet, bool) {
         let mut resolved = true;
@@ -80,6 +80,7 @@ impl Checker<'_> {
         let mut payloads = expr.payloads.iter().peekable();
         for (i, tag) in expr.add.iter().enumerate() {
             if let Some((_, te, at)) = payloads.next_if(|(idx, _, _)| *idx == i) {
+                let Some(arena) = arena else { set.insert(tag.clone()); continue };
                 let mut ty = self.resolve_type_impl(arena, mi, te, *at, subst, report);
                 if ty == self.types.void {
                     if report { self.diags.error("E116", *at, "an error payload cannot be void, use the bare tag"); }

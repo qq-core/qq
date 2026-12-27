@@ -38,6 +38,8 @@ _mangle_ty(sm const *Sema,id uint,out *str.Buf):
    _push(out,"ce"); _push_u64(out,ec.n); _push(out,"_")
    for i..ec.n:
     tag=sm.strs[ec.start+i]; _push_u64(out,tag.len); _push(out,"_"); _push_name(out,tag)
+    ty=err_payload.ty(sm,ec.start+i)
+    if ty!=NO {_push(out,"_p");_mangle_ty(sm,ty,out);_push(out,"_")}
   if t.kind==K_FNPTR:
    _push(out,"fn")
    for i..t.b { _push(out,"_"); _mangle_ty(sm,sm.tids[t.a+i],out) }

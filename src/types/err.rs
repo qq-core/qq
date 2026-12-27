@@ -43,19 +43,12 @@ impl CallableErrors {
             _ => None,
         }
     }
-
-    pub(crate) fn bare_tags(&self) -> Option<&ErrSet> {
-        match self {
-            Self::Closed(set) if !set.is_empty() && !set.has_payloads() => Some(set),
-            _ => None,
-        }
-    }
 }
 
 impl ErrSet {
     pub fn new() -> Self { Self::default() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
-    pub fn has_payloads(&self) -> bool { self.0.values().any(|(ty, _)| ty.is_some()) }
+    pub fn has_payloads(&self) -> bool { self.payloads().next().is_some() }
     fn payloads(&self) -> impl Iterator<Item = TyId> + '_ {
         self.0.values().filter_map(|(ty, _)| *ty)
     }
@@ -63,10 +56,13 @@ impl ErrSet {
     // occurrence of each concrete type in tag order for the internal call ABI.
     pub(crate) fn payload_types(&self) -> Vec<TyId> {
         let mut result = Vec::new();
-        for &ty in self.0.values().filter_map(|(ty, _)| ty.as_ref()) {
+        for ty in self.payloads() {
             if !result.contains(&ty) { result.push(ty); }
         }
         result
+    }
+    pub(crate) fn fits(&self, allowed: &Self) -> bool {
+        self.iter().all(|tag| allowed.contains(tag) && self.payload(tag) == allowed.payload(tag))
     }
     pub fn contains(&self, tag: &str) -> bool { self.0.contains_key(tag) }
     pub fn iter(&self) -> Keys<'_, String, (Option<TyId>, Span)> { self.0.keys() }

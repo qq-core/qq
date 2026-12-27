@@ -30,8 +30,8 @@ pkg invalid(sm *Sema,at SourceLoc,report bool) uint uses alloc mem io:
 
 pkg intern(sm *Sema,ps,pn,ret,eff uint,at SourceLoc,report bool,tags Vec<str>,items Vec<err_payload.Raised>,raw bool) uint uses alloc mem io:
  set=err_payload.Set{tags=tags[..] items=items[..]}
- if tags.len==0||!err_payload.valid(&set): return invalid(sm,at,report)
- for tag in set.tags: if err_payload.member_ty(&set,tag)!=NO: return invalid(sm,at,report)
+ if !err_payload.valid(&set): return T_ERR
+ if tags.len==0: return invalid(sm,at,report)
  sig=if raw: sm.mk_fnptr(ps,pn,ret) else: sm.mk_closure(ps,pn,ret,eff)
  if !mono.callable_contract_fits(sm,sig,&set):
   mono.emit_mono_limit(sm,at.file,at.line,at.col,report,"fallible callback type exceeds the type complexity limit")
@@ -100,9 +100,9 @@ pkg thunk(fc *chk.FnCtx,target,ty uint,ex Expr) uint uses alloc mem:
  fid
 
 // Keep the logical return for checking. A stored pointer returns the same pair as its adapter.
-pkg outcome(sm *Sema,ty uint) uint uses alloc mem:
+pkg outcome(sm *Sema,ty uint,c erased.Contract) uint uses alloc mem:
  t=sm.tys[ty]
- result=erased.outcome(sm,clos_ret(t))
+ result=erased.outcome(sm,clos_ret(t),c)
  if t.kind==K_FNPTR: sm.erased.borrowed.results.set(ty,result)
  result
 
@@ -112,7 +112,8 @@ pkg finish_pointers(sm *Sema) uses alloc mem:
  n=sm.tys.len
  for ty..n:
   if sm.tys[ty].kind!=K_FNPTR || !sm.tys[ty].flag: continue
-  if sm.erased.borrowed.results.get(ty)==none: _=outcome(sm,ty)
+  if sm.erased.borrowed.results.get(ty)!=none: continue
+  if c=contract(sm,ty): _=outcome(sm,ty,c)
 
 pkg pointer_result(sm const *Sema,ty uint) uint:
  if !sm.tys[ty].flag: return sm.tys[ty].c
@@ -128,7 +129,7 @@ _reader(fc *chk.FnCtx,ty uint,ex Expr,c erased.Contract) uint uses alloc mem:
  sm=fc.sm
  for i,r in sm.erased.borrowed.readers: if r.ty==ty: return i
  t=sm.tys[ty];ret=clos_ret(t)
- result=outcome(sm,ty)
+ result=outcome(sm,ty,c)
  raw=if t.kind==K_FNPTR: sm.mk_fnptr(t.a,t.b,result) else: sm.mk_closure(t.a,t.b,result,clos_eff(t))
  ps=sm.tids.len;sm.tids.push(result)
  fid=erased.helper(sm,"__read_callback_",NO,ps,1,ret,0,ex.file,ex.line,ex.col,fc.module)
