@@ -1,0 +1,36 @@
+import std/toml
+
+_is_i64_bad(raw str) bool:
+ _=toml.parse_i64(raw) !badtoml: return true
+ false
+
+_is_u64_bad(raw str) bool:
+ _=toml.parse_u64(raw) !badtoml: return true
+ false
+
+test "TOML integer token readers share syntax and respect both widths":
+ assert(toml.parse_i64("-9_223_372_036_854_775_808")?==(-9_223_372_036_854_775_807-1))
+ assert(toml.parse_i64("+9_223_372_036_854_775_807")?==9_223_372_036_854_775_807)
+ assert(toml.parse_i64("-0")?==0&&toml.parse_u64("+0")?==0)
+ for raw in ["+255","0x0_F_F","0o37_7","0b1111_1111"]:
+  assert(toml.parse_i64(raw)?==255&&toml.parse_u64(raw)?==255)
+ for raw in ["+18_446_744_073_709_551_615","0xffff_ffff_ffff_ffff","0o1_777_777_777_777_777_777_777"]:
+  assert(toml.parse_u64(raw)?==0xffff_ffff_ffff_ffff&&_is_i64_bad(raw))
+ for raw in ["18446744073709551616","0x1_0000_0000_0000_0000","0o2_000_000_000_000_000_000_000"]:
+  assert(_is_i64_bad(raw)&&_is_u64_bad(raw))
+ assert(_is_i64_bad("-9223372036854775809")&&_is_u64_bad("-0")&&_is_u64_bad("-1"))
+
+test "TOML integer token readers reject incomplete or noninteger input":
+ for raw in ["","+","-","+01","-01","00","0_0","0x","0x_1","+0x1","-0b1","0X1","0o8","0b2","0xg"]:
+  assert(_is_i64_bad(raw)&&_is_u64_bad(raw))
+ for raw in ["_1","1_","1__2","1.0","1e0","true","'1'","2024-01-02","1#tail","1\x00","1\n"," 1","1\xff"]:
+  assert(_is_i64_bad(raw)&&_is_u64_bad(raw))
+
+_is_doc_bad(src str) bool:
+ _=toml.parse(src) !badtoml: return true !limit: return false
+ false
+
+test "TOML unsigned token reads keep document integers in the signed range":
+ assert(toml.parse_u64("0x8000000000000000")?==0x8000_0000_0000_0000)
+ assert(_is_i64_bad("0x8000000000000000"))
+ assert(_is_doc_bad("k=0x8000000000000000")&&_is_doc_bad("k=[0x8000000000000000]"))

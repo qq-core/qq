@@ -60,10 +60,10 @@ _days_in_month(y,m uint) uint:
  elif m==2: if y%4==0&&(y%100!=0||y%400==0): 29 else: 28
  else: 31
 
-// Decimal syntax is checked by _dec_end. All bases share signed bounds.
-pkg integer(v str) ?int:
+// Document reads already check decimal syntax in _dec_end. Raw tokens use raw_integer.
+pkg integer<T>(v str) ?T:
  if v.len==0: return none
- neg=v[0]=='-'
+ neg=T.is_signed&&v[0]=='-'
  start=(neg||v[0]=='+') as uint
  base=10
  if v.len>1&&v[0]=='0':
@@ -73,7 +73,7 @@ pkg integer(v str) ?int:
    'o': 8
    'b': 2
    _: return none
- limit=0x7fff_ffff_ffff_ffff+(neg as uint)
+ limit=if T.is_signed: 0x7fff_ffff_ffff_ffff+(neg as uint) else: 0xffff_ffff_ffff_ffff
  cutoff=limit/base;last=limit%base
  value=0;need_digit=true
  for c in v[start..]:
@@ -85,12 +85,16 @@ pkg integer(v str) ?int:
   if d>=base||value>cutoff||(value==cutoff&&d>last): return none
   value=value*base+d;need_digit=false
  if need_digit: return none
- (if neg: 0-value else: value) as int
+ (if neg: 0-value else: value) as T
+
+pkg raw_integer<T>(v str) ?T:
+ if v.len>2&&(v[0] in '+','-')&&v[1]=='0': return none
+ integer<T>(v)
 
 _bare_slow(v str) toml.ValKind:
  n=v.len
  if n>=3&&v[0]=='0'&&(v[1] in 'x','o','b'):
-  return if integer(v)!=none: .int_ else: .none_
+  return if integer<int>(v)!=none: .int_ else: .none_
  if n>=10&&v[4]=='-'&&v[7]=='-':
   y=0
   for k..4 {if v[k]<'0'||v[k]>'9': return .none_;y=y*10+((v[k]-'0') as uint)}
@@ -115,7 +119,7 @@ _bare_slow(v str) toml.ValKind:
    if p<r.len&&(r[p]=='+'||r[p]=='-'): p++
    if _dec_end(r,p,true)!=r.len: return .none_
   return .float_
- if p<19||integer(v)!=none: .int_ else: .none_
+ if p<19||integer<int>(v)!=none: .int_ else: .none_
 
 pkg bare_kind(v str) toml.ValKind:
  n=v.len;if n==0: return .none_

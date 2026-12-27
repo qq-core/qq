@@ -42,7 +42,15 @@ Doc.val(i uint) str {it=&items[i];item_str(self,it.val_off,it.val_len)}
 /// Returns a signed integer in any TOML base, or `none` for a different kind or missing item.
 Doc.as_int(i uint) ?int:
  if i>=items.len||items[i].val_kind!=.int_: return none
- scalar.integer(val(i))
+ scalar.integer<int>(val(i))
+
+/// Parses a complete signed TOML integer token in decimal, hexadecimal, octal or binary.
+/// Signs are decimal only. Fails `badtoml` on invalid syntax or signed 64-bit overflow.
+parse_i64(raw str) int!badtoml: scalar.raw_integer<int>(raw) else fail badtoml
+
+/// Parses a complete unsigned integer with TOML syntax. A leading plus is allowed for decimal.
+/// Fails `badtoml` on invalid syntax or unsigned 64-bit overflow. Document integers remain signed 64-bit.
+parse_u64(raw str) uint!badtoml: scalar.raw_integer<uint>(raw) else fail badtoml
 
 /// First matching key in a section selector as returned by `section`. String values are already unquoted.
 Doc.get(sec,k str) ?str: _lookup<str>(sec,k)
