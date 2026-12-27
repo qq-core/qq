@@ -35,7 +35,7 @@ MmapRo.close() uses alloc: _bytes.close()
 /// Windows approximates permissions from file attributes. WASI supplies type bits only.
 struct Stat: size uint, mtime int, mode uint
 
-struct _DirEnt: off, len uint, kind byte
+struct _DirEnt: off, len word, kind byte // Listing buffers are limited to 16 MiB.
 /// Directory listing owning its raw buffer and entry spans.
 /// `kind(i)` is `PK_FILE`, `PK_DIR`, `PK_LINK`, or `PK_OTHER` for an unknown or other kind.
 struct DirList: _raw str.Buf, _entries vec.Vec<_DirEnt>, _root_prefix uint
@@ -45,7 +45,7 @@ struct DirIter: _d const *DirList, _i uint
 /// Returns the number of entries in the directory listing.
 DirList.len() uint: _entries.len
 /// Borrows the name of entry `i` (`0 <= i < len()`).
-DirList.name(i uint) str { e=_entries.get(i); if e.len==0: "" else: _raw.as_str()[e.off..e.off+e.len] }
+DirList.name(i uint) str { e=_entries.get(i); if e.len==0: "" else: _raw.as_str()[(e.off as uint)..(e.off as uint)+(e.len as uint)] }
 /// Borrows entry `i` without the walk root prefix, preserving its separators. For `list_dir`, this is the same as `name(i)`.
 DirList.relative(i uint) str: name(i)[_root_prefix..]
 /// Returns the kind (`PK_FILE`, `PK_DIR`, `PK_LINK`, or `PK_OTHER`) of entry `i`.
@@ -54,7 +54,7 @@ DirList.kind(i uint) int: _entries.get(i).kind as int
 DirList.sort_names(): _sort_entries(&_entries,&_raw)
 _sort_entries(ents *vec.Vec<_DirEnt>,raw const *str.Buf):
  s=raw.as_str()
- ents.sort_by(|a,b| str.cmp(s[a.off..a.off+a.len],s[b.off..b.off+b.len]))
+ ents.sort_by(|a,b| str.cmp(s[(a.off as uint)..(a.off as uint)+(a.len as uint)],s[(b.off as uint)..(b.off as uint)+(b.len as uint)]))
 /// Returns a zero-alloc borrowing iterator over `(name, kind)` entries.
 DirList.iter() DirIter: DirIter{_d=self _i=0}
 /// Advances to the next `(name, kind)` entry, or returns `none`.
@@ -335,7 +335,7 @@ _listing(_raw str.Buf,fd int= -1,_root_prefix uint=0) DirList uses alloc io:
   if fd>=0&&kind==PK_OTHER:
    k=fs_at.kind_at(fd,s[start..i])
    if k>0: kind=k as byte
-  _entries.push(_DirEnt{off=start len=i-start =kind}); if i<s.len: i++
+  _entries.push(_DirEnt{off=start as word len=(i-start) as word =kind}); if i<s.len: i++
  DirList{=_raw _entries _root_prefix}
 
 /// Reads up to `max_bytes` bytes and `max_lines` lines, failing `limit` before exceeding either cap. Strips `\r\n` or `\n` and omits a trailing empty line.
