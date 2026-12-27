@@ -1,0 +1,227 @@
+import ast;import mir_ir.*;import mir_source;import mir_opt;import mir_licm
+import mir_replay;import mir_alloc;import mir_locations;import mir_run.*;import std/vec
+
+_lower(src str) Mir uses alloc mem io:
+ fs=mir_source.parse(src) else {assert(false);return Mir{}}
+ m=fs.pop() else {assert(false);return Mir{}}
+ m
+
+_opt(m const *Mir) Mir uses alloc:
+ o=mir_licm.optimize(m) else {assert(false);return Mir{}}
+ assert(mir_replay.verify(&o)!=none)
+ o
+
+_count(m const *Mir,op uint,first uint=0,end uint=ABSENT) uint:
+ n=0
+ end min=m.blocks.len
+ for bi in first..end:
+  b=m.blocks[bi]
+  for id in b.first+b.params..b.end:
+   if m.code[id].op==op: n++
+ n
+
+// Check both physical plans, including the all-spill and single-register cases.
+_pair(m,o const *Mir,args const []uint,want uint,status byte=DONE) uses alloc:
+ for body in [m,o]:
+  for regs in [0,1,4,16]:
+   p=mir_alloc.allocate(body,regs) else {assert(false);return}
+   assert(mir_locations.valid(body,&p))
+   r=run(body,&p,args,["abc",""],128)
+   assert(r.status==status&&r.value==want)
+
+const _TREE=r"f(x,y,n uint) uint:
+ a=0
+ for i..n: a+=((x+y)*(x^y)+(x<<y))^i
+ a
+"
+
+test "one transported result replaces a tree of wrapping and masked operations":
+ use m=_lower(_TREE)
+ use o=_opt(&m)
+ assert(o.blocks.len==m.blocks.len&&o.blocks[0].params==m.blocks[0].params)
+ for op in [ast.BO_MUL,ast.BO_SHL]:
+  assert(_count(&m,op,1)==1&&_count(&o,op,0,1)==1&&_count(&o,op,1)==0)
+ assert(o.blocks[1].params==m.blocks[1].params+1)
+ assert(mir_licm.transform(&o)==none)
+ p=mir_opt.optimize(&o) else {assert(false);return}
+ assert(p.blocks[1].params<m.blocks[1].params)
+ for x in [0,1,~0,1<<63]:
+  for y in [0,3,63,64,65,~0]:
+   for n in [0,1,7]:
+    want=0
+    for i..n: want+=((x+y)*(x^y)+(x<<(y&63)))^i
+    _pair(&m,&o,[x,y,n],want)
+    _pair(&m,&p,[x,y,n],want)
+
+const _NESTED=r"f(x,y,n uint) uint:
+ a=0
+ for i..n:
+  for j..n: a+=(x*y+j)^(i*i+j)
+ a
+"
+
+test "nested loops give each invariant its own preheader":
+ use m=_lower(_NESTED)
+ use o=_opt(&m)
+ assert(_count(&o,ast.BO_MUL,0,1)==1)
+ assert(_count(&o,ast.BO_MUL,1,3)==1)
+ assert(_count(&o,ast.BO_MUL,3)==0)
+ for n..6:
+  want=0
+  for i..n:
+   for j..n: want+=(~2*5+j)^(i*i+j)
+  _pair(&m,&o,[~2,5,n],want)
+
+const _LATE=r"f(x,y,n uint) uint:
+ a=0
+ while n>0:
+  a+=x*y; n--
+  if n!=1: continue
+  x++
+ a
+"
+const _SWAP=r"f(x,y,n uint) uint:
+ a=0
+ while n>0:
+  a+=x-y; n--
+  t=x; x=y; y=t
+ a
+"
+
+test "a changed latch or a permutation revokes even forwarded copies":
+ for src in [_LATE,_SWAP]:
+  use m=_lower(src)
+  use o=_opt(&m)
+  assert(mir_licm.transform(&m)==none)
+  for n..8:
+   want=if src==_LATE: 6*n+(if n>1: 3 else: 0) else: (if n&1!=0: ~0 else: 0)
+   _pair(&m,&o,[2,3,n],want)
+  m.blocks[0].term.yes.target=0
+  assert(mir_licm.optimize(&m)==none)
+
+const _TRAPS=r"f(s str,x,y,d,i,n uint) uint:
+ a=0
+ for j..n: a+=(s[i] as uint)/d+x*y
+ a
+"
+const _GUARD=r"f(i,d uint,s str,n uint) uint:
+ if i>=s.len || d==0: return 0
+ a=0
+ for j..n: a+=(s[i] as uint)/d+n*n
+ a
+"
+
+test "the first failing operation stays inside the loop and proofs still replay":
+ use m=_lower(_TRAPS)
+ for id,v in m.code:
+  if can_trap(v.op): m.record_trap(id,2*id)
+ use o=_opt(&m)
+ assert(o.traps.len==2)
+ for i,t in o.traps:
+  assert(t.node==m.traps[i].node&&o.code[t.inst].op==m.code[t.node>>1].op)
+ assert(_count(&o,ast.BO_MUL,0,1)==1)
+ for op in [INDEX,ast.BO_DIV]: assert(_count(&o,op,1)==1)
+ _pair(&m,&o,[1,2,3,0,0,0],0)
+ _pair(&m,&o,[1,2,3,0,0,1],0,BOUNDS)
+ _pair(&m,&o,[0,2,3,0,0,1],0,DIV_ZERO)
+ _pair(&m,&o,[0,2,3,2,1,4],220)
+ use raw=_lower(_GUARD)
+ g=mir_opt.optimize(&raw) else {assert(false);return}
+ use moved=_opt(&g)
+ assert(mir_licm.transform(&g)!=none)
+ for v in moved.code:
+  if can_trap(v.op): assert(v.proof==GUARD)
+ _pair(&g,&moved,[1,2,0,4],260)
+ _pair(&g,&moved,[1,0,1,4],0)
+
+test "moving a divisor cannot strand a range witness":
+ use m=_lower("f(x,d,n uint) uint:\n a=0\n for i..n: a+=x/(d|1)\n a\n")
+ g=mir_opt.optimize(&m) else {assert(false);return}
+ use o=_opt(&g)
+ assert(mir_licm.transform(&g)==none)
+ for v in o.code:
+  if v.op==ast.BO_DIV: assert(v.proof==RANGE)
+ _pair(&g,&o,[~0,0,4],~3)
+
+test "large immediate counts retain their masking semantics":
+ use m=_lower("f(x,y,n uint) uint:\n a=0\n for i..n: a+=x/0x8000_0000_0000_0000+y%8\n a\n")
+ g=mir_opt.optimize(&m) else {assert(false);return}
+ use o=_opt(&g)
+ for op in [SHR_IMM,LOW_BITS]: assert(_count(&g,op,1)==1&&_count(&o,op,0,1)==1)
+ _pair(&g,&o,[~0,~0,4],32)
+
+test "a second entry can bypass a proposed preheader":
+ m=Mir{result=NUM}
+ _=m.start()
+ f=m.param(BIT);x=m.param(NUM);y=m.param(NUM)
+ yes=m.edge(1,[x,y]);no=m.edge(3,[y,x])
+ m.blocks[0].term=Exit{kind=BRANCH value=f =yes =no}
+ _=m.start()
+ a=m.param(NUM);b=m.param(NUM)
+ pre=m.edge(2,[a,b])
+ m.blocks[1].term=Exit{kind=JUMP yes=pre}
+ _=m.start()
+ p=m.param(NUM);q=m.param(NUM)
+ less=m.add(Inst{op=ast.BO_LT ty=BIT x=p y=q})
+ loop=m.edge(3,[p,q]);done=m.edge(4,[p])
+ m.blocks[2].term=Exit{kind=BRANCH value=less yes=loop no=done}
+ _=m.start()
+ r=m.param(NUM);s=m.param(NUM)
+ back=m.edge(2,[r,s])
+ m.blocks[3].term=Exit{kind=JUMP yes=back}
+ _=m.start()
+ out=m.param(NUM)
+ m.blocks[4].term=Exit{kind=RET value=out}
+ use o=_opt(&m)
+ assert(mir_licm.transform(&m)==none)
+ _pair(&m,&o,[1,3,5],0,LIMIT)
+ _pair(&m,&o,[0,3,5],5)
+
+_effects() Mir uses alloc:
+ m=Mir{result=NUM}
+ _=m.start()
+ owner=m.param(OWN);port=m.param(PORT);x=m.param(NUM);n=m.param(NUM)
+ pre=m.edge(1,[owner,port,x,n])
+ m.blocks[0].term=Exit{kind=JUMP yes=pre}
+ _=m.start()
+ obj=m.param(OWN);ioport=m.param(PORT);y=m.param(NUM);count=m.param(NUM)
+ loan=m.add(Inst{op=BORROW ty=EXCLUSIVE x=obj})
+ read=m.add(Inst{op=READ ty=NUM x=loan})
+ load=m.add(Inst{op=VOLATILE_LOAD ty=NUM x=ioport})
+ square=m.add(Inst{op=ast.BO_MUL ty=NUM x=y y=y})
+ sum=m.add(Inst{op=ast.BO_ADD ty=NUM x=read y=square})
+ value=m.add(Inst{op=ast.BO_XOR ty=NUM x=load y=sum})
+ _=m.add(Inst{op=WRITE ty=UNIT x=loan y=value})
+ _=m.add(Inst{op=END_BORROW ty=UNIT x=loan})
+ _=m.add(Inst{op=VOLATILE_STORE ty=UNIT x=ioport y=value})
+ one=m.lit(1)
+ next=m.add(Inst{op=ast.BO_SUB ty=NUM x=count y=one})
+ more=m.add(Inst{op=ast.BO_GT ty=BIT x=count y=one})
+ yes=m.edge(1,[obj,ioport,y,next]);no=m.edge(2,[obj,value])
+ m.blocks[1].term=Exit{kind=BRANCH value=more =yes =no}
+ _=m.start()
+ final=m.param(OWN);out=m.param(NUM)
+ _=m.add(Inst{op=DROP ty=UNIT x=final})
+ m.blocks[2].term=Exit{kind=RET value=out}
+ m
+
+test "a self loop moves arithmetic across loans but preserves reads, writes and drops":
+ use m=_effects()
+ use o=_opt(&m)
+ assert(_count(&o,ast.BO_MUL,0,1)==1)
+ for op in [READ,WRITE,VOLATILE_LOAD,VOLATILE_STORE]: assert(_count(&o,op,1,2)==1)
+ for body in [&m,&o]:
+  for regs in [0,1,5,16]:
+   p=mir_alloc.allocate(body,regs) else {assert(false);return}
+   for n in [1,2,9]:
+    use events=vec.new<Event>()
+    got=trace(body,&p,[17,12,~4,n],[],16,&events)
+    assert(got.status==DONE&&events.len==2*n+1)
+    old=17;port=12
+    for i..n:
+     read=events[2*i];write=events[2*i+1]
+     assert(read.op==VOLATILE_LOAD&&read.slot==1&&read.value==port)
+     old=(old+25)^port;port=old
+     assert(write.op==VOLATILE_STORE&&write.slot==1&&write.value==port)
+    drop=events[2*n]
+    assert(got.value==old&&drop.op==DROP&&drop.slot==0&&drop.value==old)

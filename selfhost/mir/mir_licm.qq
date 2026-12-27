@@ -1,0 +1,240 @@
+/// Move total integer expressions into a loop's unique preheader.
+/// Every intervening block receives the result as a new parameter.
+import mir_ir.*;import mir_replay;import std/vec
+
+// Incoming edges are linked by (source * 2 + arm) plus one, in reverse
+// block order. The first predecessor tells us if there is any back edge.
+struct _Graph:
+ pred,prev,seen,members Vec<uint>
+ budget uint
+
+_Graph.close() uses alloc {pred.close();prev.close();seen.close();members.close()}
+
+_graph(m const *Mir) _Graph uses alloc:
+ n=m.blocks.len
+ g=_Graph{pred=vec.zeros<uint>(n) prev=vec.zeros<uint>(2*n) seen=vec.zeros<uint>(n)}
+ for i,b in m.blocks:
+  for arm..edges(b.term):
+   e=edge_at(b.term,arm);at=2*i+arm
+   g.prev[at]=g.pred[e.target];g.pred[e.target]=at+1
+ // Fund four full scans. Charge each block, instruction and incoming
+ // edge, plus arguments at both ends, including exits from a cycle.
+ g.budget=4*(3*n+2*m.args.len+m.code.len)
+ g
+
+// Walk backwards from every latch, stopping only at the header. Any
+// other outside entry would bypass the definitions in the preheader.
+_Graph.collect(m const *Mir,h uint) ?uint uses alloc:
+ if pred[h]<=2*h: return none
+ pre=ABSENT
+ members.clear();members.push(h);seen[h]=h
+ at=0
+ while at<members.len:
+  bi=members[at];at++
+  b=m.blocks[bi];cost=1+b.end-b.first+b.term.yes.count+b.term.no.count
+  if cost>budget {budget=0;return none}
+  budget-=cost
+  link=pred[bi]
+  while link!=0:
+   k=link-1;from=k>>1;t=m.blocks[from].term;link=prev[k]
+   e=edge_at(t,k&1)
+   if e.count>=budget {budget=0;return none}
+   budget-=1+e.count
+   if from<h:
+    if bi!=h||pre!=ABSENT||t.kind!=JUMP: return none
+    pre=from
+   elif seen[from]!=h {seen[from]=h;members.push(from)}
+ if pre==ABSENT: return none
+ pre
+
+struct _Value:
+ origin,users uint
+ keep,lift,erase bool
+
+struct _Link: id,next uint
+struct _Analysis:
+ values Vec<_Value>
+ uses_of Vec<_Link>
+ work Vec<uint>
+
+_Analysis.close() uses alloc {values.close();uses_of.close();work.close()}
+
+// A parameter can go from unknown to one preheader ID (plus one) to
+// varying. The last transition also revokes every dependent copy.
+_Analysis.merge(id,source uint) uses alloc:
+ old=values[id].origin
+ if old==ABSENT||old==source: return
+ values[id].origin=if old==0: source else: ABSENT
+ work.push(id)
+
+_Analysis.solve(m const *Mir,g const *_Graph,pre uint) uses alloc:
+ uses_of.clear()
+ for bi in g.members:
+  b=m.blocks[bi]
+  for id in b.first..b.end: values[id]=_Value{erase=values[id].erase}
+ for bi in g.members:
+  b=m.blocks[bi]
+  link=g.pred[bi]
+  while link!=0:
+   k=link-1;from=k>>1;link=g.prev[k]
+   e=edge_at(m.blocks[from].term,k&1)
+   for j..e.count:
+    id=b.first+j;arg=m.args[e.first+j]
+    if from==pre: merge(id,arg+1)
+    elif m.code[arg].op!=PARAM: merge(id,ABSENT)
+    else:
+     uses_of.push(_Link{=id next=values[arg].users})
+     values[arg].users=uses_of.len
+ while id=work.pop():
+  link=values[id].users
+  while link!=0:
+   u=uses_of[link-1];link=u.next
+   merge(u.id,values[id].origin)
+
+_Analysis.known(id uint) bool: values[id].origin!=0&&values[id].origin!=ABSENT
+
+// Exclude all memory operations, effects and potentially trapping
+// operators, even if a check could be replayed at the original site.
+_Analysis.total(v Inst) bool:
+ if v.op==LIT: return true
+ if immediate(v.op): return known(v.x)
+ binary(v.op)&&!can_trap(v.op)&&known(v.x)&&known(v.y)
+
+// An expression only needs a parameter if a remaining instruction or
+// exit reads it. Literals are cheaper to rematerialize than to transport.
+_Analysis.roots(m const *Mir,b Block) uses alloc:
+ for id in b.first+b.params..b.end:
+  if values[id].erase: continue
+  v=m.code[id]
+  if total(v) {values[id].origin=id+1;continue}
+  n=arity(v.op)
+  if n>0: values[v.x].keep=true
+  if n>1: values[v.y].keep=true
+ t=b.term
+ if t.kind!=JUMP: values[t.value].keep=true
+ for arm..edges(t):
+  e=edge_at(t,arm)
+  for j..e.count: values[m.args[e.first+j]].keep=true
+ for id in b.first+b.params..b.end:
+  if values[id].keep&&known(id)&&m.code[id].op!=LIT:
+   values[id].lift=true;work.push(id)
+
+struct _Motion: id uint,v Inst
+struct _Layout: first,end,carry uint
+struct _Schedule:
+ blocks Vec<_Layout>
+ code Vec<_Motion>
+ copies Vec<_Link>
+
+_Schedule.close() uses alloc {blocks.close();code.close();copies.close()}
+
+// Mark the operands needed in the preheader. Local use order is already
+// topological. A literal may be needed both here and inside the loop.
+_Analysis.move_block(m const *Mir,s *_Schedule,b Block) uses alloc:
+ first=b.first+b.params
+ id=b.end
+ while id>first:
+  id--
+  if !values[id].lift: continue
+  v=m.code[id]
+  if v.op!=LIT: values[v.x].lift=true
+  if binary(v.op): values[v.y].lift=true
+ for i in first..b.end:
+  if !known(i): continue
+  v=m.code[i]
+  if v.op!=LIT||!values[i].keep: values[i].erase=true
+  if !values[i].lift: continue
+  if v.op!=LIT: v.x=values[v.x].origin-1
+  if binary(v.op): v.y=values[v.y].origin-1
+  s.code.push(_Motion{id=i =v})
+
+_Analysis.plan(m const *Mir,g const *_Graph,pre uint,s *_Schedule) uses alloc:
+ solve(m,g,pre)
+ params=0
+ for bi in g.members:
+  b=m.blocks[bi]
+  roots(m,b);params+=b.params
+ // Limit the new parameters to at most the original count in this loop.
+ if work.len==0||work.len>params/g.members.len {work.clear();return}
+ s.blocks[pre].first=s.code.len
+ for bi in g.members:
+  move_block(m,s,m.blocks[bi])
+  for id in work:
+   s.copies.push(_Link{=id next=s.blocks[bi].carry})
+   s.blocks[bi].carry=s.copies.len
+ s.blocks[pre].end=s.code.len
+ work.clear()
+
+// The preheader and each loop member define the same list of values
+// under local IDs. A nested loop can extend that list on its own edges.
+_Schedule.edge(m const *Mir,out *Mir,e Edge,ids const []uint) Edge uses alloc:
+ first=out.args.len
+ for j..e.count: out.args.push(ids[m.args[e.first+j]])
+ link=blocks[e.target].carry
+ while link!=0:
+  c=copies[link-1];link=c.next
+  out.args.push(ids[c.id])
+ Edge{target=e.target =first count=out.args.len-first}
+
+_rebind(v Inst,ids const []uint) Inst:
+ n=arity(v.op)
+ if n>0: v.x=ids[v.x]
+ if n>1: v.y=ids[v.y]
+ v
+
+_Schedule.emit(m const *Mir,values const []_Value) Mir uses alloc:
+ out=Mir{result=m.result}
+ use ids=vec.zeros<uint>(m.code.len)
+ for bi,b in m.blocks:
+  _=out.start()
+  base=out.code.len
+  for id in b.first..b.first+b.params:
+   v=m.code[id]
+   // Parameter proofs refer to sibling text IDs, possibly later ones.
+   if v.proof!=CHECKED: v.x=base+(v.x-b.first)
+   if v.y!=0: v.y=base+(v.y-b.first)
+   ids[id]=out.add(v)
+  plan=blocks[bi];link=plan.carry
+  while link!=0:
+   c=copies[link-1];link=c.next
+   ids[c.id]=out.param(m.code[c.id].ty)
+  for id in b.first+b.params..b.end:
+   if values[id].erase: continue
+   ids[id]=out.add(_rebind(m.code[id],ids[..]))
+   if m.traps.len!=0&&can_trap(m.code[id].op):
+    if node=m.trap_node(id): out.record_trap(ids[id],node)
+  for i in plan.first..plan.end:
+   op=code[i];ids[op.id]=out.add(_rebind(op.v,ids[..]))
+  t=b.term
+  if t.kind!=JUMP: t.value=ids[t.value]
+  if t.kind!=RET: t.yes=edge(m,&out,t.yes,ids[..])
+  if t.kind==BRANCH: t.no=edge(m,&out,t.no,ids[..])
+  out.blocks[bi].term=t
+ out
+
+_cyclic(m const *Mir) bool:
+ for i,b in m.blocks:
+  for arm..edges(b.term):
+   if edge_at(b.term,arm).target<=i: return true
+ false
+
+// Called on verified input. Keep the original if moving a definition
+// would invalidate a range or guard witness at a remaining instruction.
+pkg transform(m const *Mir) ?Mir uses alloc:
+ if !_cyclic(m): return none
+ use g=_graph(m)
+ use a=_Analysis{values=vec.filled<_Value>(m.code.len,_Value{})}
+ use s=_Schedule{blocks=vec.filled<_Layout>(m.blocks.len,_Layout{})}
+ for h in 1..m.blocks.len:
+  if g.budget==0: break
+  if pre=g.collect(m,h): a.plan(m,&g,pre,&s)
+ if s.code.len==0: return none
+ out=s.emit(m,a.values[..])
+ if mir_replay.verify(&out)==none: return none
+ out
+
+optimize(m const *Mir) ?Mir uses alloc:
+ input=mir_replay.verify(m) else return none
+ if out=transform(input.body): return out
+ Mir{result=m.result code=vec.from(m.code[..]) blocks=vec.from(m.blocks[..])
+  args=vec.from(m.args[..]) traps=vec.from(m.traps[..])}
