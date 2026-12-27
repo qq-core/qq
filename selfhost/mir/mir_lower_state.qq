@@ -1,6 +1,7 @@
 /// Construction state for AST lowering. Pending edge links are resolved
 /// before a completed body is passed to verification.
 import ast;import tys;import mir_ir.*;import mir_owner;import mir_entry;import std/vec
+import mir_lower_unsigned
 
 pkg struct Cycle: saved const []uint,stop,skip uint
 pkg struct InlineReturn: target,missing uint,active,optional bool
@@ -15,12 +16,32 @@ pkg struct Walk:
  locations bool
 Walk.close() uses alloc {locals.close();fields.close()}
 
-pkg Walk.argument(sm const *tys.Sema,slot,source uint,ty byte,args ?*Vec<mir_entry.Argument>) bool uses alloc:
+Walk.argument(sm const *tys.Sema,slot,source uint,ty byte,args ?*Vec<mir_entry.Argument>) bool uses alloc:
  if ty==0:
   layout=args else return false
   return fields.bind(sm,m,&locals,slot,source,layout)
  value=m.param(ty);locals[slot]=value
  if layout=args: layout.push(mir_entry.Argument{=slot off=ast.NO})
+ true
+
+pkg Walk.arguments(sm const *tys.Sema,f tys.FnInfo,args ?*Vec<mir_entry.Argument>) bool uses alloc:
+ port=false;narrow=false
+ for i..f.par_n:
+  param=sm.fparams[f.par_s+i]
+  if param.has_def: return false
+  t=if owner.ty!=0&&param.ty==owner.ty: OWN else: mir_entry.scalar_type(sm,param.ty)
+  if payload!=0&&sm.is_ptr(param.ty):
+   if port||sm.elem_ty(param.ty)!=tys.T_U64||sm.is_const_ptr(param.ty): return false
+   port=true;t=PORT
+  if t==0&&mir_lower_unsigned.width(param.ty)!=0 {t=NUM;narrow=true}
+  if !self.argument(sm,i,param.ty,t,args): return false
+ // Keep entry parameters contiguous before masking unused argument bits.
+ if narrow:
+  for i..f.par_n:
+   bits=mir_lower_unsigned.width(sm.fparams[f.par_s+i].ty)
+   if bits in 8,16,32:
+    value=mir_lower_unsigned.truncate(m,locals[i],bits)
+    locals[i]=value
  true
 
 pkg Walk.add_at(v Inst,node uint,statement bool=false) uint uses alloc:

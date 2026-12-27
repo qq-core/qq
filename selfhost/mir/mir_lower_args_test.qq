@@ -1,0 +1,27 @@
+import ast;import lex;import tok;import prs;import chk;import std/vec
+import mir_ir.*;import mir_lower;import mir_alloc;import mir_opt;import mir_run
+
+test "narrow register and stack arguments discard upper bits before arithmetic and checks":
+ src=r"leaf(s str,w word,h u16,b byte,p,q,r,t uint,n byte) uint:
+ n++
+ (s[n as uint] as uint)+(w as uint)+(h as uint)+(b as uint)+p+q+r+t
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="args.qq" =src})
+ tokens=vec.new<tok.Tok>();use indents=vec.new<uint>()
+ lexer=lex.Lexer{ctx=&ctx file=0 out=&tokens indents=&indents}
+ lexer.scan();_=prs.parse_module(&ctx,"args",0,tokens)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ m,args=mir_lower.lower_entry(&sm,0) else {assert(false);return}
+ assert(args.len==9&&m.blocks[0].params==9)
+ for i,a in args: assert(a.slot==i&&a.off==ast.NO)
+ o=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&o]:
+  for regs in [0,1,4,8]:
+   plan=mir_alloc.allocate(g,regs) else {assert(false);return}
+   a=[0,0xccaaaa5580000001,0xccaaaa55aa55ffff,0xccaaaa55aa5522be,3,5,7,11,~0]
+   got=mir_run.run(g,&plan,a,["\xef"],64)
+   assert(got.status==DONE&&got.value==0xef+0x80000001+0xffff+0xbe+3+5+7+11)
+   a[8]=~255
+   assert(mir_run.run(g,&plan,a,["\xef"],64).status==BOUNDS)

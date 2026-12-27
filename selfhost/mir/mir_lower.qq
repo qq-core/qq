@@ -432,16 +432,8 @@ _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
 _build(sm const *Sema,f FnInfo,m *Mir,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>,
  sites bool,payload uint) bool uses alloc:
  _=m.start()
- port=false
  use w=Walk{=m =owner =payload locations=sites locals=vec.filled<uint>(f.nlocals,ABSENT)}
- for i..f.par_n:
-  param=sm.fparams[f.par_s+i]
-  if param.has_def: return false
-  t=if owner.ty!=0&&param.ty==owner.ty: OWN else: scalar_type(sm,param.ty)
-  if payload!=0&&sm.is_ptr(param.ty):
-   if port||sm.elem_ty(param.ty)!=T_U64||sm.is_const_ptr(param.ty): return false
-   port=true;t=PORT
-  if !w.argument(sm,i,param.ty,t,args): return false
+ if !w.arguments(sm,f,args): return false
  outer=Cycle{stop=ABSENT skip=ABSENT}
  _stmts(sm,&w,&outer,f.body_s,f.body_n,true)&&outer.stop==ABSENT&&outer.skip==ABSENT
 
