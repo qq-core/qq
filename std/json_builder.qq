@@ -60,7 +60,7 @@ Obj._key(k str) bool uses alloc:
  if !first: buf.push_byte(',')
  jx.push_str(&buf,k);buf.push_byte(':');first=false;true
 
-/// Adds a string member, escaping the key and value per RFC 8259.
+/// Adds a string member, escaping the key and value per RFC 8259. Leaves `<`, `>` and `&` unchanged.
 Obj.add_str(k,v str) uses alloc:
  if done: return
  jx.push_kv_str(&buf,first,k,v);first=false
@@ -108,7 +108,7 @@ Arr._sep() bool uses alloc:
  if !first: buf.push_byte(',')
  first=false;true
 
-/// Appends a string element, escaping it per RFC 8259.
+/// Appends a string element, escaping it per RFC 8259. Leaves `<`, `>` and `&` unchanged.
 Arr.add_str(v str) uses alloc {if _sep(): jx.push_str(&buf,v)}
 /// Appends an unsigned integer element.
 Arr.add_u64(v uint) uses alloc {if _sep(): buf.push_u64(v)}
