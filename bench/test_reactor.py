@@ -2,6 +2,7 @@
 """Check descriptor handling, signal wakeups, and empty waits on Linux targets."""
 
 import argparse
+import os
 import platform
 from pathlib import Path
 import shutil
@@ -125,6 +126,12 @@ def c11_clock_retry(compiler, directory):
     print(f"PASS {compiler.name} C11 reactor clock faults")
 
 
+def interp_wake_pair(compiler):
+    subprocess.run([compiler, "run", "-t", "interp", ROOT / "bench/fixtures/reactor_wake_pair_posix.qq"],
+                   cwd=ROOT, check=True, timeout=30)
+    print(f"PASS {compiler.name} POSIX interpreter wake pair")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq", type=Path, required=True)
@@ -145,6 +152,10 @@ def main():
             stage0_native_empty_wait(str(args.stage0_native_qqc.resolve()),
                                      Path(temp) / "stage0-native-empty-wait")
     print(f"PASS poll and reactor tests on {len(args.targets)} targets")
+    if os.name == "posix":
+        interp_wake_pair(args.qq.resolve())
+        if args.stage0_native_qqc:
+            interp_wake_pair(args.stage0_native_qqc.resolve())
 
 
 if __name__ == "__main__":

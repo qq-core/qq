@@ -13,11 +13,16 @@ use std::process::{Command, Stdio};
 
 mod clock;
 mod heap;
+mod reactor;
 mod stdin;
 pub(crate) use clock::clock_ms;
 pub(crate) use stdin::read_stdin;
 
 pub(crate) enum GuestSock {
+    #[cfg(unix)]
+    WakeReader(std::os::unix::net::UnixStream),
+    #[cfg(unix)]
+    WakeWriter(std::os::unix::net::UnixStream),
     Listener(TcpListener),
     Stream(TcpStream),
 }
@@ -298,17 +303,31 @@ impl Vm<'_> {
     }
 
     pub(crate) fn rt_sock_write(&mut self, fd: i64, r: Range<usize>) -> u64 {
-        let Some(GuestSock::Stream(s)) = self.socks.get_mut(&fd) else { return u64::MAX; };
+        fn write_stream(mut stream: impl Write, buf: &[u8]) -> u64 {
+            if buf.is_empty() { return 0; }
+            socket_io_result(|| stream.write(buf))
+        }
         let buf = &self.mem[r];
-        if buf.is_empty() { return 0; }
-        socket_io_result(|| s.write(buf))
+        match self.socks.get_mut(&fd) {
+            Some(GuestSock::Stream(s)) => write_stream(s, buf),
+            #[cfg(unix)]
+            Some(GuestSock::WakeWriter(s)) => write_stream(s, buf),
+            _ => u64::MAX,
+        }
     }
 
     pub(crate) fn rt_sock_read(&mut self, fd: i64, r: Range<usize>) -> u64 {
-        let Some(GuestSock::Stream(s)) = self.socks.get_mut(&fd) else { return u64::MAX; };
+        fn read_stream(mut stream: impl Read, buf: &mut [u8]) -> u64 {
+            if buf.is_empty() { return 0; }
+            socket_io_result(|| stream.read(buf))
+        }
         let buf = &mut self.mem[r];
-        if buf.is_empty() { return 0; }
-        socket_io_result(|| s.read(buf))
+        match self.socks.get_mut(&fd) {
+            Some(GuestSock::Stream(s)) => read_stream(s, buf),
+            #[cfg(unix)]
+            Some(GuestSock::WakeReader(s)) => read_stream(s, buf),
+            _ => u64::MAX,
+        }
     }
 
     pub(crate) fn rt_tcp_listen(&mut self, hp: u64, hl: u64, port: u64) -> Option<u64> {
@@ -326,6 +345,8 @@ impl Vm<'_> {
 
     pub(crate) fn rt_tcp_local_port(&self, fd: i64) -> u64 {
         let addr = match self.socks.get(&fd) {
+            #[cfg(unix)]
+            Some(GuestSock::WakeReader(_) | GuestSock::WakeWriter(_)) => return u64::MAX,
             Some(GuestSock::Listener(l)) => l.local_addr(),
             Some(GuestSock::Stream(s)) => s.local_addr(),
             None => return u64::MAX,
@@ -389,6 +410,8 @@ impl Vm<'_> {
         if !(SOCK_FD_BASE..SOCK_FD_BASE + MAX_SOCKS as i64).contains(&fd) { return u64::MAX; }
         let flag = nb != 0;
         let r = match self.socks.get(&fd) {
+            #[cfg(unix)]
+            Some(GuestSock::WakeReader(s) | GuestSock::WakeWriter(s)) => s.set_nonblocking(flag),
             Some(GuestSock::Listener(l)) => l.set_nonblocking(flag),
             Some(GuestSock::Stream(s)) => s.set_nonblocking(flag),
             None => return u64::MAX,

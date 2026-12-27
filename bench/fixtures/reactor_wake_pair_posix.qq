@@ -1,0 +1,22 @@
+// The interpreter must publish guest descriptors for a locally visible wakeup.
+main() int uses io mem net:
+ peer uint[1]=[17]
+ if sys_reactor(0,-1,peer.ptr,0,0)!=-3||peer[0]!=17: return 1
+ fds int[1];want uint[1]=[1];ready uint[1]
+ word uint=1;bytes byte[8]
+ for _..200:
+  rx=sys_reactor(4,-1,peer.ptr,0,0);tx=peer[0] as int
+  if rx<3||tx<3: return 3
+  fds[0]=rx
+  n=if rx==tx: 8 else: 1
+  if read_fd(rx as uint,bytes.ptr,n)!=-11: return 4
+  if write_fd(tx as uint,(&word) as const *byte,n)!=n as int: return 5
+  if poll_fds(fds.ptr,want.ptr,ready.ptr,1,0)!=1||ready[0]!=1: return 6
+  if read_fd(rx as uint,bytes.ptr,n)!=n as int||bytes[0]!=1: return 7
+  if poll_fds(fds.ptr,want.ptr,ready.ptr,1,0)!=0||ready[0]!=0: return 8
+  if close_fd(rx as uint)!=0||close_fd(rx as uint)!=-1: return 9
+  if tx!=rx:
+   if write_fd(tx as uint,(&word) as const *byte,n)!=-1: return 10
+   if close_fd(tx as uint)!=0: return 11
+ if sys_reactor(4,-1,0 as *uint,0,0)!=-1: return 2
+ 0

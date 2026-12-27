@@ -11,16 +11,39 @@ sock_get(vm *Vm, gfd uint) int:
  if gfd < SOCK_FD_BASE || gfd - SOCK_FD_BASE >= vm.socks.len: return -1
  vm.socks[gfd - SOCK_FD_BASE]
 
-_alloc_slot(vm *Vm) uint:
+_alloc_slot(vm *Vm, skip uint = NO) uint:
  for i..vm.socks.len:
-  if vm.socks[i] < 0: return i
- if vm.socks.len >= MAX_SOCKS { trap(vm, TRAP_LIMIT); return NO }
- vm.socks.len
+  if i != skip && vm.socks[i] < 0: return i
+ slot = vm.socks.len + (if vm.socks.len == skip: 1 else: 0)
+ if slot >= MAX_SOCKS { trap(vm, TRAP_LIMIT); return NO }
+ slot
 
 _store_sock(vm *Vm, slot uint, hfd int) uint uses alloc:
  if slot < vm.socks.len { vm.socks[slot] = hfd; vm.sock_nb[slot] = 0 }
  else { vm.socks.push(hfd); vm.sock_nb.push(0) }
  SOCK_FD_BASE + slot
+
+call_wake_pair(vm *Vm, out, prov uint) uint uses alloc mem io net:
+ if !req_os(vm): return 0
+ // Ask the native runtime first so unsupported hosts preserve the fallback.
+ host uint[1]
+ r = sys_reactor(4, -1, host.ptr, 0, 0)
+ if r < 0: return r as uint
+ w = host[0] as int
+ dst = if out == 0: 0 as *byte else: mem_w(vm, out, 8, prov)
+ rs = if out == 0 || vm.flow != FL_NONE: NO else: _alloc_slot(vm)
+ ws = if r == w || rs == NO: rs else: _alloc_slot(vm, rs)
+ if ws == NO:
+  if w != r: _=close_fd(w as uint)
+  _=close_fd(r as uint)
+  return if out == 0: -1 as uint else: 0
+ gr = _store_sock(vm, rs, r); vm.sock_nb[rs] = 1
+ gw = gr
+ if w != r { gw = _store_sock(vm, ws, w); vm.sock_nb[ws] = 1 }
+ memcpy(dst, &gw as *byte, 8)
+ interp_mem.mark_init(vm, out, 8, true)
+ if vm.borrows != 0: interp_borrows.shadow_clear(vm, out, 8)
+ gr
 
 _is_nb(vm *Vm, gfd uint) bool:
  if gfd < SOCK_FD_BASE || gfd - SOCK_FD_BASE >= vm.sock_nb.len: return false

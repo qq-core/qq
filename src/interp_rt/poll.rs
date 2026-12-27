@@ -56,6 +56,7 @@ mod host {
     fn socket_fd(sock: &GuestSock) -> Socket {
         #[cfg(unix)]
         match sock {
+            GuestSock::WakeReader(s) | GuestSock::WakeWriter(s) => s.as_raw_fd(),
             GuestSock::Listener(s) => s.as_raw_fd(),
             GuestSock::Stream(s) => s.as_raw_fd(),
         }
