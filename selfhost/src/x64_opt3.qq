@@ -103,9 +103,7 @@ try_emit_store_combine(g *XGen, s, idx, n uint) uint uses alloc mem:
   pr = if b0.ilid < g.loc_reg.len: g.loc_reg[b0.ilid] else: 0
   if pr != 0: ir = pr else { ld64_fp(g, R10, g.loc_off[b0.ilid]); ir = R10 }
  if need_chk:
-  if g.compact:
-   st=g.sm.ctx.stmts[g.sm.ctx.ids[s+idx]]
-   g.here=ast.SourceLoc{st.file,st.line,st.col}
+  if g.compact {st=g.sm.ctx.stmts[g.sm.ctx.ids[s+idx]];g.here=ast.SourceLoc{st.file,st.line,st.col}}
   lr = R11
   if b0.bkind == K_ARRAY { g.a.mov_ri64(R11, b0.alen) }
   elif x64_sroa.is_sp_param(g, b0.br1) { lr = g.loc_reg[g.sp_len[b0.br1]]; if lr == 0 { ld64_fp(g, R11, g.loc_off[g.sp_len[b0.br1]]); lr = R11 } }
