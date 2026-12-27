@@ -21,6 +21,17 @@ is_load_op(op uint) bool: op>=0x28&&op <=0x35
 is_unary_num(op uint) bool:
  (op==I32_EQZ||op==I64_EQZ||0x67 <=op <=0x69||I64_CLZ <=op <=I64_POPCNT||
   F32_ABS <=op <=F32_SQRT||F64_ABS <=op <=F64_SQRT||I32_WRAP <=op <=I64_EXT32_S)
+pkg is_binary_num(op uint) bool:
+ (I32_EQ<=op<=I32_GE_U||I64_EQ<=op<=F64_GE||I32_ADD<=op<=0x78||I64_ADD<=op<=0x8a||
+  F32_ADD<=op<=F32_DIV||F64_ADD<=op<=F64_DIV)
+
+// Zero means the instruction is outside the supported expression or needs an older operand.
+pkg expr_depth(op,depth uint) uint:
+ if is_pure_push(op): return depth+1
+ if depth!=0&&(is_load_op(op)||is_unary_num(op)): return depth
+ if depth>=2&&is_binary_num(op): return depth-1
+ 0
+
 pkg is_bool_op(op uint) bool: op>=0x45&&op <=0x66
 
 pkg inv_icmp(op uint) uint:

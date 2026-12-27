@@ -24,6 +24,18 @@ _pass_unreach(ins *Vec<WInsn>) bool:
 
 _reset_map(ids *Vec<uint>, n uint) uses alloc { ids.clear(); ids.grow_fill(n, ast.NO) }
 
+_can_forward_loc(ip const []WInsn,def,read uint) bool:
+ if def>=read||read - def > 12||read+1>=ip.len||ip[def].op!=(LSET as byte): return false
+ op=ip[read+1].op as uint
+ if !(op in I32_ADD,I32_MUL,I32_AND,I32_OR,I32_XOR,I32_EQ,I32_NE||
+  op in I64_ADD,I64_MUL,I64_AND,I64_OR,I64_XOR,I64_EQ,I64_NE): return false
+ // The intervening operand must build its own stack. Evaluation order and traps stay the same.
+ depth=0
+ for i in (def+1)..read:
+  depth=expr_depth(ip[i].op as uint,depth)
+  if depth==0: return false
+ depth==1
+
 _pass_dead_locs(ins *Vec<WInsn>, nloc uint, rcnt, ldef, act *Vec<uint>) bool uses alloc:
  rcnt.reset_zeros(nloc); _reset_map(ldef, nloc); act.clear()
  ip = ins.ptr; n = ins.len; ch = false
@@ -37,7 +49,12 @@ _pass_dead_locs(ins *Vec<WInsn>, nloc uint, rcnt, ldef, act *Vec<uint>) bool use
     else: ip[i].op = DROP as byte
    ch = true; continue
   if is_ctrl(op) { for k..act.len { ldef[act[k]] = ast.NO }; act.clear(); continue }
-  if op == LGET && loc < nloc { ldef[loc] = ast.NO; continue }
+  if op==LGET&&loc < nloc:
+   prev=ldef[loc]
+   if prev!=ast.NO&&rcnt[loc]==1&&_can_forward_loc(ins[..],prev,i):
+    trust {ip[prev].op=DEL;ip[i].op=DEL}
+    ch=true
+   ldef[loc]=ast.NO;continue
   if (op == LSET || op == LTEE) && loc < nloc:
    prev = ldef[loc]
    if prev != ast.NO:

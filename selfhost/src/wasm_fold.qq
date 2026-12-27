@@ -1,6 +1,6 @@
 // Integer constant folding for the Wasm peephole pass.
 import wasm_enc.*
-import wasm_peep: DEL,WInsn,is_bool_op,inv_icmp,is_pure_push,is_load_op,is_unary_num
+import wasm_peep: DEL,WInsn,is_bool_op,inv_icmp,expr_depth
 
 _fold_bin(op,a,b uint,is64 bool) ?uint:
  if !is64:
@@ -37,7 +37,7 @@ _try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
  v0=ip[i].a;v1=ip[i+1].a
  if is64 {if !((v0==1&&v1==0)||(v0==0&&v1==1)): return false}
  else {a0=v0 as i32;a1=v1 as i32;if !((a0==1&&a1==0)||(a0==0&&a1==1)): return false}
- inv=v0==0;lim=if i+12 < ip.len: i+12 else: ip.len;d=0 as int;k=i+2
+ inv=v0==0;lim=if i+12 < ip.len: i+12 else: ip.len;d=0;k=i+2
  while k < lim:
   ok=ip[k].op as uint
   if ok==SELECT:
@@ -52,12 +52,8 @@ _try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
    ip[i].op=DEL;ip[i+1].op=DEL
    ip[k].op=if is64: I64_ZEXT32 as byte else: DEL
    return true
-  if is_pure_push(ok) {d++}
-  elif is_load_op(ok)||is_unary_num(ok): _=0
-  elif (0x46 <=ok <=0x4f||0x51 <=ok <=0x66||0x6a <=ok <=0x78||0x7c <=ok <=0x8a||
-   0x92 <=ok <=0x95||0xa0 <=ok <=0xa3): d--
-  else: return false
-  if d < 1: return false
+  d=expr_depth(ok,d)
+  if d==0: return false
   k++
  false
 
@@ -74,7 +70,7 @@ _two_constants(ip []WInsn,i uint,is64 bool) uint:
 
 _narrow(op,c uint) uint:
  if op==I64_ADD: I32_ADD elif op==I64_SUB: I32_SUB elif op==I64_AND: I32_AND
- elif op==I64_OR: I32_OR elif op==I64_XOR: 0x73 elif op==I64_SHL&&(c & 63) < 32: I32_SHL
+ elif op==I64_OR: I32_OR elif op==I64_XOR: I32_XOR elif op==I64_SHL&&(c & 63) < 32: I32_SHL
  else: 0
 
 // Start at an integer constant with a following instruction.

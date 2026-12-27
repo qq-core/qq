@@ -1,0 +1,38 @@
+import wasm_enc.*;import wasm_opt
+
+_body(code *Buf,ins str,local bool) uses alloc:
+ code.push_byte(1)
+ uleb(code,ins.len+(if local: 4 else: 2))
+ code.push(if local: "\x01\x01\x7e" else: "\x00")
+ code.push(ins)
+ code.push_byte(END as byte)
+
+_check(before,after str="") uses alloc mem:
+ use out=str.buf_new()
+ out.push("\x00asm\x01\x00\x00\x00")
+ out.push("\x01\x07\x01\x60\x02\x7e\x7e\x01\x7e") // One (i64, i64) -> i64 type.
+ out.push("\x03\x02\x01\x00\x07\x05\x01\x01f\x00\x00") // Export the only function.
+ use code=str.buf_new()
+ _body(&code,before,true)
+ wasm_opt.opt_code_section(&out,&code)
+ code.clear()
+ _body(&code,if after.len==0: before else: after,after.len==0)
+ use expected=str.buf_new()
+ expected.push_byte(SEC_CODE as byte)
+ uleb(&expected,code.len)
+ expected.push(code.as_str())
+ assert(str.ends_with(out.as_str(),expected.as_str()))
+
+test "Wasm forwards a single local across an independent operand":
+ // The divide may trap. Its evaluation stays between the trailing-zero count and the add.
+ _check("\x20\x00\x7a\x21\x02\x20\x00\x20\x01\x80\x20\x02\x7c","\x20\x00\x7a\x20\x00\x20\x01\x80\x7c")
+
+test "Wasm preserves locals required for stack depth, operand order, or control":
+ // The second ctz reads below the saved value.
+ _check("\x20\x00\x20\x01\x7a\x21\x02\x7a\x42\x01\x20\x02\x7c\x85")
+ // Subtraction cannot use the saved value as its first operand.
+ _check("\x20\x00\x7a\x21\x02\x20\x01\x42\x01\x88\x20\x02\x7d")
+ // Both reloads observe the save.
+ _check("\x20\x00\x7a\x21\x02\x20\x01\x42\x01\x88\x20\x02\x7c\x20\x02\x85")
+ // A typed if produces one operand, but the save must not cross its boundary.
+ _check("\x20\x00\x7a\x21\x02\x20\x01\x50\x04\x7e\x42\x01\x05\x42\x02\x0b\x20\x02\x7c")
