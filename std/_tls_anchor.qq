@@ -1,0 +1,39 @@
+/// Discards unrelated PEM trust candidates before full certificate validation.
+
+import std/_tls_der
+import std/_tls_name
+import std/_tls_x509
+import std/str
+
+_subject(der str,complete bool) ?str:
+ // The cursor accepts up to four DER length octets.
+ limit=if complete: der.len else: 0xffff_ffff
+ root=_tls_der.read_head(der,0,limit)?
+ if root.tag!=0x30||complete&&root.end!=der.len: return none
+ tbs=_tls_der.read_head(der,root.head,root.end)?
+ if tbs.tag!=0x30: return none
+ limit=if tbs.end<der.len: tbs.end else: der.len
+ p=tbs.head
+ // Version, serial number, signature algorithm, issuer and validity precede the subject.
+ for _..5:
+  field=_tls_der.read_tlv(der,p,limit)?
+  p=field.end
+ subject=_tls_der.read_tlv(der,p,limit)?
+ if !_tls_name.valid_name(der,subject,true): return none
+ der[p..subject.end]
+
+_matches(subject str,chain []_tls_x509.Certificate,below []uint) bool uses alloc:
+ for i..chain.len:
+  if below[i]<chain.len&&_tls_name.equal_parsed(chain[i].issuer,subject): return true
+ false
+
+pkg matches_issuer(der str,chain []_tls_x509.Certificate,below []uint) bool uses alloc:
+ subject=_subject(der,true) else return false
+ _matches(subject,chain,below)
+
+pkg unrelated(prefix str,chain []_tls_x509.Certificate,below []uint) bool uses alloc:
+ subject=_subject(prefix,false) else return false
+ // Keep any prefix that could belong to an eligible transmitted anchor.
+ for i in 1..chain.len:
+  if below[i]<chain.len&&str.starts_with(chain[i].der,prefix): return false
+ !_matches(subject,chain,below)

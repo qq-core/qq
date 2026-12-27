@@ -15,17 +15,32 @@ const _MAX_PEM_BYTES=2_097_152
 pkg struct Certs: _data str,_pos,_seen uint
 pkg certs(data str) Certs: Certs{_data=data}
 
-_decode(body str) ?str.Buf uses alloc:
- if body.len==0||body.len>_MAX_PEM_BYTES: return none
- text=str.buf_with_cap(body.len)
+_compact(body str,text *str.Buf) uses alloc:
  start=0
  for i..body.len:
   if !str.is_space(body[i]): continue
-  if start<i: text.push(body[start..i])
+  if start<i: (*text).push(body[start..i])
   start=i+1
- text.push(body[start..])
+ (*text).push(body[start..])
+
+pkg decode(body str) ?str.Buf uses alloc:
+ if body.len==0||body.len>_MAX_PEM_BYTES: return none
+ text=str.buf_with_cap(body.len)
+ _compact(body,&text)
  if text.len==0: return none
  encoding.b64_decode(text.as_str()) !bad_base64: return none
+
+// Allows eight standard lines of Base64, including CRLF.
+const _PREFIX_BYTES=528
+
+pkg decode_prefix(body str,dst *str.Buf) bool uses alloc:
+ if body.len<=_PREFIX_BYTES||body.len>_MAX_PEM_BYTES: return false
+ text=str.buf_with_cap(_PREFIX_BYTES)
+ _compact(body[.._PREFIX_BYTES],&text)
+ n=text.len-(text.len&3)
+ if n==0: return false
+ encoding.b64_decode_into(text.as_str()[..n],dst) !bad_base64: return false
+ true
 
 // Return the exact marker offset when the line contains no other text.
 _marker_start(data str,end uint,marker str) ?uint:
@@ -53,9 +68,13 @@ Certs._block() ?str:
    if start<i: return _data[start.._pos]
  none
 
+pkg Certs.next_body() ?str:
+ block=_block()?
+ block[BEGIN_CERT.len..block.len-END_CERT.len]
+
 pkg Certs.next() ?str.Buf uses alloc:
- while block=_block():
-  if cert=_decode(block[BEGIN_CERT.len..block.len-END_CERT.len]): return cert
+ while body=next_body():
+  if cert=decode(body): return cert
  none
 
 // OpenSSL rehash names one certificate per HASH.N file. HASH.rN entries hold CRLs.
@@ -97,9 +116,9 @@ pkg read(file str) str.Buf!open|read|limit uses io alloc:
  fs.read_limit(file,MAX_BUNDLE_BYTES)?
 
 test "PEM whitespace preserves Base64 groups and canonical padding":
- decoded=_decode("  AQ\tI\rD\nB A= = \n") else {assert(false);return}
+ decoded=decode("  AQ\tI\rD\nB A= = \n") else {assert(false);return}
  assert(decoded.as_str()=="\x01\x02\x03\x04")
- assert(_decode("AQ\tI\rD\nB R= =")==none)
+ assert(decode("AQ\tI\rD\nB R= =")==none)
 
 test "PEM markers span only whole lines and preserve block bytes":
  pem="-----BEGIN CERTIFICATE-----\r\nAQID\n\t -----END CERTIFICATE-----"
@@ -110,3 +129,13 @@ test "PEM markers span only whole lines and preserve block bytes":
  iter=certs(src.as_str())
  assert(iter._block()==pem)
  assert(iter._block()==none)
+
+test "PEM read-ahead keeps whole Base64 groups after whitespace removal":
+ body=str.buf_from("\t\t\t")
+ for _..133: body.push("A \rQ\tID\n")
+ full=decode(body.as_str())?
+ prefix=str.buf_new()
+ assert(decode_prefix(body.as_str(),&prefix))
+ assert(prefix.len==65*3&&str.starts_with(full.as_str(),prefix.as_str()))
+ body.push("Q")
+ assert(decode(body.as_str())==none)
