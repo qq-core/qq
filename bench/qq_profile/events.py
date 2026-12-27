@@ -1,4 +1,4 @@
-"""Per-function allocation requests in a separate diagnostic C11 build."""
+"""Capture C11 allocation requests and replay C11 or direct counters."""
 import heapq
 import os
 import platform
@@ -14,12 +14,13 @@ else:
     import report
     import sampling
 
-COUNTERS = ("calls", "alloc_calls", "realloc_calls", "requested_bytes")
+COUNTERS = build.COUNTERS
 FIELDS = (*COUNTERS, "inclusive_requested_bytes")
 TIMERS = ("self_ns", "inclusive_ns")
 FLAGS = ["-O3", "-std=c11", "-fno-strict-aliasing", "-ffp-contract=off", "-pthread"]
 UNIT = "instrumented_ns"
 METHOD = "c11.allocations"
+ALLOCATION_METHODS = (METHOD, build.DIRECT_ALLOCATIONS)
 OUTSIDE = "[outside]"
 
 
@@ -72,16 +73,17 @@ def decode(text, mapping, timed=False):
     return records
 
 
-def totals(records, timed=False):
+def totals(records, timed=False, direct=False):
     if not isinstance(records, dict) or not records:
         raise ValueError("missing event records")
-    fields = FIELDS + TIMERS if timed else FIELDS
+    fields = COUNTERS if direct else FIELDS + TIMERS if timed else FIELDS
     sums = dict.fromkeys(COUNTERS, 0)
     for key, row in records.items():
         outside = key == OUTSIDE or timed and key == "[outside timed functions]"
-        path, line = row.get("file"), row.get("line", 0)
+        path, line, column = row.get("file"), row.get("line", 0), row.get("column", 0)
         if (row["id"] != key or not isinstance(row["name"], str) or not row["name"]
-                or type(line) is not int or line < 0 or line and not path
+                or type(line) is not int or not 0 <= line < 2**64 or line and not path
+                or type(column) is not int or not 0 <= column < 2**64 or column and not line
                 or path is not None and (not isinstance(path, str) or not path)
                 or (not outside and not re.fullmatch(r"qqf_[0-9]+", key))
                 or (outside and (path or row["name"] != key))):
@@ -90,35 +92,28 @@ def totals(records, timed=False):
                 or timed and row["self_ns"] > row["inclusive_ns"]
                 or not timed and any(k in row for k in TIMERS)
                 or (row["calls"] == 0) != outside
-                or not outside and row["requested_bytes"] > row["inclusive_requested_bytes"]
+                or direct and "inclusive_requested_bytes" in row
+                or not direct and not outside and row["requested_bytes"] > row["inclusive_requested_bytes"]
                 or row["requested_bytes"] and not (row["alloc_calls"] or row["realloc_calls"])
-                or outside and (row["inclusive_requested_bytes"] or row.get("inclusive_ns"))):
+                or outside and (row.get("inclusive_requested_bytes") or row.get("inclusive_ns"))):
             raise ValueError("inconsistent diagnostic counters")
         for name in COUNTERS:
             sums[name] += row[name]
+    if any(n >= 2**64 for n in sums.values()):
+        raise ValueError("diagnostic counter overflow")
+    if direct:
+        return sums
     # Each invocation can include at most the entire recorded workload.
     elapsed = sum(row["self_ns"] for row in records.values()) if timed else 0
     for row in records.values():
         if (row["inclusive_requested_bytes"] > row["calls"] * sums["requested_bytes"]
                 or timed and row["inclusive_ns"] > row["calls"] * elapsed):
             raise ValueError("impossible inclusive totals")
-    if any(n >= 2**64 for n in sums.values()):
-        raise ValueError("diagnostic counter overflow")
     return sums
 
 
-def validate(data):
-    """Validate identities and counts without accessing recorded files."""
-    timed = data["method"] == "c11.events"
-    if (data["schema"] != report.SCHEMA or data["method"] not in (METHOD, "c11.events")
-            or data["unit"] != (UNIT if timed else "requested_bytes")
-            or not isinstance(data["warnings"], list) or any(not isinstance(w, str) for w in data["warnings"])):
-        raise ValueError("invalid diagnostic format")
-    run = data["run"]
-    metrics = ("elapsed_ns", "user_ns", "system_ns", "max_rss_bytes", "stdout_bytes")
-    if (any(type(run[k]) is not int or run[k] < 0 for k in metrics)
-            or not re.fullmatch("[0-9a-f]{64}", run["stdout_sha256"])):
-        raise ValueError("invalid diagnostic measurements")
+def _c11_build(data, legacy):
+    build.validate_run(data)
     primary = data["build"]
     debug, plain = data["map_builds"]
     build.same_source(primary, debug, plain)
@@ -134,20 +129,35 @@ def validate(data):
                 or type(r["artifact_bytes"]) is not int or r["artifact_bytes"] <= 0
                 or r["flags"] != ["-t", "c11", "--release", "-O3", *suffix]):
             raise ValueError("unexpected diagnostic map build")
-    counts = totals(data["records"], timed)
-    scope = data["instrument"]
-    if not isinstance(scope, str) or any(row["calls"] and scope != key and scope not in report.label(row)
-                                         for key, row in data["records"].items()):
-        raise ValueError("instrumentation scope disagrees with records")
-    if timed and "schema" not in primary and "allocations" not in data:
+    if legacy:
         data["warnings"].append("Legacy timing capture lacks the Clang identity and byte count.")
+    elif (type(primary["schema"]) is not int or primary["schema"] != 1 or primary["release"] is not True
+          or type(primary["artifact_bytes"]) is not int or primary["artifact_bytes"] <= 0
+          or not re.fullmatch("[0-9a-f]{64}", primary["clang_sha256"])):
+        raise ValueError("invalid diagnostic artifact")
+
+
+def validate(data):
+    """Validate identities and counts without accessing recorded files."""
+    timed = data["method"] == "c11.events"
+    direct = data["method"] == build.DIRECT_ALLOCATIONS
+    sampled = ("samples", "threads", "interval_ms", "requested_seconds", "frames", "stacks", "leaf_sites", "pc_lines")
+    if (data["schema"] != report.SCHEMA or not timed and data["method"] not in ALLOCATION_METHODS
+            or data["unit"] != (UNIT if timed else "requested_bytes") or any(k in data for k in sampled)):
+        raise ValueError("invalid diagnostic format")
+    legacy = timed and "schema" not in data["build"] and "allocations" not in data
+    if direct:
+        build.validate(data)
     else:
-        if (type(primary["schema"]) is not int or primary["schema"] != 1 or primary["release"] is not True
-                or type(primary["artifact_bytes"]) is not int or primary["artifact_bytes"] <= 0
-                or not re.fullmatch("[0-9a-f]{64}", primary["clang_sha256"])):
-            raise ValueError("invalid diagnostic artifact")
-        if data["allocations"] != counts or any(type(n) is not int for n in data["allocations"].values()):
-            raise ValueError("diagnostic totals disagree with records")
+        _c11_build(data, legacy)
+    counts = totals(data["records"], timed, direct)
+    scope = data["instrument"]
+    if (not isinstance(scope, str) or direct and scope or
+            any(row["calls"] and scope != key and scope not in report.label(row)
+                for key, row in data["records"].items())):
+        raise ValueError("instrumentation scope disagrees with records")
+    if not legacy and (data["allocations"] != counts or any(type(n) is not int for n in data["allocations"].values())):
+        raise ValueError("diagnostic totals disagree with records")
 
 
 def capture(args, dest):
@@ -192,21 +202,22 @@ def capture(args, dest):
                 run=run, warnings=warnings, records=records, allocations=totals(records, timed), instrument=scope)
 
 
-def headings(timed):
-    if timed:
+def headings(method):
+    if method == "c11.events":
         return ("self_ns", "calls", "requested_bytes", "inclusive_ns", "inclusive_requested_bytes")
+    if method == build.DIRECT_ALLOCATIONS:
+        return ("requested_bytes", "alloc_calls", "realloc_calls", "calls")
     return ("requested_bytes", "alloc_calls", "realloc_calls", "inclusive_requested_bytes", "calls")
 
 
 def rank(data, top, focus):
-    timed = data["unit"] == UNIT
     if data["schema"] != report.SCHEMA or data["unit"] not in (UNIT, "requested_bytes"):
         raise ValueError("unrecognized diagnostic format")
-    summary = {k: v for k, v in data.items() if k != "records"}
+    summary = {k: v for k, v in data.items() if k not in ("records", *TIMERS, "inclusive_requested_bytes")}
     selected = [r for key, r in data["records"].items() if focus in key or focus in report.label(r)]
     summary["totals"] = {name: sum(r[name] for r in selected) for name in COUNTERS}
     summary["matched_functions"] = sum(r["calls"] > 0 for r in selected)
-    for name in headings(timed):
+    for name in headings(data["method"]):
         rows = (r for r in selected if r[name])
         summary[name] = heapq.nsmallest(top, rows, key=lambda r: (-r[name], r["id"]))
     return summary
@@ -215,18 +226,21 @@ def rank(data, top, focus):
 def display(summary):
     counts = summary["totals"]
     timed = summary["unit"] == UNIT
+    inclusive = summary["method"] != build.DIRECT_ALLOCATIONS
     print(f'{summary["method"]}   {summary["matched_functions"]} matched functions   '
           f'{counts["calls"]:,} calls   {counts["alloc_calls"]:,} alloc   {counts["realloc_calls"]:,} realloc   '
           f'{counts["requested_bytes"]:,} requested bytes')
     for warning in summary["warnings"]:
         print(f"Warning   {warning}")
-    for heading in headings(timed):
+    for heading in headings(summary["method"]):
         if not summary[heading]:
             continue
         print(f"\nRanked by {heading}")
         columns = "   self ms    incl ms " if timed else ""
-        print(f"       calls {columns}      alloc   realloc      self bytes      incl bytes   function")
+        extra = "      incl bytes" if inclusive else ""
+        print(f"       calls {columns}      alloc   realloc      self bytes{extra}   function")
         for r in summary[heading]:
             durations = f'{r["self_ns"]/1e6:10.3f} {r["inclusive_ns"]/1e6:10.3f} ' if timed else ""
+            extra = f' {r["inclusive_requested_bytes"]:15,}' if inclusive else ""
             print(f'{r["calls"]:12,} {durations}{r["alloc_calls"]:11,} {r["realloc_calls"]:9,} '
-                  f'{r["requested_bytes"]:15,} {r["inclusive_requested_bytes"]:15,}   {report.label(r)}')
+                  f'{r["requested_bytes"]:15,}{extra}   {report.label(r)}')

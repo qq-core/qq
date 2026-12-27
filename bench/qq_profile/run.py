@@ -1,6 +1,7 @@
 """Profile one optimized QQ program or inspect a saved capture without running it again."""
 import argparse
 import json
+import math
 import platform
 import subprocess
 import sys
@@ -8,15 +9,18 @@ import tempfile
 from pathlib import Path
 
 if __package__:
-    from . import build, compare, report, sampling
+    from . import build, compare, events, report, sampling
 else:
     import build
     import compare
+    import events
     import report
     import sampling
 
 
 def profile(args, dest):
+    if getattr(args, "allocations", False):
+        return events.capture(args, dest)
     binary = dest / "qq-profiled"
     if sys.platform == "linux":
         if __package__:
@@ -58,7 +62,7 @@ def profile(args, dest):
 
 def save(path, data):
     with path.open("x", encoding="utf-8") as f:
-        json.dump(data, f, sort_keys=True, separators=(",", ":"))
+        json.dump(data, f, sort_keys=True, separators=(",", ":"), allow_nan=False)
         f.write("\n")
 
 
@@ -69,8 +73,16 @@ def _unique(items):
     return result
 
 
+def _finite(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("non-finite number in profile")
+    return value
+
+
 def _load(path):
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique,
+                      parse_float=_finite, parse_constant=_finite)
 
 
 def main():
@@ -78,6 +90,8 @@ def main():
     parser.add_argument("--qq", default=build.QQ)
     parser.add_argument("--seconds", default=10, type=int, help="maximum sampling duration")
     parser.add_argument("--interval-ms", default=1, type=int)
+    parser.add_argument("--allocations", action="store_true",
+                        help="count calls and requested bytes in a separate C11 build")
     parser.add_argument("--top", default=5, type=int)
     parser.add_argument("--focus", default="", help="name, symbol or source substring")
     parser.add_argument("--json", action="store_true", help="print the compact ranked report as JSON")
@@ -92,6 +106,8 @@ def main():
         parser.error("supply a QQ program, --report FILE or --compare BEFORE AFTER")
     if args.save and not args.program or args.folded and args.compare:
         parser.error("--save requires a program and --folded requires a program or --report")
+    if args.allocations and (not args.program or args.folded):
+        parser.error("--allocations requires a program and cannot export sampled stacks")
     if min(args.seconds, args.interval_ms, args.top) < 1:
         parser.error("duration, interval and top must be positive")
     outputs = [p for p in (args.save, args.folded) if p]
@@ -107,14 +123,22 @@ def main():
             else:
                 with tempfile.TemporaryDirectory(prefix="qq-profile-") as root:
                     data = profile(args, Path(root))
-            build.validate(data)
-            result = report.rank(data, args.top, args.focus, args.folded)
+            if data["method"] in events.ALLOCATION_METHODS:
+                if args.folded:
+                    raise ValueError("--folded requires sampled stacks")
+                events.validate(data)
+                result = events.rank(data, args.top, args.focus)
+            else:
+                build.validate(data)
+                result = report.rank(data, args.top, args.focus, args.folded)
             if args.save:
                 save(args.save, data)
         if args.json:
-            print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+            print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False))
         elif args.compare:
             compare.display(result)
+        elif result["method"] in events.ALLOCATION_METHODS:
+            events.display(result)
         else:
             report.display(result)
     except (OSError, KeyError, IndexError, OverflowError, RecursionError,

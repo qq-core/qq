@@ -1,4 +1,4 @@
-"""Offline comparison with changed code layout, sample totals and child output."""
+"""Compare complete captures across layout, sample, allocation and output changes."""
 import json
 import subprocess
 import sys
@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from qq_profile import compare, report
+from qq_profile import build, compare, report
+from test_profile_events import profile as events_capture
 from test_qq_profile import receipt
 
 
@@ -25,6 +26,19 @@ def capture(n, new):
                 map_builds=[receipt("c11", "d", "-g"), receipt("c11", "e")],
                 frames=frames, stacks=[[[walk, walk, parse], n//2], [[walk, emit if new else walk], n-n//2]],
                 threads=1, samples=n)
+
+
+def direct(*records, digest="a", machine="x86_64"):
+    data = events_capture(False)
+    target = machine + "-linux"
+    binary = dict(receipt(target, digest), flags=["-t", target, "--profile", "--allocations"])
+    data.update(method="direct.allocations", machine=machine, build=binary, map_builds=[], records={})
+    for key, name, line, col, calls, size in records:
+        row = dict(id=key, name=name, file="work.qq" if line else None, line=line, column=col,
+                   calls=calls, alloc_calls=int(bool(size)), realloc_calls=0, requested_bytes=size)
+        data["records"][key] = row
+    data["allocations"] = {k: sum(r[k] for r in data["records"].values()) for k in build.COUNTERS}
+    return data
 
 
 class Compare(unittest.TestCase):
@@ -75,6 +89,70 @@ class Compare(unittest.TestCase):
                 ret = subprocess.run(cmd, capture_output=True)
                 self.assertEqual((ret.returncode, ret.stdout), (1, b""), ret)
                 self.assertNotIn(b"Traceback", ret.stderr)
+
+
+class AllocationComparison(unittest.TestCase):
+    def test_match_moved_and_duplicate_functions_before_ranking(self):
+        n = 2**60
+        before = direct(("qqf_0", "grow", 9, 1, 3, n+1), ("qqf_1", "parse", 5, 3, 9, 17),
+                        ("qqf_2", "parse", 5, 7, 2, 0), ("[outside]", "[outside]", 0, 0, 0, 16))
+        after = direct(("qqf_3", "grow", 11, 1, 3, n), ("qqf_2", "parse", 5, 3, 9, 1),
+                       ("qqf_1", "parse", 5, 7, 5, 16), ("qqf_4", "copy", 8, 1, 1, 16), digest="b")
+        result = compare.compare(before, after, 4)
+        self.assertIsNone(result["samples"])
+        self.assertIsNone(result["variance"])
+        self.assertEqual(result["allocations"]["requested_bytes"]["delta"], -1)
+        self.assertEqual([(r["name"], r["column"], r["requested_bytes"]["delta"]) for r in result["hotspots"]],
+                         [("parse", 7, 16), ("copy", 0, 16), ("[outside]", 0, -16), ("parse", 3, -16)])
+        change = compare.compare(before, after, 1, "qqf_3")
+        grow, = change["hotspots"]
+        self.assertEqual(grow["requested_bytes"], dict(before=n+1, after=n, delta=-1))
+        self.assertEqual(change["allocations"], result["allocations"])
+
+    def test_validate_unselected_rows_and_build_identity(self):
+        row = ("qqf_0", "run", 9, 1, 2, 123)
+        before = direct(row)
+        for edit in (dict(calls=True), dict(alloc_calls=0), dict(inclusive_requested_bytes=123),
+                     dict(id="qqf_2"), dict(column=-1), dict(self_ns=0), dict(requested_bytes=124)):
+            bad = direct(row)
+            bad["records"]["qqf_0"].update(edit)
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                compare.compare(before, bad, 1, "missing")
+        c11 = events_capture(False)
+        for bad in (dict(before, instrument="run"), dict(before, samples=0), dict(before, map_builds=c11["map_builds"]),
+                    dict(before, run=dict(before["run"], user_ns=2**64-1)),
+                    dict(before, build=dict(before["build"], flags=["--profile"])),
+                    direct(row, machine="aarch64"), c11):
+            with self.assertRaises(ValueError):
+                compare.compare(before, bad, 1)
+        with self.assertRaisesRegex(ValueError, "instrument"):
+            compare.compare(c11, dict(c11, instrument="q"), 1)
+        with self.assertRaisesRegex(ValueError, "output differs"):
+            compare.compare(c11, dict(c11, run=dict(c11["run"], stdout_bytes=4)), 1)
+
+    def test_offline_cli_keeps_direct_and_c11_distinct(self):
+        cmd = [sys.executable, "-B", Path(__file__).parent/"qq_profile/run.py", "--qq", "missing"]
+        with tempfile.TemporaryDirectory() as tmp:
+            saved, folded = Path(tmp)/"saved", Path(tmp)/"folded"
+            for data in (direct(("qqf_0", "walk", 4, 8, 1, 16)), events_capture(False)):
+                saved.write_text(json.dumps(data))
+                replay = [*cmd, "--report", saved, "--focus", "walk", "--top", "1"]
+                result = json.loads(subprocess.check_output([*replay, "--json"]))
+                self.assertEqual(result["totals"]["requested_bytes"], 16)
+                c11 = data["method"] == "c11.allocations"
+                self.assertEqual("inclusive_requested_bytes" in result, c11)
+                self.assertEqual(b"incl bytes" in subprocess.check_output(replay), c11)
+                diff = [*cmd, "--compare", saved, saved, "--focus", "walk"]
+                changed, = json.loads(subprocess.check_output([*diff, "--json"]))["hotspots"]
+                self.assertEqual(changed["requested_bytes"], dict(before=16, after=16, delta=0))
+                self.assertIn(b"walk", subprocess.check_output(diff))
+                ret = subprocess.run([*replay, "--folded", folded], capture_output=True)
+                self.assertEqual((ret.returncode, ret.stdout, folded.exists()), (1, b"", False))
+            for token in ("NaN", "-Infinity", "Infinity", "1e400"):
+                saved.write_text('{"unused":' + token + ',' + json.dumps(data)[1:])
+                ret = subprocess.run(replay, capture_output=True)
+                self.assertEqual((ret.returncode, ret.stdout), (1, b""))
+                self.assertIn(b"non-finite", ret.stderr)
 
 
 if __name__ == "__main__":

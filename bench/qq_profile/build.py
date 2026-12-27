@@ -57,30 +57,41 @@ def same_source(*receipts):
 
 
 COUNTERS = ("calls", "alloc_calls", "realloc_calls", "requested_bytes")
+DIRECT_ALLOCATIONS = "direct.allocations"
+UNITS = {"macos.sample": "thread_samples", "linux.perf": "cpu_samples",
+         "linux.sigprof": "cpu_samples", DIRECT_ALLOCATIONS: "requested_bytes"}
+
+
+def validate_run(profile):
+    if not isinstance(profile["warnings"], list) or any(not isinstance(w, str) for w in profile["warnings"]):
+        raise ValueError("invalid capture warnings")
+    if "machine" in profile and (not isinstance(profile["machine"], str) or not profile["machine"]):
+        raise ValueError("invalid capture machine")
+    run = profile["run"]
+    fields = ("elapsed_ns", "user_ns", "system_ns", "max_rss_bytes", "stdout_bytes")
+    if (any(type(run[k]) is not int or not 0 <= run[k] < 2**64 for k in fields)
+            or run["user_ns"] + run["system_ns"] >= 2**64
+            or not re.fullmatch("[0-9a-f]{64}", run["stdout_sha256"])):
+        raise ValueError("invalid child measurements or output digest")
 
 
 def validate(profile):
     """Check capture-time identities without opening paths from a saved report."""
+    validate_run(profile)
     primary = profile["build"]
     if "allocations" in profile:
         counters = profile["allocations"]
         if any(type(counters[k]) is not int or not 0 <= counters[k] <= 2**64-1 for k in COUNTERS):
             raise ValueError("invalid diagnostic counters")
-    if not isinstance(profile["warnings"], list) or any(not isinstance(w, str) for w in profile["warnings"]):
-        raise ValueError("invalid capture warnings")
     method = profile["method"]
-    linux = method in ("linux.perf", "linux.sigprof")
-    if (linux and profile["unit"] != "cpu_samples" or
-            not linux and (method != "macos.sample" or profile["unit"] != "thread_samples")):
+    direct = method == DIRECT_ALLOCATIONS
+    if not direct and "records" in profile or method not in UNITS or profile["unit"] != UNITS[method]:
         raise ValueError("inconsistent capture method or unit")
-    run = profile["run"]
-    fields = ("elapsed_ns", "user_ns", "system_ns", "max_rss_bytes", "stdout_bytes")
-    if (any(type(run[k]) is not int or run[k] < 0 for k in fields)
-            or not re.fullmatch("[0-9a-f]{64}", run["stdout_sha256"])):
-        raise ValueError("invalid child measurements or output digest")
-    if method != "linux.sigprof" and (type(profile["requested_seconds"]) is not int or profile["requested_seconds"] <= 0):
-        raise ValueError("missing requested duration")
-    if linux:
+    if method in ("macos.sample", "linux.perf") or "requested_seconds" in profile:
+        seconds = profile["requested_seconds"]
+        if type(seconds) is not int or not 0 < seconds < 2**64:
+            raise ValueError("invalid requested duration")
+    if method != "macos.sample":
         if profile["machine"] not in ("x86_64", "aarch64") or profile["map_builds"] != []:
             raise ValueError("unexpected direct capture identity")
         expected = [(primary, profile["machine"] + "-linux", False)]
@@ -97,7 +108,7 @@ def validate(profile):
                 raise ValueError(f"invalid {field} in capture")
         if (type(r["schema"]) is not int or r["schema"] != 1 or r["target"] != target or r["release"] is not True
                 or type(r["artifact_bytes"]) is not int or r["artifact_bytes"] <= 0
-                or r["flags"] != flags(target, debug)):
+                or r["flags"] != flags(target, debug) + (["--allocations"] if direct else [])):
             raise ValueError("unexpected build target or flags")
 
 
