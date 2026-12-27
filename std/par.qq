@@ -1,131 +1,123 @@
-/// Structured & data-parallel concurrency (`Future`, `Scope`, `Locked`, `Shared`, `SharedLock`, `RwLock`, `OneShot`, `for_each`, `map`, `reduce`, `join`).
+/// Structured & data-parallel concurrency (`Future`, `Scope`, `Locked`, `Shared`,
+/// `SharedLock`, `RwLock`, `OneShot`, `for_each`, `map`, `reduce`, `join`).
 
-import std/_core_unsafe as raw; import std/cell
+import std/_core_unsafe as raw;import std/cell
 import std/mem
 import std/sync
 import std/vec
 
 iface Work: exec() uses alloc mem sync
 struct WorkSlot: w Work
-_run_work(raw uint) uses alloc mem sync { s=raw as *WorkSlot; w=s.w; w.exec() }
-
+_run_work(raw uint) uses alloc mem sync {s=raw as *WorkSlot;w=s.w;w.exec()}
 iface RangeWork: run(lo,hi uint) uses mem sync
 struct RangeSlot: w RangeWork
-_run_rwork(lo,hi,raw uint) uses mem sync { s=raw as *RangeSlot; s.w.run(lo,hi) }
-
-struct VoidJob<A>: f fn(A), arg mem.Uninit<A>, slot WorkSlot
+_run_rwork(lo,hi,raw uint) uses mem sync {s=raw as *RangeSlot;s.w.run(lo,hi)}
+struct VoidJob<A>: f fn(A),arg mem.Uninit<A>,slot WorkSlot
 /// Move the argument into the worker function, then free this heap job.
-VoidJob<A>.exec() uses alloc mem sync { (f)(arg.take_live()); free(self) }
-
-struct FnJob<A,R>: f fn(A) R, arg mem.Uninit<A>, res mem.Uninit<R>, slot WorkSlot
+VoidJob<A>.exec() uses alloc mem sync { (f)(arg.take_live());free(self)}
+struct FnJob<A,R>: f fn(A) R,arg mem.Uninit<A>,res mem.Uninit<R>,slot WorkSlot
 /// Move the argument into the worker function and store its result for the future.
-FnJob<A,R>.exec() uses alloc mem sync { res.write((f)(arg.take_live())) }
-
+FnJob<A,R>.exec() uses alloc mem sync {res.write((f)(arg.take_live()))}
 // Keep rejection outside trust so the caller sees the argument's cleanup effects.
 _start(slot *WorkSlot) sync.Thread!thread uses sync:
- h=trust { thread_spawn(_run_work,slot as uint) }
+ h=trust {thread_spawn(_run_work,slot as uint)}
  h!=0 else thread
- trust { sync.Thread{=h} }
-_discard<J>(jb *J) uses alloc { jb.arg.drop_live(); trust { free(jb) } }
-
+ trust {sync.Thread{=h}}
+_discard<J>(jb *J) uses alloc {jb.arg.drop_live();trust {free(jb)}}
 _void_job<A>(f fn(A),arg A) *VoidJob<A> uses alloc:
- jb=trust { alloc(VoidJob<A>.size) as *VoidJob<A> }; jb.f=f; jb.arg.write(arg); jb.slot.w=jb; jb
+ jb=trust {alloc(VoidJob<A>.size) as *VoidJob<A> };jb.f=f;jb.arg.write(arg);jb.slot.w=jb;jb
 
 /// Handle to a spawned OS thread returning `R`.
-struct Future<R>: th sync.Thread, box *byte, res_ptr *mem.Uninit<R>
-
+struct Future<R>: th sync.Thread,box *byte,res_ptr *mem.Uninit<R>
 /// Spawn a thread with a typed Send argument and result. Join once for the result.
 /// Dropping the future joins the worker and discards its result.
 go<A,R>(f fn(A) R,arg A) Future<R>!thread uses alloc sync:
- jb=trust { alloc(FnJob<A,R>.size) as *FnJob<A,R> }; jb.f=f; jb.arg.write(arg); jb.slot.w=jb
- th=_start(&jb.slot) !thread { _discard(jb); fail thread }
- Future<R>{=th box=trust { jb as *byte } res_ptr=&jb.res}
-
-Future<R>._retire() uses alloc { raw.clear(&res_ptr); raw.dispose(&box) }
+ jb=trust {alloc(FnJob<A,R>.size) as *FnJob<A,R> };jb.f=f;jb.arg.write(arg);jb.slot.w=jb
+ th=_start(&jb.slot) !thread {_discard(jb);fail thread}
+ Future<R>{=th box=trust {jb as *byte} res_ptr=&jb.res}
+Future<R>._retire() uses alloc {raw.clear(&res_ptr);raw.dispose(&box)}
 /// Wait for the worker and take its result exactly once. A second join panics.
 Future<R>.join() R uses alloc sync:
- assert((box as uint)!=0); _=th.join()
+ assert((box as uint)!=0);_=th.join()
  out=res_ptr.take_live()
  _retire()
  out
-
 /// Join the worker and drop any unclaimed result.
 Future<R>.close() uses alloc sync:
- _=th.join(); if (box as uint)==0: return
+ _=th.join();if (box as uint)==0: return
  if R.has_close: res_ptr.drop_live()
  _retire()
 
 /// Spawn a thread with a typed Send argument and no result. The handle joins on scope exit.
 go_void<A>(f fn(A),arg A) sync.Thread!thread uses alloc sync:
  jb=_void_job(f,arg)
- _start(&jb.slot) !thread { _discard(jb); fail thread }
-
+ _start(&jb.slot) !thread {_discard(jb);fail thread}
 /// Submit a typed job to the pool. Rejection drops the argument and returns false.
 pool_submit<A>(p const *sync.Pool,f fn(A),arg A) bool uses alloc sync:
  jb=_void_job(f,arg)
- if trust { p.submit(_run_work,(&jb.slot) as uint) }: return true
- _discard(jb); false
-
+ if trust {p.submit(_run_work,(&jb.slot) as uint)}: return true
+ _discard(jb);false
 !_spawn<A,R>(f fn(A) R,arg A) uses alloc sync:
  if R.kind=="void": go_void(f,arg)?
  else: go(f,arg)?
-
 /// Move a zero-argument task to a worker thread. Returns Thread for void or Future<R> for a result.
-!spawn<F>(task F) uses alloc sync: _spawn(|job| job(),task)?
+!spawn<F>(task F) uses alloc sync: _spawn(|job|job(),task)?
 /// Submit a zero-argument task to the pool. Rejection drops the task and returns false.
-pool_spawn<F>(p const *sync.Pool,task F) bool uses alloc sync: pool_submit(p,|job| job(),task)
-
+pool_spawn<F>(p const *sync.Pool,task F) bool uses alloc sync: pool_submit(p,|job|job(),task)
 /// Structured thread scope joining all spawned threads on `.wait()` or scope exit.
 struct Scope: threads vec.Vec<sync.Thread>
 /// Create an empty thread group that joins its workers on scope exit.
 scope() Scope uses alloc: Scope{threads=vec.new<sync.Thread>()}
 /// Spawn a worker with a typed Send argument. Join the group with `wait()` or on scope exit.
-Scope.go<A>(f fn(A),arg A)!thread uses alloc sync { th=go_void(f,arg)?; threads.push(th) }
+Scope.go<A>(f fn(A),arg A)!thread uses alloc sync {th=go_void(f,arg)?;threads.push(th)}
 /// Run a zero-argument task in this group. Join with `wait()` or on scope exit.
-Scope.spawn<F>(task F)!thread uses alloc sync: self.go(|job| job(),task)?
+Scope.spawn<F>(task F)!thread uses alloc sync: self.go(|job|job(),task)?
 /// Join all current workers. The scope can spawn more workers afterward.
 Scope.wait() uses sync: threads.clear()
 /// Join any remaining workers and free the thread list.
 Scope.close() uses alloc sync: threads.close()
 
 /// RAII guard for `Locked<T>` / `SharedLock<T>`.
-struct LockGuard<T>: mu *sync.Mutex, ptr *T
+struct LockGuard<T>: mu *sync.Mutex,ptr *T
 /// Borrow the protected value for mutation. Keep the guard live while using the pointer.
-LockGuard<T>.as_mut() *T { assert((mu as uint)!=0); ptr }
+LockGuard<T>.as_mut() *T {assert((mu as uint)!=0);ptr}
 /// Copy the protected value under the lock. Use `as_mut()` to borrow an owning value.
-LockGuard<T>.get() T { assert((mu as uint)!=0); *ptr }
+LockGuard<T>.get() T {assert((mu as uint)!=0);*ptr}
 /// Replace the protected value and drop the old value while the lock is held.
-LockGuard<T>.set(v T) { assert((mu as uint)!=0); _replace(ptr,v) }
+LockGuard<T>.set(v T) {assert((mu as uint)!=0);_replace(ptr,v)}
 /// Release the lock and invalidate pointers borrowed through this guard.
-LockGuard<T>.close() uses sync: if (mu as uint)!=0 { mu.unlock(); trust { mu=0 as *sync.Mutex; ptr=0 as *T } }
+LockGuard<T>.close() uses sync: if (mu as uint)!=0 {mu.unlock();trust {mu=0 as *sync.Mutex;ptr=0 as *T}}
 
 /// Data-carrying mutex.
-struct Locked<T>: mu sync.Mutex, val T
+struct Locked<T>: mu sync.Mutex,val T
 /// Move v into a new mutex-protected slot.
 locked<T>(v T) Locked<T> uses alloc sync: Locked<T>{mu=sync.mutex() val=v}
 /// Acquire the mutex and return a guard that unlocks it on close or scope exit.
-Locked<T>.lock() LockGuard<T> uses sync { mu.lock(); LockGuard<T>{mu=&mu ptr=&val} }
+Locked<T>.lock() LockGuard<T> uses sync {mu.lock();LockGuard<T>{mu=&mu ptr=&val}}
 /// Read a copy under the lock. For owning values, use `as_mut()` on a named guard.
-Locked<T>.get() T uses sync { mu.lock(); out=val; mu.unlock(); out }
-_exchange<T>(slot *T,v T) T: trust { t=load(slot); *slot=v; t }
+Locked<T>.get() T uses sync {mu.lock();out=val;mu.unlock();out}
+_exchange<T>(slot *T,v T) T: trust {t=load(slot);*slot=v;t}
 /// Install v under the lock, then drop the old value after unlocking.
-Locked<T>.set(v T) uses sync { if T.has_close { old=swap(v) } else { mu.lock(); val=v; mu.unlock() } }
+Locked<T>.set(v T) uses sync {if T.has_close {old=swap(v)} else {mu.lock();val=v;mu.unlock()}}
 /// Replace the value under the lock and return ownership of the old value.
-Locked<T>.swap(v T) T uses sync { mu.lock(); old=_exchange(&val,v); mu.unlock(); old }
+Locked<T>.swap(v T) T uses sync {mu.lock();old=_exchange(&val,v);mu.unlock();old}
 /// Drop the protected value and release the mutex resources.
-Locked<T>.close() uses alloc sync { trust { mh=atomic_xchg(&mu.h,0); if mh==0: return; mutex_free(mh) }; if T.has_close: drop_val(&val) }
+Locked<T>.close() uses alloc sync {trust {mh=atomic_xchg(&mu.h,0);if mh==0: return;mutex_free(mh)}
+ if T.has_close: drop_val(&val)}
 
 // Both payloads stay initialized until the last handle takes them.
 // Uninit<T> has the same layout as T and suppresses automatic cleanup.
-struct ArcBox<T>: rc sync.Atomic, val T
+struct ArcBox<T>: rc sync.Atomic,val T
 /// Atomic reference-counted handle (`Arc<T>`).
 struct Shared<T>: p *ArcBox<T>
 /// Share a value for read-only access. Clone the handle and read with `as_ref()`.
-shared<T>(v T) Shared<T> uses alloc sync: trust { b=alloc(ArcBox<T>.size) as *ArcBox<T>; b.rc=sync.atomic(1); b.val=v; Shared<T>{p=b} }
+shared<T>(v T) Shared<T> uses alloc sync: trust {b=alloc(ArcBox<T>.size) as *ArcBox<T>
+ b.rc=sync.atomic(1);b.val=v;Shared<T>{p=b}}
 /// Add a reference to the same value. Cloning a closed handle panics.
-Shared<T>.clone() Shared<T> uses sync { assert((p as uint)!=0); prev=p.rc.inc(); assert(prev<0x7fff_ffff_ffff_ffff); Shared<T>{=p} }
+Shared<T>.clone() Shared<T> uses sync {assert((p as uint)!=0);prev=p.rc.inc()
+ assert(prev<0x7fff_ffff_ffff_ffff);Shared<T>{=p}}
 /// Borrow the value read-only while this handle is live. A closed handle panics.
-Shared<T>.as_ref() const *T { assert((p as uint)!=0); &p.val }
+Shared<T>.as_ref() const *T {assert((p as uint)!=0);&p.val}
 /// Read a copy of the value. Use `as_ref()` to borrow an owning value.
 Shared<T>.get() T: *as_ref()
 /// Read the current number of handles, or zero if this handle is closed.
@@ -133,37 +125,40 @@ Shared<T>.strong_count() uint uses sync: if (p as uint)==0: 0 else: p.rc.load()
 /// Release this handle and return the value if it was the last reference, else none.
 Shared<T>.take_last() ?T uses alloc sync:
  if (p as uint)==0: return none
- bp=p; trust { p=0 as *ArcBox<T> }
- if bp.rc.sub(1)==1 { out=trust { v=(bp as *ArcBox<mem.Uninit<T>>).val.take_live(); free(bp); v }; return out }
+ bp=p;trust {p=0 as *ArcBox<T> }
+ if bp.rc.sub(1)==1 {out=trust {v=(bp as *ArcBox<mem.Uninit<T>>).val.take_live();free(bp);v};return out}
  none
 /// Release this handle. The last handle drops the shared value.
-Shared<T>.close() uses alloc sync { if _last=take_last() {} }
-struct ArcLockBox<T>: rc sync.Atomic, mu sync.Mutex, cv sync.Cond, val T
+Shared<T>.close() uses alloc sync {if _last=take_last() {}}
+struct ArcLockBox<T>: rc sync.Atomic,mu sync.Mutex,cv sync.Cond,val T
 /// Fused `Arc<Mutex<T>>` in one allocation.
 struct SharedLock<T>: p *ArcLockBox<T>
 /// Share a value for mutation under a lock. Keep the guard alive while using `as_mut()`.
-shared_lock<T>(v T) SharedLock<T> uses alloc sync: trust { b=alloc(ArcLockBox<T>.size) as *ArcLockBox<T>; b.rc=sync.atomic(1); b.mu=sync.mutex(); b.cv=sync.Cond{}; b.val=v; SharedLock<T>{p=b} }
+shared_lock<T>(v T) SharedLock<T> uses alloc sync: trust {b=alloc(ArcLockBox<T>.size) as *ArcLockBox<T>
+ b.rc=sync.atomic(1);b.mu=sync.mutex();b.cv=sync.Cond{};b.val=v;SharedLock<T>{p=b}}
 /// Add a handle to the same value and mutex. Cloning a closed handle panics.
-SharedLock<T>.clone() SharedLock<T> uses sync { assert((p as uint)!=0); prev=p.rc.inc(); assert(prev<0x7fff_ffff_ffff_ffff); SharedLock<T>{=p} }
+SharedLock<T>.clone() SharedLock<T> uses sync {assert((p as uint)!=0);prev=p.rc.inc()
+ assert(prev<0x7fff_ffff_ffff_ffff);SharedLock<T>{=p}}
 /// Lock the shared value until the returned guard closes. A closed handle panics.
-SharedLock<T>.lock() LockGuard<T> uses sync { assert((p as uint)!=0); p.mu.lock(); LockGuard<T>{mu=&p.mu ptr=&p.val} }
+SharedLock<T>.lock() LockGuard<T> uses sync {assert((p as uint)!=0);p.mu.lock();LockGuard<T>{mu=&p.mu ptr=&p.val}}
 /// Read a copy under the shared lock. For owning values, use `as_mut()` on a named guard.
 SharedLock<T>.get() T uses sync {assert((p as uint)!=0);p.mu.lock();out=p.val;p.mu.unlock();out}
 /// Replace the shared value under the lock and drop the old value after unlocking.
 SharedLock<T>.set(v T) uses sync:
- assert((p as uint)!=0); p.mu.lock()
- if T.has_close { old=_exchange(&p.val,v); p.cv.wake_all_if_live(); p.mu.unlock() }
- else { p.val=v; p.cv.wake_all_if_live(); p.mu.unlock() }
+ assert((p as uint)!=0);p.mu.lock()
+ if T.has_close {old=_exchange(&p.val,v);p.cv.wake_all_if_live();p.mu.unlock()}
+ else {p.val=v;p.cv.wake_all_if_live();p.mu.unlock()}
 /// Lock the shared value for a read-only callback without waking waiters.
 SharedLock<T>.with<R>(f Fn(const *T) R uses alloc sync) R uses alloc sync:
  assert((p as uint)!=0)
- p.mu.lock(); out=f((&p.val) as const *T); p.mu.unlock(); out
+ p.mu.lock();out=f((&p.val) as const *T);p.mu.unlock();out
 /// Lock the shared value, run `f(&val)` while holding the lock, unlock, and return its result.
 SharedLock<T>.with_mut<R>(f Fn(*T) R uses alloc) R uses alloc sync:
  assert((p as uint)!=0)
- p.mu.lock(); out=f(&p.val); p.cv.wake_all_if_live(); p.mu.unlock(); out
+ p.mu.lock();out=f(&p.val);p.cv.wake_all_if_live();p.mu.unlock();out
 /// Lock the shared value, run `f(&val)` while holding the lock, and unlock.
-SharedLock<T>.mutate(f Fn(*T) uses alloc) uses alloc sync {assert((p as uint)!=0);p.mu.lock();f(&p.val);p.cv.wake_all_if_live();p.mu.unlock()}
+SharedLock<T>.mutate(f Fn(*T) uses alloc) uses alloc sync {assert((p as uint)!=0);p.mu.lock()
+ f(&p.val);p.cv.wake_all_if_live();p.mu.unlock()}
 /// Wait while `ready` remains true. Shared mutations wake all waiters.
 SharedLock<T>.wait_while(ready Fn(const *T) bool uses alloc sync) uses alloc sync:
  assert((p as uint)!=0);p.mu.lock()
@@ -177,107 +172,113 @@ pkg SharedLock<T>.wait_signal(ready Fn() bool uses alloc sync) uses alloc sync:
 /// Wake all condition waiters without changing the shared value.
 SharedLock<T>.wake_all() uses sync:
  assert((p as uint)!=0)
- p.mu.lock(); p.cv.wake_all_if_live(); p.mu.unlock()
+ p.mu.lock();p.cv.wake_all_if_live();p.mu.unlock()
 /// Read the current number of handles, or zero if this handle is closed.
 SharedLock<T>.strong_count() uint uses sync: if (p as uint)==0: 0 else: p.rc.load()
 /// Release this handle and take the value if it was the last reference, else none.
 SharedLock<T>.take_last() ?T uses alloc sync:
  if (p as uint)==0: return none
- bp=p; trust { p=0 as *ArcLockBox<T> }
- if bp.rc.sub(1)==1 { bp.cv.close(); bp.mu.close(); out=trust { v=(bp as *ArcLockBox<mem.Uninit<T>>).val.take_live(); free(bp); v }; return out }
+ bp=p;trust {p=0 as *ArcLockBox<T> }
+ if bp.rc.sub(1)==1 {bp.cv.close();bp.mu.close()
+  out=trust {v=(bp as *ArcLockBox<mem.Uninit<T>>).val.take_live();free(bp);v};return out}
  none
 /// Release this handle. The last handle frees the mutex and drops the value.
-SharedLock<T>.close() uses alloc sync { if _last=take_last() {} }
+SharedLock<T>.close() uses alloc sync {if _last=take_last() {}}
 
 // Only the lock state needs interior mutability. Shared checks the payload for Sync.
-struct _RwBox<T>: _gate cell.SyncCell<sync.RwLock>, _val T
+struct _RwBox<T>: _gate cell.SyncCell<sync.RwLock>,_val T
 /// A shared value with concurrent readers and one exclusive writer.
 struct RwLock<T>: _h Shared<_RwBox<T>>
 /// Pins the value and holds a read lock until close or scope exit.
 struct ReadGuard<T>: _h Shared<_RwBox<T>>
 /// Pins the value and holds the write lock until close or scope exit.
-struct WriteGuard<T>: _h Shared<_RwBox<T>>, _ns cell.NoSync
+struct WriteGuard<T>: _h Shared<_RwBox<T>>,_ns cell.NoSync
 /// Make a reader-writer lock. The value must support shared reads.
 rwlock<T>(v T) RwLock<T> uses alloc sync:
- gate=trust { cell.sync_cell(sync.rwlock()) }
+ gate=trust {cell.sync_cell(sync.rwlock())}
  RwLock<T>{_h=shared(_RwBox<T>{_gate=gate _val=v})}
 /// Add a handle to the same lock.
 RwLock<T>.clone() RwLock<T> uses sync: RwLock<T>{_h=_h.clone()}
 /// Wait for active and queued writers. Avoid reacquiring the lock while holding a guard.
 RwLock<T>.read() ReadGuard<T> uses sync:
- trust { _h.as_ref()._gate.as_ptr().rlock() }
+ trust {_h.as_ref()._gate.as_ptr().rlock()}
  ReadGuard<T>{_h=_h.clone()}
 /// Wait for all active readers and writers before taking exclusive access.
 RwLock<T>.write() WriteGuard<T> uses sync:
- trust { _h.as_ref()._gate.as_ptr().wlock() }
+ trust {_h.as_ref()._gate.as_ptr().wlock()}
  WriteGuard<T>{_h=_h.clone()}
 /// Borrow the value read-only while the guard is live.
 ReadGuard<T>.as_ref() const *T: &_h.as_ref()._val
 /// Borrow the value for mutation while the guard is live.
-WriteGuard<T>.as_mut() *T { assert((_h.p as uint)!=0); &_h.p.val._val }
+WriteGuard<T>.as_mut() *T {assert((_h.p as uint)!=0);&_h.p.val._val}
 /// Release this reader and its share of the value.
 ReadGuard<T>.close() uses alloc sync:
- if (_h.p as uint)!=0 { trust { _h.as_ref()._gate.as_ptr().runlock() }; _h.close() }
+ if (_h.p as uint)!=0 {trust {_h.as_ref()._gate.as_ptr().runlock()};_h.close()}
 /// Release the writer and its share of the value.
 WriteGuard<T>.close() uses alloc sync:
- if (_h.p as uint)!=0 { trust { _h.as_ref()._gate.as_ptr().wunlock() }; _h.close() }
+ if (_h.p as uint)!=0 {trust {_h.as_ref()._gate.as_ptr().wunlock()};_h.close()}
 
-struct OsBox<T>: rc uint, mu sync.Mutex, cv sync.Cond, state,waiters,wake_gen uint, val mem.Uninit<T>
+struct OsBox<T>: rc uint,mu sync.Mutex,cv sync.Cond,state,waiters,wake_gen uint,val mem.Uninit<T>
 /// Ref-counted single-value cross-thread promise/future.
 struct OneShot<T>: p *OsBox<T>
 /// Create an empty promise that can deliver one value to one receiver.
-oneshot<T>() OneShot<T> uses alloc sync: trust { b=alloc(OsBox<T>.size) as *OsBox<T>; b.rc=1; b.mu=sync.mutex(); b.cv=sync.cond(); b.state=0; b.waiters=0; b.wake_gen=0; OneShot<T>{p=b} }
+oneshot<T>() OneShot<T> uses alloc sync: trust {b=alloc(OsBox<T>.size) as *OsBox<T>;b.rc=1
+ b.mu=sync.mutex();b.cv=sync.cond();b.state=0;b.waiters=0;b.wake_gen=0;OneShot<T>{p=b}}
 /// Add a handle to the same promise. A sent value can be taken only once.
-OneShot<T>.clone() OneShot<T> uses sync { assert((p as uint)!=0); p.mu.lock(); if p.rc>=0x7fff_ffff_ffff_ffff { p.mu.unlock(); assert(false) }; p.rc++; p.mu.unlock(); OneShot<T>{=p} }
+OneShot<T>.clone() OneShot<T> uses sync {assert((p as uint)!=0);p.mu.lock()
+ if p.rc>=0x7fff_ffff_ffff_ffff {p.mu.unlock();assert(false)};p.rc++;p.mu.unlock();OneShot<T>{=p}}
 /// Store v and wake waiters if pending. Otherwise drop v and return false.
-OneShot<T>.send(v T) bool uses sync { assert((p as uint)!=0); p.mu.lock(); if p.state==0 { p.val.write(v); p.state=1; if p.waiters>0: p.cv.broadcast(); p.mu.unlock(); return true }; p.mu.unlock(); false }
+OneShot<T>.send(v T) bool uses sync {assert((p as uint)!=0);p.mu.lock()
+ if p.state==0 {p.val.write(v);p.state=1;if p.waiters>0: p.cv.broadcast();p.mu.unlock();return true}
+ p.mu.unlock();false}
 /// Cancel a pending promise and wake all waiters. A sent value stays available.
-OneShot<T>.cancel() uses sync { assert((p as uint)!=0); p.mu.lock(); if p.state==0 { p.state=2; if p.waiters>0: p.cv.broadcast() }; p.mu.unlock() }
+OneShot<T>.cancel() uses sync {assert((p as uint)!=0);p.mu.lock()
+ if p.state==0 {p.state=2;if p.waiters>0: p.cv.broadcast()};p.mu.unlock()}
 /// Wait for a value. Return none if canceled, already taken or all handles are waiting.
 OneShot<T>.recv() ?T uses sync:
  assert((p as uint)!=0)
  p.mu.lock()
  if p.state==0:
   p.waiters++
-  if p.waiters>=p.rc { p.wake_gen++; if p.waiters>1: p.cv.broadcast() }
-  else { g=p.wake_gen; while p.state==0&&p.wake_gen==g: p.cv.wait(&p.mu) }
+  if p.waiters>=p.rc {p.wake_gen++;if p.waiters>1: p.cv.broadcast()}
+  else {g=p.wake_gen;while p.state==0&&p.wake_gen==g: p.cv.wait(&p.mu)}
   p.waiters--
- if p.state==1 { out=p.val.take_live(); p.state=3; p.mu.unlock(); return out }
+ if p.state==1 {out=p.val.take_live();p.state=3;p.mu.unlock();return out}
  p.mu.unlock()
  none
 /// Take the value if available, otherwise return none without waiting for a send.
 OneShot<T>.try_recv() ?T uses sync:
  assert((p as uint)!=0)
- p.mu.lock(); if p.state==1 { out=p.val.take_live(); p.state=3; p.mu.unlock(); return out }; p.mu.unlock()
+ p.mu.lock();if p.state==1 {out=p.val.take_live();p.state=3;p.mu.unlock();return out};p.mu.unlock()
  none
 /// Release this handle. The last handle drops any unread value.
 OneShot<T>.close() uses alloc sync:
  if (p as uint)==0: return
- bp=p; trust { p=0 as *OsBox<T> }
- bp.mu.lock(); bp.rc--; rem=bp.rc
- if rem>0&&bp.state==0&&bp.waiters>=rem { bp.wake_gen++; bp.cv.broadcast() }
+ bp=p;trust {p=0 as *OsBox<T> }
+ bp.mu.lock();bp.rc--;rem=bp.rc
+ if rem>0&&bp.state==0&&bp.waiters>=rem {bp.wake_gen++;bp.cv.broadcast()}
  bp.mu.unlock()
  if rem==0:
   if T.has_close&&bp.state==1: bp.val.drop_live()
-  bp.cv.close(); bp.mu.close(); trust { free(bp) }
-struct ForJob<C>: ctx C, f fn(uint,uint,const *C)
+  bp.cv.close();bp.mu.close();trust {free(bp)}
+struct ForJob<C>: ctx C,f fn(uint,uint,const *C)
 /// Run the callback on `[lo, hi)` with a read-only pointer to the job context.
-ForJob<C>.run(lo,hi uint) uses mem sync { (f)(lo,hi,(&ctx) as const *C) }
+ForJob<C>.run(lo,hi uint) uses mem sync { (f)(lo,hi,(&ctx) as const *C)}
 /// Parallel `[0, n)` loop over `p`.
 for_each<C>(p const *sync.Pool,n uint,ctx C,f fn(uint,uint,const *C)) uses sync:
  if n==0: return
  jb=ForJob<C>{=ctx f};sl=RangeSlot{w=&jb};trust {sync.par_for(p,n,_run_rwork,(&sl) as uint)}
-struct MapJob<T,R>: src const []T, dst []R, old []mem.Uninit<R>, f fn(T) R
+struct MapJob<T,R>: src const []T,dst []R,old []mem.Uninit<R>,f fn(T) R
 /// Compute each result and swap the old slot out before any destructor runs on the caller thread.
 MapJob<T,R>.run(lo,hi uint) uses mem sync:
  for i in lo..hi:
   v=(f)(src[i])
-  if R.has_close { prev=_exchange(&dst[i],v); op=old; op[i].write(prev) }
+  if R.has_close {prev=_exchange(&dst[i],v);op=old;op[i].write(prev)}
   else: dst[i]=v
 _map_owned<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
- old mem.Uninit<R>[16]; off=0
+ old mem.Uninit<R>[16];off=0
  while off<dst.len:
-  rem=dst.len-off; n=if rem>16: 16 else: rem
+  rem=dst.len-off;n=if rem>16: 16 else: rem
   if true {jb=MapJob<T,R>{src=src[off..off+n] dst=dst[off..off+n] old=old[..n] f};sl=RangeSlot{w=&jb}
    trust {sync.par_for(p,n,_run_rwork,(&sl) as uint)}}
   for i..n: old[i].drop_live()
@@ -287,47 +288,50 @@ map<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
  assert(src.len==dst.len)
  if src.len==0: return
  // Swap old values out before dropping so no slot is ever dropped in place before replacement.
- if R.has_close { _map_owned(p,src,dst,f); return }
+ if R.has_close {_map_owned(p,src,dst,f);return}
  empty mem.Uninit<R>[0]
  jb=MapJob<T,R>{=src dst old=empty[..] f};sl=RangeSlot{w=&jb};trust {sync.par_for(p,src.len,_run_rwork,(&sl) as uint)}
 
-struct PadSlot: v uint, _p byte[56]
-
+struct PadSlot: v uint,_p byte[56]
 _chunk_bounds(n,chunks,c uint) (uint,uint):
  if chunks==0: return (0,0)
- q=n/chunks; r=n%chunks; c1=c+1
+ q=n/chunks;r=n%chunks;c1=c+1
  (c*q+(if c<r: c else: r),c1*q+(if c1<r: c1 else: r))
 
-struct RedJob<C>: q,r uint, ctx C, f fn(uint,uint,const *C) uint, slots *PadSlot
+struct RedJob<C>: q,r uint,ctx C,f fn(uint,uint,const *C) uint,slots *PadSlot
 /// Compute one partial result per chunk in `[lo, hi)` and store it by chunk index.
 RedJob<C>.run(lo,hi uint) uses mem sync:
  for c in lo..hi:
-  a=c*q+(if c<r: c else: r); c1=c+1; b=c1*q+(if c1<r: c1 else: r)
-  v=(f)(a,b,(&ctx) as const *C); slots[c].v=v
-
+  a=c*q+(if c<r: c else: r);c1=c+1;b=c1*q+(if c1<r: c1 else: r)
+  v=(f)(a,b,(&ctx) as const *C);slots[c].v=v
 /// Deterministic cache-line-padded parallel reduction over `[0, n)`.
-reduce<C>(p const *sync.Pool,n uint,ctx C,chunk_fn fn(uint,uint,const *C) uint,comb fn(uint,uint) uint,init uint) uint uses sync:
+reduce<C>(p const *sync.Pool,n uint,ctx C,
+ chunk_fn fn(uint,uint,const *C) uint,comb fn(uint,uint) uint,init uint) uint uses sync:
  if n==0: return init
- nw=p.size(); chunks=if nw>=16: 64 else: nw*4
+ nw=p.size();chunks=if nw>=16: 64 else: nw*4
  if chunks>n: chunks=n
  if chunks<=1: return comb(init,chunk_fn(0,n,(&ctx) as const *C))
  slots PadSlot[64]
  if true {jb=RedJob<C>{q=n/chunks r=n%chunks =ctx f=chunk_fn slots=&slots[0]};sl=RangeSlot{w=&jb}
   trust {sync.par_for(p,chunks,_run_rwork,(&sl) as uint)}}
- acc=init; for c..chunks { acc=comb(acc,slots[c].v) }; acc
+ acc=init;for c..chunks {acc=comb(acc,slots[c].v)};acc
 // After publication the caller may move the handle. Notify through the stable worker state.
-struct JoinBox<A,R>: rc,state,waiter sync.Atomic, pool *sync.PoolState, f fn(A) R, arg mem.Uninit<A>, res mem.Uninit<R>, slot WorkSlot
-
+struct JoinBox<A,R>:
+ rc,state,waiter sync.Atomic
+ pool *sync.PoolState
+ f fn(A) R
+ arg mem.Uninit<A>
+ res mem.Uninit<R>
+ slot WorkSlot
 /// Run the first branch if still unclaimed, then release the worker's reference.
 JoinBox<A,R>.exec() uses alloc mem sync:
  if state.cas(0,1)==0:
-  res.write((f)(arg.take_live())); state.store(2)
+  res.write((f)(arg.take_live()));state.store(2)
   if waiter.load()!=0: pool.wake_all()
  if rc.sub(1)==1: free(self)
-
-_replace<R>(dst *R,val R) { if R.has_close { _old=_exchange(dst,val) } else { *dst=val } }
-
-_join_uninit<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B,r1 *mem.Uninit<R1>,r2 *mem.Uninit<R2>) uses alloc sync:
+_replace<R>(dst *R,val R) {if R.has_close {_old=_exchange(dst,val)} else { *dst=val}}
+_join_uninit<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B,
+ r1 *mem.Uninit<R1>,r2 *mem.Uninit<R2>) uses alloc sync:
  st,ok=p.enter_state();if !ok {r1.write(f1(a1));r2.write(f2(a2));return}
  jb=raw.storage<JoinBox<A,R1>>(1);jb.rc=sync.atomic(2);jb.state=sync.atomic(0);jb.waiter=sync.atomic(0)
  trust {jb.pool=st as *sync.PoolState};jb.f=f1;jb.arg.write(a1);jb.slot.w=jb
@@ -335,108 +339,105 @@ _join_uninit<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B,r1 
  if queued {queued=trust {st.jobs.try_send(sync.Job{f=_run_work arg=(&jb.slot) as uint})};if !queued: st.end_work()}
  p.leave_state();if !queued {a=jb.arg.take_live();raw.dispose(&jb);r1.write(f1(a));r2.write(f2(a2));return}
  r2.write(f2(a2))
- if jb.state.cas(0,1)==0 { r1.write(f1(jb.arg.take_live())) }
+ if jb.state.cas(0,1)==0 {r1.write(f1(jb.arg.take_live()))}
  else:
-  if jb.state.load()!=2: for _..1024 { if jb.state.load()==2: break }
+  if jb.state.load()!=2: for _..1024 {if jb.state.load()==2: break}
   if jb.state.load()!=2: p.wait_flag(&jb.state,2,&jb.waiter)
   r1.write(jb.res.take_live())
  if jb.rc.sub(1)==1: raw.dispose(&jb)
 
 /// Deadlock-free work-stealing fork-join on `p`.
 join2<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B,r1 *R1,r2 *R2) uses alloc sync:
- v1,v2=join(p,f1,a1,f2,a2); _replace(r1,v1); _replace(r2,v2)
-
+ v1,v2=join(p,f1,a1,f2,a2);_replace(r1,v1);_replace(r2,v2)
 /// Tuple-returning deadlock-free fork-join.
 join<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B) (R1,R2) uses alloc sync:
- r1=mem.uninit<R1>(); r2=mem.uninit<R2>()
+ r1=mem.uninit<R1>();r2=mem.uninit<R2>()
  _join_uninit(p,f1,a1,f2,a2,&r1,&r2)
  (r1.take_live(),r2.take_live())
-struct _AddArg: lk SharedLock<uint>, n uint
+struct _AddArg: lk SharedLock<uint>,n uint
 struct _SumCtx: scale uint
-struct _RpcReq: x uint, reply OneShot<uint>
-
-_inc_lock(a _AddArg) uses alloc sync { for _..a.n { g=a.lk.lock(); g.set(g.get()+1) } }
-_rpc_srv(r _RpcReq) uses alloc sync { _=r.reply.send(r.x*3+1) }
+struct _RpcReq: x uint,reply OneShot<uint>
+_inc_lock(a _AddArg) uses alloc sync {for _..a.n {g=a.lk.lock();g.set(g.get()+1)}}
+_rpc_srv(r _RpcReq) uses alloc sync {_=r.reply.send(r.x*3+1)}
 
 test "par go, Scope, Locked, Shared, SharedLock, OneShot, map, reduce, join2":
- f=go(|x| x*x,12)?; assert(f.join()==144)
+ f=go(|x|x*x,12)?;assert(f.join()==144)
  sl=shared_lock<uint>(0)
  if true:
   sc=scope()
   for _..2: sc.go(_inc_lock,_AddArg{lk=sl.clone() n=250})?
-  sc.wait(); sc.wait(); assert(sl.get()==500&&sl.strong_count()==1)
+  sc.wait();sc.wait();assert(sl.get()==500&&sl.strong_count()==1)
   for _..2: sc.go(_inc_lock,_AddArg{lk=sl.clone() n=250})?
  assert(sl.get()==1000&&sl.strong_count()==1)
- lk=locked<uint>(10); if true { g=lk.lock(); g.set(g.get()+32) }
+ lk=locked<uint>(10);if true {g=lk.lock();g.set(g.get()+32)}
  assert(lk.get()==42&&lk.swap(99)==42&&lk.get()==99)
- v=vec.new<uint>(); v.push(7); v.push(13); sh=shared(v); sh2=sh.clone()
+ v=vec.new<uint>();v.push(7);v.push(13);sh=shared(v);sh2=sh.clone()
  assert(sh.strong_count()==2&&sh2.as_ref().get(0)==7&&sh.as_ref().get(1)==13)
- os=oneshot<uint>(); rt=go_void(_rpc_srv,_RpcReq{x=14 reply=os.clone()})?
- assert((os.recv()??0)==43); _=rt.join()
- p=sync.pool_new(4)?; src uint[16]; dst uint[16]; for i..16: src[i]=i+1
- map(&p,src[..],dst[..],|x| x*x); assert(dst[0]==1&&dst[15]==256)
+ os=oneshot<uint>();rt=go_void(_rpc_srv,_RpcReq{x=14 reply=os.clone()})?
+ assert((os.recv()??0)==43);_=rt.join()
+ p=sync.pool_new(4)?;src uint[16];dst uint[16];for i..16: src[i]=i+1
+ map(&p,src[..],dst[..],|x|x*x);assert(dst[0]==1&&dst[15]==256)
  input const []uint=src[..2]
  old=shared(0)
  mapped=[old.clone(),old.clone()]
- map(&p,input,mapped[..],|x| shared(x))
- assert(old.strong_count()==1 && mapped[0].get()==1 && mapped[1].get()==2)
- tot=reduce(&p,100,_SumCtx{scale=2},|lo,hi,c| { s=0; for i in lo..hi { s+=(i+1)*c.scale }; s },|a,b| a+b,0)
- r1,r2=join(&p,|x| x*x,9,|y| y*y,11); assert(tot==10100&&r1==81&&r2==121); p.close()
+ map(&p,input,mapped[..],|x|shared(x))
+ assert(old.strong_count()==1&&mapped[0].get()==1&&mapped[1].get()==2)
+ tot=reduce(&p,100,_SumCtx{scale=2},|lo,hi,c| {s=0;for i in lo..hi {s+=(i+1)*c.scale};s},|a,b|a+b,0)
+ r1,r2=join(&p,|x|x*x,9,|y|y*y,11);assert(tot==10100&&r1==81&&r2==121);p.close()
 
 struct _FibArg: p_raw,n uint
 _pfib(a _FibArg) uint uses alloc sync:
  if a.n<=1: return a.n
- p=trust { a.p_raw as const *sync.Pool }
+ p=trust {a.p_raw as const *sync.Pool}
  x,y=join(p,_pfib,_FibArg{p_raw=a.p_raw n=a.n-1},_pfib,_FibArg{p_raw=a.p_raw n=a.n-2})
  x+y
-_drop_os(os OneShot<uint>) uses alloc io sync { sleep_ns(2_000_000) }
+_drop_os(os OneShot<uint>) uses alloc io sync {sleep_ns(2_000_000)}
 _drop_os_now(os OneShot<uint>) uses alloc sync {}
 _take_once(os OneShot<Shared<uint>>) uint uses sync:
- if v=os.try_recv() { x=v.get(); v.close(); os.close(); return x }
- os.close(); 0
+ if v=os.try_recv() {x=v.get();v.close();os.close();return x}
+ os.close();0
 
 test "par recursive join2, OneShot close wakeup, chunk overflow":
- p1=sync.pool_new(1)?; assert(_pfib(_FibArg{p_raw=(&p1) as uint n=12})==144); p1.wait(); p1.close()
- p2=sync.pool_new(2)?; assert(_pfib(_FibArg{p_raw=(&p2) as uint n=12})==144); p2.wait()
- os1=oneshot<uint>(); t1=go_void(_drop_os,os1.clone())?
+ p1=sync.pool_new(1)?;assert(_pfib(_FibArg{p_raw=(&p1) as uint n=12})==144);p1.wait();p1.close()
+ p2=sync.pool_new(2)?;assert(_pfib(_FibArg{p_raw=(&p2) as uint n=12})==144);p2.wait()
+ os1=oneshot<uint>();t1=go_void(_drop_os,os1.clone())?
  if _=os1.recv(): assert(false)
  _=t1.join()
- os2=oneshot<uint>(); t2=go_void(_drop_os_now,os2.clone())?; _=t2.join()
+ os2=oneshot<uint>();t2=go_void(_drop_os_now,os2.clone())?;_=t2.join()
  if _=os2.recv(): assert(false)
- if true { tx=os2.clone(); assert(tx.send(88)) }; assert((os2.recv()??0)==88)
+ if true {tx=os2.clone();assert(tx.send(88))};assert((os2.recv()??0)==88)
  os3=oneshot<uint>()
- if true { ta=os3.clone(); tb=os3.clone(); ta.close(); assert(tb.send(77)) }
+ if true {ta=os3.clone();tb=os3.clone();ta.close();assert(tb.send(77))}
  assert((os3.recv()??0)==77)
  for big in [(1<<62)+17,0xffff_ffff_ffff_ffff]:
   prev=0
-  for c..64 { lo,hi=_chunk_bounds(big,64,c); assert(lo==prev&&hi>lo); prev=hi }
+  for c..64 {lo,hi=_chunk_bounds(big,64,c);assert(lo==prev&&hi>lo);prev=hi}
   assert(prev==big)
- assert(reduce(&p2,1<<62,_SumCtx{scale=1},|lo,hi,_c| hi-lo,|a,b| a+b,0)==(1<<62)); p2.close()
+ assert(reduce(&p2,1<<62,_SumCtx{scale=1},|lo,hi,_c|hi-lo,|a,b|a+b,0)==(1<<62));p2.close()
 
 _read_share(v Shared<uint>,seen SharedLock<uint>):
- move || { g=seen.lock(); g.set(g.get()+v.get()) }
+ move|| {g=seen.lock();g.set(g.get()+v.get())}
 _echo_share(v Shared<uint>) Shared<uint>: v
-
 test "par moving a pool keeps queued jobs alive until scope exit":
- gate=oneshot<uint>(); done=oneshot<uint>()
+ gate=oneshot<uint>();done=oneshot<uint>()
  if true:
   p=sync.pool_new(1)?
-  assert(pool_submit(&p,|g OneShot<uint>| { _=g.recv() },gate.clone()))
+  assert(pool_submit(&p,|g OneShot<uint>| {_=g.recv()},gate.clone()))
   assert(pool_submit(&p,_rpc_srv,_RpcReq{x=3 reply=done.clone()}))
-  moved=p; assert(moved.size()==1)
+  moved=p;assert(moved.size()==1)
   gate.cancel()
  assert((done.try_recv()??0)==10)
 
 test "par closes discarded owners once":
- s=shared(9); a=shared(1); b=shared(2); c=shared(3)
+ s=shared(9);a=shared(1);b=shared(2);c=shared(3)
  if true:
-  l=locked(s.clone()); l.set(a.clone()); assert(s.strong_count()==1&&a.strong_count()==2)
-  if true { _old=l.swap(b.clone()); assert(a.strong_count()==2&&b.strong_count()==2) }
-  g=l.lock(); g.set(c.clone()); assert(b.strong_count()==1&&c.strong_count()==2)
+  l=locked(s.clone());l.set(a.clone());assert(s.strong_count()==1&&a.strong_count()==2)
+  if true {_old=l.swap(b.clone());assert(a.strong_count()==2&&b.strong_count()==2)}
+  g=l.lock();g.set(c.clone());assert(b.strong_count()==1&&c.strong_count()==2)
  assert(a.strong_count()==1&&c.strong_count()==1)
- if true { sh=shared_lock(s.clone()); sh.set(a.clone()); assert(s.strong_count()==1&&a.strong_count()==2) }
+ if true {sh=shared_lock(s.clone());sh.set(a.clone());assert(s.strong_count()==1&&a.strong_count()==2)}
  assert(a.strong_count()==1)
- if true { os=oneshot<Shared<uint>>(); assert(os.send(s.clone())&&!os.send(a.clone())&&a.strong_count()==1) }
+ if true {os=oneshot<Shared<uint>>();assert(os.send(s.clone())&&!os.send(a.clone())&&a.strong_count()==1)}
  assert(s.strong_count()==1)
  if true:
   os=oneshot<Shared<uint>>()
@@ -444,36 +445,34 @@ test "par closes discarded owners once":
   os.cancel()
   if _=os.recv(): assert(false)
   assert(!os.send(s.clone())&&s.strong_count()==1)
- if true { _f=go(_echo_share,s.clone())? }
+ if true {_f=go(_echo_share,s.clone())? }
  assert(s.strong_count()==1)
  seen=shared_lock<uint>(0)
- p=sync.pool_new(1)?; assert(pool_spawn(&p,_read_share(s.clone(),seen.clone())))
- p.wait(); assert(seen.get()==9&&seen.strong_count()==1&&s.strong_count()==1)
- if true { _j=join(&p,_echo_share,s.clone(),_echo_share,a.clone()) }
- gate=oneshot<uint>(); assert(pool_submit(&p,|g OneShot<uint>| { _=g.recv() },gate.clone()))
- if true { _w=join(&p,_echo_share,s.clone(),_echo_share,a.clone()) }
- gate.cancel(); p.wait(); assert(s.strong_count()==1&&a.strong_count()==1)
- st,ok=p.enter_state(); assert(ok); trust { st.jobs.shutdown() }; p.leave_state()
+ p=sync.pool_new(1)?;assert(pool_spawn(&p,_read_share(s.clone(),seen.clone())))
+ p.wait();assert(seen.get()==9&&seen.strong_count()==1&&s.strong_count()==1)
+ if true {_j=join(&p,_echo_share,s.clone(),_echo_share,a.clone())}
+ gate=oneshot<uint>();assert(pool_submit(&p,|g OneShot<uint>| {_=g.recv()},gate.clone()))
+ if true {_w=join(&p,_echo_share,s.clone(),_echo_share,a.clone())}
+ gate.cancel();p.wait();assert(s.strong_count()==1&&a.strong_count()==1)
+ st,ok=p.enter_state();assert(ok);trust {st.jobs.shutdown()};p.leave_state()
  assert(!pool_spawn(&p,_read_share(s.clone(),seen.clone())))
  assert(seen.get()==9&&seen.strong_count()==1&&s.strong_count()==1)
- if true { _k=join(&p,_echo_share,s.clone(),_echo_share,a.clone()) }
+ if true {_k=join(&p,_echo_share,s.clone(),_echo_share,a.clone())}
  assert(s.strong_count()==1&&a.strong_count()==1)
  p.close()
 
 test "OneShot competing receivers transfer a sent owner once":
  for i..32:
-  s=shared<uint>(i+1); os=oneshot<Shared<uint>>(); assert(os.send(s.clone()))
-  a=go(_take_once,os.clone())?; b=go(_take_once,os.clone())?
-  x=a.join(); y=b.join(); assert(x+y==i+1&&s.strong_count()==1)
-  s.close(); os.close()
+  s=shared<uint>(i+1);os=oneshot<Shared<uint>>();assert(os.send(s.clone()))
+  a=go(_take_once,os.clone())?;b=go(_take_once,os.clone())?
+  x=a.join();y=b.join();assert(x+y==i+1&&s.strong_count()==1)
+  s.close();os.close()
 
-struct _PrepareAdd: amount Shared<uint>, total SharedLock<uint>
-
+struct _PrepareAdd: amount Shared<uint>,total SharedLock<uint>
 _prepare_add(job _PrepareAdd) _AddArg uses alloc sync:
  // Count preparation even when the caller discards the result.
  _inc_lock(_AddArg{job.total.clone(),1})
  _AddArg{job.total.clone(),job.amount.get()}
-
 test "par transfers a joined result to a scoped worker and closes an unclaimed result":
  amount=shared(3)
  total=shared_lock<uint>(0)
@@ -481,20 +480,20 @@ test "par transfers a joined result to a scoped worker and closes an unclaimed r
  f=go(_prepare_add,job)?
  next=f.join()
  f.close()
- assert(amount.strong_count()==1 && total.strong_count()==2 && total.get()==1)
+ assert(amount.strong_count()==1&&total.strong_count()==2&&total.get()==1)
  if true:
   group=scope()
   group.go(_inc_lock,next)?
- assert(total.strong_count()==1 && total.get()==4)
+ assert(total.strong_count()==1&&total.get()==4)
  if true:
   _unclaimed=go(_prepare_add,_PrepareAdd{amount.clone(),total.clone()})?
- assert(amount.strong_count()==1 && total.strong_count()==1 && total.get()==5)
+ assert(amount.strong_count()==1&&total.strong_count()==1&&total.get()==5)
 
 test "Locked.close is idempotent and does not double-drop":
  lk=locked(vec.new<uint>())
  if true:
   g=lk.lock()
   g.as_mut().push(7)
- a=trust { &lk as uint }; b=a
- trust { (a as *Locked<vec.Vec<uint>>).close() }
- trust { (b as *Locked<vec.Vec<uint>>).close() }
+ a=trust { &lk as uint};b=a
+ trust { (a as *Locked<vec.Vec<uint>>).close()}
+ trust { (b as *Locked<vec.Vec<uint>>).close()}
