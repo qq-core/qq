@@ -39,6 +39,23 @@ The six cases miss some valid inputs. For `{"ok":true,"cost":7,"COST":13}`, the 
 
 Source counts include all submitted attempts through acceptance and the Rust Cargo.toml included with its source. They exclude generated files such as Cargo.lock. Recorded-input totals add the saved prompt and repair-feedback strings. The saved checkout paths use the neutral `<workspace>` placeholder. They exclude system context, tool calls and any interaction text that was not saved in the record. Prompt wrappers vary by language, so recorded-input totals describe only the saved strings and are not a controlled prompt-cost comparison. Token counts use js-tiktoken 1.0.21 with resolved entrypoint SHA-256 `9ca95aad3c36db42d478b237d70a49a2b8693785a050d00407d3d586fde7c7a8`. The Rust submission uses a hand-written parser without crates. qq uses `std.json`, while Go and Python use their standard JSON libraries. The source-token result is therefore specific to these implementations and this task. One task and one submission per language do not establish a general language advantage.
 
+## Building 15 applications
+
+We gave new coding sessions the same specification and acceptance tests for each application. The tasks included applying text patches, evaluating packet rules and reporting on a dependency graph. This comparison covers one session per task for each language and a second qq session that started with the standalone [qq guide](../../skills/qq/SKILL.md).
+
+The records name 15 qq compiler revisions marked 0.8.20. Blood used 0.0.22. Four tasks used standard libraries in every language. Rust could use crates on the other eleven. The checks recorded matching results on the cases they covered. Some compressed files differed in size. The transcript check flagged no out-of-scope reads in these 75 sessions. It flagged four runs in a separate 100-run group that is outside this comparison.
+
+| Language | Median build turns | Median model output tokens | Median production source tokens |
+| --- | ---: | ---: | ---: |
+| qq (`qq build --release`) | 25 | 45,289 | 16,520 |
+| Rust | 14 | 45,195 | 18,367 |
+| Go | 9 | 45,572 | 21,326 |
+| Blood | 29 | 60,826 | 28,555 |
+
+The table uses the qq sessions that started from the project documentation. The [per-task counts](paired-application-records.csv) also include the build turns for the standalone guide. Model output counts come from the session records. Production source counts use `o200k_base` and exclude tests.
+
+qq used fewer production source tokens than Rust on 11 tasks, Go on 11 and Blood on all 15. Rust and Go each took fewer build turns than qq on all 15 tasks. The second qq group, which started with the standalone guide, took fewer turns than the project documentation group on 10 of 15 tasks. Its median was 21 turns. A repeated run of each task would help show how much difference the guide makes.
+
 ## Priorities for new reports
 
 - **P0 · Ownership after a refactor.** Compare a [direct call and a local callback](../cases/callbacks.py) or an [inline loop and an extracted helper](../cases/iteration.py). Record the last valid use and the first invalidating operation.
