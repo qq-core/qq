@@ -20,7 +20,7 @@ _miss(rows []_Group,arg,name str) int uses io alloc mem:
   for i..hints.len: names[i]=rows[hints.ids[i]].name
   cli_sdk_hint.append(&msg,names[..hints.len])
  if msg.len==before&&cli_sdk_hint.is_module_name(name):
-  msg.push(f" Use `qq find {name}` to search the SDK.")
+  cli_sdk_hint.append_search_hint(&msg,name)
  else:
   msg.push(" Use qq doc --compact <mod> for an SDK module summary.")
  io.eprintln(msg.as_str())

@@ -159,7 +159,7 @@ def sdk_guide_roundtrip(qq, root):
         assert linked.returncode == 1 and not linked.stdout and 'symlinked module rejected' in linked.stderr, linked
 
 
-def guide_search_fallback(qq, std, root):
+def sdk_search_fallback(qq, std, root):
     def run(*args):
         return subprocess.run(
             [qq, *args], cwd=root, env=dict(os.environ, QQ_STD=str(std)),
@@ -173,6 +173,16 @@ def guide_search_fallback(qq, std, root):
     found = run(*command[1:])
     assert found.returncode == 0 and not found.stderr, found
     assert any(line.startswith('std/fs.qq:') for line in found.stdout.splitlines()), found
+
+    for opts in (('--compact', 'std/buf'), ('--no-deps', 'std/buf.qq')):
+        hint = run('doc', *opts)
+        assert hint.returncode == 1 and not hint.stdout and 'error[E001]' in hint.stderr, hint
+        assert hint.stderr.split('`')[1:-1] == ['qq find buf'], hint
+    command = hint.stderr.split('`')[1].split()
+    found = run(*command[1:])
+    assert found.returncode == 0 and not found.stderr, found
+    first = found.stdout.splitlines()[0]
+    assert first.startswith('std/str.qq:') and ' struct Buf ' in first, found
 
     bad = run('guide', 'std', 'filesystem?')
     assert bad.returncode == 2 and not bad.stdout, bad
@@ -189,5 +199,5 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='qq-doc-spelling-') as temp:
         check(args.qq, args.std, Path(temp))
         sdk_guide_roundtrip(args.qq, Path(temp))
-        guide_search_fallback(args.qq, args.std, Path(temp))
+        sdk_search_fallback(args.qq, args.std, Path(temp))
     print('SDK spelling recovery checks passed')

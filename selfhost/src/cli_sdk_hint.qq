@@ -101,9 +101,14 @@ pkg append_from_dir(out *Buf,sp *Pool,dir,want str) uses io alloc mem:
  for i..hints.len: names[i]=str.strip_suffix(entries.name(hints.ids[i]),".qq")
  append(out,names[..hints.len])
 
-pkg from_dir(sp *Pool,dir,want str) uses io alloc mem:
+pkg append_search_hint(out *Buf,want str) uses alloc:
+ if out.len>0: out.push_byte(' ')
+ out.push(f"Use `qq find {want}` to search the SDK.")
+
+pkg from_dir(sp *Pool,dir,want str,search_fallback bool=false) uses io alloc mem:
  use out=Buf{}
  append_from_dir(&out,sp,dir,want)
+ if out.len==0&&search_fallback: append_search_hint(&out,want)
  if out.len>0: io.eprintln(out.as_str())
 
 pkg from_search(raw str,paths const *Vec<str>) uses io alloc:
@@ -139,6 +144,6 @@ pkg load_docs(sp *Pool,ctx *ast.Ctx,files *Vec<str>) bool uses io alloc mem:
  for f in *files:
   if f!=arg: continue
   dir=cli_aux.find_cli_std_dir(sp)
-  if dir.len>0: from_dir(sp,dir,want)
+  if dir.len>0: from_dir(sp,dir,want,search_fallback=true)
   break
  false
