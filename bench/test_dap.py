@@ -82,6 +82,14 @@ class Client:
     def wait(self, key, value):
         while True:
             for i, message in enumerate(self.pending):
+                if (
+                    key == "event"
+                    and value == "exited"
+                    and message.get("event") == "stopped"
+                ):
+                    stop = message["body"]
+                    frames = self.request("stackTrace", threadId=stop["threadId"])
+                    raise AssertionError(("unexpected second stop", frames))
                 if message.get(key) == value:
                     return self.pending.pop(i)
             try:
@@ -198,6 +206,29 @@ def debug(opts, src, *, configure_first=False, **selection):
         client.event("terminated")
 
 
+def startup(opts, src):
+    # The return from the generated main used to be the next source line.
+    src.write_text(
+        'square(x uint) uint: x*x\n\nmain() uses io:\n puts("ready")\n print_u(square(3))\n',
+        encoding="utf-8",
+    )
+    with session(opts, src.parent) as client:
+        launch = client.send("launch", program=str(src))
+        client.event("initialized")
+        client.request(
+            "setBreakpoints", source={"path": str(src)}, breakpoints=[{"line": 4}]
+        )
+        client.request("configurationDone")
+        client.response(launch)
+        thread = client.event("stopped")["threadId"]
+        frames = client.request("stackTrace", threadId=thread)["stackFrames"]
+        assert frames[0]["line"] == 4 and "main" in frames[0]["name"], frames
+        assert Path(frames[0]["source"]["path"]).samefile(src), frames
+        client.request("continue", threadId=thread)
+        assert client.event("exited")["exitCode"] == 0
+        client.event("terminated")
+
+
 def invalid_launch(opts, src):
     with session(opts, src.parent, eof=True) as client:
         for arguments in (
@@ -295,6 +326,7 @@ def main():
         if opts.adapter == "gdb":
             debug(opts, src, configure_first=True)
         invalid_launch(opts, src)
+        startup(opts, src)
         src.write_text("main(): missing()\n", encoding="utf-8")
         bad_launch(opts, src)
         assert list(folder.iterdir()) == [src]
