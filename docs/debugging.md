@@ -16,7 +16,7 @@ Some LLDB 18 builds abort on disconnect. If you see that, switch to GDB or a new
 
 ## Stop inside a function
 
-Open [examples/latency](../examples/latency/) and set a breakpoint on `r=Report{}` in `report.qq`. Launch `main.qq` and step through the first request.
+Open [examples/latency](../examples/latency/) and set a breakpoint on `line=str.buf_new()` in `report.qq`. Launch `main.qq` and step through the first request.
 
 Here’s a VS Code configuration for that folder. Put it in the `configurations` array of `.vscode/launch.json`.
 
