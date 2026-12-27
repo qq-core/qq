@@ -128,10 +128,15 @@ _report_missing(sm *tys.Sema,q Selector,mi uint) uses io alloc:
  if hint.recv.len==0: io.eprintln(f"Did you mean {modpath}.{hint.symbol}?")
  else: io.eprintln(f"Did you mean {modpath}.{hint.recv}.{hint.symbol}?")
 
+_symbol_owner(sm *tys.Sema,mi uint,recv,symbol str) uint:
+ sm.exports.owner(mi,if recv.len>0: recv else: symbol)
+
 _select(sm *tys.Sema, q Selector, mi uint) ?Selected uses io alloc:
- selected=NO
- if mi<sm.ctx.mods.len:
-  m=sm.ctx.mods[mi]
+ // Keep locally declared methods ahead of methods on a re-exported type.
+ origin=_symbol_owner(sm,mi,q.recv,q.symbol)
+ for owner in [mi,origin]:
+  if owner>=sm.ctx.mods.len: break
+  m=sm.ctx.mods[owner];selected=NO
   for di in m.decl_s..m.decl_s+m.decl_n:
    dl=sm.ctx.decls[di]
    if dl.name!=q.symbol: continue
@@ -141,6 +146,7 @@ _select(sm *tys.Sema, q Selector, mi uint) ?Selected uses io alloc:
    selected=di
   if selected!=NO: return Selected{decl=selected member=NO}
   if member=doc_members.find(sm.ctx,m,q.recv,q.symbol): return Selected{decl=member.0 member=member.1}
+  if owner==origin: break
  _report_missing(sm,q,mi)
  none
 
@@ -296,6 +302,9 @@ _render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache) uses io
 
 _render(sm *tys.Sema,mi,di uint,facts const *validate_facts.ValidationFacts,comments *doc_comments.Cache) uses io alloc mem:
  dl=sm.ctx.decls[di]
+ if dl.file!=sm.ctx.mods[mi].file:
+  recv=if dl.kind==DK_FN: sm.ctx.fndecls[dl.a].recv else: ""
+  mi=_symbol_owner(sm,mi,recv,dl.name)
  sig=Buf{}; out=Buf{}; effects=Buf{}; errs=Buf{}
  if dl.kind==DK_FN:
   fd=sm.ctx.fndecls[dl.a]
