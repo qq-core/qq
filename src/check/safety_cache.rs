@@ -30,7 +30,8 @@ impl FlowCache {
             callbacks: Vec::new(), pending: RefCell::default() }
     }
 
-    pub(super) fn begin<'a>(&'a mut self, i: usize, borrows: &'a [u64], owning: &'a [bool], first: bool) -> Option<FlowInputs<'a>> {
+    pub(super) fn begin<'a>(&'a mut self, i: usize, borrows: &'a [u64],
+        owning: &'a [bool], first: bool) -> Option<FlowInputs<'a>> {
         let reads = &mut self.reads[i];
         if !first && reads.get_mut().iter().all(|&f| self.changed[f as usize] <= self.checked[i]) { return None; }
         // Snapshot before evaluating a recursive call so a change to itself invalidates the body.
@@ -150,8 +151,10 @@ impl Checker<'_> {
         let m = self.mod_meta();
         let send_ok = |ty: TyId| !require_send || is_send_ty(&self.types, m, ty, &mut Vec::new());
         if s.recv.is_none() {
-            if s.name.split('$').next() == Some("new") && s.params.len() == 1 && std_short_name(m, s.module) == Some("box") {
-                return super::safety::thread::box_elem(&self.types, m, s.ret) == Some(s.params[0].1) && send_ok(s.params[0].1);
+            if s.name.split('$').next() == Some("new") && s.params.len() == 1
+                && std_short_name(m, s.module) == Some("box") {
+                return super::safety::thread::box_elem(&self.types, m, s.ret) == Some(s.params[0].1)
+                    && send_ok(s.params[0].1);
             }
             if !matches!(s.name.split('$').next(), Some("into_inner" | "sync_into_inner"))
                 || s.params.len() != 1 || std_short_name(m, s.module) != Some("cell") { return false; }
@@ -161,8 +164,12 @@ impl Checker<'_> {
         }
         if s.name == "clone" { return std_clone_payload(&self.types, m, s).is_some_and(send_ok); }
         let Some(sid) = s.recv else { return false };
-        if !matches!(s.name.as_str(), "pop" | "swap_remove" | "take" | "take_live" | "get" | "replace" | "into_iter" | "next") { return false; }
-        if s.name == "take" && s.params.is_empty() && self.is_str_buf(sid) && self.types.structs[sid.0 as usize].module == s.module {
+        if !matches!(s.name.as_str(), "pop" | "swap_remove" | "take" | "take_live"
+            | "get" | "replace" | "into_iter" | "next") {
+            return false;
+        }
+        if s.name == "take" && s.params.is_empty() && self.is_str_buf(sid)
+            && self.types.structs[sid.0 as usize].module == s.module {
             return self.types.get(s.ret) == &Ty::Struct(sid);
         }
         let Some((module, name, args)) = &self.types.structs[sid.0 as usize].generic_origin else { return false };
@@ -195,7 +202,8 @@ impl Checker<'_> {
         if *elem == NO_TY || *elem == self.types.error { return false; }
         let ok = match s.name.as_str() {
             "get" => require_send && name == "Cell" && sm == Some("cell") && s.params.is_empty() && s.ret == *elem,
-            "replace" => matches!((sm, name.as_str()), (Some("cell"), "Cell") | (Some("box"), "Box")) && s.params.len() == 1 && s.ret == *elem,
+            "replace" => matches!((sm, name.as_str()), (Some("cell"), "Cell") | (Some("box"), "Box"))
+                && s.params.len() == 1 && s.ret == *elem,
             "take" | "take_live" if name == "Uninit" => sm == Some("mem") && s.params.is_empty() && s.ret == *elem,
             "take" if name == "Box" => sm == Some("box") && s.params.is_empty() && s.ret == *elem,
             _ => false,
@@ -203,7 +211,41 @@ impl Checker<'_> {
         ok && send_ok(*elem)
     }
 
+    // Selfhost walks the callee-to-callers graph in reverse postorder. This is
+    // a scheduling hint. FlowCache still records indirect and recursive reads.
+    fn summary_order(&self) -> Vec<usize> {
+        let n = self.fn_bodies.len();
+        let mut seen = vec![false; n];
+        let mut order = Vec::with_capacity(n);
+        let mut stack = Vec::new();
+        for root in 0..n {
+            if std::mem::replace(&mut seen[root], true) { continue; }
+            stack.push((root, self.callers[root].iter().rev()));
+            while let Some((node, edges)) = stack.last_mut() {
+                if let Some(&caller) = edges.next() {
+                    let i = caller as usize;
+                    if i < n && !std::mem::replace(&mut seen[i], true) {
+                        stack.push((i, self.callers[i].iter().rev()));
+                    }
+                } else {
+                    order.push(*node);
+                    stack.pop();
+                }
+            }
+        }
+        order.reverse();
+        order
+    }
+
     pub(super) fn compute_summaries(&self, arena: &Arena) -> SafetySummaries {
+        // Long caller-first chains can use one pass per edge. Retry only on
+        // exhaustion so a cycle that converges in declaration order stays valid.
+        self.summarize_in_order(arena, &[]).unwrap_or_else(|| {
+            self.summarize_in_order(arena, &self.summary_order()).expect("second sweep retains conservative summaries")
+        })
+    }
+
+    fn summarize_in_order(&self, arena: &Arena, order: &[usize]) -> Option<SafetySummaries> {
         let mut owning = self.direct_owners();
         let (non_copy, is_ar, has_ar) = self.propagate_type_flags(&mut owning);
         let nf = self.fns.len();
@@ -213,34 +255,44 @@ impl Checker<'_> {
             seen.clear();
             is_escape_ty(&self.types, s.ret, &mut seen) && !self.std_owned_transfer(s, true)
         }).collect();
-        let (mut ret_b, mut ret_a, mut st_m, mut st_ma) = (vec![0u64; nf], vec![0u64; nf], vec![Box::<[u64]>::default(); nf], vec![Box::<[u64]>::default(); nf]);
-        let (mut st_g, mut cl_a, mut cl_p, mut mp_a, mut am_a) = (vec![0u64; nf], vec![0u64; nf], vec![0u64; nf], vec![0u64; nf], vec![0u64; nf]);
+        let (mut ret_b, mut ret_a, mut st_m, mut st_ma) =
+            (vec![0u64; nf], vec![0u64; nf], vec![Box::<[u64]>::default(); nf], vec![Box::<[u64]>::default(); nf]);
+        let (mut st_g, mut cl_a, mut cl_p, mut mp_a, mut am_a) =
+            (vec![0u64; nf], vec![0u64; nf], vec![0u64; nf], vec![0u64; nf], vec![0u64; nf]);
         let (mut conv_f, mut fg_dirty, mut fg_map, mut fe_map) = (false, true, FxMap::default(), FxMap::default());
         let mut cache = FlowCache::new(nf);
         if !self.erased.bounds.is_empty() { cache.callbacks.resize(nf, Box::default()); }
-        for pass in 0..64 {
+        const MAX_PASSES: usize = 64;
+        for pass in 0..MAX_PASSES {
             if std::mem::take(&mut fg_dirty) {
                 let mut next_fe = FxMap::default();
                 let next_fg = self.compute_fnptr_glob(&st_g, |ty, f, shift| {
                     if matches!(self.types.get(ty), Ty::Closure { .. }) {
                         let e = next_fe.entry(ty).or_insert(0);
                         if shift == 1 {
-                            let row = st_m[f.0 as usize].get(1).copied().unwrap_or(0) | st_ma[f.0 as usize].get(1).copied().unwrap_or(0);
+                            let row = st_m[f.0 as usize].get(1).copied().unwrap_or(0)
+                                | st_ma[f.0 as usize].get(1).copied().unwrap_or(0);
                             *e |= if row == u64::MAX { u64::MAX } else { row >> 1 };
                         }
                     }
                 });
                 for (&ty, &g) in &next_fg {
-                    if matches!(self.types.get(ty), Ty::Closure { .. }) { next_fe.entry(ty).or_insert(if g == 0 { 0 } else { u64::MAX }); }
+                    if matches!(self.types.get(ty), Ty::Closure { .. }) {
+                        next_fe.entry(ty).or_insert(if g == 0 { 0 } else { u64::MAX });
+                    }
                 }
                 cache.update_globals(&mut fg_map, next_fg);
                 cache.update_globals(&mut fe_map, next_fe);
             }
             let mut ch = false;
-            for (fid, _, _, _, body) in &self.fn_bodies {
+            for (i, original) in self.fn_bodies.iter().enumerate() {
+                let (fid, .., body) = order.get(i).map_or(original, |&j| &self.fn_bodies[j]);
                 let fi = fid.0 as usize;
                 let Some(rb) = cache.begin(fi, &ret_b, &owning, pass == 0) else { continue };
-                let (m, ma, mut sm, mut sma, mut sg, cl, cp, mp, am, bm) = self.compute_fn_flow(arena, fi, body, rb, &ret_a, &st_m, &st_ma, &st_g, &cl_a, &cl_p, &mp_a, &am_a, &backing, &is_ar, &has_ar, &fg_map, &fe_map, &mut seen);
+                let (m, ma, mut sm, mut sma, mut sg, cl, cp, mp, am, bm) =
+                    self.compute_fn_flow(arena, fi, body, rb, &ret_a, &st_m, &st_ma, &st_g,
+                    &cl_a, &cl_p, &mp_a, &am_a, &backing,
+                    &is_ar, &has_ar, &fg_map, &fe_map, &mut seen);
                 let (mut rm, mut ra) = if esc_ret[fi] { (m, ma) } else { (0, 0) };
                 let mut mp = mp;
                 if self.fns[fi].recv.is_some_and(|s| self.types.structs[s.0 as usize].erased_signature.is_some()) {
@@ -256,29 +308,41 @@ impl Checker<'_> {
                 let n = sm.iter().rposition(|r| *r != 0).map_or(0, |i| i + 1);
                 let na = sma.iter().rposition(|r| *r != 0).map_or(0, |i| i + 1);
                 let (stored, stored_a) = (sm[..n] != *st_m[fi], sma[..na] != *st_ma[fi]);
-                if cache.finish_callbacks(fi) || rm != ret_b[fi] || ra != ret_a[fi] || stored || stored_a || sg != st_g[fi] || cl != cl_a[fi] || cp != cl_p[fi] || mp != mp_a[fi] || am != am_a[fi] || bm != backing[fi] {
+                if cache.finish_callbacks(fi) || rm != ret_b[fi] || ra != ret_a[fi] || stored
+                    || stored_a || sg != st_g[fi] || cl != cl_a[fi] || cp != cl_p[fi]
+                    || mp != mp_a[fi] || am != am_a[fi] || bm != backing[fi] {
                     cache.changed(fi);
                     backing[fi] = bm;
                     fg_dirty |= sg != st_g[fi] || stored || stored_a;
                     if stored { st_m[fi] = Box::from(&sm[..n]); }
                     if stored_a { st_ma[fi] = Box::from(&sma[..na]); }
-                    (ret_b[fi], ret_a[fi], st_g[fi], cl_a[fi], cl_p[fi], mp_a[fi], am_a[fi], ch) = (rm, ra, sg, cl, cp, mp, am, true);
+                    (ret_b[fi], ret_a[fi], st_g[fi], cl_a[fi], cl_p[fi], mp_a[fi], am_a[fi], ch) =
+                        (rm, ra, sg, cl, cp, mp, am, true);
                 }
             }
             if !ch { conv_f = true; break; }
         }
+        if !conv_f && order.is_empty() && nf >= MAX_PASSES && self.callers.len() == nf
+            && self.fn_bodies.len() == nf
+            && self.fn_bodies.iter().enumerate().all(|(i, (fid, ..))| fid.0 as usize == i) {
+            return None;
+        }
         let closure_cap_flows = if conv_f {
-            self.compute_closure_cap_flows(arena, &owning, &ret_b, &ret_a, &st_m, &st_ma, &st_g, &cl_a, &cl_p, &mp_a, &am_a, &backing, &is_ar, &has_ar, &fg_map, &fe_map)
+            self.compute_closure_cap_flows(arena, &owning, &ret_b, &ret_a, &st_m, &st_ma, &st_g, &cl_a,
+                &cl_p, &mp_a, &am_a, &backing, &is_ar, &has_ar, &fg_map, &fe_map)
         } else { FxMap::default() };
         let mut st_ao = vec![Box::<[u64]>::default(); nf];
         if !conv_f {
-            for v in [&mut backing, &mut ret_b, &mut st_g, &mut cl_a, &mut cl_p, &mut mp_a, &mut am_a] { v.fill(u64::MAX); }
+            for v in [&mut backing, &mut ret_b, &mut st_g, &mut cl_a, &mut cl_p, &mut mp_a, &mut am_a] {
+                v.fill(u64::MAX);
+            }
             ret_a.fill(0);
             st_m.fill(Box::new([u64::MAX; 64]));
         } else {
             for (fi, (rm, ra)) in st_m.iter().zip(&st_ma).enumerate() {
                 if ra.is_empty() { continue; }
-                let mut rows: Vec<u64> = ra.iter().enumerate().map(|(d, &a)| a & !rm.get(d).copied().unwrap_or(0)).collect();
+                let mut rows: Vec<u64> = ra.iter().enumerate()
+                    .map(|(d, &a)| a & !rm.get(d).copied().unwrap_or(0)).collect();
                 while rows.last() == Some(&0) { rows.pop(); }
                 if !rows.is_empty() { st_ao[fi] = rows.into_boxed_slice(); }
             }
@@ -290,15 +354,20 @@ impl Checker<'_> {
             super::safety_arena::merge_stores(fnptr_stores.entry(ty).or_default(), &st_m[f.0 as usize], shift);
         });
         let receiver_write = self.fns.iter().zip(&mp_a).map(|(s, &m)| {
-            if (s.recv.is_some() || s.recv_enum.is_some()) && m & 1 != 0 { ReceiverWrite::Other } else { ReceiverWrite::None }
+            if (s.recv.is_some() || s.recv_enum.is_some()) && m & 1 != 0 {
+                ReceiverWrite::Other
+            } else { ReceiverWrite::None }
         }).collect();
         let indirect_close = cl_p.iter().zip(&self.fns).any(|(&bits, f)| bits & 1 != 0 && f.name == "close");
         let mut sum = SafetySummaries {
             indirect_close,
-            owning, non_copy, is_ar, has_ar, fn_must_close_arg: vec![0; nf], receiver_write, fn_self_export: vec![!conv_f; nf], fn_ret_borrows: ret_b, fn_ret_arena: ret_a,
+            owning, non_copy, is_ar, has_ar, fn_must_close_arg: vec![0; nf], receiver_write,
+            fn_self_export: vec![!conv_f; nf], fn_ret_borrows: ret_b, fn_ret_arena: ret_a,
             fn_callback_args: cache.callbacks,
-            fn_stores_arg: st_m, fn_stores_arena: st_ao, fn_stores_global: st_g, fn_closes_arg: cl_a, fn_closes_ptr: cl_p, fn_mutates_param: mp_a,
-            fn_arena_mut: am_a, fn_backing_mut: backing, iface_summary, fnptr_stores, fnptr_glob: fg_map, closure_cap_flows,
+            fn_stores_arg: st_m, fn_stores_arena: st_ao, fn_stores_global: st_g,
+            fn_closes_arg: cl_a, fn_closes_ptr: cl_p, fn_mutates_param: mp_a,
+            fn_arena_mut: am_a, fn_backing_mut: backing, iface_summary, fnptr_stores,
+            fnptr_glob: fg_map, closure_cap_flows,
             globals: Default::default(), self_stores: Default::default(), intra: Default::default(),
         };
         if conv_f {
@@ -309,11 +378,16 @@ impl Checker<'_> {
         sum.globals = self.compute_global_summaries(arena, &sum, &esc_ret);
         sum.self_stores = self.compute_self_store_summaries(arena, &sum);
         sum.intra = self.compute_intra_summaries(arena, &sum);
-        sum
+        Some(sum)
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn compute_fn_flow(&self, arena: &Arena, fi: usize, body: &[StmtId], rb: FlowInputs<'_>, ra: &[u64], sm: &[Box<[u64]>], sm_a: &[Box<[u64]>], sg: &[u64], cl: &[u64], clp: &[u64], mp: &[u64], am: &[u64], bm: &[u64], is_ar: &[bool], has_ar: &[bool], fg: &FxMap<TyId, u64>, fe: &FxMap<TyId, u64>, seen: &mut Vec<TyId>) -> (u64, u64, StoreMat, StoreMat, u64, u64, u64, u64, u64, u64) {
+    fn compute_fn_flow(&self, arena: &Arena, fi: usize, body: &[StmtId], rb: FlowInputs<'_>,
+        ra: &[u64], sm: &[Box<[u64]>], sm_a: &[Box<[u64]>], sg: &[u64],
+        cl: &[u64], clp: &[u64], mp: &[u64], am: &[u64], bm: &[u64],
+        is_ar: &[bool], has_ar: &[bool], fg: &FxMap<TyId, u64>,
+        fe: &FxMap<TyId, u64>, seen: &mut Vec<TyId>)
+        -> (u64, u64, StoreMat, StoreMat, u64, u64, u64, u64, u64, u64) {
         let (mut env, mut direct, mut all_params, mut record_vec) = (FxMap::default(), FxMap::default(), 0u64, 0u64);
         let sig = &self.fns[fi];
         if self.drops.helpers.contains_key(&sig.id) {
@@ -332,7 +406,9 @@ impl Checker<'_> {
             if is_escape_ty(&self.types, *pt, seen) { env.insert(pn.clone(), (bit, 0)); all_params |= bit; }
             seen.clear();
             let has_mut = contains_mut_ptr(&self.types, *pt, seen);
-            if has_mut || super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), *pt, &mut Vec::new()) { mut_slots |= bit; }
+            if has_mut || super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), *pt, &mut Vec::new()) {
+                mut_slots |= bit;
+            }
             if has_mut || matches!(self.types.get(*pt), Ty::Ptr { .. }) {
                 direct.insert(pn.clone(), bit); all_params |= bit;
                 if self.record_vector(*pt) { record_vec |= bit; }
@@ -341,13 +417,16 @@ impl Checker<'_> {
         let has_alloc = has_r && ((sig.declared_effects.0 | sig.inferred_effects.0) & Effects::ALLOC.0 != 0);
         let ic = u64::from(has_r && sig.name == "close" && sig.params.is_empty());
         let uninit_drop = self.is_uninit_method(sig.id, "drop_in_place") || self.is_uninit_method(sig.id, "drop_live");
-        let uninit_mut = u64::from(uninit_drop || self.is_uninit_method(sig.id, "take") || self.is_uninit_method(sig.id, "take_live") || self.is_uninit_method(sig.id, "as_ptr"));
-        let init_am = u64::from(ic != 0 && sig.recv.is_some_and(|s| has_ar.get(s.0 as usize).copied().unwrap_or(false)));
+        let uninit_mut = u64::from(uninit_drop || self.is_uninit_method(sig.id, "take")
+            || self.is_uninit_method(sig.id, "take_live") || self.is_uninit_method(sig.id, "as_ptr"));
+        let init_am = u64::from(ic != 0
+            && sig.recv.is_some_and(|s| has_ar.get(s.0 as usize).copied().unwrap_or(false)));
         let mut fl = FlowCtx {
             rb, ra, sm, sm_a, sg, cl, clp, mp, am, bm, is_ar, has_ar, fg, fe, env, direct,
             pts: FxMap::default(), glob_locals: FxSet::default(), field_ptrs: FxSet::default(),
             interior_ptrs: FxSet::default(), non_interior_ptrs: FxSet::default(),
-            cap_env: Vec::new(), cap_dir: Vec::new(), cap_glob: Vec::new(), cap_write_b: Vec::new(), cap_write_a: Vec::new(),
+            cap_env: Vec::new(), cap_dir: Vec::new(), cap_glob: Vec::new(),
+            cap_write_b: Vec::new(), cap_write_a: Vec::new(),
             record: None, ret_ty: sig.ret, addr_caps: 0, cap_mut: 0, in_lambda: false,
             all_params, mut_slots, record_vec, has_alloc, in_trust: false, in_arena_trust: false,
             ret: 0, ret_a: 0, store: [0; 64], store_a: [0; 64], glob: 0, close: ic, close_p: 0, ret_close: 0,
@@ -372,13 +451,17 @@ impl Checker<'_> {
             fl.close_p &= !1 | clp[child.0 as usize];
         }
         let cell_swap = self.cell_method_elem(sig.id, "Cell", "swap");
-        let cell_elem = cell_swap.or_else(|| self.cell_method_elem(sig.id, "Cell", "set")).or_else(|| self.cell_method_elem(sig.id, "Cell", "replace"));
+        let cell_elem = cell_swap.or_else(|| self.cell_method_elem(sig.id, "Cell", "set"))
+            .or_else(|| self.cell_method_elem(sig.id, "Cell", "replace"));
         if let Some(et) = cell_elem {
             let m = if cell_swap.is_some() { 3u64 } else { 1u64 };
             fl.mut_p &= !(m & !fl.close_p); fl.ar_m &= !m; fl.backing_m &= !m;
-            if is_send_ty(&self.types, self.mod_meta(), et, &mut Vec::new()) { fl.store = [0; 64]; fl.store_a = [0; 64]; }
+            if is_send_ty(&self.types, self.mod_meta(), et, &mut Vec::new()) {
+                fl.store = [0; 64]; fl.store_a = [0; 64];
+            }
         }
         for d in 0..64 { if fl.mut_slots & (1u64 << d) == 0 { fl.store[d] = 0; fl.store_a[d] = 0; } }
-        (fl.ret, fl.ret_a, fl.store, fl.store_a, fl.glob, fl.close | fl.ret_close, fl.close_p, fl.mut_p, fl.ar_m, fl.backing_m)
+        (fl.ret, fl.ret_a, fl.store, fl.store_a, fl.glob, fl.close | fl.ret_close, fl.close_p,
+            fl.mut_p, fl.ar_m, fl.backing_m)
     }
 }

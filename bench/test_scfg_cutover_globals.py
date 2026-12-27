@@ -103,7 +103,7 @@ def run(binary, entry, mode):
 
 
 def check(binary, entry, case):
-    if case.name in ("closure_x", "closure_y"):
+    if case.name in ("closure_x", "closure_y", "summary_chain"):
         status, ordinary = run(binary, entry, "--no-cache")
         primary = [(row["code"], row["line"]) for row in ordinary.get("errors", [])]
         wanted = [(code, line) for code, line, _, _ in case.errors]
