@@ -375,14 +375,15 @@ _emit_sys_random(a *Asm, bc *Vec<str>) uint:
  p
 
 _emit_sleep_ns(a *Asm, imps *Vec<str>) uint:
- p = prolog(a, 0, 0, 0, 0, 32)
- a.mov_rr(RAX, RCX); a.mov_ri64(RDX, 0); a.mov_ri64(R8, 1000000); a.div(R8)
- a.test_(RCX, RCX); j0 = a.jcc_rel32(CC_E)
- a.test_(RAX, RAX); jn = a.jcc_rel32(CC_NE); a.mov_ri64(RAX, 1)
- a.patch_here(j0); a.patch_here(jn)
- _clamp(a, RAX, R8, 0xfffffffe)
- a.mov_rr(RCX, RAX); k32(a, imps, "Sleep")
- epilog(a, 0, 0, 0, 0)
+ p = prolog(a, 1, RBX, 0, 0, 32)
+ a.mov_rr(RAX, RCX); a.xor32(RDX, RDX); a.mov_ri64(R8, 1_000_000); a.div(R8)
+ // Round a partial millisecond up without overflowing the nanosecond input.
+ a.xor32(RBX, RBX); a.test_(RDX, RDX); a.setcc(CC_NE, RBX); a.add(RBX, RAX)
+ // Windows reserves 0xffff_ffff for an infinite wait.
+ lp = a.pos(); a.mov_rr(RCX, RBX); _clamp(a, RCX, R8, 0xffff_fffe)
+ a.sub(RBX, RCX); k32(a, imps, "Sleep")
+ a.test_(RBX, RBX); a.jcc_pos(CC_NE, lp)
+ epilog(a, 1, RBX, 0, 0)
  p
 
 _emit_rename(a *Asm, imps *Vec<str>, cstr_pos, free_pos uint) uint:
