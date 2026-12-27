@@ -95,21 +95,9 @@ pkg go_return(use v *View,id uint) bool uses alloc:
 pkg write(use v *View,e Expr) uses alloc:
  v.expr(e.a,11);v.put(".");v.put(e.s,true)
 
-// An inferred type can belong to a different declaration with its own parameters.
-_parameter(use v *View,name str) bool:
- with tree
- pos=suggest.name_start(tree,Expr{s=name}) else return true
- for d in decls:
-  if pos>=d.end_at||d.line==0||d.line>idx.offs.len||pos<idx.offs[d.line-1]+d.col-1: continue
-  if d.kind in DK_STRUCT,DK_ENUM: return has_name(strs[d.a..d.a+d.b],name)
-  if d.kind!=DK_FN: return false
-  f=fndecls[d.a]
-  return has_name(strs[f.tp_s..f.tp_s+f.tp_n],name)||has_name(strs[f.rtp_s..f.rtp_s+f.rtp_n],name)
- false
-
 _string_type(use v *View,ty uint) bool:
  with tree
- if ty>=tys.len||tys[ty].kind!=TE_NAMED||tys[ty].s!="str"||_parameter(v,tys[ty].s): return false
+ if ty>=tys.len||tys[ty].kind!=TE_NAMED||tys[ty].s!="str"||view_type_scope.parameter_at(v,tys[ty].s): return false
  for d in decls: if d.name=="str"&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: return false
  for item in imp_items: if item.name=="str": return false
  true
@@ -143,7 +131,7 @@ _byte_count(use v *View,id uint) bool:
    if !(field.kind in EK_FIELD,EK_INDEX): return true
    owner=view_names.expr_type(v,field.a)
    if owner<tys.len&&tys[owner].kind==TE_PTR: owner=tys[owner].a
-   if owner<tys.len&&tys[owner].kind==TE_NAMED&&_parameter(v,tys[owner].s): return false
+   if owner<tys.len&&tys[owner].kind==TE_NAMED&&view_type_scope.parameter_at(v,tys[owner].s): return false
    field=exprs[field.a]
   return false
  false

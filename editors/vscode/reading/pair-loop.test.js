@@ -12,7 +12,57 @@ const source = `main() uses io:
   print_u(total)
 `
 
+function checkArrayIteration(read, preview) {
+  const fixture = `neighbors(cell,stride uint) uint:
+ out=0
+ for next in [
+  cell-1, // λ left
+  cell+1,
+  cell-stride,
+  cell+stride
+ ]:
+  out+=next
+ out
+count(flag bool) uint:
+ out=0
+ for enabled in [true,false,flag]:
+  if enabled: out++
+ out
+next(input ?uint) ?uint: input
+collect(input ?uint) uint:
+ out=0
+ while current=next(input):
+  for item in [current-1,current+1]: out+=item
+  break
+ out
+unknown<T>(value T):
+ for item in [value,value]: _=item
+constant_expression():
+ for item in [2-1]: _=item
+`
+  for (const source of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const result = read(source, 3)
+    const { sites, ...view } = result
+    assert.ok(!view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, 3), view)
+    assert.deepEqual(read(source, 3), result)
+    assert.match(view.text, /range \[\.\.\.\]uint\{\s*cell\s*-\s*1,/)
+    assert.match(view.text, /range \[\.\.\.\]uint\{current\s*-\s*1, current\s*\+\s*1\}/)
+    assert.match(view.text, /range \[\.\.\.\]bool\{true, false, flag\}/)
+    assert.match(view.text, /range \[\.\.\.\]auto\{value, value\}/)
+    assert.match(view.text, /range \[\.\.\.\]auto\{2\s*-\s*1\}/)
+    const line = (text, at) => text.slice(0, at).split('\n').length
+    for (const spelling of ['cell-1', 'cell+1', 'cell-stride', 'cell+stride']) {
+      const from = source.indexOf(spelling)
+      const matches = sites.filter(site => site.start === from)
+      assert.equal(matches.length, 1, spelling)
+      assert.equal(view.lines[line(view.text, matches[0].at) - 1], line(source, from), spelling)
+    }
+  }
+}
+
 module.exports = function checkPairLoop(read, preview, style) {
+  if (style === 3) return checkArrayIteration(read, preview)
   if (style !== 2) return
   const result = read(source, style)
   const { sites, ...view } = result

@@ -1,0 +1,15 @@
+/// Find the lexical declaration of a type token used by the reader.
+import ast.*
+import view_expr.*
+
+// An inferred type can belong to a different declaration with its own parameters.
+pkg parameter_at(use v *View,name str) bool:
+ with tree
+ pos=suggest.name_start(tree,Expr{s=name}) else return true
+ for d in decls:
+  if pos>=d.end_at||d.line==0||d.line>idx.offs.len||pos<idx.offs[d.line-1]+d.col-1: continue
+  if d.kind in DK_STRUCT,DK_ENUM: return has_name(strs[d.a..d.a+d.b],name)
+  if d.kind!=DK_FN: return false
+  f=fndecls[d.a]
+  return has_name(strs[f.tp_s..f.tp_s+f.tp_n],name)||has_name(strs[f.rtp_s..f.rtp_s+f.rtp_n],name)
+ false

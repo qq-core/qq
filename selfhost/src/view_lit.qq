@@ -41,7 +41,7 @@ array_type(use v *View,t TyExpr) uses alloc:
   if lang==JS&&t.s2=="len" {v.put(t.s);v.put("[\"length\"]")} else: v.size(t)
  v.put(if lang==PY: "]" else: ">")
 
-array(use v *View,e Expr,expected uint=NO) uses alloc:
+array(use v *View,e Expr,expected uint=NO,inferred_element str="") uses alloc:
  with tree
  elem=NO
  while expected<tys.len&&tys[expected].kind==TE_OPT: expected=tys[expected].a
@@ -53,6 +53,7 @@ array(use v *View,e Expr,expected uint=NO) uses alloc:
   mark=sites.len;v.ty(expected)
   if tys[expected].kind==TE_ARRAY&&tys[expected].s!="_": sites.truncate(mark)
   v.put("{")
+ elif lang==GO&&inferred_element.len>0 {v.put("[...]");v.put(inferred_element);v.put("{")}
  elif lang==GO: v.put(if e.b>0&&exprs[ids[e.a]].kind==EK_INT: "[...]uint{" else: "[...]auto{")
  else: v.put("[")
  if !view_array.rows(v,e,elem):

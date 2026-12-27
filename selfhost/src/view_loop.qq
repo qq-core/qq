@@ -364,7 +364,11 @@ render(use v *View,s Stmt) uses alloc:
  elif lang==GO:
   if s.flag||!structural {v.put(if s.flag: s.s2 else: "_");v.put(", ")}
   v.put(s.s);v.put(if s.s=="_"&&(!s.flag||s.s2=="_"): " = range " else: " := range ")
-  if exprs[source].kind==EK_STRUCT {v.put("(");v.expr(source);v.put(")")} else: v.expr(source)
+  if exprs[source].kind==EK_STRUCT {v.put("(");v.expr(source);v.put(")")}
+  elif exprs[source].kind==EK_ARRAY:
+   array=exprs[source]
+   view_lit.array(v,array,inferred_element=view_array.iteration_element(v,array))
+  else: v.expr(source)
  else:
   if lang==JS: v.put(if s.flag: "const [" else: "const ")
   _iteration_names(v,s)

@@ -17,6 +17,40 @@ pkg start(use v *View,tokens const *Vec<tok.Tok>,at uint) uses alloc:
   array_ends.open(t.start,t.line,if next<tokens.len: tokens[next].start else: src.len)
  if array_ends.active>0: array_ends.depth++
 
+// The iterator supplies no context for an inline array. Infer only scalar
+// values whose type is visible at the expression site.
+const _LITERAL=1;const _UINT=2;const _BOOL=3
+
+_scalar(use v *View,id,budget uint) uint:
+ if budget==0: return 0
+ with tree
+ e=exprs[id]
+ if e.kind==EK_INT: return _LITERAL
+ if e.kind==EK_BOOL: return _BOOL
+ if e.kind==EK_IDENT:
+  b=v.binding(e.s) else return 0
+  if b.has_initial||b.ty>=tys.len: return 0
+  t=tys[b.ty]
+  if t.kind!=TE_NAMED||!(t.s in "uint","bool")||view_type_scope.parameter_at(v,t.s): return 0
+  return if t.s=="uint": _UINT else: _BOOL
+ if e.kind!=EK_BINARY||!(e.a in BO_ADD,BO_SUB): return 0
+ left=_scalar(v,e.b,budget-1);right=_scalar(v,e.c,budget-1)
+ // A Go constant expression can overflow where qq computes at run time.
+ if left==_UINT&&right in _UINT,_LITERAL||right==_UINT&&left==_LITERAL: return _UINT
+ 0
+
+pkg iteration_element(use v *View,e Expr) str:
+ if e.b==0||tree.exprs[tree.ids[e.a]].kind==EK_INT||view_scope.implicit(v): return ""
+ found=0
+ for i..e.b:
+  kind=_scalar(v,tree.ids[e.a+i],24)
+  if kind==_LITERAL: kind=_UINT
+  if kind==0||found!=0&&kind!=found: return ""
+  found=kind
+ name=if found==_BOOL: "bool" else: "uint"
+ if !v.available(name,true)||view_names.type_parameter(v,name): return ""
+ name
+
 pkg rows(use v *View,e Expr,elem uint) bool uses alloc:
  if in_string||reordered||e.line==0||e.line>idx.offs.len||e.col==0: return false
  close=array_ends.row(idx.offs[e.line-1]+e.col-1)
