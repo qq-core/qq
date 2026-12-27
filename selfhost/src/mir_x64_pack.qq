@@ -1,0 +1,21 @@
+/// Terminal blocks have no outgoing copies. Read the two incoming homes
+/// before any instruction in the block can reuse them.
+import mir/mir_alloc;import mir/mir_ir.*;import mir/mir_native;import mir/mir_combine
+import mir_x64_emit;import x64_asm.*
+
+struct Selector{}
+
+Selector.terminal(g *mir_native.Function<mir_x64_emit.Cpu>,m const *Mir,p const *mir_alloc.Plan,
+ b Block) bool uses alloc:
+ w=mir_combine.read(m,b) else return false
+ if g.held!=ABSENT||w.offset>0x7fffffff: return false
+ view=g.read(p.steps[w.view].dst,RAX)
+ index=g.read(p.steps[w.index].dst,RCX)
+ a=&g.cpu.core.a
+ a.load(RAX,view,0,8)
+ a.load_idx(RAX,RAX,index,0,w.offset as int,w.width)
+ if w.big:
+  if w.width==8: a.bswap64(RAX)
+  else {a.bswap32(RAX);if w.width==2: a.shr_i(RAX,16)}
+ g.output(RAX)
+ true

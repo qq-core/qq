@@ -167,19 +167,23 @@ _product<T>(g *T,id uint,op Inst,s,t Step,k ?uint) bool uses alloc:
  if !sub&&op.x==id: return g.product(t.dst,s,t.y,k,false)
  false
 
-// Replay the allocation before any caller starts writing target code.
+// A target may replace a terminal block after allocation replay.
+struct Scalar{}
 emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
+ emit_selected(g,m,p,Scalar{})
+
+emit_selected<T,S>(g *T,m const *Mir,p const *Plan,selector S) bool uses alloc:
  if !mir_locations.valid(m,p): return false
- _emit(g,m,p)
+ _emit(g,m,p,selector)
 
 // Entry homes have already been bound. Coalescing keeps them fixed and
 // checks the plan before and after any changes to the parallel copies.
 emit_entry<T>(g *T,m const *Mir,p *Plan,home uint=ABSENT) bool uses alloc:
  if p.moves.len==0: return emit(g,m,p)
  if !mir_coalesce.coalesce(m,p,0,home): return false
- _emit(g,m,p)
+ _emit(g,m,p,Scalar{})
 
-_emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
+_emit<T,S>(g *T,m const *Mir,p const *Plan,selector S) bool uses alloc:
  for i..m.blocks[0].params:
   ty=m.code[i].ty
   if !(ty in NUM,BIT,TEXT): return false
@@ -191,6 +195,8 @@ _emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  for pos..m.blocks.len:
   bi=order.id(pos);b=m.blocks[bi]
   g.block(pos)
+  if S.type_id!=Scalar.type_id:
+   if b.term.kind==RET&&selector.terminal(g,m,p,b): continue
   tail=p.tails[bi];direct=direct_test(m,p,b,tail)
   // Track the last use of the previous emitted result. An inline
   // literal leaves that result pending until its consumer runs.

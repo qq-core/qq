@@ -69,7 +69,45 @@ def trap(exe, mode, text, i, bad_index, *, debug=False):
         assert f"in {mode} (pack.qq:".encode() in result.stderr, result
 
 
+def guarded(qq, folder):
+    source = folder / "guarded.qq"
+    exe = folder / "guarded"
+    payload = b"A\xfe\x81\x93\x9a\x88\xf4\xe1\xf3\xb7\xf8\x82"
+    build = [qq, "build", "-t", "x86_64-linux", "--release", "--mir", "--verify-output", "-o", exe, source]
+    for width, big in ((2, True), (4, False), (8, True)):
+        source.write_text(f"""
+read(s str,i uint) uint:
+ if i>s.len||s.len-i<{width + 1}: return 7
+ {pack("s", "i+{}", width, big=big, start=1)}
+main() uses io:
+ f fn(str,uint) uint=read
+ print_u(f(arg(1),arg(2).len))
+""", encoding="utf-8")
+        run(build)
+        for i in (0, len(payload) - width - 1, len(payload) - width, len(payload) + 1):
+            part = payload[i + 1:i + 1 + width]
+            want = int.from_bytes(part, "big" if big else "little") if len(part) == width else 7
+            result = run([exe, payload, "i" * i])
+            assert (result.stdout, result.stderr) == (f"{want}\n".encode(), b""), result
+    source.write_text(f"""
+checked(s str,i,j,d uint) uint:
+ if i>s.len||s.len-i<4: return 7
+ x=s[j] as uint
+ y=x/d
+ {pack("s", "i+{}", 4)}
+main() uses io:
+ f fn(str,uint,uint,uint) uint=checked
+ print_u(f(arg(1),arg(2).len,arg(3).len,arg(4).len))
+""", encoding="utf-8")
+    run(build)
+    # The guarded result cannot replace the two earlier, observable checks.
+    for j, reason in ((payload, b"(bounds)"), (b"", b"(div0)")):
+        result = run([exe, payload, "", j, ""], check=False)
+        assert result.returncode and not result.stdout and reason in result.stderr, result
+
+
 def check(qq, folder, objdump):
+    guarded(qq, folder)
     source = folder / "pack.qq"
     source.write_text(SOURCE, encoding="utf-8")
     for profile, flags in (("dev", []), ("release", ["--release"]), ("debug", ["--release", "-g"])):

@@ -1,0 +1,56 @@
+/// Combine a returned integer assembled from adjacent bytes of one view.
+/// Only the emitter calls this after replaying the graph and allocation.
+import ast;import mir_ir.*
+
+struct Read: view,index,offset,width uint,big bool
+
+struct Lanes:
+ view,index,seen,count,visits uint
+ offsets uint[8]
+
+// Eight bytes have at most seven joins. Bound both depth and work even
+// when several branches of the expression share a subtree.
+Lanes.walk(m const *Mir,id uint) bool:
+ if visits==15: return false
+ visits++
+ v=m.code[id]
+ if v.op==ast.BO_OR: return walk(m,v.x)&&walk(m,v.y)
+ pos=0
+ if v.op==ast.BO_SHL:
+  shift=m.code[v.y]
+  if shift.op!=LIT||shift.x>56||(shift.x&7)!=0: return false
+  pos=shift.x>>3
+  v=m.code[v.x]
+ if v.op!=INDEX||v.proof!=GUARD||seen&(1<<pos)!=0: return false
+ i=v.y
+ ix=m.code[i]
+ off=0
+ if ix.op==ast.BO_ADD:
+  i=ix.x;delta=m.code[ix.y]
+  if delta.op!=LIT {i=ix.y;delta=m.code[ix.x]}
+  if delta.op!=LIT: return false
+  off=delta.x
+ if count==0 {view=v.x;index=i}
+ if v.x!=view||i!=index: return false
+ offsets[pos]=off;seen|=1<<pos;count++
+ true
+
+read(m const *Mir,b Block) ?Read:
+ if b.term.kind!=RET||m.code[b.term.value].op!=ast.BO_OR: return none
+ lanes=Lanes{}
+ if !lanes.walk(m,b.term.value): return none
+ n=lanes.count
+ if !(n in 2,4,8)||lanes.seen!=(1<<n)-1: return none
+ big=lanes.offsets[0]>lanes.offsets[n-1]
+ start=lanes.offsets[if big: n-1 else: 0]
+ // The bound on the last byte must also rule out a wrapped start.
+ v=m.code[lanes.index]
+ if m.code[lanes.view].op!=PARAM||v.op!=PARAM||v.y!=lanes.view+1: return none
+ if start>v.offset_limit||n-1>v.offset_limit-start: return none
+ for i..n:
+  if lanes.offsets[if big: n-i-1 else: i]!=start+i: return none
+ // Replacing the entire block must preserve the first failing check.
+ for id in b.first+b.params..b.end:
+  ins=m.code[id]
+  if effect(ins.op)||(can_trap(ins.op)&&ins.proof==CHECKED): return none
+ Read{view=lanes.view index=lanes.index offset=start width=n =big}

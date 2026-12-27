@@ -1,6 +1,6 @@
 /// Propose checked x86-64 bodies. Function folding decides whether to keep the replacement layout.
 import mir/mir_ir;import mir/mir_flow;import mir/mir_native
-import verify_x64_decode;import mir_x64_emit;import x64_asm.*
+import verify_x64_decode;import mir_x64_emit;import mir_x64_pack;import x64_asm.*
 
 pkg allowed(target str,debug,unchecked,limited bool) bool uses io:
  if receipt.canon_target(target)=="x86_64-linux"&&!debug&&!unchecked&&!limited: return true
@@ -74,7 +74,7 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) 
  use fnc=mir_native.Function<mir_x64_emit.Cpu>{external=true}
  fnc.cpu.inputs=args.take()
  if !fnc.cpu.bind(&p): return none
- if !mir_flow.emit(&fnc,&m,&p): return none
+ if !mir_flow.emit_selected(&fnc,&m,&p,mir_x64_pack.Selector{}): return none
  use traps=fnc.traps.take()
  a=&fnc.cpu.core.a
  if !mir_x64_emit.relocate(a,traps[..],fixes,compact): return none

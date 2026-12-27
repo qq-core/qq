@@ -117,3 +117,16 @@ main() int uses state:
  G[0]=3
  (u(1,2,3,4,5)+v(1,2,3,4,5)+A[0] as uint+G[0] as uint) as int
 ",0)
+
+test "MIR selects adjacent byte reads in both orders with a nonzero offset":
+ _check(r"lo(s str,o uint) uint:
+ if o>s.len||s.len-o<4: return 9
+ (s[o] as uint)|((s[o+1] as uint)<<8)|((s[o+2] as uint)<<16)|((s[o+3] as uint)<<24)
+hi(s str,o uint) uint:
+ if o>s.len||s.len-o<6: return 7
+ (s[o+5] as uint)|((s[o+4] as uint)<<8)|((s[o+3] as uint)<<16)|((s[o+2] as uint)<<24)
+main() int uses io:
+ f fn(str,uint) uint=lo
+ g fn(str,uint) uint=hi
+ (f(arg(1),arg(2).len)^g(arg(1),arg(2).len)) as int
+",2)

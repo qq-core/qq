@@ -203,6 +203,8 @@ Function<T>.block(bi uint) {at=cpu.pos();labels[bi]=at;next=bi+1}
 Function<T>.result(src uint) uses alloc:
  r=cpu.tmp(0)
  x=if held==src: r else: read(src,r)
+ output(x)
+Function<T>.output(x uint) uses alloc:
  held=ABSENT;cpu.output(x)
  // Status zero is the first exit. A final return falls through to it.
  used|=1<<DONE;jump(blocks+DONE,next)
