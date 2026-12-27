@@ -148,6 +148,7 @@ Item.count(self str,self1 uint) uint: quantity+self.len+self1
   assert.equal(last?.at, kept.text.lastIndexOf('value'))
   assert.equal(kept.lines[kept.text.slice(0, last.at).split('\n').length - 1], 5)
   assert.ok(!kept.sites.some(s => s.value === 'qq'))
+  checkLiteralIndexes(read, preview, style)
   if (style !== 2) return
   assert.match(view.text, /return byteLength\(self\)/)
   const fields = read('struct Bag: self str\nread(use b *Bag) uint: self.len\n', style)
@@ -161,4 +162,69 @@ Bag.read(c Counts) uint:
  self.items+count
 `, style)
   assert.match(scoped.text, /this\.items/)
+}
+
+function checkLiteralIndexes(read, preview, style) {
+  const source = String.raw`utf8() byte: "π🌲"[
+ // index uses a byte offset
+ 1
+]
+ascii() byte: "abc"[1]
+raw() byte: "é\xff"[2]
+checked(i uint) byte: "π🌲"[i]
+optional(i uint) ?byte: "é\xff"?[i]
+shadow(TextEncoder,globalThis uint) uint: TextEncoder+globalThis+("π"[0] as uint)
+global_encoder(TextEncoder uint) uint: TextEncoder+("π"[0] as uint)
+nul() byte: "\x001"[1]
+multiline() byte: r"π
+x"[1]
+`
+  const literal = [String.raw`b"\xcf\x80\xf0\x9f\x8c\xb2"`, '"π🌲"', '"π🌲"'][style - 1]
+  const binary = [String.raw`b"\xc3\xa9\xff"`, '[0xc3, 0xa9, 0xff]', String.raw`"\xc3\xa9\xff"`][style - 1]
+  const text = style === 2 ? `new TextEncoder().encode(${literal})` : literal
+  const plain = style === 1 ? 'b"abc"' : style === 2 ? 'new TextEncoder().encode("abc")' : '"abc"'
+  for (const eol of ['\n', '\r\n']) {
+    const input = source.replaceAll('\n', eol)
+    const { sites, ...view } = read(input, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(input, style), view)
+    assert.ok(view.text.includes(text + '['), view.text)
+    assert.ok(view.text.includes(plain + '[1]'), view.text)
+    assert.ok(view.text.includes(binary + '[2]'), view.text)
+    assert.ok(view.text.includes('get_optional(' + binary + ', i)'), view.text)
+    const checked = ['byte_at(' + text + ', i)', 'byteAt(' + text + ', i)', text + '[i]'][style - 1]
+    assert.ok(view.text.includes(checked), view.text)
+    if (style === 2) {
+      assert.ok(view.text.includes('[0xcf, 0x80][0]'), view.text)
+      assert.ok(view.text.includes('new globalThis.TextEncoder().encode("π")[0]'), view.text)
+    }
+    for (const [original, spelling] of [['"π🌲"', literal], [String.raw`"é\xff"`, binary]]) {
+      const start = input.indexOf(original)
+      const site = sites.find(s => s.start === start)
+      assert.equal(site?.value, spelling, view.text)
+      assert.equal(site.sourceValue ?? site.value, original)
+      assert.equal(view.text.slice(site.at, site.at + site.value.length), spelling)
+      const row = view.text.slice(0, site.at).split('\n').length - 1
+      assert.equal(view.lines[row], input.slice(0, start).split('\n').length)
+    }
+    const start = input.indexOf(' 1' + eol) + 1
+    const index = sites.find(s => s.start === start)
+    assert.equal(index?.value, '1')
+    assert.equal(view.lines[view.text.slice(0, index.at).split('\n').length - 1], 3)
+    const rawStart = input.indexOf('r"π')
+    const rawEnd = input.indexOf('"[1]', rawStart) + 1
+    const raw = sites.find(s => s.start === rawStart)
+    assert.equal(raw?.sourceValue, input.slice(rawStart, rawEnd), view.text)
+    const nul = style === 2 ? 'new TextEncoder().encode("\\x001")[1]' : `${style === 1 ? 'b' : ''}"\\x001"[1]`
+    assert.ok(view.text.includes(nul), view.text)
+    if (style !== 3) {
+      const tail = sites.find(s => s.start === rawEnd + 1)
+      assert.equal(tail?.value, '1')
+      assert.equal(view.lines[view.text.slice(0, tail.at).split('\n').length - 1], input.split('\n').length - 1)
+    }
+  }
+  if (style !== 3) {
+    const collision = read('f(qq,byte_at,byteAt,i uint) byte: "π"[i]\n', style)
+    assert.ok(collision.mixed && collision.text.includes('qq | '), collision.text)
+  }
 }

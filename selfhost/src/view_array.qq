@@ -77,25 +77,64 @@ pkg rows(use v *View,e Expr,elem uint) bool uses alloc:
  v.put(prefix)
  true
 
+// A qq text literal may contain bytes that are not valid UTF-8.
+pkg literal_bytes(use v *View,id uint) uses alloc:
+ with tree
+ e=exprs[id]
+ if lang==JS&&str.is_utf8(e.s):
+  encoder=""
+  if v.available("TextEncoder"): encoder="TextEncoder"
+  elif v.available("globalThis"): encoder="globalThis.TextEncoder"
+  if encoder.len>0:
+   v.put("new ");v.put(encoder);v.put("().encode(");v.expr(id);v.put(")");return
+ start=out.len
+ if lang==PY:
+  v.put("b\"")
+  for b in e.s: doc.literal_byte(&out,b,'"')
+  v.put("\"")
+ else:
+  v.put("[")
+  for i,b in e.s:
+   value=b as uint
+   if i>0: v.put(", ")
+   v.put("0x");out.push_hex(value)
+  v.put("]")
+ if track_sites&&e.line>0&&e.line<=idx.offs.len&&e.col>0:
+  sites.push(Site{start idx.offs[e.line-1]+e.col-1 out.len-start})
+
 pkg index(use v *View,e Expr) uses alloc:
- if e.flag {v.helper("get_optional");v.expr(e.a);v.put(",")}
- else {v.expr(e.a,11);v.put("[")}
  item=tree.exprs[e.b]
- close=NO
- continued=item.line>seen||seen>0&&comments[seen-1]!=NO
+ literal=lang!=GO&&tree.exprs[e.a].kind==EK_STR
+ wrapped=e.flag
+ if literal&&!wrapped: wrapped=item.kind!=EK_INT||item.ival>=tree.exprs[e.a].s.len
+ if wrapped:
+  name=if e.flag: "get_optional" else: v.style("byte_at","byteAt","")
+  if !literal: v.helper(name)
+  else:
+   if !v.available(name):
+    if !v.available("qq",true) {raw=true;return}
+    v.put("qq.")
+   v.put(name);v.put("(")
+ if literal: literal_bytes(v,e.a) else: v.expr(e.a,if wrapped: 0 else: 11)
+ v.put(if wrapped: "," else: "[")
+ split=item.line>seen
+ continued=split||seen>0&&comments[seen-1]!=NO
  if continued&&!in_string&&!reordered&&item.line>0&&item.line<=idx.offs.len&&item.col>0:
   close=array_ends.row(idx.offs[item.line-1]+item.col-1,true)
- if close==NO||close<=seen:
-  if e.flag: v.put(" ")
-  v.expr(e.b,0,lang==GO&&!e.flag)
- else:
-  prefix=view_layout.comment(v)
-  split=item.line>seen
-  if split {depth++;v.before(item.line);v.line(seen);v.put(prefix)}
-  elif e.flag: v.put(" ")
-  v.expr(e.b,0,lang==GO&&!e.flag)
-  if lang==GO||e.flag: v.put(",")
-  v.before(close)
-  if split: depth--
-  v.line(seen);v.put(prefix)
- v.put(if e.flag: ")" else: "]")
+  ends=close!=NO&&close>seen
+  // A multiline raw literal can precede an index whose own brackets fit on one row.
+  if ends||literal&&split:
+   prefix=view_layout.comment(v)
+   if split {depth++;v.before(item.line);v.line(seen);v.put(prefix)}
+   elif wrapped: v.put(" ")
+   v.expr(e.b,0,lang==GO&&!e.flag)
+   if ends:
+    if lang==GO||wrapped: v.put(",")
+    v.before(close)
+   if split: depth--
+   if ends {v.line(seen);v.put(prefix)}
+   v.put(if wrapped: ")" else: "]")
+   return
+ if wrapped: v.put(" ")
+ v.expr(e.b,0,lang==GO&&!e.flag)
+ v.put(if wrapped: ")" else: "]")
