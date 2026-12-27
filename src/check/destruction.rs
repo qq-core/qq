@@ -24,6 +24,7 @@ impl Destructors {
     pub(crate) fn call(&self, ty: TyId) -> Option<FnId> {
         match self.by_type.get(&ty) { Some(Cleanup::Call(f)) => Some(*f), _ => None }
     }
+    pub(crate) fn known_trivial(&self, ty: TyId) -> bool { self.by_type.get(&ty) == Some(&Cleanup::Trivial) }
 }
 
 impl Checker<'_> {

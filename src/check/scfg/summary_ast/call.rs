@@ -45,7 +45,9 @@ impl Walk<'_> {
             Ty::Ptr { inner, .. } => !self.facts.owns(inner) && self.inline_storage(inner, budget),
             Ty::Struct(s) => {
                 if let Some((_, _, elem)) = self.c.vec_buf_elem(ty) {
-                    return self.inline_storage(elem, budget);
+                    // Retiring a vector with trivial elements only frees its own storage.
+                    return (elem != self.c.types.error && self.c.drops.known_trivial(elem))
+                        || self.inline_storage(elem, budget);
                 }
                 self.c.types.structs[s.0 as usize].fields.iter().all(|f| self.inline_storage(f.ty, budget))
             }

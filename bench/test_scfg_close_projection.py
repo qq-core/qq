@@ -238,6 +238,7 @@ rebind(a,b,c *Item):
         yield "defer_" + name, code, (("E123", 6),) if pinned else ()
     yield from generated_partial_cases()
     yield from deferred_snapshot_cases()
+    yield from vector_descriptor_cleanup()
     fixtures = {c.name: c.code for c in build_cases()}
     for case, expected in (
         ("defer_pointer_rebind", (("E123", 7), ("E123", 13), ("E123", 19))),
@@ -251,6 +252,38 @@ rebind(a,b,c *Item):
         ("mutability_shared_lock_released", (("E130", 6),)),
     ):
         yield case, fixtures[case], expected
+
+
+def vector_descriptor_cleanup():
+    source = """import std/vec
+struct Context: marker uint
+Context.close(): marker=0
+struct Inner: context *Context,buffers Vec<*Context>
+inner(c *Context) Inner uses alloc:
+ Inner{context=c buffers=vec.new<*Context>()}
+struct Wrapper: inner Inner,owned Context
+wrapper(c *Context) Wrapper uses alloc:
+ Wrapper{inner=inner(c) owned=Context{3}}
+Wrapper.close() uses alloc mem:
+ owned.close()
+ drop_val(&inner)
+exercise() uses alloc mem:
+ use c=Context{2}
+ use w=wrapper(&c)
+ _=w.inner.context.marker
+"""
+    yield "drop_vector_descriptors", source, ()
+    literal = " use w=Wrapper{inner=Inner{context=&c buffers=vec.new<*Context>()} owned=Context{3}}"
+    yield "drop_vector_descriptor_literal", source.replace(" use w=wrapper(&c)", literal), ()
+    explicit = source.replace(" owned.close()", " inner.context.close()\n owned.close()")
+    yield "drop_vector_and_pointee", explicit, (("E123", 16),)
+    owning = source.replace("*Context>", "ClosingItem>").replace(
+        "struct Inner:", "struct ClosingItem: owner *Context\nClosingItem.close(): owner.close()\nstruct Inner:"
+    ).replace(
+        " Inner{context=c buffers=vec.new<ClosingItem>()}",
+        " buffers=vec.new<ClosingItem>()\n buffers.push(ClosingItem{c})\n Inner{context=c buffers=buffers}",
+    )
+    yield "drop_vector_owning_elements", owning, (("E123", 19),)
 
 
 def generated_partial_cases():

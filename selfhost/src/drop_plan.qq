@@ -159,6 +159,9 @@ structural(sm *Sema, ty uint) bool:
  cf = call_of(&sm.drops, ty)
  cf != NO && is_helper(sm, cf)
 
+known_trivial(sm *Sema, ty uint) bool:
+ ty<sm.drops.by_ty.len && sm.drops.by_ty[ty]==CL_TRIVIAL
+
 _set(d *Drops, ty uint, st byte, cf uint) uses alloc:
  if ty >= d.by_ty.len:
   d.by_ty.grow_fill(ty+1, CL_UNKNOWN)

@@ -168,7 +168,8 @@ _inline_storage(sm *Sema, ty uint, budget *uint) bool:
  if t.kind==K_PTR: return !is_owns_ty(sm,t.a) && _inline_storage(sm,t.a,budget)
  if t.kind!=K_STRUCT: return false
  elem=sm.vec_buf_elem(ty)
- if elem!=NO: return _inline_storage(sm,elem,budget)
+ // Retiring a vector with trivial elements only frees its own storage.
+ if elem!=NO: return (elem!=T_ERR && drop_plan.known_trivial(sm,elem)) || _inline_storage(sm,elem,budget)
  info=sm.structs[t.a]
  for i..info.f_n:
   if !_inline_storage(sm,sm.sfields[info.f_s+i].ty,budget): return false
