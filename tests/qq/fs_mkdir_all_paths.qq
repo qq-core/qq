@@ -1,5 +1,6 @@
 import std/fs
 import std/os
+import std/str
 
 _check_paths() !io uses io alloc:
  td=fs.temp_dir_new("qq_mkdir_all_")?
@@ -15,6 +16,11 @@ _check_paths() !io uses io alloc:
  assert(fs.is_dir(parent.as_str())&&fs.is_dir(leaf.as_str()))
  fs.mkdir_all(leaf.as_str())?
  if win:
+  native=str.replace_all(parent.as_str(),"/","\\")
+  if native.len>=3&&native[1]==':'&&native[2]=='\\':
+   extended=f"\\\\?\\{native}\\created\\"
+   fs.make_dir(extended.as_str())?
+   assert(fs.is_dir(f"{parent}/created"))
   cwd=os.cwd()?
   if cwd.len>=2&&cwd[1]==':':
    drive=cwd.as_str()[..2]

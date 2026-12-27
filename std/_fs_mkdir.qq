@@ -5,10 +5,10 @@ import std/path as paths
 
 _make_dir_no_links(p str,end uint,windows bool) bool uses io:
  drive_root=if windows: _drive_root_prefix(p) else: 0
- // This fallback supports drive roots and ordinary UNC roots.
+ // Keep drive and ordinary UNC roots outside the scan of parent components.
  share_root=if windows: paths.win_share_root_prefix(p) else: 0
  abs=_path_sep(p[0],windows)||drive_root!=0
- i=if share_root!=0: share_root elif _path_sep(p[0],windows): 1 else: drive_root
+ i=if share_root!=0: share_root elif drive_root!=0: drive_root elif abs: 1 else: 0
  at_root=abs
  while i<end:
   while i<end&&paths.host_sep(p,i,windows): i++
@@ -28,7 +28,12 @@ _make_dir_no_links(p str,end uint,windows bool) bool uses io:
 _path_sep(c byte,windows bool) bool: c=='/'||(windows&&c=='\\')
 
 _drive_root_prefix(p str) uint:
- if p.len>=3&&((p[0]>='A'&&p[0]<='Z')||(p[0]>='a'&&p[0]<='z'))&&p[1]==':'&&_path_sep(p[2],true): 3 else: 0
+ off=if p.len>=4&&p[..4]=="\\\\?\\": 4 else: 0
+ root=p[off..]
+ if root.len<3||root[1]!=':': return 0
+ letter=root[0]|32
+ if letter<'a'||letter>'z': return 0
+ if root[2]=='\\'||(off==0&&root[2]=='/'): off+3 else: 0
 
 _posix_root_alias(p str,at_root bool,seg str,windows bool) bool: !windows&&at_root&&p[0]=='/'&&(seg in "tmp","var","etc")
 pkg trim_path(p str,windows bool) str uses io:
