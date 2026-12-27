@@ -1,0 +1,46 @@
+import std/time: DateTime,fmt_unix_rfc3339,parse_rfc3339
+import std/str
+
+_bad_rfc(s str) bool {_=parse_rfc3339(s) !badtime: return true;false}
+
+test "RFC 3339 normalizes times, offsets, and fractions":
+ dt1=parse_rfc3339("2024-02-29T23:59:59.123456789Z")?
+ assert(dt1.year==2024&&dt1.month==2&&dt1.day==29)
+ assert(dt1.hour==23&&dt1.min==59&&dt1.sec==59&&dt1.nsec==123456789&&dt1.off_sec==0)
+ use b=str.buf_new();dt1.fmt_rfc3339(&b);assert(b.as_str()=="2024-02-29T23:59:59.123456789Z");b.clear()
+ dt2=parse_rfc3339("2000-02-29t01:02:03.5+23:59")?
+ assert(dt2.nsec==500_000_000&&dt2.off_sec==86340)
+ dt2.fmt_rfc3339(&b);assert(b.as_str()=="2000-02-29T01:02:03.5+23:59");b.clear()
+ dt3=parse_rfc3339("1970-01-01 02:00:00+02:00")?
+ assert(dt3.to_unix_sec()?==0)
+ dt4=parse_rfc3339("1969-12-31T00:01:00-23:59")?
+ assert(dt4.off_sec==-86340&&dt4.to_unix_sec()?==0)
+ fmt_unix_rfc3339(0,&b);assert(b.as_str()=="1970-01-01T00:00:00Z");b.clear()
+ dt5=parse_rfc3339("2025-06-15T12:34:56.123456789999z")?
+ assert(dt5.nsec==123456789)
+ // Eight digits before an offset, then a shorter fraction on the millisecond path.
+ full=parse_rfc3339("1989-09-29T19:58:57.00123004+05:45")?
+ short=parse_rfc3339("1989-09-29T19:58:57.009-03:30")?
+ assert(full.nsec==1_230_040&&full.to_unix_sec()?==623081637)
+ assert(short.nsec==9_000_000&&short.to_unix_sec()?==623114937)
+
+test "RFC 3339 rejects invalid dates, offsets, fractions, and trailing bytes":
+ for bad in [
+  "","2024-02-29T00:00:00","1900-02-29T00:00:00Z","2100-02-29T00:00:00Z","2023-02-29T00:00:00Z",
+  "2024-00-01T00:00:00Z","2024-13-01T00:00:00Z","2024-01-00T00:00:00Z","2024-01-32T00:00:00Z","2024-04-31T00:00:00Z",
+  "2024-01-01T24:00:00Z","2024-01-01T00:60:00Z","2024-01-01T23:59:60Z","2024-06-30T23:59:60Z",
+  "2024-01-01T00:00:00.00123x4+05:45","2024-01-01T00:00:00.12345678900000000/Z","2024-01-01T00:00:00.91/Z",
+  "2024-01-01T00:00:00.Z","2024-01-01T00:00:00.1xZ","2024-01-01T00:00:00+24:00","2024-01-01T00:00:00-24:00",
+  "2024-01-01T00:00:00+00:60","2024-01-01T00:00:00+0100","2024-01-01T00:00:00Z ",
+  "2024-01-01X00:00:00Z","2024/01/01T00:00:00Z"
+ ]: assert(_bad_rfc(bad))
+ assert(_bad_rfc("2024-01-01T00:00:00Z\x00"))
+
+test "RFC 3339 preserves instants with sub-minute UTC offsets":
+ use b=str.buf_new()
+ for off in [-86339,-1172,-1,1,1172,86339]:
+  for s in [0,59]:
+   d=DateTime{year=2000 month=2 day=29 sec=s nsec=7 off_sec=off}
+   b.clear();d.fmt_rfc3339(&b)
+   back=parse_rfc3339(b.as_str())?
+   assert(back.min==d.min&&back.nsec==d.nsec&&back.to_unix_sec()?==d.to_unix_sec()?)

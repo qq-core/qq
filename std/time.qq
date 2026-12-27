@@ -2,16 +2,15 @@
 /// civil dates (`DateTime`), and strict RFC 3339 parsing/formatting (zero-float).
 
 import std/str
-import std/str_int: EIGHT_ZEROS, nondigits, swar8
+import std/str_int: EIGHT_ZEROS,PAIRS,nondigits,swar8
 import std/bytes: read_u64_le
 
-const _U64_MAX = 0xffff_ffff_ffff_ffff
-const _I64_MIN = 0x8000_0000_0000_0000 as int
-const _I64_MAX = 0x7fff_ffff_ffff_ffff as int
-const _I64_MIN_DAYS = -106_751_991_167_301
-const _I64_MAX_DAYS = 106_751_991_167_300
-const _MDAYS byte[13] = [0,31,28,31,30,31,30,31,31,30,31,30,31]
-const _DIG2 = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+const _U64_MAX=0xffff_ffff_ffff_ffff
+const _I64_MIN=0x8000_0000_0000_0000 as int
+const _I64_MAX=0x7fff_ffff_ffff_ffff as int
+const _I64_MIN_DAYS=-106_751_991_167_301
+const _I64_MAX_DAYS=106_751_991_167_300
+const _MDAYS byte[13]=[0,31,28,31,30,31,30,31,31,30,31,30,31]
 
 /// Monotonic timestamp in nanoseconds.
 struct Instant: ns uint
@@ -23,7 +22,7 @@ struct Dur: ns uint
 /// `off_unknown` preserves RFC 3339 `-00:00` when UTC is known but the local offset is unknown.
 struct DateTime:
  year int
- month, day, hour, min, sec, nsec uint
+ month,day,hour,min,sec,nsec uint
  off_sec int
  off_unknown bool
 
@@ -59,7 +58,7 @@ since_boot() Dur!badtime uses io:
  from_ms(ms as uint)
 
 /// Returns the duration elapsed since `self` (saturates at 0).
-Instant.elapsed() Dur uses io { t=clock_ns(); Dur{ns=if t>=ns: t-ns else: 0} }
+Instant.elapsed() Dur uses io {t=clock_ns();Dur{ns=if t>=ns: t-ns else: 0}}
 
 /// Returns `self - earlier` (saturates at 0 if `earlier` is later).
 Instant.since(earlier Instant) Dur: Dur{ns=if ns>=earlier.ns: ns-earlier.ns else: 0}
@@ -102,9 +101,9 @@ sleep_us(us uint) uses sync: if us>0: sleep_ns(_sat_mul(us,1000))
 
 /// Appends the duration as `<whole>.<2-digit>ms`, truncating after two decimals without floats.
 Dur.fmt_ms(b *str.Buf) uses alloc:
- q=ns/10_000; ms=q/100; c=q-ms*100; d0=(c*205)>>11
+ q=ns/10_000;ms=q/100;c=q-ms*100;d0=(c*205)>>11
  b.push_u64(ms)
- suf byte[5] = ['.',('0' as uint+d0) as byte,('0' as uint+c-d0*10) as byte,'m','s']
+ suf byte[5]=['.',('0' as uint+d0) as byte,('0' as uint+c-d0*10) as byte,'m','s']
  b.push(suf[..] as str)
 
 /// Returns true iff `year` is a proleptic Gregorian leap year.
@@ -118,7 +117,8 @@ days_in_month(year int,month uint) uint:
 
 /// Validates civil fields and UTC offset (`±23:59`, no leap seconds). Unknown offsets require `off_sec == 0`.
 DateTime.is_valid() bool:
- day>=1&&day<=days_in_month(year,month)&&hour<=23&&min<=59&&sec<=59&&nsec<1_000_000_000&&off_sec>=-86340&&off_sec<=86340&&(!off_unknown||off_sec==0)
+ (day>=1&&day<=days_in_month(year,month)&&hour<=23&&min<=59&&sec<=59&&nsec<1_000_000_000&&
+  off_sec>=-86340&&off_sec<=86340&&(!off_unknown||off_sec==0))
 
 /// Days since 1970-01-01 (Howard Hinnant's O(1) civil algorithm).
 /// Requires a valid Gregorian date whose day count fits in an `int`.
@@ -131,8 +131,8 @@ days_from_civil(year int,month,day uint) int:
 
 /// Converts signed Unix epoch seconds to a UTC `DateTime` (infallible across full `i64`).
 from_unix_sec(unix_sec int) DateTime:
- days=unix_sec/86400; rem=unix_sec-days*86400
- if rem<0 { rem+=86400; days-- }
+ days=unix_sec/86400;rem=unix_sec-days*86400
+ if rem<0 {rem+=86400;days--}
  // Count quarter-days from March 1, year 0. Each century starts at floor(c*146097/4).
  z=(days+719468)*4+3
  c=(if z>=0: z else: z-146096)/146097
@@ -149,7 +149,7 @@ from_unix_sec(unix_sec int) DateTime:
  d=(((md&32767)*245)>>18)+1
  m=if mp<10: mp+3 else: mp-9
  if m<=2: y++
- ru=rem as uint; hr=ru/3600; rm=ru-hr*3600; mn=rm/60; sc=rm-mn*60
+ ru=rem as uint;hr=ru/3600;rm=ru-hr*3600;mn=rm/60;sc=rm-mn*60
  DateTime{year=y month=m day=d hour=hr min=mn sec=sc nsec=0 off_sec=0}
 
 /// Converts nonnegative Unix milliseconds, including the result of `unix_ms()`, to UTC.
@@ -162,8 +162,8 @@ from_unix_ms(ms uint) DateTime:
 /// Converts signed Unix milliseconds to UTC, including dates before 1970.
 /// For example, `-1` is 1969-12-31T23:59:59.999Z.
 from_unix_ms_i64(ms int) DateTime:
- s=ms/1000; rem=ms-s*1000
- if rem<0 { s--; rem+=1000 }
+ s=ms/1000;rem=ms-s*1000
+ if rem<0 {s--;rem+=1000}
  dt=from_unix_sec(s)
  dt.nsec=(rem as uint)*1_000_000
  dt
@@ -171,8 +171,8 @@ from_unix_ms_i64(ms int) DateTime:
 /// Converts signed Unix nanoseconds to UTC, including dates before 1970.
 /// The division rounds down so subsecond fields stay nonnegative.
 from_unix_ns_i64(ns int) DateTime:
- s=ns/1_000_000_000; rem=ns-s*1_000_000_000
- if rem<0 { s--; rem+=1_000_000_000 }
+ s=ns/1_000_000_000;rem=ns-s*1_000_000_000
+ if rem<0 {s--;rem+=1_000_000_000}
  dt=from_unix_sec(s)
  dt.nsec=rem as uint
  dt
@@ -186,8 +186,8 @@ DateTime.to_unix_sec() int!badtime:
  adj=tod-off_sec
  // A UTC offset can carry a local time across one midnight.
  if days<=_I64_MIN_DAYS+1||days>=_I64_MAX_DAYS-1:
-  if adj<0 { days--; adj+=86400 }
-  elif adj>=86400 { days++; adj-=86400 }
+  if adj<0 {days--;adj+=86400}
+  elif adj>=86400 {days++;adj-=86400}
   if days<_I64_MIN_DAYS||days>_I64_MAX_DAYS: fail badtime
   if days==_I64_MIN_DAYS:
    if adj<30592: fail badtime
@@ -212,14 +212,14 @@ DateTime.to_unix_ms_i64() int!badtime:
  // At the lower endpoint s*1000 alone falls below i64::MIN.
  // Move one second to the fractional term before checking either operation.
  if s<0:
-  s++; ms-=1000
+  s++;ms-=1000
   s>=(_I64_MIN-ms)/1000 else badtime
  else: s<=(_I64_MAX-ms)/1000 else badtime
  s*1000+ms
 
 /// Returns exact signed Unix nanoseconds or `badtime` when the instant is outside `i64`.
 DateTime.to_unix_ns_i64() int!badtime:
- s=to_unix_sec()?; ns=nsec as int
+ s=to_unix_sec()?;ns=nsec as int
  s>=-9_223_372_037&&s<=9_223_372_036 else badtime
  if s< -9_223_372_036:
   ns>=145_224_192 else badtime
@@ -236,21 +236,23 @@ parse_rfc3339(s str) DateTime!badtime:
  if n<20: fail badtime
  sep=s[10]
  if sep!='T'&&sep!='t'&&sep!=' ': fail badtime
- w0=(s[0] as uint)|((s[1] as uint)<<8)|((s[2] as uint)<<16)|((s[3] as uint)<<24)|((s[4] as uint)<<32)|((s[5] as uint)<<40)|((s[6] as uint)<<48)|((s[7] as uint)<<56)
- w2=(s[11] as uint)|((s[12] as uint)<<8)|((s[13] as uint)<<16)|((s[14] as uint)<<24)|((s[15] as uint)<<32)|((s[16] as uint)<<40)|((s[17] as uint)<<48)|((s[18] as uint)<<56)
+ w0=((s[0] as uint)|((s[1] as uint)<<8)|((s[2] as uint)<<16)|((s[3] as uint)<<24)|
+  ((s[4] as uint)<<32)|((s[5] as uint)<<40)|((s[6] as uint)<<48)|((s[7] as uint)<<56))
+ w2=((s[11] as uint)|((s[12] as uint)<<8)|((s[13] as uint)<<16)|((s[14] as uint)<<24)|
+  ((s[15] as uint)<<32)|((s[16] as uint)<<40)|((s[17] as uint)<<48)|((s[18] as uint)<<56))
  x0=w0^0x2d30_302d_3030_3030
  x2=w2^0x3030_3a30_303a_3030
- d6=(s[8]-'0') as uint; d7=(s[9]-'0') as uint
+ d6=(s[8]-'0') as uint;d7=(s[9]-'0') as uint
  bad=nondigits(x0)|nondigits(x2)|(x0&0xff00_00ff_0000_0000)|(x2&0x0000_ff00_00ff_0000)
  if bad!=0||d6>9||d7>9: fail badtime
- i=n-1; off int=0; unknown=false
+ i=n-1;off int=0;unknown=false
  if s[i]!='Z'&&s[i]!='z':
   if n<25: fail badtime
-  i=n-6; tz=s[i]
+  i=n-6;tz=s[i]
   if tz!='+'&&tz!='-'||s[i+3]!=':': fail badtime
-  h0=(s[i+1]-'0') as uint; h1=(s[i+2]-'0') as uint; m0=(s[i+4]-'0') as uint; m1=(s[i+5]-'0') as uint
+  h0=(s[i+1]-'0') as uint;h1=(s[i+2]-'0') as uint;m0=(s[i+4]-'0') as uint;m1=(s[i+5]-'0') as uint
   if h0>9||h1>9||m0>9||m1>9: fail badtime
-  oh=h0*10+h1; om=m0*10+m1
+  oh=h0*10+h1;om=m0*10+m1
   if oh>23||om>59: fail badtime
   mag=(oh*3600+om*60) as int
   off=if tz=='-': -mag else: mag
@@ -276,12 +278,12 @@ parse_rfc3339(s str) DateTime!badtime:
     d=(s[28]-'0') as uint
     if d>9: fail badtime
     ns+=d
-    for j in 29..i { if (s[j]-'0')>9: fail badtime }
+    for j in 29..i {if (s[j]-'0')>9: fail badtime}
  // (x*0x0a01)>>8 combines adjacent digits as 10*tens+ones without a byte carry.
- date=(x0*0x0a01)>>8; clock=(x2*0x0a01)>>8
+ date=(x0*0x0a01)>>8;clock=(x2*0x0a01)>>8
  yr=((((date&0x00ff_00ff)*0x0064_0001)>>16)&0xffff) as int
- mo=(date>>40)&255; dy=d6*10+d7
- hr=clock&255; mn=(clock>>24)&255; sc=clock>>48
+ mo=(date>>40)&255;dy=d6*10+d7
+ hr=clock&255;mn=(clock>>24)&255;sc=clock>>48
  if dy==0||dy>days_in_month(yr,mo)||hr>23||mn>59||sc>59: fail badtime
  DateTime{year=yr month=mo day=dy hour=hr min=mn sec=sc nsec=ns off_sec=off off_unknown=unknown}
 
@@ -295,35 +297,35 @@ DateTime.fmt_rfc3339(b *str.Buf) uses alloc:
  if month>=1&&month<=12:
   md=days_in_month(yu as int,month)
   if dy>md: dy=md
- yc=(yu*5243)>>19; yy=yu-yc*100
+ yc=(yu*5243)>>19;yy=yu-yc*100
  if yc<100&&yy<100:
-  yci=yc*2; yyi=yy*2
-  tmp[0]=_DIG2[yci]; tmp[1]=_DIG2[yci+1]; tmp[2]=_DIG2[yyi]; tmp[3]=_DIG2[yyi+1]; tmp[4]='-'
- mi=(if month<=99: month else: 99)*2; tmp[5]=_DIG2[mi]; tmp[6]=_DIG2[mi+1]; tmp[7]='-'
- di=(if dy<=99: dy else: 99)*2; tmp[8]=_DIG2[di]; tmp[9]=_DIG2[di+1]; tmp[10]='T'
- hi=(if hour<=99: hour else: 99)*2; tmp[11]=_DIG2[hi]; tmp[12]=_DIG2[hi+1]; tmp[13]=':'
- mni=(if min<=99: min else: 99)*2; tmp[14]=_DIG2[mni]; tmp[15]=_DIG2[mni+1]; tmp[16]=':'
- si=(if sec<=99: sec else: 99)*2; tmp[17]=_DIG2[si]; tmp[18]=_DIG2[si+1]
+  yci=yc*2;yyi=yy*2
+  tmp[0]=PAIRS[yci];tmp[1]=PAIRS[yci+1];tmp[2]=PAIRS[yyi];tmp[3]=PAIRS[yyi+1];tmp[4]='-'
+ mi=(if month<=99: month else: 99)*2;tmp[5]=PAIRS[mi];tmp[6]=PAIRS[mi+1];tmp[7]='-'
+ di=(if dy<=99: dy else: 99)*2;tmp[8]=PAIRS[di];tmp[9]=PAIRS[di+1];tmp[10]='T'
+ hi=(if hour<=99: hour else: 99)*2;tmp[11]=PAIRS[hi];tmp[12]=PAIRS[hi+1];tmp[13]=':'
+ mni=(if min<=99: min else: 99)*2;tmp[14]=PAIRS[mni];tmp[15]=PAIRS[mni+1];tmp[16]=':'
+ si=(if sec<=99: sec else: 99)*2;tmp[17]=PAIRS[si];tmp[18]=PAIRS[si+1]
  p=19
  if nsec>0&&nsec<1_000_000_000:
   tmp[19]='.'
-  hi4=umulh(nsec,0xa7c5_ac47_1b47_8424)>>16; lo5=nsec-hi4*100_000
-  hhi=(hi4*5243)>>19; hlo=hi4-hhi*100
+  hi4=umulh(nsec,0xa7c5_ac47_1b47_8424)>>16;lo5=nsec-hi4*100_000
+  hhi=(hi4*5243)>>19;hlo=hi4-hhi*100
   if hhi<100&&hlo<100:
-   a=hhi*2; d=hlo*2
-   tmp[20]=_DIG2[a]; tmp[21]=_DIG2[a+1]; tmp[22]=_DIG2[d]; tmp[23]=_DIG2[d+1]
+   a=hhi*2;d=hlo*2
+   tmp[20]=PAIRS[a];tmp[21]=PAIRS[a+1];tmp[22]=PAIRS[d];tmp[23]=PAIRS[d+1]
   if lo5==0:
    p=24
   else:
-   lo4=(lo5*52429)>>19; lhi=(lo4*5243)>>19; llo=lo4-lhi*100
+   lo4=(lo5*52429)>>19;lhi=(lo4*5243)>>19;llo=lo4-lhi*100
    if lhi<100&&llo<100:
-    e=lhi*2; f=llo*2
-    tmp[24]=_DIG2[e]; tmp[25]=_DIG2[e+1]; tmp[26]=_DIG2[f]; tmp[27]=_DIG2[f+1]
+    e=lhi*2;f=llo*2
+    tmp[24]=PAIRS[e];tmp[25]=PAIRS[e+1];tmp[26]=PAIRS[f];tmp[27]=PAIRS[f+1]
    tmp[28]=('0' as uint+(lo5-lo4*10)) as byte
    p=29
   while p>20&&p<=29&&tmp[p-1]=='0': p--
  if p<=29:
-  mins=0; neg=off_sec<0
+  mins=0;neg=off_sec<0
   if off_sec!=0:
    mag=(if neg: -off_sec else: off_sec) as uint
    if mag>86340: mag=86340
@@ -333,28 +335,27 @@ DateTime.fmt_rfc3339(b *str.Buf) uses alloc:
     shifted=(sec as int)+(if neg: rem else: -rem)
     if shifted<0||shifted>=60: mins++
     i=(((shifted+60) as uint)%60)*2
-    tmp[17]=_DIG2[i]; tmp[18]=_DIG2[i+1]
+    tmp[17]=PAIRS[i];tmp[18]=PAIRS[i+1]
   if off_unknown&&off_sec==0:
-   tmp[p]='-'; tmp[p+1]='0'; tmp[p+2]='0'; tmp[p+3]=':'; tmp[p+4]='0'; tmp[p+5]='0'; p+=6
-  elif mins==0 { tmp[p]='Z'; p++ }
+   tmp[p]='-';tmp[p+1]='0';tmp[p+2]='0';tmp[p+3]=':';tmp[p+4]='0';tmp[p+5]='0';p+=6
+  elif mins==0 {tmp[p]='Z';p++}
   else:
-   oh=(mins*1093)>>16; om=mins-oh*60
+   oh=(mins*1093)>>16;om=mins-oh*60
    if oh<100&&om<100:
-    ohi=oh*2; omi=om*2
+    ohi=oh*2;omi=om*2
     tmp[p]=if neg: '-' else: '+'
-    tmp[p+1]=_DIG2[ohi]; tmp[p+2]=_DIG2[ohi+1]; tmp[p+3]=':'
-    tmp[p+4]=_DIG2[omi]; tmp[p+5]=_DIG2[omi+1]; p+=6
+    tmp[p+1]=PAIRS[ohi];tmp[p+2]=PAIRS[ohi+1];tmp[p+3]=':'
+    tmp[p+4]=PAIRS[omi];tmp[p+5]=PAIRS[omi+1];p+=6
  if p<=40: b.push(tmp[..p] as str)
 
 /// Formats a signed Unix timestamp as UTC RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`), clamping the year to 0000..9999.
 fmt_unix_rfc3339(unix_sec int,b *str.Buf) uses alloc:
- dt=from_unix_sec(unix_sec); dt.fmt_rfc3339(b)
+ dt=from_unix_sec(unix_sec);dt.fmt_rfc3339(b)
 
-_bad_rfc(s str) bool { _=parse_rfc3339(s) !badtime: return true; false }
-_bad_unix(dt DateTime) bool { _=dt.to_unix_sec() !badtime: return true; false }
+_bad_unix(dt DateTime) bool {_=dt.to_unix_sec() !badtime: return true;false}
 
 test "time Instant, Dur saturation, and fmt_ms":
- t0=now(); t1=now()
+ t0=now();t1=now()
  assert(t1.ns>=t0.ns&&t0.since(t1).is_zero())
  assert(Instant{ns=100}.since(Instant{ns=40}).as_ns()==60)
  assert(Instant{ns=40}.since(Instant{ns=100}).as_ns()==0)
@@ -367,20 +368,21 @@ test "time Instant, Dur saturation, and fmt_ms":
  assert(from_sec(3).as_ms()==3000&&from_sec(3).as_sec()==3&&from_sec(_U64_MAX/1_000_000_000+1).as_ns()==_U64_MAX)
  assert(from_ms(5).add(from_ms(7)).as_ms()==12&&from_ms(5).sub(from_ms(9)).is_zero())
  assert(from_ns(_U64_MAX).add(from_ns(1)).as_ns()==_U64_MAX)
- sleep(from_ns(0)); sleep_us(0); sleep_ms(0)
+ sleep(from_ns(0));sleep_us(0);sleep_ms(0)
  assert(from_us(_U64_MAX).as_ns()==_U64_MAX&&from_ms(_U64_MAX).as_ns()==_U64_MAX&&from_sec(_U64_MAX).as_ns()==_U64_MAX)
  assert(from_ns(12_345_678).as_f64_ms()>12.34&&from_ns(12_345_678).as_f64_ms()<12.35)
  b=str.buf_new()
- from_ns(12_340_000).fmt_ms(&b); assert(b.as_str()=="12.34ms"); b.clear()
- from_ns(12_349_999).fmt_ms(&b); assert(b.as_str()=="12.34ms"); b.clear()
- from_ns(5_070_000).fmt_ms(&b); assert(b.as_str()=="5.07ms"); b.clear()
- from_ns(10_000).fmt_ms(&b); assert(b.as_str()=="0.01ms"); b.clear()
- from_ns(9_999).fmt_ms(&b); assert(b.as_str()=="0.00ms"); b.clear()
- from_ns(0).fmt_ms(&b); assert(b.as_str()=="0.00ms"); b.clear()
- from_ns(_U64_MAX).fmt_ms(&b); assert(b.as_str()=="18446744073709.55ms")
+ from_ns(12_340_000).fmt_ms(&b);assert(b.as_str()=="12.34ms");b.clear()
+ from_ns(12_349_999).fmt_ms(&b);assert(b.as_str()=="12.34ms");b.clear()
+ from_ns(5_070_000).fmt_ms(&b);assert(b.as_str()=="5.07ms");b.clear()
+ from_ns(10_000).fmt_ms(&b);assert(b.as_str()=="0.01ms");b.clear()
+ from_ns(9_999).fmt_ms(&b);assert(b.as_str()=="0.00ms");b.clear()
+ from_ns(0).fmt_ms(&b);assert(b.as_str()=="0.00ms");b.clear()
+ from_ns(_U64_MAX).fmt_ms(&b);assert(b.as_str()=="18446744073709.55ms")
 
-test "time civil calendar, leap years, epoch boundaries, and strict RFC 3339":
- assert(!is_leap_year(1900)&&is_leap_year(2000)&&is_leap_year(2024)&&!is_leap_year(2100)&&is_leap_year(0)&&!is_leap_year(-100)&&is_leap_year(-400))
+test "time civil calendar, leap years, and Unix epoch boundaries":
+ assert(!is_leap_year(1900)&&is_leap_year(2000)&&is_leap_year(2024))
+ assert(!is_leap_year(2100)&&is_leap_year(0)&&!is_leap_year(-100)&&is_leap_year(-400))
  assert(days_in_month(1900,2)==28&&days_in_month(2000,2)==29&&days_in_month(2024,2)==29&&days_in_month(2100,2)==28)
  assert(days_in_month(2024,0)==0&&days_in_month(2024,13)==0&&days_in_month(2024,4)==30&&days_in_month(2024,12)==31)
  for m in [0,13]: assert(_bad_unix(DateTime{year=2000 month=m day=1}))
@@ -388,44 +390,18 @@ test "time civil calendar, leap years, epoch boundaries, and strict RFC 3339":
  ep=from_unix_sec(0)
  assert(ep.year==1970&&ep.month==1&&ep.day==1&&ep.hour==0&&ep.min==0&&ep.sec==0&&ep.to_unix_sec()?==0)
  neg1=from_unix_sec(-1)
- assert(neg1.year==1969&&neg1.month==12&&neg1.day==31&&neg1.hour==23&&neg1.min==59&&neg1.sec==59&&neg1.to_unix_sec()?==-1)
+ assert(neg1.year==1969&&neg1.month==12&&neg1.day==31)
+ assert(neg1.hour==23&&neg1.min==59&&neg1.sec==59&&neg1.to_unix_sec()?==-1)
  y1900=from_unix_sec(-2208988800)
  assert(y1900.year==1900&&y1900.month==1&&y1900.day==1&&y1900.to_unix_sec()?==-2208988800)
  y9999=from_unix_sec(253402300799)
- assert(y9999.year==9999&&y9999.month==12&&y9999.day==31&&y9999.hour==23&&y9999.min==59&&y9999.sec==59&&y9999.to_unix_sec()?==253402300799)
- imin=(0x8000_0000_0000_0000) as int; imax=(0x7fff_ffff_ffff_ffff) as int
- dmin=from_unix_sec(imin); dmax=from_unix_sec(imax)
+ assert(y9999.year==9999&&y9999.month==12&&y9999.day==31)
+ assert(y9999.hour==23&&y9999.min==59&&y9999.sec==59&&y9999.to_unix_sec()?==253402300799)
+ imin=(0x8000_0000_0000_0000) as int;imax=(0x7fff_ffff_ffff_ffff) as int
+ dmin=from_unix_sec(imin);dmax=from_unix_sec(imax)
  assert(dmin.to_unix_sec()?==imin&&dmax.to_unix_sec()?==imax)
- assert(_bad_unix(DateTime{year=300_000_000_000 month=1 day=1})&&_bad_unix(DateTime{year=-300_000_000_000 month=1 day=1}))
- // RFC 3339 valid parses, offsets, fractional seconds, and formatting round-trips.
- dt1=parse_rfc3339("2024-02-29T23:59:59.123456789Z")?
- assert(dt1.year==2024&&dt1.month==2&&dt1.day==29&&dt1.hour==23&&dt1.min==59&&dt1.sec==59&&dt1.nsec==123456789&&dt1.off_sec==0)
- b=str.buf_new(); dt1.fmt_rfc3339(&b); assert(b.as_str()=="2024-02-29T23:59:59.123456789Z"); b.clear()
- dt2=parse_rfc3339("2000-02-29t01:02:03.5+23:59")?
- assert(dt2.nsec==500_000_000&&dt2.off_sec==86340)
- dt2.fmt_rfc3339(&b); assert(b.as_str()=="2000-02-29T01:02:03.5+23:59"); b.clear()
- dt3=parse_rfc3339("1970-01-01 02:00:00+02:00")?
- assert(dt3.to_unix_sec()?==0)
- dt4=parse_rfc3339("1969-12-31T00:01:00-23:59")?
- assert(dt4.off_sec==-86340&&dt4.to_unix_sec()?==0)
- fmt_unix_rfc3339(0,&b); assert(b.as_str()=="1970-01-01T00:00:00Z"); b.clear()
- dt5=parse_rfc3339("2025-06-15T12:34:56.123456789999z")?
- assert(dt5.nsec==123456789)
- // Eight digits before an offset, then a shorter fraction on the millisecond path.
- full=parse_rfc3339("1989-09-29T19:58:57.00123004+05:45")?
- short=parse_rfc3339("1989-09-29T19:58:57.009-03:30")?
- assert(full.nsec==1_230_040&&full.to_unix_sec()?==623081637)
- assert(short.nsec==9_000_000&&short.to_unix_sec()?==623114937)
- // Adversarial RFC 3339 rejections: non-leap Feb 29, month 0/13, day 0/32, hour 24, min 60, leap sec 60, bad tz/trailing/NUL.
- for bad in [
-  "","2024-02-29T00:00:00","1900-02-29T00:00:00Z","2100-02-29T00:00:00Z","2023-02-29T00:00:00Z",
-  "2024-00-01T00:00:00Z","2024-13-01T00:00:00Z","2024-01-00T00:00:00Z","2024-01-32T00:00:00Z","2024-04-31T00:00:00Z",
-  "2024-01-01T24:00:00Z","2024-01-01T00:60:00Z","2024-01-01T23:59:60Z","2024-06-30T23:59:60Z",
-  "2024-01-01T00:00:00.00123x4+05:45","2024-01-01T00:00:00.12345678900000000/Z","2024-01-01T00:00:00.91/Z",
-  "2024-01-01T00:00:00.Z","2024-01-01T00:00:00.1xZ","2024-01-01T00:00:00+24:00","2024-01-01T00:00:00-24:00",
-  "2024-01-01T00:00:00+00:60","2024-01-01T00:00:00+0100","2024-01-01T00:00:00Z ","2024-01-01X00:00:00Z","2024/01/01T00:00:00Z"
- ]: assert(_bad_rfc(bad))
- assert(_bad_rfc("2024-01-01T00:00:00Z\x00"))
+ assert(_bad_unix(DateTime{year=300_000_000_000 month=1 day=1}))
+ assert(_bad_unix(DateTime{year=-300_000_000_000 month=1 day=1}))
 
 test "Unix milliseconds round-trip with offsets, fractions and checked limits":
  for ms in [0,1,999,1000,1_709_164_800_123,_U64_MAX]:
@@ -433,7 +409,7 @@ test "Unix milliseconds round-trip with offsets, fractions and checked limits":
   assert(dt.off_sec==0&&dt.nsec==ms%1000*1_000_000&&dt.to_unix_ms()?==ms)
  leap=parse_rfc3339("2024-02-29T05:30:00.123999+05:30")?
  assert(leap.nsec==123_999_000&&leap.to_unix_ms()?==1_709_164_800_123)
- high=from_unix_ms(_U64_MAX); high.nsec+=999_999
+ high=from_unix_ms(_U64_MAX);high.nsec+=999_999
  assert(high.to_unix_ms()?==_U64_MAX)
  high.nsec++
  for bad in [DateTime{},from_unix_sec(-1),high]:
@@ -447,11 +423,11 @@ test "signed Unix milliseconds floor negative fractions and check both endpoints
  before=parse_rfc3339("1970-01-01T00:59:59.999999999+01:00")?
  after=parse_rfc3339("1969-12-31T23:00:00.000999999-01:00")?
  assert(before.to_unix_ms_i64()?==-1&&after.to_unix_ms_i64()?==0)
- lo=from_unix_ms_i64(_I64_MIN); hi=from_unix_ms_i64(_I64_MAX)
+ lo=from_unix_ms_i64(_I64_MIN);hi=from_unix_ms_i64(_I64_MAX)
  assert(lo.nsec==192_000_000&&hi.nsec==807_000_000)
  hi.nsec+=999_999
  assert(hi.to_unix_ms_i64()?==_I64_MAX)
- lo.nsec--; hi.nsec++
+ lo.nsec--;hi.nsec++
  for bad in [lo,hi,DateTime{}]:
   _=bad.to_unix_ms_i64() !badtime: continue
   assert(false)
@@ -474,12 +450,3 @@ test "UTC offset carries across the signed Unix endpoints":
  // One second outside the range, even though both local dates are inside.
  assert(_bad_unix(DateTime{year=-292_277_022_657 month=1 day=28 hour=8 min=28 sec=51 off_sec=86340}))
  assert(_bad_unix(DateTime{year=292_277_026_596 month=12 day=3 hour=15 min=31 sec=8 off_sec=-86340}))
-
-test "RFC 3339 preserves instants with sub-minute UTC offsets":
- b=str.buf_new()
- for off in [-86339,-1172,-1,1,1172,86339]:
-  for s in [0,59]:
-   d=DateTime{year=2000 month=2 day=29 sec=s nsec=7 off_sec=off}
-   b.clear(); d.fmt_rfc3339(&b)
-   back=parse_rfc3339(b.as_str())?
-   assert(back.min==d.min&&back.nsec==d.nsec&&back.to_unix_sec()?==d.to_unix_sec()?)
