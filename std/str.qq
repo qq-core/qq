@@ -243,7 +243,7 @@ Buf.reserve(extra uint) uses alloc:
    ptr=np;cap=nc;return
   ptr=realloc(ptr,nc);cap=nc
 /// Appends a single byte without interpreting it as a Unicode code point.
-Buf.push_byte(b byte) uses alloc { if len==cap: reserve(1); trust { ptr[len]=b }; len++ }
+Buf.push_byte(b byte) uses alloc {n=len;if n==cap: reserve(1);trust {ptr[n]=b};len=n+1}
 /// Appends a copy of `s` without a terminator.
 Buf.push(s str) uses alloc:
  n=s.len; if n==0: return
