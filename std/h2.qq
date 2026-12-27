@@ -256,7 +256,8 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  nf<_MAX_RECV_FRAMES else limit
  if _peer_has_hdr_limit&&h2_hdr.req_list_size(r.method,r.authority,r.scheme,r.path,&r.hdrs)>_peer_max_hdr_list:
   peer_conn_win=conn_win as word
-  dead=false
+  if restore: c.set_nonblock(false) !net {io_failed=true}
+  dead=io_failed
   fail limit
  if _resize {hpack.enc_int(&pay,5,0x20,_peer_table as uint);_resize=false}
  _emit_headers(&pay,cfg,r)
@@ -349,7 +350,10 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
   // Cancel the unfinished upload before reusing its concurrency slot (RFC 9113 §§5.1, 8.1).
   if reset==none&&!io_failed&&bo<r.body.len:
    write_frame_deadline(&c,FT_RST,0,sid,"\x00\x00\x00\x08",dl) !net {io_failed=true}
- if restore&&!io_failed: c.set_nonblock(false)?
+ if restore&&!io_failed: c.set_nonblock(false) !net {
+  io_failed=true
+  if rejected||(r.method=="CONNECT"&&200<=resp.status<300): fail net
+ }
  peer_conn_win=if conn_win>0: conn_win as word else: 0;dead=io_failed||goaway<=_MAX_WIN
  if rejected: fail badh2 else: resp
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that completed HTTP/2 responses survive a failed control write."""
+"""Check completed HTTP/2 responses and reuse after local socket errors."""
 
 import argparse
 import os
@@ -24,7 +24,7 @@ main() int uses alloc io net mem:
  use client=h2.connect_h2c_timeout("127.0.0.1",listener.port()?,&cfg,2000)?
  use server=listener.accept()?
  post=mode=="cancel"
- tunnel=mode=="tunnel"
+ tunnel=mode in "tunnel","restore_tunnel"
  hdr=str.buf_new()
  hpack.enc_indexed(&hdr,8)
  if mode in "credit","length","healthy":
@@ -36,7 +36,7 @@ main() int uses alloc io net mem:
  _=server.write_str_timeout(wire.as_str(),2000)?
  if !client.c.poll_read(2000): return 30
  req=if tunnel: h2.request("CONNECT","one.test:443","","") elif post: h2.request("POST","one.test","http","/") else: h2.request("GET","one.test","http","/")
- if post||tunnel: req.set_body("upload")
+ if post||mode=="tunnel": req.set_body("upload")
  r=client.send_timeout(&cfg,&req,4,2000) !net {
   if client.dead&&!client.c.open: return 10
   return 31
@@ -45,9 +45,18 @@ main() int uses alloc io net mem:
   return 32
  }
  if r.status!=200||r.body.as_str()!=(if post: "" else: "done"): return 33
- if mode=="healthy":
-  if client.dead||!client.c.open: return 34
+ if mode in "healthy","limit_healthy","restore_limit":
+  if client.dead||!client.c.open||client.c.nonblock: return 34
  elif !client.dead||client.c.open: return 35
+ if mode in "limit_healthy","restore_limit":
+  h2.write_frame(&server,h2.FT_SETTINGS,0,0,"\x00\x06\x00\x00\x00\x00")?
+  if !client.c.poll_read(2000): return 36
+  refused=false
+  _=client.send_timeout(&cfg,&req,4,2000) !limit {refused=true;h2.H2Resp{}}
+  if !refused||client.next_sid!=3: return 37
+  if mode=="restore_limit":
+   if !client.dead||client.c.open: return 38
+  elif client.dead||!client.c.open||client.c.nonblock: return 39
  0
 """
 
@@ -58,8 +67,18 @@ CASES = (
     ("active", "credit", 10),
     ("tunnel", "credit", 10),
     ("length", "credit", 11),
+    ("restore", "restore", 0),
+    ("restore_tunnel", "restore", 10),
+    ("limit_healthy", "", 0),
+    ("restore_limit", "restore_limit", 0),
 )
-FAULT = b"injected H2 control write failure\n"
+FAULT = {
+    "": b"",
+    "credit": b"injected H2 control write failure\n",
+    "cancel": b"injected H2 control write failure\n",
+    "restore": b"injected H2 mode restoration failure\n",
+    "restore_limit": b"injected H2 mode restoration failure\n",
+}
 
 
 def main():
@@ -69,7 +88,7 @@ def main():
     parser.add_argument("--cc", default="cc")
     args = parser.parse_args()
     if sys.platform != "linux":
-        print("SKIP HTTP/2 write interposition requires Linux")
+        print("SKIP HTTP/2 socket interposition requires Linux")
         return
 
     with TemporaryDirectory(prefix="qq_h2_response_") as folder:
@@ -93,7 +112,7 @@ def main():
                 [binary, mode], env=settings | {"LD_PRELOAD": str(shim), "QQ_H2_COMPLETION_FAULT": fault},
                 capture_output=True, timeout=8,
             )
-            if (result.returncode, result.stdout, result.stderr) != (code, b"", FAULT if fault else b""):
+            if (result.returncode, result.stdout, result.stderr) != (code, b"", FAULT[fault]):
                 failures.append((mode, result.returncode, result.stdout, result.stderr))
         if failures:
             raise AssertionError(f"HTTP/2 response completion cases failed {failures}")
