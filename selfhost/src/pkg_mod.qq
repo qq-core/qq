@@ -325,7 +325,9 @@ _cmd_why(sp *Pool, root, project str, pos *Vec<str>, as_json bool) int uses io a
  if pos.len != 1: return _print_err("usage: why <pkg>", as_json)
  err=""; pkgs=vec.new<LockedPkg>(); has_lock=false
  if !read_lockfile(sp,root,&pkgs,&has_lock,&err): return _print_err(err,as_json)
- if !has_lock: return _print_err("missing_lock",as_json)
+ if !has_lock:
+  if !pkg_graph.empty_lock(sp,root,&err): return _print_err(err,as_json)
+  return _print_err(join2(sp,"not_found:",pos[0]),as_json)
  path=vec.new<str>()
  if !pkg_graph.why_path(sp,root,project,pos[0],&pkgs,&path,&err): return _print_err(err,as_json)
  sb=str.buf_new()

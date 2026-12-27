@@ -258,6 +258,7 @@ def empty_vendor(p):
         result = command(p, "sync", tool=tool)
         assert result == {"ok": True, "n": 0, "cached": 0, "fetched": 0}, result
         assert not p.lock.exists()
+        command(p, "why", "unit", fail="not_found:unit", tool=tool)
         assert command(p, "vendor", tool=tool) == {"ok": True, "n": 0}
         dest = p.app / "vendor"
         assert not p.lock.exists() and dest.is_dir() and list(dest.iterdir()) == []
@@ -266,6 +267,7 @@ def empty_vendor(p):
         for section in ("deps", "dev-deps"):
             p.doc.write_text(f'name = "empty"\n[{section}]\nunit = "{V}"\n')
             command(p, "vendor", fail="missing_lock", tool=tool)
+            command(p, "why", "unit", fail="missing_lock", tool=tool)
 
     p.select("workspace/app")
     ws = p.app.parent
@@ -273,9 +275,18 @@ def empty_vendor(p):
     (ws / "qq.toml").write_text('[workspace]\nmembers = ["app", "tools"]\n')
     tools = ws / "tools"
     tools.mkdir()
-    (tools / "qq.toml").write_text(f'name = "tools"\n[dev-deps]\nunit = "{V}"\n')
+    tools_doc = tools / "qq.toml"
+    tools_doc.write_text('name = "tools"\n')
+    for tool in p.qq, paired:
+        for cwd in p.app, ws:
+            command(p, "why", "unit", cwd=cwd, fail="not_found:unit", tool=tool)
+    tools_doc.write_text(f'name = "tools"\n[dev-deps]\nunit = "{V}"\n')
     for tool in p.qq, paired:
         command(p, "vendor", cwd=p.app, fail="missing_lock", tool=tool)
+        command(p, "why", "unit", cwd=p.app, fail="missing_lock", tool=tool)
+    tools_doc.write_text('name = "tools"\n[dev-deps]\nunit = { path = "../../absent" }\n')
+    for tool in p.qq, paired:
+        command(p, "why", "unit", cwd=p.app, fail="missing_lock", tool=tool)
 
 
 def vendor(p):

@@ -15,6 +15,25 @@ pkg snapshot_matches(sp *Pool, root, dir str, pin const *LockedPkg, dep Dep) boo
  ignored = ""
  pkg_resolve.check_direct(sp, root, dir, dep, pin, &ignored)
 
+_empty_project(sp *Pool,dir str,err *str) bool uses io alloc mem:
+ use scratch=pool_new()
+ use deps=vec.new<Dep>(); use dev=vec.new<Dep>()
+ read_err=""
+ if !read_deps(&scratch,dir,&deps,&read_err,dev_deps=&dev):
+  *err=sp.dup(read_err)
+  return false
+ if deps.len>0||dev.len>0 { *err="missing_lock";return false }
+ true
+
+/// A missing lock represents an empty graph only when no member declares dependencies.
+pkg empty_lock(sp *Pool,root str,err *str) bool uses io alloc mem:
+ if !_empty_project(sp,root,err): return false
+ use members=vec.new<str>()
+ if !pkg_workspace.read_members(sp,root,&members,err): return false
+ for member in members:
+  if !_empty_project(sp,pkg_cache.join_raw(sp,root,member),err): return false
+ true
+
 // The lock supplies further edges even when checkouts and registries are offline.
 _seed(sp *Pool,root,dir,target str,pins const *Vec<LockedPkg>,unseen *map.StrMap,nodes *Vec<WhyNode>,
  stale *Vec<uint>,err *str) bool uses io alloc mem:
