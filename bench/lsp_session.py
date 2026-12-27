@@ -179,6 +179,35 @@ def benchmark(c, n):
         print(json.dumps({"command": cmd, "requests": n, "median_ns": statistics.median(times)}))
 
 
+def check_symbol_kinds(qq):
+    env = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    uri = "untitled:symbol-kinds.qq"
+    params = {"textDocument": {"uri": uri}}
+    source = "struct Point: x uint\nenum State: Ready\n"
+    cases = [(None, (5, 14)), ([], (5, 14)), ([23], (23, 14)), ([22], (5, 22)), ([22, 23], (23, 22))]
+    workspace = {"symbol": {"symbolKind": {"valueSet": [22, 23]}}}
+    for values, expected in cases:
+        for tree in (False, True):
+            symbols = {"hierarchicalDocumentSymbolSupport": tree}
+            if values is not None:
+                symbols["symbolKind"] = {"valueSet": values}
+            caps = {"textDocument": {"documentSymbol": symbols}, "workspace": workspace}
+            with stdio_process([qq, "lsp"], env=env) as proc:
+                c = Client(proc)
+                c.call("initialize", {"capabilities": caps})
+                c.send("initialized", {})
+                diags = c.edit("Open", source, 1, uri)
+                if diags:
+                    raise AssertionError(diags)
+                rows = c.call("textDocument/documentSymbol", params)
+                point, member = (rows[0], rows[1]["children"][0]) if tree else (rows[0], rows[3])
+                c.call("shutdown", None)
+                c.send("exit", None)
+                got = point["kind"], member["kind"]
+                if got != expected:
+                    raise AssertionError((tree, values, got, expected))
+
+
 def check_lifecycle(qq):
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     uri = "untitled:lifecycle.qq"
@@ -279,6 +308,7 @@ if __name__ == "__main__":
     name, version = subprocess.check_output([qq, "--version"], text=True, timeout=10).strip().split(" ", 1)
     assert name == "qq", name
     check_lifecycle(qq)
+    check_symbol_kinds(qq)
     for manifest in ("Cargo.toml", "selfhost/qq.toml"):
         assert f'version = "{version}"' in (ROOT / manifest).read_text().splitlines(), manifest
     literal = {"codeActionKind": {"valueSet": ["quickfix"]}}
