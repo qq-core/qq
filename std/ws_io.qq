@@ -20,8 +20,15 @@ Reader.close() uses alloc:
  if event=opt.take(&self._event): event.close()
  _upgrade.close();_pos=0;_end=0
 
-// Once a control frame is consumed, retry its reply before exposing the event or reading another frame.
+// Timed reads retry the reply before returning its event.
 Reader._hold(event ws.Event) uses alloc: _=opt.replace(&self._event,event)
+
+// Both peers can be waiting to write a pong. Resume reading after one write attempt.
+// A close still waits for its reply to drain from the session and transport.
+Reader._resume(session *ws.Session,fd int,until uint,pending bool=false) (async.Step,?ws.Event):
+ if !session.wants_read()&&(pending||session.has_output(true)):
+  return (async.wait_write_until(fd,until),none)
+ (async.ready(),opt.take(&self._event))
 
 /// Count unread bytes already held here, excluding any plaintext still in TLS.
 Reader.buffered() uint: _end-_pos
@@ -69,7 +76,7 @@ Reader._wait(session *ws.Session,fd int,until uint) async.Step:
 
 /// Perform at most one nonblocking write, one read and one frame step.
 /// Set nonblocking mode before the first poll. Keep the same deadline across retries.
-/// A delivered event requests another turn so application code can queue a response.
+/// A delivered event requests another turn. A ping can still have a queued pong.
 /// On a protocol error, poll again to drain any remaining close bytes.
 Reader.poll_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) (async.Step,?ws.Event)!TcpErr uses alloc io:
  if _event==none&&session.finished(): return (async.done(),none)
@@ -77,9 +84,7 @@ Reader.poll_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) (async
  clock_ns()<deadline_ns else timeout
  writing=session.has_output(_event!=none)
  if writing: _try_write(session,conn)?
- if _event!=none:
-  if session.has_output(true): return (async.wait_write_until(conn.fd,deadline_ns),none)
-  return (async.ready(),opt.take(&self._event))
+ if _event!=none: return _resume(session,conn.fd,deadline_ns)
  defer {if !writing&&session.has_rejection(): _try_write(session,conn) !_ {}}
  if session.wants_read()&&_fill(conn)?:
   if event=_feed(session)?: return (async.ready(),event)
@@ -160,6 +165,7 @@ _try_tls_write(session *ws.Session,conn *tls_io.Stream)!TlsErr uses alloc io:
  session.advance(n)?
 
 /// Poll an established nonblocking TLS stream once, keeping partial records across timeouts.
+/// A ping can still have a queued pong.
 /// Drain the TLS output before reporting a completed close. The caller owns the final TLS shutdown.
 Reader.poll_tls(session *ws.Session,conn *tls_io.Stream,deadline_ns uint) (async.Step,?ws.Event)!TlsErr uses alloc io:
  if _event==none&&session.finished()&&conn.pending()==0: return (async.done(),none)
@@ -167,9 +173,7 @@ Reader.poll_tls(session *ws.Session,conn *tls_io.Stream,deadline_ns uint) (async
  clock_ns()<deadline_ns else timeout
  writing=conn.pending()!=0||session.has_output(_event!=none)
  if writing: _try_tls_write(session,conn)?
- if _event!=none:
-  if session.has_output(true)||conn.pending()>0: return (async.wait_write_until(conn.fd(),deadline_ns),none)
-  return (async.ready(),opt.take(&self._event))
+ if _event!=none: return _resume(session,conn.fd(),deadline_ns,conn.pending()>0)
  defer {if !writing&&session.has_rejection(): _try_tls_write(session,conn) !_ {}}
  if session.wants_read():
   if buffered()==0:

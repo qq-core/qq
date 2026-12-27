@@ -22,6 +22,43 @@ import std/ws_session as sessions
 const _SHORT=1_000_005_000_000
 const _LONG=1_001_000_000_000
 
+struct Side: conn net.TcpStream,session sessions.Session,reader ws_io.Reader
+
+Side.hold(ping str)!net uses alloc io net panic:
+ reader.prime(ping) !_: trap()
+ assert(sys_clock_ms(true)==1)
+ expired=false
+ _=reader.read_tcp(&session,&conn,_SHORT) !timeout {expired=true;sessions.Event{}} !_: trap()
+ assert(expired&&session.pending().len!=0)
+ conn.set_nonblock(true)?
+
+Side.next(op byte,body str) bool uses alloc io panic:
+ step,next=reader.poll_tcp(&session,&conn,_LONG) !_: trap()
+ event=next else return false
+ assert(step.state==async.READY&&event.opcode==op&&event.payload.as_str()==body)
+ assert((session.pending().len==0)==(op==ws.OP_PONG))
+ true
+
+_duplex(left,right net.TcpStream) int!net uses alloc io net panic:
+ a=Side{conn=left session=sessions.session(ws.ROLE_CLIENT) !_: trap()}
+ b=Side{conn=right session=sessions.session(ws.ROLE_SERVER) !_: trap()}
+ // Both sockets hold a text frame behind the ping read during the upgrade.
+ _=a.conn.write_str("\x81\x81\x00\x00\x00\x00x")?
+ _=b.conn.write_str("\x81\x01y")?
+ a.hold("\x89\x01b")?
+ b.hold("\x89\x81\x00\x00\x00\x00a")?
+ // Refuse each write until both pings and the following text have surfaced.
+ if !a.next(ws.OP_PING,"b"): return 49
+ assert(sys_clock_ms(true)==1&&b.next(ws.OP_PING,"a"))
+ assert(sys_clock_ms(true)==1&&a.next(ws.OP_TEXT,"y"))
+ assert(sys_clock_ms(true)==1&&b.next(ws.OP_TEXT,"x"))
+ ws_io.flush_tcp(&a.session,&a.conn,_LONG) !_: trap()
+ ws_io.flush_tcp(&b.session,&b.conn,_LONG) !_: trap()
+ assert(a.conn.poll_read(1000)&&b.conn.poll_read(1000))
+ assert(a.next(ws.OP_PONG,"a")&&b.next(ws.OP_PONG,"b"))
+ assert(!a.conn.poll_read(0)&&!b.conn.poll_read(0))
+ 0
+
 main() int uses alloc io net panic:
  use ln=net.listen("127.0.0.1",0)?
  left=net.connect("127.0.0.1",ln.port()?)?
@@ -29,6 +66,7 @@ main() int uses alloc io net panic:
  use session=sessions.session(ws.ROLE_SERVER)?
  reader ws_io.Reader
  mode=arg(1)
+ if mode=="duplex": return _duplex(left,right)?
  if mode in "tls","poll","tls_ping","tls_wait":
   ch=tls_net.client_start(&left,"localhost",tls13.GROUP_X25519)?
   sh=tls_net.server_start(&right,"","",tls13.GROUP_X25519)?
@@ -46,14 +84,19 @@ main() int uses alloc io net panic:
    // Hold the reply in TLS after the session accepts the control frame.
    assert(sys_clock_ms(true)==1)
    step,early=reader.poll_tls(&session,&stream,_LONG)?
-   assert(session.finished()!=is_ping&&stream.pending()>0&&early==none)
+   assert(session.finished()!=is_ping&&stream.pending()>0)
+   if is_ping:
+    held=early else return 48
+    assert(step.state==async.READY&&held.opcode==ws.OP_PING&&held.payload.as_str()=="q")
+    pending,again=reader.poll_tls(&session,&stream,_LONG)?
+    assert(again==none&&stream.pending()==0&&session.pending()=="\x81\x05later")
+    assert(pending.events&net.POLL_OUT!=0)
+    return 0
+   assert(early==none)
    assert(step.state==async.PENDING_IO_TIMER&&step.events==net.POLL_OUT&&step.wake_ns==_LONG)
    ready,next=reader.poll_tls(&session,&stream,_LONG)?
    event=next else return 42
    assert(ready.state==async.READY&&stream.pending()==0)
-   if is_ping:
-    assert(event.opcode==ws.OP_PING&&session.pending()=="\x81\x05later")
-    return 0
    assert(event.close_code()==1001)
    done,last=reader.poll_tls(&session,&stream,_LONG)?
    assert(done.state==async.DONE&&last==none)
@@ -115,7 +158,8 @@ def main():
             subprocess.run([args.cc, "-std=c11", "-O0", "-pthread", generated,
                             ROOT / "bench/fixtures/ws_control_clock.c",
                             "-Wl,--wrap=clock_gettime,--wrap=send", "-o", binary], check=True, timeout=120)
-            for mode in ("tcp", "tls", "poll", "tcp_ping", "tcp_wait", "drained", "tls_ping", "tls_wait"):
+            for mode in ("tcp", "tls", "poll", "tcp_ping", "tcp_wait", "drained", "duplex",
+                         "tls_ping", "tls_wait"):
                 subprocess.run([binary, mode], timeout=15, check=True)
             print(f"PASS {compiler} WebSocket ping and close survive a timed-out reply")
 
