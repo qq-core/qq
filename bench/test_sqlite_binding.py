@@ -87,6 +87,20 @@ _storage() bool uses alloc io:
  if rows.blob(0,3)!=none||rows.real(0,3)!=none||rows.kind(0,3)!=sqlite.Kind.null: return false
  rows.text(0,0)==none&&rows.kind(0,1)==sqlite.Kind.blob&&rows.real(0,0)==none
 
+_empty_results() bool uses alloc io:
+ args=[sqlite.Param.text(""),sqlite.Param.blob("" as const []byte),sqlite.Param.null]
+ sql="SELECT ?1, ?2, ?3 UNION ALL SELECT '', X'', NULL"
+ rows=sqlite.query(_PATH,sqlite.Command{=sql =args}) !_: return false
+ defer: rows.close()
+ if rows.len()!=2||rows.width()!=3: return false
+ for row..rows.len():
+  if rows.kind(row,0)!=sqlite.Kind.text||rows.text(row,0)!="": return false
+  raw=rows.blob(row,1) else return false
+  if rows.kind(row,1)!=sqlite.Kind.blob||raw.len!=0: return false
+  if rows.kind(row,2)!=sqlite.Kind.null||rows.text(row,2)!=none||rows.blob(row,2)!=none: return false
+  if rows.integer(row,2)!=none||rows.real(row,2)!=none: return false
+ true
+
 _lock_write(path str,ms uint) str uses alloc io:
  writes=[sqlite.Command{sql="INSERT INTO attempts VALUES (1)"}]
  if ms==0:
@@ -143,6 +157,7 @@ main() i32 uses alloc io:
  defer: fresh.close()
  if fresh.len()!=1||fresh.width()!=1||fresh.text(0,0)!="Ada": return 45
  if !_storage(): return 10
+ if !_empty_results(): return 46
  nan=[sqlite.Param.real(math.nan())]
  if _error(_PATH,sqlite.Command{sql="SELECT ?1" args=nan})!="bad_args": return 11
  if _reject("SELECT ?1")!="bad_args": return 12
