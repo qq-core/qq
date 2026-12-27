@@ -93,6 +93,34 @@ def check(tool, work):
     (work / 'present').mkdir(exist_ok=True)
     report = run(REPAIR, 'run', '-t', 'interp')
     assert report.returncode == 0, report
+    check_tuple_catch(run)
+
+
+def check_tuple_catch(run):
+    pair = '_pair() (bool,bool)!bad: fail bad\nmain(): '
+    bad = pair + '_,_ = _pair() !bad: assert(true)\n'
+    msg = ("catch arm must yield a value of type '(bool, bool)' or exit. "
+           "Use '_ =' to discard the whole result")
+    row = dict(level='error', code='E116', file='main.qq', line=2, col=29, msg=msg)
+    for flags in ((), ('--safety-cfg-cutover',)):
+        report = run(bad, 'check', '--json', *flags)
+        assert report.returncode == 1 and not report.stderr, report
+        data = json.loads(report.stdout)
+        assert data['errors'] == [row], data
+        for body, codes in (
+            ('_ = _pair() !bad: assert(true)', []),
+            ('_,_ = _pair() !bad: (false,false)', []),
+            ('_,_ = _pair()', ['E112']),
+            ('_,_,_ = _pair() !bad: (false,false)', ['E116']),
+        ):
+            report = run(pair + body + '\n', 'check', '--json', *flags)
+            data = json.loads(report.stdout)
+            assert report.returncode == bool(codes) and not report.stderr, report
+            assert [e['code'] for e in data.get('errors', [])] == codes, data
+            if body.startswith('_,_,_'):
+                assert data['errors'][0]['msg'] == 'tuple has 2 values but 3 bindings. Remove extra bindings', data
+        compact = run(bad, 'check', '--compact', *flags)
+        assert compact.returncode == 1 and (compact.stdout + compact.stderr).strip() == f'main.qq:2:29 E116 {msg}', compact
 
 
 if __name__ == '__main__':

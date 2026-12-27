@@ -243,6 +243,12 @@ impl Checker<'_> {
         })
     }
 
+    pub(super) fn emit_missing_catch_value(&mut self, site: Span, ty: TyId) {
+        let end = if self.tuple_sid(ty).is_some() { "exit. Use '_ =' to discard the whole result" } else { "diverge" };
+        let msg = format!("catch arm must yield a value of type '{}' or {end}", self.types.display(ty));
+        self.diags.error("E116", site, msg);
+    }
+
     pub(super) fn check_catch_tail(&mut self, arena: &Arena, ctx: &FnCtx, body: &[StmtId], inner: ExprId, (from, to): (TyId, TyId), site: Span) {
         if !self.catch_none_tail(arena, body, to) {
             self.check_tail_compat(arena, ctx, body, from, to, site);

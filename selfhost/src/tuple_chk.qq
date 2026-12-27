@@ -29,13 +29,13 @@ pkg layout_record(sm *Sema, sid uint):
   off = safety_util.sat_add_sz(off, sm.ty_size(et))
  sm.structs[sid].size = pool.align_u(off, mal); sm.structs[sid].align = mal
 
-_tuple_sid(sm const *Sema, ty uint) uint:
+pkg tuple_sid(sm const *Sema, ty uint) uint:
  if ty == NO || sm.tys[ty].kind != K_STRUCT: return NO
  sid = sm.tys[ty].a
  if str.starts_with(sm.structs[sid].name, "__tup$"): sid else: NO
 
 pkg check_tuple_lit(fc *FnCtx, id uint, ex Expr, ein uint) uint uses alloc mem io:
- sm = fc.sm; sid = _tuple_sid(sm, ein)
+ sm = fc.sm; sid = tuple_sid(sm, ein)
  if sid != NO && sm.structs[sid].f_n != ex.c: sid = NO
  es = vec.with_cap<uint>(if sid == NO: ex.c else: 0)
  for i..ex.c:
@@ -64,7 +64,7 @@ _recover_unpack(fc *FnCtx, st Stmt, vt, rec uint) uses alloc mem io:
  values = if rec == NO: 0 else: sm.structs[rec].f_n
  if fc.report && vt != NO && vt != T_ERR:
   hint = if vt == T_VOID: "Remove the bindings or return a tuple"
-  elif sm.is_opt(vt) && _tuple_sid(sm, sm.unwrap_opt(vt)) != NO: "Unwrap the tuple first with 'if' or '??'"
+  elif sm.is_opt(vt) && tuple_sid(sm, sm.unwrap_opt(vt)) != NO: "Unwrap the tuple first with 'if' or '??'"
   elif rec == NO: "Use a single binding"
   elif values > st.b: "Use '_' for each unused value"
   else: "Remove extra bindings"
@@ -80,7 +80,7 @@ _recover_unpack(fc *FnCtx, st Stmt, vt, rec uint) uses alloc mem io:
 pkg check_unpack(fc *FnCtx, sid uint, st Stmt) uses alloc mem io:
  sm = fc.sm; vt = cexpr.check_expr(fc, st.c, NO)
  sm.sinfo[sid].var_ty = vt; sm.sinfo[sid].var_id = NO; sm.sinfo[sid].extra = 0; sm.sinfo[sid].var2_id = 0; sm.sinfo[sid].is_new = false
- rec = _tuple_sid(sm, vt)
+ rec = tuple_sid(sm, vt)
  if rec == NO || sm.structs[rec].f_n != st.b:
   _recover_unpack(fc, st, vt, rec)
   return

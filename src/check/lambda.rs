@@ -197,7 +197,7 @@ impl Checker<'_> {
         self.types.intern(Ty::Struct(sid))
     }
 
-    fn tuple_sid(&self, ty: TyId) -> Option<StructId> {
+    pub(super) fn tuple_sid(&self, ty: TyId) -> Option<StructId> {
         let Ty::Struct(sid) = *self.types.get(ty) else { return None };
         self.types.structs[sid.0 as usize].name.starts_with("__tup$").then_some(sid)
     }

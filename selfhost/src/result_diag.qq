@@ -56,6 +56,11 @@ _emit(sm *Sema, at, base SourceLoc, msg, reason str) uses alloc mem io:
  if at.file!=base.file || at.line!=base.line || at.col!=base.col: origin=base
  err_fix_at(sm.ctx,"E116",at.file,at.line,at.col,msg,FX_NONE,0,"",origin=origin,origin_reason=reason)
 
+pkg missing_catch_value(sm *Sema, at SourceLoc, ty uint) uses alloc mem io:
+ end=if tuple_chk.tuple_sid(sm,ty)!=NO: "exit. Use '_ =' to discard the whole result" else: "diverge"
+ msg=f"catch arm must yield a value of type '{sm.fmt_ty(ty)}' or {end}"
+ err_code(sm.ctx,"E116",at.file,at.line,at.col,sm.ctx.sp.take(&msg))
+
 pkg catch_none_tail(sm *Sema, start, n, ty uint) bool:
  if n==0 || ty==T_VOID || ty==T_ERR || sm.is_opt(ty): return false
  s=sm.ctx.stmts[sm.ctx.ids[start+n-1]]

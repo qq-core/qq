@@ -236,7 +236,7 @@ impl Checker<'_> {
                     if ctx.report && disc == 0 && it != self.types.void && it != self.types.error && !self.stmts_diverge(arena, &arm.body) {
                         let aspan = arm.body.last().map_or(span, |s| arena.get_stmt(*s).1);
                         if at == self.types.void {
-                            self.diags.error("E116", aspan, format!("catch arm must yield a value of type '{}' or diverge", self.types.display(it)));
+                            self.emit_missing_catch_value(aspan, it);
                         } else {
                             self.check_catch_tail(arena, ctx, &arm.body, *inner, (at, it), aspan);
                         }
