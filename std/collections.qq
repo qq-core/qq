@@ -5,10 +5,10 @@ import std/iter
 import std/map
 import std/vec
 
-_pow2_cap(cap uint) uint:
+_pow2_cap(cap uint) uint uses alloc:
  if cap == 0: return 0
  if cap <= 8: return 8
- if cap > (1 << 60): return cap
+ if cap > (1 << 63): vec.oom()
  1 << (64 - clz(cap - 1))
 
 /// Ring-buffer double-ended queue for non-owning `T` (O(1) push/pop on both ends, power-of-2 mask).

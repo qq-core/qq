@@ -1,0 +1,10 @@
+import std/collections
+struct Z:
+
+test "large zero sized deque keeps requested capacity after first push":
+ want = (1 << 60) + 1
+ d = collections.deque_with_cap<Z>(want)
+ assert(d.cap() >= want)
+ d.push_back(Z{})
+ assert(d.cap() >= want)
+ assert(d.len() == 1)
