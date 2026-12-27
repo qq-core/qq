@@ -310,11 +310,11 @@ _check_fields(cfg ScopeCfg, sc *Scope, ra *query_cache.RefAcc, m Mod, first peer
 struct Edit: path,before,after Buf
 Edit.close() uses alloc { path.close(); before.close(); after.close() }
 load_files(ctx *Ctx, files *Vec<str>,include_dev bool=false) bool uses alloc mem io: load_edits(ctx,files,[],include_dev)
-load_edits(ctx *Ctx,files *Vec<str>,edits const []Edit,include_dev bool=false,test_source ?str=none) bool uses alloc mem io:
+load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=false,test_source ?str=none) bool uses alloc mem io:
  plan=query_cache.new(false)
  _load(ctx,files,edits,&plan,[],none,include_dev=include_dev,test_source=test_source)
 /// Replay the same path, package and trust checks. Reuse only identical module inputs.
-load_plan(ctx *Ctx,files *Vec<str>,edits const []Edit,plan *query_cache.Plan,fresh ?const *Manifest=none) bool uses alloc mem io:
+load_plan(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,fresh ?const *Manifest=none) bool uses alloc mem io:
  _load(ctx,files,edits,plan,[],none,fresh)
 
 editor(ctx *Ctx,files *Vec<str>,docs const []load_overlay.Source,peers ?*Vec<str>=none,plan ?*query_cache.Plan=none,snapshot ?*load_overlay.Snapshot=none) bool uses alloc mem io:
@@ -332,7 +332,7 @@ _load_failure(ctx *Ctx,msg str,probe bool) bool uses alloc mem io:
  if probe: return false
  load_error(ctx,msg)
 
-_load(ctx *Ctx,files *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs const []load_overlay.Source,peers ?*Vec<str>,
+_load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs const []load_overlay.Source,peers ?*Vec<str>,
  fresh ?const *Manifest=none,budget ?*load_overlay.Budget=none,include_dev bool=false,test_source ?str=none,
  snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none) bool uses alloc mem io:
  count=0
