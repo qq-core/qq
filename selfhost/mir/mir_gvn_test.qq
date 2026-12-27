@@ -358,3 +358,36 @@ test "reusing a materialized comparison preserves the indexed guard":
  for v in body.code: if v.op==INDEX: assert(v.proof==GUARD)
  for text..2:
   for i in [0,1,2,3,1<<63,~0]: _compare(m,&body,[text,i,5])
+
+test "unsigned shifts discard redundant count masks and retain checked failures":
+ use cases=mir_source.parse(r"piece(x,k uint) uint:
+ m=k&63
+ (x<<m)^(x>>m)
+checked(data str,i,n,d uint) uint:
+ v=data[i] as uint
+ cnt=(n/d)&63
+ v<<cnt
+observable(x,k uint) uint:
+ m=k&63
+ (x>>m)^m
+proved(x,k uint) uint:
+ n=(x&31)|1
+ c=(k&1)|64
+ q=n<<(c&63)
+ x/q
+") else {assert(false);return}
+ for row..cases.len:
+  m=&cases[row]
+  o,p=mir_opt.optimize_and_allocate(m,4) else {assert(false);return}
+  assert(mir_locations.valid(&o,&p)&&mir_replay.verify(&o)!=none)
+  required=if row==2: 1 elif row==3: 2 else: 0
+  assert(_count(&o,BO_AND)==required)
+  if row==1:
+   for i in [0,3]:
+    for d in [0,1,2]:
+     status byte=if i==3: BOUNDS elif d==0: DIV_ZERO else: DONE
+     _compare(m,&o,[1,i,~0,d],status)
+  else:
+   if row==3:
+    for v in o.code: if v.op==BO_DIV: assert(v.proof==RANGE)
+   for k in [0,1,63,64,65,1<<63,~0]: _compare(m,&o,[0x8123_4567_89ab_cdef,k])

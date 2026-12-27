@@ -73,6 +73,22 @@ _simplify(m const *Mir,k Inst,root const []uint) uint:
  if x!=ABSENT||k.op==BO_SUB: return x
  _cancel(k.op,key(m.code[k.y],root),k.y,k.x)
 
+// Unsigned shifts use only the low six bits of the count. Change this
+// use of the value and preserve its other consumers.
+_shift_count(m const *Mir,v Inst) uint:
+ k=m.code[v.y]
+ if k.op!=BO_AND: return ABSENT
+ x=m.code[k.x];y=m.code[k.y]
+ if x.op==LIT&&(x.x&63)==63: return k.y
+ if y.op==LIT&&(y.x&63)==63: return k.x
+ ABSENT
+
+_has_shift_mask(m const *Mir,b Block) bool:
+ for id in b.first+b.params..b.end:
+  v=m.code[id]
+  if (v.op in BO_SHL,BO_SHR)&&_shift_count(m,v)!=ABSENT: return true
+ false
+
 struct Numbering:
  pred,extra Links
  root,alias,seen,work Vec<uint>
@@ -191,7 +207,7 @@ Numbering._edge(src const *Mir,dst *Mir,ids const []uint,bi uint,e Edge) Edge us
   dst.args.push(ids[local])
  Edge{target=e.target =first count=dst.args.len-first}
 
-Numbering.rewrite(m const *Mir) Mir uses alloc:
+Numbering.rewrite(m const *Mir,shift_counts bool=false) Mir uses alloc:
  out=Mir{result=m.result}
  use ids=vec.zeros<uint>(size+extra.links.len)
  for bi,b in m.blocks:
@@ -204,6 +220,14 @@ Numbering.rewrite(m const *Mir) Mir uses alloc:
    p=link.next
   for id in b.first+b.params..b.end:
    if alias[id]!=0 {ids[id]=ids[alias[id]-1];continue}
+   if shift_counts:
+    v=m.code[id]
+    if v.op in BO_SHL,BO_SHR:
+     count=_shift_count(m,v)
+     if count!=ABSENT:
+      v.y=count
+      ids[id]=out.add(rebind(v,ids[..]))
+      continue
    ids[id]=out.append_from(m,id,ids[..],false)
   t=b.term
   if t.kind!=JUMP: t.value=ids[t.value]
@@ -232,7 +256,7 @@ _earlier_cmp(m const *Mir,b Block,id uint,op byte) uint:
    return if _materialized(m,b,id): j else: ABSENT
  ABSENT
 
-struct Candidate: duplicate,earlier uint,all bool
+struct Candidate: duplicate,earlier uint,all,shift_counts bool
 
 // Local numbering already merged exact duplicates in one block. Only
 // cancellation, reversed comparisons and cross-block pairs remain.
@@ -258,6 +282,8 @@ _candidate(m const *Mir,folded bool) Candidate:
    if (here&bit)!=0:
     if !folded||is_cmp(op)||_simplify(m,v,[])!=ABSENT: return Candidate{all=true}
    here|=bit
+  if !local.shift_counts&&(here&(1<<BO_AND))!=0&&(here&((1<<BO_SHL)|(1<<BO_SHR)))!=0:
+   local.shift_counts=_has_shift_mask(m,b)
   if !folded||b.term.kind!=RET: prior|=here
  local
 
@@ -267,14 +293,14 @@ pkg transform(m const *Mir,folded bool=false) ?Mir uses alloc:
  n=m.blocks.len;size=m.code.len
  if n==0||size>(~0)/n: return none
  hint=_candidate(m,folded)
- if !hint.all&&hint.duplicate==0: return none
+ if !hint.all&&hint.duplicate==0&&!hint.shift_counts: return none
  use s=Numbering{extra=Links{head=vec.zeros<uint>(n)}
   table=map.u64_new_fast() names=map.u64_new_fast()
   =size budget=size+m.args.len+n}
- // This one local alias needs no numbering or new live-ins. Leave the
- // rest of the graph untouched unless the general scan also found a hit.
+ // These local rewrites need neither numbering nor new live-ins.
  if !hint.all:
   s.alias.reset_zeros(size)
+  if hint.duplicate==0: return s.rewrite(m,true)
   s.alias[hint.duplicate]=hint.earlier+1
   return s.rewrite(m)
  roots=_origins(m,&s.pred)
