@@ -15,7 +15,7 @@ from seed_fixture import ROOT, seed_copy
 from torture_output import run_cmd
 
 PILOT = "selfhost/mir"
-TESTS = [f"{PILOT}/mir_test.qq"]
+TESTS = [f"{PILOT}/mir_test.qq", f"{PILOT}/mir_entry_test.qq"]
 MASK = (1 << 64) - 1
 DATA = bytes((0, 255, 17, 128, 64, 3, 33))
 SOURCE = """prefix(s str,n uint) uint:

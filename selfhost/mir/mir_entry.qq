@@ -1,0 +1,39 @@
+/// Map checked arguments to the scalar parameters of a MIR entry block.
+import ast.*;import tys.*;import mir_ir.*;import std/vec
+
+// Plain arguments have no field offset. A field at byte zero is distinct.
+struct Argument: slot,off uint
+
+pkg scalar_type(sm const *Sema,t uint) byte:
+ if t==T_U64: return NUM
+ if t==T_BOOL: return BIT
+ if t==T_STR||(sm.is_const_slice(t)&&sm.elem_ty(t)==T_U8): return TEXT
+ 0
+
+pkg struct Fields: first Vec<uint>
+Fields.close() uses alloc: first.close()
+
+// Each field gets a private local so ordinary edge moves carry its value.
+// The original local stays absent. Whole record operations must decline.
+pkg Fields.bind(sm const *Sema,m *Mir,locals *Vec<uint>,slot,t uint,args *Vec<Argument>) bool uses alloc:
+ ty=sm.tys[t]
+ if ty.kind!=K_STRUCT: return false
+ r=sm.structs[ty.a]
+ if r.is_packed||r.is_opaque||r.invoke_plus_one!=0||r.f_n==0: return false
+ first.grow_fill(slot+1,ABSENT)
+ first[slot]=locals.len
+ for i..r.f_n:
+  f=sm.sfields[r.f_s+i]
+  if !(f.ty in T_U64,T_BOOL): return false
+  locals.push(m.param(if f.ty==T_U64: NUM else: BIT))
+  args.push(Argument{=slot off=f.off})
+ true
+
+pkg Fields.read(sm const *Sema,ex Expr,info ExprInfo,locals const []uint) uint:
+ root=sm.einfo[ex.a]
+ if root.rk!=RK_LOCAL||info.r3!=0||root.r1>=first.len: return ABSENT
+ start=first[root.r1]
+ if start==ABSENT||sm.ctx.exprs[ex.a].kind!=EK_IDENT: return ABSENT
+ if sm.tys[root.ty].kind!=K_STRUCT||sm.tys[root.ty].a!=info.r1: return ABSENT
+ if info.r2>=sm.structs[info.r1].f_n||start+info.r2>=locals.len: return ABSENT
+ locals[start+info.r2]

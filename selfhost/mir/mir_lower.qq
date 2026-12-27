@@ -1,6 +1,7 @@
 /// Lower a checked scalar function. Unsupported constructs decline the
 /// entire function. The caller can always keep the original backend.
 import ast.*; import tys.*; import mir_ir.*; import mir_replay; import mir_owner; import mir_lower_state.*; import std/vec
+import mir_entry: scalar_type
 
 const INLINE_STMTS = 32
 
@@ -9,12 +10,6 @@ _charge(w *Walk,n uint=1) bool:
  if n>INLINE_STMTS-w.expanded: return false
  w.expanded+=n
  true
-
-_type(sm const *Sema,t uint) byte:
- if t==T_U64: return NUM
- if t==T_BOOL: return BIT
- if t==T_STR || (sm.is_const_slice(t) && sm.elem_ty(t)==T_U8): return TEXT
- 0
 
 _bin(w *Walk,op,x,y uint) uint uses alloc:
  if !binary(op) || x==ABSENT || y==ABSENT: return ABSENT
@@ -130,7 +125,7 @@ _call(sm const *Sema,w *Walk,ex Expr,info ExprInfo) uint uses alloc:
   p=sm.arg_slot(info.ord_s,info.ord_n,i)
   if p>=f.par_n || w.locals[start+p]!=ABSENT: return ABSENT
   param=sm.fparams[f.par_s+p]
-  t=_type(sm,param.ty)
+  t=scalar_type(sm,param.ty)
   if param.has_def || t==0: return ABSENT
   value=_expr(sm,w,sm.ctx.cargs[ex.d+i].val)
   if value==ABSENT || w.m.code[value].ty!=t: return ABSENT
@@ -166,7 +161,7 @@ _byte_index(sm const *Sema,w *Walk,ex Expr) uint uses alloc:
 
 _expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
  if id==NO || id>=sm.einfo.len: return ABSENT
- ex=sm.ctx.exprs[id]; info=sm.einfo[id]; ty=_type(sm,info.ty)
+ ex=sm.ctx.exprs[id]; info=sm.einfo[id]; ty=scalar_type(sm,info.ty)
  if info.fallible: return ABSENT
  // Comparisons may widen checked byte reads and unsigned literals.
  if compare && (info.ty in T_U8,T_U16,T_U32):
@@ -192,7 +187,8 @@ _expr(sm const *Sema,w *Walk,id uint,compare bool=false) uint uses alloc:
  if ex.kind in EK_CHAINED,EK_IN: return _choose(sm,w,id,NO,NO)
  if ex.kind==EK_IF: return _conditional(sm,w,sm.ctx.ifs[ex.a])
  if ex.kind==EK_MATCH: return _match(sm,w,ex.a,ex.b,ex.c)
- if ex.kind==EK_FIELD && info.rk==RK_FIELD && w.owner.ty!=0:
+ if ex.kind==EK_FIELD && info.rk==RK_FIELD && w.base==0:
+  if w.owner.ty==0: return w.fields.read(sm,ex,info,w.locals[..])
   lid=mir_owner.field(sm,w.owner,id)
   if lid>=w.locals.len: return ABSENT
   return mir_owner.access(w.m,w.locals[lid])
@@ -427,14 +423,14 @@ _assign(sm const *Sema,w *Walk,id uint,st Stmt,si StmtInfo) bool uses alloc:
   return mir_owner.assign(sm,w.owner,w.m,&w.locals,id)
  if st.kind==SK_USE: return false
  if st.kind==SK_DECL:
-  ty=_type(sm,si.var_ty)
+  ty=scalar_type(sm,si.var_ty)
   // TEXT values identify caller views. No literal represents an empty view.
   if ty==0 || (ty==TEXT && st.b==NO): return false
   rhs=if st.b==NO: w.m.lit(0,ty) else: _expr(sm,w,st.b)
   return _set(w,si.var_id,rhs,ty)
  if st.kind==SK_ASSIGN && si.is_new:
   rhs=_expr(sm,w,st.c)
-  return _set(w,si.var_id,rhs,_type(sm,si.var_ty))
+  return _set(w,si.var_id,rhs,scalar_type(sm,si.var_ty))
  e=sm.einfo[st.a]
  op=if st.kind==SK_INCDEC: (if st.flag: AO_ADD else: AO_SUB) else: st.b
  rhs=if st.kind==SK_INCDEC: w.m.lit(1) else: _expr(sm,w,st.c)
@@ -447,7 +443,7 @@ _assign(sm const *Sema,w *Walk,id uint,st Stmt,si StmtInfo) bool uses alloc:
   return rhs!=ABSENT && mir_owner.access(w.m,w.locals[lid],rhs)!=ABSENT
  if e.rk!=RK_LOCAL || e.r1>=w.locals.len-w.base: return false
  if op!=AO_SET: rhs=_bin(w,ao_to_bo(op),w.locals[w.base+e.r1],rhs)
- _set(w,e.r1,rhs,_type(sm,e.ty))
+ _set(w,e.r1,rhs,scalar_type(sm,e.ty))
 
 _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
  for i..n:
@@ -471,20 +467,31 @@ _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
   else: return false
  true
 
-lower(sm const *Sema,fid uint,owner mir_owner.Shape) ?Mir uses alloc:
- if sm.ctx.errs!=0 || fid>=sm.fns.len: return none
- f=sm.fns[fid]; ty=_type(sm,f.ret)
- if !_supported(f): return none
- m=Mir{result=ty}
+_build(sm const *Sema,f FnInfo,m *Mir,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>) bool uses alloc:
  _=m.start()
- use w=Walk{m=&m =owner locals=vec.filled<uint>(f.nlocals,ABSENT)}
+ use w=Walk{=m =owner locals=vec.filled<uint>(f.nlocals,ABSENT)}
  for i..f.par_n:
   param=sm.fparams[f.par_s+i]
-  if param.has_def: return none
-  t=if owner.ty!=0 && param.ty==owner.ty: OWN else: _type(sm,param.ty)
-  if t==0: return none
-  value=w.m.param(t); w.locals[i]=value
+  if param.has_def: return false
+  t=if owner.ty!=0 && param.ty==owner.ty: OWN else: scalar_type(sm,param.ty)
+  if !w.argument(sm,i,param.ty,t,args): return false
  outer=Cycle{stop=ABSENT skip=ABSENT}
- if !_stmts(sm,&w,&outer,f.body_s,f.body_n,true) || outer.stop!=ABSENT || outer.skip!=ABSENT: return none
+ _stmts(sm,&w,&outer,f.body_s,f.body_n,true) && outer.stop==ABSENT && outer.skip==ABSENT
+
+_lower(sm const *Sema,fid uint,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>) ?Mir uses alloc:
+ if sm.ctx.errs!=0 || fid>=sm.fns.len: return none
+ f=sm.fns[fid]
+ if !_supported(f): return none
+ m=Mir{result=scalar_type(sm,f.ret)}
+ if !_build(sm,f,&m,owner,args): return none
  if v=mir_replay.verify(&m): return m
  none
+
+lower(sm const *Sema,fid uint,owner mir_owner.Shape) ?Mir uses alloc: _lower(sm,fid,owner,none)
+
+lower_entry(sm const *Sema,fid uint) ?(Mir,Vec<mir_entry.Argument>) uses alloc:
+ if fid>=sm.fns.len || sm.fns[fid].has_trust: return none
+ if fid>=sm.drops.fn_has_drop.len || sm.drops.fn_has_drop[fid]!=0: return none
+ use args=vec.new<mir_entry.Argument>()
+ m=_lower(sm,fid,mir_owner.Shape{},&args) else return none
+ (m,args.take())

@@ -1,0 +1,76 @@
+import ast;import lex;import tok;import prs;import chk;import mir_ir.*
+import mir_lower;import mir_owner;import mir_opt;import mir_alloc;import mir_run;import std/vec
+
+test "entry fields follow parameter order through branches loops and calls":
+ src=r"struct Pair: x uint, chosen bool, n uint, unused uint
+blend(x,y uint) uint:
+ if x==0: return y
+ x^y
+fold(seed uint,a Pair,flip bool,b Pair) uint:
+ total=if flip&&a.chosen: seed+a.x else: seed+b.n
+ for i..a.n:
+  if b.chosen:
+   selected=if i==0: a.x else: b.x
+   a uint=selected
+   total=blend(y=a,x=total)
+  else: total+=a.x+b.x
+ if flip: return total
+ total/(b.n|1)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="records.qq" =src})
+ tokens=vec.new<tok.Tok>();use indents=vec.new<uint>()
+ lexer=lex.Lexer{ctx=&ctx file=0 out=&tokens indents=&indents}
+ lexer.scan();_=prs.parse_module(&ctx,"records",0,tokens)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==2)
+ assert(mir_lower.lower(&sm,1,mir_owner.Shape{})==none)
+ m,args=mir_lower.lower_entry(&sm,1) else {assert(false);return}
+ o=mir_opt.optimize(&m) else {assert(false);return}
+ assert(args.len==10&&m.blocks[0].params==10&&o.blocks[0].params==10)
+ for i,a in args:
+  assert(a.slot==[0,1,1,1,1,2,3,3,3,3][i])
+  assert(a.off==[ast.NO,0,8,16,24,ast.NO,0,8,16,24][i])
+  ty=if i in 2,5,7: BIT else: NUM
+  assert(m.code[i].ty==ty&&o.code[i].ty==ty)
+ for g in [&m,&o]:
+  for width in [0,1,4,8]:
+   p=mir_alloc.allocate(g,width) else {assert(false);return}
+   for x..4:
+    for mask..8:
+     flip=mask&1;a=mask>>1&1;b=mask>>2&1
+     init=if x==0: 0 else: 0xffff_ffff_ffff_ffff-x
+     v=init+(if flip!=0&&a!=0: 5 else: 8)
+     for i..x:
+      if b==0: v+=18
+      else: v^=if i==0: 5 else: 13
+     want=if flip!=0: v else: v/9
+     got=mir_run.run(g,&p,[init,5,a,x,mask,flip,13,b,8,init^5],[],128)
+     assert(got.status==DONE&&got.value==want)
+
+test "entry lowering declines writes addresses whole records and implicit cleanup":
+ src=r"struct Pair: n uint
+struct Owner: n uint
+Owner.close(): n=0
+edit(v Pair) uint { v.n++; v.n }
+address(v Pair) uint: *(&v.n)
+replace(v,fresh Pair) uint:
+ v=fresh
+ v.n
+read(v Pair) uint: v.n
+forward(v Pair) uint: read(v)
+close_on_exit(v Owner) uint: v.n
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="records.qq" =src})
+ tokens=vec.new<tok.Tok>();use indents=vec.new<uint>()
+ lexer=lex.Lexer{ctx=&ctx file=0 out=&tokens indents=&indents}
+ lexer.scan();_=prs.parse_module(&ctx,"records",0,tokens)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ seen=0
+ for id,f in sm.fns:
+  if !(f.name in "edit","address","replace","forward","close_on_exit"): continue
+  assert(mir_lower.lower_entry(&sm,id)==none)
+  seen++
+ assert(seen==5)
