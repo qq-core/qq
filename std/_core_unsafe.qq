@@ -8,6 +8,10 @@ pkg swap_at<T>(s []T,i,j uint):
   a=s[i]
   if i==j: return
   b=s[j];s[i]=b;s[j]=a
+ elif T.is_plain_enum&&!T.has_close:
+  a=s[i]
+  if i==j: return
+  b=s[j];s[j]=a;s[i]=b
  else:
   a=&s[i];b=&s[j]
   if i==j||T.size==0: return

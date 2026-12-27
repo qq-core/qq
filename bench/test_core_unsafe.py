@@ -21,6 +21,7 @@ mut drops uint[WIDTH]
 struct Owner: id byte, data byte[32]
 Owner.close() uses state: drops[id]++
 struct Zero:
+enum Phase: Seed,Branch
 mut retired=0
 struct EmptyOwner:
 EmptyOwner.close() uses state: retired++
@@ -46,6 +47,10 @@ main() uses io alloc mem panic state:
   elif arg(1)=="empty": slot.swap_at(x[..0],0,0)
   elif arg(1)=="zero": slot.swap_at(z,0,3)
   elif arg(1)=="replace": ownership_exchange.out_of_bounds()
+  elif arg(1)=="enum-left"||arg(1)=="enum-right"||arg(1)=="enum-equal":
+   v=vec.with_cap<Phase>(2)
+   v.push(.Seed)
+   v.swap(if arg(1)=="enum-right": 0 else: 1,if arg(1)=="enum-left": 0 else: 1)
   return
  ownership_exchange.check()
  slot.swap_at(z,0,2)
@@ -130,7 +135,7 @@ right() uses alloc:
  _=a.len
 """
 DIRECT_TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
-INVALID = ("left", "right", "equal", "empty", "zero", "replace")
+INVALID = ("left", "right", "equal", "empty", "zero", "replace", "enum-left", "enum-right", "enum-equal")
 BOUNDS = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (?:0x0?5|5)\b")
 
 

@@ -75,15 +75,28 @@ mut _ticket_drops uint[2]
 enum _Ticket: First,Second
 _Ticket.close() uses state: _ticket_drops[*self as uint]++
 
-_enums() uses state panic:
+_enums() uses alloc state panic:
  a=_Light.Red;b=_Light.Yellow
  mem.swap(&a,&b)
  prior=mem.replace(&a,_Light.Green)
  assert(a==_Light.Green&&b==_Light.Red&&prior==_Light.Yellow)
+ lights=vec.with_cap<_Light>(3)
+ lights.push(.Red)
+ lights.push(.Yellow)
+ lights.push(.Green)
+ lights.swap(1,1)
+ lights.swap(0,1)
+ assert(lights[0]==.Yellow&&lights[1]==.Red&&lights[2]==.Green)
  x=_Ticket.First;y=_Ticket.Second
  mem.swap(&x,&y)
  old=mem.replace(&x,_Ticket.First)
  assert(*(&old)==_Ticket.Second&&*(&y)==_Ticket.First&&*(&x)==_Ticket.First)
+ tickets=vec.with_cap<_Ticket>(2)
+ tickets.push(.First)
+ tickets.push(.Second)
+ tickets.swap(0,0)
+ tickets.swap(0,1)
+ assert(*(&tickets[0])==.Second&&*(&tickets[1])==.First)
  assert(_ticket_drops[0]==0&&_ticket_drops[1]==0)
 
 check() uses alloc state panic:
@@ -93,7 +106,7 @@ check() uses alloc state panic:
  _zero()
  assert(_dropped==3)
  _enums()
- assert(_ticket_drops[0]==2&&_ticket_drops[1]==1)
+ assert(_ticket_drops[0]==3&&_ticket_drops[1]==2)
  inner ?byte=none
  outer ? ?byte=none
  assert(opt.replace(&outer,inner)==none)

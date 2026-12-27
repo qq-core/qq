@@ -261,10 +261,11 @@ exchange(a,b Stage) Stage:
         ("std/_bit_repr.qq", "_bit_repr.r_u32_le", 0),
         ("std/_bit_repr.qq", "_bit_repr.r_u64_le", 0),
     }, sites
-    # Scalar permutations use checked accesses to live elements.
-    d = report('import std/vec\nmain(v *vec.Vec<uint>,b *vec.Vec<byte>,f *vec.Vec<f64>,p *vec.Vec<bool>,i,j uint):\n'
+    # Scalar permutations and plain enum swaps use checked accesses.
+    d = report('import std/vec\nenum Phase: Seed,Branch,Leaf\n'
+               'main(v *vec.Vec<uint>,b *vec.Vec<byte>,f *vec.Vec<f64>,p *vec.Vec<bool>,e *vec.Vec<Phase>,i,j uint):\n'
                ' v.swap(i,j)\n v.reverse()\n b.swap(i,j)\n b.reverse()\n'
-               ' f.swap(i,j)\n f.reverse()\n p.swap(i,j)\n p.reverse()\n')
+               ' f.swap(i,j)\n f.reverse()\n p.swap(i,j)\n p.reverse()\n e.swap(i,j)\n')
     assert not d["reachable_trust_sites"], d["reachable_trust_sites"]
     # Capacity checks share one package-private OOM trap across stdlib modules.
     d = report("""import std/vec
