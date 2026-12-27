@@ -251,6 +251,99 @@ main() int uses io:
 LOOP_EXPECTED = b"12\n1\n3\n103\n"
 
 
+RESULT_SOURCE = r'''
+import std/os
+
+struct Pair: head,tail uint
+struct Pages: data []Pair, text const *byte, size uint
+Pages.pick(i uint) Pair { assert(i<4); data[i] }
+Pages.find(i uint) ?const *Pair: if i<data.len: &data[i] else: none
+Pages.skip(i uint) ?int: if i>=data.len: none else: 0-(i as int)-1
+Pages.title() str: if size==0: "" else: trust { text[..size] as str }
+
+main() int uses io:
+ a Pair[3]=[Pair{2 7},Pair{3 11},Pair{5 13}]
+ p=trust {Pages{a[..] "xyz".ptr 0}}
+ sum=0
+ for i..6:
+  if i<3:
+   v=p.pick(i);sum+=v.head
+  if x=p.find(i): sum+=x.tail
+  q=p.skip(i)
+  if y=q: sum+=(-y) as uint
+  if p.title().len!=p.size: return 2
+  p.size=3
+  sum+=p.title()[i%3] as uint
+ if os.argc()>1:
+  for _..1: print_u(p.pick(3).head)
+ print_u(sum)
+ 0
+'''
+
+STORE_SOURCE = r'''
+import std/os
+
+struct Pair: x,y uint
+struct Table<T>: data *T,n,limit uint,source *T
+
+Table<T>.grow():
+ trust { *source=T{} }
+ n=77; limit++
+
+Table<T>.write(i uint,v T):
+ trust { *(data+i*T.size)=v }
+
+Table<T>.add(v T):
+ i=n
+ if i==limit: grow()
+ write(i,v)
+ n=i+1
+
+Table<T>.replace(i uint,v T):
+ assert(i<n)
+ if T.has_close: panic("requires a plain record")
+ else: write(i,v)
+
+struct Tape: data *byte,n,limit uint
+
+Tape.step(delta uint):
+ n+=delta; limit+=2*delta
+
+Tape.emit(b byte):
+ if n==limit: step(1)
+ trust { data[n]=b }
+ n++
+
+main() int uses io:
+ rows Pair[5]
+ src=Pair{1 101}
+ t=trust { Table<Pair>{data=rows.ptr source=&src} }
+ for _..1: t.add(src)
+ for i..3: t.add(Pair{i+2 i+102})
+ for i..4:
+  if rows[i].x!=i+1||rows[i].y!=i+101: return 1
+  t.replace(i,Pair{i+11 i+111})
+ for i..4:
+  if rows[i].x!=i+11||rows[i].y!=i+111: return 2
+ bytes byte[8]
+ tape=trust { Tape{data=bytes.ptr} }
+ for i..4: tape.emit((i+1) as byte)
+ for i..4:
+  if bytes[i*2+1]!=(i+1) as byte: return 3
+ if os.argc()>1:
+  for _..1: t.replace(4,Pair{})
+ print_u(t.n+tape.n)
+ 0
+'''
+
+
+def check_inline_trap(exe: Path, env: dict[str, str], code: str, method: str) -> None:
+    result = subprocess.run([exe, "trap"], env=env, capture_output=True, text=True)
+    if (result.returncode != 1 or result.stdout or not result.stderr.startswith(f"qq trap {code} ")
+            or f"in {method} ({exe.name}.qq:" not in result.stderr or f"in main ({exe.name}.qq:" not in result.stderr):
+        raise AssertionError(result)
+
+
 def run(args: list[str], *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(args, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode:
@@ -341,6 +434,17 @@ def main() -> int:
             raise AssertionError("non-inlined float target slow_f64 missing from main")
         if re.search(r"%xmm(?:[4-9]|1[0-5])\b", float_assembly):
             raise AssertionError("forwarding wrapper pinned float args in caller-saved xmm4..xmm15 across call")
+        for name, source, output, methods, trap in (
+            ("results", RESULT_SOURCE, b"773\n", ("Pages.pick", "Pages.find", "Pages.skip", "Pages.title"), "0x05"),
+            ("stores", STORE_SOURCE, b"12\n", ("Table$Pair.replace", "Table$Pair.add", "Table$Pair.write", "Tape.emit"),
+             "0x01"),
+        ):
+            exe = build_verified(qq, out, name, source, output, env)
+            code = run(["objdump", "-d", "-C", "--disassemble=main", str(exe)]).stdout
+            for method in methods:
+                if transfers_to(code, method):
+                    raise AssertionError(f"small method still called from main: {method}")
+            check_inline_trap(exe, env, trap, methods[0])
     return 0
 
 

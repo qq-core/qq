@@ -134,7 +134,7 @@ try_bin_opt(g *XGen,op,lhs,rhs,cty,node uint) bool uses alloc mem:
  if ve != NO { lr = _lhs_reg(g, ve); g.a.mov_rr(RAX, lr); if is32: g.a.ror32_i(RAX, rk) else: g.a.ror_i(RAX, rk); return true }
  if x64_opt3.try_lea_bin(g, op, lhs, rhs, cty, RAX): return true
  if op == BO_ADD && ct.kind == K_INT && x64_mul_add.try_emit(g, lhs, rhs, cty): return true
- rc = const_u64(g.sm, rhs)
+ rc=x64_opt4.immediate(g.sm,rhs)
  if rc.ok:
   if op == BO_SHL || op == BO_SHR { lr = _lhs_reg(g, lhs); g.a.mov_rr(RAX, lr); if op == BO_SHL: g.a.shl_i(RAX, rc.v) elif sg: g.a.sar_i(RAX, rc.v) else: g.a.shr_i(RAX, rc.v); norm_reg(g, RAX, cty); return true }
   if op == BO_MUL { _emit_mul_const(g, lhs, rc.v, cty); return true }
@@ -258,7 +258,9 @@ emit_br_list(g *XGen, cond uint, on_true bool) uses alloc mem:
     if lc.ok && fits_i32(lc.v) { scc = int_cc(swap_cmp(ex.a), sg); if !on_true: scc = scc ^ 1; rr = _lhs_reg(g, ex.c); g.a.cmp_i(rr, lc.v as int); g.brs.push(g.a.jcc_rel32(scc)); return }
     rr = pinned_read(g, ex.c); lr = pinned_read(g, ex.b)
     if rr != 0 { lreg = _lhs_reg(g, ex.b); g.a.cmp(lreg, rr); g.brs.push(g.a.jcc_rel32(cc)); return }
-    if can_simple(g.sm, ex.c, rt) && is_call_free(g.sm, ex.c) { x64_expr.emit_val(g, ex.b, 0); _= try_emit_simple(g, ex.c, RCX); g.a.cmp(RAX, RCX); g.brs.push(g.a.jcc_rel32(cc)); return }
+    if can_simple(g.sm,ex.c,rt)&&is_call_free(g.sm,ex.c):
+     lreg=_lhs_reg(g,ex.b);_=try_emit_simple(g,ex.c,RCX)
+     g.a.cmp(lreg,RCX);g.brs.push(g.a.jcc_rel32(cc));return
     if lr != 0 && is_call_free(g.sm, ex.c) { x64_expr.emit_val(g, ex.c, 0); g.a.cmp(lr, RAX); g.brs.push(g.a.jcc_rel32(cc)); return }
     if x64_cmov.try_cmp_or_loads(g, ex.b, ex.c, ut, cc) || x64_opt4.try_cmp_rhs_rcx(g, ex.b, ex.c, cc): return
     x64_expr.emit_val(g, ex.b, 0); ls = alloc_tmp(g, 8, 8); st64_fp(g, RAX, ls)

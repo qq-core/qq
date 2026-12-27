@@ -99,6 +99,12 @@ pkg emit_slice(g *XGen, eid uint, ex Expr, ty, dst uint) uses alloc mem:
  d = if dst != 0: dst else: alloc_tmp(g, 16, 8)
  if _try_pinned_byte_suffix(g, eid, ex, ty, d): return
  bt = g.sm.einfo[ex.a].ty; bty = g.sm.tys[bt]; is_vb = g.sm.vec_buf_elem(bt) != NO
+ // A pointer prefix has no source length. Read both words before writing a possibly aliased destination.
+ if bty.kind==tys.K_PTR&&!is_vb&&ex.b==NO&&ex.c!=NO&&x64_reg.can_simple(g.sm,ex.c,tys.T_U64):
+  x64_expr.emit_val(g,ex.a,0)
+  _=x64_reg.try_emit_simple(g,ex.c,RCX)
+  st64_fp(g,RAX,d);st64_fp(g,RCX,d-8);fp_addr(g,RAX,d)
+  return
  whole = ex.b == NO && ex.c == NO
  ps = if whole: d else: alloc_tmp(g, 8, 8)
  ls = if whole: d - 8 else: alloc_tmp(g, 8, 8)

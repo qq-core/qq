@@ -51,7 +51,15 @@ pkg emit_index(g *XGen, eid uint, ex Expr, esz uint) (uint,uint,uint) uses alloc
  chk = ex.flag || (!g.unchecked && (is_vb || bk_util.is_seq_kind(bty.kind)) && !is_elid(g, eid) && !(bty.kind == tys.K_ARRAY && x64_opt.idx_const_ok(g.sm, ex.b, bty.b)))
  base = RCX; defer_a = false; no_blk = !x64_reg.has_blk_expr(g.sm, ex.b); cf = no_blk && x64_opt.is_call_free(g.sm, ex.b)
  a_clean = cf && drop_plan.expr_acts(g.sm, ex.a).1 == 0 && !drop_plan.has_temp(g.sm, ex.a)
- if bty.kind == tys.K_PTR && !is_vb:
+ // A direct call already needs a private result slot. Keep that snapshot across the index expression.
+ snapshot=0
+ if a_clean&&(bty.kind in tys.K_STR,tys.K_BYTES,tys.K_SLICE)&&g.sm.ctx.exprs[ex.a].kind==EK_CALL:
+  ci=g.sm.einfo[g.sm.ctx.exprs[ex.a].a];info=g.sm.einfo[ex.a]
+  if !info.fallible&&info.rk!=tys.RK_PUSH_FSTR&&(ci.rk in tys.RK_FN,tys.RK_METHOD)&&g.sm.fns[ci.r1].ret==bt:
+   snapshot=alloc_tmp_ty(g,bt)
+ if snapshot!=0:
+  emit_val(g,ex.a,snapshot);defer_a=true
+ elif bty.kind==tys.K_PTR&&!is_vb:
   pr = x64_reg.pinned_read(g, ex.a)
   if pr != 0 && no_blk && (cf || pr == RBX || (pr >= R12 && pr <= R15) || (g.is_win && (pr == RDI || pr == RSI))) { base = pr }
   elif a_clean && g.sm.ctx.exprs[ex.a].kind == EK_IDENT && g.sm.einfo[ex.a].rk == tys.RK_LOCAL { defer_a = true }
@@ -87,7 +95,10 @@ pkg emit_index(g *XGen, eid uint, ex Expr, esz uint) (uint,uint,uint) uses alloc
  if defer_a:
   if x64_reg.can_simple(g.sm, ex.b, g.sm.einfo[ex.b].ty): _=x64_reg.try_emit_simple(g, ex.b, RAX) else: emit_val(g, ex.b, 0)
   aei = g.sm.einfo[ex.a]
-  if bty.kind == tys.K_PTR: ld_loc(g, RCX, aei.r1, bt)
+  if snapshot!=0:
+   if chk: ld64_fp(g,R8,snapshot-8)
+   ld64_fp(g,RCX,snapshot)
+  elif bty.kind==tys.K_PTR: ld_loc(g,RCX,aei.r1,bt)
   elif bty.kind == tys.K_ARRAY: fp_addr(g, RCX, g.loc_off[aei.r1])
   elif x64_sroa.is_sp_param(g, aei.r1) { if chk { ld_loc(g, R8, g.sp_len[aei.r1], tys.T_U64) }; ld_loc(g, RCX, g.sp_ptr[aei.r1], tys.T_U64) }
   else { lo = g.loc_off[aei.r1]; if chk { ld64_fp(g, R8, lo - 8) }; ld64_fp(g, RCX, lo) }
@@ -119,6 +130,17 @@ pkg emit_index(g *XGen, eid uint, ex Expr, esz uint) (uint,uint,uint) uses alloc
  (base,0,skip)
 
 pkg emit_idx_addr(g *XGen, eid uint, ex Expr, esz uint) uint uses alloc mem:
+ // Reuse the load planner for addresses too. A checked optional index needs its own miss edge.
+ if eid!=NO&&!ex.flag&&g.release&&x64_reg.pinned_read(g,ex.b)!=0:
+  sp=x64_opt.parse_idx(g,eid)
+  if sp.ok&&sp.ir!=NO&&sp.ir!=RAX:
+   br=sp.br;disp=sp.disp
+   if sp.seq!=0:
+    x64_opt.emit_seq_chk(g,sp,sp.ir)
+    br=x64_opt.ld_seq_ptr(g,sp)
+    disp*=sp.esz as int
+   g.a.lea_idx(RAX,br,sp.ir,sp.sc,disp)
+   return NO
  base,sc,skip = emit_index(g, eid, ex, esz)
  if esz == 0: g.a.mov_rr(RAX, base)
  elif sc == 0: g.a.add(RAX, base)

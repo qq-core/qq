@@ -1,0 +1,100 @@
+/// Small conditional returns and checked aggregate loads for the x86-64 inliner.
+import ast.*
+import tys.*
+import x64_asm.*
+import x64_gen.*
+
+struct Choice: cond,value uint,absent_true bool
+
+// A single expression in each arm, with no cleanup or nonlocal exit.
+_arm(sm *Sema,pos uint) uint:
+ sid=sm.ctx.ids[pos];st=sm.ctx.stmts[sid]
+ if drop_plan.stmt_acts(sm,sid).1!=0: return NO
+ if st.kind==SK_TRUST&&st.b==1:
+  sid=sm.ctx.ids[st.a];st=sm.ctx.stmts[sid]
+  if drop_plan.stmt_acts(sm,sid).1!=0: return NO
+ if st.kind!=SK_EXPR||drop_plan.has_temp(sm,st.a)||drop_plan.expr_acts(sm,st.a).1!=0: return NO
+ st.a
+
+_arms(sm *Sema,id uint,nodes *uint) (uint,uint):
+ d=sm.ctx.ifs[id]
+ if d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n!=1: return (NO,NO)
+ if !x64_inl.pure_cond(sm,d.cond,nodes): return (NO,NO)
+ (_arm(sm,d.th_s),_arm(sm,d.eb_s))
+
+// Before the final expression, allow early returns of none and simple mutations.
+pkg prefix(sm *Sema,f const *FnInfo,nodes *uint) bool:
+ nl=f.par_n
+ for i..(f.body_n-1):
+  sid=sm.ctx.ids[f.body_s+i];st=sm.ctx.stmts[sid]
+  if st.kind==SK_IF:
+   d=sm.ctx.ifs[st.a]
+   if d.has_bind||d.el_n!=0||d.eb_n!=0||d.th_n!=1: return false
+   ts=sm.ctx.stmts[sm.ctx.ids[d.th_s]]
+   if ts.kind!=SK_RETURN||ts.a==NO||sm.ctx.exprs[ts.a].kind!=EK_NONE: return false
+   if !x64_inl.pure_cond(sm,d.cond,nodes): return false
+  elif !x64_inl.inline_mut(sm,sid,f.par_n,&nl,nodes): return false
+ nl==f.nlocals
+
+// Borrowing an indexed element does not copy it, even when the element is a record.
+_index(sm *Sema,id uint,nodes *uint) bool:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_INDEX||e.flag||drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
+ x64_inl.pure_cond(sm,e.a,nodes)&&x64_inl.pure_cond(sm,e.b,nodes)
+
+// Branch directly to the caller's none edge. Only the taken arm computes its value.
+pkg optional(sm *Sema,id,inner uint,nodes *uint,out *Choice) bool:
+ a,b=_arms(sm,id,nodes);if a==NO||b==NO: return false
+ absent=sm.ctx.exprs[a].kind==EK_NONE
+ if absent==(sm.ctx.exprs[b].kind==EK_NONE): return false
+ value=if absent: b else: a
+ ty=sm.einfo[value].ty
+ if ty!=inner&&!(sm.is_const_ptr(inner)&&sm.is_ptr(ty)&&sm.tys[ty].a==sm.tys[inner].a): return false
+ e=sm.ctx.exprs[value]
+ if e.kind==EK_ADDROF&&sm.ctx.exprs[e.a].kind==EK_INDEX:
+  if sm.tys[sm.einfo[sm.ctx.exprs[e.a].a].ty].kind==K_ARRAY||!_index(sm,e.a,nodes): return false
+ elif !x64_inl.pure_cond(sm,value,nodes): return false
+ *out=Choice{cond=sm.ctx.ifs[id].cond =value absent_true=absent}
+ true
+
+_view(sm *Sema,id,ty uint,nodes *uint) bool:
+ if id==NO||sm.einfo[id].ty!=ty: return false
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_STR: return true
+ if e.kind==EK_CAST&&sm.einfo[e.b].ty==ty:
+  if drop_plan.has_temp(sm,e.b)||drop_plan.expr_acts(sm,e.b).1!=0: return false
+  e=sm.ctx.exprs[e.b]
+ if e.kind!=EK_SLICE||!sm.is_ptr(sm.einfo[e.a].ty)||!x64_inl.pure_cond(sm,e.a,nodes): return false
+ if e.b!=NO&&!x64_inl.pure_cond(sm,e.b,nodes): return false
+ e.c!=NO&&x64_inl.pure_cond(sm,e.c,nodes)
+
+pkg view_if(sm *Sema,id,ty uint) bool:
+ if !(sm.tys[ty].kind in K_STR,K_SLICE,K_BYTES): return false
+ nodes=0;a,b=_arms(sm,id,&nodes)
+ _view(sm,a,ty,&nodes)&&_view(sm,b,ty,&nodes)
+
+// An asserted read of a small value needs no additional ABI call. Keep both
+// the assertion and the original index expression, including any bounds check.
+pkg checked_load(sm *Sema,f const *FnInfo) bool:
+ if f.body_n!=2||f.par_n!=f.nlocals: return false
+ id=_arm(sm,f.body_s+1)
+ if id==NO||sm.einfo[id].ty!=f.ret: return false
+ check=x64_opt4.assert_arg(sm,sm.ctx.ids[f.body_s]);nodes=0
+ if check==NO||!x64_inl.pure_cond(sm,check,&nodes): return false
+ _index(sm,id,&nodes)
+
+// A deeper call can still return an option by address. Inspect its tag before the payload.
+pkg forward(g *XGen,id,inner uint) uses alloc mem:
+ x64_expr.emit_val(g,id,0);g.a.mov_rr(R10,RAX);n=g.sm.ty_size(inner)
+ g.a.load(R11,R10,n as int,1);g.a.test_(R11,R11);g.brs.push(g.a.jcc_rel32(CC_E))
+ g.a.load(RAX,R10,0,n);norm_reg(g,RAX,inner)
+
+pkg pack(g *XGen,dst,ty,base uint,wrapped bool) uses alloc mem:
+ if !wrapped:
+  inner=g.sm.unwrap_opt(ty);n=g.sm.ty_size(inner)
+  st_fp_scalar(g,RAX,dst,inner);g.a.mov_ri64(RCX,1)
+  st_fp_scalar(g,RCX,dst-n,if (n&7)==0: T_U64 else: T_U8)
+ if g.brs.len>base:
+  done=g.a.jmp_rel32();x64_opt.patch_brs(g,base)
+  emit_zero_fp(g,dst,g.sm.ty_size(ty));g.a.patch_here(done)
+ fp_addr(g,RAX,dst)

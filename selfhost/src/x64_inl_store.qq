@@ -1,0 +1,143 @@
+/// Validate the stores, assertions and cold call of a small void helper before binding arguments.
+import ast.*;import tys.*;import x64_asm.*;import x64_gen.*;import x64_opt.*
+
+pkg record(sm *Sema,t uint) bool:
+ sm.tys[t].kind==K_STRUCT&&0<sm.ty_size(t)<=16&&t<sm.drops.by_ty.len&&sm.drops.by_ty[t]==drop_plan.CL_TRIVIAL
+
+// A small scalar record literal need not spill the receiver before argument evaluation.
+pkg clean_arg(sm *Sema,id uint) bool:
+ if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
+ if is_call_free(sm,id): return true
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_STRUCT||!record(sm,sm.einfo[id].ty): return false
+ nodes=0
+ for i..e.c:
+  val=sm.ctx.lfields[e.b+i].val
+  if !is_scalar(sm,sm.einfo[val].ty)||!x64_inl.pure_cond(sm,val,&nodes): return false
+ true
+
+pkg params(sm *Sema,f const *FnInfo) bool:
+ if x64_opt4.inline_params(sm,f): return true
+ for i..f.par_n:
+  t=sm.fparams[f.par_s+i].ty
+  if !is_scalar(sm,t)&&!record(sm,t): return false
+ true
+
+// Single-statement trust blocks and scopes introduced during constant branch folding.
+_one(sm *Sema,id uint) uint:
+ st=sm.ctx.stmts[id];inner=NO
+ if st.kind==SK_TRUST:
+  if st.b!=1: return NO
+  inner=sm.ctx.ids[st.a]
+ elif st.kind==SK_MATCH:
+  if st.c!=1||sm.ctx.exprs[st.a].kind!=EK_INT||drop_plan.branch_act(sm,drop_plan.BR_MATCH,st.b)!=NO: return NO
+  ar=sm.ctx.arms[st.b]
+  if ar.p_n!=1||sm.ctx.pats[ar.p_s].kind!=PK_WILD||ar.b_n!=1: return NO
+  inner=sm.ctx.ids[ar.b_s]
+ else: return id
+ if sm.sinfo[inner].is_new||drop_plan.stmt_acts(sm,id).1!=0: NO else: inner
+
+// Record parameters have a private frame copy. Require an exact type and no replacement cleanup.
+_mutation(sm *Sema,sid,par_n uint,nl,nodes *uint) bool:
+ if x64_inl.inline_mut(sm,sid,par_n,nl,nodes): return true
+ st=sm.ctx.stmts[sid]
+ if st.kind!=SK_ASSIGN||sm.sinfo[sid].is_new||st.b!=AO_SET: return false
+ if drop_plan.stmt_acts(sm,sid).1!=0||drop_plan.rep_act(sm,sid,0).lid!=NO: return false
+ lhs=sm.ctx.exprs[st.a];rhs=sm.einfo[st.c]
+ if lhs.kind!=EK_DEREF||sm.ctx.exprs[st.c].kind!=EK_IDENT||rhs.rk!=RK_LOCAL||rhs.r1>=par_n: return false
+ if rhs.ty!=sm.einfo[st.a].ty||!record(sm,rhs.ty): return false
+ if drop_plan.has_temp(sm,st.a)||drop_plan.expr_acts(sm,st.a).1!=0: return false
+ x64_inl.pure_cond(sm,lhs.a,nodes)&&x64_inl.pure_cond(sm,st.c,nodes)
+
+// Prove the same leaf condition as the nested emitter before binding any arguments.
+_leaf_store(sm *Sema,id,outer uint,nodes *uint) bool:
+ if !x64_opt4.self_call(sm,id,T_VOID)||sm.einfo[id].ord_s!=0: return false
+ fid=sm.einfo[sm.ctx.exprs[id].a].r1;f=sm.fns[fid]
+ if fid==outer||f.body_n!=1||f.nlocals!=f.par_n||drop_plan.fn_has_drops(sm,fid): return false
+ sid=_one(sm,sm.ctx.ids[f.body_s]);n=f.par_n
+ sid!=NO&&_mutation(sm,sid,n,&n,nodes)&&n==f.par_n
+
+pkg void_body(g *XGen,fid uint) (bool,bool):
+ sm=g.sm;f=sm.fns[fid];nl=f.par_n;nodes=0;guard=false
+ for i..f.body_n:
+  id=sm.ctx.ids[f.body_s+i];sid=_one(sm,id)
+  if sid==NO: return (false,false)
+  if _mutation(sm,sid,f.par_n,&nl,&nodes): continue
+  if f.recv==NO||g.loops.len==0||g.inl_depth!=0||drop_plan.stmt_acts(sm,sid).1!=0: return (false,false)
+  st=sm.ctx.stmts[sid]
+  if st.kind==SK_EXPR:
+   arg=x64_opt4.assert_arg(sm,sid)
+   if arg!=NO&&x64_inl.pure_cond(sm,arg,&nodes): continue
+   if _leaf_store(sm,st.a,fid,&nodes): continue
+  if sid!=id||st.kind!=SK_IF||guard: return (false,false)
+  d=sm.ctx.ifs[st.a]
+  if d.has_bind||d.el_n!=0||d.eb_n!=0||d.th_n!=1||!x64_inl.pure_cond(sm,d.cond,&nodes): return (false,false)
+  call=sm.ctx.ids[d.th_s];cs=sm.ctx.stmts[call]
+  if cs.kind!=SK_EXPR||drop_plan.stmt_acts(sm,call).1!=0||!x64_opt4.self_call(sm,cs.a,T_VOID): return (false,false)
+  // Literal arguments have no live source registers to overlap the ABI destinations.
+  e=sm.ctx.exprs[cs.a]
+  for j..e.ival:
+   if sm.ctx.exprs[sm.ctx.cargs[e.d+j].val].kind!=EK_INT: return (false,false)
+  guard=true
+ if guard:
+  for i..f.par_n:
+   t=sm.fparams[f.par_s+i].ty
+   if sm.is_float(t)||(!is_scalar(sm,t)&&!record(sm,t)): return (false,false)
+ (nl==f.nlocals,guard)
+
+// Only spill on the taken edge. Uninitialized locals have register zero.
+pkg emit_guard(g *XGen,id uint) uses alloc mem:
+ d=g.sm.ctx.ifs[id];b=g.brs.len;mark=g.tcur
+ emit_br_list(g,d.cond,false)
+ live=1<<g.self_reg;slots uint[4]
+ for i..g.sm.fns[g.cur_fn].nlocals: live|=1<<g.loc_reg[i]
+ regs uint[4]=[RDI,RSI,R8,R9]
+ for i..4:
+  if (live&(1<<regs[i]))!=0&&(!g.is_win||i>=2):
+   slots[i]=alloc_tmp(g,8,8);st64_fp(g,regs[i],slots[i])
+ x64_stmt.emit_stmt(g,g.sm.ctx.ids[d.th_s])
+ for i..4 {if slots[i]!=0: ld64_fp(g,regs[i],slots[i])}
+ reset_tmp(g,mark);patch_brs(g,b)
+
+// The register planner reserves R8 and R9 for bounds checks and aggregate copies.
+// A guarded call saves both. Account for the address and value of every other store.
+pkg scratch_free(sm *Sema,f FnInfo) bool:
+ for i..f.body_n:
+  id=_one(sm,sm.ctx.ids[f.body_s+i]);st=sm.ctx.stmts[id]
+  if st.kind==SK_IF:
+   if x64_opt2.expr_uses_r89(sm,sm.ctx.ifs[st.a].cond): return false
+   continue
+  if st.kind==SK_EXPR:
+   arg=x64_opt4.assert_arg(sm,id)
+   if arg!=NO:
+    if x64_opt2.expr_uses_r89(sm,arg): return false
+    continue
+   child=sm.fns[sm.einfo[sm.ctx.exprs[st.a].a].r1]
+   id=_one(sm,sm.ctx.ids[child.body_s]);st=sm.ctx.stmts[id]
+  if !sm.sinfo[id].is_new&&x64_opt2.expr_uses_r89(sm,st.a): return false
+  if st.kind==SK_ASSIGN&&x64_opt2.expr_uses_r89(sm,st.c): return false
+ true
+
+// A nested, single record store can consume its caller's private parameter copy directly.
+pkg forward(g *XGen,f FnInfo) bool:
+ if g.inl_depth==0||f.body_n!=1: return false
+ sm=g.sm;sid=_one(sm,sm.ctx.ids[f.body_s]);st=sm.ctx.stmts[sid]
+ st.kind==SK_ASSIGN&&record(sm,sm.einfo[st.c].ty)
+
+// A pinned value survives address evaluation. Keep the normal index checks in the address emitter.
+pkg emit(g *XGen,id uint) uses alloc mem:
+ sm=g.sm;sid=_one(sm,id);st=sm.ctx.stmts[sid]
+ if st.kind==SK_ASSIGN&&st.b==AO_SET&&sm.ctx.exprs[st.a].kind==EK_INDEX&&drop_plan.rep_act(sm,sid,0).lid==NO:
+  ty=sm.einfo[st.a].ty;rr=x64_opt3.store_source(g,st.c,ty)
+  lhs=sm.ctx.exprs[st.a];base_ty=sm.einfo[lhs.a].ty;sz=sm.ty_size(ty)
+  if rr!=0&&sm.einfo[lhs.a].rk==RK_SELF_FIELD&&(sz in 1,2,4,8):
+   ir=x64_reg.pinned_read(g,lhs.b)
+   if ir!=0&&sm.tys[base_ty].kind==K_PTR&&sm.vec_buf_elem(base_ty)==NO&&x64_reg.can_simple(sm,lhs.a,base_ty):
+    _=x64_reg.try_emit_simple(g,lhs.a,R11)
+    g.a.store_idx(R11,ir,ctz64(sz),0,rr,sz);return
+   here=g.here;mark=g.tcur
+   if g.debug||g.compact: g.here=SourceLoc{st.file,st.line,st.col}
+   base,sc,_=x64_expr.emit_index(g,st.a,lhs,sz)
+   g.a.store_idx(base,RAX,sc,0,rr,sz)
+   reset_tmp(g,mark);g.here=here;return
+ x64_stmt.emit_stmt(g,id)

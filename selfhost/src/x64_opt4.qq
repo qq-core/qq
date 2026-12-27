@@ -1,6 +1,17 @@
 /// Scalar leaf calls, loop bounds, register arithmetic and byte scans on x86-64.
 import ast.*;import tys.*;import x64_asm.*;import x64_gen.*;import x64_reg.*;import x64_opt.*;import x64_scalar
 
+// Fold one typed arithmetic step for an immediate operand. Keep shifts, division and effects on their usual path.
+pkg immediate(sm *Sema,id uint) bk_util.OptU:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_BINARY||!(e.a in BO_ADD,BO_SUB,BO_MUL,BO_AND,BO_OR,BO_XOR): return bk_util.const_u64(sm,id)
+ ty=sm.einfo[id].ty
+ if sm.tys[ty].kind!=K_INT||sm.einfo[e.b].ty!=ty||sm.einfo[e.c].ty!=ty: return bk_util.OptU{}
+ a=bk_util.const_u64(sm,e.b);if !a.ok: return a
+ b=bk_util.const_u64(sm,e.c);if !b.ok: return b
+ if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return bk_util.OptU{}
+ bk_util.OptU{ok=true v=consts.eval_int_op(sm,e.a,a.v,b.v,ty)}
+
 pkg leaf_builtin(sm *Sema,ci ExprInfo,id uint) bool:
  ci.rk==RK_BUILTIN&&(BI_POPCNT<=ci.r1<=BI_BSWAP64||(ci.r1 in BI_UMULH,BI_ALIGN_UP)||(ci.r1==BI_LOAD&&is_scalar(sm,sm.einfo[id].ty)))
 
@@ -22,83 +33,19 @@ pkg assert_arg(sm *Sema,sid uint) uint:
 // The normal emitter still evaluates arguments and emits the actual callee body.
 pkg self_call(sm *Sema,id,ret uint) bool:
  e=sm.ctx.exprs[id]
- if e.kind!=EK_CALL||sm.einfo[id].rk==RK_PUSH_FSTR||drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
+ if e.kind!=EK_CALL||sm.einfo[id].rk==RK_PUSH_FSTR||drop_plan.has_temp(sm,id): return false
+ if drop_plan.expr_acts(sm,id).1!=0: return false
  ci=sm.einfo[e.a]
  if ci.rk!=RK_METHOD||ci.r2==0: return false
  f=sm.fns[ci.r1]
  if f.recv==NO||f.ret!=ret||f.fallible||f.req_n+f.ens_n!=0||e.ival!=f.par_n||f.par_n>4: return false
  for i..e.ival:
-  arg=sm.ctx.cargs[e.d+i].val;info=sm.einfo[arg]
-  if !is_scalar(sm,sm.fparams[f.par_s+i].ty)||!is_scalar(sm,info.ty)||drop_plan.has_temp(sm,arg)||drop_plan.expr_acts(sm,arg).1!=0: return false
+  arg=sm.ctx.cargs[e.d+i].val;info=sm.einfo[arg];pt=sm.fparams[f.par_s+i].ty
+  if drop_plan.has_temp(sm,arg)||drop_plan.expr_acts(sm,arg).1!=0: return false
+  if !is_scalar(sm,pt)||!is_scalar(sm,info.ty):
+   if ret!=T_VOID||pt!=info.ty||info.rk!=RK_LOCAL||!x64_inl_store.record(sm,pt): return false
+  if ret==T_VOID&&sm.ctx.exprs[arg].kind==EK_INT: continue
   if sm.ctx.exprs[arg].kind!=EK_IDENT||!(info.rk in RK_LOCAL,RK_SELF_FIELD,RK_CONST): return false
- true
-
-_one(sm *Sema,id uint) uint:
- st=sm.ctx.stmts[id]
- if st.kind!=SK_TRUST: return id
- if st.b!=1||drop_plan.stmt_acts(sm,id).1!=0: return NO
- inner=sm.ctx.ids[st.a]
- if sm.sinfo[inner].is_new: NO else: inner
-
-// Only single-statement mutators can be substituted on the straight-line path.
-// Prove the same leaf condition as the nested emitter before binding any arguments.
-_leaf_store(sm *Sema,id,outer uint,nodes *uint) bool:
- if !self_call(sm,id,T_VOID): return false
- fid=sm.einfo[sm.ctx.exprs[id].a].r1;f=sm.fns[fid]
- if fid==outer||f.body_n!=1||f.nlocals!=f.par_n||drop_plan.fn_has_drops(sm,fid): return false
- sid=_one(sm,sm.ctx.ids[f.body_s]);n=f.par_n
- sid!=NO&&x64_inl.inline_mut(sm,sid,n,&n,nodes)&&n==f.par_n
-
-pkg void_body(g *XGen,fid uint) (bool,bool):
- sm=g.sm;f=sm.fns[fid];nl=f.par_n;nodes=0;guard=false
- for i..f.body_n:
-  id=sm.ctx.ids[f.body_s+i];sid=_one(sm,id)
-  if sid==NO: return (false,false)
-  if x64_inl.inline_mut(sm,sid,f.par_n,&nl,&nodes): continue
-  if sid!=id||f.recv==NO||g.loops.len==0||g.inl_depth!=0||drop_plan.stmt_acts(sm,sid).1!=0: return (false,false)
-  st=sm.ctx.stmts[sid]
-  if st.kind==SK_EXPR&&_leaf_store(sm,st.a,fid,&nodes): continue
-  if st.kind!=SK_IF||guard: return (false,false)
-  d=sm.ctx.ifs[st.a]
-  if d.has_bind||d.el_n!=0||d.eb_n!=0||d.th_n!=1||!x64_inl.pure_cond(sm,d.cond,&nodes): return (false,false)
-  call=sm.ctx.ids[d.th_s];cs=sm.ctx.stmts[call]
-  if cs.kind!=SK_EXPR||drop_plan.stmt_acts(sm,call).1!=0||!self_call(sm,cs.a,T_VOID): return (false,false)
-  // Nested calls assign ABI argument registers before the volatile bindings are restored.
-  if sm.ctx.exprs[cs.a].ival!=0: return (false,false)
-  guard=true
- if guard:
-  for i..f.par_n:
-   t=sm.fparams[f.par_s+i].ty
-   if !is_scalar(sm,t)||sm.is_float(t): return (false,false)
- (nl==f.nlocals,guard)
-
-// Only spill on the taken edge. Uninitialized locals have register zero.
-pkg emit_guard(g *XGen,id uint) uses alloc mem:
- d=g.sm.ctx.ifs[id];b=g.brs.len;mark=g.tcur
- emit_br_list(g,d.cond,false)
- live=1<<g.self_reg;slots uint[4]
- for i..g.sm.fns[g.cur_fn].nlocals: live|=1<<g.loc_reg[i]
- regs uint[4]=[RDI,RSI,R8,R9]
- for i..4:
-  if (live&(1<<regs[i]))!=0&&(!g.is_win||i>=2):
-   slots[i]=alloc_tmp(g,8,8);st64_fp(g,regs[i],slots[i])
- x64_stmt.emit_stmt(g,g.sm.ctx.ids[d.th_s])
- for i..4 {if slots[i]!=0: ld64_fp(g,regs[i],slots[i])}
- reset_tmp(g,mark);patch_brs(g,b)
-
-// The register planner reserves R8 and R9 for bounds checks and aggregate copies.
-// A guarded call saves both. Account for the address and value of every other store.
-pkg scratch_free(sm *Sema,f FnInfo) bool:
- for i..f.body_n:
-  id=_one(sm,sm.ctx.ids[f.body_s+i]);st=sm.ctx.stmts[id]
-  if st.kind==SK_IF:
-   if x64_opt2.expr_uses_r89(sm,sm.ctx.ifs[st.a].cond): return false
-   continue
-  if st.kind==SK_EXPR:
-   child=sm.fns[sm.einfo[sm.ctx.exprs[st.a].a].r1]
-   id=_one(sm,sm.ctx.ids[child.body_s]);st=sm.ctx.stmts[id]
-  if !sm.sinfo[id].is_new&&x64_opt2.expr_uses_r89(sm,st.a): return false
-  if st.kind==SK_ASSIGN&&x64_opt2.expr_uses_r89(sm,st.c): return false
  true
 
 // A nested leaf may borrow a free register after accounting for its caller's bindings.
