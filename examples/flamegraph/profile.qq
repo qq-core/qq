@@ -54,13 +54,10 @@ parse(text str,row *uint) Profile!large|syntax|overflow|wide|deep uses alloc:
  p=Profile{}
  p.frames.push(Frame{name="all"})
  slots half[SLOTS]
- while text.len>0:
+ for raw in str.lines(text):
   *row+=1
-  end=str.index_of_byte(text,'\n') ??text.len
-  line=str.trim(text[..end])
+  line=str.trim(raw)
   if line.len>0: p._add(slots,line)?
-  if end==text.len: break
-  text=text[end+1..]
 
  // Parents precede children. Each child takes its width from its parent's remaining samples.
  p.frames[0].own=p.frames[0].samples
