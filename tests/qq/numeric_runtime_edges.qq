@@ -74,4 +74,11 @@ main() int uses io alloc:
  print_f(1000000000000000.0)
  print_f(-1000000000000000.0)
  print_f(math.f64_from_bits(0x7fef_ffff_ffff_ffff))
+ // The smallest decimal exponent with a midpoint, then ties and non-ties at the largest two.
+ print_f(-2.384185791015625e-7)
+ print_f(1000000000000005.0)
+ print_f(1000000000000007.0)
+ print_f(10000000000000050.0)
+ print_f(10000000000000054.0)
+ print_f(999999999999999.5)
  0
