@@ -50,6 +50,14 @@ pkg reverse<T>(s []T):
  for i..(s.len>>1):
   trust {a=s.ptr+i*T.size;b=s.ptr+(last-i)*T.size;t=load(a);store(a,load(b));*b=t}
 
+// The buffer has len <= cap. Reserve keeps the initialized prefix and gives
+// the buffer room for T.size additional bytes. Publish len after copying.
+pkg append_fixed_le<B,T>(out *B,v T) uses alloc:
+ if !T.is_int||(T.size!=2&&T.size!=4&&T.size!=8):
+  comptime_error("fixed writes require a 2, 4 or 8 byte integer")
+ o=out.len;if out.cap-o<T.size: out.reserve(T.size)
+ trust {memcpy(out.ptr+o,&v as const *byte,T.size);out.len=o+T.size}
+
 // A cleared guard cannot unlock twice. Only the owner of the allocation
 // may release its storage, after retiring every initialized element.
 pkg empty<T>() *T: trust {0 as *T}

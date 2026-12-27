@@ -1,7 +1,7 @@
 /// Endian readers/writers, `Reader`, `Writer`, slice ops, and hardware CRC-32.
 /// Safe zero-`mem` APIs: `read_u*`/`write_u*`, `push_u{16,32,64}_{le,be}`, `reader`/`reader_at`/`Reader.take_str`, `writer`/`Writer` (`r_u*`/`w_u*` take raw pointers and require `mem`).
 
-import std/str; import std/mem
+import std/str;import std/mem;import std/_core_unsafe
 
 _swap32(v uint) uint: bswap32(v as word) as uint
 
@@ -191,20 +191,12 @@ writer() Writer: Writer{buf=str.buf_new()}
 writer_with_cap(cap uint) Writer uses alloc: Writer{buf=str.buf_with_cap(cap)}
 /// Appends one byte.
 Writer.u8(v byte) uses alloc: buf.push_byte(v)
-Writer._fixed_le(v,n uint) uses alloc:
- assert(n==2||n==4||n==8)
- o=buf.len; if buf.cap-o<n: buf.reserve(n)
- trust:
-  if n==2: w_u16_le(buf.ptr,o,v)
-  elif n==4: w_u32_le(buf.ptr,o,v)
-  else: w_u64_le(buf.ptr,o,v)
-  buf.len=o+n
 /// Appends the low 16 bits of `v` in little-endian order.
-Writer.u16_le(v uint) uses alloc: _fixed_le(v,2)
+Writer.u16_le(v uint) uses alloc: _core_unsafe.append_fixed_le(&buf,v as u16)
 /// Appends the low 32 bits of `v` in little-endian order.
-Writer.u32_le(v uint) uses alloc: _fixed_le(v,4)
+Writer.u32_le(v uint) uses alloc: _core_unsafe.append_fixed_le(&buf,v as word)
 /// Appends `v` in little-endian order.
-Writer.u64_le(v uint) uses alloc: _fixed_le(v,8)
+Writer.u64_le(v uint) uses alloc: _core_unsafe.append_fixed_le(&buf,v)
 /// Appends the low 16 bits of `v` in big-endian order.
 Writer.u16_be(v uint) uses alloc: u16_le(((v&0xff)<<8)|((v>>8)&0xff))
 /// Appends the low 32 bits of `v` in big-endian order.
