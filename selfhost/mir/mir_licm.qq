@@ -106,7 +106,7 @@ _Analysis.known(id uint) bool: values[id].origin!=0&&values[id].origin!=ABSENT
 // operators, even if a check could be replayed at the original site.
 _Analysis.total(v Inst) bool:
  if v.op==LIT: return true
- if immediate(v.op): return known(v.x)
+ if unary_numeric(v.op): return known(v.x)
  binary(v.op)&&!can_trap(v.op)&&known(v.x)&&known(v.y)
 
 // An expression only needs a parameter if a remaining instruction or

@@ -1,0 +1,15 @@
+import mir_ir.*;import mir_replay
+
+test "replay only accepts a local numeric operand for trailing-zero count":
+ use m=Mir{result=NUM}
+ b=m.start();bit=m.param(BIT);n=m.param(NUM)
+ at=m.add(Inst{op=CTZ ty=NUM x=n})
+ m.blocks[b].term=Exit{kind=RET value=at}
+ assert(mir_replay.verify(&m)!=none)
+ for bad in [bit,at,ABSENT]:
+  m.code[at].x=bad
+  assert(mir_replay.verify(&m)==none)
+ m.code[at].x=n;m.code[at].y=1
+ assert(mir_replay.verify(&m)==none)
+ m.code[at].y=0;m.code[at].proof=RANGE
+ assert(mir_replay.verify(&m)==none)

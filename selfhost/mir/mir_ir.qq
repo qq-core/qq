@@ -11,6 +11,7 @@ VOLATILE_LOAD=46;VOLATILE_STORE=47
 SHR_IMM=48;LOW_BITS=49
 // A call consumes the first y parameters in ABI order and names callee x.
 CALL=50
+CTZ=51
 NUM=1;BIT=2;TEXT=3;OWN=4;PENDING=5;SHARED=6;EXCLUSIVE=7;PORT=8;UNIT=9
 // The hidden result address of an exact aggregate transfer.
 RESULT_SLOT=11
@@ -82,6 +83,7 @@ Mir.edge(target uint,values const []uint) Edge uses alloc:
 
 binary(op uint) bool: op>=BO_EQ&&op<=BO_REM
 immediate(op uint) bool: op in SHR_IMM,LOW_BITS
+pkg unary_numeric(op uint) bool: immediate(op)||op==CTZ
 can_trap(op uint) bool: op in BO_DIV,BO_REM,INDEX
 
 effect(op uint) bool: op==CALL||op>=MOVE&&op<=VOLATILE_STORE
@@ -89,7 +91,7 @@ linear(ty uint) bool: ty in OWN,PENDING
 
 arity(op uint) uint:
  if op in PARAM,LIT,DISARMED,CALL: 0
- elif op in LENGTH,MOVE,DROP,BORROW,END_BORROW,READ,ARM,PEND_DROP,VOLATILE_LOAD,SHR_IMM,LOW_BITS: 1
+ elif unary_numeric(op)||op in LENGTH,MOVE,DROP,BORROW,END_BORROW,READ,ARM,PEND_DROP,VOLATILE_LOAD: 1
  else: 2
 
 pkg Exit.has_value(result byte) bool: kind==BRANCH||kind==RET&&result!=UNIT
@@ -102,6 +104,7 @@ eval(op,x,y uint) ?uint:
  match op:
   SHR_IMM: x>>y
   LOW_BITS: x&((1<<y)-1)
+  CTZ: ctz(x)
   BO_EQ: (x==y) as uint
   BO_NE: (x!=y) as uint
   BO_LT: (x<y) as uint

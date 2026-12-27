@@ -162,7 +162,7 @@ pkg transform(m const *Mir) ?Mir uses alloc:
     proof=facts.prove(prefix,v)
     v.proof=proof
    mir_replay.advance(&facts.ranges,v,first)
-   if (immediate(v.op)||binary(v.op))&&!can_trap(v.op)&&v.ty==NUM:
+   if (unary_numeric(v.op)||binary(v.op))&&!can_trap(v.op)&&v.ty==NUM:
     r=facts.ranges[id-first]
     if r.lo==r.hi: v=Inst{op=LIT ty=NUM x=r.lo}
    if v.op!=original.op||v.proof!=original.proof:

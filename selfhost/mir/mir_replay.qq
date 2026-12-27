@@ -24,7 +24,9 @@ _inst(m const *Mir,b Block,id uint) bool:
  if v.nonzero||v.offset_limit!=0: return false
  if effect(v.op): return mir_loans.typed(m,b,id,v)
  if v.op==LIT: return v.y==0&&(v.ty==NUM||(v.ty==BIT&&v.x<=1))
- if immediate(v.op): return v.ty==NUM&&0<v.y<64&&_value(m,b,v.x,id,NUM)
+ if unary_numeric(v.op):
+  if v.ty!=NUM||!_value(m,b,v.x,id,NUM): return false
+  return if v.op==CTZ: v.y==0 else: 0<v.y&&v.y<64
  if v.op==LENGTH: return v.ty==NUM&&v.y==0&&_value(m,b,v.x,id,TEXT)
  if v.op==INDEX: return v.ty==NUM&&_value(m,b,v.x,id,TEXT)&&_value(m,b,v.y,id,NUM)
  if !binary(v.op)||v.x<b.first||v.x>=id: return false
@@ -296,6 +298,10 @@ pkg advance(rs *Vec<Range>,v Inst,first uint=0) uses alloc:
 _derive(v Inst,rs const []Range,first uint) Range:
  if v.ty==BIT: return _bits(0,1)
  if v.op==INDEX: return _bits(0,255)
+ if v.op==CTZ:
+  a=rs[v.x-first]
+  // A possible one can stop the count early. A known one must stop it.
+  return _meet(ctz(a.possible),ctz(a.ones),0,127)
  if v.op==SHR_IMM: return _right(rs[v.x-first],v.y)
  if v.op==LOW_BITS:
   mask=(1<<v.y)-1

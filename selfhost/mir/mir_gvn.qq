@@ -178,7 +178,7 @@ Numbering.visit(m const *Mir,bi,id uint) uses alloc:
   return
  // Never number reads, writes, loans or cleanup. An already loaded
  // scalar is still an immutable operand of subsequent expressions.
- if !(binary(v.op)||immediate(v.op)||(v.op in LIT,LENGTH)): return
+ if !(binary(v.op)||unary_numeric(v.op)||(v.op in LIT,LENGTH)): return
  k=key(v,root[..])
  simple=_simplify(m,k,root[..])
  if simple!=ABSENT:
@@ -267,7 +267,7 @@ _candidate(m const *Mir,folded bool) Candidate:
   here=0
   for id in b.first+b.params..b.end:
    v=m.code[id];op=v.op
-   if !(binary(op)||immediate(op)||op==LENGTH): continue
+   if !(binary(op)||unary_numeric(op)||op==LENGTH): continue
    if op==BO_SUB: op=BO_ADD
    elif op==BO_OR: op=BO_AND
    elif op==BO_GT: op=BO_LT
