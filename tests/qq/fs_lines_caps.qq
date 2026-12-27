@@ -27,3 +27,45 @@ test "read_lines byte and line caps preserve exact line boundaries":
  fs.write_all(p,"a\r\nb\r")?
  lines=fs.read_lines(p,5,2)?
  assert(lines.get(0)=="a"&&lines.get(1)=="b\r")
+
+const GROUPS=257
+const COUNT=6*GROUPS+2
+const RAW="\0\xff\x80\x0b\x0c\r\xc2\x85\xe2\x80\xa8\xe2\x80\xa9z"
+
+_matches(line,prefix str,i uint) bool uses alloc:
+ if i==0: return line==prefix
+ if i==COUNT-1: return line=="\r"
+ row=i-1
+ if row%6<4: return line==""
+ if row%6==4: return line==RAW
+ want=f"end{row/6}\r"
+ line==want.as_str()
+
+test "read_lines preserves mixed empty records and bytes across offset boundaries":
+ f,p=fs.temp_file_new("qq_line_offsets_")?
+ f.close(); defer _=fs.remove(p)
+ prefix=str.repeat("x",4095)
+ data=str.buf_from(prefix.as_str())
+ // Place CR and LF on opposite sides of the first 4 KiB boundary.
+ data.push("\r\n")
+ for i..GROUPS:
+  data.push("\n\n\r\n\r\n")
+  data.push(RAW); data.push("\nend"); data.push_u64(i); data.push("\r\r\n")
+ data.push("\r")
+ fs.write_all(p,data.as_str())?
+ lines=fs.read_lines(p,data.len,COUNT)?
+ assert(lines.len()==COUNT)
+ // The stride is coprime with COUNT and checks every index out of order.
+ i=COUNT-1
+ for _..COUNT:
+  assert(_matches(lines.get(i),prefix.as_str(),i))
+  i=(i+389)%COUNT
+ i=0
+ for line in lines.iter():
+  assert(i<COUNT&&_matches(line,prefix.as_str(),i))
+  i++
+ assert(i==COUNT)
+ for caps in [(data.len-1,COUNT),(data.len,COUNT-1)]:
+  rejected=false
+  _=fs.read_lines(p,caps.0,caps.1) !limit { rejected=true; fs.Lines{} } !_ { assert(false); fs.Lines{} }
+  assert(rejected)

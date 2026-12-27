@@ -342,15 +342,13 @@ _listing(_raw str.Buf,fd int= -1,_root_prefix uint=0) DirList uses alloc io:
 read_lines(path str,max_bytes uint=16_777_216,max_lines uint=1_000_000) Lines!open|read|limit uses io alloc:
  _raw=read_limit(path,max_bytes)?
  s=_raw.as_str(); _spans=vec.new<_LineSpan>(); i=0
- while str.index_of_byte(s[i..],'\n') as off:
+ while i<s.len:
+  if _spans.len>=max_lines: fail limit
+  off=str.index_of_byte(s[i..],'\n') else { _spans.push(_LineSpan{off=i len=s.len-i}); break }
   end=i+off
   n=if off>0&&s[end-1]=='\r': off-1 else: off
-  if _spans.len>=max_lines: fail limit
   _spans.push(_LineSpan{off=i len=n})
   i=end+1
- if i<s.len:
-  if _spans.len>=max_lines: fail limit
-  _spans.push(_LineSpan{off=i len=s.len-i})
  Lines{=_raw _spans}
 _write_file(path,data str,flags uint)!open|write uses io:
  f=_open_mode(path,flags,0o644)?
