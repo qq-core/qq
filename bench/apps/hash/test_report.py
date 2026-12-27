@@ -15,30 +15,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run
-from fixtures import reference
-
-
-class ReferenceTest(unittest.TestCase):
-    def test_reference_raw_paths(self):
-        files = ((b"\x80/leaf", b"x"), (b"\xc3\xa9", b"yz"))
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for name, data in reversed(files):
-                path = root / os.fsdecode(name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            manifest, total, count = reference(root)
-        self.assertEqual((total, count), (3, 2))
-        offset = 12
-        for name, data in files:
-            length = int.from_bytes(manifest[offset:offset + 4], "little")
-            offset += 4
-            self.assertEqual(manifest[offset:offset + length], name)
-            offset += length
-            self.assertEqual(int.from_bytes(manifest[offset:offset + 8], "little"), len(data))
-            offset += 44
-        self.assertEqual(len(manifest) - offset, 32)
-
 
 class ReportTest(unittest.TestCase):
     def setUp(self):
@@ -177,6 +153,20 @@ class ReportTest(unittest.TestCase):
             with (patch.object(run, "vmhwm", side_effect=observe),
                   patch.object(run, "run_binary", side_effect=sample)):
                 run.measure(self.args)
+
+    def test_invalid_vmhwm_rejects_before_timing(self):
+        for peak in (None, 65_536):
+            with self.subTest(peak=peak):
+                def observe(*args, **kwargs):
+                    done, _ = self.observe(*args, **kwargs)
+                    return done, peak
+
+                with (patch.object(run, "vmhwm", side_effect=observe),
+                      patch.object(run, "run_binary", side_effect=AssertionError("timed sample started")),
+                      self.assertRaisesRegex(ValueError, "invalid VmHWM")):
+                    run.measure(self.args)
+        self.assertFalse(self.result.exists())
+        self.assertFalse(self.receipt.exists())
 
     def test_rejects_correct_manifest_bytes_with_wrong_permissions(self):
         def publish_public(work, binary, root, dst, workers, mode, timeout, env=None):

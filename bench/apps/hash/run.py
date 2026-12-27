@@ -276,6 +276,7 @@ def measure(args):
             if (done.returncode or done.stdout or done.stderr or not manifest_matches(dst, expected) or
                     list(Path(td).iterdir()) != [dst]):
                 raise AssertionError((name, mode, "warmup failed", done.stderr))
+            validate_vmhwm(peak, variant)
             report["vmhwm_kib"].setdefault(name, {})[mode] = peak
         for round_no, row in enumerate(rows):
             for position, index in enumerate(row):
@@ -315,6 +316,13 @@ def print_summary(data):
         print(f"{name:8}  " + "  ".join(cells))
 
 
+def validate_vmhwm(value, variant):
+    if value is None and variant == "edge":
+        return
+    if type(value) is not int or not 0 < value < 65_536:
+        raise ValueError("invalid VmHWM reading or 64 MiB limit exceeded")
+
+
 def validate_sample_coverage(data):
     rounds = data.get("rounds")
     workers = data.get("workers")
@@ -345,10 +353,7 @@ def validate_sample_coverage(data):
         if not isinstance(readings, dict) or set(readings) != set(MODES):
             raise ValueError("missing VmHWM measurements")
         for value in readings.values():
-            if value is None and data["variant"] == "edge":
-                continue
-            if type(value) is not int or not 0 < value < 65_536:
-                raise ValueError("invalid VmHWM reading or 64 MiB limit exceeded")
+            validate_vmhwm(value, data["variant"])
     if (not isinstance(cpus, list) or len(cpus) != workers or
             any(type(cpu) is not int or cpu < 0 for cpu in cpus) or cpus != sorted(set(cpus))):
         raise ValueError("invalid CPU metadata")
