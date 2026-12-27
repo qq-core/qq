@@ -266,7 +266,7 @@ ForJob<C>.run(lo,hi uint) uses mem sync { (f)(lo,hi,(&ctx) as const *C) }
 /// Parallel `[0, n)` loop over `p`.
 for_each<C>(p const *sync.Pool,n uint,ctx C,f fn(uint,uint,const *C)) uses sync:
  if n==0: return
- trust { jb=ForJob<C>{=ctx f}; sl=RangeSlot{w=&jb}; sync.par_for(p,n,_run_rwork,(&sl) as uint) }
+ jb=ForJob<C>{=ctx f};sl=RangeSlot{w=&jb};trust {sync.par_for(p,n,_run_rwork,(&sl) as uint)}
 struct MapJob<T,R>: src const []T, dst []R, old []mem.Uninit<R>, f fn(T) R
 /// Compute each result and swap the old slot out before any destructor runs on the caller thread.
 MapJob<T,R>.run(lo,hi uint) uses mem sync:
@@ -278,10 +278,10 @@ _map_owned<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
  old mem.Uninit<R>[16]; off=0
  while off<dst.len:
   rem=dst.len-off; n=if rem>16: 16 else: rem
-  trust { jb=MapJob<T,R>{src=src[off..off+n] dst=dst[off..off+n] old=old[..n] f}; sl=RangeSlot{w=&jb}; sync.par_for(p,n,_run_rwork,(&sl) as uint) }
+  if true {jb=MapJob<T,R>{src=src[off..off+n] dst=dst[off..off+n] old=old[..n] f};sl=RangeSlot{w=&jb}
+   trust {sync.par_for(p,n,_run_rwork,(&sl) as uint)}}
   for i..n: old[i].drop_live()
   off+=n
-
 /// Map a read-only source into an equally sized destination. Pass each input by value. Input elements must be copyable.
 map<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
  assert(src.len==dst.len)
@@ -289,7 +289,7 @@ map<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
  // Swap old values out before dropping so no slot is ever dropped in place before replacement.
  if R.has_close { _map_owned(p,src,dst,f); return }
  empty mem.Uninit<R>[0]
- trust { jb=MapJob<T,R>{=src dst old=empty[..] f}; sl=RangeSlot{w=&jb}; sync.par_for(p,src.len,_run_rwork,(&sl) as uint) }
+ jb=MapJob<T,R>{=src dst old=empty[..] f};sl=RangeSlot{w=&jb};trust {sync.par_for(p,src.len,_run_rwork,(&sl) as uint)}
 
 struct PadSlot: v uint, _p byte[56]
 
@@ -312,9 +312,9 @@ reduce<C>(p const *sync.Pool,n uint,ctx C,chunk_fn fn(uint,uint,const *C) uint,c
  if chunks>n: chunks=n
  if chunks<=1: return comb(init,chunk_fn(0,n,(&ctx) as const *C))
  slots PadSlot[64]
- trust { jb=RedJob<C>{q=n/chunks r=n%chunks =ctx f=chunk_fn slots=&slots[0]}; sl=RangeSlot{w=&jb}; sync.par_for(p,chunks,_run_rwork,(&sl) as uint) }
+ if true {jb=RedJob<C>{q=n/chunks r=n%chunks =ctx f=chunk_fn slots=&slots[0]};sl=RangeSlot{w=&jb}
+  trust {sync.par_for(p,chunks,_run_rwork,(&sl) as uint)}}
  acc=init; for c..chunks { acc=comb(acc,slots[c].v) }; acc
-
 // After publication the caller may move the handle. Notify through the stable worker state.
 struct JoinBox<A,R>: rc,state,waiter sync.Atomic, pool *sync.PoolState, f fn(A) R, arg mem.Uninit<A>, res mem.Uninit<R>, slot WorkSlot
 
