@@ -53,11 +53,15 @@ def check_shape(objdump, exe):
     raise AssertionError("mixed does not read the first overflow argument")
 
 
-def check_run(runner, exe):
+def check_run(runner, exe, target, release):
     good = subprocess.run([*runner, exe], capture_output=True, timeout=20)
     assert (good.returncode, good.stdout, good.stderr) == (0, EXPECTED, b""), good
     bad = subprocess.run([*runner, exe, "bounds"], capture_output=True, timeout=20)
-    assert (bad.returncode, bad.stdout, bad.stderr) == (1, b"", b"qq trap 0x05\n"), bad
+    trap = b"qq trap 0x05\n"
+    if target == LINUX and release:
+        site, = (i for i, row in enumerate(SOURCE.read_bytes().splitlines(), 1) if b"text[i]" in row)
+        trap = f"qq trap 0x05 (bounds) at {SOURCE.name}:{site}\n".encode()
+    assert (bad.returncode, bad.stdout, bad.stderr) == (1, b"", trap), bad
 
 
 def main():
@@ -85,7 +89,7 @@ def main():
                         data["artifact_sha256"]) == (target, release, True, sha256(exe.read_bytes()).hexdigest()), data
                 assert data["bounds_retained"] > 0, data
                 if runner is not None:
-                    check_run(runner, exe)
+                    check_run(runner, exe, target, release)
         exe = work / "mixed-debug"
         subprocess.run([compiler, "build", "-g", "-O3", "-t", LINUX, "--verify-output",
                         "-o", exe, SOURCE], check=True, timeout=30)
