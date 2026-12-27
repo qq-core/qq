@@ -74,6 +74,25 @@ _apply_slot_effect(sm *Sema, cfg const *Scfg, st *ScfgState, pid, arg_eid uint, 
    if do_close { scfg_close_effects.close_slot(cfg,st,tgt,sp,emit,out) }
    elif do_mut: st.invalidate_deps_on_except(tgt, exc, sp, inc_ar, if direct_write: pk else: NO)
 
+_mutate_fields(sm *Sema,st *ScfgState,fid,key,exc uint,sp ScfgSpan,cs const *ScfgFnSum) uses alloc:
+ sid=sm.fns[fid].recv
+ arena=(cs.reset_p&1)!=0
+ fields=cs.mut_self_fmask
+ while fields!=0:
+  i=ctz(fields)
+  fields&=fields-1
+  field=compose_field_key(key,i)
+  st.invalidate_deps_on_except(field,exc,sp,arena)
+  // A Vec or Buf pointer stays valid when its backing storage changes.
+  // Follow only this field's addresses, then invalidate loans of ptr.
+  if sid>=sm.structs.len||i>=sm.structs[sid].f_n: continue
+  ty=sm.sfields[sm.structs[sid].f_s+i].ty
+  if !sm.is_ptr(ty)||sm.vec_buf_elem(ty)==NO: continue
+  for j..st.deps.len:
+   d=st.deps[j]
+   if d.place==field&&dep_physical(d)&&(d.flags&1)!=0:
+    st.invalidate_deps_on_except(compose_field_key(d.target,0),field,sp,arena)
+
 _slot_lookup(sm *Sema, cfg const *Scfg, op ScfgOp, wanted uint, out_expr *uint) uint:
  *out_expr=NO
  if wanted==0 { *out_expr=call_receiver_expr(sm, op); return op.place }
@@ -338,8 +357,7 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
     ek=if recv_e!=NO: expr_place_key(sm, cfg.fn_id, recv_e) else: NO
     exc=if ek!=NO: ek else: place_key(cfg, op.place)
     if !has_rkeys { receiver_keys(sm, cfg, st, op, &rkeys); has_rkeys=true }
-    for ri..rkeys.len:
-     for fi..63 { if (cs.mut_self_fmask & (1<<fi))!=0: st.invalidate_deps_on_except(compose_field_key(rkeys[ri], fi), exc, op.span, inc_ar) }
+    for ri..rkeys.len: _mutate_fields(sm,st,efid,rkeys[ri],exc,op.span,&cs)
    elif (cs.close_p&1)==0 && scfg_reach.retained_table(sm,cfg,st,op,recv_e,place_key(cfg,op.place),true):
     k=place_key(cfg,op.place); st.invalidate_deps_on_except(k,k,op.span,inc_ar)
    else: _apply_slot_effect(sm, cfg, st, op.place, recv_e, op.span, (cs.mut_p & 1)!=0, (cs.close_p & 1)!=0, inc_ar, false, emit, out)

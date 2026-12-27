@@ -2,6 +2,7 @@
 use super::*;
 pub(super) use receiver::cell_reads;
 mod receiver;
+mod receiver_write;
 use receiver::{receiver_keys, slot_keys};
 mod reserved;
 pub(super) mod loans;
@@ -218,15 +219,13 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
     if mut_recv {
         let is_arena = !inc_ar && cs.close_p & 1 == 0 && (cs.is_arena || recv.is_some_and(|id| arena_ty(c, c.ty_of(id))));
         if !is_arena {
-            if direct_call_id(c, op.origin_expr).is_some() && cs.close_p & 1 == 0
+            if let Some(fid) = callee && cs.close_p & 1 == 0
                 && cs.mut_self_fmask != 0 && cs.mut_self_fmask & (1 << 63) == 0 {
                 let key = recv.map_or(u64::MAX, |id| expr_key(c, cfg, id, 0));
                 let except = if key == u64::MAX { place_key(cfg, op.place) } else { key };
                 let keys = receiver_key_cache.get_or_insert_with(|| receiver_keys(c, cfg, st, op));
                 for &key in keys.iter() {
-                    for i in 0..63 {
-                        if cs.mut_self_fmask & (1 << i) != 0 { st.inval_except(compose_field(key, i), except, op.span, inc_ar); }
-                    }
+                    receiver_write::mutate_fields(c, st, fid, key, except, op.span, &cs);
                 }
             } else if cs.close_p & 1 == 0 && recv.is_some_and(|id| reach::retained_table(c, cfg, st, op, id, place_key(cfg, op.place), true)) {
                 let k = place_key(cfg, op.place);
