@@ -225,3 +225,55 @@ test "a self loop moves arithmetic across loans but preserves reads, writes and 
      assert(write.op==VOLATILE_STORE&&write.slot==1&&write.value==port)
     drop=events[2*n]
     assert(got.value==old&&drop.op==DROP&&drop.slot==0&&drop.value==old)
+
+// The masks cannot replace the loop bounds. In the second loop the
+// product is reached at most once, even when the loop runs many times.
+const _BOUNDS=r"f(k,n uint) uint:
+ a=0
+ for i..n:
+  for j..k: a+=j*(k|1)+(i^(n&7))
+ a
+"
+const _COLD=r"f(k,n uint) uint:
+ a=0
+ for i..n:
+  if i==0: a+=i^(n*n)
+  else: a+=i*k
+ a
+"
+
+test "hoisting a cheap expression cannot retire a loop bound still in use":
+ for src in [_BOUNDS,_COLD]:
+  use m=_lower(src)
+  local=mir_opt.optimize(&m) else {assert(false);return}
+  use moved=_opt(&local)
+  o=mir_opt.optimize(&moved) else {assert(false);return}
+  assert(o.blocks[1].params<=local.blocks[1].params)
+  for regs in [4,8]:
+   before=mir_alloc.allocate(&local,regs) else {assert(false);return}
+   after=mir_alloc.allocate(&o,regs) else {assert(false);return}
+   assert(after.slots<=before.slots)
+  for n in [0,1,5]:
+   want=0
+   for i..n:
+    if src==_BOUNDS:
+     for j..3: want+=3*j+(i^(n&7))
+    else: want+=if i==0: n*n else: i*3
+   _pair(&m,&o,[3,n],want)
+
+test "overlapping masks can retire their input without raising peak pressure":
+ use m=_lower("f(k,n uint) uint:\n a=0\n for i..n: a+=(k|1)^(i*(k&7))\n a\n")
+ local=mir_opt.optimize(&m) else {assert(false);return}
+ use moved=_opt(&local)
+ o=mir_opt.optimize(&moved) else {assert(false);return}
+ for op in [ast.BO_AND,ast.BO_OR]:
+  assert(_count(&local,op,1)==1&&_count(&o,op,0,1)==1)
+ for regs in [0,2,4,8]:
+  before=mir_alloc.allocate(&local,regs) else {assert(false);return}
+  after=mir_alloc.allocate(&o,regs) else {assert(false);return}
+  assert(after.slots<=before.slots)
+ for k in [0,12,~0]:
+  for n in [0,1,9]:
+   want=0
+   for i..n: want+=(k|1)^(i*(k&7))
+   _pair(&m,&o,[k,n],want)

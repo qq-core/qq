@@ -1,6 +1,6 @@
 /// Move total integer expressions into a loop's unique preheader.
 /// Every intervening block receives the result as a new parameter.
-import mir_ir.*;import mir_replay;import std/vec
+import ast;import mir_ir.*;import mir_replay;import std/vec
 
 // Incoming edges are linked by (source * 2 + arm) plus one, in reverse
 // block order. The first predecessor tells us if there is any back edge.
@@ -48,8 +48,8 @@ _Graph.collect(m const *Mir,h uint) ?uint uses alloc:
  pre
 
 struct _Value:
- origin,users uint
- keep,lift,erase bool
+ origin,users,last uint
+ lift,erase,pinned bool
 
 struct _Link: id,next uint
 struct _Analysis:
@@ -102,21 +102,25 @@ _Analysis.total(v Inst) bool:
 
 // An expression only needs a parameter if a remaining instruction or
 // exit reads it. Literals are cheaper to rematerialize than to transport.
-_Analysis.roots(m const *Mir,b Block) uses alloc:
+_Analysis.roots(m const *Mir,b Block,g const *_Graph) uses alloc:
  for id in b.first+b.params..b.end:
   if values[id].erase: continue
   v=m.code[id]
   if total(v) {values[id].origin=id+1;continue}
   n=arity(v.op)
-  if n>0: values[v.x].keep=true
-  if n>1: values[v.y].keep=true
+  if n>0: values[v.x].last=id
+  if n>1: values[v.y].last=id
  t=b.term
- if t.kind!=JUMP: values[t.value].keep=true
+ if t.kind!=JUMP: values[t.value].last=b.end
  for arm..edges(t):
   e=edge_at(t,arm)
-  for j..e.count: values[m.args[e.first+j]].keep=true
+  local=g.seen[e.target]==g.members[0]
+  for j..e.count:
+   arg=m.args[e.first+j]
+   if local&&m.code[arg].op==PARAM&&known(m.blocks[e.target].first+j): continue
+   values[arg].last=b.end
  for id in b.first+b.params..b.end:
-  if values[id].keep&&known(id)&&m.code[id].op!=LIT:
+  if values[id].last!=0&&known(id)&&m.code[id].op!=LIT:
    values[id].lift=true;work.push(id)
 
 struct _Motion: id uint,v Inst
@@ -130,32 +134,70 @@ _Schedule.close() uses alloc {blocks.close();code.close();copies.close()}
 
 // Mark the operands needed in the preheader. Local use order is already
 // topological. A literal may be needed both here and inside the loop.
-_Analysis.move_block(m const *Mir,s *_Schedule,b Block) uses alloc:
+_Analysis.cost(m const *Mir,b Block,hot bool) uint:
+ cost=0
  first=b.first+b.params
  id=b.end
  while id>first:
   id--
   if !values[id].lift: continue
   v=m.code[id]
-  if v.op!=LIT: values[v.x].lift=true
+  if v.op==LIT: continue
+  cost+=if hot&&v.op==ast.BO_MUL: 2 else: 1
+  values[v.x].lift=true
   if binary(v.op): values[v.y].lift=true
- for i in first..b.end:
+ // Discount one operation outside headers and latches. A branch
+ // can skip the block on most iterations.
+ if hot||cost==0: cost else: cost-1
+
+_Analysis.move_block(m const *Mir,s *_Schedule,b Block) uses alloc:
+ for i in b.first+b.params..b.end:
   if !known(i): continue
   v=m.code[i]
-  if v.op!=LIT||!values[i].keep: values[i].erase=true
+  if v.op!=LIT||values[i].last==0: values[i].erase=true
   if !values[i].lift: continue
   if v.op!=LIT: v.x=values[v.x].origin-1
   if binary(v.op): v.y=values[v.y].origin-1
   s.code.push(_Motion{id=i =v})
+
+// An input used exclusively by lifted operations and their internal
+// copies can disappear during compaction. Charge the new live-ins
+// against distinct inputs retired, even when branches permute copies.
+_Analysis.profitable(m const *Mir,g const *_Graph) bool:
+ saved=0;count=0
+ h=g.members[0]
+ for bi in g.members:
+  b=m.blocks[bi]
+  // Give multiplies extra weight on the header or a latch, including
+  // a nested latch. A conditional arm may execute only once.
+  saved+=cost(m,b,bi==h||(b.term.kind==JUMP&&b.term.yes.target<=bi))
+  for id in b.first..b.first+b.params:
+   if known(id)&&values[id].last!=0: values[values[id].origin-1].pinned=true
+ for bi in g.members:
+  b=m.blocks[bi]
+  for id in b.first..b.first+b.params:
+   if !known(id)||!values[id].lift: continue
+   src=values[id].origin-1
+   if !values[src].pinned {count++;values[src].pinned=true}
+ // When pressure can grow, require at least two units of work per
+ // result. A load on each trip can erase the gain of a cheap operation.
+ if count>=work.len||saved>=2*work.len: return true
+ // If the inputs die and every result was already live together in
+ // one block, carrying them need not raise the peak there.
+ if count==0: return false
+ first_end=ABSENT;last_def=0
+ for id in work:
+  first_end min=values[id].last;last_def max=id
+ last_def<first_end
 
 _Analysis.plan(m const *Mir,g const *_Graph,pre uint,s *_Schedule) uses alloc:
  solve(m,g,pre)
  params=0
  for bi in g.members:
   b=m.blocks[bi]
-  roots(m,b);params+=b.params
+  roots(m,b,g);params+=b.params
  // Limit the new parameters to at most the original count in this loop.
- if work.len==0||work.len>params/g.members.len {work.clear();return}
+ if work.len==0||work.len>params/g.members.len||!profitable(m,g) {work.clear();return}
  s.blocks[pre].first=s.code.len
  for bi in g.members:
   move_block(m,s,m.blocks[bi])
