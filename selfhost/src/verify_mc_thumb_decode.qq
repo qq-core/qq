@@ -214,6 +214,10 @@ extended(h,k uint) ThumbOp:
    link=if rt==14: 0 elif rd==14: 4 else: none
    return _step(0,off,8,!load,link,load&&(rt==14||rd==14))
   return if load&&(rt==14||rd==14): _next_lr() else: _next()
+ // LDMIA and STMIA without writeback, as used for record copies.
+ if (h & 0xfff0) in 0xe880,0xe890:
+  if !_gpr(rn)||popcnt(k)<2||(k & 0xa000)!=0: return ThumbOp{}
+  return if (h & 0x10)!=0&&(k & 0x4000)!=0: _next_lr() else: _next()
  if h==0xe92d||h==0xe8bd: return _stack_multiple(h,k)
  if (h & 0xfe00)==0xf800: return _load_store(h,k)
  ThumbOp{}

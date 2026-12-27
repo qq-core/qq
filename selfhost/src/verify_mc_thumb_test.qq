@@ -82,6 +82,15 @@ test "Thumb LDM can load its base register":
   assert(op.kind==TH_NEXT&&op.arg==0&&op.stack_bytes==0&&!op.lr_write)
  for h in [0xc678,0xce00,0xc600]: assert(narrow(h).kind==TH_BAD)
 
+test "Thumb wide record copies preserve SP and track LR loads":
+ for pair in [[0xe898,0x126a],[0xe884,0x126a],[0xe884,0x406a]]:
+  op=extended(pair[0],pair[1])
+  assert(op.kind==TH_NEXT&&op.arg==0&&op.stack_bytes==0&&!op.lr_write)
+ assert(extended(0xe898,0x406a).lr_write)
+ for pair in [[0xe89d,0x126a],[0xe89f,0x126a],[0xe898,0x326a],[0xe898,0x926a],
+  [0xe898,0x1000],[0xe8b8,0x126a],[0xe8a4,0x126a]]:
+  assert(extended(pair[0],pair[1]).kind==TH_BAD)
+
 test "Thumb writeback uses pre-instruction SP and admits only canonical stack forms":
  push=narrow(0xb510)
  assert(push.kind==TH_NEXT&&push.arg==8&&push.stack_off==-8&&push.stack_link==4&&push.stack_store)
