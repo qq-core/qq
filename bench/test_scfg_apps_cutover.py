@@ -12,12 +12,11 @@ from safety_cfg_cutover import check_report, function_coverage, global_coverage,
 ROOT = Path(__file__).resolve().parents[1]
 
 # Remove each entry as its imported module or caller becomes clean. Other files must pass.
-CSV = {"csv": {"E130": 1}}
 APPS = {
     "hash/hash": {},
     "http/http": {},
     "reports/reports": {},
-    "data/data": CSV,
+    "data/data": {},
     "rg/search": {},
 }
 

@@ -4,17 +4,16 @@ from argparse import ArgumentParser
 from pathlib import Path
 import tempfile
 
-from test_scfg_apps_cutover import CSV, ROOT, arguments, check_apps, check_pair
+from test_scfg_apps_cutover import ROOT, arguments, check_apps, check_pair
 
 MOCK = {"_mock_hooks": {"E122": 1}}
 # A standalone source can also check instantiated functions in its imports.
 PENDING = {
     **dict.fromkeys(("_mock_hooks", "mock"), MOCK),
-    "csv": CSV,
 }
 REQUIRED_CLEAN = {
-    "_http_head", "_sync_pool_wait_test", "_tls_trust", "bufio", "channel", "collections", "cookies", "h2", "h2_hdr",
-    "http", "http_frame", "http_host", "http_tls", "http_wire", "kv", "multipart", "owned_map", "owned_set", "par",
+    "_http_head", "_sync_pool_wait_test", "_tls_trust", "bufio", "channel", "collections", "cookies", "csv", "h2",
+    "h2_hdr", "http", "http_frame", "http_host", "http_tls", "http_wire", "kv", "multipart", "owned_map", "owned_set", "par",
     "serde", "tls_io", "tls_net", "toml", "toml_scalar", "url", "ws", "ws_io", "ws_session", "ws_wire",
 }
 DECLARATIONS_ONLY = {"_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}
