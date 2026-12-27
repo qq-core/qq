@@ -98,6 +98,10 @@ def check_imports(binaries, sdk):
         "lower_loop", "lower_util", "read", "temp_receiver", "temps",
         "ptr_index", "slot_load", "slots", "storage", "store_order",
         "call_util", "capture", "captured_close", "reach",
+        "alias_proof", "alias_write", "assign", "byte_sink", "call_loans", "close_effects",
+        "drop_effects", "drop_mut", "format", "lower", "partial", "projection_cleanup",
+        "ptr_copy", "rel", "replacement", "reservation", "reserved", "send_diagnostic",
+        "solve", "state", "string_fields", "sum_replace", "sum_storage", "table",
     )
     clean = tuple(source / f"scfg_{name}.qq" for name in names)
     count, _ = check_pair(binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean)
