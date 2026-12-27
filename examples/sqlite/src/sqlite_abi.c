@@ -6,14 +6,39 @@
 // Byte addresses cross the qq boundary as integers. Handle pointers keep their C tags.
 _Static_assert(sizeof(uintptr_t) <= sizeof(uint64_t), "SQLite byte address width");
 
-int32_t qq_sqlite_open(uint64_t path, sqlite3 **out, int32_t flags) {
-    return sqlite3_open_v2((const char *)(uintptr_t)path, out, flags, NULL);
+// SQLite applies these process-wide settings during preparation.
+static int qq_sqlite_authorize(void *unused, int action, const char *name, const char *arg,
+                               const char *schema, const char *origin) {
+    (void)unused;
+    (void)schema;
+    (void)origin;
+    if (action == SQLITE_PRAGMA && name && arg &&
+        (sqlite3_stricmp(name, "temp_store_directory") == 0 ||
+         sqlite3_stricmp(name, "data_store_directory") == 0 ||
+         sqlite3_stricmp(name, "soft_heap_limit") == 0 ||
+         sqlite3_stricmp(name, "hard_heap_limit") == 0)) {
+        return SQLITE_DENY;
+    }
+    return SQLITE_OK;
 }
 
+int32_t qq_sqlite_open(uint64_t path, sqlite3 **out, int32_t flags) {
+    int rc = sqlite3_open_v2((const char *)(uintptr_t)path, out, flags, NULL);
+    if (rc != SQLITE_OK) {
+        return rc;
+    }
+    return sqlite3_set_authorizer(*out, qq_sqlite_authorize, NULL);
+}
+
+// Return the byte count, -1 for a prepare error or -2 for a policy denial.
 int32_t qq_sqlite_prepare(sqlite3 *db, uint64_t address, int32_t size, sqlite3_stmt **out) {
     const char *sql = (const char *)(uintptr_t)address;
     const char *tail = NULL;
-    if (sqlite3_prepare_v2(db, sql, size, out, &tail) != SQLITE_OK || tail == NULL) {
+    int rc = sqlite3_prepare_v2(db, sql, size, out, &tail);
+    if (rc == SQLITE_AUTH) {
+        return -2;
+    }
+    if (rc != SQLITE_OK || tail == NULL) {
         return -1;
     }
     return (int32_t)(tail - sql);

@@ -45,6 +45,23 @@ _control(sql str) bool uses alloc io:
  sqlite.transaction(_PATH,writes) !wrong_mode: return true !_: return false
  false
 
+_process_pragma(name,value str) bool uses alloc io:
+ use getter=f"PRAGMA {name}"
+ read=sqlite.Command{sql=getter.as_str()}
+ // Some SQLite builds omit individual pragmas.
+ before=sqlite.query(_PATH,read) !wrong_mode: return true !_: return false
+ defer: before.close()
+ for i..2:
+  use setter=if i==0: f"PRAGMA main.{name}={value}" else: f"PRAGMA {name}({value})"
+  if i==0:
+   if _reject(setter.as_str())!="wrong_mode": return false
+  elif !_control(setter.as_str()): return false
+  after=sqlite.query(_PATH,read) !_: return false
+  defer: after.close()
+  if after.len()!=before.len()||after.text(0,0)!=before.text(0,0): return false
+  if after.integer(0,0)!=before.integer(0,0): return false
+ true
+
 _deferred() bool uses alloc io:
  writes=[
   sqlite.Command{sql="UPDATE qq_item SET amount=13"},
@@ -197,6 +214,13 @@ main() i32 uses alloc io:
  if mode.len()!=1||mode.text(0,0)==none: return 38
  if !_control("/* blocked before prepare */ ATTACH DATABASE 'attached.sqlite' AS aux")||!_control("DETACH DATABASE main"): return 30
  if !_control("\xef\xbb\xbfATTACH DATABASE 'attached.sqlite' AS aux"): return 31
+ if !_process_pragma("TeMp_StOrE_DiReCtOrY","'.'")||!_process_pragma("data_store_directory","'.'"): return 47
+ // A distinct test value that exceeds the memory this isolated client needs.
+ if !_process_pragma("soft_heap_limit","1099511627776"): return 48
+ if !_process_pragma("hard_heap_limit","1099511627776"): return 49
+ info=sqlite.query(_PATH,sqlite.Command{sql="PRAGMA table_info(qq_item)"}) !_: return 50
+ defer: info.close()
+ if info.len()!=2||info.text(0,1)!="name"||info.text(1,1)!="amount": return 51
  0
 '''
 

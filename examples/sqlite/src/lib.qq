@@ -8,6 +8,7 @@ import std/vec
 enum Param: null,integer(i64),text(str),real(f64),blob(const []byte)
 
 /// One SQL statement with arguments in SQLite parameter index order.
+/// Directory and heap limit PRAGMA setters fail with wrong_mode.
 struct Command: sql str,args const []Param
 
 type _OpenOrPrepare=bad_path|open_failed|bad_sql|prepare_failed
@@ -77,6 +78,7 @@ const _READONLY=1
 const _READWRITE=2
 const _CREATE=4
 const _MAX_I32=2_147_483_647
+const _PREPARE_DENIED=-2
 
 pkg extern struct sqlite3
 pkg extern struct sqlite3_stmt
@@ -124,6 +126,7 @@ _compile(db *sqlite3,addr,n uint) (*sqlite3_stmt,uint)!Error uses io mem:
  end=trust {_prepare(db,addr,n as i32,&stmt)}
  if end<0||stmt==(0 as *sqlite3_stmt):
   if stmt!=(0 as *sqlite3_stmt): _=_finalize(stmt)
+  if end==_PREPARE_DENIED: fail wrong_mode
   fail prepare_failed
  (stmt,end as uint)
 
