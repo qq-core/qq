@@ -179,20 +179,32 @@ impl Scan<'_> {
             | Expr::AddrOf(base)
             | Expr::Deref(base)
             | Expr::Try(base) => self.expr(*base, false, depth),
-            Expr::Index { base, idx, .. } | Expr::Coalesce { lhs: base, rhs: idx } => {
+            // Bounds are evaluated by value even when the indexed place is borrowed or written.
+            Expr::Index { base, idx, .. } => {
                 self.expr(*base, false, depth);
-                self.expr(*idx, false, depth);
+                self.expr(*idx, true, depth);
+            }
+            Expr::Coalesce { lhs, rhs } => {
+                self.expr(*lhs, false, depth);
+                self.expr(*rhs, false, depth);
             }
             Expr::Slice { base, start, end } => {
                 self.expr(*base, false, depth);
                 for value in [*start, *end].into_iter().flatten() {
-                    self.expr(value, false, depth);
+                    self.expr(value, true, depth);
                 }
             }
             Expr::Call { callee, args, .. } => {
                 self.expr(*callee, false, depth);
-                for a in args {
-                    self.expr(a.value, false, depth);
+                let sig = match self.c.expr_res.get(callee) {
+                    Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) => self.c.fns.get(f.0 as usize),
+                    _ => None,
+                };
+                let order = self.c.call_arg_order.get(&id);
+                for (i, a) in args.iter().enumerate() {
+                    let pi = order.and_then(|o| o.get(i)).copied().unwrap_or(i);
+                    let copied = sig.and_then(|f| f.params.get(pi)).is_some_and(|p| scalar(self.c, p.1));
+                    self.expr(a.value, copied, depth);
                 }
             }
             Expr::StructLit { fields, .. } => {
@@ -255,12 +267,13 @@ impl Scan<'_> {
                     let discard =
                         *op == AssignOp::Set && matches!(arena.get_expr(*target).0, Expr::Ident(n) if n == "_");
                     self.expr(*target, false, depth);
-                    self.expr(*value, discard, depth);
+                    self.expr(*value, discard || scalar(self.c, self.c.ty_of(*target)), depth);
                 }
                 Stmt::IncDec { target, .. } => self.expr(*target, false, depth),
                 Stmt::DeclVar { name, value, .. } => {
                     if let Some(value) = value {
-                        self.expr(*value, false, depth);
+                        let copied = self.c.stmt_var_ty.get(&sid).is_some_and(|&ty| scalar(self.c, ty));
+                        self.expr(*value, copied, depth);
                     }
                     self.block_name(name);
                 }
@@ -328,8 +341,8 @@ impl Scan<'_> {
                         break;
                     }
                     self.block_name(var);
-                    self.expr(*start, false, depth);
-                    self.expr(*end, false, depth);
+                    self.expr(*start, true, depth);
+                    self.expr(*end, true, depth);
                     if let Some(filter) = filter {
                         self.expr(*filter, true, depth);
                     }

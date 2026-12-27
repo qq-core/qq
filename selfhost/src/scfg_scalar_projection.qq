@@ -67,13 +67,19 @@ _expr(w *Scan,eid uint,observe bool,depth uint):
   if k==EK_IN: _expr(w,e.a,all,next)
   for i..n: _expr(w,sm.ctx.ids[s+i],all,next)
  elif k in EK_FIELD,EK_GENERIC_REF,EK_ADDROF,EK_DEREF,EK_TRY: _expr(w,e.a,false,next)
+ // Bounds are evaluated by value even when the indexed place is borrowed or written.
  elif k in EK_INDEX,EK_COALESCE:
-  _expr(w,e.a,false,next);_expr(w,e.b,false,next)
+  _expr(w,e.a,false,next);_expr(w,e.b,k==EK_INDEX,next)
  elif k==EK_SLICE:
-  _expr(w,e.a,false,next);_expr(w,e.b,false,next);_expr(w,e.c,false,next)
+  _expr(w,e.a,false,next);_expr(w,e.b,true,next);_expr(w,e.c,true,next)
  elif k==EK_CALL:
+  if e.a>=sm.einfo.len {w.unsupported=true;return}
   _expr(w,e.a,false,next)
-  for i..e.ival: _expr(w,sm.ctx.cargs[e.d+i].val,false,next)
+  ce=sm.einfo[e.a];direct=(ce.rk in RK_FN,RK_METHOD)&&ce.r1<sm.fns.len
+  for i..e.ival:
+   pi=sm.arg_slot(ei.ord_s,ei.ord_n,i)
+   copied=direct&&pi<sm.fns[ce.r1].par_n&&_scalar(sm,sm.fparams[sm.fns[ce.r1].par_s+pi].ty)
+   _expr(w,sm.ctx.cargs[e.d+i].val,copied,next)
  elif k==EK_STRUCT:
   for i..e.c: _expr(w,sm.ctx.lfields[e.b+i].val,false,next)
  elif k in EK_ARRAY,EK_FSTR:
@@ -103,10 +109,11 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint):
   if k==SK_EXPR: _expr(w,st.a,observe,next)
   elif k==SK_ASSIGN:
    ex=sm.ctx.exprs[st.a];discard=st.b==AO_SET&&ex.kind==EK_IDENT&&ex.s=="_"
-   _expr(w,st.a,false,next);_expr(w,st.c,discard,next)
+   _expr(w,st.a,false,next);_expr(w,st.c,discard||_expr_scalar(sm,st.a),next)
   elif k==SK_INCDEC: _expr(w,st.a,false,next)
   elif k in SK_DECL,SK_USE:
-   _expr(w,if k==SK_DECL: st.b else: st.a,false,next)
+   copied=k==SK_DECL&&sid<sm.sinfo.len&&_scalar(sm,sm.sinfo[sid].var_ty)
+   _expr(w,if k==SK_DECL: st.b else: st.a,copied,next)
    _block_name(w,st.s)
   elif k==SK_RETURN: _expr(w,st.a,_scalar(sm,w.ret),next)
   elif k==SK_FAIL: _expr(w,st.a,false,next)
@@ -121,7 +128,7 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint):
   elif k==SK_FOR_RANGE:
    if st.f!=0 {w.unsupported=true;return}
    _block_name(w,st.s)
-   _expr(w,st.a,false,next);_expr(w,st.b,false,next);_expr(w,st.filter as uint,true,next)
+   _expr(w,st.a,true,next);_expr(w,st.b,true,next);_expr(w,st.filter as uint,true,next)
    _block(w,st.c,st.d,true,next)
   elif !(k in SK_BREAK,SK_CONT): w.unsupported=true
 

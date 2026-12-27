@@ -43,6 +43,26 @@ stamp(dst bytes,v Wrap) uint:
  v.view.n+v.tag
 """ + values + " w=Wrap{r,1}\n stamp(dst,w)\n", False
 
+    operands = prelude + """pick(n uint,w View) uint: n+w.data.len
+load(p const *uint) uint: *p
+stamp(dst bytes,v,w View) uint:
+ dst[0]=65
+ """
+    for name, body, conflict in (
+        ("index", "dst[v.n+1]=0\n w.data[v.n] as uint", False),
+        ("slice", "dst[v.n..v.n+1].len", False),
+        ("range", "for i in v.n..v.n+2: dst[i]=0\n 0", False),
+        ("named", "pick(w=w,n=v.n)", False),
+        ("local", "i uint=v.n\n j=v.n+i\n dst[0]=v.n as byte\n j", False),
+        ("indexed_view", "v.data[v.n] as uint", True),
+        ("bound_view", "dst[..v.data.len].len", True),
+        ("range_view", "for i..v.data.len: dst[i]=0\n v.n", True),
+        ("forward", "pick(w=v,n=v.n)", True),
+        ("address", "load(&v.n)", True),
+        ("stored_view", "i=v.data.len\n i+v.n", True),
+    ):
+        yield "projection_operand_" + name, operands + body + "\n" + values + " stamp(dst,r,safe)\n", conflict
+
     yield "projection_pointer", """struct Item: n uint
 struct View: ptr *Item,n uint
 stamp(dst *Item,v View) uint:
