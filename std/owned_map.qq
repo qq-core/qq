@@ -135,7 +135,8 @@ OwnedStrMap<V>.iter() Iter<V>: Iter<V>{_m=self _i=0}
 OwnedStrMap<V>.into_iter() IntoIter<V>:
  for i.._groups.len: _groups[i].ctrl = 0
  _dead = 0; _fill = 0
- IntoIter<V>{_pool=_pool.take() _ents=_ents.into_iter()}
+ p=_pool.take()
+ IntoIter<V>{_pool=p _ents=_ents.into_iter()}
 
 /// Moves all live `(str.Buf, V)` entries into a `Vec<(str.Buf, V)>` and empties the map.
 OwnedStrMap<V>.into_entries() vec.Vec<(str.Buf, V)> uses alloc:
@@ -469,6 +470,12 @@ test "OwnedStrMap into_iter, into_entries, and clone":
  bm.set("x", str.buf_from("1")); bm.set("y", str.buf_from("2")); bm.set("z", str.buf_from("3"))
  for k, v in bm.into_iter() { _ = k; _ = v; break }
  assert(bm.is_empty())
+ b=str.buf_from("borrowed")
+ views=new<str>()
+ views.set("key_from_the_pool",b.as_str())
+ seen=0
+ for k,v in views.into_iter() {assert(k.as_str()=="key_from_the_pool"&&v=="borrowed");seen++}
+ assert(seen==1&&views.is_empty())
 
 test "OwnedStrMap get_or_put_with and retain":
  m = new<uint>(); calls = 0
