@@ -5,45 +5,49 @@ import ast;import mir_ir.*;import mir_replay;import std/vec
 // Incoming edges are linked by (source * 2 + arm) plus one, in reverse
 // block order. The first predecessor tells us if there is any back edge.
 struct _Graph:
- pred,prev,seen,members Vec<uint>
- budget uint
+ rows []uint
+ prev,seen,members,count,budget uint
 
-_Graph.close() uses alloc {pred.close();prev.close();seen.close();members.close()}
-
-_graph(m const *Mir) _Graph uses alloc:
+_Graph.build(m const *Mir):
  n=m.blocks.len
- g=_Graph{pred=vec.zeros<uint>(n) prev=vec.zeros<uint>(2*n) seen=vec.zeros<uint>(n)}
+ prev=n;seen=3*n;members=4*n
  for i,b in m.blocks:
   for arm..edges(b.term):
-   e=edge_at(b.term,arm);at=2*i+arm
-   g.prev[at]=g.pred[e.target];g.pred[e.target]=at+1
+   target=edge_at(b.term,arm).target;at=2*i+arm
+   rows[prev+at]=rows[target];rows[target]=at+1
  // Fund four full scans. Charge each block, instruction and incoming
  // edge, plus arguments at both ends, including exits from a cycle.
- g.budget=4*(3*n+2*m.args.len+m.code.len)
- g
+ budget=4*(3*n+2*m.args.len+m.code.len)
+
+_Graph.push(id,h uint):
+ rows[members+count]=id;count++;rows[seen+id]=h
+
+_Graph.member(i uint) uint: rows[members+i]
+_Graph.mark(id uint) uint: rows[seen+id]
+_Graph.prior(k uint) uint: rows[prev+k]
 
 // Walk backwards from every latch, stopping only at the header. Any
 // other outside entry would bypass the definitions in the preheader.
-_Graph.collect(m const *Mir,h uint) ?uint uses alloc:
- if pred[h]<=2*h: return none
+_Graph.collect(m const *Mir,h uint) ?uint:
+ if rows[h]<=2*h: return none
  pre=ABSENT
- members.clear();members.push(h);seen[h]=h
+ count=0;push(h,h)
  at=0
- while at<members.len:
-  bi=members[at];at++
+ while at<count:
+  bi=member(at);at++
   b=m.blocks[bi];cost=1+b.end-b.first+b.term.yes.count+b.term.no.count
   if cost>budget {budget=0;return none}
   budget-=cost
-  link=pred[bi]
+  link=rows[bi]
   while link!=0:
-   k=link-1;from=k>>1;t=m.blocks[from].term;link=prev[k]
-   e=edge_at(t,k&1)
+   k=link-1;from=k>>1;arm=k&1;t=m.blocks[from].term;link=prior(k)
+   e=edge_at(t,arm)
    if e.count>=budget {budget=0;return none}
    budget-=1+e.count
    if from<h:
     if bi!=h||pre!=ABSENT||t.kind!=JUMP: return none
     pre=from
-   elif seen[from]!=h {seen[from]=h;members.push(from)}
+   elif mark(from)!=h: push(from,h)
  if pre==ABSENT: return none
  pre
 
@@ -69,17 +73,20 @@ _Analysis.merge(id,source uint) uses alloc:
 
 _Analysis.solve(m const *Mir,g const *_Graph,pre uint) uses alloc:
  uses_of.clear()
- if values.len==0: values.grow_fill(m.code.len,_Value{})
+ if values.len==0:
+  drop_val(&values)
+  values=vec.filled<_Value>(m.code.len,_Value{})
  else:
-  for bi in g.members:
-   b=m.blocks[bi]
+  for j..g.count:
+   b=m.blocks[g.member(j)]
    for id in b.first..b.end: values[id]=_Value{erase=values[id].erase}
- for bi in g.members:
+ for i..g.count:
+  bi=g.member(i)
   b=m.blocks[bi]
-  link=g.pred[bi]
+  link=g.rows[bi]
   while link!=0:
-   k=link-1;from=k>>1;link=g.prev[k]
-   e=edge_at(m.blocks[from].term,k&1)
+   k=link-1;from=k>>1;arm=k&1;link=g.prior(k)
+   e=edge_at(m.blocks[from].term,arm)
    for j..e.count:
     id=b.first+j;arg=m.args[e.first+j]
     if from==pre: merge(id,arg+1)
@@ -116,7 +123,7 @@ _Analysis.roots(m const *Mir,b Block,g const *_Graph) uses alloc:
  if t.kind!=JUMP: values[t.value].last=b.end
  for arm..edges(t):
   e=edge_at(t,arm)
-  local=g.seen[e.target]==g.members[0]
+  local=g.mark(e.target)==g.member(0)
   for j..e.count:
    arg=m.args[e.first+j]
    if local&&m.code[arg].op==PARAM&&known(m.blocks[e.target].first+j): continue
@@ -167,16 +174,17 @@ _Analysis.move_block(m const *Mir,s *_Schedule,b Block) uses alloc:
 // against distinct inputs retired, even when branches permute copies.
 _Analysis.profitable(m const *Mir,g const *_Graph) bool:
  saved=0;count=0
- h=g.members[0]
- for bi in g.members:
+ h=g.member(0)
+ for j..g.count:
+  bi=g.member(j)
   b=m.blocks[bi]
   // Give multiplies extra weight on the header or a latch, including
   // a nested latch. A conditional arm may execute only once.
   saved+=cost(m,b,bi==h||(b.term.kind==JUMP&&b.term.yes.target<=bi))
   for id in b.first..b.first+b.params:
    if known(id)&&values[id].last!=0: values[values[id].origin-1].pinned=true
- for bi in g.members:
-  b=m.blocks[bi]
+ for j..g.count:
+  b=m.blocks[g.member(j)]
   for id in b.first..b.first+b.params:
    if !known(id)||!values[id].lift: continue
    src=values[id].origin-1
@@ -195,14 +203,17 @@ _Analysis.profitable(m const *Mir,g const *_Graph) bool:
 _Analysis.plan(m const *Mir,g const *_Graph,pre uint,s *_Schedule) uses alloc:
  solve(m,g,pre)
  params=0
- for bi in g.members:
-  b=m.blocks[bi]
+ for j..g.count:
+  b=m.blocks[g.member(j)]
   roots(m,b,g);params+=b.params
  // Limit the new parameters to at most the original count in this loop.
- if work.len==0||work.len>params/g.members.len||!profitable(m,g) {work.clear();return}
- s.blocks.grow_fill(m.blocks.len,_Layout{})
+ if work.len==0||work.len>params/g.count||!profitable(m,g) {work.clear();return}
+ if s.blocks.len==0:
+  drop_val(&s.blocks)
+  s.blocks=vec.filled<_Layout>(m.blocks.len,_Layout{})
  s.blocks[pre].first=s.code.len
- for bi in g.members:
+ for j..g.count:
+  bi=g.member(j)
   move_block(m,s,m.blocks[bi])
   for id in work:
    s.copies.push(_Link{=id next=s.blocks[bi].carry})
@@ -268,10 +279,15 @@ _candidate(m const *Mir) bool:
 // would invalidate a range or guard witness at a remaining instruction.
 pkg transform(m const *Mir) ?Mir uses alloc:
  if !_candidate(m): return none
- use g=_graph(m)
- use a=_Analysis{values=vec.with_cap<_Value>(m.code.len)}
- use s=_Schedule{blocks=vec.with_cap<_Layout>(m.blocks.len)}
- for h in 1..m.blocks.len:
+ n=m.blocks.len
+ // The registered rotation uses four blocks. Keep its graph on the stack.
+ small uint[20]
+ use large=if n>4: vec.zeros<uint>(5*n) else: vec.new<uint>()
+ rows=if n<=4: small[..5*n] else: large[..]
+ g=_Graph{=rows};g.build(m)
+ use a=_Analysis{}
+ use s=_Schedule{}
+ for h in 1..n:
   if g.budget==0: break
   if pre=g.collect(m,h): a.plan(m,&g,pre,&s)
  if s.code.len==0: return none
