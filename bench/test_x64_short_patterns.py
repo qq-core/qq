@@ -65,6 +65,53 @@ def fixture():
     return program, sorted(inputs), expected
 
 
+def check_slices(args, runner, directory):
+    src, exe = directory / "slice.qq", directory / "slice"
+    src.write_text("""\
+same(s str,i uint) bool: s[i..i+5]=="abcde"
+different(s str,i uint) bool: "abcde"!=s[i..5+i]
+longer(s str,i uint) bool: s[i..i+16]=="abcdefghijklmnop"
+once(s str,n *uint) str:
+ *n+=1
+ s
+const KEY str="hello-there!"
+main() uses io:
+ s=arg(1)
+ count=0
+ assert(((once(s,&count)==KEY)==(s==KEY))&&count==1)
+ assert(((KEY!=once(s,&count))==(KEY!=s))&&count==2)
+ assert(once("abc\\xffz",&count)=="abc\\xffz")
+ assert(count==3)
+ i=if s=="wrap": ~0 else: arg(2).len
+ f fn(str,uint) bool=same
+ print_u(f(s,i) as uint)
+ if different(s,i): print_u(2)
+ if s.len==18:
+  g fn(str,uint) bool=longer
+  print_u(g(s,i) as uint)
+  print_u(("abcdefghijklmnopq"==s[i..i+17]) as uint)
+""", encoding="utf-8")
+    subprocess.run([args.qq, "build", "-t", TARGET, "--release", "--profile", "--verify-output", "-o", exe, src],
+                   check=True, timeout=60)
+    for key, expected in (
+            (b"hello-there!", b"0\n2\n"), (b"xabcde", b"1\n"),
+            (b"xabcd!", b"0\n2\n"), (b"xxbcde", b"0\n2\n")):
+        assert subprocess.check_output([*runner, exe, key, b"x"], timeout=10) == expected
+    for pos in (-1, 0, 8, 15, 16):
+        data = bytearray(TEXT + b"q")
+        if pos >= 0:
+            data[pos] ^= 1
+        tail = b"%d\n%d\n" % (pos in (-1, 16), pos == -1)
+        want = (b"0\n2\n" if pos == 0 else b"1\n") + tail
+        assert subprocess.check_output([*runner, exe, b"x" + data, b"x"], timeout=10) == want
+    for key in (b"xabcd", b"wrap"):
+        err = subprocess.run([*runner, exe, key, b"x"], capture_output=True, timeout=10)
+        assert err.returncode == 1 and b"0x05" in err.stderr and b"at slice.qq:1" in err.stderr and not err.stdout, err
+    listing = subprocess.check_output([args.objdump, "-d", "--no-show-raw-insn", exe], text=True, timeout=60)
+    body = listing.split("<same>:\n", 1)[1].split("\n\n", 1)[0]
+    assert not re.search(r"\bcmp\w*\s+\$(?:0x)?5,", body), "fixed slice length tested again"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -75,6 +122,7 @@ def main():
         parser.error("requires native x86-64 Linux or Blink")
     program, inputs, expected = fixture()
     with TemporaryDirectory(prefix="qq-short-patterns-") as td:
+        check_slices(args, runner, Path(td))
         src, exe = Path(td) / "patterns.qq", Path(td) / "patterns"
         src.write_text(program, encoding="utf-8")
         for mode in ([], ["--release"]):
