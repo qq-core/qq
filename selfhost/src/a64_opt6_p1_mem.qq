@@ -32,15 +32,14 @@ pkg struct P1St:
  vany, rmask, cmask, z8, z16, z32, imask, fomask, fpmask, vzm, ds_n uint
  has_del, has_rx bool
 
-pkg p1_kill_copy(csrc *byte, cmask, r uint) uint:
- if cmask == 0: return 0
- cm = cmask & ~(1 << r)
- m = cm
+// A floating-point source carries a width tag above its register number.
+_kill_sources(src *byte,mask,r uint) uint:
+ m=mask
  trust:
-  while m != 0:
-   d = ctz(m); m &= m - 1
-   if (csrc[d] as uint) == r: cm ^= 1 << d
- cm
+  while m!=0:
+   d=ctz(m);m&=m-1
+   if ((src[d] as uint)&31)==r: mask^=1<<d
+ mask
 
 pkg p1_clr_sv(sv *uint):
  trust { sv[0] = 0; sv[1] = 0; sv[2] = 0; sv[3] = 0 }
@@ -62,14 +61,7 @@ pkg p1_clr_sv_from(sb *byte, sv *uint, vany *uint, rmask *uint, cut uint):
      if r < 31: nr |= 1 << r
  *vany = nv; *rmask = nr
 
-pkg p1_kill_fp_d(fsrc *byte, fm, d uint) uint:
- if fm == 0: return 0
- m = fm; nm = fm
- trust:
-  while m != 0:
-   r = ctz(m); m &= m - 1
-   if ((fsrc[r] as uint) & 31) == d: nm ^= 1 << r
- nm
+pkg p1_kill_fp_d(fsrc *byte,fm,d uint) uint: _kill_sources(fsrc,fm,d)
 
 pkg p1_kill_bc(bca *byte, bcb *uint, bcf *byte, n, r uint) uint:
  if n == 0: return 0
@@ -195,17 +187,14 @@ pkg p1_clr_all(st *P1St, ax *P1Aux):
 pkg p1_kill_reg(st *P1St, sb *byte, sc *P1Scratch, ax *P1Aux, r uint, clr_z bool):
  rb = 1 << r
  if (st.rmask & rb) != 0 { st.rmask ^= rb; st.vany = peep_kill_r(sb, st.sv.ptr, st.vany, r) }
- if st.cmask != 0: st.cmask = p1_kill_copy(sc.csrc.ptr, st.cmask, r)
- if clr_z { st.z8 &= ~rb; st.z16 &= ~rb; st.z32 &= ~rb }
- st.imask &= ~rb; st.fomask &= ~rb; st.fpmask &= ~rb
- if (ax.amask | ax.bc_n | ax.nl_n | ax.xl_n) != 0: p1_kill_aux(ax, r)
+ p1_kill_dead_src(st,sc,ax,r,clr_z)
 
-pkg p1_kill_dead_src(st *P1St, sc *P1Scratch, ax *P1Aux, r uint):
- kb = 1 << r
- st.cmask = p1_kill_copy(sc.csrc.ptr, st.cmask, r)
- st.imask &= ~kb; st.z8 &= ~kb; st.z16 &= ~kb; st.z32 &= ~kb
- st.fomask &= ~kb; st.fpmask &= ~kb
- if (ax.amask | ax.bc_n | ax.nl_n | ax.xl_n) != 0: p1_kill_aux(ax, r)
+pkg p1_kill_dead_src(st *P1St,sc *P1Scratch,ax *P1Aux,r uint,clr_z bool=true):
+ rb=1<<r
+ if st.cmask!=0: st.cmask=_kill_sources(sc.csrc.ptr,st.cmask&~rb,r)
+ if clr_z {st.z8&=~rb;st.z16&=~rb;st.z32&=~rb}
+ st.imask&=~rb;st.fomask&=~rb;st.fpmask&=~rb
+ if (ax.amask|ax.bc_n|ax.nl_n|ax.xl_n)!=0: p1_kill_aux(ax,r)
 
 pkg p1_set_z_sz(st *P1St, rbit, sz uint):
  if sz == 0 { st.z8 |= rbit; st.z16 |= rbit; st.z32 |= rbit }
@@ -248,46 +237,33 @@ pkg p1_handle_uoff(
       st.sv[wi] &= ~sbit
       if st.sv[wi] == 0: st.vany &= ~(1 << wi)
     return
-   if sz != 1 && boff < 2048 && (boff & 7) == 0:
-    si = boff >> 3; wi = si >> 6; sbit = 1 << (si & 63); wt = if sz == 3: 0 elif sz == 2: 1 else: 2; hit = false
-    if (st.sv[wi] & sbit) != 0 && rt < 31:
-     ent = sb[si] as uint; cw = ent >> 5; cr = ent & 31
-     if cw <= wt:
-      hit = true; rbit = 1 << rt
-      if cr == 31:
-       wp[i] = (0xd2800000 | rt) as word
-       if rt == 29 { p1_clr_sv(st.sv.ptr); st.vany = 0; st.rmask = 0; st.cmask = 0; st.fomask = 0; st.fpmask = 0; st.vzm = 0; st.ds_n = 0; p1_clr_aux(ax) }
-       else: p1_kill_reg(st, sb, sc, ax, rt, false)
-       sc.ivals[rt] = 0; st.imask |= rbit
-      elif wt == 0:
-       if rt == cr { wp[i] = 0; st.has_del = true }
-       else:
-        wp[i] = (0xaa0003e0 | (cr << 16) | rt) as word
-        if rt == 29 { p1_clr_sv(st.sv.ptr); st.vany = 0; st.rmask = 0; st.cmask = 0; st.fomask = 0; st.fpmask = 0; st.vzm = 0; st.ds_n = 0; p1_clr_aux(ax) }
-        else { p1_kill_reg(st, sb, sc, ax, rt, false); sc.csrc[rt] = cr as byte; sc.cidx[rt] = i; st.cmask |= rbit }
-        if (st.imask & (1 << cr)) != 0 { sc.ivals[rt] = sc.ivals[cr]; st.imask |= rbit } else { st.imask &= ~rbit }
-      elif wt == 1:
-       wp[i] = (0x2a0003e0 | (cr << 16) | rt) as word
-       if rt == 29 { p1_clr_sv(st.sv.ptr); st.vany = 0; st.rmask = 0; st.cmask = 0; st.fomask = 0; st.fpmask = 0; st.vzm = 0; st.ds_n = 0; p1_clr_aux(ax) }
-       else: p1_kill_reg(st, sb, sc, ax, rt, false)
-       st.imask &= ~rbit
-      else:
-       if rt == cr && (st.z8 & (1 << cr)) != 0 { wp[i] = 0; st.has_del = true }
-       else:
-        wp[i] = (0x53001c00 | (cr << 5) | rt) as word
-        if rt == 29 { p1_clr_sv(st.sv.ptr); st.vany = 0; st.rmask = 0; st.cmask = 0; st.fomask = 0; st.fpmask = 0; st.vzm = 0; st.ds_n = 0; p1_clr_aux(ax) }
-        else: p1_kill_reg(st, sb, sc, ax, rt, false)
-        st.imask &= ~rbit
-    if !hit:
-     if st.ds_n != 0: st.ds_n = p1_ds_kill_ov(sc.ds_o.ptr, sc.ds_i.ptr, sc.ds_w.ptr, st.ds_n, boff, 1 << sz)
-     if rt == 29: p1_clr_all(st, ax)
-     elif rt < 31:
-      rbit = 1 << rt; p1_kill_reg(st, sb, sc, ax, rt, false)
-      sb[si] = ((wt << 5) | rt) as byte; st.sv[wi] |= sbit; st.vany |= 1 << wi; st.rmask |= rbit
+   cache=sz!=1&&boff<2048&&(boff&7)==0&&rt<31
+   si=boff>>3;wi=si>>6;sbit=1<<(si&63);rbit=1<<rt
+   wt=if sz==3: 0 elif sz==2: 1 else: 2
+   cr=ast.NO
+   if cache&&(st.sv[wi]&sbit)!=0:
+    ent=sb[si] as uint
+    if (ent>>5)<=wt: cr=ent&31
+   if cr==ast.NO:
+    if st.ds_n!=0: st.ds_n=p1_ds_kill_ov(sc.ds_o.ptr,sc.ds_i.ptr,sc.ds_w.ptr,st.ds_n,boff,1<<sz)
+    if rt==29: p1_clr_all(st,ax)
+    elif rt<31:
+     p1_kill_reg(st,sb,sc,ax,rt,false)
+     if cache {sb[si]=((wt<<5)|rt) as byte;st.sv[wi]|=sbit;st.vany|=1<<wi;st.rmask|=rbit}
+   elif cr==rt&&(wt==0||(wt==2&&(st.z8&rbit)!=0)):
+    wp[i]=0;st.has_del=true
    else:
-    if st.ds_n != 0: st.ds_n = p1_ds_kill_ov(sc.ds_o.ptr, sc.ds_i.ptr, sc.ds_w.ptr, st.ds_n, boff, 1 << sz)
-    if rt == 29: p1_clr_all(st, ax)
-    elif rt < 31: p1_kill_reg(st, sb, sc, ax, rt, false)
+    if rt==29:
+     im=st.imask;p1_clr_all(st,ax);st.imask=im&~rbit
+    else: p1_kill_reg(st,sb,sc,ax,rt,false)
+    if cr==31:
+     wp[i]=(0xd2800000|rt) as word;sc.ivals[rt]=0;st.imask|=rbit
+    elif wt==0:
+     wp[i]=(0xaa0003e0|(cr<<16)|rt) as word
+     if rt!=29 {sc.csrc[rt]=cr as byte;sc.cidx[rt]=i;st.cmask|=rbit}
+     if (st.imask&(1<<cr))!=0 {sc.ivals[rt]=sc.ivals[cr];st.imask|=rbit}
+    elif wt==1: wp[i]=(0x2a0003e0|(cr<<16)|rt) as word
+    else: wp[i]=(0x53001c00|(cr<<5)|rt) as word
    if rt == 29 { st.z8 = 0; st.z16 = 0; st.z32 = 0 } elif rt < 31: p1_set_z_sz(st, 1 << rt, sz)
    return
   if (w & 0x00400000) == 0 && rt < 31 && (st.imask & (1 << rt)) != 0 && sc.ivals[rt] == 0 { w |= 31; wp[i] = w as word; rt = 31 }
