@@ -1,10 +1,4 @@
-/// Safe leaf & small-function inliner for x86-64:
-/// 1) 1..6 stmt pure leaf functions & methods (`tot`, `_swar_*`, `_wymix*`, `_u64_le`, `is_*`, `rgba`, etc.)
-/// 2) 1..6 stmt void leaf helpers (`_csort`, `DrawList.clear`, `w_u32_le`, etc.)
-/// 3) 1-expr `bool` leaf predicate branch fusion (`try_inline_br_call`)
-/// 4) Small `?T` scalar leaves and forwarding wrappers in `if x = f():`, `while x = f():`, `f() ?? d`, calls
-/// 5) Small fallible void leaf inlining directly inside `catch` (`Ring.push(v) catch { full: ... }`)
-
+/// Inline small leaves, guarded methods and optional or fallible results on x86-64.
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*
 
 struct InlSave:
@@ -67,7 +61,7 @@ _is_pure_leaf(sm *Sema, id, depth, lim uint, nodes *uint, allow_if bool) bool:
  if id == NO || depth > 14 || *nodes >= lim: return false
  if drop_plan.expr_acts(sm, id).1 > 0 || drop_plan.has_temp(sm, id): return false
  *nodes += 1; ex = sm.ctx.exprs[id]; k = ex.kind
- if k in EK_INT,EK_CHAR,EK_BOOL,EK_FLOAT: return true
+ if (k in EK_INT,EK_CHAR,EK_BOOL,EK_FLOAT)||sm.einfo[id].rk==RK_CONST: return true
  if k == EK_IDENT:
   rk = sm.einfo[id].rk
   return rk in RK_LOCAL,RK_SELF_FIELD,RK_SELF,RK_CONST,RK_CONST_ARR,RK_ENUM_VAL,RK_GLOBAL
@@ -87,11 +81,10 @@ _is_pure_leaf(sm *Sema, id, depth, lim uint, nodes *uint, allow_if bool) bool:
   for i..(ex.d + 1) { vi = sm.ctx.ids[ex.a + i]; ti = sm.einfo[vi].ty; if !is_scalar(sm, ti) || sm.is_float(ti) || !_is_pure_leaf(sm, vi, depth + 1, lim, nodes, false): return false }
   return true
  if k == EK_CALL:
-  ci = sm.einfo[ex.a]
-  if ci.rk == RK_BUILTIN && ((ci.r1 >= BI_POPCNT && ci.r1 <= BI_BSWAP64) || ci.r1 == BI_UMULH || ci.r1 == BI_ALIGN_UP):
-   for i..ex.ival { if !_is_pure_leaf(sm, sm.ctx.cargs[ex.d + i].val, depth + 1, lim, nodes, allow_if): return false }
-   return true
-  return false
+  ci=sm.einfo[ex.a]
+  if !x64_opt4.leaf_builtin(sm,ci,id): return false
+  for i..ex.ival: if !_is_pure_leaf(sm,sm.ctx.cargs[ex.d+i].val,depth+1,lim,nodes,allow_if): return false
+  return true
  if k == EK_TRUST && ex.b == 1 { st = sm.ctx.stmts[sm.ctx.ids[ex.a]]; return st.kind == SK_EXPR && _is_pure_leaf(sm, st.a, depth + 1, lim, nodes, allow_if) }
  k == EK_IF && allow_if && _is_pure_if_id(sm, ex.a, sm.einfo[id].ty, lim, nodes)
 _forward_call_leaf(sm *Sema, fid, id, lim uint) bool:
@@ -108,10 +101,7 @@ can_inline_fn_at(g *XGen, fid uint, is_m, allow_if, in_loop bool) bool uses mem:
  if !g.is_raw && (bk_util.is_run_proc_stderr(g.sm, &f) || cgen_proc.is_capture_proc(g.sm, &f) || test_hooks.is_thread(&f) || cgen_isa.is_std_bytes_crc32_str(g.sm, &f)): return false
  if g.con.has_any(fid, f.req_n, f.ens_n, g.release, g.unchecked): return false
  if f.ret == T_VOID || (!is_scalar(sm, f.ret) && (f.body_n != 1 || sm.ty_size(f.ret) > 16)) || (is_m && f.recv == NO): return false
- if drop_plan.fn_has_drops(sm, fid): return false
- for pi..f.par_n:
-  pt = sm.fparams[f.par_s + pi].ty; pk = sm.tys[pt].kind
-  if !is_scalar(sm, pt) && !(pk in K_STR,K_BYTES,K_SLICE): return false
+ if drop_plan.fn_has_drops(sm,fid)||!x64_opt4.inline_params(sm,&f): return false
  if f.body_n == 1:
   if f.nlocals > f.par_n: return false
   sid0 = sm.ctx.ids[f.body_s]; be = _unwrap_body_expr(sm, sid0)
@@ -126,7 +116,10 @@ can_inline_fn_at(g *XGen, fid uint, is_m, allow_if, in_loop bool) bool uses mem:
  for k..(f.body_n - 1):
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
   if st.kind == SK_TRUST && st.b == 1 { sid = sm.ctx.ids[st.a]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid] }
-  if st.kind == SK_IF:
+  if st.kind==SK_EXPR:
+   arg=x64_opt4.assert_arg(sm,sid)
+   if arg==NO||!is_call_free(sm,arg)||!_is_pure_leaf(sm,arg,0,lim,&nodes,false): return false
+  elif st.kind==SK_IF:
    if !allow_if || !is_scalar(sm, f.ret): return false
    d = sm.ctx.ifs[st.a]; if d.has_bind || d.el_n != 0 || d.eb_n != 0 || d.th_n != 1 || !_is_pure_leaf(sm, d.cond, 0, lim, &nodes, false): return false
    ts = sm.ctx.stmts[sm.ctx.ids[d.th_s]]
@@ -140,22 +133,25 @@ can_inline_fn_at(g *XGen, fid uint, is_m, allow_if, in_loop bool) bool uses mem:
  if be != NO: return _is_pure_leaf(sm, be, 0, lim, &nodes, allow_if)
  if !allow_if || !is_scalar(sm, f.ret): return false
  iid = _unwrap_tail_if(sm, lsid); iid != NO && _is_pure_if_id(sm, iid, f.ret, lim, &nodes)
-_bind_inl_self(g *XGen, ex Expr, ci ExprInfo, body_cf bool, new_self *uint, new_sreg *uint) uses alloc mem:
+_bind_inl_self(g *XGen,ex Expr,ci ExprInfo,body_cf bool,new_self,new_sreg,ug *uint) uses alloc mem:
  sm = g.sm; all_cf = true
  for aj..ex.ival:
   av = sm.ctx.cargs[ex.d + aj].val
-  if !is_call_free(sm, av) || has_blk_expr(sm, av) { all_cf = false; break }
+  if !is_call_free(sm,av)||has_blk_expr(sm,av)||drop_plan.has_temp(sm,av)||drop_plan.expr_acts(sm,av).1!=0 {all_cf=false;break}
  if ci.r2 != 0:
-  if g.self_reg != 0 && !_is_cs_reg(g.is_win, g.self_reg) && (!all_cf || !body_cf):
+  if g.self_reg!=0&&!_is_cs_reg(g.is_win,g.self_reg)&&(!all_cf||!body_cf||(g.self_reg in R8,R9)):
    *new_self = alloc_tmp(g, 8, 8); st64_fp(g, g.self_reg, *new_self); *new_sreg = 0
   else { *new_self = g.self_off; *new_sreg = g.self_reg }
   return
  base = sm.ctx.exprs[ex.a].a
  if sm.is_ptr(sm.einfo[base].ty):
   bp = pinned_read(g, base)
-  if bp != 0 && all_cf && (body_cf || _is_cs_reg(g.is_win, bp)) { *new_sreg = bp; return }
-  x64_expr.emit_val(g, base, 0); *new_self = alloc_tmp(g, 8, 8); st64_fp(g, RAX, *new_self)
- else { x64_expr.emit_addr(g, base); *new_self = alloc_tmp(g, 8, 8); st64_fp(g, RAX, *new_self) }
+  if bp!=0&&all_cf&&((body_cf&&!(bp in R8,R9))||_is_cs_reg(g.is_win,bp)) {*new_sreg=bp;return}
+  x64_expr.emit_val(g,base,0)
+ else: x64_expr.emit_addr(g,base)
+ if body_cf&&all_cf: *new_sreg=_alloc_inl_greg(g,ug,false)
+ if *new_sreg!=0: g.a.mov_rr(*new_sreg,RAX)
+ else {*new_self=alloc_tmp(g,8,8);st64_fp(g,RAX,*new_self)}
 _alloc_inl_greg(g *XGen, ug *uint, ok_r89 bool) uint:
  if *ug == 0xffff: return 0
  if !g.is_win:
@@ -244,7 +240,7 @@ _bind_inl_args(g *XGen, f FnInfo, ex Expr, ei ExprInfo, body_cf, allow_loc, ok_r
    if fx != 0 { x64_fp.emit_fp_xmm(g, av, fx, sm.tys[pt].a == 64); (*b_reg)[pi] = 0; (*b_off)[pi] = 0; (*b_xreg)[pi] = fx as byte; continue }
   pr = pinned_of(g, av)
   is_loc = allow_loc && pr == 0 && no_act && ave.kind == EK_IDENT && avei.rk == RK_LOCAL && avei.r1 < g.loc_nopin.len && g.loc_nopin[avei.r1] == 0 && x64_fp.xreg_of(g, avei.r1) == 0
-  reg_ok = pr != 0 && no_act && (_is_cs_reg(g.is_win, pr) || body_cf)
+  reg_ok=pr!=0&&no_act&&(_is_cs_reg(g.is_win,pr)||(body_cf&&(ok_r89||!(pr in R8,R9))))
   if (reg_ok || is_loc) && (avei.ty == pt || (sm.is_ptr(avei.ty) && sm.is_ptr(pt))) && rest_cf:
    (*b_reg)[pi] = if reg_ok: pr else: 0; (*b_off)[pi] = if reg_ok: 0 else: g.loc_off[avei.r1]; if reg_ok && *ug != 0xffff { *ug |= 1 << pr }; continue
   if sm.is_float(pt) && avei.ty == pt { sl = alloc_tmp(g, 8, 8); dbl = sm.tys[pt].a == 64; x64_fp.emit_fp_xmm(g, av, 0, dbl); x64_fp.st_s_mem(&g.a, dbl, RBP, 0 - (sl as int), 0); (*b_reg)[pi] = 0; (*b_off)[pi] = sl; continue }
@@ -268,6 +264,15 @@ _emit_inl_loc(g *XGen, lid, rhs, vt uint, body_cf, ok_r89 bool, ux, ug *uint) us
  tl = alloc_tmp(g, 8, 8); st_fp_scalar(g, RAX, tl, vt)
  g.loc_ty[lid] = vt; g.loc_reg[lid] = 0; g.loc_xreg[lid] = 0; g.loc_off[lid] = tl; g.loc_nopin[lid] = 1
 
+_begin(g *XGen,ex Expr,ei,ci ExprInfo,body_cf,allow_loc,ok_r89 bool,ux,ug *uint) InlSave uses alloc mem:
+ f=g.sm.fns[ci.r1];sv_tcur=g.tcur;new_self=0;new_sreg=0
+ if ci.rk==RK_METHOD:
+  _bind_inl_self(g,ex,ci,body_cf,&new_self,&new_sreg,ug)
+  if new_sreg!=0: *ug|=1<<new_sreg
+ b_reg uint[4];b_off uint[4];b_xreg byte[4]
+ _bind_inl_args(g,f,ex,ei,body_cf,allow_loc,ok_r89,&b_reg,&b_off,&b_xreg,ux,ug)
+ _inl_push(g,&ex,ci.r1,f.nlocals,new_self,new_sreg,sv_tcur,&b_off,&b_reg,&b_xreg)
+
 /// Inlines a non-recursive 1..6 stmt pure leaf call directly into the caller's frame.
 try_inline_call(g *XGen, ex Expr, ei, ci ExprInfo, dst uint, fp_xd uint = NO) bool uses alloc mem:
  fid = ci.r1; is_m = ci.rk == RK_METHOD; sm = g.sm; f = sm.fns[fid]
@@ -277,23 +282,22 @@ try_inline_call(g *XGen, ex Expr, ei, ci ExprInfo, dst uint, fp_xd uint = NO) bo
  lsid = sm.ctx.ids[f.body_s + f.body_n - 1]; be = _unwrap_body_expr(sm, lsid); be_if = if be == NO: _unwrap_tail_if(sm, lsid) else: NO
  if fp_xd != NO && (be == NO || !sm.is_float(f.ret) || sm.einfo[be].ty != f.ret): return false
  r_dst = if is_scalar(sm, f.ret): 0 elif dst != 0: dst else: alloc_tmp_ty(g, f.ret)
- sv_tcur = g.tcur
  body_cf = be_if != NO || sm.ctx.exprs[be].kind == EK_IF || is_call_free(sm, be)
  for k..(f.body_n - 1):
   if !body_cf: break
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]; if st.kind == SK_TRUST && st.b == 1: st = sm.ctx.stmts[sm.ctx.ids[st.a]]
-  if st.kind != SK_IF { r0 = if st.kind == SK_ASSIGN: st.c else: st.b; if sm.ctx.exprs[r0].kind != EK_IF && !is_call_free(sm, r0): body_cf = false }
- ug = if body_cf && g.inl_depth == 0 && is_scalar(sm, f.ret): g.gp_mask else: 0xffff
+  if !(st.kind in SK_IF,SK_EXPR):
+   r0=if st.kind==SK_ASSIGN: st.c else: st.b
+   if sm.ctx.exprs[r0].kind!=EK_IF&&!is_call_free(sm,r0): body_cf=false
+ ug=if body_cf&&is_scalar(sm,f.ret): x64_opt4.inline_mask(g) else: 0xffff
  ok_r89 = (~ug & ((1 << R8) | (1 << R9))) != 0 && !x64_opt2.fn_uses_r89(sm, fid)
- new_self = 0; new_sreg = 0; if is_m { _bind_inl_self(g, ex, ci, body_cf, &new_self, &new_sreg); if new_sreg != 0 && ug != 0xffff { ug |= 1 << new_sreg } }
- b_reg uint[4]; b_off uint[4]; b_xreg byte[4]; ux = x64_fp.used_xmask(g)
- _bind_inl_args(g, f, ex, ei, body_cf, is_scalar(sm, f.ret), ok_r89, &b_reg, &b_off, &b_xreg, &ux, &ug)
- sv = _inl_push(g, &ex, fid, f.nlocals, new_self, new_sreg, sv_tcur, &b_off, &b_reg, &b_xreg)
+ ux=x64_fp.used_xmask(g);sv=_begin(g,ex,ei,ci,body_cf,is_scalar(sm,f.ret),ok_r89,&ux,&ug)
  use rets = vec.with_cap<uint>(4)
  for k..(f.body_n - 1):
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
   if st.kind == SK_TRUST && st.b == 1 { sid = sm.ctx.ids[st.a]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid] }
-  if st.kind == SK_IF:
+  if st.kind==SK_EXPR: x64_stmt.emit_stmt(g,sid)
+  elif st.kind==SK_IF:
    d = sm.ctx.ifs[st.a]; b0 = g.brs.len; emit_br_list(g, d.cond, false)
    ts = sm.ctx.stmts[sm.ctx.ids[d.th_s]]
    x64_expr.emit_coerce(g, ts.a, f.ret, 0); rets.push(g.a.jmp_rel32())
@@ -320,7 +324,9 @@ _is_mut_lhs(sm *Sema, eid, par_n uint, nodes *uint) bool:
  if ex.kind == EK_INDEX: return !ex.flag && _is_pure_leaf(sm, ex.a, 0, 36, nodes, false) && _is_pure_leaf(sm, ex.b, 0, 36, nodes, false)
  (ex.kind == EK_DEREF || ex.kind == EK_FIELD) && _is_pure_leaf(sm, ex.a, 0, 36, nodes, false)
 
-_is_mut_s(sm *Sema, sid, par_n uint, nl *uint, nodes *uint) bool:
+pkg pure_cond(sm *Sema,id uint,nodes *uint) bool: _is_pure_leaf(sm,id,0,36,nodes,false)&&is_call_free(sm,id)
+
+pkg inline_mut(sm *Sema,sid,par_n uint,nl *uint,nodes *uint) bool:
  if drop_plan.stmt_acts(sm, sid).1 > 0: return false
  st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
  if st.kind == SK_ASSIGN && si.is_new && st.b == AO_SET:
@@ -330,27 +336,19 @@ _is_mut_s(sm *Sema, sid, par_n uint, nl *uint, nodes *uint) bool:
   return _is_mut_lhs(sm, st.a, par_n, nodes) && _is_pure_leaf(sm, st.c, 0, 36, nodes, true) && is_call_free(sm, st.a) && (sm.ctx.exprs[st.c].kind == EK_IF || is_call_free(sm, st.c))
  st.kind == SK_INCDEC && _is_mut_lhs(sm, st.a, par_n, nodes) && is_call_free(sm, st.a)
 
-/// Inlines 1..6 stmt void leaf helpers (e.g. `_csort`, `DrawList.clear`).
 try_inline_void(g *XGen, ex Expr, ei, ci ExprInfo) bool uses alloc mem:
  fid = ci.r1; is_m = ci.rk == RK_METHOD; sm = g.sm; f = sm.fns[fid]
  if fid == g.cur_fn || g.inl_depth >= 2 || f.ret != T_VOID || f.fallible || f.body_n < 1 || f.body_n > 6 || (g.loops.len == 0 && f.body_n > 4) || f.par_n > 4 || f.nlocals > 8: return false
  if g.con.has_any(fid, f.req_n, f.ens_n, g.release, g.unchecked): return false
- if !_args_inline_ok(sm, fid, ex.ival) || (is_m && f.recv == NO): return false
- for pi..f.par_n:
-  pt = sm.fparams[f.par_s + pi].ty; pk = sm.tys[pt].kind
-  if !is_scalar(sm, pt) && !(pk in K_STR,K_BYTES,K_SLICE): return false
- nl = f.par_n; nodes = 0
- for k..f.body_n:
-  sid = sm.ctx.ids[f.body_s + k]; if !_is_mut_s(sm, sid, f.par_n, &nl, &nodes): return false
- if nl != f.nlocals: return false
- sv_tcur = g.tcur; new_self = 0; new_sreg = 0
- if is_m: _bind_inl_self(g, ex, ci, true, &new_self, &new_sreg)
- b_reg uint[4]; b_off uint[4]; b_xreg byte[4]; ux = x64_fp.used_xmask(g); ug = 0xffff
- _bind_inl_args(g, f, ex, ei, true, false, false, &b_reg, &b_off, &b_xreg, &ux, &ug)
- sv = _inl_push(g, &ex, fid, f.nlocals, new_self, new_sreg, sv_tcur, &b_off, &b_reg, &b_xreg)
+ if !_args_inline_ok(sm,fid,ex.ival)||(is_m&&f.recv==NO)||!x64_opt4.inline_params(sm,&f): return false
+ ok,guard=x64_opt4.void_body(g,fid);if !ok: return false
+ ux=if guard: 0xffff else: x64_fp.used_xmask(g)
+ ug=x64_opt4.inline_mask(g);scratch=x64_opt4.scratch_free(sm,f)
+ sv=_begin(g,ex,ei,ci,true,false,scratch,&ux,&ug)
  for k..f.body_n:
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
-  if st.kind == SK_ASSIGN && si.is_new: _emit_inl_loc(g, si.var_id, st.c, si.var_ty, true, false, &ux, &ug)
+  if st.kind==SK_IF: x64_opt4.emit_guard(g,st.a)
+  elif st.kind==SK_ASSIGN&&si.is_new: _emit_inl_loc(g,si.var_id,st.c,si.var_ty,true,scratch,&ux,&ug)
   else: x64_stmt.emit_stmt(g, sid)
  _inl_pop(g, &sv); true
 
@@ -363,11 +361,8 @@ try_inline_br_call(g *XGen, cond uint, on_true bool) bool uses alloc mem:
  if drop_plan.has_temp(sm, cond) || drop_plan.expr_acts(sm, cond).1 != 0 || fstr.has_view(sm, ex): return false
  be = _unwrap_body_expr(sm, sm.ctx.ids[f.body_s]); if be == NO || sm.einfo[be].ty != T_BOOL: return false
  if !can_inline_fn(g, fid, is_m, false): return false
- sv_tcur = g.tcur; body_cf = is_call_free(sm, be); new_self = 0; new_sreg = 0
- if is_m: _bind_inl_self(g, ex, ci, body_cf, &new_self, &new_sreg)
- b_reg uint[4]; b_off uint[4]; b_xreg byte[4]; ux = x64_fp.used_xmask(g); ug = 0xffff
- _bind_inl_args(g, f, ex, ei, body_cf, true, false, &b_reg, &b_off, &b_xreg, &ux, &ug)
- sv = _inl_push(g, &ex, fid, f.par_n, new_self, new_sreg, sv_tcur, &b_off, &b_reg, &b_xreg)
+ body_cf=is_call_free(sm,be)
+ ux=x64_fp.used_xmask(g);ug=0xffff;sv=_begin(g,ex,ei,ci,body_cf,true,false,&ux,&ug)
  emit_br_list(g, be, on_true); _inl_pop(g, &sv); true
 
 /// True if `fid` is a small `?T` (scalar `T`) leaf function/method (e.g. `Ring.pop`).
@@ -377,10 +372,7 @@ can_inline_ropt(g *XGen, fid uint, is_m bool) bool uses mem:
  if f.body_n < 1 || f.body_n > 6 || (g.loops.len == 0 && f.body_n > 2) || f.par_n > 4 || f.nlocals > 8 || f.fallible || f.ret_lid != NO: return false
  if g.con.has_any(fid, f.req_n, f.ens_n, g.release, g.unchecked): return false
  if !sm.is_opt(f.ret) || !is_scalar(sm, sm.unwrap_opt(f.ret)) || (is_m && f.recv == NO): return false
- if drop_plan.fn_has_drops(sm, fid): return false
- for pi..f.par_n:
-  pt = sm.fparams[f.par_s + pi].ty; pk = sm.tys[pt].kind
-  if !is_scalar(sm, pt) && !(pk in K_STR,K_BYTES,K_SLICE): return false
+ if drop_plan.fn_has_drops(sm,fid)||!x64_opt4.inline_params(sm,&f): return false
  inn = sm.unwrap_opt(f.ret); nl = f.par_n; nodes = 0
  for k..(f.body_n - 1):
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]
@@ -389,11 +381,12 @@ can_inline_ropt(g *XGen, fid uint, is_m bool) bool uses mem:
    ts = sm.ctx.stmts[sm.ctx.ids[d.th_s]]
    if ts.kind != SK_RETURN || ts.a == NO || sm.ctx.exprs[ts.a].kind != EK_NONE: return false
    if !_is_pure_leaf(sm, d.cond, 0, 36, &nodes, false) || !is_call_free(sm, d.cond): return false
-  elif !_is_mut_s(sm, sid, f.par_n, &nl, &nodes): return false
+  elif !inline_mut(sm,sid,f.par_n,&nl,&nodes): return false
  if nl != f.nlocals: return false
  be = _unwrap_body_expr(sm, sm.ctx.ids[f.body_s + f.body_n - 1])
  if be == NO: return false
- if sm.einfo[be].ty == inn: return _is_pure_leaf(sm, be, 0, 36, &nodes, false) && is_call_free(sm, be)
+ if sm.einfo[be].ty==inn:
+  return (_is_pure_leaf(sm,be,0,36,&nodes,false)&&is_call_free(sm,be))||(is_m&&x64_opt4.self_call(sm,be,inn))
  f.body_n == 1 && f.nlocals == f.par_n && g.release && _forward_call_leaf(sm, fid, be, 36)
 
 /// Inlines a small `?T` leaf call. If `br_none` is true, pushes `none` branches onto `g.brs` and leaves `T` in `RAX`.
@@ -408,11 +401,12 @@ try_inline_ropt(g *XGen, eid, dst uint, br_none bool) bool uses alloc mem:
  if !_args_inline_ok(sm, fid, ex.ival) || !can_inline_ropt(g, fid, is_m): return false
  r_dst = if br_none: 0 elif dst != 0: dst else: alloc_tmp_ty(g, ei.ty)
  inn = sm.unwrap_opt(f.ret); tail = _unwrap_body_expr(sm, sm.ctx.ids[f.body_s + f.body_n - 1]); body_cf = is_call_free(sm, tail)
- sv_tcur = g.tcur; new_self = 0; new_sreg = 0
- if is_m: _bind_inl_self(g, ex, ci, body_cf, &new_self, &new_sreg)
- b_reg uint[4]; b_off uint[4]; b_xreg byte[4]; ux = x64_fp.used_xmask(g); ug = 0xffff
- _bind_inl_args(g, f, ex, ei, body_cf, false, false, &b_reg, &b_off, &b_xreg, &ux, &ug)
- sv = _inl_push(g, &ex, fid, f.nlocals, new_self, new_sreg, sv_tcur, &b_off, &b_reg, &b_xreg)
+ if !body_cf&&g.inl_depth==0&&sm.einfo[tail].ty==inn:
+  next=sm.einfo[sm.ctx.exprs[tail].a].r1;nf=sm.fns[next]
+  if nf.body_n==1&&next!=fid&&can_inline_fn(g,next,true,true):
+   value=_unwrap_body_expr(sm,sm.ctx.ids[nf.body_s]);body_cf=value!=NO&&is_call_free(sm,value)
+ ux=x64_fp.used_xmask(g);ug=if body_cf&&g.inl_depth==0: g.gp_mask else: 0xffff
+ sv=_begin(g,ex,ei,ci,body_cf,false,false,&ux,&ug)
  b_none = g.brs.len
  for k..(f.body_n - 1):
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
@@ -449,10 +443,7 @@ try_inline_catch(g *XGen, ex Expr, ei ExprInfo) bool uses alloc mem:
  f = sm.fns[fid]
  if !f.fallible || f.ret != T_VOID || f.body_n < 1 || f.body_n > 6 || f.par_n > 4 || f.nlocals > 8: return false
  if g.con.has_any(fid, f.req_n, f.ens_n, g.release, g.unchecked): return false
- if !_args_inline_ok(sm, fid, ce.ival) || (is_m && f.recv == NO): return false
- for pi..f.par_n:
-  pt = sm.fparams[f.par_s + pi].ty; pk = sm.tys[pt].kind
-  if !is_scalar(sm, pt) && !(pk in K_STR,K_BYTES,K_SLICE): return false
+ if !_args_inline_ok(sm,fid,ce.ival)||(is_m&&f.recv==NO)||!x64_opt4.inline_params(sm,&f): return false
  nl = f.par_n; nodes = 0; hit = NO
  for k..f.body_n:
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]
@@ -460,13 +451,9 @@ try_inline_catch(g *XGen, ex Expr, ei ExprInfo) bool uses alloc mem:
    ai = _match_catch_arm(sm, ex, st.s)
    if ai == NO || (hit != NO && hit != ai) || !_is_pure_leaf(sm, st.a, 0, 36, &nodes, false) || !is_call_free(sm, st.a): return false
    hit = ai
-  elif !_is_mut_s(sm, sid, f.par_n, &nl, &nodes): return false
+  elif !inline_mut(sm,sid,f.par_n,&nl,&nodes): return false
  if nl != f.nlocals || hit == NO: return false
- sv_tcur = g.tcur; new_self = 0; new_sreg = 0
- if is_m: _bind_inl_self(g, ce, ci, true, &new_self, &new_sreg)
- b_reg uint[4]; b_off uint[4]; b_xreg byte[4]; ux = x64_fp.used_xmask(g); ug = 0xffff
- _bind_inl_args(g, f, ce, cei, true, false, false, &b_reg, &b_off, &b_xreg, &ux, &ug)
- sv = _inl_push(g, &ce, fid, f.nlocals, new_self, new_sreg, sv_tcur, &b_off, &b_reg, &b_xreg)
+ ux=x64_fp.used_xmask(g);ug=0xffff;sv=_begin(g,ce,cei,ci,true,false,false,&ux,&ug)
  b_fail = g.brs.len
  for k..f.body_n:
   sid = sm.ctx.ids[f.body_s + k]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
@@ -487,7 +474,12 @@ try_inline_ext(g *XGen, eid uint, ex Expr, ei ExprInfo, dst uint) bool uses allo
  if sm_ok_ropt(g, eid) && try_inline_ropt(g, eid, dst, false):
   if g.clean.len > cb: drop_temp.x64_finish_call(g, ex, cb, false)
   return true
- ci = g.sm.einfo[ex.a]; if ci.rk != RK_FN && ci.rk != RK_METHOD: return false
+ ci=g.sm.einfo[ex.a]
+ if ci.rk==RK_BUILTIN&&ex.ival==1&&!drop_plan.has_temp(g.sm,eid)&&drop_plan.expr_acts(g.sm,eid).1==0:
+  arg=g.sm.ctx.cargs[ex.d].val
+  if ci.r1==BI_LOAD: return x64_opt4.scaled(g,arg,ei.ty,NO)
+  if ci.r1==BI_ASSERT: return x64_opt4.checked_cmp(g,arg)
+ if !(ci.rk in RK_FN,RK_METHOD): return false
  fid = ci.r1; f = g.sm.fns[fid]
  if f.fallible || f.body_n < 1 || f.par_n > 4 || f.body_n > 6 || !_args_inline_ok(g.sm, fid, ex.ival): return false
  ok = try_inline_call(g, ex, ei, ci, dst) || try_inline_void(g, ex, ei, ci)

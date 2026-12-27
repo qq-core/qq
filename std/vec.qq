@@ -103,7 +103,7 @@ Vec<T>.push(val T) uses alloc:
 
 /// Take ownership of the last element, or return `none` if empty.
 /// Views in the element still depend on their original storage.
-Vec<T>.pop() ?T { if len==0: return none; len--; _take_slot(len) }
+Vec<T>.pop() ?T {i=len;if i==0: return none;i--;len=i;_take_slot(i)}
 /// For non-owning `T`, copy the last element or return `none` if empty. Use `at` for owners.
 Vec<T>.last() ?T { if len==0: return none; self[len-1] }
 /// Borrow element `i` for reading, or return `none` if out of bounds.

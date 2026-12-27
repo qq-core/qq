@@ -89,7 +89,6 @@ _scan_hc_e(g *XGen, id uint):
 /// True if call `eid` is guaranteed to be emitted inline with ZERO real `call` instruction.
 /// Returns `(is_inlined, touches_r89)`.
 is_inlined_leaf_call(g *XGen, eid, depth uint) (bool, bool) uses mem:
- if x64_opt4.is_vec_leaf_call(g, eid): return (true, false)
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; ci = sm.einfo[ex.a]
  if ei.rk == RK_PUSH_FSTR || (ci.rk != RK_FN && ci.rk != RK_METHOD): return (false, false)
  fid = ci.r1; f = sm.fns[fid]

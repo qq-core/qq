@@ -199,7 +199,10 @@ pkg emit_catch(g *XGen, ex Expr, ei tys.ExprInfo, dst uint, preclear bool = true
 pkg emit_coalesce(g *XGen, ex Expr, ty, dst uint) uses alloc mem:
  if !g.sm.is_opt(g.sm.einfo[ex.a].ty) { x64_expr.emit_val(g, ex.a, dst); return }
  isz = g.sm.ty_size(ty); sc = is_scalar(g.sm, ty)
- if sc { b0 = g.brs.len; if x64_inl.try_inline_ropt(g, ex.a, 0, true) || x64_opt4.try_inline_vec_ropt(g, ex.a, 0, true) { j_e = g.a.jmp_rel32(); x64_opt.patch_brs(g, b0); x64_expr.emit_coerce(g, ex.b, ty, 0); g.a.patch_here(j_e); return } }
+ if sc:
+  b0=g.brs.len
+  if x64_inl.try_inline_ropt(g,ex.a,0,true):
+   j_e=g.a.jmp_rel32();x64_opt.patch_brs(g,b0);x64_expr.emit_coerce(g,ex.b,ty,0);g.a.patch_here(j_e);return
  d = if sc: 0 elif dst != 0: dst else: alloc_tmp_ty(g, ty); x64_expr.emit_val(g, ex.a, 0)
  if isz <= 0x7fffffff: g.a.load(RCX, RAX, isz as int, 1) else { add_const(g, R10, RAX, isz); g.a.load(RCX, R10, 0, 1) }
  g.a.test_(RCX, RCX); j_no = g.a.jcc_rel32(CC_E)

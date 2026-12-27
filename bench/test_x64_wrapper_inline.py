@@ -45,6 +45,31 @@ main() int uses io alloc state:
  0
 '''
 EXPECTED = b"sum=60001100000 calls=2 bools=falsefalsetruetrue\noptional=75000150000 hits=150000\n"
+METHOD_SOURCE = r'''
+struct Rack: data *uint,n,cap uint
+Rack.expand() { n=99;cap++ }
+Rack.write(i,v uint) {trust {*(data+i*8)=v}}
+Rack.append(v uint):
+ i=n
+ if i==cap: expand()
+ write(i,v)
+ n=i+1
+Rack.read(i uint) uint: trust {load(data+i*8)}
+Rack.take() ?uint {if n==0: return none;n--;read(n)}
+Rack.update(a,b uint) uses io: print_u(10*a+b)
+Rack.forward(a,b uint) uses io:
+ if n==0: update(b,a)
+main() int uses io:
+ a uint[9]
+ r=trust {Rack{data=a.ptr}}
+ for i..9: r.append(i*7)
+ for i..10:
+  if v=r.take():
+   if i==9||v!=(8-i)*7: return 1
+  elif i!=9: return 2
+ for _..1: r.forward(2,3)
+ 0
+'''
 OPTIONAL_VALUE_SOURCE = r'''
 import std/io
 maybe(x uint) ?uint:
@@ -285,6 +310,11 @@ def main() -> int:
         if has_non_address_memory_operand(shape_assembly):
             raise AssertionError("optional forwarding result still uses a stack temporary")
         build_verified(qq, out, "loop_headers", LOOP_SOURCE, LOOP_EXPECTED, env)
+        methods = build_verified(qq, out, "methods", METHOD_SOURCE, b"32\n", env)
+        code = run(["objdump", "-d", "-C", "--disassemble=main", str(methods)]).stdout
+        for symbol in ("Rack.append", "Rack.write", "Rack.take", "Rack.read"):
+            if transfers_to(code, symbol):
+                raise AssertionError(f"expected a direct scalar method body for {symbol}")
         build_verified(qq, out, "address", ADDRESS_SOURCE, ADDRESS_EXPECTED, env)
         build_verified(qq, out, "optional_value", OPTIONAL_VALUE_SOURCE, OPTIONAL_VALUE_EXPECTED, env)
         build_verified(qq, out, "fallback", FALLBACK_SOURCE, FALLBACK_EXPECTED, env)

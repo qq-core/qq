@@ -334,7 +334,7 @@ _emit_while(g *XGen, sid uint, st Stmt, si tys.StmtInfo):
    for bi in b1..g.brs.len { _= g.a.patch_rel32(g.brs[bi], body) }; g.brs.len = b1
   else: g.a.jmp_pos(top)
   x64_opt.patch_brs(g, b0); pop_loop(g); return
- ct = g.sm.einfo[st.a].ty; direct = x64_inl.sm_ok_ropt(g, st.a) && (x64_inl.try_inline_ropt(g, st.a, 0, true) || x64_opt4.try_inline_vec_ropt(g, st.a, 0, true))
+ ct=g.sm.einfo[st.a].ty;direct=x64_inl.sm_ok_ropt(g,st.a)&&x64_inl.try_inline_ropt(g,st.a,0,true)
  if !direct { x64_expr.emit_val(g, st.a, 0); j_no = _bind_false_jump(g, ct); g.brs.push(j_no) }
  push_loop(g); wb = g.clean.len; emit_stmt_acts(g, sid)
  if direct: st_loc(g, RAX, si.var_id, si.var_ty) else: _bind_cond(g, ct, si.var_id, si.var_ty)
@@ -467,7 +467,7 @@ emit_if_val(g *XGen, id, rslot, rty uint) uses alloc mem:
   ct = g.sm.einfo[d.cond].ty; iv = g.sm.if_var[id]; it = g.sm.if_ty[id]
   if g.sm.is_opt(ct) && is_scalar(g.sm, it) && drop_plan.branch_act(g.sm, drop_plan.BR_IF, id) == NO && (g.cur_fn == NO || drop_plan.loc_drop(g.sm, g.cur_fn, iv).kind == drop_plan.DROP_NONE):
    b0 = g.brs.len
-   if x64_inl.try_inline_ropt(g, d.cond, 0, true) || x64_opt4.try_inline_vec_ropt(g, d.cond, 0, true):
+   if x64_inl.try_inline_ropt(g,d.cond,0,true):
     st_loc(g, RAX, iv, it); reset_tmp(g, m); emit_block_val(g, d.th_s, d.th_n, rslot, rty)
     if has_tail: ends.push(g.a.jmp_rel32())
     x64_opt.patch_brs(g, b0); ct = NO

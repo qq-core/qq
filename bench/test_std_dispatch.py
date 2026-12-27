@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A replacement SDK must control both propagated and caught call results."""
+"""A replacement SDK must control parsing and container method results."""
 import argparse
 import os
 from pathlib import Path
@@ -13,15 +13,40 @@ STR = """parse_u64(s str) uint!badint: s.len
 parse_i64_strict(s str) int!badint:
  s.len>8 else badint
  -1
+struct Buf: ptr *byte,len,cap uint
+Buf.push_byte(b byte): len=0
+Buf.as_str() str: "xy"
+"""
+VEC = """struct Vec<T>: ptr *T,len,cap uint
+Vec<T>.get(i uint) T: self[len-1-i]
+Vec<T>.set(i uint,v T): self[len-1-i]=v
+Vec<T>.pop() ?T: none
+Vec<T>.at(i uint) ?const *T: none
+Vec<T>.push(x T): len=0
 """
 SOURCE = """import std/str
+import std/vec
 size(s str) uint!badint: str.parse_u64(s)?
 main() int uses io:
  s=arg(1)
  n=size(s) !_: return 1
  if n!=s.len: return 2
  i=str.parse_i64_strict(s) !_: -7
- if i== -7: 0 else: 3
+ if i!= -7: return 3
+ data uint[4]=[7,41,0,0]
+ v=trust {vec.Vec<uint>{data.ptr 2 4}}
+ if v.get(0)!=41: return 4
+ v.set(0,5)
+ if data[1]!=5: return 5
+ if v.pop() as item: return 6
+ if v.at(0) as p: return 7
+ v.push(44)
+ if v.len!=0: return 8
+ a byte[4]
+ b=trust {str.Buf{a.ptr 0 4}}
+ b.push_byte(42)
+ if b.len!=0||b.as_str()!="xy": return 9
+ 0
 """
 
 
@@ -34,6 +59,7 @@ def main() -> None:
         sdk = root / "std"
         sdk.mkdir()
         (sdk / "str.qq").write_text(STR)
+        (sdk / "vec.qq").write_text(VEC)
         source = root / "main.qq"
         source.write_text(SOURCE)
         for target in ("x86_64-linux", "aarch64-linux"):

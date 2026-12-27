@@ -1,327 +1,151 @@
-/// Direct x86-64 Phase 4 scalar optimizations:
-/// 1) Inline `std/vec.Vec<T>` (`get`, `set`, `push`, `pop`, `at`) and `std/str.Buf.push_byte`
+/// Scalar leaf calls, loop bounds, register arithmetic and byte scans on x86-64.
+import ast.*;import tys.*;import x64_asm.*;import x64_gen.*;import x64_reg.*;import x64_opt.*;import x64_scalar
 
-import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*; import x64_scalar
+pkg leaf_builtin(sm *Sema,ci ExprInfo,id uint) bool:
+ ci.rk==RK_BUILTIN&&(BI_POPCNT<=ci.r1<=BI_BSWAP64||(ci.r1 in BI_UMULH,BI_ALIGN_UP)||(ci.r1==BI_LOAD&&is_scalar(sm,sm.einfo[id].ty)))
 
-_is_cs_reg(w bool, r uint) bool: r == RBX || (r >= R12 && r <= R15) || (w && (r == RDI || r == RSI))
+pkg inline_params(sm *Sema,f const *FnInfo) bool:
+ for pi..f.par_n:
+  pt=sm.fparams[f.par_s+pi].ty
+  if !is_scalar(sm,pt)&&!(sm.tys[pt].kind in K_STR,K_BYTES,K_SLICE): return false
+ true
 
-struct VecMatch: kind byte, fid, et, esz uint
-// kind: 1=get, 2=set, 3=push/push_byte, 4=pop, 5=at, 6=Buf.as_str
+pkg assert_arg(sm *Sema,sid uint) uint:
+ st=sm.ctx.stmts[sid]
+ if st.kind!=SK_EXPR||drop_plan.stmt_acts(sm,sid).1!=0||drop_plan.has_temp(sm,st.a)||drop_plan.expr_acts(sm,st.a).1!=0: return NO
+ e=sm.ctx.exprs[st.a]
+ if e.kind!=EK_CALL||e.ival!=1: return NO
+ ci=sm.einfo[e.a]
+ if ci.rk==RK_BUILTIN&&ci.r1==BI_ASSERT: sm.ctx.cargs[e.d].val else: NO
 
-_match_vec_method(g *XGen, eid uint, ex Expr, ei, ci ExprInfo) VecMatch:
- sm = g.sm
- if ci.rk != RK_METHOD || ei.ord_s != 0 || ei.rk == RK_PUSH_FSTR || fstr.has_view(sm, ex): return VecMatch{}
- fid = ci.r1; f = sm.fns[fid]
- if f.recv == NO || f.fallible || ex.ival != f.par_n || f.module >= sm.ctx.mods.len: return VecMatch{}
- if g.con.has_any(fid, f.req_n, f.ens_n, g.release, g.unchecked): return VecMatch{}
- m = sm.ctx.mods[f.module]; if !m.is_std: return VecMatch{}
- s = sm.structs[f.recv]; if s.f_n != 3: return VecMatch{}
- sf0 = sm.sfields[s.f_s]; sf1 = sm.sfields[s.f_s + 1]; sf2 = sm.sfields[s.f_s + 2]
- if sf0.name != "ptr" || sf1.name != "len" || sf2.name != "cap" || sf0.off != 0 || sf1.off != 8 || sf2.off != 16: return VecMatch{}
- pt = sm.tys[sf0.ty]; if pt.kind != K_PTR: return VecMatch{}
- et = pt.a; esz = sm.ty_size(et)
- mn = f.name
- is_vec = (m.name in "vec","std_vec","std/vec") && s.orig_name == "Vec"
- is_buf = (m.name in "str","std_str","std/str") && s.name == "Buf" && et == T_U8
- if is_vec:
-  if mn == "get" && f.par_n == 1 && !drop_plan.fn_has_drops(sm, fid) && ((is_scalar(sm, et) && (esz in 1,2,4,8)) || (!is_scalar(sm, et) && esz == 16)):
-   return VecMatch{kind=1 fid=fid et=et esz=esz}
-  if mn == "set" && f.par_n == 2 && et <= T_F64 && (esz in 1,2,4,8):
-   return VecMatch{kind=2 fid=fid et=et esz=esz}
-  if mn == "push" && f.par_n == 1 && ((et <= T_F64 && (esz in 1,2,4,8)) || (!is_scalar(sm, et) && (esz == 8 || esz == 16) && drop_plan.loc_drop(sm, fid, 0).kind == drop_plan.DROP_NONE)):
-   return VecMatch{kind=3 fid=fid et=et esz=esz}
-  if mn == "pop" && f.par_n == 0 && is_scalar(sm, et) && (esz in 1,2,4,8) && sm.is_opt(ei.ty) && sm.unwrap_opt(ei.ty) == et:
-   return VecMatch{kind=4 fid=fid et=et esz=esz}
-  // Zero-sized elements use the borrow address from the ordinary method.
-  if mn == "at" && f.par_n == 1 && esz != 0 && sm.is_opt(ei.ty) && sm.is_ptr(sm.unwrap_opt(ei.ty)):
-   return VecMatch{kind=5 fid=fid et=et esz=esz}
- if is_buf && mn == "push_byte" && f.par_n == 1:
-  return VecMatch{kind=3 fid=fid et=T_U8 esz=1}
- if is_buf && mn == "as_str" && f.par_n == 0 && f.ret == T_STR:
-  return VecMatch{kind=6 fid=fid et=T_STR esz=16}
- VecMatch{}
+// Direct calls on the current receiver need no receiver expression or temporary.
+// The normal emitter still evaluates arguments and emits the actual callee body.
+pkg self_call(sm *Sema,id,ret uint) bool:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||sm.einfo[id].rk==RK_PUSH_FSTR||drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
+ ci=sm.einfo[e.a]
+ if ci.rk!=RK_METHOD||ci.r2==0: return false
+ f=sm.fns[ci.r1]
+ if f.recv==NO||f.ret!=ret||f.fallible||f.req_n+f.ens_n!=0||e.ival!=f.par_n||f.par_n>4: return false
+ for i..e.ival:
+  arg=sm.ctx.cargs[e.d+i].val;info=sm.einfo[arg]
+  if !is_scalar(sm,sm.fparams[f.par_s+i].ty)||!is_scalar(sm,info.ty)||drop_plan.has_temp(sm,arg)||drop_plan.expr_acts(sm,arg).1!=0: return false
+  if sm.ctx.exprs[arg].kind!=EK_IDENT||!(info.rk in RK_LOCAL,RK_SELF_FIELD,RK_CONST): return false
+ true
 
-// Returns `(reg, slot)` where `reg != 0` means live in `reg`, else saved at `slot`.
-_eval_vec_recv(g *XGen, ex Expr, ci ExprInfo, args_cf, need_slot bool) (uint, uint) uses alloc mem:
- sm = g.sm
- if ci.r2 != 0:
-  if g.self_reg != 0 && (args_cf || _is_cs_reg(g.is_win, g.self_reg)): return (g.self_reg, 0)
-  if !need_slot { ld_self(g, R10); return (R10, 0) }
-  sl = alloc_tmp(g, 8, 8); ld_self(g, RAX); st64_fp(g, RAX, sl); return (0, sl)
- base_e = sm.ctx.exprs[ex.a].a; be = sm.ctx.exprs[base_e]; bei = sm.einfo[base_e]
- if sm.is_ptr(bei.ty):
-  pr = pinned_read(g, base_e)
-  if pr != 0 && (args_cf || _is_cs_reg(g.is_win, pr)): return (pr, 0)
-  if !need_slot && can_simple(sm, base_e, bei.ty) { _= try_emit_simple(g, base_e, R10); return (R10, 0) }
-  x64_expr.emit_val(g, base_e, 0)
- else:
-  if !need_slot && be.kind == EK_IDENT && bei.rk == RK_LOCAL { fp_addr(g, R10, g.loc_off[bei.r1]); return (R10, 0) }
-  if !need_slot && be.kind == EK_FIELD && bei.rk == RK_FIELD && bei.r3 != 0:
-   off = sm.sfields[sm.structs[bei.r1].f_s + bei.r2].off; pr = pinned_read(g, be.a)
-   if pr != 0 && off <= 0x7fffffff { add_const(g, R10, pr, off); return (R10, 0) }
-  x64_expr.emit_addr(g, base_e)
- if !need_slot { g.a.mov_rr(R10, RAX); return (R10, 0) }
- sl = alloc_tmp(g, 8, 8); st64_fp(g, RAX, sl); (0, sl)
+_one(sm *Sema,id uint) uint:
+ st=sm.ctx.stmts[id]
+ if st.kind!=SK_TRUST: return id
+ if st.b!=1||drop_plan.stmt_acts(sm,id).1!=0: return NO
+ inner=sm.ctx.ids[st.a]
+ if sm.sinfo[inner].is_new: NO else: inner
 
-_can_defer_recv(g *XGen, ex Expr, ci ExprInfo) bool:
- sm = g.sm
- if ci.r2 != 0: return true
- base_e = sm.ctx.exprs[ex.a].a; be = sm.ctx.exprs[base_e]; bei = sm.einfo[base_e]
- if drop_plan.expr_acts(sm, base_e).1 > 0 || drop_plan.has_temp(sm, base_e): return false
- if sm.is_ptr(bei.ty): return false
- if be.kind == EK_IDENT && bei.rk == RK_LOCAL: return true
- if be.kind == EK_IDENT && bei.rk == RK_SELF_FIELD: return sm.sfields[sm.structs[bei.r1].f_s + bei.r2].off <= 0x7fffffff
- if be.kind == EK_FIELD && bei.rk == RK_FIELD && bei.r3 != 0:
-  pr = pinned_read(g, be.a)
-  return pr != 0 && _is_cs_reg(g.is_win, pr) && sm.sfields[sm.structs[bei.r1].f_s + bei.r2].off <= 0x7fffffff
- false
+// Only single-statement mutators can be substituted on the straight-line path.
+// Prove the same leaf condition as the nested emitter before binding any arguments.
+_leaf_store(sm *Sema,id,outer uint,nodes *uint) bool:
+ if !self_call(sm,id,T_VOID): return false
+ fid=sm.einfo[sm.ctx.exprs[id].a].r1;f=sm.fns[fid]
+ if fid==outer||f.body_n!=1||f.nlocals!=f.par_n||drop_plan.fn_has_drops(sm,fid): return false
+ sid=_one(sm,sm.ctx.ids[f.body_s]);n=f.par_n
+ sid!=NO&&x64_inl.inline_mut(sm,sid,n,&n,nodes)&&n==f.par_n
 
-_emit_recv_to(g *XGen, ex Expr, ci ExprInfo, rd uint) uint uses alloc mem:
- sm = g.sm
- if ci.r2 != 0:
-  if g.self_reg != 0: return g.self_reg
-  ld64_fp(g, rd, g.self_off); return rd
- base_e = sm.ctx.exprs[ex.a].a; be = sm.ctx.exprs[base_e]; bei = sm.einfo[base_e]
- if be.kind == EK_IDENT && bei.rk == RK_LOCAL { fp_addr(g, rd, g.loc_off[bei.r1]); return rd }
- if be.kind == EK_IDENT && bei.rk == RK_SELF_FIELD:
-  off = sm.sfields[sm.structs[bei.r1].f_s + bei.r2].off
-  br = if g.self_reg != 0: g.self_reg else: rd; if g.self_reg == 0: ld64_fp(g, rd, g.self_off)
-  add_const(g, rd, br, off); return rd
- off = sm.sfields[sm.structs[bei.r1].f_s + bei.r2].off
- pr = pinned_read(g, be.a); add_const(g, rd, pr, off); rd
+pkg void_body(g *XGen,fid uint) (bool,bool):
+ sm=g.sm;f=sm.fns[fid];nl=f.par_n;nodes=0;guard=false
+ for i..f.body_n:
+  id=sm.ctx.ids[f.body_s+i];sid=_one(sm,id)
+  if sid==NO: return (false,false)
+  if x64_inl.inline_mut(sm,sid,f.par_n,&nl,&nodes): continue
+  if sid!=id||f.recv==NO||g.loops.len==0||g.inl_depth!=0||drop_plan.stmt_acts(sm,sid).1!=0: return (false,false)
+  st=sm.ctx.stmts[sid]
+  if st.kind==SK_EXPR&&_leaf_store(sm,st.a,fid,&nodes): continue
+  if st.kind!=SK_IF||guard: return (false,false)
+  d=sm.ctx.ifs[st.a]
+  if d.has_bind||d.el_n!=0||d.eb_n!=0||d.th_n!=1||!x64_inl.pure_cond(sm,d.cond,&nodes): return (false,false)
+  call=sm.ctx.ids[d.th_s];cs=sm.ctx.stmts[call]
+  if cs.kind!=SK_EXPR||drop_plan.stmt_acts(sm,call).1!=0||!self_call(sm,cs.a,T_VOID): return (false,false)
+  // Nested calls assign ABI argument registers before the volatile bindings are restored.
+  if sm.ctx.exprs[cs.a].ival!=0: return (false,false)
+  guard=true
+ if guard:
+  for i..f.par_n:
+   t=sm.fparams[f.par_s+i].ty
+   if !is_scalar(sm,t)||sm.is_float(t): return (false,false)
+ (nl==f.nlocals,guard)
 
-_eval_vec_recv_idx(g *XGen, ex Expr, ci ExprInfo, a0 uint) (uint, uint, bool, uint) uses alloc mem:
- sm = g.sm; a0_cf = is_call_free(sm, a0) && !has_blk_expr(sm, a0)
- ic = const_u64(sm, a0); is_c = ic.ok && ic.v <= 0x7fffffff; cv = ic.v
- if _can_defer_recv(g, ex, ci) && !has_blk_expr(sm, a0):
-  ir = 0
-  if !is_c:
-   pr = if sm.einfo[a0].ty == T_U64: pinned_read(g, a0) else: 0
-   if pr != 0: ir = pr
-   elif can_simple(sm, a0, T_U64) { _= try_emit_simple(g, a0, RCX); ir = RCX }
-   else { x64_expr.emit_coerce(g, a0, T_U64, 0); g.a.mov_rr(RCX, RAX); ir = RCX }
-  return (_emit_recv_to(g, ex, ci, R10), ir, is_c, cv)
- pr = if sm.einfo[a0].ty == T_U64: pinned_read(g, a0) else: 0
- a0e = sm.ctx.exprs[a0]; a0_loc = a0e.kind == EK_IDENT && sm.einfo[a0].rk == RK_LOCAL && sm.einfo[a0].ty == T_U64
- br, bs = _eval_vec_recv(g, ex, ci, a0_cf, !is_c && pr == 0 && !a0_loc)
- if is_c: return (br, NO, true, cv)
- ir = 0
- if pr != 0: ir = pr
- elif a0_loc { ld_loc(g, RCX, sm.einfo[a0].r1, T_U64); ir = RCX }
- elif can_simple(sm, a0, T_U64) { _= try_emit_simple(g, a0, RCX); ir = RCX }
- else { x64_expr.emit_coerce(g, a0, T_U64, 0); g.a.mov_rr(RCX, RAX); ir = RCX }
- if br == 0 { ld64_fp(g, R10, bs); br = R10 }
- (br, ir, false, 0)
+// Only spill on the taken edge. Uninitialized locals have register zero.
+pkg emit_guard(g *XGen,id uint) uses alloc mem:
+ d=g.sm.ctx.ifs[id];b=g.brs.len;mark=g.tcur
+ emit_br_list(g,d.cond,false)
+ live=1<<g.self_reg;slots uint[4]
+ for i..g.sm.fns[g.cur_fn].nlocals: live|=1<<g.loc_reg[i]
+ regs uint[4]=[RDI,RSI,R8,R9]
+ for i..4:
+  if (live&(1<<regs[i]))!=0&&(!g.is_win||i>=2):
+   slots[i]=alloc_tmp(g,8,8);st64_fp(g,regs[i],slots[i])
+ x64_stmt.emit_stmt(g,g.sm.ctx.ids[d.th_s])
+ for i..4 {if slots[i]!=0: ld64_fp(g,regs[i],slots[i])}
+ reset_tmp(g,mark);patch_brs(g,b)
 
-_emit_vec_get(g *XGen, ex Expr, ci ExprInfo, vm VecMatch, dst uint) uses alloc mem:
- sm = g.sm; a0 = sm.ctx.cargs[ex.d].val
- d = if is_scalar(sm, vm.et): 0 elif dst != 0: dst else: alloc_tmp_ty(g, vm.et); m0 = g.tcur
- br, ir, is_c, cv = _eval_vec_recv_idx(g, ex, ci, a0)
- if is_c:
-  g.a.load(R11, br, 8, 8); g.a.cmp_i(R11, cv as int); trap_if(g, CC_BE, 1, callee=vm.fid)
-  g.a.load(R11, br, 0, 8)
-  off = cv * vm.esz
-  if is_scalar(sm, vm.et):
-   if off <= 0x7fffffff { if sm.is_signed(vm.et): g.a.load_s(RAX, R11, off as int, vm.esz) else: g.a.load(RAX, R11, off as int, vm.esz) }
-   else { add_const(g, R11, R11, off); ld_scalar(g, RAX, R11, vm.et) }
-  else:
-   add_const(g, RAX, R11, off); fp_addr(g, R10, d); emit_copy(g, RAX, 16); fp_addr(g, RAX, d)
- else:
-  g.a.load(R11, br, 8, 8); g.a.cmp(ir, R11); trap_if(g, CC_AE, 1, callee=vm.fid)
-  g.a.load(R11, br, 0, 8)
-  if is_scalar(sm, vm.et):
-   sc = ctz64(vm.esz)
-   if sm.is_signed(vm.et): g.a.load_s_idx(RAX, R11, ir, sc, 0, vm.esz) else: g.a.load_idx(RAX, R11, ir, sc, 0, vm.esz)
-  else:
-   g.a.mov_rr(RAX, ir); g.a.shl_i(RAX, 4); g.a.add(RAX, R11)
-   fp_addr(g, R10, d); emit_copy(g, RAX, 16); fp_addr(g, RAX, d)
- reset_tmp(g, m0)
+// The register planner reserves R8 and R9 for bounds checks and aggregate copies.
+// A guarded call saves both. Account for the address and value of every other store.
+pkg scratch_free(sm *Sema,f FnInfo) bool:
+ for i..f.body_n:
+  id=_one(sm,sm.ctx.ids[f.body_s+i]);st=sm.ctx.stmts[id]
+  if st.kind==SK_IF:
+   if x64_opt2.expr_uses_r89(sm,sm.ctx.ifs[st.a].cond): return false
+   continue
+  if st.kind==SK_EXPR:
+   child=sm.fns[sm.einfo[sm.ctx.exprs[st.a].a].r1]
+   id=_one(sm,sm.ctx.ids[child.body_s]);st=sm.ctx.stmts[id]
+  if !sm.sinfo[id].is_new&&x64_opt2.expr_uses_r89(sm,st.a): return false
+  if st.kind==SK_ASSIGN&&x64_opt2.expr_uses_r89(sm,st.c): return false
+ true
 
-_emit_vec_set(g *XGen, ex Expr, ci ExprInfo, vm VecMatch) uses alloc mem:
- sm = g.sm; a0 = sm.ctx.cargs[ex.d].val; a1 = sm.ctx.cargs[ex.d + 1].val; m0 = g.tcur
- a0_cf = is_call_free(sm, a0) && !has_blk_expr(sm, a0)
- a1_cf = is_call_free(sm, a1) && !has_blk_expr(sm, a1)
- defer_r = _can_defer_recv(g, ex, ci) && !has_blk_expr(sm, a0) && !has_blk_expr(sm, a1)
- br = 0; bs = 0
- if !defer_r: br, bs = _eval_vec_recv(g, ex, ci, a0_cf && a1_cf, true)
- ic = const_u64(sm, a0); is_c = ic.ok && ic.v <= 0x7fffffff; cv = ic.v
- ir = 0; islot = 0
- if !is_c:
-  ip = pinned_read(g, a0)
-  if ip != 0 && sm.einfo[a0].ty == T_U64 && (a1_cf || _is_cs_reg(g.is_win, ip)) && !has_blk_expr(sm, a1): ir = ip
-  elif a1_cf && can_simple(sm, a0, T_U64) { _= try_emit_simple(g, a0, RCX); ir = RCX }
-  else { x64_expr.emit_coerce(g, a0, T_U64, 0); islot = alloc_tmp(g, 8, 8); st64_fp(g, RAX, islot) }
- // Evaluate `val` into `vr` (`RAX` or pinned reg, never clobbering `RCX` if `ir == RCX`).
- vr = 0
- vp = if sm.einfo[a1].ty == vm.et: pinned_read(g, a1) else: 0
- if vp != 0 { vr = vp }
- elif can_simple(sm, a1, vm.et) { _= try_emit_simple(g, a1, RAX); vr = RAX }
- else:
-  if ir == RCX { islot = alloc_tmp(g, 8, 8); st64_fp(g, RCX, islot); ir = 0 }
-  x64_expr.emit_coerce(g, a1, vm.et, 0); vr = RAX
- if !is_c && ir == 0 { ld64_fp(g, RCX, islot); ir = RCX }
- if defer_r { br = _emit_recv_to(g, ex, ci, R10) }
- elif br == 0 { ld64_fp(g, R10, bs); br = R10 }
- if is_c:
-  g.a.load(R11, br, 8, 8); g.a.cmp_i(R11, cv as int); trap_if(g, CC_BE, 1, callee=vm.fid)
-  g.a.load(R11, br, 0, 8)
-  off = cv * vm.esz
-  if off <= 0x7fffffff: g.a.store(R11, off as int, vr, vm.esz)
-  else { add_const(g, R11, R11, off); g.a.store(R11, 0, vr, vm.esz) }
- else:
-  g.a.load(R11, br, 8, 8); g.a.cmp(ir, R11); trap_if(g, CC_AE, 1, callee=vm.fid)
-  g.a.load(R11, br, 0, 8)
-  g.a.store_idx(R11, ir, ctz64(vm.esz), 0, vr, vm.esz)
- reset_tmp(g, m0)
+// A nested leaf may borrow a free register after accounting for its caller's bindings.
+pkg inline_mask(g *XGen) uint:
+ if g.inl_depth==0: return g.gp_mask
+ if g.inl_depth>1: return 0xffff
+ mask=g.gp_mask|(1<<g.self_reg)
+ for i..g.sm.fns[g.cur_fn].nlocals: mask|=1<<g.loc_reg[i]
+ mask
 
-_emit_vec_push_agg(g *XGen, ex Expr, ci ExprInfo, vm VecMatch) uses alloc mem:
- sm = g.sm; a0 = sm.ctx.cargs[ex.d].val; m0 = g.tcur; w = g.is_win
- a0_cf = is_call_free(sm, a0) && !has_blk_expr(sm, a0)
- defer_r = _can_defer_recv(g, ex, ci) && !has_blk_expr(sm, a0)
- br = 0; bs = 0
- if !defer_r: br, bs = _eval_vec_recv(g, ex, ci, a0_cf, true)
- ax = sm.ctx.exprs[a0]; aei = sm.einfo[a0]
- ts = 0
- if a0_cf && ax.kind == EK_IDENT && aei.rk == RK_LOCAL && aei.ty == vm.et && !x64_sroa.is_sp_param(g, aei.r1) && drop_plan.expr_acts(sm, a0).1 == 0 && !drop_plan.has_temp(sm, a0):
-  ts = g.loc_off[aei.r1]
- else { ts = alloc_tmp_ty(g, vm.et); x64_expr.emit_coerce(g, a0, vm.et, ts) }
- if defer_r { br = _emit_recv_to(g, ex, ci, R10) }
- elif br == 0 { ld64_fp(g, R10, bs); br = R10 }
- g.a.load(RCX, br, 8, 8); g.a.load(R11, br, 16, 8); g.a.cmp(RCX, R11)
- j_slow = g.a.jcc_rel32(CC_AE)
- g.a.load(R11, br, 0, 8)
- if vm.esz == 8: g.a.lea_idx(R11, R11, RCX, 3, 0)
- else { g.a.mov_rr(RAX, RCX); g.a.shl_i(RAX, 4); g.a.add(R11, RAX) }
- ld64_fp(g, RAX, ts)
- if vm.esz == 16: ld64_fp(g, RDX, ts - 8)
- g.a.store(R11, 0, RAX, 8)
- if vm.esz == 16: g.a.store(R11, 8, RDX, 8)
- g.a.add_i(RCX, 1); g.a.store(br, 8, RCX, 8)
- j_done = g.a.jmp_rel32()
- g.a.patch_here(j_slow)
- g.a.mov_rr(x64_rt_linux.arg_reg(w, 0), br)
- fp_addr(g, x64_rt_linux.arg_reg(w, 1), ts)
- call_fn(g, vm.fid, 2)
- g.a.patch_here(j_done); reset_tmp(g, m0)
+// Lower scalar loads and stores at p+i*scale. Keep narrow multiplication and
+// any expression with a temporary or cleanup on the general path.
+pkg scaled(g *XGen,p,ty,val uint) bool:
+ sm=g.sm;e=sm.ctx.exprs[p]
+ if e.kind!=EK_BINARY||e.a!=BO_ADD||!sm.is_ptr(sm.einfo[e.b].ty)||!is_scalar(sm,ty): return false
+ n=sm.ty_size(ty);if !(n in 1,2,4,8): return false
+ if !can_simple(sm,e.b,sm.einfo[e.b].ty)||drop_plan.has_temp(sm,p)||drop_plan.expr_acts(sm,p).1!=0: return false
+ m=sm.ctx.exprs[e.c]
+ if m.kind!=EK_BINARY||m.a!=BO_MUL||sm.einfo[e.c].ty!=T_U64||sm.einfo[m.b].ty!=T_U64: return false
+ if drop_plan.has_temp(sm,e.c)||drop_plan.expr_acts(sm,e.c).1!=0: return false
+ if drop_plan.has_temp(sm,m.c)||drop_plan.expr_acts(sm,m.c).1!=0: return false
+ if sm.ctx.exprs[m.c].kind!=EK_INT&&sm.einfo[m.c].rk!=RK_CONST: return false
+ factor=const_u64(sm,m.c);if !factor.ok||!(factor.v in 1,2,4,8): return false
+ sc=if factor.v==8: 3 elif factor.v==4: 2 elif factor.v==2: 1 else: 0
+ r=pinned_read(g,m.b);if r==0&&!can_simple(sm,m.b,T_U64): return false
+ sr=if val==NO: 0 else: x64_opt3.store_source(g,val,ty)
+ if val!=NO&&sr==0: return false
+ base=pinned_read(g,e.b)
+ if base==0 {base=R11;_=try_emit_simple(g,e.b,base)}
+ if r==0 {r=R10;_=try_emit_simple(g,m.b,r)}
+ if val!=NO: g.a.store_idx(base,r,sc,0,sr,n)
+ elif sm.is_signed(ty): g.a.load_s_idx(RAX,base,r,sc,0,n)
+ else: g.a.load_idx(RAX,base,r,sc,0,n)
+ true
 
-_emit_vec_push(g *XGen, ex Expr, ci ExprInfo, vm VecMatch) uses alloc mem:
- if !is_scalar(g.sm, vm.et) { _emit_vec_push_agg(g, ex, ci, vm); return }
- sm = g.sm; a0 = sm.ctx.cargs[ex.d].val; m0 = g.tcur; w = g.is_win
- a0_cf = is_call_free(sm, a0) && !has_blk_expr(sm, a0)
- defer_r = _can_defer_recv(g, ex, ci) && !has_blk_expr(sm, a0)
- br = 0; bs = 0
- if !defer_r: br, bs = _eval_vec_recv(g, ex, ci, a0_cf, !a0_cf)
- vr = 0
- vp = if sm.einfo[a0].ty == vm.et: pinned_read(g, a0) else: 0
- if vp != 0 && vp != R10 && vp != R11 && vp != RCX { vr = vp }
- elif can_simple(sm, a0, vm.et) { _= try_emit_simple(g, a0, RAX); vr = RAX }
- else:
-  if !defer_r && br == R10 { bs = alloc_tmp(g, 8, 8); st64_fp(g, R10, bs); br = 0 }
-  x64_expr.emit_coerce(g, a0, vm.et, 0); vr = RAX
- if defer_r { br = _emit_recv_to(g, ex, ci, R10) }
- elif br == 0 { ld64_fp(g, R10, bs); br = R10 }
- g.a.load(RCX, br, 8, 8); g.a.load(R11, br, 16, 8); g.a.cmp(RCX, R11)
- j_slow = g.a.jcc_rel32(CC_AE)
- g.a.load(R11, br, 0, 8)
- g.a.store_idx(R11, RCX, ctz64(vm.esz), 0, vr, vm.esz)
- g.a.add_i(RCX, 1); g.a.store(br, 8, RCX, 8)
- j_done = g.a.jmp_rel32()
- g.a.patch_here(j_slow)
- arg0 = x64_rt_linux.arg_reg(w, 0); arg1 = x64_rt_linux.arg_reg(w, 1)
- if vr == arg0 && br == arg1 { g.a.mov_rr(R11, br); g.a.mov_rr(arg1, vr); g.a.mov_rr(arg0, R11) }
- elif vr == arg0 { g.a.mov_rr(arg1, vr); g.a.mov_rr(arg0, br) }
- else { g.a.mov_rr(arg0, br); g.a.mov_rr(arg1, vr) }
- call_fn(g, vm.fid, 2)
- g.a.patch_here(j_done); reset_tmp(g, m0)
+// Keep an assertion's success path straight-line when both operands are already simple.
+pkg checked_cmp(g *XGen,id uint) bool:
+ sm=g.sm;e=sm.ctx.exprs[id]
+ if e.kind!=EK_BINARY||!is_cmp(e.a)||drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
+ t=sm.einfo[e.b].ty
+ if !(t in T_U64,T_I64)||!can_simple(sm,e.c,t): return false
+ l=pinned_read(g,e.b);if l==0: return false
+ _=try_emit_simple(g,e.c,R11)
+ g.a.cmp(l,R11);trap_if(g,int_cc(e.a,t==T_I64)^1,1)
+ true
 
-_emit_buf_as_str(g *XGen, ex Expr, ci ExprInfo, dst uint) uses alloc mem:
- br,_=_eval_vec_recv(g,ex,ci,true,false); d=if dst!=0: dst else: alloc_tmp_ty(g,T_STR)
- g.a.load(RCX,br,8,8); g.a.test_(RCX,RCX); j_empty=g.a.jcc_rel32(CC_E)
- g.a.load(RAX,br,0,8); fp_addr(g,R10,d); g.a.store(R10,0,RAX,8); g.a.store(R10,8,RCX,8); j_done=g.a.jmp_rel32()
- g.a.patch_here(j_empty); ro=intern_ro(g,""); x64_rt_linux.lea_ro(&g.a,RAX,ro); g.a.mov_ri64(RCX,0); fp_addr(g,R10,d)
- g.a.store(R10,0,RAX,8); g.a.store(R10,8,RCX,8); g.a.patch_here(j_done); fp_addr(g,RAX,d)
-_emit_vec_pop(g *XGen, ex Expr, ei, ci ExprInfo, vm VecMatch, dst uint, br_none bool) uses alloc mem:
- r_dst = if br_none: 0 elif dst != 0: dst else: alloc_tmp_ty(g, ei.ty); m0 = g.tcur
- br, _ = _eval_vec_recv(g, ex, ci, true, false)
- g.a.load(RCX, br, 8, 8); g.a.test_(RCX, RCX)
- j_none = g.a.jcc_rel32(CC_E)
- g.a.sub_i(RCX, 1); g.a.store(br, 8, RCX, 8)
- g.a.load(R11, br, 0, 8)
- sc = ctz64(vm.esz)
- if g.sm.is_signed(vm.et): g.a.load_s_idx(RAX, R11, RCX, sc, 0, vm.esz) else: g.a.load_idx(RAX, R11, RCX, sc, 0, vm.esz)
- if br_none { g.brs.push(j_none); reset_tmp(g, m0); return }
- st_fp_scalar(g, RAX, r_dst, vm.et)
- g.a.mov_ri64(RCX, 1); st_fp_scalar(g, RCX, r_dst - vm.esz, if (vm.esz & 7) == 0: T_U64 else: T_U8)
- j_dn = g.a.jmp_rel32()
- g.a.patch_here(j_none); emit_zero_fp(g, r_dst, g.sm.ty_size(ei.ty))
- g.a.patch_here(j_dn); fp_addr(g, RAX, r_dst); reset_tmp(g, m0)
-
-_emit_vec_at(g *XGen, ex Expr, ei, ci ExprInfo, vm VecMatch, dst uint, br_none bool) uses alloc mem:
- sm = g.sm; a0 = sm.ctx.cargs[ex.d].val
- r_dst = if br_none: 0 elif dst != 0: dst else: alloc_tmp_ty(g, ei.ty); m0 = g.tcur
- br, ir, is_c, cv = _eval_vec_recv_idx(g, ex, ci, a0)
- j_none = 0
- if is_c:
-  g.a.load(R11, br, 8, 8); g.a.cmp_i(R11, cv as int); j_none = g.a.jcc_rel32(CC_BE)
-  g.a.load(R11, br, 0, 8); add_const(g, RAX, R11, cv * vm.esz)
- else:
-  g.a.load(R11, br, 8, 8); g.a.cmp(ir, R11); j_none = g.a.jcc_rel32(CC_AE)
-  g.a.load(R11, br, 0, 8)
-  if vm.esz == 1: g.a.lea_idx(RAX, R11, ir, 0, 0)
-  elif vm.esz == 2 || vm.esz == 4 || vm.esz == 8: g.a.lea_idx(RAX, R11, ir, ctz64(vm.esz), 0)
-  elif vm.esz == 24 { g.a.lea_idx(RAX, ir, ir, 1, 0); g.a.lea_idx(RAX, R11, RAX, 3, 0) }
-  elif (vm.esz & (vm.esz - 1)) == 0 { g.a.mov_rr(RAX, ir); g.a.shl_i(RAX, ctz64(vm.esz)); g.a.add(RAX, R11) }
-  elif fits_i32(vm.esz) { g.a.imul_i(RAX, ir, vm.esz as int); g.a.add(RAX, R11) }
-  else { g.a.mov_rr(RAX, ir); g.a.mov_ri64(RCX, vm.esz); g.a.imul(RAX, RCX); g.a.add(RAX, R11) }
- if br_none { g.brs.push(j_none); reset_tmp(g, m0); return }
- st64_fp(g, RAX, r_dst); g.a.mov_ri64(RCX, 1); st64_fp(g, RCX, r_dst - 8)
- j_dn = g.a.jmp_rel32()
- g.a.patch_here(j_none); emit_zero_fp(g, r_dst, 16)
- g.a.patch_here(j_dn); fp_addr(g, RAX, r_dst); reset_tmp(g, m0)
-
-pkg try_inline_vec_call(g *XGen, eid uint, ex Expr, ei, ci ExprInfo, dst uint) bool uses alloc mem:
- vm = _match_vec_method(g, eid, ex, ei, ci)
- if vm.kind == 0: return false
- if vm.kind == 1 { _emit_vec_get(g, ex, ci, vm, dst); return true }
- if vm.kind == 2 { _emit_vec_set(g, ex, ci, vm); return true }
- if vm.kind == 3 { _emit_vec_push(g, ex, ci, vm); return true }
- if vm.kind == 4 { _emit_vec_pop(g, ex, ei, ci, vm, dst, false); return true }
- if vm.kind == 6 { _emit_buf_as_str(g, ex, ci, dst); return true }
- _emit_vec_at(g, ex, ei, ci, vm, dst, false); true
-
-pkg try_inline_vec_ropt(g *XGen, eid, dst uint, br_none bool) bool uses alloc mem:
- sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- if ex.kind != EK_CALL || drop_plan.has_temp(sm, eid) || (br_none && drop_plan.expr_acts(sm, eid).1 != 0): return false
- ci = sm.einfo[ex.a]; vm = _match_vec_method(g, eid, ex, ei, ci)
- if vm.kind == 4 { _emit_vec_pop(g, ex, ei, ci, vm, dst, br_none); return true }
- if vm.kind == 5 { _emit_vec_at(g, ex, ei, ci, vm, dst, br_none); return true }
- false
-
-/// True if `eid` is an inlined `Vec` method emitting zero real `call` and zero `RDI/RSI/R8/R9` clobbers.
-pkg is_vec_leaf_call(g *XGen, eid uint) bool uses mem:
- sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- if ex.kind != EK_CALL || drop_plan.has_temp(sm, eid) || drop_plan.expr_acts(sm, eid).1 != 0: return false
- vm = _match_vec_method(g, eid, ex, ei, sm.einfo[ex.a])
- (vm.kind == 1 && is_scalar(sm, vm.et)) || vm.kind == 2 || vm.kind == 4 || vm.kind == 5
-
-/// True if `eid` is a pure, call-free scalar `Vec.get(i)` call (safe for `x64_opt.is_call_free`).
-pkg is_vec_get_cf(sm *Sema, eid uint) bool:
- ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; ci = sm.einfo[ex.a]
- if ci.rk != RK_METHOD || ei.ord_s != 0 || ei.rk == RK_PUSH_FSTR || ex.ival != 1: return false
- if drop_plan.has_temp(sm, eid) || drop_plan.expr_acts(sm, eid).1 != 0: return false
- fid = ci.r1; f = sm.fns[fid]
- if f.recv == NO || f.fallible || f.par_n != 1 || f.req_n != 0 || f.ens_n != 0 || f.name != "get" || f.module >= sm.ctx.mods.len: return false
- m = sm.ctx.mods[f.module]; if !m.is_std || !(m.name in "vec","std_vec","std/vec"): return false
- s = sm.structs[f.recv]; if s.orig_name != "Vec" || s.f_n != 3: return false
- sf0 = sm.sfields[s.f_s]; sf1 = sm.sfields[s.f_s + 1]; sf2 = sm.sfields[s.f_s + 2]
- if sf0.name != "ptr" || sf1.name != "len" || sf2.name != "cap" || sf0.off != 0 || sf1.off != 8 || sf2.off != 16: return false
- pt = sm.tys[sf0.ty]; if pt.kind != K_PTR: return false
- et = pt.a; esz = sm.ty_size(et)
- if et > T_F64 || !(esz in 1,2,4,8) || drop_plan.fn_has_drops(sm, fid): return false
- if ci.r2 == 0 && !is_call_free(sm, sm.ctx.exprs[ex.a].a): return false
- is_call_free(sm, sm.ctx.cargs[ex.d].val)
-
-// --- 2. SROA `s.len` loop-bound register reuse ---
+// --- SROA `s.len` loop-bound register reuse ---
 pkg sroa_len_bound(g *XGen, eid uint) uint:
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
  if ex.kind == EK_FIELD && ei.rk == RK_SLICE_LEN && ei.r1 == NO:
@@ -330,7 +154,7 @@ pkg sroa_len_bound(g *XGen, eid uint) uint:
    return g.loc_reg[g.sp_len[aei.r1]]
  0
 
-// --- 3. 32-bit zero-extending ALU & generalized zero-spill RHS in `RCX` ---
+// --- 32-bit zero-extending ALU & generalized zero-spill RHS in `RCX` ---
 pkg emit_alu_reg(g *XGen, op, dst, src, ty uint) uses alloc:
  if ty == T_U32 && op != BO_MUL:
   ag = if op == BO_ADD: ALU_ADD elif op == BO_SUB: ALU_SUB elif op == BO_AND: ALU_AND elif op == BO_OR: ALU_OR else: ALU_XOR
@@ -432,7 +256,7 @@ pkg try_cmp_rhs_rcx(g *XGen, lhs, rhs, cc uint) bool uses alloc mem:
  _emit_rcx_expr(g, rhs)
  g.a.cmp(RAX, RCX); g.brs.push(g.a.jcc_rel32(cc)); true
 
-// --- 4. SSE2 + tight-scalar `while i < lim && s[i] != ch: i++` delimiter scan ---
+// --- SSE2 + tight-scalar `while i < lim && s[i] != ch: i++` delimiter scan ---
 /// Accelerates pure `while i < lim && s[i] != const_byte: i++` (or `i += 1`) when `lim <= s.len`.
 /// Clobbers ONLY `{RAX, RCX, RDX, R10, R11, XMM0..XMM2}` (zero R8/R9/callee-saved clobber).
 pkg try_while_scan_byte(g *XGen, st Stmt) uses alloc mem:
