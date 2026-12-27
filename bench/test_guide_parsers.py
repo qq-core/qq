@@ -78,8 +78,10 @@ NOTES = {
     "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
     "json": ("ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str. "
              "For JSON Lines, validate each line from str.lines."),
-    "gzip": "Use for bounded decompression or verification. For compression levels or incremental writes, use std/gzip_enc.",
-    "gzip_enc": "Use for compression levels or incremental writes. For bounded decompression or verification, use std/gzip.",
+    "gzip": ("Use for bounded decompression or verification. "
+             "For compression levels or incremental writes, use std/gzip_enc."),
+    "gzip_enc": ("Use for compression levels or incremental writes. "
+                 "For bounded decompression or verification, use std/gzip."),
 }
 
 

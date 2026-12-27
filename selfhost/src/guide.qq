@@ -99,12 +99,32 @@ run(n uint) int uses io alloc mem:
    Buf.push_hex_slice Buf.as_str Buf.clear Buf.take contains starts_with split_once split_by SplitByte.next
    lines Lines.next trim parse_u64_strict parse_i64_strict"
   }
-  _Group{"bytes" "crc32 crc32_bytes push_u16_le push_u32_le push_u64_le push_u64_be reader Reader.take Reader.take_str Reader.u32_le Reader.u64_le writer writer_with_cap Writer.u32_le Writer.u64_le Writer.len Writer.as_str"}
-  _Group{"crypto" "sha256_bytes sha256_into sha256_hex_buf sha256_init Sha256.update_str Sha256.update_bytes Sha256.finish_bytes Sha256.finish_into hmac_sha256_init HmacSha256.update_str HmacSha256.update_bytes HmacSha256.fork HmacSha256.finish_bytes HmacSha256.finish_into ct_eq_bytes hex_encode_str hex_decode"}
-  _Group{"vec" "new with_cap zeros filled Vec.push Vec.pop Vec.at Vec.at_mut Vec.as_slice Vec.as_const_slice Vec.extend_slice Vec.sort_by Vec.sort_by_key Vec.take"}
+  _Group{
+   "bytes"
+   r"crc32 crc32_bytes push_u16_le push_u32_le push_u64_le push_u64_be
+   reader Reader.take Reader.take_str Reader.u32_le Reader.u64_le
+   writer writer_with_cap Writer.u32_le Writer.u64_le Writer.len Writer.as_str"
+  }
+  _Group{
+   "crypto"
+   r"sha256_bytes sha256_into sha256_hex_buf sha256_init
+   Sha256.update_str Sha256.update_bytes Sha256.finish_bytes Sha256.finish_into
+   hmac_sha256_init HmacSha256.update_str HmacSha256.update_bytes HmacSha256.fork
+   HmacSha256.finish_bytes HmacSha256.finish_into ct_eq_bytes hex_encode_str hex_decode"
+  }
+  _Group{
+   "vec"
+   r"new with_cap zeros filled Vec.push Vec.pop Vec.at Vec.at_mut
+   Vec.as_slice Vec.as_const_slice Vec.extend_slice Vec.sort_by Vec.sort_by_key Vec.take"
+  }
   _Group{"iter" "refs Refs.next"}
   _Group{"map" "new Map.get Map.set Map.get_or_put"}
-  _Group{"owned_map" "new with_cap OwnedStrMap.len OwnedStrMap.get OwnedStrMap.get_ref OwnedStrMap.get_mut OwnedStrMap.set OwnedStrMap.get_or_put OwnedStrMap.get_or_put_with OwnedStrMap.key_at OwnedStrMap.val_at"}
+  _Group{
+   "owned_map"
+   r"new with_cap OwnedStrMap.len OwnedStrMap.get OwnedStrMap.get_ref OwnedStrMap.get_mut
+   OwnedStrMap.set OwnedStrMap.get_or_put OwnedStrMap.get_or_put_with
+   OwnedStrMap.key_at OwnedStrMap.val_at"
+  }
   _Group{"collections" "deque_new heap_new str_set"}
   _Group{
    "json"
@@ -113,8 +133,16 @@ run(n uint) int uses io alloc mem:
    r"ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str.
    For JSON Lines, validate each line from str.lines."
   }
-  _Group{"json_builder" "new array Obj.add_str Obj.add_u64 Obj.add_raw Obj.finish Obj.into_buf Obj.reset Arr.add_str Arr.add_u64 Arr.add_raw Arr.finish Arr.reset"}
-  _Group{"yaml" "parse Doc.root Doc.kind Doc.get Doc.get_path Doc.as_str Doc.as_int Doc.as_f64 Doc.as_bool Doc.len Doc.at Doc.entries Entries.next Doc.to_yaml"}
+  _Group{
+   "json_builder"
+   r"new array Obj.add_str Obj.add_u64 Obj.add_raw Obj.finish Obj.into_buf Obj.reset
+   Arr.add_str Arr.add_u64 Arr.add_raw Arr.finish Arr.reset"
+  }
+  _Group{
+   "yaml"
+   r"parse Doc.root Doc.kind Doc.get Doc.get_path Doc.as_str Doc.as_int Doc.as_f64 Doc.as_bool
+   Doc.len Doc.at Doc.entries Entries.next Doc.to_yaml"
+  }
   _Group{
    "toml"
    "parse Doc.get Doc.find Doc.val_kind Doc.val Doc.len Doc.key parse_str_array parse_inline_table_typed Doc.close"
@@ -128,10 +156,28 @@ run(n uint) int uses io alloc mem:
    Both decode predefined entities and character references.
    The scanner validates DOCTYPE without expanding its entities."
   }
-  _Group{"regex" "compile is_match Regex.find Regex.find_from Match.start Match.end Regex.captures Captures.get Regex.replace_all Regex.split"}
-  _Group{"csv" "reader row_new Reader.next_row Row.len Row.at Reader.next_field Field.val Field.end_row parse_all Table.rows Table.at writer Writer.field Writer.end"}
-  _Group{"gzip" "compress_str decompress_str verify" "Use for bounded decompression or verification. For compression levels or incremental writes, use std/gzip_enc."}
-  _Group{"gzip_enc" "compress_str_level encoder Encoder.write Encoder.finish Encoder.close" "Use for compression levels or incremental writes. For bounded decompression or verification, use std/gzip."}
+  _Group{
+   "regex"
+   r"compile is_match Regex.find Regex.find_from Match.start Match.end
+   Regex.captures Captures.get Regex.replace_all Regex.split"
+  }
+  _Group{
+   "csv"
+   r"reader row_new Reader.next_row Row.len Row.at Reader.next_field Field.val Field.end_row
+   parse_all Table.rows Table.at writer Writer.field Writer.end"
+  }
+  _Group{
+   "gzip"
+   "compress_str decompress_str verify"
+   r"Use for bounded decompression or verification.
+   For compression levels or incremental writes, use std/gzip_enc."
+  }
+  _Group{
+   "gzip_enc"
+   "compress_str_level encoder Encoder.write Encoder.finish Encoder.close"
+   r"Use for compression levels or incremental writes.
+   For bounded decompression or verification, use std/gzip."
+  }
   _Group{"io" "println eprintln flush read_stdin_limit"}
   _Group{"path" "dir base ext join is_safe_rel"}
   _Group{
@@ -139,14 +185,31 @@ run(n uint) int uses io alloc mem:
    r"open create read_all read_limit read_into write_atomic write_atomic_ex size path_kind list_dir walk_dir
    DirList.len DirList.name DirList.kind DirList.sort_names File.read_into File.write_all File.sync_data"
   }
-  _Group{"bufio" "reader_stdin reader_file Reader.read_line_into writer_file writer_stdout Writer.write_str Writer.flush"}
+  _Group{
+   "bufio"
+   "reader_stdin reader_file Reader.read_line_into writer_file writer_stdout Writer.write_str Writer.flush"
+  }
   _Group{"os" "argc argv arg_at now_ns exit"}
   _Group{"time" "now Instant.elapsed Dur.as_ms sleep_ms"}
   _Group{"math" "min_u max_u checked_add_u64 checked_mul_i64"}
   _Group{"sync" "atomic Atomic.load Atomic.add pool_new Pool.wait"}
-  _Group{"par" "shared Shared.as_ref shared_lock SharedLock.clone SharedLock.get SharedLock.lock LockGuard.as_mut LockGuard.close SharedLock.with_mut scope Scope.go Scope.spawn Scope.wait pool_submit"}
-  _Group{"net" "listen connect TcpListener.port TcpListener.accept TcpStream.fd TcpStream.read_into TcpStream.write_str_timeout poller Poller.add Poller.wait Poller.revents Poller.clear"}
-  _Group{"http" "serve_listen Server.accept_conn Conn.read_req Conn.write_resp Conn.write_raw Req.method Req.path Req.body Req.header Req.should_keep_alive"}
+  _Group{
+   "par"
+   r"shared Shared.as_ref shared_lock SharedLock.clone SharedLock.get
+   SharedLock.lock LockGuard.as_mut LockGuard.close SharedLock.with_mut
+   scope Scope.go Scope.spawn Scope.wait pool_submit"
+  }
+  _Group{
+   "net"
+   r"listen connect TcpListener.port TcpListener.accept
+   TcpStream.fd TcpStream.read_into TcpStream.write_str_timeout
+   poller Poller.add Poller.wait Poller.revents Poller.clear"
+  }
+  _Group{
+   "http"
+   r"serve_listen Server.accept_conn Conn.read_req Conn.write_resp Conn.write_raw
+   Req.method Req.path Req.body Req.header Req.should_keep_alive"
+  }
  ]
  if n<3: return _topics(rows[..])
  use picks=vec.new<uint>()
