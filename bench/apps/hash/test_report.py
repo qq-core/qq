@@ -96,13 +96,57 @@ class ReportTest(unittest.TestCase):
         stack.enter_context(patch.object(run, "vmhwm", self.observe))
         stack.enter_context(patch.dict(os.environ, QQ_BIN=""))
 
-    def observe(self, command, cwd, timeout):
+    def observe(self, command, cwd, timeout, env=None):
         command[2].write_bytes(b"manifest")
         return subprocess.CompletedProcess(command, 0, b"", b""), 4096
 
-    def sample(self, work, binary, root, dst, workers, mode, timeout):
+    def sample(self, work, binary, root, dst, workers, mode, timeout, env=None):
         dst.write_bytes(b"manifest")
         return 1, 65_535, 0
+
+    def test_measure_records_mounts_and_preserves_results_on_remount(self):
+        dev = self.entry.parent.stat().st_dev
+        devices = {"input_root": f"{os.major(dev)}:{os.minor(dev)}"}
+
+        def observe(command, cwd, timeout, env=None):
+            dev = command[2].parent.stat().st_dev
+            devices["output"] = f"{os.major(dev)}:{os.minor(dev)}"
+            return self.observe(command, cwd, timeout, env)
+
+        with patch.object(run, "vmhwm", side_effect=observe):
+            run.measure(self.args)
+        saved, receipt = self.result.read_bytes(), self.receipt.read_bytes()
+        data = json.loads(saved)
+        self.assertIn("storage", data)
+        storage = data["storage"]
+        self.assertEqual(set(storage), set(devices))
+        for role, mount in storage.items():
+            self.assertEqual(mount["device"], devices[role])
+            self.assertTrue(mount["filesystem"])
+        changed = dict(storage["output"], mount_id=storage["output"]["mount_id"] + 1)
+        reads = [storage["input_root"], storage["output"], storage["input_root"], changed]
+        with patch.object(run.hash_report, "mount_identity", side_effect=reads):
+            with self.assertRaisesRegex(ValueError, "mounts changed"):
+                run.measure(self.args)
+        with patch.object(run.hash_report, "mount_identity", side_effect=AssertionError("offline replay")):
+            run.report(self.args)
+        self.assertEqual((saved, receipt), (self.result.read_bytes(), self.receipt.read_bytes()))
+
+    def test_runtime_parallelism_is_pinned_for_warmups_and_timed_runs(self):
+        with (patch.dict(os.environ, GOMAXPROCS="17", BLOOD_THREADS="19"),
+              patch.object(run, "vmhwm", side_effect=self.observe) as warmups,
+              patch.object(run, "run_binary", side_effect=self.sample) as samples):
+            run.measure(self.args)
+            self.assertEqual((os.environ["GOMAXPROCS"], os.environ["BLOOD_THREADS"]), ("17", "19"))
+        settings = {"go": "GOMAXPROCS", "blood": "BLOOD_THREADS"}
+        for name, key in settings.items():
+            observed = [call for call in warmups.call_args_list if call.args[0][0].name == name]
+            timed = [call for call in samples.call_args_list if call.args[1].name == name]
+            self.assertEqual((len(observed), len(timed)), (2, self.args.rounds * 2))
+            for call in observed + timed:
+                self.assertEqual(call.kwargs.get("env", {}).get(key), "1")
+        data = json.loads(self.result.read_bytes())
+        self.assertEqual(data["thread_environment"], dict.fromkeys(settings.values(), "1"))
 
     def test_qq_receipt_and_safety_must_match_before_sampling_or_replay(self):
         run.measure(self.args)

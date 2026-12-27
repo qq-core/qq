@@ -178,6 +178,15 @@ def schedule_seed(variant, workers, rounds):
     return int(hashlib.sha256(f"qq-hash:{variant}:{workers}:{rounds}".encode()).hexdigest()[:16], 16)
 
 
+def thread_environment(group, workers):
+    settings = {"go": "GOMAXPROCS", "blood": "BLOOD_THREADS"}
+    return {key: str(workers) for name, key in settings.items() if name in GROUPS[group]}
+
+
+def storage(root, output):
+    return {"input_root": hash_report.mount_identity(root), "output": hash_report.mount_identity(output)}
+
+
 def measure(args):
     work = args.work.resolve()
     if (not 1 <= args.workers <= 64 or len(args.cpus) != args.workers or
@@ -206,13 +215,17 @@ def measure(args):
               "rounds": rounds, "schedule": f"Williams-{size}", "seed": seed, "host": measurement_host,
               "reference_sha256": info["fixtures"][variant]["manifest_sha256"],
               "input_bytes": info["fixtures"][variant]["input_bytes"], "samples": [], "vmhwm_kib": {}}
+    overrides = thread_environment(state["group"], args.workers)
+    report["thread_environment"] = overrides
+    child_env = {**os.environ, **overrides} if overrides else None
     rows = schedule(rounds, seed, size)
     with tempfile.TemporaryDirectory(dir=work) as td:
         dst = Path(td) / "manifest"
+        report["storage"] = storage(root, dst.parent)
         for name, mode in cases:
             dst.write_bytes(b"warmup")
             cmd = [work / "bin" / name, root, dst, str(args.workers), mode]
-            done, peak = vmhwm(cmd, cwd=work, timeout=180)
+            done, peak = vmhwm(cmd, cwd=work, timeout=180, env=child_env)
             if (done.returncode or done.stdout or done.stderr or dst.read_bytes() != expected or
                     list(Path(td).iterdir()) != [dst]):
                 raise AssertionError((name, mode, "warmup failed", done.stderr))
@@ -222,13 +235,15 @@ def measure(args):
                 name, mode = cases[index]
                 dst.write_bytes(b"previous")
                 ns, rss, faults = run_binary(work, work / "bin" / name, root, dst,
-                                             args.workers, mode, timeout=180)
+                                             args.workers, mode, timeout=180, env=child_env)
                 if dst.read_bytes() != expected or sorted(p.name for p in Path(td).iterdir()) != ["manifest"]:
                     raise AssertionError((round_no, name, mode, "manifest mismatch or temporary leak"))
                 sample = {"round": round_no, "position": position,
                           "binary": name, "mode": mode, "ns": ns,
                           "rss_kib": rss, "minor_faults": faults}
                 report["samples"].append(sample)
+        if storage(root, dst.parent) != report["storage"]:
+            raise ValueError("measurement mounts changed while sampling")
     validate_sample_coverage(report)
     if digest(work / "prepared.json") != state["prepared_sha256"]:
         raise ValueError("prepared metadata changed during measurement")
@@ -263,6 +278,17 @@ def validate_sample_coverage(data):
     check_rounds(rounds, size)
     if type(workers) is not int or not 1 <= workers <= 64 or not isinstance(samples, list):
         raise ValueError("invalid worker count or sample list")
+    if data.get("thread_environment") != thread_environment(data["group"], workers):
+        raise ValueError("runtime thread settings disagree with workers")
+    mounts = data.get("storage")
+    if not isinstance(mounts, dict) or set(mounts) != {"input_root", "output"}:
+        raise ValueError("missing measurement mounts")
+    for mount in mounts.values():
+        if (not isinstance(mount, dict) or type(mount.get("mount_id")) is not int or mount["mount_id"] <= 0
+                or not isinstance(mount.get("device"), str) or not isinstance(mount.get("filesystem"), str)
+                or not mount["filesystem"] or not isinstance(mount.get("vfs_options"), list)
+                or not mount["vfs_options"] or not all(isinstance(option, str) for option in mount["vfs_options"])):
+            raise ValueError("invalid measurement mount metadata")
     memory = data.get("vmhwm_kib")
     if not isinstance(memory, dict) or set(memory) != set(GROUPS[data["group"]]):
         raise ValueError("missing VmHWM measurements")
@@ -347,9 +373,10 @@ def report(args):
             checked.add(variant)
         results.append((name, data))
     for path, data in results:
-        host = data["host"]
+        host, mounts = data["host"], data["storage"]
         print(f"{Path(path).stem} ref={data['reference_sha256']} rounds={data['rounds']} cpus={data['cpus']} "
-              f"host={host['cpu_model']} {host['system']}")
+              f"host={host['cpu_model']} {host['system']} input_fs={mounts['input_root']['filesystem']} "
+              f"output_fs={mounts['output']['filesystem']}")
         print_summary(data)
     print(f"prepared_host={prepared['host']['cpu_model']} {prepared['host']['system']}")
     print(f"compiler={prepared['qq_compiler']['version']} base={prepared['base']} "
