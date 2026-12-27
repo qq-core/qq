@@ -88,9 +88,84 @@ demo() uint uses alloc:
   }
 }
 
+function receiverVectorFields(read, preview, style) {
+  const input = `struct Service: id uint
+struct Report: groups Vec<Service>
+Report.add(n uint) uses alloc:
+ groups.push(
+  // 🌲 field argument
+  Service{n}
+ )
+Report.add_explicit(groups uint,n uint) uses alloc:
+ self.groups.push(Service{n+groups})
+Report.add_append(append uint) uses alloc:
+ groups.push(Service{append})
+struct Sink: total uint
+Sink.push(n uint): total+=n*2
+struct Batch: groups Sink
+Batch.add(n uint):
+ groups.push(n)
+Report.add_other(groups *Sink,n uint):
+ groups.push(n+1)
+`
+  const [prefix, shadowed] = [
+    ['self.groups.append(', 'self.groups.append(Service(append))'],
+    ['this.groups.push(', 'this.groups.push(new Service(append))'],
+    ['self.groups = append(self.groups,', 'self.groups.push(Service{append})'],
+  ][style - 1]
+  const receiver = style === 2 ? 'this' : 'self'
+  const methods = [prefix, prefix, shadowed, `${receiver}.groups.push(n)`, 'groups.push(n + 1)']
+  for (const eol of ['\n', '\r\n']) {
+    const source = input.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const calls = [...source.matchAll(/groups\.push\(/g)]
+    assert.equal(calls.length, methods.length)
+    for (const [i, {index}] of calls.entries()) {
+      const rewritten = style === 1 && i < 3 || style === 3 && i < 2
+      const token = rewritten ? 'append' : 'push'
+      const method = sites.filter(s => s.start === index + 'groups.'.length)
+      const field = sites.filter(s => s.start === index)
+      assert.deepEqual(method.map(s => s.value), [token], view.text)
+      assert.deepEqual(field.map(s => s.value), ['groups'], view.text)
+      assert.equal(method[0].sourceValue ?? method[0].value, 'push')
+      const row = view.text.slice(0, method[0].at).split('\n').length - 1
+      assert.equal(view.lines[row], source.slice(0, index).split('\n').length)
+      assert.ok(view.text.split('\n')[row].includes(methods[i]), view.text)
+    }
+  }
+  const local = `struct Report: groups Vec<uint>
+Report.add(n uint): groups.push(n)
+struct Vec<T>: total uint
+Vec<T>.push(n uint): total+=n*2
+`
+  const imported = [
+    ['import std/vec as lists', 'lists.Vec'],
+    ['import std/vec: Vec', 'Vec'],
+    ['import std/vec.*', 'Vec'],
+  ].map(([directive, type]) => `${directive}
+struct Report: groups ${type}<uint>
+Report.add(n uint): groups.push(n)
+`)
+  for (const source of [local, ...imported]) {
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, style), view)
+    assert.ok(view.text.includes(`${receiver}.groups.push(n)`), view.text)
+    const start = source.indexOf('push(n)')
+    const links = sites.filter(s => s.start === start)
+    assert.deepEqual(links.map(s => s.value), ['push'], view.text)
+    assert.equal(links[0].sourceValue ?? links[0].value, 'push')
+    const row = view.text.slice(0, links[0].at).split('\n').length - 1
+    assert.equal(view.lines[row], source.slice(0, start).split('\n').length)
+  }
+}
+
 module.exports = function (read, preview, style) {
   vectorFields(read, preview, style)
   vectorPushRows(read, preview, style)
+  receiverVectorFields(read, preview, style)
   const source = `import std/str
 import std/vec
 struct Bag: items uint

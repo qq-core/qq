@@ -353,6 +353,15 @@ pkg go_callback_result(use v *View,lambda Expr,call Expr) ?uint:
  names.truncate(mark)
  result
 
+// A workspace may supply its own std/vec. A bare prelude type rejects
+// every selected or wildcard import that could supply Vec.
+_bare_vec_namespace(ctx const *Ctx,prelude_only bool) bool:
+ for d in ctx.decls: if d.name=="Vec"&&d.kind!=DK_TEST: return false
+ for m in ctx.imports if prelude_only||m.path!="std/vec":
+  if m.kind==IK_ALL: return false
+  for i..m.item_n: if ctx.imp_items[m.item_s+i].name=="Vec": return false
+ true
+
 // An unqualified Vec can come from the prelude. A local or imported type wins.
 _vec_namespace(ctx const *Ctx,name str,write bool=false) bool:
  if name.len>0:
@@ -362,11 +371,14 @@ _vec_namespace(ctx const *Ctx,name str,write bool=false) bool:
   for item in ctx.imp_items: if item.name==name: return false
   for d in ctx.decls: if d.name==name&&d.kind in DK_CONST,DK_GLOBAL,DK_STRUCT,DK_ENUM: return false
   return true
- for d in ctx.decls: if d.name=="Vec"&&d.kind!=DK_TEST: return false
- for m in ctx.imports if m.path!="std/vec":
-  if m.kind==IK_ALL: return false
-  for i..m.item_n: if ctx.imp_items[m.item_s+i].name=="Vec": return false
- true
+ _bare_vec_namespace(ctx,false)
+
+pkg prelude_vec_type_element(use v *View,id uint) uint:
+ with tree
+ if id>=tys.len: return NO
+ t=tys[id]
+ if t.kind!=TE_GENERIC||t.s.len!=0||t.s2!="Vec"||t.b!=1||type_parameter(v,t.s2): return NO
+ if _bare_vec_namespace(tree,true): ids[t.a] else: NO
 
 pkg go_vector(ctx const *Ctx,id uint) bool:
  id<ctx.tys.len&&ctx.tys[id].kind==TE_GENERIC&&go_vec_type_element(ctx,id)!=NO

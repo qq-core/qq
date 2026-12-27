@@ -1,4 +1,4 @@
-/// Render standard vector writes only when the receiver has a known local binding.
+/// Render standard vector writes through a proven binding or record field.
 import ast.*
 import view_expr.*
 
@@ -20,23 +20,45 @@ _owner(use v *View,owner Expr) uint:
    if p.name==owner.s&&p.ty==b.ty: return b.ty
  NO
 
+_field_element(use v *View,id uint) uint:
+ with tree
+ if id>=tys.len: return NO
+ t=tys[id]
+ if t.kind!=TE_GENERIC||t.s.len==0&&view_names.type_parameter(v,t.s2): return NO
+ view_names.go_vec_type_element(tree,id,write=true)
+
+// A local record declaration gives the receiver's field type.
+_receiver_element(use v *View,name str) uint:
+ if receiver.len==0||fields_of.len>0: return NO
+ with tree
+ id=NO
+ for d in decls:
+  if d.kind!=DK_STRUCT||d.name!=receiver: continue
+  if d.b!=0: return NO
+  for j..d.d:
+   f=&fields[d.c+j]
+   if f.name==name {id=f.ty;break}
+  break
+ view_names.prelude_vec_type_element(v,id)
+
 _element(use v *View,id uint) uint:
  with tree
  base=exprs[id]
  if base.kind==EK_IDENT:
-  b=v.binding(base.s) else return NO
-  elem=view_names.go_vec_type_element(tree,b.ty,write=true)
-  if elem==NO&&b.has_initial&&b.has_vec_elem: return view_names.vec_factory(v,exprs[b.initial],write=true)
-  return elem
+  if b=v.binding(base.s):
+   elem=view_names.go_vec_type_element(tree,b.ty,write=true)
+   if elem==NO&&b.has_initial&&b.has_vec_elem: return view_names.vec_factory(v,exprs[b.initial],write=true)
+   return elem
+  if base.s=="self": return NO
+  return _receiver_element(v,base.s)
  if base.kind!=EK_FIELD: return NO
- ty=_owner(v,exprs[base.a])
+ owner=exprs[base.a]
+ if owner.kind==EK_IDENT&&view_names.explicit_self(v,owner.s): return _receiver_element(v,base.s)
+ ty=_owner(v,owner)
  if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
  if ty>=tys.len||tys[ty].kind!=TE_NAMED||view_names.type_parameter(v,tys[ty].s): return NO
  field=view_names.local_field(tree,ty,base.s) else return NO
- if field.ty>=tys.len: return NO
- t=tys[field.ty]
- if t.kind!=TE_GENERIC||t.s.len==0&&view_names.type_parameter(v,t.s2): return NO
- view_names.go_vec_type_element(tree,field.ty,write=true)
+ _field_element(v,field.ty)
 
 pkg push(use v *View,e Expr) bool uses alloc:
  with tree
