@@ -172,7 +172,8 @@ _encode_rrs(rrs const *Vec<Record>,out *Buf,start uint,wire bytes,allow_opt bool
   if r.rtype==TYPE_OPT&&!_take_opt(&allow_opt,r.name.as_str(),r.rdata.as_str()): fail bad_name
   n=dns_name.write_name(r.name.as_str(),wire)?
   if out.len-start+n+10+r.rdata.len>_MAX_WIRE: fail bad_name
-  write_u32_be(wire,n,(r.rtype<<16)|r.rclass)
+  udp_size=if r.rtype==TYPE_OPT&&r.rclass<512: 512 else: r.rclass
+  write_u32_be(wire,n,(r.rtype<<16)|udp_size)
   write_u32_be(wire,n+4,r.ttl)
   write_u16_be(wire,n+8,r.rdata.len)
   out.push(wire[..n+10])
@@ -225,7 +226,10 @@ _decode_rrs(pkt const []byte,off *uint,cnt uint,out *Vec<Record>,names *dns_name
   // The fixed IP address lengths apply only to the Internet class.
   if rtype in TYPE_A,TYPE_AAAA:
    if rclass==CLASS_IN&&rdlen!=(if rtype==TYPE_A: 4 else: 16): fail bad_dns
-  elif rtype==TYPE_OPT: _take_opt(&allow_opt,name.as_str(),pkt[p..p+rdlen] as str) else bad_dns
+  elif rtype==TYPE_OPT:
+   _take_opt(&allow_opt,name.as_str(),pkt[p..p+rdlen] as str) else bad_dns
+   // RFC 6891 §6.2.3 treats an advertised size below 512 as 512.
+   if rclass<512: rclass=512
   elif rtype==TYPE_PX&&rclass==CLASS_IN: names.validate_rdata(pkt,rtype,p,rdlen)?
   elif rtype in 2,3,4,5,6,7,8,9,12,14,15,TYPE_RP,TYPE_AFSDB,16,TYPE_RT,33,39: names.validate_rdata(pkt,rtype,p,rdlen)?
   else: names.mark_rdata(pkt,rtype,rclass,p,rdlen,pkt.len)

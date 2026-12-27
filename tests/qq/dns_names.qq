@@ -113,6 +113,19 @@ test "EDNS option lengths are bounded by RDLEN and unknown options remain opaque
    _ = dns.decode(w.as_str()) !bad_dns { bad = true }
    assert(bad && _reject_opt(&m))
 
+test "EDNS0 advertised UDP size follows the 512-byte minimum":
+ for wire_size in [0, 1, 511, 512]:
+  w = bytes.writer()
+  w.u16_be(1); w.u16_be(0x0100)
+  w.u16_be(0); w.u16_be(0); w.u16_be(0); w.u16_be(1)
+  w.u8(0); w.u16_be(dns.TYPE_OPT); w.u16_be(wire_size); w.u32_be(0); w.u16_be(0)
+  msg = dns.decode(w.as_str())?
+  assert(msg.additionals[0].rclass == (if wire_size < 512: 512 else: wire_size))
+  out = dns.Message{}
+  out.add_additional(dns.record(".", dns.TYPE_OPT, wire_size, 0, ""))
+  encoded = dns.encode_message(&out)?
+  assert(encoded.as_str()[15..17] == "\x02\x00")
+
 test "DNS label boundaries survive the local bitmap cutoff and the last 14-bit offset":
  // The three smallest packets have lengths 255, 256 and 257. The middle of the owner also looks like a name.
  for off in [220, 221, 222, 255, 256, 16383]:
