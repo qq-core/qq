@@ -182,6 +182,18 @@ Context.err()!canceled|deadline uses io sync:
  !is_canceled() else canceled
  !is_expired() else deadline
 
+_CancelLink._take_parent() ?_CancelLink uses alloc sync:
+ if link=opt.as_mut(&parent): return link.take_last()
+ none
+
+_CancelLink.close() uses alloc sync:
+ // Release uniquely held ancestors in a loop. A shared ancestor remains live.
+ pending=_take_parent()
+ token.close()
+ while node=pending:
+  // The local node closes its token after its parent handle has been released.
+  pending=node._take_parent()
+
 _wait_context(c Context) uses alloc sync: c.wait_cancelled()
 struct _WaitContextArg: ctx Context, ready par.Shared<sync.Atomic>
 _wait_context_ready(a _WaitContextArg) uses alloc sync:

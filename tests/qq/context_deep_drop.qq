@@ -1,0 +1,19 @@
+import std/context
+
+_last_branch(root *context.Context) context.Context uses alloc sync:
+ head=context.with_cancel(root)
+ for _..32_768:
+  child=context.with_cancel(&head)
+  head=child
+ first=context.with_cancel(&head)
+ last=context.with_cancel(&head)
+ assert(!first.is_canceled())
+ last
+
+main() int uses alloc sync:
+ root=context.with_cancel(none)
+ last=_last_branch(&root)
+ assert(!last.is_canceled())
+ root.cancel()
+ assert(last.is_canceled())
+ 0
