@@ -25,14 +25,18 @@ fn member_value(raw: &str) -> Result<Vec<String>, String> {
 // called "workspace" is a valid dependency under [deps].
 fn workspace_key(s: &str) -> bool {
     let raw = s.trim_start_matches('[').trim_start();
-    if let Some((key, _)) = super::manifest_field(raw, true)
-        && (key == "workspace" || key.starts_with("workspace."))
+    if raw.starts_with(['"', '\''])
+        && let Some((key, rest)) = super::manifest_field(raw, true)
     {
-        return true;
+        if key == "workspace" { return true; }
+        // A missing key quote can make the value's opening quote look like its closer.
+        let next = rest.trim_start();
+        return key.starts_with("workspace.") && raw[..raw.len() - rest.len()].contains('=')
+            && !next.is_empty() && !next.starts_with(['.', ']', '=', '#']);
     }
     let bare = raw.trim_start_matches(['"', '\'']);
     bare.strip_prefix("workspace").is_some_and(|tail| {
-        tail.is_empty() || tail.starts_with(['.', ']', '=', ' ', '\t', '"', '\''])
+        tail.is_empty() || tail.starts_with(['.', ']', '=', ' ', '\t', '"', '\'', '#'])
     })
 }
 
@@ -98,8 +102,8 @@ fn parse_members(text: &str) -> Result<Option<Vec<String>>, String> {
                 if workspace_key(line) { return Err("bad_workspace_manifest".into()); }
                 continue;
             };
-            if key == "workspace" || key.starts_with("workspace.") {
-                if workspace || repeated || !tail.is_empty() || key != "workspace" {
+            if key == "workspace" {
+                if workspace || repeated || !tail.is_empty() {
                     return Err("workspace_bad_table".into());
                 }
                 workspace = true;
@@ -114,11 +118,11 @@ fn parse_members(text: &str) -> Result<Option<Vec<String>>, String> {
         let raw = line[eq+1..].trim();
         let Ok((key, tail)) = component(&line[..eq]) else { continue };
         let mut member_key = inside && key == "members";
-        if top && (key == "workspace" || key.starts_with("workspace.")) {
+        if top && key == "workspace" {
             if tail.is_empty() { return Err("workspace_bad_table".into()); }
             workspace = true;
             let (field, rest) = component(tail)?;
-            member_key = key == "workspace" && field == "members" && rest.is_empty();
+            member_key = field == "members" && rest.is_empty();
         }
         let body = value(raw, &mut lines, "workspace_bad_members");
         if member_key {

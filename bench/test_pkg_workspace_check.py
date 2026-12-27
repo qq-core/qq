@@ -63,10 +63,49 @@ def check_workspace(qq, seed, case):
     def path_set(data):
         return {Path(row["file"]) for row in data["errors"]}
 
+    ancestor = case / "quoted-keys"
+    standalone = write(ancestor, "app/main.qq", "main() int: 0\n")
+    write(ancestor, "app/qq.toml", 'name = "app"\n"workspace.note" = "metadata"\n')
+    write(ancestor, "sibling/qq.toml", 'name = "sibling"\n')
+    doc = write(ancestor, "qq.toml", "")
+    tools = tuple(dict.fromkeys(t for t in (qq, seed) if t))
+    # A quoted literal dot stays within one key segment, even when the value is incomplete.
+    literal = '"workspace.members" = ["sibling"]\n'
+    for manifest in (
+        literal,
+        r'"workspace\u002enote" = "metadata"' + '\n',
+        '["workspace.note"]\nvalue = 1\n',
+        r'["workspace\u002enote"]' + '\nvalue = 1\n',
+        r'"workspace\u002enote" = [' + '\n',
+        '"workspace.members = [" = [\n',
+    ):
+        doc.write_text(manifest, encoding="utf-8")
+        for tool in tools:
+            check(tool, outside, standalone)
+        assert run(qq, standalone.parent, "sync", "--locked", "--json")["ok"]
+    for member, status in (("app", 0), ("sibling", 1)):
+        name = r'"\u0077orkspace"."memb\u0065rs"'
+        doc.write_text(literal + f'{name} = ["{member}"]\n', encoding="utf-8")
+        for tool in tools:
+            data = check(tool, outside, standalone, status=status)
+            if status:
+                errors = data["errors"]
+                assert len(errors) == 1 and "workspace_package_missing" in errors[0]["msg"], errors
+    for manifest in (
+        r'["\u0077orkspace"' + '\nmembers = ["app"]\n',
+        r'note = "\q"' + '\n[workspace# unfinished header\n',
+        '"workspace.members = ["app"\n',
+    ):
+        doc.write_text(manifest, encoding="utf-8")
+        for tool in tools:
+            data = check(tool, outside, standalone, status=1)
+            errors = data["errors"]
+            assert len(errors) == 1 and "bad_workspace_manifest" in errors[0]["msg"], errors
+
     assert run(qq, ws, "sync", "--json")["ok"]
     lock = ws / "qq.lock"
     saved = (lock.read_bytes(), lock.stat().st_mtime_ns)
-    for tool in dict.fromkeys(t for t in (qq, seed) if t):
+    for tool in tools:
         for entry in entries:
             check(tool, outside, entry)
         relative = [p.relative_to(ws) for p in entries]

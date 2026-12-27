@@ -78,12 +78,22 @@ _workspace_line_hint(line str) bool uses alloc:
  while s.len>0&&s[0]=='[': s=str.trim_left(s[1..])
  if s.len==0||s[0]=='#': return false
  if s[0] in '"', '\'':
-  if end=str.index_of_byte(s[1..],s[0]):
-   sp=pool_new()
-   key=pkg_manifest.unquote(&sp,s[..end+2])
-   return key=="workspace"||str.starts_with(key,"workspace.")
+  q=pkg_manifest.QState{}
+  _=q.step(s[0])
+  for i in 1..s.len:
+   _=q.step(s[i])
+   if !q.dq&&!q.sq:
+    use sp=pool_new()
+    ok=true
+    key=pkg_manifest.unquote_checked(&sp,s[..i+1],&ok)
+    if ok:
+     if key=="workspace": return true
+     // A missing key quote can make the value's opening quote look like its closer.
+     next=str.trim_left(s[i+1..])
+     return str.starts_with(key,"workspace.")&&str.contains(s[..i],"=")&&next.len>0&&!(next[0] in '.',']','=','#')
+    break
   s=s[1..]
- str.starts_with(s,"workspace")&&(s.len==9||s[9] in '.',']','=',' ','\t','\r')
+ str.starts_with(s,"workspace")&&(s.len==9||s[9] in '.',']','=',' ','\t','\r','#')
 
 _workspace_hint(text str) bool uses alloc:
  top=true; quote=0 as byte; multiline=false
@@ -118,9 +128,7 @@ pkg has_workspace(text str) bool uses alloc:
  for i..doc.len():
   section=doc.section(i)
   if section=="workspace"||str.starts_with(section,"workspace."): return true
-  if section.len==0&&doc.kind(i)==toml.TK_KV:
-   key=doc.key(i)
-   if key=="workspace"||str.starts_with(key,"workspace."): return true
+  if section.len==0&&doc.kind(i)==toml.TK_KV&&doc.key(i)=="workspace": return true
  false
 
 pkg parse_members(sp *Pool,text str,out *Vec<str>,err *str) bool uses alloc mem:
@@ -131,10 +139,8 @@ pkg parse_members(sp *Pool,text str,out *Vec<str>,err *str) bool uses alloc mem:
   if section=="workspace"||str.starts_with(section,"workspace."):
    workspace=true
    if section!="workspace"||doc.kind(i)==toml.TK_ARRAY_TABLE { *err="workspace_bad_table"; return false }
-  elif section.len==0&&doc.kind(i)==toml.TK_KV:
-   key=doc.key(i)
-   if key=="workspace" { *err="workspace_bad_table"; return false }
-   if str.starts_with(key,"workspace."): workspace=true
+  elif section.len==0&&doc.kind(i)==toml.TK_KV&&doc.key(i)=="workspace":
+   *err="workspace_bad_table"; return false
  idx=0
  if found=doc.find("workspace","members"): idx=found
  else:
