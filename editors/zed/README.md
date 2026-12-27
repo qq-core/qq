@@ -38,7 +38,7 @@ Save the file. Click beside `main` to run it or beside a test to run the file's 
 
 ## Debug
 
-Use a compiler with `qq dap`, Clang and either `lldb-dap` or GDB 14 or newer with DAP support on a POSIX host.
+[Set up `qq dap`](../README.md#debug-a-program) on a POSIX host and check that Zed can find `qq` on PATH.
 
 Add this entry to `.zed/debug.json` in your project.
 

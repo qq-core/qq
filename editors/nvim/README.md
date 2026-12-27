@@ -43,11 +43,11 @@ Use `Ctrl-X Ctrl-O` in insert mode for completion and `:lua vim.lsp.buf.definiti
 | `:QqFmt` | Format the buffer without writing it. |
 | `:QqView [python\|js\|go]` | Open a read-only split. Python is the default. Press `q` to close it. |
 
-Save before running a command. With `qq lsp` attached, `:QqFmt` works on unsaved edits too.
+Save before running a command. With `qq lsp` attached, `:QqFmt` also formats unsaved edits. If the file doesn’t parse, the server leaves it unchanged.
 
 ## Debugging
 
-Install [nvim-dap](https://github.com/mfussenegger/nvim-dap) and use a compiler with `qq dap`. Your existing adapter and launch settings take precedence.
+Install [nvim-dap](https://github.com/mfussenegger/nvim-dap) and [set up `qq dap`](../README.md#debug-a-program). Your existing adapter and launch settings take precedence.
 
 Set a breakpoint with `:lua require('dap').toggle_breakpoint()`, then run `:lua require('dap').continue()`.
 

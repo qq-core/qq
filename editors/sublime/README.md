@@ -16,7 +16,7 @@ Install **LSP** 2.11 or newer with Package Control and restart Sublime Text.
 
 `qq lsp` starts automatically for completion, hover, definitions, references, rename, diagnostics and formatting.
 
-For debugging, install **Debugger**, restart Sublime Text and use a compiler with `qq dap`.
+For debugging, install **Debugger**, restart Sublime Text and [set up `qq dap`](../README.md#debug-a-program).
 
 Save your project and choose **Debugger: Add Configuration** → **qq** → **qq current file**.
 

@@ -16,4 +16,6 @@ npx tree-sitter parse --grammar-path . -qs ../../selfhost/src/*.qq ../../std/*.q
 
 Edit the files in [queries](queries). They cover highlighting, symbols, brackets, indentation, folds, locals, text objects and runnable functions and tests.
 
+Zed and Neovim use copies of these files. [Refresh both](../README.md#update-the-packages) after a query change.
+
 The scanner handles indentation, braced blocks, semicolon-separated `elif` clauses, type arguments, membership lists and nested braces in formatted strings.

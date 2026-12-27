@@ -6,7 +6,11 @@ Opening a `.qq` file activates the extension (`onLanguage:qq`). You get syntax h
 
 [Install qq](https://qq-lang.com/install/) for the language server. Restart VS Code after changing PATH or set `qq.executablePath` to the absolute path of `qq` in User Settings. If you built the compiler yourself, keep the matching `std/` alongside `bin/`.
 
-Download the `.vsix` for your version of qq from [Releases](https://github.com/qq-core/qq/releases). In VS Code, open Extensions, choose **… → Install from VSIX…** and select the file. Repeat this step to update the extension.
+Download the `.vsix` for your version of qq from [Releases](https://github.com/qq-core/qq/releases). In Extensions, choose **… → Install from VSIX…** and select the file.
+
+Repeat to update. Cursor and Windsurf can use the same file where they support VS Code extensions.
+
+With Seti, `.qq` files show the qq mark. To mark `qq.toml` too, choose **qq File Icons** under **File Icon Theme**. This replaces your current file icon theme.
 
 Use **qq: Restart Language Server** after changing the executable. Check **Output → qq** if the server fails to start.
 

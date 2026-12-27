@@ -1,0 +1,38 @@
+# Edit qq
+
+[Install qq](https://qq-lang.com/install/) and put it on your editor's PATH. Open [examples/latency/main.qq](../examples/latency/main.qq) and jump from a call to its definition.
+
+| Editor | Install | Edit | Run and test | Debug |
+| --- | --- | --- | --- | --- |
+| [VS Code](vscode/) | Release `.vsix` | TextMate, `qq lsp`, reading pane | Run File, Test File | F5 or Debug Test |
+| [Cursor and Windsurf](vscode/#install) | Same `.vsix` | Depends on VS Code compatibility | See below | See below |
+| [Zed](zed/) | Build the local bundle | Tree-sitter and `qq lsp` | Gutter buttons and tasks | Built-in debugger |
+| [Neovim](nvim/) | lazy.nvim or `vim.pack` | `qq lsp`, optional Tree-sitter, `:QqView` | `:QqRun`, `:QqTest` | nvim-dap |
+| [Sublime Text 4](sublime/) | Copy to `Packages/LSP-qq` | Syntax package and optional LSP client | Build With | Debugger package |
+| [Tree-sitter](tree-sitter-qq/) | Generate the parser | Highlighting, navigation and folding queries | Runnable queries | — |
+
+The compiler includes `qq lsp`. Use it for completion, hover, definitions, references, rename, diagnostics and formatting. It can see unsaved edits.
+
+In VS Code, Seti shows the qq mark on `.qq` files. Choose **qq File Icons** to mark `qq.toml` too. This replaces your current file icon theme.
+
+Cursor and Windsurf can use the VSIX where the host supports it. Run commands, reading panes and debugger support depend on the host version.
+
+## Debug a program
+
+Run `qq help dap` to check your compiler. On a POSIX host, install Clang and either `lldb-dap` or GDB 14 or newer with Python and DAP support.
+
+Set a breakpoint inside a function and launch the saved `.qq` file. The editor starts [`qq dap`](../docs/debugging.md), which builds a temporary native program.
+
+## Update the packages
+
+Edit the [shared queries](tree-sitter-qq/queries/) once. The compiler defines keywords in `lex.qq` and builtin functions, scalar types and effects in `tys.qq`.
+
+The [VS Code manifest](vscode/package.json) sets the editor version. From the repository root, refresh the generated files and check them.
+
+```sh
+python3 -B tools/sync_editors.py --sync
+python3 -B tools/sync_editors.py --check
+python3 -B bench/test_editor_drift.py
+```
+
+[Package the VSIX](vscode/#build-from-source) to check the archive too. The release build compares the manifest, syntax and icons with the checkout.
