@@ -1,7 +1,10 @@
+import std/str
 import std/toml
 
 test "TOML integer access keeps spelling separate from numeric value":
- d=toml.parse("n=+1_024\nm=-9_223_372_036_854_775_808\nz=-0\n[net]\nh=0x7fFf_ffff_FFFF_ffff\no=0o000_755\nb=0b1010_1100\nv='0o755'\nf=2e3\na=[0]\nflag=true\n")?
+ src=str.buf_from("n=+1_024\nm=-9_223_372_036_854_775_808\nz=-0\n[net]\nh=0x7fFf_ffff_FFFF_ffff\n")
+ src.push("o=0o000_755\nb=0b1010_1100\nv='0o755'\nf=2e3\na=[0]\nflag=true\n")
+ d=toml.parse(src.as_str())?
  assert(d.as_int(0)==1024&&d.val(0)=="+1_024")
  assert(d.as_int(1)==(-9_223_372_036_854_775_807-1)&&d.as_int(2)==0)
  h=d.find("net","h") else trap()
