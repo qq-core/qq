@@ -99,7 +99,7 @@ Vec<T>._take_slot(i uint) T: trust { load(ptr+i*T.size) }
 /// Append `val`, transferring any ownership to the vector and growing it if needed.
 Vec<T>.push(val T) uses alloc:
  n=len; if n==cap: _grow_one()
- _write_slot(n,val); len=n+1
+ trust { *(ptr+n*T.size)=val};len=n+1
 
 /// Take ownership of the last element, or return `none` if empty.
 /// Views in the element still depend on their original storage.
