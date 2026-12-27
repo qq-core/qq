@@ -125,7 +125,8 @@ pkg emit(code *Buf,fixes *Vec<Fix>,pos []uint,ends,starts,stops,canon const []ui
  dst+=ep.bytes.len
  mem.copy_within(code[..],dst,init_s,init_e - init_s)
  code.truncate(dst+(init_e - init_s))
- fixes.len=_relocate(fixes[..],next,shift+init_fxs,shift+init_fxe,canon,init_s - dst)
+ next=_relocate(fixes[..],next,shift+init_fxs,shift+init_fxe,canon,init_s - dst)
+ fixes.len=next
  // Pinned representatives can follow earlier duplicates in emission order.
  for fid..nf: if canon[fid]!=fid&&marks[fid]==0: pos[fid]=pos[canon[fid]]
  dst
