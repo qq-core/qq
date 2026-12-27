@@ -11,9 +11,9 @@ import subprocess
 import time
 
 if __package__:
-    from .check import contract, probe, require, response_bytes, usage
+    from .check import check_workloads, contract, probe, require, response_bytes, usage
 else:
-    from check import contract, probe, require, response_bytes, usage
+    from check import check_workloads, contract, probe, require, response_bytes, usage
 
 RSS = {"vmhwm_kib": "VmHWM", "peak_kib": "wait4 peak", "end_kib": "End RSS"}
 PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
@@ -60,9 +60,12 @@ def server(measure, exe, cpus, result):
         proc.stdout.close()
 
 
-def validate(measure, exe, cpus):
+def validate(measure, exe, cpus, cases):
     with server(measure, exe, cpus, {}) as port:
-        return contract(port)
+        fixed = contract(port)
+    with server(measure, exe, cpus, {}) as port:
+        exact = check_workloads(port, cases)
+    return sha256(bytes.fromhex(fixed) + bytes.fromhex(exact)).hexdigest()
 
 
 def metrics(data, connections, requests, expected):

@@ -2,6 +2,7 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from hashlib import sha256
 from http.client import HTTPConnection, parse_headers
 import json
@@ -115,6 +116,22 @@ def contract(port):
     # Earlier requests use counters outside the 10–63 range of the spread workload.
     check_concurrent(port, digest, [(7, 9, 3)], repeats=32)
     check_concurrent(port, digest, workload("varied", 0), varied=True)
+    return digest.hexdigest()
+
+
+def check_workloads(port, cases):
+    """Check every prepared request and both independent totals on a fresh server."""
+    digest = sha256()
+    accounts, regions = Counter(), Counter()
+    with closing(connection(port)) as conn:
+        for r, (tasks, payload) in enumerate(cases):
+            for (account, region, units), body in zip(tasks, payload.splitlines(), strict=True):
+                accounts[account] += units
+                regions[region] += units
+                actual = send(conn, body)
+                expected = totals(account, region, accounts[account], regions[region])
+                require(actual == expected, ("unexpected workload response", r, body, expected, actual))
+                digest.update(body + b"\n" + actual + b"\n")
     return digest.hexdigest()
 
 

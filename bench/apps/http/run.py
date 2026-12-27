@@ -95,6 +95,10 @@ def read_settings(out):
     require(type(cfg["rounds"]) is int and type(cfg["requests"]) is int and type(cfg["smoke"]) is bool,
             "invalid run settings")
     check_grid(cfg["connections"], cfg["workers"], cfg["hardware"]["server_cpus"])
+    if "control_requests" in cfg:
+        count = cfg["control_requests"]
+        expected = sum(len(workload(cfg["profile"], r)) for r in range(cfg["rounds"]))
+        require(type(count) is int and count == expected, "invalid workload control request count")
     return cfg
 
 
@@ -242,12 +246,15 @@ def main():
         if args.rounds is None:
             args.rounds = saved["rounds"] if saved is not None else default_rounds(names)
         require(args.rounds >= 9 and args.requests >= 100_000, "use --smoke for a shorter run")
-    payloads = [bodies(workload(args.profile, i), args.profile) for i in range(args.rounds)]
+    tasks = [workload(args.profile, i) for i in range(args.rounds)]
+    payloads = [bodies(round_tasks, args.profile) for round_tasks in tasks]
+    cases = list(zip(tasks, payloads, strict=True))
     runtime = capture_runtime(runtime_programs(build, names, oha), extra_variables=RUNTIME_VARIABLES)
     settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
                     oha=tool(oha), runtime=runtime,
                     rounds=args.rounds, requests=args.requests, connections=connections,
                     workers=workers, smoke=args.smoke, profile=args.profile,
+                    control_requests=sum(map(len, tasks)),
                     inputs=[sha256(data).hexdigest() for data in payloads])
     if args.resume:
         require(saved.get("runtime") == settings["runtime"], "runtime libraries or launch settings changed")
@@ -265,7 +272,7 @@ def main():
     for n in workers:
         for name in names:
             checkpoint(args.pause_file)
-            controls[f"{name}-{n}"] = validate(measure, build / name, args.server_cpus[:n])
+            controls[f"{name}-{n}"] = validate(measure, build / name, args.server_cpus[:n], cases)
     require(len(set(controls.values())) == 1, ("response mismatch", controls))
     if done or (out / "controls.json").exists():
         require(verify_controls(out, names, workers) == controls, "control responses changed")
@@ -287,7 +294,7 @@ def main():
             start = datetime.now(timezone.utc).isoformat()
             try:
                 row = sample(measure, build / name, args.server_cpus[:n], oha, args.load_cpus,
-                             workload(args.profile, r), body, c, args.requests, pending)
+                             tasks[r], body, c, args.requests, pending)
                 check_batch_runtime(programs, runtime, hashes)
                 require(digest(body) == settings["inputs"][r], "load inputs changed")
                 pending.replace(raw)

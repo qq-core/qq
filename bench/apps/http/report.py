@@ -206,6 +206,13 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     line("The checks compare pipelined replies byte for byte up to the 1,024-byte body limit. "
          "For 1,025 bytes they accept HTTP 400 or 413 and check that neither counter changed.")
     line()
+    if "control_requests" in cfg:
+        line("Before timing, the driver sends each of the "
+             f'{cfg["control_requests"]:,} prepared request bodies once, in sequence, to a fresh server '
+             "for each implementation and worker count. It checks the exact reply bytes.")
+        line()
+    line("The timed batches check HTTP status, positive body lengths and total response bytes against counter probes.")
+    line()
     line(f'Control digest `{control}`. Sample log SHA-256 `{sample_hash}`.')
     return "\n".join(lines) + "\n"
 

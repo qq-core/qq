@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from audit_spread import verify_payload, workload as expected_workload
-from check import bodies, check_concurrent, totals, varied_usage, workload
+from check import bodies, check_concurrent, check_workloads, totals, varied_usage, workload
 
 
 class WorkloadTest(unittest.TestCase):
@@ -56,6 +56,37 @@ class WorkloadTest(unittest.TestCase):
                 else:
                     check_concurrent(0, sha256(), tasks, varied=True)
             self.assertEqual(seen, expected)
+
+    def test_workload_control_catches_same_length_reply_from_a_later_round(self):
+        cases = [(tasks, bodies(tasks, "varied")) for tasks in (workload("varied", 0), workload("varied", 1))]
+        payloads = [body for _, payload in cases for body in payload.splitlines()]
+        selected = cases[1][1].splitlines()[0]
+        self.assertNotIn(selected, cases[0][1].splitlines())
+        for corrupted in (False, True):
+            sent, accounts, regions = [], Counter(), Counter()
+
+            def reply(_, body):
+                sent.append(body)
+                row = json.loads(body)
+                a, r, units = (row[key] for key in ("account", "region", "units"))
+                accounts[a] += units
+                regions[r] += units
+                valid = totals(a, r, accounts[a], regions[r])
+                if corrupted and body == selected:
+                    wrong = totals(r, a, accounts[a], regions[r])
+                    self.assertNotEqual(wrong, valid)
+                    self.assertEqual(len(wrong), len(valid))
+                    return wrong
+                return valid
+
+            with patch("check.connection"), patch("check.send", side_effect=reply):
+                if corrupted:
+                    with self.assertRaisesRegex(ValueError, "unexpected workload response"):
+                        check_workloads(0, cases)
+                    self.assertEqual(sent[-1], selected)
+                else:
+                    check_workloads(0, cases)
+                    self.assertEqual(sent, payloads)
 
     def test_independent_replay_checks_wire_bytes(self):
         tasks = expected_workload(0, "spread")
