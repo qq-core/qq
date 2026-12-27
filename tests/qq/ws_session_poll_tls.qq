@@ -1,0 +1,191 @@
+import std/async
+import std/http
+import std/net
+import std/par
+import std/str
+import std/sync
+import std/tls13
+import std/tls_io
+import std/tls_net
+import std/ws
+import std/ws_io
+import std/ws_io: TlsErr
+import std/ws_session as sessions
+
+type _OpenErr=net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand
+
+_pair() (tls_net.TlsStream,tls_net.TlsStream)!_OpenErr uses alloc io net:
+ use ln=net.listen("127.0.0.1",0)?
+ c=net.connect("127.0.0.1",ln.port()?)?
+ s=ln.accept()?
+ ch=tls_net.client_start(&c,"localhost",tls13.GROUP_X25519)?
+ sh=tls_net.server_start(&s,"","",tls13.GROUP_X25519)?
+ (tls_net.client_finish(c,&ch,"")?,tls_net.server_finish(s,&sh)?)
+
+test "TLS polling preserves a split record across a WebSocket deadline and reuses buffered plaintext":
+ client,server=_pair()?
+ use conn=tls_io.stream(client)?
+ use protocol=sessions.session(ws.ROLE_CLIENT)?
+ reader ws_io.Reader
+ // One non-final frame exactly fills the reader. Its continuation stays in TLS.
+ use payload=str.repeat("w",4092)
+ use frames=str.buf_new()
+ ws.encode_server_frame(false,ws.OP_TEXT,payload.as_str(),&frames)
+ ws.encode_server_frame(true,ws.OP_CONT,"!",&frames)
+ wire byte[4200]
+ n=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,frames.as_str(),wire[..])?
+ use poller=net.poller()
+ poller.add(conn.fd(),net.POLL_IN)
+ assert(server.conn.write_str(wire[..2] as str)?==2&&poller.wait(1000)?==1)
+ until=net.deadline_after(5000)?
+ step,event=reader.poll_tls(&protocol,&conn,until)?
+ assert(event==none&&step.state==async.PENDING_IO_TIMER&&step.wake_ns==until&&step.events==net.POLL_IN)
+ expired=false
+ _=reader.poll_tls(&protocol,&conn,0) !timeout {expired=true;(async.done(),none)} !_: trap()
+ assert(expired&&conn.fd()>=0&&conn.buffered()==0)
+ assert(server.conn.write_str(wire[2..n] as str)?==n-2)
+ while true:
+  assert(clock_ns()<until&&poller.wait(1000)?==1)
+  next,part=reader.poll_tls(&protocol,&conn,until)?
+  assert(part==none)
+  if next.state==async.READY: break
+  assert(next.state==async.PENDING_IO_TIMER&&next.events==net.POLL_IN)
+ assert(reader.buffered()==0&&conn.buffered()==3&&poller.wait(0)?==0)
+ more,last=reader.poll_tls(&protocol,&conn,until)?
+ message=last else trap()
+ assert(more.state==async.READY&&message.opcode==ws.OP_TEXT)
+ assert(message.payload.len==4093&&message.payload.as_str()[..4092]==payload.as_str()&&message.payload[4092]=='!')
+ server.shutdown()
+ ended=false
+ while !ended:
+  assert(clock_ns()<until&&poller.wait(1000)?==1)
+  _=reader.poll_tls(&protocol,&conn,until) !eof {ended=true;(async.done(),none)} !_: trap()
+ assert(conn.eof()&&!protocol.finished())
+
+struct _Peer:
+ stream tls_io.Stream
+ protocol sessions.Session
+ reader ws_io.Reader
+ count par.Shared<sync.Atomic>
+ deadline uint
+ client bool
+
+_Peer.poll(_ async.Turn<_Peer>) async.Step uses io alloc net sync:
+ _drive() !_ {assert(false);async.done()}
+
+_Peer._drive() async.Step!TlsErr uses alloc io sync:
+ step,next=reader.poll_tls(&protocol,&stream,deadline)?
+ if event=next:
+  _=count.as_ref().inc()
+  if event.opcode==ws.OP_BIN:
+   assert(!client&&event.payload.len==20000)
+   for c in event.payload.as_str(): assert(c=='a')
+   protocol.ping("alive")?
+  elif event.opcode==ws.OP_PING:
+   assert(client&&event.payload.as_str()=="alive")
+  elif event.opcode==ws.OP_PONG:
+   assert(!client&&event.payload.as_str()=="alive")
+   protocol.start_close(1000,"done")?
+  else:
+   assert(event.opcode==ws.OP_CLOSE&&event.close_code()==1000)
+   assert(event.payload.as_str()[2..]=="done")
+ if step.state==async.DONE:
+  assert(protocol.finished()&&stream.pending()==0)
+  _=count.as_ref().inc()
+ step
+
+test "WebSocket tasks exchange a fragmented binary message, heartbeat and close over nonblocking TLS":
+ client,server=_pair()?
+ c=sessions.session(ws.ROLE_CLIENT)?
+ s=sessions.session(ws.ROLE_SERVER)?
+ use payload=str.repeat("a",20000)
+ c.send_binary(payload[..])?
+ count=par.shared(sync.atomic(0))
+ rt=async.runtime<_Peer>()
+ deadline=net.deadline_after(10_000)?
+ _=rt.spawn(_Peer{stream=tls_io.stream(server)? protocol=s count=count.clone() =deadline})
+ _=rt.spawn(_Peer{stream=tls_io.stream(client)? protocol=c count=count.clone() =deadline client=true})
+ rt.run()?
+ assert(rt.active_count()==0&&count.strong_count()==1&&count.as_ref().load()==7)
+
+test "WebSocket retains an upgrade suffix larger than one TCP read until the last frame":
+ cli,srv=_pair()?
+ key="dGhlIHNhbXBsZSBub25jZQ=="
+ use data=str.repeat("x",16_000)
+ use wire=str.buf_new()
+ ws.server_handshake_resp(key,&wire)
+ ws.encode_server_frame(true,ws.OP_BIN,data.as_str(),&wire)
+ ws.encode_server_frame(true,ws.OP_TEXT,"tail",&wire)
+ assert(wire.len<=tls13.MAX_PLAINTEXT)
+ srv.write_all(wire.as_str())?
+ fields=f"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}"
+ response=http.send_tls(&cli,"GET","localhost",443,"/",fields.as_str(),"",0)?
+ reader ws_io.Reader
+ assert(response.status==101&&response.upgrade_bytes().len==16_010)
+ reader.prime(response.upgrade_bytes())?
+ response.close()
+ use session=sessions.session(ws.ROLE_CLIENT)?
+ dl=net.deadline_after(5000)?
+ first=reader.read_tls(&session,&cli,dl)?
+ assert(first.opcode==ws.OP_BIN&&first.payload.as_str()==data.as_str()&&reader.buffered()==6)
+ last=reader.read_tls(&session,&cli,dl)?
+ assert(last.opcode==ws.OP_TEXT&&last.payload.as_str()=="tail"&&reader.buffered()==0)
+ srv.write_all("\x81\x02ok")?
+ live=reader.read_tls(&session,&cli,dl)?
+ assert(live.payload.as_str()=="ok")
+ // Drain the HTTP request, then read the masked close generated for invalid text.
+ use request=str.buf_new()
+ assert(srv.read_record_deadline(&request,dl)?>0)
+ srv.write_all("\x81\x01\xff")?
+ invalid=false
+ _=reader.read_tls(&session,&cli,dl) !badtext {invalid=true;sessions.Event{}} !_: trap()
+ assert(invalid&&session.pending().len==0)
+ use peer=sessions.session(ws.ROLE_SERVER)?
+ rx ws_io.Reader
+ rejection=rx.read_tls(&peer,&srv,dl)?
+ assert(rejection.close_code()==1007)
+
+test "WebSocket over TLS drains coalesced frames and bounds an incomplete record":
+ cli,srv=_pair()?
+ use client=sessions.session(ws.ROLE_CLIENT)?
+ use server=sessions.session(ws.ROLE_SERVER)?
+ rx ws_io.Reader
+ tx ws_io.Reader
+ use poller=net.poller()
+ poller.add(cli.fd(),net.POLL_IN)
+ // One TLS record carries both the ping and the following text.
+ srv.write_all("\x89\x01P\x81\x02hi")?
+ assert(poller.wait(1000)?==1&&rx.tls_read_ready(&cli)?)
+ expired=false
+ _=rx.read_tls(&client,&cli,0) !timeout {expired=true;sessions.Event{}} !_: trap()
+ assert(expired&&rx.buffered()==0&&rx.tls_read_ready(&cli)?)
+ dl=net.deadline_after(5000)?
+ ping=rx.read_tls(&client,&cli,dl)?
+ assert(ping.opcode==ws.OP_PING&&ping.payload.as_str()=="P"&&client.pending().len==0)
+ pong=tx.read_tls(&server,&srv,dl)?
+ assert(pong.opcode==ws.OP_PONG&&pong.payload.as_str()=="P")
+ assert(poller.wait(0)?==0&&!cli.read_ready()?&&rx.buffered()==4&&rx.tls_read_ready(&cli)?)
+ msg=rx.read_tls(&client,&cli,dl)?
+ assert(msg.opcode==ws.OP_TEXT&&msg.payload.as_str()=="hi"&&!rx.tls_read_ready(&cli)?)
+ client.send_text("ok")?
+ held=false
+ ws_io.flush_tls(&client,&cli,0) !timeout {held=true} !_: trap()
+ assert(held&&client.pending().len==8)
+ ws_io.flush_tls(&client,&cli,dl)?
+ reply=tx.read_tls(&server,&srv,dl)?
+ assert(client.pending().len==0&&reply.opcode==ws.OP_TEXT&&reply.payload.as_str()=="ok")
+ // Waiting between complete records keeps the partial WebSocket frame alive.
+ srv.write_all("\x81\x02h")?
+ assert(rx.tls_read_ready(&cli)?||poller.wait(1000)?==1)
+ idle=false
+ _=rx.read_tls(&client,&cli,net.deadline_after(20)?) !timeout {idle=true;sessions.Event{}} !_: trap()
+ assert(idle&&cli.fd()>=0)
+ srv.write_all("i")?
+ complete=rx.read_tls(&client,&cli,net.deadline_after(2000)?)?
+ assert(complete.opcode==ws.OP_TEXT&&complete.payload.as_str()=="hi")
+ // A complete record header makes TCP readable even when the body never arrives.
+ assert(srv.conn.write_str("\x17\x03\x03\x00\x14")?==5)
+ assert(poller.wait(1000)?==1&&rx.tls_read_ready(&cli)?)
+ failed=false
+ _=rx.read_tls(&client,&cli,net.deadline_after(100)?) !net {failed=true;sessions.Event{}} !_: trap()
+ assert(failed&&cli.fd()==-1)

@@ -32,7 +32,7 @@ PENDING = {
     "kv": {"kv": {"E122": 1}},
     "multipart": HTTP,
     "serde": SERDE,
-    **dict.fromkeys(("tls_io", "tls_net"), FS),
+    **dict.fromkeys(("tls_io", "tls_net", "ws_io"), FS),
     "url": URL,
 }
 DECLARATIONS_ONLY = {"_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}

@@ -3,7 +3,7 @@
 /// See `std/tls13` for pure-`.qq` TLS 1.3 key schedule, encrypted records, and X25519/X25519MLKEM768 handshake.
 /// Pure safe `.qq`: zero `trust`, zero `uses mem`.
 import std/bytes: push_u16_be, push_u24_be, read_u16_be
-import std/crypto; import std/str; import std/tls_hs; import std/vec
+import std/crypto; import std/sort; import std/str; import std/tls_hs; import std/vec
 
 const VER_10 = 0x0301; const VER_11 = 0x0302; const VER_12 = 0x0303; const VER_13 = 0x0304
 const CS_AES_128_GCM_SHA256 = 0x1301; const CS_AES_256_GCM_SHA384 = 0x1302
@@ -361,7 +361,8 @@ ja3_str(cfg *TlsConfig) str.Buf uses alloc:
 _md5_hex(s str) str.Buf uses alloc: tls_hs.md5_hex(s)
 /// Returns the 32-char lowercase hex MD5 JA3 hash.
 ja3_hash(cfg *TlsConfig) str.Buf uses alloc { j=ja3_str(cfg); _md5_hex(j.as_str()) }
-_sort_h(v *vec.Vec<half>): v.sort_by(|a,b| (*a as int)-(*b as int))
+_cmp_half(a,b half) int: (a as int)-(b as int)
+_sort_h(v *vec.Vec<half>): sort.sort_by(v[..],_cmp_half)
 _sort_arr(a []half) { for i in 1..a.len { k=a[i]; j=i; while j>0&&a[j-1]>k { a[j]=a[j-1]; j-- }; a[j]=k } }
 _push_hex4_sl(b *str.Buf,s []half,skip_sni_alpn bool) uint uses alloc:
  hx="0123456789abcdef"; cnt=0

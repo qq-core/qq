@@ -1,0 +1,104 @@
+import std/async
+import std/ws_io: TcpErr
+import std/net
+import std/par
+import std/sync
+import std/ws
+import std/ws_io
+import std/ws_session as sessions
+
+test "WebSocket TCP timeout preserves a split frame from the HTTP upgrade":
+ use listener=net.listen("127.0.0.1",0)?
+ use client=net.connect("127.0.0.1",listener.port()?)?
+ server=listener.accept()?
+ use session=sessions.session(ws.ROLE_CLIENT)?
+ reader ws_io.Reader
+ reader.prime("\x81\x03he")?
+ timeout=false
+ _=reader.read_tcp(&session,&client,net.deadline_after(3)?) !timeout {timeout=true;sessions.Event{}} !_: trap()
+ assert(timeout&&reader.buffered()==0&&client.open&&!client.nonblock)
+ assert(server.write_str("y\x89\x01Q\x82\x02hi")?==8)
+ end=net.deadline_after(2000)?
+ msg=reader.read_tcp(&session,&client,end)?
+ assert(msg.opcode==ws.OP_TEXT&&msg.payload.as_str()=="hey")
+ ping=reader.read_tcp(&session,&client,end)?
+ assert(ping.opcode==ws.OP_PING&&ping.payload.as_str()=="Q")
+ wire byte[7]
+ server.read_exact_deadline(wire[..],end)?
+ pong,n=ws.decode_client_frame(wire[..])?
+ assert(n==7&&pong.opcode==ws.OP_PONG&&pong.payload.as_str()=="Q")
+ binary=reader.read_tcp(&session,&client,end)?
+ assert(binary.opcode==ws.OP_BIN&&binary.payload.as_str()=="hi")
+ server.close()
+ ended=false
+ _=reader.read_tcp(&session,&client,end) !eof {ended=true;sessions.Event{}} !_: trap()
+ assert(ended&&!session.finished())
+
+struct _Gateway:
+ tcp net.TcpStream
+ protocol sessions.Session
+ reader ws_io.Reader
+ count par.Shared<sync.Atomic>
+ deadline uint
+ client bool
+
+_Gateway.poll(_ async.Turn<_Gateway>) async.Step uses io alloc net sync:
+ _drive() !_ {assert(false);async.done()}
+
+_Gateway._drive() async.Step!TcpErr uses io alloc sync:
+ step,next=reader.poll_tcp(&protocol,&tcp,deadline)?
+ if event=next:
+  _=count.as_ref().inc()
+  if event.opcode==ws.OP_TEXT:
+   assert(!client&&event.payload.as_str()=="hello")
+   protocol.ping("probe")?
+  elif event.opcode==ws.OP_PING:
+   assert(client&&event.payload.as_str()=="probe")
+  elif event.opcode==ws.OP_PONG:
+   assert(!client&&event.payload.as_str()=="probe")
+   protocol.start_close(1000,"done")?
+  else:
+   assert(event.opcode==ws.OP_CLOSE&&event.close_code()==1000)
+   assert(event.payload.as_str()[2..]=="done")
+ if step.state==async.DONE:
+  assert(protocol.finished())
+  _=count.as_ref().inc()
+ step
+
+test "WebSocket tasks drive a message, heartbeat and two-sided close without blocking":
+ use listener=net.listen("127.0.0.1",0)?
+ a=net.connect("127.0.0.1",listener.port()?)?
+ b=listener.accept()?
+ a.set_nonblock(true)?
+ b.set_nonblock(true)?
+ c=sessions.session(ws.ROLE_CLIENT)?
+ s=sessions.session(ws.ROLE_SERVER)?
+ c.send_text("hello")?
+ count=par.shared(sync.atomic(0))
+ rt=async.runtime<_Gateway>()
+ deadline=net.deadline_after(10_000)?
+ _=rt.spawn(_Gateway{tcp=b protocol=s count=count.clone() =deadline})
+ _=rt.spawn(_Gateway{tcp=a protocol=c count=count.clone() =deadline client=true})
+ rt.run()?
+ assert(rt.active_count()==0&&count.strong_count()==1&&count.as_ref().load()==7)
+
+test "WebSocket rejects an unmasked client request with a protocol close":
+ use listener=net.listen("127.0.0.1",0)?
+ for polling in [false,true]:
+  use client=net.connect("127.0.0.1",listener.port()?)?
+  use server=listener.accept()?
+  use session=sessions.session(ws.ROLE_SERVER)?
+  reader ws_io.Reader
+  end=net.deadline_after(2000)?
+  assert(client.write_str_deadline("\x81\x02hi",end)?==4)
+  failed=false
+  if polling:
+   server.set_nonblock(true)?
+   assert(server.poll_read(1000))
+   _=reader.poll_tcp(&session,&server,end) !badmask {failed=true;(async.done(),none)} !_: trap()
+  else:
+   _=reader.read_tcp(&session,&server,end) !badmask {failed=true;sessions.Event{}} !_: trap()
+  assert(failed&&session.closing()&&!session.finished()&&session.pending().len==0)
+  wire byte[4]
+  client.read_exact_deadline(wire[..],end)?
+  assert(wire[..] as str=="\x88\x02\x03\xea")
