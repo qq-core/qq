@@ -54,8 +54,10 @@ _run_c_driver(args const []str, cross_dll bool) int uses io alloc:
   io.eprintln("qq build: -t dll requires a working x86_64-w64-mingw32-gcc on PATH (use -o <name>.c --emit-header to emit C11 DLL source + .def + .h on any OS)")
  rc
 
+enum BundleResult: Ready,Retry,Failed
+
 _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,stage_dir str,
- is_win,is_sh,is_dll,is_st,need_pth,debug,reuse bool,out *Vec<str>) bool uses io alloc mem:
+ is_win,is_sh,is_dll,is_st,need_pth,debug,reuse bool,out *Vec<str>) BundleResult uses io alloc mem:
  use cache_pool=pool_new()
  use cache=mod_cache_c.Bundles{pending=reuse&&mod_cache_c.worth_probing(groups)}
  index=0
@@ -78,10 +80,12 @@ _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,
    av.push("-Wno-pointer-sign"); av.push("-Wno-parentheses-equality")
    for dir in group.include_dirs: { av.push("-I"); av.push(dir) }
    av.push("-c"); av.push(source); av.push("-o"); av.push(object)
-   if !cache.compile(&cache_pool,av[..],group.root)&&_run_c_driver(av[..],is_dll&&!is_win)!=0: return false
    out.push(object)
+   if !cache.compile(&cache_pool,av[..],group.root):
+    if !cache.before_driver(): return .Retry
+    if _run_c_driver(av[..],is_dll&&!is_win)!=0: return .Failed
    index++
- true
+ if cache.ready(): .Ready else: .Retry
 
 _MIN_SPLIT = 524288
 _NUM_UNITS = 16
@@ -412,8 +416,18 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
   if debug: compiler.push("-fno-optimize-sibling-calls")
  use bundle_objects=vec.with_cap<str>(groups.len)
  reuse=reuse_objects&&!trace&&!debug&&!(is_mac||is_win||is_sh||is_dll||is_st)
- if !_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
-  need_pth,debug,reuse,&bundle_objects):
+ bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
+  need_pth,debug,reuse,&bundle_objects)
+ if bundled==.Retry:
+  for object in bundle_objects:
+   if fs.path_kind(object)==fs.PK_MISSING: continue
+   fs.remove(object) !_:
+    fs.remove_all(stage_dir) !_: _=0
+    return false
+  bundle_objects.clear()
+  bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
+   need_pth,debug,false,&bundle_objects)
+ if bundled!=.Ready:
   fs.remove_all(stage_dir) !_: _ = 0
   return false
  rc int = 0

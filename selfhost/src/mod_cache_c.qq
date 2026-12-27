@@ -116,17 +116,42 @@ _args(h *crypto.Sha256,root str,argv const []str,dirs *Vec<str>) bool uses io al
  mod_cache_io.field(h,"inputs")
  true
 
+struct PendingObject: key,path,root str
+
 pkg struct Bundles:
- pending bool
+ pending,unverified,ordinary bool
  tool mod_cache_c_tool.Toolchain
  records check_cache.Entry
+ writes Vec<PendingObject>
 
-pkg Bundles.close() uses io: records.close()
+pkg Bundles.close() uses io alloc:
+ writes.close()
+ records.close()
 
 Bundles._current(sp *Pool) bool uses io alloc mem:
  if tool.current(sp): return true
  tool.key=""
  false
+
+Bundles._save(sp *Pool,obj PendingObject) uses io alloc mem:
+ use raw=fs.read_limit(obj.path,_MAX_INPUT) !_: return
+ if !str.contains(raw.as_str(),obj.root)&&!str.contains(raw.as_str(),str.path_dir(obj.path)):
+  mod_cache_io.write(sp,obj.key,"obj",raw.as_str(),&records)
+
+// Recheck the toolchain before publishing results or showing ordinary driver output.
+pkg Bundles.ready() bool uses io alloc mem:
+ if !unverified: return true
+ use sp=pool_new()
+ if !_current(&sp): return false
+ for obj in writes: _save(&sp,obj)
+ writes.clear()
+ unverified=false
+ true
+
+pkg Bundles.before_driver() bool uses io alloc mem:
+ if !ready(): return false
+ ordinary=true
+ true
 
 pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc mem:
  if (!pending&&tool.key.len==0)||root.len==0: return false
@@ -150,18 +175,25 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc me
  key=mod_cache_io.digest(&sp,&h)
  use cached=mod_cache_io.read(&sp,key,"obj",_MAX_INPUT,&records)
  if cached.len>0&&_restore(obj,cached.as_str()):
-  if _current(&sp): return true
-  fs.remove(obj) !_: _=0
-  return false
- if !_current(&sp): return false
+  // After showing driver output, validate each hit so an earlier command never repeats.
+  if ordinary:
+   if _current(&sp): return true
+   fs.remove(obj) !_: _=0
+   return false
+  unverified=true
+  return true
+ if ordinary&&!_current(&sp): return false
  // The toolchain probe admitted the standard driver options. Use those options on a miss.
  use fixed=vec.with_cap<str>(argv.len+1)
  fixed.extend_slice(argv[..4]);fixed.push(tool.path);fixed.push("--no-default-config");fixed.extend_slice(argv[5..])
  use result=os.capture(fixed[..],1<<20) !_: return false
- if !result.ok()||result.stdout.len!=0||result.stderr.len!=0||!_current(&sp): return false
- use raw=fs.read_limit(obj,_MAX_INPUT) !_: return true
- if !str.contains(raw.as_str(),root)&&!str.contains(raw.as_str(),str.path_dir(obj)):
-  mod_cache_io.write(&sp,key,"obj",raw.as_str(),&records)
+ if !result.ok()||result.stdout.len!=0||result.stderr.len!=0: return false
+ if ordinary:
+  if !_current(&sp): return false
+  _save(&sp,PendingObject{=key path=obj =root})
+ else:
+  unverified=true
+  writes.push(PendingObject{key=owner.dup(key) path=owner.dup(obj) root=owner.dup(root)})
  true
 
 _restore(obj,data str) bool uses io alloc mem:

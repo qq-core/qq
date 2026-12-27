@@ -180,6 +180,9 @@ def exercise(qq, base):
     # Includes outside the private search path stay on the driver path.
     left.write_text("#include <limits.h>\nint left(void) { return CHAR_BIT; }\n")
     assert test(19) == test(19, "--no-cache") and rows() == prior
+    same_stamp_edit(root / BUNDLE[-1], b"return 13", b"return 17")
+    check_edit(19)
+    prior = rows()
     left.write_text(LEFT)
 
     # Header pragmas can depend on file identity. Use the ordinary compiler for them.
