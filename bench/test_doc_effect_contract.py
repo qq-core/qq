@@ -22,6 +22,8 @@ def check(qq, qqc, sdk, root):
     wanted = {
         'std/sync.Chan.send': 'sync',
         'std/sync.Chan<uint>.send': 'sync',
+        'std/sync.Chan<str.Buf>.send': 'sync',
+        'std/vec.Vec<str.Buf>.clear': None,
         'std/sync.Pool.submit': 'mem sync',
         'std/mem.Uninit.take': 'mem',
         'std/vec.zeros': 'alloc',
@@ -29,7 +31,8 @@ def check(qq, qqc, sdk, root):
     singles = {}
     for symbol, effects in wanted.items():
         out = run(qq, 'doc', symbol)
-        assert [line for line in out.splitlines() if line.startswith('Effects: ')] == [f'Effects: {effects}'], out
+        rows = [line for line in out.splitlines() if line.startswith('Effects: ')]
+        assert rows == ([] if effects is None else [f'Effects: {effects}']), out
         singles[symbol] = out
     for symbols in (tuple(wanted), tuple(reversed(wanted))):
         assert run(qq, 'doc', *symbols) == ''.join(f'{symbol}\n{singles[symbol]}' for symbol in symbols), symbols
@@ -84,9 +87,14 @@ def check(qq, qqc, sdk, root):
         'Generic<T>.read()',
     ]
     doc_seed = seed_copy(root / 'forwarding', qqc, forward_to=qq)
+    generic = ('std/sync.Chan<uint>.send', 'std/sync.Chan<str.Buf>.send', 'std/vec.Vec<str.Buf>.clear')
+    note = 'This card shows the generic declaration. Verify call effects with qq check.\n'
+    assert note not in singles['std/sync.Chan.send'], singles['std/sync.Chan.send']
     for exe in (qq, doc_seed):
+        out = run(exe, 'doc', '--compact', *generic)
+        assert out.count(note) == len(generic), (exe, out)
         out = run(exe, 'doc', '--compact', *real)
-        assert signatures(out) == real_signatures, (exe, out)
+        assert signatures(out) == real_signatures and note not in out, (exe, out)
         out = run(exe, 'doc', *queries, std=custom)
         assert signatures(out) == expected, (exe, out)
         assert 'Error triggers: bad\n' in out and 'Accepts a const *Box receiver.\n' in out, out

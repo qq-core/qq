@@ -133,6 +133,7 @@ def check(qq: Path, std: Path) -> None:
         assert result.returncode == 0 and not result.stderr, result
         assert result.stdout == "".join(rows[query] for query in mixed), result
 
+    note = "This card shows the generic declaration. Verify call effects with qq check.\n"
     for shown, canonical in (
         ("std/vec.new<T>", "std/vec.new"),
         ("std/vec.Vec<T>.pop", "std/vec.Vec.pop"),
@@ -148,7 +149,8 @@ def check(qq: Path, std: Path) -> None:
     ):
         result = run(qq, std, "doc", shown)
         expected = run(qq, std, "doc", canonical)
-        assert result.returncode == 0 and result.stdout == expected.stdout, result
+        assert result.returncode == 0 and result.stdout.count(note) == 1, result
+        assert result.stdout.replace(note, "", 1) == expected.stdout, result
     for name in ("std/vec.new<T", "std/vec.Vec<T>>.pop", "std/vec.Vec<T><U>.pop",
                  "std/vec.Vec<T>air.pop", "std/vec.<T>Vec.pop", "std/vec.Vec<>.pop",
                  "std/vec.Vec<T>.p<U>op", "std/map.Map<str,vec.Vec<>>.get",

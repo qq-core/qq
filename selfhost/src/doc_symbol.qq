@@ -220,7 +220,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
   if mi<sm.ctx.mods.len&&!sm.ctx.mods[mi].is_std: mi=NO
   hit=_select(&sm,q,mi) else {status=2;continue}
   if heading: io.println(q.arg)
-  if hit.member==NO: _render(&sm,mi,hit.decl,&facts,&comments)
+  if hit.member==NO: _render(&sm,mi,hit.decl,&facts,&comments,str.contains(q.arg,"<"))
   else: _render_member(sm.ctx,hit,&comments)
  status
 
@@ -320,14 +320,16 @@ _render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache) uses io
   _push_docs(ctx,dl.file,im.line,im.col,&out,comments)
  io.println(out.as_str())
 
-_render(sm *tys.Sema,mi,di uint,facts const *validate_facts.ValidationFacts,comments *doc_comments.Cache) uses io alloc mem:
+_render(sm *tys.Sema,mi,di uint,facts const *validate_facts.ValidationFacts,
+ comments *doc_comments.Cache,has_type_args bool) uses io alloc mem:
  dl=sm.ctx.decls[di]
  if dl.file!=sm.ctx.mods[mi].file:
   recv=if dl.kind==DK_FN: sm.ctx.fndecls[dl.a].recv else: ""
   mi=_symbol_owner(sm,mi,recv,dl.name)
- sig=Buf{}; out=Buf{}; effects=Buf{}; errs=Buf{}
+ sig=Buf{}; out=Buf{}; effects=Buf{}; errs=Buf{}; generic=false
  if dl.kind==DK_FN:
   fd=sm.ctx.fndecls[dl.a]
+  generic=has_type_args&&(fd.rtp_n>0||fd.tp_n>0)
   _signature(sm,mi,dl.a,&sig)
   // The signature can be generic while a checked instance has effects from its type arguments.
   declared=0
@@ -341,6 +343,7 @@ _render(sm *tys.Sema,mi,di uint,facts const *validate_facts.ValidationFacts,comm
  badge=doc_send_sync.labels(sm,mi,dl)
  if badge.len>0: out.push(f"Thread safety: {badge}\n")
  if effects.len>0: out.push(f"Effects: {effects.as_str()}\n")
+ if generic: out.push("This card shows the generic declaration. Verify call effects with qq check.\n")
  if errs.len>0: out.push(f"Error triggers: {errs.as_str()}\n")
  if dl.kind==DK_FN: doc_receiver.push(sm,mi,sm.ctx.fndecls[dl.a],&facts.constants,&out)
  if dl.kind==DK_STRUCT: _record_notes(sm,mi,dl,&out)
