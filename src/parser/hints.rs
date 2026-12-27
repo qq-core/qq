@@ -307,7 +307,7 @@ impl Parser<'_> {
             | TokKind::Return | TokKind::Fail | TokKind::Defer | TokKind::Match) {
             " (put statements inside a function)"
         } else if matches!(code, "E010" | "E012") {
-            catch_group::mixed_catch_group(self).unwrap_or_default()
+            catch_group::unexpected_token_hint(self, code == "E010" && context == "in statement").unwrap_or_default()
         } else { "" };
         self.diags.error(code, self.cur().span, format!("unexpected {desc} {context}{hint}"));
     }

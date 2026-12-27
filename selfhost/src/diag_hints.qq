@@ -246,7 +246,7 @@ pkg unexpected_token(p *Parser,code,context str) uses alloc mem io:
  msg.push_byte(' '); msg.push(context)
  if code=="E012" && (k in TK_IF,TK_WHILE,TK_FOR,TK_RETURN,TK_FAIL,TK_DEFER,TK_MATCH): msg.push(" (put statements inside a function)")
  if code in "E010","E012":
-  if hint=diag_catch_group.mixed_catch_group(p): msg.push(hint)
+  if hint=diag_catch_group.unexpected_token_hint(p,code=="E010"&&context=="in statement"): msg.push(hint)
  text=p.ctx.sp.take(&msg)
  p.perr(text,code)
 

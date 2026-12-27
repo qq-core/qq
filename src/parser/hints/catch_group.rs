@@ -1,5 +1,31 @@
 use super::{Parser, super::MAX_CHAIN};
-use crate::lexer::{TokKind::{Catch, Colon, Ident, LParen, Pipe, RParen}, Token};
+use crate::lexer::{TokKind::{Bang, Catch, Colon, Ident, LBrace, LParen, Pipe, RBrace, RParen}, Token};
+
+pub(super) fn unexpected_token_hint(p: &Parser<'_>, in_statement: bool) -> Option<&'static str> {
+    if in_statement && catch_all_after_group(p) {
+        return Some(" (put the catch-all last inside 'catch { tag: ..., _: ... }')");
+    }
+    mixed_catch_group(p)
+}
+
+fn catch_all_after_group(p: &Parser<'_>) -> bool {
+    if p.pos < 3 || !p.at(&Bang) || !matches!(&p.peek(1).kind, Ident(name) if name == "_")
+        || p.peek(2).kind != Colon || p.tokens[p.pos - 1].kind != RBrace
+    { return false; }
+    let mut depth = 1;
+    let limit = p.pos.saturating_sub(MAX_CHAIN as usize).max(1);
+    for i in (limit..p.pos - 1).rev() {
+        match p.tokens[i].kind {
+            RBrace => depth += 1,
+            LBrace => {
+                depth -= 1;
+                if depth == 0 { return p.tokens[i - 1].kind == Catch; }
+            }
+            _ => {}
+        }
+    }
+    false
+}
 
 // Call only after the parser has rejected the colon as a delimiter.
 pub(super) fn mixed_catch_group(p: &Parser<'_>) -> Option<&'static str> {

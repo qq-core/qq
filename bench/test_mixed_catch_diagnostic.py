@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that mixed catch guidance preserves the meaning of existing colons."""
+"""Check guidance for invalid catch forms and valid delimiter uses."""
 
 import argparse
 import json
@@ -30,6 +30,7 @@ HINT = (
     "as in 'catch { end: 0, bad(n): n }')"
 )
 CONSISTENT = "every grouped tag must bind the same payload name"
+CATCH_ALL = " (put the catch-all last inside 'catch { tag: ..., _: ... }')"
 CONTROL = f"""if_header(n bool) uint:
  if {CONDITION}: return 10
  20
@@ -46,11 +47,19 @@ format_suffix(n uint) bool uses alloc:
  use rendered = f"{{{FALLBACK}:x}}"
  rendered.as_str() == "1b"
 
+read_chain(first bool) uint!one|two:
+ if first: fail one
+ fail two
+
+grouped(first bool) uint: read_chain(first) catch {{one: 7, _: 9}}
+nested() uint: read_chain(true) !one: read_chain(false) catch {{one: 7, _: 8}} !_: 9
+
 main() uint uses alloc:
  if if_header(true)!=10 || if_header(false)!=20: return 1
  if while_header(true)!=10 || while_header(false)!=20: return 2
  if slice_bound(0,5)!=4 || slice_bound(2,5)!=2: return 3
  if !format_suffix(26): return 4
+ if grouped(true)!=7 || grouped(false)!=9 || nested()!=8: return 5
  0
 """
 
@@ -125,6 +134,12 @@ def main():
             ("probe(n uint) uint: MASK | fallback(n): n", ": n", "E012", TOP),
         ):
             check(compilers, path, body, [site(body, marker, code, message)])
+
+        bang = "unexpected '!' in statement"
+        body = "probe() uint:\n value=read() catch {end: if true {7} else {8}} !_: 9\n value"
+        check(compilers, path, body, [site(body, "!_:", "E010", bang + CATCH_ALL)])
+        body = "probe() uint:\n if true { _=read() catch {end: 7, _: 8} } !_: 9\n 0"
+        check(compilers, path, body, [site(body, "!_:", "E010", bang)])
 
         split = "probe() uint: read() catch {end: 0,bad(n): n}\n"
         for source in (WITH_PAYLOAD + split, COMMON + CONTROL):
