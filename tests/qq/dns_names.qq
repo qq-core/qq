@@ -282,6 +282,70 @@ test "RFC 1183 legacy RDATA names are exactly bounded":
   assert(_bad_known_rdata(typ,"\x00\x01"))
   assert(_bad_known_rdata(typ,"\x00\x01\x00\x00"))
 
+test "Legacy NAPTR replacement remains a receive compression source":
+ w=bytes.writer()
+ w.u16_be(0x1238);w.u16_be(0x8180);w.u16_be(1);w.u16_be(2);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_NAPTR);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(13)
+ w.u16_be(10);w.u16_be(20);w.u8(1);w.str("s");w.u8(3);w.str("sip");w.u8(0)
+ replacement=w.len();w.u16_be(0xc00c)
+ later=w.len()
+ w.u16_be(0xc000|replacement);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ msg=dns.decode(w.as_str())?
+ assert(msg.answers.len==2&&msg.answers[1].name_str()=="x")
+ target=str.buf_new()
+ end=dns.decode_name(w.as_str(),later,&target)?
+ assert(end==later+2&&target.as_str()=="x")
+ target.close()
+
+test "Malformed NAPTR replacement is not marked as a compression source":
+ w=bytes.writer()
+ w.u16_be(0x1239);w.u16_be(0x8180);w.u16_be(1);w.u16_be(2);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_NAPTR);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(15)
+ w.u16_be(10);w.u16_be(20);w.u8(0);w.u8(0);w.u8(0)
+ replacement=w.len();w.str("\x05first\x00\x00")
+ w.u16_be(0xc000|replacement);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ rejected=false
+ _=dns.decode(w.as_str()) !bad_dns {rejected=true}
+ assert(rejected)
+
+test "Truncated NAPTR character strings do not mark replacement bytes":
+ w=bytes.writer()
+ w.u16_be(0x1242);w.u16_be(0x8180);w.u16_be(1);w.u16_be(2);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_NAPTR);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(9)
+ w.u16_be(10);w.u16_be(20);w.u8(0);w.u8(0);w.u8(5)
+ apparent=w.len();w.u16_be(0xc00c)
+ w.u16_be(0xc000|apparent);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ rejected=false
+ _=dns.decode(w.as_str()) !bad_dns {rejected=true}
+ assert(rejected)
+
+test "Short NAPTR RDATA remains opaque":
+ raw="\x05"
+ msg=dns.Message{}
+ msg.add_answer(dns.record("node.test",dns.TYPE_NAPTR,3,60,raw))
+ wire=dns.encode_message(&msg)?
+ decoded=dns.decode(wire)?
+ answer=decoded.answer(0) else trap()
+ assert(answer.rclass==3&&answer.rtype==dns.TYPE_NAPTR&&answer.rdata_bytes()==raw)
+
+test "Legacy NAPTR names are receive compression sources across classes":
+ w=bytes.writer()
+ w.u16_be(0x1243);w.u16_be(0x8180);w.u16_be(1);w.u16_be(2);w.u16_be(0);w.u16_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_NAPTR);w.u16_be(3);w.u32_be(60);w.u16_be(14)
+ w.u16_be(10);w.u16_be(20);w.u8(0);w.u8(0);w.u8(0);w.str("\x05first\x00")
+ replacement=w.len() - 7
+ w.u16_be(0xc000|replacement);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
+ msg=dns.decode(w.as_str())?
+ assert(msg.answers.len==2&&msg.answers[1].name_str()=="first")
+
 test "DNS PX RDATA requires two bounded domain names":
  assert(_bad_known_rdata(dns.TYPE_PX,"\x00\x0a\x05first\x00"))
  assert(_bad_known_rdata(dns.TYPE_PX,"\x00\x0a\x00\x00\x00"))

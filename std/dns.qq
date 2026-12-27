@@ -21,6 +21,7 @@ const TYPE_RT uint=21
 const TYPE_PX uint=26
 const TYPE_AAAA uint=28
 const TYPE_SRV uint=33
+const TYPE_NAPTR uint=35
 const TYPE_DNAME uint=39
 const TYPE_OPT uint=41
 const CLASS_IN uint=1
