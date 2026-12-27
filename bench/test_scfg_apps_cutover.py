@@ -49,8 +49,11 @@ def check(binary, path, sdk, require_body=True):
     return marker, errors, functions
 
 
-def check_pair(binaries, path, sdk, pending, *, require_body=True, imports_only=False, caller_of=None, expected=()):
-    """Bound each file and code separately. Any unlisted file must stay clean."""
+def check_pair(
+    binaries, path, sdk, pending, *, require_body=True, imports_only=False,
+    clean_bodies=(), caller_of=None, expected=(),
+):
+    """Bound findings by source and code. Selected compiler sources also need checked bodies."""
     path = path.resolve()
     limits = Counter()
     for name, codes in pending.items():
@@ -61,6 +64,9 @@ def check_pair(binaries, path, sdk, pending, *, require_body=True, imports_only=
     marker, errors, functions = left
     if left != right and (marker != right[0] or signature(errors, ROOT) != signature(right[1], ROOT)):
         raise AssertionError((path, "Stage 0 and Selfhost cutover reports differ"))
+    clean_bodies = {source.resolve() for source in clean_bodies}
+    if missing := sorted(source for source in clean_bodies if not functions.get(source, (0, 0, 0))[2]):
+        raise AssertionError((path, "required sources have no checked bodies", missing))
     root_sdk = (ROOT / "std").resolve()
     if sdk != root_sdk and any(f.is_relative_to(root_sdk) and not f.is_relative_to(sdk) for f in functions):
         raise AssertionError((path, "coverage includes a different SDK"))
@@ -79,7 +85,7 @@ def check_pair(binaries, path, sdk, pending, *, require_body=True, imports_only=
             raise AssertionError((path, "uncovered diagnostic source", source))
         if expected and source == path:
             local[row["code"], row["line"], row["col"]] += 1
-        elif not imports_only or not source.is_relative_to(path.parent):
+        elif not imports_only or source in clean_bodies or not source.is_relative_to(path.parent):
             counts[source, row["code"]] += 1
     if local != Counter(expected):
         raise AssertionError((path, "unexpected caller diagnostics", local, expected))

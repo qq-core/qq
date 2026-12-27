@@ -92,8 +92,10 @@ def check_modules(binaries, sdk, part, total):
 
 
 def check_imports(binaries, sdk):
-    count, _ = check_pair(binaries, ROOT / "selfhost/src/main.qq", sdk, {}, imports_only=True)
-    print(f"Selfhost imports have {count} remaining diagnostics")
+    source = ROOT / "selfhost/src"
+    clean = tuple(source / f"scfg_{name}.qq" for name in ("inputs", "ir", "liveness"))
+    count, _ = check_pair(binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean)
+    print(f"Selfhost imports and {len(clean)} compiler modules have {count} remaining diagnostics")
 
 
 REUSE = '''import std/str
