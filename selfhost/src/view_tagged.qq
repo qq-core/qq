@@ -50,14 +50,35 @@ _reordered(ctx const *Ctx,a MatchArm) bool:
   for j..n: if ctx.strs[first.b_s+j]!=ctx.strs[p.b_s+j]: return true
  false
 
+_variant_name(p Pat) str:
+ if p.dot: return p.s
+ if dot=str.index_of_byte(p.s,'.'): p.s[dot+1..] else: p.s
+
 _variant(ctx const *Ctx,local uint,p Pat) uint:
  if local==NO: return NO
  d=ctx.decls[local]
- name=if dot=str.index_of_byte(p.s,'.'): p.s[dot+1..] else: p.s
+ name=_variant_name(p)
  for i..d.d:
   variant=ctx.variants[d.c+i]
   if variant.name==name&&variant.f_n==p.b_n: return variant.f_s
  NO
+
+// Small switches need no allocation. A larger switch only indexes tags once.
+_repeated_tag(ctx const *Ctx,start,count uint) bool uses alloc:
+ small str[8];n=0;tags=map.str_new_fast()
+ for i..count:
+  a=ctx.arms[start+i]
+  for j..a.p_n:
+   p=ctx.pats[a.p_s+j]
+   if p.kind==PK_WILD: continue
+   name=_variant_name(p)
+   if n<small.len:
+    for k..n: if small[k]==name: return true
+    small[n]=name;n++
+   else:
+    if tags.len==0: for key in small: tags.set(key,1)
+    if tags.inc(name,1)!=1: return true
+ false
 
 _unpack(use v *View,p Pat,subject str,fresh bool):
  with tree
@@ -118,13 +139,15 @@ _shadows(ctx const *Ctx,id uint,binds const []str) bool:
 
 pkg render(use v *View,value,start,count uint,tail bool,dest uint) bool uses alloc:
  with tree
- e=exprs[value];payload=false;named=false;shadow=false
+ e=exprs[value];payload=false;named=false;shadow=false;ordered=true
  direct=e.kind==EK_IDENT&&v.known(e.s)&&e.s!="self"
  for i..count:
   a=arms[start+i]
   for j..a.p_n:
    p=pats[a.p_s+j]
-   if p.kind==PK_WILD: continue
+   if p.kind==PK_WILD:
+    ordered=ordered&&i+1==count&&a.p_n==1
+    continue
    if p.kind!=PK_VAR: return false
    named=true
    if p.b_n==0: continue
@@ -140,6 +163,8 @@ pkg render(use v *View,value,start,count uint,tail bool,dest uint) bool uses all
   a=arms[start+i]
   if breaks(tree,a): branches=true
   if direct&&lang==JS&&block_declared(tree,a.b_s,a.b_n,e.s): direct=false
+ // Ordered branches can repeat a tag. A switch cannot.
+ if lang==GO&&(!ordered||!branches&&_repeated_tag(tree,start,count)) {raw=true;return true}
  // Keep the subject and the first case on their own source rows.
  if branches&&direct&&(arms[start].line>seen||seen>0&&seen<=comments.len&&comments[seen-1]!=NO): direct=false
  // A payload can shadow the assignment destination. Commit the selected value

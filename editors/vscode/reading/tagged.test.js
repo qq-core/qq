@@ -70,6 +70,86 @@ priority(code uint) uint:
     }
   }
 
+  if (style === 3) {
+    const ordered = `// Select the first matching arm 🏷
+enum Ordered: Number(uint), Empty
+pick(value Ordered) uint:
+ match value:
+  _: 8
+  .Number(n): n+2
+  .Empty: 0
+`
+    const repeated = `enum Repeated: Number(uint), Empty
+pick(value Repeated) uint:
+ match value:
+  .Number(n): n+1
+  Repeated.Number(m): m+2
+  .Empty: 0
+`
+    const repeatedAlternative = `enum Alternative: Number(uint), Empty
+pick(value Alternative) uint:
+ match value:
+  .Number(n) | .Number(n): n+1
+  .Empty: 0
+`
+    const variants = Array.from({ length: 9 }, (_, n) => `Tag${n}`)
+    const large = `enum Large: ${variants.map(name => `${name}(uint)`).join(', ')}
+pick(value Large) uint:
+ match value:
+${variants.map((name, n) => `  .${name}(value): value+${n}`).join('\n')}
+`
+    const distinct = read(large, style)
+    assert.ok(!distinct.mixed && !distinct.paused, distinct.text)
+    assert.match(distinct.text, /case Large_Tag8:/)
+    const rowAt = (text, at) => text.slice(0, at).split('\n').length
+    for (const source of [ordered, repeated, repeatedAlternative, large + '  .Tag0(value): value+9\n']) {
+      for (const eol of ['\n', '\r\n']) {
+        const input = source.replaceAll('\n', eol)
+        const view = read(input, style)
+        assert.ok(view.mixed && !view.paused, view.text)
+        assert.doesNotMatch(view.text, /switch/)
+        const start = input.indexOf('pick(')
+        const authored = input.slice(start).trimEnd().split(eol)
+        const first = rowAt(input, start)
+        const lines = view.text.split('\n')
+        const at = lines.indexOf('// qq | ' + authored[0])
+        assert.deepEqual(lines.slice(at, at + authored.length), authored.map(line => '// qq | ' + line))
+        assert.deepEqual(view.lines.slice(at, at + authored.length), authored.map((_, n) => first + n))
+        for (const token of input.slice(start).matchAll(/\b(?:Number|Tag\d+)\b|(?<=  )_/g)) {
+          const from = start + token.index
+          const matches = view.sites.filter(site => site.start === from)
+          assert.equal(matches.length, 1, token[0])
+          assert.equal(matches[0].value, token[0])
+          assert.equal(view.lines[rowAt(view.text, matches[0].at) - 1], rowAt(input, from))
+        }
+      }
+    }
+    const repeatedLoop = `enum Loop: Number(uint), Empty
+pick(value Loop) uint:
+ total uint=0
+ for _..2:
+  match value:
+
+   .Number(n):
+    total+=n
+    break
+   .Number(m): total+=m+100
+   _: total+=1
+ total
+`
+    for (const eol of ['\n', '\r\n']) {
+      const input = repeatedLoop.replaceAll('\n', eol)
+      const view = read(input, style)
+      assert.ok(!view.mixed && !view.paused, view.text)
+      assert.match(view.text, /if (\w+)\.tag == Loop_Number \{[\s\S]*break\s+\} else if \1\.tag == Loop_Number/)
+      for (const token of input.matchAll(/(?<=\.)Number/g)) {
+        const hits = view.sites.filter(site => site.start === token.index)
+        assert.equal(hits.length, 1, view.text)
+        assert.equal(view.lines[rowAt(view.text, hits[0].at) - 1], rowAt(input, token.index))
+      }
+    }
+  }
+
   const source = `enum Packet: Empty, Text(str), Point(uint,uint), Moved(byte,uint,uint)
 _get(input Packet) Packet: input
 _read(input Packet) uint:
