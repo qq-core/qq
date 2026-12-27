@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Verify mixed x86-64 parameter homes and overflow arguments."""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+from direct_host import direct_runner
+from validate_bins import _objdump_cmd
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "bench/fixtures/x64_mixed_params.qq"
+LINUX = "x86_64-linux"
+WINDOWS = "x86_64-windows"
+EXPECTED = b"202\n12615\n-10248635423\n-635202533\n101000203\n311000503\n166612\n6575245\n155977\n7005424\n336699\n"
+FRAME_OPERAND = re.compile(r"\[rbp([+-])(0x[0-9a-f]+|[0-9]+)\]")
+SYMBOL = re.compile(r"^[0-9a-f]+ <mixed>:\n((?:[ \t]+[^\n]+\n)+)", re.MULTILINE)
+INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s+([a-z0-9]+)\s+(.*)$")
+
+
+def frame_disp(operand):
+    match = FRAME_OPERAND.search(operand)
+    if match:
+        sign, offset = match.groups()
+        return int(sign + offset, 0)
+    return None
+
+
+def check_shape(objdump, exe):
+    syntax = "--x86-asm-syntax=intel" if "llvm" in Path(objdump).name else "-Mintel"
+    dis = subprocess.check_output([objdump, "-d", syntax, "--no-show-raw-insn", exe], text=True)
+    body = SYMBOL.search(dis.lower())
+    assert body, "missing mixed symbol"
+    code = []
+    for line in body[1].splitlines():
+        match = INSTRUCTION.fullmatch(line)
+        if match:
+            op, operands = match.groups()
+            dst, _, src = "".join(operands.split()).partition(",")
+            code.append((op, dst, src))
+    for (op, dst, src), (next_op, next_dst, next_src) in zip(code, code[1:]):
+        if frame_disp(src) != 16:
+            continue
+        # The first overflow argument is an i8. Its unconverted qword has no local home.
+        if op == next_op == "mov" and dst == next_src and next_dst.startswith("qwordptr[rbp-"):
+            raise AssertionError("mixed stages the first overflow argument in a temporary qword")
+        return
+    raise AssertionError("mixed does not read the first overflow argument")
+
+
+def check_run(runner, exe):
+    good = subprocess.run([*runner, exe], capture_output=True, timeout=20)
+    assert (good.returncode, good.stdout, good.stderr) == (0, EXPECTED, b""), good
+    bad = subprocess.run([*runner, exe, "bounds"], capture_output=True, timeout=20)
+    assert (bad.returncode, bad.stdout, bad.stderr) == (1, b"", b"qq trap 0x05\n"), bad
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--objdump", default=_objdump_cmd())
+    parser.add_argument("--wine", type=Path, help="optional Win64 runner on Linux")
+    args = parser.parse_args()
+    compiler = args.qq.resolve()
+    native_windows = platform.system() == "Windows" and platform.machine().lower() in ("amd64", "x86_64")
+    win_runner = () if native_windows else (args.wine.resolve(),) if args.wine else None
+    linux_runner = direct_runner(LINUX, ROOT)
+    os.environ.setdefault("QQ_STD", str(ROOT / "std"))
+    with TemporaryDirectory(prefix="qq-x64-mixed-params-") as directory:
+        work = Path(directory)
+        for target, runner in ((LINUX, linux_runner), (WINDOWS, win_runner)):
+            for release in (False, True):
+                exe = work / ("mixed" if target == LINUX else "mixed.exe")
+                receipt = work / "receipt.json"
+                opts = ["--release"] if release else []
+                subprocess.run([compiler, "build", *opts, "-t", target, "--verify-output", "--receipt",
+                                receipt, "-o", exe, SOURCE], check=True, timeout=30)
+                data = json.loads(receipt.read_text())
+                assert (data["target"], data["release"], data["backend_verified"],
+                        data["artifact_sha256"]) == (target, release, True, sha256(exe.read_bytes()).hexdigest()), data
+                assert data["bounds_retained"] > 0, data
+                if runner is not None:
+                    check_run(runner, exe)
+        exe = work / "mixed-debug"
+        subprocess.run([compiler, "build", "-g", "-O3", "-t", LINUX, "--verify-output",
+                        "-o", exe, SOURCE], check=True, timeout=30)
+        check_shape(args.objdump, exe)
+    print("PASS x86-64 mixed parameter homes and overflow bounds")
+
+
+if __name__ == "__main__":
+    main()

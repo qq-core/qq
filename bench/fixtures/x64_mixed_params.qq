@@ -1,0 +1,71 @@
+struct Tiny: v u8
+struct Pair: x,y uint
+struct Triple: a,b,c uint
+struct Quad: a,b,c,d uint
+struct Big: a,b,c,d,e uint
+struct Counter: seed,bias uint
+struct Result: low,high int
+
+reg_only(a,b str,small Tiny,pair Pair) uint:
+ total=(b[0] as uint) * 13+small.v as uint+pair.x * 17+pair.y * 19
+ for i..b.len: total+=(b[i] as uint) * (i+3)
+ for i..a.len: total+=(a[i] as uint) * (i+7)
+ total
+
+mixed(a,b str,small Tiny,reg_pair Pair,quad Quad,early f64,
+ signed i8,unsigned u8,flag bool,single f32,double f64,stack_pair Pair,
+ tail str,triple Triple,late Tiny,narrow i16,word i32) int:
+ reg_pair.x+=401
+ stack_pair.y+=409
+ text=(b[0] as uint) * 13
+ for i..b.len: text+=(b[i] as uint) * (i+3)
+ for i..a.len: text+=(a[i] as uint) * (i+7)
+ for i..tail.len: text+=(tail[i] as uint) * (i+11)
+ p=(reg_pair.x * 17+reg_pair.y * 19+stack_pair.x * 23+stack_pair.y * 29) as int
+ q=(quad.a * 31+quad.b * 37+quad.c * 41+quad.d * 43) as int
+ t=(triple.a * 47+triple.b * 53+triple.c * 59) as int
+ f=(early * 8.0) as int+(single * 8.0) as int * 61+(double * 8.0) as int * 67
+ s=(signed as int) * 71+(unsigned as int) * 73+(narrow as int) * 79+(word as int) * 83
+ k=if flag: 1723 else: -1951
+ text as int+p+q+t+f+s+k+small.v as int * 89+late.v as int * 97
+
+Counter.report(s str,small Tiny,pair Pair,f f32,narrow i16,wide u16,flag bool,tail str,triple Triple) Result:
+ lo=seed as int * 101+bias as int * 103+small.v as int * 107+(f * 8.0) as int * 109
+ hi=narrow as int * 113+wide as int * 127+pair.x as int * 131+pair.y as int * 137
+ for i..s.len: lo+=(s[i] as int) * (i as int+5)
+ for i..tail.len: hi+=(tail[i] as int) * (i as int+7)
+ hi+=(triple.a * 139+triple.b * 149+triple.c * 151) as int
+ if flag: lo+=211
+ else: hi-=223
+ Result{low=lo high=hi}
+
+large(s str,p Pair,big Big,k u8) uint:
+ ((s[0] as uint) * 157+s.len * 163+p.x * 167+p.y * 173+(k as uint) * 179+
+ (big.a * 181+big.b * 191+big.c * 193+big.d * 197+big.e * 199))
+
+overflow(a,b,c,d,e,f uint,text str,i uint) uint:
+ (text[i] as uint)+a+b+c+d+e+f
+
+main() uses io:
+ print_u(overflow(11,13,17,19,23,29,"Z",args_len() - 1))
+ p=Pair{x=101 y=203}
+ q=Quad{a=17 b=29 c=41 d=53}
+ t=Triple{a=89 b=97 c=103}
+ stack_pair=Pair{x=311 y=503}
+ v=Tiny{v=241}
+ w=Tiny{v=197}
+ print_u(reg_only("alpha","BETA",v,p))
+ print_i(mixed("alpha","BETA",v,p,q,-3.25,-113,239,true,6.125,-8.5,
+  stack_pair,"gamma!",t,w,-23456,-123456789))
+ print_i(mixed("Q","redwood",w,stack_pair,q,3.375,-17,201,false,-5.625,1.875,
+  p,"tail-long",t,v,-347,-7654321))
+ print_u(p.x * 1000000+p.y)
+ print_u(stack_pair.x * 1000000+stack_pair.y)
+ counter=Counter{seed=613 bias=719}
+ out0=counter.report("delta",v,p,1.125,-9999,60001,true,"ABC",t)
+ out1=counter.report("xy",w,stack_pair,-2.75,-13001,65511,false,"uvw",t)
+ print_i(out0.low)
+ print_i(out0.high)
+ print_i(out1.low)
+ print_i(out1.high)
+ print_u(large("mu",p,Big{a=229 b=233 c=239 d=241 e=251},211))

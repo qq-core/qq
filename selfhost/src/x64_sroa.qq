@@ -67,7 +67,7 @@ _is_arg_reg(w bool, r uint) bool:
  if w: r == RCX || r == RDX || r == R8 || r == R9
  else: r == RDI || r == RSI || r == RDX || r == RCX || r == R8 || r == R9
 
-_copy_register_arg(g *XGen, src, off, n uint) uses alloc:
+_copy_small_param(g *XGen, src, off, n uint) uses alloc:
  if n == 16 && off >= 16:
   // Load both words before storing and keep the frame offsets visible to compaction.
   g.a.load(R10, src, 0, 8); g.a.load(R11, src, 8, 8)
@@ -75,24 +75,56 @@ _copy_register_arg(g *XGen, src, off, n uint) uses alloc:
   return
  fp_addr(g, R10, off); emit_copy(g, src, n, true)
 
+_stack_param_off(slot, n_arg, sbase uint) int: (sbase + (slot - n_arg) * 8) as int
+
+_load_stack_part(g *XGen, lid uint, disp int) uses alloc:
+ if g.loc_wt[lid] == 0: return
+ dst = g.loc_reg[lid]
+ if dst != 0: g.a.load(dst, R11, disp, 8)
+ else:
+  g.a.load(RAX, R11, disp, 8)
+  st64_fp(g, RAX, g.loc_off[lid])
+
+_emit_stack_param(g *XGen, lid, ty uint, disp int) uses alloc:
+ if is_sp_param(g, lid):
+  g.a.load(R11, RBP, disp, 8)
+  _load_stack_part(g, g.sp_ptr[lid], 0)
+  _load_stack_part(g, g.sp_len[lid], 8)
+ elif is_scalar(g.sm, ty):
+  dst = g.loc_reg[lid]
+  if dst != 0:
+   g.a.load(dst, RBP, disp, 8)
+   norm_reg(g, dst, ty)
+  else:
+   g.a.load(R11, RBP, disp, 8)
+   st_loc(g, R11, lid, ty)
+
 /// Collision-free incoming parameter unpacking for scalar, SROA `(ptr, len)`, and aggregate params.
 emit_fn_params(g *XGen, f *FnInfo, has_sret, any_agg, big_agg, any_sp bool, nslots, n_arg, sbase uint) uses alloc:
  if !any_agg && !any_sp { x64_call.emit_params_reg(g, f, has_sret, nslots, n_arg, sbase); return }
  w = g.is_win
- if !big_agg && nslots <= n_arg:
+ if !big_agg:
+  implicit = (if has_sret: 1 else: 0) + (if f.recv != NO: 1 else: 0)
+  reg_params = if nslots <= n_arg: f.par_n else: n_arg - implicit
   if any_agg:
+   // Copy before writing register homes. These copies can use RCX and XMM0 through XMM3.
    sv_rcx = w || nslots > 3
    if sv_rcx: g.a.mov_rr(RAX, RCX)
-   sl = (if has_sret: 1 else: 0) + (if f.recv != NO: 1 else: 0)
+   sl = implicit
    for i..f.par_n:
     pt = g.sm.fparams[f.par_s + i].ty
     if !is_scalar(g.sm, pt) && !is_sp_param(g, i):
-     sr = x64_rt_linux.arg_reg(w, sl)
-     _copy_register_arg(g, if sr == RCX: RAX else: sr, g.loc_off[i], g.sm.ty_size(pt))
+     sr = R11
+     if sl < n_arg:
+      sr = x64_rt_linux.arg_reg(w, sl)
+      if sr == RCX: sr = RAX
+     else: g.a.load(sr, RBP, _stack_param_off(sl, n_arg, sbase), 8)
+     _copy_small_param(g, sr, g.loc_off[i], g.sm.ty_size(pt))
     sl++
    if sv_rcx: g.a.mov_rr(RCX, RAX)
   // Emit parallel moves (`kind=0`) and SROA indirect loads (`kind=1` -> [src+0], `kind=2` -> [src+8]).
-  use kinds = vec.with_cap<byte>(nslots + 8); use srcs = vec.with_cap<uint>(nslots + 8); use dsts = vec.with_cap<uint>(nslots + 8)
+  cap = implicit + reg_params * 2
+  use kinds = vec.with_cap<byte>(cap); use srcs = vec.with_cap<uint>(cap); use dsts = vec.with_cap<uint>(cap)
   sl = 0
   if has_sret:
    ar = x64_rt_linux.arg_reg(w, sl); sl++
@@ -100,7 +132,7 @@ emit_fn_params(g *XGen, f *FnInfo, has_sret, any_agg, big_agg, any_sp bool, nslo
   if f.recv != NO:
    ar = x64_rt_linux.arg_reg(w, sl); sl++
    if g.self_reg != 0 { kinds.push(0); srcs.push(ar); dsts.push(g.self_reg) } else: st64_fp(g, ar, g.self_off)
-  for i..f.par_n:
+  for i..reg_params:
    pt = g.sm.fparams[f.par_s + i].ty; ar = x64_rt_linux.arg_reg(w, sl); sl++
    if is_sp_param(g, i):
     pl = g.sp_ptr[i]; ll = g.sp_len[i]
@@ -140,9 +172,12 @@ emit_fn_params(g *XGen, f *FnInfo, has_sret, any_agg, big_agg, any_sp bool, nslo
       g.a.mov_rr(tmp, os)
       for j..srcs.len { if !done[j] && srcs[j] == os: srcs[j] = tmp }
       break
-  for i..f.par_n:
+  for i..reg_params:
    pt = g.sm.fparams[f.par_s + i].ty
    if is_scalar(g.sm, pt) && g.loc_reg[i] != 0: norm_reg(g, g.loc_reg[i], pt)
+  for i in reg_params..f.par_n:
+   pt = g.sm.fparams[f.par_s + i].ty
+   _emit_stack_param(g, i, pt, _stack_param_off(implicit + i, n_arg, sbase))
   return
  use raw = vec.with_cap<uint>(nslots); m_raw = g.tcur
  for k..nslots:
