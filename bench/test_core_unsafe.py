@@ -5,12 +5,13 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 
 from direct_host import direct_runner
 from scfg_cutover_report import check_report
 from seed_fixture import ROOT, seed_copy
-from torture_output import diff_lines, run_cmd, std_path
+from torture_output import compiler_env, diff_lines, run_cmd, std_path
 
 SOURCE = """import std/vec
 import _core_unsafe as slot
@@ -132,11 +133,13 @@ def check_exchange(tmp, compiler):
     print(f"PASS {compiler.name} SCFG ownership exchange and stale view rejection")
 
 
-def replay(tmp, compiler, target, expected, strict=False):
-    def run(cmd, bounds=False):
-        rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp)
+def replay(tmp, compiler, target, expected, strict=False, clang=None):
+    def run(cmd, bounds=False, settings=None):
+        rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp, settings)
         if bounds:
             ok = rc == 1 and not out and BOUNDS.match(err)
+            if settings is not None:
+                ok = ok and len(err.splitlines()) == 1
         else:
             ok = rc == 0 and not err
         if expired or not ok:
@@ -144,28 +147,45 @@ def replay(tmp, compiler, target, expected, strict=False):
         return out
 
     flags = ("--release", "--warn-leaks", "-t", target)
+    settings = None
     if target == "interp":
         extra = ["--strict-borrows"] if strict else []
         program = [compiler, "run", *flags, *extra, "main.qq", "--"]
+    elif target == "c11":
+        source = tmp / f"{compiler.name}.c"
+        exe = tmp / f"{compiler.name}-sanitized"
+        run([compiler, "build", *flags, "-o", source, "main.qq"])
+        run([clang, "-std=c11", "-O2", "-g", "-fno-omit-frame-pointer", "-fno-strict-aliasing",
+             "-fsanitize=address,undefined", "-fno-sanitize-recover=all", source, "-lm", "-pthread", "-o", exe])
+        leaks = int(sys.platform == "linux")
+        settings = dict(compiler_env(),
+                        ASAN_OPTIONS=f"detect_stack_use_after_return=1:abort_on_error=1:detect_leaks={leaks}",
+                        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
+        program = [exe]
     else:
         exe = tmp / f"{compiler.name}-{target}"
         if run([compiler, "build", *flags, "-o", exe, "main.qq"]):
             raise ValueError(f"unexpected compiler output for {target}")
         program = [exe]
-    out = run(program)
+    out = run(program, settings=settings)
     if out != expected:
         raise ValueError("\n".join(diff_lines("model", str(program), expected, out)))
     for mode in INVALID:
-        run([*program, mode], bounds=True)
+        run([*program, mode], bounds=True, settings=settings)
     count = len(out.splitlines()) - 1
-    print(f"PASS {compiler.name} {target} {count} permutations and {len(INVALID)} bounds traps")
+    lane = "C11 ASan+UBSan" if target == "c11" else target
+    print(f"PASS {compiler.name} {lane} {count} permutations and {len(INVALID)} bounds traps")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--sanitize", action="store_true", help="Run Clang ASan and UBSan on both C11 outputs")
     args = parser.parse_args()
+    clang = shutil.which("clang") if args.sanitize else None
+    if args.sanitize and clang is None:
+        parser.error("--sanitize requires Clang")
     expected = "".join(f"1{state}\n" for state in model()) + "closed\n"
     with tempfile.TemporaryDirectory(prefix="qq_slots_") as work:
         tmp = Path(work)
@@ -179,6 +199,8 @@ def main():
             check_exchange(tmp, compiler)
             replay(tmp, compiler, "interp", expected, strict=compiler == qq)
             replay(tmp, compiler, "native", expected)
+            if clang is not None:
+                replay(tmp, compiler, "c11", expected, clang=clang)
         if direct_runner("x86_64-linux", ROOT) == ():
             replay(tmp, qq, "x86_64-linux", expected)
 
