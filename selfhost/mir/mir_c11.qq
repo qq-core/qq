@@ -6,11 +6,8 @@ Emit.close() uses alloc: out.close()
 Emit.move(src,dst uint) uses alloc: out.push(f"r[{dst}]=r[{src}];\n")
 Emit.jump(target,next uint) uses alloc: out.push(f"goto b{target};\n")
 
-_symbol(op uint) str:
- ops=["==","!=","<","<=",">",">=","|","^","&","<<",">>","+","-","*","/","%"]
- ops[op-ast.BO_EQ]
 Emit.compare(op uint,s Step) uint uses alloc:
- sym=_symbol(op)
+ sym=ast.binary_op(op)
  out.push(f"if(r[{s.x}]{sym}r[{s.y}]){{\n")
  0
 
@@ -24,7 +21,7 @@ Emit.step(v Inst,s Step) bool uses alloc:
   out.push(f"r[{s.dst}]=text[r[{s.x}]].data[r[{s.y}]];\n")
  elif binary(v.op):
   if can_trap(v.op) && v.proof==CHECKED: out.push(f"if(!r[{s.y}])return {DIV_ZERO};\n")
-  sym=_symbol(v.op)
+  sym=ast.binary_op(v.op)
   mask=if v.op in ast.BO_SHL,ast.BO_SHR: "&63" else: ""
   out.push(f"r[{s.dst}]=r[{s.x}]{sym}(r[{s.y}]{mask});\n")
  else: return false

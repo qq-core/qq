@@ -114,7 +114,7 @@ BO_MUL = 16
 BO_DIV = 17
 BO_REM = 18
 
-pkg binary_op(op uint) str:
+pub binary_op(op uint) str:
  match op:
   BO_LOR: "||"
   BO_LAND: "&&"
