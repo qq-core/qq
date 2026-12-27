@@ -320,13 +320,9 @@ _check_global(fc *FnCtx, gi uint, rep bool) uint:
  if rep && (fc.eff & EFF_ENF) != 0: eff_blame.emit_glob_miss(fc, gi, fc.eff & EFF_ENF)
  t
 pkg report_miss_eff(fc *FnCtx, fid uint) uses alloc mem io:
- fp = &fc.sm.fns[fid]
- if fp.is_priv { closure.report_effects(fc, fid); return }
- if fp.is_test: return
- miss = (decl_required(fp) & (~fp.decl_eff)) & EFF_ENF
- if miss==0 || drop_plan.is_helper(fc.sm,fid): return
- hint,site=if (miss&EFF_MEM)!=0: suggest.len_hint(fc,fid) else: ("",SourceLoc{})
- eff_blame.emit_fn_miss(fc,fid,miss,hint,site)
+ f = &fc.sm.fns[fid]
+ if f.is_priv: closure.report_effects(fc, fid)
+ elif !f.is_test: eff_blame.emit_fn_miss(fc, fid)
 pkg check_fn(fc *FnCtx, fid uint) bool:
  sm = fc.sm; if sm.fns[fid].erased_helper || drop_plan.is_helper(sm, fid): return false
  prev_md = sm.mono_depth; sm.mono_depth = sm.fn_mdepth.get(fid) ?? 0; prev_inst = sm.swap_inst(fid)

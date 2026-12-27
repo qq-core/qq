@@ -439,8 +439,12 @@ report_iface_effects(fc *chk.FnCtx) uses alloc mem io:
    else: err_code(sm.ctx,"E116",f.file,f.line,f.col,sm.ctx.sp.take(&msg))
    break
 
-emit_fn_miss(fc *chk.FnCtx, fid, miss uint, hint str, site SourceLoc) uses alloc mem io:
- sm = fc.sm; f = sm.fns[fid]
+pkg emit_fn_miss(fc *chk.FnCtx, fid uint) uses alloc mem io:
+ sm = fc.sm; fp = &sm.fns[fid]
+ miss = (decl_required(fp) & (~fp.decl_eff)) & EFF_ENF
+ if miss == 0 || drop_plan.is_helper(sm, fid): return
+ hint, site = if (miss & EFF_MEM) != 0: suggest.len_hint(fc, fid) else: ("", SourceLoc{})
+ f = sm.fns[fid]
  if f.is_mono && f.decl != 0: f.name = sm.ctx.fndecls[(f.decl as uint) - 1].name
  ms = fmt_eff(&sm.ctx.sp, miss)
  msg = pool.join3(&sm.ctx.sp, pool.join3(&sm.ctx.sp, "function '", fn_disp(sm, f), "' performs undeclared effect(s): "), ms, hint)
