@@ -28,7 +28,7 @@ _make_dir_no_links(p str,end uint,windows bool) bool uses io:
 _path_sep(c byte,windows bool) bool: c=='/'||(windows&&c=='\\')
 
 _drive_root_prefix(p str) uint:
- off=if p.len>=4&&p[..4]=="\\\\?\\": 4 else: 0
+ off=if paths.win_namespace(p): 4 else: 0
  root=p[off..]
  if root.len<3||root[1]!=':': return 0
  letter=root[0]|32

@@ -20,7 +20,9 @@ _check_paths() !io uses io alloc:
   if native.len>=3&&native[1]==':'&&native[2]=='\\':
    extended=f"\\\\?\\{native}\\created\\"
    fs.make_dir(extended.as_str())?
-   assert(fs.is_dir(f"{parent}/created"))
+   device=f"\\\\.\\{native}\\device\\"
+   fs.make_dir(device.as_str())?
+   assert(fs.is_dir(f"{parent}/created")&&fs.is_dir(f"{parent}/device"))
   cwd=os.cwd()?
   if cwd.len>=2&&cwd[1]==':':
    drive=cwd.as_str()[..2]
