@@ -178,7 +178,9 @@ verify_macos_chain(chain []_tls_x509.Certificate,host str,now int) bool uses io 
  args.push("-p"); args.push("ssl")
  args.push("-n"); args.push(host)
  args.push("-L"); args.push("-R"); args.push("offline")
- os.exec(args.as_slice())==0
+ // Keep Keychain diagnostics out of the caller's output streams.
+ use result=os.capture(args.as_slice(),64*1024) !_ { return false }
+ result.ok()
 
 _bundle_has_cert(bundle str) bool uses alloc:
  certs=_tls_pem.certs(bundle)
