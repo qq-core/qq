@@ -15,23 +15,33 @@ from direct_host import direct_runner, unique_fields
 from direct_linux import TARGETS
 from scfg_cutover_report import check_report, function_coverage, global_coverage
 from test_verify_programs import check_mir, source_facts, verify
+from verify_receipts import build_probe
 from wasm_parity import function_count, hosted
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "bench/backend_parity.qq"
+# Match both production C linkers even on hosts with fused multiply-add.
+C11_FLAGS = ("-std=c11", "-O2", "-fno-strict-aliasing", "-ffp-contract=off")
 # The oracle is independent of the interpreter. A shared cleanup bug can affect every path.
 # Owners record their tags on construction and close. The trace starts with outer (5), temporary (3),
 # index (2) and temporary close (3). Success (1) precedes defer (4) and outer close (5). Recovery (6) follows.
 FLOATS = b"9223372036854775808\n18446744073709551615\n0\n"
 # The second index is 2^32. Close the temporary before recording the lazy fallback (8).
 # On the first run the callback returns none at 5, so the capture never records 7.
-SUCCESS = b"16777216\n9223372036854775808\n11\n313\n99\n35\n6\n"
-RECOVERED = b"16777220\n9223373136366403584\n8\n3238\n12\n57\n5\n"
+SUCCESS = b"16777216\n9223372036854775808\n0\n-4\n11\n313\n99\n35\n6\n"
+RECOVERED = b"16777220\n9223373136366403584\n-4\n0\n8\n3238\n12\n57\n5\n"
+# The mixed values pack (126, 0) and (165, 1) in two 32-bit halves.
 # Global initialization copies 1, closes the local mark (2), runs defer (3), then copies 123.
-INITIAL = b"123\n"
+# Two shifted views observe element 3 before and after the write.
+# The next read is past the slice but still inside the array, so it returns the slice length.
+# The selected slice then contributes either (143+4)/1 or (59+3)/2.
+LEFT = b"368\n399\n4\n147\n123\n28\n5323145\n459\n541165879296\n"
+RIGHT = b"369\n398\n4\n31\n123\n31\n5323456\n388\n708669603841\n"
+# Each iteration records its opening tag, 9 on fallthrough, then deferred 8 and the closing tag.
+CLEANUP = (b"1981282383\n", b"19812982383484\n")
 CASES = (
-    ("success", INITIAL + b"28\n5323145\n459\n126\n-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS, None),
-    ("early return", INITIAL + b"31\n5323456\n388\n165\n4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED, None),
+    ("success", LEFT + b"-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS + CLEANUP[0], None),
+    ("early return", RIGHT + b"4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED + CLEANUP[1], None),
     ("assert", b"", 1),
     ("index", b"", 5),
     ("division", b"", 16),
@@ -44,6 +54,8 @@ CASES = (
     ("first of two invalid indices", b"", 5),
     ("second index before division", b"", 5),
     ("division after both indices", b"", 16),
+    ("short byte view", b"382\n385\n4\n", 5),
+    ("long byte view", b"383\n384\n4\n", 16),
 )
 
 
@@ -63,19 +75,19 @@ def cutover(compiler):
     if functions.keys() != globals_.keys() or math not in functions or not functions[math][2]:
         raise ValueError(f"{compiler} incomplete file coverage for {SOURCE} and its imports")
     # Imported math functions alone would satisfy the nonzero solver count.
-    if functions[source][1] or functions[source][2] < 16 or globals_[source] != 2:
+    if functions[source][1] or functions[source][2] < 18 or globals_[source] != 2:
         raise ValueError(f"{compiler} incomplete coverage of {SOURCE}")
     return functions, globals_, marker["fns_checked"]
 
 
-def commands(stage0, selfhost, wasmtime, tmp, reference):
+def commands(stage0, selfhost, wasmtime, tmp, reference, probe):
     for label, compiler in (("stage0-interp", stage0), ("interp", selfhost)):
         yield label, [compiler, "run", "--release", "-t", "interp", SOURCE, "--"]
     for label, compiler in (("stage0-c11", stage0), ("selfhost-c11", selfhost)):
         c_file, binary = tmp / f"{label}.c", tmp / label
         subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", c_file, SOURCE],
                        cwd=ROOT, timeout=30, check=True)
-        subprocess.run([shutil.which("clang") or "cc", "-std=c11", "-O2", c_file, "-lm", "-pthread", "-o", binary],
+        subprocess.run([shutil.which("clang") or "cc", *C11_FLAGS, c_file, "-lm", "-pthread", "-o", binary],
                        cwd=ROOT, timeout=30, check=True)
         yield label, [binary]
 
@@ -84,12 +96,12 @@ def commands(stage0, selfhost, wasmtime, tmp, reference):
         if runner is None:
             raise RuntimeError(f"no runner for {target}")
         binary = tmp / target
-        proof, _ = verify(selfhost, SOURCE, target, output=binary)
+        proof, _ = verify(selfhost, SOURCE, target, output=binary, probe=probe)
         reference = source_facts(proof, reference, SOURCE, target)
         yield target, [*runner, binary]
         if target == "x86_64-linux":
             mir = tmp / f"{target}-mir"
-            selected, changed = check_mir(selfhost, SOURCE, target, proof, output=mir)
+            selected, changed = check_mir(selfhost, SOURCE, target, proof, output=mir, probe=probe)
             # Keep a witness that the second run exercises different code.
             if not selected or not changed:
                 raise ValueError("parity program did not exercise distinct MIR code")
@@ -111,11 +123,14 @@ def diagnostics(target, argc, code, lines):
     def line(prefix):
         return next(i for i, text in enumerate(lines, 1) if text.startswith(prefix))
 
-    if argc in (12, 13, 14):
+    if argc in (15, 16):
+        name, caller, site = "select_byte", line("  print_u(pick("), line(" ((view[i]")
+    elif argc in (12, 13, 14):
         name, caller = "pair", line(" if n>=12:")
         site = line({12: " first=s[", 13: " second=s[", 14: " (first+second)/d"}[argc])
     elif argc in (9, 10):
-        name, caller, site = "mix", line(" if n>=9:"), line("mix(")
+        name, caller = "mix", line(" if n>=9:")
+        site = line(" (v/d)<<32" if argc == 9 else " v=(x^")
     else:
         name = None
         caller = site = line(f" if n=={argc}:")
@@ -166,15 +181,17 @@ def main():
     failures = 0
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
+        direct = direct_runner("x86_64-linux", ROOT) == ()
+        probe = build_probe(selfhost, ROOT, tmp, os.environ, direct=direct)
         wasm = tmp / "wasm32"
-        proof, _ = verify(selfhost, SOURCE, "wasm32", output=wasm)
+        proof, _ = verify(selfhost, SOURCE, "wasm32", output=wasm, probe=probe)
         data = wasm.read_bytes()
         if function_count(data) != proof["verified_functions"]:
             raise ValueError("standalone Wasm function count disagrees with receipt")
         hosted(wasm, data, outcomes("wasm32", lines), args.wasmtime)
         runs = len(CASES)
         reference = source_facts(proof, None, SOURCE, "wasm32")
-        for target, command in commands(stage0, selfhost, args.wasmtime, tmp, reference):
+        for target, command in commands(stage0, selfhost, args.wasmtime, tmp, reference, probe):
             for count, outcome in enumerate(outcomes(target, lines)):
                 result = subprocess.run([*command, *(["x"] * count)], cwd=ROOT, capture_output=True, timeout=15)
                 actual = result.returncode, result.stdout, result.stderr

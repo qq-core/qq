@@ -49,6 +49,41 @@ recover(n uint) uint uses state:
   trace=trace*10+6
   31
 
+struct Packet: value ?uint
+
+Packet.close() uses state:
+ _=record(4)
+ value=none
+
+produce(ok bool,v ?uint) Packet!missing:
+ ok else missing
+ Packet{v}
+
+peek(k uint) ?uint!missing uses state:
+ _=record(3)
+ v ?uint=if k==2: none else: 42
+ produce(k!=3,v)?.value
+
+// A present field is copied before close. Only an empty field evaluates the fallback.
+// Failed construction takes the error handler without creating a value to close.
+projection(k uint) uses state panic:
+ trace=0
+ result=(peek(k) !missing: record(6)) ??record(8)
+ if k==1: assert(result==42&&trace==34)
+ elif k==2: assert(result==8&&trace==348)
+ else: assert(result==6&&trace==36)
+
+// Distinguish normal iteration end, continue and break in the shared trace.
+loop_cleanup(k uint) uint uses state:
+ trace=0
+ for i..4:
+  use row=make(i+1)
+  defer: _=record(8)
+  if i==k: continue
+  if i==k+1: break
+  _=record(9)
+ trace
+
 maybe(n uint) ?uint:
  if n==1: return none
  7
@@ -65,14 +100,24 @@ walk(xs const []uint,f Fn(uint) ?uint) ?uint:
  for x in xs: total+=f(x)?
  total
 
-// A bad index precedes a zero divisor when both fail.
-mix(s str,k,d,x uint) uint: ((x^(s[k] as uint))<<k)/d
+// A bad index precedes a zero divisor. Keep both quotient and remainder visible.
+mix(s str,k,d,x uint) uint:
+ v=(x^(s[k] as uint))<<k
+ (v/d)<<32|v%d
 
 // Both indices fail at k=3, only the second at k=4. At k=0 the zero divisor wins.
 pair(s const []uint,k,d uint) uint:
  first=s[k&3]
  second=s[k]
  (first+second)/d
+
+read_byte(data bytes,i uint) uint:
+ if i>=data.len: return data.len
+ (data[i] as uint)+256
+
+select_byte(a,b []byte,right bool,i,d uint) uint:
+ view=if right: b else: a
+ ((view[i] as uint)+view.len)/d
 
 numbers(n uint) uses io:
  min int=-9223372036854775807-1
@@ -90,12 +135,34 @@ numbers(n uint) uses io:
  print_u(((16777215+2*n) as f32) as uint)
  // One unit either side of the f32 midpoint above 2^63. An intermediate f64 loses that unit.
  print_u(((0x8000_007f_ffff_fffd+2*n) as f32) as uint)
+ // At offset 1 the product rounds before subtraction, giving 0 instead of -1. Offset 2 gives -4 exactly.
+ a=8192 as f32
+ x=n as f32
+ print_i(((a+x)*(a-x)-a*a) as int)
+ b=134217728 as f64
+ y=(3-n) as f64
+ print_i(((b+y)*(b-y)-b*b) as int)
  assert(nan!=nan&&!(nan<zero)&&!(nan>=zero))
 
 main() int!missing uses io state panic:
  n=args_len()
  apply fn(str,uint,uint,uint) uint=mix
  xs=[2,3,5,7]
+ if n<=2||n>=15:
+  data byte[7]
+  for i..7: data[i]=(i*37+n) as byte
+  read fn(bytes,uint) uint=read_byte
+  pick fn([]byte,[]byte,bool,uint,uint) uint=select_byte
+  print_u(read(data[1..6],2))
+  data[3]=~data[3]
+  print_u(read(data[2..6],1))
+  print_u(read(data[2..6],4))
+  // Index 3 is past the shorter view and valid in the longer one.
+  k=if n<=2: 1 else: 3
+  d=if n<=2: n else: 0
+  other byte[4]
+  other[2]=(n+57) as byte
+  print_u(pick(data[2..6],other[1..],n==2||n==15,k,d))
  if n==3: assert(n!=3)
  if n==4: return xs[n] as int
  if n==5: return (100/(n-5)) as int
@@ -124,4 +191,6 @@ main() int!missing uses io state panic:
  print_u(result)
  print_u(seen)
  print_u(pair(xs[..3],n,n))
+ for k in n..2*n: projection(k)
+ print_u(loop_cleanup(n))
  47

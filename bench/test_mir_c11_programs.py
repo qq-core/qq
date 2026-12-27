@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 
 from mir_programs import build_driver, exercise, programs
+from test_backend_parity import C11_FLAGS
 from test_shared_mir import ROOT, run
 
 
@@ -26,7 +27,7 @@ def main():
                         raise ValueError(f"{source} ordinary C11 emission differs from the CLI")
                 for path in paths:
                     exe = path.with_suffix(".exe")
-                    run("clang", "-std=c11", "-O2", "-pedantic-errors", "-fsanitize=undefined",
+                    run("clang", *C11_FLAGS, "-pedantic-errors", "-fsanitize=undefined",
                         "-fno-sanitize-recover=all", path, "-lm", "-pthread", "-o", exe)
                     exercise([exe], cases)
                     runs += len(cases)
