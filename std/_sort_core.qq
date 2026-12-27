@@ -1,6 +1,6 @@
 /// Sorting kernels shared by vectors and slices.
 import std/_core_unsafe as slot
-import std/sort_radix; import std/_bit_repr: bitcast, r_u32_le, r_u64_le
+import std/sort_radix;import std/_bit_repr: bitcast,r_u32_le,r_u64_le
 
 // Invert the magnitude bits of negative encodings to get signed integer order.
 // Applying the same operation twice restores the original bits.
@@ -15,7 +15,7 @@ pkg float_key<T>(v T) int:
 // Equal nonzero numbers have the same bits. Leave zero ties and NaNs to the full comparator.
 _float_run<T,K>(s const []T,key Fn(const *T) K) int:
  if s.len<2: return 1
- prev=key(&s[0]); desc=prev>key(&s[s.len-1])
+ prev=key(&s[0]);desc=prev>key(&s[s.len-1])
  for i in 1..s.len:
   x=key(&s[i])
   if !(if desc: prev>x else: prev<x)&&!(prev==x&&x!=0): return 0
@@ -28,7 +28,7 @@ pkg cmp_key<K>(a,b K) int:
  elif K.is_float:
   if a<b: return -1 elif a>b: return 1
   if a==b&&a!=0: return 0
-  x=float_key(a); y=float_key(b)
+  x=float_key(a);y=float_key(b)
   (x>y) as int-(x<y) as int
  else: comptime_error("Vec.sort_by_key requires a str, integer, float, or bool key type")
 
@@ -45,137 +45,137 @@ pkg sort_float<T,I>(s []T):
  _flip_keys(keys)
 
 _heap_by<T>(s []T,cmp fn(T,T) int):
- m=s.len; if m<=1: return
- i=m>>1; e=m
+ m=s.len;if m<=1: return
+ i=m>>1;e=m
  while e>1&&e<=m:
   if i>0: i--
-  else { e--; t=s[0]; s[0]=s[e]; s[e]=t }
+  else {e--;t=s[0];s[0]=s[e];s[e]=t}
   r=i
   while r<(e>>1):
    c=r*2+1
    if c+1<e&&cmp(s[c],s[c+1])<0: c++
-   if c<e&&r<e { if cmp(s[r],s[c])>=0: break; t=s[r]; s[r]=s[c]; s[c]=t; r=c }
+   if c<e&&r<e {if cmp(s[r],s[c])>=0: break;t=s[r];s[r]=s[c];s[c]=t;r=c}
    else: break
 
 pkg insertion<T>(s []T):
  if T.is_float:
   for i in 1..s.len:
-   v=s[i]; j=i
+   v=s[i];j=i
    p=s[i-1]
    if p<=v&&(v>0||p<0): continue
    if p>v:
-    s[j]=p; j--
-    if j==0||s[j-1]<v { s[j]=v; continue }
+    s[j]=p;j--
+    if j==0||s[j-1]<v {s[j]=v;continue}
     // Shift four places at a time only when a long prefix can repay the extra comparison.
     if s.len>=48:
      while j>=4&&s[j-4]>v:
-      s[j]=s[j-1]; s[j-1]=s[j-2]; s[j-2]=s[j-3]; s[j-3]=s[j-4]
+      s[j]=s[j-1];s[j-1]=s[j-2];s[j-2]=s[j-3];s[j-3]=s[j-4]
       j-=4
-    while j>0&&s[j-1]>v { s[j]=s[j-1]; j-- }
-    if (v as bool) { s[j]=v; continue }
+    while j>0&&s[j-1]>v {s[j]=s[j-1];j--}
+    if (v as bool) {s[j]=v;continue}
    // Only NaNs and a possible tie between signed zeros need the bitwise scan.
    k=float_key(v)
-   while j>0&&float_key(s[j-1])>k { s[j]=s[j-1]; j-- }
+   while j>0&&float_key(s[j-1])>k {s[j]=s[j-1];j--}
    s[j]=v
   return
  elif T.kind=="str":
   for i in 1..s.len:
-   v=s[i]; j=i
-   while j>0&&cmp_str(s[j-1],v)>0 { s[j]=s[j-1]; j-- }
+   v=s[i];j=i
+   while j>0&&cmp_str(s[j-1],v)>0 {s[j]=s[j-1];j--}
    s[j]=v
   return
  else:
   for i in 1..s.len:
-   v=s[i]; j=i
-   while j>0&&s[j-1]>v { s[j]=s[j-1]; j-- }
+   v=s[i];j=i
+   while j>0&&s[j-1]>v {s[j]=s[j-1];j--}
    s[j]=v
 
 _insertion<T>(s []T,cmp fn(T,T) int,partial bool) bool:
  budget=s.len // Partial insertion needs an ordered first third and permits at most n shifts.
  for i in 1..s.len:
-  v=s[i]; if cmp(s[i-1],v)<=0: continue
+  v=s[i];if cmp(s[i-1],v)<=0: continue
   if partial&&(i<s.len/3||i>budget): return false
-  s[i]=s[i-1]; j=i-1
-  while j>0&&cmp(s[j-1],v)>0 { s[j]=s[j-1]; j-- }
-  s[j]=v; if partial: budget-=i-j
+  s[i]=s[i-1];j=i-1
+  while j>0&&cmp(s[j-1],v)>0 {s[j]=s[j-1];j--}
+  s[j]=v;if partial: budget-=i-j
  true
 
 _sort_by<T>(cur []T,lim0 uint,cmp fn(T,T) int,ol,or_ []byte):
- s=cur; lim=lim0
+ s=cur;lim=lim0
  if ol.len<32||or_.len<32: return
  while s.len>24:
   n=s.len
-  if lim==0 { _heap_by(s,cmp); return }
-  lim--; mid=n/2; last=n-1
+  if lim==0 {_heap_by(s,cmp);return}
+  lim--;mid=n/2;last=n-1
   if mid>=s.len: return
-  if cmp(s[mid],s[0])<0 { t=s[0]; s[0]=s[mid]; s[mid]=t }
-  if cmp(s[last],s[0])<0 { t=s[0]; s[0]=s[last]; s[last]=t }
-  if cmp(s[last],s[mid])<0 { t=s[mid]; s[mid]=s[last]; s[last]=t }
-  piv=s[mid]; l=0; r=n; nl=0; nr=0; il=0; ir=0; sub=s
+  if cmp(s[mid],s[0])<0 {t=s[0];s[0]=s[mid];s[mid]=t}
+  if cmp(s[last],s[0])<0 {t=s[0];s[0]=s[last];s[last]=t}
+  if cmp(s[last],s[mid])<0 {t=s[mid];s[mid]=s[last];s[last]=t}
+  piv=s[mid];l=0;r=n;nl=0;nr=0;il=0;ir=0;sub=s
   while sub.len>=64:
-   if nl==0 { for k..32 { ol[nl&31]=k as byte; nl+=(cmp(sub[k],piv)>=0) as uint }; il=0 }
-   if nr==0 { rb=sub[sub.len-32..]; if rb.len==32: for k..32 { or_[nr&31]=k as byte; nr+=(cmp(rb[k],piv)<=0) as uint }; ir=0 }
+   if nl==0 {for k..32 {ol[nl&31]=k as byte;nl+=(cmp(sub[k],piv)>=0) as uint};il=0}
+   if nr==0 {rb=sub[sub.len-32..];if rb.len==32: for k..32 {or_[nr&31]=k as byte;nr+=(cmp(rb[k],piv)<=0) as uint};ir=0}
    m=if nl<nr: nl else: nr
    if m>0:
     base=sub.len-32
     for _..m:
-     a=(ol[il&31] as uint)&31; b=base+((or_[ir&31] as uint)&31)
-     if b<sub.len { t=sub[a]; sub[a]=sub[b]; sub[b]=t }
-     il++; ir++
-    nl-=m; nr-=m
-   if nl==0 { sub=sub[32..]; l+=32 }
-   if nr==0 { sub=sub[..sub.len-32]; r-=32 }
-  i=l; j=if r>0: r-1 else: 0
+     a=(ol[il&31] as uint)&31;b=base+((or_[ir&31] as uint)&31)
+     if b<sub.len {t=sub[a];sub[a]=sub[b];sub[b]=t}
+     il++;ir++
+    nl-=m;nr-=m
+   if nl==0 {sub=sub[32..];l+=32}
+   if nr==0 {sub=sub[..sub.len-32];r-=32}
+  i=l;j=if r>0: r-1 else: 0
   while i<s.len&&j<s.len:
    while i<s.len&&cmp(s[i],piv)<0: i++
    while j>0&&cmp(piv,s[j])<0: j--
    if i>=j||i>=s.len: break
-   t=s[i]; s[i]=s[j]; s[j]=t; i++; j--
+   t=s[i];s[i]=s[j];s[j]=t;i++;j--
   cut=if j+1>=n: n-1 else: j+1
-  if cut<n-cut { if cut>1: _sort_by(s[..cut],lim,cmp,ol,or_); s=s[cut..] }
-  else { if n-cut>1: _sort_by(s[cut..],lim,cmp,ol,or_); s=s[..cut] }
+  if cut<n-cut {if cut>1: _sort_by(s[..cut],lim,cmp,ol,or_);s=s[cut..]}
+  else {if n-cut>1: _sort_by(s[cut..],lim,cmp,ol,or_);s=s[..cut]}
  _=_insertion(s,cmp,false)
 
 pkg sort_by<T>(s []T,cmp fn(T,T) int):
- n=s.len; if n<=1||T.size==0: return
- if n<=24 { _=_insertion(s,cmp,false); return }
+ n=s.len;if n<=1||T.size==0: return
+ if n<=24 {_=_insertion(s,cmp,false);return}
  if cmp(s[0],s[n-1])<=0:
   if _insertion(s,cmp,true): return
  else:
-  i=1; while i<n&&cmp(s[i-1],s[i])>=0: i++
-  if i==n { for j..(n>>1) { k=n-1-j; t=s[j]; s[j]=s[k]; s[k]=t }; return }
- ol byte[32]; or_ byte[32]
+  i=1;while i<n&&cmp(s[i-1],s[i])>=0: i++
+  if i==n {for j..(n>>1) {k=n-1-j;t=s[j];s[j]=s[k];s[k]=t};return}
+ ol byte[32];or_ byte[32]
  _sort_by(s,(64-clz(n))<<1,cmp,ol[..],or_[..])
 
 pkg cmp_str(a,b str) int:
- al=a.len; bl=b.len; n=if al<bl: al else: bl
+ al=a.len;bl=b.len;n=if al<bl: al else: bl
  trust:
-  ap=a.ptr; bp=b.ptr
+  ap=a.ptr;bp=b.ptr
   if ap!=bp:
    if n>=8:
-    i=0; lim=n-8
+    i=0;lim=n-8
     while true:
-     va=r_u64_le(ap,i); vb=r_u64_le(bp,i)
-     if va!=vb { sa=bswap64(va); sb=bswap64(vb); return if sa<sb: -1 else: 1 }
+     va=r_u64_le(ap,i);vb=r_u64_le(bp,i)
+     if va!=vb {sa=bswap64(va);sb=bswap64(vb);return if sa<sb: -1 else: 1}
      if i==lim: break
      i+=8
      if i>lim: i=lim
    elif n>=4:
-    va=r_u32_le(ap,0); vb=r_u32_le(bp,0)
-    if va!=vb { sa=bswap32(va as word); sb=bswap32(vb as word); return if sa<sb: -1 else: 1 }
+    va=r_u32_le(ap,0);vb=r_u32_le(bp,0)
+    if va!=vb {sa=bswap32(va as word);sb=bswap32(vb as word);return if sa<sb: -1 else: 1}
     if n>4:
-     va=r_u32_le(ap,n-4); vb=r_u32_le(bp,n-4)
-     if va!=vb { sa=bswap32(va as word); sb=bswap32(vb as word); return if sa<sb: -1 else: 1 }
+     va=r_u32_le(ap,n-4);vb=r_u32_le(bp,n-4)
+     if va!=vb {sa=bswap32(va as word);sb=bswap32(vb as word);return if sa<sb: -1 else: 1}
    elif n>0:
-    ca=ap[0]; cb=bp[0]; if ca!=cb: return if ca<cb: -1 else: 1
-    if n>=2 { ca=ap[1]; cb=bp[1]; if ca!=cb: return if ca<cb: -1 else: 1 }
-    if n==3 { ca=ap[2]; cb=bp[2]; if ca!=cb: return if ca<cb: -1 else: 1 }
+    ca=ap[0];cb=bp[0];if ca!=cb: return if ca<cb: -1 else: 1
+    if n>=2 {ca=ap[1];cb=bp[1];if ca!=cb: return if ca<cb: -1 else: 1}
+    if n==3 {ca=ap[2];cb=bp[2];if ca!=cb: return if ca<cb: -1 else: 1}
  if al<bl: -1 elif al>bl: 1 else: 0
 
 _key<T,K>(s const []T,i uint,key Fn(const *T) K) K: key(&s[i])
 
 _cmp<T,K>(s const []T,i,j uint,key Fn(const *T) K,cmp Fn(K,K) int) int:
- a=&s[i]; b=&s[j]
+ a=&s[i];b=&s[j]
  if K.kind=="ptr": cmp(a,b)
  elif K.kind=="str": cmp_str(key(a),key(b))
  else: cmp(key(a),key(b))
@@ -187,7 +187,7 @@ _median<T,K>(s const []T,i,j,k uint,key Fn(const *T) K,cmp Fn(K,K) int) uint:
  else: i
 
 _block_masks<T>(pivot const *T,lt,rt const []T,cmp Fn(const *T,const *T) int) (uint,uint):
- left=0; right=0
+ left=0;right=0
  for k..lt.len: left|=((cmp(&lt[k],pivot)>=0) as uint)<<k
  n=rt.len
  while n!=0:
@@ -198,7 +198,7 @@ _block_masks<T>(pivot const *T,lt,rt const []T,cmp Fn(const *T,const *T) int) (u
 _masks<T,K>(section const []T,l,r,ln,rn uint,key Fn(const *T) K,cmp Fn(K,K) int) (uint,uint):
  if K.kind=="ptr": _block_masks<T>(&section[0],section[l..l+ln],section[r-rn..r],cmp)
  else:
-  left=0; right=0
+  left=0;right=0
   pk=key(&section[0])
   pivot=if K.is_float: float_key(pk) else: 0
   ordered=if K.is_float: pk==pk&&pk!=0 else: false
@@ -227,16 +227,17 @@ _insertion_index<T,K>(s const []T,i uint,key Fn(const *T) K,cmp Fn(K,K) int) uin
   if K.is_float:
    x=key(&s[j-1])
    if !(x>pk)&&(x<pk||cmp_key<K>(x,pk)<=0): break
-  elif (if K.kind=="ptr": cmp(&s[j-1],&s[i])<=0 elif K.is_int: key(&s[j-1])<=pk else: cmp_str(key(&s[j-1]),pk)<=0): break
+  elif (if K.kind=="ptr": cmp(&s[j-1],&s[i])<=0
+   elif K.is_int: key(&s[j-1])<=pk else: cmp_str(key(&s[j-1]),pk)<=0): break
   j--
  j
 
 pkg bool_keys<T>(s []T,key Fn(const *T) bool):
- i=0; j=s.len
+ i=0;j=s.len
  while i<j:
   while i<j&&!_key<T,bool>(s,i,key): i++
   while j>i&&_key<T,bool>(s,j-1,key): j--
-  if i<j { j--; slot.swap_at(s,i,j); i++ }
+  if i<j {j--;slot.swap_at(s,i,j);i++}
 
 // A pointer key means compare the elements directly. Scalar keys cache each pivot.
 pkg sort_refs<T,K>(s []T,key Fn(const *T) K,cmp Fn(K,K) int):
@@ -244,7 +245,7 @@ pkg sort_refs<T,K>(s []T,key Fn(const *T) K,cmp Fn(K,K) int):
   if K.is_float:
    run=_float_run(s,key)
    if run>0: return
-   if run<0 { slot.reverse(s); return }
+   if run<0 {slot.reverse(s);return}
   else:
    rev=_cmp<T,K>(s,0,s.len-1,key,cmp)>0
    at=1
@@ -256,72 +257,72 @@ pkg sort_refs<T,K>(s []T,key Fn(const *T) K,cmp Fn(K,K) int):
     if rev: slot.reverse(s)
     return
   // Visit the smaller side first. Its length falls by at least half per push.
-  slo uint[64]; shi uint[64]; sdep byte[64]
-  sp=0; lo=0; hi=s.len; dep=((64-clz(s.len))*2) as byte
+  slo uint[64];shi uint[64];sdep byte[64]
+  sp=0;lo=0;hi=s.len;dep=((64-clz(s.len))*2) as byte
   while true:
    n=hi-lo
    if n<=20||dep==0:
     if n>20:
      section=s[lo..hi]
-     i=section.len>>1; end=section.len
+     i=section.len>>1;end=section.len
      while end>1:
       if i>0: i--
-      else { end--; slot.swap_at(section,0,end) }
+      else {end--;slot.swap_at(section,0,end)}
       root=i
       while root<(end>>1):
        ch=root*2+1
        if ch+1<end&&_cmp<T,K>(section,ch,ch+1,key,cmp)<0: ch++
        if _cmp<T,K>(section,root,ch,key,cmp)>=0: break
-       slot.swap_at(section,root,ch); root=ch
+       slot.swap_at(section,root,ch);root=ch
     if sp==0: break
     sp--
-    lo=slo[sp]; hi=shi[sp]; dep=sdep[sp]
+    lo=slo[sp];hi=shi[sp];dep=sdep[sp]
     continue
    dep--
    section=s[lo..hi]
-   first=0; mid=section.len>>1; last=section.len-1
+   first=0;mid=section.len>>1;last=section.len-1
    // Use a ninther when a larger partition can repay the extra comparisons.
    if section.len>=256:
     h=section.len>>3
     first=_median<T,K>(section,0,h,2*h,key,cmp)
     mid=_median<T,K>(section,mid-h,mid,mid+h,key,cmp)
     last=_median<T,K>(section,last-2*h,last-h,last,key,cmp)
-   median=_median<T,K>(section,first,mid,last,key,cmp); slot.swap_at(section,0,median)
+   median=_median<T,K>(section,first,mid,last,key,cmp);slot.swap_at(section,0,median)
    // The pivot stays in slot zero until all key comparisons finish.
    // Each set bit marks a misplaced element counted inward from its edge.
-   l=1; r=section.len; left=0; right=0
+   l=1;r=section.len;left=0;right=0
    while l<r:
-    n=r-l; ln=64; rn=64
+    n=r-l;ln=64;rn=64
     // Matching empties at least one mask. A carried mask still covers 64 elements.
     if n<128:
      if left!=0: rn=n-ln
      elif right!=0: ln=n-rn
-     else { ln=n>>1; rn=n-ln }
+     else {ln=n>>1;rn=n-ln}
     both=_masks<T,K>(section,l,r,if left==0: ln else: 0,if right==0: rn else: 0,key,cmp)
-    left|=both.0; right|=both.1
+    left|=both.0;right|=both.1
     while left!=0&&right!=0:
      slot.swap_at(section,l+ctz(left),r-1-ctz(right))
-     left&=left-1; right&=right-1
+     left&=left-1;right&=right-1
     if left==0: l+=ln
     if right==0: r-=rn
     // Compact the last unmatched mask from its highest bit to keep lower offsets valid.
     if n<=128:
      while left!=0:
-      k=63-clz(left); left^=1<<k; r--
+      k=63-clz(left);left^=1<<k;r--
       slot.swap_at(section,l+k,r)
      if right==0: l=r
      while right!=0:
-      k=63-clz(right); right^=1<<k
-      slot.swap_at(section,l,r-1-k); l++
+      k=63-clz(right);right^=1<<k
+      slot.swap_at(section,l,r-1-k);l++
      break
-   boundary=l-1; slot.swap_at(section,0,boundary)
+   boundary=l-1;slot.swap_at(section,0,boundary)
    k=lo+boundary
    if k-lo<hi-k-1:
-    slo[sp]=k+1; shi[sp]=hi; sdep[sp]=dep
-    sp++; hi=k
+    slo[sp]=k+1;shi[sp]=hi;sdep[sp]=dep
+    sp++;hi=k
    else:
-    slo[sp]=lo; shi[sp]=k; sdep[sp]=dep
-    sp++; lo=k+1
+    slo[sp]=lo;shi[sp]=k;sdep[sp]=dep
+    sp++;lo=k+1
  for i in 1..s.len:
   j=_insertion_index<T,K>(s,i,key,cmp)
   // Finish every callback before moving the key or its backing element.
