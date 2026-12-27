@@ -243,10 +243,11 @@ impl Parser<'_> {
         Some(self.stmt(Stmt::Expr(call), sp))
     }
 
-    pub(super) fn recover_line(&mut self) {
+    pub(super) fn recover_line(&mut self) { self.skip_to_line_end(); self.skip_nl(); }
+
+    fn skip_to_line_end(&mut self) {
         self.set_pending_eq(false);
         while !matches!(self.cur().kind, TokKind::Newline | TokKind::Dedent | TokKind::Eof) { self.bump(); }
-        self.skip_nl();
     }
 
     fn push_framed_item<T>(
@@ -339,7 +340,7 @@ impl Parser<'_> {
                 if opts.fn_body && self.at(&TokKind::Comma) { self.statement_comma(colon + 1, true); }
                 if !prev_brace && !opts.allow_comma && self.at(&TokKind::Semi) {
                     self.diags.error("E017", self.cur().span, "use `{ ... }` for multiple statements after `:`");
-                    if opts.fn_body { self.recover_line(); }
+                    if opts.fn_body { self.recover_line(); } else { self.skip_to_line_end(); }
                 }
             }
             self.set_in_inline_if(prev_iif); self.set_val_end(prev_ve);

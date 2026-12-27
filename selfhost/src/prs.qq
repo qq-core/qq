@@ -132,7 +132,7 @@ Parser.frame_step(fr *Frame, fn_body bool = false) uses alloc mem io:
   pexpr.note_list_body(self,fr.bef-1)
   if fr.mode == 1 && !fr.saved_brace && !pending_eq && pos < toks.len && toks.ptr[pos].kind == TK_SEMI && !depth_hit:
    t = &toks.ptr[pos]; err_code(ctx, "E017", file, t.line, t.col, "use `{ ... }` for multiple statements after `:`")
-   if fn_body: recover_line()
+   recover_line(skip_break=fn_body)
   fr.kind = 0; return
  if !pending_eq && pos < toks.len:
   if fr.mode != 1 && toks.ptr[pos].kind == TK_COMMA: pos++
@@ -299,13 +299,13 @@ Parser.recover_indent():
   if k == TK_INDENT: levels++
   elif k == TK_DEDENT: levels--
 
-Parser.recover_line():
+Parser.recover_line(skip_break bool = true):
  pending_eq = false
  while pos < toks.len:
   k = toks[pos].kind
   if k == TK_NL || k == TK_DEDENT || k == TK_EOF: break
   pos++
- skip_nl()
+ if skip_break: skip_nl()
 
 Parser.enter() bool uses alloc mem io:
  if depth_hit || depth >= MAX_NEST:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise tuple-condition and qualified error-alias diagnostics in both compilers."""
+"""Check parser recovery and qualified error aliases in both compilers."""
 import argparse
 import json
 import os
@@ -56,6 +56,49 @@ def diagnostic_signature(row: dict) -> list[tuple]:
     return [(e["code"], e["line"], e["col"], e["msg"]) for e in row.get("errors", [])]
 
 
+INLINE_SEPARATOR = """choose(x uint) uint:
+ n=0
+ if x==1: n=1; n+=2
+ elif x==2: n=4; n+=8
+ elif x==3: n=16
+ else: n=32
+ n
+"""
+
+BRACED_SEPARATORS = """choose(x uint) uint:
+ n=0
+ if x==1 { n=1; n+=2 }
+ elif x==2 { n=4; n+=8 }
+ elif x==3: n=16
+ else: n=32
+ n
+adjust(c bool) uint:
+ n=0
+ if true {
+  if c: n+=1; n+=2
+ }
+ n
+"""
+
+
+def inline_branch_recovery(exe: Path, source: Path) -> None:
+    nested = INLINE_SEPARATOR.replace("if x==1:", "if x!=0: if x==1:", 1)
+    for program in (INLINE_SEPARATOR, nested):
+        source.write_text(program, encoding="utf-8")
+        rc, row = run(exe, source)
+        expected = [
+            ("E017", line, text.index(";") + 1)
+            for line, text in enumerate(program.splitlines(), 1)
+            if ";" in text
+        ]
+        assert rc == 1 and not row["ok"], (exe, row)
+        assert [e[:3] for e in diagnostic_signature(row)] == expected, (exe, row)
+        assert all("{ ... }" in e["msg"] for e in row["errors"]), (exe, row)
+    source.write_text(BRACED_SEPARATORS, encoding="utf-8")
+    rc, row = run(exe, source)
+    assert rc == 0 and row["ok"], (exe, row)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -69,6 +112,8 @@ def main() -> None:
         alias_src = root / "main.qq"
         alias_src.write_text(ALIASES, encoding="utf-8")
         compilers = (args.qqc.resolve(), args.qq.resolve())
+        for exe in compilers:
+            inline_branch_recovery(exe, root / "inline.qq")
         for exe in compilers:
             rc, row = run(exe, tuple_src)
             errors = row.get("errors", [])
@@ -146,7 +191,7 @@ def main() -> None:
             assert rc != 0 and diag and diag[0][0] == "E118", (exe, row)
             paired.append(diag)
         assert paired[0] == paired[1], paired
-    print("PASS tuple-condition and qualified error-alias diagnostics")
+    print("PASS parser recovery and qualified error-alias diagnostics")
 
 
 if __name__ == "__main__":
