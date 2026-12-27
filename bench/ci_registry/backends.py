@@ -21,7 +21,7 @@ def suites(c):
         ("test_direct_rotate", c.sh),
         ("test_x64_find", ["--stage0", c.qqc, "--candidate-compiler", c.qq]),
         ("test_x64_last_byte", c.sh),
-        ("test_x64_parse_fast", ["--compiler", c.qq]),
+        ("test_std_dispatch", ["--compiler", c.qq]),
         ("test_x64_simd", c.sh),
         ("test_x64_slice_forward", c.sh),
         ("test_x64_traps", c.sh),

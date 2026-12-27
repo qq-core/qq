@@ -2,10 +2,9 @@
 /// 1) Alias-safe 4B/8B LE/BE `StoreCombine` (`try_emit_store_combine`)
 /// 2) Zero-spill `str`/`bytes`/`slice` pair extraction for `EK_SLICE` & same-view `EK_CAST` (`load_str_pair_fast`)
 /// 3) Forward and reverse SSE2 byte search (`try_inline_idx_byte`)
-/// 4) Inline ASCII integer fast paths (1..3 branchless, 4..8 SWAR) for decimal parsers (`try_inline_parse_int`)
-/// 5) Zero-spill scalar `EK_CATCH` fast path (`try_fast_catch`)
-/// 6) Fused SIB `EK_INDEX` / `EK_FIELD(EK_INDEX)` scalar loads (`try_emit_idx_load_off`)
-/// 7) 3-address `LEA` fusion (`try_lea_bin`, `try_emit_bin_to_reg`) & direct field `inc/dec` (`try_field_incdec`)
+/// 4) Zero-spill scalar `EK_CATCH` fast path (`try_fast_catch`)
+/// 5) Fused SIB `EK_INDEX` / `EK_FIELD(EK_INDEX)` scalar loads (`try_emit_idx_load_off`)
+/// 6) 3-address `LEA` fusion (`try_lea_bin`, `try_emit_bin_to_reg`) & direct field `inc/dec` (`try_field_incdec`)
 
 import byte_search; import x64_narrow_logic
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*
@@ -203,74 +202,13 @@ try_inline_idx_byte(g *XGen, eid, dst uint, br_none bool) bool uses alloc mem:
  emit_zero_fp(g, r_dst, 16); g.a.patch_here(j_dn)
  fp_addr(g, RAX, r_dst); emit_expr_acts(g, eid); true
 
-// --- 4. Inline ASCII integer fast path (1..3 branchless, 4..8 SWAR) for `std/str` decimal parsers ---
-_emit_parse_int_fast(g *XGen, fid, a0 uint, catch_arm *ast.CatchArm, rty uint) uses alloc mem:
- m0 = g.tcur
- x64_sroa.load_str_pair(g, a0, R10, R11)
- g.a.lea(RCX, R11, -1)
- g.a.cmp_i(RCX, 8)
- j_sl0 = g.a.jcc_rel32(CC_AE)
- g.a.cmp_i(R11, 4); j_lt4 = g.a.jcc_rel32(CC_B)
- // 4..8 ASCII digits: overlapping 4+4 SWAR (zero loops, zero length branches).
- g.a.load(RAX, R10, 0, 4); g.a.xor_i(RAX, 0x30303030)
- g.a.mov_ri64(RCX, 8); g.a.sub(RCX, R11); g.a.shl_i(RCX, 3); g.a.shl(RAX)
- g.a.load_idx(RDX, R10, R11, 0, -4, 4); g.a.xor_i(RDX, 0x30303030); g.a.shl_i(RDX, 32)
- g.a.or_(RAX, RDX)
- g.a.mov_ri64(RCX, 0x0606060606060606); g.a.add(RCX, RAX); g.a.or_(RCX, RAX)
- g.a.mov_ri64(RDX, 0xf0f0f0f0f0f0f0f0); g.a.test_(RCX, RDX); j_sl4 = g.a.jcc_rel32(CC_NE)
- g.a.imul_i(RAX, RAX, 2561); g.a.shr_i(RAX, 8)
- g.a.mov_ri64(RCX, 0x00ff00ff00ff00ff); g.a.and_(RAX, RCX)
- g.a.imul_i(RAX, RAX, 6553601); g.a.shr_i(RAX, 16)
- g.a.movzx16(RCX, RAX); g.a.shr_i(RAX, 32)
- g.a.imul_i(RCX, RCX, 10000); g.a.add(RAX, RCX)
- j_ok4 = g.a.jmp_rel32()
- // 1..3 ASCII digits: branchless 3-byte decode with cmov.
- g.a.patch_here(j_lt4)
- g.a.load(RAX, R10, 0, 1); g.a.sub_i(RAX, '0' as int); g.a.cmp_i(RAX, 9); j_sl1 = g.a.jcc_rel32(CC_A)
- g.a.lea(RCX, R11, -1)
- g.a.load_idx(RDX, R10, RCX, 0, 0, 1); g.a.sub_i(RDX, '0' as int); g.a.cmp_i(RDX, 9); j_sl2 = g.a.jcc_rel32(CC_A)
- g.a.shr_i(RCX, 1)
- g.a.load_idx(RCX, R10, RCX, 0, 0, 1); g.a.sub_i(RCX, '0' as int); g.a.cmp_i(RCX, 9); j_sl3 = g.a.jcc_rel32(CC_A)
- g.a.imul_i(RAX, RAX, 100)
- g.a.lea_idx(RCX, RCX, RCX, 2, 0); g.a.lea_idx(RCX, RDX, RCX, 1, 0)
- g.a.add(RAX, RCX)
- g.a.cmp_i(R11, 2); g.a.cmovcc(CC_E, RAX, RCX); g.a.cmovcc(CC_B, RAX, RDX)
- g.a.patch_here(j_ok4)
- if catch_arm == 0 as *ast.CatchArm: g.a.mov_ri64(RDX, 0)
- j_dn = g.a.jmp_rel32()
- g.a.patch_here(j_sl0); g.a.patch_here(j_sl4); g.a.patch_here(j_sl1); g.a.patch_here(j_sl2); g.a.patch_here(j_sl3)
- ts = alloc_tmp(g, 16, 8); st64_fp(g, R10, ts); st64_fp(g, R11, ts - 8)
- fp_addr(g, x64_rt_linux.arg_reg(g.is_win, 0), ts)
- call_fn(g, fid, 1)
- if catch_arm != 0 as *ast.CatchArm:
-  g.a.mov_rr32(RDX, RDX); g.a.test_(RDX, RDX); j_ok2 = g.a.jcc_rel32(CC_E)
-  x64_stmt.emit_block_val(g, (*catch_arm).b_s, (*catch_arm).b_n, VAL_RAX, rty)
-  g.a.patch_here(j_ok2)
- g.a.patch_here(j_dn); reset_tmp(g, m0)
-
-_match_parse_int_call(sm *Sema, eid uint) (uint, uint):
- ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- if ex.kind != EK_CALL || ex.ival != 1 || ei.rk == RK_PUSH_FSTR || drop_plan.has_temp(sm, eid) || fstr.has_view(sm, ex): return (NO, NO)
- ci = sm.einfo[ex.a]; if ci.rk != RK_FN: return (NO, NO)
- fid = ci.r1
- if !(bk_util.str_fn(sm, fid, 1, true) in "parse_u64","parse_i64","parse_u64_strict","parse_i64_strict"): return (NO, NO)
- a0 = sm.ctx.cargs[ex.d].val
- if sm.tys[sm.einfo[a0].ty].kind == K_ARRAY || drop_plan.has_temp(sm, a0): return (NO, NO)
- (fid, a0)
-
-try_inline_parse_int(g *XGen, eid uint, ex Expr, ei ExprInfo) bool uses alloc mem:
- fid, a0 = _match_parse_int_call(g.sm, eid); if fid == NO: return false
- _emit_parse_int_fast(g, fid, a0, 0 as *ast.CatchArm, ei.ty); true
-
-// --- 5. Zero-spill scalar `EK_CATCH` (`expr !_: fallback`) ---
+// --- 4. Zero-spill scalar `EK_CATCH` (`expr !_: fallback`) ---
 try_fast_catch(g *XGen, ex Expr, ei ExprInfo) bool uses alloc mem:
  if g.clean.len != 0 || ei.fallible || ei.r4 != 0 || ex.c != 1: return false
  rty = g.sm.einfo[ex.a].ty
  if rty == T_VOID || !is_scalar(g.sm, rty): return false
  ca = g.sm.ctx.carms[ex.b]
  if ca.tag_n != 0 || ca.bind.len > 0: return false
- fid, a0 = _match_parse_int_call(g.sm, ex.a)
- if fid != NO && drop_plan.expr_acts(g.sm, ex.a).1 == 0 { _emit_parse_int_fast(g, fid, a0, &ca, rty); return true }
  x64_expr.emit_val(g, ex.a, 0)
  g.a.mov_rr32(RDX, RDX); g.a.test_(RDX, RDX); j_ok = g.a.jcc_rel32(CC_E)
  x64_stmt.emit_block_val(g, ca.b_s, ca.b_n, VAL_RAX, rty)
@@ -291,7 +229,7 @@ pkg store_source(g *XGen, eid, tt uint) uint:
    cur = inner
  pinned_read(g, cur)
 
-// --- 6. Fused SIB `EK_INDEX` / `EK_FIELD(EK_INDEX)` scalar loads ---
+// --- 5. Fused SIB `EK_INDEX` / `EK_FIELD(EK_INDEX)` scalar loads ---
 /// Emits `[base(idx_eid) + idx * esz + field_off]` directly into `rd` using `load_idx` (kills `lea_idx`/`add`).
 try_emit_idx_load_off(g *XGen, idx_eid, off, ty, rd uint) bool uses alloc mem:
  sm = g.sm; ex = sm.ctx.exprs[idx_eid]; ei = sm.einfo[idx_eid]
@@ -303,7 +241,7 @@ try_emit_idx_load_off(g *XGen, idx_eid, off, ty, rd uint) bool uses alloc mem:
  if sg: g.a.load_s_idx(rd, base, RAX, sc, off as int, sz) else: g.a.load_idx(rd, base, RAX, sc, off as int, sz)
  true
 
-// --- 7. 3-address `LEA` fusion & direct field `inc/dec` ---
+// --- 6. 3-address `LEA` fusion & direct field `inc/dec` ---
 _match_scaled_reg(g *XGen, eid uint) (uint, uint):
  if drop_plan.expr_acts(g.sm, eid).1 > 0 || drop_plan.has_temp(g.sm, eid): return (0, 0)
  ex = g.sm.ctx.exprs[eid]
