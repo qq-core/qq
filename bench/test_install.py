@@ -78,26 +78,32 @@ exit 37
     env.pop("QQC0", None)
     env["PATH"] = f"{cargo.parent}:{env['PATH']}"
     cmd = ["sh", str(installer), "--quiet", "--prefix", str(WORK / "prefix")]
-    assert run(cmd, cwd=WORK, env=env, expect_rc=37).stdout == "fresh\n"
+    if run(cmd, cwd=WORK, env=env, expect_rc=37).stdout != "fresh\n":
+        raise AssertionError("the initial source build did not use the freshly built seed")
     (src / "bin/qq").touch(mode=0o755)
     seed = src / "target/release/qqc"
     seed.write_text("stale")
     seed.chmod(0o755)
     cmd.append("--from-source")
-    assert run(cmd, cwd=WORK, env=env, expect_rc=37).stdout == "fresh\n"
+    if run(cmd, cwd=WORK, env=env, expect_rc=37).stdout != "fresh\n":
+        raise AssertionError("the forced source build reused the stale seed")
     cargo.write_text("#!/bin/sh\nexit 1\n")
     run(cmd, cwd=WORK, env=env, expect_rc=1)
     (WORK / "custom seed").write_text("custom")
     env["QQC0"] = "./custom seed"
-    assert run(cmd, cwd=WORK, env=env, expect_rc=37).stdout == "custom"
+    if run(cmd, cwd=WORK, env=env, expect_rc=37).stdout != "custom":
+        raise AssertionError("the source build ignored the explicit seed")
 
 
 def check_debug_formatters(sdk: Path) -> None:
     printers = sdk / "share/qq/debug"
-    assert printers.is_dir(), printers
-    assert {file.name for file in printers.iterdir()} == set(DEBUG_FORMATTERS), printers
+    if not printers.is_dir():
+        raise AssertionError(printers)
+    if {file.name for file in printers.iterdir()} != set(DEBUG_FORMATTERS):
+        raise AssertionError(printers)
     for name in DEBUG_FORMATTERS:
-        assert (printers / name).read_bytes() == (ROOT / "editors/vscode" / name).read_bytes(), name
+        if (printers / name).read_bytes() != (ROOT / "editors/vscode" / name).read_bytes():
+            raise AssertionError(name)
 
 
 def check_update(version: str, env: dict[str, str]) -> Path:
@@ -134,46 +140,83 @@ esac
     check_debug_formatters(bundle)
     for doc in (*bundle.glob("*.md"), *bundle.glob("*.txt")):
         for rel in re.findall(r"\]\(([^#):\s]+)(?=[#)])", doc.read_text(encoding="utf-8")):
-            assert (bundle / rel).exists(), f"{doc.name} links outside the archive: {rel}"
+            if not (bundle / rel).exists():
+                raise AssertionError(f"{doc.name} links outside the archive: {rel}")
     (bundle / "std/_sdk.qq").write_text('const _SDK_VERSION str = "0.0.0"\n')
     failed = run(["sh", str(bundle / "scripts/install.sh"), "--prefix", str(PREFIX), "--json"],
                  cwd=WORK, env=dict(env, QQ_STD=str(ROOT / "std")), expect_rc=1)
-    assert not json.loads(failed.stdout)["ok"] and "incompatible stdlib" in failed.stderr
-    assert (PREFIX / "current").resolve(strict=True) == old
+    if not (not json.loads(failed.stdout)["ok"] and "incompatible stdlib" in failed.stderr):
+        raise AssertionError(failed)
+    if (PREFIX / "current").resolve(strict=True) != old:
+        raise AssertionError("the incompatible SDK changed the active release")
     shutil.copyfile(ROOT / "std/_sdk.qq", bundle / "std/_sdk.qq")
 
     bundle_installer = ["sh", str(bundle / "scripts/install.sh"), "--prefix"]
     printers = bundle / "share/qq/debug"
     (printers / "qq_debug.py").unlink()
     failed = run([*bundle_installer, str(PREFIX)], cwd=WORK, env=env, expect_rc=1)
-    assert "invalid formatter" in failed.stderr
-    assert (PREFIX / "current").resolve(strict=True) == old
+    if "invalid formatter" not in failed.stderr:
+        raise AssertionError(failed)
+    if (PREFIX / "current").resolve(strict=True) != old:
+        raise AssertionError("the incomplete formatter bundle changed the active release")
     shutil.rmtree(printers)
     legacy = WORK / "legacy SDK"
     run([*bundle_installer, str(legacy)], cwd=WORK, env=env)
-    assert not (legacy / "current/share/qq/debug").exists()
+    if (legacy / "current/share/qq/debug").exists():
+        raise AssertionError("the legacy updater unexpectedly installed the debug formatters")
 
     sums.write_text(f"{'0' * 64}  {archive.name}\n")
-    assert update(rc=1)["ok"] is False
-    assert (PREFIX / "current").resolve(strict=True) == old
+    if update(rc=1)["ok"] is not False:
+        raise AssertionError("the legacy updater accepted an incompatible SDK")
+    if (PREFIX / "current").resolve(strict=True) != old:
+        raise AssertionError("the legacy update failure changed the active release")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     sums.write_text(f"{digest}  {archive.name}\n")
-    assert update("--check") == dict(ok=True, version=version, available=version, changed=False)
-    assert (PREFIX / "current").resolve(strict=True) == old
-    assert update("--version", version) == dict(ok=True, version=version, changed=True)
-    assert not old.exists() and not (PREFIX / "bin/qq-a64").exists()
+    if update("--check") != dict(ok=True, version=version, available=version, changed=False):
+        raise AssertionError("update --check reported an inaccurate release state")
+    if (PREFIX / "current").resolve(strict=True) != old:
+        raise AssertionError("update --check changed the active release")
+    if update("--version", version) != dict(ok=True, version=version, changed=True):
+        raise AssertionError("the explicit release update did not install the requested version")
+    if not (not old.exists() and not (PREFIX / "bin/qq-a64").exists()):
+        raise AssertionError("the update left the old release or its launcher behind")
     current = (PREFIX / "current").resolve(strict=True)
     check_debug_formatters(current)
-    # An older updater skipped share/ but installed the new updater and saved the bare checksum.
+
+    def restage(marker: str) -> None:
+        nonlocal current
+        (current / ".qq-installed").write_text(f"{marker}\n")
+        status = update("--check")
+        if status != dict(ok=True, version=version, available=version, changed=False):
+            raise AssertionError(status)
+        if (PREFIX / "current").resolve(strict=True) != current:
+            raise AssertionError("update --check changed the current release")
+        result = update()
+        if result != dict(ok=True, version=version, changed=True) or current.exists():
+            raise AssertionError(result)
+        current = (PREFIX / "current").resolve(strict=True)
+        check_debug_formatters(current)
+
+    # An older updater skipped share/ and saved the bare checksum.
     shutil.rmtree(current / "share")
-    (current / ".qq-installed").write_text(f"{digest}\n")
-    assert update("--check") == dict(ok=True, version=version, available=version, changed=False)
-    assert (PREFIX / "current").resolve(strict=True) == current
-    assert update() == dict(ok=True, version=version, changed=True)
-    assert not current.exists()
-    check_debug_formatters(PREFIX / "current")
+    restage(digest)
+    if platform.system() == "Darwin":
+        # The previous updater left a shell launcher and a layout 2 marker.
+        launcher = current / "bin/qq"
+        launcher.unlink()
+        launcher.write_text('#!/bin/sh\nexec "${0%/*}/../libexec/qq" "$@"\n')
+        launcher.chmod(0o755)
+        restage(f"2:{digest}")
+        launcher = current / "bin/qq"
+        if not launcher.is_symlink() or launcher.readlink() != Path("../libexec/qq"):
+            raise AssertionError(launcher)
+    layout = 3 if platform.system() == "Darwin" else 2
+    marker = (current / ".qq-installed").read_text()
+    if marker != f"{layout}:{digest}\n":
+        raise AssertionError(marker)
     archive.unlink()
-    assert update() == dict(ok=True, version=version, changed=False)
+    if update() != dict(ok=True, version=version, changed=False):
+        raise AssertionError("an update without the archive did not recognize the installed release")
     return archive_copy
 
 
@@ -185,12 +228,17 @@ def check_security_hardening(version: str, env: dict[str, str], norm_arc: Path) 
     # 1. Verify package.py produces normalized archives (uid/gid/mtime=0, no symlinks/setuid, single root).
     with tarfile.open(norm_arc, "r:gz") as tf:
         members = tf.getmembers()
-        assert members, "empty release archive"
+        if not members:
+            raise AssertionError("empty release archive")
         for m in members:
-            assert m.uid == 0 and m.gid == 0 and m.mtime == 0, m.name
-            assert m.isfile() or m.isdir(), m.name
-            assert (m.mode & 0o7000) == 0, oct(m.mode)
-            assert m.name == top or m.name.startswith(top + "/"), m.name
+            if not (m.uid == 0 and m.gid == 0 and m.mtime == 0):
+                raise AssertionError(m.name)
+            if not (m.isfile() or m.isdir()):
+                raise AssertionError(m.name)
+            if m.mode & 0o7000 != 0:
+                raise AssertionError(oct(m.mode))
+            if not (m.name == top or m.name.startswith(top + "/")):
+                raise AssertionError(m.name)
     # 2. Reject unsafe --prefix values: colon/tilde injection, relative colon, symlink with trailing slash.
     symlink_prefix = WORK / "sym_prefix"
     real_dir = WORK / "sym_target"
@@ -202,7 +250,8 @@ def check_security_hardening(version: str, env: dict[str, str], norm_arc: Path) 
     bad_dist = WORK / "bad_dist"
     bad_dist.mkdir()
     stub = WORK / "curl"
-    assert stub.exists()
+    if not stub.exists():
+        raise AssertionError("the offline curl fixture is missing")
     arc_name = f"{top}.tar.gz"
     offline = dict(env, DIST=str(bad_dist), TAG=tag, PATH=f"{WORK}:{env['PATH']}")
     hostile_cases = [
@@ -220,8 +269,10 @@ def check_security_hardening(version: str, env: dict[str, str], norm_arc: Path) 
         (bad_dist / "SHA256SUMS.txt").write_text(f"{hashlib.sha256(arc.read_bytes()).hexdigest()}  {arc_name}\n")
         res = json.loads(run(["qq", "update", "--version", version, "--json"],
                              cwd=WORK, env=offline, expect_rc=1).stdout)
-        assert res["ok"] is False, label
-        assert (PREFIX / "current").resolve(strict=True) == old, label
+        if res["ok"] is not False:
+            raise AssertionError(label)
+        if (PREFIX / "current").resolve(strict=True) != old:
+            raise AssertionError(label)
     # 4. ZDOTDIR with '=' and fish profile escaping with backticks/spaces must install & uninstall cleanly.
     zdot = WORK / "zdot=eq"
     zdot.mkdir()
@@ -229,18 +280,23 @@ def check_security_hardening(version: str, env: dict[str, str], norm_arc: Path) 
     zrc.write_text("export KEEP=1\n")
     zenv = dict(base_env(), SHELL="/bin/zsh", ZDOTDIR=str(zdot))
     run(["sh", str(INSTALL_SH), "--prefix", str(PREFIX), "--modify-path"], cwd=WORK, env=zenv)
-    assert f'export PATH="{PREFIX}/bin:$PATH"' in zrc.read_text()
+    if f'export PATH="{PREFIX}/bin:$PATH"' not in zrc.read_text():
+        raise AssertionError(zrc.read_text())
     run(["sh", str(INSTALL_SH), "--prefix", str(PREFIX), "--uninstall", "--modify-path"], cwd=WORK, env=zenv)
-    assert zrc.read_text() == "export KEEP=1\n"
+    if zrc.read_text() != "export KEEP=1\n":
+        raise AssertionError(zrc.read_text())
     fish_cfg = WORK / "fish_xdg"
     fish_prefix = WORK / "fish `id` dir"
     fenv = dict(base_env(), SHELL="/usr/bin/fish", XDG_CONFIG_HOME=str(fish_cfg))
     run(["sh", str(INSTALL_SH), "--prefix", str(fish_prefix), "--modify-path"], cwd=WORK, env=fenv)
     fish_rc = fish_cfg / "fish/conf.d/qq.fish"
-    assert fish_rc.exists() and f'"{fish_prefix}/bin"' in fish_rc.read_text()
+    if not (fish_rc.exists() and f'"{fish_prefix}/bin"' in fish_rc.read_text()):
+        raise AssertionError(fish_rc)
     run(["sh", str(INSTALL_SH), "--prefix", str(fish_prefix), "--uninstall", "--modify-path"], cwd=WORK, env=fenv)
-    assert fish_rc.read_text() == ""
-    assert not fish_prefix.exists()
+    if fish_rc.read_text() != "":
+        raise AssertionError(fish_rc.read_text())
+    if fish_prefix.exists():
+        raise AssertionError(fish_prefix)
     # Re-install default PREFIX so caller's final uninstall assertions remain intact.
     run(["sh", str(INSTALL_SH), "--prefix", str(PREFIX), "--modify-path"], cwd=WORK, env=base_env())
 
@@ -259,6 +315,47 @@ def _add_symlink(tf: tarfile.TarFile, name: str, target: str) -> None:
     tf.addfile(ti)
 
 
+def check_macos_launcher(env: dict[str, str]) -> None:
+    if platform.system() != "Darwin":
+        return
+    launcher = PREFIX / "bin/qq"
+    libraries = WORK / "loader search"
+    libraries.mkdir()
+    (libraries / "qq.toml").write_text('name = "probe"\nversion = "0.0.0"\n', encoding="utf-8")
+    (libraries / "probe.qq").write_text(
+        "import std/math\nmain(): assert(math.sqrt(9.0)==3.0)\n", encoding="utf-8",
+    )
+    # Use an unrelated argv[0] to check whether this compiler finds its own SDK.
+    probe = subprocess.run(
+        ["probe", "check", "--no-cache", "probe.qq"], executable=PREFIX / "libexec/qq",
+        cwd=libraries, env=env, capture_output=True, text=True, timeout=30,
+    )
+    direct = (probe.returncode, probe.stderr) == (0, "")
+    if not direct and not (probe.returncode == 1 and "std/math" in probe.stderr):
+        raise AssertionError(probe)
+    if direct:
+        valid = launcher.is_symlink() and launcher.readlink() == Path("../libexec/qq")
+    else:
+        valid = not launcher.is_symlink() and launcher.read_bytes().startswith(b"#!/bin/sh\n")
+    if not valid:
+        raise AssertionError((launcher, direct))
+    source = WORK / "loader.qq"
+    expected = json.dumps(str(libraries) if direct else "", ensure_ascii=False)
+    source.write_text(
+        "import std/os\n\n"
+        "_check_loader_path() uses io:\n"
+        f' assert(os.env_or("DYLD_LIBRARY_PATH","")=={expected})\n\n'
+        "main() uses io: _check_loader_path()\n"
+        'test "installed loader path": _check_loader_path()\n',
+        encoding="utf-8",
+    )
+    launch_env = dict(env, DYLD_LIBRARY_PATH=str(libraries))
+    run(["qq", "run", "-t", "native", source.name], cwd=WORK, env=launch_env)
+    report = run(["qq", "test", "-t", "native", source.name], cwd=WORK, env=launch_env)
+    if "1 tests, 1 passed, 0 failed" not in report.stdout:
+        raise AssertionError(report)
+
+
 def check_project(env: dict[str, str]) -> None:
     run(["qq", "init", "app"], cwd=WORK, env=env)
     app = WORK / "app"
@@ -269,9 +366,12 @@ def check_project(env: dict[str, str]) -> None:
 
     qq("check")
     qq("build", "--release", "-o", str(out))
-    assert run([str(out)], cwd=app, env=env).stdout.strip() == "hi"
-    assert run([str(out), "qq"], cwd=app, env=env).stdout.strip() == "qq"
-    assert qq("d", "--affected", "message") == "ok 1"
+    if run([str(out)], cwd=app, env=env).stdout.strip() != "hi":
+        raise AssertionError("the built project did not print its default greeting")
+    if run([str(out), "qq"], cwd=app, env=env).stdout.strip() != "qq":
+        raise AssertionError("the built project did not use the supplied argument")
+    if qq("d", "--affected", "message") != "ok 1":
+        raise AssertionError("the installed compiler did not find the affected symbol")
 
     (app / "src/main.qq").write_text(
         "import std/math\n\n"
@@ -283,11 +383,14 @@ def check_project(env: dict[str, str]) -> None:
         " assert(math.sqrt_f32(4.0) == 2.0)\n"
     )
     qq("build", "--release", "-o", str(out))
-    assert run([str(out)], cwd=app, env=env).stdout.strip() == str(0x3FF0_0000_0000_0001)
+    if run([str(out)], cwd=app, env=env).stdout.strip() != str(0x3FF0_0000_0000_0001):
+        raise AssertionError("the installed compiler produced an incorrect square root")
     report = qq("test")
-    assert "1 passed" in report or "ok 1" in report, report
+    if not ("1 passed" in report or "ok 1" in report):
+        raise AssertionError(report)
     safety = json.loads(qq("safety", "--json"))
-    assert safety["ok"] and not safety.get("root_unsafe_blocks") and not safety.get("possible_leaks"), safety
+    if not (safety["ok"] and not safety.get("root_unsafe_blocks") and not safety.get("possible_leaks")):
+        raise AssertionError(safety)
 
 
 def main() -> None:
@@ -307,7 +410,9 @@ def main() -> None:
     shutil.copyfile(ROOT / "LICENSE", license_file)
     install(dest=NON_QQ_DIR, rc=1)
     install("--uninstall", dest=NON_QQ_DIR, rc=1)
-    assert list(NON_QQ_DIR.iterdir()) == [license_file] and license_file.read_bytes() == (ROOT / "LICENSE").read_bytes()
+    if (list(NON_QQ_DIR.iterdir()) != [license_file]
+            or license_file.read_bytes() != (ROOT / "LICENSE").read_bytes()):
+        raise AssertionError("the installer changed the unrelated directory")
     check_source_build()
 
     # Interrupt activation. The retry below must work in the same prefix.
@@ -317,12 +422,17 @@ def main() -> None:
     run(["sh", str(INSTALL_SH), "--prefix", str(PREFIX)], cwd=WORK,
         env=dict(env, PATH=f"{WORK}:{env['PATH']}"), expect_rc=73)
     fail.unlink()
-    assert f'export PATH="{PREFIX}/bin:$PATH"' in install()
-    assert list(FAKE_HOME.iterdir()) == [rc] and rc.read_text() == "export FOO=bar\n"
-    assert (PREFIX / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
+    if f'export PATH="{PREFIX}/bin:$PATH"' not in install():
+        raise AssertionError("the installer did not print the PATH command")
+    if not (list(FAKE_HOME.iterdir()) == [rc] and rc.read_text() == "export FOO=bar\n"):
+        raise AssertionError("the installer modified the shell configuration without being asked")
+    if (PREFIX / "LICENSE").read_bytes() != (ROOT / "LICENSE").read_bytes():
+        raise AssertionError("the installed license differs from the source license")
     check_debug_formatters(PREFIX / "current")
-    assert not list((PREFIX / "std").rglob(".DS_Store"))
-    assert "OK:" in install("--check")
+    if list((PREFIX / "std").rglob(".DS_Store")):
+        raise AssertionError("the installed SDK includes Finder metadata")
+    if "OK:" not in install("--check"):
+        raise AssertionError("the installer could not verify the installed SDK")
     link = WORK / "qq_symlink"
     link.symlink_to(PREFIX / "bin/qq")
     binaries = [str(link), "qq"]
@@ -330,24 +440,30 @@ def main() -> None:
         binaries.append("qq-a64")
     for binary in binaries:
         result = run([binary, "find", "parse decimal", "--json"], cwd=WORK, env=env)
-        assert any(row.get("name") == "Parser.parse_f64" for row in json.loads(result.stdout))
+        if not any(row.get("name") == "Parser.parse_f64" for row in json.loads(result.stdout)):
+            raise AssertionError(result.stdout)
     run([sys.executable, str(ROOT / "scripts/sync_guide.py"), "--sdk", str(PREFIX)], cwd=WORK, env=env)
     skill = (PREFIX / "skills/qq/SKILL.md").read_text(encoding="utf-8")
-    assert "TcpStream.fd int" in skill, "keep the public Poller descriptor field in the guide"
+    if "TcpStream.fd int" not in skill:
+        raise AssertionError("keep the public Poller descriptor field in the guide")
     snippet = WORK / "skill.qq"
     for block in skill.split("```qq\n")[1:]:
         snippet.write_text(block.split("\n```", 1)[0] + "\n", encoding="utf-8")
         test = run(["qq", "test", "-t", "interp", "--strict-borrows", "--json", snippet.name], cwd=WORK, env=env)
         result = json.loads(test.stdout)
-        assert result["passed"] == result["total"] > 0, result
+        if not (result["passed"] == result["total"] > 0):
+            raise AssertionError(result)
     version = run(["qq", "--version"], cwd=WORK, env=env).stdout.strip().removeprefix("qq ")
+    check_macos_launcher(env)
     check_project(env)
 
     install("--modify-path")
     changed = rc.read_text()
-    assert f'export PATH="{PREFIX}/bin:$PATH"' in changed
+    if f'export PATH="{PREFIX}/bin:$PATH"' not in changed:
+        raise AssertionError(changed)
     install("--modify-path")
-    assert rc.read_text() == changed
+    if rc.read_text() != changed:
+        raise AssertionError("the second PATH setup changed the shell configuration again")
     cache = PREFIX / "pkg"
     cache.mkdir()
     (cache / "keep").write_text("cached")
@@ -355,13 +471,16 @@ def main() -> None:
     check_security_hardening(version, env, norm_arc)
     install("--uninstall", "--modify-path")
     install("--uninstall")
-    assert rc.read_text() == "export FOO=bar\n"
-    assert list(PREFIX.iterdir()) == [cache] and (cache / "keep").read_text() == "cached"
+    if rc.read_text() != "export FOO=bar\n":
+        raise AssertionError("the uninstall did not restore the original shell configuration")
+    if not (list(PREFIX.iterdir()) == [cache] and (cache / "keep").read_text() == "cached"):
+        raise AssertionError("the uninstall changed the package cache")
     shutil.rmtree(cache)
     install()
     install("--uninstall")
     install("--uninstall")
-    assert not PREFIX.exists()
+    if PREFIX.exists():
+        raise AssertionError("the empty installation prefix remains after uninstall")
     print("PASS: installed SDK, PATH, source builds, package updates, integrity failure and uninstall")
 
 
