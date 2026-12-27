@@ -92,6 +92,7 @@ def check_coverage(work, programs, tiers, *, workers=None):
 def check_ignore_rules(folder, programs):
     # Exercise brace expansion and source precedence independently of directory order.
     sample = {
+        "src/[debug].bin": 0, "src/[release].bin": 0, "src/[{debug,release}].bin": 1, "[debug].bin": 1,
         "main.qq": 1, "src/main.rs": 1, "report.qq": 0, "src/report.rs": 0,
         "raw.{qq,rs}": 1, "src/raw.{qq,rs}": 1, "src/{literal,value}.c": 0,
         "src/value.c": 1, "cache-tmp/drop.c": 0, "src/cache-build/drop.c": 0,
@@ -124,7 +125,7 @@ def check_ignore_rules(folder, programs):
         (root / ".rgignore").write_bytes(b"*.gen\n")
         (root / "src/.gitignore").write_bytes(b"!keep.{qq,rs}\n*.tmp\n!*.bak\n")
         (root / "src/.ignore").write_bytes(b"!keep.bak\n!*.gen\n")
-        (root / "src/.rgignore").write_bytes(b"!keep.gen\n")
+        (root / "src/.rgignore").write_bytes(b"!keep.gen\n[[]{debug,release}[]].bin\n")
         for name in sample:
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
