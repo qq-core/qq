@@ -42,26 +42,37 @@ _acquire(use v *View,id uint) uint:
  if shadow&&later&&track_sites:
   if pos=suggest.name_start(tree,Expr{s=st.s}): sites.push(Site{out.len pos st.s.len name.len})
  view_catch.render(v,e,NO,false,temp=name)
- v.line(seen)
  if shadow:
+  v.line(seen)
   mark=sites.len;v.put(st.s)
   if later: sites.truncate(mark)
-  v.put(" := ");v.put(name);v.line(seen)
+  v.put(" := ");v.put(name)
  slot
 
 // A use binding only registers cleanup if its type has a close operation.
 // A field named len can itself own a resource. Prove the receiver type first.
-_plain_type(use v *View,id uint,length bool) bool:
+_plain_type(use v *View,id uint,length bool,check_params bool=true) bool:
  with tree
  if id>=tys.len: return false
  t=tys[id]
  if length&&t.kind in TE_ARRAY,TE_SLICE: return true
- if t.kind!=TE_NAMED||view_names.type_parameter(v,t.s): return false
+ if t.kind!=TE_NAMED||check_params&&view_names.type_parameter(v,t.s): return false
  if length&&!(t.s in "str","bytes"): return false
  if !pool.is_scalar_name(t.s): return false
  for d in decls: if d.name==t.s&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: return false
  for item in imp_items: if item.name==t.s: return false
  true
+
+// Resolve the call where it appears. An earlier initializer can see a different callee.
+_plain_call(use v *View,e Expr) bool:
+ with tree
+ call=if e.kind in EK_TRY,EK_CATCH: exprs[e.a] else: e
+ if call.kind!=EK_CALL||exprs[call.a].kind!=EK_IDENT: return false
+ di=view_names.declaration(v,call)
+ if di==NO: return false
+ f=fndecls[di]
+ // The caller's type parameters cannot shadow a return type declared in the callee.
+ f.recv.len==0&&f.tp_n==0&&f.rtp_n==0&&_plain_type(v,f.ret,false,check_params=false)
 
 _plain(use v *View,id uint) bool:
  with tree
@@ -88,10 +99,15 @@ _plain(use v *View,id uint) bool:
   return false
  false
 
-_value(use v *View,st Stmt,written bool) uses alloc:
+_value(use v *View,st Stmt,written bool,held uint=NO) uses alloc:
+ if held!=NO&&lang!=JS: return
+ if lang==GO&&tree.exprs[st.a].kind==EK_TRY: return view_try.resource(v,st)
  if lang==JS: v.put(if written: "let " else: "const ")
  v.put(st.s)
- if lang!=GO {v.put(" = ");v.expr(st.a);return}
+ if lang!=GO:
+  v.put(" = ")
+  if held==NO: v.expr(st.a) else: v.put(source_names[held])
+  return
  v.put(" := ")
  e=tree.exprs[st.a]
  if e.kind!=EK_FIELD: return view_go.initial(v,st.a)
@@ -113,7 +129,10 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body,written bool) u
  // A field on an imported or generic record might be a handle or a count.
  e=exprs[st.a]
  if e.kind==EK_FIELD&&e.s=="len"&&view_length.resolve(v,e)>=tys.len {raw=true;return}
+ plain=_plain_call(v,e)
  held=_acquire(v,id)
+ if held!=NO&&(!plain||lang==JS): v.line(seen)
+ if plain: return _value(v,st,written,held)
  if lang==PY:
   if *stack==NO&&has_cleanup(tree,start,count): _stack(v,stack,id)
   if *stack!=NO:

@@ -1,6 +1,59 @@
 const assert = require('node:assert/strict')
 
+function checkLocalScalarCalls(read, preview, style) {
+  const source = `import std/str as words
+struct Handle: n uint
+Handle.close() {}
+size(n uint) uint: n+1
+checked(n uint) uint!empty:
+ if n==0: fail empty
+ n
+make_handle(n uint) Handle: Handle{n}
+keep_type<str>(x str) str: x
+plain_calls(flag bool,x uint) uint:
+ if flag:
+  use first=size(x)
+  first++
+  use second=checked(first) !empty: return 0
+  return first+second
+ 0
+propagated(n uint) uint!empty:
+ use third=checked(n)?
+ third
+label() str: "abc"
+label_length<str>(x str) uint:
+ use text=label()
+ text.len
+resources(size fn(uint) Handle,n uint,s str) uint uses alloc:
+ use shadow=size(n)
+ use owned=make_handle(n)
+ use generic=keep_type(Handle{5})
+ use imported=words.buf_from(s)
+ shadow.n+owned.n+generic.n+imported.len
+`
+  const {sites, ...view} = read(source, style)
+  assert.ok(!view.paused && !view.mixed, view.text)
+  assert.deepEqual(preview(source, style), view)
+  const {text, lines} = view
+  const plain = text.slice(text.indexOf('plain_calls'), text.indexOf('resources'))
+  assert.doesNotMatch(plain, /closing\(|ExitStack|using |DisposableStack|\.close\(/)
+  assert.match(plain, [/first = size\(x\)/, /let first = size\(x\)/, /first := size\(x\)/][style - 1])
+  assert.match(plain, [/except empty:/, /err\.tag === "empty"/, /err\.Error\(\) == "empty"/][style - 1])
+  assert.match(plain, [/third = checked\(n\)/, /const third = checked\(n\)/, /third, err := checked\(n\)/][style - 1])
+  assert.match(plain, [/text = label\(\)/, /const text = label\(\)/, /text := label\(\)/][style - 1])
+  const owned = text.slice(text.indexOf('resources'))
+  const cleanup = [/closing\(/g, /using (?:shadow|owned|generic|imported) =/g, /defer \w+\.close\(\)/g]
+  assert.equal(owned.match(cleanup[style - 1])?.length, 4, owned)
+  for (const name of ['first', 'second', 'third', 'text']) {
+    const start = source.indexOf(`use ${name}=`) + 4
+    const hits = sites.filter(s => s.start === start)
+    assert.equal(hits.length, 1, name)
+    assert.equal(lines[text.slice(0, hits[0].at).split('\n').length - 1], source.slice(0, start).split('\n').length)
+  }
+}
+
 module.exports = function checkCleanupScope(read, preview, style) {
+  checkLocalScalarCalls(read, preview, style)
   if (style === 3) {
     // The failure arm still sees the incoming handle. Register only the successful one.
     const guarded = `struct Handle: n uint
