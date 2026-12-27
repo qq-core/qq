@@ -92,8 +92,14 @@ _ticket(n uint) Ticket: Ticket{n=n}
 
 _cast_receivers() uses state:
  _closed = 0
- (Ticket{n=2} as Ticket).bump()
- ((_ticket(4) as Ticket) as Ticket).bump()
+ if true {
+  temp = Ticket{n=2} as Ticket
+  temp.bump()
+ }
+ if true {
+  temp = (_ticket(4) as Ticket) as Ticket
+  temp.bump()
+ }
  assert(_closed == 35)
  named = Ticket{n=6}
  (named as Ticket).bump()
