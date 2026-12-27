@@ -32,15 +32,7 @@ clean(s str,no_sp bool) bool:
  true
 
 /// Parses unsigned decimal digits, rejecting empty input and overflow.
-decimal(s str) ?uint:
- if s.len==0: return none
- v=0
- for c in s:
-  if !str.is_digit(c): return none
-  d=(c-'0') as uint
-  if v>1844674407370955161||(v==1844674407370955161&&d>5): return none
-  v=v*10+d
- v
+decimal(s str) ?uint: str.parse_u64_strict(s) !badint {return none}
 
 /// Parses a hexadecimal chunk size and validates any chunk extensions.
 chunk_size(s str,lo,hi uint) ?uint:
