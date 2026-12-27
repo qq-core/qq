@@ -1,0 +1,42 @@
+/// Copyable cursors for static HTML scanning. Resume on a page wrapping the same input.
+import std/html
+import std/str
+
+enum _Body: data,title,textarea
+struct Cursor: _pos uint,_body _Body
+
+/// Start scanning ordinary text at a byte offset. Copy the cursor to save its state.
+new(pos uint=0) Cursor: Cursor{_pos=pos _body=.data}
+
+/// Return the byte offset of the next unread input.
+Cursor.offset() uint: _pos
+
+/// Get the next tag, retaining the pending title or textarea mode.
+/// A buffer receives decoded intervening text, with markup inside title or textarea left literal.
+Cursor.next(page html.Page,out ?*str.Buf=none) ?html.Tag uses alloc:
+ if _body!=.data:
+  name=if _body==.title: "title" else: "textarea"
+  r=self.raw(page,name)
+  if b=out: html.push_decoded(b,r)
+ base=_pos
+ if base>=page.src.len {_pos=page.src.len;return none}
+ // Scan the borrowed suffix in ordinary text and locate the tag by its ending offset.
+ tail=html.parse(page.src[base..])
+ relative=0
+ tag=tail.next(&relative,out)
+ _pos=base+relative
+ t=tag else return none
+ if html.is_rcdata(t.name): _body=if t.name.len==5: .title else: .textarea
+ page.rebase_tag(t,_pos)
+
+/// Consume the raw body using the opening tag's name and resume ordinary scanning afterward.
+Cursor.raw(page html.Page,name str) str:
+ _body=.data
+ page.raw(&_pos,name)
+
+/// Consume text using the opening tag's name and update the cursor if the scan advances.
+Cursor.text(page html.Page,name str,scratch *str.Buf) str uses alloc:
+ start=_pos
+ r=page.text(&_pos,name,scratch)
+ if _pos!=start: _body=.data
+ r

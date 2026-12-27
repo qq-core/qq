@@ -81,7 +81,7 @@ _is_skip_raw(name str) bool:
   _: false
 
 _is_plaintext(name str) bool: name.len==9&&(name[0]|32)=='p'&&str.eq_ignore_ascii(name,"plaintext")
-_is_rcdata(name str) bool:
+pkg is_rcdata(name str) bool:
  n=name.len
  (n==5||n==8)&&(name[0]|32)=='t'&&str.eq_ignore_ascii(name,if n==5: "title" else: "textarea")
 _after_rcdata(s str,pos uint) str:
@@ -103,6 +103,7 @@ _until(s str,i uint,c byte) uint:
 /// Get the next tag, skipping comments and raw-text content (script, style, xmp, iframe, noembed, noframes, plaintext).
 /// `title` and `textarea` yield their open tag with `pos` at the RCDATA body. Call `text` or `raw` to read it, or call `next` again to skip its end tag.
 /// End tags retain the leading slash. Pass a buffer to collect intervening text.
+/// Use `std/html_cursor` to preserve title and textarea mode across resumptions.
 Page.next(pos *uint,text ?*str.Buf=none) ?Tag uses alloc:
  s=src; n=s.len; i=*pos
  name=_after_rcdata(s,i)
@@ -132,7 +133,7 @@ Page.next(pos *uint,text ?*str.Buf=none) ?Tag uses alloc:
   if i<n&&s[i]!='>': i=hs.tag_end(s,i+1)
   if i>=n: break
   *pos=i+1
-  if _is_rcdata(name): return Tag{name s[attrs..i]}
+  if is_rcdata(name): return Tag{name s[attrs..i]}
   elif _is_skip_raw(name) { _=raw(pos,name); i=*pos }
   elif _is_plaintext(name) { i=n; break }
   else: return Tag{name s[attrs..i]}
@@ -144,7 +145,7 @@ const _SHORT = 16
 /// The result borrows the input or scratch. Markup inside `title` and `textarea` stays literal.
 Page.text(pos *uint,name str,scratch *str.Buf) str uses alloc:
  if hs.is_void(name): return ""
- if _is_rcdata(name):
+ if is_rcdata(name):
   r=decode(raw(pos,name),scratch)
   return if r.len==0||(r[0]>' '&&r[r.len-1]>' '): r else: trim(r)
  s=src; n=s.len; start=*pos
@@ -191,7 +192,7 @@ Page.text(pos *uint,name str,scratch *str.Buf) str uses alloc:
    *pos=i; _=raw(pos,tn); i=*pos
   elif _is_plaintext(tn):
    scratch.push(s[i..]); i=n; break
-  elif _is_rcdata(tn):
+  elif is_rcdata(tn):
    *pos=i; push_decoded(scratch,raw(pos,tn)); i=*pos
   elif tnl==nl&&(nl==0||(_ci_eq(c0,n0)&&(nl==1||str.eq_ignore_ascii(tn,name)))): depth++
   elif tnl==nl+1&&c0=='/'&&(nl==0||(_ci_eq(tn[1],n0)&&(nl==1||str.eq_ignore_ascii(tn[1..],name)))):
@@ -201,33 +202,10 @@ Page.text(pos *uint,name str,scratch *str.Buf) str uses alloc:
  r=scratch.as_str()
  if r.len==0||(r[0]>' '&&r[r.len-1]>' '): r else: trim(r)
 
-/// Raw attributes in source order. Boolean values are empty strings.
-Tag._read(pos *uint) ?Attr:
- s=raw; i=*pos; n=s.len
- while i<n { c=s[i]; if c>'='||!(_space(c)||c=='/'||c=='='): break; i++ }
- if i>=n: return none
- start=i
- while i<n:
-  c=s[i]
-  if c>'>': i++
-  elif c=='='||c=='/'||_space(c): break
-  else: i++
- key=s[start..i]
- while i<n&&s[i]<=' '&&_space(s[i]): i++
- v=""
- if i<n&&s[i]=='=':
-  i++
-  while i<n&&s[i]<=' '&&_space(s[i]): i++
-  if i<n&&s[i] in '\'','"':
-   q=s[i]; i++; vs=i
-   i=_until(s,i,q)
-   v=s[vs..i]
-   if i<n: i++
-  else:
-   vs=i
-   while i<n&&!(s[i]<=' '&&_space(s[i])): i++
-   v=s[vs..i]
- *pos=i; Attr{key v}
+// Re-anchor a tag scanned from a suffix using its ending byte offset.
+pkg Page.rebase_tag(t Tag,pos uint) Tag:
+ end=pos-1;attrs=end-t.raw.len
+ Tag{src[attrs-t.name.len..attrs] src[attrs..end]}
 
 /// First raw value, distinguishing absent from present but empty.
 Tag.attr(key str) ?str:

@@ -1,0 +1,54 @@
+import std/html
+import std/html_cursor as scan
+import std/str
+
+test "HTML cursor preserves pending RCDATA across a copy":
+ for mode,name in ["TiTlE","textarea"]:
+  for attrs in [" a=\"> x=\" b=y\""," a=foo'bar"," bad=<tag"," a='</title><b>'"]:
+   use s=str.buf_from(f"<{name}{attrs}>")
+   body=s.len
+   s.push(f"one &amp; <b>literal</b></{name}><p>after</p>")
+   page=html.parse(s.as_str())
+   c=scan.new()
+   t=c.next(page) else {assert(false);return}
+   assert(t.name==name&&t.raw==attrs&&c.offset()==body)
+   if mode==0&&attrs==" a=\"> x=\" b=y\"": assert(t.attr("a")=="> x="&&t.attr("b")=="y\"")
+   saved=c
+   other=html.parse(s.as_str());b=str.buf_from("prefix ")
+   after=c.next(other,&b) else {assert(false);return}
+   assert(after.name=="p"&&b.as_str()=="prefix one & <b>literal</b>")
+   assert(c.text(other,"p",&b)=="after"&&c.offset()==s.len)
+   assert(c.next(other)==none)
+   c=saved
+   assert(c.text(page,name,&b)=="one & <b>literal</b>")
+   n=c.next(page) else {assert(false);return}
+   assert(n.name=="p")
+   c=saved
+   assert(c.raw(page,name)=="one &amp; <b>literal</b>")
+   n=c.next(page) else {assert(false);return}
+   assert(n.name=="p")
+
+test "a byte offset can carry distinct HTML cursor modes":
+ s="<div data=\"<title a=x\">A<b>B</b></title><p>tail</p>"
+ page=html.parse(s)
+ normal=scan.new()
+ inside=scan.new("<div data=\"".len)
+ d=normal.next(page) else {assert(false);return}
+ title=inside.next(page) else {assert(false);return}
+ assert(d.name=="div"&&d.raw==" data=\"<title a=x\"")
+ assert(title.name=="title"&&title.raw==" a=x\""&&normal.offset()==inside.offset())
+ b=str.buf_new()
+ n=normal.next(page,&b) else {assert(false);return}
+ assert(n.name=="b"&&b.as_str()=="A")
+ b.clear()
+ n=inside.next(page,&b) else {assert(false);return}
+ assert(n.name=="p"&&b.as_str()=="A<b>B</b>")
+
+test "cursor skips hidden markup and consumes unfinished RCDATA":
+ prefix="前 <p>ignored</p>"
+ use s=f"{prefix}<!--ignore <p>--><script><a>hidden</a></script><Title a='x>y'>\nA &amp; <b> </"
+ page=html.parse(s.as_str());c=scan.new(prefix.len)
+ title=c.next(page) else trap()
+ assert(title.name=="Title"&&title.raw==" a='x>y'")
+ use b=str.buf_from("prefix ")
+ assert(c.next(page,&b)==none&&c.offset()==s.len&&b.as_str()=="prefix \nA & <b> </")
