@@ -193,6 +193,7 @@ pkg table<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
  if T.type_id==map.StrMap.type_id||T.type_id==map.U64Map.type_id: _dictionary(s,sp,v)?
  elif T.kind!="struct": value(s,sp,v)?
  elif (T.type_id==owned.Registry.type_id||T.type_id==erased.Registry.type_id||
+  T.type_id==borrowed_call.Registry.type_id||
   T.type_id==imports.SymbolIndex.type_id||T.type_id==reexport.Index.type_id||
   T.type_id==drop_plan.Drops.type_id||T.type_id==fn_pointer_hint.Hints.type_id||
   T.type_id==safety_sum.SafetySum.type_id||T.type_id==safety_store.Table.type_id||
