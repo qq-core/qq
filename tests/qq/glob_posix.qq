@@ -1,0 +1,82 @@
+import std/glob
+import std/str
+
+test "glob recognizes named classes without changing literal brackets":
+ assert(glob.is_match("slot[[:digit:]].log","slot7.log"))
+ assert(!glob.is_match("slot[[:digit:]].log","slotd].log"))
+ assert(glob.is_match("[a-c_[:digit:][:space:]]","b"))
+ assert(glob.is_match("[a-c_[:digit:][:space:]]","8"))
+ assert(glob.is_match("[a-c_[:digit:][:space:]]","\x0b"))
+ assert(glob.is_match("[[:space:]]","\x0c"))
+ assert(glob.is_match("[![:digit:]]","x")&&!glob.is_match("[![:digit:]]","4"))
+ assert(!glob.is_match("[[:digit:]]","٧"))
+ assert(glob.is_match("[][:digit:]]","]")&&glob.is_match("[][:digit:]]","3"))
+ assert(glob.is_match("[a:]",":")&&!glob.is_match("[a:]","7"))
+ assert(glob.is_match("[!a:]","7")&&!glob.is_match("[!a:]",":"))
+ assert(glob.is_match("[abcd:]",":")&&!glob.is_match("[abcd:]","7"))
+ assert(glob.is_match("[[:]]",":]"))
+ assert(glob.is_match("[a-[:digit:]]","d]")&&!glob.is_match("[a-[:digit:]]","7"))
+ assert(glob.is_match("[\\[:digit:]]","[]")&&!glob.is_match("[\\[:digit:]]","7"))
+ assert(glob.is_match("[[:digit]]","t]"))
+ escaped_end="[X-\\][:digit:]]"
+ assert(glob.is_match(escaped_end,"Y")&&glob.is_match(escaped_end,"]"))
+ assert(glob.is_match(escaped_end,"7")&&!glob.is_match(escaped_end,"W"))
+ mixed_open="[[:x\\][:digit:]]"
+ assert(glob.validate(mixed_open)&&glob.is_match(mixed_open,"]"))
+ assert(glob.is_match(mixed_open,"7")&&!glob.is_match(mixed_open,"z"))
+ assert(!glob.is_match("*x[[:digits:]]*","xx7"))
+ assert(!glob.validate("[[:digit:]")&&!glob.validate("[[:digits:]]")&&!glob.validate("[[::]]"))
+ assert(!glob.validate("[[:digit\\:]]"))
+
+test "glob keeps a named class whole through brace and path matching":
+ assert(glob.match_path("src/{[[:digit:]],x}/f","src/7/f"))
+ assert(glob.match_path("src/{[[:digit:]],x}/f","src/x/f"))
+ assert(!glob.match_path("src/{[[:digit:]],x}/f","src/d]/f"))
+ assert(glob.match_path("src/{[}[:digit:]],x}/f","src/}/f"))
+ assert(glob.match_path("src/{[,[:digit:]],x}/f","src/,/f"))
+ mixed="src/[a-c\\][:digit:]/]/f"
+ assert(glob.match_path(mixed,"src/b/f")&&glob.match_path(mixed,"src/7/f"))
+ assert(glob.match_path(mixed,"src/]/f")&&!glob.match_path(mixed,"src//f"))
+ assert(glob.match_path("**/[[:digit:]]/x","src/7/x"))
+ assert(!glob.match_path("**/[[:digit:]]/x","src/d]/x"))
+
+test "glob applies the brace length limit before expansion":
+ pattern byte[513]
+ path byte[509]
+ for i..507:
+  pattern[i]='x'
+  path[i]='x'
+ pattern[507]='{'
+ pattern[508]='a'
+ pattern[509]=','
+ pattern[510]='b'
+ pattern[511]='}'
+ pattern[512]='!'
+ path[507]='b'
+ path[508]='!'
+ assert(glob.match_path(pattern[..512] as str,path[..508] as str))
+ assert(!glob.match_path(pattern[..] as str,path[..] as str))
+ assert(glob.match_path(pattern[..] as str,pattern[..] as str))
+
+test "glob validates all branches and shares their expansion budget":
+ assert(glob.match_path("a{\\{,[{],}b","a{b"))
+ assert(glob.match_path("a{\\{,[{],}b","ab"))
+ assert(!glob.match_path("a{x,y}[unclosed","ax"))
+ for repeats in [31,32]:
+  pattern=str.buf_from("{")
+  for i..repeats: pattern.push("a,")
+  pattern.push("b}{x,y}")
+  assert(glob.match_path(pattern.as_str(),"by")==(repeats==31))
+
+test "glob recognizes class and brace syntax at scan boundaries":
+ for offset in [0,7,8,15,16,30,31,32,33,63,64,71]:
+  prefix byte[80]
+  for i..offset:
+   prefix[i]=if i%2==0: '|' else: ']'
+  pattern=str.buf_from(prefix[..offset] as str)
+  text=str.buf_from(prefix[..offset] as str)
+  pattern.push("[{}[:digit:]]{aa,bb}")
+  text.push("}bb")
+  assert(glob.match_path(pattern.as_str(),text.as_str()))
+  pattern.push("\\")
+  assert(!glob.validate(pattern.as_str())&&!glob.match_path(pattern.as_str(),text.as_str()))

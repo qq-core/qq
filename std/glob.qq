@@ -1,27 +1,53 @@
 /// Glob matching on strings and paths, borrowed filters, and deterministic directory walks.
 
+import std/_ascii_class as ascii
 import std/bytes
 import std/fs
 import std/fs_walk
 import std/path
 import std/str
+import std/str_scan as ss
 import std/vec
 
-/// Returns true iff `pat` has no unclosed `[...]` character class and no trailing unescaped `\`.
-validate(pat str) bool:
- i = 0; n = pat.len
+// The ASCII ranges `[\]` and `{|}` share their lower five bits.
+// Setting the high bit before subtracting keeps each byte independent.
+_syntax_next(pat str, i uint) uint:
+ n = pat.len
+ while n - i >= 32:
+  w = ss.u64_at(pat, i)
+  folded = w | 0xa0a0_a0a0_a0a0_a0a0
+  between = (folded - 0x7b7b_7b7b_7b7b_7b7b) ^ (folded - 0x7e7e_7e7e_7e7e_7e7e)
+  hits = between & ~w & 0x8080_8080_8080_8080
+  if hits != 0: return i + (ctz(hits) >> 3)
+  i += 8
+ while i < n:
+  c = pat[i] | 32
+  if '{' <= c <= '}': return i
+  i++
+ n
+
+// Validate brackets and escapes and save the first brace pair.
+_prepare(pat str) ?(uint, uint):
+ n = pat.len; i = _syntax_next(pat, 0); open = n; close = n
  while i < n:
   c = pat[i]
   if c == '\\':
    i++
-   if i >= n: return false
+   if i >= n: return none
    i++
   elif c == '[':
-   _, i2 = _match_class(pat, i, 0)
-   if i2 == 0: return false
-   i = i2
-  else: i++
- true
+   next = _class_end(pat, i)
+   if next == 0: return none
+   i = next
+  else:
+   if c == '{' && close == n: open = i
+   elif c == '}' && open < n && close == n: close = i
+   i++
+  i = _syntax_next(pat, i)
+ (open, close)
+
+/// Reports whether `pat` has valid brackets, ASCII POSIX class names and escapes.
+validate(pat str) bool: _prepare(pat) != none
 
 _match_class(pat str, pi uint, ch byte) (bool, uint):
  i = pi + 1; n = pat.len
@@ -30,7 +56,10 @@ _match_class(pat str, pi uint, ch byte) (bool, uint):
  if pat[i] == '!' || pat[i] == '^' { neg = true; i++ }
  first = true; hit = false
  while i < n:
-  if !first && pat[i] == ']': return (if neg: !hit else: hit, i + 1)
+  if !first && pat[i] == ']':
+   // The first complete named atom ends at the ordinary scanner's first `:]` close.
+   if pat[i - 1] == ':' && i - pi >= 4: return _match_class_named(pat, pi, ch)
+   return (if neg: !hit else: hit, i + 1)
   first = false
   lo byte = 0
   if pat[i] == '\\' { i++; if i >= n: return (false, 0); lo = pat[i]; i++ }
@@ -68,9 +97,9 @@ _match_seg(pat, text str) bool:
  while pi < pn && pat[pi] == '*': pi++
  pi == pn
 
-/// Matches `text` against glob `pat` (`*`, `?`, `[abc]`, `[a-z]`, `[!a-z]`, `[^a-z]`, `\` escape).
+/// Matches `text` against glob `pat` with wildcards, ranges, ASCII POSIX classes such as `[[:digit:]]` and `\` escapes.
 /// Invalid patterns return `false`. Matching takes O(pattern length × text length) in the worst case.
-is_match(pat, text str) bool: validate(pat) && _match_seg(pat, text)
+is_match(pat, text str) bool: _match_seg(pat, text)
 
 _seg_next(s str, pos uint) (str, uint):
  n = s.len
@@ -83,7 +112,7 @@ _pat_next(pat str, pos uint) (str, uint):
   c = pat[i]
   if c == '/': return (pat[pos..i], i + 1)
   if c == '[':
-   _, next = _match_class(pat, i, 0)
+   next = _class_end(pat, i)
    if next == 0: break
    i = next
   elif c == '\\':
@@ -121,7 +150,7 @@ _find_brace(pat str) ?(uint, uint):
   c = pat[i]
   if c == '\\' { i += 2; continue }
   if c == '[':
-   _, next = _match_class(pat, i, 0)
+   next = _class_end(pat, i)
    if next == 0: return none
    i = next; continue
   if c == '{' { open = i; i++; continue }
@@ -129,14 +158,21 @@ _find_brace(pat str) ?(uint, uint):
   i++
  none
 
+const _BRACE_CAP = 512
+
 _match_path_brace(pat, p str, depth uint, budget *uint) bool:
  if *budget == 0: return false
- if depth == 0 || pat.len > 512:
+ if depth == 0 || pat.len > _BRACE_CAP:
   *budget -= 1
   return _match_path_core(pat, p)
  open, close = _find_brace(pat) else { *budget -= 1; return _match_path_core(pat, p) }
+ _expand_brace(pat, p, depth, budget, open, close)
+
+_expand_brace(pat, p str, depth uint, budget *uint, open, close uint) bool:
  pre = pat[..open]; suf = pat[close + 1..]; body = pat[open + 1..close]
- tmp byte[512]
+ nested = depth > 1 && (str.index_of_byte(pre, '{') != none || str.index_of_byte(suf, '{') != none)
+ tmp byte[_BRACE_CAP]
+ _ = bytes.copy_slice(tmp[..pre.len], pre)
  i = 0; bn = body.len; start = 0
  while true:
   at_end = i == bn
@@ -145,43 +181,44 @@ _match_path_brace(pat, p str, depth uint, budget *uint) bool:
    c = body[i]
    if c == '\\' { i += 2; if i > bn: i = bn; continue }
    if c == '[':
-    _, next = _match_class(body, i, 0)
+    next = _class_end(body, i)
     if next == 0: return false
     i = next; continue
    if c == ',': split = true
   if split:
    alt = body[start..i]
    tot = pre.len + alt.len + suf.len
-   if tot <= 512:
-    _ = bytes.copy_slice(tmp[..pre.len], pre)
+   if tot <= _BRACE_CAP:
     _ = bytes.copy_slice(tmp[pre.len..pre.len + alt.len], alt)
     _ = bytes.copy_slice(tmp[pre.len + alt.len..tot], suf)
-    if _match_path_brace(tmp[..tot] as str, p, depth - 1, budget): return true
+    branch = tmp[..tot] as str
+    if nested:
+     if _match_path_brace(branch, p, depth - 1, budget): return true
+    else:
+     *budget -= 1
+     if _match_path_core(branch, p): return true
    if at_end || *budget == 0: break
    i++; start = i; continue
   i++
  false
 
-// For repeated matches, check once whether brace expansion is needed.
-_prepare(pat str) ?bool:
- if !validate(pat): return none
- _find_brace(pat) != none
-
-_match_valid(pat, p str, braces bool = true) bool:
- if !braces: return _match_path_core(pat, p)
+_match_valid(pat, p str, open, close uint) bool:
+ if close == pat.len || pat.len > _BRACE_CAP: return _match_path_core(pat, p)
  budget uint = 64
- _match_path_brace(pat, p, 4, &budget)
+ _expand_brace(pat, p, 4, &budget, open, close)
 
 /// Path-aware glob match: `*`/`?`/`[...]` do not cross `/`, `**` matches zero or more path
 /// segments, and non-nested `{a,b,c}` brace alternatives are supported (zero heap allocation).
-match_path(pat, p str) bool: validate(pat) && _match_valid(pat, p)
+match_path(pat, p str) bool:
+ open, close = _prepare(pat) else return false
+ _match_valid(pat, p, open, close)
 
 /// Returns borrowed slice views of all elements in `items` matching `pat` via `match_path`.
 filter(pat str, items const []str) vec.Vec<str> uses alloc:
  out = vec.new<str>()
- braces = _prepare(pat) else { return out }
+ open, close = _prepare(pat) else { return out }
  for item in items:
-  if _match_valid(pat, item, braces): out.push(item)
+  if _match_valid(pat, item, open, close): out.push(item)
  out
 
 /// Walks `root` in lexicographic pre-order up to `max_depth` without following symlinks.
@@ -190,11 +227,65 @@ walk(root, pat str, max_depth uint = 64) vec.Vec<str.Buf>!io uses io alloc:
  out = vec.new<str.Buf>()
  braces = if max_depth > 0: _prepare(pat) else: none
  depth = if braces == none: 0 else: max_depth
+ open, close = braces ?? (pat.len, pat.len)
  fs_walk.walk_each_impl(root, depth, fs_walk.FILTER, |full,rel,_| {
-  if _match_valid(pat, rel, braces ?? false): out.push(str.buf_from(full))
+  if _match_valid(pat, rel, open, close): out.push(str.buf_from(full))
   true
  })?
  out
+
+// Ranges cannot consume an unescaped closing bracket.
+_class_end(pat str, start uint) uint:
+ i = start + 1; n = pat.len
+ if i >= n: return 0
+ if pat[i] in '!', '^': i++
+ if i < n && pat[i] == ']': i++
+ while i < n:
+  c = pat[i]
+  if c == ']':
+   if pat[i - 1] == ':' && i - start >= 4:
+    _, end = _match_class_named(pat, start, 0)
+    return end
+   return i + 1
+  if c == '\\':
+   i++
+   if i == n: return 0
+  i++
+ 0
+
+// The ordinary fast path enters here only after seeing a possible name terminator.
+_match_class_named(pat str, pi uint, ch byte) (bool, uint):
+ i = pi + 1; n = pat.len
+ neg = pat[i] == '!' || pat[i] == '^'
+ if neg: i++
+ first = true; hit = false; checked_until = 0
+ while i < n:
+  lo = pat[i]
+  if !first && lo == ']': return (hit != neg, i + 1)
+  first = false
+  if lo == '[' && i >= checked_until && i + 1 < n && pat[i + 1] == ':':
+   start = i + 2; end = start
+   while end < n && pat[end] != ']': end++
+   if end == n: return (false, 0)
+   if end > start && pat[end - 1] == ':':
+    low, high = ascii.posix_masks(pat[start..end - 1])
+    if (low | high) == 0: return (false, 0)
+    if ch < 128 && !hit:
+     mask = if ch < 64: low else: high
+     hit = (mask & (1 << (ch & 63))) != 0
+    i = end + 1
+    continue
+   // No opener before this bracket has a complete name.
+   checked_until = end
+  i++
+  if lo == '\\' { if i >= n: return (false, 0); lo = pat[i]; i++ }
+  if i + 1 < n && pat[i] == '-' && pat[i + 1] != ']':
+   i++
+   hi = pat[i]; i++
+   if hi == '\\' { if i >= n: return (false, 0); hi = pat[i]; i++ }
+   if lo <= ch && ch <= hi: hit = true
+  elif ch == lo: hit = true
+ (false, 0)
 
 test "glob character classes, escapes and validation":
  assert(validate("*.qq") && validate("[a-z]") && validate("[]a]") && validate("[!]]") && validate("a\\*b"))

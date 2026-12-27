@@ -1,0 +1,27 @@
+/// ASCII byte masks shared by glob and regex character classes.
+
+pkg const DIGITS=0x03ff_0000_0000_0000
+pkg const SPACE=0x0000_0001_0000_3e00
+const _UPPER=0x0000_0000_07ff_fffe
+const _LOWER=_UPPER<<32
+const _LETTERS=_UPPER|_LOWER
+pkg const WORD=_LETTERS|(1<<31)
+
+// The two words cover bytes 0 through 127. Unknown names yield two zero words.
+pkg posix_masks(name str,fold bool=false) (uint,uint):
+ graphic_lo=0xffff_fffe_0000_0000
+ graphic_hi=0x7fff_ffff_ffff_ffff
+ match name:
+  "alnum": (DIGITS,_LETTERS)
+  "alpha": (0,_LETTERS)
+  "blank": (0x0000_0001_0000_0200,0)
+  "cntrl": (0xffff_ffff,1<<63)
+  "digit": (DIGITS,0)
+  "graph": (graphic_lo,graphic_hi)
+  "lower": (0,if fold: _LETTERS else: _LOWER)
+  "print": (graphic_lo|(1<<32),graphic_hi)
+  "punct": (graphic_lo&(~DIGITS),graphic_hi&(~_LETTERS))
+  "space": (SPACE,0)
+  "upper": (0,if fold: _LETTERS else: _UPPER)
+  "xdigit": (DIGITS,(0x7e<<32)|0x7e)
+  _: (0,0)

@@ -102,6 +102,7 @@ def check_ignore_rules(folder, programs):
         "keep.qq": 0, "src/sub/keep.qq": 1, "other/sub/keep.qq": 0,
         "src/a.txt": 0, "src/b.txt": 0, "src/c.txt": 1,
         "qC2.log": 0, "qq2.log": 1, "src/q92.log": 1,
+        "posix/file1.log": 0, "posix/filed].log": 1, "slot1.log": 1, "slotQ.log": 0,
         "-xa.c": 1, "src/-xa.c": 1,
         "src/{foo.c": 1, "src/foo}.c": 1, "root{foo.c": 1,
         "src/{a,{b,c}": 1, "src/{a,b": 1, "src/{a,c": 1,
@@ -115,6 +116,7 @@ def check_ignore_rules(folder, programs):
         (root / ".gitignore").write_bytes(
             b"*.tmp\n*.{qq,rs}\n!main.{qq,rs}\n\\{literal,value\\}.c\ncache-{tmp,build}/\n"
             b"src/{foo.c\nsrc/foo}.c\n/root{foo.c\nsrc/{a,{b,c}\nsrc/[{}]class.c\n"
+            b"posix/file[[:digit:]].log\nslot[![:digit:]].log\n"
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:
