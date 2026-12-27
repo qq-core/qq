@@ -48,10 +48,15 @@ Stats.merge(b Stats) Stats!overflow:
   out._mean=_mean*((_n as f64)/(total as f64))+b._mean*(w/(total as f64))
   out._m2=math.inf()
  else:
-  step=d*(w/(total as f64))
-  out._mean=_mean+step
-  // Scale both factors before forming the product.
-  out._m2=_m2+b._m2+(d*(_n as f64))*step
+  // Use the smaller weight for both the mean and the between-group moment.
+  if b._n>_n:
+   step=d*((_n as f64)/(total as f64))
+   out._mean=b._mean-step
+   out._m2=_m2+b._m2+(d*w)*step
+  else:
+   step=d*(w/(total as f64))
+   out._mean=_mean+step
+   out._m2=_m2+b._m2+(d*(_n as f64))*step
  out._lo=math.min_f(_lo,b._lo)
  out._hi=math.max_f(_hi,b._hi)
  out

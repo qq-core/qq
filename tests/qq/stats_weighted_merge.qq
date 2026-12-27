@@ -1,0 +1,32 @@
+import std/math
+import std/stats
+
+_repeat_sample(x f64,power uint) stats.Stats!overflow:
+ s=stats.new()
+ assert(s.push(x))
+ for _..power: s=s.merge(s)?
+ s
+
+test "stats keeps the merged mean finite when one count dominates":
+ hi=math.f64_from_bits(0x7fef_ffff_ffff_ffff)
+ for sign in [-1.0,1.0]:
+  a=stats.new()
+  assert(a.push(sign*math.f64_from_bits(0x7ca8_0000_0000_0000)))
+  b=_repeat_sample(sign*hi,63)?
+  l=a.merge(b)?;r=b.merge(a)?
+  assert(l.count()==(1<<63)+1&&r.count()==l.count())
+  assert((l.mean()??0.0)==sign*hi&&(r.mean()??0.0)==sign*hi)
+  assert(l.push(sign*hi)&&r.push(sign*hi))
+  assert((l.mean()??0.0)==sign*hi&&r.mean()==l.mean())
+
+test "stats retains a small weight after a large cancellation":
+ small=math.f64_from_bits(0x3af0_0000_0000_0000)
+ large=math.f64_from_bits(0x44f0_0000_0000_0000)
+ a=stats.new()
+ assert(a.push(-large))
+ for power in [53,63]:
+  b=_repeat_sample(small,power)?
+  if power==53: assert(b.push(small))
+  expected=if power==53: -134217727.99999997 else: -131072.0
+  l=a.merge(b)?;r=b.merge(a)?
+  assert((l.mean()??0.0)==expected&&r.mean()==l.mean())
