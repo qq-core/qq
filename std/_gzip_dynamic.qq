@@ -4,101 +4,44 @@ import std/bytes
 import std/str
 import std/vec
 import std/_gzip_huff_enc as ht
+import std/_gzip_match as gm
 
-const _WSIZE=32768
-const _WMASK=32767
+const _WSIZE=gm.WINDOW_SIZE
+const _WMASK=_WSIZE-1
 const _HSIZE=32768
 const _STREAM_HSIZE=131072
+const _SCAN_SIZE=65536
 const _CHUNK=65535
 const _REBASE_AT=0x70000000
-const _CHAIN_FAST=4
+const _CHAIN_FAST=gm.FAST_CHAIN
 const _CHAIN_MID=14
-const _CHAIN_BEST=128
+const _CHAIN_BEST=gm.BEST_CHAIN
 const _LOOK_MID=8
-const _LOOK_SUFFIX=16
 const _ORDER byte[19]=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
 
 // RFC 1951 §3.2.5 assigns four length codes and two distance codes per nonzero extra-bit width.
 _len_code(n uint) uint:
  if n==258: return 285
  if n<=10: return 257+n-3
- x=n-3; eb=61-clz(x)
+ x=n-3;eb=61-clz(x)
  sym=257+4*(eb+1)+((x>>eb)&3)
  sym|((x&((1<<eb)-1))<<9)|(eb<<14)
 
 _dist_code(n uint) uint:
  if n<=4: return n-1
- x=n-1; eb=62-clz(x)
+ x=n-1;eb=62-clz(x)
  sym=2*(eb+1)+((x>>eb)&1)
  sym|((x&((1<<eb)-1))<<5)|(eb<<18)
 
-_hash_key(s str,p uint) uint:
- if s.len-p>=4: return bytes.read_u32_le(s,p)&0xffffff
- (s[p] as uint)|((s[p+1] as uint)<<8)|((s[p+2] as uint)<<16)
-
-_hash_slot<H>(key uint) uint: (key*0x9e3779b1>>(32-ctz(H.size/4)))&(H.size/4-1)
-
-_hash<H>(s str,p uint) uint: _hash_slot<H>(_hash_key(s,p))
-
 _put(out *str.Buf,bb_p,bn_p *uint,v,n uint) uses alloc:
- bb=*bb_p|(v<<*bn_p); bn=*bn_p+n
- while bn>=8: { out.push_byte(bb as byte); bb>>=8; bn-=8 }
- *bb_p=bb; *bn_p=bn
+ bb=*bb_p|(v<<*bn_p);bn=*bn_p+n
+ while bn>=8 {out.push_byte(bb as byte);bb>>=8;bn-=8}
+ *bb_p=bb;*bn_p=bn
 
 _finish(out *str.Buf,bb,bn uint) uses alloc: if bn>0: out.push_byte(bb as byte)
 
-// Start a full search at the first distinct byte after a run when available.
-// First retain a short nearby match in case no older run extends as far.
-_best<H>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain uint) (uint,uint):
- absolute=base+pos
- dist=0; shift=0
- if chain>_CHAIN_FAST&&s[pos]==s[pos+1]&&s[pos]==s[pos+2]:
-  run=3
-  while run<lim&&s[pos+run]==s[pos]: run++
-  if run>ml&&pos>0&&s[pos-1]==s[pos] { ml=run; dist=1 }
-  elif run>ml&&run<lim:
-   for _.._CHAIN_FAST:
-    if v==0||absolute+1-v>_WSIZE: break
-    chain--; cand=v-1; local=cand-base; k=0
-    while k<run&&s[local+k]==s[pos]: k++
-    if k>ml&&k>=3: { ml=k; dist=absolute-cand }
-    if ml==run: break
-    v=prev[cand&_WMASK] as uint
-  if ml==lim: return (ml,dist)
-  if run<lim:
-   shift=run-2
-   v=head[_hash<H>(s,pos+shift)] as uint
- elif chain==_CHAIN_BEST&&ml>=8:
-  // A longer lookahead must match the triple ending at pos+ml.
-  shift=ml-2
-  v=head[_hash<H>(s,pos+shift)] as uint
-  chain=_LOOK_SUFFIX
- end=if ml==0: 0 else: bytes.read_u32_le(s,pos+ml-3)
- while v>shift&&chain>0:
-  cand=v-1-shift
-  if absolute-cand>_WSIZE: break
-  local=cand-base
-  // cand precedes pos, so its prefix has a fourth byte available.
-  if (ml==0||bytes.read_u32_le(s,local+ml-3)==end)&&(bytes.read_u32_le(s,local)&0xffffff)==key:
-   // Only the final zero to seven bytes need individual comparisons.
-   word_end=lim-((lim-3)&7)
-   k=3
-   while k<lim:
-    if k<word_end:
-     d=bytes.read_u64_le(s,local+k)^bytes.read_u64_le(s,pos+k)
-     if d!=0: { k+=ctz(d)>>3; break }
-     k+=8
-    elif s[local+k]==s[pos+k]: k++
-    else: break
-   if k>ml:
-    ml=k; dist=absolute-cand
-    if k==lim: break
-    end=bytes.read_u32_le(s,pos+ml-3)
-  v=prev[(cand+shift)&_WMASK] as uint; chain--
- (ml,dist)
-
 // One allocation holds the hash heads, circular links and at most one token per byte.
-_window(n,hs uint) vec.Vec<u32> uses alloc: vec.zeros<u32>(hs+_WSIZE+n)
+_window(n,hs uint,rs uint=_WSIZE) vec.Vec<u32> uses alloc: vec.zeros<u32>(hs+rs+n)
 
 pkg window(n uint) vec.Vec<u32> uses alloc: _window(n,_HSIZE)
 
@@ -106,137 +49,182 @@ pkg window(n uint) vec.Vec<u32> uses alloc: _window(n,_HSIZE)
 _head_count(n uint) uint: if n>=_STREAM_HSIZE+_WSIZE: _STREAM_HSIZE else: _HSIZE
 
 // `base` is the absolute input position represented by `s[0]`.
-// Keep absolute table positions and rebase by a window multiple before u32 refs approach wrap.
-_rebase(table []u32,hs uint,base_p *uint):
+// Rebase by a ring multiple before the absolute u32 references approach wrap.
+_rebase(table []u32,hs uint,base_p *uint,rs uint=_WSIZE):
  base=*base_p
  if base<_REBASE_AT: return
- delta=((base-_WSIZE)&~_WMASK)
- head=table[..hs]; prev=table[hs..hs+_WSIZE]
+ delta=(base-_WSIZE)&~(rs-1)
+ head=table[..hs];prev=table[hs..hs+rs]
  for i..hs:
   v=head[i] as uint
   head[i]=if v>delta: (v-delta) as u32 else: 0
- for i.._WSIZE:
+ for i..rs:
   v=prev[i] as uint
   prev[i]=if v>delta: (v-delta) as u32 else: 0
  *base_p=base-delta
 
+// Record each predecessor before advancing the bucket head. A lazy lookup
+// can then read the same head the online parser would see at the next byte.
+_parse_l1_scan<H>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint):
+ hs=H.size/4;pos=start;n=s.len;scan_from=if start>0: start-2 else: 0
+ scan_end=if n<3: 0 else: n-2
+ used=0;extra_bits=0;pending=0;pending_d=0
+ // Complete the scan even when the last match skips over the refill point.
+ while pos<n||scan_from<scan_end:
+  // The 64 KiB ring spans the 32 KiB history and the next 32 KiB.
+  stop=if pos+_WSIZE<scan_end: pos+_WSIZE else: scan_end
+  if scan_from<stop: gm.prescan<H,u32[_SCAN_SIZE]>(s,scan_from,stop,base,table)
+  scan_from=stop
+  // Leave the next complete triple available for the final lazy lookup.
+  parse_end=if stop<scan_end: stop-1 else: n
+  head=table[..hs];prev=table[hs..hs+_SCAN_SIZE];tokens=table[hs+_SCAN_SIZE..]
+  while pos<parse_end:
+   ml=pending;dist=pending_d;pending=0;pending_d=0
+   absolute=base+pos
+   if ml==0&&n-pos>=3:
+    key=gm.hash_key(s,pos);v=prev[absolute&(_SCAN_SIZE-1)] as uint;budget=_CHAIN_FAST
+    while v>0&&absolute+1-v<=_WSIZE&&budget>0&&s[v-1-base]!=s[pos]:
+     v=prev[(v-1)&(_SCAN_SIZE-1)] as uint;budget--
+    if v>0&&absolute+1-v<=_WSIZE&&budget>0:
+     lim=if n-pos>258: 258 else: n-pos
+     ml,dist=gm.best<H,u32[_SCAN_SIZE]>(s,base,pos,lim,v,0,key,head,prev,budget)
+   if 3<=ml<32&&n-pos>ml+2:
+    v=prev[(absolute+1)&(_SCAN_SIZE-1)] as uint
+    if v>0&&absolute+2-v<=_WSIZE:
+     lim=if n-pos>259: 258 else: n-pos-1
+     k,d=gm.best<H,u32[_SCAN_SIZE]>(s,base,pos+1,lim,v,ml+1,gm.hash_key(s,pos+1),head,prev,_CHAIN_FAST)
+     if d!=0&&(k>ml+1||d<=dist*4) {pending=k;pending_d=d;ml=0}
+   if ml>=3:
+    c=_len_code(ml);ds=_dist_code(dist)
+    tokens[used]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32
+    lf[c&511]++;df[ds&31]++;extra_bits+=(c>>14)+(ds>>18);pos+=ml
+   else:
+    b=s[pos] as uint;tokens[used]=b as u32;lf[b]++;pos++
+   used++
+ (used,extra_bits)
+
 // Tokens pack the literal or length code in nine bits, five extra length bits,
 // the distance code in five bits and up to thirteen extra distance bits.
 // `base` maps the rolling buffer origin to the absolute input stream.
-_block<H,B>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table []u32) (uint,uint,uint) uses alloc:
+_block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table []u32) (uint,uint,uint) uses alloc:
  chain_limit=if level<=1: _CHAIN_FAST elif level>=9: _CHAIN_BEST else: _CHAIN_MID
- blk_start=out.len; saved_bb=bb; saved_bn=bn
- lf uint[286]; df uint[30]; ll byte[286]; dl byte[30]; lc uint[286]; dc uint[30]
- hs=H.size/4; head=table[..hs]; tail=table[hs..]; prev=tail[.._WSIZE]
- tokens=tail[_WSIZE..]; used_tokens=0
- // Only the final two triples straddle the previous block boundary.
- pos=start; n=s.len; hist=if start>0: start-2 else: 0
- while hist<start&&hist+3<=n:
-  h=_hash<H>(s,hist); absolute=base+hist; prev[absolute&_WMASK]=head[h]; head[h]=(absolute+1) as u32; hist++
- lazy=chain_limit>=_CHAIN_MID
- pending=0; pending_d=0; extra_bits=0; collisions=0; literal_cutoff=start+128
- while pos<n:
-  ml=pending; dist=pending_d; pending=0; pending_d=0
-  if n-pos>=3:
-   absolute=base+pos; key=_hash_key(s,pos); h=_hash_slot<H>(key); v=head[h] as uint
-   if ml==0&&v>0&&absolute+1-v<=_WSIZE:
-    lim=if n-pos>258: 258 else: n-pos
-    budget=chain_limit
-    while v>0&&absolute+1-v<=_WSIZE&&budget>0&&s[v-1-base]!=s[pos]:
-     v=prev[(v-1)&_WMASK] as uint; budget--
-     if H.size==_HSIZE*4: collisions++
-    if v>0&&absolute+1-v<=_WSIZE&&budget>0: ml,dist=_best<H>(s,base,pos,lim,v,0,key,head,prev,budget)
-   // Start each symbol at one and estimate bit widths from the current token counts.
-   // Charge five bits for the distance symbol plus its actual extra bits.
-   if lazy&&3<=ml<=4&&dist>4:
-    scale=clz(used_tokens+lf.len)
-    first_two=clz(lf[s[pos] as uint]+1)+clz(lf[s[pos+1] as uint]+1)
-    cost=first_two+clz(lf[s[pos+2] as uint]+1)-3*scale
-    if ml==4: cost+=clz(lf[s[pos+3] as uint]+1)-scale
-    length_bits=clz(lf[254+ml]+1)-scale
-    distance_bits=62-clz(dist-1)
-    if cost<=length_bits+5+distance_bits: ml=0
-   prev[absolute&_WMASK]=head[h]; head[h]=(absolute+1) as u32
-  if B.size==0||ml>=3&&ml<32&&n-pos>ml+1:
-   deep=lazy&&(ml<8||(B.size>0||ml<32)&&n-pos>9&&bytes.read_u64_le(s,pos+1)==(s[pos+1] as uint)*0x0101010101010101)
-   // A smoothed frequency above 1/32 puts the leading literal within five bits.
-   if !deep&&chain_limit==_CHAIN_BEST&&(B.size>0||ml<32)&&lf[s[pos] as uint]>=(used_tokens+lf.len)>>5: deep=true
-   extra=if deep: 0 else: 1
-   if (B.size>0||ml>=3&&ml<32)&&n-pos>ml+1+extra:
-    key_next=_hash_key(s,pos+1); v=head[_hash_slot<H>(key_next)] as uint
-    if v>0&&base+pos+2-v<=_WSIZE:
-     look_chain=if !deep: _CHAIN_FAST elif chain_limit==_CHAIN_MID: _LOOK_MID else: chain_limit
-     lim=if n-pos>259: 258 else: n-pos-1
-     next_ml,next_d=_best<H>(s,base,pos+1,lim,v,ml+extra,key_next,head,prev,look_chain)
-     // A single extra byte rarely pays for both a literal and a much greater distance.
-     if next_d!=0&&(next_ml>ml+1||next_d<=dist*4):
-      // Reuse a winning deep search. Only a short probe needs another pass.
-      if deep||chain_limit==_CHAIN_FAST: { pending=next_ml; pending_d=next_d }
-      ml=0
-  if ml>=3:
-   c=_len_code(ml); lsym=c&511; ds=_dist_code(dist); dsym=ds&31
-   tokens[used_tokens]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32; used_tokens++
-   lf[lsym]++; df[dsym]++; extra_bits+=(c>>14)+(ds>>18)
-   end=pos+ml; p=pos+1
-   if p<end&&n-p>=3:
-    insert_key=_hash_key(s,p)
-    while p<end&&n-p>=3:
-     h=_hash_slot<H>(insert_key); absolute=base+p; prev[absolute&_WMASK]=head[h]; head[h]=(absolute+1) as u32; p++
-     if p<end&&n-p>=3: insert_key=(insert_key>>8)|((s[p+2] as uint)<<16)
-   pos=end
-   if B.size>0: literal_cutoff=pos+128
-  else:
-   b=s[pos] as uint; tokens[used_tokens]=b as u32; used_tokens++; lf[b]++
-   pos++
-   if B.size>0&&pos>=literal_cutoff&&pending==0:
-    // Continue emitting literals while the normal chain search would find no candidate.
-    while pos<n:
-     b=s[pos] as uint
-     if n-pos>=3:
-      h=_hash<H>(s,pos); absolute=base+pos; link=head[h] as uint; budget=chain_limit
-      while link>0&&absolute+1-link<=_WSIZE&&budget>0&&(s[link-1-base] as uint)!=b:
-       link=prev[(link-1)&_WMASK] as uint; budget--
-      if link>0&&absolute+1-link<=_WSIZE&&budget>0: break
-      prev[absolute&_WMASK]=head[h]; head[h]=(absolute+1) as u32
-     tokens[used_tokens]=b as u32; used_tokens++; lf[b]++; pos++
+ blk_start=out.len;saved_bb=bb;saved_bn=bn
+ lf uint[286];df uint[30];ll byte[286];dl byte[30];lc uint[286];dc uint[30]
+ hs=H.size/4;rs=R.size/4;n=s.len
+ used_tokens=0;extra_bits=0;collisions=0
+ if R.size==_WSIZE*4:
+  head=table[..hs];tail=table[hs..];prev=tail[.._WSIZE]
+  tokens=tail[_WSIZE..]
+  // Only the final two triples straddle the previous block boundary.
+  pos=start;hist=if start>0: start-2 else: 0
+  while hist<start&&hist+3<=n:
+   h=gm.hash<H>(s,hist);absolute=base+hist;prev[absolute&_WMASK]=head[h];head[h]=(absolute+1) as u32;hist++
+  lazy=chain_limit>=_CHAIN_MID
+  pending=0;pending_d=0;literal_cutoff=start+128
+  while pos<n:
+   ml=pending;dist=pending_d;pending=0;pending_d=0
+   if n-pos>=3:
+    absolute=base+pos;key=gm.hash_key(s,pos);h=gm.slot<H>(key);v=head[h] as uint
+    if ml==0&&v>0&&absolute+1-v<=_WSIZE:
+     lim=if n-pos>258: 258 else: n-pos
+     budget=chain_limit
+     while v>0&&absolute+1-v<=_WSIZE&&budget>0&&s[v-1-base]!=s[pos]:
+      v=prev[(v-1)&_WMASK] as uint;budget--
+      if H.size==_HSIZE*4: collisions++
+     if v>0&&absolute+1-v<=_WSIZE&&budget>0: ml,dist=gm.best<H,u32[_WSIZE]>(s,base,pos,lim,v,0,key,head,prev,budget)
+    // Start each symbol at one and estimate bit widths from the current token counts.
+    // Charge five bits for the distance symbol plus its actual extra bits.
+    if lazy&&3<=ml<=4&&dist>4:
+     scale=clz(used_tokens+lf.len)
+     first_two=clz(lf[s[pos] as uint]+1)+clz(lf[s[pos+1] as uint]+1)
+     cost=first_two+clz(lf[s[pos+2] as uint]+1)-3*scale
+     if ml==4: cost+=clz(lf[s[pos+3] as uint]+1)-scale
+     length_bits=clz(lf[254+ml]+1)-scale
+     distance_bits=62-clz(dist-1)
+     if cost<=length_bits+5+distance_bits: ml=0
+    prev[absolute&_WMASK]=head[h];head[h]=(absolute+1) as u32
+   if B.size==0||ml>=3&&ml<32&&n-pos>ml+1:
+    deep=lazy&&(ml<8||(B.size>0||ml<32)&&n-pos>9&&bytes.read_u64_le(s,pos+1)==(s[pos+1] as uint)*0x0101010101010101)
+    // A smoothed frequency above 1/32 puts the leading literal within five bits.
+    if !deep&&chain_limit==_CHAIN_BEST&&(B.size>0||ml<32)&&lf[s[pos] as uint]>=(used_tokens+lf.len)>>5: deep=true
+    extra=if deep: 0 else: 1
+    if (B.size>0||ml>=3&&ml<32)&&n-pos>ml+1+extra:
+     key_next=gm.hash_key(s,pos+1);v=head[gm.slot<H>(key_next)] as uint
+     if v>0&&base+pos+2-v<=_WSIZE:
+      look_chain=if !deep: _CHAIN_FAST elif chain_limit==_CHAIN_MID: _LOOK_MID else: chain_limit
+      lim=if n-pos>259: 258 else: n-pos-1
+      next_ml,next_d=gm.best<H,u32[_WSIZE]>(s,base,pos+1,lim,v,ml+extra,key_next,head,prev,look_chain)
+      // A single extra byte rarely pays for both a literal and a much greater distance.
+      if next_d!=0&&(next_ml>ml+1||next_d<=dist*4):
+       // Reuse a winning deep search. Only a short probe needs another pass.
+       if deep||chain_limit==_CHAIN_FAST {pending=next_ml;pending_d=next_d}
+       ml=0
+   if ml>=3:
+    c=_len_code(ml);lsym=c&511;ds=_dist_code(dist);dsym=ds&31
+    tokens[used_tokens]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32;used_tokens++
+    lf[lsym]++;df[dsym]++;extra_bits+=(c>>14)+(ds>>18)
+    end=pos+ml;p=pos+1
+    if p<end&&n-p>=3:
+     insert_key=gm.hash_key(s,p)
+     while p<end&&n-p>=3:
+      h=gm.slot<H>(insert_key);absolute=base+p;prev[absolute&_WMASK]=head[h];head[h]=(absolute+1) as u32;p++
+      if p<end&&n-p>=3: insert_key=(insert_key>>8)|((s[p+2] as uint)<<16)
+    pos=end
+    if B.size>0: literal_cutoff=pos+128
+   else:
+    b=s[pos] as uint;tokens[used_tokens]=b as u32;used_tokens++;lf[b]++
+    pos++
+    if B.size>0&&pos>=literal_cutoff&&pending==0:
+     // Continue emitting literals while the normal chain search would find no candidate.
+     while pos<n:
+      b=s[pos] as uint
+      if n-pos>=3:
+       h=gm.hash<H>(s,pos);absolute=base+pos;link=head[h] as uint;budget=chain_limit
+       while link>0&&absolute+1-link<=_WSIZE&&budget>0&&(s[link-1-base] as uint)!=b:
+        link=prev[(link-1)&_WMASK] as uint;budget--
+       if link>0&&absolute+1-link<=_WSIZE&&budget>0: break
+       prev[absolute&_WMASK]=head[h];head[h]=(absolute+1) as u32
+      tokens[used_tokens]=b as u32;used_tokens++;lf[b]++;pos++
+ else: used_tokens,extra_bits=_parse_l1_scan<H>(s,start,base,table,lf[..],df[..])
+ tokens=table[hs+rs..]
  lf[256]++
  has_dist=false
  for i..30: if df[i]>0: has_dist=true
  if !has_dist: df[0]=1
  if !ht.build_codes(lf[..],ll[..],15)||!ht.build_codes(df[..],dl[..],15): return (saved_bb,saved_bn,collisions)
- hlit=286; while hlit>257&&ll[hlit-1]==0: hlit--
- hdist=30; while hdist>1&&dl[hdist-1]==0: hdist--
+ hlit=286;while hlit>257&&ll[hlit-1]==0: hlit--
+ hdist=30;while hdist>1&&dl[hdist-1]==0: hdist--
  use seq=vec.with_cap<byte>(hlit+hdist)
  for i..hlit: seq.push(ll[i])
  for i..hdist: seq.push(dl[i])
- cf uint[19]; cl byte[19]; cc uint[19]; use run=vec.with_cap<uint>(seq.len)
+ cf uint[19];cl byte[19];cc uint[19];use run=vec.with_cap<uint>(seq.len)
  i=0
  while i<seq.len:
-  val=seq[i] as uint; end=i+1
+  val=seq[i] as uint;end=i+1
   while end<seq.len&&seq[end]==seq[i]: end++
   count=end-i
   if val==0:
    left=count
    while left>=11:
     take=if left>138: 138 else: left
-    run.push(18|((take-11)<<8)|(7<<16)); cf[18]++; left-=take
+    run.push(18|((take-11)<<8)|(7<<16));cf[18]++;left-=take
    if left>=3:
     take=if left>10: 10 else: left
-    run.push(17|((take-3)<<8)|(3<<16)); cf[17]++; left-=take
-   for _..left: { run.push(0); cf[0]++ }
+    run.push(17|((take-3)<<8)|(3<<16));cf[17]++;left-=take
+   for _..left {run.push(0);cf[0]++}
   else:
-   run.push(val); cf[val]++; left=count-1
+   run.push(val);cf[val]++;left=count-1
    while left>=3:
     take=if left>6: 6 else: left
-    run.push(16|((take-3)<<8)|(2<<16)); cf[16]++; left-=take
-   for _..left: { run.push(val); cf[val]++ }
+    run.push(16|((take-3)<<8)|(2<<16));cf[16]++;left-=take
+   for _..left {run.push(val);cf[val]++}
   i=end
  if !ht.build_codes(cf[..],cl[..],7)||!ht.assign_codes(ll[..],lc[..],15)||!ht.assign_codes(dl[..],dc[..],15)||!ht.assign_codes(cl[..],cc[..],7): return (saved_bb,saved_bn,collisions)
- hclen=19; while hclen>4&&cl[_ORDER[hclen-1] as uint]==0: hclen--
- _put(out,&bb,&bn,bfinal|4,3); _put(out,&bb,&bn,hlit-257,5); _put(out,&bb,&bn,hdist-1,5); _put(out,&bb,&bn,hclen-4,4)
+ hclen=19;while hclen>4&&cl[_ORDER[hclen-1] as uint]==0: hclen--
+ _put(out,&bb,&bn,bfinal|4,3);_put(out,&bb,&bn,hlit-257,5);_put(out,&bb,&bn,hdist-1,5);_put(out,&bb,&bn,hclen-4,4)
  for i..hclen: _put(out,&bb,&bn,cl[_ORDER[i] as uint] as uint,3)
  for r in run[..]:
-  sym=r&255; eb=(r>>16)&255; extra=(r>>8)&255
+  sym=r&255;eb=(r>>16)&255;extra=(r>>8)&255
   _put(out,&bb,&bn,cc[sym],cl[sym] as uint)
   if eb>0: _put(out,&bb,&bn,extra,eb)
  // Count the payload before writing it. A literal-only block has a dummy distance tree.
@@ -247,29 +235,29 @@ _block<H,B>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table []u
  align=(8-((saved_bn+3)&7))&7
  stored_bits=3+align+32+(n-start)*8
  if dyn_bits>=stored_bits:
-  out.truncate(blk_start); bb=saved_bb; bn=saved_bn
+  out.truncate(blk_start);bb=saved_bb;bn=saved_bn
   _put(out,&bb,&bn,bfinal,3)
-  if bn>0: { out.push_byte(bb as byte); bb=0; bn=0 }
-  size=n-start; out.push_byte(size as byte); out.push_byte((size>>8) as byte)
-  inv=size^0xffff; out.push_byte(inv as byte); out.push_byte((inv>>8) as byte)
+  if bn>0 {out.push_byte(bb as byte);bb=0;bn=0}
+  size=n-start;out.push_byte(size as byte);out.push_byte((size>>8) as byte)
+  inv=size^0xffff;out.push_byte(inv as byte);out.push_byte((inv>>8) as byte)
   out.push(s[start..])
   return (bb,bn,collisions)
  // Reserve one word beyond the logical byte threshold for the flush.
- wbuf byte[4104]; wp=0
+ wbuf byte[4104];wp=0
  // A token adds at most 48 bits to the 15 bits carried between flushes.
  for raw_t in tokens[..used_tokens]:
-  t=raw_t as uint; ls=t&511
-  bb|=lc[ls]<<bn; bn+=ll[ls] as uint
+  t=raw_t as uint;ls=t&511
+  bb|=lc[ls]<<bn;bn+=ll[ls] as uint
   if ls>256:
    bb|=((t>>9)&31)<<bn
    if 265<=ls<285: bn+=(ls-261)>>2
-   ds=(t>>14)&31; bb|=dc[ds]<<bn; bn+=dl[ds] as uint
+   ds=(t>>14)&31;bb|=dc[ds]<<bn;bn+=dl[ds] as uint
    bb|=(t>>19)<<bn
    if ds>=4: bn+=(ds>>1)-1
   if bn>=16:
    bytes.write_u64_le(wbuf[..],wp,bb)
-   complete=bn>>3; wp+=complete; bb>>=complete*8; bn&=7
-   if wp>=4096: { out.push(wbuf[..wp] as str); wp=0 }
+   complete=bn>>3;wp+=complete;bb>>=complete*8;bn&=7
+   if wp>=4096 {out.push(wbuf[..wp] as str);wp=0}
  if wp>0: out.push(wbuf[..wp] as str)
  _put(out,&bb,&bn,lc[256],ll[256] as uint)
  if bfinal!=0: _finish(out,bb,bn)
@@ -278,168 +266,225 @@ _block<H,B>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table []u
 /// Writes one dynamic-Huffman block and preserves the pending bit state.
 pkg block_into(s str,out *str.Buf,bfinal,bb,bn,level uint) (uint,uint) uses alloc:
  use table=_window(s.len,_HSIZE)
- bits,width,_=_block<u32[_HSIZE],byte[0]>(s,0,out,bfinal,bb,bn,level,0,table[..])
+ bits,width,_=_block<u32[_HSIZE],byte[0],u32[_WSIZE]>(s,0,out,bfinal,bb,bn,level,0,table[..])
  (bits,width)
 
 // Rebuild live links in stream order. The next block inserts the two straddling triples.
-_grow_window(s str,base uint,old *vec.Vec<u32>) uses alloc:
+_grow_window(s str,base uint,old *vec.Vec<u32>,prescan bool=false) uses alloc:
  old.close()
- table=_window(_CHUNK,_STREAM_HSIZE)
+ rs=if prescan: _SCAN_SIZE else: _WSIZE
+ table=_window(_CHUNK,_STREAM_HSIZE,rs)
  start=s.len-_WSIZE
  for i.._WSIZE-2:
-  pos=start+i; h=_hash<u32[_STREAM_HSIZE]>(s,pos); absolute=base+pos
-  table[_STREAM_HSIZE+(absolute&_WMASK)]=table[h]; table[h]=(absolute+1) as u32
+  pos=start+i;h=gm.hash<u32[_STREAM_HSIZE]>(s,pos);absolute=base+pos
+  table[_STREAM_HSIZE+(absolute&(rs-1))]=table[h];table[h]=(absolute+1) as u32
  *old=table
 
 /// Writes a dynamic block for new bytes after an in-window history prefix.
 pkg history_block_into(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table *vec.Vec<u32>,base_p *uint) (uint,uint) uses alloc:
- hs=_head_count(table.len); _rebase(table[..],hs,base_p)
+ hs=_head_count(table.len);rs=if table.len==_STREAM_HSIZE+_SCAN_SIZE+_CHUNK: _SCAN_SIZE else: _WSIZE
+ _rebase(table[..],hs,base_p,rs)
  // Specialize hash slots for the two table lengths before entering the block loop.
  collisions=0
  if hs==_STREAM_HSIZE:
-  if 1<level<9: bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[1]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
-  else: bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[0]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
- else: bb,bn,collisions=_block<u32[_HSIZE],byte[0]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
+  if rs==_SCAN_SIZE:
+   bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[0],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
+  elif 1<level<9: bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[1],u32[_WSIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
+  else: bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[0],u32[_WSIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
+ else: bb,bn,collisions=_block<u32[_HSIZE],byte[0],u32[_WSIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
  if bfinal==0:
   // Grow once when recent queries traverse at least one false link per eight input bytes.
-  if hs==_HSIZE&&collisions>=_CHUNK/8: _grow_window(s,*base_p,table)
+  if hs==_HSIZE&&collisions>=_CHUNK/8: _grow_window(s,*base_p,table,level<=1)
   *base_p+=s.len-_WSIZE
  (bb,bn)
 
 /// Appends dynamic Huffman or stored blocks using the level 1, 6, or 9 chain profile.
 deflate_level_into(s str,out *str.Buf,level uint) uses alloc:
- n = s.len
- if n <= _CHUNK:
-  _ = block_into(s, out, 1, 0, 0, level)
+ n=s.len
+ if n <=_CHUNK:
+  _=block_into(s,out,1,0,0,level)
   return
  // Borrow the previous window from the source and keep the streaming hash table.
- use table = window(_CHUNK)
- pos = 0
- base = 0
- bb = 0
- bn = 0
+ use table=window(_CHUNK)
+ pos=0
+ base=0
+ bb=0
+ bn=0
  while pos < n:
-  first = if pos == 0: 0 else: pos - _WSIZE
-  end = if n - pos > _CHUNK: pos + _CHUNK else: n
-  final = if end == n: 1 else: 0
-  bb, bn = history_block_into(s[first..end], pos - first, out, final, bb, bn, level, &table, &base)
-  pos = end
+  first=if pos==0: 0 else: pos - _WSIZE
+  end=if n - pos > _CHUNK: pos+_CHUNK else: n
+  final=if end==n: 1 else: 0
+  bb,bn=history_block_into(s[first..end],pos - first,out,final,bb,bn,level,&table,&base)
+  pos=end
 
 deflate_into(s str,out *str.Buf) uses alloc: deflate_level_into(s,out,6)
 
 deflate(s str) str.Buf uses alloc:
- out=str.buf_new(); deflate_into(s,&out); out
+ out=str.buf_new();deflate_into(s,&out);out
 
 deflate_level(s str,level uint) str.Buf uses alloc:
- out=str.buf_new(); deflate_level_into(s,&out,level); out
+ out=str.buf_new();deflate_level_into(s,&out,level);out
 
 test "length-limited canonical Huffman code construction":
- freq uint[286]; lens byte[286]; codes uint[286]
+ freq uint[286];lens byte[286];codes uint[286]
  for i..286: freq[i]=1
- freq[0]=0; freq[1]=0; freq[256]=100000
+ freq[0]=0;freq[1]=0;freq[256]=100000
  assert(ht.build_codes(freq[..],lens[..],15)&&ht.assign_codes(lens[..],codes[..],15))
- max=0; used=0
+ max=0;used=0
  for i..286:
-  if lens[i]>0: { assert(lens[i]<=15); max=max if max>lens[i]: max else: lens[i]; used++ }
+  if lens[i]>0 {assert(lens[i]<=15);max=max if max>lens[i]: max else: lens[i];used++}
  assert(used==284&&max<=15&&lens[256]<=2)
- skew uint[286]; short_lens byte[286]; a=1; b=1
- for i..24: { skew[i]=a; next=a+b; a=b; b=next }
+ skew uint[286];short_lens byte[286];a=1;b=1
+ for i..24 {skew[i]=a;next=a+b;a=b;b=next}
  assert(ht.build_codes(skew[..],short_lens[..],15))
- kraft=0; deep=0
+ kraft=0;deep=0
  for i..24:
-  bits=short_lens[i] as uint; assert(bits>0&&bits<=15)
-  kraft+=1<<(15-bits); if bits>deep: deep=bits
+  bits=short_lens[i] as uint;assert(bits>0&&bits<=15)
+  kraft+=1<<(15-bits);if bits>deep: deep=bits
  assert(kraft==(1<<15)&&deep==15)
 
 test "RFC 1951 maps lengths 257 and 258 to symbols 284 and 285":
- code257=_len_code(257); code258=_len_code(258)
+ code257=_len_code(257);code258=_len_code(258)
  assert((code257&511)==284&&((code257>>9)&31)==30&&((code257>>14)&255)==5)
  assert((code258&511)==285&&((code258>>9)&31)==0&&((code258>>14)&255)==0)
 
 test "full-window suffix lookup finds runs hidden by repeated prefixes":
- use pad=str.repeat("A",_WSIZE-6); use raw=str.buf_from("AAABCD")
- raw.push(pad.as_str()); raw.push("AAABCD")
- s=raw.as_str(); use head=vec.zeros<u32>(_HSIZE); use prev=vec.zeros<u32>(_WSIZE)
+ use pad=str.repeat("A",_WSIZE-6);use raw=str.buf_from("AAABCD")
+ raw.push(pad.as_str());raw.push("AAABCD")
+ s=raw.as_str();use head=vec.zeros<u32>(_HSIZE);use prev=vec.zeros<u32>(_WSIZE)
  for i.._WSIZE:
-  h=_hash<u32[_HSIZE]>(s,i); prev[i]=head[h]; head[h]=(i+1) as u32
+  h=gm.hash<u32[_HSIZE]>(s,i);prev[i]=head[h];head[h]=(i+1) as u32
  for chain in [_CHAIN_MID,_CHAIN_BEST]:
-  key=_hash_key(s,_WSIZE)
-  ml,dist=_best<u32[_HSIZE]>(s,0,_WSIZE,6,head[_hash_slot<u32[_HSIZE]>(key)] as uint,0,key,head[..],prev[..],chain)
+  key=gm.hash_key(s,_WSIZE)
+  ml,dist=gm.best<u32[_HSIZE],u32[_WSIZE]>(s,0,_WSIZE,6,head[gm.slot<u32[_HSIZE]>(key)] as uint,0,key,head[..],prev[..],chain)
   assert(ml==6&&dist==_WSIZE)
 
 test "gzip match length covers each byte around word boundaries":
- use heads = vec.zeros<u32>(_HSIZE)
- use links = vec.zeros<u32>(_WSIZE)
- use raw = str.buf_new()
- head = heads.as_slice()
- prev = links.as_slice()
- for limit in [3, 4, 9, 10, 11, 12, 18, 19, 20, 57, 257, 258]:
-  for mismatch in 3..limit + 1:
+ use heads=vec.zeros<u32>(_HSIZE)
+ use links=vec.zeros<u32>(_WSIZE)
+ use raw=str.buf_new()
+ head=heads.as_slice()
+ prev=links.as_slice()
+ for limit in [3,4,9,10,11,12,18,19,20,57,257,258]:
+  for mismatch in 3..limit+1:
    raw.clear()
-   for i..limit: raw.push_byte((65 + 29 * i) as byte)
+   for i..limit: raw.push_byte((65+29 * i) as byte)
    for i..limit:
-    b = (65 + 29 * i) as byte
-    raw.push_byte(if i == mismatch: b ^ 128 else: b)
-   s = raw.as_str()
-   key = _hash_key(s, limit)
-   ml, dist = _best<u32[_HSIZE]>(s, 0, limit, limit, 1, 0, key, head, prev, _CHAIN_FAST)
-   assert(ml == mismatch && dist == limit)
-   if mismatch > 3 && mismatch < limit:
-    ml, dist = _best<u32[_HSIZE]>(s, 0, limit, limit, 1, mismatch, key, head, prev, _CHAIN_FAST)
-    assert(ml == mismatch && dist == 0)
+    b=(65+29 * i) as byte
+    raw.push_byte(if i==mismatch: b^128 else: b)
+   s=raw.as_str()
+   key=gm.hash_key(s,limit)
+   ml,dist=gm.best<u32[_HSIZE],u32[_WSIZE]>(s,0,limit,limit,1,0,key,head,prev,_CHAIN_FAST)
+   assert(ml==mismatch&&dist==limit)
+   if mismatch > 3&&mismatch < limit:
+    ml,dist=gm.best<u32[_HSIZE],u32[_WSIZE]>(s,0,limit,limit,1,mismatch,key,head,prev,_CHAIN_FAST)
+    assert(ml==mismatch&&dist==0)
 
 test "gzip rare position rebase keeps active and stale hash references valid":
- use raw=str.repeat("C",_WSIZE+6); s=raw.as_str(); use table=_window(_CHUNK,_STREAM_HSIZE)
+ use raw=str.repeat("C",_WSIZE+6);s=raw.as_str();use table=_window(_CHUNK,_STREAM_HSIZE)
  hs=_head_count(table.len)
- base=_REBASE_AT+_WSIZE+5; old_base=base; delta=(base-_WSIZE)&~_WMASK
- key=_hash_key(s,_WSIZE); h=_hash_slot<u32[_STREAM_HSIZE]>(key); stale=hs-1
+ base=_REBASE_AT+_WSIZE+5;old_base=base;delta=(base-_WSIZE)&~_WMASK
+ key=gm.hash_key(s,_WSIZE);h=gm.slot<u32[_STREAM_HSIZE]>(key);stale=hs-1
  assert(hs==_STREAM_HSIZE&&h>=_HSIZE&&h<stale)
- table[h]=(base+1) as u32; table[stale]=delta as u32; table[hs+_WSIZE-1]=delta as u32
+ table[h]=(base+1) as u32;table[stale]=delta as u32;table[hs+_WSIZE-1]=delta as u32
  _rebase(table[..],hs,&base)
- head=table[..hs]; prev=table[hs..hs+_WSIZE]
+ head=table[..hs];prev=table[hs..hs+_WSIZE]
  assert(base==old_base-delta&&(base&_WMASK)==(old_base&_WMASK))
  assert(head[h]==(base+1) as u32&&head[stale]==0&&prev[_WSIZE-1]==0)
- ml,dist=_best<u32[_STREAM_HSIZE]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
+ ml,dist=gm.best<u32[_STREAM_HSIZE],u32[_WSIZE]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
  assert(ml==6&&dist==_WSIZE)
 
 test "gzip rebase keeps a live hash-chain link searchable":
- use fill=str.repeat("A",_WSIZE-6); use raw=str.buf_from("AAAAAB")
- raw.push(fill.as_str()); raw.push("AAAAAB"); s=raw.as_str(); use table=window(0)
- base=_REBASE_AT+_WSIZE+5; delta=(base-_WSIZE)&~_WMASK; candidate=base+1
+ use fill=str.repeat("A",_WSIZE-6);use raw=str.buf_from("AAAAAB")
+ raw.push(fill.as_str());raw.push("AAAAAB");s=raw.as_str();use table=window(0)
+ base=_REBASE_AT+_WSIZE+5;delta=(base-_WSIZE)&~_WMASK;candidate=base+1
  hs=_head_count(table.len)
- key=_hash_key(s,_WSIZE); h=_hash_slot<u32[_HSIZE]>(key)
+ key=gm.hash_key(s,_WSIZE);h=gm.slot<u32[_HSIZE]>(key)
  assert(hs==_HSIZE)
  table[h]=(candidate+1) as u32
  table[hs+(candidate&_WMASK)]=(base+1) as u32
  _rebase(table[..],hs,&base)
- head=table[..hs]; prev=table[hs..hs+_WSIZE]
+ head=table[..hs];prev=table[hs..hs+_WSIZE]
  assert(head[h]==(base+2) as u32&&prev[candidate&_WMASK]==(base+1) as u32)
- ml,dist=_best<u32[_HSIZE]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
+ ml,dist=gm.best<u32[_HSIZE],u32[_WSIZE]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
+ assert(ml==6&&dist==_WSIZE)
+
+test "gzip scan ring rebase keeps upper links at their existing slots":
+ use fill=str.repeat("A",_WSIZE - 6)
+ use raw=str.buf_from("AAAAAB")
+ raw.push(fill.as_str())
+ raw.push("AAAAAB")
+ s=raw.as_str()
+ use table=_window(0,_STREAM_HSIZE,_SCAN_SIZE)
+ base=_REBASE_AT+_SCAN_SIZE+_WSIZE - 2
+ old_base=base
+ candidate=base+2
+ slot=candidate & (_SCAN_SIZE - 1)
+ h=gm.hash<u32[_STREAM_HSIZE]>(s,_WSIZE)
+ assert(slot>=_WSIZE)
+ table[h]=(candidate+1) as u32
+ table[_STREAM_HSIZE+slot]=(base+1) as u32
+ table[_STREAM_HSIZE+slot+1]=_REBASE_AT as u32
+ _rebase(table[..],_STREAM_HSIZE,&base,_SCAN_SIZE)
+ tail=table[_STREAM_HSIZE..]
+ assert(base==_SCAN_SIZE+_WSIZE - 2&&(base & (_SCAN_SIZE - 1))==(old_base & (_SCAN_SIZE - 1)))
+ assert(table[h]==(base+3) as u32&&tail[slot]==(base+1) as u32&&tail[slot+1]==0)
+ key=gm.hash_key(s,_WSIZE)
+ ml,dist=gm.best<u32[_STREAM_HSIZE],u32[_SCAN_SIZE]>(s,base,_WSIZE,6,
+  table[h] as uint,0,key,table[.._STREAM_HSIZE],tail,_CHAIN_FAST)
  assert(ml==6&&dist==_WSIZE)
 
 test "gzip table growth rebuilds a live upper-bucket chain across ring wrap":
- use pad=str.repeat("A",_WSIZE-6); use raw=str.buf_from("CCCCAB")
- raw.push(pad.as_str()); raw.push("CCCCAB")
- s=raw.as_str(); base=_WSIZE+997; use table=window(_CHUNK)
+ use pad=str.repeat("A",_WSIZE-6);use raw=str.buf_from("CCCCAB")
+ raw.push(pad.as_str());raw.push("CCCCAB")
+ s=raw.as_str();base=_WSIZE+997;use table=window(_CHUNK)
  assert(_head_count(table.len)==_HSIZE)
  _grow_window(s[.._WSIZE],base,&table)
- hs=_head_count(table.len); key=_hash_key(s,_WSIZE); h=_hash_slot<u32[_STREAM_HSIZE]>(key)
+ hs=_head_count(table.len);key=gm.hash_key(s,_WSIZE);h=gm.slot<u32[_STREAM_HSIZE]>(key)
  assert(hs==_STREAM_HSIZE&&h>=_HSIZE)
- head=table[..hs]; prev=table[hs..hs+_WSIZE]
+ head=table[..hs];prev=table[hs..hs+_WSIZE]
  assert(head[h]==(base+2) as u32&&prev[(base+1)&_WMASK]==(base+1) as u32)
- ml,dist=_best<u32[_STREAM_HSIZE]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
+ ml,dist=gm.best<u32[_STREAM_HSIZE],u32[_WSIZE]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
  assert(ml==6&&dist==_WSIZE)
 
 test "gzip table growth follows collisions only before the final block":
- use noisy=str.buf_with_cap(_CHUNK); x=0x9e3779b97f4a7c15
- for _.._CHUNK: { x^=x<<13; x^=x>>7; x^=x<<17; noisy.push_byte(x as byte) }
- use quiet=str.repeat("A",_CHUNK); use out=str.buf_new()
- for mode..3:
-  use table=window(_CHUNK); base=0
+ use noisy=str.buf_with_cap(_CHUNK);x=0x9e3779b97f4a7c15
+ for _.._CHUNK {x^=x<<13;x^=x>>7;x^=x<<17;noisy.push_byte(x as byte)}
+ use quiet=str.repeat("A",_CHUNK);use out=str.buf_new()
+ for mode..4:
+  use table=window(_CHUNK);base=0
   data=if mode==2: quiet.as_str() else: noisy.as_str()
   last=if mode==1: 1 else: 0
-  _=history_block_into(data,0,&out,last,0,0,1,&table,&base)
-  heads=if mode==0: _STREAM_HSIZE else: _HSIZE
-  assert(table.len==heads+_WSIZE+_CHUNK)
+  level=if mode==3: 6 else: 1
+  _=history_block_into(data,0,&out,last,0,0,level,&table,&base)
+  heads=if mode==0||mode==3: _STREAM_HSIZE else: _HSIZE
+  ring=if mode==0: _SCAN_SIZE else: _WSIZE
+  assert(table.len==heads+ring+_CHUNK)
   assert(base==(if last==0: _CHUNK-_WSIZE else: 0))
   out.clear()
+
+test "gzip level-one refill retains exact window-distance matches":
+ use first=str.buf_with_cap(_CHUNK)
+ x=0x9e3779b97f4a7c15
+ for _.._CHUNK {x^=x <<13;x^=x>>7;x^=x <<17;first.push_byte(x as byte)}
+ base=_CHUNK - _WSIZE
+ history=first.as_str()[base..]
+ marker=history[..128]
+ use raw=str.buf_from(history)
+ raw.push(marker)
+ for i.._WSIZE - 128:
+  x^=x <<13;x^=x>>7;x^=x <<17
+  // A nearer matching triple with a fourth-byte mismatch forces link traversal.
+  b=if 32608 <=i < 32611: marker[i - 32608] elif i==32611: marker[3]^1 else: x as byte
+  raw.push_byte(b)
+ raw.push(marker)
+ for _.._CHUNK - _WSIZE - 128 {x^=x <<13;x^=x>>7;x^=x <<17;raw.push_byte(x as byte)}
+ use table=window(_CHUNK)
+ _grow_window(history,base,&table,true)
+ lf uint[286];df uint[30]
+ count,_=_parse_l1_scan<u32[_STREAM_HSIZE]>(raw.as_str(),_WSIZE,base,table[..],lf[..],df[..])
+ target=((_len_code(marker.len) & 0x3fff)|((_dist_code(_WSIZE) & 0x3ffff) <<14)) as u32
+ matches=0
+ for token in table[_STREAM_HSIZE+_SCAN_SIZE.._STREAM_HSIZE+_SCAN_SIZE+count]:
+  if token==target: matches++
+ assert(matches==2)
