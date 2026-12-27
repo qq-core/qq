@@ -193,9 +193,34 @@ def check_nfc(args):
 """)
 
 
+def clusters(ucd):
+    for line in ucd.read("auxiliary/GraphemeBreakTest.txt").decode().splitlines():
+        fields = line.partition("#")[0].split()
+        if not fields:
+            continue
+        text, ends = bytearray(), bytearray()
+        for cp, boundary in zip(fields[1::2], fields[2::2]):
+            text.extend(sequence(cp))
+            if boundary == "÷":
+                ends.append(len(text))
+        yield text, ends
+
+
+def check_graphemes(args):
+    check_vectors(args, "Extended grapheme breaks", clusters(args.ucd), """matches(s,ends str) bool!badutf8:
+ i=0
+ for end in ends:
+  start=i
+  part=u.next_grapheme(s,&i)? else return false
+  if i!=end||part!=s[start..i]: return false
+ i==s.len&&u.next_grapheme(s,&i)?==none&&i==s.len
+""")
+
+
 if __name__ == "__main__":
     args = arguments(__doc__, verify=True)
     check_properties(args)
     check_case(args)
     check_fold(args)
     check_nfc(args)
+    check_graphemes(args)

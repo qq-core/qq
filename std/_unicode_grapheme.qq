@@ -1,0 +1,71 @@
+// UAX #29 extended grapheme clusters. The low nibble is Grapheme_Cluster_Break,
+// the next two bits are Indic_Conjunct_Break and bit 6 is Extended_Pictographic.
+import std/unicode
+import std/_unicode_breaks as g
+
+_join(a,right,indic uint,pict,odd bool) bool:
+ b=right&15
+ // GB3 to GB5 take precedence over marks and prepends.
+ if a==g.CR&&b==g.LF: return true
+ if g.CR<=a<=g.CONTROL||g.CR<=b<=g.CONTROL: return false
+ if a==g.L&&b in g.L,g.V,g.LV,g.LVT: return true
+ if a in g.LV,g.V&&b in g.V,g.T: return true
+ if a in g.LVT,g.T&&b==g.T: return true
+ if b in g.EXTEND,g.ZWJ,g.SPACINGMARK||a==g.PREPEND: return true
+ if indic==g.INC_LINKER&&(right&48)==g.INC_CONSONANT: return true
+ if pict&&a==g.ZWJ&&(right&g.PICTOGRAPH)!=0: return true
+ odd&&b==g.REGIONAL_INDICATOR
+
+_end(s str,i,first uint) uint:
+ left=g.lookup(first)
+ pict=false;odd=false;indic=0
+ while i<s.len:
+  j=i
+  // Leave a malformed lookahead at the start of the next call.
+  cp=(unicode.next(s,&j) !badutf8: break) ??0
+  right=g.lookup(cp)
+  a=left&15
+  odd=a==g.REGIONAL_INDICATOR&&!odd
+  link=left&48
+  if link==g.INC_CONSONANT: indic=link
+  elif link==g.INC_LINKER&&indic!=0: indic=link
+  elif link!=g.INC_EXTEND: indic=0
+  if !_join(a,right,indic,pict,odd): break
+  // GB11 needs a pictograph followed by zero or more Extend scalars before the ZWJ.
+  pict=(left&g.PICTOGRAPH)!=0||a==g.EXTEND&&pict
+  left=right
+  i=j
+ i
+
+pkg next_grapheme(s str,pos *uint) ?str!badutf8:
+ start=*pos
+ i=start
+ // The only adjacent ASCII scalars in one cluster are CR and LF.
+ if i<s.len&&s.len-i>=2&&(s[i]|s[i+1])<128:
+  i++
+  if s[start]=='\r'&&s[i]=='\n': i++
+ else:
+  first=unicode.next(s,&i)? else return none
+  if i<s.len: i=_end(s,i,first)
+ *pos=i
+ s[start..i]
+
+test "grapheme context resets at boundaries and inside emoji and Indic sequences":
+ s="Á\r\ń각각ᆨ🇦🇧🇨👩🏾‍🚀👩‍🏾🚀क्‍षक्‌ष\xd8\x80का\x00"
+ parts=[
+  "Á","\r\n","́","각","각ᆨ","🇦🇧","🇨","👩🏾‍🚀","👩‍🏾","🚀",
+  "क्‍ष","क्‌","ष","\xd8\x80का","\x00"
+ ]
+ i=0
+ for expected in parts:
+  assert((next_grapheme(s,&i)? ??"")==expected)
+ assert(i==s.len&&next_grapheme(s,&i)?==none)
+
+test "graphemes leave malformed UTF-8 at the next unread byte":
+ s="é\xe2\x82"
+ i=0
+ assert((next_grapheme(s,&i)? ??"")=="é"&&i==3)
+ for bad in [i,2,s.len+1]:
+  i=bad
+  _=next_grapheme(s,&i) !badutf8 {assert(i==bad);continue}
+  assert(false)

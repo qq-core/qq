@@ -6,6 +6,7 @@ import std/_unicode_props as props
 import std/_unicode_case_data as casing
 import std/_unicode_case as cases
 import std/_unicode_nfc as norm
+import std/_unicode_grapheme as clusters
 
 /// The 30 Unicode 17.0 General_Category values. Ll means lowercase letter and Nd means decimal digit.
 enum Category:
@@ -146,6 +147,10 @@ next(s str,pos *uint) ?uint!badutf8:
  0x10000<=cp<=0x10ffff else badutf8
  *pos=i+4
  cp
+
+/// Read one Unicode 17.0 extended grapheme cluster (UAX #29) as a borrowed UTF-8 slice.
+/// Start at 0 or a previous end. A malformed byte ends the preceding cluster and fails on the next call.
+next_grapheme(s str,pos *uint) ?str!badutf8: clusters.next_grapheme(s,pos)?
 
 // A continuation byte belongs to the preceding scalar only if that scalar decodes and covers it.
 _bounds(s str,i uint) (uint,uint):
