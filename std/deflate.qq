@@ -12,7 +12,7 @@ import std/vec
 const _WINDOW=32768
 // The longest dynamic header fits in 3+14+19*3+316*14 bits, even with a partial first byte.
 const _CARRY=1024
-enum _Phase: header,body,trailer,done
+enum _Phase: header,body,trailer,done,message
 
 /// Invalid or truncated input, cumulative output limit, Adler-32 mismatch or a preset dictionary.
 type InflateErr=baddeflate|bomb|crc|dictionary
@@ -43,7 +43,7 @@ _Reader._drain(s str,p *uint,lit,dist *gzip.HT,dst *str.Buf) uint uses alloc:
   start=history.len
   state=blocks
   end=frame.end_limit(start,limit-total)
-  rc=gzip.inflate_chunk(s,p,&history,end,lit,dist,&state,true,false)
+  rc=gzip.inflate_chunk(s,p,&history,end,lit,dist,&state,true,false,phase==_Phase.message)
   blocks=state
   if rc!=frame.OK&&rc!=frame.MORE: return rc
   if history.len>start:
@@ -51,6 +51,7 @@ _Reader._drain(s str,p *uint,lit,dist *gzip.HT,dst *str.Buf) uint uses alloc:
    if !raw: sum=zlib.adler32(part,sum)
    dst.push(part);total+=part.len
   if rc==frame.OK:
+   if phase==_Phase.message: continue
    phase=if raw: _Phase.done else: _Phase.trailer
    return frame.OK
   if history.len<frame.DRAIN: return frame.MORE
@@ -84,7 +85,7 @@ _Reader.read(s str,dst *str.Buf) uint!InflateErr uses alloc:
    blocks=gzip.blocks(256<<(s[0]>>4))
    sum=1;p=2
   phase=_Phase.body
- if phase==_Phase.body:
+ if phase==_Phase.body||phase==_Phase.message:
   rc=_body(s,&p,dst)
   if rc==frame.MORE: return p
   if rc==frame.BOMB: fail bomb
@@ -98,9 +99,21 @@ _Reader.read(s str,dst *str.Buf) uint!InflateErr uses alloc:
 
 /// Appends decoded bytes to dst. Drain dst between calls if needed. A sync flush keeps the history.
 /// On error, this call appends nothing. Close the inflater and discard earlier unverified bytes.
-Inflater.write(s str,dst *str.Buf)!InflateErr uses alloc:
+Inflater.write(s str,dst *str.Buf)!InflateErr uses alloc: _write(s,dst,false,false)?
+
+/// Decodes a raw RFC 7692 payload without its four-byte suffix. Set fin=false on all but the last fragment.
+/// History and the output budget span messages. Call reset_budget after a verified message for a per-message limit.
+/// Once in message mode, write and finish fail. Use close after the last message. Errors append nothing.
+Inflater.write_message(s str,dst *str.Buf,fin bool=true)!baddeflate|bomb uses alloc:
+ _write(s,dst,true,fin) !bomb: fail bomb !_: fail baddeflate
+
+Inflater._write(s str,dst *str.Buf,message,fin bool)!InflateErr uses alloc:
  if _failed: fail baddeflate
  _failed=true
+ if message:
+  if !_reader.raw||(_reader.phase!=_Phase.header&&_reader.phase!=_Phase.message): fail baddeflate
+  _reader.phase=_Phase.message
+ elif _reader.phase==_Phase.message: fail baddeflate
  start=dst.len
  defer: if _failed: dst.truncate(start)
  i=0
@@ -119,6 +132,11 @@ Inflater.write(s str,dst *str.Buf)!InflateErr uses alloc:
   if left>0&&p>0: bytes.copy_within(input[..],0,p,left)
   input.truncate(left)
   _pending.close();_pending=input
+ if fin:
+  state=_reader.blocks
+  if !state.end_message(_pending.as_str()): fail baddeflate
+  _reader.blocks=state
+  _pending.clear()
  _failed=false
 
 /// Restore the original max_out after a caller-verified message boundary.

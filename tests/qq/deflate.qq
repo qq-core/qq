@@ -40,6 +40,59 @@ test "zlib and raw sync flushes preserve history across drains and split markers
   dec.finish(&dst)?
   assert(dst.len==0)
 
+test "WebSocket final blocks retain history inside and across fragmented messages":
+ // RFC 7692 sections 7.2.3.2 and 7.2.3.4. The second Hello requires the first in the window.
+ first="\xf3\x48\xcd\xc9\xc9\x07\x00\x00";again="\xf2\x00\x11\x00\x00"
+ use out=str.buf_new()
+ for cut..(first.len+1):
+  use d=deflate.inflater(10,raw=true)
+  d.write_message(first[..cut],&out,false)?
+  d.write_message(first[cut..],&out)?
+  assert(out=="Hello")
+  d.reset_budget();out.clear()
+  d.write_message(again,&out)?
+  assert(out=="Hello")
+  d.reset_budget();out.clear()
+  d.write_message(first[..7],&out,false)?
+  d.write_message(again,&out)?
+  assert(out=="HelloHello")
+  out.clear()
+  limited=false
+  d.write_message(again,&out) !bomb: limited=true
+  assert(limited&&out.len==0)
+ use raw=deflate.inflater(10,raw=true)
+ rejected=false
+ raw.write(first,&out) !baddeflate: rejected=true
+ assert(rejected&&out.len==0)
+
+test "WebSocket FIN checks the stored header, final padding and mode before publishing a fragment":
+ use out=str.buf_from("prefix")
+ // A header may cross a byte. Five nine-bit literals leave only one bit for it.
+ use d=deflate.inflater(5,raw=true)
+ d.write_message("\xfa\xff\xff\xff\xff\xff\x80",&out,false)?
+ d.write_message("\xfc",&out)?
+ assert(out=="prefix\xff\xff\xff\xff\xff")
+ out.truncate(6)
+ for invalid in ["","\xf3H\xcd\xc9\xc9\x07\x00","\xf3H\xcd\xc9\xc9\x07\x80\x00","\x00\x04\x00\xfb\xff","\x00\x00"]:
+  use r=deflate.inflater(32,raw=true)
+  failed=false
+  r.write_message(invalid,&out) !baddeflate: failed=true
+  assert(failed&&out=="prefix")
+  r.reset_budget();failed=false
+  r.write_message("\x00",&out) !baddeflate: failed=true
+  assert(failed&&out=="prefix")
+ use z=deflate.inflater(2)
+ errors=0
+ z.write_message("\x00",&out) !baddeflate: errors++
+ d.write("\x03\x00",&out) !baddeflate: errors++
+ use stream=deflate.inflater(2,raw=true)
+ stream.write("\x00",&out)?
+ stream.write_message("\x00",&out) !baddeflate: errors++
+ use final=deflate.inflater(0,raw=true)
+ final.write_message("\x00",&out)?
+ final.finish(&out) !baddeflate: errors++
+ assert(errors==4&&out=="prefix")
+
 test "a sync flush is not EOF and draining output does not restore the byte budget":
  use dec=deflate.inflater(27,true)
  use dst=str.buf_new()

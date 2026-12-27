@@ -233,8 +233,18 @@ pkg struct Blocks:
 
 pkg blocks(window uint=0) Blocks: Blocks{=window}
 
+// At WebSocket FIN only the stored block header and its alignment bits may remain.
+// RFC 7692 omits the four LEN and NLEN bytes. Never let them complete a partial match.
+pkg Blocks.end_message(tail str) bool:
+ n=bits+8*tail.len
+ if kind!=0||n<3||n>10: return false
+ header=buf
+ if tail.len!=0: header|=(tail[0] as uint)<<bits
+ if (header&6)!=0: return false
+ buf=0;bits=0;true
+
 pkg inflate_chunk(s str,pos_p *uint,out *str.Buf,max_out uint,lit,dst *HT,state *Blocks,
- stream bool=false,eof bool=true) uint uses alloc:
+ stream bool=false,eof bool=true,message bool=false) uint uses alloc:
  br=BR{=s pos=*pos_p buf=state.buf bits=state.bits};out_start=if stream: 0 else: out.len
  sn=s.len
  if stream: max_out min=frame.OUT_CAP
@@ -291,6 +301,8 @@ pkg inflate_chunk(s str,pos_p *uint,out *str.Buf,max_out uint,lit,dst *HT,state 
   state.kind=0;state.block_len=0
   if state.last: break
  if state.last&&state.kind==0:
+  // RFC 7692 requires zero padding between a final Huffman block and the next block.
+  if message&&(br.buf&((1<<(br.bits&7))-1))!=0: return _EBAD
   br._rewind_bytes();*pos_p=br.pos
   state.buf=0;state.bits=0;state.last=false;return _OK
  // Leave whole lookahead bytes in the source, retaining only the partial byte.
