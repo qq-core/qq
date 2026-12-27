@@ -1,0 +1,130 @@
+/// Win64 file calls accept native file-code-page bytes, including extended paths.
+import x64_asm.*;import x64_rt_linux.*;import x64_rt_win: bool_status,k32
+
+pkg file_codepage(a *Asm,imps *Vec<str>,reg uint) uses alloc:
+ k32(a,imps,"AreFileApisANSI")
+ a.xor32(reg,reg);a.test32_i(RAX,0xffffffff);a.setcc(CC_E,reg)
+
+// Check the literal extended prefix inside the counted byte string.
+_extended(a *Asm,ptr,len,result uint):
+ a.xor32(result,result)
+ a.cmp_i(len,4);short=a.jcc_rel32(CC_B)
+ a.test_(ptr,ptr);nil=a.jcc_rel32(CC_E)
+ a.load(result,ptr,0,4);a.cmp_i(result,0x5c3f5c5c)
+ a.setcc(CC_E,result);a.movzx8(result,result)
+ a.patch_here(short);a.patch_here(nil)
+
+// Return the allocated UTF-16 path in RAX and the selected code page in RDX.
+// R8 supplies CP_ACP or CP_OEMCP, or 2 to read the current file code page.
+// With directory support, also return the unit count in R8 and reserve room for the wildcard.
+pkg emit_wide(a *Asm,imps *Vec<str>,alloc_pos,free_pos uint,directory bool=false) uint uses alloc:
+ p=prolog(a,3,RBX,RSI,RDI,72)
+ a.test_(RCX,RCX);nil=a.jcc_rel32(CC_E)
+ a.test_(RDX,RDX);empty=a.jcc_rel32(CC_E)
+ a.cmp_i(RDX,0x7fff_ffff);long_bytes=a.jcc_rel32(CC_A)
+ a.xor32(RAX,RAX)
+ scan=a.pos();a.load_idx(R9,RCX,RAX,0,0,1);a.test_(R9,R9);nul=a.jcc_rel32(CC_E)
+ a.add_i(RAX,1);a.cmp(RAX,RDX);a.jcc_pos(CC_B,scan)
+ a.mov_rr(RBX,RCX);a.mov_rr(RSI,RDX);a.mov_rr(RDI,R8)
+ a.cmp_i(RDI,2);known=a.jcc_rel32(CC_NE);file_codepage(a,imps,RDI);a.patch_here(known)
+ // Flags zero match the Win32 A APIs. Count UTF-16 units before allocating.
+ a.xor32(RAX,RAX);a.store(RSP,32,RAX,8);a.store(RSP,40,RAX,8)
+ _convert(a,imps)
+ a.test32_i(RAX,0xffffffff);bad_len=a.jcc_rel32(CC_E)
+ a.mov_rr32(RAX,RAX);a.cmp_i(RAX,32766);long_units=a.jcc_rel32(CC_A)
+ // Preserve the measured length outside the call argument area.
+ a.store(RSP,56,RAX,8);a.lea_idx(RCX,RAX,RAX,0,if directory: 6 else: 2);a.call_pos(alloc_pos)
+ a.store(RSP,32,RAX,8);a.store(RSP,48,RAX,8)
+ a.load(RCX,RSP,56,8);a.store(RSP,40,RCX,8);_convert(a,imps)
+ a.load(RCX,RSP,56,8);a.cmp(RAX,RCX);converted=a.jcc_rel32(CC_E)
+ a.load(RCX,RSP,48,8);a.call_pos(free_pos)
+ a.patch_here(nil);a.patch_here(empty);a.patch_here(long_bytes);a.patch_here(nul)
+ a.patch_here(bad_len);a.patch_here(long_units);a.xor32(RAX,RAX);done=a.jmp_rel32()
+ a.patch_here(converted);a.load(RAX,RSP,48,8)
+ a.xor32(RDX,RDX);a.store_idx(RAX,RCX,1,0,RDX,2)
+ if directory: a.mov_rr(R8,RCX)
+ a.patch_here(done);a.mov_rr(RDX,RDI);epilog(a,3,RBX,RSI,RDI)
+ p
+
+_convert(a *Asm,imps *Vec<str>) uses alloc:
+ a.mov_rr(RCX,RDI);a.xor32(RDX,RDX);a.mov_rr(R8,RBX);a.mov_rr(R9,RSI)
+ k32(a,imps,"MultiByteToWideChar");a.mov_rr32(RAX,RAX)
+
+// The selected encoding stays in a Win64 nonvolatile register across allocation.
+pkg select(a *Asm,narrow_pos,wide_pos,mode uint):
+ _extended(a,RCX,RDX,mode)
+ _copy(a,narrow_pos,wide_pos,mode,false)
+
+_copy(a *Asm,narrow_pos,wide_pos,mode uint,reuse_codepage bool):
+ a.test_(mode,mode);narrow=a.jcc_rel32(CC_E)
+ if reuse_codepage: a.load(R8,RSP,40,8)
+ else: a.mov_ri64(R8,2)
+ a.call_pos(wide_pos);done=a.jmp_rel32()
+ a.patch_here(narrow);a.call_pos(narrow_pos);a.patch_here(done)
+
+pkg call_encoded(a *Asm,imps *Vec<str>,mode uint,narrow,wide str) uses alloc:
+ a.test_(mode,mode);is_narrow=a.jcc_rel32(CC_E)
+ k32(a,imps,wide);done=a.jmp_rel32()
+ a.patch_here(is_narrow);k32(a,imps,narrow);a.patch_here(done)
+
+pkg emit_open_fd(a *Asm,imps *Vec<str>,cstr_pos,wide_pos,free_pos uint) uint:
+ p=a.pos();a.cmp_i(R8,5);valid=a.jcc_rel32(CC_BE);a.mov_ri64(RAX,U64_MAX);a.ret_();a.patch_here(valid)
+ _=prolog(a,3,RBX,RSI,RDI,64)
+ a.mov_rr(RBX,R8);select(a,cstr_pos,wide_pos,RDI)
+ a.test_(RAX,RAX);bad_path=a.jcc_rel32(CC_E);a.mov_rr(RSI,RAX)
+ // GENERIC_WRITE plus FILE_READ_ATTRIBUTES for file identity checks.
+ write_access=0x40000080
+ a.mov_ri64(RDX,0x80000000);a.mov_ri64(R9,3)
+ a.cmp_i(RBX,1);j1=a.jcc_rel32(CC_NE);a.mov_ri64(RDX,write_access);a.mov_ri64(R9,2);a.patch_here(j1)
+ a.cmp_i(RBX,2);j2=a.jcc_rel32(CC_NE);a.mov_ri64(RDX,0xc0000000);a.mov_ri64(R9,4);a.patch_here(j2)
+ a.cmp_i(RBX,3);j3=a.jcc_rel32(CC_NE);a.mov_ri64(RDX,4);a.mov_ri64(R9,4);a.patch_here(j3)
+ a.cmp_i(RBX,4);j4=a.jcc_rel32(CC_NE);a.mov_ri64(RDX,write_access);a.mov_ri64(R9,1);a.patch_here(j4)
+ a.cmp_i(RBX,5);j5=a.jcc_rel32(CC_NE);a.mov_ri64(RDX,0xc0000000);a.patch_here(j5)
+ a.store(RSP,32,R9,8)
+ a.mov_ri64(RAX,0x80);a.store(RSP,40,RAX,8)
+ a.mov_ri64(RAX,0);a.store(RSP,48,RAX,8)
+ a.mov_rr(RCX,RSI);a.mov_ri64(R8,7);a.mov_ri64(R9,0) // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+ call_encoded(a,imps,RDI,"CreateFileA","CreateFileW");a.mov_rr(RBX,RAX)
+ a.mov_rr(RCX,RSI);a.call_pos(free_pos);a.mov_rr(RAX,RBX);done=a.jmp_rel32()
+ a.patch_here(bad_path);a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(done);epilog(a,3,RBX,RSI,RDI)
+ p
+
+pkg emit_path_op(a *Asm,imps *Vec<str>,cstr_pos,wide_pos,free_pos,kind uint) uint:
+ p=prolog(a,2,RBX,RSI,0,32)
+ select(a,cstr_pos,wide_pos,RSI)
+ a.test_(RAX,RAX);bad_path=a.jcc_rel32(CC_E);a.mov_rr(RBX,RAX);a.mov_rr(RCX,RAX)
+ if kind==0:
+  call_encoded(a,imps,RSI,"GetFileAttributesA","GetFileAttributesW");a.mov_rr32(RAX,RAX)
+  a.mov_ri64(RCX,0xffffffff);a.cmp(RAX,RCX)
+  a.setcc(CC_NE,RSI);a.movzx8(RSI,RSI)
+ elif kind==1 {call_encoded(a,imps,RSI,"DeleteFileA","DeleteFileW");bool_status(a,RSI)}
+ elif kind==2 {a.mov_ri64(RDX,0);call_encoded(a,imps,RSI,"CreateDirectoryA","CreateDirectoryW");bool_status(a,RSI)}
+ elif kind==3 {call_encoded(a,imps,RSI,"RemoveDirectoryA","RemoveDirectoryW");bool_status(a,RSI)}
+ else:
+  call_encoded(a,imps,RSI,"GetFileAttributesA","GetFileAttributesW");a.mov_rr32(RAX,RAX);a.mov_ri64(RCX,0xffffffff)
+  a.cmp(RAX,RCX);jm=a.jcc_rel32(CC_E)
+  a.mov_ri64(RSI,1);a.test32_i(RAX,0x10);jd=a.jcc_rel32(CC_E);a.mov_ri64(RSI,2);a.patch_here(jd)
+  a.test32_i(RAX,0x400);jl=a.jcc_rel32(CC_E);a.mov_ri64(RSI,3);a.patch_here(jl)
+  jok=a.jmp_rel32();a.patch_here(jm);a.mov_ri64(RSI,U64_MAX);a.patch_here(jok)
+ a.mov_rr(RCX,RBX);a.call_pos(free_pos);a.mov_rr(RAX,RSI);done=a.jmp_rel32()
+ a.patch_here(bad_path);a.mov_ri64(RAX,if kind==0: 0 else: U64_MAX)
+ a.patch_here(done);epilog(a,2,RBX,RSI,0)
+ p
+
+pkg emit_rename(a *Asm,imps *Vec<str>,cstr_pos,wide_pos,free_pos uint) uint uses alloc:
+ p=prolog(a,3,RBX,RSI,RDI,48)
+ a.mov_rr(RBX,R8);a.mov_rr(RSI,R9)
+ _extended(a,RCX,RDX,R10);_extended(a,RBX,RSI,RAX);a.or_(R10,RAX)
+ a.store(RSP,32,R10,8);_copy(a,cstr_pos,wide_pos,R10,false)
+ a.mov_rr(RDI,RAX);a.test_(RDI,RDI);bad_src=a.jcc_rel32(CC_E)
+ a.store(RSP,40,RDX,8)
+ a.mov_rr(RCX,RBX);a.mov_rr(RDX,RSI);a.load(R10,RSP,32,8);_copy(a,cstr_pos,wide_pos,R10,true)
+ a.mov_rr(RBX,RAX);a.mov_ri64(RSI,U64_MAX);a.test_(RBX,RBX);bad_dst=a.jcc_rel32(CC_E)
+ a.mov_rr(RCX,RDI);a.mov_rr(RDX,RBX);a.mov_ri64(R8,1);a.load(R10,RSP,32,8)
+ call_encoded(a,imps,R10,"MoveFileExA","MoveFileExW");bool_status(a,RSI)
+ a.mov_rr(RCX,RBX);a.call_pos(free_pos)
+ a.patch_here(bad_dst);a.mov_rr(RCX,RDI);a.call_pos(free_pos);a.mov_rr(RAX,RSI);done=a.jmp_rel32()
+ a.patch_here(bad_src);a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(done);epilog(a,3,RBX,RSI,RDI)
+ p
