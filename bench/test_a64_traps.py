@@ -2,11 +2,14 @@
 """Check direct Linux AArch64 trap frames under native execution or QEMU."""
 
 import argparse
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, unique_fields
+from verify_receipts import build_probe, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux"
@@ -76,13 +79,28 @@ main() uses io state: print_u(x)
 """
 
 
+def compiler_env():
+    return dict(os.environ, QQ_STD=str(ROOT / "std"))
+
+
 def run(*args):
-    return subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    return subprocess.run(args, cwd=ROOT, env=compiler_env(), capture_output=True, text=True, timeout=60)
 
 
 def build(qq, src, exe, *flags):
     result = run(qq, "build", "-t", TARGET, *flags, "-o", exe, src)
     assert result.returncode == 0, (result.args, result.stderr)
+    return exe
+
+
+def verified_debug_build(qq, src, exe, probe, release):
+    flags = ("--release",) if release else ()
+    result = run(qq, "build", "-t", TARGET, "--debug", *flags, "--verify-output", "--receipt", "-", "-o", exe, src)
+    assert result.returncode == 0, (result.args, result.stderr)
+    receipt = json.loads(result.stdout, object_pairs_hook=unique_fields)
+    check_receipt_schema(receipt, exe, TARGET, True)
+    assert receipt["release"] is release, (src, receipt)
+    replay_counts(probe, TARGET, exe, receipt)
     return exe
 
 
@@ -104,17 +122,22 @@ def suite(qq, old, root, runner):
         assert baseline.read_bytes() == stripped.read_bytes()
         expect(runner, build(old, wide, root / "before", "-g"), 1, "qq trap 0x05\n")
 
+    native_x64 = direct_runner("x86_64-linux", ROOT) == ()
+    probe = build_probe(qq, ROOT, root, compiler_env(), direct=native_x64)
+    verified_count = 0
     for name, source in (("wide", WIDE), ("lanes", LANES), ("cleanup", CLEANUP), ("worker", WORKER),
                          ("frame", FRAME), ("post", POST), ("init", INIT)):
         src = root / f"{name}.qq"
         if src != wide:
             src.write_text(source, encoding="utf-8")
-        for flags in ([], ["--release"]):
-            exe = build(qq, src, root / name, "-g", *flags)
-            verified = build(qq, src, root / "verified", "--debug", "--verify-output", *flags)
+        for release in (False, True):
+            flags = ("--release",) if release else ()
+            ordinary = build(qq, src, root / name, "-g", *flags)
+            exe = verified_debug_build(qq, src, root / "verified", probe, release)
             image = exe.read_bytes()
-            assert image == verified.read_bytes(), (name, flags)
+            assert image == ordinary.read_bytes(), (name, flags)
             assert bytes(root) not in image, (name, flags)
+            verified_count += 1
             if name == "wide":
                 for n, reason in enumerate((
                     "0x05 (bounds)\n  index 18446744073709551615 >= len 3",
@@ -148,7 +171,8 @@ def suite(qq, old, root, runner):
                 expect(runner, exe, 2, "", "body\ncleanup\n")
             else:
                 expect(runner, exe, 1, "qq trap 0x02 (req)\n  in init (init.qq:1)\n  in <init> (init.qq:2)\n")
-    print(f"PASS {TARGET} debug traps with {' '.join(runner) or 'native execution'}")
+    print(f"PASS {TARGET} debug traps with {' '.join(runner) or 'native execution'} "
+          f"and {verified_count} replayed verification receipts")
 
 
 def main():
@@ -156,6 +180,8 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--old-qq", type=Path)
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("receipt checks require Python assertions")
     runner = direct_runner(TARGET, ROOT)
     assert runner is not None, "requires AArch64 Linux or qemu-aarch64"
     with tempfile.TemporaryDirectory(prefix="qq_a64_traps_") as temp:
