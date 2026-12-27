@@ -1,0 +1,135 @@
+// Interactive input can be complete even when the SQL is invalid. Only
+// statement endings, delimiters and the CREATE TRIGGER prefix matter here.
+import std/str
+
+enum _Word: other,create,temp,trigger,end,explain
+enum _Tail: empty,done,sql,explain,create,body,boundary,ending
+
+// Non-ASCII input always continues a word. Mapping each non-ASCII unit to
+// the same marker avoids allocating or decoding a complete UTF-16 string.
+struct _Input:
+ p const *byte
+ width,high uint
+
+_Input.peek() byte uses mem:
+ if width==1: return p[0]
+ if p[high]!=0: return 128
+ p[1-high]
+
+_Input.take() byte uses mem:
+ c=peek()
+ if c==0: return 0
+ // SQLite pairs a surrogate with the next nonzero unit, even for an
+ // ill-formed pair. A following quote or semicolon then belongs to it.
+ if width==2&&0xd8<=p[high]<=0xdf:
+  p+=2
+  if peek()==0: return c
+ p+=width
+ c
+
+_Input.skip(stop byte) bool uses mem:
+ while true:
+  c=take()
+  if c==0: return false
+  if c==stop: return true
+
+_Input.comment() bool uses mem:
+ while skip('*'):
+  if peek()=='/' {_=take();return true}
+ false
+
+_word(b byte) bool: b>=128||b=='$'||str.is_alnum(b)
+
+_Input.keyword(first byte) _Word uses mem:
+ // Nine letters suffice to distinguish every keyword that changes the suffix.
+ id byte[9]
+ id[0]=first
+ n=1
+ while _word(peek()):
+  c=take()
+  if n<id.len: id[n]=c
+  n++
+ if n>id.len: return .other
+ s=id[..n] as str
+ if str.eq_ignore_ascii(s,"create"): return .create
+ if str.eq_ignore_ascii(s,"temp")||str.eq_ignore_ascii(s,"temporary"): return .temp
+ if str.eq_ignore_ascii(s,"trigger"): return .trigger
+ if str.eq_ignore_ascii(s,"end"): return .end
+ if str.eq_ignore_ascii(s,"explain"): return .explain
+ .other
+
+_after(t _Tail,key _Word) _Tail:
+ match t:
+  .empty|.done:
+   if key==.explain: return .explain
+   if key==.create: return .create
+  .explain:
+   if key==.other: return .explain
+   if key==.create: return .create
+  .create:
+   if key==.temp: return .create
+   if key==.trigger: return .body
+  .boundary:
+   if key==.end: return .ending
+   return .body
+  .body|.ending: return .body
+  .sql: {}
+ .sql
+
+// SQLite 3.55 packs the signed parenthesis balance into the high word.
+// An open delimiter and the missing trigger suffix occupy separate bytes.
+_code(t _Tail,depth int,stop byte) int:
+ if t==.done&&stop==0: return 0
+ if t==.empty&&stop==0: return 16
+ need=match t:
+  .empty|.done: 0
+  .body: 3
+  .boundary: 2
+  _: 1
+ high=if t==.done: 0 else: depth as uint
+ ((high<<32)|((stop as uint)<<16)|(need<<8)|1) as int
+
+_Input.scan() int uses mem:
+ state=_Tail.empty
+ depth int=0
+ while true:
+  c=take()
+  if c==0: return _code(state,depth,0)
+  if c in ' ','\t','\n','\r','\x0c': continue
+  if c==';':
+   state=if state in .body,.boundary: .boundary else: .done
+   continue
+  if c=='-'&&peek()=='-':
+   if !skip('\n'): return _code(state,depth,'-')
+   continue
+  if c=='/'&&peek()=='*':
+   _=take()
+   if !comment(): return _code(state,depth,'/')
+   continue
+  key=_Word.other
+  if c in '"','\'','`','[':
+   stop=if c=='[': ']' else: c
+   if !skip(stop): return _code(state,depth,stop)
+  elif !(state in .sql,.body,.ending)&&_word(c): key=keyword(c)
+  elif c=='(': depth++
+  elif c==')': depth--
+  state=_after(state,key)
+
+qq_incomplete(p const *byte) int uses mem:
+ if p as uint==0: return 21
+ stream=_Input{=p width=1}
+ stream.scan()
+
+qq_complete16(p const *byte) i32 uses mem:
+ if p as uint==0: return 0
+ // The first byte of a native 16-bit one gives the index of its high byte.
+ one half=1
+ bytes=&one as const *byte
+ stream=_Input{=p width=2 high=bytes[0] as uint}
+ if p[0]==0xfe&&p[1]==0xff:
+  stream.high=0
+  stream.p+=2
+ elif p[0]==0xff&&p[1]==0xfe:
+  stream.high=1
+  stream.p+=2
+ if stream.scan()==0: 1 else: 0
