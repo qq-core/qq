@@ -106,6 +106,21 @@ class Trial:
         self.compare()
         assert self.records("graph") != graph
 
+    def guard_form(self):
+        source = "score(ready bool) uint:\n points=0\n {}\n points\nmain() uint: score(true)\n"
+        change(self.main, source.format("if ready {} else {points=7}"))
+        self.compare()
+        before = tuple(self.records(ext) for ext in ("graph", "qmi", "ok"))
+        assert all(before), "expected checked records before editing the guard"
+
+        change(self.main, source.format("ready else {points=7}"))
+        error = self.compare(1)
+        assert b"E018" in error[1] + error[2], error
+        assert tuple(self.records(ext) for ext in ("graph", "qmi", "ok")) == before
+
+        change(self.main, source.format("ready else {return 7}"))
+        self.compare()
+
     def damage(self):
         self.compare()
         a, b, _ = self.records("qmi")
@@ -260,7 +275,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
-    for group in ("overlays", "damage", "interfaces", "cycles_and_types", "resolution",
+    for group in ("overlays", "guard_form", "damage", "interfaces", "cycles_and_types", "resolution",
                   "diagnostics", "compiler_image", "deterministic_and_concurrent"):
         with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:
             getattr(Trial(Path(tmp).resolve(), args.qq.resolve()), group)()

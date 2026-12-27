@@ -121,11 +121,14 @@ same_stmt(a, b const *Ctx, sa, sb uint) bool:
   SK_ASSIGN: x.b == y.b && same_expr(a, b, x.a, y.a) && same_expr(a, b, x.c, y.c)
   SK_BREAK | SK_CONT: true
   SK_GUARD: x.b == y.b && same_expr(a, b, x.a, y.a) && (!(x.b in GK_RETURN,GK_FAIL) || same_expr(a, b, x.c, y.c))
-  SK_IF: _same_if(a, b, x.a, y.a)
+  // A guard else arm must exit even when its branches match an ordinary conditional.
+  SK_IF: (x.d==0)==(y.d==0)&&_same_if(a,b,x.a,y.a)
   SK_WHILE: same_expr(a, b, x.a, y.a) && same_stmts(a, b, x.b, x.c, y.b, y.c) && _same_expr_ids(a, b, x.e, x.f, y.e, y.f)
   SK_FOR_RANGE: same_expr(a, b, x.a, y.a) && same_expr(a, b, x.b, y.b) && same_expr(a, b, x.filter as uint, y.filter as uint) && same_stmts(a, b, x.c, x.d, y.c, y.d) && _same_expr_ids(a, b, x.e, x.f, y.e, y.f)
   SK_FOR_ITER: same_expr(a, b, x.a, y.a) && same_expr(a, b, x.b, y.b) && same_stmts(a, b, x.c, x.d, y.c, y.d) && _same_expr_ids(a, b, x.e, x.f, y.e, y.f)
-  SK_MATCH: same_expr(a, b, x.a, y.a) && _same_arms(a, b, x.b, x.c, y.b, y.c)
+  SK_MATCH:
+   if (x.d==0)!=(y.d==0): return false
+   same_expr(a,b,x.a,y.a)&&_same_arms(a,b,x.b,x.c,y.b,y.c)
   SK_DEFER | SK_TRUST: same_stmts(a, b, x.a, x.b, y.a, y.b)
   SK_UNPACK: _same_strs(a, b, x.a, x.b, y.a, y.b) && same_expr(a, b, x.c, y.c)
   _: false
