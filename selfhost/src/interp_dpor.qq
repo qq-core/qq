@@ -322,8 +322,10 @@ sched_init(sc *SchedCfg,seed uint):
      t=sc.preempt_pts[i]
      sc.preempt_pts[i]=sc.preempt_pts[j]
      sc.preempt_pts[j]=t
-  sc.burst_lim=1+(_next_rng(sc)%4)
-  sc.quantum=16+(_next_rng(sc)%96)
+  burst_draw=_next_rng(sc)
+  sc.burst_lim=1+(burst_draw%4)
+  quantum_draw=_next_rng(sc)
+  sc.quantum=16+(quantum_draw%96)
  sc.step_rem=sc.quantum
 
 sched_on_sync(sc *SchedCfg,strong bool) bool:
@@ -333,7 +335,9 @@ sched_on_sync(sc *SchedCfg,strong bool) bool:
   sc.pt_idx++;sc.burst=0;return true
  if sc.burst>=sc.burst_lim:
   sc.burst=0
-  if sc.seed>=3: sc.burst_lim=1+(_next_rng(sc)%4)
+  if sc.seed>=3:
+   burst_draw=_next_rng(sc)
+   sc.burst_lim=1+(burst_draw%4)
   return true
  false
 
