@@ -1,6 +1,7 @@
 use super::{collect::Checker, fx::{FxSet, NO_TY}, safety_state::{SCtx, State, VarId}, safety_sum::SafetySummaries};
 use super::*;
 
+mod returns;
 mod slots;
 // Inline layouts fit in 1 GiB. Mark subrecord addresses separately from pointer leaves.
 pub(super) const ADDRESS: usize = 1 << 31;
@@ -94,23 +95,6 @@ impl Checker<'_> {
         })
     }
 
-    // Sum inline displacements only. Dereferencing a pointer starts another allocation.
-    #[allow(clippy::too_many_arguments)]
-    fn pointer_tail(&self, arena: &Arena, body: &[StmtId], sum: &SafetySummaries, sc: &SCtx, st: &State, call: Option<(ExprId, FnId)>, off: usize, out: &mut Vec<Place>) -> bool {
-        if call.is_some() && body.len() != 1 { return false; }
-        let Some(&s) = body.last() else { return false };
-        match arena.get_stmt(s).0 {
-            Stmt::Expr(e) | Stmt::Return(Some(e)) => self.pointer_inputs(arena, *e, sum, sc, st, call, off, out),
-            Stmt::If { then_body, elifs, else_body, .. } => {
-                let mut visit = |b: &[StmtId]| self.pointer_tail(arena, b, sum, sc, st, call, off, out);
-                let mut ok = visit(then_body) & visit(else_body);
-                for (_, _, b) in elifs { ok &= visit(b); }
-                ok
-            }
-            _ => false,
-        }
-    }
-
     fn projection(&self, arena: &Arena, mut cur: ExprId, base: ExprId, off: usize, via: Origin) -> Origin {
         let mut names = Vec::new();
         while cur != base && let Expr::Field { base, name } = arena.get_expr(cur).0 {
@@ -122,46 +106,18 @@ impl Checker<'_> {
         Some(std::rc::Rc::new(Projection { off, path }))
     }
 
-    // A getter may return the address of an inline field or a pointer held in one.
-    #[allow(clippy::too_many_arguments)]
-    fn getter(&self, arena: &Arena, call: ExprId, f: FnId, value: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut Vec<Place>) -> bool {
-        let take = matches!(arena.get_expr(value).0, Expr::AddrOf(_));
-        let field = if let Expr::AddrOf(v) = arena.get_expr(value).0 { *v } else { value };
-        if !matches!(self.expr_res.get(&field), Some(ExprRes::FieldAccess(..))) { return false; }
-        let (base, off) = self.pointer_path(arena, field);
-        let Some(ExprRes::Local(name)) = self.expr_res.get(&base) else { return false };
-        let Some(arg) = self.actual(arena, call, f, name) else { return false };
-        let ptr = self.is_ty(base, |t| matches!(t, Ty::Ptr { .. }));
-        if take && !ptr { return false; }
-        let mut input = Vec::new();
-        self.pointer_inputs(arena, arg, sum, sc, st, None, if ptr { ADDRESS } else { 0 }, &mut input);
-        for (root, k, via) in input {
-            if take {
-                let pos = k - ADDRESS + off;
-                out.push((root, ADDRESS + pos, self.projection(arena, field, base, pos, via)));
-            } else if ptr {
-                for &(src, key, owner, ref origin) in &st.pointers {
-                    if src == root && key == k - ADDRESS + off {
-                        out.push((owner, ADDRESS + origin.as_ref().map_or(0, |p| p.off), origin.clone()));
-                    }
-                }
-            } else if k == off {
-                out.push((root, ADDRESS + via.as_ref().map_or(0, |p| p.off), via));
-            }
-        }
-        true
-    }
-
     // Collect before storing. The RHS may read the destination, e.g. n.a=Holder{n.a.p}.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn pointer_inputs(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, call: Option<(ExprId, FnId)>, off: usize, out: &mut Vec<Place>) -> bool {
+    pub(super) fn pointer_inputs(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx,
+        st: &State, call: Option<(ExprId, FnId)>, off: usize, out: &mut Vec<Place>) -> bool {
         let id = self.pointer_source(arena, id);
         let ty = self.expr_ty[id.0 as usize];
         if ty == NO_TY { return false; }
         let address = off >= ADDRESS;
         let (is_ptr, view_leaf) = match *self.types.get(ty) {
             Ty::Ptr { inner, .. } if self.alias_elem(ty) =>
-                (true, !address && matches!(self.types.get(inner), Ty::Struct(_)) && !sum.is_owning_ty(&self.types, inner)),
+                (true, !address && matches!(self.types.get(inner), Ty::Struct(_))
+                    && !sum.is_owning_ty(&self.types, inner)),
             Ty::Iface(_) => (true, false),
             Ty::Array { inner, .. } if !address && self.alias_elem(inner) => (false, false),
             Ty::Struct(_) if !address => (false, false),
@@ -171,9 +127,7 @@ impl Checker<'_> {
         match arena.get_expr(id).0 {
             Expr::Try(v) if call.is_none() => return self.pointer_inputs(arena, *v, sum, sc, st, None, off, out),
             Expr::IfExpr { then_body, elifs, else_body, .. } => {
-                let mut ok = tail(then_body, out) & tail(else_body, out);
-                for (_, _, b) in elifs { ok &= tail(b, out); }
-                return ok;
+                return returns::branches(then_body, elifs, else_body, |body| tail(body, out));
             }
             Expr::MatchExpr { arms, .. } if call.is_none() => for a in arms { tail(&a.body, out); },
             Expr::ArrayLit(items) => {
@@ -190,7 +144,9 @@ impl Checker<'_> {
                 let si = &self.types.structs[sid.0 as usize];
                 let mut ok = true;
                 for (i, f) in fields.iter().enumerate() {
-                    if !self.is_ty(f.value, |t| matches!(t, Ty::Ptr { .. } | Ty::Iface(_) | Ty::Struct(_) | Ty::Array { .. })) { continue; }
+                    if !self.is_ty(f.value, |t| {
+                        matches!(t, Ty::Ptr { .. } | Ty::Iface(_) | Ty::Struct(_) | Ty::Array { .. })
+                    }) { continue; }
                     let slot = match &f.name { Some(n) => si.field_index(n), None => Some(i) };
                     let Some(info) = slot.and_then(|k| si.fields.get(k)) else { return false };
                     ok &= self.pointer_inputs(arena, f.value, sum, sc, st, call, off + info.offset as usize, out);
@@ -205,7 +161,9 @@ impl Checker<'_> {
                 }
                 let Some(v) = sc.lookup(n) else { return false };
                 if address {
-                    for (root, k, via) in self.pointer_places(arena, id, sum, sc, st) { out.push((root, ADDRESS + k, via)); }
+                    for (root, k, via) in self.pointer_places(arena, id, sum, sc, st) {
+                        out.push((root, ADDRESS + k, via));
+                    }
                 } else if is_ptr {
                     let start = out.len();
                     for &(src, k, own, ref via) in &st.pointers {
@@ -214,7 +172,9 @@ impl Checker<'_> {
                     // Keep the parameter address. A view's payload owners are not destinations.
                     if start == out.len() {
                         if sc.params.contains_key(&v) { out.push((v, off, None)); }
-                        if !view_leaf && let Some(bs) = st.borrows.get(&v) { out.extend(bs.iter().map(|&o| (o, off, None))); }
+                        if !view_leaf && let Some(bs) = st.borrows.get(&v) {
+                            out.extend(bs.iter().map(|&o| (o, off, None)));
+                        }
                     }
                 } else {
                     for &(src, k, own, ref via) in &st.pointers {
@@ -237,7 +197,8 @@ impl Checker<'_> {
                 }
             }
             Expr::Index { .. } if is_ptr => self.slot_inputs(arena, id, sum, sc, st, off, out),
-            Expr::Ident(_) if matches!(self.expr_res.get(&id), Some(ExprRes::SelfField(..) | ExprRes::WithField(..))) => self.shorthand_inputs(arena, id, sum, sc, st, off, out),
+            Expr::Ident(_) if matches!(self.expr_res.get(&id), Some(ExprRes::SelfField(..) | ExprRes::WithField(..)))
+                => self.shorthand_inputs(arena, id, sum, sc, st, off, out),
             Expr::Field { .. } | Expr::Deref(_) if address => self.field_addr_inputs(arena, id, sum, sc, st, out),
             Expr::Field { .. } | Expr::Deref(_) if !address => {
                 let (base, start) = self.pointer_path(arena, id);
@@ -247,7 +208,9 @@ impl Checker<'_> {
                     for (v, pos, _) in self.pointer_places(arena, id, sum, sc, st) {
                         for &(src, k, own, ref via) in &st.pointers {
                             if v != src { continue; }
-                            if is_ptr && matches!(arena.get_expr(id).0, Expr::Deref(_)) && pos == 0 && k >= ADDRESS { out.push((own, off, via.clone())); }
+                            if is_ptr && matches!(arena.get_expr(id).0, Expr::Deref(_)) && pos == 0 && k >= ADDRESS {
+                                out.push((own, off, via.clone()));
+                            }
                             else if (pos..pos + size).contains(&k) { out.push((own, off + (k - pos), via.clone())); }
                         }
                     }
@@ -259,60 +222,14 @@ impl Checker<'_> {
                     }
                 }
             }
-            Expr::Call { args, .. } => {
-                let Some(ExprRes::Fn(f) | ExprRes::MethodCall {func: f, ..}) = self.expr_res.get(&id) else { return false };
-                let fm = sum.fn_ret_borrows[f.0 as usize];
-                if fm == 0 && args.len() < 64 { return true; }
-                // Resolve direct factory returns by parameter before falling back to the borrow mask.
-                let mut refs = Vec::new();
-                if matches!(self.expr_res.get(&id), Some(ExprRes::Fn(_))) {
-                    if address && let Some(v) = self.getter_result(arena, *f)
-                        && self.getter(arena, id, *f, v, sum, sc, st, out) { return true; }
-                    if self.single_body(arena, *f).is_some() && self.pointer_tail(arena, &self.fn_bodies[f.0 as usize].4, sum, sc, st, Some((id,*f)), off, &mut refs) {
-                        self.resolve_inputs(arena, sum, sc, st, &refs, out);
-                        return true;
-                    }
-                    refs.clear();
-                }
-                for (i, arg) in args.iter().enumerate() {
-                    let pi = self.call_arg_order.get(&id).and_then(|o| o.get(i).copied()).unwrap_or(i);
-                    if pi < 63 && fm & (1 << (pi+1)) == 0 { continue; }
-                    let at = self.expr_ty[arg.value.0 as usize];
-                    if ty == at { refs.push((arg.value.0, off, None)); }
-                    else if let Ty::Struct(sid) = self.types.get(ty) && self.is_ty(arg.value, |t| matches!(t, Ty::Ptr { .. })) {
-                        for f in &self.types.structs[sid.0 as usize].fields {
-                            if f.ty == at { refs.push((arg.value.0, off + f.offset as usize, None)); }
-                        }
-                    }
-                }
-                self.resolve_inputs(arena, sum, sc, st, &refs, out);
-            }
+            Expr::Call { args, .. } => return self.pointer_call_inputs(arena, id, args, sum, sc, st, off, out),
             _ => return false,
         }
         true
     }
 
-    // A factory may repeat an argument in many fields or branches. Evaluate its expression once.
-    fn resolve_inputs(&self, arena: &Arena, sum: &SafetySummaries, sc: &SCtx, st: &State, refs: &[Place], out: &mut Vec<Place>) {
-        for (i, &(arg, off, _)) in refs.iter().enumerate() {
-            if refs[..i].iter().any(|p| p.0 == arg) { continue; }
-            if off >= ADDRESS {
-                self.pointer_inputs(arena, ExprId(arg), sum, sc, st, None, off, out);
-                continue;
-            }
-            let start = out.len();
-            self.pointer_inputs(arena, ExprId(arg), sum, sc, st, None, 0, out);
-            for j in start..out.len() {
-                let (owner, k, via) = out[j].clone();
-                out[j].1 += off;
-                for &(other, pos, _) in &refs[i+1..] {
-                    if other == arg && pos != off { out.push((owner, pos + k, via.clone())); }
-                }
-            }
-        }
-    }
-
-    pub(super) fn bind_checked_value(&self, arena: &Arena, vid: VarId, value: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
+    pub(super) fn bind_checked_value(&self, arena: &Arena, vid: VarId, value: ExprId,
+        sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
         self.bind_globals(arena, vid, value, sum, sc, st); self.intra_record_local(arena, vid, value, sum, sc, st);
         if let Some(ExprRes::Local(n)) = self.expr_res.get(&value) && sc.lookup(n) == Some(vid) { return; }
         let ty = self.expr_ty[value.0 as usize];
@@ -343,7 +260,8 @@ impl Checker<'_> {
     }
 
     // A setter with a single assignment writes the projected field in the caller.
-    pub(super) fn apply_setter(&self, arena: &Arena, id: ExprId, f: FnId, sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
+    pub(super) fn apply_setter(&self, arena: &Arena, id: ExprId, f: FnId, sum: &SafetySummaries,
+        sc: &SCtx, st: &mut State) {
         let Some(Stmt::Assign { target, op: AssignOp::Set, value }) = self.single_body(arena, f) else { return };
         if !self.pointer_target(arena, *target) { return; }
         let (base, off) = self.pointer_path(arena, *target);
@@ -362,7 +280,8 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn pointer_values(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, incoming: bool) -> Vec<Place> {
+    pub(super) fn pointer_values(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx,
+        st: &State, incoming: bool) -> Vec<Place> {
         let mut input = Vec::new();
         if let Some(ExprRes::Local(name)) = self.expr_res.get(&id) {
             // A dependency alone can point into a different layout, e.g. a slot in a channel.
@@ -377,7 +296,8 @@ impl Checker<'_> {
             if incoming && !st.retained.is_empty() && let Some(fid) = sc.auto.caller
                 && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
                 && let Expr::Index { base, .. } = arena.get_expr(self.pointer_path(arena, id).0).0
-                && self.pointer_root(arena, *base, sc).is_some_and(|v| sc.params.contains_key(&v) && st.retained.contains(&v))
+                && self.pointer_root(arena, *base, sc)
+                    .is_some_and(|v| sc.params.contains_key(&v) && st.retained.contains(&v))
                 && let Ty::Ptr { inner, .. } = *self.types.get(self.expr_ty[id.0 as usize])
                 && self.isolated_storage(inner, &mut 32) && sum.is_owning_ty(&self.types, inner) {
                 for (i, (_, ty, _)) in self.fns[fid.0 as usize].params.iter().enumerate() {
@@ -402,7 +322,8 @@ impl Checker<'_> {
     }
 
     // A retained aggregate can contain parameter pointers without borrow edges.
-    pub(super) fn store_origins(&self, arena: &Arena, src: ExprId, v: VarId, sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
+    pub(super) fn store_origins(&self, arena: &Arena, src: ExprId, v: VarId, sum: &SafetySummaries,
+        sc: &SCtx, st: &mut State) {
         let Some(fid) = sc.auto.caller else { return };
         let mut inputs = Vec::new();
         self.pointer_inputs(arena, src, sum, sc, st, None, 0, &mut inputs);
@@ -424,10 +345,14 @@ impl Checker<'_> {
     }
 
     // A mutating helper can write through a record pointer stored by its caller.
-    pub(super) fn invalidate_incoming(&mut self, id: ExprId, key: u32, span: Span, sc: &mut SCtx, st: &mut State, sum: &SafetySummaries) {
+    pub(super) fn invalidate_incoming(&mut self, id: ExprId, key: u32, span: Span, sc: &mut SCtx,
+        st: &mut State, sum: &SafetySummaries) {
         let Some(fid) = sc.auto.caller else { return };
         let Some(ExprRes::Local(n)) = self.expr_res.get(&id) else { return };
-        if st.borrows.is_empty() || !sc.lookup(n).is_some_and(|v| st.retained.contains(&v) && sc.params.contains_key(&v)) { return; }
+        if st.borrows.is_empty()
+            || !sc.lookup(n).is_some_and(|v| st.retained.contains(&v) && sc.params.contains_key(&v)) {
+            return;
+        }
         let ty = self.expr_ty[id.0 as usize];
         if ty == NO_TY { return; }
         let Some((_, _, elem)) = self.vec_buf_elem(ty) else { return };
@@ -440,11 +365,14 @@ impl Checker<'_> {
             if self.types.structs[sid.0 as usize].fields.iter().any(|f| f.ty != NO_TY &&
                 matches!(self.types.get(f.ty), Ty::Ptr { inner: u, is_const: false } if *u == inner))
                 && sum.is_owning_ty(&self.types, inner) && self.isolated_storage(inner, &mut 32)
-                && let Some(&v) = sc.decl_vids.get(&(0, pi as u32 + 1)) { self.invalidate_owner(sc, st, v, None, key, span); }
+                && let Some(&v) = sc.decl_vids.get(&(0, pi as u32 + 1)) {
+                    self.invalidate_owner(sc, st, v, None, key, span);
+                }
         }
     }
 
-    pub(super) fn pointer_roots(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut FxSet<VarId>) {
+    pub(super) fn pointer_roots(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx,
+        st: &State, out: &mut FxSet<VarId>) {
         for (owner, _, _) in self.pointer_values(arena, id, sum, sc, st, true) { out.insert(owner); }
     }
 
@@ -474,14 +402,17 @@ impl Checker<'_> {
     fn forwarded_slot(&self, arena: &Arena, f: FnId, pi: usize) -> Option<usize> {
         let (Stmt::Expr(call) | Stmt::Return(Some(call))) = self.single_body(arena, f)? else { return None };
         let ExprRes::MethodCall {recv, func} = self.expr_res.get(call)? else { return None };
-        if !self.fns[func.0 as usize].params.is_empty() || !self.is_ty(*recv, |t| matches!(t, Ty::Ptr { .. })) { return None; }
+        if !self.fns[func.0 as usize].params.is_empty() || !self.is_ty(*recv, |t| matches!(t, Ty::Ptr { .. })) {
+            return None;
+        }
         let (base, off) = self.pointer_path(arena, *recv);
         let ExprRes::Local(name) = self.expr_res.get(&base)? else { return None };
         (*name == self.fns[f.0 as usize].params.get(pi)?.0).then_some(off)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn mutate_wrapper(&mut self, arena: &Arena, id: ExprId, f: FnId, pi: usize, key: u32, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
+    pub(super) fn mutate_wrapper(&mut self, arena: &Arena, id: ExprId, f: FnId, pi: usize, key: u32,
+        span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
         if !self.is_ty(id, |t| matches!(t, Ty::Struct(_))) { return; }
         let mut input = Vec::new();
         self.pointer_inputs(arena, id, sum, sc, st, None, 0, &mut input);
