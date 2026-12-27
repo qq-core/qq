@@ -126,10 +126,20 @@ Parser.frame_next(fr *Frame) bool:
   fr.bef = pos; return true
  false
 
+// Only report when the list parser starts a new item at this exact token.
+// A comma, a chained handler or a continued expression advances past it.
+pkg Parser.note_list_body(colon uint):
+ if body_end==pos || pending_eq || pos>=toks.len || pos<=colon+1: return
+ head=toks[colon]; first=toks[colon+1]
+ if head.kind!=TK_COLON || first.line<=head.line || (first.kind in TK_NL,TK_LBRACE): return
+ prev=toks[pos-1]; next=toks[pos]
+ if prev.ends_on_line(next): return
+ body_end=pos; body_colon=colon
+
 Parser.frame_step(fr *Frame, fn_body bool = false) uses alloc mem io:
  if fr.kind == 3:
   // A single inline statement or match arm starts just after its colon.
-  pexpr.note_list_body(self,fr.bef-1)
+  note_list_body(fr.bef - 1)
   if fr.mode == 1 && !fr.saved_brace && !pending_eq && pos < toks.len && toks.ptr[pos].kind == TK_SEMI && !depth_hit:
    t = &toks.ptr[pos]; err_code(ctx, "E017", file, t.line, t.col, "use `{ ... }` for multiple statements after `:`")
    recover_line(skip_break=fn_body)

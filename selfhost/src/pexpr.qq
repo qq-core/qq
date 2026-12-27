@@ -44,16 +44,6 @@ _hit_chain(p *Parser, start uint) bool uses alloc mem io:
  if !p.ctx.silent { p.depth_hit = true; t = p.cur(); err_code(p.ctx, "E020", p.file, t.line, t.col, "expression nesting depth exceeds limit"); p.pos = p.toks.len } else { p.ctx.errs++ }
  true
 
-// Only report when the list parser starts a new item at this exact token.
-// A comma, a chained handler or a continued expression advances past it.
-pkg note_list_body(p *Parser, colon uint):
- if p.body_end==p.pos || p.pending_eq || p.pos>=p.toks.len || p.pos<=colon+1: return
- head=p.toks[colon]; first=p.toks[colon+1]
- if head.kind!=TK_COLON || first.line<=head.line || (first.kind in TK_NL,TK_LBRACE): return
- prev=p.toks[p.pos-1]; next=p.toks[p.pos]
- if prev.ends_on_line(next): return
- p.body_end=p.pos; p.body_colon=colon
-
 _ambiguous_body(p *Parser):
  head=p.toks[p.body_colon]
  err_code(p.ctx,"E010",p.file,head.line,head.col,"ambiguous multiline body in a list, use '{ ... }' for multiple statements or ',' before the next item")
@@ -85,7 +75,7 @@ _parse_catch_arms(p *Parser) Span:
    else { one = pstmt.parse_stmt(p); p.one_id(one) }
   arm.b_s=bd.s; arm.b_n=bd.n; p.sc.carms.push(arm)
   p.in_arg = pc; p.stop_as = pa; p.in_brace = pb; p.val_end = pv
-  if colon!=NO&&colon!=p.fmt_at: note_list_body(p,colon)
+  if colon!=NO&&colon!=p.fmt_at: p.note_list_body(colon)
  commit<CatchArm>(&p.ctx.carms, &p.sc.carms, am)
 
 _peek_binop(p *Parser) uint:
