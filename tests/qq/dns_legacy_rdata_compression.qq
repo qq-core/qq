@@ -1,17 +1,18 @@
 import std/bytes
 import std/dns
+import std/str
 
 _legacy_rdata_ok(kind uint,complete bool) bool uses alloc:
  w=bytes.writer()
- w.u16_be(5); w.u16_be(0x8180); w.u16_be(1); w.u16_be(if complete: 2 else: 1); w.u32_be(0)
- w.str("\x01x\x00"); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN)
- w.u16_be(0xc00c); w.u16_be(kind); w.u16_be(dns.CLASS_IN); w.u32_be(60)
+ w.u16_be(5);w.u16_be(0x8180);w.u16_be(1);w.u16_be(if complete: 2 else: 1);w.u32_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(kind);w.u16_be(dns.CLASS_IN);w.u32_be(60)
  w.u16_be(if complete: 7 else: 5)
  target=w.len()
  if complete: w.str("\x04mail\xc0\x0c") else: w.str("\x04mail")
  if complete:
-  w.u16_be(0xc000|target); w.u16_be(dns.TYPE_A); w.u16_be(dns.CLASS_IN)
-  w.u32_be(60); w.u16_be(4); w.u32_be(0x01020304)
+  w.u16_be(0xc000|target);w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+  w.u32_be(60);w.u16_be(4);w.u32_be(0x01020304)
  rejected=false
  if complete:
   _=dns.decode(w.as_str()) !bad_dns: return false
@@ -31,3 +32,49 @@ test "RFC 1035 MF RDATA rejects a truncated name": assert(_legacy_rdata_ok(4,fal
 test "RFC 1035 MB RDATA rejects a truncated name": assert(_legacy_rdata_ok(7,false))
 test "RFC 1035 MG RDATA rejects a truncated name": assert(_legacy_rdata_ok(8,false))
 test "RFC 1035 MR RDATA rejects a truncated name": assert(_legacy_rdata_ok(9,false))
+
+test "DNS refuses to copy a decoded CNAME pointer into another packet":
+ w=bytes.writer()
+ w.u16_be(1);w.u16_be(0x8180);w.u16_be(1);w.u16_be(2);w.u32_be(0)
+ w.str("\x03www\x07example\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_CNAME);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(6)
+ middle=w.len()
+ w.str("\x03mid");w.u16_be(0xc010)
+ w.u16_be(0xc000|middle);w.u16_be(dns.TYPE_CNAME);w.u16_be(dns.CLASS_IN);w.u32_be(60);w.u16_be(5)
+ w.str("\x02ns");w.u16_be(0xc000|middle)
+ pkt=w.as_str()
+ msg=dns.decode(pkt)?
+ last=&msg.answers[1]
+ target=dns.decode_domain_rdata(pkt,last.rdata_bytes(),last.rdata_off)?
+ assert(target.as_str()=="ns.mid.example")
+ out=str.buf_from("prefix")
+ rejected=false
+ dns.encode_message_into(&msg,&out) !bad_name: rejected=true
+ assert(rejected&&out.as_str()=="prefix")
+
+test "DNS refuses to copy a legacy NAPTR replacement pointer":
+ w=bytes.writer()
+ w.u16_be(1);w.u16_be(0x8180);w.u16_be(1);w.u16_be(1);w.u32_be(0)
+ w.str("\x01x\x00");w.u16_be(dns.TYPE_A);w.u16_be(dns.CLASS_IN)
+ w.u16_be(0xc00c);w.u16_be(dns.TYPE_NAPTR);w.u16_be(3);w.u32_be(60);w.u16_be(9)
+ w.str("\x00\x01\x00\x01\x00\x00\x00\xc0\x0c")
+ pkt=w.as_str()
+ msg=dns.decode(pkt)?
+ r=&msg.answers[0]
+ replacement=dns.decode_domain_rdata(pkt,r.rdata_bytes()[7..],r.rdata_off+7)?
+ assert(replacement.as_str()=="x")
+ rejected=false
+ _=dns.encode_message(&msg) !bad_name {rejected=true;str.buf_new()}
+ assert(rejected)
+
+test "DNS copies uncompressed names and opaque pointer-like bytes":
+ msg=dns.Message{}
+ msg.add_answer(dns.Record{name=str.buf_from("example") rtype=dns.TYPE_CNAME rclass=dns.CLASS_IN
+  rdata=str.buf_from("\x02\xc0\x0c\x00")})
+ msg.add_answer(dns.Record{name=str.buf_from("example") rtype=dns.TYPE_TXT rclass=dns.CLASS_IN
+  rdata=str.buf_from("\x02\xc0\x0c")})
+ msg.add_answer(dns.record("example",dns.TYPE_NAPTR,3,60,"\xc0\x0c"))
+ pkt=dns.encode_message(&msg)?
+ parsed=dns.decode(pkt.as_str())?
+ copy=dns.encode_message(&parsed)?
+ assert(copy.as_str()==pkt.as_str())

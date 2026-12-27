@@ -170,6 +170,7 @@ _encode_rrs(rrs const *Vec<Record>,out *Buf,start uint,wire bytes,allow_opt bool
   r=&(*rrs)[i]
   if (r.rtype|r.rclass|r.rdata.len)>0xffff||r.ttl>0xffff_ffff: fail bad_name
   if r.rtype==TYPE_OPT&&!_take_opt(&allow_opt,r.name.as_str(),r.rdata.as_str()): fail bad_name
+  if r.rdata_off!=0&&!dns_name.can_copy_rdata(r.rtype,r.rclass,r.rdata.as_str()): fail bad_name
   n=dns_name.write_name(r.name.as_str(),wire)?
   if out.len-start+n+10+r.rdata.len>_MAX_WIRE: fail bad_name
   udp_size=if r.rtype==TYPE_OPT&&r.rclass<512: 512 else: r.rclass
@@ -180,6 +181,7 @@ _encode_rrs(rrs const *Vec<Record>,out *Buf,start uint,wire bytes,allow_opt bool
   out.push(r.rdata.as_str())
 
 /// Appends up to 65,535 bytes and validates EDNS option framing. On error, `out` keeps its original contents.
+/// Rebuild decoded compressed name fields before encoding. Their pointers refer to the source packet.
 encode_message_into(msg const *Message,out *Buf)!bad_name uses alloc:
  saved=out.len
  _encode_message(msg,out,saved) !bad_name {out.truncate(saved);fail bad_name}
@@ -202,6 +204,7 @@ _encode_message(msg const *Message,out *Buf,saved uint)!bad_name uses alloc:
  _encode_rrs(&msg.additionals,out,saved,wire,true)?
 
 /// Encodes a full RFC 1035 / EDNS0 DNS wire message into a fresh `Buf`.
+/// Follows the same RDATA rules as `encode_message_into`.
 encode_message(msg const *Message) Buf!bad_name uses alloc:
  out=str.buf_with_cap(128)
  encode_message_into(msg,&out)?

@@ -153,6 +153,16 @@ Names._clear_range(pkt const []byte,off,end uint):
   if b>=0xc0||b==0: break
   cur+=1+b
 
+_naptr_replacement(data const []byte) ?uint:
+ if data.len<8: return none
+ pos=4
+ for _..3:
+  if pos>=data.len: return none
+  n=data[pos] as uint;pos++
+  if n>data.len-pos: return none
+  pos+=n
+ if pos<data.len: pos else: none
+
 pkg Names.mark_rdata(pkt const []byte,rtype,rclass,p,rdlen,limit uint) uses alloc:
  if p>=limit||p>=0x4000||rdlen>pkt.len-p: return
  rd_end=p+rdlen
@@ -178,13 +188,9 @@ pkg Names.mark_rdata(pkt const []byte,rtype,rclass,p,rdlen,limit uint) uses allo
  elif rtype in 15,18,21&&rdlen>=3:
   end=_walk(pkt,p+2,rd_end,none,false) !bad_dns: return
   if end==rd_end: _commit_range(pkt,p+2,end)
- elif rtype==35&&rdlen>=8:
-  cur=p+4
-  for _..3:
-   if cur>=rd_end: return
-   n=pkt[cur] as uint;cur++
-   if n>rd_end-cur: return
-   cur+=n
+ elif rtype==35:
+  off=_naptr_replacement(pkt[p..rd_end]) else return
+  cur=p+off
   end=_walk(pkt,cur,rd_end,none,false) !bad_dns: return
   if end==rd_end&&end<=limit: _commit_range(pkt,cur,end)
  elif rtype==26&&rclass==CLASS_IN&&rdlen>=4:
@@ -237,6 +243,27 @@ pkg Names.validate_rdata(pkt const []byte,rtype,p,rdlen uint)!bad_dns uses alloc
    n=pkt[p+i] as uint;i++
    n<=rdlen-i else bad_dns
    i+=n
+
+// Recognize a trailing pointer at a label boundary without following it.
+_wire_pointer(data const []byte,off uint) bool:
+ pos=off
+ while pos<data.len:
+  n=data[pos] as uint;left=data.len-pos
+  if n>=0xc0: return left==2
+  if n==0||n>MAX_LABEL_LEN||n>=left||pos-off+1+n>=MAX_NAME_LEN: return false
+  pos+=1+n
+ false
+
+// In decoded structured RDATA, an empty label map rejects references to the source packet.
+pkg can_copy_rdata(rtype,rclass uint,data const []byte) bool uses alloc:
+ // Legacy NAPTR is opaque except for a recognizable replacement name.
+ if rtype==35:
+  off=_naptr_replacement(data) else return true
+  return !_wire_pointer(data,off)
+ if rtype==16||(rtype==26&&rclass!=CLASS_IN): return true
+ n=Names{}
+ n.validate_rdata(data,rtype,0,data.len) !bad_dns: return false
+ true
 
 // Reconstruct the label starts for a standalone name lookup in a full packet.
 Names._scan(pkt const []byte,limit uint) uses alloc:

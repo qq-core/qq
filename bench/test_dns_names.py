@@ -65,6 +65,9 @@ EXPECTED.update((str(SOURCES[1]), name) for name in (
     "RFC 1035 MB RDATA rejects a truncated name",
     "RFC 1035 MG RDATA rejects a truncated name",
     "RFC 1035 MR RDATA rejects a truncated name",
+    "DNS refuses to copy a decoded CNAME pointer into another packet",
+    "DNS refuses to copy a legacy NAPTR replacement pointer",
+    "DNS copies uncompressed names and opaque pointer-like bytes",
 ))
 EXPECTED.update((str(SOURCES[2]), name) for name in (
     "MINFO EMAILBX may target RMAILBX and later names may target EMAILBX",
