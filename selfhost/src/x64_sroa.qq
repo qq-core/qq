@@ -322,6 +322,24 @@ try_agg_local_assign(g *XGen, st Stmt, tt uint) bool uses alloc mem:
   x64_expr.emit_val(g, st.c, doff); return true
  false
 
+// A fresh unpack writes disjoint homes. Read the original frame slot
+// only when the assignment has no replacement or cleanup to run.
+_frame_source(g *XGen,sid,id uint,si StmtInfo) uint:
+ sm=g.sm;ei=sm.einfo[id]
+ if !g.release||g.debug||g.inl_depth!=0||sm.ctx.exprs[id].kind!=EK_IDENT: return 0
+ if ei.rk!=RK_LOCAL||ei.ty!=si.var_ty||ei.r1>=g.loc_off.len||is_sp_param(g,ei.r1): return 0
+ if drop_plan.expr_acts(sm,id).1!=0||drop_plan.has_temp(sm,id)||drop_plan.unp_drops_of(sm,sid).1!=0: return 0
+ for i..si.extra:
+  if sm.tids[si.var_id+i]!=NO&&!sm.unpack_new(si,i): return 0
+ g.loc_off[ei.r1]
+
+pkg unpack_source(g *XGen,sid,id uint,si StmtInfo) uint uses alloc mem:
+ slot=_frame_source(g,sid,id,si)
+ if slot!=0: return slot
+ tmp=alloc_tmp_ty(g,si.var_ty)
+ x64_expr.emit_val(g,id,tmp)
+ tmp
+
 // Inline one-byte split with an early exit or a simple fallback pair.
 _store_str_loc(g *XGen, lid, rp, rl uint) uses alloc:
  off=g.loc_off[lid]; st64_fp(g,rp,off); st64_fp(g,rl,off-8)

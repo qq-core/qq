@@ -235,7 +235,7 @@ emit_stmt(g *XGen, sid uint) uses alloc mem:
   if x64_sroa.try_fast_unpack(g, sid) { reset_tmp(g, m); return }
   if si.var_id == NO || si.var_ty == NO || g.sm.tys[si.var_ty].kind != tys.K_STRUCT { x64_expr.emit_val(g, st.c, 0) }
   else:
-   ts = alloc_tmp_ty(g, si.var_ty); x64_expr.emit_val(g, st.c, ts)
+   ts=x64_sroa.unpack_source(g,sid,st.c,si)
    sti = g.sm.structs[g.sm.tys[si.var_ty].a]
    for j..si.extra:
     ul = g.sm.tids[si.var_id + j]; if ul == NO: continue

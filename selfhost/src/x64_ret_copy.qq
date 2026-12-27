@@ -16,10 +16,32 @@ _option(g *XGen,eid,ret uint) bool uses alloc:
  g.a.store(RAX,8,R11,8)
  true
 
+// Resolve all fields before touching the caller's return slot. Each
+// field must already be in a register and the stores must cover every byte.
+_fields(g *XGen,eid,ret uint) bool uses alloc:
+ sm=g.sm;ex=sm.ctx.exprs[eid]
+ if ex.kind!=ast.EK_STRUCT||sm.einfo[eid].ty!=ret||sm.tys[ret].kind!=K_STRUCT: return false
+ si=sm.structs[sm.tys[ret].a]
+ if si.size<16||ex.c!=si.f_n||ex.c>8||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return false
+ regs uint[8];off=0
+ for i..ex.c:
+  if sm.tids[sm.einfo[eid].ord_s+i]!=i: return false
+  sf=sm.sfields[si.f_s+i];v=sm.ctx.lfields[ex.b+i].val
+  if sf.off!=off||sf.ty!=sm.einfo[v].ty||!is_scalar(sm,sf.ty)||sm.is_float(sf.ty): return false
+  sz=sm.ty_size(sf.ty);r=x64_reg.pinned_read(g,v)
+  if r==RAX||!(sz in 1,2,4,8): return false
+  regs[i]=r;off+=sz
+ if off!=si.size: return false
+ ld_sret(g,RAX)
+ for i..ex.c:
+  sf=sm.sfields[si.f_s+i]
+  g.a.store(RAX,sf.off as int,regs[i],sm.ty_size(sf.ty))
+ true
+
 pkg try_emit(g *XGen,eid uint,f const *FnInfo) bool uses alloc mem:
  if !g.release||g.debug||g.is_raw||g.clean.len!=0: return false
  if is_scalar(g.sm,f.ret)||g.con.has_ens(g.cur_fn,f.ens_n,g.release,g.unchecked): return false
- if !_option(g,eid,f.ret):
+ if !_option(g,eid,f.ret)&&!_fields(g,eid,f.ret):
   n=g.sm.ty_size(f.ret)
   // The aggregate copier preserves overlaps from this size onward.
   if n<16||g.sm.einfo[eid].ty!=f.ret||!bk_ret_place.is_stable(g.sm,eid): return false
