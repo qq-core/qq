@@ -46,6 +46,7 @@ struct _MemFile:
  mode uint
 
 _MemFile.close() uses alloc: data.close()
+_MemFile.take() _MemFile: _MemFile{=mtime mode data=data.take()}
 
 struct _MemDir:
  mtime int
@@ -328,10 +329,10 @@ pkg MemFs.relink(src,dst str,save bool) _MemFile!io uses alloc:
  if save:
   victim=if dst.len==0: src else: dst
   fp=_files.get_mut(victim) else io
-  old=_MemFile{data=fp.data.take() mtime=fp.mtime mode=fp.mode}
+  old=fp.take()
  if dst.len>0:
   fp=_files.get_mut(src) else io
-  moved=_MemFile{data=fp.data.take() mtime=fp.mtime mode=fp.mode}
+  moved=fp.take()
   _files.set(dst,moved)
  _files.remove(src) else io
  old

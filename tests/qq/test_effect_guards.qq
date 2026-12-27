@@ -154,11 +154,15 @@ test "atomic replacement and directory operations stay inside the guard":
 test "open descriptors follow renames and keep replaced contents alive":
  use _fs=mock.fs_guard(123)
  save("before","abc")?
+ fs.make_exec("before")?
  save("after","xyz")?
  a=fs.open_rw("./before")?
  b=fs.open_rw("after")?
  c=fs.open("/after")?
  fs.rename("before","./after")?
+ live=a.stat()?
+ replaced=b.stat()?
+ assert((live.mode&0o100)!=0&&(replaced.mode&0o100)==0)
  a.pwrite_all("A",0)?
  b.pwrite_all("Z",2)?
  old=c.read_buf()?
