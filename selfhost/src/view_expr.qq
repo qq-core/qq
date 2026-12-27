@@ -172,18 +172,6 @@ View.typed(name str,id uint,width uint=0,member bool=false) uses alloc:
 
 _JS_PREC byte[_]=[0,1,2,6,6,7,7,7,7,3,4,5,8,8,9,9,10,10,10]
 _PY_PREC byte[_]=[0,1,2,3,3,3,3,3,3,4,5,6,7,7,8,8,9,9,9]
-View._op(op uint,tight bool=false):
- logical=op in BO_LAND,BO_LOR
- if logical&&lang==PY: hint(view_layout.LOGIC)
- if !tight: put(" ")
- if lang==PY&&op==BO_LAND: put("and")
- elif lang==PY&&op==BO_LOR: put("or")
- elif lang==JS&&op==BO_EQ: put("===")
- elif lang==JS&&op==BO_NE: put("!==")
- else: put(ast.binary_op(op))
- if logical&&lang!=PY: hint(view_layout.LOGIC)
- if !tight: put(" ")
-
 // A bare literal can take its type from its other operand. Preserve ambiguous qq division.
 const _LITERAL=1;const _UINT=2;const _INT=3;const _FLOAT=4
 
@@ -254,7 +242,7 @@ View._operand_prec(op,id,prec uint) uint:
  if lang==PY&&e.kind==EK_UNARY&&e.a==UO_NOT: return 2
  prec
 
-View.binary(e Expr,outer uint,tight bool=false) uses alloc:
+View.binary(e Expr,outer uint,tight bool=false,continued bool=false) uses alloc:
  with tree
  if e.a==BO_LAND&&exprs[e.b].kind==EK_BOOL&&!exprs[e.b].flag {put(style("False","false","false"));return}
  if e.a==BO_LOR&&exprs[e.b].kind==EK_BOOL&&exprs[e.b].flag {put(style("True","true","true"));return}
@@ -271,17 +259,22 @@ View.binary(e Expr,outer uint,tight bool=false) uses alloc:
  wrap=prec<outer&&!whole
  if whole: put("Math.trunc(")
  if wrap: put("(")
+ split=if continued: 0 else: view_bin_rows.start(self,e,wrap)
  if lang==PY&&(e.a in BO_EQ,BO_NE)&&exprs[e.b].kind==EK_NONE:
   left=e.b;e.b=e.c;e.c=left
  left=if lang==PY&&prec==3: 4 else: prec
  lhs=if view_names.dot(tree,exprs[e.b]): view_names.expr_type(self,e.c) else: NO
  rhs=if view_names.dot(tree,exprs[e.c]): view_names.expr_type(self,e.b) else: NO
- expr(e.b,_operand_prec(e.a,e.b,left),lang==GO&&(tight||view_go.tighter(tree,e.b,prec)),lhs)
+ rows=continued||split!=0
+ expr(e.b,_operand_prec(e.a,e.b,left),lang==GO&&(tight||view_go.tighter(tree,e.b,prec)),lhs,rows)
  if lang==PY&&(e.a in BO_EQ,BO_NE)&&exprs[e.c].kind==EK_NONE:
   put(if e.a==BO_EQ: " is " else: " is not ")
  elif lang==PY&&division&&num!=_FLOAT: put(" // ")
- else: _op(e.a,tight&&prec>=4&&!view_go.clash(tree,e))
- expr(e.c,_operand_prec(e.a,e.c,prec+1),lang==GO&&(tight||view_go.tighter(tree,e.c,prec)),rhs)
+ else:
+  row=if rows: exprs[e.c].line else: 0
+  view_bin_rows.operator(self,e.a,tight&&prec>=4&&!view_go.clash(tree,e),row)
+ expr(e.c,_operand_prec(e.a,e.c,prec+1),lang==GO&&(tight||view_go.tighter(tree,e.c,prec)),rhs,rows)
+ if split!=0: view_bin_rows.finish(self,split)
  if whole||wrap: put(")")
 View.binding(name str) ?Binding:
  for i..names.len:
@@ -388,7 +381,7 @@ View._recover(e Expr):
  if lang==JS {put("\"");put(tag);put("\"")} else: put(tag)
  put(", ")
  put(callback);closure_expr(st.a,if lang==JS: 1 else: 0);put(if lang==GO: " })" else: ")")
-View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
+View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,continued bool=false) uses alloc:
  with tree
  if raw||id==NO: return
  if d=destination: if d.id==id: return view_place.indirect(self,names[d.slot].name)
@@ -414,7 +407,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
  elif k==EK_CHAR&&lang!=GO:
   helper("byte");out.push_u64(e.ival);put(")")
  elif k in EK_CHAR,EK_FLOAT: doc_expr.write(tree,id,0,&out)
- elif k==EK_BINARY: binary(e,outer,tight)
+ elif k==EK_BINARY: binary(e,outer,tight,continued)
  elif k==EK_IN: view_chain.membership(self,id,outer)
  elif k==EK_CHAINED&&lang==GO&&!view_chain.go_simple(tree,id): raw=true
  elif k==EK_CHAINED&&lang!=PY&&view_chain.effectful(tree,e,lang): view_chain.render(self,e)
@@ -422,7 +415,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO) uses alloc:
   if outer>0: put("(")
   for i..e.b:
    el=ids[e.a+i]
-   if i>0: _op(ids[e.c+i-1])
+   if i>0: view_bin_rows.operator(self,ids[e.c+i-1])
    expr(el,if lang==JS: 8 else: 4)
    if lang!=PY&&i>0&&i+1<e.b:
     if !view_names.chain_repeatable(self,el) {raw=true;return}

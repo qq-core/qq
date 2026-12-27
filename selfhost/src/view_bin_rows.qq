@@ -1,0 +1,55 @@
+/// Keep continued scalar operands on their source rows.
+import ast.*
+import view_expr.*
+
+_supported(op uint) bool: BO_LOR<=op<=BO_MUL
+_atom(kind uint) bool: kind in EK_IDENT,EK_INT,EK_FLOAT,EK_CHAR,EK_BOOL
+
+// Restrict a continuation to operators that render their operands in source order.
+// Leave block-valued operands and rewrites with their existing renderer.
+_linear(ctx const *Ctx,id uint) bool:
+ with ctx
+ e=&exprs[id]
+ if _atom(e.kind): return true
+ if e.kind==EK_UNARY: return _atom(exprs[e.b].kind)&&e.line==exprs[e.b].line
+ e.kind==EK_BINARY&&_operands(ctx,e.a,e.b,e.c)
+
+_operands(ctx const *Ctx,op,left,right uint) bool:
+ if !_supported(op): return false
+ lhs=&ctx.exprs[left]
+ if lhs.kind==EK_BOOL&&(op==BO_LAND&&!lhs.flag||op==BO_LOR&&lhs.flag): return false
+ _linear(ctx,left)&&_linear(ctx,right)
+
+pkg start(use v *View,e Expr,wrapped bool) uint uses alloc:
+ last=tree.exprs[e.c].line
+ last max=e.line
+ if last<=seen||!_operands(tree,e.a,e.b,e.c): return 0
+ if !view_call_rows.continuation(v,last): return 0
+ first=e.line>seen
+ parens=!wrapped&&(lang==PY||first)
+ if parens: v.put("(")
+ if first:
+  v.before(e.line);v.line(seen)
+ if parens: 2 else: 1
+
+// A continued Go row must end with the operator to avoid semicolon insertion.
+pkg operator(use v *View,op uint,tight bool=false,row uint=0) uses alloc:
+ split=row>seen
+ logical=op in BO_LAND,BO_LOR
+ if logical&&lang==PY&&!split: v.hint(view_layout.LOGIC)
+ if split&&lang==PY:
+  v.before(row);v.line(seen)
+ elif split||!tight: out.push_byte(' ')
+ if lang==PY&&op==BO_LAND: out.push("and")
+ elif lang==PY&&op==BO_LOR: out.push("or")
+ elif lang==JS&&op==BO_EQ: out.push("===")
+ elif lang==JS&&op==BO_NE: out.push("!==")
+ else: out.push(ast.binary_op(op))
+ if logical&&lang!=PY&&!split: v.hint(view_layout.LOGIC)
+ if split&&lang!=PY:
+  v.before(row);v.line(seen)
+ elif split||!tight: out.push_byte(' ')
+
+pkg finish(use v *View,state uint) uses alloc:
+ depth--
+ if state==2: v.put(")")
