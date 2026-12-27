@@ -81,26 +81,34 @@ pkg try_memzero_const(g *XGen, ex Expr) bool uses alloc mem:
  true
 
 // --- 3. Fast SSE2 runtime thunks (`RT_MEMMOVE`, `RT_MEMZERO`, `RT_STR_EQ`) ---
-// Private ABI: R10=dst, R11=src, RCX=n. Clobbers ONLY {RAX, R10, R11, RCX, XMM0, XMM1}.
+// Private ABI: R10=dst, R11=src, RCX=n. Clobbers only RAX, R10, R11, RCX and XMM0..3.
 emit_memmove_fast(a *Asm) uint uses alloc:
  p = a.pos()
  a.test_(RCX, RCX); jzero = a.jcc_rel32(CC_E)
  a.mov_rr(RAX, R10); a.sub(RAX, R11); jsame = a.jcc_rel32(CC_E)
  a.cmp_i(RCX, 32); jshort = a.jcc_rel32(CC_BE)
  a.cmp(RAX, RCX); jbwd = a.jcc_rel32(CC_B)
- a.cmp_i(RCX, 64); jf32 = a.jcc_rel32(CC_B)
+ // Copy 64 bytes while at least 97 remain. Bias the count to use the subtract's carry.
+ a.sub_i(RCX, 97); jrem = a.jcc_rel32(CC_B)
  lf64 = a.pos()
- ld_ups(a, 0, R11, 0); ld_ups(a, 1, R11, 16); st_ups(a, R10, 0, 0); st_ups(a, R10, 16, 1)
- ld_ups(a, 0, R11, 32); ld_ups(a, 1, R11, 48); st_ups(a, R10, 32, 0); st_ups(a, R10, 48, 1)
- a.add_i(R11, 64); a.add_i(R10, 64); a.sub_i(RCX, 64)
- a.cmp_i(RCX, 64); a.jcc_pos(CC_AE, lf64)
- a.test_(RCX, RCX); jfull = a.jcc_rel32(CC_E)
- a.cmp_i(RCX, 32); jtail = a.jcc_rel32(CC_BE)
- a.patch_here(jf32)
- ld_ups(a, 0, R11, 0); ld_ups(a, 1, R11, 16); st_ups(a, R10, 0, 0); st_ups(a, R10, 16, 1)
- a.add_i(R11, 32); a.add_i(R10, 32); a.sub_i(RCX, 32)
- // Both directions leave at most 32 bytes. Read both ends before writing either.
- tail = a.pos(); a.patch_here(jshort); a.patch_here(jtail)
+ for off in [0 as int,32]:
+  ld_ups(a, 0, R11, off); ld_ups(a, 1, R11, off + 16)
+  st_ups(a, R10, off, 0); st_ups(a, R10, off + 16, 1)
+ a.add_i(R11, 64); a.add_i(R10, 64); a.sub_i(RCX, 64); a.jcc_pos(CC_AE, lf64)
+ a.patch_here(jrem); a.add_i(RCX, 97)
+ // The 33..96-byte remainder fits two overlapping 32-byte ends after at most one peel.
+ a.cmp_i(RCX, 64); j64 = a.jcc_rel32(CC_BE)
+ for head in [32 as int,0]:
+  if head == 32:
+   ld_ups(a, 0, R11, 0); ld_ups(a, 1, R11, 16); st_ups(a, R10, 0, 0); st_ups(a, R10, 16, 1)
+  else: a.patch_here(j64)
+  ld_ups(a, 0, R11, head); ld_ups(a, 1, R11, head + 16)
+  x64_simd_enc.ld_ups_idx(a, 2, R11, RCX, 0, -32); x64_simd_enc.ld_ups_idx(a, 3, R11, RCX, 0, -16)
+  st_ups(a, R10, head, 0); st_ups(a, R10, head + 16, 1)
+  x64_simd_enc.st_ups_idx(a, R10, RCX, 0, -32, 2); x64_simd_enc.st_ups_idx(a, R10, RCX, 0, -16, 3)
+  a.ret_()
+ // Short and backward moves leave at most 32 bytes. Read both ends before writing either.
+ tail = a.pos(); a.patch_here(jshort)
  a.cmp_i(RCX, 16); jsmall = a.jcc_rel32(CC_B)
  ld_ups(a, 0, R11, 0); j16 = a.jcc_rel32(CC_E)
  x64_simd_enc.ld_ups_idx(a, 1, R11, RCX, 0, -16); x64_simd_enc.st_ups_idx(a, R10, RCX, 0, -16, 1)
@@ -114,7 +122,7 @@ emit_memmove_fast(a *Asm) uint uses alloc:
   a.patch_here(exact); a.store(R10, 0, RAX, w); a.ret_()
   a.patch_here(jless)
  a.load(RAX, R11, 0, 1); a.store(R10, 0, RAX, 1)
- a.patch_here(jsame); a.patch_here(jfull); a.patch_here(jzero); a.ret_()
+ a.patch_here(jsame); a.patch_here(jzero); a.ret_()
  a.patch_here(jbwd)
  lb32 = a.pos()
  a.sub_i(RCX, 32)
