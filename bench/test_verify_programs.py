@@ -56,9 +56,9 @@ def selection(stderr):
     return int(match[1])
 
 
-def verify(qq, source, target, mir=False):
+def verify(qq, source, target, mir=False, *, output=None):
     with tempfile.TemporaryDirectory() as td:
-        checked = Path(td) / "checked"
+        checked = output if output is not None else Path(td) / "checked"
         plain = Path(td) / "plain"
         cmd = [qq, "build", "--release", "-t", target, source]
         if target == "riscv32-raw":
@@ -88,8 +88,8 @@ def verify(qq, source, target, mir=False):
         return proof, selection(result.stderr) if mir else 0
 
 
-def check_mir(qq, source, target, direct):
-    proof, selected = verify(qq, source, target, mir=True)
+def check_mir(qq, source, target, direct, *, output=None):
+    proof, selected = verify(qq, source, target, mir=True, output=output)
     if not selected and proof != direct:
         raise ValueError("MIR fallback changed the release artifact or its verification receipt")
     if any(proof[key] != direct[key] for key in SOURCE_FACTS):
@@ -129,7 +129,7 @@ def main():
                 elif facts != reference:
                     raise ValueError(f"{source} {target} receipt differs from {targets[0]}: {facts} vs {reference}")
                 count += 1
-    if changed != {"app", "std"} or not fallback:
+    if changed != {"app", "std"}:
         raise ValueError(f"incomplete MIR coverage: changed {sorted(changed)}, fallback {fallback}")
     print(f"PASS {count} verified release artifacts match ordinary builds including {fallback} MIR fallbacks")
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise one release program through the interpreter, both C11 compilers and four verified targets."""
+"""Exercise one release program through the interpreter, both C11 compilers, direct targets and MIR."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -12,16 +11,17 @@ import tempfile
 
 from direct_host import direct_runner
 from direct_linux import TARGETS
-from verify_output import check_receipt_schema
+from test_verify_programs import check_mir, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "bench/backend_parity.qq"
 # The oracle is independent of the interpreter. A shared cleanup bug can affect every path.
-# Trace digits are index (2), temporary close (3), success (1), defer (4), outer close (5) and recovery (6).
+# Owners record their tags on construction and close. The trace starts with outer (5), temporary (3),
+# index (2) and temporary close (3). Success (1) precedes defer (4) and outer close (5). Recovery (6) follows.
 FLOATS = b"9223372036854775808\n18446744073709551615\n0\n"
 CASES = (
-    ("success", b"28\n23145\n459\n126\n-9223372036854775808\n0\n0\n-4\n" + FLOATS, None),
-    ("early return", b"31\n23456\n388\n165\n4611686018427387904\n0\n1\n-2\n" + FLOATS, None),
+    ("success", b"28\n5323145\n459\n126\n-9223372036854775808\n0\n0\n-4\n" + FLOATS, None),
+    ("early return", b"31\n5323456\n388\n165\n4611686018427387904\n0\n1\n-2\n" + FLOATS, None),
     ("assert", b"", 1),
     ("index", b"", 5),
     ("division", b"", 16),
@@ -48,19 +48,20 @@ def commands(stage0, selfhost, wasmtime, tmp):
         if runner is None:
             raise RuntimeError(f"no runner for {target}")
         binary = tmp / target
-        built = subprocess.run([selfhost, "build", "--release", "-t", target, "--verify-output",
-                                "--receipt", "-", "-o", binary, SOURCE],
-                               cwd=ROOT, stdout=subprocess.PIPE, timeout=30, check=True)
-        proof = json.loads(built.stdout)
-        check_receipt_schema(proof, binary, target, True)
-        if proof["release"] is not True:
-            raise ValueError(f"{target} did not build in release mode")
+        proof, _ = verify(selfhost, SOURCE, target, output=binary)
         yield target, [*runner, binary]
+        if target == "x86_64-linux":
+            mir = tmp / f"{target}-mir"
+            selected, changed = check_mir(selfhost, SOURCE, target, proof, output=mir)
+            # Keep a witness that the second run exercises different code.
+            if not selected or not changed:
+                raise ValueError("parity program did not exercise distinct MIR code")
+            yield mir.name, [*runner, mir]
 
 
 def diagnostics(target, argc, code, lines):
     if code is None:
-        return (b"",)
+        return b""
 
     def line(prefix):
         return next(i for i, text in enumerate(lines, 1) if text.startswith(prefix))
@@ -72,13 +73,12 @@ def diagnostics(target, argc, code, lines):
     if target == "interp":
         loc = f"{SOURCE}:{site}"
         helper = f"  in mix ({loc})\n" if nested else ""
-        return (f"qq trap {code} ({reason}) at {loc}\n{helper}  in main ({SOURCE}:{caller})\n".encode(),)
+        return f"qq trap {code} ({reason}) at {loc}\n{helper}  in main ({SOURCE}:{caller})\n".encode()
     if target == "wasm32-wasi":
-        return (f"qq trap 0x{code:08x}\n".encode(),)
-    # Release builds with compact trap tables also identify the exact statement.
-    short = f"qq trap 0x{code:x}\n" if target.endswith("-c11") else f"qq trap 0x{code:02x}\n"
-    detailed = f"qq trap 0x{code:02x} ({reason}) at {Path(SOURCE).name}:{site}\n"
-    return short.encode(), detailed.encode()
+        return f"qq trap 0x{code:08x}\n".encode()
+    if target == "stage0-c11":
+        return f"qq trap 0x{code:x}\n".encode()
+    return f"qq trap 0x{code:02x} ({reason}) at {Path(SOURCE).name}:{site}\n".encode()
 
 
 def main():
@@ -99,10 +99,9 @@ def main():
             for count, (label, output, trap) in enumerate(CASES):
                 result = subprocess.run([*command, *(["x"] * count)], cwd=ROOT, capture_output=True, timeout=15)
                 actual = result.returncode, result.stdout, result.stderr
-                errors = diagnostics(target, count + 1, trap, lines)
-                expected = [(47 if trap is None else 1, output, err) for err in errors]
+                expected = (47 if trap is None else 1, output, diagnostics(target, count + 1, trap, lines))
                 runs += 1
-                if actual not in expected:
+                if actual != expected:
                     failures += 1
                     print(f"FAIL {target} {label} (argc={count + 1}) expected {expected!r}, got {actual!r}",
                           file=sys.stderr)
