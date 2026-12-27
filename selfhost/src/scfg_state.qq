@@ -203,27 +203,6 @@ pkg collect_source_deps(deps const *Vec<ScfgDep>, key uint, out *Vec<ScfgDep>) u
   if d.place==key || (!exact && d.place==root) || (key==root && key_root_only(d.place)==root):
    out.push(d)
 
-// Record literals carry each field address on the whole value too.
-// Only narrow a matching, unambiguous copy from a disjoint field.
-pkg loans_on_siblings(st const *ScfgState,key uint,boolean bool=false) bool:
- root=key_root_only(key);found=false
- if key==root || (key & (1<<52))!=0 || !key_is_local_or_temp(root): return false
- for d in st.deps:
-  if key_root_only(d.place)!=root: continue
-  if d.place!=root:
-   if keys_overlap(d.place,key): return false
-   continue
-  anchor=boolean&&key_root_kind(d.target)==SC_ROOT_PARAM&&key_root_only(d.target)==d.target
-  anchor=anchor&&d==ScfgDep{place=root target=d.target origin=d.origin};duplicate=false
-  if !anchor&&(d.flags!=1||d.kind!=1||d.storage_place!=0): return false
-  for p in st.deps:
-   if p.place==root || key_root_only(p.place)!=root: continue
-   e=d; e.place=p.place
-   if p==e { duplicate=true; break }
-  if !duplicate: return false
-  if !anchor: found=true
- found
-
 /// Clear all dependencies anchored on `place` and any strict descendant fields (`place.*`).
 ScfgState.clear_deps_of(place uint):
  if place==NO||saturated_path(place): return

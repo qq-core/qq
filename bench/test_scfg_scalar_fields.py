@@ -101,7 +101,27 @@ read() uint uses alloc:
         yield f"param0_view_{field}", code, expected
 
 
+def stale_siblings():
+    # The pointer write and the owner write invalidate different copies of the same loan.
+    head = """struct T: n uint
+struct Row: p *uint,ok bool
+Row.read() uint: *p
+f():
+ t=T{1}
+ r=Row{&t.n,true}
+ *r.p=2
+ t.n=3
+"""
+    yield "stale_flag", head + " _=r.ok\n", []
+    yield "stale_owner_flag", head.replace("t.n=3", "t=T{3}") + " _=r.ok\n", []
+    yield "stale_branch", head.replace("*r.p=2", "if t.n==1: *r.p=2") + " _=r.ok\n", []
+    yield "stale_same", head + " _=r.ok; _=*r.p\n", [("E130", 9, 13)]
+    yield "stale_whole", head + " copy=r; _=copy.ok\n", [("E130", 9, 7)]
+    yield "stale_method", head + " _=r.read()\n", [("E130", 9, 4)]
+
+
 def mixed_siblings():
+    yield from stale_siblings()
     head = """struct Row: text str, ok bool, p *uint
 Row.read() uint: *p
 run(text str) uint:

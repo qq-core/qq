@@ -62,3 +62,54 @@ pkg deref_load(sm *Sema,st *ScfgState,op ScfgOp,dst,src uint) uses alloc:
 pkg index_load(sm *Sema,st *ScfgState,op ScfgOp,dst,src,idx uint) uses alloc:
  exact=idx<sm.ctx.exprs.len&&sm.ctx.exprs[idx].kind==EK_INT&&sm.ctx.exprs[idx].ival==0
  _load(sm,st,op,dst,src,exact,true)
+
+// Record literals carry each field address on the whole value too.
+// Only narrow a matching, unambiguous copy from a disjoint field.
+pkg loans_on_siblings(st const *ScfgState,key uint,boolean bool=false) bool:
+ root=key_root_only(key);found=false
+ if key==root||(key & (1<<52))!=0||!key_is_local_or_temp(root): return false
+ for d in st.deps:
+  if key_root_only(d.place)!=root: continue
+  if d.place!=root:
+   if keys_overlap(d.place,key): return false
+   continue
+  anchor=boolean&&key_root_kind(d.target)==SC_ROOT_PARAM&&key_root_only(d.target)==d.target
+  anchor=anchor&&d==ScfgDep{place=root target=d.target origin=d.origin};duplicate=false
+  if !anchor&&(d.flags!=1||d.kind!=1||d.storage_place!=0): return false
+  for p in st.deps:
+   if p.place==root||key_root_only(p.place)!=root: continue
+   e=d;e.place=p.place
+   // A write through a field can stale the record before a second write stales the field.
+   // Only a Boolean read can ignore which write invalidated each copy of the same address.
+   if boolean&&!st.saturated&&p.gen!=0&&d.gen!=0: e.gen=p.gen
+   if p==e {duplicate=true;break}
+  if !duplicate: return false
+  if !anchor: found=true
+ found
+
+// Field selection reads the local and then its copy. Methods use the whole receiver.
+pkg sibling_read(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint) bool:
+ if st.deps.len<2||st.current_op==0||st.current_op>cfg.ops.len||pid>=cfg.places.len: return false
+ op=cfg.ops[st.current_op-1];p=cfg.places[pid]
+ if p.projection_n!=0:
+  if op.place!=pid||!(op.kind in SC_COPY,SC_CALL)||p.root_kind!=SC_ROOT_LOCAL: return false
+  if p.projection_s+p.projection_n>cfg.projections.len: return false
+  for i..p.projection_n: if cfg.projections[p.projection_s+i].kind!=SC_PROJ_FIELD: return false
+  e=op.origin_expr
+  boolean=op.kind==SC_COPY&&op.subkind==1&&op.src==pid&&e<sm.einfo.len&&sm.einfo[e].ty==T_BOOL
+  return loans_on_siblings(st,place_key(cfg,pid),boolean)
+ if op.kind!=SC_COPY||op.src!=pid: return false
+ if op.src==op.place&&p.root_kind==SC_ROOT_LOCAL:
+  if st.current_op==cfg.ops.len: return false
+  nxt=cfg.ops[st.current_op]
+  if nxt.block!=op.block||nxt.kind!=SC_COPY||nxt.src!=op.dst: return false
+  op=nxt
+ elif p.root_kind!=SC_ROOT_TEMP: return false
+ if op.origin_expr>=sm.einfo.len||op.origin_expr>=sm.ctx.exprs.len||op.place>=cfg.places.len: return false
+ ex=sm.ctx.exprs[op.origin_expr];ei=sm.einfo[op.origin_expr];slot=cfg.places[op.place]
+ if ei.rk!=RK_FIELD||ex.kind!=EK_FIELD||ex.a>=sm.einfo.len: return false
+ if slot.root_kind!=SC_ROOT_LOCAL||slot.projection_n!=1: return false
+ ty=sm.einfo[ex.a].ty;projected=place_key(cfg,op.place)
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ if projected!=compose_field_key(key_root_only(projected),ei.r2): return false
+ loans_on_siblings(st,compose_field_key(root_key(cfg,pid),ei.r2))&&!_is_view_ty(sm,ei.ty)

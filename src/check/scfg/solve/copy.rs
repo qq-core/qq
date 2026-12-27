@@ -132,8 +132,16 @@ fn sibling_loans(st: &State, key: u64, boolean: bool) -> bool {
         if !anchor && (!d.address || d.kind != 1 || d.conditional || d.epoch || d.carried || d.storage.is_some()) {
             return false;
         }
-        if !st.deps.iter().any(|p| p.place != root && root_only(p.place) == root
-            && *p == Dep { place: p.place, ..d }) { return false; }
+        // A write through a field can stale the record before a second write stales the field.
+        // Only a Boolean read can ignore which write invalidated each copy of the same address.
+        if !st.deps.iter().any(|p| {
+            if p.place == root || root_only(p.place) != root { return false; }
+            let mut expected = Dep { place: p.place, ..d };
+            if boolean && !st.saturated && p.generation != 0 && d.generation != 0 {
+                expected.reset_op = p.reset_op;
+            }
+            *p == expected
+        }) { return false; }
         found |= !anchor;
     }
     found

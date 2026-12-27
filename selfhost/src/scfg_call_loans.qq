@@ -1,7 +1,7 @@
 /// Check loans while evaluating the arguments of a single call.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
 import scfg_sum_util.*; import scfg_alias.*; import scfg_ops.*
-import std/vec;import scfg_assign;import scfg_format
+import std/vec;import scfg_assign;import scfg_format;import scfg_ptr_copy
 
 pkg inline_storage(sm *Sema, ty uint, depth uint = 0) bool:
  if ty==NO || ty>=sm.tys.len: return false
@@ -232,7 +232,7 @@ pkg addressed_tables(st *ScfgState,key,dst uint,span ScfgSpan,slice bool=false) 
 pkg copy_backing_at(st *ScfgState, dst, sk uint, kind byte, conditional bool=false) uses alloc:
  if sk==NO: return
  srk=key_root_only(sk)
- sibling_fields=!st.saturated && sk!=srk && loans_on_siblings(st,sk)
+ sibling_fields=!st.saturated&&sk!=srk&&scfg_ptr_copy.loans_on_siblings(st,sk)
  use tmp=vec.new<ScfgDep>()
  for i..st.deps.len:
   d=st.deps[i]
