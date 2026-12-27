@@ -1,8 +1,12 @@
 """Check the full HTTP grid without running any servers."""
 from collections import Counter, defaultdict
+from hashlib import sha256
 from itertools import pairwise, permutations, product
+import json
 import os
+from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +22,68 @@ class ScheduleTest(unittest.TestCase):
               patch.object(run, "hardware", side_effect=AssertionError("reference-only run reached setup"))):
             with self.assertRaisesRegex(ValueError, "requires a qq server in the build"):
                 run.main()
+
+    def test_resume_and_sample_publication_require_matching_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            build, out, pause = work / "build", work / "out", work / "pause"
+            build.mkdir()
+            (build / "qq").write_bytes(b"server")
+            (build / "measure").write_bytes(b"launcher")
+            oha = work / "oha"
+            oha.write_bytes(b"client")
+            arms = {"qq": {"binary_sha256": sha256(b"server").hexdigest()}}
+            launcher = sha256(b"launcher").hexdigest()
+            tool = {"sha256": sha256(b"client").hexdigest()}
+            (build / "build.json").write_text(json.dumps({"arms": arms, "launcher_sha256": launcher}))
+            pause.touch()
+            argv = ["run.py", str(build), str(out), "--server-cpus", "0", "--load-cpus", "1",
+                    "--connections", "64", "--smoke", "--pause-file", str(pause), "--oha", str(oha)]
+            hardware = {"server_cpus": [0], "load_cpus": [1]}
+            with (patch.dict(os.environ, {"QQ_BIN": "", "LD_BIND_NOW": ""}), patch.object(run, "verify"),
+                  patch.object(run, "hardware", return_value=hardware), patch.object(run, "tool", return_value=tool),
+                  patch("apps.runtime.linked_libraries", return_value=[]) as linked,
+                  patch.object(sys, "argv", argv)):
+                with self.assertRaises(SystemExit) as stopped:
+                    run.main()
+                self.assertEqual(stopped.exception.code, 75)
+                self.assertEqual([call.args[0] for call in linked.call_args_list],
+                                 [build / "qq", build / "measure", oha])
+                saved = (out / "settings.json").read_bytes()
+                argv.append("--resume")
+                with self.assertRaises(SystemExit) as stopped:
+                    run.main()
+                self.assertEqual(stopped.exception.code, 75)
+                for key in ("LD_BIND_NOW", "RUST_MIN_STACK"):
+                    with patch.dict(os.environ, {key: "33554432"}):
+                        with self.assertRaisesRegex(ValueError, "runtime libraries or launch settings changed"):
+                            run.main()
+                self.assertEqual((out / "settings.json").read_bytes(), saved)
+                self.assertFalse((out / "samples.ndjson").exists())
+                pause.unlink()
+
+                def change_library():
+                    linked.return_value = [dict(name="libc.so", path="/new/libc.so", sha256="a" * 64, bytes=20)]
+
+                def change_client():
+                    oha.write_bytes(b"replacement")
+
+                for change, error in ((change_library, "runtime libraries or launch settings changed"),
+                                      (change_client, "benchmark executable changed")):
+                    with self.subTest(change=change.__name__):
+                        def interrupted_sample(*args):
+                            args[-1].write_bytes(b"recorded CSV")
+                            change()
+                            return {}
+
+                        with (patch.object(run, "validate", return_value="control"),
+                              patch.object(run, "sample", side_effect=interrupted_sample) as sample):
+                            with self.assertRaisesRegex(ValueError, error):
+                                run.main()
+                            sample.assert_called_once()
+                        self.assertEqual((out / "samples.ndjson").read_bytes(), b"")
+                        self.assertEqual(list(out.glob("0000.*")), [])
+                        linked.return_value = []
 
     def test_default_balances_positions_and_predecessors_per_configuration(self):
         connections, workers = audit_spread.CONNECTIONS, [1, 2]

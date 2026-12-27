@@ -12,6 +12,7 @@ from check import require
 from load import PERCENTILES, RSS
 from run import (block_size, checkpoint, raw_file, read, read_settings, schedule, seal, verify, verify_controls,
                  verify_rows)
+from apps.runtime import validate_runtime
 
 AFTER_FIRST_REPLIES = "p999_after_first_replies_us"
 MIN_AFTER_FIRST_REPLIES = 10_000
@@ -231,6 +232,8 @@ def main():
                 "HTTP comparisons require at least nine rounds of 100,000 requests")
     verify(build, manifest)
     names = list(manifest["arms"])
+    if "runtime" in cfg:
+        validate_runtime(cfg["runtime"], (*names, "measure", "oha"))
     jobs = list(schedule(names, cfg["connections"], cfg["workers"], cfg["rounds"]))
     final = read(out / "complete.json")
     require(final == seal(out, len(jobs)), "completion record mismatch")

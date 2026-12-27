@@ -15,11 +15,13 @@ import sys
 
 from build import LABEL, REFERENCE_MANIFEST, ROOT, digest, fingerprints, tool
 from apps.flagship import check_compiler, order
+from apps.runtime import capture_runtime
 from check import PROFILES, bodies, require, response_bytes, workload
 from load import RSS, metrics, sample, validate
 
 
 CONNECTIONS = (64, 512, 4096)
+RUNTIME_VARIABLES = ("RUST_MIN_STACK", "GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT")
 
 
 def physical(cpu):
@@ -68,6 +70,17 @@ def verify(build, manifest):
             require(receipt["artifact_sha256"] == digest(build / (name + ".unstripped")), name)
         require(row["files"] == fingerprints(row["files"]), f"{name} source changed after build")
         require(digest(build / name) == row["binary_sha256"], f"{name} executable changed after build")
+
+
+def runtime_programs(build, names, oha):
+    return {**{name: build / name for name in names}, "measure": build / "measure", "oha": oha}
+
+
+def check_batch_runtime(programs, runtime, hashes):
+    current = capture_runtime(programs, extra_variables=RUNTIME_VARIABLES)
+    expected = {key: runtime["libraries"][key] for key in programs}
+    require(current == dict(runtime, libraries=expected), "runtime libraries or launch settings changed")
+    require(all(digest(binary) == hashes[key] for key, binary in programs.items()), "benchmark executable changed")
 
 
 def check_grid(connections, workers, server_cpus):
@@ -230,11 +243,14 @@ def main():
             args.rounds = saved["rounds"] if saved is not None else default_rounds(names)
         require(args.rounds >= 9 and args.requests >= 100_000, "use --smoke for a shorter run")
     payloads = [bodies(workload(args.profile, i), args.profile) for i in range(args.rounds)]
+    runtime = capture_runtime(runtime_programs(build, names, oha), extra_variables=RUNTIME_VARIABLES)
     settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
-                    oha=tool(oha), rounds=args.rounds, requests=args.requests, connections=connections,
+                    oha=tool(oha), runtime=runtime,
+                    rounds=args.rounds, requests=args.requests, connections=connections,
                     workers=workers, smoke=args.smoke, profile=args.profile,
                     inputs=[sha256(data).hexdigest() for data in payloads])
     if args.resume:
+        require(saved.get("runtime") == settings["runtime"], "runtime libraries or launch settings changed")
         require(saved == settings, "run configuration changed")
         require(not (out / "complete.json").exists(), "run already complete")
     else:
@@ -256,17 +272,28 @@ def main():
     else:
         save(out / "controls.json", controls)
     print(f"Verified {len(controls)} controls and {len(done)} prior samples out of {len(jobs)}.", flush=True)
+    hashes = {name: row["binary_sha256"] for name, row in manifest["arms"].items()}
+    hashes.update(measure=manifest["launcher_sha256"], oha=settings["oha"]["sha256"])
     with (out / "samples.ndjson").open("a") as stream:
         for index, job in enumerate(jobs[len(done):], len(done)):
             checkpoint(args.pause_file)
             r, c, n, name = job
-            binary = digest(build / name)
-            require(binary == manifest["arms"][name]["binary_sha256"], name)
-            require(digest(inputs(out, r)) == settings["inputs"][r], "load inputs changed")
+            body = inputs(out, r)
+            require(digest(body) == settings["inputs"][r], "load inputs changed")
+            programs = runtime_programs(build, (name,), oha)
+            check_batch_runtime(programs, runtime, hashes)
+            raw = raw_file(out, index)
+            pending = raw.with_suffix(".pending")
             start = datetime.now(timezone.utc).isoformat()
-            row = sample(measure, build / name, args.server_cpus[:n], oha, args.load_cpus,
-                         workload(args.profile, r), inputs(out, r), c, args.requests, raw_file(out, index))
-            row.update(id=job, started=start, binary_sha256=binary, input_sha256=settings["inputs"][r])
+            try:
+                row = sample(measure, build / name, args.server_cpus[:n], oha, args.load_cpus,
+                             workload(args.profile, r), body, c, args.requests, pending)
+                check_batch_runtime(programs, runtime, hashes)
+                require(digest(body) == settings["inputs"][r], "load inputs changed")
+                pending.replace(raw)
+            finally:
+                pending.unlink(missing_ok=True)
+            row.update(id=job, started=start, binary_sha256=hashes[name], input_sha256=settings["inputs"][r])
             stream.write(json.dumps(row) + "\n")
             stream.flush()
             print(index+1, job, f'{row["rps"]:.0f} req/s', flush=True)
