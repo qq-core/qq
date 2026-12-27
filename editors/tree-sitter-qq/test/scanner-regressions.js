@@ -40,6 +40,27 @@ const source = [
   ...layoutCases,
 ].join('\n')
 
+function checkSources(parser) {
+  const checkout = process.env.QQ_TREE_SITTER_SOURCE_ROOT
+  const repo = path.resolve(checkout || path.join(root, '../..'))
+  if (!checkout && !fs.existsSync(path.join(repo, 'selfhost/src/lex.qq'))) return
+
+  for (const folder of ['selfhost/src', 'std']) {
+    const dir = path.join(repo, folder)
+    const files = fs.readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.qq'))
+      .map(entry => path.join(dir, entry.name)).sort()
+    assert.ok(files.length, `No qq sources in ${dir}`)
+    // Keep the CLI below the Windows command line limit on long checkout paths.
+    for (let i = 0; i < files.length; i += 48) {
+      const result = parseWithParser(parser, ['-q', ...files.slice(i, i + 48)])
+      if (result.error) throw result.error
+      assert.equal(result.status, 0, result.stdout + result.stderr)
+    }
+    console.log(`Parsed ${files.length} files in ${folder}`)
+  }
+}
+
 let parser
 function parse(text) {
   fs.writeFileSync(file, text)
@@ -150,6 +171,7 @@ try {
     assert.deepEqual(calls, ['identity', 'min_u', 'new', 'plain', 'plain', 'read', 'read'])
     assert.match(highlights.stdout, / - property, start: \(11, 16\), end: \(11, 21\), text: `value`/)
     require('./editor-queries')(parser, file)
+    checkSources(parser)
   })
 } finally {
   fs.rmSync(file, { force: true })

@@ -292,3 +292,197 @@ nested(a,b bool,v ?uint) ?uint:
         (else_clause
           (block
             (none)))))))
+
+==================
+Inline optional values and conditional branches
+==================
+
+pick(v ?uint,b bool) uint:
+ x=v else: return 3
+ y uint=v else: 4
+ if b: return x else: return y
+next(v ?uint,b bool) uint:
+ x=if b: v else: none else: 5
+ return v else: x
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier))))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (guard_expression
+          (identifier)
+          (block
+            (return_statement
+              (integer)))))
+      (local_declaration
+        (identifier)
+        (named_type
+          (identifier))
+        (guard_expression
+          (identifier)
+          (block
+            (integer))))
+      (if_expression
+        (identifier)
+        (block
+          (return_statement
+            (identifier)))
+        (else_clause
+          (block
+            (return_statement
+              (identifier)))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier))))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (guard_expression
+          (if_expression
+            (identifier)
+            (block
+              (identifier))
+            (else_clause
+              (block
+                (none))))
+          (block
+            (integer))))
+      (return_statement
+        (guard_expression
+          (identifier)
+          (block
+            (identifier)))))))
+
+==================
+Inline optional values in arguments and collections
+==================
+
+struct Item: n uint
+inc(x uint) uint: x+1
+main_value(v ?uint) uint:
+ a=inc(v else: 2)
+ b=(v else: 3)
+ c=Item{n=v else: 4}
+ d=[v else: 5,6]
+ e=(v else: 7,8)
+ a+b+c.n+d[0]+e.0
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (inline_fields
+      (field_declaration
+        (identifier)
+        (named_type
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (binary_expression
+        (identifier)
+        (integer))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (guard_expression
+                (identifier)
+                (block
+                  (integer)))))))
+      (assignment
+        (identifier)
+        (parenthesized_expression
+          (guard_expression
+            (identifier)
+            (block
+              (integer)))))
+      (assignment
+        (identifier)
+        (record
+          (identifier)
+          (argument
+            (identifier)
+            (guard_expression
+              (identifier)
+              (block
+                (integer))))))
+      (assignment
+        (identifier)
+        (array
+          (guard_expression
+            (identifier)
+            (block
+              (integer)))
+          (integer)))
+      (assignment
+        (identifier)
+        (tuple
+          (guard_expression
+            (identifier)
+            (block
+              (integer)))
+          (integer)))
+      (binary_expression
+        (binary_expression
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (member_expression
+              (identifier)
+              (identifier)))
+          (index_expression
+            (identifier)
+            (integer)))
+        (member_expression
+          (identifier)
+          (integer))))))
