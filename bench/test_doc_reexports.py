@@ -88,6 +88,26 @@ def check_module_listings(checked, root):
     assert "### `Ticket<T>.get() T`" not in override, override
 
 
+def check_hints(exe, sdk):
+    for selector, suggestion in (
+        ("facade.raed", "facade.read"),
+        ("facade.Ticket<uint>.gte", "facade.Ticket.get"),
+        ("facade.Tciket.value", "facade.Ticket.value"),
+        ("facade.State.Bsuy", "facade.State.Busy"),
+        ("facade.Sink.wirte", "facade.Sink.write"),
+        ("override.Ticket.gte", "override.Ticket.get"),
+        ("facade.real", None),
+        ("facade.sapre", None),
+        ("facade.Ticket._pirvate", None),
+    ):
+        arg = "std/" + selector
+        expected = f"qq doc: public symbol not found: {arg}\n"
+        if suggestion:
+            expected += f"Did you mean std/{suggestion}?\n"
+        result = run(exe, sdk, "doc", "--compact", arg)
+        assert (result.returncode, result.stdout, result.stderr) == (2, "", expected), (arg, result)
+
+
 def check(qq, qqc, root):
     sdk = root / "std"
     sdk.mkdir()
@@ -98,7 +118,8 @@ def check(qq, qqc, root):
         "import std/leaf: spare\n"
         f"pub import std/left: {IMPORTS}\n"
         f'pub import "./right.qq": {IMPORTS}\n'
-        "Ticket<T>.facade_only(): _=0\n",
+        "Ticket<T>.facade_only(): _=0\n"
+        "reap() uint: 1\n",
         encoding="utf-8",
     )
     (sdk / "override.qq").write_text(
@@ -156,6 +177,7 @@ def check(qq, qqc, root):
             assert (missing.returncode, missing.stdout) == (2, ""), missing
             assert f"public symbol not found: std/facade.{name}" in missing.stderr, missing
         check_module_listings(lambda *args: checked(exe, *args), root)
+        check_hints(exe, sdk)
 
 
 if __name__ == "__main__":

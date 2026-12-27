@@ -114,11 +114,13 @@ _DocHint._offer(q Selector,owner,name str) uses alloc:
 _report_missing(sm *tys.Sema,q Selector,mi uint) uses io alloc:
  io.eprintln(f"qq doc: public symbol not found: {q.arg}")
  if mi>=sm.ctx.mods.len: return
- ctx=sm.ctx; m=ctx.mods[mi]; hint=_DocHint{distance=NO}
- for di in m.decl_s..m.decl_s+m.decl_n:
-  dl=ctx.decls[di]
-  if recv=_public_receiver(ctx,m,dl): hint._offer(q,recv,dl.name)
-  if q.recv.len==0 || !doc.pub_decl(dl): continue
+ ctx=sm.ctx
+ use entries=doc_exports.entries(sm,mi)
+ hint=_DocHint{distance=NO}
+ for e in entries:
+  dl=ctx.decls[e.decl]
+  hint._offer(q,e.recv,dl.name)
+  if q.recv.len==0: continue
   first,count=doc_members.span(dl)
   for i in first..first+count:
    name=doc_members.public_name(ctx,dl.kind,i)
