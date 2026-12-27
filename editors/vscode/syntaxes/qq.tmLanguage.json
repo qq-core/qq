@@ -88,7 +88,8 @@
     "effects": {
       "begin": "\\buses\\b",
       "beginCaptures": { "0": { "name": "keyword.declaration.qq" } },
-      "end": "(?=[^\\w,\\s])|$",
+      "end": "(?=[^,\\s])|$",
+      "applyEndPatternLast": 1,
       "patterns": [
         {
           "name": "storage.modifier.effect.qq",
