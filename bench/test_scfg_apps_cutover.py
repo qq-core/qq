@@ -16,6 +16,7 @@ CSV = {"csv": {"E130": 1}}
 APPS = {
     "hash/hash": {},
     "http/http": {},
+    "reports/reports": {},
     "data/data": CSV,
     "rg/search": {},
 }
