@@ -372,7 +372,8 @@ H2Conn._idle_frame(n *uint,dl uint) ?Frame!net|badh2|limit|eof uses alloc io net
  if !_peer_started&&ty!=FT_SETTINGS: return none
  // Leave stream traffic staged for the request receiver.
  if ty in FT_DATA,FT_HEADERS,FT_CONT,FT_PUSH_PROMISE: return none
- if (ty in FT_WINUPD,FT_RST)&&id>=next_sid: return none
+ // Frames for an idle stream must not become valid just because we are about to open it.
+ if (ty in FT_WINUPD,FT_RST)&&id>=next_sid: fail badh2
  kind,fl,sid,pay=_rx.try_next(&c,local_max_frame as uint,dl)? else return none
  *n+=1
  Frame{kind fl sid pay}

@@ -1,0 +1,43 @@
+import h2_peer
+import std/h2
+import std/net
+import std/par
+
+const _INC="\x00\x00\x00\x01"
+const _CANCEL="\x00\x00\x00\x08"
+
+!_reject_idle(kind byte,payload str) uses alloc io net sync panic:
+ cfg=h2.default_config()
+ dl=net.deadline_after(2000)?
+ cli,srv=h2_peer.after_first(&cfg,"",dl)?
+ h2.write_frame_deadline(&srv,kind,0,3,payload,dl)?
+ assert(cli.c.poll_read(net.deadline_remaining(dl)))
+ req=h2.request("GET","one.test","http","/")
+ refused=false
+ _=cli.send_timeout(&cfg,&req,0,300) !badh2 {refused=true;h2.H2Resp{}} !_: h2.H2Resp{}
+ assert(refused&&cli.dead&&cli.next_sid==3)
+ assert(srv.poll_events(net.POLL_IN,0)?==0)
+
+_reply_next(a (net.TcpStream,uint)) bool uses alloc io net:
+ srv,dl=a
+ h=h2.read_frame_deadline(&srv,16384,dl) !_: return false
+ if h.ftype!=h2.FT_HEADERS||h.sid!=3: return false
+ h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,3,"\x88",dl) !_: return false
+ true
+
+test "HTTP/2 rejects WINDOW_UPDATE on an idle stream before opening it":
+ _reject_idle(h2.FT_WINUPD,_INC)?
+
+test "HTTP/2 rejects RST_STREAM on an idle stream before opening it":
+ _reject_idle(h2.FT_RST,_CANCEL)?
+
+test "HTTP/2 accepts a late WINDOW_UPDATE for a previously closed stream":
+ cfg=h2.default_config()
+ dl=net.deadline_after(2000)?
+ cli,srv=h2_peer.after_first(&cfg,"",dl)?
+ h2.write_frame_deadline(&srv,h2.FT_WINUPD,0,1,_INC,dl)?
+ assert(cli.c.poll_read(net.deadline_remaining(dl)))
+ peer=par.go(_reply_next,(srv,dl))?
+ req=h2.request("GET","one.test","http","/")
+ reply=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl))?
+ assert(reply.status==200&&!cli.dead&&cli.next_sid==5&&peer.join())
