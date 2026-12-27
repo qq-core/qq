@@ -29,7 +29,6 @@ pkg Walk.arguments(sm const *tys.Sema,f tys.FnInfo,args ?*Vec<mir_entry.Argument
  port=false;narrow=false
  for i..f.par_n:
   param=sm.fparams[f.par_s+i]
-  if param.has_def: return false
   t=if owner.ty!=0&&param.ty==owner.ty: OWN else: mir_entry.scalar_type(sm,param.ty)
   if payload!=0&&sm.is_ptr(param.ty):
    if port||sm.elem_ty(param.ty)!=tys.T_U64||sm.is_const_ptr(param.ty): return false

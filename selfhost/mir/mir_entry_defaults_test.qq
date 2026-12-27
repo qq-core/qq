@@ -1,0 +1,28 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_opt;import mir_run;import mir_ir.*
+
+test "defaulted slots are real inputs even when an earlier argument is unused":
+ src=r"mix(skip uint,x byte=255,d uint=3,flip bool=false) uint:
+ x++
+ if flip: return d/(x as uint)
+ (x as uint)+d
+omitted(a uint) uint: mix(a)
+named(a,b uint) uint: mix(a,flip=true,d=b,x=a as byte)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="slots.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"slots",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==3)
+ m,args=mir_lower.lower_entry(&sm,0) else {assert(false);return}
+ assert(args.len==4)
+ for regs in [0,2,6]:
+  o,p,kept=mir_opt.optimize_entry_and_allocate(&m,regs,vec.from(args[..])) else {assert(false);return}
+  assert(kept.len==3)
+  for i,a in kept: assert(a.slot==i+1&&a.off==ast.NO)
+  for x in [0,1,254,255,256,~0]:
+   for flip in [0,1]:
+    v=mir_run.run(&o,&p,[x,700,flip],[],64)
+    n=(x+1)&255
+    if flip!=0&&n==0: assert(v.status==DIV_ZERO)
+    else: assert(v.status==DONE&&v.value==(if flip!=0: 700/n else: n+700))
