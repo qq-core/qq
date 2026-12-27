@@ -7,6 +7,7 @@ from hashlib import sha256
 from io import StringIO
 from itertools import permutations
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.gzip.measurements import compare, summarize, write_report
+from apps.gzip.run import measurement_storage
 
 
 class Measurements(unittest.TestCase):
@@ -58,6 +60,22 @@ class Measurements(unittest.TestCase):
         self.assertEqual(result["summary"]["qq"]["median_wall_ns"], 750)
         self.assertEqual(result["summary"]["qq"]["q1_wall_ns"], 475)
         self.assertEqual(result["summary"]["qq"]["q3_wall_ns"], 1025)
+
+    @unittest.skipUnless(sys.platform == "linux" and Path("/proc/self/mountinfo").is_file(),
+                         "requires Linux mount metadata")
+    def test_storage_distinguishes_the_timed_archive_from_corpus_and_output(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            corpus = root / "corpus"
+            corpus.touch()
+            archive = Path("/proc/self/status")
+            mounts = measurement_storage(corpus, archive, root)
+            for name, path in (("input", corpus), ("timed_input", archive), ("output", root)):
+                device = path.stat().st_dev
+                self.assertEqual(mounts[name]["device"], f"{os.major(device)}:{os.minor(device)}")
+            self.assertEqual(mounts["input"], mounts["output"])
+            self.assertNotEqual(mounts["input"]["mount_id"], mounts["timed_input"]["mount_id"])
+            self.assertEqual(mounts["timed_input"]["filesystem"], "proc")
 
     def test_bad_archive_fails_before_returning_a_sample(self):
         plain = b"complete\n"

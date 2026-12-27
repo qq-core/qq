@@ -22,7 +22,7 @@ MIB = 1024 * 1024
 CHUNK = MIB
 
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import check_qq, digest, source_revision
+from apps.flagship import check_qq, digest, mount_identity, source_revision
 from apps.gzip.measurements import compare, summarize, verify, write_report
 
 
@@ -229,6 +229,19 @@ def governor(cpu):
         return None
 
 
+def measurement_storage(corpus, source, output):
+    storage = {}
+    for name, path in (("input", corpus), ("timed_input", source), ("output", output)):
+        mount = None
+        if sys.platform == "linux":
+            try:
+                mount = mount_identity(path)
+            except (OSError, ValueError):
+                pass
+        storage[name] = mount
+    return storage
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--size-mib", type=int, default=200)
@@ -399,6 +412,7 @@ def main() -> int:
             print(f"component={name} sha256={sha}")
         if hashes["qq"] != qq_build["receipt"]["artifact_sha256"]:
             raise RuntimeError("qq executable changed after build")
+        storage = measurement_storage(corpus, source, temp) if args.json else None
         started = datetime.now(timezone.utc).isoformat()
         results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode, atomic_stdout=atomic_stdout)
         finished = datetime.now(timezone.utc).isoformat()
@@ -412,13 +426,15 @@ def main() -> int:
         if summary is None:
             print("Smoke check passed. Use at least nine rounds for a comparison.")
         if args.json:
+            if storage != measurement_storage(corpus, source, temp):
+                raise RuntimeError("benchmark mounts changed during the run")
             report = dict(schema=1, base_revision=revision, operation=operation, profile=profile,
                           level=None if args.decode_archive else args.level,
                           host=dict(platform=host, cpu_model=cpu_model(), affinity=affinity,
                                     governors=[governor(cpu) for cpu in affinity] if affinity else None),
                           started_utc=started, finished_utc=finished,
                           block_size=block, balanced=runs % block == 0, runner_fsync=False,
-                          atomic_gnu=atomic_stdout,
+                          atomic_gnu=atomic_stdout, storage=storage,
                           input=dict(path=str(corpus), bytes=expected_size, sha256=expected_sha),
                           timed_input=dict(path=str(source), bytes=source_size, sha256=source_sha),
                           tools=versions, qq=qq_build, sha256=hashes,

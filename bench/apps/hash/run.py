@@ -16,7 +16,7 @@ from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execut
                         runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
 from hash_report import digest, tree_fingerprint
 
-from apps.flagship import check_compiler, check_qq, source_revision, vmhwm
+from apps.flagship import check_compiler, check_qq, mount_identity, source_revision, vmhwm
 
 BIN_NAMES = ("qq", "c", "go", "rust", "zig-fast", "zig-safe", "blood")
 MODES = ("--no-fsync", "--durable")
@@ -184,7 +184,7 @@ def thread_environment(group, workers):
 
 
 def storage(root, output):
-    return {"input_root": hash_report.mount_identity(root), "output": hash_report.mount_identity(output)}
+    return {"input_root": mount_identity(root), "output": mount_identity(output)}
 
 
 def measure(args):

@@ -39,24 +39,6 @@ def tree_fingerprint(root):
     return h.hexdigest()
 
 
-def mount_identity(directory):
-    # The descriptor identifies the active mount even for bind mounts and stacked mountpoints.
-    fd = os.open(directory, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
-    try:
-        with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
-            mount_id = next((line.split()[1] for line in info if line.startswith(b"mnt_id:")), b"")
-        with open("/proc/self/mountinfo", "rb") as mounts:
-            for line in mounts:
-                if line.startswith(mount_id + b" "):
-                    mount, filesystem = line.split(b" - ", 1)
-                    parts = mount.split(b" ", 6)
-                    return dict(mount_id=int(mount_id), device=parts[2].decode(),
-                                filesystem=filesystem.split()[0].decode(), vfs_options=parts[5].decode().split(","))
-    finally:
-        os.close(fd)
-    raise ValueError(f"cannot identify measurement mount for {directory}")
-
-
 def open_results_dir(work, create=False):
     path = work / "results"
     if create:

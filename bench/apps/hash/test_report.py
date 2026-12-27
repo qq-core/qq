@@ -125,10 +125,10 @@ class ReportTest(unittest.TestCase):
             self.assertTrue(mount["filesystem"])
         changed = dict(storage["output"], mount_id=storage["output"]["mount_id"] + 1)
         reads = [storage["input_root"], storage["output"], storage["input_root"], changed]
-        with patch.object(run.hash_report, "mount_identity", side_effect=reads):
+        with patch.object(run, "mount_identity", side_effect=reads):
             with self.assertRaisesRegex(ValueError, "mounts changed"):
                 run.measure(self.args)
-        with patch.object(run.hash_report, "mount_identity", side_effect=AssertionError("offline replay")):
+        with patch.object(run, "mount_identity", side_effect=AssertionError("offline replay")):
             run.report(self.args)
         self.assertEqual((saved, receipt), (self.result.read_bytes(), self.receipt.read_bytes()))
 
