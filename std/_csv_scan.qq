@@ -3,9 +3,9 @@
 import std/str_int
 import std/str_scan
 
-const _WINDOW = 65536
-const _ONES uint = 0x0101_0101_0101_0101
-const _QUOTE=_ONES*'"'; const _CR=_ONES*'\r'; const _LF=_ONES*'\n'
+const _WINDOW=65536
+const _ONES uint=0x0101_0101_0101_0101
+const _QUOTE=_ONES*'"';const _CR=_ONES*'\r';const _LF=_ONES*'\n'
 
 pkg window(n,lo,hi uint) uint:
  if n-lo<=_WINDOW: n elif hi-lo>_WINDOW: hi else: lo+_WINDOW
@@ -21,15 +21,15 @@ pkg u64_field(s str,cursor *uint,d byte,trailing *bool) ?uint:
  quoted=s[pos]=='"'
  if !quoted&&d-'0'<=9: return none
  start=pos+(quoted as uint)
- count=s.len-start; count min=19
- i=start; v=0
+ count=s.len-start;count min=19
+ i=start;v=0
  if !quoted&&count>=8:
   prefix=s[start..start+8]
   fourth=prefix[3];fifth=prefix[4]
   if fourth-'0'<=9&&fifth-'0'<=9:
-   x=str_scan.u64_at(prefix,0); digits=x^str_int.EIGHT_ZEROS; bad=str_int.nondigits(digits)
+   x=str_scan.u64_at(prefix,0);digits=x^str_int.EIGHT_ZEROS;bad=str_int.nondigits(digits)
    if bad==0:
-    v=str_int.swar8(digits); i+=8
+    v=str_int.swar8(digits);i+=8
    else:
     // Valid lower lanes cannot carry into the first nondigit lane.
     n=ctz(bad)>>3
@@ -51,7 +51,7 @@ pkg u64_field(s str,cursor *uint,d byte,trailing *bool) ?uint:
  for c in s[i..start+count]:
   digit=(c-'0') as uint
   if digit>9: break
-  v=v*10+digit; i++
+  v=v*10+digit;i++
  if i==start: return none
  if quoted:
   if i==s.len||s[i]!='"': return none
@@ -78,7 +78,8 @@ test "unsigned CSV advances from the current offset only after a complete field"
  more=false
  assert(u64_field(s,&pos,',',&more)==none&&pos==11&&!more)
 
-// Set only the high bits of lanes that are non-ASCII or below 0x20. Setting each high bit prevents borrow between lanes.
+// Set only the high bits of lanes that are non-ASCII or below 0x20.
+// Setting each high bit prevents borrow between lanes.
 pkg nonprintable_ascii(x uint) uint:
  hi=0x8080_8080_8080_8080
  (x|~((x|hi)-0x2020_2020_2020_2020))&hi
