@@ -140,6 +140,40 @@ _Static_assert(_Generic(((struct Packet*)0)->op, struct Pair (*)(struct Pair):1,
 """
 
 
+def emit_callback_provider(tmp, qq, build_env):
+    provider = tmp / "provider.qq"
+    shim = tmp / "shim.c"
+    library = tmp / "provider.c"
+    provider.write_text("struct Packet: n int\nscore_record(p Packet) int: p.n+2\n", encoding="utf-8")
+    shim.write_text("""#include "provider.h"
+typedef int64_t (*Score)(Packet);
+Packet make_record(void) { return (Packet){23}; }
+Score get_scorer(void) { return score_record; }
+""", encoding="utf-8")
+    subprocess.run([qq, "build", "-t", "dll", "--emit-def", "--emit-header", "-o", library, provider],
+                   env=build_env, check=True, timeout=60)
+    return shim, library
+
+
+def check_header_callback(tmp, consumer, c_sources, c_compile, runner, build_env, run_env):
+    client, emitted, exe = (tmp / f for f in ("client.qq", "client.c", "callback.exe"))
+    client.write_text("""struct Packet: n int
+extern make_record() Packet
+extern get_scorer() fn(Packet) int
+main() i32 uses mem:
+ p=make_record()
+ score=get_scorer()
+ if score(p)!=25: return 1
+ 0
+""", encoding="utf-8")
+    subprocess.run([consumer, "build", "-t", "c11", "-o", emitted, client],
+                   env=build_env, check=True, timeout=60)
+    # Instrument the provider and consumer to check the callback's C type.
+    subprocess.run([*c_compile, "-DQQ_STATIC", emitted, *c_sources, "-lm", "-o", exe],
+                   check=True, timeout=60)
+    subprocess.run([*runner, exe], env=run_env, check=True, timeout=30)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -156,6 +190,10 @@ def main():
     if args.sanitize:
         leak = "detect_leaks=1:" if sys.platform == "linux" else ""
         run_env.update(ASAN_OPTIONS=f"{leak}abort_on_error=1", UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1")
+    build_env = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    c_compile = [args.cc, "-std=c11", "-O2", "-fstrict-aliasing", "-pedantic-errors", *san]
+    runner = [args.runner, *args.runner_arg] if args.runner else []
+    compilers = (args.qq.resolve(), args.qqc.resolve())
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         source, oracle = tmp / "call.qq", tmp / "oracle.c"
@@ -164,21 +202,19 @@ def main():
         checked.write_text(CHECKED)
         source.write_text(PROGRAM)
         oracle.write_text(NATIVE)
-        for compiler in (args.qq, args.qqc):
+        c_sources = emit_callback_provider(tmp, compilers[0], build_env)
+        for compiler in compilers:
             for flags in ([], ["--release"]):
                 output.unlink(missing_ok=True)
                 exe.unlink(missing_ok=True)
-                subprocess.run([compiler.resolve(), "build", "-t", "c11", *flags, "-o", output, source],
-                               env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
-                subprocess.run([args.cc, "-std=c11", "-O2", "-fstrict-aliasing", "-pedantic-errors", *san,
-                                checked, oracle, "-lm", "-o", exe], check=True, timeout=60)
-                command = ([args.runner, *args.runner_arg, str(exe)]
-                           if args.runner else [str(exe)])
-                rc = subprocess.run(command, env=run_env, timeout=30).returncode
+                subprocess.run([compiler, "build", "-t", "c11", *flags, "-o", output, source],
+                               env=build_env, check=True, timeout=60)
+                subprocess.run([*c_compile, checked, oracle, "-lm", "-o", exe], check=True, timeout=60)
+                rc = subprocess.run([*runner, exe], env=run_env, timeout=30).returncode
                 if rc:
                     raise SystemExit(f"{compiler.name} {flags} {args.cc} extern ABI check returned {rc}")
-            runner = args.runner or "native"
-            print("PASS", compiler.name, args.cc, runner,
+            check_header_callback(tmp, compiler, c_sources, c_compile, runner, build_env, run_env)
+            print("PASS", compiler.name, args.cc, args.runner or "native",
                   "C11 extern arguments and results in debug and release")
 
 
