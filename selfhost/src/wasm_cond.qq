@@ -2,6 +2,7 @@
 
 import ast.*; import tys.*; import wasm_enc.*; import wasm_gen.*
 import wasm_reg: is_prom, alloc_i64, ld_loc, w_set_loc, ctz_u64, norm_const, const_u64, ld_scalar_at, st_scalar_at
+import wasm_scalar
 
 inv_cmp(op uint) uint: bk_util.inv_cmp(op)
 
@@ -21,14 +22,7 @@ emit_cmp_i32(g *WGen, op, ty uint) uses alloc:
    _: if dbl: F64_GE else: F32_GE
   wasm_enc.op(&g.b, oc); return
  sg = t.kind == K_INT && t.flag
- oc = match op:
-  BO_EQ: I64_EQ
-  BO_NE: I64_NE
-  BO_LT: if sg: I64_LT_S else: I64_LT_U
-  BO_LE: if sg: I64_LE_S else: I64_LE_U
-  BO_GT: if sg: I64_GT_S else: I64_GT_U
-  _: if sg: I64_GE_S else: I64_GE_U
- wasm_enc.op(&g.b, oc)
+ wasm_enc.op(&g.b, wasm_scalar.i64_opcode(op, sg))
 
 /// Evaluates boolean/optional/truthy condition directly to `i32` (0 or 1), inverted when `neg` is true.
 emit_cond_i32(g *WGen, eid uint, neg bool) uses alloc mem:
@@ -148,18 +142,18 @@ emit_div_rem(g *WGen, lhs_eid, rhs_eid, op, ty, eid uint, is_wloc bool, wloc uin
      if op == BO_DIV { i64c(&g.b, ctz_u64(cv)); wasm_enc.op(&g.b, I64_SHR_U) }
      else { i64c(&g.b, cv - 1); wasm_enc.op(&g.b, I64_AND) }
      norm_i64(g, ty)
-    else { i64c(&g.b, cv); wasm_enc.op(&g.b, if op == BO_DIV: I64_DIV_U else: I64_REM_U); norm_i64(g, ty) }
+    else { i64c(&g.b, cv); wasm_enc.op(&g.b, wasm_scalar.i64_opcode(op, false)); norm_i64(g, ty) }
     return
    if cv == 1: norm_i64(g, ty)
    elif cv == 0xffffffffffffffff:
     if op == BO_REM { wasm_enc.op(&g.b, DROP); i64c(&g.b, 0) }
     else { lset(&g.b, g.t0); i64c(&g.b, 0); lget(&g.b, g.t0); wasm_enc.op(&g.b, I64_SUB); norm_i64(g, ty) }
-   else { i64c(&g.b, cv); wasm_enc.op(&g.b, if op == BO_DIV: I64_DIV_S else: I64_REM_S); norm_i64(g, ty) }
+   else { i64c(&g.b, cv); wasm_enc.op(&g.b, wasm_scalar.i64_opcode(op, true)); norm_i64(g, ty) }
    return
  if is_wloc { lget(&g.b, wloc); wasm_expr.emit_coerce(g, rhs_eid, ty, NO) }
  else { wasm_expr.emit_val(g, lhs_eid, NO); wasm_expr.emit_val(g, rhs_eid, NO) }
  if eid != NO && is_elid(g, eid):
-  wasm_enc.op(&g.b, if sg: (if op == BO_DIV: I64_DIV_S else: I64_REM_S) else: (if op == BO_DIV: I64_DIV_U else: I64_REM_U))
+  wasm_enc.op(&g.b, wasm_scalar.i64_opcode(op, sg))
   norm_i64(g, ty); return
  wasm_expr.emit_bin_op(g, op, ty)
 

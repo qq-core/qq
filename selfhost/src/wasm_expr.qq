@@ -2,6 +2,7 @@
 
 import ast.*; import wasm_enc.*; import wasm_gen.*
 import wasm_reg: ld_scalar_at, st_scalar_at
+import wasm_scalar
 _F32_LD = 0x2a; _F64_LD = 0x2b; _F32_ST = 0x38; _F64_ST = 0x39; _F32_C = 0x43; _F64_C = 0x44; _I32_ROTR = 0x78; _I64_ROTR = 0x8a
 pkg emit_st_scalar(g *WGen, eid, ty, off uint) uses alloc mem:
  if g.sm.is_float(ty) { dbl = g.sm.tys[ty].a == 64; emit_fval(g, eid, dbl); mem_op(&g.b, if dbl: _F64_ST else: _F32_ST, 0, off); return }
@@ -372,11 +373,9 @@ emit_bin_op(g *WGen, op, ty uint) uses alloc:
    lget(&g.b, g.t1); i64c(&g.b, 0 - 1); wasm_enc.op(&g.b, I64_EQ); wasm_enc.op(&g.b, I32_AND)
    begin_if(g, I64); i64c(&g.b, 0x8000000000000000)
    wasm_enc.op(&g.b, ELSE); lget(&g.b, g.t0); lget(&g.b, g.t1); wasm_enc.op(&g.b, I64_DIV_S); end_blk(g)
-  elif sg { lget(&g.b, g.t0); lget(&g.b, g.t1); wasm_enc.op(&g.b, if op == BO_DIV: I64_DIV_S else: I64_REM_S) }
-  else { lget(&g.b, g.t0); lget(&g.b, g.t1); wasm_enc.op(&g.b, if op == BO_DIV: I64_DIV_U else: I64_REM_U) }
+  else { lget(&g.b, g.t0); lget(&g.b, g.t1); wasm_enc.op(&g.b, wasm_scalar.i64_opcode(op, sg)) }
   norm_i64(g, ty); return
- io = match op { BO_ADD: I64_ADD, BO_SUB: I64_SUB, BO_MUL: I64_MUL, BO_AND: I64_AND, BO_OR: I64_OR, BO_XOR: I64_XOR, BO_SHL: I64_SHL, _: if sg: I64_SHR_S else: I64_SHR_U }
- wasm_enc.op(&g.b, io); if op != BO_AND && op != BO_OR && op != BO_XOR && op != BO_SHR: norm_i64(g, ty)
+ wasm_enc.op(&g.b, wasm_scalar.i64_opcode(op, sg)); if op != BO_AND && op != BO_OR && op != BO_XOR && op != BO_SHR: norm_i64(g, ty)
 _emit_bin(g *WGen, eid uint, ex Expr, ty uint):
  op = ex.a
  if op == BO_LAND || op == BO_LOR:

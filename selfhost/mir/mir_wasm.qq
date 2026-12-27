@@ -1,7 +1,7 @@
 /// Standalone wasm32 scalar module. The four i32 arguments are the output
 /// address, argument address, view table address and view count. Each view
 /// is two little-endian u32 words. The result status matches the native ABI.
-import ast; import wasm_enc as w; import mir_flow; import mir_ir.*; import mir_alloc.*; import std/str
+import ast; import wasm_enc as w; import wasm_scalar; import mir_flow; import mir_ir.*; import mir_alloc.*; import std/str
 
 OUT=0; ARGS=1; TABLE=2; COUNT=3; PC=4; VIEW=5; MEMORY=6; FIRST=7
 struct Emit:
@@ -66,10 +66,7 @@ Emit.block(bi uint) uses alloc:
  current=bi
  if bi!=0 || cyclic: w.op(&b,w.END)
 Emit.operation(op uint,s Step) uses alloc:
- ops=[w.I64_EQ,w.I64_NE,w.I64_LT_U,w.I64_LE_U,w.I64_GT_U,w.I64_GE_U,
-      w.I64_OR,w.I64_XOR,w.I64_AND,w.I64_SHL,w.I64_SHR_U,w.I64_ADD,w.I64_SUB,
-      w.I64_MUL,w.I64_DIV_U,w.I64_REM_U]
- w.lget(&b,FIRST+s.x); w.lget(&b,FIRST+s.y); w.op(&b,ops[op-ast.BO_EQ])
+ w.lget(&b,FIRST+s.x); w.lget(&b,FIRST+s.y); w.op(&b,wasm_scalar.i64_opcode(op,false))
 Emit.begin_if() uint uses alloc:
  w.op(&b,w.IF); w.op(&b,w.VOID); nested=1; 0
 Emit.compare(op uint,s Step) uint uses alloc { operation(op,s); begin_if() }
