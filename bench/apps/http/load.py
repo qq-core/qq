@@ -6,6 +6,7 @@ from hashlib import sha256
 import math
 import os
 from pathlib import Path
+import resource
 import selectors
 import subprocess
 import time
@@ -15,6 +16,7 @@ if __package__:
 else:
     from check import check_workloads, contract, probe, require, response_bytes, usage
 
+CLIENT_USAGE = ("wall_ns", "user_us", "system_us")
 RSS = {"vmhwm_kib": "VmHWM", "peak_kib": "wait4 peak", "end_kib": "End RSS"}
 PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
 HEADER = b"request-start,DNS,DNS+dialup,Response-delay,request-duration,bytes,status"
@@ -107,6 +109,26 @@ def metrics(data, connections, requests, expected):
                 after_last_dial=sum(t >= last_dial for t in starts), csv_sha256=sha256(data).hexdigest())
 
 
+def run_client(cmd):
+    # The server is still live. Only the synchronous load command is reaped here.
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    start = time.monotonic_ns()
+    output = subprocess.check_output(cmd, timeout=120)
+    wall = time.monotonic_ns() - start
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return output, dict(wall_ns=wall, user_us=round((after.ru_utime - before.ru_utime) * 1e6),
+                        system_us=round((after.ru_stime - before.ru_stime) * 1e6))
+
+
+def verify_client_usage(row):
+    data = row.get("client_usage")
+    require(isinstance(data, dict) and set(data) == set(CLIENT_USAGE)
+            and all(type(data[key]) is int and data[key] >= 0 for key in CLIENT_USAGE)
+            and data["wall_ns"] >= row["span_s"] * 1e9 > 0 and data["user_us"] + data["system_us"] > 0,
+            "invalid load client usage")
+    return data
+
+
 def sample(measure, exe, cpus, oha, load_cpus, tasks, inputs, connections, requests, raw):
     result = dict(server_cpus=cpus, load_cpus=load_cpus)
     body = ["-Z", inputs] if len(tasks) > 1 else ["-d", usage(*tasks[0]).decode("ascii")]
@@ -116,7 +138,7 @@ def sample(measure, exe, cpus, oha, load_cpus, tasks, inputs, connections, reque
                "--no-tui", "--no-color", "--http-version", "1.1", "--redirect", "0", "--output-format", "csv",
                "-c", str(connections), "-n", str(requests), "-m", "POST", "-T", "application/json",
                *body, f"http://127.0.0.1:{port}/usage"]
-        output = subprocess.check_output(cmd, timeout=120)
+        output, result["client_usage"] = run_client(cmd)
         hits = probe(port, tasks, requests)
     result["hits"] = hits
     result.update(metrics(output, connections, requests, response_bytes(tasks, hits, requests)))

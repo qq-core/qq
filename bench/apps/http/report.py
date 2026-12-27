@@ -67,6 +67,13 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                     result[k] = spread([row[k] for row in selected])
                 for p in PERCENTILES:
                     result[p] = spread([row["latency_us"][p] for row in selected])
+                if cfg.get("client_usage"):
+                    usage = [row["client_usage"] for row in selected]
+                    result["client_wall_ms"] = spread([u["wall_ns"] / 1e6 for u in usage])
+                    result["client_cpu_percent"] = spread([
+                        (u["user_us"] + u["system_us"]) * 100_000 / (u["wall_ns"] * len(row["load_cpus"]))
+                        for u, row in zip(usage, selected, strict=True)
+                    ])
                 if after_first_replies:
                     result[AFTER_FIRST_REPLIES] = spread([row[AFTER_FIRST_REPLIES] for row in selected])
                 yield result
@@ -169,6 +176,17 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
               fmt(row, "startup_fraction", 2, 100), fmt(row, "first_wave_ms", 2), fmt(row, "max_dial_ms", 2)] +
              [f'{fmt(row, k)} ({row[k]["n"]})' for k in RSS])
     line()
+    if cfg.get("client_usage"):
+        line("## Load client")
+        line()
+        line("Client wall time includes process startup and CSV output. CPU use is user and system time divided "
+             "by wall time and the number of load cores. An average below 100% can still include periods at capacity.")
+        line()
+        table(["Server", "Workers", "C", "Client wall ms", "Client CPU %"])
+        for row in results:
+            item([labels[row["name"]], row["workers"], row["connections"], fmt(row, "client_wall_ms", 2),
+                  fmt(row, "client_cpu_percent", 2)])
+        line()
     line("## Build and source")
     line()
     line("Build time is one observation with dependencies already available. The source token counts use o200k_base. The common test file is counted separately for every implementation. Executable sizes and hashes are measured after stripping.")

@@ -17,7 +17,7 @@ from build import LABEL, REFERENCE_MANIFEST, ROOT, digest, fingerprints, tool
 from apps.flagship import check_compiler, order
 from apps.runtime import capture_runtime
 from check import PROFILES, bodies, require, response_bytes, workload
-from load import RSS, metrics, sample, validate
+from load import RSS, metrics, sample, validate, verify_client_usage
 
 
 CONNECTIONS = (64, 512, 4096)
@@ -95,6 +95,7 @@ def read_settings(out):
     require(type(cfg["rounds"]) is int and type(cfg["requests"]) is int and type(cfg["smoke"]) is bool,
             "invalid run settings")
     check_grid(cfg["connections"], cfg["workers"], cfg["hardware"]["server_cpus"])
+    require("client_usage" not in cfg or cfg["client_usage"] is True, "invalid load client usage settings")
     if "control_requests" in cfg:
         count = cfg["control_requests"]
         expected = sum(len(workload(cfg["profile"], r)) for r in range(cfg["rounds"]))
@@ -184,6 +185,8 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         require(row["input_sha256"] == cfg["inputs"][r], (index, "input digest"))
         require(row["server_cpus"] == hw["server_cpus"][:n] and row["load_cpus"] == hw["load_cpus"], "CPU sets")
         require(row["requests"] == cfg["requests"] and row["connections"] == c, (index, "load settings"))
+        if cfg.get("client_usage"):
+            verify_client_usage(row)
         for tag in RSS:
             require(row[tag] is None or (type(row[tag]) is int and row[tag] > 0), (index, tag))
         expected = response_bytes(workload(profile, r), row["hits"], cfg["requests"])
@@ -257,7 +260,7 @@ def main():
     cases = list(zip(tasks, payloads, strict=True))
     runtime = capture_runtime(runtime_programs(build, names, oha), extra_variables=RUNTIME_VARIABLES)
     settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
-                    oha=tool(oha), runtime=runtime,
+                    oha=tool(oha), runtime=runtime, client_usage=True,
                     rounds=args.rounds, requests=args.requests, connections=connections,
                     workers=workers, smoke=args.smoke, profile=args.profile,
                     control_requests=sum(map(len, tasks)),
