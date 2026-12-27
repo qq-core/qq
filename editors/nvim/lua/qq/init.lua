@@ -33,7 +33,8 @@ local function show_check(result, win)
   local ok, data = pcall(vim.json.decode, result.stdout)
   if not ok or type(data) ~= 'table' then return warn(result.stderr) end
   local items = {}
-  for _, error in ipairs(data.errors or {}) do
+  local diagnostics = vim.list_extend(data.errors or {}, data.warnings or {})
+  for _, error in ipairs(diagnostics) do
     items[#items + 1] = {
       filename = error.file,
       lnum = error.line,
@@ -68,10 +69,18 @@ local function show_view(text, style)
   vim.keymap.set('n', 'q', '<cmd>close<cr>', { buffer = true, silent = true })
 end
 
+-- An imported file can change between checks without changing this buffer.
+local pending_checks = {}
+
 local function collect(argv, handle)
   local win = api.nvim_get_current_win()
   local buf, tick = api.nvim_get_current_buf(), api.nvim_buf_get_changedtick(0)
+  if argv[2] == 'check' then pending_checks[win] = argv end
   vim.system(argv, { cwd = root(), text = true }, vim.schedule_wrap(function(result)
+    if argv[2] == 'check' then
+      if pending_checks[win] ~= argv then return end
+      pending_checks[win] = nil
+    end
     if not api.nvim_win_is_valid(win) or api.nvim_win_get_buf(win) ~= buf
       or api.nvim_buf_get_changedtick(buf) ~= tick or api.nvim_buf_get_name(buf) ~= argv[#argv]
       or vim.bo[buf].filetype ~= 'qq' then

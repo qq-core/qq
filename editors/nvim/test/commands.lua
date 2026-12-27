@@ -38,11 +38,34 @@ local function test()
   assert(vim.wait(5000, function() return message or #api.nvim_list_wins() > 2 end), 'qq view did not return')
   assert(api.nvim_get_current_win() == other and #api.nvim_list_wins() == 2, 'qq view opened in another split')
   assert(message:find('ignoring view result', 1, true), message)
+
+  -- Return the first check last. Each split owns its own location list.
+  local pending = {}
+  vim.system = function(_, _, callback) pending[#pending + 1] = callback end
+  api.nvim_set_current_win(owner)
+  vim.cmd.QqCheck()
+  vim.cmd.QqCheck()
+  api.nvim_set_current_win(other)
+  vim.cmd.QqCheck()
+  api.nvim_set_current_win(owner)
+  local function reply(index, data)
+    pending[index]({ signal = 0, code = data.ok and 0 or 1, stdout = vim.json.encode(data) })
+  end
+  local warning = { file = helper, line = 2, col = 2, msg = 'check the return value', level = 'warning' }
+  reply(3, { ok = true, warnings = { warning } })
+  reply(2, { ok = true })
+  reply(1, { ok = false, errors = { { file = helper, line = 2, col = 2, msg = 'old error' } } })
+  local drained = false
+  vim.schedule(function() drained = true end)
+  assert(vim.wait(5000, function() return drained end))
+  assert(#vim.fn.getloclist(owner) == 0 and api.nvim_get_current_win() == owner, 'stale check result')
+  local issue = assert(vim.fn.getloclist(other)[1], 'missing warning in the second split')
+  assert(issue.type == 'W' and issue.text:find(warning.msg, 1, true))
 end
 
-local notify = vim.notify
+local notify, system = vim.notify, vim.system
 local ok, err = pcall(test)
-vim.notify = notify
+vim.notify, vim.system = notify, system
 vim.fn.delete(dir, 'rf')
 assert(ok, err)
 print('qq split commands passed')
