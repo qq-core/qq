@@ -29,7 +29,7 @@ local function lines(text)
   return vim.split(text:gsub('\n$', ''), '\n', { plain = true })
 end
 
-local function show_check(result)
+local function show_check(result, win)
   local ok, data = pcall(vim.json.decode, result.stdout)
   if not ok or type(data) ~= 'table' then return warn(result.stderr) end
   local items = {}
@@ -42,9 +42,9 @@ local function show_check(result)
       type = error.level == 'warning' and 'W' or 'E',
     }
   end
-  vim.fn.setloclist(0, {}, ' ', { title = 'qq check', items = items })
+  vim.fn.setloclist(win, {}, ' ', { title = 'qq check', items = items })
   if #items > 0 then
-    vim.cmd.lopen()
+    if api.nvim_get_current_win() == win then vim.cmd.lopen() end
   elseif data.ok then
     vim.notify('qq check passed')
   else
@@ -69,15 +69,20 @@ local function show_view(text, style)
 end
 
 local function collect(argv, handle)
+  local win = api.nvim_get_current_win()
   local buf, tick = api.nvim_get_current_buf(), api.nvim_buf_get_changedtick(0)
   vim.system(argv, { cwd = root(), text = true }, vim.schedule_wrap(function(result)
-    if api.nvim_get_current_buf() ~= buf or api.nvim_buf_get_changedtick(buf) ~= tick
-      or api.nvim_buf_get_name(buf) ~= argv[#argv] or vim.bo.filetype ~= 'qq' then
+    if not api.nvim_win_is_valid(win) or api.nvim_win_get_buf(win) ~= buf
+      or api.nvim_buf_get_changedtick(buf) ~= tick or api.nvim_buf_get_name(buf) ~= argv[#argv]
+      or vim.bo[buf].filetype ~= 'qq' then
       return warn('buffer changed, ignoring ' .. argv[2] .. ' result')
+    end
+    if argv[2] ~= 'check' and api.nvim_get_current_win() ~= win then
+      return warn('window changed, ignoring ' .. argv[2] .. ' result')
     end
     if result.signal ~= 0 then return warn(argv[2] .. ' interrupted') end
     if argv[2] ~= 'check' and result.code ~= 0 then return warn(result.stderr) end
-    handle(result)
+    handle(result, win)
   end))
 end
 
