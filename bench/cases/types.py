@@ -89,6 +89,37 @@ Row.reuse() { self,b=(missing,5); _=self.n; _=b }
         must_not_contain_re=r"undefined identifier '[ab]'", selfhost_strict=True,
     ),
     Case(
+        "empty_slice_default", "cap", "run", "pass",
+        """import api
+count(values []uint=[]) uint: values.len
+main():
+ data=[3,5]
+ assert(count()==0 && count(data)==2)
+ assert(api.count<byte>(7)==0 && api.count<uint>(7,values=data)==2)
+ assert(api.optional()==0 && api.optional(none)==9)
+ assert(api.bytes_len()==0)
+""",
+        profiles=ALL_RT_INTERP_PROFILES,
+        extra_files=(("api.qq", """count<T>(x T,values const []T=[]) uint: values.len
+optional(values ?[]word=[]) uint: if items=values: items.len else: 9
+bytes_len(values bytes=[]) uint: values.len
+"""),),
+        selfhost_strict=True,
+    ),
+    Case(
+        "empty_slice_default_rejects_other_arrays", "cap", "check", "err:E108",
+        """import std/vec
+body() uint: 7
+nonempty(values const []uint=[7]): return
+unused<T>(x T,values const []T=[body()]): return
+owner(values vec.Vec<uint>=[]) uses alloc: return
+fixed(values uint[0]=[]): return
+""",
+        min_count=4,
+        must_contain=(":3:30: error[E108]", ":4:32: error[E108]"),
+        selfhost_strict=True,
+    ),
+    Case(
         "record_default_declaration", "cap", "check", "err:E108",
         """import api
 struct Config: n uint

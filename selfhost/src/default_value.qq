@@ -22,10 +22,11 @@ _type_operand_ast(ctx *Ctx, id uint) bool:
  for i..ex.c: if !_type_operand_ast(ctx,ctx.lfields[ex.b+i].val): return false
  true
 
-pkg ast_constant(ctx *Ctx, id uint, record bool=false) bool:
+pkg ast_constant(ctx *Ctx, id uint, aggregate bool=false) bool:
  if id == NO || id >= ctx.exprs.len: return false
  ex = ctx.exprs[id]; k = ex.kind
- if record && k==EK_STRUCT && ex.a!=NO && (ctx.tys[ex.a].kind in TE_NAMED,TE_QUAL):
+ if aggregate && k==EK_ARRAY: return ex.b==0
+ if aggregate && k==EK_STRUCT && ex.a!=NO && (ctx.tys[ex.a].kind in TE_NAMED,TE_QUAL):
   for i..ex.c: if !ast_constant(ctx,ctx.lfields[ex.b+i].val): return false
   return true
  if _literal(k) || (k in EK_DOTIDENT,EK_IDENT,EK_GENERIC_REF): return true
@@ -56,4 +57,4 @@ pkg resolved(fc *chk.FnCtx, id uint, pt uint=NO) bool uses alloc mem io:
   arg=sm.ctx.cargs[ex.d].val
   if cexpr.resolve_type_node(fc,arg)!=NO || sm.einfo[arg].rk==RK_CONST_ARR: return true
   return ast_constant(sm.ctx,arg) && resolved(fc,arg)
- false
+ k==EK_ARRAY && ex.b==0 && pt!=NO && (sm.tys[sm.unwrap_opts(pt)].kind in K_BYTES,K_SLICE)
