@@ -1,5 +1,6 @@
 """Check the full HTTP grid without running any servers."""
 from collections import Counter, defaultdict
+import gzip
 from hashlib import sha256
 from itertools import pairwise, permutations, product
 import json
@@ -85,6 +86,38 @@ class ScheduleTest(unittest.TestCase):
                         self.assertEqual((out / "samples.ndjson").read_bytes(), b"")
                         self.assertEqual(list(out.glob("0000.*")), [])
                         linked.return_value = []
+
+    def test_resume_checks_retained_csv(self):
+        tasks = run.workload("hot", 0)
+        body = run.bodies(tasks, "hot")
+        input_hash = sha256(body).hexdigest()
+        binary_hash = "a" * 64
+        second_body = run.bodies(run.workload("hot", 1), "hot")
+        cfg = dict(profile="hot", inputs=[input_hash, sha256(second_body).hexdigest()], requests=2,
+                   hardware=dict(server_cpus=[0], load_cpus=[1]))
+        manifest = dict(arms={"qq": dict(binary_sha256=binary_hash)})
+        job = (0, 1, 1, "qq")
+        jobs = [job, (1, 1, 1, "qq")]
+        expected = run.response_bytes(tasks, [2], 2)
+        raw = (b"request-start,DNS,DNS+dialup,Response-delay,request-duration,bytes,status\n"
+               b"0,0,0.1,0.2,0.5,%d,200\n0.5,0,0,0.2,0.75,%d,200\n") % (expected // 2, expected - expected // 2)
+        data = gzip.compress(raw, mtime=0)
+        row = run.metrics(raw, 1, 2, expected)
+        row.update(id=list(job), hits=[2], raw_sha256=sha256(data).hexdigest(), binary_sha256=binary_hash,
+                   input_sha256=input_hash, started="2026-01-01T00:00:00+00:00", server_cpus=[0], load_cpus=[1],
+                   vmhwm_kib=None, peak_kib=None, end_kib=None)
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            run.inputs(out, 0).write_bytes(body)
+            run.inputs(out, 1).write_bytes(second_body)
+            run.raw_file(out, 0).write_bytes(data)
+            log = out / "samples.ndjson"
+            log.write_text(json.dumps(row) + "\n")
+            self.assertEqual(run.verify_rows(out, cfg, manifest, jobs, full=False), [row])
+            row["rps"] *= 2
+            log.write_text(json.dumps(row) + "\n")
+            with self.assertRaisesRegex(ValueError, "rps"):
+                run.verify_rows(out, cfg, manifest, jobs, full=False)
 
     def test_dispatcher_requires_a_reference_before_http_comparison(self):
         http_args = ["build", "out", "--server-cpus", "0", "--load-cpus", "1", "--connections", "64"]

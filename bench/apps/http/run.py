@@ -194,10 +194,9 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         expected = response_bytes(workload(profile, r), row["hits"], cfg["requests"])
         data = raw_file(out, index).read_bytes()
         require(sha256(data).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
-        if full:
-            calculated = metrics(gzip.decompress(data), c, cfg["requests"], expected)
-            for k, v in calculated.items():
-                require(row[k] == v, (index, k, row[k], v))
+        calculated = metrics(gzip.decompress(data), c, cfg["requests"], expected)
+        for k, v in calculated.items():
+            require(row[k] == v, (index, k, row[k], v))
     return records
 
 
