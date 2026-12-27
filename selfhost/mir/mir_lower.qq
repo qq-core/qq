@@ -27,18 +27,18 @@ _pair(sm const *Sema,w *Walk,left,right uint) (uint,uint) uses alloc:
  x=w.locals[pos];w.locals.truncate(pos)
  (x,y)
 
-// NO means the short-circuit result on that arm. Keep traps inside the
-// selected expression and pass its value after the ordinary live-ins.
-_choose(sm const *Sema,w *Walk,condition,yes,no uint) uint uses alloc:
+// A conditional carries statement offsets. Logical operators carry
+// expression IDs, with NO for the known short-circuit result.
+_choose(sm const *Sema,w *Walk,condition,yes,no uint,arms bool=false) uint uses alloc:
  use saved=vec.from(w.locals[..])
  taken=ABSENT;missed=ABSENT
  if !_condition(sm,w,saved[..],condition,&taken,&missed): return ABSENT
  _=w.enter(saved[..],taken)
- a=if yes==NO: w.m.lit(1,BIT) else: _expr(sm,w,yes)
+ a=if yes==NO: w.m.lit(1,BIT) elif arms: _arm(sm,w,yes) else: _expr(sm,w,yes)
  if a==ABSENT: return ABSENT
  first=w.jump(saved[..],ABSENT,a)
  _=w.enter(saved[..],missed)
- b=if no==NO: w.m.lit(0,BIT) else: _expr(sm,w,no)
+ b=if no==NO: w.m.lit(0,BIT) elif arms: _arm(sm,w,no) else: _expr(sm,w,no)
  if b==ABSENT: return ABSENT
  _=w.jump(saved[..],w.m.blocks.len,b)
  _=w.enter(saved[..],first)
@@ -84,9 +84,7 @@ _match(sm const *Sema,w *Walk,scrut,s,n uint) uint uses alloc:
      _=w.enter(live[..],missed);missed=ABSENT
    _=w.enter(scope,taken)
   w.locals.truncate(top)
-  st=sm.ctx.stmts[sm.ctx.ids[arm.b_s]]
-  if st.kind==SK_RETURN: return ABSENT
-  y=_value(sm,w,st)
+  y=_arm(sm,w,arm.b_s)
   if y==ABSENT: return ABSENT
   if i==0: ty=w.m.code[y].ty
   if w.m.code[y].ty!=ty: return ABSENT
@@ -132,10 +130,14 @@ _call(sm const *Sema,w *Walk,ex Expr,info ExprInfo) uint uses alloc:
  w.m.param(call.payload)
 
 _conditional(sm const *Sema,w *Walk,d IfData) uint uses alloc:
- if d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n!=1: return ABSENT
- a=sm.ctx.stmts[sm.ctx.ids[d.th_s]];b=sm.ctx.stmts[sm.ctx.ids[d.eb_s]]
- if a.kind==SK_EXPR&&b.kind==SK_EXPR&&_charge(w,2): return _choose(sm,w,d.cond,a.a,b.a)
- ABSENT
+ if d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n!=1||!_charge(w,2): return ABSENT
+ _choose(sm,w,d.cond,d.th_s,d.eb_s,arms=true)
+
+// A return exits the enclosing function. It cannot feed a value join.
+_arm(sm const *Sema,w *Walk,at uint) uint uses alloc:
+ st=sm.ctx.stmts[sm.ctx.ids[at]]
+ if st.kind==SK_RETURN: return ABSENT
+ _value(sm,w,st)
 
 _value(sm const *Sema,w *Walk,st Stmt) uint uses alloc:
  if st.kind in SK_EXPR,SK_RETURN: return _expr(sm,w,st.a)

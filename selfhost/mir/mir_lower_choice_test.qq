@@ -1,0 +1,38 @@
+import mir_ir.*;import mir_source;import mir_opt;import mir_run.*
+
+test "nested value arms keep a suspended operand and trap only on the selected path":
+ src=r"f(x,y,k,d uint) uint:
+ x+(if x<k&&y!=0: if d==0: k else: y/d else: if y<k: k/d else: 13)
+"
+ use bodies=mir_source.parse(src) else {assert(false);return}
+ for regs in [0,1,9]:
+  m,p=mir_opt.optimize_and_allocate(&bodies[0],regs) else {assert(false);return}
+  for x in [1,7]:
+   for y in [0,4,8]:
+    for d in [0,2]:
+     r=run(&m,&p,[x,y,5,d],[],64)
+     first=x<5&&y!=0
+     if !first&&y<5&&d==0: assert(r.status==DIV_ZERO)
+     else:
+      v=if first: (if d==0: 5 else: y/d) else: (if y<5: 5/d else: 13)
+      assert(r.status==DONE&&r.value==x+v)
+
+test "a match arm can nest a conditional while keeping both outer operands":
+ src=r"f(k,x,d uint) uint:
+ x+(if k<3: match k {0: 7, 1: if x>3: x/d else: 11, _: 13} else: d)
+"
+ use bodies=mir_source.parse(src) else {assert(false);return}
+ for regs in [0,1,9]:
+  m,p=mir_opt.optimize_and_allocate(&bodies[0],regs) else {assert(false);return}
+  for k in [0,1,2,3]:
+   for x in [2,6]:
+    for d in [0,2]:
+     r=run(&m,&p,[k,x,d],[],64)
+     if k==1&&x>3&&d==0: assert(r.status==DIV_ZERO)
+     else:
+      y=if k==0: 7 elif k==1: (if x>3: x/d else: 11) elif k==2: 13 else: d
+      assert(r.status==DONE&&r.value==x+y)
+
+test "a nested return cannot be treated as the value of its arm":
+ assert(mir_source.parse("f(x uint) uint: x+(if x>3: if x>4: return 7 else: 11 else: 17)\n")==none)
+ assert(mir_source.parse("f(x uint) uint: x+(if x<3: match x {0: return 7, _: 11} else: 17)\n")==none)
