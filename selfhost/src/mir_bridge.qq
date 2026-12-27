@@ -1,5 +1,4 @@
-/// Keep the direct body until the complete replacement has passed MIR
-/// and allocation replay, branch relaxation and the function size check.
+/// Propose checked x86-64 bodies. Function folding decides whether to keep the replacement layout.
 import mir/mir_ir;import mir/mir_flow;import mir/mir_native
 import verify_x64_decode;import mir_x64_emit;import x64_asm.*
 
@@ -46,31 +45,38 @@ _scalar(body str) bool:
   off+=d.len
  true
 
-pkg select(g *x64_gen.XGen,fid,fixes uint,count *uint) uses alloc:
- if g.debug||g.unchecked||g.a.overflow||g.err.len!=0: return
- f=g.sm.fns[fid]
- if f.decl==0||f.is_test||f.is_mono||f.body_n==0||test_hooks.is_thread(&f): return
- if !(f.ret in tys.T_U64,tys.T_BOOL)||!_fits(g.sm,f): return
+pkg struct Body: fid uint,code Buf,fixes Vec<Fix>
+Body.close() uses alloc {code.close();fixes.close()}
+
+// A proof at a direct call site may have removed even the last check
+// in the program. Never add checks back or pull in new runtime stubs.
+_checks(old,next const []Fix) bool:
+ if next.len==0: return true
+ if next.len>old.len: return false
+ remaining uint[256]
+ for f in old: if f.kind==FX_TRAP: remaining[f.a&255]++
+ for f in next:
+  code=f.a&255
+  if remaining[code]==0: return false
+  remaining[code]--
+ true
+
+pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) ?Body uses alloc:
+ f=sm.fns[fid]
+ if f.decl==0||f.is_test||f.is_mono||f.body_n==0||test_hooks.is_thread(&f): return none
+ if !(f.ret in tys.T_U64,tys.T_BOOL)||!_fits(sm,f): return none
  calls=false
- for i in fixes..g.a.fixes.len:
-  if g.a.fixes[i].kind==FX_FN: calls=true
-  elif g.a.fixes[i].kind!=FX_TRAP: return
- m,p,args=mir_flow.plan_entry(g.sm,fid,mir_x64_emit.REGS) else return
- if calls&&!_inline_ok(&m): return
+ for fix in fixes:
+  if fix.kind==FX_FN: calls=true
+  elif fix.kind!=FX_TRAP: return none
+ m,p,args=mir_flow.plan_entry(sm,fid,mir_x64_emit.REGS) else return none
+ if calls&&!_inline_ok(&m): return none
  use fnc=mir_native.Function<mir_x64_emit.Cpu>{external=true}
  fnc.cpu.inputs=args.take()
- if !fnc.cpu.bind(&p): return
- if !mir_flow.emit(&fnc,&m,&p): return
+ if !fnc.cpu.bind(&p): return none
+ if !mir_flow.emit(&fnc,&m,&p): return none
  use traps=fnc.traps.take()
  a=&fnc.cpu.core.a
- if !mir_x64_emit.relocate(a,traps[..],g.a.fixes[fixes..],g.compact): return
- start=g.fn_pos[fid]
- if a.code.len>g.a.pos()-start||!_scalar(g.a.code.as_str()[start..]): return
- g.a.code.truncate(start)
- g.a.fixes.truncate(fixes)
- g.a.restore_pos=0;g.a.last_patch=~0
- g.a.code.push(a.code.as_str())
- for fix in a.fixes:
-  g.a.add_fix(fix.kind,start+fix.off,fix.a)
-  g.has_trap=true
- (*count)++
+ if !mir_x64_emit.relocate(a,traps[..],fixes,compact): return none
+ if a.code.len>body.len||!_checks(fixes,a.fixes[..])||!_scalar(body): return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}

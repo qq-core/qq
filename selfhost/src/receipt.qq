@@ -227,7 +227,7 @@ pkg emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,uncheck
   use r=a64_gen.emit_linux_elf_ex(sm,entry,release,is_test,unchecked,debug)
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.buf,true)
  if _is_x64_lin(tgt):
-  use r=x64_gen.emit_linux_ex(sm,entry,release,is_test,unchecked,debug,mir)
+  use r=mir_bridge_layout.emit_linux(sm,entry,release,is_test,unchecked,debug,mir)
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.data,true)
  if _is_x64_win(tgt):
   use r=x64_gen.emit_windows_ex(sm,entry,release,is_test,unchecked)

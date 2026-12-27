@@ -1,0 +1,72 @@
+/// Compare layouts after identical code folding and shared epilogue
+/// outlining. The direct emitter runs once. Declined bodies keep all
+/// their bytes and fixups, including references from the initializer.
+import x64_asm.*;import mir_bridge: Body
+
+_append(a *Asm,bytes str,fixes const []Fix,base uint) uses alloc:
+ start=a.pos()
+ a.code.push(bytes)
+ for f in fixes: a.add_fix(f.kind,start+(f.off-base),f.a)
+
+// Copy only the output buffers. Runtime requirements, read-only data
+// and the encoder scratch space stay with the original generator.
+_install(g *x64_gen.XGen,a *Asm,pos *Vec<uint>,init uint) uses alloc:
+ g.a.code.clear();g.a.code.push(a.code.as_str())
+ g.a.fixes.clear();g.a.fixes.extend_slice(a.fixes[..])
+ g.fn_pos.clear();g.fn_pos.extend_slice(pos[..])
+ g.init_pos=init
+ g.has_trap=false;g.bare_trap=false
+ for f in a.fixes:
+  if f.kind!=FX_TRAP: continue
+  g.has_trap=true
+  if g.compact&&f.a<256: g.bare_trap=true
+
+// Return false while the ordinary buffers are still untouched.
+pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count *uint) bool uses alloc mem:
+ if g.debug||g.unchecked||g.a.overflow||g.err.len!=0: return false
+ use bodies=vec.new<Body>()
+ n=ends.len
+ for i..n:
+  start=g.fn_pos[i]
+  if start==ends[i]: continue
+  text=g.a.code.as_str()[start..ends[i]]
+  if b=mir_bridge.select(g.sm,i,text,g.a.fixes[starts[i]..stops[i]],g.compact): bodies.push(b)
+ if bodies.len==0: return false
+
+ use a=Asm{code=str.buf_with_cap(g.a.pos()) fixes=vec.with_cap<Fix>(g.a.fixes.len)}
+ use pos=vec.with_cap<uint>(n);use end=vec.with_cap<uint>(n)
+ use first=vec.with_cap<uint>(n);use last=vec.with_cap<uint>(n)
+ use tail=vec.from(tails)
+ hdr=g.fn_pos[0];fx=starts[0]
+ _append(&a,g.a.code.as_str()[..hdr],g.a.fixes[..fx],0)
+ j=0
+ for i..n:
+  pos.push(a.pos());first.push(a.fixes.len)
+  if j<bodies.len&&bodies[j].fid==i:
+   _append(&a,bodies[j].code.as_str(),bodies[j].fixes[..],0)
+   tail[i]=0;j++
+  else:
+   s=g.fn_pos[i]
+   _append(&a,g.a.code.as_str()[s..ends[i]],g.a.fixes[starts[i]..stops[i]],s)
+  end.push(a.pos());last.push(a.fixes.len)
+ init=ends[n-1];fs=stops[n-1]
+ begin=a.pos();f=a.fixes.len
+ _append(&a,g.a.code.as_str()[init..],g.a.fixes[fs..],init)
+ entry=x64_icf.compact(&a,&pos,&end,&first,&last,tail[..],n,hdr,fx,begin,a.pos(),f,a.fixes.len)
+ if a.overflow: return false
+ g.init_pos=x64_icf.compact(&g.a,&g.fn_pos,ends,starts,stops,tails,n,hdr,fx,init,g.a.pos(),fs,g.a.fixes.len)
+ if a.pos()<=g.a.pos()&&!g.a.overflow:
+  _install(g,&a,&pos,entry)
+  *count+=bodies.len
+ true
+
+// Relocations are checked after runtime and ELF layout. A smaller text
+// can move a reference beyond rel32 reach while the BSS stays on its page.
+pkg emit_linux(sm *tys.Sema,entry uint,release,is_test,unchecked bool,debug ?trap_table.Options=none,
+ mc ?*uint=none) x64_gen.X64Out uses alloc mem:
+ if n=mc:
+  before=*n
+  use out=x64_gen.emit_linux_ex(sm,entry,release,is_test,unchecked,debug,mc)
+  if out.ok||*n==before: return x64_gen.X64Out{ok=out.ok err=out.err data=out.data.take()}
+  *n=before
+ x64_gen.emit_linux_ex(sm,entry,release,is_test,unchecked,debug)

@@ -2,7 +2,7 @@ import std/str;import ast;import lex;import prs;import chk;import x64_gen;import
 
 // Address-taken functions survive ordinary source inlining. Each check
 // distinguishes successful bridge emission from a silent direct fallback.
-_check(src str,count uint,traps bool=false) uses alloc mem io:
+_build(src str,count uint,release bool=true) str.Buf uses alloc mem io:
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="bridge.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
@@ -13,16 +13,20 @@ _check(src str,count uint,traps bool=false) uses alloc mem io:
  use saved=str.buf_new()
  n=0
  if count==0:
-  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,true,false,false)
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
   assert(direct.ok)
   saved.push(direct.data.as_str())
- use selected=x64_gen.emit_linux_ex(&sm,sm.main_fn,true,false,false,mc=&n)
+ use selected=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
  assert(selected.ok&&n==count)
  assert(receipt.verify_bytes("x86_64-linux",selected.data.as_str()).ok)
  if count==0: assert(saved.as_str()==selected.data.as_str())
- elif traps:
-  assert(str.contains(selected.data.as_str(),"qq trap 0x05"))
-  assert(str.contains(selected.data.as_str(),"qq trap 0x10"))
+ selected.data.take()
+
+_check(src str,count uint,traps bool=false) uses alloc mem io:
+ use data=_build(src,count)
+ if traps:
+  assert(str.contains(data.as_str(),"qq trap 0x05"))
+  assert(str.contains(data.as_str(),"qq trap 0x10"))
 
 test "MIR keeps byte bounds and division checks across loop exits":
  _check(r"scan(s str,n uint) uint:
@@ -77,4 +81,39 @@ main() int uses io:
  f fn(const []byte,uint,uint,uint,uint,uint) uint=total
  g fn(const []byte,uint,uint,uint,uint,uint) uint=size
  (f(s,n,n*2,n*3,n*4,n)+g(s,n,n*2,n*3,n*4,n)) as int
+",0)
+
+_dead(expr str) str.Buf uses alloc mem io:
+ use src=f"f(x,d,a,b,c uint) uint:\n yes=true\n if yes: return x+a+b+c\n {expr}\n"
+ src.push(r"main() int:
+ p fn(uint,uint,uint,uint,uint) uint=f
+ p(12,1,2,3,4) as int
+")
+ _build(src.as_str(),1)
+
+test "eliminating the last division check also removes its startup code":
+ use div=_dead("x/d")
+ use add=_dead("x+d")
+ assert(div.as_str()==add.as_str())
+
+test "a smaller body can prevent folding with an unchanged sibling":
+ _check(r"u(a,b,c,d,e uint) uint: a+b+c+d+e
+s(a,b,c,d,e int) int: a+b+c+d+e
+main() int: (u(1,2,3,4,5) as int)+s(1,2,3,4,5)
+",0)
+
+test "keep an index proved at the call site free of runtime checks":
+ src="f(s str,a,b uint) uint: a+b+(s[a] as uint)\nmain() int: f(\"abcd\",1,2) as int\n"
+ use data=_build(src,0,false)
+ assert(!str.contains(data.as_str(),"qq trap 0x05"))
+
+test "MIR retries the direct layout when a global is out of rel32 range":
+ _check(r"mut A byte[1073741824]
+mut G byte[1073738240]
+u(a,b,c,d,e uint) uint: a+b+c+d+e
+v(a,b,c,d,e uint) uint: a+b+c+d+e
+main() int uses state:
+ A[0]=7
+ G[0]=3
+ (u(1,2,3,4,5)+v(1,2,3,4,5)+A[0] as uint+G[0] as uint) as int
 ",0)
