@@ -18,9 +18,9 @@ _compare(src str,delim byte) uses alloc:
   assert(av==bv&&ae==be&&a.pos==b.pos&&a.more_fields()==b.more_fields())
   assert(sa.cap==sb.cap&&sa.as_str()==sb.as_str())
 
-test "CSV decimal prefixes match field reads with every byte after five to eight digits":
+test "CSV decimal prefixes match field reads with every byte after three to eight digits":
  digits="09345678"
- for n in 5..9:
+ for n in 3..9:
   for code..256:
    b=code as byte; src=str.buf_from(digits[..n])
    src.push_byte(b); src.push(",102345678,\r\n")
@@ -28,7 +28,12 @@ test "CSV decimal prefixes match field reads with every byte after five to eight
    _compare(src.as_str(),b)
 
 test "CSV decimal prefixes match field reads at EOF and row boundaries":
- for value in ["", "9", "09", "006", "0061", "X93456", "0X3456", "09X456", "09345", "093456", "0934567", "09345678", "093456789", "9999999999999999999", "18446744073709551615", "18446744073709551616", "0000000000000000000000", "\"09345678\"", "\"09345678\"\"9\"", "\"09345678"]:
+ for value in [
+  "","9","09","006","0061","X93","0X3","09X","093X",
+  "X93456","0X3456","09X456","09345","093456","0934567","09345678","093456789",
+  "9999999999999999999","18446744073709551615","18446744073709551616","0000000000000000000000",
+  "\"09345678\"","\"09345678\"\"9\"","\"09345678"
+ ]:
   for end in ["", ",", ",1", ",123456789", "\n", "\r\n", "\r", "\rX", "\x00", "\x81"]:
    src=str.buf_from(value); src.push(end)
    _compare(src.as_str(),',')
