@@ -295,7 +295,8 @@ can_ret_struct(sm *Sema, fid, eid uint) bool uses mem:
  f = sm.fns[fid]; if f.ens_n != 0 || f.ret_lid != NO || !fn_has_sret(sm, f.ret, f.fallible): return false
  ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; if ex.kind != EK_STRUCT || ei.ty != f.ret || ex.c == 0: return false
  sid = sm.tys[f.ret].a; si = sm.structs[sid]; if si.size == 0 || si.size > 128: return false
- alias_ret = f.recv != NO && sm.tys[f.recv].kind == K_STRUCT && sm.tys[f.recv].a == sid
+ // recv is a struct id or a tagged enum id, never a type slot.
+ alias_ret = f.recv == sid
  if !alias_ret:
   for pi..f.par_n { pt = sm.fparams[f.par_s + pi].ty; if sm.is_ptr(pt) { inn = sm.tys[pt].a; if inn == f.ret || inn == T_VOID || inn == T_U8 { alias_ret = true; break } } }
  for i..ex.c:

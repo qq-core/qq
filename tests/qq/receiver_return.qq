@@ -1,0 +1,25 @@
+struct Data: kind byte,n word,value int
+enum Source: empty,number(int),text(str),blob(const []byte)
+
+Source.view() (Data,str):
+ match *self:
+  .empty: return (Data{},"")
+  .number(v): return (Data{kind=1 value=v},"")
+  .text(s): return (Data{kind=2 n=s.len as word},s)
+  .blob(b): return (Data{kind=3 n=b.len as word},b as str)
+
+struct Triple: x,y,z int
+
+Triple.rotate() Triple: Triple{x=y y=z z=x}
+
+test "enum method returns an aggregate from each match arm":
+ for i,p in [Source.empty,Source.number(73),Source.text("hey"),Source.blob("ab")]:
+  c,s=p.view()
+  assert(c.kind as uint==i&&c.n as uint==s.len)
+  assert(c.value==(if i==1: 73 else: 0))
+  assert(s==(if i==2: "hey" elif i==3: "ab" else: ""))
+
+test "struct receiver survives assignment of its own aggregate return":
+ t=Triple{x=1 y=2 z=3}
+ t=t.rotate()
+ assert(t.x==2&&t.y==3&&t.z==1)
