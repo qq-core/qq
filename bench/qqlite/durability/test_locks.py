@@ -6,6 +6,7 @@ import select
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 
 TIMEOUT = 20
@@ -39,11 +40,14 @@ def holder(exe, folder, mode="db", *, crash=False):
                 child.kill()
 
 
-def blocked(db, statement):
+def blocked(db, statement, expected=sqlite3.SQLITE_BUSY):
     try:
         db.execute(statement).fetchall()
     except sqlite3.OperationalError as exc:
-        if exc.sqlite_errorcode & 255 == sqlite3.SQLITE_BUSY:
+        code = exc.sqlite_errorcode
+        if expected == sqlite3.SQLITE_BUSY:
+            code &= 255
+        if code == expected:
             return
         raise
     raise ValueError(f"expected SQLite contention on {statement}")
@@ -121,6 +125,45 @@ def wal(exe, folder, db):
         raise ValueError("lost a transaction or damaged the database")
 
 
+def recovery_locks(exe, folder):
+    """A fresh SQLite opener must wait for the OFD recovery lock."""
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        work = Path(tmp)
+        database = work / "data"
+        # Leave committed transactions in WAL without SQLite's close checkpoint.
+        subprocess.run([sys.executable, "-c", """
+import os, sqlite3, sys
+
+db = sqlite3.connect(sys.argv[1])
+assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+db.execute("PRAGMA wal_autocheckpoint=0")
+db.execute("CREATE TABLE t(n INTEGER)")
+db.executemany("INSERT INTO t VALUES(?)", ((7,), (11,)))
+db.commit()
+os._exit(0)
+""", str(database)], check=True, timeout=TIMEOUT)
+        wal = work / "data-wal"
+        before = wal.read_bytes()
+        if len(before) <= 32:
+            raise ValueError("orphaned WAL has no frames")
+        with (work / "data-shm").open("r+b") as index:
+            index.write(bytes(96))  # Clear both volatile copies of the index header.
+        statement = "SELECT n FROM t ORDER BY n"
+        with holder(exe, work), holder(exe, work, "shm") as lock:
+            lock(b"8")  # Keep the shared-memory file active so SQLite reaches WAL recovery.
+            lock(b"B")  # Recovery must acquire bytes 121 and 122 exclusively.
+            with closing(sqlite3.connect(database, timeout=0)) as db:
+                blocked(db, statement, sqlite3.SQLITE_BUSY_RECOVERY)
+            if wal.read_bytes() != before:
+                raise ValueError("refused WAL recovery changed the log")
+            lock(b"R")
+            with closing(sqlite3.connect(database, timeout=0)) as db:
+                if db.execute(statement).fetchall() != [(7,), (11,)]:
+                    raise ValueError("SQLite did not recover the committed WAL rows")
+                if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise ValueError("SQLite recovery damaged the database")
+
+
 def contend(exe, folder):
     counters = [folder / name for name in ("counter", "counter-shm")]
     for counter in counters:
@@ -185,4 +228,5 @@ def run(exe, folder):
             rollback(exe, work, db)
             wal(exe, work, db)
         boundaries(exe, work)
+        recovery_locks(exe, work)
         contend(exe, work)
