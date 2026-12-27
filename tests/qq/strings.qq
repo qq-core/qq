@@ -1,13 +1,13 @@
 import std/str.*
 
 test "string equality checks unequal offsets and word boundaries":
- a byte[144]; b byte[144]
+ a byte[144];b byte[144]
  for i..144: a[i]=((i*37+11)&255) as byte
  for i..8:
   for j..8:
    for n in [0,1,2,3,4,5,7,8,9,15,16,17,24,25,31,32,63,64,65,66,79,80,81,127,128,129]:
     for k..n: b[j+k]=a[i+k]
-    x=a[i..i+n] as str; y=b[j..j+n] as str
+    x=a[i..i+n] as str;y=b[j..j+n] as str
     assert(eq(x,y))
     for q..n:
      b[j+q]^=1
@@ -15,27 +15,27 @@ test "string equality checks unequal offsets and word boundaries":
      b[j+q]^=1
 
 test "search at byte boundaries, overlapping matches and long repeated prefixes":
- assert((find("abc","") ?? 1)==0 && (rfind("abc","") ?? 0)==3)
- assert(find("ab","abc")==none && rfind("bcddxxxxxx","bdd")==none)
- assert(!contains("bcddxxxxxx","bdd") && (find("bcddxxxxxxbdd","bdd") ?? 0)==10)
- assert((rfind("ababa","aba") ?? 0)==2 && count("ababa","aba")==1)
- assert(count("aaaa","aa")==2 && count("ab","")==3)
+ assert((find("abc","") ??1)==0&&(rfind("abc","") ??0)==3)
+ assert(find("ab","abc")==none&&rfind("bcddxxxxxx","bdd")==none)
+ assert(!contains("bcddxxxxxx","bdd")&&(find("bcddxxxxxxbdd","bdd") ??0)==10)
+ assert((rfind("ababa","aba") ??0)==2&&count("ababa","aba")==1)
+ assert(count("aaaa","aa")==2&&count("ab","")==3)
  hex="0123456789abcdef"
- assert((find(hex,"89") ?? 0)==8 && (find(hex,"ef") ?? 0)==14)
- assert(contains(hex,hex) && !contains(hex,"0123456789abcdeg"))
- assert((find("aaaaaaaaaaaaab","aab") ?? 0)==11)
- assert((find("0123456789abcdef/","/") ?? 0)==16 && (rfind("/0123456789abcdef","/") ?? 1)==0)
- assert((last_index_of_byte("bcxxxxxx",'b') ?? 1)==0)
+ assert((find(hex,"89") ??0)==8&&(find(hex,"ef") ??0)==14)
+ assert(contains(hex,hex)&&!contains(hex,"0123456789abcdeg"))
+ assert((find("aaaaaaaaaaaaab","aab") ??0)==11)
+ assert((find("0123456789abcdef/","/") ??0)==16&&(rfind("/0123456789abcdef","/") ??1)==0)
+ assert((last_index_of_byte("bcxxxxxx",'b') ??1)==0)
 
- run=repeat("ab",128); pat=repeat("ab",32); pat.push("bbab")
- assert(!contains(run.as_str(),pat.as_str()) && rfind(run.as_str(),pat.as_str())==none)
- run.push_buf(&pat); run.push_buf(&pat); run.push("abababab")
- assert((find(run.as_str(),pat.as_str()) ?? 0)==256 && (rfind(run.as_str(),pat.as_str()) ?? 0)==324)
+ run=repeat("ab",128);pat=repeat("ab",32);pat.push("bbab")
+ assert(!contains(run.as_str(),pat.as_str())&&rfind(run.as_str(),pat.as_str())==none)
+ run.push_buf(&pat);run.push_buf(&pat);run.push("abababab")
+ assert((find(run.as_str(),pat.as_str()) ??0)==256&&(rfind(run.as_str(),pat.as_str()) ??0)==324)
 
  // Only the overlapping final block reaches the sentinel in each direction.
- edge=buf_from("\0"); edge.push_buf(&run); edge.push("\xff")
+ edge=buf_from("\0");edge.push_buf(&run);edge.push("\xff")
  s=edge.as_str()
- assert((index_of_byte(s,255) ?? 0)==s.len-1 && (last_index_of_byte(s,0) ?? 1)==0)
+ assert((index_of_byte(s,255) ??0)==s.len-1&&(last_index_of_byte(s,0) ??1)==0)
 
 struct _Delimiter: ch byte
 _Delimiter.scan(s str) ?uint:
@@ -65,15 +65,15 @@ test "find updates the probe after a false match and keeps the earliest byte off
  pad=repeat("-",64)
  for n in 20..65:
   s=buf_from("\xff!x")
-  s.push(pad.as_str()[..n]); s.push(needle)
+  s.push(pad.as_str()[..n]);s.push(needle)
   assert(find(s.as_str()[..s.len-1],needle)==none)
-  assert((find(s,needle) ?? 0)==n+3)
-  s.push(needle); s.push(pad)
-  assert((find(s,needle) ?? 0)==n+3)
+  assert((find(s,needle) ??0)==n+3)
+  s.push(needle);s.push(pad)
+  assert((find(s,needle) ??0)==n+3)
 
 test "ASCII case folding leaves punctuation and high bytes unchanged":
- assert(eq_ignore_ascii("AbC1","aBc1") && !eq_ignore_ascii("ab","abc") && !eq_ignore_ascii("ab","ac"))
- s0="@AZ[\x80az{Hi!"; tl=to_lower(s0); tu=to_upper(s0)
+ assert(eq_ignore_ascii("AbC1","aBc1")&&!eq_ignore_ascii("ab","abc")&&!eq_ignore_ascii("ab","ac"))
+ s0="@AZ[\x80az{Hi!";tl=to_lower(s0);tu=to_upper(s0)
  assert(tl.as_str()=="@az[\x80az{hi!"&&tu.as_str()=="@AZ[\x80AZ{HI!")
  assert(eq_ignore_ascii(tl.as_str(),tu.as_str())&&!eq_ignore_ascii("@A@ABCDZ","\x60a@abcdz"))
  assert(!eq_ignore_ascii("[TEXTAREA","{textarea")&&!eq_ignore_ascii("TEXTAREA[","textarea{"))
@@ -81,15 +81,15 @@ test "ASCII case folding leaves punctuation and high bytes unchanged":
  assert(!eq_ignore_ascii("[AAAAAAA","{aaaaaaa")&&!eq_ignore_ascii("aaaaaaaaAAAAAAAz","AAAAAAAAaaaaaaaY"))
 
 test "split boundaries and advancing while bindings":
- k,v=split_once("a=b=c","=") else trap(); assert(k=="a" && v=="b=c")
- p,q=rsplit_once("a/b/c","/") else trap(); assert(p=="a/b" && q=="c")
+ k,v=split_once("a=b=c","=") else trap();assert(k=="a"&&v=="b=c")
+ p,q=rsplit_once("a/b/c","/") else trap();assert(p=="a/b"&&q=="c")
  sig="select<T>(cb Fn(T) T uses io"
- idx=rfind(sig," ") ?? 999
- assert(sig[..idx]=="select<T>(cb Fn(T) T uses" && sig[idx+1..]=="io")
+ idx=rfind(sig," ") ??999
+ assert(sig[..idx]=="select<T>(cb Fn(T) T uses"&&sig[idx+1..]=="io")
  sl,sr=rsplit_once(sig," ") else trap()
- assert(sl=="select<T>(cb Fn(T) T uses" && sr=="io")
+ assert(sl=="select<T>(cb Fn(T) T uses"&&sr=="io")
  if pair=rsplit_once(sig," "):
-  assert(pair.0=="select<T>(cb Fn(T) T uses" && pair.1=="io")
+  assert(pair.0=="select<T>(cb Fn(T) T uses"&&pair.1=="io")
  else: trap()
  empty=split_byte("",',')
  assert(empty.len==1&&empty[0]=="")
@@ -99,15 +99,15 @@ test "split boundaries and advancing while bindings":
  s=",abcdefgh,,z,"
  fields=split_byte(s,',')
  assert(fields.len==5&&fields[0]==""&&fields[1]=="abcdefgh"&&fields[2]==""&&fields[3]=="z"&&fields[4]=="")
- i=0; hits=0; nonempty=0
+ i=0;hits=0;nonempty=0
  while index_of_byte(s[i..],',') as off:
-  i+=off+1; hits++
+  i+=off+1;hits++
   if off==0: continue
   nonempty+=off
  assert(i==s.len&&hits==4&&nonempty==9)
 
 test "byte comparisons, trimming and borrowed substrings":
- assert(cmp("abcdefgh","abcdefgh")==0 && cmp("abcdefgh","abcdefghi")==-1)
+ assert(cmp("abcdefgh","abcdefgh")==0&&cmp("abcdefgh","abcdefghi")==-1)
  assert(cmp("a\x80bbbbbb","a\x7fzzzzzz")==1)
  assert(trim_left("  hi \n")=="hi \n"&&trim_right("  hi \n")=="  hi"&&trim("  hi \n")=="hi")
  assert(strip_prefix("pre_x","pre_")=="x"&&strip_prefix("x","pre_")=="x")
@@ -115,8 +115,8 @@ test "byte comparisons, trimming and borrowed substrings":
 
 test "repeat owns sliced binary patterns through the final partial copy":
  src=buf_from("_\xff\0x")
- pairs=repeat(src.as_str()[1..3],3); triples=repeat(src.as_str()[1..],5)
- src.clear(); src.push("xxxx")
+ pairs=repeat(src.as_str()[1..3],3);triples=repeat(src.as_str()[1..],5)
+ src.clear();src.push("xxxx")
  assert(pairs=="\xff\0\xff\0\xff\0"&&triples=="\xff\0x\xff\0x\xff\0x\xff\0x\xff\0x")
  assert(repeat("",0xffff_ffff_ffff_ffff)==""&&repeat("\xff",0)=="")
 
@@ -127,7 +127,7 @@ test "join and replace preserve empty fields":
  assert(line.as_str()=="a--b-end\n")
  wide=replace_all(line.as_str(),"-","==")
  same=replace_all(line.as_str(),"","x")
- assert(wide.as_str()=="a====b==end\n" && same.as_str()==line.as_str())
+ assert(wide.as_str()=="a====b==end\n"&&same.as_str()==line.as_str())
 
 _check_numeric_cursor<T>(fields,digit T) void!badint:
  head=fields.next()??""
@@ -145,16 +145,16 @@ test "split cursor skips and parses fields without allocation":
  digits="12342567"
  _check_numeric_cursor(split(data,"|"),split(digits,"2"))?
  _check_numeric_cursor(split_by(data,'|'),split_by(digits,'2'))?
- empty=split("", "|")
+ empty=split("","|")
  assert(empty.nth(0)=="")
  assert(empty.next()==none)
  for _..2:
   _=empty.next_u64() !badint: continue
   trap()
- whole=split("abc", "")
- assert(whole.nth(0)=="abc" && whole.next()==none)
- multi=split("a::b::::", "::")
- assert(multi.nth(1)=="b" && multi.nth(1)=="" && multi.nth(1)==none && multi.next()==none)
+ whole=split("abc","")
+ assert(whole.nth(0)=="abc"&&whole.next()==none)
+ multi=split("a::b::::","::")
+ assert(multi.nth(1)=="b"&&multi.nth(1)==""&&multi.nth(1)==none&&multi.next()==none)
 
 test "decimal parsing, separators and exact limits":
  assert(parse_u64("0")?==0&&parse_u64("1_234")?==1234&&parse_u64("123456789")?==123456789)
@@ -162,22 +162,23 @@ test "decimal parsing, separators and exact limits":
  assert(parse_u64("18446744073709551615")?==0xffff_ffff_ffff_ffff)
  assert(parse_i64("-99")?==-99&&parse_i64("0")?==0&&parse_i64("9223372036854775807")?==9223372036854775807)
  assert(parse_i64("-9223372036854775808")?==-9223372036854775808)
- for sample in ["","__","+","-","12a","1234567a","1234567/","1234567:","12345678\xff","18446744073709551616","99999999999999999999"]:
+ for sample in ["","__","+","-","12a","1234567a","1234567/","1234567:",
+  "12345678\xff","18446744073709551616","99999999999999999999"]:
   _=parse_u64(sample) !badint: continue
   trap()
  for sample in ["","+","-","-_","1x","9223372036854775808","-9223372036854775809","18446744073709551615"]:
   _=parse_i64(sample) !badint: continue
   trap()
- assert(parse_u64("12345678")?==12345678 && parse_u64("00000001")?==1 && parse_u64("99999999")?==99999999)
- assert(parse_u64("0000000000000000000012345678")?==12345678 && parse_u64("12345678_90123456")?==1234567890123456)
+ assert(parse_u64("12345678")?==12345678&&parse_u64("00000001")?==1&&parse_u64("99999999")?==99999999)
+ assert(parse_u64("0000000000000000000012345678")?==12345678&&parse_u64("12345678_90123456")?==1234567890123456)
 
 test "decimal groups on unaligned slices and separators near the limit":
- s=":18446744073709551615"; value=0
+ s=":18446744073709551615";value=0
  for i in 1..s.len:
   value=value*10+((s[i]-'0') as uint)
   assert(parse_u64(s[1..i+1])?==value)
- assert((read_digits8(s,1)??0)==18446744 && (read_digits8(s,13)??0)==9_551_615)
- assert(read_digits8(s,14)==none && read_digits8("1234_678",0)==none)
+ assert((read_digits8(s,1)??0)==18446744&&(read_digits8(s,13)??0)==9_551_615)
+ assert(read_digits8(s,14)==none&&read_digits8("1234_678",0)==none)
  assert(parse_u64("9999_000000000000000")?==9_999_000_000_000_000_000)
  assert(parse_i64("999_000000000000000")?==999_000_000_000_000_000)
  assert(parse_i64("-_9223372036854775808")?==-9223372036854775808)
@@ -187,7 +188,7 @@ test "decimal groups on unaligned slices and separators near the limit":
 
 test "four decimal bytes preserve every separator layout":
  for mask..16:
-  s byte[8]=['1','_','2','_', '3','4','5','6']
+  s byte[8]=['1','_','2','_','3','4','5','6']
   n=12
   for i..4:
    if mask&(1<<i)!=0: s[4+i]='_'
@@ -217,14 +218,14 @@ test "decimal records at fixed and variable pointer offsets":
    assert(parse_i64(p[off..off+16] as str)?==want)
 
 test "decimal signs and range checks at fixed widths":
- assert(parse_u64("_2")?==2 && parse_u64("3_")?==3)
- assert(parse_u64("1_9")?==19 && parse_i64("-_7")?==-7)
- assert((parse_i64("-_") !badint: 1)==1 && (parse_u64("_x_") !badint: 1)==1)
+ assert(parse_u64("_2")?==2&&parse_u64("3_")?==3)
+ assert(parse_u64("1_9")?==19&&parse_i64("-_7")?==-7)
+ assert((parse_i64("-_") !badint: 1)==1&&(parse_u64("_x_") !badint: 1)==1)
  s=":-9223372036854775808:-9223372036854775808"
  for i in [1,22]:
-  assert(parse_i64(s[i..2+i])?==-9 && parse_i64(s[i..i+3])?==-92)
-  assert(parse_i64(s[i..i+4])?==-922 && parse_i64(s[i..i+7])?==-922337)
-  assert(parse_i64(s[i..i+8])?==-9223372 && parse_i64(s[i..i+9])?==-92233720)
+  assert(parse_i64(s[i..2+i])?==-9&&parse_i64(s[i..i+3])?==-92)
+  assert(parse_i64(s[i..i+4])?==-922&&parse_i64(s[i..i+7])?==-922337)
+  assert(parse_i64(s[i..i+8])?==-9223372&&parse_i64(s[i..i+9])?==-92233720)
   assert(parse_i64(s[i..i+19])?==-922337203685477580)
   trust:
    p=s.ptr
@@ -245,14 +246,15 @@ test "validate every byte of a decimal field including overlaps":
 
 test "UTF-8 across word boundaries, truncation and invalid scalars":
  assert(is_utf8("")&&is_utf8("hello ASCII 123")&&is_utf8("12345678€")&&!is_utf8("12345678\xe2\x82"))
- assert(is_utf8("1234567🐧") && is_utf8("é€😀\xf4\x8f\xbf\xbf"))
+ assert(is_utf8("1234567🐧")&&is_utf8("é€😀\xf4\x8f\xbf\xbf"))
  suffix=repeat("a",64)
  for off in [13,14,15,29,30,31,61,62,63,125,126,127]:
-  b=repeat("a",off+1); b.push("🐧"); b.push_buf(&suffix); s=b.as_str()[1..]
+  b=repeat("a",off+1);b.push("🐧");b.push_buf(&suffix);s=b.as_str()[1..]
   assert(is_utf8(s)&&is_utf8(s[..off+4])&&!is_utf8(s[..off+3]))
- for bad in ["\xc0\xaf","\xe0\x9f\xbf","\xf0\x8f\xbf\xbf","\xed\xa0\x80","\xf4\x90\x80\x80","\x80","\xc3","\xe2\x82","\xf0\x9f\x98"]:
+ for bad in ["\xc0\xaf","\xe0\x9f\xbf","\xf0\x8f\xbf\xbf","\xed\xa0\x80",
+  "\xf4\x90\x80\x80","\x80","\xc3","\xe2\x82","\xf0\x9f\x98"]:
   assert(!is_utf8(bad))
-  b=repeat("a",63); b.push(bad); b.push_buf(&suffix)
+  b=repeat("a",63);b.push(bad);b.push_buf(&suffix)
   assert(!is_utf8(b.as_str()))
  assert(!is_utf8("0123456789abcdef0123456789abcde\xf0\x9f\x90"))
  assert(is_utf8("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
@@ -260,12 +262,12 @@ test "UTF-8 across word boundaries, truncation and invalid scalars":
 test "formatting preserves byte boundaries when growing a buffer":
  b=buf_with_cap(3)
  b.push("ABC")
- trust { b.push_hex_bytes(b.ptr,b.len) }
+ trust {b.push_hex_bytes(b.ptr,b.len)}
  assert(b.as_str()=="ABC414243")
  for cap in [20,54]:
   use dst=buf_with_cap(cap)
   dst.push("x:0123456789ABCDEF\xab!")
-  trust { dst.push_hex_bytes(dst.ptr+2,17) }
+  trust {dst.push_hex_bytes(dst.ptr+2,17)}
   assert(dst.as_str()=="x:0123456789ABCDEF\xab!30313233343536373839414243444546ab")
  b.clear()
  raw byte[3]=[0x00,0xab,0xff]
@@ -279,7 +281,7 @@ test "formatting preserves byte boundaries when growing a buffer":
  assert(b.as_str()=="\\000\\013F\\377")
  b.clear()
  b.push_bool(true)
- for x in [3.5,-0.0,1e20,1.0000000000000002] { b.push_byte(','); b.push_f64(x) }
+ for x in [3.5,-0.0,1e20,1.0000000000000002] {b.push_byte(',');b.push_f64(x)}
  assert(b.as_str()=="true,3.5,-0,1e+20,1.0000000000000002")
  b.clear()
  assert(write_f64(&b,1e20)&&b.as_str()=="1e20")
@@ -302,13 +304,15 @@ test "Buf.take transfers storage in O(1) and leaves self empty and reusable":
 
 test "strict decimal parsing and Buf.extend_from_within":
  assert(parse_u64_strict("0")?==0&&parse_u64_strict("18446744073709551615")?==0xffff_ffff_ffff_ffff)
- assert(parse_i64_strict("0")?==0&&parse_i64_strict("-0")?==0&&parse_i64_strict("9223372036854775807")?==9223372036854775807)
+ assert(parse_i64_strict("0")?==0&&parse_i64_strict("-0")?==0&&
+  parse_i64_strict("9223372036854775807")?==9223372036854775807)
  assert(parse_i64_strict("-9223372036854775808")?==-9223372036854775808)
  // The low 19 digits fit. Check the next digit and all earlier padding.
  assert(parse_u64_strict("09999999999999999999")?==9_999_999_999_999_999_999)
  assert(parse_u64_strict("0000018446744073709551615")?==0xffff_ffff_ffff_ffff)
  assert(parse_i64_strict("-000009223372036854775808")?==-9223372036854775808)
- for bad in ["","1_000","+1"," 1","1 ","-1","12a","18446744073709551616","00018446744073709551616","20000000000000000000","100000000000000000000","0_0000000000000000000"]:
+ for bad in ["","1_000","+1"," 1","1 ","-1","12a","18446744073709551616",
+  "00018446744073709551616","20000000000000000000","100000000000000000000","0_0000000000000000000"]:
   _=parse_u64_strict(bad) !badint: continue
   trap()
  for bad in ["","-","1_000","-1_0","+1"," -1","- 1","9223372036854775808","-9223372036854775809"]:
@@ -332,13 +336,13 @@ _stream_push_and_drain() Buf uses alloc:
  b.push_bytes(tmp[..6])
  assert(b.as_str()=="hello!hello!")
  p0=b.ptr as uint
- b.drain_prefix(0); assert(b.as_str()=="hello!hello!"&&(b.ptr as uint)==p0)
- b.drain_prefix(6); assert(b.as_str()=="hello!"&&(b.ptr as uint)==p0)
- b.push_bytes(tmp[6..8]); assert(b.as_str()=="hello!wo"&&(b.ptr as uint)==p0)
- b.drain_prefix(5); assert(b.as_str()=="!wo"&&(b.ptr as uint)==p0)
- b.drain_prefix(3); assert(b.len==0&&(b.ptr as uint)==p0)
- b.push("ok"); b.drain_prefix(99); assert(b.len==0&&(b.ptr as uint)==p0)
- b.push("end"); b
+ b.drain_prefix(0);assert(b.as_str()=="hello!hello!"&&(b.ptr as uint)==p0)
+ b.drain_prefix(6);assert(b.as_str()=="hello!"&&(b.ptr as uint)==p0)
+ b.push_bytes(tmp[6..8]);assert(b.as_str()=="hello!wo"&&(b.ptr as uint)==p0)
+ b.drain_prefix(5);assert(b.as_str()=="!wo"&&(b.ptr as uint)==p0)
+ b.drain_prefix(3);assert(b.len==0&&(b.ptr as uint)==p0)
+ b.push("ok");b.drain_prefix(99);assert(b.len==0&&(b.ptr as uint)==p0)
+ b.push("end");b
 
 test "Buf.push_bytes and Buf.drain_prefix without mem or reallocation":
  b=_stream_push_and_drain()

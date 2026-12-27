@@ -4,32 +4,32 @@
 import a64_asm.*
 
 emit(a *Asm) uses alloc:
- a.ldp_off(4, 5, 0, 0); a.ldp_off(9, 10, 2, 0)
- a.eor(4, 4, 9); a.eor(5, 5, 10); a.orr(4, 4, 5); first = a.reserve()
- a.sub_imm(3, 1, 8); a.ldr_reg_u(9, 0, 3, 8); a.ldr_reg_u(10, 2, 3, 8)
- a.cmp(9, 10); last = a.reserve()
- top = a.pos()
- _block(a, 0)
- mismatch = a.reserve()
- a.add_imm(0, 0, 64); a.add_imm(2, 2, 64); a.sub_imm(1, 1, 64)
- a.cmp_imm(1, 64); a.b_cc(CC_HI, (top as int) - (a.pos() as int))
+ a.ldp_off(4,5,0,0);a.ldp_off(9,10,2,0)
+ a.eor(4,4,9);a.eor(5,5,10);a.orr(4,4,5);first=a.reserve()
+ a.sub_imm(3,1,8);a.ldr_reg_u(9,0,3,8);a.ldr_reg_u(10,2,3,8)
+ a.cmp(9,10);last=a.reserve()
+ top=a.pos()
+ _block(a,0)
+ mismatch=a.reserve()
+ a.add_imm(0,0,64);a.add_imm(2,2,64);a.sub_imm(1,1,64)
+ a.cmp_imm(1,64);a.b_cc(CC_HI,(top as int) - (a.pos() as int))
 
  // With 1–64 bytes remaining, the final block overlaps at most 63
  // already checked bytes. Neither load extends past the original end.
- a.add(0, 0, 1); a.add(2, 2, 1)
- _block(a, -64)
- a.cmp_imm(4, 0); a.cset(0, CC_NE); a.ret()
- a.patch_cbz_here(mismatch, 4)
- a.patch_cbnz_here(first, 4); a.patch_cc_here(last, CC_NE)
+ a.add(0,0,1);a.add(2,2,1)
+ _block(a,-64)
+ a.cmp_imm(4,0);a.cset(0,CC_NE);a.ret()
+ a.patch_cbz_here(mismatch,4)
+ a.patch_cbnz_here(first,4);a.patch_cc_here(last,CC_NE)
 
 /// Compare two complete 64-byte spans at a signed offset from x0 and x2.
 /// Reduce all byte matches to 0xff or 0 in x4 using caller-saved v0–v7.
-_block(a *Asm, off int):
- a.ldp_q_off(0, 1, 0, off); a.ldp_q_off(2, 3, 0, off+32)
- a.ldp_q_off(4, 5, 2, off); a.ldp_q_off(6, 7, 2, off+32)
- a.cmeq_16b(0, 0, 4); a.cmeq_16b(1, 1, 5)
- a.cmeq_16b(2, 2, 6); a.cmeq_16b(3, 3, 7)
+_block(a *Asm,off int):
+ a.ldp_q_off(0,1,0,off);a.ldp_q_off(2,3,0,off+32)
+ a.ldp_q_off(4,5,2,off);a.ldp_q_off(6,7,2,off+32)
+ a.cmeq_16b(0,0,4);a.cmeq_16b(1,1,5)
+ a.cmeq_16b(2,2,6);a.cmeq_16b(3,3,7)
  a.emit(0x4e211c00) // and v0.16b, v0.16b, v1.16b
  a.emit(0x4e231c42) // and v2.16b, v2.16b, v3.16b
  a.emit(0x4e221c00) // and v0.16b, v0.16b, v2.16b
- a.emit(0x6e31a800); a.umov_b0(4, 0) // uminv b0, v0.16b
+ a.emit(0x6e31a800);a.umov_b0(4,0) // uminv b0, v0.16b
