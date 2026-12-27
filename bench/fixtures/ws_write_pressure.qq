@@ -1,0 +1,146 @@
+import std/async
+import std/net
+import std/par
+import std/str
+import std/sync
+import std/tls13
+import std/tls_io
+import std/tls_net
+import std/ws
+import std/ws_io
+import std/ws_io: TcpErr,TlsErr
+import std/ws_session as sessions
+
+const _COUNT=12_288
+const _CLIENT="client payload 0x4321 "
+const _SERVER="server payload 0x1234 "
+
+type _OpenErr=net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand
+_tls_pair(c,s net.TcpStream) (tls_net.TlsStream,tls_net.TlsStream)!_OpenErr uses alloc io net:
+ ch=tls_net.client_start(&c,"localhost",tls13.GROUP_X25519)?
+ sh=tls_net.server_start(&s,"","",tls13.GROUP_X25519)?
+ (tls_net.client_finish(c,&ch,"")?,tls_net.server_finish(s,&sh)?)
+
+// Fill both send queues before either reader can drain them.
+_fill_tcp(tcp *net.TcpStream,session *sessions.Session) bool!net|badlen uses io:
+ while session.pending().len!=0:
+  n=tcp.try_write_some(session.pending()) !wouldblock {return true} !net: fail net
+  assert(n>0)
+  session.advance(n)?
+ false
+
+_fill_tls(tls *tls_io.Stream,session *sessions.Session) bool!TlsErr uses alloc io:
+ while tls.pending()!=0||session.pending().len!=0:
+  if tls.pending()!=0:
+   tls.try_flush() !wouldblock {return true}
+   continue
+  n=tls.try_write_some(session.pending()) !wouldblock {return true}
+  assert(n>0)
+  session.advance(n)?
+ false
+
+struct _Exchange:
+ count par.Shared<sync.Atomic>
+ deadline uint
+ client,data_seen,ping_seen,pong_seen,close_seen,ping_sent,close_sent bool
+
+_Exchange.event(event sessions.Event) uses alloc:
+ match event.opcode:
+  ws.OP_BIN:
+   assert(!data_seen)
+   use expected=str.repeat(if client: _SERVER else: _CLIENT,_COUNT)
+   assert(event.payload.as_str()==expected.as_str())
+   data_seen=true
+  ws.OP_PING:
+   assert(client&&!ping_seen&&event.payload.as_str()=="heartbeat")
+   ping_seen=true
+  ws.OP_PONG:
+   assert(!client&&!pong_seen&&ping_sent&&event.payload.as_str()=="heartbeat")
+   pong_seen=true
+  ws.OP_CLOSE:
+   assert(!close_seen&&event.close_code()==1000&&event.payload.as_str()[2..]=="finished")
+   close_seen=true
+  _: assert(false)
+
+_Exchange.next(step async.Step,session *sessions.Session,out uint) async.Step!closed|wouldblock|badctrl|rand uses alloc io sync:
+ if step.state==async.DONE:
+  assert(data_seen&&close_seen&&session.finished()&&out==0)
+  assert(if client: ping_seen else: pong_seen&&close_sent)
+  _=count.as_ref().inc()
+  return step
+ if client||!data_seen||session.pending().len!=0: return step
+ if !ping_sent:
+  session.ping("heartbeat")?
+  ping_sent=true
+  return async.ready()
+ if pong_seen&&!close_sent:
+  session.start_close(1000,"finished")?
+  close_sent=true
+  return async.ready()
+ step
+
+struct _TcpPeer: transport net.TcpStream,session sessions.Session,reader ws_io.Reader,exchange _Exchange
+_TcpPeer.drive() async.Step!TcpErr uses alloc io sync:
+ step,event=reader.poll_tcp(&session,&transport,exchange.deadline)?
+ if ev=event: exchange.event(ev)
+ exchange.next(step,&session,0)?
+_TcpPeer.poll(_ async.Turn<_TcpPeer>) async.Step uses alloc io net sync:
+ drive() !_ {assert(false);async.done()}
+
+struct _TlsPeer: transport tls_io.Stream,session sessions.Session,reader ws_io.Reader,exchange _Exchange
+_TlsPeer.drive() async.Step!TlsErr uses alloc io sync:
+ step,event=reader.poll_tls(&session,&transport,exchange.deadline)?
+ if ev=event: exchange.event(ev)
+ exchange.next(step,&session,transport.pending())?
+_TlsPeer.poll(_ async.Turn<_TlsPeer>) async.Step uses alloc io net sync:
+ drive() !_ {assert(false);async.done()}
+
+_sessions() (sessions.Session,sessions.Session)!badmask|closed|wouldblock|toolarge|rand uses alloc io:
+ c=sessions.session(ws.ROLE_CLIENT)?
+ s=sessions.session(ws.ROLE_SERVER)?
+ use client=str.repeat(_CLIENT,_COUNT)
+ use server=str.repeat(_SERVER,_COUNT)
+ c.send_binary(client[..])?
+ s.send_binary(server[..])?
+ (c,s)
+
+_tcp(client,server net.TcpStream)! uses alloc io net sync:
+ client.set_nonblock(true)?
+ server.set_nonblock(true)?
+ a,b=_sessions()?
+ assert(_fill_tcp(&client,&a)?&&_fill_tcp(&server,&b)?)
+ assert(a.pending().len!=0&&b.pending().len!=0)
+ count=par.shared(sync.atomic(0))
+ deadline=net.deadline_after(15_000)?
+ use rt=async.runtime<_TcpPeer>()
+ _=rt.spawn(_TcpPeer{transport=client session=a exchange=_Exchange{count=count.clone() =deadline client=true}})
+ _=rt.spawn(_TcpPeer{transport=server session=b exchange=_Exchange{count=count.clone() =deadline}})
+ rt.run()?
+ assert(rt.active_count()==0&&count.as_ref().load()==2&&count.strong_count()==1)
+
+_tls(left,right net.TcpStream)! uses alloc io net sync:
+ tc,ts=_tls_pair(left,right)?
+ client=tls_io.stream(tc)?
+ server=tls_io.stream(ts)?
+ a,b=_sessions()?
+ assert(_fill_tls(&client,&a)?&&_fill_tls(&server,&b)?)
+ assert(client.pending()!=0&&server.pending()!=0)
+ count=par.shared(sync.atomic(0))
+ deadline=net.deadline_after(15_000)?
+ use rt=async.runtime<_TlsPeer>()
+ _=rt.spawn(_TlsPeer{transport=client session=a exchange=_Exchange{count=count.clone() =deadline client=true}})
+ _=rt.spawn(_TlsPeer{transport=server session=b exchange=_Exchange{count=count.clone() =deadline}})
+ rt.run()?
+ assert(rt.active_count()==0&&count.as_ref().load()==2&&count.strong_count()==1)
+
+!main() uses alloc io mem net sync:
+ mode=arg(1)
+ left=str.parse_i64_strict(arg(2))?
+ right=str.parse_i64_strict(arg(3))?
+ assert((mode=="tcp"||mode=="tls")&&left>=3&&right>=3&&left!=right)
+ // The launcher passes two connected TCP descriptors with bounded socket buffers.
+ a=net.TcpStream{fd=left open=true}
+ b=net.TcpStream{fd=right open=true}
+ if mode=="tcp": _tcp(a,b)?
+ else: _tls(a,b)?
+ puts(f"PASS WebSocket {mode} write pressure")
