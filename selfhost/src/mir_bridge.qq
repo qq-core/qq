@@ -1,5 +1,5 @@
 /// Propose checked x86-64 bodies. Function folding decides whether to keep the replacement layout.
-import mir/mir_ir;import mir/mir_flow;import mir/mir_native
+import mir/mir_flow;import mir/mir_native
 import verify_x64_decode;import mir_x64_emit;import mir_x64_pack;import x64_asm.*
 
 pkg allowed(target str,debug,unchecked,limited bool) bool uses io:
@@ -7,43 +7,35 @@ pkg allowed(target str,debug,unchecked,limited bool) bool uses io:
  io.eprintln("qq build --mir requires -t x86_64-linux without --debug, --profile, --unchecked or --stack-limit")
  false
 
-// Every projected field gets its own local in the entry and at joins.
-// Bound that expansion before building a graph for a large record.
-_fits(sm const *tys.Sema,f tys.FnInfo) bool:
- n=f.nlocals
- if n>mir_x64_emit.MAX_LOCALS: return false
- for i..f.par_n:
-  t=sm.tys[sm.fparams[f.par_s+i].ty]
-  if t.kind==tys.K_STRUCT:
-   n+=sm.structs[t.a].f_n
-   if n>mir_x64_emit.MAX_LOCALS: return false
- true
+_back_edge(d verify_x64_decode.XDec,off uint) bool:
+ delta=(d.len as int)+d.imm
+ delta<=0&&delta>=0-(off as int)
 
-// An out-of-line helper can hide its vector reduction or reciprocal
-// multiply from the caller's instruction stream. Check the inlined
-// operations that survive optimization, independent of definition order.
-_inline_ok(m const *mir_ir.Mir) bool:
- indexed=false
- for v in m.code:
-  if v.op==mir_ir.INDEX: indexed=true
-  elif (v.op in ast.BO_DIV,ast.BO_REM)&&m.code[v.y].op==mir_ir.LIT: return false
- if indexed:
-  for i,b in m.blocks:
-   for j..mir_ir.edges(b.term):
-    if mir_ir.edge_at(b.term,j).target<=i: return false
- true
-
-// A shorter scalar body can discard a vector reduction or replace
-// a reciprocal multiply with division. Ignore plain XMM loads used
-// for argument copies. Inspect instructions only on a size win or tie.
-_scalar(body str) bool:
+_back_jump(body str) bool:
  off=0
+ while off<body.len:
+  d=verify_x64_decode.decode(body.ptr,off,body.len)
+  if !d.ok||d.len==0: return true
+  if d.kind==verify_x64_decode.XK_JMP&&_back_edge(d,off): return true
+  off+=d.len
+ false
+
+// Keep a direct SIMD reduction or reciprocal multiply. If its loop back
+// edges are all conditional, keep it when MIR adds an unconditional one.
+// Inspect instructions only on a size win or tie.
+_scalar(body,replacement str) bool:
+ off=0
+ conditional=false
+ jump=false
  while off<body.len:
   d=verify_x64_decode.decode(body.ptr,off,body.len)
   if !d.ok||d.len==0||d.kind==verify_x64_decode.XK_MUL: return false
   if d.xmask!=0&&d.kind!=verify_x64_decode.XK_XMM_LOAD: return false
+  if (d.kind in verify_x64_decode.XK_JCC,verify_x64_decode.XK_JMP)&&_back_edge(d,off):
+   if d.kind==verify_x64_decode.XK_JCC: conditional=true
+   else: jump=true
   off+=d.len
- true
+ !conditional||jump||!_back_jump(replacement)
 
 pkg struct Body: fid uint,code Buf,fixes Vec<Fix>
 Body.close() uses alloc {code.close();fixes.close()}
@@ -62,15 +54,13 @@ _checks(old,next const []Fix) bool:
  true
 
 pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) ?Body uses alloc:
- f=sm.fns[fid]
- if f.decl==0||f.is_test||f.is_mono||f.body_n==0||test_hooks.is_thread(&f): return none
- if !(f.ret in tys.T_U64,tys.T_BOOL)||!_fits(sm,f): return none
+ if !mir_flow.eligible(sm,fid,mir_x64_emit.MAX_LOCALS): return none
  calls=false
  for fix in fixes:
   if fix.kind==FX_FN: calls=true
   elif fix.kind!=FX_TRAP: return none
  m,p,args=mir_flow.plan_entry(sm,fid,mir_x64_emit.REGS) else return none
- if calls&&!_inline_ok(&m): return none
+ if calls&&!mir_flow.inline_ok(&m): return none
  use fnc=mir_native.Function<mir_x64_emit.Cpu>{external=true}
  fnc.cpu.inputs=args.take()
  if !fnc.cpu.bind(&p): return none
@@ -78,5 +68,5 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) 
  use traps=fnc.traps.take()
  a=&fnc.cpu.core.a
  if !mir_x64_emit.relocate(a,traps[..],fixes,compact): return none
- if a.code.len>body.len||!_checks(fixes,a.fixes[..])||!_scalar(body): return none
+ if a.code.len>body.len||!_checks(fixes,a.fixes[..])||!_scalar(body,a.code.as_str()): return none
  Body{=fid code=a.code.take() fixes=a.fixes.take()}

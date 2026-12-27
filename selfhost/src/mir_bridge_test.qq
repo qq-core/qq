@@ -46,6 +46,15 @@ main() int uses io:
  f(Pair{arg(1).len,7},arg(2).len) as int
 ",1)
 
+test "MIR projects fields from a concrete generic record":
+ _check(r"struct Cell<T>: spare,x,y T
+weight<T>(p Cell<T>,scale T) T: p.x*scale+p.y
+unused() int: weight<int>(Cell<int>{0,1,2},3)
+main() int uses io:
+ u fn(Cell<uint>,uint) uint=weight<uint>
+ u(Cell<uint>{99,arg(1).len,5},7) as int
+",1)
+
 test "MIR declines the whole function after an unsupported tail":
  _check(r"late(x uint) uint:
  if x<5: return x
@@ -130,3 +139,17 @@ main() int uses io:
  g fn(str,uint) uint=hi
  (f(arg(1),arg(2).len)^g(arg(1),arg(2).len)) as int
 ",2)
+
+test "MIR keeps the direct conditional back edge in a branched byte loop":
+ _check(r"struct Weight: x uint,on bool,y uint
+fold(s str,p Weight,seed uint) uint:
+ a=seed
+ for i..s.len:
+  if p.on: a+=p.x*(s[i] as uint)
+  else: a^=(s[i] as uint)+p.y
+ a
+main() int uses io:
+ f fn(str,Weight,uint) uint=fold
+ n=arg(2).len
+ f(arg(1),Weight{n,n!=0,31},7) as int
+",0)
