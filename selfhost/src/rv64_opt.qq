@@ -200,19 +200,7 @@ try_bin_opt(g *RGen, op, lhs, rhs, cty, rd uint) bool uses alloc mem:
  if ct.kind == K_FLOAT:
   if !can_fp_tree(g, lhs, cty, 0) || !can_fp_tree(g, rhs, cty, 1): return false
   dbl = ct.a == 64; emit_fp_tree(g, lhs, cty, FT0); emit_fp_tree(g, rhs, cty, FT1)
-  if is_cmp(op):
-   if op == BO_EQ: feq(&g.a, dbl, rd, FT0, FT1)
-   elif op == BO_NE { feq(&g.a, dbl, rd, FT0, FT1); g.a.xori(rd, rd, 1) }
-   elif op == BO_LT: flt(&g.a, dbl, rd, FT0, FT1)
-   elif op == BO_LE: fle(&g.a, dbl, rd, FT0, FT1)
-   elif op == BO_GT: flt(&g.a, dbl, rd, FT1, FT0)
-   else: fle(&g.a, dbl, rd, FT1, FT0)
-   return true
-  if op == BO_ADD: fadd(&g.a, dbl, FT0, FT0, FT1)
-  elif op == BO_SUB: fsub(&g.a, dbl, FT0, FT0, FT1)
-  elif op == BO_MUL: fmul(&g.a, dbl, FT0, FT0, FT1)
-  elif op == BO_DIV: fdiv(&g.a, dbl, FT0, FT0, FT1)
-  fmv_to_gpr(&g.a, dbl, rd, FT0); return true
+  fp_result(&g.a,dbl,op,rd);return true
  if op == BO_OR && try_or_load(g, lhs, rhs, cty, rd): return true
  rc = const_u64(g.sm, rhs)
  if rc.ok && _emit_bin_imm(g, op, lhs, rc.v, cty, rd): return true
@@ -380,8 +368,7 @@ try_assign_fast(g *RGen, sid uint, st Stmt, si StmtInfo) bool uses alloc mem:
   if pr != 0 && sm.tys[tt].kind != K_FLOAT: return try_bin_opt(g, bop, st.a, st.c, tt, pr)
   if pr != 0 && sm.tys[tt].kind == K_FLOAT && can_fp_tree(g, st.c, tt, 1):
    dbl = sm.tys[tt].a == 64; fmv_from_gpr(&g.a, dbl, FT0, pr); emit_fp_tree(g, st.c, tt, FT1)
-   if bop == BO_ADD: fadd(&g.a, dbl, FT0, FT0, FT1) elif bop == BO_SUB: fsub(&g.a, dbl, FT0, FT0, FT1) elif bop == BO_MUL: fmul(&g.a, dbl, FT0, FT0, FT1) else: fdiv(&g.a, dbl, FT0, FT0, FT1)
-   fmv_to_gpr(&g.a, dbl, pr, FT0); return true
+   fp_result(&g.a,dbl,bop,pr);return true
   return false
  if !is_scalar(sm, tt): return false
  // Fast RK_SELF_FIELD store when self is pinned
@@ -441,10 +428,7 @@ try_assign_fast(g *RGen, sid uint, st Stmt, si StmtInfo) bool uses alloc mem:
   emit_fp_tree(g, st.c, tt, FT1)
   br, off = if aex.kind == EK_FIELD: emit_field_base(g, st.a) else: emit_idx_base(g, st.a)
   fld_sz(&g.a, dbl, FT0, br, off)
-  if st.b == AO_ADD: fadd(&g.a, dbl, FT0, FT0, FT1)
-  elif st.b == AO_SUB: fsub(&g.a, dbl, FT0, FT0, FT1)
-  elif st.b == AO_MUL: fmul(&g.a, dbl, FT0, FT0, FT1)
-  else: fdiv(&g.a, dbl, FT0, FT0, FT1)
+  fp_arith(&g.a,dbl,ao_to_bo(st.b),FT0)
   fsd_sz(&g.a, dbl, FT0, br, off); return true
  false
 

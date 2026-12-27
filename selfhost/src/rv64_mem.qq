@@ -261,6 +261,24 @@ fsd_sz(a *Asm, dbl bool, fs, base uint, off int) uses alloc:
   else { a.add_imm(T6, base, off); b = T6; o = 0 }
  if dbl: fsd(a, fs, b, o) else: fsw(a, fs, b, o)
 
+// Both tree operands occupy consecutive FP registers. Keep rounding at each node.
+pkg fp_arith(a *Asm,dbl bool,op,fd uint) uses alloc:
+ if op==BO_ADD: fadd(a,dbl,fd,fd,fd+1)
+ elif op==BO_SUB: fsub(a,dbl,fd,fd,fd+1)
+ elif op==BO_MUL: fmul(a,dbl,fd,fd,fd+1)
+ elif op==BO_DIV: fdiv(a,dbl,fd,fd,fd+1)
+
+// Finish a pair in FT0 and FT1 with the result in an integer register.
+pkg fp_result(a *Asm,dbl bool,op,rd uint) uses alloc:
+ if !is_cmp(op) {fp_arith(a,dbl,op,FT0);fmv_to_gpr(a,dbl,rd,FT0);return}
+ if op in BO_EQ,BO_NE:
+  feq(a,dbl,rd,FT0,FT1)
+  if op==BO_NE: a.xori(rd,rd,1)
+ elif op==BO_LT: flt(a,dbl,rd,FT0,FT1)
+ elif op==BO_LE: fle(a,dbl,rd,FT0,FT1)
+ elif op==BO_GT: flt(a,dbl,rd,FT1,FT0)
+ else: fle(a,dbl,rd,FT1,FT0)
+
 emit_fp_tree(g *RGen, eid, tty, fd uint) uses alloc mem:
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; et = ei.ty; tk = sm.tys[et].kind
  tdbl = sm.tys[tty].a == 64; edbl = sm.tys[et].a == 64
@@ -285,10 +303,7 @@ emit_fp_tree(g *RGen, eid, tty, fd uint) uses alloc mem:
  elif ex.kind == EK_CAST { emit_fp_tree(g, ex.b, et, fd) }
  elif ex.kind == EK_BINARY:
   emit_fp_tree(g, ex.b, et, fd); emit_fp_tree(g, ex.c, et, fd + 1)
-  if ex.a == BO_ADD: fadd(&g.a, edbl, fd, fd, fd + 1)
-  elif ex.a == BO_SUB: fsub(&g.a, edbl, fd, fd, fd + 1)
-  elif ex.a == BO_MUL: fmul(&g.a, edbl, fd, fd, fd + 1)
-  else: fdiv(&g.a, edbl, fd, fd, fd + 1)
+  fp_arith(&g.a,edbl,ex.a,fd)
  if edbl != tdbl { if tdbl: fcvt_d_s(&g.a, fd, fd) else: fcvt_s_d(&g.a, fd, fd) }
 
 // --- Natural-loop body transformations (FP accum/fmv, const/ALU/FP-load/FX_RO LICM, IV pointer SR) ---
