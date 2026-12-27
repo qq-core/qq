@@ -85,7 +85,7 @@ pkg evidence(m const *Mir,t Exit,arm,arg,proof uint) (uint,uint,word):
   c=m.code[t.value];op=_compare(c,arm)
   if proof==NONZERO:
    if (op==BO_GT&&c.x==arg)||(op==BO_LT&&c.y==arg): return (0,ABSENT,0)
-   if (op in BO_EQ,BO_NE)&&(arg==c.x||arg==c.y):
+   if (c.x==arg&&(op in BO_EQ,BO_NE,BO_GE))||(c.y==arg&&(op in BO_EQ,BO_NE,BO_LE)):
     other=m.code[if arg==c.x: c.y else: c.x]
     if other.op==LIT&&(other.x==0)==(op==BO_NE): return (0,ABSENT,0)
   else:

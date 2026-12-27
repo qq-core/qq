@@ -51,3 +51,23 @@ test "each incoming OR needs a nonzero literal on at least one side":
   assert(mir_replay.verify(&m)==none)
   m.code[i]=v
  assert(joins==2&&divs==1&&mir_replay.verify(&m)!=none)
+
+test "an inclusive lower bound needs a positive literal on every incoming arm":
+ src="f(d uint,pick bool) uint:\n if pick:\n  if d<2: return 0\n else:\n  3<=d else return 0\n 84/d\n"
+ use bodies=mir_source.parse(src) else {assert(false);return}
+ use m=mir_opt.optimize(&bodies[0]) else {assert(false);return}
+ guards=0;divs=0
+ for i..m.code.len:
+  v=m.code[i]
+  if v.op==BO_DIV {assert(v.proof==GUARD);divs++}
+  if !is_cmp(v.op): continue
+  guards++
+  lit=if m.code[v.x].op==LIT: v.x else: v.y
+  k=m.code[lit].x
+  m.code[lit].x=0
+  assert(mir_replay.verify(&m)==none)
+  m.code[lit].x=k
+  m.code[i].x=v.y;m.code[i].y=v.x
+  assert(mir_replay.verify(&m)==none)
+  m.code[i]=v
+ assert(guards==2&&divs==1&&mir_replay.verify(&m)!=none)
