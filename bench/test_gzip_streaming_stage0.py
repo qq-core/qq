@@ -10,8 +10,15 @@ import sys
 from test_stdlib_inline import check
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ("tests/qq/gzip_dynamic.qq", "tests/qq/gzip_verify.qq", "std/_gzip_dynamic.qq", "std/_gzip_match.qq")
+SOURCES = (
+    "tests/qq/gzip_dynamic.qq",
+    "tests/qq/gzip_verify.qq",
+    "std/_gzip_dynamic.qq",
+    "std/_gzip_match.qq",
+    "std/_gzip_parse.qq",
+)
 EXPECTED = Counter({
+    ("std/_gzip_parse.qq", "a deferred match stays at its query position during a literal run"): 1,
     ("std/_gzip_match.qq", "gzip scan word groups agree with scalar insertion over short slices"): 1,
     ("std/_gzip_match.qq", "gzip scan word groups preserve colliding links across a ring wrap"): 1,
     ("std/_gzip_match.qq", "gzip prescan recovers the shifted head at its frontier"): 1,

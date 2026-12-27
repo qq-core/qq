@@ -1,6 +1,8 @@
 /// Tokenizes DEFLATE blocks after ordered hash insertion.
 
 import std/bytes
+import std/str
+import std/vec
 import std/_gzip_match as gm
 
 pkg const SMALL_HEADS=32768
@@ -36,6 +38,7 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
  hs=H.size/4;pos=start;n=s.len;scan_from=if start>=2: start-2 else: 0
  scan_end=if n<3: 0 else: n-2
  used=0;extra_bits=0;pending=0;pending_d=0;collisions=0
+ sparse_at=start+64
  // Complete the scan even when the last match skips over the refill point.
  while pos<n||scan_from<scan_end:
   // The 64 KiB ring spans the 32 KiB history and the next 32 KiB.
@@ -85,7 +88,28 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
     c=length_code(ml);ds=distance_code(dist)
     tokens[used]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32
     lf[c&511]++;df[ds&31]++;extra_bits+=(c>>14)+(ds>>18);pos+=ml
+    if P.size==0&&H.size/4>SMALL_HEADS: sparse_at=pos+64
    else:
     b=s[pos] as uint;tokens[used]=b as u32;lf[b]++;pos++
+    if P.size==0&&H.size/4>SMALL_HEADS&&pos>sparse_at&&pending==0&&pos<parse_end:
+     // In a long literal run, probe every other byte. Keep every saved link
+     // for later matches and leave pending lookahead at its original byte.
+     b=s[pos] as uint;tokens[used+1]=b as u32;lf[b]++;pos++;used++
    used++
  (used,extra_bits,collisions)
+
+test "a deferred match stays at its query position during a literal run":
+ use raw=str.buf_from("ABC~X!BCD1234Q")
+ for i..78: raw.push_byte((128+i) as byte)
+ raw.push("ABCD1234Z")
+ s=raw.as_str()
+ heads=131072
+ start=s.len-9
+ use table=vec.zeros<u32>(heads+gm.SCAN_SIZE+s.len)
+ lf uint[286];df uint[30]
+ n,_,_=parse<u32[131072],byte[0]>(s,0,0,table[..],lf[..],df[..])
+ tokens=table[heads+gm.SCAN_SIZE..]
+ assert(tokens[start]=='A' as u32)
+ expect=length_code(7)|((distance_code(start+1-6)&0x3ffff)<<14)
+ assert(tokens[start+1]==expect as u32)
+ assert(n==start+3&&tokens[start+2]=='Z' as u32)
