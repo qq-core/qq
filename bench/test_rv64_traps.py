@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import subprocess
 
 from direct_host import direct_runner
+from verify_receipts import build_probe, build_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("riscv64-linux",)
@@ -70,14 +70,13 @@ SLICE = """main() uses io:
 """
 
 
+def compiler_env():
+    return dict(os.environ, QQ_STD=str(ROOT / "std"))
+
+
 def run(cmd: list[str | Path], *, cwd: Path = ROOT, timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ, QQ_STD=str(ROOT / "std"))
-    return subprocess.run([str(arg) for arg in cmd], cwd=cwd, env=env, capture_output=True,
+    return subprocess.run([str(arg) for arg in cmd], cwd=cwd, env=compiler_env(), capture_output=True,
                           text=True, timeout=timeout)
-
-
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def check_bounds(stderr: str, basename: str, line: int, call_line: int, index: int) -> None:
@@ -91,23 +90,22 @@ def check_bounds(stderr: str, basename: str, line: int, call_line: int, index: i
     assert stderr == expected, f"expected:\n{expected}actual:\n{stderr}"
 
 
-def build_pair(qq: Path, source: Path, target: str, out_dir: Path) -> tuple[Path, Path, Path, Path, Path]:
+def build_pair(qq: Path, probe: Path, source: Path, target: str, out_dir: Path) -> tuple[Path, Path, Path]:
     plain = out_dir / f"{source.stem}-{target}-release"
     debug = out_dir / f"{source.stem}-{target}-g"
     verified = out_dir / f"{source.stem}-{target}-debug-verified"
     release_debug = out_dir / f"{source.stem}-{target}-release-g"
     release_verified = out_dir / f"{source.stem}-{target}-release-debug-verified"
     base = [qq, "build", "-t", target, "-o"]
-    for dest, flags in ((plain, ["--release"]), (debug, ["-g"]),
-                        (verified, ["--debug", "--verify-output"]),
-                        (release_debug, ["--release", "-g"]),
-                        (release_verified, ["--release", "--debug", "--verify-output"])):
+    for dest, flags in ((plain, ["--release"]), (debug, ["-g"]), (release_debug, ["--release", "-g"])):
         result = run([*base, dest, *flags, source])
         assert result.returncode == 0, f"{target} build {flags} failed\n{result.stderr}"
-    assert sha256(debug) == sha256(verified), f"{target} -g and --debug --verify-output differ"
-    assert sha256(release_debug) == sha256(release_verified), f"{target} release debug and verified output differ"
-    assert str(source.parent).encode() not in debug.read_bytes(), "source directory leaked into RV64 debug binary"
-    return plain, debug, verified, release_debug, release_verified
+    for ordinary, checked, release in ((debug, verified, False), (release_debug, release_verified, True)):
+        build_receipt(qq, probe, target, source, checked, compiler_env(), release=release, debug=True, cwd=ROOT)
+        image = checked.read_bytes()
+        assert image == ordinary.read_bytes(), f"{target} debug and verified output differ for release={release}"
+        assert bytes(source.parent) not in image, "source directory leaked into RV64 debug binary"
+    return plain, verified, release_verified
 
 
 def required_runner(target: str) -> tuple[str, ...]:
@@ -120,15 +118,15 @@ def run_binary(runner: tuple[str, ...], binary: Path, args: tuple[str, ...] = ()
     return run([*runner, binary, *args])
 
 
-def check_bounds_fixture(qq: Path, proof_dir: Path, runners: dict[str, tuple[str, ...]]) -> None:
+def check_bounds_fixture(qq: Path, probe: Path, proof_dir: Path, runners: dict[str, tuple[str, ...]]) -> None:
     source = proof_dir / "rv64_bounds.qq"
     source.write_text(BOUNDS)
-    builds = {target: build_pair(qq, source, target, proof_dir) for target in TARGETS}
+    builds = {target: build_pair(qq, probe, source, target, proof_dir) for target in TARGETS}
     names = source.name
     debug_results = {}
     for target in TARGETS:
         runner = runners[target]
-        plain, debug, _verified, release_debug, _release_verified = builds[target]
+        plain, debug, release_debug = builds[target]
         for args, index, trap_line, call_line in (
             ((), MAX_U64, 4, 10),
             (("one",), 3, 3, 12),
@@ -147,36 +145,31 @@ def check_bounds_fixture(qq: Path, proof_dir: Path, runners: dict[str, tuple[str
         assert safe.returncode == 0 and safe.stdout == "14\n" and safe.stderr == "", safe
 
 
-def check_recursive_fixture(qq: Path, proof_dir: Path, runners: dict[str, tuple[str, ...]]) -> None:
+def check_recursive_fixture(qq: Path, probe: Path, proof_dir: Path, runners: dict[str, tuple[str, ...]]) -> None:
     source = proof_dir / "rv64_recursive.qq"
     source.write_text(RECURSIVE)
-    builds = {target: build_pair(qq, source, target, proof_dir) for target in TARGETS}
-    outputs = {}
+    builds = {target: build_pair(qq, probe, source, target, proof_dir) for target in TARGETS}
     for target in TARGETS:
         runner = runners[target]
-        plain, debug, _verified, release_debug, _release_verified = builds[target]
+        plain, debug, release_debug = builds[target]
         compact = run_binary(runner, plain)
         expected = f"qq trap 0x01 (assert) at {source.name}:2\n"
         assert (compact.returncode, compact.stdout, compact.stderr) == (1, "", expected), compact
-        detailed = run_binary(runner, debug)
-        assert detailed.returncode == 1, detailed
-        frames = [line for line in detailed.stderr.splitlines() if line.startswith("  in ")]
-        assert len(frames) == 64, f"{target} emitted {len(frames)} frames\n{detailed.stderr}"
         expected = (
             "qq trap 0x01 (assert)\n"
             "  in boom (rv64_recursive.qq:2)\n"
             + "  in boom (rv64_recursive.qq:3)\n" * 63
             + "  ... (stack truncated)\n"
         )
-        assert detailed.stderr == expected, f"expected:\n{expected}actual:\n{detailed.stderr}"
-        outputs[target] = detailed.stderr
+        for binary in (debug, release_debug):
+            detailed = run_binary(runner, binary)
+            assert (detailed.returncode, detailed.stdout, detailed.stderr) == (1, "", expected), detailed
 
 
-
-def check_callback_fixture(qq: Path, proof_dir: Path, runner: tuple[str, ...]) -> None:
+def check_callback_fixture(qq: Path, probe: Path, proof_dir: Path, runner: tuple[str, ...]) -> None:
     source = proof_dir / "rv64_callback.qq"
     source.write_text(CALLBACK)
-    _plain, debug, _verified, release_debug, _release_verified = build_pair(qq, source, TARGETS[0], proof_dir)
+    _plain, debug, release_debug = build_pair(qq, probe, source, TARGETS[0], proof_dir)
     safe = run_binary(runner, debug)
     assert safe.returncode == 0 and safe.stdout == "1\n" and safe.stderr == "", safe
     trapped = run_binary(runner, debug, ("x",))
@@ -191,10 +184,10 @@ def check_callback_fixture(qq: Path, proof_dir: Path, runner: tuple[str, ...]) -
     assert release.returncode == 1 and release.stderr == expected, release
 
 
-def check_cleanup_fixture(qq: Path, proof_dir: Path, runner: tuple[str, ...]) -> None:
+def check_cleanup_fixture(qq: Path, probe: Path, proof_dir: Path, runner: tuple[str, ...]) -> None:
     source = proof_dir / "rv64_cleanup.qq"
     source.write_text(CLEANUP)
-    _plain, debug, _verified, release_debug, _release_verified = build_pair(qq, source, TARGETS[0], proof_dir)
+    _plain, debug, release_debug = build_pair(qq, probe, source, TARGETS[0], proof_dir)
     trapped = run_binary(runner, debug)
     expected = (
         "qq trap 0x01 (assert)\n"
@@ -207,10 +200,10 @@ def check_cleanup_fixture(qq: Path, proof_dir: Path, runner: tuple[str, ...]) ->
     assert release.returncode == 1 and release.stderr == expected, release
 
 
-def check_contract_fixture(qq: Path, proof_dir: Path, runner: tuple[str, ...]) -> None:
+def check_contract_fixture(qq: Path, probe: Path, proof_dir: Path, runner: tuple[str, ...]) -> None:
     source = proof_dir / "rv64_contract.qq"
     source.write_text(CONTRACT)
-    _plain, debug, _verified, release_debug, _release_verified = build_pair(qq, source, TARGETS[0], proof_dir)
+    _plain, debug, release_debug = build_pair(qq, probe, source, TARGETS[0], proof_dir)
     trapped = run_binary(runner, debug)
     expected = (
         "qq trap 0x02 (req)\n"
@@ -222,10 +215,10 @@ def check_contract_fixture(qq: Path, proof_dir: Path, runner: tuple[str, ...]) -
     assert release.returncode == 1 and release.stderr == expected, release
 
 
-def check_slice_fixture(qq: Path, proof_dir: Path, runner: tuple[str, ...]) -> None:
+def check_slice_fixture(qq: Path, probe: Path, proof_dir: Path, runner: tuple[str, ...]) -> None:
     source = proof_dir / "rv64_slice.qq"
     source.write_text(SLICE)
-    _plain, debug, _verified, release_debug, _release_verified = build_pair(qq, source, TARGETS[0], proof_dir)
+    _plain, debug, release_debug = build_pair(qq, probe, source, TARGETS[0], proof_dir)
     trapped = run_binary(runner, debug)
     expected = (
         "qq trap 0x05 (bounds)\n"
@@ -247,7 +240,7 @@ def check_old_compiler(old_qq: Path, proof_dir: Path, runner: tuple[str, ...]) -
     assert old.stderr == "qq trap 0x05\n", (
         "baseline compiler unexpectedly emitted detailed RV64 diagnostics\n" + old.stderr
     )
-    new_bin = proof_dir / "rv64_bounds-riscv64-linux-g"
+    new_bin = proof_dir / "rv64_bounds-riscv64-linux-debug-verified"
     new = run_binary(runner, new_bin)
     assert new.returncode == 1 and "rv64_bounds.qq:4" in new.stderr, new
     print("PASS old compiler compact-trap failure, new compiler source-location success")
@@ -260,23 +253,27 @@ def main() -> None:
                         help="optional baseline compiler used to demonstrate the missing RV64 diagnostics")
     parser.add_argument("--proof-dir", type=Path, default=ROOT / ".proof" / "rv64_traps")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("receipt checks require Python assertions")
     qq = args.qq.resolve()
     proof_dir = args.proof_dir.resolve()
     proof_dir.mkdir(parents=True, exist_ok=True)
     runners = {target: required_runner(target) for target in TARGETS}
-    check_bounds_fixture(qq, proof_dir, runners)
-    print("PASS RV64 bounds values, source sites, release output, and debug-build hash")
-    check_recursive_fixture(qq, proof_dir, runners)
+    probe = build_probe(qq, ROOT, proof_dir, compiler_env(), direct=direct_runner("x86_64-linux", ROOT) == ())
+    check_bounds_fixture(qq, probe, proof_dir, runners)
+    print("PASS RV64 bounds values, source sites, release output, and debug-build identity")
+    check_recursive_fixture(qq, probe, proof_dir, runners)
     print("PASS RV64 recursive trap output, 64-frame limit, and exact truncation marker")
     runner = runners[TARGETS[0]]
-    check_callback_fixture(qq, proof_dir, runner)
+    check_callback_fixture(qq, probe, proof_dir, runner)
     print("PASS RV64 indirect-call target preservation, caller sites, and debug return path")
-    check_cleanup_fixture(qq, proof_dir, runner)
+    check_cleanup_fixture(qq, probe, proof_dir, runner)
     print("PASS RV64 implicit cleanup call source locations")
-    check_contract_fixture(qq, proof_dir, runner)
+    check_contract_fixture(qq, probe, proof_dir, runner)
     print("PASS RV64 contract expression source location")
-    check_slice_fixture(qq, proof_dir, runner)
+    check_slice_fixture(qq, probe, proof_dir, runner)
     print("PASS RV64 slice bounds operand detail and source location")
+    print("PASS RV64 debug verification receipts in dev and release")
     if args.old_qq:
         check_old_compiler(args.old_qq.resolve(), proof_dir, runners["riscv64-linux"])
 

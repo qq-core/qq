@@ -60,13 +60,16 @@ def build_probe(qq, root, tmp, env, *, direct=False):
     return probe
 
 
-def build_receipt(qq, probe, target, source, path, env, *, release=True, receipt=None, raw_data=b""):
+def build_receipt(qq, probe, target, source, path, env, *, release=True, debug=False, receipt=None,
+                  raw_data=b"", cwd=None):
     args = ["--release"] if release else []
+    if debug:
+        args.append("--debug")
     if probe is not None:
         args.append("--verify-output")
     result = subprocess.run(
         [qq, "build", *args, "-t", target, "--receipt", receipt or "-", "-o", path, source],
-        stdout=subprocess.PIPE, check=True, env=env, timeout=60,
+        stdout=subprocess.PIPE, check=True, cwd=cwd, env=env, timeout=60,
     )
     data = result.stdout if receipt is None else receipt.read_bytes()
     proof = json.loads(data, object_pairs_hook=unique_fields)
