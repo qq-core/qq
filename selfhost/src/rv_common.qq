@@ -3,6 +3,7 @@
 
 import ast.*; import tys.*
 import std/bytes
+pub import rv_frame: alloc_locals_ex,begin_frame,emit_rest_sregs,emit_save_sregs,patch_frame
 
 // Integer & floating-point registers (RISC-V ABI)
 ZERO = 0; RA = 1; SP = 2; GP = 3; TP = 4; T0 = 5; T1 = 6; T2 = 7; FP = 8; S1 = 9
@@ -356,46 +357,11 @@ reset_fn(g *RGen, fid uint):
  g.loc_ty.clear(); g.loc_off.clear(); g.loc_reg.clear(); g.loc_wt.clear(); g.loc_nopin.clear(); g.iter_slot.clear()
  g.n_saved = 0; g.self_reg = 0; g.sret_reg = 0; g.is_leaf = false; g.frameless = false; g.used_fp = false; g.has_frame_temp = false; g.tco_pos = NO; g.tco_acc_reg = 0
 
-alloc_locals_ex(g *RGen, hs, has_self bool) uses alloc:
- ws = if g.a.rv64: 8 else: 4; base = (2 + g.n_saved) * ws
- g.tcur = base; g.tmax = base; g.tpin = base; g.sret_off = 0; g.self_off = 0
- if hs && g.sret_reg == 0 { g.sret_off = alloc_w(g) }
- if has_self && g.self_reg == 0 { g.self_off = alloc_tmp(g, 8, 8) }
- for i..g.loc_ty.len:
-  if g.loc_ty[i] == NO || (i < g.loc_reg.len && g.loc_reg[i] != 0): g.loc_off.push(0)
-  else { lo = alloc_tmp_ty(g, g.loc_ty[i]); g.loc_off.push(lo) }
- pin_tmp(g)
-
-emit_save_sregs(g *RGen) uses alloc:
- ws = if g.a.rv64: 8 else: 4
- for k..g.n_saved: g.a.store_sz(g.saved_regs[k], FP, 0 - (((3 + k) * ws) as int), ws)
-
-emit_rest_sregs(g *RGen) uses alloc:
- ws = if g.a.rv64: 8 else: 4
- for k..g.n_saved: g.a.load_sz(g.saved_regs[k], FP, 0 - (((3 + k) * ws) as int), ws, false)
-
 emit_vtables(g *RGen) uses alloc:
  for ii..g.sm.iimpls.len:
   vo = g.vtbl_off[ii]; imp = g.sm.iimpls[ii]; if vo == NO || imp.fids_n == 0: continue
   emit_glob_addr(&g.a, T0, vo)
   for j..imp.fids_n { emit_fn_addr(&g.a, T1, g.sm.tids[imp.fids_s + j]); if g.a.rv64: g.a.store_sz(T1, T0, (j * 8) as int, 8) else: g.a.store64(T1, ZERO, T0, (j * 8) as int) }
-
-// The large frame prologue reserves seven words for late stack-probe insertion.
-begin_frame(g *RGen, wide bool) uint uses alloc { p = g.a.pos(); for _..(if wide || !g.is_raw: 7 else: 4) { g.a.nop() }; p }
-patch_frame(g *RGen, p uint, wide bool) uses alloc:
- if g.tmax > MAX_FRAME { set_err(g, "riscv stack frame too large"); return }
- ws = if g.a.rv64: 8 else: 4; f3 = if g.a.rv64: 3 else: 2; tot = pool.align_u(if g.tmax < ws * 2: ws * 2 else: g.tmax, 16)
- if tot <= 2032 { g.a.words[p] = enc_i(0x13, SP, 0, SP, 0 - (tot as int)) as word; g.a.words[p + 1] = enc_s(0x23, f3, SP, RA, (tot - ws) as int) as word; g.a.words[p + 2] = enc_s(0x23, f3, SP, FP, (tot - ws * 2) as int) as word; g.a.words[p + 3] = enc_i(0x13, FP, 0, SP, tot as int) as word; return }
- hi, lo = split12(tot as int); op_lo = if g.a.rv64: 0x1b else: 0x13
- if wide || !g.is_raw:
-  if !g.is_raw && tot >= linux_abi.STACK_STEP: p = rv64_gen.insert_probe(&g.a, p, tot)
-  g.a.words[p] = enc_u(0x37, T6, hi as uint) as word; g.a.words[p + 1] = enc_i(op_lo, T6, 0, T6, lo) as word
-  g.a.words[p + 2] = enc_r(0x33, SP, 0, SP, T6, 0x20) as word; g.a.words[p + 3] = enc_r(0x33, T6, 0, SP, T6, 0x00) as word
-  g.a.words[p + 4] = enc_s(0x23, f3, T6, RA, 0 - (ws as int)) as word; g.a.words[p + 5] = enc_s(0x23, f3, T6, FP, 0 - ((ws * 2) as int)) as word
-  g.a.words[p + 6] = enc_i(0x13, FP, 0, T6, 0) as word; return
- stub = g.a.pos(); g.a.lui(T6, hi as uint); g.a.emit(enc_i(op_lo, T6, 0, T6, lo)); g.a.sub(SP, SP, T6); g.a.add(T6, SP, T6)
- g.a.store_sz(RA, T6, 0 - (ws as int), ws); g.a.store_sz(FP, T6, 0 - ((ws * 2) as int), ws); g.a.mv(FP, T6); g.a.j_pos(p + 4)
- d = ((stub as int) - (p as int)) * 4; if d < -1048576 || d > 1048574 { g.a.overflow = true }; g.a.words[p] = enc_j(ZERO, d) as word
 
 // --- Loop, drop-flag, slot-call, cleanup & match-bind helpers ---
 push_loop(g *RGen) uses alloc: g.loops.push(LoopCtx{brk_s=g.brks.len cnt_s=g.cnts.len cbase=g.clean.len cont_base=g.clean.len})
