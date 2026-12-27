@@ -183,7 +183,7 @@ Source.pick(flag bool) []uint uses alloc state:
 struct Pair: out []uint, src Source
 Pair.route(flag bool) uses alloc state: out=src.pick(flag)
 run(flag bool) uint uses alloc state:
- use items=vec.from([1,2])
+ items=vec.from([1,2])
  p=Pair{foreign[..],Source{items}}
  p.route(flag)
  p.src.items.push(3)
@@ -198,7 +198,7 @@ Source.global() []uint uses alloc state: foreign[..]
 struct Pair: out []uint, src Source
 Pair.route() uses alloc state: out=src.global()
 run() uint uses alloc state:
- use items=vec.from([1,2])
+ items=vec.from([1,2])
  p=Pair{foreign[..],Source{items}}
  p.route()
  p.src.items.push(3)
