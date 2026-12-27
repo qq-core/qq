@@ -67,17 +67,41 @@ impl SplitState {
     }
 
     fn ranges_disjoint_locals(&self, a: VarId, b: VarId) -> bool {
-        let Some((_, _, x)) = self.named.iter().find(|(v, ..)| *v == a) else { return false };
-        let Some((_, _, y)) = self.named.iter().find(|(v, ..)| *v == b) else { return false };
-        Self::disjoint_ranges(*x, *y)
+        let Some(x) = self.get(a) else { return false };
+        let Some(y) = self.get(b) else { return false };
+        Self::disjoint_ranges(x, y)
     }
 
     fn proves_disjoint(&self, a: VarId, b: VarId) -> bool {
         self.disjoint_locals(a, b) || self.ranges_disjoint_locals(a, b)
     }
 
+    // A subslice lies inside its parent, but their bounds have different origins.
+    // Visit children first and stop at the nearest common descriptor.
+    pub(super) fn align(&self, spans: &mut [Range]) -> bool {
+        let mut parents = self.named.iter().rev();
+        while spans[1..].iter().any(|s| s.root != spans[0].root) {
+            let Some(&(id, _, parent)) = parents.next() else { return false };
+            for s in &mut *spans {
+                if s.root == id { *s = parent; }
+            }
+        }
+        true
+    }
+
+    pub(super) fn separate(&self, x: Range, y: Range) -> bool {
+        let mut pair = [x, y];
+        if !self.align(&mut pair) { return false; }
+        let [a, b] = pair;
+        Self::disjoint_bounds(a, b)
+    }
+
+    fn disjoint_bounds(a: Range, b: Range) -> bool {
+        a.lo == a.hi || b.lo == b.hi || a.hi.at_most(b.lo) || b.hi.at_most(a.lo)
+    }
+
     fn disjoint_ranges(a: Range, b: Range) -> bool {
-        a.root == b.root && (a.lo == a.hi || b.lo == b.hi || a.hi.at_most(b.lo) || b.hi.at_most(a.lo))
+        a.root == b.root && Self::disjoint_bounds(a, b)
     }
 
     // A surviving interval must enclose the view on every incoming path.
