@@ -131,8 +131,8 @@ run(st,n uint) int uses io alloc mem:
     if seen_warmup||count>10000: return cfg._error("usage","expected one --warmup value from 0 to 10000")
     seen_warmup=true;cfg.warmup=count
   elif a=="-t"&&i<stop&&cfg.target.len==0:
-   cfg.target=os.argv(i);i++
-   if !(cfg.target in "native","x86_64-linux","aarch64-linux","aarch64","x86_64-windows","riscv64-linux"):
+   cfg.target=receipt.canon_target(os.argv(i));i++
+   if cfg.target!="native"&&!receipt.is_native(cfg.target):
     return cfg._error("usage","expected an executable target")
   elif file.len==0&&!str.starts_with(a,"-")&&str.ends_with(a,".qq"): file=a
   else: return cfg._error("usage",USAGE)

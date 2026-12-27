@@ -1,7 +1,7 @@
 /// Post-codegen verification dispatch (AArch64, x86-64, RV64, RV32, Wasm) and canonical JSON verification receipts.
 import ast.*; import cli_aux.*; import pool.*; import verify_mc_a64: McVerifyRes; import verify_mc_rv64; import verify_mc_rv32
 
-_is_a64(t str) bool: t in "aarch64","arm64","macho","fast"
+_is_a64(t str) bool: t in "aarch64","aarch64-darwin","arm64","macho","fast"
 _is_x64_lin(t str) bool: t in "x86_64-linux","x64-linux"
 _is_x64_win(t str) bool: t in "x86_64-windows","x64-windows","pe"
 _is_wasm(t str) bool: t in "wasm32","wasm"
