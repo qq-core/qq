@@ -24,6 +24,7 @@ main() uses io:
 test "reject selected":
  assert(false)
 
+/// Select the declaration even when its documentation starts a line earlier.
 test "selected":
  assert(inner("test",6)==17)
 """

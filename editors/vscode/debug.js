@@ -15,12 +15,17 @@ async function testAtCursor(doc) {
   // The language server knows where each declaration ends, including multiline tests.
   const symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', doc.uri)
   const tests = (symbols ?? []).filter(symbol => symbol.name.startsWith('test "'))
-    .map(symbol => ({ label: symbol.name, range: symbol.range ?? symbol.location.range }))
+    .map(symbol => {
+      // DocumentSymbol.range includes attached documentation. selectionRange starts on the declaration.
+      const range = symbol.range ?? symbol.location.range
+      const line = (symbol.selectionRange ?? range).start.line + 1
+      return { label: symbol.name, range, line }
+    })
   const current = tests.find(test => test.range.contains(cursor))
   const selected = current ?? (tests.length === 1 ? tests[0] : undefined)
   if (tests.length) {
     const test = selected ?? await vscode.window.showQuickPick(tests, { placeHolder: 'Choose a test to debug' })
-    if (test) return { name: 'Debug ' + test.label, testLine: test.range.start.line + 1 }
+    if (test) return { name: 'Debug ' + test.label, testLine: test.line }
     return
   }
   // An exact test name also works before the language server has started.
@@ -80,7 +85,9 @@ function activate(context, executable) {
   const factory = {
     createDebugAdapterDescriptor(session) {
       if (!vscode.workspace.isTrusted) return
-      const { adapter = 'auto', cwd } = session.configuration
+      const { adapter = 'auto', program } = session.configuration
+      // Let qq diagnose an invalid launch cwd after the adapter starts.
+      const cwd = session.workspaceFolder?.uri.fsPath ?? path.dirname(program)
       // The compiler owns the build, temporary executable and native debugger lifetime.
       return new vscode.DebugAdapterExecutable(executable(), [
         'dap', '--adapter', adapter, '--formatters', context.extensionPath

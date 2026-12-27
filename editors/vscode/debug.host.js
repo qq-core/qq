@@ -53,7 +53,8 @@ async function launch(doc, command) {
   })
   try {
     const editor = await window.showTextDocument(doc)
-    editor.selection = new vscode.Selection(12, 0, 12, 0)
+    const line = doc.positionAt(doc.getText().indexOf('assert(inner(')).line
+    editor.selection = new vscode.Selection(line, 0, line, 0)
     if (command === 'workbench.action.debug.start') {
       // Trigger VS Code's F5 command with no launch.json.
       void commands.executeCommand(command).then(undefined, error => {

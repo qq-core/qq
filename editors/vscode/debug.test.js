@@ -43,10 +43,12 @@ test('F5 resolves the saved local source and separate arguments with a workspace
   const configuration = await provider.resolveDebugConfigurationWithSubstitutedVariables(folder, raw)
   assert.equal(configuration.program, doc.fileName)
   assert.equal(doc.isDirty, false)
-  const adapter = factory.createDebugAdapterDescriptor({ configuration })
+  configuration.cwd = path.join(folder.uri.fsPath, 'missing')
+  const adapter = factory.createDebugAdapterDescriptor({ configuration, workspaceFolder: folder })
   assert.equal(adapter.command, 'custom qq')
   assert.deepEqual(adapter.args, ['dap', '--adapter', 'auto', '--formatters', extensionPath])
   assert.equal(adapter.options.cwd, folder.uri.fsPath)
+  assert.equal(factory.createDebugAdapterDescriptor({ configuration }).options.cwd, path.dirname(doc.fileName))
 })
 
 test('dirty save cancellation and workspace trust prevent both commands and F5', async () => {
@@ -71,7 +73,8 @@ test('Debug Test uses a declaration location even with escaped test names and du
     assert.equal(uri, doc.uri)
     return [
       { name: 'test "a"', range: { contains: () => false, start: { line: 5 } } },
-      { name: 'test "a \\"b\\""', range: { contains: n => n === 13, start: { line: 10 } } }
+      { name: 'test "a \\"b\\""', range: { contains: n => n === 13, start: { line: 8 } },
+        selectionRange: { start: { line: 10 } } }
     ]
   }
   await commands.get('qq.debugTest')()
