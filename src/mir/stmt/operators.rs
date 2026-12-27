@@ -106,8 +106,8 @@ impl Lowerer<'_> {
                 && (types.is_slice_like(lt) || types.is_slice_like(rt)
                     || self.c.is_str_buf_ty(lt) || self.c.is_str_buf_ty(rt))
             {
-                let slice_ty = if types.is_slice_like(lt) { lt } else { rt };
-                let elem = types.elem_ty(slice_ty).unwrap_or(types.u8_);
+                let elem = [lt, rt].into_iter().find(|&ty| types.is_slice_like(ty))
+                    .and_then(|ty| types.elem_ty(ty)).unwrap_or(types.u8_);
                 let size = types.layout(elem).size;
                 let ls = self.comparison_slice_addr(lv, lt);
                 let rs = self.comparison_slice_addr(rv, rt);

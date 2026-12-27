@@ -148,6 +148,9 @@ test "view coercion: Buf == str, Buf != str, Buf == Buf, in list, and for-iter":
  assert(a == b && !(a != b))
  assert(a != c && !(a == c))
  assert(&a == "alpha" && "alpha" == &a && &a == &a && &a != &b)
+ const_b const *str.Buf=&b
+ assert(a==&b&&const_b==a&&!(a!=const_b))
+ assert(a!=&c&&(a in const_b,c)&&!(c in const_b,b))
 
  // Temporaries on LHS, RHS, both sides, and in-list short-circuiting
  assert(_make_buf("tmp") == "tmp" && "tmp" == _make_buf("tmp"))
