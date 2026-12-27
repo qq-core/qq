@@ -88,6 +88,18 @@ test "byte search evaluates named arguments once in source order":
  t=0
  assert((last_index_of_byte(ch=_mark_ch(&t) s=_mark_text(&t))??99)==2&&t==12)
 
+test "indirect byte search returns the first or last offset through the optional ABI":
+ buf byte[514]
+ for rev in [false,true]:
+  search fn(str,byte) ?uint=if rev: last_index_of_byte else: index_of_byte
+  assert(search("",255)==none)
+  for n in [1,3,4,7,8,9,15,16,17,63,64,65,511,512,513]:
+   buf[1]=255;buf[n]=255
+   s=buf[1..n+1] as str
+   assert((search(s,255)??n)==(if rev: n-1 else: 0))
+   assert(search(s,128)==none)
+   buf[1]=0;buf[n]=0
+
 test "find updates the probe after a false match and keeps the earliest byte offset":
  needle="\xff\0x"
  pad=repeat("-",64)

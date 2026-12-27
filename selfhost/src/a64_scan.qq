@@ -251,6 +251,22 @@ pkg try_fast_unpack(g *AGen,sid uint,redirect uint=NO) bool:
  g.a.patch_b_here(done)
  true
 
+// A standalone byte search takes a view descriptor and a byte, and returns (offset, present).
+pkg try_emit_search(g *AGen,fid uint) bool:
+ rev=bk_scan.direction(g.sm,fid) else return false
+ g.a.ldp_off(14,15,0,0)
+ g.a.mov_reg(9,1)
+ empty,miss=_scan(g,bk_util.OptU{},rev)
+ a=&g.a
+ a.movz(1,1,0)
+ a.ret()
+ if rev: a.patch_cbz_here(empty,0) else: a.patch_cc_here(empty,CC_HS)
+ a.patch_b_here(miss)
+ a.movz(0,0,0)
+ a.movz(1,0,0)
+ a.ret()
+ true
+
 pkg can_inline_idx_byte(sm *Sema,cur_fn,eid uint) bool:
  bk_scan.reverse(sm,cur_fn,eid)!=none&&_can_load_search(sm,eid)
 
