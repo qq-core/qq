@@ -363,6 +363,110 @@ main() uses io:
 
 Now you'll see `Cocoa`, `Pip` and finally `Dot`. The name you read on one trip has no use on the next. Save this version, try `qq view --flow main main.qq` and look for the arrow that goes back to the branch.
 
+## Can the borrow leave the function?
+
+In Listing 2.3h, `passenger` could return a view because the caller supplied the ticket. What if the function builds the ticket itself?
+
+```qq expect-error: E122
+import std/str
+
+make_ticket(name str) str uses alloc:
+ ticket=str.buf_from("1A ")
+ ticket.push(name)
+ ticket.as_str()
+
+main() uses io alloc:
+ puts(make_ticket("Cocoa"))
+```
+
+*Listing 2.3m. Return a view of a local buffer*
+
+```text
+main.qq:6:2: error[E122]: returned value refers to local or temporary storage (return str.Buf and take the view in the caller)
+main.qq:4:2: note: local 'ticket' declared here
+```
+
+Does it help that you pass the result straight to `puts`? First `make_ticket` has to return. Its local buffer would close on the way out, before `puts` could read a single byte. The literal `"Cocoa"` lasts for the whole program, but `ticket.as_str()` borrows the copy in the buffer.
+
+Return the buffer and borrow it in the caller.
+
+```qq run
+import std/str
+
+make_ticket(name str) str.Buf uses alloc:
+ ticket=str.buf_from("1A ")
+ ticket.push(name)
+ ticket
+
+main() uses io alloc:
+ ticket=make_ticket("Cocoa")
+ puts(ticket.as_str())
+```
+
+*Listing 2.3n. Let the caller take the buffer*
+
+This prints `1A Cocoa`. Run `qq ownership make_ticket --json main.qq`. You'll see `"return_owning":true` and `"return_from":[]`. The caller gets its own buffer. There's no borrow of `name` to keep track of after the call.
+
+### What if there's no return value?
+
+The ticket office has a screen. We can put a message on it by storing a view in a field. Before you run the next check, try to find the line where the screen starts to depend on the ticket.
+
+```qq expect-error: E130
+import std/str
+
+struct Screen: line str
+
+post(screen *Screen,ticket str): screen.line=ticket
+
+main() uses io alloc:
+ screen=Screen{""}
+ ticket=str.buf_from("1A Cocoa")
+ post(&screen,ticket)
+ ticket.clear()
+ puts(screen.line)
+```
+
+*Listing 2.3o. Clear the ticket whilst the screen still needs it*
+
+```text
+main.qq:12:7: error[E130]: use of 'screen' invalidated by mutation of 'ticket'
+main.qq:11:2: note: borrow invalidated here
+main.qq:8:2: note: view declared here
+```
+
+Line 8 declares `screen` with an empty message. The note points there because that's where you introduced the binding. The connection to `ticket` starts on line 10. The call to `post` writes a view into `screen.line`. Clearing the ticket on line 11 invalidates the message that line 12 tries to print.
+
+Let's display the ticket, then replace the screen's message before we reuse the buffer.
+
+```qq run playground
+import std/str
+
+struct Screen: line str
+
+post(screen *Screen,ticket str): screen.line=ticket
+
+main() uses io alloc:
+ screen=Screen{""}
+ ticket=str.buf_from("1A Cocoa")
+ post(&screen,ticket)
+ puts(screen.line)
+ screen=Screen{"Boarding"}
+ ticket.clear()
+ puts(screen.line)
+```
+
+*Listing 2.3p. Change the message before clearing the ticket*
+
+You get `1A Cocoa` and then `Boarding`. The second read uses the new record. Its message comes from a literal, so clearing the buffer leaves it alone.
+
+Save the working version and run `qq ownership post --json main.qq`. Here's how to read the three parts that matter.
+
+- `"return_from":[]` says no input supplies a view through the return value.
+- `"may_mutate":["screen"]` tells you which argument the call can change.
+- `"may_store":[{"into":"screen","from":["ticket"]}]` says the call can store a view of `ticket` in `screen`. Follow that view to the next read.
+
+When you trace a borrow across a call, check both ways out. A function can return a view or leave it in an argument.
+
 ## Where the proof stops
 
 The checker can keep paths that your program never takes. It can also lose detail when a call target is unknown or two possible sources meet. In this release, write summaries use 64 slots, with one reserved for the receiver. Information past 63 explicit parameters is merged. The `qq ownership` command itself can only report on functions with up to 63 explicit parameters. If a check is too conservative, try finishing a read earlier, moving a write into the branch that needs it or returning an owned result.
