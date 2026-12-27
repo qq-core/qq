@@ -1,0 +1,15 @@
+test "large literals and empty arms keep their place in a counter match":
+ a=0;b=0
+ for n in [0,1,2,3,65535,65536,65537]:
+  match n:
+   65536: a++
+   1: b++
+   _: {}
+ assert(a==1&&b==1)
+ for n in [9,10,11,12,13]:
+  match n:
+   10..=11: {}
+   9..=12: a++
+   13: b+=1
+   _: {}
+ assert(a==3&&b==2)

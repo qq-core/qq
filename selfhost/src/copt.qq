@@ -115,8 +115,10 @@ pkg emit_scan_prefix(g *CGen, st Stmt) uses alloc mem:
  if cond.kind != EK_BINARY || cond.a != BO_LAND: return
  guard = sm.ctx.exprs[cond.b]; cmp = sm.ctx.exprs[cond.c]
  if guard.kind != EK_BINARY || guard.a != BO_LT || cmp.kind != EK_BINARY || cmp.a != BO_NE: return
- i, ty = _inc_cnt_lid(sm, st.b, st.c, NO, NO, NO)
- if ty != T_U64 || !bk_util.is_local(sm, guard.b, i) || drop_plan.stmt_acts(sm, sm.ctx.ids[st.b]).1 != 0: return
+ if sm.ctx.stmts[sm.ctx.ids[st.b]].kind!=SK_INCDEC: return
+ lhs=byte_count.inc_lhs(sm,st.b,st.c)
+ if lhs==NO||sm.einfo[lhs].ty!=T_U64: return
+ i=sm.einfo[lhs].r1;if !bk_util.is_local(sm,guard.b,i): return
  ix = sm.ctx.exprs[cmp.b]
  if ix.kind != EK_INDEX || ix.flag || !bk_util.is_local(sm, ix.b, i): return
  base = sm.einfo[ix.a]; s = base.r1
@@ -258,55 +260,12 @@ _try_byte_count(g *CGen, st Stmt, si tys.StmtInfo, et uint) bool uses alloc mem:
  w_lv(g, klid); w(g, "+="); w_tm(g, blks); w(g, "<<6;\n}\n")
  true
 
-_inc_cnt_lid(sm *Sema, s, n, bad0, bad1, bad2 uint) (uint, uint):
- if n != 1: return (NO, 0)
- st = sm.ctx.stmts[sm.ctx.ids[s]]; if st.kind != SK_INCDEC || !st.flag: return (NO, 0)
- cty_id = sm.einfo[st.a].ty; t = sm.tys[cty_id]; if t.kind != K_INT || t.a != 64: return (NO, 0)
- ex = sm.ctx.exprs[st.a]; ei = sm.einfo[st.a]
- if ex.kind != EK_IDENT || ei.rk != RK_LOCAL || ei.r1 == bad0 || ei.r1 == bad1 || ei.r1 == bad2: return (NO, 0)
- (ei.r1, cty_id)
-
 _try_byte_classify(g *CGen, st Stmt, si tys.StmtInfo, et uint) bool uses alloc mem:
- if st.d != 2: return false
- sm = g.sm; ilid = si.var_id
- id0 = sm.ctx.ids[st.c]; s0 = sm.ctx.stmts[id0]; si0 = sm.sinfo[id0]; if s0.kind != SK_ASSIGN || !si0.is_new: return false
- clid = si0.var_id; ct = sm.tys[si0.var_ty]; if clid == ilid || ct.kind != K_INT || ct.flag || ct.a != 8: return false
- ix = sm.ctx.exprs[s0.c]; if ix.kind != EK_INDEX || ix.flag || cgen_rt.idx_needs_chk(g, s0.c, ix): return false
- ett = sm.tys[sm.einfo[s0.c].ty]; if ett.kind != K_INT || ett.flag || ett.a != 8: return false
- bt = sm.einfo[ix.a].ty; if sm.tys[bt].kind != K_PTR || sm.vec_buf_elem(bt) != NO: return false
- pe = sm.ctx.exprs[ix.a]; pei = sm.einfo[ix.a]
- if pe.kind != EK_IDENT || pei.rk != RK_LOCAL || pei.r1 == ilid || pei.r1 == clid || !bk_util.is_local(sm, ix.b, ilid): return false
- plid = pei.r1
- s1 = sm.ctx.stmts[sm.ctx.ids[st.c + 1]]; los uint[4]; his uint[4]; lids uint[4]; ctys uint[4]; na = 0
- if s1.kind == SK_IF:
-  d = sm.ctx.ifs[s1.a]; if d.has_bind || d.eb_n != 0 || d.el_n > 3: return false
-  r0 = bk_util.match_byte_rng(sm, d.cond, clid); l0, t0 = _inc_cnt_lid(sm, d.th_s, d.th_n, ilid, clid, plid)
-  if !r0.ok || l0 == NO: return false
-  los[0] = r0.lo; his[0] = r0.hi; lids[0] = l0; ctys[0] = t0; na = 1
-  for q..d.el_n:
-   el = sm.ctx.elifs[d.el_s + q]; if el.has_bind: return false
-   rk = bk_util.match_byte_rng(sm, el.cond, clid); lk, tk = _inc_cnt_lid(sm, el.b_s, el.b_n, ilid, clid, plid)
-   if !rk.ok || lk == NO: return false
-   for j..na { if !(his[j] < rk.lo || rk.hi < los[j]): return false }
-   los[na] = rk.lo; his[na] = rk.hi; lids[na] = lk; ctys[na] = tk; na++
- elif s1.kind == SK_MATCH:
-  if !bk_util.is_local(sm, s1.a, clid) || s1.c == 0 || s1.c > 8: return false
-  for q..s1.c:
-   ar = sm.ctx.arms[s1.b + q]
-   if ar.p_n == 1 && sm.ctx.pats[ar.p_s].kind == PK_WILD { if ar.b_n == 0 { break }; return false }
-   if ar.b_n == 0: return false
-   lk, tk = _inc_cnt_lid(sm, ar.b_s, ar.b_n, ilid, clid, plid)
-   if lk == NO: return false
-   for j..ar.p_n:
-    pt = sm.ctx.pats[ar.p_s + j]; lo = 0; hi = 0
-    if pt.kind == PK_RANGE { lo_u, sp_u, md = pt.range_bounds(false); if md == 0 { continue }; if md != 1 || lo_u > 255 || sp_u > 255 || lo_u + sp_u > 255 { return false }; lo = lo_u; hi = lo_u + sp_u }
-    elif pt.kind == PK_INT || pt.kind == PK_CHAR { wv = if pt.kind == PK_INT: (if pt.neg: 0 - pt.ival else: pt.ival) else: pt.ival; if wv > 255 { return false }; lo = wv; hi = wv }
-    else: return false
-    if na >= 4: return false
-    for prev..na { if !(his[prev] < lo || hi < los[prev]): return false }
-    los[na] = lo; his[na] = hi; lids[na] = lk; ctys[na] = tk; na++
-  if na == 0: return false
- else: return false
+ sm=g.sm;ilid=si.var_id
+ p=byte_count.classify(sm,st,si) else return false
+ base=byte_count.pointer_base(sm,&p,ilid)
+ if base==NO||cgen_rt.idx_needs_chk(g,p.load,sm.ctx.exprs[p.load]): return false
+ plid=sm.einfo[base].r1;na=p.n;los=p.lo;his=p.hi
  blks = next_tmp(g); qp = next_tmp(g); bi = next_tmp(g); ui = next_tmp(g); cv = next_tmp(g)
  accs uint[4]; sms uint[4]
  for k..na { accs[k] = next_tmp(g); sms[k] = next_tmp(g) }
@@ -327,7 +286,9 @@ _try_byte_classify(g *CGen, st Stmt, si tys.StmtInfo, et uint) bool uses alloc m
  w(g, "\nfor(uint64_t "); w_tm(g, ui); w(g, "=0ULL;"); w_tm(g, ui); w(g, "<32ULL;"); w_tm(g, ui); w(g, "++){")
  for k..na { w_tm(g, sms[k]); w(g, "+="); w_tm(g, accs[k]); wb(g, '['); w_tm(g, ui); w(g, "];") }
  w(g, "}\n")
- for k..na: _w_add_cnt(g, lids[k], ctys[k], sms[k])
+ for k..na:
+  counter=sm.einfo[p.lhs[k]]
+  _w_add_cnt(g,counter.r1,counter.ty,sms[k])
  w_lv(g, ilid); w(g, "+="); w_tm(g, blks); w(g, "<<5;\n}\n")
  true
 

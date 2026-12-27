@@ -202,10 +202,8 @@ _emit_rng_cinc(g *AGen, cr, xr, lo, sp uint) uses alloc:
  elif lo == 0 { g.a.cmp_imm(cr, sp); _cinc(g, xr, a64_asm.CC_LS) }
  else { g.a.sub_imm(16, cr, lo); g.a.cmp_imm(16, sp); _cinc(g, xr, a64_asm.CC_LS) }
 _inc_reg_64(g *AGen, s, n uint) uint:
- if n != 1: return 0
- st = g.sm.ctx.stmts[g.sm.ctx.ids[s]]; if st.kind != SK_INCDEC || !st.flag: return 0
- t = g.sm.tys[g.sm.einfo[st.a].ty]; if t.kind != tys.K_INT || t.a != 64: return 0
- pinned_of(g, st.a)
+ id=byte_count.inc_lhs(g.sm,s,n)
+ if id==NO: 0 else: pinned_of(g,id)
 
 _match_rng(g *AGen, cid uint) Rng:
  sm = g.sm; ex = sm.ctx.exprs[cid]
@@ -325,27 +323,17 @@ try_emit_if_cinc(g *AGen, if_id uint) bool uses alloc mem:
 try_emit_match_cinc(g *AGen, scrut, a_s, a_n uint) bool uses alloc mem:
  sm = g.sm; sty0 = sm.einfo[scrut].ty
  is_pe = sm.is_ptr(sty0) && sm.tys[sm.tys[sty0].a].kind == tys.K_ENUM; sty = if is_pe: sm.tys[sty0].a else: sty0
- if a_n == 0 || a_n > 16 || !is_scalar(sm, sty) || sm.is_float(sty): return false
- sg = sm.is_signed(sty); xrs uint[16]; los uint[16]; sps uint[16]; np = 0; nc = 0
- for i..a_n:
-  ar = sm.ctx.arms[a_s + i]
-  if ar.p_n == 1 && sm.ctx.pats[ar.p_s].kind == PK_WILD { if ar.b_n == 0 { break }; return false }
-  xr = if ar.b_n == 0: 0 else: _inc_reg_64(g, ar.b_s, ar.b_n); if ar.b_n != 0 && xr == 0: return false
-  for j..ar.p_n:
-   pid = ar.p_s + j; pt = sm.ctx.pats[pid]; k = pt.kind; lo = 0; sp = 0
-   if k == PK_RANGE { lo_u, span_u, md = pt.range_bounds(sg); if md == 0 { continue }; if md != 1 || lo_u > 0xfff || span_u > 0xfff { return false }; lo = lo_u; sp = span_u }
-   elif k == PK_INT || k == PK_CHAR || k == PK_VAR:
-    want = if k == PK_INT: (if pt.neg: 0 - pt.ival else: pt.ival) elif k == PK_CHAR: pt.ival else: (if !sm.pinfo[pid].is_const && sm.pinfo[pid].vid == NO: 0x10000 else: sm.pinfo[pid].vid)
-    if want == 0x10000 { continue }; if want > 0xfff { return false }; lo = want
-   else: return false
-   if np >= 16: return false
-   hi = lo + sp; for q..np { if !(los[q] + sps[q] < lo || hi < los[q]): return false }
-   los[np] = lo; sps[np] = sp; xrs[np] = xr; np++; if xr != 0: nc++
- if nc == 0: return false
+ p=byte_count.Classes{}
+ if !is_scalar(sm,sty)||sm.is_float(sty)||!byte_count.match_counts(sm,a_s,a_n,sm.is_signed(sty),&p): return false
+ xrs uint[16]
+ for k..p.n:
+  if p.lhs[k]==NO: continue
+  if p.lo[k]>0xfff||p.hi[k]-p.lo[k]>0xfff: return false
+  xrs[k]=pinned_of(g,p.lhs[k]);if xrs[k]==0: return false
  sr = if !is_pe: pinned_read(g, scrut) else: 0
- if sr != 0 { clob = false; for k..np { if xrs[k] == sr: clob = true }; if clob { g.a.mov_reg(0, sr); sr = 0 } }
+ if sr!=0 {clob=false;for k..p.n {if xrs[k]==sr: clob=true};if clob {g.a.mov_reg(0,sr);sr=0}}
  else { a64_expr.emit_val(g, scrut, 0); if is_pe: ld_scalar(g, 0, 0, sty) }
- for k..np { if xrs[k] != 0: _emit_rng_cinc(g, sr, xrs[k], los[k], sps[k]) }
+ for k..p.n {if xrs[k]!=0: _emit_rng_cinc(g,sr,xrs[k],p.lo[k],p.hi[k]-p.lo[k])}
  true
 
 _emit_str_pat_br(g *AGen, sslot, pid, pr, lr uint, is_sl, on_hit bool) uses alloc:

@@ -1,4 +1,4 @@
-/// Recognize a single byte comparison feeding a 64-bit local counter.
+/// Recognize disjoint ranges and byte comparisons feeding 64-bit local counters.
 import ast.*; import tys.*
 
 pkg struct Count: lhs, item, value uint, ne bool
@@ -48,3 +48,67 @@ pkg plan(sm *Sema, st Stmt, si StmtInfo) ?Count:
   if c.v > 255: return none
  elif sm.einfo[item].ty != T_I8 || (c.v as int) < -128 || (c.v as int) > 127: return none
  Count{lhs=lhs item=item value=c.v & 255 ne=ce.a == BO_NE}
+
+// Disjoint increments use the same intervals for scalar updates and vector prefixes.
+pkg struct Classes: load,item,n uint,lo,hi,lhs uint[16]
+
+Classes._append(id,low,high uint) bool:
+ if n==16||low>high: return false
+ for k..n: if low<=hi[k]&&lo[k]<=high: return false
+ lo[n]=low;hi[n]=high;lhs[n]=id;n++
+ true
+
+// Keep empty arms during overlap checks. Every integer literal is a real value.
+pkg match_counts(sm *Sema,s,n uint,sg bool,p *Classes) bool:
+ if n==0||n>16: return false
+ ctx=sm.ctx;updates=false
+ for i..n:
+  arm=ctx.arms[s+i]
+  if arm.p_n==1&&ctx.pats[arm.p_s].kind==PK_WILD&&arm.b_n==0: break
+  lhs=inc_lhs(sm,arm.b_s,arm.b_n)
+  if lhs==NO&&arm.b_n!=0: return false
+  for j..arm.p_n:
+   pid=arm.p_s+j;pt=ctx.pats[pid]
+   lo=0;span=0
+   if pt.kind==PK_RANGE:
+    low,width,mode=pt.range_bounds(sg);if mode==0: continue
+    if mode!=1: return false
+    lo=low;span=width
+   elif pt.kind in PK_INT,PK_CHAR: lo=if pt.neg: 0-pt.ival else: pt.ival
+   elif pt.kind==PK_VAR&&!sm.pinfo[pid].is_str: lo=sm.pinfo[pid].vid
+   else: return false
+   if !p._append(lhs,lo,lo+span): return false
+   if lhs!=NO: updates=true
+ updates
+
+pkg classify(sm *Sema,st Stmt,si StmtInfo,match_arms bool=true) ?Classes:
+ if st.d!=2||st.filter!=NO: return none
+ ctx=sm.ctx;first=ctx.ids[st.c];init=ctx.stmts[first];local=sm.sinfo[first];index=si.var_id
+ load=if init.kind==SK_ASSIGN&&local.is_new&&init.b==AO_SET: init.c elif init.kind==SK_DECL: init.b else: NO
+ if load==NO||local.var_ty!=T_U8||local.var_id==index||sm.einfo[load].ty!=T_U8: return none
+ tail=ctx.ids[st.c+1];branch=ctx.stmts[tail]
+ if drop_plan.stmt_acts(sm,first).1!=0||drop_plan.stmt_acts(sm,tail).1!=0: return none
+ p=Classes{load=load item=local.var_id}
+ if branch.kind==SK_IF:
+  d=ctx.ifs[branch.a]
+  if d.has_bind||d.eb_n!=0||d.el_n>3: return none
+  for k..(d.el_n+1):
+   cond=d.cond;s=d.th_s;n=d.th_n
+   if k!=0:
+    el=ctx.elifs[d.el_s+k-1];if el.has_bind: return none
+    cond=el.cond;s=el.b_s;n=el.b_n
+   r=bk_util.match_byte_rng(sm,cond,p.item)
+   if !r.ok||!p._append(inc_lhs(sm,s,n),r.lo,r.hi): return none
+ elif match_arms&&branch.kind==SK_MATCH:
+  if !bk_util.is_local(sm,branch.a,p.item)||!match_counts(sm,branch.b,branch.c,false,&p)||p.n>4: return none
+ else: return none
+ for k..p.n:
+  if p.hi[k]>255||p.lhs[k]==NO||(sm.einfo[p.lhs[k]].r1 in index,p.item): return none
+ p
+
+pkg pointer_base(sm *Sema,p const *Classes,index uint) uint:
+ ix=sm.ctx.exprs[p.load]
+ if ix.kind!=EK_INDEX||ix.flag||!bk_util.is_local(sm,ix.b,index): return NO
+ base=sm.einfo[ix.a];bt=sm.tys[base.ty]
+ if bt.kind!=K_PTR||bt.a!=T_U8||sm.vec_buf_elem(base.ty)!=NO||!bk_util.is_local(sm,ix.a,base.r1): return NO
+ ix.a

@@ -272,32 +272,23 @@ _ranges_disjoint(a, b RangeTest) bool:
  if a.sg: (a.hi as int) < (b.lo as int) || (b.hi as int) < (a.lo as int)
  else: a.hi < b.lo || b.hi < a.lo
 
-_inc_pinned_loc(g *XGen, s, n uint) (uint, uint):
- if n != 1: return (NO, 0)
- sid = g.sm.ctx.ids[s]; st = g.sm.ctx.stmts[sid]
- if st.kind != SK_INCDEC || !st.flag || drop_plan.stmt_acts(g.sm, sid).1 > 0: return (NO, 0)
- if !_is_pure_loc(g.sm, st.a): return (NO, 0)
- lid = g.sm.einfo[st.a].r1; vt = g.sm.tys[g.sm.einfo[st.a].ty]
- if vt.kind != K_INT || vt.a != 64: return (NO, 0)
- r = if lid < g.loc_reg.len: g.loc_reg[lid] else: 0
- if r == 0: return (NO, 0)
- (lid, r)
-
-_try_disjoint_counters(g *XGen, d IfData) bool uses alloc:
- if d.has_bind || d.eb_n != 0 || d.el_n == 0 || d.el_n > 7: return false
- sm = g.sm; n = 1 + d.el_n
- rts RangeTest[8]; vlids uint[8]; vregs uint[8]
- r0 = _parse_range_test(sm, d.cond); l0, vr0 = _inc_pinned_loc(g, d.th_s, d.th_n)
- if !r0.ok || vr0 == 0 || l0 == r0.lid: return false
- rts[0] = r0; vlids[0] = l0; vregs[0] = vr0
- for i..d.el_n:
-  el = sm.ctx.elifs[d.el_s + i]; if el.has_bind: return false
-  ri = _parse_range_test(sm, el.cond); li, vri = _inc_pinned_loc(g, el.b_s, el.b_n)
-  if !ri.ok || vri == 0 || ri.lid != r0.lid || ri.sg != r0.sg || li == r0.lid: return false
-  for j..(i + 1) { if !_ranges_disjoint(rts[j], ri): return false }
-  rts[i + 1] = ri; vlids[i + 1] = li; vregs[i + 1] = vri
- xr = if r0.lid < g.loc_reg.len: g.loc_reg[r0.lid] else: 0
- if xr == 0 { ld_loc(g, RAX, r0.lid, g.loc_ty[r0.lid]); xr = RAX }
+_try_disjoint_counters(g *XGen,d IfData) bool uses alloc:
+ if d.has_bind||d.eb_n!=0||d.el_n==0||d.el_n>7: return false
+ sm=g.sm;n=1+d.el_n;rts RangeTest[8];vregs uint[8]
+ for i..n:
+  cond=d.cond;s=d.th_s;count=d.th_n
+  if i!=0:
+   el=sm.ctx.elifs[d.el_s+i-1];if el.has_bind: return false
+   cond=el.cond;s=el.b_s;count=el.b_n
+  id=byte_count.inc_lhs(sm,s,count)
+  if id==NO||!_is_pure_loc(sm,id): return false
+  ri=_parse_range_test(sm,cond);vr=pinned_of(g,id)
+  if !ri.ok||vr==0||sm.einfo[id].r1==ri.lid: return false
+  if i!=0&&(ri.lid!=rts[0].lid||ri.sg!=rts[0].sg): return false
+  for j..i: if !_ranges_disjoint(rts[j],ri): return false
+  rts[i]=ri;vregs[i]=vr
+ lid=rts[0].lid;xr=if lid<g.loc_reg.len: g.loc_reg[lid] else: 0
+ if xr==0 {ld_loc(g,RAX,lid,g.loc_ty[lid]);xr=RAX}
  for k..n:
   rk = rts[k]; vr = vregs[k]
   // The displacement can fit even when the positive endpoint does not.

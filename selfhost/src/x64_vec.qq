@@ -277,13 +277,7 @@ try_sse2_count_byte(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool uses a
  for qi..sk.len: g.a.patch_here(sk[qi])
  reset_tmp(g, m0); true
 
-_inc_unaliased_loc(g *XGen, s, n uint) uint:
- lhs = byte_count.inc_lhs(g.sm, s, n)
- if lhs == NO: return NO
- lid = g.sm.einfo[lhs].r1
- if x64_simd_enc.loc_unaliased(g, lid): lid else: NO
-
-// --- 7. 32B/iter SSE2 multi-range/literal byte classifier (`byte_scan` `if/elif` chains) ---
+// --- 7. 32B/iter SSE2 multi-range byte classifier ---
 _emit_arm_half(a *Asm, data_x, acc_x, lo, hi, x_lo, x_w uint) uses alloc:
  movdqa(a, 2, data_x)
  if lo == hi { pcmpeqb(a, 2, x_lo); psubb(a, acc_x, 2); return }
@@ -295,25 +289,15 @@ try_sse2_classify_bytes(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool us
  if st.d != 2: return false
  sm = g.sm; ilid = si.var_id
  if ilid >= g.loc_nopin.len || g.loc_nopin[ilid] != 0: return false
- id0 = sm.ctx.ids[st.c]; s0 = sm.ctx.stmts[id0]; si0 = sm.sinfo[id0]
- id1 = sm.ctx.ids[st.c + 1]; s1 = sm.ctx.stmts[id1]
- if s1.kind != SK_IF: return false
- rhs0 = if s0.kind == SK_ASSIGN && si0.is_new && s0.b == AO_SET: s0.c elif s0.kind == SK_DECL && s0.b != NO: s0.b else: NO
- if rhs0 == NO || si0.var_ty != T_U8 || si0.var_id == ilid || g.loc_nopin[si0.var_id] != 0: return false
- clid = si0.var_id
- ar = x64_simd_enc.parse_seq_idx(g, rhs0, ilid); if !ar.ok || sm.einfo[rhs0].ty != T_U8: return false
- d = sm.ctx.ifs[s1.a]; if d.has_bind || d.eb_n != 0 || d.el_n > 3: return false
- na = 1 + d.el_n
- rlo uint[4]; rhi uint[4]; cnts uint[4]; xlo uint[4]; xw uint[4]
- br0 = bk_util.match_byte_rng(sm, d.cond, clid); c0 = _inc_unaliased_loc(g, d.th_s, d.th_n)
- if !br0.ok || c0 == NO || c0 == ilid || c0 == clid || c0 == ar.arr_lid || c0 == ar.blid: return false
- rlo[0] = br0.lo; rhi[0] = br0.hi; cnts[0] = c0
- for ei..d.el_n:
-  el = sm.ctx.elifs[d.el_s + ei]; if el.has_bind: return false
-  bri = bk_util.match_byte_rng(sm, el.cond, clid); ci = _inc_unaliased_loc(g, el.b_s, el.b_n)
-  if !bri.ok || ci == NO || ci == ilid || ci == clid || ci == ar.arr_lid || ci == ar.blid: return false
-  for pj..(ei + 1) { if !(rhi[pj] < bri.lo || bri.hi < rlo[pj]): return false }
-  rlo[ei + 1] = bri.lo; rhi[ei + 1] = bri.hi; cnts[ei + 1] = ci
+ // Keep the scalar match dispatch for short inputs. Only if chains already have a branchless tail.
+ p=byte_count.classify(sm,st,si,false) else return false
+ if !x64_simd_enc.loc_unaliased(g,p.item): return false
+ ar=x64_simd_enc.parse_seq_idx(g,p.load,ilid);if !ar.ok: return false
+ na=p.n;rlo=p.lo;rhi=p.hi;cnts uint[4];xlo uint[4];xw uint[4]
+ for k..na:
+  lid=sm.einfo[p.lhs[k]].r1
+  if lid==ar.arr_lid||lid==ar.blid||!x64_simd_enc.loc_unaliased(g,lid): return false
+  cnts[k]=lid
  nx = 4 + na
  for k..na:
   if rlo[k] == rhi[k] { if rlo[k] == 0 { xlo[k] = 3 } else { if nx >= 16 { return false }; xlo[k] = nx; nx++ }; xw[k] = 3 }
