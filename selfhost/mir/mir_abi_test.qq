@@ -1,0 +1,82 @@
+import ast;import lex;import prs;import chk;import tys;import std/str
+import mir_a64;import mir_rv64;import mir_c11;import mir_wasm
+import a64_asm as arm;import rv_common as rv
+
+struct Native<T>: sm const *tys.Sema,a T,release,unchecked,has_trap bool
+struct Writer: sm const *tys.Sema,out str.Buf,release,unchecked,debug,trace,need_div,need_idx bool
+
+_checked(ctx *ast.Ctx,src str) tys.Sema uses alloc mem io:
+ ctx.files.push(ast.File{path="input.qq" =src})
+ tokens=lex.lex_vec(ctx,0,src)
+ _=prs.parse_module(ctx,"input",0,tokens)
+ sm=chk.check(ctx)
+ assert(ctx.errs==0)
+ sm
+
+// All three fields share one incoming address. At one register the
+// two spill loads must precede the load that consumes that address.
+test "native record spills preserve the pointer through the last field":
+ src="struct Pair: x uint, ok bool, y uint\npick(v Pair) uint: if v.ok: v.x else: v.y\n"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ a=Native<arm.Asm>{sm=&sm release=true}
+ r=Native<rv.Asm>{sm=&sm release=true a=rv.Asm{rv64=true}}
+ assert(mir_a64.typed(&a,0,1)&&mir_rv64.typed(&r,0,1))
+ assert(!a.has_trap&&!r.has_trap)
+ aa=arm.Asm{}
+ rr=rv.Asm{rv64=true}
+ for i..3:
+  dst=if i==2: arm.X0 else: arm.X16
+  rd=if i==2: rv.A0 else: rv.T0
+  for off in [0,8,16]:
+   aa.ldr_uoff(dst,arm.X0,if off==8: 1 else: 8,off)
+   if off==8: rr.lbu(rd,rv.A0,8)
+   else: rr.ld(rd,rv.A0,off as int)
+ mask=0
+ for i..3:
+  for j..3:
+   if a.a.words[1+2*i]==aa.words[i*3+j]&&r.a.words[1+2*i]==rr.words[i*3+j]: mask|=1<<j
+ assert(mask==7)
+
+test "rebased runtime sites share checks and decline without appending":
+ src=r"get(s str,x,y,d uint) uint: ((s[x] as uint)+(s[y] as uint))/d
+other(n int) int: n
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ a=Native<arm.Asm>{sm=&sm release=true}
+ r=Native<rv.Asm>{sm=&sm release=true a=rv.Asm{rv64=true}}
+ a.a.nop();r.a.nop()
+ for pass..2:
+  na=a.a.words.len;nr=r.a.words.len
+  assert(!mir_a64.typed(&a,1)&&!mir_rv64.typed(&r,1))
+  assert(a.a.words.len==na&&r.a.words.len==nr)
+  assert(a.a.fixups.len==pass*2&&r.a.fixups.len==pass*2)
+  assert(a.has_trap==(pass!=0)&&r.has_trap==(pass!=0))
+  assert(mir_a64.typed(&a,0,pass)&&mir_rv64.typed(&r,0,pass))
+  assert(a.has_trap&&r.has_trap&&a.a.fixups.len==pass*2+2&&r.a.fixups.len==pass*2+2)
+  for i..2:
+   af=a.a.fixups[pass*2+i];rf=r.a.fixups[pass*2+i]
+   assert(af.kind==arm.FX_TRAP&&!af.tail&&af.idx>na&&a.a.words[af.idx]==arm.NOP)
+   assert(rf.kind==rv.FX_TRAP&&rf.tail&&rf.idx>=nr&&r.a.words[rf.idx+1]==rv.NOP)
+   assert(rf.a==[5,16][i]&&((a.a.words[af.idx-1] as uint)>>5&65535)==rf.a)
+
+test "C runtime flags follow surviving checks and Wasm rejects invalid imports":
+ src=r"safe(n,d uint) uint: n/(d|1)
+divide(n,d uint) uint: n/d
+get(s str,i uint) uint: s[i] as uint
+"
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src)
+ c=Writer{sm=&sm out=str.buf_new() release=true}
+ assert(mir_c11.typed(&c,0)&&!c.need_idx&&!c.need_div)
+ assert(mir_c11.typed(&c,1)&&!c.need_idx&&c.need_div)
+ n=c.out.len;c.trace=true
+ assert(!mir_c11.typed(&c,2)&&c.out.len==n&&!c.need_idx&&c.need_div)
+ c.trace=false
+ assert(mir_c11.typed(&c,2)&&c.need_idx&&c.need_div)
+ use sec=str.buf_new()
+ assert(mir_wasm.typed(&sec,&sm,1,ast.NO))
+ n=sec.len
+ assert(!mir_wasm.typed(&sec,&sm,1,ast.NO+1)&&sec.len==n)
+ assert(mir_wasm.typed(&sec,&sm,1,0)&&sec.len>2*n)
