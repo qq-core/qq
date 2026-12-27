@@ -1,5 +1,5 @@
 use super::*;
-use super::super::{implicit::LIVE, safety::cursor, safety_field::param_vec};
+use super::super::{implicit::{Binding, LIVE}, safety::cursor, safety_field::param_vec};
 
 impl SCtx {
     #[inline] pub(in super::super) fn is_ref_param(&self, v: VarId) -> bool { self.params.get(&v) == Some(&2) }
@@ -183,7 +183,12 @@ impl Checker<'_> {
             let mut as_ = base_st.clone();
             if let Some(b) = &a.bind {
                 sc.scopes.push(FxMap::default()); let vid = sc.def_var((id.0 | 0x4000_0000, ai as u32), b);
-                sc.set_var_ty(vid, self.types.str_); as_.bind(vid, false, false, Default::default());
+                let ty = if a.is_payload {
+                    self.drops.implicit.catch_types.get(&(id, ai)).copied().unwrap_or(self.types.error)
+                } else { self.types.str_ };
+                sc.splits.set_depth(vid, sc.splits.depth + 1);
+                sc.set_var_ty(vid, ty); as_.bind(vid, false, false, Default::default());
+                self.track_local(sc, &mut as_, sum, Binding::Catch((id, ai)), vid, ty, span, true);
             }
             ae |= self.safety_block(arena, &a.body, sum, sc, &mut as_, dest);
             if a.bind.is_some() { sc.scopes.pop(); }

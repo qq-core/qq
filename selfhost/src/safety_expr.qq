@@ -207,10 +207,8 @@ _safety_expr(sc *SCtx, id uint, st *State, dest byte, projected, transient, stor
   bst = safety_defer.state_take_clone(sc, st); ae = false
   if !ret_pos && ety != NO && sm.is_slice_like(sm.unwrap_opts(ety)): sc.arm_view_ty = ety
   for i..ec:
-   ai = eb + i; ca = &ctx.carms[ai]
-   cs_ = ca.b_s; cn_ = ca.b_n; ast_ = safety_defer.state_take_clone(sc, &bst)
-   if ca.bind.len > 0 && ai < sm.carm_var.len && sm.carm_var[ai] != NO { safety_state.state_bind_expr(sc, &ast_, sm.carm_var[ai], false, false, NO) }
-   if safety.safety_block(sc, cs_, cn_, &ast_, dest): ae = true
+   ast_ = safety_defer.state_take_clone(sc, &bst)
+   if safety_branch.catch_arm(sc, id, eb + i, &ast_, dest): ae = true
    if !ast_.diverged: _=state_union_chg(st, &ast_)
    safety_defer.state_put(sc, ast_)
   sc.arm_view_ty = prev_av

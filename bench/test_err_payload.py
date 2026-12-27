@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VALID = """import dep
+import std/str
 type Read=field(uint)|column(uint)|eof
 type Data=Read-eof
 type Token=field(byte)
@@ -28,6 +29,11 @@ one(x ?uint) uint:
  c=poly<uint>(4) !bad(n)|bad(n): n
  a+b+c+(poly<uint>(3) !bad(n): n)
 fallback(n uint) uint: n+1
+recover(n uint) str!bad(str.Buf) uses alloc:
+ if n==0: fail bad(str.buf_from("empty"))
+ b=str.buf_from("missing")
+ n==1 else fail bad(b)
+ "ok"
 interpolate(x ?uint,n uint) uses alloc:
  _=f"{poly<uint>(3) !bad(d):d} {read(x) catch field(e)|column(e):e}"
  _=f"{poly<uint>(2) catch bad(m):0} {poly<uint>(1) !bad(t):t:04x}"
@@ -40,8 +46,30 @@ DEP = """get(x ?uint) uint!eof|field(uint)|column(uint):
  n
 """
 
+OWNER = """mut log=0
+struct M: id uint
+M.close() uses state: log+=id
+give() uint!bad(M): fail bad(M{1})
+"""
+RELAY = OWNER + """relay(send bool) uint!left(M)|right(M):
+ give() catch bad(v): {
+  if send: fail left(v)
+"""
+VALID += RELAY + "  fail right(v)\n }\n"
+
 # Each regression checks the responsible phase and source line.
 INVALID = [
+    ("E105", 5, OWNER + "read() uint: give() catch bad(v): v.id"),
+    ("E105", 5, RELAY + "  v.id\n }"),
+    ("E130", 9, """import std/str
+give() uint!bad(str.Buf) uses alloc: fail bad(str.buf_from("text"))
+read() uint uses alloc:
+ view=""
+ _=give() catch bad(v): {
+  view=v.as_str()
+  0
+ }
+ view.len"""),
     ("E010", 1, "read() uint!bad(uint,byte): fail bad(0)"),
     ("E010", 2, "type A=x(uint)|y\ntype B=A-x(uint)"),
     ("E010", 2, "!f() uint: fail bad(7)\ng() uint: f() !bad(n"),
@@ -60,6 +88,7 @@ INVALID = [
     ("E123", 6, "import std/vec\nf() uint!bad(Vec<uint>) uses alloc:\n v=vec.new<uint>()\n v.push(42)\n v.close()\n fail bad(v)"),
     ("E123", 6, "import std/vec\nf(x uint) uint!bad(Vec<uint>) uses alloc:\n v=vec.new<uint>()\n v.push(42)\n v.close()\n x>0 else fail bad(v)\n x"),
     ("E123", 6, "import std/vec\nf() uint!bad(Vec<uint>) uses alloc:\n v=vec.new<uint>()\n v.push(1)\n defer v.close()\n fail bad(v)"),
+    ("E122", 5, "import std/str\nf(ok bool) str!bad(str.Buf) uses alloc:\n b=str.buf_from(\"text\")\n ok else fail bad(b)\n b"),
 ]
 
 

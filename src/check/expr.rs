@@ -218,14 +218,12 @@ impl Checker<'_> {
                 let mut unknown = self.expr_has_err[inner.0 as usize] && rem.is_empty();
                 let it_slice = self.types.is_slice_like(self.types.unwrap_opts(it));
                 let mut fl = u8::from(self.const_arr_exprs.contains(inner)) | (u8::from(self.packed_arr_exprs.contains(inner)) << 1);
-                for arm in arms {
+                for (ai, arm) in arms.iter().enumerate() {
                     let bind_ty = self.catch_ty(arm, &rem, span, ctx.report);
                     if !arm.is_payload { self.discard_errors(arena, ctx, &rem, Some(arm), span); }
+                    else if ctx.report { self.drops.implicit.catch_types.insert((id, ai), bind_ty); }
                     if arm.tags.is_empty() { rem.clear(); unknown = false; }
-                    for tag in &arm.tags {
-                        self.register_tag_checked(tag, span, ctx.report);
-                        rem.remove(tag);
-                    }
+                    for tag in &arm.tags { self.register_tag_checked(tag, span, ctx.report); rem.remove(tag); }
                     ctx.push_scope();
                     if let Some(b) = &arm.bind { ctx.define(b, bind_ty); }
                     let prev_tag = ctx.catch_tag.take();

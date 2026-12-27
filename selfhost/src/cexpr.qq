@@ -472,7 +472,7 @@ _check_catch(fc *FnCtx, id uint, ex Expr, exp, mode uint) uint:
    for j..rem.len { if !fc.sm.ctx.catch_has(ca, rem[j]) { rem[w] = rem[j]; w++ } }
    rem.len = w
   fc.push_scope()
-  if ca.bind.len > 0 { cv = fc.define(ca.bind, bind_ty); fc.sm.carm_var[ai] = cv }
+  if ca.bind.len > 0 { cv = fc.define(ca.bind, bind_ty); fc.sm.carm_var[ai] = if bind_ty == T_ERR: NO else: cv }
   prev_tag = fc.catch_tag
   fc.catch_tag = if ca.tag_n == 1 && ca.bind.len == 0: fc.sm.ctx.strs[ca.tag_s] else: ""
   at = check_block(fc, ca.b_s, ca.b_n, if need_val && it != T_VOID: it else: NO)

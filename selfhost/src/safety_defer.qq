@@ -287,10 +287,12 @@ _run_item(sc *SCtx, it Cleanup, st *State) uses alloc mem io:
  sc.defer_base = outer; sc.in_trust = ot; sc.warn_leaks = ol; st.diverged = od
 
 // An operand can break or continue a loop inside an index. Keep that index until cleanup.
-function_exit(sc *SCtx,id uint,st *State) uses alloc mem io:
+function_exit(sc *SCtx,id uint,st *State,dest byte=drop_live.DEST_RET) uses alloc mem io:
  outer=sc.idx_base
  if id==NO || sc.loops.len==0 || !sc.loops[sc.loops.len-1].in_index: sc.idx_base=sc.idx_own.len
- if id==NO: run_cleanups_to(sc,0,st)
+ if id==NO || dest==drop_live.DEST_MOVE:
+  if id!=NO: _=safety_expr.safety_expr(sc,id,st,dest)
+  sc.idx_base=sc.idx_own.len; run_cleanups_to(sc,0,st)
  elif sc.cleanups.len==0: _=safety_expr.safety_expr(sc,id,st,drop_live.DEST_RET)
  else:
   skip=sc.skip_ret_vid; sc.skip_ret_vid=drop_live.ret_direct_vid(sc,id,0)

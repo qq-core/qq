@@ -44,6 +44,7 @@ pub(crate) type Arm = (ExprId, usize);
 pub(crate) enum Binding {
     Param(FnId, usize),
     Cond(ExprId),
+    Catch(Arm),
     Payload(Arm, usize),
     Scrutinee(Arm),
     Ignored(Arm, usize, usize),
@@ -80,6 +81,7 @@ pub(crate) enum FieldUse { Copy, Receiver }
 #[derive(Default)]
 pub(crate) struct Plans {
     pub owners: Vec<Owner>,
+    pub(super) catch_types: FxMap<Arm, TyId>,
     pub temps: FxMap<ExprId, (FnId, Temp)>,
     pub field_uses: FxMap<ExprId, FieldUse>,
     pub frame_slots: FxMap<FnId, Vec<TyId>>,
@@ -399,19 +401,20 @@ impl Checker<'_> {
     pub(super) fn check_exit(&mut self, arena: &Arena, sum: &SafetySummaries, sc: &mut SCtx, st: &State) {
         if sc.cleanups.iter().any(|scope| !scope.is_empty()) {
             let mut fail = st.clone();
-            self.function_exit(arena, None, sum, sc, &mut fail);
+            self.function_exit(arena, None, Dest::Move, sum, sc, &mut fail);
         }
     }
 
-    pub(super) fn function_exit(&mut self, arena: &Arena, value: Option<ExprId>, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
+    pub(super) fn function_exit(&mut self, arena: &Arena, value: Option<ExprId>, dest: Dest, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
         // An operand can break or continue a loop inside an index. In that case, keep
         // the base protected until the operand completes and the exit is certain.
         let indexed = !sc.index_roots.is_empty();
         let delay = indexed && sc.loops.last().is_some_and(|l| l.in_index);
         let mut active = (indexed && !delay).then(|| std::mem::take(&mut sc.index_roots));
         let snap = value.and_then(|v| {
-            self.safety_expr(arena, v, sum, sc, st, Dest::Return);
-            self.capture_ret_snap(arena, v, sum, sc, st)
+            // A failure transfers its payload without borrowing it as the success type.
+            self.safety_expr(arena, v, sum, sc, st, dest);
+            if dest == Dest::Return { self.capture_ret_snap(arena, v, sum, sc, st) } else { None }
         });
         if delay { active = Some(std::mem::take(&mut sc.index_roots)); }
         self.run_cleanups_checking_ret(arena, 0, snap.as_ref(), sum, sc, st);
@@ -447,7 +450,7 @@ impl Checker<'_> {
         if (indirect || drop_state) && !self.drops.implicit.owners.is_empty() && e130_only {
             self.diags.items.retain(|d| d.level != crate::span::Level::Error || d.code != "E130");
             let sum = self.compute_summaries(arena);
-            self.drops.implicit = Plans::default();
+            self.drops.implicit = Plans { catch_types: std::mem::take(&mut self.drops.implicit.catch_types), ..Plans::default() };
             let warn_leaks = std::mem::take(&mut self.warn_leaks); // The first pass reported each projection.
             self.check_safety(arena, 0, sum);
             self.warn_leaks = warn_leaks;

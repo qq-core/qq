@@ -86,6 +86,19 @@ pkg safety_if(sc *SCtx, id uint, st *State, dest byte) bool uses alloc mem io:
  finish_join(sc, st, &acc, has_acc); safety_defer.state_put(sc, acc)
  esc
 
+pkg catch_arm(sc *SCtx, id, ai uint, st *State, dest byte) bool uses alloc mem io:
+ sm = sc.sm; ca = sm.ctx.carms[ai]; cm = sc.cleanups.len
+ if ca.bind.len > 0 && ai < sm.carm_var.len && sm.carm_var[ai] != NO:
+  vid = sm.carm_var[ai]; ex = sm.ctx.exprs[id]; ii = sm.einfo[ex.a]
+  ty = if ca.is_payload && ca.tag_n > 0 {
+   err_payload.named(sm, ii.err_s, ii.err_n, sm.ctx.strs[ca.tag_s])
+  } else { tys.T_STR }
+  safety_loop.mark_born(sc, vid); sc.splits.register(vid, sc.splits.depth + 1)
+  state_bind_expr(sc, st, vid, false, false, NO)
+  safety_index.note_const_view(sc, vid, ty)
+  drop_live.reg_elig(sc, st, vid, ty, ex.file, ex.line, ex.col, false, false)
+ safety.safety_block(sc, ca.b_s, ca.b_n, st, dest, cm)
+
 pkg safety_match(sc *SCtx, scrut, a_s, a_n uint, st *State, dest byte) bool uses alloc mem io:
  sm = sc.sm; any_b = false; is_ret = dest == drop_live.DEST_RET
  for i..a_n:

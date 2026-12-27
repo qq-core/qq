@@ -274,8 +274,8 @@ impl Checker<'_> {
                     sc.with_roots.insert(key.clone(), WithRoot { is_param_esc: is_p, is_local_esc: is_l, is_const: is_c, val_esc: e_esc, vid, place, aliases, owner, named });
                 }
             }
-            Stmt::Return(val) => { self.function_exit(arena, *val, sum, sc, st); st.diverged = true; }
-            Stmt::Fail(_) => { self.function_exit(arena, arena.fail_payloads.get(&sid).copied(), sum, sc, st); st.diverged = true; }
+            Stmt::Return(val) => { self.function_exit(arena, *val, Dest::Return, sum, sc, st); st.diverged = true; }
+            Stmt::Fail(_) => { self.function_exit(arena, arena.fail_payloads.get(&sid).copied(), Dest::Move, sum, sc, st); st.diverged = true; }
             Stmt::Break => { self.loop_jump(arena, true, sum, sc, st); st.diverged = true; }
             Stmt::Continue => { self.loop_jump(arena, false, sum, sc, st); st.diverged = true; }
             Stmt::Guard { cond, action } => {
@@ -283,9 +283,9 @@ impl Checker<'_> {
                 match action {
                     GuardAction::Return(v) => {
                         let mut gs = st.clone();
-                        self.function_exit(arena, *v, sum, sc, &mut gs);
+                        self.function_exit(arena, *v, Dest::Return, sum, sc, &mut gs);
                     }
-                    GuardAction::Fail(_) => { let mut gs = st.clone(); self.function_exit(arena, arena.fail_payloads.get(&sid).copied(), sum, sc, &mut gs); }
+                    GuardAction::Fail(_) => { let mut gs = st.clone(); self.function_exit(arena, arena.fail_payloads.get(&sid).copied(), Dest::Move, sum, sc, &mut gs); }
                     GuardAction::Break | GuardAction::Continue => { let mut gs = st.clone(); self.loop_jump(arena, matches!(action, GuardAction::Break), sum, sc, &mut gs); }
                 }
             }
