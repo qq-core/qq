@@ -1,0 +1,91 @@
+// The builder captures the length limit at creation. Its byte buffer can leave
+// the builder through finish or a function result and is always SQLite-owned.
+import std/mem
+
+extern struct sqlite3_str
+extern qq_str_allocate(n uint) *byte uses alloc mem
+extern qq_str_grow(p **byte,size uint) bool uses alloc mem
+extern qq_str_dispose(p *byte) uses alloc mem
+
+struct _Builder:
+ data *byte
+ length,capacity,limit uint
+ error i32
+
+const NOMEM i32=7
+const TOOBIG i32=18
+
+qq_str_new(limit i32) *sqlite3_str uses alloc mem:
+ p=qq_str_allocate(_Builder.size) as *_Builder
+ if p as uint!=0: store(p,_Builder{limit=limit as uint})
+ p as *sqlite3_str
+
+_Builder.reject(code i32) uses alloc mem:
+ error=code
+ qq_str_dispose(data)
+ data=0 as *byte
+ length=0
+ capacity=0
+
+_Builder.reserve(n uint) bool uses alloc mem:
+ if error!=0: return false
+ // Reserve one byte for the terminator even for an explicitly empty append.
+ if n>=limit-length:
+  reject(TOOBIG)
+  return false
+ need=length+n+1
+ if need>capacity:
+  next=capacity*2
+  next max=need
+  next min=limit
+  if !qq_str_grow(&data,next):
+   reject(NOMEM)
+   return false
+  capacity=next
+ true
+
+// A null source requests a run of the supplied byte.
+qq_str_append(p *sqlite3_str,src const *byte,n uint,ch byte) uses alloc mem:
+ if p as uint==0: return
+ b=p as *_Builder
+ if !b.reserve(n): return
+ if n!=0:
+  if src as uint==0:
+   for i..n: b.data[b.length+i]=ch
+  else: memcpy(b.data+b.length,src,n)
+  b.length+=n
+
+qq_str_truncate(p *sqlite3_str,n i32) uses mem:
+ if p as uint!=0&&n>=0:
+  b=p as *_Builder
+  b.length min=n as uint
+
+qq_str_error(p *sqlite3_str) i32 uses mem:
+ if p as uint==0: NOMEM else: (p as *_Builder).error
+
+qq_str_length(p *sqlite3_str) i32 uses mem:
+ if p as uint==0: 0 else: (p as *_Builder).length as i32
+
+qq_str_value(p *sqlite3_str) *byte uses mem:
+ if qq_str_length(p)==0: return 0 as *byte
+ b=p as *_Builder
+ b.data[b.length]=0
+ b.data
+
+// Exchange the owned allocation with the caller's empty slot.
+qq_str_take(p *sqlite3_str,out **byte,finish bool) uses alloc mem:
+ if p as uint==0: return
+ b=p as *_Builder
+ if b.data as uint!=0: b.data[b.length]=0
+ mem.swap(&b.data,out)
+ b.length=0
+ b.capacity=0
+ if finish: qq_str_dispose(p as *byte)
+
+_fold(c byte) i32: (if 'A'<=c<='Z': c|32 else: c) as i32
+
+qq_str_compare(a,b const *byte,n uint) i32 uses mem:
+ for i..n:
+  diff=_fold(a[i])-_fold(b[i])
+  if diff!=0||a[i]==0: return diff
+ 0
