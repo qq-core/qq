@@ -1,0 +1,115 @@
+// Canonically decompose, order and compose one starter and its marks at a time.
+import std/str
+import std/unicode
+import std/vec
+import std/_unicode_decomp as d
+import std/_unicode_compose as c
+
+const _NONE=0x110000
+const _MASK=0x1fffff
+
+// Equal classes retain input order. Counting keeps long disordered runs linear.
+_count_sort(s []u32) uses alloc:
+ counts uint[256]
+ for m in s: counts[(m>>21) as uint]++
+ offset=0
+ for i..counts.len:
+  n=counts[i];counts[i]=offset;offset+=n
+ sorted=vec.zeros<u32>(s.len)
+ for m in s:
+  k=(m>>21) as uint
+  sorted[counts[k]]=m;counts[k]++
+ for i..s.len: s[i]=sorted[i]
+
+_order(s []u32) uses alloc:
+ for i in 1..s.len:
+  m=s[i];cls=m>>21
+  if s[i-1]>>21<=cls: continue
+  if s.len>32 {_count_sort(s);return}
+  j=i
+  while j>0&&s[j-1]>>21>cls {s[j]=s[j-1];j--}
+  s[j]=m
+
+// Keep Hangul syllables intact. Their internal Jamo all have class zero.
+_pair(a,b uint) uint:
+ if b<0x300||c.flags(b)&32==0: return 0
+ if 0x1100<=a<=0x1112&&0x1161<=b<=0x1175: return 0xac00+((a-0x1100)*21+b-0x1161)*28
+ if 0xac00<=a<=0xd7a3&&0x11a8<=b<=0x11c2&&(a-0xac00)%28==0: return a+b-0x11a7
+ c.compose(a,b)
+
+struct _Run: starter uint,marks Vec<u32>
+
+_Run._finish(out *str.Buf,cp uint)!badutf8 uses alloc:
+ if marks.len>1: _order(marks[..])
+ kept=0;last=0
+ for i..marks.len:
+  m=marks[i] as uint
+  cls=m>>21;mark=m&_MASK
+  if starter!=_NONE&&last<cls:
+   composed=_pair(starter,mark)
+   if composed!=0 {starter=composed;continue}
+  // Only unconsumed marks can block later composition.
+  marks[kept]=mark as u32;kept++;last=cls
+ if starter!=_NONE:
+  if kept==0:
+   composed=_pair(starter,cp)
+   if composed!=0 {starter=composed;marks.clear();return}
+  unicode.push(out,starter) !badscalar: fail badutf8
+ for i..kept: unicode.push(out,marks[i] as uint) !badscalar: fail badutf8
+ marks.clear()
+ starter=cp
+
+_Run._scalar(out *str.Buf,cp uint)!badutf8 uses alloc:
+ if c.flags(cp)&16!=0:
+  cls=c.ccc(cp)
+  if cls!=0 {marks.push(((cls<<21)|cp) as u32);return}
+ _finish(out,cp)?
+
+_Run._decompose(out *str.Buf,cp uint)!badutf8 uses alloc:
+ // Only the first component decomposes further. The generator checks both bounds.
+ tail uint[3];n=0
+ while c.flags(cp)&(1<<((cp>>6)&3))!=0:
+  row=d.mapping(cp)
+  if row==0: break
+  if row&_MASK!=0 {tail[n]=row&_MASK;n++}
+  cp=row>>21
+ _scalar(out,cp)?
+ while n>0 {n--;_scalar(out,tail[n])?}
+
+// Keep the last ASCII scalar pending for a possible composition with the next mark.
+_Run._ascii(out *str.Buf,s str) uses alloc:
+ out.push(s[..s.len-1])
+ starter=s[s.len-1] as uint
+
+pkg nfc(s str) str.Buf!badutf8 uses alloc:
+ i=unicode.ascii_end(s,0)
+ if i==s.len: return str.buf_from(s)
+ out=str.buf_with_cap(s.len)
+ run=_Run{starter=_NONE}
+ if i>0: run._ascii(&out,s[..i])
+ while unicode.next(s,&i)? as cp:
+  if cp>=0xc0&&c.flags(cp)&31!=0: run._decompose(&out,cp)?
+  elif cp<128&&i<s.len&&s[i]<128:
+   start=i-1
+   i=unicode.ascii_end(s,i+1)
+   run._finish(&out,_NONE)?
+   run._ascii(&out,s[start..i])
+  else: run._finish(&out,cp)?
+ run._finish(&out,_NONE)?
+ out
+
+test "NFC orders marks stably, respects blocking and composes adjacent starters":
+ got=nfc("Café Ḍ̇ a̅́ Ǻ क़ ো 각 각 𝅘𝅥 and more Café")?
+ assert(got.as_str()=="Café Ḍ̇ a̅́ Ǻ क़ ো 각 각 𝅘𝅥 and more Café")
+ bad=false
+ _=nfc("abć\xff") !badutf8: bad=true
+ assert(bad)
+
+test "NFC retains leading marks and their order within long combining classes":
+ s=str.repeat("̣́̀",40)
+ s.push("\x00")
+ want=str.repeat("̣",40)
+ suffix=str.repeat("́̀",40)
+ want.push(suffix);want.push("\x00")
+ got=nfc(s)?
+ assert(got.as_str()==want.as_str())

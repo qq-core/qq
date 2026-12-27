@@ -163,8 +163,39 @@ def check_fold(args):
 """)
 
 
+def normalizations(ucd):
+    part1 = set()
+    for line in ucd.read("NormalizationTest.txt").decode().splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        if line.startswith("@"):
+            part = line
+            continue
+        a, b, c, d, e = map(sequence, line.split(";")[:5])
+        if part == "@Part1":
+            part1.add(ord(a.decode()))
+        # UAX #15 requires NFC(c1..c3) = c2 and NFC(c4..c5) = c4.
+        for src in (a, b, c):
+            yield src, b
+        for src in (d, e):
+            yield src, d
+    for cp in range(0x110000):
+        if not 0xd800 <= cp <= 0xdfff and cp not in part1:
+            s = chr(cp).encode()
+            yield s, s
+
+
+def check_nfc(args):
+    check_vectors(args, "NFC", normalizations(args.ucd), """matches(src,want str) bool!badutf8 uses alloc:
+ got=u.nfc(src)?
+ got.as_str()==want
+""")
+
+
 if __name__ == "__main__":
     args = arguments(__doc__, verify=True)
     check_properties(args)
     check_case(args)
     check_fold(args)
+    check_nfc(args)

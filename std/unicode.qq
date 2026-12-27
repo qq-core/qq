@@ -1,10 +1,11 @@
 /// Unicode 17.0 character properties and strict scalar conversion. Positions count UTF-8 bytes or UTF-16 code units.
-/// The byte order mark is ordinary data. No normalization or replacement is performed.
+/// Codecs preserve the byte order mark and never normalize text or replace malformed input.
 import std/str
 import std/str_scan as scan
 import std/_unicode_props as props
 import std/_unicode_case_data as casing
 import std/_unicode_case as cases
+import std/_unicode_nfc as norm
 
 /// The 30 Unicode 17.0 General_Category values. Ll means lowercase letter and Nd means decimal digit.
 enum Category:
@@ -76,6 +77,9 @@ to_upper_str(s str) str.Buf uses alloc: cases.transform(s,true)
 
 /// Compare text with Unicode 17.0 default full case folding. No normalization. Malformed bytes compare literally.
 case_fold_eq(a,b str) bool: cases.fold_eq(a,b)
+
+/// Return an owned copy in Unicode 17.0 Normalization Form C. Malformed UTF-8 fails with badutf8.
+nfc(s str) str.Buf!badutf8 uses alloc: norm.nfc(s)?
 
 pkg ascii_end(s str,i uint) uint:
  while s.len-i>=8&&scan.u64_at(s,i)&0x8080_8080_8080_8080==0: i+=8
