@@ -44,7 +44,9 @@ impl State {
         if (self.param_views | self.param_roots) == 0 { return; }
         let mut active = self.param_views;
         self.fields.retain(|&(src, _), field| !param_vec(*field) || Some(src) == keep);
-        if owner.is_some_and(|v| self.param_alias.contains(&v) || self.retained_param(v)) { active |= self.param_roots; }
+        if owner.is_some_and(|v| self.param_alias.contains(&v) || self.retained_param(v)) {
+            active |= self.param_roots;
+        }
         if active == 0 { return; }
         for (&src, roots) in &self.borrows {
             if Some(src) == owner { continue; }
@@ -170,7 +172,9 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn invalidate_storage(&self, arena: &Arena, sum: &SafetySummaries, sc: &SCtx, st: &mut State, id: ExprId, span: Span) {
+    pub(super) fn invalidate_storage(
+        &self, arena: &Arena, sum: &SafetySummaries, sc: &SCtx, st: &mut State, id: ExprId, span: Span,
+    ) {
         let ty = self.expr_ty[id.0 as usize];
         if ty == NO_TY || st.arena_borrows.is_empty() { return; }
         let Some((sid, ptr)) = self.types.struct_id_of(ty) else { return };
@@ -189,7 +193,9 @@ impl Checker<'_> {
 
     // An indexed copy can outlive the vector allocation. Keep the aggregate alive
     // for its strings, and track ordinary mutations for mutable or nested payloads.
-    pub(super) fn index_owners(&self, arena: &Arena, base: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut OwnerPair) {
+    pub(super) fn index_owners(
+        &self, arena: &Arena, base: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut OwnerPair,
+    ) {
         let ty = self.expr_ty[base.0 as usize];
         // (*v)[i] and v[i] copy the same element from a direct vector parameter.
         if let Expr::Deref(inner) = arena.get_expr(base).0 && self.parameter_root(*inner, sc, st).is_some()
@@ -210,7 +216,9 @@ impl Checker<'_> {
     }
 
     /// Scalar fields and inline numeric buffers have no mutable interior alias.
-    pub(super) fn inline_field(&self, arena: &Arena, id: ExprId, sc: &SCtx, st: &State, rows: bool) -> Option<(VarId, usize)> {
+    pub(super) fn inline_field(
+        &self, arena: &Arena, id: ExprId, sc: &SCtx, st: &State, rows: bool,
+    ) -> Option<(VarId, usize)> {
         if let Some(&ExprRes::SelfField(_, field)) = self.expr_res.get(&id)
             && self.number(id) {
             return Some((Self::direct_param(sc, st, sc.self_vid?)?, field));
@@ -233,16 +241,19 @@ impl Checker<'_> {
             return None;
         }
         let distinct = self.is_ty(cur, |t| match *t {
-            Ty::Struct(_) => self.numeric_storage(id, rows) && (!nested || self.isolated(self.expr_ty[cur.0 as usize], &mut 32, rows, false)),
+            Ty::Struct(_) => self.numeric_storage(id, rows)
+                && (!nested || self.isolated(self.expr_ty[cur.0 as usize], &mut 32, rows, false)),
             Ty::Ptr { inner, .. } => (!nested && self.number(id))
-                || (self.numeric_storage(id, rows) && self.parameter_root(cur, sc, st).is_some() && self.isolated(inner, &mut 32, rows, false)),
+                || (self.numeric_storage(id, rows) && self.parameter_root(cur, sc, st).is_some()
+                    && self.isolated(inner, &mut 32, rows, false)),
             _ => false,
         });
         distinct.then_some((root, field))
     }
 
     pub(super) fn numeric_element(&self, elem: TyId, rows: bool) -> bool {
-        elem != NO_TY && (matches!(self.types.get(elem), Ty::Int { .. } | Ty::Bool | Ty::Float { .. }) || (rows && self.flat_record(elem, false)))
+        elem != NO_TY && (matches!(self.types.get(elem), Ty::Int { .. } | Ty::Bool | Ty::Float { .. })
+            || (rows && self.flat_record(elem, false)))
     }
 
     // A sibling can contain a view into this field. Restrict this proof to
@@ -303,7 +314,9 @@ impl Checker<'_> {
             sc.lookup(name).and_then(|v| st.independent.get(&v)).is_some_and(|info| info.mask & (1 << slot) != 0)
     }
 
-    pub(super) fn bind_field(&self, arena: &Arena, vid: VarId, value: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
+    pub(super) fn bind_field(
+        &self, arena: &Arena, vid: VarId, value: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &mut State,
+    ) {
         let ty = self.expr_ty[value.0 as usize];
         // Moving a local vector transfers the references, not the storage of a parameter.
         if !st.retained.is_empty() && let Some(ExprRes::Local(n)) = self.expr_res.get(&value)
@@ -316,7 +329,8 @@ impl Checker<'_> {
         if let Some(ExprRes::Local(n)) = self.expr_res.get(&value)
             && let Some(root) = sc.lookup(n)
             && root != vid && sc.params.contains_key(&root)
-            && !st.borrows.contains_key(&root) && !st.arena_borrows.contains_key(&root) && !st.glob_alias.contains_key(&root)
+            && !st.borrows.contains_key(&root) && !st.arena_borrows.contains_key(&root)
+            && !st.glob_alias.contains_key(&root)
             && ty != NO_TY
             && let Some((sid, true)) = self.types.struct_id_of(ty)
             && self.has_indexed_views(sid)
@@ -326,7 +340,9 @@ impl Checker<'_> {
         let Some(roots) = st.borrows.get(&vid) else { return };
         if st.arena_borrows.contains_key(&vid) {
             for &root in roots {
-                if self.view_slot(arena, value, root, sum, sc, st) == Some(cursor::VIEW) { st.fields.insert((vid, root), cursor::VIEW); }
+                if self.view_slot(arena, value, root, sum, sc, st) == Some(cursor::VIEW) {
+                    st.fields.insert((vid, root), cursor::VIEW);
+                }
             }
             return;
         }
@@ -371,7 +387,9 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn view_slot(&self, arena: &Arena, value: ExprId, root: VarId, sum: &SafetySummaries, sc: &SCtx, st: &State) -> Option<usize> {
+    pub(super) fn view_slot(
+        &self, arena: &Arena, value: ExprId, root: VarId, sum: &SafetySummaries, sc: &SCtx, st: &State,
+    ) -> Option<usize> {
         let value = self.view_base(arena, value);
         if let Some(v) = self.view_source(arena, value, sc) { return st.fields.get(&(v, root)).copied(); }
         // Copying a token's string field keeps the checked cursor view.
@@ -406,77 +424,5 @@ impl Checker<'_> {
             _ => self.inline_field(arena, base, sc, st, false),
         };
         pair.and_then(|(src, field)| (src == root).then_some(field))
-    }
-
-    pub(super) fn vec_has_mut_ptr(&self, ty: TyId) -> bool {
-        self.vec_buf_elem(ty).is_some_and(|(_, _, elem)|
-            super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), elem, &mut Vec::new()))
-    }
-
-    // A stored pointer parameter can lack local borrow edges.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn retain_vec_param(&self, arena: &Arena, mut dst: ExprId, v: VarId, src: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
-        let ptr = loop {
-            let ty = self.expr_ty[dst.0 as usize];
-            if ty != NO_TY && let Some((_, ptr, _)) = self.vec_buf_elem(ty) { break ptr; }
-            let (Expr::Field { base, .. } | Expr::Index { base, .. }) = arena.get_expr(dst).0 else { return };
-            dst = *base;
-        };
-        if !super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), self.expr_ty[src.0 as usize], &mut Vec::new())
-            || !self.is_param_alias_expr(arena, src, sum, sc, st) { return; }
-        if st.retained.insert(v) && ptr && let Some(owners) = st.borrows.get(&v) { st.retained.extend(owners); }
-        if !self.vec_has_mut_ptr(self.expr_ty[dst.0 as usize]) || !self.is_ty(src, |t| matches!(t, Ty::Struct(_))) { return; }
-        self.store_origins(arena, src, v, sum, sc, st);
-    }
-
-    // A destructor can write through the parameter stored inside an element.
-    pub(super) fn drop_retained(&self, st: &mut State, vid: VarId, ty: TyId, sum: &SafetySummaries, site: Option<Span>) {
-        if (st.param_alias.contains(&vid) || st.retained_param(vid)) && ty != NO_TY
-            && self.vec_buf_elem(ty).is_some_and(|(_, _, elem)| sum.is_owning_ty(&self.types, elem)) {
-            st.invalidate_param_views(Some(vid), site);
-            if st.retained.contains(&vid) && let Some(saved) = st.borrows.get(&vid) {
-                for (&src, roots) in &st.borrows {
-                    if src != vid && !roots.is_disjoint(saved) {
-                        super::safety_state::record_invalidation(&mut st.invalidated, src, vid, site, None);
-                    }
-                }
-            }
-        }
-    }
-
-    // The callee keeps a view of the source. A pointer parameter can itself name the owner.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn retain_arg(&mut self, arena: &Arena, id: ExprId, dst: ExprId, root: Option<VarId>, src: ExprId, owners: &OwnerPair, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
-        self.share_store((arena, sum), dst, root, sc, st, owners);
-        if let Some(v) = root {
-            let ro = self.expr_ty[src.0 as usize] != NO_TY && !self.is_writable_field(self.expr_ty[src.0 as usize]);
-            let prev = ro.then(|| st.borrows.get(&v).cloned());
-            st.add_owners(v, owners);
-            if let Some(prev) = prev {
-                for &o in &owners.0 {
-                    if o != v && !prev.as_ref().is_some_and(|bs| bs.contains(&o)) { st.inherited.insert((v, o)); }
-                }
-            }
-            self.retain_slot(arena, dst, v, src, sum, sc, st);
-            self.retain_vec_param(arena, dst, v, src, sum, sc, st);
-        }
-        // A pointer field names separate storage, even when its containing record is local.
-        if self.is_ty(dst, |t| matches!(t, Ty::Ptr { .. })) && !self.is_local_expr(dst) { return; }
-        if !self.is_ty(src, |t| matches!(t, Ty::Ptr { inner, .. } if sum.is_owning_ty(&self.types, *inner))) { return; }
-        let Some((sid, _)) = self.types.struct_id_of(self.expr_ty[src.0 as usize]) else { return };
-        if sum.has_ar[sid.0 as usize] { return; }
-        let Some(v) = root.or_else(|| self.pointer_root(arena, dst, sc)) else { return };
-        if root.is_none() { st.add_owners(v, owners); }
-        if !sc.in_trust && owners.0.contains(&v)
-            && let Expr::AddrOf(inner) = arena.get_expr(src).0 && self.pointer_root(arena, *inner, sc) == Some(v)
-        {
-            self.emit_e132(sc, id.0, arena.get_expr(id).1, format!("cannot store a borrow of '{}' into itself", sc.name_of(v)));
-        }
-        if let Some(ExprRes::Local(name)) = self.expr_res.get(&src)
-            && let Some(owner) = sc.lookup(name) && sc.params.contains_key(&owner) && owner != v
-        {
-            st.independent.remove(&v);
-            st.borrows.entry(v).or_default().insert(owner);
-        }
     }
 }

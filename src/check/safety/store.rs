@@ -1,4 +1,5 @@
 //! Indirect-store borrow/arena propagation and stack-escape tainting.
+mod retained;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -15,7 +16,8 @@ fn has_const_view(types: &TypeArena, ty: TyId, seen: &mut Vec<TyId>, indirect: b
         Ty::Slice { inner: i, .. } | Ty::Ptr { inner: i, .. } if indirect => has_const_view(types, i, seen, true),
         Ty::Opt(i) | Ty::Array { inner: i, .. } => has_const_view(types, i, seen, indirect),
         Ty::Struct(s) => types.structs[s.0 as usize].fields.iter().any(|f| has_const_view(types, f.ty, seen, indirect)),
-        Ty::Enum(e) => types.enums[e.0 as usize].variants.iter().any(|v| v.fields.iter().any(|(_, ft, _)| has_const_view(types, *ft, seen, indirect))),
+        Ty::Enum(e) => types.enums[e.0 as usize].variants.iter()
+            .any(|v| v.fields.iter().any(|(_, ft, _)| has_const_view(types, *ft, seen, indirect))),
         _ => false,
     }
 }
@@ -24,48 +26,16 @@ impl State {
     pub(in super::super) fn reads_const_view(&self, vid: VarId, owner: VarId) -> bool {
         self.const_views.contains(&vid) || owner & ROW_TABLE == 0 && self.const_views.contains(&(vid | INDIRECT_VIEW))
     }
-
-    pub(in super::super) fn add_owners(&mut self, vid: VarId, owners: &OwnerPair) {
-        if !owners.0.is_empty() || !owners.1.is_empty() { self.independent.remove(&vid); }
-        if !self.inherited.is_empty() { for &o in &owners.0 { self.inherited.remove(&(vid, o)); } }
-        if !self.fields.is_empty() { for &o in &owners.0 { self.fields.remove(&(vid, o)); } }
-        if !owners.0.is_empty() { self.borrows.entry(vid).or_default().extend(owners.0.iter().copied()); }
-        if !owners.1.is_empty() { self.arena_borrows.entry(vid).or_default().extend(owners.1.iter().copied()); }
-    }
-
-    /// A dependency inherited from a pointee is a lifetime constraint, not another address.
-    pub(in super::super) fn merge_inherited(&mut self, other: &Self) {
-        self.inherited.retain(|&(v, root)| {
-            other.inherited.contains(&(v, root)) || !other.borrows.get(&v).is_some_and(|s| s.contains(&root))
-        });
-        for &(v, root) in &other.inherited {
-            if !self.borrows.get(&v).is_some_and(|s| s.contains(&root)) {
-                self.inherited.insert((v, root));
-            }
-        }
-    }
-}
-
-impl Checker<'_> {
-    // Snapshot both kinds of edges together, before arm-local names go out of scope.
-    pub(in super::super) fn save_tail_owners(&self, arena: &Arena, id: ExprId, owners: OwnerPair, sum: &SafetySummaries, sc: &mut SCtx, st: &State) {
-        let mut via = FxSet::default();
-        if !owners.0.is_empty() && (self.is_ty(id, |t| matches!(t, Ty::Ptr { .. } | Ty::Slice { .. } | Ty::Iface(_) | Ty::Closure { .. }))
-            || self.is_wrapper_target(self.expr_ty[id.0 as usize]))
-        {
-            for &r in &owners.0 {
-                if self.inherited_owner(arena, id, sum, sc, st, r) { via.insert(r); }
-            }
-        }
-        sc.tail_owners.insert(id, (owners, via));
-    }
 }
 
 impl Checker<'_> {
     pub(in super::super) fn note_const_view(&self, vid: VarId, ty: TyId, st: &mut State) {
         if ty == NO_TY || st.const_views.contains(&vid) { return; }
         match self.types.get(ty) {
-            Ty::Str | Ty::Ptr { is_const: true, .. } | Ty::Slice { is_const: true, .. } => { st.const_views.insert(vid); return; }
+            Ty::Str | Ty::Ptr { is_const: true, .. } | Ty::Slice { is_const: true, .. } => {
+                st.const_views.insert(vid);
+                return;
+            }
             Ty::Ptr { .. } | Ty::Slice { .. } | Ty::Struct(_) | Ty::Enum(_) | Ty::Array { .. } | Ty::Opt(_) => {}
             _ => return,
         }
@@ -77,7 +47,9 @@ impl Checker<'_> {
 
     /// Resolve all local `VarId`s whose memory can be written through an indirect target
     /// (`*p`, `p.f`, `sl[i]`, `v.as_slice()[i]`, `**pp`), plus whether a deref reaches a param/global.
-    fn indirect_store_chain(&self, arena: &Arena, target: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State) -> (Vec<VarId>, Vec<VarId>, Option<&'static str>) {
+    fn indirect_store_chain(
+        &self, arena: &Arena, target: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State,
+    ) -> (Vec<VarId>, Vec<VarId>, Option<&'static str>) {
         let mut steps = Vec::new();
         let mut cur = target;
         loop {
@@ -155,13 +127,18 @@ impl Checker<'_> {
         (cur_vids, chain, esc_kind)
     }
 
-    pub(in super::super) fn indirect_store_targets(&self, arena: &Arena, target: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State) -> (Vec<VarId>, Option<&'static str>) {
+    pub(in super::super) fn indirect_store_targets(
+        &self, arena: &Arena, target: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State,
+    ) -> (Vec<VarId>, Option<&'static str>) {
         let (tgts, _, esc) = self.indirect_store_chain(arena, target, sum, sc, st);
         (tgts, esc)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn store_indirect_owners(&self, arena: &Arena, target: ExprId, dst: Option<VarId>, sum: &SafetySummaries, sc: &SCtx, st: &mut State, own: &OwnerPair) {
+    pub(in super::super) fn store_indirect_owners(
+        &self, arena: &Arena, target: ExprId, dst: Option<VarId>, sum: &SafetySummaries, sc: &SCtx, st: &mut State,
+        own: &OwnerPair,
+    ) {
         if own.0.is_empty() && own.1.is_empty() { return; }
         let (tgts, chain, _) = self.indirect_store_chain(arena, target, sum, sc, st);
         for &v in &tgts { if Some(v) != dst { Self::add_owners_other(st, v, own, None); } }
@@ -188,7 +165,10 @@ impl Checker<'_> {
     // Apply the union of all possible targets' store rows. Only direct pointees of a
     // receiver or mutable argument are written, never their inherited dependencies.
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn indirect_stores(&mut self, arena: &Arena, id: ExprId, recv: Option<ExprId>, args: &[CallArg], ord: Option<&[usize]>, owners: &[OwnerPair], rows: &[u64], sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
+    pub(in super::super) fn indirect_stores(
+        &mut self, arena: &Arena, id: ExprId, recv: Option<ExprId>, args: &[CallArg], ord: Option<&[usize]>,
+        owners: &[OwnerPair], rows: &[u64], sum: &SafetySummaries, sc: &mut SCtx, st: &mut State,
+    ) {
         if owners.is_empty() || rows.is_empty() && args.len() < 63 { return; }
         let Expr::Call { callee, .. } = *arena.get_expr(id).0 else { return };
         let limit = if self.is_ty(callee, |t| matches!(t, Ty::Closure { .. })) { 63 } else { 64 };
@@ -209,7 +189,10 @@ impl Checker<'_> {
                     if self.is_wrapper_target(ty) {
                         for (si, own) in owners.iter().enumerate() {
                             let (s, src) = slot(si);
-                            if d != s && (s >= limit || row & (1 << s) != 0) { self.check_temporary_view(arena, src, sum, sc); self.retain_wrapper(arena, target, own, sum, sc, st); }
+                            if d != s && (s >= limit || row & (1 << s) != 0) {
+                                self.check_temporary_view(arena, src, sum, sc);
+                                self.retain_wrapper(arena, target, own, sum, sc, st);
+                            }
                         }
                     }
                     continue;
@@ -220,43 +203,27 @@ impl Checker<'_> {
             let root = self.local_root_vid(arena, place, sc);
             let mut through = Vec::new();
             if place == base || root.is_none() {
-                through.extend(origins.0.iter().copied().filter(|&v| v & SLICE_PARAM == 0 && !super::globals::is_global_owner(v) && !root.is_some_and(|r| st.inherited.contains(&(r, v)))));
+                through.extend(origins.0.iter().copied()
+                    .filter(|&v| v & SLICE_PARAM == 0 && !super::globals::is_global_owner(v)
+                        && !root.is_some_and(|r| st.inherited.contains(&(r, v)))));
             }
             let wrap_pl = self.is_wrapper_target(self.expr_ty[place.0 as usize])
-                || self.is_ty(target, |t| matches!(t, Ty::Ptr { inner, .. } | Ty::Slice { inner, .. } if self.is_writable_field(*inner)));
+                || self.is_ty(target, |t|
+                    matches!(t, Ty::Ptr { inner, .. } | Ty::Slice { inner, .. } if self.is_writable_field(*inner)));
             for (si, own) in owners.iter().enumerate() {
                 let (s, src) = slot(si);
                 if d == s || s < limit && row & (1 << s) == 0 { continue; }
-                self.check_temporary_view(arena, src, sum, sc); self.retain_through(arena, id, (place, root, &through), (src, own, None), sum, sc, st);
+                self.check_temporary_view(arena, src, sum, sc);
+                self.retain_through(arena, id, (place, root, &through), (src, own, None), sum, sc, st);
                 if wrap_pl { self.retain_wrapper(arena, place, own, sum, sc, st); }
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn retain_through(
-        &mut self, arena: &Arena, id: ExprId,
-        (place, root, through): (ExprId, Option<VarId>, &[VarId]),
-        (src, own, skip): (ExprId, &OwnerPair, Option<VarId>),
-        sum: &SafetySummaries, sc: &mut SCtx, st: &mut State,
+    pub(in super::super) fn taint_assign_escape(
+        &mut self, arena: &Arena, target: ExprId, value: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State,
     ) {
-        let projected = !through.is_empty() && matches!(self.expr_res.get(&id), Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. }))
-            && matches!(self.expr_res.get(&peel_casts(arena, place)), Some(ExprRes::FieldAccess(..)));
-        for &v in through {
-            let ptr_param = sc.params.contains_key(&v);
-            Self::add_owners_other(st, v, own, if projected { skip } else { None });
-            if ptr_param {
-                for &o in &own.0 { if o != v && !through.contains(&o) { st.inherited.insert((v, o)); } }
-            }
-        }
-        self.retain_arg(arena, id, place, root, src, own, sum, sc, st);
-        if !through.is_empty() && let Some(r) = root {
-            for &v in &own.0 { if !through.contains(&v) { st.inherited.insert((r, v)); } }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn taint_assign_escape(&mut self, arena: &Arena, target: ExprId, value: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
         if self.is_escape_expr_ty(target)
             && let Some(kind) = self.escape_store_target(arena, target, sum, sc, st, false)
         {
@@ -277,16 +244,28 @@ impl Checker<'_> {
 
     fn push_local_borrows(st: &State, v: VarId, work: &mut Vec<VarId>) {
         if let Some(bs) = st.borrows.get(&v) {
-            for &o in bs { if o != v && o & SLICE_PARAM == 0 && !super::globals::is_global_owner(o) && !st.inherited.contains(&(v, o)) && !work.contains(&o) { work.push(o); } }
+            for &o in bs {
+                if o != v && o & SLICE_PARAM == 0 && !super::globals::is_global_owner(o)
+                    && !st.inherited.contains(&(v, o)) && !work.contains(&o)
+                {
+                    work.push(o);
+                }
+            }
         }
     }
 
-    pub(in super::super) fn taint_local_targets(&self, arena: &Arena, target: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &mut State) -> Option<&'static str> {
+    pub(in super::super) fn taint_local_targets(
+        &self, arena: &Arena, target: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &mut State,
+    ) -> Option<&'static str> {
         let mut work = Vec::new();
         let root = self.local_root_vid(arena, target, sc);
         let root_tt = root.map_or(NO_TY, |_| self.expr_ty[target.0 as usize]);
         if let Some(r) = root { work.push(r); }
-        else { for v in self.indirect_store_targets(arena, target, sum, sc, st).0 { if !work.contains(&v) { work.push(v); } } }
+        else {
+            for v in self.indirect_store_targets(arena, target, sum, sc, st).0 {
+                if !work.contains(&v) { work.push(v); }
+            }
+        }
         let (mut i, mut esc) = (0, None);
         while i < work.len() {
             let v = work[i];
@@ -295,14 +274,23 @@ impl Checker<'_> {
             let writable = vty == NO_TY || self.is_writable_field(vty);
             if i > 0 && writable {
                 if st.glob_alias.contains_key(&v) { esc = Some("global variable"); }
-                else if sc.is_esc_param(v) || st.param_alias.contains(&v) { esc.get_or_insert("dereferenced parameter"); }
+                else if sc.is_esc_param(v) || st.param_alias.contains(&v) {
+                    esc.get_or_insert("dereferenced parameter");
+                }
             }
-            if writable || (i == 0 && root_tt != NO_TY && matches!(self.types.get(root_tt), Ty::Ptr { .. } | Ty::Slice { .. } | Ty::Bytes)) {
+            if writable || (i == 0 && root_tt != NO_TY
+                && matches!(self.types.get(root_tt), Ty::Ptr { .. } | Ty::Slice { .. } | Ty::Bytes)) {
                 let mut had_ptr = false;
                 for &(src, _, owner, _) in &st.pointers {
-                    if src == v && owner != v && !st.inherited.contains(&(v, owner)) { had_ptr = true; if !work.contains(&owner) { work.push(owner); } }
+                    if src == v && owner != v && !st.inherited.contains(&(v, owner)) {
+                        had_ptr = true;
+                        if !work.contains(&owner) { work.push(owner); }
+                    }
                 }
-                if !had_ptr && ((i == 0 && root.is_some()) || (vty != NO_TY && matches!(self.types.get(vty), Ty::Ptr { inner, is_const: false } if matches!(self.types.get(*inner), Ty::Ptr { .. })))) {
+                if !had_ptr && ((i == 0 && root.is_some())
+                    || (vty != NO_TY
+                        && matches!(self.types.get(vty), Ty::Ptr { inner, is_const: false }
+                            if matches!(self.types.get(*inner), Ty::Ptr { .. })))) {
                     Self::push_local_borrows(st, v, &mut work);
                 }
             }
@@ -317,7 +305,8 @@ impl Checker<'_> {
             seen.push(ty);
             match *types.get(ty) {
                 Ty::Ptr { is_const: false, .. } | Ty::Iface(_) | Ty::Closure { .. } => true,
-                Ty::Ptr { is_const: true, inner } if super::thread::has_interior_mut(types, m, inner, &mut Vec::new()) => true,
+                Ty::Ptr { is_const: true, inner }
+                    if super::thread::has_interior_mut(types, m, inner, &mut Vec::new()) => true,
                 Ty::Slice { inner: i, .. } => is_escape_ty(types, i, &mut Vec::new()),
                 Ty::Opt(i) | Ty::Array { inner: i, .. } => rec(types, m, i, seen),
                 Ty::Struct(s) => vec_buf_elem_with(types, ty, |i| &m[i].name, |i| m[i].is_std).map(|(_, _, et)| et)
@@ -326,7 +315,8 @@ impl Checker<'_> {
                         || types.structs[s.0 as usize].fields.iter().any(|f| rec(types, m, f.ty, seen)),
                         |et| is_escape_ty(types, et, &mut Vec::new()),
                     ),
-                Ty::Enum(e) => types.enums[e.0 as usize].variants.iter().any(|v| v.fields.iter().any(|(_, ft, _)| rec(types, m, *ft, seen))),
+                Ty::Enum(e) => types.enums[e.0 as usize].variants.iter()
+                    .any(|v| v.fields.iter().any(|(_, ft, _)| rec(types, m, *ft, seen))),
                 _ => false,
             }
         }
@@ -334,33 +324,49 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn taint_escape_arg(&mut self, arena: &Arena, target: ExprId, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
+    pub(in super::super) fn taint_escape_arg(
+        &mut self, arena: &Arena, target: ExprId, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State,
+    ) {
         match arena.get_expr(target).0 {
-            Expr::AddrOf(p) | Expr::Cast { inner: p, .. } | Expr::Try(p) => self.taint_escape_arg(arena, *p, span, sum, sc, st),
+            Expr::AddrOf(p) | Expr::Cast { inner: p, .. } | Expr::Try(p) =>
+                self.taint_escape_arg(arena, *p, span, sum, sc, st),
             Expr::StructLit { fields, .. } => for f in fields {
                 let ft = self.expr_ty[f.value.0 as usize];
-                if ft != NO_TY && self.can_receive_escape(ft) { self.taint_escape_arg(arena, f.value, span, sum, sc, st); }
+                if ft != NO_TY && self.can_receive_escape(ft) {
+                    self.taint_escape_arg(arena, f.value, span, sum, sc, st);
+                }
             },
             Expr::ArrayLit(es) => for &e in es {
                 let et = self.expr_ty[e.0 as usize];
                 if et != NO_TY && self.can_receive_escape(et) { self.taint_escape_arg(arena, e, span, sum, sc, st); }
             },
-            Expr::Call { args, .. } if matches!(self.expr_res.get(&target), Some(ExprRes::EnumConstruct(..))) => for a in args {
+            Expr::Call { args, .. }
+                if matches!(self.expr_res.get(&target), Some(ExprRes::EnumConstruct(..))) => for a in args {
                 let at = self.expr_ty[a.value.0 as usize];
-                if at != NO_TY && self.can_receive_escape(at) { self.taint_escape_arg(arena, a.value, span, sum, sc, st); }
+                if at != NO_TY && self.can_receive_escape(at) {
+                    self.taint_escape_arg(arena, a.value, span, sum, sc, st);
+                }
             },
             Expr::Slice { base, .. } => {
                 let bt = self.expr_ty[base.0 as usize];
-                if bt != NO_TY && let Ty::Array { inner, .. } = *self.types.get(bt) && !contains_mut_ptr(&self.types, inner, &mut Vec::new()) {
-                    if let Some(k) = self.taint_local_targets(arena, *base, sum, sc, st) { self.emit_e122(sc, span, format!("cannot store reference to local stack variable into {k} (dangling pointer)")); }
+                if bt != NO_TY && let Ty::Array { inner, .. } = *self.types.get(bt)
+                    && !contains_mut_ptr(&self.types, inner, &mut Vec::new()) {
+                    if let Some(k) = self.taint_local_targets(arena, *base, sum, sc, st) {
+                        self.emit_e122(sc, span,
+                            format!("cannot store reference to local stack variable into {k} (dangling pointer)"));
+                    }
                 } else { self.taint_escape_arg(arena, *base, span, sum, sc, st); }
             }
-            _ => if !self.taint_closure_escape(arena, target, span, sum, sc, st) { self.taint_escape_target(arena, target, span, sum, sc, st); }
+            _ => if !self.taint_closure_escape(arena, target, span, sum, sc, st) {
+                self.taint_escape_target(arena, target, span, sum, sc, st);
+            }
         }
     }
 
     // Only result paths contribute. A method can return a fresh value even on a const receiver.
-    pub(in super::super) fn is_const_rooted(&self, arena: &Arena, mut id: ExprId, sum: &SafetySummaries, sc: &SCtx) -> bool {
+    pub(in super::super) fn is_const_rooted(
+        &self, arena: &Arena, mut id: ExprId, sum: &SafetySummaries, sc: &SCtx,
+    ) -> bool {
         let rooted = |e| self.is_const_rooted(arena, e, sum, sc);
         let tail = |body: &[StmtId]| body.last().is_some_and(|&s|
             matches!(arena.get_stmt(s).0, Stmt::Expr(e) if rooted(*e)));
@@ -371,7 +377,8 @@ impl Checker<'_> {
             match self.expr_res.get(&id) {
                 Some(ExprRes::ConstArray(_)) => return true,
                 Some(ExprRes::WithField(wn, ..)) => return sc.with_roots.get(wn).is_some_and(|w| w.is_const),
-                Some(ExprRes::Local(n)) if !sc.match_owners.is_empty() => return sc.lookup(n).is_some_and(|v| sc.match_owners.contains(&(v, true))),
+                Some(ExprRes::Local(n)) if !sc.match_owners.is_empty() =>
+                    return sc.lookup(n).is_some_and(|v| sc.match_owners.contains(&(v, true))),
                 _ => {}
             }
             match arena.get_expr(id).0 {
@@ -379,12 +386,16 @@ impl Checker<'_> {
                 | Expr::Slice { base, .. } | Expr::Cast { inner: base, .. } => id = *base,
                 Expr::AddrOf(base) => { id = *base; addr = true; }
                 Expr::Call { .. } => match self.expr_res.get(&id) {
-                    Some(ExprRes::MethodCall { recv, func }) if (sum.fn_ret_borrows[func.0 as usize] | sum.fn_ret_arena[func.0 as usize]) & 1 != 0 => id = *recv,
-                    Some(ExprRes::IfaceCall { recv, iface, method }) => return rooted(*recv) && self.iface_receiver(sum, *iface, *method, true),
+                    Some(ExprRes::MethodCall { recv, func })
+                        if (sum.fn_ret_borrows[func.0 as usize]
+                            | sum.fn_ret_arena[func.0 as usize]) & 1 != 0 => id = *recv,
+                    Some(ExprRes::IfaceCall { recv, iface, method }) =>
+                        return rooted(*recv) && self.iface_receiver(sum, *iface, *method, true),
                     _ => return false,
                 },
                 Expr::Coalesce { lhs, rhs } => return rooted(*lhs) || rooted(*rhs),
-                Expr::IfExpr { then_body, elifs, else_body, .. } => return tail(then_body) || tail(else_body) || elifs.iter().any(|(_, _, b)| tail(b)),
+                Expr::IfExpr { then_body, elifs, else_body, .. } =>
+                    return tail(then_body) || tail(else_body) || elifs.iter().any(|(_, _, b)| tail(b)),
                 Expr::MatchExpr { arms, .. } => return arms.iter().any(|arm| tail(&arm.body)),
                 Expr::Catch { inner, arms, .. } => return rooted(*inner) || arms.iter().any(|arm| tail(&arm.body)),
                 _ => return false,
@@ -408,13 +419,17 @@ impl Checker<'_> {
         match *self.types.get(ty) {
             Ty::Array { .. } => true,
             Ty::Opt(i) => self.ty_has_inline_array(i, seen),
-            Ty::Struct(sid) => self.types.structs[sid.0 as usize].fields.iter().any(|f| self.ty_has_inline_array(f.ty, seen)),
-            Ty::Enum(eid) => self.types.enums[eid.0 as usize].variants.iter().any(|v| v.fields.iter().any(|(_, t, _)| self.ty_has_inline_array(*t, seen))),
+            Ty::Struct(sid) => self.types.structs[sid.0 as usize].fields.iter()
+                .any(|f| self.ty_has_inline_array(f.ty, seen)),
+            Ty::Enum(eid) => self.types.enums[eid.0 as usize].variants.iter()
+                .any(|v| v.fields.iter().any(|(_, t, _)| self.ty_has_inline_array(*t, seen))),
             _ => false,
         }
     }
 
-    pub(in super::super) fn trusted_pack_field(&self, arena: &Arena, val: ExprId, ft: TyId, sum: &SafetySummaries, sc: &SCtx, st: &State) -> bool {
+    pub(in super::super) fn trusted_pack_field(
+        &self, arena: &Arena, val: ExprId, ft: TyId, sum: &SafetySummaries, sc: &SCtx, st: &State,
+    ) -> bool {
         let ty = if ft != NO_TY { ft } else { self.expr_ty[val.0 as usize] };
         let inner = if ty == NO_TY { NO_TY } else { self.types.unwrap_opts(ty) };
         if inner == NO_TY || !self.types.is_slice_like(inner) || self.owner_view(val, ft)
@@ -430,11 +445,14 @@ impl Checker<'_> {
         }
         let (owners, arenas) = self.binding_owners(arena, val, ft, sum, sc, st);
         (!owners.is_empty() || !arenas.is_empty())
-            && owners.union(&arenas).all(|&v| (sc.is_own_param(v) && !self.ty_has_inline_array(sc.var_ty(v), &mut Vec::new()))
+            && owners.union(&arenas).all(|&v|
+                (sc.is_own_param(v) && !self.ty_has_inline_array(sc.var_ty(v), &mut Vec::new()))
                 || (v & SLICE_PARAM) != 0 || super::globals::is_global_owner(v))
     }
 
-    pub(in super::super) fn trusted_pack_direct_owner(&self, arena: &Arena, (id, fi): (ExprId, usize), f: &LitField, sum: &SafetySummaries, sc: &SCtx, st: &State) -> Option<VarId> {
+    pub(in super::super) fn trusted_pack_direct_owner(
+        &self, arena: &Arena, (id, fi): (ExprId, usize), f: &LitField, sum: &SafetySummaries, sc: &SCtx, st: &State,
+    ) -> Option<VarId> {
         if !sc.in_trust || !matches!(arena.get_expr(f.value).0, Expr::Ident(_)) { return None; }
         let Some(ExprRes::Local(n)) = self.expr_res.get(&f.value) else { return None };
         let v = sc.lookup(n)?;
@@ -447,7 +465,10 @@ impl Checker<'_> {
         Some(v)
     }
 
-    pub(in super::super) fn trusted_own_param_pack(&self, arena: &Arena, (id, ret_pos): (ExprId, bool), packed: &[VarId], sum: &SafetySummaries, sc: &SCtx, st: &State) -> bool {
+    pub(in super::super) fn trusted_own_param_pack(
+        &self, arena: &Arena, (id, ret_pos): (ExprId, bool), packed: &[VarId], sum: &SafetySummaries, sc: &SCtx,
+        st: &State,
+    ) -> bool {
         if !sc.in_trust || packed.is_empty() { return false; }
         let (owners, arenas) = self.binding_owners(arena, id, NO_TY, sum, sc, st);
         (!owners.is_empty() || !arenas.is_empty())
