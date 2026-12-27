@@ -125,7 +125,7 @@ pkg Parser.replace(ctx *ast.Ctx,lo,hi,loaded Counts,text str) bool uses alloc me
  prefix.files.extend_slice(ctx.files[..])
  for f in Counts.fields:
   query_cache.append_range(f.ptr(&prefix),f.ptr(ctx),0,f.get(lo))
- if !_parse(&prefix,file,mods[file],&targets): return false
+ if !_parse(&prefix,file,ctx.mods[file],&targets): return false
  for f in Counts.fields:
   if f.ptr(&prefix).len!=f.get(hi): return false
   for i in f.get(lo)..f.get(hi): (*f.ptr(ctx))[i]=(*f.ptr(&prefix))[i]
