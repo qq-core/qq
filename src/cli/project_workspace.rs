@@ -117,16 +117,19 @@ fn parse_members(text: &str) -> Result<Option<Vec<String>>, String> {
         };
         let raw = line[eq+1..].trim();
         let Ok((key, tail)) = component(&line[..eq]) else { continue };
-        let mut member_key = inside && key == "members";
-        if top && key == "workspace" {
+        let member_key = if inside {
+            if !tail.is_empty() { return Err("workspace_bad_table".into()); }
+            key == "members"
+        } else if top && key == "workspace" {
             if tail.is_empty() { return Err("workspace_bad_table".into()); }
             workspace = true;
             let (field, rest) = component(tail)?;
-            member_key = field == "members" && rest.is_empty();
-        }
+            if !rest.is_empty() { return Err("workspace_bad_table".into()); }
+            field == "members"
+        } else { false };
         let body = value(raw, &mut lines, "workspace_bad_members");
         if member_key {
-            if members.is_some() || (inside && !tail.is_empty()) { return Err("workspace_bad_members".into()); }
+            if members.is_some() { return Err("workspace_bad_members".into()); }
             members = Some(member_value(&body?)?);
         } else if body.is_err() && hinted() {
             return Err("bad_workspace_manifest".into());

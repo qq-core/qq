@@ -51,7 +51,8 @@ def check_workspace(qq, seed, case):
     def run(tool, cwd, *args, status=0):
         p = subprocess.run([str(tool), *map(str, args)], cwd=cwd, env=env,
                            text=True, capture_output=True, timeout=60)
-        assert p.returncode == status and not p.stderr, (tool, args, p.returncode, p.stdout, p.stderr)
+        if p.returncode != status or p.stderr:
+            raise AssertionError((tool, args, p.returncode, p.stdout, p.stderr))
         return json.loads(p.stdout)
 
     def check(tool, cwd, *roots, status=0, cache=False):
@@ -82,7 +83,9 @@ def check_workspace(qq, seed, case):
         doc.write_text(manifest, encoding="utf-8")
         for tool in tools:
             check(tool, outside, standalone)
-        assert run(qq, standalone.parent, "sync", "--locked", "--json")["ok"]
+        synced = run(qq, standalone.parent, "sync", "--locked", "--json")
+        if not synced["ok"]:
+            raise AssertionError(synced)
     for member, status in (("app", 0), ("sibling", 1)):
         name = r'"\u0077orkspace"."memb\u0065rs"'
         doc.write_text(literal + f'{name} = ["{member}"]\n', encoding="utf-8")
@@ -102,7 +105,29 @@ def check_workspace(qq, seed, case):
             errors = data["errors"]
             assert len(errors) == 1 and "bad_workspace_manifest" in errors[0]["msg"], errors
 
-    assert run(qq, ws, "sync", "--json")["ok"]
+    for workspace, prefix in (
+        ('workspace.members = ["app"]\n', "workspace."),
+        ('[workspace]\nmembers = ["app"]\n', ""),
+    ):
+        # A flat metadata key may contain a dot. A nested path defines another table.
+        for metadata, status in (
+            ('label = "blue"', 0),
+            (r'"label\u002ecolor" = "blue"', 0),
+            ('"label".color = "blue"', 1),
+        ):
+            doc.write_text(workspace + prefix + metadata + "\n", encoding="utf-8")
+            for tool in tools:
+                data = run(tool, outside, "check", "--json", "--no-cache", standalone, status=status)
+                errors = data.get("errors", ())
+                if status:
+                    if data["ok"] or len(errors) != 1 or "workspace_bad_table" not in errors[0]["msg"]:
+                        raise AssertionError((metadata, tool, data))
+                elif not data["ok"] or errors:
+                    raise AssertionError((metadata, tool, data))
+
+    synced = run(qq, ws, "sync", "--json")
+    if not synced["ok"]:
+        raise AssertionError(synced)
     lock = ws / "qq.lock"
     saved = (lock.read_bytes(), lock.stat().st_mtime_ns)
     for tool in tools:
