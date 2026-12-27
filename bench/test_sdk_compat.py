@@ -74,19 +74,19 @@ def check_library(compilers, work, settings):
     lock = client / "qq.lock"
     original_lock = lock.read_bytes()
     original = provider.read_text(encoding="utf-8")
-    original_apis = []
+    original_apis = {}
     for binary in compilers:
         _, coverage = check(binary, client, settings, main)
         assert coverage[provider][2] == 1, (binary, coverage)
         run(binary, client, settings, "run", "-t", "interp", main)
-        original_apis.append(signatures(binary, provider, settings))
+        original_apis[binary] = signatures(binary, provider, settings)
 
     # The public declaration stays byte-for-byte identical through the colon.
     header, separator, body = original.partition(":")
     assert separator and body.strip() == "primary", original
     provider.write_text(f"{header}: alternate\n", encoding="utf-8")
-    for binary, before in zip(compilers, original_apis, strict=True):
-        assert signatures(binary, provider, settings) == before, binary
+    for binary in compilers:
+        assert signatures(binary, provider, settings) == original_apis[binary], binary
         diagnostics, coverage = check(binary, client, settings, main, status=1)
         assert coverage[provider][2] == 1, (binary, coverage)
         row, = diagnostics
