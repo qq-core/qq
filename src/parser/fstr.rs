@@ -231,6 +231,8 @@ impl<'a> Parser<'a> {
                         while raw.get(end).is_some_and(|b| b & 0xc0 == 0x80) { end += 1; }
                         let msg = match raw[at] {
                             b'x' => "invalid \\xHH escape in f-string".into(),
+                            b'u' | b'U' => "Unsupported Unicode escape in f-string text. Use UTF-8 or \\xHH for bytes. \
+                                Double the backslash and any braces to keep the escape text.".into(),
                             b'\n' | b'\r' => "backslash followed by a line break in f-string".into(),
                             _ => {
                                 let spelling = std::str::from_utf8(&raw[at..end]).unwrap_or("?");

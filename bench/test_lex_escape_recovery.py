@@ -35,12 +35,16 @@ def fstr_escape(text, *scalars):
 HEX = r"invalid \xHH escape in f-string"
 UNICODE = (r"Unsupported Unicode escape. Use UTF-8 in strings or \xHH for bytes."
            " Double the backslash to keep the escape.")
+FSTR_UNICODE = (r"Unsupported Unicode escape in f-string text. Use UTF-8 or \xHH for bytes."
+                " Double the backslash and any braces to keep the escape text.")
 FSTR_BYTES = r'''main() uses alloc:
  got=f"\n\r\t\0\\\"\'\x00\xFf\x7b\x7D{{}}:{1:02x}"
  assert(got.as_str()=="\n\r\t\0\\\"\'\x00\xFF{}{}:01")
  nested=f"{f\"café{4}\\q\"}"
  assert(nested.as_str()=="café4\\q")
  assert("\\u0073"==r"\u0073" && "\\u0073"!="s")
+ literal=f"\\u{{1f41a}} {1}"
+ assert(literal.as_str()==r"\u{1f41a} 1")
 '''
 
 
@@ -68,6 +72,9 @@ raw_value() str: r"\é"''', []),
     "fstr_hex_recovery": diagnostic(r'value(n uint): _=f"@\xG0@\x0G@\x{n}@\q"', "E003",
                                    HEX, HEX, HEX, r"unknown escape '\q' in f-string"),
     "fstr_line_break": diagnostic('value(): _=f"@\\\n"', "E003", "backslash followed by a line break in f-string"),
+    "fstr_unicode": diagnostic(r'value(): _=f"@\u0073ervice {1}"', "E003", FSTR_UNICODE),
+    "fstr_braced_unicode": diagnostic(r'value(): _=f"@\u{0061}"', "E003", FSTR_UNICODE),
+    "fstr_nested_unicode": diagnostic(r'value(): _=f"{f\"café@\U00000073\"}"', "E003", FSTR_UNICODE),
     "fstr_multiline": fstr_escape('value(n uint): _=f"café{\n n\n }界@\\q{n}"', "q"),
     "fstr_nested": fstr_escape(r'value(n uint): _=f"é@\q{f\"{(\"界\").len}@\🐚\"}@\q"', "q", "🐚", "q"),
     "raw_hash": diagnostic('value() str: r@#"{"key":1}"#', "E006", RAW_HASH),

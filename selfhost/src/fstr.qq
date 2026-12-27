@@ -145,6 +145,7 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
     spelling=raw[esc..end]
     msg=""
     if c=='x': msg="invalid \\xHH escape in f-string"
+    elif c in 'u','U': msg="Unsupported Unicode escape in f-string text. Use UTF-8 or \\xHH for bytes. Double the backslash and any braces to keep the escape text."
     elif c in '\n','\r': msg="backslash followed by a line break in f-string"
     else: msg=pool.join3(&ctx.sp,"unknown escape '\\",spelling,"' in f-string")
     off=i+fstr_source.before(inherited[..],i)
