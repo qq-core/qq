@@ -35,8 +35,53 @@ main() uses io:
   visible()
 `
 
+function goLiteralBytes(read, preview) {
+  const input = String.raw`first() byte:
+ for value in (
+  // π🌲 before the literal
+  "\xff\x80"
+ ):
+  return value
+ 0
+sum() uint:
+ total uint=0
+ for position,value in "π🌲"[1..3]:
+  total+=position+(value as uint)
+ total
+shadow(byte uint) uint:
+ for _,value in "π🌲": return byte+(value as uint)
+ 0
+ordinary(values []byte) byte:
+ for value in values: return value
+ 0
+`
+  const row = (text, offset) => text.slice(0, offset).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = input.replaceAll('\n', eol)
+    const result = read(source, 3)
+    const { sites, ...view } = result
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(view, preview(source, 3))
+    assert.deepEqual(result, read(source, 3))
+    for (const shape of ['for _, value := range []byte(', 'range []byte("π🌲"[1:3])',
+      'position := uint(position)', 'range []uint8("π🌲")', 'for _, value := range values']) {
+      assert.ok(view.text.includes(shape), view.text)
+    }
+    const synthetic = view.text.indexOf('position := uint(position)')
+    const key = source.indexOf('position,value')
+    assert.equal(view.lines[row(view.text, synthetic) - 1], row(source, key), view.text)
+    assert.ok(!sites.some(site => site.at >= synthetic && site.at < synthetic + 'position := uint(position)'.length))
+    for (const [offset, spelling] of [[key, 'position'], [key + 'position,'.length, 'value'],
+      [source.indexOf('for value') + 4, 'value'], [source.indexOf('"\\xff\\x80"'), '"\\xff\\x80"']]) {
+      const links = sites.filter(site => site.start === offset)
+      assert.deepEqual(links.map(site => site.sourceValue ?? site.value), [spelling], view.text)
+      assert.equal(view.lines[row(view.text, links[0].at) - 1], row(source, offset), view.text)
+    }
+  }
+}
+
 module.exports = function checkLoopHelper(read, preview, style) {
-  if (style === 3) return
+  if (style === 3) return goLiteralBytes(read, preview)
   const result = read(source, style)
   const { sites, ...view } = result
   assert.ok(!view.paused && !view.mixed, view.text)

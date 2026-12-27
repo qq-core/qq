@@ -274,6 +274,19 @@ _helper(use v *View,s Stmt,name str) uses alloc:
   v.put("qq.")
  v.put(name);v.put("(")
 
+_literal_text(ctx const *Ctx,id uint) bool:
+ e=ctx.exprs[id]
+ e.kind==EK_STR||e.kind==EK_SLICE&&ctx.exprs[e.a].kind==EK_STR
+
+_go_builtin(use v *View,name str) bool:
+ v.available(name,true)&&!view_names.type_parameter(v,name)
+
+_go_byte_source(use v *View,id uint) uses alloc:
+ if _go_builtin(v,"byte"): v.put("[]byte(")
+ elif _go_builtin(v,"uint8"): v.put("[]uint8(")
+ else {raw=true;return}
+ _bound_row(v,id);v.expr(id);v.put(")")
+
 render(use v *View,s Stmt) uses alloc:
  with tree
  saved=replacement
@@ -320,6 +333,9 @@ render(use v *View,s Stmt) uses alloc:
  map_loop=kind in _MAP,_MAP_ITER
  // Both forms borrow the same map for iteration.
  source=if kind==_MAP&&exprs[s.a].kind==EK_ADDROF: exprs[s.a].a else: s.a
+ go_bytes=lang==GO&&!range&&!structural&&_literal_text(tree,source)
+ go_index=go_bytes&&s.flag&&s.s2!="_"
+ if go_index&&(s.s=="uint"||s.s2=="uint"||!_go_builtin(v,"uint")) {raw=true;replacement=saved;return}
  if !map_loop: v.put(if lang==JS: "for (" else: "for ")
  if map_loop:
   _map_header(v,s,source,kind==_MAP)
@@ -364,7 +380,10 @@ render(use v *View,s Stmt) uses alloc:
  elif lang==GO:
   if s.flag||!structural {v.put(if s.flag: s.s2 else: "_");v.put(", ")}
   v.put(s.s);v.put(if s.s=="_"&&(!s.flag||s.s2=="_"): " = range " else: " := range ")
-  if exprs[source].kind==EK_STRUCT {v.put("(");v.expr(source);v.put(")")}
+  if go_bytes:
+   _go_byte_source(v,source)
+   if raw {replacement=saved;return}
+  elif exprs[source].kind==EK_STRUCT {v.put("(");v.expr(source);v.put(")")}
   elif exprs[source].kind==EK_ARRAY:
    array=exprs[source]
    view_lit.array(v,array,inferred_element=view_array.iteration_element(v,array))
@@ -380,10 +399,15 @@ render(use v *View,s Stmt) uses alloc:
  if !map_loop:
   if lang==JS: v.put(")")
   v.begin()
+ if go_index:
+  // Go's range index is int. Keep the qq index unsigned inside the loop.
+  v.line(seen);view_scope.synthetic(v,s.s2);v.put(" := uint(")
+  view_scope.synthetic(v,s.s2);v.put(")")
  mark=names.len
  item_ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: _element_type(tree,view_names.expr_type(v,source)) else: NO
  names.push(Binding{name=s.s ty=item_ty tuple_pair=map_loop&&!s.flag})
- names.push(Binding{name=s.s2 ty=if lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO})
+ index_ty=if go_index||lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO
+ names.push(Binding{name=s.s2 ty=index_ty})
  if guard_exit!=NO:
   v.before(exprs[guard].line)
   v.line(seen)
