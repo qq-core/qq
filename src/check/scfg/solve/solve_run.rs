@@ -156,6 +156,11 @@ fn local_temps(c: &Checked, cfg: &Scfg, base: usize) -> Vec<u32> {
         mark(op.dst, pointer && !named);
         mark(op.src, false);
         mark(op.place, false);
+        // A joined cursor can read an address evaluated inside one expression arm.
+        if op.kind == SC_CALL && op.subkind == 3 && op.src < op.dst && (op.dst as usize) < cfg.places.len()
+            && op.dst - op.src > 1 && expr_ty(c, op.origin_expr).and_then(|ty| c.vec_buf_elem(ty)).is_some() {
+            for pid in op.src + 1..op.dst { mark(pid, true); }
+        }
         if op.kind == SC_BORROW && cfg.blocks.len() > 1
             && let Some((Expr::AddrOf(inner), _)) = c.program.arena.exprs.get(op.origin_expr as usize)
             && let Some((source, _)) = projection::indexed_source(c, cfg, i, *inner) {

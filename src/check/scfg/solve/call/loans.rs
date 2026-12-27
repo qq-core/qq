@@ -82,10 +82,26 @@ fn iterator_sources(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u6
     let mut sources = vec![u64::MAX; (op.dst - op.src) as usize];
     sources[0] = place_key(cfg, op.src);
     for step in ops.iter().rev() {
-        if step.kind != SC_COPY || step.src == SC_NO || !(op.src..op.dst).contains(&step.dst) { continue; }
+        if !matches!(step.kind, SC_COPY | SC_BORROW | SC_ASSIGN) || step.src == SC_NO || !(op.src..op.dst).contains(&step.dst) { continue; }
         let wanted = sources[(step.dst - op.src) as usize];
         if wanted == u64::MAX || !live[step.block as usize] { continue; }
         let key = place_key(cfg, step.dst);
+        if step.kind != SC_COPY {
+            let Some((expr, _)) = c.program.arena.exprs.get(step.origin_expr as usize) else { continue };
+            if !matches!((step.kind, expr), (_, Expr::Cast { .. }) | (SC_BORROW, Expr::AddrOf(_))) { continue; }
+        }
+        // A pointer expression captures its address before the alternatives merge.
+        if expr_ty(c, step.origin_expr).is_some_and(|ty| matches!(c.types.get(ty), Ty::Ptr { .. })) {
+            let mut found = false;
+            for j in 0..st.deps.len() {
+                let d = st.deps[j];
+                if d.place != key || !d.address || !d.physical() { continue; }
+                let Some(target) = copy_dep_place(wanted, d.target, key) else { continue };
+                let _ = add_dep(st, Dep { place: dst, target, origin: op.span, ..Dep::default() });
+                found = true;
+            }
+            if found { continue; }
+        }
         let mut base = place_key(cfg, step.src);
         if let Some(ExprRes::FieldAccess(_, field)) = c.expr_res.get(&ExprId(step.origin_expr)) {
             base = compose_field(base, *field as u64);

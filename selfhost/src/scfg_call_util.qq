@@ -42,6 +42,14 @@ pkg direct_vector_field(sm *Sema, key, ty uint) bool:
  if key_root_kind(key)!=SC_ROOT_PARAM || field==0 || field>31 || (key & (1<<52))!=0: return false
  ty<sm.tys.len && sm.tys[ty].kind==K_STRUCT && sm.vec_buf_elem(ty)!=NO && sm.structs[sm.tys[ty].a].name!="Buf"
 
+// A scalar vector field is the whole mutation target, including through a saved pointer.
+pkg inline_vector_field(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,key,ty uint) bool uses alloc:
+ field=key_field_tag(key)
+ if st.saturated||key_root_kind(key)!=SC_ROOT_LOCAL||field==0||field>31||(key & (1<<52))!=0: return false
+ if ty>=sm.tys.len||sm.is_ptr(ty)||!is_scalar_ty(sm,sm.vec_buf_elem(ty))||slot_base(&st.deps,key)!=NO: return false
+ use keys=vec.new<uint>();definite=false
+ scfg_assign.selection(sm,cfg,&st.deps,pid,&keys,&definite)==1&&keys[0]==key_root_only(key)
+
 pkg vector_receiver(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, recv,vo uint) uint uses alloc:
  if recv>=sm.einfo.len: return NO
  ty=sm.einfo[recv].ty; if ty>=sm.tys.len: return NO

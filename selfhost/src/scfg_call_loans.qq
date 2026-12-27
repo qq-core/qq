@@ -267,10 +267,23 @@ pkg iterator_sources(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,dst uint) 
  sources[0]=place_key(cfg,op.src)
  while i>0:
   i--;step=cfg.ops[i]
-  if step.kind!=SC_COPY||step.src==NO||step.dst<op.src||step.dst>=op.dst: continue
+  if !(step.kind in SC_COPY,SC_BORROW,SC_ASSIGN)||step.src==NO||step.dst<op.src||step.dst>=op.dst: continue
   wanted=sources[step.dst-op.src]
   if wanted==NO||live[step.block]==0: continue
   key=place_key(cfg,step.dst)
+  if step.kind!=SC_COPY:
+   if step.origin_expr>=sm.ctx.exprs.len: continue
+   expr=sm.ctx.exprs[step.origin_expr].kind
+   if expr!=EK_CAST&&!(step.kind==SC_BORROW&&expr==EK_ADDROF): continue
+  // A pointer expression captures its address before the alternatives merge.
+  if step.origin_expr<sm.einfo.len&&sm.einfo[step.origin_expr].ty<sm.tys.len&&sm.is_ptr(sm.einfo[step.origin_expr].ty):
+   found=false
+   for j..st.deps.len:
+    d=st.deps[j]
+    if d.place!=key||(d.flags & 1)==0||!dep_physical(d): continue
+    owner=copy_dep_place(wanted,d.target,key)
+    if owner!=NO {_=st.add_dep(dst,owner,0,op.span,0);found=true}
+   if found: continue
   base=place_key(cfg,step.src)
   if step.origin_expr<sm.einfo.len&&sm.einfo[step.origin_expr].rk==RK_FIELD: base=compose_field_key(base,sm.einfo[step.origin_expr].r2)
   target=copy_dep_place(wanted,base,key)

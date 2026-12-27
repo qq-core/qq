@@ -25,7 +25,13 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
     if !pointer && !owner_slice && !closes { return; }
     let vector = !closes && expr_ty(c, eid).is_some_and(|ty| receiver::direct_vector_field(c, pk, ty));
     let strings = !closes && eid != SC_NO && reach::string_array(c, ek, ExprId(eid));
-    let mut frontier = if pk == rk { vec![pk] } else { vec![pk, rk] };
+    // A scalar vector field is the whole mutation target, including through a saved pointer.
+    let inline_field = !closes && !st.saturated && ek == pk && root_kind(rk) == SC_ROOT_LOCAL
+        && (1..=31).contains(&field_tag(pk)) && pk & (1 << 52) == 0
+        && expr_ty(c, eid).and_then(|ty| c.vec_buf_elem(ty)).is_some_and(|(_, ptr, elem)| !ptr && is_scalar_ty(c, elem))
+        && receiver::slot_base(&st.deps, pk).is_none()
+        && assign::selection(c, cfg, &st.deps, pid, false, false).is_some_and(|(keys, first, _)| first == 1 && keys[0] == rk);
+    let mut frontier = if pk == rk || inline_field { vec![pk] } else { vec![pk, rk] };
     let initial = frontier.len();
     let mut index = 0;
     while index < frontier.len() {

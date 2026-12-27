@@ -14,6 +14,33 @@ from safety_cfg_parity import ROOT, compare, run
 ITEM = """struct Item: n uint
 Item.close(): _=n
 """
+JOINED_POINTERS = """import std/str
+f(c bool) uses alloc:
+ a=str.buf_new()
+ b=str.buf_new()
+ p=&a
+ for _ in (if c: *p else: b): a.push("x")
+
+struct Pair: left,right str.Buf
+fields(c bool) uses alloc:
+ a=Pair{str.buf_new(),str.buf_new()}
+ b=str.buf_new()
+ p=&a
+ for _ in (if c: p.left else: b): p.right.push("x")
+ for _ in (if c: (*p).left else: b): a.left.push("x")
+
+rebind(c bool) uses alloc:
+ a=str.buf_new()
+ b=str.buf_new()
+ p=&a
+ for _ in (if c: *p else: b): p=&b
+
+arm(c bool) uses alloc:
+ a=str.buf_new()
+ b=str.buf_new()
+ p=&a
+ for _ in (if c { p=&b; *p } else: b): a.push("x")
+"""
 MESSAGE = ("cannot move owning element out of iterator in 'for' "
            "(use '.iter_ref()' to borrow, '.into_iter()' to consume, or index with '&')")
 VIEW_MESSAGE = "use of view invalidated by owner mutation"
@@ -23,6 +50,10 @@ ITERATION_SITES = {
     **{"iteration_choice_" + name: [((13, 2), (13, 2), (13, col), True)] for name, col in (
         ("fields", 42), ("match", 56), ("projected", 38), ("fallback", 38), ("optional", 36), ("mixed", 47),
     )},
+    "joined_pointers": [
+        ((6, 2), (6, 2), (6, 31), True),
+        ((14, 2), (14, 2), (14, 38), True),
+    ],
     "slice_iter_table": [((1, 17), (1, 26), (1, 29), True)],
     "w127_iter_continue": [((6, 2), (6, 2), (6, 22), True)],
     "iteration_reserve_backing": [
@@ -103,11 +134,12 @@ def cases():
     yield from tuple_reentry()
     for name, source, sites in by_value():
         yield name, source, [("E123", line, col, MESSAGE) for line, col in sites]
-    fixtures = {c.name: c for c in build_cases()}
+    fixtures = {c.name: c.code for c in build_cases()}
+    fixtures["joined_pointers"] = JOINED_POINTERS
     for name in ("iteration_indexed_owner", "iteration_choice_siblings"):
-        yield name, fixtures[name].code, []
+        yield name, fixtures[name], []
     for name, sites in ITERATION_SITES.items():
-        source = fixtures[name].code
+        source = fixtures[name]
         if name == "iteration_choice_fields":
             source += ' for _ in (if false: a.left else: a.right): a.left.push("x")\n'
         yield name, source, [("E130", *primary, VIEW_MESSAGE) for primary, _, _, _ in sites]

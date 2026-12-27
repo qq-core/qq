@@ -57,7 +57,8 @@ _apply_slot_effect(sm *Sema, cfg const *Scfg, st *ScfgState, pid, arg_eid uint, 
   elif do_mut && !direct_ptr: st.invalidate_deps_on(pk, sp, inc_ar)
  if !is_ptr && !owner_slice && !do_close: return
  vector=!do_close && arg_eid<sm.einfo.len && direct_vector_field(sm,pk,sm.einfo[arg_eid].ty)
- use frontier=vec.new<uint>(); frontier.push(pk); if rk!=pk: frontier.push(rk)
+ inline_field=!do_close&&epk==pk&&arg_eid<sm.einfo.len&&inline_vector_field(sm,cfg,st,pid,pk,sm.einfo[arg_eid].ty)
+ use frontier=vec.new<uint>();frontier.push(pk);if rk!=pk&&!inline_field: frontier.push(rk)
  initial=frontier.len; fi=0
  while fi<frontier.len:
   if do_close && direct_ptr && !iface_ptr && fi>=initial: break
