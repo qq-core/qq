@@ -1,0 +1,26 @@
+import std/fs
+import std/kv
+
+_read(d const *kv.Db,k str) ?str: d.get(k)
+
+test "database lookup borrows values through a const handle":
+ temp=fs.temp_dir_new("qq_kv_borrow_")?
+ defer: _=fs.remove_all(temp.as_str())
+ wal=f"{temp}/values.wal"
+ database=kv.open(wal.as_str())?
+ assert(_read(&database,"missing")==none)
+ database.put("empty","")?
+ database.put("binary","a\x00\xffb")?
+ database.put("text","two words")?
+ first=_read(&database,"binary") ?? "missing"
+ second=_read(&database,"text") ?? "missing"
+ assert(first=="a\x00\xffb"&&second=="two words")
+ assert((_read(&database,"empty") ?? "missing")=="")
+ assert(_read(&database,"missing")==none)
+ database.put("text","after overwrite")?
+ third=_read(&database,"text") ?? "missing"
+ assert(third=="after overwrite")
+ database.close()
+ reopened=kv.open(wal.as_str())?
+ assert((_read(&reopened,"binary") ?? "missing")=="a\x00\xffb")
+ reopened.close()

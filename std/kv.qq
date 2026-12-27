@@ -367,7 +367,7 @@ Db._append()!KvErr uses io:
 /// Returns the borrowed value for `k`, or `none` if absent (O(1), zero allocation).
 Db.get(k str) ?str:
  si = _find_slot(k, _hash_key(k))?
- if si < slots.len: (&slots[si]).val.as_str() else: none
+ if si < slots.len: slots[si].val.as_str() else: none
 
 /// Returns `true` iff `k` is present in the database (O(1), zero allocation).
 Db.has(k str) bool: _find_slot(k, _hash_key(k)) != none
