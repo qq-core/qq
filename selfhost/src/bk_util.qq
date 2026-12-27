@@ -388,5 +388,7 @@ pkg is_trap_free(sm *Sema, id uint) bool:
  ex = sm.ctx.exprs[id]; k = ex.kind
  if k in EK_INT,EK_CHAR,EK_BOOL,EK_FLOAT: return true
  if k == EK_IDENT { rk = sm.einfo[id].rk; return rk in RK_LOCAL,RK_SELF,RK_GLOBAL,RK_CONST || (rk == RK_ENUM_VAL && !sm.enums[sm.einfo[id].r1].is_tagged) }
+ if k==EK_FIELD&&sm.einfo[id].rk==RK_FIELD&&sm.einfo[id].r3==0:
+  return drop_temp.field_pending(sm,ex.a).1==NO&&is_trap_free(sm,ex.a)
  if k == EK_UNARY || (k == EK_CAST && is_scalar(sm, sm.einfo[id].ty)): return is_trap_free(sm, ex.b)
  k == EK_BINARY && ex.a != BO_DIV && ex.a != BO_REM && ex.a != BO_LAND && ex.a != BO_LOR && !sm.is_str_like(sm.einfo[ex.b].ty) && is_trap_free(sm, ex.b) && is_trap_free(sm, ex.c)

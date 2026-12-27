@@ -34,7 +34,34 @@ read(s str,i uint) uint uses panic:
  if i==11: return helper.check(i)
  s[i] as uint
 main() uses io panic:
- print_u(read("ok",args_len()))
+ n=args_len()
+ if n>12:
+  indices=[1,1]
+  i=if n<17: 9 else: 1
+  d=if n<17: 0 else: 3
+  match (n-13)&3:
+   0: print_u(put_int(indices[..],i,d))
+   1: print_u(add_int(indices[..],i,d))
+   2: print_f(put_float(indices[..],i,d))
+   _: print_f(add_float(indices[..],i,d))
+  return
+ print_u(read("ok",n))
+put_int(indices const []uint,i,d uint) uint:
+ a=[18,5]
+ a[indices[i]&1]=21/d
+ a[1]
+add_int(indices const []uint,i,d uint) uint:
+ a=[18,5]
+ a[indices[i]&1]+=21/d
+ a[1]
+put_float(indices const []uint,i,d uint) f64:
+ a=[2.5,1.5]
+ a[indices[i]&1]=(21/d) as f64
+ a[1]
+add_float(indices const []uint,i,d uint) f64:
+ a=[2.5,1.5]
+ a[indices[i]&1]+=(21/d) as f64
+ a[1]
 """
 # A large line number in a second file exercises both independent offset widths.
 HELPER = "\n" * 65534 + """read(s str,i uint) uint:
@@ -54,6 +81,11 @@ FAILURES = (
     (2, "req", "helper.qq:65537"),
     (3, "ens", "helper.qq:65537"),
     (5, "bounds", "main.qq:17"),
+    # The mask proves the outer index fits. The inner index must still run first.
+    (5, "bounds", "main.qq:33"),
+    (5, "bounds", "main.qq:37"),
+    (5, "bounds", "main.qq:41"),
+    (5, "bounds", "main.qq:45"),
 )
 
 
@@ -70,6 +102,9 @@ def exercise(exe, runner, stripped, c11):
         if stripped:
             expected = f"qq trap 0x{code:x}\n" if c11 else f"qq trap 0x{code:02x}\n"
         assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected.encode()), (expected, result)
+    for n, expected in enumerate((b"7\n", b"12\n", b"7\n", b"8.5\n"), len(FAILURES) + 1):
+        ok = run(*runner, exe, *(["x"] * n))
+        assert (ok.stdout, ok.stderr) == (expected, b""), ok
 
 
 def check_target(qq, src, target, compilers):

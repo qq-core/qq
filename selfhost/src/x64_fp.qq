@@ -284,7 +284,8 @@ try_fp_idx_store(g *XGen, st Stmt, tt uint) bool uses alloc mem:
  if st.b != AO_SET && _fp_sse_op(ao_to_bo(st.b)) == 0: return false
  ie = g.sm.ctx.exprs[idx_e]
  is_pp = ie.kind == EK_BINARY && ie.a == BO_ADD && pinned_read(g, ie.b) != 0 && pinned_read(g, ie.c) != 0
- if sp.ir == RAX && !is_pp && !_is_int_only(g.sm, idx_e): return false
+ // An index can trap while computing an otherwise in-range result.
+ if sp.ir==RAX&&!is_pp&&(!_is_int_only(g.sm,idx_e)||!bk_util.is_trap_free(g.sm,idx_e)): return false
  if sp.seq != 0:
   if sp.ir == RAX: return false
   x64_opt.emit_seq_chk(g, sp, sp.ir)

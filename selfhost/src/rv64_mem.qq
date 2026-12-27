@@ -176,8 +176,11 @@ pkg lval_addr(g *RGen,id uint) (bool,bool):
  sm=g.sm;e=sm.ctx.exprs[id];ty=sm.einfo[id].ty
  if !_has_base(sm,id)||!is_call_free(sm,e.a)||has_blk_expr(sm,e.a): return (false,false)
  if sm.is_float(ty)&&!can_fp_tree(g,id,ty,0): return (false,false)
- if e.kind==EK_FIELD: return (true,true)
+ direct_base=sm.ctx.exprs[e.a].kind==EK_IDENT&&bk_ret_place.is_stable(sm,e.a)
+ base_free=direct_base||bk_util.is_trap_free(sm,e.a)
+ if e.kind==EK_FIELD: return (true,base_free)
  if !is_call_free(sm,e.b)||has_blk_expr(sm,e.b): return (false,false)
+ if !base_free||!bk_util.is_trap_free(sm,e.b): return (true,false)
  bt=sm.einfo[e.a].ty;t=sm.tys[bt]
  if t.kind==K_PTR&&sm.vec_buf_elem(bt)==NO: return (true,true)
  (true,t.kind==K_ARRAY&&(g.unchecked||is_elid(g,id)||bk_util.idx_const_ok(sm,e.b,t.b)))
