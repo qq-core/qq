@@ -1,6 +1,7 @@
 /// Deterministic replay smoke gate and shadow Safety CFG solver runner.
 import scfg_inputs; import ast.*; import tys.*; import scfg_lower.*; import scfg_ir.*; import scfg_state.*; import scfg_solve.*; import scfg_sum_util.*; import scfg_sum.*; import scfg_sum_close.*
 import scfg_close_effects; import scfg_captured_close; import scfg_global; import sigs; import pool; import source_path; import std/vec; import std/str; import std/os; import std/io
+import scfg_send_diagnostic
 
 SHADOW_FINDING_LIMIT = 1024
 
@@ -20,6 +21,9 @@ ScfgShadowReport.close() uses alloc:
 // Resolve names from the typed place. A closure can capture several roots at one site.
 pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  k=d.kind
+ if k==SC_DIAG_NON_SEND:
+  msg=scfg_send_diagnostic.message(sm,cfg,d)
+  return if msg.len==0: diag_msg(k) else: msg
  if k==SC_DIAG_BORROW_CLEANUP:
   for op in cfg.ops:
    if op.kind==SC_COPY && op.src==op.place && place_key(cfg,op.src)==d.place && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].rk==RK_LOCAL:

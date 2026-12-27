@@ -36,13 +36,19 @@ impl Owned {
     }
 }
 
+pub(super) fn diagnostic_type(types: &TypeArena, ty: TyId) -> String {
+    if matches!(*types.get(ty), Ty::Struct(s) if types.owned_invoke(s).is_some() && types.erased_signature(ty).is_none()) {
+        "owned closure".into()
+    } else { types.display(ty) }
+}
+
 impl Checker<'_> {
     pub(super) fn is_owned_closure(&self, ty: TyId) -> bool {
         matches!(*self.types.get(ty), Ty::Struct(s) if self.types.owned_invoke(s).is_some() || self.types.erased_signature(ty).is_some())
     }
 
     pub(super) fn diagnostic_type(&self, ty: TyId) -> String {
-        if self.is_owned_closure(ty) && self.types.erased_signature(ty).is_none() { "owned closure".into() } else { self.types.display(ty) }
+        diagnostic_type(&self.types, ty)
     }
 
     pub(super) fn is_owned_invoke(&self, fid: FnId) -> bool {

@@ -15,6 +15,7 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
             }
         }
     }
+    if d.kind == DIAG_NON_SEND { return send_field_message(c, cfg, d); }
     if d.kind == DIAG_VIEW_MUT && root_kind(d.place) == SC_ROOT_GLOBAL {
         let global = &c.globals.get((d.place & 0x00ff_ffff) as usize)?.name;
         for op in &cfg.ops {
@@ -75,6 +76,34 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
         }
     }
     None
+}
+
+fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
+    use crate::check::{owned::diagnostic_type, safety::thread::append_send_field, safety_util::std_short_name};
+
+    let span = d.primary;
+    if d.place != 0 || !span.has_end || span.end <= span.start { return None; }
+    let mut checks = cfg.ops.iter().filter(|o| o.kind == SC_CHECK_SEND && o.subkind == 1 && o.span == span);
+    let check = checks.next()?;
+    if checks.next().is_some() || check.aux != check.origin_expr { return None; }
+    let (Expr::Call { callee, .. }, _) = c.program.arena.exprs.get(check.aux as usize)? else { return None };
+    let ExprRes::Fn(fid) = c.expr_res.get(callee)? else { return None };
+    let f = c.fns.get(fid.0 as usize)?;
+    let modules = &c.program.modules;
+    let (prefix, suffix) = match (std_short_name(modules, f.module)?, f.name.split('$').next()?) {
+        ("par", "go_void") => ("'par.go_void' requires a Send type argument, got '", "'"),
+        ("sync", "chan") => ("'Chan<", ">' requires a Send element type"),
+        _ => return None,
+    };
+    // A materialized default can originate in a different module than its caller.
+    if modules.iter().find(|m| m.file.0 == span.file)?.is_std { return None; }
+    // With one substitution these rules check structural Send before any other requirement.
+    let substs = c.thread_substs.get(fid)?;
+    if substs.len() != 1 { return None; }
+    let &ty = substs.values().next()?;
+    if ty == c.types.error || ty.0 == SC_NO { return None; }
+    let mut msg = format!("{prefix}{}{suffix}", diagnostic_type(&c.types, ty));
+    append_send_field(&c.types, modules, ty, &mut msg).then_some(msg)
 }
 
 // Lowering numbers generated values consecutively above the AST expression IDs.

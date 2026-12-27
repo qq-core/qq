@@ -1,5 +1,6 @@
 //! E134 at SDK boundaries. Send also informs cleanup and does not imply shared access.
 mod shared;
+pub(in crate::check) use shared::append_send_field;
 
 use super::*;
 

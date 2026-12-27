@@ -72,10 +72,7 @@ impl Checker<'_> {
     }
 
     fn thread_source_field(&self, ty: TyId) -> bool {
-        let Some((sid, false)) = self.types.source_record(ty) else { return false };
-        let s = &self.types.structs[sid.0 as usize];
-        let mi = s.generic_origin.as_ref().map_or(s.module, |(mi, _, _)| *mi);
-        self.mod_meta().get(mi).is_some_and(|m| !m.is_std) && !s.name.starts_with("__tup$")
+        source_field_record(&self.types, self.mod_meta(), ty).is_some()
     }
 
     // An ordinary value can contain a Shared even under another transfer handle.
@@ -141,31 +138,44 @@ impl Checker<'_> {
         }
     }
 
-    fn send_field_path<'a>(&'a self, ty: TyId, seen: &mut Vec<TyId>, fields: &mut Vec<&'a str>) -> Option<TyId> {
-        if ty == NO_TY { return None; }
-        if let Ty::Struct(sid) = *self.types.get(ty) && self.thread_source_field(ty) {
-            if seen.contains(&ty) { return None; }
-            seen.push(ty);
-            return self.types.structs[sid.0 as usize].fields.iter().find_map(|field| {
-                let leaf = self.send_field_path(field.ty, seen, fields)?;
-                fields.push(&field.name);
-                Some(leaf)
-            });
-        }
-        (!is_send_ty(&self.types, self.mod_meta(), ty, seen)).then_some(ty)
-    }
-
     pub(super) fn append_send_field(&self, ty: TyId, msg: &mut String) {
-        if !self.thread_source_field(ty) { return; }
-        let mut fields = Vec::new();
-        let Some(leaf) = self.send_field_path(ty, &mut Vec::new(), &mut fields) else { return };
-        msg.push_str(". Field '");
-        for (i, field) in fields.into_iter().rev().enumerate() {
-            if i > 0 { msg.push('.'); }
-            msg.push_str(field);
-        }
-        msg.push_str("' has type '");
-        msg.push_str(&self.diagnostic_type(leaf));
-        msg.push_str("'.");
+        append_send_field(&self.types, self.mod_meta(), ty, msg);
     }
+}
+
+fn source_field_record(types: &TypeArena, modules: ModMeta<'_>, ty: TyId) -> Option<StructId> {
+    let (sid, false) = types.source_record(ty)? else { return None };
+    let s = &types.structs[sid.0 as usize];
+    let mi = s.generic_origin.as_ref().map_or(s.module, |(mi, _, _)| *mi);
+    (modules.get(mi).is_some_and(|m| !m.is_std) && !s.name.starts_with("__tup$")).then_some(sid)
+}
+
+fn send_field_path<'a>(types: &'a TypeArena, modules: ModMeta<'_>, ty: TyId,
+    seen: &mut Vec<TyId>, fields: &mut Vec<&'a str>) -> Option<TyId> {
+    if ty == NO_TY { return None; }
+    if let Some(sid) = source_field_record(types, modules, ty) {
+        if seen.contains(&ty) { return None; }
+        seen.push(ty);
+        return types.structs[sid.0 as usize].fields.iter().find_map(|field| {
+            let leaf = send_field_path(types, modules, field.ty, seen, fields)?;
+            fields.push(&field.name);
+            Some(leaf)
+        });
+    }
+    (!is_send_ty(types, modules, ty, seen)).then_some(ty)
+}
+
+pub(in crate::check) fn append_send_field(types: &TypeArena, modules: ModMeta<'_>, ty: TyId, msg: &mut String) -> bool {
+    if source_field_record(types, modules, ty).is_none() { return false; }
+    let mut fields = Vec::new();
+    let Some(leaf) = send_field_path(types, modules, ty, &mut Vec::new(), &mut fields) else { return false };
+    msg.push_str(". Field '");
+    for (i, field) in fields.into_iter().rev().enumerate() {
+        if i > 0 { msg.push('.'); }
+        msg.push_str(field);
+    }
+    msg.push_str("' has type '");
+    msg.push_str(&crate::check::owned::diagnostic_type(types, leaf));
+    msg.push_str("'.");
+    true
 }

@@ -1,0 +1,31 @@
+/// Attribute a structural Send failure to a field at a written SDK call.
+import ast.*; import tys.*; import scfg_ir.*; import scfg_solve.*
+import safety_thread; import safety_util; import std/str
+
+pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
+ span=d.primary
+ if d.place!=0 || !span.has_end || span.end<=span.start || span.file>=sm.ctx.files.len: return ""
+ if span.file<sm.ctx.mods.len && sm.ctx.mods[span.file].file==span.file:
+  mod=sm.ctx.mods[span.file]
+  if mod.is_std || mod.sdk_fallback: return ""
+ eid=NO
+ for op in cfg.ops:
+  if op.kind!=SC_CHECK_SEND || op.subkind!=1 || op.span!=span: continue
+  if eid!=NO || op.aux==NO || op.aux!=op.origin_expr: return ""
+  eid=op.aux
+ if eid>=sm.ctx.exprs.len: return ""
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL || ex.a>=sm.einfo.len: return ""
+ callee=sm.einfo[ex.a]
+ if callee.rk!=RK_FN || callee.r1>=sm.fns.len: return ""
+ f=sm.fns[callee.r1]
+ // With one substitution these rules check structural Send before any other requirement.
+ if f.sub_n!=1: return ""
+ ty=sm.substs[f.sub_s].ty
+ if ty==NO || ty==T_ERR: return ""
+ module=safety_util.std_short_name(sm.ctx,f.module)
+ name=f.name
+ if p=str.index_of_byte(name,'$'): name=name[..p]
+ if module=="par" && name=="go_void": return safety_thread.send_field_message(sm,ty,"'par.go_void' requires a Send type argument, got '","'")
+ if module=="sync" && name=="chan": return safety_thread.send_field_message(sm,ty,"'Chan<",">' requires a Send element type")
+ ""

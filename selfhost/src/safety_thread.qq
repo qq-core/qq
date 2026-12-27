@@ -154,25 +154,25 @@ _send_field_path(sm *Sema, ty uint, seen, fields *Vec<uint>) uint uses alloc:
   return NO
  if safety_util.is_send_ty(sm,ty,seen): NO else: ty
 
-pkg emit_worker_send(sc *safety_state.SCtx, ty, fi, ln, col uint, prefix str) uses alloc mem io:
- sm=sc.sm
- if sm.tys[ty].kind!=K_STRUCT || !_source_record(sm,ty):
-  _=emit_typed(sc,ty,fi,ln,col,prefix,"'")
-  return
- if !_fresh(sc,fi,ln,col): return
+pkg send_field_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem:
+ if ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT || !_source_record(sm,ty): return ""
  use seen=vec.new<uint>()
  use fields=vec.new<uint>()
  leaf=_send_field_path(sm,ty,&seen,&fields)
- if leaf==NO:
-  err_code(sm.ctx,"E134",fi,ln,col,_typed_message(sm,ty,prefix,"'"))
-  return
+ if leaf==NO: return ""
  use b=str.buf_from(prefix)
  b.push(owned.diagnostic_type(sm,ty))
- b.push("'. Field '")
+ b.push(suffix)
+ b.push(". Field '")
  for i..fields.len:
   if i>0: b.push_byte('.')
   b.push(sm.sfields[fields[fields.len-1-i]].name)
  b.push("' has type '")
  b.push(owned.diagnostic_type(sm,leaf))
  b.push("'.")
- err_code(sm.ctx,"E134",fi,ln,col,sm.ctx.sp.dup(b.as_str()))
+ sm.ctx.sp.dup(b.as_str())
+
+pkg emit_worker_send(sc *safety_state.SCtx, ty, fi, ln, col uint, prefix str) uses alloc mem io:
+ if !_fresh(sc,fi,ln,col): return
+ msg=send_field_message(sc.sm,ty,prefix,"'")
+ err_code(sc.sm.ctx,"E134",fi,ln,col,if msg.len==0: _typed_message(sc.sm,ty,prefix,"'") else: msg)
