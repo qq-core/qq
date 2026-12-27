@@ -102,17 +102,11 @@ _emit_headers(out *str.Buf,cfg *H2Config,r *H2Req) uses alloc:
 struct Frame: ftype, flags byte, sid word, payload str.Buf
 /// Releases the frame's payload buffer.
 Frame.close() uses alloc: payload.close()
-_frame_header(dst []byte,n uint,ty,fl byte,sid word): _h2_frame.header(dst,n,ty,fl,sid)
 /// Appends a serialized 9-byte HTTP/2 frame header + payload to `out`.
 encode_frame(out *str.Buf,ftype,flags byte,sid word,payload str)!badh2 uses alloc: _h2_frame.encode(out,ftype,flags,sid,payload)?
 /// Zero-copy parses one HTTP/2 frame from `buf`, returning `(ftype, flags, sid, payload, next_off)`.
 parse_frame(buf str,max_frame uint) ?(byte,byte,word,str,uint):
- if buf.len<9: return none
- plen=read_u32_be(buf,0)>>8
- lim=if max_frame<_MAX_FRAME_CAP: max_frame else: _MAX_FRAME_CAP
- if plen>lim||buf.len-9<plen: return none
- sid=(read_u32_be(buf,5)&_MAX_WIN) as word
- (buf[3],buf[4],sid,buf[9..9+plen],9+plen)
+ _h2_recv.parse_frame(buf,max_frame)
 /// Writes one frame or fails with `badh2` if the length exceeds 24 bits.
 write_frame(c *net.TcpStream,ftype,flags byte,sid word,payload str)!net|badh2 uses alloc io net: write_frame_deadline(c,ftype,flags,sid,payload,net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
 /// Writes one frame before an absolute monotonic deadline shared with the caller.
@@ -121,14 +115,9 @@ write_frame_deadline(c *net.TcpStream,ftype,flags byte,sid word,payload str,dead
 read_frame(c *net.TcpStream,max_frame uint) Frame!net|eof|badh2 uses alloc io net: read_frame_deadline(c,max_frame,net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
 /// Reads the header and all payload chunks under one absolute monotonic deadline.
 read_frame_deadline(c *net.TcpStream,max_frame,deadline_ns uint) Frame!net|eof|badh2 uses alloc io net:
- hdr byte[9]; c.read_exact_deadline(hdr[..],deadline_ns)?
- hs=hdr[..]; plen=read_u32_be(hs,0)>>8
- lim=if max_frame<_MAX_FRAME_CAP: max_frame else: _MAX_FRAME_CAP
- if plen>lim: fail badh2
- ftype=hs[3]; flags=hs[4]; sid=(read_u32_be(hs,5)&_MAX_WIN) as word
- pb=str.repeat("\x00",plen)
- if plen>0: c.read_exact_deadline(pb[..],deadline_ns)?
- Frame{=ftype flags sid payload=pb}
+ rx=_h2_recv.Reader{}
+ ty,fl,sid,pay=rx.next(c,max_frame,deadline_ns)?
+ Frame{ty fl sid pay}
 /// HTTP/2 response owning header storage and response body.
 struct H2Resp: status uint, hdr_buf str.Buf, hdrs vec.Vec<hpack.Hdr>, body str.Buf
 /// Borrows the first matching header value, ignoring case in the name.
@@ -140,6 +129,7 @@ struct H2Conn:
  c net.TcpStream, next_sid, peer_max_frame, local_max_frame, peer_conn_win, peer_init_win, local_max_hdr_list, local_conn_win, local_init_win word
  _local_table, _local_table_floor, _peer_table, goaway_last word, _peer_max_hdr_list uint, dt hpack.DynTable
  _peer_has_hdr_limit, _need_table_update, dead, _acked, _paused, _resize, got_goaway bool
+ _rx _h2_recv.Reader
 /// Connects to `host:port` and sends preface, ordered `SETTINGS`, optional `WINDOW_UPDATE` and `PRIORITY`.
 connect_h2c(host str,port uint,cfg *H2Config) H2Conn!net|badh2 uses alloc io net: connect_h2c_timeout(host,port,cfg,net.DEFAULT_IO_TIMEOUT_MS)?
 /// Bounds the TCP handshake and preface write. DNS resolution cannot be interrupted.
@@ -168,14 +158,13 @@ connect_h2c_timeout(host str,port uint,cfg *H2Config,timeout_ms int) H2Conn!net|
  _=c.write_str_deadline(out.as_str(),dl)?; dt=hpack.dyn_table(4096)
  H2Conn{=c next_sid=1 peer_max_frame=16384 local_max_frame=lmf as word peer_conn_win=65535 peer_init_win=65535 local_max_hdr_list=lmhl as word
   local_conn_win=(65535+wu) as word local_init_win=liw as word _local_table=hdr_tbl as word _local_table_floor=hdr_tbl_floor as word _peer_table=4096 dt=dt}
-_strip_pad(s str,flags byte) ?str { if (flags&FL_PADDED)==0: return s; if s.len<1: return none; pl=s[0] as uint; if pl>s.len-1: none else: s[1..s.len-pl] }
 _valid_req(r *H2Req) bool: h2_hdr.valid_req(r.method,r.authority,r.scheme,r.path,r.body,r.hdr_buf.as_str(),&r.hdrs)
 /// Validates RFC 9113 §8.3.1 & §8.5 decoded HTTP/2 request header block (pseudo-header order, uniqueness, authority/path rules, and regular fields).
 validate_req_headers(pool str,hdrs *vec.Vec<hpack.Hdr>) bool: h2_hdr.validate_req_headers(pool,hdrs)
 // Send connection and stream credit in one write. A closed stream needs no further credit.
 _send_winupd(c *net.TcpStream,sid word,inc uint,final bool,dl uint)!net uses io net:
- wb byte[26]; _frame_header(wb[..],4,FT_WINUPD,0,0); write_u32_be(wb[..],9,inc)
- if !final { _frame_header(wb[13..],4,FT_WINUPD,0,sid); write_u32_be(wb[..],22,inc) }
+ wb byte[26]; _h2_frame.header(wb[..],4,FT_WINUPD,0,0); write_u32_be(wb[..],9,inc)
+ if !final { _h2_frame.header(wb[13..],4,FT_WINUPD,0,sid); write_u32_be(wb[..],22,inc) }
  _=c.write_str_deadline(wb[..(if final: 13 else: 26)] as str,dl)?
 _send_body_chunk(c *net.TcpStream,sid word,body str,bo *uint,mfu,avail uint,conn_win,stream_win *int,dl uint)!net|badh2 uses alloc io net:
  ch=body.len-*bo; ch min=mfu; ch min=avail
@@ -187,8 +176,8 @@ _finish_io(c *net.TcpStream,restore,read_failed bool) uses io net:
  elif restore&&c.open&&c.nonblock: c.set_nonblock(false) !net: c.close()
 /// Sends an HTTP/2 request on a new odd stream ID and collects headers + body.
 H2Conn.send(cfg *H2Config,r *H2Req,max_body uint) H2Resp!net|badh2|limit uses alloc io net: send_timeout(cfg,r,max_body,net.DEFAULT_IO_TIMEOUT_MS)?
-/// Bounds the entire request, including every frame, payload chunk, and control-frame ACK.
-/// A timeout leaves the connection unusable. A peer reset returns `badh2` for that request. Check `dead` before sending again.
+/// Applies one deadline to the whole request, including control-frame ACKs. Check `dead` before reuse.
+/// Timeouts end reuse. A reset returns `badh2` except `NO_ERROR` after a complete non-tunnel response.
 H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!net|badh2|limit uses alloc io net:
  dl=net.deadline_after(timeout_ms)?
  if dead||(next_sid as uint)>_MAX_WIN||!_valid_req(r): fail badh2
@@ -204,10 +193,10 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  read_failed=false; defer { _finish_io(&c,restore,read_failed) }
  dead=true
  conn_win int=peer_conn_win as int; stream_win int=peer_init_win as int
- nf=0; rx=_h2_recv.Reader{}; goaway=_MAX_WIN+1 // The maximum 31-bit ID is a valid graceful shutdown limit.
+ nf=0; goaway=_MAX_WIN+1 // The maximum 31-bit ID is a valid graceful shutdown limit.
  // A zero peer limit pauses new streams. Control frames still use this request's deadline and budget.
  while _paused:
-  f=_next_frame(&nf,dl,&rx)?
+  f=_next_frame(&nf,dl)?
   _control(0,&conn_win,&stream_win,true,&f,&goaway,dl)?
   if f.ftype==FT_GOAWAY { goaway_last=goaway as word; got_goaway=true; fail badh2 }
  if _peer_has_hdr_limit&&h2_hdr.req_list_size(r.method,r.authority,r.scheme,r.path,&r.hdrs)>_peer_max_hdr_list { peer_conn_win=conn_win as word; dead=false; fail limit }; if _resize { hpack.enc_int(&pay,5,0x20,_peer_table as uint); _resize=false }
@@ -216,7 +205,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  next_sid=(sid as uint+2) as word
  if plen<=mfu:
   plen<=_MAX_FRAME_CAP else badh2
-  _frame_header(pay[..9],plen,FT_HEADERS,fl,sid)
+  _h2_frame.header(pay[..9],plen,FT_HEADERS,fl,sid)
   _=c.write_str_deadline(pay.as_str(),dl)?
  else:
   mfu>=6 else badh2
@@ -232,18 +221,28 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  recv_win=local_init_win as uint; if recv_win==0 { write_frame_deadline(&c,FT_WINUPD,0,sid,"\x00\x00\xff\xff",dl)?; recv_win=65535 }
  credit=0; batch=recv_win>>1; batch min=32768
  in_hdr=false; hdr_es=false; got_end=false; got_hdr=false; has_cl=false; cl_val=0; cont_n=0
- reset=false
- while !reset:
+ reset ?uint=none
+ while reset==none:
   pending ?Frame=none
   avail=if conn_win<stream_win: conn_win else: stream_win
-  if avail>0&&bo<r.body.len&&(r.method!="CONNECT"||(got_hdr&&200<=resp.status<300)):
-   if !got_end:
-    nf<_MAX_RECV_FRAMES else limit
-    if got=rx.try_next(&c,local_max_frame as uint,dl) !net { read_failed=true; fail net } { ty,fl,id,pay=got; pending=Frame{ty fl id pay} }
-   if pending==none:
+  tunnel=r.method=="CONNECT"&&got_hdr&&200<=resp.status<300
+  can_finish=got_end&&!in_hdr&&(!tunnel||bo>=r.body.len)
+  if bo<r.body.len&&(r.method!="CONNECT"||tunnel)&&(avail>0||can_finish):
+   if nf<_MAX_RECV_FRAMES:
+    if got=_rx.try_next(&c,local_max_frame as uint,dl) !net {
+     read_failed=true
+     if can_finish: break
+     fail net
+    } !badh2 {
+     if !can_finish: fail badh2
+     read_failed=true
+     break
+    } { ty,fl,id,pay=got; pending=Frame{ty fl id pay} }
+   elif !got_end: fail limit
+   if pending==none&&avail>0:
     _send_body_chunk(&c,sid,r.body,&bo,peer_max_frame as uint,avail as uint,&conn_win,&stream_win,dl)?; continue
-  if got_end&&!in_hdr&&!(r.method=="CONNECT"&&got_hdr&&200<=resp.status<300&&bo<r.body.len): break
-  f=if p=pending { nf++; p } else: _next_frame(&nf,dl,&rx)?
+  if pending==none&&can_finish: break
+  f=if p=pending { nf++; p } else: _next_frame(&nf,dl)?
   if sid==1&&nf==1&&(f.ftype!=FT_SETTINGS||(f.flags&FL_ACK)!=0): fail badh2
   if (in_hdr&&(f.ftype!=FT_CONT||f.sid!=sid))||(!in_hdr&&f.ftype==FT_CONT): fail badh2
   if f.ftype==FT_HEADERS&&200<=resp.status<300&&r.method=="CONNECT": fail badh2
@@ -252,7 +251,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
    // Charge padding too. The initial window may shrink when SETTINGS is acknowledged.
    credit+=f.payload.len
    if credit>local_conn_win||credit>recv_win: fail badh2
-   dp=_strip_pad(f.payload.as_str(),f.flags) else badh2
+   dp=_h2_recv.strip_pad(f.payload.as_str(),(f.flags&FL_PADDED)!=0) else badh2
    if dp.len>0&&(r.method=="HEAD"||resp.status==304||(resp.status in 204,205&&r.method!="CONNECT")): fail badh2
    dp.len<=max_body-resp.body.len else limit
    if resp.body.cap==0&&(f.flags&FL_PADDED)==0: resp.body=f.payload.take()
@@ -264,21 +263,22 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
   else:
    _control(sid,&conn_win,&stream_win,bo<r.body.len,&f,&goaway,dl)?
    if f.ftype==FT_GOAWAY { goaway_last=goaway as word; got_goaway=true; if (sid as uint)>goaway: fail badh2 }
-   reset=f.ftype==FT_RST&&f.sid==sid
-  if credit>0&&(got_end||reset||credit>=batch) { _send_winupd(&c,sid,credit,got_end||reset,dl)?; credit=0 }
- if !reset:
+   if f.ftype==FT_RST&&f.sid==sid: reset=read_u32_be(f.payload.as_str(),0)
+  if credit>0&&(got_end||reset!=none||credit>=batch) { _send_winupd(&c,sid,credit,got_end||reset!=none,dl)?; credit=0 }
+ rejected=reset!=none&&!(got_end&&reset==0&&!(r.method=="CONNECT"&&200<=resp.status<300))
+ if !rejected:
   got_hdr else badh2
   if has_cl&&r.method!="HEAD"&&resp.status!=304&&resp.body.len!=cl_val: fail badh2
   // Cancel the unfinished upload before reusing its concurrency slot (RFC 9113 §§5.1, 8.1).
-  if bo<r.body.len: write_frame_deadline(&c,FT_RST,0,sid,"\x00\x00\x00\x08",dl)?
- if restore: c.set_nonblock(false)?
- peer_conn_win=if conn_win>0: conn_win as word else: 0; dead=goaway<=_MAX_WIN
- if reset: fail badh2 else: resp
+  if reset==none&&!read_failed&&bo<r.body.len: write_frame_deadline(&c,FT_RST,0,sid,"\x00\x00\x00\x08",dl)?
+ if restore&&!read_failed: c.set_nonblock(false)?
+ peer_conn_win=if conn_win>0: conn_win as word else: 0; dead=read_failed||goaway<=_MAX_WIN
+ if rejected: fail badh2 else: resp
 
-H2Conn._next_frame(n *uint,dl uint,rx *_h2_recv.Reader) Frame!net|badh2|limit uses alloc io net:
+H2Conn._next_frame(n *uint,dl uint) Frame!net|badh2|limit uses alloc io net:
  *n<_MAX_RECV_FRAMES else limit; *n+=1
- if rx.partial() { ty,fl,id,pay=rx.next(&c,local_max_frame as uint,dl)?; return Frame{ty fl id pay} }
- read_frame_deadline(&c,local_max_frame as uint,dl) !eof: fail badh2
+ ty,fl,id,pay=_rx.next(&c,local_max_frame as uint,dl) !eof: fail badh2
+ Frame{ty fl id pay}
 // sid is zero while waiting to open the next stream.
 H2Conn._control(sid word,conn_win,stream_win *int,track_stream_window bool,f *Frame,goaway *uint,dl uint)!net|badh2 uses alloc io net:
  ps=f.payload.as_str()
@@ -318,7 +318,7 @@ H2Conn._proc_hdr(sid word,max_hl uint,method str,f *Frame,hblk *str.Buf,in_hdr,h
  ps=f.payload.as_str()
  if f.ftype==FT_HEADERS:
   f.sid==sid&&!*got_end&&(!*got_hdr||(f.flags&FL_END_STREAM)!=0) else badh2
-  ps=_strip_pad(ps,f.flags) else badh2
+  ps=_h2_recv.strip_pad(ps,(f.flags&FL_PADDED)!=0) else badh2
   if (f.flags&FL_PRIORITY)!=0 { ps.len>=5&&(read_u32_be(ps,0)&_MAX_WIN)!=(sid as uint) else badh2; ps=ps[5..] }
   *hdr_es=(f.flags&FL_END_STREAM)!=0; *cont_n=0
  else { *cont_n<_MAX_CONT else limit; *cont_n=*cont_n+1 }
@@ -334,7 +334,7 @@ H2Conn._proc_hdr(sid word,max_hl uint,method str,f *Frame,hblk *str.Buf,in_hdr,h
   fail badh2
  _need_table_update=false; hblk.clear()
 /// Releases the HPACK table and closes the TCP stream.
-H2Conn.close() uses alloc io { dt.close(); c.close() }
+H2Conn.close() uses alloc io { _rx.close(); dt.close(); c.close() }
 
 _h2_reject(ft,fl byte,sid word,pay str,pre_hdr bool) bool uses alloc io net:
  cfg=default_config(); r=request("GET","e","http","/")
