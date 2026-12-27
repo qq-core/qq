@@ -151,6 +151,8 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let (prefix, suffix, ty) = match (std_short_name(modules, f.module)?, f.name.split('$').next()?, substs.len()) {
         ("par", "go_void", 1) => ("'par.go_void' requires a Send type argument, got '", "'", *substs.values().next()?),
         ("sync", "chan", 1) => ("'Chan<", ">' requires a Send element type", *substs.values().next()?),
+        ("par", "shared", 1) => ("'Shared<", ">' requires a Send element type", *substs.get("T")?),
+        ("par", "shared_lock", 1) => ("'SharedLock<", ">' requires a Send element type", *substs.get("T")?),
         ("par", "go", 2) => {
             let (&arg, &ret) = (substs.get("A")?, substs.get("R")?);
             // Leave competing argument and result failures to the general diagnostic.

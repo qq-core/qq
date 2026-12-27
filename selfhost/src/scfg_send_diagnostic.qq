@@ -36,4 +36,6 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  if ty==NO || ty==T_ERR: return ""
  if module=="par" && name=="go_void": return safety_thread.send_field_message(sm,ty,"'par.go_void' requires a Send type argument, got '","'")
  if module=="sync" && name=="chan": return safety_thread.send_field_message(sm,ty,"'Chan<",">' requires a Send element type")
+ if module=="par" && name=="shared": return safety_thread.send_field_message(sm,ty,"'Shared<",">' requires a Send element type")
+ if module=="par" && name=="shared_lock": return safety_thread.send_field_message(sm,ty,"'SharedLock<",">' requires a Send element type")
  ""

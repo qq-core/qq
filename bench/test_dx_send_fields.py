@@ -17,6 +17,15 @@ main() uses alloc sync:
  _=par.go(make,0) !thread:return
 """
 RESULT_MESSAGE = "'Future<Payload>' requires a Send result type. Field 'topic.title' has type 'str'."
+VEC_PAYLOAD = """import std/map
+import std/par
+import std/vec
+struct Tenant: buckets map.Map<uint,uint>
+struct Ledger: tenants Vec<Tenant>
+share(value Ledger) uses alloc sync:
+ use handle=par.shared_lock(value)
+ _=handle.strong_count()
+"""
 
 
 def worker_message(ty, field, leaf):
@@ -37,6 +46,12 @@ def cases():
         "Job<str>", "request.topic", "str")
     yield "recursive", worker("Node", "struct Node: next ?box.Box<Node>, title str\n",
                               "import std/box\n", " uses alloc"), ("Node", "title", "str")
+    vec = "struct Request: topic str\nstruct Job: requests Vec<Vec<Request>>\n"
+    yield "vector_nested", worker("Job", vec, "import std/vec\n", " uses alloc"), (
+        "Job", "requests[][].topic", "str")
+    pointer = vec.replace("requests Vec<Vec<Request>>", "requests const *Vec<Request>")
+    yield "vector_pointer", worker("Job", pointer, "import std/vec\n"), (
+        "Job", "requests", "const *Vec<Request>")
     yield "pointer", worker("Job", "struct Request: topic str\nstruct Job: request const *Request\n"), (
         "Job", "request", "const *Request")
     yield "optional", worker("Job", "struct Job: title ?str\n"), ("Job", "title", "?str")
@@ -58,10 +73,21 @@ def check(cli, path, env, *flags):
                           env=env, capture_output=True, text=True, timeout=20)
 
 
+def boundary_cases():
+    yield "future_result", RESULT, (6, 4, RESULT_MESSAGE)
+    for call, handle in (("shared_lock", "SharedLock"), ("shared", "Shared")):
+        message = (f"'{handle}<Ledger>' requires a Send element type. "
+                   "Field 'tenants[].buckets' has type 'Map<uint, uint>'.")
+        yield call, VEC_PAYLOAD.replace("par.shared_lock(", f"par.{call}("), (7, 13, message)
+    yield "vector_send", VEC_PAYLOAD.replace("std/map", "std/str").replace("map.Map<uint,uint>", "str.Buf"), None
+
+
 def cutover_cases():
+    for name, source, issue in boundary_cases():
+        yield f"cutover_{name}", source, issue
     for name, source, issue in cases():
-        if name in ("nested", "borrowed"):
-            message = worker_message(*issue) if name == "nested" else GENERIC
+        if name in ("nested", "vector_nested", "borrowed"):
+            message = worker_message(*issue) if name != "borrowed" else GENERIC
             yield f"cutover_{name}", source, (source.count("\n"), 4, message)
     nested = "struct Request: topic str\nstruct Job: id uint, request Request\n"
     yield "cutover_channel", "import std/sync\n" + nested + """start() uses alloc sync panic:
@@ -84,7 +110,6 @@ work(input Input) Output: Output{n=input.topic.len}
 submit(input Input) uses alloc state sync:
  _=par.go(work,input) !thread: return
 """, (8, 4, GENERIC)
-    yield "cutover_future_result", RESULT, (6, 4, RESULT_MESSAGE)
     yield "cutover_future_copy", RESULT.replace("title str", "title uint").replace('Topic{"hello"}', "Topic{0}"), None
     yield "cutover_cleanup", """import std/par
 mut count uint=0
@@ -163,14 +188,20 @@ def main():
                     compact = check(cli, path, env, "--compact")
                     assert compact.returncode == 1 and compact.stdout == f"{path.name}:{line}:4 E134 {message}\n", (
                         cli, name, compact)
-        path = Path(td) / "future_result.qq"
-        path.write_text(RESULT, encoding="utf-8")
-        row = {"level": "error", "code": "E134", "file": path.name, "line": 6, "col": 4, "msg": RESULT_MESSAGE}
-        for cli in clis:
-            result = check(cli, path, env, "--json")
-            assert result.returncode == 1 and json.loads(result.stdout) == {"ok": False, "errors": [row]}, result
-            compact = check(cli, path, env, "--compact")
-            assert compact.returncode == 1 and compact.stdout == f"{path.name}:6:4 E134 {RESULT_MESSAGE}\n", compact
+        for name, source, issue in boundary_cases():
+            path = Path(td) / f"{name}.qq"
+            path.write_text(source, encoding="utf-8")
+            report = {"ok": issue is None}
+            if issue:
+                line, col, message = issue
+                report["errors"] = [{"level": "error", "code": "E134", "file": path.name,
+                                     "line": line, "col": col, "msg": message}]
+            for cli in clis:
+                result = check(cli, path, env, "--json")
+                assert result.returncode == int(issue is not None) and json.loads(result.stdout) == report, result
+                if issue:
+                    compact = check(cli, path, env, "--compact")
+                    assert compact.returncode == 1 and compact.stdout == f"{path.name}:{line}:{col} E134 {message}\n", compact
         check_cutover(clis, Path(td), env)
     print("PASS ordinary and cutover Send field diagnostics in Stage 0 and Selfhost")
 

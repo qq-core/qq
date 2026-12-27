@@ -148,10 +148,9 @@ pkg check_type(sc *safety_state.SCtx, ty, fi, ln, col, mode, callee uint) bool u
  true
 
 _send_field_path(sm *Sema, ty uint, seen, fields *Vec<uint>) uint uses alloc:
- if ty==NO: return NO
+ if ty==NO || safety_util.has_u(seen,ty): return NO
  t=sm.tys[ty]
  if t.kind==K_STRUCT && _source_record(sm,ty):
-  if safety_util.has_u(seen,ty): return NO
   seen.push(ty)
   start=sm.structs[t.a].f_s
   for i..sm.structs[t.a].f_n:
@@ -161,6 +160,13 @@ _send_field_path(sm *Sema, ty uint, seen, fields *Vec<uint>) uint uses alloc:
     fields.push(field)
     return leaf
   return NO
+ if t.kind==K_STRUCT:
+  elem=sm.vec_buf_elem(ty)
+  if elem!=NO:
+   seen.push(ty)
+   leaf=_send_field_path(sm,elem,seen,fields)
+   if leaf!=NO: fields.push(NO)
+   return leaf
  if safety_util.is_send_ty(sm,ty,seen): NO else: ty
 
 pkg send_field_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem:
@@ -174,8 +180,11 @@ pkg send_field_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem
  b.push(suffix)
  b.push(". Field '")
  for i..fields.len:
-  if i>0: b.push_byte('.')
-  b.push(sm.sfields[fields[fields.len-1-i]].name)
+  field=fields[fields.len-1-i]
+  if field==NO: b.push("[]")
+  else:
+   if i>0: b.push_byte('.')
+   b.push(sm.sfields[field].name)
  b.push("' has type '")
  b.push(owned.diagnostic_type(sm,leaf))
  b.push("'.")

@@ -162,16 +162,21 @@ fn source_field_record(types: &TypeArena, modules: ModMeta<'_>, ty: TyId) -> Opt
 }
 
 fn send_field_path<'a>(types: &'a TypeArena, modules: ModMeta<'_>, ty: TyId,
-    seen: &mut Vec<TyId>, fields: &mut Vec<&'a str>) -> Option<TyId> {
-    if ty == NO_TY { return None; }
+    seen: &mut Vec<TyId>, fields: &mut Vec<Option<&'a str>>) -> Option<TyId> {
+    if ty == NO_TY || seen.contains(&ty) { return None; }
     if let Some(sid) = source_field_record(types, modules, ty) {
-        if seen.contains(&ty) { return None; }
         seen.push(ty);
         return types.structs[sid.0 as usize].fields.iter().find_map(|field| {
             let leaf = send_field_path(types, modules, field.ty, seen, fields)?;
-            fields.push(&field.name);
+            fields.push(Some(&field.name));
             Some(leaf)
         });
+    }
+    if let Some((_, false, elem)) = vec_buf_elem_with(types, ty, |i| &modules[i].name, |i| modules[i].is_std) {
+        seen.push(ty);
+        let leaf = send_field_path(types, modules, elem, seen, fields)?;
+        fields.push(None);
+        return Some(leaf);
     }
     (!is_send_ty(types, modules, ty, seen)).then_some(ty)
 }
@@ -182,8 +187,12 @@ pub(in crate::check) fn append_send_field(types: &TypeArena, modules: ModMeta<'_
     let Some(leaf) = send_field_path(types, modules, ty, &mut Vec::new(), &mut fields) else { return false };
     msg.push_str(". Field '");
     for (i, field) in fields.into_iter().rev().enumerate() {
-        if i > 0 { msg.push('.'); }
-        msg.push_str(field);
+        if let Some(field) = field {
+            if i > 0 { msg.push('.'); }
+            msg.push_str(field);
+        } else {
+            msg.push_str("[]");
+        }
     }
     msg.push_str("' has type '");
     msg.push_str(&crate::check::owned::diagnostic_type(types, leaf));
