@@ -45,6 +45,10 @@ _aligned(a *alloc.Arena,p,pad uint) bool:
   true
  else: false
 
+_empty(a *alloc.Arena) bool:
+ if view=a.try_alloc(0,16): return view.len==0
+ false
+
 _fill_tail(a *alloc.Arena,p,n uint) bool:
  if tail=a.try_alloc(n,4):
   if tail.len!=n||((&tail[0]) as uint)!=p: return false
@@ -60,6 +64,10 @@ _arena() byte:
  if !_aligned(&a,p,pad): return 'a'
  if a.used!=pad+1: return 'u'
  mark=a.used
+ if !_empty(&a)||a.used!=mark: return 'e'
+ if _=a.try_alloc(0,3): return 'l'
+ if _=a.try_alloc(0,0): return 'v'
+ if a.used!=mark: return 'u'
  if _=a.try_alloc(~0,1): return 'm'
  if a.used!=mark: return 'u'
  if _=a.try_alloc(1,3): return 'l'
@@ -74,6 +82,10 @@ _arena() byte:
  if a.used!=22: return 's'
  if _=a.try_alloc(1): return 'o'
  if a.used!=22: return 'b'
+ if !_empty(&a)||a.used!=22: return 'e'
+ a.reset()
+ if a.used!=0: return 'r'
+ if !_aligned(&a,p,pad)||a.used!=mark: return 'r'
  '+'
 
 _probe(n uint) byte:
