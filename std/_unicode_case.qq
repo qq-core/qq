@@ -55,6 +55,12 @@ _Fold._next(s str) uint:
 
 pkg fold_eq(a,b str) bool:
  i=0
+ if a.len>=8&&b.len>=8:
+  x=a[0];y=b[0]
+  if (x|y)<128&&(x|32)!=(y|32): return false
+  // Matching blocks differ only in ASCII case. An ASCII last byte keeps both ends on scalar boundaries.
+  while a.len-i>=64&&b.len-i>=64&&a[i+63]<128&&str.eq_ignore_ascii(a[i..i+64],b[i..i+64]): i+=64
+  if a.len==b.len&&str.eq_ignore_ascii(a[i..],b[i..]): return true
  while i<a.len&&i<b.len:
   x=a[i];y=b[i]
   if (x|y)>=128: break
@@ -87,3 +93,10 @@ test "full default folding can align different numbers of scalars":
  assert(!fold_eq("É","é")&&!fold_eq("ﬃ","ffi\x00"))
  assert(fold_eq("Aﬀi\x00ßs","afﬁ\x00sẞ")&&!fold_eq("Aﬀi","afﬃ"))
  assert(fold_eq("ΐ𐐀","ΐ𐐨")&&!fold_eq("[","{")&&!fold_eq("\x00"," "))
+
+test "folding a matching prefix leaves a split UTF-8 pair intact":
+ a=str.repeat("a",127);b=str.repeat("A",127)
+ a.push("Àß");b.push("àSS")
+ assert(fold_eq(a,b))
+ b.push("!")
+ assert(!fold_eq(a,b))
