@@ -243,11 +243,13 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  dead=true
  conn_win int=peer_conn_win as int;stream_win int=peer_init_win as int
  nf=0;goaway=_MAX_WIN+1 // The maximum 31-bit ID is a valid graceful shutdown limit.
- // A zero peer limit pauses new streams. Control frames still use this request's deadline and budget.
- while _paused:
-  f=_next_frame(&nf,dl)?
-  _control(0,&conn_win,&stream_win,true,&f,&goaway,dl)?
-  if f.ftype==FT_GOAWAY {goaway_last=goaway as word;got_goaway=true;fail badh2}
+ // Apply buffered controls before reusing the connection. A zero limit waits for stream capacity.
+ while nf<_MAX_RECV_FRAMES:
+  if f=_idle_frame(&nf,dl) !net {read_failed=true;fail net}:
+   _control(0,&conn_win,&stream_win,true,&f,&goaway,dl)?
+   if f.ftype==FT_GOAWAY {goaway_last=goaway as word;got_goaway=true;fail badh2}
+  else: break
+ nf<_MAX_RECV_FRAMES else limit
  if _peer_has_hdr_limit&&h2_hdr.req_list_size(r.method,r.authority,r.scheme,r.path,&r.hdrs)>_peer_max_hdr_list:
   peer_conn_win=conn_win as word
   dead=false
@@ -330,6 +332,17 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  if restore&&!read_failed: c.set_nonblock(false)?
  peer_conn_win=if conn_win>0: conn_win as word else: 0;dead=read_failed||goaway<=_MAX_WIN
  if rejected: fail badh2 else: resp
+
+H2Conn._idle_frame(n *uint,dl uint) ?Frame!net|badh2|limit uses alloc io net:
+ if _paused: return _next_frame(n,dl)?
+ if next_sid==1: return none
+ ty,id=_rx.try_head(&c,local_max_frame as uint,dl)? else return none
+ // Leave stream traffic staged for the request receiver.
+ if ty in FT_DATA,FT_HEADERS,FT_CONT,FT_PUSH_PROMISE: return none
+ if (ty in FT_WINUPD,FT_RST)&&id>=next_sid: return none
+ kind,fl,sid,pay=_rx.try_next(&c,local_max_frame as uint,dl)? else return none
+ *n+=1
+ Frame{kind fl sid pay}
 
 H2Conn._next_frame(n *uint,dl uint) Frame!net|badh2|limit uses alloc io net:
  *n<_MAX_RECV_FRAMES else limit;*n+=1

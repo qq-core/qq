@@ -100,7 +100,9 @@ test "h2 fingerprint, pseudo/header ordering, and loopback h2c":
  resp3=cli.send(&cfg,&r3,64)?
  assert(resp3.status==204&&(resp3.header("x-dyn") ??"")=="persisted")
  s3f=h2.read_frame(&srv,16384)?
- _sa=h2.read_frame(&srv,16384)?
+ sa=h2.read_frame(&srv,16384)?
+ if s3f.ftype==h2.FT_SETTINGS: s3f,sa=(sa,s3f)
+ assert(s3f.ftype==h2.FT_HEADERS&&s3f.sid==3&&sa.ftype==h2.FT_SETTINGS&&sa.flags==h2.FL_ACK)
  wu3c=h2.read_frame(&srv,16384)?
  s5=h2.read_frame(&srv,16384)?
  assert(wu3c.ftype==h2.FT_WINUPD&&wu3c.sid==0&&read_u32_be(wu3c.payload.as_str(),0)==2

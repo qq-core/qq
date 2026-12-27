@@ -233,6 +233,7 @@ test "A split PING after an early response stays aligned for the next request":
  next=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl))?
  last=h2.read_frame_deadline(&srv,16384,dl)?
  ack=h2.read_frame_deadline(&srv,16384,dl)?
+ if last.ftype==h2.FT_PING: last,ack=(ack,last)
  assert(next.status==200&&last.ftype==h2.FT_HEADERS&&last.sid==5)
  assert(ack.ftype==h2.FT_PING&&ack.flags==h2.FL_ACK&&ack.payload=="afterend")
 
@@ -253,10 +254,11 @@ test "Uploads wait for both connection and stream credit in either order":
   resp=cli.send_timeout(&cfg,&post,0,net.deadline_remaining(dl))?
   assert(resp.status==200&&cli.peer_conn_win==0&&cli.peer_init_win==(if stream_first: 4 else: 0))
   head=h2.read_frame_deadline(&srv,16384,dl)?
-  assert(head.ftype==h2.FT_HEADERS&&head.sid==3&&head.flags==h2.FL_END_HEADERS)
   if stream_first:
    ack=h2.read_frame_deadline(&srv,16384,dl)?
+   if head.ftype==h2.FT_SETTINGS: head,ack=(ack,head)
    assert(ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK)
+  assert(head.ftype==h2.FT_HEADERS&&head.sid==3&&head.flags==h2.FL_END_HEADERS)
   data=h2.read_frame_deadline(&srv,16384,dl)?
   assert(data.ftype==h2.FT_DATA&&data.sid==3&&data.payload=="0123456789"&&data.flags==h2.FL_END_STREAM)
 
@@ -303,37 +305,54 @@ test "A reset cancels one response while retaining HPACK state and connection cr
   assert(h.ftype==h2.FT_HEADERS&&h.sid==3&&last.ftype==h2.FT_HEADERS&&last.sid==5)
   assert(credit.ftype==h2.FT_WINUPD&&credit.sid==0&&credit.payload=="\x00\x00\x00\x04")
 
+_goaway_peer(a _UploadPeer) bool uses alloc io net:
+ head=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+ if head.ftype!=h2.FT_HEADERS||head.sid!=3: return false
+ // RFC 9113 §6.8 recommends the maximum ID first.
+ high="\x7f\xff\xff\xff\x00\x00\x00\x00";current="\x00\x00\x00\x03\x00\x00\x00\x00"
+ h2.write_frame_deadline(&a.srv,h2.FT_GOAWAY,0,0,high,a.dl) !_: return false
+ h2.write_frame_deadline(&a.srv,h2.FT_GOAWAY,0,0,current,a.dl) !_: return false
+ h2.write_frame_deadline(&a.srv,h2.FT_GOAWAY,0,0,if a.split!=0: high else: current,a.dl) !_: return false
+ if a.split==0: _ok(&a.srv,3,a.dl) !_: return false
+ true
+
 test "Graceful GOAWAY lets a covered stream finish but its limit cannot increase":
  cfg=h2.default_config();get=h2.request("GET","one.test","http","/")
  for increase in [false,true]:
-  dl=net.deadline_after(2000)?
+  dl=net.deadline_after(3000)?
   cli,srv=_capacity_pair(&cfg,"",dl)?
-  // RFC 9113 §6.8 recommends the maximum ID first, even on a short connection.
-  high="\x7f\xff\xff\xff\x00\x00\x00\x00";current="\x00\x00\x00\x03\x00\x00\x00\x00"
-  h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,high,dl)?
-  h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,current,dl)?
-  h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,if increase: high else: current,dl)?
-  _ok(&srv,3,dl)?
+  peer=par.go(_goaway_peer,_UploadPeer{srv dl split=(if increase: 1 else: 0)})?
   rejected=false
   response=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {rejected=true;h2.H2Resp{}}
-  assert(rejected==increase&&cli.dead&&!cli.c.nonblock&&cli.got_goaway&&cli.goaway_last==3)
+  assert(peer.join()&&rejected==increase&&cli.dead&&!cli.c.nonblock&&cli.got_goaway&&cli.goaway_last==3)
   if !increase: assert(response.status==200)
   stopped=false
   _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {stopped=true;h2.H2Resp{}}
   assert(stopped&&cli.next_sid==5)
 
-test "A paused or excluded request stops at GOAWAY":
+test "A capacity wait ends at GOAWAY without opening the paused stream":
  cfg=h2.default_config();get=h2.request("GET","one.test","http","/")
- for paused in [false,true]:
-  dl=net.deadline_after(2000)?
-  cli,srv=_capacity_pair(&cfg,if paused: "\x00\x03\x00\x00\x00\x00" else: "",dl)?
-  h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,"\x00\x00\x00\x00\x00\x00\x00\x00",dl)?
-  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x03\x00\x00\x00\x01",dl)?
-  refused=false
-  _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {refused=true;h2.H2Resp{}}
-  assert(refused&&cli.dead&&!cli.c.nonblock&&cli.got_goaway&&cli.goaway_last==0)
-  if paused: assert(cli.next_sid==3&&srv.poll_events(net.POLL_IN,0)?==0)
-  else: assert(cli.next_sid==5)
+ dl=net.deadline_after(2000)?
+ cli,srv=_capacity_pair(&cfg,"\x00\x03\x00\x00\x00\x00",dl)?
+ h2.write_frame_deadline(&srv,h2.FT_GOAWAY,0,0,"\x00\x00\x00\x01\x00\x00\x00\x00",dl)?
+ refused=false
+ _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !badh2 {refused=true;h2.H2Resp{}}
+ assert(refused&&cli.dead&&!cli.c.nonblock&&cli.got_goaway&&cli.goaway_last==1)
+ assert(cli.next_sid==3&&srv.poll_events(net.POLL_IN,0)?==0)
+
+test "A capacity resume at the receive limit does not open a stream":
+ cfg=h2.default_config();get=h2.request("GET","one.test","http","/")
+ // Unknown empty frames count toward the receive budget.
+ wire=str.repeat("\x00\x00\x00\xff\x00\x00\x00\x00\x00",2047)
+ h2.encode_frame(&wire,h2.FT_SETTINGS,0,0,"\x00\x03\x00\x00\x00\x01")?
+ dl=net.deadline_after(8000)?
+ cli,srv=_capacity_pair(&cfg,"\x00\x03\x00\x00\x00\x00",dl)?
+ _=srv.write_str_deadline(wire.as_str(),dl)?
+ limited=false
+ _=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl)) !limit {limited=true;h2.H2Resp{}}
+ ack=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK&&ack.sid==0)
+ assert(limited&&cli.next_sid==3&&srv.poll_events(net.POLL_IN,0)?==0)
 
 test "The largest odd 31-bit stream ID is valid":
  cfg=h2.default_config();dl=net.deadline_after(2000)?

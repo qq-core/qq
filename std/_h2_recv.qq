@@ -43,14 +43,23 @@ _read(c *net.TcpStream,dst bytes,dl uint) ?uint!net|badh2 uses io net:
  n>0 else badh2
  n
 
-// Consume available bytes without waiting for an incomplete frame.
-pkg Reader.try_next(c *net.TcpStream,max_frame,dl uint) ?(byte,byte,word,str.Buf)!net|badh2 uses alloc io net:
+Reader._ready_header(c *net.TcpStream,max_frame,dl uint) bool!net|badh2 uses alloc io net:
  c.nonblock else net
  if header_len<9:
-  n=_read(c,header[header_len..],dl)? else return none
+  n=_read(c,header[header_len..],dl)? else return false
   header_len+=n
-  if header_len<9: return none
+  if header_len<9: return false
   _begin(max_frame)?
+ true
+
+// Stage the header without consuming its payload.
+pkg Reader.try_head(c *net.TcpStream,max_frame,dl uint) ?(byte,word)!net|badh2 uses alloc io net:
+ if !_ready_header(c,max_frame,dl)?: return none
+ (header[3],_stream_id(header[..]))
+
+// Consume available bytes without waiting for an incomplete frame.
+pkg Reader.try_next(c *net.TcpStream,max_frame,dl uint) ?(byte,byte,word,str.Buf)!net|badh2 uses alloc io net:
+ if !_ready_header(c,max_frame,dl)?: return none
  if received<payload.len:
   n=_read(c,payload[received..],dl)? else return none
   received+=n

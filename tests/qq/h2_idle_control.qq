@@ -1,0 +1,74 @@
+import std/h2
+import std/net
+import std/par
+
+const _DONE=h2.FL_END_HEADERS|h2.FL_END_STREAM
+const _PAUSE="\x00\x03\x00\x00\x00\x00"
+const _RESUME="\x00\x03\x00\x00\x00\x01"
+const _GOAWAY="\x00\x00\x00\x01\x00\x00\x00\x00"
+
+struct _IdlePeer: srv net.TcpStream,dl uint,goaway bool
+
+_ack(f const *h2.Frame) bool: f.ftype==h2.FT_SETTINGS&&f.flags==h2.FL_ACK&&f.sid==0&&f.payload.len==0
+_head(f const *h2.Frame,sid word) bool: f.ftype==h2.FT_HEADERS&&f.flags==_DONE&&f.sid==sid
+
+_peer(a _IdlePeer) bool uses alloc io net:
+ pre byte[24]
+ a.srv.read_exact_deadline(pre[..],a.dl) !_: return false
+ if (pre[..] as str)!=h2.preface(): return false
+ initial=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+ if initial.ftype!=h2.FT_SETTINGS||initial.flags!=0||initial.sid!=0: return false
+ h2.write_frame_deadline(&a.srv,h2.FT_SETTINGS,0,0,"",a.dl) !_: return false
+ h2.write_frame_deadline(&a.srv,h2.FT_SETTINGS,h2.FL_ACK,0,"",a.dl) !_: return false
+ first=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+ second=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+ if !((_head(&first,1)&&_ack(&second))||(_ack(&first)&&_head(&second,1))): return false
+ h2.write_frame_deadline(&a.srv,h2.FT_HEADERS,_DONE,1,"\x88",a.dl) !_: return false
+ if a.goaway:
+  h2.write_frame_deadline(&a.srv,h2.FT_GOAWAY,0,0,_GOAWAY,a.dl) !_: return false
+  reply=h2.read_frame_deadline(&a.srv,16384,a.dl) !eof: return true !_: return false
+  if reply.ftype!=h2.FT_GOAWAY||reply.sid!=0||reply.payload.len<8: return false
+  _=h2.read_frame_deadline(&a.srv,16384,a.dl) !eof: return true !_: return false
+  return false
+ h2.write_frame_deadline(&a.srv,h2.FT_SETTINGS,0,0,_PAUSE,a.dl) !_: return false
+ paused=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+ if !_ack(&paused): return false
+ h2.write_frame_deadline(&a.srv,h2.FT_SETTINGS,0,0,_RESUME,a.dl) !_: return false
+ resumed=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+ next=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+ if !_ack(&resumed)||!_head(&next,3): return false
+ h2.write_frame_deadline(&a.srv,h2.FT_HEADERS,_DONE,3,"\x88",a.dl) !_: return false
+ true
+
+test "HTTP/2 applies an idle SETTINGS pause before opening the next stream":
+ cfg=h2.H2Config{}
+ ln=net.listen("127.0.0.1",0)?
+ dl=net.deadline_after(3000)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,net.deadline_remaining(dl))?
+ srv=ln.accept()?
+ peer=par.go(_peer,_IdlePeer{srv dl false})?
+ req=h2.request("GET","one.test","http","/")
+ first=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl))?
+ assert(first.status==200&&cli.c.poll_read(net.deadline_remaining(dl)))
+ next=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl)) !_: h2.H2Resp{}
+ cli.close()
+ assert(peer.join())
+ assert(next.status==200)
+
+test "HTTP/2 applies a buffered idle GOAWAY without opening another stream":
+ cfg=h2.H2Config{}
+ ln=net.listen("127.0.0.1",0)?
+ dl=net.deadline_after(3000)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,net.deadline_remaining(dl))?
+ srv=ln.accept()?
+ peer=par.go(_peer,_IdlePeer{srv dl true})?
+ req=h2.request("GET","one.test","http","/")
+ first=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl))?
+ assert(first.status==200&&cli.c.poll_read(net.deadline_remaining(dl)))
+ refused=false
+ _=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl)) !badh2 {refused=true;h2.H2Resp{}}
+ assert(refused&&cli.got_goaway&&cli.goaway_last==1)
+ sid=cli.next_sid
+ cli.close()
+ assert(peer.join())
+ assert(sid==3)
