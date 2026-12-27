@@ -208,36 +208,6 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  out
 
 // --- Safe, deterministic AArch64 Identical Code Folding (ICF) + trap-island compaction ---
-_icf_mix(h, v uint) uint: (h ^ v) * 0x9e3779b97f4a7c15
-
-_icf_fn_hash(base_h uint, fxp const *Fixup, canon const *uint, s0, fs, fe, fid, nf uint) uint:
- h = base_h
- trust:
-  for fi in fs..fe:
-   fx = fxp[fi]
-   fa = fx.a
-   if fx.kind == FX_FN && fa < nf { c = canon[fa]; fa = if c == fid: 0xfffffffffffffffe else: c }
-   h = _icf_mix(h, ((fx.idx - s0) << 16) ^ (fx.kind << 8) ^ (fx.b << 1) ^ (if fx.tail: 1 else: 0))
-   h = _icf_mix(h, fa)
- h ^ (h >> 33)
-
-_icf_eq(wp const *word, fxp const *Fixup, trp const *uint, canon const *uint, f1, f2, s1, e1, s2, e2, fs1, fe1, fs2, fe2, ts1, te1, ts2, te2, nf uint) bool:
- wlen = e1 - s1; fxn = fe1 - fs1; trn = te1 - ts1
- if e2 - s2 != wlen || fe2 - fs2 != fxn || te2 - ts2 != trn: return false
- trust:
-  for k..wlen: (if wp[s1 + k] != wp[s2 + k]: return false)
-  for k..trn:
-   t1 = trp[ts1 + k]; t2 = trp[ts2 + k]
-   if (t1 & 0xffff) != (t2 & 0xffff) || (t1 >> 16) - s1 != (t2 >> 16) - s2: return false
-  for k..fxn:
-   x1 = fxp[fs1 + k]; x2 = fxp[fs2 + k]
-   if x1.kind != x2.kind || x1.b != x2.b || x1.tail != x2.tail || x1.idx - s1 != x2.idx - s2: return false
-   a1 = x1.a; a2 = x2.a
-   if x1.kind == FX_FN && a1 < nf { c1 = canon[a1]; a1 = if c1 == f1: 0xfffffffffffffffe else: c1 }
-   if x2.kind == FX_FN && a2 < nf { c2 = canon[a2]; a2 = if c2 == f2: 0xfffffffffffffffe else: c2 }
-   if a1 != a2: return false
- true
-
 _flush_traps(words *Vec<word>, fixups *Vec<Fixup>, traps *Vec<uint>, ov *bool, has_trap *bool) uses alloc mem:
  if traps.len == 0: return
  *has_trap = true; done = 0; tn = traps.len
@@ -257,53 +227,6 @@ _flush_traps(words *Vec<word>, fixups *Vec<Fixup>, traps *Vec<uint>, ov *bool, h
      if d < -262144 || d >= 262144: *ov = true
      words[bi] = if cc == 16: encode_cbz(reg, d) elif cc == 17: encode_cbnz(reg, d) else: encode_b_cond(cc, d)
  traps.clear()
-
-_icf_fold(wp const *word, fxp const *Fixup, trp const *uint, fpp, fep, fxsp, fxep, trsp, trep const *uint, cp *uint, nf, fx_tot uint) uses alloc mem:
- use pinned = vec.zeros<byte>(nf); use base_h = vec.zeros<uint>(nf)
- n_live = 0
- bhp = base_h.ptr; pinp = pinned.ptr
- trust:
-  for fi..fx_tot:
-   fx = fxp[fi]
-   if fx.kind == FX_FNADDR && fx.a < nf: pinp[fx.a] = 1
-  for fid..nf:
-   cp[fid] = fid
-   s0 = fpp[fid]; e0 = fep[fid]
-   if e0 <= s0: continue
-   n_live++; wlen = e0 - s0; fxn = fxep[fid] - fxsp[fid]; trn = trep[fid] - trsp[fid]
-   h = _icf_mix(0xcbf29ce484222325, (wlen << 32) ^ (fxn << 16) ^ trn)
-   k = 0
-   while k + 1 < wlen { h = (h ^ ((wp[s0 + k] as uint) | ((wp[s0 + k + 1] as uint) << 32))) * 0x9e3779b97f4a7c15; k += 2 }
-   if k < wlen { h = (h ^ (wp[s0 + k] as uint)) * 0x9e3779b97f4a7c15 }
-   ts = trsp[fid]
-   for k..trn { tw = trp[ts + k]; h = _icf_mix(h, (((tw >> 16) - s0) << 16) | (tw & 0xffff)) }
-   bhp[fid] = h
- if n_live < 2: return
- hcap = 64
- while hcap < n_live * 3: hcap <<= 1
- hmask = hcap - 1
- use ht = vec.with_cap<uint>(hcap); use hth = vec.zeros<uint>(hcap)
- for _rd..8:
-  ht.reset_zeros(hcap)
-  htp = ht.ptr; hthp = hth.ptr
-  merged = 0
-  // Pass 0 registers address-taken (pinned) fns first (never folded); pass 1 folds unpinned fns.
-  for pass..2:
-   for fid..nf:
-    is_pin = trust { pinp[fid] } != 0
-    if (pass == 0) != is_pin || trust { cp[fid] } != fid: continue
-    s0 = trust { fpp[fid] }; e0 = trust { fep[fid] }; if e0 <= s0: continue
-    h = _icf_fn_hash(trust { bhp[fid] }, fxp, cp, s0, trust { fxsp[fid] }, trust { fxep[fid] }, fid, nf)
-    sl = h & hmask; hit = ast.NO
-    trust:
-     while htp[sl] != 0:
-      pv = htp[sl] - 1
-      if hthp[sl] == h && _icf_eq(wp, fxp, trp, cp, pv, fid, fpp[pv], fep[pv], s0, e0, fxsp[pv], fxep[pv], fxsp[fid], fxep[fid], trsp[pv], trep[pv], trsp[fid], trep[fid], nf) { hit = pv; break }
-      sl = (sl + 1) & hmask
-     if hit != ast.NO { if !is_pin { cp[fid] = hit; merged++ } } else { htp[sl] = fid + 1; hthp[sl] = h }
-  if merged == 0: break
-  trust:
-   for i..nf { c = cp[i]; while cp[c] != c { c = cp[c] }; cp[i] = c }
 
 is_ep_insn(w uint) bool:
  rn = (w >> 5) & 31
@@ -377,8 +300,9 @@ _icf_emit_out(wp const *word, fxp const *Fixup, trp const *uint, fpp *uint, fep,
 /// compacts `__text` + `fixups`, flushes trap stubs in safe <=200k-word islands,
 /// and relocates `_emit_init`. Preserves `FX_FNADDR` pointer equality and bit-exact determinism.
 icf_compact(a *Asm, fn_pos, fn_end, fn_fxs, fn_fxe, fn_trs, fn_tre, fn_traps *Vec<uint>, fn_el *Vec<byte>, nf, raw_hdr, raw_fx, init_s, init_e, init_fxs, init_fxe uint, has_trap *bool) uint uses alloc mem:
- use canon = vec.zeros<uint>(nf)
- _icf_fold(a.words.ptr, a.fixups.ptr, fn_traps.ptr, fn_pos.ptr, fn_end.ptr, fn_fxs.ptr, fn_fxe.ptr, fn_trs.ptr, fn_tre.ptr, canon.ptr, nf, a.fixups.len)
+ code=word_icf.Code{words=a.words[..] pos=fn_pos[..nf] end=fn_end[..] fxs=fn_fxs[..] fxe=fn_fxe[..]
+  trs=fn_trs[..] tre=fn_tre[..] traps=fn_traps[..] call_kind=FX_FN addr_kind=FX_FNADDR}
+ use canon=word_icf.fold(&code,a.fixups[..])
  use out_w = vec.with_cap<word>(a.words.len + 64)
  use out_fx = vec.with_cap<Fixup>(a.fixups.len + 64)
  ov = a.overflow

@@ -1,0 +1,80 @@
+/// Fold identical functions before the target places code and relocations.
+pkg struct Code:
+ words const []word
+ pos,end,fxs,fxe const []uint
+ trs,tre,traps const []uint
+ call_kind,addr_kind uint
+
+_mix(h,v uint) uint: (h^v)*0x9e3779b97f4a7c15
+
+// A recursive call compares relative to the body that contains it.
+_target(c const *Code,canon const []uint,id,kind,dst uint) uint:
+ if kind!=c.call_kind||dst>=canon.len: return dst
+ t=canon[dst];if t==id: ~1 else: t
+
+_traps(c const *Code,id uint) (uint,uint):
+ if c.trs.len==0: return (0,0)
+ (c.trs[id],c.tre[id]-c.trs[id])
+
+_hash<T>(c const *Code,fx const []T,canon const []uint,id,base uint) uint:
+ h=base
+ for i in c.fxs[id]..c.fxe[id]:
+  x=&fx[i]
+  h=_mix(h,((x.idx-c.pos[id])<<16)^(x.kind<<8)^(x.b<<1)^(x.tail as uint))
+  h=_mix(h,_target(c,canon,id,x.kind,x.a))
+ h^(h>>33)
+
+_equal<T>(c const *Code,fx const []T,canon const []uint,i,j uint) bool:
+ a=c.pos[i];b=c.pos[j];n=c.end[i]-a
+ fa=c.fxs[i];fb=c.fxs[j];nf=c.fxe[i]-fa
+ if c.end[j]-b!=n||c.fxe[j]-fb!=nf: return false
+ ta,na=_traps(c,i);tb,nb=_traps(c,j)
+ if na!=nb: return false
+ for k..n: if c.words[a+k]!=c.words[b+k]: return false
+ for k..na:
+  x=c.traps[ta+k];y=c.traps[tb+k]
+  if (x&0xffff)!=(y&0xffff)||(x>>16)-a!=(y>>16)-b: return false
+ for k..nf:
+  x=&fx[fa+k];y=&fx[fb+k]
+  if x.kind!=y.kind||x.b!=y.b||x.tail!=y.tail||x.idx-a!=y.idx-b: return false
+  if _target(c,canon,i,x.kind,x.a)!=_target(c,canon,j,y.kind,y.a): return false
+ true
+
+pkg fold<T>(c const *Code,fx const []T) Vec<uint> uses alloc:
+ n=c.pos.len
+ use canon=vec.zeros<uint>(n);use pin=vec.zeros<bool>(n);use base=vec.zeros<uint>(n)
+ for k..fx.len:
+  x=&fx[k]
+  if x.kind==c.addr_kind&&x.a<n: pin[x.a]=true
+ live=0
+ for i..n:
+  canon[i]=i;s=c.pos[i];e=c.end[i];if e<=s: continue
+  live++;ts,nt=_traps(c,i)
+  h=_mix(0xcbf29ce484222325,((e-s)<<32)^((c.fxe[i]-c.fxs[i])<<16)^nt)
+  k=s
+  while k+1<e {h=_mix(h,(c.words[k] as uint)|((c.words[k+1] as uint)<<32));k+=2}
+  if k<e: h=_mix(h,c.words[k] as uint)
+  for j..nt {t=c.traps[ts+j];h=_mix(h,(((t>>16)-s)<<16)|(t&0xffff))}
+  base[i]=h
+ if live<2: return canon.take()
+ cap=64;while cap<live*3: cap<<=1
+ use slots=vec.with_cap<uint>(cap);use hashes=vec.zeros<uint>(cap)
+ for round..8:
+  slots.reset_zeros(cap);changed=false
+  // Address-taken functions may represent other bodies but must keep distinct addresses.
+  for pass..2:
+   for i..n:
+    if (pass==0)!=pin[i]||canon[i]!=i||c.end[i]<=c.pos[i]: continue
+    h=_hash(c,fx,canon[..],i,base[i]);slot=h&(cap-1)
+    while slots[slot]!=0:
+     j=slots[slot]-1
+     if hashes[slot]==h&&_equal(c,fx,canon[..],j,i):
+      if !pin[i] {canon[i]=j;changed=true}
+      break
+     slot=(slot+1)&(cap-1)
+    if slots[slot]==0 {slots[slot]=i+1;hashes[slot]=h}
+  if !changed: break
+  for i..n:
+   j=canon[i];while canon[j]!=j: j=canon[j]
+   canon[i]=j
+ canon.take()

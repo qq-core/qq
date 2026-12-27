@@ -351,65 +351,16 @@ opt_fn(a *Asm,start,fx_start uint) uses alloc mem:
  if any: _opt_core(a,start,fx_start)
 
 // --- Safe Identical Code Folding (ICF) for RV64 & RV32 ---
-_mix(h,v uint) uint: (h^v) * 0x9e3779b97f4a7c15
-
-_icf_hash(bh uint,fxp const *Fixup,canp const *uint,s0,fs,fe,fid,nf uint) uint:
- h=bh
- trust:
-  for fi in fs..fe:
-   fx=fxp[fi];fa=fx.a
-   if fx.kind==FX_FN&&fa < nf {c=canp[fa];fa=if c==fid: 0xfffffffffffffffe else: c}
-   h=_mix(_mix(h,((fx.idx - s0) <<16)^(fx.kind <<8)^(fx.b <<1)^(if fx.tail: 1 else: 0)),fa)
- h^(h>>33)
-
-_icf_eq(wp const *word,fxp const *Fixup,canp const *uint,f1,f2,s1,e1,s2,e2,fs1,fe1,fs2,fe2,nf uint) bool:
- wl=e1 - s1;fn_=fe1 - fs1
- if e2 - s2!=wl||fe2 - fs2!=fn_: return false
- trust:
-  for k..wl {if wp[s1+k]!=wp[s2+k]: return false}
-  for i..fn_:
-   x1=fxp[fs1+i];x2=fxp[fs2+i]
-   if x1.kind!=x2.kind||x1.idx - s1!=x2.idx - s2||x1.b!=x2.b||x1.tail!=x2.tail: return false
-   a1=x1.a;a2=x2.a
-   if x1.kind==FX_FN&&a1 < nf {c1=canp[a1];a1=if c1==f1: 0xfffffffffffffffe else: c1}
-   if x2.kind==FX_FN&&a2 < nf {c2=canp[a2];a2=if c2==f2: 0xfffffffffffffffe else: c2}
-   if a1!=a2: return false
- true
-
 /// Safe deterministic ICF over emitted functions `[raw_hdr..init_s)` plus relocation of `init`.
 icf_compact(a *Asm,fn_pos,fn_end,fn_fxs,fn_fxe *Vec<uint>,
  nf,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe uint) uint uses alloc mem:
  if nf < 2: return init_s
- use canon=vec.zeros<uint>(nf);use pin=vec.zeros<byte>(nf);use bh=vec.zeros<uint>(nf)
- n_live=0
+ code=word_icf.Code{words=a.words[..] pos=fn_pos[..nf] end=fn_end[..] fxs=fn_fxs[..] fxe=fn_fxe[..]
+  call_kind=FX_FN addr_kind=FX_FNADDR}
+ use canon=word_icf.fold(&code,a.fixups[..])
  trust:
   wp=a.words.ptr;fxp=a.fixups.ptr;fpp=fn_pos.ptr;fep=fn_end.ptr;fxsp=fn_fxs.ptr;fxep=fn_fxe.ptr
-  canp=canon.ptr;pinp=pin.ptr;bhp=bh.ptr
-  for fi..a.fixups.len {fx=fxp[fi];if fx.kind==FX_FNADDR&&fx.a < nf: pinp[fx.a]=1}
-  for fid..nf:
-   canp[fid]=fid;s0=fpp[fid];e0=fep[fid];if e0 <=s0: continue
-   n_live++;h=_mix(0xcbf29ce484222325,((e0 - s0) <<24)^(fxep[fid] - fxsp[fid]))
-   for k in s0..e0: h=_mix(h,wp[k] as uint)
-   bhp[fid]=h
-  if n_live < 2: return init_s
-  hcap=64;while hcap < n_live * 3: hcap <<=1
-  hmask=hcap - 1;use ht=vec.with_cap<uint>(hcap);use hth=vec.zeros<uint>(hcap)
-  for _rd..8:
-   ht.reset_zeros(hcap);htp=ht.ptr;hthp=hth.ptr;merged=0
-   for pass..2:
-    for fid..nf:
-     is_pin=pinp[fid]!=0
-     if (pass==0)!=is_pin||canp[fid]!=fid: continue
-     s0=fpp[fid];e0=fep[fid];if e0 <=s0: continue
-     h=_icf_hash(bhp[fid],fxp,canp,s0,fxsp[fid],fxep[fid],fid,nf);sl=h & hmask;hit=NO
-     while htp[sl]!=0:
-      pv=htp[sl] - 1
-      if hthp[sl]==h&&_icf_eq(wp,fxp,canp,pv,fid,fpp[pv],fep[pv],s0,e0,
-       fxsp[pv],fxep[pv],fxsp[fid],fxep[fid],nf) {hit=pv;break}
-      sl=(sl+1) & hmask
-     if hit!=NO {if !is_pin {canp[fid]=hit;merged++}} else {htp[sl]=fid+1;hthp[sl]=h}
-   if merged==0: break
-   for i..nf {c=canp[i];while canp[c]!=c {c=canp[c]};canp[i]=c}
+  canp=canon.ptr
   any_merged=false
   for fid..nf {if fep[fid] > fpp[fid]&&canp[fid]!=fid {any_merged=true;break}}
   if !any_merged: return init_s
