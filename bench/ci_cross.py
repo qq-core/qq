@@ -45,6 +45,7 @@ from pathlib import Path
 from bundled_c_fixture import check_bundled_c_library
 from test_kv_recovery import MODE_PROG as KV_RECOVERY_SOURCE, check_windows_binary
 from test_win_read_eof import PROGRAM as WIN_READ_EOF_SOURCE, check_windows_eof
+from test_win_c11_rename import PROGRAM as WIN_RENAME_SOURCE, check_rename
 
 ROOT = Path(__file__).resolve().parent.parent
 STD_DIR = ROOT / "std"
@@ -614,6 +615,8 @@ def cmd_verify_windows_selfhost(qq: Path) -> int:
         env.update(TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp))
         src = tmp / "backend interactions.qq"
         shutil.copyfile(ROOT / "tests" / "qq" / "backend_interactions.qq", src)
+        rename_src = tmp / "rename.qq"
+        rename_src.write_text(WIN_RENAME_SOURCE, encoding="ascii")
         for target in ("x86_64-windows", "native"):
             exe = tmp / f"backend interactions {target}.exe"
             verify = ["--verify-output"] if target == "x86_64-windows" else []
@@ -627,6 +630,16 @@ def cmd_verify_windows_selfhost(qq: Path) -> int:
                 raise AssertionError(f"Windows Selfhost run -t {target}: rc={result.returncode}\n"
                                      f"stdout={result.stdout!r}\nstderr={result.stderr!r}")
             print(f"  PASS  Windows Selfhost -t {target}: backend interactions")
+            rename_dir = tmp / f"rename {target}"
+            rename_dir.mkdir()
+            rename = rename_dir / "rename.exe"
+            result = _run([str(qq), "build", "-t", target, "--release", *verify, str(rename_src), "-o", str(rename)],
+                          cwd=rename_dir, env=env)
+            if result.returncode or not rename.is_file():
+                raise AssertionError(f"Windows rename build -t {target}: rc={result.returncode}\n"
+                                     f"{result.stdout}\n{result.stderr}")
+            check_rename([str(rename)], rename_dir, env)
+            print(f"  PASS  Windows Selfhost -t {target}: rename replacement")
         return _verify_windows_capture(qq, tmp, env)
 
 

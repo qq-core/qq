@@ -204,7 +204,9 @@ bad:
  closedir(d); free(buf); return 0;
 }
 "#),
-        (u.has(Rename), "static uint64_t qq_rename(uint64_t op, uint64_t on, uint64_t np, uint64_t nn) { char *a = qq_cstr(op, on), *b = qq_cstr(np, nn); int rc = rename(a, b); free(a); free(b); return (uint64_t)(int64_t)rc; }\n"),
+        (u.has(Rename), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_rename.qq"))),
+        (u.has(Rename), "static uint64_t qq_rename(uint64_t op, uint64_t on, uint64_t np, uint64_t nn) { \
+         char *a = qq_cstr(op, on), *b = qq_cstr(np, nn); int rc = QQ_RENAME_PATH(a, b); free(a); free(b); return (uint64_t)(int64_t)rc; }\n"),
         (u.has(RemoveDir), "static uint64_t qq_rmdir(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); int rc = rmdir(r); free(r); return (uint64_t)(int64_t)rc; }\n"),
         (u.has(RealPath), "static uint64_t qq_realpath(uint64_t p, uint64_t n, uint64_t ol) { char *r = qq_cstr(p, n); char *v = realpath(r, NULL); free(r); uint64_t len = v ? (uint64_t)strlen(v) : 0; if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return v ? (uint64_t)(uintptr_t)v : 0; }\n"),
         (u.has(GetPid), "static uint64_t qq_getpid(void) { return (uint64_t)(int64_t)getpid(); }\n"),
@@ -413,7 +415,6 @@ fn emit_isa_helpers(s: &mut String, u: &Used) {
     }
     if u.has(Sha256Block) { emit_sha256_helper(s); }
 }
-
 fn emit_sha256_helper(s: &mut String) {
     use std::fmt::Write;
     s.push_str("static const uint32_t _qq_sk[64]={");

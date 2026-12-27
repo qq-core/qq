@@ -403,7 +403,10 @@ _emit_runtime(g *CGen, library bool):
   w(g, "if(closedir(d)){free(buf);return NULL;}*ol=used;return buf;bad:closedir(d);free(buf);return NULL;}\n")
  if has(g,BI_FS_LOCK_RANGE): cgen_fs_lock_range.emit(g)
  if has(g, BI_FS_AT): cgen_fs_at.emit(g)
- if has(g, BI_RENAME): w(g, "static int64_t qq_rename(qqt_str a,qqt_str b){char *ra=qq_cstr(a),*rb=qq_cstr(b);int rc=rename(ra,rb);free(ra);free(rb);return(int64_t)rc;}\n")
+ if has(g,BI_RENAME):
+  cgen_rename.emit(g)
+  w(g,"static int64_t qq_rename(qqt_str a,qqt_str b){char *ra=qq_cstr(a),*rb=qq_cstr(b);")
+  w(g,"int rc=QQ_RENAME_PATH(ra,rb);free(ra);free(rb);return(int64_t)rc;}\n")
  if has(g, BI_REMOVE_DIR): w(g, "static int64_t qq_rmdir(qqt_str s){char *r=qq_cstr(s);int rc=rmdir(r);free(r);return(int64_t)rc;}\n")
  if has(g, BI_REALPATH): w(g, "static const char *qq_realpath(qqt_str s,uint64_t *ol){char *r=qq_cstr(s);char *v=realpath(r,NULL);free(r);*ol=v?(uint64_t)strlen(v):0;return v;}\n")
  if has(g, BI_GETPID): w(g, "static uint64_t qq_getpid(void){return(uint64_t)(int64_t)getpid();}\n")

@@ -1,0 +1,10 @@
+import ast.*;import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <windows.h>
+#define QQ_RENAME_PATH(a,b) (MoveFileExA((a),(b),MOVEFILE_REPLACE_EXISTING)?0:-1)
+#else
+#define QQ_RENAME_PATH rename
+#endif
+")
