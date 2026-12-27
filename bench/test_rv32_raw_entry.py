@@ -154,6 +154,8 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     parser.add_argument("--require-emu", action="store_true")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("RV32 raw entry checks require Python assertions")
     emulator = shutil.which("qemu-system-riscv32")
     if not emulator:
         if args.require_emu:
