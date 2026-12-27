@@ -1,29 +1,30 @@
 /// Content-addressed SHA-256 package cache, safe symlink-rejecting FS ops, and atomic writes.
 
-import pkg_cache_paths; import pool.*
-mut _seq uint = 0
+import pkg_cache_paths;import pool.*
+mut _seq uint=0
 
-MAX_PATH_DEPTH = 64
+MAX_PATH_DEPTH=64
 
-is_valid_sha256(s str) bool: s.len==64 && _hex(s)
-pkg is_git_oid(s str) bool: (s.len==40 || s.len==64) && _hex(s)
+is_valid_sha256(s str) bool: s.len==64&&_hex(s)
+pkg is_git_oid(s str) bool: (s.len==40||s.len==64)&&_hex(s)
 
 _hex(s str) bool:
  for b in s:
-  if !('0' <= b <= '9' || 'a' <= b <= 'f'): return false
+  if !('0' <=b <='9'||'a' <=b <='f'): return false
  true
 
-/// Validates a relative POSIX path via `std/path.is_safe_rel`, also allowing bare `.` or `./` for root-relative `src` fields.
+/// Validates a relative POSIX path via `std/path.is_safe_rel`,
+/// also allowing bare `.` or `./` for root-relative `src` fields.
 is_safe_rel_path(raw str) bool:
- raw in ".", "./" || path.is_safe_rel(raw)
+ raw in ".","./"||path.is_safe_rel(raw)
 
 has_rel_seg(raw str) bool:
- i = 0
+ i=0
  while i < raw.len:
-  st = i
-  while i < raw.len && raw[i] != '/': i++
-  seg = raw[st..i]
-  if seg.len > 0 && seg != ".": return true
+  st=i
+  while i < raw.len&&raw[i]!='/': i++
+  seg=raw[st..i]
+  if seg.len > 0&&seg!=".": return true
   if i < raw.len: i++
  false
 
@@ -35,22 +36,22 @@ bundle_included(name str) bool:
  !is_sensitive(first)
 
 is_ignored(name str) bool:
- name in ".git", "target", ".DS_Store", "qq.lock"
+ name in ".git","target",".DS_Store","qq.lock"
 
-pkg collect_qq(sp *Pool, dir str, out *Vec<str>, err *str, depth uint = 0) bool uses io alloc:
- if depth > MAX_PATH_DEPTH { *err = "path_too_deep"; return false }
- if !require_real_dir(sp, dir, err): return false
- dl = fs.list_dir(dir) !_:
-  *err = "readdir"; return false
- for nm, _ in dl:
-  if !str.is_utf8(nm) { *err="invalid package filename"; return false }
-  if is_ignored(nm) || nm in ".", "..": continue
-  p = join_raw(sp, dir, nm)
-  k = fs.path_kind(p)
-  if k == fs.PK_DIR { if !collect_qq(sp, p, out, err, depth + 1): return false }
-  elif k == fs.PK_FILE { if str.ends_with(nm, ".qq"): out.push(p) }
-  elif k == fs.PK_LINK { *err = join2(sp, "symlink:", p); return false }
-  else { *err = join2(sp, "non_regular:", p); return false }
+pkg collect_qq(sp *Pool,dir str,out *Vec<str>,err *str,depth uint=0) bool uses io alloc:
+ if depth > MAX_PATH_DEPTH { *err="path_too_deep";return false}
+ if !require_real_dir(sp,dir,err): return false
+ dl=fs.list_dir(dir) !_:
+  *err="readdir";return false
+ for nm,_ in dl:
+  if !str.is_utf8(nm) { *err="invalid package filename";return false}
+  if is_ignored(nm)||nm in ".","..": continue
+  p=join_raw(sp,dir,nm)
+  k=fs.path_kind(p)
+  if k==fs.PK_DIR {if !collect_qq(sp,p,out,err,depth+1): return false}
+  elif k==fs.PK_FILE {if str.ends_with(nm,".qq"): out.push(p)}
+  elif k==fs.PK_LINK { *err=join2(sp,"symlink:",p);return false}
+  else { *err=join2(sp,"non_regular:",p);return false}
  if depth==0: sort_strs(out)
  true
 
@@ -63,431 +64,396 @@ pkg ignored_parent(rel str) bool:
   start=i+1
  false
 
-join_raw(sp *Pool, a str, b str) str uses alloc mem:
- if a.len == 0 || a == ".": return sp.dup(b)
- if b.len == 0: return sp.dup(a)
- if a[a.len - 1] == '/': return join2(sp, a, b)
- join3(sp, a, "/", b)
+join_raw(sp *Pool,a str,b str) str uses alloc mem:
+ if a.len==0||a==".": return sp.dup(b)
+ if b.len==0: return sp.dup(a)
+ if a[a.len - 1]=='/': return join2(sp,a,b)
+ join3(sp,a,"/",b)
 
-free_str(s str) uses alloc mem: if (s.ptr as uint) != 0: free(s.ptr as *byte)
+free_str(s str) uses alloc mem: if (s.ptr as uint)!=0: free(s.ptr as *byte)
 
 read_src(path str) str!open|read uses io alloc mem:
- b = fs.read_all(path)?
+ b=fs.read_all(path)?
  b.reserve(1)
- trust { b.ptr[b.len] = 0; p = b.ptr as uint; n = b.len; b.ptr = 0 as *byte; b.len = 0; b.cap = 0; (p as const *byte)[..n] as str }
+ trust:
+  b.ptr[b.len]=0
+  p=b.ptr as uint;n=b.len
+  b.ptr=0 as *byte;b.len=0;b.cap=0
+  (p as const *byte)[..n] as str
 
-canon(sp *Pool, p str) str uses io alloc mem:
- if p.len == 0: return ""
- rp = fs.real_path(p) !_: return ""
+canon(sp *Pool,p str) str uses io alloc mem:
+ if p.len==0: return ""
+ rp=fs.real_path(p) !_: return ""
  if rp.len > 0: sp.dup(rp.as_str()) else: ""
 
-path_within(p str, root str) bool:
- if root.len == 0 || p.len < root.len || !str.starts_with(p, root): return false
- root[root.len - 1] == '/' || p.len == root.len || p[root.len] == '/'
+path_within(p str,root str) bool:
+ if root.len==0||p.len < root.len||!str.starts_with(p,root): return false
+ root[root.len - 1]=='/'||p.len==root.len||p[root.len]=='/'
 
 cache_root(sp *Pool) str uses io alloc mem:
- if v = os.env("QQ_CACHE"):
+ if v=os.env("QQ_CACHE"):
   if v.len > 0: return sp.dup(v)
- home = os.env_or("HOME", "")
- if home.len == 0:
-  profile = os.env_or("USERPROFILE", "")
-  if profile.len > 0 && source_path.on_windows(): home = profile
- join_raw(sp, home, ".qq/pkg")
+ home=os.env_or("HOME","")
+ if home.len==0:
+  profile=os.env_or("USERPROFILE","")
+  if profile.len > 0&&source_path.on_windows(): home=profile
+ join_raw(sp,home,".qq/pkg")
 
 pkg describe_cache_error(sp *Pool,issue str) str uses io alloc mem:
  if issue!="cache_missing"&&!str.starts_with(issue,"missing:"): return issue
  pkg_cache_paths.describe_error(sp,issue,cache_root(sp))
 
-pkg_cache_dir(sp *Pool, hash str, err ?*str=none) str uses io alloc mem:
- detail = ""
- base = check_cache_parents(sp, true, &detail)
- if base.len == 0:
+pkg_cache_dir(sp *Pool,hash str,err ?*str=none) str uses io alloc mem:
+ detail=""
+ base=check_cache_parents(sp,true,&detail)
+ if base.len==0:
   if out=err: *out=detail
   return ""
- join_raw(sp, base, hash)
+ join_raw(sp,base,hash)
 
-_put_le64(buf []byte, v uint):
- x = v
+_put_le64(buf []byte,v uint):
+ x=v
  for i..8:
-  buf[i] = (x & 0xff) as byte
-  x >>= 8
+  buf[i]=(x & 0xff) as byte
+  x>>=8
 
 /// Generates 32 lowercase hex chars (128 bits) via SHA-256 of OS entropy mixed with pid, clock, counter, and pool ptr.
 random_hex(sp *Pool) str uses io alloc mem state:
  _seq++
- sq = _seq
- pid = os.pid()
- ns = os.now_ns()
+ sq=_seq
+ pid=os.pid()
+ ns=os.now_ns()
  seed byte[32]
  rb byte[32]
- got = sys_random(rb.ptr, 32)
- _put_le64(seed[0..8], pid)
- _put_le64(seed[8..16], ns)
- _put_le64(seed[16..24], sq)
- _put_le64(seed[24..32], (sp as uint) ^ (ns << 13))
+ got=sys_random(rb.ptr,32)
+ _put_le64(seed[0..8],pid)
+ _put_le64(seed[8..16],ns)
+ _put_le64(seed[16..24],sq)
+ _put_le64(seed[24..32],(sp as uint)^(ns <<13))
  if got > 0:
-  n = if (got as uint) > 32: 32 else: (got as uint)
-  for i..n: seed[i] = seed[i] ^ rb[i]
+  n=if (got as uint) > 32: 32 else: (got as uint)
+  for i..n: seed[i]=seed[i]^rb[i]
  out byte[64]
- crypto.sha256_hex(seed.ptr, 32, out.ptr)
+ crypto.sha256_hex(seed.ptr,32,out.ptr)
  sp.dup(out[..32] as str)
 
-/// Atomically creates a unique empty subdirectory under `parent`; never removes a pre-existing directory.
-make_unique_dir(sp *Pool, parent str, prefix str, err *str) str uses io alloc mem state:
- if fs.path_kind(parent) != fs.PK_DIR { *err = join2(sp, "not_dir:", parent); return "" }
+/// Atomically creates a unique empty subdirectory under `parent`. Never removes a pre-existing directory.
+make_unique_dir(sp *Pool,parent str,prefix str,err *str) str uses io alloc mem state:
+ if fs.path_kind(parent)!=fs.PK_DIR { *err=join2(sp,"not_dir:",parent);return ""}
  for _..64:
-  cand = join_raw(sp, parent, join3(sp, prefix, ".", random_hex(sp)))
-  if fs.path_kind(cand) != fs.PK_MISSING: continue
-  ok = true
-  fs.make_dir(cand) !_: ok = false
-  if !ok || fs.path_kind(cand) != fs.PK_DIR: continue
-  dl = fs.list_dir(cand) !_: continue
-  if dl.len() == 0: return cand
- *err = "tmp_dir_fail"
+  cand=join_raw(sp,parent,join3(sp,prefix,".",random_hex(sp)))
+  if fs.path_kind(cand)!=fs.PK_MISSING: continue
+  ok=true
+  fs.make_dir(cand) !_: ok=false
+  if !ok||fs.path_kind(cand)!=fs.PK_DIR: continue
+  dl=fs.list_dir(cand) !_: continue
+  if dl.len()==0: return cand
+ *err="tmp_dir_fail"
  ""
 
 /// Writes and closes an exclusive sibling. The caller must publish or remove it.
-pkg stage_atomic(sp *Pool, path str, data str, err *str) str uses io alloc mem state:
- ek = fs.path_kind(path)
- if ek != fs.PK_MISSING && ek != fs.PK_FILE { *err = join2(sp, "not_file:", path); return "" }
- dir = str.path_dir(path); base = path_base(path)
+pkg stage_atomic(sp *Pool,path str,data str,err *str) str uses io alloc mem state:
+ ek=fs.path_kind(path)
+ if ek!=fs.PK_MISSING&&ek!=fs.PK_FILE { *err=join2(sp,"not_file:",path);return ""}
+ dir=str.path_dir(path);base=path_base(path)
  for _..64:
-  tmp = join_raw(sp, dir, join3(sp, base, ".tmp.", random_hex(sp)))
-  f = fs.create_excl(tmp) !open:
-   if fs.path_kind(tmp) != fs.PK_MISSING: continue
-   *err = join2(sp, "write_fail:", path); return ""
-  wok = true
-  f.write_all(data) !_: wok = false
+  tmp=join_raw(sp,dir,join3(sp,base,".tmp.",random_hex(sp)))
+  f=fs.create_excl(tmp) !open:
+   if fs.path_kind(tmp)!=fs.PK_MISSING: continue
+   *err=join2(sp,"write_fail:",path);return ""
+  wok=true
+  f.write_all(data) !_: wok=false
   closed=close_fd(f.fd as uint);f.fd=-1;f.open=false
-  if !wok||closed!=0 { _=fs.remove(tmp); *err = join2(sp, "write_fail:", path); return "" }
+  if !wok||closed!=0 {_=fs.remove(tmp);*err=join2(sp,"write_fail:",path);return ""}
   return tmp
- *err = "tmp_file_fail"
+ *err="tmp_file_fail"
  ""
 
 /// Atomically writes through a unique sibling, rejecting non-regular destinations.
-write_atomic(sp *Pool, path str, data str, err *str) bool uses io alloc mem state:
+write_atomic(sp *Pool,path str,data str,err *str) bool uses io alloc mem state:
  tmp=stage_atomic(sp,path,data,err)
  if tmp.len==0: return false
  ek=fs.path_kind(path)
- if ek!=fs.PK_MISSING&&ek!=fs.PK_FILE { _=fs.remove(tmp);*err=join2(sp,"not_file:",path);return false }
- fs.rename(tmp,path) !_ { _=fs.remove(tmp);*err=join2(sp,"rename_fail:",path);return false }
+ if ek!=fs.PK_MISSING&&ek!=fs.PK_FILE {_=fs.remove(tmp);*err=join2(sp,"not_file:",path);return false}
+ fs.rename(tmp,path) !_ {_=fs.remove(tmp);*err=join2(sp,"rename_fail:",path);return false}
  true
 
-_require_kind(sp *Pool, p str, want int, bad_pfx str, err *str, missing_ok bool=false) bool uses io alloc:
- k = fs.path_kind(p)
- if k == want || (missing_ok && k == fs.PK_MISSING): return true
- pfx = if k == fs.PK_LINK: "symlink:" elif k == fs.PK_MISSING: "missing:" else: bad_pfx
- *err = join2(sp, pfx, p)
+_require_kind(sp *Pool,p str,want int,bad_pfx str,err *str,missing_ok bool=false) bool uses io alloc:
+ k=fs.path_kind(p)
+ if k==want||(missing_ok&&k==fs.PK_MISSING): return true
+ pfx=if k==fs.PK_LINK: "symlink:" elif k==fs.PK_MISSING: "missing:" else: bad_pfx
+ *err=join2(sp,pfx,p)
  false
 
-require_real_dir(sp *Pool, p str, err *str) bool uses io alloc mem:
- _require_kind(sp, p, fs.PK_DIR, "not_dir:", err)
+require_real_dir(sp *Pool,p str,err *str) bool uses io alloc mem:
+ _require_kind(sp,p,fs.PK_DIR,"not_dir:",err)
 
-require_real_file(sp *Pool, p str, err *str) bool uses io alloc mem:
- _require_kind(sp, p, fs.PK_FILE, "not_file:", err)
+require_real_file(sp *Pool,p str,err *str) bool uses io alloc mem:
+ _require_kind(sp,p,fs.PK_FILE,"not_file:",err)
 
 // Native search directories may name the package itself or a missing suffix.
-require_under(sp *Pool, root str, rel str, want_dir bool, err *str, optional_dir bool=false) str uses io alloc mem:
- if !is_safe_rel_path(rel) || (!(want_dir && optional_dir) && !has_rel_seg(rel)):
-  *err = join2(sp, "unsafe_path:", rel)
+require_under(sp *Pool,root str,rel str,want_dir bool,err *str,optional_dir bool=false) str uses io alloc mem:
+ if !is_safe_rel_path(rel)||(!(want_dir&&optional_dir)&&!has_rel_seg(rel)):
+  *err=join2(sp,"unsafe_path:",rel)
   return ""
- if !require_real_dir(sp, root, err): return ""
- cur = sp.dup(root)
- i = 0
+ if !require_real_dir(sp,root,err): return ""
+ cur=sp.dup(root)
+ i=0
  while i < rel.len:
-  st = i
-  while i < rel.len && rel[i] != '/': i++
-  seg = rel[st..i]
+  st=i
+  while i < rel.len&&rel[i]!='/': i++
+  seg=rel[st..i]
   if i < rel.len: i++
-  if seg.len == 0 || seg == ".": continue
-  cur = join_raw(sp, cur, seg)
-  if want_dir || has_rel_seg(rel[i..]):
-   if !_require_kind(sp, cur, fs.PK_DIR, "not_dir:", err, optional_dir): return ""
+  if seg.len==0||seg==".": continue
+  cur=join_raw(sp,cur,seg)
+  if want_dir||has_rel_seg(rel[i..]):
+   if !_require_kind(sp,cur,fs.PK_DIR,"not_dir:",err,optional_dir): return ""
   else:
-   if !require_real_file(sp, cur, err): return ""
+   if !require_real_file(sp,cur,err): return ""
  cur
 
 struct TreeEnt:
  rel str
  abs str
 
-_collect_tree(sp *Pool, cur str, rel_pre str, out *Vec<TreeEnt>, err *str, depth uint = 0) bool uses io alloc:
- if depth > MAX_PATH_DEPTH { *err = "path_too_deep"; return false }
- dl = fs.list_dir(cur) !_:
-  *err = join2(sp, "readdir:", cur)
+_collect_tree(sp *Pool,cur str,rel_pre str,out *Vec<TreeEnt>,err *str,depth uint=0) bool uses io alloc:
+ if depth > MAX_PATH_DEPTH { *err="path_too_deep";return false}
+ dl=fs.list_dir(cur) !_:
+  *err=join2(sp,"readdir:",cur)
   return false
- for nm, _ in dl:
-  if is_ignored(nm) || nm in ".", "..": continue
-  ap = join_raw(sp, cur, nm)
-  rp = if rel_pre.len == 0: sp.dup(nm) else: join3(sp, rel_pre, "/", nm)
-  k = fs.path_kind(ap)
-  if k == fs.PK_DIR { if !_collect_tree(sp, ap, rp, out, err, depth + 1): return false }
-  elif k == fs.PK_FILE: out.push(TreeEnt{rel=rp abs=ap})
-  elif k == fs.PK_LINK { *err = join2(sp, "symlink:", ap); return false }
-  else { *err = join2(sp, "non_regular:", ap); return false }
+ for nm,_ in dl:
+  if is_ignored(nm)||nm in ".","..": continue
+  ap=join_raw(sp,cur,nm)
+  rp=if rel_pre.len==0: sp.dup(nm) else: join3(sp,rel_pre,"/",nm)
+  k=fs.path_kind(ap)
+  if k==fs.PK_DIR {if !_collect_tree(sp,ap,rp,out,err,depth+1): return false}
+  elif k==fs.PK_FILE: out.push(TreeEnt{rel=rp abs=ap})
+  elif k==fs.PK_LINK { *err=join2(sp,"symlink:",ap);return false}
+  else { *err=join2(sp,"non_regular:",ap);return false}
  true
 
-/// Deterministic canonical tree SHA-256 (`qq-tree-v1\n`, sorted rel paths; rejects symlinks/non-regular).
-hash_trees(sp *Pool, root str, err *str,with_bundle bool) (str,str) uses io alloc mem:
- if !require_real_dir(sp, root, err): return ("","")
- ents = vec.new<TreeEnt>()
- if !_collect_tree(sp, root, "", &ents, err): return ("","")
- ents.sort_by(|a, b| str.cmp(a.rel, b.rel))
- st = crypto.sha256_init()
+/// Deterministic canonical tree SHA-256 (`qq-tree-v1\n`, sorted rel paths). Rejects symlinks/non-regular.
+hash_trees(sp *Pool,root str,err *str,with_bundle bool) (str,str) uses io alloc mem:
+ if !require_real_dir(sp,root,err): return ("","")
+ ents=vec.new<TreeEnt>()
+ if !_collect_tree(sp,root,"",&ents,err): return ("","")
+ ents.sort_by(|a,b|str.cmp(a.rel,b.rel))
+ st=crypto.sha256_init()
  bundle=crypto.sha256_init()
  st.update_str("qq-tree-v1\n")
  if with_bundle: bundle.update_str("qq-tree-v1\n")
  lb byte[8]
  buf=str.buf_new()
  for i..ents.len:
-  e = ents[i]
+  e=ents[i]
   include_bundle=with_bundle&&bundle_included(e.rel)
-  _put_le64(lb[..], e.rel.len)
+  _put_le64(lb[..],e.rel.len)
   st.update_bytes(lb[..])
   st.update_str(e.rel)
-  if include_bundle: { bundle.update_bytes(lb[..]); bundle.update_str(e.rel) }
-  if fs.path_kind(e.abs) != fs.PK_FILE { *err = join2(sp, "not_file:", e.abs); return ("","") }
+  if include_bundle {bundle.update_bytes(lb[..]);bundle.update_str(e.rel)}
+  if fs.path_kind(e.abs)!=fs.PK_FILE { *err=join2(sp,"not_file:",e.abs);return ("","")}
   fs.read_into(e.abs,&buf) !_:
-   *err = join2(sp, "read:", e.abs)
+   *err=join2(sp,"read:",e.abs)
    return ("","")
   data=buf.as_str()
-  _put_le64(lb[..], data.len)
+  _put_le64(lb[..],data.len)
   st.update_bytes(lb[..])
   st.update_str(data)
-  if include_bundle: { bundle.update_bytes(lb[..]); bundle.update_str(data) }
+  if include_bundle {bundle.update_bytes(lb[..]);bundle.update_str(data)}
  dig byte[32]
  st.finish_into(dig[..])
- sb = str.buf_with_cap(64)
+ sb=str.buf_with_cap(64)
  sb.push_hex_slice(dig[..])
  full=sp.take(&sb)
  bundle_hex=""
  if with_bundle:
   bundle.finish_into(dig[..])
-  sb = str.buf_with_cap(64)
+  sb=str.buf_with_cap(64)
   sb.push_hex_slice(dig[..])
   bundle_hex=sp.take(&sb)
  (full,bundle_hex)
 
-hash_dir(sp *Pool, root str, err *str) str uses io alloc mem:
+hash_dir(sp *Pool,root str,err *str) str uses io alloc mem:
  full,_=hash_trees(sp,root,err,false)
  full
 
-hash_bundle_dir(sp *Pool, root str, err *str) str uses io alloc mem:
+hash_bundle_dir(sp *Pool,root str,err *str) str uses io alloc mem:
  _,bundle=hash_trees(sp,root,err,true)
  bundle
 
-_copy_reg(src str, dst str) bool uses io:
- if fs.path_kind(src) != fs.PK_FILE || fs.path_kind(dst) != fs.PK_MISSING: return false
- fs.copy_file_ex(src, dst, false, 0o600) !_: return false
- fs.path_kind(dst) == fs.PK_FILE
+_copy_reg(src str,dst str) bool uses io:
+ if fs.path_kind(src)!=fs.PK_FILE||fs.path_kind(dst)!=fs.PK_MISSING: return false
+ fs.copy_file_ex(src,dst,false,0o600) !_: return false
+ fs.path_kind(dst)==fs.PK_FILE
 
-/// Copies canonical package tree (`src` -> `dst`); rejects symlinks, non-regular entries, and overwrites.
-copy_tree_safe(sp *Pool, src str, dst str, err *str, depth uint = 0) bool uses io alloc mem:
- if depth > MAX_PATH_DEPTH { *err = "path_too_deep"; return false }
- if !require_real_dir(sp, src, err): return false
- if fs.path_kind(dst) == fs.PK_MISSING:
+/// Copies canonical package tree (`src` -> `dst`). Rejects symlinks, non-regular entries, and overwrites.
+copy_tree_safe(sp *Pool,src str,dst str,err *str,depth uint=0) bool uses io alloc mem:
+ if depth > MAX_PATH_DEPTH { *err="path_too_deep";return false}
+ if !require_real_dir(sp,src,err): return false
+ if fs.path_kind(dst)==fs.PK_MISSING:
   fs.make_dir(dst) !_:
-   *err = join2(sp, "mkdir:", dst); return false
- if !require_real_dir(sp, dst, err): return false
- dl = fs.list_dir(src) !_:
-  *err = join2(sp, "readdir:", src)
+   *err=join2(sp,"mkdir:",dst);return false
+ if !require_real_dir(sp,dst,err): return false
+ dl=fs.list_dir(src) !_:
+  *err=join2(sp,"readdir:",src)
   return false
- for nm, _ in dl:
-  if is_ignored(nm) || nm in ".", "..": continue
-  fp = join_raw(sp, src, nm)
-  tp = join_raw(sp, dst, nm)
-  k = fs.path_kind(fp)
-  if k == fs.PK_DIR { if !copy_tree_safe(sp, fp, tp, err, depth + 1): return false }
-  elif k == fs.PK_FILE:
-   if fs.path_kind(tp) != fs.PK_MISSING { *err = join2(sp, "exists:", tp); return false }
-   if !_copy_reg(fp, tp) { *err = join2(sp, "copy:", fp); return false }
-  elif k == fs.PK_LINK { *err = join2(sp, "symlink:", fp); return false }
-  else { *err = join2(sp, "non_regular:", fp); return false }
+ for nm,_ in dl:
+  if is_ignored(nm)||nm in ".","..": continue
+  fp=join_raw(sp,src,nm)
+  tp=join_raw(sp,dst,nm)
+  k=fs.path_kind(fp)
+  if k==fs.PK_DIR {if !copy_tree_safe(sp,fp,tp,err,depth+1): return false}
+  elif k==fs.PK_FILE:
+   if fs.path_kind(tp)!=fs.PK_MISSING { *err=join2(sp,"exists:",tp);return false}
+   if !_copy_reg(fp,tp) { *err=join2(sp,"copy:",fp);return false}
+  elif k==fs.PK_LINK { *err=join2(sp,"symlink:",fp);return false}
+  else { *err=join2(sp,"non_regular:",fp);return false}
  true
 
-check_cache_parents(sp *Pool, allow_missing bool, err *str) str uses io alloc mem:
+check_cache_parents(sp *Pool,allow_missing bool,err *str) str uses io alloc mem:
  r=pkg_cache_paths.checked_root(sp,cache_root(sp),err)
- if r.len==0: return ""
- rk = fs.path_kind(r)
- if rk == fs.PK_LINK || (rk != fs.PK_MISSING && rk != fs.PK_DIR):
-  *err = join2(sp, "symlink:", r)
-  return ""
- base = join_raw(sp, r, "sha256")
- bk = fs.path_kind(base)
- if bk == fs.PK_LINK || (bk != fs.PK_MISSING && bk != fs.PK_DIR):
-  *err = join2(sp, "symlink:", base)
-  return ""
- if !allow_missing && bk == fs.PK_MISSING:
-  *err = "cache_missing"
-  return ""
- base
+ if r.len==0||!pkg_cache_paths.check_parent(sp,r,true,err): return ""
+ base=join_raw(sp,r,"sha256")
+ if pkg_cache_paths.check_parent(sp,base,allow_missing,err): base else: ""
 
 /// Only list may accept an absent cache entry as an empty path without an error.
-pkg verified_dir(sp *Pool, hash str, err *str, allow_missing bool=false) str uses io alloc mem:
- if !is_valid_sha256(hash) { *err = "bad_sha256"; return "" }
- base = check_cache_parents(sp, allow_missing, err)
- if base.len == 0: return ""
- dir = join_raw(sp, base, hash)
- if allow_missing && fs.path_kind(dir) == fs.PK_MISSING: return ""
- got = hash_dir(sp, dir, err)
- if got.len == 0: return ""
- if got != hash { *err = join2(sp, "sha_mismatch:", got[..12]); return "" }
+pkg verified_dir(sp *Pool,hash str,err *str,allow_missing bool=false) str uses io alloc mem:
+ if !is_valid_sha256(hash) { *err="bad_sha256";return ""}
+ base=check_cache_parents(sp,allow_missing,err)
+ if base.len==0: return ""
+ dir=join_raw(sp,base,hash)
+ if allow_missing&&fs.path_kind(dir)==fs.PK_MISSING: return ""
+ got=hash_dir(sp,dir,err)
+ if got.len==0: return ""
+ if got!=hash { *err=join2(sp,"sha_mismatch:",got[..12]);return ""}
  dir
 
-verify_cached(sp *Pool, hash str, err *str) bool uses io alloc mem:
+verify_cached(sp *Pool,hash str,err *str) bool uses io alloc mem:
  verified_dir(sp,hash,err).len>0
 
-_mkdir_p(path str) bool uses io:
- if path.len == 0: return false
- if fs.path_kind(path) == fs.PK_DIR: return true
- ok = true
- fs.make_dir(path) !_: ok = false
- if ok: return true
- par = str.path_dir(path)
- if par == path || par.len == 0 || !_mkdir_p(par): return false
- ok2 = true
- fs.make_dir(path) !_: ok2 = false
- ok2 || fs.path_kind(path) == fs.PK_DIR
-
 /// Verifies `expected_sha` (if non-empty, must be valid 64-hex & match), then atomically stores in cache.
-store_dir(sp *Pool, src str, expected_sha str, err *str, replace str="", after str="") str uses io alloc mem state:
- if expected_sha.len > 0 && !is_valid_sha256(expected_sha) { *err = "bad_expected_sha"; return "" }
- base = check_cache_parents(sp, true, err)
- if base.len == 0: return ""
- if pkg_tree_output.affects_source(sp,src,base) { *err = "cache_inside_source"; return "" }
+store_dir(sp *Pool,src str,expected_sha str,err *str,replace str="",after str="") str uses io alloc mem state:
+ if expected_sha.len > 0&&!is_valid_sha256(expected_sha) { *err="bad_expected_sha";return ""}
+ base=check_cache_parents(sp,true,err)
+ if base.len==0: return ""
+ if pkg_tree_output.affects_source(sp,src,base) { *err="cache_inside_source";return ""}
  // For a manifest edit validate the original pin against the staged copy.
  editing=replace.len>0
- hex=if editing && expected_sha.len>0: expected_sha else: hash_dir(sp,src,err)
- if hex.len == 0: return ""
- if expected_sha.len > 0 && hex != expected_sha { *err = join2(sp, "sha_mismatch:", hex[..12]); return "" }
- if fs.path_kind(base) == fs.PK_MISSING:
-  if !_mkdir_p(base) || !require_real_dir(sp, base, err):
-   if (*err).len == 0: *err = "mkdir_cache"
+ hex=if editing&&expected_sha.len>0: expected_sha else: hash_dir(sp,src,err)
+ if hex.len==0: return ""
+ if expected_sha.len > 0&&hex!=expected_sha { *err=join2(sp,"sha_mismatch:",hex[..12]);return ""}
+ if fs.path_kind(base)==fs.PK_MISSING:
+  if !pkg_cache_paths.make_parents(base)||!require_real_dir(sp,base,err):
+   if (*err).len==0: *err="mkdir_cache"
    return ""
- dest = join_raw(sp, base, hex)
- if !editing && fs.path_kind(dest)!=fs.PK_MISSING:
-  if !verify_cached(sp, hex, err): return ""
+ dest=join_raw(sp,base,hex)
+ if !editing&&fs.path_kind(dest)!=fs.PK_MISSING:
+  if !verify_cached(sp,hex,err): return ""
   return hex
- tmp = make_unique_dir(sp, base, join2(sp, hex, ".tmp"), err)
- if tmp.len == 0: return ""
+ tmp=make_unique_dir(sp,base,join2(sp,hex,".tmp"),err)
+ if tmp.len==0: return ""
  moved=false
  defer {if !moved: _=fs.remove_all(tmp)}
  if !copy_tree_safe(sp,src,tmp,err): return ""
  got=hash_dir(sp,tmp,err)
  if got.len==0: return ""
  if got!=hex:
-  *err=if editing && expected_sha.len>0: join2(sp,"sha_mismatch:",got[..12]) else: "sha_raced"
+  *err=if editing&&expected_sha.len>0: join2(sp,"sha_mismatch:",got[..12]) else: "sha_raced"
   return ""
  if editing:
   file=require_under(sp,tmp,replace,false,err)
-  if file.len==0 || !write_atomic(sp,file,after,err): return ""
+  if file.len==0||!write_atomic(sp,file,after,err): return ""
   hex=hash_dir(sp,tmp,err)
   if hex.len==0: return ""
   dest=join_raw(sp,base,hex)
- if !editing || fs.path_kind(dest)==fs.PK_MISSING:
+ if !editing||fs.path_kind(dest)==fs.PK_MISSING:
   moved=true
   fs.rename(tmp,dest) !_: moved=false
- if moved || verify_cached(sp,hex,err): return hex
+ if moved||verify_cached(sp,hex,err): return hex
  if (*err).len==0: *err="rename_cache"
  ""
 
-_read_src_rel(sp *Pool, pkg_dir str, err *str) str uses io alloc mem:
- tp = join_raw(sp, pkg_dir, "qq.toml")
- k = fs.path_kind(tp)
- if k == fs.PK_MISSING: return ""
- if k != fs.PK_FILE:
-  *err = join2(sp, "symlink:", tp)
+_read_src_rel(sp *Pool,pkg_dir str,err *str) str uses io alloc mem:
+ tp=join_raw(sp,pkg_dir,"qq.toml")
+ k=fs.path_kind(tp)
+ if k==fs.PK_MISSING: return ""
+ if k!=fs.PK_FILE:
+  *err=join2(sp,"symlink:",tp)
   return ""
- text = pkg_manifest.read_text(sp, tp, err)
+ text=pkg_manifest.read_text(sp,tp,err)
  if (*err).len > 0: return ""
  pkg_manifest.project_paths(sp,text,err).src
 
 /// Resolves a package dir's `src/` safely (rejecting traversal and symlinks).
-dir_src_dir(sp *Pool, pkg_dir str, err *str) str uses io alloc mem:
- if !require_real_dir(sp, pkg_dir, err): return ""
- rel = _read_src_rel(sp, pkg_dir, err)
+dir_src_dir(sp *Pool,pkg_dir str,err *str) str uses io alloc mem:
+ if !require_real_dir(sp,pkg_dir,err): return ""
+ rel=_read_src_rel(sp,pkg_dir,err)
  if (*err).len > 0: return ""
  if rel.len > 0:
   if !is_safe_rel_path(rel):
-   *err = join2(sp, "unsafe_src:", rel)
+   *err=join2(sp,"unsafe_src:",rel)
    return ""
   if !has_rel_seg(rel): return sp.dup(pkg_dir)
-  cand = require_under(sp, pkg_dir, rel, true, err)
+  cand=require_under(sp,pkg_dir,rel,true,err)
   if cand.len > 0: return cand
-  if !str.starts_with(*err, "missing:"): return ""
-  *err = ""
- sd = join_raw(sp, pkg_dir, "src")
- sk = fs.path_kind(sd)
- if sk == fs.PK_LINK:
-  *err = join2(sp, "symlink:", sd)
+  if !str.starts_with(*err,"missing:"): return ""
+  *err=""
+ sd=join_raw(sp,pkg_dir,"src")
+ sk=fs.path_kind(sd)
+ if sk==fs.PK_LINK:
+  *err=join2(sp,"symlink:",sd)
   return ""
- if sk == fs.PK_DIR: return sd
- if sk == fs.PK_MISSING || sk == fs.PK_FILE: return sp.dup(pkg_dir)
- *err = join2(sp, "non_regular:", sd)
+ if sk==fs.PK_DIR: return sd
+ if sk==fs.PK_MISSING||sk==fs.PK_FILE: return sp.dup(pkg_dir)
+ *err=join2(sp,"non_regular:",sd)
  ""
 
-_dir_bytes(sp *Pool, dir str, depth uint = 0) uint uses io alloc:
- if depth > MAX_PATH_DEPTH: return 0
- dl = fs.list_dir(dir) !_: return 0
- tot = 0
- for nm, _ in dl:
-  if nm in ".", "..": continue
-  p = join_raw(sp, dir, nm)
-  k = fs.path_kind(p)
-  if k == fs.PK_DIR: tot += _dir_bytes(sp, p, depth + 1)
-  elif k == fs.PK_FILE:
-   fd = open_fd(p, 0, 0)
-   if fd >= 0:
-    sz = file_size(fd as uint)
-    if sz > 0: tot += sz as uint
-    _=close_fd(fd as uint)
- tot
-
-print_err(msg str, as_json bool, code int) int uses io alloc:
+print_err(msg str,as_json bool,code int) int uses io alloc:
  if as_json:
-  sb = str.buf_new(); sb.push("{\"ok\":false,\"err\":"); json.push_str(&sb, msg); sb.push_byte('}')
+  sb=str.buf_new();sb.push("{\"ok\":false,\"err\":");json.push_str(&sb,msg);sb.push_byte('}')
   io.println(sb.as_str())
- else { io.eprint("err "); io.eprintln(msg) }
+ else {io.eprint("err ");io.eprintln(msg)}
  code
 
-cmd_cache(sp *Pool, sub str, as_json bool) int uses io alloc mem:
- act = if sub.len == 0: "dir" else: sub
- err = ""
- if act in "dir", "path":
-  r = cache_root(sp)
+cmd_cache(sp *Pool,sub str,as_json bool) int uses io alloc mem:
+ act=if sub.len==0: "dir" else: sub
+ err=""
+ if act in "dir","path":
+  r=cache_root(sp)
   if pkg_cache_paths.checked_root(sp,r,&err).len==0: return print_err(err,as_json,1)
   if as_json:
-   sb = str.buf_new(); sb.push("{\"dir\":"); json.push_str(&sb, r); sb.push_byte('}')
+   sb=str.buf_new();sb.push("{\"dir\":");json.push_str(&sb,r);sb.push_byte('}')
    io.println(sb.as_str())
   else: io.println(r)
   return 0
- if act == "ls":
-  base = check_cache_parents(sp, true, &err)
-  if base.len == 0: return print_err(err, as_json, 1)
-  hs = vec.new<str>()
-  if fs.path_kind(base) == fs.PK_DIR:
-   dl = fs.list_dir(base) !_: return print_err("readdir", as_json, 1)
-   for nm, _ in dl:
-    if is_valid_sha256(nm) && fs.path_kind(join_raw(sp, base, nm)) == fs.PK_DIR: hs.push(sp.dup(nm))
+ if act=="ls":
+  base=check_cache_parents(sp,true,&err)
+  if base.len==0: return print_err(err,as_json,1)
+  hs=vec.new<str>()
+  if fs.path_kind(base)==fs.PK_DIR:
+   dl=fs.list_dir(base) !_: return print_err("readdir",as_json,1)
+   for nm,_ in dl:
+    if is_valid_sha256(nm)&&fs.path_kind(join_raw(sp,base,nm))==fs.PK_DIR: hs.push(sp.dup(nm))
   sort_strs(&hs)
-  sb = str.buf_new()
-  if as_json:
-   sb.push_byte('[')
-   for i..hs.len:
-    if i > 0: sb.push_byte(',')
-    b = _dir_bytes(sp, join_raw(sp, base, hs[i]))
-    sb.push("{\"sha\":"); json.push_str(&sb, hs[i][..12]); sb.push(",\"sha256\":"); json.push_str(&sb, hs[i]); sb.push(f",\"bytes\":{b}}}")
-   sb.push_byte(']'); io.println(sb.as_str())
-  else:
-   for h in hs:
-    b = _dir_bytes(sp, join_raw(sp, base, h))
-    sb.clear(); sb.push(f"{h[..12]} {b}B"); io.println(sb.as_str())
+  sb=str.buf_new()
+  if as_json: sb.push_byte('[')
+  for i..hs.len:
+   h=hs[i]
+   size=pkg_cache_paths.dir_bytes(sp,join_raw(sp,base,h))
+   if as_json:
+    if i>0: sb.push_byte(',')
+    sb.push("{\"sha\":");json.push_str(&sb,h[..12])
+    sb.push(",\"sha256\":");json.push_str(&sb,h)
+    sb.push(f",\"bytes\":{size}}}")
+   else:
+    sb.clear();sb.push(f"{h[..12]} {size}B");io.println(sb.as_str())
+  if as_json {sb.push_byte(']');io.println(sb.as_str())}
   return 0
- if act == "clean":
-  base = check_cache_parents(sp, true, &err)
-  if base.len == 0: return print_err(err, as_json, 1)
-  if fs.path_kind(base) == fs.PK_DIR:
-   fs.remove_all(base) !_: return print_err("clean_fail", as_json, 1)
+ if act=="clean":
+  base=check_cache_parents(sp,true,&err)
+  if base.len==0: return print_err(err,as_json,1)
+  if fs.path_kind(base)==fs.PK_DIR:
+   fs.remove_all(base) !_: return print_err("clean_fail",as_json,1)
   if as_json: io.println("{\"ok\":true}") else: io.println("ok")
   return 0
- print_err("usage: cache [dir|ls|clean]", as_json, 2)
+ print_err("usage: cache [dir|ls|clean]",as_json,2)

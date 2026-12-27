@@ -1,20 +1,14 @@
-/// Lexical cache path checks with a narrow allowance for the stock macOS temp aliases.
-import pool.*; import source_path
+/// Package cache paths and directory operations.
+import pool.*;import source_path
 
 _drive_relative(p str) bool:
  source_path.has_drive(p)&&(p.len<3||!(p[2]=='/'||p[2]=='\\'))
-
-_join_raw(sp *Pool,a,b str) str uses alloc mem:
- if a.len==0||a==".": return sp.dup(b)
- if b.len==0: return sp.dup(a)
- if a[a.len-1]=='/': return join2(sp,a,b)
- join3(sp,a,"/",b)
 
 _cache_root_alias(sp *Pool,parent,part str) str uses io alloc mem:
  if parent!="/"||!(part=="tmp"||part=="var"): return ""
  if !fs.is_dir("/System/Library/CoreServices"): return ""
  target=if part=="tmp": "/private/tmp" else: "/private/var"
- resolved=fs.real_path(_join_raw(sp,parent,part)) !_: return ""
+ resolved=fs.real_path(pkg_cache.join_raw(sp,parent,part)) !_: return ""
  defer: resolved.close()
  if resolved.as_str()!=target||fs.path_kind(target)!=fs.PK_DIR: return ""
  sp.dup(target)
@@ -22,22 +16,22 @@ _cache_root_alias(sp *Pool,parent,part str) str uses io alloc mem:
 // Walk the original components before returning a path safe to create.
 pkg checked_root(sp *Pool,p str,err *str) str uses io alloc mem:
  win=source_path.on_windows()
- if win&&_drive_relative(p) { *err=join2(sp,"cache_ambiguous_path:",p); return "" }
+ if win&&_drive_relative(p) { *err=join2(sp,"cache_ambiguous_path:",p);return ""}
  scan=sp.dup(p)
- if win&&str.contains(p,"\\") { b=str.replace_all(p,"\\","/"); scan=sp.take(&b) }
- vol=if win: source_path.volume(scan) else: 0; i=0; cur=""
+ if win&&str.contains(p,"\\") {b=str.replace_all(p,"\\","/");scan=sp.take(&b)}
+ vol=if win: source_path.volume(scan) else: 0;i=0;cur=""
  if vol>0:
   n=if vol==2: 3 else: vol
-  cur=sp.dup(scan[..n]); i=n
+  cur=sp.dup(scan[..n]);i=n
  elif scan.len>0&&scan[0]=='/':
   if win:
-   root=fs.real_path("\\") !_ { *err="cache_root_fail"; return "" }
+   root=fs.real_path("\\") !_ { *err="cache_root_fail";return ""}
    defer: root.close()
    cur=source_path.logical(sp,root.as_str(),true)
   else: cur="/"
   i=1
  else:
-  cwd=fs.real_path(".") !_ { *err="cwd_fail"; return "" }
+  cwd=fs.real_path(".") !_ { *err="cwd_fail";return ""}
   defer: cwd.close()
   cur=if win: source_path.logical(sp,cwd.as_str(),true) else: sp.dup(cwd.as_str())
  while i<scan.len:
@@ -48,18 +42,18 @@ pkg checked_root(sp *Pool,p str,err *str) str uses io alloc mem:
   part=scan[st..i]
   if part==".": continue
   if part=="..":
-   if fs.path_kind(cur)!=fs.PK_DIR { *err=join2(sp,"not_dir:",cur); return "" }
+   if fs.path_kind(cur)!=fs.PK_DIR { *err=join2(sp,"not_dir:",cur);return ""}
    cur=source_path.parent(cur,win)
    continue
-  if win&&!path.is_safe_rel(part) { *err=join2(sp,"cache_bad_path:",part); return "" }
+  if win&&!path.is_safe_rel(part) { *err=join2(sp,"cache_bad_path:",part);return ""}
   parent=cur
-  cur=_join_raw(sp,cur,part)
+  cur=pkg_cache.join_raw(sp,cur,part)
   kind=fs.path_kind(cur)
   if kind==fs.PK_LINK:
    alias=_cache_root_alias(sp,parent,part)
-   if alias.len>0 { cur=alias; continue }
-   *err=join2(sp,"symlink:",cur); return ""
-  if kind!=fs.PK_MISSING&&kind!=fs.PK_DIR { *err=join2(sp,"not_dir:",cur); return "" }
+   if alias.len>0 {cur=alias;continue}
+   *err=join2(sp,"symlink:",cur);return ""
+  if kind!=fs.PK_MISSING&&kind!=fs.PK_DIR { *err=join2(sp,"not_dir:",cur);return ""}
  cur
 
 pkg describe_error(sp *Pool,issue,cache str) str uses io alloc mem:
@@ -67,7 +61,7 @@ pkg describe_error(sp *Pool,issue,cache str) str uses io alloc mem:
  root=checked_root(sp,cache,&err)
  if root.len==0: return issue
  if issue!="cache_missing":
-  prefix=_join_raw(sp,root,"sha256/")
+  prefix=pkg_cache.join_raw(sp,root,"sha256/")
   path=str.strip_prefix(issue,"missing:")
   if !str.starts_with(path,prefix)||!pkg_cache.is_valid_sha256(path[prefix.len..]): return issue
  text=str.buf_new()
@@ -76,9 +70,49 @@ pkg describe_error(sp *Pool,issue,cache str) str uses io alloc mem:
  text.push_byte('.')
  setting=os.env_or("QQ_CACHE","")
  if setting.len>0:
-  relative=if source_path.on_windows(): source_path.volume(source_path.logical(sp,setting,true))==0 else: setting[0]!='/'
+  relative=if source_path.on_windows():
+   source_path.volume(source_path.logical(sp,setting,true))==0
+  else: setting[0]!='/'
   if relative: text.push(" Use an absolute QQ_CACHE when switching directories.")
  sp.take(&text)
+
+pkg check_parent(sp *Pool,p str,allow_missing bool,err *str) bool uses io alloc:
+ k=fs.path_kind(p)
+ if k==fs.PK_DIR: return true
+ if k==fs.PK_MISSING:
+  if allow_missing: return true
+  *err="cache_missing"
+ else: *err=join2(sp,"symlink:",p)
+ false
+
+pkg make_parents(path str) bool uses io:
+ if path.len==0: return false
+ if fs.path_kind(path)==fs.PK_DIR: return true
+ ok=true
+ fs.make_dir(path) !_: ok=false
+ if ok: return true
+ par=str.path_dir(path)
+ if par==path||par.len==0||!make_parents(par): return false
+ ok2=true
+ fs.make_dir(path) !_: ok2=false
+ ok2||fs.path_kind(path)==fs.PK_DIR
+
+pkg dir_bytes(sp *Pool,dir str,depth uint=0) uint uses io alloc:
+ if depth > pkg_cache.MAX_PATH_DEPTH: return 0
+ dl=fs.list_dir(dir) !_: return 0
+ tot=0
+ for nm,_ in dl:
+  if nm in ".","..": continue
+  p=pkg_cache.join_raw(sp,dir,nm)
+  k=fs.path_kind(p)
+  if k==fs.PK_DIR: tot+=dir_bytes(sp,p,depth+1)
+  elif k==fs.PK_FILE:
+   fd=open_fd(p,0,0)
+   if fd>=0:
+    sz=file_size(fd as uint)
+    if sz > 0: tot+=sz as uint
+    _=close_fd(fd as uint)
+ tot
 
 test "cache path drive roots distinguish absolute and relative forms":
  assert(_drive_relative("C:")&&_drive_relative("c:cache"))
