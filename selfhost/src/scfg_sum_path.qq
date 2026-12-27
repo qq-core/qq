@@ -1,14 +1,35 @@
 /// Field-mask, receiver-storage, param-0, and bounded store-path helpers for Safety CFG summaries.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_sum_util.*
 import scfg_sum_storage; import owned; import safety_util; import std/vec; import scfg_slots.*; import scfg_string_fields
-import scfg_store_order
+import scfg_store_order;import safety_flags;import scfg_sum_stability
 
 pkg struct SumMask:
  b, a, sf, sa, p0f uint
  high, lambdas, globals SlotRange
+ interior bool
 
 pkg sum_join(w *SumWalk, x, y SumMask) SumMask uses alloc:
- SumMask{b=x.b|y.b a=x.a|y.a sf=x.sf|y.sf sa=x.sa|y.sa p0f=x.p0f|y.p0f high=join_sources(&w.origins,x.high,y.high) lambdas=join_sources(&w.origins,x.lambdas,y.lambdas) globals=join_sources(&w.origins,x.globals,y.globals)}
+ // Every receiver source must come through a SyncCell pointer, even across aliases and branches.
+ inside=(x.interior||y.interior)&&(x.interior||(x.b&1)==0)&&(y.interior||(y.b&1)==0)
+ SumMask{b=x.b|y.b a=x.a|y.a sf=x.sf|y.sf sa=x.sa|y.sa p0f=x.p0f|y.p0f interior=inside
+  high=join_sources(&w.origins,x.high,y.high) lambdas=join_sources(&w.origins,x.lambdas,y.lambdas)
+  globals=join_sources(&w.origins,x.globals,y.globals)}
+
+pkg sync_pointer(sm *Sema,fid uint) bool:
+ if fid>=sm.fns.len||!(sm.fns[fid].name in "as_ptr","as_const_ptr"): return false
+ safety_flags.is_sync_cell_method(sm,fid,sm.fns[fid].name)
+
+pkg interior_result(sm *Sema,fid,eid uint,val SumMask) SumMask:
+ if !val.interior: return val
+ // Loading a pointer from an interior field redirects subsequent writes to other storage.
+ ex=sm.ctx.exprs[eid];k=ex.kind
+ if k==EK_IDENT {val.interior=scfg_sum_stability.stable_local(sm,fid,eid);return val}
+ if k==EK_CALL: return val
+ ty=sm.einfo[eid].ty
+ inline=ty<sm.tys.len&&((sm.tys[ty].kind in K_STRUCT,K_ARRAY)||is_scalar_ty(sm,ty))
+ val.interior=inline&&(k in EK_FIELD,EK_DEREF)
+ if inline&&k==EK_INDEX {bt=sm.einfo[ex.a].ty;val.interior=bt<sm.tys.len&&sm.tys[bt].kind==K_ARRAY}
+ val
 
 pkg sum_self() SumMask: SumMask{b=1 sf=1<<63 sa=1<<63}
 
@@ -51,6 +72,8 @@ pkg mark_effect(w *SumWalk, m SumMask, flags uint, expr uint=NO, store bool=fals
    slots=slot_iter(m.b,m.a,m.high)
    while src=slots.next(&w.origins):
     if src.slot>=base || (moved && src.slot==0): _capture_write(w,ScfgCaptureWrite{slot=src.slot =expr =flags =store})
+ // Keep the loan, returns, exports and other slots intact. Only an interior write is shared.
+ if m.interior&&expr!=NO&&(flags in SLOT_MUTATE,SLOT_SCALAR): bits=(m.b & (~1))|m.a
  if (flags & SLOT_MUTATE)!=0: w.cur.mut_p|=bits
  if (flags & SLOT_SCALAR)!=0: w.cur.scalar_mut|=bits
  if (flags & SLOT_CLOSE)!=0: w.cur.close_p|=bits

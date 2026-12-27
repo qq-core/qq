@@ -28,12 +28,15 @@ pub(super) fn cell_write(c: &Checked, sig: &FnSig) -> Option<(bool, TyId)> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Mask(u64, u64, u64, u64, u64, Sources, Sources, Sources);
-const EMPTY: Mask = Mask(0, 0, 0, 0, 0, NONE, NONE, NONE);
-const SELF: Mask = Mask(1, 0, 1 << 63, 1 << 63, 0, NONE, NONE, NONE);
+struct Mask(u64, u64, u64, u64, u64, Sources, Sources, Sources, bool);
+const EMPTY: Mask = Mask(0, 0, 0, 0, 0, NONE, NONE, NONE, false);
+const SELF: Mask = Mask(1, 0, 1 << 63, 1 << 63, 0, NONE, NONE, NONE, false);
 
 fn join(a: Mask, b: Mask, origins: &mut Origins) -> Mask {
-    Mask(a.0 | b.0, a.1 | b.1, a.2 | b.2, a.3 | b.3, a.4 | b.4, origins.join(a.5, b.5), origins.join(a.6, b.6), origins.join(a.7, b.7))
+    // Every receiver source must come through a SyncCell pointer, even across aliases and branches.
+    let interior = (a.8 || b.8) && (a.8 || a.0 & 1 == 0) && (b.8 || b.0 & 1 == 0);
+    Mask(a.0 | b.0, a.1 | b.1, a.2 | b.2, a.3 | b.3, a.4 | b.4,
+        origins.join(a.5, b.5), origins.join(a.6, b.6), origins.join(a.7, b.7), interior)
 }
 
 struct Walk<'a> {
@@ -53,7 +56,8 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn param_mask(&mut self, slot: usize) -> Mask {
-        Mask(super::ir::slot_bit(slot), 0, 0, 0, if slot == 1 { 1 << 63 } else { 0 }, self.origins.param(slot), NONE, NONE)
+        Mask { 0: super::ir::slot_bit(slot), 4: if slot == 1 { 1 << 63 } else { 0 },
+            5: self.origins.param(slot), ..EMPTY }
     }
 
     fn mark(&mut self, m: Mask, flags: u16) { self.mark_at(m, flags, None, false); }
@@ -67,7 +71,10 @@ impl Walk<'_> {
                 self.record_writes(m, flags, expr, store, owned);
             }
         }
-        self.mark_bits(m, flags);
+        // Keep the loan, returns, exports and other slots intact. Only an interior write is shared.
+        let mut writes = m;
+        if m.8 && expr.is_some() && matches!(flags, MUTATE | SCALAR) { writes.0 &= !1; }
+        self.mark_bits(writes, flags);
     }
 
     fn record_writes(&mut self, m: Mask, flags: u16, expr: Option<ExprId>, store: bool, owned: bool) {
@@ -96,7 +103,7 @@ impl Walk<'_> {
     }
 
     fn arena_mask(&mut self, m: Mask) -> Mask {
-        Mask(0, m.0 | m.1, 0, 0, 0, self.origins.arena(m.5), NONE, m.7)
+        Mask { 1: m.0 | m.1, 5: self.origins.arena(m.5), 7: m.7, ..EMPTY }
     }
 
     fn named(&self, name: &str) -> Mask {
@@ -192,6 +199,12 @@ impl Walk<'_> {
     }
 
     fn expr(&mut self, id: ExprId) -> Mask {
+        let mut value = self.expr_value(id);
+        if value.8 { value.8 = self.interior_result(id); }
+        value
+    }
+
+    fn expr_value(&mut self, id: ExprId) -> Mask {
         let c = self.c;
         let e = c.program.arena.get_expr(id).0;
         if self.sig.recv.is_some() && self.sig.name == "close" {

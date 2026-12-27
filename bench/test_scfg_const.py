@@ -14,6 +14,74 @@ else:
 
 
 def cell_cases():
+    sync = """import std/cell
+import std/vec
+struct Entry: n uint, items vec.Vec<uint>
+struct Owner: shared cell.SyncCell<Entry>, plain Entry
+Owner.bump() uses alloc: trust { p=shared.as_ptr(); a=p; a.n++; a.items.push(1) }
+Owner.forward() uses alloc: bump()
+"""
+    yield "sync_interior", sync + "check(x const *Owner) uses alloc { x.bump(); x.forward() }\n", []
+    yield "sync_other_writes", sync + """Owner.mix() uses alloc { bump(); plain.n++ }
+Owner.select(k bool):
+ trust:
+  p=shared.as_ptr()
+  if k: p=&plain
+  p.n++
+Owner.step():
+ trust:
+  p=shared.as_ptr()
+  for _..2:
+   p.n++
+   p=&plain
+Owner.alias():
+ trust:
+  p=shared.as_ptr()
+  q=&p
+  *q=&plain
+  p.n++
+Owner.capture():
+ trust:
+  p=shared.as_ptr()
+  plain_ptr=&plain
+  rebind=|| { p=plain_ptr }
+  rebind()
+  p.n++
+Owner.release() uses alloc: trust { p=shared.as_ptr(); p.items.close() }
+Owner.raw(): trust { p=shared.as_ptr(); q=p.items.ptr; q[0]=1 }
+Owner.leak() *Entry: trust { shared.as_ptr() }
+Owner.exported(out **Entry): trust { *out=shared.as_ptr() }
+check(x const *Owner, out **Entry) uses alloc:
+ x.mix()
+ x.select(true)
+ x.step()
+ x.alias()
+ x.capture()
+ x.release()
+ x.raw()
+ p=x.leak()
+ _=p.n
+ x.exported(out)
+""", [("E114", line, 2) for line in range(37, 44)] + [("E114", 44, 4), ("E114", 46, 2)]
+    yield "sync_lookalike", """struct SyncCell<T>: item T
+SyncCell<T>.as_ptr() *T: &item
+struct Row: n uint
+struct Owner: data SyncCell<Row>
+Owner.bump(): trust { p=data.as_ptr(); p.n++ }
+check(x const *Owner): x.bump()
+""", [("E114", 6, 24)]
+    yield "sync_loan", """import std/cell
+struct Entry: n uint
+struct Owner: shared cell.SyncCell<Entry>
+Owner.bump(): trust { p=shared.as_ptr(); p.n++ }
+Owner.close(): bump()
+check():
+ v=Owner{trust { cell.sync_cell(Entry{1}) }}
+ p=trust { v.shared.as_ptr() }
+ v.close()
+ _=p.n
+""", [("E130", 10, 4)]
+
     wrapper = """import std/cell
 struct Wrap: n cell.Cell<uint>, k uint
 Wrap.inc(): n.set(n.get()+1)

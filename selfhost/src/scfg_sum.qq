@@ -29,6 +29,8 @@ _payload_masks(w *SumWalk, eid, expected uint) SumMask uses alloc:
  if m.lambdas.end!=0 || is_view_ty(w.sm, ty) || is_owns_ty(w.sm, ty): m else: SumMask{}
 
 _expr_masks(w *SumWalk, eid uint, next_pos uint=0, next_n uint=0) SumMask uses alloc:
+ interior_result(w.sm,w.fid,eid,_expr_value(w,eid,next_pos,next_n))
+_expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
  if eid==NO || eid>=w.sm.ctx.exprs.len || eid>=w.sm.einfo.len: return SumMask{}
  sm=w.sm; ex=sm.ctx.exprs[eid]; ei=sm.einfo[eid]; k=ex.kind
  if k<=EK_NONE || k==EK_DOTIDENT: return SumMask{}
@@ -147,9 +149,9 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  closing=closes_value(sm,eid)
  // A dereference has no name resolution of its own. Keep the pointer parameter.
  if (closing || (cs.close_p&1)!=0) && ce.kind==EK_FIELD && ce.a<sm.ctx.exprs.len:
+  recv.interior=false
   base=sm.ctx.exprs[ce.a]
-  if base.kind==EK_DEREF && is_direct_param(w,base.a):
-   recv_param=true; recv_base=base.a
+  if base.kind==EK_DEREF&&is_direct_param(w,base.a) {recv_param=true;recv_base=base.a}
  if closing:
   arg0_e=NO; arg0_m=SumMask{}
   for i..ex.ival:
@@ -205,6 +207,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
     ret0=anchor_receiver(w, ce.a, ret0, is_p)
   out=sum_join(w, out, ret0)
  if (cs.ret_a & 1)!=0 { origin=arena_mask(w,recv); out=sum_join(w,out,origin) }
+ out.interior=w.const_validation&&(out.b&1)!=0&&sync_pointer(sm,efid)
  is_fp_call=efid==NO && cei0.rk!=RK_IFACE_CALL && cei0.ty!=NO && cei0.ty<sm.tys.len && (sm.tys[cei0.ty].kind in K_FNPTR,K_CLOSURE)
  has_es=(efid!=NO && efid<w.sum.store_n.len && w.sum.store_n[efid]>0) || (cei0.rk==RK_IFACE_CALL && cei0.r1<sm.ifaces.len) || is_fp_call || inherited_n>0 || invoked.lambdas.end>0
  use act_sl=vec.new<uint>(); use act_m=vec.new<SumMask>(); use act_g=vec.new<uint>(); use act_e=vec.new<uint>()
@@ -212,7 +215,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   av=sm.ctx.cargs[ex.d+i].val
   pi=safety_util.arg_to_param(sm, eid, i); slot=pi+1
   exp_ty=call_param_ty(sm, eid, pi)
-  m=_payload_masks(w, av, exp_ty); au=m.b | m.a
+  m=_payload_masks(w,av,exp_ty);m.interior=false;au=m.b|m.a
   effect=slot_facts(w.sum,cs,slot)
   g=global_root_bit(sm, av)
   if indirect: record_invoke_args(w,invoked,ce_id,slot,0,m,av,0)

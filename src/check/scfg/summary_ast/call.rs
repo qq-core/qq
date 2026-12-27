@@ -5,6 +5,28 @@ use super::super::summary::{call_invoke_args, call_store_edges, call_summary_in,
 use super::super::args::actual_args;
 
 impl Walk<'_> {
+    // Loading a pointer from an interior field redirects subsequent writes to other storage.
+    pub(super) fn interior_result(&self, id: ExprId) -> bool {
+        match self.c.program.arena.get_expr(id).0 {
+            Expr::Ident(_) => matches!(self.c.expr_res.get(&id),
+                Some(ExprRes::Local(name)) if close::stability::stable_local(self, name)),
+            Expr::Call { .. } => true,
+            Expr::Index { base, .. } if !matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Array { .. }) => false,
+            Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) =>
+                matches!(self.c.types.get(self.c.ty_of(id)), Ty::Struct(_) | Ty::Array { .. })
+                    || is_scalar(self.c, self.c.ty_of(id)),
+            _ => false,
+        }
+    }
+
+    fn sync_pointer(&self, fid: u32) -> bool {
+        let sig = &self.c.fns[fid as usize];
+        let Some(sid) = sig.recv else { return false };
+        matches!(sig.name.as_str(), "as_ptr" | "as_const_ptr")
+            && self.c.types.structs[sid.0 as usize].module == sig.module
+            && crate::check::safety::thread::is_sync_cell_struct(&self.c.types, &self.c.program.modules, sid)
+    }
+
     // A receiver may own inline fields yet close a distinct borrowed owner through a pointer.
     fn close_borrow(&mut self, m: Mask, id: ExprId) {
         if m.0 & 1 == 0 { return; }
@@ -188,6 +210,7 @@ impl Walk<'_> {
             self.cur.glob_mut |= cs.glob_mut;
         }
         let closing = closes_value(self.c, id.0);
+        if closing || cs.close_p & 1 != 0 { recv.8 = false; }
         if (closing || cs.close_p & 1 != 0) && let Expr::Field { base, .. } = ce
             && let Expr::Deref(p) = *c.program.arena.get_expr(*base).0 && self.direct_param(p) {
             recv_param = true;
@@ -308,13 +331,15 @@ impl Walk<'_> {
         }
         if cs.ret_a & 1 != 0 { out = join(out, self.arena_mask(recv), &mut self.origins); }
         let close_fid = direct_call_id(c, id.0);
+        out.8 = self.facts.const_validation && out.0 & 1 != 0 && close_fid.is_some_and(|fid| self.sync_pointer(fid));
         if let Some(fid) = close_fid { self.inherit_globals(fid, &mut out); }
         let edges = call_store_edges(self.c, self.sum, id.0).to_vec();
         let track_actuals = !edges.is_empty() || !inherited_invokes.is_empty() || invoked.6 != NONE;
         let mut actuals = Vec::with_capacity(if track_actuals { actual_args(self.c, id.0).len() } else { 0 });
         for (i, a) in actual_args(self.c, id.0).enumerate() {
             let expected = super::super::args::parameter_ty(self.c, id.0, a.param);
-            let m = self.payload(a.expr, expected);
+            let mut m = self.payload(a.expr, expected);
+            m.8 = false;
             let pi = a.param.unwrap_or(i);
             let slot = pi + 1;
             let effect = self.sum.slot_facts(cs, slot);

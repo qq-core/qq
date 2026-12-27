@@ -1,10 +1,11 @@
 /// A definite close requires the original parameter binding.
 import ast.*;import tys.*
 
-struct Watch: lid,sole_read uint
+struct Watch: lid,sole_read uint,local str
 
 _targets(sm *Sema,id uint,w Watch) bool:
- id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL&&sm.einfo[id].r1==w.lid
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return false
+ if w.local.len!=0: sm.ctx.exprs[id].s==w.local else: sm.einfo[id].r1==w.lid
 
 _list(sm *Sema,start,n uint,w Watch) bool:
  for i..n:
@@ -64,7 +65,7 @@ _expr(sm *Sema,id uint,w Watch) bool:
   if ei.rk!=RK_CLOSURE: return true
   for i..ei.r4:
    cap=sm.caps[ei.r3+i]
-   if cap.outer_cap==NO&&!cap.is_self&&cap.outer_lid==w.lid: return true
+   if cap.outer_cap==NO&&!cap.is_self&&(if w.local.len!=0: cap.name==w.local else: cap.outer_lid==w.lid): return true
   return false
  true
 
@@ -72,7 +73,8 @@ _block(sm *Sema,start,n uint,w Watch) bool:
  for i..n:
   sid=sm.ctx.ids[start+i];st=sm.ctx.stmts[sid];k=st.kind
   if k in SK_ASSIGN,SK_INCDEC:
-   if _targets(sm,st.a,w)||_expr(sm,st.a,w)||(k==SK_ASSIGN&&_expr(sm,st.c,w)): return true
+   init=w.local.len!=0&&k==SK_ASSIGN&&sm.sinfo[sid].is_new
+   if (!init&&_targets(sm,st.a,w))||_expr(sm,st.a,w)||(k==SK_ASSIGN&&_expr(sm,st.c,w)): return true
   elif k in SK_EXPR,SK_WITH,SK_USE,SK_RETURN,SK_FAIL:
    if _expr(sm,st.a,w): return true
   elif k==SK_DECL:
@@ -116,8 +118,18 @@ pkg stable_binding(sm *Sema,fid,slot uint) bool:
 _binding_at(sm *Sema,fid,slot,sole_read uint) bool:
  f=sm.fns[fid]
  if slot==0||slot>f.par_n: return false
- w=Watch{slot-1,sole_read}
+ _unchanged(sm,f,Watch{lid=slot-1 =sole_read})
+
+// Reassignments later in the loop can reach an earlier write on the next iteration.
+pkg stable_local(sm *Sema,fid,eid uint) bool:
+ ei=sm.einfo[eid];f=sm.fns[fid]
+ if ei.rk!=RK_LOCAL||ei.r1<f.par_n: return false
+ name=sm.ctx.exprs[eid].s
+ for i..f.par_n: if sm.fparams[f.par_s+i].name==name: return false
+ _unchanged(sm,f,Watch{lid=ei.r1 sole_read=NO local=name})
+
+_unchanged(sm *Sema,f FnInfo,w Watch) bool:
  !(_list(sm,f.req_s,f.req_n,w)||_block(sm,f.body_s,f.body_n,w)||_list(sm,f.ens_s,f.ens_n,w))
 
 // An address given to a writer must be the only use of this local in its statement.
-pkg unused(sm *Sema,lid,pos,address uint) bool: !_block(sm,pos,1,Watch{lid,address})
+pkg unused(sm *Sema,lid,pos,address uint) bool: !_block(sm,pos,1,Watch{=lid sole_read=address})

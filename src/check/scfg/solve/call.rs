@@ -7,6 +7,7 @@ mod reserved;
 pub(super) mod loans;
 pub(super) mod close_effects;
 mod store;
+mod vec_storage;
 mod parameter;
 #[cfg(test)]
 mod arena_tests;
@@ -40,21 +41,6 @@ fn slot(c: &Checked, cfg: &Scfg, op: ScfgOp, wanted: u32) -> (u32, Option<ExprId
     }
     (SC_NO, None)
 }
-fn local_vector_storage(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, expression: Option<ExprId>) -> bool {
-    // Direct methods on a local Vec retain values in its owned element storage.
-    let Some(id) = expression else { return false };
-    if root_kind(root_key(cfg, op.place)) != SC_ROOT_LOCAL
-        || !matches!(c.program.arena.get_expr(id).0, Expr::Ident(_)) { return false; }
-    let Some((sid, false, _)) = c.vec_buf_elem(c.ty_of(id)) else { return false };
-    let record = &c.types.structs[sid.0 as usize];
-    if super::super::super::safety_util::std_short_name(&c.program.modules, record.module) != Some("vec") { return false; }
-    let backing = compose_field(root_key(cfg, op.place), 0);
-    if st.deps.iter().any(|d| field_tag(d.place) != 0 && overlap(d.place, backing)) { return false; }
-    direct_call_id(c, op.origin_expr).is_some_and(|fid| {
-        let function = &c.fns[fid as usize];
-        function.recv == Some(sid) && function.module == record.module
-    })
-}
 #[allow(clippy::too_many_arguments)]
 fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, edge: super::super::summary::StoreEdge, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     let (dst, dst_expr) = slot(c, cfg, op, edge.dst_slot);
@@ -67,7 +53,7 @@ fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, edge: super::super::summa
     let dk = place_key(cfg, dst); let sk = place_key(cfg, src);
     if edge.src_slot == 0 && edge.dst_slot == 1 && !edge.arena_src && !edge.borrow_src
         && dst_expr.is_some_and(|id| store::byte_sink::isolated(c, cfg, st, op, edge.fid, id, dk)) { return; }
-    let local_storage = edge.dst_slot == 0 && local_vector_storage(c, cfg, st, op, dst_expr);
+    let local_storage = edge.dst_slot == 0 && vec_storage::local_vector_storage(c, cfg, st, op, dst_expr);
     let old = st.deps.clone();
     let mut content = store::source(c, cfg, &old, src, src_expr, edge.src_path, op.span);
     if edge.order != 0 && direct_call_id(c, op.origin_expr) == Some(edge.fid) {
@@ -412,7 +398,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         for (i, arg) in args.clone().enumerate().take(op.target as usize) {
             if view_arg(arg) && !recv.is_some_and(|id| byte_buffer_method(c, id)) {
                 // Retained elements can share a source without pointing into the vector's storage.
-                let elements = local_vector_storage(c, cfg, st, op, recv);
+                let elements = vec_storage::local_vector_storage(c, cfg, st, op, recv);
                 assign::check_owner(c, st, cfg, place_key(cfg, op.place), place_key(cfg, arg_place(i)), elements, op.span, out);
             }
         }
