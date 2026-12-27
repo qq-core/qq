@@ -1,0 +1,61 @@
+import std/json_view: Field,read_as
+import std/math
+import std/serde
+import std/serde_view as sv
+import std/str
+
+struct Fields: kind,note,muted Field
+struct Update: kind ?uint,note ? ?str.Buf,muted ?bool
+
+test "sparse updates round-trip omission, null and owned text with wire names":
+ keys=["type","no\"te","muted"]
+ for doc in ["{}","{\"no\\\"te\":null}","{\"type\":0,\"muted\":false}","{\"no\\\"te\":\"hi\\n🚀\",\"muted\":true}"]:
+  fields=read_as<Fields>(doc,keys,unique=true)?
+  v=Update{kind=sv.present(fields.kind)? note=sv.present(fields.note)? muted=sv.present(fields.muted)?}
+  body=sv.encode_patch_buf(&v,keys=keys)?
+  assert(body.as_str()==doc)
+  body.clear()
+  sv.encode_patch(&v,&body,keys)?
+  assert(body.as_str()==doc)
+ fields=read_as<Fields>("{\"type\":null,\"muted\":1}",keys)?
+ failed=0
+ _=sv.present<uint>(fields.kind) !badtype {failed++} !_ {assert(false)}
+ _=sv.present<?bool>(fields.muted) !badtype {failed++} !_ {assert(false)}
+ assert(failed==2)
+
+struct Empty:
+struct Details: text str,extra ?uint
+struct Edit: id uint,skip ?uint,details Details
+
+test "omission applies only to root fields and explicit empty mappings check the field count":
+ edit=Edit{id=7 details=Details{text="abc"}}
+ out=str.buf_from("prefix")
+ sv.encode_patch(&edit,&out)?
+ assert(out.as_str()=="prefix{\"id\":7,\"details\":{\"text\":\"abc\",\"extra\":null}}")
+ assert(serde.to_json_buf(&edit).as_str()=="{\"id\":7,\"skip\":null,\"details\":{\"text\":\"abc\",\"extra\":null}}")
+ empty Empty
+ names str[1]=["a"]
+ assert(sv.encode_patch_buf(&empty,keys=names[..0])?.as_str()=="{}")
+ bad=false
+ _=sv.encode_patch_buf(&edit,keys=names[..0]) !badtype: bad=true
+ assert(bad)
+
+struct Change: name str,limit ?f64,extra ?Details
+
+test "invalid aliases and late encoding errors leave the output prefix unchanged":
+ out=str.buf_from("keep")
+ cap=out.cap
+ change=Change{name="name"}
+ failed=0
+ sv.encode_patch(&change,&out,keys=["name","limit"]) !badtype: failed++
+ sv.encode_patch(&change,&out,keys=["a","b","c","d"]) !badtype: failed++
+ for key in ["name","limit","","\xc3"]:
+  sv.encode_patch(&change,&out,keys=["name","limit",key]) !badtype: failed++
+ assert(failed==6&&out.as_str()=="keep"&&out.cap==cap)
+ change.limit=math.inf()
+ sv.encode_patch(&change,&out) !badtype: failed++
+ assert(failed==7&&out.as_str()=="keep")
+ change.limit=0.0
+ change.extra=Details{text="\xed\xa0\x80"}
+ sv.encode_patch(&change,&out) !badtype: failed++
+ assert(failed==8&&out.as_str()=="keep")

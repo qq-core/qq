@@ -42,10 +42,13 @@ read<T>(src str,unique bool=false) T!badjson|badtype:
 /// A wrong key count or duplicate mapping fails with `badtype`. Input duplicates follow the same rule as `read`.
 read_as<T>(src str,keys const []str,unique bool=false) T!badjson|badtype:
  if keys.len!=T.field_count: fail badtype
+ unique_keys(keys)?
+ _read<T,const []str>(src,unique,keys)?
+
+pkg unique_keys(keys const []str) !badtype:
  for i,name in keys:
   for j..i:
    if keys[j]==name: fail badtype
- _read<T,const []str>(src,unique,keys)?
 
 _read<T,K>(src str,unique bool,keys K) T!badjson|badtype:
  if T.kind!="struct"||T.has_close: comptime_error("json_view.read requires a struct of json_view.Field members")

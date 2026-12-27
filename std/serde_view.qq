@@ -1,16 +1,24 @@
-/// Decode selected JSON fields. Use `json_view.read` once for the enclosing object.
+/// Decode selected JSON fields and encode sparse updates. Use `json_view.read` once for the enclosing object.
+import std/json
 import std/json_view as view
 import std/serde
+import std/str
 
 /// Decodes a present field. Omission fails with `missing`. Use `?T` to accept an explicit null.
 decode<T>(field view.Field) T!serde.SerdeErr uses alloc:
  src=view.raw(field) else missing
  serde.from_json<T>(src)?
 
+/// Returns `none` only for an omitted field. With `present<?T>`, a JSON null returns a present outer value
+/// containing `none`. Use this form to round-trip all three states of a PATCH field.
+present<T>(field view.Field) ?T!serde.SerdeErr uses alloc:
+ src=view.raw(field) else return none
+ serde.from_json<T>(src)?
+
 /// Returns `none` for an absent or null field. A malformed value still fails.
 optional<T>(field view.Field) ?T!serde.SerdeErr uses alloc:
- src=view.optional(field) else return none
- serde.from_json<T>(src)?
+ if field.is_null(): return none
+ present<T>(field)?
 
 /// Replaces one field only if present. Null clears an optional. A decoding error leaves this field unchanged.
 /// For updates to several fields that must succeed together, use `serde.from_json_into` on the whole object.
@@ -19,3 +27,52 @@ patch<T>(field view.Field,dst *T) !serde.SerdeErr uses alloc:
  staged=serde.from_json<T>(src)?
  drop_val(dst)
  *dst=staged
+
+// Only an absent inner optional can request a clear. Serde also encodes non-finite floats as null.
+_explicit_null<T>(v const *T) bool:
+ if T.kind=="opt":
+  if x=*v: return _explicit_null(&x)
+  return true
+ false
+
+/// Appends a sparse JSON object. Absent top-level optionals are omitted. Use a present outer optional
+/// with an absent inner value to write null. Nested records use ordinary serde encoding.
+/// Pass `keys=["type","name"]` to supply one nonempty, distinct UTF-8 name per field in declaration order.
+/// Invalid keys, malformed UTF-8 and unintentional top-level nulls fail with `badtype`, preserving the output prefix.
+encode_patch<T>(v const *T,out *str.Buf,keys ?const []str=none) !badtype uses alloc:
+ if T.kind!="struct": comptime_error("encode_patch requires a record")
+ if names=keys:
+  if names.len!=T.field_count: fail badtype
+  view.unique_keys(names)?
+  for name in names:
+   if name.len==0||!str.is_utf8(name): fail badtype
+  _append<T,const []str>(v,out,names)?
+ else: _append<T,bool>(v,out,false)?
+
+_append<T,K>(v const *T,out *str.Buf,keys K) !badtype uses alloc:
+ start=out.len
+ out.push_byte('{')
+ first=true
+ for i,f in T.fields:
+  if f.type.kind=="opt":
+   if *f.ptr(v)==none: continue
+  if !first: out.push_byte(',')
+  first=false
+  name=if K.kind=="slice": keys[i] else: f.name
+  json.push_str(out,name)
+  out.push_byte(':')
+  pos=out.len
+  serde.to_json(f.ptr(v),out)
+  if out.as_str()[pos..]=="null"&&!_explicit_null(f.ptr(v)):
+   out.truncate(start)
+   fail badtype
+ out.push_byte('}')
+ if !str.is_utf8(out.as_str()[start..]):
+  out.truncate(start)
+  fail badtype
+
+/// Encodes a sparse JSON object into a new owning buffer. Keys follow the same rules as `encode_patch`.
+encode_patch_buf<T>(v const *T,keys ?const []str=none) str.Buf!badtype uses alloc:
+ out=str.buf_with_cap(128)
+ encode_patch(v,&out,keys)?
+ out

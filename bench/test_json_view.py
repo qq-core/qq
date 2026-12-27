@@ -14,7 +14,7 @@ if __package__:
 else:
     from test_stdlib_inline import ROOT, check
 
-SOURCES = ("tests/qq/json_view.qq", "tests/qq/json_view_serde.qq")
+SOURCES = ("tests/qq/json_view.qq", "tests/qq/json_view_serde.qq", "tests/qq/json_view_patch.qq")
 EXPECTED = Counter({
     (SOURCES[0], "one projection matches JSON lookups across key escapes, duplicates, whitespace and nested values"): 1,
     (SOURCES[0], "rejects invalid suffixes and unknown values even after the last requested field"): 1,
@@ -26,6 +26,9 @@ EXPECTED = Counter({
     (SOURCES[1], "PATCH keeps omissions, clears nulls and replaces optional owners only on success"): 1,
     (SOURCES[1], "optional and required nullable fields distinguish absence and bad values"): 1,
     (SOURCES[1], "a discriminator selects one payload type even when the payload comes first"): 1,
+    (SOURCES[2], "sparse updates round-trip omission, null and owned text with wire names"): 1,
+    (SOURCES[2], "omission applies only to root fields and explicit empty mappings check the field count"): 1,
+    (SOURCES[2], "invalid aliases and late encoding errors leave the output prefix unchanged"): 1,
 })
 
 PROGRAM = r"""import std/json_view: Field,read,read_as,required,optional,raw
