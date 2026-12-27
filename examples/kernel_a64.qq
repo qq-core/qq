@@ -2,7 +2,9 @@
 ///
 /// The raw entry expects a stack. Use LLVM to set `sp` in RAM before entering the qq image.
 ///   qq build --freestanding --stack-limit 4096 -t aarch64-raw -o kernel_a64.bin examples/kernel_a64.qq
-///   printf '%s\n' 'mov x0, #0x40100000' 'mov sp, x0' '.balign 16' '.incbin "kernel_a64.bin"' | llvm-mc -triple=aarch64 -filetype=obj | llvm-objcopy -O binary -j .text - boot_a64.bin
+///   printf '%s\n' 'mov x0, #0x40100000' 'mov sp, x0' '.balign 16' '.incbin "kernel_a64.bin"' | \
+///     llvm-mc -triple=aarch64 -filetype=obj | \
+///     llvm-objcopy -O binary -j .text - boot_a64.bin
 ///   qemu-system-aarch64 -M virt -cpu cortex-a53 -nographic -kernel boot_a64.bin
 ///
 /// After `qq-os: hello PL011`, press Ctrl+A then x to exit QEMU.
@@ -12,18 +14,18 @@
 ///   +0x18  UARTFR  Flag register (bit 5 = TXFF, bit 3 = BUSY)
 ///   +0x30  UARTCR  Control register (UARTEN | TXE | RXE = 0x0301)
 
-const UART_DR   = 0x0900_0000
-const UART_FR   = 0x0900_0018
-const UART_CR   = 0x0900_0030
-const FR_TXFF   = 0x20
-const FR_BUSY   = 0x08
-const CR_ENABLE = 0x0301
+const UART_DR=0x0900_0000
+const UART_FR=0x0900_0018
+const UART_CR=0x0900_0030
+const FR_TXFF=0x20
+const FR_BUSY=0x08
+const CR_ENABLE=0x0301
 
 // Architectural AArch64 encodings emitted via `asm_u32`.
-const INSN_NOP    = 0xd503201f // nop
-const INSN_WFI    = 0xd503207f // wfi
-const INSN_DSB_SY = 0xd5033f9f // dsb sy
-const INSN_ISB    = 0xd5033fdf // isb
+const INSN_NOP=0xd503201f // nop
+const INSN_WFI=0xd503207f // wfi
+const INSN_DSB_SY=0xd5033f9f // dsb sy
+const INSN_ISB=0xd5033fdf // isb
 
 _mmio_read(addr uint) word uses mem mmio:
  load(addr as const *word)

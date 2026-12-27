@@ -1,21 +1,21 @@
 main()!open|read|badint uses io alloc:
- input = fs.read_buf(arg(1))?
- own = map.new<str, uint>()
+ input=fs.read_buf(arg(1))?
+ own=map.new<str,uint>()
  for line in str.lines(input.as_str()):
-  path, raw = str.rsplit_once(line, " ") else fail badint
-  *own.entry(path) += str.parse_u64(raw)?
+  path,raw=str.rsplit_once(line," ") else fail badint
+  *own.entry(path)+=str.parse_u64(raw)?
 
  // Expand each distinct stack once, regardless of how often it was sampled.
- total = own.clone()
- for stack, samples in own.iter():
-  path = stack
-  while pos = str.last_index_of_byte(path, ';'):
-   path = path[..pos]
-   *total.entry(path) += samples
+ total=own.clone()
+ for stack,samples in own.iter():
+  path=stack
+  while pos=str.last_index_of_byte(path,';'):
+   path=path[..pos]
+   *total.entry(path)+=samples
 
- rows = total.into_entries()
- rows.sort_by_key(|a| a.0)
- out = Buf{}
- for path, samples in rows.into_iter():
+ rows=total.into_entries()
+ rows.sort_by_key(|a|a.0)
+ out=Buf{}
+ for path,samples in rows.into_iter():
   out.push(f"{path}\t{samples}\t{own.get(path) ?? 0}\n")
  io.print(out.as_str())
