@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from seed_fixture import seed_copy
 from test_pkg_mvs import ROOT, V, Project, manifest, package, run
 
 
@@ -18,9 +19,9 @@ def config(p, cold):
     return dict(p.config, QQ_CACHE=str(base / "cache"), QQ_CACHE_DIR=str(base / "checks"))
 
 
-def command(p, *args, cwd=None, cold=False, fail=""):
+def command(p, *args, cwd=None, cold=False, fail="", tool=None):
     before = p.snapshot()
-    result = run(p.qq, args, cwd or p.app, config(p, cold))
+    result = run(tool or p.qq, args, cwd or p.app, config(p, cold))
     assert result.returncode == int(bool(fail)) and not result.stderr, result
     row = json.loads(result.stdout)
     assert row["ok"] == (not fail), row
@@ -64,6 +65,83 @@ def why(p):
     result = subprocess.run([p.qq, "why", "common"], cwd=p.app, env=p.config,
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and result.stdout == "mid -> common\n" and not result.stderr, result
+
+
+def why_unlocked_target(p):
+    ws = workspace(p)
+    member = ws / "other"
+    forward = seed_copy(p.base / "forward", p.qqc, forward_to=p.qq)
+    tools = p.qq, forward
+    for tool in tools:
+        command(p, "why", "mid", cwd=ws, fail="missing_lock", tool=tool)
+    p.sync(mid=V, common=V, sibling=V)
+    local = p.base / "local"
+    local.mkdir()
+    (local / "qq.toml").write_text(manifest("local", V, {}))
+    (local / "lib.qq").write_text("value() int: 1\n")
+    package(p.registry, "extra_dev")
+    with (member / "qq.toml").open("a") as doc:
+        doc.write(f'extra_dev = "{V}"\n[deps]\nlocal = {{ path = "../../local" }}\n')
+    offline_registry = p.registry.rename(p.base / "offline")
+    offline_cache = p.cache.rename(p.base / "previous")
+    offline_local = local.rename(p.base / "offline-local")
+    for tool in tools:
+        for name in "local", "extra_dev":
+            command(p, "why", name, cwd=ws, fail=f"not_locked:{name}", tool=tool)
+            command(p, "why", name, cwd=member, fail=f"not_locked:{name}", tool=tool)
+            command(p, "why", name, fail=f"not_found:{name}", tool=tool)
+        command(p, "why", "absent", cwd=ws, fail="not_found:absent", tool=tool)
+        assert command(p, "why", "common", cwd=ws, tool=tool)["path"] == ["common"]
+    offline_registry.rename(p.registry)
+    offline_cache.rename(p.cache)
+    offline_local.rename(local)
+    p.sync(mid=V, common=V, sibling=V, local=V, extra_dev=V)
+    for tool in tools:
+        assert command(p, "why", "local", cwd=ws, tool=tool)["path"] == ["local"]
+        assert command(p, "why", "extra_dev", cwd=member, tool=tool)["path"] == ["extra_dev"]
+
+
+def why_transitive_unlocked_target(p):
+    p.select("ws/app", common=V)
+    ws = p.app.parent
+    p.lock = ws / "qq.lock"
+    (ws / "qq.toml").write_text('[workspace]\nmembers = ["app", "tools"]\n')
+    member = ws / "tools"
+    member.mkdir()
+    member_doc = member / "qq.toml"
+    declaration = 'name = "tools"\n[dev-deps]\nbridge = { path = "../../bridge" }\n'
+    member_doc.write_text(declaration)
+    bridge, leaf = p.base / "bridge", p.base / "leaf"
+    for checkout in bridge, leaf:
+        checkout.mkdir()
+        (checkout / "lib.qq").write_text("value() int: 1\n")
+    (bridge / "qq.toml").write_text(manifest("bridge", V, {}) + '[deps]\nlocal_leaf = { path = "../leaf" }\n')
+    (leaf / "qq.toml").write_text(manifest("leaf", V, {}))
+    p.sync(common=V, bridge=V, local_leaf=V)
+    forward = seed_copy(p.base / "forward", p.qqc, forward_to=p.qq)
+    tools = p.qq, forward
+    for tool in tools:
+        for cwd in member, ws:
+            assert command(p, "why", "local_leaf", cwd=cwd, tool=tool)["path"] == ["bridge", "local_leaf"]
+        command(p, "why", "local_leaf", fail="unreachable:local_leaf", tool=tool)
+
+    sections = p.lock.read_text().split("[[pkg]]\n")
+    removed, = (part for part in sections if part.startswith('name = "local_leaf"\n'))
+    sections.remove(removed)
+    p.lock.write_text("[[pkg]]\n".join(sections))
+    command(p, "sync", "--locked", cwd=ws, fail="not_locked:local_leaf")
+    for path in p.registry, p.cache, bridge, leaf:
+        path.rename(path.with_name(path.name + "-offline"))
+    for tool in tools:
+        for cwd in member, ws:
+            command(p, "why", "local_leaf", cwd=cwd, cold=True, fail="not_locked:local_leaf", tool=tool)
+            assert command(p, "why", "bridge", cwd=cwd, cold=True, tool=tool)["path"] == ["bridge"]
+        command(p, "why", "local_leaf", cold=True, fail="not_found:local_leaf", tool=tool)
+
+    member_doc.write_text(declaration.replace("../../bridge", "../../different"))
+    for tool in tools:
+        for cwd in member, ws:
+            command(p, "why", "local_leaf", cwd=cwd, cold=True, fail="not_found:local_leaf", tool=tool)
 
 
 def why_stale_dev_route(p):
@@ -330,8 +408,8 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
-    cases = (why, why_stale_dev_route, why_stale_local_route, vendor, shared_pin,
-             aliases, workspace_output, cache_output, cache_pinned)
+    cases = (why, why_unlocked_target, why_transitive_unlocked_target, why_stale_dev_route,
+             why_stale_local_route, vendor, shared_pin, aliases, workspace_output, cache_output, cache_pinned)
     for case in cases:
         with tempfile.TemporaryDirectory(prefix="qq-vendor-") as d:
             case(Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve()))

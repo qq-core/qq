@@ -16,13 +16,15 @@ pkg snapshot_matches(sp *Pool, root, dir str, pin const *LockedPkg, dep Dep) boo
  pkg_resolve.check_direct(sp, root, dir, dep, pin, &ignored)
 
 // The lock supplies further edges even when checkouts and registries are offline.
-_seed(sp *Pool, root, dir, target str, pins const *Vec<LockedPkg>, unseen *map.StrMap, nodes *Vec<WhyNode>, stale *Vec<uint>, err *str) bool uses io alloc mem:
+_seed(sp *Pool,root,dir,target str,pins const *Vec<LockedPkg>,unseen *map.StrMap,nodes *Vec<WhyNode>,
+ stale *Vec<uint>,err *str) bool uses io alloc mem:
  deps = vec.new<Dep>(); dev = vec.new<Dep>()
  if !read_deps(sp, dir, &deps, err, dev_deps=&dev): return false
  deps.extend_slice(dev[..])
  blocked = map.str_new()
  for dep in deps:
   if idx = unseen.get(dep.name):
+   if idx==ast.NO { *err=join2(sp,"not_locked:",target);return false}
    if !snapshot_matches(sp, root, dir, &pins[idx], dep) && blocked.get(dep.name) == none:
     blocked.set(dep.name, 1); stale.push(idx)
  // The queried pin must satisfy any direct requirement in this member.
@@ -44,18 +46,23 @@ _find(pins const *Vec<LockedPkg>, unseen *map.StrMap, nodes *Vec<WhyNode>, targe
 /// At the workspace root every member contributes direct dependencies.
 pkg why_path(sp *Pool, root, project, name str, pkgs const *Vec<LockedPkg>, out *Vec<str>, err *str) bool uses io alloc mem:
  target = find_pkg(pkgs, name)
- if target == ast.NO { *err = join2(sp, "not_found:", name); return false }
- unseen = map.str_with_cap(pkgs.len)
- for i..pkgs.len: unseen.set(pkgs[i].name, i)
+ unseen=map.str_with_cap(pkgs.len)
+ for i..pkgs.len: unseen.set(pkgs[i].name,i)
+ // Only the queried name can enter the walk without a pin.
+ if target==ast.NO: unseen.set(name,ast.NO)
  nodes = vec.new<WhyNode>(); stale = vec.new<uint>()
- if !_seed(sp, root, project, name, pkgs, &unseen, &nodes, &stale, err): return false
+ if !_seed(sp,root,project,name,pkgs,&unseen,&nodes,&stale,err): return false
  if root == project:
   members = vec.new<str>()
   if !pkg_workspace.read_members(sp, root, &members, err): return false
   for member in members:
    dir = pkg_cache.join_raw(sp, root, member)
-   if !_seed(sp, root, dir, name, pkgs, &unseen, &nodes, &stale, err): return false
+   if !_seed(sp,root,dir,name,pkgs,&unseen,&nodes,&stale,err): return false
  cursor = _find(pkgs, &unseen, &nodes, target)
+ if target==ast.NO:
+  reason=if cursor==ast.NO: "not_found:" else: "not_locked:"
+  *err=join2(sp,reason,name)
+  return false
  if cursor != ast.NO:
   while cursor != ast.NO:
    out.push(sp.dup(pkgs[nodes[cursor].idx].name))
