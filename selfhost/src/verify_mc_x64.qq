@@ -279,8 +279,7 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
   op_imm.push(d.imm as i32)
   op_meta.push(XMeta{
    alias=(d.alias_kind|(d.alias_dst <<2)|(d.alias_src <<7)) as u16
-   mem_index=d.mem_index as byte
-   mem_scale=d.mem_scale as byte
+   index_scale=((d.mem_scale<<X_INDEX_BITS)|d.mem_index) as byte
    val=(d.val_kind|(d.val_dst <<3)|(d.val_src <<7)) as u16
    val_equal=d.val_equal keep_flags=d.keep_flags
    cmp=(d.cmp_kind|(d.cmp_left <<3)|(d.cmp_right <<7)) as u16
@@ -288,7 +287,8 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
    mem_value_kind=d.mem_value_kind as byte mem_value_reg=d.mem_value_reg as byte
   })
   k=d.kind;nx=off+d.len
-  if k==XK_CALL||k==XK_JMP||k==XK_JCC: brs.push(XBr{site=off next=nx imm=d.imm is_call=k==XK_CALL})
+  if k==XK_CALL||k==XK_JMP||k==XK_JCC:
+   brs.push(XBr{site=off as word next=nx as word imm=d.imm as i32 is_call=k==XK_CALL})
   elif k==XK_MUL&&d.reg==11: muls.push(off)
   elif k==XK_SYSCALL: syscalls++
   elif k==XK_CALL_RIP:
@@ -309,10 +309,10 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
  fn_list=vec.with_cap<uint>(256)
  _bset(&is_fn,entry_off);fn_list.push(entry_off)
  for bi..brs.len:
-  br=brs[bi];t=(br.next as int)+br.imm
-  if t < 0||(t as uint)>=text_sz: return _fail("direct branch target out of bounds",text_off+br.site)
+  br=brs[bi];site=br.site as uint;t=(br.next as int)+(br.imm as int)
+  if t < 0||(t as uint)>=text_sz: return _fail("direct branch target out of bounds",text_off+site)
   tu=t as uint
-  if idx_of[tu]==0: return _fail("direct branch target lands mid-instruction",text_off+br.site)
+  if idx_of[tu]==0: return _fail("direct branch target lands mid-instruction",text_off+site)
   ix=(idx_of[tu] as uint)-1
   if (op_info[ix]&X_TARGET)!=0: op_info[ix]|=X_MULTI
   op_info[ix]|=X_TARGET
@@ -327,7 +327,7 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
  for bi..brs.len:
   br=brs[bi];ix=(idx_of[br.site] as uint) - 1
   if !br.is_call&&ix > 0&&(((op_info[ix] as uint)>>4) & 31)==XK_JMP&&(((op_info[ix - 1] as uint)>>4) & 31)==XK_LEA_RIP:
-   ht=((br.next as int)+br.imm) as uint
+   ht=((br.next as int)+(br.imm as int)) as uint
    if !_bget(&is_nr,ht)&&is_noreturn_fn(ht,text_sz,&idx_of,&op_info,&op_imm,&is_fn,&vgen,ng as word,&nq):
     _bset(&is_nr,ht)
     if !_bget(&is_fn,ht) {_bset(&is_fn,ht);fn_list.push(ht)}

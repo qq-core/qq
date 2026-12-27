@@ -5,9 +5,10 @@ import verify_x64_state: range_cap,range_floor
 import verify_x64_scalar: XV_AVG,XV_CONST
 import verify_x64_state: XSt,XMem,XJoin,XGrowth,XMEM_N,mem_find,range_drop
 
+// Both text offsets fit a word. The direct displacement is signed.
 pkg struct XBr:
- site,next uint
- imm int
+ site,next word
+ imm i32
  is_call bool
 
 pkg const X_TARGET=1 <<59
@@ -48,7 +49,7 @@ pkg apply_branch(st *XSt,cond uint,taken bool,ix uint,ops *Vec<uint>,imm *Vec<i3
  if ((ops[ix-1]|ops[ix])&X_TARGET)!=0||imm[ix-2]>=0: return true
  m=meta[ix-2]
  base=((m.val as uint)>>7)&31
- if base>=16||base==r||base==4||base==5||m.mem_index!=16: return true
+ if base>=16||base==r||base==4||base==5||(m.index_scale&X_INDEX_MASK)!=16: return true
  if m.val!=(XV_LEA64|(r<<3)|(base<<7)): return true
  bias=0-(imm[ix-2] as int)
  hi=st.range_hi[r]+bias
@@ -125,7 +126,7 @@ _mark_popcount(head,end uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>):
   if i>head+1: body+=ops[i]&15
  if imm[head+1]!=body as int: return
  prev=meta[head+2]
- if prev.val!=(XV_LEA64|(2<<3))||prev.mem_index!=16||imm[head+2]!=-1: return
+ if prev.val!=(XV_LEA64|(2<<3))||(prev.index_scale&X_INDEX_MASK)!=16||imm[head+2]!=-1: return
  if meta[head+3].val!=(XV_AND|(2<<7)): return
  if meta[head+4].val!=(4|(1<<3))||imm[head+4]!=1: return
  meta[head+4].val=1|(1<<3);imm[head+4]=64
@@ -135,7 +136,7 @@ pkg mark_decimal_loops(brs *Vec<XBr>,idx_of *Vec<word>,ops *Vec<uint>,imm *Vec<i
  for bi..brs.len:
   br=brs[bi]
   if br.imm>=0||br.is_call: continue
-  target=((br.next as int)+br.imm) as uint
+  target=((br.next as int)+(br.imm as int)) as uint
   head=(idx_of[target] as uint)-1;end=(idx_of[br.site] as uint)-1
   if end==head+5 {_mark_popcount(head,end,ops,imm,meta);continue}
   digits=_digit_loop(head,end,ops,imm,meta)

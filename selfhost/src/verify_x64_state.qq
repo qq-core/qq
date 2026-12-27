@@ -1,4 +1,4 @@
-import verify_x64_decode: read_i32,XMeta,XK_XMM_LOAD,XK_SHR,XK_SCALE,XV_MULHI,XV_SHR_CL
+import verify_x64_decode: read_i32,XMeta,X_INDEX_BITS,X_INDEX_MASK,XK_XMM_LOAD,XK_SHR,XK_SCALE,XV_MULHI,XV_SHR_CL
 import verify_x64_scalar.*
 import verify_x64_cmp: cmp_written,range_apply
 
@@ -284,9 +284,9 @@ pkg restore_xmm(st *XSt,reg uint,addr int,full bool):
 pkg check_store(st *XSt,saves *Vec<XSave>,addr int,width,xmm uint,m XMeta,indexed,is_pe,track bool) str:
  end=addr+(width as int)
  if indexed:
-  r=m.mem_index as uint
+  sib=m.index_scale as uint;r=sib&X_INDEX_MASK
   if r>=16||(st.range_valid&(1<<r))==0: return "untracked indexed stack write"
-  end+=st.range_hi[r]<<(m.mem_scale as uint)
+  end+=st.range_hi[r]<<(sib>>X_INDEX_BITS)
  if addr<8&&0<end: return "write overlaps return address"
  si=st.layout
  while si!=0:
@@ -373,7 +373,8 @@ pkg transfer(st *XSt,meta XMeta,k,reg,wm,mb uint,imm int,mem_indexed bool):
   _put(st,vd,lo,hi)
  elif op==XV_CONST: _put(st,vd,imm,imm)
  elif vk==6:
-  range_lea(st,vd,mb,meta.mem_index as uint,meta.mem_scale as uint,imm)
+  sib=meta.index_scale as uint
+  range_lea(st,vd,mb,sib&X_INDEX_MASK,sib>>X_INDEX_BITS,imm)
  else:
   range_drop(st,wm)
   if vk==1: range_set(st,vd,imm)

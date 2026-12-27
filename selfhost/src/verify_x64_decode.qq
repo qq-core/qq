@@ -51,12 +51,16 @@ pkg struct XDec:
  cmp_imm,imm int
  ok,mem_write,mem_indexed,mem_wide,val_equal,keep_flags bool
 
+pkg const X_INDEX_BITS=5
+pkg const X_INDEX_MASK=(1<<X_INDEX_BITS)-1
+
 // Per-instruction facts for the frame pass. The displacement lives in the
 // immediate vector. A memory compare or store also needs the second operand.
 pkg struct XMeta:
  extra i32
  alias,val,cmp u16
- mem_index,mem_scale,digits byte
+ // Index 16 means no register. The scale occupies the upper bits.
+ index_scale,digits byte
  mem_value_kind,mem_value_reg byte
  val_equal,keep_flags bool
 
