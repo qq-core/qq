@@ -107,6 +107,12 @@ pkg missing_owner_result(sm *Sema, id uint) uses alloc mem io:
  saved=sm.ctx.sp.take(&msg)
  _emit(sm,gap.at,at,saved,"owning expression starts here")
 
+pkg optional_guard_message(sm *Sema, eid, got, before uint) str uses alloc mem:
+ if sm.einfo[eid].fallible || sm.ctx.exprs[eid].kind!=EK_CATCH: return diag_hints.else_cond_msg(sm,eid)
+ if sm.ctx.errs>before: return ""
+ msg=f"catch yields '{sm.fmt_ty(got)}'. 'else' requires an optional. Remove 'else' or use an optional result"
+ sm.ctx.sp.take(&msg)
+
 pkg condition_type_message(sm *Sema, got uint) str uses alloc mem:
  t = sm.tys[got]
  hint = if t.kind==K_OPT && t.a==T_BOOL: ". Use '?? false' to treat absence as false, or '!= none' to test for a value"

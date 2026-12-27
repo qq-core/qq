@@ -47,6 +47,9 @@ impl Checker<'_> {
             None if t != self.types.bool_ => self.condition_type_message(t),
             Some("$v") if !self.types.is_opt(t) => if self.expr_has_err[id.0 as usize] {
                 "cannot use 'else' on a fallible expression (use '!_: ...' or 'catch { _: ... }' for errors, 'else' is for '?T' optionals)".into()
+            } else if matches!(arena.get_expr(id).0, Expr::Catch { .. }) {
+                if self.diags.items.len() != before { return t; }
+                format!("catch yields '{}'. 'else' requires an optional. Remove 'else' or use an optional result", self.types.display(t))
             } else {
                 "binding with 'else' requires an optional".into()
             },

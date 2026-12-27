@@ -50,6 +50,21 @@ def check(tools, path, settings, source, expected=None):
         assert all(not e.get("fix") for e in report.get("errors", ())), (source, report)
 
 
+def caught_else(tools, path, settings):
+    before = 'parse_num(s str) uint !bad:\n if s.len==0: fail bad\n s.len\ntest "guard":\n _ = '
+    guard = ' else { return }\n'
+    catch = 'parse_num("") catch { bad: 0 }'
+    msg = "catch yields 'uint'. 'else' requires an optional. Remove 'else' or use an optional result"
+    check(tools, path, settings, before + catch + guard, ("E116", 5, 6, msg))
+    check(tools, path, settings, before + "((" + catch + "))" + guard, ("E116", 5, 8, msg))
+    check(tools, path, settings, before + catch + "\n")
+    check(tools, path, settings, before.replace(" uint ", " ?uint ") + catch.replace("bad: 0", "bad: none") + guard)
+    invalid = "catch arm must yield a value of type 'uint' or diverge"
+    check(tools, path, settings, before + catch.replace("bad: 0", "bad: {}") + guard, ("E116", 5, 6, invalid))
+    fallible = "cannot use 'else' on a fallible expression (use '!_: ...' or 'catch { _: ... }' for errors, 'else' is for '?T' optionals)"
+    check(tools, path, settings, before + 'parse_num("")' + guard, ("E116", 5, 6, fallible))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -68,6 +83,7 @@ def main():
             for repair in repairs:
                 check(tools, path, settings, marked.replace("@", repair))
         check(tools, path, settings, CONDITION.format(type="bool").replace("@", "v"))
+        caught_else(tools, path, settings)
     print("PASS condition diagnostics and repairs across both compilers and three output modes")
 
 
