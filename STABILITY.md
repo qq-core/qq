@@ -205,7 +205,14 @@ A payload can be a number, a record, an enum or an owner such as `str.Buf` or `V
 
 `fail msg(buf)` moves `buf` into the error. `?` passes it on. A handler such as `catch msg(b): b.len` owns `b` and closes it when the handler exits unless it moves the value on. A handler that discards the payload, such as `catch _: 0`, closes it before the handler body runs.
 
-Functions and methods can return typed errors. Callback error sets still require bare tags. A global initializer must handle a typed error with `catch`. If one escapes `main` or a test, the runner closes the payload and reports the tag.
+Functions, methods and callbacks can return typed errors. Give a fallible callback a nonempty error set. In the example above, replace the last two lines with these to pass `read` as a callback.
+
+```qq
+recover(f Fn() uint!Read) uint: f() catch {bad(n): n,eof: 0}
+main(): assert(recover(read)==3)
+```
+
+A global initializer must handle a typed error with `catch`. If one escapes `main` or a test, the runner closes the payload and reports the tag.
 
 ### `qq map --json` / `qq m --json` (`Stable v0.7+`)
 
