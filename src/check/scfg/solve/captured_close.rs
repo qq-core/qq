@@ -1,10 +1,11 @@
-//! Explicit closes of closure bindings, including aliases and helper calls.
+//! Explicit closes of captures and selected owners, including aliases and helper calls.
 use super::*;
 
 pub(crate) const DIAG_CAPTURE_CLOSE: u8 = 38;
 pub(crate) const DIAG_OWNED_CLOSE: u8 = 39;
 pub(crate) const DIAG_CAPTURE_ELEMENT: u8 = 40;
 pub(crate) const DIAG_CAPTURE_MOVE: u8 = 41;
+pub(super) const DIAG_AMBIGUOUS_CLOSE: u8 = 55;
 
 fn binding(c: &Checked, cfg: &Scfg, mut id: ExprId) -> Option<u64> {
     let param = (SC_ROOT_PARAM as u64) << 56;
@@ -77,10 +78,45 @@ fn target(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> Option<(
     None
 }
 
+// A single cleanup must identify which automatic drop to cancel. The terminal keys
+// distinguish sibling fields even when both belong to the same enclosing owner.
+fn ambiguous(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> bool {
+    if st.deps.len() < 2 { return false; }
+    let ptr = matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. });
+    let expr = c.program.arena.get_expr(id).0;
+    if matches!(expr, Expr::AddrOf(_) | Expr::Index { .. }) || !ptr && !matches!(expr, Expr::Deref(_)) {
+        return false;
+    }
+    let Some((keys, first, _)) = assign::selection(c, cfg, &st.deps, pid, true, ptr) else { return false };
+    let targets = &keys[first..];
+    if targets.len() < 2 { return false; }
+    // An indexed copy carries the table's per-slot loans at the root as well.
+    // Those mirrors alone do not establish a choice of cleanup targets.
+    if first == 1 && st.deps.iter().any(|d| field_tag(d.place) > field_tag(keys[0])
+        && overlap(d.place, keys[0]) && targets.contains(&d.target)) { return false; }
+    let mut seen = None;
+    for op in &cfg.ops {
+        if op.kind != SC_DROP || op.subkind != 0 || op.flags != 0 { continue; }
+        let root = root_key(cfg, op.place);
+        for &target in targets {
+            if root_only(target) != root { continue; }
+            if seen.is_some_and(|prev| prev != target) { return true; }
+            seen = Some(target);
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: Option<ExprId>, span: ScfgSpan,
                     emit_it: bool, out: &mut Vec<Diag>) -> bool {
-    let Some((kind, key)) = id.and_then(|id| target(c, cfg, st, pid, id)) else { return false };
-    if emit_it { emit(out, diag(kind, cfg, key, span, ScfgSpan::default(), ScfgSpan::default())); }
-    true
+    let Some(id) = id else { return false };
+    if let Some((kind, key)) = target(c, cfg, st, pid, id) {
+        if emit_it { emit(out, diag(kind, cfg, key, span, ScfgSpan::default(), ScfgSpan::default())); }
+        return true;
+    }
+    if emit_it && ambiguous(c, cfg, st, pid, id) {
+        emit(out, diag(DIAG_AMBIGUOUS_CLOSE, cfg, place_key(cfg, pid), span, ScfgSpan::default(), ScfgSpan::default()));
+    }
+    false
 }

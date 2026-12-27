@@ -1,13 +1,12 @@
 /// Lattice state, dependency edges, partial close tracking, and monotone joins for Safety CFG.
 import ast.*; import tys.*; import scfg_ir.*; import std/vec; import erased
 
-SC_DIAG_FORMAT=54
-SC_DIAG_REPLACE=45
-SC_DIAG_DEFER_WRITE=48
+SC_DIAG_REPLACE=45;SC_DIAG_DEFER_WRITE=48
+SC_DIAG_FORMAT=54;SC_DIAG_AMBIGUOUS_CLOSE=55
 
 diag_code(kind byte) str:
  match kind:
-  SC_DIAG_DEFER_WRITE: "E123"
+  SC_DIAG_DEFER_WRITE,SC_DIAG_AMBIGUOUS_CLOSE: "E123"
   SC_DIAG_REPLACE,SC_DIAG_CONDITIONAL_CLOSE,SC_DIAG_MANAGED_CLOSE,SC_DIAG_CLOSED,SC_DIAG_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSE_MOVED,SC_DIAG_UNINIT_TAKE: "E123"
   SC_DIAG_TEMP_RECEIVER,SC_DIAG_PLACE_MOVE,SC_DIAG_FIELD_MOVE,SC_DIAG_CONST_PAYLOAD,SC_DIAG_ENUM_PAYLOAD,SC_DIAG_ITER_MOVE,SC_DIAG_BIND_INTERIOR: "E123"
   SC_DIAG_GLOBAL_MOVE,SC_DIAG_CAPTURE_CLOSE,SC_DIAG_OWNED_CLOSE,SC_DIAG_CAPTURE_ELEMENT,SC_DIAG_CAPTURE_MOVE,SC_DIAG_BORROW_CLEANUP: "E123"
@@ -18,6 +17,7 @@ diag_code(kind byte) str:
 diag_msg(kind byte) str:
  match kind:
   SC_DIAG_DEFER_WRITE: "cannot reassign a pointer needed by a deferred close"
+  SC_DIAG_AMBIGUOUS_CLOSE: "ambiguous cleanup target, close each owner in its own branch"
   SC_DIAG_REPLACE: "cannot drop the old value automatically (mutate in place or assign directly to the owner)"
   SC_DIAG_CONDITIONAL_CLOSE: "helper may leave an owner only conditionally closed"
   SC_DIAG_MANAGED_CLOSE: "cannot manually close a 'use' variable"
