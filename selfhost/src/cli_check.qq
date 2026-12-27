@@ -28,7 +28,8 @@ _format_dead(sm *tys.Sema,names const []str,out *Buf) uses alloc mem io:
  reach.format_dead_to(sm,&live,out)
 
 _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exports const []str,o const *Opts,
- reuse,grouped,can_fix bool,state *Run,pending *Vec<load.Edit>,report *cli_check_report.Report) uses io alloc mem:
+ reuse,grouped,can_fix bool,state *Run,cache_image *str,pending *Vec<load.Edit>,
+ report *cli_check_report.Report) uses io alloc mem:
  t0=os.now_ns()
  ctx=ctx_new()
  defer close_ctx_srcs(&ctx)
@@ -42,7 +43,8 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
  use shadow=str.buf_new()
  use cutover=str.buf_new()
  use key=if reuse&&loaded:
-  check_cache.check_key(sp,&ctx,files,o.warn_leaks,o.freestanding,o.has_sl,o.stack_limit,o.library_mode)
+  check_cache.check_key(sp,&ctx,files,cache_image,
+   o.warn_leaks,o.freestanding,o.has_sl,o.stack_limit,o.library_mode)
  else: check_cache.Entry{}
  miss=loaded&&(!reuse||!key.clean())
  if miss&&plan.snapshot&&key.name.len!=0:
@@ -88,6 +90,7 @@ pkg run(sp *Pool,files const *Vec<str>,given const *Vec<str>,mf load.Manifest,ex
  count=if grouped: groups.len else: 1
  reuse=!o.fix&&!o.dead&&!o.timings&&!o.cfg_shadow&&!o.cfg_cutover&&!check_cache.disabled(o.no_cache)
  use state=Run{}
+ cache_image=""
  remaining=8
  started=os.now_ns()
  while true:
@@ -97,7 +100,8 @@ pkg run(sp *Pool,files const *Vec<str>,given const *Vec<str>,mf load.Manifest,ex
   for i..count:
    roots=if grouped: &groups[i] else: files
    names=if i==0: exports else: exports[..0]
-   _check_group(sp,roots,files,given,mf,names,o,reuse,grouped,o.fix&&!state.aborted&&remaining > 0,&state,&pending,&report)
+   _check_group(sp,roots,files,given,mf,names,o,reuse,grouped,o.fix&&!state.aborted&&remaining > 0,
+    &state,&cache_image,&pending,&report)
   if state.fixed!=last_fixed&&!o.dry_run:
    autofix.merge_pending(&state.edits,pending[..])
    remaining--

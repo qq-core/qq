@@ -146,13 +146,17 @@ pkg compiler_image(sp *Pool,h *crypto.Sha256) bool uses io alloc mem:
 pkg image(h *crypto.Sha256,path str) bool uses io: _image(h,path,false)
 
 // Hash the ordered modules, target bindings and actual text parsed by the loader.
-check_key(sp *Pool,ctx const *ast.Ctx,roots const *Vec<str>,warn,free,has_sl bool,limit uint,lib bool=false) Entry uses io alloc mem:
- if ctx.diags.len>0 || ctx.warnings.len>0: return Entry{}
+check_key(sp *Pool,ctx const *ast.Ctx,roots const *Vec<str>,cached_image *str,
+ warn,free,has_sl bool,limit uint,lib bool=false) Entry uses io alloc mem:
+ if ctx.diags.len>0||ctx.warnings.len>0: return Entry{}
  for g in ctx.grants.iter_ref(): if g.audit: return Entry{}
- prefix=crypto.sha256_init()
- // Weight statements more heavily to estimate the checking work a hit can save.
- if !_compiler(sp,&prefix,ctx.exprs.len+3*ctx.stmts.len<22_000,require_running=true): return Entry{}
- image=mod_cache_io.digest(sp,&prefix)
+ // Small checks can skip hashing until the invocation already has a digest.
+ if (*cached_image).len==0:
+  prefix=crypto.sha256_init()
+  // Weight statements more heavily to estimate the checking work a hit can save.
+  if !_compiler(sp,&prefix,ctx.exprs.len+3*ctx.stmts.len<22_000,require_running=true): return Entry{}
+  *cached_image=mod_cache_io.digest(sp,&prefix)
+ image=*cached_image
  h=crypto.sha256_init()
  _field(&h,"qq-check-v3")
  _field(&h,image)
