@@ -28,8 +28,8 @@ Document.replace(src str) uses alloc mem:
  text=_dup(src)
 
 Document.close() uses alloc mem:
- _free(uri); _free(path); _free(text)
- original.close(); deps.close(); physical.close(); packages.close(); names.close()
+ _free(uri);_free(path);_free(text)
+ original.close();deps.close();physical.close();packages.close();names.close()
 
 Document.depends(p str) bool:
  if p.len==0: return false
@@ -54,7 +54,7 @@ _virtual(ctx *Ctx,d const *Document) uses alloc mem io:
   return
  ctx.editor_single_file=true
  ctx.capture_error_aliases=true
- path=ctx.sp.dup(d.uri); text=ctx.sp.dup(d.text)
+ path=ctx.sp.dup(d.uri);text=ctx.sp.dup(d.text)
  ctx.files.push(File{=path src=text})
  toks=lex.lex_vec(ctx,0,text)
  if ctx.errs==0: _=prs.parse_module(ctx,"main",0,toks)
@@ -63,7 +63,7 @@ load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool,plan 
  sigs.build_lines_into(entries[i].text,li)
  ctx.quiet=true
  p=entries[i].path
- if p.len==0 || fs.path_kind(source_path.parent(p,win))==fs.PK_MISSING:
+ if p.len==0||fs.path_kind(source_path.parent(p,win))==fs.PK_MISSING:
   _virtual(ctx,&entries[i])
   return
  peers=vec.new<str>()
@@ -98,13 +98,13 @@ pkg same_open(ctx *Ctx,entries const *Vec<Document>,i uint,plan *query_cache.Pla
 _local(sp *pool.Pool,r EditorRoot,f File,entries const *Vec<Document>) str uses io alloc mem:
  err=""
  file=pkg_cache.require_under(sp,r.local,f.path[r.cached.len+1..],false,&err)
- if file.len==0 || !load_overlay.matches_disk(file,f.src): return ""
+ if file.len==0||!load_overlay.matches_disk(file,f.src): return ""
  path=pkg_cache.canon(sp,file)
  if path.len==0: return ""
  target=path
  for i..entries.len:
   d=&entries[i]
-  if d.path!=path && pkg_cache.canon(sp,d.path)!=path: continue
+  if d.path!=path&&pkg_cache.canon(sp,d.path)!=path: continue
   if d.text!=f.src: return ""
   target=d.path
  target
@@ -112,7 +112,7 @@ _local(sp *pool.Pool,r EditorRoot,f File,entries const *Vec<Document>) str uses 
 pkg source_name(sp *pool.Pool,ctx const *Ctx,fi uint,entries const *Vec<Document>) str uses io alloc mem:
  f=ctx.files[fi]
  for r in ctx.editor_roots:
-  if f.path.len<=r.cached.len || !pkg_cache.path_within(f.path,r.cached): continue
+  if f.path.len<=r.cached.len||!pkg_cache.path_within(f.path,r.cached): continue
   local=_local(sp,r,f,entries)
   if local.len>0: return local
   break
@@ -128,7 +128,7 @@ pkg source_name(sp *pool.Pool,ctx const *Ctx,fi uint,entries const *Vec<Document
   if cp.len==0: continue
   if cp==f.path: return d.path
   if fp.len==0: fp=load_overlay.phys_path(sp,f.path,win)
-  if fp.len>0 && cp==fp: return d.path
+  if fp.len>0&&cp==fp: return d.path
  f.path
 
 file_uri(ctx const *Ctx,fi uint,entries const *Vec<Document>,win bool,current uint) Buf uses io alloc mem:
