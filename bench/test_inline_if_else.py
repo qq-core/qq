@@ -1,4 +1,4 @@
-"""Check recovery from a missing inline branch delimiter in both compilers."""
+"""Check inline and multiline if branch diagnostics in both compilers."""
 
 import argparse
 import json
@@ -40,11 +40,32 @@ comparison(rem uint, yes bool) uint:
 cast(yes bool) uint!missing: return if yes: 255 as ?uint else missing else: 19
 """
 
+ALIGNED = """hex_value(c byte) ?uint:
+ digit=if '0'<=c&&c<='9': (c-'0') as uint
+ elif 'a'<=c&&c<='f': (c-'a'+10) as uint
+ else: return none
+ digit
+"""
+INDENTED_GUARD = """choose(value ?uint) uint:
+ n=value
+  else return 2
+ n ?? 1
+"""
+
 
 def check(compiler: Path, source: Path) -> tuple[int, dict]:
     process = subprocess.run([str(compiler), "check", "--json", str(source)],
                              capture_output=True, text=True, timeout=20, check=False)
     return process.returncode, json.loads(process.stdout)
+
+
+def rejection(compiler: Path, source: Path, line: int, col: int) -> str:
+    status, report = check(compiler, source)
+    errors = report.get("errors", [])
+    assert status == 1 and not report["ok"] and len(errors) == 1, (compiler, report)
+    error = errors[0]
+    assert (error["code"], error["line"], error["col"]) == ("E010", line, col), (compiler, report)
+    return error["msg"]
 
 
 def main() -> None:
@@ -55,24 +76,24 @@ def main() -> None:
     compilers = [args.qqc.resolve(), args.qq.resolve()]
     with tempfile.TemporaryDirectory(prefix="qq-inline-else-") as temporary:
         source = Path(temporary) / "main.qq"
-        source.write_text(CONTROL, encoding="utf-8")
+        source.write_text(CONTROL + ALIGNED, encoding="utf-8")
         for compiler in compilers:
             status, report = check(compiler, source)
             assert status == 0 and report["ok"], (compiler, report)
         for program, line in BROKEN:
             source.write_text(program, encoding="utf-8")
             col = program.splitlines()[line - 1].index("else ") + 1
-            messages = []
-            for compiler in compilers:
-                status, report = check(compiler, source)
-                errors = report["errors"]
-                assert status == 1 and not report["ok"] and len(errors) == 1, (compiler, program, report)
-                error = errors[0]
-                assert (error["code"], error["line"], error["col"]) == ("E010", line, col), (program, report)
-                assert "else:" in error["msg"] and "else {" in error["msg"], (program, report)
-                messages.append(error["msg"])
-            assert messages[0] == messages[1], (program, messages)
-    print(f"Both compilers recover {len(BROKEN)} missing delimiters and accept the optional guard controls")
+            messages = [rejection(compiler, source, line, col) for compiler in compilers]
+            assert messages[0] == messages[1] and "else:" in messages[0] and "else {" in messages[0], (program, messages)
+        for program, hint in (
+            (ALIGNED.replace("\n elif", "\n  elif").replace("\n else", "\n  else"),
+             "Align it with the line that starts the 'if'"),
+            (INDENTED_GUARD, "wrap multi-line expressions in '( ... )'"),
+        ):
+            source.write_text(program, encoding="utf-8")
+            messages = [rejection(compiler, source, 3, 1) for compiler in compilers]
+            assert messages[0] == messages[1] and hint in messages[0], (program, messages)
+    print(f"Both compilers recover {len(BROKEN)} missing delimiters, report branch indentation and accept the controls")
 
 
 if __name__ == "__main__":

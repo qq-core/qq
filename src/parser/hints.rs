@@ -475,6 +475,10 @@ impl Parser<'_> {
                     "expected expression, found newline (wrap multi-line expressions in '( ... )')".into(),
                     true, false,
                 ),
+                TokKind::Indent if !in_br && self.peek(1).kind == TokKind::Elif => (
+                    "unexpected indentation before 'elif'. Align it with the line that starts the 'if'".into(),
+                    true, false,
+                ),
                 TokKind::Indent => (
                     "expected expression, found unexpected indentation (wrap multi-line expressions in '( ... )')".into(),
                     true, false,

@@ -478,7 +478,8 @@ unexpected_expr(p *Parser) uses alloc mem io:
   msg = "expected expression, found newline (wrap multi-line expressions in '( ... )')"
   skip_ind = true
  elif k == TK_INDENT:
-  msg = "expected expression, found unexpected indentation (wrap multi-line expressions in '( ... )')"
+  msg=if !in_br&&p.peek_kind(1)==TK_ELIF: "unexpected indentation before 'elif'. Align it with the line that starts the 'if'"
+  else: "expected expression, found unexpected indentation (wrap multi-line expressions in '( ... )')"
   skip_ind = true
  else:
   use sb = str.buf_from("expected expression, found ")
