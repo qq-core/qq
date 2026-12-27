@@ -1,25 +1,24 @@
 /// Compare layouts after identical code folding and shared epilogue
 /// outlining. The direct emitter runs once. Declined bodies keep all
 /// their bytes and fixups, including references from the initializer.
-import x64_asm.*;import mir_bridge: Body
+import std/mem;import x64_asm.*;import mir_bridge: Body
 
 _append(a *Asm,bytes str,fixes const []Fix,base uint) uses alloc:
  start=a.pos()
  a.code.push(bytes)
  for f in fixes: a.add_fix(f.kind,start+(f.off-base),f.a)
 
-// Copy only the output buffers. Runtime requirements, read-only data
-// and the encoder scratch space stay with the original generator.
-_install(g *x64_gen.XGen,a *Asm,pos *Vec<uint>,init uint) uses alloc:
- g.a.code.clear();g.a.code.push(a.code.as_str())
- g.a.fixes.clear();g.a.fixes.extend_slice(a.fixes[..])
- g.fn_pos.clear();g.fn_pos.extend_slice(pos[..])
+// Adopt the selected output buffers and keep the original generator state.
+_install(g *x64_gen.XGen,a *Asm,pos *Vec<uint>,init uint):
  g.init_pos=init
  g.has_trap=false;g.bare_trap=false
  for f in a.fixes:
   if f.kind!=FX_TRAP: continue
   g.has_trap=true
   if g.compact&&f.a<256: g.bare_trap=true
+ mem.swap(&g.a.code,&a.code)
+ mem.swap(&g.a.fixes,&a.fixes)
+ mem.swap(&g.fn_pos,pos)
 
 // Return false while the ordinary buffers are still untouched.
 pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count *uint) bool uses alloc mem:
