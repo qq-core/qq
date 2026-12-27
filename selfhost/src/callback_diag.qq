@@ -81,7 +81,8 @@ _seen(ctx const *Ctx,d const *Diag,end uint) bool:
 
 _annotation(fc *FnCtx,fid,miss,allowed uint) (str,eff_blame.Origin) uses alloc mem:
  orig=eff_blame.blame_fn_effect(fc,fid,miss);ctx=fc.sm.ctx
- (miss_message(ctx,miss_prefix(ctx,miss),allowed),orig)
+ prefix=miss_prefix(ctx,miss)
+ (miss_message(ctx,prefix,allowed),orig)
 
 // Keep the closure fallback if the argument records do not account for the
 // failure. An effect discovered during cleanup can have no early argument row.
