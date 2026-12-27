@@ -93,6 +93,37 @@ def check(qq, sdk, scratch):
         assert omitted == ({} if opts else {'assumed': 3}), omitted
 
 
+    # SDK names describe shorthand and imports. Explicit files keep their input paths.
+    broken = make('verify-diagnostic-paths', 'import std/broken_type\nmain(): _=broken_type.score()\n')
+    diagnostic_sdk = scratch / 'diagnostic-sdk'
+    diagnostic_sdk.mkdir()
+    (diagnostic_sdk / '_sdk.qq').write_bytes((sdk / '_sdk.qq').read_bytes())
+    type_src = diagnostic_sdk / 'broken_type.qq'
+    type_src.write_text('score() uint: "text"\n', encoding='utf-8')
+    (diagnostic_sdk / 'broken_parse.qq').write_text('broken\n', encoding='utf-8')
+    literal = '../diagnostic-sdk/broken_type.qq'
+    parse_literal = '../diagnostic-sdk/broken_parse.qq'
+    paths = (
+        ((literal,), literal, 'E116'),
+        ((type_src.as_posix(),), type_src.as_posix(), 'E116'),
+        (('std/broken_type',), 'std/broken_type.qq', 'E116'),
+        (('src/main.qq',), 'std/broken_type.qq', 'E116'),
+        (('src/main.qq', literal), literal, 'E116'),
+        ((parse_literal,), parse_literal, 'E010'),
+        (('std/broken_parse',), 'std/broken_parse.qq', 'E010'),
+    )
+    diagnostic_settings = dict(settings, QQ_STD=str(diagnostic_sdk))
+    for command in ('verify', 'v'):
+        for files, name, code in paths:
+            result = subprocess.run(
+                [qq, command, '--json', *files], cwd=broken, env=diagnostic_settings,
+                capture_output=True, text=True, timeout=25,
+            )
+            assert result.returncode == 1 and not result.stderr, result
+            data = json.loads(result.stdout)
+            assert data['ok'] is False, data
+            assert {(row['file'], row['code']) for row in data['errors']} == {(name, code)}, result
+
     export = make('verify-export', 'main() uint ens ret == 1: 1\n')
 
     def output_error(*args, code, path='', as_json=True):

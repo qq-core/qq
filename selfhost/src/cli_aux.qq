@@ -149,8 +149,8 @@ parse_stack_limit(sub,s str,out *uint) bool uses io:
  *out=n
  true
 
-check_failed(ctx *ast.Ctx,status int=1) int uses io alloc mem:
- if ctx.quiet: autofix.render_check(ctx,false,true,true,0,0,false,"","")
+check_failed(ctx *ast.Ctx,status int=1,literal ?const *map.StrMap=none) int uses io alloc mem:
+ if ctx.quiet: autofix.render_check(ctx,false,true,true,0,0,false,"","",literal=literal)
  status
 
 // Look for --json even after the first invalid flag.

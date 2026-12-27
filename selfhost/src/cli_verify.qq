@@ -3,7 +3,7 @@ import cli_aux.*; import pool.*
 
 pkg run(st,n uint,brief bool) int uses io alloc mem:
  opts=verify.VerOpts{=brief}; timings=false; root_only=false
- use fsp=pool_new(); use files=vec.new<str>()
+ use fsp=pool_new();use files=vec.new<str>();use given=vec.new<str>()
  i = st
  while i < n:
   a = os.argv(i)
@@ -20,6 +20,7 @@ pkg run(st,n uint,brief bool) int uses io alloc mem:
   elif str.starts_with(a, "-"): return check_usage(st,n,join2(&fsp,"qq verify: unknown flag ",a))
   else: files.push(a)
   i++
+ if opts.json: for path in files: given.push(path)
  t0 = os.now_ns()
  ctx=ast.ctx_new(); defer close_ctx_srcs(&ctx)
  rc=refs.load_cli(&fsp,&files,&ctx,opts.json)
@@ -27,7 +28,10 @@ pkg run(st,n uint,brief bool) int uses io alloc mem:
  t1 = os.now_ns()
  sm = chk.check(&ctx)
  t2 = os.now_ns()
- if ctx.errs>0: return check_failed(sm.ctx)
+ if ctx.errs>0:
+  if !opts.json: return 1
+  use literal=source_path.literals(&fsp,sm.ctx,&given,&files)
+  return check_failed(sm.ctx,literal=&literal)
  use selected=vec.new<bool>()
  if root_only:
   use roots=source_path.roots(&fsp,&files)
