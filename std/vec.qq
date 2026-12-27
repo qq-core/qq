@@ -31,9 +31,13 @@ with_cap<T>(cap uint) Vec<T> uses alloc:
  if cap>(_IMAX/T.size): oom()
  Vec<T>{ptr=slot.storage<T>(cap) =cap}
 
-/// Creates n zero elements for integers, floats or bool.
+/// Create n zeros for integers, floats or bool. Use `vec.filled(n, value)` for copyable records.
+/// For owners, reserve space with `vec.with_cap` and push a fresh value for each element.
 zeros<T>(n uint) Vec<T> uses alloc:
- if !(T.is_int || T.is_float || T.kind=="bool"): comptime_error("Vec.zeros requires an integer, float, or bool element type")
+ if T.has_close:
+  comptime_error("vec.zeros requires numbers or bool. For owners, use vec.with_cap and push each value")
+ elif !(T.is_int||T.is_float||T.kind=="bool"):
+  comptime_error("vec.zeros requires numbers or bool. For copyable values, use vec.filled(n, value)")
  v=with_cap<T>(n); v._zero_from(0,n); v
 Vec<T>._zero_from(start,n uint) uses alloc:
  if !(T.is_int || T.is_float || T.kind=="bool"): comptime_error("Vec zero-fill requires an integer, float, or bool element type")
