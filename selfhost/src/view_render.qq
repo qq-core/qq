@@ -254,7 +254,7 @@ pkg project(lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf u
  ctx.files.push(File{path=name src=src})
  tokens=lex.lex_vec(&ctx,0,src)
  if ctx.errs>0: return none
- scratch=prs.scratch_new()
+ scratch=prs.Scratch{reading=true}
  _=prs.parse_module_with(&ctx,str.path_stem(name),0,&tokens,&scratch)
  if ctx.errs>0: return none
  return _print(&ctx,lang,src,&tokens,plain,lines_only)

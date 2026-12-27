@@ -79,7 +79,7 @@ View.line(ln uint,blank bool=false) uses alloc:
 
 View.gap(n uint) uses alloc:
  if lines.len==0: return
- _pending()
+ pending_comment()
  for _..n: line(seen,true)
 
 View._comment(text str,leading bool=false):
@@ -87,14 +87,15 @@ View._comment(text str,leading bool=false):
  put(if lang==PY: "#" else: "//")
  if body.len>0 {if !str.is_space(body[0]): out.push_byte(' ');out.push(body)}
 
-View._pending():
+pkg View.pending_comment(leading bool=false):
  if seen>0&&seen<=comments.len&&comments[seen-1]!=NO:
   p=comments[seen-1];comments[seen-1]=NO
-  put(if lang==PY: "  " else: " ");_comment(str.trim_right(sigs.get_line(src,&idx,seen)[p..]))
+  if !leading: put(if lang==PY: "  " else: " ")
+  _comment(str.trim_right(sigs.get_line(src,&idx,seen)[p..]),leading)
 
 View.before(ln uint) uses alloc:
  if ln<=seen: return
- _pending()
+ pending_comment()
  while seen+1<ln:
   seen++
   if comments[seen-1]!=NO:
@@ -109,7 +110,7 @@ View.begin() uses alloc:
  depth++
 
 View.end_block(close str="}") uses alloc:
- _pending()
+ pending_comment()
  depth--
  if lang!=PY&&out.len==block_start {put(close);return}
  if lang!=PY {line(seen);put(close)}

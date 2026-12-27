@@ -152,4 +152,74 @@ _another(n uint) uint!bad:
     assert.match(errors.text, /qq \| _check/)
     assert.match(errors.text, /qq \| _another/)
   }
+  if (style === 1) checkPythonHeaders(read)
+}
+
+function checkPythonHeaders(read) {
+  const commented = `_apply(a Fn(uint) uint,b Fn(uint) uint) uint: a(2)+b(5)
+main() int:
+ result=_apply( // call
+  // before first
+  |x uint| { // first header
+   first=x+1
+   first+1 // first tail
+   // first trailer
+  }, // separator
+  // before second
+  |y uint| { // second header
+   second=y+2
+   second+3
+   // second trailer
+  }) // closing
+ (result-14) as int
+`
+  const plain = commented.replace(/^ +\/\/[^\n]*\n| +\/\/[^\n]*/gm, '')
+  const row = (text, offset) => text.slice(0, offset).split('\n').length
+  for (const fixture of [plain, commented]) {
+    for (const eol of ['\n', '\r\n']) {
+      const source = fixture.replaceAll('\n', eol)
+      const reading = read(source, 1)
+      assert.ok(!reading.paused && !reading.mixed, reading.text)
+      assert.ok(reading.lines.every((n, i, rows) => i === 0 || rows[i - 1] <= n), reading.lines)
+      for (const [text, skip] of [
+        ['|x uint|', 1], ['|x uint|', 3], ['|y uint|', 1], ['|y uint|', 3], ['first=', 0], ['second=', 0],
+      ]) {
+        const offset = source.indexOf(text) + skip
+        const links = reading.sites.filter(site => site.start === offset)
+        assert.equal(links.length, 1, text)
+        assert.equal(reading.lines[row(reading.text, links[0].at) - 1], row(source, offset), text)
+      }
+      if (fixture === plain) {
+        assert.ok(!reading.lines.includes(row(source, source.indexOf('result=_apply('))), reading.text)
+        continue
+      }
+      const output = reading.text.split('\n')
+      for (const [comment, line] of [
+        ['call', '    # call'], ['before first', '    # before first'],
+        ['first header', '    def task(x: uint):  # first header'],
+        ['first tail', '        return first + 1  # first tail'], ['first trailer', '        # first trailer'],
+        ['separator', '    # separator'], ['before second', '    # before second'],
+        ['second header', '    def qq_task1(y: uint):  # second header'],
+        ['second trailer', '        # second trailer'], ['closing', '    result = _apply(task, qq_task1)  # closing'],
+      ]) {
+        const index = output.indexOf(line)
+        assert.ok(index >= 0, reading.text)
+        assert.equal(reading.lines[index], row(source, source.indexOf(`// ${comment}`)), comment)
+      }
+    }
+  }
+  const inline = `_apply(a Fn(uint) uint) uint: a(2)
+main() int:
+ result=_apply(|x uint| { first=x+1; first+1
+ })
+ (result-4) as int
+`
+  for (const eol of ['\n', '\r\n']) {
+    const source = inline.replaceAll('\n', eol)
+    const reading = read(source, 1)
+    const start = source.indexOf('_apply(|x')
+    const invocation = reading.sites.find(site => site.start === start)
+    assert.ok(!reading.paused && !reading.mixed && invocation, reading.text)
+    assert.equal(reading.lines[row(reading.text, invocation.at) - 1], row(source, start), 'inline invocation')
+  }
 }

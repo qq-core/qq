@@ -21,7 +21,7 @@ struct Scratch:
  arms Vec<MatchArm>
  pats Vec<Pat>
  carms Vec<CatchArm>
- formatting bool, reflect_sites, prelude byte
+ formatting, reading bool, reflect_sites, prelude byte
  block_colons Vec<uint>
 
 scratch_new() Scratch: Scratch{}

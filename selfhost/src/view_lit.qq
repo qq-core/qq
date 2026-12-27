@@ -328,6 +328,20 @@ _Callbacks.expr(id uint) bool uses alloc:
  if e.kind==EK_TRUST: return expr(view_trust.inline_value(ctx,e,in_test))
  operands(self,e)
 
+_py_task(use v *View,e Expr,name str) uses alloc:
+ end=e.ival
+ if end==0||end>src.len||src[end-1]!='}': return callback(v,e,task=name)
+ close=e.line
+ while close<idx.offs.len&&idx.offs[close]<end: close++
+ if close<seen||close>comments.len: return callback(v,e,task=name)
+ // The delimiter's comment belongs to the enclosing scope.
+ note=comments[close-1];comments[close-1]=NO
+ callback(v,e,task=name)
+ last=seen;rows=lines.len
+ depth++;v.before(close);depth--
+ if note==NO&&lines.len==rows: seen=last
+ comments[close-1]=note
+
 prepare_task(use v *View,st Stmt) uses alloc:
  id=if st.kind in SK_EXPR,SK_RETURN,SK_USE: st.a elif st.kind in SK_ASSIGN,SK_UNPACK: st.c elif st.kind==SK_DECL: st.b else: NO
  if id==NO: return
@@ -335,9 +349,20 @@ prepare_task(use v *View,st Stmt) uses alloc:
  scan=_Callbacks{ctx=tree tasks=&py_tasks =in_test}
  _=scan.expr(id)
  for i in start..py_tasks.len:
+  lambda=py_tasks[i].id;row=tree.exprs[lambda].line;advance=row>seen
+  if advance:
+   if comments[seen-1]!=NO:
+    if i>start: v.line(seen)
+    v.pending_comment(true)
+   elif i==start:
+    // The statement row currently contains only the newline and indentation.
+    row_start--;out.truncate(row_start);lines.truncate(lines.len-1)
+   v.before(row)
+  if advance||i>start: v.line(seen)
   name=if i==0: py_task else: view_names.generated(v,"qq_task",i)
   py_tasks[i].name=name
-  callback(v,tree.exprs[py_tasks[i].id],task=name);v.line(seen)
+  _py_task(v,tree.exprs[lambda],name)
+ if start<py_tasks.len: v.line(seen)
 
 _task(use v *View,id uint) uses alloc:
  for i..py_tasks.len: if py_tasks[i].id==id {v.put(py_tasks[i].name);return}
