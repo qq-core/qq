@@ -176,7 +176,7 @@ Session._event(fr ws.Frame) ?Event!WsErr|rand uses alloc io:
    else: _answer(op,fr.payload[..])?
    _sent_close=true
  if op>=8: return Event{opcode=op payload=fr.take_payload()}
- pair=_parts.push_owned(fr)? else return none
+ let pair=_parts.push_owned(fr)? else: return none
  kind,body=pair
  Event{opcode=kind payload=body}
 
@@ -192,7 +192,7 @@ Session._complete(header const []byte,body str.Buf) ?Event!WsErr|rand uses alloc
 // The header and the aggregate length have already been validated.
 Session._fragment(src const []byte,end uint) ?Event!badtext uses alloc:
  pos=_offset;_offset=0
- pair=_parts.push_wire_fragment(src[..end],pos)? else return none
+ let pair=_parts.push_wire_fragment(src[..end],pos)? else: return none
  op,body=pair
  Event{opcode=op payload=body}
 
