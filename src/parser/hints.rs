@@ -79,7 +79,8 @@ impl Parser<'_> {
                 let tail = next.start.saturating_sub(sp.end) as usize;
                 for _ in 0..tail { old.push(' '); }
                 if next.start > sp.start && old.len() == (next.start - sp.start) as usize {
-                    self.diags.error_fix("E010", sp, msg, Fix { line: 0, at: sp.start as usize, old, new: String::new() });
+                    self.diags.error_fix("E010", sp, msg, Fix {
+                        line: 0, at: sp.start as usize, old, new: String::new() });
                 } else {
                     self.diags.error("E010", sp, msg);
                 }
@@ -109,13 +110,15 @@ impl Parser<'_> {
         if self.pending_eq() || self.in_call_arg { return; }
         match &self.cur().kind {
             TokKind::Ident(s) if s == "or"
-                && matches!(self.peek(1).kind, TokKind::LBrace | TokKind::Return | TokKind::Break | TokKind::Continue) =>
+                && matches!(self.peek(1).kind, TokKind::LBrace | TokKind::Return | TokKind::Break
+                    | TokKind::Continue) =>
             {
                 let sp = self.bump().span;
                 self.diags.error(
                     "E010",
                     sp,
-                    "unexpected 'or': handle errors with '!_: ...' or 'catch { _: ... }', optionals with 'else ...' or '??'",
+                    "unexpected 'or': handle errors with '!_: ...' or 'catch { _: ... }', \
+                        optionals with 'else ...' or '??'",
                 );
                 if self.at(&TokKind::LBrace) {
                     let _ = self.parse_block();
@@ -148,7 +151,8 @@ impl Parser<'_> {
                 _ if depth > 0 => {}
                 Newline | Dedent | Semi | Eof => break,
                 Eq | Colon | LBrace | Match => return true,
-                Lt if !t.ws_before => generic |= self.peek(i + 1 - self.pos).kind == LParen || self.starts_type_at(i + 1),
+                Lt if !t.ws_before =>
+                    generic |= self.peek(i + 1 - self.pos).kind == LParen || self.starts_type_at(i + 1),
                 GtEq | ShrEq if generic => return true,
                 Ident(s) if params && (s == "req" || s == "ens") => return true,
                 _ => {}
@@ -190,7 +194,8 @@ impl Parser<'_> {
             && matches!(self.peek(1).kind, TokKind::Int(_) | TokKind::Ident(_)) && self.peek(2).kind == TokKind::RBrack
         {
             let sp = self.bump().span;
-            self.diags.error("E010", sp, "array literals list each element. Use 'buf byte[32]' for 32 zero bytes or 'vec.filled<T>(n, value)' for a vector of non-owning values");
+            self.diags.error("E010", sp, "array literals list each element. Use 'buf byte[32]' for \
+                32 zero bytes or 'vec.filled<T>(n, value)' for a vector of non-owning values");
             self.bump();
         }
         self.expect(&TokKind::RBrack, "`]`");
@@ -221,7 +226,9 @@ impl Parser<'_> {
                 Colon if control && i > start + 1 && depth == 0 => control = false,
                 LBrace if control && i > start + 1 && depth == 0 => {
                     let end = self.after_brace(i)?;
-                    if end - start > super::MAX_CHAIN as usize || (i..end).any(|j| self.peek(j).kind == Match) { return Option::None; }
+                    if end - start > super::MAX_CHAIN as usize || (i..end).any(|j| self.peek(j).kind == Match) {
+                        return Option::None;
+                    }
                     i = end;
                     control = false;
                     continue;
@@ -256,10 +263,13 @@ impl Parser<'_> {
             let delim = match self.peek(2).kind {
                 TokKind::RBrace | TokKind::Comma | TokKind::Eof => 0,
                 TokKind::Dot if matches!(self.peek(3).kind, TokKind::Ident(_)) => 4,
-                TokKind::Ident(_) | TokKind::True | TokKind::False | TokKind::Char(_) | TokKind::Str(_) | TokKind::Int(_) => 3,
+                TokKind::Ident(_) | TokKind::True | TokKind::False | TokKind::Char(_) | TokKind::Str(_)
+                    | TokKind::Int(_) => 3,
                 _ => return false,
             };
-            if delim != 0 && !matches!(self.peek(delim).kind, TokKind::Colon | TokKind::FatArrow | TokKind::LBrace) { return false; }
+            if delim != 0 && !matches!(self.peek(delim).kind, TokKind::Colon | TokKind::FatArrow | TokKind::LBrace) {
+                return false;
+            }
         }
         let empty = (self.peek(1).kind == TokKind::Newline && self.peek(2).kind != TokKind::Indent)
             || matches!(self.peek(1).kind, TokKind::Dedent | TokKind::RBrace | TokKind::Comma | TokKind::Eof);
@@ -288,7 +298,8 @@ impl Parser<'_> {
             let at = &self.tokens[i - 1];
             if at.kind == TokKind::Bang {
                 let keyword = &self.tokens[i - 2];
-                return (keyword.kind == TokKind::Return && keyword.span.start == ret.start && keyword.span.file == ret.file
+                return (keyword.kind == TokKind::Return && keyword.span.start == ret.start
+                    && keyword.span.file == ret.file
                     && !self.tokens[i - 1..=self.pos].iter().any(|t| t.nl_before)).then_some(at.span);
             }
             if at.kind != TokKind::Pipe { return None; }
@@ -300,7 +311,8 @@ impl Parser<'_> {
     pub(super) fn unexpected_token(&mut self, code: &'static str, context: &str) {
         if code == "E010" && context == "in statement" && self.at(&TokKind::Colon)
             && let Some(at) = self.inline_handler_after_return() {
-            self.diags.error(code, at, "wrap the preceding bare 'return' in '{ return }' before the next inline error handler");
+            self.diags.error(code, at,
+                "wrap the preceding bare 'return' in '{ return }' before the next inline error handler");
             return;
         }
         let desc = self.tok_desc();
@@ -313,67 +325,8 @@ impl Parser<'_> {
         self.diags.error(code, self.cur().span, format!("unexpected {desc} {context}{hint}"));
     }
 
-    fn tok_desc(&self) -> String {
-        if self.pending_eq() { return "'='".into(); }
-        match &self.cur().kind {
-            TokKind::Eof => "end of file".into(),
-            TokKind::Newline => "newline".into(),
-            TokKind::Indent => "indentation".into(),
-            TokKind::Dedent => "dedent".into(),
-            TokKind::Ident(s) => format!("'{s}'"),
-            TokKind::Int(_) => "integer".into(),
-            TokKind::Float(_) => "float".into(),
-            TokKind::Char(_) => "char".into(),
-            TokKind::Str(_) => "string".into(),
-            TokKind::FStr(_) => "f-string".into(),
-            TokKind::Doc(_) => "doc comment".into(),
-            TokKind::Struct => "'struct'".into(), TokKind::Packed => "'packed'".into(),
-            TokKind::Enum => "'enum'".into(), TokKind::Iface => "'iface'".into(),
-            TokKind::Type => "'type'".into(), TokKind::Const => "'const'".into(),
-            TokKind::Mut => "'mut'".into(), TokKind::Extern => "'extern'".into(),
-            TokKind::Import => "'import'".into(), TokKind::Fn => "'fn'".into(),
-            TokKind::Pub => "'pub'".into(), TokKind::Uses => "'uses'".into(),
-            TokKind::If => "'if'".into(), TokKind::Elif => "'elif'".into(),
-            TokKind::Else => "'else'".into(), TokKind::While => "'while'".into(),
-            TokKind::For => "'for'".into(), TokKind::In => "'in'".into(),
-            TokKind::Match => "'match'".into(), TokKind::Return => "'return'".into(),
-            TokKind::Fail => "'fail'".into(), TokKind::Catch => "'catch'".into(),
-            TokKind::Break => "'break'".into(), TokKind::Continue => "'continue'".into(),
-            TokKind::Defer => "'defer'".into(), TokKind::Trust => "'trust'".into(),
-            TokKind::Use => "'use'".into(), TokKind::With => "'with'".into(),
-            TokKind::As => "'as'".into(), TokKind::True => "'true'".into(),
-            TokKind::False => "'false'".into(), TokKind::None => "'none'".into(),
-            TokKind::Test => "'test'".into(),
-            TokKind::EqEq => "'=='".into(), TokKind::BangEq => "'!='".into(),
-            TokKind::LtEq => "'<='".into(), TokKind::GtEq => "'>='".into(),
-            TokKind::AndAnd => "'&&'".into(), TokKind::OrOr => "'||'".into(),
-            TokKind::Shl => "'<<'".into(), TokKind::Shr => "'>>'".into(),
-            TokKind::DotDot => "'..'".into(), TokKind::DotDotEq => "'..='".into(),
-            TokKind::QDot => "'?.'".into(), TokKind::QLBrack => "'?['".into(),
-            TokKind::QQEq => "'??='".into(), TokKind::QQ => "'??'".into(),
-            TokKind::PlusPlus => "'++'".into(), TokKind::MinusMinus => "'--'".into(),
-            TokKind::PlusEq => "'+='".into(), TokKind::MinusEq => "'-='".into(),
-            TokKind::StarEq => "'*='".into(), TokKind::SlashEq => "'/='".into(),
-            TokKind::PctEq => "'%='".into(), TokKind::AndEq => "'&='".into(),
-            TokKind::OrEq => "'|='".into(), TokKind::CaretEq => "'^='".into(),
-            TokKind::ShlEq => "'<<='".into(), TokKind::ShrEq => "'>>='".into(),
-            TokKind::ColonEq => "':='".into(), TokKind::MaxEq => "'max='".into(),
-            TokKind::MinEq => "'min='".into(), TokKind::Arrow => "'->'".into(),
-            TokKind::FatArrow => "'=>'".into(),
-            TokKind::LParen => "'('".into(), TokKind::RParen => "')'".into(),
-            TokKind::LBrack => "'['".into(), TokKind::RBrack => "']'".into(),
-            TokKind::LBrace => "'{'".into(), TokKind::RBrace => "'}'".into(),
-            TokKind::Colon => "':'".into(), TokKind::Semi => "';'".into(),
-            TokKind::Comma => "','".into(), TokKind::Dot => "'.'".into(),
-            TokKind::Eq => "'='".into(), TokKind::Bang => "'!'".into(),
-            TokKind::Question => "'?'".into(), TokKind::Plus => "'+'".into(),
-            TokKind::Minus => "'-'".into(), TokKind::Star => "'*'".into(),
-            TokKind::Slash => "'/'".into(), TokKind::Pct => "'%'".into(),
-            TokKind::Amp => "'&'".into(), TokKind::Pipe => "'|'".into(),
-            TokKind::Caret => "'^'".into(), TokKind::Tilde => "'~'".into(),
-            TokKind::Lt => "'<'".into(), TokKind::Gt => "'>'".into(),
-            TokKind::At => "'@'".into(),
-        }
+    fn tok_desc(&self) -> std::borrow::Cow<'static, str> {
+        if self.pending_eq() { "'='".into() } else { self.cur().kind.description() }
     }
 
     pub(super) fn recover_indent(&mut self) {
@@ -404,7 +357,8 @@ impl Parser<'_> {
 
     pub(super) fn emit_braced_indent(&mut self, code: &'static str, colon: Span, branch: bool) {
         let msg = if branch {
-            "expected indented block (indented ':' blocks are not allowed inside '{ ... }'). Write 'if condition { ... } else { ... }'."
+            "expected indented block (indented ':' blocks are not allowed inside '{ ... }'). \
+                Write 'if condition { ... } else { ... }'."
         } else {
             "indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn"
         };
@@ -417,7 +371,8 @@ impl Parser<'_> {
             return;
         }
         let msg = if self.brace_depth > 0 {
-            "expected indented block (indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn)"
+            "expected indented block (indented ':' blocks are not allowed inside '{ ... }', \
+                use '{ ... }' or move into a helper fn)"
         } else if branch && !value && matches!(self.cur().kind, TokKind::Else | TokKind::Elif) {
             "expected indented block. If no value is required, replace ':' with '{}'"
         } else {
@@ -442,7 +397,9 @@ impl Parser<'_> {
                     while i >= limit + 3 && matches!(self.tokens[i - 1].kind, TokKind::Ident(_)) {
                         i -= 2;
                         if self.tokens[i].kind == TokKind::Pipe { continue; }
-                        if self.tokens[i].kind != TokKind::Bang || self.tokens[i - 1].kind != TokKind::RParen { return None; }
+                        if self.tokens[i].kind != TokKind::Bang || self.tokens[i - 1].kind != TokKind::RParen {
+                            return None;
+                        }
                         let mut tags = String::new();
                         for t in &self.tokens[i + 1..open] {
                             if let TokKind::Ident(s) = &t.kind { tags.push_str(s); } else { tags.push('|'); }
@@ -462,17 +419,20 @@ impl Parser<'_> {
         let in_br = self.brace_depth > 0;
         let (msg, skip_ind, skip_col) = if self.pending_eq() {
             (format!("expected expression, found {desc}"), false, false)
-        } else if matches!(self.cur().kind, TokKind::Fail | TokKind::Return) && let Some(tags) = self.nested_handler_tags() {
+        } else if matches!(self.cur().kind, TokKind::Fail | TokKind::Return)
+            && let Some(tags) = self.nested_handler_tags() {
             (format!("expected expression, found {desc} (use '!{tags}: {{ ... }}' for a nested handler)"), false, false)
         } else {
             match self.cur().kind {
                 TokKind::Pub => ("'pub' is reserved. Use a different name".into(), false, false),
                 TokKind::Colon if in_br => (
-                    "expected expression, found ':' (indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn)".into(),
+                    "expected expression, found ':' (indented ':' blocks are not allowed inside '{ ... }', \
+                        use '{ ... }' or move into a helper fn)".into(),
                     false, false,
                 ),
                 TokKind::Else | TokKind::Elif if in_br => (
-                    format!("expected expression, found {desc} (use 'if c {{ ... }} else {{ ... }}' inside '{{ ... }}' or move into a helper fn)"),
+                    format!("expected expression, found {desc} (use 'if c {{ ... }} else {{ ... }}' inside '{{ ... }}' \
+                        or move into a helper fn)"),
                     false, true,
                 ),
                 TokKind::Newline => (
@@ -484,13 +444,15 @@ impl Parser<'_> {
                     true, false,
                 ),
                 TokKind::Indent => (
-                    "expected expression, found unexpected indentation (wrap multi-line expressions in '( ... )')".into(),
+                    "expected expression, found unexpected indentation \
+                        (wrap multi-line expressions in '( ... )')".into(),
                     true, false,
                 ),
                 _ => (format!("expected expression, found {desc}"), false, false),
             }
         };
-        let msg = catch_group::mixed_catch_group(self).map_or(msg, |hint| format!("expected expression, found {desc}{hint}"));
+        let msg = catch_group::mixed_catch_group(self)
+            .map_or(msg, |hint| format!("expected expression, found {desc}{hint}"));
         self.diags.error("E010", if sp.start != 0 || sp.end != 0 { sp } else { start }, msg);
         let was_ind = !self.pending_eq() && self.cur().kind == TokKind::Indent;
         self.bump();

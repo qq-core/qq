@@ -1,134 +1,140 @@
 /// Transfer-habit diagnostics and safe replacement fixes for parser and checker cold paths.
 
-import ast.*; import prs.*; import tok.*; import tys.*
+import ast.*;import prs.*;import tok.*;import tys.*
 
-recover_quoted_import_selector(p *Parser, ln, col, at uint) uses alloc mem io:
+recover_quoted_import_selector(p *Parser,ln,col,at uint) uses alloc mem io:
  while p.at(TK_IDENT):
   p.bump()
   if !p.eat(TK_COMMA): break
- msg = "use ':' to select names from a quoted module path"
- if p.peek_kind(0) in TK_NL, TK_SEMI, TK_EOF:
-  err_fix_at(p.ctx, "E010", p.file, ln, col, msg, FX_REPLACE, at, ":", at + 1)
+ msg="use ':' to select names from a quoted module path"
+ if p.peek_kind(0) in TK_NL,TK_SEMI,TK_EOF:
+  err_fix_at(p.ctx,"E010",p.file,ln,col,msg,FX_REPLACE,at,":",at+1)
  else:
-  err_code(p.ctx, "E010", p.file, ln, col, msg)
+  err_code(p.ctx,"E010",p.file,ln,col,msg)
 
-parse_dotted_import(p *Parser, ip str, dt_line, dt_col, dt_start uint, public_hint str) str uses alloc mem io:
+parse_dotted_import(p *Parser,ip str,dt_line,dt_col,dt_start uint,public_hint str) str uses alloc mem io:
  if public_hint.len>0:
   next=1
-  while (p.peek_kind(next) in TK_DOT,TK_SLASH) && p.peek_kind(next+1)==TK_IDENT: next+=2
+  while (p.peek_kind(next) in TK_DOT,TK_SLASH)&&p.peek_kind(next+1)==TK_IDENT: next+=2
   if p.peek_kind(next)!=TK_COLON:
    err_code(p.ctx,"E010",p.file,dt_line,dt_col,public_hint)
    p.pos+=next
    return ip
- use sb = str.buf_from(ip)
+ use sb=str.buf_from(ip)
  while true:
-  err_fix_at(p.ctx, "E010", p.file, dt_line, dt_col, "use '/' in module import paths: 'import a/b'", FX_REPLACE, dt_start, "/", dt_start + 1)
-  seg = p.expect_id("module path segment")
-  if seg.len > 0 { sb.push_byte('/'); sb.push(seg) }
-  if !p.at(TK_DOT) || p.peek_kind(1) != TK_IDENT: break
-  dt = p.bump()
-  dt_line=dt.line; dt_col=dt.col; dt_start=dt.start
+  err_fix_at(p.ctx,"E010",p.file,dt_line,dt_col,"use '/' in module import paths: 'import a/b'",
+   FX_REPLACE,dt_start,"/",dt_start+1)
+  seg=p.expect_id("module path segment")
+  if seg.len > 0 {sb.push_byte('/');sb.push(seg)}
+  if !p.at(TK_DOT)||p.peek_kind(1)!=TK_IDENT: break
+  dt=p.bump()
+  dt_line=dt.line;dt_col=dt.col;dt_start=dt.start
  p.ctx.sp.dup(sb.as_str())
 
 // Returns 0 for normal decl, 1 if top-level `use` consumed, 2 if `def` skipped before fn decl.
 check_top_transfer_habit(p *Parser) uint uses alloc mem io:
- t = p.cur()
- if t.kind != TK_IDENT: return 0
- if t.text == "use" && p.peek_kind(1) == TK_IDENT && (p.peek_kind(2) in TK_DOT, TK_SLASH):
-  err_code(p.ctx, "E010", p.file, t.line, t.col, "use 'import' for modules at top level (e.g. 'import std/fs')")
+ t=p.cur()
+ if t.kind!=TK_IDENT: return 0
+ if t.text=="use"&&p.peek_kind(1)==TK_IDENT&&(p.peek_kind(2) in TK_DOT,TK_SLASH):
+  err_code(p.ctx,"E010",p.file,t.line,t.col,"use 'import' for modules at top level (e.g. 'import std/fs')")
   p.recover_line()
   return 1
- if t.text == "def" && p.peek_kind(1) == TK_IDENT && (p.peek_kind(2) in TK_LPAREN, TK_LT):
+ if t.text=="def"&&p.peek_kind(1)==TK_IDENT&&(p.peek_kind(2) in TK_LPAREN,TK_LT):
   p.bump()
-  err_code(p.ctx, "E010", p.file, t.line, t.col, "functions in qq do not use 'def': write 'foo(...)'")
+  err_code(p.ctx,"E010",p.file,t.line,t.col,"functions in qq do not use 'def': write 'foo(...)'")
   return 2
- if t.text == "func" && p.peek_kind(1) == TK_IDENT && (p.peek_kind(2) in TK_LPAREN, TK_LT):
-  next = p.peek(1)
-  msg = "functions in qq omit 'func': write 'name(...):'"
-  ok_fix = next.start > t.start && p.file < p.ctx.files.len && _plain_spaces(p.ctx.files[p.file].src, t.start + t.len, next.start)
-  if ok_fix: err_fix_at(p.ctx, "E010", p.file, t.line, t.col, msg, FX_REPLACE, t.start, "", next.start)
-  else: err_code(p.ctx, "E010", p.file, t.line, t.col, msg)
+ if t.text=="func"&&p.peek_kind(1)==TK_IDENT&&(p.peek_kind(2) in TK_LPAREN,TK_LT):
+  next=p.peek(1)
+  msg="functions in qq omit 'func': write 'name(...):'"
+  ok_fix=(next.start > t.start&&p.file < p.ctx.files.len&&
+   _plain_spaces(p.ctx.files[p.file].src,t.start+t.len,next.start))
+  if ok_fix: err_fix_at(p.ctx,"E010",p.file,t.line,t.col,msg,FX_REPLACE,t.start,"",next.start)
+  else: err_code(p.ctx,"E010",p.file,t.line,t.col,msg)
   p.bump()
   return 2
  0
 
-eat_pipe_effect_sep(p *Parser, allow_forward bool) bool uses alloc mem io:
+eat_pipe_effect_sep(p *Parser,allow_forward bool) bool uses alloc mem io:
  if !p.at(TK_PIPE): return false
- k = p.peek_kind(1)
- if k != TK_IDENT && !(allow_forward && k == TK_DOTDOT): return false
- t = p.bump()
- err_fix_at(p.ctx, "E010", p.file, t.line, t.col, "separate effects with spaces: 'uses io alloc'", FX_REPLACE, t.start, " ", t.start + 1)
+ k=p.peek_kind(1)
+ if k!=TK_IDENT&&!(allow_forward&&k==TK_DOTDOT): return false
+ t=p.bump()
+ err_fix_at(p.ctx,"E010",p.file,t.line,t.col,"separate effects with spaces: 'uses io alloc'",
+  FX_REPLACE,t.start," ",t.start+1)
  true
 
-_starts_local_binding(p *Parser, off uint) bool:
- if p.peek_kind(off) != TK_IDENT: return false
- k1 = p.peek_kind(off + 1)
- (k1 in TK_EQ, TK_COLONEQ, TK_COLON) || (p.peek(off + 1).ws && p.starts_ty_at(p.pos + off + 1))
+_starts_local_binding(p *Parser,off uint) bool:
+ if p.peek_kind(off)!=TK_IDENT: return false
+ k1=p.peek_kind(off+1)
+ (k1 in TK_EQ,TK_COLONEQ,TK_COLON)||(p.peek(off+1).ws&&p.starts_ty_at(p.pos+off+1))
 
-_plain_spaces(raw str, a, b uint) bool:
- if b < a || b > raw.len: return false
- for i in a..b: if raw[i] != ' ': return false
+_plain_spaces(raw str,a,b uint) bool:
+ if b < a||b > raw.len: return false
+ for i in a..b: if raw[i]!=' ': return false
  true
 
 // Return a completed statement, or NO to resume after any misplaced prefix.
 strip_local_binding_prefix(p *Parser) uint uses alloc mem io:
- if p.pending_eq || p.pos >= p.toks.len: return NO
- t0 = p.cur(); k0 = t0.kind; is_let_tok = k0 == TK_IDENT && t0.text == "let"
- t0_line = t0.line; t0_col = t0.col; t0_start = t0.start; t0_len = t0.len
- is_let = false; has_mut = false; next_off = 0
- if k0 == TK_MUT && _starts_local_binding(p, 1):
-  has_mut = true; next_off = 1
+ if p.pending_eq||p.pos>=p.toks.len: return NO
+ t0=p.cur();k0=t0.kind;is_let_tok=k0==TK_IDENT&&t0.text=="let"
+ t0_line=t0.line;t0_col=t0.col;t0_start=t0.start;t0_len=t0.len
+ is_let=false;has_mut=false;next_off=0
+ if k0==TK_MUT&&_starts_local_binding(p,1):
+  has_mut=true;next_off=1
  elif is_let_tok:
-  if p.peek_kind(1) == TK_MUT && _starts_local_binding(p, 2):
-   is_let = true; has_mut = true; next_off = 2
-  elif _starts_local_binding(p, 1):
-   is_let = true; next_off = 1
+  if p.peek_kind(1)==TK_MUT&&_starts_local_binding(p,2):
+   is_let=true;has_mut=true;next_off=2
+  elif _starts_local_binding(p,1):
+   is_let=true;next_off=1
   else: return NO
  else: return NO
- next = p.peek(next_off); next_start = next.start
- has_colon = p.peek_kind(next_off + 1) == TK_COLON
- prev = p.peek(next_off - 1)
- prev_start=prev.start; prev_end=prev.start+prev.len
+ next=p.peek(next_off);next_start=next.start
+ has_colon=p.peek_kind(next_off+1)==TK_COLON
+ prev=p.peek(next_off - 1)
+ prev_start=prev.start;prev_end=prev.start+prev.len
  plain=NO
- if is_let && !has_mut && p.peek_kind(2)==TK_EQ && !(p.peek_kind(3) in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF):
+ if is_let&&!has_mut&&p.peek_kind(2)==TK_EQ&&!(p.peek_kind(3) in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF):
   id,cond=pstmt.try_let_else(p,t0_line,t0_col)
   if id!=NO: return id
   plain=cond
- msg = if is_let: "ordinary locals do not use 'let' or 'mut'. Write 'x = ...'" else: "locals in qq are mutable by default: write 'x = ...'"
- ok_fix = false
- if !has_colon && !p.in_inline_if && next_start > t0_start && p.file < p.ctx.files.len:
-  raw = p.ctx.files[p.file].src
-  ok_fix = _plain_spaces(raw, prev_end, next_start)
-  if ok_fix && is_let && has_mut: ok_fix = _plain_spaces(raw, t0_start + t0_len, prev_start)
- if ok_fix: err_fix_at(p.ctx, "E010", p.file, t0_line, t0_col, msg, FX_REPLACE, t0_start, "", next_start)
- else: err_code(p.ctx, "E010", p.file, t0_line, t0_col, msg)
+ msg=if is_let: "ordinary locals do not use 'let' or 'mut'. Write 'x = ...'"
+ else: "locals in qq are mutable by default: write 'x = ...'"
+ ok_fix=false
+ if !has_colon&&!p.in_inline_if&&next_start > t0_start&&p.file < p.ctx.files.len:
+  raw=p.ctx.files[p.file].src
+  ok_fix=_plain_spaces(raw,prev_end,next_start)
+  if ok_fix&&is_let&&has_mut: ok_fix=_plain_spaces(raw,t0_start+t0_len,prev_start)
+ if ok_fix: err_fix_at(p.ctx,"E010",p.file,t0_line,t0_col,msg,FX_REPLACE,t0_start,"",next_start)
+ else: err_code(p.ctx,"E010",p.file,t0_line,t0_col,msg)
  if plain!=NO:
   if p.at(TK_ELSE): plain=pstmt.finish_bound_else(p,plain)
   else: check_stmt_trailing_habit(p)
-  st=mk_s(SK_EXPR,p.file,t0_line,t0_col); st.a=plain
+  st=mk_s(SK_EXPR,p.file,t0_line,t0_col);st.a=plain
   return add_s(p.ctx,st)
  p.bump()
- if is_let && has_mut: p.bump()
+ if is_let&&has_mut: p.bump()
  if has_colon:
   p.recover_line()
-  st=mk_s(SK_EXPR,p.file,t0_line,t0_col); st.a=p.bad_e()
+  st=mk_s(SK_EXPR,p.file,t0_line,t0_col);st.a=p.bad_e()
   return add_s(p.ctx,st)
  NO
 
 _unpack_comma(p *Parser,before uint) bool uses alloc mem io:
  ctx=p.ctx
- if ctx.stmts.len==0 || before>=p.pos: return false
- st=ctx.stmts[ctx.stmts.len-1]; start=p.toks[before]
- if st.kind!=SK_UNPACK || st.c>=ctx.exprs.len || st.line!=start.line || st.col!=start.col || st.file!=p.file: return false
+ if ctx.stmts.len==0||before>=p.pos: return false
+ st=ctx.stmts[ctx.stmts.len-1];start=p.toks[before]
+ if (st.kind!=SK_UNPACK||st.c>=ctx.exprs.len||st.line!=start.line||
+  st.col!=start.col||st.file!=p.file): return false
  val=ctx.exprs[st.c]
- if val.kind==EK_STRUCT && val.flag: return false
- if (p.peek_kind(1) in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF) || (p.peek_kind(2) in TK_EQ,TK_COLONEQ): return false
+ if val.kind==EK_STRUCT&&val.flag: return false
+ if (p.peek_kind(1) in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF)||(p.peek_kind(2) in TK_EQ,TK_COLONEQ): return false
  msg="put multiple values in parentheses, as in 'a,b=(b,a)'"
  // Only rewrite an exact swap. Other operands can contain nested lists.
- if st.b==2 && p.pos==before+5 && (p.peek_kind(2) in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF):
-  a=ctx.strs[st.a]; b=ctx.strs[st.a+1]
-  first=p.toks[p.pos-1]; t=p.cur(); last=p.peek(1)
-  if a!=b && a!="_" && b!="_" && first.kind==TK_IDENT && first.text==b && last.kind==TK_IDENT && last.text==a && first.start+first.len==t.start && t.start+1==last.start:
+ if st.b==2&&p.pos==before+5&&(p.peek_kind(2) in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF):
+  a=ctx.strs[st.a];b=ctx.strs[st.a+1]
+  first=p.toks[p.pos-1];t=p.cur();last=p.peek(1)
+  if (a!=b&&a!="_"&&b!="_"&&first.kind==TK_IDENT&&first.text==b&&
+   last.kind==TK_IDENT&&last.text==a&&first.start+first.len==t.start&&t.start+1==last.start):
    fixed=f"({b},{a})"
    err_fix_at(ctx,"E010",p.file,t.line,t.col,msg,FX_REPLACE,first.start,ctx.sp.take(&fixed),last.start+last.len)
    return true
@@ -136,104 +142,107 @@ _unpack_comma(p *Parser,before uint) bool uses alloc mem io:
  true
 
 // Inline arms and nested returns leave commas for the enclosing call or arm list.
-statement_comma(p *Parser, before uint, recover_line bool) uses alloc mem io:
+statement_comma(p *Parser,before uint,recover_line bool) uses alloc mem io:
  reported=false
  if p.ctx.diags.len>0:
   d=&p.ctx.diags[p.ctx.diags.len-1]
-  reported=d.code=="E010" && d.file==p.file && d.line==p.cur_line() && d.col==p.cur_col()
- if reported || _unpack_comma(p,before):
+  reported=d.code=="E010"&&d.file==p.file&&d.line==p.cur_line()&&d.col==p.cur_col()
+ if reported||_unpack_comma(p,before):
   // Skip this list without consuming the next statement or closing brace.
   while !p.at_stmt_end():
    if n=phead.after_brace(p,0): p.pos+=n
    else: p.bump()
   return
- p.perr("unexpected ',' after a statement. Use separate lines for statements or parentheses for a tuple, as in 'return (a, b)'", "E010")
+ p.perr(
+  pool.join2(&p.ctx.sp,"unexpected ',' after a statement. Use separate lines for statements ",
+   "or parentheses for a tuple, as in 'return (a, b)'"),
+  "E010")
  if recover_line: p.recover_line() else: _=p.bump()
 
 check_stmt_trailing_habit(p *Parser) uses alloc mem io:
- if p.pending_eq || p.in_arg || p.pos >= p.toks.len: return
- t = p.cur()
- if t.kind == TK_IDENT && t.text == "or" && (p.peek_kind(1) in TK_LBRACE, TK_RETURN, TK_BREAK, TK_CONTINUE):
+ if p.pending_eq||p.in_arg||p.pos>=p.toks.len: return
+ t=p.cur()
+ if t.kind==TK_IDENT&&t.text=="or"&&(p.peek_kind(1) in TK_LBRACE,TK_RETURN,TK_BREAK,TK_CONTINUE):
   p.bump()
-  err_code(p.ctx, "E010", p.file, t.line, t.col, "unexpected 'or': handle errors with '!_: ...' or 'catch { _: ... }', optionals with 'else ...' or '??'")
+  err_code(p.ctx,"E010",p.file,t.line,t.col,
+   "unexpected 'or': handle errors with '!_: ...' or 'catch { _: ... }', optionals with 'else ...' or '??'")
   if p.at(TK_LBRACE): _=pstmt.parse_block(p)
   else: p.recover_line()
- elif t.kind == TK_BANG && !t.ws && (p.no_icatch || !phead.at_catch_tags(p,1)):
+ elif t.kind==TK_BANG&&!t.ws&&(p.no_icatch||!phead.at_catch_tags(p,1)):
   p.bump()
-  err_code(p.ctx, "E010", p.file, t.line, t.col, "unexpected '!': propagate errors with '?' or handle with '!tag: ...'")
+  err_code(p.ctx,"E010",p.file,t.line,t.col,"unexpected '!': propagate errors with '?' or handle with '!tag: ...'")
 
 // Another declaration can follow an inline function on the same line.
 // Preserve its header, including type arguments closed by '>=' or '>>='.
 _may_start_decl(p *Parser) bool:
- depth=0; params=false; generic=false
+ depth=0;params=false;generic=false
  for i in p.pos..p.toks.len:
   k=p.toks[i].kind
-  if k==TK_LPAREN { depth++; params=true }
+  if k==TK_LPAREN {depth++;params=true}
   elif k in TK_LBRACK,TK_QLBRACK: depth++
   elif depth>0:
    if k in TK_RPAREN,TK_RBRACK: depth--
   elif k in TK_NL,TK_DEDENT,TK_SEMI,TK_EOF: break
   elif k in TK_EQ,TK_COLON,TK_LBRACE,TK_MATCH: return true
-  elif k==TK_LT && !p.toks[i].ws && (p.peek_kind(i+1-p.pos)==TK_LPAREN || p.starts_ty_at(i+1)): generic=true
-  elif generic && (k in TK_GTEQ,TK_SHREQ): return true
-  elif params && k==TK_IDENT && (p.toks[i].text in "req","ens"): return true
+  elif k==TK_LT&&!p.toks[i].ws&&(p.peek_kind(i+1-p.pos)==TK_LPAREN||p.starts_ty_at(i+1)): generic=true
+  elif generic&&(k in TK_GTEQ,TK_SHREQ): return true
+  elif params&&k==TK_IDENT&&(p.toks[i].text in "req","ens"): return true
  false
 
 // Check only failed delimiters and statement boundaries. Comma-free
 // arguments and braced blocks can use these names as separate expressions.
-recover_bool_words(p *Parser, inline_fn bool=false) bool uses alloc mem io:
- reported = false
- while !p.pending_eq && p.pos > 0 && p.pos < p.toks.len:
-  prev = p.toks[p.pos - 1]; t = p.cur()
-  infix = t.kind == TK_IDENT && (t.text in "and", "or")
-  if !infix && !(prev.kind == TK_IDENT && prev.text == "not"): break
-  k = if infix: p.peek_kind(1) else: t.kind
-  if !(k in TK_IDENT, TK_LPAREN, TK_TRUE, TK_FALSE, TK_BANG, TK_STAR, TK_INT, TK_FLOAT, TK_CHAR, TK_STR): break
+recover_bool_words(p *Parser,inline_fn bool=false) bool uses alloc mem io:
+ reported=false
+ while !p.pending_eq&&p.pos > 0&&p.pos < p.toks.len:
+  prev=p.toks[p.pos - 1];t=p.cur()
+  infix=t.kind==TK_IDENT&&(t.text in "and","or")
+  if !infix&&!(prev.kind==TK_IDENT&&prev.text=="not"): break
+  k=if infix: p.peek_kind(1) else: t.kind
+  if !(k in TK_IDENT,TK_LPAREN,TK_TRUE,TK_FALSE,TK_BANG,TK_STAR,TK_INT,TK_FLOAT,TK_CHAR,TK_STR): break
   if !reported:
-   op = if infix: t else: prev
-   line=op.line; col=op.col
-   if inline_fn && _may_start_decl(p): return false
-   err_code(p.ctx, "E010", p.file, line, col, "use '&&' for 'and', '||' for 'or' and '!' for 'not'")
-   if inline_fn { p.recover_line(); return true }
-   reported = true
+   op=if infix: t else: prev
+   line=op.line;col=op.col
+   if inline_fn&&_may_start_decl(p): return false
+   err_code(p.ctx,"E010",p.file,line,col,"use '&&' for 'and', '||' for 'or' and '!' for 'not'")
+   if inline_fn {p.recover_line();return true}
+   reported=true
   if infix: p.pos++
-  before = p.pos
-  _ = pexpr.parse_expr(p)
-  if p.pos == before: break
+  before=p.pos
+  _=pexpr.parse_expr(p)
+  if p.pos==before: break
  reported
 
-check_map_key(sm *Sema, tmi uint, nm str, args const []uint, fi, ln, col uint, rep bool) bool uses alloc mem io:
- if args.len != 2 || !safety_util.is_map_mod(sm.ctx, tmi) || !(nm in "Map", "new", "new_fast", "with_cap", "with_cap_fast", "new_keyed", "new_random"): return true
- k = args[0]
- if k == T_ERR || k == NO: return true
- t = sm.tys[k]
- if t.kind == K_STR || t.kind == K_BOOL || t.kind == K_INT || (t.kind == K_ENUM && !sm.enums[t.a].is_tagged): return true
+check_map_key(sm *Sema,tmi uint,nm str,args const []uint,fi,ln,col uint,rep bool) bool uses alloc mem io:
+ if (args.len!=2||!safety_util.is_map_mod(sm.ctx,tmi)||
+  !(nm in "Map","new","new_fast","with_cap","with_cap_fast","new_keyed","new_random")): return true
+ k=args[0]
+ if k==T_ERR||k==NO: return true
+ t=sm.tys[k]
+ if (t.kind==K_STR||t.kind==K_BOOL||t.kind==K_INT||
+  (t.kind==K_ENUM&&!sm.enums[t.a].is_tagged)): return true
  if rep:
-  msg = f"map.Map key type '{sm.fmt_ty(k)}' is not supported: keys must be 'str', integer, 'bool', or a plain enum (use 'std/owned_map.OwnedStrMap<V>' for owned string keys)"
-  err_code(sm.ctx, "E116", fi, ln, col, sm.ctx.sp.take(&msg))
+  msg=f"map.Map key type '{sm.fmt_ty(k)}' is not supported: keys must be 'str', integer, 'bool',"
+  msg.push(" or a plain enum (use 'std/owned_map.OwnedStrMap<V>' for owned string keys)")
+  err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
  false
 
-index_hint(sm *Sema, bt uint) str:
- if bt == NO || bt >= sm.tys.len || sm.tys[bt].kind != K_STRUCT: return ""
- si = sm.structs[sm.tys[bt].a]
- base = if si.is_mono: si.orig_name else: si.name
- if safety_util.is_map_mod(sm.ctx, si.module) && (base in "StrMap", "U64Map", "Map"):
+index_hint(sm *Sema,bt uint) str:
+ if bt==NO||bt>=sm.tys.len||sm.tys[bt].kind!=K_STRUCT: return ""
+ si=sm.structs[sm.tys[bt].a]
+ base=if si.is_mono: si.orig_name else: si.name
+ if safety_util.is_map_mod(sm.ctx,si.module)&&(base in "StrMap","U64Map","Map"):
   return " (use '.get(k)' or '.set(k, v)')"
  ""
 
-else_cond_msg(sm *Sema, eid uint) str:
- if eid < sm.einfo.len && sm.einfo[eid].fallible:
-  return "cannot use 'else' on a fallible expression (use '!_: ...' or 'catch { _: ... }' for errors, 'else' is for '?T' optionals)"
+else_cond_msg(sm *Sema,eid uint) str uses alloc mem:
+ if eid < sm.einfo.len&&sm.einfo[eid].fallible:
+  return pool.join2(&sm.ctx.sp,"cannot use 'else' on a fallible expression ",
+   "(use '!_: ...' or 'catch { _: ... }' for errors, 'else' is for '?T' optionals)")
  "binding with 'else' requires an optional"
-
-_push_current(p *Parser,sb *str.Buf) uses alloc:
- k=p.peek_kind(0)
- if k==TK_IDENT { sb.push_byte('\''); sb.push(p.cur().text); sb.push_byte('\'') }
- else: sb.push(_tok_desc(k))
 
 pkg expected(p *Parser,what str,code str="E010") uses alloc mem io:
  msg=f"expected {what}, found "
- _push_current(p,&msg)
+ diag_token.push_current(p,&msg)
  text=p.ctx.sp.take(&msg)
  p.perr(text,code)
 
@@ -241,223 +250,130 @@ pkg unexpected_token(p *Parser,code,context str) uses alloc mem io:
  k=p.peek_kind(0)
  if code=="E010"&&context=="in statement"&&k==TK_COLON:
   if at=phead.inline_handler_after_return(p):
-   err_code(p.ctx,code,p.file,at.line,at.col,"wrap the preceding bare 'return' in '{ return }' before the next inline error handler")
+   err_code(p.ctx,code,p.file,at.line,at.col,
+    "wrap the preceding bare 'return' in '{ return }' before the next inline error handler")
    return
  msg=str.buf_from("unexpected ")
- _push_current(p,&msg)
- msg.push_byte(' '); msg.push(context)
- if code=="E012" && (k in TK_IF,TK_WHILE,TK_FOR,TK_RETURN,TK_FAIL,TK_DEFER,TK_MATCH): msg.push(" (put statements inside a function)")
+ diag_token.push_current(p,&msg)
+ msg.push_byte(' ');msg.push(context)
+ if code=="E012"&&(k in TK_IF,TK_WHILE,TK_FOR,TK_RETURN,TK_FAIL,TK_DEFER,TK_MATCH):
+  msg.push(" (put statements inside a function)")
  if code in "E010","E012":
   if hint=diag_catch_group.unexpected_token_hint(p,code=="E010"&&context=="in statement"): msg.push(hint)
  text=p.ctx.sp.take(&msg)
  p.perr(text,code)
 
-_tok_desc(k uint) str:
- match k:
-  TK_EOF: "end of file"
-  TK_NL: "newline"
-  TK_INDENT: "indentation"
-  TK_DEDENT: "dedent"
-  TK_INT: "integer"
-  TK_FLOAT: "float"
-  TK_CHAR: "char"
-  TK_STR: "string"
-  TK_FSTR: "f-string"
-  TK_DOC: "doc comment"
-  TK_STRUCT: "'struct'"
-  TK_PACKED: "'packed'"
-  TK_ENUM: "'enum'"
-  TK_IFACE: "'iface'"
-  TK_TYPE: "'type'"
-  TK_CONST: "'const'"
-  TK_MUT: "'mut'"
-  TK_EXTERN: "'extern'"
-  TK_IMPORT: "'import'"
-  TK_FN: "'fn'"
-  TK_PUB: "'pub'"
-  TK_USES: "'uses'"
-  TK_IF: "'if'"
-  TK_ELIF: "'elif'"
-  TK_ELSE: "'else'"
-  TK_WHILE: "'while'"
-  TK_FOR: "'for'"
-  TK_IN: "'in'"
-  TK_MATCH: "'match'"
-  TK_RETURN: "'return'"
-  TK_FAIL: "'fail'"
-  TK_CATCH: "'catch'"
-  TK_BREAK: "'break'"
-  TK_CONTINUE: "'continue'"
-  TK_DEFER: "'defer'"
-  TK_TRUST: "'trust'"
-  TK_USE: "'use'"
-  TK_WITH: "'with'"
-  TK_AS: "'as'"
-  TK_TRUE: "'true'"
-  TK_FALSE: "'false'"
-  TK_NONE: "'none'"
-  TK_TEST: "'test'"
-  TK_EQEQ: "'=='"
-  TK_BANGEQ: "'!='"
-  TK_LTEQ: "'<='"
-  TK_GTEQ: "'>='"
-  TK_ANDAND: "'&&'"
-  TK_OROR: "'||'"
-  TK_SHL: "'<<'"
-  TK_SHR: "'>>'"
-  TK_DOTDOT: "'..'"
-  TK_DOTDOTEQ: "'..='"
-  TK_QDOT: "'?.'"
-  TK_QLBRACK: "'?['"
-  TK_QQEQ: "'??='"
-  TK_QQ: "'??'"
-  TK_PLUSPLUS: "'++'"
-  TK_MINUSMINUS: "'--'"
-  TK_PLUSEQ: "'+='"
-  TK_MINUSEQ: "'-='"
-  TK_STAREQ: "'*='"
-  TK_SLASHEQ: "'/='"
-  TK_PCTEQ: "'%='"
-  TK_ANDEQ: "'&='"
-  TK_OREQ: "'|='"
-  TK_CARETEQ: "'^='"
-  TK_SHLEQ: "'<<='"
-  TK_SHREQ: "'>>='"
-  TK_COLONEQ: "':='"
-  TK_MAXEQ: "'max='"
-  TK_MINEQ: "'min='"
-  TK_ARROW: "'->'"
-  TK_FATARROW: "'=>'"
-  TK_LPAREN: "'('"
-  TK_RPAREN: "')'"
-  TK_LBRACK: "'['"
-  TK_RBRACK: "']'"
-  TK_LBRACE: "'{'"
-  TK_RBRACE: "'}'"
-  TK_COLON: "':'"
-  TK_SEMI: "';'"
-  TK_COMMA: "','"
-  TK_DOT: "'.'"
-  TK_EQ: "'='"
-  TK_BANG: "'!'"
-  TK_QUESTION: "'?'"
-  TK_PLUS: "'+'"
-  TK_MINUS: "'-'"
-  TK_STAR: "'*'"
-  TK_SLASH: "'/'"
-  TK_PCT: "'%'"
-  TK_AMP: "'&'"
-  TK_PIPE: "'|'"
-  TK_CARET: "'^'"
-  TK_TILDE: "'~'"
-  TK_LT: "'<'"
-  TK_GT: "'>'"
-  TK_AT: "'@'"
-  _: "token"
-
 eat_is_none_habit(p *Parser) uint uses alloc mem io:
- if p.pending_eq || p.pos >= p.toks.len || p.toks.ptr[p.pos].kind != TK_IDENT || p.toks.ptr[p.pos].text != "is": return 0
- neg = false
- if p.peek_kind(1) == TK_NONE: neg = false
- elif p.peek_kind(1) == TK_IDENT && p.peek(1).text == "not" && p.peek_kind(2) == TK_NONE: neg = true
+ if (p.pending_eq||p.pos>=p.toks.len||p.toks.ptr[p.pos].kind!=TK_IDENT||
+  p.toks.ptr[p.pos].text!="is"): return 0
+ neg=false
+ if p.peek_kind(1)==TK_NONE: neg=false
+ elif p.peek_kind(1)==TK_IDENT&&p.peek(1).text=="not"&&p.peek_kind(2)==TK_NONE: neg=true
  else: return 0
- t = p.bump()
+ t=p.bump()
  if neg: _=p.bump()
  _=p.bump()
- err_code(p.ctx, "E010", p.file, t.line, t.col, "use '== none' or '!= none' instead of 'is none'")
+ err_code(p.ctx,"E010",p.file,t.line,t.col,"use '== none' or '!= none' instead of 'is none'")
  if neg: BO_NE else: BO_EQ
 
-missing_array_end(p *Parser, items uint) uses alloc mem io:
- if items == 1 && p.at(TK_SEMI) && p.pos > 0 && p.toks[p.pos - 1].kind != TK_COMMA && (p.peek_kind(1) in TK_INT, TK_IDENT) && p.peek_kind(2) == TK_RBRACK:
-  p.perr("array literals list each element. Use 'buf byte[32]' for 32 zero bytes or 'vec.filled<T>(n, value)' for a vector of non-owning values", "E010")
-  p.pos += 2
- _ = p.expect(TK_RBRACK, "`]`")
+missing_array_end(p *Parser,items uint) uses alloc mem io:
+ if (items==1&&p.at(TK_SEMI)&&p.pos > 0&&p.toks[p.pos - 1].kind!=TK_COMMA&&
+  (p.peek_kind(1) in TK_INT,TK_IDENT)&&p.peek_kind(2)==TK_RBRACK):
+  msg=pool.join2(&p.ctx.sp,"array literals list each element. Use 'buf byte[32]' for 32 zero bytes ",
+   "or 'vec.filled<T>(n, value)' for a vector of non-owning values")
+  p.perr(msg,"E010")
+  p.pos+=2
+ _=p.expect(TK_RBRACK,"`]`")
 
 // Newlines survive inside braces, indentation does not. Commit only a complete line
 // that cannot be an arm. A bare name or literal may be a sibling missing its delimiter.
-_arm_body_line(p *Parser, start uint) uint uses alloc:
- t = p.peek(start)
- control = t.kind in TK_IF,TK_ELIF,TK_ELSE,TK_WHILE,TK_FOR
- if !control && !(t.kind in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_DEFER,TK_LPAREN):
-  if t.kind != TK_IDENT || t.text == "_" || !(p.peek_kind(start+1) in TK_LPAREN,TK_EQ,TK_COLONEQ,TK_AS,TK_PLUS,TK_MINUS,TK_STAR,TK_SLASH,TK_PCT): return 0
- i = start
- depth = 0
+_arm_body_line(p *Parser,start uint) uint uses alloc:
+ t=p.peek(start)
+ control=t.kind in TK_IF,TK_ELIF,TK_ELSE,TK_WHILE,TK_FOR
+ if !control&&!(t.kind in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_DEFER,TK_LPAREN):
+  if (t.kind!=TK_IDENT||t.text=="_"||
+   !(p.peek_kind(start+1) in TK_LPAREN,TK_EQ,TK_COLONEQ,TK_AS,TK_PLUS,TK_MINUS,TK_STAR,TK_SLASH,TK_PCT)): return 0
+ i=start
+ depth=0
  while i - start < MAX_CHAIN:
-  k = p.peek_kind(i)
+  k=p.peek_kind(i)
   if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK: depth++
-  elif depth > 0 && (k in TK_RPAREN,TK_RBRACK): depth--
-  elif depth > 0 && k == TK_COMMA {}
+  elif depth > 0&&(k in TK_RPAREN,TK_RBRACK): depth--
+  elif depth > 0&&k==TK_COMMA {}
   elif k in TK_NL,TK_SEMI,TK_COMMA,TK_RBRACE,TK_EOF,TK_DEDENT:
-   if control || depth > 0 || (p.peek_kind(i-1) in TK_PLUS,TK_MINUS,TK_STAR,TK_SLASH,TK_PCT,TK_EQ,TK_COLONEQ,TK_AS,TK_FAIL,TK_DEFER): return 0
+   if (control||depth > 0||
+    (p.peek_kind(i-1) in TK_PLUS,TK_MINUS,TK_STAR,TK_SLASH,TK_PCT,TK_EQ,TK_COLONEQ,TK_AS,TK_FAIL,TK_DEFER)): return 0
    return i
-  elif k == TK_COLON && control && i > start + 1 && depth == 0: control = false
-  elif k == TK_LBRACE && control && i > start + 1 && depth == 0:
-   end = phead.after_brace(p,i) else return 0
+  elif k==TK_COLON&&control&&i > start+1&&depth==0: control=false
+  elif k==TK_LBRACE&&control&&i > start+1&&depth==0:
+   end=phead.after_brace(p,i) else return 0
    if end - start > MAX_CHAIN: return 0
-   for j in i..end: if p.peek_kind(j) == TK_MATCH: return 0
-   i = end
-   control = false
+   for j in i..end: if p.peek_kind(j)==TK_MATCH: return 0
+   i=end
+   control=false
    continue
   elif k in TK_RPAREN,TK_RBRACK,TK_COLON,TK_LBRACE,TK_FATARROW,TK_DOTDOT,TK_DOTDOTEQ,TK_PIPE,TK_MATCH: return 0
   i++
  0
 
 recover_braced_arm(p *Parser) bool uses alloc mem io:
- if p.brace_depth == 0 || !p.at(TK_COLON) || p.peek_kind(1) != TK_NL: return false
- end = 0
+ if p.brace_depth==0||!p.at(TK_COLON)||p.peek_kind(1)!=TK_NL: return false
+ end=0
  while true:
-  i = _arm_body_line(p,if end == 0: 2 else: end + 1)
-  if i == 0: break
-  end = i
-  if p.peek_kind(i) != TK_NL: break
- if end == 0: return false
+  i=_arm_body_line(p,if end==0: 2 else: end+1)
+  if i==0: break
+  end=i
+  if p.peek_kind(i)!=TK_NL: break
+ if end==0: return false
  p.perr("inside a braced match, use '{ ... }' for a multi-line arm","E016")
- p.pos += end
+ p.pos+=end
  true
 
 // Failed patterns also produce Wild. Offer a fix only for an actual empty underscore arm.
 empty_wild_arm(p *Parser) bool:
- if !p.at(TK_COLON) || p.pos == 0 || p.toks[p.pos-1].kind != TK_IDENT || p.toks[p.pos-1].text != "_": return false
- if p.peek_kind(1) != TK_NL: return p.peek_kind(1) in TK_DEDENT,TK_RBRACE,TK_COMMA,TK_EOF
- k = p.peek_kind(2)
- if p.brace_depth == 0: return k != TK_INDENT
+ if !p.at(TK_COLON)||p.pos==0||p.toks[p.pos-1].kind!=TK_IDENT||p.toks[p.pos-1].text!="_": return false
+ if p.peek_kind(1)!=TK_NL: return p.peek_kind(1) in TK_DEDENT,TK_RBRACE,TK_COMMA,TK_EOF
+ k=p.peek_kind(2)
+ if p.brace_depth==0: return k!=TK_INDENT
  if k in TK_RBRACE,TK_COMMA,TK_EOF: return true
- delim = 3
- if k == TK_DOT && p.peek_kind(3) == TK_IDENT: delim = 4
+ delim=3
+ if k==TK_DOT&&p.peek_kind(3)==TK_IDENT: delim=4
  elif !(k in TK_IDENT,TK_TRUE,TK_FALSE,TK_CHAR,TK_STR,TK_INT): return false
  p.peek_kind(delim) in TK_COLON,TK_FATARROW,TK_LBRACE
 
+const _IN_BRACES="indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn"
+
 emit_braced_indent(p *Parser,code str,ln,col uint,branch bool) uses alloc mem io:
  msg=if branch:
-  "expected indented block (indented ':' blocks are not allowed inside '{ ... }'). Write 'if condition { ... } else { ... }'."
- else:
-  "indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn"
+  pool.join2(&p.ctx.sp,"expected indented block (indented ':' blocks are not allowed inside '{ ... }'). ",
+   "Write 'if condition { ... } else { ... }'.")
+ else: _IN_BRACES
  err_code(p.ctx,code,p.file,ln,col,msg)
 
 emit_missing_indent(p *Parser,branch,value bool,ln,col uint) uses alloc mem io:
- if p.brace_depth>0&&branch { emit_braced_indent(p,"E016",ln,col,true); return }
- msg = if p.brace_depth > 0:
-  "expected indented block (indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn)"
- elif branch && !value && (p.peek_kind(0) in TK_ELSE, TK_ELIF):
+ if p.brace_depth>0&&branch {emit_braced_indent(p,"E016",ln,col,true);return}
+ msg=if p.brace_depth > 0:
+  pool.join3(&p.ctx.sp,"expected indented block (",_IN_BRACES,")")
+ elif branch&&!value&&(p.peek_kind(0) in TK_ELSE,TK_ELIF):
   "expected indented block. If no value is required, replace ':' with '{}'"
  else: "expected indented block"
- p.perr(msg, "E016")
+ p.perr(msg,"E016")
 
 // On a statement in a record, look back to the innermost delimiter for a missing handler colon.
 _push_nested_handler(p *Parser,sb *str.Buf) uses alloc:
- if !p.in_inline_arm || !p.in_arg: return
- depth=0; open=p.pos; limit=if open>MAX_CHAIN: open-MAX_CHAIN else: 0
+ if !p.in_inline_arm||!p.in_arg: return
+ depth=0;open=p.pos;limit=if open>MAX_CHAIN: open-MAX_CHAIN else: 0
  while open>limit:
-  open--; k=p.toks[open].kind
+  open--;k=p.toks[open].kind
   if k in TK_RBRACE,TK_RPAREN,TK_RBRACK: depth++
   elif k in TK_LBRACE,TK_LPAREN,TK_LBRACK,TK_QLBRACK:
-   if depth>0 { depth--; continue }
+   if depth>0 {depth--;continue}
    if k!=TK_LBRACE: return
    i=open
-   while i>=limit+3 && p.toks[i-1].kind==TK_IDENT:
+   while i>=limit+3&&p.toks[i-1].kind==TK_IDENT:
     i-=2
     if p.toks[i].kind==TK_PIPE: continue
-    if p.toks[i].kind!=TK_BANG || p.toks[i-1].kind!=TK_RPAREN: return
+    if p.toks[i].kind!=TK_BANG||p.toks[i-1].kind!=TK_RPAREN: return
     sb.push(" (use '!")
     for j in i+1..open:
      if p.toks[j].kind==TK_IDENT: sb.push(p.toks[j].text)
@@ -467,34 +383,35 @@ _push_nested_handler(p *Parser,sb *str.Buf) uses alloc:
    return
 
 unexpected_expr(p *Parser) uses alloc mem io:
- k = if p.pending_eq: TK_EQ else: p.cur().kind
- skip_ind = false; skip_col = false; msg = ""
- if k == TK_PUB: msg = "'pub' is reserved. Use a different name"
- elif k == TK_COLON && p.brace_depth > 0:
-  msg = "expected expression, found ':' (indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn)"
- elif (k == TK_ELSE || k == TK_ELIF) && p.brace_depth > 0:
-  msg = if k == TK_ELSE:
+ k=if p.pending_eq: TK_EQ else: p.cur().kind
+ skip_ind=false;skip_col=false;msg=""
+ if k==TK_PUB: msg="'pub' is reserved. Use a different name"
+ elif k==TK_COLON&&p.brace_depth > 0:
+  msg=pool.join3(&p.ctx.sp,"expected expression, found ':' (",_IN_BRACES,")")
+ elif (k==TK_ELSE||k==TK_ELIF)&&p.brace_depth > 0:
+  msg=if k==TK_ELSE:
    "expected expression, found 'else' (use 'if c { ... } else { ... }' inside '{ ... }' or move into a helper fn)"
   else:
    "expected expression, found 'elif' (use 'if c { ... } else { ... }' inside '{ ... }' or move into a helper fn)"
-  skip_col = true
- elif k == TK_NL:
-  msg = "expected expression, found newline (wrap multi-line expressions in '( ... )')"
-  skip_ind = true
- elif k == TK_INDENT:
-  msg=if p.brace_depth==0&&p.peek_kind(1)==TK_ELIF: "unexpected indentation before 'elif'. Align it with the line that starts the 'if'"
+  skip_col=true
+ elif k==TK_NL:
+  msg="expected expression, found newline (wrap multi-line expressions in '( ... )')"
+  skip_ind=true
+ elif k==TK_INDENT:
+  msg=if p.brace_depth==0&&p.peek_kind(1)==TK_ELIF:
+   "unexpected indentation before 'elif'. Align it with the line that starts the 'if'"
   else: "expected expression, found unexpected indentation (wrap multi-line expressions in '( ... )')"
-  skip_ind = true
+  skip_ind=true
  else:
-  use sb = str.buf_from("expected expression, found ")
-  _push_current(p,&sb)
+  use sb=str.buf_from("expected expression, found ")
+  diag_token.push_current(p,&sb)
   if k in TK_FAIL,TK_RETURN: _push_nested_handler(p,&sb)
-  msg = p.ctx.sp.dup(sb.as_str())
+  msg=p.ctx.sp.dup(sb.as_str())
  if hint=diag_catch_group.mixed_catch_group(p):
   text=f"expected expression, found ':'{hint}"
   msg=p.ctx.sp.take(&text)
- p.perr(msg, "E010")
- was_ind = !p.pending_eq && k == TK_INDENT
+ p.perr(msg,"E010")
+ was_ind=!p.pending_eq&&k==TK_INDENT
  _=p.bump()
  if skip_col: _=p.eat(TK_COLON)
- if was_ind || (skip_ind && p.eat(TK_INDENT)): p.recover_indent()
+ if was_ind||(skip_ind&&p.eat(TK_INDENT)): p.recover_indent()
