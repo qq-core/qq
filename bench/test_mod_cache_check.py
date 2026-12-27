@@ -210,8 +210,14 @@ main() int: pad()+probe<uint[2]>()
         with compiler.open("ab") as stream:
             stream.write(b"0")
         self.compare()
-        baseline = self.records("graph")
-        assert len(baseline) == 1
+        baseline = self.records("graph"), self.records("qmi"), self.records("ok")
+        assert [len(records) for records in baseline] == [1, 3, 1]
+        stamp = compiler.stat()
+        os.utime(compiler, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 60_000_000_000))
+        self.compare()
+        assert (self.records("graph"), self.records("qmi"), self.records("ok")) == baseline, (
+            "a compiler timestamp change replaced the checked records"
+        )
         original = compiler.stat()
         # The changed byte is outside the executable sections and leaves the build ID alone.
         with compiler.open("r+b") as stream:
@@ -220,7 +226,7 @@ main() int: pad()+probe<uint[2]>()
         os.utime(compiler, ns=(original.st_atime_ns, original.st_mtime_ns))
         self.compare()
         updated = self.records("graph")
-        assert len(updated) == 2 and baseline.items() <= updated.items()
+        assert len(updated) == 2 and baseline[0].items() <= updated.items()
 
     def deterministic_and_concurrent(self):
         body = "\n".join(f"value{i}(x uint) uint: x+{i}" for i in range(80))
