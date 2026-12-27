@@ -106,7 +106,10 @@ count_source(data str,spec lang.LangSpec) FileStats:
  st
 
 test "count rust nested comments and lifetimes":
- src="// top\n/* outer /* inner */ still comment */\nfn f<'a>(s: &'a str) -> &'a str {\n  let x = \"// not comment\"; // trailing\n\n  s\n}\n"
+ src=str.join([
+  "// top\n/* outer /* inner */ still comment */\n",
+  "fn f<'a>(s: &'a str) -> &'a str {\n  let x = \"// not comment\"; // trailing\n\n  s\n}\n",
+ ],"")
  st=count_source(src,lang.lang_spec(1))
  assert(st.lines==7&&st.code==4&&st.comments==2&&st.blanks==1)
 

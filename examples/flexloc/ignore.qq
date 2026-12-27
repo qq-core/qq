@@ -100,7 +100,6 @@ test "gitignore subdirectory scope push and pop":
  st.pop_dir()
  assert(!st.is_ignored("sub/a.tmp","a.tmp",false))
 
-
 test "gitignore contents rules leave the containing directory reachable":
  st=stack_new()
  st.add_lines("cache*/**\n!cache-v1/keep.qq\ntree/**/\n","nested")

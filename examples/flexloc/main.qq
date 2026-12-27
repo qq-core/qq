@@ -7,7 +7,23 @@ import std/path
 import std/str
 import std/vec
 
-const _HELP="flexloc 0.1.0\nCount lines of code, comments and blank lines by language\n\nUsage: flexloc [options] [paths...]\n\nOptions:\n  -f, --files          Show per-file statistics\n  -j, --json           Emit structured JSON output\n  -c, --compact        Emit single-line summary\n  -H, --hidden         Include hidden files and directories\n      --no-ignore      Do not apply .gitignore rules\n  -s, --sort <KEY>     Sort by code|lines|comments|blanks|files|name [default: code]\n  -e, --exclude <PAT>  Comma-separated glob patterns to exclude\n  -t, --types <LIST>   Comma-separated language names to include\n  -h, --help           Show help\n  -V, --version        Show version\n"
+const _HELP=r"flexloc 0.1.0
+Count lines of code, comments and blank lines by language
+
+Usage: flexloc [options] [paths...]
+
+Options:
+  -f, --files          Show per-file statistics
+  -j, --json           Emit structured JSON output
+  -c, --compact        Emit single-line summary
+  -H, --hidden         Include hidden files and directories
+      --no-ignore      Do not apply .gitignore rules
+  -s, --sort <KEY>     Sort by code|lines|comments|blanks|files|name [default: code]
+  -e, --exclude <PAT>  Comma-separated glob patterns to exclude
+  -t, --types <LIST>   Comma-separated language names to include
+  -h, --help           Show help
+  -V, --version        Show version
+"
 
 struct _Cli:
  show_help,show_version,json_out,compact bool
@@ -45,7 +61,7 @@ _parse_cli() _Cli!bad_cli uses io alloc:
   if str.starts_with(a,"--types=") {c.cfg.types=a[8..];i++;continue}
   if a.len>1&&a[0]=='-' {eputs(f"flexloc: unknown option `{a}` (run with --help)");fail bad_cli}
   c.targets.push(a);i++
- c.cfg.sort_key=walk.sort_key(key) else { eputs(f"flexloc: invalid --sort value `{key}`"); fail bad_cli }
+ c.cfg.sort_key=walk.sort_key(key) else {eputs(f"flexloc: invalid --sort value `{key}`");fail bad_cli}
  if c.targets.len==0: c.targets.push(".")
  c
 
@@ -54,7 +70,10 @@ main() int uses io alloc:
  if c.show_help {io.print(_HELP);return 0}
  if c.show_version {io.println("flexloc 0.1.0");return 0}
  rep=walk.scan_targets(c.targets,&c.cfg)
- out=if c.json_out: format.format_json(&rep,c.cfg.show_files) elif c.compact: format.format_compact(&rep) else: format.format_table(&rep,c.cfg.show_files)
+ out=if c.json_out:
+  format.format_json(&rep,c.cfg.show_files)
+ elif c.compact: format.format_compact(&rep)
+ else: format.format_table(&rep,c.cfg.show_files)
  io.print(out)
  0
 
@@ -82,7 +101,7 @@ test "end-to-end scan with gitignore, types, exclude, and json":
  js=format.format_json(&rep,true)
  assert(json.validate(js))
  langs=json.obj_get(js,"languages")?
- assert(json.arr_len(langs)? == 2)
+ assert(json.arr_len(langs)? ==2)
  cfg_all=walk.Config{no_ignore=true sort_key=.name excludes=", *.rs ,," max_bytes=walk.DEFAULT_MAX_BYTES}
  rep_all=walk.scan_targets(t[..],&cfg_all)
  assert(rep_all.total_files==3)

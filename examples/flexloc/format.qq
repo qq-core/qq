@@ -42,9 +42,14 @@ format_table(rep const *walk.Report,show_files bool) str.Buf uses alloc:
 
 /// Render a single-line compact summary.
 format_compact(rep const *walk.Report) str.Buf uses alloc:
- out=Buf{}
- out.push(f"languages={rep.rows.len} files={rep.total_files} lines={rep.total_lines} code={rep.total_code} comments={rep.total_comments} blanks={rep.total_blanks} bytes={rep.total_bytes}\n")
- out
+ languages=rep.rows.len
+ files=rep.total_files
+ lines=rep.total_lines
+ code=rep.total_code
+ comments=rep.total_comments
+ blanks=rep.total_blanks
+ nbytes=rep.total_bytes
+ f"languages={languages} files={files} lines={lines} code={code} comments={comments} blanks={blanks} bytes={nbytes}\n"
 
 /// Render a structured RFC 8259 JSON report.
 format_json(rep const *walk.Report,show_files bool) str.Buf uses alloc:
@@ -91,7 +96,8 @@ format_json(rep const *walk.Report,show_files bool) str.Buf uses alloc:
 
 test "format table and json roundtrip":
  rep=walk.report_new()
- entries Vec<walk.FileEntry>=[walk.FileEntry{file_path=str.buf_from("src/app.qq") stats=count.FileStats{lines=10 code=7 comments=2 blanks=1 nbytes=120}}]
+ stats=count.FileStats{lines=10 code=7 comments=2 blanks=1 nbytes=120}
+ entries Vec<walk.FileEntry>=[walk.FileEntry{file_path=str.buf_from("src/app.qq") =stats}]
  rep.rows.push(walk.LangRow{lang_id=0 name="qq" files=1 lines=10 code=7 comments=2 blanks=1 nbytes=120 =entries})
  rep.total_files=1;rep.total_lines=10;rep.total_code=7;rep.total_comments=2;rep.total_blanks=1;rep.total_bytes=120
  tbl=format_table(&rep,true)
@@ -102,4 +108,4 @@ test "format table and json roundtrip":
  code_raw=json.obj_get(tot,"code")?
  assert(code_raw=="7")
  langs=json.obj_get(js,"languages")?
- assert(json.arr_len(langs)? == 1)
+ assert(json.arr_len(langs)? ==1)

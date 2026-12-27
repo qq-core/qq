@@ -101,24 +101,24 @@ _join_rel(rel_dir,name str) str.Buf uses alloc:
 
 struct _Rules: git,cli ignore.IgnoreStack
 
-_walk_dir(dir_path,rel_dir str,cfg const *Config,rules *_Rules,rep *Report,lang_map *map.U64Map,scratch *str.Buf) uses io alloc:
+_walk_dir(dir,base str,cfg const *Config,rules *_Rules,rep *Report,lang_map *map.U64Map,scratch *str.Buf) uses io alloc:
  if !cfg.no_ignore:
-  gi_path=path.join(dir_path,".gitignore")
-  rules.git.push_dir(rel_dir,gi_path)
- entries=fs.list_dir(dir_path) !io:
+  gi_path=path.join(dir,".gitignore")
+  rules.git.push_dir(base,gi_path)
+ entries=fs.list_dir(dir) !io:
   rep.skipped_errors++
   if !cfg.no_ignore: rules.git.pop_dir()
   return
- for name, k in entries:
+ for name,k in entries:
   if name.len==0||name=="."||name=="..": continue
   if name==".git": continue
   if !cfg.hidden&&name[0]=='.': continue
-  full=path.join(dir_path,name)
+  full=path.join(dir,name)
   kind=k
   if kind==fs.PK_OTHER: kind=fs.path_kind(full)
   if kind==fs.PK_LINK: continue
   is_dir=kind==fs.PK_DIR
-  rel=_join_rel(rel_dir,name)
+  rel=_join_rel(base,name)
   if rules.git.is_ignored(rel,name,is_dir): continue
   if cfg.excludes.len!=0&&rules.cli.is_ignored(rel,name,is_dir): continue
   if is_dir: _walk_dir(full,rel,cfg,rules,rep,lang_map,scratch)
@@ -138,10 +138,10 @@ _order(a,b uint,left,right str) int:
  if a>b: -1 elif a<b: 1 else: str.cmp(left,right)
 
 _sort_report(rep *Report,key SortKey,show_files bool):
- rep.rows.sort_by(|a,b| _order(_metric(key,a,a.files),_metric(key,b,b.files),a.name,b.name))
+ rep.rows.sort_by(|a,b|_order(_metric(key,a,a.files),_metric(key,b,b.files),a.name,b.name))
  if show_files:
   for i..rep.rows.len:
-   rep.rows[i].entries.sort_by(|a,b| _order(_metric(key,&a.stats),_metric(key,&b.stats),a.file_path,b.file_path))
+   rep.rows[i].entries.sort_by(|a,b|_order(_metric(key,&a.stats),_metric(key,&b.stats),a.file_path,b.file_path))
 
 /// Scan one or more file or directory targets and return a sorted report.
 scan_targets(targets const []str,cfg const *Config) Report uses io alloc:
