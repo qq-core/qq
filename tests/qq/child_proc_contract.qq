@@ -1,0 +1,26 @@
+import std/_child_proc as child
+
+_status(exe str,argv const []str,cwd str="") int uses io alloc:
+ _=child.start(exe,argv,cwd) !io {return 1} !unavailable {return 2}
+ 0
+
+test "child process rejects malformed arguments on every host":
+ args str[25]
+ args[0]="different-argv0"
+ assert(_status("",args[..1])==1)
+ assert(_status("some-program",args[..0])==1)
+ assert(_status("some-program",[""])==1)
+ assert(_status("some\x00program",args[..1])==1)
+ assert(_status("some-program",args[..1],"some\x00cwd")==1)
+ args[24]="bad\x00argument"
+ assert(_status("some-program",args[..])==1)
+
+test "child process closed owner refuses wait and termination":
+ p child.Process
+ io_wait=false
+ _=p.wait(0) !io {io_wait=true;none}
+ assert(io_wait)
+ io_term=false
+ p.terminate(259) !io {io_term=true}
+ assert(io_term)
+ p.close()

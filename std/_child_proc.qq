@@ -1,0 +1,86 @@
+/// Internal process and directional stream owners for the debugger transport.
+
+import std/fs
+import std/str
+import std/vec
+
+/// Owns a process handle independently of its streams.
+struct Process: _handle uint
+/// Writes to the child's stdin.
+struct Input: _pipe fs.File
+/// Reads one of the child's output streams.
+struct Output: _pipe fs.File
+
+// Hosted Windows emitters replace these definitions. Other targets keep the fallback.
+// ptrs and lens describe executable, cwd, then n argv entries. The slots hold borrowed UTF-8 spans.
+// Only success writes the four owned values: process, stdin, stdout, stderr. Zero is a valid descriptor.
+_spawn(ptrs,lens const *uint,n uint,out *uint[4]) int uses io alloc mem: -2
+// Return 0 with the exit code only after a signaled wait. Return 1 on timeout or a negative value on failure.
+_wait(process,timeout_ms uint,code *word) int uses io sync: -2
+_terminate(process uint,code word) int uses io: -2
+_close(process uint) uses io {}
+
+const _STACK_ARGC=24
+const _MAX_ARGC=0x7fff_ffff_ffff_ffff/(2*uint.size)-2
+const _MAX_WAIT_MS=0xffff_fffe
+
+_has_nul(s str) bool: str.index_of_byte(s,0)!=none
+
+// words holds two live slots per span. Each byte span is valid for the call and is never retained.
+_spawn_words(words []uint,exe,cwd str,argv const []str,out *uint[4]) int uses io alloc:
+ count=argv.len+2
+ trust:
+  words[0]=exe.ptr as uint;words[count]=exe.len
+  words[1]=cwd.ptr as uint;words[count+1]=cwd.len
+  for i,a in argv {words[i+2]=a.ptr as uint;words[count+i+2]=a.len}
+  _spawn(words.ptr,&words[count],argv.len,out)
+
+_open_pipe(fd uint) fs.File:
+ // The runtime transfers a live descriptor with no positional operations at this boundary.
+ trust {fs.File{fd=fd as int open=true}}
+
+/// Starts `exe` using the supplied full `argv` and working directory. Empty `cwd` inherits the parent's directory.
+/// Returns independently owned process, stdin, stdout and stderr in this order. Fails `unavailable` without a hosted implementation.
+start(exe str,argv const []str,cwd str="") (Process,Input,Output,Output)!io|unavailable uses io alloc:
+ n=argv.len
+ if exe.len==0||n==0||n>_MAX_ARGC||argv[0].len==0||_has_nul(exe)||_has_nul(cwd): fail io
+ for a in argv: if _has_nul(a): fail io
+ handles uint[4]
+ rc=if n<=_STACK_ARGC:
+  words uint[2*(_STACK_ARGC+2)]
+  _spawn_words(words,exe,cwd,argv,&handles)
+ else:
+  words=vec.zeros<uint>(2*(n+2))
+  _spawn_words(words[..],exe,cwd,argv,&handles)
+ if rc==-2: fail unavailable
+ rc==0 else io
+ (Process{_handle=handles[0]},Input{_pipe=_open_pipe(handles[1])},Output{_pipe=_open_pipe(handles[2])},Output{_pipe=_open_pipe(handles[3])})
+
+/// Polls at zero or waits up to `timeout_ms` for exit. Returns `none` if the process has not exited.
+/// Values above 4294967294, a closed handle and wait failures return `io`.
+Process.wait(timeout_ms uint) ?word!io uses io sync:
+ _handle!=0&&timeout_ms<=_MAX_WAIT_MS else io
+ code word=0
+ rc=_wait(_handle,timeout_ms,&code)
+ if rc==1: return none
+ rc==0 else io
+ code
+
+/// Requests termination with `code`. Call `wait` to observe completion.
+Process.terminate(code word) !io uses io:
+ _handle!=0&&_terminate(_handle,code)==0 else io
+
+/// Releases the process handle. It does not terminate the process or close its streams.
+Process.close() uses io:
+ if _handle!=0:
+  p=_handle;_handle=0
+  _close(p)
+
+/// Writes up to `data.len` bytes. Returns the number of bytes written.
+Input.write(data const []byte) uint!write uses io: _pipe.write(data)?
+/// Closes the child's input stream.
+Input.close() uses io: _pipe.close()
+/// Reads up to `buf.len` bytes. Returns zero at EOF.
+Output.read_into(buf bytes) uint!read uses io: _pipe.read_into(buf)?
+/// Closes the child's output stream.
+Output.close() uses io: _pipe.close()
