@@ -21,19 +21,33 @@ EBREAK = 0x00100073
 OVERFLOW = 0x995CA76B  # FNV-1a tag for overflow
 MAX = 0xFFFFFFFFFFFFFFFF
 
-PROGRAM = f"""const INPUT = {INPUT:#x}
-
+CHECKED_ADD = """\
 _checked_add(a,b uint) uint!overflow:
  sum=a+b
  if sum<a: fail overflow
  sum
+"""
 
+PROGRAM = f"""const INPUT = {INPUT:#x}
+
+{CHECKED_ADD}
 main() uint!overflow uses mem:
  a=load(INPUT as const *uint)
  if a==0:
   result=_checked_add({MAX:#x},1) !overflow: return 7
   return result
  _checked_add(a,1)?
+"""
+
+
+STARTUP = """\
+_wrap(n uint) uint!other:
+ if n==1: fail other
+ n
+
+mut result=_wrap(_checked_add({value:#x},1)?) catch {{_: 7}}
+
+main() uint uses state: result
 """
 
 
@@ -74,6 +88,24 @@ def observe(emulator, image, work, value, called):
     return address, sites[address], regs
 
 
+def check_initializer(compiler, emulator, work, profile):
+    source, image = work / "initializer.qq", work / "initializer.bin"
+    plain = work / "initializer-plain.bin"
+    build = [compiler, "build", f"--{profile}", "--freestanding", "-t", "riscv32-raw", source]
+    for value, expected in ((41, (WFI, 42)), (0, (WFI, 7)), (MAX, (EBREAK, 0x11))):
+        source.write_text(CHECKED_ADD + "\n" + STARTUP.format(value=value))
+        subprocess.run([*build, "--verify-output", "-o", image], check=True, timeout=30)
+        subprocess.run([*build, "-o", plain], check=True, timeout=30)
+        assert plain.read_bytes() == image.read_bytes()
+        if emulator:
+            _, op, regs = observe(emulator, image, work, 0, False)
+            assert (op, regs["a0"]) == expected, (hex(value), hex(op), regs)
+            if value == MAX:
+                assert regs["a2"] == OVERFLOW, regs
+    if emulator:
+        print(f"PASS {profile} QEMU initializer success, caught outer error and argument overflow trap 0x11")
+
+
 def check(compiler, emulator, work):
     source, image, receipt = work / "checked.qq", work / "image.bin", work / "image.json"
     source.write_text(PROGRAM)
@@ -88,6 +120,7 @@ def check(compiler, emulator, work):
         assert report["release"] == (profile == "release")
         assert report["artifact_bytes"] == len(raw) and report["artifact_sha256"] == hashlib.sha256(raw).hexdigest()
         assert report["reachable_extern_count"] == report["verified_syscalls"] == report["verified_indirect_calls"] == 0
+        check_initializer(compiler, emulator, work, profile)
         if emulator:
             for value, expected in ((41, 42), (0, 7)):
                 _, opcode, regs = observe(emulator, image, work, value, False)
