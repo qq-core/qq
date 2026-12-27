@@ -328,8 +328,8 @@ _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>
      // Only consult provisional index edges after the prepared graph stalls.
      for pos in failed:
       it=q[pos];si=plan.ids.get(it.name) else continue
-      plan.items[si].hints_active=true
-      if !_queue_children(sp,&q,&plan.items[si].failed_children,it,"",err): return false
+      plan.items[si].hint=plan.items[si].selected
+      if !_queue_children(sp,&q,plan.failed_edges(si),it,"",err): return false
      failed.clear();*err=""
      continue
     if plan.retry: return true
@@ -361,7 +361,7 @@ _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>
      continue
     else: pi=ast.NO
    si=plan.require(sp,it.name,it.val,base,pin)
-   if plan.items[si].ver!=pin: pi=ast.NO
+   if plan.items[si].version()!=pin: pi=ast.NO
   elif pi!=ast.NO:
    if !pkg_source.matches(sp,root,d,pins[pi].source,registry,it.from_dir,it.direct):
     if strict&&!locked&&!fixed:
@@ -377,7 +377,7 @@ _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>
   if locked&&pi==ast.NO { *err=join2(sp,"not_locked:",it.name);return false}
   if ei=active.get(it.name):
    if ei==ast.NO&&si!=ast.NO:
-    if plan.items[si].ver.len==0||plan.preparation_failed(si): continue
+    if plan.items[si].selected==0||plan.preparation_failed(si): continue
    elif ei!=ast.NO&&it.kind==SPEC_VER&&memo[ei].it.kind==SPEC_VER: continue
    elif ei!=ast.NO&&pkg_source.matches(sp,root,d,memo[ei].source,registry,it.from_dir,it.direct): continue
    elif !locked&&!fixed&&!it.direct:
@@ -386,7 +386,7 @@ _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>
    else { *err=join2(sp,"conflict:",it.name);return false}
   elif active.len>=MAX_RESOLVE_PACKAGES { *err="resolve_limit_packages";return false}
   if si!=ast.NO:
-   ver=plan.items[si].ver
+   ver=plan.items[si].version()
    if ver.len==0 {active.set(sp.dup(it.name),ast.NO);pending.push(pos);continue}
   idx=_lookup(memo,it,ver)
   if idx==ast.NO&&(si==ast.NO||!plan.preparation_failed(si)):
@@ -399,9 +399,9 @@ _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>
     plan.keep_failed_edges(sp,si,registry,if pi==ast.NO: none else: &pins[pi])
   active.set(sp.dup(it.name),idx)
   if idx==ast.NO:
-   if plan.items[si].hints_active:
-    if !_queue_children(sp,&q,&plan.items[si].failed_children,it,"",err): return false
-   elif plan.items[si].failed_children.len>0: failed.push(pos)
+   if plan.items[si].hint==plan.items[si].selected:
+    if !_queue_children(sp,&q,plan.failed_edges(si),it,"",err): return false
+   elif plan.failed_edges(si).len>0: failed.push(pos)
   elif !_queue_children(sp,&q,&memo[idx].children,it,memo[idx].child_base,err): return false
  true
 
@@ -418,9 +418,14 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
  active=map.str_new()
  memo=vec.new<Prepared>()
  plan=new_plan()
+ rounds=MvsRounds{}
  for _..MAX_RESOLVE_PACKAGES:
-  if !_pass(sp,root,registry,deps,pins,use_pins,use_cache,strict,locked,&plan,&memo,&active,&ro.err,edit): return ro
-  if plan.retry: continue
+  if !_pass(sp,root,registry,deps,pins,use_pins,use_cache,strict,locked,&plan,&memo,&active,&ro.err,edit):
+   if rounds.alternate(&plan,deps,&ro.err): continue
+   return ro
+  if plan.retry:
+   if !rounds.apply(&plan,deps,memo.len,&ro.err): return ro
+   continue
   if ro.err.len>0: return ro
   if locked&&active.len!=pins.len {ro.err="lock_extra_packages";return ro}
   pm=map.str_new()
@@ -432,7 +437,10 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
    else: ro.fetched++
    ro.pkgs.push(memo[i].lock_row(sp))
   if ro.pkgs.len!=active.len {ro.err="resolve_no_progress";return ro}
-  if !_check_cycles(&ro.pkgs,&pm,&ro.err): return ro
+  if !_check_cycles(&ro.pkgs,&pm,&ro.err):
+   if !rounds.alternate(&plan,deps,&ro.err): return ro
+   ro.pkgs.clear();ro.cached=0;ro.fetched=0
+   continue
   sort_locked(&ro.pkgs)
   if !pkg_lock_audit.record(sp,&ro.pkgs,&active,&memo,&ro.err): return ro
   ro.ok=pkg_policy.check_locked_pkgs(sp,policy,&ro.pkgs,&active,&memo,&ro.err)

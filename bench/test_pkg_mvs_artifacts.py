@@ -1,4 +1,4 @@
-"""Exercise provisional registry artifacts and index parsing during MVS."""
+"""Exercise provisional registry artifacts, repeated choices, and index parsing."""
 
 import json
 import os
@@ -102,6 +102,60 @@ def _check_file_registry_uri(project, package):
     _repeat_exact(project, forward, "obsolete")
 
 
+def _workspace_choices(project, package):
+    old, new = "1.0.0", "1.1.0"
+    reg = project.registry
+    for version in (old, new):
+        package(reg, "boundary", version)
+
+    for mirror in (False, True):
+        alpha, beta = f"alpha{int(mirror)}", f"beta{int(mirror)}"
+        for name, peer in ((alpha, beta), (beta, alpha)):
+            # Each initial release raises its peer. Only one mixed graph is
+            # valid, and mirroring the boundary reverses the required branch.
+            blocked = (name == alpha) == mirror
+            bounds = {"boundary": new} if blocked else {}
+            package(reg, name, old, [f"{peer}@{new}"], **bounds)
+            package(reg, name, new)
+        project.select(f"workspace-{int(mirror)}", boundary=old)
+        with project.doc.open("a") as doc:
+            doc.write('[workspace]\nmembers = ["app", "suite"]\n')
+        for member, table, dep in (("app", "deps", alpha), ("suite", "dev-deps", beta)):
+            root = project.app / member
+            root.mkdir()
+            (root / "qq.toml").write_text(f'name = "{member}"\n[{table}]\n{dep} = "^1.0.0"\n')
+        project.sync(**{alpha: new if mirror else old, beta: old if mirror else new, "boundary": old})
+        lock = project.lock.read_bytes()
+        project.cmd("tidy")
+        assert project.lock.read_bytes() == lock, "tidy changed the fresh minimum"
+        project.cmd("sync", "--locked")
+
+    # Each ordinary restart here proposes only one change. A temporarily
+    # incompatible release has to be considered before the chain can settle.
+    for name, lower, higher in (
+        ("a", {}, {"c": new}),
+        ("b", {"a": new}, {"d": new, "c": old}),
+        ("c", {"a": old}, {"d": new}),
+        ("d", {"b": new, "c": old}, {}),
+    ):
+        package(reg, name, old, **lower)
+        package(reg, name, new, **higher)
+    project.select("staggered-workspace", a="^1.0.0", b="^1.0.0")
+    with project.doc.open("a") as doc:
+        doc.write('[workspace]\nmembers = ["suite"]\n')
+    suite = project.app / "suite"
+    suite.mkdir()
+    (suite / "qq.toml").write_text('name = "suite"\n[dev-deps]\nc = "^1.0.0"\nd = "^1.0.0"\n')
+    project.sync(a=new, b=old, c=new, d=new)
+
+    # These four assignments lead back to one another with no valid lock.
+    for version, peer in ((old, new), (new, old)):
+        package(reg, "turn", version, [f"phase@{peer}"])
+        package(reg, "phase", version, [f"turn@{version}"])
+    project.select("repeating-choices", turn="^1.0.0", phase="^1.0.0")
+    project.cmd("sync", fail="resolve_mvs_cycle")
+
+
 def check_provisional_artifacts(project, package):
     old, new = "1.0.0", "1.1.0"
     registry = project.registry
@@ -177,4 +231,5 @@ def check_provisional_artifacts(project, package):
     project.select("sparse-retired", **deps)
     project.sync(blocker=new, driver=new, sparse_parent=old, target=new)
 
+    _workspace_choices(project, package)
     _check_file_registry_uri(project, package)

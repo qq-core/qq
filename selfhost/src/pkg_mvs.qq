@@ -19,37 +19,59 @@ ResolveBudget.request(err *str) bool uses io:
  requests++
  true
 
+struct FailedVersion:
+ version uint
+ issue str
+ edges Vec<Dep>
+
+FailedVersion.close() uses alloc: edges.close()
+
 struct Selection:
- name,base,pin,ver,index_error str
- failed_ver,prepare_error str
+ name,base,pin,index_error str
  reqs Vec<str>
- failed_children Vec<Dep>
  vers Vec<IdxVer>
- chosen,checked uint
- hints_active bool
+ failed Vec<FailedVersion>
+ selected,checked,hint uint
 
 Selection.close() uses alloc:
  reqs.close()
- failed_children.close()
  vers.close()
+ failed.close()
+
+// Zero denotes an unselected release and one is the existing lock pin.
+Selection.version() str:
+ if selected==0: ""
+ elif selected==1: pin
+ else: vers[selected-2].num
+
+Selection.failure() uint:
+ for i..failed.len: if failed[i].version==selected: return i
+ ast.NO
+
+struct VersionMove:
+ item,release uint
 
 struct Plan:
  ids map.StrMap
  items Vec<Selection>
+ moves Vec<VersionMove>
  budget ResolveBudget
  source_error str
- failed_selection uint
+ failed_selection,metadata uint
  retry bool
 
 pkg new_plan() Plan uses alloc io:
- Plan{ids=map.str_new() items=vec.new<Selection>() budget=ResolveBudget{started=clock_ns()}}
+ Plan{ids=map.str_new() items=vec.new<Selection>()
+  budget=ResolveBudget{started=clock_ns()}}
 
 Plan.close() uses alloc:
  ids.close()
  items.close()
+ moves.close()
 
 Plan.reset():
  retry=false; source_error=""; failed_selection=ast.NO
+ moves.clear()
  for i..items.len:
   items[i].reqs.truncate(0)
   items[i].checked=0
@@ -64,17 +86,21 @@ Plan.defer_source(sp *Pool,reason,name str,i uint=ast.NO) uses alloc mem:
 
 // Re-report a failed preparation only while that release is reachable.
 Plan.preparation_failed(i uint) bool:
- issue=items[i].prepare_error
- if issue.len==0 || items[i].failed_ver!=items[i].ver: return false
+ if items[i].failure()==ast.NO: return false
  if failed_selection==ast.NO: failed_selection=i
  true
 
 Plan.defer_preparation(sp *Pool,i uint,err *str) bool uses alloc:
  if (*err).len==0 || str.starts_with(*err,"resolve_limit_"): return false
- items[i].failed_ver=sp.dup(items[i].ver); items[i].prepare_error=sp.dup(*err)
- items[i].failed_children.clear(); items[i].hints_active=false
+ version=items[i].selected
+ issue=sp.dup(*err)
+ items[i].failed.push(FailedVersion{=version =issue})
+ metadata++
  *err=""
  preparation_failed(i)
+
+Plan.failed_edges(i uint) const *Vec<Dep>:
+ &items[i].failed[items[i].failure()].edges
 
 Plan.require(sp *Pool,name,req,base,pin str) uint uses alloc:
  req=str.trim(req)
@@ -82,7 +108,7 @@ Plan.require(sp *Pool,name,req,base,pin str) uint uses alloc:
  if i==items.len:
   name=sp.dup(name)
   ids.set(name,i)
-  items.push(Selection{=name base=sp.dup(base) pin=sp.dup(pin) reqs=vec.new<str>() failed_children=vec.new<Dep>() vers=vec.new<IdxVer>() chosen=ast.NO})
+  items.push(Selection{=name base=sp.dup(base) pin=sp.dup(pin) reqs=vec.new<str>()})
  for old in items[i].reqs: if old==req: return i
  items[i].reqs.push(sp.dup(req))
  i
@@ -127,6 +153,7 @@ Plan.load_index(sp *Pool,i uint,registry str,err *str) bool uses io alloc mem st
   items[i].vers.clear(); items[i].index_error=sp.dup(*err)
   return false
  if items[i].vers.len==0 { *err=join2(sp,"no_versions:",items[i].name); return false }
+ metadata++
  true
 
 // A compatible lock wins. An unconstrained latest request chooses the newest
@@ -155,14 +182,15 @@ Plan.advance(sp *Pool,registry str,err *str) bool uses io alloc mem state:
  for phase..3:
   for i..items.len:
    if items[i].reqs.len==items[i].checked: continue
-   group=if items[i].ver.len==0: 1 elif items[i].vers.len==0: 2 else: 0
+   group=if items[i].selected==0: 1 elif items[i].vers.len==0: 2 else: 0
    if group!=phase: continue
    if !budget.check(err): return false
-   next=items[i].pin
-   if next.len==0 || !_matches(next,&items[i].reqs):
-    issue=""
+   next=1
+   if items[i].pin.len==0 || !_matches(items[i].pin,&items[i].reqs):
+    issue="";known_error=items[i].index_error.len!=0
     if !load_index(sp,i,registry,&issue):
      if str.starts_with(issue,"resolve_limit_") { *err=issue; return false }
+     if !known_error: metadata++
      if items[i].index_error.len==0: items[i].index_error=issue
      if conflict.len==0: conflict=issue
      continue
@@ -172,26 +200,139 @@ Plan.advance(sp *Pool,registry str,err *str) bool uses io alloc mem state:
       req=items[i].reqs[0]
       conflict=if items[i].reqs.len==1 && pkg_lock.valid_semver(req): join2(sp,"no_ver:",req) else: join2(sp,"no_range:",items[i].name)
      continue
-    items[i].chosen=ci
-    next=items[i].vers[ci].num
-   if next!=items[i].ver:
-    items[i].ver=next
+    next=ci+2
+   if next!=items[i].selected:
+    if phase==1: items[i].selected=next
+    else: moves.push(VersionMove{item=i release=next})
     changed=true
    items[i].checked=items[i].reqs.len
   if changed { retry=phase!=1; return true }
  // A speculative edge does not supersede an unavailable release diagnosis.
- if failed_selection!=ast.NO: *err=sp.dup(items[failed_selection].prepare_error)
+ if failed_selection!=ast.NO:
+  fi=items[failed_selection].failure()
+  *err=sp.dup(items[failed_selection].failed[fi].issue)
  elif source_error.len>0: *err=sp.dup(source_error)
  elif conflict.len>0: *err=conflict
  false
 
+// The normal walk tries all proposed changes together. A repeated walk
+// replays choices from that search, with fresh reachability and constraints.
+struct RoundChoice:
+ item,selected,hint uint
+ active bool
+
+_choice(s const *Selection,i uint) RoundChoice:
+ RoundChoice{item=i selected=s.selected hint=s.hint active=s.reqs.len>0}
+
+RoundChoice.saved() bool: selected>0||hint>0||active
+
+struct VersionRound:
+ choices Vec<RoundChoice>
+ moves Vec<VersionMove>
+ prepared,metadata,next,probe_item,probe_release uint
+
+VersionRound.close() uses alloc:
+ choices.close()
+ moves.close()
+
+VersionRound.matches(plan const *Plan,prepared_count uint) bool:
+ if prepared!=prepared_count||metadata!=plan.metadata||moves.len!=plan.moves.len: return false
+ for i..moves.len:
+  if moves[i].item!=plan.moves[i].item||moves[i].release!=plan.moves[i].release: return false
+ n=0
+ for i..plan.items.len:
+  c=_choice(&plan.items[i],i)
+  if !c.saved(): continue
+  if n==choices.len: return false
+  saved=choices[n]
+  if c.item!=saved.item||c.selected!=saved.selected||c.hint!=saved.hint||c.active!=saved.active: return false
+  n++
+ n==choices.len
+
+// Direct requirements stay in the graph regardless of a release's children.
+_matches_roots(roots const *Vec<Dep>,name,version str) bool:
+ i=find_pkg(roots,name)
+ if i==ast.NO: return true
+ while i>0&&roots[i-1].name==name: i--
+ while i<roots.len&&roots[i].name==name:
+  if roots[i].kind!=SPEC_VER||!pkg_semver.satisfies(version,roots[i].val): return false
+  i++
+ true
+
+// Try the individual changes first. Contradictory provisional requirements
+// can hide a viable release, so also try alternatives from indexes already read.
+VersionRound.next_move(plan const *Plan,roots const *Vec<Dep>,err *str) ?VersionMove uses io alloc:
+ if moves.len>1&&next<moves.len:
+  idx=next;next++
+  return moves[idx]
+ while probe_item<choices.len:
+  c=choices[probe_item]
+  bound=plan.items[c.item].vers.len+2
+  if !c.active||c.selected==0||probe_release>=bound:
+   probe_item++;probe_release=0
+   continue
+  if probe_release%64==0&&!plan.budget.check(err): return none
+  release=probe_release;probe_release++
+  if release==0||release==c.selected: continue
+  selected=&plan.items[c.item]
+  ver=if release==1: selected.pin else: selected.vers[release-2].num
+  if ver.len==0||(release>=2&&ver==selected.pin)||!_matches_roots(roots,selected.name,ver): continue
+  used=false
+  for m in moves:
+   if m.item==c.item&&m.release==release {used=true;break}
+  if !used: return VersionMove{item=c.item =release}
+ none
+
+struct MvsRounds:
+ seen Vec<VersionRound>
+ branches Vec<uint>
+ recovering bool
+
+MvsRounds.close() uses alloc:
+ seen.close()
+ branches.close()
+
+MvsRounds.alternate(plan *Plan,roots const *Vec<Dep>,err *str) bool uses io alloc:
+ if !recovering||str.starts_with(*err,"resolve_limit_"): return false
+ while id=branches.last():
+  saved=&seen[id]
+  move=saved.next_move(plan,roots,err) else:
+   if str.starts_with(*err,"resolve_limit_"): return false
+   _=branches.pop();continue
+  for i..plan.items.len {plan.items[i].selected=0;plan.items[i].hint=0}
+  for c in saved.choices:
+   plan.items[c.item].selected=c.selected
+   plan.items[c.item].hint=c.hint
+  plan.items[move.item].selected=move.release
+  *err=""
+  return true
+ if (*err).len==0: *err="resolve_mvs_cycle"
+ false
+
+MvsRounds.apply(plan *Plan,roots const *Vec<Dep>,prepared uint,err *str) bool uses io alloc:
+ for i..seen.len:
+  if seen[i].matches(plan,prepared):
+   recovering=true
+   return alternate(plan,roots,err)
+ choices=vec.new<RoundChoice>()
+ for i..plan.items.len:
+  c=_choice(&plan.items[i],i)
+  if c.saved(): choices.push(c)
+ metadata=plan.metadata
+ moves=plan.moves.take()
+ for move in moves: plan.items[move.item].selected=move.release
+ branches.push(seen.len)
+ seen.push(VersionRound{=choices =moves =prepared =metadata})
+ true
+
 Plan.release(sp *Pool,i uint,registry str,err *str) uint uses io alloc mem state:
  if !load_index(sp,i,registry,err): return ast.NO
- ci=items[i].chosen
- if ci!=ast.NO && items[i].vers[ci].num==items[i].ver: return ci
+ selected=items[i].selected
+ if selected>=2: return selected-2
+ ver=items[i].version()
  for vi..items[i].vers.len:
-  if items[i].vers[vi].num==items[i].ver: return vi
- *err=join2(sp,"no_ver:",items[i].ver)
+  if items[i].vers[vi].num==ver: return vi
+ *err=join2(sp,"no_ver:",ver)
  ast.NO
 
 // Retain validated index edges only. An unread manifest cannot contribute edges.
@@ -204,9 +345,10 @@ Plan.keep_failed_edges(sp *Pool,i uint,registry str,pin ?const *LockedPkg) uses 
  children=vec.new<Dep>(); canonical=vec.new<str>()
  if !append_index(sp,&items[i].vers[ci].deps,&children,&canonical,&issue): return
  if p=pin: if !same_edges(&p.index_deps,&canonical): return
+ fi=items[i].failure()
  for edge in canonical:
   if at=str.index_of_byte(edge,'@'):
-   items[i].failed_children.push(Dep{name=sp.dup(edge[..at]) kind=SPEC_VER val=sp.dup(edge[at+1..])})
+   items[i].failed[fi].edges.push(Dep{name=sp.dup(edge[..at]) kind=SPEC_VER val=sp.dup(edge[at+1..])})
 
 // Keep sparse requirements distinct from the manifest, even for the same child.
 pkg append_index(sp *Pool,edges const *Vec<str>,out *Vec<Dep>,canonical *Vec<str>,err *str) bool uses alloc:
