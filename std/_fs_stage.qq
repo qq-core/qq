@@ -1,0 +1,133 @@
+/// Sibling files for staged copies and atomic writes.
+
+import std/fs
+import std/fs_at
+import std/fs_ops: mode_with_exec
+import std/io
+import std/path as paths
+import std/rand
+import std/str
+import std/str_hex: LOWER
+
+// A negative parent selects the host's path API on targets without directory handles.
+_kind(parent int,name str) int uses io: if parent<0: sys_path_kind(name) else: fs_at.kind_at(parent,name)
+
+_replaceable(k int,replace_link bool) bool: k==fs.PK_MISSING||k==fs.PK_FILE||(replace_link&&k==fs.PK_LINK)
+
+_discard(parent int,stage str) uses io:
+ if parent<0: _=remove_file(stage)
+ else: _=fs_at.unlink_at(parent,stage)
+
+// Preserve the sibling prefix and refresh only the last 32 bytes on collision.
+_open_stage(parent int,name bytes,mode uint) int!open|io uses io:
+ mode!=0 else io
+ tail=name[name.len-32..]
+ rnd byte[16]
+ for _..16:
+  rand.fill_random(rnd[..]) !rand: fail io
+  for i,b in rnd:
+   tail[2*i]=LOWER[b>>4]
+   tail[2*i+1]=LOWER[b&15]
+  stage=name as str
+  fd=if parent<0: open_fd(stage,4,mode) else: fs_at.create_at(parent,stage,mode)
+  if fd>=0: return fd
+  if _kind(parent,stage)==fs.PK_MISSING: fail open
+ fail io
+
+// Callers must prevent concurrent directory changes between the entry checks and rename.
+_publish(parent int,stage,dst str,replace_link bool)!io uses io:
+ _kind(parent,stage)==fs.PK_FILE&&_replaceable(_kind(parent,dst),replace_link) else io
+ if parent<0: sys_rename(stage,dst)==0 else io
+ else: fs_at.rename_at(parent,stage,parent,dst)==0 else io
+
+_stage_name(dir str,tbuf bytes) bytes!io:
+ pfx=".qqcp."
+ dir.len<=tbuf.len-pfx.len-32 else io
+ for i,c in dir: tbuf[i]=c
+ for i,c in pfx: tbuf[dir.len+i]=c
+ tbuf[..dir.len+pfx.len+32]
+
+// Check the entry while the stage handle is still open. A reused name belongs to another file.
+pkg finish(fd,parent int,stage,dst str,commit,replace_link bool)!write|io uses io:
+ same=if parent<0&&!fs_at.windows(): 1 else: fs_at.same_file(fd,stage,if parent>=0: parent else: 0)
+ // Leave a replacement inode alone. On lookup failure, discard only a regular file.
+ cleanup=same==1||(same!=0&&_kind(parent,stage)==fs.PK_FILE)
+ published=false
+ defer {if cleanup&&!published: _discard(parent,stage)}
+ rc=close_fd(fd as uint)
+ same==1 else io
+ rc==0 else write
+ if !commit: return
+ _publish(parent,stage,dst,replace_link)?
+ published=true
+
+_copy_stream(fd,out int) bool uses io:
+ buf byte[65536]
+ while true:
+  n=io.read_bytes_fd(fd as uint,buf[..]) !read: return false
+  if n==0: return true
+  if !io.write_all_fd(out,buf[..n] as str): return false
+
+pkg copy_file_at(sp int,src str,dp int,dst str,exec_bit bool,mode uint,replace_link,preserve_mode bool)!io uses io:
+ _kind(sp,src)==fs.PK_FILE else io
+ dk=_kind(dp,dst)
+ _replaceable(dk,replace_link) else io
+ fd=if sp<0: open_fd(src,0,0) else: fs_at.open_file_at(sp,src)
+ fd>=0 else io
+ defer fs_at.close(fd)
+ win=dp<0&&fs_at.windows()
+ if preserve_mode:
+  if dk==fs.PK_FILE&&!exec_bit:
+   if dp>=0||win:
+    same=fs_at.same_file(fd,dst,if dp<0: 0 else: dp)
+    same>=0 else io
+    if same==1: return
+   elif src==dst: return
+  st uint[3];file_stat(fd as uint,&st)==0 else io
+  mode=st[2]&0o777
+ mode=mode&0o7777
+ if exec_bit: mode=mode_with_exec(mode)
+ dir=if dp<0: paths.sibling_prefix(dst,win) else: ""
+ dir.len<dst.len else io
+ tbuf byte[4096]
+ name=_stage_name(dir,tbuf[..])?
+ out=_open_stage(dp,name,mode) !_: fail io
+ ok=_copy_stream(fd,out)
+ fs_at.close(fd);fd=-1
+ finish(out,dp,name as str,dst,ok,replace_link) !_: fail io
+ ok else io
+
+pkg const ATOMIC_PREFIX=".qq.tmp."
+pkg atomic_name(dir str,extra uint) str.Buf uses alloc:
+ suffix byte[32]
+ b=str.buf_with_cap(dir.len+40+extra)
+ b.push(dir);b.push(ATOMIC_PREFIX);b.push(suffix[..] as str)
+ b
+
+pkg begin_atomic(parent int,path str,mode uint,replace_link bool,name bytes) int!open|io uses io:
+ _replaceable(_kind(parent,path),replace_link) else io
+ _open_stage(parent,name,mode&0o7777)?
+
+// Takes ownership of the staged file and the optional parent sync handle.
+pkg commit(fd,parent,sync_fd int,stage,dst str,written,replace_link bool)!write|io uses io:
+ defer fs_at.close(sync_fd)
+ ready=written&&(sync_fd<0||file_sync(fd as uint,false)==0)
+ finish(fd,parent,stage,dst,ready,replace_link)?
+ ready else write
+ if sync_fd>=0:
+  rc=file_sync(sync_fd as uint,false)
+  cr=close_fd(sync_fd as uint);sync_fd=-1
+  rc==0&&cr==0 else io
+
+pkg write_atomic_at(parent int,path,data str,mode uint,exec_bit,replace_link,durable bool,
+ name bytes)!open|write|io uses io:
+ if exec_bit: mode=mode_with_exec(mode)
+ sync_fd=-1
+ defer fs_at.close(sync_fd)
+ if durable:
+  // Open the pinned parent for its post-rename sync before staging.
+  sync_fd=fs_at.open_sync_dir_at(parent)
+  sync_fd>=0 else io
+ fd=begin_atomic(parent,path,mode,replace_link,name)?
+ sync=sync_fd;sync_fd=-1
+ commit(fd,parent,sync,name as str,path,io.write_all_fd(fd,data),replace_link)?
