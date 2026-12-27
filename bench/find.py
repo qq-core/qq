@@ -387,7 +387,7 @@ pkg Box.hidden() uint: HIDDEN
         assert same(query, "find stream compressed file", "find borrowed substring",
                     "find parse decimal without allocation")["out"] == decimals
         for terms, mod, name in (("format uint without allocation", "str", "fmt_u64"),
-                                 ("split lines", "str", "lines_each"),
+                                 ("split lines", "str", "lines"),
                                  ("csv read row borrow", "csv", "Reader.next_row"),
                                  ("read file into buffer", "fs", "read_into")):
             hits = same(query, "find " + terms)["out"]

@@ -395,7 +395,7 @@ split_byte(s str,ch byte) vec.Vec<str> uses alloc:
  out.push(s[i..]); out
 /// Zero-alloc line iterator (`\n` and `\r\n`, omitting a trailing empty line).
 struct Lines: src str, pos uint
-/// Returns a zero-alloc iterator over borrowed lines of `s`.
+/// Splits `s` into borrowed lines, returning a zero-alloc iterator.
 lines(s str) Lines: Lines{src=s}
 /// Borrows the next line without its \n or \r\n ending. A final newline adds no empty line.
 Lines.next() ?str:
