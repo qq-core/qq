@@ -219,6 +219,14 @@ pub struct FnSig {
 }
 
 impl FnSig {
+    pub(crate) fn main_id(fns: &[Self]) -> Option<FnId> {
+        fns.iter().filter(|f| f.is_main()).min_by_key(|f| f.module != 0).map(|f| f.id)
+    }
+
+    pub(crate) fn is_main(&self) -> bool {
+        !self.is_test && self.name == "main" && self.recv.is_none() && self.recv_enum.is_none()
+    }
+
     // Only the last _ is directly addressable. Earlier use parameters still supply fields.
     fn param_binding(params: &[Param], i: usize) -> String {
         let p = &params[i];

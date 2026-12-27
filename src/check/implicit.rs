@@ -85,7 +85,7 @@ pub(crate) enum FieldUse { Copy, Receiver }
 pub(crate) struct Plans {
     pub owners: Vec<Owner>,
     pub(super) catch_types: FxMap<Arm, TyId>,
-    pub(super) discarded: FxMap<ExprId, Vec<FnId>>,
+    pub(super) discarded: FxMap<ExprId, Vec<(Option<usize>, FnId)>>,
     pub temps: FxMap<ExprId, (FnId, Temp)>,
     pub field_uses: FxMap<ExprId, FieldUse>,
     pub frame_slots: FxMap<FnId, Vec<TyId>>,
@@ -120,7 +120,7 @@ pub(super) struct Locals {
 
 impl Plans {
     // Discarded failures close at the call or catch, without a local binding.
-    pub(super) fn discards(&self, id: ExprId) -> &[FnId] {
+    pub(super) fn discards(&self, id: ExprId) -> &[(Option<usize>, FnId)] {
         self.discarded.get(&id).map_or(&[], Vec::as_slice)
     }
 
@@ -165,9 +165,10 @@ impl Plans {
 }
 
 impl Checker<'_> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn safety_expr(&mut self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State, dest: Dest) -> bool {
-        self.safety_expr_proj(arena, id, sum, sc, st, dest, 0)
+        let escapes = self.safety_expr_proj(arena, id, sum, sc, st, dest, 0);
+        if dest.discards() { self.invalidate_discard(arena, (id, None), sum, sc, st); }
+        escapes
     }
 
     #[allow(clippy::too_many_arguments)]

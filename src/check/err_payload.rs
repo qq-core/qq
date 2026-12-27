@@ -1,5 +1,27 @@
 //! Structural errors widen only when each escaping member has the same type.
 use super::{collect::Checker, fx::*, sigs::emit_insert, *};
+use super::{safety_state::{SCtx, State}, safety_sum::SafetySummaries};
+use crate::ast::visit::Visit;
+
+struct Initializer<'a> {
+    arena: &'a Arena,
+    locals: Vec<&'a str>,
+    errors: &'a FxMap<ExprId, ErrSet>,
+    typed: bool,
+}
+
+impl<'a> Visit<'a> for Initializer<'a> {
+    fn arena(&self) -> &'a Arena { self.arena }
+    fn locals(&mut self) -> &mut Vec<&'a str> { &mut self.locals }
+    fn assign(&mut self, _: &'a str) {}
+
+    fn expr(&mut self, id: ExprId) {
+        if self.typed { return; }
+        let expr = self.arena.get_expr(id).0;
+        if self.errors.get(&id).is_some_and(ErrSet::has_payloads) { self.typed = true; }
+        else if !matches!(expr, Expr::Lambda { .. }) { self.children(expr); }
+    }
+}
 
 impl Checker<'_> {
     fn conflict(&mut self, tag: &str, prev: (Option<TyId>, Span), ty: Option<TyId>, span: Span) {
@@ -191,18 +213,75 @@ impl Checker<'_> {
         }
     }
 
+    // A global has no caller to own catch bindings. After checking the source
+    // initializer in its original scope, give it an ordinary cleanup frame.
+    pub(super) fn payload_initializer(&mut self, arena: &mut Arena, ctx: &mut FnCtx, gi: usize) {
+        if self.diags.has_errors() || (!arena.has_payload_type && arena.fail_payloads.is_empty()) { return; }
+        let g = &self.globals[gi];
+        let Some(init) = g.init else { return };
+        let (module, ty, span) = (g.module, g.ty, arena.get_expr(init).1);
+        if ctx.raised_errs.has_payloads() {
+            self.diags.error("E112", span, "a global initializer must handle typed errors with 'catch'");
+            return;
+        }
+        let mut scan = Initializer { arena, locals: Vec::new(), errors: &self.expr_err, typed: false };
+        scan.expr(init);
+        if !scan.typed { return; }
+        let name = format!("__qq_init${gi}");
+        let body = [arena.stmt(Stmt::Expr(init), span)];
+        let fid = self.register_lambda(ctx, &body, span, name.clone(), Vec::new(), Some(ty));
+        self.fn_map[module].insert(name.clone(), fid);
+        self.fns[fid.0 as usize].is_mono = true;
+        self.check_fn(arena, ctx, fid.0 as usize, false);
+        self.flush_pending_mono(arena);
+        let callee = arena.expr(Expr::Ident(name), span);
+        let call = arena.expr(Expr::Call { callee, args: Vec::new(), type_args: Vec::new() }, span);
+        // Preserve any bare tags which still escape the original initializer.
+        let call = if self.fns[fid.0 as usize].fallible { arena.expr(Expr::Try(call), span) } else { call };
+        self.expr_ty.resize(arena.exprs.len(), NO_TY);
+        self.expr_has_err.resize(arena.exprs.len(), false);
+        self.globals[gi].init = Some(call);
+        self.check_global_init(arena, ctx, gi, true);
+    }
+
+    // The host reports the tag and drops any payload that actually escapes.
+    pub(super) fn check_entry_drops(&mut self, arena: &Arena, ctx: &mut FnCtx, fi: usize) {
+        let sig = &self.fns[fi];
+        if !sig.is_test && (!sig.is_main() || Some(sig.id) != FnSig::main_id(&self.fns)) { return; }
+        let span = sig.span;
+        for ty in ctx.raised_errs.payload_types() {
+            if ty != self.types.error && let Some(method) = self.lookup_close_fn(arena, ty, span, ctx.report) {
+                self.apply_close(ctx, method, span, false);
+            }
+        }
+    }
+
+    // A close can write globals before the selected handler runs. Keep
+    // disjoint handlers separate until their states join after the catch.
+    pub(super) fn invalidate_discard(
+        &mut self, arena: &Arena, (id, arm): (ExprId, Option<usize>), sum: &SafetySummaries,
+        sc: &mut SCtx, st: &mut State,
+    ) {
+        let mut mask = 0;
+        for &(at, method) in self.drops.implicit.discards(id) {
+            if arm == at { mask |= self.close_globals_mask(sum, method); }
+        }
+        if mask != 0 { self.invalidate_globals(sc, st, mask, None, id.0 | (1 << 30), arena.get_expr(id).1); }
+    }
+
     pub(super) fn discard_errors(
-        &mut self, arena: &Arena, ctx: &mut FnCtx, errs: &ErrSet, arm: Option<&CatchArm>, id: ExprId,
+        &mut self, arena: &Arena, ctx: &mut FnCtx, errs: &ErrSet, arm: Option<(usize, &CatchArm)>, id: ExprId,
     ) {
         let span = arena.get_expr(id).1;
         for tag in errs {
-            if arm.is_some_and(|a| !a.tags.is_empty() && !a.tags.contains(tag)) { continue; }
+            if arm.is_some_and(|(_, a)| !a.tags.is_empty() && !a.tags.contains(tag)) { continue; }
             if let Some(ty) = errs.payload(tag) && ty != self.types.error
                 && let Some(fid) = self.lookup_close_fn(arena, ty, span, ctx.report)
             {
                 if ctx.report {
                     let methods = self.drops.implicit.discarded.entry(id).or_default();
-                    if !methods.contains(&fid) { methods.push(fid); }
+                    let call = (arm.map(|(ai, _)| ai), fid);
+                    if !methods.contains(&call) { methods.push(call); }
                 }
                 self.apply_close(ctx, fid, span, false);
             }

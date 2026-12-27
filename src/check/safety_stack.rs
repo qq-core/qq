@@ -15,6 +15,8 @@
 //! Includes contracts, `use`, `drop_val`, their cleanup callees, and global initializers
 //! (`__qq_init`). Other builtins and `extern` calls contribute zero. Cycles and indirect calls emit `E136`.
 
+mod entry;
+
 use super::collect::Checker;
 use super::fx::*;
 use super::*;
@@ -77,16 +79,10 @@ impl Checker<'_> {
             for _ in sig.errs.payload_types().iter().skip(registers) { self.add_stack_slot(&mut cur, self.types.u64_); }
             frames[fi] = align_up(cur, 16);
         }
-        let mut roots: Vec<FnId> = self.fns.iter()
-            .filter(|f| !f.is_test && f.recv.is_none() && f.recv_enum.is_none() && f.name == "main").map(|f| f.id).collect();
+        let mut roots: Vec<_> = FnSig::main_id(&self.fns).into_iter().collect();
         if roots.is_empty() { roots = self.fns.iter().filter(|f| !f.is_test && f.module == 0).map(|f| f.id).collect(); }
         let mut d = Dfs { info: &info, frames: &frames, limit, color: vec![0; nf], memo: vec![None; nf], next: vec![None; nf], rep_cyc: FxSet::default(), rep_ind: FxSet::default() };
-        for r in roots {
-            if let Some(tot) = self.dfs_stack(r, &mut d) && tot > limit {
-                let f = &self.fns[r.0 as usize];
-                self.diags.error("E136", f.span, format!("stack usage of '{}' is {tot} bytes, exceeding --stack-limit {limit} (call chain: {})", f.display_name(&self.types), self.fmt_path(r, &d.next)));
-            }
-        }
+        for root in roots { self.check_entry_stack(root, &mut d); }
         let g_inits: Vec<(ExprId, Span)> = self.globals.iter().filter_map(|g| g.init.map(|e| (e, g.span))).collect();
         if !g_inits.is_empty() {
             let mut gi = FnInfo { cur: 16, scopes: vec![FxSet::default()], ..Default::default() };
@@ -338,7 +334,7 @@ impl Checker<'_> {
 
     fn scan_expr_stack(&self, arena: &Arena, id: ExprId, out: &mut FnInfo) {
         let (e, span) = arena.get_expr(id);
-        out.callees.extend_from_slice(self.drops.implicit.discards(id));
+        out.callees.extend(self.drops.implicit.discards(id).iter().map(|s| s.1));
         if matches!(self.expr_res.get(&id), Some(ExprRes::ConstStr(_))) { out.cur = align_up(out.cur, 8).saturating_add(16); return; }
         match e {
             Expr::AddrOf(inner) => {

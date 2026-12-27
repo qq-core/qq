@@ -212,11 +212,14 @@ pkg eval_catch(vm *Vm, ex const *Expr, ei const *ExprInfo, dst uint) uint uses a
  if vs != NO: mem_zero(vm, vs, vm.sm.ty_size(rty))
  if rty == T_VOID: _=eval_val(vm, ex.a, NO) else: eval_into(vm, ex.a, rty, vs)
  if vm.flow == FL_RESULT_ERR:
+  origin=vm.tr_trap_line
   etag = vm.err_tag; vm.flow = FL_NONE; vm.err_tag = 0; caught = false
   avs = if ei.r4 == 0: vs else: NO; arty = if ei.r4 == 0: rty else: T_VOID
   for i..ex.c:
    ai = ex.b + i; ca = &sm.ctx.carms[ai]
    if vm.sm.ctx.catch_matches(*ca, etag) { interp_layout.bind_catch_tag(vm, ai, etag); interp.exec_block_val(vm, ca.b_s, ca.b_n, avs, arty); caught = true; break }
+  // A test adapter relays the original failure after dropping its payload.
+  if caught&&ex.line==0&&vm.flow==FL_FAIL&&vm.cur_fn!=NO&&sm.fns[vm.cur_fn].is_test: vm.cur_line=origin
   if !caught:
    if ei.fallible && !ex.flag { vm.flow = FL_RESULT_ERR; vm.err_tag = etag }
    elif ex.flag && vm.cur_fn != NO && vm.sm.fns[vm.cur_fn].fallible { vm.flow = FL_FAIL; vm.err_tag = etag }

@@ -353,15 +353,30 @@ check_stack_limit(sm *Sema, has_lim bool, limit uint) uses alloc mem io:
  rows = vec.new<Cost>()
  d = SlDfs{diagnose=true =limit next=vec.zeros<uint>(nf)}
  use roots = vec.new<uint>()
- for fi..nf { f = sm.fns[fi]; if !f.is_test && f.recv == NO && f.name == "main" { roots.push(fi) } }
+ if sm.main_fn!=NO: roots.push(sm.main_fn)
  if roots.len == 0:
   for fi..nf { f = sm.fns[fi]; if !f.is_test && f.module == 0 && !drop_plan.is_helper(sm, fi) { roots.push(fi) } }
  for ri..roots.len:
   r = roots[ri]
-  n = d.estimate(sm, &rows, r) else continue
-  if n > limit:
-   f = sm.fns[r]; ch = _fmt_path(sm, &d.next, r); nm = safety_util.fn_disp(sm, f)
-   _emit_over(sm, f.file, f.line, f.col, nm, n, limit, ch)
+  f=sm.fns[r]
+  frame=SlFrame{best=NO}
+  bytes=0
+  if r==sm.main_fn&&err_runtime.typed_fn(sm,f):
+   bytes=16
+   for i..f.err_n:
+    t=err_runtime.slot_type(sm,sm.fns[r],i)
+    if t==NO: continue
+    _add_slot(sm,&bytes,t)
+    cf=drop_plan.call_of(&sm.drops,t)
+    if cf!=NO: frame._child(cf,d.estimate(sm,&rows,cf))
+  frame._child(r,d.estimate(sm,&rows,r))
+  n=_sat_add(_sat_align(bytes,16),frame.msub)
+  if !frame.unb&&n>limit:
+   ch=_fmt_path(sm,&d.next,frame.best)
+   f=sm.fns[r]
+   nm=safety_util.fn_disp(sm,f)
+   if frame.best!=r: ch=trust { pool.join3(&sm.ctx.sp,nm," -> ",ch) }
+   _emit_over(sm,f.file,f.line,f.col,nm,n,limit,ch)
  has_gi = false; g0 = NO
  for gi..sm.globals.len { if sm.globals[gi].val != NO { if !has_gi { has_gi = true; g0 = gi } } }
  if has_gi:

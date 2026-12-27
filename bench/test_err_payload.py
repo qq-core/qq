@@ -183,6 +183,34 @@ def stack_edges(case, compilers):
             assert error["code"] == "E136" and "recursion cycle" in error["msg"], error
 
 
+def host_edges(case, compilers):
+    # A discarded payload can close before the handler reads a borrowed global.
+    body = OWNER.replace("!bad(M):", "!bad(M)|other:") + "main() uses state:\n p=&log\n _=give()"
+    for tail, invalid in (
+        ("\n _=*p", True),
+        (" catch {other: 0, _: *p}", True),
+        (" catch {other: *p, _: 0}", False),
+        (" catch {bad: return, other: 0}\n _=*p", False),
+    ):
+        case.write_text(body + tail + "\n")
+        for compiler in compilers:
+            raw = run(compiler, "check", "--json", case, status=int(invalid))
+            if invalid:
+                error, = json.loads(raw)["errors"]
+                assert error["code"] == "E130" and "log" in error["msg"], error
+
+    for program, code in (
+        (OWNER + "mut n=give() catch bad(m): m.id", "E105"),
+        (OWNER + "main() uint!bad(M): give()?", "E105"),
+        ("read() uint!bad(uint): fail bad(42)\nmut n=read()?", "E112"),
+        ("mut n=if true { fail bad(42) } else { 0 }", "E112"),
+    ):
+        case.write_text(program + "\n")
+        for compiler in compilers:
+            raw = run(compiler, "check", "--json", case, status=1)
+            assert json.loads(raw)["errors"][0]["code"] == code, raw
+
+
 def check(*compilers):
     with tempfile.TemporaryDirectory(prefix="qq_errors_") as root:
         case = Path(root) / "main.qq"
@@ -232,14 +260,7 @@ test "inferred payload":
             run(compiler, "run", "-t", "interp", "--warn-leaks", case)
             report = json.loads(run(compiler, "test", "-t", "interp", "--json", case))
             assert (report["total"], report["passed"]) == (1, 1), report
-        for src in (
-            "f() uint!bad(uint): fail bad(42)\nmut n=f() catch bad(v): v\nmain() uint uses state: n\n",
-            "main() uint!bad(uint): fail bad(42)\n",
-        ):
-            case.write_text(src)
-            for compiler in compilers:
-                run(compiler, "check", case)
-                run(compiler, "run", "-t", "interp", case, status=1)
+        host_edges(case, compilers)
         nominal_conflicts(case, compilers)
         for code, line, src in INVALID:
             case.write_text(src + "\n")

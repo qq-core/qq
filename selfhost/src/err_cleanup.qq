@@ -10,7 +10,7 @@ _has_owner(sm *Sema,ei ExprInfo) bool:
  for i..ei.err_n: if _owner(sm,ei.err_s+i)!=NO: return true
  false
 
-_matches(ctx *Ctx,first,ai uint,tag str) bool:
+pkg matches(ctx *Ctx,first,ai uint,tag str) bool:
  if !ctx.catch_has(ctx.carms[ai],tag): return false
  if ctx.carms[ai].tag_n==0:
   for j in first..ai: if ctx.catch_has(ctx.carms[j],tag): return false
@@ -48,7 +48,7 @@ pkg partition(sm *Sema,f err_lower.Frame,slots *Vec<uint>,id uint,relay bool) us
   if arm.is_payload {_copy(sm,ai,arm);continue}
   types.clear()
   for j..inner.err_n:
-   if !_matches(ctx,ex.b,ai,sm.strs[inner.err_s+j]): continue
+   if !matches(ctx,ex.b,ai,sm.strs[inner.err_s+j]): continue
    safety_util.push_u_uniq(&types,_owner(sm,inner.err_s+j))
   if types.len==0 {_copy(sm,ai,arm);continue}
   for k,t in types:
@@ -57,7 +57,7 @@ pkg partition(sm *Sema,f err_lower.Frame,slots *Vec<uint>,id uint,relay bool) us
     group.tag_s=ctx.strs.len
     for j..inner.err_n:
      tag=sm.strs[inner.err_s+j]
-     if _matches(ctx,ex.b,ai,tag)&&_owner(sm,inner.err_s+j)==t: ctx.strs.push(tag)
+     if matches(ctx,ex.b,ai,tag)&&_owner(sm,inner.err_s+j)==t: ctx.strs.push(tag)
     group.tag_n=ctx.strs.len-group.tag_s
    group=_drop(sm,f,slots,group,t,relay)
    _copy(sm,ai,group)

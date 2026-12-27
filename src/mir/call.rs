@@ -459,7 +459,7 @@ impl Lowerer<'_> {
         if !self.lower_ordered_args(call_id, args, |i| csig.params[i].1, csig.params.len(), &csig.defaults, &mut call_args) {
             return (Val::Void, None);
         }
-        let payload = self.payload_slots(payload_types, &mut call_args, flow);
+        let payload = self.payload_slots(Some(call_id), payload_types, &mut call_args, flow);
         let dst = (csig.ret != self.c.types.void && sret.is_none()).then(|| self.new_local());
         let err = fn_is_fallible(csig).then(|| self.new_local());
         self.emit(Inst::Call { dst, err, func: fid, args: call_args });

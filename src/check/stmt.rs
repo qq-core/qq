@@ -24,6 +24,7 @@ impl Checker<'_> {
                     self.diags.items.truncate(mark);
                     continue;
                 }
+                self.payload_initializer(arena, ctx, gi);
                 break;
             }
         }
@@ -115,6 +116,7 @@ impl Checker<'_> {
         (self.fn_bodies[bi].2, self.fn_bodies[bi].3, self.fn_bodies[bi].4) = (reqs, ens, body);
         self.mono_depth = prev_mono;
         self.cur_inst_span = prev_inst;
+        self.check_entry_drops(arena, ctx, fi);
         self.set_fn_effects(fi, ctx.used_effects, ctx.type_effects);
         (self.fns[fi].has_trust, self.fns[fi].has_arena_trust, self.fns[fi].trust_blocks) = (ctx.trust_blocks > 0, ctx.has_arena_trust, ctx.trust_blocks);
         self.fns[fi].sole_write = ctx.sole_write;

@@ -160,7 +160,58 @@ def check(compiler, source, *args, error=None):
         assert result.returncode == 1 and error in output, (command, result.returncode, output)
 
 
+def host_entries(source, compilers):
+    # An initializer consumes one payload and moves a second one into a global.
+    source.write_text("""struct M: id uint
+M.close(): assert(id==42)
+read() uint!bad(M): fail bad(M{42})
+get() M!bad(M): fail bad(M{42})
+mut n=read() catch bad(m): m.id
+mut value=get() catch bad(m): m
+main() uses state:
+ assert(n==42&&value.id==n)
+ value.close()
+""")
+    for compiler in compilers:
+        for target in ("interp", "native"):
+            check(compiler, source, "run", "-t", target, "--release", "--warn-leaks")
+
+    # The host closes the escaping value after defers that use the same type.
+    source.write_text("""struct M: id uint
+M.close() uses io: print_u(id)
+read(i uint) uint!one(M)|two(M):
+ if i==1: fail one(M{1})
+ fail two(M{2})
+!main() uint uses io:
+ defer _=read(2) catch _: 0
+ read(1)?
+""")
+    for compiler in compilers:
+        for target in ("interp", "native"):
+            cmd = [compiler, "run", "-t", target, "--release", "--warn-leaks", source]
+            result = subprocess.run(cmd, text=True, capture_output=True, timeout=45)
+            assert (result.returncode, result.stdout) == (1, "2\n1\n") and "one" in result.stderr, result
+
+    source.write_text("""import std/str
+read() uint!bad(str.Buf) uses alloc: fail bad(str.buf_from("details"))
+test "first": assert(true)
+test "second":
+ _=read()?
+test "third": assert(true)
+""")
+    for compiler in compilers:
+        cmd = [compiler, "test", "-t", "interp", "--json", "--warn-leaks", source]
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=45)
+        report = json.loads(result.stdout)
+        cases = report["cases"]
+        assert result.returncode == 1 and report["passed"] == 2 and report["failed"] == 1, report
+        assert [c["name"] for c in cases] == ["first", "second", "third"] and not cases[1]["ok"], report
+        if compiler == compilers[1]:
+            assert cases[1]["detail"].endswith("main.qq:5"), report
+
+
 def verify(source, compilers):
+    host_entries(source, compilers)
     # The entry point is selected by function identity across modules.
     (source.parent / "other.qq").write_text("main() uint!bad(uint): fail bad(0)\n")
     source.write_text(PROGRAM)

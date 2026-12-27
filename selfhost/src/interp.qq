@@ -103,8 +103,8 @@ _call_finish(vm *Vm, fid, self_v, sret, rs, ocb, op, osa uint, is_tail bool, f c
  if vm.flow == FL_NONE && f.ens_n != 0: interp_ops.eval_postconditions(vm, f)
  if vm.flow == FL_FAIL:
   rline = vm.cur_line
-  vm.tr_trap_fn = fid; vm.tr_trap_line = rline
   _exec_cleanups(vm, ocb, NO)
+  if vm.flow==FL_FAIL { vm.tr_trap_fn=fid; vm.tr_trap_line=rline }
   if vm.trace != 0 && vm.flow == FL_FAIL: diff_trace.vm_fail(vm, fid, rline, vm.err_tag)
  elif vm.flow == FL_NONE || vm.flow == FL_RET:
   vm.flow = FL_NONE; _exec_cleanups(vm, ocb, vm.ret_skip_lid)

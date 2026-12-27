@@ -1,0 +1,63 @@
+/// A global initializer has no frame for catch locals and implicit cleanup.
+import ast.*
+import tys.*
+
+_uses_payload(sm *Sema,gi uint) bool uses alloc:
+ use empty=reach.Reach{}
+ use todo=vec.new<uint>()
+ use sites=err_runtime.Sites{scan_global=true}
+ w=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live
+  wl=&todo for_impact=true payloads=&sites}
+ reach.walk_global(&w,gi)
+ sites.calls.len!=0
+
+// Check the source in global scope first. Give only initializers that need
+// typed storage a private function and the usual safety and drop passes.
+pkg frame(fc *chk.FnCtx,gi uint) bool uses alloc mem io:
+ sm=fc.sm
+ ctx=sm.ctx
+ if ctx.errs!=0||(!ctx.has_payload_type&&!ctx.has_fail_payload): return false
+ g=sm.globals[gi]
+ e=ctx.exprs[g.val]
+ for item in fc.raised_types:
+  if item.ty!=NO&&item.ty!=T_ERR:
+   err_code(ctx,"E112",e.file,e.line,e.col,"a global initializer must handle typed errors with 'catch'")
+   return false
+ if !_uses_payload(sm,gi): return false
+ name=pool.join_u(&ctx.sp,"__qq_init$",gi)
+ body=typed.expr_stmt(sm,g.val)
+ ctx.ids.push(body)
+ fid=sm.fns.len
+ sm.fns.push(FnInfo{module=g.module file=e.file line=e.line col=e.col recv=NO name=name ret=g.ty
+  is_priv=true is_mono=true ret_lid=NO body_s=ctx.ids.len-1 body_n=1})
+ key=pool.key_mi(&ctx.sp,g.module,name)
+ sm.fn_map.set(key,fid)
+ imports.record_sym(sm,g.module,key,imports.SYM_FN)
+ _=chk.check_fn(fc,fid)
+ cal=sm.add_typed_expr(Expr{kind=EK_IDENT s=name file=e.file line=e.line col=e.col},
+  ExprInfo{ty=g.ty rk=RK_FN r1=fid iface_impl=NO})
+ value=typed.call(sm,cal,ctx.cargs.len,g.ty)
+ ctx.exprs[value].file=e.file
+ ctx.exprs[value].line=e.line
+ ctx.exprs[value].col=e.col
+ if sm.fns[fid].fallible:
+  ex=Expr{kind=EK_TRY a=value file=e.file line=e.line col=e.col}
+  value=sm.add_typed_expr(ex,ExprInfo{ty=g.ty iface_impl=NO})
+ sm.globals[gi].val=value
+ true
+
+// Discarded payloads have no local. Apply their close effects on the selected
+// arm only, before a handler can read a borrowed global.
+pkg invalidate(sc *safety_state.SCtx,st *safety_state.State,id uint,ai uint=NO) uses alloc mem io:
+ sm=sc.sm
+ if sm.err_schema.len==0: return
+ ex=sm.ctx.exprs[id]
+ info=sm.einfo[if ai==NO: id else: ex.a]
+ if !info.fallible: return
+ mask=0
+ for i..info.err_n:
+  t=err_payload.ty(sm,info.err_s+i)
+  if t==NO: continue
+  if ai!=NO&&!err_cleanup.matches(sm.ctx,ex.b,ai,sm.strs[info.err_s+i]): continue
+  mask|=drop_live.close_mask(sc,t)
+ if mask!=0: safety_glob.invalidate_globals(sc,st,mask,NO,id|(1<<30),ex.file,ex.line,ex.col)

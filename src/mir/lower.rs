@@ -118,6 +118,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) params: Vec<Local>,
     pub(super) sret_local: Option<Local>,
     pub(super) payload_dst: Vec<(TyId, Local)>,
+    pub(super) payload_scratch: HashMap<(ExprId, Option<usize>, TyId), u32>,
     pub(super) invalid_payload: bool,
     none_exit: Option<BlockId>,
     pub(super) self_local: Option<Local>,
@@ -133,9 +134,9 @@ pub(super) struct Lowerer<'a> {
     pub(super) fallible: bool,
 }
 
-struct LowerCtx<'a> {
+pub(super) struct LowerCtx<'a> {
     sources: Option<&'a SourceMap>,
-    c: &'a Checked,
+    pub(super) c: &'a Checked,
     vt_offsets: &'a [u32],
     ca_offsets: &'a [u32],
     release: bool,
@@ -143,14 +144,16 @@ struct LowerCtx<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(ctx: &LowerCtx<'a>, sig: &'a FnSig, ens: &'a [ExprId], rodata: &'a mut RodataPool, addr_taken: HashSet<String>) -> Self {
+    pub(super) fn new(
+        ctx: &LowerCtx<'a>, sig: &'a FnSig, ens: &'a [ExprId], rodata: &'a mut RodataPool, addr_taken: HashSet<String>,
+    ) -> Self {
         Self {
             sources: ctx.sources, span: sig.span,
             c: ctx.c, sig, module: sig.module, ens, vt_offsets: ctx.vt_offsets, ca_offsets: ctx.ca_offsets, rodata, release: ctx.release, unchecked: ctx.unchecked,
             locals: 0, frame_size: 0, frame_overflow: false,
             blocks: vec![BasicBlock { id: BlockId(0), insts: Vec::new(), term: Term::Unreachable }],
             cur: BlockId(0), terminated: false, params: Vec::new(), sret_local: None, none_exit: None,
-            payload_dst: Vec::new(), invalid_payload: false, self_local: None,
+            payload_dst: Vec::new(), payload_scratch: HashMap::new(), invalid_payload: false, self_local: None,
             drop_flags: HashMap::new(),
             addr_taken, scopes: vec![HashMap::new()], cleanups: Vec::new(), pending_cleanups: Vec::new(),
             in_cleanup: false, cleanup_base: 0, cleanup_end: 0, loops: Vec::new(), fallible: fn_is_fallible(sig),
@@ -210,7 +213,7 @@ impl<'a> Lowerer<'a> {
         self.scopes[0].insert(name.to_string(), loc);
     }
 
-    fn finish_fn(self, name: String, returns_val: bool) -> Result<MirFn, String> {
+    pub(super) fn finish_fn(self, name: String, returns_val: bool) -> Result<MirFn, String> {
         if self.invalid_payload { return Err(super::payload::UNSUPPORTED.into()); }
         let fs = align_up(u64::from(self.frame_size), 16);
         if self.frame_overflow || fs > MAX_TYPE_BYTES {
@@ -218,7 +221,7 @@ impl<'a> Lowerer<'a> {
         }
         let is_std_capture = crate::backend::c11::is_std_os_capture_sig(self.c, self.sig);
         Ok(MirFn {
-            id: self.sig.id, name, params: self.params, fallible: self.fallible,
+            id: self.sig.id, source: self.sig.id, name, params: self.params, fallible: self.fallible,
             returns_val, has_sret: self.sret_local.is_some(), is_std_capture, sret_size: if self.sret_local.is_some() { self.c.types.layout(self.sig.ret).size as u32 } else { 0 }, frame_size: fs as u32, locals: self.locals, blocks: self.blocks,
         })
     }
@@ -257,14 +260,11 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
     let ca_offsets: Vec<u32> = checked.const_arrays.iter().map(|ca| rodata.intern_aligned(&ca.bytes, ca.align)).collect();
     let ctx = LowerCtx { sources, c: checked, vt_offsets: &vt_offsets, ca_offsets: &ca_offsets, release, unchecked };
     let mut fns = Vec::with_capacity(checked.fns.len() + 1);
-    let mut main_fn = None;
+    let main_fn = FnSig::main_id(&checked.fns);
     let mut tests = Vec::new();
     for (fid, _, reqs, ens, body) in &checked.fn_bodies {
         let sig = &checked.fns[fid.0 as usize];
         if sig.is_test { tests.push((sig.name.clone(), *fid)); }
-        else if sig.recv.is_none() && sig.recv_enum.is_none() && sig.name == "main" && (main_fn.is_none() || sig.module == 0) {
-            main_fn = Some(*fid);
-        }
         fns.push(lower_fn(&ctx, sig, reqs, ens, body, &mut rodata)?);
     }
     fns.sort_by_key(|f| f.id.0);
@@ -276,7 +276,7 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
         Some(id)
     } else { None };
 
-    if payloads { super::payload::check_targets(checked, &fns, main_fn, init_fn)?; }
+    let entry = super::payload::entries(&ctx, &mut fns, &mut rodata, main_fn, &mut tests, payloads)?;
     let super::extern_abi::Lowered { externs, extern_records, extern_ptrs, callbacks } =
         super::extern_abi::lower(checked)?;
 
@@ -306,7 +306,7 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
         init_fn,
         addr_taken_fns,
         err_tags: checked.types.err_tags.clone(),
-        main_fn,
+        main_fn: entry,
         main_errors: main_fn.into_iter().flat_map(|id| &checked.fns[id.0 as usize].errs)
             .map(|tag| crate::types::hash_err_tag(tag)).collect(),
         tests,

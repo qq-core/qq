@@ -71,12 +71,11 @@ impl Checked {
             glob_live: vec![false; self.globals.len()],
             wl: Vec::new(),
         };
-        let mut main_fn = None;
+        let main_fn = FnSig::main_id(&self.fns);
         for f in &self.fns {
-            if !f.is_test && f.recv.is_none() && f.recv_enum.is_none() && f.name == "main"
-                && (main_fn.is_none() || f.module == 0)
-            {
-                main_fn = Some(f.id);
+            if f.is_test || Some(f.id) == main_fn {
+                let types = f.errs.payload_types();
+                fn_drops[f.id.0 as usize].extend(types.into_iter().filter_map(|t| self.drops.call(t)));
             }
         }
         if let Roots::Tests(filter) = roots {
@@ -225,7 +224,7 @@ impl Walk<'_, '_> {
     }
 
     fn walk_expr(&mut self, id: ExprId) {
-        for &method in self.c.drops.implicit.discards(id) { self.mark_fn(method); }
+        for &(_, method) in self.c.drops.implicit.discards(id) { self.mark_fn(method); }
         if let Some(&(method, _)) = self.c.drops.implicit.temps.get(&id) {
             self.mark_fn(method);
         }

@@ -14,8 +14,10 @@ pkg safety_operand(sc *SCtx, id uint, st *State, later bool, transient bool=fals
  if !st.diverged && sk != EK_NONE && sm.einfo[src].rk != RK_OPT_NONE && !(sk == EK_FSTR && sm.einfo[src].r3 != 0):
   sc.cleanups.push(Cleanup{kind=CK_PENDING cid=id bind_vid=NO sid=NO in_trust=sc.in_trust})
  r
-safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, transient bool=false, storage_proj bool=false) bool uses alloc mem io:
+safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, transient bool=false,
+ storage_proj bool=false,caught bool=false) bool uses alloc mem io:
  r=_safety_expr(sc,id,st,dest,projected,transient,storage_proj)
+ if !caught&&id!=NO&&sc.fc.global_close&&drop_live.dest_discards(dest): err_global.invalidate(sc,st,id)
  if sc.fc.indirect_close && id!=NO && !st.diverged && sc.dl.pend_seen.has(id): safety_pointee.check_temp(sc,st,id)
  r
 _safety_expr(sc *SCtx, id uint, st *State, dest byte, projected, transient, storage_proj bool) bool uses alloc mem io:
@@ -141,7 +143,7 @@ _safety_expr(sc *SCtx, id uint, st *State, dest byte, projected, transient, stor
  elif k == EK_UNARY: _=safety_expr(sc, eb, st, drop_live.DEST_READ)
  elif k == EK_TRY:
   if dest in drop_live.DEST_READ,drop_live.DEST_PLACE: _ = check_opt_try_place(sc, id, false)
-  esc = safety_expr(sc, ea, st, drop_live.dest_nested(dest))
+  esc = safety_expr(sc, ea, st, drop_live.dest_nested(dest), caught=true)
   if drop_live.try_can_exit(sm, id, ea): drop_live.on_try_exit(sc, st)
  elif k == EK_DEREF:
   if !projected && dest!=drop_live.DEST_PLACE: drop_projection.plan_deref(sc,id)
@@ -202,7 +204,7 @@ _safety_expr(sc *SCtx, id uint, st *State, dest byte, projected, transient, stor
  elif k == EK_CATCH:
   ety = sm.einfo[id].ty; prev_av = sc.arm_view_ty; sc.arm_view_ty = NO
   id_d = if view_coerce.is_borrowed_view(sm, ea, ety): drop_live.DEST_READ else: drop_live.dest_nested(dest)
-  ie = safety_expr(sc, ea, st, id_d)
+  ie = safety_expr(sc, ea, st, id_d, caught=true)
   ie = safety_projection.stored_escape(sc, ea, ety, ie, st)
   bst = safety_defer.state_take_clone(sc, st); ae = false
   if !ret_pos && ety != NO && sm.is_slice_like(sm.unwrap_opts(ety)): sc.arm_view_ty = ety

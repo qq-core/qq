@@ -281,8 +281,10 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
             }
         };
         // Each compilation has one root, module 0. Its selected tests form the C dispatch table.
-        mir.tests.retain(|(name, fid)| checked.fns[fid.0 as usize].module == 0
-            && (filter.is_empty() || name.contains(filter)));
+        mir.tests.retain(|(name, fid)| {
+            let source = mir.fns[fid.0 as usize].source;
+            checked.fns[source.0 as usize].module == 0 && (filter.is_empty() || name.contains(filter))
+        });
         drop(checked);
         if mir.tests.is_empty() {
             continue;

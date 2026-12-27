@@ -373,6 +373,12 @@ pkg begin(fc *FnCtx,f FnInfo):
 
 pkg finish(fc *FnCtx,fid uint) bool uses alloc mem io:
  sm=fc.sm; f=sm.fns[fid]
+ if f.is_test||fid==sm.main_fn:
+  for i..fc.raised_types.len:
+   t=fc.raised_types[i].ty
+   if t==NO||t==T_ERR: continue
+   cf=drop_plan.lookup_close_fn(fc,t,f.file,f.line,f.col)
+   if cf!=NO: tuple_chk.apply_close(fc,cf,f.file,f.line,f.col,false)
  if fc.raised.len>1: pool.sort_strs(&fc.raised)
  if f.has_err_exp:
   if _missing(fc,fid): fc.need_rep=true

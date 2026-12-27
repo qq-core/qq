@@ -181,6 +181,7 @@ impl Checker<'_> {
         if !ret_pos && ety != NO_TY && self.types.is_slice_like(self.types.unwrap_opts(ety)) { sc.arm_view_ty = ety; }
         for (ai, a) in arms.iter().enumerate() {
             let mut as_ = base_st.clone();
+            if !a.is_payload { self.invalidate_discard(arena, (id, Some(ai)), sum, sc, &mut as_); }
             if let Some(b) = &a.bind {
                 sc.scopes.push(FxMap::default()); let vid = sc.def_var((id.0 | 0x4000_0000, ai as u32), b);
                 let ty = if a.is_payload {

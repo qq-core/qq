@@ -6,14 +6,16 @@ pkg const CONSUMED=1 as byte
 pkg const FORWARD=2 as byte
 
 pkg struct Sites:
- calls,handlers,failures Vec<uint>
+ calls,handlers,failures,optional Vec<uint>
+ test_start uint
  flow Vec<byte>
- invalid bool
+ invalid,scan_global bool
 
 pkg Sites.close() uses alloc:
  calls.close()
  handlers.close()
  failures.close()
+ optional.close()
  flow.close()
 
 _has(sm const *Sema,start,n uint) bool:
@@ -42,7 +44,7 @@ _schema(sm const *Sema) bool:
  for fid..sm.fns.len:
   f=sm.fns[fid]
   if !typed_fn(sm,f): continue
-  if fid==sm.main_fn||f.is_test||f.cap_n!=0: return false
+  if f.cap_n!=0: return false
   if !f.fallible||f.par_n+reserved(sm,f)>f.nlocals: return false
  true
 
@@ -50,6 +52,7 @@ _value(st Stmt) uint:
  if st.kind==SK_FAIL: st.a elif st.kind==SK_GUARD&&st.b==GK_FAIL: st.c else: NO
 
 pkg Sites.statement(sm const *Sema,fid,sid uint) uses alloc:
+ if scan_global: return
  st=sm.ctx.stmts[sid]
  value=_value(st)
  if value==NO: return
@@ -65,6 +68,10 @@ pkg source(sm const *Sema,id uint) uint:
 pkg Sites.expression(sm const *Sema,fid,id uint) uses alloc:
  ex=sm.ctx.exprs[id]
  info=sm.einfo[id]
+ if scan_global:
+  if _has(sm,info.err_s,info.err_n): calls.push(id)
+  return
+ if ex.kind==EK_TRY&&info.rk==RK_OPT_TRY&&fid!=NO&&fid>=test_start: optional.push(id)
  if info.rk in RK_CLOSURE,RK_FNVAL:
   if info.r1<sm.fns.len&&typed_fn(sm,sm.fns[info.r1]): invalid=true
  if ex.kind==EK_CALL:
@@ -108,7 +115,8 @@ _prepare_payloads(sm *Sema) bool uses alloc mem:
  if sm.library_mode||!_schema(sm): return false
  use empty=reach.Reach{}
  use todo=vec.new<uint>()
- use sites=Sites{flow=vec.zeros<byte>(sm.einfo.len)}
+ first=err_entry.adapt(sm)
+ use sites=Sites{flow=vec.zeros<byte>(sm.einfo.len) test_start=first}
  // Visit globals first. They have no caller frame for a typed result.
  for i..sm.globals.len+sm.fns.len:
   sites.calls.clear()
@@ -125,5 +133,6 @@ _prepare_payloads(sm *Sema) bool uses alloc mem:
   reach.walk_fn(&w,fid)
   if sites.invalid: return false
   err_lower.body(sm,fid,&sites)
+ for id in sites.optional: err_entry.optional(sm,id)
  for fid..sm.fns.len: if typed_fn(sm,sm.fns[fid]): err_lower.signature(sm,fid)
  true

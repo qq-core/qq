@@ -90,6 +90,7 @@ pkg safety_if(sc *SCtx, id uint, st *State, dest byte) bool uses alloc mem io:
 
 pkg catch_arm(sc *SCtx, id, ai uint, st *State, dest byte) bool uses alloc mem io:
  sm = sc.sm; ca = sm.ctx.carms[ai]; cm = sc.cleanups.len
+ if !ca.is_payload&&sc.fc.global_close: err_global.invalidate(sc,st,id,ai)
  if ca.bind.len > 0 && ai < sm.carm_var.len && sm.carm_var[ai] != NO:
   vid = sm.carm_var[ai]; ex = sm.ctx.exprs[id]; ii = sm.einfo[ex.a]
   ty = if ca.is_payload && ca.tag_n > 0 {

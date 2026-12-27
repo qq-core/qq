@@ -1,9 +1,9 @@
 //! A direct call receives one typed destination per distinct error payload.
 use crate::ast::{ExprId, StmtId};
 use crate::check::{Checked, implicit::{Arm, Binding}};
-use crate::mir::lower::{Lowerer, Val, VarLoc};
-use crate::mir::{Inst, Local, MBinOp, MirFn};
-use crate::types::{FnId, TyId, hash_err_tag};
+use crate::mir::lower::{LowerCtx, Lowerer, RodataPool, Val, VarLoc};
+use crate::mir::{Inst, Local, MBinOp, MirFn, Term};
+use crate::types::{ErrSet, FnId, TyId, hash_err_tag};
 
 pub(super) const UNSUPPORTED: &str = "typed error payloads are not yet supported in codegen/run";
 
@@ -30,24 +30,19 @@ pub(super) fn check_runtime_types(c: &Checked) -> Result<bool, String> {
         };
         return Err(issue.into());
     }
-    if !payloads { return Ok(false); }
-    // The loader invokes tests and library exports without implicit arguments.
-    if c.library_mode || c.fns.iter().any(|f| f.is_test && f.errs.has_payloads()) {
-        return Err(UNSUPPORTED.into());
-    }
-    Ok(true)
+    if payloads && c.library_mode { return Err(UNSUPPORTED.into()); }
+    Ok(payloads)
 }
 
-pub(super) fn check_targets(c: &Checked, fns: &[MirFn], main: Option<FnId>, init: Option<FnId>) -> Result<(), String> {
+fn check_targets(c: &Checked, fns: &[MirFn]) -> Result<(), String> {
     // Synthesized calls (including implicit cleanup) and indirect calls lack a payload slot.
-    let typed = |id: FnId| c.fns[id.0 as usize].errs.has_payloads();
-    if main.is_some_and(typed) { return Err(UNSUPPORTED.into()); }
+    let typed = |id: FnId| c.fns.get(id.0 as usize).is_some_and(|f| f.errs.has_payloads());
     for caller in fns {
         for inst in caller.blocks.iter().flat_map(|b| &b.insts) {
             match inst {
                 Inst::FnAddr(_, id) if typed(*id) => return Err(UNSUPPORTED.into()),
                 Inst::Call { func, args, err, .. } if typed(*func)
-                    && (init == Some(caller.id) || err.is_none() || args.len() != fns[func.0 as usize].params.len()) => {
+                    && (err.is_none() || args.len() != fns[func.0 as usize].params.len()) => {
                     return Err(UNSUPPORTED.into());
                 }
                 _ => {}
@@ -57,17 +52,64 @@ pub(super) fn check_targets(c: &Checked, fns: &[MirFn], main: Option<FnId>, init
     Ok(())
 }
 
+// The host has no payload parameters. Source calls continue to use the ordinary
+// function id, while main and test drivers invoke these parameterless wrappers.
+pub(super) fn entries(
+    ctx: &LowerCtx<'_>, fns: &mut Vec<MirFn>, rodata: &mut RodataPool, mut main: Option<FnId>,
+    tests: &mut [(String, FnId)], payloads: bool,
+) -> Result<Option<FnId>, String> {
+    if !payloads { return Ok(main); }
+    check_targets(ctx.c, fns)?;
+    for id in main.iter_mut().chain(tests.iter_mut().map(|(_, id)| id)) {
+        let sig = &ctx.c.fns[id.0 as usize];
+        if !sig.errs.has_payloads() { continue; }
+        // Preserve the loader's source diagnostic for an invalid main signature.
+        let has_value = sig.ret != ctx.c.types.void;
+        if !sig.params.is_empty() || has_value && !ctx.c.types.is_int(sig.ret) { continue; }
+        let mut l = Lowerer::new(ctx, sig, &[], rodata, Default::default());
+        let mut args = Vec::new();
+        let payload = l.payload_slots(None, sig.errs.payload_types(), &mut args, ErrorFlow::Ignore);
+        let (tag, val) = (l.new_local(), has_value.then(|| l.new_local()));
+        l.emit(Inst::Call { dst: val, err: Some(tag), func: *id, args });
+        l.drop_payloads(&sig.errs, &CallError { tag, payload }, &[]);
+        l.terminate(Term::Return { val, err: Some(tag) });
+        let mut entry = l.finish_fn(format!("__qq_entry_{}", id.0), has_value)?;
+        entry.id = FnId(fns.len() as u32);
+        *id = entry.id;
+        fns.push(entry);
+    }
+    Ok(main)
+}
+
 impl Lowerer<'_> {
+    // A defer or postcondition is emitted at each exit but the stack estimate
+    // counts each source site once. Reuse only its offset. A branch needs
+    // its own address instruction, and nested handlers keep distinct slots.
+    fn payload_loc(&mut self, site: Option<ExprId>, arm: Option<(usize, &str)>, ty: TyId) -> VarLoc {
+        let Some(id) = site else { return VarLoc::Slot(self.alloc_slot_ty(ty), ty) };
+        let key = (id, arm.map(|(index, _)| index), ty);
+        let loc = if let Some(&off) = self.payload_scratch.get(&key) {
+            VarLoc::Slot(off, ty)
+        } else {
+            let needs_slot = arm.is_none_or(|(_, name)| self.addr_taken.contains(name));
+            let loc = self.alloc_var_loc(ty, needs_slot);
+            if let VarLoc::Slot(off, _) = loc { self.payload_scratch.insert(key, off); }
+            loc
+        };
+        if let Some((_, name)) = arm { self.scopes.last_mut().unwrap().insert(name.to_owned(), loc); }
+        loc
+    }
+
     pub(super) fn payload_slots(
-        &mut self, types: Vec<TyId>, args: &mut Vec<Local>, flow: ErrorFlow,
+        &mut self, site: Option<ExprId>, types: Vec<TyId>, args: &mut Vec<Local>, flow: ErrorFlow,
     ) -> Vec<(TyId, Local)> {
         let mut slots = Vec::with_capacity(types.len());
         for ty in types {
             let addr = if flow == ErrorFlow::Forward && let Some(dst) = address(&self.payload_dst, ty) {
                 dst
             } else {
-                let off = self.alloc_slot_ty(ty);
-                self.stack_addr(off)
+                let loc = self.payload_loc(site, None, ty);
+                self.var_addr(loc)
             };
             slots.push((ty, addr));
             args.push(addr);
@@ -88,7 +130,7 @@ impl Lowerer<'_> {
 
     pub(super) fn bind_payload(&mut self, key: Arm, name: &str, ty: Option<TyId>, error: &CallError) {
         if let Some(ty) = ty && let Some(src) = address(&error.payload, ty) {
-            let loc = self.bind_var_shadow(name, ty);
+            let loc = self.payload_loc(Some(key.0), Some((key.1, name)), ty);
             let value = self.read_addr(src, ty);
             self.write_var(loc, value, ty);
             self.bind_drop(Binding::Catch(key), loc);
@@ -110,7 +152,10 @@ impl Lowerer<'_> {
     // Tags of the same type share a slot. Only the active tag initialized it.
     pub(super) fn discard_payload(&mut self, id: ExprId, error: &CallError, tags: &[String]) {
         if error.payload.is_empty() { return; }
-        let Some(set) = self.c.expr_err.get(&id) else { return };
+        if let Some(set) = self.c.expr_err.get(&id) { self.drop_payloads(set, error, tags); }
+    }
+
+    fn drop_payloads(&mut self, set: &ErrSet, error: &CallError, tags: &[String]) {
         for &(ty, addr) in &error.payload {
             let Some(method) = self.c.drops.call(ty) else { continue };
             let owns = |t: &String| set.payload(t) == Some(ty);

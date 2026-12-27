@@ -1,0 +1,84 @@
+/// The host consumes a tag, while source calls pass typed destinations.
+import ast.*
+import tys.*
+
+// A normal catch performs cleanup after all defers in the called body.
+// Re-raise the same tag for the existing program and test drivers.
+_wrapper(sm *Sema,f FnInfo,target uint) FnInfo uses alloc:
+ ctx=sm.ctx
+ cal=sm.add_typed_expr(Expr{kind=EK_IDENT s=sm.fns[target].name file=f.file line=f.line col=f.col},
+  ExprInfo{ty=f.ret rk=RK_FN r1=target iface_impl=NO})
+ call=typed.call(sm,cal,ctx.cargs.len,f.ret)
+ sm.einfo[call].fallible=true
+ sm.einfo[call].err_s=f.err_s
+ sm.einfo[call].err_n=f.err_n
+ // The host prints the tag name and takes no destinations of its own.
+ first=ctx.carms.len
+ tags=sm.strs.len
+ for i..f.err_n:
+  tag=sm.strs[f.err_s+i]
+  sm.strs.push(tag)
+  exit=_fail(sm,tag,f.file,f.line,f.col)
+  arm=CatchArm{tag_s=ctx.strs.len tag_n=1 b_s=ctx.ids.len b_n=1}
+  ctx.strs.push(tag)
+  ctx.ids.push(exit)
+  ctx.carms.push(arm)
+  sm.carm_var.push(NO)
+  sm.carm_es.push(0)
+  sm.carm_en.push(0)
+ // A synthetic handler has no source line. A test reports the failing statement in its body.
+ handlers=Expr{kind=EK_CATCH a=call b=first c=f.err_n file=f.file}
+ value=sm.add_typed_expr(handlers,ExprInfo{ty=f.ret iface_impl=NO r4=if f.ret==T_VOID: 1 else: 0})
+ sid=typed.expr_stmt(sm,value)
+ ctx.ids.push(sid)
+ FnInfo{module=f.module file=f.file line=f.line col=f.col recv=NO name=f.name ret=f.ret
+  err_s=tags err_n=f.err_n fallible=true is_test=f.is_test is_priv=true ret_lid=NO body_s=ctx.ids.len-1 body_n=1
+  decl_eff=f.decl_eff inf_eff=f.inf_eff}
+
+_fail(sm *Sema,tag str,fi,ln,col uint) uint uses alloc:
+ st=mk_s(SK_FAIL,fi,ln,col)
+ st.s=tag
+ st.a=NO
+ typed.stmt(sm,st,StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO})
+
+// Once the test body becomes a helper, make its optional exit explicit.
+pkg optional(sm *Sema,id uint) uses alloc:
+ ex=sm.ctx.exprs[id]
+ fail_id=_fail(sm,"none",ex.file,ex.line,ex.col)
+ sm.ctx.ids.push(fail_id)
+ rhs=Expr{kind=EK_TRUST a=sm.ctx.ids.len-1 b=1 file=ex.file line=ex.line col=ex.col}
+ fallback=sm.add_typed_expr(rhs,ExprInfo{ty=T_VOID iface_impl=NO})
+ sm.ctx.exprs[id].kind=EK_COALESCE
+ sm.ctx.exprs[id].b=fallback
+ sm.einfo[id].rk=RK_NONE
+
+pkg adapt(sm *Sema) uint uses alloc mem:
+ if sm.main_fn!=NO&&!sm.library_mode:
+  fid=sm.main_fn
+  f=sm.fns[fid]
+  if f.par_n==0&&err_runtime.typed_fn(sm,f):
+   wrapper=_wrapper(sm,f,fid)
+   sm.main_fn=sm.fns.len
+   sm.fns.push(wrapper)
+ // Keep test IDs in declaration order, including files mixing both ABIs.
+ first=sm.fns.len
+ use moved=vec.new<uint>()
+ for fid..first:
+  f=sm.fns[fid]
+  if !f.is_test||!err_runtime.typed_fn(sm,f): continue
+  helper=f
+  helper.name=pool.join_u(&sm.ctx.sp,"$test",fid)
+  helper.is_test=false
+  helper.is_priv=true
+  impl=sm.fns.len
+  sm.fns.push(helper)
+  wrapper=_wrapper(sm,f,impl)
+  sm.fns[fid]=wrapper
+  drop_live.move_frame(sm,fid,impl)
+  moved.grow_fill(first,NO)
+  moved[fid]=impl
+ if moved.len!=0:
+  for i..sm.drops.pend_drops.len:
+   fid=sm.drops.pend_drops[i].fid
+   if fid<first&&moved[fid]!=NO: sm.drops.pend_drops[i].fid=moved[fid]
+ first
