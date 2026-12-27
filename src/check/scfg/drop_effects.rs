@@ -17,8 +17,12 @@ fn local(cfg: &Scfg, id: u32, params: usize) -> Option<usize> {
 
 fn site(o: ScfgOp) -> Span { Span { file: FileId(o.span.file), start: o.span.start, end: o.span.end } }
 
-// Parameter positions must survive filtering and reordering of live owners.
-pub(in crate::check) type Cleanup = (Owner, Option<usize>);
+// Preserve the binding position or temporary producer across close resolution.
+pub(in crate::check) struct Cleanup {
+    pub owner: Owner,
+    pub param: Option<usize>,
+    pub producer: Option<ExprId>,
+}
 
 pub(in crate::check) fn collect(c: &Checked, sm: &SourceMap, facts: &Facts, start: usize, fallible: &[bool], errors: &FxMap<ExprId, ErrSet>) -> Vec<Cleanup> {
     if !facts.flags.iter().any(|flags| flags & OWN != 0) { return Vec::new(); }
@@ -347,10 +351,13 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
                     Event::Cleanup(id, root) => {
                         if root.map_or(base != 0, |_| live & mask(root) == 0) { continue; }
                         let index = seen.entry(id).or_insert_with(|| {
-                            out.push((Owner::new(f.id, c.program.arena.get_expr(id).1, c.ty_of(id)), None));
+                            out.push(Cleanup {
+                                owner: Owner::new(f.id, c.program.arena.get_expr(id).1, c.ty_of(id)),
+                                param: None, producer: root.is_none().then_some(id),
+                            });
                             out.len() - 1
                         });
-                        out[*index].0.trusted &= trust != 0;
+                        out[*index].owner.trusted &= trust != 0;
                         continue;
                     }
                 };
@@ -398,7 +405,7 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
             let i = base + pending.trailing_zeros() as usize;
             let mut owner = owners[i].unwrap();
             if exits & (1 << (i - base)) != 0 { owner.trusted &= scope[i]; }
-            out.push((owner, (i < n).then_some(i)));
+            out.push(Cleanup { owner, param: (i < n).then_some(i), producer: None });
             pending &= pending - 1;
         }
     }

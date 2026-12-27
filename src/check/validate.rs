@@ -1,6 +1,6 @@
 //! Initialization, const storage and local-frame checks independent of borrow analysis.
 use super::{collect::Checker, fx::NO_TY, safety_util::{has_nonnull_default, indirect_target, target_first},
-    validate_const::ConstCtx, validate_facts::ValidationFacts, *};
+    validate_const::ConstCtx, validate_facts::ValidationFacts, validate_frame::ScopedFrame, *};
 
 pub(super) const RETURN: u8 = 1;
 const BREAK: u8 = 2;
@@ -11,6 +11,7 @@ pub(super) struct ValidationCtx<'a> {
     pub facts: &'a ValidationFacts,
     pub ret: TyId,
     pub frame: u64,
+    pub scoped: Option<&'a mut ScopedFrame>,
     pub dead: bool,
     frame_only: bool,
     loop_tail: bool,
@@ -29,20 +30,29 @@ impl Checker<'_> {
                 }
             }
             if let Some(id) = init {
-                let mut vc = ValidationCtx { policy: ConstCtx { global: Some(gi), ..ConstCtx::default() }, facts, ret: self.types.void, frame: 0, dead: false, exits: 0, frame_only: false, loop_tail: false };
+                let mut vc = ValidationCtx {
+                    policy: ConstCtx { global: Some(gi), ..ConstCtx::default() },
+                    facts, ret: self.types.void, frame: 0, scoped: None, dead: false,
+                    exits: 0, frame_only: false, loop_tail: false,
+                };
                 self.validation_expr(arena, id, &mut vc, None);
             }
         }
     }
 
     pub(super) fn validate_body(&mut self, arena: &Arena, fid: FnId, body: &[StmtId], facts: &ValidationFacts) -> u64 {
+        self.validate_body_with_frame(arena, fid, body, facts, None)
+    }
+
+    pub(super) fn validate_body_with_frame(&mut self, arena: &Arena, fid: FnId, body: &[StmtId], facts: &ValidationFacts,
+                                           scoped: Option<&mut ScopedFrame>) -> u64 {
         if self.erased.generated.contains(&fid) || self.drops.helpers.contains_key(&fid) { return 0; }
         let f = &self.fns[fid.0 as usize];
         let mut vc = ValidationCtx {
             policy: ConstCtx { caller: Some(fid),
                 fn_has_mem: (if f.is_test { f.inferred_effects } else { f.declared_effects }).0 & Effects::MEM.0 != 0,
                 ..ConstCtx::default() },
-            facts, ret: f.ret, frame: 0, dead: false, exits: 0, frame_only: false, loop_tail: false,
+            facts, ret: f.ret, frame: 0, scoped, dead: false, exits: 0, frame_only: false, loop_tail: false,
         };
         if f.recv.is_some() || f.recv_enum.is_some() { vc.policy.bind("self", false); }
         for (name, _, _) in &f.params { vc.policy.bind(name, false); }

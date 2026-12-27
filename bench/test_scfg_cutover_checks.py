@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Paired behavioral checks for standalone initialization, const and frame validation.
 
-Both compiler paths are required. This suite uses default check mode and makes
-no claim about SCFG-only execution or complete safety-matrix coverage.
+Both compiler paths are required. All cases use default check mode. Comparison
+frame cases also require matching diagnostics from SCFG-only checks.
 """
 from __future__ import annotations
 
@@ -18,14 +18,25 @@ import tempfile
 if __package__:
     from .cases import Case, build_cases
     from .query_session import session
+    from .safety_cfg_cutover import GateError, check_expectation, invoke
     from .safety_matrix import eval_check
 else:
     from cases import Case, build_cases
     from query_session import session
+    from safety_cfg_cutover import GateError, check_expectation, invoke
     from safety_matrix import eval_check
 
 ROOT = Path(__file__).resolve().parents[1]
 DIAGNOSTIC = re.compile(r"^(.*\.qq):(\d+):(\d+): (error|warning)\[(E\d{3})\]: (.*)$", re.MULTILINE)
+
+
+COMPARISON_FRAMES = (
+    "array_projection_compare_",
+    "validation_frame_saved_left_",
+    "validation_frame_scoped_getter_comparison_",
+    "validation_frame_scoped_without_locals",
+    "validation_frame_two_owners_",
+)
 
 
 def diagnostics(output, directory):
@@ -53,6 +64,7 @@ def cases():
         "state_const_write_still_e114", "state_global_init_rejected",
         "e105_origin_nested_std_recv_method", "box_no_empty_e105",
         "c10_arr_over_1gib_err", "a3_c5_generic_pair_1gib_err", "a4_11_gen_fn_1gib_err",
+        "array_projection_compare_saved_left_frame", "array_projection_compare_at_frame_limit",
     }
     found = [case for case in build_cases() if case.name in names]
     missing = names - {case.name for case in found}
@@ -304,6 +316,23 @@ def cases():
     return result
 
 
+def comparison_cutover(binary, case, source, root, ordinary):
+    directory = source.parent
+    found = []
+    try:
+        rows, marker, status = invoke(binary, case, source.name, directory, root, ("--no-cache",), 30,
+                                      require_solver_work=True)
+        found = sorted((row["file"].removeprefix(str(directory) + os.sep), row["line"], row["col"],
+                        row["level"], row["code"], row["msg"]) for row in rows)
+        check_expectation(case, rows, status)
+        if found != ordinary:
+            raise GateError("SCFG-only diagnostics differ from default validation")
+    except GateError as error:
+        return dict(ok=False, diagnostics=found, detail=str(error))
+    return dict(ok=True, diagnostics=found, fns_checked=marker["fns_checked"],
+                legacy_safety_runs=marker["legacy_safety_runs"])
+
+
 def incremental_checks(binary, root):
     probes = (
         ("nonnull", "f(seed *uint):\n", " p *uint=seed\n _=p\n", " p *uint\n _=p\n", "E133"),
@@ -393,6 +422,11 @@ def main(argv=None):
                 except (OSError, subprocess.SubprocessError) as error:
                     row = dict(case=case.name, compiler=name, expected=case.expected,
                                ok=False, summary=type(error).__name__, detail=str(error), diagnostics=[])
+                if case.name.startswith(COMPARISON_FRAMES):
+                    check = comparison_cutover(binary, case, source, root, row["diagnostics"])
+                    row["cutover"] = check
+                    if not check["ok"]:
+                        print(f"FAIL SCFG-only {name} {case.name} {check['detail']}")
                 rows.append(row)
                 if not row["ok"]:
                     print(f"FAIL {name} {case.name} {row['summary']}")
@@ -405,14 +439,19 @@ def main(argv=None):
     mismatched = sum(not pair["diagnostics_equal"] for pair in pairs)
     incremental = incremental_checks(binaries[1][1], root) if not args.k else []
     incremental_failed = sum(not row["ok"] for row in incremental)
-    report = dict(ok=failed == 0 and mismatched == 0 and incremental_failed == 0,
+    cutover = [row["cutover"] for row in rows if "cutover" in row]
+    cutover_failed = sum(not check["ok"] for check in cutover)
+    report = dict(ok=failed == 0 and mismatched == 0 and incremental_failed == 0 and cutover_failed == 0,
                   mode="default-check", complete=not args.k,
+                  cutover_checks=len(cutover), cutover_failed=cutover_failed,
                   cases=len(selected), checks=len(rows), failed=failed,
                   parity_failures=mismatched, compilers={name: str(path) for name, path in binaries},
                   results=rows, pairs=pairs, incremental=incremental, incremental_failed=incremental_failed)
     if args.json_output:
         args.json_output.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Validator checks {len(rows) - failed}/{len(rows)} passed across {len(selected)} paired cases")
+    if cutover:
+        print(f"SCFG-only comparison frame checks {len(cutover) - cutover_failed}/{len(cutover)} passed")
     if incremental:
         print(f"Incremental validation {len(incremental) - incremental_failed}/{len(incremental)} passed")
     return int(not report["ok"])

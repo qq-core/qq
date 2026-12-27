@@ -59,7 +59,7 @@ impl Checker<'_> {
     }
 
     // A projected buffer needs the whole fresh record until its consumer finishes.
-    fn view_parts(&self, arena: &Arena, id: ExprId) -> (ExprId, ExprId) {
+    pub(super) fn view_parts(&self, arena: &Arena, id: ExprId) -> (ExprId, ExprId) {
         let source = self.slice_source(arena, id);
         (source, if source == id { source } else { self.field_root(arena, source) })
     }
@@ -76,6 +76,15 @@ impl Checker<'_> {
     }
 
     pub(super) fn plan_cmp_views(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, id: ExprId, lhs: ExprId, rhs: ExprId) {
+        if sc.auto.caller.is_none() { return; }
+        if !self.expr_res.contains_key(&id) {
+            for right in [false, true] {
+                if let Some(temp) = self.comparison_temp(arena, id, right, sum) {
+                    self.drop_scoped_temp(arena, sc, temp.owner, super::implicit::Temp::Pending, temp.saved_left);
+                }
+            }
+            return;
+        }
         let bytes = self.is_str_cmp(self.expr_ty[lhs.0 as usize], self.expr_ty[rhs.0 as usize]);
         for (ai, arg) in [lhs, rhs].into_iter().enumerate() {
             let _ = self.plan_arg_view(arena, sc, sum, id, ai, arg);
@@ -263,11 +272,7 @@ impl Checker<'_> {
     /// Keep the temporary owner of an implicit view or explicit slice until dispatch.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_owner_view(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, call: ExprId, ai: usize, (source, arg): (ExprId, ExprId), pt: TyId, writable: bool) {
-        if sc.auto.caller.is_none() || !(writable || self.owner_view(source, pt)) || !sum.is_owning_expr(&self.types, &self.expr_ty, arg) { return; }
-        let ty = self.expr_ty[arg.0 as usize];
-        if !self.fresh_base(arena, arg, ty != NO_TY && self.vec_buf_elem(ty).is_some(), sum) && !self.fresh_buf_method(sum, arg) {
-            return;
-        }
+        if sc.auto.caller.is_none() || !self.fresh_owner_view(arena, (source, arg), pt, writable, sum) { return; }
         match self.expr_res.get(&call) {
             Some(&ExprRes::Fn(f) | &ExprRes::MethodCall { func: f, .. }) => {
                 let slot = 1 + self.call_arg_order.get(&call).and_then(|ord| ord.get(ai)).copied().unwrap_or(ai);

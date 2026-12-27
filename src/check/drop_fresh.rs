@@ -1,13 +1,38 @@
 //! Prove that a temporary owns fresh inline or allocated storage.
 use super::{collect::Checker, fx::NO_TY, safety_sum::SafetySummaries, *};
 
+pub(super) trait FreshOwnerFacts {
+    fn is_owning_ty(&self, types: &TypeArena, ty: TyId) -> bool;
+    fn is_move_ty(&self, types: &TypeArena, ty: TyId) -> bool;
+    fn return_flow(&self, fid: FnId) -> u64;
+
+    fn is_owning_expr(&self, types: &TypeArena, expr_ty: &[TyId], id: ExprId) -> bool {
+        let ty = expr_ty[id.0 as usize];
+        ty != NO_TY && self.is_owning_ty(types, ty)
+    }
+}
+
+impl FreshOwnerFacts for SafetySummaries {
+    fn is_owning_ty(&self, types: &TypeArena, ty: TyId) -> bool {
+        SafetySummaries::is_owning_ty(self, types, ty)
+    }
+
+    fn is_move_ty(&self, types: &TypeArena, ty: TyId) -> bool {
+        SafetySummaries::is_move_ty(self, types, ty)
+    }
+
+    fn return_flow(&self, fid: FnId) -> u64 {
+        self.fn_ret_borrows[fid.0 as usize] | self.fn_ret_arena[fid.0 as usize]
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn independent_scalar(&self, ty: TyId) -> bool {
         ty != NO_TY && matches!(self.types.get(self.types.unwrap_opts(ty)), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
     }
 
     // A numeric record may itself own a handle. Only copy independent values.
-    pub(super) fn copy_record(&self, sum: &SafetySummaries, id: ExprId) -> bool {
+    pub(super) fn copy_record(&self, sum: &impl FreshOwnerFacts, id: ExprId) -> bool {
         let ty = self.expr_ty[id.0 as usize];
         ty != NO_TY && self.flat_fields(self.types.unwrap_opts(ty), false, false).is_some()
             && !sum.is_move_ty(&self.types, ty) && !sum.is_owning_ty(&self.types, ty)
@@ -52,7 +77,7 @@ impl Checker<'_> {
 
     // The caller takes the binding's cleanup along with the value. Only
     // direct returns can transfer the sole owning field of a parameter.
-    fn returns_owner(&self, arena: &Arena, f: FnId, id: ExprId, sum: &SafetySummaries) -> bool {
+    fn returns_owner(&self, arena: &Arena, f: FnId, id: ExprId, sum: &impl FreshOwnerFacts) -> bool {
         if !sum.is_owning_expr(&self.types, &self.expr_ty, id) { return false; }
         let source = self.return_field_base(arena, id, sum).unwrap_or(id);
         let Some(ExprRes::Local(n)) = self.expr_res.get(&source) else { return false };
@@ -61,7 +86,7 @@ impl Checker<'_> {
 
     // Building an aggregate consumes its owning locals. A pointer load
     // can copy a handle even when the borrow summary is empty.
-    fn fresh_constructor(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, depth: u8) -> bool {
+    fn fresh_constructor(&self, arena: &Arena, id: ExprId, sum: &impl FreshOwnerFacts, depth: u8) -> bool {
         if depth >= 8 { return false; }
         let mut value = self.expr_ty[id.0 as usize];
         if self.is_local_expr(id) && sum.is_owning_expr(&self.types, &self.expr_ty, id) { return true; }
@@ -150,7 +175,7 @@ impl Checker<'_> {
 
     // A safe owning-value producer with no trust/mem/state/extern and no aliasing inputs
     // whose same-type callees resolve to fresh constructors returns a fresh owner.
-    fn fresh_storage_fn(&self, f: FnId, sum: &SafetySummaries, seen: &mut Vec<FnId>) -> bool {
+    fn fresh_storage_fn(&self, f: FnId, sum: &impl FreshOwnerFacts, seen: &mut Vec<FnId>) -> bool {
         let fi = f.0 as usize;
         let sig = &self.fns[fi];
         let Some((sid, false, _)) = self.vec_buf_elem(sig.ret) else { return false };
@@ -162,7 +187,7 @@ impl Checker<'_> {
         {
             return false;
         }
-        let ret_flow = sum.fn_ret_borrows[fi] | sum.fn_ret_arena[fi];
+        let ret_flow = sum.return_flow(f);
         if (sig.recv.is_some() || sig.recv_enum.is_some()) && ret_flow & 1 != 0 { return false; }
         for (pi, &(_, pt, _)) in sig.params.iter().enumerate() {
             if pt == NO_TY || sum.is_owning_ty(&self.types, pt)
@@ -205,12 +230,12 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn fresh_base(&self, arena: &Arena, id: ExprId, storage: bool, sum: &SafetySummaries) -> bool {
+    pub(super) fn fresh_base(&self, arena: &Arena, id: ExprId, storage: bool, sum: &impl FreshOwnerFacts) -> bool {
         self.fresh_result(arena, id, storage, false, sum)
     }
 
     fn fresh_tail(&self, arena: &Arena, body: &[StmtId], storage: bool,
-                  length: bool, sum: &SafetySummaries) -> bool {
+                  length: bool, sum: &impl FreshOwnerFacts) -> bool {
         let Some((&last, prefix)) = body.split_last() else { return false };
         if self.stmts_diverge(arena, prefix) { return true; }
         match arena.get_stmt(last).0 {
@@ -228,7 +253,7 @@ impl Checker<'_> {
     }
 
     fn fresh_branches<'a>(&self, arena: &Arena, branches: impl IntoIterator<Item = &'a [StmtId]>,
-                      storage: bool, length: bool, sum: &SafetySummaries) -> bool {
+                      storage: bool, length: bool, sum: &impl FreshOwnerFacts) -> bool {
         branches.into_iter().all(|body| self.fresh_tail(arena, body, storage, length, sum))
     }
 
@@ -241,7 +266,7 @@ impl Checker<'_> {
         self.std_owned_transfer(&self.fns[fid.0 as usize], false)
     }
 
-    pub(super) fn fresh_result(&self, arena: &Arena, mut id: ExprId, storage: bool, length: bool, sum: &SafetySummaries) -> bool {
+    pub(super) fn fresh_result(&self, arena: &Arena, mut id: ExprId, storage: bool, length: bool, sum: &impl FreshOwnerFacts) -> bool {
         let value = self.expr_ty[id.0 as usize];
         loop {
             match arena.get_expr(id).0 {

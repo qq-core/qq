@@ -1,0 +1,35 @@
+/// Typed cleanup placement for temporary owners in byte comparisons.
+import ast.*;import tys.*
+import drop_fresh
+
+pkg struct Placement: owner uint,scoped bool
+
+pkg getter_receiver(sm *Sema,facts const *drop_fresh.Facts,arg uint) uint:
+ recv=drop_projection.argumentless_receiver(sm,arg)
+ if recv==NO||!drop_fresh.owns_expr(sm,facts,recv): return NO
+ fid=sm.einfo[sm.ctx.exprs[arg].a].r1
+ if sm.fns[fid].fallible||!drop_fresh.getter_allows_cleanup(facts,fid): return NO
+ recv
+
+pkg fresh_receiver(sm *Sema,facts const *drop_fresh.Facts,recv uint) bool uses alloc mem:
+ storage=safety_field.scalar_storage(sm,sm.einfo[recv].ty)
+ drop_fresh.fresh_base(sm,facts,recv,storage)||drop_fresh.fresh_buf_method(sm,facts,recv)
+
+pkg placement(sm *Sema,facts const *drop_fresh.Facts,cmp,side uint) ?Placement uses alloc mem:
+ ex=sm.ctx.exprs[cmp]
+ if ex.kind!=EK_BINARY||!(ex.a in BO_EQ,BO_NE): return none
+ arg=if side==0: ex.b else: ex.c
+ peer=if side==0: ex.c else: ex.b
+ if sm.ctx.exprs[arg].kind==EK_CALL&&sm.einfo[arg].ty==T_STR&&view_coerce.is_byte_cmp_ty(sm,sm.unwrap_opt(sm.einfo[peer].ty)):
+  recv=getter_receiver(sm,facts,arg)
+  if recv!=NO:
+   if fresh_receiver(sm,facts,recv): return Placement{owner=recv scoped=true}
+   root=drop_array.indexed_root(sm,recv)
+   if root!=NO&&drop_fresh.owns_expr(sm,facts,root)&&drop_fresh.fresh_base(sm,facts,root,false):
+    return Placement{owner=root scoped=!sm.einfo[cmp].fallible}
+ if !view_coerce.is_str_cmp(sm,sm.einfo[ex.b].ty,sm.einfo[ex.c].ty): return none
+ source,owner=view_coerce.view_parts(sm,arg)
+ if !view_coerce.is_owner_view(sm,sm.einfo[source].ty,T_STR)||!drop_fresh.owns_expr(sm,facts,owner): return none
+ storage=sm.vec_buf_elem(sm.einfo[owner].ty)!=NO
+ if !drop_fresh.fresh_base(sm,facts,owner,storage)&&!drop_fresh.fresh_buf_method(sm,facts,owner): return none
+ Placement{=owner scoped=true}

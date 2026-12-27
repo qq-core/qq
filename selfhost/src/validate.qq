@@ -1,13 +1,13 @@
 /// Initialization, const storage and local-frame checks independent of borrow analysis.
 import ast.*; import tys.*; import validate_const.*; import validate_facts.*
-import validate_expr; import validate_const_value; import safety_util; import safety_chk
+import validate_expr; import validate_frame; import validate_const_value; import safety_util; import safety_chk
 
 RETURN = 1
 BREAK = 2
 CONTINUE = 4
 
 struct Deferred: s,n,locals,earlier uint
-struct Ctx: policy ConstCtx, facts const *ValidationFacts, ret,frame,exits uint, dead,frame_only,loop_tail bool, defers Vec<Deferred>
+struct Ctx: policy ConstCtx, facts const *ValidationFacts, ret,frame,exits uint, dead,frame_only,loop_tail bool, defers Vec<Deferred>, temps ?*validate_frame.Collector
 Ctx.close() uses alloc { policy.close(); defers.close() }
 
 _ctx(facts const *ValidationFacts) Ctx uses alloc: Ctx{policy=validate_const.ctx_new() =facts ret=T_VOID}
@@ -22,11 +22,12 @@ check_globals(sm *Sema,facts const *ValidationFacts) uses alloc mem io:
     err_code(sm.ctx,"E105",g.file,g.line,g.col,sm.ctx.sp.take(&msg))
   else { use vc=_ctx(facts); vc.policy.global=gi; _=validate_expr.expr(sm,g.val,&vc) }
 
-check_fn(sm *Sema,facts const *ValidationFacts,fi uint) uint uses alloc mem io:
+check_fn(sm *Sema,facts const *ValidationFacts,fi uint,temps ?*validate_frame.Collector=none) uint uses alloc mem io:
  if sm.fns[fi].erased_helper || drop_plan.is_helper(sm,fi): return 0
  f const *FnInfo=&sm.fns[fi]
  first=f.body_s; count=f.body_n; ret=f.ret; eff=if f.is_test: f.inf_eff else: f.decl_eff
  use vc=_ctx(facts)
+ vc.temps=temps
  vc.policy.caller=fi; vc.policy.fn_has_mem=(eff&EFF_MEM)!=0; vc.ret=ret
  _=block(sm,first,count,&vc,ret,ret!=T_VOID)
  // Lowering emits the false edge of literal true loops. Count its storage only.
@@ -34,6 +35,9 @@ check_fn(sm *Sema,facts const *ValidationFacts,fi uint) uint uses alloc mem io:
   vc.policy.skip_checks=true; vc.frame_only=true; vc.frame=0; vc.exits=0
   _=block(sm,first,count,&vc)
  vc.frame
+
+comparison_frame(sm *Sema,vc *Ctx,id uint) uses alloc mem:
+ if temps=vc.temps: validate_frame.add_comparison(sm,temps,id)
 
 _nonnull(sm *Sema,kind,name str,ty,fi,ln,col uint) uses alloc mem io:
  msg=f"uninitialized {kind} '{name}' contains non-null pointer, interface, or fn pointer '{sm.fmt_ty(ty)}'"

@@ -1,0 +1,199 @@
+/// Typed facts used to recognize fresh cleanup owners.
+import ast.*;import tys.*
+import chk;import safety_state;import safety_sum;import scfg_ir;import scfg_sum_util
+
+pkg struct Facts:
+ head const []uint
+ edges const []chk.EffEdge
+ legacy ?const *safety_sum.SafetySum
+ scfg ?const *scfg_sum_util.ScfgSum
+
+pkg ordinary(sc *safety_state.SCtx) Facts:
+ Facts{head=sc.fc.eff_head[..] edges=sc.fc.eff_edges[..] legacy=sc.sum}
+
+pkg cutover(fc *chk.FnCtx,sum const *scfg_sum_util.ScfgSum) Facts:
+ Facts{head=fc.eff_head[..] edges=fc.eff_edges[..] scfg=sum}
+
+pkg owns_ty(sm *Sema,facts const *Facts,ty uint) bool:
+ if sum=facts.legacy: return sum.is_owning_ty(sm,ty)
+ scfg_ir.is_owns_ty(sm,ty)
+
+pkg is_move(sm *Sema,facts const *Facts,ty uint) bool:
+ if sum=facts.legacy: return sum.is_move_ty(sm,ty)
+ scfg_ir.is_move_ty(sm,ty)
+
+pkg owns_expr(sm *Sema,facts const *Facts,id uint) bool:
+ id<sm.einfo.len&&owns_ty(sm,facts,sm.einfo[id].ty)
+
+returns(facts const *Facts,fid uint) ?uint:
+ if sum=facts.legacy: return sum.ret_b[fid]|sum.ret_a[fid]
+ if sum=facts.scfg:
+  if sum.converged&&fid<sum.fns.len: return sum.fns[fid].ret_b|sum.fns[fid].ret_a
+ none
+
+pkg getter_allows_cleanup(facts const *Facts,fid uint) bool:
+ if sum=facts.legacy: return !sum.closes_slot(fid,0)&&!sum.stores_to_global(fid,0)
+ if sum=facts.scfg:
+  if sum.converged&&fid<sum.fns.len:
+   f=sum.fns[fid]
+   return ((f.close_p|f.glob_p)&1)==0&&!f.glob_all
+ false
+
+// A public standard builder returns its buffer by value, even across branches.
+_buf_result(sm *Sema,fid,ty uint,receiver uint=NO) bool:
+ if ty==NO||sm.tys[ty].kind!=K_STRUCT||sm.structs[sm.tys[ty].a].name!="Buf"||sm.vec_buf_elem(ty)!=T_U8: return false
+ f=&sm.fns[fid]
+ if f.ret!=ty||f.recv!=receiver||f.is_priv||!sm.ctx.mods[f.module].is_std: return false
+ start=f.par_s;n=f.par_n
+ for i..n:
+  p=sm.fparams[start+i].ty
+  if p!=T_STR&&!drop_snapshot.independent_scalar(sm,p): return false
+ true
+
+// Fresh numeric storage may use only a read-only formatter.
+pkg fresh_buf_method(sm *Sema,facts const *Facts,id uint) bool:
+ call=sm.ctx.exprs[id]
+ if call.kind!=EK_CALL||call.ival!=0: return false
+ ci=sm.einfo[call.a]
+ if ci.rk!=RK_METHOD||ci.r2!=0: return false
+ ty=sm.einfo[sm.ctx.exprs[call.a].a].ty
+ if ty==NO||sm.tys[ty].kind!=K_STRUCT: return false
+ sid=sm.tys[ty].a;fid=ci.r1;f=&sm.fns[fid]
+ if f.par_n!=0||f.fallible||f.has_trust||f.has_arena_trust: return false
+ if ((f.decl_eff|f.inf_eff)&EFF_ENF)!=EFF_ALLOC||f.module!=sm.structs[sid].module: return false
+ if !_buf_result(sm,fid,sm.einfo[id].ty,sid)||!safety_field.numeric_element(sm,ty,true): return false
+ if sum=facts.legacy:
+  if sum.is_move_ty(sm,ty)||sum.has_ar[sid]!=0: return false
+  return safety_index.slot_readonly(sum,fid,0)&&((sum.arena_mut[fid]|sum.backing_mut[fid])&1)==0
+ false
+
+// A direct getter transfers an owning parameter or its sole owning field.
+_returns_owner(sm *Sema,facts const *Facts,fid,id uint) bool uses alloc mem:
+ if id==NO||!owns_expr(sm,facts,id): return false
+ base=drop_plan.return_field_base(sm,facts,id)
+ ei=sm.einfo[if base==NO: id else: base]
+ ei.rk==RK_LOCAL&&ei.r1<sm.fns[fid].par_n
+
+// Aggregate construction consumes owners, while pointer loads may copy handles.
+_fresh_constructor(sm *Sema,facts const *Facts,id uint,depth uint=0) bool uses alloc mem:
+ if depth>=8: return false
+ ex=sm.ctx.exprs[id];value=sm.einfo[id].ty
+ if sm.einfo[id].rk==RK_LOCAL&&owns_ty(sm,facts,value): return true
+ while value!=NO&&sm.tys[value].kind==K_ARRAY: value=sm.tys[value].a
+ if ex.kind==EK_ARRAY:
+  if sm.tys[sm.einfo[id].ty].kind!=K_ARRAY: return false
+  for i..ex.b {if !_fresh_constructor(sm,facts,sm.ctx.ids[ex.a+i],depth+1): return false}
+  return true
+ if ex.kind==EK_STRUCT:
+  for i..ex.c {if !_fresh_constructor(sm,facts,sm.ctx.lfields[ex.b+i].val,depth+1): return false}
+  return true
+ if ex.kind==EK_CALL:
+  ci=sm.einfo[ex.a];ty=sm.einfo[id].ty
+  if ci.rk!=RK_FN||sm.fns[ci.r1].recv!=NO||!safety_field.simple_call(sm,id): return false
+  if drop_snapshot.independent_scalar(sm,value)||drop_snapshot.copy_record_with(sm,facts,id)||owned.is_closure(sm,value): return true
+  if safety_field.scalar_storage(sm,ty)&&(_buf_result(sm,ci.r1,ty)||safety_field.fresh_storage(sm,ci.r1,ty)): return true
+  gv=safety_util.getter_result(sm,ci.r1)
+  return gv!=NO&&(_returns_owner(sm,facts,ci.r1,gv)||(owns_ty(sm,facts,value)&&_fresh_constructor(sm,facts,gv,depth+1)))
+ if ex.kind==EK_NONE: return true
+ if ex.kind==EK_STR: return sm.einfo[id].ty==T_STR
+ if ex.kind==EK_FSTR:
+  for i..ex.c {if fstr.expr_may_exit(sm.ctx,sm.ctx.ids[ex.a+i]): return false}
+  return true
+ (drop_snapshot.independent_scalar(sm,value)||drop_snapshot.copy_record_with(sm,facts,id))&&!fstr.expr_may_exit(sm.ctx,id)
+
+// Only scalar field writes can intervene between construction and return.
+_local_constructor(sm *Sema,fid uint) uint:
+ f=sm.fns[fid];ctx=sm.ctx
+ if f.body_n<3||f.req_n!=0||f.ens_n!=0: return NO
+ end=f.body_s+f.body_n-1;last=ctx.stmts[ctx.ids[end]]
+ if !(last.kind in SK_EXPR,SK_RETURN)||last.a==NO: return NO
+ init=safety_util.local_init(sm,ctx.ids[f.body_s],last.a)
+ if init==NO: return NO
+ for i in f.body_s+1..end:
+  s=ctx.stmts[ctx.ids[i]]
+  if s.kind==SK_ASSIGN:
+   if !reserve.scalar_leaf(sm,s.c): return NO
+  elif s.kind!=SK_INCDEC: return NO
+  place=ctx.exprs[s.a]
+  if place.kind!=EK_FIELD||!drop_snapshot.independent_scalar(sm,sm.einfo[s.a].ty): return NO
+  base=sm.einfo[place.a]
+  if base.rk!=RK_LOCAL||base.r1!=sm.einfo[last.a].r1: return NO
+ init
+
+// Fresh storage producers use standard constructors and non-owning inputs.
+_fresh_storage_fn(sm *Sema,facts const *Facts,fid uint,seen *Vec<uint>) bool uses alloc:
+ f=sm.fns[fid]
+ if f.ret==NO||sm.is_ptr(f.ret)||sm.vec_buf_elem(f.ret)==NO: return false
+ if _buf_result(sm,fid,f.ret)||safety_field.storage_constructor(sm,f.ret,fid): return true
+ if seen.len>=16||safety_util.has_u(seen,fid): return false
+ if f.has_trust||f.has_arena_trust||f.calls_extern||((f.decl_eff|f.inf_eff) & (EFF_MEM|EFF_STATE))!=0: return false
+ rf=0
+ if mask=returns(facts,fid): rf=mask
+ else: return false
+ if f.recv!=NO&&(rf & 1)!=0: return false
+ for pi..f.par_n:
+  pt=sm.fparams[f.par_s+pi].ty
+  if pt==NO||owns_ty(sm,facts,pt)||(sm.tys[pt].kind in K_FNPTR,K_CLOSURE,K_IFACE): return false
+  if safety_util.contains_mut_ptr0(sm,pt)&&(pi>=63||(rf & (1 <<(pi+1)))!=0): return false
+ seen.push(fid);found=false
+ if fid < facts.head.len:
+  edge=facts.head[fid]
+  while edge!=NO:
+   e=facts.edges[edge];edge=e.next
+   if e.by_type: continue
+   if sm.fns[e.callee].ret==f.ret:
+    if !_fresh_storage_fn(sm,facts,e.callee,seen) {_=seen.pop();return false}
+    found=true
+ _=seen.pop();found
+_fresh_tail(sm *Sema,facts const *Facts,s,n uint,storage,length bool) bool uses alloc mem:
+ if n==0: return false
+ if safety_util.block_exits(sm,s,n-1): return true
+ ctx=sm.ctx;st=ctx.stmts[ctx.ids[s+n-1]]
+ if st.kind==SK_EXPR||st.kind==SK_RETURN: return st.a!=NO&&fresh_base(sm,facts,st.a,storage,length)
+ if st.kind in SK_FAIL,SK_BREAK,SK_CONT: return true
+ if st.kind==SK_IF: return _fresh_if(sm,facts,st.a,storage,length)
+ if st.kind==SK_MATCH: return _fresh_match(sm,facts,st.b,st.c,storage,length)
+ if st.kind==SK_TRUST: return _fresh_tail(sm,facts,st.a,st.b,storage,length)
+ false
+_fresh_if(sm *Sema,facts const *Facts,id uint,storage,length bool) bool uses alloc mem:
+ d=sm.ctx.ifs[id]
+ if !_fresh_tail(sm,facts,d.th_s,d.th_n,storage,length): return false
+ for i..d.el_n {e=sm.ctx.elifs[d.el_s+i];if !_fresh_tail(sm,facts,e.b_s,e.b_n,storage,length): return false}
+ _fresh_tail(sm,facts,d.eb_s,d.eb_n,storage,length)
+_fresh_match(sm *Sema,facts const *Facts,s,n uint,storage,length bool) bool uses alloc mem:
+ for i..n {a=sm.ctx.arms[s+i];if !_fresh_tail(sm,facts,a.b_s,a.b_n,storage,length): return false}
+ true
+
+_fresh_std_owner(sm *Sema,fi uint) bool uses alloc:
+ safety_flags.std_owned_transfer(sm,fi,false)
+pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=false) bool uses alloc mem:
+ id=base
+ while true:
+  kind=sm.ctx.exprs[id].kind;ea=sm.ctx.exprs[id].a;eb=sm.ctx.exprs[id].b;ec=sm.ctx.exprs[id].c
+  if kind==EK_TRY {id=ea;continue}
+  if kind==EK_CAST&&sm.einfo[id].ty==sm.einfo[eb].ty {id=eb;continue}
+  if kind==EK_FSTR: return true
+  // A move literal owns its captures. A by-value factory transfers them
+  // even when a try expression unwraps the callback.
+  if (kind in EK_STRUCT,EK_CALL,EK_IF,EK_MATCH,EK_TRUST,EK_CATCH,EK_COALESCE)&&owned.is_closure(sm,sm.einfo[base].ty): return true
+  if kind==EK_IF&&owns_ty(sm,facts,sm.einfo[base].ty): return _fresh_if(sm,facts,ea,storage,length)
+  if kind==EK_MATCH&&owns_ty(sm,facts,sm.einfo[base].ty): return _fresh_match(sm,facts,eb,ec,storage,length)
+  if kind in EK_STRUCT,EK_ARRAY: return length||_fresh_constructor(sm,facts,id)
+  if kind!=EK_CALL: return false
+  ck=sm.einfo[ea].rk;cr1=sm.einfo[ea].r1;cr2=sm.einfo[ea].r2
+  if ((ck==RK_METHOD&&cr2==0)||(ck==RK_FN&&sm.fns[cr1].recv==NO))&&_fresh_std_owner(sm,cr1): return true
+  if storage&&((ck==RK_METHOD&&cr2==0)||(ck==RK_FN&&sm.fns[cr1].recv==NO)):
+   use seen=vec.new<uint>()
+   if _fresh_storage_fn(sm,facts,cr1,&seen): return true
+  if ck!=RK_FN: return false
+  f=&sm.fns[cr1]
+  if f.recv!=NO: return false
+  n=f.body_n;start=f.body_s;fid=cr1
+  if storage&&(_buf_result(sm,fid,sm.einfo[base].ty)||safety_field.fresh_storage(sm,fid,sm.einfo[base].ty)): return true
+  v=safety_util.getter_result(sm,fid)
+  if v==NO&&n > 2: v=_local_constructor(sm,fid)
+  if v==NO&&n==2:
+   first=sm.ctx.stmts[sm.ctx.ids[start]];last=sm.ctx.stmts[sm.ctx.ids[start+1]]
+   if (last.kind in SK_EXPR,SK_RETURN)&&drop_snapshot.failure_guard(sm,first): v=last.a
+  return v!=NO&&(_fresh_constructor(sm,facts,v)||_returns_owner(sm,facts,fid,v))
+ false

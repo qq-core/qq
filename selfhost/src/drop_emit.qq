@@ -33,12 +33,15 @@ pkg bind_view(sm *Sema, fid, view, owner, cf uint) uint uses alloc mem:
 // A right-hand owner must be acquired after the left value, including its getter.
 pkg saved_left(sm const *Sema, p drop_plan.PendDrop) uint:
  if p.store: return NO
- e=sm.ctx.exprs[(p.scope as uint)-1]
+ saved_compare_left(sm,(p.scope as uint)-1,p.eid)
+
+pkg saved_compare_left(sm const *Sema,cmp,owner uint) uint:
+ e=sm.ctx.exprs[cmp]
  if e.kind!=EK_BINARY: return NO
  rhs=safety_alias.store_base(sm.ctx,e.c)
- if rhs==p.eid: return e.b
+ if rhs==owner: return e.b
  if sm.ctx.exprs[rhs].kind==EK_CALL && sm.einfo[sm.ctx.exprs[rhs].a].rk==RK_METHOD: rhs=sm.ctx.exprs[sm.ctx.exprs[rhs].a].a
- if rhs==p.eid || view_coerce.field_root(sm,rhs)==p.eid || drop_array.indexed_root(sm,rhs)==p.eid: return e.b
+ if rhs==owner || view_coerce.field_root(sm,rhs)==owner || drop_array.indexed_root(sm,rhs)==owner: return e.b
  NO
 
 // Both comparison operands are planned together, in evaluation order.

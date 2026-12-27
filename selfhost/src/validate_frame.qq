@@ -1,20 +1,42 @@
-/// Frame storage contributed by the executable cleanup plan.
-import ast.*; import tys.*
-import safety_util; import drop_projection
+/// Count local and hidden frame storage from the selected cleanup analysis.
+import ast.*;import tys.*
+import safety_util;import drop_fresh
 
 _size(sm *Sema,ty uint) uint:
- if ty==NO || ty==T_ERR: 0 else: sm.ty_size(ty)
+ if ty==NO||ty==T_ERR: 0 else: sm.ty_size(ty)
+
+_add_hidden(sm *Sema,total,owner,left uint) uint:
+ size=safety_util.sat_add_sz(total,_size(sm,owner))
+ if left==NO: size else: safety_util.sat_add_sz(size,_size(sm,sm.einfo[left].ty))
 
 // A single completed function owns the newly committed range.
 finish(sm *Sema,fi,first,locals uint) uses alloc mem io:
  total=locals
  for i in first..sm.drops.pend_drops.len:
   p=sm.drops.pend_drops[i]
-  if p.scope==0: continue
-  total=safety_util.sat_add_sz(total,_size(sm,p.ty))
-  left=drop_emit.saved_left(sm,p)
-  if left!=NO: total=safety_util.sat_add_sz(total,_size(sm,sm.einfo[left].ty))
+  if p.scope!=0: total=_add_hidden(sm,total,p.ty,drop_emit.saved_left(sm,p))
+ finish_total(sm,fi,total)
+
+pkg finish_total(sm *Sema,fi,total uint) uses alloc mem io:
  if total>safety_util.MAX_TY_BYTES:
   f=sm.fns[fi]
   msg=f"function '{safety_util.fn_disp(sm,f)}' local stack size exceeds 1 GiB"
   err_code(sm.ctx,"E117",f.file,f.line,f.col,sm.ctx.sp.take(&msg))
+
+pkg struct Collector: facts const *drop_fresh.Facts,remaining map.U64Map,bytes_used uint
+Collector.close() uses alloc: remaining.close()
+
+pkg for_producers(facts const *drop_fresh.Facts,producers const []drop_plan.PendDrop) Collector uses alloc:
+ c=Collector{=facts remaining=map.u64_new()}
+ for p in producers: c.remaining.set(p.eid,0)
+ c
+
+pkg add_comparison(sm *Sema,c *Collector,id uint) uses alloc mem:
+ if c.remaining.len==0: return
+ for side..2:
+  if p=drop_compare.placement(sm,c.facts,id,side):
+   if p.scoped&&c.remaining.remove(p.owner):
+    c.bytes_used=_add_hidden(sm,c.bytes_used,sm.einfo[p.owner].ty,drop_emit.saved_compare_left(sm,id,p.owner))
+
+pkg finish_collected(sm *Sema,fi,locals uint,c const *Collector) uses alloc mem io:
+ finish_total(sm,fi,safety_util.sat_add_sz(locals,c.bytes_used))

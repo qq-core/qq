@@ -51,6 +51,14 @@ impl Checker<'_> {
             Expr::Field { base, .. } | Expr::Unary { inner: base, .. } | Expr::AddrOf(base)
             | Expr::Deref(base) | Expr::GenericRef { base, .. } => self.validation_expr(arena, *base, vc, None),
             Expr::Binary { lhs, rhs, op } => {
+                if matches!(op, BinOp::Eq | BinOp::Ne) && !vc.dead
+                    && let Some(frame) = vc.scoped.as_deref_mut() && !frame.producers.is_empty() {
+                    for right in [false, true] {
+                        if let Some(temp) = self.comparison_temp(arena, id, right, vc.facts) {
+                            frame.note(temp.owner, temp.saved_left, &self.expr_ty);
+                        }
+                    }
+                }
                 let live = self.validation_expr(arena, *lhs, vc, None);
                 let rhs_live = self.validation_operand(arena, *rhs, vc, None, live);
                 live && (matches!(op, BinOp::LogAnd | BinOp::LogOr) || rhs_live)

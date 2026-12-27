@@ -117,7 +117,7 @@ impl Checker<'_> {
             let fid = self.fn_bodies[bi].0;
             let locals = self.validate_body(arena, fid, &body, &facts);
             self.safety_block(arena, &body, &sum, &mut sc, &mut st, if ret == self.types.void { Dest::Statement } else { Dest::Return });
-            self.validate_frame(fid, locals);
+            self.validate_frame(fid, locals, super::validate_frame::FrameSource::Ordinary);
             self.fn_bodies[bi].4 = body;
         }
         !self.globals.is_empty() && self.drops.implicit.owners.iter()

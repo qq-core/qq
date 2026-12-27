@@ -88,7 +88,7 @@ impl Checker<'_> {
 
     // The same transfer disarms the callee's binding and proves that
     // a scalar projection in the caller owns the returned temporary.
-    pub(super) fn return_field_base(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries) -> Option<ExprId> {
+    pub(super) fn return_field_base(&self, arena: &Arena, id: ExprId, sum: &impl super::drop_fresh::FreshOwnerFacts) -> Option<ExprId> {
         let Expr::Field { base, .. } = *arena.get_expr(id).0 else { return None };
         let &ExprRes::FieldAccess(s, field) = self.expr_res.get(&id)? else { return None };
         (self.is_local_expr(base) && self.is_ty(base, |t| matches!(*t, Ty::Struct(_)))

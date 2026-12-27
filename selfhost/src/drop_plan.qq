@@ -323,20 +323,21 @@ invalid_close(sm *Sema, fid uint) str uses alloc mem:
  ""
 
 // The caller and callee agree on which structural field can move on return.
-pkg return_field_base(sc *safety_state.SCtx,id uint) uint uses alloc mem:
- sm=sc.sm; field=sm.einfo[id]
+pkg return_field_base(sm *Sema,facts const *drop_fresh.Facts,id uint) uint uses alloc mem:
+ field=sm.einfo[id]
  if field.rk!=RK_FIELD || field.r3!=0: return NO
  base=sm.ctx.exprs[id].a; b=sm.einfo[base]
  if b.rk!=RK_LOCAL || b.ty==NO || sm.tys[b.ty].kind!=K_STRUCT: return NO
  if explicit_close(sm,b.ty) || safety_flags.is_uninit_struct(sm,field.r1): return NO
  s=sm.structs[field.r1]
  for i..s.f_n:
-  if i!=field.r2 && sc.sum.is_move_ty(sm,sm.sfields[s.f_s+i].ty): return NO
+  if i!=field.r2 && drop_fresh.is_move(sm,facts,sm.sfields[s.f_s+i].ty): return NO
  base
 
 // Disarm the by-value parameter's cleanup when the field value is read.
 pkg return_source(sc *safety_state.SCtx, st *safety_state.State, id uint) uint uses alloc mem:
- base=return_field_base(sc,id)
+ facts=drop_fresh.ordinary(sc)
+ base=return_field_base(sc.sm,&facts,id)
  if base==NO: return id
  v=sc.sm.einfo[base].r1
  if v>=sc.is_param.len || sc.is_param[v]==0: return id

@@ -49,6 +49,7 @@ _expr(sm *Sema,id,k uint,vc *validate.Ctx,target uint,storing,inferred bool) boo
  if k==EK_CAST: return expr(sm,ex.b,vc,sm.einfo[id].ty,storing)
  if k==EK_BINARY:
   lhs=ex.b; rhs=ex.c; op=ex.a
+  if !vc.dead && (op in BO_EQ,BO_NE): validate.comparison_frame(sm,vc,id)
   live=expr(sm,lhs,vc)
   rhs_live=operand(sm,rhs,vc,NO,false,live)
   return live && ((op in BO_LOR,BO_LAND)||rhs_live)

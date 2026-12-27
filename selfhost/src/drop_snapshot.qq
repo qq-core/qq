@@ -19,11 +19,14 @@ pkg independent_scalar(sm *Sema, ty uint) bool:
  t == T_BOOL || sm.is_int(t) || sm.is_float(t)
 
 // A numeric record may itself own a handle. Only copy independent values.
-pkg copy_record(sc *safety_state.SCtx, id uint) bool:
- sm=sc.sm
+pkg copy_record(sc *safety_state.SCtx,id uint) bool:
+ facts=drop_fresh.ordinary(sc)
+ copy_record_with(sc.sm,&facts,id)
+
+pkg copy_record_with(sm *Sema,facts const *drop_fresh.Facts,id uint) bool:
  ty=sm.einfo[id].ty
  if ty==NO: return false
- safety_field.flat_fields(sm,sm.unwrap_opts(ty),false,false)!=none && !sc.sum.is_move_ty(sm,ty) && !sc.sum.is_owning_ty(sm,ty)
+ safety_field.flat_fields(sm,sm.unwrap_opts(ty),false,false)!=none && !drop_fresh.is_move(sm,facts,ty) && !drop_fresh.owns_ty(sm,facts,ty)
 
 // A method borrows the field. Its owner stays live until dispatch completes.
 pkg receiver_root(sc *safety_state.SCtx, fid, recv uint) uint uses alloc mem:

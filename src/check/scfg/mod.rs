@@ -112,7 +112,7 @@ impl Facts {
 
     fn non_owning_receiver(&self, sid: crate::types::StructId) -> bool { self.non_owning_receivers[sid.0 as usize] }
     pub(super) fn moves(&self, ty: TyId) -> bool { ty != super::fx::NO_TY && self.flags[ty.0 as usize] & MOVE != 0 }
-    fn owns(&self, ty: TyId) -> bool { self.flags[ty.0 as usize] & OWN != 0 }
+    pub(super) fn owns(&self, ty: TyId) -> bool { self.flags[ty.0 as usize] & OWN != 0 }
     fn send(&self, ty: TyId) -> bool { self.flags[ty.0 as usize] & SEND != 0 }
     fn escape(&self, ty: TyId) -> bool { ty != super::fx::NO_TY && self.flags[ty.0 as usize] & ESCAPE != 0 }
 }

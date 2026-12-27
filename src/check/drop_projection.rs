@@ -1,6 +1,7 @@
 //! Cleanup after reading or borrowing a freshly constructed owner.
 mod addrof;
 mod array;
+pub(super) mod compare;
 mod forward;
 
 use super::{collect::Checker, fx::NO_TY, implicit::Temp, safety_state::{Dest, SCtx, State}, safety_sum::SafetySummaries, *};
@@ -191,13 +192,8 @@ impl Checker<'_> {
 
     // A view may borrow a temporary until a synchronous consumer finishes.
     pub(super) fn plan_arg_view(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, call: ExprId, ai: usize, arg: ExprId) -> Option<ExprId> {
-        if self.expr_ty[arg.0 as usize] != self.types.str_
-            || !matches!(arena.get_expr(arg).0, Expr::Call { args, .. } if args.is_empty()) { return None; }
-        let &ExprRes::MethodCall { func, recv } = self.expr_res.get(&arg)? else { return None };
-        if sc.auto.caller.is_none() || self.fns[func.0 as usize].fallible
-            || !sum.is_owning_expr(&self.types, &self.expr_ty, recv)
-            || sum.closes_slot(func, 0) || sum.stores_to_global(func, 0) { return None; }
-        let fresh = self.fresh_base(arena, recv, self.scalar_storage(recv), sum) || self.fresh_buf_method(sum, recv);
+        sc.auto.caller?;
+        let (recv, fresh) = self.argument_view_receiver(arena, arg, sum)?;
         if !fresh && (matches!(arena.get_expr(call).0, Expr::FStr(_)) || self.indexed_array_root(arena, recv).is_none()) { return None; }
         match self.expr_res.get(&call) {
             Some(&ExprRes::Fn(f) | &ExprRes::MethodCall { func: f, .. }) => {

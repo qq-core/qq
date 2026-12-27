@@ -1,13 +1,38 @@
 //! Adapter from interprocedural summaries to standalone validation facts.
-use super::{collect::Checker, safety_sum::SafetySummaries, scfg::{Facts, summary::Summary}, validate_const::{ConstFacts, ConstFnFacts}, *};
+use super::{collect::Checker, drop_fresh::FreshOwnerFacts, drop_projection::compare::ComparisonFacts,
+    validate_frame::{FrameSource, ScopedFrame}, safety_sum::SafetySummaries, scfg::{Facts, summary::Summary}, validate_const::{ConstFacts, ConstFnFacts}, *};
 
 pub(super) struct ValidationFacts {
     pub constants: ConstFacts,
     pub move_types: Vec<bool>,
+    comparison: Option<CutoverComparisonFacts>,
+}
+
+struct CutoverComparisonFacts {
+    owning: Vec<bool>,
+    receiver_closes_or_stores_global: Vec<bool>,
 }
 
 impl ValidationFacts {
     pub fn is_move(&self, ty: TyId) -> bool { self.move_types.get(ty.0 as usize).copied().unwrap_or(false) }
+}
+
+impl FreshOwnerFacts for ValidationFacts {
+    fn is_owning_ty(&self, _types: &TypeArena, ty: TyId) -> bool {
+        self.comparison.as_ref().is_some_and(|f| f.owning.get(ty.0 as usize).copied().unwrap_or(false))
+    }
+
+    fn is_move_ty(&self, _types: &TypeArena, ty: TyId) -> bool { self.is_move(ty) }
+
+    fn return_flow(&self, fid: FnId) -> u64 {
+        self.constants.fns.get(fid.0 as usize).map_or(u64::MAX, |f| f.returns)
+    }
+}
+
+impl ComparisonFacts for ValidationFacts {
+    fn receiver_closes_or_stores_global(&self, fid: FnId) -> bool {
+        self.comparison.as_ref().is_none_or(|f| f.receiver_closes_or_stores_global.get(fid.0 as usize).copied().unwrap_or(true))
+    }
 }
 
 pub(super) fn from_legacy(checker: &Checker<'_>, sum: &SafetySummaries) -> ValidationFacts {
@@ -18,7 +43,7 @@ pub(super) fn from_legacy(checker: &Checker<'_>, sum: &SafetySummaries) -> Valid
         receiver_export: sum.fn_stores_arg[i].iter().skip(1).any(|row| row & 1 != 0),
     }).collect();
     let move_types = (0..checker.types.tys.len()).map(|i| sum.is_move_ty(&checker.types, TyId(i as u32))).collect();
-    ValidationFacts { constants: ConstFacts { fns }, move_types }
+    ValidationFacts { constants: ConstFacts { fns }, move_types, comparison: None }
 }
 
 pub(super) fn from_scfg(tys_len: usize, facts: &Facts, sum: &Summary) -> ValidationFacts {
@@ -35,7 +60,11 @@ pub(super) fn from_scfg(tys_len: usize, facts: &Facts, sum: &Summary) -> Validat
         }
     }
     let move_types = (0..tys_len).map(|i| facts.moves(TyId(i as u32))).collect();
-    ValidationFacts { constants: ConstFacts { fns }, move_types }
+    let comparison = Some(CutoverComparisonFacts {
+        owning: (0..tys_len).map(|i| facts.owns(TyId(i as u32))).collect(),
+        receiver_closes_or_stores_global: sum.fns.iter().map(|s| (s.close_p | s.glob_p) & 1 != 0).collect(),
+    });
+    ValidationFacts { constants: ConstFacts { fns }, move_types, comparison }
 }
 
 enum CutoverInputs {
@@ -109,14 +138,16 @@ impl Checker<'_> {
 
     pub(super) fn validate_cutover(&mut self, arena: &mut Arena, modules: &[Module], ctx: &mut fx::FnCtx) {
         let mut start = 0;
+        let mut frames = fx::FxMap::<FnId, ScopedFrame>::default();
         let vfacts = loop {
             let end = self.fn_bodies.len();
             let owners = match self.cutover_inputs(arena, modules, start) {
                 CutoverInputs::Ready(facts) => break facts,
                 CutoverInputs::Resolve(owners) => owners,
             };
-            for (mut owner, param) in owners {
+            for scfg::drop_effects::Cleanup { mut owner, param, producer } in owners {
                 owner.method = self.lookup_close_fn(arena, owner.ty, owner.span, true);
+                if owner.method.is_some() && let Some(id) = producer { frames.entry(owner.caller).or_default().producers.insert(id); }
                 let plan = &mut self.drops.implicit;
                 if let Some(i) = param { plan.by_site.insert(implicit::Binding::Param(owner.caller, i), plan.owners.len()); }
                 plan.owners.push(owner);
@@ -133,8 +164,10 @@ impl Checker<'_> {
             let fid = self.fn_bodies[bi].0;
             if self.erased.generated.contains(&fid) || self.drops.helpers.contains_key(&fid) { continue; }
             let body = std::mem::take(&mut self.fn_bodies[bi].4);
-            let locals = self.validate_body(arena, fid, &body, &vfacts);
-            self.validate_frame(fid, locals);
+            let mut scoped = frames.remove(&fid);
+            let locals = self.validate_body_with_frame(arena, fid, &body, &vfacts, scoped.as_mut());
+            let slots = scoped.as_ref().map_or(&[][..], |frame| frame.slots.as_slice());
+            self.validate_frame(fid, locals, FrameSource::Cutover(slots));
             self.fn_bodies[bi].4 = body;
         }
     }
