@@ -58,6 +58,7 @@ Each public module in `std/` has an API stability tier. These tiers describe API
 | `Evolving` | `log`, `math`, `math3d`, `math_f32`, `stats`, `testing` | Cross-backend tests and boundary values |
 | `Evolving` | `gfx`, `ui`, `web`, `webaudio`, `webaudio_abi`, `webgl`, `webgl_abi`, `webgl_const`, `window` | Headless rendering and [browser tests](bench/web_features.py) |
 | `Evolving` | `metal`, `window_macos` | Native resource lifetimes, window teardown and buffer growth limits |
+| `Evolving` | `html_cursor` | [Cursor tests](tests/qq/html_cursor.qq) cover resuming inside `title` and `textarea` |
 
 [`std/context`](std/context.qq) shares cancellation state across `Context.clone()` and worker threads. `with_cancel` adds a cancellation scope. A child observes cancellation of its parent. Cancelling the child leaves its parent and siblings alone. `wait_cancelled()` only waits for cancellation. Use `done()` or `err()` to include deadline expiry.
 
