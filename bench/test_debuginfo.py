@@ -361,6 +361,68 @@ def test_c11_and_native_debuginfo(qq: str, td: Path):
         assert g.returncode == 0 and f"{p}:1" in g.stdout and f"{p}:3" in g.stdout, g.stdout + g.stderr
 
 
+
+def test_elf_sdk_collision(qq: str, td: Path, target: str):
+    if not all(shutil.which(tool) for tool in ("addr2line", "nm")):
+        return
+    project = (td / "sdk-collision").resolve()
+    local = project / "std/fs.qq"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text('import std/fs as sdk\nmain() uses io:\n print_u(sdk.path_kind("std/fs.qq") as uint)\n')
+    sdk = (ROOT / "std/fs.qq").resolve()
+    exe = project / target
+    relative = None
+    for entry in ("std/fs.qq", local):
+        build = run([qq, "build", "-t", target, "--profile", "-o", exe, entry], cwd=project)
+        assert build.returncode == 0, build.stderr
+        data = exe.read_bytes()
+        if relative is not None:
+            assert data == relative, target
+        relative = data
+        symbols = run(["nm", "-n", exe], cwd=project)
+        assert symbols.returncode == 0, symbols.stderr
+        pcs = {row[2]: row[0] for line in symbols.stdout.splitlines() if len(row := line.split()) == 3}
+        found = run(["addr2line", "-e", exe, pcs["main"], pcs["std_fs.path_kind"]], cwd=project)
+        assert found.returncode == 0, found.stderr
+        paths = [project / line.rsplit(":", 1)[0] for line in found.stdout.splitlines()]
+        assert [path.resolve() for path in paths] == [local.resolve(), sdk], (target, entry, found.stdout)
+
+    if target == "x86_64-linux" and shutil.which("gdb"):
+        shown = run(["gdb", "-nx", "-batch", "-iex", "set auto-load off", exe,
+                     "-ex", f"set substitute-path std {sdk.parent}",
+                     "-ex", f"list *0x{pcs['main']}", "-ex", f"list *0x{pcs['std_fs.path_kind']}"], cwd=project)
+        assert shown.returncode == 0, shown
+        assert "import std/fs as sdk" in shown.stdout and "path_kind(path str)" in shown.stdout, shown
+
+
+def test_elf_relative_sdk(qq: str, td: Path, target: str):
+    if not all(shutil.which(tool) for tool in ("addr2line", "nm")):
+        return
+    project = (td / "sdk-relative").resolve()
+    local = project / "std/fs.qq"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_text("mark_local(n uint) uint: n+1\n")
+    entry = project / "main.qq"
+    entry.write_text('import "./std/fs" as local\nimport debug_sdk_bridge as bridge\n'
+                     'main() uint uses io: local.mark_local(args_len())+bridge.mark(args_len())\n')
+    build = project / "build"
+    sdk = build / "vendor/sdk"
+    sdk.mkdir(parents=True, exist_ok=True)
+    (sdk / "fs.qq").write_text("mark_sdk(n uint) uint: n+2\n")
+    (sdk / "debug_sdk_bridge.qq").write_text('import std/fs as sdk\nmark(n uint) uint: sdk.mark_sdk(n)\n')
+    exe = build / target
+    result = subprocess.run([qq, "build", "-t", target, "--profile", "-o", exe, entry], cwd=build,
+                            env=os.environ | {"QQ_STD": "vendor/sdk"}, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    symbols = run(["nm", "-n", exe], cwd=project)
+    assert symbols.returncode == 0, symbols.stderr
+    pcs = {row[2]: row[0] for line in symbols.stdout.splitlines() if len(row := line.split()) == 3}
+    found = run(["addr2line", "-e", exe, pcs["fs.mark_local"], pcs["std_fs.mark_sdk"]], cwd=project)
+    assert found.returncode == 0, found.stderr
+    paths = [project / line.rsplit(":", 1)[0] for line in found.stdout.splitlines()]
+    assert [path.resolve() for path in paths] == [local, sdk / "fs.qq"], (target, found.stdout)
+
+
 def test_elf_symtab(qq: str, td: Path, target: str):
     p = td / "sym.qq"
     p.write_text(
@@ -417,6 +479,8 @@ def main():
         print("PASS: C11 #line + native -g DWARF (.debug_info, gdb, deterministic)")
         for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
             test_elf_symtab(args.qq, td, target)
+            test_elf_sdk_collision(args.qq, td, target)
+            test_elf_relative_sdk(args.qq, td, target)
             print(f"PASS: {target} -g ELF64 function symbols and verified --debug parity")
 
 

@@ -24,53 +24,16 @@ pkg working_dir(ctx const *ast.Ctx) Buf uses io alloc:
    return cwd
  str.buf_new()
 
-_under(p,root str,win bool) ?str:
- if root.len<=1||p.len<=root.len||p[root.len]!='/'||(win&&root.len<=source_path.volume(root)+1): return none
- head=p[..root.len]
- if head==root||(win&&str.eq_ignore_ascii(head,root)): return p[root.len+1..]
- none
-
-_absolute(p str,win bool,sp *pool.Pool) str uses alloc mem:
- if win: source_path.logical(sp,p,true) else: p
-
-// Use the build directory when any user source is relative. An absolute tree
-// built from outside can use the entry directory when it covers every source.
-_root(ctx const *ast.Ctx,cwd str,sp *pool.Pool) str uses alloc mem:
- if ctx.files.len==0: return cwd
- p=ctx.files[0].path
- if !source_path.is_absolute(p): return cwd
- win=ctx.source_windows
- if _=_under(_absolute(p,win,sp),cwd,win): return cwd
- root=source_path.directory(sp,p,win)
- for f in ctx.files:
-  if f.sdk_name.len!=0: continue
-  if !source_path.is_absolute(f.path): return cwd
-  if _=_under(_absolute(f.path,win,sp),root,win): continue
-  return cwd
- root
-
-_file(sm const *tys.Sema,id uint,b *Buf,root str,sp *pool.Pool) uses alloc mem:
- f=&sm.ctx.files[id]
- if f.sdk_name.len!=0: trap_table.append_clean(b,f.sdk_name)
- elif source_path.is_absolute(f.path)||source_path.has_drive(f.path):
-  win=sm.ctx.source_windows
-  p=_absolute(f.path,win,sp)
-  if rel=_under(p,root,win) {trap_table.append_clean(b,rel);return}
-  if root.len>1&&source_path.is_absolute(p):
-   rel=pkg_paths.relative(sp,root,p)
-   if !source_path.is_absolute(rel) {trap_table.append_clean(b,rel);return}
-  trap_table.label(sm,id,b)
- else: trap_table.append_clean(b,f.path)
-
 // Diagnostic counters use the same file names as the sampled line program.
 pkg source_labels(sm const *tys.Sema,sp *pool.Pool) Vec<str> uses io alloc mem:
  use cwd=working_dir(sm.ctx)
- root=_root(sm.ctx,cwd.as_str(),sp)
+ use path_pool=pool.pool_new()
+ use names=dwarf_source_paths.labels(sm.ctx,cwd.as_str(),&path_pool)
  use text=str.buf_new()
- files=vec.with_cap<str>(sm.ctx.files.len)
- for id..sm.ctx.files.len:
+ files=vec.with_cap<str>(names.len)
+ for label in names:
   text.clear()
-  _file(sm,id,&text,root,sp)
+  trap_table.append_clean(&text,label)
   files.push(sp.dup(text.as_str()))
  files
 
@@ -145,13 +108,13 @@ _decl(rows const []Row,ids const []uint,off uint) Row:
  Row{}
 
 _unit(sm *tys.Sema,first,base,size uint,b,abbrev *Buf,rows const []Row,ids const []uint,
- vars *dap_dwarf.Vars,syms ?const *Vec<elf64.Sym>,root str,sp *pool.Pool) uses alloc mem:
+ vars *dap_dwarf.Vars,syms ?const *Vec<elf64.Sym>,labels const []str) uses alloc mem:
  have=if sv=syms: sv.len!=0 else: false
  _abbreviations(abbrev,have)
  vars.abbreviations(abbrev)
  put32(b,0);put16(b,4);put32(b,0);b.push_byte(8)
  b.push_byte(1)
- _file(sm,first,b,root,sp);b.push("\0.\0")
+ trap_table.append_clean(b,labels[first]);b.push("\0.\0")
  put32(b,0);put64(b,base);put32(b,size)
  vars.types(sm,b)
  if sv=syms:
@@ -169,7 +132,7 @@ pkg emit(sm *tys.Sema,rows const []Row,text_va,text_len uint,line,info,abbrev *B
  vars *dap_dwarf.Vars,syms ?const *Vec<elf64.Sym>,cwd str) uses alloc mem:
  use ids=vec.zeros<uint>(sm.ctx.files.len)
  use sp=pool.pool_new()
- root=_root(sm.ctx,cwd,&sp)
+ use labels=dwarf_source_paths.labels(sm.ctx,cwd,&sp)
  first=ast.NO
  n=0
  put32(line,0);put16(line,4);put32(line,0)
@@ -180,11 +143,11 @@ pkg emit(sm *tys.Sema,rows const []Row,text_va,text_len uint,line,info,abbrev *B
   if r.off>=text_len||r.file>=ids.len||r.line==0||ids[r.file]!=0: continue
   n++;ids[r.file]=n
   if first==ast.NO: first=r.file
-  _file(sm,r.file,line,root,&sp)
+  trap_table.append_clean(line,labels[r.file])
   line.push("\0\0\0\0") // name terminator, directory, timestamp, size
  if first==ast.NO {line.clear();return}
  line.push_byte(0)
  bytes.write_u32_le(line[..],6,line.len-10)
  _program(rows,ids[..],text_va,text_len,line)
  bytes.write_u32_le(line[..],0,line.len-4)
- _unit(sm,first,text_va,text_len,info,abbrev,rows,ids[..],vars,syms,root,&sp)
+ _unit(sm,first,text_va,text_len,info,abbrev,rows,ids[..],vars,syms,labels[..])

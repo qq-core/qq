@@ -1,0 +1,68 @@
+/// Select filesystem labels for the ELF compile unit and its line table.
+import ast: Ctx,File
+import pool: Pool
+
+_sdk(f const *File) bool: str.starts_with(f.sdk_name,"std/")
+
+_under(p,root str,win bool) ?str:
+ if root.len<=1||p.len<=root.len||p[root.len]!='/'||(win&&root.len<=source_path.volume(root)+1): return none
+ head=p[..root.len]
+ if head==root||(win&&str.eq_ignore_ascii(head,root)): return p[root.len+1..]
+ none
+
+_absolute(p str,win bool,sp *pool.Pool) str uses alloc mem:
+ if win: source_path.logical(sp,p,true) else: p
+
+// Use the build directory when any user source is relative. An absolute tree
+// built from outside can use the entry directory when it covers every source.
+_root(ctx const *ast.Ctx,cwd str,sp *pool.Pool) str uses alloc mem:
+ if ctx.files.len==0: return cwd
+ p=ctx.files[0].path
+ if !source_path.is_absolute(p): return cwd
+ win=ctx.source_windows
+ if _=_under(_absolute(p,win,sp),cwd,win): return cwd
+ root=source_path.directory(sp,p,win)
+ for f in ctx.files:
+  if _sdk(&f): continue
+  if !source_path.is_absolute(f.path): return cwd
+  if _=_under(_absolute(f.path,win,sp),root,win): continue
+  return cwd
+ root
+
+_file(ctx const *Ctx,id uint,root str,sp *Pool) str uses alloc mem:
+ f=&ctx.files[id]
+ if _sdk(f): return f.sdk_name
+ if !source_path.is_absolute(f.path)&&!source_path.has_drive(f.path): return f.path
+ win=ctx.source_windows
+ p=_absolute(f.path,win,sp)
+ if rel=_under(p,root,win): return rel
+ if root.len>1&&source_path.is_absolute(p):
+  rel=pkg_paths.relative(sp,root,p)
+  if !source_path.is_absolute(rel): return rel
+ leaf=source_path.trap_basename(f.path,win)
+ if id<ctx.mods.len&&ctx.mods[id].is_std: pool.join2(sp,"std/",leaf) else: leaf
+
+pkg labels(ctx const *Ctx,cwd str,sp *Pool) Vec<str> uses alloc mem:
+ root=_root(ctx,cwd,sp)
+ names=vec.with_cap<str>(ctx.files.len)
+ use local=map.str_new()
+ for id..ctx.files.len:
+  label=_file(ctx,id,root,sp)
+  names.push(label)
+  if _sdk(&ctx.files[id]): continue
+  key=str.strip_prefix(label,"./")
+  if str.starts_with(key,"std/"):
+   local.set(key,1)
+   // Keep the debugger's SDK prefix substitution away from project files.
+   if label==key: names[id]=pool.join2(sp,"./",key)
+ // Both spellings resolve to the same file when the debugger opens them.
+ if local.len!=0:
+  for id..ctx.files.len:
+   f=&ctx.files[id]
+   if !_sdk(f)||!local.has(names[id]): continue
+   path=f.path
+   // A relative SDK path was opened from cwd, even if user labels use another root.
+   if cwd!=root&&cwd.len!=0&&!source_path.is_absolute(path)&&!source_path.has_drive(path):
+    path=pkg_cache.join_raw(sp,cwd,path)
+   names[id]=path
+ names
