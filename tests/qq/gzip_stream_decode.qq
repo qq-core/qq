@@ -1,0 +1,78 @@
+/// Tests bounded member decoding and delivery to a streaming writer.
+
+import std/bytes
+import std/gzip
+import std/str
+struct _Source:data str,limit,pos uint,broken bool
+_Source.read(dst bytes) uint!read uses io:
+ if broken&&pos==data.len:fail read
+ n=limit;n min=dst.len
+ got=bytes.copy_slice(dst[..n],data[pos..]);pos+=got;got
+struct _Writer:data str.Buf,calls,fail_at uint
+_Writer.write_all(s str)!write uses alloc:
+ calls++
+ if calls==fail_at:
+  if s.len>0:data.push(s[..1])
+  fail write
+ data.push(s)
+_writer(fail_at uint=0) _Writer uses alloc:_Writer{data=str.buf_new() =fail_at}
+struct _Reject:
+_Reject.write_all(s str)!write {fail write}
+_status<R,W>(src *R,dst *W,limit uint) uint uses io alloc:
+ _=gzip.decompress_to(src,dst,limit) !badgzip:return 1 !bomb:return 2 !crc:return 3 !read:return 4 !write:return 5
+ 0
+_drain_fixture() (str.Buf,str.Buf) uses alloc:
+ archive=str.buf_from("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x00\xff\xff\x00\x00")
+ plain=str.repeat("a",32767);history=str.repeat("bcde",8192)
+ archive.push(plain);archive.push(history);archive.push("\x1b\xbd\xff\x1f\x00")
+ plain.push(history);plain.push(history.as_str()[..258])
+ bytes.push_u32_le(&archive,gzip.crc32_str(plain));bytes.push_u32_le(&archive,plain.len)
+ (archive,plain)
+test "gzip streaming decode writes concatenated members across short reads":
+ a=gzip.compress_str("a");empty=gzip.compress_str("");b=gzip.compress_str("\x00\xffb")
+ both=str.buf_from(a);both.push(empty);both.push(b)
+ src=_Source{data=both.as_str() limit=1};dst=_writer()
+ dst.data.push("prefix")
+ n,size=gzip.decompress_to(&src,&dst,4)?
+ assert(n==3&&size==4&&src.pos==both.len&&dst.calls==2&&dst.data=="prefixa\x00\xffb")
+test "gzip streaming decode retains full match history across output drains":
+ archive,plain=_drain_fixture()
+ src=_Source{data=archive.as_str() limit=127};dst=_writer()
+ n,size=gzip.decompress_to(&src,&dst,plain.len)?
+ assert(n==1&&size==65793&&dst.calls>=2&&dst.data.as_str()==plain.as_str())
+test "gzip streaming decode checks the final CRC and ISIZE before writing the tail":
+ archive,plain=_drain_fixture()
+ a=gzip.compress_str("ok");pair=str.buf_from(a);pair.push(archive)
+ pair[pair.len-8]^=1
+ src=_Source{data=pair.as_str() limit=251};crc_dst=_writer()
+ assert(_status(&src,&crc_dst,plain.len+2)==3)
+ n=crc_dst.data.len
+ assert(n>2&&n<plain.len+2&&crc_dst.data.as_str()[..2]=="ok")
+ assert(crc_dst.data.as_str()[2..]==plain.as_str()[..n-2])
+ pair[pair.len-8]^=1;pair[pair.len-4]^=1
+ src=_Source{data=pair.as_str() limit=251};size_dst=_writer()
+ assert(_status(&src,&size_dst,plain.len+2)==1&&size_dst.data.as_str()==crc_dst.data.as_str())
+test "gzip streaming decode shares one output budget and skips empty writes":
+ a=gzip.compress_str("a");empty=gzip.compress_str("");b=gzip.compress_str("two")
+ pair=str.buf_from(a);pair.push(empty);pair.push(b)
+ src=_Source{data=pair.as_str() limit=23};dst=_writer()
+ assert(_status(&src,&dst,3)==2&&dst.calls==1&&dst.data=="a")
+ reject _Reject
+ no_data=str.buf_from(empty);no_data.push(empty)
+ src=_Source{data=no_data.as_str() limit=3}
+ n,size=gzip.decompress_to(&src,&reject,0)?
+ assert(n==2&&size==0)
+ src=_Source{data=a.as_str() limit=3}
+ assert(_status(&src,&reject,0)==2)
+ src=_Source{data=a.as_str() limit=3}
+ assert(_status(&src,&reject,1)==5)
+ src=_Source{data="" limit=3}
+ assert(_status(&src,&reject,0)==1)
+test "gzip streaming decode stops on a partial write or a reader error":
+ archive,plain=_drain_fixture()
+ src=_Source{data=archive.as_str() limit=41};dst=_writer(1)
+ assert(_status(&src,&dst,plain.len)==5&&dst.calls==1&&dst.data=="a"&&src.pos<archive.len)
+ src=_Source{data=archive.as_str()[..65536] limit=41 broken=true};read_dst=_writer()
+ assert(_status(&src,&read_dst,plain.len)==4)
+ n=read_dst.data.len
+ assert(n>0&&n<plain.len&&read_dst.data.as_str()==plain.as_str()[..n])

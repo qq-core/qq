@@ -1,7 +1,8 @@
-/// Shared RFC 1952 framing and bounded stream verification for `std/gzip`.
+/// Shared RFC 1952 framing and bounded stream decoding for `std/gzip`.
 
 import std/bytes: crc32, read_u16_le, read_u32_le
 import std/gzip
+import std/gzip_tables as huff
 import std/mem
 import std/str
 import std/vec
@@ -59,7 +60,7 @@ pkg output(n,hint uint) str.Buf uses alloc:
 pkg end_limit(start,n uint) uint { end=start+n; if end<start: 0xffff_ffff_ffff_ffff else: end }
 
 // Reuse fixed tables across members. Each inflate starts a new output window.
-pkg decode(s str,out *str.Buf,max_out uint,lit,dst *gzip.HT) uint uses alloc:
+_decode(s str,out *str.Buf,max_out uint,lit,dst *gzip.HT) uint uses alloc:
  state gzip.Blocks; p=0
  if s.len==0: return BAD
  while p<s.len:
@@ -70,6 +71,14 @@ pkg decode(s str,out *str.Buf,max_out uint,lit,dst *gzip.HT) uint uses alloc:
   rc=gzip.inflate_chunk(s,&p,out,max_out,lit,dst,&state); if rc!=OK: return rc
   rc=_trailer(s,&p,crc32(out.as_str()[start..]),out.len-start); if rc!=OK: return rc
  OK
+
+pkg decode_into(s str,out *str.Buf,max_out uint,raw bool) uint uses alloc:
+ lf u32[huff.FSIZE]; lc uint[16]; ls half[288]; df u32[huff.DSIZE]; dc uint[16]; ds half[32]
+ lit=gzip.table(lf[..],lc[..],ls[..]); dst=gzip.table(df[..],dc[..],ds[..])
+ if !raw: return _decode(s,out,max_out,&lit,&dst)
+ state gzip.Blocks; p=0
+ rc=gzip.inflate_chunk(s,&p,out,max_out,&lit,&dst,&state)
+ if rc==OK&&p!=s.len: BAD else: rc
 
 struct _Input: pos,end uint, eof bool
 
@@ -84,7 +93,13 @@ _Input.refill<R>(src *R,data []byte)!read|badgzip uses io:
   if n==0 { eof=true; break }
   end+=n
 
-pkg verify<R>(src *R,max_out uint,lit,dst *gzip.HT) (uint,uint)!read|badgzip|bomb|crc uses io alloc:
+struct _Discard:
+_Discard.write_all(s str)!write {}
+
+// The mode type removes writes from verification, even when a real writer has zero size.
+_stream<R,W,M>(src *R,writer *W,max_out uint) (uint,uint)!read|write|badgzip|bomb|crc uses io alloc:
+ lf u32[huff.FSIZE]; lc uint[16]; ls half[288]; df u32[huff.DSIZE]; dc uint[16]; ds half[32]
+ lit=gzip.table(lf[..],lc[..],ls[..]); dst=gzip.table(df[..],dc[..],ds[..])
  use buf=vec.zeros<byte>(_HISTORY); use out=str.buf_with_cap(OUT_CAP+SLACK)
  input _Input
  state gzip.Blocks
@@ -101,21 +116,30 @@ pkg verify<R>(src *R,max_out uint,lit,dst *gzip.HT) (uint,uint)!read|badgzip|bom
    input.refill(src,buf[..])?
   start=total; sum word=0
   while true:
-   rc=gzip.inflate_chunk(buf[..input.end] as str,&input.pos,&out,max_out-total,lit,dst,&state,true,input.eof)
+   rc=gzip.inflate_chunk(buf[..input.end] as str,&input.pos,&out,max_out-total,&lit,&dst,&state,true,input.eof)
    if rc==OK: break
    if rc==BOMB: fail bomb
    if rc!=MORE: fail badgzip
    // Count discarded bytes exactly once. Keep a full window for overlapping matches.
    if out.len>=DRAIN:
     drop=out.len-_HISTORY
-    sum=crc32(out.as_str()[..drop],sum); total+=drop
+    chunk=out.as_str()[..drop]
+    sum=crc32(chunk,sum); total+=drop
+    if M.size!=0: writer.write_all(chunk)?
     mem.copy_within(out[..],0,drop,_HISTORY); out.truncate(_HISTORY)
    else: input.refill(src,buf[..])?
-  sum=crc32(out.as_str(),sum); total+=out.len; out.clear()
+  sum=crc32(out.as_str(),sum); total+=out.len
   if input.end-input.pos<8: input.refill(src,buf[..])?
   rc=_trailer(buf[..input.end] as str,&input.pos,sum,total-start)
   if rc==CRC: fail crc
   if rc!=OK: fail badgzip
-  members++
+  if M.size!=0&&out.len>0: writer.write_all(out.as_str())?
+  out.clear(); members++
  if members==0: fail badgzip
  (members,total)
+
+pkg verify<R>(src *R,max_out uint) (uint,uint)!read|badgzip|bomb|crc uses io alloc:
+ discard _Discard
+ _stream<R,_Discard,_Discard>(src,&discard,max_out) !write: fail badgzip
+
+pkg decompress_to<R,W>(src *R,writer *W,max_out uint) (uint,uint)!read|write|badgzip|bomb|crc uses io alloc: _stream<R,W,byte>(src,writer,max_out)?

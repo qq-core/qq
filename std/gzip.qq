@@ -31,6 +31,7 @@ BR._fill(need uint) bool { if bits<need: _refill(); bits>=need }
 BR._rewind_bytes() { nb=bits>>3; pos=if pos>=nb: pos-nb else: 0; buf=0; bits=0 }
 
 struct HT: fast []u32, cnt []uint, sym []half
+pkg table(fast []u32,cnt []uint,sym []half) HT: HT{=fast =cnt =sym}
 
 _huff_build(lens const []byte,allow_single,allow_empty bool,ht *HT,bits,kind uint) bool:
  fsize=1<<bits; nsym=lens.len; fast=ht.fast; cnt=ht.cnt; sym=ht.sym
@@ -308,17 +309,9 @@ pkg inflate_chunk(s str,pos_p *uint,out *str.Buf,max_out uint,lit,dst *HT,state 
  state.bits=br.bits&7; state.buf=br.buf&((1<<state.bits)-1); *pos_p=br.pos-(br.bits>>3)
  _MORE
 
-_decode_into(s str,out *str.Buf,max_out uint,raw bool) uint uses alloc:
- lf u32[huff.FSIZE]; lc uint[16]; ls half[288]; df u32[huff.DSIZE]; dc uint[16]; ds half[32]
- lit=HT{fast=lf[..] cnt=lc[..] sym=ls[..]}; dst=HT{fast=df[..] cnt=dc[..] sym=ds[..]}
- if !raw: return frame.decode(s,out,max_out,&lit,&dst)
- state Blocks; p=0
- rc=inflate_chunk(s,&p,out,max_out,&lit,&dst,&state)
- if rc==_OK&&p!=s.len: _EBAD else: rc
-
 /// Appends one raw DEFLATE stream to a separate buffer. Exceeding `max_out` new bytes fails with `bomb`. Any error restores the original contents.
 inflate_into(data const []byte,out *str.Buf,max_out uint)!baddeflate|bomb uses alloc:
- start=out.len; rc=_decode_into(data,out,frame.end_limit(start,max_out),true)
+ start=out.len; rc=frame.decode_into(data,out,frame.end_limit(start,max_out),true)
  if rc!=_OK:
   out.truncate(start)
   if rc==_EBOMB: fail bomb
@@ -336,14 +329,17 @@ inflate(data const []byte,max_out uint) str.Buf!baddeflate|bomb uses alloc: infl
 /// Verifies concatenated gzip members through EOF with bounded memory.
 /// Pass a reader such as `fs.File` with `read(bytes) uint!read` returning zero at EOF. Returns member count and total decoded bytes.
 /// Exceeding the combined decoded size `max_out` fails with `bomb`.
-verify<R>(reader *R,max_out uint) (uint,uint)!read|badgzip|bomb|crc uses io alloc:
- lf u32[huff.FSIZE]; lc uint[16]; ls half[288]; df u32[huff.DSIZE]; dc uint[16]; ds half[32]
- lit=HT{fast=lf[..] cnt=lc[..] sym=ls[..]}; dst=HT{fast=df[..] cnt=dc[..] sym=ds[..]}
- frame.verify(reader,max_out,&lit,&dst)?
+verify<R>(reader *R,max_out uint) (uint,uint)!read|badgzip|bomb|crc uses io alloc: frame.verify(reader,max_out)?
+
+/// Decompresses concatenated gzip members through EOF with bounded memory and returns the member count and decoded byte count.
+/// Use the same reader as `verify` and a writer with `write_all(str)!write`, such as `fs.File` or `fs.AtomicFile`.
+/// The cumulative decoded size may equal `max_out`. Exceeding it fails with `bomb`.
+/// Bytes already written are provisional and may remain on error. For atomic output, commit an `fs.AtomicFile` only after success.
+decompress_to<R,W>(reader *R,writer *W,max_out uint) (uint,uint)!read|write|badgzip|bomb|crc uses io alloc: frame.decompress_to(reader,writer,max_out)?
 
 /// Appends all gzip members to a separate buffer. `max_out` limits the total bytes added. Any error restores the original contents.
 decompress_into(data const []byte,out *str.Buf,max_out uint)!badgzip|bomb|crc uses alloc:
- start=out.len; rc=_decode_into(data,out,frame.end_limit(start,max_out),false)
+ start=out.len; rc=frame.decode_into(data,out,frame.end_limit(start,max_out),false)
  if rc!=_OK:
   out.truncate(start)
   if rc==_EBOMB: fail bomb
