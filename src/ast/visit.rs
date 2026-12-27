@@ -33,7 +33,7 @@ pub(crate) trait Visit<'a> {
     fn bind(&mut self, name: &'a str) { self.bind_typed(name, None); }
 
     fn bind_typed(&mut self, name: &'a str, _ty: Option<&'a TypeExpr>) {
-        if name != "_" { self.locals().push(name); }
+        self.locals().push(name);
     }
 
     fn maybe_ty(&mut self, t: &'a Option<TypeExpr>) {
@@ -70,7 +70,7 @@ pub(crate) trait Visit<'a> {
                 }
             }
             if let Some(Pattern::Variant { binds, .. }) = pats.first() {
-                for n in binds { self.bind(n); }
+                for n in binds { if n != "_" { self.bind(n); } }
             }
             self.block(&ar.body);
             self.locals().truncate(mark);
@@ -90,8 +90,9 @@ pub(crate) trait Visit<'a> {
             match self.arena().get_stmt(sid).0 {
                 Stmt::Assign { target, op, value } => {
                     self.expr(*value);
-                    if *op == AssignOp::Set && let Expr::Ident(n) = self.arena().get_expr(*target).0 { self.assign_typed(n, self.literal_type(*value)); }
-                    else { self.expr(*target); }
+                    if *op == AssignOp::Set && let Expr::Ident(n) = self.arena().get_expr(*target).0 {
+                        if n != "_" { self.assign_typed(n, self.literal_type(*value)); }
+                    } else { self.expr(*target); }
                 }
                 Stmt::DeclVar { name, value, ty } => {
                     if let Some(t) = ty { self.ty(t); }
@@ -102,6 +103,7 @@ pub(crate) trait Visit<'a> {
                 Stmt::Unpack { names, value, shadow } => {
                     self.expr(*value);
                     for n in names {
+                        if n == "_" { continue; }
                         if *shadow { self.bind(n); } else { self.unpack(n); }
                     }
                 }

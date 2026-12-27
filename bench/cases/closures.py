@@ -319,6 +319,24 @@ main() uses state:
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
     Case(
+        "closure_underscore_capture", "cap", "run", "pass",
+        """apply(f Fn() uint) uint: f()
+pair() (uint,uint): (5,6)
+read(_ uint) uint:
+ apply(|| {
+  n,_=pair()
+  _=99
+  n+apply(|| { _+1 })
+ })
+shadow(_ str) uint uses alloc:
+ pick OwnedFn(uint) uint=move |_| { _+1 }
+ plain OwnedFn() uint=move || { _=7; 2 }
+ pick(plain())
+main() uses alloc panic:
+ assert(read(3)==9 && shadow("unused")==3)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
         "call_const_capture", "temporal", "check", "err:E114",
         """struct W: cb Fn() void
 direct(cs const []Fn() void): cs[0]()
