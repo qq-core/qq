@@ -12,7 +12,7 @@ struct Cpu:
  inputs Vec<mir_entry.Argument>
  home uint[REGS]
  stack uint
- failed bool
+ failed,option bool
 
 Cpu.close() uses alloc {inputs.close();core.close()}
 Cpu.reg(i uint) uint: home[i]
@@ -47,6 +47,13 @@ Cpu.index_byte(dst,y uint) uses alloc: core.index_byte(dst,y)
 pkg Cpu.bind(p const *mir_alloc.Plan) bool:
  if inputs.len>MAX_LOCALS||inputs.len>p.steps.len||p.regs>REGS: return false
  home=[RDI,RSI,R10,R11,R8,R9,RBX,R12,R13,R14,R15]
+ // The hidden result pointer occupies the first integer argument
+ // register and stays live through the shared epilogue.
+ if option:
+  if p.regs>=REGS: return false
+  for j..REGS-1: home[j]=home[j+1]
+  home[REGS-1]=RDI
+  for j..inputs.len: inputs[j].slot++
  taken=0
  i=inputs.len
  while i!=0:
@@ -86,11 +93,17 @@ Cpu.argument(i,ty,dst uint) uint uses alloc:
  ABSENT
 
 Cpu.begin_body() {}
-Cpu.output(x uint) uses alloc: core.a.mov_rr(RAX,x)
+Cpu.output(x uint) uses alloc:
+ if option: core.a.store(RDI,0,x,8)
+ else: core.a.mov_rr(RAX,x)
 Cpu.status(code uint): if code!=DONE: failed=true
 
 Cpu.finish(regs uint) bool uses alloc:
  if failed: return false
+ if option:
+  core.a.mov_ri64(RAX,0)
+  core.a.store(RDI,8,RAX,8)
+  core.a.mov_rr(RAX,RDI)
  if core.frame!=0: core.a.add_i(RSP,core.frame as int)
  i=regs
  while i!=0:
@@ -132,3 +145,17 @@ pkg relocate(a *Asm,traps const []mir_native.Patch,old const []Fix,compact bool)
   i++
  x64_icf.opt_fn(a,0)
  !a.overflow
+
+// Ordered accesses use the same deferred spill as ordinary scalar steps.
+struct Words{}
+Words.step(g *mir_native.Function<Cpu>,v Inst,s mir_alloc.Step,dead bool) bool uses alloc:
+ if !g.cpu.option||!(v.op in VOLATILE_LOAD,VOLATILE_STORE): return false
+ x=g.left(s.x,s.dst,dead)
+ if v.op==VOLATILE_LOAD:
+  r=if s.dst<g.regs: g.cpu.reg(s.dst) else: RAX
+  g.cpu.core.a.load(r,x,0,8)
+  if s.dst>=g.regs: g.held=s.dst
+ else:
+  y=g.read(s.y,RCX)
+  g.cpu.core.a.store(x,0,y,8)
+ true

@@ -73,17 +73,22 @@ def check_shape(objdump, exe, words):
         assert len(calls) <= 1, body[1]
 
 
-def check_case(compiler, objdump, runner, directory, words):
-    source = directory / f"row{words}.qq"
-    source.write_text(program(words), encoding="utf-8")
+def build(compiler, source, text, *flags):
+    source.write_text(text, encoding="utf-8")
     exe = source.with_suffix("")
     receipt = source.with_suffix(".json")
     child_env = dict(os.environ)
     child_env.setdefault("QQ_STD", str(ROOT / "std"))
-    subprocess.run([compiler, "build", "--release", "-t", TARGET, "--verify-output",
+    subprocess.run([compiler, "build", "--release", *flags, "-t", TARGET, "--verify-output",
                     "--receipt", receipt, "-o", exe, source], check=True, env=child_env, timeout=30)
     data = json.loads(receipt.read_text())
     assert data["backend_verified"] and data["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest(), data
+
+    return exe
+
+
+def check_case(compiler, objdump, runner, directory, words):
+    exe = build(compiler, directory / f"row{words}.qq", program(words), "--strip-traps")
 
     def key(x):
         return x + 17 * (x + words - 1)
@@ -95,6 +100,35 @@ def check_case(compiler, objdump, runner, directory, words):
     check_shape(objdump, exe, words)
 
 
+def check_optional(compiler, runner, directory, *flags):
+    # The hidden result register shifts the last arguments onto the stack.
+    # A present zero, a missing payload and an early trap must stay distinct.
+    exe = build(compiler, directory / "option.qq", """\
+struct Field: offset uint,enabled bool
+pick(s str,a,b,c,d uint,f Field,p *uint) ?half:
+ i=*p
+ if !f.enabled||i>=s.len: return none
+ value=(((s[i] as uint)+a+(b^c)-f.offset)/d) as half
+ *p=i+1
+ value
+main() uses io:
+ read fn(str,uint,uint,uint,uint,Field,*uint) ?half=pick
+ p=0
+ h=Field{69,true}
+ if args_len()>1 {print_u(read("a",0,0,0,0,h,&p)??1);return}
+ x=read("AB",1,2,1,1,h,&p) else {assert(false);return}
+ assert(x==0&&p==1)
+ assert(read("AB",1,2,1,0,Field{1,false},&p)==none&&p==1)
+ assert((read("AB",1,2,1,1,h,&p)??0)==1&&p==2)
+ assert(read("AB",1,2,1,0,h,&p)==none&&p==2)
+ print_u(p)
+""", "--mir", *flags)
+    assert subprocess.check_output([*runner, exe], timeout=10) == b"2\n"
+    failure = subprocess.run([*runner, exe, "zero"], capture_output=True, timeout=10)
+    message = b"qq trap 0x10\n" if flags else b"qq trap 0x10 (div0) at option.qq:5\n"
+    assert (failure.returncode, failure.stdout, failure.stderr) == (1, b"", message), failure
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -104,6 +138,8 @@ def main():
     if runner is None:
         raise SystemExit("A native x86-64 Linux or Blink runner is required")
     with tempfile.TemporaryDirectory(prefix="qq-x64-sret-copy-") as directory:
+        check_optional(args.qq.resolve(), runner, Path(directory))
+        check_optional(args.qq.resolve(), runner, Path(directory), "--strip-traps")
         for words in (4, 17):
             check_case(args.qq.resolve(), args.objdump, runner, Path(directory), words)
     print("x86-64 aggregate returns copy directly and preserve bounds and cleanup")

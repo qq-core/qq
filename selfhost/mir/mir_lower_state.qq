@@ -10,7 +10,7 @@ pkg struct Walk:
  locals Vec<uint>
  owner mir_owner.Shape
  fields mir_entry.Fields
- base,depth,expanded uint
+ base,depth,expanded,payload uint
  returns InlineReturn
  locations bool
 Walk.close() uses alloc {locals.close();fields.close()}
@@ -101,3 +101,40 @@ pkg Walk.leave_loop(c *Cycle,stop bool) uses alloc:
  at=self.jump(c.saved,if stop: c.stop else: c.skip)
  if stop: c.stop=at*2
  else: c.skip=at*2
+
+// An if arm and a loop break both transfer their surviving locals.
+// Mixed live and cleared predecessors need an adapter on each live edge.
+// No flag is inspected here. A pending token can only be replaced or dropped.
+pkg join_edges(w *Walk,saved const []uint,exits uint) bool uses alloc:
+ if exits==ABSENT: return true
+ if w.owner.ty==0:
+  join=w.enter(saved)
+  w.resolve(exits,join)
+  return true
+ use shape=vec.from(saved)
+ if !mir_owner.unify(w.m,exits,&shape): return false
+ use incoming=vec.from(saved)
+ pending=ABSENT
+ while exits!=ABSENT:
+  edge=edge_at(w.m.blocks[exits>>1].term,exits&1)
+  j=edge.first;adapt=false
+  for i,x in shape:
+   if x==ABSENT: continue
+   y=w.m.args[j];j++
+   incoming[i]=y
+   if w.m.code[x].ty!=w.m.code[y].ty: adapt=true
+  if adapt:
+   _=w.redirect(exits,w.m.blocks.len)
+   _=w.enter(incoming[..])
+   for i,x in shape:
+    if x!=ABSENT&&w.m.code[x].ty!=w.m.code[w.locals[i]].ty:
+     tag=w.m.add(Inst{op=ARM ty=PENDING x=w.locals[i]})
+     w.locals[i]=tag
+   pending=w.jump(saved,pending)*2
+  else:
+   _=w.redirect(exits,pending)
+   pending=exits
+  exits=edge.target
+ join=w.enter(shape[..])
+ w.resolve(pending,join)
+ true

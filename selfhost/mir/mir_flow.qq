@@ -1,7 +1,7 @@
 /// All scalar consumers use the same verified plan. Each arm executes its
 /// own parallel copy schedule before transferring control to the target.
 import ast;import test_hooks;import mir_ir.*;import mir_alloc.*;import mir_source;import mir_opt;import mir_locations
-import mir_lower;import mir_owner;import tys;import mir_entry;import mir_coalesce
+import mir_option;import mir_lower;import mir_owner;import tys;import mir_entry;import mir_coalesce
 import std/vec;import std/fs;import std/io;import std/os;import std/str
 
 // Only labels change. Last uses, tails and parallel copies stay
@@ -87,11 +87,12 @@ plan(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan) uses alloc:
 
 // Limit the entry expansion before allocating a graph. Each projected
 // field adds one local, including at every control-flow join.
-eligible(sm const *tys.Sema,fid uint,limit uint=128) bool:
+eligible(sm const *tys.Sema,fid uint,limit uint=128,option bool=false) bool:
  if fid>=sm.fns.len: return false
  f=sm.fns[fid]
  if f.decl==0||f.is_test||f.body_n==0||test_hooks.is_thread(&f): return false
- if !(f.ret in tys.T_U64,tys.T_BOOL)||f.nlocals>limit: return false
+ if f.nlocals>limit: return false
+ if !(f.ret in tys.T_U64,tys.T_BOOL)&&(!option||f.is_mono||mir_option.payload(sm,f.ret)==0): return false
  n=f.nlocals
  for i..f.par_n:
   t=sm.tys[sm.fparams[f.par_s+i].ty]
@@ -121,9 +122,15 @@ inline_ok(m const *Mir,loop ?bool=none) bool:
 // Keep each surviving field paired with its original ABI slot and
 // byte offset while removing unused parameters from the typed entry.
 plan_entry(sm const *tys.Sema,fid,regs uint,locations bool=false,
- elid ?const *Vec<bool>=none) ?(Mir,Plan,Vec<mir_entry.Argument>) uses alloc:
+ elid ?const *Vec<bool>=none,option bool=false) ?(Mir,Plan,Vec<mir_entry.Argument>) uses alloc:
  if e=elid: if e.len!=0: locations=true
- m,args=mir_lower.lower_entry(sm,fid,locations) else return none
+ m,args=mir_lower.lower_entry(sm,fid,locations,option) else return none
+ // An ordered word reference is not a scalar field. Keep every entry
+ // slot on this path so no argument pruning can renumber the reference.
+ if option:
+  if elid!=none: return none
+  o,p=mir_opt.optimize_and_allocate(&m,regs) else return none
+  return (o,p,args)
  o,p,live=mir_opt.optimize_entry_and_allocate(&m,regs,args) else return none
  // A smaller body can still put a proved check back inside a loop.
  // Keep the original body until MIR proves that check independently.
@@ -179,20 +186,24 @@ emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  emit_selected(g,m,p,Scalar{})
 
 emit_selected<T,S>(g *T,m const *Mir,p const *Plan,selector S) bool uses alloc:
+ emit_ordered(g,m,p,selector,Scalar{})
+
+// A terminal selector alone does not enable ordered word accesses.
+emit_ordered<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc:
  if !mir_locations.valid(m,p): return false
- _emit(g,m,p,selector)
+ _emit(g,m,p,selector,words)
 
 // Entry homes have already been bound. Coalescing keeps them fixed and
 // checks the plan before and after any changes to the parallel copies.
 emit_entry<T>(g *T,m const *Mir,p *Plan,home uint=ABSENT) bool uses alloc:
  if p.moves.len==0: return emit(g,m,p)
  if !mir_coalesce.coalesce(m,p,0,home): return false
- _emit(g,m,p,Scalar{})
+ _emit(g,m,p,Scalar{},Scalar{})
 
-_emit<T,S>(g *T,m const *Mir,p const *Plan,selector S) bool uses alloc:
+_emit<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc:
  for i..m.blocks[0].params:
   ty=m.code[i].ty
-  if !(ty in NUM,BIT,TEXT): return false
+  if !(ty in NUM,BIT,TEXT)&&!(ty==PORT&&W.type_id!=Scalar.type_id): return false
  use order=_layout(m,p)
  if !g.start(m,p,&order): return false
  if p.slots!=0: _arguments(g,m,p,true)
@@ -218,6 +229,10 @@ _emit<T,S>(g *T,m const *Mir,p const *Plan,selector S) bool uses alloc:
    if v.op==ast.BO_MUL&&id+1<b.end&&order.last[id]==id+1:
     if _product(g,id,m.code[id+1],s,p.steps[id+1],literal):
      literal=none;last=order.last[id+1];skip=true;continue
+   if W.type_id!=Scalar.type_id:
+    if effect(v.op):
+     if !words.step(g,v,s,id==last): return false
+     literal=none;last=order.last[id];continue
    if !g.step(id,v,s,literal,id==last): return false
    literal=none;last=order.last[id]
   t=b.term

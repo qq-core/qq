@@ -1,0 +1,59 @@
+/// A small scalar payload and its presence byte fit in one unsigned result.
+/// Ordinary entries retain their original scalar interface.
+import ast.*;import tys.*;import mir_ir.*;import mir_lower_state: Walk
+
+payload(sm const *Sema,t uint) uint:
+ if !sm.is_opt(t)||sm.ty_size(t)!=16: return 0
+ inner=sm.unwrap_opt(t)
+ if inner in T_BOOL,T_U8,T_U16,T_U32: inner else: 0
+
+pkg finish(sm const *Sema,w *Walk,id,v uint) bool uses alloc:
+ if id==NO: return false
+ if sm.ctx.exprs[id].kind==EK_NONE:
+  zero=w.m.lit(0)
+  return w.return_value(zero)
+ if v==ABSENT||sm.einfo[id].ty!=w.payload: return false
+ tag=1<<(8*sm.ty_size(w.payload))
+ if w.payload==T_BOOL:
+  value=w.m.code[v]
+  if value.op!=LIT||value.ty!=BIT: return false
+  result=w.m.lit(tag|value.x)
+  return w.return_value(result)
+ flag=w.m.lit(tag)
+ result=w.m.add(Inst{op=BO_OR ty=NUM x=v y=flag})
+ w.return_value(result)
+
+// Restrict references to one original word parameter. Do not turn
+// a computed address or a borrowed field into a word access.
+_port(sm const *Sema,w const *Walk,id uint) uint:
+ if w.payload==0||w.returns.active||id>=sm.einfo.len: return ABSENT
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_DEREF||sm.ctx.exprs[ex.a].kind!=EK_IDENT: return ABSENT
+ e=sm.einfo[ex.a]
+ if e.rk!=RK_LOCAL||e.r1>=w.locals.len: return ABSENT
+ p=w.locals[e.r1]
+ if p!=ABSENT&&w.m.code[p].ty==PORT: p else: ABSENT
+
+pkg read(sm const *Sema,w *Walk,id uint) uint uses alloc:
+ p=_port(sm,w,id)
+ if p==ABSENT: return ABSENT
+ w.m.add(Inst{op=VOLATILE_LOAD ty=NUM x=p})
+
+pkg write(sm const *Sema,w *Walk,id,v uint) bool uses alloc:
+ p=_port(sm,w,id)
+ if p==ABSENT||v==ABSENT: return false
+ _=w.m.add(Inst{op=VOLATILE_STORE ty=UNIT x=p y=v})
+ true
+
+// View reads can be shared within a block. Never allow one after
+// a word store, even when the source appears to be unrelated.
+pkg valid(m const *Mir) bool:
+ for b in m.blocks:
+  stored=false
+  for i in b.first+b.params..b.end:
+   op=m.code[i].op
+   if stored&&(effect(op)||can_trap(op)||op==LENGTH): return false
+   if op==VOLATILE_STORE:
+    if b.term.kind!=RET: return false
+    stored=true
+ true

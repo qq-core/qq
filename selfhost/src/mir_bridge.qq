@@ -54,17 +54,20 @@ _checks(old,next const []Fix) bool:
  true
 
 pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) ?Body uses alloc:
- if !mir_flow.eligible(sm,fid,mir_x64_emit.MAX_LOCALS): return none
+ if !mir_flow.eligible(sm,fid,mir_x64_emit.MAX_LOCALS,option=true): return none
+ option=sm.is_opt(sm.fns[fid].ret)
  calls=false
  for fix in fixes:
   if fix.kind==FX_FN: calls=true
   elif fix.kind!=FX_TRAP: return none
- m,p,args=mir_flow.plan_entry(sm,fid,mir_x64_emit.REGS) else return none
+ regs=mir_x64_emit.REGS-(option as uint)
+ m,p,args=mir_flow.plan_entry(sm,fid,regs,option=option) else return none
  if calls&&!mir_flow.inline_ok(&m): return none
  use fnc=mir_native.Function<mir_x64_emit.Cpu>{external=true}
  fnc.cpu.inputs=args.take()
+ fnc.cpu.option=option
  if !fnc.cpu.bind(&p): return none
- if !mir_flow.emit_selected(&fnc,&m,&p,mir_x64_pack.Selector{}): return none
+ if !mir_flow.emit_ordered(&fnc,&m,&p,mir_x64_pack.Selector{},mir_x64_emit.Words{}): return none
  use traps=fnc.traps.take()
  a=&fnc.cpu.core.a
  if !mir_x64_emit.relocate(a,traps[..],fixes,compact): return none

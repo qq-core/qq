@@ -181,3 +181,24 @@ main() int uses io:
  n=arg(2).len
  f(arg(1),Weight{n,n!=0,31},7) as int
 ",0)
+
+test "MIR preserves the hidden result pointer and declines reads after a cursor store":
+ _check(r"scan(s str,p *uint) ?byte:
+ i=*p
+ if i>=s.len: return none
+ c=s[i]
+ *p=i+1
+ c
+main() int uses io:
+ f fn(str,*uint) ?byte=scan
+ pos=arg(2).len
+ (f(arg(1),&pos)??0) as int
+",1)
+ _check(r"read(s str,p *uint) ?byte:
+ *p=1
+ s[0]
+main() int uses io:
+ f fn(str,*uint) ?byte=read
+ pos=0
+ (f(arg(1),&pos)??0) as int
+",0)
