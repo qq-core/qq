@@ -127,8 +127,12 @@ try_emit_shrinkwrap(g *RGen, fid uint) bool uses alloc mem:
   la0 = sm.ctx.cargs[lex.d + lai].val; la0e = sm.ctx.exprs[la0]
   lsubc = if la0e.kind == EK_BINARY && la0e.a == BO_SUB && bk_util.is_local(sm, la0e.b, 0): const_u64(sm, la0e.c) else: bk_util.OptU{}
   if lsubc.ok && lsubc.v <= 2048 && subc.ok && subc.v <= 2048:
-   // Pure compact SP-only frame (slow_pos stays fixed)
-   g.a.addi(SP, SP, -32); g.a.sd(RA, SP, 24); g.a.sd(S1, SP, 16); g.a.sd(S2, SP, 8)
+   // The compact path addresses its spills from SP and keeps the same frame size.
+   g.a.addi(SP,SP,-32);g.a.sd(RA,SP,24)
+   framed=g.release&&!g.is_raw
+   if framed {g.a.sd(FP,SP,16);g.a.addi(FP,SP,32)}
+   g.a.sd(S1,SP,if framed: 8 else: 16)
+   g.a.sd(S2,SP,if framed: 0 else: 8)
    g.a.mv(S1, A0); g.a.li(S2, 0)
    body = g.a.pos()
    g.a.addi(A0, S1, 0 - (lsubc.v as int))
@@ -147,7 +151,10 @@ try_emit_shrinkwrap(g *RGen, fid uint) bool uses alloc mem:
    elif rc == 0: g.a.mv(A0, S2)
    elif fits12(rc as int): g.a.addi(A0, S2, rc as int)
    else { g.a.li(T1, rc); g.a.add(A0, S2, T1) }
-   g.a.ld(S2, SP, 8); g.a.ld(S1, SP, 16); g.a.ld(RA, SP, 24); g.a.addi(SP, SP, 32); g.a.ret()
+   g.a.ld(S2,SP,if framed: 0 else: 8)
+   g.a.ld(S1,SP,if framed: 8 else: 16)
+   if framed: g.a.ld(FP,SP,16)
+   g.a.ld(RA,SP,24);g.a.addi(SP,SP,32);g.a.ret()
    return true
  // General slow path with standard frame
  fp_p = begin_frame(g, true); emit_save_sregs(g)

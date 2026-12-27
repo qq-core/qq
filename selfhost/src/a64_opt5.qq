@@ -54,7 +54,9 @@ _try_emit_split_once(g *AGen, fid uint) bool uses alloc mem:
  lo1 = sm.ctx.exprs[s1.b]; if lo1.kind != EK_BINARY || lo1.a != BO_ADD: return false
  if !((_is_par_loc(sm, lo1.b, ilid) && _is_par_len(sm, lo1.c, 1)) || (_is_par_loc(sm, lo1.c, ilid) && _is_par_len(sm, lo1.b, 1))): return false
  // Direct 48B-frame zero-copy sret emission (no stack copies of `s`, `sep`, or 40B return tuple!)
- g.a.stp_pre(29, 30, 31, -48); g.a.stp_off(19, 20, 31, 16); g.a.stp_off(21, 22, 31, 32)
+ g.a.stp_pre(29,30,31,-48)
+ a64_opt4.link_frame(g)
+ g.a.stp_off(19,20,31,16);g.a.stp_off(21,22,31,32)
  g.a.mov_reg(19, 0); g.a.ldp_off(20, 21, 1, 0); g.a.ldr_uoff(22, 2, 8, 8); g.a.mov_reg(0, 1); g.a.mov_reg(1, 2)
  ci_w = g.a.reserve(); g.a.add_fix(FX_FN, ci_w, ci.r1, 0, false); j_none = g.a.reserve()
  if !g.unchecked { g.a.cmp(0, 21); a64_chk.emit_trap_br(g, a64_chk.TRAP_BOUNDS, CC_HI, 0) }
@@ -177,6 +179,7 @@ try_emit_cold_guard(g *AGen, fid uint) bool uses alloc mem:
  if pre_n != 0 { pr = g.loc_reg[pre_lid]; if pr != 0 && pr < 19 { dup = false; for j..ns { if save_r[j] == pr: dup = true }; if !dup { save_r[ns] = pr; ns++ } } }
  cfsz = 16 + pool.align_u(ns, 2) * 8
  g.a.stp_pre(29, 30, 31, 0 - (cfsz as int))
+ a64_opt4.link_frame(g)
  pi = 0
  while pi < ns:
   off = 16 + pi * 8

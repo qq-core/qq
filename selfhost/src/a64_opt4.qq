@@ -18,8 +18,14 @@ begin_compact_frame(g *AGen) uses alloc:
   return
  fsz = pool.align_u(g.n_saved, 2) * 8 + 16
  g.a.stp_pre(29, 30, 31, 0 - (fsz as int))
+ link_frame(g)
  pi = 0
  while pi < g.n_saved { off = 16 + pi * 8; if pi + 1 < g.n_saved: g.a.stp_off(19 + pi, 20 + pi, 31, off as int) else: g.a.str_uoff(19 + pi, 31, 8, off); pi += 2 }
+
+// The compact frame still addresses its slots from SP. Link its record
+// separately so hosted release profilers can walk the non-leaf path.
+pkg link_frame(g *AGen) uses alloc:
+ if g.release&&!g.is_raw: g.a.mov_sp(FP,SP)
 
 /// Emits the matching compact SP-relative epilogue register restores + SP pop (without `ret`).
 emit_compact_epilog(g *AGen) uses alloc:
