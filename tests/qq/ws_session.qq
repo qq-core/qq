@@ -67,6 +67,60 @@ test "WebSocket short writes finish a fragment then prioritize a pong":
  client.advance(tail)?
  assert(client.pending().len==0)
 
+test "WebSocket masked continuations preserve message bytes across both feed paths":
+ first="abcde\xf0"
+ middle="\x9f\x98\x80 abcdefghi\xe2"
+ last="\x82\xac plus"
+ key byte[4]=[0x91,0x04,0xe3,0x7f]
+ middle_key byte[4]=[0xe1,0x1c,0x4a,0x62]
+ last_key byte[4]=[0xd3,0x51,0xf0,0x06]
+ wire=str.buf_new()
+ ws.encode_frame(false,ws.OP_TEXT,first,true,key,&wire)
+ a=wire.len
+ ws.encode_frame(false,ws.OP_CONT,middle,true,middle_key,&wire)
+ b=wire.len
+ ws.encode_frame(true,ws.OP_CONT,last,true,last_key,&wire)
+ c=wire.len
+ ws.encode_frame(true,ws.OP_PING,"next",true,key,&wire)
+ for split in [0,8]:
+  use s=sessions.session(ws.ROLE_SERVER)?
+  n,initial=s.feed(wire[..a])?
+  assert(n==a&&initial==none)
+  if split>0:
+   used,part=s.feed(wire[a..a+split])?
+   assert(used==split&&part==none)
+  used,part=s.feed(wire[a+split..b])?
+  assert(used==b-a-split&&part==none)
+  n,final=s.feed(wire[b..])?
+  message=final else trap()
+  assert(n==c-b&&message.opcode==ws.OP_TEXT)
+  assert(message.payload.as_str()=="abcde\xf0\x9f\x98\x80 abcdefghi\xe2\x82\xac plus")
+  n,next=s.feed(wire[c..])?
+  ping=next else trap()
+  assert(n==wire.len-c&&ping.opcode==ws.OP_PING&&ping.payload.as_str()=="next")
+
+test "WebSocket complete data leaves the next wire frame unread":
+ message="text \xc3\xa9 \xf0\x9f\x98\x80 end"
+ key byte[4]=[0x29,0x2c,0x73,0x81]
+ next_key byte[4]=[0x91,0x13,0x2e,0xb9]
+ for role in [ws.ROLE_CLIENT,ws.ROLE_SERVER]:
+  wire=str.buf_new();masked=role==ws.ROLE_SERVER
+  ws.encode_frame(true,ws.OP_TEXT,message,masked,key,&wire)
+  mark=wire.len
+  ws.encode_frame(true,ws.OP_PONG,"next",masked,next_key,&wire)
+  for split in [0,1,mark-2]:
+   use s=sessions.session(role,message.len)?
+   if split>0:
+    n,e=s.feed(wire[..split])?
+    assert(n==split&&e==none)
+   n,e=s.feed(wire[split..])?
+   event=e else trap()
+   assert(n==mark-split&&event.opcode==ws.OP_TEXT&&event.payload.as_str()==message)
+   n,e=s.feed(wire[mark..])?
+   next=e else trap()
+   assert(n==wire.len-mark&&next.opcode==ws.OP_PONG&&next.payload.as_str()=="next")
+   assert(event.payload.as_str()==message)
+
 test "WebSocket handles a split 64-bit length, a split mask and a trailing frame":
  use s=sessions.session(ws.ROLE_SERVER,65_536)?
  mask byte[4]=[0x37,0xfa,0x21,0x3d]

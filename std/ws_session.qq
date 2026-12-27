@@ -171,15 +171,26 @@ Session._event(fr ws.Frame) ?Event!WsErr|rand uses alloc io:
     _answer(op,"")?
    else: _answer(op,fr.payload[..])?
    _sent_close=true
- if op>=8||(!_parts.active&&fr.fin): return Event{opcode=op payload=fr.take_payload()}
+ if op>=8: return Event{opcode=op payload=fr.take_payload()}
  pair=_parts.push_owned(fr)? else return none
  kind,body=pair
  Event{opcode=kind payload=body}
 
 Session._complete(header const []byte,body str.Buf) ?Event!WsErr|rand uses alloc io:
- fr=ws.finish_frame(header,_offset,body)?
- _offset=0
- _event(fr)?
+ pos=_offset;_offset=0
+ b0=header[0]
+ if b0 in 0x81,0x82:
+  if header[1]>=128: ws.mask_bytes(body[..],ws.frame_mask(header,pos))
+  if b0==0x81&&!str.is_utf8(body.as_str()): fail badtext
+  return Event{opcode=b0&15 payload=body}
+ _event(ws.finish_frame(header,pos,body)?)?
+
+// The header and the aggregate length have already been validated.
+Session._fragment(src const []byte,end uint) ?Event!badtext uses alloc:
+ pos=_offset;_offset=0
+ pair=_parts.push_wire_fragment(src[..end],pos)? else return none
+ op,body=pair
+ Event{opcode=op payload=body}
 
 Session._step(src const []byte) (uint,?Event)!WsErr|rand uses alloc io:
  pos=0
@@ -188,6 +199,7 @@ Session._step(src const []byte) (uint,?Event)!WsErr|rand uses alloc io:
    _begin(src)?
    if _offset!=0&&src.len-_offset>=_size:
     end=_offset+_size
+    if src[0]<=ws.OP_BIN||src[0]==0x80: return (end,_fragment(src,end)?)
     return (end,_complete(src,str.buf_from(src[_offset..end] as str))?)
    keep=if _offset==0: src.len else: _offset
    for i..keep: _prefix[i]=src[i]

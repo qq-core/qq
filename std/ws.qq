@@ -47,10 +47,21 @@ Reassembler.push(fr const *Frame) ?(byte,str.Buf)!WsErr uses alloc:
   active=true;opcode=fr.opcode
  prev=buf.len
  buf.push(fr.payload.as_str())
- if opcode==OP_TEXT&&!ws_wire.valid_text(buf.as_str(),prev,fr.fin) {_reset();fail badtext}
- if !fr.fin: return none
+ _finish_fragment(prev,fr.fin)?
+// The new fragment starts at prev and its bytes are already unmasked.
+Reassembler._finish_fragment(prev uint,fin bool) ?(byte,str.Buf)!badtext uses alloc:
+ if opcode==OP_TEXT&&!ws_wire.valid_text(buf.as_str(),prev,fin) {_reset();fail badtext}
+ if !fin: return none
  op=opcode;active=false;opcode=0
  out=buf.take();(op,out)
+
+// The session has validated the complete wire fragment and its length.
+pkg Reassembler.push_wire_fragment(data const []byte,pos uint) ?(byte,str.Buf)!badtext uses alloc:
+ if !active {active=true;opcode=data[0]&15}
+ prev=buf.len
+ buf.push_bytes(data[pos..])
+ if data[1]>=128: mask_bytes(buf[prev..],frame_mask(data,pos))
+ _finish_fragment(prev,data[0]>=128)?
 
 /// Consumes a decoded frame, reusing its payload for complete messages.
 Reassembler.push_owned(fr Frame) ?(byte,str.Buf)!WsErr uses alloc:
@@ -198,8 +209,9 @@ pkg finish_frame(data const []byte,pos uint,payload str.Buf) Frame!badctrl|badte
  fr=Frame{fin=data[0]>=128 opcode=data[0]&15 masked=data[1]>=128 =payload}
  if fr.masked: fr._apply_mask(data,pos)
  fr._validate()?;fr
+pkg frame_mask(data const []byte,pos uint) byte[4]: [data[pos-4],data[pos-3],data[pos-2],data[pos-1]]
 Frame._apply_mask(data const []byte,pos uint):
- mask=[data[pos-4],data[pos-3],data[pos-2],data[pos-1]]
+ mask=frame_mask(data,pos)
  if payload.len!=0: mask_bytes(payload[..],mask)
 Frame._validate()!badctrl|badtext:
  if opcode==OP_CLOSE&&!_valid_close_payload(payload[..],masked): fail badctrl
