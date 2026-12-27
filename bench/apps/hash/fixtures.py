@@ -95,9 +95,31 @@ def create_edge(root):
     os.mkfifo(root / "pipe")
 
 
-def check_output_node_controls(work, bins, modes):
+def check_release(work, binary, modes):
+    """Check raw filename ordering and publication without preparing a comparison."""
     root = work / "tree" / "edge"
-    expected = (work / "reference" / "edge.manifest").read_bytes()
+    root.mkdir(parents=True)
+    create_edge(root)
+    for name in (b"raw-\x80", b"raw-\xff/file"):
+        path = root / os.fsdecode(name)
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(name)
+    expected, _, _ = reference(root)
+    output = work / "output"
+    output.mkdir()
+    target = output / "manifest"
+    for workers in (1, 2, 64):
+        for mode in modes:
+            target.write_bytes(b"previous-manifest")
+            done = subprocess.run([binary, root, target, str(workers), mode], capture_output=True,
+                                  timeout=20, umask=MANIFEST_UMASK)
+            if (done.returncode or done.stdout or done.stderr or not manifest_matches(target, expected)
+                    or list(output.iterdir()) != [target]):
+                raise AssertionError((workers, mode, "manifest check failed", done.returncode, done.stderr))
+    check_path_controls(work, {"qq": binary}, modes, root, expected)
+
+
+def _check_output_node_controls(work, bins, modes, root, expected):
     with tempfile.TemporaryDirectory(prefix="output-node-controls-", dir=work) as td:
         directory = Path(td)
         dst = directory / "manifest"
@@ -134,10 +156,8 @@ def check_output_node_controls(work, bins, modes):
                     raise AssertionError((name, mode, "temporary output leaked"))
 
 
-def check_path_controls(work, bins, modes):
-    check_output_node_controls(work, bins, modes)
-    root = work / "tree" / "edge"
-    expected = (work / "reference" / "edge.manifest").read_bytes()
+def check_path_controls(work, bins, modes, root, expected):
+    _check_output_node_controls(work, bins, modes, root, expected)
     with tempfile.TemporaryDirectory(prefix="path-controls-", dir=work) as td:
         directory = Path(td)
         root_link = directory / "root-link"

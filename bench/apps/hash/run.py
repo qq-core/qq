@@ -12,9 +12,9 @@ import tempfile
 from pathlib import Path
 
 import hash_report
-from fixtures import MANIFEST_UMASK, check_worker_count, manifest_matches
+from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, host_info, online_cpus,
-                        runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
+                        qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
 from hash_report import digest, tree_fingerprint
 
 from apps.flagship import check_compiler, check_qq, mount_identity, source_revision, vmhwm
@@ -70,10 +70,23 @@ def check_all(work, programs):
                         sorted(p.name for p in directory.iterdir()) != ["manifest"]):
                     raise AssertionError((name, bad_mode, failed.returncode, "invalid mode was not rejected"))
     from fixtures import check_path_controls, check_worker_fallback
-    check_path_controls(work, bins, MODES)
+    check_path_controls(work, bins, MODES, work / "tree" / "edge",
+                        (work / "reference" / "edge.manifest").read_bytes())
     check_worker_fallback(work, bins, run_binary, MODES)
     print(f"{len(bins)} binaries match edge, 20,000-file and 1 GiB references and pass path controls in both modes",
           flush=True)
+
+
+def check(args):
+    qq = args.qq.resolve()
+    check_qq(qq, HERE / "hash.qq", cutover=args.safety_cfg_cutover)
+    with tempfile.TemporaryDirectory(prefix="qq-hash-") as directory:
+        work = Path(directory)
+        (work / "bin").mkdir()
+        child = dict(os.environ, QQ_STD=str(REPO / "std"), QQ_CACHE=str(work / "cache"), TMPDIR=directory)
+        execute(qq_command(qq, REPO, work), cwd=HERE, env=child)
+        check_release(work, work / "bin" / "qq", MODES)
+    print("qq passed manifest checks with 1, 2 and 64 requested workers and path checks in both modes")
 
 
 def prepare(args):
@@ -411,11 +424,14 @@ def report(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    smoke = sub.add_parser("check", help="build qq in release mode and verify small manifests")
+    smoke.add_argument("--safety-cfg-cutover", action="store_true", help="also check with the new safety analysis")
     p = sub.add_parser("prepare")
     p.add_argument("work", type=Path)
     p.add_argument("--group", choices=GROUPS, default="full",
                    help="openssl compares qq with OpenSSL and zlib. rust adds sha2 and crc32fast")
-    p.add_argument("--qq", type=Path, default=Path(os.environ.get("QQ_BIN", REPO / "bin" / "qq")))
+    for builder in (smoke, p):
+        builder.add_argument("--qq", type=Path, default=Path(os.environ.get("QQ_BIN", REPO / "bin" / "qq")))
     p = sub.add_parser("measure")
     p.add_argument("work", type=Path)
     p.add_argument("variant", choices=VARIANTS)
@@ -426,7 +442,7 @@ def main():
     p = sub.add_parser("report")
     p.add_argument("work", type=Path)
     args = parser.parse_args()
-    {"prepare": prepare, "measure": measure, "report": report}[args.action](args)
+    {"check": check, "prepare": prepare, "measure": measure, "report": report}[args.action](args)
 
 
 if __name__ == "__main__":
