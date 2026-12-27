@@ -2,6 +2,14 @@
 /// export namespace and dyld's import ordinals independent of profiling.
 import a64_asm: put32,put64
 
+// Preserve the original import indices used by runtime and stub fixups.
+pkg sorted_imports(imps const *Vec<str>) Vec<str> uses alloc:
+ sorted=vec.with_cap<str>(imps.len)
+ for i..imps.len: sorted.push(imps[i])
+ pool.sort_strs(&sorted)
+ pool.dedup_strs(&sorted)
+ sorted
+
 pkg link(g *a64_gen.AGen,l *a64_macho.MachoLayout,imps *Vec<str>,data_sz,entry uint) Buf uses alloc mem:
  if g.has_err||g.a.overflow: return str.buf_new()
  use sp=pool.pool_new()

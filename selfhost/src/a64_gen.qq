@@ -122,10 +122,7 @@ emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,frames bool
   fx = g.a.fixups[fi]
   if fx.kind == FX_EXT:
    _=a64_rt.intern_imp(&imps, _ext_sym(sm, fx.a))
- sorted = vec.with_cap<str>(imps.len)
- for i..imps.len: sorted.push(imps[i])
- pool.sort_strs(&sorted)
- pool.dedup_strs(&sorted)
+ sorted=macho_symbols.sorted_imports(&imps)
  sym_map = map.str_new()
  for i..sorted.len: sym_map.set(sorted[i], i)
  // 6. Compute Mach-O layout & patch fixups
