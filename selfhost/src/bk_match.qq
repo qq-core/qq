@@ -1,0 +1,47 @@
+/// Plan integer jump tables with source-order precedence.
+
+import ast.*;import tys.*
+
+pkg struct Keys<T>: lo,hi,count,covered,cap uint,slots T[128]
+
+// Keys in a span of 128 have distinct low bits. Zero slots select the default.
+pkg Keys<T>.add(key,span,arm uint,signed bool) bool:
+ lo_key=key^((signed as uint) <<63);hi_key=lo_key+span
+ if count==0||lo_key < lo: lo=lo_key
+ if count==0||hi_key > hi: hi=hi_key
+ if hi-lo > cap: return false
+ count+=span+1
+ for k..(span+1):
+  i=(key+k)&127
+  if slots[i]==0 {slots[i]=(arm+1) as T;covered++}
+ true
+
+pkg Keys<T>.at(i uint) uint: slots[(lo+i)&127] as uint
+pkg Keys<T>.span() uint: hi-lo
+pkg Keys<T>.base(signed bool) uint: lo^((signed as uint) <<63)
+pkg Keys<T>.wasm_dense() bool: count>=4&&hi-lo<=count*2+8
+
+_extent(sm *Sema,pid uint,p Pat,signed,tagged bool) (uint,uint,uint):
+ if p.kind==PK_RANGE: return p.range_bounds(signed)
+ if p.kind==PK_INT: return (if p.neg: 0-p.ival else: p.ival,0,1)
+ if p.kind==PK_CHAR: return (p.ival,0,1)
+ if p.kind==PK_VAR:
+  pi=sm.pinfo[pid]
+  if (pi.is_const||pi.vid!=NO)&&(!tagged||!pi.is_const): return (pi.vid,0,1)
+ (0,0,INTERVAL_DECLINED)
+
+// The AArch64 caller stops before its wildcard arm, including full ranges.
+pkg plan_match<T>(keys *Keys<T>,sm *Sema,a_s,a_n uint,signed,tagged,aarch64 bool) ?uint:
+ arms=0;limit=a_n
+ for i..a_n:
+  arm=sm.ctx.arms[a_s+i];if arm.p_n!=0: arms++
+  for j..arm.p_n:
+   pid=arm.p_s+j;p=sm.ctx.pats[pid]
+   if p.kind==PK_WILD {limit=i;break}
+   key,span,mode=_extent(sm,pid,p,signed,tagged)
+   if mode==0: continue
+   if mode!=1||!keys.add(key,span,i,signed): return none
+  if limit!=a_n: break
+ if aarch64 {if keys.count==0||arms < 6||keys.covered*3 < keys.span()+1: return none}
+ elif !keys.wasm_dense(): return none
+ limit

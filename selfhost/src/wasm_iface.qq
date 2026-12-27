@@ -318,44 +318,11 @@ emit_arm_binds(g *WGen,sslot,sty uint,ar MatchArm) uses alloc mem:
 try_emit_match_jtab(g *WGen,sslot,sty,a_s,a_n,rslot,rty uint) bool uses alloc mem:
  sm=g.sm;t=sm.tys[sty];is_tag=t.kind==K_ENUM&&sm.enums[t.a].is_tagged
  if !is_tag&&!is_scalar(sm,sty): return false
- sg=!is_tag&&sm.is_signed(sty);has_v=false;mn=0;mx=0;np=0;def_arm=a_n
- for i..a_n:
-  ar=sm.ctx.arms[a_s+i]
-  for j..ar.p_n:
-   pid=ar.p_s+j;pt=sm.ctx.pats[pid];k=pt.kind
-   if k==PK_WILD {if def_arm==a_n: def_arm=i;break}
-   lo=0;hi=0
-   if k==PK_RANGE:
-    lo_u,sp_u,md=pt.range_bounds(sg)
-    if md==0: continue
-    if md!=1||sp_u > 64: return false
-    lo=lo_u;hi=lo_u+sp_u;np+=sp_u+1
-   elif k==PK_INT||k==PK_CHAR||k==PK_VAR:
-    if k==PK_INT {lo=if pt.neg: 0 - pt.ival else: pt.ival}
-    elif k==PK_CHAR {lo=pt.ival}
-    else {pi=sm.pinfo[pid];if (!pi.is_const&&pi.vid==NO)||(is_tag&&pi.is_const): return false;lo=pi.vid}
-    hi=lo;np++
-   else: return false
-   if !has_v {mn=lo;mx=hi;has_v=true}
-   else {if _jlt(lo,mn,sg): mn=lo;if _jlt(mx,hi,sg): mx=hi}
-  if def_arm!=a_n: break
- if !has_v||np < 4: return false
- span=mx - mn
- if span > 64||(span > np * 2+8): return false
- n_arms=if def_arm < a_n: def_arm+1 else: a_n
- def_d=if def_arm < n_arms: def_arm else: n_arms
- use tbl=vec.filled<uint>(span+1,def_d)
- for i..n_arms:
-  if i==def_arm: break
-  ar=sm.ctx.arms[a_s+i]
-  for j..ar.p_n:
-   pid=ar.p_s+j;pt=sm.ctx.pats[pid];k=pt.kind
-   if k==PK_RANGE:
-    lo_u,sp_u,md=pt.range_bounds(sg)
-    if md==1 {for q..(sp_u+1) {ix=(lo_u+q) - mn;if tbl[ix]==def_d: tbl[ix]=i}}
-   else:
-    v=if k==PK_INT: (if pt.neg: 0 - pt.ival else: pt.ival) elif k==PK_CHAR: pt.ival else: sm.pinfo[pid].vid
-    ix=v - mn;if tbl[ix]==def_d: tbl[ix]=i
+ sg=!is_tag&&sm.is_signed(sty)
+ keys=bk_match.Keys<uint>{cap=64}
+ def_d=bk_match.plan_match(&keys,sm,a_s,a_n,sg,is_tag,false) else return false
+ mn=keys.base(sg)
+ n_arms=if def_d < a_n: def_d+1 else: a_n
  begin_blk(g,VOID)
  for _i..n_arms: begin_blk(g,VOID)
  if is_tag:
@@ -364,10 +331,8 @@ try_emit_match_jtab(g *WGen,sslot,sty,a_s,a_n,rslot,rty uint) bool uses alloc me
  else:
   if (sslot & wasm_reg.WLOC_TAG)!=0: w_lget(g,sslot & wasm_reg.WLOC_MASK)
   else {lget(&g.b,g.fp_loc);ld_scalar_at(g,sty,sslot)}
-  if mn!=0 {i64c(&g.b,mn);wasm_enc.op(&g.b,I64_SUB)}
-  ltee(&g.b,g.t0);wasm_enc.op(&g.b,I32_WRAP);i32c_u(&g.b,span+1)
-  lget(&g.b,g.t0);i64c(&g.b,span);wasm_enc.op(&g.b,I64_LE_U);wasm_enc.op(&g.b,SELECT)
- br_table(&g.b,&tbl,def_d)
+  table_i64_index(&g.b,g.t0,mn,keys.span())
+ br_table(&g.b,&keys,def_d)
  for i..n_arms:
   end_blk(g);ar=sm.ctx.arms[a_s+i]
   if is_tag: emit_arm_binds(g,sslot,sty,ar)

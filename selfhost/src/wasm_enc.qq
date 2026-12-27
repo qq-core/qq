@@ -203,7 +203,15 @@ gget(b *Buf, i uint) uses alloc { b.push_byte(GGET); uleb(b, i) }
 gset(b *Buf, i uint) uses alloc { b.push_byte(GSET); uleb(b, i) }
 br(b *Buf, d uint) uses alloc { b.push_byte(BR); uleb(b, d) }
 br_if(b *Buf, d uint) uses alloc { b.push_byte(BR_IF); uleb(b, d) }
-br_table(b *Buf, tbl *Vec<uint>, def uint) uses alloc { b.push_byte(BR_TABLE); uleb(b, tbl.len); for i..tbl.len: uleb(b, tbl[i]); uleb(b, def) }
+table_i64_index(b *Buf,tmp,lo,span uint) uses alloc:
+ if lo!=0 {i64c(b,lo);op(b,I64_SUB)}
+ ltee(b,tmp);op(b,I32_WRAP);i32c_u(b,span+1)
+ lget(b,tmp);i64c(b,span);op(b,I64_LE_U);op(b,SELECT)
+
+br_table(b *Buf,keys const *bk_match.Keys<uint>,def uint) uses alloc:
+ n=keys.span()+1;b.push_byte(BR_TABLE);uleb(b,n)
+ for i..n {k=keys.at(i);uleb(b,if k==0: def else: k-1)}
+ uleb(b,def)
 call(b *Buf, i uint) uses alloc { b.push_byte(CALL); uleb(b, i) }
 call_ind(b *Buf, tid uint) uses alloc { b.push_byte(CALL_IND); uleb(b, tid); b.push_byte(0) }
 mem_op(b *Buf, oc, align, off uint) uses alloc { b.push_byte(oc as byte); uleb(b, align); uleb(b, off) }

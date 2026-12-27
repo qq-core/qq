@@ -335,26 +335,15 @@ emit_pat_br(g *AGen, sr, sty, pid uint, on_hit bool) uses alloc mem:
  want = if k == PK_INT: (if pt.neg: 0 - pt.ival else: pt.ival) elif k == PK_CHAR: pt.ival else { pi = sm.pinfo[pid]; if !pi.is_const && pi.vid == NO { if !on_hit: g.brs.push((g.a.reserve() << 10) | (18 << 5)); return }; pi.vid }
  if want == 0: g.brs.push((g.a.reserve() << 10) | ((if on_hit: 16 else: 17) << 5) | sr)
  else { if want <= 0xfff: g.a.cmp_imm(sr, want) else { hr = a64_reg.load_imm64(g, 17, want); g.a.cmp(sr, hr) }; g.brs.push((g.a.reserve() << 10) | ((if on_hit: CC_EQ else: CC_NE) << 5)) }
-_jlt(a, b uint, sg bool) bool: if sg: (a as int) < (b as int) else: a < b
 try_emit_match_jtab(g *AGen, sr, sslot, sty, a_s, a_n, rslot, rty uint, is_tag bool) bool uses alloc mem:
- sm = g.sm; sg = !is_tag && sm.is_signed(sty); def_arm = NO; lim = a_n; has_v = false; mn = 0; mx = 0; narms = 0
- for i..a_n:
-  ar = sm.ctx.arms[a_s + i]; if arm_is_wild(sm, ar, sg) { def_arm = i; lim = i; break }; if ar.p_n == 0 { continue }; narms++
-  for j..ar.p_n:
-   pid = ar.p_s + j; pt = sm.ctx.pats[pid]; k = pt.kind; lo = 0; hi = 0
-   if k == PK_RANGE { lo_u, sp_u, md = pt.range_bounds(sg); if md == 0: continue; if md != 1 || sp_u > 127: return false; lo = lo_u; hi = lo_u + sp_u }
-   elif k == PK_INT || k == PK_CHAR || k == PK_VAR { lo = if k == PK_INT: (if pt.neg: 0 - pt.ival else: pt.ival) elif k == PK_CHAR: pt.ival else { pi = sm.pinfo[pid]; if (!pi.is_const && pi.vid == NO) || (is_tag && pi.is_const): return false; pi.vid }; hi = lo }
-   else: return false
-   if !has_v { mn = lo; mx = hi; has_v = true } else { if _jlt(lo, mn, sg): mn = lo; if _jlt(mx, hi, sg): mx = hi }
- if !has_v || narms < 6 || lim > 254 || mx - mn > 127: return false
- span = mx - mn; tbl byte[128]; used byte[256]; ncov = 0; for k..(span + 1): tbl[k] = 255
- for i..lim:
-  ar = sm.ctx.arms[a_s + i]
-  for j..ar.p_n:
-   pid = ar.p_s + j; pt = sm.ctx.pats[pid]; k = pt.kind
-   if k == PK_RANGE { lo_u, sp_u, md = pt.range_bounds(sg); if md == 1 { for q..(sp_u + 1) { ix = (lo_u - mn) + q; if tbl[ix] == 255 { tbl[ix] = i as byte; used[i] = 1; ncov++ } } } }
-   else { v = if k == PK_INT: (if pt.neg: 0 - pt.ival else: pt.ival) elif k == PK_CHAR: pt.ival else: sm.pinfo[pid].vid; ix = v - mn; if tbl[ix] == 255 { tbl[ix] = i as byte; used[i] = 1; ncov++ } }
- if ncov * 3 < span + 1: return false
+ sm=g.sm;sg=!is_tag&&sm.is_signed(sty)
+ lim=0
+ while lim < a_n&&lim < 255&&!arm_is_wild(sm,sm.ctx.arms[a_s+lim],sg): lim++
+ if lim>=255: return false
+ keys=bk_match.Keys<byte>{cap=127}
+ _=bk_match.plan_match(&keys,sm,a_s,lim,sg,is_tag,true) else return false
+ mn=keys.base(sg);span=keys.span();def_arm=if lim==a_n: NO else: lim
+ used byte[256];for k..(span+1) {i=keys.at(k);if i!=0: used[i - 1]=1}
  ir = if mn == 0: sr else { if (0 - mn) <= 0xfff: g.a.add_imm(16, sr, 0 - mn) else: g.a.add_sub_const(16, sr, mn, 17, true); 16 }
  g.a.cmp_imm(ir, span); j_def = g.a.reserve(); g.a.adr(17, 12); g.a.add_lsl(17, 17, ir, 2); g.a.br(17)
  jtab = g.a.pos(); for _k..(span + 1): _= g.a.reserve()
@@ -368,7 +357,7 @@ try_emit_match_jtab(g *AGen, sr, sslot, sty, a_s, a_n, rslot, rty uint, is_tag b
  g.a.no_retarget = g.a.words.len; def_pos = g.a.pos()
  if def_arm != NO { dar = sm.ctx.arms[a_s + def_arm]; a64_stmt.emit_block_val(g, dar.b_s, dar.b_n, rslot, rty) } elif rty != tys.T_VOID && rslot == NO: g.a.movz(0, 0, 0)
  dd = (def_pos as int) - (j_def as int); g.a.chk19(dd); g.a.words[j_def] = encode_b_cond(CC_HI, dd)
- for k..(span + 1) { tgt = if tbl[k] == 255: def_pos else: apos[tbl[k] as uint]; dj = (tgt as int) - ((jtab + k) as int); g.a.chk26(dj); g.a.words[jtab + k] = encode_b(dj) }
+ for k..(span+1) {i=keys.at(k);tgt=if i==0: def_pos else: apos[i - 1];dj=(tgt as int) - ((jtab+k) as int);g.a.chk26(dj);g.a.words[jtab+k]=encode_b(dj)}
  for i in eb..g.scr.len: g.a.patch_b_here(g.scr[i])
  g.scr.len = eb; true
 // --- O(1) jump-table dispatch for dense `if/elif` and sequential early-exit `if` chains ---
