@@ -97,8 +97,19 @@ def app_samples(tmp, source):
     if source == "bench/apps/http/http.qq":
         return (Sample(("1",), cwd=tmp, server=True),)
     if source == "bench/apps/reports/reports.qq":
-        data = b"z\t500\t9\t30\na\t200\t4\t10\nz\t200\t2\t20\n"
-        expected = b"a\t1\t0\t4\t10\t10\t10\nz\t2\t1\t11\t20\t30\t30\n"
+        # Permute consecutive latencies across the sign bit and just below 2^64.
+        # The two larger routes exercise both exact percentile ranks and rounding up.
+        half, limit, size = 1 << 63, 1 << 64, (1 << 57) + 3
+        rows = ["z\t500\t9\t30\na\t200\t4\t10\nz\t200\t2\t20\n"]
+        for i in range(101):
+            rows.append(f"c\t{500 - i % 2}\t{size}\t{limit - 101 + 37 * i % 101}\n")
+            if i < 100:
+                rows.append(f"b\t{499 + i % 2}\t{size}\t{half - 50 + 37 * i % 100}\n")
+        data = "".join(rows).encode()
+        expected = ("a\t1\t0\t4\t10\t10\t10\n"
+                    f"b\t100\t50\t{100 * size}\t{half - 1}\t{half + 44}\t{half + 48}\n"
+                    f"c\t101\t51\t{101 * size}\t{limit - 51}\t{limit - 6}\t{limit - 2}\n"
+                    "z\t2\t1\t11\t20\t30\t30\n").encode()
     elif source == "bench/apps/stacks/stacks.qq":
         data = b"b;x 2\nb 3\na 1\nb;x 4\n"
         expected = b"a\t1\t1\nb\t9\t3\nb;x\t6\t6\n"
