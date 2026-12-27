@@ -353,15 +353,6 @@ impl Checker<'_> {
         self.cell_method_elem(func, "SyncCell", name).is_some()
     }
 
-    pub(in super::super) fn map_entry_val(&self, func: FnId) -> Option<TyId> {
-        let sig = &self.fns[func.0 as usize];
-        if sig.name != "entry" { return None; }
-        let si = &self.types.structs[sig.recv?.0 as usize];
-        if si.module != sig.module { return None; }
-        let (orig_m, orig_name, args) = si.generic_origin.as_ref()?;
-        (orig_name == "Map" && args.len() == 2 && std_short_name(self.mod_meta(), *orig_m) == Some("map")).then_some(args[1])
-    }
-
     pub(in super::super) fn is_interior_ptr(&self, arena: &Arena, id: ExprId, fl: &FlowCtx<'_>) -> bool {
         let tail = |body: &[StmtId]| body.last().is_some_and(|&s|
             matches!(arena.get_stmt(s).0, Stmt::Expr(e) if self.is_interior_ptr(arena, *e, fl)));
