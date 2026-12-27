@@ -73,9 +73,7 @@ _seq_count(src str) (uint,uint)!badzstd:
  if b<128: return (b,1)
  if src.len<2: fail badzstd
  if b<255:
-  n=((b-128)<<8)+(src[1] as uint)
-  if n==0: fail badzstd
-  return (n,2)
+  return (((b-128)<<8)+(src[1] as uint),2)
  if src.len<3: fail badzstd
  (bytes.read_u16_le(src,1)+0x7f00,3)
 
@@ -181,15 +179,28 @@ test "Zstandard reuses both entropy tables and consumes both bitstreams exactly"
  use out=str.buf_new()
  t.reset()
  t.decode(first,&out,32,0,32)?
+ // The two-byte zero sequence count ends its section without replacing any tables.
+ t.decode("\x00\x80\x00",&out,32,16,16)?
  t.decode(again,&out,32,16,16)?
  assert(out.len==32)
  for i..16 {assert(out[i]==(i&3) as byte);assert(out[16+i]==(3-(i&3)) as byte)}
  // Extra bits in the literal or sequence stream must fail even when the output count fits.
- for bad in ["\x43\x80\x00\xe4\x03\x01\xfc\x07","\x43\x80\x00\xe4\x01\x01\xfc\x0f"]:
+ for bad in ["\x43\x80\x00\xe4\x03\x01\xfc\x07","\x43\x80\x00\xe4\x01\x01\xfc\x0f","\x00\x80\x00\x00"]:
   t.reset();out.clear()
   t.decode(first,&out,32,0,32)?
   t.decode(bad,&out,32,16,16) !badzstd: continue !bomb: trap()
   trap()
  t.reset()
  t.decode(again,&out,32,0,32) !badzstd: {return} !bomb: trap()
+ trap()
+
+test "Zstandard four-stream literals need at least six output bytes":
+ // Two one-bit symbols, three one-byte jump lengths and four terminated streams.
+ use out=str.buf_new()
+ t Tables
+ t.reset()
+ t.decode("\x66\x00\x03\x80\x10\x01\x00\x01\x00\x01\x00\x04\x04\x04\x01\x00",&out,32,0,6)?
+ assert(out.len==6)
+ short="\x46\x00\x03\x80\x10\x01\x00\x01\x00\x01\x00\x02\x02\x02\x02\x00"
+ t.decode(short,&out,32,6,4) !badzstd: {return} !bomb: trap()
  trap()
