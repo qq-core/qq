@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 
 from test_scfg_apps_cutover import (
-    BUFIO, CSV, FS, HTTP, REGEX, ROOT, SERDE, TOML, URL, VEC,
+    BUFIO, CSV, FS, HTTP, ROOT, SERDE, TOML, URL, VEC,
     arguments, check_apps, check_pair,
 )
 
@@ -32,7 +32,6 @@ PENDING = {
     "http_tls": {**HTTP, **VEC},
     "kv": {"kv": {"E122": 1}},
     "multipart": HTTP,
-    "regex": REGEX,
     "serde": SERDE,
     "tls_net": FS,
     "url": URL,
@@ -78,7 +77,7 @@ def check_modules(binaries, sdk, part, total):
     names = {p.relative_to(sdk).with_suffix("").as_posix(): p for p in paths}
     required = set(PENDING) | {
         "_gzip_dynamic", "_gzip_verify", "cell", "context", "fs", "fs_ops", "fs_walk", "glob", "gzip",
-        "gzip_enc", "map", "png", "str", "uuid", "vec", "zip",
+        "gzip_enc", "map", "png", "regex", "str", "uuid", "vec", "zip",
     }
     for name, test in (("opt", "opt_owner"), ("serde_map", "serde_owned_map")):
         if (ROOT / "tests/qq" / f"{test}.qq").is_file():

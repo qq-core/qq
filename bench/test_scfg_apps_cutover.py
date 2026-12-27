@@ -20,12 +20,11 @@ TOML = {"toml": {"E130": 22}}
 SERDE = {"serde": {"E123": 1, "E130": 2}}
 BUFIO = {"bufio": {"E130": 4, "E132": 2}}
 CSV = {"csv": {"E130": 1}}
-REGEX = {"regex": {"E130": 4}}
 APPS = {
     "hash/hash": {},
     "http/http": {**HTTP, **VEC},
     "data/data": {**TOML, **VEC, **BUFIO, **CSV},
-    "rg/search": {**VEC, **REGEX},
+    "rg/search": {},
 }
 
 
