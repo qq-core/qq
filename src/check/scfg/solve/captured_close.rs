@@ -78,13 +78,53 @@ fn target(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> Option<(
     None
 }
 
+fn indexed_ambiguous(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> bool {
+    let Expr::Index { base, idx, .. } = *c.program.arena.get_expr(id).0 else { return false };
+    if matches!(c.program.arena.get_expr(idx).0, Expr::Int(_)) { return false; }
+    if !matches!(c.types.get(c.ty_of(base)), Ty::Array { .. }) { return false; }
+    let Some(place) = cfg.places.get(pid as usize) else { return false };
+    if place.root_kind != SC_ROOT_LOCAL || place.projection_len != 1 { return false; }
+    let projection = cfg.projections[place.projection_start as usize];
+    if projection.kind != SC_PROJ_INDEX || projection.origin_expr != id.0 { return false; }
+    let table = root_key(cfg, pid);
+    // Indexed stores also record coarse dependencies on the whole table. Only
+    // the element dependencies of an unmodified literal prove slot identity.
+    let mut literal = false;
+    for op in &cfg.ops {
+        if (op.kind == SC_BORROW || op.kind == SC_SWAP) && root_key(cfg, op.place) == table
+            || (op.kind == SC_MOVE || op.kind == SC_SWAP) && root_key(cfg, op.src) == table { return false; }
+        if root_key(cfg, op.dst) != table { continue; }
+        let source = c.program.arena.exprs.get(op.origin_expr as usize);
+        if literal || op.kind != SC_ASSIGN || op.subkind != 1 || cfg.places[op.dst as usize].projection_len != 0
+            || !matches!(source, Some((Expr::ArrayLit(_), _))) { return false; }
+        literal = true;
+    }
+    if !literal { return false; }
+    let mut first = None;
+    for dep in &st.deps {
+        let tag = field_tag(dep.place);
+        if root_only(dep.place) != table || tag == 0 || (dep.place | dep.target) & (1 << 52) != 0
+            || parent_tag(tag) != 0 || !dep.closes_target() || dep.storage.is_some()
+            || first == Some(dep.target) { continue; }
+        let cleanup = cfg.ops.iter().any(|op| op.kind == SC_DROP && op.subkind == 0 && op.flags == 0
+            && root_key(cfg, op.place) == root_only(dep.target));
+        if cleanup {
+            if first.is_some() { return true; }
+            first = Some(dep.target);
+        }
+    }
+    false
+}
+
 // A single cleanup must identify which automatic drop to cancel. The terminal keys
 // distinguish sibling fields even when both belong to the same enclosing owner.
 fn ambiguous(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> bool {
     if st.deps.len() < 2 { return false; }
     let ptr = matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. });
     let expr = c.program.arena.get_expr(id).0;
-    if matches!(expr, Expr::AddrOf(_) | Expr::Index { .. }) || !ptr && !matches!(expr, Expr::Deref(_)) {
+    if matches!(expr, Expr::AddrOf(_)) { return false; }
+    if matches!(expr, Expr::Index { .. }) { return ptr && indexed_ambiguous(c, cfg, st, pid, id); }
+    if !ptr && !matches!(expr, Expr::Deref(_)) {
         return false;
     }
     let Some((keys, first, _)) = assign::selection(c, cfg, &st.deps, pid, true, ptr) else { return false };

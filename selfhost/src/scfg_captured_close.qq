@@ -1,8 +1,8 @@
 /// Explicit closes of captures and selected owners, including aliases and helper calls.
-import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
 import scfg_alias;import scfg_assign;import owned;import std/vec;import pool
 
-pkg subject(sm *Sema, op ScfgOp) uint:
+pkg subject(sm *Sema,op ScfgOp) uint:
  if op.origin_expr>=sm.ctx.exprs.len: return NO
  ex=sm.ctx.exprs[op.origin_expr]
  if ex.kind!=EK_CALL: return NO
@@ -11,36 +11,70 @@ pkg subject(sm *Sema, op ScfgOp) uint:
  if ex.ival>0: return sm.ctx.cargs[ex.d].val
  NO
 
-_binding(sm *Sema, cfg const *Scfg, id uint) uint:
+_binding(sm *Sema,cfg const *Scfg,id uint) uint:
  param=(SC_ROOT_PARAM as uint)<<56
  cur=id
  while cur<sm.einfo.len:
   ei=sm.einfo[cur]
-  if ei.rk==RK_CAPTURE: return param | (SC_CAPTURE_BASE+ei.r1)
-  if ei.rk==RK_SELF_FIELD && !cfg.is_global && owned.is_invoke(sm,cfg.fn_id): return param
+  if ei.rk==RK_CAPTURE: return param|(SC_CAPTURE_BASE+ei.r1)
+  if ei.rk==RK_SELF_FIELD&&!cfg.is_global&&owned.is_invoke(sm,cfg.fn_id): return param
   ex=sm.ctx.exprs[cur]
   if ex.kind in EK_FIELD,EK_INDEX,EK_DEREF,EK_ADDROF: cur=ex.a
   elif ex.kind==EK_CAST: cur=ex.b
   else: break
  NO
 
-pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
+pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
  i=d.place & 0x00ffffff
  n="self"
  if d.kind==SC_DIAG_CAPTURE_ELEMENT&&i>0&&i<SC_CAPTURE_BASE&&cfg.fn_id<sm.fns.len:
   f=sm.fns[cfg.fn_id]
   if i<=f.par_n: n=sm.fparams[f.par_s+i-1].name
- if i>=SC_CAPTURE_BASE && cfg.fn_id<sm.fns.len && i-SC_CAPTURE_BASE<sm.fns[cfg.fn_id].cap_n:
+ if i>=SC_CAPTURE_BASE&&cfg.fn_id<sm.fns.len&&i-SC_CAPTURE_BASE<sm.fns[cfg.fn_id].cap_n:
   n=sm.caps[sm.fns[cfg.fn_id].cap_s+i-SC_CAPTURE_BASE].name
  if d.kind==SC_DIAG_CAPTURE_MOVE: return pool.join3(&sm.ctx.sp,owned_safety.CAPTURE_MOVE_PREFIX,n,owned_safety.CAPTURE_MOVE_TAIL)
  if d.kind==SC_DIAG_CAPTURE_ELEMENT: return pool.join3(&sm.ctx.sp,"cannot manually close element borrowed from '",n,"'")
  pool.join3(&sm.ctx.sp,"cannot close captured variable '",n,"' inside closure")
 
+_indexed_ambiguous(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.b>=sm.ctx.exprs.len||sm.ctx.exprs[ex.b].kind==EK_INT: return false
+ ty=sm.einfo[ex.a].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_ARRAY: return false
+ p=cfg.places[pid]
+ if p.root_kind!=SC_ROOT_LOCAL||p.projection_n!=1: return false
+ pr=cfg.projections[p.projection_s]
+ if pr.kind!=SC_PROJ_INDEX||pr.origin_expr!=id: return false
+ table=root_key(cfg,pid)
+ // Indexed stores also record coarse dependencies on the whole table. Only
+ // the element dependencies of an unmodified literal prove slot identity.
+ literal=false
+ for op in cfg.ops:
+  if (op.kind in SC_BORROW,SC_SWAP)&&root_key(cfg,op.place)==table: return false
+  if (op.kind in SC_MOVE,SC_SWAP)&&root_key(cfg,op.src)==table: return false
+  if root_key(cfg,op.dst)!=table: continue
+  if literal||op.kind!=SC_ASSIGN||op.subkind!=1||cfg.places[op.dst].projection_n!=0: return false
+  if op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_ARRAY: return false
+  literal=true
+ if !literal: return false
+ first=NO
+ for d in st.deps:
+  tag=key_field_tag(d.place)
+  if key_root_only(d.place)!=table||tag==0||((d.place|d.target) & (1<<52))!=0: continue
+  if parent_tag(tag)!=0||!dep_closes_target(d)||d.storage_place!=0||first==d.target: continue
+  for op in cfg.ops:
+   if op.kind==SC_DROP&&op.subkind==0&&op.flags==0&&root_key(cfg,op.place)==key_root_only(d.target):
+    if first!=NO: return true
+    first=d.target
+    break
+ false
+
 // A single cleanup must identify which automatic drop to cancel. The terminal keys
 // distinguish sibling fields even when both belong to the same enclosing owner.
 _ambiguous(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint) bool uses alloc:
- if st.deps.len<2||pid>=cfg.places.len||(sm.ctx.exprs[id].kind in EK_ADDROF,EK_INDEX): return false
+ if st.deps.len<2||pid>=cfg.places.len||sm.ctx.exprs[id].kind==EK_ADDROF: return false
  ptr=sm.is_ptr(sm.einfo[id].ty)
+ if sm.ctx.exprs[id].kind==EK_INDEX: return ptr&&_indexed_ambiguous(sm,cfg,st,pid,id)
  if !ptr&&sm.ctx.exprs[id].kind!=EK_DEREF: return false
  use keys=vec.new<uint>()
  definite=false
@@ -64,24 +98,24 @@ _ambiguous(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint) bool uses a
 
 pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint,span ScfgSpan,emit bool,
  out *Vec<ScfgDiag>) bool uses alloc:
- if id==NO || cfg.is_global || cfg.fn_id>=sm.fns.len: return false
+ if id==NO||cfg.is_global||cfg.fn_id>=sm.fns.len: return false
  receiver=(SC_ROOT_PARAM as uint)<<56
- key=_binding(sm,cfg,id); element=false
+ key=_binding(sm,cfg,id);element=false
  if key==NO:
   // Closing a local record need not close the owners its fields borrow.
   if id>=sm.einfo.len: return false
-  place=place_key(cfg,pid); ty=sm.einfo[id].ty
-  if ty>=sm.tys.len || !(sm.tys[ty].kind in K_PTR,K_IFACE):
+  place=place_key(cfg,pid);ty=sm.einfo[id].ty
+  if ty>=sm.tys.len||!(sm.tys[ty].kind in K_PTR,K_IFACE):
    ex=sm.ctx.exprs[id]
-   if !(ex.kind in EK_DEREF,EK_FIELD) || ex.a>=sm.einfo.len || !sm.is_ptr(sm.einfo[ex.a].ty): return false
+   if !(ex.kind in EK_DEREF,EK_FIELD)||ex.a>=sm.einfo.len||!sm.is_ptr(sm.einfo[ex.a].ty): return false
    place=key_root_only(place)
   for d in st.deps:
-   if d.place!=place || !dep_closes_target(d) || key_root_kind(d.target)!=SC_ROOT_PARAM: continue
-   root=key_root_only(d.target); i=root & 0x00ffffff
+   if d.place!=place||!dep_closes_target(d)||key_root_kind(d.target)!=SC_ROOT_PARAM: continue
+   root=key_root_only(d.target);i=root & 0x00ffffff
    if root==receiver:
     if !owned.is_invoke(sm,cfg.fn_id): continue
-   elif i<SC_CAPTURE_BASE || i-SC_CAPTURE_BASE>=sm.fns[cfg.fn_id].cap_n: continue
-   key=root; element=st.trust_depth==0 && key_root_kind(place)!=SC_ROOT_TEMP && key!=d.target; break
+   elif i<SC_CAPTURE_BASE||i-SC_CAPTURE_BASE>=sm.fns[cfg.fn_id].cap_n: continue
+   key=root;element=st.trust_depth==0&&key_root_kind(place)!=SC_ROOT_TEMP&&key!=d.target;break
   if key==NO&&emit&&ty<sm.tys.len&&_ambiguous(sm,cfg,st,pid,id):
    scfg_alias.emit_diag(out,SC_DIAG_AMBIGUOUS_CLOSE,cfg.fn_id,place_key(cfg,pid),span,ScfgSpan{},ScfgSpan{})
  if key==NO: return false
