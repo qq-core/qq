@@ -107,57 +107,6 @@ main() int uses io alloc:
  0
 '''
 
-WINDOWS = r'''import std/fs
-import std/glob
-import std/os
-import std/str
-
-check_walk() int uses io alloc:
- cwd=os.cwd() !io: return 7
- here=cwd.as_str()
- if here.len<3||here[1]!=':': return 8
- drive=here[..2]
- root=f"{drive}/"
- entries=fs.list_dir(root) !io: return 9
- entries.sort_names()
- i=0; same=true
- fs.walk_each(root,1,|e| {
-  same=i<entries.len()&&e.relative()==entries.name(i)&&e.kind==entries.kind(i)
-  if same: i++
-  same
- }) !io: return 10
- if !same||i!=entries.len(): return 11
- rel=glob.walk(drive,"src",1) !io: return 12
- if rel.len!=1||rel[0].as_str()!=f"{drive}src": return 13
- data=fs.read_all(rel[0].as_str()) !_: return 14
- if data.as_str()!="same": return 15
- local=fs.walk_dir(drive) !io: return 22
- for i..local.len():
-  if local.name(i)==f"{drive}src"&&local.relative(i)!="src": return 23
- ns=str.buf_from("\\\\?\\")
- for c in here: ns.push_byte(if c=='/': '\\' else: c)
- ns.push("\\tree\\")
- paths=fs.walk_dir(ns.as_str()) !io: return 16
- matches=glob.walk(ns.as_str(),"sub/leaf",2) !io: return 17
- if paths.len()!=2||matches.len!=1||paths.name(1)!=matches[0].as_str(): return 18
- if paths.relative(0)!="sub"||paths.relative(1)!="sub\\leaf": return 21
- leaf=fs.read_all(matches[0].as_str()) !_: return 19
- if leaf.as_str()!="nested": return 20
- 0
-main() int uses io alloc:
- if sys_read_dir(".", -2)!=none: return 1
- d=fs.list_dir(".")?
- if d.len()==0: return 2
- f=fs.open("src")?
- fs.copy_file("src","hard") !io: return 3
- fs.copy_file("src","./src") !io: return 4
- fs.copy_file("src","SRC") !io: return 5
- f.close()
- fs.copy_file("src","different") !io: return 6
- check_walk()
-'''
-
-
 def unknown_types(compiler, work, settings):
     # Some filesystems report DT_UNKNOWN for every dirent, including symlinks.
     work.mkdir()
@@ -218,8 +167,7 @@ def locate_wine64():
 
 
 def windows_aliases(qq, tmp, settings):
-    source = tmp / "alias.qq"
-    source.write_text(WINDOWS)
+    source = ROOT / "bench/fixtures/fs_traversal_windows.qq"
     exe = tmp / "alias.exe"
     run([qq, "build", "--release", "-t", "x86_64-windows", "--verify-output",
          "-o", exe, source], tmp, settings)
@@ -235,6 +183,7 @@ def windows_aliases(qq, tmp, settings):
     (work / "different").write_bytes(b"old")
     (work / "tree/sub").mkdir(parents=True)
     (work / "tree/sub/leaf").write_bytes(b"nested")
+    (work / "tree-link").symlink_to("tree", target_is_directory=True)
     private = dict(settings, WINEPREFIX=str(tmp / "wineprefix"), WINEARCH="win64", WINEDEBUG="-all", DISPLAY="")
     try:
         run([wine, exe], work, private)
