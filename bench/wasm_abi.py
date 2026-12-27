@@ -320,7 +320,13 @@ def check(qq: Path, node: str, target: str, release: bool, tsc: Path | None = No
         plain = roots[0] / "plain.wasm"
         build(qq, "wasm32", release, plain, source, exports=[])
         assert not any(plain.with_suffix(suffix).exists() for suffix in (".abi.json", ".mjs", ".d.mts", ".d.ts"))
-        subprocess.run([node, "-e", "const fs=require('fs'),m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));if(WebAssembly.Module.customSections(m,'qq.abi').length)process.exit(1)", str(plain)], check=True, timeout=30)
+        subprocess.run(
+            [node, "-e",
+             "const fs=require('fs'),m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));"
+             "if(WebAssembly.Module.customSections(m,'qq.abi').length)process.exit(1)",
+             str(plain)],
+            check=True, timeout=30,
+        )
     print(target, "release" if release else "dev", "metadata, bindings and reproducibility passed")
 
 
