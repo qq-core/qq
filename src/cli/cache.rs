@@ -118,7 +118,7 @@ fn image(h: &mut Hasher) -> Option<()> { file_hash(h, &env::current_exe().ok()?)
 pub(super) fn check_key(input: &Inputs, roots: &[PathBuf], opts: CheckOpts) -> Option<Entry> {
     if !input.diags.items.is_empty() { return None; }
     let mut h = Hasher::new();
-    h.update_lp(b"qqc-check-v2");
+    h.update_lp(b"qqc-check-v3");
     image(&mut h)?;
     h.update(&[opts.warn_leaks as u8, opts.freestanding as u8, opts.stack_limit.is_some() as u8, opts.library_mode as u8]);
     h.update_u64(opts.stack_limit.unwrap_or_default());
@@ -135,6 +135,12 @@ pub(super) fn check_key(input: &Inputs, roots: &[PathBuf], opts: CheckOpts) -> O
         h.update_u64(m.origin as u64);
         h.update_u64(m.imports.len() as u64);
         for imp in &m.imports { h.update_u64(imp.target.unwrap_or(usize::MAX) as u64); }
+    }
+    h.update_u64(input.sm.package_aliases.len() as u64);
+    for alias in &input.sm.package_aliases {
+        h.update_u64(alias.from as u64);
+        h.update_u64(alias.target as u64);
+        h.update_lp(alias.name.as_bytes());
     }
     Entry::new(h, false)
 }

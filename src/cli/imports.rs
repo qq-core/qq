@@ -158,11 +158,29 @@ enum Queued {
     Retry(String),
 }
 
-type Binding = Option<(usize, usize)>;
+pub(super) enum Binding {
+    Import(usize, usize),
+    Package(usize, String),
+}
+
+impl Binding {
+    pub fn apply(self, modules: &mut [crate::ast::Module], aliases: &mut Vec<crate::span::PackageAlias>, target: usize) {
+        match self {
+            Self::Import(from, slot) => modules[from].imports[slot].target = Some(target),
+            Self::Package(from, name) => aliases.push(crate::span::PackageAlias { from, name, target }),
+        }
+    }
+}
+
+pub(super) struct ResolvedImport {
+    pub source: Source,
+    pub from: Option<Binding>,
+    pub retried: bool,
+}
 
 #[derive(Default)]
 pub(super) struct ImportQueue {
-    sources: VecDeque<(Queued, Binding)>,
+    sources: VecDeque<(Queued, Option<Binding>)>,
     // This is in lookup order and is a subsequence of the queue.
     failures: VecDeque<(String, usize)>,
     confirmed: BTreeSet<String>,
@@ -173,7 +191,7 @@ impl ImportQueue {
         Self { sources: VecDeque::with_capacity(n), ..Self::default() }
     }
 
-    pub fn push(&mut self, source: Source, from: Binding) {
+    pub fn push(&mut self, source: Source, from: Option<Binding>) {
         self.sources.push_back((Queued::Source(source), from));
     }
 
@@ -183,20 +201,20 @@ impl ImportQueue {
         }
     }
 
-    pub fn defer(&mut self, selector: &str, from: Binding, error: String, diagnostics: usize) {
+    pub fn defer(&mut self, selector: &str, from: Option<Binding>, error: String, diagnostics: usize) {
         self.sources.push_back((Queued::Retry(selector.to_owned()), from));
         self.failures.push_back((error, diagnostics));
     }
 
-    pub fn next(&mut self, search: &mut Search<'_>) -> Option<Result<(Source, Binding, bool), ()>> {
+    pub fn next(&mut self, search: &mut Search<'_>) -> Option<Result<ResolvedImport, ()>> {
         let (queued, from) = self.sources.pop_front()?;
         match queued {
-            Queued::Source(source) => Some(Ok((source, from, false))),
+            Queued::Source(source) => Some(Ok(ResolvedImport { source, from, retried: false })),
             Queued::Retry(selector) => {
                 let Some(source) = search.retry_pin(&selector, &self.confirmed) else { return Some(Err(())); };
                 self.accept(search, &source);
                 self.failures.pop_front();
-                Some(Ok((source, from, true)))
+                Some(Ok(ResolvedImport { source, from, retried: true }))
             }
         }
     }

@@ -117,6 +117,9 @@ reg_imports(sm *Sema) uses alloc mem:
  _collect_exports(sm)
  nm = sm.ctx.mods.len
  sm.glob_head.grow_fill(nm, NO); sm.has_imp.reset_zeros(nm)
+ for ai..sm.ctx.package_aliases.len:
+  a=sm.ctx.package_aliases[ai]
+  sm.alias_map.set(key_mi(&sm.ctx.sp,a.from,a.name),a.target)
  for mi..nm:
   m = sm.ctx.mods[mi]
   for ii..m.imp_n:

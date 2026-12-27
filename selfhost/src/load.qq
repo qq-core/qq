@@ -32,6 +32,7 @@ _res_err() ImpRes: ImpRes{st=ST_ERR item=_empty_qm()}
 Scope.reject(a,b str,c str="") uses alloc: err.push(f"{a}{b}{c}")
 
 load_error(ctx *Ctx,msg str) bool uses alloc mem io:
+ pkg_route.clear_aliases(ctx)
  text=ctx.sp.dup(msg); err_code(ctx,"E001",NO,1,1,text)
  false
 
@@ -470,7 +471,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   for r in rs:
    if fast_miss && miss.has(r): continue
    rr = _resolve_ref(&lsp, cfg, sdir, sdir_c, &sc, cur, cdir, r)
-   if !rq.record(ctx,&lsp,&sc,rr,r,NO,&q,&bindings) { ok=false; break }
+   if !rq.record(ctx,&lsp,&sc,rr,r,NO,&q,&bindings,from=mid) { ok=false; break }
    if rr.st==_ST_NONE&&fast_miss: miss.set(lsp.dup(r),1)
  if probe:
   if !ok||sc.err.len>0||count!=plan.edges.len: return false
@@ -480,9 +481,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   expected=peer_names else return false
   return opened.same_missed(expected)
  if tail.end>ctx.mods.len: query_cache.trim_files(ctx,ctx.mods.len)
- if !ok: rq.restore(ctx,&sc)
- if sc.err.len>0: ok=load_error(ctx,sc.err.as_str())
- if ok && count<plan.edges.len: plan.rewind(ctx,count)
+ ok=rq.finish(ctx,&sc,plan,count,ok)
  if ok:
   for b in bindings:
    target=sc.seen.get(b.path) ?? NO

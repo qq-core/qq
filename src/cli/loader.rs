@@ -6,7 +6,7 @@ use crate::interp::RunResult;
 use crate::lexer;
 use crate::mir::{self, MirProgram};
 use crate::parser;
-use crate::span::{DiagBag, SourceMap, json_esc};
+use crate::span::{DiagBag, PackageAlias, SourceMap, json_esc};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -135,7 +135,7 @@ pub(super) fn load_inputs(files: &[PathBuf], trusted_std: Option<&Path>, timings
 }
 
 fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
-    use super::imports::ImportQueue;
+    use super::imports::{Binding, ImportQueue, ResolvedImport};
     let fail = |mut sm: SourceMap, mut diags: DiagBag, mut msg: String, queue: &ImportQueue| {
         queue.first_failure(&mut diags, &mut msg);
         if json {
@@ -182,11 +182,11 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
     // Roots precede imports in the queue, including duplicate input files.
     let mut roots_left = files.len();
     while let Some(next) = queue.next(&mut search) {
-        let Ok((Source { path, owner, entry }, from, retried)) = next else {
+        let Ok(ResolvedImport { source: Source { path, owner, entry }, from, retried }) = next else {
             return Err(fail(sm, diags, String::new(), &queue));
         };
         if retried && let Some(&target) = seen_paths.get(&path) {
-            if let Some((source, slot)) = from { modules[source].imports[slot].target = Some(target); }
+            if let Some(binding) = from { binding.apply(&mut modules, &mut sm.package_aliases, target); }
             continue;
         }
         let literal = roots_left != 0;
@@ -207,9 +207,7 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
             _ => None,
         };
         let mi = *seen_paths.entry(canon).or_insert(modules.len());
-        if let Some((source, slot)) = from {
-            modules[source].imports[slot].target = Some(mi);
-        }
+        if let Some(binding) = from { binding.apply(&mut modules, &mut sm.package_aliases, mi); }
         if mi != modules.len() {
             if origins[mi].owner != owner { origins[mi].ambiguous = true; }
             continue;
@@ -282,14 +280,14 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
                     queue.accept(&search, &found);
                     match seen_paths.get(&found.path) {
                         Some(&target) => imp.target = Some(target),
-                        None => queue.push(found, Some((mi, ii))),
+                        None => queue.push(found, Some(Binding::Import(mi, ii))),
                     }
                 }
                 Ok(None) => {}
                 Err(e) => {
                     let message = format!("qqc: import error for '{}': {}", imp.path, e.message);
                     if !e.ancestor { return Err(fail(sm, diags, message, &queue)); }
-                    queue.defer(&imp.path, Some((mi, ii)), message, diags.items.len());
+                    queue.defer(&imp.path, Some(Binding::Import(mi, ii)), message, diags.items.len());
                 }
             }
         }
@@ -307,10 +305,13 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
             match search.peer(r, cur_dir, owner.as_deref(), in_sdk) {
                 Ok(Some(p)) => {
                     queue.accept(&search, &p);
-                    if !seen_paths.contains_key(&p.path) { queue.push(p, None); }
+                    let package = p.entry && p.owner.is_some();
+                    if let Some(&target) = seen_paths.get(&p.path) {
+                        if package { sm.package_aliases.push(PackageAlias { from: mi, name: r.to_owned(), target }); }
+                    } else { queue.push(p, package.then(|| Binding::Package(mi, r.to_owned()))); }
                 }
                 Ok(None) => {}
-                Err(e) if e.ancestor => queue.defer(r, None, e.message, diags.items.len()),
+                Err(e) if e.ancestor => queue.defer(r, Some(Binding::Package(mi, r.to_owned())), e.message, diags.items.len()),
                 Err(e) => return Err(fail(sm, diags, e.message, &queue)),
             }
         }

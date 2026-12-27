@@ -95,7 +95,11 @@ pkg rewind_checked(p *pool.Pool, m pool.PoolMark) uses alloc mem:
 
 // Keep only the unchanged prefix. Parsed modules and checker clones append to the same arenas.
 Plan.rewind(ctx *Ctx,n uint,keep_src bool=false) uses alloc mem:
- if !keep_src: trim_files(ctx,n)
+ if !keep_src:
+  trim_files(ctx,n)
+  if n==0:
+   ctx.grants.clear()
+   pkg_route.clear_aliases(ctx)
  if n<edges.len { changed=true; names.truncate(edges[n].first) }
  edges.truncate(n)
  p=if n==0: Checkpoint{} else: edges[n-1].end

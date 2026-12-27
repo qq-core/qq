@@ -31,3 +31,8 @@ pkg graph(h *crypto.Sha256,ctx const *ast.Ctx):
    num(h,imp.reexport as uint)
    num(h,imp.item_n)
    for j..imp.item_n: field(h,ctx.imp_items[imp.item_s+j].name)
+ num(h,ctx.package_aliases.len)
+ for a in ctx.package_aliases:
+  num(h,a.from)
+  num(h,a.target)
+  field(h,a.name)

@@ -66,10 +66,11 @@ pkg alternate(ps const *load.PkgState,target uint) bool uses io alloc mem:
 
 struct Deferred:
  selector,issue str
- slot,pin,errors,diags,warnings uint
+ slot,from,pin,errors,diags,warnings uint
  sdk_hint bool
 struct Retries:
  queue Vec<Deferred>
+ peers Vec<Peer>
  ready Vec<bool>
  first,printed uint
  enabled,quiet bool
@@ -82,20 +83,53 @@ _confirm(r *Retries,ps const *load.PkgState,selected uint) uses alloc:
   i=pkg_lock.find_pkg(&ps.pkgs,child)
   if i!=ast.NO&&ps.resolved[i].via!=ast.NO: r.ready[i]=true
 
+struct Peer: from uint,path,name str
+pkg struct Alias: from,target uint,name str
+
+Retries._record_binding(sp *Pool,to *Vec<load.Binding>,ir load.ImpRes,selector str,slot,from uint) uses alloc mem:
+ if slot!=ast.NO: to.push(load.Binding{=slot path=ir.item.canon})
+ elif from!=ast.NO&&ir.selected>0:
+  peers.push(Peer{=from path=ir.item.canon name=sp.dup(selector)})
+
+_same_aliases(a,b const []Alias) bool:
+ if a.len!=b.len: return false
+ for i..a.len:
+  if a[i].from!=b[i].from||a[i].name!=b[i].name||a[i].target!=b[i].target: return false
+ true
+
+pkg clear_aliases(ctx *ast.Ctx) uses alloc mem:
+ if ctx.package_aliases.len==0: return
+ ctx.package_aliases.clear()
+ query_cache.rewind_checked(&ctx.package_alias_pool,PoolMark{})
+
+// Keep implicit package names local to the module that resolved them.
+Retries._bind_aliases(ctx *ast.Ctx,seen const *map.StrMap,plan *query_cache.Plan) uses alloc mem:
+ if peers.len==0&&ctx.package_aliases.len==0: return
+ aliases=vec.new<Alias>()
+ for b in peers:
+  target=seen.get(b.path) ??ast.NO
+  if target!=ast.NO&&ctx.mods[target].name!=b.name:
+   aliases.push(Alias{from=b.from =target name=b.name})
+ if _same_aliases(aliases[..],ctx.package_aliases[..]): return
+ clear_aliases(ctx)
+ for a in aliases:
+  ctx.package_aliases.push(Alias{from=a.from target=a.target name=ctx.package_alias_pool.dup(a.name)})
+ plan.changed=true
+
 Retries.record(ctx *ast.Ctx,sp *Pool,sc *load.Scope,ir load.ImpRes,
- selector str,slot uint,q *Vec<load.QMod>,bindings *Vec<load.Binding>) bool uses alloc mem:
+ selector str,slot uint,q *Vec<load.QMod>,bindings *Vec<load.Binding>,from uint=ast.NO) bool uses alloc mem:
  if ir.st==load.ST_ERR:
   if !enabled||ir.failed==0: return false
   if !_waiting(self):
    quiet=ctx.quiet;printed=ctx.diags.len;ctx.quiet=true
    if ready.len==0: ready.grow_fill(sc.ps.pkgs.len,false)
-  queue.push(Deferred{selector=sp.dup(selector) issue=sp.dup(sc.err.as_str()) =slot pin=ir.failed-1
+  queue.push(Deferred{selector=sp.dup(selector) issue=sp.dup(sc.err.as_str()) =slot =from pin=ir.failed-1
    errors=ctx.errs diags=ctx.diags.len warnings=ctx.warnings.len sdk_hint=ctx.sdk_hint})
   sc.err.clear();sc.ps.err=""
   q.push(load.QMod{pkg_idx=ast.NO})
   return true
  _confirm(self,sc.ps,ir.selected)
- if slot!=ast.NO: bindings.push(load.Binding{=slot path=ir.item.canon})
+ _record_binding(sp,bindings,ir,selector,slot,from)
  if ir.st==load.ST_OK&&ir.item.path.len>0: q.push(ir.item)
  true
 
@@ -118,7 +152,7 @@ Retries.resume(ctx *ast.Ctx,sp *Pool,cfg load.ScopeCfg,sc *load.Scope,
  sc.ps.live_imports.clear()
  ir=load.resolve_pkg_imp(sp,cfg,sc,name,rest,d.slot!=ast.NO,d.selector,true)
  if ir.st!=load.ST_OK||ir.selected!=d.pin+1: return load.ImpRes{st=load.ST_ERR}
- if d.slot!=ast.NO: bindings.push(load.Binding{slot=d.slot path=ir.item.canon})
+ _record_binding(sp,bindings,ir,d.selector,d.slot,d.from)
  _confirm(self,sc.ps,ir.selected)
  first++
  target=if _waiting(self): queue[first].diags else: ctx.diags.len
@@ -134,3 +168,11 @@ Retries.restore(ctx *ast.Ctx,sc *load.Scope) uses alloc:
  ctx.diags.truncate(d.diags);ctx.warnings.truncate(d.warnings)
  ctx.errs=d.errors;ctx.sdk_hint=d.sdk_hint;ctx.quiet=quiet
  sc.err.clear();sc.err.push(d.issue)
+
+pkg Retries.finish(ctx *ast.Ctx,sc *load.Scope,plan *query_cache.Plan,count uint,ok bool) bool uses alloc mem io:
+ if !ok: restore(ctx,sc)
+ if sc.err.len>0: return load.load_error(ctx,sc.err.as_str())
+ if !ok {clear_aliases(ctx);return false}
+ if count<plan.edges.len: plan.rewind(ctx,count)
+ _bind_aliases(ctx,sc.seen,plan)
+ true

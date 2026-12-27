@@ -96,10 +96,17 @@ impl SourceFile {
     }
 }
 
+pub(crate) struct PackageAlias {
+    pub from: usize,
+    pub target: usize,
+    pub name: String,
+}
+
 #[derive(Default)]
 pub struct SourceMap {
     pub files: Vec<SourceFile>,
     pub(crate) sdk_dir: Option<PathBuf>,
+    pub(crate) package_aliases: Vec<PackageAlias>,
 }
 
 impl SourceMap {

@@ -91,6 +91,11 @@ impl Checker<'_> {
                 _ => {}
             }
         }
+        for alias in &self.sm.package_aliases {
+            if self.mod_names.get(&alias.name) != Some(&alias.target) {
+                self.mod_aliases[alias.from].insert(alias.name.clone(), alias.target);
+            }
+        }
         for (mi, m) in modules.iter_mut().enumerate() {
             for imp in &mut m.imports {
                 let last = imp.path.rsplit('/').next().unwrap_or(&imp.path);
