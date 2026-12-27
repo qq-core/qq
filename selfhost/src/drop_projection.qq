@@ -372,8 +372,8 @@ plan_projection(sc *SCtx, id, base uint, dest byte) uint uses alloc mem io:
  root=view_coerce.field_root(sm,base)
  owner=view_coerce.slice_read_root(sm,root)
  if owner!=NO: return view_coerce.plan_slice_read(sc,id,owner,dest)
- if dest!=DEST_PLACE && sm.ctx.exprs[root].kind==EK_INDEX && sm.einfo[id].rk==RK_FIELD && drop_snapshot.independent_scalar(sm,sm.einfo[id].ty) && sm.einfo[base].ty!=NO && sm.tys[sm.einfo[base].ty].kind==K_STRUCT:
-  temp=drop_array.plan(sc,root,id); if temp!=NO: return temp
+ if dest!=DEST_PLACE&&drop_snapshot.independent_scalar(sm,sm.einfo[id].ty):
+  temp=drop_array.plan(sc,id,id);if temp!=NO: return temp
  index = sm.ctx.exprs[id].kind == EK_INDEX; ch = root != base
  if dest != DEST_PLACE && sc.dl.fid != NO && sc.sum.is_owning_expr(sm, root):
   storage = if index: safety_field.scalar_storage(sm, sm.einfo[base].ty) else: sm.vec_buf_elem(sm.einfo[root].ty) != NO

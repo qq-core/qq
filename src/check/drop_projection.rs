@@ -465,7 +465,8 @@ impl Checker<'_> {
     pub(super) fn plan_projection(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, read: ExprId, base: ExprId, dest: Dest) -> Option<ExprId> {
         let root = self.field_root(arena, base);
         if let Some(owner) = self.slice_read_root(arena, root) { return self.plan_slice_read(arena, sc, sum, read, owner, dest); }
-        if let Some(owner) = self.plan_array_field(arena, sc, sum, (read, base, root), dest) { return Some(owner); }
+        if dest != Dest::Place && self.independent_scalar(self.expr_ty[read.0 as usize])
+            && let Some(owner) = self.plan_array_projection(arena, sc, sum, read, true, None) { return Some(owner); }
         let chained = root != base;
         // A fixed length needs no storage after evaluating its by-value receiver.
         if dest != Dest::Place && sc.auto.caller.is_some() && matches!(self.expr_res.get(&read), Some(ExprRes::SliceLen))

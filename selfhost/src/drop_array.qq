@@ -1,11 +1,11 @@
 /// Keep a fresh array owner alive through an independent projection.
 import ast.*; import tys.*
 
-pkg indexed_root(sm const *Sema, id uint) uint:
- id=view_coerce.field_root(sm,id)
+pkg indexed_root(sm const *Sema,place uint) uint:
+ id=view_coerce.field_root(sm,place)
  while true:
   ex=sm.ctx.exprs[id]
-  if ex.kind!=EK_INDEX || ex.flag: return NO
+  if ex.kind!=EK_INDEX||(ex.flag&&id!=place): return NO
   ty=sm.einfo[ex.a].ty
   if ty==NO || sm.tys[ty].kind!=K_ARRAY: return NO
   id=view_coerce.field_root(sm,ex.a)

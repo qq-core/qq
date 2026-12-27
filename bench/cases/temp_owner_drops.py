@@ -27,6 +27,14 @@ arg_exit(b bool) uint!stop uses state: make()[next(false)?].read(next(b)?)
 struct Grid: items Item[2][2]
 grid() Grid: Grid{[[Item{1,7},Item{2,8}],[Item{3,9},Item{4,10}]]}
 nested(i,j uint) uint uses state: grid().items[i][j].n
+struct Box<T>: arr uint[2], rows uint[2][2], slots T[2]
+Box<T>.close() uses state:
+ log=log*10+8
+ arr[1]=0
+ rows[1][0]=0
+ slots[1]=none
+box() Box<?uint>: Box<?uint>{[10,11],[[12,13],[14,15]],[none,16]}
+at(stop bool) uint!stop uses state: box().rows[1][next(stop)?]
 main() int uses state:
  if field(0)!=1 || log!=21: return 1
  log=0
@@ -44,6 +52,21 @@ main() int uses state:
  if x!=1 || log!=44521: return 6
  log=0
  if nested(1,0)!=3 || log!=4321: return 7
+ log=0
+ if box().arr[1]!=11 || log!=8: return 8
+ log=0
+ if box().slots[1]!=16 || log!=8: return 9
+ log=0
+ if box().arr?[2]!=none || log!=8: return 10
+ log=0
+ row=at(false) catch { stop: 0 }
+ if row!=14 || log!=48: return 11
+ log=0
+ stopped=at(true) catch { stop: 17 }
+ if stopped!=17 || log!=48: return 12
+ log=0
+ named=box()
+ if named.arr[1]!=11 || log!=0: return 13
  0
 """
 

@@ -48,9 +48,10 @@ impl Lowerer<'_> {
         if self.cleanups.len() > base { self.run_cleanups_from(base, true); }
     }
 
-    // An optional field still points into the owner. Its close method may clear it.
+    // A nested index still needs the array. Copy optional values before close can overwrite them.
     pub(super) fn finish_projection(&mut self, base: usize, mut val: Val, ty: TyId, field: bool) -> Val {
-        if field && !self.terminated && matches!(val, Val::Addr(_)) {
+        if matches!(self.c.types.get(ty), Ty::Array { .. }) { return val; }
+        if (field || self.c.types.is_opt(ty)) && !self.terminated && matches!(val, Val::Addr(_)) {
             let off = self.alloc_slot_ty(ty);
             let dst = self.stack_addr(off);
             self.store_val(dst, val, ty);

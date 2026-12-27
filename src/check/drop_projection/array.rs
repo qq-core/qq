@@ -2,12 +2,6 @@
 use super::*;
 
 impl Checker<'_> {
-    pub(super) fn plan_array_field(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, (read, base, root): (ExprId, ExprId, ExprId), dest: Dest) -> Option<ExprId> {
-        if dest == Dest::Place || !matches!(self.expr_res.get(&read), Some(ExprRes::FieldAccess(..)))
-            || !self.is_ty(base, |t| matches!(t, Ty::Struct(_))) || !self.independent_scalar(self.expr_ty[read.0 as usize]) { return None; }
-        self.plan_array_projection(arena, sc, sum, root, true, None)
-    }
-
     pub(super) fn plan_array_receiver(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, func: FnId, recv: ExprId) -> Option<ExprId> {
         let root = self.field_root(arena, recv);
         if !matches!(arena.get_expr(root).0, Expr::Index { .. }) || sum.mutates_receiver(func) { return None; }
@@ -22,7 +16,8 @@ impl Checker<'_> {
     pub(in crate::check) fn indexed_array_root(&self, arena: &Arena, place: ExprId) -> Option<ExprId> {
         let mut id = self.field_root(arena, place);
         loop {
-            let Expr::Index { base, checked: false, .. } = *arena.get_expr(id).0 else { return None; };
+            let Expr::Index { base, checked, .. } = *arena.get_expr(id).0 else { return None; };
+            if checked && id != place { return None; }
             if !self.is_ty(base, |t| matches!(t, Ty::Array { .. })) { return None; }
             id = self.field_root(arena, base);
             if !matches!(arena.get_expr(id).0, Expr::Index { .. }) { return Some(id); }
