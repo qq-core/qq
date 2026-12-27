@@ -2,12 +2,31 @@
 /// to a function ID. Use its checked body, including cloned expressions.
 import ast.*;import tys.*
 
+// The direct backend materializes an address even for an immediately
+// invoked literal. Its synthetic body must have no hidden environment.
+pkg literal_body(sm const *Sema,fid uint) bool:
+ if fid>=sm.fns.len||fid>=sm.drops.fn_has_drop.len: return false
+ f=sm.fns[fid]
+ f.decl==0&&f.recv==NO&&f.cap_n==0&&!f.fallible&&!f.has_trust&&sm.drops.fn_has_drop[fid]==0
+
+_literal(sm const *Sema,node uint,callee ExprInfo) bool:
+ ex=sm.ctx.exprs[node]
+ if ex.kind!=EK_LAMBDA||ex.flag||!literal_body(sm,callee.r1): return false
+ fid=sm.lam_map.get(node) else return false
+ if fid!=callee.r1: return false
+ f=sm.fns[fid];t=sm.tys[callee.ty]
+ if f.body_s!=ex.c||f.body_n!=ex.d||f.par_n!=ex.b: return false
+ if t.kind!=K_FNPTR||t.b!=f.par_n||t.c!=f.ret: return false
+ for i..f.par_n: if sm.tids[t.a+i]!=sm.fparams[f.par_s+i].ty: return false
+ true
+
 direct(sm const *Sema,ex Expr,ret,budget uint) ?uint:
  if ex.a>=sm.einfo.len: return none
  callee=sm.einfo[ex.a]
- if callee.rk!=RK_FN||callee.r1>=sm.fns.len: return none
- if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
+ if !(callee.rk in RK_FN,RK_FNVAL)||callee.r1>=sm.fns.len: return none
  f=sm.fns[callee.r1]
- if f.decl==0||f.ret!=ret||f.par_n!=ex.ival: return none
- if f.body_n==0||f.body_n>budget: return none
+ if f.ret!=ret||f.par_n!=ex.ival||f.body_n==0||f.body_n>budget: return none
+ if callee.rk==RK_FN:
+  if f.decl==0||!(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
+ elif !_literal(sm,ex.a,callee): return none
  callee.r1

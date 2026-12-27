@@ -58,7 +58,7 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) 
  option=sm.is_opt(sm.fns[fid].ret)
  calls=false
  for fix in fixes:
-  if fix.kind==FX_FN: calls=true
+  if fix.kind==FX_FN||(fix.kind==FX_FNADDR&&mir_bridge_calls.literal_body(sm,fix.a)): calls=true
   elif fix.kind!=FX_TRAP: return none
  regs=mir_x64_emit.REGS-(option as uint)
  m,p,args=mir_flow.plan_entry(sm,fid,regs,option=option) else return none

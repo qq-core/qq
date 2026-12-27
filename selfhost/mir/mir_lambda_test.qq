@@ -1,0 +1,30 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_owner;import mir_opt;import mir_alloc;import mir_run
+
+test "immediate lambdas preserve argument order and isolate nested bindings":
+ src=r"apply(s str,i,d uint) uint:
+ y=7
+ y+(|x uint,y uint| (|y uint| y^19)(x)+y)(i/d,if i<2: s[i] as uint else: s[3] as uint)
+capture(n uint) uint: (|x uint| x+n)(3)
+stored(n uint) uint:
+ f fn(uint) uint=|x uint| x+1
+ f(n)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="lambda.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"lambda",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns[0].name=="apply")
+ for id in [1,2]: assert(mir_lower.lower(&sm,id,mir_owner.Shape{})==none)
+ use m=mir_lower.lower(&sm,0,mir_owner.Shape{}) else {assert(false);return}
+ use o=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&o]:
+  for regs in [0,1,2,8]:
+   use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+   for i..4:
+    for d..3:
+     v=mir_run.run(g,&p,[0,i,d],["abc"],128)
+     want=if d==0: DIV_ZERO elif i>=2: BOUNDS else: DONE
+     assert(v.status==want)
+     if want==DONE: assert(v.value==7+((i/d)^19)+97+i)
