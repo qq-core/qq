@@ -298,11 +298,17 @@ tan(x f64) f64:
 hypot(x,y f64) f64:
  a=f64_bits(x)&~_SIGN;b=f64_bits(y)&~_SIGN
  hi=if a>b: a else: b;lo=if a>b: b else: a
+ // A wide gap leaves hi unchanged. An infinite lo cannot have this gap from a NaN.
+ if lo==0||hi-lo>=(28<<52): return f64_from_bits(if hi>_EXP: _QNAN else: hi)
+ // Pair exponent fields to select low and nonfinite or overflow-prone inputs.
+ if (hi>>53)-1>=1022: return _hypot_edge(hi,lo)
+ h=f64_from_bits(hi);r=f64_from_bits(lo)/h
+ h*sqrt(1+r*r)
+
+_hypot_edge(hi,lo uint) f64:
  if hi>=_EXP: return if hi==_EXP||lo==_EXP: inf() else: nan()
- h=f64_from_bits(hi)
- if lo==0||hi-lo>=(28<<52): return h // A ratio below 2^-27 cannot change rounding.
- r=f64_from_bits(lo)/h
- if hi<(2046<<52): return h*sqrt(1+r*r)
+ if hi<(1<<53): return _hypot_low(hi,lo)
+ h=f64_from_bits(hi);r=f64_from_bits(lo)/h
  // In units of 2^970 overflow starts at t. Compare v² >> shift with (t-u)(t+u). The gap check bounds shift to 56.
  t=(1<<54)-1;shift=2*(2046-(lo>>52))
  u=((hi&_MANT)|(1<<52))<<1;v=((lo&_MANT)|(1<<52))<<1
@@ -311,6 +317,23 @@ hypot(x,y f64) f64:
  if shift!=0: low|=top<<(64-shift)
  norm=h*sqrt(1+r*r)
  if (top>>shift)>target||((top>>shift)==target&&low>=p*q): inf() elif is_inf(norm): f64_from_bits(_EXP-1) else: norm
+// Below the second normal binade raw bits count minimum subnormal units.
+_hypot_low(a,b uint) f64:
+ x=(a as int) as f64;y=(b as int) as f64
+ g=sqrt(x*x+y*y)
+ // Round to integer units below 2^52, then use the floating-point encoding directly.
+ bias=4503599627370496.0
+ q=if g<bias: f64_bits(g+bias)-(1075<<52) else: f64_bits(g)-(1074<<52)
+ s=(a*a+b*b)<<2
+ // The spacing doubles at raw 2^53. The midpoints here are in half units.
+ wide=q>>53
+ center=(q+(q&((1<<53)-1))*wide)<<1
+ l=center-1-((q-1)>>53);h=center+1+wide
+ // The seed is at most one encoding away and each midpoint is within five units of the root.
+ // Squared differences fit a signed word. Adjust ties toward the even encoding.
+ odd=q&1
+ down=(s-l*l-odd)>>63;up=1-((s-h*h-(1-odd))>>63)
+ f64_from_bits(q+up-down)
 /// Returns the principal arctangent in radians between `-π/2` and `π/2`.
 atan(x f64) f64:
  if x!=x||x==0: return x

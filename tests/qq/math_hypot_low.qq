@@ -1,0 +1,30 @@
+import std/math
+
+test "hypot rounds across the smallest normal boundary":
+ least_normal=1<<52
+ edge=math.f64_from_bits(least_normal-1)
+ other=math.f64_from_bits(1<<26)
+ assert(math.f64_bits(math.hypot(edge,other))==least_normal)
+ assert(math.f64_bits(math.hypot(-other,edge))==least_normal)
+ assert(math.f64_bits(math.hypot(edge,math.f64_from_bits((1<<26)-1)))==least_normal-1)
+ just_below=math.f64_from_bits(least_normal-2)
+ assert(math.f64_bits(math.hypot(just_below,other))==least_normal-1)
+ assert(math.f64_bits(math.hypot(math.f64_from_bits(least_normal),other))==least_normal)
+ assert(math.f64_bits(math.hypot(math.f64_from_bits(least_normal),math.f64_from_bits((1<<26)+1)))==least_normal+1)
+
+test "hypot rounds exact midpoints in the next binade to even":
+ edge=1<<53
+ odd=(1<<51)-1
+ for k in [odd,odd-2]:
+  a=math.f64_from_bits(4*k);b=math.f64_from_bits(3*k)
+  below=edge+((5*k-1-edge)>>1)
+  want=below+(below&1)
+  assert(math.f64_bits(math.hypot(a,b))==want)
+  assert(math.f64_bits(math.hypot(-b,a))==want)
+  assert(math.f64_bits(math.hypot(a,math.f64_from_bits(3*k-1)))==below)
+  assert(math.f64_bits(math.hypot(a,math.f64_from_bits(3*k+1)))==below+1)
+ // The first upper midpoint is edge+1 in minimum subnormal units.
+ a=math.f64_from_bits(4071351205843455);b=8034534073192032
+ assert(math.f64_bits(math.hypot(a,math.f64_from_bits(b-1)))==edge)
+ assert(math.f64_bits(math.hypot(a,math.f64_from_bits(b)))==edge)
+ assert(math.f64_bits(math.hypot(a,math.f64_from_bits(b+1)))==edge+1)
