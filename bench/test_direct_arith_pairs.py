@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Check direct integer pairs against Python and preserve evaluation order."""
+"""Check signed and unsigned arithmetic pairs, trap order and verifier receipts."""
 
 import argparse
+from itertools import zip_longest
 import os
 from pathlib import Path
 import re
@@ -9,74 +10,39 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, matches_target
+from direct_linux import TARGETS
 from validate_bins import _objdump_cmd
+from verify_receipts import build_probe, build_receipt
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "bench/fixtures/direct_arith_pairs.qq"
 MASK = (1 << 64) - 1
-SEEDS = (0, 1, 2, 101, (1 << 32) - 1, 1 << 32, 1 << 63, MASK)
-SOURCE = r'''import std/io
-import std/os
+SIGN = 1 << 63
+SEEDS = (0, 1, 2, 101, (1 << 32) - 1, 1 << 32, SIGN, MASK)
+SIGNED_SEEDS = (-SIGN, -101, -3, -1, 0, 1, 3, SIGN - 1)
+TRAPS = (
+    ("zero", "quot_rem", "quot_rem("),
+    ("named-zero", "named_pair", "second="),
+    ("signed-zero", "signed_quot_rem", "signed_quot_rem("),
+    ("signed-rem-zero", "signed_rem_quot", "signed_rem_quot("),
+)
 
-struct Pair: first, second uint
 
-quot_rem(a, b uint) (uint, uint): (a / b, a % b)
-rem_quot(a, b uint) (uint, uint): (a % b, a / b)
-wide_hi_lo(a, b uint) (uint, uint): (umulh(a,b), b*a)
-wide_lo_hi(a, b uint) (uint, uint): (a*b, umulh(b,a))
-named_pair(a, b uint) Pair:
- Pair{
-  second=a % b
-  first=a / b
- }
-
-step(p *uint) uint:
- *p += 1
- *p
-
-stack_pair(a, b uint) (uint, uint):
- x = a; y = b - 1
- _ = step(&x); _ = step(&y)
- (x / y, x % y)
-
-effect_pair(a, b uint) (uint, uint):
- x = a
- (step(&x) / b, step(&x) % b)
-
-other_divisor(a, b uint) (uint, uint): (a / b, a % (b ^ 2))
-
-unpacked(a, b uint) uint:
- r, q = (a % b, a / b)
- (q ^ b) + r
-
-main() uses alloc io:
- if os.argv(1) == "zero":
-  q, r = quot_rem(17, 0)
-  io.println(f"{q}:{r}")
-  return
- if os.argv(1) == "named-zero":
-  p = named_pair(17, 0)
-  io.println(f"{p.first}:{p.second}")
-  return
- seeds uint[8] = [0, 1, 2, 101, 0xffffffff, 0x100000000, 0x8000000000000000, 0xffffffffffffffff]
- for i..seeds.len:
-  for j..seeds.len:
-   a = seeds[i]; b = if seeds[j] == 0: 1 else: seeds[j]
-   q, r = quot_rem(a, b); rr, qq = rem_quot(a, b)
-   hi, lo = wide_hi_lo(a, b); l, h = wide_lo_hi(a, b)
-   p = named_pair(a, b); sq, sr = stack_pair(a, b); eq, er = effect_pair(a, b)
-   c = if b == 2: 1 else: b
-   oq, or_ = other_divisor(a, c)
-   u = unpacked(a, b)
-   io.println(f"{q}:{r}:{rr}:{qq}:{hi}:{lo}:{l}:{h}:{p.first}:{p.second}:{sq}:{sr}:{eq}:{er}:{oq}:{or_}:{u}")
-'''
+def signed_pair(a, b):
+    if a == -SIGN and b == -1:
+        return -SIGN, 0
+    q = abs(a) // abs(b)
+    if (a < 0) != (b < 0):
+        q = -q
+    return q, a - q * b
 
 
 def expected_output() -> str:
     rows = []
-    for a in SEEDS:
-        for b0 in SEEDS:
+    for a, sa in zip(SEEDS, SIGNED_SEEDS, strict=True):
+        for b0, sb in zip(SEEDS, SIGNED_SEEDS, strict=True):
             b = b0 or 1
             q, r = divmod(a, b)
             h, l = divmod(a * b, 1 << 64)
@@ -86,18 +52,41 @@ def expected_output() -> str:
             c = 1 if b == 2 else b
             fields = (q, r, r, q, h, l, l, h, q, r, sq, sr, eq, er, a // c, a % (c ^ 2), ((q ^ b) + r) & MASK)
             rows.append(":".join(map(str, fields)))
+            q, r = signed_pair(sa, sb or 1)
+            rows.append(f"{q}:{r}:{r}:{q}")
     return "\n".join(rows) + "\n"
 
 
 def run(command):
-    return subprocess.run(command, cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
-                          capture_output=True, text=True, timeout=60)
+    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
 
 
 def output(command):
     result = run(command)
-    assert result.returncode == 0, (command, result.stdout, result.stderr)
+    if result.returncode:
+        raise ValueError(f"{command!r} exited {result.returncode}: {result.stdout!r} {result.stderr!r}")
     return result.stdout
+
+
+def check_output(command, expected, lane):
+    result = run(command)
+    if result.returncode or result.stderr:
+        raise ValueError(f"{lane} exited {result.returncode} with stderr {result.stderr!r}")
+    found = result.stdout.splitlines(keepends=True)
+    wanted = expected.splitlines(keepends=True)
+    for line, (a, b) in enumerate(zip_longest(found, wanted), 1):
+        if a != b:
+            raise ValueError(f"{lane} row {line}: expected {b!r}, got {a!r}")
+
+
+def check_traps(command, lane):
+    lines = SOURCE.read_text(encoding="utf-8").splitlines()
+    for arg, symbol, prefix in TRAPS:
+        line = next(i for i, text in enumerate(lines, 1) if text.lstrip().startswith(prefix))
+        trap = run([*command, arg])
+        if (trap.returncode != 1 or trap.stdout or "0x10 (div0)" not in trap.stderr
+                or f"in {symbol} ({SOURCE.name}:{line})" not in trap.stderr):
+            raise ValueError(f"{lane} {arg}: expected division trap at {symbol} line {line}, got {trap!r}")
 
 
 def check_shape(target, binary):
@@ -106,52 +95,67 @@ def check_shape(target, binary):
     if target == "x86_64-linux":
         tool = _objdump_cmd()
         operations = {"divq?": div_counts, "i?mulq?": {"wide_hi_lo": 1, "wide_lo_hi": 1}}
-    else:
+    elif target == "aarch64-linux":
         tool = shutil.which("aarch64-linux-gnu-objdump") or _objdump_cmd()
         operations = {"udiv": div_counts, "msub": dict.fromkeys(div_counts, 1)}
+    else:
+        return
     select = "--disassemble-symbols" if Path(tool).name.startswith("llvm-objdump") else "--disassemble"
     for operation, counts in operations.items():
         for symbol, count in counts.items():
-            asm = output([tool, "-d", f"{select}={symbol}", str(binary)])
-            assert f"<{symbol}>:" in asm, (symbol, asm)
-            assert len(re.findall(rf"\b{operation}\s", asm)) == count, (target, symbol, asm)
+            asm = output([tool, "-d", f"{select}={symbol}", binary])
+            if f"<{symbol}>:" not in asm or len(re.findall(rf"\b{operation}\s", asm)) != count:
+                raise ValueError(f"{target} {symbol}: expected {count} occurrences of {operation}\n{asm}")
 
 
-def check_target(qq, target, source, expected):
+def checked_image(qq, probe, target, release, binary, lane):
+    proof = build_receipt(qq, probe, target, SOURCE, binary, os.environ, release=release, debug=True, cwd=ROOT)
+    if proof["release"] is not release:
+        raise ValueError(f"{lane}: receipt has the wrong build profile")
+    plain = binary.with_name(binary.name + "-ordinary")
+    flags = ("--release",) if release else ()
+    output([qq, "build", *flags, "--debug", "-t", target, "-o", plain, SOURCE])
+    data = binary.read_bytes()
+    if not matches_target(data, target):
+        raise ValueError(f"{lane}: wrong artifact format or CPU")
+    if data != plain.read_bytes():
+        raise ValueError(f"{lane}: ordinary and verified images differ")
+
+
+def check_target(qq, target, work, probe, expected):
     runner = direct_runner(target, ROOT)
-    assert runner is not None, f"no runner for {target}"
-    for mode, flags in (("dev", []), ("release", ["--release"])):
-        binary = source.parent / f"{target}-{mode}"
-        output([qq, "build", "--verify-output", "-g", *flags, "-t", target, "-o", str(binary), str(source)])
-        command = [*runner, str(binary)]
-        assert output(command) == expected, (target, mode)
-        for arg, symbol, fragment in (("zero", "quot_rem", "quot_rem(a, b uint)"),
-                                      ("named-zero", "named_pair", "second=a % b")):
-            line = next(i for i, text in enumerate(SOURCE.splitlines(), 1) if fragment in text)
-            trap = run([*command, arg])
-            assert trap.returncode > 0 and not trap.stdout and "0x10 (div0)" in trap.stderr, trap
-            assert f"in {symbol} (pairs.qq:{line})" in trap.stderr, trap
-    check_shape(target, binary)
-    print(f"PASS verified {target} paired arithmetic, operand order, and divide-by-zero traps")
+    if runner is None:
+        raise ValueError(f"no runner for {target}")
+    for release in (False, True):
+        mode = "release" if release else "dev"
+        lane = f"{target} {mode}"
+        binary = work / f"{target}-{mode}"
+        checked_image(qq, probe, target, release, binary, lane)
+        command = [*runner, binary]
+        check_output(command, expected, lane)
+        check_traps(command, lane)
+        if release:
+            check_shape(target, binary)
+        print(f"PASS {lane} arithmetic pairs, four trap sites and verifier receipt replay")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
-    targets = ("x86_64-linux", "aarch64-linux")
-    parser.add_argument("--target", choices=targets, action="append")
+    parser.add_argument("--target", choices=TARGETS, action="append")
     args = parser.parse_args()
-    qq = str(args.qq.resolve())
+    qq = args.qq.resolve()
+    os.environ["QQ_STD"] = str(ROOT / "std")
+    os.environ["QQ_NO_CACHE"] = "1"
     expected = expected_output()
-    with tempfile.TemporaryDirectory(prefix="qq_arith_pairs_") as temp:
-        source = Path(temp) / "pairs.qq"
-        source.write_text(SOURCE, encoding="utf-8")
-        for compiler in (qq, str(args.stage0.resolve())):
-            found = output([compiler, "run", "-t", "interp", str(source)])
-            assert found == expected, compiler
-        for target in args.target or targets:
-            check_target(qq, target, source, expected)
+    for compiler in (qq, args.stage0.resolve()):
+        check_output([compiler, "run", "-t", "interp", SOURCE], expected, str(compiler))
+    with tempfile.TemporaryDirectory(prefix="qq_arith_pairs_") as name:
+        work = Path(name)
+        probe = build_probe(qq, ROOT, work, os.environ, direct=direct_runner("x86_64-linux", ROOT) == ())
+        for target in args.target or TARGETS:
+            check_target(qq, target, work, probe, expected)
 
 
 if __name__ == "__main__":

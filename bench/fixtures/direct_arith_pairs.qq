@@ -1,0 +1,69 @@
+import std/io
+import std/os
+
+struct Pair: first,second uint
+
+quot_rem(a,b uint) (uint,uint): (a/b,a%b)
+rem_quot(a,b uint) (uint,uint): (a%b,a/b)
+signed_quot_rem(a,b int) (int,int): (a/b,a%b)
+signed_rem_quot(a,b int) (int,int): (a%b,a/b)
+wide_hi_lo(a,b uint) (uint,uint): (umulh(a,b),b*a)
+wide_lo_hi(a,b uint) (uint,uint): (a*b,umulh(b,a))
+named_pair(a,b uint) Pair:
+ Pair{
+  second=a%b
+  first=a/b
+ }
+
+step(p *uint) uint:
+ *p+=1
+ *p
+
+stack_pair(a,b uint) (uint,uint):
+ x=a;y=b - 1
+ _=step(&x);_=step(&y)
+ (x/y,x%y)
+
+effect_pair(a,b uint) (uint,uint):
+ x=a
+ (step(&x)/b,step(&x)%b)
+
+other_divisor(a,b uint) (uint,uint): (a/b,a%(b^2))
+
+unpacked(a,b uint) uint:
+ r,q=(a%b,a/b)
+ (q^b)+r
+
+main() uses alloc io:
+ if os.argv(1)=="zero":
+  q,r=quot_rem(17,0)
+  io.println(f"{q}:{r}")
+  return
+ if os.argv(1)=="named-zero":
+  p=named_pair(17,0)
+  io.println(f"{p.first}:{p.second}")
+  return
+ if os.argv(1)=="signed-zero":
+  q,r=signed_quot_rem(-17,0)
+  io.println(f"{q}:{r}")
+  return
+ if os.argv(1)=="signed-rem-zero":
+  r,q=signed_rem_quot(-17,0)
+  io.println(f"{r}:{q}")
+  return
+ signed int[8]=[-9223372036854775808,-101,-3,-1,0,1,3,9223372036854775807]
+ seeds uint[8]=[0,1,2,101,0xffffffff,0x100000000,0x8000000000000000,0xffffffffffffffff]
+ for i..seeds.len:
+  for j..seeds.len:
+   a=seeds[i];b=if seeds[j]==0: 1 else: seeds[j]
+   q,r=quot_rem(a,b);rr,qq=rem_quot(a,b)
+   hi,lo=wide_hi_lo(a,b);l,h=wide_lo_hi(a,b)
+   p=named_pair(a,b);sq,sr=stack_pair(a,b);eq,er=effect_pair(a,b)
+   c=if b==2: 1 else: b
+   oq,or_=other_divisor(a,c)
+   u=unpacked(a,b)
+   io.println(f"{q}:{r}:{rr}:{qq}:{hi}:{lo}:{l}:{h}:{p.first}:{p.second}:{sq}:{sr}:{eq}:{er}:{oq}:{or_}:{u}")
+   sa=signed[i];sb=if signed[j]==0: 1 else: signed[j]
+   sq0,sr0=signed_quot_rem(sa,sb)
+   sr1,sq1=signed_rem_quot(sa,sb)
+   io.println(f"{sq0}:{sr0}:{sr1}:{sq1}")
