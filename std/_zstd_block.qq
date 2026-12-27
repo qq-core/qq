@@ -109,8 +109,6 @@ _copy(out *str.Buf,distance,n uint) uses alloc:
   out.extend_from_within(base,base+k)
   n-=k
 
-_next(r *bits.Reverse,e uint) uint!badzstd: (e>>12)+r.read((e>>8)&15)?
-
 _Seq.decode(src,literals str,out *str.Buf,window,produced,limit,cap uint)!badzstd|bomb uses alloc:
  count,p=_seq_count(src)?
  if count==0:
@@ -127,20 +125,28 @@ _Seq.decode(src,literals str,out *str.Buf,window,produced,limit,cap uint)!badzst
  for i..count:
   le=ll.rows[l] as uint;oe=of.rows[o] as uint;me=ml.rows[m] as uint
   lc=le&255;oc=oe&255;mc=me&255
+  // Read the offset separately. Both lengths together need at most 32 extra bits.
+  mb=fse.ML_BITS[mc] as uint;lb=fse.LL_BITS[lc] as uint
   value=(1<<oc)+stream.read(oc)?
-  length=fse.ML_BASE[mc]+stream.read(fse.ML_BITS[mc] as uint)?
-  n=fse.LL_BASE[lc]+stream.read(fse.LL_BITS[lc] as uint)?
+  extra=stream.read(mb+lb)?
+  length=fse.ML_BASE[mc]+(extra>>lb)
+  n=fse.LL_BASE[lc]+(extra&((1<<lb)-1))
   if n>literals.len-lit||length>cap: fail badzstd
   if length>limit: fail bomb
   cap-=length;limit-=length
-  out.push(literals[lit..lit+n]);lit+=n
+  if n!=0 {out.push(literals[lit..lit+n]);lit+=n}
   distance=_offset(value,n)
   if distance==0||distance>out.len: fail badzstd
   // The dictionary is available until output first exceeds the frame window.
   if distance>window&&(produced>window||out.len-start>window-produced): fail badzstd
   _copy(out,distance,length)
   if i+1<count:
-   l=_next(&stream,le)?;m=_next(&stream,me)?;o=_next(&stream,oe)?
+   // FSE transitions need at most 26 bits in literal, match and offset order.
+   off_bits=(oe>>8)&15;match_bits=(me>>8)&15
+   next=stream.read(((le>>8)&15)+match_bits+off_bits)?
+   l=(le>>12)+(next>>(match_bits+off_bits))
+   m=(me>>12)+((next>>off_bits)&((1<<match_bits)-1))
+   o=(oe>>12)+(next&((1<<off_bits)-1))
  if !stream.done(): fail badzstd
  out.push(literals[lit..])
 

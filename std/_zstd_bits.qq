@@ -41,4 +41,10 @@ pkg Reverse.read(n uint) uint!badzstd:
  have-=n
  (cache>>have)&((1<<n)-1)
 
+// Align the next bits for a prefix lookup. The unused tail is zero even for an empty word.
+pkg Reverse.word(consumed uint=0) uint!badzstd:
+ if consumed>have: fail badzstd
+ have-=consumed;refill()
+ (cache<<(63-have))<<1
+
 pkg Reverse.done() bool: pos==0&&have==0

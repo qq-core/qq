@@ -72,14 +72,17 @@ pkg Tree.read(src str) uint!badzstd uses alloc:
 
 Tree._stream(src str,dst []byte)!badzstd:
  r=bits.reverse(src)?
- depth=_depth;mask=(1<<depth)-1
+ depth=_depth;shift=64-depth
+ cache=r.word()?;left=r.have
  for i..dst.len:
-  if r.have<depth: r.refill()
-  idx=if r.have>=depth: r.cache>>(r.have-depth) else: r.cache<<(depth-r.have)
-  entry=_codes[idx&mask] as uint;width=entry&255
-  _=r.read(width)?
+  if left<depth&&r.pos!=0:
+   // Advance the stream once for all symbols decoded from this word.
+   cache=r.word(r.have-left)?;left=r.have
+  entry=_codes[cache>>shift] as uint;width=entry&255
+  if width>left: fail badzstd
+  left-=width;cache<<=width
   dst[i]=(entry>>8) as byte
- if !r.done(): fail badzstd
+ if r.pos!=0||left!=0: fail badzstd
 
 pkg Tree.decode(src str,dst []byte,four bool)!badzstd:
  if _depth==0: fail badzstd
