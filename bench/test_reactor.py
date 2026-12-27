@@ -46,6 +46,14 @@ def exercise(command, case):
         subprocess.run(command, cwd=ROOT, check=True, timeout=5)
 
 
+def interp_reactor_batch(compiler):
+    subprocess.run(
+        [compiler, "run", "-t", "interp", ROOT / "tests/qq/reactor_batches_linux.qq"],
+        cwd=ROOT, check=True, timeout=30,
+    )
+    print(f"PASS {compiler.name} interpreter reactor batch")
+
+
 def stage0_native_signal_and_timer(compiler, directory):
     directory.mkdir()
     for case in SIGNALS + (TIMER_HEAP,):
@@ -136,16 +144,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq", type=Path, required=True)
     parser.add_argument("--stage0-native-qqc", type=Path,
-                        help="also run signal, timer and empty-wait fixtures via Stage 0 native C11")
+                        help="also run reactor fixtures via Stage 0 interpreter and native C11")
     parser.add_argument("--targets", nargs="+", choices=TARGETS, default=TARGETS)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq_reactor_") as temp:
         cases = SIGNALS + (TIMER_HEAP,) + DESCRIPTORS
         for command in programs(args.qq.resolve(), Path(temp), cases, args.targets, a64_cpu="cortex-a53"):
             exercise(command, Path(command[-1]).name)
+        interp_reactor_batch(args.qq.resolve())
         native_clock_retry(args.qq.resolve(), Path(temp) / "clock-retry", args.targets)
         c11_clock_retry(args.qq.resolve(), Path(temp) / "clock-retry-selfhost")
         if args.stage0_native_qqc:
+            interp_reactor_batch(args.stage0_native_qqc.resolve())
             c11_clock_retry(args.stage0_native_qqc.resolve(), Path(temp) / "clock-retry-stage0")
             stage0_native_signal_and_timer(str(args.stage0_native_qqc.resolve()),
                                            Path(temp) / "stage0-native")

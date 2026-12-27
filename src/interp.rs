@@ -25,7 +25,7 @@ pub(crate) const MAX_OUT_BYTES: usize = 4 * 1024 * 1024;
 // Allow 64 open files alongside a depth-128 copy with paired roots, directories and leaf files.
 pub(crate) const MAX_FDS: usize = 64 + 2 * (128 + 2);
 pub(crate) const SOCK_FD_BASE: i64 = 3 + MAX_FDS as i64;
-pub(crate) const MAX_SOCKS: usize = 64;
+pub(crate) const MAX_SOCKS: usize = 3 * 64; // Allow 64 listeners and both ends of a connection per listener.
 const MAX_SLEEP_NS: u64 = 10_000_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

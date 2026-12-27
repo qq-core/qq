@@ -3,14 +3,17 @@ import std/net
 import std/vec
 
 // One more event than a single kernel batch. Repeated notifications count once.
-main() int uses alloc io net sync:
+main() int uses alloc io mem net sync:
  seen bool[65]
+ fd int[1];ev uint[1]=[net.POLL_IN];rev uint[1]
  use w=vec.with_cap<async.Waker>(seen.len)
  use p=net.poller()
  for i..seen.len:
   w.push(async.waker()?)
-  p.add(w[i].fd(),net.POLL_IN)
-  if !w[i].wake(): return 1
+  fd[0]=w[i].fd()
+  p.add(fd[0],net.POLL_IN)
+  // The TCP fallback may become readable after the write returns.
+  if !w[i].wake()||poll_fds(fd.ptr,ev.ptr,rev.ptr,1,1000)!=1||rev[0]!=net.POLL_IN: return 1
  if p.wait(0)?!=w.len: return 2
  for i..w.len:
   k=p.ready_at(i) else return 3

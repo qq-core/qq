@@ -311,7 +311,7 @@ main() uses net panic:
     ),
     Case(
         "a5_rt_interp_sock_cap_trap", "arith", "run", "trap:0x22",
-        "main() uses net:\n for i..65:\n  _ = i\n  _ = tcp_listen(\"127.0.0.1\", 0)\n",
+        "main() uses net panic:\n for _..192: assert(tcp_listen(\"127.0.0.1\", 0) >= 0)\n _ = tcp_listen(\"127.0.0.1\", 0)\n",
         profiles=INTERP_ONLY_PROFILE,
         selfhost_strict=True,
     ),
