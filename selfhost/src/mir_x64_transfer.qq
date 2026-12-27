@@ -34,11 +34,11 @@ Out.binary(op uint,s mir_alloc.Step,literal ?uint) bool uses alloc:
 Out.preserve(n uint) uses alloc:
  kept=n
  for i..n: core.a.push(_saved(i))
- // The return address occupies one word on entry.
- if n&1==0: core.a.push(R11)
+ // The return address occupies one word. RAX is outside the argument bank.
+ if n&1==0: core.a.push(RAX)
 
 Out.restore() uses alloc:
- if kept&1==0: core.a.pop(R11)
+ if kept&1==0: core.a.pop(RAX)
  i=kept
  while i!=0 {i--;core.a.pop(_saved(i))}
 
