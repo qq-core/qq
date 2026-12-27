@@ -153,23 +153,11 @@ encode_query(id,qtype uint,name str,rd bool=true) Buf!bad_name uses alloc:
  encode_query_into(id,qtype,name,&out,rd)?
  out
 
-// RFC 6891 §6.1.2. Check the option boundaries without interpreting unknown codes.
-_take_opt(allowed *bool,name,data str) bool:
- if !*allowed||(name.len!=0&&name!="."): return false
- *allowed=false
- i=0
- while i<data.len:
-  if data.len-i<4: return false
-  n=read_u16_be(data,i+2);i+=4
-  if n>data.len-i: return false
-  i+=n
- true
-
 _encode_rrs(rrs const *Vec<Record>,out *Buf,start uint,wire bytes,allow_opt bool=false)!bad_name uses alloc:
  for i..rrs.len:
   r=&(*rrs)[i]
   if (r.rtype|r.rclass|r.rdata.len)>0xffff||r.ttl>0xffff_ffff: fail bad_name
-  if r.rtype==TYPE_OPT&&!_take_opt(&allow_opt,r.name.as_str(),r.rdata.as_str()): fail bad_name
+  if r.rtype==TYPE_OPT&&!dns_name.take_opt(&allow_opt,r.name.as_str(),r.rdata.as_str()): fail bad_name
   if r.rdata_off!=0&&!dns_name.can_copy_rdata(r.rtype,r.rclass,r.rdata.as_str()): fail bad_name
   n=dns_name.write_name(r.name.as_str(),wire)?
   if out.len-start+n+10+r.rdata.len>_MAX_WIRE: fail bad_name
@@ -232,7 +220,7 @@ _decode_rrs(pkt const []byte,off *uint,cnt uint,out *Vec<Record>,
   if rtype in TYPE_A,TYPE_AAAA:
    if rclass==CLASS_IN&&rdlen!=(if rtype==TYPE_A: 4 else: 16): fail bad_dns
   elif rtype==TYPE_OPT:
-   _take_opt(&allow_opt,name.as_str(),pkt[p..p+rdlen] as str) else bad_dns
+   dns_name.take_opt(&allow_opt,name.as_str(),pkt[p..p+rdlen] as str) else bad_dns
    // RFC 6891 §6.2.3 treats an advertised size below 512 as 512.
    if rclass<512: rclass=512
   elif rtype==TYPE_PX&&rclass==CLASS_IN: names.validate_rdata(pkt,rtype,p,rdlen)?
@@ -346,11 +334,9 @@ test "dns query and full message roundtrip with EDNS0":
  assert(msg.header.opcode()==0&&msg.header.rcode()==RCODE_OK&&!msg.header.is_truncated())
  assert(msg.questions.len==1&&msg.questions[0].name.as_str()=="www.example.com")
  assert(msg.questions[0].qtype==TYPE_A&&msg.questions[0].qclass==CLASS_IN)
- rdata=Buf{};rdata.push("\x5d\xb8\xd8\x22")
- aname=Buf{};aname.push("www.example.com")
- msg.header.flags=0x8180
- msg.answers.push(Record{name=aname rtype=TYPE_A rclass=CLASS_IN ttl=300 =rdata})
- msg.additionals.push(opt_record(4096,true))
+ msg.set_flags(0x8180)
+ msg.add_answer(record("www.example.com",TYPE_A,CLASS_IN,300,"\x5d\xb8\xd8\x22"))
+ msg.add_additional(opt_record(4096,true))
  small0=opt_record(0);small511=opt_record(511)
  assert(small0.rclass==512&&small511.rclass==512)
  wire=encode_message(&msg)?

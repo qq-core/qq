@@ -207,6 +207,18 @@ pkg Names.mark_rdata(pkt const []byte,rtype,rclass,p,rdlen,limit uint) uses allo
   end=_walk(pkt,p,rd_end,none,false,false) !bad_dns: return
   if end==rd_end: _commit_range(pkt,p,end)
 
+// RFC 6891 §6.1.2. Check the option boundaries without interpreting unknown codes.
+pkg take_opt(allowed *bool,name,data str) bool:
+ if !*allowed||(name.len!=0&&name!="."): return false
+ *allowed=false
+ i=0
+ while i<data.len:
+  if data.len-i<4: return false
+  n=read_u16_be(data,i+2);i+=4
+  if n>data.len-i: return false
+  i+=n
+ true
+
 pkg Names.validate_rdata(pkt const []byte,rtype,p,rdlen uint)!bad_dns uses alloc:
  if p>pkt.len||rdlen>pkt.len-p: fail bad_dns
  end=p+rdlen
