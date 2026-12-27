@@ -44,7 +44,7 @@ impl Checker<'_> {
             self.emit_e112(e, span, id, ctx, false);
         }
         let msg = match bind {
-            None if t != self.types.bool_ => format!("condition must have type 'bool', got '{}'", self.types.display(t)),
+            None if t != self.types.bool_ => self.condition_type_message(t),
             Some("$v") if !self.types.is_opt(t) => if self.expr_has_err[id.0 as usize] {
                 "cannot use 'else' on a fallible expression (use '!_: ...' or 'catch { _: ... }' for errors, 'else' is for '?T' optionals)".into()
             } else {

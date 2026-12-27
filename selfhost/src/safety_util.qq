@@ -401,7 +401,7 @@ check_cond(fc *chk.FnCtx, eid uint, bind str = "", exp uint = NO) uint uses allo
  ct = if bind == "$v": cexpr.check_expr_m(fc, eid, hint, 2) else: cexpr.check_expr(fc, eid, hint)
  if !fc.report || ct == T_ERR || ct == NO: return ct
  msg = ""; ex = sm.ctx.exprs[eid]
- if bind.len == 0 { if ct == T_BOOL: return ct; msg = trust { join3(&sm.ctx.sp, "condition must have type 'bool', got '", sm.fmt_ty(ct), "'") } }
+ if bind.len == 0 { if ct == T_BOOL: return ct; msg = result_diag.condition_type_message(sm, ct) }
  elif sm.is_opt(ct) { if bind == "$v" && sm.einfo[eid].fallible: safety_chk.emit_e112(fc, eid, false); return ct }
  elif bind == "$v": msg = diag_hints.else_cond_msg(sm, eid)
  else:

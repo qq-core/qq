@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Check that the non-boolean condition diagnostics describe valid repairs."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+OPTION = ". Use '!= none' to test for a value"
+OPTION_BOOL = ". Use '?? false' to treat absence as false, or '!= none' to test for a value"
+NUMBER = ". Use '!= 0' to test for a nonzero value"
+LENGTH = ". Use '(value).len != 0' to test for a nonempty value"
+CONDITION = "f(v {type}) bool: if @: true else: false\n"
+CASES = (
+    (CONDITION.format(type="?uint"), "v", "?uint", OPTION, ("v != none",)),
+    (CONDITION.format(type="?bool"), "v", "?bool", OPTION_BOOL, ("v ?? false", "v != none")),
+    ("f(v ?uint) uint req (@): 0\n", "v", "?uint", OPTION, ("v != none",)),
+    (CONDITION.format(type="uint"), "v", "uint", NUMBER, ("v != 0",)),
+    (CONDITION.format(type="f32"), "v", "f32", NUMBER, ("v != 0",)),
+    (CONDITION.format(type="str"), "v", "str", LENGTH, ("(v).len != 0",)),
+    (CONDITION.format(type="const []byte"), "v", "const []byte", LENGTH, ("(v).len != 0",)),
+    (CONDITION.format(type="uint[2]"), "v", "uint[2]", LENGTH, ("(v).len != 0",)),
+    (CONDITION.format(type="*uint[2]"), "*v", "uint[2]", LENGTH, ("(*v).len != 0",)),
+    (CONDITION.format(type="?str"), 'v ?? ""', "str", LENGTH, ('(v ?? "").len != 0',)),
+    ("struct S: n uint\n" + CONDITION.format(type="S"), "v", "S", "", ()),
+)
+FORMATS = (("--json",), ("--safety-cfg-cutover", "--json"), ("--compact",))
+
+
+def check(tools, path, settings, source, expected=None):
+    path.write_text(source, encoding="utf-8")
+    for flags in FORMATS:
+        results = []
+        for tool in tools:
+            result = subprocess.run([tool, "check", *flags, path.name], cwd=path.parent,
+                                    env=settings, capture_output=True, text=True, timeout=20)
+            results.append((result.returncode, result.stdout, result.stderr))
+        assert results[0] == results[1], (source, flags, results)
+        rc, out, err = results[0]
+        assert rc == (expected is not None), (source, flags, results)
+        if "--json" not in flags:
+            assert expected is None or expected[-1] in out + err, (source, results)
+            continue
+        assert not err, (source, results)
+        report = json.loads(out)
+        errors = [(e["code"], e["line"], e["col"], e["msg"]) for e in report.get("errors", ())]
+        assert errors == ([] if expected is None else [expected]), (source, flags, errors)
+        assert all(not e.get("fix") for e in report.get("errors", ())), (source, report)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    args = parser.parse_args()
+    tools = (args.qqc.resolve(), args.qq.resolve())
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
+    with tempfile.TemporaryDirectory(prefix="qq-condition-hints-") as directory:
+        path = Path(directory) / "condition.qq"
+        for marked, operand, ty, hint, repairs in CASES:
+            offset = marked.index("@")
+            line = marked.count("\n", 0, offset) + 1
+            col = offset - marked.rfind("\n", 0, offset)
+            msg = f"condition must have type 'bool', got '{ty}'{hint}"
+            check(tools, path, settings, marked.replace("@", operand), ("E116", line, col, msg))
+            for repair in repairs:
+                check(tools, path, settings, marked.replace("@", repair))
+        check(tools, path, settings, CONDITION.format(type="bool").replace("@", "v"))
+    print("PASS condition diagnostics and repairs across both compilers and three output modes")
+
+
+if __name__ == "__main__":
+    main()

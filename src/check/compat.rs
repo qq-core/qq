@@ -316,3 +316,18 @@ impl ResultGap {
         }
     }
 }
+
+impl Checker<'_> {
+    pub(super) fn condition_type_message(&self, got: TyId) -> String {
+        let hint = match self.types.get(got) {
+            Ty::Opt(inner) if *inner == self.types.bool_ =>
+                ". Use '?? false' to treat absence as false, or '!= none' to test for a value",
+            Ty::Opt(_) => ". Use '!= none' to test for a value",
+            Ty::Int { .. } | Ty::Float { .. } => ". Use '!= 0' to test for a nonzero value",
+            Ty::Str | Ty::Bytes | Ty::Slice { .. } | Ty::Array { .. } =>
+                ". Use '(value).len != 0' to test for a nonempty value",
+            _ => "",
+        };
+        format!("condition must have type 'bool', got '{}'{hint}", self.types.display(got))
+    }
+}

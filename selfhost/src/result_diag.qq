@@ -1,4 +1,4 @@
-/// Locate the fallthrough path when a result is required.
+/// Diagnose missing results and invalid conditions.
 import ast.*; import tys.*
 
 enum _GapKind: value, if_branch, match_case
@@ -84,3 +84,13 @@ pkg missing_owner_result(sm *Sema, id uint) uses alloc mem io:
  msg=f"owning expression must yield a value on all paths ({hint})"
  saved=sm.ctx.sp.take(&msg)
  _emit(sm,gap.at,at,saved,"owning expression starts here")
+
+pkg condition_type_message(sm *Sema, got uint) str uses alloc mem:
+ t = sm.tys[got]
+ hint = if t.kind==K_OPT && t.a==T_BOOL: ". Use '?? false' to treat absence as false, or '!= none' to test for a value"
+ elif t.kind==K_OPT: ". Use '!= none' to test for a value"
+ elif t.kind in K_INT,K_FLOAT: ". Use '!= 0' to test for a nonzero value"
+ elif t.kind in K_STR,K_BYTES,K_SLICE,K_ARRAY: ". Use '(value).len != 0' to test for a nonempty value"
+ else: ""
+ msg = f"condition must have type 'bool', got '{sm.fmt_ty(got)}'{hint}"
+ sm.ctx.sp.take(&msg)
