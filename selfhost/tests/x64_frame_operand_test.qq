@@ -1,0 +1,66 @@
+import x64_asm.*
+import x64_icf
+
+test "a single frame read feeds the register in either displacement form, preserving carry":
+ for op in [ALU_ADD,ALU_SUB,ALU_OR,ALU_AND,ALU_XOR]:
+  for dst in [RAX,R13]:
+   for offset in [0,127,128,129,65536]:
+    use a=asm_new()
+    a.begin_fl()
+    d=-(offset as int)
+    if dst==RAX: a.load(R11,RBP,d,8) else: a.load_s(R11,RBP,d,8)
+    n=a.code.len
+    a.alu_rr(op,dst,R11)
+    a.setcc(CC_B,RDX)
+    a.ret_()
+    x64_icf.opt_fn(&a,0)
+    assert(a.noff[2]==n&&a.ins[1].aux==d)
+    assert(a.code[0]==(if dst==RAX: 0x48 else: 0x4c))
+    assert(a.code[1]==((op<<3)|3))
+    assert(a.code[2]==((if offset<=128: 0x45 else: 0x85)|((dst&7)<<3)))
+    for i in 3..n: assert(a.code[i]==(((d as uint)>>((i-3)*8))&255))
+
+test "the temporary can still be needed on either successor":
+ for taken in [true,false]:
+  use a=asm_new()
+  a.begin_fl()
+  a.load(R11,RBP,-16,8)
+  a.sub(RAX,R11)
+  branch=a.jcc_rel32(CC_B)
+  if !taken: a.mov_rr(RAX,R11)
+  a.ret_()
+  a.patch_here(branch)
+  if taken: a.mov_rr(RAX,R11)
+  a.ret_()
+  x64_icf.opt_fn(&a,0)
+  assert(a.ins[0].kind==XI_LOAD&&a.ins[1].kind==XI_ALU_RR)
+
+test "branch entries block folding even across a removed instruction":
+ for entry..3:
+  use a=asm_new()
+  a.begin_fl()
+  jump=a.jcc_rel32(CC_NE)
+  a.add_i(RAX,1)
+  if entry==0: a.patch_here(jump)
+  a.load(R8,RBP,-16,8)
+  if entry==1: a.patch_here(jump)
+  a.mov_rr(R10,R9)
+  if entry==2: a.patch_here(jump)
+  a.xor_(RAX,R8)
+  a.ret_()
+  x64_icf.opt_fn(&a,0)
+  assert(a.ins[2].kind==XI_LOAD&&a.ins[4].kind==XI_ALU_RR)
+
+test "extensions, different addresses and a repeated operand retain the original read":
+ for which..5:
+  use a=asm_new()
+  a.begin_fl()
+  if which==0: a.load_s(R8,RBP,-16,4)
+  elif which==1: a.load(R8,RBP,-16,4)
+  else: a.load(R8,if which==2: RDI else: RBP,-16,8)
+  if which==3: a.add(R8,R8)
+  elif which==4: a.sub(R8,RAX)
+  else: a.add(RAX,R8)
+  a.ret_()
+  x64_icf.opt_fn(&a,0)
+  assert((a.ins[0].kind in XI_LOAD,XI_LOAD_S))
