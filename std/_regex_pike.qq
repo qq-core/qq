@@ -1,0 +1,198 @@
+/// Run the PikeVM with either the start offset or all capture offsets per thread.
+import std/regex_ext: Op,DeadCache,MAX_SLOTS,NO_CAP,lower_ascii,is_word,dead_has
+import std/regex_ext: OP_CHAR,OP_CLASS,OP_ANY,OP_JMP,OP_SPLIT,OP_MATCH,OP_BOL,OP_EOL,OP_WB,OP_NWB,OP_SAVE
+import std/regex_glob: scan_range,scan_fc
+import std/str
+
+const _UNDO_BIT=0x8000_0000_0000_0000
+
+_in_class(cs []uint,id,b uint) bool:
+ idx=(id<<2)+(b>>6)
+ if idx>=cs.len: return false
+ (cs[idx]&(1<<(b&63)))!=0
+
+// A failed prefilter returns NO_CAP, past the last possible start.
+_candidate(s str,sp uint,pfx,fc str,is_rng,bol_only,bol_ml bool) uint:
+ if bol_only&&sp>0: return NO_CAP
+ if bol_ml&&sp>0&&s[sp-1]!='\n':
+  off=str.index_of_byte(s[sp..],'\n') else return NO_CAP
+  return sp+off+1
+ if !bol_only&&pfx.len>0:
+  off=str.find(s[sp..],pfx) else return NO_CAP
+  return sp+off
+ if fc.len==0: return sp
+ i=if is_rng&&fc.len==2: scan_range(s,sp,fc[0],fc[1]) else: scan_fc(s,sp,fc)
+ if i==s.len: NO_CAP else: i
+
+_add_thread(ops []Op,s str,sp,pc,gen,nslots uint,seen,lst,sl,work,stk,uv []uint,ln *uint):
+ n=ops.len
+ if sp>s.len||seen.len<n||lst.len<n||stk.len==0||work.len<MAX_SLOTS||nslots>MAX_SLOTS: return
+ stk[0]=pc;top=1;ut=0
+ while top>0:
+  top--;if top>=stk.len: break
+  cmd=stk[top]
+  if (cmd&_UNDO_BIT)!=0 {if ut>0 {ut--;if ut<uv.len: work[cmd&31]=uv[ut]};continue}
+  p=cmd
+  if p>=n||seen[p]==gen: continue
+  seen[p]=gen;o=ops[p];k=o.kind
+  if k==OP_JMP {if top<stk.len {stk[top]=o.a;top++}}
+  elif k==OP_SPLIT {if top+1<stk.len {stk[top]=o.b;stk[top+1]=o.a;top+=2}}
+  elif k==OP_SAVE:
+   if o.a<nslots&&ut<uv.len&&top<stk.len {uv[ut]=work[o.a];ut++;work[o.a]=sp;stk[top]=_UNDO_BIT|o.a;top++}
+   if top<stk.len {stk[top]=p+1;top++}
+  elif k==OP_BOL:
+   if sp==0||(o.a!=0&&s[sp-1]=='\n') {if top<stk.len {stk[top]=p+1;top++}}
+  elif k==OP_EOL:
+   if sp==s.len||(o.a!=0&&sp<s.len&&s[sp]=='\n') {if top<stk.len {stk[top]=p+1;top++}}
+  elif k==OP_WB||k==OP_NWB:
+   wb=(sp>0&&is_word(s[sp-1]))!=(sp<s.len&&is_word(s[sp]))
+   if wb==(k==OP_WB) {if top<stk.len {stk[top]=p+1;top++}}
+  else:
+   idx=*ln
+   if idx<lst.len {lst[idx]=p;*ln=idx+1}
+   base=p*nslots
+   if base<=sl.len&&sl.len-base>=nslots:
+    dst=sl[base..base+nslots]
+    if dst.len>=nslots: for j..nslots: dst[j]=work[j]
+
+// Starts past this point cannot fit the mandatory bytes before the first branch.
+_last_start(ops []Op,n uint) uint:
+ if ops.len<=64: return n
+ for op in ops:
+  if op.kind in OP_SPLIT,OP_JMP,OP_MATCH: break
+  if op.kind in OP_CHAR,OP_ANY,OP_CLASS:
+   if n==0: break
+   n--
+ n
+
+// Mark visited instructions by byte position so prefilter jumps start a fresh closure.
+pkg captures(ops []Op,classes []uint,s str,start_pos,nslots uint,out []uint,
+ pfx,fc str,is_rng,anch bool,cur,nxt,seen,csl,nsl,stk,uv []uint,dc ?*DeadCache) bool uses alloc:
+ n=ops.len;slen=s.len;sp=start_pos
+ if n==0||sp>slen||nslots<2||nslots>MAX_SLOTS||out.len<nslots||seen.len<n||cur.len<n||nxt.len<n: return false
+ work uint[32]
+ clen=0;matched=false
+ limit=_last_start(ops,slen)
+ bol_only=ops[0].kind==OP_BOL&&ops[0].a==0
+ bol_ml=ops[0].kind==OP_BOL&&ops[0].a!=0
+ has_filter=bol_ml||bol_only||pfx.len!=0||fc.len!=0
+ while sp<=slen:
+  if !matched&&sp<=limit&&(!anch||sp==start_pos):
+   if !anch&&clen==0&&has_filter:
+    sp=_candidate(s,sp,pfx,fc,is_rng,bol_only,bol_ml)
+   if sp>limit: break
+   work[0]=sp;for j in 1..nslots: work[j]=NO_CAP
+   _add_thread(ops,s,sp,0,sp+1,nslots,seen,cur,csl,work[..],stk,uv,&clen)
+  if clen==0 {if matched||anch||sp>=limit: break;sp++;continue}
+  next_pos=sp+1;ngen=next_pos+1;nlen=0
+  for i..clen:
+   if i>=cur.len: break
+   p=cur[i];if p>=n||p>=csl.len: continue
+   if matched&&sp>out[1]:
+    if d=dc {if d.bits.len>0&&dead_has(d,sp,p): continue;d.record_pike(sp,p,out[1])}
+   o=ops[p]
+   if o.kind==OP_MATCH:
+    base=p*nslots
+    if base<=csl.len&&csl.len-base>=nslots:
+     src=csl[base..base+nslots]
+     if src.len>=nslots: for j..nslots: out[j]=src[j]
+    out[1]=sp;matched=true;break
+   if sp<slen:
+    ch=s[sp] as uint
+    ok=if o.kind==OP_CHAR: (if o.b!=0: lower_ascii(ch)==o.a else: ch==o.a)
+    elif o.kind==OP_ANY: o.a!=0||ch!=10
+    elif o.kind==OP_CLASS: _in_class(classes,o.a,ch)
+    else: false
+    if ok:
+     base=p*nslots
+     if base<=csl.len&&csl.len-base>=nslots:
+      src=csl[base..base+nslots]
+      if src.len>=nslots: for j..nslots: work[j]=src[j]
+      _add_thread(ops,s,next_pos,p+1,ngen,nslots,seen,nxt,nsl,work[..],stk,uv,&nlen)
+  tc=cur;cur=nxt;nxt=tc;ts=csl;csl=nsl;nsl=ts;clen=nlen
+  if sp==slen: break
+  sp=next_pos
+ if d=dc {if matched: d.commit_pike(out[1]) else: d.clear_tr()}
+ matched
+
+_add_start(ops []Op,s str,sp,pc,gen,st uint,seen,lst,sl,stk []uint,ln *uint):
+ n=ops.len
+ if sp>s.len||seen.len<n||lst.len<n||sl.len<n||stk.len==0: return
+ stk[0]=pc;top=1
+ while top>0:
+  top--;if top>=stk.len: break
+  p=stk[top]
+  if p>=n||seen[p]==gen: continue
+  seen[p]=gen;o=ops[p];k=o.kind
+  if k==OP_JMP {if top<stk.len {stk[top]=o.a;top++}}
+  elif k==OP_SPLIT {if top+1<stk.len {stk[top]=o.b;stk[top+1]=o.a;top+=2}}
+  elif k==OP_SAVE {if top<stk.len {stk[top]=p+1;top++}}
+  elif k==OP_BOL {if sp==0||(o.a!=0&&s[sp-1]=='\n') {if top<stk.len {stk[top]=p+1;top++}}}
+  elif k==OP_EOL {if sp==s.len||(o.a!=0&&sp<s.len&&s[sp]=='\n') {if top<stk.len {stk[top]=p+1;top++}}}
+  elif k==OP_WB||k==OP_NWB:
+   wb=(sp>0&&is_word(s[sp-1]))!=(sp<s.len&&is_word(s[sp]))
+   if wb==(k==OP_WB) {if top<stk.len {stk[top]=p+1;top++}}
+  else {idx=*ln;if idx<lst.len {lst[idx]=p;*ln=idx+1};sl[p]=st}
+
+// With just the match boundaries, each thread needs only its start offset.
+pkg find(ops []Op,classes []uint,s str,start_pos uint,out []uint,
+ pfx,fc str,is_rng bool,cur,nxt,seen,csl,nsl,stk []uint,dc ?*DeadCache) bool uses alloc:
+ n=ops.len;slen=s.len;sp=start_pos
+ if n==0||sp>slen||out.len<2||seen.len<n||cur.len<n||nxt.len<n||csl.len<n||nsl.len<n: return false
+ clen=0;matched=false
+ limit=_last_start(ops,slen);bol_only=ops[0].kind==OP_BOL&&ops[0].a==0;bol_ml=ops[0].kind==OP_BOL&&ops[0].a!=0
+ has_filter=bol_ml||bol_only||pfx.len!=0||fc.len!=0
+ while sp<=slen:
+  if !matched&&sp<=limit:
+   if clen==0&&has_filter:
+    sp=_candidate(s,sp,pfx,fc,is_rng,bol_only,bol_ml)
+   if sp>limit: break
+   _add_start(ops,s,sp,0,sp+1,sp,seen,cur,csl,stk,&clen)
+  if clen==0 {if matched||sp>=limit: break;sp++;continue}
+  next_pos=sp+1;ngen=next_pos+1;nlen=0
+  for i..clen:
+   if i>=cur.len: break
+   p=cur[i];if p>=n||p>=csl.len: continue
+   if matched&&sp>out[1]:
+    if d=dc {if d.bits.len>0&&dead_has(d,sp,p): continue;d.record_pike(sp,p,out[1])}
+   o=ops[p]
+   if o.kind==OP_MATCH {out[0]=csl[p];out[1]=sp;matched=true;break}
+   if sp<slen:
+    ch=s[sp] as uint
+    ok=if o.kind==OP_CHAR: (if o.b!=0: lower_ascii(ch)==o.a else: ch==o.a)
+    elif o.kind==OP_ANY: o.a!=0||ch!=10
+    elif o.kind==OP_CLASS: _in_class(classes,o.a,ch)
+    else: false
+    if ok: _add_start(ops,s,next_pos,p+1,ngen,csl[p],seen,nxt,nsl,stk,&nlen)
+  tc=cur;cur=nxt;nxt=tc;ts=csl;csl=nsl;nsl=ts;clen=nlen
+  if sp==slen: break
+  sp=next_pos
+ if d=dc {if matched: d.commit_pike(out[1]) else: d.clear_tr()}
+ matched
+
+pkg find64(ops []Op,classes []uint,s str,start_pos uint,out []uint,
+ pfx,fc str,is_rng bool,dc ?*DeadCache) bool uses alloc:
+ cur uint[64];nxt uint[64];seen uint[64];csl uint[64];nsl uint[64]
+ stk uint[130]
+ find(ops,classes,s,start_pos,out,pfx,fc,is_rng,cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],dc)
+
+pkg captures16(ops []Op,classes []uint,s str,start_pos,nslots uint,out []uint,
+ pfx,fc str,is_rng,anch bool,dc ?*DeadCache) bool uses alloc:
+ cur uint[16];nxt uint[16];seen uint[16];csl uint[96];nsl uint[96]
+ stk uint[34];uv uint[17]
+ captures(ops,classes,s,start_pos,nslots,out,pfx,fc,is_rng,anch,
+  cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],uv[..],dc)
+
+pkg captures64(ops []Op,classes []uint,s str,start_pos,nslots uint,out []uint,
+ pfx,fc str,is_rng,anch bool,dc ?*DeadCache) bool uses alloc:
+ cur uint[64];nxt uint[64];seen uint[64];csl uint[512];nsl uint[512]
+ stk uint[130];uv uint[65]
+ captures(ops,classes,s,start_pos,nslots,out,pfx,fc,is_rng,anch,
+  cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],uv[..],dc)
+
+pkg captures64_large(ops []Op,classes []uint,s str,start_pos,nslots uint,out []uint,
+ pfx,fc str,is_rng,anch bool,dc ?*DeadCache) bool uses alloc:
+ cur uint[64];nxt uint[64];seen uint[64];csl uint[2048];nsl uint[2048]
+ stk uint[130];uv uint[65]
+ captures(ops,classes,s,start_pos,nslots,out,pfx,fc,is_rng,anch,
+  cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],uv[..],dc)

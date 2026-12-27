@@ -5,14 +5,16 @@
 import std/str
 import std/vec
 import std/regex_glob as rg
+import std/_regex_pike as pike
 
-const OP_CHAR = 1; const OP_ANY = 2; const OP_CLASS = 3; const OP_BOL = 4; const OP_EOL = 5; const OP_JMP = 6
-const OP_SPLIT = 7; const OP_MATCH = 8; const OP_SAVE = 9; const OP_WB = 10; const OP_NWB = 11
-const MAX_CAPS = 16; const MAX_SLOTS = 32; const NO_CAP = 0xffff_ffff_ffff_ffff; const _UNDO_BIT = 0x8000_0000_0000_0000; const CACHE_MAX_WORDS = 4_194_304
+const OP_CHAR=1;const OP_ANY=2;const OP_CLASS=3;const OP_BOL=4;const OP_EOL=5;const OP_JMP=6
+const OP_SPLIT=7;const OP_MATCH=8;const OP_SAVE=9;const OP_WB=10;const OP_NWB=11
+const MAX_CAPS=16;const MAX_SLOTS=32;const NO_CAP=0xffff_ffff_ffff_ffff
+const CACHE_MAX_WORDS=4_194_304
 
 /// Bounded, best-effort dead-state cache preventing O(N^2) multi-match rescans.
 /// Both the bit table and pending trace use at most 4,194,304 uints (32 MiB each).
-struct DeadCache: bits, tr vec.Vec<uint>, words, rows, budget uint
+struct DeadCache: bits,tr vec.Vec<uint>,words,rows,budget uint
 /// Configures a dead-state cache for `n` states and input length `slen` without allocating.
 dead_cache_new(n,slen uint,budget uint=CACHE_MAX_WORDS) DeadCache:
  budget min=CACHE_MAX_WORDS
@@ -21,65 +23,74 @@ dead_cache_new(n,slen uint,budget uint=CACHE_MAX_WORDS) DeadCache:
  if w>budget||slen>=budget/w: return DeadCache{}
  DeadCache{words=w rows=slen+1 budget=budget}
 /// Frees the dead-state bit table and pending trace buffer.
-DeadCache.close() uses alloc { bits.close(); tr.close() }
+DeadCache.close() uses alloc {bits.close();tr.close()}
 /// Discards pending trace entries without freeing capacity.
-DeadCache.clear_tr() { tr.clear() }
+DeadCache.clear_tr() {tr.clear()}
 /// Prunes known dead bitmask states at `pos` and records active states within budget.
 DeadCache.step_bm(pos,be,cur uint) uint uses alloc:
  if words!=1: return cur
  if pos<bits.len: cur&=~bits[pos]
- if cur!=0&&pos<rows&&pos>be&&(bits.len>0||pos-be>32)&&budget>=2&&tr.len<=budget-2 { tr.push(pos); tr.push(cur) }
+ if cur!=0&&pos<rows&&pos>be&&(bits.len>0||pos-be>32)&&budget>=2&&tr.len<=budget-2 {tr.push(pos);tr.push(cur)}
  cur
 /// Reports whether PikeVM state `(sp, pc)` is already marked dead.
 dead_has(dc const *DeadCache,sp,pc uint) bool:
  if dc.words==0||sp>=dc.rows||pc>=dc.words*64: return false
- idx=sp*dc.words+(pc>>6); idx<dc.bits.len&&(dc.bits[idx]&(1<<(pc&63)))!=0
+ idx=sp*dc.words+(pc>>6);idx<dc.bits.len&&(dc.bits[idx]&(1<<(pc&63)))!=0
 /// Records a pending PikeVM dead-state candidate when eligible and within trace budget.
 DeadCache.record_pike(sp,pc,be uint) uses alloc:
  if words>0&&sp<rows&&pc<words*64&&sp>be&&(bits.len>0||sp-be>32)&&tr.len<budget: tr.push((sp<<12)|pc)
 /// Commits pending bitmask states past `be` into the dead-state table.
 DeadCache.commit_bm(be uint) uses alloc:
- if words!=1||tr.len<2 { tr.clear(); return }
+ if words!=1||tr.len<2 {tr.clear();return}
  i=0
- while i+1<tr.len { p=tr[i]; m=tr[i+1]; if p>be&&p<rows { if bits.len==0 { bits.close(); bits=vec.zeros<uint>(rows) }; bits[p]|=m }; i+=2 }
+ while i+1<tr.len:
+  p=tr[i];m=tr[i+1]
+  if p>be&&p<rows:
+   if bits.len==0 {bits.close();bits=vec.zeros<uint>(rows)}
+   bits[p]|=m
+  i+=2
  tr.clear()
 /// Commits pending PikeVM states past `be` into the dead-state table.
 DeadCache.commit_pike(be uint) uses alloc:
- if words==0||tr.len==0 { tr.clear(); return }
- for i..tr.len { e=tr[i]; p=e>>12; pc=e&0xfff; if p>be&&p<rows&&pc<words*64 { if bits.len==0 { bits.close(); bits=vec.zeros<uint>(rows*words) }; bits[p*words+(pc>>6)]|=1<<(pc&63) } }
+ if words==0||tr.len==0 {tr.clear();return}
+ for i..tr.len:
+  e=tr[i];p=e>>12;pc=e&0xfff
+  if p>be&&p<rows&&pc<words*64:
+   if bits.len==0 {bits.close();bits=vec.zeros<uint>(rows*words)}
+   bits[p*words+(pc>>6)]|=1<<(pc&63)
  tr.clear()
 
 /// Reusable PikeVM scratch state for multi-match loops (`find_all`, `split`, `replace_all`).
 struct PikeScratch:
- cur, nxt, seen, csl, nsl, stk, uv vec.Vec<uint>
- ops_n, slots_n uint
+ cur,nxt,seen,csl,nsl,stk,uv vec.Vec<uint>
+ ops_n,slots_n uint
 
 /// Creates an empty reusable PikeVM scratch state without allocating.
 pike_scratch_new() PikeScratch: PikeScratch{}
 /// Frees all buffers held by `self`.
 PikeScratch.close() uses alloc:
- cur.close(); nxt.close(); seen.close(); csl.close(); nsl.close(); stk.close(); uv.close()
- ops_n = 0; slots_n = 0
+ cur.close();nxt.close();seen.close();csl.close();nsl.close();stk.close();uv.close()
+ ops_n=0;slots_n=0
 
-_ensure_vec(v *vec.Vec<uint>, need uint) uses alloc:
+_ensure_vec(v *vec.Vec<uint>,need uint) uses alloc:
  if v.len < need:
   v.reserve(need - v.len)
   while v.len < need: v.push(0)
 
 /// Prepares scratch buffers for `n` NFA ops and `nslots` capture slots (no-op when already sized).
-PikeScratch._prep(n, nslots uint) uses alloc:
- if n <= 64: return
- _ensure_vec(&cur, n); _ensure_vec(&nxt, n); _ensure_vec(&seen, n)
- _ensure_vec(&stk, n * 2 + 2)
- if nslots == 2:
-  _ensure_vec(&csl, n); _ensure_vec(&nsl, n)
+PikeScratch._prep(n,nslots uint) uses alloc:
+ if n <=64: return
+ _ensure_vec(&cur,n);_ensure_vec(&nxt,n);_ensure_vec(&seen,n)
+ _ensure_vec(&stk,n * 2+2)
+ if nslots==2:
+  _ensure_vec(&csl,n);_ensure_vec(&nsl,n)
  else:
-  nsl_sz = n * nslots
-  _ensure_vec(&csl, nsl_sz); _ensure_vec(&nsl, nsl_sz); _ensure_vec(&uv, n + 1)
- if seen.len >= n:
-  ss = seen.as_slice()
-  for i..n: ss[i] = 0
- ops_n = n; slots_n = nslots
+  nsl_sz=n * nslots
+  _ensure_vec(&csl,nsl_sz);_ensure_vec(&nsl,nsl_sz);_ensure_vec(&uv,n+1)
+ if seen.len>=n:
+  ss=seen.as_slice()
+  for i..n: ss[i]=0
+ ops_n=n;slots_n=nslots
 
 _relocate_loop(op Op,offset uint) Op:
  if op.kind==OP_JMP: return Op{kind=OP_JMP a=op.a+offset}
@@ -89,47 +100,49 @@ _relocate_loop(op Op,offset uint) Op:
 /// Builds the two-copy A/B NFA loop for a nullable subexpression `ops[s..e]`.
 /// Copy A handles 0-byte iterations and exits directly to `EXIT` so empty iterations cannot
 /// re-enter the loop or invert alternation priority, while consuming ops jump into Copy B.
-nullable_loop(ops *vec.Vec<Op>, s, e, max_ops uint, zero_ok, lazy bool) bool uses alloc:
- if e < s || e > ops.len: return false
- ln = e - s; extra = ln + (if zero_ok: 3 else: 2)
- if ops.len > max_ops || extra > max_ops - ops.len: return false
- a_base = s + (if zero_ok: 1 else: 0); b_base = a_base + ln + 1; exit_pc = b_base + ln + 1
- ops.truncate(e); ops.reserve(extra)
+nullable_loop(ops *vec.Vec<Op>,s,e,max_ops uint,zero_ok,lazy bool) bool uses alloc:
+ if e < s||e > ops.len: return false
+ ln=e - s;extra=ln+(if zero_ok: 3 else: 2)
+ if ops.len > max_ops||extra > max_ops - ops.len: return false
+ a_base=s+(if zero_ok: 1 else: 0);b_base=a_base+ln+1;exit_pc=b_base+ln+1
+ ops.truncate(e);ops.reserve(extra)
  end_jump=Op{kind=OP_JMP a=exit_pc}
  ops.push(end_jump)
  if zero_ok: ops.push(end_jump)
  for k..ln:
-  op=ops[s+k]; ops.push(_relocate_loop(op,b_base-s))
+  op=ops[s+k];ops.push(_relocate_loop(op,b_base-s))
  ops.push(mk_split(a_base,exit_pc,lazy))
  // Rewrite A backward because the optional entry split shifts it by one.
- sl=ops.as_slice(); k=ln
+ sl=ops.as_slice();k=ln
  while k>0:
-  k--; op=sl[s+k]
+  k--;op=sl[s+k]
   sl[a_base+k]=if op.kind in OP_CHAR,OP_ANY,OP_CLASS: Op{kind=OP_JMP a=b_base+k} else: _relocate_loop(op,a_base-s)
  if zero_ok: sl[s]=mk_split(a_base,exit_pc,lazy)
  true
 
 /// Single compiled NFA instruction.
-struct Op: kind, a, b uint
+struct Op: kind,a,b uint
 /// Recognizes ASCII letters, digits and underscore for word boundaries.
-is_word(b byte) bool { ('0'<=b<='9')||('A'<=b<='Z')||('a'<=b<='z')||b=='_' }
+is_word(b byte) bool { ('0'<=b<='9')||('A'<=b<='Z')||('a'<=b<='z')||b=='_'}
 /// Converts ASCII `A` through `Z` to lowercase and leaves other values unchanged.
-lower_ascii(c uint) uint { if c>=65&&c<=90: c+32 else: c }
+lower_ascii(c uint) uint {if c>=65&&c<=90: c+32 else: c}
 /// Appends an empty 256-bit byte class to `cs` and returns its zero-based index.
-cls_new(cs *vec.Vec<uint>) uint uses alloc { id=cs.len>>2; for _i..4: cs.push(0); id }
+cls_new(cs *vec.Vec<uint>) uint uses alloc {id=cs.len>>2;for _i..4: cs.push(0);id}
 /// Adds byte `b` to class `id`. Pass `b` in the range 0 through 255.
-cls_set(cs *vec.Vec<uint>,id,b uint) { sl=cs.as_slice(); idx=(id<<2)+(b>>6); if idx<sl.len: sl[idx]|=1<<(b&63) }
+cls_set(cs *vec.Vec<uint>,id,b uint) {sl=cs.as_slice();idx=(id<<2)+(b>>6);if idx<sl.len: sl[idx]|=1<<(b&63)}
 /// Adds byte `b` to class `id`, including its opposite ASCII case when `ci` is true.
-cls_set_ci(cs *vec.Vec<uint>,id,b uint,ci bool) { cls_set(cs,id,b); if ci&&((b>=65&&b<=90)||(b>=97&&b<=122)): cls_set(cs,id,b^32) }
+cls_set_ci(cs *vec.Vec<uint>,id,b uint,ci bool):
+ cls_set(cs,id,b)
+ if ci&&((b>=65&&b<=90)||(b>=97&&b<=122)): cls_set(cs,id,b^32)
 /// Tests whether byte `b` belongs to class `id`. Pass `b` in the range 0 through 255.
-cls_has(cs const *vec.Vec<uint>,id,b uint) bool { idx=(id<<2)+(b>>6); idx<cs.len&&(cs[idx]&(1<<(b&63)))!=0 }
+cls_has(cs const *vec.Vec<uint>,id,b uint) bool {idx=(id<<2)+(b>>6);idx<cs.len&&(cs[idx]&(1<<(b&63)))!=0}
 
 /// Inverts membership of all 256 bytes in class `id`.
 cls_inv(cs *vec.Vec<uint>,id uint):
- sl=cs.as_slice(); base=id<<2
+ sl=cs.as_slice();base=id<<2
  if base<=sl.len&&sl.len-base>=4:
-  sl[base]^=0xffff_ffff_ffff_ffff; sl[base+1]^=0xffff_ffff_ffff_ffff
-  sl[base+2]^=0xffff_ffff_ffff_ffff; sl[base+3]^=0xffff_ffff_ffff_ffff
+  sl[base]^=0xffff_ffff_ffff_ffff;sl[base+1]^=0xffff_ffff_ffff_ffff
+  sl[base+2]^=0xffff_ffff_ffff_ffff;sl[base+3]^=0xffff_ffff_ffff_ffff
 
 /// Adds `d`, `w`, `s` or their uppercase complements. Returns false for unknown codes.
 cls_add_shorthand(cs *vec.Vec<uint>,id uint,ch byte) bool:
@@ -139,10 +152,10 @@ cls_add_shorthand(cs *vec.Vec<uint>,id uint,ch byte) bool:
  inv_mask=if neg: ~0 else: 0
  lo=if lc=='s': 0x0000_0001_0000_3e00 else: 0x03ff_0000_0000_0000
  hi=if lc=='w': 0x07ff_fffe_87ff_fffe else: 0
- sl=cs.as_slice(); i=id<<2
+ sl=cs.as_slice();i=id<<2
  if i<=sl.len&&sl.len-i>=4:
-  sl[i]|=lo^inv_mask; sl[i+1]|=hi^inv_mask
-  sl[i+2]|=inv_mask; sl[i+3]|=inv_mask
+  sl[i]|=lo^inv_mask;sl[i+1]|=hi^inv_mask
+  sl[i+2]|=inv_mask;sl[i+3]|=inv_mask
  true
 
 /// Inserts `op` at `idx` and adjusts existing jump and split targets.
@@ -151,13 +164,13 @@ ins_op(ops *vec.Vec<Op>,idx uint,op Op) uses alloc:
  sl=ops.as_slice()
  if idx>=sl.len: return
  i=sl.len-1
- while i>idx&&i<sl.len { sl[i]=sl[i-1]; i-- }
+ while i>idx&&i<sl.len {sl[i]=sl[i-1];i--}
  sl[idx]=op
  for k..sl.len:
   if k==idx: continue
   thr=if k<idx: idx+1 else: idx
   o=sl[k]
-  if o.kind==OP_JMP&&o.a>=thr { o.a=o.a+1; sl[k]=o }
+  if o.kind==OP_JMP&&o.a>=thr {o.a=o.a+1;sl[k]=o}
   elif o.kind==OP_SPLIT:
    if o.a>=thr: o.a=o.a+1
    if o.b>=thr: o.b=o.b+1
@@ -175,7 +188,7 @@ clone_ops(ops *vec.Vec<Op>,s,e,max_ops uint) bool uses alloc:
   if idx>=sl.len: return false
   o=sl[idx]
   if o.kind==OP_JMP: o.a=o.a-s+base
-  elif o.kind==OP_SPLIT { o.a=o.a-s+base; o.b=o.b-s+base }
+  elif o.kind==OP_SPLIT {o.a=o.a-s+base;o.b=o.b-s+base}
   ops.push(o)
  true
 
@@ -211,26 +224,26 @@ mk_split(first,second uint,lazy bool) Op:
 
 /// Returns a mask of live states reachable without input, or zero for more than 64 instructions.
 eps_closure(ops *vec.Vec<Op>,start uint,at_bol,at_eol bool,live uint) uint:
- sl=ops.as_slice(); n=sl.len
+ sl=ops.as_slice();n=sl.len
  if start>=n||n>64: return 0
- m=1<<start; todo=m
+ m=1<<start;todo=m
  while todo!=0:
-  pc=ctz(todo); todo&=todo-1
+  pc=ctz(todo);todo&=todo-1
   if pc>=n: continue
-  o=sl[pc]; add=0
+  o=sl[pc];add=0
   if o.kind==OP_JMP: add=1<<o.a
   elif o.kind==OP_SPLIT: add=(1<<o.a)|(1<<o.b)
   elif o.kind==OP_SAVE||o.kind==OP_BOL&&at_bol||o.kind==OP_EOL&&at_eol: add=1<<(pc+1)
-  todo|=add&(~m); m|=add
+  todo|=add&(~m);m|=add
  m&live
 
 /// Checks bounds on jumps, fallthroughs, literal bytes, class indices and capture slots.
 verify_ops(ops *vec.Vec<Op>,ncls uint) bool:
- sl=ops.as_slice(); n=sl.len
+ sl=ops.as_slice();n=sl.len
  for pc..n:
-  o=sl[pc]; k=o.kind
-  if k==OP_JMP { if o.a>=n: return false }
-  elif k==OP_SPLIT { if o.a>=n||o.b>=n: return false }
+  o=sl[pc];k=o.kind
+  if k==OP_JMP {if o.a>=n: return false}
+  elif k==OP_SPLIT {if o.a>=n||o.b>=n: return false}
   elif k==OP_MATCH: _=0
   else:
    if pc+1>=n: return false
@@ -266,20 +279,20 @@ first_bytes(os []Op,cs []uint,starts uint,out []byte) uint:
  if out.len<3: return 0
  mask uint[4]
  while starts!=0:
-  pc=ctz(starts); if pc>=os.len: return 0
-  o=os[pc]; starts&=starts-1
+  pc=ctz(starts);if pc>=os.len: return 0
+  o=os[pc];starts&=starts-1
   if o.kind==OP_CLASS&&o.a<(cs.len>>2):
    for w..4: mask[w]|=cs[(o.a<<2)+w]
   elif o.kind==OP_CHAR&&o.a<256:
    mask[o.a>>6]|=1<<(o.a&63)
    if o.b!=0&&97<=o.a<=122:
-    upper=o.a-32; mask[upper>>6]|=1<<(upper&63)
+    upper=o.a-32;mask[upper>>6]|=1<<(upper&63)
   else: return 0
- n=0; last=0
+ n=0;last=0
  for w..4:
   bits=mask[w]
   while bits!=0:
-   last=(w<<6)+ctz(bits); bits&=bits-1
+   last=(w<<6)+ctz(bits);bits&=bits-1
    if n<3: out[n]=last as byte
    elif last>=128||last!=(out[0] as uint)+n: return 0
    n++
@@ -290,208 +303,57 @@ first_bytes(os []Op,cs []uint,starts uint,out []byte) uint:
 /// Extracts mandatory case-sensitive literal prefix (up to 32B) from compiled ops.
 /// Sets bit 8 (`0x100`) if the entire regex is an exact literal (`<= 32` bytes).
 extract_pfx(ops *vec.Vec<Op>,out []byte) uint:
- sl=ops.as_slice(); n=sl.len; maxp=if out.len<32: out.len else: 32
- pc=0; steps=0; plen=0; exact=true
+ sl=ops.as_slice();n=sl.len;maxp=if out.len<32: out.len else: 32
+ pc=0;steps=0;plen=0;exact=true
  while pc<n&&steps<64:
-  steps++; o=sl[pc]
+  steps++;o=sl[pc]
   if o.kind==OP_SAVE: pc++
   // Assertions consume no bytes but still need the matcher to check their context.
   elif o.kind in OP_BOL,OP_EOL,OP_WB,OP_NWB:
    if plen!=0: break
-   exact=false; pc++
+   exact=false;pc++
   elif o.kind==OP_JMP: pc=o.a
   elif o.kind==OP_CHAR&&o.b==0:
    if plen>=maxp: return plen
-   out[plen]=o.a as byte; plen++; pc++
+   out[plen]=o.a as byte;plen++;pc++
   elif o.kind==OP_MATCH: return if exact&&plen>0: plen|0x100 else: plen
   else: break
  plen
 
-_cls_has_sl(cs []uint,id,b uint) bool:
- idx=(id<<2)+(b>>6)
- if idx>=cs.len: return false
- (cs[idx]&(1<<(b&63)))!=0
-
-_add_thread(ops []Op,s str,sp,pc,gen,nslots uint,seen,lst,sl,work,stk,uv []uint,ln *uint):
- n=ops.len
- if sp>s.len||seen.len<n||lst.len<n||stk.len==0||work.len<MAX_SLOTS||nslots>MAX_SLOTS: return
- top=0; ut=0
- stk[0]=pc; top=1
- while top>0:
-  top--; if top>=stk.len: break
-  cmd=stk[top]
-  if (cmd&_UNDO_BIT)!=0 { if ut>0 { ut--; if ut<uv.len: work[cmd&31]=uv[ut] }; continue }
-  p=cmd
-  if p>=n||seen[p]==gen: continue
-  seen[p]=gen; o=ops[p]; k=o.kind
-  if k==OP_JMP { if top<stk.len { stk[top]=o.a; top++ } }
-  elif k==OP_SPLIT { if top+1<stk.len { stk[top]=o.b; stk[top+1]=o.a; top+=2 } }
-  elif k==OP_SAVE:
-   if o.a<nslots&&ut<uv.len&&top<stk.len { uv[ut]=work[o.a]; ut++; work[o.a]=sp; stk[top]=_UNDO_BIT|o.a; top++ }
-   if top<stk.len { stk[top]=p+1; top++ }
-  elif k==OP_BOL:
-   if sp==0||(o.a!=0&&s[sp-1]=='\n') { if top<stk.len { stk[top]=p+1; top++ } }
-  elif k==OP_EOL:
-   if sp==s.len||(o.a!=0&&sp<s.len&&s[sp]=='\n') { if top<stk.len { stk[top]=p+1; top++ } }
-  elif k==OP_WB||k==OP_NWB:
-   wb=(sp>0&&is_word(s[sp-1]))!=(sp<s.len&&is_word(s[sp]))
-   if wb==(k==OP_WB) { if top<stk.len { stk[top]=p+1; top++ } }
-  else:
-   idx=*ln
-   if idx<lst.len { lst[idx]=p; *ln=idx+1 }
-   base=p*nslots
-   if base<=sl.len&&sl.len-base>=nslots:
-    dst=sl[base..base+nslots]
-    if dst.len>=nslots: for j..nslots: dst[j]=work[j]
-
-// Starts past this point cannot fit the mandatory bytes before the first branch.
-_last_start(ops []Op,n uint) uint:
- if ops.len<=64: return n
- for op in ops:
-  if op.kind in OP_SPLIT,OP_JMP,OP_MATCH: break
-  if op.kind in OP_CHAR,OP_ANY,OP_CLASS:
-   if n==0: break
-   n--
- n
-
-// Mark visited instructions by byte position so prefilter jumps start a fresh closure.
-_pike_exec(ops []Op,classes []uint,s str,start_pos,nslots uint,out []uint,pfx,fc str,is_rng,anch bool,cur,nxt,seen,csl,nsl,stk,uv []uint,dc ?*DeadCache) bool uses alloc:
- n=ops.len; slen=s.len; sp=start_pos
- if n==0||sp>slen||nslots<2||nslots>MAX_SLOTS||out.len<nslots||seen.len<n||cur.len<n||nxt.len<n: return false
- work uint[32]
- clen=0; nlen=0; matched=false
- limit=_last_start(ops,slen)
- bol_only=ops[0].kind==OP_BOL&&ops[0].a==0
- bol_ml=ops[0].kind==OP_BOL&&ops[0].a!=0
- while sp<=slen:
-  if !matched&&sp<=limit&&(!anch||sp==start_pos):
-   if !anch&&clen==0:
-    if bol_only&&sp>0: break
-    if bol_ml&&sp>0&&s[sp-1]!='\n':
-     if off=str.index_of_byte(s[sp..slen],'\n') { sp+=off+1 } else: break
-    elif !bol_only&&pfx.len>0 { sp+=str.find(s[sp..slen],pfx) else break }
-    elif is_rng&&fc.len==2 { sp=scan_range(s,sp,fc[0],fc[1]); if sp==slen: break }
-    elif fc.len>0 { sp=scan_fc(s,sp,fc); if sp==slen: break }
-   if sp>limit: break
-   work[0]=sp; for j in 1..nslots: work[j]=NO_CAP
-   _add_thread(ops,s,sp,0,sp+1,nslots,seen,cur,csl,work[..],stk,uv,&clen)
-  if clen==0 { if matched||anch||sp>=limit: break; sp++; continue }
-  next_pos=sp+1; ngen=next_pos+1; nlen=0
-  for i..clen:
-   if i>=cur.len: break
-   p=cur[i]; if p>=n||p>=csl.len: continue
-   if matched&&sp>out[1]:
-    if d=dc { if d.bits.len>0&&dead_has(d,sp,p): continue; d.record_pike(sp,p,out[1]) }
-   o=ops[p]
-   if o.kind==OP_MATCH:
-    base=p*nslots
-    if base<=csl.len&&csl.len-base>=nslots:
-     src=csl[base..base+nslots]
-     if src.len>=nslots: for j..nslots: out[j]=src[j]
-    out[1]=sp; matched=true; break
-   if sp<slen:
-    ch=s[sp] as uint
-    ok=if o.kind==OP_CHAR: (if o.b!=0: lower_ascii(ch)==o.a else: ch==o.a)
-    elif o.kind==OP_ANY: o.a!=0||ch!=10
-    elif o.kind==OP_CLASS: _cls_has_sl(classes,o.a,ch)
-    else: false
-    if ok:
-     base=p*nslots
-     if base<=csl.len&&csl.len-base>=nslots:
-      src=csl[base..base+nslots]
-      if src.len>=nslots: for j..nslots: work[j]=src[j]
-      _add_thread(ops,s,next_pos,p+1,ngen,nslots,seen,nxt,nsl,work[..],stk,uv,&nlen)
-  tc=cur; cur=nxt; nxt=tc; ts=csl; csl=nsl; nsl=ts; clen=nlen
-  if sp==slen: break
-  sp=next_pos
- if d=dc { if matched: d.commit_pike(out[1]) else: d.clear_tr() }
- matched
-
-_add_thread2(ops []Op,s str,sp,pc,gen,st uint,seen,lst,sl,stk []uint,ln *uint):
- n=ops.len
- if sp>s.len||seen.len<n||lst.len<n||sl.len<n||stk.len==0: return
- stk[0]=pc; top=1
- while top>0:
-  top--; if top>=stk.len: break
-  p=stk[top]
-  if p>=n||seen[p]==gen: continue
-  seen[p]=gen; o=ops[p]; k=o.kind
-  if k==OP_JMP { if top<stk.len { stk[top]=o.a; top++ } }
-  elif k==OP_SPLIT { if top+1<stk.len { stk[top]=o.b; stk[top+1]=o.a; top+=2 } }
-  elif k==OP_SAVE { if top<stk.len { stk[top]=p+1; top++ } }
-  elif k==OP_BOL { if sp==0||(o.a!=0&&s[sp-1]=='\n') { if top<stk.len { stk[top]=p+1; top++ } } }
-  elif k==OP_EOL { if sp==s.len||(o.a!=0&&sp<s.len&&s[sp]=='\n') { if top<stk.len { stk[top]=p+1; top++ } } }
-  elif k==OP_WB||k==OP_NWB:
-   wb=(sp>0&&is_word(s[sp-1]))!=(sp<s.len&&is_word(s[sp]))
-   if wb==(k==OP_WB) { if top<stk.len { stk[top]=p+1; top++ } }
-  else { idx=*ln; if idx<lst.len { lst[idx]=p; *ln=idx+1 }; sl[p]=st }
-
-// Fast PikeVM specialization for `nslots == 2` (find/find_all/split/non-capture replace).
-_pike_exec2(ops []Op,classes []uint,s str,start_pos uint,out []uint,pfx,fc str,is_rng bool,cur,nxt,seen,csl,nsl,stk []uint,dc ?*DeadCache) bool uses alloc:
- n=ops.len; slen=s.len; sp=start_pos
- if n==0||sp>slen||out.len<2||seen.len<n||cur.len<n||nxt.len<n||csl.len<n||nsl.len<n: return false
- clen=0; matched=false
- limit=_last_start(ops,slen); bol_only=ops[0].kind==OP_BOL&&ops[0].a==0; bol_ml=ops[0].kind==OP_BOL&&ops[0].a!=0
- while sp<=slen:
-  if !matched&&sp<=limit:
-   if clen==0:
-    if bol_only&&sp>0: break
-    if bol_ml&&sp>0&&s[sp-1]!='\n':
-     if off=str.index_of_byte(s[sp..slen],'\n') { sp+=off+1 } else: break
-    elif !bol_only&&pfx.len>0 { sp+=str.find(s[sp..slen],pfx) else break }
-    elif is_rng&&fc.len==2 { sp=scan_range(s,sp,fc[0],fc[1]); if sp==slen: break }
-    elif fc.len>0 { sp=scan_fc(s,sp,fc); if sp==slen: break }
-   if sp>limit: break
-   _add_thread2(ops,s,sp,0,sp+1,sp,seen,cur,csl,stk,&clen)
-  if clen==0 { if matched||sp>=limit: break; sp++; continue }
-  next_pos=sp+1; ngen=next_pos+1; nlen=0
-  for i..clen:
-   if i>=cur.len: break
-   p=cur[i]; if p>=n||p>=csl.len: continue
-   if matched&&sp>out[1]:
-    if d=dc { if d.bits.len>0&&dead_has(d,sp,p): continue; d.record_pike(sp,p,out[1]) }
-   o=ops[p]
-   if o.kind==OP_MATCH { out[0]=csl[p]; out[1]=sp; matched=true; break }
-   if sp<slen:
-    ch=s[sp] as uint
-    ok=if o.kind==OP_CHAR: (if o.b!=0: lower_ascii(ch)==o.a else: ch==o.a)
-    elif o.kind==OP_ANY: o.a!=0||ch!=10
-    elif o.kind==OP_CLASS: _cls_has_sl(classes,o.a,ch)
-    else: false
-    if ok: _add_thread2(ops,s,next_pos,p+1,ngen,csl[p],seen,nxt,nsl,stk,&nlen)
-  tc=cur; cur=nxt; nxt=tc; ts=csl; csl=nsl; nsl=ts; clen=nlen
-  if sp==slen: break
-  sp=next_pos
- if d=dc { if matched: d.commit_pike(out[1]) else: d.clear_tr() }
- matched
-
-_pike2_s64(ops []Op,classes []uint,s str,start_pos uint,out []uint,pfx,fc str,is_rng bool,dc ?*DeadCache) bool uses alloc { cur uint[64]; nxt uint[64]; seen uint[64]; csl uint[64]; nsl uint[64]; stk uint[130]; _pike_exec2(ops,classes,s,start_pos,out,pfx,fc,is_rng,cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],dc) }
-_pike_s16(ops []Op,classes []uint,s str,start_pos,nslots uint,out []uint,pfx,fc str,is_rng,anch bool,dc ?*DeadCache) bool uses alloc { cur uint[16]; nxt uint[16]; seen uint[16]; csl uint[96]; nsl uint[96]; stk uint[34]; uv uint[17]; _pike_exec(ops,classes,s,start_pos,nslots,out,pfx,fc,is_rng,anch,cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],uv[..],dc) }
-_pike_s64(ops []Op,classes []uint,s str,start_pos,nslots uint,out []uint,pfx,fc str,is_rng,anch bool,dc ?*DeadCache) bool uses alloc { cur uint[64]; nxt uint[64]; seen uint[64]; csl uint[512]; nsl uint[512]; stk uint[130]; uv uint[65]; _pike_exec(ops,classes,s,start_pos,nslots,out,pfx,fc,is_rng,anch,cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],uv[..],dc) }
-_pike_s64_lg(ops []Op,classes []uint,s str,start_pos,nslots uint,out []uint,pfx,fc str,is_rng,anch bool,dc ?*DeadCache) bool uses alloc { cur uint[64]; nxt uint[64]; seen uint[64]; csl uint[2048]; nsl uint[2048]; stk uint[130]; uv uint[65]; _pike_exec(ops,classes,s,start_pos,nslots,out,pfx,fc,is_rng,anch,cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],uv[..],dc) }
-
 /// Skip to the required literal or a possible first byte only when no threads remain.
-pike_run_pfx(ops *vec.Vec<Op>,classes *vec.Vec<uint>,s str,start_pos,nslots uint,out []uint,pfx str,fc str="",is_rng bool=false,anch bool=false,dc ?*DeadCache=none,sc ?*PikeScratch=none) bool uses alloc:
+pike_run_pfx(ops *vec.Vec<Op>,classes *vec.Vec<uint>,s str,start_pos,nslots uint,out []uint,
+ pfx str,fc str="",is_rng bool=false,anch bool=false,dc ?*DeadCache=none,sc ?*PikeScratch=none) bool uses alloc:
  n=ops.len
  if n==0||start_pos>s.len||nslots<2||nslots>MAX_SLOTS||out.len<nslots: return false
- os=ops.as_slice(); cs=classes.as_slice()
+ os=ops.as_slice();cs=classes.as_slice()
  if nslots==2&&!anch:
-  if n<=64: return _pike2_s64(os,cs,s,start_pos,out,pfx,fc,is_rng,dc)
+  if n<=64: return pike.find64(os,cs,s,start_pos,out,pfx,fc,is_rng,dc)
   if ps=sc:
    ps._prep(n,2)
-   return _pike_exec2(os,cs,s,start_pos,out,pfx,fc,is_rng,ps.cur.as_slice(),ps.nxt.as_slice(),ps.seen.as_slice(),ps.csl.as_slice(),ps.nsl.as_slice(),ps.stk.as_slice(),dc)
-  cur=vec.zeros<uint>(n); nxt=vec.zeros<uint>(n); seen=vec.zeros<uint>(n); csl=vec.zeros<uint>(n); nsl=vec.zeros<uint>(n); stk=vec.zeros<uint>(n*2+2)
-  return _pike_exec2(os,cs,s,start_pos,out,pfx,fc,is_rng,cur.as_slice(),nxt.as_slice(),seen.as_slice(),csl.as_slice(),nsl.as_slice(),stk.as_slice(),dc)
+   return pike.find(os,cs,s,start_pos,out,pfx,fc,is_rng,
+    ps.cur.as_slice(),ps.nxt.as_slice(),ps.seen.as_slice(),ps.csl.as_slice(),
+    ps.nsl.as_slice(),ps.stk.as_slice(),dc)
+  cur=vec.zeros<uint>(n);nxt=vec.zeros<uint>(n);seen=vec.zeros<uint>(n)
+  csl=vec.zeros<uint>(n);nsl=vec.zeros<uint>(n)
+  stk=vec.zeros<uint>(n*2+2)
+  return pike.find(os,cs,s,start_pos,out,pfx,fc,is_rng,
+   cur.as_slice(),nxt.as_slice(),seen.as_slice(),csl.as_slice(),nsl.as_slice(),stk.as_slice(),dc)
  nsl_sz=n*nslots
- if n<=16&&nsl_sz<=96: return _pike_s16(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,dc)
- if n<=64&&nsl_sz<=512: return _pike_s64(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,dc)
- if n<=64: return _pike_s64_lg(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,dc)
+ if n<=16&&nsl_sz<=96: return pike.captures16(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,dc)
+ if n<=64&&nsl_sz<=512: return pike.captures64(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,dc)
+ if n<=64: return pike.captures64_large(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,dc)
  if ps=sc:
   ps._prep(n,nslots)
-  return _pike_exec(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,ps.cur.as_slice(),ps.nxt.as_slice(),ps.seen.as_slice(),ps.csl.as_slice(),ps.nsl.as_slice(),ps.stk.as_slice(),ps.uv.as_slice(),dc)
- cur=vec.zeros<uint>(n); nxt=vec.zeros<uint>(n); seen=vec.zeros<uint>(n); csl=vec.zeros<uint>(nsl_sz); nsl=vec.zeros<uint>(nsl_sz); stk=vec.zeros<uint>(n*2+2); uv=vec.zeros<uint>(n+1)
- _pike_exec(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,cur.as_slice(),nxt.as_slice(),seen.as_slice(),csl.as_slice(),nsl.as_slice(),stk.as_slice(),uv.as_slice(),dc)
+  return pike.captures(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,
+   ps.cur.as_slice(),ps.nxt.as_slice(),ps.seen.as_slice(),ps.csl.as_slice(),
+   ps.nsl.as_slice(),ps.stk.as_slice(),ps.uv.as_slice(),dc)
+ cur=vec.zeros<uint>(n);nxt=vec.zeros<uint>(n);seen=vec.zeros<uint>(n)
+ csl=vec.zeros<uint>(nsl_sz);nsl=vec.zeros<uint>(nsl_sz)
+ stk=vec.zeros<uint>(n*2+2);uv=vec.zeros<uint>(n+1)
+ pike.captures(os,cs,s,start_pos,nslots,out,pfx,fc,is_rng,anch,
+  cur.as_slice(),nxt.as_slice(),seen.as_slice(),csl.as_slice(),nsl.as_slice(),stk.as_slice(),uv.as_slice(),dc)
 
 /// Executes leftmost-first PikeVM from `start_pos`, storing `nslots` capture offsets in `out`.
-pike_run(ops *vec.Vec<Op>,classes *vec.Vec<uint>,s str,start_pos,nslots uint,out []uint,anch bool=false,dc ?*DeadCache=none,sc ?*PikeScratch=none) bool uses alloc:
+pike_run(ops *vec.Vec<Op>,classes *vec.Vec<uint>,s str,start_pos,nslots uint,out []uint,
+ anch bool=false,dc ?*DeadCache=none,sc ?*PikeScratch=none) bool uses alloc:
  pike_run_pfx(ops,classes,s,start_pos,nslots,out,"","",false,anch,dc,sc)
