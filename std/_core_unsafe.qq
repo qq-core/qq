@@ -59,6 +59,13 @@ pkg reverse<T>(s []T):
    t=s[i];s[i]=s[j];s[j]=t
   else: trust {a=s.ptr+i*T.size;b=s.ptr+(last-i)*T.size;t=load(a);store(a,load(b));*b=t}
 
+// Reserve the writable tail and publish it only after initialization.
+pkg append_zeroes<B>(out *B,n uint) uses alloc:
+ if n==0: return
+ out.reserve(n)
+ o=out.len
+ trust {memzero(out.ptr+o,n);out.len=o+n}
+
 // The buffer has len <= cap. Reserve keeps the initialized prefix and gives
 // the buffer room for T.size additional bytes. Publish len after copying.
 pkg append_fixed_le<B,T>(out *B,v T) uses alloc:

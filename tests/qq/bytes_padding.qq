@@ -1,0 +1,15 @@
+import std/bytes
+
+test "binary padding overwrites reused storage and preserves adjacent bytes":
+ dirty byte[155]
+ bytes.fill(dirty[..],0xa5)
+ for n in [0,1,3,6,7,8,31,32,63,64,65,155,156,511,512,513,1024,4097]:
+  w=bytes.writer_with_cap(160)
+  w.str("head\x00")
+  w.bytes(dirty[..])
+  w.buf.truncate(5)
+  w.zeros(n)
+  w.u8(0xf1)
+  s=w.as_str()
+  assert(s.len==n+6&&s[..5]=="head\x00"&&s[n+5]==0xf1)
+  for i in 5..n+5: assert(s[i]==0)

@@ -1,6 +1,7 @@
 /// USTAR field decoding, checksums and padded records.
 
 import std/str
+import std/_core_unsafe
 import std/str_scan: u64_at
 
 pkg cstr_len(f str) uint:
@@ -71,10 +72,7 @@ pkg read(h str) ?(uint,uint,bool):
   (_parse_octal(h[124..136],false) else return none)
  return (mode,size,false)
 
-pkg zeros(b *str.Buf,n uint) uses alloc:
- if n==0: return
- z byte[512];b.reserve(n);rem=n
- while rem>0 {ch=if rem>512: 512 else: rem;b.push(z[..ch] as str);rem-=ch}
+pkg zeros(b *str.Buf,n uint) uses alloc: _core_unsafe.append_zeroes(b,n)
 
 pkg put_oct(h []byte,off,width,val uint) uint:
  if width==0||off>h.len||width>h.len-off: return 0

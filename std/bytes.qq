@@ -123,8 +123,6 @@ push_u64_le(out *str.Buf,v uint) uses alloc:
  t byte[8]=[v as byte,(v>>8) as byte,(v>>16) as byte,(v>>24) as byte,(v>>32) as byte,(v>>40) as byte,(v>>48) as byte,(v>>56) as byte]
  out.push(t)
 
-const _Z64 byte[64] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
-
 /// Borrowed byte reader. Reads advance only on success. Views share the input.
 struct Reader: src const []byte,pos uint
 
@@ -208,11 +206,7 @@ Writer.str(s str) uses alloc: buf.push(s)
 /// Appends a copy of the slice without a length prefix.
 Writer.bytes(s const []byte) uses alloc: buf.push(s)
 /// Appends `n` zero bytes.
-Writer.zeros(n uint) uses alloc:
- if n==0: return
- buf.reserve(n); rem=n
- while rem>=64 { buf.push(_Z64); rem-=64 }
- if rem>0: buf.push(_Z64[..rem])
+Writer.zeros(n uint) uses alloc: _core_unsafe.append_zeroes(&buf,n)
 /// Pads with zeros to a multiple of `a`. Zero and one leave the length unchanged.
 Writer.align(a uint) uses alloc { if a<=1: return; rem=buf.len%a; if rem>0: zeros(a-rem) }
 /// Overwrites four bytes at `off` in little-endian order if they fit, without extending the buffer.
