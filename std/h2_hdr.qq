@@ -93,7 +93,7 @@ pkg valid_req(method,authority,scheme,path,body str,hdr_buf str,hdrs *vec.Vec<hp
  for h in hdrs:
   nm=hdr_buf[h.noff..h.noff+h.nlen]; vl=hdr_buf[h.voff..h.voff+h.vlen]
   if nm.len==0||!valid_h2_val(vl)||is_conn_hdr(nm): return false
-  if nm.len==2&&str.eq_ignore_ascii(nm,"te")&&!str.eq_ignore_ascii(vl,"trailers"): return false
+  if nm.len==2&&str.eq_ignore_ascii(nm,"te")&&!_te_trailers(vl,false): return false
   if nm.len==4&&str.eq_ignore_ascii(nm,"host"):
    bad_host=if is_star: !http_host.valid(vl) else: !http_host.matches_target(vl,authority,false,dp)
    if has_host||bad_host: return false
@@ -156,13 +156,13 @@ pkg finish_hdrs(dt *hpack.DynTable,max_hdr_list uint,hblk str,hdr_es bool,method
  if hdr_es: *got_end=true
  true
 
-// A recipient can see TE field lines combined into a single list.
-_te_trailers(v str) bool:
+// A recipient tolerates empty list elements. A sender must omit them.
+_te_trailers(v str,skip_empty bool) bool:
  if str.eq_ignore_ascii(v,"trailers"): return true
  members=str.split_by(v,','); found=false
  while members.next() as member:
   token=str.trim(member)
-  if token.len==0: continue
+  if skip_empty&&token.len==0: continue
   if !str.eq_ignore_ascii(token,"trailers"): return false
   found=true
  found
@@ -183,7 +183,7 @@ pkg validate_req_headers(pool str,hdrs *vec.Vec<hpack.Hdr>) bool:
    if (pm&bit)!=0: return false
    pm|=bit
   else:
-   if !valid_h2_name(nm)||is_conn_hdr_low(nm)||(nm=="te"&&!_te_trailers(vl)): return false
+   if !valid_h2_name(nm)||is_conn_hdr_low(nm)||(nm=="te"&&!_te_trailers(vl,true)): return false
    if nm=="host":
     if has_host||!http_host.valid(vl): return false
     has_host=true; host_v=vl
