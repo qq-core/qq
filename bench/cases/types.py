@@ -158,6 +158,25 @@ g(x uint=sizeof(f()),y uint=0) uint!bad: x+y
         selfhost_strict=True,
     ),
     Case(
+        "invalid_default_effect_origin", "cap", "check", "err:E108",
+        """extern getchar() int uses io
+extern putchar(c int) int uses io
+select(n int=getchar(), keep bool=true) int: n
+main():
+ _ = select()
+ _ = select(keep=false)
+ _ = select("wrong", keep=true)
+ _ = putchar(65)
+""",
+        allow_extra=("E105", "E116"),
+        must_contain=(":3:14: error[E108]: default parameter value must be a compile-time constant",
+                      ":7:13: error[E116]: argument 1 of 'select' expects 'int', got 'str'",
+                      ":4:1: error[E105]: function 'main' performs undeclared effect(s): mem io",
+                      ":8:6: note: calling extern 'putchar' requires mem"),
+        must_not_contain_re=r"note: calling extern 'getchar'",
+        selfhost_strict=True,
+    ),
+    Case(
         "invalid_default_diagnostic_range", "cap", "check", "err:E116",
         """g<T>(a T=-1,b T=0) T: a
 take(x bool): _=x

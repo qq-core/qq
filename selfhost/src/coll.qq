@@ -395,8 +395,8 @@ materialize_defaults(fc *chk.FnCtx, id uint, ex Expr, fid, ps, n uint, os *uint,
   if !fp.has_def:
    _missing_args(sm, ex, fid, ps, n, o)
    return
-  // A rejected record must not be validated again under the caller's memory policy.
-  if fp.default_error && sm.ctx.exprs[fp.def_e].kind==EK_STRUCT: bad_arg=true
+  // Rejected defaults are reported at the declaration and never belong to the call.
+  if fp.default_error: bad_arg=true
  if bad_arg: return
  if o == 0 && n > 64:
   o = arg_order(sm, n, ex.ival)
