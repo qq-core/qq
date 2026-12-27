@@ -1,0 +1,18 @@
+/// Report the busy flag, WAL frame count and backfill count in PRAGMA order.
+import _checkpoint as ck
+
+main() int uses alloc io:
+ if args_len()!=3: return 2
+ mode=ck.Mode.passive
+ match arg(2):
+  "passive": {}
+  "full": mode=.full
+  "restart": mode=.restart
+  "truncate": mode=.truncate
+  _: return 2
+ result=ck.run(arg(1),mode) !busy {
+  puts("1 -1 -1")
+  return 0
+ } !io: return 5 !corrupt: return 3 !_: return 6
+ puts(f"{result.busy as int} {result.frames} {result.done}")
+ 0

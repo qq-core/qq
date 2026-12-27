@@ -1,0 +1,252 @@
+/// Nonblocking SQLite checkpoints for bounded Linux WAL fixtures.
+/// Files stay on the same local filesystem and retain their inodes throughout.
+import _locks as lock
+import _wal as wal
+import _wal_index as ix
+import std/bytes
+import std/fs
+import std/vec
+
+pkg enum Mode: passive full restart truncate
+pkg struct Progress:
+ busy bool
+ frames,done int
+
+_valid(first str,size,length uint,trailing bool=false)!corrupt|unsupported:
+ wal.page_size(first)?==size&&first[21..24]=="\x40\x20\x20"&&size-first[20]>=480 else corrupt
+ first[18]==2&&first[19]==2 else unsupported
+ count=bytes.read_u32_be(first,28)
+ if count>0&&bytes.read_u32_be(first,24)==bytes.read_u32_be(first,92):
+  used=count*size
+  used==length||trailing&&used<length else corrupt
+ else: length>=size&&length%size==0 else corrupt
+
+_base(db *fs.File,wal_size uint=0) Progress!ix.Err uses io:
+ first byte[100]
+ db.pread_exact(first[..],0) !read: fail io !eof: fail corrupt
+ size=wal.page_size(first)?
+ if wal_size==0&&first[18]==1&&first[19]==1: return Progress{frames=-1 done=-1}
+ wal_size==0||size==wal_size else corrupt
+ // The file can retain a physical tail after the header commits a shrink.
+ // With no committed frames there is nothing to backfill.
+ _valid(first,size,db.size()?,true)?
+ Progress{}
+
+// Read exactly the pinned prefix. A writer may already have spilled uncommitted pages after it.
+_prefix(log *fs.File,n uint) Vec<byte>!ix.Err uses io alloc:
+ n<=1<<30 else toolarge
+ n<=log.size()? else corrupt
+ data=vec.zeros<byte>(n)
+ log.pread_exact(data[..],0) !read: fail io !eof: fail corrupt
+ data
+
+_check(db *fs.File,raw str,h wal.Snapshot,latest const []word)!ix.Err uses io:
+ first byte[100]
+ if latest[0]==0:
+  db.pread_exact(first[..],0) !read: fail io !eof: fail corrupt
+  _valid(first,h.size,latest.len*h.size)?
+ else:
+  pos=56+((latest[0] as uint)-1)*(24+h.size)
+  _valid(raw[pos..pos+100],h.size,latest.len*h.size)?
+
+// Use the last occurrence across the entire committed generation. Earlier
+// versions overwritten after the oldest reader mark must stay in the WAL.
+_copy(db *fs.File,raw str,h wal.Snapshot,latest const []word,done,end uint)!io uses io:
+ for i,id in latest:
+  frame=id as uint
+  if frame<=done||frame>end: continue
+  pos=56+(frame-1)*(h.size+24)
+  db.pwrite_all(raw[pos..pos+h.size],i*h.size) !write: fail io
+
+_finish(db *fs.File,h wal.Snapshot)!io uses io:
+ db.truncate(h.pages*h.size)?
+ db.sync()?
+
+// Neither backfill counter is covered by the index checksums. Before relying
+// on earlier progress, confirm each surviving page that would be skipped.
+_prior(db *fs.File,raw str,info ix.Info,latest const []word)!ix.Err uses io alloc:
+ size=info.h.size
+ bytes.read_u32_be(raw,36+(info.done-1)*(24+size))!=0 else corrupt
+ page=vec.zeros<byte>(size)
+ for i,id in latest:
+  frame=id as uint
+  if frame==0||frame>info.done: continue
+  pos=56+(frame-1)*(size+24)
+  db.pread_exact(page[..],i*size) !read: fail io !eof: fail corrupt
+  page[..] as str==raw[pos..pos+size] else corrupt
+
+// Since the two index copies can both be stale, never retire a generation
+// with later valid commits. An active writer may have unpublished spill pages.
+_published(log,shm *fs.File,h wal.Snapshot,writer bool) Vec<byte>!ix.Err uses io alloc:
+ bound=32+h.frames*(h.size+24)
+ n=log.size()?
+ n>=bound else corrupt
+ if n>bound&&!writer&&shm.lock_range_conflicts(lock.WRITE,1,false)?: n=bound
+ data=_prefix(log,n)?
+ raw=data[..] as str
+ last=wal.scan(raw)?
+ if !writer&&last.frames>h.frames:
+  // The writer may have advanced after we pinned the index.
+  writing=shm.lock_range_conflicts(lock.WRITE,1,false)?
+  live=ix.read(shm)?
+  if writing||ix.same(h,live.h)&&live.h.frames>h.frames: last=wal.scan(raw,h.frames)?
+ ix.matches(h,last) else corrupt
+ data
+
+// A crash can leave the old WAL after publication of the empty index.
+// Its surviving commits must already be in the database before truncation.
+_empty(db,log *fs.File)!ix.Err uses io alloc:
+ base=_base(db)?
+ base.frames==0 else unsupported
+ n=log.size()?
+ if n<=32: return
+ data=_prefix(log,n)?
+ raw=data[..] as str
+ h=wal.scan(raw)?
+ if h.frames==0: return
+ db.size()?==h.pages*h.size else corrupt
+ latest=h.latest(db.size()?,raw)?
+ _check(db,raw,h,latest[..])?
+ _prior(db,raw,ix.Info{h done=h.frames},latest[..])?
+ db.sync()?
+
+_apply(db,log,shm *fs.File,info ix.Info,end uint,writer bool)!ix.Err uses io alloc:
+ h=info.h
+ data=_published(log,shm,h,writer)?
+ raw=data[..] as str
+ bytes.read_u32_be(raw,36+(end-1)*(24+h.size))!=0 else corrupt
+ latest=h.latest(db.size()?,raw)?
+ _check(db,raw,h,latest[..])?
+ if info.done>0: _prior(db,raw,info,latest[..])?
+ if end==info.done:
+  db.size()?==h.pages*h.size else corrupt
+  if writer: db.sync()?
+  return
+ ix.put(shm,ix.ATTEMPT,end)?
+ log.sync()?
+ _copy(db,raw,h,latest[..],info.done,end)?
+ if end==h.frames:
+  live=ix.read(shm)?
+  ix.same(h,live.h)&&live.h.frames>=end else busy
+  if live.h.frames==end: _finish(db,h)?
+ ix.put(shm,ix.DONE,end)?
+
+_backfill(db,log,shm *fs.File,info ix.Info,writer bool) uint!ix.Err uses io alloc:
+ h=info.h
+ if h.frames==0: return 0
+ if h.frames==info.done:
+  // A writer may reuse completed frames. Pin them while checking the counters.
+  if !writer:
+   lock.take(shm,lock.READER+1,1,false)?
+   live=ix.read(shm)?
+   ix.matches(h,live.h)&&live.done==info.done else busy
+  _apply(db,log,shm,info,info.done,writer)?
+  if !writer: lock.release(shm,lock.READER+1,1)?
+  return info.done
+ end=ix.safe(shm,h.frames)?
+ if end<=info.done: return info.done
+ // Slot zero readers use only the database file. A writer can restart
+ // the WAL before this lock is acquired, so recheck the generation.
+ lock.take(shm,lock.READER,1,true) !busy: return info.done !io: fail io
+ current=ix.read(shm)?
+ ix.same(h,current.h)&&current.h.frames>=h.frames&&current.done==info.done else busy
+ _apply(db,log,shm,info,end,writer)?
+ lock.release(shm,lock.READER,1)?
+ end
+
+_truncate(log,shm *fs.File)!ix.Err uses io:
+ ix.reset(shm)?
+ log.truncate(0)?
+ log.sync()?
+
+// A previous TRUNCATE may have stopped between publishing the two copies.
+// Only finish it if no reader, writer or recovery can use the index, and
+// the database already contains every surviving committed page.
+_resume(db,log,shm *fs.File,allowed bool) Progress!ix.Err uses io alloc:
+ allowed else busy
+ lock.take(shm,lock.RECOVER,6,true)?
+ ix.interrupted(shm)? else busy
+ _empty(db,log)?
+ _truncate(log,shm)?
+ Progress{}
+
+_live(db,log,shm *fs.File,mode Mode) Progress!ix.Err uses io alloc:
+ blocked=false
+ if mode!=.passive:
+  // A busy writer still permits passive progress over the published prefix.
+  lock.take(shm,lock.WRITE,1,true) !busy: blocked=true !io: fail io
+ info=ix.read(shm) catch {busy: return _resume(db,log,shm,mode==.truncate&&!blocked)?}?
+ done=_backfill(db,log,shm,info,mode!=.passive&&!blocked)?
+ out=Progress{frames=info.h.frames as int done=done as int}
+ if blocked||done<info.h.frames: out.busy=mode!=.passive
+ elif mode==.restart||mode==.truncate:
+  lock.take(shm,lock.READER+1,4,true) !busy {
+   out.busy=true
+   return out
+  } !io: fail io
+  if mode==.truncate:
+   if info.h.frames==0: _empty(db,log)?
+   _truncate(log,shm)?
+   return Progress{}
+ out
+
+// The first opener must ignore an abandoned index. With the database
+// exclusive, replay the last complete transaction without trusting shm.
+_offline(db,log *fs.File,mode Mode) Progress!ix.Err uses io alloc:
+ lock.exclusive(db)?
+ n=log.size()?
+ if n==0: return _base(db)?
+ data=_prefix(log,n)?
+ raw=data[..] as str
+ h=wal.scan(raw)?
+ if h.frames==0: _=_base(db,h.size)?
+ else:
+  latest=h.latest(db.size()?,raw)?
+  _check(db,raw,h,latest[..])?
+  log.sync()?
+  _copy(db,raw,h,latest[..],0,h.frames)?
+  _finish(db,h)?
+ if mode==.truncate:
+  log.truncate(0)?
+  log.sync()?
+  return Progress{}
+ Progress{frames=h.frames as int done=h.frames as int}
+
+_open(path str) fs.File!ix.Err uses io:
+ fs.is_file(path) else unsupported
+ f=fs.open_rw(path) !open: fail io
+ f.link_count()?==1 else unsupported
+ f
+
+// Never join an exclusive initializer. After acquiring shared, try to
+// upgrade again in case the last SQLite peer closed in the meantime.
+_peers(shm *fs.File) bool!ix.Err uses io:
+ lock.take(shm,lock.DMS,1,true) !busy {
+  if shm.lock_range_conflicts(lock.DMS,1,false)?: fail busy
+  lock.take(shm,lock.DMS,1,false)?
+  lock.take(shm,lock.DMS,1,true) !busy: return true !io: fail io
+ } !io: fail io
+ false
+
+_index(db,log *fs.File,path str,mode Mode) Progress!ix.Err uses io alloc:
+ if fs.path_kind(path)==fs.PK_MISSING: return _offline(db,log,mode)?
+ shm=_open(path)?
+ // Serialize joining checkpointers before they can see one another as live peers.
+ lock.take(&shm,lock.CHECKPOINT,1,true)?
+ if !_peers(&shm)?: return _offline(db,log,mode)?
+ result=_live(db,log,&shm,mode)?
+ shm.close_checked() !write: fail io
+ result
+
+pkg run(path str,mode Mode) Progress!ix.Err uses io alloc:
+ db=_open(path)?
+ lock.shared(&db)?
+ fs.path_kind(f"{path}-journal")==fs.PK_MISSING else unsupported
+ wal_path=f"{path}-wal"
+ if fs.path_kind(wal_path)==fs.PK_MISSING: return _base(&db)?
+ log=_open(wal_path)?
+ idx=f"{path}-shm"
+ result=_index(&db,&log,idx.as_str(),mode)?
+ log.close_checked() !write: fail io
+ db.close_checked() !write: fail io
+ result

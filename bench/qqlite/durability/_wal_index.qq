@@ -1,0 +1,134 @@
+/// SQLite's little-endian WAL index on Linux. Only the two header copies
+/// and the checkpoint counters are needed when walking the WAL directly.
+import _locks as lock
+import _wal as wal
+import std/bytes
+import std/fs
+import std/rand
+
+type Err=io|busy|corrupt|toolarge|unsupported
+const _UNUSED=0xffff_ffff
+const _MARK=100
+pkg const DONE=96
+pkg const ATTEMPT=128
+
+pkg struct Info:
+ h wal.Snapshot
+ done uint
+
+_intact(header str) bool:
+ a,b=wal.checksum(header[..40])
+ bytes.read_u32_le(header,40)==a&&bytes.read_u32_le(header,44)==b
+
+// A reset changes only the frame count, salts and checksums in the two headers.
+// Require a valid copy and identical immutable fields. A normal commit or a
+// damaged pair of headers needs a full index rebuild by SQLite.
+pkg interrupted(f *fs.File) bool!io uses io:
+ buf byte[96]
+ f.pread_exact(buf[..],0) !_: fail io
+ a=buf[..48] as str
+ b=buf[48..] as str
+ if a==b||a[..16]!=b[..16]||a[20..32]!=b[20..32]: return false
+ if bytes.read_u32_le(a,0)!=3007000||a[12]!=1||a[13]>1: return false
+ bytes.read_u32_le(b,16)==0&&(_intact(a)||_intact(b))
+
+_decode(raw str) Info!Err:
+ raw.len>=136 else corrupt
+ raw[..48]==raw[48..96] else busy
+ // The first opener may still be reconstructing an empty index.
+ raw[12]!=0 else busy
+ _intact(raw) else corrupt
+ bytes.read_u32_le(raw,0)==3007000 else unsupported
+ raw[12]==1&&raw[13]<=1 else corrupt
+ size=bytes.read_u16_le(raw,14)
+ if size==1: size=65536
+ frames=bytes.read_u32_le(raw,16)
+ pages=bytes.read_u32_le(raw,20)
+ if frames>0:
+  512<=size<=65536&&(size&(size-1))==0&&pages>0 else corrupt
+  frames<=((1<<30)-32)/(size+24) else toolarge
+ done=bytes.read_u32_le(raw,DONE)
+ tried=bytes.read_u32_le(raw,ATTEMPT)
+ // On restart SQLite publishes mxFrame=0 before clearing the old nBackfill.
+ if frames==0&&(done!=0||tried!=0): fail busy
+ done<=tried<=frames&&bytes.read_u32_le(raw,_MARK)==0 else corrupt
+ h=wal.Snapshot{=size =frames =pages big=raw[13]!=0
+  s1=bytes.read_u32_le(raw,24) s2=bytes.read_u32_le(raw,28)
+  salt1=bytes.read_u32_be(raw,32) salt2=bytes.read_u32_be(raw,36)}
+ Info{h done}
+
+pkg read(f *fs.File) Info!Err uses io:
+ raw byte[136]
+ f.pread_exact(raw[..],0) !read: fail io !eof: fail busy
+ _decode(raw)?
+
+pkg same(a,b wal.Snapshot) bool:
+ a.size==b.size&&a.salt1==b.salt1&&a.salt2==b.salt2&&a.big==b.big
+
+pkg matches(a,b wal.Snapshot) bool:
+ same(a,b)&&a.frames==b.frames&&a.pages==b.pages&&a.s1==b.s1&&a.s2==b.s2
+
+pkg put(f *fs.File,off,value uint)!io uses io:
+ data byte[4]
+ bytes.write_u32_le(data[..],0,value)
+ f.pwrite_all(data,off) !write: fail io
+
+// Reclaim unused reader marks. A pinned reader bounds progress, even if
+// a later version of the same page already exists in the log.
+pkg safe(f *fs.File,frames uint) uint!io uses io:
+ end=frames
+ for i in 1..5:
+  raw byte[4]
+  off=_MARK+4*i
+  f.pread_exact(raw[..],off) !_: fail io
+  mark=bytes.read_u32_le(raw[..],0)
+  if mark>=end: continue
+  lock.take(f,lock.READER+i,1,true) !busy {
+   end=mark
+   continue
+  } !io: fail io
+  put(f,off,if i==1: end else: _UNUSED)?
+  lock.release(f,lock.READER+i,1)?
+ end
+
+// The writer and reader slots 1 through 4 are exclusive here. Keep the
+// copies unequal until the new generation and all its counters agree.
+pkg reset(f *fs.File)!io uses io:
+ raw byte[48]
+ f.pread_exact(raw[..],0) !_: fail io
+ bytes.write_u32_le(raw[..],16,0)
+ bytes.write_u32_be(raw[..],32,(bytes.read_u32_be(raw[..],32)+1)&_UNUSED)
+ rand.fill_random(raw[36..40]) !rand: fail io
+ a,b=wal.checksum(raw[..40])
+ bytes.write_u32_le(raw[..],40,a)
+ bytes.write_u32_le(raw[..],44,b)
+ f.pwrite_all(raw,48) !write: fail io
+ put(f,DONE,0)?
+ put(f,ATTEMPT,0)?
+ put(f,_MARK+4,0)?
+ for i in 2..5: put(f,_MARK+4*i,_UNUSED)?
+ f.pwrite_all(raw,0) !write: fail io
+
+// Captured from a SQLite 3.55.0 WAL with one committed frame and 64 KiB pages.
+// The salts retain disk byte order, but the frame checksum is native.
+test "WAL index distinguishes torn publication from two equally damaged copies":
+ first="\x18\xe2\x2d\x00\x00\x00\x00\x00\x03\x00\x00\x00\x01\x00\x01\x00"
+ middle="\x01\x00\x00\x00\x02\x00\x00\x00\x93\xfd\x5f\xb9\x34\x37\x3a\x49"
+ last="\x82\x99\x8d\x03\x0d\x68\x55\x42\x46\xd3\xa7\xc5\x36\xfc\x5f\x0e"
+ raw byte[136]
+ for i in [0,48]:
+  _=bytes.copy_slice(raw[i..],first)
+  _=bytes.copy_slice(raw[i+16..],middle)
+  _=bytes.copy_slice(raw[i+32..],last)
+ bytes.write_u32_le(raw[..],ATTEMPT,1)
+ info=_decode(raw)?
+ h=info.h
+ assert(h.size==65536&&h.frames==1&&h.pages==2&&info.done==0)
+ assert(h.salt1==0x82998d03&&h.salt2==0x0d685542&&h.s1==0xb95ffd93&&h.s2==0x493a3734)
+ raw[16]^=1
+ torn=false
+ _=_decode(raw) catch {busy: torn=true}?
+ assert(torn)
+ raw[64]^=1
+ _=_decode(raw) catch {corrupt: return}?
+ assert(false)
