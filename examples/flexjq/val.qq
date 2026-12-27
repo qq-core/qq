@@ -36,19 +36,29 @@ struct Store: vals vec.Vec<Val>,kids vec.Vec<uint>,pairs vec.Vec<Pair>,text str.
 store_new() Store uses alloc:
  Store{vals=vec.with_cap<Val>(64) kids=vec.with_cap<uint>(64) pairs=vec.with_cap<Pair>(32) text=str.buf_with_cap(256)}
 
-Store.clear() { vals.clear(); kids.clear(); pairs.clear(); text.clear() }
-Store.add_null() uint uses alloc { id=vals.len; vals.push(Val{kind=V_NULL}); id }
-Store.add_bool(b bool) uint uses alloc { id=vals.len; vals.push(Val{kind=V_BOOL bval=b}); id }
-Store.add_num(n f64) uint uses alloc { id=vals.len; vals.push(Val{kind=V_NUM fval=n}); id }
-Store.add_str(s str) uint uses alloc { off=text.len; text.push(s); id=vals.len; vals.push(Val{kind=V_STR a=off b=s.len}); id }
+Store.clear() {vals.clear();kids.clear();pairs.clear();text.clear()}
+Store.add_null() uint uses alloc {id=vals.len;vals.push(Val{kind=V_NULL});id}
+Store.add_bool(b bool) uint uses alloc {id=vals.len;vals.push(Val{kind=V_BOOL bval=b});id}
+Store.add_num(n f64) uint uses alloc {id=vals.len;vals.push(Val{kind=V_NUM fval=n});id}
+Store.add_str(s str) uint uses alloc {off=text.len;text.push(s);id=vals.len;vals.push(Val{kind=V_STR a=off b=s.len});id}
 // The arena keeps text offsets valid when its backing buffer grows.
 pkg Store.add_str_slice(v Val,start,end uint) uint req v.kind==V_STR&&start<=end&&end<=v.b:
  id=vals.len
  vals.push(Val{kind=V_STR a=v.a+start b=end-start})
  id
-Store.add_arr(elems const []uint) uint uses alloc { start=kids.len; for x in elems { kids.push(x) }; id=vals.len; vals.push(Val{kind=V_ARR a=start b=elems.len}); id }
-Store.add_obj(entries const []Pair) uint uses alloc { start=pairs.len; for p in entries { pairs.push(p) }; id=vals.len; vals.push(Val{kind=V_OBJ a=start b=entries.len}); id }
-Store.intern_key(s str) (uint,uint) uses alloc { off=text.len; text.push(s); (off,s.len) }
+Store.add_arr(elems const []uint) uint uses alloc:
+ start=kids.len
+ for x in elems: kids.push(x)
+ id=vals.len
+ vals.push(Val{kind=V_ARR a=start b=elems.len})
+ id
+Store.add_obj(entries const []Pair) uint uses alloc:
+ start=pairs.len
+ for p in entries: pairs.push(p)
+ id=vals.len
+ vals.push(Val{kind=V_OBJ a=start b=entries.len})
+ id
+Store.intern_key(s str) (uint,uint) uses alloc {off=text.len;text.push(s);(off,s.len)}
 
 str_of(st const *Store,id uint) str:
  v=st.vals[id]
@@ -105,7 +115,7 @@ eq(st const *Store,a,b uint) bool:
    for i..va.b:
     pa=st.pairs[va.a+i]
     k=pair_key(st,pa)
-    av=obj_get(st,a,k) ?? pa.val
+    av=obj_get(st,a,k) ??pa.val
     if bv=obj_get(st,b,k):
      if !eq(st,av,bv): return false
     else: return false
@@ -120,34 +130,34 @@ _next_min_key(st const *Store,v Val,has_prev bool,prev str) ?str:
  best=""
  for i..v.b:
   k=pair_key(st,st.pairs[v.a+i])
-  if has_prev&&str.cmp(k,prev) <= 0: continue
-  if !found||str.cmp(k,best) < 0 { best=k; found=true }
+  if has_prev&&str.cmp(k,prev) <=0: continue
+  if !found||str.cmp(k,best) < 0 {best=k;found=true}
  if found: best else: none
 
 _cmp_objs(st const *Store,a,b uint) int:
- va=st.vals[a]; vb=st.vals[b]
- has_prev=false; prev=""
+ va=st.vals[a];vb=st.vals[b]
+ has_prev=false;prev=""
  while true:
   ka=_next_min_key(st,va,has_prev,prev)
   kb=_next_min_key(st,vb,has_prev,prev)
   if ka==none&&kb==none: break
   if ka==none: return -1
   if kb==none: return 1
-  sa=ka ?? ""; sb=kb ?? ""
+  sa=ka ??"";sb=kb ??""
   c=str.cmp(sa,sb)
   if c!=0: return c
-  has_prev=true; prev=sa
- has_prev=false; prev=""
+  has_prev=true;prev=sa
+ has_prev=false;prev=""
  while _next_min_key(st,va,has_prev,prev) as k:
-  c=cmp(st,obj_get(st,a,k) ?? 0,obj_get(st,b,k) ?? 0)
+  c=cmp(st,obj_get(st,a,k) ??0,obj_get(st,b,k) ??0)
   if c!=0: return c
-  has_prev=true; prev=k
+  has_prev=true;prev=k
  0
 
 /// Total jq ordering: null < false < true < number < string < array < object.
 cmp(st const *Store,a,b uint) int:
  if a==b: return 0
- va=st.vals[a]; vb=st.vals[b]
+ va=st.vals[a];vb=st.vals[b]
  if va.kind!=vb.kind: return (va.kind as int) - (vb.kind as int)
  match va.kind:
   0: 0
@@ -177,18 +187,18 @@ make_sort_item(st const *Store,key,item uint) SortItem:
 
 /// Sorts items via `Vec.sort_by_key` fast paths for numbers and short inline strings.
 sort_items(st const *Store,items *vec.Vec<SortItem>):
- if items.len <= 1: return
- all_num=true; all_short_str=true
+ if items.len <=1: return
+ all_num=true;all_short_str=true
  for i..items.len:
   if items[i].rank!=V_NUM: all_num=false
   if items[i].rank!=V_STR||items[i].slen > SORT_HALF * 2: all_short_str=false
- if all_num { items.sort_by_key(|p| p.num); return }
- if all_short_str { items.sort_by_key(|p| p.prefix[..p.slen] as str); return }
- items.sort_by(|a,b| cmp(st,a.key,b.key))
+ if all_num {items.sort_by_key(|p|p.num);return}
+ if all_short_str {items.sort_by_key(|p|p.prefix[..p.slen] as str);return}
+ items.sort_by(|a,b|cmp(st,a.key,b.key))
 
 /// jq `contains(b)` semantics.
 contains_val(st const *Store,a,b uint) bool:
- va=st.vals[a]; vb=st.vals[b]
+ va=st.vals[a];vb=st.vals[b]
  if va.kind!=vb.kind: return false
  match va.kind:
   0: true
@@ -197,9 +207,9 @@ contains_val(st const *Store,a,b uint) bool:
   3: str.contains(str_of(st,a),str_of(st,b))
   4:
    for i..vb.b:
-    want=st.kids[vb.a+i]; found=false
+    want=st.kids[vb.a+i];found=false
     for j..va.b:
-     if contains_val(st,st.kids[va.a+j],want) { found=true; break }
+     if contains_val(st,st.kids[va.a+j],want) {found=true;break}
     if !found: return false
    true
   5:
@@ -211,7 +221,7 @@ contains_val(st const *Store,a,b uint) bool:
    true
   _: false
 
-// ── RFC 8259 Parser into Store ───────────────────────────────────────────────
+// RFC 8259 Parser into Store
 
 struct _Cur: src str,pos uint
 
@@ -232,7 +242,7 @@ _Cur.read_str(out *str.Buf) bool uses alloc:
 _Cur.parse_val(st *Store,depth uint) uint!bad_json uses alloc:
  if depth > MAX_DEPTH: fail bad_json
  skip_ws()
- if pos >= src.len: fail bad_json
+ if pos>=src.len: fail bad_json
  ch=src[pos]
  if ch=='n':
   if !take_lit("null"): fail bad_json
@@ -248,38 +258,38 @@ _Cur.parse_val(st *Store,depth uint) uint!bad_json uses alloc:
   if !read_str(&tmp): fail bad_json
   return st.add_str(tmp)
  if ch=='[':
-  pos++; skip_ws()
+  pos++;skip_ws()
   elems=vec.new<uint>()
-  if pos < src.len&&src[pos]==']' { pos++; return st.add_arr(elems) }
+  if pos < src.len&&src[pos]==']' {pos++;return st.add_arr(elems)}
   while true:
    elems.push(parse_val(st,depth+1)?)
    skip_ws()
-   if pos >= src.len: fail bad_json
-   if src[pos]==',' { pos++; continue }
-   if src[pos]==']' { pos++; break }
+   if pos>=src.len: fail bad_json
+   if src[pos]==',' {pos++;continue}
+   if src[pos]==']' {pos++;break}
    fail bad_json
   return st.add_arr(elems)
  if ch=='{':
-  pos++; skip_ws()
+  pos++;skip_ws()
   entries=vec.new<Pair>()
-  if pos < src.len&&src[pos]=='}' { pos++; return st.add_obj(entries) }
+  if pos < src.len&&src[pos]=='}' {pos++;return st.add_obj(entries)}
   kbuf=str.buf_new()
   while true:
-   skip_ws(); kbuf.clear()
+   skip_ws();kbuf.clear()
    if !read_str(&kbuf): fail bad_json
    ko,kl=st.intern_key(kbuf)
    skip_ws()
-   if pos >= src.len||src[pos]!=':': fail bad_json
+   if pos>=src.len||src[pos]!=':': fail bad_json
    pos++
    vid=parse_val(st,depth+1)?
    replaced=false
    for ei..entries.len:
-    if pair_key(st,entries[ei])==kbuf { entries[ei].val=vid; replaced=true; break }
+    if pair_key(st,entries[ei])==kbuf {entries[ei].val=vid;replaced=true;break}
    if !replaced: entries.push(Pair{k_off=ko k_len=kl val=vid})
    skip_ws()
-   if pos >= src.len: fail bad_json
-   if src[pos]==',' { pos++; continue }
-   if src[pos]=='}' { pos++; break }
+   if pos>=src.len: fail bad_json
+   if src[pos]==',' {pos++;continue}
+   if src[pos]=='}' {pos++;break}
    fail bad_json
   return st.add_obj(entries)
  n=json_ext.read_f64(src,&pos) else bad_json
@@ -299,17 +309,17 @@ parse_stream(st *Store,src str) vec.Vec<uint>!bad_json uses alloc:
  out=vec.new<uint>()
  while true:
   c.skip_ws()
-  if c.pos >= src.len: break
+  if c.pos>=src.len: break
   out.push(c.parse_val(st,0)?)
  out
 
-// ── Serialization ────────────────────────────────────────────────────────────
+// Serialization
 
 _push_num(out *str.Buf,n f64) uses alloc:
- if !math.is_finite(n) { out.push("null"); return }
- if n==0.0 { out.push_byte('0'); return }
+ if !math.is_finite(n) {out.push("null");return}
+ if n==0.0 {out.push_byte('0');return}
  tr=math.trunc(n)
- if tr==n&&n >= -9007199254740992.0&&n <= 9007199254740992.0: out.push_i64(tr as int)
+ if tr==n&&n>=-9007199254740992.0&&n <=9007199254740992.0: out.push_i64(tr as int)
  else: _=json_ext.write_f64(out,n)
 
 stringify_into(st const *Store,id uint,out *str.Buf) uses alloc:
@@ -344,7 +354,7 @@ _pretty_rec(st const *Store,id,depth,indent uint,out *str.Buf) uses alloc:
  v=st.vals[id]
  match v.kind:
   4:
-   if v.b==0 { out.push("[]"); return }
+   if v.b==0 {out.push("[]");return}
    out.push_byte('[')
    for i..v.b:
     if i > 0: out.push_byte(',')
@@ -353,7 +363,7 @@ _pretty_rec(st const *Store,id,depth,indent uint,out *str.Buf) uses alloc:
    _push_indent(out,depth,indent)
    out.push_byte(']')
   5:
-   if v.b==0 { out.push("{}"); return }
+   if v.b==0 {out.push("{}");return}
    out.push_byte('{')
    for i..v.b:
     if i > 0: out.push_byte(',')
@@ -372,27 +382,27 @@ pretty_into(st const *Store,id,indent uint,out *str.Buf) uses alloc: _pretty_rec
 to_display(st const *Store,id uint,out *str.Buf) uses alloc:
  if st.vals[id].kind==V_STR: out.push(str_of(st,id)) else: stringify_into(st,id,out)
 
-// ── std/template Bridge ──────────────────────────────────────────────────────
+// std/template Bridge
 
 _set_field_in_ctx(st const *Store,ctx *tmpl.Ctx,key str,vid uint) uses alloc:
  v=st.vals[vid]
  match v.kind:
   0: ctx.set(key,"")
   1: ctx.set_bool(key,v.bval)
-  2: { tmp=str.buf_new(); _push_num(&tmp,v.fval); ctx.set(key,tmp) }
+  2: {tmp=str.buf_new();_push_num(&tmp,v.fval);ctx.set(key,tmp)}
   3: ctx.set(key,str_of(st,vid))
   4:
    for i..v.b:
-    eid=st.kids[v.a+i]; ev=st.vals[eid]
+    eid=st.kids[v.a+i];ev=st.vals[eid]
     if ev.kind==V_OBJ:
      rid=ctx.push_row(key)
      for j..ev.b:
-      ep=st.pairs[ev.a+j]; eb=str.buf_new()
+      ep=st.pairs[ev.a+j];eb=str.buf_new()
       to_display(st,ep.val,&eb)
       ctx.row_set(rid,pair_key(st,ep),eb)
     else:
-     eb=str.buf_new(); to_display(st,eid,&eb); ctx.push_list(key,eb)
-  5: { tmp=str.buf_new(); stringify_into(st,vid,&tmp); ctx.set(key,tmp) }
+     eb=str.buf_new();to_display(st,eid,&eb);ctx.push_list(key,eb)
+  5: {tmp=str.buf_new();stringify_into(st,vid,&tmp);ctx.set(key,tmp)}
   _: return
 
 /// Convert a JSON value into a `std/template.Ctx` for `--template` / `--html-template`.
@@ -417,8 +427,8 @@ test "val arena parse, structural Shape ==, pure cmp, inline sort_by_key, and te
  assert(obj_get(&st,r1,"b")!=none&&obj_get(&st,r1,"missing")==none)
  items=vec.new<SortItem>()
  // A trailing NUL is data. It must sort after the shorter string.
- k1=st.add_str("alpha\x00"); k2=st.add_str("alpha"); k3=st.add_str("mid")
- v1=st.add_num(3.0); v2=st.add_num(1.0); v3=st.add_num(2.0)
+ k1=st.add_str("alpha\x00");k2=st.add_str("alpha");k3=st.add_str("mid")
+ v1=st.add_num(3.0);v2=st.add_num(1.0);v3=st.add_num(2.0)
  items.push(make_sort_item(&st,k1,v1))
  items.push(make_sort_item(&st,k2,v2))
  items.push(make_sort_item(&st,k3,v3))

@@ -77,9 +77,9 @@ struct Tok: kind byte,op byte,start,end uint,span Span
 struct Node: kind byte,op byte,opt bool,fval f64,a,b,c uint,sidx,ridx uint
 struct Program: nodes vec.Vec<Node>,kids vec.Vec<uint>,strs vec.Vec<str.Buf>,regexes vec.Vec<regex.Regex>,root uint
 
-Program.add_node(n Node) uint uses alloc { id=nodes.len; nodes.push(n); id }
-Program.add_str(s str) uint uses alloc { id=strs.len; strs.push(str.buf_from(s)); id }
-Program.add_str_buf(b str.Buf) uint uses alloc { id=strs.len; strs.push(b); id }
+Program.add_node(n Node) uint uses alloc {id=nodes.len;nodes.push(n);id}
+Program.add_str(s str) uint uses alloc {id=strs.len;strs.push(str.buf_from(s));id}
+Program.add_str_buf(b str.Buf) uint uses alloc {id=strs.len;strs.push(b);id}
 
 struct _Lexer: src str,pos,line,col uint
 
@@ -87,7 +87,7 @@ _is_id_start(c byte) bool: str.is_alpha(c)||c=='_'
 _is_id_cont(c byte) bool: str.is_alnum(c)||c=='_'
 
 _Lexer.peek() byte:
- if pos >= src.len: 0 else: src[pos]
+ if pos>=src.len: 0 else: src[pos]
 
 _Lexer.adv() byte:
  c=src[pos]
@@ -106,7 +106,7 @@ _Lexer.skip_ws():
 _Lexer.next_tok() Tok!bad_query:
  skip_ws()
  sp=Span{line=line col=col}
- if pos >= src.len: return Tok{kind=TK_EOF start=pos end=pos span=sp}
+ if pos>=src.len: return Tok{kind=TK_EOF start=pos end=pos span=sp}
  st=pos
  c=adv()
  if c=='.': return Tok{kind=TK_DOT start=st end=pos span=sp}
@@ -144,7 +144,7 @@ _Lexer.next_tok() Tok!bad_query:
   while pos < src.len:
    ch=adv()
    if ch=='\\':
-    if pos >= src.len: fail bad_query
+    if pos>=src.len: fail bad_query
     _=adv()
    elif ch=='"': return Tok{kind=TK_STR start=st end=pos span=sp}
   fail bad_query
@@ -156,7 +156,7 @@ _Lexer.next_tok() Tok!bad_query:
   if pos < src.len&&(src[pos]=='e'||src[pos]=='E'):
    _=adv()
    if pos < src.len&&(src[pos]=='+'||src[pos]=='-'): _=adv()
-   if pos >= src.len||!str.is_digit(src[pos]): fail bad_query
+   if pos>=src.len||!str.is_digit(src[pos]): fail bad_query
    while pos < src.len&&str.is_digit(src[pos]): _=adv()
   return Tok{kind=TK_NUM start=st end=pos span=sp}
  if _is_id_start(c):
@@ -183,7 +183,7 @@ _Parser.cur() Tok: toks[idx]
 _Parser.tok_str(t Tok) str: src[t.start..t.end]
 
 _Parser.fail_at(sp Span,msg str) !bad_query:
- diag.span=sp; diag.msg=msg
+ diag.span=sp;diag.msg=msg
  fail bad_query
 
 _Parser.is_kw(kw str) bool:
@@ -409,11 +409,11 @@ _Parser.parse_primary(prog *Program) uint!bad_query uses alloc:
   start=prog.kids.len
   for a in args: prog.kids.push(a)
   ridx=NONE_NODE
-  if is_re&&args.len >= 1:
+  if is_re&&args.len>=1:
    pat_node=prog.nodes[args[0]]
    if pat_node.kind==NK_STR:
     pat str=prog.strs[pat_node.sidx]
-    re=regex.compile(pat) !badregex {diag.span=t.span; diag.msg="invalid regex pattern";fail bad_query}
+    re=regex.compile(pat) !badregex {diag.span=t.span;diag.msg="invalid regex pattern";fail bad_query}
     ridx=prog.regexes.len
     prog.regexes.push(re)
   return prog.add_node(Node{kind=NK_CALL a=start b=args.len sidx=si ridx=ridx})
@@ -431,7 +431,13 @@ compile(src str,diag_out *ParseDiag) Program!bad_query uses alloc:
    fail bad_query
   toks.push(t)
   if t.kind==TK_EOF: break
- prog=Program{nodes=vec.with_cap<Node>(32) kids=vec.new<uint>() strs=vec.new<str.Buf>() regexes=vec.new<regex.Regex>() root=NONE_NODE}
+ prog=Program{
+  nodes=vec.with_cap<Node>(32)
+  kids=vec.new<uint>()
+  strs=vec.new<str.Buf>()
+  regexes=vec.new<regex.Regex>()
+  root=NONE_NODE
+ }
  p=_Parser{src=src toks=toks idx=0 diag=diag_out}
  root=p.parse_pipe(&prog) !bad_query: fail bad_query
  if p.cur().kind!=TK_EOF:

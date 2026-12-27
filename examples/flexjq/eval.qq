@@ -59,7 +59,9 @@ _build_sort_items(st *val.Store,prog const *expr.Program,cur,key_expr uint) vec.
  val.sort_items(st,&si)
  si
 
-_eval_regex_call(st *val.Store,prog const *expr.Program,n expr.Node,name str,cur uint,out *vec.Vec<uint>) !eval_err uses alloc:
+_eval_regex_call(
+ st *val.Store,prog const *expr.Program,n expr.Node,name str,cur uint,out *vec.Vec<uint>
+) !eval_err uses alloc:
  if (name=="test"||name=="match")&&n.b!=1: fail eval_err
  if (name=="sub"||name=="gsub")&&n.b!=2: fail eval_err
  rep_buf=str.buf_new()
@@ -164,7 +166,10 @@ _eval_call(st *val.Store,prog const *expr.Program,n expr.Node,cur uint,out *vec.
   return
  fail eval_err
 
-_eval_obj_rec(st *val.Store,prog const *expr.Program,start,count,idx,cur uint,acc *vec.Vec<val.Pair>,out *vec.Vec<uint>) !eval_err uses alloc:
+_eval_obj_rec(
+ st *val.Store,prog const *expr.Program,start,count,idx,cur uint,
+ acc *vec.Vec<val.Pair>,out *vec.Vec<uint>
+) !eval_err uses alloc:
  if idx>=count:
   out.push(st.add_obj(acc))
   return
@@ -223,7 +228,7 @@ eval_into(st *val.Store,prog const *expr.Program,id,cur uint,out *vec.Vec<uint>)
    lo=_slice_bound(st,prog,n.a,cur)?
    hi=_slice_bound(st,prog,n.b,cur)?
    if v.kind==val.V_ARR:
-    first=_clamp_idx(lo ?? 0,v.b)
+    first=_clamp_idx(lo ??0,v.b)
     end=if hi as stop: _clamp_idx(stop,v.b) else: v.b
     if end<first: end=first
     elems=vec.with_cap<uint>(end-first)
@@ -231,7 +236,7 @@ eval_into(st *val.Store,prog const *expr.Program,id,cur uint,out *vec.Vec<uint>)
     out.push(st.add_arr(elems))
    else:
     text=val.str_of(st,cur)
-    first=_str_idx(text,lo ?? 0)?
+    first=_str_idx(text,lo ??0)?
     end=if hi as stop: _str_idx(text,stop)? else: text.len
     if end<first: end=first
     out.push(st.add_str_slice(v,first,end))
@@ -306,7 +311,14 @@ eval(st *val.Store,prog const *expr.Program,input uint) vec.Vec<uint>!eval_err u
 
 test "eval pipelines, sort_by, group_by, regex, sha256, and operators":
  st=val.store_new()
- doc=val.parse_json(&st,"{\"items\":[{\"name\":\"beta\",\"ms\":10,\"ok\":true},{\"name\":\"alpha\",\"ms\":12,\"ok\":true},{\"name\":\"gamma\",\"ms\":5,\"ok\":false}]}")?
+ fixture=str.join([
+  "{\"items\":[",
+  "{\"name\": \"beta\",\"ms\": 10,\"ok\": true},",
+  "{\"name\": \"alpha\",\"ms\": 12,\"ok\": true},",
+  "{\"name\": \"gamma\",\"ms\": 5,\"ok\": false}",
+  "]}"
+ ],"")
+ doc=val.parse_json(&st,fixture)?
  d=expr.ParseDiag{span=expr.Span{line=0 col=0} msg=""}
  p1=expr.compile("[.items[] | select(.ok) | {name, total: .ms}] | sort_by(.name)",&d)?
  r1=eval(&st,&p1,doc)?

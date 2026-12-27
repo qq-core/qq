@@ -305,7 +305,9 @@ arg1_builtin(st *val.Store,name str,cur,arg uint) uint!eval_err uses alloc:
   return st.add_str(out)
  if name=="startswith"||name=="endswith":
   if vc.kind!=val.V_STR||va.kind!=val.V_STR: fail eval_err
-  ok=if name=="startswith": str.starts_with(val.str_of(st,cur),val.str_of(st,arg)) else: str.ends_with(val.str_of(st,cur),val.str_of(st,arg))
+  ok=if name=="startswith":
+   str.starts_with(val.str_of(st,cur),val.str_of(st,arg))
+  else: str.ends_with(val.str_of(st,cur),val.str_of(st,arg))
   return st.add_bool(ok)
  if name=="ltrimstr"||name=="rtrimstr":
   if vc.kind!=val.V_STR||va.kind!=val.V_STR: fail eval_err
@@ -328,7 +330,11 @@ regex_builtin(st *val.Store,re const *regex.Regex,name str,cur uint,rep str) ?ui
    ov=st.add_num(m.start as f64)
    lv=st.add_num((m.end - m.start) as f64)
    sv=st.add_str(s[m.start..m.end])
-   ps=[val.Pair{k_off=ok_o k_len=ok_l val=ov},val.Pair{k_off=lk_o k_len=lk_l val=lv},val.Pair{k_off=sk_o k_len=sk_l val=sv}]
+   ps=[
+    val.Pair{k_off=ok_o k_len=ok_l val=ov},
+    val.Pair{k_off=lk_o k_len=lk_l val=lv},
+    val.Pair{k_off=sk_o k_len=sk_l val=sv}
+   ]
    return st.add_obj(ps[..])
   return none
  if name=="sub":
@@ -359,7 +365,7 @@ test "builtins cover arithmetic, collections, strings, math, and regex":
  s=st.add_str("hello-world")
  re=regex.compile("-[a-z]+")?
  sub_v=regex_builtin(&st,&re,"sub",s,"!")?
- assert(sub_v!=none&&val.str_of(&st,sub_v ?? 0)=="hello!")
+ assert(sub_v!=none&&val.str_of(&st,sub_v ??0)=="hello!")
 
 test "empty string separator preserves UTF-8 scalars in JSON output":
  st=val.store_new()
