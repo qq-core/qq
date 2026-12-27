@@ -45,6 +45,105 @@ pub(super) fn storage(c: &Checked, ty: crate::types::TyId, budget: &mut u8) -> u
     }
 }
 
+// An older copy of a text record can carry only shared bytes when the
+// input's sole address was just taken for this call in a returning block.
+// Check every use. Merged dependencies can lose their address flag.
+fn text_param(c: &Checked, cfg: &Scfg, st: &State, d: Dep) -> bool {
+    let key = d.target;
+    if st.saturated || key != root_only(key) || root_kind(key) != SC_ROOT_PARAM || st.current_op < 2
+        || d.kind != 0 || d.address || d.conditional || d.epoch || d.carried || d.storage.is_some() { return false; }
+    let end = st.current_op as usize;
+    let [addr, call] = &cfg.ops[end - 2..end] else { return false };
+    if addr.kind != SC_BORROW || addr.block != call.block || place_key(cfg, addr.place) != key
+        || root_kind(root_key(cfg, addr.dst)) != SC_ROOT_TEMP { return false; }
+    let Some(i) = (key as usize & 0x00ff_ffff).checked_sub(1) else { return false };
+    let Some(p) = cfg.function(c).and_then(|f| f.params.get(i)) else { return false };
+    let Ty::Struct(sid) = c.types.get(p.1) else { return false };
+    let mut text = false;
+    for f in &c.types.structs[sid.0 as usize].fields {
+        if f.ty == c.types.str_ { text = true; }
+        else if !is_scalar_ty(c, f.ty) { return false; }
+    }
+    if !text { return false; }
+    let Some(exit) = cfg.ops.get(cfg.blocks[call.block as usize].terminator_op as usize) else { return false };
+    if exit.kind != SC_EXIT || exit.subkind != SC_RETURN { return false; }
+    for (j, o) in cfg.ops.iter().enumerate() {
+        if root_key(cfg, o.dst) == key || o.kind == SC_SWAP && root_key(cfg, o.src) == key { return false; }
+        if j + 2 != end && matches!(o.kind, SC_CALL | SC_BORROW | SC_SWAP)
+            && root_key(cfg, o.place) == key { return false; }
+    }
+    true
+}
+
+// Intermediate pointers select records. Only the field at the end
+// of the path determines whether a loan can write its backing.
+pub(super) fn field_storage(
+    c: &Checked, cfg: &Scfg, st: &State, sid: crate::types::StructId, owner: u64, d: Dep, bytes: bool,
+) -> u8 {
+    let place = d.place;
+    if owner == u64::MAX || root_only(place) != root_only(owner) { return 0; }
+    let tag = field_tag(place);
+    if (place | owner) & (1 << 52) != 0 { return if tag != 0 { EXTERNAL } else { 0 }; }
+    let mut parent = field_tag(owner);
+    let mut record = sid;
+    let mut indirect = false;
+    while tag > parent {
+        let mut child = tag;
+        while parent_tag(child) > parent { child = parent_tag(child); }
+        if parent_tag(child) != parent { return 0; }
+        let fields = &c.types.structs[record.0 as usize].fields;
+        let Some(f) = fields.get(last_field(child) as usize) else { return EXTERNAL };
+        if child == tag {
+            if matches!(c.types.get(f.ty), Ty::Ptr { .. }) && text_param(c, cfg, st, d) { return STRING; }
+            let read = indirect || bytes && f.ty == c.types.str_ || scalar_backing(c, cfg, d.target);
+            return storage(c, f.ty, &mut 64) & if read { STRING | EXTERNAL } else { EXTERNAL };
+        }
+        let Some((next, ptr)) = c.types.struct_id_of(f.ty) else { return EXTERNAL };
+        indirect |= ptr;
+        record = next;
+        parent = child;
+    }
+    0
+}
+
+// A direct scalar store or record replacement leaves the old backing untouched.
+pub(super) fn record_store(c: &Checked, facts: &Facts, call: ExprId, pi: Option<usize>) -> bool {
+    use crate::ast::{AssignOp, Stmt};
+    let arena = &c.program.arena;
+    let Expr::Call { callee, args, .. } = arena.get_expr(call).0 else { return false };
+    // Unqualified methods can resolve directly to a function id.
+    let Some(ExprRes::Fn(fid) | ExprRes::MethodCall { func: fid, .. }) = c.expr_res.get(callee)
+        else { return false };
+    let Some(sig) = c.fns.get(fid.0 as usize) else { return false };
+    if sig.recv.is_some() == pi.is_some() || sig.recv_enum.is_some() || sig.has_trust || sig.has_arena_trust
+        || sig.params.iter().any(|(_, t, used)| *used || facts.owns(*t) || facts.moves(*t)) { return false; }
+    if sig.fallible || sig.declared_effects.0 | sig.inferred_effects.0 != 0 || sig.params.len() != args.len()
+        || sig.ret != c.types.void || sig.defaults.iter().any(Option::is_some) { return false; }
+    let Some((id, _, req, ens, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
+    if id != fid || !req.is_empty() || !ens.is_empty() || body.len() != 1 { return false; }
+    let Stmt::Assign { target, value, op: AssignOp::Set } = *arena.get_stmt(body[0]).0 else { return false };
+    let load = matches!(*arena.get_expr(value).0, Expr::Deref(src)
+        if matches!(c.expr_res.get(&src), Some(ExprRes::Local(_))));
+    let scalar = is_scalar_ty(c, c.ty_of(target)) && (load || read::expr(c, facts, value, 0, &mut 384, true));
+    if pi.is_none() {
+        return scalar && match c.expr_res.get(&target) {
+            Some(ExprRes::SelfField(..)) => true,
+            Some(ExprRes::FieldAccess(..)) => matches!(*arena.get_expr(target).0, Expr::Field { base, .. }
+                if matches!(c.expr_res.get(&base), Some(ExprRes::Local(n)) if n == "self")),
+            _ => false,
+        };
+    }
+    let Some((name, ty, _)) = pi.and_then(|i| sig.params.get(i)) else { return false };
+    let Ty::Ptr { inner, is_const: false } = c.types.get(*ty) else { return false };
+    if !matches!(c.types.get(*inner), Ty::Struct(_)) { return false; }
+    let base = match *arena.get_expr(target).0 {
+        Expr::Field { base, .. } if scalar && matches!(c.expr_res.get(&target), Some(ExprRes::FieldAccess(..))) => base,
+        Expr::Deref(base) if load && !facts.owns(*inner) && !facts.moves(*inner) && c.ty_of(value) == *inner => base,
+        _ => return false,
+    };
+    c.ty_of(base) == *ty && matches!(c.expr_res.get(&base), Some(ExprRes::Local(n)) if n == name)
+}
+
 // Only dependencies for pointer-free storage can share the array root without
 // hiding a nested pointee alias. Deeper edges remain conservative in the caller.
 pub(super) fn direct_slot_dep(c: &Checked, eid: ExprId, d: &Dep) -> bool {
@@ -239,7 +338,8 @@ pub(super) fn nested_mutations(
                 let pi = arg.param.unwrap_or(i);
                 let slot = sum.slot_facts(cs, pi + 1);
                 // An indexed scalar passed by value cannot replace its source.
-                if is_scalar_ty(c, c.ty_of(arg.expr)) && matches!(c.program.arena.get_expr(arg.expr).0, Expr::Index { .. }) {
+                if is_scalar_ty(c, c.ty_of(arg.expr))
+                    && matches!(c.program.arena.get_expr(arg.expr).0, Expr::Index { .. }) {
                     continue;
                 }
                 if (!slot.ret_a || slot.ret_b)

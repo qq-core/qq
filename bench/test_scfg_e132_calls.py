@@ -236,6 +236,105 @@ f(p *uint):
 
 
 def receiver_retention():
+    # Both a precise field loan and a whole-record loan reach the same input.
+    seed = """import std/vec
+struct Decl: name str, n uint, flag byte
+struct Scope: name str, names Vec<str>, n uint
+struct Walk: scope *Scope
+Scope.add(s str) uses alloc: names.push(s)
+Scope.seed(d Decl) uses alloc:
+ name=d.name
+ add(d.name)
+clear(w *Walk) uses alloc: w.scope.names.clear()
+walk(w *Walk,d const *Decl): w.scope.n=d.n
+f(w *Walk,d Decl) uses alloc:
+ w.scope.seed(d)
+ clear(w)
+ walk(w,&d)
+"""
+    yield "receiver_field_input", seed, False
+    addr = seed.replace("names Vec<str>", "names Vec<str>, dst *uint").replace("w.scope.n=d.n", "*w.scope.dst=d.n")
+    yield "receiver_field_prior_address", addr.replace(" clear(w)", " w.scope.dst=&d.n"), (2, ("E130", 10))
+    ptr = addr.replace("flag byte", "flag byte, dst *uint").replace(" add(d.name)", " add(d.name)\n dst=d.dst")
+    yield "receiver_field_input_pointer", ptr.replace("*w.scope.dst=d.n", "*w.scope.dst=*d.dst"), True
+    projected = """struct Src: data byte[2]
+struct Scope: text str
+Scope.copy(y []byte): y[0]=text[0]
+f(s *Scope,x,z *Src):
+ s.text=x.data[..] as str
+"""
+    for src in ("x", "z"):
+        yield "receiver_field_bytes_" + src, projected + f" s.copy({src}.data[..])\n", src == "x"
+    for name, ty, bind, store, arg in (
+        ("text", "str", "x[..] as str", "y[0]=scope.v[0]", "[]byte"),
+        ("slice", "[]uint", "x", "scope.v[0]=y[0]", "const []uint"),
+    ):
+        code = f"""struct Scope: v {ty}
+struct Walk: scope *Scope
+Walk.copy(y {arg}): {store}
+copy(w *Walk,y {arg}): {store.replace("scope.", "w.scope.")}
+f(w *Walk,x,y {arg.removeprefix("const ")}):
+ w.scope.v={bind}
+"""
+        for label, call in (("method", "w.copy("), ("function", "copy(w,")):
+            for root in ("x", "y"):
+                yield f"receiver_field_{name}_{label}_{root}", code + f" {call}{root})\n", root == "x"
+
+    for name, ty, lhs, rhs, arg in (
+        ("pointer", "*uint", "*dst", "*src", "*uint"),
+        ("slice", "[]uint", "dst[0]", "src[0]", "[]uint"),
+        ("record", "*Row", "dst.n", "*src", "*uint"),
+    ):
+        decl = f"""struct Row: n uint
+struct Holder: dst {ty}
+Holder.keep(x {ty}): dst=x
+Holder.copy(src const {arg}): {lhs}={rhs}
+copy(h *Holder,src const {arg}): {lhs.replace("dst", "h.dst")}={rhs}
+f(h *Holder,x,y {ty}):
+"""
+        for how, assign in (("direct", "h.dst=x"), ("setter", "h.keep(x)")):
+            for root in ("x", "y"):
+                value = f"&{root}.n" if name == "record" else root
+                for mode, call in (("method", f"h.copy({value})"), ("function", f"copy(h,{value})")):
+                    source = decl + f" {assign}\n {call}\n"
+                    yield f"receiver_field_{name}_{how}_{root}_{mode}", source, root == "x"
+
+    direct = """struct Cell: dst *uint,n uint
+Cell.read(src const *uint): n=*src
+read(h *Cell,src const *uint): h.n=*src
+f(h *Cell,x *uint):
+ h.dst=x
+"""
+    for name, call in (("method", "h.read(x)"), ("function", "read(h,x)")):
+        yield f"receiver_field_inline_{name}", direct + " " + call + "\n", False
+    inside = direct.replace("f(h *Cell,x *uint):\n h.dst=x", "Cell.run(x *uint):\n dst=x\n read(x)")
+    yield "receiver_field_inline_implicit", inside, False
+    nested = """struct Cell: dst *uint,label str
+struct Box: a,b Cell
+struct Outer: box Box
+Cell.copy(src const *uint): *dst=*src
+Outer.label(s str): *box.a.dst=s.len
+copy(h *Cell,src const *uint): *h.dst=*src
+f(h *Outer,x,y *uint,s str):
+ h.box.a.dst=x
+ h.box.b.dst=y
+"""
+    for label, head in (("method", "h.box.a.copy("), ("function", "copy(&h.box.a,")):
+        for root in ("x", "y"):
+            yield f"receiver_field_nested_{label}_{root}", nested + f" {head}{root})\n", root == "x"
+    yield "receiver_field_text", nested + " h.box.a.label=s\n h.label(s)\n", False
+    for label, method in (("implicit", ""), ("explicit", "self.")):
+        for root in ("x", "y"):
+            for op, call in (("direct", f"copy({root})"), ("nested", f"set(bump({root}))")):
+                src = f"""struct H: dst *uint
+bump(x *uint) uint {{*x+=1;*x}}
+H.set(v uint): *dst=v
+H.copy(v const *uint): *dst=*v
+H.run(x,y *uint):
+ dst=x
+ {method}{call}
+"""
+                yield f"receiver_field_{op}_{label}_{root}", src, root == "x"
     pair = """struct Pair: left,right uint[2]
 Pair.put(data const []uint): left[0]=data[0]
 struct Box: pair Pair

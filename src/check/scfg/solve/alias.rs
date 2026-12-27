@@ -134,6 +134,21 @@ fn implicit_receiver(c: &Checked, callee: ExprId) -> bool {
         && call_sig(c, callee).is_some_and(|f| f.recv.is_some() || f.recv_enum.is_some())
 }
 
+// A retained string can alias an operand that exposes its bytes.
+fn byte_operand(c: &Checked, ty: crate::types::TyId) -> bool {
+    let ty = match *c.types.get(ty) {
+        Ty::Ptr { inner, .. } if inner == c.types.u8_ => return true,
+        Ty::Ptr { inner, .. } => inner,
+        _ => ty,
+    };
+    match *c.types.get(ty) {
+        Ty::Bytes => true,
+        Ty::Slice { inner, .. } | Ty::Array { inner, .. } => inner == c.types.u8_,
+        Ty::Struct(_) => c.vec_buf_elem(ty).is_some_and(|(_, _, t)| t == c.types.u8_),
+        _ => false,
+    }
+}
+
 fn scalar_leaf(c: &Checked, mut id: ExprId) -> bool {
     if !is_scalar_ty(c, c.ty_of(id)) { return false; }
     while let Expr::Field { base, .. } = c.program.arena.get_expr(id).0 { id = *base; }
@@ -256,21 +271,29 @@ pub(super) fn check_alias(
     let dynamic = contract.then(|| dynamic_split_ok(c, facts, eid, implicit_self))
         .filter(|allowed| *allowed || matches!(resolved, Some(ExprRes::Fn(_))));
     let mut nested = Effects::operands();
+    let bytes = !st.deps.is_empty() && args.iter().any(|a| byte_operand(c, c.ty_of(a.value)));
     let mut vals = Vec::with_capacity(total * 3);
     let mut group = 0;
     let mutable = (cs.mut_p | cs.scalar_mut | cs.close_p) & 1 != 0;
-    if implicit_self {
-        let key = (SC_ROOT_PARAM as u64) << 56;
-        vals.push(AliasPlace { key, group, mutable, expr: None, slot_address: false, direct: false });
-        group += 1;
-    } else if op.place != SC_NO {
-        let key = place_key(cfg, op.place);
-        let recv = match c.program.arena.get_expr(*callee).0 {
-            Expr::Field { base, .. } => Some(*base),
-            _ => None,
-        };
+    if implicit_self || op.place != SC_NO {
+        let key = if implicit_self { (SC_ROOT_PARAM as u64) << 56 } else { place_key(cfg, op.place) };
+        let recv = call::receiver(c, op);
         let receiver = AliasPlace { key, group, mutable, expr: recv, slot_address: false, direct: true };
         if key != u64::MAX && root_kind(key) != SC_ROOT_TEMP { vals.push(receiver); }
+        // An unqualified method can have a receiver place but no receiver expression.
+        let sid = recv.and_then(|r| c.types.struct_id_of(c.ty_of(r))).map(|(sid, _)| sid)
+            .or_else(|| call_sig(c, *callee).and_then(|sig| sig.recv));
+        if let Some(sid) = sid {
+            let mut store = None;
+            for d in &st.deps {
+                if !d.physical() { continue; }
+                let access = write::field_storage(c, cfg, st, sid, key, *d, bytes);
+                if access == 0 { continue; }
+                let mutable = mutable && access & write::EXTERNAL != 0
+                    && !*store.get_or_insert_with(|| !st.saturated && write::record_store(c, facts, eid, None));
+                vals.push(AliasPlace { key: d.target, mutable, direct: recv.is_none(), ..receiver });
+            }
+        }
         if recv.is_some_and(|r| matches!(c.types.get(c.ty_of(r)),
             Ty::Ptr { .. } | Ty::Slice { .. } | Ty::Str | Ty::Bytes)
             && !reach::retained_table(c, cfg, st, op, r, key, true)) {
@@ -334,10 +357,14 @@ pub(super) fn check_alias(
         if (ref_ty(c, ty) || is_view_ty(c, ty)) && key != u64::MAX
             && (mutable || !proof::scalar_copy(c, cfg, st, facts, sum, op, arg)) {
             let indexed = table::indexed_strings(c, cfg, st, arg.expr, temp, direct);
-            let record = matches!(c.types.get(ty),
-                Ty::Ptr { inner, .. } if matches!(c.types.get(*inner), Ty::Struct(_)));
-            for d in st.deps.iter().filter(|d| d.physical()
-                && (reach::matches(d.place, temp) || reach::matches(d.place, direct))) {
+            let owner = c.types.struct_id_of(ty).filter(|(_, ptr)| *ptr);
+            let record = owner.is_some();
+            let mut store = None;
+            for d in st.deps.iter().filter(|d| d.physical()) {
+                let hit = reach::matches(d.place, temp);
+                let field = owner.map_or(0, |(sid, _)|
+                    write::field_storage(c, cfg, st, sid, if hit { temp } else { direct }, *d, bytes));
+                if !hit && field == 0 && !reach::matches(d.place, direct) { continue; }
                 let dep_mut = dep_mut && (slot.close_p || !retained_param(c, cfg, temp, direct, arg.expr.0, *d))
                     && !(strings && d.place == direct) && !(d.kind == 0 && record);
                 let pointer = matches!(c.types.get(ty), Ty::Ptr { .. });
@@ -352,7 +379,9 @@ pub(super) fn check_alias(
                 // pointer can lose its address flag, so keep its possible targets too.
                 let selected = mutable && scalar_slot_write && pointer
                     && d.place == temp && root_kind(temp) == SC_ROOT_TEMP;
-                let write = dep_mut || selected;
+                let through = mutable && field & write::EXTERNAL != 0
+                    && !*store.get_or_insert_with(|| !st.saturated && write::record_store(c, facts, eid, Some(pi)));
+                let write = dep_mut || selected || through;
                 vals.push(AliasPlace { key: d.target, group, mutable: write, expr: Some(arg.expr),
                     slot_address, direct: same_slot || indexed });
                 let table = dep_mut && !slot.close_p && reach::string_address(c, cfg, st, arg.expr, *d);

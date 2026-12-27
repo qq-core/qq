@@ -3,7 +3,8 @@ import scfg_alias_slot
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
 import safety_util
-import scfg_table;import scfg_alias_read_fields;import scfg_reservation;import scfg_alias_proof;import scfg_alias_write.*;import std/vec
+import scfg_table;import scfg_alias_read_fields;import scfg_reservation
+import scfg_alias_proof;import scfg_alias_write.*;import std/vec
 
 pkg is_byte_buf_copy(sm *Sema,eid uint) bool: eid<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[eid].ty)==T_U8
 pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval ScfgSpan,exact bool=false) uses alloc:
@@ -81,7 +82,8 @@ struct _Place: key,group,expr uint,write,slot,direct bool
 
 _disjoint_slices(sm *Sema,fn_id uint,st const *ScfgState,e1,e2 uint,dynamic bool) bool:
  if e1>=sm.einfo.len||e2>=sm.einfo.len||e1>=sm.ctx.exprs.len||e2>=sm.ctx.exprs.len: return false
- if dynamic&&st.split_pairs.len!=0&&sm.ctx.exprs[e1].kind==EK_IDENT&&sm.ctx.exprs[e2].kind==EK_IDENT&&sm.einfo[e1].rk==RK_LOCAL&&sm.einfo[e2].rk==RK_LOCAL:
+ locals=sm.einfo[e1].rk==RK_LOCAL&&sm.einfo[e2].rk==RK_LOCAL
+ if dynamic&&locals&&st.split_pairs.len!=0&&sm.ctx.exprs[e1].kind==EK_IDENT&&sm.ctx.exprs[e2].kind==EK_IDENT:
   k1=expr_place_key(sm,fn_id,e1);k2=expr_place_key(sm,fn_id,e2)
   if k1!=NO&&k2!=NO&&k1!=k2&&st.has_split_pair(k1,k2): return true
  s1=resolve_expr_split(sm,fn_id,st,e1,dynamic) else return false
@@ -91,7 +93,8 @@ _disjoint_slices(sm *Sema,fn_id uint,st const *ScfgState,e1,e2 uint,dynamic bool
 // Indexed scalars need their source only while the operand is evaluated.
 pkg struct OperandEffects: writes,reads Vec<uint>,evals scfg_alias_proof.Evaluations,indexed bool
 OperandEffects.close() uses alloc {writes.close();reads.close();evals.close()}
-OperandEffects.operand(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid,g uint,vals *Vec<_Place>) bool uses alloc:
+OperandEffects.operand(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
+ eid,g uint,vals *Vec<_Place>) bool uses alloc:
  writes.clear()
  collect_nested_muts(sm,cfg,st,sum,eid,0,self)
  if evals.conflicts(&writes): return true
@@ -150,7 +153,8 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
     elif !hit&&a.expr<sm.einfo.len&&b.expr<sm.einfo.len:
      if is_arena_ty(sm,sm.einfo[a.expr].ty)||is_arena_ty(sm,sm.einfo[b.expr].ty): continue
      hit=scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns)
-     if hit&&scfg_alias_proof.local_slice(sm,st,a.expr,a.key)&&scfg_alias_proof.local_slice(sm,st,b.expr,b.key): continue
+     if hit&&scfg_alias_proof.local_slice(sm,st,a.expr,a.key)&&scfg_alias_proof.local_slice(sm,st,b.expr,b.key):
+      continue
      // Keep same-slot, backing and nested operand effects on their ordinary path.
      if hit&&fields_call!=NO&&a.write!=b.write&&(key_root_kind(a.key) in SC_ROOT_LOCAL,SC_ROOT_PARAM):
       r=if a.write: b else: a
@@ -175,6 +179,18 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
    return true
  false
 
+// A retained string can alias an operand that exposes its bytes.
+_byte_operand(sm *Sema,e Expr) bool:
+ for i..e.ival:
+  id=sm.ctx.cargs[e.d+i].val
+  if id>=sm.einfo.len||sm.einfo[id].ty>=sm.tys.len: continue
+  ty=sm.einfo[id].ty
+  if sm.tys[ty].kind==K_PTR {ty=sm.tys[ty].a;if ty==T_U8: return true}
+  t=sm.tys[ty]
+  if t.kind==K_BYTES||(t.kind in K_SLICE,K_ARRAY)&&t.a==T_U8: return true
+  if t.kind==K_STRUCT&&sm.vec_buf_elem(ty)==T_U8: return true
+ false
+
 // A scalar view cannot supply a whole writable record.
 _scalar_backing(sm *Sema,cfg const *Scfg,key uint) bool:
  if key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||cfg.fn_id>=sm.fns.len: return false
@@ -184,6 +200,52 @@ _scalar_backing(sm *Sema,cfg const *Scfg,key uint) bool:
  if ty>=sm.tys.len: return false
  t=sm.tys[ty]
  (t.kind in K_STR,K_BYTES)||((t.kind in K_PTR,K_SLICE)&&is_scalar_ty(sm,t.a))
+
+// A scalar effect can be a write through another pointer inside the record.
+_record_store(sm *Sema,call,pi uint) bool uses alloc:
+ e=sm.ctx.exprs[call]
+ kind=if pi==NO: RK_METHOD else: RK_FN
+ if e.a>=sm.einfo.len||sm.einfo[e.a].rk!=kind: return false
+ fid=resolved_callee_fid(sm,call)
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if (f.recv<sm.structs.len)!=(pi==NO)||f.has_trust||f.has_arena_trust: return false
+ if f.par_n!=e.ival||f.req_n!=0||f.ens_n!=0||f.body_n!=1: return false
+ if f.ret!=T_VOID||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
+ for i..f.par_n:
+  p=sm.fparams[f.par_s+i]
+  if p.has_def||p.use_fields||is_owns_ty(sm,p.ty)||is_move_ty(sm,p.ty): return false
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a>=sm.einfo.len||st.c>=sm.einfo.len: return false
+ lhs=sm.ctx.exprs[st.a];base=lhs.a;rhs=sm.ctx.exprs[st.c]
+ load=rhs.kind==EK_DEREF&&rhs.a<sm.einfo.len&&sm.einfo[rhs.a].rk==RK_LOCAL
+ budget=384;field=sm.einfo[st.a].rk
+ scalar=is_scalar_ty(sm,sm.einfo[st.a].ty)&&(load||scfg_table.read_expr(sm,st.c,0,&budget,true))
+ if pi==NO:
+  own=field==RK_FIELD&&lhs.kind==EK_FIELD&&base<sm.einfo.len&&sm.einfo[base].rk==RK_SELF
+  return scalar&&(field==RK_SELF_FIELD||own)
+ if f.recv!=NO||pi>=f.par_n: return false
+ p=sm.fparams[f.par_s+pi]
+ if !sm.is_ptr(p.ty)||sm.tys[p.ty].flag: return false
+ inner=sm.tys[p.ty].a
+ if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT: return false
+ if lhs.kind==EK_FIELD:
+  if field!=RK_FIELD||!scalar: return false
+ elif lhs.kind==EK_DEREF:
+  if !load||sm.einfo[st.c].ty!=inner||is_owns_ty(sm,inner)||is_move_ty(sm,inner): return false
+ else: return false
+ base<sm.einfo.len&&sm.einfo[base].rk==RK_LOCAL&&sm.einfo[base].r1==pi&&sm.einfo[base].ty==p.ty
+
+_receiver_fields(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,call uint,p _Place,
+ bytes_arg bool,vals *Vec<_Place>) uses alloc:
+ if sid>=sm.structs.len: return
+ prove=p.write&&!st.saturated;write=p.write
+ for d in st.deps:
+  if !dep_physical(d): continue
+  access=scfg_table.field_storage(sm,cfg,st,sid,p.key,d,bytes_arg,_scalar_backing(sm,cfg,d.target))
+  if access==0: continue
+  if prove {write=!_record_store(sm,call,NO);prove=false}
+  vals.push(_Place{d.target,p.group,p.expr,write&&(access & scfg_table.EXTERNAL)!=0,false,p.expr==NO})
 
 check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  op ScfgOp,cs ScfgFnSum) bool uses alloc:
@@ -199,22 +261,26 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  total=arg_n+(if op.place!=NO||impl_self: 1 else: 0)+(if has_glob_mut: 1 else: 0)
  if total<2: return false
  contract=split_contract(sm,sum,cei,cs)
- dynamic ?bool=if contract&&scfg_alias_proof.dynamic_split_ok(sm,ex,cei,impl_self): true elif contract&&cei.rk==RK_FN: false else: none
+ dynamic ?bool=none
+ if contract:
+  if scfg_alias_proof.dynamic_split_ok(sm,ex,cei,impl_self): dynamic=true
+  elif cei.rk==RK_FN: dynamic=false
+ bytes_arg=st.deps.len>0&&_byte_operand(sm,ex)
  use vals=vec.with_cap<_Place>(total*3)
  use nested=OperandEffects{indexed=true}
  g=0
- if impl_self:
+ if impl_self||op.place!=NO:
   rm=((cs.mut_p|cs.scalar_mut|cs.close_p) & 1)!=0
-  vals.push(_Place{(SC_ROOT_PARAM as uint)<<56,g,NO-1,rm,false,false})
-  g++
- elif op.place!=NO:
-  rm=((cs.mut_p|cs.scalar_mut|cs.close_p) & 1)!=0
-  pk=place_key(cfg,op.place)
+  pk=if impl_self: (SC_ROOT_PARAM as uint)<<56 else: place_key(cfg,op.place)
   ce_id=call_callee_expr(sm,eid)
   recv_e=if ce_id!=NO&&sm.ctx.exprs[ce_id].kind==EK_FIELD: sm.ctx.exprs[ce_id].a else: NO
   rt=if recv_e!=NO&&recv_e<sm.einfo.len: sm.einfo[recv_e].ty else: NO
   r_is_ref=rt!=NO&&rt<sm.tys.len&&(sm.tys[rt].kind in K_PTR,K_SLICE,K_STR,K_BYTES)
-  if pk!=NO&&key_root_kind(pk)!=SC_ROOT_TEMP: vals.push(_Place{pk,g,recv_e,rm,false,true})
+  p=_Place{pk,g,recv_e,rm,false,true}
+  if pk!=NO&&key_root_kind(pk)!=SC_ROOT_TEMP: vals.push(p)
+  inner=if rt<sm.tys.len&&sm.tys[rt].kind==K_PTR: sm.tys[rt].a else: rt
+  if inner<sm.tys.len&&sm.tys[inner].kind==K_STRUCT: _receiver_fields(sm,cfg,st,sm.tys[inner].a,eid,p,bytes_arg,&vals)
+  elif cei.rk==RK_METHOD&&cei.r1<sm.fns.len: _receiver_fields(sm,cfg,st,sm.fns[cei.r1].recv,eid,p,bytes_arg,&vals)
   if r_is_ref&&!scfg_reach.retained_table(sm,cfg,st,op,recv_e,pk,true):
    for di..st.deps.len:
     d=st.deps[di]
@@ -262,10 +328,17 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
    if dep_m!=0&&op.place!=NO&&arg.kind==EK_SLICE&&scfg_table.receiver_borrows(sm,cfg,st,op,ae,apk): return true
    if !am&&kind==K_STRUCT&&scfg_alias_proof.scalar_copy(sm,cfg,st,sum,op,ae,pi,apk) {g++;continue}
    indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
+   record=kind==K_PTR&&sm.tys[sm.tys[at].a].kind==K_STRUCT
+   slot_only=false;prove=record&&am&&!st.saturated
    for d in st.deps:
-    hit=scfg_reach.matches(d.place,ak)||scfg_reach.matches(d.place,apk)
-    if hit&&dep_physical(d):
-     dm=if d.kind==0&&dep_m!=0&&sm.tys[at].kind==K_PTR&&sm.tys[sm.tys[at].a].kind==K_STRUCT: 0 as byte else: dep_m
+    if !dep_physical(d): continue
+    hit=scfg_reach.matches(d.place,ak);owner=if hit: ak else: apk
+    field=0
+    if record:
+     sid=sm.tys[sm.tys[at].a].a
+     field=scfg_table.field_storage(sm,cfg,st,sid,owner,d,bytes_arg,_scalar_backing(sm,cfg,d.target))
+    if hit||field!=0||scfg_reach.matches(d.place,apk):
+     dm=if d.kind==0&&record: 0 as byte else: dep_m
      if (strings&&d.place==apk)||(dm!=0&&!effect.close_p&&retained_param(sm,cfg,ak,apk,ae,d)): dm=0
      saved=kind==K_PTR&&(arg.kind in EK_IDENT,EK_CALL)&&(d.place==ak||d.place==apk)
      slot=scfg_table.direct_slot_dep(sm,ae,d)||d.kind==1&&(scalar_slot_write||saved)
@@ -275,7 +348,9 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
      slot_dep=same&&(addr||(skip_str&&d.kind==0&&(d.flags & 1)==0))
      // Keep possible destinations when a returned pointer loses its address flag.
      selected=am&&scalar_slot_write&&kind==K_PTR&&d.place==ak&&key_root_kind(ak)==SC_ROOT_TEMP
-     write=dm!=0||selected
+     through=am&&(field & scfg_table.EXTERNAL)!=0
+     if through&&prove {slot_only=_record_store(sm,eid,pi);prove=false}
+     write=dm!=0||selected||(through&&!slot_only)
      vals.push(_Place{d.target,g,ae,write,slot,slot_dep||indexed})
      use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.FIELDS)
      table=dm!=0&&!effect.close_p&&scfg_reach.string_address(sm,cfg,st,ae,d)

@@ -67,6 +67,57 @@ _storage(sm *Sema,ty uint,budget *uint) uint:
   return bits
  EXTERNAL
 
+// A copied text record can supply a writable address only after it is borrowed.
+// A fresh address evaluated for the final call cannot be in an earlier store.
+_text_param(sm *Sema,cfg const *Scfg,st const *ScfgState,d ScfgDep) bool:
+ key=d.target;end=st.current_op
+ if st.saturated||key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||end<2: return false
+ if d.kind!=0||d.flags!=0||d.storage_place!=0||cfg.fn_id>=sm.fns.len: return false
+ addr=cfg.ops[end-2];call=cfg.ops[end-1]
+ if addr.kind!=SC_BORROW||addr.block!=call.block||place_key(cfg,addr.place)!=key: return false
+ if key_root_kind(root_key(cfg,addr.dst))!=SC_ROOT_TEMP: return false
+ i=key & 0xffffff;f=sm.fns[cfg.fn_id]
+ if i==0||i>f.par_n: return false
+ ty=sm.fparams[f.par_s+i-1].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ si=sm.structs[sm.tys[ty].a];text=false
+ for j..si.f_n:
+  field=sm.sfields[si.f_s+j].ty
+  if field==T_STR: text=true
+  elif !is_scalar_ty(sm,field): return false
+ if !text: return false
+ last=cfg.blocks[call.block].terminator_op
+ if last>=cfg.ops.len||cfg.ops[last].kind!=SC_EXIT||cfg.ops[last].subkind!=SC_RETURN: return false
+ for j..cfg.ops.len:
+  o=cfg.ops[j]
+  if root_key(cfg,o.dst)==key||o.kind==SC_SWAP&&root_key(cfg,o.src)==key: return false
+  if j+2!=end&&(o.kind in SC_CALL,SC_BORROW,SC_SWAP)&&root_key(cfg,o.place)==key: return false
+ true
+
+// Only the final field determines whether a loan can write its backing.
+pkg field_storage(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,owner uint,d ScfgDep,bytes_arg,read bool) uint:
+ place=d.place;indirect=false
+ if owner==NO||key_root_only(owner)!=key_root_only(place): return 0
+ tag=key_field_tag(place)
+ if ((place|owner) & (1<<52))!=0: return if tag!=0: EXTERNAL else: 0
+ parent=key_field_tag(owner)
+ while tag>parent:
+  child=tag
+  while parent_tag(child)>parent: child=parent_tag(child)
+  if parent_tag(child)!=parent: return 0
+  if sid>=sm.structs.len: return EXTERNAL
+  f=last_field(child);si=sm.structs[sid]
+  if f>=si.f_n: return EXTERNAL
+  ty=sm.sfields[si.f_s+f].ty
+  if ty>=sm.tys.len: return EXTERNAL
+  if child==tag:
+   if sm.tys[ty].kind==K_PTR&&_text_param(sm,cfg,st,d): return STRINGS
+   mask=if indirect||bytes_arg&&ty==T_STR||read: STRINGS|EXTERNAL else: EXTERNAL
+   budget=64;return _storage(sm,ty,&budget) & mask
+  if sm.tys[ty].kind==K_PTR: indirect=true
+  sid=sm.struct_of(ty);parent=child
+ 0
+
 pkg direct_slot_dep(sm *Sema,eid uint,d ScfgDep) bool:
  d.kind==1&&inline_address(sm,eid)
 
