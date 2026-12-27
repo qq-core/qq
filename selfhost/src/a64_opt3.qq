@@ -307,29 +307,6 @@ try_neon_count_byte(g *AGen, st Stmt, si tys.StmtInfo, eimm, er, eslot uint) use
  count_blocks(&g.a, c, dst, kr)
  g.a.patch_cc_here(empty, CC_LO); g.a.patch_cc_here(small, CC_LO)
 
-/// Emits direct `[xSelf, #off]` store for `self.field = val` when `self` is pinned in `g.self_reg`.
-try_self_assign(g *AGen, st Stmt, tt uint) bool uses alloc mem:
- if g.self_reg == 0 || st.b != AO_SET || !is_scalar(g.sm, tt): return false
- if g.sm.ctx.exprs[st.a].kind != EK_IDENT || g.sm.einfo[st.a].rk != tys.RK_SELF_FIELD: return false
- ei = g.sm.einfo[st.a]; off = g.sm.sfields[g.sm.structs[ei.r1].f_s + ei.r2].off; sz = g.sm.ty_size(tt)
- if (sz != 1 && sz != 2 && sz != 4 && sz != 8) || off > sz * 4095 || (off & (sz - 1)) != 0: return false
- if small_imm(g.sm, st.c) == 0 { g.a.str_uoff(31, g.self_reg, sz, off); return true }
- pr = pinned_of(g, st.c)
- if pr != 0 && g.sm.einfo[st.c].ty == tt { g.a.str_uoff(pr, g.self_reg, sz, off); return true }
- if can_simple(g.sm, st.c, tt) { _= try_emit_simple(g, st.c, 1); g.a.str_uoff(1, g.self_reg, sz, off); return true }
- a64_expr.emit_coerce(g, st.c, tt, 0); g.a.str_uoff(0, g.self_reg, sz, off); true
-
-/// Emits direct `[xSelf, #off]` load-inc/dec-store for `self.field++` / `--` when `self` is pinned.
-try_self_incdec(g *AGen, st Stmt, tt uint) bool uses alloc mem:
- if g.self_reg == 0 || !is_scalar(g.sm, tt): return false
- if g.sm.ctx.exprs[st.a].kind != EK_IDENT || g.sm.einfo[st.a].rk != tys.RK_SELF_FIELD: return false
- ei = g.sm.einfo[st.a]; off = g.sm.sfields[g.sm.structs[ei.r1].f_s + ei.r2].off; sz = g.sm.ty_size(tt)
- if (sz != 1 && sz != 2 && sz != 4 && sz != 8) || off > sz * 4095 || (off & (sz - 1)) != 0: return false
- g.a.ldr_uoff(1, g.self_reg, sz, off)
- if g.sm.is_signed(tt) { if sz == 1: g.a.sxtb(1, 1) elif sz == 2: g.a.sxth(1, 1) elif sz == 4: g.a.sxtw(1, 1) }
- if st.flag: g.a.add_imm(1, 1, 1) else: g.a.sub_imm(1, 1, 1)
- norm_reg(g, 1, tt); g.a.str_uoff(1, g.self_reg, sz, off); true
-
 /// Loads the live parts of a read-only view from its descriptor.
 load_sp_param(g *AGen, i, base_r uint) uses alloc:
  pl = g.sp_ptr[i]; ll = g.sp_len[i]

@@ -223,13 +223,7 @@ emit_stmt(g *AGen, sid uint) uses alloc mem:
   else: a64_opt4.emit_zero_fp(g, lo, g.sm.ty_size(si.var_ty))
   push_imp(g, si.var_id, st.b != NO)
  elif k == SK_ASSIGN { _emit_assign(g, sid, st, si); emit_stmt_acts(g, sid) }
- elif k == SK_INCDEC:
-  tt = g.sm.einfo[st.a].ty
-  pr = a64_reg.pinned_of(g, st.a)
-  if pr != 0 { if st.flag { g.a.add_imm(pr, pr, 1) } else { g.a.sub_imm(pr, pr, 1) }; norm_reg(g, pr, tt) }
-  elif g.sm.ctx.exprs[st.a].kind == EK_IDENT && g.sm.einfo[st.a].rk == tys.RK_LOCAL { lo = g.loc_off[g.sm.einfo[st.a].r1]; ld_fp_scalar(g, 1, lo, tt); if st.flag { g.a.add_imm(1, 1, 1) } else { g.a.sub_imm(1, 1, 1) }; norm_reg(g, 1, tt); st_fp_scalar(g, 1, lo, tt) }
-  elif !a64_opt3.try_self_incdec(g, st, tt) && !a64_opt4.try_field_incdec(g, st, tt) { emit_addr(g, st.a); ld_scalar(g, 1, 0, tt); if st.flag { g.a.add_imm(1, 1, 1) } else { g.a.sub_imm(1, 1, 1) }; norm_reg(g, 1, tt); st_scalar(g, 1, 0, tt) }
-  emit_stmt_acts(g, sid)
+ elif k==SK_INCDEC {a64_opt4.emit_incdec(g,st);emit_stmt_acts(g,sid)}
  elif k == SK_RETURN { _emit_return(g, st.a) }
  elif k == SK_FAIL { g.a.mov_imm64(1, pool.fnv1a_32(st.s)); emit_fail_x1(g) }
  elif k == SK_GUARD { j_ok = g.brs.len; a64_opt2.emit_br_list(g, st.a, true); if st.b == GK_FAIL { g.a.mov_imm64(1, pool.fnv1a_32(st.s)); emit_fail_x1(g) } elif st.b == GK_RETURN { _emit_return(g, st.c) } elif st.b == GK_BREAK { _emit_jmp_loop(g, true) } elif st.b == GK_CONT { _emit_jmp_loop(g, false) }; a64_opt.patch_br_list_here(g, j_ok) }
@@ -297,7 +291,9 @@ _emit_assign(g *AGen, sid uint, st Stmt, si tys.StmtInfo):
   if a64_opt.try_pinned_ao(g, pr, st.b, st.c, tt): return
   emit_coerce(g, st.c, bk_util.fp_rhs(tt), 0); g.a.mov_reg(1, 0); g.a.mov_reg(0, pr)
   bop = ao_to_bo(st.b); if bop == 0 { bop = BO_ADD }; emit_bin_op(g, bop, tt); st_loc(g, 0, lid, tt); return
- if !g.a.bt.active && _no_rhs_acts(g.sm, g.cur_fn, st.c) && (a64_opt3.try_self_assign(g, st, tt) || a64_opt.try_assign_opt(g, st, tt) || a64_peep.try_spill_assign(g, st, tt) || a64_opt4.try_field_assign(g, st, tt) || a64_opt4.try_fast_agg_assign(g, st, tt) || a64_opt13.try_direct_copy(g, st, tt)): return
+ if !g.a.bt.active&&_no_rhs_acts(g.sm,g.cur_fn,st.c):
+  if a64_opt.try_assign_opt(g,st,tt)||a64_peep.try_spill_assign(g,st,tt)||a64_opt4.try_field_assign(g,st,tt): return
+  if a64_opt4.try_fast_agg_assign(g,st,tt)||a64_opt13.try_direct_copy(g,st,tt): return
  p0 = g.a.pos(); emit_addr(g, st.a)
  if is_scalar(g.sm, tt):
   if st.b == AO_SET:

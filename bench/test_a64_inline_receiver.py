@@ -98,6 +98,24 @@ main() int uses alloc io state mem:
  io.println(f"{old.mark},{next.mark},{result}")
  0
 """, b'17,8,8\n27,8,27\n'),
+    ("receiver_call", """struct Box: pad uint, n uint
+
+compute(a,b,c,d uint) uint:
+ v=a+b
+ w=c+d
+ for i..d {v+=i*w;w+=v}
+ v+w
+
+Box.replace(d uint):
+ for i..d: pad+=i
+ n=compute(n,pad,8,d)
+
+main():
+ b=Box{7,4}
+ expected=compute(4,62,8,11)
+ b.replace(11)
+ assert(b.pad==62&&b.n==expected)
+""", b""),
 )
 
 
@@ -119,7 +137,7 @@ def check(qq, root):
                                 f"got {run.stdout!r} {run.stderr!r}")
     if failures:
         raise AssertionError("\n".join(failures))
-    print("PASS AArch64 small, wide, and cold inline receivers")
+    print("PASS AArch64 inline receivers and stores across calls")
 
 
 if __name__ == "__main__":
