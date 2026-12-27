@@ -15,10 +15,12 @@ Links.add(to,id uint) uses alloc:
 // block. Its arguments propose origins. A different incoming value, even
 // on a back edge, invalidates the proposal and every copy relying on it.
 _origins(m const *Mir,pred *Links) Vec<uint> uses alloc:
- use copies=Links{head=vec.zeros<uint>(m.code.len)}
- use work=vec.new<uint>()
  root=vec.with_cap<uint>(m.code.len)
  for i..m.code.len: root.push(i)
+ if m.blocks.len==1: return root
+ pred.head.reset_zeros(m.blocks.len)
+ use copies=Links{head=vec.zeros<uint>(m.code.len)}
+ use work=vec.new<uint>()
  for bi,b in m.blocks:
   for arm..edges(b.term):
    e=edge_at(b.term,arm);base=m.blocks[e.target].first
@@ -74,11 +76,18 @@ struct Numbering:
  root,alias,seen,work Vec<uint>
  table,names map.U64Map
  size,budget uint
- changed bool
 
 Numbering.close() uses alloc:
  pred.close();extra.close();root.close();alias.close()
  seen.close();work.close();table.close();names.close()
+
+// An original result is its own local name in the defining block.
+// Only names carried across edges or recomputed on another path need
+// a separate entry, even when the value is used by a later sibling.
+Numbering._local(m const *Mir,bi,value uint) ?uint:
+ b=m.blocks[bi]
+ if value>=b.first&&value<b.end: return value
+ names.get(bi*size+value)
 
 // Walk predecessors only on a hash hit. A path reaching entry without a
 // local name disproves dominance. Revisit cycles once and publish the new
@@ -90,8 +99,9 @@ Numbering._reuse(m const *Mir,bi,value,id uint,op byte) uint uses alloc:
  if is_cmp(op)&&value<m.blocks[bi].first:
   t=m.blocks[bi].term
   if t.kind==BRANCH&&t.value==id: return ABSENT
- if here=names.get(bi*size+value): return here
+ if here=_local(m,bi,value): return here
  if op==LIT: return ABSENT
+ if seen.len==0: seen.reset_zeros(m.blocks.len)
  work.clear();work.push(bi);seen[bi]=id+1
  backward=false;detour=false
  i=0
@@ -108,7 +118,7 @@ Numbering._reuse(m const *Mir,bi,value,id uint,op byte) uint uses alloc:
    budget--
    link=pred.links[p-1];p=link.next;src=link.id>>1
    if src>=b: backward=true
-   if seen[src]==id+1||names.has(src*size+value): continue
+   if seen[src]==id+1||_local(m,src,value)!=none: continue
    if seen[src]==size+id+1 {detour=true;continue}
    // A view length is cheap to read. Extending its live range
    // through unrelated blocks can cost more moves than a fresh read.
@@ -122,8 +132,9 @@ Numbering._reuse(m const *Mir,bi,value,id uint,op byte) uint uses alloc:
   extra.add(b,value)
  first
 
-Numbering._alias(id,value,local uint):
- root[id]=value;alias[id]=local+1;changed=true
+Numbering._alias(id,value,local uint) uses alloc:
+ if alias.len==0: alias.reset_zeros(size)
+ root[id]=value;alias[id]=local+1
 
 // Revocation can hide a valid copy of a changing loop parameter. Restore
 // it after numbering the producer. This also recognizes the same computed
@@ -143,19 +154,17 @@ Numbering._param(m const *Mir,bi,id uint) uint:
 Numbering.visit(m const *Mir,bi,id uint) uses alloc:
  v=m.code[id];base=bi*size
  if v.op==PARAM:
-  if v.ty in NUM,BIT,TEXT:
+  if bi!=0&&(v.ty in NUM,BIT,TEXT):
    value=_param(m,bi,id);root[id]=value
-   names.set(base+value,id)
+   if value!=id: names.set(base+value,id)
   return
  // Never number reads, writes, loans or cleanup. An already loaded
  // scalar is still an immutable operand of subsequent expressions.
- if !(binary(v.op)||immediate(v.op)||(v.op in LIT,LENGTH)):
-  if v.ty==NUM: names.set(base+id,id)
-  return
+ if !(binary(v.op)||immediate(v.op)||(v.op in LIT,LENGTH)): return
  k=_key(v,root[..])
  simple=_simplify(m,k,root[..])
  if simple!=ABSENT:
-  if local=names.get(base+simple):
+  if local=_local(m,bi,simple):
    _alias(id,simple,local)
    return
  hash=k.x*0x9e3779b97f4a7c15^k.y*0xd6e8feb86659fd93^((k.op as uint)<<8)^(k.ty as uint)
@@ -169,7 +178,6 @@ Numbering.visit(m const *Mir,bi,id uint) uses alloc:
     root[id]=old;names.set(base+old,id)
    return
  table.set(hash,id)
- names.set(base+id,id)
 
 Numbering._edge(src const *Mir,dst *Mir,ids const []uint,bi uint,e Edge) Edge uses alloc:
  first=dst.args.len
@@ -177,7 +185,7 @@ Numbering._edge(src const *Mir,dst *Mir,ids const []uint,bi uint,e Edge) Edge us
  p=extra.head[e.target]
  while p!=0:
   link=extra.links[p-1];p=link.next
-  local=names.get(bi*size+link.id) else {assert(false);break}
+  local=_local(src,bi,link.id) else {assert(false);break}
   dst.args.push(ids[local])
  Edge{target=e.target =first count=dst.args.len-first}
 
@@ -229,15 +237,14 @@ pkg transform(m const *Mir) ?Mir uses alloc:
  n=m.blocks.len;size=m.code.len
  if n==0||size>(~0)/n||!_candidate(m): return none
  use s=Numbering{
-  pred=Links{head=vec.zeros<uint>(n)} extra=Links{head=vec.zeros<uint>(n)}
-  alias=vec.zeros<uint>(size) seen=vec.zeros<uint>(n)
+  extra=Links{head=vec.zeros<uint>(n)}
   table=map.u64_new_fast() names=map.u64_new_fast()
   =size budget=size+m.args.len+n}
  roots=_origins(m,&s.pred)
  s.root=roots
  for bi,b in m.blocks:
   for id in b.first..b.end: s.visit(m,bi,id)
- if !s.changed: return none
+ if s.alias.len==0: return none
  s.rewrite(m)
 
 optimize(m const *Mir) ?Mir uses alloc:
