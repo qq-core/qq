@@ -150,10 +150,7 @@ emit_wasm_ex(sm *Sema,entry uint,release,is_test,unchecked,is_web bool,names con
  if g.err.len > 0 { em = g.err; tests.close(); drop_val(&g); return WasmOut{ok=false err=em data=str.buf_new()} }
  if g.need_realloc || is_web { g.need_alloc = true; g.need_free = true }
  if g.need_free { g.need_alloc = true }; if g.need_alloc || g.need_u32: g.has_trap = true
- live=vec.with_cap<bool>(sm.fns.len); for slot in g.fn_slot: live.push(slot!=NO)
- if (!g.unchecked && (g.has_idx || verify_contract.has_any_con(sm, &live))) || g.has_div:
-  verify.compute_elidable_ex(sm.ctx,sm,&live,g.unchecked||!g.has_idx,false,&g.elid,&g.con,&roots)
- live.close()
+ wasm_proofs.compute(&g,&roots)
  if g.has_sha2 { while (g.ro.len & 3) != 0 { g.ro.push_byte(0) }; g.sha2_k_off = RODATA_BASE + g.ro.len; for i..64: wasm_enc.f32(&g.ro, a64_sha2.k_word(i)) }
  if g.has_crc32 { while (g.ro.len & 3) != 0 { g.ro.push_byte(0) }; g.crc32_t_off = RODATA_BASE + g.ro.len; for i..256 { c = i; for _b..8 { c = (c >> 1) ^ (if (c & 1) != 0: 0xedb88320 else: 0) }; wasm_enc.f32(&g.ro, c) } }
  if g.zero_ro_sz > 0 { while (g.ro.len & 7) != 0 { g.ro.push_byte(0) }; g.zero_ro = RODATA_BASE + g.ro.len; for _i..g.zero_ro_sz: g.ro.push_byte(0) }
