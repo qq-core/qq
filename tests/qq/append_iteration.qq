@@ -1,0 +1,37 @@
+// Iteration captures the argument before the method runs. Saving the index
+// before the guard also keeps it independent of changes to the receiver.
+struct Window: base *byte,used,limit uint
+
+Window.reset():
+ used=0
+ limit=8
+ trust {base[7]=71}
+
+Window.put(x byte):
+ pos=used
+ if pos==limit: reset()
+ trust {*(base+pos*byte.size)=x}
+ used=pos+1
+
+_append(w *Window,xs const []byte) uses mem:
+ for x in xs: w.put(x)
+
+test "append preserves the saved index and the argument across a reset":
+ data byte[8]
+ data[7]=99
+ w=Window{base=&data[0] used=2 limit=2}
+ trust {_append(&w,data[7..])}
+ assert(w.used==3&&data[0]==0&&data[2]==99&&data[7]==71)
+ src byte[4]=[1 as byte,2,3,4]
+ w.limit=5
+ _append(&w,src[..])
+ assert(w.used==7&&data[3]==1&&data[4]==2&&data[5]==3&&data[6]==4)
+
+test "append sees earlier length updates when reading the receiver":
+ data byte[257]
+ w=Window{base=&data[0] used=255 limit=257}
+ trust:
+  p=(&w.used) as *byte[8]
+  _append(&w,(*p)[..2])
+  current=(&w.used) as *byte[8]
+  assert(w.used==257&&data[256]==(*current)[1])

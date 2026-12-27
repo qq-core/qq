@@ -209,7 +209,7 @@ _iter_guard_mask(g *AGen, st Stmt, lid uint) uint uses mem:
  if m == NO || m == (1 << sl.n) - 1: 0 else: m
 
 emit_iter(g *AGen, st Stmt, si tys.StmtInfo) uses alloc mem:
- if _try_unroll_lit_arr(g, st, si) || a64_inl_cold.try_fast_append_iter(g, st, si) || a64_fp.try_fast_for_iter(g, st, si): return
+ if _try_unroll_lit_arr(g,st,si)||a64_fp.try_fast_for_iter(g,st,si): return
  it_ty = g.sm.einfo[st.a].ty; ity = g.sm.tys[it_ty]
  sp_lid = if g.sm.ctx.exprs[st.a].kind == EK_IDENT && g.sm.einfo[st.a].rk == tys.RK_LOCAL && is_sp_param(g, g.sm.einfo[st.a].r1): g.sm.einfo[st.a].r1 else: NO
  islot = 0
@@ -257,6 +257,7 @@ emit_iter(g *AGen, st Stmt, si tys.StmtInfo) uses alloc mem:
  // Only a private cursor can advance. A split source may be read again after the loop.
  base = if pr != 0: pr elif scalar && sp_lid != NO: g.loc_reg[g.sp_ptr[sp_lid]] else: 0
  if base == 0 { base = 1; _iter_ptr(g, ity, sp_lid, islot, base) }
+ if scalar: done=a64_inl_cold.append_prefix(g,st,si,base,ir,initial,walk)
  if scalar && (esz in 1,2,4,8): load_scalar_item(g, si, base, idx_r, esz, walk)
  else:
   addr = if walk: pr else: 0
