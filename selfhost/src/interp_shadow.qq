@@ -1,0 +1,64 @@
+/// Storage for the interpreter's shadow pages, allocations and pointer tags.
+import ast: NO
+import interp_rt: Vm,GLOB_BASE
+import interp_borrows: BorrowState,AllocRec,TagRec,StackAlloc,ThBorrows,PERM_ROOT,PERM_FROZEN,B_MAX_THREADS,pack_prov
+
+pkg init_state(bs *BorrowState,vm *Vm) uses alloc:
+ bs.allocs.push(AllocRec{})
+ bs.tags.push(TagRec{})
+ sm=vm.sm
+ for gi..vm.glob_off.len:
+  base=GLOB_BASE+vm.glob_off[gi];sz=sm.ty_size(sm.globals[gi].ty)
+  aid,_=new_alloc(bs,base,base+(if sz==0: 1 else: sz),false);bs.glob_aid.push(aid)
+ for ci..vm.ca_off.len:
+  base=vm.ca_off[ci];nb=sm.const_arrs[ci].byte_n
+  aid,_=new_alloc(bs,base,base+(if nb==0: 1 else: nb),true);bs.ca_aid.push(aid)
+ for ai..vm.argv_p.len:
+  p=vm.argv_p[ai];n=vm.argv_n[ai]
+  aid,tag=new_alloc(bs,p,p+n+1,true);bs.ro_prov.set(p,pack_prov(aid,tag))
+
+_close_thread(raw uint) uses alloc mem {tb=trust {raw as *ThBorrows};tb.prots.close();tb.sa.close();tb.aprov.close()}
+
+pkg close_fields(bs *BorrowState) uses alloc mem:
+ for p in bs.slabs: if p!=0: trust {free(p as *byte)}
+ bs.slabs.close()
+ bs.allocs.close();bs.tags.close()
+ bs.chunk_aid.close();bs.glob_aid.close();bs.ca_aid.close()
+ bs.ro_prov.close()
+ for i..B_MAX_THREADS: _close_thread((&bs.ths[i]) as uint)
+
+pkg get_slab(bs *BorrowState,pg uint,create bool) uint uses alloc mem:
+ si=bs.page_map[pg] as uint
+ if si!=0: return bs.slabs[si - 1]
+ if !create: return 0
+ p=trust {raw=alloc(4096);memzero(raw,4096);raw as uint}
+ bs.slabs.push(p)
+ bs.page_map[pg]=bs.slabs.len as word
+ p
+
+pkg new_alloc(bs *BorrowState,base,end uint,is_ro bool) (uint,uint) uses alloc:
+ aid=bs.allocs.len
+ tag=bs.tags.len
+ perm=if is_ro: PERM_FROZEN else: PERM_ROOT
+ bs.allocs.push(AllocRec{=base end root_tag=tag live=true is_ro=is_ro})
+ bs.tags.push(TagRec{parent=0 alloc_id=aid lo=base hi=end depth=0 tid=0 perm=perm is_const=is_ro is_str=is_ro})
+ (aid,tag)
+
+pkg new_tag(bs *BorrowState,parent,aid,lo,hi,depth uint,tid,perm byte,
+ prot,ic,is_str,fw bool,fn_id uint=NO) uint uses alloc:
+ tag=bs.tags.len
+ bs.tags.push(TagRec{
+  =parent alloc_id=aid lo hi depth fn_id=fn_id as word tid perm
+  protected=prot is_const=ic is_str=is_str from_wild=fw
+ })
+ tag
+
+pkg ensure_stack_alloc(bs *BorrowState,tid,lo,hi uint) uint uses alloc:
+ i=bs.ths[tid].sa.len
+ while i > 0:
+  i--
+  s=bs.ths[tid].sa[i]
+  if s.base==lo&&s.end==hi: return pack_prov(s.aid,s.tag)
+ aid,tag=new_alloc(bs,lo,hi,false)
+ bs.ths[tid].sa.push(StackAlloc{base=lo end=hi aid=aid tag=tag})
+ pack_prov(aid,tag)
