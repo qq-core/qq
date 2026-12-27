@@ -14,6 +14,44 @@ import std/hpack
 import std/net
 import std/str
 
+late_write(cfg *h2.H2Config,client *h2.H2Conn,server *net.TcpStream,mode str) int uses alloc io net mem:
+ tunnel=mode in "late_ping_tunnel","late_upload_tunnel"
+ active=mode in "late_ping_active","late_upload_active"
+ ping=str.starts_with(mode,"late_ping")
+ upload=str.starts_with(mode,"late_upload")
+ request=if tunnel: h2.request("CONNECT","one.test:443","","") else: h2.request("POST","one.test","http","/")
+ request.set_body("upload")
+ hdr=str.buf_new()
+ hpack.enc_indexed(&hdr,8)
+ if mode=="late_ping_length": hpack.enc_header(&hdr,"content-length","1",false)
+ wire=str.buf_new()
+ h2.encode_frame(&wire,h2.FT_SETTINGS,0,0,if upload: "" else: "\x00\x04\x00\x00\x00\x00")?
+ h2.encode_frame(&wire,h2.FT_HEADERS,h2.FL_END_HEADERS|(if active: 0 else: h2.FL_END_STREAM),1,hdr.as_str())?
+ if ping: h2.encode_frame(&wire,h2.FT_PING,0,0,"afterend")?
+ elif !upload: h2.encode_frame(&wire,h2.FT_SETTINGS,0,0,"")?
+ _=server.write_str_timeout(wire.as_str(),2000)?
+ if !client.c.poll_read(2000): return 30
+ response=client.send_timeout(cfg,&request,0,2000) !net {
+  if client.dead&&!client.c.open: return 10
+  return 31
+ } !badh2 {
+  if client.dead&&!client.c.open: return 11
+  return 32
+ }
+ if response.status!=200||response.body.len!=0: return 33
+ if mode=="late_upload_healthy":
+  if client.dead||!client.c.open||client.c.nonblock: return 34
+  dl=net.deadline_after(2000)?
+  preface byte[24]
+  server.read_exact_deadline(preface[..],dl)?
+  for kind in [h2.FT_SETTINGS,h2.FT_HEADERS,h2.FT_SETTINGS]:
+   frame=h2.read_frame_deadline(server,16384,dl)?
+   if frame.ftype!=kind: return 40
+  data=h2.read_frame_deadline(server,16384,dl)?
+  if data.ftype!=h2.FT_DATA||data.flags!=h2.FL_END_STREAM||data.sid!=1||data.payload!="upload": return 41
+ elif !client.dead||client.c.open: return 35
+ 0
+
 main() int uses alloc io net mem:
  mode=arg(1)
  cfg=h2.default_config()
@@ -23,6 +61,7 @@ main() int uses alloc io net mem:
  use listener=net.listen("127.0.0.1",0)?
  use client=h2.connect_h2c_timeout("127.0.0.1",listener.port()?,&cfg,2000)?
  use server=listener.accept()?
+ if str.starts_with(mode,"late_"): return late_write(&cfg,&client,&server,mode)?
  post=mode=="cancel"
  tunnel=mode in "tunnel","restore_tunnel"
  hdr=str.buf_new()
@@ -71,11 +110,24 @@ CASES = (
     ("restore_tunnel", "restore", 10),
     ("limit_healthy", "", 0),
     ("restore_limit", "restore_limit", 0),
+    ("late_ping", "ping", 0),
+    ("late_settings", "settings", 0),
+    ("late_upload", "upload", 0),
+    ("late_ping_active", "ping", 10),
+    ("late_upload_active", "upload", 10),
+    ("late_ping_tunnel", "ping", 10),
+    ("late_upload_tunnel", "upload", 10),
+    ("late_ping_length", "ping", 11),
+    ("late_upload_healthy", "", 0),
 )
+WRITE_FAILURE = b"injected H2 write failure\n"
 FAULT = {
     "": b"",
-    "credit": b"injected H2 control write failure\n",
-    "cancel": b"injected H2 control write failure\n",
+    "credit": WRITE_FAILURE,
+    "cancel": WRITE_FAILURE,
+    "ping": WRITE_FAILURE,
+    "settings": WRITE_FAILURE,
+    "upload": WRITE_FAILURE,
     "restore": b"injected H2 mode restoration failure\n",
     "restore_limit": b"injected H2 mode restoration failure\n",
 }

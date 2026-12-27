@@ -308,7 +308,12 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
     } {ty,fl,id,pay=got;pending=Frame{ty fl id pay}}
    elif !got_end: fail limit
    if pending==none&&avail>0:
-    _send_body_chunk(&c,sid,r.body,&bo,peer_max_frame as uint,avail as uint,&conn_win,&stream_win,dl)?;continue
+    _send_body_chunk(&c,sid,r.body,&bo,peer_max_frame as uint,avail as uint,&conn_win,&stream_win,dl) !net {
+     io_failed=true
+     if !can_finish||tunnel: fail net
+     break
+    }
+    continue
   if pending==none&&can_finish: break
   f=if p=pending {nf++;p} else: _next_frame(&nf,dl) !eof {
    io_failed=true
@@ -333,7 +338,11 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
    if f.ftype==FT_HEADERS&&got_hdr&&resp.status in 204,304: fail badh2
    _proc_hdr(sid,max_hl,r.method,&f,&hblk,&in_hdr,&hdr_es,&got_end,&got_hdr,&has_cl,&cl_val,&cont_n,&resp)?
   else:
-   _control(sid,&conn_win,&stream_win,bo<r.body.len,&f,&goaway,dl)?
+   _control(sid,&conn_win,&stream_win,bo<r.body.len,&f,&goaway,dl) !net {
+    io_failed=true
+    if !can_finish||tunnel: fail net
+    break
+   }
    if f.ftype==FT_GOAWAY {goaway_last=goaway as word;got_goaway=true;if (sid as uint)>goaway: fail badh2}
    if f.ftype==FT_RST&&f.sid==sid: reset=read_u32_be(f.payload.as_str(),0)
   if credit>0&&(got_end||reset!=none||credit>=batch):
