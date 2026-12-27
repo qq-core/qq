@@ -101,6 +101,16 @@ pkg materialize_views(sm *Sema) uses alloc mem:
  _wrapper_stores(sm)
  _cmp_sites(sm, &sites, start)
  agg_eq.materialize(sm, &sites)
+ // Reuse typed arithmetic and evaluate the destination once, including an indexed field.
+ for sid..sm.ctx.stmts.len:
+  st=&sm.ctx.stmts[sid]
+  if st.kind!=SK_INCDEC||st.a>=sm.einfo.len: continue
+  tt=sm.einfo[st.a].ty
+  if !(tt in T_F32,T_F64): continue
+  one=Expr{kind=EK_FLOAT s="1.0" file=st.file line=st.line col=st.col}
+  op=if st.flag: AO_ADD else: AO_SUB
+  rhs=sm.add_typed_expr(one,ExprInfo{ty=tt iface_impl=NO})
+  dst=&sm.ctx.stmts[sid];dst.kind=SK_ASSIGN;dst.b=op;dst.c=rhs;dst.flag=false
 
 // Both passes need the same checked comparisons, in expression order.
 _cmp_sites(sm const *Sema, sites *Vec<uint>, start uint) uses alloc:

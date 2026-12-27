@@ -1,0 +1,16 @@
+struct Pair: x f32,y f64
+
+_next(n *uint) uint:
+ i=*n
+ *n+=1
+ i
+
+test "Float steps use numeric arithmetic and evaluate each indexed target once":
+ rows=[Pair{1.25,3.5},Pair{0.5,-0.25}]
+ n=0
+ rows[_next(&n)].x++
+ rows[_next(&n)].y--
+ assert(n==2&&rows[0].x==2.25&&rows[1].y==-1.25)
+ x f32=16777216
+ x++
+ assert(x==16777216)
