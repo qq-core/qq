@@ -45,9 +45,10 @@ _aligned(a *alloc.Arena,p,pad uint) bool:
   true
  else: false
 
-_fill_tail(a *alloc.Arena,n uint) bool:
- if tail=a.try_alloc(n):
-  tail[tail.len-1]=0x46
+_fill_tail(a *alloc.Arena,p,n uint) bool:
+ if tail=a.try_alloc(n,4):
+  if tail.len!=n||((&tail[0]) as uint)!=p: return false
+  tail[n-1]=0x46
   true
  else: false
 
@@ -65,7 +66,11 @@ _arena() byte:
  if a.used!=mark: return 'u'
  if _=a.try_alloc(1,0): return 'z'
  if a.used!=mark: return 'u'
- if !_fill_tail(&a,22-mark): return 't'
+ // The previous grant ends one byte past a 16-byte boundary.
+ room=22-mark
+ if _=a.try_alloc(room-2,4): return 'h'
+ if a.used!=mark: return 'u'
+ if !_fill_tail(&a,p+mark+3,room-3): return 't'
  if a.used!=22: return 's'
  if _=a.try_alloc(1): return 'o'
  if a.used!=22: return 'b'
@@ -76,7 +81,8 @@ _probe(n uint) byte:
  if result=_fixed(n):
   if result!='+': return result
  else: return 'r'
- if _arena()!='+': return 'a'
+ arena_result=_arena()
+ if arena_result!='+': return arena_result
  if n==0: 'E' elif n==1: '+' else: 'O'
 
 main() int uses mem mmio:
