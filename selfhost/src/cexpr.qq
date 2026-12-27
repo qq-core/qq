@@ -160,7 +160,9 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
    lt = check_expr_m(fc, ex.a, lexp, _peer(mode))
    uw = fc.sm.unwrap_opt(lt)
    rt = check_expr_m(fc, ex.b, uw, mode & MODE_CAUGHT)
-   rex = fc.sm.ctx.exprs[ex.b]; _=ccall.check_iface_box(fc, ex.b, rt, uw, rex.file, rex.line, rex.col)
+   rex = fc.sm.ctx.exprs[ex.b]
+   if rt != T_VOID || !fc.sm.is_opt(lt) || rex.kind != EK_CALL || !safety_util.expr_exits(fc.sm, ex.b, false):
+    _=ccall.check_iface_box(fc, ex.b, rt, uw, rex.file, rex.line, rex.col)
    ty = uw
   fc.sm.einfo[id].arr_flags |= fc.sm.einfo[ex.a].arr_flags | fc.sm.einfo[ex.b].arr_flags
  if fc.sm.erased.types.len!=0: ty=erased.convert(fc,id,ty,ein,mode)

@@ -1,3 +1,4 @@
+mod coalesce;
 mod member;
 
 use super::collect::*;
@@ -249,24 +250,7 @@ impl Checker<'_> {
                 if *propagate { self.propagate_errors(ctx, &rem, span); } else if unknown || !rem.is_empty() { self.set_expr_err(id, rem); }
                 it
             }
-            Expr::Coalesce { lhs, rhs } => {
-                let r = if matches!(arena.get_expr(*lhs).0, Expr::None) && expected.is_none() {
-                    let rt = self.check_expr_inner(arena, ctx, *rhs, None, mode & MODE_CAUGHT);
-                    let ot = self.types.opt(rt);
-                    self.check_expr(arena, ctx, *lhs, Some(ot));
-                    rt
-                } else {
-                    let lexp = expected.map(|t| if self.types.is_opt(t) { t } else { self.types.opt(t) });
-                    let lt = self.check_expr_inner(arena, ctx, *lhs, lexp, peer);
-                    let unwrapped = self.types.unwrap_opt(lt).unwrap_or(lt);
-                    let rt = self.check_expr_inner(arena, ctx, *rhs, Some(unwrapped), mode & MODE_CAUGHT);
-                    self.check_compat_expr(arena, ctx, *rhs, rt, unwrapped, arena.get_expr(*rhs).1);
-                    unwrapped
-                };
-                if self.const_arr_exprs.contains(lhs) || self.const_arr_exprs.contains(rhs) { self.const_arr_exprs.insert(id); }
-                if self.packed_arr_exprs.contains(lhs) || self.packed_arr_exprs.contains(rhs) { self.packed_arr_exprs.insert(id); }
-                r
-            }
+            Expr::Coalesce { lhs, rhs } => self.check_coalesce(arena, ctx, id, (*lhs, *rhs), expected, (mode & MODE_CAUGHT, peer)),
             Expr::AddrOf(inner) => {
                 let it = self.check_expr(arena, ctx, *inner, None);
                 self.retire_local_fn(arena, ctx, *inner);

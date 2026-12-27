@@ -9,6 +9,26 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILTIN_EXIT = """struct Row: a, b, c uint
+read(value ?Row) Row uses io: value ?? exit(23)
+main() uint uses io:
+ defer print_u(99)
+ row=read(Row{3,5,8})
+ if row.a+row.b+row.c!=16: return 98
+ _=read(none)
+ 97
+"""
+BUILTIN_PANIC = """read(value ?uint) uint uses panic: value ?? FALLBACK
+main() uint uses panic:
+ if read(9)!=9: return 98
+ read(none)
+"""
+SHADOWED_VALUE = """read(value ?uint) uint:
+ exit=|| 41
+ value ?? exit()
+main() uint: read(none)
+"""
+
 RUNTIME = """import std/str
 
 step(out *uint, digit uint) uint:
@@ -178,6 +198,13 @@ INVALID = (
     ("unhandled_error", "f(x ?uint) ?uint!bad: if x==none: fail bad else: x\ng(x ?uint) uint: f(x) ?? return 8\n",
      "E112", "unhandled error"),
     ("defer", "f(x ?uint):\n defer { _=(x ?? return) }\n", "E116", "inside a 'defer' block"),
+    ("returning_void", "wait() {}\nf(x ?uint) uint: x ?? wait()\n", "E116", "got 'void'"),
+    ("shadowed_trap", "trap() {}\nf(x ?uint) uint: x ?? trap()\n", "E116", "got 'void'"),
+    ("assert_variable", "f(x ?uint, ok bool) uint uses panic: x ?? assert(ok)\n", "E116", "got 'void'"),
+    ("non_optional", "f(x uint) uint uses io: x ?? exit(23)\n", "E116", "got 'void'"),
+    ("builtin_effect", "f(x ?uint) uint: x ?? exit(23)\n", "E105", "undeclared effect(s): io"),
+    ("builtin_argument", 'f(x ?uint) uint uses io: x ?? exit("bad")\n', "E116", "argument 1 of 'exit'"),
+    ("builtin_compile_error", 'f(x ?uint) uint: x ?? comptime_error("missing value")\n', "E116", "missing value"),
 )
 
 
@@ -187,6 +214,25 @@ def run(exe: Path, source: Path, *args: str) -> subprocess.CompletedProcess:
         env=dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1"),
         capture_output=True, text=True, timeout=25, check=False,
     )
+
+
+def check_builtin_fallbacks(exe: Path, root: Path, targets: tuple[str, ...]) -> None:
+    cases = (
+        ("builtin_exit", BUILTIN_EXIT, 23),
+        ("builtin_trap", BUILTIN_PANIC.replace("FALLBACK", "trap()"), None),
+        ("builtin_assert", BUILTIN_PANIC.replace("FALLBACK", "assert(false)"), None),
+        ("shadowed_value", SHADOWED_VALUE, 41),
+    )
+    for name, text, expected in cases:
+        source = root / f"{name}.qq"
+        source.write_text(text, encoding="utf-8")
+        for target in targets:
+            proc = run(exe, source, "run", "-t", target)
+            if expected is None:
+                trapped = proc.stderr.startswith("qq trap ") or "trapped with code 0x" in proc.stderr
+                assert (proc.returncode, proc.stdout, trapped) == (1, "", True), (exe, target, name, proc)
+            else:
+                assert (proc.returncode, proc.stdout, proc.stderr) == (expected, "", ""), (exe, target, name, proc)
 
 
 def main() -> None:
@@ -217,6 +263,8 @@ def main() -> None:
                 row = json.loads(proc.stdout)
                 assert proc.returncode == 1 and not row["ok"], (exe, name, proc)
                 assert [(e["code"], message in e["msg"]) for e in row["errors"]] == [(code, True)], (exe, name, row)
+            targets = ("interp", "native", "c11") if exe == args.qqc.resolve() else ("interp", "native")
+            check_builtin_fallbacks(exe, root, targets)
     print("PASS early coalescing exits in Stage 0 and Selfhost")
 
 
