@@ -61,6 +61,22 @@ _byte_element(use v *View,ty uint) bool:
  elem=tree.tys[ty]
  elem.kind==TE_NAMED&&elem.s in "byte","u8"&&!view_names.type_parameter(v,elem.s)
 
+// A local generic signature can use `bytes` as a type parameter.
+_byte_operand_type(use v *View,e Expr) uint:
+ with tree
+ if e.kind==EK_CALL:
+  di=view_names.declaration(v,e)
+  if di!=NO&&fndecls[di].tp_n==0&&fndecls[di].rtp_n==0: return fndecls[di].ret
+ elif e.kind==EK_FIELD:
+  base=exprs[e.a]
+  ty=if base.kind in EK_CAST,EK_STRUCT: base.a else: NO
+  if base.kind==EK_IDENT:
+   if b=v.binding(base.s): ty=b.ty
+  owner=if ty<tys.len&&tys[ty].kind==TE_PTR: tys[ty].a else: ty
+  if owner<tys.len&&tys[owner].kind==TE_NAMED&&!view_names.type_parameter(v,tys[owner].s):
+   if field=view_names.local_field(tree,ty,e.s): return field.ty
+ NO
+
 _bytes(use v *View,id uint) bool:
  with tree
  sliced=false;alias=false
@@ -78,6 +94,7 @@ _bytes(use v *View,id uint) bool:
   elif sliced&&e.kind==EK_ARRAY&&e.b>0:
    first=exprs[ids[e.a]]
    return first.kind==EK_CHAR||first.kind==EK_CAST&&_byte_element(v,first.a)
+  elif !alias: ty=_byte_operand_type(v,e)
   else: return false
   if ty>=tys.len: return false
   t=tys[ty]

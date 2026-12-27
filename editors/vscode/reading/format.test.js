@@ -9,6 +9,14 @@ _named(format,fmt,fmt1 uint) str.Buf uses alloc:
 _bytes(c byte) str.Buf uses alloc: f"{c:c} \xff %"
 _packet(body bytes,pad []byte,n int) str.Buf uses alloc:
  f"{body}{pad}/{n:c}\xff{n}"
+struct Packet: chunk const []byte, caption str
+_packet_body(raw bytes) bytes: raw
+_byte_results(raw bytes, packet Packet) str.Buf uses alloc:
+ f"π{_packet_body(raw)}|{packet.chunk}|{packet.caption}"
+struct Wrapped<bytes>: payload bytes
+_identity<bytes>(data bytes) bytes: data
+_string_results(box Wrapped<str>, label str) str.Buf uses alloc:
+ f"{box.payload}:{_identity(label)}"
 _letter(n int) str.Buf uses alloc: f"{n:c}"
 _generic<bytes>(label bytes) str.Buf uses alloc: f"note={label}"
 _adjacent(hi,lo byte) str.Buf uses alloc: f"{hi:c}{lo:c}"
@@ -36,6 +44,10 @@ _ok(active bool) str.Buf!empty uses alloc:
 _plain(value uint) str.Buf uses alloc:
  f"{value:04x} {value:04} {value:d}"
 `
+  for (const eol of ['\n', '\r\n']) checkProjection(source.replaceAll('\n', eol), read, preview, style)
+}
+
+function checkProjection(source, read, preview, style) {
   const { sites, ...view } = read(source, style)
   const { text, lines } = view
   assert.ok(!view.paused && !view.mixed, text)
@@ -44,7 +56,8 @@ _plain(value uint) str.Buf uses alloc:
   assert.deepEqual(preview(source, style).lines, lines)
   for (const arg of [
     'n:04X', 'format:03', 'fmt:04', 'fmt1:x', 'c:c', 'body}', 'pad}', 'n:c',
-    'active}', 'value:04x', 'hi:c', 'lo:c', 'code & 127', 'data[..]', 'rest}', 'label}'
+    'active}', 'value:04x', 'hi:c', 'lo:c', 'code & 127', 'data[..]', 'rest}', 'label}',
+    '_packet_body(raw)', 'raw)}', 'packet.chunk', 'chunk}', 'caption}', 'payload}', '_identity(label)'
   ]) {
     const start = source.indexOf(arg)
     const site = sites.find(s => s.symbol && s.start === start)
@@ -59,6 +72,8 @@ _plain(value uint) str.Buf uses alloc:
     assert.match(text, /\{value:04x\}/)
     assert.ok(text.includes(String.raw`(bytes([c]) + b" \xff %")`), text)
     assert.ok(text.includes(String.raw`bytes(body) + bytes(pad) + b"/" + bytes([n & 255]) + b"\xff" + f"{n}".encode()`), text)
+    assert.ok(text.includes('bytes(_packet_body(raw)) + b"|" + bytes(packet.chunk) + b"|" + f"{packet.caption}".encode()'), text)
+    assert.ok(text.includes('return f"{box.payload}:{_identity(label)}"'), text)
     assert.ok(text.includes('return f"note={label}"'), text)
     assert.ok(text.includes('(bytes([n & 255]))'), text)
     assert.ok(text.includes('(bytes([hi]) + bytes([lo]))'), text)
@@ -70,6 +85,8 @@ _plain(value uint) str.Buf uses alloc:
   } else if (style === 2) {
     assert.ok(text.includes('new Uint8Array([c, 0x20, 0xff, 0x20, 0x25])'), text)
     assert.ok(text.includes('...body, ...pad, 0x2f, n & 255, 0xff, ...new TextEncoder().encode(`${n}`)'), text)
+    assert.ok(text.includes('..._packet_body(raw), 0x7c, ...packet.chunk, 0x7c, ...new TextEncoder().encode(`${packet.caption}`)'), text)
+    assert.ok(text.includes('return `${box.payload}:${_identity(label)}`'), text)
     assert.ok(text.includes('return `note=${label}`'), text)
     assert.ok(text.includes('new Uint8Array([n & 255])'), text)
     assert.ok(text.includes('new Uint8Array([hi, lo])'), text)
@@ -85,6 +102,8 @@ _plain(value uint) str.Buf uses alloc:
     assert.match(text, /fmt2\.Sprintf\("%s \\xff %%", \[\]byte\{c\}\)/)
     assert.match(text, /fmt2\.Sprintf\("%04x %04d %d", value, value, value\)/)
     assert.ok(text.includes(String.raw`"%s%s/%s\xff%v", body, pad, []byte{byte(n)}, n`), text)
+    assert.ok(text.includes('fmt2.Sprintf("π%s|%s|%v", _packet_body(raw), packet.chunk, packet.caption)'), text)
+    assert.ok(text.includes('fmt2.Sprintf("%v:%v", box.payload, _identity(label))'), text)
     assert.ok(text.includes('fmt2.Sprintf("note=%v", label)'), text)
     assert.ok(text.includes('fmt2.Sprintf("π%s%s%s", data[:], rest, tag[:])'), text)
     assert.ok(text.includes('fmt2.Sprintf("%v:%s", data, a)'), text)
