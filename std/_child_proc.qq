@@ -40,7 +40,8 @@ _open_pipe(fd uint) fs.File:
  trust {fs.File{fd=fd as int open=true}}
 
 /// Starts `exe` using the supplied full `argv` and working directory. Empty `cwd` inherits the parent's directory.
-/// Returns independently owned process, stdin, stdout and stderr in this order. Fails `unavailable` without a hosted implementation.
+/// Returns independently owned process, stdin, stdout and stderr in this order.
+/// Fails `unavailable` without a hosted implementation.
 start(exe str,argv const []str,cwd str="") (Process,Input,Output,Output)!io|unavailable uses io alloc:
  n=argv.len
  if exe.len==0||n==0||n>_MAX_ARGC||argv[0].len==0||_has_nul(exe)||_has_nul(cwd): fail io
@@ -54,7 +55,12 @@ start(exe str,argv const []str,cwd str="") (Process,Input,Output,Output)!io|unav
   _spawn_words(words[..],exe,cwd,argv,&handles)
  if rc==-2: fail unavailable
  rc==0 else io
- (Process{_handle=handles[0]},Input{_pipe=_open_pipe(handles[1])},Output{_pipe=_open_pipe(handles[2])},Output{_pipe=_open_pipe(handles[3])})
+ (
+  Process{_handle=handles[0]},
+  Input{_pipe=_open_pipe(handles[1])},
+  Output{_pipe=_open_pipe(handles[2])},
+  Output{_pipe=_open_pipe(handles[3])}
+ )
 
 /// Polls at zero or waits up to `timeout_ms` for exit. Returns `none` if the process has not exited.
 /// Values above 4294967294, a closed handle and wait failures return `io`.
