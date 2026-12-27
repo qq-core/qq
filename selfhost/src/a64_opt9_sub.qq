@@ -55,6 +55,12 @@ _rename_gpr(w,old_r,new_r uint,defs bool) uint:
  if (fields&_N)!=0&&((w>>5)&31)==old_r: out^=change<<5
  if (fields&_A)!=0&&((w>>10)&31)==old_r: out^=change<<10
  if (fields&_M)!=0&&((w>>16)&31)==old_r: out^=change<<16
+ // Writeback cannot alias transferred GPRs. A paired load also needs distinct targets.
+ if defs&&(group&5)==4&&(fields&_D)!=0:
+  rt=out&31;rn=(out>>5)&31;rt2=(out>>10)&31;pair=(fields&_A)!=0
+  if pair&&(w&0x00400000)!=0&&rt==rt2: return 0
+  wb=if pair: (w&0x00800000)!=0 else: (w&0x3b200400)==0x38000400
+  if wb&&rn!=31&&(rn==rt||(pair&&rn==rt2)): return 0
  out
 
 // Registers must be below 31 so the encoding cannot name SP or ZR.

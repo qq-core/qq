@@ -1,6 +1,6 @@
 import ast; import tys; import a64_gen
 import a64_opt16; import a64_asm
-import a64_for; import a64_opt7
+import a64_for;import a64_opt7;import a64_opt9
 
 max_branch(op word, live uint) uses alloc mem:
  use code=vec.zeros<word>(live+1)
@@ -13,6 +13,14 @@ max_branch(op word, live uint) uses alloc mem:
 test "A64 tbz and cbz at maximum positive displacement keep both targets":
  max_branch(0x3603ffe2,8192)
  max_branch(0xb47fffe2,262144)
+
+test "A64 renaming keeps writeback and paired load registers distinct":
+ assert(a64_opt9.rename_gpr9(0xf8008413,19,0)==0) // str x19,[x0],#8
+ assert(a64_opt9.rename_gpr9(0xf8408660,19,0)==0) // ldr x0,[x19],#8
+ assert(a64_opt9.rename_gpr9(0xa8814c20,19,1)==0) // stp x0,x19,[x1],#16
+ assert(a64_opt9.rename_gpr9(0xa9404c03,19,3)==0) // ldp x3,x19,[x0]
+ assert(a64_opt9.rename_gpr9(0xa9004c03,19,3)==0xa9000c03)
+ assert(a64_opt9.rename_gpr9(0xf9000413,19,0)==0xf9000400)
 
 test "A64 keeps the intermediate branch if a chain crosses the B range":
  // Model a distant backward jump using only the two target words.
