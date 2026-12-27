@@ -104,6 +104,8 @@ def check_ignore_rules(folder, programs):
         "qC2.log": 0, "qq2.log": 1, "src/q92.log": 1,
         "posix/file1.log": 0, "posix/filed].log": 1, "slot1.log": 1, "slotQ.log": 0,
         "-xa.c": 1, "src/-xa.c": 1,
+        "trace-7.log": 0, "src/trace-8.txt": 0, "trace-x.log": 1, "trace-3{.log,.txt}": 1,
+        "level-xa": 0, "level-4b": 1, "src/level-zc": 0,
         "src/{foo.c": 1, "src/foo}.c": 1, "root{foo.c": 1,
         "src/{a,{b,c}": 1, "src/{a,b": 1, "src/{a,c": 1,
         "src/{class.c": 0, "src/}class.c": 0, "src/class.c": 1,
@@ -123,7 +125,9 @@ def check_ignore_rules(folder, programs):
             ignore.write(b"empty{{},yes}.c\nall{{,}{,},}.c\nq[A-Z0-4]{1,2}.log\n[a-b-d]x{a,b}.c\n")
             ignore.write(b"*" * (512 - len(long_tail)) + long_tail + b"\n")
         (root / "src").mkdir()
-        (root / ".ignore").write_bytes(b"!*.tmp\n*.bak\n")
+        (root / ".ignore").write_bytes(
+            b"!*.tmp\n*.bak\ntrace-[[:digit:]]{.log,.txt}\nlevel-[![:digit:]]{{a,b},c}\n"
+        )
         (root / ".rgignore").write_bytes(b"*.gen\n")
         (root / "src/.gitignore").write_bytes(b"!keep.{qq,rs}\n*.tmp\n!*.bak\n")
         (root / "src/.ignore").write_bytes(b"!keep.bak\n!*.gen\n")

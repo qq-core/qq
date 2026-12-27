@@ -84,6 +84,11 @@ _simple_ignore_class_end(s str,i uint) uint:
  while j<s.len:
   c=s[j]
   if c==']'&&!first: return j+1
+  if c=='['&&j+1<s.len&&s[j+1]==':':
+   start=j+2
+   size=str.index_of_byte(s[start..],']') else return 0
+   if size==0||s[start+size-1]!=':': return 0
+   j=start+size+1;first=false;continue
   if c=='\\'||c>=128||(c=='['&&(j+1>=s.len||s[j+1]!=']')): return 0
   first=false
   if s.len-j>=3&&s[j+1]=='-'&&s[j+2]!=']':
