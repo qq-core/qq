@@ -117,6 +117,7 @@ _handler(sm *Sema,f Frame,slots *Vec<uint>,id uint,relay bool) uses alloc mem:
   p=destination(sm,f,slots,t,relay)
   value=sm.add_typed_expr(Expr{kind=EK_DEREF a=p},ExprInfo{ty=t iface_impl=NO})
   bind=_local(sm,sm.carm_var[ai],t,value)
+  ctx.stmts[bind].s=arm.bind
   block=prepend(ctx,bind,arm.b_s,arm.b_n)
   ctx.carms[ai].b_s=block
   ctx.carms[ai].b_n++
