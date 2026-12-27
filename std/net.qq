@@ -34,6 +34,9 @@ connect_timeout(host str,port uint,timeout_ms int,write_first bool=false) TcpStr
  0<timeout_ms<=0x7fff_ffff else net
  _connect(host,port,write_first,timeout_ms)?
 
+// Move the live socket out of an HTTP connection without closing it.
+pkg TcpStream.take() TcpStream { out=TcpStream{=fd =nonblock =open};fd=-1;open=false;nonblock=false;out }
+
 _connect(host str,port uint,write_first bool,timeout_ms int) TcpStream!net uses net:
  host.len>0&&!_has_nul(host)&&port>0&&port<=65535 else net
  fd=tcp_connect(host,port,write_first,timeout_ms)

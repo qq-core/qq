@@ -1,0 +1,36 @@
+import std/http
+import std/net
+import std/str
+import std/ws
+
+test "HTTP upgrade transfers the live socket and bytes read past the switching response":
+ use listener=net.listen("127.0.0.1",0)?
+ frame_bytes="\x81\x05hello"
+ for split in [0,4]:
+  conn=http.connect_keepalive("127.0.0.1",listener.port()?)?
+  use server=listener.accept()?
+  use wire=str.buf_new()
+  ws.server_handshake_resp("dGhlIHNhbXBsZSBub25jZQ==",&wire)
+  wire.push(frame_bytes[..split])
+  assert(server.write_str(wire.as_str())?==wire.len)
+  use response=conn.read_resp(0)?
+  assert(response.status==101&&!conn.is_open()&&response.upgrade_bytes()=="")
+  conn.set_nonblock(true)?
+  fd=conn.fd()
+  prefix=conn.buffered()
+  assert(prefix<=split)
+  socket,tail=http.into_raw(conn)
+  assert(socket.fd==fd&&socket.open&&socket.nonblock&&tail.len==prefix)
+  assert(tail.as_str()==frame_bytes[..prefix])
+  assert(server.write_str(frame_bytes[split..])?==7-split)
+  rest byte[7]
+  end=net.deadline_after(2000)?
+  socket.read_exact_deadline(rest[..7-prefix],end)?
+  tail.push(rest[..7-prefix])
+  frame,n=ws.decode_server_frame(tail[..])?
+  assert(frame.payload.as_str()=="hello"&&n==7)
+  assert(socket.write_str_deadline("\x88\x80abcd",end)?==6)
+  close byte[6]
+  server.read_exact_deadline(close[..],end)?
+  reply,used=ws.decode_client_frame(close[..])?
+  assert(reply.opcode==ws.OP_CLOSE&&used==6)

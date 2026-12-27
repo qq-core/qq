@@ -142,6 +142,8 @@ Conn.set_nonblock(nb bool)!net uses net: stream.set_nonblock(nb)?
 Conn.poll_read(timeout_ms int) bool uses net: rbuf.len > 0 || stream.poll_read(timeout_ms)
 /// Returns any unread buffered bytes (including trailing bytes after a `101 Switching Protocols` response).
 Conn.buffered_bytes() str: rbuf.as_str()
+/// Transfer the stream and unread bytes after an HTTP upgrade or CONNECT.
+into_raw(c Conn) (net.TcpStream,str.Buf) uses io alloc: (c.stream.take(),c.rbuf.take())
 /// Drains up to `buf.len` bytes from buffered upgrade/pipelined data, then reads from the underlying stream.
 Conn.read_raw(buf bytes, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS) uint!net uses io net:
  if rbuf.len > 0:
