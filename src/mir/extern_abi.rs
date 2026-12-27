@@ -115,7 +115,8 @@ impl Records {
                             dims.push(len);
                             elem = inner;
                         }
-                        if let Some(ty) = self.known(types, elem) {
+                        let field = self.c_slice(types, elem).or_else(|| self.known(types, elem));
+                        if let Some(ty) = field {
                             fields.push((f.name.clone(), ty, dims));
                             stack.push((id, fields));
                         } else {
@@ -142,8 +143,8 @@ impl Records {
     }
 
     // The C header uses separate slice types for each element and qualifier.
-    // Keep these records separate from the shared representations for callbacks and fields.
-    fn direct_ty(&mut self, types: &TypeArena, id: TyId) -> Result<ExternTy, String> {
+    // Direct calls and record fields use those types. Callback descriptors stay separate.
+    fn c_slice(&mut self, types: &TypeArena, id: TyId) -> Option<ExternTy> {
         let (inner, is_const, is_str) = match *types.get(id) {
             Ty::Str => (types.u8_, true, true),
             Ty::Bytes => (types.u8_, false, false),
@@ -152,12 +153,13 @@ impl Records {
             {
                 (inner, is_const, false)
             }
-            _ => return self.ty(types, id),
+            _ => return None,
         };
         // bytes and mutable []byte use the same C typedef.
         let key = if !is_const && inner == types.u8_ { types.bytes } else { id };
-        if let Some(&n) = self.direct_slices.get(&key) { return Ok(ExternTy::Record(n)); }
-        let element = self.direct_ty(types, inner)?;
+        if let Some(&n) = self.direct_slices.get(&key) { return Some(ExternTy::Record(n)); }
+        let element = self.c_slice(types, inner).or_else(|| self.known(types, inner))
+            .expect("C slice element");
         let n = self.defs.len();
         self.defs.push(ExternRecord {
             name: None,
@@ -167,7 +169,12 @@ impl Records {
             direct_slice: Some(ExternSlice { element, is_const, is_str }),
         });
         self.direct_slices.insert(key, n);
-        Ok(ExternTy::Record(n))
+        Some(ExternTy::Record(n))
+    }
+
+    fn direct_ty(&mut self, types: &TypeArena, id: TyId) -> Result<ExternTy, String> {
+        if let Some(ty) = self.c_slice(types, id) { Ok(ty) }
+        else { self.ty(types, id) }
     }
 
     // The full set of by-value records is known only after lowering all signatures.
