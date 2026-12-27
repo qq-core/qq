@@ -65,12 +65,19 @@ main() uses mem panic alloc state:
  n=nondet_uint()%8; start=nondet_uint()%8
  if start>n: return
  p=slot.storage<Owner>(n)
+ assert(((p as uint)==0)==(n==0))
  expected=0
  for i in start..n:
   store(p+i*Owner.size,Owner{(i+1) as byte})
   expected=expected*8+i+1
- slot.retire(&p,start,n)
- assert(trace==expected)
+ saved=p
+ data=p as *byte
+ slot.clear_pair(&p,&data)
+ assert((p as uint)==0&&(data as uint)==0&&trace==0)
+ slot.retire(&saved,start,n)
+ assert((saved as uint)==0&&trace==expected)
+ slot.dispose(&saved)
+ assert((saved as uint)==0&&trace==expected)
 """
 # The prefix length and every payload word are independent symbolic inputs.
 # Each eight-byte slot has padding between the tag and the payload.
