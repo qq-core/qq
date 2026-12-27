@@ -46,6 +46,17 @@ main() int uses io:
  f(Pair{arg(1).len,7},arg(2).len) as int
 ",1)
 
+test "MIR forwards pointer and scalar arguments to a void method":
+ _check(r"struct State: n uint
+State.record(a,b,c uint): n=a+2*b+3*c
+forward(x,y uint,p *State): p.record(y,x,y)
+main() int uses io:
+ f fn(uint,uint,*State)=forward
+ p=State{}
+ f(arg(1).len,arg(2).len,&p)
+ p.n as int
+",1)
+
 test "MIR projects fields from a concrete generic record":
  _check(r"struct Cell<T>: spare,x,y T
 weight<T>(p Cell<T>,scale T) T: p.x*scale+p.y

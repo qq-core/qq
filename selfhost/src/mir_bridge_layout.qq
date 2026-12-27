@@ -31,6 +31,7 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
   if start==ends[i]: continue
   text=g.a.code.as_str()[start..ends[i]]
   if b=mir_bridge.select(g.sm,i,text,g.a.fixes[starts[i]..stops[i]],g.compact): bodies.push(b)
+  elif t=mir_x64_transfer.select(g.sm,i,text.len,g.a.fixes[starts[i]..stops[i]]): bodies.push(t)
  if bodies.len==0: return false
 
  use a=Asm{code=str.buf_with_cap(g.a.pos()) fixes=vec.with_cap<Fix>(g.a.fixes.len)}

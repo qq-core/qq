@@ -1,0 +1,102 @@
+/// Lower a checked sibling call as a parallel assignment to a terminal
+/// block. The only pointer values allowed here are incoming arguments.
+import ast.*;import tys.*;import mir/mir_ir.*;import test_hooks
+
+_word(sm const *Sema,ty uint) byte:
+ if ty==T_U64: return NUM
+ if ty==T_BOOL: return BIT
+ if sm.is_ptr(ty): return PORT
+ 0
+
+_result(t uint) byte:
+ if t==T_VOID: return UNIT
+ if t==T_BOOL: return BIT
+ if t==T_U64: return NUM
+ 0
+
+_slots(f FnInfo) uint: f.par_n+(f.recv!=NO) as uint
+
+_abi(sm const *Sema,f FnInfo,limit uint) bool:
+ if f.decl==0||f.is_test||f.fallible||f.cap_n!=0||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
+ if f.ret_lid!=NO||_slots(f)>limit||test_hooks.is_thread(&f): return false
+ for i..f.par_n:
+  if _word(sm,sm.fparams[f.par_s+i].ty)==0: return false
+ true
+
+// Replay the terminal signature against the callee after allocation.
+// The builder separately requires exact source types for pointer operands.
+matches(sm const *Sema,m const *Mir,target uint) bool:
+ if target>=sm.fns.len||m.blocks.len!=2: return false
+ b=m.blocks[1];g=sm.fns[target]
+ if b.term.value!=target||b.params!=_slots(g)||m.result!=_result(g.ret): return false
+ start=b.first
+ if g.recv!=NO:
+  if m.code[start].ty!=PORT: return false
+  start++
+ for i..g.par_n:
+  if m.code[start+i].ty!=_word(sm,sm.fparams[g.par_s+i].ty): return false
+ true
+
+// An identifier must still denote the original parameter. In particular,
+// taking the address of a local record cannot survive a tail transfer.
+_parameter(sm const *Sema,f FnInfo,id uint) ?uint:
+ if sm.ctx.exprs[id].kind!=EK_IDENT: return none
+ a=sm.einfo[id]
+ if a.fallible: return none
+ if a.rk==RK_SELF&&f.recv!=NO&&sm.is_ptr(a.ty)&&sm.source_record(a.ty)==f.recv: return 0
+ if a.rk!=RK_LOCAL||a.r1>=f.par_n||a.ty!=sm.fparams[f.par_s+a.r1].ty: return none
+ a.r1+(f.recv!=NO) as uint
+
+_receiver(sm const *Sema,f FnInfo,id,recv uint) ?uint:
+ if sm.einfo[id].r2!=0:
+  if f.recv==recv&&sm.ctx.exprs[id].kind==EK_IDENT: return 0
+  return none
+ if sm.ctx.exprs[id].kind!=EK_FIELD: return none
+ base=sm.ctx.exprs[id].a
+ ty=sm.einfo[base].ty
+ if !sm.is_ptr(ty)||sm.source_record(ty)!=recv: return none
+ _parameter(sm,f,base)
+
+_operand(sm const *Sema,f FnInfo,m *Mir,id,ty uint) ?uint uses alloc:
+ a=sm.einfo[id]
+ if a.ty!=ty||a.fallible: return none
+ if slot=_parameter(sm,f,id): return slot
+ if !(ty in T_U64,T_BOOL): return none
+ ex=sm.ctx.exprs[id]
+ if a.rk==RK_CONST&&a.r2==0: return m.lit(a.r1,_word(sm,ty))
+ if ty==T_U64&&ex.kind==EK_INT: return m.lit(ex.ival)
+ if ty==T_BOOL&&ex.kind==EK_BOOL: return m.lit(ex.flag as uint,BIT)
+ none
+
+// The callee must also match the target in the original compiled body.
+// Literal and parameter operands have no effects, so named arguments can
+// be visited in parameter order without changing evaluation order.
+lower(sm const *Sema,fid,target,limit uint) ?Mir uses alloc:
+ if sm.ctx.errs!=0||fid>=sm.fns.len||target>=sm.fns.len||fid==target: return none
+ f=sm.fns[fid]
+ if f.body_n!=1||f.has_trust||_result(f.ret)==0||!_abi(sm,f,limit): return none
+ if fid>=sm.drops.fn_has_drop.len||sm.drops.fn_has_drop[fid]!=0: return none
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return none
+ ex=sm.ctx.exprs[st.a];info=sm.einfo[st.a]
+ if ex.kind!=EK_CALL||info.fallible||info.ty!=f.ret: return none
+ ref=sm.einfo[ex.a];g=sm.fns[target]
+ if ref.r1!=target||ref.rk!=(if g.recv==NO: RK_FN else: RK_METHOD): return none
+ if g.ret!=f.ret||ex.ival!=g.par_n||!_abi(sm,g,limit): return none
+ if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
+ m=Mir{result=_result(f.ret)}
+ _=m.start()
+ if f.recv!=NO: _=m.param(PORT)
+ for i..f.par_n: _=m.param(_word(sm,sm.fparams[f.par_s+i].ty))
+ if g.recv!=NO:
+  slot=_receiver(sm,f,ex.a,g.recv) else return none
+  m.args.push(slot)
+ for i..g.par_n:
+  arg=_operand(sm,f,&m,sm.call_arg(st.a,i),sm.fparams[g.par_s+i].ty) else return none
+  m.args.push(arg)
+ m.blocks[0].term=Exit{kind=JUMP yes=Edge{target=1 count=m.args.len}}
+ _=m.start()
+ if g.recv!=NO: _=m.param(PORT)
+ for i..g.par_n: _=m.param(_word(sm,sm.fparams[g.par_s+i].ty))
+ m.blocks[1].term=Exit{kind=TAIL value=target}
+ m

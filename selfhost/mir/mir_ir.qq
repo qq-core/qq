@@ -1,36 +1,36 @@
 /// Closed block SSA. Every live-in is a parameter and every edge is a
 /// parallel assignment. An instruction's index is its unique result ID.
-import ast.*; import std/vec
+import ast.*;import std/vec
 
 // Scalar binary opcodes are the checked AST's BO_EQ through BO_REM.
-PARAM=32; LIT=33; LENGTH=34; INDEX=35
-MOVE=36; DROP=37; REPLACE=38; BORROW=39; END_BORROW=40
-READ=41; WRITE=42; ARM=43; DISARMED=44; PEND_DROP=45
-VOLATILE_LOAD=46; VOLATILE_STORE=47
+PARAM=32;LIT=33;LENGTH=34;INDEX=35
+MOVE=36;DROP=37;REPLACE=38;BORROW=39;END_BORROW=40
+READ=41;WRITE=42;ARM=43;DISARMED=44;PEND_DROP=45
+VOLATILE_LOAD=46;VOLATILE_STORE=47
 // Unary unsigned operations. The immediate y counts low bits to discard or keep.
-SHR_IMM=48; LOW_BITS=49
-NUM=1; BIT=2; TEXT=3; OWN=4; PENDING=5; SHARED=6; EXCLUSIVE=7; PORT=8; UNIT=9
-RET=1; JUMP=2; BRANCH=3
-CHECKED=0; RANGE=1; GUARD=2; LEN_OF=3; LE_LEN=4; LT_LEN=5; NONZERO=6
+SHR_IMM=48;LOW_BITS=49
+NUM=1;BIT=2;TEXT=3;OWN=4;PENDING=5;SHARED=6;EXCLUSIVE=7;PORT=8;UNIT=9
+RET=1;JUMP=2;BRANCH=3;TAIL=4
+CHECKED=0;RANGE=1;GUARD=2;LEN_OF=3;LE_LEN=4;LT_LEN=5;NONZERO=6
 // Scalar execution and C11 consumers report the first failing operation.
-DONE=0; BOUNDS=1; DIV_ZERO=2; BAD=3; LIMIT=4
+DONE=0;BOUNDS=1;DIV_ZERO=2;BAD=3;LIMIT=4
 ABSENT=~0
 
 // A numeric parameter may at once be a length (proof and x), an index
 // below another text length (y is that text ID plus one) and nonzero.
 // With y present, adding any literal up to offset_limit stays below it.
 struct Inst:
- op, ty, proof byte
+ op,ty,proof byte
  nonzero bool
  offset_limit word
- x, y uint
+ x,y uint
 
-struct TrapOrigin: inst, node uint
+struct TrapOrigin: inst,node uint
 
-struct Edge: target, first, count uint
-struct Exit: kind byte, value uint, yes, no Edge
+struct Edge: target,first,count uint
+struct Exit: kind byte,value uint,yes,no Edge
 struct Block:
- first, params, end uint
+ first,params,end uint
  term Exit
 
 struct Mir:
@@ -41,7 +41,7 @@ struct Mir:
  result byte
 
 Mir.close() uses alloc:
- code.close(); blocks.close(); args.close(); traps.close()
+ code.close();blocks.close();args.close();traps.close()
 
 Mir.start() uint uses alloc:
  n=code.len
@@ -60,12 +60,12 @@ Mir.add(v Inst) uint uses alloc:
 pkg Mir.record_trap(inst,node uint) uses alloc: traps.push(TrapOrigin{=inst =node})
 
 pkg Mir.trap_node(inst uint) ?uint:
- lo=0; hi=traps.len
+ lo=0;hi=traps.len
  while lo<hi:
   mid=lo+(hi-lo)/2
   if traps[mid].inst<inst: lo=mid+1
   else: hi=mid
- if lo<traps.len && traps[lo].inst==inst: return traps[lo].node
+ if lo<traps.len&&traps[lo].inst==inst: return traps[lo].node
  none
 
 Mir.param(ty byte) uint uses alloc: add(Inst{op=PARAM =ty})
@@ -76,11 +76,11 @@ Mir.edge(target uint,values const []uint) Edge uses alloc:
  args.extend_slice(values)
  Edge{=target =first count=values.len}
 
-binary(op uint) bool: op>=BO_EQ && op<=BO_REM
+binary(op uint) bool: op>=BO_EQ&&op<=BO_REM
 immediate(op uint) bool: op in SHR_IMM,LOW_BITS
 can_trap(op uint) bool: op in BO_DIV,BO_REM,INDEX
 
-effect(op uint) bool: op>=MOVE && op<=VOLATILE_STORE
+effect(op uint) bool: op>=MOVE&&op<=VOLATILE_STORE
 linear(ty uint) bool: ty in OWN,PENDING
 
 arity(op uint) uint:

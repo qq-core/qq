@@ -1,0 +1,41 @@
+import ast;import lex;import prs;import chk;import mir_ir.*
+import mir_alloc;import mir_locations;import mir_transfer
+
+struct Machine: cells uint[7],target uint
+Machine.literal(dst,x uint): cells[dst]=x
+Machine.copy(dst,src uint): cells[dst]=cells[src]
+Machine.transfer(id uint): target=id
+
+test "terminal ABI copies rotate a pointer and reject a stale target or cycle":
+ src=r"struct Slot: n uint
+store(a,b uint,p *Slot,c,d uint,on bool):
+ if on: p.n=a+b+c+d
+wrap(p *Slot,x,y,z uint): store(d=73,b=z,on=true,c=y,p=p,a=x)
+wide(p *Slot,x,y,z uint): store(x,z,p,y,x+1,true)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="calls.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"cells",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==3)
+ assert(mir_bridge_tail.lower(&sm,1,2,6)==none)
+ assert(mir_bridge_tail.lower(&sm,2,0,6)==none)
+ assert(mir_bridge_tail.lower(&sm,1,0,5)==none)
+ use m=mir_bridge_tail.lower(&sm,1,0,6) else {assert(false);return}
+ use p=mir_alloc.allocate(&m,6,transfer=true) else {assert(false);return}
+ assert(!mir_locations.valid(&m,&p)&&p.moves.len==5&&m.result==UNIT)
+ a=Machine{target=ABSENT}
+ for i..4: a.cells[i]=91+i
+ assert(mir_transfer.emit(&a,&sm,&m,&p,0,6))
+ assert(a.target==0)
+ for i,x in [92,94,91,93,73,1]: assert(a.cells[i]==x)
+ a.target=ABSENT
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,1,6))
+ m.result=NUM
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,0,6))
+ m.result=UNIT
+ p.moves[0].src=p.regs
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,0,6)&&a.target==ABSENT)
+ m.args[2]=m.args[0]
+ assert(mir_alloc.allocate(&m,6,transfer=true)==none)

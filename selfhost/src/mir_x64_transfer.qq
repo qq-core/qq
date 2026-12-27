@@ -1,0 +1,18 @@
+/// Register-only System V tail transfers use a single direct relocation.
+import mir/mir_transfer;import x64_asm.*;import mir_bridge: Body
+
+struct Out: a Asm
+Out.close() uses alloc: a.close()
+_reg(i uint) uint: if i==6: RAX else: x64_rt_linux.arg_reg(false,i)
+Out.copy(dst,src uint) uses alloc: a.mov_rr(_reg(dst),_reg(src))
+Out.literal(dst,n uint) uses alloc: a.mov_ri64(_reg(dst),n)
+Out.transfer(fid uint) uses alloc:
+ a.u8(0xe9)
+ pos=a.rel32_slot()
+ a.add_fix(FX_FN,pos,fid)
+
+pkg select(sm const *tys.Sema,fid,size uint,fixes const []Fix) ?Body uses alloc:
+ if fixes.len!=1||fixes[0].kind!=FX_FN: return none
+ use out=Out{}
+ if !mir_transfer.select(&out,sm,fid,fixes[0].a,6)||out.a.code.len>size: return none
+ Body{=fid code=out.a.code.take() fixes=out.a.fixes.take()}

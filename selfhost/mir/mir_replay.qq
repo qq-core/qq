@@ -1,48 +1,48 @@
 /// Verification never invents obligations. Replay each purported check
 /// against immutable operands and the actual incoming edge of its block.
-import ast.*; import mir_ir.*; import std/vec; import mir_loans
+import ast.*;import mir_ir.*;import std/vec;import mir_loans
 
 // A borrowed result, valid only while the body is unchanged. Each
 // consumer checks its own input before relying on a proof or assignment.
 pkg struct VerifiedMir: body const *Mir
 
 _value(m const *Mir,b Block,id,limit uint,ty byte) bool:
- id>=b.first && id<limit && m.code[id].ty==ty
+ id>=b.first&&id<limit&&m.code[id].ty==ty
 
-_has_claims(v Inst) bool: v.proof!=CHECKED || v.nonzero || v.y!=0
+_has_claims(v Inst) bool: v.proof!=CHECKED||v.nonzero||v.y!=0
 
 _inst(m const *Mir,b Block,id uint) bool:
  v=m.code[id]
  if id-b.first<b.params:
   if v.op!=PARAM: return false
-  if v.offset_limit!=0 && v.y==0: return false
+  if v.offset_limit!=0&&v.y==0: return false
   if _has_claims(v):
-   if id<m.blocks[0].params || v.ty!=NUM: return false
-   if v.y!=0 && !_value(m,b,v.y-1,b.first+b.params,TEXT): return false
-  if v.proof==CHECKED: return (v.ty in NUM,BIT,TEXT,OWN,PENDING,PORT) && v.x==0
-  return (v.proof in LEN_OF,LE_LEN) && _value(m,b,v.x,b.first+b.params,TEXT)
- if v.nonzero || v.offset_limit!=0: return false
+   if id<m.blocks[0].params||v.ty!=NUM: return false
+   if v.y!=0&&!_value(m,b,v.y-1,b.first+b.params,TEXT): return false
+  if v.proof==CHECKED: return (v.ty in NUM,BIT,TEXT,OWN,PENDING,PORT)&&v.x==0
+  return (v.proof in LEN_OF,LE_LEN)&&_value(m,b,v.x,b.first+b.params,TEXT)
+ if v.nonzero||v.offset_limit!=0: return false
  if effect(v.op): return mir_loans.typed(m,b,id,v)
- if v.op==LIT: return v.y==0 && (v.ty==NUM || (v.ty==BIT && v.x<=1))
- if immediate(v.op): return v.ty==NUM && 0<v.y<64 && _value(m,b,v.x,id,NUM)
- if v.op==LENGTH: return v.ty==NUM && v.y==0 && _value(m,b,v.x,id,TEXT)
- if v.op==INDEX: return v.ty==NUM && _value(m,b,v.x,id,TEXT) && _value(m,b,v.y,id,NUM)
- if !binary(v.op) || v.x<b.first || v.x>=id: return false
+ if v.op==LIT: return v.y==0&&(v.ty==NUM||(v.ty==BIT&&v.x<=1))
+ if immediate(v.op): return v.ty==NUM&&0<v.y<64&&_value(m,b,v.x,id,NUM)
+ if v.op==LENGTH: return v.ty==NUM&&v.y==0&&_value(m,b,v.x,id,TEXT)
+ if v.op==INDEX: return v.ty==NUM&&_value(m,b,v.x,id,TEXT)&&_value(m,b,v.y,id,NUM)
+ if !binary(v.op)||v.x<b.first||v.x>=id: return false
  ty=m.code[v.x].ty
- if ty!=NUM && !(ty==BIT && (v.op in BO_EQ,BO_NE)): return false
- v.ty==(if is_cmp(v.op): BIT else: NUM) && _value(m,b,v.y,id,ty)
+ if ty!=NUM&&!(ty==BIT&&(v.op in BO_EQ,BO_NE)): return false
+ v.ty==(if is_cmp(v.op): BIT else: NUM)&&_value(m,b,v.y,id,ty)
 
-_empty(e Edge) bool: e.target==0 && e.first==0 && e.count==0
+_empty(e Edge) bool: e.target==0&&e.first==0&&e.count==0
 
 // An index bound refers to the exact sibling text parameter.
-pkg length(v Inst) bool: v.op==LENGTH || (v.op==PARAM && v.proof==LEN_OF)
-_bounded(v Inst) bool: length(v) || (v.op==PARAM && v.proof==LE_LEN)
+pkg length(v Inst) bool: v.op==LENGTH||(v.op==PARAM&&v.proof==LEN_OF)
+_bounded(v Inst) bool: length(v)||(v.op==PARAM&&v.proof==LE_LEN)
 
 // Successful remainder is strictly below the divisor, even when
 // the operation itself needs a zero check.
 _below(m const *Mir,v Inst) uint:
- if v.op==BO_REM && _bounded(m.code[v.y]): return m.code[v.y].x
- if v.op==PARAM && v.y!=0: return v.y-1
+ if v.op==BO_REM&&_bounded(m.code[v.y]): return m.code[v.y].x
+ if v.op==PARAM&&v.y!=0: return v.y-1
  ABSENT
 
 // Negating a comparison pairs EQ/NE, LT/GE and LE/GT.
@@ -58,9 +58,9 @@ _remaining_offset(m const *Mir,c Inst,op,index,view uint) ?word:
  least=m.code[if swapped: c.x else: c.y]
  if least.op!=LIT: return none
  delta=m.code[if swapped: c.y else: c.x]
- if delta.op!=BO_SUB || delta.y!=index: return none
+ if delta.op!=BO_SUB||delta.y!=index: return none
  len=m.code[delta.x]
- if !length(len) || len.x!=view: return none
+ if !length(len)||len.x!=view: return none
  limit=least.x
  if op in BO_LE,BO_GE:
   if limit==0: return none
@@ -74,23 +74,23 @@ _remaining_offset(m const *Mir,c Inst,op,index,view uint) ?word:
 pkg evidence(m const *Mir,t Exit,arm,arg,proof uint) (uint,uint,word):
  v=m.code[arg]
  if proof in LEN_OF,LE_LEN:
-  if length(v) || (proof==LE_LEN && _bounded(v)): return (v.x,arg,0)
+  if length(v)||(proof==LE_LEN&&_bounded(v)): return (v.x,arg,0)
   if proof==LEN_OF: return (ABSENT,ABSENT,0)
- if proof==NONZERO && v.op==LIT && v.x!=0: return (0,ABSENT,0)
+ if proof==NONZERO&&v.op==LIT&&v.x!=0: return (0,ABSENT,0)
  if t.kind==BRANCH:
-  c=m.code[t.value]; op=_compare(c,arm)
+  c=m.code[t.value];op=_compare(c,arm)
   if proof==NONZERO:
-   if (op==BO_GT && c.x==arg) || (op==BO_LT && c.y==arg): return (0,ABSENT,0)
-   if (op in BO_EQ,BO_NE) && (arg==c.x || arg==c.y):
+   if (op==BO_GT&&c.x==arg)||(op==BO_LT&&c.y==arg): return (0,ABSENT,0)
+   if (op in BO_EQ,BO_NE)&&(arg==c.x||arg==c.y):
     other=m.code[if arg==c.x: c.y else: c.x]
-    if other.op==LIT && (other.x==0)==(op==BO_NE): return (0,ABSENT,0)
+    if other.op==LIT&&(other.x==0)==(op==BO_NE): return (0,ABSENT,0)
   else:
    bound=ABSENT
-   if (op in BO_LT,BO_LE) && c.x==arg: bound=c.y
-   if (op in BO_GT,BO_GE) && c.y==arg: bound=c.x
+   if (op in BO_LT,BO_LE)&&c.x==arg: bound=c.y
+   if (op in BO_GT,BO_GE)&&c.y==arg: bound=c.x
    if bound!=ABSENT:
     b=m.code[bound]
-    if (proof==LE_LEN || (op in BO_LT,BO_GT)) && _bounded(b):
+    if (proof==LE_LEN||(op in BO_LT,BO_GT))&&_bounded(b):
      return (b.x,if proof==LE_LEN: bound else: ABSENT,0)
     if proof==LT_LEN:
      // Keep a bound the argument already carries. A new strict bound
@@ -99,10 +99,10 @@ pkg evidence(m const *Mir,t Exit,arm,arg,proof uint) (uint,uint,word):
      if text!=ABSENT: return (text,arg,0)
      return (_below(m,b),bound,0)
    // The settled weak bound makes the subtraction nonwrapping.
-   if proof==LT_LEN && v.op==PARAM && v.proof==LE_LEN && (v.y==0 || v.y-1==v.x):
+   if proof==LT_LEN&&v.op==PARAM&&v.proof==LE_LEN&&(v.y==0||v.y-1==v.x):
     if limit=_remaining_offset(m,c,op,arg,v.x): return (v.x,ABSENT,limit)
  if v.op==PARAM:
-  if proof==NONZERO && v.nonzero: return (0,arg,0)
+  if proof==NONZERO&&v.nonzero: return (0,arg,0)
  if proof==LT_LEN: return (_below(m,v),arg,0)
  (ABSENT,ABSENT,0)
 
@@ -122,25 +122,43 @@ _incoming(m const *Mir) bool uses alloc:
  use seen=vec.zeros<bool>(m.blocks.len)
  next=0
  for bi,b in m.blocks:
-  if bi!=0 && !seen[bi]: return false
+  if bi!=0&&!seen[bi]: return false
   for arm..edges(b.term):
    e=edge_at(b.term,arm)
-   if e.target==0 || e.target>=m.blocks.len || e.first!=next || e.count>m.args.len-next: return false
+   if e.target==0||e.target>=m.blocks.len||e.first!=next||e.count>m.args.len-next: return false
    dst=m.blocks[e.target]
    if dst.params!=e.count: return false
    for i..e.count:
-    param=m.code[dst.first+i]; arg=m.args[next+i]
+    param=m.code[dst.first+i];arg=m.args[next+i]
     if !_value(m,b,arg,b.end,param.ty): return false
-    if param.ty==NUM && _has_claims(param):
+    if param.ty==NUM&&_has_claims(param):
      for kind in [LE_LEN,LT_LEN,NONZERO]:
       proof=claim(param,kind)
       if proof==CHECKED: continue
       text,_,limit=evidence(m,b.term,arm,arg,proof)
       if !carries(m,e,dst,param,proof,text): return false
-      if kind==LT_LEN && param.offset_limit>limit: return false
+      if kind==LT_LEN&&param.offset_limit>limit: return false
    next+=e.count
    seen[e.target]=true
  next==m.args.len
+
+// A terminal call consumes its whole block in ABI order. No value or
+// effect crosses the call. Keep it outside scalar optimizations until
+// they can also replay the checked target and signature.
+pkg input(m const *Mir,transfer bool) ?VerifiedMir uses alloc:
+ if !transfer: return verify(m)
+ if m.blocks.len!=2||!(m.result in NUM,BIT,UNIT)||m.traps.len!=0: return none
+ a=m.blocks[0];b=m.blocks[1]
+ if a.first!=0||a.params>a.end||a.end!=b.first||b.first>b.end||b.end!=m.code.len: return none
+ if a.term.kind!=JUMP||a.term.value!=0||a.term.yes.target!=1||!_empty(a.term.no): return none
+ if b.term.kind!=TAIL||b.term.value==ABSENT||b.params!=b.end-b.first: return none
+ if !_empty(b.term.yes)||!_empty(b.term.no): return none
+ for block in m.blocks:
+  for id in block.first..block.end:
+   v=m.code[id]
+   if !(v.ty in NUM,BIT,PORT)||!(v.op in PARAM,LIT)||_has_claims(v)||!_inst(m,block,id): return none
+ if !_incoming(m): return none
+ VerifiedMir{body=m}
 
 // The interval and the known bits are simultaneous constraints. Keep the
 // common high prefix of the interval and intersect the two sets of bounds.
@@ -150,38 +168,38 @@ _bits(ones,possible uint) Range: Range{lo=ones hi=possible =ones =possible}
 _meet(lo,hi,ones,possible uint) Range:
  if lo==hi: return _bits(lo,lo)
  varying=(~0)>>clz(lo^hi)
- ones|=lo & ~varying; possible&=hi|varying
- lo max=ones; hi min=possible
+ ones|=lo & ~varying;possible&=hi|varying
+ lo max=ones;hi min=possible
  Range{=lo =hi =ones =possible}
 
 _no_wrap(op uint,x,y Range) bool:
  if op==BO_ADD: x.hi<=~y.hi
  elif op==BO_SUB: x.lo>=y.hi
- elif op==BO_MUL: y.hi==0 || x.hi<=(~0)/y.hi
+ elif op==BO_MUL: y.hi==0||x.hi<=(~0)/y.hi
  else: false
 
 // At a fixed bit the carry is monotone in both lower words. A borrow is
 // monotone in the right word and antitone in the left. Evaluate those
 // extremes, then discard every bit with an unknown input or carry.
 _arithmetic(op uint,a,b Range) Range:
- lo=0; hi=~0
+ lo=0;hi=~0
  mask=(a.possible^a.ones)|(b.possible^b.ones)
  value=0
  if op==BO_ADD:
-  value=a.ones+b.ones; mask|=value^(a.possible+b.possible)
-  if _no_wrap(op,a,b) { lo=a.lo+b.lo; hi=a.hi+b.hi }
+  value=a.ones+b.ones;mask|=value^(a.possible+b.possible)
+  if _no_wrap(op,a,b) {lo=a.lo+b.lo;hi=a.hi+b.hi}
  elif op==BO_SUB:
-  value=a.ones-b.possible; mask|=value^(a.possible-b.ones)
-  if _no_wrap(op,a,b) { lo=a.lo-b.hi; hi=a.hi-b.lo }
+  value=a.ones-b.possible;mask|=value^(a.possible-b.ones)
+  if _no_wrap(op,a,b) {lo=a.lo-b.hi;hi=a.hi-b.lo}
  else:
-  if a.lo==a.hi && _power(a.lo): return _left(b,ctz(a.lo))
-  if b.lo==b.hi && _power(b.lo): return _left(a,ctz(b.lo))
+  if a.lo==a.hi&&_power(a.lo): return _left(b,ctz(a.lo))
+  if b.lo==b.hi&&_power(b.lo): return _left(a,ctz(b.lo))
   // The low product bits below the first unknown input bit are exact.
-  value=a.ones*b.ones; mask|=0-mask
-  if _no_wrap(op,a,b) { lo=a.lo*b.lo; hi=a.hi*b.hi }
+  value=a.ones*b.ones;mask|=0-mask
+  if _no_wrap(op,a,b) {lo=a.lo*b.lo;hi=a.hi*b.hi}
  _meet(lo,hi,value & ~mask,value|mask)
 
-_power(x uint) bool: x!=0 && (x&(x-1))==0
+_power(x uint) bool: x!=0&&(x&(x-1))==0
 _left(a Range,n uint) Range:
  if a.hi<=(~0)>>n: return _meet(a.lo<<n,a.hi<<n,a.ones<<n,a.possible<<n)
  _bits(a.ones<<n,a.possible<<n)
@@ -211,7 +229,7 @@ _derive(v Inst,rs const []Range,first uint) Range:
  if v.op==BO_OR: return _bits(a.ones|b.ones,a.possible|b.possible)
  if v.op==BO_XOR: return _bits((a.ones & ~b.possible)|(b.ones & ~a.possible),(a.possible & ~b.ones)|(b.possible & ~a.ones))
  if v.op in BO_SHL,BO_SHR:
-  lo=b.ones&63; hi=b.possible&63
+  lo=b.ones&63;hi=b.possible&63
   if lo==hi: return if v.op==BO_SHL: _left(a,lo) else: _right(a,lo)
   if v.op==BO_SHR: return _meet(a.lo>>hi,a.hi>>lo,0,~0)
   if a.hi<=(~0)>>hi: return _meet(a.lo<<lo,a.hi<<hi,0,(~0)<<lo)
@@ -223,7 +241,7 @@ _derive(v Inst,rs const []Range,first uint) Range:
   // Only a successful operation reaches its users. Its own zero check
   // remains mandatory unless replay can justify removing it separately.
   if b.hi==0: return _top()
-  if b.lo==b.hi && _power(b.lo):
+  if b.lo==b.hi&&_power(b.lo):
    if v.op==BO_DIV: return _right(a,ctz(b.lo))
    return _bits(a.ones&(b.lo-1),a.possible&(b.lo-1))
   if v.op==BO_DIV: return _meet(a.lo/b.hi,a.hi/(if b.lo==0: 1 else: b.lo),0,~0)
@@ -239,10 +257,10 @@ pkg replay(m const *Mir,v Inst,rs const []Range,first uint=0) bool:
   if v.op==INDEX:
    if _below(m,y)==v.x: return true
    if y.op!=BO_ADD: return false
-   base=m.code[y.x]; offset=m.code[y.y]
-   if base.op==LIT { t=base; base=offset; offset=t }
-   return base.op==PARAM && base.y!=0 && base.y-1==v.x && offset.op==LIT && offset.x<=base.offset_limit as uint
-  return y.op==PARAM && y.nonzero
+   base=m.code[y.x];offset=m.code[y.y]
+   if base.op==LIT {t=base;base=offset;offset=t}
+   return base.op==PARAM&&base.y!=0&&base.y-1==v.x&&offset.op==LIT&&offset.x<=base.offset_limit as uint
+  return y.op==PARAM&&y.nonzero
  if v.proof!=RANGE: return false
  if v.op in BO_DIV,BO_REM: return rs[v.y-first].lo!=0
  (v.op in BO_ADD,BO_SUB,BO_MUL)&&_no_wrap(v.op,rs[v.x-first],rs[v.y-first])
@@ -250,19 +268,19 @@ pkg replay(m const *Mir,v Inst,rs const []Range,first uint=0) bool:
 // A local witness reads only validated instructions from its block.
 // Incoming claims and ownership still have to pass their separate checks.
 pkg verify(m const *Mir) ?VerifiedMir uses alloc:
- if m.blocks.len==0 || !(m.result in NUM,BIT): return none
+ if m.blocks.len==0||!(m.result in NUM,BIT): return none
  entry=m.blocks[0].params
  next=0
  has_owners=false
  use rs=vec.new<Range>()
  for b in m.blocks:
-  if b.first!=next || b.end<next || b.end>m.code.len || b.params>b.end-next: return none
+  if b.first!=next||b.end<next||b.end>m.code.len||b.params>b.end-next: return none
   if rs.len!=0: rs.clear()
   for id in next..b.end:
    v=m.code[id]
-   if (id<entry && v.ty==PENDING) || !_inst(m,b,id): return none
+   if (id<entry&&v.ty==PENDING)||!_inst(m,b,id): return none
    if linear(v.ty): has_owners=true
-   if v.op==PARAM || v.proof==CHECKED: continue
+   if v.op==PARAM||v.proof==CHECKED: continue
    if v.proof==RANGE:
     // Only the current block's validated prefix needs intervals.
     // Incoming claims and guard witnesses still use absolute IDs.
@@ -272,12 +290,12 @@ pkg verify(m const *Mir) ?VerifiedMir uses alloc:
    if !replay(m,v,rs[..],b.first): return none
   t=b.term
   if t.kind==RET:
-   if !_value(m,b,t.value,b.end,m.result) || !_empty(t.yes) || !_empty(t.no): return none
+   if !_value(m,b,t.value,b.end,m.result)||!_empty(t.yes)||!_empty(t.no): return none
   elif t.kind==JUMP:
-   if t.value!=0 || !_empty(t.no): return none
-  elif t.kind!=BRANCH || !_value(m,b,t.value,b.end,BIT): return none
+   if t.value!=0||!_empty(t.no): return none
+  elif t.kind!=BRANCH||!_value(m,b,t.value,b.end,BIT): return none
   next=b.end
  // Validate exact edge coverage and reject orphan cycles.
- if next!=m.code.len || !_incoming(m): return none
- if has_owners && !mir_loans.check(m): return none
+ if next!=m.code.len||!_incoming(m): return none
+ if has_owners&&!mir_loans.check(m): return none
  VerifiedMir{body=m}
