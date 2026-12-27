@@ -54,7 +54,8 @@ _limit(problem *str) Buf:
  *problem="workspace source is unreadable or exceeds the editor analysis limit"
  Buf{}
 
-pkg search(ctx const *Ctx,entries const *Vec<Document>,roots const *Vec<Buf>,win bool,query str,problem *str) Buf uses alloc mem io:
+pkg search(ctx const *Ctx,entries const *Vec<Document>,roots const *Vec<Buf>,
+ win bool,query str,problem *str) Buf uses alloc mem io:
  scan=lsp_rename_graph.Scan{references=true paths_only=true}
  use paths=vec.new<Buf>()
  if !scan.files(ctx,entries,roots,win,&paths,problem): return Buf{}

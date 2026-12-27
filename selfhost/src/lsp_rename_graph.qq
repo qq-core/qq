@@ -83,7 +83,8 @@ Scan._candidate(path str,entries const *Vec<lsp_workspace.Document>) ?bool uses 
  text=fs.read_limit(path,load_overlay.EDITOR_MAX_FILE_BYTES) !_: return none
  _accept(text.len,text.as_str())
 
-Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,workspace const *Vec<Buf>,win bool,out *Vec<Buf>,problem *str) bool uses alloc mem io:
+Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
+ workspace const *Vec<Buf>,win bool,out *Vec<Buf>,problem *str) bool uses alloc mem io:
  dirs=vec.new<Dir>()
  if workspace.len>0:
   for i..workspace.len: dirs.push(Dir{str.buf_from(workspace[i].as_str()) 0})
@@ -106,7 +107,7 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,workspace c
    *problem="workspace root is not a local directory";return false
   listing=fs.list_dir(path) !_ { *problem="cannot list the workspace source directory";return false}
   listing.sort_names()
-  for leaf, _ in listing:
+  for leaf,_ in listing:
    if references&&(pkg_cache.is_ignored(leaf)||leaf in ".local",".ruff_cache","node_modules"): continue
    file=Buf{};file.push(path)
    if path.len==0||path[path.len-1]!='/': file.push_byte('/')
@@ -121,7 +122,9 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,workspace c
     if count>load_overlay.EDITOR_MAX_MODULES*16:
      *problem="workspace discovery exceeds the editor analysis limit";return false
     if !paths_only:
-     keep=_candidate(file.as_str(),entries) else { *problem="workspace source is unreadable or exceeds the editor analysis limit";return false}
+     keep=_candidate(file.as_str(),entries) else {
+      *problem="workspace source is unreadable or exceeds the editor analysis limit";return false
+     }
      if !keep: continue
     out.push(str.buf_from(file.as_str()))
  true

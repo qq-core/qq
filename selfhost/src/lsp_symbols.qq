@@ -8,7 +8,8 @@ options(params str) Options:
  text=json.obj_get(caps,"textDocument") ??""
  syms=json.obj_get(text,"documentSymbol") ??""
  kinds=json.obj_get(syms,"symbolKind") ??""
- Options{tree=(json.obj_get(syms,"hierarchicalDocumentSymbolSupport") ??"")=="true" extended=json.obj_get(kinds,"valueSet")!=none}
+ Options{tree=(json.obj_get(syms,"hierarchicalDocumentSymbolSupport") ??"")=="true"
+  extended=json.obj_get(kinds,"valueSet")!=none}
 
 // LSP SymbolKind. Older clients only know 1 (File) through 18 (Array).
 _kind(k uint,method,extended bool) uint:
@@ -94,8 +95,9 @@ Source.symbol(out *Buf,uri,label,parent str,kind,lo,hi,p,q uint,tree bool) uses 
   out.push(",\"location\":{\"uri\":");json.push_str(out,uri)
   out.push(",\"range\":");range(out,p,q,true);out.push_byte('}')
 
-outline(sm const *tys.Sema,root uint,uri str,opts Options,lines const *sigs.LineIdx,analysis *lsp_analysis.Cache) Buf uses alloc mem io:
- c const *Ctx=sm.ctx; out=Buf{}
+outline(sm const *tys.Sema,root uint,uri str,opts Options,lines const *sigs.LineIdx,
+ analysis *lsp_analysis.Cache) Buf uses alloc mem io:
+ c const *Ctx=sm.ctx;out=Buf{}
  if root>=c.mods.len {out.push("[]");return out}
  m=c.mods[root];src=c.files[m.file].src
  s=Source{text=src =lines}
