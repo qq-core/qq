@@ -1,8 +1,8 @@
 /// Render a qq file and map its displayed tokens back to the source.
 import ast.*
 import view_block
-
 import view_expr.*
+import view_import
 
 _generics(use v *View,start,n uint,receiver bool=false) uses alloc:
  if n==0: return
@@ -94,96 +94,6 @@ _test(use v *View,d Decl):
  in_test=true;view_block.render(v,d.a,d.b);in_test=false;v.end_block()
  if lang==JS: v.put(")")
 
-_py_keyword_path(path str) bool:
- start=0
- for i,c in path if c=='/':
-  if view_names.py_reserved(path[start..i]): return true
-  start=i+1
- view_names.py_reserved(path[start..])
-
-// Python forbids keywords in import paths and selectors. Use the bound namespace.
-_py_indirect(use v *View,m Import) bool:
- with tree
- name=import_alias(m);indirect=_py_keyword_path(m.path)
- for i..m.item_n: if view_names.py_reserved(imp_items[m.item_s+i].name): indirect=true
- if !indirect: return false
- v.qualify(name)
- for i..m.item_n:
-  if i>0: v.line(m.line)
-  item=imp_items[m.item_s+i].name
-  v.put(item);v.put(" = ")
-  if view_names.py_reserved(item):
-   v.put("getattr(");v.py_name(name);v.put(", ");doc.push_str_lit(item,&out);v.put(")")
-  else {v.py_name(name);v.put(".");out.push(item)}
- true
-
-_py_import(use v *View,m Import):
- // Bind the final module name, as qq does. Python would bind std for import std.bytes.
- leaf=str.path_stem(m.path)
- if m.kind==IK_NONE&&_py_keyword_path(m.path):
-  if m.alias.len>0: v.put(m.alias)
-  else: v.py_name(leaf)
-  v.put(" = import_module(")
-  path=str.replace_all(m.path,"/",".");doc.push_str_lit(path.as_str(),&out)
-  v.put(")");return
- if m.kind==IK_NONE:
-  if cut=str.last_index_of_byte(m.path,'/'):
-   v.put("from ")
-   for c in m.path[..cut]: out.push_byte(if c=='/': '.' else: c)
-   v.put(" import ");out.push(m.path[cut+1..])
-  else {v.put("import ");out.push(m.path)}
-  if m.alias.len>0 {v.put(" as ");v.put(m.alias)}
- else:
-  v.put("from ")
-  for c in m.path: out.push_byte(if c=='/': '.' else: c)
-  v.put(" import ")
-
-_import(use v *View,m Import,slot uint=NO,grouped bool=false):
- with tree
- v.before(m.line);v.line(m.line)
- for i..modules.len:
-  if modules[i].slot==slot {modules[i].pos=out.len;modules[i].row=lines.len-1;break}
- if lang==PY&&m.kind==IK_LIST&&_py_indirect(v,m): return
- if lang==PY: _py_import(v,m)
- elif lang==JS:
-  v.put("import ")
-  if m.kind==IK_LIST: v.put("{ ")
-  else {v.put("* as ");v.put(import_alias(m))}
- else:
-  if !grouped: v.put("import ")
-  name=import_alias(m)
-  if m.alias.len>0 {v.put(m.alias);v.put(" ")}
-  elif m.kind!=IK_ALL&&view_names.go_escape(v,name) {out.push(name);v.put(" ")}
-  if m.kind==IK_ALL: v.put(". ")
-  doc.push_str_lit(m.path,&out)
-  if m.kind==IK_LIST: v.put("  // imports ")
- if m.kind==IK_ALL&&lang==PY: v.put("*")
- for i..m.item_n:
-  if i>0: v.put(", ")
-  name=imp_items[m.item_s+i].name
-  if lang==JS&&view_names.js_reserved(name) {v.put(name,true);v.put(" as ")}
-  v.put(name)
- if lang==JS:
-  if m.kind==IK_LIST: v.put(" }")
-  v.put(" from ");doc.push_str_lit(m.path,&out)
-
-// Preserve source order and keep imports separated by comments or declarations apart.
-_imports(use v *View,start,limit uint) uint:
- with tree
- stop=start+1
- if lang==GO:
-  while stop<imports.len&&imports[stop].line<=limit&&imports[stop].line<=imports[stop-1].line+1: stop++
- if stop==start+1 {_import(v,imports[start],start);return stop}
- at=imports[start].line
- v.before(at);v.line(at);v.put("import (");depth++
- for i in start..stop:
-  m=imports[i]
-  if i>start&&str.starts_with(m.path,"std/")!=str.starts_with(imports[i-1].path,"std/"):
-   v.before(m.line);v.line(m.line,true)
-  _import(v,m,i,true)
- v.end_block(")")
- stop
-
 _record(use v *View,d Decl) uses alloc:
  with tree
  if lang==PY {v.put("@dataclass");v.line(d.line);v.put("class ")} else: v.put("type ")
@@ -273,44 +183,16 @@ _extern(use v *View,d Decl):
  if lang==JS {v.put(": ");if d.ty==NO||sigs.is_void_te(tree,d.ty): v.put("void") else: v.ty(d.ty)}
  elif lang==PY&&(d.ty==NO||sigs.is_void_te(tree,d.ty)): v.put(" -> None")
  elif d.ty!=NO&&!sigs.is_void_te(tree,d.ty) {v.put(if lang==PY: " -> " else: " ");v.ty(d.ty)}
- if d.link.len>0&&lang!=PY {v.put(if lang==JS: " /* external " else: " // external ");doc.push_str_lit(d.link,&out);if lang==JS: v.put(" */")}
+ if d.link.len>0&&lang!=PY:
+  v.put(if lang==JS: " /* external " else: " // external ");doc.push_str_lit(d.link,&out)
+  if lang==JS: v.put(" */")
  if lang==PY {v.begin();v.line(d.line);v.put("...");v.end_block()} elif lang==JS: v.put(";")
 
-// A selected import also binds its namespace. Track actual uses while rendering.
-_modules(use v *View):
- if lang==GO: return
- bound=map.str_new()
- for i..tree.imports.len:
-  m=tree.imports[i]
-  if m.kind!=IK_LIST&&!(lang==PY&&m.kind==IK_ALL): continue
-  if bound.len==0:
-   for x in tree.imports if x.kind==IK_NONE||(lang==JS&&x.kind==IK_ALL): bound.set(import_alias(x),1)
-  name=import_alias(m)
-  if bound.has(name): continue
-  shadowed=false
-  for d in tree.decls if (d.kind in DK_CONST,DK_GLOBAL)&&d.name==name {shadowed=true;break}
-  modules.push(Namespace{=name slot=i =shadowed});bound.set(name,1)
-
-// Merge only the extra import rows, preserving the original token offsets.
-_insert_modules(use v *View,data *Buf,rows *Vec<uint>):
- if lang==GO: return
- pos=0;row=0;j=0;delta=0
- for i..modules.len:
-  m=modules[i];if m.first_use==0: continue
-  imp=tree.imports[m.slot]
-  extra=View{=tree =lang =py_suffix seen=imp.line go_expected=NO}
-  _import(&extra,Import{path=imp.path line=imp.line})
-  data.push(out.as_str()[pos..m.pos]);data.push(extra.out.as_str());data.push_byte('\n')
-  rows.extend_slice(lines[row..m.row]);rows.push(imp.line)
-  while j<sites.len&&sites[j].view<m.pos {sites[j].view+=delta;j++}
-  delta+=extra.out.len+1;pos=m.pos;row=m.row
- if delta>0:
-  data.push(out.as_str()[pos..]);rows.extend_slice(lines[row..])
-  while j<sites.len {sites[j].view+=delta;j++}
+_needs_gap(kind uint) bool: kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN,DK_FN,DK_TEST
 
 _render(use v *View,tokens const *Vec<tok.Tok>):
  with tree
- _modules(v);view_length.collect(v)
+ view_import.collect(v);view_length.collect(v)
  imp=0;mark=0;n=0;skip=0;old=0;owner=""
  for i..decls.len:
   if i<skip: continue
@@ -320,9 +202,9 @@ _render(use v *View,tokens const *Vec<tok.Tok>):
    if imp<imports.len&&imports[imp].line<=d.line||d.kind!=DK_FN||fndecls[d.a].recv!=owner: owner=""
    depth=if owner.len>0: 1 else: 0
    if d.kind==DK_STRUCT: owner=d.name
-  while imp<imports.len&&imports[imp].line<=d.line: imp=_imports(v,imp,d.line)
+  while imp<imports.len&&imports[imp].line<=d.line: imp=view_import.render(v,imp,d.line)
   prev=if i>0: decls[i-1].kind else: 0
-  if (d.kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN,DK_FN,DK_TEST)||(prev in DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN,DK_FN,DK_TEST): v.gap(if lang==PY&&depth==0: 2 else: 1)
+  if _needs_gap(d.kind)||_needs_gap(prev): v.gap(if lang==PY&&depth==0: 2 else: 1)
   elif i==0&&imp>0: v.gap(1)
   v.before(d.line)
   view_layout.flush(v)
@@ -362,7 +244,7 @@ _render(use v *View,tokens const *Vec<tok.Tok>):
     if track_sites&&text.len>0: view_layout.source_sites(Site{out.len idx.offs[j-1] text.len},tokens,&sites)
     out.push(text);seen=j;comments[j-1]=NO
  if lang==PY: depth=0
- while imp<imports.len: imp=_imports(v,imp,NO)
+ while imp<imports.len: imp=view_import.render(v,imp,NO)
  v.before(idx.nlines+1)
  if out.len>0&&out[out.len-1]!='\n': v.line(idx.nlines,true)
 
@@ -423,10 +305,6 @@ _next_writes(ctx const *Ctx) Vec<uint>:
    last.set(name,k)
  writes
 
-_go_import(prefix *Buf,path,name str) uses alloc:
- prefix.push("import ");if name!=path {prefix.push(name);prefix.push_byte(' ')}
- doc.push_str_lit(path,prefix);prefix.push_byte('\n')
-
 _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bool) Buf:
  v=View{tree=ctx src=src idx=sigs.build_lines(src) lang=lang go_expected=NO}
  _index_comments(&v,tokens)
@@ -455,27 +333,10 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
   v.py_suffix=view_names.py_suffix(src,tokens)
  _render(&v,tokens)
  data=Buf{};rows=vec.new<uint>()
- _insert_modules(&v,&data,&rows)
- output=Buf{};view_rows=Vec<uint>{}
- errors=lang==GO&&v.go_errors&&!v.go_errors_imported
- extra=false
- if lang==GO: for m in v.modules if m.first_use>0 {extra=true;break}
- if errors||extra:
-  prefix=Buf{}
-  first=if rows.len>0: rows[0] elif v.lines.len>0: v.lines[0] else: 1
-  if errors {_go_import(&prefix,"errors",v.go_error_pkg);view_rows.push(first)}
-  for m in v.modules if m.first_use>0:
-   _go_import(&prefix,if m.slot==NO: "fmt" else: "strings",m.name);view_rows.push(first)
-  body_len=if data.len==0: v.out.len else: data.len
-  if data.len==0: prefix.push(v.out.as_str()) else: prefix.push(data.as_str())
-  shift=prefix.len-body_len
-  for i..v.sites.len: v.sites[i].view+=shift
-  output=prefix
-  view_rows.extend_slice(if rows.len>0: rows.as_slice() else: v.lines.as_slice())
- else:
-  output=if data.len==0: v.out.take() else: data
-  if !plain: view_rows=if rows.len==0: v.lines.take() else: rows.take()
+ view_import.insert(&v,&data,&rows)
+ output=if data.len==0: v.out.take() else: data
  if plain: return output
+ view_rows=if rows.len==0: v.lines.take() else: rows.take()
  result=str.buf_with_cap(output.len+6*view_rows.len+16*v.sites.len+32)
  result.push("{\"text\":")
  sigs.push_jstr(&result,output.as_str())
