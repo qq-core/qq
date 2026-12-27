@@ -32,6 +32,16 @@ impl Parser<'_> {
         let explicit = self.eat(&TokKind::Fail);
         let (tag, span) = self.expect_ident("error tag");
         if !self.eat(&TokKind::LParen) { return (tag, None); }
+        let opener = self.prev_span;
+        if self.eat(&TokKind::RParen) {
+            let message = if explicit {
+                "expected a payload inside '()'. Omit '()' for an error without a payload"
+            } else {
+                "omit '()' for an error without a payload, or write 'else fail tag(value)'"
+            };
+            self.diags.error("E010", opener, message);
+            return (tag, None);
+        }
         if !explicit {
             self.diags.error_fix("E018", span, "a guard with a payload requires 'else fail tag(value)'",
                 Fix { line: 0, at: span.start as usize, old: String::new(), new: "fail ".into() });

@@ -127,18 +127,59 @@ def inline_branch_recovery(exe: Path, source: Path) -> None:
     assert rc == 0 and row["ok"], (exe, row)
 
 
+EMPTY_EXPRESSION = "expected an expression inside '()'"
+EMPTY_HANDLER = ("empty parentheses do not yield a value. "
+                 "Use '{}' if discarding the call result, or provide a fallback value")
+
+
+def empty_failure_payload(compilers, source):
+    guard = "guard(ok bool) uint!bad(uint):\n"
+    message = "expected a payload inside '()'. Omit '()' for an error without a payload"
+    implicit = "omit '()' for an error without a payload, or write 'else fail tag(value)'"
+    cases = (
+        ("read() uint!bad(uint): fail bad()\nmain() uint:\n _=()\n 0\n",
+         [(1, 32, message), (3, 4, EMPTY_EXPRESSION)]),
+        (guard + " ok else fail bad( )\n 7\n", [(2, 18, message)]),
+        (guard + " ok else bad()\n 7\n", [(2, 13, implicit)]),
+        ("read() uint!bad|absent: fail bad\n"
+         "recover() uint!other(uint): read() catch {bad: fail other(), absent: ()}\n",
+         [(2, 58, message),
+          (2, 70, EMPTY_HANDLER)]),
+        ("read(v ?uint) uint!bad(uint):\n (v ?? fail bad())\n", [(2, 16, message)]),
+        ("read() uint!bad(uint):\n fail bad(\n )\n", [(2, 10, message)]),
+    )
+    for body, diagnostics in cases:
+        source.write_text(body, encoding="utf-8")
+        for exe in compilers:
+            rc, row = run(exe, source, "--warn-leaks")
+            assert rc == 1 and not row["ok"], (exe, body, row)
+            expected = [("E010", line, col, msg) for line, col, msg in diagnostics]
+            assert diagnostic_signature(row) == expected, (exe, body, row)
+    controls = (
+        ("read() uint!bad: fail bad\nguard(ok bool) uint!bad:\n ok else bad\n 7\n", 0, []),
+        ("read() uint!bad(uint): fail bad(1)\n" + guard + " ok else fail bad(0)\n 7\n", 0, []),
+        (guard + " ok else bad(1)\n 7\n", 1,
+         [("E018", 2, 10, "a guard with a payload requires 'else fail tag(value)'")]),
+    )
+    for body, status, expected in controls:
+        source.write_text(body, encoding="utf-8")
+        for exe in compilers:
+            rc, row = run(exe, source, "--warn-leaks")
+            assert rc == status and row["ok"] == (status == 0), (exe, body, row)
+            assert diagnostic_signature(row) == expected, (exe, body, row)
+
+
 def empty_parentheses(compilers, source):
+    empty_failure_payload(compilers, source)
     heading = "read() uint!bad: fail bad\nmain() uint:\n"
-    handler = "empty parentheses do not yield a value. Use '{}' if discarding the call result, or provide a fallback value"
-    expression = "expected an expression inside '()'"
     for body, expected in (
-        (" _=read() !bad: ()\n 0\n", [(3, 17, handler)]),
-        (" n=read() !bad: ()\n n\n", [(3, 17, handler)]),
-        (" _=read() catch {bad: ()}\n 0\n", [(3, 23, handler)]),
-        (" n=read() catch bad: ()\n n\n", [(3, 22, handler)]),
-        (" _=read() !bad: () !other: ()\n 0\n", [(3, 17, handler), (3, 28, handler)]),
-        (" _=read() !bad: () + 7\n 0\n", [(3, 17, expression)]),
-        (" _=(())\n _=( )\n 0\n", [(3, 5, expression), (4, 4, expression)]),
+        (" _=read() !bad: ()\n 0\n", [(3, 17, EMPTY_HANDLER)]),
+        (" n=read() !bad: ()\n n\n", [(3, 17, EMPTY_HANDLER)]),
+        (" _=read() catch {bad: ()}\n 0\n", [(3, 23, EMPTY_HANDLER)]),
+        (" n=read() catch bad: ()\n n\n", [(3, 22, EMPTY_HANDLER)]),
+        (" _=read() !bad: () !other: ()\n 0\n", [(3, 17, EMPTY_HANDLER), (3, 28, EMPTY_HANDLER)]),
+        (" _=read() !bad: () + 7\n 0\n", [(3, 17, EMPTY_EXPRESSION)]),
+        (" _=(())\n _=( )\n 0\n", [(3, 5, EMPTY_EXPRESSION), (4, 4, EMPTY_EXPRESSION)]),
     ):
         source.write_text(heading + body, encoding="utf-8")
         results = [run(exe, source) for exe in compilers]
