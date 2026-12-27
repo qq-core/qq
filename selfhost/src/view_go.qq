@@ -2,6 +2,8 @@
 import ast.*
 import view_expr.*
 import view_trust
+import consts
+import tys: scalar_by_name,T_U8,T_I8,T_I64
 
 unpack(use v *View,slot,n uint) uses alloc:
  // A tuple can carry different types in each slot. A Go array cannot.
@@ -158,6 +160,72 @@ pkg initial(use v *View,id uint) uses alloc:
  k=tree.exprs[id].kind
  if k in EK_INT,EK_CHAR {v.put(if k==EK_INT: "uint(" else: "byte(");v.expr(id);v.put(")")}
  else: v.expr(id)
+
+_number_literal(e Expr) bool: e.kind in EK_INT,EK_CHAR,EK_FLOAT
+
+_untyped_number(ctx const *Ctx,id uint) bool:
+ e=ctx.exprs[id]
+ if e.kind in EK_INT,EK_FLOAT: return true
+ if e.kind==EK_UNARY&&e.a==UO_NEG: return _untyped_number(ctx,e.b)
+ e.kind==EK_BINARY&&e.a in BO_ADD,BO_SUB,BO_MUL,BO_DIV&&_untyped_number(ctx,e.b)&&_untyped_number(ctx,e.c)
+
+_default_arm(ctx const *Ctx,b IfData,i uint) Elif:
+ if i==0: Elif{b_s=b.th_s b_n=b.th_n has_bind=b.has_bind} else: ctx.elifs[b.el_s+i-1]
+
+// A peer literal can widen the result when it does not fit the other arm's type.
+_default_fits(ctx const *Ctx,id,ty uint) bool:
+ e=ctx.exprs[id]
+ if e.kind==EK_BINARY&&e.a in BO_ADD,BO_SUB,BO_MUL: return _default_fits(ctx,e.b,ty)&&_default_fits(ctx,e.c,ty)
+ if e.kind==EK_FLOAT: return false
+ if !(e.kind in EK_INT,EK_CHAR): return true
+ signed=ty>=T_I8
+ bits=8<<(ty-if signed: T_I8 else: T_U8)
+ consts.exact_fits(e.ival,false,false,bits,signed)
+
+// All value arms must agree before their type can constrain the hoisted default.
+_default_cast(use v *View,b IfData,id,start uint) bool uses alloc:
+ with tree
+ k=exprs[id].kind;end=start;same=true
+ for i..b.el_n+1:
+  arm=_default_arm(tree,b,i)
+  if arm.b_n==0: continue
+  st=stmts[ids[arm.b_s+arm.b_n-1]]
+  if st.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT: continue
+  if st.kind!=SK_EXPR: return false
+  if _number_literal(exprs[st.a]):
+   same=same&&exprs[st.a].kind==k;continue
+  same=false
+  if arm.has_bind||_untyped_number(tree,st.a): return false
+  before=out.len
+  if !infer_block_value(v,arm.b_s,arm.b_n-1,st.a): return false
+  if end==start: end=out.len
+  else:
+   if out.as_str()[before..]!=out.as_str()[start..end]: return false
+   out.truncate(before)
+ if end==start:
+  if !same: return false
+  v.put(if k==EK_CHAR: "byte" else: "uint")
+ name=out.as_str()[start..];ty=scalar_by_name(name)
+ if ty<T_U8||ty>T_I64||k==EK_INT&&name=="int": return false
+ if !_default_fits(tree,id,ty): return false
+ for i..b.el_n+1:
+  arm=_default_arm(tree,b,i)
+  if arm.b_n==0: continue
+  st=stmts[ids[arm.b_s+arm.b_n-1]]
+  if st.kind==SK_EXPR&&!_default_fits(tree,st.a,ty): return false
+ use spelling=str.buf_from(out.as_str()[start..])
+ !view_names.type_parameter(v,spelling.as_str())&&v.available(spelling.as_str(),explicit_only=true)
+
+pkg literal_default(use v *View,b IfData,id uint) uses alloc:
+ if !(tree.exprs[id].kind in EK_INT,EK_CHAR): return v.expr(id)
+ start=out.len;mark=sites.len
+ cast=_default_cast(v,b,id,start);sites.truncate(mark)
+ if cast: v.put("(")
+ elif out.len>start:
+  out.truncate(start)
+  for i..modules.len: if modules[i].first_use>start: modules[i].first_use=0
+ v.expr(id)
+ if cast: v.put(")")
 
 // Keep a simple chain of arithmetic on matching declared types, such as s=p*q followed by s*r.
 _arithmetic(use v *View,e Expr) uint:

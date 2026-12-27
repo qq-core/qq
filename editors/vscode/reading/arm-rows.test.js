@@ -113,6 +113,73 @@ total(n uint) uint:
     assert.match(view.text, /} else if x == 1/)
     assert.match(view.text, /} else if err != nil/)
     assert.match(view.text, /} else if [^\n]*\bval\b/)
+    goLiteralDefaults(read, preview)
+  }
+}
+
+function goLiteralDefaults(read, preview) {
+  const source = `pick_uint(n uint, backup bool) uint:
+ unsigned =
+  if backup: n+6 else: 0
+ unsigned
+pick_int(n int, backup bool) int:
+ signed=if backup: n+6 else: 0
+ signed
+pick_byte(n byte, backup bool) byte:
+ letter=if backup:
+  current byte=n
+  current
+ else: 'x'
+ letter
+pick_rune(n int, backup bool) int:
+ code=if backup: n else: 'x'
+ code
+pick_late(n uint, primary,backup bool) uint:
+ alternate=if primary: 6 elif backup: n else: 0
+ alternate
+pick_literals(backup bool) byte:
+ letters=if backup: 'b' else: 'a'
+ letters
+`
+  const { sites, ...view } = read(source, 3)
+  assert.ok(!view.paused && !view.mixed, view.text)
+  assert.deepEqual(preview(source, 3), view)
+  for (const line of ['unsigned := uint(0)', 'signed := 0', "letter := byte('x')",
+    "code := int('x')", 'alternate := uint(0)', "letters := byte('a')"]) {
+    assert.ok(view.text.split('\n').includes('\t' + line), view.text)
+  }
+  const start = source.indexOf('else: 0') + 'else: '.length
+  const at = view.text.indexOf('uint(0)') + 'uint('.length
+  assert.deepEqual(sites.filter(site => site.start === start).map(site => [site.at, site.value]), [[at, '0']])
+  const condition = sites.find(site => site.start === source.indexOf('if backup') + 3)
+  assert.equal(view.lines[view.text.slice(0, condition.at).split('\n').length - 1], 3)
+  const unresolved = read(`import std/math
+pick_import(backup bool):
+ fallback=if backup: math.gcd(27,12) else: 0
+ fallback
+pick_mixed_import(n uint,primary,backup bool) uint:
+ external=if primary: n elif backup: math.gcd(27,12) else: 0
+ external
+pick_widened_float(small f32,large f64,primary,backup bool) f64:
+ real=if primary: small elif backup: large else: 0.25
+ real
+pick_widened_byte(small byte,large uint,primary,backup bool) uint:
+ wide=if primary: small elif backup: large else: 0
+ wide
+pick_large_literal(small byte,primary,backup bool) uint:
+ large=if primary: 300 elif backup: small else: 0
+ large
+pick_shadow<uint>(n uint,backup bool) uint:
+ shadow=if backup: n else: 0
+ shadow
+pick_mixed_literals(backup bool) int:
+ mixed=if backup: 'x' else: 0
+ mixed
+`, 3)
+  assert.ok(!unresolved.paused && !unresolved.mixed, unresolved.text)
+  assert.match(unresolved.text, /func pick_import\(backup bool\) auto \{\n\tfallback := 0\n/)
+  for (const line of ['external := 0', 'real := 0.25', 'wide := 0', 'large := 0', 'shadow := 0', 'mixed := 0']) {
+    assert.ok(unresolved.text.split('\n').includes('\t' + line), unresolved.text)
   }
 }
 

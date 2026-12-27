@@ -190,7 +190,7 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
    if fresh&&branch.eb_n==1:
     alt=stmts[ids[branch.eb_s]]
     if alt.kind==SK_EXPR&&view_lit.constant(tree,alt.a):
-     bind_to(v,st.a,true);v.expr(alt.a);branch_row(v,e.line,true)
+     bind_to(v,st.a,true);view_go.literal_default(v,branch,alt.a);branch_row(v,e.line,true)
      branch.eb_n=0
      _branch(v,branch,true,st.a);return
   declare=fresh&&lang!=PY
