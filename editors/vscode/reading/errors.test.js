@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkErrorPayloads(read, preview, style) {
+  caughtReassignment(read, preview, style)
   const source = `type Read=eof|bad(uint)
 type Flag=bad(bool)
 mut hits=0
@@ -61,5 +62,62 @@ exit() uint:
   ]) {
     const raw = read(source + line + '\n', style)
     assert.ok(raw.mixed && !raw.paused && raw.text.includes(line), raw.text)
+  }
+}
+
+function caughtReassignment(read, preview, style) {
+  const fixture = `read(n uint) uint!bad(uint)|late:
+ if n==0: fail bad(3)
+ if n==1: fail late
+ n
+recover(result,err,n uint) uint:
+ result=read(
+  n
+ ) catch {
+  bad(extra): {
+   result+=err
+   result+extra
+  }
+  // The other arm can still read result 🍃
+  late: read(n) !late: result+err !bad: result+1
+ }
+ result
+early(value,n uint) uint!late:
+ value=read(n) !bad(extra): return value+extra
+ value
+inline(value,n uint) uint!late:
+ value=read(n) !bad(extra): { read(n) !bad(again): value+extra+again }
+ value
+fresh(n uint) uint!late:
+ value=read(n) !bad(extra): extra
+ value
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, style)
+    const { text, lines } = view
+    assert.ok(!view.paused && !view.mixed, text)
+    assert.deepEqual(preview(source, style), view)
+    const comment = text.indexOf('other arm')
+    assert.ok(comment >= 0, text)
+    assert.equal(lines[row(text, comment) - 1], row(source, source.indexOf('other arm')))
+    for (const token of ['extra): {', 'result+=err', 'result+extra', 'late: read(n)']) {
+      const start = source.indexOf(token)
+      assert.ok(sites.some(s => s.start === start && s.symbol &&
+        lines[row(text, s.at) - 1] === row(source, start)), token + '\n' + text)
+    }
+    if (style !== 3) continue
+    assert.match(text, /if result1, err1 := read\(\s+n,\s+\); err1 == nil \{\s+result = result1\s+\} else if err1\.Error\(\) == "bad"/)
+    const start = source.indexOf('result=read')
+    const at = text.indexOf('if result1,') + 'if '.length
+    assert.deepEqual(sites.filter(s => s.start === start), [{ at, start, value: 'result1', symbol: false, sourceValue: 'result' }])
+    assert.equal(lines[row(text, at) - 1], row(source, start))
+    const inline = source.indexOf('value=read(n) !bad(extra): {')
+    const inlineLinks = sites.filter(s => s.start === inline && s.sourceValue === 'value')
+    assert.equal(inlineLinks.length, 1, text)
+    assert.equal(lines[row(text, inlineLinks[0].at) - 1], row(source, inline))
+    assert.match(text, /return value \+ extra, nil\s+\} else \{\s+return 0, err1/)
+    assert.match(text, /value, err1 := read\(n\)\s+if err1 != nil/)
   }
 }

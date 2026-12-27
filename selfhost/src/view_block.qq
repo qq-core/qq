@@ -164,7 +164,7 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
   if e.kind==EK_TRY&&(lang==JS||(lang==PY&&exprs[e.a].kind==EK_CALL)) {v.expr(st.c);return}
  if st.b==AO_SET&&e.kind==EK_CATCH:
   drop=target.kind==EK_IDENT&&target.s=="_"
-  view_catch.render(v,e,if drop: NO else: st.a,fresh,false,"",drop)
+  view_catch.render(v,e,if drop: NO else: st.a,fresh,false,"",drop,link_lhs=true)
   return
  if st.b==AO_SET&&view_unpack.trust_try_assign(v,st,e,fresh,written): return
  if st.b==AO_QQ: return view_place.fill(v,st)

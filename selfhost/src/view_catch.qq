@@ -6,6 +6,7 @@ import view_discard
 import view_place
 import view_go
 import view_names
+import view_sites
 
 _bind(a CatchArm) str: if a.bind=="_"||a.b_n==0: "" else: a.bind
 
@@ -28,23 +29,23 @@ pkg binding(use v *View,a CatchArm,bind str) uses alloc:
 
 // The handler starts on the tag or binding, even when the body opens
 // on a later row. A single JavaScript wildcard needs no inner condition.
-pkg header(use v *View,a CatchArm,i uint,bind str,scoped bool=false,exited bool=false) bool uses alloc:
+pkg header(use v *View,a CatchArm,i uint,bind str,scoped bool=false,exited bool=false,after_success bool=false) bool uses alloc:
  with tree
- wildcard=a.tag_n==0
+ wildcard=a.tag_n==0;first=i==0&&!after_success
  at=if a.b_n==0: seen else: stmts[ids[a.b_s]].line
  if bind.len>0||!wildcard:
   word=if bind.len>0: bind else: strs[a.tag_s]
   if off=suggest.name_start(tree,Expr{s=word}):
    while at<idx.nlines&&idx.offs[at]<=off: at++
    while at>seen&&idx.offs[at-1]>off: at--
- if lang==JS&&wildcard&&i==0:
+ if lang==JS&&wildcard&&first:
   if bind.len>0: v.before(at)
   return false
- if scoped&&i==0:
+ if scoped&&first:
   if (!wildcard||bind.len>0)&&at>seen {v.put(";");v.before(at);depth++;v.line(seen);depth--}
   else: v.put("; ")
- elif i==0||lang==PY||exited {v.before(at);v.line(seen)}
- else {view_block.next_arm(v,at);v.put(if wildcard&&lang==JS: "else" else: "else ")}
+ elif first||lang==PY||exited {v.before(at);v.line(seen)}
+ else {view_block.next_arm(v,at);v.put(if wildcard&&(lang==JS||after_success): "else" else: "else ")}
  if lang==PY:
   v.put("except ")
   if a.tag_n==0: v.put("Exception")
@@ -54,22 +55,30 @@ pkg header(use v *View,a CatchArm,i uint,bind str,scoped bool=false,exited bool=
    v.put(strs[a.tag_s+j])
   if a.tag_n>1: v.put(")")
   if bind.len>0 {v.put(" as ");v.put(bind)}
- elif lang!=JS||!wildcard:
-  if !scoped||i>0: v.put(if lang==JS: "if (" else: "if ")
+ elif !wildcard||lang==GO&&!after_success:
+  if !scoped||!first: v.put(if lang==JS: "if (" else: "if ")
   if wildcard {v.put(go_err);v.put(" != nil")}
   else:
-   if lang==GO {v.put(go_err);v.put(" != nil && (")}
+   if lang==GO&&!after_success {v.put(go_err);v.put(" != nil && (")}
    for j..a.tag_n:
     if j>0: v.put(" || ")
     if lang==JS {v.put(js_err);v.put(".tag === ")} else {v.put(go_err);v.put(".Error() == ")}
     view_error.quoted(v,strs[a.tag_s+j])
-   v.put(")")
+   if lang==JS||!after_success: v.put(")")
  v.begin()
  true
 
-pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",discard bool=false,tuple ?const *Stmt=none) uses alloc:
+// The error path can read or update the old local before the fallback is assigned.
+_go_commit(use v *View,lhs uint) uses alloc:
+ v.put("; ");v.put(go_err);v.put(" == nil");v.begin();v.line(seen)
+ mark=sites.len;view_place.bind_to(v,lhs,false);sites.truncate(mark)
+ v.put(go_result);v.end_block()
+
+pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",discard bool=false,tuple ?const *Stmt=none,link_lhs bool=false) uses alloc:
  with tree
- scoped=lang==GO&&lhs==NO&&!ret&&temp.len==0&&tuple==none
+ reassign=lang==GO&&lhs!=NO&&!fresh&&exprs[lhs].kind==EK_IDENT&&v.known(exprs[lhs].s)&&!view_scope.implicit(v)
+ scoped=lang==GO&&(reassign||lhs==NO&&!ret&&temp.len==0&&tuple==none)
+ if reassign&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")) {raw=true;return}
  if lang==JS&&tuple==none&&(fresh||temp.len>0):
   v.put("let ")
   if fresh: v.expr(lhs) else: v.put(temp)
@@ -78,7 +87,12 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
   if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b)
   v.put("try");v.begin();v.line(seen)
  if lang==GO:
-  if scoped:
+  if reassign:
+   v.put("if ")
+   if link_lhs: view_sites.word(v,exprs[lhs].s,go_result)
+   else: v.put(go_result)
+   v.put(", ")
+  elif scoped:
    v.put("if ")
    call=exprs[e.a]
    decl=if call.kind==EK_CALL: view_names.declaration(v,call) else: NO
@@ -90,12 +104,13 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
   elif ret {v.put(go_result);v.put(", ")}
   elif temp.len>0 {v.put(temp);v.put(", ")}
   if !scoped&&!v.known(go_err): names.push(Binding{name=go_err ty=NO})
-  v.put(go_err);v.put(if (lhs!=NO||tuple!=none)&&!fresh: " = " else: " := ")
+  v.put(go_err);v.put(if !scoped&&(lhs!=NO||tuple!=none)&&!fresh: " = " else: " := ")
  elif t=tuple {view_unpack.targets(v,t.a,t.b);v.put(" = ")}
  elif temp.len>0 {v.put(temp);v.put(" = ")}
  elif lhs!=NO: view_place.bind_to(v,lhs,false)
  elif ret: v.put("return ")
  v.expr(e.a)
+ if reassign: _go_commit(v,lhs)
  if lang==GO: if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b)
  if lang!=GO: v.end_block()
  if lang==JS:
@@ -112,7 +127,7 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
    if lhs!=NO&&(exprs[lhs].kind!=EK_IDENT||exprs[lhs].s==bind) {raw=true;return}
    if bind==fields_of||(lang!=JS&&receiver.len>0&&bind=="self") {raw=true;return}
   wildcard=a.tag_n==0
-  branch=header(v,a,i,bind,scoped,exited)
+  branch=header(v,a,i,bind,scoped,exited,after_success=reassign)
   if bind.len>0 {v.line(seen);binding(v,a,bind)}
   view_block.emit_body(v,a.b_s,a.b_n,lhs!=NO||ret,bind,lhs)
   if branch: v.end_block()
@@ -122,7 +137,10 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
   if lang==JS:
    v.put(" else");v.begin();v.line(seen);v.put("throw ");v.put(js_err);v.end_block()
   else:
-   if exited {v.line(seen);v.put("if ")} else: v.put(" else if ")
-   v.put(go_err);v.put(" != nil");v.begin();v.line(seen);view_go.failure(v,go_err);v.end_block()
+   if reassign: v.put(" else")
+   else:
+    if exited {v.line(seen);v.put("if ")} else: v.put(" else if ")
+    v.put(go_err);v.put(" != nil")
+   v.begin();v.line(seen);view_go.failure(v,go_err);v.end_block()
  if lang==JS: v.end_block()
  if lang==GO&&ret {v.line(seen);v.put("return ");v.put(go_result);if go_fallible: v.put(", nil")}
