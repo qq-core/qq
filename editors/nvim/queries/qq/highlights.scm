@@ -49,10 +49,10 @@
   "catch"
 ] @keyword @keyword.control
 
-(return_statement keyword: "return") @keyword @keyword.control
-(fail_statement keyword: "fail") @keyword @keyword.control
-(break_statement keyword: "break") @keyword @keyword.control
-(continue_statement keyword: "continue") @keyword @keyword.control
+(return_statement keyword: "return" @keyword @keyword.control)
+(fail_statement keyword: "fail" @keyword @keyword.control)
+(break_statement keyword: "break" @keyword @keyword.control)
+(continue_statement keyword: "continue" @keyword @keyword.control)
 
 (struct_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)
@@ -88,6 +88,7 @@
 ((call_expression function: [
   (identifier) @function.builtin
   (generic_expression (identifier) @function.builtin)
+  (parenthesized_expression (identifier) @function.builtin)
 ])
   (#any-of? @function.builtin
     "arg" "alloc" "assert" "alignof" "asm_u32" "align_up" "args_len" "atomic_add" "atomic_cas" "atomic_sub"

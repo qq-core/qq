@@ -12,7 +12,7 @@
   (tuple)
   (array)
   (record)
-] @indent @indent.begin
+] @indent
 
-(lambda_expression "{" @start "}" @end) @indent @indent.begin
-["}" "]" ")"] @outdent @indent.end @indent.branch
+(lambda_expression "{" @start "}" @end) @indent
+["}" "]" ")"] @outdent

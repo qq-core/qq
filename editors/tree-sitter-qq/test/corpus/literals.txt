@@ -67,3 +67,32 @@ raw(n uint) str: f"{Value{=n}}"
     (parameters (parameter (identifier) (named_type (identifier))))
     (named_type (identifier))
     (block (format_string))))
+
+==================
+Quoted brace in a grouped condition
+==================
+f() uint uses alloc:
+ (if f"{"}"}"=="}":
+  1
+  else: 2)
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (named_type
+      (identifier))
+    (effects
+      (effect))
+    (block
+      (parenthesized_expression
+        (if_expression
+          (binary_expression
+            (format_string)
+            (string))
+          (block
+            (integer))
+          (else_clause
+            (block
+              (integer))))))))

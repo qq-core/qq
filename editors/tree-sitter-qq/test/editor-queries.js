@@ -16,9 +16,9 @@ module.exports = function checkEditorQueries(parser, file) {
     '  k+=1',
     ' _=fallible() catch { bad: 0 }',
     ' _=other.assert(k)',
-    ' k',
+    ' return k',
     'test r"raw case":',
-    ' assert(true)',
+    ' (assert)(true)',
     'test "quoted case": assert(true)',
     '',
   ].join('\n'))
@@ -39,7 +39,8 @@ module.exports = function checkEditorQueries(parser, file) {
   }
 
   const highlight = captures('highlights')
-  assert.ok(highlight('keyword.control').includes('catch'))
+  assert.deepEqual(highlight('keyword.control'), ['for', 'if', 'catch', 'return'])
+  assert.ok(highlight('keyword').includes('return'))
   assert.deepEqual(highlight('function.builtin'), ['assert', 'assert'])
   assert.deepEqual(highlight('attribute'), ['trap'])
   assert.deepEqual(captures('runnables')('run', 'start'), ['2', '12', '14'])

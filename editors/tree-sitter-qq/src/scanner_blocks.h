@@ -131,7 +131,7 @@ static bool braced_block_start(TSLexer *l, TSSymbol symbol, bool match_arm) {
             previous = '/';
             continue;
         }
-        if (braces == 1 && parens == 0 && brackets == 0 && ident_start(c)) {
+        if (ident_start(c)) {
             body_empty = false;
             char word[16];
             unsigned len = 0;
@@ -142,7 +142,8 @@ static bool braced_block_start(TSLexer *l, TSSymbol symbol, bool match_arm) {
                 step(l);
             } while (ident_continue(l->lookahead));
             word[len] = '\0';
-            if (statement_start && !overflow && block_statement_word(l, word)) {
+            if (len == 1 && !prefixed_string(l, c)) return false;
+            if (braces == 1 && !parens && !brackets && statement_start && !overflow && block_statement_word(l, word)) {
                 l->result_symbol = symbol;
                 return true;
             }
@@ -281,6 +282,13 @@ static bool grouped_if_head(TSLexer *l) {
     unsigned nested = 0;
     while (l->lookahead && l->lookahead != '\r' && l->lookahead != '\n') {
         int c = l->lookahead;
+        if (ident_start(c)) {
+            step(l);
+            if (ident_continue(l->lookahead)) {
+                do { step(l); } while (ident_continue(l->lookahead));
+            } else if (!prefixed_string(l, c)) return false;
+            continue;
+        }
         if (c == ':' && !nested) {
             step(l);
             if (take(l, '=')) continue;

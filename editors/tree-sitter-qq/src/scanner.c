@@ -343,7 +343,11 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
         while (l->lookahead == ' ' || l->lookahead == '\t' ||
                (!layout && (l->lookahead == '\n' || l->lookahead == '\r')))
             l->advance(l, true);
-        if (l->lookahead == 'f') return format_string(l);
+        if (take(l, 'f')) {
+            if (!format_body(l)) return false;
+            l->result_symbol = FORMAT_STRING;
+            return true;
+        }
     }
     if (valid[GROUPED_IF_HEAD] && !valid[NEWLINE]) return grouped_if_head(l);
     bool spaced = false;
