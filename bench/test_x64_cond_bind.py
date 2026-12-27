@@ -133,6 +133,21 @@ def run(args, **kwargs):
     return result.stdout
 
 
+def check_result_tag(ops, call, window):
+    if any("BYTE PTR [rax+0x2]" in op for op in window):
+        return
+    # Folding the result address can also leave a direct read of the caller's slot.
+    for op in reversed(ops[:call]):
+        slot = re.fullmatch(r"lea\s+rdi,\[rbp-(0x[0-9a-f]+)\]", op)
+        if slot:
+            offset = int(slot[1], 16) - 2
+            assert offset > 0 and any(f"BYTE PTR [rbp-{offset:#x}]" in x for x in window), (op, window)
+            return
+        if re.match(r"(?:j\w+|call|ret)\b|\w+\s+(?:rdi|edi|di|dil|rbp|ebp|bp|bpl)\b", op):
+            break
+    raise AssertionError(("missing optional-result address", window))
+
+
 def check_call_instructions(exe):
     spills = []
     for caller, callee, expected in (("choose", "mark", 2), ("unwrap", "mark", 1), ("loop", "step", 1)):
@@ -146,7 +161,7 @@ def check_call_instructions(exe):
                 window.append(op)
                 if re.match(r"j(?!mp)\w+\s", op):
                     break
-            assert any("BYTE PTR [rax+0x2]" in op for op in window), (caller, window)
+            check_result_tag(ops, call, window)
             if any(re.match(r"mov\s+QWORD PTR \[(?:rbp|rsp)[^]]*\],rax$", op) for op in window):
                 spills.append((caller, window))
     assert not spills, ("optional-result address spills", spills)
@@ -176,7 +191,7 @@ def main():
             print(f"PASS {name} conditional binding behavior and verified output", flush=True)
             if name == "symbols":
                 check_call_instructions(exe)
-        print("PASS x86-64 optional binding leaves the result address in a register")
+        print("PASS x86-64 optional binding tests the result tag without spilling the address")
 
 
 if __name__ == "__main__":
