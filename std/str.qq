@@ -127,6 +127,7 @@ trim(s str) str: trim_right(trim_left(s))
 _is_cont(b byte) bool: (b&0xc0)==0x80
 /// Validates UTF-8 under RFC 3629, rejecting overlongs, surrogates,
 /// values above U+10FFFF and incomplete or stray bytes.
+@intrinsic(utf8_valid)
 is_utf8(s str) bool:
  i=0;n=s.len
  trust:

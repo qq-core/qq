@@ -97,11 +97,7 @@ _vectors(a *Asm,p,n uint,tail bool) (uint,uint,uint):
  a.patch_tbnz_here(non_ascii,0,7); a.patch_cc_here(large,CC_HS)
  (short,vectors,bad)
 
-_eligible(g *AGen,fid uint) bool:
- if !g.release||g.is_raw: return false
- sm=g.sm; f=sm.fns[fid]
- if bk_util.str_fn(sm,fid,1)!="is_utf8"||f.inf_eff!=0||f.decl_eff!=0||f.calls_extern||f.cap_n!=0: return false
- f.ret==T_BOOL&&sm.fparams[f.par_s].ty==T_STR
+_eligible(g *AGen,fid uint) bool: g.release&&!g.is_raw&&g.sm.fns[fid].intrinsic==.utf8_valid
 
 // Only inline the ASCII check for an iterated string with a stable snapshot.
 pkg item(g *AGen,ex ast.Expr,fid uint) uint:

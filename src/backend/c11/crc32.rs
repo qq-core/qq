@@ -1,31 +1,5 @@
-use crate::mir::{Inst, Local, MirFn, MirProgram, RuntimeFn};
+use crate::mir::Local;
 use std::fmt::Write;
-
-/// Recognizes `std/bytes._crc32_str(crc uint, s str) uint` without adding a new builtin.
-pub(crate) fn is_std_bytes_crc32_str(f: &MirFn) -> bool {
-    if f.params.len() != 2 || f.fallible || !f.returns_val || f.has_sret {
-        return false;
-    }
-    if f.name != "bytes__crc32_str" && !(f.name.starts_with("std_bytes") && f.name.ends_with("__crc32_str")) {
-        return false;
-    }
-    let (mut u8_, mut u32_, mut u64_) = (false, false, false);
-    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-        if let Inst::Runtime { func, .. } = inst {
-            match func {
-                RuntimeFn::Crc32U8 => u8_ = true,
-                RuntimeFn::Crc32U32 => u32_ = true,
-                RuntimeFn::Crc32U64 => u64_ = true,
-                _ => {}
-            }
-        }
-    }
-    u8_ && u32_ && u64_
-}
-
-pub(crate) fn has_std_bytes_crc32_str(prog: &MirProgram, live: &[bool]) -> bool {
-    prog.fns.iter().enumerate().any(|(i, f)| live[i] && is_std_bytes_crc32_str(f))
-}
 
 pub(crate) fn emit_pclmul_helper(s: &mut String) {
     s.push_str(

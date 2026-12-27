@@ -2,22 +2,12 @@
 
 import ast.*; import cgen.*; import cgen_crc32; import cgen_sha256; import tys.*
 
-is_std_bytes_crc32_str(sm const *Sema, f const *FnInfo) bool:
- if f.name != "_crc32_str" || f.recv != NO || f.par_n != 2 || f.fallible || f.ret != T_U64 || f.req_n != 0 || f.ens_n != 0 || f.module >= sm.ctx.mods.len: return false
- m = sm.ctx.mods[f.module]; mn = m.name
- m.is_std && (mn == "bytes" || mn == "std_bytes" || mn == "std/bytes") && sm.fparams[f.par_s].ty == T_U64 && sm.is_str_like(sm.fparams[f.par_s + 1].ty)
-
-has_crc32_str(sm const *Sema, r const *reach.Reach) bool:
- for i..sm.fns.len:
-  if r.fn_live[i] && is_std_bytes_crc32_str(sm, &sm.fns[i]): return true
- false
-
 emit_crc32_pclmul_guard(g *CGen) uses alloc mem:
  w(g, "#ifdef QQ_X64_PCLMUL\nif(_qq_pclmul_for(qqv_1.len))return _qq_crc32_pclmul((uint32_t)qqv_0,qqv_1.ptr,qqv_1.len);\n#endif\n")
 
 emit_isa_helpers(g *CGen) uses alloc mem:
  if has(g, BI_CRC32_U8) || has(g, BI_CRC32_U32) || has(g, BI_CRC32_U64): _emit_crc32(g)
- if g.need_crc32_str: _emit_crc32_pclmul(g)
+ if g.usage.crc32_ieee: _emit_crc32_pclmul(g)
  if has(g, BI_POPCNT): w(g, "#if defined(__GNUC__) || defined(__clang__)\nstatic inline uint64_t qq_popcnt(uint64_t x){return(uint64_t)__builtin_popcountll(x);}\n#else\nstatic inline uint64_t qq_popcnt(uint64_t x){uint64_t c=0;while(x){x&=x-1;c++;}return c;}\n#endif\n")
  if has(g, BI_CLZ): w(g, "#if defined(__GNUC__) || defined(__clang__)\nstatic inline uint64_t qq_clz(uint64_t x){return x?(uint64_t)__builtin_clzll(x):64ULL;}\n#else\nstatic inline uint64_t qq_clz(uint64_t x){if(!x)return 64ULL;uint64_t c=0;while(!(x>>63)){x<<=1;c++;}return c;}\n#endif\n")
  if has(g, BI_CTZ): w(g, "#if defined(__GNUC__) || defined(__clang__)\nstatic inline uint64_t qq_ctz(uint64_t x){return x?(uint64_t)__builtin_ctzll(x):64ULL;}\n#else\nstatic inline uint64_t qq_ctz(uint64_t x){if(!x)return 64ULL;uint64_t c=0;while(!(x&1)){x>>=1;c++;}return c;}\n#endif\n")

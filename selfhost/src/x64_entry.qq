@@ -123,7 +123,7 @@ pkg builtin(g *XGen,fid uint) bool uses alloc mem:
  thread=test_hooks.is_thread(&f)
  redirect=bk_util.is_run_proc_stderr(g.sm,&f)
  capture=cgen_proc.is_capture_proc(g.sm,&f)
- crc=cgen_isa.is_std_bytes_crc32_str(g.sm,&f)
+ crc=f.intrinsic==.crc32_ieee
  if !(thread||redirect||capture||crc): return false
  if g.counters: prof_x64.count(&g.a,32*fid)
  if thread:

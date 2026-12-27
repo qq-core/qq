@@ -66,11 +66,7 @@ pub struct Module {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ImportItems {
-    None,
-    All,
-    List(Vec<(String, Span)>),
-}
+pub enum ImportItems { None, All, List(Vec<(String, Span)>) }
 
 #[derive(Debug, Clone)]
 pub struct ImportDecl {

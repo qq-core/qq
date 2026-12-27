@@ -1,5 +1,5 @@
 /// Baseline x86-64 IEEE 802.3 CRC-32 (`0xedb88320`) table-driven thunks (SysV, Win64, Raw)
-/// plus CPUID-guarded hardware PCLMULQDQ (`std/bytes._crc32_str`) thunk for Linux ELF64 & Win64 PE32+.
+/// plus a CPUID-guarded PCLMULQDQ path for Linux ELF64 and Win64 PE32+.
 /// Private ABI for `RT_CRC32_{8,32,64}`: inputs `RCX = crc (u32)`, `RDX = data`, output `RAX = new crc (u32)`.
 /// Clobbers ONLY `RAX, RCX, RDX, R10, R11` (preserves `RDI, RSI, R8, R9` and all callee-saved regs).
 
@@ -83,7 +83,7 @@ _fold_lane(a *Asm, lane, kreg, tmp uint) uses alloc:
  _pclmul(a, lane, kreg, 0x11)
  _pxor_rr(a, lane, tmp)
 
-/// Emits `std/bytes._crc32_str(crc uint, s str) uint` fast thunk with runtime CPUID PCLMULQDQ+SSE4.1 dispatch.
+/// Emit the IEEE CRC-32 intrinsic with runtime PCLMULQDQ and SSE4.1 dispatch.
 /// ABI: SysV (`RDI = crc`, `RSI = *str`), Win64 (`RCX = crc`, `RDX = *str`), returns `RAX = uint32(crc)`.
 /// Frameless leaf using only volatile GPRs `{RAX, RCX, RDX, R8, R9, R10, R11}` and volatile `XMM0..XMM5`
 /// (preserves `RDI, RSI` on Win64 and all callee-saved registers on both ABIs).

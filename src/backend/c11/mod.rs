@@ -20,7 +20,7 @@ use ptr_params::compute_ptr_params;
 use crate::mir::{
     ExternTy, Inst, MBinOp, MUnOp, MirProgram, RuntimeFn, Term, reachable_fns,
 };
-use crate::types::FnId;
+use crate::types::{FnId, Intrinsic};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -75,6 +75,7 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
             continue;
         }
         u.fallible |= f.fallible;
+        u.has_crc32_str |= f.intrinsic == Some(Intrinsic::Crc32Ieee);
         for bb in &f.blocks {
             if matches!(bb.term, Term::Unreachable) {
                 u.has_trap = true;
@@ -121,7 +122,6 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
         }
     }
     u.has_capture = rt_proc::has_capture_proc(prog, live);
-    u.has_crc32_str = crc32::has_std_bytes_crc32_str(prog, live);
     u.floats |= u.has(RuntimeFn::PrintF) || extern_abi::active(prog, &u).any(|(_, sig)| uses_float(&sig.params, sig.ret));
     u.has_trap |= u.any(&[RuntimeFn::Alloc, RuntimeFn::Realloc, RuntimeFn::RunProc, RuntimeFn::MutexNew, RuntimeFn::CondNew, RuntimeFn::CondWaitTimeout, RuntimeFn::HashSeed]) || u.need_cstr();
     u

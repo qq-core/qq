@@ -289,6 +289,7 @@ _crc32_4w(s str,c u32,lane uint,m const *u32[32]) u32:
   j+=8
  _crc_sh(_crc_sh(_crc_sh(c0,m)^c1,m)^c2,m)^c3
 
+@intrinsic(crc32_ieee)
 _crc32_str(crc uint,s str) uint:
  n=s.len
  if n==0: return crc&0xffffffff

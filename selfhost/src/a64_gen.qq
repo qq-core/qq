@@ -319,7 +319,7 @@ _emit_fn(g *AGen, fid uint, fallback bool = false) uint:
  if !g.is_raw && cgen_proc.is_capture_proc(g.sm, &f) { g.need_cap = true; j = g.a.reserve(); g.a.add_fix(FX_RT, j, a64_rt.RT_COUNT, 0, true); return 0 }
  g.cur_fn = fid; g.raw_mem = false; g.esp = 0; g.esp_lim = 5; g.hc_n = 0; g.leaf_mask = 0; g.frameless = false; g.compact_sp = false; g.used_fp = false; g.hwc_reg = 0; g.need_hwc = false; g.sret_reg = 0; g.self_reg = 0; g.tmp_base = NO; g.fresh_lo = 0; g.fresh_hi = 0; g.shared_ep = false
  g.clean.clear(); g.loops.clear(); g.sroa.clear(); g.brks.clear(); g.cnts.clear(); g.brs.clear(); g.crc_stubs.clear(); g.ep_patches.clear(); g.ep_brs.clear(); g.sp_ptr.clear(); g.sp_len.clear()
- if f.name == "is_utf8" && a64_utf8.try_emit(g, fid): return 0
+ if a64_utf8.try_emit(g,fid): return 0
  if a64_inl.is_bitcast_fn(g.sm, fid) { if ty_size_c(g, f.ret) == 4 { if g.sm.is_signed(f.ret): g.a.sxtw(0, 0) else: g.a.mov32(0, 0) }; g.a.ret(); return 0 }
  has_dr=g.a.bt.symbols||drop_plan.fn_has_drops(g.sm,fid)
  if g.release && !g.is_raw && f.par_n == 1 && a64_bmask.try_classifier(g, fid): return 0

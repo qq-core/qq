@@ -19,7 +19,7 @@ struct Usage:
  costs []InlineCost
  builtins bool[BI_COUNT]
  addressed Vec<bool>
- divide, index, slice, catches, contract, invariant, fallible bool
+ divide,index,slice,catches,contract,invariant,fallible,crc32_ieee bool
 
 // Impact assigns globals IDs after the functions. Tree shaking follows their initializers directly.
 struct Walk:
@@ -254,6 +254,7 @@ walk_fn(w *Walk, fid uint) uses alloc:
  if u = w.usage:
   if u.costs.len != 0: w.current = fid + 1
   if f.fallible: u.fallible = true
+  if f.intrinsic==.crc32_ieee: u.crc32_ieee=true
   if f.req_n > 0 || f.ens_n > 0: u.contract = true
  for i..f.req_n: _walk_e(w, ctx.ids[f.req_s + i])
  for i..f.ens_n: _walk_e(w, ctx.ids[f.ens_s + i])

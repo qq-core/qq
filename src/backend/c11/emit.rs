@@ -1,6 +1,6 @@
 use super::extern_abi::extern_repr;
 use super::analyze::{FnInfo, LK, analyze_fn, bin_result_kind, branch_layout, is_self_recursive, un_result_kind};
-use super::{push_u64, u64_params};
+use super::{Intrinsic, push_u64, u64_params};
 use crate::mir::{ExternTy, Inst, Local, MBinOp, MUnOp, MirFn, MirProgram, RuntimeFn, Term};
 
 pub(crate) fn emit_sig(s: &mut String, prog: &MirProgram, f: &MirFn, f_ptr_params: &[bool]) {
@@ -37,7 +37,7 @@ pub(crate) fn emit_fn(s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: 
     emit_sig(s, prog, f, fpp);
     s.push_str("{\n");
     if f.name == MirFn::TEST_THREAD { s.push_str(" static _Thread_local char key; return (uint64_t)(uintptr_t)&key;\n}\n"); return; }
-    if fpp.first() == Some(&false) && super::crc32::is_std_bytes_crc32_str(f) { super::crc32::emit_pclmul_guard(s, f.params[0], f.params[1], fpp[1]); }
+    if f.intrinsic == Some(Intrinsic::Crc32Ieee) && !fpp[0] { super::crc32::emit_pclmul_guard(s, f.params[0], f.params[1], fpp[1]); }
     if sk != 0 {
         s.push_str("#if defined(__GNUC__) || defined(__clang__)\n ");
         if sk == 2 {
