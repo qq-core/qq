@@ -14,6 +14,10 @@ SOURCE = runpy.run_path(str(SQL / "run.py"))["SOURCE"]
 CLIENTS = {p.stem: p for p in HERE.glob("*.c")}
 CLIENTS["vtab"] = HERE.parent / "vtab" / "contract.c"
 
+# Extension clients are selected explicitly because SQLite build options vary.
+DEFAULT_CLIENTS = tuple(CLIENTS)
+CLIENTS["rtree-rowid"] = HERE.parent / "ext" / "rtree" / "rowid.c"
+
 
 def execute(*cmd, timeout=60):
     result = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
@@ -54,7 +58,7 @@ def check(args, root):
         missing = sorted(expected - actual)
         print(f"Exported functions {len(expected & actual)}/{len(expected)}")
         print("Missing", *missing)
-    suites = sorted(set(args.client or CLIENTS))
+    suites = sorted(set(args.client or DEFAULT_CLIENTS))
     failed = 0
     for name in suites:
         obj = root / f"{name}.o"
