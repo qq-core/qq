@@ -338,9 +338,9 @@ Chan<T>._recv(blk bool) ?T uses sync:
   else: pos=head.load()
  none
 
-/// Consumes `val` without waiting for space. A full or closed channel drops it and returns false.
+/// Consumes `val` without waiting for space. If full or closed, drops it and returns false. Needs `T`'s drop effects.
 Chan<T>.try_send(val T) bool uses sync: _send(val,false)
-/// Waits for space and consumes `val`. If the channel closes first, drops it and returns false.
+/// Waits for space, consuming `val`. If closed before sending, drops it and returns false. Needs `T`'s drop effects.
 Chan<T>.send(val T) bool uses sync: _send(val,true)
 /// Takes the next value without waiting. Returns `none` if no value is ready.
 Chan<T>.try_recv() ?T uses sync: _recv(false)
