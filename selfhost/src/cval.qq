@@ -138,7 +138,7 @@ w_bin_spans(g *CGen,op,ty,ml,nl,mr,nr uint,file uint=0,line uint=0) uses alloc m
   if t.kind == K_INT && t.a < 64 { wb(g, '('); w(g, _uwidth_cty(t.a)); wb(g, ')') }
   wb(g, '('); eb_span_w(g, ml, nl)
   w(g, if op == BO_SHL: "))<<(((uint64_t)(" else: "))>>(((uint64_t)("); eb_span_w(g, mr, nr); w(g, "))&63)))"); return
- sym = binary_op(op)
+ sym=binary_op(op)
  if is_cmp(op):
   if t.kind == K_INT { w(g, "((("); w(g, tc); w(g, ")("); eb_span_w(g, ml, nl); w(g, "))"); w(g, sym); w(g, "(("); w(g, tc); w(g, ")("); eb_span_w(g, mr, nr); w(g, ")))") }
   else { w(g, "(("); eb_span_w(g, ml, nl); w(g, ")"); w(g, sym); w(g, "("); eb_span_w(g, mr, nr); w(g, "))") }
@@ -378,7 +378,7 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
   if t.kind == K_INT && t.a < 64 { ewb(g, '('); ew(g, _uwidth_cty(t.a)); ewb(g, ')') }
   ewb(g, '('); _emit_lhs(g, ltm, eb)
   ew(g, if op == BO_SHL: "))<<(((uint64_t)(" else: "))>>(((uint64_t)("); emit_expr(g, ec); ew(g, "))&63)))"); return
- sym = binary_op(op)
+ sym=binary_op(op)
  if is_cmp(op):
   if wrap: ewb(g, '(')
   if t.kind == K_INT && !same:
