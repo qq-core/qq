@@ -97,7 +97,11 @@ parse_stmt(p *Parser) uint uses alloc mem io:
  else:
   k = phead.stmt_kind(p, 0)
   t0 = &p.toks.ptr[p.pos]; ln = t0.line; col = t0.col
-  if k == TK_IDENT || k == TK_WITH: r = _parse_expr_stmt(p, ln, col, k == TK_WITH)
+  if k == TK_USE && phead.unbound_use(p,ln):
+   p.pos++; err_code(p.ctx,"E010",p.file,ln,col,"resource binding needs a name. Write 'use name = expression'")
+   val = _assigned_value(p)
+   r = _mk_s(p, SK_EXPR, ln, col, val, 0, 0)
+  elif k == TK_IDENT || k == TK_WITH: r = _parse_expr_stmt(p, ln, col, k == TK_WITH)
   else:
    r = match k:
     TK_RETURN:

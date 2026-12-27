@@ -6,6 +6,19 @@ use crate::types::is_scalar_type_name;
 use super::Parser;
 
 impl Parser<'_> {
+    pub(super) fn try_parse_unbound_use(&mut self, start: Span) -> Option<StmtId> {
+        if self.peek(1).nl_before { return None; }
+        let mut i = 2;
+        while self.peek(i).kind == TokKind::Dot && !self.peek(i).nl_before
+            && matches!(self.peek(i + 1).kind, TokKind::Ident(_)) && !self.peek(i + 1).nl_before { i += 2; }
+        let tail = self.peek(i);
+        if tail.kind != TokKind::LParen || tail.ws_before || tail.nl_before { return None; }
+        self.bump();
+        self.diags.error("E010", start, "resource binding needs a name. Write 'use name = expression'");
+        let value = self.parse_assigned_value();
+        Some(self.stmt(Stmt::Expr(value), start))
+    }
+
     // Inline arms and nested returns leave commas for the enclosing call or arm list.
     pub(super) fn statement_comma(&mut self, before: usize, recover_line: bool) {
         let here = self.cur().span;

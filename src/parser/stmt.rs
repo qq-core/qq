@@ -72,7 +72,7 @@ impl Parser<'_> {
             }
             TokKind::Trust => if self.trust_has_expr_cont() { self.parse_expr_or_decl_stmt(start, false) } else { self.bump(); let is_arena = self.eat_arena(); let body = self.parse_block(); self.stmt(Stmt::Trust { is_arena, body }, start) }
             TokKind::With => self.parse_expr_or_decl_stmt(start, true),
-            TokKind::Use => self.parse_use(start),
+            TokKind::Use => self.try_parse_unbound_use(start).unwrap_or_else(|| self.parse_use(start)),
             TokKind::If => self.parse_if(start),
             TokKind::While => self.parse_while(start),
             TokKind::For => self.parse_for(start),

@@ -206,6 +206,13 @@ stmt_kind(p *Parser, i uint) uint:
   if n in TK_IDENT, TK_IF, TK_MATCH, TK_TRUST, TK_LBRACE: return TK_WITH
  k
 
+unbound_use(p *Parser, line uint) bool:
+ if p.peek(1).line!=line: return false
+ i = 2
+ while p.peek_kind(i)==TK_DOT && p.peek(i).line==line && p.peek_kind(i+1)==TK_IDENT && p.peek(i+1).line==line: i+=2
+ tail = p.peek(i)
+ tail.kind==TK_LPAREN && !tail.ws && tail.line==line
+
 _stmt_only(p *Parser, i uint) bool:
  k = p.peek_kind(i)
  if k == TK_IDENT && (p.peek_kind(i + 1) in TK_COLONEQ, TK_SHREQ):
