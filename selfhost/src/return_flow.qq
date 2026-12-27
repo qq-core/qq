@@ -5,13 +5,13 @@ pkg operand_exits(sm *Sema,id uint) bool uses alloc:
 
 pkg coalesce_operand_exits(sm *Sema,id uint) bool uses alloc:
  // Match lowering can leave a result join even when all arms terminate.
- (sm.ctx.exprs[id].kind in EK_CALL,EK_IF) && _operand_exits(sm,id,false)
+ (sm.ctx.exprs[id].kind in EK_CALL,EK_IF)&&_operand_exits(sm,id,false)
 
 _operand_exits(sm *Sema,id uint,allow_match bool) bool uses alloc:
  ex=sm.ctx.exprs[id]
  if ex.kind==EK_CALL: return safety_util.expr_exits(sm,id,false)
  if ex.kind==EK_IF: return _if_exits(sm,ex.a,allow_match)
- if allow_match && ex.kind==EK_MATCH: return _match_exits(sm,ex.a,ex.b,ex.c)
+ if allow_match&&ex.kind==EK_MATCH: return _match_exits(sm,ex.a,ex.b,ex.c)
  if ex.kind==EK_TRUST: return _block_exits(sm,ex.a,ex.b,allow_match)
  false
 
@@ -20,7 +20,7 @@ _block_exits(sm *Sema,start,count uint,allow_match bool) bool uses alloc:
   st=sm.ctx.stmts[sm.ctx.ids[start+i]]
   if st.kind==SK_EXPR&&_operand_exits(sm,st.a,allow_match): return true
   if st.kind==SK_IF&&_if_exits(sm,st.a,allow_match): return true
-  if allow_match && st.kind==SK_MATCH&&_match_exits(sm,st.a,st.b,st.c): return true
+  if allow_match&&st.kind==SK_MATCH&&_match_exits(sm,st.a,st.b,st.c): return true
   if st.kind==SK_TRUST&&_block_exits(sm,st.a,st.b,allow_match): return true
  false
 
