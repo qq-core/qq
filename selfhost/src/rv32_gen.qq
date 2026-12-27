@@ -17,7 +17,7 @@ emit_raw_ex(sm *Sema, entry uint, release, unchecked bool) RvOut uses alloc mem:
  need_init = layout_module(&g, &r)
  ef = sm.fns[entry]
  sret_sz = if has_sret(sm, ef.ret): sm.ty_size(ef.ret) else: 0
- init_fix = _emit_raw_entry(&g.a, entry, sret_sz, need_init)
+ init_fix=_emit_raw_entry(&g.a,entry,sret_sz,need_init,ef.fallible)
  raw_hdr = g.a.pos(); raw_fx = g.a.fixups.len
  for fid..sm.fns.len:
   fp_cur = g.a.pos(); fxs = g.a.fixups.len; g.fn_pos[fid] = fp_cur; g.fn_fxs[fid] = fxs
@@ -37,8 +37,9 @@ emit_raw_ex(sm *Sema, entry uint, release, unchecked bool) RvOut uses alloc mem:
  if err.len > 0: return err_out(err)
  RvOut{ok=true err="" data=out code_len=g.a.words.len * 4}
 
-/// Offset-0 `_start` vector: sets `sp = 0x8010_0000` on cold boot (`sp == 0`), calls `init`+`entry`, halts (`wfi`) or returns to harness (`ra != 0`).
-_emit_raw_entry(a *Asm, entry, sret_sz uint, need_init bool) uint:
+/// Offset-0 entry sets the cold boot stack to 0x8010_0000 when sp is zero.
+/// A caller receives the original result. Cold boot halts on success and traps on an uncaught error.
+_emit_raw_entry(a *Asm,entry,sret_sz uint,need_init,fallible bool) uint:
  a.bcc(BR_NE, SP, ZERO, 2); a.lui(SP, 0x80100000)
  a.addi(SP, SP, -16); a.sw(RA, SP, 12)
  if sret_sz > 0 { a.sw(FP, SP, 8); a.mv(FP, SP) }
@@ -47,7 +48,12 @@ _emit_raw_entry(a *Asm, entry, sret_sz uint, need_init bool) uint:
  emit_call_fix(a, FX_FN, entry, false)
  if sret_sz > 0 { a.mv(SP, FP); a.lw(FP, SP, 8) }
  a.lw(RA, SP, 12); a.addi(SP, SP, 16)
- a.bcc(BR_NE, RA, ZERO, 3); a.emit(WFI_W as uint); a.jal(ZERO, -4); a.ret()
+ caller=a.pos();a.bcc(BR_NE,RA,ZERO,0)
+ if fallible:
+  a.bcc(BR_EQ,A2,ZERO,3)
+  a.li(A0,0x11);a.ebreak()
+ a.emit(WFI_W as uint);a.jal(ZERO,-4)
+ a.patch_j_here(caller);a.ret()
  init_fix
 
 _link_raw(g *RGen, err *str) Buf:
