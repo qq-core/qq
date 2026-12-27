@@ -166,8 +166,7 @@ _https_once(address str,max_body,dl uint) (str.Buf,uint,str.Buf)!io|fetch|limit 
  defer ts.shutdown_deadline(dl)
  req=http_frame.build_req("GET",host,u.port,path.as_str(),"","",false,443) !badhttp { fail fetch }
  ts.write_all_deadline(req.as_str(),dl) !net { fail fetch } !badlen|seqovf|closed { fail fetch }
- hdr_ms=if net.deadline_remaining(dl)>10000: 10000 else: net.deadline_remaining(dl)
- hdr_dl=net.deadline_after(hdr_ms) !net { fail fetch }; if hdr_dl>dl: hdr_dl=dl
+ hdr_dl=net.deadline_after(10_000) !net {fail fetch}
  raw,hs,head=http_frame.read_tls(&ts,max_body,0,hdr_dl,dl) !limit { fail limit } !_ { fail fetch }
  location=str.buf_new(); found=false
  for h in hs:
