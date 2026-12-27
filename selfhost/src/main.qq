@@ -238,9 +238,9 @@ _write_wasm_runner(sp *Pool, wasm_p str, is_test, is_web, trace bool, features *
  if !ok { _ = remove_file(js_p); return "" }
  js_p
 
-_can_emit(sm const *tys.Sema) bool uses io:
+_can_emit(sm *tys.Sema) bool uses alloc mem io:
  if sm.ctx.errs!=0: return false
- if !err_payload.has_payloads(sm): return true
+ if err_runtime.prepare(sm): return true
  io.eprintln("qq: typed error payloads are not yet supported in codegen/run")
  false
 

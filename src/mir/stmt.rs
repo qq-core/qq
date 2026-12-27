@@ -2,7 +2,7 @@ use crate::ast::{AssignOp, BinOp, Expr, ExprId, GuardAction, Stmt, StmtId};
 use crate::check::{ExprRes, implicit::Binding};
 use crate::mir::lower::{Cleanup, Lowerer, TailDest, Val, VarLoc};
 use crate::mir::{Inst, Local, MBinOp, TRAP_DIV0, Term};
-use crate::types::{Ty, TyId, hash_err_tag};
+use crate::types::{Ty, TyId};
 use std::collections::HashMap;
 
 impl Lowerer<'_> {
@@ -112,11 +112,8 @@ impl Lowerer<'_> {
             }
             Stmt::IncDec { target, inc } => self.lower_inc_dec(*target, *inc),
             Stmt::Return(opt_e) => self.lower_return(*opt_e, self.sig.ret),
-            Stmt::Fail(tag) => {
-                let el = self.const_u64(u64::from(hash_err_tag(tag)));
-                self.emit_return_err(el);
-            }
-            Stmt::Guard { cond, action } => self.lower_guard(*cond, action),
+            Stmt::Fail(tag) => self.emit_fail(sid, tag),
+            Stmt::Guard { cond, action } => self.lower_guard(sid, *cond, action),
             Stmt::Break => self.emit_loop_jump(true),
             Stmt::Continue => self.emit_loop_jump(false),
             Stmt::If { cond_bind, cond, then_body, elifs, else_body } => {
@@ -184,15 +181,12 @@ impl Lowerer<'_> {
         }
     }
 
-    fn lower_guard(&mut self, cond: ExprId, action: &GuardAction) {
+    fn lower_guard(&mut self, sid: StmtId, cond: ExprId, action: &GuardAction) {
         let (cont_bb, fail_bb) = (self.new_block(), self.new_block());
         self.lower_cond_branch(cond, cont_bb, fail_bb);
         self.switch_to(fail_bb);
         match action {
-            GuardAction::Fail(tag) => {
-                let el = self.const_u64(u64::from(hash_err_tag(tag)));
-                self.emit_return_err(el);
-            }
+            GuardAction::Fail(tag) => self.emit_fail(sid, tag),
             GuardAction::Return(v) => self.lower_return(*v, self.sig.ret),
             GuardAction::Break => self.emit_loop_jump(true),
             GuardAction::Continue => self.emit_loop_jump(false),

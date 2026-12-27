@@ -469,9 +469,16 @@ impl Lowerer<'_> {
         self.terminate(Term::Return { val, err });
     }
 
-    pub(super) fn emit_return_err(&mut self, err_local: Local) {
+    pub(super) fn emit_return_err(&mut self, err_local: Local, payload: Option<Local>) {
         if self.terminated {
             return;
+        }
+        if let Some(dst) = self.payload_dst {
+            // A mixed callee defines its word even on a bare failure. Success never reads it.
+            let value = payload.unwrap_or_else(|| self.const_u64(0));
+            self.store_scalar(dst, value, self.c.types.u64_);
+        } else if payload.is_some() {
+            self.invalid_payload = true;
         }
         let saved_err = self.copy_local(err_local);
         self.run_cleanups_from(0, false);

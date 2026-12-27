@@ -30,6 +30,7 @@ struct Walk:
  limit, current uint
  callbacks, refs ?*Vec<uint>
  usage ?*Usage
+ payloads ?*err_runtime.Sites
  lint_paths bool
 
 // A single reachable function value is a dispatch hint. Foreign pointers still need a fallback.
@@ -105,6 +106,7 @@ _walk_ss(w *Walk, s, n uint) bool:
  if w.current != 0: if u = w.usage: u.costs[w.current - 1].stmts += n
  for i..n:
   sid = ctx.ids[s + i]; st = ctx.stmts[sid]; k = st.kind
+  if sites=w.payloads: sites.statement(sm,if w.current==0: NO else: w.current-1,sid)
   if u = w.usage:
    if k == SK_ASSIGN && (st.b in AO_DIV, AO_REM): u.divide = true
    if (k in SK_WHILE, SK_FOR_RANGE, SK_FOR_ITER) && st.f > 0: u.invariant = true
@@ -137,6 +139,7 @@ _walk_e(w *Walk, id uint) bool:
  ex = &ctx.exprs[id]; k = ex.kind
  if id < sm.einfo.len:
   ei = &sm.einfo[id]; rk = ei.rk
+  if sites=w.payloads: sites.expression(sm,if w.current==0: NO else: w.current-1,id)
   // Local reads and literals have no children, but interface conversions can add a vtable.
   if k <= EK_DOTIDENT && rk <= RK_SELF && ei.iface_impl == NO: return false
   if rk == RK_BUILTIN:

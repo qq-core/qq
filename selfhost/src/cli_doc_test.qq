@@ -91,7 +91,7 @@ _example(rep *Report,og Origin,fl const *main.Flags) uses alloc mem io sync net:
  if sm.ctx.errs>0:
   rep.result(og.path,"<check>",false)
   return
- if err_payload.has_payloads(&sm):
+ if !err_runtime.prepare(&sm):
   rep.issue(og.path,og.block.opening,"typed error payloads are not yet supported in documentation tests")
   return
  use cases=vec.new<uint>()

@@ -6,6 +6,7 @@ def suites(c):
         ("test_effect_guards", c.both),
         ("test_elem_field_close", c.pair),
         ("test_err_payload", [c.qqc, c.qq]),
+        ("test_err_runtime", [c.qqc, c.qq]),
         ("test_incr_cache", c.both),
         ("test_nonopt_coalesce_assign", c.pair),
         ("test_split_fnptr", c.both),

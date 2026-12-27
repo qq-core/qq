@@ -1,6 +1,7 @@
 use crate::ast::{BinOp, CatchArm, Expr, ExprId, UnOp};
 use crate::check::ExprRes;
 use crate::mir::lower::{Lowerer, TailDest, Val, VarLoc};
+use crate::mir::payload::CallError;
 use crate::mir::{Inst, Local, MBinOp, MUnOp, Term};
 use crate::types::{Layout, StructId, Ty, TyId, hash_err_tag};
 
@@ -16,21 +17,18 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(super) fn lower_expr(&mut self, id: ExprId) -> Val { self.lower_expr_fallible(id, false).0 }
+    pub(super) fn lower_expr(&mut self, id: ExprId) -> Val { self.lower_expr_inner(id, false, false).0 }
     pub(super) fn lower_expr_discard(&mut self, id: ExprId) {
         let _ = self.lower_expr_inner(id, false, true);
     }
-    pub(super) fn lower_expr_fallible(&mut self, id: ExprId, catch_err: bool) -> (Val, Option<Local>) {
-        self.lower_expr_inner(id, catch_err, false)
-    }
 
-    fn lower_expr_inner(&mut self, id: ExprId, catch_err: bool, discard: bool) -> (Val, Option<Local>) {
+    fn lower_expr_inner(&mut self, id: ExprId, catch_err: bool, discard: bool) -> (Val, Option<CallError>) {
         if self.terminated { return (Val::Void, None); }
         let (e, span) = self.c.program.arena.get_expr(id);
         self.at(span, |l| l.lower_expr_at(id, e, catch_err, discard))
     }
 
-    fn lower_expr_at(&mut self, id: ExprId, e: &Expr, catch_err: bool, discard: bool) -> (Val, Option<Local>) {
+    fn lower_expr_at(&mut self, id: ExprId, e: &Expr, catch_err: bool, discard: bool) -> (Val, Option<CallError>) {
         let c = self.c;
         let ty = c.ty_of(id);
         let base = self.cleanups.len();
@@ -43,11 +41,11 @@ impl Lowerer<'_> {
         } else if let Expr::Try(inner) = e {
             let opt_try = matches!(c.expr_res.get(&id), Some(ExprRes::OptTry));
             let (v, err) = self.lower_expr_inner(*inner, true, discard && !opt_try);
-            if !self.terminated && let Some(el) = err {
+            if !self.terminated && let Some(error) = err {
                 let (ok_bb, err_bb) = (self.new_block(), self.new_block());
-                self.branch(el, err_bb, ok_bb);
+                self.branch(error.tag, err_bb, ok_bb);
                 self.switch_to(err_bb);
-                self.emit_return_err(el);
+                self.propagate_error(error);
                 self.switch_to(ok_bb);
             }
             if !self.terminated && opt_try && let Ty::Opt(inner_ty) = *c.types.get(c.ty_of(*inner)) {
@@ -59,7 +57,7 @@ impl Lowerer<'_> {
                 self.switch_to(none_bb);
                 if self.sig.is_test {
                     let el = self.const_u64(u64::from(hash_err_tag("none")));
-                    self.emit_return_err(el);
+                    self.emit_return_err(el, None);
                 } else {
                     self.emit_opt_return(None);
                 }
@@ -87,7 +85,7 @@ impl Lowerer<'_> {
                 _ => {}
             }
         }
-        if !self.terminated { self.apply_owner_changes(id, val, err); }
+        if !self.terminated { self.apply_owner_changes(id, val, err.map(|e| e.tag)); }
         if !discard && !self.terminated && let Some(&vt_idx) = c.expr_iface_box.get(&id) && !c.types.is_opt(ty) {
             match val {
                 Val::Scalar(p) => return (self.box_iface(p, vt_idx), err),
@@ -387,35 +385,13 @@ impl Lowerer<'_> {
         Some(Val::Scalar(res))
     }
 
-    fn bind_catch_tag(&mut self, name: &str, el: Local, cands: &[String]) {
-        let loc = self.bind_var_shadow(name, self.c.types.str_);
-        if cands.len() == 1 {
-            let s = self.make_str_lit(cands[0].as_bytes());
-            self.write_var(loc, Val::Addr(s), self.c.types.str_);
-            return;
-        }
-        let done_bb = self.new_block();
-        for tag in cands {
-            let tc = self.const_u64(u64::from(hash_err_tag(tag)));
-            let eq = self.bin(MBinOp::Eq, el, tc);
-            let (hit_bb, next_bb) = (self.new_block(), self.new_block());
-            self.branch(eq, hit_bb, next_bb);
-            self.switch_to(hit_bb);
-            let s = self.make_str_lit(tag.as_bytes());
-            self.write_var(loc, Val::Addr(s), self.c.types.str_);
-            self.jump(done_bb);
-            self.switch_to(next_bb);
-        }
-        let unk = self.make_str_lit(b"unknown");
-        self.write_var(loc, Val::Addr(unk), self.c.types.str_);
-        self.jump(done_bb);
-        self.switch_to(done_bb);
-    }
-
-    fn lower_catch(&mut self, inner: ExprId, arms: &[CatchArm], propagate: bool, ty: TyId, catch_err: bool, discard: bool) -> (Val, Option<Local>) {
+    fn lower_catch(
+        &mut self, inner: ExprId, arms: &[CatchArm], propagate: bool, ty: TyId, catch_err: bool, discard: bool,
+    ) -> (Val, Option<CallError>) {
         let (iv, err_opt) = self.lower_expr_inner(inner, true, discard);
         if self.terminated { return (Val::Void, None); }
-        let Some(el) = err_opt else { return (iv, None) };
+        let Some(error) = err_opt else { return (iv, None) };
+        let el = error.tag;
         let (res_var, dest) = self.alloc_expr_dest(ty, discard);
         let has_wild = arms.iter().any(|a| a.tags.is_empty());
         let out_err = (!has_wild && !propagate && catch_err).then(|| {
@@ -441,7 +417,7 @@ impl Lowerer<'_> {
             }
             if let Some(cond) = hit { self.branch(cond, arm_bb, next_bb); } else { self.jump(arm_bb); }
             self.switch_to(arm_bb);
-            let cands: Vec<String> = if arm.bind.is_some() {
+            let cands: Vec<String> = if arm.bind.is_some() && !arm.is_payload {
                 if !arm.tags.is_empty() { arm.tags.clone() }
                 else if !rem.is_empty() { rem.clone() }
                 else { self.c.types.err_tags.values().cloned().collect() }
@@ -449,7 +425,18 @@ impl Lowerer<'_> {
             if arm.tags.is_empty() { rem.clear(); } else { rem.retain(|t| !arm.tags.contains(t)); }
             if let Some(b) = &arm.bind {
                 self.scopes.push(std::collections::HashMap::new());
-                self.bind_catch_tag(b, el, &cands);
+                if arm.is_payload {
+                    let ty = self.c.types.u64_;
+                    let loc = self.bind_var_shadow(b, ty);
+                    if let Some(src) = error.payload {
+                        let value = self.load_scalar(src, ty, false);
+                        self.write_var(loc, Val::Scalar(value), ty);
+                    } else {
+                        self.invalid_payload = true;
+                    }
+                } else {
+                    self.bind_catch_tag(b, el, &cands);
+                }
             }
             self.lower_tail(&arm.body, dest);
             if arm.bind.is_some() { self.scopes.pop(); }
@@ -465,10 +452,10 @@ impl Lowerer<'_> {
             if let Some(rv) = res_var { self.zero_var(rv); }
             self.jump(join_bb);
         } else {
-            self.emit_return_err(el);
+            self.propagate_error(error);
         }
         self.switch_to(join_bb);
-        (res_var.map_or(Val::Void, |rv| self.read_var(rv)), out_err)
+        (res_var.map_or(Val::Void, |rv| self.read_var(rv)), out_err.map(|tag| CallError { tag, ..error }))
     }
 
     fn lower_binary(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, out_ty: TyId) -> Option<Val> {

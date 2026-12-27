@@ -14,6 +14,7 @@ mod lower;
 mod lvalue;
 mod opt;
 mod opt_loop;
+mod payload;
 mod stmt;
 mod trap;
 

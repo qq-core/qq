@@ -338,6 +338,8 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
   if pr.default_error: default_error = true
   if pr.origin!=0: closure.bind_param(fc, pr.origin)
   if pr.use_fields { sid = sm.source_record(pr.ty); if sid != NO: fc.withs.push(WithVar{=lid sid is_ptr=sm.is_ptr(pr.ty)}) }
+ // Keep the hidden result pointer after all source parameters.
+ if err_runtime.typed_fn(sm,f): fc.next_lid++
  if default_error:
   if fc.in_fp: fc.need_rep = true
   else: coll.validate_fn_defaults(sm, fid, true)
@@ -353,7 +355,9 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
  safety_chk.check_fn_tail(fc, fid, tail, before)
  _check_ens(fc,f.ens_s,f.ens_n,sm.fns[fid].ret)
  sm.fns[fid].inf_eff = fc.eff | fc.type_eff; sm.fns[fid].type_eff = fc.type_eff & (~(fc.eff|f.decl_eff))
- if err_payload.finish(fc,fid): chg=true
+ if err_payload.finish(fc,fid):
+  chg=true
+  if fc.in_fp && err_runtime.typed_fn(sm,sm.fns[fid])!=err_runtime.typed_fn(sm,f): fc.need_rep=true
  if fc.has_trust && !sm.fns.ptr[fid].has_trust: sm.fns.ptr[fid].has_trust = true
  sm.fns.ptr[fid].has_arena_trust = fc.has_arena_trust; sm.fns.ptr[fid].sole_write = fc.sole_write; sm.fns.ptr[fid].nlocals = fc.next_lid; sm.fns.ptr[fid].ret_lid = fc.ret_lid
  sm.mono_depth = prev_md; sm.restore_inst(prev_inst); chg

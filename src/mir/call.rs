@@ -2,6 +2,7 @@ use crate::ast::{CallArg, Expr, ExprId};
 use crate::check::{Builtin, ExprRes};
 use crate::mir::fstr::PushFStrSpec;
 use crate::mir::lower::{Lowerer, Val};
+use crate::mir::payload::CallError;
 use crate::mir::{CallSig, Inst, Local, MBinOp, MUnOp, RuntimeFn, TRAP_ASSERT, TRAP_USER, Term, fn_is_fallible};
 use crate::types::{EnumId, ExternId, FnId, IfaceId, Ty, TyId};
 
@@ -21,7 +22,7 @@ impl Lowerer<'_> {
         args: &[CallArg],
         ret_ty: TyId,
         catch_err: bool,
-    ) -> (Val, Option<Local>) {
+    ) -> (Val, Option<CallError>) {
         let c = self.c;
         // Direct calls resolve here. In make()(x), the inner call's resolution
         // belongs to the producer of the function.
@@ -446,25 +447,23 @@ impl Lowerer<'_> {
     }
 
     fn lower_user_call(
-        &mut self,
-        call_id: ExprId,
-        fid: FnId,
-        recv: Option<Local>,
-        args: &[CallArg],
-        catch_err: bool,
-    ) -> (Val, Option<Local>) {
+        &mut self, call_id: ExprId, fid: FnId, recv: Option<Local>, args: &[CallArg], catch_err: bool,
+    ) -> (Val, Option<CallError>) {
         let c = self.c;
         let csig = &c.fns[fid.0 as usize];
-        let mut call_args = Vec::with_capacity(csig.params.len() + usize::from(recv.is_some()));
+        let typed = csig.errs.has_payloads();
+        let mut call_args = Vec::with_capacity(csig.params.len() + usize::from(recv.is_some()) + usize::from(typed));
         let sret = self.alloc_sret(csig.ret, &mut call_args);
         call_args.extend(recv);
         if !self.lower_ordered_args(call_id, args, |i| csig.params[i].1, csig.params.len(), &csig.defaults, &mut call_args) {
             return (Val::Void, None);
         }
+        let payload = typed.then(|| self.new_payload_slot());
+        call_args.extend(payload);
         let dst = (csig.ret != self.c.types.void && sret.is_none()).then(|| self.new_local());
         let err = fn_is_fallible(csig).then(|| self.new_local());
         self.emit(Inst::Call { dst, err, func: fid, args: call_args });
-        (call_result(sret, dst), if catch_err { err } else { None })
+        (call_result(sret, dst), err.filter(|_| catch_err).map(|tag| CallError { tag, payload }))
     }
 
     pub(super) fn index_elem_ty(&self, bt: TyId) -> TyId { self.c.vec_buf_elem(bt).map(|x| x.2).or_else(|| self.c.types.elem_ty(bt)).unwrap_or(self.c.types.u8_) }

@@ -69,9 +69,11 @@ impl Checker<'_> {
         for fi in 0..nf {
             let (sig, mut cur) = (&self.fns[fi], info[fi].cur);
             if sig.ret != NO_TY && sig.ret != self.types.void && !self.types.is_scalar(sig.ret) { self.add_stack_slot(&mut cur, sig.ret); }
-            for (slot, (pn, pt, _)) in (usize::from(sig.recv.is_some() || sig.recv_enum.is_some())..).zip(sig.params.iter()) {
+            let receiver = usize::from(sig.recv.is_some() || sig.recv_enum.is_some());
+            for (slot, (pn, pt, _)) in (receiver..).zip(sig.params.iter()) {
                 if *pt != NO_TY && (!self.types.is_scalar(*pt) || slot >= 8 || info[fi].addr_taken.contains(pn)) { self.add_stack_slot(&mut cur, *pt); }
             }
+            if sig.errs.has_payloads() && sig.params.len() + receiver >= 8 { self.add_stack_slot(&mut cur, self.types.u64_); }
             frames[fi] = align_up(cur, 16);
         }
         let mut roots: Vec<FnId> = self.fns.iter()
@@ -354,6 +356,7 @@ impl Checker<'_> {
                     Some(ExprRes::Builtin(Builtin::DropVal(Some(f)))) if out.seen_c.insert(*f) => out.callees.push(*f),
                     Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) => {
                         if out.seen_c.insert(*f) { out.callees.push(*f); }
+                        if self.fns[f.0 as usize].errs.has_payloads() { self.add_stack_slot(&mut out.cur, self.types.u64_); }
                         self.scan_default_args_stack(arena, id, *f, args, out);
                     }
                     Some(ExprRes::PushFStr { buf_sid, buf_new, push_buf, close_fn, parts, need_alias_check, .. }) => {
@@ -390,7 +393,14 @@ impl Checker<'_> {
                 self.scan_if_stack(arena, cond_bind.as_deref(), StmtId(u32::MAX), *cond, then_body, elifs, else_body, out);
             }
             Expr::MatchExpr { scrut, arms } => { self.add_nonscalar_expr(id, &mut out.cur); self.scan_match_stack(arena, *scrut, arms, out); }
-            Expr::Catch { inner, arms, .. } => { self.add_nonscalar_expr(id, &mut out.cur); self.scan_expr_stack(arena, *inner, out); for a in arms { self.scan_block_stack(arena, &a.body, out); } }
+            Expr::Catch { inner, arms, .. } => {
+                self.add_nonscalar_expr(id, &mut out.cur);
+                self.scan_expr_stack(arena, *inner, out);
+                for a in arms {
+                    if a.is_payload && a.bind.is_some() { self.add_stack_slot(&mut out.cur, self.types.u64_); }
+                    self.scan_block_stack(arena, &a.body, out);
+                }
+            }
             Expr::Trust { body, .. } => { self.add_nonscalar_expr(id, &mut out.cur); self.scan_block_stack(arena, body, out); }
             Expr::Unary { inner: x, .. } | Expr::Deref(x) | Expr::Cast { inner: x, .. } | Expr::Try(x) | Expr::Field { base: x, .. } => self.scan_expr_stack(arena, *x, out),
             Expr::None => self.add_nonscalar_expr(id, &mut out.cur),

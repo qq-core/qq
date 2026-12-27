@@ -117,6 +117,8 @@ pub(super) struct Lowerer<'a> {
     pub(super) terminated: bool,
     pub(super) params: Vec<Local>,
     pub(super) sret_local: Option<Local>,
+    pub(super) payload_dst: Option<Local>,
+    pub(super) invalid_payload: bool,
     none_exit: Option<BlockId>,
     pub(super) self_local: Option<Local>,
     pub(super) addr_taken: HashSet<String>,
@@ -147,7 +149,8 @@ impl<'a> Lowerer<'a> {
             c: ctx.c, sig, module: sig.module, ens, vt_offsets: ctx.vt_offsets, ca_offsets: ctx.ca_offsets, rodata, release: ctx.release, unchecked: ctx.unchecked,
             locals: 0, frame_size: 0, frame_overflow: false,
             blocks: vec![BasicBlock { id: BlockId(0), insts: Vec::new(), term: Term::Unreachable }],
-            cur: BlockId(0), terminated: false, params: Vec::new(), sret_local: None, none_exit: None, self_local: None,
+            cur: BlockId(0), terminated: false, params: Vec::new(), sret_local: None, none_exit: None,
+            payload_dst: None, invalid_payload: false, self_local: None,
             drop_flags: HashMap::new(),
             addr_taken, scopes: vec![HashMap::new()], cleanups: Vec::new(), pending_cleanups: Vec::new(),
             in_cleanup: false, cleanup_base: 0, cleanup_end: 0, loops: Vec::new(), fallible: fn_is_fallible(sig),
@@ -208,6 +211,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn finish_fn(self, name: String, returns_val: bool) -> Result<MirFn, String> {
+        if self.invalid_payload { return Err(super::payload::UNSUPPORTED.into()); }
         let fs = align_up(u64::from(self.frame_size), 16);
         if self.frame_overflow || fs > MAX_TYPE_BYTES {
             return Err(format!("function '{name}' stack frame exceeds 1 GiB"));
@@ -233,7 +237,8 @@ pub fn try_lower_opts(checked: &Checked, release: bool, unchecked: bool) -> Resu
 }
 
 pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool, sources: Option<&SourceMap>) -> Result<MirProgram, String> {
-    if checked.has_err_payloads() { return Err("typed error payloads are not yet supported in codegen/run".into()); }
+    let payloads = checked.has_err_payloads();
+    if payloads { super::payload::check_types(checked)?; }
     let mut vt_offsets = Vec::with_capacity(checked.vtables.len());
     let mut globals_size = checked.globals_size;
     if u64::from(globals_size) > i32::MAX as u64 { return Err("globals exceed 2 GiB".into()); }
@@ -272,6 +277,7 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
         Some(id)
     } else { None };
 
+    if payloads { super::payload::check_targets(checked, &fns, main_fn, init_fn)?; }
     let super::extern_abi::Lowered { externs, extern_records, extern_record_ptrs, callbacks } =
         super::extern_abi::lower(checked)?;
 
@@ -380,6 +386,7 @@ fn lower_fn(ctx: &LowerCtx<'_>, sig: &FnSig, reqs: &[ExprId], ens: &[ExprId], bo
         l.bind_param(pname, p, *pty);
         l.bind_drop(crate::check::implicit::Binding::Param(sig.id, i), l.lookup_var(pname).unwrap());
     }
+    if sig.errs.has_payloads() { l.payload_dst = Some(l.push_param()); }
     if !(l.release && l.unchecked) {
         for &r in reqs {
             let cond = l.lower_cond(r);
@@ -418,6 +425,7 @@ fn lower_fn(ctx: &LowerCtx<'_>, sig: &FnSig, reqs: &[ExprId], ens: &[ExprId], bo
 fn collect_addr_taken(c: &Checked, stmts: &[StmtId], out: &mut HashSet<String>) {
     let arena = &c.program.arena;
     for &sid in stmts {
+        if let Some(&e) = arena.fail_payloads.get(&sid) { collect_expr_addr(c, e, out); }
         match arena.get_stmt(sid).0 {
             Stmt::Assign { target, value, .. } => { collect_expr_addr(c, *target, out); collect_expr_addr(c, *value, out); }
             Stmt::IncDec { target, .. } => collect_expr_addr(c, *target, out),

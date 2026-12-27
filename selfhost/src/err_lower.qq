@@ -1,0 +1,133 @@
+/// Lower a checked payload to ordinary parameter, store and local operations.
+/// The existing fallible result still carries the tag on every target.
+import ast.*
+import tys.*
+
+pkg signature(sm *Sema,fid,ptr uint) uses alloc:
+ f=sm.fns[fid]
+ start=sm.fparams.len
+ for i..f.par_n:
+  p=sm.fparams[f.par_s+i]
+  sm.fparams.push(p)
+ sm.fparams.push(FnParam{name="$error" ty=ptr def_e=NO})
+ sm.fns[fid].par_s=start
+ sm.fns[fid].par_n++
+
+_local(sm *Sema,slot,value uint) uint uses alloc:
+ info=StmtInfo{var_id=slot var2_id=NO var_ty=T_U64 extra=NO}
+ typed.stmt(sm,Stmt{kind=SK_DECL a=NO b=value},info)
+
+_prepend(ctx *Ctx,item,s,n uint) uint uses alloc:
+ start=ctx.ids.len
+ ctx.ids.push(item)
+ for i..n:
+  sid=ctx.ids[s+i]
+  ctx.ids.push(sid)
+ start
+
+_incoming(sm *Sema,f FnInfo,ptr uint) uint uses alloc:
+ typed.local(sm,f.par_n,ptr,"$error")
+
+_fail(sm *Sema,f FnInfo,ptr,sid uint) uses alloc:
+ ctx=sm.ctx
+ st=ctx.stmts[sid]
+ value=if st.kind==SK_FAIL: st.a else: st.c
+ dst=_incoming(sm,f,ptr)
+ write=typed.builtin(sm,BI_STORE,"store",[dst,value])
+ store=typed.expr_stmt(sm,write)
+ fail_stmt=mk_s(SK_FAIL,st.file,st.line,st.col)
+ fail_stmt.s=st.s
+ fail_stmt.a=NO
+ exit=typed.stmt(sm,fail_stmt,sm.sinfo[sid])
+ start=ctx.ids.len
+ ctx.ids.push(store)
+ ctx.ids.push(exit)
+ block=mk_s(SK_TRUST,st.file,st.line,st.col)
+ block.a=start
+ block.b=2
+ if st.kind==SK_GUARD:
+  block.kind=SK_IF
+  block.a=ctx.ifs.len
+  ctx.ifs.push(IfData{cond=st.a eb_s=start eb_n=2})
+  sm.if_var.push(NO)
+  sm.if_ty.push(T_VOID)
+ ctx.stmts[sid]=block
+
+_call(sm *Sema,f FnInfo,ptr,id,slot uint,relay bool) uses alloc:
+ ctx=sm.ctx
+ ex=ctx.exprs[id]
+ ei=sm.einfo[id]
+ arg=NO
+ if relay: arg=_incoming(sm,f,ptr)
+ else:
+  local=typed.local(sm,slot,T_U64,"$payload")
+  arg=sm.add_typed_expr(Expr{kind=EK_ADDROF a=local},ExprInfo{ty=ptr iface_impl=NO})
+ start=ctx.cargs.len
+ for i..ex.ival:
+  a=ctx.cargs[ex.d+i]
+  ctx.cargs.push(a)
+ ctx.cargs.push(CallArg{val=arg})
+ ctx.exprs[id].d=start
+ ctx.exprs[id].ival++
+ if ei.ord_s!=0:
+  sm.einfo[id].ord_s=sm.tids.len
+  for j..2:
+   for i..ei.ord_n:
+    index=sm.tids[ei.ord_s+j*ei.ord_n+i]
+    sm.tids.push(index)
+   sm.tids.push(ei.ord_n)
+ elif ex.ival>=64:
+  // The extra argument can cross the inline argument mask boundary.
+  order=coll.arg_order(sm,ex.ival+1,ex.ival+1)
+  sm.einfo[id].ord_s=order
+ sm.einfo[id].ord_n=ex.ival+1
+
+_handler(sm *Sema,f FnInfo,ptr,id,slot uint,relay bool) uses alloc:
+ ctx=sm.ctx
+ ex=ctx.exprs[id]
+ for i..ex.c:
+  ai=ex.b+i
+  arm=ctx.carms[ai]
+  if !arm.is_payload||arm.bind.len==0: continue
+  value=NO
+  if relay:
+   p=_incoming(sm,f,ptr)
+   value=sm.add_typed_expr(Expr{kind=EK_DEREF a=p},ExprInfo{ty=T_U64 iface_impl=NO})
+  else: value=typed.local(sm,slot,T_U64,"$payload")
+  // Capture before a nested call can reuse the scratch word.
+  bind=_local(sm,sm.carm_var[ai],value)
+  block=_prepend(ctx,bind,arm.b_s,arm.b_n)
+  ctx.carms[ai].b_s=block
+  ctx.carms[ai].b_n++
+  ctx.carms[ai].bind=""
+  ctx.carms[ai].is_payload=false
+  sm.carm_var[ai]=NO
+
+// C frame masks belong to the checked locals. This word is appended later
+// and must already be in scope when the first precondition is evaluated.
+pkg scratch(sm const *Sema,fid,lid uint) bool:
+ f=&sm.fns[fid]
+ if f.body_n==0: return false
+ sid=sm.ctx.ids[f.body_s]
+ st=&sm.ctx.stmts[sid]
+ st.kind==SK_DECL&&st.s=="$payload"&&sm.sinfo[sid].var_id==lid
+
+pkg body(sm *Sema,fid,ptr uint,sites const *err_runtime.Sites) uses alloc:
+ f=sm.fns[fid]
+ slot=NO
+ for sid in sites.failures: _fail(sm,f,ptr,sid)
+ for id in sites.calls:
+  relay=sites.forward[id]!=0
+  if !relay&&slot==NO:
+   slot=f.nlocals
+   zero=typed.integer(sm,0,T_U64)
+   decl=_local(sm,slot,zero)
+   sm.ctx.stmts[decl].s="$payload"
+   start=_prepend(sm.ctx,decl,f.body_s,f.body_n)
+   sm.fns[fid].body_s=start
+   sm.fns[fid].body_n++
+   sm.fns[fid].nlocals++
+  _call(sm,f,ptr,id,slot,relay)
+ for id in sites.handlers:
+  root=err_runtime.source(sm,id)
+  _handler(sm,f,ptr,id,slot,sites.forward[root]!=0)

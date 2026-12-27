@@ -5,7 +5,9 @@ struct Storage: locals Vec<uint>, temps Buf
 
 // Queue a declaration once even if defer emits the same binding on multiple exits.
 hold(g *CGen, lid, ty uint) bool uses alloc mem:
- if lid == NO || g.cur_fn == NO || !safety_projection.kept(g.sm, g.cur_fn, lid): return false
+ if lid == NO || g.cur_fn == NO: return false
+ scratch = g.sm.err_schema.len != 0 && err_lower.scratch(g.sm, g.cur_fn, lid)
+ if !scratch && !safety_projection.kept(g.sm, g.cur_fn, lid): return false
  g.frame.locals.grow_fill(lid + 1, NO)
  g.frame.locals[lid] = ty
  true

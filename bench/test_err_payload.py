@@ -206,7 +206,10 @@ def check(*compilers):
         for compiler in compilers:
             run(compiler, "check", case)
         guard_cases = [
-            "f() uint!bad(uint): fail bad(42)\nmain(): _=f() !bad(n): n\n",
+            "import std/str\nf() uint!bad(str.Buf) uses alloc: fail bad(str.buf_from(\"copy\"))\n"
+            "main() uint uses alloc: f() catch bad(b): b.len\n",
+            "f() uint!bad(uint): fail bad(42)\nmut n=f() catch bad(v): v\nmain() uint uses state: n\n",
+            "main() uint!bad(uint): fail bad(42)\n",
             "_dead<T>(x T) uint!bad(T): 7\nmain() uint: 7\ntest \"t\": assert(true)\n",
             "!_dead<T>(x T) uint: fail bad(x)\nmain() uint: 7\ntest \"t\": assert(true)\n",
             "type State=bad(uint)|missing-bad\nmain() uint: 7\ntest \"t\": assert(true)\n",
