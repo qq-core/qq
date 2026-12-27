@@ -52,40 +52,11 @@ _fp_sole_tgt(wp *word, tot, body, bi, t uint) bool:
   for k in body..tot { if k == bi: continue; wk = wp[k] as uint; if (wk & 0x1c000000) != 0x14000000: continue; bt = if (wk & 0x7c000000) == 0x14000000: (k as int) + ((((wk & 0x03ffffff) << 38) as int) >> 38) else: _fp_cbr_tgt(wk, k); if bt == (t as int): return false }
  true
 
-_fp_dead_d(wp *word, tp *uint, tot, start, d, dep uint) bool:
- k = start; steps = 0; lim = if dep == 0: 48 else: 24; nw = (tot + 63) >> 6
- trust:
-  while k < tot && steps < lim:
-   w = wp[k] as uint; if w == 0 { k++; continue }
-   if w == 0xd503201f { if (tp[k >> 6] & (1 << (k & 63))) != 0 { if (tp[nw * 3 + (k >> 6)] & (1 << (k & 63))) != 0 { k += 2; continue }; if (tp[nw + (k >> 6)] & (1 << (k & 63))) != 0 && d >= 16: return true; return false }; k++; continue }
-   if w == 0xd65f03c0: return d < 8 || d >= 16
-   if (w & 0x1c000000) == 0x14000000:
-    if (w & 0xfc000000) == 0x94000000: return d >= 16
-    if (w & 0xfc000000) == 0x14000000 { if dep < 3 { t = (k as int) + ((((w & 0x03ffffff) << 38) as int) >> 38); if t >= 0 && (t as uint) < tot && (dep == 0 || (t as uint) > k): return _fp_dead_d(wp, tp, tot, t as uint, d, dep + 1) }; return false }
-    bt = _fp_cbr_tgt(w, k); if bt >= 0 && (bt as uint) < tot && dep < 3 && (dep == 0 || (bt as uint) > k): return _fp_dead_d(wp, tp, tot, k + 1, d, dep + 1) && _fp_dead_d(wp, tp, tot, bt as uint, d, dep + 1)
-    return false
-   rw = fp_rw(w, d); if rw == 1 { return true }; if rw == 2 { return false }
-   steps++; k++
- false
-
-_fp_dead(wp *word, tp *uint, tot, idx, d uint) bool: _fp_dead_d(wp, tp, tot, idx + 1, d, 0)
+_fp_dead(wp *word,tp *uint,tot,idx,d uint) bool:
+ a64_opt9.dead_in_window(wp,tp,tot,idx+1,d,0,false,.fp)
 
 _fp_gpr_dead_d(wp *word, tp *uint, tot, start, r, dep uint, ret_x1 bool) bool:
- k = start; steps = 0; lim = if dep == 0: 160 else: 48; nw = (tot + 63) >> 6
- trust:
-  while k < tot && steps < lim:
-   w = wp[k] as uint; if w == 0 { k++; continue }
-   if w == 0xd503201f { if (tp[k >> 6] & (1 << (k & 63))) != 0 { if (tp[nw * 3 + (k >> 6)] & (1 << (k & 63))) != 0 { k += 2; continue }; if (tp[nw + (k >> 6)] & (1 << (k & 63))) != 0 && r >= 9 && r <= 17: return true; return false }; k++; continue }
-   steps++; if w == 0xd65f03c0: return r != 0 && (r != 1 || !ret_x1) && r < 19
-   if (w & 0x1c000000) == 0x14000000:
-    if (w & 0xfc000000) == 0x14000000 { if dep < 3 { t = (k as int) + ((((w & 0x03ffffff) << 38) as int) >> 38); if t >= 0 && (t as uint) < tot && (dep == 0 || (t as uint) > k): return _fp_gpr_dead_d(wp, tp, tot, t as uint, r, dep + 1, ret_x1) }; return false }
-    if (w & 0xfc000000) == 0x94000000: return r >= 9 && r <= 17
-    if ((w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000) && (w & 31) == r: return false
-    bt = _fp_cbr_tgt(w, k); if bt >= 0 && (bt as uint) < tot && dep < 3 && (dep == 0 || (bt as uint) > k): return _fp_gpr_dead_d(wp, tp, tot, k + 1, r, dep + 1, ret_x1) && _fp_gpr_dead_d(wp, tp, tot, bt as uint, r, dep + 1, ret_x1)
-    return false
-   rw = peep_rw_reg(w, r); if rw == 1 { return true }; if rw == 2 { return false }
-   k++
- false
+ a64_opt9.dead_in_window(wp,tp,tot,start,r,dep,ret_x1,.fp_gpr)
 
 _fp_retarget_ok(w, ds, db uint) bool:
  if (w & 31) != ds || (w & 0xffbffc00) == 0x1e204000: return false

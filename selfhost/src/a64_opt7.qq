@@ -3,29 +3,9 @@
 import a64_asm.*; import a64_opt9; import a64_opt12; import a64_opt16
 
 _dead7(wp *word, tp *uint, tot, idx, r uint, ret_x1 bool) bool: a64_opt9.gpr_dead9(wp, tp, tot, idx + 1, r, ret_x1)
-_p2_rw(w, r uint) uint:
- if (w & 0x3f800000) == 0x39000000: return if ((w >> 5) & 31) == r: 2 elif (w & 31) != r: 0 elif (w & 0x00400000) != 0: 1 else: 2
- if (w & 0x7f800000) == 0x29000000: return if ((w >> 5) & 31) == r: 2 elif (w & 31) != r && ((w >> 10) & 31) != r: 0 elif (w & 0x00400000) != 0: 1 else: 2
- if (w & 0x1f800000) == 0x11000000: return if ((w >> 5) & 31) == r: 2 elif (w & 31) == r: 1 else: 0
- if (w & 0x1f000000) == 0x0a000000 || (w & 0x1f200000) == 0x0b000000: return if ((w >> 5) & 31) == r || ((w >> 16) & 31) == r: 2 elif (w & 31) == r: 1 else: 0
- if (w & 0x1f800000) == 0x12800000: return if (w & 31) != r: 0 elif ((w >> 29) & 3) == 3: 2 else: 1
- peep_rw_reg(w, r)
+_p2_rw(w,r uint) uint: a64_opt9.pair_rw(w,r)
 _p2_dead(wp *word, tp *uint, tot, start, r, dep uint, ret_x1 bool) bool:
- k = start; steps = 0; nw = (tot + 63) >> 6
- trust:
-  while k < tot && steps < 40:
-   w = wp[k] as uint; if w == 0 { k++; continue }
-   if w == 0xd503201f { if (tp[k >> 6] & (1 << (k & 63))) != 0 { if (tp[nw * 3 + (k >> 6)] & (1 << (k & 63))) != 0 { k += 2; continue }; return (tp[nw + (k >> 6)] & (1 << (k & 63))) != 0 && r >= 9 && r <= 17 }; k++; continue }
-   steps++; if w == 0xd65f03c0 { return r != 0 && (r != 1 || !ret_x1) && r < 19 }
-   if (w & 0x1c000000) == 0x14000000:
-    if (w & 0xfc000000) == 0x14000000 { if dep < 2 { t = (k as int) + ((((w & 0x03ffffff) << 38) as int) >> 38); if t >= 0 && (t as uint) < tot: return _p2_dead(wp, tp, tot, t as uint, r, dep + 1, ret_x1) }; return false }
-    if (w & 0xfc000000) == 0x94000000 { return r >= 9 && r <= 17 }
-    if (w & 0xff000010) == 0x54000000 { if dep < 2 { t = (k as int) + (((((w >> 5) & 0x7ffff) << 45) as int) >> 45); if t >= 0 && (t as uint) < tot: return _p2_dead(wp, tp, tot, k + 1, r, dep + 1, ret_x1) && _p2_dead(wp, tp, tot, t as uint, r, dep + 1, ret_x1) }; return false }
-    if (w & 0x7e000000) == 0x34000000 { if (w & 31) == r { return false }; if dep < 2 { t = (k as int) + (((((w >> 5) & 0x7ffff) << 45) as int) >> 45); if t >= 0 && (t as uint) < tot: return _p2_dead(wp, tp, tot, k + 1, r, dep + 1, ret_x1) && _p2_dead(wp, tp, tot, t as uint, r, dep + 1, ret_x1) }; return false }
-    if (w & 0x7e000000) == 0x36000000 { if (w & 31) == r { return false }; if dep < 2 { t = (k as int) + (((((w >> 5) & 0x3fff) << 50) as int) >> 50); if t >= 0 && (t as uint) < tot: return _p2_dead(wp, tp, tot, k + 1, r, dep + 1, ret_x1) && _p2_dead(wp, tp, tot, t as uint, r, dep + 1, ret_x1) }; return false }
-    if (w & 0xff9ffc1f) == 0xd61f0000 { return false }
-   rw = _p2_rw(w, r); if rw == 1 { return true }; if rw == 2 { return false }; k++
- false
+ a64_opt9.dead_in_window(wp,tp,tot,start,r,dep,ret_x1,.pair)
 _p2_pair(wp *word, tp *uint, tot, body, moff, i, w1 uint, ret_x1 bool) uint:
  is_ld = (w1 & 0x00400000) != 0; is64 = (w1 >> 30) == 3; sh = if is64: 3 else: 2; b1 = (w1 >> 5) & 31; r1 = w1 & 31; q1 = (w1 >> 10) & 0xfff
  trust:

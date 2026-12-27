@@ -11,6 +11,47 @@ br_tgt9(k, w uint) int:
  if (w & 0xff000010) == 0x54000000 || (w & 0x7e000000) == 0x34000000: return (k as int) + (((((w >> 5) & 0x7ffff) << 45) as int) >> 45)
  if (w & 0x7e000000) == 0x36000000: (k as int) + (((((w >> 5) & 0x3fff) << 50) as int) >> 50) else: -1
 
+// Pair formation also decodes 32-bit pair transfers and move-wide immediates.
+pkg pair_rw(w,r uint) uint:
+ if (w & 0x7f800000)==0x29000000:
+  if ((w>>5) & 31)==r: return 2
+  if (w & 31)!=r&&((w>>10) & 31)!=r: return 0
+  return if (w & 0x00400000)!=0: 1 else: 2
+ if (w & 0x1f800000)==0x12800000: return if (w & 31)!=r: 0 elif ((w>>29) & 3)==3: 2 else: 1
+ peep_rw_reg(w,r)
+
+pkg enum Window: gpr,pair,fp_gpr,fp
+
+// Follow both successors within the pass budget. FP promotion permits one backward edge on the initial path.
+pkg dead_in_window(wp *word,tp *uint,tot,start,r,dep uint,ret_x1 bool,mode Window) bool:
+ fp=mode==.fp
+ promote=fp||mode==.fp_gpr
+ limit=if !promote: 40 elif fp: (if dep==0: 48 else: 24) elif dep==0: 160 else: 48
+ call_dead=if fp: r>=16 else: r>=9&&r<=17
+ k=start;steps=0;nw=(tot+63)>>6
+ trust:
+  while k<tot&&steps<limit:
+   w=wp[k] as uint
+   if w==0 {k++;continue}
+   if w==0xd503201f:
+    vi=k>>6;bit=1<<(k&63)
+    if (tp[vi]&bit)==0 {k++;continue}
+    if (tp[3*nw+vi]&bit)!=0 {k+=2;continue}
+    return call_dead&&(tp[nw+vi]&bit)!=0
+   if w==0xd65f03c0: return if fp: r<8||r>=16 else: r!=0&&(r!=1||!ret_x1)&&r<19
+   if (w&0x1c000000)==0x14000000:
+    if (w&0xfc000000)==0x94000000: return call_dead
+    if dep>=(if promote: 3 else: 2): return false
+    if !fp&&(w&0x7c000000)==0x34000000&&(w&31)==r: return false
+    t=br_tgt9(k,w)
+    if t<0||(t as uint)>=tot||(promote&&dep!=0&&(t as uint)<=k): return false
+    if (w&0xfc000000)!=0x14000000&&!dead_in_window(wp,tp,tot,k+1,r,dep+1,ret_x1,mode): return false
+    return dead_in_window(wp,tp,tot,t as uint,r,dep+1,ret_x1,mode)
+   rw=if fp: a64_fp_peep.fp_rw(w,r) elif mode==.pair: pair_rw(w,r) else: peep_rw_reg(w,r)
+   if rw!=0: return rw==1
+   steps++;k++
+ false
+
 // Returns (use_g, def_g, use_f, def_f, pure). Bit 31 of use_g/def_g = NZCV.
 cls9(w, tag uint, ret_x1 bool) (uint, uint, uint, uint, bool):
  if w == 0: return (0, 0, 0, 0, false)
