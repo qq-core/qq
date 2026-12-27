@@ -331,6 +331,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
    dp=_h2_recv.strip_pad(f.payload.as_str(),(f.flags&FL_PADDED)!=0) else badh2
    if dp.len>0&&(r.method=="HEAD"||resp.status==304||(resp.status in 204,205&&r.method!="CONNECT")): fail badh2
    dp.len<=max_body-resp.body.len else limit
+   if has_cl&&resp.body.len+dp.len>cl_val: fail badh2
    if resp.body.cap==0&&(f.flags&FL_PADDED)==0: resp.body=f.payload.take()
    else: resp.body.push(dp)
    got_end=(f.flags&FL_END_STREAM)!=0

@@ -1,0 +1,44 @@
+import h2_peer
+import std/h2
+import std/hpack
+import std/net
+import std/par
+import std/str
+
+struct _BodyCase: c net.TcpStream,dl uint,last str.Buf,final bool
+
+!_reply(a _BodyCase) uses alloc io net:
+ f=h2.read_frame_deadline(&a.c,16384,a.dl)?
+ f.ftype==h2.FT_HEADERS&&f.sid==3&&f.flags==(h2.FL_END_HEADERS|h2.FL_END_STREAM) else badh2
+ block=str.buf_new()
+ hpack.enc_header(&block,":status","200",false)
+ hpack.enc_header(&block,"content-length","3",false)
+ wire=str.buf_new()
+ h2.encode_frame(&wire,h2.FT_HEADERS,h2.FL_END_HEADERS,3,block.as_str())?
+ h2.encode_frame(&wire,h2.FT_DATA,h2.FL_PADDED,3,"\x02ab\x00\x00")?
+ h2.encode_frame(&wire,h2.FT_DATA,if a.final: h2.FL_END_STREAM else: 0,3,a.last.as_str())?
+ _=a.c.write_str_deadline(wire.as_str(),a.dl)?
+
+_peer(a _BodyCase) bool uses alloc io net:
+ _reply(a) !_: return false
+ true
+
+!_check_body(last str,final,malformed bool) uses alloc io net sync panic:
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
+ cli,srv=h2_peer.after_first(&cfg,"",dl)?
+ peer=par.go(_peer,_BodyCase{c=srv,=dl last=str.buf_from(last) =final})?
+ req=h2.request("GET","one.test","http","/")
+ err=0
+ resp=cli.send_timeout(&cfg,&req,64,net.deadline_remaining(dl)) !badh2 {
+  err=1;h2.H2Resp{}
+ } !net {err=2;h2.H2Resp{}}
+ assert(peer.join())
+ if malformed: assert(err==1&&cli.dead)
+ else: assert(err==0&&resp.status==200&&resp.body.as_str()=="abc")
+
+test "H2 rejects excess response content before END_STREAM":
+ _check_body("cd",false,true)?
+
+test "H2 response length excludes padding and still rejects a short final body":
+ _check_body("c",true,false)?
+ _check_body("",true,true)?
