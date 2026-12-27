@@ -325,7 +325,7 @@ pkg Buf.decode_hex(s str) bool uses alloc:
 /// Appends bytes of `data` as `2 * data.len` lowercase hexadecimal ASCII characters (no `uses mem`).
 Buf.push_hex_slice(data const []byte) uses alloc: append_hex(data,false)
 /// Returns a borrowed, zero-copy string view without allocation. Read it before mutating or closing the buffer.
-Buf.as_str() str: if len==0: "" else: trust { ptr[..len] as str }
+Buf.as_str() str: if len==0: "" else: self[..] as str
 /// Appends `s` escaped for a C11 double-quoted string literal (without quotes).
 Buf.push_esc_c(s str) uses alloc:
  for b in s:
