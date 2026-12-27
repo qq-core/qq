@@ -1,0 +1,20 @@
+import std/mem
+
+mut _drop_order uint
+struct _Item: id uint
+_Item.close() uses state: _drop_order=_drop_order*10+id
+
+_offer(slot *mem.Uninit<_Item>,item _Item,accept bool) bool uses state:
+ if !accept: return false
+ slot.write(item)
+ true
+
+test "a rejected item closes immediately and a stored item closes on drop":
+ _drop_order=0
+ slot=mem.uninit<_Item>()
+ assert(_offer(&slot,_Item{1},true))
+ assert(_drop_order==0)
+ assert(!_offer(&slot,_Item{2},false))
+ assert(_drop_order==2)
+ slot.drop_in_place()
+ assert(_drop_order==21)
