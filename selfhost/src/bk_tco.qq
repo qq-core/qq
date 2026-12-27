@@ -1,0 +1,47 @@
+/// Tail recursion checks shared by the direct integer emitters.
+import ast.*;import tys.*
+
+// Local pointers and aggregate arguments can keep the current frame live across a recursive call.
+pkg plan(sm *Sema,fid uint,blocked const *Vec<byte>,n uint,acc bool=true) uint:
+ f=sm.fns[fid]
+ if !bk_util.is_scalar(sm,f.ret): return 0
+ for i..f.par_n: if !bk_util.is_scalar(sm,sm.fparams[f.par_s+i].ty): return 0
+ for i..n: if blocked[i]!=0: return 0
+ m=bk_util.scan_tco(sm,f.body_s,f.body_n,fid)
+ if f.body_n!=0:
+  last=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
+  if last.kind==SK_EXPR: m|=bk_util.tco_expr_kind(sm,last.a,fid)
+ if (m&4)!=0||(bk_util.blk_ctl_mask(sm.ctx,f.body_s,f.body_n)&2)!=0: return 0
+ if acc&&(m&2)!=0&&f.ret!=T_VOID&&sm.tys[f.ret].kind==K_INT: return 2
+ m&1
+
+// A base case followed by a sum whose right operand is a recursive call.
+pkg struct Wrap: op,limit,base,lhs,left_arg,right_arg uint
+
+_arg(sm *Sema,id,fid uint) uint:
+ if !bk_util.is_self_call(sm,id,fid)||sm.einfo[id].ord_n==0: return NO
+ e=sm.ctx.exprs[id];slot=sm.tids[sm.einfo[id].ord_s]
+ if slot<e.ival: sm.ctx.cargs[e.d+slot].val else: NO
+
+pkg shrink(sm *Sema,fid uint) ?Wrap:
+ f=sm.fns[fid]
+ if f.body_n!=2||f.par_n!=1||f.nlocals!=1||f.recv!=NO||f.fallible||f.ret_lid!=NO: return none
+ rt=sm.tys[f.ret]
+ if rt.kind!=K_INT||rt.a!=64||sm.fparams[f.par_s].ty!=f.ret: return none
+ ctx=sm.ctx;first=ctx.stmts[ctx.ids[f.body_s]];last=ctx.stmts[ctx.ids[f.body_s+1]]
+ if first.kind!=SK_IF||!(last.kind in SK_EXPR,SK_RETURN)||last.a==NO: return none
+ d=ctx.ifs[first.a]
+ if d.el_n!=0||d.eb_n!=0||d.has_bind||d.th_n!=1: return none
+ cond=ctx.exprs[d.cond]
+ if cond.kind!=EK_BINARY||!(cond.a in BO_LT,BO_LE)||!bk_util.is_local(sm,cond.b,0): return none
+ ret=ctx.stmts[ctx.ids[d.th_s]]
+ if ret.kind!=SK_RETURN||ret.a==NO: return none
+ sum=ctx.exprs[last.a]
+ if sum.kind!=EK_BINARY||sum.a!=BO_ADD: return none
+ arg=_arg(sm,sum.c,fid)
+ if arg==NO||bk_util.expr_ctl_mask(ctx,sum.b)!=0||bk_util.call_has_ctl(ctx,sum.c): return none
+ Wrap{op=cond.a limit=cond.c base=ret.a lhs=sum.b left_arg=_arg(sm,sum.b,fid) right_arg=arg}
+
+pkg step(sm *Sema,id uint) uint:
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_BINARY&&e.a==BO_SUB&&bk_util.is_local(sm,e.b,0): e.c else: NO

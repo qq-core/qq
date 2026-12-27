@@ -11,17 +11,7 @@ plan_tco(g *RGen, fid uint) uint:
  if g.has_frame_temp || f.recv != NO || f.fallible || f.ret_lid != NO || f.par_n > 8: return 0
  if g.con.has_any(fid, f.req_n, f.ens_n, g.release, g.unchecked): return 0
  if drop_plan.fn_has_drops(g.sm, fid): return 0
- if f.ret != T_VOID && !is_scalar(g.sm, f.ret): return 0
- for i..f.par_n { if !is_scalar(g.sm, g.sm.fparams[f.par_s + i].ty): return 0 }
- for i..g.loc_nopin.len { if g.loc_nopin[i] != 0: return 0 }
- m = bk_util.scan_tco(g.sm, f.body_s, f.body_n, fid)
- if f.body_n > 0:
-  lst = g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s + f.body_n - 1]]
-  if lst.kind == SK_EXPR: m |= bk_util.tco_expr_kind(g.sm, lst.a, fid)
- if (m & 4) != 0 || (bk_util.blk_ctl_mask(g.sm.ctx, f.body_s, f.body_n) & 2) != 0: return 0
- if (m & 2) != 0 && f.ret != T_VOID && g.sm.tys[f.ret].kind == K_INT: return 2
- if (m & 1) != 0: return 1
- 0
+ bk_tco.plan(g.sm,fid,&g.loc_nopin,g.loc_nopin.len)
 
 setup_tco_acc(g *RGen, fid uint) uint:
  g.tco_acc_reg = 0; g.tco_pos = NO
@@ -81,51 +71,30 @@ _emit_sw_br_pos(a *Asm, op uint, sg, on_true bool, lr, rr, pos uint) uses alloc:
 try_emit_shrinkwrap(g *RGen, fid uint) bool uses alloc mem:
  if g.a.bt.symbols: return false
  sm = g.sm; f = sm.fns[fid]
- if f.body_n != 2 || f.par_n != 1 || f.recv != NO || f.fallible || f.ret_lid != NO: return false
- if g.con.has_any(fid, f.req_n, f.ens_n, g.release, g.unchecked): return false
- if drop_plan.fn_has_drops(sm, fid): return false
- rt = sm.tys[f.ret]; p0t = sm.fparams[f.par_s].ty
- if rt.kind != K_INT || rt.a != 64 || p0t != f.ret || f.nlocals != 1: return false
- s0 = sm.ctx.stmts[sm.ctx.ids[f.body_s]]; s1 = sm.ctx.stmts[sm.ctx.ids[f.body_s + 1]]
- if s0.kind != SK_IF: return false
- d = sm.ctx.ifs[s0.a]
- if d.el_n != 0 || d.eb_n != 0 || d.has_bind || d.th_n != 1: return false
- ce = sm.ctx.exprs[d.cond]
- if ce.kind != EK_BINARY || (ce.a != BO_LT && ce.a != BO_LE) || !bk_util.is_local(sm, ce.b, 0): return false
- ic = const_u64(sm, ce.c); if !ic.ok: return false
- ts = sm.ctx.stmts[sm.ctx.ids[d.th_s]]
- if ts.kind != SK_RETURN || ts.a == NO: return false
- ret_p0 = bk_util.is_local(sm, ts.a, 0); rc_opt = if ret_p0: bk_util.OptU{ok=true v=0} else: const_u64(sm, ts.a)
- if !ret_p0 && !rc_opt.ok: return false
- rc = rc_opt.v
- tail_e = if s1.kind == SK_EXPR: s1.a elif s1.kind == SK_RETURN && s1.a != NO: s1.a else: NO
- if tail_e == NO: return false
- te = sm.ctx.exprs[tail_e]
- if te.kind != EK_BINARY || te.a != BO_ADD || !bk_util.is_self_call(sm, te.c, fid): return false
- cex = sm.ctx.exprs[te.c]; cei = sm.einfo[te.c]
- ai = if cei.ord_s != 0: sm.tids[cei.ord_s] else: 0
- if ai >= cex.ival || bk_util.expr_ctl_mask(sm.ctx, te.b) != 0 || bk_util.call_has_ctl(sm.ctx, te.c): return false
+ w=bk_tco.shrink(sm,fid) else return false
+ if g.con.has_any(fid,f.req_n,f.ens_n,g.release,g.unchecked)||drop_plan.fn_has_drops(sm,fid): return false
+ ret_p0=bk_util.is_local(sm,w.base,0)
+ ic=const_u64(sm,w.limit);if !ic.ok: return false
+ rc_opt=if ret_p0: bk_util.OptU{ok=true} else: const_u64(sm,w.base)
+ if !rc_opt.ok: return false
+ rc=rc_opt.v
  _ = rv_reg.plan_fn(g, fid)
  if g.has_frame_temp || g.loc_ty.len != 1 || g.loc_nopin[0] != 0: return false
  g.loc_off.clear(); g.loc_off.push(0); g.loc_reg[0] = S1
  g.n_saved = 2; g.saved_regs[0] = S1; g.saved_regs[1] = S2
  g.tcur = 32; g.tmax = 32; g.tpin = 32; g.sret_off = 0; g.self_off = 0
  g.tco_pos = NO; g.tco_acc_reg = 0; g.frameless = false
- sg = rt.flag
+ sg=sm.tys[f.ret].flag
  // Frameless fast-path base case before prologue
  g.a.li(T0, ic.v)
- j_slow = _emit_sw_br(&g.a, ce.a, sg, false, A0, T0)
+ j_slow=_emit_sw_br(&g.a,w.op,sg,false,A0,T0)
  if !ret_p0: g.a.li(A0, rc)
  g.a.ret()
  g.a.patch_j_here(j_slow)
  slow_pos = g.a.pos()
- a0_e = sm.ctx.cargs[cex.d + ai].val; a0ex = sm.ctx.exprs[a0_e]
- subc = if a0ex.kind == EK_BINARY && a0ex.a == BO_SUB && bk_util.is_local(sm, a0ex.b, 0): const_u64(sm, a0ex.c) else: bk_util.OptU{}
- lhs_self = bk_util.is_self_call(sm, te.b, fid) && ((if sm.einfo[te.b].ord_s != 0: sm.tids[sm.einfo[te.b].ord_s] else: 0) < sm.ctx.exprs[te.b].ival)
- if lhs_self:
-  lex = sm.ctx.exprs[te.b]; lei = sm.einfo[te.b]; lai = if lei.ord_s != 0: sm.tids[lei.ord_s] else: 0
-  la0 = sm.ctx.cargs[lex.d + lai].val; la0e = sm.ctx.exprs[la0]
-  lsubc = if la0e.kind == EK_BINARY && la0e.a == BO_SUB && bk_util.is_local(sm, la0e.b, 0): const_u64(sm, la0e.c) else: bk_util.OptU{}
+ a0_e=w.right_arg;subc=const_u64(sm,bk_tco.step(sm,a0_e))
+ if w.left_arg!=NO:
+  lsubc=const_u64(sm,bk_tco.step(sm,w.left_arg))
   if lsubc.ok && lsubc.v <= 2048 && subc.ok && subc.v <= 2048:
    // The compact path addresses its spills from SP and keeps the same frame size.
    g.a.addi(SP,SP,-32);g.a.sd(RA,SP,24)
@@ -137,16 +106,16 @@ try_emit_shrinkwrap(g *RGen, fid uint) bool uses alloc mem:
    body = g.a.pos()
    g.a.addi(A0, S1, 0 - (lsubc.v as int))
    if ret_p0:
-    j_bc = _emit_sw_br(&g.a, ce.a, sg, true, A0, T0)
+    j_bc=_emit_sw_br(&g.a,w.op,sg,true,A0,T0)
     g.a.call_pos(slow_pos)
     g.a.patch_j_here(j_bc)
    else:
-    j_do = _emit_sw_br(&g.a, ce.a, sg, false, A0, T0)
+    j_do=_emit_sw_br(&g.a,w.op,sg,false,A0,T0)
     g.a.li(A0, rc); j_dn = g.a.j_fwd()
     g.a.patch_j_here(j_do); g.a.call_pos(slow_pos); g.a.patch_j_here(j_dn)
    g.a.add(S2, S2, A0)
    g.a.addi(S1, S1, 0 - (subc.v as int))
-   _emit_sw_br_pos(&g.a, ce.a, sg, false, S1, T0, body)
+   _emit_sw_br_pos(&g.a,w.op,sg,false,S1,T0,body)
    if ret_p0: g.a.add(A0, S1, S2)
    elif rc == 0: g.a.mv(A0, S2)
    elif fits12(rc as int): g.a.addi(A0, S2, rc as int)
@@ -160,12 +129,12 @@ try_emit_shrinkwrap(g *RGen, fid uint) bool uses alloc mem:
  fp_p = begin_frame(g, true); emit_save_sregs(g)
  g.a.mv(S1, A0); g.a.li(S2, 0)
  body = g.a.pos()
- rv64_expr.emit_coerce(g, te.b, f.ret, 0)
+ rv64_expr.emit_coerce(g,w.lhs,f.ret,0)
  g.a.add(S2, S2, A0)
  if subc.ok && subc.v <= 2048: g.a.addi(S1, S1, 0 - (subc.v as int))
- else { rv64_expr.emit_coerce(g, a0_e, p0t, 0); g.a.mv(S1, A0) }
+ else {rv64_expr.emit_coerce(g,a0_e,f.ret,0);g.a.mv(S1,A0)}
  g.a.li(T0, ic.v)
- _emit_sw_br_pos(&g.a, ce.a, sg, false, S1, T0, body)
+ _emit_sw_br_pos(&g.a,w.op,sg,false,S1,T0,body)
  if ret_p0: g.a.add(A0, S1, S2)
  elif rc == 0: g.a.mv(A0, S2)
  elif fits12(rc as int): g.a.addi(A0, S2, rc as int)
