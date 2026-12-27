@@ -3,7 +3,6 @@
 import argparse
 import importlib.util
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,11 @@ import struct
 import subprocess
 import tempfile
 
+from direct_host import direct_runner, unique_fields
+from verify_receipts import build_probe, check_receipt_schema, replay_counts
+
 ROOT = Path(__file__).resolve().parents[1]
+TARGET = "aarch64"
 
 
 @dataclass(frozen=True)
@@ -255,7 +258,8 @@ return t.len == 2 && t.ptr[0] == 'b' && t.ptr[1] == 'c' ? 89 : 95;""",
     ),
     Case(
         "mixed_spills",
-        """extern probe(a,b,c,d,e,f,g,h f64, i f32, tag i8, j f32, a0 half, a1,a2,a3,a4,a5,a6 uint, low byte, k f64, hi half, tail f32) f64
+        """extern probe(a,b,c,d,e,f,g,h f64, i f32, tag i8, j f32, a0 half,
+ a1,a2,a3,a4,a5,a6 uint, low byte, k f64, hi half, tail f32) f64
 
 main() int uses mem:
  probe(1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,-19,10.0,65000,22,23,24,25,26,27,31,11.0,41,12.0) as int
@@ -267,7 +271,8 @@ main() int uses mem:
         """if (a != 1. || h != 8. || tag != -19 || a0 != 65000 || a6 != 27 || low != 31 || hi != 41)
     return -1.;
 return i == 9.f && j == 10.f && k == 11. && tail == 12.f ? 42. : -1.;""",
-        "return (int)probe(1., 2., 3., 4., 5., 6., 7., 8., 9.f, -19, 10.f, 65000, 22, 23, 24, 25, 26, 27, 31, 11., 41, 12.f);",
+        "return (int)probe(1., 2., 3., 4., 5., 6., 7., 8., 9.f, -19, 10.f, 65000, "
+        "22, 23, 24, 25, 26, 27, 31, 11., 41, 12.f);",
         42,
     ),
     Case(
@@ -281,7 +286,8 @@ mark(seq *uint, next uint) uint uses mem:
 main() int uses mem:
  out uint = 0
  seq uint = 0
- probe(out=&out, g=mark(&seq,1), hi=mark(&seq,2) as half, lo=-(mark(&seq,3) as i8), a=mark(&seq,4), b=5, c=6, d=7, e=8, f=9, tail=7.0)
+ probe(out=&out, g=mark(&seq,1), hi=mark(&seq,2) as half, lo=-(mark(&seq,3) as i8),
+  a=mark(&seq,4), b=5, c=6, d=7, e=8, f=9, tail=7.0)
  if seq != 1234: return 91
  out as int
 """,
@@ -390,7 +396,7 @@ def emulate(image, callee, *, clang_caller=False):
     return emu.reg_read(UC_ARM64_REG_W0) & 0xFF
 
 
-def run_case(case, qq, clang, folder, release):
+def run_case(case, qq, clang, folder, release, probe, settings):
     folder.mkdir()
     qq_src = folder / "main.qq"
     qq_src.write_text(case.qq)
@@ -407,17 +413,19 @@ def run_case(case, qq, clang, folder, release):
     callee_bytes = callee.read_bytes()
     expected = emulate(oracle.read_bytes(), callee_bytes, clang_caller=True)
     assert expected == case.expect, f"Clang oracle {case.name}: {expected} != {case.expect}"
-    out, receipt = folder / "out", folder / "receipt.json"
-    subprocess.run(
-        [qq, "build", "-t", "aarch64", *(["--release"] if release else []),
-         "--verify-output", "--receipt", str(receipt), "-o", str(out), str(qq_src)],
-        cwd=folder, check=True, timeout=60,
-    )
+    out, plain, receipt = folder / "out", folder / "plain", folder / "receipt.json"
+    build = [qq, "build", "-t", TARGET, *(["--release"] if release else []), qq_src]
+    subprocess.run([*build, "--verify-output", "--receipt", receipt, "-o", out],
+                   cwd=folder, env=settings, check=True, timeout=60)
+    report = json.loads(receipt.read_bytes(), object_pairs_hook=unique_fields)
+    check_receipt_schema(report, out, TARGET, True)
+    if report["release"] is not release:
+        raise ValueError(f"{folder.name} has the wrong receipt profile")
+    replay_counts(probe, TARGET, out, report)
+    subprocess.run([*build, "-o", plain], cwd=folder, env=settings, check=True, timeout=60)
     image = out.read_bytes()
-    report = json.loads(receipt.read_text())
-    assert report["backend_verified"]
-    assert report["artifact_bytes"] == len(image)
-    assert report["artifact_sha256"] == hashlib.sha256(image).hexdigest()
+    if image != plain.read_bytes():
+        raise ValueError(f"{folder.name}: --verify-output changed the Mach-O image")
     expected_import = f"_{case.link_name}".encode()
     imports = read_macho(image)[3]
     assert imports == [expected_import], (case.name, imports, expected_import)
@@ -430,6 +438,8 @@ def main():
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--out-dir", type=Path, help="keep artifacts in this directory")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("Mach-O and ABI checks require Python assertions")
     clang = shutil.which(args.clang)
     if clang is None:
         parser.error("Clang with the ARM64 Darwin target is required")
@@ -440,22 +450,26 @@ def main():
         parser.error(f"compiler is not executable: {args.qq}")
     qq = str(Path(qq_path).resolve())
 
-    def check(folder):
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
+
+    def check(folder, probe):
         failures = 0
         for case in CASES:
             for profile in ("checked", "release"):
                 name = f"{case.name}-{profile}"
-                got, expected = run_case(case, qq, clang, folder / name, profile == "release")
+                got, expected = run_case(case, qq, clang, folder / name, profile == "release", probe, settings)
                 print(f"{name}: qq {got}, Clang {expected}")
                 failures += got != expected
+        runs = 2 * len(CASES)
+        print(f"{runs - failures}/{runs} Darwin ARM64 ABI and verifier receipt checks passed")
         return bool(failures)
 
-    if args.out_dir is not None:
-        folder = args.out_dir.resolve()
+    with tempfile.TemporaryDirectory(prefix="qq-a64-darwin-abi-") as name:
+        work = Path(name)
+        probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        folder = args.out_dir.resolve() if args.out_dir is not None else work / "runs"
         folder.mkdir(parents=True, exist_ok=True)
-        return check(folder)
-    with tempfile.TemporaryDirectory(prefix="qq-a64-darwin-abi-") as folder:
-        return check(Path(folder))
+        return check(folder, probe)
 
 
 if __name__ == "__main__":
