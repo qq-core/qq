@@ -50,13 +50,9 @@ fn membership(s: &UdpSocket, group: SocketAddr, a: &[u8], join: bool) -> std::io
 #[cfg(any(unix, windows))]
 fn buffer_size(socket: &UdpSocket, op: u64, n: u64) -> u64 {
     #[cfg(unix)]
-    use std::os::fd::{AsRawFd, RawFd as Socket};
+    use std::{ffi::c_void, os::fd::AsRawFd};
     #[cfg(windows)]
-    use std::os::windows::io::{AsRawSocket, RawSocket as Socket};
-    #[cfg(unix)]
-    type SockLen = u32;
-    #[cfg(windows)]
-    type SockLen = i32;
+    use std::{ffi::c_char, os::windows::io::{AsRawSocket, RawSocket}};
 
     // Only use socket option numbers on hosts with a known ABI.
     let (level, recv, send) = if cfg!(any(
@@ -67,25 +63,31 @@ fn buffer_size(socket: &UdpSocket, op: u64, n: u64) -> u64 {
         any(target_arch = "x86", target_arch = "x86_64", target_arch = "arm", target_arch = "aarch64", target_arch = "riscv64"))) {
         (1, 8, 7)
     } else { return u64::MAX; };
-    #[cfg_attr(windows, link(name = "ws2_32"))]
+    #[cfg(unix)]
+    unsafe extern "C" {
+        fn getsockopt(fd: i32, level: i32, opt: i32, value: *mut c_void, len: *mut u32) -> i32;
+        fn setsockopt(fd: i32, level: i32, opt: i32, value: *const c_void, len: u32) -> i32;
+    }
+    #[cfg(windows)]
+    #[link(name = "ws2_32")]
     unsafe extern "system" {
-        fn getsockopt(fd: Socket, level: i32, opt: i32, value: *mut i32, len: *mut SockLen) -> i32;
-        fn setsockopt(fd: Socket, level: i32, opt: i32, value: *const i32, len: SockLen) -> i32;
+        fn getsockopt(fd: RawSocket, level: i32, opt: i32, value: *mut c_char, len: *mut i32) -> i32;
+        fn setsockopt(fd: RawSocket, level: i32, opt: i32, value: *const c_char, len: i32) -> i32;
     }
     #[cfg(unix)]
     let fd = socket.as_raw_fd();
     #[cfg(windows)]
     let fd = socket.as_raw_socket();
     let opt = if op & 1 != 0 { recv } else { send };
-    let mut size = std::mem::size_of::<i32>() as SockLen;
+    let mut size = std::mem::size_of::<i32>() as _;
     if op < 9 {
         let Ok(value @ 1..) = i32::try_from(n) else { return u64::MAX; };
         // SAFETY: the socket is borrowed, and this option reads exactly one int.
-        return ok_i64(unsafe { setsockopt(fd, level, opt, &value, size) } == 0);
+        return ok_i64(unsafe { setsockopt(fd, level, opt, (&raw const value).cast(), size) } == 0);
     }
-    let mut value = 0;
+    let mut value = 0i32;
     // SAFETY: both outputs live through this call. The size bounds the write to one int.
-    if unsafe { getsockopt(fd, level, opt, &mut value, &mut size) } != 0 { return u64::MAX; }
+    if unsafe { getsockopt(fd, level, opt, (&raw mut value).cast(), &mut size) } != 0 { return u64::MAX; }
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
