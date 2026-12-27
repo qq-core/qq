@@ -9,8 +9,8 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 ## Syntax
 
-- `import std/fs` at file scope. `use f=fs.open(path)?` closes `f` at scope exit. Functions start with their name. For `struct Pt: x int`, write `Pt.get() int: x` at column zero. Effects follow the result. Use `rc int=0` for signed exit codes.
-- `byte`, `half`, `word`, `uint` are unsigned. `int` is signed. `u as byte` truncates. `T[N]` is an array, `[]T` a writable slice and `const []T` read-only. `str` and `const []byte` coerce to each other as read-only views. `bytes` is writable. Byte literals include `'a'`, `'\\'` and `'\n'`.
+- Line comments use `//`. `import std/fs` at file scope. `use f=fs.open(path)?` closes on scope exit. Functions start with their name. With `struct Pt: x int`, write `Pt.get() int: x` at column zero. Effects follow results. Use `rc int=0` for signed exits.
+- Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. `seen bool[64]` is a zeroed array. `[]T` is a writable slice, `const []T` read-only. `str` and `const []byte` coerce both ways. `bytes` is writable. Byte literals include `'a'`, `'\\'` and `'\n'`.
 - After `:` write one statement or indent one space. Brace blocks as `if ok { ... }`. Use `if true:` for a short scope and `v=if ok: a else: b` for a value. `x=opt else return 0` unwraps. Fields omit `pub`. A record literal is `Pt{1,2}` or `p Pt=.{1,2}`. `break` and `continue` need loops. Indent after `move ||:`. Brace multiline closure arguments.
 - Chain branches with `elif`. Use `pub import parse: decode` to re-export a public name. At statement start, `use name = value` declares an ownership binding.
 - File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
@@ -31,9 +31,9 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 ## Find standard library APIs
 
-- `qq doc --compact std/json std/deflate std/zstd` accepts `--all`. Try `qq doc std/vec.Vec.get` or `qq guide std json`.
-- `v.get(i)` copies or traps. `v?[i]` is an optional copy, `v.at(i)` an optional borrow. `v.as_const_slice()` borrows a slice.
-- Search with `qq find "read line"`. Use `qq explain E123` for a diagnostic. See [ai.txt](../../ai.txt).
+- `qq doc --compact std/owned_set std/html std/csv`. Try `qq guide std json`.
+- `Vec` and `str` use `.len`. `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList` and `csv.Row` use `.len()`. `v.get(i)` copies or traps. `v?[i]` optionally copies. `v.at(i)` optionally borrows. `v.as_const_slice()` borrows a slice.
+- `qq find "read line"` and `qq explain E123`. See [ai.txt](../../ai.txt).
 - Start at `i=0`. `unicode.next_grapheme(s,&i)?` borrows one cluster.
 
 <!-- qq guide std -->
