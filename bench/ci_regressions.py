@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import json
 import os
 from pathlib import Path
@@ -269,11 +269,17 @@ def main() -> int:
             ordered = sorted([*jobs.items(), ("verify_marks", None)],
                              key=lambda item: (item[0] not in priority,
                                                priority.get(item[0], 0), item[0]))
-            pending = {
+            pending = {}
+            slot_job = "check_core_slots"
+            if slot_job in jobs:
+                # Give the bounded solver proof its own slot before parallel suites start.
+                pending[slot_job] = pool.submit(run, (slot_job, jobs[slot_job]))
+                wait((pending[slot_job],))
+            pending.update({
                 name: pool.submit(verify_marks, qq, qqc, settings) if name == "verify_marks"
                 else pool.submit(run, (name, cmd))
-                for name, cmd in ordered
-            }
+                for name, cmd in ordered if name not in pending
+            })
             pending["examples"] = pool.submit(examples)
             pending["STABILITY"] = pool.submit(check_inventory)
             pending["fuzz_binary_selection"] = pool.submit(fuzz_binary_selection)
