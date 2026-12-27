@@ -88,7 +88,8 @@ class RuntimeTest(unittest.TestCase):
             verify.assert_called_once_with(work, info, check_link_inputs=False)
             summary = json.loads((work / "summary-byte-literal-warm.json").read_bytes())
             self.assertEqual(summary["cohort"]["runtime"], runtime)
-            self.assertEqual({row["name"]: row["median_ms"] for row in summary["results"]}, dict.fromkeys(programs, 1.0))
+            self.assertEqual({row["name"]: row["median_ms"] for row in summary["results"]},
+                             dict.fromkeys(programs, 1.0))
 
 
 if __name__ == "__main__":
