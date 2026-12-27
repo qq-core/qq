@@ -1,5 +1,5 @@
 /// Find references, callers and declarations for `qq refs`, `qq impact` and `qq context`.
-import ast.*;import cli_aux.*;import pool.*;import sigs.*
+import ast.*;import cli_aux.*;import pool.*;import sigs.*;import refs_args
 struct RefHit: fi,line,col uint,encl str
 struct CalRef: qual,name str,recv ?str,recv_mod str
 struct RW:
@@ -378,39 +378,21 @@ load_cli(fsp *Pool,files *Vec<str>,ctx *Ctx,json,ast_only bool=false) int uses i
 
 /// Parse symbol queries and share project loading and diagnostics.
 cmd_refs(st,n uint,cmd str) int uses io alloc mem:
- transitive=cmd=="impact";own=cmd=="ownership";tests=false;full=false;bad=false
- cnt_only=false;as_json=false;query="";files=vec.new<str>()
- for i in st..n:
-  a=os.argv(i)
-  if !own&&a=="--count": cnt_only=true
-  elif transitive&&a=="--tests": tests=true
-  elif own&&a=="--full"&&!full: full=true
-  elif a=="--json": as_json=true
-  elif str.starts_with(a,"-"):
-   if !own: return err_flag(cmd,a)
-   bad=true
-  elif query.len==0: query=a
-  else: files.push(a)
- if own&&(bad||query.len==0):
-  if as_json: _=query_error(query,ownership.USAGE,true)
-  else: io.eprintln(ownership.USAGE)
-  return 2
- if query.len==0:
-  if transitive: io.eprintln("usage: qq impact <Name> [--tests] [--count] [--json] [files...]")
-  else: io.eprintln("usage: qq refs <Name> [--count] [--json] [files...]")
-  return 2
+ args=refs_args.Args{};files=vec.new<str>()
+ rc=refs_args.parse(st,n,cmd,&args,&files)
+ if rc!=0: return rc
  fsp=pool_new();ctx=ctx_new();defer close_ctx_srcs(&ctx)
- lrc=load_cli(&fsp,&files,&ctx,as_json)
- if lrc!=0: return lrc
- if own: return ownership.run(&ctx,query,as_json,full)
- if transitive:
-  lrc=impact.run(&ctx,query,cnt_only,as_json,tests)
-  if as_json&&ctx.errs > 0: return check_failed(&ctx,lrc)
+ rc=load_cli(&fsp,&files,&ctx,args.json)
+ if rc!=0: return rc
+ if cmd=="ownership": return ownership.run(&ctx,args.query,args.json,args.full)
+ if cmd=="impact":
+  rc=impact.run(&ctx,args.query,args.count,args.json,args.tests)
+  if args.json&&ctx.errs > 0: return check_failed(&ctx,rc)
  else:
-  sb=str.buf_new();format_refs(&ctx,query,cnt_only,as_json,&sb)
-  if cnt_only||as_json: sb.push_byte('\n')
+  sb=str.buf_new();format_refs(&ctx,args.query,args.count,args.json,&sb)
+  if args.count||args.json: sb.push_byte('\n')
   io.print(sb.as_str())
- lrc
+ rc
 
 format_refs(ctx const *Ctx,query str,count,as_json bool,sb *Buf) uses alloc mem:
  hits=vec.new<RefHit>();wsp=pool_new()
@@ -420,32 +402,15 @@ format_refs(ctx const *Ctx,query str,count,as_json bool,sb *Buf) uses alloc mem:
 
 /// `qq context <Name> [--dense] [--limit N|--all] [-b N|--json] [files...]`
 cmd_context(st,n uint,dense bool) int uses io alloc mem:
- as_json=false;show_all=false;limit=25;budget=0;query="";files=vec.new<str>();i=st
- while i < n:
-  a=os.argv(i)
-  if a=="--dense": dense=true
-  elif a=="--json": as_json=true
-  elif a=="--all": show_all=true
-  elif a in "--limit","-b","--bytes":
-   if i+1>=n: return err_arg("context",a)
-   i++;pok=true;lv=str.parse_u64(os.argv(i)) !_ {pok=false;0}
-   if a=="--limit":
-    if !pok {io.eprintln("qq context: invalid --limit");return 2}
-    limit=lv
-   elif !pok||lv < 4 {io.eprintln("qq context: --bytes needs at least 4 bytes");return 2}
-   else: budget=lv
-  elif str.starts_with(a,"-"): return err_flag("context",a)
-  elif query.len==0: query=a
-  else: files.push(a)
-  i++
- if budget > 0&&as_json {io.eprintln("qq context: --bytes cannot be combined with --json");return 2}
- if query.len==0 {io.eprintln("usage: qq context <Name> [--dense] [--limit N|--all] [-b N|--json] [files...]");return 2}
+ args=refs_args.Args{=dense limit=25};files=vec.new<str>()
+ rc=refs_args.parse(st,n,"context",&args,&files)
+ if rc!=0: return rc
  fsp=pool_new();ctx=ctx_new();defer close_ctx_srcs(&ctx)
- lrc=load_cli(&fsp,&files,&ctx,as_json)
- if lrc!=0: return lrc
+ rc=load_cli(&fsp,&files,&ctx,args.json)
+ if rc!=0: return rc
  sb=str.buf_new()
- if !format_context(&ctx,query,dense,as_json,if show_all: 0 else: limit,budget,&sb):
-  return query_error(query,"not found",as_json)
+ if !format_context(&ctx,args.query,args.dense,args.json,args.limit,args.budget,&sb):
+  return query_error(args.query,"not found",args.json)
  io.print(sb.as_str())
  0
 

@@ -1,0 +1,45 @@
+/// Read symbol queries for refs, impact, ownership and context.
+import cli_aux.*
+
+pkg struct Args:
+ query str
+ count,json,tests,full,dense bool
+ limit,budget uint
+
+pkg parse(st,n uint,cmd str,args *Args,files *Vec<str>) int uses io alloc:
+ own=cmd=="ownership";context=cmd=="context";bad=false;all=false;i=st
+ while i < n:
+  a=os.argv(i)
+  if a=="--json": args.json=true
+  elif context&&a=="--dense": args.dense=true
+  elif context&&a=="--all": all=true
+  elif context&&(a in "--limit","-b","--bytes"):
+   if i+1>=n: return err_arg(cmd,a)
+   i++;ok=true;value=str.parse_u64(os.argv(i)) !_ {ok=false;0}
+   if a=="--limit":
+    if !ok {io.eprintln("qq context: invalid --limit");return 2}
+    args.limit=value
+   elif !ok||value < 4 {io.eprintln("qq context: --bytes needs at least 4 bytes");return 2}
+   else: args.budget=value
+  elif !context&&!own&&a=="--count": args.count=true
+  elif cmd=="impact"&&a=="--tests": args.tests=true
+  elif own&&a=="--full"&&!args.full: args.full=true
+  elif str.starts_with(a,"-"):
+   // Ownership accepts --json after a bad flag, so defer the diagnostic.
+   if !own: return err_flag(cmd,a)
+   bad=true
+  elif args.query.len==0: args.query=a
+  else: files.push(a)
+  i++
+ if all: args.limit=0
+ if args.budget>0&&args.json {io.eprintln("qq context: --bytes cannot be combined with --json");return 2}
+ if own&&(bad||args.query.len==0):
+  if args.json: _=query_error(args.query,ownership.USAGE,true)
+  else: io.eprintln(ownership.USAGE)
+  return 2
+ if args.query.len==0:
+  if context: io.eprintln("usage: qq context <Name> [--dense] [--limit N|--all] [-b N|--json] [files...]")
+  elif cmd=="impact": io.eprintln("usage: qq impact <Name> [--tests] [--count] [--json] [files...]")
+  else: io.eprintln("usage: qq refs <Name> [--count] [--json] [files...]")
+  return 2
+ 0
