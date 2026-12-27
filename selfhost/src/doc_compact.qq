@@ -15,6 +15,18 @@ struct _TypeRow: index,start,end uint
 _phase(ctx const *Ctx,e doc_exports.Entry) uint:
  if ctx.decls[e.decl].kind in DK_FN,DK_EXTERN: (if e.recv.len==0: 1 else: 2) else: 0
 
+_signature_phase(ctx const *Ctx,e doc_exports.Entry,prioritize bool) uint:
+ phase=_phase(ctx,e)
+ if !prioritize||phase==0: return phase
+ dl=ctx.decls[e.decl]
+ start=dl.c;count=dl.d
+ if dl.kind==DK_FN:
+  fd=ctx.fndecls[dl.a]
+  start=fd.eff_s;count=fd.eff_n
+ for i in start..start+count:
+  if ctx.strs[i]=="mem": return phase+2
+ phase
+
 _signature(sm *Sema,e doc_exports.Entry,line *Buf) bool uses alloc mem:
  ctx=sm.ctx
  dl=ctx.decls[e.decl]
@@ -69,10 +81,11 @@ _expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,
 _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf) (bool,bool) uses alloc mem:
  use line=Buf{}
  use types=vec.new<_TypeRow>()
- for phase..3:
+ phases=if show_all: 3 else: 5
+ for phase..phases:
   for i..entries.len:
    e=entries[i]
-   if _phase(sm.ctx,e)!=phase: continue
+   if _signature_phase(sm.ctx,e,!show_all)!=phase: continue
    line.clear()
    dl=sm.ctx.decls[e.decl]
    heading=!show_all&&(dl.kind in DK_STRUCT,DK_ENUM,DK_IFACE)
@@ -106,21 +119,27 @@ _preview(sm *Sema,entries const []doc_exports.Entry,shown *Vec<bool>,body *Buf) 
  use line=Buf{}
  use borrowers=map.str_new()
  for e in entries:
-  if _indexed_result(sm.ctx,e)&&_optional_borrow(sm.ctx,e): borrowers.set(e.recv,1)
- // Show how a receiver's indexed methods differ where some return optional borrows.
- for phase..3:
+  if _indexed_result(sm.ctx,e)&&_optional_borrow(sm.ctx,e)&&_signature_phase(sm.ctx,e,true)==2:
+   borrowers.set(e.recv,1)
+ // Show indexed borrow shapes first, then prefer signatures that require no mem effect.
+ free_bytes=0
+ for phase..5:
   if phase==0&&borrowers.len==0: continue
-  fn_limit=body.len+FUNCTION_PREVIEW_BYTES
-  limit=if phase==0: INDEX_PREVIEW_BYTES elif phase==1&&fn_limit<PREVIEW_BYTES: fn_limit else: PREVIEW_BYTES
+  free=phase in 1,3
+  limit=if phase==0: INDEX_PREVIEW_BYTES else: PREVIEW_BYTES
   for i..entries.len:
    if body.len+6>limit: break
    if (*shown)[i]: continue
    e=entries[i]
+   rank=_signature_phase(sm.ctx,e,true)
    if phase==0:
-    if !borrowers.has(e.recv)||!_indexed_result(sm.ctx,e): continue
-   elif _phase(sm.ctx,e)!=phase: continue
+    if rank!=2||!borrowers.has(e.recv)||!_indexed_result(sm.ctx,e): continue
+   elif rank!=phase: continue
    line.clear()
-   if !_signature(sm,e,&line)||body.len+line.len+3>limit: continue
+   if !_signature(sm,e,&line): continue
+   size=line.len+3
+   if body.len+size>limit||(free&&free_bytes+size>FUNCTION_PREVIEW_BYTES): continue
+   if free: free_bytes+=size
    _push_line(body,line.as_str())
    shown[i]=true
 

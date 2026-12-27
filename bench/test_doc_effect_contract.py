@@ -19,6 +19,14 @@ def check(qq, qqc, sdk, root):
         assert proc.returncode == status and not proc.stderr, (args, proc)
         return proc.stdout
 
+    sort = run(qq, 'doc', '--compact', 'std/sort')
+    assert 0 <= sort.find('  slice_u64(s []uint)\n') < sort.find('  sort_u64(a *uint, n) uses mem\n'), sort
+    bytes_doc = run(qq, 'doc', '--compact', 'std/bytes')
+    assert '  read_u16_le(s const []byte, o) uint\n' in bytes_doc, bytes_doc
+    assert '  Reader.take(n) const []byte!short\n' in bytes_doc, bytes_doc
+    assert 'r_u16_le' in bytes_doc.split() and 'r_u16_le(' not in bytes_doc, bytes_doc
+    assert '  r_u16_le(p const *byte, o) uint uses mem\n' in run(qq, 'doc', '--compact', '--all', 'std/bytes')
+
     wanted = {
         'std/sync.Chan.send': 'sync',
         'std/sync.Chan<uint>.send': 'sync',
