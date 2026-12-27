@@ -58,15 +58,14 @@ _write(p *Continuation, id uint) bool:
   return is_scalar_ty(sm,sm.einfo[id].ty) && _scalar_storage(sm,sm.einfo[ex.a].ty) && _local(sm,ex.a)!=NO && sm.ctx.exprs[ex.a].s!=name && _value(p,ex.b)
  _local(sm,id)!=NO && ex.s!=name && _scalar_storage(sm,sm.einfo[id].ty)
 
-_reaches_next(p *Continuation, st Stmt) bool:
+_reaches_next(p *Continuation,id uint) bool:
  if !_step(p): return false
- name=p.sm.ctx.exprs[p.base].s
+ ctx=p.sm.ctx;st=ctx.stmts[id];name=ctx.exprs[p.base].s
  if st.kind==SK_DECL: return st.s!=name && (st.b==NO || _value(p,st.b))
  if st.kind==SK_ASSIGN: return _write(p,st.a) && _value(p,st.c)
  if st.kind==SK_FOR_RANGE:
   if st.s==name || st.filter!=NO || st.f!=0 || !_value(p,st.a) || !_value(p,st.b): return false
-  ctx=p.sm.ctx
-  for i..st.d: if !_reaches_next(p,ctx.stmts[ctx.ids[st.c+i]]): return false
+  for i..st.d: if !_reaches_next(p,ctx.ids[st.c+i]): return false
   return true
  false
 
@@ -80,7 +79,7 @@ _replaces(w *SumWalk, base,next_pos,next_n uint) bool uses alloc:
  if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR || sm.tys[ty].flag: return false
  inner=sm.tys[ty].a; proof=Continuation{sm,base,128}
  for i..next_n:
-  st=sm.ctx.stmts[sm.ctx.ids[next_pos+i]]
+  id=sm.ctx.ids[next_pos+i];st=sm.ctx.stmts[id]
   if st.kind==SK_ASSIGN && st.b==AO_SET:
    lhs=sm.ctx.exprs[st.a]
    if lhs.kind==EK_DEREF && _local(sm,lhs.a)==local:
@@ -89,7 +88,7 @@ _replaces(w *SumWalk, base,next_pos,next_n uint) bool uses alloc:
     same=rhs_ty==inner||(optional&&rhs_ty==sm.tys[inner].a)
     supported=if rhs.kind==EK_NONE: optional else: same&&(_local(sm,st.c)!=NO||(rhs.kind in EK_CALL,EK_STRUCT))
     return supported&&is_owns_ty(sm,inner)&&_replacement(&proof,st.c)&&safety_util.is_send_ty0(sm,inner)
-  if !_reaches_next(&proof,st): return false
+  if !_reaches_next(&proof,id): return false
  false
 
 pkg record(w *SumWalk, m SumMask, target,next_pos,next_n uint, recv SumMask, base uint) uses alloc:
