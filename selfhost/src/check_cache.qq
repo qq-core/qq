@@ -217,6 +217,8 @@ _tool(sp *Pool,path,name str,win bool,system bool=false) Tool uses io alloc mem:
  Tool{}
 
 pkg default_driver() bool uses io:
+ // Clang reports statistics only when the driver runs.
+ if os.env("CC_PRINT_INTERNAL_STAT")!=none||os.env("CC_PRINT_INTERNAL_STAT_FILE")!=none: return false
  // Custom headers and search paths can refer to files outside the source graph.
  for name in ["CPATH","C_INCLUDE_PATH","CPLUS_INCLUDE_PATH","OBJC_INCLUDE_PATH",
               "LIBRARY_PATH","COMPILER_PATH","GCC_EXEC_PREFIX","CCC_OVERRIDE_OPTIONS",
