@@ -74,6 +74,14 @@ pkg emit_chmod_exec(g *CGen) uses alloc mem:
  w(g,"   if(fchmod(fd,m)==0)rc=0;\n  }\n  close(fd);\n }\n")
  w(g,"#endif\n free(r);return rc;\n}\n")
 
+pkg begin_darwin_exe_path(g *CGen,rid uint) uses alloc mem:
+ w(g,"#if defined(__APPLE__) && defined(__MACH__)\n")
+ w(g,"extern int _NSGetExecutablePath(char *, uint32_t *);\nint32_t ");w_tm(g,rid)
+ w(g,"=_NSGetExecutablePath((char *)qqv_0, qqv_1);\n")
+
+pkg end_darwin_exe_path(g *CGen,active bool) uses alloc mem:
+ if active: w(g,"#endif\n")
+
 pkg emit_run_proc(g *CGen) uses alloc mem:
  w(g,r"static int64_t qq_run_proc(uint64_t *ptrs, uint64_t *lens, uint64_t argc) {
  if (!argc) return -1;

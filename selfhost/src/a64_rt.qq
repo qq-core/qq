@@ -31,6 +31,12 @@ call_imp(a *Asm,imps *Vec<str>,nm str) uses alloc:
 _tail_imp(a *Asm,imps *Vec<str>,nm str):
  s=intern_imp(imps,nm);idx=a.reserve();a.add_fix(FX_IMP,idx,s,0,true)
 
+pkg emit_darwin_exe_path(a *Asm) uses alloc:
+ s=intern_imp(&a.runtime_imports,"__NSGetExecutablePath")
+ a.stp_pre(FP,LR,SP,-16);a.mov_sp(FP,SP)
+ i=a.reserve();a.add_fix(FX_IMP,i,s,0,false)
+ a.sxtw(0,0);a.ldp_post(FP,LR,SP,16);a.ret()
+
 emit_glob_addr(a *Asm,rd,off uint) uses alloc:
  idx=a.reserve_pair()
  a.add_fix(FX_GLOB,idx,off,rd,false)

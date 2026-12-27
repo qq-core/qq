@@ -1,5 +1,6 @@
 /// Filesystem paths for the loader. Source imports remain portable relative names.
 import pool.*
+import std/_exec_path
 
 has_drive(p str) bool:
  p.len>=2&&p[1]==':'&&(('a'<=p[0]<='z')||('A'<=p[0]<='Z'))
@@ -56,12 +57,16 @@ _exe_hit(sp *Pool,cand str,known_file bool=false) str uses io alloc mem:
  if !known_file&&!fs.is_file(ec.as_str()): return ""
  sp.dup(ec.as_str())
 
-/// Resolve argv[0] to a canonical executable path using kernel /proc/self/exe first, then explicit paths.
+/// Resolve the running executable to a canonical path. Fall back to an explicit argv[0] path.
 resolve_exe(sp *Pool,a0 str) str uses io alloc mem:
  if !on_windows():
   // The kernel's per-process link always names this process's executable.
   pe=_exe_hit(sp,"/proc/self/exe",true)
   if pe.len>0: return pe
+  use de=_exec_path.darwin()
+  if de.len>0:
+   pe=_exe_hit(sp,de.as_str(),true)
+   if pe.len>0: return pe
  if a0.len==0: return ""
  slash=str.contains(a0,"/")
  if slash||str.contains(a0,"\\"):

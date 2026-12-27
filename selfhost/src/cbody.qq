@@ -30,6 +30,9 @@ emit_fn_body(g *CGen, fid uint) uses alloc mem:
  for pi..f.par_n: push_imp(g, pi, true)
  if g.debug: cgen_trap.enter(g, fid)
  cgen_trap.contract(g, false)
+ darwin=bk_util.is_darwin_exe_path(g.sm,&f)
+ if darwin {rid=next_tmp(g);cgen_proc.begin_darwin_exe_path(g,rid);_emit_ens_ret(g,2,rid);w(g,"#else\n")}
+ defer cgen_proc.end_darwin_exe_path(g,darwin)
  if f.ret != tys.T_VOID && f.body_n > 0:
   for i..f.body_n - 1: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
   lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]

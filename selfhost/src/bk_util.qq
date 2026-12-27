@@ -392,3 +392,11 @@ pkg is_trap_free(sm *Sema, id uint) bool:
   return drop_temp.field_pending(sm,ex.a).1==NO&&is_trap_free(sm,ex.a)
  if k == EK_UNARY || (k == EK_CAST && is_scalar(sm, sm.einfo[id].ty)): return is_trap_free(sm, ex.b)
  k == EK_BINARY && ex.a != BO_DIV && ex.a != BO_REM && ex.a != BO_LAND && ex.a != BO_LOR && !sm.is_str_like(sm.einfo[ex.b].ty) && is_trap_free(sm, ex.b) && is_trap_free(sm, ex.c)
+
+pkg is_darwin_exe_path(sm const *Sema,f const *FnInfo) bool:
+ if f.name!="_darwin_path"||f.ret!=T_I32||f.par_n!=2||f.recv!=NO||f.fallible||!f.is_priv: return false
+ if f.req_n!=0||f.ens_n!=0||!safety_util.is_std_mod(sm.ctx,f.module): return false
+ file=sm.ctx.mods[f.module].file
+ if file>=sm.ctx.files.len||c_hdr.path_base(sm.ctx.files[file].path)!="_exec_path.qq": return false
+ p=sm.fparams[f.par_s].ty;n=sm.fparams[f.par_s+1].ty
+ sm.is_ptr(p)&&!sm.is_const_ptr(p)&&sm.tys[p].a==T_U8&&sm.is_ptr(n)&&!sm.is_const_ptr(n)&&sm.tys[n].a==T_U32

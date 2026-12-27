@@ -1,0 +1,26 @@
+/// Internal executable path support for Darwin hosts.
+import std/str
+import std/vec
+
+// Hosted Darwin code replaces this body with _NSGetExecutablePath.
+_darwin_path(out *byte,size *u32) i32 uses io mem:
+ if *size>0: *out=0
+ *size=0
+ -1
+
+_read(out []byte,size *u32) bool uses io mem:
+ _darwin_path(out.ptr,size)==0
+
+_copy_path(out const []byte) str.Buf uses alloc:
+ for i..out.len:
+  if out[i]==0: return str.buf_from(out[..i] as str)
+ str.buf_new()
+
+darwin() str.Buf uses io alloc mem:
+ small byte[256]
+ size=small.len as u32
+ if _read(small,&size): return _copy_path(small)
+ if (size as uint)<=small.len: return str.buf_new()
+ use large=vec.zeros<byte>(size as uint)
+ if _read(large[..],&size): return _copy_path(large[..])
+ str.buf_new()

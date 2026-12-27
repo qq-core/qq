@@ -74,6 +74,7 @@ pkg expr_ok(sm *Sema, id, depth, lim uint, nodes *uint, allow_if bool) bool uses
   // Predicate position in a boolean expression need not impose a second, smaller depth limit.
   if ci.rk == RK_FN && ex.ival <= 4 && (depth < 2 || sm.einfo[id].ty == T_BOOL):
    cf = sm.fns[ci.r1]
+   if bk_util.is_darwin_exe_path(sm,&cf): return false
    if cf.recv == NO && cf.par_n == ex.ival && !cf.fallible && cf.req_n == 0 && cf.ens_n == 0 && cf.ret_lid == NO && cf.ret != T_VOID && is_scalar(sm, cf.ret) && !drop_plan.fn_has_drops(sm, ci.r1) && a64_chk.inl_ro_ok(sm, ci.r1):
     cbs, cbn = unwrap_body(sm, cf.body_s, cf.body_n)
     if (cbn == 1 && cf.nlocals == cf.par_n) || (cbn == 2 && cf.nlocals == cf.par_n + 1):
@@ -105,6 +106,7 @@ _tail_limit(sm *Sema, id, used, limit uint) uint:
 pkg can_inline_fn(sm *Sema, cur_fn, fid uint, is_m, allow_if bool, available uint = 0, in_loop bool = false) bool uses mem:
  if fid == cur_fn: return false
  f = sm.fns[fid]
+ if bk_util.is_darwin_exe_path(sm,&f): return false
  if f.par_n == 3 && bk_util.is_run_proc_stderr(sm, &f): return false
  if f.par_n == 5 && cgen_proc.is_capture_proc(sm, &f): return false
  if f.body_n == 3 && !is_m && a64_inl.is_bitcast_fn(sm, fid): return true
