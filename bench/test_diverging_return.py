@@ -50,6 +50,38 @@ main() uint uses io panic:
  }
 main() uint uses io panic: finish(false)
 """, 35),
+    ("match-trust", """struct Record: a, b, c uint
+read(b bool) Record uses io:
+ return trust {
+  match b {
+   true: exit(51)
+   false: exit(53)
+  }
+  print_u(99)
+ }
+main() uint uses io: read(false).a
+""", 53),
+    ("match-enum", """enum Side:
+ Left(value uint)
+ Right(value uint)
+read(s const *Side) uint uses io:
+ return match s { .Left(v) | .Right(v): exit(v) }
+main() uint uses io:
+ s = Side.Right(43)
+ read(&s)
+""", 43),
+    ("match-empty-wild", """enum Empty {}
+read(e Empty) uint uses io panic:
+ return match e { 1: trap(), _: exit(59) }
+main() uint uses io panic:
+ e Empty
+ read(e)
+""", 59),
+    ("match-fieldless-wild", """enum Side: Left, Right
+read(s Side) uint uses io:
+ return match s { .Left: exit(17), .Right: exit(19), _: exit(29) }
+main() uint uses io mem: read(7 as Side)
+""", 29),
 )
 DIAGNOSTICS = (
     ("returning", "wait(): return\nf() uint: return wait()\n", "E116", "got 'void'"),
@@ -66,6 +98,15 @@ DIAGNOSTICS = (
     ("if-void-arm", "wait() {}\nf(b, c bool) uint uses panic: return if b: trap() elif c: wait() else: trap()\n", "E116", "got 'void'"),
     ("if-effect", "f(b bool) uint: return if b: trap() else: exit(6)\n", "E105", "undeclared effect(s): io panic"),
     ("trust-defer", "f() uint uses panic: return trust { defer: trap() }\n", "E116", "got 'void'"),
+    ("match-partial", "f(b bool) uint uses panic: return match b { true: trap() }\n", "E116", "got 'void'"),
+    ("match-empty-literal", "enum Empty {}\nf(e const *Empty) uint uses panic: return match e { 1: trap() }\n", "E116", "got 'void'"),
+    ("match-fieldless-cast", """enum Side: Left, Right
+read(s Side) uint uses io:
+ return match s { .Left: exit(17), .Right: exit(19) }
+main() uint uses io mem: read(7 as Side)
+""", "E116", "got 'void'"),
+    ("match-shadowed", "f(b bool) uint uses panic: return match b { true: trap(), false { trap = || {}; trap() } }\n", "E116", "got 'void'"),
+    ("match-effect", "f(b bool) uint: return match b { true: trap(), false: exit(29) }\n", "E105", "undeclared effect(s): io panic"),
 )
 TRAP_RETURN = """struct Pair: a, b uint
 read(stop bool) ?Pair uses panic:
