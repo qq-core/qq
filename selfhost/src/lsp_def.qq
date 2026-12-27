@@ -142,8 +142,8 @@ Search.record(ctx const *Ctx,fi uint,name str,loc Location) uses alloc mem:
  if state==0: positions.push(pos)
  if state!=1: seen.set(pos,1)
 
-_label(sm *Sema,root,callee uint,name str) ?Location:
- ctx=sm.ctx
+_label(sm *Sema,root,callee,arg uint) ?Location:
+ ctx=sm.ctx;name=ctx.cargs[arg].name
  if callee>=ctx.exprs.len: return none
  if callee>=sm.einfo.len||sm.einfo[callee].rk==RK_NONE:
   ex=ctx.exprs[callee]
@@ -332,9 +332,9 @@ Search._expression(sm *Sema,root,i uint):
    if cal.kind==EK_IDENT&&wants(cal.s)&&!lsp_complete.shadowed(sm,root,e.a,cal.s):
     if loc=_decl(sm,root,root,cal.s,imports.PK_CALLABLE): record(ctx,m.file,cal.s,loc)
   for j..e.ival:
-   a=ctx.cargs[e.d+j]
+   arg=e.d+j;a=ctx.cargs[arg]
    if !a.has_name||a.is_def||!wants(a.name): continue
-   if loc=_label(sm,root,e.a,a.name):
+   if loc=_label(sm,root,e.a,arg):
     if editing&&loc.same(target)&&lsp_lookup.generic_source(ctx,m,e): dependent=true
     record(ctx,m.file,a.name,loc)
    else: unknown(ctx,m.file,a.name)
