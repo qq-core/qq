@@ -48,13 +48,6 @@ shuffle_params_spill(g *AGen, fid uint, has_sret bool, nslots uint) uses alloc m
  g.scr.len = rb; reset_tmp(g, m_raw)
 
 // --- 4x scalar accumulator unrolling for pure counted integer reduction loops ---
-_u4_uses(sm *tys.Sema, id, bad uint) bool uses mem:
- if id == NO: return false
- ex = sm.ctx.exprs[id]; k = ex.kind; if k == EK_INT || k == EK_CHAR || k == EK_BOOL: return false
- if k == EK_IDENT: return sm.einfo[id].rk == tys.RK_LOCAL && sm.einfo[id].r1 == bad
- if k == EK_UNARY || k == EK_CAST: return _u4_uses(sm, ex.b, bad)
- if k == EK_BINARY: return _u4_uses(sm, ex.b, bad) || _u4_uses(sm, ex.c, bad)
- true
 _u4_ok(g *AGen, id, d uint) bool uses mem:
  if d > 8 || id == NO: return false
  sm = g.sm; ex = sm.ctx.exprs[id]; k = ex.kind; t = sm.tys[sm.einfo[id].ty]; if t.kind != tys.K_INT || t.a != 64: return false
@@ -65,7 +58,7 @@ _u4_ok(g *AGen, id, d uint) bool uses mem:
   op = ex.a; if op == BO_SHL || op == BO_SHR: return _u4_ok(g, ex.b, d + 1) && a64_reg.small_imm(sm, ex.c) < 64
   if (op != BO_ADD && op != BO_SUB && op != BO_MUL && op != BO_AND && op != BO_OR && op != BO_XOR) || !_u4_ok(g, ex.b, d + 1) || !_u4_ok(g, ex.c, d + 1): return false
   le = sm.ctx.exprs[ex.b]; re = sm.ctx.exprs[ex.c]; if le.kind == EK_IDENT || re.kind == EK_INT || re.kind == EK_IDENT: return true
-  if op != BO_MUL && re.kind == EK_BINARY && (re.a == BO_SHL || re.a == BO_SHR) && sm.ctx.exprs[re.b].kind == EK_IDENT && a64_reg.small_imm(sm, re.c) < 64: return true
+  if op!=BO_MUL&&re.kind==EK_BINARY&&(re.a==BO_SHL||re.a==BO_SHR)&&sm.ctx.exprs[re.b].kind==EK_IDENT: return true
  false
 
 // The planner needs the integer expression registers available if this loop can unroll.
@@ -76,51 +69,55 @@ pkg may_unroll4(sm *tys.Sema, st Stmt) bool:
  true
 
 try_unroll4(g *AGen, st Stmt, ilid, ir, eimm, er, eslot uint) uses alloc mem:
- if g.esp != 0 || g.esp_lim < 5 || ir == 0 || st.d == 0 || st.d > 8 || (eimm <= 0xfff && eimm < 4): return
- sm = g.sm; acc_lid = NO; acc_ao = 0; acc_cnt = 0; tmps uint[4]; tn = 0
+ if g.esp!=0||g.esp_lim < 5||ir==0||st.d > 8||eimm<4: return
+ sm=g.sm;acc_lid=NO;acc_ao=0;iv_end=0;tmps uint[4];tn=0
  for i..st.d:
   sid = sm.ctx.ids[st.c + i]; s = sm.ctx.stmts[sid]; si = sm.sinfo[sid]; if s.kind != SK_ASSIGN: return
   te = sm.ctx.exprs[s.a]; tei = sm.einfo[s.a]; if te.kind != EK_IDENT || (!si.is_new && tei.rk != tys.RK_LOCAL): return
   tt = sm.tys[if si.is_new: si.var_ty else: tei.ty]; if tt.kind != tys.K_INT || tt.a != 64: return
   lid = if si.is_new: si.var_id else: tei.r1; if lid == ilid || g.loc_reg[lid] == 0: return
   if s.b == AO_SET { in_t = false; for k..tn { if tmps[k] == lid: in_t = true }; if !in_t { if !si.is_new || lid == acc_lid || tn >= 4: return; tmps[tn] = lid; tn++ } }
-  elif s.b == AO_ADD || s.b == AO_XOR || s.b == AO_OR || s.b == AO_AND { for k..tn { if tmps[k] == lid: return }; if acc_lid == NO { acc_lid = lid; acc_ao = s.b } elif acc_lid != lid || acc_ao != s.b { return }; acc_cnt++ }
+  elif acc_lid==NO&&(s.b in AO_ADD,AO_XOR,AO_OR,AO_AND):
+   for k..tn: if tmps[k]==lid: return
+   acc_lid=lid;acc_ao=s.b
   else: return
-  if !_u4_ok(g, s.c, 0): return
- if acc_lid == NO || acc_cnt != 1: return
- for i..st.d { if _u4_uses(sm, sm.ctx.stmts[sm.ctx.ids[st.c + i]].c, acc_lid): return }
+  if !_u4_ok(g,s.c,0): return
+  if local_use.expr(sm,s.c,ilid): iv_end=i+1
+ if acc_lid==NO: return
+ for i..st.d: if local_use.expr(sm,sm.ctx.stmts[sm.ctx.ids[st.c+i]].c,acc_lid): return
  if eimm <= 0xfff: g.a.movz(16, eimm, 0) elif er != 0: g.a.mov_reg(16, er) else: ld64_fp(g, 16, eslot)
  g.a.cmp(ir, 16); j_s1 = g.a.reserve(); g.a.sub(16, 16, ir); g.a.cmp_imm(16, 4); j_s2 = g.a.reserve()
- iv_c_ok = false; iv_c = 0; iv_tmp = NO; sid0 = sm.ctx.ids[st.c]; s0 = sm.ctx.stmts[sid0]; si0 = sm.sinfo[sid0]
- if s0.b == AO_SET && si0.is_new:
-  e0 = sm.ctx.exprs[s0.c]
-  if e0.kind == EK_BINARY && e0.a == BO_ADD:
-   lb = sm.ctx.exprs[e0.b]; rb = sm.ctx.exprs[e0.c]
-   if lb.kind == EK_IDENT && sm.einfo[e0.b].rk == tys.RK_LOCAL && sm.einfo[e0.b].r1 == ilid { c0 = a64_opt.const_u64(sm, e0.c); if c0.ok { iv_c_ok = true; iv_c = c0.v } }
-   elif rb.kind == EK_IDENT && sm.einfo[e0.c].rk == tys.RK_LOCAL && sm.einfo[e0.c].r1 == ilid { c0 = a64_opt.const_u64(sm, e0.b); if c0.ok { iv_c_ok = true; iv_c = c0.v } }
-  if iv_c_ok { iv_tmp = si0.var_id; for i in 1..st.d { if _u4_uses(sm, sm.ctx.stmts[sm.ctx.ids[st.c + i]].c, ilid): iv_c_ok = false } }
+ // The first temporary may carry the counter when later statements never read it.
+ sid0=sm.ctx.ids[st.c];s0=sm.ctx.stmts[sid0];offset=bk_util.OptU{}
+ if iv_end==1&&s0.b==AO_SET:
+  e=sm.ctx.exprs[s0.c]
+  if e.kind==EK_BINARY&&e.a==BO_ADD:
+   if bk_util.is_local(sm,e.b,ilid): offset=a64_opt.const_u64(sm,e.c)
+   elif bk_util.is_local(sm,e.c,ilid): offset=a64_opt.const_u64(sm,e.b)
  ar = g.loc_reg[acc_lid]; for r in 11..14 { if acc_ao == AO_AND: g.a.movn(r, 0, 0) else: g.a.movz(r, 0, 0) }
  old_esp = g.esp; g.esp = g.esp_lim
- if iv_c_ok:
-  g.a.lsr_imm(10, 16, 2); cr = a64_reg.load_imm64(g, 17, iv_c); g.a.add(9, ir, cr); g.a.add_lsl(ir, ir, 10, 2)
-  tr = g.loc_reg[iv_tmp]; s1_opt = false; s1_rhs = NO; s1_ty = tys.T_U64
-  if st.d >= 2 { sid1 = sm.ctx.ids[st.c + 1]; s1 = sm.ctx.stmts[sid1]; si1 = sm.sinfo[sid1]; if s1.b == AO_SET && !si1.is_new && sm.einfo[s1.a].r1 == iv_tmp { s1_opt = true; s1_rhs = s1.c; s1_ty = sm.einfo[s1.a].ty } }
+ if offset.ok:
+  g.a.lsr_imm(10,16,2);cr=a64_reg.load_imm64(g,17,offset.v);g.a.add(9,ir,cr);g.a.add_lsl(ir,ir,10,2)
+  iv_tmp=sm.sinfo[sid0].var_id;tr=g.loc_reg[iv_tmp]
+  sid1=sm.ctx.ids[st.c+1];s1=sm.ctx.stmts[sid1]
+  s1_opt=s1.b==AO_SET&&!sm.sinfo[sid1].is_new&&sm.einfo[s1.a].r1==iv_tmp
   g.a.align16(); top4 = g.a.pos()
   for lane..4:
    g.loc_reg[acc_lid] = if lane == 0: ar else: 10 + lane
-   if lane == 0 && s1_opt { g.loc_reg[iv_tmp] = 9; if !a64_peep.try_emit_to(g, s1_rhs, tr, s1_ty) { a64_expr.emit_val(g, s1_rhs, 0); g.a.mov_reg(tr, 0) }; g.loc_reg[iv_tmp] = tr; a64_stmt.emit_block(g, st.c + 2, st.d - 2) }
+   if lane==0&&s1_opt:
+    g.loc_reg[iv_tmp]=9
+    if !a64_peep.try_emit_to(g,s1.c,tr,sm.einfo[s1.a].ty) {a64_expr.emit_val(g,s1.c,0);g.a.mov_reg(tr,0)}
+    g.loc_reg[iv_tmp]=tr;a64_stmt.emit_block(g,st.c+2,st.d-2)
    else { if lane == 0 { g.a.mov_reg(tr, 9) } else { g.a.add_imm(tr, 9, lane) }; a64_stmt.emit_block(g, st.c + 1, st.d - 1) }
   g.loc_reg[acc_lid] = ar; g.a.add_imm(9, 9, 4); g.a.subs_imm(10, 10, 1); g.a.b_cc(CC_NE, (top4 as int) - (g.a.pos() as int))
  else:
   if eimm <= 0xfff: g.a.movz(10, eimm - 4, 0) elif er != 0: g.a.sub_imm(10, er, 4) else { ld64_fp(g, 10, eslot); g.a.sub_imm(10, 10, 4) }
   g.a.align16(); top4 = g.a.pos()
-  iv_used = false
-  for i..st.d { if _u4_uses(sm, sm.ctx.stmts[sm.ctx.ids[st.c + i]].c, ilid): iv_used = true }
   for lane..4:
    g.loc_reg[acc_lid] = if lane == 0: ar else: 10 + lane
    a64_stmt.emit_block(g, st.c, st.d)
-   if iv_used: g.a.add_imm(ir, ir, 1)
-  if !iv_used: g.a.add_imm(ir, ir, 4)
+   if iv_end!=0: g.a.add_imm(ir,ir,1)
+  if iv_end==0: g.a.add_imm(ir,ir,4)
   g.loc_reg[acc_lid] = ar; g.a.cmp(ir, 10); g.a.b_cc(CC_LS, (top4 as int) - (g.a.pos() as int))
  g.esp = old_esp; op = if acc_ao == AO_ADD: 0x8b000000 elif acc_ao == AO_XOR: 0xca000000 elif acc_ao == AO_OR: 0xaa000000 else: 0x8a000000
  g.a.rrr(op, ar, ar, 11); g.a.rrr(op, 12, 12, 13); g.a.rrr(op, ar, ar, 12); g.a.patch_cc_here(j_s1, CC_HS); g.a.patch_cc_here(j_s2, CC_LO)
