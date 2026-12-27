@@ -39,7 +39,7 @@ CASES = {
                " use b=Box{s=s}\n b.s.as_ref().idx.get()\n",
                [(6, 1, MAP_ERROR), (7, 8, sync_error("Cell<uint>", "s.idx"))]),
     "non_send": ("struct Borrowed: p *uint\n" + MAIN + " n=1\n s=par.shared(Borrowed{p=&n})\n _=s\n 0\n",
-                 [(8, 4, "'Shared<Borrowed>' requires a Send element type")]),
+                 [(8, 4, "'Shared<Borrowed>' requires a Send element type. Field 'p' has type '*uint'.")]),
     "stateful_drop": ("mut count uint=0\nstruct Stateful: n uint\nStateful.close() uses state: count+=n\n"
                       "main() int uses alloc state sync:\n s=par.shared(Stateful{n=1})\n _=s\n 0\n",
                       [(9, 4, STATE_ERR)]),
