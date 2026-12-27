@@ -16,18 +16,29 @@ impl Parser<'_> {
         self.parse_effect_list(EffectList::Function)
     }
 
+    fn at_effect_name(&self) -> bool {
+        self.at_ident() && !self.at_clause_kw("req", false) && !self.at_clause_kw("ens", false)
+            && self.peek(1).kind != TokKind::LParen
+    }
+
     fn parse_effect_list(&mut self, kind: EffectList) -> Vec<String> {
         let mut effects = Vec::new();
         if !self.eat(&TokKind::Uses) { return effects; }
         let forward = matches!(kind, EffectList::Function);
         let closure = matches!(kind, EffectList::Closure { .. });
         loop {
-            if forward && self.eat(&TokKind::DotDot) {
-                let (name, _) = self.expect_ident("callback parameter name");
-                if !name.is_empty() { effects.push(format!("..{name}")); }
+            if !closure && self.at(&TokKind::DotDot) {
+                let span = self.bump().span;
+                if forward {
+                    let (name, _) = self.expect_ident("callback parameter name");
+                    if !name.is_empty() { effects.push(format!("..{name}")); }
+                } else {
+                    self.diags.error("E010", span, "'uses ..name' needs a function or method definition. List the effects explicitly here");
+                    if self.at_ident() && !self.cur().nl_before
+                        && (!self.cur().ws_before || self.at_effect_name()) { self.bump(); }
+                }
             } else {
-                if !self.at_ident() || self.at_clause_kw("req", false) || self.at_clause_kw("ens", false)
-                    || self.peek(1).kind == TokKind::LParen { break; }
+                if !self.at_effect_name() { break; }
                 if matches!(kind, EffectList::Closure { named: true }) {
                     if self.at_use_param() { break; }
                     // A typed or defaulted parameter may be named `mem`. Only the callback can default to none.
@@ -46,7 +57,7 @@ impl Parser<'_> {
                 if Effects::from_name(next).is_none() || self.starts_type_at(self.pos + 1) { break; }
             }
             if !self.eat(&TokKind::Comma) && !closure {
-                let _ = self.eat_pipe_effect_sep(forward);
+                let _ = self.eat_pipe_effect_sep(true);
             }
         }
         effects

@@ -1,0 +1,25 @@
+/// Effect lists on function, interface and extern declarations.
+
+import ast.*;import prs.*;import tok.*
+
+_at_effect_name(p *Parser) bool:
+ p.at_id()&&!p.at_clause_kw("req",false)&&!p.at_clause_kw("ens",false)&&p.peek_kind(1)!=TK_LPAREN
+
+pkg parse(p *Parser,allow_forward bool) Span uses alloc mem io:
+ if !p.eat(TK_USES): return Span{}
+ m=p.sc.strs.len
+ while true:
+  if p.at(TK_DOTDOT):
+   marker=p.bump()
+   if allow_forward:
+    efn=p.expect_id("callback parameter name")
+    if efn.len!=0: p.sc.strs.push(pool.join2(&p.ctx.sp,"..",efn))
+   else:
+    err_code(p.ctx,"E010",p.file,marker.line,marker.col,"'uses ..name' needs a function or method definition. List the effects explicitly here")
+    if p.at_id()&&p.cur_line()==marker.line&&(!p.cur().ws||_at_effect_name(p)): _=p.bump()
+  elif _at_effect_name(p):
+   efn=p.bump_str()
+   p.sc.strs.push(efn)
+  else: break
+  if !p.eat(TK_COMMA): _=diag_hints.eat_pipe_effect_sep(p,true)
+ p.commit_strs(m)
