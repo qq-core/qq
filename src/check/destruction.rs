@@ -480,6 +480,7 @@ impl Checker<'_> {
             self.invalidate_owner(sc, st, vid, skip, key, span);
             return self.invalidate_arena_owner(st, vid, None, Some(span));
         }
+        if self.consumes_parameter(sc, vid, false) { return; }
         if self.close_captured_owner(sc, vid, call_id, span) { return; }
         let nm = sc.name_of(vid).to_string();
         if sc.cap_vids.contains(&vid) { self.emit_e123(sc, call_id, span, format!("cannot close captured variable '{nm}' inside closure")); return; }

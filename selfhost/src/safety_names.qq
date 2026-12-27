@@ -96,7 +96,12 @@ _block(sc *SCtx,start,n uint):
    _expr(sc,st.a)
    if st.b in GK_RETURN,GK_FAIL: _expr(sc,st.c)
 
-build(sc *SCtx,f FnInfo): _block(sc,f.body_s,f.body_n)
+build(sc *SCtx,f FnInfo):
+ _items(sc,f.req_s,f.req_n)
+ if f.ens_n!=0:
+  _bind(sc,f.ret_lid,"ret")
+  _items(sc,f.ens_s,f.ens_n)
+ _block(sc,f.body_s,f.body_n)
 
 pkg is_lock_guard(sm *Sema,ty uint) bool:
  if ty==NO || sm.tys[ty].kind!=K_STRUCT: return false

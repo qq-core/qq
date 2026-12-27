@@ -3,7 +3,7 @@
 import ast.*; import tys.*
 import drop_plan: call_of, pending_cf
 
-_push_if(sm *Sema, data IfData) uint uses alloc:
+pkg push_if(sm *Sema,data IfData) uint uses alloc:
  id = sm.ctx.ifs.len
  sm.ctx.ifs.push(data)
  sm.if_var.push(NO); sm.if_ty.push(T_VOID)
@@ -65,6 +65,7 @@ _bind_views(sm *Sema, start, id uint) uses alloc mem:
 
 // A hidden block keeps owners inside lazy operands and cleans up on early exits.
 pkg materialize_views(sm *Sema) uses alloc mem:
+ drop_post.materialize(sm)
  for i..sm.drops.pend_drops.len:
   p = sm.drops.pend_drops[i]
   if p.scope == 0: continue
@@ -74,7 +75,7 @@ pkg materialize_views(sm *Sema) uses alloc mem:
   start = sm.ctx.ids.len
   _bind_views(sm, i, id)
   yes = typed.boolean(sm,true)
-  block = _push_if(sm, IfData{cond=yes th_s=start th_n=sm.ctx.ids.len-start+1})
+  block=push_if(sm,IfData{cond=yes th_s=start th_n=sm.ctx.ids.len-start+1})
   if p.store:
    inner = typed.stmt(sm, sm.ctx.stmts[site], sm.sinfo[site]); sm.ctx.ids.push(inner)
    sm.ctx.stmts[site] = Stmt{kind=SK_IF a=block file=p.fi line=p.ln col=p.col}
@@ -206,7 +207,7 @@ pkg materialize_bodies(sm *Sema) uses alloc mem:
    if first_cond != NO:
     els = sm.ctx.elifs.len; eln = elifs.len
     for j..eln { sm.ctx.elifs.push(elifs[j]); sm.elif_var.push(NO); sm.elif_ty.push(T_VOID) }
-    ifid = _push_if(sm, IfData{cond=first_cond th_s=first_bs th_n=first_bn el_s=els el_n=eln})
+    ifid=push_if(sm,IfData{cond=first_cond th_s=first_bs th_n=first_bn el_s=els el_n=eln})
     body.push(typed.stmt(sm, Stmt{kind=SK_IF a=ifid}, StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO}))
   elif k == K_OPT:
    inn = t.a; cf = call_of(&sm.drops, inn)
@@ -216,7 +217,7 @@ pkg materialize_bodies(sm *Sema) uses alloc mem:
     ip = _addr_off(sm, ptr_ty, 0, inn); ds = typed.drop(sm, ip, cf)
     use th = vec.new<uint>(); th.push(ds)
     bs = ast.push_ids(sm.ctx, &th)
-    ifid = _push_if(sm, IfData{=cond th_s=bs th_n=1})
+    ifid=push_if(sm,IfData{=cond th_s=bs th_n=1})
     body.push(typed.stmt(sm, Stmt{kind=SK_IF a=ifid}, StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO}))
   elif k == K_ARRAY && t.b > 0:
    inn = t.a; cf = call_of(&sm.drops, inn)

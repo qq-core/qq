@@ -134,6 +134,34 @@ main() uses alloc state:
  assert(log==714141)
 """
 
+# A result can pass through a parameter, a postcondition and an error.
+CONTRACT = """mut log=0
+struct M: id uint
+M.close() uses state: log=log*10+id
+ok(valid bool) bool!stop:
+ if !valid: fail stop
+ true
+send(x M,i uint) M!stop|bad(M) uses state req ok(i!=0)? ens (if i==1 { fail bad(ret) } else { true }) ens ok(i!=2)?:
+ defer assert(log==(if i==2: 4 else: 0))
+ x
+struct Pair: a,b M
+next() bool!value(M): fail value(M{7})
+rewrite(x Pair) Pair uses state req (next() catch value(m): {x.a=m;true}): x
+drain() uses state:
+ p=rewrite(Pair{M{1},M{2}})
+ assert(log==1&&p.a.id==7&&p.b.id==2)
+main() uses state:
+ drain()
+ assert(log==127)
+ for i..4:
+  log=0
+  v=send(M{4},i) catch {bad(item): item,stop: M{7}}
+  closed=i==0||i==2
+  assert(log==(if closed: 4 else: 0))
+  v.close()
+  assert(log==(if closed: 47 else: 4))
+"""
+
 EXAMPLES = """/// ```qq test
 /// import std/str
 /// detail() uint!msg(str.Buf) uses alloc: fail msg(str.buf_from("note"))
@@ -220,12 +248,53 @@ def verify(source, compilers):
         check(compiler, source, "run", "-t", "native")
         check(compiler, source, "run", "-t", "native", "--release")
 
-    for program in (MIXED, OWNED):
+    for program in (MIXED, OWNED, CONTRACT):
         source.write_text(program)
         for compiler in compilers:
             strict = ["--strict-borrows"] if compiler == compilers[1] else []
             check(compiler, source, "run", "-t", "interp", "--warn-leaks", *strict)
             check(compiler, source, "run", "-t", "native", "--release", "--warn-leaks")
+
+    # A successful contract must preserve the owner for the body or its caller.
+    for clause in ("ens take(ret)", "req (read() catch _: take(x))", "ens (read() catch _: take(x))"):
+        source.write_text(f"""struct M: id uint
+M.close(): assert(id==42)
+take(m M) bool: m.id==42
+read() bool!bad(M): fail bad(M{{42}})
+send(x M) M {clause}: x
+main():
+ x=send(M{{42}})
+ x.close()
+""")
+        for compiler in compilers:
+            check(compiler, source, "check", error="E123")
+
+    # Closing an element through a pointer must never disarm cleanup of the whole result.
+    for tail in ("true", "fail stop"):
+        source.write_text(f"""import std/str
+import std/vec
+get() Vec<str.Buf>!stop uses alloc ens (if true {{p=&ret[0];p.close();{tail}}} else {{true}}):
+ v=vec.new<str.Buf>()
+ v.push(str.buf_from("one"))
+ v
+main() uses alloc: _=get() catch stop: return
+""")
+        for compiler in compilers:
+            check(compiler, source, "check", error="cannot manually close element borrowed from 'ret'")
+
+    # A partial move in a failing postcondition prevents cleanup of the result.
+    source.write_text("""struct M: id uint
+M.close(): assert(id>0)
+struct Pair: a,b M
+send(x Pair,i bool) Pair!bad(uint) ens ret.b.id>0 ens (if i {ret.a.close();fail bad(2)} else {true}): x
+main(): return
+""")
+    for compiler in compilers:
+        cmd = [compiler, "check", "--json", source]
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=45)
+        error, = json.loads(result.stdout)["errors"]
+        assert result.returncode == 1 and error["code"] == "E123" and "'ret'" in error["msg"], error
+        assert (error["line"], error["col"]) == (4, 56) and error["origin"]["col"] == 62, error
 
     # Contracts and an early failure operand each create their own short-lived owner.
     source.write_text("""mut trace=0

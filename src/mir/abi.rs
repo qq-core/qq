@@ -454,12 +454,18 @@ impl Lowerer<'_> {
             } else if let Some(sret) = self.sret_local {
                 self.scopes.last_mut().unwrap().insert("ret".into(), VarLoc::AddrRef(sret, ret_ty));
             }
+            let depth = self.cleanups.len();
+            if let Some(&loc) = self.scopes.last().unwrap().get("ret") {
+                self.bind_drop(crate::check::implicit::Binding::Post(self.sig.id), loc);
+            }
+            let guarded = self.cleanups.len() > depth;
             let ens = self.ens;
             for &e in ens {
                 let cond = self.lower_cond(e);
                 if self.terminated { break; }
                 self.at(self.c.program.arena.get_expr(e).1, |l| l.emit_trap_if_zero(cond, TRAP_ENS));
             }
+            if guarded { self.cleanups.remove(depth); }
             self.scopes.pop();
         }
         self.run_cleanups_from(0, false);

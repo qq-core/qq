@@ -315,7 +315,7 @@ impl Checker<'_> {
                 if self.partial_drop(st, v, "", self.expr_ty[id.0 as usize]) {
                     self.emit_e123(sc, id, sp, format!("cannot move '{n}' with a closed field"));
                 }
-                self.drops.implicit.take(sc, st, v, site);
+                if !self.try_take_local(sc, st, v, site) { return; }
                 st.moved.insert(v);
                 self.invalidate_owner(sc, st, v, None, id.0 | (1 << 30), sp);
                 self.invalidate_arena_owner(st, v, None, Some(sp));

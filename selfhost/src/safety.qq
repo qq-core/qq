@@ -150,7 +150,7 @@ safety_one(sc *SCtx, st *State, has_chan bool, fi uint, verify bool, vf const *v
  if !skip_s: check_chan_send(sc, f_ret, f_fi, f_ln, f_col)
  // Const diagnostics take precedence over dependent owner mutations.
  locals=validate.check_fn(sm,vf,fi)
- if sm.err_schema.len!=0: err_payload.contract_drops(sc,st,sm.fns[fi])
+ if sm.fns[fi].req_n!=0||sm.fns[fi].ens_n!=0: drop_post.check(sc,st,sm.fns[fi])
  _=safety_block(sc, f_bs, f_bn, st, if f_ret == tys.T_VOID: drop_live.DEST_STMT else: drop_live.DEST_RET, 0)
  if !verify:
   first=sm.drops.pend_drops.len

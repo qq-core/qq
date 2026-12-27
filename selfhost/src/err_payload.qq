@@ -402,15 +402,6 @@ pkg propagate(fc *FnCtx,ii ExprInfo,e Expr) uses alloc mem io:
  for j..ii.err_n:
   _raise(fc,fc.sm.strs[ii.err_s+j],ty(fc.sm,ii.err_s+j),SourceLoc{e.file e.line e.col})
 
-// A condition can bind a payload even if the body has no owner locals.
-pkg contract_drops(sc *safety_state.SCtx,st *safety_state.State,f FnInfo) uses alloc mem io:
- for i..f.req_n+f.ens_n:
-  slot=if i<f.req_n: f.req_s+i else: f.ens_s+i-f.req_n
-  id=sc.sm.ctx.ids[slot]
-  branch=safety_defer.state_take_clone(sc,st)
-  _=safety_expr.safety_expr(sc,id,&branch,drop_live.DEST_READ)
-  safety_defer.state_put(sc,branch)
-
 pkg discard(fc *FnCtx,t uint,e Expr) uses alloc mem io:
  if t==NO||t==T_ERR: return
  cf=drop_plan.lookup_close_fn(fc,t,e.file,e.line,e.col)

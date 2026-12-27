@@ -246,6 +246,7 @@ _unknown(sc *SCtx, st *State, sid, target uint) uses alloc mem io:
 
 note_replace(sc *SCtx, st *State, sid, target uint, reinit bool, own *OwnPair) uses alloc mem io:
  sm=sc.sm; ei=sm.einfo[target]; v=_root(sc,target)
+ if sc.dl.in_post: drop_post.check_param(sc,v)
  // The invoke method borrows a fully initialized record. Its receiver is
  // a safety root only, never a local with an exit drop or a liveness flag.
  captured=ei.rk==RK_SELF_FIELD && sc.fid!=NO && owned.invoke(sm,ei.r1)==sc.fid

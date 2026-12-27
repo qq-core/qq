@@ -437,8 +437,7 @@ pub fn compile_mir(files: &[PathBuf], co: CompileOpts<'_>, mut timings: Option<&
             if let Some(fid) = thread { mir.fns[fid.0 as usize].name = mir::MirFn::TEST_THREAD.into(); }
             let dl = tl.elapsed();
             if co.executable && let Some(entry) = mir.main_fn {
-                let source = mir.fns[entry.0 as usize].source;
-                let f = &checked.fns[source.0 as usize];
+                let f = &checked.fns[mir.fns[entry.0 as usize].source.0 as usize];
                 let mut errors = DiagBag::default();
                 if !f.params.is_empty() {
                     errors.error("E111", f.span, "main() takes no parameters, read arguments with os.argv");

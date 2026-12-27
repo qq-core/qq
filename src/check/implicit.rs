@@ -46,6 +46,7 @@ pub(crate) type Arm = (ExprId, usize);
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 pub(crate) enum Binding {
     Param(FnId, usize),
+    Post(FnId),
     Cond(ExprId),
     Catch(Arm),
     Payload(Arm, usize),
@@ -101,6 +102,7 @@ pub(crate) struct Plans {
 pub(super) struct Locals {
     pub caller: Option<FnId>,
     pub callback: Option<ExprId>,
+    contract: Option<(ExprId, Span, bool)>,
     pub allowed_addr: Option<ExprId>,
     pub bindings: Vec<Cleanup>,
     pub ids: FxMap<VarId, usize>,
@@ -148,23 +150,25 @@ impl Plans {
             self.record(id, sc.auto.ids[&v], false);
         }
     }
-
-    pub(super) fn take(&mut self, sc: &mut SCtx, st: &mut State, v: VarId, id: ExprId) {
-        let Some(state) = st.live.get_mut(&v) else { return };
-        if let Some(arm) = sc.auto.arm {
-            *state = DEAD;
-            self.arm_moves.insert(arm, sc.auto.ids[&v]);
-            return;
-        }
-        if sc.auto.argument == Some(id) {
-            sc.auto.pending.push(v);
-            return;
-        }
-        self.disarm(sc, st, v, id);
-    }
 }
 
+mod post;
+
 impl Checker<'_> {
+    pub(super) fn try_take_local(&mut self, sc: &mut SCtx, st: &mut State, v: VarId, id: ExprId) -> bool {
+        if self.consumes_parameter(sc, v, false) { return false; }
+        let Some(state) = st.live.get_mut(&v) else { return true };
+        if let Some(arm) = sc.auto.arm {
+            *state = DEAD;
+            self.drops.implicit.arm_moves.insert(arm, sc.auto.ids[&v]);
+        } else if sc.auto.argument == Some(id) {
+            sc.auto.pending.push(v);
+        } else {
+            self.drops.implicit.disarm(sc, st, v, id);
+        }
+        true
+    }
+
     pub(super) fn safety_expr(&mut self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State, dest: Dest) -> bool {
         let escapes = self.safety_expr_proj(arena, id, sum, sc, st, dest, 0);
         if dest.discards() { self.invalidate_discard(arena, (id, None), sum, sc, st); }
@@ -284,6 +288,7 @@ impl Checker<'_> {
     pub(super) fn replace_field(&mut self, arena: &Arena, sid: StmtId, target: ExprId, reinit: bool,
                                 own: &OwnerPair, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
         let Some((v, idx)) = self.replacement_slot(arena, sid, target, sc, st, reinit) else { return };
+        if self.consumes_parameter(sc, v, true) { return; }
         let ty = self.expr_ty[target.0 as usize];
         let span = arena.get_stmt(sid).1;
         let bits = if !reinit { LIVE } else {
@@ -332,6 +337,7 @@ impl Checker<'_> {
     pub(super) fn drop_local(&mut self, arena: &Arena, sc: &mut SCtx, st: &mut State, sum: &SafetySummaries,
                              v: VarId, replace: Option<Binding>) {
         if replace.is_some() {
+            if self.consumes_parameter(sc, v, true) { return; }
             sc.auto.pointees.remove(&v);
             sc.forget_views(st, v);
         }
@@ -376,47 +382,12 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_exit(&mut self, arena: &Arena, sum: &SafetySummaries, sc: &mut SCtx, st: &State) {
-        if sc.cleanups.iter().any(|scope| !scope.is_empty()) {
-            let mut fail = st.clone();
-            self.function_exit(arena, None, Dest::Move, sum, sc, &mut fail);
-        }
-    }
-
-    pub(super) fn function_exit(&mut self, arena: &Arena, value: Option<ExprId>, dest: Dest, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
-        // An operand can break or continue a loop inside an index. In that case, keep
-        // the base protected until the operand completes and the exit is certain.
-        let indexed = !sc.index_roots.is_empty();
-        let delay = indexed && sc.loops.last().is_some_and(|l| l.in_index);
-        let mut active = (indexed && !delay).then(|| std::mem::take(&mut sc.index_roots));
-        let snap = value.and_then(|v| {
-            // A failure transfers its payload without borrowing it as the success type.
-            self.safety_expr(arena, v, sum, sc, st, dest);
-            if dest == Dest::Return { self.capture_ret_snap(arena, v, sum, sc, st) } else { None }
-        });
-        if delay { active = Some(std::mem::take(&mut sc.index_roots)); }
-        self.run_cleanups_checking_ret(arena, 0, snap.as_ref(), sum, sc, st);
-        if let Some(roots) = active { sc.index_roots = roots; }
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn close_argument(&mut self, arena: &Arena, id: ExprId, arg: ExprId, fid: FnId, slot: usize,
                                   span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
         let old = std::mem::replace(&mut sc.auto.conditional, !sum.must_close_slot(fid, slot));
         self.close_target(arena, id, arg, span, sum, sc, st, "close");
         sc.auto.conditional = old;
-    }
-
-    // A contract has its own temporary lifetimes, even when the body never
-    // handles an error. Its bindings belong to the same function frame.
-    pub(super) fn contract_drops(
-        &mut self, arena: &Arena, bi: usize, sum: &SafetySummaries, sc: &mut SCtx, st: &State,
-    ) {
-        if !arena.has_payload_type && arena.fail_payloads.is_empty() { return; }
-        let (_, _, reqs, ens, _) = &self.fn_bodies[bi];
-        for id in reqs.iter().chain(ens).copied().collect::<Vec<_>>() {
-            self.safety_expr(arena, id, sum, sc, &mut st.clone(), Dest::Read);
-        }
     }
 
     // A first call to a generic close method can itself create new owners.

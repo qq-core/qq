@@ -1,0 +1,108 @@
+/// The tentative result belongs to the function until all postconditions pass.
+import ast.*
+import tys.*
+import safety_state.*
+
+// A contract can be omitted. The function still owns its parameters, and
+// the body may already have moved one of them when a postcondition runs.
+pkg check_param(sc *SCtx,v uint) uses alloc mem io:
+ if v>=sc.dl.nloc||!sc.dl.loc_info[v].is_param: return
+ id=sc.dl.contract
+ e=sc.sm.ctx.exprs[id]
+ emit_e123(sc,id,e.file,e.line,e.col,"a contract cannot move or close an owning parameter")
+
+_condition(sc *SCtx,st *State,id uint,post bool) uses alloc mem io:
+ sc.dl.contract=id
+ sc.dl.in_post=post
+ _=safety_expr.safety_expr(sc,id,st,drop_live.DEST_READ)
+ sc.dl.contract=NO
+ sc.dl.in_post=false
+
+// Preconditions run before the body and own the arguments. Postconditions
+// run after a possible transfer from an argument into the result.
+pkg check(sc *SCtx,st *State,f FnInfo) uses alloc mem io:
+ if f.req_n!=0:
+  pre=safety_defer.state_take_clone(sc,st)
+  for i..f.req_n:
+   id=sc.sm.ctx.ids[f.req_s+i]
+   _condition(sc,&pre,id,false)
+   if pre.diverged: break
+  safety_defer.state_put(sc,pre)
+ if f.ens_n==0: return
+ lid=f.ret_lid
+ owns=lid!=NO&&sc.sum.is_owning_ty(sc.sm,f.ret)
+ use params=vec.from<Cleanup>(sc.cleanups[..])
+ sc.cleanups.clear()
+ post=safety_defer.state_take_clone(sc,st)
+ if lid!=NO: safety_index.note_const_view(sc,lid,f.ret)
+ for i..f.ens_n:
+  id=sc.sm.ctx.ids[f.ens_s+i]
+  e=sc.sm.ctx.exprs[id]
+  if owns:
+   if i==0:
+    drop_live.reg_elig(sc,&post,lid,f.ret,e.file,e.line,e.col,false,false)
+   else:
+    // Keep the live state across clauses, but report cleanup at the current clause.
+    ld=&sc.dl.loc_info[lid]
+    ld.fi=e.file
+    ld.ln=e.line
+    ld.col=e.col
+    it=&sc.cleanups[0]
+    it.fi=e.file
+    it.ln=e.line
+    it.col=e.col
+  _condition(sc,&post,id,true)
+  if post.diverged: break
+  if owns&&((post.live[lid]&drop_live.LV_DEAD)!=0||state_is_path_closed(sc,&post,lid,"")):
+   emit_e123(sc,id,e.file,e.line,e.col,"a successful postcondition must leave 'ret' live")
+   break
+ if owns&&(sc.dl.exit_live[lid]&drop_live.LV_LIVE)!=0: sc.dl.need_flag[lid]=1
+ safety_defer.state_put(sc,post)
+ sc.cleanups.clear()
+ sc.cleanups.extend_slice(params[..])
+
+_stmt(sm *Sema,st Stmt) uint uses alloc:
+ typed.stmt(sm,st,StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO})
+
+_set(sm *Sema,flag uint,value bool) uint uses alloc:
+ init=typed.boolean(sm,value)
+ _stmt(sm,Stmt{kind=SK_ASSIGN a=flag b=AO_SET c=init})
+
+// Use the same live flag as moves out of ret. An error exit runs the defer
+// after local cleanups. On success the caller takes over the result.
+_wrap(sm *Sema,fid uint,f FnInfo,ld drop_plan.LocDrop,slot uint) uses alloc mem:
+ ctx=sm.ctx
+ id=ctx.ids[slot]
+ e=ctx.exprs[id]
+ flag=typed.local(sm,ld.flag_lid,T_BOOL,"$ret_live")
+ ret=typed.local(sm,f.ret_lid,f.ret,"ret")
+ ty=sm.mk_ptr(false,f.ret)
+ ptr=sm.add_typed_expr(Expr{kind=EK_ADDROF a=ret},ExprInfo{=ty iface_impl=NO})
+ close=typed.drop(sm,ptr,ld.cfid)
+ ctx.ids.push(close)
+ guard_id=drop_emit.push_if(sm,IfData{cond=flag th_s=ctx.ids.len-1 th_n=1})
+ cleanup=_stmt(sm,Stmt{kind=SK_IF a=guard_id})
+ ctx.ids.push(cleanup)
+ pending=_stmt(sm,Stmt{kind=SK_DEFER a=ctx.ids.len-1 b=1})
+ mark=ctx.ids.len
+ begin=_set(sm,flag,true)
+ ctx.ids.push(begin)
+ ctx.ids.push(pending)
+ result=drop_emit.bind_value(sm,fid,id,NO)
+ finish=_set(sm,flag,false)
+ ctx.ids.push(finish)
+ last=typed.expr_stmt(sm,result)
+ ctx.ids.push(last)
+ yes=typed.boolean(sm,true)
+ block=drop_emit.push_if(sm,IfData{cond=yes th_s=mark th_n=ctx.ids.len-mark})
+ ex=Expr{kind=EK_IF a=block file=e.file line=e.line col=e.col}
+ value=sm.add_typed_expr(ex,ExprInfo{ty=T_BOOL iface_impl=NO})
+ ctx.ids[slot]=value
+
+pkg materialize(sm *Sema) uses alloc mem:
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if f.ens_n==0||f.ret_lid==NO: continue
+  ld=drop_plan.loc_drop(sm,fid,f.ret_lid)
+  if ld.cfid==NO||ld.kind!=drop_plan.DROP_FLAG: continue
+  for i..f.ens_n: _wrap(sm,fid,f,ld,f.ens_s+i)
