@@ -78,7 +78,7 @@ def check_pipeline(port, digest):
                 require(actual == expected, (actual, expected))
                 digest.update(actual + b"\n")
         # The next client batch checks both counters still start at zero.
-        conn.sendall(request(usage(7, 23, 3).ljust(1025)))
+        conn.sendall(request(usage(7, 9, 3).ljust(1025)))
         line = reader.readline(1024)
         require(line.startswith((b"HTTP/1.1 400 ", b"HTTP/1.1 413 ")), ("body limit", line))
 
@@ -106,37 +106,59 @@ def contract(port):
         check(totals(1, 64, 31, 1_000_014), first)
         for style in range(4):
             total = (style + 1) * 129
-            check(totals(11, 12, total, total), varied_usage((11, 12, 129), style))
+            check(totals(8, 8, total, total), varied_usage((8, 8, 129), style))
     finally:
         conn.close()
 
     check_pipeline(port, digest)
 
-    # Each request gets one distinct total per counter. The two increments can interleave.
-    barrier = threading.Barrier(8, timeout=10)
+    # Earlier requests use counters outside the 10–63 range of the spread workload.
+    check_concurrent(port, digest, [(7, 9, 3)], repeats=32)
+    check_concurrent(port, digest, workload("varied", 0), varied=True)
+    return digest.hexdigest()
 
-    def batch(_):
+
+def check_concurrent(port, digest, tasks, *, repeats=1, varied=False):
+    clients = 8
+    barrier = threading.Barrier(clients, timeout=10)
+
+    def batch(worker):
         client = connection(port)
         try:
             client.connect()
             barrier.wait()
-            return [send(client, usage(7, 23, 3)) for _ in range(32)]
+            replies = []
+            for i in range(len(tasks) * repeats):
+                j = (i + worker) % len(tasks)
+                task = tasks[j]
+                body = varied_usage(task, (j + worker) % 4) if varied else usage(*task)
+                replies.append((j, send(client, body)))
+            return replies
         finally:
             client.close()
 
-    local, area = Counter(), Counter()
-    with ThreadPoolExecutor(8) as pool:
-        for replies in pool.map(batch, range(8)):
-            for message in replies:
+    counts = [(Counter(), Counter()) for _ in tasks]
+    with ThreadPoolExecutor(clients) as pool:
+        for replies in pool.map(batch, range(clients)):
+            previous = {}
+            for i, message in replies:
+                a, r, _ = tasks[i]
                 record = json.loads(message)
-                a, b = record["account_units"], record["region_units"]
-                require(message == totals(7, 23, a, b), message)
-                local[a] += 1
-                area[b] += 1
-    require(local == area == Counter(range(3, 769, 3)), "lost, duplicate or misrouted increments")
-    for n in sorted(local):
-        digest.update(totals(7, 23, n, n) + b"\n")
-    return digest.hexdigest()
+                local, area = record["account_units"], record["region_units"]
+                require(type(local) is int and type(area) is int and message == totals(a, r, local, area),
+                        ("unexpected response body", tasks[i], message))
+                last_local, last_area = previous.get(i, (0, 0))
+                require(local > last_local and area > last_area, (tasks[i], "non-monotonic totals on a connection"))
+                previous[i] = (local, area)
+                counts[i][0][local] += 1
+                counts[i][1][area] += 1
+    # The two atomics can interleave. Each counter must still return every rank once.
+    for (a, r, units), (local, area) in zip(tasks, counts, strict=True):
+        ranks = range(units, (clients * repeats + 1) * units, units)
+        expected = Counter(ranks)
+        require(local == area == expected, (a, r, "lost, duplicate or misrouted increments"))
+        for n in ranks:
+            digest.update(totals(a, r, n, n) + b"\n")
 
 
 def workload(profile, r):

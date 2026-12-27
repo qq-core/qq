@@ -1,10 +1,13 @@
 """Verify both compact replay and the varied HTTP input semantics."""
+from collections import Counter
 from hashlib import sha256
 import json
+import threading
 import unittest
+from unittest.mock import patch
 
 from audit_spread import verify_payload, workload as expected_workload
-from check import bodies, workload
+from check import bodies, check_concurrent, totals, varied_usage, workload
 
 
 class WorkloadTest(unittest.TestCase):
@@ -23,6 +26,36 @@ class WorkloadTest(unittest.TestCase):
             self.assertIn(b'"source":"caf\xc3\xa9"', data)
             self.assertIn(b'"meta":{"channel":"batch","verified":false}', data)
             self.assertNotEqual(sha256(data).digest(), sha256(bodies(tasks)).digest())
+
+    def test_concurrent_control_checks_each_reply_even_if_response_length_is_unchanged(self):
+        tasks = workload("varied", 0)
+        selected = varied_usage(tasks[0], 2)
+        expected = Counter({varied_usage(task, style): 2 for task in tasks for style in range(4)})
+        for corrupted in (False, True):
+            seen, local, area = Counter(), Counter(), Counter()
+            lock = threading.Lock()
+
+            def reply(_, body):
+                row = json.loads(body)
+                a, r, units = (row[key] for key in ("account", "region", "units"))
+                with lock:
+                    seen[body] += 1
+                    local[a] += units
+                    area[r] += units
+                    good = totals(a, r, local[a], area[r])
+                    if corrupted and body == selected:
+                        wrong = totals(a + 1, r, local[a], area[r])
+                        self.assertEqual(len(good), len(wrong))
+                        return wrong
+                    return good
+
+            with patch("check.connection"), patch("check.send", side_effect=reply):
+                if corrupted:
+                    with self.assertRaisesRegex(ValueError, "unexpected response body"):
+                        check_concurrent(0, sha256(), tasks, varied=True)
+                else:
+                    check_concurrent(0, sha256(), tasks, varied=True)
+            self.assertEqual(seen, expected)
 
     def test_independent_replay_checks_wire_bytes(self):
         tasks = expected_workload(0, "spread")
