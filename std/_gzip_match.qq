@@ -65,14 +65,52 @@ pkg best<H,R>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain uint)
   v=prev[(cand+shift)&(R.size/4-1)] as uint;chain--
  (ml,dist)
 
+_scan_link<H,R>(links []u32,absolute,key uint):
+ h=slot<H>(key&0xffffff);p=H.size/4+(absolute&(R.size/4-1))
+ links[p]=links[h];links[h]=(absolute+1) as u32
+
 // A level-one search starts at its own link or the next position's link.
 // Prepare the saved heads in input order for one bounded range of positions.
 pkg prescan<H,R>(s str,first,stop,base uint,table []u32):
- hs=H.size/4;rs=R.size/4;head=table[..hs];prev=table[hs..hs+rs]
- p=first;key=hash_key(s,p)
+ links=table[..H.size/4+R.size/4]
+ p=first
+ if stop-first>=4&&s.len-first>=8:
+  end=stop;end min=s.len-4
+  for _..((end-first)>>2):
+   word=bytes.read_u64_le(s,p);absolute=base+p
+   _scan_link<H,R>(links,absolute,word)
+   _scan_link<H,R>(links,absolute+1,word>>8)
+   _scan_link<H,R>(links,absolute+2,word>>16)
+   _scan_link<H,R>(links,absolute+3,word>>24)
+   p+=4
+ if p==stop: return
+ key=hash_key(s,p)
  while true:
-  h=slot<H>(key);absolute=base+p
-  prev[absolute&(rs-1)]=head[h];head[h]=(absolute+1) as u32
+  _scan_link<H,R>(links,base+p,key)
   p++
   if p==stop: break
   key=(key>>8)|((s[p+2] as uint)<<16)
+
+_test_prescan(s str,first,stop,base uint):
+ want u32[24];got u32[24]
+ for i..24:
+  want[i]=(i+117) as u32;got[i]=want[i]
+ for p in first..stop:
+  absolute=base+p
+  key=(s[p] as uint)|((s[p+1] as uint)<<8)|((s[p+2] as uint)<<16)
+  h=slot<u32[8]>(key)
+  want[8+(absolute&15)]=want[h];want[h]=(absolute+1) as u32
+ prescan<u32[8],u32[16]>(s,first,stop,base,got[..])
+ for i..24: assert(got[i]==want[i])
+
+test "gzip scan word groups agree with scalar insertion over short slices":
+ raw="Ab3\x80ZY\xff\x00pQrD4567sTuV"
+ for n..(raw.len+1):
+  available=if n<3: 0 else: n-2
+  for stop..(available+1):
+   for first..(stop+1): _test_prescan(raw[..n],first,stop,3)
+
+test "gzip scan word groups preserve colliding links across a ring wrap":
+ raw="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+ for first..4:
+  for shift..5: _test_prescan(raw,first,raw.len-2,(65536+shift)-(first+2))
