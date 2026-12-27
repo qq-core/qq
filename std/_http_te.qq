@@ -38,7 +38,7 @@ _eq_ci(s str, lo, hi uint, word str) bool:
     true
 
 _reserved(s str, lo, hi uint) bool:
-    _eq_ci(s, lo, hi, "chunked") || _eq_ci(s, lo, hi, "compress") || _eq_ci(s, lo, hi, "deflate") || _eq_ci(s, lo, hi, "gzip") || _eq_ci(s, lo, hi, "x-compress") || _eq_ci(s, lo, hi, "x-gzip")
+    _eq_ci(s, lo, hi, "compress") || _eq_ci(s, lo, hi, "deflate") || _eq_ci(s, lo, hi, "gzip") || _eq_ci(s, lo, hi, "x-compress") || _eq_ci(s, lo, hi, "x-gzip")
 
 /// Carries transfer coding list checks across repeated HTTP field lines.
 pkg struct State: count, commas uint, chunked bool
@@ -55,13 +55,11 @@ pkg feed(st *State, s str, separator bool) bool:
             continue
         if st.chunked: return false
         lo = i
-        i = _token(s, i) else return false
-        is_chunked = _eq_ci(s, lo, i, "chunked")
-        reserved = _reserved(s, lo, i)
-        while true:
-            i = _ws(s, i)
-            if i == s.len || s[i] != ';': break
-            if reserved: return false
+        end = _token(s, i) else return false
+        is_chunked = _eq_ci(s, lo, end, "chunked")
+        i = _ws(s, end)
+        if i < s.len && s[i] == ';' && (is_chunked || _reserved(s, lo, end)): return false
+        while i < s.len && s[i] == ';':
             i = _token(s, _ws(s, i + 1)) else return false
             i = _ws(s, i)
             if i == s.len || s[i] != '=': return false
@@ -69,9 +67,9 @@ pkg feed(st *State, s str, separator bool) bool:
             if i == s.len: return false
             if s[i] == '"': i = _quoted(s, i) else return false
             else: i = _token(s, i) else return false
+            i = _ws(s, i)
         st.count++
         if is_chunked: st.chunked = true
-        i = _ws(s, i)
         if i == s.len: break
         if s[i] != ',': return false
         st.commas++; i++
