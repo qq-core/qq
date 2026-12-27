@@ -7,7 +7,7 @@ import std/_csv_scan as cs
 import std/str
 import std/str_float
 import std/str_scan
-import std/unicode
+import std/_unicode_codec as unicode
 import std/vec
 
 const _POOL_BIT=0x8000_0000_0000_0000
