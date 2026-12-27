@@ -3,6 +3,7 @@
 import ast.*; import pool.*; import tys.*; import std/bytes; import cgen_fs_at
 import cgen_trap
 import cgen_fd_result
+import mir/mir_c11
 struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_lid uint
 struct CGen:
  sm *Sema
@@ -119,13 +120,13 @@ _runtime_needs(g *CGen, is_test bool):
  g.need_stdio = nt || hf || g.trace || has(g, BI_PUTS) || has(g, BI_EPUTS)
 
 emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
- trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false) str uses alloc mem:
+ trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false,mir ?*uint=none) str uses alloc mem:
  emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace,debug,
-  strip_traps=strip_traps,profile=profile)
+  strip_traps=strip_traps,profile=profile,mir=mir)
 
 pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked bool,
  trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
- exports ?const *Vec<uint>=none) str uses alloc mem:
+ exports ?const *Vec<uint>=none,mir ?*uint=none) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
  if cap < 8192: cap = 8192
  ctys = vec.filled<str>(sm.tys.len, "")
@@ -154,7 +155,7 @@ pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked boo
  cgen_extern.signatures(&g)
  _emit_globals(&g, &r); _emit_fn_decls(&g, &r)
  cgen_extern.thunks(&g, &r)
- _emit_iimpls(&g, &r); _emit_fn_defs(&g, &r)
+ _emit_iimpls(&g,&r);_emit_fn_defs(&g,&r,mir)
  cframe.emit_init(&g, &r)
  if library == none: cframe.emit_main(&g, entry, is_test)
  body = g.out.take()
@@ -477,7 +478,7 @@ emit_line_dir(g *CGen, file, line uint) uses alloc mem:
  if g.out.len > 0 && g.out[g.out.len - 1] != '\n': wb(g, '\n')
  w(g, "#line "); wu(g, line); wb(g, ' '); w_cstr(g, g.debug_paths[file]); wb(g, '\n')
 
-_emit_fn_defs(g *CGen, r *reach.Reach):
+_emit_fn_defs(g *CGen,r *reach.Reach,mir ?*uint):
  for i..g.sm.fns.len:
   if !r.fn_live[i]: continue
   if g.has_lines() {f=g.sm.fns[i];emit_line_dir(g,f.file,f.line)}
@@ -485,5 +486,7 @@ _emit_fn_defs(g *CGen, r *reach.Reach):
   if g.need_capture && cgen_proc.is_capture_proc(g.sm, &g.sm.fns[i]):
    w(g, "return qq_capture_proc(qqv_0,qqv_1,qqv_2,qqv_3,qqv_4);\n}\n"); continue
   if g.need_crc32_str && cgen_isa.is_std_bytes_crc32_str(g.sm, &g.sm.fns[i]): cgen_isa.emit_crc32_pclmul_guard(g)
+  if n=mir:
+   if mir_c11.select(g,i) {(*n)++;w(g,"}\n");continue}
   btop = g.out.len; g.clos_lids.len = 0
   cbody.emit_fn_body(g, i); cframe.splice(g, btop); w(g, "}\n")
