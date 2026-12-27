@@ -8,7 +8,38 @@ function checkFirstBranchRow(source, view) {
   assert.equal(view.lines[row], source.slice(0, start).split('\n').length, 'first tagged match arm')
 }
 
+function checkReorderedPatterns(read, style) {
+  for (const pattern of ['.Alpha(left,right) | Message.Beta(_,right,left)',
+    'Message . Alpha(left,right) | .Beta(_,right,left)']) {
+    const input = `// Reordered payload slots 🏷
+enum Message: Alpha(a uint,b uint), Beta(ignored byte,b uint,a uint), End
+score(value Message) uint:
+ match value:
+  ${pattern}:
+   left*100+right
+  .End: 0
+`
+    for (const eol of ['\n', '\r\n']) {
+      const source = input.replaceAll('\n', eol)
+      const view = read(source, style)
+      assert.ok(!view.mixed && !view.paused, view.text)
+      const start = source.indexOf(pattern)
+      const row = source.slice(0, start).split('\n').length
+      for (const token of pattern.matchAll(/\b(?:Message|Alpha|Beta|left|right)\b/g)) {
+        const hits = view.sites.filter(site => site.start === start + token.index)
+        assert.deepEqual(hits.map(site => site.value), [token[0]], view.text)
+        const at = view.text.slice(0, hits[0].at).split('\n').length - 1
+        assert.equal(view.lines[at], row)
+        const binder = token[0] === 'left' || token[0] === 'right'
+        if (!binder || style === 1) assert.match(view.text.split('\n')[at], /\bcase\b/)
+        else if (token.index < pattern.indexOf('|')) assert.match(view.text.split('\n')[at], /\b(?:let|var)\b/)
+      }
+    }
+  }
+}
+
 module.exports = function checkTagged(read, style) {
+  checkReorderedPatterns(read, style)
   const once = `enum Direction:
  North
  South

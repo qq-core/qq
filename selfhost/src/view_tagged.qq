@@ -126,9 +126,15 @@ _bind(use v *View,a MatchArm,subject str,ty,local uint):
   if j+1<a.p_n:
    if j>0: v.put(" ")
    v.put(if lang==JS: "if (" else: "if ");view_scope.synthetic(v,subject)
-   v.put(if lang==JS: ".tag === " else: ".tag == ");_tag(v,alt,ty,local)
+   v.put(if lang==JS: ".tag === " else: ".tag == ")
+   // The case header already links the tag.
+   mark=sites.len;_tag(v,alt,ty,local);sites.truncate(mark)
    if lang==JS: v.put(")")
-  v.begin();_unpack(v,alt,subject,false);v.end_block()
+  v.begin()
+  mark=sites.len;_unpack(v,alt,subject,false)
+  // The declarations already link the first alternative's binders.
+  if j==0: sites.truncate(mark)
+  v.end_block()
 
 _shadows(ctx const *Ctx,id uint,binds const []str) bool:
  if id==NO: return false
