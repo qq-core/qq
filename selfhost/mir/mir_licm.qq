@@ -69,9 +69,11 @@ _Analysis.merge(id,source uint) uses alloc:
 
 _Analysis.solve(m const *Mir,g const *_Graph,pre uint) uses alloc:
  uses_of.clear()
- for bi in g.members:
-  b=m.blocks[bi]
-  for id in b.first..b.end: values[id]=_Value{erase=values[id].erase}
+ if values.len==0: values.grow_fill(m.code.len,_Value{})
+ else:
+  for bi in g.members:
+   b=m.blocks[bi]
+   for id in b.first..b.end: values[id]=_Value{erase=values[id].erase}
  for bi in g.members:
   b=m.blocks[bi]
   link=g.pred[bi]
@@ -198,6 +200,7 @@ _Analysis.plan(m const *Mir,g const *_Graph,pre uint,s *_Schedule) uses alloc:
   roots(m,b,g);params+=b.params
  // Limit the new parameters to at most the original count in this loop.
  if work.len==0||work.len>params/g.members.len||!profitable(m,g) {work.clear();return}
+ s.blocks.grow_fill(m.blocks.len,_Layout{})
  s.blocks[pre].first=s.code.len
  for bi in g.members:
   move_block(m,s,m.blocks[bi])
@@ -254,19 +257,28 @@ _Schedule.emit(m const *Mir,values const []_Value) Mir uses alloc:
   out.blocks[bi].term=t
  out
 
-_cyclic(m const *Mir) bool:
- for i,b in m.blocks:
-  for arm..edges(b.term):
-   if edge_at(b.term,arm).target<=i: return true
+// Every loop we can move out of needs a jump from before the
+// header and another edge from the header or later. A hash collision
+// only requests the full predecessor check for an extra candidate.
+_candidate(m const *Mir) bool:
+ jumps=0
+ for i..m.blocks.len:
+  t=&m.blocks[i].term
+  if t.kind==RET: continue
+  h=t.yes.target;bit=1<<(h&63)
+  if h<=i:
+   if (jumps&bit)!=0: return true
+  elif t.kind==JUMP: jumps|=bit
+  if t.kind==BRANCH&&t.no.target<=i&&(jumps&(1<<(t.no.target&63)))!=0: return true
  false
 
 // Called on verified input. Keep the original if moving a definition
 // would invalidate a range or guard witness at a remaining instruction.
 pkg transform(m const *Mir) ?Mir uses alloc:
- if !_cyclic(m): return none
+ if !_candidate(m): return none
  use g=_graph(m)
- use a=_Analysis{values=vec.filled<_Value>(m.code.len,_Value{})}
- use s=_Schedule{blocks=vec.filled<_Layout>(m.blocks.len,_Layout{})}
+ use a=_Analysis{values=vec.with_cap<_Value>(m.code.len)}
+ use s=_Schedule{blocks=vec.with_cap<_Layout>(m.blocks.len)}
  for h in 1..m.blocks.len:
   if g.budget==0: break
   if pre=g.collect(m,h): a.plan(m,&g,pre,&s)
