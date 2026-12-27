@@ -306,14 +306,6 @@ _bind_from(g *WGen,fo uint,pb PatBind):
 
 _jlt(a,b uint,sg bool) bool: if sg: (a as int) < (b as int) else: a < b
 
-emit_arm_binds(g *WGen,sslot,sty uint,ar MatchArm) uses alloc mem:
- if ar.p_n==1:
-  pi=g.sm.pinfo[ar.p_s]
-  if pi.b_n > 0&&!pi.is_const:
-   en=g.sm.enums[g.sm.tys[sty].a];v=g.sm.evars[en.v_s+pi.vid]
-   for bi..pi.b_n {pb=g.sm.pbinds[pi.b_s+bi];if pb.var_id!=NO: _bind_from(g,sslot+g.sm.vfields[v.f_s+bi].off,pb)}
- elif ar.p_n > 1: emit_or_match_binds(g,sslot,sty,ar)
-
 /// Emits a `br_table` for dense scalar or tagged enum matches with at least four patterns and span at most 64.
 try_emit_match_jtab(g *WGen,sslot,sty,a_s,a_n,rslot,rty uint) bool uses alloc mem:
  sm=g.sm;t=sm.tys[sty];is_tag=t.kind==K_ENUM&&sm.enums[t.a].is_tagged
@@ -340,21 +332,12 @@ try_emit_match_jtab(g *WGen,sslot,sty,a_s,a_n,rslot,rty uint) bool uses alloc me
   if i+1 < n_arms: br(&g.b,n_arms - 1 - i)
  end_blk(g);true
 
-emit_or_match_binds(g *WGen,sslot,sty uint,ar MatchArm) uses alloc mem:
+emit_arm_binds(g *WGen,sslot,sty uint,ar MatchArm) uses alloc mem:
+ if ar.p_n==0: return
  pi0=g.sm.pinfo[ar.p_s]
  if pi0.b_n==0||pi0.is_const: return
  en=g.sm.enums[g.sm.tys[sty].a];v0=g.sm.evars[en.v_s+pi0.vid]
- same=true
- for j in 1..ar.p_n:
-  pij=g.sm.pinfo[ar.p_s+j]
-  if pij.is_const||pij.vid==NO {same=false;break}
-  vj=g.sm.evars[en.v_s+pij.vid]
-  for bi..pi0.b_n:
-   pb=g.sm.pbinds[pi0.b_s+bi];if pb.var_id==NO||g.sm.ty_size(pb.ty)==0: continue
-   bj=patterns.bind_index(g.sm,ar.p_s,ar.p_s+j,bi)
-   if bj==NO||bj>=vj.f_n||g.sm.vfields[vj.f_s+bj].off!=g.sm.vfields[v0.f_s+bi].off {same=false;break}
-  if !same: break
- if same:
+ if ar.p_n==1||patterns.same_bind_offsets(g.sm,ar.p_s,ar.p_n,en.v_s,v0.f_s,[]):
   for bi..pi0.b_n {pb=g.sm.pbinds[pi0.b_s+bi];if pb.var_id!=NO: _bind_from(g,sslot+g.sm.vfields[v0.f_s+bi].off,pb)}
   return
  lget(&g.b,g.fp_loc);mem_op(&g.b,tag_ld32_op(en.tag_size()),0,sslot);lset(&g.b,g.ti0)

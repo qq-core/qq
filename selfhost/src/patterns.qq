@@ -181,6 +181,20 @@ bind_index(sm *Sema, first, pid, bi uint) uint:
  for j..p.b_n: if ctx.strs[p.b_s + j] == name: return j
  NO
 
+// Equal payload offsets let the arm bind without reading the tag again.
+pkg same_bind_offsets(sm *Sema,first,n,variants,fields uint,sizes const []uint) bool:
+ pi0=sm.pinfo[first]
+ for pid in (first+1)..(first+n):
+  pi=sm.pinfo[pid]
+  if pi.is_const||pi.vid==NO: return false
+  v=sm.evars[variants+pi.vid]
+  for bi..pi0.b_n:
+   pb=sm.pbinds[pi0.b_s+bi]
+   if pb.var_id==NO||(if pb.ty < sizes.len: sizes[pb.ty] else: sm.ty_size(pb.ty))==0: continue
+   bj=bind_index(sm,first,pid,bi)
+   if bj==NO||bj>=v.f_n||sm.vfields[v.f_s+bj].off!=sm.vfields[fields+bi].off: return false
+ true
+
 _same_bindings(sm *Sema, left, right uint) bool:
  ctx = sm.ctx; a = ctx.pats[left]; b = ctx.pats[right]
  n = 0; m = 0

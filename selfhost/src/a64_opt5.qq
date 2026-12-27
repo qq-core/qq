@@ -373,12 +373,10 @@ emit_bind_one(g *AGen, sslot, foff uint, pb PatBind) uses alloc mem:
  if is_scalar(g.sm, pb.ty) { ld_fp_scalar(g, 0, sslot + foff, pb.ty); st_loc(g, 0, pb.var_id, pb.ty) }
  else { a64_opt4.emit_copy_fp_fp(g, g.loc_off[pb.var_id], sslot + foff, sz) }
 emit_or_match_bind(g *AGen, sslot, sty uint, ar MatchArm) uses alloc mem:
- sm = g.sm; pi0 = sm.pinfo[ar.p_s]; en = sm.enums[sm.tys[sty].a]; v0 = sm.evars[en.v_s + pi0.vid]; same = true
- for j in 1..ar.p_n:
-  pij = sm.pinfo[ar.p_s + j]; if pij.is_const || pij.vid == NO { same = false; break }; vj = sm.evars[en.v_s + pij.vid]
-  for bi..pi0.b_n { pb = sm.pbinds[pi0.b_s + bi]; if pb.var_id == NO || ty_size_c(g, pb.ty) == 0 { continue }; bj = patterns.bind_index(sm, ar.p_s, ar.p_s + j, bi); if bj == NO || bj >= vj.f_n || sm.vfields[vj.f_s + bj].off != sm.vfields[v0.f_s + bi].off { same = false; break } }
-  if !same: break
- if same { for bi..pi0.b_n { pb = sm.pbinds[pi0.b_s + bi]; if pb.var_id != NO: emit_bind_one(g, sslot, sm.vfields[v0.f_s + bi].off, pb) }; return }
+ sm=g.sm;pi0=sm.pinfo[ar.p_s];en=sm.enums[sm.tys[sty].a];v0=sm.evars[en.v_s+pi0.vid]
+ if patterns.same_bind_offsets(sm,ar.p_s,ar.p_n,en.v_s,v0.f_s,g.ty_sz[..]):
+  for bi..pi0.b_n {pb=sm.pbinds[pi0.b_s+bi];if pb.var_id!=NO: emit_bind_one(g,sslot,sm.vfields[v0.f_s+bi].off,pb)}
+  return
  ld_fp_scalar(g, 1, sslot, en.tag_ty()); eb = g.scr.len
  for j..ar.p_n:
   pij = sm.pinfo[ar.p_s + j]; if pij.is_const || pij.vid == NO: continue
