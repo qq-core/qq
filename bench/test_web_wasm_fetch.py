@@ -2,13 +2,18 @@
 """Check WebAssembly streaming fallback for page and worker startup."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
+from direct_host import direct_runner, unique_fields
+from verify_receipts import build_probe, check_receipt_schema, replay_counts
+
 ROOT = Path(__file__).resolve().parents[1]
+BUNDLE_FILES = {"app.wasm", "app.abi.json", "app.mjs", "app.d.mts", "app.d.ts", "qq_web.js", "index.html"}
 SOURCE = """import std/web
 mut payload word
 mut calls word
@@ -29,6 +34,7 @@ CHECK = r"""
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {boot, boot_worker} from './runtime.mjs'
+import {bindExports} from './app.mjs'
 
 const wasm = readFileSync(new URL('./app.wasm', import.meta.url))
 const invalid = new Uint8Array([0, 1, 2, 3])
@@ -108,7 +114,7 @@ async function check(entry, scenario) {
       assert.equal(globalThis.qqWorkerCanvas, previous)
     } else {
       const started = await start()
-      const exports = started.instance.exports
+      const exports = bindExports(started.instance)
       assert.equal(exports.read_payload(), 0x123400 + tail)
       assert.equal(exports.call_count(), 1)
       assert.equal(started.state.workerData, null)
@@ -146,27 +152,54 @@ console.log('WebAssembly fetch fallback passed in page and worker startup')
 """
 
 
+def bundle_files(root):
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def check_bundles(qq, probe, source, app, plain, settings, release):
+    command = [qq, "build", "-t", "web", "--strict-borrows",
+               "--export", "read_payload", "--export", "call_count", source]
+    if release:
+        command.append("--release")
+    checked = [*command, "--verify-output", "--receipt", "-", "-o", app]
+    raw = subprocess.check_output(checked, cwd=ROOT, env=settings, timeout=60)
+    proof = json.loads(raw, object_pairs_hook=unique_fields)
+    wasm = app / "app.wasm"
+    check_receipt_schema(proof, wasm, "web", True)
+    if proof["release"] is not release:
+        raise ValueError(f"incorrect web bundle profile for {app.name}")
+    replay_counts(probe, "web", wasm, proof)
+    # A receipt by itself also changes the compiler's web output path.
+    subprocess.run([*command, "-o", plain], cwd=ROOT, env=settings, check=True, timeout=60)
+    checked_files, plain_files = bundle_files(app), bundle_files(plain)
+    if missing := BUNDLE_FILES - checked_files.keys():
+        raise ValueError(f"web bundle is missing {sorted(missing)}")
+    for member in sorted(checked_files.keys() | plain_files.keys()):
+        if checked_files.get(member) != plain_files.get(member):
+            raise ValueError(f"--verify-output changed web bundle member {member}")
+    print(f"PASS {app.name} {len(checked_files)} web bundle members and verifier counts", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--node", default="node")
     args = parser.parse_args()
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    qq = args.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq-web-wasm-fetch-") as tmp:
         work = Path(tmp)
         source = work / "fetch.qq"
         source.write_text(SOURCE, encoding="utf-8")
-        app = work / "web"
-        subprocess.run(
-            [args.qq.resolve(), "build", "-t", "web", "--release", "--strict-borrows",
-             "--verify-output", "--export", "read_payload", "--export", "call_count",
-             "-o", app, source],
-            cwd=ROOT, env=settings, check=True, timeout=60,
-        )
-        shutil.copyfile(app / "qq_web.js", app / "runtime.mjs")
-        runner = app / "check.mjs"
-        runner.write_text(CHECK, encoding="utf-8")
-        subprocess.run([args.node, runner], cwd=ROOT, check=True, timeout=30)
+        probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        for release in (False, True):
+            profile = "release" if release else "dev"
+            app = work / profile
+            check_bundles(qq, probe, source, app, work / (profile + "-plain"), settings, release)
+            shutil.copyfile(app / "qq_web.js", app / "runtime.mjs")
+            runner = app / "check.mjs"
+            runner.write_text(CHECK, encoding="utf-8")
+            subprocess.run([args.node, runner], cwd=ROOT, check=True, timeout=30)
 
 
 if __name__ == "__main__":
