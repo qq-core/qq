@@ -472,6 +472,8 @@ MockClock.reset_log() {_slept=time.from_ns(0);_sleep_log.clear()}
 struct Guard: _id uint
 
 /// Installs an empty virtual filesystem on the calling test thread.
+/// `fs.dir_ops_supported()` returns false and `fs.open_dir` fails with `io` inside the guard.
+/// Use directory paths with `fs.mkdir_all` and `fs.list_dir`.
 fs_guard(now_sec int=0) Guard uses state sync alloc:
  Guard{_id=mock_hooks.push_files(now_sec)}
 
