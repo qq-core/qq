@@ -1,4 +1,4 @@
-import ast;import lex;import prs;import chk;import mir_ir.*;import mir_lower;import mir_owner
+import ast;import lex;import prs;import chk;import mir_ir.*;import mir_lower;import mir_owner;import tys
 import mir_run;import mir_opt;import mir_alloc
 
 test "reading a mutable byte view keeps its own length and checks before division":
@@ -14,7 +14,8 @@ wide(a []word,i uint) uint: a[i] as uint
  ctx.files.push(ast.File{path="read.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
  _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
+ use sm=tys.sema_new(&ctx)
+ chk.check_into(&sm,false,false,false,0)
  assert(ctx.errs==0&&sm.fns.len==3)
  for f in 1..3: assert(mir_lower.lower(&sm,f,mir_owner.Shape{})==none)
  use m=mir_lower.lower(&sm,0,mir_owner.Shape{}) else {assert(false);return}

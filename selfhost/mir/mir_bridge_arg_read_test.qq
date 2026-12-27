@@ -1,4 +1,4 @@
-import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*;import tys
 import mir_opt;import mir_alloc;import mir_run
 
 test "read record arguments in source order and stop at the first conditional or checked operand":
@@ -15,7 +15,8 @@ after(r *Row,i uint) uint: step(take(r.text,i),r.tail)
  ctx.files.push(ast.File{path="argument.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
  _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
+ use sm=tys.sema_new(&ctx)
+ chk.check_into(&sm,false,false,false,0)
  assert(ctx.errs==0&&sm.fns.len==7)
  for i in 4..7: assert(mir_lower.lower_entry(&sm,i)==none)
  for i in [2,3]:

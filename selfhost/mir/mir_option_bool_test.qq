@@ -1,4 +1,4 @@
-import ast;import lex;import prs;import chk;import mir_ir.*
+import ast;import lex;import prs;import chk;import mir_ir.*;import tys
 import mir_lower;import mir_opt;import mir_alloc;import mir_run
 
 test "a computed optional boolean keeps false distinct from absence and evaluates its checks first":
@@ -10,7 +10,8 @@ test "a computed optional boolean keeps false distinct from absence and evaluate
  ctx.files.push(ast.File{path="tag.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
  _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
+ use sm=tys.sema_new(&ctx)
+ chk.check_into(&sm,false,false,false,0)
  assert(ctx.errs==0)
  m,args=mir_lower.lower_entry(&sm,0,locations=true,option=true) else {assert(false);return}
  assert(args.len==4&&m.traps.len==2)
