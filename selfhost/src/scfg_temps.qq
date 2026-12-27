@@ -1,6 +1,6 @@
 /// Track which generated values and loans can end at a block boundary.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_proj.*
-import scfg_liveness;import scfg_table;import safety_util;import std/vec
+import scfg_liveness;import scfg_table_value;import safety_util;import std/vec
 
 // Lowering numbers generated values consecutively above the AST expression IDs.
 _mark_temp(cfg const *Scfg,blocks *Vec<uint>,base,pid,block uint):
@@ -44,14 +44,14 @@ pkg local_temps(sm *Sema,cfg const *Scfg,base uint) Vec<uint> uses alloc:
     _mark_temp(cfg,&blocks,base,cfg.values[op.aux+j],block)
   // A callee precedes its arguments. Retire their table reads at this call.
   if op.kind==SC_CALL&&cfg.blocks.len>1:
-   if op.target==0&&op.place!=NO&&scfg_table.slice_call(sm,op.origin_expr): last_slice=op.dst
+   if op.target==0&&op.place!=NO&&scfg_table_value.slice_call(sm,op.origin_expr): last_slice=op.dst
    elif op.target!=0&&op.src<last_slice&&op.origin_expr<sm.ctx.exprs.len:
     ex=sm.ctx.exprs[op.origin_expr]
     if ex.kind!=EK_CALL: continue
     scratch.clear()
     for j..op.target:
      if j>=ex.ival: break
-     scfg_table.places(sm,cfg,i,sm.ctx.cargs[ex.d+j].val,&scratch)
+     scfg_table_value.places(sm,cfg,i,sm.ctx.cargs[ex.d+j].val,&scratch)
     for pid in scratch:
      if pid>=cfg.places.len: continue
      p=cfg.places[pid]
