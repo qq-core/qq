@@ -126,3 +126,29 @@ pkg argument(use v *View,e Expr,i uint,tight bool) uses alloc:
  old=go_expected;go_expected=sig
  v.expr(a.val,0,lang==GO&&(tight||e.ival>1),sig)
  go_expected=old
+
+// Use only defaults that Go can pass as constants without a change in type or value.
+_go_default_literal(ctx const *Ctx,p Param) bool:
+ with ctx
+ if p.def_e==NO||p.ty>=tys.len: return false
+ t=tys[p.ty]
+ if t.kind!=TE_NAMED: return false
+ d=exprs[p.def_e]
+ if d.kind==EK_BOOL: return t.s=="bool"
+ if !(t.s in "int","uint","byte"): return false
+ if d.kind in EK_INT,EK_CHAR: return true
+ d.kind==EK_UNARY&&d.a==UO_NEG&&exprs[d.b].kind==EK_INT
+
+pkg go_literal_defaults(use v *View,e Expr,di,n uint) uses alloc:
+ with tree
+ f=&fndecls[di]
+ if f.recv.len>0||f.tp_n>0: return
+ start=f.par_s;count=f.par_n
+ for i..n: if cargs[e.d+i].has_name: return
+ for i in n..count: if !_go_default_literal(tree,params[start+i]): return
+ linked=track_sites;track_sites=false
+ for i in n..count:
+  p=params[start+i]
+  if i>0: v.comma()
+  v.expr(p.def_e,expected=p.ty)
+ track_sites=linked

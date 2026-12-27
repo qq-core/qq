@@ -41,6 +41,7 @@ ordered(v *uint) uint:
   }
   assert.equal(lines[view.lines.indexOf(4)], '')
   membershipRows(read, preview, style)
+  if (style === 3) literalDefaults(read, preview)
   // A projected inline conditional can print its condition after its true arm.
   if (style !== 3) {
     const branch = `pair(x,y uint) uint: x+y
@@ -110,5 +111,52 @@ check(code uint,p *uint) bool:
       assert.equal(view.lines[row(view.text, site.at) - 1], row(source, site.start), site.value)
     }
     if (style === 1) assert.match(view.text, /in \(\s+71,\)/)
+  }
+}
+
+const withDefaults = `// The default literals belong to the declaration 🧷
+score(
+ seed uint,
+ factor uint=3,
+ adjustment uint=11,
+) uint: seed*factor+adjustment
+bias(delta int=-7) int: delta
+kind(flag bool=true, marker byte='a') byte: if flag: marker else: 'b'
+signedZero(value f64=-0.0) f64: value
+floatDefault() f64: signedZero()
+localTarget(delta int=29) int: delta
+shadow(localTarget fn() int) int: localTarget()
+value() int: 37
+probe(seed uint) uint:
+ score(
+  seed, // Keep the argument row
+ )+score(seed,4)+score(seed,4,2)
+main() uses io:
+ print_u(probe(2))
+ print_i(bias())
+ print_u(kind() as uint)
+ print_i(shadow(value))
+`
+
+function literalDefaults(read, preview) {
+  for (const ending of ['\n', '\r\n']) {
+    const source = withDefaults.replaceAll('\n', ending)
+    const { sites, ...view } = read(source, 3)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, 3), view)
+    assert.match(view.text, /seed,\s*3,\s*11, \/\/ Keep the argument row/)
+    assert.match(view.text, /score\(seed,\s*4,\s*11\)/)
+    assert.match(view.text, /score\(seed,\s*4,\s*2\)/)
+    assert.match(view.text, /bias\(-7\)/)
+    assert.match(view.text, /kind\(true, 'a'\)/)
+    assert.match(view.text, /return signedZero\(\)/)
+    assert.match(view.text, /return localTarget\(\)/)
+    for (const word of ['3,', '11,', '7)', 'true,', 'seed, //']) {
+      const start = source.indexOf(word)
+      const linked = sites.filter(site => site.start === start)
+      assert.equal(linked.length, 1, word)
+      const row = view.text.slice(0, linked[0].at).split('\n').length - 1
+      assert.equal(view.lines[row], source.slice(0, start).split('\n').length, word)
+    }
   }
 }

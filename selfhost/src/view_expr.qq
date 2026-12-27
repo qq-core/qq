@@ -358,6 +358,7 @@ View.call(e Expr,tight bool=false,wrapper str="",owner uint=NO) uses alloc:
   elif separator: comma()
   if a.has_name: view_call_rows.name(self,a,split)
   view_params.argument(self,e,i,tight)
+ if method_di!=NO&&n<fndecls[method_di].par_n: view_params.go_literal_defaults(self,e,method_di,n)
  view_call_rows.finish(self,e,split)
 View.value_arms(b IfData,stable bool=false) bool: view_lit.value_arms(self,b,stable)
 View.inline_if(b IfData,expected uint=NO) uses alloc: view_lit.inline_if(self,b,expected)
