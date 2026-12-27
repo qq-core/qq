@@ -1,0 +1,28 @@
+// Classify an RTree box against a ball. The nearest point on the box gives a
+// lower bound for every descendant. The farthest corner proves full containment.
+import std/math
+
+const OUTSIDE i32=0
+const PART i32=1
+const FULL i32=2
+
+// Parameters are the center coordinates followed by the radius.
+qq_ball(n i32,box const *f64,argc i32,args const *f64,score *f64) i32 uses mem:
+ if n<2||n%2!=0||argc!=n/2+1: return -1
+ dims=(n/2) as uint
+ bounds=box[..n as uint]
+ point=args[..dims+1]
+ radius=point[dims]
+ if !math.is_finite(radius)||radius<0: return -1
+ near,far=(0.0,0.0)
+ for i..dims:
+  x=point[i]
+  low,high=(bounds[2*i],bounds[2*i+1])
+  if !math.is_finite(x)||math.is_nan(low)||math.is_nan(high)||low>high: return -1
+  gap=if x<low: low-x elif x>high: x-high else: 0.0
+  span=math.abs(x-low)
+  span max=math.abs(x-high)
+  near=math.hypot(near,gap)
+  far=math.hypot(far,span)
+ store(score,near)
+ if near>radius: OUTSIDE elif far<=radius: FULL else: PART

@@ -1,0 +1,44 @@
+// SQLite supplies the index, phrase matches and column lengths. Cache document
+// frequencies per MATCH and apply the caller's column weights anew on every row.
+import std/math
+
+extern struct RankCall
+// Counts and phrase indices are nonnegative. Negative results carry SQLite errors.
+extern qq_fts_documents(c *RankCall,phrase i32) int uses io mem
+extern qq_fts_hit(c *RankCall,index i32) i32 uses io mem
+extern qq_fts_weight(c *RankCall) f64 uses mem
+
+const CORRUPT i32=11
+
+// The C adapter owns 1+2*n doubles, for the mean length, phrase weights and row counts.
+qq_bm25_init(c *RankCall,buf *f64,phrases i32,rows,tokens int) i32 uses io mem:
+ if phrases<0||rows<=0||tokens<0: return CORRUPT
+ n=phrases as uint
+ data=buf[..1+n]
+ data[0]=tokens as f64/rows as f64
+ for i..n:
+  docs=qq_fts_documents(c,i as i32)
+  if docs<0: return -docs as i32
+  if docs>rows: return CORRUPT
+  idf=math.ln(((rows-docs) as f64+0.5)/(docs as f64+0.5))
+  data[1+i]=if idf<=0: 0.000001 else: idf
+ 0
+
+qq_bm25(c *RankCall,buf *f64,phrases,hits,length i32,out *f64) i32 uses io mem:
+ if phrases<0||hits<0: return CORRUPT
+ n=phrases as uint
+ data=buf[..1+2*n]
+ for i..n: data[1+n+i]=0
+ for i..hits as uint:
+  phrase=qq_fts_hit(c,i as i32)
+  if phrase<0: return -phrase
+  if phrase>=phrases: return CORRUPT
+  data[1+n+phrase as uint]+=qq_fts_weight(c)
+ score=0.0
+ if n!=0:
+  norm=1.2*(0.25+0.75*length as f64/data[0])
+  for i..n:
+   freq=data[1+n+i]
+   score+=data[1+i]*(freq*2.2/(freq+norm))
+ store(out,-score)
+ 0
