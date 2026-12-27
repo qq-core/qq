@@ -36,8 +36,19 @@ def check_text_output(qq: Path, compiler: str, linker: str) -> None:
         fallback.write_text(f'#!/bin/sh\nprintf x > "{marker}"\nprintf "%b" \'-Iinclude-\\0377\\n\'\n')
         fallback.chmod(0o755)
 
-        primary.write_text("#!/bin/sh\nprintf '%s\\n' '-Llib-é'\n", encoding="utf-8")
+        primary.touch()
         primary.chmod(0o755)
+        for extra_out, extra_err, stderr_first in ((0, 0, True), (0, 0, False), (0, 1, True), (1, 0, False)):
+            out = f"printf '%s%{65532 + extra_out}s\\n' '-lm' ''\n"
+            err = f"printf '%{65536 + extra_err}s' '' >&2\n"
+            primary.write_text("#!/bin/sh\n" + (err + out if stderr_first else out + err))
+            code = extra_out + extra_err
+            p = run(qq, build, root, config, code)
+            if code:
+                assert "link_pkg_config_limit" in p.stderr, p.stderr
+            assert not marker.exists(), "pkgconf masked a pkg-config output limit"
+
+        primary.write_text("#!/bin/sh\nprintf '%s\\n' '-Llib-é'\n", encoding="utf-8")
         run(qq, build, root, config)
         primary.write_text("#!/bin/sh\nprintf '%b' '-Llib-\\0377\\n'\n")
         p = run(qq, build, root, config, 1)

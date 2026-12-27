@@ -1,8 +1,10 @@
 //! Bounded queries to the host package metadata tool.
 
 use std::collections::{BTreeMap, btree_map::Entry};
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::io::{self, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 
 const MAX_OUTPUT: u64 = 65536;
 
@@ -21,7 +23,10 @@ impl Mode {
     }
 
     fn flags_error(self, name: &str, error: String) -> String {
-        format!("{error}\nCheck the {} output for pkg-config package '{name}'.", self.flag())
+        format!(
+            "{error}\nCheck the {} output for pkg-config package '{name}'.",
+            self.flag()
+        )
     }
 }
 
@@ -48,32 +53,58 @@ impl QueryError {
     }
 }
 
+fn read_output(pipe: impl Read, mut output: impl Write) -> Result<(), QueryError> {
+    let count =
+        io::copy(&mut pipe.take(MAX_OUTPUT + 1), &mut output).map_err(|_| QueryError::Io)?;
+    if count > MAX_OUTPUT {
+        return Err(QueryError::Limit);
+    }
+    Ok(())
+}
+
+fn capture_output(child: &mut Child) -> Result<Vec<u8>, QueryError> {
+    let stdout = child.stdout.take().ok_or(QueryError::Io)?;
+    let stderr = child.stderr.take().ok_or(QueryError::Io)?;
+    let (send, receive) = mpsc::channel();
+    let send_stdout = send.clone();
+    // Drain both pipes together and report a limit as soon as either reader detects it.
+    // Dropping the readers' handles lets the caller reap the tool if another process still holds a pipe.
+    thread::Builder::new()
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = send_stdout.send(read_output(stdout, &mut bytes).map(|()| Some(bytes)));
+        })
+        .map_err(|_| QueryError::Io)?;
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = send.send(read_output(stderr, io::sink()).map(|()| None));
+        })
+        .map_err(|_| QueryError::Io)?;
+    let mut bytes = Vec::new();
+    for _ in 0..2 {
+        if let Some(stdout) = receive.recv().map_err(|_| QueryError::Io)?? {
+            bytes = stdout;
+        }
+    }
+    Ok(bytes)
+}
+
 fn query_tool(tool: &str, name: &str, mode: Mode) -> Result<Vec<u8>, QueryError> {
     let exe = crate::backend::resolve_tool(tool).map_err(|_| QueryError::Unavailable)?;
     let mut child = Command::new(exe)
         .args([mode.flag(), name])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| QueryError::Unavailable)?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .unwrap()
-        .take(MAX_OUTPUT + 1)
-        .read_to_end(&mut bytes);
-    let overflow = bytes.len() as u64 > MAX_OUTPUT;
-    if read.is_err() || overflow {
+    let read = capture_output(&mut child);
+    if read.is_err() {
         let _ = child.kill();
     }
-    let status = child.wait().map_err(|_| QueryError::Io)?;
-    read.map_err(|_| QueryError::Io)?;
-    if overflow {
-        return Err(QueryError::Limit);
-    }
-    if !status.success() {
+    let status = child.wait();
+    let bytes = read?;
+    if !status.map_err(|_| QueryError::Io)?.success() {
         return Err(QueryError::Failed);
     }
     Ok(bytes)
@@ -129,7 +160,8 @@ pub(super) fn scan_cached(
     mode: Mode,
     scan: impl FnOnce(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
-    let scan = |name: &str, output: &[u8]| scan(output).map_err(|error| mode.flags_error(name, error));
+    let scan =
+        |name: &str, output: &[u8]| scan(output).map_err(|error| mode.flags_error(name, error));
     match outputs.entry(name) {
         Entry::Occupied(entry) => scan(entry.key(), entry.get()),
         Entry::Vacant(entry) => {
