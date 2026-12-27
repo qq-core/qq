@@ -66,9 +66,83 @@ pair(n uint) (uint,bool): project_pair<uint>(n, |x| (x,x>0))
   assert.match(declaredTuple.text, /func\(x uint\) \(uint, bool\)/)
 }
 
+function movedFallback(read) {
+  const plain = `import std/par
+struct Counter: total uint
+main() int uses alloc sync:
+ lock=par.shared_lock(Counter{})
+ shared=lock.clone()
+ use group=par.scope()
+ group.spawn(move || { // entry 🚦
+  // before lock λ
+  label="λ🚦} // literal"
+  _=label
+  shared.mutate(|c *Counter| {
+   c.total++ // one increment
+  }) // released
+ }) !thread: return 7 // spawn failure
+ group.wait() // joined
+ (lock.get().total-1) as int
+`
+  const row = (text, offset) => text.slice(0, offset).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = plain.replaceAll('\n', eol)
+    const view = read(source, 3)
+    assert.ok(view.mixed && !view.paused, view.text)
+    assert.doesNotMatch(view.text, /^\/\/ qq \| main/m)
+    assert.match(view.text, /defer group\.close\(\)/)
+    assert.match(view.text, /if err := group\.spawn\(\/\* qq \*\/ move/)
+    assert.match(view.text, /err != nil.*"thread"/)
+    assert.match(view.text, /group\.wait\(\)/)
+    const binding = source.indexOf('use group=') + 'use '.length
+    const group = view.sites.filter(site => site.start === binding)
+    assert.equal(group.length, 1, view.text)
+    assert.equal(view.lines[row(view.text, group[0].at) - 1], row(source, binding))
+    const marker = '/* qq */ '
+    const from = source.indexOf('move || {')
+    const to = source.indexOf('}) !thread', from) + 1
+    const start = view.text.indexOf(marker) + marker.length
+    const span = source.slice(from, to).replaceAll(eol, '\n')
+    assert.equal(view.text.slice(start, start + span.length), span)
+    for (const token of ['move', '"λ🚦} // literal"', 'shared.mutate', 'mutate', 'Counter', 'total']) {
+      const at = source.indexOf(token, from)
+      const links = view.sites.filter(site => site.start === at)
+      assert.equal(links.length, 1, token)
+      assert.equal(view.lines[row(view.text, links[0].at) - 1], row(source, at), token)
+      assert.equal(links[0].at - start, source.slice(from, at).replaceAll(eol, '\n').length, token)
+    }
+    for (const note of ['entry 🚦', 'before lock λ', 'one increment', 'released', 'spawn failure', 'joined']) {
+      const at = view.text.indexOf(`// ${note}`)
+      assert.ok(at >= 0, note)
+      assert.equal(view.text.lastIndexOf(`// ${note}`), at, note)
+      assert.equal(view.lines[row(view.text, at) - 1], row(source, source.indexOf(`// ${note}`)), note)
+    }
+  }
+  const two = `import std/par
+adjust<F>(f F,n uint) uint uses alloc sync: f()+n
+main() int uses alloc sync:
+ lock=par.shared_lock<uint>(23)
+ shared=lock.clone()
+ total=adjust(move || {
+  _=shared.strong_count()
+  shared.get()
+ },2)
+ (total-25) as int
+`
+  const sibling = read(two, 3)
+  assert.ok(sibling.mixed && !sibling.paused, sibling.text)
+  assert.match(sibling.text, /\/\* qq \*\/ move \|\| \{/)
+  const suffix = sibling.text.split('},\n').at(-1)
+  assert.match(suffix, /^\s*2,\n\s*\)/)
+  const arg = sibling.sites.find(site => site.start === two.indexOf('},2)') + 2)
+  assert.ok(arg, sibling.text)
+  assert.equal(sibling.lines[row(sibling.text, arg.at) - 1], row(two, arg.start))
+}
+
 module.exports = function checkCallbacks(read, style) {
   if (style === 3) {
     explicitGeneric(read)
+    movedFallback(read)
     const input = `struct Row: id uint
 invoke(f Fn(uint) uint) uint: f(7)
 fold(xs *Vec<Row>):

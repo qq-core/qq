@@ -267,6 +267,8 @@ callback(use v *View,e Expr,sig uint=NO,elem uint=NO,comparator bool=false,task 
   elif view_layout.source_callback(v,e,call): return
   else {raw=true;return}
  elif lang==GO&&last.kind==SK_IF&&!result&&ifs[last.a].eb_n>0 {raw=true;return}
+ moved_go=lang==GO&&e.flag
+ if moved_go: v.helper("move")
  mark=names.len;capture=py_captures.len
  if lang==PY: view_py.capture(v,e)
  if lang==PY {v.put("def ");v.put(task)} elif lang==GO: v.put("func")
@@ -288,6 +290,7 @@ callback(use v *View,e Expr,sig uint=NO,elem uint=NO,comparator bool=false,task 
  go_fallible=fall;optional_result=opt;in_test=was_test;return_ty=ret;callback_base=base
  names.truncate(mark)
  py_captures.truncate(capture)
+ if moved_go: v.put(")")
 
 callback_needs_name(ctx const *Ctx,e Expr) bool:
  if e.kind!=EK_LAMBDA: return false
@@ -370,12 +373,11 @@ _task(use v *View,id uint) uses alloc:
 
 moved(use v *View,id uint,e Expr,sig uint=NO,specialization ?view_specialize.Args=none) uses alloc:
  if in_string {raw=true;return}
- v.helper("move")
- if lang==PY: _task(v,id)
- elif lang==GO:
+ if lang==GO:
   signature=if sig==NO: go_expected else: sig
-  callback(v,e,signature,specialization=specialization)
- else: callback(v,e)
+  return callback(v,e,signature,specialization=specialization)
+ v.helper("move")
+ if lang==PY: _task(v,id) else: callback(v,e)
  v.put(")")
 
 // A scoped callback keeps its own parameters and does not transfer ownership.

@@ -147,11 +147,38 @@ pkg locate(tokens const *Vec<tok.Tok>,start,lo uint) uint:
  while lo<hi&&tokens[lo].start<start: lo++
  lo
 
+// Split intact source spans into editor tokens after layout.
+_source_span(use v *View,start,end uint) uses alloc:
+ if track_sites&&end>start: sites.push(Site{out.len start end-start shown=NO})
+ out.push(src[start..end])
+
+_moved_source(use v *View,e Expr,start uint) bool uses alloc:
+ end=e.ival
+ if e.line!=seen||lines.len==0||lines[lines.len-1]!=e.line: return false
+ if end<=start||end>src.len||src[end-1]!='}'||!str.starts_with(src[start..end],"move"): return false
+ last=e.line
+ while last<idx.offs.len&&idx.offs[last]<end: last++
+ if last==e.line: return false
+ inline_qq=true;v.put("/* qq */ ")
+ for row in e.line..last+1:
+  if row>e.line: v.line(row,true)
+  lo=idx.offs[row-1];from=if row==e.line: start else: lo
+  stop=if row==last: end else: lo+sigs.get_line(src,&idx,row).len
+  _source_span(v,from,stop)
+  // Comments outside the callback still belong to the enclosing expression.
+  note=comments[row-1]
+  if note!=NO&&note>=from-lo&&note<stop-lo: comments[row-1]=NO
+ seen=last
+ true
+
 // A single-file reading cannot tell whether an imported call returns a value.
-// Keep only that scoped callback in qq, with its original spacing and source sites.
+// Keep only that callback in qq, with its original spacing and source sites.
 pkg source_callback(use v *View,e,call Expr) bool uses alloc:
- if e.flag||e.d!=1||in_string||e.line==0||e.line>idx.offs.len||e.col==0: return false
- start=idx.offs[e.line-1]+e.col-1;end=call.end as uint
+ if in_string||e.line==0||e.line>idx.offs.len||e.col==0: return false
+ start=idx.offs[e.line-1]+e.col-1
+ if e.flag: return _moved_source(v,e,start)
+ if e.d!=1: return false
+ end=call.end as uint
  if end<=start||end>src.len||src[start]!='|'||src[end-1]!=')': return false
  if str.contains(src[start..end],"\n"): return false
  // A brace body, grouped tail or index before the call could need a later delimiter.
@@ -162,8 +189,7 @@ pkg source_callback(use v *View,e,call Expr) bool uses alloc:
  for b in src[start..name]:
   if !str.is_alnum(b)&&!(b in '|',',',' ','\t','*','.'): return false
  inline_qq=true;v.put("/* qq */ ")
- if track_sites: sites.push(Site{out.len start end-start})
- out.push(src[start..end])
+ _source_span(v,start,end)
  true
 
 // An intact source span can survive inside a call or on a fallback row.
@@ -179,6 +205,6 @@ pkg source_sites(s Site,tokens const *Vec<tok.Tok>,result *Vec<Site>) uses alloc
 pkg expand(input const []Site,src str,tokens const *Vec<tok.Tok>) Vec<Site> uses alloc:
  result=Vec<Site>{}
  for s in input:
-  if s.source<src.len&&src[s.source]=='|': source_sites(s,tokens,&result)
+  if s.shown==NO&&s.source<src.len: source_sites(s,tokens,&result)
   else: result.push(s)
  result
