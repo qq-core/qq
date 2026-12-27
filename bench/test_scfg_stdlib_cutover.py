@@ -97,6 +97,7 @@ def check_imports(binaries, sdk):
         "frame", "global", "inputs", "ir", "liveness",
         "lower_loop", "lower_util", "read", "temp_receiver", "temps",
         "ptr_index", "slot_load", "slots", "storage", "store_order",
+        "call_util", "capture", "captured_close", "reach",
     )
     clean = tuple(source / f"scfg_{name}.qq" for name in names)
     count, _ = check_pair(binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean)
