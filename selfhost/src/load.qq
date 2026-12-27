@@ -270,7 +270,7 @@ _probe_user(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cdir str, rel s
 pkg resolve_pkg_imp(sp *Pool, cfg ScopeCfg, sc *Scope, pkg_name str, rest str, check_unlocked bool, label str, root_lookup bool=false) ImpRes uses io alloc mem:
  sc.ps.failed_route=0; pli = _pkg_get(sc.ps, pkg_name, check_unlocked, check_unlocked||root_lookup, sc.dc)
  if sc.ps.err.len > 0:
-  sc.reject("qqc: package integrity error for '", label, join2(sp, "': ", sc.ps.err))
+  sc.reject("qqc: package integrity error for '",label,join2(sp,"': ",describe_cache_error(sp,sc.ps.err)))
   return ImpRes{st=ST_ERR failed=(if check_unlocked||root_lookup: sc.ps.failed_route else: 0)}
  if pli == NO: return _res_none()
  pi=sc.ps.resolved[pli]; psc=sp.dup(pi.src_canon); psd=if sc.opened.live(sc.ps,pli): psc else: sp.dup(pi.src_dir)

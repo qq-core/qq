@@ -34,6 +34,16 @@ fn cache_dir() -> PathBuf {
     })
 }
 
+pub(super) fn describe_cache_error(error: String) -> String {
+    if error != "cache_missing" { return error; }
+    let Ok(root) = checked_cache_root(&cache_dir()) else { return error };
+    let relative = env::var_os("QQ_CACHE")
+        .is_some_and(|setting| !setting.is_empty() && !Path::new(&setting).is_absolute());
+    let path = crate::span::json_esc(&root.to_string_lossy());
+    let hint = if relative { " Use an absolute QQ_CACHE when switching directories." } else { "" };
+    format!("{error}. Searched package cache \"{path}\".{hint}")
+}
+
 fn directory(p: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => Ok(true),

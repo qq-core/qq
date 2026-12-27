@@ -94,6 +94,10 @@ cache_root(sp *Pool) str uses io alloc mem:
   if profile.len > 0 && source_path.on_windows(): home = profile
  join_raw(sp, home, ".qq/pkg")
 
+pkg describe_cache_error(sp *Pool,issue str) str uses io alloc mem:
+ if issue!="cache_missing"&&!str.starts_with(issue,"missing:"): return issue
+ pkg_cache_paths.describe_error(sp,issue,cache_root(sp))
+
 pkg_cache_dir(sp *Pool, hash str, err ?*str=none) str uses io alloc mem:
  detail = ""
  base = check_cache_parents(sp, true, &detail)

@@ -396,6 +396,34 @@ def cache_pinned(p):
     p.config["QQ_CACHE"] = f"{p.app}/src//../cache"
     p.sync(common=V)
     p.check()
+    p.config["QQ_CACHE"] = "cache"
+    p.check()
+    src = p.app / "src"
+    before = p.snapshot()
+    pin, = (p.cache / "sha256").iterdir()
+    for empty_base in (False, True):
+        cache = src / "cache"
+        if empty_base:
+            (cache / "sha256").mkdir(parents=True)
+        expected = f"missing:{(cache / 'sha256' / pin.name).as_posix()}" if empty_base else "cache_missing"
+        command(p, "sync", "--locked", cwd=src, fail=expected)
+        for tool in p.qq, p.qqc:
+            result = run(tool, ("check", "main.qq"), src, p.config)
+            assert result.returncode == 1 and not result.stderr, result
+            message = json.loads(result.stdout)["errors"][0]["msg"]
+            prefix, _, path_and_hint = message.partition("Searched package cache ")
+            assert "cache_missing" in prefix and path_and_hint, result
+            reported, length = json.JSONDecoder().raw_decode(path_and_hint)
+            if os.name == "nt":
+                reported = reported.removeprefix("\\\\?\\")
+            assert Path(reported) == cache, result
+            assert path_and_hint[length:] == ". Use an absolute QQ_CACHE when switching directories.", result
+        assert cache.exists() == empty_base
+    p.config["QQ_CACHE"] = str(p.cache)
+    for tool in p.qq, p.qqc:
+        result = run(tool, ("check", "main.qq"), src, p.config)
+        assert result.returncode == 0 and not result.stderr, result
+    assert p.snapshot() == before
     if os.name != "nt":
         alias = p.base / "linked-cache"
         alias.symlink_to(p.cache, target_is_directory=True)

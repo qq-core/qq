@@ -54,7 +54,10 @@ impl<'a> Search<'a> {
         let Some(mf) = self.manifest else { return Ok(None) };
         let imports = if parent.is_none() { self.live_imports.as_slice() } else { &[] };
         self.packages.resolve(mf, parent, imp, explicit, imports)
-            .map_err(|e| LookupError { message: format!("qqc: package integrity error for '{imp}': {}", e.message), ..e })
+            .map_err(|e| {
+                let detail = super::pkg_tree::describe_cache_error(e.message);
+                LookupError { message: format!("qqc: package integrity error for '{imp}': {detail}"), ..e }
+            })
     }
 
     fn retry_pin(&mut self, imp: &str, confirmed: &BTreeSet<String>) -> Option<Source> {

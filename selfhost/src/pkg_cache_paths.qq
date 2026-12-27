@@ -62,6 +62,24 @@ pkg checked_root(sp *Pool,p str,err *str) str uses io alloc mem:
   if kind!=fs.PK_MISSING&&kind!=fs.PK_DIR { *err=join2(sp,"not_dir:",cur); return "" }
  cur
 
+pkg describe_error(sp *Pool,issue,cache str) str uses io alloc mem:
+ err=""
+ root=checked_root(sp,cache,&err)
+ if root.len==0: return issue
+ if issue!="cache_missing":
+  prefix=_join_raw(sp,root,"sha256/")
+  path=str.strip_prefix(issue,"missing:")
+  if !str.starts_with(path,prefix)||!pkg_cache.is_valid_sha256(path[prefix.len..]): return issue
+ text=str.buf_new()
+ text.push("cache_missing. Searched package cache ")
+ json.push_str(&text,root)
+ text.push_byte('.')
+ setting=os.env_or("QQ_CACHE","")
+ if setting.len>0:
+  relative=if source_path.on_windows(): source_path.volume(source_path.logical(sp,setting,true))==0 else: setting[0]!='/'
+  if relative: text.push(" Use an absolute QQ_CACHE when switching directories.")
+ sp.take(&text)
+
 test "cache path drive roots distinguish absolute and relative forms":
  assert(_drive_relative("C:")&&_drive_relative("c:cache"))
  assert(!_drive_relative("C:/cache")&&!_drive_relative("C:\\cache")&&!_drive_relative("cache"))
