@@ -15,7 +15,7 @@ _emit_call(g *CGen, eid uint, ex ast.Expr):
   eb_m = g.eb.len; ab = _eval_ord(g, ex, ei, xe.par_s, true)
   tm = ast.NO
   if xe.ret != T_VOID { tm = next_tmp(g); w(g, cgen.cty(g, xe.ret)); wb(g, ' '); w_tm(g, tm); wb(g, '=') }
-  copy = cgen_extern.convert(g,xe.ret,false)
+  copy = cgen_extern.direct_convert(g,xe.ret,false)
   w(g, "qqx_"); wu(g, ci.r1); wb(g, '(')
   _w_ord(g, ei, xe.par_n, ab, ex.ival, false, xe.par_s)
   if copy: wb(g,')')
@@ -111,7 +111,7 @@ _w_ord(g *CGen, ei ExprInfo, par_n, ab, n_ev uint, any0 bool, ext uint = ast.NO)
   if any: wb(g, ',')
   ai = if pi < ei.ord_n: g.sm.tids[ei.ord_s + pi] else: ast.NO
   if ai >= n_ev: wb(g, '0')
-  elif ext != ast.NO: cgen_extern.argument(g,g.sm.tids[ext+pi],ab+ai)
+  elif ext != ast.NO: cgen_extern.argument(g,g.sm.tids[ext+pi],ab+ai,direct=true)
   else: eb_span_w(g, g.aoff[ab + ai], g.alen[ab + ai])
   any = true
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Stage 0 C11 slice arguments and results against a public header."""
+"""Check C11 slice arguments and results against a public header."""
 
 import argparse
 import os
@@ -101,9 +101,14 @@ def check(root, qq, seed, compilers):
     (root / "program.qq").write_text(PROGRAM, encoding="utf-8")
     (root / "companion.c").write_text(COMPANION, encoding="utf-8")
     run([qq, "build", "-t", "staticlib", "--emit-header", "-o", "libapi.a", "api.qq"], root, settings)
-    run([seed, "build", "-t", "c11", "-o", "program.c", "program.qq"], root, settings)
+    for stage, compiler in (("stage0", seed), ("selfhost", qq)):
+        check_stage(root, stage, compiler, compilers, settings)
+
+
+def check_stage(root, stage, compiler, compilers, settings):
+    run([compiler, "build", "-t", "c11", "-o", "program.c", "program.qq"], root, settings)
     aliases = {symbol: name for name, symbol in re.findall(
-        r'\b(qq_ext\d+)\([^\n;]*\)\s+QQ_SYM\("([^"]+)"\);',
+        r'\b((?:qq_ext|qqx_)\d+)\([^\n;]*\)\s+QQ_SYM\("([^"]+)"\);',
         (root / "program.c").read_text(encoding="utf-8"),
     )}
     assert aliases.keys() == SYMBOL_TYPES.keys(), aliases
@@ -119,7 +124,7 @@ def check(root, qq, seed, compilers):
             binary = root / "check.exe"
             run([cc, *flags, *args, source, "companion.c", "-o", binary], root, settings)
             run([*runner, binary], root, settings)
-            print(f"PASS {cc} {first} first: {len(aliases)} declarations and C round trips")
+            print(f"PASS {stage} {cc} {first} first: {len(aliases)} declarations and C round trips")
 
 
 def main():

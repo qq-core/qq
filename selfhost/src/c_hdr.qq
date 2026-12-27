@@ -212,14 +212,9 @@ _push_scalar_c(t Ty, b *str.Buf) uses alloc:
 
 _push_slice_tag(p const *AbiPlan, sm const *Sema, elem uint, b *str.Buf) uses alloc:
  t = sm.tys[elem]
+ tag = c_hdr_slice.scalar_tag(t)
+ if tag.len > 0 { b.push(tag); return }
  match t.kind:
-  K_BOOL: b.push("bool")
-  K_INT:
-   if !t.flag:
-    match t.a { 8: b.push("u8"), 16: b.push("u16"), 32: b.push("u32"), _: b.push("u64") }
-   else:
-    match t.a { 8: b.push("i8"), 16: b.push("i16"), 32: b.push("i32"), _: b.push("i64") }
-  K_FLOAT: b.push(if t.a == 32: "f32" else: "f64")
   K_STR: b.push("str")
   K_STRUCT: b.push(p.s_names[t.a])
   _: b.push("u8")
@@ -233,7 +228,7 @@ _push_pub_ty(p const *AbiPlan, sm const *Sema, tid uint, b *str.Buf, member bool
   K_BOOL | K_INT | K_FLOAT: _push_scalar_c(t, b)
   K_STR: b.push("qq_str")
   K_BYTES: b.push("qq_slice_u8")
-  K_SLICE: { b.push(if t.flag: "qq_cslice_" else: "qq_slice_"); _push_slice_tag(p, sm, t.a, b) }
+  K_SLICE: { b.push(c_hdr_slice.prefix(t.flag)); _push_slice_tag(p, sm, t.a, b) }
   K_STRUCT: { if member || sm.structs[t.a].is_opaque: b.push("struct "); b.push(p.s_names[t.a]) }
   K_PTR:
    inn = sm.tys[t.a]
@@ -287,23 +282,17 @@ _emit_abi_types(p const *AbiPlan, sm const *Sema, b *str.Buf, header bool=false)
  if p.need_alignas:
   b.push("#ifndef QQ_ABI_ALIGNAS\n#ifdef __cplusplus\n#define QQ_ABI_ALIGNAS(n) alignas(n)\n#elif defined(_MSC_VER) && !defined(__clang__)\n#define QQ_ABI_ALIGNAS(n) __declspec(align(n))\n#else\n#define QQ_ABI_ALIGNAS(n) _Alignas(n)\n#endif\n#endif\n\n")
  if p.need_str:
-  b.push("#ifndef QQ_STR_DEFINED\n#define QQ_STR_DEFINED\ntypedef struct {\n    const uint8_t *ptr;\n    uint64_t len;\n} qq_str;\n#endif\n\n")
+  c_hdr_slice.text(b)
   if header: _push_cxx_alias(b, "", "qq_str")
  c_hdr_guard.declare_records(b,sm,p.sids[..],p.s_names[..])
  use tag = str.buf_with_cap(16)
  for i..p.sl_elems.len:
   key = p.sl_elems[i]; el = key >> 1; ic = (key & 1) != 0
   tag.clear(); _push_slice_tag(p, sm, el, &tag); ts = tag.as_str()
-  gpf = if ic: "QQ_CSLICE_" else: "QQ_SLICE_"
-  b.push("#ifndef "); b.push(gpf); b.push(ts); b.push("_DEFINED\n#define "); b.push(gpf); b.push(ts); b.push("_DEFINED\ntypedef struct {\n    ")
-  if ic: b.push("const ")
+  c_hdr_slice.begin(b,ts,ic)
   _push_pub_ty(p, sm, el, b, header)
-  b.push(" *ptr;\n    uint64_t len;\n} ")
-  prefix = if ic: "qq_cslice_" else: "qq_slice_"
-  b.push(prefix); b.push(ts); b.push(";\n")
-  if el == T_U8 && !ic: b.push("typedef qq_slice_u8 qq_bytes;\n")
-  b.push("#endif\n\n")
-  if header: _push_cxx_alias(b, prefix, ts)
+  c_hdr_slice.end(b,ts,ic,el == T_U8 && !ic)
+  if header: _push_cxx_alias(b, c_hdr_slice.prefix(ic), ts)
  for i..p.sids.len:
   sid = p.sids[i]; si = sm.structs[sid]; start = b.len
   if si.is_opaque: continue

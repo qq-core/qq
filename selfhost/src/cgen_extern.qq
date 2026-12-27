@@ -149,10 +149,61 @@ pkg convert(g *CGen, tid uint, into_c bool) bool uses alloc mem:
  wb(g,'('); w(g,if into_c: ty(g,tid) else: cty(g,tid)); w(g,")(")
  true
 
-pkg argument(g *CGen, tid, index uint) uses alloc mem:
- copy = convert(g,tid,true)
+pkg argument(g *CGen, tid, index uint, direct bool=false) uses alloc mem:
+ copy = if direct: direct_convert(g,tid,true) else: convert(g,tid,true)
  eb_span_w(g, g.aoff[index], g.alen[index])
  if copy: wb(g,')')
+
+_slice_elem(sm const *Sema, id uint) uint:
+ if id in T_STR,T_BYTES: return T_U8
+ t = sm.tys[id]
+ if t.kind == K_SLICE && sm.tys[t.a].kind in K_BOOL,K_INT,K_FLOAT: return t.a
+ NO
+
+_slice_const(sm const *Sema, id uint) bool: id == T_STR || (sm.tys[id].kind == K_SLICE && sm.tys[id].flag)
+
+_slice_ty(g *CGen, id, el uint):
+ if id == T_STR: w(g,"qq_str")
+ else:
+  w(g,c_hdr_slice.prefix(_slice_const(g.sm,id)))
+  w(g,c_hdr_slice.scalar_tag(g.sm.tys[el]))
+
+_direct_ty(g *CGen, id uint) uses alloc mem:
+ el = _slice_elem(g.sm,id)
+ if el == NO: w(g,ty(g,id))
+ else: _slice_ty(g,id,el)
+
+_slice_adapter(g *CGen, id uint, into_c bool):
+ w(g,if into_c: "qqf_slice_out_" else: "qqf_slice_in_"); wu(g,id)
+
+// Direct externs use the public slice type at the call boundary.
+// Callback and record types keep their existing representations.
+_define_direct_slice(g *CGen, seen *Vec<bool>, id uint) uses alloc mem:
+ if seen[id]: return
+ seen[id] = true
+ el = _slice_elem(g.sm,id)
+ if el == NO: return
+ ic = _slice_const(g.sm,id)
+ if id == T_STR: c_hdr_slice.text(&g.out)
+ else:
+  tag = c_hdr_slice.scalar_tag(g.sm.tys[el])
+  c_hdr_slice.begin(&g.out,tag,ic); w(g,cty(g,el)); c_hdr_slice.end(&g.out,tag,ic,el == T_U8 && !ic)
+ for into_c in [true,false]:
+  w(g,"static inline ")
+  if into_c: _slice_ty(g,id,el) else: w(g,cty(g,id))
+  wb(g,' '); _slice_adapter(g,id,into_c); wb(g,'(')
+  if into_c: w(g,cty(g,id)) else: _slice_ty(g,id,el)
+  w(g," v){return (")
+  if into_c: _slice_ty(g,id,el) else: w(g,cty(g,id))
+  w(g,"){")
+  // The internal C slice representation shares one pointer type across qualifiers.
+  if !into_c && ic { wb(g,'('); w(g,cty(g,el)); w(g,"*)") }
+  w(g,"v.ptr,v.len};}\n")
+
+pkg direct_convert(g *CGen, id uint, into_c bool) bool uses alloc mem:
+ if _slice_elem(g.sm,id) == NO: return convert(g,id,into_c)
+ _slice_adapter(g,id,into_c); wb(g,'(')
+ true
 
 pkg addr(g *CGen, fid uint) str:
  if g.abi.len != 0:
@@ -194,10 +245,14 @@ pkg thunks(g *CGen, r *reach.Reach) uses alloc mem:
   w(g,");}\n#endif\n")
 
 pkg signatures(g *CGen) uses alloc mem:
+ if g.sm.externs.len == 0: return
+ use seen = vec.zeros<bool>(g.sm.tys.len)
  for i..g.sm.externs.len:
-  xe = g.sm.externs[i]
-  w(g, "extern "); w(g, ty(g, xe.ret)); w(g, " qqx_"); wu(g, i); wb(g, '(')
-  if xe.par_n == 0: w(g, "void")
+  ret = g.sm.externs[i].ret; ps = g.sm.externs[i].par_s; pn = g.sm.externs[i].par_n
+  _define_direct_slice(g,&seen,ret)
+  for j..pn: _define_direct_slice(g,&seen,g.sm.tids[ps+j])
+  w(g, "extern "); _direct_ty(g,ret); w(g, " qqx_"); wu(g, i); wb(g, '(')
+  if pn == 0: w(g, "void")
   else:
-   for j..xe.par_n { if j > 0: w(g, ", "); w(g, ty(g, g.sm.tids[xe.par_s + j])) }
-  w(g, ") QQ_SYM("); w_cstr(g, xe.link); w(g, ");\n")
+   for j..pn { if j > 0: w(g, ", "); _direct_ty(g,g.sm.tids[ps+j]) }
+  w(g, ") QQ_SYM("); w_cstr(g,g.sm.externs[i].link); w(g, ");\n")
