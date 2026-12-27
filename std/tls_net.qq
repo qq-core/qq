@@ -77,7 +77,7 @@ _verify_cert_verify(msg,pinned_pk,tr_hash str)!badcert:
 struct ClientHandshake:
  group half;sid_len byte;sid byte[32];dk byte[2432];tr tls13.Transcript;leaf_spki str.Buf
 
-struct _ClientAuth: mode byte,pinned,host,bundle str,now int,system_store bool
+struct _ClientAuth<R>: mode byte,pinned str,roots R
 
 /// Server-side in-flight TLS 1.3 handshake state (owned). Scope exit auto-destroys `tr`.
 struct ServerHandshake:
@@ -183,11 +183,11 @@ client_start(conn *net.TcpStream,sni str,group half) ClientHandshake!net|badtls|
 client_start_timeout(conn *net.TcpStream,sni str,group half,timeout_ms int) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
  _client_start_deadline(conn,sni,group,net.deadline_after(timeout_ms)?)?
 
-_client_finish_deadline(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth,dl uint,
+_client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth<R>,dl uint,
  allow_retry bool=false) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses io alloc net:
  defer crypto.ct_zero_slice(hs.dk[..])
  if auth.mode>_AUTH_WEBPKI||auth.mode==_AUTH_PIN&&auth.pinned.len!=ed25519.PK_BYTES: fail badlen
- if auth.mode==_AUTH_WEBPKI&&(auth.host.len==0||auth.bundle.len==0&&!auth.system_store): fail badlen
+ if auth.mode==_AUTH_WEBPKI&&!auth.roots.valid(): fail badlen
  authenticated=auth.mode!=_AUTH_NONE
  sh_buf=str.buf_new();sid_copy byte[32];sid_len=hs.sid_len as uint
  if sid_len>32: fail badtls
@@ -222,13 +222,7 @@ _client_finish_deadline(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth,
     if mt!=HS_CERTIFICATE: fail badcert
     if auth.mode==_AUTH_PIN:
      cpk=_parse_cert_pk(msg)?;if !crypto.ct_eq_str(cpk,auth.pinned): fail badcert
-    else:
-     certs _tls_x509.Certificate[16]
-     count=_tls_cert.parse_chain_message(msg,certs[..]) else fail badcert
-     if auth.system_store:
-      if !_tls_trust.verify_macos_chain(certs[..count],auth.host,auth.now): fail badcert
-     elif !_tls_trust.verify_server_chain(certs[..count],auth.host,auth.now,auth.bundle): fail badcert
-     hs.leaf_spki.clear();hs.leaf_spki.push(certs[0].spki)
+    else: _tls_client.verify_chain(auth.roots,msg,&hs.leaf_spki)?
     hs.tr.update(msg);stage=2
    elif stage==2:
     if mt!=HS_CERT_VERIFY: fail badcert
@@ -255,20 +249,17 @@ _client_finish_deadline(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth,
  TlsStream{=conn tx=app_w.clone() rx=app_r.clone() rbuf=str.buf_new() roff=0 =group closed=false peer_eof=false}
 /// Completes the client handshake under the default 10-second handshake-phase deadline.
 client_finish(conn net.TcpStream,hs *ClientHandshake,server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
- if server_pk.len!=0&&server_pk.len!=ed25519.PK_BYTES: fail badlen
- mode=if server_pk.len==0: _AUTH_NONE else: _AUTH_PIN
- auth=_ClientAuth{=mode pinned=server_pk host="" bundle="" now=0 system_store=false}
- _client_finish_deadline(conn,hs,auth,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?) !rand {fail badtls}
+ client_finish_timeout(conn,hs,server_pk,DEFAULT_HANDSHAKE_TIMEOUT_MS)?
 /// Completes the client handshake within one handshake-phase deadline.
 client_finish_timeout(conn net.TcpStream,hs *ClientHandshake,server_pk str,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
  if server_pk.len!=0&&server_pk.len!=ed25519.PK_BYTES: fail badlen
  mode=if server_pk.len==0: _AUTH_NONE else: _AUTH_PIN
- auth=_ClientAuth{=mode pinned=server_pk host="" bundle="" now=0 system_store=false}
+ auth=_ClientAuth<_tls_client.PemRoots>{=mode pinned=server_pk}
  _client_finish_deadline(conn,hs,auth,net.deadline_after(timeout_ms)?) !rand {fail badtls}
 
 /// Completes a TLS handshake after validating the server chain against a caller PEM bundle.
 client_finish_webpki(conn net.TcpStream,hs *ClientHandshake,host str,now int,bundle str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
- auth=_ClientAuth{mode=_AUTH_WEBPKI pinned="" =host =bundle =now system_store=false}
+ auth=_ClientAuth<_tls_client.PemRoots>{mode=_AUTH_WEBPKI roots=_tls_client.pem_roots(host,bundle,now)}
  _client_finish_deadline(conn,hs,auth,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?) !rand {fail badtls}
 
 _server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group half,dl uint) ServerHandshake!net|eof|badtls|badrec|badlen|seqovf|rand uses io alloc net:
@@ -356,7 +347,7 @@ _dial_group_deadline(host str,port uint,server_pk,sni str,group half,dl uint) Tl
  rm=net.deadline_remaining(dl);rm>0 else net
  conn=net.connect_timeout(host,port,rm)?;hs=_client_start_deadline(&conn,sni,group,dl)?
  mode=if server_pk.len==0: _AUTH_NONE else: _AUTH_PIN
- auth=_ClientAuth{=mode pinned=server_pk host="" bundle="" now=0 system_store=false}
+ auth=_ClientAuth<_tls_client.PemRoots>{=mode pinned=server_pk}
  _client_finish_deadline(conn,&hs,auth,dl)?
 
 /// Connects with WebPKI authentication under one absolute network deadline. macOS SecTrust may outlast it if the OS policy service stalls.
@@ -376,7 +367,8 @@ pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
  sni=if _tls_x509.is_ip_host(host): "" else: host
  hs=_client_start_deadline(&conn,sni,tls13.GROUP_X25519,deadline_ns,true)?
  now_ms=time.unix_ms() !badtime {crypto.ct_zero_slice(hs.dk[..]);fail badcert}
- auth=_ClientAuth{mode=_AUTH_WEBPKI pinned="" =host =bundle now=(now_ms/1000) as int =system_store}
+ pem=_tls_client.pem_roots(host,bundle,(now_ms/1000) as int)
+ auth=_ClientAuth<_tls_client.SystemRoots>{mode=_AUTH_WEBPKI roots=_tls_client.system_roots(pem,system_store)}
  _client_finish_deadline(conn,&hs,auth,deadline_ns,true)?
 
 /// Connects with TLS 1.3 WebPKI validation using system trust, a PEM CA bundle or an OpenSSL hash directory.

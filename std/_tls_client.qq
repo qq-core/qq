@@ -1,10 +1,31 @@
 /// TLS 1.3 WebPKI ClientHello preferences and certificate signature negotiation.
 
-import std/str; import std/tls; import std/tls13
+import std/str;import std/tls;import std/tls13
 
 import std/_tls_cv as cv
+import std/_tls_trust;import std/_tls_x509
 import std/crypto;import std/net;import std/_tls_cert;import std/_tls_suite
 import std/_tls_p256_kx as p256;import std/_tls_retry;import std/_tls_stream
+
+// Keep OS trust discovery out of clients that only use a supplied key or PEM bundle.
+pkg struct PemRoots: host,bundle str,now int
+pkg struct SystemRoots: pem PemRoots,keychain bool
+
+pkg pem_roots(host,bundle str,now int) PemRoots: PemRoots{=host =bundle =now}
+pkg system_roots(pem PemRoots,keychain bool) SystemRoots: SystemRoots{=pem =keychain}
+
+pkg PemRoots.valid() bool: host.len>0&&bundle.len>0
+pkg SystemRoots.valid() bool: pem.host.len>0&&(keychain||pem.bundle.len>0)
+PemRoots.verify(chain []_tls_x509.Certificate) bool uses alloc: _tls_trust.verify_server_chain(chain,host,now,bundle)
+SystemRoots.verify(chain []_tls_x509.Certificate) bool uses io alloc:
+ if keychain: return _tls_trust.verify_macos_chain(chain,pem.host,pem.now)
+ pem.verify(chain)
+
+pkg verify_chain<R>(roots R,msg str,spki *str.Buf)!badcert uses io alloc:
+ certs _tls_x509.Certificate[16]
+ count=_tls_cert.parse_chain_message(msg,certs[..]) else fail badcert
+ if !roots.verify(certs[..count]): fail badcert
+ spki.clear();spki.push(certs[0].spki)
 
 const _SECP256R1 half=0x0017
 
@@ -74,8 +95,8 @@ pkg finish(conn *net.TcpStream,suite *_tls_suite.SuiteState,tx *tls13.TrafficSta
   n=tls13.encrypt_record_str(tx,tls13.CT_HANDSHAKE,_tls_cert.EMPTY_CERT,wire[off..])?;off+=n
   tr.update(_tls_cert.EMPTY_CERT);suite.hash_transcript(tr,hash)?
  hash_len=hash.len
- cf_vd byte[48]; defer crypto.ct_zero_slice(cf_vd[..]); suite.finished(false,hash as str,cf_vd[..hash_len])?
- cf_hs byte[52]; defer crypto.ct_zero_slice(cf_hs[..]); cf_hs[0]=tls13.HS_FINISHED; cf_hs[3]=hash_len as byte
+ cf_vd byte[48];defer crypto.ct_zero_slice(cf_vd[..]);suite.finished(false,hash as str,cf_vd[..hash_len])?
+ cf_hs byte[52];defer crypto.ct_zero_slice(cf_hs[..]);cf_hs[0]=tls13.HS_FINISHED;cf_hs[3]=hash_len as byte
  for i..hash_len: cf_hs[4+i]=cf_vd[i]
  tr.update(cf_hs[..4+hash_len] as str)
  cn=tls13.encrypt_record(tx,tls13.CT_HANDSHAKE,cf_hs[..4+hash_len],wire[off..])?
@@ -85,16 +106,16 @@ test "ClientHello separates certificate and CertificateVerify signature schemes"
  cfg=client_hello_config("localhost.",tls13.GROUP_X25519)
  assert(cfg.sni_name()=="localhost")
  random byte[32];sid byte[32];share byte[32]
- for i..32 { random[i]=i as byte;sid[i]=i as byte;share[i]=i as byte }
+ for i..32 {random[i]=i as byte;sid[i]=i as byte;share[i]=i as byte}
  wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
  ch=tls.parse_client_hello(wire.as_str()[5..])?
  assert(ch.alpn.len==0)
  has_pkcs1=false;has_pss=false;has_ecdsa=false;has_p384=false
  for s in ch.sig_algs {
-  if s==cv.P384 { has_p384=true }
-  if s in 0x0401,0x0501,0x0601 { has_pkcs1=true }
-  if s==0x0804 { has_pss=true }
-  if s==0x0403 { has_ecdsa=true }
+  if s==cv.P384 {has_p384=true}
+  if s in 0x0401,0x0501,0x0601 {has_pkcs1=true}
+  if s==0x0804 {has_pss=true}
+  if s==0x0403 {has_ecdsa=true}
  }
  assert(!has_pkcs1&&has_pss&&has_ecdsa&&has_p384)
  cert_sigs="\x00\x32\x00\x14\x00\x12\x08\x04\x08\x05\x08\x06\x04\x03\x05\x03\x08\x07\x04\x01\x05\x01\x06\x01"

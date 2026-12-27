@@ -28,6 +28,27 @@ main() uses io state:
 """
 
 
+TLS_CLIENT = """import std/net
+import std/tls13
+import std/tls_net
+
+main() int uses alloc io net:
+ c=net.connect_timeout("127.0.0.1",1,100)?
+ h=tls_net.client_start(&c,"localhost",tls13.GROUP_X25519)?
+ if arg(1)=="pem":
+  use peer=tls_net.client_finish_webpki(c,&h,"localhost",1,arg(2))?
+  return 0
+ use peer=tls_net.client_finish(c,&h,arg(2))?
+ 0
+"""
+TLS_SYSTEM = """import std/tls_net
+
+main() int uses alloc io net:
+ use peer=tls_net.dial_webpki_timeout("localhost",1,arg(1),100)?
+ 0
+"""
+
+
 def check(compiler, cc, tmp):
     src, out, exe = tmp / "reach.qq", tmp / "reach.c", tmp / "reach"
     src.write_text(PROGRAM)
@@ -54,6 +75,16 @@ def check(compiler, cc, tmp):
         subprocess.run([cc, "-std=c11", "-U__linux__",
                         "-Werror=implicit-function-declaration", "-fsyntax-only", out], check=True, timeout=30)
         print("PASS", compiler, "portable TCP accept without an explicit close")
+
+    # Only the system trust path needs the macOS Keychain subprocess.
+    for program, system in ((TLS_CLIENT, False), (TLS_SYSTEM, True)):
+        src.write_text(program)
+        subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", out, src],
+                       env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
+        code = out.read_text()
+        if ("qq_capture_" in code) != system or (not system and "<sys/wait.h>" in code):
+            raise SystemExit(f"{compiler} unexpected TLS process dependency with system trust {system}")
+    print("PASS", compiler, "only system trust pulls process capture into TLS clients")
 
 
 if __name__ == "__main__":
