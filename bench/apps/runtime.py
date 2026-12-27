@@ -1,8 +1,8 @@
-"""Runtime records for benchmark cohorts that can resume on Linux."""
+"""Linux library and loader settings records for benchmark cohorts."""
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
+from pathlib import PurePosixPath
 import re
 
 from .flagship import linked_libraries
@@ -12,10 +12,11 @@ _LOADER_VARIABLES = ("GLIBC_TUNABLES", "LD_AUDIT", "LD_BIND_NOW", "LD_DYNAMIC_WE
                      "LD_HWCAP_MASK", "LD_LIBRARY_PATH", "LD_PRELOAD")
 
 
-def capture_runtime(programs, *, cwd=None, extra_variables=()):
-    """Record loaded libraries and selected launch settings outside the timer."""
-    libraries = {name: linked_libraries(binary, cwd=cwd) for name, binary in programs.items()}
-    settings = json.dumps({key: os.environ.get(key) for key in (*_LOADER_VARIABLES, *extra_variables)})
+def capture_runtime(programs, *, cwd=None, extra_variables=(), env=None):
+    """Record Linux dependencies resolved by ldd and selected launch settings."""
+    launch = os.environ if env is None else env
+    libraries = {name: linked_libraries(binary, cwd=cwd, env=launch) for name, binary in programs.items()}
+    settings = json.dumps({key: launch.get(key) for key in (*_LOADER_VARIABLES, *extra_variables)})
     return dict(libraries=libraries, settings_sha256=sha256(settings.encode()).hexdigest())
 
 
@@ -26,7 +27,7 @@ def validate_runtime(runtime, programs):
 
     def is_library(lib):
         return (isinstance(lib, dict) and isinstance(lib.get("name"), str) and bool(lib["name"])
-                and isinstance(lib.get("path"), str) and Path(lib["path"]).is_absolute()
+                and isinstance(lib.get("path"), str) and PurePosixPath(lib["path"]).is_absolute()
                 and is_sha256(lib.get("sha256")) and type(lib.get("bytes")) is int and lib["bytes"] > 0)
 
     libraries = runtime.get("libraries") if isinstance(runtime, dict) else None

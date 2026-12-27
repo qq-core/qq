@@ -36,11 +36,11 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def linked_libraries(binary, *, cwd=None):
-    """Read the dynamic loader and library identities outside timed execution."""
+def linked_libraries(binary, *, cwd=None, env=None):
+    """Record the library identities resolved by ldd outside timed execution."""
     directory = Path(cwd) if cwd is not None else Path.cwd()
-    result = subprocess.run(["ldd", binary], cwd=directory, text=True, capture_output=True, timeout=20,
-                            env=dict(os.environ, LC_ALL="C"))
+    child = dict(os.environ if env is None else env, LC_ALL="C")
+    result = subprocess.run(["ldd", binary], cwd=directory, text=True, capture_output=True, timeout=20, env=child)
     output = result.stdout + result.stderr
     if result.returncode:
         if "not a dynamic executable" in output:

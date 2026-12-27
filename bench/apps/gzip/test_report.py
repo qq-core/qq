@@ -2,14 +2,18 @@
 
 import copy
 import json
+import os
+import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind
 from apps.gzip.report import replay
+from apps.runtime import capture_runtime
 
 
 def recorded(operation="decompress", rounds=12, *, schema=1, four_arms=False):
@@ -77,6 +81,38 @@ class GzipReportTest(unittest.TestCase):
         report["warmup"] = legacy["warmup"]
         with self.assertRaisesRegex(ValueError, "warmup order mismatch"):
             replay(report)
+
+    def test_saved_runtime_is_checked_without_live_libraries(self):
+        report = recorded(schema=2)
+        legacy = replay(report)
+        report["sha256"].update(runtime="d" * 64, **{"module-zlib": "e" * 64})
+        lib = dict(name="libz.so.1", path="/original/host/libz.so.1", bytes=123, sha256="a" * 64)
+        libraries = dict.fromkeys(report["programs"], [])
+        libraries["module-zlib"] = [lib]
+        report["runtime"] = dict(libraries=libraries, settings_sha256="b" * 64)
+        self.assertEqual(replay(report), legacy)
+        lib["path"] = "libz.so.1"
+        with self.assertRaisesRegex(ValueError, "Invalid recorded runtime"):
+            replay(report)
+        lib["path"] = "/original/host/libz.so.1"
+        del libraries["module-zlib"]
+        with self.assertRaisesRegex(ValueError, "Invalid recorded runtime"):
+            replay(report)
+
+    def test_dependency_probe_uses_the_timed_environment(self):
+        result = subprocess.CompletedProcess(["ldd", "/bin/tool"], 0, "statically linked\n", "")
+        launch = {"PATH": "/usr/bin", "QQ_STD": "/app/std"}
+        with patch("apps.flagship.subprocess.run", return_value=result) as probe:
+            with patch.dict(os.environ, {"LD_LIBRARY_PATH": "/ambient/first"}):
+                first = capture_runtime({"gzip": "/bin/tool"}, cwd="/app/work", env=launch)
+                probe.assert_called_once_with(["ldd", "/bin/tool"], cwd=Path("/app/work"), text=True,
+                                              capture_output=True, timeout=20, env=dict(launch, LC_ALL="C"))
+            with patch.dict(os.environ, {"LD_LIBRARY_PATH": "/ambient/second"}):
+                second = capture_runtime({"gzip": "/bin/tool"}, cwd="/app/work", env=launch)
+                changed = capture_runtime({"gzip": "/bin/tool"}, cwd="/app/work",
+                                          env=dict(launch, LD_LIBRARY_PATH="/timed/lib"))
+        self.assertEqual(first, second)
+        self.assertNotEqual(first["settings_sha256"], changed["settings_sha256"])
 
     def test_wrong_output_order_memory_and_summary_fail(self):
         original = recorded()

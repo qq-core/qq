@@ -10,6 +10,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind, summary_rows
+from apps.runtime import validate_runtime
 
 
 def require(condition, message):
@@ -65,6 +66,11 @@ def replay(report):
                 and isinstance(job.get("output"), str) and job["output"] and is_sha256(hashes.get(name)),
                 f"invalid program record for {name}")
     check_release(report)
+    if "runtime" in report:
+        modules = {name for name in hashes if name.startswith("module-")}
+        require(is_sha256(hashes.get("runtime")) and all(is_sha256(hashes[name]) for name in modules),
+                "invalid runtime source or codec digest")
+        validate_runtime(report["runtime"], programs.keys() | modules)
     count = len(programs)
     rounds = report["rounds"]
     kind = WILLIAMS if schema == 1 else schedule_kind(count)

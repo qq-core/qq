@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, source_revision
 from apps.gzip.measurements import (ROUND_TRANSITIONS, balance_block, compare, schedule_kind, summarize,
                                     verify, write_report)
+from apps.runtime import capture_runtime
 
 
 def make_ndjson(path: pathlib.Path, minimum: int) -> None:
@@ -338,6 +339,9 @@ def main() -> int:
             harness["included-adapter-source"] = APP.with_name("zlib_ng.c")
         if python_cli:
             harness["zlib-ng-cli"] = python_cli
+        inspect_runtime = args.json is not None and sys.platform == "linux"
+        if inspect_runtime:
+            harness["runtime"] = ROOT / "bench/apps/runtime.py"
         pinned = {name: digest(path) for name, path in harness.items()}
         revision = source_revision() if args.json else None
         qq_build = build_qq(qq, binary, child_env)
@@ -428,6 +432,8 @@ def main() -> int:
         if hashes["qq"] != qq_build["receipt"]["artifact_sha256"]:
             raise RuntimeError("qq executable changed after build")
         storage = measurement_storage(corpus, source, temp) if args.json else None
+        runtime_paths = inputs.copy()
+        runtime = capture_runtime(runtime_paths, cwd=temp, env=child_env) if inspect_runtime else None
         started = datetime.now(timezone.utc).isoformat()
         results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode, atomic_stdout=atomic_stdout)
         finished = datetime.now(timezone.utc).isoformat()
@@ -456,6 +462,10 @@ def main() -> int:
                           programs={name: dict(argv=list(map(str, cmd)), output=str(output), stdout=stdout)
                                     for name, (cmd, output, stdout) in jobs.items()},
                           **results, summary=summary)
+            if runtime is not None:
+                if runtime != capture_runtime(runtime_paths, cwd=temp, env=child_env):
+                    raise RuntimeError("benchmark library dependencies changed during the run")
+                report["runtime"] = runtime
             write_report(args.json, report)
             print(f"report={args.json}")
         if args.keep:
