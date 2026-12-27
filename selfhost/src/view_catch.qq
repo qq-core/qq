@@ -1,6 +1,5 @@
 /// Project a handled call and keep its error tag local to each arm.
 import ast.*
-import std/json
 import view_expr.*
 import view_block
 import view_discard
@@ -27,9 +26,46 @@ pkg binding(use v *View,a CatchArm,bind str) uses alloc:
   if a.is_payload {v.helper("errorPayload");v.put(go_err);v.put(")")}
   else {v.put(go_err);v.put(".Error()")}
 
-_body(use v *View,a CatchArm,bind str,lhs uint,ret bool,at uint):
- if bind.len>0 {v.before(at);v.line(seen);binding(v,a,bind)}
- view_block.emit_body(v,a.b_s,a.b_n,lhs!=NO||ret,bind,lhs)
+// The handler starts on the tag or binding, even when the body opens
+// on a later row. A single JavaScript wildcard needs no inner condition.
+pkg header(use v *View,a CatchArm,i uint,bind str,scoped bool=false,exited bool=false) bool uses alloc:
+ with tree
+ wildcard=a.tag_n==0
+ at=if a.b_n==0: seen else: stmts[ids[a.b_s]].line
+ if bind.len>0||!wildcard:
+  word=if bind.len>0: bind else: strs[a.tag_s]
+  if off=suggest.name_start(tree,Expr{s=word}):
+   while at<idx.nlines&&idx.offs[at]<=off: at++
+   while at>seen&&idx.offs[at-1]>off: at--
+ if lang==JS&&wildcard&&i==0:
+  if bind.len>0: v.before(at)
+  return false
+ if scoped&&i==0:
+  if (!wildcard||bind.len>0)&&at>seen {v.put(";");v.before(at);depth++;v.line(seen);depth--}
+  else: v.put("; ")
+ elif i==0||lang==PY||exited {v.before(at);v.line(seen)}
+ else {view_block.next_arm(v,at);v.put(if wildcard&&lang==JS: "else" else: "else ")}
+ if lang==PY:
+  v.put("except ")
+  if a.tag_n==0: v.put("Exception")
+  if a.tag_n>1: v.put("(")
+  for j..a.tag_n:
+   if j>0: v.put(", ")
+   v.put(strs[a.tag_s+j])
+  if a.tag_n>1: v.put(")")
+  if bind.len>0 {v.put(" as ");v.put(bind)}
+ elif lang!=JS||!wildcard:
+  if !scoped||i>0: v.put(if lang==JS: "if (" else: "if ")
+  if wildcard {v.put(go_err);v.put(" != nil")}
+  else:
+   if lang==GO {v.put(go_err);v.put(" != nil && (")}
+   for j..a.tag_n:
+    if j>0: v.put(" || ")
+    if lang==JS {v.put(js_err);v.put(".tag === ")} else {v.put(go_err);v.put(".Error() == ")}
+    view_error.quoted(v,strs[a.tag_s+j])
+   v.put(")")
+ v.begin()
+ true
 
 pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",discard bool=false,tuple ?const *Stmt=none) uses alloc:
  with tree
@@ -76,38 +112,10 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
    if lhs!=NO&&(exprs[lhs].kind!=EK_IDENT||exprs[lhs].s==bind) {raw=true;return}
    if bind==fields_of||(lang!=JS&&receiver.len>0&&bind=="self") {raw=true;return}
   wildcard=a.tag_n==0
-  at=if a.b_n==0: seen else: stmts[ids[a.b_s]].line
-  if bind.len>0||!wildcard&&(lang==PY||a.b_n==0):
-   word=if bind.len>0: bind else: strs[a.tag_s]
-   if off=suggest.name_start(tree,Expr{s=word}):
-    while at<idx.nlines&&idx.offs[at]<=off: at++
-    while at>seen&&idx.offs[at-1]>off: at--
-  if lang==JS&&wildcard&&i==0:
-   _body(v,a,bind,lhs,ret,at)
-   continue
-  if scoped&&i==0: v.put("; ")
-  elif i==0||lang==PY||exited {v.before(at);v.line(seen)}
-  else {view_block.next_arm(v,at);v.put(if wildcard&&lang==JS: "else" else: "else ")}
-  if lang==PY:
-   v.put("except ")
-   if a.tag_n==0: v.put("Exception")
-   if a.tag_n>1: v.put("(")
-   for j..a.tag_n:
-    if j>0: v.put(", ")
-    v.put(strs[a.tag_s+j])
-   if a.tag_n>1: v.put(")")
-   if bind.len>0 {v.put(" as ");v.put(bind)}
-  elif lang!=JS||!wildcard:
-   if !scoped||i>0: v.put(if lang==JS: "if (" else: "if ")
-   if wildcard {v.put(go_err);v.put(" != nil")}
-   else:
-    if lang==GO {v.put(go_err);v.put(" != nil && (")}
-    for j..a.tag_n:
-     if j>0: v.put(" || ")
-     if lang==JS {v.put(js_err);v.put(".tag === ")} else {v.put(go_err);v.put(".Error() == ")}
-     json.push_str(&out,strs[a.tag_s+j])
-    v.put(")")
-  v.begin();_body(v,a,bind,lhs,ret,at);v.end_block()
+  branch=header(v,a,i,bind,scoped,exited)
+  if bind.len>0 {v.line(seen);binding(v,a,bind)}
+  view_block.emit_body(v,a.b_s,a.b_n,lhs!=NO||ret,bind,lhs)
+  if branch: v.end_block()
   // Split only when every preceding arm exits and the error outlives the chain.
   exited=exited&&view_block.exits(tree,a.b_s,a.b_n)
  if !wildcard&&e.flag&&(lang==JS||(lang==GO&&go_fallible)):

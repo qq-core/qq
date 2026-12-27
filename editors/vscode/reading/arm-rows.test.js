@@ -38,6 +38,56 @@ bind(ok bool,val ?uint) uint:
     const i = rows.findIndex(line => line.includes(note))
     assert.equal(view.lines[i], source.slice(0, source.indexOf(note)).split('\n').length, note)
   }
+  const handlers = `fetch(n uint) uint!bad|early|late:
+ if n==0: fail bad
+ if n==1: fail early
+ if n==2: fail late
+ n
+recover(n uint) uint:
+ value=fetch(n) catch {
+  bad: { // empty
+   21
+  }
+  early | late: { // bounds
+   42
+  }
+ }
+ value
+ignore(n uint) uint:
+ _=fetch(n) catch {
+  bad: { // discard
+   return 1
+  }
+  _: return 9
+ }
+ 7
+length(n uint) uint:
+ x=fetch(n) catch {
+  _ as reason: return reason.len
+ }
+ x
+both(n uint) (uint,uint)!bad:
+ if n==0: fail bad
+ (n,n+1)
+total(n uint) uint:
+ a,b=both(n) catch {
+  bad: { // first pair
+   (1,2)
+  }
+ }
+ a+b
+`
+  const { sites: links, ...result } = read(handlers, style)
+  assert.ok(!result.paused && !result.mixed, result.text)
+  assert.deepEqual(preview(handlers, style), result)
+  const tags = ['bad: { // empty', 'early |', 'late: {', 'bad: { // discard', 'bad: { // first']
+  for (const token of [...tags, 'reason:', 'a,b=both', '21', '42', '1,2']) {
+    const start = handlers.indexOf(token)
+    const hits = links.filter(s => s.start === start)
+    assert.equal(hits.length, 1, token + result.text)
+    const row = result.text.slice(0, hits[0].at).split('\n').length - 1
+    assert.equal(result.lines[row], handlers.slice(0, start).split('\n').length, token)
+  }
   assert.equal(rows[view.lines.indexOf(4)], '')
   const aligned = new Set()
   for (const { start, at, value } of sites) {

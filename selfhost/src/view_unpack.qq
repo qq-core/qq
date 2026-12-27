@@ -1,6 +1,5 @@
 /// Bind tuple targets and render the branches that supply their values.
 import ast.*
-import std/json
 import view_expr.*
 import view_go
 import view_names
@@ -249,12 +248,13 @@ _branch(use v *View,st Stmt,arm CatchArm) uses alloc:
   if lang==PY&&has_name(py_captures.as_slice(),exprs[prefix.a].s): py_nonlocals.push(exprs[prefix.a].s)
  value=stmts[ids[arm.b_s+arm.b_n-1]]
  if arm.b_n>1 {v.before(value.line);v.line(value.line)}
- targets(v,st.a,st.b);v.put(" = ")
+ mark=sites.len;targets(v,st.a,st.b);sites.truncate(mark);v.put(" = ")
  tuple_value(v,value.a)
 
 _render(use v *View,st Stmt,e Expr):
  with tree
- fresh=bind_targets(v,st.a,st.b)
+ // Keep the source names on the destructuring assignment itself.
+ mark=sites.len;fresh=bind_targets(v,st.a,st.b);sites.truncate(mark)
  known_err=v.known(go_err)
  if lang==GO&&!known_err: names.push(Binding{name=go_err ty=NO})
  if lang!=GO:
@@ -270,39 +270,11 @@ _render(use v *View,st Stmt,e Expr):
   if e.c>1||carms[e.b].tag_n>0 {v.put(" (");v.put(js_err);v.put(")")}
   v.begin()
  for i..e.c:
-  arm=carms[e.b+i];at=stmts[ids[arm.b_s]].line
-  wildcard=arm.tag_n==0
-  branch_block=true
-  if lang==PY:
-   v.before(at);v.line(seen);v.put("except ")
-   if wildcard: v.put("Exception")
-   elif arm.tag_n>1: v.put("(")
-   for j..arm.tag_n {if j>0: v.put(", ");v.put(strs[arm.tag_s+j])}
-   if arm.tag_n>1: v.put(")")
-   v.begin();v.line(seen)
-  elif lang==JS:
-   if i>0: view_block.next_arm(v,at)
-   else {v.before(at);v.line(seen)}
-   if !wildcard:
-    v.put(if i==0: "if (" else: "else if (")
-    for j..arm.tag_n:
-     if j>0: v.put(" || ")
-     v.put(js_err);v.put(".tag === ");json.push_str(&out,strs[arm.tag_s+j])
-    v.put(")");v.begin();v.line(seen)
-   elif i>0 {v.put("else");v.begin();v.line(seen)}
-   else: branch_block=false
-  else:
-   if i>0 {view_block.next_arm(v,at);v.put("else if ")} else {v.before(at);v.line(seen);v.put("if ")}
-   if wildcard {v.put(go_err);v.put(" != nil")}
-   else:
-    v.put(go_err);v.put(" != nil && (")
-    for j..arm.tag_n:
-     if j>0: v.put(" || ")
-     v.put(go_err);v.put(".Error() == ");json.push_str(&out,strs[arm.tag_s+j])
-    v.put(")")
-   v.begin();v.line(seen)
-  _branch(v,st,arm)
-  if branch_block: v.end_block()
+  arm=carms[e.b+i]
+  branch=view_catch.header(v,arm,i,arm.bind)
+  if !arm.is_payload: v.before(stmts[ids[arm.b_s]].line)
+  v.line(seen);_branch(v,st,arm)
+  if branch: v.end_block()
  if lang==JS: v.end_block()
 
 // A throwing call can be unpacked in the try block when every handler exits.
