@@ -229,3 +229,74 @@ test "fixed locations still allow a cheaper cycle break":
  // removes a stack-to-stack copy even when another slot sorts first.
  _fixed([1,2,1,1],6)
  _fixed([4,1,4,2,2],6)
+
+_latch_block(m *Mir,p *Plan,n uint) uint uses alloc:
+ _=m.start()
+ p.tails.push(Tail{})
+ first=m.code.len
+ for i..n:
+  _=m.param(if i==4: TEXT else: NUM)
+  p.steps.push(Step{dst=i save=ABSENT})
+ first
+
+// Use explicit homes so changes to the allocator cannot hide the cycle.
+// The otherwise idle register 5 is overwritten before the edge.
+_latch_plan(regs,op uint) (Mir,Plan,uint) uses alloc:
+ m=Mir{result=NUM};p=Plan{=regs}
+ _=_latch_block(&m,&p,5)
+ entry=m.edge(1,[0,1,2,3,4])
+ m.blocks[0].term=Exit{kind=JUMP yes=entry}
+ h=_latch_block(&m,&p,5)
+ zero=m.lit(0)
+ more=m.add(Inst{op=ast.BO_NE ty=BIT x=h+3 y=zero})
+ p.steps.extend_slice([Step{dst=5 save=ABSENT},Step{dst=5 x=3 y=5 save=ABSENT}])
+ yes=m.edge(2,[h,h+1,h+2,h+3,h+4]);no=m.edge(3,[h,h+1,h+2])
+ m.blocks[1].term=Exit{kind=BRANCH value=more =yes =no}
+ p.tails[1].value=5
+ b=_latch_block(&m,&p,5)
+ v=m.add(Inst{op=op as byte ty=NUM x=b y=b+2})
+ one=m.lit(1)
+ n=m.add(Inst{op=ast.BO_SUB ty=NUM x=b+3 y=one})
+ _=m.add(Inst{op=INDEX ty=NUM x=b+4 y=n})
+ _=m.add(Inst{op=ast.BO_DIV ty=NUM x=n y=b+1})
+ p.steps.extend_slice([Step{dst=0 x=0 y=2 save=ABSENT},Step{dst=5 save=ABSENT},
+  Step{dst=3 x=3 y=5 save=ABSENT},Step{dst=6 x=4 y=3 save=ABSENT},Step{dst=6 x=3 y=1 save=ABSENT}])
+ latch=m.edge(1,[b+1,b+2,v,n,b+4])
+ m.blocks[2].term=Exit{kind=JUMP yes=latch}
+ p.tails[2].yes=Route{end=4}
+ p.moves.extend_slice([Move{src=0 dst=regs},Move{src=1 dst=0},Move{src=2 dst=1},Move{src=regs dst=2}])
+ x=_latch_block(&m,&p,3)
+ next=m.edge(4,[x+1,x,x+2])
+ m.blocks[3].term=Exit{kind=JUMP yes=next}
+ p.tails[3].yes=Route{first=4 end=7}
+ p.moves.extend_slice([Move{src=0 dst=regs},Move{src=1 dst=0},Move{src=regs dst=1}])
+ r=_latch_block(&m,&p,3)
+ d=m.add(Inst{op=ast.BO_SUB ty=NUM x=r y=r+1})
+ out=m.add(Inst{op=ast.BO_XOR ty=NUM x=d y=r+2})
+ p.steps.extend_slice([Step{dst=0 x=0 y=1 save=ABSENT},Step{dst=0 x=0 y=2 save=ABSENT}])
+ m.blocks[4].term=Exit{kind=RET value=out}
+ (m,p,v)
+
+_clone_plan(p const *Plan) Plan uses alloc:
+ Plan{regs=p.regs slots=p.slots steps=vec.from(p.steps[..]) tails=vec.from(p.tails[..]) moves=vec.from(p.moves[..])}
+
+test "a carried result uses a spare register through the latch without moving the checks":
+ for regs in [8,64]:
+  for op in [ast.BO_ADD,ast.BO_SUB,ast.BO_XOR]:
+   m,p,v=_latch_plan(regs,op)
+   alt=regs-1
+   fixed=~(1|(1<<5)|(1<<alt))
+   q=_clone_plan(&p)
+   assert(mir_coalesce.coalesce(&m,&q,fixed))
+   assert(q.tails[2].yes.end==4&&q.steps[v].dst==0)
+   assert(mir_coalesce.coalesce(&m,&q,fixed|(1<<alt),ABSENT,true))
+   assert(q.tails[2].yes.end==4&&q.steps[v].dst==0)
+   assert(mir_coalesce.coalesce(&m,&q,fixed,ABSENT,true))
+   _check(&m,&p,&q,fixed)
+   assert(q.steps[v].dst==alt&&q.tails[2].yes.end==3&&q.tails[3].yes.first==3&&q.tails[3].yes.end==6)
+   for n..5:
+    for s..3:
+     _compare(&m,&p,&q,[~0,2,3,n,s])
+     _compare(&m,&p,&q,[13,0,5,n,s])
+   assert(run(&m,&q,[13,0,5,4,0],["abc"],16).status==BOUNDS)
+   assert(run(&m,&q,[13,0,5,1,0],["abc"],16).status==DIV_ZERO)

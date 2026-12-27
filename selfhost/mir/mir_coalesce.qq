@@ -2,6 +2,7 @@
 /// a connected set of blocks. Existing identity transfers tie their ends
 /// together. A bijection within a block preserves all live range conflicts.
 import mir_ir.*
+import ast
 import mir_alloc.*
 import mir_locations
 import std/vec
@@ -21,17 +22,20 @@ struct _Arc:
  left,right,seen uint
  cost,trial _Cost
 
+struct _Placement: inst,dst uint
+
 struct _Graph:
  nodes Vec<_Node>
  arcs Vec<_Arc>
  pairs,trial Vec<Move>
  region,touched Vec<uint>
+ places Vec<_Placement>
  epoch,budget,regs uint
  cycle bool
 
 _Graph.close() uses alloc:
  nodes.close();arcs.close();pairs.close();trial.close()
- region.close();touched.close()
+ region.close();touched.close();places.close()
 
 // Recover the simultaneous assignments from the checked schedule. A split
 // may have changed a source's home since its definition. Include every
@@ -69,7 +73,7 @@ _swap(x,a,b uint) uint: if x==a: b elif x==b: a else: x
 
 // Count and emit with the same scheduler. The two masks track unfinished
 // destinations and sources with readers. Fanout needs a count as well.
-_schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint) _Cost uses alloc:
+_schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint,emit bool=false) _Cost uses alloc:
  source byte[64];reads byte[64];copy byte[64]
  pending=0;used=0;stack=0
  for v in pairs:
@@ -79,7 +83,6 @@ _schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint) _Cost uses alloc
   pending|=1<<dst;used|=1<<v.src
   if dst>=regs&&v.src>=regs: stack|=1<<dst
  // Exchanges only need the cost. Independent copies need no scheduling.
- emit=a==b
  moves=popcnt(pending)
  if !emit&&pending&used==0: return _Cost{=moves ops=moves+popcnt(stack)}
  saved=ABSENT;replacement=temp;spare=0;preferred=0
@@ -199,10 +202,69 @@ _Graph.improve(fixed,n uint) bool uses alloc:
   if !gain: break
  changed
 
+_Node.names(n uint) byte[64]:
+ name byte[64]
+ for j..n:
+  old=origin[j]
+  name[if old==0: j else: (old as uint)-1]=j as byte
+ name
+
+_rename_step(s Step,k uint,name const *byte[64]) Step:
+ s.dst=(*name)[s.dst] as uint
+ if k>0: s.x=(*name)[s.x] as uint
+ if k>1: s.y=(*name)[s.y] as uint
+ if s.save!=ABSENT: s.save=(*name)[s.save] as uint
+ s
+
+// A three-address instruction can write a carried value into a spare
+// register without changing its inputs or adding an instruction. Require
+// a jumping latch so edge arguments are its only possible remaining uses.
+_Graph.latch(m const *Mir,p const *Plan,e _Arc,first,n,fixed uint,cost _Cost) _Cost uses alloc:
+ b=m.blocks[e.src]
+ if b.term.kind!=JUMP||e.dst>e.src: return cost
+ has_cycle=false
+ for v in trial[first..]:
+  if v.dst==n {has_cycle=true;break}
+ if !has_cycle: return cost
+ carried=0
+ for v in pairs[e.first..e.end]: carried|=1<<v.src
+ pool=(if regs==64: ~0 else: (1<<regs)-1)&~(fixed|carried)
+ if pool==0: return cost
+ name=nodes[e.src].names(n)
+ start=b.first+b.params
+ id=b.end;suffix=0;attempts=regs
+ while id>start:
+  id--
+  v=m.code[id];k=arity(v.op);s=p.steps[id]
+  if nodes[e.src].renamed: s=_rename_step(s,k,&name)
+  dst=1<<s.dst
+  spare=pool&~suffix
+  if spare==0: break
+  if attempts==0: break
+  if (s.dst<regs&&s.save==ABSENT&&carried&dst!=0&&(suffix|fixed)&dst==0&&v.ty==NUM&&
+   (v.op in ast.BO_ADD,ast.BO_SUB,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR)):
+   while spare!=0&&attempts!=0:
+    alt=ctz(spare);spare&=spare-1;attempts--
+    for j in e.first..e.end:
+     if pairs[j].src==s.dst: pairs[j].src=alt
+    next=_schedule(&trial,pairs[e.first..e.end],regs,n,0,0)
+    if next.moves<cost.moves&&next.ops<=cost.ops&&next.moves<=e.cost.moves&&next.ops<=e.cost.ops:
+     places.push(_Placement{inst=id dst=alt})
+     trial.truncate(first)
+     return _schedule(&trial,pairs[e.first..e.end],regs,n,0,0,true)
+    for j in e.first..e.end:
+     if pairs[j].src==alt: pairs[j].src=s.dst
+  // A split reads the old destination and writes its save slot.
+  suffix|=dst
+  if k>0: suffix|=1<<s.x
+  if k>1: suffix|=1<<s.y
+  if s.save!=ABSENT: suffix|=1<<s.save
+ cost
+
 // An independent allocator can break a cycle with a spare fanout
 // destination. Check the cost of every final route before publishing
 // any assignments, including routes outside the improved region.
-_Graph.routes(n uint,better bool) bool uses alloc:
+_Graph.routes(m const *Mir,p const *Plan,n,fixed uint,better,three_address bool) bool uses alloc:
  for i..arcs.len:
   e=arcs[i]
   if e.dst==0: break
@@ -210,7 +272,8 @@ _Graph.routes(n uint,better bool) bool uses alloc:
   if e.cost.moves==0:
    arcs[i].first=first;arcs[i].end=first
    continue
-  cost=_schedule(&trial,pairs[e.first..e.end],regs,n,0,0)
+  cost=_schedule(&trial,pairs[e.first..e.end],regs,n,0,0,true)
+  if three_address: cost=latch(m,p,e,first,n,fixed,cost)
   if cost.moves>e.cost.moves||cost.ops>e.cost.ops: return false
   if cost.moves<e.cost.moves||cost.ops<e.cost.ops: better=true
   arcs[i].first=first;arcs[i].end=trial.len
@@ -222,30 +285,23 @@ _Graph.rename(m const *Mir,p *Plan,n uint) uses alloc:
  edge=0
  for i,b in m.blocks:
   if nodes[i].renamed:
-   name uint[64]
-   for j..n:
-    old=nodes[i].origin[j]
-    name[if old==0: j else: (old as uint)-1]=j
-   for id in b.first..b.end:
-    s=p.steps[id];k=arity(m.code[id].op)
-    s.dst=name[s.dst]
-    if k>0: s.x=name[s.x]
-    if k>1: s.y=name[s.y]
-    if s.save!=ABSENT: s.save=name[s.save]
-    p.steps[id]=s
-   if b.term.kind!=JUMP: p.tails[i].value=name[p.tails[i].value]
+   name=nodes[i].names(n)
+   for id in b.first..b.end: p.steps[id]=_rename_step(p.steps[id],arity(m.code[id].op),&name)
+   if b.term.kind!=JUMP: p.tails[i].value=name[p.tails[i].value] as uint
   for arm..edges(b.term):
    e=arcs[edge];edge++
    r=Route{first=e.first end=e.end}
    if arm==0: p.tails[i].yes=r
    else: p.tails[i].no=r
+ for q in places: p.steps[q.inst].dst=q.dst
 
 // Keep search work linear even on long chains of identical transfers.
 // Larger plans keep their original schedules without truncating names.
 // A set bit pins that logical register or spill slot. Pass the logical
-// return register as home if it participates in allocation. Discard the
-// plan if replay fails, including after renaming.
-pkg coalesce(m const *Mir,p *Plan,fixed uint=0,home uint=ABSENT) bool uses alloc:
+// return register as home if it participates in allocation. Enable three-address
+// placement only when the target can write integer arithmetic into any register
+// at the same cost. Discard the plan if replay fails, including after renaming.
+pkg coalesce(m const *Mir,p *Plan,fixed uint=0,home uint=ABSENT,three_address bool=false) bool uses alloc:
  if !mir_locations.valid(m,p): return false
  n=p.regs+p.slots
  if p.moves.len==0||n>64||(p.regs<2&&p.slots<2): return true
@@ -262,6 +318,6 @@ pkg coalesce(m const *Mir,p *Plan,fixed uint=0,home uint=ABSENT) bool uses alloc
  changed=g.improve(fixed,n)
  if !changed&&!g.cycle: return true
  g.trial.reserve(p.moves.len)
- if !g.routes(n,changed): return true
+ if !g.routes(m,p,n,fixed,changed,three_address): return true
  g.rename(m,p,n)
  mir_locations.valid(m,p)
