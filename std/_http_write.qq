@@ -1,0 +1,27 @@
+import std/http: status_text,TlsWriteErr
+import std/http_frame
+import std/http_host
+import std/http_wire
+import std/net
+import std/tls_net
+
+pkg extra(c *net.TcpStream,status uint,extra_hdrs,body str,
+ dl uint,keep_alive bool=false)!net uses alloc io net:
+ b=http_frame.resp_prefix(status,extra_hdrs,body,status_text(status),keep_alive) !badhttp: fail net
+ _=c.write_str_deadline(b.as_str(),dl)?
+ if body.len > http_frame.INLINE: _=c.write_str_deadline(body,dl)?
+
+pkg typed(c *net.TcpStream,status uint,ct str,body str,
+ dl uint,keep_alive bool=false)!net uses alloc io net:
+ no_b=http_frame.no_body_st(status)
+ if (status < 100||status > 599||http_host.requires_upgrade(status)||!http_wire.clean(ct,false)||
+  ((no_b||status==205)&&body.len > 0)): fail net
+ if body.len <=1792&&ct.len <=128:
+  http_wire.write_resp_small(c,status,status_text(status),ct,body,no_b,dl,keep_alive)?;return
+ hb=http_wire.ct_hdr(ct) !badhttp {fail net}
+ extra(c,status,hb.as_str(),body,dl,keep_alive)?
+
+pkg tls(ts *tls_net.TlsStream,status uint,extra_hdrs,body str,
+ dl uint)!TlsWriteErr uses io alloc net:
+ b=http_frame.resp_prefix(status,extra_hdrs,body,status_text(status))?
+ ts.write_all_deadline(b.as_str(),dl)?;if body.len > http_frame.INLINE: ts.write_all_deadline(body,dl)?

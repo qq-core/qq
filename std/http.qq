@@ -3,135 +3,109 @@
 /// Checks CRLF and enforces `max_body`. HTTP bodies reject duplicate or conflicting length and transfer fields.
 /// A successful CONNECT ignores those fields and switches to a tunnel after the response head.
 /// Convenience I/O has a 30-second budget. Timeout variants bound each complete operation.
-import std/http_frame; import std/http_host; import std/http_wire; import std/map; import std/url; import std/_url_host
-import std/net; import std/str; import std/vec; import std/tls_net
+import std/http_frame;import std/http_host;import std/http_wire;import std/url;import std/_url_host
+import std/_http_message as msg;import std/_http_write as write
+import std/net;import std/str;import std/vec;import std/tls_net
 
-const _MAX_TO_MS = net.MAX_IO_TIMEOUT_MS; const _INLINE = http_frame.INLINE
-const _HDR_XOR = 0x646f_7261_6e64_6f6d
+const _MAX_TO_MS=net.MAX_IO_TIMEOUT_MS
 /// Default absolute budget (ms) to finish reading HTTP/1.1 headers over TLS.
-const DEFAULT_TLS_HEADER_TIMEOUT_MS = 10_000
+const DEFAULT_TLS_HEADER_TIMEOUT_MS=10_000
 /// Default absolute budget (ms) to finish an HTTP/1.1 request/response over TLS.
-const DEFAULT_TLS_REQUEST_TIMEOUT_MS = 30_000
-type TlsHttpErr = net|badhttp|limit|eof|badtls|badrec|badtag|badlen|seqovf|closed
-type TlsDialErr = net|badhttp|limit|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand|closed
-type TlsWriteErr = net|badhttp|badlen|seqovf|closed
+const DEFAULT_TLS_REQUEST_TIMEOUT_MS=30_000
+type TlsHttpErr=net|badhttp|limit|eof|badtls|badrec|badtag|badlen|seqovf|closed
+type TlsDialErr=net|badhttp|limit|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand|closed
+type TlsWriteErr=net|badhttp|badlen|seqovf|closed
 
 /// Byte-offset header span into an owning `Resp.raw` or `Req.raw` buffer.
-struct Header: name_off, name_len, val_off, val_len, next uint
+struct Header: name_off,name_len,val_off,val_len,next uint
 /// Parsed HTTP/1.1 response owning `raw` and `headers`.
-struct Resp: status uint, raw str.Buf, headers vec.Vec<Header>, body_off, body_len uint, is_head, is_tunnel bool, hdr_buckets uint[64], hdr_seed uint
-/// Parsed HTTP/1.1 request with wire-format `raw` bytes and `headers` spans. Route using `header("Host")` or `authority()`.
-struct Req: method_len, path_off, path_len uint, raw str.Buf, headers vec.Vec<Header>, body_off, body_len uint, hdr_buckets uint[64], hdr_seed uint
+struct Resp:
+ status uint,raw str.Buf,headers vec.Vec<Header>,body_off,body_len uint
+ is_head,is_tunnel bool,hdr_buckets uint[64],hdr_seed uint
+/// Parsed HTTP/1.1 request with wire-format `raw` bytes and `headers` spans. Route using `header("Host")` or
+/// `authority()`.
+struct Req:
+ method_len,path_off,path_len uint,raw str.Buf,headers vec.Vec<Header>
+ body_off,body_len uint,hdr_buckets uint[64],hdr_seed uint
 /// Owned HTTP/1.1 TCP listening socket wrapper.
 struct Server: ln net.TcpListener
 /// Persistent buffered HTTP/1.1 TCP connection preserving pipelined/leftover bytes across requests.
-struct Conn: stream net.TcpStream, rbuf str.Buf, keep_alive bool
-
-_sip_round(v0,v1,v2,v3 *uint):
- a=*v0+*v1; b=(*v1<<13)|(*v1>>51); b^=a; a=(a<<32)|(a>>32); c=*v2+*v3; d=(*v3<<16)|(*v3>>48); d^=c
- a+=d; d=(d<<21)|(d>>43); d^=a; c+=b; b=(b<<17)|(b>>47); b^=c; c=(c<<32)|(c>>32)
- *v0=a; *v1=b; *v2=c; *v3=d
-
-_hdr_hash(seed uint,k str) uint:
- k1=seed^_HDR_XOR
- if k.len<=64 { buf byte[64]; for i..k.len { c=k[i]; buf[i]=if 'A'<=c<='Z': c+32 else: c }; return map.siphash13(seed,k1,buf[..k.len] as str) }
- v0=seed^0x736f_6d65_7073_6575; v1=k1^0x646f_7261_6e64_6f6d; v2=seed^0x6c79_6765_6e65_7261; v3=k1^0x7465_6462_7974_6573
- i=0; n=k.len
- while i<=n:
-  m=if n-i>=8: 0 else: (n&0xff)<<56; lim=if n-i>=8: 8 else: n-i
-  for j..lim { c=k[i+j]; x=if 'A'<=c<='Z': (c+32) as uint else: c as uint; m|=x<<(j<<3) }
-  v3^=m; _sip_round(&v0,&v1,&v2,&v3); v0^=m; if n-i<8 { break }; i+=8
- v2^=0xff; for _..3 { _sip_round(&v0,&v1,&v2,&v3) }; v0^v1^v2^v3
-_index_headers(raw *str.Buf, hs *vec.Vec<Header>, buckets []uint, seed uint):
- i=hs.len; s=raw.as_str(); while i>0:
-  i--; h=&(*hs)[i]; key=s[h.name_off..h.name_off+h.name_len]; slot=_hdr_hash(seed,key)&63
-  h.next=buckets[slot]; buckets[slot]=i+1
-
-_find_hdr(raw const *str.Buf, hs const *vec.Vec<Header>, buckets const []uint, seed uint, name str) ?str:
- if name.len == 0: return none
- s=raw.as_str(); if hs.len<=64:
-  i=0; while i<hs.len { h=&(*hs)[i]; if h.name_len==name.len&&str.eq_ignore_ascii(s[h.name_off..h.name_off+h.name_len],name): return s[h.val_off..h.val_off+h.val_len]; i++ }; return none
- i=0; while i<name.len && !('A' <= name[i] <= 'Z'): i++
- key=if i==name.len: map.siphash13(seed,seed^_HDR_XOR,name) else: _hdr_hash(seed,name)
- i=buckets[key&63]
- while i>0:
-  h=&(*hs)[i-1]; i=h.next
-  if h.name_len==name.len&&str.eq_ignore_ascii(s[h.name_off..h.name_off+h.name_len],name): return s[h.val_off..h.val_off+h.val_len]
- none
-
-_body(raw const *str.Buf, off, len uint) str:
- if len == 0: return ""
- assert(off <= raw.len && len <= raw.len - off)
- raw.as_str()[off..off + len]
+struct Conn: stream net.TcpStream,rbuf str.Buf,keep_alive bool
 
 /// Borrows the response body with any chunk framing removed.
-Resp.body() str: if status == 101 || is_tunnel: "" else: _body(&raw, body_off, body_len)
+Resp.body() str: if status==101||is_tunnel: "" else: msg.span(&raw,body_off,body_len)
 /// Consumes the response and returns its body in the original buffer, shifted to the start.
 Resp.into_body() str.Buf uses alloc:
- if status == 101 || is_tunnel || body_len == 0 { close(); return str.buf_new() }
- http_frame.shift_buf(&raw, body_off, body_len); out = raw.take(); close(); out
+ if status==101||is_tunnel||body_len==0 {close();return str.buf_new()}
+ http_frame.shift_buf(&raw,body_off,body_len);out=raw.take();close();out
 /// Borrows the first response header value matching `name`, ignoring case.
-Resp.header(name str) ?str: _find_hdr(&raw, &headers, hdr_buckets[..], hdr_seed, name)
+Resp.header(name str) ?str: msg.header(&raw,&headers,hdr_buckets[..],hdr_seed,name)
 /// Reports whether this response allows reusing the connection under RFC 9112 §9.3.
-Resp.should_keep_alive() bool: !is_tunnel && http_host.eval_keep_alive(&raw, &headers, false, status, is_head)
+Resp.should_keep_alive() bool: !is_tunnel&&http_host.eval_keep_alive(&raw,&headers,false,status,is_head)
 /// Returns the byte length consumed by the HTTP/1.1 response head (status line, headers, and CRLF).
 Resp.head_len() uint: body_off
 /// Returns bytes after a 101 or successful CONNECT. On a persistent Conn, use read_raw instead.
-Resp.upgrade_bytes() str: if status == 101 || is_tunnel: _body(&raw, body_off, body_len) else: ""
+Resp.upgrade_bytes() str: if status==101||is_tunnel: msg.span(&raw,body_off,body_len) else: ""
 /// Releases the response buffer and invalidates body and header views.
-Resp.close() uses alloc { raw.close(); headers.close(); for i..64: hdr_buckets[i] = 0; hdr_seed = 0; body_off = 0; body_len = 0; is_head = false; is_tunnel = false }
+Resp.close() uses alloc:
+ msg.clear(&raw,&headers,hdr_buckets[..]);hdr_seed=0
+ body_off=0;body_len=0;is_head=false;is_tunnel=false
 
 /// Borrows the request method (e.g. `"GET"`).
-Req.method() str: _body(&raw, 0, method_len)
+Req.method() str: msg.span(&raw,0,method_len)
 /// Borrows the request target, including any query string.
-Req.path() str: _body(&raw, path_off, path_len)
+Req.path() str: msg.span(&raw,path_off,path_len)
 /// Borrows effective authority from absolute-form or CONNECT target, else from Host.
-Req.authority() ?str: http_host.request_authority(method(), path(), raw_header("Host"))
+Req.authority() ?str: http_host.request_authority(method(),path(),raw_header("Host"))
 /// Borrows the request body with any chunk framing removed.
-Req.body() str: _body(&raw, body_off, body_len)
+Req.body() str: msg.span(&raw,body_off,body_len)
 /// Borrows the first wire header value matching `name`, ignoring case.
-Req.raw_header(name str) ?str: _find_hdr(&raw, &headers, hdr_buckets[..], hdr_seed, name)
+Req.raw_header(name str) ?str: msg.header(&raw,&headers,hdr_buckets[..],hdr_seed,name)
 /// Borrows effective `Host` for routing, otherwise the first wire value matching `name`.
-Req.header(name str) ?str: if str.eq_ignore_ascii(name, "Host"): authority() else: raw_header(name)
+Req.header(name str) ?str: if str.eq_ignore_ascii(name,"Host"): authority() else: raw_header(name)
 /// Reports whether this request allows keeping the connection alive under RFC 9112 §9.3.
-Req.should_keep_alive() bool: http_host.eval_keep_alive(&raw, &headers, true)
+Req.should_keep_alive() bool: http_host.eval_keep_alive(&raw,&headers,true)
 /// Releases request storage and invalidates method, path, authority, header and body views.
-Req.close() uses alloc { raw.close(); headers.close(); for i..64: hdr_buckets[i] = 0; hdr_seed = 0; method_len = 0; path_off = 0; path_len = 0; body_off = 0; body_len = 0 }
+Req.close() uses alloc:
+ msg.clear(&raw,&headers,hdr_buckets[..]);hdr_seed=0
+ method_len=0;path_off=0;path_len=0;body_off=0;body_len=0
 
 /// Reports whether a parsed request asks to keep the TCP connection open (RFC 9112 §9.3).
 /// HTTP/1.1 defaults to keep-alive unless `Connection: close` is present. HTTP/1.0 defaults to close.
-should_keep_alive(req const *Req) bool: http_host.eval_keep_alive(&req.raw, &req.headers, true)
+should_keep_alive(req const *Req) bool: req.should_keep_alive()
 
-_response(raw str.Buf, hs vec.Vec<Header>, h http_frame.Head, is_head bool = false) Resp uses alloc:
- seed=if hs.len>64: map.mix_seed("http.header") else: 0; buckets uint[64]; if hs.len>64: _index_headers(&raw,&hs,buckets[..],seed)
- Resp{status = h.status, body_off = h.boff, body_len = raw.len - h.boff, hdr_buckets=buckets, hdr_seed=seed, =raw, headers = hs, =is_head, is_tunnel = h.tunnel}
-_request(raw str.Buf, hs vec.Vec<Header>, h http_frame.Head) Req uses alloc:
- seed=if hs.len>64: map.mix_seed("http.header") else: 0; buckets uint[64]; if hs.len>64: _index_headers(&raw,&hs,buckets[..],seed)
- Req{method_len=h.sp1,path_off=h.sp1+1,path_len=h.sp2-h.sp1-1,body_off=h.boff,body_len=raw.len-h.boff,hdr_buckets=buckets,hdr_seed=seed,=raw,headers=hs}
+_response(raw str.Buf,hs vec.Vec<Header>,h http_frame.Head,is_head bool) Resp uses alloc:
+ buckets uint[64];seed=msg.index(&raw,&hs,buckets[..])
+ Resp{status=h.status,body_off=h.boff,body_len=raw.len-h.boff,hdr_buckets=buckets,hdr_seed=seed,
+  =raw,headers=hs, =is_head,is_tunnel=h.tunnel}
+
+_request(raw str.Buf,hs vec.Vec<Header>,h http_frame.Head) Req uses alloc:
+ buckets uint[64];seed=msg.index(&raw,&hs,buckets[..])
+ Req{method_len=h.sp1,path_off=h.sp1+1,path_len=h.sp2-h.sp1-1,body_off=h.boff,body_len=raw.len-h.boff,
+  hdr_buckets=buckets,hdr_seed=seed, =raw,headers=hs}
+
 /// Parses an HTTP/1.1 response. Takes ownership of `raw` and closes it on error.
 /// Set `is_head` for HEAD or `is_connect` for CONNECT. Retrieve coalesced tunnel bytes with `upgrade_bytes`.
-parse_resp_buf(raw str.Buf, max_body uint, is_head bool = false, is_connect bool = false) Resp!badhttp|limit uses alloc:
- if is_head && is_connect: fail badhttp
- hs = vec.new<Header>(); h = http_frame.decode(&raw, &hs, max_body, http_frame.response_kind(is_head, is_connect))?
- _response(raw, hs, h, is_head)
+parse_resp_buf(raw str.Buf,max_body uint,is_head bool=false,is_connect bool=false) Resp!badhttp|limit uses alloc:
+ if is_head&&is_connect: fail badhttp
+ hs=vec.new<Header>();h=http_frame.decode(&raw,&hs,max_body,http_frame.response_kind(is_head,is_connect))?
+ _response(raw,hs,h,is_head)
 /// Parses an HTTP/1.1 request. Takes ownership of `raw` and closes it on error.
-parse_req_buf(raw str.Buf, max_body uint) Req!badhttp|limit uses alloc:
- hs = vec.new<Header>(); h = http_frame.decode(&raw, &hs, max_body, http_frame.REQUEST)?
- _request(raw, hs, h)
-
-// --- Persistent HTTP/1.1 `Conn` (server and client keep-alive) ---
+parse_req_buf(raw str.Buf,max_body uint) Req!badhttp|limit uses alloc:
+ hs=vec.new<Header>();h=http_frame.decode(&raw,&hs,max_body,http_frame.REQUEST)?
+ _request(raw,hs,h)
 
 /// Wraps an accepted or connected `TcpStream` in a buffered persistent HTTP/1.1 `Conn`.
 conn_new(stream net.TcpStream) Conn:
- ok = stream.open && stream.fd >= 0
- Conn{=stream, rbuf = str.buf_new(), keep_alive = ok}
+ ok=stream.open&&stream.fd>=0
+ Conn{=stream,rbuf=str.buf_new(),keep_alive=ok}
 
 /// Opens a persistent HTTP/1.1 client connection to `host:port` within `timeout_ms`.
-connect_keepalive(host str, port uint, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS) Conn!net uses net:
- conn_new(net.connect_timeout(host, port, timeout_ms, false)?)
+connect_keepalive(host str,port uint,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) Conn!net uses net:
+ conn_new(net.connect_timeout(host,port,timeout_ms,false)?)
 
 /// True while the underlying socket is open and the connection has not been marked closed.
-Conn.is_open() bool: keep_alive && stream.open && stream.fd >= 0
+Conn.is_open() bool: keep_alive&&stream.open&&stream.fd>=0
 /// Returns the number of buffered unread bytes already received from the peer.
 Conn.buffered() uint: rbuf.len
 /// Returns the underlying socket descriptor (`-1` when closed).
@@ -139,261 +113,264 @@ Conn.fd() int: stream.fd
 /// Enables or disables nonblocking I/O on the underlying TCP stream.
 Conn.set_nonblock(nb bool)!net uses net: stream.set_nonblock(nb)?
 /// Reports readable buffered/socket data, hangup, or socket error within `timeout_ms`.
-Conn.poll_read(timeout_ms int) bool uses net: rbuf.len > 0 || stream.poll_read(timeout_ms)
+Conn.poll_read(timeout_ms int) bool uses net: rbuf.len > 0||stream.poll_read(timeout_ms)
 /// Returns any unread buffered bytes (including trailing bytes after a `101 Switching Protocols` response).
 Conn.buffered_bytes() str: rbuf.as_str()
 /// Transfer the stream and unread bytes after an HTTP upgrade or CONNECT.
 into_raw(c Conn) (net.TcpStream,str.Buf) uses io alloc: (c.stream.take(),c.rbuf.take())
 /// Drains up to `buf.len` bytes from buffered upgrade/pipelined data, then reads from the underlying stream.
-Conn.read_raw(buf bytes, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS) uint!net uses io net:
+Conn.read_raw(buf bytes,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) uint!net uses io net:
  if rbuf.len > 0:
-  n = if buf.len < rbuf.len: buf.len else: rbuf.len
+  n=if buf.len < rbuf.len: buf.len else: rbuf.len
   if n > 0:
-   for i..n: buf[i] = rbuf[i]
-   http_frame.shift_buf(&rbuf, n, rbuf.len - n)
+   for i..n: buf[i]=rbuf[i]
+   http_frame.shift_buf(&rbuf,n,rbuf.len - n)
   return n
- if !stream.open || stream.fd < 0: fail net
- stream.read_into_deadline(buf, net.deadline_after(timeout_ms)?)?
+ if !stream.open||stream.fd < 0: fail net
+ stream.read_into_deadline(buf,net.deadline_after(timeout_ms)?)?
 /// Writes raw protocol bytes directly to the underlying TCP stream (e.g. after `101 Switching Protocols`).
-Conn.write_raw(data str, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS) uint!net uses io net:
- if !stream.open || stream.fd < 0: fail net
- stream.write_str_timeout(data, timeout_ms)?
+Conn.write_raw(data str,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) uint!net uses io net:
+ if !stream.open||stream.fd < 0: fail net
+ stream.write_str_timeout(data,timeout_ms)?
 /// Releases the read buffer and closes the underlying TCP stream.
-Conn.close() uses io alloc { keep_alive = false; rbuf.close(); stream.close() }
+Conn.close() uses io alloc {keep_alive=false;rbuf.close();stream.close()}
 
-/// Reads one request and preserves pipelined bytes. An idle timeout returns `timeout` and leaves the connection open. A clean peer close returns `eof`. Pass the latest level-triggered poll result for this fd as `ready` once. Only POLL_IN, POLL_HUP and POLL_ERR skip the idle wait.
-/// Malformed query escapes return `badhttp` and end reuse by default. Use `raw_query=true` to check escapes in the handler and send a 400. Paths, Host and `%00` stay strict.
-Conn.read_req(max_body uint, idle_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS,
- read_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, raw_query bool = false, ready uint = 0) Req!net|badhttp|limit|eof|timeout uses alloc io net:
+/// Reads one request and preserves pipelined bytes. An idle timeout returns `timeout` and leaves the connection open.
+/// A clean peer close returns `eof`. Pass the latest level-triggered poll result for this fd as `ready` once. Only
+/// POLL_IN, POLL_HUP and POLL_ERR skip the idle wait.
+/// Malformed query escapes return `badhttp` and end reuse by default. Use `raw_query=true` to check escapes in the
+/// handler and send a 400. Paths, Host and `%00` stay strict.
+Conn.read_req(max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
+ read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
+ raw_query bool=false,ready uint=0) Req!net|badhttp|limit|eof|timeout uses alloc io net:
  if !is_open(): fail net
- 1 <= read_timeout_ms <= _MAX_TO_MS else net
- ready &= net.POLL_IN | net.POLL_HUP | net.POLL_ERR
- if rbuf.len == 0 && ready == 0:
-  idle_dl = net.deadline_after(idle_timeout_ms)?
-  rm = net.deadline_remaining(idle_dl)
-  if rm == 0: fail timeout
-  ready = stream.poll_events(net.POLL_IN, rm)?
-  if ready == 0: fail timeout
- dl = net.deadline_after(read_timeout_ms)?
- raw, hs, h, _ = http_frame.read_tcp(&stream, &rbuf, max_body, http_frame.REQUEST, dl, ready, raw_query) !eof {
-  keep_alive = false; fail eof
- } !badhttp { keep_alive = false; fail badhttp } !limit {
-  keep_alive = false; fail limit
- } !net { keep_alive = false; fail net }
- req = _request(raw, hs, h)
- if !req.should_keep_alive(): keep_alive = false
+ 1 <=read_timeout_ms <=_MAX_TO_MS else net
+ ready&=net.POLL_IN|net.POLL_HUP|net.POLL_ERR
+ if rbuf.len==0&&ready==0:
+  idle_dl=net.deadline_after(idle_timeout_ms)?
+  rm=net.deadline_remaining(idle_dl)
+  if rm==0: fail timeout
+  ready=stream.poll_events(net.POLL_IN,rm)?
+  if ready==0: fail timeout
+ dl=net.deadline_after(read_timeout_ms)?
+ raw,hs,h,_=http_frame.read_tcp(&stream,&rbuf,max_body,http_frame.REQUEST,dl,ready,raw_query) !eof {
+  keep_alive=false;fail eof
+ } !badhttp {keep_alive=false;fail badhttp} !limit {
+  keep_alive=false;fail limit
+ } !net {keep_alive=false;fail net}
+ req=_request(raw,hs,h)
+ if !req.should_keep_alive(): keep_alive=false
  req
 
 /// Same as `Conn.read_req`, including its strict default for query escapes.
-read_req_keepalive(c *Conn, max_body uint, idle_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS,
- read_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, raw_query bool = false, ready uint = 0) Req!net|badhttp|limit|eof|timeout uses alloc io net:
- c.read_req(max_body, idle_timeout_ms, read_timeout_ms, raw_query, ready)?
+read_req_keepalive(c *Conn,max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
+ read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
+ raw_query bool=false,ready uint=0) Req!net|badhttp|limit|eof|timeout uses alloc io net:
+ c.read_req(max_body,idle_timeout_ms,read_timeout_ms,raw_query,ready)?
 
 /// Writes an HTTP/1.1 response on `Conn`, honoring `keep` (`Connection: keep-alive` vs `close`).
-Conn.write_resp(status uint, ct, body str, keep bool,
- timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
- write_resp_keepalive(self, status, ct, body, keep, timeout_ms)?
+Conn.write_resp(status uint,ct,body str,keep bool,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
+ write_resp_keepalive(self,status,ct,body,keep,timeout_ms)?
 
 /// Writes an HTTP/1.1 response with custom headers on `Conn`, honoring `keep`.
-Conn.write_resp_ex(status uint, extra_hdrs, body str, keep bool,
- timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
- write_resp_ex_keepalive(self, status, extra_hdrs, body, keep, timeout_ms)?
+Conn.write_resp_ex(status uint,extra_hdrs,body str,keep bool,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
+ write_resp_ex_keepalive(self,status,extra_hdrs,body,keep,timeout_ms)?
 
 /// Writes one non-empty RFC 9112 chunk on `Conn` (for chunked `write_resp_ex` responses).
-Conn.write_chunk(data str, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
- http_wire.write_chunk_deadline(&stream, data, net.deadline_after(timeout_ms)?) !net {
-  keep_alive = false; fail net
+Conn.write_chunk(data str,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
+ http_wire.write_chunk_deadline(&stream,data,net.deadline_after(timeout_ms)?) !net {
+  keep_alive=false;fail net
  }
 
 /// Writes the terminating zero-length RFC 9112 chunk (`0\r\n\r\n`) on `Conn`.
-Conn.write_chunk_end(timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses io net:
- _ = stream.write_str_timeout("0\r\n\r\n", timeout_ms) !net { keep_alive = false; fail net }
+Conn.write_chunk_end(timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses io net:
+ _=stream.write_str_timeout("0\r\n\r\n",timeout_ms) !net {keep_alive=false;fail net}
 
 /// Writes a typed HTTP/1.1 response on `c` with `Connection: keep-alive` when `keep && c.keep_alive`.
-write_resp_keepalive(c *Conn, status uint, ct, body str, keep bool,
- timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
- if !c.stream.open || c.stream.fd < 0: fail net
- ka = keep && c.keep_alive; dl = net.deadline_after(timeout_ms)?
- _write_resp_deadline(&c.stream, status, ct, body, dl, ka) !net { c.keep_alive = false; fail net }
- if !ka: c.keep_alive = false
+write_resp_keepalive(c *Conn,status uint,ct,body str,keep bool,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
+ if !c.stream.open||c.stream.fd < 0: fail net
+ ka=keep&&c.keep_alive;dl=net.deadline_after(timeout_ms)?
+ write.typed(&c.stream,status,ct,body,dl,ka) !net {c.keep_alive=false;fail net}
+ if !ka: c.keep_alive=false
 
 /// Writes an HTTP/1.1 response with extra headers on `c` with keep-alive control.
-write_resp_ex_keepalive(c *Conn, status uint, extra_hdrs, body str, keep bool,
- timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
- if !c.stream.open || c.stream.fd < 0: fail net
- ka = keep && c.keep_alive; dl = net.deadline_after(timeout_ms)?
- _write_resp_ex_deadline(&c.stream, status, extra_hdrs, body, dl, ka) !net { c.keep_alive = false; fail net }
- if !ka || status == 101: c.keep_alive = false
+write_resp_ex_keepalive(c *Conn,status uint,extra_hdrs,body str,keep bool,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net:
+ if !c.stream.open||c.stream.fd < 0: fail net
+ ka=keep&&c.keep_alive;dl=net.deadline_after(timeout_ms)?
+ write.extra(&c.stream,status,extra_hdrs,body,dl,ka) !net {c.keep_alive=false;fail net}
+ if !ka||status==101: c.keep_alive=false
 
-Conn._send(method, host str, port uint, path, extra_hdrs, body str, keep bool,
- timeout_ms int) (uint, uint)!net|badhttp uses alloc io net:
+Conn._send(method,host str,port uint,path,extra_hdrs,body str,keep bool,
+ timeout_ms int) (uint,uint)!net|badhttp uses alloc io net:
  if !is_open(): fail net
- 1 <= timeout_ms <= _MAX_TO_MS else badhttp
+ 1 <=timeout_ms <=_MAX_TO_MS else badhttp
  buf byte[512]
- rb, used = http_frame.prepare_req(buf[..], method, host, port, path, extra_hdrs, body, false, keep)?
- req = if used > 0: buf[..used] as str else: rb.as_str()
- dl = net.deadline_after(timeout_ms)?
- n = stream.write_str_deadline(req, dl) !net { keep_alive = false; fail net }
- (n, dl)
+ rb,used=http_frame.prepare_req(buf[..],method,host,port,path,extra_hdrs,body,false,keep)?
+ req=if used > 0: buf[..used] as str else: rb.as_str()
+ dl=net.deadline_after(timeout_ms)?
+ n=stream.write_str_deadline(req,dl) !net {keep_alive=false;fail net}
+ (n,dl)
 
 /// Writes one keep-alive request and returns its byte count. Call `read_resp` in request order.
 /// Wait for the final response to a non-idempotent request before sending another (RFC 9112 §9.3.2).
-Conn.write_request(method, host str, port uint, path, extra_hdrs, body str,
- timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS) uint!net|badhttp uses alloc io net:
- n, _ = _send(method, host, port, path, extra_hdrs, body, true, timeout_ms)?
+Conn.write_request(method,host str,port uint,path,extra_hdrs,body str,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) uint!net|badhttp uses alloc io net:
+ n,_=_send(method,host,port,path,extra_hdrs,body,true,timeout_ms)?
  n
 
 /// Sends a request and reads its response under one deadline. Use raw I/O after a successful CONNECT or 101.
-Conn.request(method, host str, port uint, path, extra_hdrs, body str, max_body uint,
- keep bool = true, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS) Resp!net|badhttp|limit uses alloc io net:
- _, dl = _send(method, host, port, path, extra_hdrs, body, keep, timeout_ms)?
- _read_resp(max_body, method == "HEAD", method == "CONNECT", dl, keep) !eof: fail badhttp
+Conn.request(method,host str,port uint,path,extra_hdrs,body str,max_body uint,
+ keep bool=true,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) Resp!net|badhttp|limit uses alloc io net:
+ _,dl=_send(method,host,port,path,extra_hdrs,body,keep,timeout_ms)?
+ _read_resp(max_body,method=="HEAD",method=="CONNECT",dl,keep) !eof: fail badhttp
 
 /// Reads the next response, preserving trailing bytes. Set `is_head` or `is_connect` to match the sent request.
-Conn.read_resp(max_body uint, is_head bool = false,
- timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, is_connect bool = false) Resp!net|badhttp|limit|eof uses alloc io net:
+Conn.read_resp(max_body uint,is_head bool=false,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,is_connect bool=false) Resp!net|badhttp|limit|eof uses alloc io net:
  if !is_open(): fail net
- !(is_head && is_connect) && 1 <= timeout_ms <= _MAX_TO_MS else badhttp
- _read_resp(max_body, is_head, is_connect, net.deadline_after(timeout_ms)?, true)?
+ !(is_head&&is_connect)&&1 <=timeout_ms <=_MAX_TO_MS else badhttp
+ _read_resp(max_body,is_head,is_connect,net.deadline_after(timeout_ms)?,true)?
 
-Conn._read_resp(max_body uint, is_head, is_connect bool, dl uint, keep bool) Resp!net|badhttp|limit|eof uses alloc io net:
- raw, hs, h, cd = http_frame.read_tcp(&stream, &rbuf, max_body, http_frame.response_kind(is_head, is_connect), dl) !eof {
-  keep_alive = false; fail eof
- } !badhttp { keep_alive = false; fail badhttp } !limit {
-  keep_alive = false; fail limit
- } !net { keep_alive = false; fail net }
- resp = _response(raw, hs, h, is_head)
- if !keep || cd || !resp.should_keep_alive(): keep_alive = false
+Conn._read_resp(max_body uint,is_head,is_connect bool,
+ dl uint,keep bool) Resp!net|badhttp|limit|eof uses alloc io net:
+ raw,hs,h,cd=http_frame.read_tcp(&stream,&rbuf,max_body,
+ http_frame.response_kind(is_head,is_connect),dl) !eof {
+  keep_alive=false;fail eof
+ } !badhttp {keep_alive=false;fail badhttp} !limit {
+  keep_alive=false;fail limit
+ } !net {keep_alive=false;fail net}
+ resp=_response(raw,hs,h,is_head)
+ if !keep||cd||!resp.should_keep_alive(): keep_alive=false
  resp
 
 /// Sends a keep-alive GET request over an open persistent `Conn`.
-Conn.get(host str, port uint, path str, max_body uint,
- keep bool = true, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS) Resp!net|badhttp|limit uses alloc io net:
- request("GET", host, port, path, "", "", max_body, keep, timeout_ms)?
+Conn.get(host str,port uint,path str,max_body uint,
+ keep bool=true,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) Resp!net|badhttp|limit uses alloc io net:
+ request("GET",host,port,path,"","",max_body,keep,timeout_ms)?
 
-// --- One-shot HTTP/1.1 client ---
-
-_req_impl(method, host str, port uint, path, eh, body str, max_body uint,
- to_ms int, raw_order bool) Resp!net|badhttp|limit uses alloc io net:
+_req_impl(method,host str,port uint,path,eh,body str,max_body uint,
+ to_ms int,raw_order bool) Resp!net|badhttp|limit uses alloc io net:
  sbuf byte[512]
- rb, used = http_frame.prepare_req(sbuf[..], method, host, port, path, eh, body, raw_order, false)?
- req_s = if used > 0: sbuf[..used] as str else: rb.as_str()
- is_head = method == "HEAD"; is_connect = method == "CONNECT"; dl = net.deadline_after(to_ms)?
+ rb,used=http_frame.prepare_req(sbuf[..],method,host,port,path,eh,body,raw_order,false)?
+ req_s=if used > 0: sbuf[..used] as str else: rb.as_str()
+ is_head=method=="HEAD";is_connect=method=="CONNECT";dl=net.deadline_after(to_ms)?
  // A write-first connection is pending until the reply. Do not replay a failed write.
- first = !raw_order && 0 < req_s.len <= 2048
- c = net.connect_timeout(host, port, to_ms, first)?; c.set_nonblock(true)?
- _ = c.write_str_deadline(req_s, dl)?
- raw, hs, h, _ = http_frame.read_tcp(&c, none, max_body, http_frame.response_kind(is_head, is_connect), dl) !eof: fail badhttp
- _response(raw, hs, h, is_head)
+ first=!raw_order&&0 < req_s.len <=2048
+ c=net.connect_timeout(host,port,to_ms,first)?;c.set_nonblock(true)?
+ _=c.write_str_deadline(req_s,dl)?
+ raw,hs,h,_=http_frame.read_tcp(&c,none,max_body,
+ http_frame.response_kind(is_head,is_connect),dl) !eof: fail badhttp
+ _response(raw,hs,h,is_head)
 
 /// Sends an HTTP/1.1 request (`extra_hdrs` is `Name: Value\r\n` lines, validated against injection).
-request(method, host str, port uint, path, extra_hdrs, body str,
+request(method,host str,port uint,path,extra_hdrs,body str,
  max_body uint) Resp!net|badhttp|limit uses alloc io net:
- _req_impl(method, host, port, path, extra_hdrs, body, max_body, net.DEFAULT_IO_TIMEOUT_MS, false)?
+ _req_impl(method,host,port,path,extra_hdrs,body,max_body,net.DEFAULT_IO_TIMEOUT_MS,false)?
 /// Shares one millisecond budget (1..=86_400_000) across connection, writes and reads.
-request_timeout(method, host str, port uint, path, extra_hdrs, body str,
- max_body uint, timeout_ms int) Resp!net|badhttp|limit uses alloc io net:
- 1 <= timeout_ms <= _MAX_TO_MS else badhttp
- _req_impl(method, host, port, path, extra_hdrs, body, max_body, timeout_ms, false)?
+request_timeout(method,host str,port uint,path,extra_hdrs,body str,
+ max_body uint,timeout_ms int) Resp!net|badhttp|limit uses alloc io net:
+ 1 <=timeout_ms <=_MAX_TO_MS else badhttp
+ _req_impl(method,host,port,path,extra_hdrs,body,max_body,timeout_ms,false)?
 /// Like `request_timeout`, emitting validated `ordered_hdrs` verbatim in caller order.
-request_ordered(method, host str, port uint, path, ordered_hdrs, body str,
- max_body uint, timeout_ms int) Resp!net|badhttp|limit uses alloc io net:
- 1 <= timeout_ms <= _MAX_TO_MS else badhttp
- _req_impl(method, host, port, path, ordered_hdrs, body, max_body, timeout_ms, true)?
-_req_ct(m, host str, port uint, path, ct, body str,
+request_ordered(method,host str,port uint,path,ordered_hdrs,body str,
+ max_body uint,timeout_ms int) Resp!net|badhttp|limit uses alloc io net:
+ 1 <=timeout_ms <=_MAX_TO_MS else badhttp
+ _req_impl(method,host,port,path,ordered_hdrs,body,max_body,timeout_ms,true)?
+_req_ct(m,host str,port uint,path,ct,body str,
  max_body uint) Resp!net|badhttp|limit uses alloc io net:
- b = http_wire.ct_hdr(ct)?; request(m, host, port, path, b.as_str(), body, max_body)?
+ b=http_wire.ct_hdr(ct)?;request(m,host,port,path,b.as_str(),body,max_body)?
 /// Fetches the status and headers without reading a response body.
-head(host str, port uint, path str) Resp!net|badhttp|limit uses alloc io net: request("HEAD", host, port, path, "", "", 0)?
+head(host str,port uint,path str) Resp!net|badhttp|limit uses alloc io net:
+ request("HEAD",host,port,path,"","",0)?
 /// Fetches a response, failing with `limit` if the body exceeds `max_body` bytes.
-get(host str, port uint, path str, max_body uint) Resp!net|badhttp|limit uses alloc io net: request("GET", host, port, path, "", "", max_body)?
+get(host str,port uint,path str,max_body uint) Resp!net|badhttp|limit uses alloc io net:
+ request("GET",host,port,path,"","",max_body)?
 /// Sends a POST body, omitting Content-Type when `ct` is empty.
-post(host str, port uint, path, ct, body str, max_body uint) Resp!net|badhttp|limit uses alloc io net: _req_ct("POST", host, port, path, ct, body, max_body)?
+post(host str,port uint,path,ct,body str,max_body uint) Resp!net|badhttp|limit uses alloc io net:
+ _req_ct("POST",host,port,path,ct,body,max_body)?
 /// Posts the supplied bytes as application/json without encoding or validating them.
-post_json(host str, port uint, path, body str, max_body uint) Resp!net|badhttp|limit uses alloc io net:
- request("POST", host, port, path, "Content-Type: application/json\r\n", body, max_body)?
+post_json(host str,port uint,path,body str,max_body uint) Resp!net|badhttp|limit uses alloc io net:
+ request("POST",host,port,path,"Content-Type: application/json\r\n",body,max_body)?
 /// Sends a PUT body with optional Content-Type and caps the response at `max_body` bytes.
-put(host str, port uint, path, ct, body str, max_body uint) Resp!net|badhttp|limit uses alloc io net: _req_ct("PUT", host, port, path, ct, body, max_body)?
+put(host str,port uint,path,ct,body str,max_body uint) Resp!net|badhttp|limit uses alloc io net:
+ _req_ct("PUT",host,port,path,ct,body,max_body)?
 /// Sends a PATCH body with optional Content-Type and caps the response at `max_body` bytes.
-patch(host str, port uint, path, ct, body str, max_body uint) Resp!net|badhttp|limit uses alloc io net: _req_ct("PATCH", host, port, path, ct, body, max_body)?
+patch(host str,port uint,path,ct,body str,max_body uint) Resp!net|badhttp|limit uses alloc io net:
+ _req_ct("PATCH",host,port,path,ct,body,max_body)?
 /// Sends a bodyless DELETE and caps the response body at `max_body` bytes.
-del(host str, port uint, path str, max_body uint) Resp!net|badhttp|limit uses alloc io net: request("DELETE", host, port, path, "", "", max_body)?
+del(host str,port uint,path str,max_body uint) Resp!net|badhttp|limit uses alloc io net:
+ request("DELETE",host,port,path,"","",max_body)?
 
 /// Fetch an HTTP(S) URL into an owned buffer, up to max_body bytes.
 /// HTTP and HTTPS use native clients and return only 2xx bodies.
-get_url(address str, max_body uint = 4194304, timeout_s uint = 15) str.Buf!badurl|fetch|limit|io uses net io alloc:
- u, target = url.parse_target(address)?; if _url_host.has_ipvfuture(address): { fail badurl }; 0 < timeout_s <= 86400 else badurl
- if u.scheme == "https": return http_wire.https_get(address, max_body, timeout_s)?
- host_buf = str.buf_new(); host = u.host; if str.index_of_byte(host, '%') != none { host_buf = _url_host.normalize(host); host = host_buf.as_str() }
- path = url.normalize_path(u.path)
- if q = str.index_of_byte(target, '?'): path.push(target[q..])
- r = request_timeout("GET", host, u.port, path.as_str(), "", "", max_body, (timeout_s * 1000) as int) !limit: fail limit !_: fail fetch
- 200 <= r.status < 300 else fetch
+get_url(address str,max_body uint=4194304,timeout_s uint=15) str.Buf!badurl|fetch|limit|io uses net io alloc:
+ u,target=url.parse_target(address)?
+ if _url_host.has_ipvfuture(address) {fail badurl};0 < timeout_s <=86400 else badurl
+ if u.scheme=="https": return http_wire.https_get(address,max_body,timeout_s)?
+ host_buf=str.buf_new();host=u.host
+ if str.index_of_byte(host,'%')!=none {host_buf=_url_host.normalize(host);host=host_buf.as_str()}
+ path=url.normalize_path(u.path)
+ if q=str.index_of_byte(target,'?'): path.push(target[q..])
+ r=request_timeout("GET",host,u.port,
+ path.as_str(),"","",max_body,(timeout_s * 1000) as int) !limit: fail limit !_: fail fetch
+ 200 <=r.status < 300 else fetch
  if r.raw.cap - r.body_len > r.body_len: return str.buf_from(r.body())
  r.into_body()
 
 /// Standard HTTP/1.1 reason phrase or "Unknown".
 status_text(code uint) str:
  match code:
-  100: "Continue", 101: "Switching Protocols", 103: "Early Hints"
-  200: "OK", 201: "Created", 204: "No Content"
-  301: "Moved Permanently", 302: "Found", 304: "Not Modified"
-  400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found"
-  405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large"
-  422: "Unprocessable Entity", 426: "Upgrade Required", 429: "Too Many Requests"
-  500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable"
+  100: "Continue",101: "Switching Protocols",103: "Early Hints"
+  200: "OK",201: "Created",204: "No Content"
+  301: "Moved Permanently",302: "Found",304: "Not Modified"
+  400: "Bad Request",401: "Unauthorized",403: "Forbidden",404: "Not Found"
+  405: "Method Not Allowed",409: "Conflict",413: "Payload Too Large"
+  422: "Unprocessable Entity",426: "Upgrade Required",429: "Too Many Requests"
+  500: "Internal Server Error",502: "Bad Gateway",503: "Service Unavailable"
   _: "Unknown"
 
-// --- One-shot HTTP/1.1 server & streaming chunk writers ---
-
-_read_req_deadline(c *net.TcpStream, max_body, dl uint) Req!net|badhttp|limit uses alloc io net:
- raw, hs, h, _ = http_frame.read_tcp(c, none, max_body, http_frame.REQUEST, dl) !eof: fail badhttp
- _request(raw, hs, h)
+_read_req_deadline(c *net.TcpStream,max_body,dl uint) Req!net|badhttp|limit uses alloc io net:
+ raw,hs,h,_=http_frame.read_tcp(c,none,max_body,http_frame.REQUEST,dl) !eof: fail badhttp
+ _request(raw,hs,h)
 /// Reads one request under the default 30-second total header-and-body deadline.
-read_req(c *net.TcpStream, max_body uint) Req!net|badhttp|limit uses alloc io net:
- _read_req_deadline(c, max_body, net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
+read_req(c *net.TcpStream,max_body uint) Req!net|badhttp|limit uses alloc io net:
+ _read_req_deadline(c,max_body,net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
 /// Reads one request within a total header-and-body deadline. A timeout closes `c`.
-read_req_timeout(c *net.TcpStream, max_body uint, timeout_ms int) Req!net|badhttp|limit uses alloc io net:
- _read_req_deadline(c, max_body, net.deadline_after(timeout_ms)?)?
+read_req_timeout(c *net.TcpStream,max_body uint,timeout_ms int) Req!net|badhttp|limit uses alloc io net:
+ _read_req_deadline(c,max_body,net.deadline_after(timeout_ms)?)?
 
-_write_resp_ex_deadline(c *net.TcpStream, status uint, extra_hdrs, body str,
- dl uint, keep_alive bool = false)!net uses alloc io net:
- b = http_frame.resp_prefix(status, extra_hdrs, body, status_text(status), keep_alive) !badhttp: fail net
- _ = c.write_str_deadline(b.as_str(), dl)?
- if body.len > _INLINE: _ = c.write_str_deadline(body, dl)?
 /// For chunked transfer, pass an empty body and use `write_chunk` and `write_chunk_end`.
-/// On a 304, Transfer-Encoding describes the original response. Do not write chunks. Include Upgrade for 101 and 426. Use raw I/O after a 101.
-write_resp_ex(c *net.TcpStream, status uint, extra_hdrs, body str)!net uses alloc io net:
- _write_resp_ex_deadline(c, status, extra_hdrs, body, net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
+/// On a 304, Transfer-Encoding describes the original response. Do not write chunks. Include Upgrade for 101 and 426.
+/// Use raw I/O after a 101.
+write_resp_ex(c *net.TcpStream,status uint,extra_hdrs,body str)!net uses alloc io net:
+ write.extra(c,status,extra_hdrs,body,net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
 /// Writes one response within a total header-and-body deadline. A timeout closes `c`.
-write_resp_ex_timeout(c *net.TcpStream, status uint, extra_hdrs, body str, timeout_ms int)!net uses alloc io net:
- _write_resp_ex_deadline(c, status, extra_hdrs, body, net.deadline_after(timeout_ms)?)?
-_write_resp_deadline(c *net.TcpStream, status uint, ct str, body str,
- dl uint, keep_alive bool = false)!net uses alloc io net:
- no_b = http_frame.no_body_st(status)
- if status < 100 || status > 599 || http_host.requires_upgrade(status) || !http_wire.clean(ct, false) || ((no_b || status == 205) && body.len > 0): fail net
- if body.len <= 1792 && ct.len <= 128:
-  http_wire.write_resp_small(c, status, status_text(status), ct, body, no_b, dl, keep_alive)?; return
- hb = http_wire.ct_hdr(ct) !badhttp { fail net }
- _write_resp_ex_deadline(c, status, hb.as_str(), body, dl, keep_alive)?
+write_resp_ex_timeout(c *net.TcpStream,status uint,extra_hdrs,body str,timeout_ms int)!net uses alloc io net:
+ write.extra(c,status,extra_hdrs,body,net.deadline_after(timeout_ms)?)?
 /// Writes an HTTP/1.1 response with `Content-Type` and `Content-Length`.
-write_resp(c *net.TcpStream, status uint, ct str, body str)!net uses alloc io net:
- _write_resp_deadline(c, status, ct, body, net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
+write_resp(c *net.TcpStream,status uint,ct str,body str)!net uses alloc io net:
+ write.typed(c,status,ct,body,net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
 /// Writes one response within a total header-and-body deadline. A timeout closes `c`.
-write_resp_timeout(c *net.TcpStream, status uint, ct str, body str, timeout_ms int)!net uses alloc io net:
- _write_resp_deadline(c, status, ct, body, net.deadline_after(timeout_ms)?)?
+write_resp_timeout(c *net.TcpStream,status uint,ct str,body str,timeout_ms int)!net uses alloc io net:
+ write.typed(c,status,ct,body,net.deadline_after(timeout_ms)?)?
 /// Writes one non-empty RFC 9112 chunk (`<hex>\r\n<data>\r\n`). Empty `data` is a no-op.
-write_chunk(c *net.TcpStream, data str)!net uses alloc io net:
- http_wire.write_chunk_deadline(c, data, net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
+write_chunk(c *net.TcpStream,data str)!net uses alloc io net:
+ http_wire.write_chunk_deadline(c,data,net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
 /// Writes one chunk within a total framing-and-data deadline. A timeout closes `c`.
-write_chunk_timeout(c *net.TcpStream, data str, timeout_ms int)!net uses alloc io net:
- http_wire.write_chunk_deadline(c, data, net.deadline_after(timeout_ms)?)?
+write_chunk_timeout(c *net.TcpStream,data str,timeout_ms int)!net uses alloc io net:
+ http_wire.write_chunk_deadline(c,data,net.deadline_after(timeout_ms)?)?
 /// Writes the terminating zero-length RFC 9112 chunk (`0\r\n\r\n`).
-write_chunk_end(c *net.TcpStream)!net uses alloc io net: _ = c.write_str_timeout("0\r\n\r\n", net.DEFAULT_IO_TIMEOUT_MS)?
+write_chunk_end(c *net.TcpStream)!net uses alloc io net:
+ _=c.write_str_timeout("0\r\n\r\n",net.DEFAULT_IO_TIMEOUT_MS)?
 /// Writes the terminating chunk within `timeout_ms`. A timeout closes `c`.
-write_chunk_end_timeout(c *net.TcpStream, timeout_ms int)!net uses alloc io net: _ = c.write_str_timeout("0\r\n\r\n", timeout_ms)?
+write_chunk_end_timeout(c *net.TcpStream,timeout_ms int)!net uses alloc io net:
+ _=c.write_str_timeout("0\r\n\r\n",timeout_ms)?
 /// Opens a TCP listener for HTTP, letting the OS pick the port when `port` is zero.
-serve_listen(host str, port uint) Server!net uses net: Server{ln = net.listen(host, port)?}
+serve_listen(host str,port uint) Server!net uses net: Server{ln=net.listen(host,port)?}
 /// Returns the bound port, including one chosen by the OS.
 Server.port() uint!net uses net: ln.port()?
 /// Returns the underlying listening socket descriptor (`-1` when closed).
@@ -409,18 +386,18 @@ Server.accept_conn() Conn!net uses net: conn_new(ln.accept()?)
 /// Closes the listener and leaves accepted streams open.
 Server.close() uses io: ln.close()
 
-// --- Zero-trust Post-Quantum HTTPS (HTTP/1.1 over `std/tls_net.TlsStream`) ---
-
 pkg send_tls_raw_deadline(ts *tls_net.TlsStream,req_wire,method str,max_body,hdr_dl,tot_dl uint,
  keep_alive bool=false,rbuf ?*str.Buf=none) Resp!TlsHttpErr uses io alloc net:
  ts.write_all_deadline(req_wire,tot_dl)?
  is_head=method=="HEAD"
- raw,hs,h=http_frame.read_tls(ts,max_body,http_frame.response_kind(is_head,method=="CONNECT"),hdr_dl,tot_dl,rbuf,keep_alive||rbuf!=none)?
+ raw,hs,h=http_frame.read_tls(ts,max_body,http_frame.response_kind(is_head,method=="CONNECT"),
+ hdr_dl,tot_dl,rbuf,keep_alive||rbuf!=none)?
  _response(raw,hs,h,is_head)
 /// Sends an HTTP/1.1 request over TLS with finite deadlines, optional keep-alive framing, and leftover `rbuf`.
 send_tls(ts *tls_net.TlsStream,method,host str,port uint,path,hdrs,body str,max_body uint,
  raw_order bool=false,keep_alive bool=false,rbuf ?*str.Buf=none) Resp!TlsHttpErr uses io alloc net:
- send_tls_timeout(ts,method,host,port,path,hdrs,body,max_body,DEFAULT_TLS_REQUEST_TIMEOUT_MS,raw_order,DEFAULT_TLS_HEADER_TIMEOUT_MS,keep_alive,rbuf)?
+ send_tls_timeout(ts,method,host,port,path,hdrs,body,max_body,DEFAULT_TLS_REQUEST_TIMEOUT_MS,
+ raw_order,DEFAULT_TLS_HEADER_TIMEOUT_MS,keep_alive,rbuf)?
 /// Sends and reads one TLS HTTP exchange within total `timeout_ms` (and optional tighter `header_timeout_ms`).
 send_tls_timeout(ts *tls_net.TlsStream,method,host str,port uint,path,hdrs,body str,max_body uint,
  timeout_ms int,raw_order bool=false,header_timeout_ms ?int=none,keep_alive bool=false,
@@ -436,65 +413,64 @@ _request_pq_deadline(method,host str,port uint,path,hdrs,body,server_pk str,
  r=send_tls_raw_deadline(&ts,rb.as_str(),method,max_body,hdr_dl,tot_dl)?
  ts.shutdown_deadline(tot_dl);r
 /// Post-quantum `X25519MLKEM768` + `Ed25519` + `ChaCha20-Poly1305` HTTPS request over TCP.
-request_pq(method, host str, port uint, path, hdrs, body, server_pk str,
- max_body uint = 1048576, sni str = "", raw_order bool = false) Resp!TlsDialErr uses net io alloc:
- _request_pq_deadline(method, host, port, path, hdrs, body, server_pk, max_body, sni, raw_order,
-  net.deadline_after(DEFAULT_TLS_HEADER_TIMEOUT_MS)?, net.deadline_after(DEFAULT_TLS_REQUEST_TIMEOUT_MS)?)?
+request_pq(method,host str,port uint,path,hdrs,body,server_pk str,
+ max_body uint=1048576,sni str="",raw_order bool=false) Resp!TlsDialErr uses net io alloc:
+ _request_pq_deadline(method,host,port,path,hdrs,body,server_pk,max_body,sni,raw_order,
+  net.deadline_after(DEFAULT_TLS_HEADER_TIMEOUT_MS)?,net.deadline_after(DEFAULT_TLS_REQUEST_TIMEOUT_MS)?)?
 /// Post-quantum HTTPS request with one total connect, handshake, write, and response deadline.
-request_pq_timeout(method, host str, port uint, path, hdrs, body, server_pk str,
- max_body uint, sni str, raw_order bool, timeout_ms int) Resp!TlsDialErr uses net io alloc:
- dl = net.deadline_after(timeout_ms)?
- _request_pq_deadline(method, host, port, path, hdrs, body, server_pk, max_body, sni, raw_order, dl, dl)?
+request_pq_timeout(method,host str,port uint,path,hdrs,body,server_pk str,
+ max_body uint,sni str,raw_order bool,timeout_ms int) Resp!TlsDialErr uses net io alloc:
+ dl=net.deadline_after(timeout_ms)?
+ _request_pq_deadline(method,host,port,path,hdrs,body,server_pk,max_body,sni,raw_order,dl,dl)?
 /// 1-line post-quantum `X25519MLKEM768` + `Ed25519` + `ChaCha20-Poly1305` HTTPS GET over TCP.
-get_pq(host str, port uint, path, server_pk str,
- sni str = "", max_body uint = 1048576) Resp!TlsDialErr uses net io alloc:
- request_pq("GET", host, port, path, "", "", server_pk, max_body, sni, false)?
+get_pq(host str,port uint,path,server_pk str,
+ sni str="",max_body uint=1048576) Resp!TlsDialErr uses net io alloc:
+ request_pq("GET",host,port,path,"","",server_pk,max_body,sni,false)?
 /// One-line post-quantum HTTPS GET with one total connect, handshake, and exchange deadline.
-get_pq_timeout(host str, port uint, path, server_pk str, timeout_ms int,
- sni str = "", max_body uint = 1048576) Resp!TlsDialErr uses net io alloc:
- request_pq_timeout("GET", host, port, path, "", "", server_pk, max_body, sni, false, timeout_ms)?
+get_pq_timeout(host str,port uint,path,server_pk str,timeout_ms int,
+ sni str="",max_body uint=1048576) Resp!TlsDialErr uses net io alloc:
+ request_pq_timeout("GET",host,port,path,"","",server_pk,max_body,sni,false,timeout_ms)?
 /// Reads one TLS HTTP request. Supply `rbuf` to preserve coalesced pipelined bytes.
-read_req_tls(ts *tls_net.TlsStream, max_body uint = 65536, rbuf ?*str.Buf = none) Req!TlsHttpErr uses io alloc net:
- raw, hs, h = http_frame.read_tls(ts, max_body, http_frame.REQUEST, net.deadline_after(DEFAULT_TLS_HEADER_TIMEOUT_MS)?, net.deadline_after(DEFAULT_TLS_REQUEST_TIMEOUT_MS)?, rbuf)?
- _request(raw, hs, h)
+read_req_tls(ts *tls_net.TlsStream,max_body uint=65536,rbuf ?*str.Buf=none) Req!TlsHttpErr uses io alloc net:
+ raw,hs,h=http_frame.read_tls(ts,max_body,http_frame.REQUEST,net.deadline_after(DEFAULT_TLS_HEADER_TIMEOUT_MS)?,
+ net.deadline_after(DEFAULT_TLS_REQUEST_TIMEOUT_MS)?,rbuf)?
+ _request(raw,hs,h)
 /// Reads one TLS HTTP request within its header and optional total deadlines, preserving pipelined bytes in `rbuf`.
-read_req_tls_timeout(ts *tls_net.TlsStream, max_body uint,
- header_timeout_ms int, total_timeout_ms ?int = none, rbuf ?*str.Buf = none) Req!TlsHttpErr uses io alloc net:
- hdr = net.deadline_after(header_timeout_ms)?; tot = if t = total_timeout_ms: net.deadline_after(t)? else: hdr
- raw, hs, h = http_frame.read_tls(ts, max_body, http_frame.REQUEST, hdr, tot, rbuf)?
- _request(raw, hs, h)
-_write_resp_ex_tls_deadline(ts *tls_net.TlsStream, status uint, extra_hdrs, body str,
- dl uint)!TlsWriteErr uses io alloc net:
- b = http_frame.resp_prefix(status, extra_hdrs, body, status_text(status))?
- ts.write_all_deadline(b.as_str(), dl)?; if body.len > _INLINE: ts.write_all_deadline(body, dl)?
+read_req_tls_timeout(ts *tls_net.TlsStream,max_body uint,
+ header_timeout_ms int,total_timeout_ms ?int=none,rbuf ?*str.Buf=none) Req!TlsHttpErr uses io alloc net:
+ hdr=net.deadline_after(header_timeout_ms)?;tot=if t=total_timeout_ms: net.deadline_after(t)? else: hdr
+ raw,hs,h=http_frame.read_tls(ts,max_body,http_frame.REQUEST,hdr,tot,rbuf)?
+ _request(raw,hs,h)
 /// Writes an HTTP/1.1 response over an encrypted `TlsStream`.
-write_resp_ex_tls(ts *tls_net.TlsStream, status uint, extra_hdrs, body str)!TlsWriteErr uses io alloc net:
- _write_resp_ex_tls_deadline(ts, status, extra_hdrs, body, net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
+write_resp_ex_tls(ts *tls_net.TlsStream,status uint,extra_hdrs,body str)!TlsWriteErr uses io alloc net:
+ write.tls(ts,status,extra_hdrs,body,net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
 /// Writes one TLS response within a total header-and-body deadline.
-write_resp_ex_tls_timeout(ts *tls_net.TlsStream, status uint, extra_hdrs, body str,
+write_resp_ex_tls_timeout(ts *tls_net.TlsStream,status uint,extra_hdrs,body str,
  timeout_ms int)!TlsWriteErr uses io alloc net:
- _write_resp_ex_tls_deadline(ts, status, extra_hdrs, body, net.deadline_after(timeout_ms)?)?
+ write.tls(ts,status,extra_hdrs,body,net.deadline_after(timeout_ms)?)?
 /// Writes an HTTP/1.1 response with `Content-Type` and `Content-Length` over an encrypted `TlsStream`.
-write_resp_tls(ts *tls_net.TlsStream, status uint, ct, body str)!TlsWriteErr uses io alloc net:
- hb = http_wire.ct_hdr(ct)?; write_resp_ex_tls(ts, status, hb.as_str(), body)?
+write_resp_tls(ts *tls_net.TlsStream,status uint,ct,body str)!TlsWriteErr uses io alloc net:
+ hb=http_wire.ct_hdr(ct)?;write_resp_ex_tls(ts,status,hb.as_str(),body)?
 /// Writes one typed TLS response within a total header-and-body deadline.
-write_resp_tls_timeout(ts *tls_net.TlsStream, status uint, ct, body str,
+write_resp_tls_timeout(ts *tls_net.TlsStream,status uint,ct,body str,
  timeout_ms int)!TlsWriteErr uses io alloc net:
- hb = http_wire.ct_hdr(ct)?; write_resp_ex_tls_timeout(ts, status, hb.as_str(), body, timeout_ms)?
+ hb=http_wire.ct_hdr(ct)?;write_resp_ex_tls_timeout(ts,status,hb.as_str(),body,timeout_ms)?
 /// Writes one non-empty RFC 9112 chunk over an encrypted `TlsStream`. Empty `data` is a no-op.
-write_chunk_tls(ts *tls_net.TlsStream, data str)!TlsWriteErr uses io alloc net:
- http_frame.write_chunk_tls_deadline(ts, data, net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
+write_chunk_tls(ts *tls_net.TlsStream,data str)!TlsWriteErr uses io alloc net:
+ http_frame.write_chunk_tls_deadline(ts,data,net.deadline_after(net.DEFAULT_IO_TIMEOUT_MS)?)?
 /// Writes one TLS chunk within a total framing-and-data deadline.
-write_chunk_tls_timeout(ts *tls_net.TlsStream, data str, timeout_ms int)!TlsWriteErr uses io alloc net:
- http_frame.write_chunk_tls_deadline(ts, data, net.deadline_after(timeout_ms)?)?
+write_chunk_tls_timeout(ts *tls_net.TlsStream,data str,timeout_ms int)!TlsWriteErr uses io alloc net:
+ http_frame.write_chunk_tls_deadline(ts,data,net.deadline_after(timeout_ms)?)?
 /// Writes the terminating zero-length RFC 9112 chunk (`0\r\n\r\n`) over an encrypted `TlsStream`.
-write_chunk_end_tls(ts *tls_net.TlsStream)!TlsWriteErr uses io alloc net: ts.write_all_timeout("0\r\n\r\n", net.DEFAULT_IO_TIMEOUT_MS)?
+write_chunk_end_tls(ts *tls_net.TlsStream)!TlsWriteErr uses io alloc net:
+ ts.write_all_timeout("0\r\n\r\n",net.DEFAULT_IO_TIMEOUT_MS)?
 /// Writes the terminating TLS chunk within `timeout_ms`.
-write_chunk_end_tls_timeout(ts *tls_net.TlsStream, timeout_ms int)!TlsWriteErr uses io alloc net: ts.write_all_timeout("0\r\n\r\n", timeout_ms)?
+write_chunk_end_tls_timeout(ts *tls_net.TlsStream,timeout_ms int)!TlsWriteErr uses io alloc net:
+ ts.write_all_timeout("0\r\n\r\n",timeout_ms)?
 
 test "get_url rejects invalid addresses or deadlines before I/O":
- for s in ["", "file:///tmp/data", "https://user@host/", "http://host/\r\n", "ftp://h/"]:
-  bad = false; _ = get_url(s) !badurl { bad = true; str.Buf{} } !_ { str.Buf{} }; assert(bad)
- for t in [0, 86401]:
-  bad = false; _ = get_url("https://example.invalid/", 1, t) !badurl { bad = true; str.Buf{} } !_ { str.Buf{} }
+ for s in ["","file:///tmp/data","https://user@host/","http://host/\r\n","ftp://h/"]:
+  bad=false;_=get_url(s) !badurl {bad=true;str.Buf{}} !_ {str.Buf{}};assert(bad)
+ for t in [0,86401]:
+  bad=false;_=get_url("https://example.invalid/",1,t) !badurl {bad=true;str.Buf{}} !_ {str.Buf{}}
   assert(bad)
