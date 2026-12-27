@@ -26,10 +26,12 @@ import time
 if __package__:
     from .cases import Case, build_cases
     from .safety_matrix import _NO_WL_CODES
+    from .scfg_cutover_evidence import local_sdk_footprint, runtime_manifest, sdk_digest, sdk_identity, static_manifest
     from .scfg_cutover_report import SCFG_CODES, GateError, check_report, function_coverage, global_coverage
 else:
     from cases import Case, build_cases
     from safety_matrix import _NO_WL_CODES
+    from scfg_cutover_evidence import local_sdk_footprint, runtime_manifest, sdk_digest, sdk_identity, static_manifest
     from scfg_cutover_report import SCFG_CODES, GateError, check_report, function_coverage, global_coverage
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -323,11 +325,18 @@ def main(argv=None):
             raise GateError("Stage 0 and Selfhost resolve to the same executable")
         hashes = {label: hashlib.sha256(path.read_bytes()).hexdigest() for label, path in binaries.items()}
         groups = set(args.group or GROUPS)
+        sdk = root / "std"
+        sdk_hash = sdk_digest(sdk)
         all_entries = entries(root, groups)
+        cases = [entry.case for entry in all_entries if entry.group == "matrix"]
+        manifest = runtime_manifest(cases)
         selected = [entry for entry in all_entries if entry.group in groups
                     and (not args.k or any(part in entry.case.name for part in args.k))]
         if not selected:
             raise GateError("selection contains zero cases")
+        clear_sdk = any(entry.case.clear_qq_std for entry in selected)
+        local_sdks = local_sdk_footprint(binaries, sdk, sdk_hash) if clear_sdk else {}
+        static_hash = static_manifest(root, cases, sdk_hash, local_sdks)
         inventory = None
         (root / "target").mkdir(exist_ok=True)
         # Probe once before scheduling thousands of unsupported-mode checks.
@@ -373,18 +382,28 @@ def main(argv=None):
         if any(hashlib.sha256(path.read_bytes()).hexdigest() != hashes[label]
                for label, path in binaries.items()):
             raise GateError("a compiler executable changed during the gate")
-        report = {"ok": failed == 0 and inventory_ok, "static_gate_passed": failed == 0 and complete,
+        if sdk_digest(sdk) != sdk_hash:
+            raise GateError("the SDK changed during the gate")
+        final_local_sdks = local_sdk_footprint(binaries, sdk, sdk_hash) if clear_sdk else {}
+        if static_manifest(root, cases, sdk_hash, final_local_sdks) != static_hash:
+            raise GateError("static source inputs changed during the gate")
+        compilers = {label: {"path": str(path), "sha256": hashes[label]}
+                     for label, path in binaries.items()}
+        report = {"version": 1, "ok": failed == 0 and inventory_ok,
+                  "static_gate_passed": failed == 0 and complete,
                   "cutover_ready": False, "complete": complete,
                   "runtime_verified": False, "fuzz_verified": False, "selected": len(selected),
                   "total": len(all_entries), "passed": len(results) - failed, "failed": failed,
-                  "root": str(root),
+                  "root": str(root), "runtime_manifest_sha256": manifest,
+                  "static_manifest_sha256": static_hash,
                   "groups": dict(Counter(entry.group for entry in selected)),
-                  "compilers": {label: {"path": str(path), "sha256": hashes[label]}
-                                for label, path in binaries.items()}, "results": results}
+                  "compilers": compilers, "results": results,
+                  "inputs": {"compilers": compilers, "sdk": sdk_identity(sdk, sdk_hash),
+                             "local_sdk_footprint": local_sdks}}
         if inventory is not None:
             report["selfhost_inventory"] = inventory
     except (GateError, OSError) as error:
-        report = {"ok": False, "static_gate_passed": False, "cutover_ready": False,
+        report = {"version": 1, "ok": False, "static_gate_passed": False, "cutover_ready": False,
                   "complete": False, "error": str(error),
                   "runtime_verified": False, "fuzz_verified": False}
     report["elapsed_s"] = round(time.monotonic() - started, 3)
