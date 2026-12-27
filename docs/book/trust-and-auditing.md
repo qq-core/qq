@@ -124,14 +124,19 @@ qq init ferry
 
 Replace `tickets/src/lib.qq` with Listing 2.6a. From `ferry`, run `qq add ../tickets`. Replace `src/main.qq` with two lines. Put `import tickets/lib` on the first line and `main(): assert(lib.letter("1A")=='A')` on the second.
 
-Run these commands from `ferry`.
+From `ferry`, check that the application can call `letter`.
 
 ```sh
 qq check src/main.qq
-qq pkg-audit
 ```
 
-You'll see `No package capabilities required.` Now replace `../tickets/src/lib.qq` with Listing 2.6c. The app sees the edit immediately because this is a local path dependency. Run `qq pkg-audit` again.
+The check passes. You can also ask which permissions the package needs. Try `qq help pkg-audit`. The `pkg-audit` command arrived after the v0.8.21 release. If you see `unknown command 'pkg-audit'`, skip the audit commands below. You can follow the whole exercise with `qq check` and `qq pkg-verify`.
+
+If you have `qq pkg-audit`, run it now. You'll see `No package capabilities required.`
+
+Now replace `../tickets/src/lib.qq` with Listing 2.6c. The app sees the edit immediately because this is a local path dependency. Run `qq check src/main.qq` again. This time `E105` points to `_second` on line 1 of `lib.qq`. The message says `dependency 'tickets' uses disallowed capability 'mem'`.
+
+Would granting `mem` be enough? Look at line 5. The wrapper uses `trust` there. Here's how `qq pkg-audit` shows both missing permissions at once.
 
 ```text
 tickets mem (missing grant)
@@ -143,7 +148,7 @@ tickets trust (missing grant)
 
 Why does `lib.letter` appear twice? Both entries point to line 5. The `trust` entry marks the promise we made in the wrapper. The `mem` entry marks the memory operations inside it. The public signature still accepts a `str` and returns a `?byte` without asking callers for `mem`. The application has to approve both capabilities for the package.
 
-`qq pkg-audit` reports the capabilities needed by reachable dependency code. It succeeds even when it lists missing grants. Use `qq pkg-audit --json` for the package, capability and `required_by` source locations. Now run `qq check src/main.qq`. This time you'll get `E105` for the missing permission.
+`qq pkg-audit` reports the capabilities needed by reachable dependency code. It succeeds even when it lists missing grants. Use `qq pkg-audit --json` for the package, capability and `required_by` source locations.
 
 Try `qq pkg-verify` before updating the lock. It reports `drift:tickets` because the source has changed since you pinned it.
 
@@ -154,21 +159,22 @@ Only the application can grant permission. To try the reviewed wrapper, add this
 tickets = ["trust", "mem"]
 ```
 
-Update the local pin and check the result.
+Try changing the list to `["mem"]`. Run `qq check src/main.qq`. You'll get `E105` again. This time it points to `letter` on line 5 and names the missing `trust` permission.
+
+Put `"trust"` back in the list. Update the local pin and check the result.
 
 ```sh
 qq add ../tickets
 qq pkg-verify
 qq check src/main.qq
-qq pkg-audit
 qq safety --json src/main.qq
 ```
 
-Both capabilities now say `granted`. The application still has zero `root_unsafe_blocks`. The dependency contributes one `trust` block.
+The check passes again. The application still has zero `root_unsafe_blocks`. The dependency contributes one `trust` block. If you run `qq pkg-audit`, both capabilities now say `granted`.
 
 Each dependency name needs its own grant, including indirect dependencies. Leave out a name to deny all four capabilities. The other two are `extern` for foreign declarations and `mmio` for memory-mapped I/O. Package commands such as `qq add` also check unused source files. Check the rest of the package too before granting access.
 
-For this printer you can remove both permissions. Restore Listing 2.6a, remove the `[allow-unsafe]` table and repeat the five commands above. Check the changes to `qq.toml` and `qq.lock` together.
+For this printer you can remove both permissions. Restore Listing 2.6a, remove the `[allow-unsafe]` table and repeat the four commands above. Check the changes to `qq.toml` and `qq.lock` together.
 
 ## Read an assumption
 
