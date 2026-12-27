@@ -267,21 +267,21 @@ def check(qq, stage0, wd):
         assert report(q, 0, "--fix", "--atomic")["fixed"] == 2
         assert path.read_bytes() == b'main() uses io { print_u(2); return }\n'
 
-    # Positional fields can start with a contextual name. A colon here is required.
+    # Positional fields in explicit records can start with a contextual name.
     path.write_text("""struct Pair: a,b uint
 with(n uint) uint: n+1
-basic(with,n uint) Pair: {with n}
-mixed(use,n uint) Pair: {use b=n}
-calls() Pair: {with(4),6}
+basic(with,n uint) Pair: .{with n}
+mixed(use,n uint) Pair: .{use b=n}
+calls() Pair: .{with(4),6}
 struct One: a uint
-single() One: {0}
-pick(ok bool) One: if ok: {with(4)} else: {with(2)}
-arm(n uint) One: match n { 0: {n}, _: {1} }
+single() One: .{0}
+pick(ok bool) One: if ok: .{with(4)} else: .{with(2)}
+arm(n uint) One: match n { 0: .{n}, _: .{1} }
 struct Duo: a uint, byte uint
-duo(n uint) Duo: { n byte=4 }
+duo(n uint) Duo: .{ n byte=4 }
 struct Trio: a byte[2], b,c byte
-trio(pad byte[2],byte byte[2]) Trio: {pad byte[0]; pad[0]}
-pick_trio<uint>(pad byte[2],byte byte[2]) uint: {pad byte[0]; pad[0]}
+trio(pad byte[2],byte byte[2]) Trio: .{pad byte[0]; pad[0]}
+pick_trio<uint>(pad byte[2],byte byte[2]) uint: .{pad byte[0]; pad[0]}
 check_trio() Trio: pick_trio<Trio>([1,2],[3,4])
 scope(with uint[2], p Pair) uint { with [p][0]; with[a] }
 FLAG=1
