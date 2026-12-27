@@ -1,27 +1,33 @@
-/// RFC 8878 sequence encoding with the predefined distributions.
+/// RFC 8878 sequence encoding with predefined or adaptive distributions.
 
 import std/bytes
 import std/str
 import std/vec
+import std/_zstd_block as block
 import std/_zstd_fse as fse
+import std/_zstd_fse_enc as model
 import std/_zstd_huff_enc as huff
+
+// Both tables return the preceding state, bit count and low bits at shifts 0, 8 and 12.
+struct _Group<T>: ll,of,ml T
+struct _Fixed: rows uint[53],log uint
 
 // Each predefined symbol occupies one to four rows. The top two bits of the next state
 // identify the predecessor. Store the state, bit width and low-bit mask in each quarter.
-_inverse(freq const []int,log uint,index []uint):
- rows u32[64]
- assert(fse.spread(freq,log,rows[..]))
+_Fixed.build(freq const []int,bits uint):
+ decode u32[64];log=bits
+ assert(fse.spread(freq,log,decode[..]))
  for state..(1<<log):
-  row=rows[state] as uint
+  row=decode[state] as uint
   sym=row&255;width=(row>>8)&15
   assert(width+2>=log)
   first=(row>>12)>>(log-2)
   v=state|(width<<6)|(((1<<width)-1)<<10)
-  for i..(1<<(width+2-log)): index[sym]|=v<<((first+i)*16)
+  for i..(1<<(width+2-log)): rows[sym]|=v<<((first+i)*16)
 
-_transition(rows,next,shift uint) uint:
- t=rows>>((next>>shift)*16)
- t&(1023|(next<<10))
+_Fixed.step(sym,next uint) uint:
+ t=rows[sym]>>((next>>(log-2))*16)
+ (t&63)|((t&(960|(next<<10)))<<2)
 
 // After the direct codes, four pairs are followed by groups that double every two codes.
 // From four times the direct range onward each new power of two starts a single code.
@@ -45,9 +51,7 @@ _Offsets.encode(distance,literals uint) uint:
 pkg struct Sequences:
  _seq vec.Vec<uint>
  _lit str.Buf
- _ll uint[36]
- _of uint[29]
- _ml uint[53]
+ _fixed _Group<_Fixed>
  _last,_work _Offsets
  _ready bool
 
@@ -58,7 +62,11 @@ pkg Sequences.clear() {_seq.clear();_lit.clear();_work=_last}
 pkg Sequences.add(literals str,length,distance uint) uses alloc:
  _lit.push(literals)
  offset=_work.encode(distance,literals.len)
- _seq.push(literals.len|(length<<18)|(offset<<36))
+ // Both lengths minus their minima fit in 17 bits. Cache the two codes in the top twelve.
+ n=literals.len
+ ll=if n<16: n else: _code(n,16,19)
+ ml=if length<35: length-3 else: _code(length-3,32,36)
+ _seq.push(n|((length-3)<<17)|(offset<<34)|(ll<<52)|(ml<<58))
 
 _count(dst *str.Buf,n uint) uses alloc:
  if n<128: dst.push_byte(n as byte)
@@ -68,32 +76,26 @@ _count(dst *str.Buf,n uint) uses alloc:
   dst.push_byte(255);bytes.push_u16_le(dst,n-0x7f00)
 
 // Write backwards from the final sequence. The decoder consumes offset, match then literal extras.
-Sequences._stream(dst *str.Buf) uses alloc:
- if !_ready:
-  _inverse(fse.LL[..],6,_ll[..])
-  _inverse(fse.OF[..],5,_of[..])
-  _inverse(fse.ML[..],6,_ml[..])
-  _ready=true
+_write_bits<T>(dst *str.Buf,seq const []uint,t *_Group<T>) uses alloc:
  bits huff.Bits
- l=0;o=0;m=0;i=_seq.len
+ l=0;o=0;m=0;i=seq.len
  while i>0:
   i--
-  token=_seq[i]
-  n=token&0x3ffff;length=(token>>18)&0x3ffff;offset=token>>36
-  ll=if n<16: n else: _code(n,16,19)
-  ml=if length<35: length-3 else: _code(length-3,32,36)
+  token=seq[i]
+  ll=(token>>52)&63;ml=token>>58;offset=(token>>34)&0x3ffff
   of=63-clz(offset)
-  lt=_transition(_ll[ll],l,4)
-  ot=_transition(_of[of],o,3)
-  mt=_transition(_ml[ml],m,4)
+  lt=t.ll.step(ll,l)
+  ot=t.of.step(of,o)
+  mt=t.ml.step(ml,m)
   value=0;used=0
-  if i+1<_seq.len:
-   ow=(ot>>6)&15;mw=(mt>>6)&15;lw=(lt>>6)&15
-   value=(ot>>10)|((mt>>10)<<ow)|((lt>>10)<<(ow+mw))
+  if i+1<seq.len:
+   ow=(ot>>8)&15;mw=(mt>>8)&15;lw=(lt>>8)&15
+   value=(ot>>12)|((mt>>12)<<ow)|((lt>>12)<<(ow+mw))
    used=ow+mw+lw
-  l=lt&63;o=ot&63;m=mt&63
+  l=lt&255;o=ot&255;m=mt&255
   // Most sequences fit one 32-bit write. Spill the preceding fields before a wider group.
   if ll>=16||ml>=32:
+   n=token&0x1ffff;length=((token>>17)&0x1ffff)+3
    a=fse.LL_BITS[ll] as uint;b=fse.ML_BITS[ml] as uint
    extra=(n-fse.LL_BASE[ll])|((length-fse.ML_BASE[ml])<<a)
    if used+a+b>32:
@@ -104,8 +106,34 @@ Sequences._stream(dst *str.Buf) uses alloc:
    bits.put(dst,value,used)
    value=0;used=0
   bits.put(dst,value|((offset-(1<<of))<<used),used+of)
- bits.put(dst,m|(o<<6)|(l<<11),17)
+ bits.put(dst,m|(o<<t.ml.log)|(l<<(t.ml.log+t.of.log)),t.ml.log+t.of.log+t.ll.log)
  bits.end(dst)
+
+_large(dst *str.Buf,seq const []uint) uses alloc:
+ t _Group<model.Table>
+ llc uint[36];mlc uint[53];ofc uint[18]
+ for i..seq.len:
+  token=seq[i]
+  llc[(token>>52)&63]++;mlc[token>>58]++;ofc[63-clz((token>>34)&0x3ffff)]++
+ pos=dst.len;dst.push_byte(0)
+ a=t.ll.build(dst,llc[..],seq.len)
+ b=t.of.build(dst,ofc[..],seq.len)
+ c=t.ml.build(dst,mlc[..],seq.len)
+ dst[pos]=((a<<6)|(b<<4)|(c<<2)) as byte
+ _write_bits(dst,seq,&t)
+
+Sequences._stream(dst *str.Buf) uses alloc:
+ // Amortize three 256-state tables over a long sequence stream.
+ if _seq.len>=768:
+  _large(dst,_seq[..])
+  return
+ dst.push_byte(0)
+ if !_ready:
+  _fixed.ll.build(fse.LL[..],6)
+  _fixed.of.build(fse.OF[..],5)
+  _fixed.ml.build(fse.ML[..],6)
+  _ready=true
+ _write_bits(dst,_seq[..],&_fixed)
 
 pkg Sequences.write(dst *str.Buf,tail str,size uint) bool uses alloc:
  base=dst.len
@@ -118,7 +146,6 @@ pkg Sequences.write(dst *str.Buf,tail str,size uint) bool uses alloc:
   dst.push(tail)
  _count(dst,_seq.len)
  if _seq.len==0: return dst.len-base<size
- dst.push_byte(0)
  _stream(dst)
  if dst.len-base>=size: return false
  // Raw fallback leaves the previous block's offsets untouched.
@@ -132,3 +159,48 @@ test "Zstandard length codes agree with every RFC interval at both edges":
  for code in 32..53:
   base=fse.ML_BASE[code]-3
   assert(_code(base,32,36)==code&&_code(base+(1<<fse.ML_BITS[code])-1,32,36)==code)
+
+test "Zstandard switches sequence tables at block boundaries and preserves recent distances":
+ use rows=block.Tables{}
+ use seq=Sequences{}
+ use src=str.buf_new()
+ use dst=str.buf_new()
+ use expected=str.buf_new()
+ rows.reset()
+ for n in [127,1024,1025,128]:
+  seq.clear();src.clear()
+  literal=if n==1025: "y" else: "x"
+  start=dst.len
+  for i..n:
+   length=if n==1025: 4+i%7 else: 4
+   // These matches reach into a run of the other byte in the preceding block.
+   far=(n==1025&&i<256&&(i&15)==0)||(n==128&&i==0)
+   seq.add(literal,length,if far: 4096 else: 1)
+   expected.push(literal)
+   for _..length: expected.push_byte(literal[0]^(far as byte))
+  size=expected.len-start
+  assert(seq.write(&src,"",size))
+  // Two bytes for the literal count and one repeated byte, then the sequence count and mode.
+  mode=if n==1024: 0x54 elif n==1025: 0x68 else: 0
+  assert(src[if n<128: 4 else: 5] as uint==mode)
+  rows.decode(src.as_str(),&dst,131072,start,size)?
+  assert(dst==expected.as_str())
+
+test "Zstandard preserves sequence order across both extra-bit spills":
+ use rows=block.Tables{}
+ use seq=Sequences{}
+ use src=str.buf_new()
+ use dst=str.repeat("y",131072)
+ dst[49153]=122
+ use lead=str.repeat("x",49153)
+ rows.reset()
+ seq.clear()
+ // The first sequence needs 24 transition bits, 31 length bits and 17 offset bits.
+ seq.add(lead.as_str(),73732,131072)
+ for _..767: seq.add("x",4,1)
+ assert(seq.write(&src,"",126720))
+ rows.decode(src.as_str(),&dst,131072,131072,126720)?
+ lead.push(dst.as_str()[49153..122885])
+ use tail=str.repeat("x",3835)
+ lead.push(tail.as_str())
+ assert(dst.as_str()[131072..]==lead.as_str())

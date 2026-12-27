@@ -12,6 +12,12 @@ test "Zstandard chooses raw, run and sequence blocks and includes the checksum":
  use run=str.repeat("R",255)
  use compressed=zstd.compress(run)
  assert((compressed[6]&7)==3&&compressed.len==14)
+ // Keep shifted keys distinct and allow four-byte matches even when the fifth byte differs.
+ for src in ["room803room803","abcdefghabcdefgh","abcdXabcdYabcdZabcdW"]:
+  use short=zstd.compress(src)
+  assert((short[6]&7)==5)
+  use plain=zstd.decompress(short,src.len)?
+  assert(plain==src)
  use word=str.repeat("ready now ",120)
  use matches=zstd.compress(word)
  assert((matches[7]&7)==5&&matches.len<48)
@@ -79,14 +85,15 @@ test "Zstandard rolls the history between full blocks with and without a known f
  assert(out==text.as_str())
 
 test "a raw fallback and a frame boundary leave repeat offsets in sync":
- // The first match at distance eight loses to a raw block. Only the next match installs that distance.
+ // A seven-byte match ties the raw block size. Only the next block should install distance eight.
  use e=zstd.encoder()
- use d=zstd.decoder(76)
+ use d=zstd.decoder(103)
  use wire=str.buf_new()
  use out=str.buf_new()
- for s in ["abcdABCDabcd","?BCDabcd?BCDabcd?BCDabcd?BCDabcd","!BCDabcd!BCDabcd!BCDabcd!BCDabcd"]:
+ first="0123456789ABCDEFGHIJKLMNpayloadQpayload"
+ for s in [first,"?payload?payload?payload?payload","!payload!payload!payload!payload"]:
   e.write(s,&wire);e.flush(&wire)
-  if s.len==12: assert((wire[6]&7)==0)
+  if s.len==first.len: assert((wire[6]&7)==0)
   else: assert((wire[0]&7)==4)
   d.write(wire,&out)?
   assert(out==s)

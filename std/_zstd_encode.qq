@@ -38,8 +38,6 @@ _common(s str,p,q uint) uint:
  while i<n&&s[p+i]==s[q+i]: i++
  i
 
-_hash(key,mask uint) uint: ((key*0x9e3779b1)>>16)&mask
-
 struct _Match:
  head vec.Vec<u32>
  codes seq.Sequences
@@ -50,12 +48,21 @@ _Match.close() uses alloc {base=0;indexed=0;head.close();codes.close()}
 _Match.slide(n uint):
  indexed=if indexed>n: indexed-n else: 0
  base+=n
- if base<0x80000000: return
- // Before the 32-bit positions wrap, discard old links and translate the surviving ones.
+ if base<1<<23: return
+ // Rebase the low 24 bits before they wrap. Keep the tag on each surviving position.
  for i..head.len:
   pos=head[i] as uint
-  head[i]=if pos>base: (pos-base) as u32 else: 0
+  head[i]=if (pos&0xffffff)>base: (pos-base) as u32 else: 0
  base=0
+
+// Five input bytes select the bucket. The low tag depends only on the first four,
+// so a different fifth byte cannot hide a four-byte match in the same bucket.
+_key(s str,p uint) uint: bytes.read_u32_le(s,p)|((s[p+4] as uint)<<32)
+_hash(key uint) uint: (key*0x9e3779b9)>>16
+
+_record(entries []u32,key,mask,at uint):
+ h=_hash(key)
+ entries[(h>>8)&mask]=(at|((h&255)<<24)) as u32
 
 _Match._parse(s str,start uint,dst *str.Buf) bool uses alloc:
  codes.clear()
@@ -64,35 +71,44 @@ _Match._parse(s str,start uint,dst *str.Buf) bool uses alloc:
  if head.len<slots:
   head.reset_zeros(slots)
   indexed=0
- mask=head.len-1
+ mask=head.len-1;first=base+1
  // Index dictionary bytes, skipped runs and the keys straddling a block boundary.
  if start>_WINDOW: indexed max=start-_WINDOW
  while indexed<start:
-  head[_hash(bytes.read_u32_le(s,indexed),mask)]=(base+indexed+1) as u32
+  _record(head[..],_key(s,indexed),mask,first+indexed)
   indexed++
- indexed=s.len-3
- p=start;anchor=start;endkey=s.len-4
- key=bytes.read_u32_le(s,p)
+ indexed=s.len-4
+ p=start;anchor=start;endkey=s.len-5
+ key=_key(s,p)
  while true:
-  h=_hash(key,mask)
-  v=head[h] as uint
-  head[h]=(base+p+1) as u32
-  if v<=base||base+p+1-v>_WINDOW||bytes.read_u32_le(s,v-1-base)!=key:
+  hash=_hash(key);h=(hash>>8)&mask
+  tag=(hash&255)<<24;at=first+p
+  dist=at-((head[h] as uint)^tag)
+  head[h]=(at|tag) as u32
+  // A tag mismatch wraps the unsigned distance beyond the window.
+  if dist>p||dist>_WINDOW||bytes.read_u32_le(s,p-dist)!=(key&0xffffffff):
+   if p-anchor>=64:
+    // Probe less often on long literal runs. Vary the stride so shifted copies can meet.
+    p+=3+(h&7)
+    if p>endkey: break
+    key=_key(s,p)
+    continue
    if p==endkey: break
-   key=(key>>8)|((s[p+4] as uint)<<24)
+   key=(key>>8)|((s[p+5] as uint)<<32)
    p++;continue
-  q=v-1-base
+  q=p-dist
   length=4+_common(s,p+4,q+4)
+  while p>anchor&&q>0&&s[p-1]==s[q-1]:
+   p--;q--;length++
   codes.add(s[anchor..p],length,p-q)
-  end=p+length
-  // Save the end of long matches. Short matches also get the first interior key.
-  if length>8: p=end-4
-  while p+1<end&&p+5<=s.len:
-   p++
-   head[_hash(bytes.read_u32_le(s,p),mask)]=(base+p+1) as u32
-  p=end;anchor=p
+  p+=length;anchor=p
   if p>endkey: break
-  key=bytes.read_u32_le(s,p)
+  // The last three matched bytes and five bytes of lookahead contain four overlapping keys.
+  keys=scan.u64_at(s,p-3)
+  _record(head[..],keys,mask,first+p-3)
+  _record(head[..],keys>>8,mask,first+p-2)
+  _record(head[..],keys>>16,mask,first+p-1)
+  key=keys>>24
  codes.write(dst,s[anchor..],s.len-start)
 
 _Match.emit(s str,start uint,dst *str.Buf,last bool) uses alloc:
@@ -197,3 +213,13 @@ pkg compress(data const []byte) str.Buf uses alloc:
    first=pos-_WINDOW
  bytes.push_u32_le(&out,sum.digest())
  out
+
+test "Zstandard preserves a live match across a table rebase":
+ use m=_Match{}
+ use wire=str.buf_new()
+ m.base=(1<<23)-1
+ m.emit("!abcdefgh",0,&wire,false)
+ m.slide(1)
+ wire.clear()
+ m.emit("abcdefghabcdefgh",8,&wire,true)
+ assert(wire.len==9&&wire[0]==0x35)

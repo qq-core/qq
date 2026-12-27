@@ -1,0 +1,120 @@
+/// Inverse finite state entropy tables for Zstandard sequences.
+
+import std/str
+import std/_zstd_fse as fse
+import std/_zstd_huff_enc as huff
+
+pkg struct Table:
+ _row byte[256]
+ _tag uint[53]
+ log uint
+
+// Positive frequencies occupy consecutive ordinals before the log-8 permutation.
+// Invert the spread by visiting states in ascending order within each symbol.
+Table._inverse(freq const []uint):
+ offsets uint[53];symbol byte[256]
+ pos=offsets[..freq.len]
+ // RFC 8878 distributes 256 rows with stride 128 + 32 + 3.
+ prefix=0;state=0;log=8
+ for i..freq.len:
+  if freq[i]==0: continue
+  f=freq[i]
+  pos[i]=prefix
+  // Below (f << w) - 256, the transition needs w-1 bits. Pack that cutoff with the row offset.
+  w=8-(63-clz(f))
+  _tag[i]=((512*w+256-(f<<w))<<9)|(256+prefix-f)
+  prefix+=f
+  for _..f:
+   symbol[state]=i as byte
+   state=(state+163)&255
+ for i..256:
+  s=symbol[i] as uint
+  _row[pos[s]]=i as byte
+  pos[s]++
+
+pkg Table.step(sym,next uint) uint:
+ t=_tag[sym]
+ n=((t>>9)+next)>>9
+ i=(t&511)+((next+256)>>n)-256
+ (_row[i] as uint)|(n<<8)|((next&((1<<n)-1))<<12)
+
+// Emit the normalized distribution, including a two-bit run after each zero.
+_header(dst *str.Buf,freq const []uint) uses alloc:
+ bits huff.Bits
+ bits.put(dst,3,4)
+ left=256;i=0
+ while left!=0:
+  f=freq[i];i++
+  width=63-clz(left+1);cut=(2<<width)-left-2
+  v=f+1
+  if v>=1<<width: v+=cut
+  bits.put(dst,v,width+((v>=cut) as uint))
+  left-=f
+  if f==0:
+   // A positive remaining count guarantees another nonzero symbol.
+   skip=0
+   while freq[i]==0 {skip++;i++}
+   while skip>=3 {bits.put(dst,3,2);skip-=3}
+   bits.put(dst,skip,2)
+ value=bits.acc
+ for _..((bits.used+7)>>3):
+  dst.push_byte(value as byte);value>>=8
+
+// At most 53 symbols share 256 rows. Give each rare symbol one row.
+// Every remaining symbol is frequent enough to receive at least one of the rows left.
+_normalize(hist const []uint,total uint,freq []uint) ?uint:
+ rows=256;weight=total
+ for i..hist.len:
+  n=hist[i]
+  if n==0: continue
+  if n==total: return i
+  if n*(257-hist.len)<total:
+   freq[i]=1;rows--;weight-=n
+ // Round cumulative counts so the last boundary is exact and ties stay balanced.
+ sum=weight>>1;prev=0
+ for i..hist.len:
+  if hist[i]==0||freq[i]!=0: continue
+  sum+=hist[i]*rows
+  end=sum/weight
+  freq[i]=end-prev;prev=end
+ none
+
+pkg Table.build(dst *str.Buf,hist const []uint,total uint) uint uses alloc:
+ counts uint[53]
+ freq=counts[..hist.len]
+ if sym=_normalize(hist,total,freq):
+  dst.push_byte(sym as byte)
+  log=0;_tag[sym]=0;_row[0]=0
+  return 1
+ _header(dst,freq)
+ _inverse(freq)
+ 2
+
+test "Zstandard inverts sparse counts across a long gap and a one-symbol table":
+ use src=str.buf_new()
+ use decoder=fse.Table{}
+ encoder Table
+ hist uint[53]
+ for n in [1,0,1535,768]:
+  hist[0]=1536-n;hist[52]=n
+  src.clear()
+  mode=encoder.build(&src,hist[..],1536)
+  assert(decoder.mode(src.as_str(),mode,fse.ML[..])?==src.len)
+  assert(encoder.log==decoder.log)
+  for sym in [0,52]:
+   if hist[sym]==0: continue
+   for next..(1<<encoder.log):
+    t=encoder.step(sym,next)
+    row=decoder.rows[t&255] as uint
+    assert((row&255)==sym&&((row>>8)&15)==((t>>8)&15))
+    assert(next==(row>>12)+(t>>12))
+
+test "Zstandard balances equal counts when every frequency rounds up":
+ hist uint[53];freq uint[53]
+ for i in 1..35: hist[i]=128
+ assert(_normalize(hist[..],34*128,freq[..])==none)
+ n=0
+ for i in 1..35:
+  assert(freq[i]==7||freq[i]==8)
+  n+=freq[i]
+ assert(n==256)
