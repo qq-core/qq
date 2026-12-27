@@ -73,6 +73,17 @@ def diagnostic_signature(row: dict) -> list[tuple]:
     return [(e["code"], e["line"], e["col"], e["msg"]) for e in row.get("errors", [])]
 
 
+def reserved_pub(exe: Path, source: Path) -> None:
+    source.write_text("main():\n  pub = 1\n  _ = pub\n", encoding="utf-8")
+    rc, row = run(exe, source)
+    message = "'pub' is reserved. Use a different name"
+    assert rc == 1 and not row["ok"], (exe, row)
+    assert diagnostic_signature(row) == [("E010", 2, 3, message), ("E010", 3, 7, message)], (exe, row)
+    source.write_text("pub answer() uint: 7\nmain() uint:\n public_key = answer()\n public_key\n", encoding="utf-8")
+    rc, row = run(exe, source)
+    assert rc == 0 and row["ok"], (exe, row)
+
+
 INLINE_SEPARATOR = """choose(x uint) uint:
  n=0
  if x==1: n=1; n+=2
@@ -250,6 +261,8 @@ def main() -> None:
             assert rc != 0 and diag and diag[0][0] == "E118", (exe, row)
             paired.append(diag)
         assert paired[0] == paired[1], paired
+        for exe in compilers:
+            reserved_pub(exe, root / "local_keyword.qq")
     print("PASS parser recovery and qualified error-alias diagnostics")
 
 

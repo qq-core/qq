@@ -465,12 +465,12 @@ _push_nested_handler(p *Parser,sb *str.Buf) uses alloc:
    return
 
 unexpected_expr(p *Parser) uses alloc mem io:
- in_br = p.brace_depth > 0
  k = if p.pending_eq: TK_EQ else: p.cur().kind
  skip_ind = false; skip_col = false; msg = ""
- if k == TK_COLON && in_br:
+ if k == TK_PUB: msg = "'pub' is reserved. Use a different name"
+ elif k == TK_COLON && p.brace_depth > 0:
   msg = "expected expression, found ':' (indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn)"
- elif (k == TK_ELSE || k == TK_ELIF) && in_br:
+ elif (k == TK_ELSE || k == TK_ELIF) && p.brace_depth > 0:
   msg = if k == TK_ELSE:
    "expected expression, found 'else' (use 'if c { ... } else { ... }' inside '{ ... }' or move into a helper fn)"
   else:
@@ -480,7 +480,7 @@ unexpected_expr(p *Parser) uses alloc mem io:
   msg = "expected expression, found newline (wrap multi-line expressions in '( ... )')"
   skip_ind = true
  elif k == TK_INDENT:
-  msg=if !in_br&&p.peek_kind(1)==TK_ELIF: "unexpected indentation before 'elif'. Align it with the line that starts the 'if'"
+  msg=if p.brace_depth==0&&p.peek_kind(1)==TK_ELIF: "unexpected indentation before 'elif'. Align it with the line that starts the 'if'"
   else: "expected expression, found unexpected indentation (wrap multi-line expressions in '( ... )')"
   skip_ind = true
  else:

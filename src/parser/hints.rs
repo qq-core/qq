@@ -457,8 +457,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn unexpected_expr(&mut self, start: Span) {
-        let sp = self.cur().span;
-        let desc = self.tok_desc();
+        let (sp, desc) = (self.cur().span, self.tok_desc());
         let in_br = self.brace_depth > 0;
         let (msg, skip_ind, skip_col) = if self.pending_eq() {
             (format!("expected expression, found {desc}"), false, false)
@@ -466,6 +465,7 @@ impl Parser<'_> {
             (format!("expected expression, found {desc} (use '!{tags}: {{ ... }}' for a nested handler)"), false, false)
         } else {
             match self.cur().kind {
+                TokKind::Pub => ("'pub' is reserved. Use a different name".into(), false, false),
                 TokKind::Colon if in_br => (
                     "expected expression, found ':' (indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn)".into(),
                     false, false,
