@@ -326,8 +326,8 @@ def main() -> int:
     ap.add_argument("--decode-archive", type=pathlib.Path,
                     help="with --decode, reuse a gzip file that expands to the original input")
     ap.add_argument("--zlib-ng-native-bin", type=pathlib.Path,
-                    help="with --decode, replace Python codecs with a native zlib-ng decoder accepting "
-                         "-d INPUT OUTPUT MAX_BYTES and --version")
+                    help="replace Python codecs with native zlib-ng. Accepts INPUT OUTPUT LEVEL for compression, "
+                         "-d INPUT OUTPUT MAX_BYTES for extraction and --version")
     ap.add_argument("--zlib-ng", action="store_true", help="also measure the Python zlib-ng binding")
     ap.add_argument("--zlib-ng-cli", type=pathlib.Path,
                     help="replace Python codecs with a zlib-ng encoder script for compression. "
@@ -338,15 +338,15 @@ def main() -> int:
     if args.decode and (args.zlib_ng_cli or any(getattr(args, key.replace("-", "_") + "_bin")
                                                for key in references if key != decode_reference)):
         ap.error("external encoder commands only support compression")
-    if not args.decode and (args.decode_archive or args.zlib_ng_native_bin):
-        ap.error("--decode-archive and --zlib-ng-native-bin require --decode")
+    if not args.decode and args.decode_archive:
+        ap.error("--decode-archive requires --decode")
     if args.decode_archive and not args.decode_archive.is_file():
         ap.error("--decode-archive must be a file")
     native = args.zlib_ng_native_bin.resolve() if args.zlib_ng_native_bin else None
     if native:
         if not native.is_file() or not os.access(native, os.X_OK):
             ap.error("--zlib-ng-native-bin must be an executable file")
-        if args.zlib_ng or args.cramjam:
+        if args.zlib_ng or args.cramjam or args.zlib_ng_cli:
             ap.error("--zlib-ng-native-bin excludes the Python codec flags")
     python_cli = args.zlib_ng_cli.resolve() if args.zlib_ng_cli else None
     if python_cli:
@@ -375,7 +375,7 @@ def main() -> int:
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
         harness = {"app": APP, "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py"}
         if native:
-            harness["included-adapter-source"] = APP.with_name("zlib_ng_decode.c")
+            harness["included-adapter-source"] = APP.with_name("zlib_ng.c")
         if python_cli:
             harness["zlib-ng-cli"] = python_cli
         pinned = {name: digest(path) for name, path in harness.items()}
@@ -417,7 +417,8 @@ def main() -> int:
             version = subprocess.check_output([native, "--version"], env=child_env, text=True, timeout=30).strip()
             print(f"zlib-ng-native version={version} executable={native}")
             output = temp / "zlib-ng-native.out"
-            jobs["zlib-ng-native"] = ([native, "-d", source, output, str(expected_size)], output, False)
+            command = ["-d", source, output, str(expected_size)] if args.decode else [source, output, level]
+            jobs["zlib-ng-native"] = ([native, *command], output, False)
         elif not python_cli:
             python_jobs(args, source, temp, jobs, modules, child_env)
         for flag, label in references.items():
@@ -441,10 +442,10 @@ def main() -> int:
         print("Timing includes startup and output open through close, without fsync.")
         atomic_stdout = native is not None or python_cli is not None
         if atomic_stdout:
-            print("Timing includes output rename. The runner stages and publishes GNU gzip stdout.")
+            print("The runner stages GNU gzip stdout and includes its rename in the time.")
         else:
             print("qq publishes atomically, gzip writes to redirected stdout and Python bindings write files directly.")
-        if native:
+        if native and args.decode:
             print("The native zlib-ng decoder receives the same decoded byte limit as qq.")
         if args.decode:
             print("qq streams into a temporary file and publishes it after verifying all members.")

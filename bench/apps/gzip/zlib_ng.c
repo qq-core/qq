@@ -1,4 +1,4 @@
-/* Gzip extraction benchmark adapter for zlib-ng built with ZLIB_COMPAT disabled. */
+/* Gzip benchmark adapter for zlib-ng built with ZLIB_COMPAT disabled. */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <inttypes.h>
@@ -9,6 +9,42 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib-ng.h>
+
+static bool encode(FILE *input, FILE *output, int level) {
+    uint8_t plain[65536], compressed[65536];
+    zng_stream stream = {0};
+    if (zng_deflateInit2(&stream, level, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+        return false;
+
+    bool complete = false;
+    for (;;) {
+        const size_t bytes = fread(plain, 1, sizeof(plain), input);
+        if (ferror(input))
+            break;
+        const int flush = feof(input) ? Z_FINISH : Z_NO_FLUSH;
+        stream.next_in = plain;
+        stream.avail_in = (uint32_t)bytes;
+        do {
+            stream.next_out = compressed;
+            stream.avail_out = sizeof(compressed);
+            const int status = zng_deflate(&stream, flush);
+            // A drained Z_NO_FLUSH call can ask for more input without emitting bytes.
+            if (status == Z_BUF_ERROR && flush == Z_NO_FLUSH && stream.avail_in == 0)
+                break;
+            if (status != Z_OK && status != Z_STREAM_END)
+                goto done;
+            const size_t written = sizeof(compressed) - stream.avail_out;
+            if (fwrite(compressed, 1, written, output) != written)
+                goto done;
+            if (status == Z_STREAM_END) {
+                complete = true;
+                goto done;
+            }
+        } while (stream.avail_in != 0 || stream.avail_out == 0 || flush == Z_FINISH);
+    }
+done:
+    return zng_deflateEnd(&stream) == Z_OK && complete;
+}
 
 static bool decode(FILE *input, FILE *output, uint64_t remaining) {
     uint8_t compressed[65536], plain[65536];
@@ -57,7 +93,7 @@ static bool decode(FILE *input, FILE *output, uint64_t remaining) {
     return zng_inflateEnd(&stream) == Z_OK && complete;
 }
 
-static bool parse_limit(const char *argument, uint64_t *limit) {
+static bool parse_number(const char *argument, uint64_t *number) {
     if (*argument < '0' || *argument > '9')
         return false;
     char *end;
@@ -65,7 +101,7 @@ static bool parse_limit(const char *argument, uint64_t *limit) {
     const uintmax_t value = strtoumax(argument, &end, 10);
     if (errno || *end || value > UINT64_MAX)
         return false;
-    *limit = (uint64_t)value;
+    *number = (uint64_t)value;
     return true;
 }
 
@@ -88,41 +124,43 @@ int main(int argc, char **argv) {
         puts(zlibng_version());
         return 0;
     }
-    uint64_t limit;
-    if (argc != 5 || strcmp(argv[1], "-d") != 0 || !parse_limit(argv[4], &limit)) {
-        fputs("usage: zlib-ng-decode -d INPUT OUTPUT MAX_BYTES\n", stderr);
+    const bool decompress = argc > 1 && strcmp(argv[1], "-d") == 0;
+    const int first = decompress ? 2 : 1;
+    uint64_t option;
+    if (argc != first + 3 || !parse_number(argv[first + 2], &option) || (!decompress && (option < 1 || option > 9))) {
+        fputs("usage: zlib-ng INPUT OUTPUT LEVEL or zlib-ng -d INPUT OUTPUT MAX_BYTES\n", stderr);
         return 2;
     }
-    FILE *input = fopen(argv[2], "rb");
+    FILE *input = fopen(argv[first], "rb");
     if (!input) {
-        perror("zlib-ng-decode input");
+        perror("zlib-ng input");
         return 1;
     }
-    const char *target = argv[3];
+    const char *target = argv[first + 1];
     struct stat input_stat, output_stat;
     if (fstat(fileno(input), &input_stat) != 0 ||
         (stat(target, &output_stat) == 0 && input_stat.st_dev == output_stat.st_dev &&
          input_stat.st_ino == output_stat.st_ino)) {
-        fputs("zlib-ng-decode: cannot stat input or output aliases input\n", stderr);
+        fputs("zlib-ng: cannot stat input or output aliases input\n", stderr);
         fclose(input);
         return 1;
     }
     const size_t stage_size = strlen(target) + sizeof(".XXXXXX");
     char *stage = malloc(stage_size);
     if (!stage) {
-        perror("zlib-ng-decode staging path");
+        perror("zlib-ng staging path");
         fclose(input);
         return 1;
     }
     snprintf(stage, stage_size, "%s.XXXXXX", target);
     FILE *output = open_stage(stage);
     if (!output) {
-        perror("zlib-ng-decode staging file");
+        perror("zlib-ng staging file");
         fclose(input);
         free(stage);
         return 1;
     }
-    bool complete = decode(input, output, limit);
+    bool complete = decompress ? decode(input, output, option) : encode(input, output, (int)option);
     if (fclose(output) != 0)
         complete = false;
     if (fclose(input) != 0)
@@ -131,7 +169,8 @@ int main(int argc, char **argv) {
         complete = false;
     if (!complete) {
         unlink(stage);
-        fputs("zlib-ng-decode: decode or publication failed\n", stderr);
+        fputs(decompress ? "zlib-ng: decode or publication failed\n"
+                         : "zlib-ng: encode or publication failed\n", stderr);
     }
     free(stage);
     return complete ? 0 : 1;
