@@ -123,7 +123,8 @@ def check_import_targets(qq, cwd):
         assert "amount.local()" in hints and "prices.local()" not in hints, hints
 
         # A cached caller must re-resolve both the imported bound and the call under .len.
-        entry.write_text("import shape.*\nread(a byte[Header.size]) uint: a.len\nmain():\n n=read(make())\n assert(n==make().len)\n")
+        entry.write_text("import shape.*\nread(a byte[Header.size]) uint: a.len\n"
+                         "main():\n n=read(make())\n assert(n==make().len)\n")
         for ty in ("word", "half", "word"):
             (cwd / "shape.qq").write_text(f"struct Header: n {ty}\nmake() byte[4] {{ data byte[4]; data }}\n")
             assert same(query, "c")["ok"] == (ty == "word")
@@ -136,7 +137,8 @@ def check_import_targets(qq, cwd):
         bounds = "head(a byte[Header.size],b byte[LABEL.len],c byte[LENGTH]) uint: a.len+b.len+c.len\n"
         shadow = 'struct Header: n byte\nconst LABEL="ok"\nconst LENGTH=2\n'
         for local in ("", shadow, "const Header=1\nstruct LABEL: n word\nstruct LENGTH: n byte\n"):
-            entry.write_text("import shape.*\n" + local + bounds + "read<Header>() uint { a byte[Header.align]; a.len }\n")
+            entry.write_text("import shape.*\n" + local + bounds +
+                             "read<Header>() uint { a byte[Header.align]; a.len }\n")
             assert same(query, "c")["ok"]
             for name in ("Header", "LABEL", "LENGTH"):
                 assert same(query, f"refs shape.{name} --count")["out"] == int(local != shadow)
@@ -445,7 +447,8 @@ render() uses alloc:
         load = "peek() uint: east.read()\n"
         revisions = {}
         # Renaming alone changes dependencies without changing any table lengths.
-        for extra in ("", shadow, shadow.replace("Vec", "Box"), shadow, "", load, load.replace("east.read", "west.give"), load, ""):
+        for extra in ("", shadow, shadow.replace("Vec", "Box"), shadow, "", load,
+                      load.replace("east.read", "west.give"), load, ""):
             entry.write_text("import west\nget(v const *Vec<uint>) uint: v.len\n" + extra)
             expected = revisions.setdefault(extra, {})
             assert same(query, "c", expected=expected)["ok"]
@@ -511,7 +514,8 @@ def check_ref_order(qq, cwd):
     # Receiver hints must follow local scope in fresh and cached queries.
     entry = cwd / "scope.qq"
     (cwd / "library.qq").write_text("read() uint: 9\n")
-    (cwd / "factory.qq").write_text("struct A: n uint\nA.read() uint: n\nA.close(): _=0\nnew() A: A{3}\npool_new() A: A{4}\n")
+    (cwd / "factory.qq").write_text("struct A: n uint\nA.read() uint: n\nA.close(): _=0\n"
+                                    "new() A: A{3}\npool_new() A: A{4}\n")
     (cwd / "choice.qq").write_text("pick<X>(n X) X: n\n")
     types = "struct A: n uint\nA.read() uint: n\nstruct B: n uint\nB.read() uint: n\n"
     with session(qq, cwd, entry.name) as query:
@@ -528,7 +532,8 @@ def check_ref_order(qq, cwd):
         check_refs("import limits as cfg\nvalue(cfg uint,n uint=cfg.LIMIT) uint: n+cfg\n"
                    "run() uint: value(1)+value(2)\n", {"limits.LIMIT": [2]})
         check_refs("import limits.*\nstruct T: LIMIT uint\nT.read(n uint=LIMIT) uint: n\n"
-                   "width<Header>(n uint=Header.size) uint: n\n", {"limits.LIMIT": [3], "T.LIMIT": [], "limits.Header": []})
+                   "width<Header>(n uint=Header.size) uint: n\n",
+                   {"limits.LIMIT": [3], "T.LIMIT": [], "limits.Header": []})
         check_refs("import limits: LIMIT\nconst LIMIT=9\nread(n uint=LIMIT) uint: n\n",
                    {"limits.LIMIT": [1], "scope.LIMIT": [3]})
 
@@ -564,12 +569,15 @@ T.forward() uint: pick(3)
         check_refs("import library as r\nstruct A: n uint\nA.read() uint: n\nstruct T: r A\n"
                    "invoke(cb Fn() uint) uint: cb()\nT.outer() uint:\n first=r.read()\n first+invoke(|| r.read())\n"
                    "T.capture(r A) uint: invoke(|| r.read())\npick() uint: 2\nT.pick() uint: 1\n"
-                   "T.nested() uint: invoke(|| pick())\nmut count uint=1\nrun() uint uses state:\n count=2\n pick=|| 1\n count+pick()\n",
-                   {"A.read": [7, 9], "library.read": [8], "T.r": [7], "T.pick": [], "scope.pick": [12], "scope.count": [15, 17]})
+                   "T.nested() uint: invoke(|| pick())\nmut count uint=1\n"
+                   "run() uint uses state:\n count=2\n pick=|| 1\n count+pick()\n",
+                   {"A.read": [7, 9], "library.read": [8], "T.r": [7],
+                    "T.pick": [], "scope.pick": [12], "scope.count": [15, 17]})
         text = same(query, "x T.outer")["out"]
         assert "A.read() uint" in text and "library.read() uint" in text
         assert "T.pick() uint" not in same(query, "x T.nested")["out"]
-        for bind in ("out=vec.new()", "use out=vec.new()", "temp=vec.new(); out=temp", "temp=vec.new(); out,_=(temp,0)"):
+        for bind in ("out=vec.new()", "use out=vec.new()", "temp=vec.new(); out=temp",
+                     "temp=vec.new(); out,_=(temp,0)"):
             check_refs("import factory as vec\nimport choice: pick\nstruct T: n uint\nT.pick(n uint) uint: n+1\n"
                        "T.work() uint { " + bind + "; pick(out.read()) }\n",
                        {"factory.A.read": [5], "choice.pick": [2, 5], "T.pick": []})
@@ -639,7 +647,8 @@ label() str.Buf uses alloc: f"one={
         fns = {f["name"]: f for f in mod["fns"]}
         if "--no-deps" not in flags:
             assert "_Hidden" not in enums
-            assert mods["helper"]["enums"][0]["payloads"] == [{"name": "Moved", "fields": [{"name": "_0", "ty": "int"}]}]
+            assert mods["helper"]["enums"][0]["payloads"] == [
+                {"name": "Moved", "fields": [{"name": "_0", "ty": "int"}]}]
             assert fns["wrapped"]["ret"] == wrapped["return_type"]
         assert fns["Box.value"]["type_params"] == fns["Tag.present"]["type_params"] == ["T"]
         assert fns["Box.other"]["type_params"] == ["X", "U"]
@@ -812,7 +821,8 @@ def check(qq, cwd):
                   "wrap(x str,b bool) ?View: if b: View{x,0} else: none\n"
                   "dup(a *mem.Arena,s str) ?str uses alloc: a.dup(s)\n"
                   "alias<T>(x T) T: x\nView.pick(other str,b bool) str:\n n++\n ")
-        for expr, sources in (("src", ["self"]), ("if b: src else: other", ["self", "other"]), ('"literal"', []), ("other", ["other"])):
+        for expr, sources in (("src", ["self"]), ("if b: src else: other", ["self", "other"]),
+                              ('"literal"', []), ("other", ["other"])):
             main.write_text(header + expr + "\n")
             pick = same(query, "c", "ownership View.pick")
             field = {"return_field": "src"} if expr == "src" else {}
@@ -1313,7 +1323,8 @@ main():
 
         # (i) Body edit adds a new generic instantiation (vec.new<dep.UnusedTag>()) -> clean fallback
         main.write_text(base_main.replace("use v = vec.new<uint>()\n v.push(x)\n v.len",
-                                          "use v = vec.new<uint>()\n v.push(x)\n use t = vec.new<dep.UnusedTag>()\n t.push(dep.UnusedTag{x, 1})\n v.len + t.len"))
+                                          "use v = vec.new<uint>()\n v.push(x)\n use t = vec.new<dep.UnusedTag>()\n"
+                                          " t.push(dep.UnusedTag{x, 1})\n v.len + t.len"))
         assert same(query, "c", "cost", "cost --fn root_alloc", "ownership root_alloc --full", "safety")["ok"]
         restore(main)
 
@@ -1365,7 +1376,8 @@ def timings(qq, cwd, n):
     dep = entry.with_name("pstmt.qq")
     original, source = entry.read_bytes(), dep.read_bytes()
     changed = original.replace(b'"wasm"', b'"wasi"', 1)
-    grown = original.replace(b'|| _is_web(t)', b'|| _is_web(t) || _is_x64_win(t)', 1)
+    # Impact counts distinct callers.
+    grown = original.replace(b'"wasm"', b'"wasm" || _is_x64_win(t)', 1)
     signature = original.replace(b'_is_wasm(t str)', b'_is_wasm(t str, strict bool=false)', 1)
     late = source.replace(b"_parse_body(p, 0", b"_parse_body(p, 1", 1)
     # A valid edit and a stale success both return {"ok":true}. Check what actually changed.
@@ -1386,6 +1398,7 @@ def timings(qq, cwd, n):
         baseline = query("c")
         assert baseline["ok"]
         for label, (target, before, after, probe) in edits.items():
+            assert before != after, f"{label} did not change {target.name}"
             clean = query(probe)
             target.write_bytes(after)
             assert query("c")["ok"]
@@ -1466,4 +1479,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run without -O to enable query parity checks")
     main()
