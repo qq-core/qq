@@ -17,9 +17,10 @@ from apps.data import fixtures as data_cases
 from apps.hash.fixtures import reference as hash_manifest
 from apps.http.check import connection, send, totals, usage
 from apps.http.load import port_line
-from direct_host import direct_runner
+from direct_host import direct_runner, matches_target, unique_fields
 from direct_linux import TARGETS
 from stdlib_cases.core_data_gfx_ui import cases_core_data_gfx_ui
+from stdlib_cases.fs_path_time import cases_fs_path_time
 from stdlib_cases.h2_hpack_ws import cases_h2_hpack_ws
 from stdlib_cases.parsers import cases_parsers
 from stdlib_cases.png_gzip_tar import cases_png_gzip_tar
@@ -29,26 +30,27 @@ from stdlib_cases.wave3 import cases_wave3
 from verify_output import check_receipt_schema
 
 ROOT = Path(__file__).resolve().parents[1]
-PORTABLE = (*TARGETS, "wasm32")
+NATIVE = (*TARGETS, "x86_64-windows", "aarch64")
+PORTABLE = (*NATIVE, "wasm32")
 WASI = "wasm32-wasi"
 # These cases use mutexes or directory operations missing from the WASI runtime.
-NO_WASI = {"context_chain_w3", "bufio_adversarial_w3", "glob_adversarial_w3"}
-HOSTED = (*PORTABLE, "x86_64-windows", "aarch64", WASI)
+NO_WASI = {"fs_path_os_io_adversarial_w2", "context_chain_w3", "bufio_adversarial_w3", "glob_adversarial_w3"}
+HOSTED = (*PORTABLE, WASI)
 SOURCE_FACTS = ("source_sha256", "bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count")
 
-# All apps run on each Linux target. File readers that need no threads or file removal also run on WASI.
+# Verify all five native targets. Execute on Linux and add WASI where the runtime supports the workload.
 APPS = (
     ("bench/apps/reports/reports.qq", HOSTED),
     ("examples/kernel_rv32.qq", ("riscv32-raw",)),
     ("examples/web_ui.qq", ("web",)),
-    ("bench/apps/data/data.qq", (*TARGETS, WASI)),
-    ("bench/apps/gzip/main.qq", (*TARGETS, "x86_64-windows")),
-    ("bench/apps/hash/hash.qq", TARGETS),
-    ("bench/apps/http/http.qq", TARGETS),
-    ("bench/apps/rg/search.qq", TARGETS),
-    ("bench/apps/stacks/stacks.qq", (*TARGETS, "aarch64", WASI)),
-    ("bench/apps/terrain/terrain.qq", (*PORTABLE, WASI)),
-    ("bench/links/links.qq", TARGETS),
+    ("bench/apps/data/data.qq", (*NATIVE, WASI)),
+    ("bench/apps/gzip/main.qq", NATIVE),
+    ("bench/apps/hash/hash.qq", NATIVE),
+    ("bench/apps/http/http.qq", NATIVE),
+    ("bench/apps/rg/search.qq", NATIVE),
+    ("bench/apps/stacks/stacks.qq", (*NATIVE, WASI)),
+    ("bench/apps/terrain/terrain.qq", HOSTED),
+    ("bench/links/links.qq", NATIVE),
 )
 
 
@@ -60,6 +62,7 @@ class Sample(NamedTuple):
     cwd: Path | None = None
     manifest: bytes | None = None
     server: bool = False
+    sandbox: Path | None = None
 
 
 def app_samples(tmp, source):
@@ -114,16 +117,16 @@ def programs(tmp):
             folder.mkdir()
         yield kind, source, targets, app_samples(folder, source) if kind == "app" else ()
     for suite in (cases_serde_containers, cases_core_data_gfx_ui, cases_parsers, cases_h2_hpack_ws,
-                  cases_png_gzip_tar, cases_text_formats_w2, cases_wave3):
+                  cases_png_gzip_tar, cases_text_formats_w2, cases_wave3, cases_fs_path_time):
         cases = suite()
         if not cases:
             raise ValueError(f"empty standard library suite {suite.__name__}")
         for case in cases:
             source = tmp / f"{case.name}.qq"
-            # Filesystem samples remove their own root on success.
-            source.write_text(case.source(tmp / case.name), encoding="utf-8")
-            targets = PORTABLE if case.name in NO_WASI else (*PORTABLE, WASI)
-            yield "std", source, targets, (Sample(case.args, b"OK\n"),)
+            sandbox = tmp / case.name
+            source.write_text(case.source(sandbox), encoding="utf-8")
+            targets = PORTABLE if case.name in NO_WASI else HOSTED
+            yield "std", source, targets, (Sample(case.args, b"OK\n", sandbox=sandbox),)
 
 
 def check_server(command, cwd):
@@ -172,6 +175,9 @@ def execute(binary, target, sample, wasmtime=None):
         raise ValueError(f"{sample.args} expected {expected!r}, got {actual!r}")
     if sample.manifest is not None and output.read_bytes() != sample.manifest:
         raise ValueError("incorrect file manifest")
+    # The next target runs the same fixture and must start with a clean tree.
+    if sample.sandbox is not None and os.path.lexists(sample.sandbox):
+        raise ValueError(f"sample left files in {sample.sandbox}")
 
 
 def selection(stderr):
@@ -195,9 +201,12 @@ def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=N
                                 cwd=ROOT, capture_output=True, timeout=30)
         if result.returncode:
             raise ValueError(f"build {cmd} failed: {result.stderr!r}")
-        proof = json.loads(result.stdout)
+        proof = json.loads(result.stdout, object_pairs_hook=unique_fields)
         member = "app.wasm" if target == "web" else ""
         check_receipt_schema(proof, checked / member, target, True)
+        artifact = (checked / member).read_bytes()
+        if target in NATIVE and not matches_target(artifact, target):
+            raise ValueError(f"wrong executable format or CPU for {target}")
         if proof["release"] is not True:
             raise ValueError("expected release build")
         for key, value in proof.items():
@@ -208,7 +217,7 @@ def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=N
             raise ValueError("native verifier reported no branches")
         # Exercise the normal command without timings, receipt or verification flags.
         subprocess.run([*cmd, "-o", plain], cwd=ROOT, timeout=30, check=True)
-        if (checked / member).read_bytes() != (plain / member).read_bytes():
+        if artifact != (plain / member).read_bytes():
             raise ValueError("--verify-output changed the release artifact")
         for sample in samples:
             execute(checked, target, sample, wasmtime)
@@ -257,11 +266,12 @@ def main():
             if wasmtime:
                 if WASI not in targets:
                     continue
-                # Compare the same generated source with a native backend before running WASI.
-                targets = ("aarch64-linux", WASI)
+                # A Linux reference keeps the same cross-target comparison in both jobs.
+                targets = ("aarch64-linux", "aarch64", WASI)
             elif args.run_linux:
-                # The separate WASI job uses the pinned runtime.
-                targets = tuple(target for target in targets if target != WASI)
+                # Move Mach-O checks for WASI programs to the pinned Wasmtime job.
+                if WASI in targets:
+                    targets = tuple(target for target in targets if target not in ("aarch64", WASI))
             if live and kind != "example" and (not fixture or not set(live).issubset(targets)):
                 raise ValueError(f"incomplete runtime coverage for {source}")
             reference = None
