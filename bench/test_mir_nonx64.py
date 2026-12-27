@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Exercise typed MIR leaves with the native calling convention and Wasm i64 arguments."""
+import argparse
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+from direct_host import direct_runner
+from test_shared_mir import DATA, MASK, ROOT, SOURCE, expected, run
+
+
+EXTRA = """
+struct Record: x uint, ok bool, unused,y uint
+rotate_fields(r Record,s Record,k uint) uint:
+ x=r.x
+ y=s.y
+ for i..k:
+  t=x;x=y;y=t
+ if r.ok: x else: y
+read_field(r Record,s str,i uint) uint:
+ d=if r.ok: r.x else: r.y
+ (s[i] as uint)/d
+wide(a,b,c,d,e,f,g,h uint,r Record,z uint) uint:
+ n=if r.ok: r.x else: r.y
+ (a*b+c*d+e*f+g*h+n)^(z<<3)
+"""
+RECORDS = ((0xdeadc0de01010202, 1, 0), (0, 0, 0x9000000000000004), (0, 1, 79), (7, 0, 0), (19, 0, 3))
+# The bool has nonzero padding. Reading it as a word changes the branch.
+RECORD = struct.Struct("<QB7sQQ")
+RECORD_DATA = b"".join(RECORD.pack(x, ok, b"\xff" * 7, MASK, y) for x, ok, y in RECORDS)
+TRAP = (0, 5, 16)
+
+
+def cases():
+    # Invalid indices into the standalone view table and non-boolean
+    # arguments have no counterpart at a typed call site.
+    base = 0
+    for fid, args, status, value in expected():
+        base = max(base, fid + 1)
+        if status != 3:
+            yield fid, args, TRAP[status], value
+    for i, (x, ok, y) in enumerate(RECORDS):
+        for j, (_, _, z) in enumerate(RECORDS):
+            for k in range(5):
+                yield base, (i, j, k), 0, x if ok ^ (k & 1) else z
+        d = x if ok else y
+        for pos in (0, 1, 2, len(DATA), 1 << 32, MASK):
+            trap = 5 if pos >= len(DATA) else 0 if d else 16
+            yield base + 1, (i, 0, pos), trap, 0 if trap else DATA[pos] // d
+        # Bit 61 wraps out. Bit 47 must survive both the stack load and the shift.
+        for tail in (2, (1 << 61) | (1 << 47), MASK):
+            args = (*range(1, 9), i, tail)
+            yield base + 2, args, 0, ((100 + (x if ok else y)) ^ (tail << 3)) & MASK
+
+
+def arguments(kinds, args, views, records):
+    return [views[x] if k == "v" else records[x] if k == "r" else x for k, x in zip(kinds, args, strict=True)]
+
+
+def emit(probe, src, arch, regs, rows):
+    raw = subprocess.check_output([probe, src, arch, str(regs)], timeout=30)
+    header, code = raw.split(b"\n", 1)
+    types = header.decode().split(",")
+    if {fid for fid, *_ in rows} != set(range(len(types))):
+        raise ValueError(f"{arch} function census differs from the oracle")
+    return types, code
+
+
+# Each row holds a function pointer, eight register arguments and two
+# stack arguments. Only trap handlers may discard the callee's frame.
+# Collect pairs of (result, trap) in order, then write them in one call.
+ARM = """
+ sub sp,sp,#16
+ mov x20,sp
+ ldr x19,=rows
+ ldr x21,=results
+ ldr x22,=end_rows
+next:
+ ldr x8,[x19]
+ ldp x0,x1,[x19,#8]
+ ldp x2,x3,[x19,#24]
+ ldp x4,x5,[x19,#40]
+ ldp x6,x7,[x19,#56]
+ ldp x9,x10,[x19,#72]
+ stp x9,x10,[sp]
+ blr x8
+ cmp sp,x20
+ b.ne bad
+ mov x1,#0
+ b save
+caught:
+ mov sp,x20
+ mov x1,x0
+ mov x0,#0
+save:
+ stp x0,x1,[x21],#16
+ add x19,x19,#88
+ cmp x19,x22
+ b.ne next
+ mov x0,#1
+ ldr x1,=results
+ sub x2,x21,x1
+ mov x8,#64
+ svc #0
+ mov x0,#0
+ mov x8,#93
+ svc #0
+bad:
+ brk #0
+ .ltorg
+"""
+
+RV = """
+ .option norelax
+ addi sp,sp,-16
+ mv s1,sp
+ la s0,rows
+ la s2,results
+ la s3,end_rows
+next:
+ ld t0,0(s0)
+ ld a0,8(s0)
+ ld a1,16(s0)
+ ld a2,24(s0)
+ ld a3,32(s0)
+ ld a4,40(s0)
+ ld a5,48(s0)
+ ld a6,56(s0)
+ ld a7,64(s0)
+ ld t1,72(s0)
+ ld t2,80(s0)
+ sd t1,0(sp)
+ sd t2,8(sp)
+ jalr t0
+ bne sp,s1,bad
+ li a1,0
+ j save
+caught:
+ mv sp,s1
+ mv a1,a0
+ li a0,0
+save:
+ sd a0,0(s2)
+ sd a1,8(s2)
+ addi s2,s2,16
+ addi s0,s0,88
+ bne s0,s3,next
+ li a0,1
+ la a1,results
+ sub a2,s2,a1
+ li a7,64
+ ecall
+ li a0,0
+ li a7,93
+ ecall
+bad:
+ ebreak
+"""
+
+
+def native(tmp, probe, src, rows, arch, target, budget, caller, flags, runner):
+    asm, exe, data = (tmp / name for name in ("typed.s", "typed", "results"))
+    records = [f"records+{RECORD.size * i}" for i in range(len(RECORDS))]
+    for regs in (0, 1, 2, budget):
+        types, code = emit(probe, src, arch, regs, rows)
+        lines = [".text\n.globl _start\n_start:", caller, code.decode(),
+                 f".bss\n.balign 8\nresults: .skip {16 * len(rows)}",
+                 ".section .rodata\n.balign 8\nrows:"]
+        for fid, args, *_ in rows:
+            values = arguments(types[fid], args, ("views", "views+16"), records)
+            if len(values) > 10:
+                raise ValueError(f"too many arguments for f{fid}")
+            values.extend([0] * (10 - len(values)))
+            lines.append(f".quad f{fid}," + ",".join(map(str, values)))
+        lines += ["end_rows:", f"views: .quad bytes,{len(DATA)},0,0",
+                  "records: .byte " + ",".join(map(str, RECORD_DATA)),
+                  "bytes: .byte " + ",".join(map(str, DATA))]
+        asm.write_text("\n".join(lines) + "\n")
+        run("clang", f"--target={target}-gnu", *flags, "-static", "-nostdlib", "-fuse-ld=lld", asm, "-o", exe)
+        with data.open("wb") as out:
+            subprocess.run([*runner, exe], check=True, timeout=30, stdout=out)
+        for row, pair in zip(rows, struct.iter_unpack("<QQ", data.read_bytes()), strict=True):
+            fid, args, trap, value = row
+            if pair != (value, trap):
+                raise ValueError(f"{arch} regs={regs} f{fid}{args} expected {(value, trap)}, got {pair}")
+        print(f"{arch} passed {len(rows)} typed calls with {regs} registers", flush=True)
+
+
+def quoted(data):
+    return '"' + "".join(f"\\{b:02x}" for b in data) + '"'
+
+
+def wasm(tmp, probe, src, rows, wasmtime):
+    # Misalign the view descriptors and place the last byte at the
+    # memory boundary. A missing check must not pass as a runtime trap.
+    end = 65536
+    views = struct.pack("<QQQQ", end - len(DATA), len(DATA), end, 0)
+    host = f"""(module $host
+ (memory (export "memory") 1)
+ (global $reason (mut i32) (i32.const 0))
+ (func (export "trap") (param i32) local.get 0 global.set $reason)
+ (func (export "last") (result i32) global.get $reason i32.const 0 global.set $reason)
+ (data (i32.const 65) {quoted(views)})
+ (data (i32.const 128) {quoted(RECORD_DATA)})
+ (data (i32.const {end - len(DATA)}) {quoted(DATA)}))
+(register "host" $host)"""
+    records = [128 + RECORD.size * i for i in range(len(RECORDS))]
+    for regs, mode in ((0, "wasm"), (1, "wasm"), (2, "wasm"), (64, "wasm"), (64, "bare")):
+        wast = tmp / f"{mode}-{regs}.wast"
+        types, code = emit(probe, src, mode, regs, rows)
+        lines = [host, f"(module $target binary {quoted(code)})"]
+        for fid, args, trap, value in rows:
+            values = arguments(types[fid], args, (65, 81), records)
+            argv = " ".join(f"(i64.const {x})" for x in values)
+            call = f'(invoke $target "f{fid}" {argv})'
+            lines.append(f'(assert_trap {call} "unreachable")' if trap else
+                         f"(assert_return {call} (i64.const {value}))")
+            reason = trap if mode == "wasm" else 0
+            lines.append(f'(assert_return (invoke $host "last") (i32.const {reason}))')
+        wast.write_text("\n".join(lines) + "\n")
+        run(wasmtime, "wast", wast)
+        print(f"{mode} passed {len(rows)} typed calls with {regs} registers", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--wasmtime", default=shutil.which("wasmtime"))
+    args = parser.parse_args()
+    if not args.wasmtime:
+        parser.error("Wasmtime is required to run typed Wasm calls")
+    if direct_runner("x86_64-linux", ROOT) != ():
+        parser.error("the MIR probe requires an x86-64 Linux host")
+    with tempfile.TemporaryDirectory(prefix="qq_typed_") as td:
+        tmp = Path(td)
+        probe, src = tmp / "probe", tmp / "typed.qq"
+        src.write_text(SOURCE + EXTRA)
+        rows = list(cases())
+        run(args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux",
+            "-o", probe, "selfhost/mir/mir_abi_probe.qq")
+        for arch, target, regs, caller, flags in (
+            ("a64", "aarch64-linux", 15, ARM, ()),
+            ("rv64", "riscv64-linux", 12, RV, ("-march=rv64im", "-mabi=lp64")),
+        ):
+            runner = direct_runner(target, ROOT)
+            if runner is None:
+                parser.error(f"need a runner for {target}")
+            native(tmp, probe, src, rows, arch, target, regs, caller, flags, runner)
+        wasm(tmp, probe, src, rows, args.wasmtime)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,97 @@
+// Feed the same typed functions to freestanding Linux callers and a Wasm host.
+// The first line describes each source parameter before unused fields disappear.
+import ast;import lex;import prs;import chk;import tys;import std/str
+import mir_a64;import mir_rv64;import mir_native;import mir_wasm
+import a64_asm as arm;import rv_common as rv;import wasm_enc as w
+
+struct Native<T>: sm const *tys.Sema,a T,release,unchecked,has_trap bool
+
+// Keep the instruction offsets chosen by the emitter. AArch64 has
+// already set x0. RV64 reserves two words for a call carrying the code.
+_words<T>(out *str.Buf,a const *T,kind uint) uses alloc:
+ start=0
+ for f in a.fixups:
+  assert(f.kind==kind)
+  mir_native.words(out,a.words[start..f.idx])
+  if kind==arm.FX_TRAP:
+   assert(f.a==0)
+   out.push("b caught\n")
+   start=f.idx+1
+  else:
+   assert(f.a==5||f.a==16)
+   out.push(f"li a0,{f.a}\nj caught\n")
+   start=f.idx+2
+ mir_native.words(out,a.words[start..])
+
+_native(out *str.Buf,sm const *tys.Sema,regs uint,a64 bool) bool uses alloc:
+ out.push(".text\n")
+ for i..sm.fns.len:
+  out.push(f"f{i}:\n")
+  if a64:
+   g=Native<arm.Asm>{=sm release=true}
+   if !mir_a64.typed(&g,i,regs): return false
+   _words(out,&g.a,arm.FX_TRAP)
+  else:
+   g=Native<rv.Asm>{=sm release=true a=rv.Asm{rv64=true}}
+   if !mir_rv64.typed(&g,i,regs): return false
+   _words(out,&g.a,rv.FX_TRAP)
+ true
+
+_wasm(out *str.Buf,sm const *tys.Sema,regs uint,callback bool) bool uses alloc mem:
+ use sec=str.buf_new()
+ w.put_header(out)
+ n=sm.fns.len
+ w.uleb(&sec,n+1)
+ w.op(&sec,0x60);w.uleb(&sec,1);w.op(&sec,w.I32);w.uleb(&sec,0)
+ for f in sm.fns:
+  w.op(&sec,0x60);w.uleb(&sec,f.par_n)
+  for _..f.par_n: w.op(&sec,w.I64)
+  w.uleb(&sec,1);w.op(&sec,w.I64)
+ w.section(out,w.SEC_TYPE,&sec);sec.clear()
+ base=callback as uint
+ w.uleb(&sec,1+base)
+ w.put_str(&sec,"host");w.put_exp(&sec,"memory",2,0);w.uleb(&sec,1)
+ if callback {w.put_str(&sec,"host");w.put_exp(&sec,"trap",0,0)}
+ w.section(out,w.SEC_IMPORT,&sec);sec.clear()
+ w.uleb(&sec,n)
+ for i..n: w.uleb(&sec,i+1)
+ w.section(out,w.SEC_FUNC,&sec);sec.clear()
+ w.uleb(&sec,n)
+ use name=str.buf_new()
+ for i..n:
+  name.clear();name.push_byte('f');name.push_u64(i)
+  w.put_exp(&sec,name.as_str(),0,i+base)
+ w.section(out,w.SEC_EXPORT,&sec);sec.clear()
+ w.uleb(&sec,n)
+ trap=if callback: 0 else: ast.NO
+ for i..n: if !mir_wasm.typed(&sec,sm,i,trap,regs): return false
+ w.op(out,w.SEC_CODE);w.put_body(out,&sec)
+ true
+
+main() int uses io alloc mem:
+ if os.argc()!=4: return 2
+ target=os.argv(2)
+ regs=str.parse_u64(os.argv(3)) !_: return 2
+ use src=fs.read_all(os.argv(1)) !_: return 2
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="typed.qq" src=src.as_str()})
+ tokens=lex.lex_vec(&ctx,0,src.as_str())
+ _=prs.parse_module(&ctx,"typed",0,tokens)
+ if ctx.errs!=0: return 1
+ sm=chk.check(&ctx)
+ if ctx.errs!=0: return 1
+ use out=str.buf_new()
+ for i,f in sm.fns:
+  if i!=0: out.push_byte(',')
+  for j..f.par_n:
+   t=sm.fparams[f.par_s+j].ty
+   k=if t==tys.T_STR||sm.is_const_slice(t): 'v' elif sm.tys[t].kind==tys.K_STRUCT: 'r' else: 'n'
+   out.push_byte(k)
+ out.push_byte('\n')
+ if target in "a64","rv64":
+  if !_native(&out,&sm,regs,target=="a64"): return 1
+ elif target in "wasm","bare":
+  if !_wasm(&out,&sm,regs,target=="wasm"): return 1
+ else: return 2
+ if !io.write_all_fd(1,out.as_str()): return 2
+ 0
