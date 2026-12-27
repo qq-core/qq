@@ -395,16 +395,53 @@ fn error_label(types: &TypeArena, set: &ErrSet) -> String {
     set.iter().map(|tag| set.payload(tag).map_or_else(|| tag.clone(), |ty| format!("{tag}({})", types.display(ty)))).collect::<Vec<_>>().join("|")
 }
 
+fn errors_outside_contract(actual: &ErrSet, allowed: &ErrSet, error_ty: TyId) -> bool {
+    actual.iter().any(|tag| allowed.member(tag).is_none_or(|(expected, _)| {
+        let actual = actual.payload(tag);
+        actual != expected && ![actual, expected].contains(&Some(error_ty))
+    }))
+}
+
 impl Checker<'_> {
+    pub(super) fn remember_callback_error_type(&mut self, id: ExprId, actual: TyId, expected: Option<TyId>) {
+        let (fid, constraint) = match self.types.get(actual) {
+            Ty::FnPtr { .. } | Ty::Closure { .. } => match self.expr_res.get(&id) {
+                Some(ExprRes::FnVal(fid) | ExprRes::Closure { thunk: fid, .. }) => (*fid, Some(actual)),
+                _ => return,
+            },
+            Ty::Struct(sid) => {
+                let Some(fid) = self.types.owned_invoke(*sid) else { return };
+                (fid, expected.filter(|&t| self.types.erased_signature(t).is_some()))
+            }
+            _ => return,
+        };
+        // The source function keeps inferred errors for callback adaptation.
+        if let Some(ty) = constraint { self.erased.callback_error_types.insert(fid, ty); }
+        else { self.erased.callback_error_types.remove(&fid); }
+    }
+
+    fn callback_propagation_refusal(&self, fid: FnId, actual: &ErrSet) -> Option<&'static str> {
+        let &ty = self.erased.callback_error_types.get(&fid)?;
+        let contract = match self.types.get(ty) {
+            Ty::FnPtr { errors, .. } | Ty::Closure { errors, .. } => errors.as_deref(),
+            _ if self.types.erased_signature(ty).is_some() => self.types.erased_errors(ty),
+            _ => return None,
+        };
+        match contract {
+            None => Some("This callback cannot propagate errors"),
+            Some(CallableErrors::Closed(set)) if set.is_empty() || errors_outside_contract(actual, set, self.types.error) =>
+                Some("The callback's error set does not cover every tag and payload type"),
+            _ => None,
+        }
+    }
+
     pub(super) fn emit_e112(&mut self, expr: &Expr, span: Span, id: ExprId, ctx: &fx::FnCtx, caught: bool) {
         let Some(errs) = self.expr_err.get(&id) else { return };
         let reason = if caught { "Adding '?' would bypass the outer handler" }
             else if ctx.in_defer { "A 'defer' block cannot propagate errors" }
+            else if let Some(reason) = ctx.fn_id.and_then(|fid| self.callback_propagation_refusal(fid, errs)) { reason }
             else if let Some(allowed) = ctx.fn_id.and_then(|fid| self.fns[fid.0 as usize].errs_explicit.as_ref())
-                && errs.iter().any(|tag| allowed.member(tag).is_none_or(|(expected, _)| {
-                    let actual = errs.payload(tag);
-                    actual != expected && ![actual, expected].contains(&Some(self.types.error))
-                }))
+                && errors_outside_contract(errs, allowed, self.types.error)
             {
                 "The caller's declared error set does not cover every tag and payload type"
             } else { "" };

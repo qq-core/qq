@@ -117,6 +117,59 @@ def check_declared_caller(exe, path, settings, flags):
         assert result.returncode == 0 and not result.stderr, (exe, allowed, result)
 
 
+CALLBACK_REPAIRS = (
+    ("scoped excluded tag", "action():\n cb Fn() uint!other = || CALL\n _=cb", "bad", "contract"),
+    ("raw argument", "apply(cb fn() uint!other) uint!other: cb()?\n"
+     "action() uint!other: apply(|| CALL)?", "bad", "contract"),
+    ("owned excluded tag", "action() uses alloc:\n cb OwnedFn() uint!other = move || { CALL }\n _=cb", "bad", "contract"),
+    ("payload mismatch", "action():\n cb Fn() uint!bad = || CALL\n _=cb", "bad(uint)", "contract"),
+    ("inferred raw", "action():\n cb = || CALL\n _=cb", "bad", "infallible"),
+    ("inferred scoped", "action(n uint):\n cb = || { _=n; CALL }\n _=cb", "bad", "infallible"),
+    ("infallible owned", "action() uses alloc:\n cb OwnedFn() uint = move || { CALL }\n _=cb", "bad", "infallible"),
+    ("scoped alias", "type ReadError = bad|extra\naction()!other:\n"
+     " cb Fn() uint!ReadError = || CALL\n _=cb", "bad", ""),
+    ("raw compatible", "action()!other:\n cb fn() uint!bad = || CALL\n _=cb", "bad", ""),
+    ("owned compatible", "action()!other uses alloc:\n cb OwnedFn() uint!bad = move || { CALL }\n _=cb", "bad", ""),
+    ("inferred owned", "action()!other uses alloc:\n cb = move || { CALL }\n _=cb", "bad", ""),
+    ("nested callback", "action()!bad:\n outer Fn() uint!bad = || {\n"
+     "  inner Fn() uint!other = || CALL\n  inner() catch {other: 0}\n }\n _=outer", "bad", "contract"),
+)
+
+
+def check_callback_repairs(compilers, path, settings, flags):
+    reasons = {
+        "contract": "The callback's error set does not cover every tag and payload type",
+        "infallible": "This callback cannot propagate errors",
+    }
+    for name, body, tag, reason in CALLBACK_REPAIRS:
+        statement = "bad(7)" if tag == "bad(uint)" else "bad"
+        template = f"read() uint!{tag}: fail {statement}\n{body}\n"
+        call = template.index("CALL")
+        source = template.replace("CALL", "read()")
+        path.write_text(source, encoding="utf-8")
+        a, b = [check(exe, path, settings, *flags, "--fix", "--dry-run") for exe in compilers]
+        assert a.returncode == b.returncode == 1 and not (a.stderr or b.stderr), (name, a, b)
+        row = json.loads(a.stdout)
+        assert row == json.loads(b.stdout), (name, a, b)
+        error, = row["errors"]
+        assert (error["code"], error["line"]) == ("E112", source.count("\n", 0, call) + 1), (name, error)
+        message = f"unhandled error(s) '{tag}'"
+        if reason:
+            assert error["msg"] == f"{message}. Use 'catch' here. {reasons[reason]}", (name, error)
+            assert not error.get("fix") and not row.get("edits"), (name, row)
+            repaired = template.replace("CALL", "read() catch {bad: 0}")
+        else:
+            assert error["msg"] == f"{message}: {TIP}" and row["edits"], (name, row)
+            fix = error["fix"]
+            lo, hi = fix["p"]
+            assert lo == call and source[lo:hi] == fix["old"] == "read()" and fix["new"] == "read()?", (name, fix)
+            repaired = source[:lo] + fix["new"] + source[hi:]
+        path.write_text(repaired, encoding="utf-8")
+        for exe in compilers:
+            result = check(exe, path, settings, *flags)
+            assert result.returncode == 0 and not result.stderr, (name, exe, result)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -147,7 +200,8 @@ def main() -> None:
         for flags in ((), ("--safety-cfg-cutover",)):
             for exe in compilers:
                 check_declared_caller(exe, path, settings, flags)
-    print(f"PASS {len(CASES) + len(DECLARED_CALLERS)} payload-aware E112 cases in both compilers")
+            check_callback_repairs(compilers, root / "callback.qq", settings, flags)
+    print(f"PASS {len(CASES) + len(DECLARED_CALLERS) + len(CALLBACK_REPAIRS)} E112 cases in both compilers")
 
 
 if __name__ == "__main__":

@@ -52,16 +52,41 @@ pkg write_set(sm *Sema,s,n uint,sb *Buf) uses alloc mem:
   if i>0: sb.push_byte('|')
   write(sm,sb,sm.strs[s+i],ty(sm,s+i))
 
-pkg propagation_refusal(sm const *Sema,fid,start,count uint) str:
- if fid==NO: return ""
- f=sm.fns[fid]
- if !f.has_err_exp: return ""
+pkg remember_callback_error_type(fc *FnCtx,id,actual,expected uint,owned bool) uses alloc:
+ if !fc.report||fc.in_probe||actual in T_ERR,T_VOID: return
+ sm=fc.sm;fid=sm.lam_map.get(id) else return
+ // The source function keeps inferred errors for callback adaptation.
+ constraint=if !owned: actual elif expected!=NO&&sm.tys[expected].kind==K_STRUCT: expected else: NO
+ if constraint==NO: _=sm.erased.callback_error_types.remove(fid)
+ else: sm.erased.callback_error_types.set(fid,constraint)
+
+_errors_outside_contract(sm const *Sema,start,count,allowed_start,allowed_count uint) bool:
  for i..count:
   slot=start+i
-  declared=_slot(sm,f.exp_e_s,f.exp_e_n,sm.strs[slot])
+  declared=_slot(sm,allowed_start,allowed_count,sm.strs[slot])
   if declared!=NO:
    expected=ty(sm,declared); actual=ty(sm,slot)
    if actual==expected || actual==T_ERR || expected==T_ERR: continue
+  return true
+ false
+
+_callback_propagation_refusal(sm const *Sema,expected,start,count uint) str:
+ borrowed=sm.tys[expected].kind in K_CLOSURE,K_FNPTR
+ contract=if borrowed: borrowed_call.contract(sm,expected) else: erased.contract(sm,expected)
+ if c=contract:
+  if c.closed&&(c.n==0||_errors_outside_contract(sm,start,count,c.start,c.n)):
+   return "The callback's error set does not cover every tag and payload type"
+ elif borrowed||erased.signature(sm,expected)!=NO:
+  return "This callback cannot propagate errors"
+ ""
+
+pkg propagation_refusal(sm const *Sema,fid,start,count uint) str:
+ if fid==NO: return ""
+ if expected=sm.erased.callback_error_types.get(fid):
+  reason=_callback_propagation_refusal(sm,expected,start,count)
+  if reason.len!=0: return reason
+ f=sm.fns[fid]
+ if f.has_err_exp&&_errors_outside_contract(sm,start,count,f.exp_e_s,f.exp_e_n):
   return "The caller's declared error set does not cover every tag and payload type"
  ""
 

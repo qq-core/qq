@@ -40,6 +40,7 @@ pub(super) struct Erased {
     pub(super) generated: FxSet<FnId>,
     pub(super) bodies: Vec<(FnId, Helper)>,
     pub(super) conversions: Vec<(ExprId, TyId, FnId)>,
+    pub(super) callback_error_types: FxMap<FnId, TyId>,
     pub(super) fn_thunks: FxMap<(FnId, TyId), FnId>,
     pub(super) readers: FxMap<TyId, (FnId, TyId, TyId)>,
     pub(super) callback_sites: FxMap<ExprId, (FnId, FnId)>,

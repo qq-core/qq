@@ -17,13 +17,14 @@ struct Registry:
  by_site map.U64Map
  fn_thunks Vec<FnThunk>
  fn_sites Vec<FnSite>
- fn_by_site map.U64Map
+ fn_by_site,callback_error_types map.U64Map
  dispatched, built, converted, fn_built, fn_converted uint
 
 Registry.clear():
  borrowed.clear()
  types.clear(); errors.clear(); rejected.clear(); adapters.clear(); sites.clear(); by_site.clear()
  fn_thunks.clear(); fn_sites.clear(); fn_by_site.clear()
+ callback_error_types.clear()
  dispatched=0; built=0; converted=0; fn_built=0; fn_converted=0
 
 pkg signature(sm const *Sema, ty uint) uint:

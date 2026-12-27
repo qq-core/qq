@@ -136,7 +136,9 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
   fc.in_inf_ret_tail=prev_tail; fc.discard_tail=prev_discard; fc.tail_mode=prev_mode
  elif k == EK_GENERIC_REF: ty = lambda.check_generic_ref(fc, id, ex, as_cal, ein)
  elif k == EK_FSTR: ty = fstr.check_fstr(fc, id, ex)
- elif k == EK_LAMBDA: ty = lambda.check_lambda(fc, id, ex, exp)
+ elif k==EK_LAMBDA:
+  ty=lambda.check_lambda(fc,id,ex,exp)
+  err_payload.remember_callback_error_type(fc,id,ty,ein,ex.flag)
  elif k == EK_TRY:
   fc.sm.einfo[id].rk = RK_NONE // A later pass may discover that the call is fallible.
   ty = check_expr_m(fc, ex.a, exp, 2 | (mode & 12) | _peer(mode))
