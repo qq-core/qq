@@ -92,10 +92,19 @@ test "TLS 1.3 #67 multi-record and >16380B fragmented handshake parsing and hand
  fsh4.push(fl4.as_str()[5 + fl4_rl..])
  _ = s4_tcp.write_str(fsh4.as_str())?
  cli4 = tls_net.client_finish(c4_tcp, &c4_hs, "")?
- cf4_hdr byte[5]; s4_tcp.read_exact(cf4_hdr[..])?
+ cf4_hdr byte[5];cf4_body byte[128];s4_tcp.read_exact(cf4_hdr[..])?
+ cf4_rec=str.buf_with_cap(6+cf4_hdr.len+cf4_body.len)
+ // The client can send compatibility CCS before its encrypted Finished.
+ if cf4_hdr[0]==tls13.CT_CHANGE_CIPHER:
+  assert(cf4_hdr[..] as str=="\x14\x03\x03\x00\x01")
+  ccs byte[1];s4_tcp.read_exact(ccs[..])?
+  assert(ccs[0]==1)
+  cf4_rec.push(cf4_hdr[..] as str);cf4_rec.push(ccs[..] as str)
+  s4_tcp.read_exact(cf4_hdr[..])?
+ assert(cf4_hdr[0]==tls13.CT_APP_DATA)
  cf4_rl = read_u16_be(cf4_hdr[..] as str, 3)
- cf4_rec = str.buf_with_cap(5 + cf4_rl); cf4_rec.push(cf4_hdr[..] as str)
- cf4_body byte[128]; s4_tcp.read_exact(cf4_body[..cf4_rl])?
+ assert(cf4_rl <=cf4_body.len)
+ cf4_rec.push(cf4_hdr[..] as str);s4_tcp.read_exact(cf4_body[..cf4_rl])?
  cf4_rec.push(cf4_body[..cf4_rl] as str)
  s4.finish(cf4_rec.as_str())?
  assert(s4.state == 2 && cli4.group == tls13.GROUP_X25519)
