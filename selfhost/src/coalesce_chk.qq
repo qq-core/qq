@@ -4,7 +4,8 @@ pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
  sm=fc.sm;ctx=sm.ctx
  if ctx.exprs[ex.a].kind==EK_NONE&&exp==NO:
   fallback=cexpr.check_expr_m(fc,ex.b,NO,mode)
-  _=cexpr.check_expr(fc,ex.a,sm.mk_opt(fallback))
+  want=sm.mk_opt(fallback)
+  _=cexpr.check_expr(fc,ex.a,want)
   return fallback
  hint=if exp==NO: NO elif sm.is_opt(exp): exp else: sm.mk_opt(exp)
  left=cexpr.check_expr_m(fc,ex.a,hint,peer)
