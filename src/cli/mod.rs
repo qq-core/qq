@@ -173,7 +173,7 @@ fn delegate_selfhost(args: &[String]) -> i32 {
         );
     }
     let cmd = args.first().map_or("", String::as_str);
-    eprintln!("qq (stage0 seed): '{cmd}' is implemented in pure qq; run ./selfhost/bootstrap.sh --install to build bin/qq");
+    eprintln!("qq (stage0 seed): '{cmd}' is implemented in pure qq. Run ./selfhost/bootstrap.sh --install to build bin/qq");
     2
 }
 
