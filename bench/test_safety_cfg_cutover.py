@@ -468,6 +468,55 @@ class FixtureExpectationTests(unittest.TestCase):
                     self.assertFalse(data["static_gate_passed"])
                     self.assertFalse(data["cutover_ready"])
 
+    def test_unvisited_selfhost_sources_become_explicit_roots(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binaries = fake_compilers(root)
+            main, imported, supplemental = (root / "selfhost/src" / f"{name}.qq"
+                                             for name in ("main", "imported", "supplemental"))
+            main.parent.mkdir(parents=True)
+            for source in (main, imported, supplemental):
+                source.touch()
+            case = Case(main.relative_to(root).as_posix(), "selfhost", "check", "pass", "")
+            entry = gate.Entry("selfhost", case, main)
+            relative = supplemental.relative_to(root).as_posix()
+            for filters, reject in (([], False), ([], True), (["-k", "main.qq"], False)):
+                with self.subTest(filters=filters, reject=reject):
+                    attempted = []
+
+                    def invoke(binary, case, source, *_args):
+                        if case.name == "probe":
+                            return [], coverage_report(source, 1, functions=1), 0
+                        attempted.append((binary, source))
+                        if source == supplemental and reject:
+                            return [dict(diagnostic("E116"), file=str(source))], coverage_report(
+                                source, frontend_ok=False), 1
+                        marker = coverage_report(source)
+                        if source == main:
+                            imported_marker = coverage_report(imported)
+                            for key in ("global_coverage", "function_coverage"):
+                                marker[key].extend(imported_marker[key])
+                        return [], marker, 0
+
+                    with patch.object(gate, "entries", return_value=[entry]), \
+                            patch.object(gate, "invoke", side_effect=invoke), \
+                            patch("sys.stdout", new_callable=io.StringIO) as output:
+                        code = gate.main(["--qq", str(binaries[0]), "--selfhost", str(binaries[1]),
+                                          "--root", str(root), *filters])
+                    data = json.loads(output.getvalue())
+                    roots = (main,) if filters else (main, supplemental)
+                    self.assertCountEqual(attempted, [(binary, source) for binary in binaries for source in roots])
+                    self.assertEqual(code, int(reject))
+                    self.assertEqual(data["selected"], len(roots))
+                    self.assertEqual(data["static_gate_passed"], not (filters or reject))
+                    if filters:
+                        self.assertNotIn("selfhost_inventory", data)
+                        continue
+                    inventory = data["selfhost_inventory"]
+                    self.assertEqual(inventory["additional_roots"], [relative])
+                    for item in inventory["compilers"].values():
+                        self.assertEqual(item["missing"], [relative] if reject else [])
+
     def test_binary_replacement_invalidates_the_run(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

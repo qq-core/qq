@@ -109,6 +109,11 @@ def fixture_cases(root):
     return module.build_cases()
 
 
+def path_entry(group, root, path):
+    name = path.relative_to(root).as_posix()
+    return Entry(group, Case(name, group, "check", "pass", ""), path)
+
+
 def entries(root, required_groups=GROUPS):
     cases = fixture_cases(root)
     if len({case.name for case in cases}) != len(cases):
@@ -126,9 +131,7 @@ def entries(root, required_groups=GROUPS):
         known = [path for path in paths if path.is_file()]
         if group in required_groups and (not known or len(known) != len(paths)):
             raise GateError(f"missing {group} sources")
-        for path in known:
-            name = path.relative_to(root).as_posix()
-            result.append(Entry(group, Case(name, group, "check", "pass", ""), path))
+        result.extend(path_entry(group, root, path) for path in known)
     return result
 
 
@@ -281,6 +284,21 @@ def selfhost_inventory(root, results, labels):
     return {"source_files": len(expected), "compilers": compilers}
 
 
+def run_entries(executor, selected, binaries, root, folder, timeout):
+    pending = {executor.submit(run_entry, entry, binaries, root, folder, timeout): entry for entry in selected}
+    results = []
+    for future in as_completed(pending):
+        entry = pending[future]
+        try:
+            result = future.result()
+        except (GateError, OSError) as error:
+            result = {"group": entry.group, "case": entry.case.name, "ok": False, "error": str(error)}
+        results.append(result)
+        if not result["ok"]:
+            print(f"FAIL {entry.group}/{entry.case.name}", file=sys.stderr, flush=True)
+    return results
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True, help="Stage 0 compiler under test")
@@ -310,6 +328,7 @@ def main(argv=None):
                     and (not args.k or any(part in entry.case.name for part in args.k))]
         if not selected:
             raise GateError("selection contains zero cases")
+        inventory = None
         (root / "target").mkdir(exist_ok=True)
         # Probe once before scheduling thousands of unsupported-mode checks.
         with tempfile.TemporaryDirectory(prefix="scfg_cutover_", dir=root / "target") as temporary:
@@ -326,25 +345,25 @@ def main(argv=None):
                     raise GateError(f"{label} capability probe did not check its source global")
                 if function_coverage(marker, probe, folder)[probe] != (1, 0, 1):
                     raise GateError(f"{label} capability probe did not check its source function")
-            results = []
             with ThreadPoolExecutor(max_workers=args.jobs) as executor:
-                pending = {executor.submit(run_entry, entry, binaries, root, folder, args.timeout): entry
-                           for entry in selected}
-                for future in as_completed(pending):
-                    entry = pending[future]
-                    try:
-                        result = future.result()
-                    except (GateError, OSError) as error:
-                        result = {"group": entry.group, "case": entry.case.name, "ok": False, "error": str(error)}
-                    results.append(result)
-                    if not result["ok"]:
-                        print(f"FAIL {entry.group}/{entry.case.name}", file=sys.stderr, flush=True)
+                results = run_entries(executor, selected, binaries, root, folder, args.timeout)
+                if "selfhost" in groups and not args.k:
+                    inventory = selfhost_inventory(root, results, binaries)
+                    # Some modules are outside the import graphs of the usual entry points.
+                    attempted = {entry.case.name for entry in selected if entry.group == "selfhost"}
+                    missing = {name for item in inventory["compilers"].values() for name in item["missing"]}
+                    extra = sorted(missing - attempted)
+                    if extra:
+                        supplemental = [path_entry("selfhost", root, root / name) for name in extra]
+                        results.extend(run_entries(executor, supplemental, binaries, root, folder, args.timeout))
+                        all_entries.extend(supplemental)
+                        selected.extend(supplemental)
+                        inventory = selfhost_inventory(root, results, binaries)
+                    inventory["additional_roots"] = extra
         results.sort(key=lambda result: (result["group"], result["case"]))
         failed = sum(not result["ok"] for result in results)
-        inventory = None
         inventory_ok = True
-        if "selfhost" in groups and not args.k:
-            inventory = selfhost_inventory(root, results, binaries)
+        if inventory is not None:
             for label, item in inventory["compilers"].items():
                 if item["missing"]:
                     inventory_ok = False

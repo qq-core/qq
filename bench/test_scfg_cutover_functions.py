@@ -94,24 +94,44 @@ def selfhost_inventory(root, pair):
             status = cutover_main([*args, *filters])
         return status, json.loads(output.getvalue())
 
+    relative = helper.relative_to(root).as_posix()
+
+    def inventory(roots_added, missing):
+        want = dict(parsed=len(roots) + 1 - len(missing), missing=missing)
+        return dict(source_files=len(roots) + 1, additional_roots=roots_added,
+                    compilers={"stage0": want, "selfhost": want})
+
     status, report = run()
-    if status != 1 or report["ok"] or report["failed"]:
-        raise GateError(f"unparsed project file escaped inventory: status {status}, ok {report['ok']}")
-    inventory = report["selfhost_inventory"]
-    missing = [helper.relative_to(root).as_posix()]
-    want = dict(parsed=len(roots), missing=missing)
-    if inventory != {"source_files": len(roots) + 1, "compilers": {"stage0": want, "selfhost": want}}:
-        raise GateError(f"wrong missing-file evidence {inventory}")
+    if status or not report["ok"] or report["passed"] != len(roots) + 1:
+        raise GateError(f"supplemental source did not pass: status {status}, {report['passed']} passed")
+    found = report["selfhost_inventory"]
+    if found != inventory([relative], []):
+        raise GateError(f"wrong supplemental source evidence {found}")
+    row, = [entry for entry in report["results"] if entry["case"] == relative]
+    if any(item["root_functions_checked"] != 1 for item in row["compilers"].values()):
+        raise GateError("supplement did not check its declared function")
 
     status, report = run("-k", "main.qq")
-    if status or report["complete"] or "selfhost_inventory" in report:
+    if status or report["complete"] or report["selected"] != 1 or "selfhost_inventory" in report:
         raise GateError("filtered Selfhost run claimed full source coverage")
 
+    helper.write_text('value() uint: "text"\n', encoding="utf-8")
+    status, report = run()
+    if status != 1 or report["ok"] or report["failed"] != 1:
+        raise GateError("rejected supplement did not fail the gate")
+    if report["selfhost_inventory"] != inventory([relative], [relative]):
+        raise GateError("frontend rejection was counted as source coverage")
+    row, = [entry for entry in report["results"] if entry["case"] == relative]
+    if row["ok"] or row.get("parity_errors") or any(
+        item["frontend_ok"] or not item["diagnostics"] for item in row["compilers"].values()
+    ):
+        raise GateError("supplement frontend rejection was missing or differed by stage")
+
+    helper.write_text("value() uint: 1\n", encoding="utf-8")
     (project / "main.qq").write_text("import helper\nf() uint: helper.value()\n", encoding="utf-8")
     status, report = run()
-    want = dict(parsed=len(roots) + 1, missing=[])
-    if status or report["selfhost_inventory"]["compilers"] != {"stage0": want, "selfhost": want}:
-        raise GateError("imported helper was not credited to the Selfhost source inventory")
+    if status or report["selected"] != len(roots) or report["selfhost_inventory"] != inventory([], []):
+        raise GateError("imported helper did not count exactly once in the Selfhost inventory")
 
 
 def main():
