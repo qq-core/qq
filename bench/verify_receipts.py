@@ -30,24 +30,38 @@ KEYS = {"compiler", "target", "release", "source_sha256", "artifact_sha256", "ba
 
 
 def check_receipt_schema(d: dict, art_path: Path, expected_target: str, expected_verified: bool):
-    assert d.keys() == KEYS, d.keys() ^ KEYS
-    # JSON true and 1.0 compare equal to 1 in Python.
+    if not isinstance(d, dict):
+        raise ValueError("receipt must be a JSON object")
+    if d.keys() != KEYS:
+        raise ValueError(f"incorrect receipt fields {sorted(d.keys() ^ KEYS, key=repr)}")
+    # JSON booleans and floats compare equal to integers in Python.
     for key in NUMBERS:
-        assert type(d[key]) is int and 0 <= d[key] < 1 << 64, (key, d[key])
-    assert d["schema"] == 1
-    assert isinstance(d["compiler"], str) and d["compiler"]
-    assert d["target"] == expected_target
-    assert type(d["release"]) is bool
-    assert re.fullmatch(r"[0-9a-f]{64}", d["source_sha256"])
-    art = art_path.read_bytes()
-    assert d["artifact_bytes"] == len(art)
-    assert d["artifact_sha256"] == hashlib.sha256(art).hexdigest()
-    assert d["backend_verified"] is expected_verified
+        value = d[key]
+        if type(value) is not int or not 0 <= value < 1 << 64:
+            raise ValueError(f"invalid receipt {key} {value!r}")
+    if d["schema"] != 1:
+        raise ValueError(f"unsupported receipt schema {d['schema']}")
+    if not isinstance(d["compiler"], str) or not d["compiler"]:
+        raise ValueError("invalid receipt compiler")
+    if d["target"] != expected_target:
+        raise ValueError(f"receipt target {d['target']!r} does not match {expected_target!r}")
+    if type(d["release"]) is not bool:
+        raise ValueError("invalid receipt release flag")
+    source_digest = d["source_sha256"]
+    if not isinstance(source_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", source_digest):
+        raise ValueError("invalid receipt source digest")
+    if type(d["backend_verified"]) is not bool or d["backend_verified"] is not expected_verified:
+        raise ValueError(f"receipt verification flag {d['backend_verified']!r} does not match {expected_verified}")
     if expected_verified:
-        assert d["verified_functions"] > 0 and d["verified_instructions"] > 0
-    else:
-        assert all(d[key] == 0 for key in COUNTERS), d
-
+        if not (d["verified_functions"] and d["verified_instructions"]):
+            raise ValueError("verified receipt has no functions or instructions")
+    elif any(d[key] for key in COUNTERS):
+        raise ValueError("unverified receipt contains verifier counts")
+    art = art_path.read_bytes()
+    if d["artifact_bytes"] != len(art):
+        raise ValueError("receipt artifact size does not match the file")
+    if d["artifact_sha256"] != hashlib.sha256(art).hexdigest():
+        raise ValueError("receipt artifact digest does not match the file")
 
 def build_probe(qq, root, tmp, env, *, direct=False):
     source = tmp / "probe.qq"

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Check receipt validation with and without Python assertions."""
+
+import hashlib
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from verify_receipts import check_receipt_schema
+
+
+class ReceiptSchema(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.artifact = Path(folder.name) / "image"
+        data = b"sample image\n"
+        self.artifact.write_bytes(data)
+        self.target = "x86_64-linux"
+        self.ordinary = dict(
+            schema=1, compiler="qq test", target=self.target, release=True,
+            source_sha256="0123456789abcdef" * 4, artifact_sha256=hashlib.sha256(data).hexdigest(),
+            artifact_bytes=len(data), bounds_proved=0, bounds_retained=2,
+            reachable_trust_count=0, reachable_extern_count=0, backend_verified=False,
+            verified_functions=0, verified_instructions=0, verified_branches=0,
+            verified_syscalls=0, verified_indirect_calls=0,
+        )
+        self.verified = dict(self.ordinary, backend_verified=True, verified_functions=2, verified_instructions=9)
+
+    def check(self, receipt, verified=True):
+        check_receipt_schema(receipt, self.artifact, self.target, verified)
+
+    def test_verification_evidence(self):
+        self.check(self.verified)
+        self.check(self.ordinary, verified=False)
+        for receipt, verified, message in (
+            (self.ordinary, True, "verification flag"),
+            (dict(self.verified, backend_verified=1), True, "verification flag"),
+            (dict(self.verified, verified_functions=0), True, "no functions or instructions"),
+            (dict(self.verified, verified_instructions=0), True, "no functions or instructions"),
+            (dict(self.ordinary, verified_indirect_calls=1), False, "contains verifier counts"),
+        ):
+            with self.subTest(receipt=receipt, verified=verified):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(receipt, verified)
+
+    def test_numeric_and_identity_fields(self):
+        for key, value, message in (
+            ("schema", True, "invalid receipt schema"),
+            ("schema", 2, "unsupported receipt schema"),
+            ("verified_instructions", 9.0, "verified_instructions"),
+            ("verified_branches", -1, "verified_branches"),
+            ("bounds_proved", 1 << 64, "bounds_proved"),
+            ("compiler", "", "invalid receipt compiler"),
+            ("target", "aarch64-linux", "does not match"),
+            ("release", 1, "release flag"),
+            ("source_sha256", None, "source digest"),
+            ("source_sha256", "A" * 64, "source digest"),
+        ):
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(dict(self.verified, **{key: value}))
+
+    def test_envelope_and_artifact(self):
+        missing = dict(self.verified)
+        del missing["verified_indirect_calls"]
+        for receipt, message in (
+            (missing, "incorrect receipt fields"),
+            (dict(self.verified, unknown=0), "incorrect receipt fields"),
+            ([self.verified], "must be a JSON object"),
+        ):
+            with self.assertRaisesRegex(ValueError, message):
+                self.check(receipt)
+        old = self.artifact.read_bytes()
+        self.artifact.write_bytes(b"!" + old[1:])
+        with self.assertRaisesRegex(ValueError, "artifact digest"):
+            self.check(self.verified)
+        self.artifact.write_bytes(old[:-1])
+        with self.assertRaisesRegex(ValueError, "artifact size"):
+            self.check(self.verified)
+
+
+if __name__ == "__main__":
+    if __debug__:
+        subprocess.run([sys.executable, "-B", "-O", __file__, *sys.argv[1:]], check=True)
+    unittest.main()
