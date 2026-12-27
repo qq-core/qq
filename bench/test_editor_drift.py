@@ -96,8 +96,12 @@ def check_repairs(root):
         sync.require(updated == json.loads(original[name]), f"Dependency changed in {name}")
     sync.require(not sync.drift(root), "Stale manifest after version bump")
 
-    # A spelling in a comment or in a disconnected rule cannot color a token.
+    # A matching string can sit in the wrong table, a comment or a disconnected rule.
     cases = [
+        (f"{tree}/tree-sitter.json", '"metadata":', '"options":', "Missing editor version"),
+        (f"{tree}/package.json", f'"version": "{release}"', f'"info": {{"version": "{release}"}}',
+         "Missing editor version"),
+        ("editors/zed/extension.toml", "version =", "[other]\nversion =", "top-level version"),
         ("selfhost/src/tys.qq", "builtin_names.lookup(nm)", "0", "builtin_id lookup"),
         ("selfhost/src/builtin_names.qq", "BI_ASSERT", "0 // BI_ASSERT", "lookup table"),
         (sync.TM, '"#keywords"', '"#hidden"', "TextMate syntax rules"),
@@ -165,6 +169,12 @@ def check_copies(directory):
         expect_rejection(lambda: sync.drift(root, sync=True), reason)
         sync.require(not earlier.exists(), "Partial editor sync")
         shutil.copyfile(source.with_name(earlier.name), earlier)
+
+    extra = earlier.with_name("folds.scm")
+    extra.write_bytes(b"(source_file) @fold\n")
+    expect_rejection(lambda: sync.drift(root), "Unlisted editor query")
+    no_repair("Unlisted editor query")
+    extra.unlink()
 
     target.unlink()
     target.mkdir()
@@ -240,6 +250,7 @@ def check_archive(archive, directory):
     manifest = files["extension.vsixmanifest"].replace(b"Microsoft.VisualStudio.Services.Content.Details", b"Missing")
     reject("extension.vsixmanifest", manifest, "Missing VSIX README asset")
     reject("extension/README.md", b" ", "Empty VSIX README")
+    reject("extension/README.md", files["extension/README.md"] + b"old instructions", "Stale VSIX README")
     reject("extension/README.md", b"[debugger setup](../../docs/debugging.md)", "Unresolved VSIX README link")
 
 

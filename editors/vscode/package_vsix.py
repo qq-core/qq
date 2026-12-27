@@ -255,6 +255,13 @@ def _write_entry(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
     zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
+def packaged_readme(data: bytes) -> bytes:
+    # Only the checkout and offline site can resolve links above the extension.
+    data = data.replace(b"](../../)", b"](https://github.com/qq-core/qq)")
+    data = data.replace(b"](../../STABILITY.md#", b"](https://qq-lang.com/stability/#")
+    return data
+
+
 def package_vsix(root: Path, out_path: Path) -> list[str]:
     pkg_path = root / "package.json"
     pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
@@ -292,9 +299,7 @@ def package_vsix(root: Path, out_path: Path) -> list[str]:
             for rel in rel_files:
                 data = (root / rel).read_bytes()
                 if rel == "README.md":
-                    # Only the checkout and offline site can resolve links above the extension.
-                    data = data.replace(b"](../../)", b"](https://github.com/qq-core/qq)")
-                    data = data.replace(b"](../../STABILITY.md#", b"](https://qq-lang.com/stability/#")
+                    data = packaged_readme(data)
                 _write_entry(zf, f"extension/{rel}", data)
         os.replace(tmp_path, out_path)
     return ["[Content_Types].xml", "extension.vsixmanifest"] + [f"extension/{r}" for r in rel_files]

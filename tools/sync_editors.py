@@ -233,14 +233,16 @@ def generated(root):
     expected = {}
     highlights, tags = tree_sitter(root, reserved, groups)
     expected[f"{TREE}/queries/tags.scm"] = tags.encode()
-    highlight_bytes = highlights.encode()
-    expected[f"{TREE}/queries/highlights.scm"] = highlight_bytes
+    expected[f"{TREE}/queries/highlights.scm"] = highlights.encode()
     for folder, queries in QUERIES.items():
-        for name in queries.split():
-            path = f"{TREE}/queries/{name}.scm"
-            data = highlight_bytes if name == "highlights" else (root / path).read_bytes()
+        names = [f"{name}.scm" for name in queries.split()]
+        for path in (root / folder).glob("*.scm"):
+            require(path.name in names, f"Unlisted editor query: {folder}/{path.name}. Update QUERIES or remove it.")
+        for name in names:
+            path = f"{TREE}/queries/{name}"
+            data = expected[path] if path in expected else (root / path).read_bytes()
             require(data.strip(), f"Empty query: {path}")
-            expected[f"{folder}/{name}.scm"] = data
+            expected[f"{folder}/{name}"] = data
     expected[TM] = textmate(read(root / TM), groups).encode()
     expected[SUBLIME] = sublime(read(root / SUBLIME), groups).encode()
 
@@ -256,17 +258,25 @@ def generated(root):
     for name in ("package.json", "tree-sitter.json"):
         path = f"{TREE}/{name}"
         text = read(root / path)
+        data = json.loads(text)
+        section = data.get("metadata") if name == "tree-sitter.json" else data
+        require(isinstance(section, dict) and "version" in section, f"Missing editor version in {path}")
         target = f'"version": "{version}"'
         expected[path] = replace(text, r'"version": "[^"]*"', target, path).encode()
     path = "editors/zed/extension.toml"
-    expected[path] = replace(read(root / path), r'^version = "[^"]*"$', f'version = "{version}"', path).encode()
+    text = read(root / path)
+    # A version inside a grammar or language server table does not version the extension.
+    header = re.split(r"(?m)^[ \t]*\[", text, maxsplit=1)[0]
+    updated = replace(header, r'^version = "[^"]*"$', f'version = "{version}"', f"top-level version in {path}")
+    expected[path] = (updated + text[len(header):]).encode()
     return expected
 
 
-def check_guide(archive, assets):
+def check_guide(code, archive, assets):
     name = "extension/README.md"
     require(("Microsoft.VisualStudio.Services.Content.Details", name) in assets, "Missing VSIX README asset")
-    guide = archive.read(name).decode("utf-8")
+    data = archive.read(name)
+    guide = data.decode("utf-8")
     require(guide.strip(), "Empty VSIX README")
     # The packaged guide cannot resolve checkout links above the extension directory.
     prose = re.sub(r"(?ms)^```.*?^```|`[^`\n]+`", "", guide)
@@ -276,6 +286,8 @@ def check_guide(archive, assets):
             continue
         path = posixpath.normpath(posixpath.join("extension", unquote(link.path)))
         require(path.startswith("extension/") and path in archive.namelist(), f"Unresolved VSIX README link: {target}")
+    packaged_readme = runpy.run_path(str(code / "package_vsix.py"))["packaged_readme"]
+    require(data == packaged_readme((code / "README.md").read_bytes()), "Stale VSIX README")
 
 
 def check_notices(code, archive):
@@ -301,13 +313,15 @@ def check_notices(code, archive):
 
 def check_contents(root, archive, manifest, assets, package):
     types = ET.fromstring(archive.read("[Content_Types].xml"))
-    declared = {item.get("Extension", "").lstrip(".") for item in types.findall("{*}Default") if item.get("ContentType")}
+    declared = {item.get("Extension", "").lstrip(".")
+                for item in types.findall("{*}Default") if item.get("ContentType")}
     require({"vsixmanifest", "json", "png", "svg", "js", "wasm"} <= declared, "Incomplete VSIX content types")
     license_path = "extension/LICENSE.txt"
     require(manifest.findtext("./{*}Metadata/{*}License") == license_path
-            and ("Microsoft.VisualStudio.Services.Content.License", license_path) in assets, "Missing VSIX license asset")
+            and ("Microsoft.VisualStudio.Services.Content.License", license_path) in assets,
+            "Missing VSIX license asset")
     require(archive.read(license_path) == (root / "LICENSE").read_bytes(), "Stale VSIX license")
-    check_guide(archive, assets)
+    check_guide(root / CODE, archive, assets)
     check_notices(root / CODE, archive)
 
     # A release build has local output to compare. A source checkout can still verify the packaged runtime.
