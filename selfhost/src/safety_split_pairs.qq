@@ -1,16 +1,79 @@
-/// Normalize pair relations before using binary-search membership.
+/// Keep a pair of locals separate only when both branches prove it.
 import safety_state.*
 
-pkg settle_split_pairs(dst *State,pairs *Vec<SplitPair>) bool:
- pairs.sort_by(|a,b| if a.a!=b.a: if a.a<b.a: -1 else: 1 elif a.b<b.b: -1 elif a.b>b.b: 1 else: 0)
+pkg bound_le(a,b SplitBound) bool:
+ if a.local||b.local: return a.local&&b.local&&a.n==b.n
+ a.n<=b.n
+
+pkg same_bound(a,b SplitBound) bool: a.n==b.n&&a.local==b.local
+
+_range_disjoint(a,b SplitSpan) bool:
+ a.root==b.root&&(same_bound(a.lo,a.hi)||same_bound(b.lo,b.hi)||bound_le(a.hi,b.lo)||bound_le(b.hi,a.lo))
+
+pkg disjoint_locals(st *State,a,b uint) bool:
+ v=st.split_pairs[..]
+ if a>b {t=a;a=b;b=t}
+ lo=0;hi=v.len
+ while lo<hi:
+  mid=(lo+hi)>>1;p=v[mid]
+  if p.a==a&&p.b==b: return true
+  if p.a<a||(p.a==a&&p.b<b): lo=mid+1 else: hi=mid
+ false
+
+_pair_push(v *Vec<SplitPair>,a,b uint) uses alloc:
+ if a==b: return
+ if a>b {t=a;a=b;b=t}
+ v.push(SplitPair{a b})
+
+pkg forget_pairs(st *State,v uint):
+ w=0
+ for i..st.split_pairs.len:
+  p=st.split_pairs[i]
+  if p.a!=v&&p.b!=v {st.split_pairs[w]=p;w++}
+ st.split_pairs.truncate(w)
+
+pkg split_span(st *State,v uint) ?SplitSpan:
+ for e in st.split_facts:
+  if e.vid==v: return e.span
+ none
+
+_proves_disjoint(st *State,a,b uint) bool:
+ if disjoint_locals(st,a,b): return true
+ x=split_span(st,a) else return false
+ y=split_span(st,b) else return false
+ _range_disjoint(x,y)
+
+// A pair survives exactly when both branches prove it. Enumerate one branch
+// before widening its intervals. Each local has at most one interval.
+_collect(a,b *State,pairs *Vec<SplitPair>) uses alloc:
+ for p in a.split_pairs: if _proves_disjoint(b,p.a,p.b): pairs.push(p)
+ for i..a.split_facts.len:
+  x=a.split_facts[i]
+  for j in i+1..a.split_facts.len:
+   y=a.split_facts[j]
+   if _range_disjoint(x.span,y.span)&&_proves_disjoint(b,x.vid,y.vid): _pair_push(pairs,x.vid,y.vid)
+
+pkg join_split_pairs(dst,src *State) bool:
+ if dst.split_pairs.len==0&&dst.split_facts.len<2: return false
+ if src.split_pairs.len==0&&src.split_facts.len<2:
+  changed=dst.split_pairs.len!=0
+  dst.split_pairs.clear()
+  return changed
+ pairs=vec.new<SplitPair>()
+ n=src.split_facts.len;m=dst.split_facts.len
+ if n<m||(n==m&&src.split_pairs.len<dst.split_pairs.len): _collect(src,dst,&pairs)
+ else: _collect(dst,src,&pairs)
+ // Normalize pair relations before using binary-search membership.
+ pairs.sort_by(|a,b|if a.a!=b.a: if a.a<b.a: -1 else: 1 elif a.b<b.b: -1 elif a.b>b.b: 1 else: 0)
  w=0
  for i..pairs.len:
   p=pairs[i]
-  if w==0||pairs[w-1].a!=p.a||pairs[w-1].b!=p.b { pairs[w]=p; w++ }
+  if w==0||pairs[w-1].a!=p.a||pairs[w-1].b!=p.b {pairs[w]=p;w++}
  pairs.truncate(w)
  changed=pairs.len!=dst.split_pairs.len
  if !changed:
   for i..pairs.len:
-   if pairs[i].a!=dst.split_pairs[i].a||pairs[i].b!=dst.split_pairs[i].b { changed=true; break }
- if changed { dst.split_pairs.clear(); dst.split_pairs.extend_slice(pairs[..]) }
+   if pairs[i].a!=dst.split_pairs[i].a||pairs[i].b!=dst.split_pairs[i].b {changed=true;break}
+ if changed {dst.split_pairs.clear();dst.split_pairs.extend_slice(pairs[..])}
+ pairs.close()
  changed

@@ -1,47 +1,43 @@
 /// Track side-effect-free scalar slices at their binding, before any shadowing.
-import ast.*; import tys.*; import safety_state.*; import safety_split_pairs.*
+import ast.*;import tys.*;import safety_state.*;import safety_split_pairs.*
 
 _bound(sm *Sema,id,omitted,root,limit uint,dynamic bool) ?SplitBound:
  if id==NO: return SplitBound{omitted false}
- ei=sm.einfo[id]; e=sm.ctx.exprs[id]
+ ei=sm.einfo[id];e=sm.ctx.exprs[id]
  if ei.ty!=T_U64: return none
  if e.kind==EK_INT: return SplitBound{e.ival false}
- if ei.rk==RK_SLICE_LEN && e.kind==EK_FIELD:
+ if ei.rk==RK_SLICE_LEN&&e.kind==EK_FIELD:
   base=sm.einfo[e.a]
-  if base.rk==RK_LOCAL && base.r1==root: return SplitBound{limit false}
+  if base.rk==RK_LOCAL&&base.r1==root: return SplitBound{limit false}
  if e.kind==EK_IDENT:
   if ei.rk==RK_CONST: return SplitBound{ei.r1 false}
-  if dynamic && ei.rk==RK_LOCAL: return SplitBound{ei.r1 true}
+  if dynamic&&ei.rk==RK_LOCAL: return SplitBound{ei.r1 true}
  none
-
-_at_most(a,b SplitBound) bool:
- if a.local || b.local: return a.local && b.local && a.n==b.n
- a.n<=b.n
 
 // Only read local bounds when every intervening operand is side-effect-free.
 _part(sc *SCtx,st *State,id uint,dynamic bool) ?SplitSpan:
- sm=sc.sm; ei=sm.einfo[id]
- if dynamic && ei.rk==RK_LOCAL: return sc.splits.get(st,ei.r1)
+ sm=sc.sm;ei=sm.einfo[id]
+ if dynamic&&ei.rk==RK_LOCAL: return sc.splits.get(st,ei.r1)
  // An outer [..] preserves the inner range without evaluating any new bounds.
  e=sm.ctx.exprs[id]
- while e.kind==EK_SLICE && e.b==NO && e.c==NO && sm.ctx.exprs[e.a].kind==EK_SLICE: e=sm.ctx.exprs[e.a]
+ while e.kind==EK_SLICE&&e.b==NO&&e.c==NO&&sm.ctx.exprs[e.a].kind==EK_SLICE: e=sm.ctx.exprs[e.a]
  if e.kind!=EK_SLICE: return none
  base=sm.einfo[e.a]
- if base.rk!=RK_LOCAL || base.ty==NO: return none
+ if base.rk!=RK_LOCAL||base.ty==NO: return none
  t=sm.tys[base.ty]
- if t.kind!=K_ARRAY && !(dynamic && (t.kind in K_SLICE,K_BYTES)): return none
- if t.kind!=K_BYTES && !(sm.tys[t.a].kind in K_INT,K_FLOAT,K_BOOL): return none
+ if t.kind!=K_ARRAY&&!(dynamic&&(t.kind in K_SLICE,K_BYTES)): return none
+ if t.kind!=K_BYTES&&!(sm.tys[t.a].kind in K_INT,K_FLOAT,K_BOOL): return none
  n=if t.kind==K_ARRAY: t.b else: 0xffff_ffff_ffff_ffff
  lo=_bound(sm,e.b,0,base.r1,n,dynamic) else return none
  hi=_bound(sm,e.c,n,base.r1,n,dynamic) else return none
- if (!lo.local && lo.n>n) || (!hi.local && hi.n>n): return none
- if !lo.local && !hi.local && lo.n>hi.n: return none
+ if (!lo.local&&lo.n>n)||(!hi.local&&hi.n>n): return none
+ if !lo.local&&!hi.local&&lo.n>hi.n: return none
  SplitSpan{base.r1 lo hi}
 
-struct _Depth: vid, depth uint
-struct Facts: addressed Vec<uint>, depths Vec<_Depth>, depth uint, string_input bool
+struct _Depth: vid,depth uint
+struct Facts: addressed Vec<uint>,depths Vec<_Depth>,depth uint,string_input bool
 
-Facts.clear() { addressed.clear(); depths.clear(); depth=0; string_input=false }
+Facts.clear() {addressed.clear();depths.clear();depth=0;string_input=false}
 
 Facts.register(v,d uint) uses alloc:
  for e in depths: if e.vid==v: return
@@ -61,13 +57,13 @@ pkg Facts.leave_loop(st *State,d uint):
  w=0
  for i..st.split_pairs.len:
   p=st.split_pairs[i]
-  if depth_of(p.a)<d&&depth_of(p.b)<d { st.split_pairs[w]=p; w++ }
+  if depth_of(p.a)<d&&depth_of(p.b)<d {st.split_pairs[w]=p;w++}
  st.split_pairs.truncate(w)
  i=depths.len
- while i>0 && st.split_facts.len>0:
-  i--; e=depths[i]
+ while i>0&&st.split_facts.len>0:
+  i--;e=depths[i]
   if e.depth<d: continue
-  v=e.vid; parent=get(st,v); w=0
+  v=e.vid;parent=get(st,v);w=0
   for j..st.split_facts.len:
    fact=st.split_facts[j]
    if fact.vid==v: continue
@@ -75,84 +71,31 @@ pkg Facts.leave_loop(st *State,d uint):
     p=parent else continue
     if p.root==v: continue
     fact.span=p
-   if fact.span.lo.local && fact.span.lo.n==v: fact.span.lo=SplitBound{}
-   if fact.span.hi.local && fact.span.hi.n==v: fact.span.hi=SplitBound{0xffff_ffff_ffff_ffff false}
-   st.split_facts[w]=fact; w++
+   if fact.span.lo.local&&fact.span.lo.n==v: fact.span.lo=SplitBound{}
+   if fact.span.hi.local&&fact.span.hi.n==v: fact.span.hi=SplitBound{0xffff_ffff_ffff_ffff false}
+   st.split_facts[w]=fact;w++
   st.split_facts.truncate(w)
 
 _touches(x SplitSpan,v uint) bool:
- x.root==v || (x.lo.local && x.lo.n==v) || (x.hi.local && x.hi.n==v)
-
-_eq_bound(a,b SplitBound) bool: a.n==b.n && a.local==b.local
-
-_range_disjoint(a,b SplitSpan) bool:
- a.root==b.root && (_eq_bound(a.lo,a.hi) || _eq_bound(b.lo,b.hi) || _at_most(a.hi,b.lo) || _at_most(b.hi,a.lo))
-
-_pair_has(v const []SplitPair,a,b uint) bool:
- if a>b { t=a; a=b; b=t }
- lo=0; hi=v.len
- while lo<hi:
-  mid=(lo+hi)>>1; p=v[mid]
-  if p.a==a&&p.b==b: return true
-  if p.a<a || (p.a==a&&p.b<b): lo=mid+1 else: hi=mid
- false
-
-_pair_push(v *Vec<SplitPair>,a,b uint) uses alloc:
- if a==b: return
- if a>b { t=a; a=b; b=t }
- v.push(SplitPair{a b})
-
-_forget_pairs(st *State,v uint):
- w=0
- for i..st.split_pairs.len:
-  p=st.split_pairs[i]
-  if p.a!=v&&p.b!=v { st.split_pairs[w]=p; w++ }
- st.split_pairs.truncate(w)
-
-_split_fact(st *State,v uint) ?SplitFact:
- for e in st.split_facts: if e.vid==v: return e
- none
-
-_proves_disjoint(st *State,a,b uint) bool:
- if _pair_has(st.split_pairs[..],a,b): return true
- x=_split_fact(st,a) else return false
- y=_split_fact(st,b) else return false
- _range_disjoint(x.span,y.span)
-
-pkg disjoint_locals(st *State,a,b uint) bool: _pair_has(st.split_pairs[..],a,b)
+ x.root==v||(x.lo.local&&x.lo.n==v)||(x.hi.local&&x.hi.n==v)
 
 // Keep safe pair relations when correlated branches use different roots.
 pkg join_split_facts(dst *State,src *State) bool:
- changed=false; pairs=vec.new<SplitPair>()
- for p in dst.split_pairs: if _proves_disjoint(src,p.a,p.b): pairs.push(p)
- for p in src.split_pairs:
-  if _proves_disjoint(dst,p.a,p.b): pairs.push(p)
- for i..dst.split_facts.len:
-  a=dst.split_facts[i]
-  for j in i+1..dst.split_facts.len:
-   b=dst.split_facts[j]
-   if _range_disjoint(a.span,b.span) && _proves_disjoint(src,a.vid,b.vid): _pair_push(&pairs,a.vid,b.vid)
- for i..src.split_facts.len:
-  a=src.split_facts[i]
-  for j in i+1..src.split_facts.len:
-   b=src.split_facts[j]
-   if _range_disjoint(a.span,b.span) && _proves_disjoint(dst,a.vid,b.vid): _pair_push(&pairs,a.vid,b.vid)
- if settle_split_pairs(dst,&pairs): changed=true
- pairs.close()
+ changed=join_split_pairs(dst,src)
  w=0
  for i..dst.split_facts.len:
   a=dst.split_facts[i]
   for e in src.split_facts:
-   if a.vid!=e.vid || a.depth!=e.depth || a.span.root!=e.span.root: continue
-   x=a.span; y=e.span
-   if !_at_most(x.lo,y.lo):
-    a.span.lo=if _at_most(y.lo,x.lo): y.lo else: SplitBound{}
-   if !_at_most(y.hi,x.hi):
-    a.span.hi=if _at_most(x.hi,y.hi): y.hi else: SplitBound{0xffff_ffff_ffff_ffff false}
-   if !_eq_bound(a.span.lo,x.lo) || !_eq_bound(a.span.hi,x.hi): changed=true
-   if changed || w!=i: dst.split_facts[w]=a
-   w++; break
- if w!=dst.split_facts.len { dst.split_facts.truncate(w); changed=true }
+   if a.vid!=e.vid||a.depth!=e.depth||a.span.root!=e.span.root: continue
+   x=a.span;y=e.span
+   if !bound_le(x.lo,y.lo):
+    a.span.lo=if bound_le(y.lo,x.lo): y.lo else: SplitBound{}
+   if !bound_le(y.hi,x.hi):
+    a.span.hi=if bound_le(x.hi,y.hi): y.hi else: SplitBound{0xffff_ffff_ffff_ffff false}
+   if !same_bound(a.span.lo,x.lo)||!same_bound(a.span.hi,x.hi): changed=true
+   if changed||w!=i: dst.split_facts[w]=a
+   w++;break
+ if w!=dst.split_facts.len {dst.split_facts.truncate(w);changed=true}
  changed
 
 // A subslice lies inside its parent, but their bounds have different origins.
@@ -165,16 +108,16 @@ Facts.align(st *State,parts []SplitSpan) bool:
  i=st.split_facts.len
  while !_common(parts):
   if i==0: return false
-  i--; e=st.split_facts[i]
+  i--;e=st.split_facts[i]
   for k..parts.len: if parts[k].root==e.vid: parts[k]=e.span
  true
 
 // Each slice checks lo <= hi before the call. A path orders even distant slices.
 // Cache the original argument slots. Scalar operands never share the proof.
 _slice_chain(sc *SCtx,st *State,first,count uint) uint:
- if count<3 || count>=64: return 0
+ if count<3||count>=64: return 0
  spans SplitSpan[64]
- n=0; slots=0
+ n=0;slots=0
  for i..count:
   id=sc.sm.ctx.cargs[first+i].val
   if reserve.scalar_leaf(sc.sm,id): continue
@@ -183,34 +126,34 @@ _slice_chain(sc *SCtx,st *State,first,count uint) uint:
   spans[n]=part
   slots|=1<<safety_store.slot(i)
   n++
- if n<3 || !sc.splits.align(st,spans[..n]): return 0
+ if n<3||!sc.splits.align(st,spans[..n]): return 0
  before uint[64]
  for i..n:
   for j..n:
-   if _at_most(spans[i].hi,spans[j].lo): before[i]|=1<<j
+   if bound_le(spans[i].hi,spans[j].lo): before[i]|=1<<j
  for k..n:
   for i..n:
    if (before[i] & (1<<k))!=0: before[i]|=before[k]
  for i..n:
   for j..i:
-   if (before[i] & (1<<j))==0 && (before[j] & (1<<i))==0: return 0
+   if (before[i] & (1<<j))==0&&(before[j] & (1<<i))==0: return 0
  sc.dl.proof_uses++
  slots
 
 // A write on any path retires the proof, including changes to the split point.
 Facts.forget(st *State,v uint):
- _forget_pairs(st,v)
+ forget_pairs(st,v)
  w=0
  for i..st.split_facts.len:
   e=st.split_facts[i]
-  if e.vid!=v && !_touches(e.span,v) { st.split_facts[w]=e; w++ }
+  if e.vid!=v&&!_touches(e.span,v) {st.split_facts[w]=e;w++}
  st.split_facts.truncate(w)
 
 // An indirect write can replace an input string without adding a local owner.
 invalidate_records(sc *SCtx,st *State,v,writer,field uint):
- if sc.splits.string_input && v!=writer && v<st.flags.len && sc.fid<sc.sm.fns.len:
+ if sc.splits.string_input&&v!=writer&&v<st.flags.len&&sc.fid<sc.sm.fns.len:
   f=&sc.sm.fns[sc.fid]
-  if v<f.par_n && sc.sm.fparams[f.par_s+v].ty==T_STR: st.flags[v]|=FL_ALIAS
+  if v<f.par_n&&sc.sm.fparams[f.par_s+v].ty==T_STR: st.flags[v]|=FL_ALIAS
  forget_records(sc,v,field==safety_cursor.ADVANCE)
 
 forget_records(sc *SCtx,v uint,advance bool=false):
@@ -226,17 +169,17 @@ address(sc *SCtx,st *State,v,ty uint) uses alloc:
  safety_projection.keep(sc,v)
  if sc.dl.pointees.len>0: _=sc.dl.pointees.remove(v)
  forget_views(sc,st,v)
- if ty==T_STR && v<sc.is_param.len && sc.is_param[v]==2: sc.splits.string_input=true
- if ty==NO || (ty!=T_U64 && !(sc.sm.tys[ty].kind in K_SLICE,K_BYTES)): return
+ if ty==T_STR&&v<sc.is_param.len&&sc.is_param[v]==2: sc.splits.string_input=true
+ if ty==NO||(ty!=T_U64&&!(sc.sm.tys[ty].kind in K_SLICE,K_BYTES)): return
  if !safety_util.has_u(&sc.splits.addressed,v): sc.splits.addressed.push(v)
 
 pkg Facts.remember(st *State,v uint,x SplitSpan) uses alloc:
- _forget_pairs(st,v)
+ forget_pairs(st,v)
  for a in addressed:
-  if a==v || _touches(x,a): return
+  if a==v||_touches(x,a): return
  d=depth_of(v)
  for i..st.split_facts.len:
-  if st.split_facts[i].vid==v { st.split_facts[i]=SplitFact{v d x}; return }
+  if st.split_facts[i].vid==v {st.split_facts[i]=SplitFact{v d x};return}
  st.split_facts.push(SplitFact{v d x})
 
 bind(sc *SCtx,st *State,v,id uint) uses alloc:
@@ -246,7 +189,7 @@ bind(sc *SCtx,st *State,v,id uint) uses alloc:
 // Existing subslices still describe the old storage. Keep its enclosing
 // interval before resolving a replacement that may itself be a subslice.
 pkg replace_slice(sc *SCtx,st *State,v,ty,id uint) ?SplitSpan:
- if ty==NO || !(sc.sm.tys[ty].kind in K_SLICE,K_BYTES): return none
+ if ty==NO||!(sc.sm.tys[ty].kind in K_SLICE,K_BYTES): return none
  parent=sc.splits.get(st,v)
  if p=parent:
   for i..st.split_facts.len:
@@ -260,25 +203,22 @@ disjoint(sc *SCtx,st *State,lhs,rhs uint,pair bool,method bool=false) bool:
  y=_part(sc,st,rhs,pair) else return false
  if method:
   for v in sc.splits.addressed:
-   if _touches(x,v) || _touches(y,v): return false
- if method || st.split_facts.len>0: sc.dl.proof_uses++
+   if _touches(x,v)||_touches(y,v): return false
+ if method||st.split_facts.len>0: sc.dl.proof_uses++
  sc.splits.separate(st,x,y)
 
-Facts.get(st *State,v uint) ?SplitSpan:
- for e in st.split_facts:
-  if e.vid==v: return e.span
- none
+Facts.get(st *State,v uint) ?SplitSpan: split_span(st,v)
 
 Facts.separate(st *State,x,y SplitSpan) bool:
  if x.root!=y.root:
   parts=[x,y]
   if !align(st,parts): return false
-  x=parts[0]; y=parts[1]
+  x=parts[0];y=parts[1]
  // Bounds checks rule out reversed slices, so hi<=lo means empty.
- _at_most(x.hi,y.lo) || _at_most(y.hi,x.lo) || _at_most(x.hi,x.lo) || _at_most(y.hi,y.lo)
+ bound_le(x.hi,y.lo)||bound_le(y.hi,x.lo)||bound_le(x.hi,x.lo)||bound_le(y.hi,y.lo)
 
 separate_writer(sc *SCtx,st *State,a,slice_id,b,key,via uint,chain *uint) bool uses alloc:
- if (a==NO && slice_id==NO) || st.split_facts.len==0: return false
+ if (a==NO&&slice_id==NO)||st.split_facts.len==0: return false
  y=sc.splits.get(st,b) else return false
  if slice_id!=NO:
   part=_part(sc,st,slice_id,true) else return false
@@ -288,21 +228,21 @@ separate_writer(sc *SCtx,st *State,a,slice_id,b,key,via uint,chain *uint) bool u
  sc.dl.proof_uses++
  if sc.splits.separate(st,x,y): return true
  // Only live views passed together in this call can witness a chain.
- if via==NO || sc.in_trust || st.split_facts.len<3: return false
- sm=sc.sm; ctx=sm.ctx; id=key^(1<<30)
+ if via==NO||sc.in_trust||st.split_facts.len<3: return false
+ sm=sc.sm;ctx=sm.ctx;id=key^(1<<30)
  if id>=ctx.exprs.len: return false
  call=ctx.exprs[id]
- if call.kind!=EK_CALL || call.ival<3 || call.ival>=64: return false
+ if call.kind!=EK_CALL||call.ival<3||call.ival>=64: return false
  offset=if sm.einfo[call.a].rk==RK_METHOD: 1 else: 0
- i=NO; j=NO
+ i=NO;j=NO
  for k..call.ival:
   arg=ctx.cargs[call.d+k].val
   if reserve.scalar_leaf(sm,arg): continue
   ei=sm.einfo[arg]
-  if ei.rk!=RK_LOCAL || (ei.r1<st.inv_own.len && st.inv_own[ei.r1].own!=NO): return false
+  if ei.rk!=RK_LOCAL||(ei.r1<st.inv_own.len&&st.inv_own[ei.r1].own!=NO): return false
   if ei.r1==a: i=k
   if ei.r1==b: j=k
- i!=NO && j!=NO && sibling_args(sc,st,id,i+offset,j+offset,chain)
+ i!=NO&&j!=NO&&sibling_args(sc,st,id,i+offset,j+offset,chain)
 
 // The receiver stays exclusive. Its stored views can only read their backing data.
 // Check the whole local because the borrow list includes its sibling fields.
@@ -310,32 +250,32 @@ pkg shared_backing(sc *SCtx,id uint) bool uses alloc:
  sm=sc.sm
  while sm.einfo[id].rk==RK_FIELD: id=sm.ctx.exprs[id].a
  // shortcut: match the 32-node isolation limit until larger records need a cached type summary.
- ei=sm.einfo[id]; budget=32
- if ei.rk!=RK_LOCAL || ei.ty==NO || sm.tys[ei.ty].kind!=K_STRUCT: return false
- !safety_arena.has_ext_mut_ptr0(sm,ei.ty) && _view_storage(sc,ei.ty,&budget)
+ ei=sm.einfo[id];budget=32
+ if ei.rk!=RK_LOCAL||ei.ty==NO||sm.tys[ei.ty].kind!=K_STRUCT: return false
+ !safety_arena.has_ext_mut_ptr0(sm,ei.ty)&&_view_storage(sc,ei.ty,&budget)
 
 // For a returned address, a borrowed slice could contain writable pointers.
 _view_storage(sc *SCtx,ty uint,budget *uint,write bool=false) bool:
- if ty==NO || *budget==0: return false
+ if ty==NO||*budget==0: return false
  *budget-=1
- sm=sc.sm; t=sm.tys[ty]
+ sm=sc.sm;t=sm.tys[ty]
  if t.kind!=K_STRUCT:
-  return (t.kind in K_INT,K_FLOAT,K_BOOL,K_STR) || (!write && sm.is_const_slice(ty))
+  return (t.kind in K_INT,K_FLOAT,K_BOOL,K_STR)||(!write&&sm.is_const_slice(ty))
  elem=sm.vec_buf_elem(ty)
  if elem!=NO:
-  return (!write && safety_pointer.shared_views(sc,elem)) || _view_storage(sc,elem,budget,write)
- si=sm.structs[t.a]; mn=safety_util.std_short_name(sm.ctx,si.module)
+  return (!write&&safety_pointer.shared_views(sc,elem))||_view_storage(sc,elem,budget,write)
+ si=sm.structs[t.a];mn=safety_util.std_short_name(sm.ctx,si.module)
  if mn=="map":
-  if si.name=="StrMap" || si.name=="U64Map": return true
-  if si.is_mono && si.orig_name=="Map":
+  if si.name=="StrMap"||si.name=="U64Map": return true
+  if si.is_mono&&si.orig_name=="Map":
    for i..si.orig_n: if !_view_storage(sc,sm.tids[si.orig_s+i],budget,write): return false
    return true
- elif mn=="vec" && si.is_mono && si.orig_name=="VecIntoIter":
+ elif mn=="vec"&&si.is_mono&&si.orig_name=="VecIntoIter":
   for i..si.orig_n: if !_view_storage(sc,sm.tids[si.orig_s+i],budget,write): return false
   return true
  elif mn=="map_iter":
   if si.name=="StrMapIter": return true
-  if si.is_mono && (si.orig_name in "MapIter","MapRefIter","MapIntoIter"):
+  if si.is_mono&&(si.orig_name in "MapIter","MapRefIter","MapIntoIter"):
    for i..si.orig_n: if !_view_storage(sc,sm.tids[si.orig_s+i],budget,write): return false
    return true
  for i..si.f_n:
@@ -343,8 +283,8 @@ _view_storage(sc *SCtx,ty uint,budget *uint,write bool=false) bool:
  true
 
 pkg stored_record(sc *SCtx,ty uint) bool uses alloc:
- sm=sc.sm; budget=32
- if ty==NO || sm.tys[ty].kind!=K_STRUCT || sc.sum.has_ar[sm.tys[ty].a]!=0: return false
+ sm=sc.sm;budget=32
+ if ty==NO||sm.tys[ty].kind!=K_STRUCT||sc.sum.has_ar[sm.tys[ty].a]!=0: return false
  _view_storage(sc,ty,&budget,true)
 
 // A write to a local collection cannot reset the string storage it borrows.
@@ -352,58 +292,59 @@ pkg stored_root(sc *SCtx,id uint) uint uses alloc:
  sm=sc.sm
  while sm.einfo[id].rk==RK_FIELD: id=sm.ctx.exprs[id].a
  ei=sm.einfo[id]
- if ei.rk==RK_LOCAL && stored_record(sc,ei.ty): ei.r1 else: NO
+ if ei.rk==RK_LOCAL&&stored_record(sc,ei.ty): ei.r1 else: NO
 
 pkg is_view_storage(sc *SCtx,ty uint) bool uses alloc:
  sm=sc.sm
- ty!=NO && ((sm.tys[ty].kind in K_INT,K_FLOAT,K_BOOL) || stored_record(sc,ty))
+ ty!=NO&&((sm.tys[ty].kind in K_INT,K_FLOAT,K_BOOL)||stored_record(sc,ty))
 
 pkg row_storage(sc *SCtx,ty uint) bool uses alloc:
  sm=sc.sm
- if ty==NO || !sm.is_ptr(ty) || sm.is_const_ptr(ty): return false
+ if ty==NO||!sm.is_ptr(ty)||sm.is_const_ptr(ty): return false
  is_view_storage(sc,sm.tys[ty].a)
 
 pkg returned_storage(sc *SCtx,id uint) uint uses alloc:
- sm=sc.sm; ex=sm.ctx.exprs[id]
+ sm=sc.sm;ex=sm.ctx.exprs[id]
  if ex.kind!=EK_CALL: return NO
- ci=sm.einfo[ex.a]; ty=sm.einfo[id].ty
- if ci.rk!=RK_METHOD || ci.r2!=0 || sc.sum.ret_b[ci.r1]!=1 || sc.sum.ret_a[ci.r1]!=0: return NO
- if ty==NO || !(sm.tys[ty].kind in K_PTR,K_SLICE) || sm.tys[ty].flag: return NO
+ ci=sm.einfo[ex.a];ty=sm.einfo[id].ty
+ if ci.rk!=RK_METHOD||ci.r2!=0||sc.sum.ret_b[ci.r1]!=1||sc.sum.ret_a[ci.r1]!=0: return NO
+ if ty==NO||!(sm.tys[ty].kind in K_PTR,K_SLICE)||sm.tys[ty].flag: return NO
  recv=sm.ctx.exprs[ex.a].a
  root=local_root_vid(sm,recv,owned=true)
- if root!=NO && stored_record(sc,sm.einfo[recv].ty): root else: NO
+ if root!=NO&&stored_record(sc,sm.einfo[recv].ty): root else: NO
 
 // Direct arrays and owned buffers keep their field. Stored views may point across fields.
-struct _FieldArg: root,slot uint, view bool
+struct _FieldArg: root,slot uint,view bool
 
 _inline_arg(sc *SCtx,st *State,id uint,receiver bool=false) ?_FieldArg uses alloc:
- sm=sc.sm; ctx=sm.ctx; e=ctx.exprs[id]
+ sm=sc.sm;ctx=sm.ctx;e=ctx.exprs[id]
  local=sm.einfo[id]
- if !receiver && local.rk==RK_LOCAL && safety_ptr_view.immutable_view(sm,local.ty):
+ if !receiver&&local.rk==RK_LOCAL&&safety_ptr_view.immutable_view(sm,local.ty):
   edge=safety_field.sole_borrow(st,local.r1) else return none
-  if edge.inherited || edge.field==0 || edge.field>=safety_cursor.ADVANCE: return none
-  if local.r1<st.inv_own.len && st.inv_own[local.r1].own!=NO: return none
+  if edge.inherited||edge.field==0||edge.field>=safety_cursor.ADVANCE: return none
+  if local.r1<st.inv_own.len&&st.inv_own[local.r1].own!=NO: return none
   return _FieldArg{edge.own edge.field-1 true}
- if e.kind==EK_CAST && local.ty==T_STR { id=e.b; e=ctx.exprs[id] }
- if receiver && e.kind==EK_ADDROF { id=e.a; e=ctx.exprs[id] }
+ if e.kind==EK_CAST&&local.ty==T_STR {id=e.b;e=ctx.exprs[id]}
+ if receiver&&e.kind==EK_ADDROF {id=e.a;e=ctx.exprs[id]}
  view=e.kind!=EK_ADDROF
- projected=receiver || e.kind in EK_SLICE,EK_ADDROF
- if receiver && e.kind!=EK_INDEX:
+ projected=receiver||e.kind in EK_SLICE,EK_ADDROF
+ if receiver&&e.kind!=EK_INDEX:
   if !safety_field.scalar_storage(sm,sm.einfo[id].ty): return none
- elif projected { id=e.a; if e.kind==EK_SLICE { src=safety_cursor.storage_view(sm,sc.sum,id); if src!=NO: id=src } }
+ elif projected {id=e.a;if e.kind==EK_SLICE {src=safety_cursor.storage_view(sm,sc.sum,id);if src!=NO: id=src}}
  elif e.kind==EK_CALL:
   id=safety_cursor.storage_view(sm,sc.sum,id)
   if id==NO: return none
   projected=true
- field=sm.einfo[id]; ty=field.ty
+ field=sm.einfo[id];ty=field.ty
  if ty==NO: return none
- if sm.tys[ty].kind==K_STRUCT && projected:
+ if sm.tys[ty].kind==K_STRUCT&&projected:
   elem=sm.vec_buf_elem(ty)
   if elem!=NO: ty=elem
   elif view: return none
- elif view && sm.tys[ty].kind!=K_ARRAY: return none
+ elif view&&sm.tys[ty].kind!=K_ARRAY: return none
  if ty==NO: return none
- if safety_util.is_escape_ty0(sm,ty) && (view || !safety_field.isolated_storage(sm,ty,rows=true,arrays=true)): return none
+ if safety_util.is_escape_ty0(sm,ty)&&(view||!safety_field.isolated_storage(sm,ty,rows=true,arrays=true)):
+  return none
  if field.rk==RK_SELF_FIELD: return _FieldArg{sc.self_vid field.r2 view}
  if field.rk!=RK_FIELD: return none
  base=sm.einfo[ctx.exprs[id].a]
@@ -413,88 +354,93 @@ _inline_arg(sc *SCtx,st *State,id uint,receiver bool=false) ?_FieldArg uses allo
 
 // Evaluating other arguments cannot change the split point or either descriptor.
 _pair(sm *Sema,first,n,i,j uint) bool:
- if i>=n || j>=n || i==j: return false
+ if i>=n||j>=n||i==j: return false
  for k..n:
-  if k==i || k==j: continue
+  if k==i||k==j: continue
   id=sm.ctx.cargs[first+k].val
-  if sm.ctx.exprs[id].kind>EK_NONE && !reserve.scalar_leaf(sm,id): return false
+  if sm.ctx.exprs[id].kind>EK_NONE&&!reserve.scalar_leaf(sm,id): return false
  true
 
 _ordered(sc *SCtx,st *State,first,n,params,i,j uint,chain *uint) bool:
- if n<3 || n!=params || i>=n || j>=n: return false
+ if n<3||n!=params||i>=n||j>=n: return false
  if *chain==NO: *chain=_slice_chain(sc,st,first,n)
  pair=(1<<safety_store.slot(i))|(1<<safety_store.slot(j))
  (*chain&pair)==pair
 
 _operand_call(sc *SCtx,callee uint) (uint,bool):
- sm=sc.sm; fn_=sm.einfo[callee]; f=fn_.r1
- if fn_.rk!=RK_FN && fn_.rk!=RK_METHOD: return (NO,false)
- if sm.fns[f].par_n>=64 || sc.sum.stores.has(f): return (NO,false)
+ sm=sc.sm;fn_=sm.einfo[callee];f=fn_.r1
+ if fn_.rk!=RK_FN&&fn_.rk!=RK_METHOD: return (NO,false)
+ if sm.fns[f].par_n>=64||sc.sum.stores.has(f): return (NO,false)
  (f,(sc.sum.ret_b[f]|sc.sum.ret_a[f]|sc.sum.stores_global[f])==0)
 
 _split_receiver(sc *SCtx,f,recv uint) bool uses alloc:
- sm=sc.sm; base=sm.einfo[recv]
- if base.rk!=RK_LOCAL || !safety_field.isolated_storage(sm,base.ty) || sc.sum.is_owning_ty(sm,base.ty): return false
+ sm=sc.sm;base=sm.einfo[recv]
+ if base.rk!=RK_LOCAL||!safety_field.isolated_storage(sm,base.ty)||sc.sum.is_owning_ty(sm,base.ty): return false
  sig=&sm.fns[f]
- !sig.has_trust && !sig.has_arena_trust && ((sig.decl_eff|sig.inf_eff)&EFF_MEM)==0
+ !sig.has_trust&&!sig.has_arena_trust&&((sig.decl_eff|sig.inf_eff)&EFF_MEM)==0
 
 // Use the actual writer. Other arguments may be disjoint from a live view
 // even when this inline slice overlaps it.
 pkg inline_slice(sc *SCtx,st *State,id,key,via uint) uint uses alloc:
- if sc.in_trust || st.split_facts.len==0 || via==NO: return NO
- sm=sc.sm; ctx=sm.ctx; call=key^(1<<30)
- if !(sm.tys[via].kind in K_SLICE,K_BYTES) || call>=ctx.exprs.len: return NO
+ if sc.in_trust||st.split_facts.len==0||via==NO: return NO
+ sm=sc.sm;ctx=sm.ctx;call=key^(1<<30)
+ if !(sm.tys[via].kind in K_SLICE,K_BYTES)||call>=ctx.exprs.len: return NO
  ex=ctx.exprs[call]
  if ex.kind!=EK_CALL: return NO
  f,no_escape=_operand_call(sc,ex.a)
  if !no_escape: return NO
  fn_=sm.einfo[ex.a]
  if fn_.rk==RK_METHOD:
-  if fn_.r2!=0 || !_split_receiver(sc,f,ctx.exprs[ex.a].a): return NO
+  if fn_.r2!=0||!_split_receiver(sc,f,ctx.exprs[ex.a].a): return NO
  elif sm.fns[f].recv!=NO: return NO
  writer=NO
  for i..ctx.explicit_args(&ex):
   arg=ctx.cargs[ex.d+i].val
-  if ctx.exprs[arg].kind<=EK_NONE || reserve.scalar_leaf(sm,arg): continue
+  if ctx.exprs[arg].kind<=EK_NONE||reserve.scalar_leaf(sm,arg): continue
   part=_part(sc,st,arg,true) else return NO
   for v in sc.splits.addressed: if _touches(part,v): return NO
   if arg==id: writer=id
  writer
 // Only relax the conflict between these operands, never the mutation checks.
 sibling_args(sc *SCtx,st *State,id,i,j uint,chain *uint) bool uses alloc:
- sm=sc.sm; ctx=sm.ctx; ex=ctx.exprs[id]
+ sm=sc.sm;ctx=sm.ctx;ex=ctx.exprs[id]
  if ex.kind!=EK_CALL: return false
- fn_=sm.einfo[ex.a]; f,no_escape=_operand_call(sc,ex.a)
+ fn_=sm.einfo[ex.a];f,no_escape=_operand_call(sc,ex.a)
  if f==NO: return false
  n=ctx.explicit_args(&ex)
  if fn_.rk==RK_METHOD:
-  if !no_escape || fn_.r2!=0: return false
+  if !no_escape||fn_.r2!=0: return false
   recv=ctx.exprs[ex.a].a
   // Group zero is the receiver. Explicit operands stay in source order.
-  if i>0 && j>0:
+  if i>0&&j>0:
    if !_split_receiver(sc,f,recv): return false
    if !_pair(sm,ex.d,n,i-1,j-1): return _ordered(sc,st,ex.d,n,sm.fns[f].par_n,i-1,j-1,chain)
-   a=ctx.cargs[ex.d+i-1].val; b=ctx.cargs[ex.d+j-1].val
-   if ctx.exprs[a].kind==EK_IDENT && ctx.exprs[b].kind==EK_IDENT && sm.einfo[a].rk==RK_LOCAL && sm.einfo[b].rk==RK_LOCAL && _pair_has(st.split_pairs[..],sm.einfo[a].r1,sm.einfo[b].r1): { sc.dl.proof_uses++; return true }
+   a=ctx.cargs[ex.d+i-1].val;b=ctx.cargs[ex.d+j-1].val
+   if (ctx.exprs[a].kind==EK_IDENT&&ctx.exprs[b].kind==EK_IDENT&&
+    sm.einfo[a].rk==RK_LOCAL&&sm.einfo[b].rk==RK_LOCAL&&disjoint_locals(st,sm.einfo[a].r1,sm.einfo[b].r1)):
+    sc.dl.proof_uses++
+    return true
    return disjoint(sc,st,a,b,true,true)
-  if i!=0 || j!=1 || n!=1: return false
+  if i!=0||j!=1||n!=1: return false
   a=_inline_arg(sc,st,recv,true) else return false
-  if sm.einfo[ctx.cargs[ex.d].val].rk==RK_LOCAL && !(sm.einfo[recv].rk in RK_SELF_FIELD,RK_FIELD): return false
+  if sm.einfo[ctx.cargs[ex.d].val].rk==RK_LOCAL&&!(sm.einfo[recv].rk in RK_SELF_FIELD,RK_FIELD): return false
   b=_inline_arg(sc,st,ctx.cargs[ex.d].val) else return false
-  return b.view && a.root==b.root && a.slot!=b.slot
- if sm.fns[f].recv!=NO || i>=n || j>=n: return false
- lhs=ctx.cargs[ex.d+i].val; rhs=ctx.cargs[ex.d+j].val
- a=sm.einfo[lhs]; b=sm.einfo[rhs]
- if no_escape && _pair(sm,ex.d,n,i,j) && ctx.exprs[lhs].kind==EK_IDENT && ctx.exprs[rhs].kind==EK_IDENT && a.rk==RK_LOCAL && b.rk==RK_LOCAL && disjoint_locals(st,a.r1,b.r1):
-  sc.dl.proof_uses++; return true
- named=sm.einfo[lhs].rk==RK_LOCAL || sm.einfo[rhs].rk==RK_LOCAL
- direct=(ctx.exprs[lhs].kind in EK_ADDROF,EK_CALL) || (ctx.exprs[rhs].kind in EK_ADDROF,EK_CALL)
- if no_escape && (!named || (direct && _pair(sm,ex.d,n,i,j))):
+  return b.view&&a.root==b.root&&a.slot!=b.slot
+ if sm.fns[f].recv!=NO||i>=n||j>=n: return false
+ lhs=ctx.cargs[ex.d+i].val;rhs=ctx.cargs[ex.d+j].val
+ a=sm.einfo[lhs];b=sm.einfo[rhs]
+ if (no_escape&&_pair(sm,ex.d,n,i,j)&&ctx.exprs[lhs].kind==EK_IDENT&&ctx.exprs[rhs].kind==EK_IDENT&&
+  a.rk==RK_LOCAL&&b.rk==RK_LOCAL&&disjoint_locals(st,a.r1,b.r1)):
+  sc.dl.proof_uses++;return true
+ named=sm.einfo[lhs].rk==RK_LOCAL||sm.einfo[rhs].rk==RK_LOCAL
+ direct=(ctx.exprs[lhs].kind in EK_ADDROF,EK_CALL)||(ctx.exprs[rhs].kind in EK_ADDROF,EK_CALL)
+ if no_escape&&(!named||(direct&&_pair(sm,ex.d,n,i,j))):
   if a=_inline_arg(sc,st,lhs):
-   if b=_inline_arg(sc,st,rhs): return (a.view || b.view) && a.root==b.root && a.slot!=b.slot
- if no_escape && (ctx.exprs[lhs].kind==EK_SLICE || st.split_facts.len>0):
+   if b=_inline_arg(sc,st,rhs): return (a.view||b.view)&&a.root==b.root&&a.slot!=b.slot
+ if no_escape&&(ctx.exprs[lhs].kind==EK_SLICE||st.split_facts.len>0):
   if _ordered(sc,st,ex.d,n,sm.fns[f].par_n,i,j,chain): return true
   if disjoint(sc,st,lhs,rhs,_pair(sm,ex.d,n,i,j)): return true
- if a.rk!=RK_LOCAL || b.rk!=RK_LOCAL || a.ty==NO || b.ty==NO || !sm.is_ptr(a.ty) || !sm.is_ptr(b.ty): return false
+ if a.rk!=RK_LOCAL||b.rk!=RK_LOCAL||a.ty==NO||b.ty==NO||!sm.is_ptr(a.ty)||!sm.is_ptr(b.ty): return false
  // Distinct inline addresses need not imply distinct stored pointers.
- safety_field.separate_storage(st,a.r1,b.r1,false) && !safety_arena.has_ext_mut_ptr0(sm,sm.tys[a.ty].a) && !safety_arena.has_ext_mut_ptr0(sm,sm.tys[b.ty].a)
+ (safety_field.separate_storage(st,a.r1,b.r1,false)&&!safety_arena.has_ext_mut_ptr0(sm,sm.tys[a.ty].a)&&
+  !safety_arena.has_ext_mut_ptr0(sm,sm.tys[b.ty].a))
