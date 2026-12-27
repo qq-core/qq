@@ -106,6 +106,28 @@ Session._begin_typed() uses alloc mem io:
   typed=true
   if ctx.errs==0 && base.valid && plan.edges.len==ctx.files.len: live.capture(&base,plan.edges.len)
 
+_check_group(sp *pool.Pool,roots,given const *Vec<str>,report *cli_check_report.Report) uses io alloc mem:
+ ctx=ctx_new()
+ defer close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ use plan=query_cache.new(false)
+ loaded=load.load_plan(&ctx,roots,[],&plan)
+ failed=!loaded
+ if loaded:
+  sm=chk.check_ex(&ctx,false,false,false,0)
+  failed=ctx.errs > 0
+  drop_val(&sm)
+ use literal=source_path.literals(sp,&ctx,given,roots)
+ report.collect(&ctx,true,false,failed,failed,&literal)
+
+_check_groups(sp *pool.Pool,groups const *Vec<Vec<str>>,given const *Vec<str>,out *Buf) uses io alloc mem:
+ use report=cli_check_report.Report{}
+ for i..groups.len: _check_group(sp,&(*groups)[i],given,&report)
+ _=report.append_json(out,false,groups.len,0)
+ if !str.is_utf8(out.as_str()):
+  out.clear()
+  _error(out,"invalid UTF-8 result")
+
 Session.check(op str,files *Vec<str>,sp *pool.Pool) str uses alloc mem io:
  if op=="safety" && safety_out.len>0: return safety_out.as_str()
  if op=="cost" && cost_out.len>0: return cost_out.as_str()
@@ -211,6 +233,11 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
  fresh=load.Manifest{}
  msg=resolve_inputs(sp,files,&fresh)
  if msg.len>0 { _error(out,msg); return false }
+ if op=="c":
+  use groups=pkg_check_groups.plan(sp,files)
+  if groups.len > 0:
+   _check_groups(sp,&groups,&given,out)
+   return true
  ctx=live.sm.ctx
  if !refresh(files,sp,op=="s",&fresh,(op=="safety" || (op=="ownership" && live.sm.ctx.errs>0)) && live.active):
   if ctx.errs>0:

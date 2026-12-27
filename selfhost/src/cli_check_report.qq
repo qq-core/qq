@@ -65,26 +65,31 @@ _field(out *Buf,key,data,opening,closing str) uses alloc:
  out.push(data)
  out.push(closing)
 
+Report.append_json(sb *Buf,lint bool,groups,fixed uint,preview str="") bool uses alloc:
+ unsuccessful=failed||(lint&&warned)
+ sb.push(if unsuccessful: "{\"ok\":false" else: "{\"ok\":true")
+ _field(sb,"errors",errors.as_str(),"[","]")
+ _field(sb,"warnings",warnings.as_str(),"[","]")
+ if fixed > 0:
+  sb.push(",\"fixed\":")
+  sb.push_u64(fixed)
+ _field(sb,"edits",preview,"[","]")
+ if dead.len > 0:
+  sb.push(",\"dead\":")
+  sigs.push_jstr(sb,str.trim_right(dead.as_str()))
+ opening=if groups > 1: "{\"projects\":[" else: ""
+ closing=if groups > 1: "]}" else: ""
+ _field(sb,"safety_cfg_shadow",shadow.as_str(),opening,closing)
+ _field(sb,"safety_cfg_cutover",cutover.as_str(),opening,closing)
+ sb.push("}\n")
+ unsuccessful
+
 Report.write(as_json,lint,dry_run bool,groups,fixed,touched uint,preview str="") int uses io alloc mem:
  unsuccessful=failed||(lint&&warned)
  if as_json:
   use sb=str.buf_new()
-  sb.push(if unsuccessful: "{\"ok\":false" else: "{\"ok\":true")
-  _field(&sb,"errors",errors.as_str(),"[","]")
-  _field(&sb,"warnings",warnings.as_str(),"[","]")
-  if fixed > 0:
-   sb.push(",\"fixed\":")
-   sb.push_u64(fixed)
-  _field(&sb,"edits",preview,"[","]")
-  if dead.len > 0:
-   sb.push(",\"dead\":")
-   sigs.push_jstr(&sb,str.trim_right(dead.as_str()))
-  opening=if groups > 1: "{\"projects\":[" else: ""
-  closing=if groups > 1: "]}" else: ""
-  _field(&sb,"safety_cfg_shadow",shadow.as_str(),opening,closing)
-  _field(&sb,"safety_cfg_cutover",cutover.as_str(),opening,closing)
-  sb.push_byte('}')
-  io.println(sb.as_str())
+  unsuccessful=append_json(&sb,lint,groups,fixed,preview)
+  io.print(sb.as_str())
  else:
   if shadow_checked > 0:
    if shadow_failed: io.eprintln("Safety CFG shadow failed")
