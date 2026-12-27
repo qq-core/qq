@@ -80,7 +80,8 @@ _anon(ax *Axioms,sp *Pool,ctx const *Ctx,mi,fi,line,col uint,name,root_dir str,c
  for i..ax.trust_sites.len:
   st=&ax.trust_sites[i]
   if st.line==line&&st.file==file&&st.fn_name==nm {_merge(st,c);return}
- ax.trust_sites.push(TrustSite{fn_name=nm =file =line trust_blocks=c.blocks() trust_arena=c.arena uses_mem=c.uses_mem>0 uses_mmio=c.uses_mmio>0 is_std=std_mod})
+ ax.trust_sites.push(TrustSite{fn_name=nm =file =line trust_blocks=c.blocks() trust_arena=c.arena
+  uses_mem=c.uses_mem>0 uses_mmio=c.uses_mmio>0 is_std=std_mod})
 
 _u_cmp(a,b uint) int: if a < b: -1 elif a > b: 1 else: 0
 
@@ -101,9 +102,22 @@ _ext_cmp(a,b ExtSite) int:
 _is_helper(sm const *Sema,fid uint) bool:
  sm.drops.h_fids.len > 0&&sm.drops.h_map.has(fid)
 
+// Library roots contain only owned tables of IDs. The path map is scratch storage.
+_library_roots(sm const *Sema,files const *Vec<str>) safety_templates.Library uses alloc mem io:
+ use keys=pool.pool_new()
+ use roots=source_path.roots(&keys,files)
+ lib=safety_templates.library(sm,&keys,&roots)
+ if lib.fids.len==0&&lib.templates.len==0:
+  ctx const *Ctx=sm.ctx
+  for fid,f in sm.fns:
+   if f.is_test&&f.file<ctx.files.len&&roots.has(ctx.files[f.file].path): lib.fids.push(fid)
+ lib
+
 /// Computes transitively reachable trust/mem sites and extern FFI symbols from entry points.
 collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
  sites ?*pkg_audit_sites.Recorder=none) Axioms uses alloc mem io:
+ has_main=sm.main_fn!=NO
+ lib=if has_main: safety_templates.Library{} else: _library_roots(sm,files)
  ctx const *Ctx=sm.ctx
  ax=Axioms{trust_sites=vec.new<TrustSite>() externs=vec.new<ExtSite>()}
  win=source_path.windows(files)
@@ -118,12 +132,8 @@ collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
  w=pkg_audit_flow.Walk{=sm fn_live=&fn_live glob_live=&glob_live ext_live=&ext_live wl=&wl pending=&pending =sites}
  use decl_slot=vec.zeros<uint>(if sites==none: ctx.fndecls.len+1 else: 0)
  use counter=audit.AW{=ctx separate_lambdas=true}
- has_main=sm.main_fn!=NO
  if has_main: w.mark_fn(sm.main_fn)
  else:
-  use keys=pool.pool_new()
-  use roots=source_path.roots(&keys,files)
-  lib=safety_templates.library(sm,&keys,&roots)
   for fid in lib.fids: w.mark_fn(fid)
   for xid in lib.xids: w.mark_ext(xid)
   for gi in lib.gids: w.mark_glob(gi)
@@ -142,10 +152,6 @@ collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
    if c.blocks()>0||c.asm_u32>0:
     if c.asm_u32>0: c.uses_mmio=1
     _anon(&ax,sp,ctx,lam.module,e.file,e.line,e.col,"",root_dir,c)
-  if lib.fids.len==0&&lib.templates.len==0:
-   for fid..nf:
-    f=sm.fns[fid]
-    if f.is_test&&f.file < ctx.files.len&&roots.has(ctx.files[f.file].path): w.mark_fn(fid)
  if entries=exports: for fid in *entries: w.mark_fn(fid)
  for gi..ng {if reach.startup(sm,gi): w.mark_glob(gi)}
  w.drain(has_main)
@@ -182,7 +188,8 @@ collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
   mn=if g.module < ctx.mods.len: ctx.mods[g.module].name else: ""
   nm=if mn.len > 0: pool.join3(sp,mn,".",g.name) else: g.name
   file=_norm_file(ctx,sp,g.file,is_std,root_dir)
-  ax.trust_sites.push(TrustSite{fn_name=nm file=file line=g.line trust_blocks=cnt.blocks() trust_arena=cnt.arena uses_mem=false uses_mmio=false is_std=is_std})
+  ax.trust_sites.push(TrustSite{fn_name=nm file=file line=g.line trust_blocks=cnt.blocks() trust_arena=cnt.arena
+   uses_mem=false uses_mmio=false is_std=is_std})
  for xid..ne:
   if !ext_live[xid]: continue
   ex=sm.externs[xid]
@@ -197,7 +204,8 @@ collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
 
 /// Appends transitive reachable axiom fields to a `qq safety --json` object.
 write_json(ax const *Axioms,out *Buf) uses alloc:
- out.push(f",\"reachable_trust_count\":{ax.trust_sites.len},\"reachable_extern_count\":{ax.externs.len},\"reachable_trust_sites\":[")
+ out.push(f",\"reachable_trust_count\":{ax.trust_sites.len},\"reachable_extern_count\":{ax.externs.len}")
+ out.push(",\"reachable_trust_sites\":[")
  for i..ax.trust_sites.len:
   s=ax.trust_sites[i]
   if i > 0: out.push_byte(',')
