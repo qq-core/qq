@@ -284,12 +284,11 @@ pkg pair() (int,int) uses net:
  if r<0: return (r,-1)
  (r,buf[0] as int)
 
-// An eventfd takes a native 64-bit word. A pipe or socket needs just one byte.
+// Eventfd needs a native 64-bit word. On supported little-endian targets its first byte also wakes a stream.
+const _WAKE_WORD uint[1]=[1]
 pkg write_wake(fd int,shared bool) uses io:
- word uint=1
- byte_on byte=1
- if shared: _=trust {write_fd(fd as uint,(&word) as const *byte,8)}
- else: _=trust {write_fd(fd as uint,&byte_on,1)}
+ n=if shared: uint.size else: byte.size
+ _=trust {write_fd(fd as uint,_WAKE_WORD.ptr as const *byte,n)}
 
 // Bound stream draining so continuous writers cannot hold the waiting thread.
 pkg drain_wake(fd int,once bool) uses io:
