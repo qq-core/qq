@@ -1,0 +1,16 @@
+import std/vec
+enum _Kind: key,value
+struct _Entry: name str,kind _Kind
+struct _Table: entries vec.Vec<_Entry>
+
+_grow(t *_Table) uses alloc: t.entries.push(_Entry{"next" kind=.value})
+_first(t *_Table) _Entry uses alloc:
+ old=t.entries[0]
+ _grow(t)
+ old
+
+test "A plain enum and a string are copied before a vector grows":
+ t=_Table{vec.with_cap<_Entry>(1)}
+ t.entries.push(_Entry{"first" kind=.key})
+ e=_first(&t)
+ assert(e.kind==.key&&e.name=="first"&&t.entries[1].kind==.value)

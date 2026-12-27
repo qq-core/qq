@@ -36,7 +36,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn flat_record(&self, elem: TyId, strings: bool) -> bool {
-        self.flat_fields(elem, strings, !strings).is_some()
+        self.flat_fields(elem, strings, true).is_some()
     }
 
     fn cursor_fields(&self, elem: TyId) -> Option<usize> {

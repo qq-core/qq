@@ -253,7 +253,7 @@ pkg cursor_struct(sm *Sema,sid uint) bool:
   return false
  true
 
-pkg flat_record(sm *Sema,elem uint,strings bool=true) bool: flat_fields(sm,elem,strings,!strings)!=none
+pkg flat_record(sm *Sema,elem uint,strings bool=true) bool: flat_fields(sm,elem,strings,true)!=none
 
 // Count the strings while ruling out fields with inline or mutable storage.
 pkg flat_fields(sm *Sema,elem uint,strings,plain_enums bool) ?uint:
