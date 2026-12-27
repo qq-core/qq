@@ -2,7 +2,7 @@
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
 import safety_util
-import scfg_table;import scfg_reservation;import scfg_alias_proof;import scfg_alias_write.*;import std/vec
+import scfg_table;import scfg_alias_read_fields;import scfg_reservation;import scfg_alias_proof;import scfg_alias_write.*;import std/vec
 
 pkg is_byte_buf_copy(sm *Sema,eid uint) bool: eid<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[eid].ty)==T_U8
 pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval ScfgSpan,exact bool=false) uses alloc:
@@ -174,7 +174,7 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
  id
 
 _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_copy bool,guarded uint,
- writes uint,returns bool,read uint,vals const *Vec<_Place>) bool uses alloc:
+ writes uint,returns bool,read,fields_call uint,sum const *ScfgSum,vals const *Vec<_Place>) bool uses alloc:
  fn_id=cfg.fn_id;verified=NO
  for i..vals.len:
   a=vals[i]
@@ -192,6 +192,12 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
      if is_arena_ty(sm,sm.einfo[a.expr].ty)||is_arena_ty(sm,sm.einfo[b.expr].ty): continue
      hit=scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns)
      if hit&&scfg_alias_proof.local_slice(sm,st,a.expr,a.key)&&scfg_alias_proof.local_slice(sm,st,b.expr,b.key): continue
+     // Keep same-slot, backing and nested operand effects on their ordinary path.
+     if hit&&fields_call!=NO&&a.write!=b.write&&(key_root_kind(a.key) in SC_ROOT_LOCAL,SC_ROOT_PARAM):
+      r=if a.write: b else: a
+      w=if a.write: a else: b
+      mask=scfg_alias_read_fields.mask(sm,sum,fields_call,r.expr,r.group,w.expr,w.group)
+      if mask!=NO&&!scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns,mask,!a.write): continue
    if !hit: continue
    if a.expr==NO&&b.expr==NO&&!a.direct&&!b.direct: continue
    if a.expr!=NO&&b.expr!=NO:
@@ -344,7 +350,10 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  if contract&&!returns&&!cs.glob_all&&(cs.scalar_mut|cs.close_p|cs.reset_p|cs.invoke_p|cs.close_borrow)==0:
   if ex.ival==2&&total==2&&cs.mut_p==2: writes=cs.mut_p0_fmask
   if op.place==NO&&!impl_self&&cei.rk==RK_FN&&(cs.mut_p|cs.glob_mut|cs.must_close)==0: read=eid
- if !_has_conflict(sm,cfg,st,dynamic,overlap_copy,guarded,writes,returns,read,&vals): return false
+ fields_call=NO
+ if contract&&!st.saturated&&!returns&&!cs.glob_all&&!cs.is_arena&&op.place==NO&&!impl_self&&cei.rk==RK_FN:
+  if (cs.close_p|cs.reset_p|cs.invoke_p|cs.glob_mut|cs.must_close|cs.close_borrow)==0: fields_call=eid
+ if !_has_conflict(sm,cfg,st,dynamic,overlap_copy,guarded,writes,returns,read,fields_call,sum,&vals): return false
  if contract&&!st.saturated&&total==2&&vals.len>1:
   l=vals[0];r=vals[vals.len-1];exact=l.group==0&&r.group==1;dst=if l.write: 0 else: 1
   for v in vals {x=if v.group==0: l else: r;if v.key!=x.key||v.expr!=x.expr||v.write&&v.group!=dst: exact=false}
@@ -371,7 +380,7 @@ check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Scf
   eff_t=if ft!=NO&&ft<sm.tys.len: ft else: et
   is_m=eff_t<sm.tys.len&&(((sm.tys[eff_t].kind in K_PTR,K_SLICE)&&!sm.tys[eff_t].flag)||sm.tys[eff_t].kind==K_BYTES)
   _push_expr_borrows(sm,cfg.fn_id,st,i,e,is_m,&vals,0)
- _has_conflict(sm,cfg,st,none,false,NO,0,false,NO,&vals)
+ _has_conflict(sm,cfg,st,none,false,NO,0,false,NO,NO,sum,&vals)
 
 check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  dst_pid,rhs_eid uint) bool uses alloc:

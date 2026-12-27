@@ -4,6 +4,7 @@ pub(super) mod table;
 mod key;
 mod proof;
 mod read;
+mod read_fields;
 mod reservation;
 mod write;
 mod operand;
@@ -74,17 +75,18 @@ fn mutable_ref_ty(c: &Checked, ty: crate::types::TyId) -> bool {
 }
 
 #[derive(Default)]
-struct Checks {
+struct Checks<'a> {
     dynamic: Option<bool>, // None forbids a split, Some(false) allows only fixed array bounds.
     overlap_copy: bool,
     guarded: Option<u64>,
     writes: u64,
     returns: bool,
     read: Option<ExprId>,
+    read_fields: Option<(ExprId, &'a Summary)>,
 }
 
 fn conflicts(
-    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, vals: &[AliasPlace], checks: Checks,
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, vals: &[AliasPlace], checks: Checks<'_>,
 ) -> bool {
     let Checks { dynamic, overlap_copy, guarded, .. } = checks;
     let mut verified = None;
@@ -94,7 +96,7 @@ fn conflicts(
         a.group != b.group && (a.mutable || b.mutable)
             && (a.expr.is_some() || b.expr.is_some() || a.direct || b.direct)
             && !direct_copy_pair
-            && table::may_overlap(c, st, a, b, &checks)
+            && table::may_overlap(c, st, facts, a, b, &checks)
             // A guard on s[i] and s[j] says nothing about other dependency keys.
             && !(guarded == Some(a.key) && a.key == b.key && a.expr.is_some() && b.expr.is_some())
             && !(a.slot_address && b.slot_address && distinct_slots(c, cfg, st, a, b))
@@ -423,7 +425,11 @@ pub(super) fn check_alias(
     let read = (contract && op.place == SC_NO && !implicit_self && !cs.glob_all && !returns
         && (cs.mut_p | cs.scalar_mut | cs.close_p | cs.reset_p | cs.invoke_p | cs.glob_mut | cs.must_close
             | cs.close_borrow) == 0 && matches!(resolved, Some(ExprRes::Fn(_)))).then_some(eid);
-    let checks = Checks { dynamic, overlap_copy, guarded, writes, returns, read };
+    let read_fields = (contract && !st.saturated && !returns && !cs.glob_all && !cs.is_arena
+        && (cs.close_p | cs.reset_p | cs.invoke_p | cs.glob_mut | cs.must_close | cs.close_borrow) == 0
+        && !implicit_self && op.place == SC_NO && matches!(resolved, Some(ExprRes::Fn(_))))
+        .then_some((eid, sum));
+    let checks = Checks { dynamic, overlap_copy, guarded, writes, returns, read, read_fields };
     if !conflicts(c, cfg, st, facts, &vals, checks) { return false; }
     if contract && !st.saturated && total == 2 && table::inline_projection(c, facts, eid, cs, &vals) {
         return false;

@@ -1,0 +1,155 @@
+// Fields a direct call can reach through a const record parameter.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_sum_util.*
+import safety_util
+
+struct Scan:
+ sm *Sema
+ sum const *ScfgSum
+ formal,param,ty,sid,fields,remaining uint
+
+_plain(sm *Sema,ty uint) bool:
+ ty<sm.tys.len&&ty!=T_ERR&&!is_view_ty(sm,ty)&&!is_owns_ty(sm,ty)&&!is_move_ty(sm,ty)
+
+_body_ready(sm *Sema,f const *FnInfo,n uint) bool:
+ if (n!=f.par_n||f.has_trust||f.has_arena_trust||f.fallible||
+  (safety_util.fn_eff(*f)& ~(EFF_ALLOC|EFF_DIV))!=0||!_plain(sm,f.ret)||f.body_n==0||f.req_n!=0||f.ens_n!=0):
+  return false
+ for i .. n:
+  p=sm.fparams[f.par_s+i]
+  if p.use_fields||p.has_def: return false
+ true
+
+_block(w *Scan,s,n uint) bool:
+ if n>w.remaining: return false
+ w.remaining-=n
+ sm=w.sm
+ for i .. n:
+  st=sm.ctx.stmts[sm.ctx.ids[s+i]]
+  if st.kind in SK_EXPR,SK_RETURN:
+   if !_expr(w,st.a): return false
+  elif st.kind==SK_ASSIGN:
+   if !_expr(w,st.a)||!_expr(w,st.c): return false
+  elif st.kind==SK_DECL:
+   // Stage 0 resolves locals by name. Keep shadowing conservative in both stages.
+   if (w.formal!=NO&&st.s==sm.fparams[w.param].name)||!_expr(w,st.b): return false
+  elif st.kind==SK_IF:
+   if !_branches(w,st.a): return false
+  else: return false
+ true
+
+_branches(w *Scan,idx uint) bool:
+ sm=w.sm
+ d=sm.ctx.ifs[idx]
+ if d.has_bind||!_expr(w,d.cond)||!_block(w,d.th_s,d.th_n): return false
+ for i .. d.el_n:
+  el=sm.ctx.elifs[d.el_s+i]
+  if el.has_bind||!_expr(w,el.cond)||!_block(w,el.b_s,el.b_n): return false
+ _block(w,d.eb_s,d.eb_n)
+
+_formal(w *Scan,id uint) bool:
+ if w.formal==NO||id>=w.sm.einfo.len: return false
+ ei=w.sm.einfo[id]
+ ei.rk==RK_LOCAL&&ei.r1==w.formal&&ei.ty==w.ty
+
+_field(w *Scan,sid,field uint) bool:
+ if sid!=w.sid||field>=63||field>=w.sm.structs[sid].f_n: return false
+ w.fields|=1 <<field
+ true
+
+_expr(w *Scan,id uint) bool:
+ if id==NO: return true
+ sm=w.sm
+ if w.remaining==0||id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
+ w.remaining--
+ ex=sm.ctx.exprs[id]
+ ei=sm.einfo[id]
+ k=ex.kind
+ if k in EK_INT,EK_FLOAT,EK_CHAR,EK_BOOL,EK_STR,EK_NONE: return true
+ // A resolved constant selection has no runtime receiver.
+ if (k in EK_IDENT,EK_FIELD)&&(ei.rk in RK_CONST,RK_CONST_STR): return true
+ if k==EK_IDENT:
+  if ei.rk==RK_SELF_FIELD&&w.formal==NO: return _field(w,ei.r1,ei.r2)
+  return ei.rk==RK_LOCAL&&ei.r1!=w.formal
+ if k==EK_FIELD:
+  if ex.a>=sm.ctx.exprs.len: return false
+  base=sm.ctx.exprs[ex.a]
+  src=if base.kind==EK_DEREF: base.a else: ex.a
+  if _formal(w,src): return ei.rk==RK_FIELD&&_field(w,ei.r1,ei.r2)
+  return _expr(w,ex.a)
+ if k in EK_ADDROF,EK_DEREF: return _expr(w,ex.a)
+ if k in EK_UNARY,EK_CAST: return _expr(w,ex.b)
+ if k==EK_BINARY: return _expr(w,ex.b)&&_expr(w,ex.c)
+ if k==EK_INDEX: return _expr(w,ex.a)&&_expr(w,ex.b)
+ if k==EK_STRUCT&&_plain(sm,ei.ty):
+  for i .. ex.c:
+   if !_expr(w,sm.ctx.lfields[ex.b+i].val): return false
+  return true
+ if k!=EK_CALL: return false
+ n=sm.ctx.explicit_args(&ex)
+ if !_call(w,id,n): return false
+ for i .. n:
+  if !_expr(w,sm.ctx.cargs[ex.d+i].val): return false
+ true
+
+_call(w *Scan,id,n uint) bool:
+ sm=w.sm
+ ce=call_callee_expr(sm,id)
+ if ce>=sm.einfo.len: return false
+ ci=sm.einfo[ce]
+ if !(ci.rk in RK_FN,RK_METHOD)||ci.r1>=sm.fns.len: return false
+ f=sm.fns[ci.r1]
+ if f.fallible||n!=f.par_n: return false
+ cs=call_summary(sm,w.sum,id)
+ if cs.ret_all||cs.glob_all||(cs.glob_p|cs.glob_mut|cs.invoke_p)!=0: return false
+ if ci.rk==RK_FN: return f.recv==NO
+ callee=sm.ctx.exprs[ce]
+ if ci.r2==1||callee.kind!=EK_FIELD: return false
+ if !_formal(w,callee.a): return _expr(w,callee.a)
+ // A read-only concrete method on the whole formal contributes its own field mask.
+ if f.recv!=w.sid||(cs.mut_p|cs.scalar_mut|cs.close_p|cs.reset_p)!=0||!_body_ready(sm,&f,n): return false
+ for i .. n:
+  ty=sm.fparams[f.par_s+i].ty
+  if !_plain(sm,ty): return false
+ saved=w.formal
+ w.formal=NO
+ ok=_block(w,f.body_s,f.body_n)
+ w.formal=saved
+ ok
+
+_actual(sm *Sema,ex const *Expr,n,i,eid uint) uint:
+ if i>=n||sm.ctx.cargs[ex.d+i].val!=eid||eid>=sm.ctx.exprs.len: return NO
+ a=sm.ctx.exprs[eid]
+ if a.kind!=EK_ADDROF||a.a>=sm.einfo.len: return NO
+ sm.einfo[a.a].ty
+
+pkg mask(sm *Sema,sum const *ScfgSum,call,read,ri,write,wi uint) uint:
+ ex=sm.ctx.exprs[call]
+ ce=sm.einfo[ex.a]
+ if ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO
+ f=sm.fns[ce.r1]
+ n=sm.ctx.explicit_args(&ex)
+ if f.recv!=NO||!_body_ready(sm,&f,n): return NO
+ rt=_actual(sm,&ex,n,ri,read)
+ wt=_actual(sm,&ex,n,wi,write)
+ if rt>=sm.tys.len||wt>=sm.tys.len: return NO
+ r=safety_util.arg_to_param(sm,call,ri)
+ w=safety_util.arg_to_param(sm,call,wi)
+ if r==w||r>=n||w>=n: return NO
+ p=sm.fparams[f.par_s+r]
+ q=sm.fparams[f.par_s+w]
+ if p.name=="_"||p.ty>=sm.tys.len||q.ty>=sm.tys.len: return NO
+ for i .. n:
+  if i!=r&&sm.fparams[f.par_s+i].name==p.name: return NO
+  if i!=r&&i!=w:
+   ty=sm.fparams[f.par_s+i].ty
+   if !_plain(sm,ty): return NO
+ a=sm.tys[p.ty]
+ b=sm.tys[q.ty]
+ if a.kind!=K_PTR||!a.flag||a.a!=rt||b.kind!=K_PTR||b.flag||b.a!=wt: return NO
+ t=sm.tys[rt]
+ if t.kind!=K_STRUCT||t.a>=sm.structs.len||sm.structs[t.a].is_opaque: return NO
+ scan=Scan{=sm =sum formal=r param=f.par_s+r ty=p.ty sid=t.a remaining=128}
+ if _block(&scan,f.body_s,f.body_n): scan.fields else: NO

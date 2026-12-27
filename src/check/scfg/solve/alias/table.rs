@@ -132,7 +132,7 @@ pub(super) fn deep_slot(c: &Checked, cfg: &Scfg, st: &State, id: ExprId, pid: u3
 // Two different pointer fields may still select the same record. Only
 // compare terminal members when the selected types agree. Otherwise one
 // member could contain the other.
-fn address(c: &Checked, expr: ExprId) -> (u8, Option<ExprId>) {
+fn address(c: &Checked, expr: ExprId, fields: Option<u64>) -> (u8, Option<ExprId>) {
     let arena = &c.program.arena;
     let leaf = match *arena.get_expr(expr).0 {
         Expr::AddrOf(id) | Expr::Slice { base: id, .. } => id,
@@ -156,7 +156,21 @@ fn address(c: &Checked, expr: ExprId) -> (u8, Option<ExprId>) {
             _ => return (write::EXTERNAL, None),
         }
     }
-    (write::storage(c, c.ty_of(leaf), &mut 64), None)
+    let ty = c.ty_of(leaf);
+    let mut budget = 64;
+    if let (Some(mut mask), Ty::Struct(sid)) = (fields, c.types.get(ty)) {
+        let record = &c.types.structs[sid.0 as usize];
+        let mut bits = 0;
+        while mask != 0 {
+            let Some(field) = record.fields.get(mask.trailing_zeros() as usize) else {
+                return (write::EXTERNAL, None);
+            };
+            bits |= write::storage(c, field.ty, &mut budget);
+            mask &= mask - 1;
+        }
+        return (bits, None);
+    }
+    (write::storage(c, ty, &mut budget), None)
 }
 
 // A store into a string table need not change the buffer beside it.
@@ -174,9 +188,9 @@ fn table_write(c: &Checked, left: ExprId, right: ExprId, mut fields: u64) -> boo
     true
 }
 
-fn shared_target(c: &Checked, left: ExprId, right: ExprId, writes: u64) -> bool {
-    let (a, x) = address(c, left);
-    let (b, y) = address(c, right);
+fn shared_target(c: &Checked, left: ExprId, right: ExprId, writes: u64, fields: [Option<u64>; 2]) -> bool {
+    let (a, x) = address(c, left, fields[0]);
+    let (b, y) = address(c, right, fields[1]);
     if (a | b) & write::EXTERNAL != 0 { return true; }
     let mixed = write::STRING | write::BYTE;
     if a & b & mixed == mixed {
@@ -208,7 +222,7 @@ fn projected(c: &Checked, id: ExprId) -> bool {
     }
 }
 
-pub(super) fn may_overlap(c: &Checked, st: &State, a: &AliasPlace, b: &AliasPlace, checks: &Checks) -> bool {
+pub(super) fn may_overlap(c: &Checked, st: &State, facts: &Facts, a: &AliasPlace, b: &AliasPlace, checks: &Checks<'_>) -> bool {
     let hit = overlap(a.key, b.key);
     if !a.direct || !b.direct || root_only(a.key) != root_only(b.key) { return hit; }
     let Some((left, right)) = a.expr.zip(b.expr) else { return hit };
@@ -223,8 +237,20 @@ pub(super) fn may_overlap(c: &Checked, st: &State, a: &AliasPlace, b: &AliasPlac
     if !(hit || projected(c, left) && projected(c, right)) { return false; }
     if checks.returns && matches!(c.program.arena.get_expr(left).0, Expr::Slice { .. })
         && matches!(c.program.arena.get_expr(right).0, Expr::Slice { .. }) { return true; }
-    shared_target(c, left, right, if hit { 0 } else { checks.writes })
-        && (hit || !(proof::local_slice(c, st, left, a.key) && proof::local_slice(c, st, right, b.key)))
+    let writes = if hit { 0 } else { checks.writes };
+    if !shared_target(c, left, right, writes, [None; 2])
+        || !hit && proof::local_slice(c, st, left, a.key) && proof::local_slice(c, st, right, b.key)
+    { return false; }
+    // Keep same-slot, backing and nested operand effects on their ordinary path.
+    if hit || a.mutable == b.mutable || !matches!(root_kind(a.key), SC_ROOT_PARAM | SC_ROOT_LOCAL) {
+        return true;
+    }
+    let Some((call, sum)) = checks.read_fields else { return true };
+    let (read, write) = if a.mutable { (b, a) } else { (a, b) };
+    let Some(mask) = read_fields::mask(c, facts, sum, call, read, write) else { return true };
+    let mut fields = [None; 2];
+    fields[usize::from(a.mutable)] = Some(mask);
+    shared_target(c, left, right, writes, fields)
 }
 
 // An indexed view copy records the projected input and its whole parameter.

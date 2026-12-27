@@ -170,7 +170,7 @@ pkg deep_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,pid uint) uint use
 struct Address: bits,member uint
 
 // Two different pointer fields may still select the same record.
-_address(sm *Sema,expr uint) Address:
+_address(sm *Sema,expr,fields uint) Address:
  if expr>=sm.ctx.exprs.len: return Address{EXTERNAL,NO}
  leaf=if sm.ctx.exprs[expr].kind in EK_ADDROF,EK_SLICE: sm.ctx.exprs[expr].a else: expr
  if leaf>=sm.einfo.len: return Address{EXTERNAL,NO}
@@ -188,7 +188,16 @@ _address(sm *Sema,expr uint) Address:
    if id!=leaf: return Address{EXTERNAL,NO}
    return Address{_storage(sm,sm.einfo[leaf].ty,&budget),leaf}
   id=ex.a
- Address{_storage(sm,sm.einfo[leaf].ty,&budget),NO}
+ ty=sm.einfo[leaf].ty
+ if fields!=NO&&ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT:
+  record=sm.structs[sm.tys[ty].a];bits=0
+  while fields!=0:
+   i=ctz(fields)
+   if i>=record.f_n: return Address{EXTERNAL,NO}
+   bits|=_storage(sm,sm.sfields[record.f_s+i].ty,&budget)
+   fields&=fields-1
+  return Address{bits,NO}
+ Address{_storage(sm,ty,&budget),NO}
 
 // Only explicit projections supply a field path here.
 _projected(sm *Sema,id uint) bool:
@@ -218,10 +227,10 @@ _table_write(sm *Sema,left,right,fields uint) bool:
   fields&=fields-1
  true
 
-pkg shared_target(sm *Sema,left,right uint,hit bool,writes uint,returns bool) bool:
+pkg shared_target(sm *Sema,left,right uint,hit bool,writes uint,returns bool,fields uint=NO,read_left bool=false) bool:
  if !hit&&(!_projected(sm,left)||!_projected(sm,right)): return false
  if returns&&sm.ctx.exprs[left].kind==EK_SLICE&&sm.ctx.exprs[right].kind==EK_SLICE: return true
- a=_address(sm,left);b=_address(sm,right)
+ a=_address(sm,left,if read_left: fields else: NO);b=_address(sm,right,if read_left: NO else: fields)
  if ((a.bits|b.bits) & EXTERNAL)!=0: return true
  mixed=STRINGS|BYTE_DATA
  if (a.bits & b.bits & mixed)==mixed:
