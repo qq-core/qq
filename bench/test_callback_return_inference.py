@@ -66,12 +66,17 @@ def invoke(exe, source, *args, sdk=ROOT / "std"):
     )
 
 
+def require(condition, context):
+    if not condition:
+        raise AssertionError(context)
+
+
 def check(exe, source, errors=(), mode=()):
     result = invoke(exe, source, "check", "--json", *mode)
-    assert result.stdout, (exe, source, result)
+    require(result.stdout, (exe, source, result))
     report = json.loads(result.stdout)
-    assert result.returncode == bool(errors) and report["ok"] == (not errors), result
-    assert tuple((row["line"], row["code"]) for row in report.get("errors", ())) == errors, report
+    require(result.returncode == bool(errors) and report["ok"] == (not errors), result)
+    require(tuple((row["line"], row["code"]) for row in report.get("errors", ())) == errors, report)
     return report
 
 
@@ -92,8 +97,8 @@ run<R>(f Fn() R) uint: mixed(f)
 
 def value_errors(compilers, source, mode, sdk):
     a, b = [invoke(exe, source, "check", *mode, "--json", sdk=sdk) for exe in compilers]
-    assert (a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr), (a, b)
-    assert a.returncode == 1 and not a.stderr, a
+    require((a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr), (a, b))
+    require(a.returncode == 1 and not a.stderr, a)
     return json.loads(a.stdout)["errors"]
 
 
@@ -103,35 +108,41 @@ def generic_value_attribution(compilers, source):
     source.write_text(WITH_MUT, encoding="utf-8")
     for mode in ((), ("--safety-cfg-cutover",)):
         row, = value_errors(compilers, source, mode, ROOT / "std")
-        assert (row["file"], row["code"], row["msg"], row["origin"]) == ("std/par.qq", "E116", message, origin), row
+        require((row["file"], row["code"], row["msg"], row["origin"]) == ("std/par.qq", "E116", message, origin), row)
         line = (ROOT / row["file"]).read_text(encoding="utf-8").splitlines()[row["line"] - 1]
-        assert "".join(line[row["col"] - 1:].split()).startswith("f(&p.val)"), row
+        require("".join(line[row["col"] - 1:].split()).startswith("f(&p.val)"), row)
         for exe in compilers:
             plain = invoke(exe, source, "check", *mode)
-            assert plain.returncode == 1 and f":{row['line']}:{row['col']}: error[E116]: {message}" in plain.stderr, plain
-            assert f"{source.name}:5:2: note: {origin['reason']}" in plain.stderr, plain
+            require(
+                plain.returncode == 1 and f":{row['line']}:{row['col']}: error[E116]: {message}" in plain.stderr,
+                plain,
+            )
+            require(f"{source.name}:5:2: note: {origin['reason']}" in plain.stderr, plain)
             compact = invoke(exe, source, "check", *mode, "--compact")
-            assert compact.returncode == 1 and not compact.stderr, compact
-            assert f"{row['file']}:{row['line']}:{row['col']} E116 {message}" in compact.stdout, compact
-            assert f"(origin at {source.name}:5:2" in compact.stdout, compact
+            require(compact.returncode == 1 and not compact.stderr, compact)
+            require(f"{row['file']}:{row['line']}:{row['col']} E116 {message}" in compact.stdout, compact)
+            require(f"(origin at {source.name}:5:2" in compact.stdout, compact)
     for repaired in (WITH_MUT.replace(".with_mut(", ".mutate("), WITH_MUT.replace("p.n += 1 }", "p.n += 1; p.n }")):
         source.write_text(repaired, encoding="utf-8")
         for mode in ((), ("--safety-cfg-cutover",)):
             for exe in compilers:
                 result = invoke(exe, source, "check", *mode, "--json")
-                assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True, result
+                require(result.returncode == 0 and json.loads(result.stdout)["ok"] is True, result)
 
     sdk = source.parent / "sdk"
     sdk.mkdir()
     (sdk / "value_probe.qq").write_text(MIXED_RESULTS, encoding="utf-8")
     # Returning a value fixes the callback-dependent error only.
     for callback, sites in (("{}", [(3, 8), (4, 12)]), ("uint: 1", [(4, 12)])):
-        source.write_text(f"import std/value_probe\ncallback() {callback}\nmain() uint: value_probe.run(callback)\n", encoding="utf-8")
+        source.write_text(
+            f"import std/value_probe\ncallback() {callback}\nmain() uint: value_probe.run(callback)\n", encoding="utf-8"
+        )
         call = dict(origin, line=3, col=14)
         for mode in ((), ("--safety-cfg-cutover",)):
             rows = value_errors(compilers, source, mode, sdk)
-            assert [(row["line"], row["col"]) for row in rows] == sites, rows
-            assert all((row["file"], row["code"], row["msg"], row["origin"]) == ("std/value_probe.qq", "E116", message, call) for row in rows), rows
+            require([(row["line"], row["col"]) for row in rows] == sites, rows)
+            expected = ("std/value_probe.qq", "E116", message, call)
+            require(all((row["file"], row["code"], row["msg"], row["origin"]) == expected for row in rows), rows)
 
 
 UNTYPED_ARGUMENT = """_apply<F>(f F) uint: f(1)
@@ -143,8 +154,13 @@ main() uint: wrap()
 def untyped_generic_argument(compilers, source):
     template, wrapper, entry = UNTYPED_ARGUMENT.splitlines()
     (source.parent / "helper.qq").write_text(template + "\n", encoding="utf-8")
+    (source.parent / "peer.qq").write_text("struct Result: value uint\n", encoding="utf-8")
+    (source.parent / "api.qq").write_text(
+        "import peer\napply<F>(cb F) peer.Result: peer.Result{value=cb(1)}\n", encoding="utf-8"
+    )
     cases = (
         (UNTYPED_ARGUMENT, ((2, "E116"),)),
+        ("import api\nwrap() {api.apply(cb=|x|x+1)}\nmain() uint: wrap().value\n", ((2, "E116"),)),
         (UNTYPED_ARGUMENT.replace("uint: f(1)", "F: f"), ((2, "E116"),)),
         (f"{template}\n{wrapper}\nmain() uint: wrap() + _apply(5)\n", ((2, "E116"), (1, "E110"))),
         (f"import helper\n{wrapper.replace('_apply', 'helper._apply')}\n{entry}\n", ((2, "E113"), (2, "E116"))),
@@ -155,12 +171,12 @@ def untyped_generic_argument(compilers, source):
             for exe in compilers:
                 report = check(exe, source, errors, mode)
                 missing, = [row for row in report["errors"] if row["code"] == "E116"]
-                assert "cannot infer type for lambda parameter 'x'" in missing["msg"], report
+                require("cannot infer type for lambda parameter 'x'" in missing["msg"], report)
     fixed = UNTYPED_ARGUMENT.replace("|x|", "|x uint|").replace("main() uint: wrap()", "main() uint: wrap() - 2")
     source.write_text(fixed, encoding="utf-8")
     for exe in compilers:
         result = invoke(exe, source, "run", "-t", "interp")
-        assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), result
+        require((result.returncode, result.stdout, result.stderr) == (0, "", ""), result)
 
 
 def main():
@@ -178,12 +194,12 @@ def main():
             source.write_text(runtime, encoding="utf-8")
             for target in ("interp", "native"):
                 result = invoke(exe, source, "run", "-t", target)
-                assert result.returncode == 0, (exe, target, result)
+                require(result.returncode == 0, (exe, target, result))
             source.write_text(VOID, encoding="utf-8")
             check(exe, source, ((5, "E116"),))
             source.write_text(NOT_CALLABLE, encoding="utf-8")
             report = check(exe, source, ((3, "E110"),))
-            assert "cannot call value of type 'void'" in report["errors"][0]["msg"], report
+            require("cannot call value of type 'void'" in report["errors"][0]["msg"], report)
         compilers = args.qqc.resolve(), args.qq.resolve()
         generic_value_attribution(compilers, source)
         untyped_generic_argument(compilers, source)
@@ -191,7 +207,7 @@ def main():
         source.write_text(GENERIC_TAIL, encoding="utf-8")
         check(args.qq.resolve(), source)
         result = invoke(args.qq.resolve(), source, "run", "-t", "interp")
-        assert result.returncode == 0, result
+        require(result.returncode == 0, result)
     print("PASS recursive callback return inference in Stage 0 and Selfhost")
 
 
