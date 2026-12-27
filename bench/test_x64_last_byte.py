@@ -190,7 +190,7 @@ def fixture() -> str:
             " if !check_dynamic(data[..8] as str,'a',6): return 1",
             " for i..8:",
             "  tail_len=8+i",
-            "  if !check_dynamic(data[..tail_len] as str,'\\n',7)||!check_dynamic(head_only[..tail_len] as str,'\\n',0)||check_dynamic(no_hit[..tail_len] as str,0,0): return 1",
+            "  if !check_dynamic(data[..tail_len] as str,'\\n',7)||!check_dynamic(head_only[..tail_len] as str,'\\n',0)||rightmost(no_hit[..tail_len] as str,0)!=none: return 1",
             " sum+=7",
             " if !check_constant_a(data[..65] as str,62): return 1",
             " sum+=63",
