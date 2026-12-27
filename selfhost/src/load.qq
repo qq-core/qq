@@ -63,11 +63,13 @@ discover_manifest(sp *Pool, start str, win bool=false, stop str="", fresh ?const
   if k == fs.PK_LINK: return Manifest{err=join2(sp,"qqc: symlinked manifest rejected: ", cand)}
   if k == fs.PK_FILE:
    read_err = ""
-   text = pkg_manifest.read_text(sp, cand, &read_err)
+   rc=_canon(sp,dir,dc)
+   if rc.len==0: return Manifest{err=join2(sp,"qqc: cannot resolve ",dir)}
+   text=pkg_manifest.read_text(sp,if rc==dir: cand else: join_raw(sp,rc,"qq.toml"),&read_err)
    if read_err.len > 0:
     msg = if read_err == "resolve_limit_metadata": join2(sp,"qqc: qq.toml: ",read_err) else: join2(sp,"qqc: cannot read ",cand)
     return Manifest{err=msg}
-   m = if text.len > 0: _parse_manifest(sp, dir, text, dc) else: Manifest{}
+   m=if text.len>0: _parse_manifest(sp,dir,rc,text,dc) else: Manifest{}
    if m.found || m.err.len>0: return m
   // Walk past the working directory only after checking relative names as written.
   if dir in ".",".." || str.ends_with(dir,"/..") || (win && dir.len==3 && source_path.has_drive(dir) && dir[2]=='.'):
@@ -100,15 +102,13 @@ _check_mf_rel(sp *Pool, root str, rc str, key str, v str, err *str, dc ?*DirCach
  if c.len == 0 || !path_within(c, rc) { *err=join3(sp,"qqc: qq.toml: ", key, " escapes project root"); return "" }
  jp
 
-_parse_manifest(sp *Pool, root str, text str, dc ?*DirCache=none) Manifest uses alloc mem io:
+_parse_manifest(sp *Pool,root,rc,text str,dc ?*DirCache) Manifest uses alloc mem io:
  err=""
  paths=pkg_manifest.project_paths(sp,text,&err)
  if err.len>0: return Manifest{err=join2(sp,"qqc: qq.toml: ",err)}
  entry=if paths.entry.len>0: paths.entry else: "src/main.qq"
  sdir=if paths.src.len>0: paths.src else: "src"
  raw_std=paths.sdk
- rc = _canon(sp,root,dc)
- if rc.len == 0: return Manifest{err=join2(sp,"qqc: cannot resolve ", root)}
  ep = _check_mf_rel(sp, root, rc, "entry", entry, &err, dc)
  if ep.len == 0: return Manifest{=err}
  sd = _check_mf_rel(sp, root, rc, "src", sdir, &err, dc)
