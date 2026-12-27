@@ -294,9 +294,11 @@ def main() -> int:
     qq = pathlib.Path(args.qq_bin).resolve()
     if not qq.is_file():
         ap.error(f"qq compiler not found at {qq}")
-    gzip = shutil.which("gzip")
-    if not gzip:
+    gzip_path = shutil.which("gzip")
+    if not gzip_path:
         ap.error("gzip not found")
+    # Keep PATH lookup valid when samples run in the staging directory.
+    gzip = pathlib.Path(gzip_path).absolute()
     temp = pathlib.Path(tempfile.mkdtemp(prefix="qq-gzip-"))
     corpus = args.input.resolve() if args.input else temp / "mixed.bin"
     binary = temp / "qq-gzip"
@@ -323,7 +325,7 @@ def main() -> int:
               flush=True)
         versions = dict(python=sys.version.split()[0], verifier_zlib=zlib.ZLIB_RUNTIME_VERSION,
                         gzip=subprocess.check_output([gzip, "--version"], text=True,
-                                                     env=child_env).splitlines()[0])
+                                                     cwd=temp, env=child_env).splitlines()[0])
         print(" ".join(f"{tool}={version}" for tool, version in versions.items()))
         host = platform.platform()
         print(f"host={host}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
@@ -336,7 +338,7 @@ def main() -> int:
             else:
                 source = temp / "reference.gz"
                 with source.open("wb") as f:
-                    subprocess.run(gnu, stdout=f, env=child_env, check=True)
+                    subprocess.run(gnu, cwd=temp, stdout=f, env=child_env, check=True)
             source_size = source.stat().st_size
             source_sha = verify(source, expected_sha, expected_size, concatenated=native is not None)
             print(f"reference_gzip_bytes={source_size} reference_gzip_sha256={source_sha}")
@@ -350,7 +352,8 @@ def main() -> int:
             jobs["gzip"] = gnu_job
         modules = {}
         if native:
-            version = subprocess.check_output([native, "--version"], env=child_env, text=True, timeout=30).strip()
+            version = subprocess.check_output([native, "--version"], cwd=temp, env=child_env,
+                                              text=True, timeout=30).strip()
             versions["zlib-ng-native"] = version
             print(f"zlib-ng-native version={version} executable={native}")
             output = temp / "zlib-ng-native.out"
