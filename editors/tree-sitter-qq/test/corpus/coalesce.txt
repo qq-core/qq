@@ -1,0 +1,394 @@
+==================
+Early exits after the coalescing operator
+==================
+
+import std/unicode
+
+take(s str,i *uint) bool:
+ cp=(unicode.next(s,i) !badutf8: return false) ??return false
+ cp!=0
+gate(ok ?bool) {if ok ??return {return}}
+select(v ?uint) uint: (v ??return 1+2)*3
+reject(v ?uint) uint!missing(uint): v ??fail missing(1)
+skip(v ?uint):
+ while true:
+  _=v ??continue
+  _=v ??break
+  return
+
+---
+
+(source_file
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier)))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier)))
+      (parameter
+        (identifier)
+        (pointer_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (binary_expression
+          (parenthesized_expression
+            (catch_expression
+              (call_expression
+                (member_expression
+                  (identifier)
+                  (identifier))
+                (arguments
+                  (argument
+                    (identifier))
+                  (argument
+                    (identifier))))
+              (catch_arm
+                (identifier)
+                (block
+                  (return_statement
+                    (boolean))))))
+          (return_statement
+            (boolean))))
+      (binary_expression
+        (identifier)
+        (integer))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (block
+      (if_expression
+        (binary_expression
+          (identifier)
+          (return_statement))
+        (block
+          (return_statement)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (binary_expression
+        (parenthesized_expression
+          (binary_expression
+            (identifier)
+            (return_statement
+              (binary_expression
+                (integer)
+                (integer)))))
+        (integer))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (error_set
+      (error_payload
+        (identifier)
+        (named_type
+          (identifier))))
+    (block
+      (binary_expression
+        (identifier)
+        (fail_statement
+          (identifier)
+          (integer)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (block
+      (while_statement
+        (boolean)
+        (loop_block
+          (assignment
+            (identifier)
+            (binary_expression
+              (identifier)
+              (continue_statement)))
+          (assignment
+            (identifier)
+            (binary_expression
+              (identifier)
+              (break_statement)))
+          (return_statement))))))
+
+==================
+Tight parentheses and brackets belong to the exit operand
+==================
+
+add(a,b uint) uint: a+b
+read(v ?uint) uint!bad(uint): add(v ??fail bad(add(1,2)),3)
+group(v ?uint) uint: v ??return(1+2)*3
+list(v ?uint[1]) uint[1]: v ??return[3]
+pair(v ?(uint,uint)) (uint,uint): v ??return(1,2)
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (binary_expression
+        (identifier)
+        (identifier))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (error_set
+      (error_payload
+        (identifier)
+        (named_type
+          (identifier))))
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (binary_expression
+              (identifier)
+              (fail_statement
+                (identifier)
+                (call_expression
+                  (identifier)
+                  (arguments
+                    (argument
+                      (integer))
+                    (argument
+                      (integer)))))))
+          (argument
+            (integer))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (binary_expression
+        (identifier)
+        (return_statement
+          (binary_expression
+            (parenthesized_expression
+              (binary_expression
+                (integer)
+                (integer)))
+            (integer))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (array_type
+            (named_type
+              (identifier))
+            (integer)))))
+    (array_type
+      (named_type
+        (identifier))
+      (integer))
+    (block
+      (binary_expression
+        (identifier)
+        (return_statement
+          (array
+            (integer))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (tuple_type
+            (named_type
+              (identifier))
+            (named_type
+              (identifier))))))
+    (tuple_type
+      (named_type
+        (identifier))
+      (named_type
+        (identifier)))
+    (block
+      (binary_expression
+        (identifier)
+        (return_statement
+          (tuple
+            (integer)
+            (integer)))))))
+
+==================
+Braced exits, field fallbacks and membership operands
+==================
+
+struct Box: n uint
+get(v ?uint) uint!bad(uint): v ?? {
+ x=4
+ fail bad(x)
+}
+choose(v ?Box) Box: v ?? {return .{n=13}}
+field(v ?Box,n ?uint) Box: v ?? {n=n ??return Box{5}}
+has(v ?uint,a,b Box) bool: ((v ??return false) in a.n,b.n)
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (inline_fields
+      (field_declaration
+        (identifier)
+        (named_type
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (error_set
+      (error_payload
+        (identifier)
+        (named_type
+          (identifier))))
+    (block
+      (binary_expression
+        (identifier)
+        (block
+          (assignment
+            (identifier)
+            (integer))
+          (fail_statement
+            (identifier)
+            (identifier))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (binary_expression
+        (identifier)
+        (block
+          (return_statement
+            (record
+              (argument
+                (identifier)
+                (integer))))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier))))
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (binary_expression
+        (identifier)
+        (record
+          (argument
+            (identifier)
+            (binary_expression
+              (identifier)
+              (return_statement
+                (record
+                  (identifier)
+                  (argument
+                    (integer))))))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier))))
+      (parameter
+        (identifier))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (parenthesized_expression
+        (in_expression
+          (parenthesized_expression
+            (binary_expression
+              (identifier)
+              (return_statement
+                (boolean))))
+          (member_expression
+            (identifier)
+            (identifier))
+          (member_expression
+            (identifier)
+            (identifier)))))))

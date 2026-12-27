@@ -35,17 +35,25 @@ const bound = value => field('value', value)
 // A range operator still takes precedence over the dot of a suffix.
 const rangeToken = mark => alias(token(prec(2, mark)), mark)
 const range = () => choice(rangeToken('..'), rangeToken('..='))
+const earlyExit = ($, result = $.return_statement) =>
+  choice(result, $.fail_statement, $.break_statement, $.continue_statement)
+// An omitted comma can separate a name from the next record in an argument list.
+const withRecord = ($, value) => choice(value, alias($._spaced_record, $.record))
+const returnStatement = ($, value = $._bound_value) => seq(field('keyword', 'return'), optional(value))
+const fallback = $ => choice($._expr, alias($._fallback_block, $.block),
+  earlyExit($, alias($._fallback_return, $.return_statement)))
 const binary = [
   ['||'], ['&&'], ['==', '!=', '<', '>', '<=', '>='], ['??'], ['|'],
   ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%'],
 ]
 
-const nonIfExpressions = $ => [
+const operators = $ => [$.binary_expression, $.unary_expression, $.in_expression, $.cast_expression]
+const operands = $ => [
   $._identifier, $.integer, $.float, $.string, $.raw_string, $.character, $.format_string,
   $.boolean, $.none, $.match_expression, $.trust_expression, $.lambda_expression,
   $.tuple, $.array, $.record, $.variant_expression, $.parenthesized_expression,
-  $.unary_expression, $.binary_expression, $.in_expression, $.cast_expression, $.try_expression,
-  $.member_expression, $.generic_expression, $.index_expression, $.call_expression, $.catch_expression,
+  $.try_expression, $.member_expression, $.generic_expression, $.index_expression,
+  $.call_expression, $.catch_expression,
 ]
 
 module.exports = grammar({
@@ -58,9 +66,11 @@ module.exports = grammar({
     $._if_braced_block_start, $._catch_head, $._grouped_if_head, $.format_string],
   extras: $ => [/[ \t\n\r]/, $.comment],
   conflicts: $ => [
-    [$._expr, $.error_binding],
+    [$.guard_expression, $._operand],
+    [$._colon_guard_expression, $._operand],
+    [$._operand, $.error_binding],
     [$._member, $.error_binding],
-    [$.local_declaration, $._expr, $.error_binding],
+    [$.local_declaration, $._operand, $.error_binding],
     [$.tuple_type, $.pattern],
     [$._member, $.pattern],
     [$.parameter, $.pattern],
@@ -73,22 +83,24 @@ module.exports = grammar({
     [$.local_declaration],
     [$._member, $.field_declaration],
     [$.update_statement, $._value],
-    [$.block, $.record, $.catch_expression],
-    [$.block, $.record],
+    [$.block, $._record_fields, $.catch_expression],
+    [$.block, $._record_fields],
+    [$._fallback_return],
+    [$._record_fields, $._fallback_block],
+    [$._statement, $._fallback_block],
     [$._statement, $._bound_value],
-    [$.guard_expression, $._expr],
     [$._colon_guard_expression, $._expr],
     [$._value, $.guard_expression],
     [$.slice_type],
-    [$._expr, $.catch_arm],
-    [$._expr, $._in_item],
+    [$._operand, $.catch_arm],
+    [$._operand, $._in_item],
     [$._member, $.named_type],
     [$.assignment, $._value],
-    [$.unpack, $._expr],
+    [$.unpack, $._operand],
     [$._identifier, $.lambda_expression],
     [$.pointer_type],
-    [$.local_declaration, $._expr],
-    [$._expr, $.argument],
+    [$.local_declaration, $._operand],
+    [$._operand, $.argument],
     [$._member, $.function_declaration],
     [$._member, $.constant_declaration],
   ],
@@ -192,11 +204,11 @@ module.exports = grammar({
     match_arrow_block: $ => prec.dynamic(20, $._match_braced_block),
     if_braced_block: $ => prec.dynamic(20, seq(':', bracedBody($, $._statement, $._sep,
       alias($._if_braced_block_start, '{'), ($, item, sep) => $._statement_block_body))),
-    _statement: $ => choice($.return_statement, $.fail_statement, $.break_statement, $.continue_statement,
+    _statement: $ => choice(earlyExit($),
       $.defer_statement, $.use_statement, $.with_statement, $.for_statement, $.while_statement,
-      $.assignment, $.local_declaration, $.update_statement, $._value),
+      $.assignment, $.local_declaration, $.update_statement, withRecord($, $._value)),
     _statement_block_body: $ => blockBody($, $._statement, $._sep),
-    return_statement: $ => prec.right(seq(field('keyword', 'return'), optional($._bound_value))),
+    return_statement: $ => prec.right(returnStatement($, withRecord($, $._bound_value))),
     fail_statement: $ => prec.right(seq(field('keyword', 'fail'), $._identifier,
       optional(seq('(', field('payload', $._expr), ')')))),
     break_statement: _ => seq(field('keyword', 'break')),
@@ -214,17 +226,23 @@ module.exports = grammar({
         bound($._expr), 'else', field('alternative', $.block))),
     ),
     update_statement: $ => seq($._expr, choice('++', '--')),
-    _assigned: $ => choice(bound($._bound_value), seq($._indent, bound($._bound_value), $._dedent)),
+    _assigned: $ => {
+      const expr = bound(withRecord($, $._bound_value))
+      return choice(expr, seq($._indent, expr, $._dedent))
+    },
     _value: $ => choice($._expr, $.guard_expression),
     _bound_value: $ => choice($._value, alias($._colon_guard_expression, $.guard_expression)),
-    guard_expression: $ => prec.right(seq($._expr, 'else', choice($.return_statement, $.fail_statement,
-      $.break_statement, $.continue_statement, $._identifier, $.call_expression, braced($, $._statement)))),
+    guard_expression: $ => prec.right(seq($._expr, 'else', choice(earlyExit($),
+      $._identifier, $.call_expression, braced($, $._statement)))),
     _colon_guard_expression: $ => {
-      const fallback = seq('else', alias($._colon_guard_block, $.block))
+      const fallback = seq('else', alias($._colon_block, $.block))
       // An inline else branch can contain its own fallback.
-      return prec.right(choice(seq(choice(...nonIfExpressions($)), fallback), prec.dynamic(-1, seq($.if_expression, fallback))))
+      return prec.right(choice(
+        seq(choice(...operators($), ...operands($)), fallback),
+        prec.dynamic(-1, seq($.if_expression, fallback)),
+      ))
     },
-    _colon_guard_block: $ => seq(':', choice($._statement, seq($._indent, $._statement_block_body, $._dedent))),
+    _colon_block: $ => seq(':', choice($._statement, seq($._indent, $._statement_block_body, $._dedent))),
     _condition: $ => seq(optional(seq(named($._identifier), choice('=', ':='))), field('condition', $._expr)),
     if_expression: $ => prec.right(seq('if', $._condition,
       choice(alias($.if_braced_block, $.block), $.block),
@@ -254,32 +272,43 @@ module.exports = grammar({
       seq(optional(seq(optional($._identifier), '.')), $._identifier, optional(seq('(', list($._identifier), ')')))),
     _endpoint: $ => choice($.character, seq(optional('-'), $.integer)),
 
-    _expr: $ => choice($.if_expression, ...nonIfExpressions($)),
-    parenthesized_expression: $ => seq('(', $._parenthesis_value, ')'),
-    _parenthesis_value: $ => choice($._bound_value, alias($._grouped_if, $.if_expression)),
+    // Suffixes bind to an operand. Use parentheses to attach them to the result of an operation.
+    _operand: $ => choice($.if_expression, ...operands($)),
+    _expr: $ => choice($._operand, ...operators($)),
+    parenthesized_expression: $ => seq('(', withRecord($, $._delimited_value), ')'),
+    _delimited_value: $ => choice($._bound_value, alias($._grouped_if, $.if_expression)),
     _grouped_if: $ => prec.right(seq(alias($._grouped_if_head, 'if'), $._condition,
       alias($._grouped_branch, $.block),
       repeat(alias($._grouped_elif, $.elif_clause)),
       optional(alias($._grouped_else, $.else_clause)))),
     _grouped_branch: $ => prec(1, seq(':', $._statement)),
     _grouped_elif: $ => seq('elif', $._condition, alias($._grouped_branch, $.block)),
-    _grouped_else: $ => seq('else', alias($._grouped_branch, $.block)),
-    tuple: $ => seq('(', $._parenthesis_value, ',', list($._bound_value), ')'),
-    array: $ => seq('[', list($._bound_value), ']'),
-    record: $ => prec(14, seq(choice(seq(field('constructor', $._expr), token.immediate('{')), '{', '.{'),
-      repeat(choice($.argument, $.shorthand, ',', ';', $._newline)), '}')),
+    // Bind else to this condition before considering a fallback on the returned value.
+    _grouped_else: $ => prec.dynamic(1, seq('else', alias($._grouped_branch, $.block))),
+    tuple: $ => seq('(', withRecord($, $._delimited_value), ',', list($._delimited_value), ')'),
+    array: $ => seq('[', list($._delimited_value), ']'),
+    _record_fields: $ => prec(14, seq(repeat(choice($.argument, $.shorthand, ',', ';', $._newline)), '}')),
+    record: $ => prec(14, seq(
+      choice(seq(field('constructor', $._operand), token.immediate('{')), '{', '.{'), $._record_fields)),
+    _spaced_record: $ => prec(14, seq(
+      field('constructor', choice($._generic_head, $.generic_expression)), '{', $._record_fields)),
     shorthand: $ => prec.right(choice(
-      seq('=', $._identifier, '=', bound($._bound_value)),
+      seq('=', $._identifier, '=', bound($._delimited_value)),
       seq('=', $._identifier),
     )),
     variant_expression: $ => seq('.', $._identifier),
     lambda_expression: $ => prec.right(seq(optional('move'), choice('||', seq('|', list($.parameter), '|')),
-      choice(prec.dynamic(20, bracedBody($, $._statement, $._sep,
+      choice(alias($._colon_block, $.block), prec.dynamic(20, bracedBody($, $._statement, $._sep,
         alias($._hard_braced_block_start, '{'), ($, item, sep) => $._statement_block_body)), $._expr))),
     unary_expression: $ => prec(12, seq(choice('-', '*', '&', '~', '!'), $._expr)),
     binary_expression: $ => choice(...binary.map((ops, i) => prec.left(i + 1,
       seq(field('left', $._expr), field('operator', ops.length === 1 ? ops[0] : choice(...ops)),
-        field('right', $._expr))))),
+        field('right', ops[0] === '??' ? fallback($) : $._expr))))),
+    // A bare return can end the condition before the opening brace of an if or loop.
+    _fallback_return: returnStatement,
+    // A top-level exit selects the block. An exit inside a field still belongs to a record.
+    _fallback_block: $ => prec.dynamic(2, seq('{', optional($._sep),
+      repeat(seq($._statement, $._sep)), earlyExit($), optional($._sep), '}')),
     _in_item: $ => choice($._identifier, $.integer, $.float, $.string, $.raw_string, $.character,
       $.format_string, $.boolean, $.none, $.member_expression, prec.dynamic(1, $.call_expression),
       $.index_expression, $.tuple, $.array, $.parenthesized_expression),
@@ -287,18 +316,18 @@ module.exports = grammar({
     in_expression: $ => prec.left(3, seq($._expr, 'in', $._in_item,
       repeat(seq($._in_separator, $._in_tail_item)))),
     cast_expression: $ => prec.left(11, seq($._expr, 'as', $._cast_type)),
-    try_expression: $ => prec(14, seq($._expr, '?')),
-    member_expression: $ => prec(14, seq($._expr, choice($._suffix_dot, '?.'),
+    try_expression: $ => prec(14, seq($._operand, '?')),
+    member_expression: $ => prec(14, seq($._operand, choice($._suffix_dot, '?.'),
       field('member', choice($._member, $.integer)))),
     _generic_head: $ => prec(15, choice($._identifier, $.member_expression)),
     generic_expression: $ => prec(14, prec.dynamic(1,
       seq($._generic_head, alias($._generic_type_arguments, $.type_arguments)))),
-    index_expression: $ => prec(14, seq($._expr, choice(token.immediate('['), '?['), choice($._expr,
+    index_expression: $ => prec(14, seq($._operand, choice(token.immediate('['), '?['), choice($._expr,
       seq(optional($._expr), choice(rangeToken('..'), ':'), optional($._expr))), ']')),
-    call_expression: $ => prec(14, seq(field('function', $._expr), $.arguments)),
+    call_expression: $ => prec(14, seq(field('function', $._operand), $.arguments)),
     arguments: $ => seq(token.immediate('('), list($.argument), ')'),
-    argument: $ => seq(optional(seq(named($._identifier), choice('=', ':'))), bound($._bound_value)),
-    catch_expression: $ => prec.right(15, seq($._expr, choice(seq($._catch_head, '!', $.catch_arm),
+    argument: $ => seq(optional(seq(named($._identifier), choice('=', ':'))), bound($._delimited_value)),
+    catch_expression: $ => prec.right(15, seq($._operand, choice(seq($._catch_head, '!', $.catch_arm),
       seq('catch', choice($.catch_arm, $._statement,
         braced($, $.catch_arm, optional(choice(',', $._sep)))))))),
     catch_arm: $ => seq(optional(separated(choice($._identifier, $.error_binding), '|')),

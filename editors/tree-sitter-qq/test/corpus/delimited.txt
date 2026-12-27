@@ -1,0 +1,468 @@
+==================
+A multiline conditional in a record field ends at the closing brace
+==================
+
+struct Pair: n uint
+choice(v ?Pair,n uint) Pair:
+ (v ?? .{n=if n==0:
+  return Pair{19} else: n})
+read(v ?uint) uint:
+ if v==none: return 0
+ v ??return 2
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (inline_fields
+      (field_declaration
+        (identifier)
+        (named_type
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier))))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (parenthesized_expression
+        (binary_expression
+          (identifier)
+          (record
+            (argument
+              (identifier)
+              (if_expression
+                (binary_expression
+                  (identifier)
+                  (integer))
+                (block
+                  (return_statement
+                    (record
+                      (identifier)
+                      (argument
+                        (integer)))))
+                (else_clause
+                  (block
+                    (identifier))))))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (if_expression
+        (binary_expression
+          (identifier)
+          (none))
+        (block
+          (return_statement
+            (integer))))
+      (binary_expression
+        (identifier)
+        (return_statement
+          (integer))))))
+
+==================
+Calls, arrays and later tuple elements keep their branches inside the delimiter
+==================
+
+take(i uint) uint: i
+arg(n uint) uint: take(if n==0:
+ return 1 else: n)
+list(n uint) uint[1]: [if n==0:
+ return [1] else: n]
+pair(n uint) (uint,uint): (n,if n==0:
+ return (0,0) else: n)
+after(n uint) uint:
+ n+1
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (identifier)))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (if_expression
+              (binary_expression
+                (identifier)
+                (integer))
+              (block
+                (return_statement
+                  (integer)))
+              (else_clause
+                (block
+                  (identifier)))))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (array_type
+      (named_type
+        (identifier))
+      (integer))
+    (block
+      (array
+        (if_expression
+          (binary_expression
+            (identifier)
+            (integer))
+          (block
+            (return_statement
+              (array
+                (integer))))
+          (else_clause
+            (block
+              (identifier)))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (tuple_type
+      (named_type
+        (identifier))
+      (named_type
+        (identifier)))
+    (block
+      (tuple
+        (identifier)
+        (if_expression
+          (binary_expression
+            (identifier)
+            (integer))
+          (block
+            (return_statement
+              (tuple
+                (integer)
+                (integer))))
+          (else_clause
+            (block
+              (identifier)))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (binary_expression
+        (identifier)
+        (integer)))))
+
+==================
+A handler stays on the call inside an argument
+==================
+
+read(n uint) uint!bad:
+ if n==0: fail bad
+ n
+take(n uint) uint: n
+arg(n uint) uint:
+ v=take(read(n) !_: return 0)
+ v+1
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (error_set
+      (identifier))
+    (block
+      (if_expression
+        (binary_expression
+          (identifier)
+          (integer))
+        (block
+          (fail_statement
+            (identifier))))
+      (identifier)))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (identifier)))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (catch_expression
+                (call_expression
+                  (identifier)
+                  (arguments
+                    (argument
+                      (identifier))))
+                (catch_arm
+                  (identifier)
+                  (block
+                    (return_statement
+                      (integer)))))))))
+      (binary_expression
+        (identifier)
+        (integer)))))
+
+==================
+A colon lambda ends before the next argument and assignment keeps spaced type arguments
+==================
+
+struct Box<T>: v T
+capture(read Fn() uint,n Box<uint>) uint: read()+n.v
+main():
+ box=Box<uint> {v: 13}
+ continued=
+  Box<uint> {26}
+ assert(capture(||: box.v .{v=continued.v})==39)
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (type_parameters
+      (identifier))
+    (inline_fields
+      (field_declaration
+        (identifier)
+        (named_type
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (function_type
+          (tuple_type)
+          (named_type
+            (identifier))))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier)
+          (type_arguments
+            (named_type
+              (identifier))))))
+    (named_type
+      (identifier))
+    (block
+      (binary_expression
+        (call_expression
+          (identifier)
+          (arguments))
+        (member_expression
+          (identifier)
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (assignment
+        (identifier)
+        (record
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (named_type
+                (identifier))))
+          (argument
+            (identifier)
+            (integer))))
+      (assignment
+        (identifier)
+        (record
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (named_type
+                (identifier))))
+          (argument
+            (integer))))
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (binary_expression
+              (call_expression
+                (identifier)
+                (arguments
+                  (argument
+                    (lambda_expression
+                      (block
+                        (member_expression
+                          (identifier)
+                          (identifier)))))
+                  (argument
+                    (record
+                      (argument
+                        (identifier)
+                        (member_expression
+                          (identifier)
+                          (identifier)))))))
+              (integer))))))))
+
+==================
+A spaced constructor stays attached to an implicit, explicit or parenthesized return
+==================
+
+struct Point: x uint
+make() Point: Point {x: 1}
+convert(n uint) Point:
+ return Point {x: n}
+read(n uint) uint:
+ (Point {x: n}).x
+main():
+ assert(make().x+convert(2).x+read(3)==6)
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (inline_fields
+      (field_declaration
+        (identifier)
+        (named_type
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (named_type
+      (identifier))
+    (block
+      (record
+        (identifier)
+        (argument
+          (identifier)
+          (integer)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (return_statement
+        (record
+          (identifier)
+          (argument
+            (identifier)
+            (identifier))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (member_expression
+        (parenthesized_expression
+          (record
+            (identifier)
+            (argument
+              (identifier)
+              (identifier))))
+        (identifier))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (binary_expression
+              (binary_expression
+                (binary_expression
+                  (member_expression
+                    (call_expression
+                      (identifier)
+                      (arguments))
+                    (identifier))
+                  (member_expression
+                    (call_expression
+                      (identifier)
+                      (arguments
+                        (argument
+                          (integer))))
+                    (identifier)))
+                (call_expression
+                  (identifier)
+                  (arguments
+                    (argument
+                      (integer)))))
+              (integer))))))))

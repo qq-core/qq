@@ -349,7 +349,6 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
             return true;
         }
     }
-    if (valid[GROUPED_IF_HEAD] && !valid[NEWLINE]) return grouped_if_head(l);
     bool spaced = false;
     if (valid[HARD_BRACED_BLOCK_START] || valid[MATCH_ARROW_BLOCK_START] ||
         valid[MATCH_COLON_BLOCK_START] || valid[IF_BRACED_BLOCK_START] ||
@@ -408,6 +407,7 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
         l->result_symbol = CATCH_HEAD;
         return true;
     }
+    if (valid[GROUPED_IF_HEAD] && !valid[NEWLINE]) return grouped_if_head(l);
     bool line = newline(l);
     if (!line && !l->eof(l)) return false;
     unsigned top = s->depth ? s->col[s->depth - 1] : 0;
