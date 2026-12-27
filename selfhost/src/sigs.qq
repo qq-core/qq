@@ -272,23 +272,10 @@ _fmt_fparams(sm *Sema, ps, pn uint, show_use bool, sb *Buf, ast_start uint=NO) u
   if p.has_def { sb.push(" = "); doc_expr.write(sm.ctx, p.def_e, 0, sb) }
  sb.push_byte(')')
 
-// A resolved type can have several spellings through imports and re-exports.
-_length_member(name str) bool: name!="len" && name!="size" && name!="align"
-
-_qualified_len(ctx const *Ctx,id uint) bool:
- e=ctx.exprs[id]
- if e.kind==EK_FIELD: return _length_member(e.s) || _qualified_len(ctx,e.a)
- if e.kind in EK_CAST,EK_UNARY: return _qualified_len(ctx,e.b)
- if e.kind==EK_BINARY: return _qualified_len(ctx,e.b) || _qualified_len(ctx,e.c)
- if e.kind==EK_CALL:
-  for i..ctx.explicit_args(&e) { if _qualified_len(ctx,ctx.cargs[e.d+i].val): return true }
- false
-
 _qualified(ctx const *Ctx,id uint) bool:
  if id==NO: return false
  t=ctx.tys[id]
- if t.kind==TE_QUAL || t.kind==TE_GENERIC && t.s.len>0: return true
- if t.kind==TE_ARRAY && (t.s2.len>0 && _length_member(t.s2) || t.c>0 && _qualified_len(ctx,t.c-1)): return true
+ if sigs_qual.direct(ctx,&t): return true
  if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: return _qualified(ctx,t.a)
  if t.kind in TE_VOID,TE_NAMED: return false
  if t.kind in TE_FNPTR,TE_CLOSURE: if _qualified(ctx,t.c): return true

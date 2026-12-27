@@ -1,0 +1,17 @@
+/// Preserve source qualifiers in field types and array lengths across imports and re-exports.
+import ast.*
+
+_length_member(name str) bool: name!="len"&&name!="size"&&name!="align"
+
+_length(ctx const *Ctx,id uint) bool:
+ e=ctx.exprs[id]
+ if e.kind==EK_FIELD: return _length_member(e.s)||_length(ctx,e.a)
+ if e.kind in EK_CAST,EK_UNARY: return _length(ctx,e.b)
+ if e.kind==EK_BINARY: return _length(ctx,e.b)||_length(ctx,e.c)
+ if e.kind==EK_CALL:
+  for i..ctx.explicit_args(&e) {if _length(ctx,ctx.cargs[e.d+i].val): return true}
+ false
+
+pkg direct(ctx const *Ctx,t const *TyExpr) bool:
+ if t.kind==TE_QUAL||t.kind==TE_GENERIC&&t.s.len>0: return true
+ t.kind==TE_ARRAY&&(t.s2.len>0&&_length_member(t.s2)||t.c>0&&_length(ctx,t.c-1))
