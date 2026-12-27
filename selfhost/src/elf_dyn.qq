@@ -249,7 +249,8 @@ _header(out *Buf,machine,entry,shoff,count,names uint) uses alloc:
  put16(out,64);put16(out,56);put16(out,PHNUM)
  put16(out,64);put16(out,count);put16(out,names)
 
-pkg Image.emit(machine,page,entry uint,text,ro str,bss uint,syms ?const *Vec<elf64.Sym>=none) Buf uses alloc mem:
+pkg Image.emit(machine,page,entry uint,text,ro str,bss uint,syms ?const *Vec<elf64.Sym>=none,
+ debug ?const *debug_elf.Build=none) Buf uses alloc mem:
  sym_count=if sv=syms: sv.len else: 0
  with_syms=sym_count!=0
  use symtab=str.buf_with_cap(if with_syms: (sym_count+1)*24 else: 0)
@@ -269,25 +270,29 @@ pkg Image.emit(machine,page,entry uint,text,ro str,bss uint,syms ?const *Vec<elf
  if has_environment(): names.push(".rela.dyn\0.got\0")
  version_names=names.len
  versions.names(&names)
- shstr_idx=3+((ro.len!=0) as uint)
+ unwind=elf_debug_sections.layout(&names,core.ro_off,ro.len,debug)
+ shstr_idx=3+((unwind.ro_size!=0) as uint)
  first=shstr_idx+1+(if with_syms: 2 else: 0)
  symoff=align_up(file_end,8)
  stroff=symoff+symtab.len
  namesoff=align_up(stroff+strings.len,8)
- shoff=align_up(namesoff+names.len,8)
- count=first+NSECT+(if has_environment(): 2 else: 0)+(if versions.active(): 2 else: 0)
+ debug_off=namesoff+names.len
+ shoff=align_up(debug_off+unwind.dwarf_size,8)
+ count=first+NSECT+(if has_environment(): 2 else: 0)+(if versions.active(): 2 else: 0)+unwind.count
  out=str.buf_with_cap(shoff+64*count)
  _header(&out,machine,core.text_va+entry,shoff,count,shstr_idx)
  programs(&out,page,align_up(bss,page))
- put_phdr(&out,0,0,0,0,0,0,0)
+ unwind.program_header(&out,BASE_VA)
  pad_off(&out,core.text_off);out.push(text)
  pad_off(&out,core.ro_off);out.push(ro)
  payload(&out)
  pad_off(&out,symoff);out.push(symtab.as_str());out.push(strings.as_str())
- pad_off(&out,namesoff);out.push(names.as_str());pad_off(&out,shoff)
+ pad_off(&out,namesoff);out.push(names.as_str())
+ if d=debug: elf_debug_sections.dwarf_payload(&out,d,core.text_va,text.len)
+ pad_off(&out,shoff)
  put_shdr_ex(&out,0,0,0,0,0,0,0,0,0,0)
  put_shdr_ex(&out,1,1,6,core.text_va,core.text_off,text.len,0,0,16,0)
- if ro.len!=0: put_shdr_ex(&out,7,1,2,core.ro_va,core.ro_off,ro.len,0,0,16,0)
+ if unwind.ro_size!=0: put_shdr_ex(&out,7,1,2,core.ro_va,core.ro_off,unwind.ro_size,0,0,16,0)
  put_shdr_ex(&out,15,8,3,core.bss_va,file_end,bss,0,0,16,0)
  put_shdr_ex(&out,20,3,0,0,namesoff,names.len,0,0,1,0)
  if with_syms:
@@ -295,4 +300,5 @@ pkg Image.emit(machine,page,entry uint,text,ro str,bss uint,syms ?const *Vec<elf
   put_shdr_ex(&out,38,3,0,0,stroff,strings.len,0,0,1,0)
  sections(&out,dynamic_names,first)
  versions.sections(&out,version_names,first+2,first+3)
+ unwind.headers(&out,BASE_VA,debug_off)
  out

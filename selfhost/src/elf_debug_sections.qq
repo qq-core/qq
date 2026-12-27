@@ -1,0 +1,52 @@
+/// ELF section names and offsets for the shared direct debug records.
+struct Section:
+ name,off,size,align uint
+
+pkg struct Layout:
+ sections Section[6]
+ count,mapped,ro_size,dwarf_size uint
+
+Layout._section(names *Buf,name str,off,size,align uint) uses alloc:
+ sections[count]=Section{names.len,off,size,align}
+ count++
+ names.push(name)
+ names.push_byte(0)
+
+pkg layout(names *Buf,ro_off,ro_len uint,debug ?const *debug_elf.Build) Layout uses alloc:
+ out=Layout{ro_size=ro_len}
+ if d=debug:
+  if d.frames!=0:
+   out.ro_size-=d.frames+d.header
+   frame_off=ro_off+out.ro_size
+   out._section(names,".eh_frame",frame_off,d.frames,8)
+   out._section(names,".eh_frame_hdr",frame_off+d.frames,d.header,4)
+   out.mapped=out.count
+  if d.line.len!=0:
+   out._section(names,".debug_line",0,d.line.len,1)
+   out._section(names,".debug_info",d.line.len,d.info.len,1)
+   abbrev=d.line.len+d.info.len
+   out._section(names,".debug_abbrev",abbrev,d.abbrev.len,1)
+   aranges=abbrev+d.abbrev.len
+   out._section(names,".debug_aranges",aranges,dwarf_line.ARANGES_SIZE,1)
+   out.dwarf_size=aranges+dwarf_line.ARANGES_SIZE
+ out
+
+// Hosted ELF reserves this slot even without unwind data.
+pkg Layout.program_header(out *Buf,base uint) uses alloc:
+ if mapped!=0:
+  h=sections[1]
+  elf64.put_phdr(out,0x6474e550,4,h.off,base+h.off,h.size,h.size,h.align)
+ else: elf64.put_phdr(out,0,0,0,0,0,0,0)
+
+pkg dwarf_payload(out *Buf,d const *debug_elf.Build,text_va,text_len uint) uses alloc:
+ if d.line.len==0: return
+ out.push(d.line.as_str())
+ out.push(d.info.as_str())
+ out.push(d.abbrev.as_str())
+ dwarf_line.aranges(out,text_va,text_len)
+
+pkg Layout.headers(out *Buf,base,dwarf_off uint) uses alloc:
+ for i..count:
+  s=sections[i]
+  if i<mapped: elf64.put_shdr_ex(out,s.name,1,2,base+s.off,s.off,s.size,0,0,s.align,0)
+  else: elf64.put_shdr_ex(out,s.name,1,0,0,dwarf_off+s.off,s.size,0,0,1,0)
