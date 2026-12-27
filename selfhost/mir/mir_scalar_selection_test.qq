@@ -1,0 +1,44 @@
+import ast;import chk;import lex;import prs;import tys;import std/map
+import a64_asm as arm;import a64_gen;import rv_common as rv
+import mir_a64;import mir_abi;import mir_rv64
+
+struct NativeRV: sm *tys.Sema,a rv.Asm,release,unchecked,has_trap,is_raw bool,err str,elid Vec<bool>
+
+test "native selection admits concrete generic scalars but keeps generic optionals":
+ src=r"pick<T>(x T,a,b,c,d,e,f,g uint,y T,second bool) T:
+ if second: return y
+ x
+maybe<T>(x T,w bool) ?T:
+ if w: return x
+ none
+main():
+ assert(pick<uint>(3,1,2,3,4,5,6,7,9,true)==9)
+ assert(pick<bool>(false,1,2,3,4,5,6,7,true,true))
+ assert((maybe<uint>(8,true)??0)==8)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="scalar.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ selected=0;kept=0
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if !f.is_mono: continue
+  scalar=f.ret in tys.T_U64,tys.T_BOOL
+  _selection(&sm,fid,scalar)
+  if scalar: selected++
+  else: kept++
+ assert(selected==2&&kept==1)
+
+_selection(sm *tys.Sema,fid uint,scalar bool) uses alloc:
+ a=a64_gen.AGen{=sm ro_map=map.str_new() release=true}
+ r=NativeRV{=sm release=true a=rv.Asm{rv64=true}}
+ a.a.nop();r.a.nop()
+ old_a=mir_abi.mark(&a);old_r=mir_abi.mark(&r)
+ for _..32 {a.a.nop();r.a.nop()}
+ assert(mir_a64.select(&a,fid,old_a,0)==scalar)
+ assert(mir_rv64.select(&r,fid,old_r)==scalar)
+ assert((a.a.words.len<33)==scalar&&(r.a.words.len<33)==scalar)
+ assert(a.a.words[0]==arm.NOP&&r.a.words[0]==rv.NOP)

@@ -133,7 +133,6 @@ mark<G>(g const *G) Body:
 pkg prior<G>(g const *G,fid uint,b Body,call,trap uint,option bool=false) ?Body:
  if !g.release||g.unchecked||g.is_raw||g.a.overflow||g.a.bt.active||g.a.bt.symbols: return none
  if b.start>=g.a.words.len||b.fixes>g.a.fixups.len||!mir_flow.eligible(g.sm,fid,option=option): return none
- if g.sm.fns[fid].is_mono: return none
  for i in b.fixes..g.a.fixups.len:
   f=g.a.fixups[i]
   if f.idx<b.start||f.idx>=g.a.words.len: return none
