@@ -2,12 +2,12 @@
 
 // The compiler puts the payload at the start of the slot. Check the tag before casting.
 
-/// Borrows the present value for reading. Finish using it before replacing or moving the slot.
+/// Borrows a read-only pointer to the optional payload. Finish using it before replacing or moving the slot.
 as_ref<T>(slot const *?T) ?const *T:
  if *slot==none: return none
  trust {slot as const *T}
 
-/// Borrows the present value for mutation in place. Finish using it before replacing or moving the slot.
+/// Borrows a mutable pointer to the optional payload. Finish using it before replacing or moving the slot.
 as_mut<T>(slot *?T) ?*T:
  if *slot==none: return none
  trust {slot as *T}
