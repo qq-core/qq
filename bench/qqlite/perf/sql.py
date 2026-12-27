@@ -3,6 +3,7 @@
 Compile sql.c once with the 3.55.0 headers. Link the same object to each SQLite-compatible library.
 Run with --program sqlite=PATH --program other=PATH. SQLite must also back the Python interpreter.
 The read workloads include a join on indexed columns. Each provider chooses its own plan.
+For one committed frame and one uncommitted version of the same leaf, pass --case wal --wal-spill LIBSQLITE3.
 Cold and warm reopen refer to Linux file page residency. Neither flushes the device cache.
 """
 
@@ -24,6 +25,9 @@ from time import perf_counter_ns
 
 from common import SQLITE_ID, arguments, measure, positive, setup
 
+SETTINGS = ("PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA wal_autocheckpoint=1000")
+COMMITTED = "UPDATE t SET amount=amount+13 WHERE id=1"
+PENDING = "UPDATE t SET amount=amount+19 WHERE id=1"
 POINT = "SELECT id,bucket,amount FROM t WHERE id=?1"
 CASES = {
     "point": ("read", POINT),
@@ -59,9 +63,8 @@ def bindings(case, rows, batch, seed):
 
 
 def configure(db):
-    db.execute("PRAGMA synchronous=FULL")
-    db.execute("PRAGMA cache_size=-2048")
-    db.execute("PRAGMA wal_autocheckpoint=1000")
+    for statement in SETTINGS:
+        db.execute(statement)
 
 
 def seed_database(path, page, journal, rows):
@@ -109,24 +112,78 @@ def oracle(path, case, sql, keys):
 
 
 def commit_frame(db):
-    db.execute("UPDATE t SET amount=amount+13 WHERE id=1")
+    db.execute(COMMITTED)
     db.commit()
 
 
 @contextmanager
-def active_writer(path, enabled):
+def writer(path, library):
+    if not library:
+        with closing(sqlite3.connect(path)) as db:
+            configure(db)
+            commit_frame(db)
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(PENDING)
+            yield
+            db.rollback()
+        return
+
+    # Python's connection has no cacheflush method. Use the public API on a separate reference connection.
+    lib = ctypes.CDLL(str(library.resolve()))
+    lib.sqlite3_sourceid.restype = ctypes.c_char_p
+    if lib.sqlite3_sourceid() != SQLITE_ID.encode():
+        raise ValueError("the spill writer needs the SQLite 3.55.0 reference library")
+    ptr = ctypes.c_void_p
+    lib.sqlite3_open_v2.argtypes = ctypes.c_char_p, ctypes.POINTER(ptr), ctypes.c_int, ctypes.c_char_p
+    lib.sqlite3_exec.argtypes = ptr, ctypes.c_char_p, ptr, ptr, ptr
+    lib.sqlite3_db_cacheflush.argtypes = [ptr]
+    lib.sqlite3_close.argtypes = [ptr]
+    handle = ptr()
+
+    def check(code):
+        if code != sqlite3.SQLITE_OK:
+            raise ValueError(f"SQLite spill writer returned {code}")
+
+    try:
+        check(lib.sqlite3_open_v2(os.fsencode(path), ctypes.byref(handle), 2, None))
+        for statement in (*SETTINGS, COMMITTED, "BEGIN IMMEDIATE", PENDING):
+            check(lib.sqlite3_exec(handle, statement.encode(), None, None, None))
+        check(lib.sqlite3_db_cacheflush(handle))
+        yield
+        check(lib.sqlite3_exec(handle, b"ROLLBACK", None, None, None))
+    finally:
+        if handle:
+            check(lib.sqlite3_close(handle))
+
+
+def wal_frames(wal, page, spill):
+    data = wal.read_bytes()
+    stride = 24 + page
+    if len(data) != 32 + stride * (2 if spill else 1) or int.from_bytes(data[8:12], "big") != page:
+        raise ValueError("unexpected WAL length or page size")
+    leaf, commit = struct.unpack_from(">II", data, 32)
+    if not leaf or not commit or data[40:48] != data[16:24]:
+        raise ValueError("missing committed WAL frame")
+    if spill:
+        offset = 32 + stride
+        if struct.unpack_from(">II", data, offset) != (leaf, 0) or data[offset + 8:offset + 16] != data[16:24]:
+            raise ValueError("expected an uncommitted version of the same leaf")
+        if data[56:offset] == data[offset + 24:]:
+            raise ValueError("pending WAL frame did not change the leaf")
+    return data
+
+
+@contextmanager
+def active_writer(path, enabled, args):
     if not enabled:
         yield
         return
-    with closing(sqlite3.connect(path)) as db:
-        configure(db)
-        commit_frame(db)
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("UPDATE t SET amount=amount+19 WHERE id=1")
-        if Path(str(path) + "-wal").stat().st_size <= 32:
-            raise ValueError("missing committed WAL frame")
+    with writer(path, args.wal_spill):
+        wal = Path(str(path) + "-wal")
+        before = wal_frames(wal, args.page, args.wal_spill)
         yield
-        db.rollback()
+        if wal.read_bytes() != before:
+            raise ValueError("the WAL changed during the read")
 
 
 def cache_state(path, cold):
@@ -164,7 +221,7 @@ def benchmark(root, template, case, args, programs, providers):
             # Keep dirty pages from setup out of the first measured transaction.
             with path.open("r+b") as clone:
                 os.fsync(clone.fileno())
-            with active_writer(path, case == "wal"):
+            with active_writer(path, case == "wal", args):
                 if mode == "reopen":
                     cache_state(path, case == "cold")
                 start = perf_counter_ns()
@@ -214,6 +271,8 @@ def main():
     parser.add_argument("--page", type=int, choices=[1 << n for n in range(9, 17)], default=4096)
     parser.add_argument("--journal", choices=("delete", "wal"), default="delete")
     parser.add_argument("--seed", type=int, default=13091)
+    parser.add_argument("--wal-spill", type=Path, metavar="LIBSQLITE3",
+                        help="flush an uncommitted frame in the wal case with the reference SQLite shared library")
     args = parser.parse_args()
     if args.batch > args.rows:
         parser.error("batch exceeds row count")
@@ -221,6 +280,12 @@ def main():
     if not sys.platform.startswith("linux") and ("cold" in selected or "warm" in selected):
         parser.error("cold and warm runs require Linux mincore, select other cases with --case")
     programs, report = setup(args)
+    if args.wal_spill and "wal" not in selected:
+        parser.error("--wal-spill needs the wal case")
+    if "wal" in selected:
+        report["wal_uncommitted_frames"] = int(bool(args.wal_spill))
+        if args.wal_spill:
+            report["wal_writer_sha256"] = sha256(args.wal_spill.read_bytes()).hexdigest()
     providers, results = {}, {}
     linked = {k: libraries(v) for k, v in programs.items()}
     identities = {(report["executable_sha256"][k], tuple(sorted((libs or {}).values()))) for k, libs in linked.items()}
