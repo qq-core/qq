@@ -53,23 +53,28 @@ main() uses mem panic alloc state:
  assert(trace==expected)
 """
 # The prefix length and every payload word are independent symbolic inputs.
-# The largest overlapping copy is two eight-byte slots.
+# Each eight-byte slot has padding between the tag and the payload.
 OWNER_ROTATE = """import _core_unsafe as slot
 extern nondet_uint() uint uses mem
 mut closes=0
 mut trace=0
-struct Owner: id,payload u32
+struct Owner: id byte,payload u32
 Owner.close() uses state panic:
- assert(id>0&&id<=3)
+ assert(id>0&&id<=4)
  closes++
- trace=trace*4+(id as uint)
+ trace=trace*8+(id as uint)
 main() uses mem panic alloc state:
  n=nondet_uint()%4
  p=slot.storage<Owner>(3)
  payload u32[3]
  for i..3:
   payload[i]=nondet_uint() as u32
-  store(p+i*Owner.size,Owner{(i+1) as u32,payload[i]})
+  store(p+i*Owner.size,Owner{(i+1) as byte,payload[i]})
+ x=nondet_uint() as u32
+ old=slot.replace(p,Owner{4 x})
+ assert(closes==0&&old.id==1&&old.payload==payload[0]&&p.id==4&&p.payload==x)
+ slot.swap(p,&old)
+ assert(closes==0&&old.id==4&&old.payload==x)
  slot.rotate_right(p[..n])
  assert(closes==0)
  expected=0
@@ -78,9 +83,11 @@ main() uses mem panic alloc state:
   q=p+i*Owner.size
   assert(q.id as uint==src+1)
   assert(q.payload==payload[src])
-  expected=expected*4+src+1
+  expected=expected*8+src+1
  slot.retire(&p,0,3)
  assert(closes==3&&trace==expected)
+ old.close()
+ assert(closes==4&&trace==expected*8+4)
 """
 ARENA = """import std/mem
 extern nondet_uint() uint uses mem
