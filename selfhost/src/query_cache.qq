@@ -47,7 +47,11 @@ Plan.matches(ctx const *Ctx,i uint,path,name,src str,trusted,sdk_fallback bool) 
 
 // Reparse a changed suffix for fresh node IDs. Reuse only the source-derived
 // names of byte-identical modules seen in the same order.
-struct Saved: path,name,sdk_name str, trusted,sdk_fallback bool, origin word, first,n,prelude uint
+struct Saved:
+ path,name,sdk_name,trap_path str
+ trusted,sdk_fallback bool
+ origin word
+ first,n,prelude uint
 struct Tail: rows Vec<Saved>, names Vec<str>, copy Pool, end uint
 
 Tail.save(plan const *Plan,ctx *Ctx,start uint,keep_labels bool=false) uses alloc:
@@ -57,10 +61,14 @@ Tail.save(plan const *Plan,ctx *Ctx,start uint,keep_labels bool=false) uses allo
   i=plan.edges.len-1-j; m=ctx.mods[i]; e=plan.edges[i]; f=ctx.files[i]
   at=names.len
   for k..e.n: names.push(copy.dup(plan.names[e.first+k]))
-  sdk_name=if keep_labels: copy.dup(f.sdk_name) else: ""
-  rows.push(Saved{copy.dup(f.path),copy.dup(m.name),sdk_name,m.is_std,m.sdk_fallback,m.origin,at,e.n,e.prelude})
-  // The file path and SDK label belong to the parser pool.
-  ctx.files[i].path=""; ctx.files[i].sdk_name=""
+  row=Saved{path=copy.dup(f.path) name=copy.dup(m.name) trusted=m.is_std
+   sdk_fallback=m.sdk_fallback origin=m.origin first=at n=e.n prelude=e.prelude}
+  if keep_labels:
+   row.sdk_name=copy.dup(f.sdk_name)
+   row.trap_path=copy.dup(f.trap_path)
+  rows.push(row)
+  // File paths and labels belong to the parser pool.
+  ctx.files[i].path="";ctx.files[i].sdk_name="";ctx.files[i].trap_path=""
 
 Tail.reuse(old,path,name,src str,trusted bool,refs *Vec<str>) uint uses alloc:
  p=rows.pop() else return NO
@@ -176,8 +184,8 @@ Plan._reshape(ctx,root *Ctx,toks Vec<tok.Tok>,ind Vec<uint>,psc *prs.Scratch) bo
  use r=vec.new<str>()
  for i..tail.end:
   p=tail.rows[tail.end-i-1]
-  path=ctx.sp.dup(p.path); sdk_name=ctx.sp.dup(p.sdk_name)
-  ctx.files[i].path=path; ctx.files[i].sdk_name=sdk_name
+  path=ctx.sp.dup(p.path);sdk_name=ctx.sp.dup(p.sdk_name);trap_path=ctx.sp.dup(p.trap_path)
+  ctx.files[i].path=path;ctx.files[i].sdk_name=sdk_name;ctx.files[i].trap_path=trap_path
   name=ctx.sp.dup(p.name)
   if i==0:
    error_syntax(root).restore(ctx)

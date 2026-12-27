@@ -56,8 +56,8 @@ FAILURES = (
 )
 
 
-def run(*args, check=True, cwd=None):
-    return subprocess.run(args, check=check, cwd=cwd, timeout=45, capture_output=True)
+def run(*args, check=True, cwd=None, timeout=45):
+    return subprocess.run(args, check=check, cwd=cwd, timeout=timeout, capture_output=True)
 
 
 def exercise(exe, runner, stripped, c11):
@@ -303,6 +303,9 @@ def main():
     args = parser.parse_args()
     os.environ["QQ_STD"] = str(ROOT / "std")
     compilers = [cc for cc in ("gcc", "clang") if shutil.which(cc)] or ["cc"]
+    watch = run(args.qq.resolve(), "test", "--json", "--release", "--no-cache", "-t", "native",
+                "selfhost/src/query_cache_trap_test.qq", cwd=ROOT, timeout=75)
+    assert json.loads(watch.stdout)["passed"] == 1, watch
     with tempfile.TemporaryDirectory(prefix="qq_release_traps_") as work:
         src = Path(work) / "main.qq"
         src.write_text(SOURCE)

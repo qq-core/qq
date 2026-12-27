@@ -1,0 +1,36 @@
+import ast: ctx_new
+import pool: CHUNK_SZ
+import query_cache: new,trim_files
+
+test "watch reshape preserves relative trap paths":
+ use root=fs.temp_dir_new("qq_watch_traps_")?
+ defer: _=fs.remove_all(root.as_str())
+ use entry=path.join(root.as_str(),"main.qq")
+ for dir in ["left","right"]:
+  use folder=path.join(root.as_str(),dir)
+  fs.mkdir_all(folder.as_str())?
+  use worker=path.join(folder.as_str(),"worker.qq")
+  fs.write_all(worker.as_str(),"work(i int) int: i\n")?
+ imports="import left/worker as a\nimport right/worker as b\n"
+ use old=f"{imports}main() int: a.work(1)+b.work(2)\n"
+ use edit=f"{imports}main() int:\n x=a.work(1)\n x+b.work(2)\n"
+ fs.write_all(entry.as_str(),old.as_str())?
+ use ctx=ctx_new()
+ defer: trim_files(&ctx,0)
+ use plan=new(true)
+ use files=vec.with_cap<str>(1)
+ files.push(entry.as_str())
+ // Separate the original string locations from the ones in the new checkpoint.
+ _=ctx.sp.alloc_bytes(CHUNK_SZ/2)
+ assert(load.load_plan(&ctx,&files,[],&plan))
+ assert(ctx.files.len==3)
+ count=plan.edges[0].end.counts.stmts
+ fs.write_all(entry.as_str(),edit.as_str())?
+ assert(plan.reparse(&ctx)&&plan.edges[0].end.counts.stmts>count)
+ assert(ctx.sp.chunks.len==1)
+ labels=["main.qq","left/worker.qq","right/worker.qq"]
+ for i..labels.len:
+  trap_path=ctx.files[i].trap_path
+  base=ctx.sp.cur as uint;addr=trap_path.ptr as uint
+  assert(addr>=base&&addr-base<=ctx.sp.used&&trap_path.len<=ctx.sp.used-(addr-base))
+  assert(trap_path==labels[i])
