@@ -231,7 +231,7 @@ def main() -> int:
     if cc is None:
         raise RuntimeError("CGen signal check requires cc")
     with tempfile.TemporaryDirectory(prefix="qq-signal-cgen-") as raw:
-        temp = Path(raw)
+        temp = Path(raw).resolve()
         binaries = [compile_fixture(compiler, source, temp, cc) for source in SOURCES]
         check_accept_platform_headers(temp)
         check_shared_runtime_source(temp)
