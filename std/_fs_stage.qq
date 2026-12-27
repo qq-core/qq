@@ -40,12 +40,14 @@ _publish(parent int,stage,dst str,replace_link bool)!io uses io:
  if parent<0: sys_rename(stage,dst)==0 else io
  else: fs_at.rename_at(parent,stage,parent,dst)==0 else io
 
-_stage_name(dir str,tbuf bytes) bytes!io:
- pfx=".qqcp."
- dir.len<=tbuf.len-pfx.len-32 else io
- for i,c in dir: tbuf[i]=c
- for i,c in pfx: tbuf[dir.len+i]=c
- tbuf[..dir.len+pfx.len+32]
+const _COPY_PREFIX=".qqcp."
+const _COPY_SUFFIX_BYTES=_COPY_PREFIX.len+32
+const _COPY_SHORT_BYTES=4096
+const _COPY_STREAM_BYTES=65536
+
+_stage_name(dir str,name bytes):
+ for i,c in dir: name[i]=c
+ for i,c in _COPY_PREFIX: name[dir.len+i]=c
 
 // Check the entry while the stage handle is still open. A reused name belongs to another file.
 pkg finish(fd,parent int,stage,dst str,commit,replace_link bool)!write|io uses io:
@@ -61,12 +63,25 @@ pkg finish(fd,parent int,stage,dst str,commit,replace_link bool)!write|io uses i
  _publish(parent,stage,dst,replace_link)?
  published=true
 
-_copy_stream(fd,out int) bool uses io:
- buf byte[65536]
+_copy_stream(fd,out int,buf bytes) bool uses io:
  while true:
   n=io.read_bytes_fd(fd as uint,buf[..]) !read: return false
   if n==0: return true
   if !io.write_all_fd(out,buf[..n] as str): return false
+
+// Let a long Windows sibling use part of the read buffer. Keep at least 4 KiB for reads.
+_copy_staged(fd *int,dp int,dir,dst str,mode uint,replace_link,win bool)!io uses io:
+ dir.len<=(if win: _COPY_STREAM_BYTES else: _COPY_SHORT_BYTES)-_COPY_SUFFIX_BYTES else io
+ work byte[_COPY_SHORT_BYTES+_COPY_STREAM_BYTES]
+ split=dir.len+_COPY_SUFFIX_BYTES
+ name=work[..split]
+ _stage_name(dir,name)
+ out=_open_stage(dp,name,mode) !_: fail io
+ start=split;start max=_COPY_SHORT_BYTES
+ ok=_copy_stream(*fd,out,work[start..])
+ fs_at.close(*fd);*fd=-1
+ finish(out,dp,work[..split] as str,dst,ok,replace_link) !_: fail io
+ ok else io
 
 pkg copy_file_at(sp int,src str,dp int,dst str,exec_bit bool,mode uint,replace_link,preserve_mode bool)!io uses io:
  _kind(sp,src)==fs.PK_FILE else io
@@ -89,13 +104,7 @@ pkg copy_file_at(sp int,src str,dp int,dst str,exec_bit bool,mode uint,replace_l
  if exec_bit: mode=mode_with_exec(mode)
  dir=if dp<0: paths.sibling_prefix(dst,win) else: ""
  dir.len<dst.len else io
- tbuf byte[4096]
- name=_stage_name(dir,tbuf[..])?
- out=_open_stage(dp,name,mode) !_: fail io
- ok=_copy_stream(fd,out)
- fs_at.close(fd);fd=-1
- finish(out,dp,name as str,dst,ok,replace_link) !_: fail io
- ok else io
+ _copy_staged(&fd,dp,dir,dst,mode,replace_link,win)?
 
 pkg const ATOMIC_PREFIX=".qq.tmp."
 pkg atomic_name(dir str,extra uint) str.Buf uses alloc:

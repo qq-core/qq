@@ -15,7 +15,7 @@ check_walk() int uses io alloc:
  root=f"{drive}/"
  entries=fs.list_dir(root) !io: return 9
  entries.sort_names()
- i=0; same=true
+ i=0;same=true
  fs.walk_each(root,1,|e| {
   same=i<entries.len()&&e.relative()==entries.name(i)&&e.kind==entries.kind(i)
   if same: i++
@@ -74,10 +74,13 @@ check_temp_root()!io uses io alloc:
  fs.is_dir(dir_target.as_str()) else io
 
 main() int uses io alloc:
+ if arg(1)=="--copy-replace":
+  fs.copy_file("long-source",arg(2)) !io: return 27
+  return 0
  if arg(1)=="--temp-root":
   check_temp_root() !io: return 26
   return 0
- if sys_read_dir(".", -2)!=none: return 1
+ if sys_read_dir(".",-2)!=none: return 1
  d=fs.list_dir(".")?
  if d.len()==0: return 2
  f=fs.open("src")?

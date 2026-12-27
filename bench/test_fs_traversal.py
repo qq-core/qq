@@ -171,6 +171,26 @@ def locate_wine64():
     return wine if wine.is_file() else None
 
 
+def windows_copy_long(wine, exe, work, settings):
+    # Wine's Unix namespace avoids adding a drive mapping to the host path.
+    prefix = r"\\?\unix"
+    data = bytes(range(251)) * 530
+    (work / "long-source").write_bytes(data)
+    for length in (4058, 4059):
+        parent = work / f"long-{length}"
+        parent.mkdir()
+        width, extra = divmod(length - len(prefix) - len(os.fsencode(parent)) - 1, 20)
+        for index in range(20):
+            parent /= "d" * (width - 1 + (index < extra))
+            parent.mkdir()
+        dst = parent / "copied"
+        dst.write_bytes(b"previous bytes")
+        target = prefix + str(dst).replace("/", "\\")
+        assert len(os.fsencode(target)) - len(dst.name) == length
+        run([wine, exe, "--copy-replace", target], work, settings)
+        assert list(parent.iterdir()) == [dst] and dst.read_bytes() == data
+
+
 def windows_aliases(qq, tmp, settings):
     source = ROOT / "bench/fixtures/fs_traversal_windows.qq"
     exe = tmp / "alias.exe"
@@ -195,6 +215,7 @@ def windows_aliases(qq, tmp, settings):
         assert os.path.samefile(work / "src", work / "hard")
         assert (work / "different").read_bytes() == b"same"
         assert not os.path.samefile(work / "src", work / "different")
+        windows_copy_long(wine, exe, work, private)
         for name, suffix in [("literal.dot.", ""), ("literal space ", "\\")]:
             (work / name).mkdir()
             temp = rf"\\?\C:\qq-traversal\{name}" + suffix
