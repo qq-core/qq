@@ -52,8 +52,20 @@ pkg plan(m const *Mir,abi,saved uint) ?Plan uses alloc:
     for j in s.dst..out:
      if m.args[b.term.yes.first+j]==id&&live&(1<<j)==0 {s.dst=j;break}
    if (if terminal: v.op==LIT else: last[id]>id): live|=1<<s.dst
-   home[id]=s.dst
    p.regs max=s.dst+1
+   // If a fallback takes a later literal's argument register, remember
+   // the occupant plus one in that literal's unused home entry. Exchange
+   // their registers when it arrives to shorten the same copy chain.
+   if terminal&&bi==0&&v.op==LIT:
+    arg=if s.dst<out: m.args[b.term.yes.first+s.dst] else: ABSENT
+    if arg!=id:
+     occupant=if home[id]==0: id else: home[id]-1
+     if arg!=ABSENT&&arg>id: home[arg]=occupant+1
+     if occupant!=id:
+      old=home[occupant]
+      home[occupant]=s.dst;p.steps[occupant].dst=s.dst
+      s.dst=old
+   home[id]=s.dst
    p.steps.push(s)
   t=b.term
   if t.has_value(m.result): p.tails[bi].value=home[t.value]

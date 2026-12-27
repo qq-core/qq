@@ -1,0 +1,59 @@
+import ast;import lex;import prs;import chk;import mir_ir.*;import mir_sequence;import mir_locations
+
+struct Cpu: regs uint[9],events uint
+Cpu.literal(dst,n uint): regs[dst]=n
+Cpu.copy(dst,src uint): regs[dst]=regs[src]
+Cpu.preserve(n uint): assert(n==2)
+Cpu.restore(): assert(events==1)
+Cpu.call(target uint):
+ assert(events==0&&target==0)
+ assert(regs[0]==97&&regs[1]==0&&regs[2]==23&&regs[3]==37&&regs[4]==41&&regs[5]==1)
+ for i..6: regs[i]=ABSENT
+ events++
+Cpu.transfer(target uint):
+ assert(events==1&&target==1&&regs[0]==97&&regs[1]==41)
+ events++
+
+test "a blocked argument leaves later literals in their final registers":
+ src=r"struct Counter: n uint
+Counter.mix(flag bool,x,y,d uint,last bool):
+ if flag!=last: n+=x+y+d
+Counter.put(d uint): n+=d
+work(p *Counter,d uint):
+ p.mix(false,23,37,d,true)
+ p.put(d)
+direct(p *Counter):
+ p.mix(false,23,37,41,true)
+ p.put(7)
+feed(a,b,c,d uint) {assert(a+b+c+d>0)}
+keep(a,b,c uint) {assert(a+b+c>0)}
+carry(a,b,c uint):
+ feed(11,22,33,44)
+ keep(a,b,c)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="chain.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"chain",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==7)
+ calls=[0,1]
+ use m=mir_bridge_tail.chain(&sm,2,calls[..],6) else {assert(false);return}
+ use p=mir_sequence.plan(&m,6,2) else {assert(false);return}
+ assert(mir_locations.valid(&m,&p,true,6))
+ cpu=Cpu{}
+ cpu.regs[0]=97;cpu.regs[1]=41
+ assert(mir_sequence.emit(&cpu,&sm,&m,&p,calls[..],6,2)&&cpu.events==2)
+ r=p.tails[0].yes
+ assert(r.end-r.first==5)
+ assert(p.steps[3].dst==2&&p.steps[4].dst==3&&p.steps[5].dst==5)
+ // Already placed arguments only need the save for the receiver.
+ use a=mir_bridge_tail.chain(&sm,3,calls[..],6) else {assert(false);return}
+ use q=mir_sequence.plan(&a,6,1) else {assert(false);return}
+ assert(mir_locations.valid(&a,&q,true,6)&&q.tails[0].yes.end==1)
+ // Three occupied homes and one free literal destination. Reserving
+ // the destination up front splits a single cycle into three.
+ pair=[4,5]
+ use b=mir_bridge_tail.chain(&sm,6,pair[..],4) else {assert(false);return}
+ use t=mir_sequence.plan(&b,4,3) else {assert(false);return}
+ assert(mir_locations.valid(&b,&t,true,4)&&t.tails[0].yes.end==7)
