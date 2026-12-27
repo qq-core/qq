@@ -135,7 +135,9 @@ pub fn parse_reported_output(stdout: &[u8], stderr: &[u8]) -> Result<RunResult, 
     // The driver appends its report even when the last user write has no newline.
     let err = String::from_utf8_lossy(stderr);
     let Some((text, marker)) = err.rsplit_once('\x1e') else {
-        return Err(format!("driver produced no result marker; stderr: {err}"));
+        return Err(format!(
+            "driver produced no result marker. Captured stderr follows.\n{err}"
+        ));
     };
     let mut res = RunResult {
         stdout: String::from_utf8_lossy(stdout).into_owned(),
@@ -151,7 +153,9 @@ pub fn parse_reported_output(stdout: &[u8], stderr: &[u8]) -> Result<RunResult, 
     } else if let Some(code) = marker.strip_prefix("QQ_TRAP ").and_then(|s| s.parse().ok()) {
         res.trapped = Some(code);
     } else {
-        return Err(format!("driver produced invalid result marker; stderr: {err}"));
+        return Err(format!(
+            "driver produced invalid result marker. Captured stderr follows.\n{err}"
+        ));
     }
     Ok(res)
 }
