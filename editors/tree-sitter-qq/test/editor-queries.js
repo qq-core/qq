@@ -73,6 +73,26 @@ module.exports = function checkEditorQueries(parser, file) {
   assert.deepEqual(generic('function.call'), ['count'])
   assert.ok(generic('type').includes('Box'))
 
+  // A discarded slot must not hide the name beside it.
+  fs.writeFileSync(file, [
+    'enum Pair: Both(uint,uint)',
+    'pick(_ uint,p Pair) uint:',
+    ' match p:',
+    '  .Both(a,_): a',
+    'main() uint:',
+    ' n,_=(',
+    '  1,',
+    '  2',
+    ' )',
+    ' for _,v in [3,4]: n+=v',
+    ' pick(0,Pair.Both(n,2))',
+  ].join('\n'))
+  output(parse(parser, [file]))
+  const locals = captures('locals')
+  assert.deepEqual(locals('local.definition'), ['p', 'a', 'n', 'v'])
+  assert.ok(!locals('local.reference').includes('_'))
+  assert.ok(captures('folds')('fold', 'start').includes('5'))
+
   // The indent belongs to the first field, even past blank and comment lines.
   fs.writeFileSync(file, 'struct Data:\n\n /// Number of entries.\n readonly Count: uint\npkg read(): return\n')
   output(parse(parser, [file]))

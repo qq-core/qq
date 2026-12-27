@@ -10,6 +10,7 @@
   (interface_declaration)
   (parameters)
   (arguments)
+  (tuple)
   (array)
   (record)
   (raw_string)
