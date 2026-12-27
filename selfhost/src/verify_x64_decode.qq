@@ -31,26 +31,30 @@ pkg const XK_MUL=27
 pkg const XK_SCALE=28
 
 // XMeta.val packs a 3-bit kind and two 4-bit registers. Arithmetic extends
-// the ADD kind above the register fields. Remainder recognition can replace it.
+// the ADD kind above the register fields. MULHI reads RAX with both fields zero.
 pkg const XV_ADD=5
 pkg const XV_SUB=XV_ADD|(1<<11)
 pkg const XV_BITS=XV_ADD|(2<<11)
 pkg const XV_IMUL=XV_ADD|(3<<11)
+pkg const XV_AVG=XV_ADD|(4<<11)
+pkg const XV_MULHI=1<<15
+pkg const XV_SCAN=1<<11
+pkg const XV_AND=2<<11
+pkg const XV_XOR63=3<<11
+// LEA also encodes a fifth source bit for the absent base.
+pkg const XV_LEA64=6|(1<<12)
 
 pkg struct XDec:
- ok bool
  len,kind,reg,wmask uint
  xmask,mem_base,mem_width uint
  mem_index,mem_scale uint
- mem_write,mem_indexed,mem_wide bool
  mem_value_kind,mem_value_reg uint
  mem_value int
  alias_kind,alias_dst,alias_src uint
  val_kind,val_dst,val_src uint
- val_equal,keep_flags bool
  cmp_kind,cmp_left,cmp_right uint
- cmp_imm int
- imm int
+ cmp_imm,imm int
+ ok,mem_write,mem_indexed,mem_wide,val_equal,keep_flags bool
 
 // Per-instruction facts for the frame pass. The displacement lives in the
 // immediate vector. A memory compare or store also needs the second operand.
@@ -67,7 +71,7 @@ pkg read_u64(p const *byte,o uint) uint {read_u32(p,o)|(read_u32(p,o+4) <<32)}
 pkg read_i8(p const *byte,o uint) int {trust { (p[o] as i8) as int}}
 pkg read_i32(p const *byte,o uint) int { (((read_u32(p,o)) <<32) as int)>>32}
 
-struct _MRM: ok bool,next,md,reg,rm,base,index,scale uint,has_sib,has_index,is_rip bool,disp int
+struct _MRM: next,md,reg,rm,base,index,scale uint,disp int,ok,has_sib,has_index,is_rip bool
 
 // Width zero keeps the decoded address without recording a memory write.
 _store(m const *_MRM,off,width uint,extra uint=0,wm uint=0,xmm bool=false,wide bool=false) XDec:
@@ -260,6 +264,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   elif op2==0xb0||op2==0xb1: wm=(1 <<0)|(if m.md==3: (1 <<m.rm) else: 0)
   elif op2==0xc0||op2==0xc1: wm=(1 <<m.reg)|(if m.md==3: (1 <<m.rm) else: 0)
   elif (op2==0xa5||op2==0xad||op2==0xab||op2==0xb3||op2==0xbb)&&m.md==3: wm=1 <<m.rm
+  if (op2 in 0xbc,0xbd)&&rex_w&&pfx==0&&m.md==3 {vk=XV_SCAN;vd=m.reg}
   if (op2==0xb6||op2==0xb7)&&(rex_w||!p66) {vk=1;vd=m.reg;vi=if op2==0xb6: 255 else: 65535}
   if op2==0x10||op2==0x12||op2==0x14||op2==0x16||op2==0x28||op2==0x2a||(op2>=0x51&&op2 <=0x5f): xw=1 <<m.reg
   elif op2==0x11||op2==0x13||op2==0x15||op2==0x17||op2==0x29:
@@ -365,7 +370,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
    return XDec{
     ok=true len=m.next - off wmask=1 <<m.reg mem_base=m.base mem_index=m.index mem_scale=m.scale
     alias_kind=if m.has_index: 0 else: 2 alias_dst=m.reg alias_src=m.base
-    val_kind=6 val_dst=m.reg val_src=m.base imm=m.disp
+    val_kind=if rex_w: XV_LEA64 else: 6 val_dst=m.reg val_src=m.base imm=m.disp
    }
   wm=0
   if op==0x84||op==0x85||op==0x38||op==0x39||op==0x3a||op==0x3b: wm=0
@@ -381,6 +386,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   if m.md==3&&(rex_w||!p66)&&op==0x89 {vk=2;vd=m.rm;vs=m.reg}
   elif m.md==3&&(rex_w||!p66)&&op==0x8b {vk=2;vd=m.reg;vs=m.rm}
   elif m.md==3&&(rex_w||!p66)&&op==0x31&&m.reg==m.rm {vk=3;vd=m.rm}
+  elif m.md==3&&rex_w&&op==0x21 {vk=XV_AND;vd=m.rm;vs=m.reg}
   elif m.md==3&&(rex_w||!p66)&&(op in 0x01,0x03,0x09,0x0b,0x29,0x2b,0x31,0x33):
    if op in 0x01,0x03: vk=XV_ADD
    elif rex_w: vk=if op in 0x29,0x2b: XV_SUB else: XV_BITS
@@ -429,6 +435,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   vk=0;ck=0;cl=0;out_imm=m.disp;cmiv=0
   if op!=0x80&&m.md==3&&(rex_w||!p66)&&(ext==0||ext==5) {vk=4;out_imm=if ext==0: iv else: 0 - iv}
   elif op!=0x80&&m.md==3&&(rex_w||!p66)&&ext==4&&iv>=0 {vk=1;out_imm=iv}
+  elif op!=0x80&&m.md==3&&rex_w&&ext==6&&iv==63: vk=XV_XOR63
   if m.md==3&&op!=0x80&&ext==7&&(rex_w||!p66) {ck=if rex_w: 1 else: 5;cl=m.rm;out_imm=iv}
   elif m.md!=3&&op!=0x80&&rex_w&&ext==7 {ck=7;cmiv=iv as uint}
   d=_store(&m,off,if store: width else: 0,il,wm)

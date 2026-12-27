@@ -52,6 +52,18 @@ main() int uses io:
  if a[1]!=23: return 4
  a[(n&3)*(n>>62)]=42
  if a[0]!=42: return 5
+ a[(n&63)/7]=43
+ if a[0]!=43: return 6
+ h byte[65]
+ h[ctz(n-1)]=9
+ h[clz(n)]=7
+ h[popcnt(n)]=5
+ h[ctz(n)]=3
+ if h[0]!=3||h[1]!=5||h[63]!=7||h[64]!=9: return 7
+ h[clz(n-1)]=11
+ if h[64]!=11: return 8
+ h[popcnt(~(n-1))]=13
+ if h[64]!=13: return 9
  print_f(123456789012345.0)
  print_f(-0.03125)
  print_f(1.25e-8)
@@ -994,9 +1006,47 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     elf("index_guard_then_shr", guarded_index("48 d1 e9"), overlap)
     elf("index_guard_then_inc", guarded_index("48 ff c1"), overlap)
 
-    def reg_index(code, size=16):
-        return (bytes.fromhex("48 83 ec") + bytes([size]) + bytes.fromhex(code + " 88 04 04 48 83 c4")
+    def reg_index(code, size=16, index="04"):
+        return (bytes.fromhex("48 83 ec") + bytes([size]) + bytes.fromhex(code + f" 88 04 {index} 48 83 c4")
                 + bytes([size, 0xc3]))
+
+    # The zero case selects the fallback, never the undefined scan destination.
+    ctz = "48 0f bc c8 b8 40 00 00 00 48 0f 45 c1"
+    clz = "49 0f bd ca b8 7f 00 00 00 48 0f 45 c1 48 83 f0 3f"
+    pop = "31 c9 48 85 c0 74 0d 48 8d 50 ff 48 21 d0 48 83 c1 01 eb ee"
+    for name, code, index in (("ctz", ctz, "04"), ("clz", clz, "04"), ("popcnt", pop, "0c")):
+        elf("bit_count_" + name, reg_index(code, 65, index))
+        pe("bit_count_" + name, reg_index(code, 65, index))
+        elf("bit_count_limit_" + name, reg_index(code, 64, index), overlap)
+    long_pop = pop.replace("74 0d", "0f 84 10 00 00 00").replace("eb ee", "e9 e7 ff ff ff")
+    elf("bit_count_long_backedge", reg_index(long_pop, 65, "0c"))
+    elf("bit_count_raw_scan", reg_index(ctz, 65, "0c"), unknown)
+    for name, body in (
+        ("inverted", ctz.replace("45", "44")),
+        ("wrong_source", ctz.replace("c1", "c2")),
+        ("fallback", ctz.replace("40", "41")),
+        ("prefix", "f3 " + ctz),
+        ("join_fallback", "74 04 " + ctz),
+        ("join_select", "74 09 " + ctz),
+        ("join_xor", "74 0d " + clz),
+        ("partial_xor", clz.replace("48 83", "66 83")),
+        ("wrong_xor", clz.replace("3f", "3e")),
+    ):
+        elf("bit_count_scan_" + name, reg_index(body, 65), unknown)
+    # In each variant the backedge still reaches TEST. The popcount invariant
+    # needs the zero initializer, the unique loop entry and the full-width bit clear.
+    for name, body in (
+        ("init", pop.replace("31 c9", "31 d2")),
+        ("join_head", "74 02 " + pop),
+        ("join_step", "74 0e " + pop),
+        ("wrong_test", pop.replace("85 c0", "85 d2")),
+        ("partial_lea", pop.replace("48 8d", "66 8d")),
+        ("wrong_base", pop.replace("50 ff", "51 ff")),
+        ("no_base", pop.replace("0d 48 8d 50 ff", "11 48 8d 14 25 ff ff ff ff").replace("eb ee", "eb ea")),
+        ("clear", pop.replace("21 d0", "09 d0")),
+        ("stride", pop.replace("c1 01", "c1 02")),
+    ):
+        elf("bit_count_loop_" + name, reg_index(body, 65, "0c"), unknown)
 
     # Both ceilings are 8, but 7 combined with 8 can set all four low bits.
     operands = "83 e0 07 48 ff c0 b9 08 00 00 00 "
@@ -1080,20 +1130,50 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
                         ("partial", "66 6b c8 0c"), ("large_shift", "48 89 c1 48 c1 e1 1f")):
         elf(f"unproved_scale_{name}", scaled_index(12, scale), "untracked indexed stack write")
 
-    # Each frame fits exactly one byte for each possible unsigned remainder.
-    # Exercise the LEA, shift/add, shift/sub and IMUL forms of q*d.
-    def rem_index(d, shift, product, pre=False, add=False):
+    def quotient(d, shift, pre=False, add=False):
         power = 1 << (64 + shift + int(add))
         divisor = d // 2 if pre else d
         factor = ((power + divisor - 1) // divisor) & ((1 << 64) - 1)
-        frame_size = struct.pack("<I", d)
-        code = bytes.fromhex("48 81 ec") + frame_size + bytes.fromhex("48 89 c1")
-        if pre:
-            code += bytes.fromhex("48 d1 e8")
+        code = bytes.fromhex("48 d1 e8") if pre else b""
         code += bytes.fromhex("49 bb") + struct.pack("<Q", factor) + bytes.fromhex("49 f7 e3")
         if add:
             code += bytes.fromhex("49 89 ca 49 29 d2 49 d1 ea 4c 01 d2")
         code += bytes.fromhex("48 d1 ea") if shift == 1 else bytes.fromhex("48 c1 ea") + bytes([shift])
+        return code
+
+    # The maximum numerator is divisible by all three divisors. Losing the
+    # low word of the reciprocal would underestimate the last byte written.
+    def quotient_index(size, body, init="83 e0 7e", index="14"):
+        return reg_index(init + " " + body.hex(), size, index)
+
+    third = quotient(3, 1)
+    seventh = bytes.fromhex("48 89 c1") + quotient(7, 2, add=True)
+    for d, body in ((3, third), (7, seventh), (14, quotient(14, 2, pre=True))):
+        last = 126 // d
+        elf(f"quotient_{d}", quotient_index(last + 1, body))
+        elf(f"quotient_{d}_over", quotient_index(last, body), overlap)
+    pe("quotient_7", quotient_index(19, seventh))
+    subtract = bytes.fromhex("48 83 ea 12")
+    elf("quotient_exact_floor", quotient_index(1, seventh + subtract, "b8 7e 00 00 00"))
+    elf("quotient_no_floor", quotient_index(1, seventh + subtract), unknown)
+    elf("quotient_low_product", quotient_index(127, third, index="04"), unknown)
+    signed = third.replace(b"\x49\xf7\xe3", b"\x49\xf7\xeb")
+    elf("quotient_signed", quotient_index(43, signed), unknown)
+    elf("quotient_skip_factor", quotient_index(43, b"\x74\x0a" + third), unknown)
+    # Both inputs to the inferred average are bounded, but the extra entry
+    # reaches ADD with an unknown R10. Only the uninterrupted sequence is an average.
+    to_add = bytes([0x74, seventh.index(b"\x4c\x01\xd2")])
+    bypass = quotient_index(19, to_add + seventh, "83 e0 7e 48 89 c1 31 d2")
+    elf("quotient_join_add", bypass, unknown)
+    wrong_copy = seventh.replace(b"\x49\x89\xca", b"\x49\x89\xda")
+    elf("quotient_wrong_copy", quotient_index(19, wrong_copy), unknown)
+
+    # Each frame fits exactly one byte for each possible unsigned remainder.
+    # Exercise the LEA, shift/add, shift/sub and IMUL forms of q*d.
+    def rem_index(d, shift, product, pre=False, add=False):
+        frame_size = struct.pack("<I", d)
+        code = bytes.fromhex("48 81 ec") + frame_size + bytes.fromhex("48 89 c1")
+        code += quotient(d, shift, pre, add)
         code += bytes.fromhex(product + " 48 89 c8 4c 29 d0 88 04 04 48 81 c4") + frame_size + b"\xc3"
         elf(f"remainder_{d}", code)
         return code

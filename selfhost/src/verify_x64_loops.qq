@@ -1,199 +1,238 @@
 /// Narrow loop facts whose bound follows from the full-width unsigned instruction sequence.
 import verify_x64_decode.*
-import verify_x64_state: XSt, XMem, XJoin, XGrowth, XMEM_N, mem_find, range_drop
+import verify_x64_state: XSt,XMem,XJoin,XGrowth,XMEM_N,mem_find,range_drop
 
 pkg struct XBr:
- site, next uint
+ site,next uint
  imm int
  is_call bool
 
-pkg const X_TARGET = 1 << 59
-pkg const X_MULTI = 1 << 60
-pkg const X_DIVISOR = 1 << 61
-pkg const X_TRAP_END = 1 << 62
+pkg const X_TARGET=1 <<59
+pkg const X_MULTI=1 <<60
+pkg const X_DIVISOR=1 <<61
+pkg const X_TRAP_END=1 <<62
 
 _kind(info uint) uint: (info>>4)&31
 _reg(info uint) uint: (info>>9)&31
-_move(m XMeta, dst, src uint) bool: m.val_equal && (m.val as uint)==(2|(dst<<3)|(src<<7))
+_move(m XMeta,dst,src uint) bool: m.val_equal&&(m.val as uint)==(2|(dst<<3)|(src<<7))
 
 // Recognize the unsigned decimal loop by dataflow, independent of register
 // allocation. The last six instructions compute q = high(n * M) >> 3,
 // replace n by q, increment the digit index and test q for the backedge.
 // With M = ceil(2^67 / 10), q = floor(n / 10) and a uint has at most 20 digits.
-_digit_loop(head, end uint, ops *Vec<uint>, imm *Vec<i32>, meta *Vec<XMeta>) byte:
- if head<3 || end<head+6 || end-head>32: return 0
- if (ops[head]&X_MULTI)!=0 || _kind(ops[end])!=XK_JCC || _reg(ops[end])!=7: return 0
+_digit_loop(head,end uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>) byte:
+ if head<3||end<head+6||end-head>32: return 0
+ if (ops[head]&X_MULTI)!=0||_kind(ops[end])!=XK_JCC||_reg(ops[end])!=7: return 0
  guard=meta[end-1].cmp as uint
  if (guard&7)!=4: return 0
  n=(guard>>3)&15
  inc=meta[end-2].val as uint
- if (inc&7)!=4 || imm[end-2]!=1: return 0
+ if (inc&7)!=4||imm[end-2]!=1: return 0
  index=(inc>>3)&15
  if !_move(meta[end-3],n,2): return 0
- if _kind(ops[end-4])!=XK_SHR || _reg(ops[end-4])!=2 || imm[end-4]!=3: return 0
- if _kind(ops[end-5])!=XK_MUL || !_move(meta[end-6],0,n): return 0
+ if _kind(ops[end-4])!=XK_SHR||_reg(ops[end-4])!=2||imm[end-4]!=3: return 0
+ if _kind(ops[end-5])!=XK_MUL||!_move(meta[end-6],0,n): return 0
  factor=_reg(ops[end-5])
  keep=(1<<factor)|(1<<index)|(1<<n)
- if popcnt(keep)!=3 || (keep&0x15)!=0: return 0
+ if popcnt(keep)!=3||(keep&0x15)!=0: return 0
  // Every path enters at the zeroing instruction. The body cannot change
  // the index, numerator or multiplier before the quotient step.
- if _kind(ops[head-1])!=XK_JCC || _reg(ops[head-1])!=6 || meta[head-2].cmp!=guard: return 0
+ if _kind(ops[head-1])!=XK_JCC||_reg(ops[head-1])!=6||meta[head-2].cmp!=guard: return 0
  init=head-3
- if _move(meta[init],n,((meta[init].val as uint)>>7)&15) && init!=0: init--
+ if _move(meta[init],n,((meta[init].val as uint)>>7)&15)&&init!=0: init--
  if meta[init].val!=(3|(index<<3)): return 0
  for i in (init+1)..(end+1):
-  if i!=head && (ops[i]&X_TARGET)!=0: return 0
-  if i>=head && i<end-6:
-   if !(_kind(ops[i]) in XK_OTHER, XK_MUL, XK_SHR, XK_SCALE) || ((ops[i]>>14)&keep)!=0: return 0
+  if i!=head&&(ops[i]&X_TARGET)!=0: return 0
+  if i>=head&&i<end-6:
+   if !(_kind(ops[i]) in XK_OTHER,XK_MUL,XK_SHR,XK_SCALE)||((ops[i]>>14)&keep)!=0: return 0
  ((factor<<4)|index) as byte
 
-pkg mark_decimal_loops(brs *Vec<XBr>, idx_of *Vec<word>, ops *Vec<uint>, imm *Vec<i32>, meta *Vec<XMeta>):
+// BSF and BSR leave their destination undefined on zero. CMOVNE selects the scan
+// only for nonzero inputs, hence the result is either 0..63 or the fallback.
+// With fallback 127, XOR 63 maps the fallback to 64 and preserves the set 0..63.
+_mark_scans(ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>):
+ // Look for CMOVNE in the compact immediate table before touching per-instruction metadata.
+ for i..imm.len:
+  if imm[i]!=5||i<2||meta[i].val!=(7|(1<<7)): continue
+  if meta[i-2].val!=(XV_SCAN|(1<<3)): continue
+  if _kind(ops[i-1])!=XK_EAX_IMM||meta[i-1].val!=1: continue
+  if ((ops[i-1]|ops[i])&X_TARGET)!=0: continue
+  end=i
+  if imm[i-1]==127:
+   end++
+   if end>=meta.len||meta[end].val!=XV_XOR63||(ops[end]&X_TARGET)!=0: continue
+  elif imm[i-1]!=64: continue
+  meta[end].val=1;imm[end]=64
+
+// RCX starts at zero and each iteration clears the lowest set bit in RAX.
+// The sole backedge preserves RCX + popcount(RAX), which cannot exceed 64.
+_mark_popcount(head,end uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>):
+ if head==0||end!=head+5||_kind(ops[end])!=XK_JMP||(ops[head]&X_MULTI)!=0: return
+ if meta[head-1].val!=(3|(1<<3))||meta[head].cmp!=4: return
+ if _kind(ops[head+1])!=XK_JCC||_reg(ops[head+1])!=4: return
+ body=0
+ for i in (head+1)..(end+1):
+  if (ops[i]&X_TARGET)!=0: return
+  if i>head+1: body+=ops[i]&15
+ if imm[head+1]!=body as int: return
+ prev=meta[head+2]
+ if prev.val!=(XV_LEA64|(2<<3))||prev.mem_index!=16||imm[head+2]!=-1: return
+ if meta[head+3].val!=(XV_AND|(2<<7)): return
+ if meta[head+4].val!=(4|(1<<3))||imm[head+4]!=1: return
+ meta[head+4].val=1|(1<<3);imm[head+4]=64
+
+pkg mark_decimal_loops(brs *Vec<XBr>,idx_of *Vec<word>,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>):
+ _mark_scans(ops,imm,meta)
  for bi..brs.len:
   br=brs[bi]
-  if br.imm>=0 || br.is_call: continue
+  if br.imm>=0||br.is_call: continue
   target=((br.next as int)+br.imm) as uint
-  head=(idx_of[target] as uint)-1; end=(idx_of[br.site] as uint)-1
+  head=(idx_of[target] as uint)-1;end=(idx_of[br.site] as uint)-1
+  if end==head+5 {_mark_popcount(head,end,ops,imm,meta);continue}
   digits=_digit_loop(head,end,ops,imm,meta)
   if digits!=0: meta[head].digits=digits
 
-_flow_bit(bs *Vec<uint>, i uint) bool: (bs[i >> 6] & (1 << (i & 63))) != 0
+_flow_bit(bs *Vec<uint>,i uint) bool: (bs[i>>6] & (1 <<(i & 63)))!=0
 
 /// In complete mode, follow separate entries too. Only a decoded terminal
 /// path with no reachable return or unknown exit proves a trap handler.
-pkg is_noreturn_fn(f, text_sz uint, idx_of *Vec<word>, op_info *Vec<uint>, op_imm *Vec<i32>, is_fn *Vec<uint>, vgen *Vec<word>, gen word, q *Vec<uint>, complete bool = false) bool uses alloc mem:
- q.clear(); q.push(f); has_ud2 = false
+pkg is_noreturn_fn(
+ f,text_sz uint,idx_of *Vec<word>,op_info *Vec<uint>,op_imm *Vec<i32>,
+ is_fn *Vec<uint>,vgen *Vec<word>,gen word,q *Vec<uint>,complete bool=false
+) bool uses alloc mem:
+ q.clear();q.push(f);has_ud2=false
  while q.len > 0:
-  pc = q[q.len - 1]; q.len--
+  pc=q[q.len - 1];q.len--
   while pc < text_sz:
-   ix = (idx_of[pc] as uint) - 1
-   if vgen[ix] == gen: break
-   vgen[ix] = gen
-   info = op_info[ix] as uint; ln = info & 15; k = (info >> 4) & 31
-   if k == XK_RET: return false
-   if k == XK_UD2 { has_ud2 = true; break }
-   if k == XK_JMP:
-    t = ((pc + ln) as int + (op_imm[ix] as int)) as uint
-    if !complete && t != f && _flow_bit(is_fn, t): break
-    pc = t; continue
-   if k == XK_JCC: q.push(((pc + ln) as int + (op_imm[ix] as int)) as uint)
-   elif k == XK_JMP_IND: return false
-   pc += ln
-   if !complete && pc < text_sz && pc != f && _flow_bit(is_fn, pc): break
-  if complete && pc >= text_sz: return false
+   ix=(idx_of[pc] as uint) - 1
+   if vgen[ix]==gen: break
+   vgen[ix]=gen
+   info=op_info[ix] as uint;ln=info & 15;k=(info>>4) & 31
+   if k==XK_RET: return false
+   if k==XK_UD2 {has_ud2=true;break}
+   if k==XK_JMP:
+    t=((pc+ln) as int+(op_imm[ix] as int)) as uint
+    if !complete&&t!=f&&_flow_bit(is_fn,t): break
+    pc=t;continue
+   if k==XK_JCC: q.push(((pc+ln) as int+(op_imm[ix] as int)) as uint)
+   elif k==XK_JMP_IND: return false
+   pc+=ln
+   if !complete&&pc < text_sz&&pc!=f&&_flow_bit(is_fn,pc): break
+  if complete&&pc>=text_sz: return false
  has_ud2
 
 // Only functions containing an indexed store need scalar and spill ranges.
 // Regardless of this fast path, every stack store is checked in the frame pass.
-pkg needs_ranges(f uint, idx_of *Vec<word>, ops, is_fn *Vec<uint>) bool:
- pc=f; i=(idx_of[f] as uint)-1
+pkg needs_ranges(f uint,idx_of *Vec<word>,ops,is_fn *Vec<uint>) bool:
+ pc=f;i=(idx_of[f] as uint)-1
  while i<ops.len:
   op=ops[i]
   if ((op>>56)&3)==3: return true
-  pc+=op&15; i++
-  if i<ops.len && _flow_bit(is_fn,pc): break
+  pc+=op&15;i++
+  if i<ops.len&&_flow_bit(is_fn,pc): break
  false
 
 // Several constant guards can reach the same join. Clip to an inferred
 // limit only once, since that limit can move by one on every visit.
-_clip(growth *XGrowth, bit uint, fixed bool) bool:
+_clip(growth *XGrowth,bit uint,fixed bool) bool:
  if fixed: return true
  if (growth.clipped&bit)!=0: return false
  growth.clipped|=bit
  true
 
 // Keep the first change exact, then widen by bit length.
-_widen(v, limit int, bit uint, growth *XGrowth, fixed bool, floor bool=false) int:
- if (growth.seen&bit)==0 { growth.seen|=bit; return v }
+_widen(v,limit int,bit uint,growth *XGrowth,fixed bool,floor bool=false) int:
+ if (growth.seen&bit)==0 {growth.seen|=bit;return v}
  if v==0: return 0
  msb=1<<(63-clz(v as uint))
  wide=(if floor: msb else: 2*msb-1) as int
- clip=if floor: wide<limit && limit<=v else: v<=limit && limit<wide
- if clip && _clip(growth,bit,fixed): limit else: wide
+ clip=if floor: wide<limit&&limit<=v else: v<=limit&&limit<wide
+ if clip&&_clip(growth,bit,fixed): limit else: wide
 
-_join_mem(a *XMem, incoming const *XSt, growth *XGrowth) bool:
+_join_mem(a *XMem,incoming const *XSt,growth *XGrowth) bool:
  b=&incoming.mem
  changed=false
  slots=a.valid
  while slots!=0:
-  i=ctz(slots); slots&=slots-1; bit=1<<i
+  i=ctz(slots);slots&=slots-1;bit=1<<i
   j=mem_find(b,a.addr[i])
   if j==XMEM_N:
-   a.valid&=~bit; a.known&=~bit; changed=true; continue
+   a.valid&=~bit;a.known&=~bit;changed=true;continue
   peers=a.alias[i]&b.alias[j]
-  if peers!=a.alias[i] { a.alias[i]=peers; changed=true }
+  if peers!=a.alias[i] {a.alias[i]=peers;changed=true}
   if (a.known&bit)!=0:
-   if (a.exact&bit)!=0 && ((b.exact&(1<<j))==0 || a.hi[i]!=b.hi[j]):
-    a.exact&=~bit; changed=true
-   if (b.known&(1<<j))==0 { a.known&=~bit; changed=true }
+   if (a.exact&bit)!=0&&((b.exact&(1<<j))==0||a.hi[i]!=b.hi[j]):
+    a.exact&=~bit;changed=true
+   if (b.known&(1<<j))==0 {a.known&=~bit;changed=true}
    elif b.hi[j]>a.hi[i]:
     slot=bit<<16
-    if incoming.backedge && (growth.seen&slot)!=0:
+    if incoming.backedge&&(growth.seen&slot)!=0:
      // A spilled counter may still equal the checked register.
-     if (b.alias[j]&incoming.edge_mask)!=0 && b.hi[j]<=incoming.edge_hi && _clip(growth,slot,incoming.edge_fixed):
+     if (b.alias[j]&incoming.edge_mask)!=0&&b.hi[j]<=incoming.edge_hi&&_clip(growth,slot,incoming.edge_fixed):
       a.hi[i]=incoming.edge_hi
      else: a.known&=~bit
     else:
      a.hi[i]=b.hi[j]
      if incoming.backedge: growth.seen|=slot
     changed=true
-  if peers==0 && (a.known&bit)==0: a.valid&=~bit
+  if peers==0&&(a.known&bit)==0: a.valid&=~bit
  changed
 
-_same_frame(a, b const *XSt) bool:
- if a.sp!=b.sp || a.layout!=b.layout || a.rem!=b.rem || a.did_and!=b.did_and || a.sv!=b.sv || a.xsv!=b.xsv: return false
+_same_frame(a,b const *XSt) bool:
+ if a.sp!=b.sp||a.layout!=b.layout||a.rem!=b.rem||a.did_and!=b.did_and||a.sv!=b.sv||a.xsv!=b.xsv: return false
  bits=a.xsv
  while bits!=0:
-  r=ctz(bits); bits&=bits-1
+  r=ctz(bits);bits&=bits-1
   if a.xslot[r]!=b.xslot[r]: return false
  true
 
-_alias_changes(a, b const *XSt) uint:
+_alias_changes(a,b const *XSt) uint:
  bits=a.aliases&b.aliases
  changed=0
  while bits!=0:
-  r=ctz(bits); bits&=bits-1
+  r=ctz(bits);bits&=bits-1
   if a.alias_off[r]!=b.alias_off[r]: changed|=1<<r
  changed
 
-_merge_state(a *XSt, b const *XSt, growth *XGrowth, moved uint) bool:
+_merge_state(a *XSt,b const *XSt,growth *XGrowth,moved uint) bool:
  changed=false
- if (b.dirty&~a.dirty)!=0 { a.dirty|=b.dirty; changed=true }
- if (b.xdirty&~a.xdirty)!=0 { a.xdirty|=b.xdirty; changed=true }
- if a.bp_ok && (!b.bp_ok || a.bp!=b.bp):
-  a.bp_ok=false; a.aliases&=~(1<<5); a.alias_unknown|=1<<5; changed=true
- elif !a.bp_ok && b.bp_ok && ((a.aliases&(1<<5))!=0 || (a.alias_unknown&(1<<5))==0):
-  a.aliases&=~(1<<5); a.alias_unknown|=1<<5; changed=true
- if a.eax_ok && (!b.eax_ok || a.eax!=b.eax) { a.eax_ok=false; changed=true }
- if (a.divisors&~b.divisors)!=0 { a.divisors&=b.divisors; changed=true }
- if a.cmp_kind!=0 && (a.cmp_kind!=b.cmp_kind || a.cmp_left!=b.cmp_left || a.cmp_right!=b.cmp_right || a.cmp_imm!=b.cmp_imm):
-  a.cmp_kind=0; changed=true
+ if (b.dirty&~a.dirty)!=0 {a.dirty|=b.dirty;changed=true}
+ if (b.xdirty&~a.xdirty)!=0 {a.xdirty|=b.xdirty;changed=true}
+ if a.bp_ok&&(!b.bp_ok||a.bp!=b.bp):
+  a.bp_ok=false;a.aliases&=~(1<<5);a.alias_unknown|=1<<5;changed=true
+ elif !a.bp_ok&&b.bp_ok&&((a.aliases&(1<<5))!=0||(a.alias_unknown&(1<<5))==0):
+  a.aliases&=~(1<<5);a.alias_unknown|=1<<5;changed=true
+ if a.eax_ok&&(!b.eax_ok||a.eax!=b.eax) {a.eax_ok=false;changed=true}
+ if (a.divisors&~b.divisors)!=0 {a.divisors&=b.divisors;changed=true}
+ if a.cmp_kind!=0&&(a.cmp_kind!=b.cmp_kind||a.cmp_left!=b.cmp_left||a.cmp_right!=b.cmp_right||a.cmp_imm!=b.cmp_imm):
+  a.cmp_kind=0;changed=true
  exact=a.aliases&b.aliases&~moved
  unknown=a.alias_unknown|b.alias_unknown|((a.aliases|b.aliases)&~exact)
- if exact!=a.aliases || unknown!=a.alias_unknown:
-  a.aliases=exact; a.alias_unknown=unknown; changed=true
+ if exact!=a.aliases||unknown!=a.alias_unknown:
+  a.aliases=exact;a.alias_unknown=unknown;changed=true
  for r..16:
   peers=a.equal[r]&b.equal[r]
-  if peers!=a.equal[r] { a.equal[r]=peers; changed=true }
+  if peers!=a.equal[r] {a.equal[r]=peers;changed=true}
  bits=a.range_valid
  while bits!=0:
-  r=ctz(bits); bits&=bits-1; bit=1<<r
+  r=ctz(bits);bits&=bits-1;bit=1<<r
   if (b.range_valid&bit)==0:
-   range_drop(a,bit); changed=true
+   range_drop(a,bit);changed=true
   elif b.range_hi[r]>a.range_hi[r]:
    limit=if (b.edge_mask&bit)!=0: b.edge_hi else: -1
    a.range_hi[r]=if b.backedge: _widen(b.range_hi[r],limit,bit,growth,b.edge_fixed) else: b.range_hi[r]
    changed=true
  bits=a.range_floor_valid
  while bits!=0:
-  r=ctz(bits); bits&=bits-1; bit=1<<r
-  if (b.range_floor_valid&bit)==0 || (b.range_valid&bit)==0:
-   a.range_floor_valid&=~bit; changed=true
+  r=ctz(bits);bits&=bits-1;bit=1<<r
+  if (b.range_floor_valid&bit)==0||(b.range_valid&bit)==0:
+   a.range_floor_valid&=~bit;changed=true
   elif b.range_lo[r]<a.range_lo[r]:
    limit=if (b.floor_mask&bit)!=0: b.edge_lo else: 0
    a.range_lo[r]=if b.backedge: _widen(b.range_lo[r],limit,bit<<48,growth,b.edge_fixed,true) else: b.range_lo[r]
    changed=true
  old_floor=a.range_floor_valid
- a.range_floor_valid &= a.range_valid
+ a.range_floor_valid&=a.range_valid
  if a.range_floor_valid!=old_floor: changed=true
  if _join_mem(&a.mem,b,growth): changed=true
  changed
@@ -201,10 +240,10 @@ _merge_state(a *XSt, b const *XSt, growth *XGrowth, moved uint) bool:
 // Cache only branch targets. Reuse the slots across functions and check the
 // PC before accepting an index from an earlier function. Return -1 for a
 // conflicting frame, 0 at a fixed point and 1 to propagate a changed state.
-pkg visit(st *XSt, pc, ix uint, join_idx *Vec<word>, joins *Vec<XJoin>) int uses alloc:
+pkg visit(st *XSt,pc,ix uint,join_idx *Vec<word>,joins *Vec<XJoin>) int uses alloc:
  j=join_idx[ix] as uint
- if j>joins.len || (j!=0 && joins[j-1].st.pc!=pc): j=0
- first=j; variants=0; moved=0; compatible=0
+ if j>joins.len||(j!=0&&joins[j-1].st.pc!=pc): j=0
+ first=j;variants=0;moved=0;compatible=0
  // Distinguish a choice of local buffers as well as stack vs heap.
  // At four alternatives, merge further paths conservatively.
  while j!=0:
@@ -215,11 +254,11 @@ pkg visit(st *XSt, pc, ix uint, join_idx *Vec<word>, joins *Vec<XJoin>) int uses
    if (old.aliases|old.alias_unknown)==(st.aliases|st.alias_unknown): break
    compatible=j
   if variants>=3:
-   if compatible!=0 { j=compatible; moved=0 }
+   if compatible!=0 {j=compatible;moved=0}
    break
-  j=joins[j-1].next; variants++
+  j=joins[j-1].next;variants++
  if j==0:
-  st.pc=pc; joins.push(XJoin{st=*st next=first}); join_idx[ix]=joins.len as word
+  st.pc=pc;joins.push(XJoin{st=*st next=first});join_idx[ix]=joins.len as word
  else:
   growth=joins[j-1].growth
   if !_merge_state(&joins[j-1].st,st,&growth,moved): return 0
@@ -230,10 +269,10 @@ pkg visit(st *XSt, pc, ix uint, join_idx *Vec<word>, joins *Vec<XJoin>) int uses
 // Return d and the instruction count for R10 = RDX*d via IMUL, LEA or a shift and add/subtract.
 _remainder_product(code str) (uint,uint):
  if code.len<4: return (0,0)
- if code[..3]=="\x4c\x6b\xd2" && code[3]<128: return (code[3] as uint,1)
- if code[..3]=="\x4c\x69\xd2" && code.len>=7: return (read_u32(code.ptr,3),1)
- if code[..3]=="\x4c\x8d\x14" && (code[3]&63)==18: return (1+(1<<(code[3]>>6)),1)
- if code.len<10 || code[..6]!="\x49\x89\xd2\x49\xc1\xe2" || code[6]>31: return (0,0)
+ if code[..3]=="\x4c\x6b\xd2"&&code[3]<128: return (code[3] as uint,1)
+ if code[..3]=="\x4c\x69\xd2"&&code.len>=7: return (read_u32(code.ptr,3),1)
+ if code[..3]=="\x4c\x8d\x14"&&(code[3]&63)==18: return (1+(1<<(code[3]>>6)),1)
+ if code.len<10||code[..6]!="\x49\x89\xd2\x49\xc1\xe2"||code[6]>31: return (0,0)
  scale=1<<(code[6] as uint)
  if code[7..10]=="\x49\x01\xd2": return (scale+1,3)
  if code[7..10]=="\x49\x29\xd2": return (scale-1,3)
@@ -242,39 +281,49 @@ _remainder_product(code str) (uint,uint):
 // For q = high(n*M) >> s, check M*d = 2^(64+s)+e with 0 <= e <= 2^s.
 // Then n*e < 2^(64+s), so q is exactly floor(n/d). A pre-shift halves
 // the numerator and an even divisor, doubling the allowed error.
-_valid_reciprocal(m,d,s uint, pre,add bool) bool:
- if d<2 || d>0x7fff_ffff || s>31 || (pre && (add || (d&1)!=0)): return false
+_valid_reciprocal(m,d,s uint,pre,add bool) bool:
+ if d<2||d>0x7fff_ffff||s>31||(pre&&(add||(d&1)!=0)): return false
  div=if pre: d>>1 else: d
  scale=1<<(s+(add as uint))
- umulh(m,div)+(if add: div else: 0)==scale && m*div<=(scale<<(pre as uint))
+ umulh(m,div)+(if add: div else: 0)==scale&&m*div<=(scale<<(pre as uint))
 
-// Check one uninterrupted unsigned remainder sequence around MUL R11.
-pkg mark_remainder(text str, pc, mul uint, ops *Vec<uint>, imm *Vec<i32>, meta *Vec<XMeta>):
- if mul<2 || mul+4>=ops.len || (ops[mul-1]&15)!=10 || text[pc-10..pc-8]!="\x49\xbb": return
- save=mul-2; pre=_kind(ops[save])==XK_SHR
+// Track the high word at MUL R11 independently of any following remainder sequence.
+pkg mark_remainder(text str,pc,mul uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>):
+ if mul==0||(ops[mul]&X_TARGET)!=0||(ops[mul-1]&15)!=10||text[pc-10..pc-8]!="\x49\xbb": return
+ // The adjacent MOVABS defines the full factor. MUL itself has no immediate.
+ m=read_u64(text.ptr,pc-8)
+ meta[mul].val=XV_MULHI
+ imm[mul]=m as i32
+ meta[mul].extra=(m>>32) as i32
+ if mul<2||mul+4>=ops.len: return
+ save=mul-2;pre=_kind(ops[save])==XK_SHR
  if pre:
-  if save==0 || _reg(ops[save])!=0 || imm[save]!=1: return
+  if save==0||_reg(ops[save])!=0||imm[save]!=1: return
   save--
  // The saved numerator and RAX must agree before the pre-shift or MOVABS.
- dst=((meta[save].val as uint)>>3)&15; src=((meta[save].val as uint)>>7)&15
+ dst=((meta[save].val as uint)>>3)&15;src=((meta[save].val as uint)>>7)&15
  n=if dst==0: src else: dst
- if n in 0,2,10,11 || (!_move(meta[save],0,n) && !_move(meta[save],n,0)): return
- shift=mul+1; at=pc+(ops[mul]&15)
+ if n in 0,2,10,11||(!_move(meta[save],0,n)&&!_move(meta[save],n,0)): return
+ shift=mul+1;at=pc+(ops[mul]&15)
  add=_move(meta[shift],10,n)
  if add:
-  // With t=high(n*M), t+((n-t)>>1) supplies the implicit 65th bit of M.
+  // For t=high(n*M), t<=n, so t+((n-t)>>1) is floor((n+t)/2).
+  // Use the saved numerator and t at ADD, before the quotient shift.
+  if pre: return
   at+=ops[shift]&15
-  if at+9>text.len || text[at..at+9]!="\x49\x29\xd2\x49\xd1\xea\x4c\x01\xd2": return
-  shift+=4; at+=9
- if shift+3>=ops.len || _kind(ops[shift])!=XK_SHR || _reg(ops[shift])!=2: return
+  if at+9>text.len||text[at..at+9]!="\x49\x29\xd2\x49\xd1\xea\x4c\x01\xd2": return
+  for i in (save+1)..(shift+4): if (ops[i]&X_TARGET)!=0: return
+  meta[shift+3].val=(XV_AVG|(2<<3)|(n<<7)) as u16
+  shift+=4;at+=9
+ if shift+3>=ops.len||_kind(ops[shift])!=XK_SHR||_reg(ops[shift])!=2: return
  at+=ops[shift]&15
  d,steps=_remainder_product(text[at..])
  end=shift+2+steps
- if steps==0 || end>=ops.len || !_move(meta[end-1],0,n): return
+ if steps==0||end>=ops.len||!_move(meta[end-1],0,n): return
  for i in (save+1)..(end+1):
   if (ops[i]&X_TARGET)!=0: return
  for i in (shift+1)..end: at+=ops[i]&15
- if (ops[end]&15)!=3 || text[at..at+3]!="\x4c\x29\xd0": return
- if !_valid_reciprocal(read_u64(text.ptr,pc-8),d,imm[shift] as uint,pre,add): return
+ if (ops[end]&15)!=3||text[at..at+3]!="\x4c\x29\xd0": return
+ if !_valid_reciprocal(m,d,imm[shift] as uint,pre,add): return
  // SUB RAX, R10 leaves a remainder in [0,d). Record the upper bound for RAX.
- meta[end].val=1; imm[end]=(d-1) as i32
+ meta[end].val=1;imm[end]=(d-1) as i32

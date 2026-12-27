@@ -1,4 +1,4 @@
-import verify_x64_decode: read_i32,XMeta,XK_XMM_LOAD,XK_SHR,XK_SCALE,XV_ADD,XV_SUB,XV_BITS,XV_IMUL
+import verify_x64_decode: read_i32,XMeta,XK_XMM_LOAD,XK_SHR,XK_SCALE,XV_ADD,XV_SUB,XV_BITS,XV_IMUL,XV_AVG,XV_MULHI
 
 pkg const XMEM_N=32
 
@@ -153,6 +153,7 @@ _range_reg(st *XSt,dst,src,op uint):
   // OR and XOR can set every bit up to the highest possible bit of either operand.
   have_floor=false
   hi=((1<<(64-clz((b|d) as uint)))-1) as int
+ elif op==XV_AVG {lo=(a+c)>>1;hi=(b+d)>>1}
  elif op==XV_IMUL {lo=a*c;hi=b*d}
  elif op==XV_ADD {lo=a+c;hi=b+d}
  else: return
@@ -390,11 +391,17 @@ pkg check_store(st *XSt,saves *Vec<XSave>,addr int,width,xmm uint,m XMeta,indexe
 pkg transfer(st *XSt,meta XMeta,k,reg,wm,mb uint,imm int,mem_indexed bool):
  val=meta.val as uint;vk=val&7;vd=(val>>3)&15;vs=(val>>7)&15
  eq_kill(st,wm)
- src_known=vk==2&&vs<16&&(st.range_valid&(1<<vs))!=0
+ src_known=(vk==2||k==XK_SCALE||val==XV_MULHI)&&vs<16&&(st.range_valid&(1<<vs))!=0
  src_hi=if src_known: st.range_hi[vs] else: 0 as int
  src_floor=src_known&&(st.range_floor_valid&(1<<vs))!=0
  src_lo=if src_floor: st.range_lo[vs] else: 0 as int
- if k==XK_SHR:
+ if val==XV_MULHI:
+  range_drop(st,wm)
+  if src_known:
+   m=((meta.extra as uint)<<32)|((imm as uint)&0xffff_ffff)
+   range_set(st,2,umulh(src_hi as uint,m) as int)
+   if src_floor {st.range_floor_valid|=4;st.range_lo[2]=umulh(src_lo as uint,m) as int}
+ elif k==XK_SHR:
   if (st.range_valid&(1<<reg))!=0:
    st.range_hi[reg]>>=imm as uint
    if (st.range_floor_valid&(1<<reg))!=0: st.range_lo[reg]>>=imm as uint
@@ -404,10 +411,6 @@ pkg transfer(st *XSt,meta XMeta,k,reg,wm,mb uint,imm int,mem_indexed bool):
  elif k==XK_SCALE:
   // Both the input bound and the positive scale fit 31 bits. The product
   // cannot wrap and range_set discards it if it exceeds the tracking limit.
-  src_known=(st.range_valid&(1<<vs))!=0
-  src_hi=if src_known: st.range_hi[vs] else: 0 as int
-  src_floor=src_known&&(st.range_floor_valid&(1<<vs))!=0
-  src_lo=if src_floor: st.range_lo[vs] else: 0 as int
   range_drop(st,wm)
   if src_known:
    range_set(st,reg,src_hi*imm)
