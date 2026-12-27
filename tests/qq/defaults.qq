@@ -22,6 +22,11 @@ _append_kv(out *str.Buf, k, v str, n uint) uses alloc:
 
 _add_def(a, b = 5, c = DEF_SCALE) uint: a + b * c
 
+struct Config: limit uint, tag str, enabled bool
+_record(a uint, c Config = Config{limit=DEF_SCALE*2, tag="hi", enabled=true}, b uint = 1) uint:
+ c.limit+=1
+ a+c.limit+c.tag.len+(if c.enabled: b else: 0)
+
 _cfg_fn(tag str, n = 1, neg int = -3, flag bool = false, m Mode = Mode.safe) uint:
  base = n + (if neg < 0: (0 - neg) as uint else: neg as uint)
  base + tag.len + (if flag: 100 else: 0) + (match m { .fast: 1; .safe: 2 })
@@ -108,6 +113,9 @@ test "defaults with named arguments, generics and function pointers":
  assert(_add_def(c=2 a=7) == 17)
  n = 0
  assert(_add_def(c=_step(&n, 2) a=_step(&n, 1)) == 21 + 5 * 2 && n == 21)
+ n = 0
+ assert(_record(b=_step(&n, 2) a=_step(&n, 1)) == 46 && n == 21)
+ assert(_record(0) == 24 && _record(0, Config{}) == 1 && _record(0) == 24)
  assert(_cfg_fn("ab") == 8 && _cfg_fn("ab", flag=true m=Mode.fast) == 107)
  assert(_id_def<byte>(7) == 9 && _id_def<byte>(7, 10) == 17)
  bx = Box<byte>{val=4}

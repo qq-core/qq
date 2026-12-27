@@ -89,6 +89,30 @@ Row.reuse() { self,b=(missing,5); _=self.n; _=b }
         must_not_contain_re=r"undefined identifier '[ab]'", selfhost_strict=True,
     ),
     Case(
+        "record_default_declaration", "cap", "check", "err:E108",
+        """import api
+struct Config: n uint
+struct Holder: p *uint
+struct Ticket: id uint
+Ticket.close(): return
+next() uint uses io: 7
+unused<T>(x T,c Config=Config{n=next()}): return
+owned(c Ticket=Ticket{}): return
+missing(c Holder=Holder{}): return
+hidden(c api.Plan=api.Plan{1,2}): return
+bad(c Config=Config{n=true}): return
+main():
+ missing()
+ missing()
+ bad(Config{})
+""",
+        extra_files=(("api.qq", "struct Plan: n uint, _fee uint\n"),),
+        min_count=3, allow_extra=("E113", "E116"),
+        must_contain=(":7:24: error[E108]", ":8:16: error[E108]", ":9:18: error[E108]",
+                      ":10:30: error[E113]", ":11:23: error[E116]"),
+        selfhost_strict=True,
+    ),
+    Case(
         "invalid_default_diagnostic_named", "cap", "check", "err:E108",
         """f(x str="default") uint!bad: fail bad
 take(x uint) uint: x

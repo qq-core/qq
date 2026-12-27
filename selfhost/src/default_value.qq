@@ -1,0 +1,59 @@
+/// Constant expressions allowed as parameter defaults.
+import ast.*; import tys.*
+
+_literal(k uint) bool: k in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR,EK_NONE
+
+_record_type(fc *chk.FnCtx, ty uint) bool uses alloc mem io:
+ sm=fc.sm
+ if ty==NO || sm.tys[ty].kind!=K_STRUCT: return false
+ sid=sm.source_record(ty)
+ if sid==NO: return false
+ si=sm.structs[sid]
+ if si.is_opaque || si.is_mono: return false
+ for i..si.f_n:
+  if !(sm.tys[sm.sfields[si.f_s+i].ty].kind in K_INT,K_FLOAT,K_BOOL,K_STR): return false
+ !drop_plan.has_close(fc,ty)
+
+_type_operand_ast(ctx *Ctx, id uint) bool:
+ ex=ctx.exprs[id]; k=ex.kind
+ if k in EK_IDENT,EK_GENERIC_REF: return true
+ if k in EK_FIELD,EK_DEREF: return _type_operand_ast(ctx,ex.a)
+ if k!=EK_STRUCT || !ex.flag || ex.c<2: return false
+ for i..ex.c: if !_type_operand_ast(ctx,ctx.lfields[ex.b+i].val): return false
+ true
+
+pkg ast_constant(ctx *Ctx, id uint, record bool=false) bool:
+ if id == NO || id >= ctx.exprs.len: return false
+ ex = ctx.exprs[id]; k = ex.kind
+ if record && k==EK_STRUCT && ex.a!=NO && (ctx.tys[ex.a].kind in TE_NAMED,TE_QUAL):
+  for i..ex.c: if !ast_constant(ctx,ctx.lfields[ex.b+i].val): return false
+  return true
+ if _literal(k) || (k in EK_DOTIDENT,EK_IDENT,EK_GENERIC_REF): return true
+ if k == EK_UNARY: return (ex.a == UO_NEG || ex.a == UO_NOT || ex.a == UO_BNOT) && ast_constant(ctx, ex.b)
+ if k == EK_BINARY: return ast_constant(ctx, ex.b) && ast_constant(ctx, ex.c)
+ if k == EK_CAST: return ast_constant(ctx, ex.b)
+ if k == EK_FIELD: return (reflect.is_any_ty_prop(ex.s) && _type_operand_ast(ctx,ex.a)) || ast_constant(ctx, ex.a)
+ if k == EK_CALL && ex.ival == 1 && ctx.exprs[ex.a].kind == EK_IDENT:
+  cn = ctx.exprs[ex.a].s
+  return cn == "sizeof" || cn == "alignof"
+ false
+
+pkg resolved(fc *chk.FnCtx, id uint, pt uint=NO) bool uses alloc mem io:
+ sm=fc.sm
+ if id == NO || id >= sm.ctx.exprs.len || id >= sm.einfo.len: return false
+ ex = sm.ctx.exprs[id]; ei = sm.einfo[id]; k = ex.kind
+ if k==EK_STRUCT && _record_type(fc,pt):
+  for i..ex.c: if !resolved(fc,sm.ctx.lfields[ex.b+i].val): return false
+  return true
+ if _literal(k): return true
+ if k == EK_DOTIDENT || k == EK_IDENT || k == EK_FIELD:
+  if ei.rk == RK_CONST || ei.rk == RK_CONST_STR || (ei.rk == RK_SLICE_LEN && ei.r1 != NO): return true
+  if ei.rk == RK_ENUM_VAL: return sm.evars[sm.enums[ei.r1].v_s + ei.r2].f_n == 0
+  return false
+ if k == EK_UNARY || k == EK_CAST: return resolved(fc, ex.b)
+ if k == EK_BINARY: return resolved(fc, ex.b) && resolved(fc, ex.c)
+ if k==EK_CALL && ei.rk==RK_CONST:
+  arg=sm.ctx.cargs[ex.d].val
+  if cexpr.resolve_type_node(fc,arg)!=NO || sm.einfo[arg].rk==RK_CONST_ARR: return true
+  return ast_constant(sm.ctx,arg) && resolved(fc,arg)
+ false

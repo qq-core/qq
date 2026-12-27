@@ -16,6 +16,8 @@ enum Tag:
  Val(n uint)
 
 add_priv(x uint, y uint = _PRIV) uint: x + y
+struct Plan: limit uint, _fee uint
+quota(c Plan = Plan{limit=_PRIV+1, _fee=1}) uint: c.limit+c._fee
 ";
     let main_src = "\
 import lib
@@ -98,6 +100,7 @@ main() uint:
  _PRIV = 999
  assert(lib.add_priv(2) == 42)
  assert(lib.add_priv(2, 8) == 10)
+ assert(lib.quota() == 42 && lib.quota(lib.Plan{}) == 0)
  assert(_PRIV == 999)
 
  // Methods with defaults
@@ -132,6 +135,7 @@ main() uint:
     assert!(sigs_txt.contains("add3(a, b = 10, c = 20) uint"), "sigs text: {sigs_txt}");
     assert!(sigs_txt.contains("clamp<T>(x T, lo T = 0, hi T = 100) T"), "generic sigs text: {sigs_txt}");
     let sigs_ast = checked.format_sigs();
+    assert!(sigs_ast.contains("Plan{limit=(_PRIV + 1), _fee=1}"), "record default: {sigs_ast}");
     assert!(sigs_ast.contains("add3(a, b = 10, c = 20) uint"), "sigs ast: {sigs_ast}");
     assert!(sigs_ast.contains("msg str = \"ok\""), "sigs str default: {sigs_ast}");
     let sigs_json = checked.format_sigs_json();
