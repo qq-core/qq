@@ -105,8 +105,14 @@ module.exports = grammar({
       choice($.function_declaration, $.struct_declaration, $.enum_declaration, $.interface_declaration,
         $.error_declaration, $.constant_declaration, $.global_declaration, $.extern_declaration, $.test_declaration),
     )),
-    import_declaration: $ => seq('import', field('path', choice($.string, $.module_path)),
-      optional(choice(seq('.', '*'), seq(':', separated($._identifier)), seq('as', named($._identifier))))),
+    import_declaration: $ => {
+      const path = field('path', choice($.string, $.module_path))
+      const items = seq(':', separated($._identifier), optional(','))
+      return choice(
+        seq('pub', 'import', path, items),
+        seq('import', path, optional(choice(seq('.', '*'), items, seq('as', named($._identifier))))),
+      )
+    },
     module_path: $ => separated($._identifier, '/'),
     test_declaration: $ => seq('test', named(choice($.string, $.raw_string)), $.block),
     constant_declaration: $ => seq(optional('const'), named($._identifier), optional($._annotation), '=', bound($._expr)),

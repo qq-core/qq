@@ -1,0 +1,45 @@
+==================
+Public imports select named items and end at the next declaration
+==================
+
+pub import std/unicode: is_scalar,next,encode,push
+pub import std/str: Buf,
+import std/vec as v
+valid(x uint) bool: is_scalar(x)
+
+---
+
+(source_file
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))
+    (identifier)
+    (identifier)
+    (identifier)
+    (identifier))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))
+    (identifier))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))
+    (identifier))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (identifier)))))))
