@@ -172,18 +172,20 @@ _cached_flags(sp *Pool,name,mode str,seen *map.StrMap,outputs *Vec<str>,err *str
  flags
 
 _resolve_specs(sp *Pool, specs const *Vec<LinkSpec>, dirs, libs *Vec<str>, groups *Vec<SourceGroup>, err *str, resolve_flags, resolve_headers bool) bool uses io alloc mem:
- seen=map.str_new(); headers=map.str_new(); outputs=vec.new<str>()
+ seen=map.str_new(); headers=map.str_new(); bundles=map.str_new(); outputs=vec.new<str>()
  for i..specs.len:
   spec=&specs[i]
   if spec.c_sources.len>0:
-   groups.push(new_source_group(sp.dup(spec.bundle_root)))
-   group=&groups[groups.len-1]
+   group=new_source_group(sp.dup(spec.bundle_root))
    for path in spec.c_sources: group.sources.push(sp.dup(path))
    for path in spec.include_dirs: group.include_dirs.push(sp.dup(path))
    if resolve_headers:
     for name in spec.pkg_config_headers:
      flags=_cached_flags(sp,name,"--cflags-only-I",&headers,&outputs,err)
      if (*err).len>0||!_scan_headers(sp,flags,spec.bundle_root,&group.include_dirs,err): return false
+   if spec.bundle_key.len==0||!bundles.has(spec.bundle_key):
+    groups.push(group)
+    if spec.bundle_key.len>0: bundles.set(spec.bundle_key,1)
   if !resolve_flags: continue
   dir=spec.dir
   for search in spec.search:

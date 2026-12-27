@@ -96,6 +96,27 @@ pub(super) fn valid_bundle_path(path: &str, is_dir: bool) -> bool {
         && (is_dir || (path.ends_with(".c") && path != ".c" && !path.ends_with("/.c")))
 }
 
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BundleOrigin {
+    Live(PathBuf),
+    Pinned(String),
+}
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct BundleContents {
+    origin: BundleOrigin,
+    digest: String,
+    empty_dirs: Vec<PathBuf>,
+}
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct BundleIdentity {
+    contents: BundleContents,
+    sources: Vec<String>,
+    includes: Vec<String>,
+    header_queries: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct BundleStage {
     roots: Vec<PathBuf>,
@@ -110,7 +131,12 @@ impl Drop for BundleStage {
 }
 
 impl BundleStage {
-    fn create(&mut self, package: &Path, package_roots: &[PathBuf], expected_sha: Option<&str>) -> Result<PathBuf, String> {
+    fn create(
+        &mut self,
+        package: &Path,
+        package_roots: &[PathBuf],
+        expected_sha: Option<&str>,
+    ) -> Result<(PathBuf, BundleContents), String> {
         let root =
             fs::canonicalize(package).map_err(|_| format!("missing:{}", package.display()))?;
         let (before, bundle_before) = crate::cli::pkg_tree::hash_package_hashes(&root)?;
@@ -127,7 +153,8 @@ impl BundleStage {
         }
         self.roots.push(stage_root.clone());
         let mut count = 0;
-        if let Err(error) = copy_tree(&root, &path, 0, true, &mut count) {
+        let mut empty_dirs = Vec::new();
+        if let Err(error) = copy_tree(&root, &path, &path, 0, &mut count, &mut empty_dirs) {
             let _ = fs::remove_dir_all(&stage_root);
             self.roots.pop();
             return Err(error);
@@ -142,7 +169,13 @@ impl BundleStage {
                 "link_bundle_changed".into()
             });
         }
-        Ok(path)
+        let origin = match expected_sha {
+            Some(pin) => BundleOrigin::Pinned(pin.into()),
+            None => BundleOrigin::Live(root),
+        };
+        // File paths and empty leaf directories describe the staged directory tree.
+        empty_dirs.sort_unstable();
+        Ok((path, BundleContents { origin, digest: staged, empty_dirs }))
     }
 
     pub(super) fn compile_sources(
@@ -212,13 +245,15 @@ impl BundleStage {
 fn copy_tree(
     src: &Path,
     dst: &Path,
+    root: &Path,
     depth: usize,
-    at_root: bool,
     count: &mut usize,
+    empty_dirs: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err("link_path_too_deep".into());
     }
+    let at_root = depth == 0;
     for entry in fs::read_dir(src).map_err(|e| format!("link_readdir:{}: {e}", src.display()))? {
         let entry = entry.map_err(|e| format!("link_readdir:{}: {e}", src.display()))?;
         let name = entry
@@ -253,13 +288,11 @@ fn copy_tree(
         }
         if kind.is_dir() {
             fs::create_dir(&to).map_err(|e| format!("link_mkdir:{}: {e}", to.display()))?;
-            copy_tree(
-                &from,
-                &to,
-                depth + 1,
-                false,
-                count,
-            )?;
+            let before = *count;
+            copy_tree(&from, &to, root, depth + 1, count, empty_dirs)?;
+            if *count == before {
+                empty_dirs.push(to.strip_prefix(root).map_err(|_| "link_bad_bundle_path")?.into());
+            }
         } else if kind.is_file() {
             fs::copy(&from, &to).map_err(|e| format!("link_copy:{}: {e}", from.display()))?;
         } else {
@@ -301,7 +334,15 @@ pub(super) fn stage_bundles(
     if spec.c_sources.is_empty() && spec.include_dirs.is_empty() {
         return Ok(());
     }
-    let root = stage.create(dir, package_roots, expected_sha)?;
+    let (root, contents) = stage.create(dir, package_roots, expected_sha)?;
+    if !spec.c_sources.is_empty() {
+        spec.bundle_identity = Some(BundleIdentity {
+            contents,
+            sources: spec.c_sources.clone(),
+            includes: spec.include_dirs.clone(),
+            header_queries: spec.pkg_config_headers.clone(),
+        });
+    }
     for path in &mut spec.c_sources {
         *path = checked_path(&root, path, false)?;
     }
