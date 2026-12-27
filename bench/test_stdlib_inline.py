@@ -49,6 +49,7 @@ CASES = {
         "stats keeps the mean finite when a finite delta overflows",
         "stats merge matches one pass and handles empty sides",
         "stats rejects sample count overflow in merge and push",
+        "stats merge preserves finite moments across an overflowing square",
     ),
     "std/iter.qq": (
         "chunks keep a short final slice",
