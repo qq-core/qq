@@ -71,8 +71,23 @@ impl Checker<'_> {
         self.check_resolved_expr(arena, ctx, eid, (from, to), span, arg);
     }
 
+    pub(super) fn check_assignment_compat(&mut self, arena: &Arena, ctx: &FnCtx, target: Option<ExprId>, value: ExprId, (from, to): (TyId, TyId), span: Span) {
+        if ctx.report && from == self.types.i64_ && to == self.types.u64_
+            && let Some(target) = target && let Expr::Ident(name) = arena.get_expr(target).0
+            && let Some((_, _, super::fx::BindingKind::Zero(decl))) = ctx.local(name)
+        {
+            self.check_resolved_with_origin(arena, ctx, value, (from, to), span, (None, Some(arena.get_expr(*decl).1)));
+        } else {
+            self.check_compat_expr(arena, ctx, value, from, to, span);
+        }
+    }
+
     // Delayed checks on block tails must not resolve names in a different scope.
-    pub(super) fn check_resolved_expr(&mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, (from, to): (TyId, TyId), span: Span, arg: Option<ArgSite<'_>>) {
+    pub(super) fn check_resolved_expr(&mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, types: (TyId, TyId), span: Span, arg: Option<ArgSite<'_>>) {
+        self.check_resolved_with_origin(arena, ctx, eid, types, span, (arg, None));
+    }
+
+    fn check_resolved_with_origin(&mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, (from, to): (TyId, TyId), span: Span, (arg, origin): (Option<ArgSite<'_>>, Option<Span>)) {
         let to_in = self.types.unwrap_opts(to);
         if !ctx.report {
             if let Ty::Iface(iid) = *self.types.get(to_in) && let Ty::Ptr { is_const: false, inner } = *self.types.get(from) && let Ty::Struct(sid) = *self.types.get(inner) { self.ensure_iface_methods(arena, sid, iid, span); }
@@ -137,7 +152,11 @@ impl Checker<'_> {
                 Some(ArgSite::Named(name, index)) => self.type_mismatch(Some(eid), from, to, Some((name, index))),
                 None => self.type_mismatch(Some(eid), from, to, None),
             };
-            self.diags.error("E116", span, msg);
+            if let Some(at) = origin {
+                self.emit_result_error(span, at, msg, "local inferred as 'uint' from this zero initializer");
+            } else {
+                self.diags.error("E116", span, msg);
+            }
         }
     }
 

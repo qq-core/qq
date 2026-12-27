@@ -37,6 +37,43 @@ INVALID = (
 )
 
 
+ASSIGNMENTS = (
+    ("nested", "d=0\n if yes: d=n", (4, 10), (3, 2)),
+    ("prior_read", "d=0\n read(d)\n d=n", (5, 2), (3, 2)),
+    ("later_read", "d=0\n if yes: d=n\n read(d)", (4, 10), (3, 2)),
+    ("sibling_read", "d=0\n if yes: d=n\n else: read(d)", (4, 10), (3, 2)),
+    ("prior_write", "d=0\n d=1\n d=n", (5, 2), (3, 2)),
+    ("popped_shadow", "d=0\n if yes: { d uint=0; read(d) }\n d=n", (5, 2), (3, 2)),
+    ("explicit_shadow", "d=0\n if yes:\n  d uint=0\n  d=n", (6, 3), None),
+    ("nonzero", "d=3\n d=n", (4, 2), None),
+    ("compound", "d=0\n if yes: d+=n", (4, 10), None),
+    ("proven_result", "d=0\n if yes: d=n&255\n read(d)", None, None),
+)
+
+
+def check_assignment_origins(scratch, tools, env):
+    reason = "local inferred as 'uint' from this zero initializer"
+    mismatch = "type mismatch: expected 'uint', got 'int' (check 'n >= 0' before 'n as uint')"
+    for name, body, site, declaration in ASSIGNMENTS:
+        file = scratch / f"assign_{name}.qq"
+        source = f"read(_ uint) {{}}\nprobe(n int, yes bool):\n {body}\nmain() {{}}\n"
+        file.write_text(source, encoding="utf-8")
+        for exe in tools:
+            result = invoke(exe, ["check", "--json", "--no-cache", "--fix", "--dry-run"], file, env)
+            expected = {"ok": site is None}
+            if site is not None:
+                line, col = site
+                row = {"level": "error", "code": "E116", "file": file.name, "line": line, "col": col, "msg": mismatch}
+                if declaration is not None:
+                    row["origin"] = {"file": file.name, "line": declaration[0], "col": declaration[1],
+                                     "reason": reason, "chain": []}
+                expected["errors"] = [row]
+            assert result.returncode == int(site is not None) and json.loads(result.stdout) == expected, (exe, name, result)
+            if name == "nested":
+                terminal = invoke(exe, ["check", "--no-cache"], file, env)
+                assert f"{file.name}:3:2: note: {reason}" in terminal.stderr, (exe, terminal)
+
+
 def valid_source(write, ty, value):
     return f"""same(actual,expected {ty}) uint: if actual==expected: 0 else: 1
 main() uint:
@@ -96,9 +133,11 @@ def main():
                     if ran.returncode:
                         failures.append(f"{label} {name} expected exit 0, got {ran.returncode} {ran.stdout!r} {ran.stderr!r}")
 
+        check_assignment_origins(Path(scratch), (args.qqc.resolve(), args.qq.resolve()), env)
+
     if failures:
         raise SystemExit("\n".join(failures))
-    print(f"PASS {len(cases)} integer literal refinement cases in Stage 0 and Selfhost")
+    print(f"PASS {len(cases)} refinement and {len(ASSIGNMENTS)} assignment cases in Stage 0 and Selfhost")
 
 
 if __name__ == "__main__":

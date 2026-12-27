@@ -1,7 +1,7 @@
 /// Semantic checker driver, lexical scope context, and statement checking.
 
 import ast.*; import safety_util.*; import tys.*; import fstr_effects
-struct ScopeVar: name str, ty, lid, depth, prev uint, is_const, fits_int bool, origin, fn_init word
+struct ScopeVar: name str, ty, lid, depth, prev uint, is_const, fits_int bool, origin, fn_init, zero_decl word
 struct WithVar: lid, sid, depth uint, is_ptr bool
 struct CgEdge: caller, next uint
 struct EffEdge: callee, next uint, in_trust, by_type, literal_only bool

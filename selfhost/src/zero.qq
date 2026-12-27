@@ -11,6 +11,22 @@ pkg refine_negative_literal(fc *chk.FnCtx,st *Stmt,s,n uint) uint uses alloc mem
  if lit.kind!=EK_INT||lit.ival==0||lit.ival>(1<<63): return T_U64
  if refine(fc,st,s,n,T_I64): T_I64 else: T_U64
 
+_is_zero(ctx const *Ctx,id uint) bool:
+ e=&ctx.exprs[id]
+ e.kind==EK_INT&&e.ival==0
+
+pkg record_decl(fc *chk.FnCtx,target,value uint):
+ if target<NO&&_is_zero(fc.sm.ctx,value): fc.scopes[fc.scopes.len-1].zero_decl=(target+1) as word
+
+pkg declaration(fc *chk.FnCtx,target uint) ?SourceLoc:
+ if target==NO||fc.sm.einfo[target].rk!=RK_LOCAL: return none
+ ctx=fc.sm.ctx; idx=fc.lookup(ctx.exprs[target].s)
+ if idx==NO: return none
+ local=&fc.scopes[idx]
+ if local.lid!=fc.sm.einfo[target].r1||local.zero_decl==0: return none
+ at=&ctx.exprs[(local.zero_decl as uint)-1]
+ if at.line==0: none else: SourceLoc{at.file at.line at.col}
+
 pkg refine(fc *chk.FnCtx, st *Stmt, s,n,goal uint) bool uses alloc mem io:
  sm=fc.sm; ctx=sm.ctx
  if !sm.is_signed(goal) && !sm.is_float(goal): return false
@@ -23,7 +39,7 @@ pkg refine(fc *chk.FnCtx, st *Stmt, s,n,goal uint) bool uses alloc mem io:
   i--; sid=ctx.ids[s+i]
   if !sm.sinfo[sid].is_new || sm.sinfo[sid].var_id!=fc.scopes[idx].lid: continue
   decl=ctx.stmts[sid]
-  if decl.kind!=SK_ASSIGN || ctx.exprs[decl.c].kind!=EK_INT || ctx.exprs[decl.c].ival!=0: return false
+  if decl.kind!=SK_ASSIGN || !_is_zero(ctx,decl.c): return false
   if capture.mentions(fc,s+i+1,n-i-1,name,st.c) || safety_util.block_exits(sm,s,n): return false
   _=cexpr.check_expr(fc,decl.c,goal)
   sm.sinfo[sid].var_ty=goal; sm.einfo[decl.a].ty=goal

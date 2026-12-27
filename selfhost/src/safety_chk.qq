@@ -406,6 +406,7 @@ pkg check_assign(fc *chk.FnCtx, sid uint, st Stmt, s,n uint):
     vt = cexpr.check_expr(fc, st.c, NO)
     if vt == T_VOID: vt = infer.value_error(fc, st.c)
     lid = closure.define_local(fc, te.s, vt, st.c)
+    if vt==T_U64: zero.record_decl(fc,st.a,st.c)
     fc.sm.einfo[st.a].ty = vt; fc.sm.einfo[st.a].rk = RK_LOCAL; fc.sm.einfo[st.a].r1 = lid
     fc.sm.sinfo[sid].var_id = lid; fc.sm.sinfo[sid].var_ty = vt; fc.sm.sinfo[sid].is_new = true
     return
@@ -450,7 +451,7 @@ check_assign_rhs(fc *chk.FnCtx, tt uint, st *Stmt, s,n uint) uint uses alloc mem
   if vt!=tt && tt==T_U64 && zero.refinement_op(op) && zero.refine(fc,st,s,n,vt):
    tt=vt; rexp=vt
   if fc.sm.tys[vt].kind==K_CLOSURE: closure.check_use(fc,st.c,vt,rexp,st.a)
-  _=ccall.check_iface_box(fc,st.c,vt,rexp,st.file,st.line,st.col)
+  _=ccall.check_iface_box(fc,st.c,vt,rexp,st.file,st.line,st.col,assignment=if op==AO_SET&&vt==T_I64&&rexp==T_U64: st.a else: NO)
  tt
 
 emit_e112(fc *chk.FnCtx, id uint, caught bool) uses alloc mem io:

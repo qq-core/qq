@@ -293,13 +293,13 @@ check_packed_recv(fc *chk.FnCtx, recv uint, ex Expr) uses alloc mem io:
  if (safety_util.place_flags(fc, recv) & safety_util.PLACE_PACKED) != 0 && fc.sm.ty_align(rt) > 1:
   err_code(fc.sm.ctx, "E116", ex.file, ex.line, ex.col, "cannot call method on unaligned packed struct field")
 
-check_iface_box(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index uint=0,callee uint=NO) uint uses alloc mem io:
+check_iface_box(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index uint=0,callee uint=NO,assignment uint=NO) uint uses alloc mem io:
  if fc.report && fr==T_U64 && to!=fr && to!=NO && eid!=NO:
   if fc.sm.unwrap_opts(to)==T_I64 && numeric.fits_index(fc,eid): return T_I64
- check_resolved_expr(fc,eid,fr,to,fi,ln,col,name,index,callee)
+ check_resolved_expr(fc,eid,fr,to,fi,ln,col,name,index,callee,assignment)
 
 // Delayed checks on block tails must not resolve names in a different scope.
-check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index uint=0,callee uint=NO) uint uses alloc mem io:
+check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index uint=0,callee uint=NO,assignment uint=NO) uint uses alloc mem io:
  if fr == T_ERR || to == T_ERR || to == NO: return fr
  sm = fc.sm
  tin = sm.unwrap_opts(to)
@@ -319,7 +319,9 @@ check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index 
     err_code(sm.ctx, "E116", fi, ln, col, "type mismatch: each 'move' closure expression has a distinct type")
    else:
     msg = suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
-    err_code(sm.ctx, "E116", fi, ln, col, sm.ctx.sp.take(&msg))
+    if decl = zero.declaration(fc,assignment):
+     err_fix_at(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg),FX_NONE,0,"",origin=decl,origin_reason="local inferred as 'uint' from this zero initializer")
+    else: err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
   return fr
  ft = sm.tys[fr]
  iid = sm.tys[tin].a
