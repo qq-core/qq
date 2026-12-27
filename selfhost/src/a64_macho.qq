@@ -235,8 +235,10 @@ is_ep_insn(w uint) bool:
  if (w & 0xffc00000) == 0xf9400000 && (rn == 29 || rn == 31) && (w & 31) >= 19: return true
  (w & 0xff8003ff) == 0x910003ff || w == 0x910003bf
 
-_icf_emit_out(wp const *word, fxp const *Fixup, trp const *uint, fpp *uint, fep, fxsp, fxep, trsp, trep, cp const *uint, felp const *byte, out_w *Vec<word>, out_fx *Vec<Fixup>, nf, raw_hdr, raw_fx, init_s, init_e, init_fxs, init_fxe, tr_len uint, ov *bool, has_trap *bool) uint uses alloc mem:
- use new_pos = vec.zeros<uint>(nf); use fn_ep = vec.filled<uint>(nf, ast.NO)
+_icf_emit_out(wp const *word,fxp const *Fixup,trp const *uint,fpp,fep,fxsp,fxep *uint,
+ trsp,trep,cp const *uint,felp const *byte,out_w *Vec<word>,out_fx *Vec<Fixup>,
+ nf,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe,tr_len uint,ov,has_trap *bool) uint uses alloc mem:
+ use fn_ep=vec.filled<uint>(nf,ast.NO)
  use ep_s = vec.with_cap<uint>(256); use ep_l = vec.with_cap<uint>(256); use ep_cnt = vec.with_cap<uint>(256); use ep_h = vec.with_cap<uint>(256)
  use ep_ht = vec.zeros<uint>(1024); eht = ep_ht.ptr
  for fid..nf:
@@ -260,12 +262,15 @@ _icf_emit_out(wp const *word, fxp const *Fixup, trp const *uint, fpp *uint, fep,
  for fid..nf:
   if trust { cp[fid] } != fid: continue
   s0 = trust { fpp[fid] }; e0 = trust { fep[fid] }
-  if e0 <= s0: continue
+  if e0 <=s0 {
+   trust {fpp[fid]=0;fep[fid]=0;fxsp[fid]=0;fxep[fid]=0}
+   continue
+  }
   eid = fn_ep[fid]; cut = if eid != ast.NO && ep_cnt[eid] >= 2: ep_l[eid] else: 0
   wlen = e0 - s0; emit_n = if cut > 0: wlen - cut + 1 else: wlen
   if pend_tr.len > 0 && out_w.len + emit_n - (pend_tr[0] >> 16) > 200000:
    _flush_traps(out_w, out_fx, &pend_tr, ov, has_trap)
-  np = out_w.len; trust { new_pos.ptr[fid] = np }
+  np=out_w.len;new_fs=out_fx.len
   if out_w.len + emit_n > out_w.cap: out_w.reserve(emit_n)
   if cut > 0:
    cpn = wlen - cut
@@ -277,6 +282,8 @@ _icf_emit_out(wp const *word, fxp const *Fixup, trp const *uint, fpp *uint, fep,
   for fi in fs..fe { fx = trust { fxp[fi] }; fx.idx = np + (fx.idx - s0); out_fx.push(fx) }
   ts = trust { trsp[fid] }; te = trust { trep[fid] }
   for ti in ts..te { tw = trust { trp[ti] }; pend_tr.push(((np + ((tw >> 16) - s0)) << 16) | (tw & 0xffff)) }
+  // Stop before any shared trap stubs or outlined epilogues.
+  trust {fpp[fid]=np;fep[fid]=out_w.len;fxsp[fid]=new_fs;fxep[fid]=out_fx.len}
  _flush_traps(out_w, out_fx, &pend_tr, ov, has_trap)
  use ep_out = vec.zeros<uint>(ep_s.len)
  for j..ep_s.len:
@@ -291,9 +298,6 @@ _icf_emit_out(wp const *word, fxp const *Fixup, trp const *uint, fpp *uint, fep,
   if out_w.len + ilen > out_w.cap: out_w.reserve(ilen)
   trust { memcpy((out_w.ptr as uint + new_init * 4) as *byte, (wp as uint + init_s * 4) as const *byte, ilen * 4); out_w.len = new_init + ilen }
  for fi in init_fxs..init_fxe { fx = trust { fxp[fi] }; fx.idx = new_init + (fx.idx - init_s); out_fx.push(fx) }
- trust:
-  npp = new_pos.ptr
-  for fid..nf { fpp[fid] = if fep[fid] > fpp[fid]: npp[cp[fid]] else: 0 }
  new_init
 
 /// Folds identical non-address-taken ARM64 functions to an iterative fixed point,
@@ -307,6 +311,7 @@ icf_compact(a *Asm, fn_pos, fn_end, fn_fxs, fn_fxe, fn_trs, fn_tre, fn_traps *Ve
  use out_fx = vec.with_cap<Fixup>(a.fixups.len + 64)
  ov = a.overflow
  new_init = _icf_emit_out(a.words.ptr, a.fixups.ptr, fn_traps.ptr, fn_pos.ptr, fn_end.ptr, fn_fxs.ptr, fn_fxe.ptr, fn_trs.ptr, fn_tre.ptr, canon.ptr, fn_el.ptr, &out_w, &out_fx, nf, raw_hdr, raw_fx, init_s, init_e, init_fxs, init_fxe, fn_traps.len, &ov, has_trap)
+ word_ranges.resolve_aliases(canon[..],fn_pos[..],fn_end[..],fn_fxs[..],fn_fxe[..])
  a.overflow = ov
  trust:
   wp0 = a.words.ptr as uint; wc0 = a.words.cap; wp1 = out_w.ptr as uint; wl1 = out_w.len; wc1 = out_w.cap; a.words.ptr = wp1 as *word; a.words.len = wl1; a.words.cap = wc1; out_w.ptr = wp0 as *word; out_w.len = 0; out_w.cap = wc0

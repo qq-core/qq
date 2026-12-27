@@ -1,0 +1,7 @@
+/// Publish the canonical half-open word and fixup ranges for folded aliases.
+/// Canonical bodies have already been placed, including forward references.
+pkg resolve_aliases(canon const []uint,starts,ends,first,last []uint):
+ for i,c in canon:
+  if c==i: continue
+  starts[i]=starts[c];ends[i]=ends[c]
+  first[i]=first[c];last[i]=last[c]

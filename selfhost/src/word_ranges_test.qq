@@ -1,0 +1,52 @@
+_equal(a,b const []uint) bool:
+ if a.len!=b.len: return false
+ for i..a.len: if a[i]!=b[i]: return false
+ true
+
+_range_indexes<F>(fixups const []F,expected const []uint) bool:
+ if fixups.len!=expected.len: return false
+ for i..fixups.len: if fixups[i].idx!=expected[i]: return false
+ true
+
+test "AArch64 ICF spans exclude shared traps and outlined epilogues":
+ use a=a64_asm.asm_with_cap(32)
+ a.nop();a.nop()
+ for n in [0,0,1]:
+  a.movz(0,n,0);a.nop();a.nop();a.nop()
+  a.emit(0xa8c17bfd);a.emit(0x910043ff);a.emit(0xd65f03c0)
+ a.nop();a.emit(0xd65f03c0)
+ a.add_fix(a64_asm.FX_FNADDR,0,2,0,false)
+ a.add_fix(a64_asm.FX_FN,3,3,0,false)
+ a.add_fix(a64_asm.FX_FN,10,3,0,false)
+ a.add_fix(a64_asm.FX_FN,17,2,0,false)
+ a.add_fix(a64_asm.FX_FN,23,0,0,false)
+ use pos=vec.from<uint>([2,9,9,16]);use end=vec.from<uint>([9,9,16,23])
+ use first=vec.from<uint>([1,2,2,3]);use last=vec.from<uint>([2,2,3,4])
+ use trs=vec.from<uint>([0,1,1,2]);use tre=vec.from<uint>([1,1,2,2])
+ use sites=vec.from<uint>([(4<<16)|(1<<10),(11<<16)|(1<<10)])
+ use ep=vec.from<byte>([3,0,3,3]);has_trap=false
+ init=a64_macho.icf_compact(&a,&pos,&end,&first,&last,&trs,&tre,&sites,&ep,4,2,1,23,25,4,5,&has_trap)
+ assert(!a.overflow&&has_trap&&init==17&&a.words.len==19)
+ assert(a.fixups[3].kind==a64_asm.FX_TRAP)
+ assert(_range_indexes(a.fixups[..],[0,3,8,13,17]))
+ assert(_equal(pos[..],[2,0,2,7])&&_equal(end[..],[7,0,7,12]))
+ assert(_equal(first[..],[1,0,1,2])&&_equal(last[..],[2,0,2,3]))
+
+test "RISC-V ICF spans alias a later address-taken body":
+ for rv64 in [false,true]:
+  use a=rv_common.asm_new(rv64,32)
+  for w in [rv_common.NOP,rv_common.NOP,0x00100513,rv_common.NOP,rv_common.NOP,rv_common.RET_W,
+   0x00100513,rv_common.NOP,rv_common.NOP,rv_common.RET_W,0x00200513,rv_common.NOP,rv_common.NOP,
+   rv_common.RET_W,rv_common.NOP,rv_common.NOP,rv_common.RET_W]: a.words.push(w)
+  a.add_fix(rv_common.FX_FNADDR,0,2,0,false)
+  a.add_fix(rv_common.FX_FN,3,3,0,false)
+  a.add_fix(rv_common.FX_FN,7,3,0,false)
+  a.add_fix(rv_common.FX_FN,11,0,0,false)
+  a.add_fix(rv_common.FX_FN,14,0,0,false)
+  use pos=vec.from<uint>([2,6,6,10]);use end=vec.from<uint>([6,6,10,14])
+  use first=vec.from<uint>([1,2,2,3]);use last=vec.from<uint>([2,2,3,4])
+  init=rv_peep.icf_compact(&a,&pos,&end,&first,&last,4,2,1,14,17,4,5)
+  assert(init==10&&a.words.len==13&&a.fixups[2].a==2&&a.fixups[3].a==2)
+  assert(_range_indexes(a.fixups[..],[0,3,7,10]))
+  assert(_equal(pos[..],[2,0,2,6])&&_equal(end[..],[6,0,6,10]))
+  assert(_equal(first[..],[1,0,1,2])&&_equal(last[..],[2,0,2,3]))

@@ -364,24 +364,27 @@ icf_compact(a *Asm,fn_pos,fn_end,fn_fxs,fn_fxe *Vec<uint>,
   any_merged=false
   for fid..nf {if fep[fid] > fpp[fid]&&canp[fid]!=fid {any_merged=true;break}}
   if !any_merged: return init_s
-  use out_w=vec.with_cap<word>(a.words.len);use out_fx=vec.with_cap<Fixup>(a.fixups.len);use npos=vec.zeros<uint>(nf)
+  use out_w=vec.with_cap<word>(a.words.len);use out_fx=vec.with_cap<Fixup>(a.fixups.len)
   for k..raw_hdr: out_w.push(wp[k])
   for fi..raw_fx {fx=fxp[fi];if fx.kind==FX_FN&&fx.a < nf {fx.a=canp[fx.a]};out_fx.push(fx)}
   for fid..nf:
-   s0=fpp[fid];e0=fep[fid];if e0 <=s0||canp[fid]!=fid: continue
-   np=out_w.len;npos.ptr[fid]=np
+   if canp[fid]!=fid: continue
+   s0=fn_pos[fid];e0=fn_end[fid]
+   if e0<=s0 {fn_pos[fid]=0;fn_end[fid]=0;fn_fxs[fid]=0;fn_fxe[fid]=0;continue}
+   np=out_w.len;new_fs=out_fx.len
    for k in s0..e0: out_w.push(wp[k])
-   for fi in fxsp[fid]..fxep[fid]:
+   for fi in fn_fxs[fid]..fn_fxe[fid]:
     fx=fxp[fi];fx.idx=np+(fx.idx - s0)
     if fx.kind==FX_FN&&fx.a < nf: fx.a=canp[fx.a]
     out_fx.push(fx)
+   fn_pos[fid]=np;fn_end[fid]=out_w.len;fn_fxs[fid]=new_fs;fn_fxe[fid]=out_fx.len
   new_init=out_w.len
   for k in init_s..init_e: out_w.push(wp[k])
   for fi in init_fxs..init_fxe:
    fx=fxp[fi];fx.idx=new_init+(fx.idx - init_s)
    if fx.kind==FX_FN&&fx.a < nf: fx.a=canp[fx.a]
    out_fx.push(fx)
-  for fid..nf {if fep[fid] <=fpp[fid] {fpp[fid]=0} else {fpp[fid]=npos.ptr[canp[fid]]}}
+  word_ranges.resolve_aliases(canon[..],fn_pos[..],fn_end[..],fn_fxs[..],fn_fxe[..])
   for k..out_w.len: a.words.ptr[k]=out_w.ptr[k]
   a.words.len=out_w.len
   for fi..out_fx.len: a.fixups.ptr[fi]=out_fx.ptr[fi]
