@@ -304,6 +304,26 @@ def local_dual_stack_name():
             and all(ipaddress.ip_address(entry[4][0]).is_loopback for entry in answers))
 
 
+def exchange_localhost(command, mode):
+    # Resolution order varies. The only listening candidate is IPv6.
+    attempts = 8
+    for attempt in range(attempts):
+        with bind_loopback(socket.AF_INET6, listen=True) as listener:
+            # The IPv6 ephemeral port can already be in use on IPv4.
+            try:
+                refusal = bind_loopback(socket.AF_INET, listener.getsockname()[1])
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE or attempt + 1 == attempts:
+                    raise
+                continue
+            with refusal:
+                # The literal and the name have the same length and the same IPv4 address.
+                result = run([*command, "127.0.0.1", str(listener.getsockname()[1]), mode, "Q"], check=False)
+                assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
+                exchange(command, listener, "LoCaLhOsT", mode)
+            break
+
+
 def test_client(command, have_ipv6, have_dual_stack_name):
     families = [(socket.AF_INET, "127.0.0.1")]
     if have_ipv6:
@@ -323,20 +343,7 @@ def test_client(command, have_ipv6, have_dual_stack_name):
             result = run([*command, host, str(refused.getsockname()[1]), "timed", "Q"], check=False)
             assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
     if have_dual_stack_name:
-        # Resolution order varies. The only listening candidate is IPv6.
-        attempts = 8
-        for attempt in range(attempts):
-            with bind_loopback(socket.AF_INET6, listen=True) as listener:
-                # The IPv6 ephemeral port can already be in use on IPv4.
-                try:
-                    refusal = bind_loopback(socket.AF_INET, listener.getsockname()[1])
-                except OSError as exc:
-                    if exc.errno != errno.EADDRINUSE or attempt + 1 == attempts:
-                        raise
-                    continue
-                with refusal:
-                    exchange(command, listener, "localhost", "timed")
-                break
+        exchange_localhost(command, "timed")
     print(f"PASS {command[0]} {command[1] if len(command) > 1 else 'generated C11'} TCP loopback", flush=True)
 
 

@@ -2,6 +2,10 @@
 import linux_ipv6_asm: X64, A64, RV64, EQ, NE, LT, GE
 import x64_asm; import a64_asm; import rv_common
 
+// The IPv4 parser sets bit 32 only for the name localhost. A literal
+// 127.0.0.1 must never reach an IPv6 listener on the same port.
+pkg const LOCALHOST_V4=0x1_0100_007f
+pkg const LOOPBACK_TAIL=1<<56
 pkg const AF_INET6 = 10
 pkg const SOCKADDR_BYTES = 28
 pkg const ADDR_OFFSET = 8

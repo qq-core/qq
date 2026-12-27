@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_tcp_connect import MODES, ROOT, bind_loopback, exchange, ipv6_available, run
+from test_tcp_connect import MODES, ROOT, bind_loopback, exchange, exchange_localhost, ipv6_available, run
 
 TARGETS = {
     "x86_64-linux": ("x86_64", "qemu-x86_64"),
@@ -113,6 +113,9 @@ def check(target, prefix, qq, flags, directory, have_ipv6):
             with bind_loopback(family) as refused:
                 result = run([*command, host, str(refused.getsockname()[1]), modes[-1]], check=False)
                 assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
+        if have_ipv6:
+            for mode in modes:
+                exchange_localhost(command, mode)
         if form != "mixed":
             continue
         alternatives = [(socket.AF_INET, "LoCaLhOsT")]

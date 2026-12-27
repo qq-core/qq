@@ -1,6 +1,6 @@
 /// Linux RV64 TCP and ppoll thunks. Frames and saved registers are set up by rv64_rt.
 import rv_common.*
-import rv64_asm: fence, lr_d, sc_d, amoswap_d
+import rv64_asm: fence,lr_d,sc_d,amoswap_d,lwu
 import ast: NO
 import rv64_rt: syscall, retry
 import linux_abi.*; import linux_ipv6
@@ -17,7 +17,7 @@ pkg ipv4(a *Asm, ro *Buf) uint uses alloc:
  name = a.pos(); a.lbu(T2, T0, 0); a.ori(T2, T2, 32); a.lbu(T3, T1, 0)
  other = a.b_fwd(BR_NE, T2, T3)
  a.addi(T0, T0, 1); a.addi(T1, T1, 1); a.b_pos(BR_NE, T0, T4, name)
- a.li(A0, 0x0100007f); a.ret()
+ a.li(A0,linux_ipv6.LOCALHOST_V4);a.ret()
  a.patch_j_here(numeric); a.patch_j_here(other)
  a.li(T0, 0); a.li(T1, 0); a.li(T5, 10); a.li(T6, '.' as uint)
  start = a.pos(); missing = a.b_fwd(BR_GEU, A0, T4)
@@ -105,18 +105,23 @@ pkg socket(a *Asm, parse uint, listener bool, wait_pos, clock uint, parse6 uint=
   a.patch_j_here(any); a.li(A0, 2)
  else:
   a.mv(S1, A0); a.sd(A1, SP, linux_ipv6.SCOPE_OFFSET); a.call_pos(parse)
-  v6 = a.b_fwd(BR_LT, A0, ZERO); a.sw(A0, SP, 4); ready_addr = a.j_fwd()
+  v6=a.b_fwd(BR_LT,A0,ZERO);a.sw(A0,SP,4)
+  // Save the family and port beyond the poll scratch area only for localhost.
+  a.srli(T0,A0,32);lwu(a,T1,SP,0);a.mul(T0,T0,T1)
+  a.sw(T0,SP,linux_ipv6.SCOPE_OFFSET);ready_addr=a.j_fwd()
   a.patch_j_here(v6); a.mv(A0, S1); a.ld(A1, SP, linux_ipv6.SCOPE_OFFSET)
   a.addi(A2, SP, linux_ipv6.ADDR_OFFSET); a.call_pos(parse6); invalid = a.b_fwd(BR_EQ, A0, ZERO)
   a.li(T0, linux_ipv6.AF_INET6); a.sh(T0, SP, 0)
   a.sw(ZERO, SP, 4); a.sw(ZERO, SP, linux_ipv6.SCOPE_OFFSET)
-  a.patch_j_here(ready_addr); a.lhu(A0, SP, 0)
+  a.patch_j_here(ready_addr)
+ if timed:
+  plain=a.b_fwd(BR_EQ,S2,ZERO);clock_fail=_deadline(a,clock,S2);a.patch_j_here(plain)
+ attempt=a.pos()
+ if !listener: a.lhu(A0,SP,0)
  a.li(A1, 1 | O_CLOEXEC); a.li(A2, 0)
  if timed:
   plain = a.b_fwd(BR_EQ, S2, ZERO); a.li(A1, 1 | O_NONBLOCK | O_CLOEXEC); a.patch_j_here(plain)
  syscall(a, SYS_SOCKET); no_fd = a.b_fwd(BR_LT, A0, ZERO); a.mv(S1, A0)
- if timed:
-  plain = a.b_fwd(BR_EQ, S2, ZERO); clock_fail = _deadline(a, clock, S2); a.patch_j_here(plain)
  if listener:
   a.li(A1, 1); a.li(A2, 2); a.addi(A3, SP, 16); a.sw(A1, SP, 16); a.li(A4, 4)
   syscall(a, SYS_SETSOCKOPT) // SO_REUSEADDR is best effort.
@@ -133,10 +138,21 @@ pkg socket(a *Asm, parse uint, listener bool, wait_pos, clock uint, parse6 uint=
   syscall(a, SYS_SETSOCKOPT); a.li(A0, 0)
  }
  ok = a.b_fwd(BR_GE, A0, ZERO)
- if timed: a.patch_j_here(clock_fail)
  a.patch_j_here(rejected); a.mv(A0, S1); syscall(a, SYS_CLOSE)
- if timed: a.patch_j_here(limit)
- a.patch_j_here(port_err); a.patch_j_here(invalid); a.patch_j_here(no_fd); a.li(S1, -1 as uint)
+ a.patch_j_here(no_fd)
+ if !listener:
+  lwu(a,S1,SP,linux_ipv6.SCOPE_OFFSET);literal=a.b_fwd(BR_EQ,S1,ZERO)
+  expired=NO
+  if timed:
+   plain=a.b_fwd(BR_EQ,S2,ZERO);a.call_pos(clock)
+   expired=a.b_fwd(BR_GEU,A0,S2);a.patch_j_here(plain)
+  // Zero scope consumes the fallback before trying ::1 on a fresh socket.
+  a.addi(S1,S1,linux_ipv6.AF_INET6-2);a.sd(S1,SP,0);a.sd(ZERO,SP,8)
+  a.li(T0,linux_ipv6.LOOPBACK_TAIL);a.sd(T0,SP,16);a.sw(ZERO,SP,linux_ipv6.SCOPE_OFFSET)
+  a.j_pos(attempt);a.patch_j_here(literal)
+  if timed: a.patch_j_here(expired)
+ if timed {a.patch_j_here(clock_fail);a.patch_j_here(limit)}
+ a.patch_j_here(port_err);a.patch_j_here(invalid);a.li(S1,-1 as uint)
  a.patch_j_here(ok); a.mv(A0, S1)
 
 pkg gate_acquire(a *Asm, state uint) uint uses alloc:
