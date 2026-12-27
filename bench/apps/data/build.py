@@ -8,8 +8,8 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import (QQ_PROGRAMS, build_qq, cargo_release, compile_one, digest, source_revision, source_sizes,
-                           source_snapshot)
+from apps.flagship import (QQ_PROGRAMS, build_qq, cargo_release, compile_one, digest, go_release_env, source_revision,
+                           source_sizes, source_snapshot)
 from measure import require_tools, run
 
 QQ = "data.qq"
@@ -42,7 +42,7 @@ def snapshot():
     return source_snapshot(HERE, DRIVER, MANIFESTS, SOURCES)
 
 
-def dependencies(work, local):
+def dependencies(work, local, go_env):
     directory = work / "cdeps"
     directory.mkdir()
     for name, (path, c, h) in C_DEPS.items():
@@ -57,7 +57,7 @@ def dependencies(work, local):
             if digest(target) != expected:
                 raise ValueError(f"Unexpected digest for {file}")
     run(["cargo", "fetch", "--locked"], cwd=work / "rust")
-    run(["go", "mod", "download"], cwd=work / "go")
+    run(["go", "mod", "download"], cwd=work / "go", env=go_env)
 
 
 def qq_build(work, qq):
@@ -74,16 +74,17 @@ def build(work, qq, local):
         target = work / file
         target.parent.mkdir(exist_ok=True)
         shutil.copyfile(HERE / file, target)
-    os.environ.update(GOCACHE=str(work / "gocache"), GOWORK="off", BLOOD_JOBS="2",
-                      CARGO_INCREMENTAL="0", RUSTC_WRAPPER="", GOMAXPROCS="2",
+    os.environ.update(BLOOD_JOBS="2", CARGO_INCREMENTAL="0", RUSTC_WRAPPER="",
                       ZIG_LOCAL_CACHE_DIR=str(work / "zig-local"), ZIG_GLOBAL_CACHE_DIR=str(work / "zig-global"))
-    dependencies(work, local)
+    go_env, go_profile = go_release_env(dict(os.environ, GOCACHE=str(work / "gocache"), GOMAXPROCS="2"))
+    dependencies(work, local, go_env)
     tools = {"qq": qq, "clang": "clang", "rustc": "rustc", "cargo": "cargo", "go": "go", "zig": "zig",
              "blood": "blood", "strip": "strip", "lld": "ld.lld"}
     versions = {}
     for name, tool in tools.items():
         flag = "version" if name in ("go", "zig") else "--version"
-        versions[name] = run([tool, flag], cwd=work / "go" if name == "go" else work).stdout.splitlines()[0]
+        versions[name] = run([tool, flag], cwd=work / "go" if name == "go" else work,
+                             env=go_env if name == "go" else None).stdout.splitlines()[0]
     programs, proof, safety = qq_build(work, qq)
     deps = work / "cdeps"
     c = ["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-DcROUNDS=1", "-DdROUNDS=3",
@@ -94,7 +95,7 @@ def build(work, qq, local):
     programs["rust"] = compile_one(work, "rust", rust, work / "rust", work / "target/release/data")
     go = ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-p", "2",
           "-o", work / "go/data", "data.go"]
-    programs["go"] = compile_one(work, "go", go, work / "go", work / "go/data")
+    programs["go"] = dict(compile_one(work, "go", go, work / "go", work / "go/data", env=go_env), **go_profile)
     zig = ["zig", "build-exe", "-O", "fast", "-lc", HERE / "data.zig", f"-femit-bin={work / 'zig-data'}"]
     programs["zig"] = compile_one(work, "zig", zig, work, work / "zig-data")
     blood = ["blood", "--db", work / "blood-db", "build", "--release", "--opt", "3"]
