@@ -10,8 +10,11 @@ enum Param: null,integer(i64),text(str),real(f64),blob(const []byte)
 /// One SQL statement with arguments in SQLite parameter index order.
 struct Command: sql str,args const []Param
 
+type _OpenOrPrepare=bad_path|open_failed|bad_sql|prepare_failed
+type _StatementError=bad_args|bad_text|wrong_mode|step_failed|unsupported_type
+
 /// A deferred constraint can fail at commit even when every statement succeeded.
-type Error=bad_path|open_failed|bad_sql|prepare_failed|bad_args|bad_text|wrong_mode|step_failed|unsupported_type|foreign_keys_unavailable|commit_failed
+type Error=_OpenOrPrepare|_StatementError|foreign_keys_unavailable|commit_failed
 
 /// SQLite storage class of a result cell.
 enum Kind: null,integer,text,real,blob
@@ -152,9 +155,9 @@ _statement(db *sqlite3,cmd Command) *sqlite3_stmt!Error uses io mem:
 _tail_empty(tail str) bool:
  i=0
  while i<tail.len:
-  if str.is_space(tail[i])||tail[i] in '\x0b','\x0c',';' { i++; continue }
+  if str.is_space(tail[i])||tail[i] in '\x0b','\x0c',';' {i++;continue}
   // SQLite treats a UTF-8 BOM as whitespace between tokens.
-  if tail[i]=='\xef'&&str.starts_with(tail[i..],"\xef\xbb\xbf") { i+=3; continue }
+  if tail[i]=='\xef'&&str.starts_with(tail[i..],"\xef\xbb\xbf") {i+=3;continue}
   if i+1<tail.len&&tail[i]=='-'&&tail[i+1]=='-':
    i+=2
    while i<tail.len&&tail[i]!='\n': i++
