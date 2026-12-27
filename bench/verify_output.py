@@ -770,6 +770,14 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     def pe(name, code, err=None):
         run_probe(probe_exe, "x86_64-windows", pe64_text_image(code), td, name, err)
 
+    # The taken edge reaches the final stack adjustment. Its fallthrough has no successor.
+    # The same suffix is harmless behind a return or a closed loop.
+    tail = bytes.fromhex("48 83 ec 08")
+    for check, site in ((elf, 0x103), (pe, 0x203)):
+        check("taken_past_text", bytes.fromhex("74 01 c3") + tail, f"falls through .text at offset {site:#x}")
+        check("ret_padding", b"\xc3" + tail)
+        check("closed_backedge", bytes.fromhex("eb fe") + tail)
+
     max_text = bytearray(elf64_test_image(b"\xc3", 62))
     shoff = struct.unpack_from("<Q", max_text, 40)[0]
     struct.pack_into("<Q", max_text, shoff + 64 + 32, 0xffff_ffff)

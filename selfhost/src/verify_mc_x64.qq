@@ -5,374 +5,414 @@ import verify_x64_decode.*
 import verify_x64_state.*
 import verify_x64_loops.*
 
-_fail(msg str, off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
+_fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
 
-_eq_cstr(p const *byte, o, cap uint, want str) bool:
+_eq_cstr(p const *byte,o,cap uint,want str) bool:
  if want.len > cap: return false
  trust:
-  for i..want.len { if p[o + i] != want[i]: return false }
-  want.len == cap || p[o + want.len] == 0
+  for i..want.len {if p[o+i]!=want[i]: return false}
+  want.len==cap||p[o+want.len]==0
 
-_bget(bs *Vec<uint>, i uint) bool: (bs[i >> 6] & (1 << (i & 63))) != 0
-_bset(bs *Vec<uint>, i uint): bs[i >> 6] |= 1 << (i & 63)
+_bget(bs *Vec<uint>,i uint) bool: (bs[i>>6] & (1 <<(i & 63)))!=0
+_bset(bs *Vec<uint>,i uint): bs[i>>6]|=1 <<(i & 63)
 
-_trap_target(jmp, text_sz uint, idx_of *Vec<word>, op_info *Vec<uint>, op_imm *Vec<i32>) uint:
- if jmp >= text_sz: return text_sz
- ix = (idx_of[jmp] as uint) - 1
- info = op_info[ix]
- if ((info >> 4) & 31) != XK_JMP: return text_sz
- ((jmp + (info & 15)) as int + (op_imm[ix] as int)) as uint
+_trap_target(jmp,text_sz uint,idx_of *Vec<word>,op_info *Vec<uint>,op_imm *Vec<i32>) uint:
+ if jmp>=text_sz: return text_sz
+ ix=(idx_of[jmp] as uint) - 1
+ info=op_info[ix]
+ if ((info>>4) & 31)!=XK_JMP: return text_sz
+ ((jmp+(info & 15)) as int+(op_imm[ix] as int)) as uint
+
+_balanced(st const *XSt) bool:
+ st.sp==0&&st.sv==0&&st.dirty==0&&st.layout==0&&!st.did_and&&(st.xdirty&0xffc0)==0
+
+_forget(st *XSt,mask uint):
+ st.aliases&=~mask
+ st.alias_unknown&=~mask
+ range_drop(st,mask)
 
 _check_fn(
- text_off, text_sz, f, entry_off uint, is_pe, track, retry bool, cs_mask uint,
- idx_of *Vec<word>, op_info *Vec<uint>, op_imm *Vec<i32>, op_meta *Vec<XMeta>,
- is_fn, fn_list, is_nr, is_chk *Vec<uint>,
- join_idx *Vec<word>, joins *Vec<XJoin>, wl *Vec<XSt>, saves *Vec<XSave>
-) (bool, str, uint) uses alloc mem:
- wl.clear(); saves.clear(); joins.clear()
- rem0 = if !is_pe && f == entry_off: 0 else: 8
- trap_reg = if is_pe: 3 else: 6
+ text_off,text_sz,f,entry_off uint,is_pe,track,retry bool,cs_mask uint,
+ idx_of *Vec<word>,op_info *Vec<uint>,op_imm *Vec<i32>,op_meta *Vec<XMeta>,
+ is_fn,fn_list,is_nr,is_chk *Vec<uint>,
+ join_idx *Vec<word>,joins *Vec<XJoin>,wl *Vec<XSt>,saves *Vec<XSave>
+) (bool,str,uint) uses alloc mem:
+ wl.clear();saves.clear();joins.clear()
+ rem0=if !is_pe&&f==entry_off: 0 else: 8
+ trap_reg=if is_pe: 3 else: 6
  wl.push(XSt{pc=f rem=rem0})
  while wl.len > 0:
-  st = wl[wl.len - 1]; wl.len--; pc = st.pc
+  st=wl[wl.len - 1];wl.len--;pc=st.pc
   while pc < text_sz:
-   ix = (idx_of[pc] as uint) - 1
-   info = op_info[ix] as uint; ln = info & 15; k = (info >> 4) & 31
-   nx = pc + ln
-   if k == XK_UD2: break
+   ix=(idx_of[pc] as uint) - 1
+   info=op_info[ix] as uint;ln=info & 15;k=(info>>4) & 31
+   nx=pc+ln
+   if k==XK_UD2: break
    // Shared trap stub (`lea r, [rip+ro]; jmp <handler>` where handler resets RSP or is noreturn).
-   if k == XK_LEA_RIP:
-    ht = _trap_target(nx, text_sz, idx_of, op_info, op_imm)
-    if ht < text_sz && _bget(is_nr, ht): break
+   if k==XK_LEA_RIP:
+    ht=_trap_target(nx,text_sz,idx_of,op_info,op_imm)
+    if ht < text_sz&&_bget(is_nr,ht): break
    meta=op_meta[ix]
    // A shared epilogue first restores RSP from RBP. Incoming local sizes are dead here.
-   if st.bp_ok && (k in XK_LEA_SP, XK_SP_BP, XK_LEAVE): st.sp=st.bp
-   if meta.digits!=0 && (st.divisors&(1<<(meta.digits>>4)))!=0:
+   if st.bp_ok&&(k in XK_LEA_SP,XK_SP_BP,XK_LEAVE): st.sp=st.bp
+   if meta.digits!=0&&(st.divisors&(1<<(meta.digits>>4)))!=0:
     range_set(&st,(meta.digits as uint)&15,19)
-   ai=meta.alias as uint; ak=ai&3; ad=(ai>>2)&31; ab=(ai>>7)&31
+   ai=meta.alias as uint;ak=ai&3;ad=(ai>>2)&31;ab=(ai>>7)&31
    if (info&X_TARGET)!=0:
     // A full-width register move kills its old destination before any use.
     // A previous loop iteration can leave a different buffer address there.
-    if ak==1 && ad!=ab && ad!=4 && ad!=5:
-     st.aliases&=~(1<<ad); st.alias_unknown&=~(1<<ad)
+    if ak==1&&ad!=ab&&ad!=4&&ad!=5:
+     st.aliases&=~(1<<ad);st.alias_unknown&=~(1<<ad)
     result=visit(&st,pc,ix,join_idx,joins)
     if result<0: return (false,"inconsistent RSP frame state at control-flow merge",text_off+pc)
     if result==0: break
-   st.backedge=false; st.edge_mask=0; st.floor_mask=0
-   reg = (info >> 9) & 31; wm = (info >> 14) & 0xffff; xmask=(info>>30)&0xffff
-   mb=(info>>46)&31; mw=(info>>51)&31; mem_write=((info>>56)&1)!=0; mem_indexed=((info>>57)&1)!=0; mem_wide=((info>>58)&1)!=0
+   st.backedge=false;st.edge_mask=0;st.floor_mask=0
+   reg=(info>>9) & 31;wm=(info>>14) & 0xffff;xmask=(info>>30)&0xffff
+   mb=(info>>46)&31;mw=(info>>51)&31
+   mem_write=((info>>56)&1)!=0;mem_indexed=((info>>57)&1)!=0;mem_wide=((info>>58)&1)!=0
    if mem_wide: mw=0x7fffffff
-   imm = op_imm[ix] as int
+   imm=op_imm[ix] as int
    if track:
     st.divisors&=~wm
     if (info&X_DIVISOR)!=0: st.divisors|=wm
     mem_kill_mask(&st,wm)
-    if k!=XK_JCC && (meta.val&7)!=7 && (!meta.keep_flags || !cmp_redirect(&st,wm)): st.cmp_kind=0
-    if st.cmp_kind==7 && mem_write: st.cmp_kind=0
-   if k == XK_RET:
-    if st.did_and: return (false, "ret after unrecoverable and rsp alignment", text_off + pc)
-    if imm != 0: return (false, "ret with non-zero immediate stack pop", text_off + pc)
-    if st.sp != 0: return (false, "unbalanced RSP at ret", text_off + pc)
-    if st.sv != 0: return (false, "unrestored callee-saved register at ret", text_off + pc)
-    if st.dirty != 0: return (false, "clobbered unsaved callee-saved register at ret", text_off + pc)
-    if is_pe && (st.xdirty & 0xffc0) != 0: return (false, "clobbered unsaved XMM callee-saved register at ret", text_off + pc)
-    if st.layout != 0: return (false, "unbalanced pushed stack slots at ret", text_off + pc)
+    if k!=XK_JCC&&(meta.val&7)!=7&&(!meta.keep_flags||!cmp_redirect(&st,wm)): st.cmp_kind=0
+    if st.cmp_kind==7&&mem_write: st.cmp_kind=0
+   if k==XK_RET:
+    if st.did_and: return (false,"ret after unrecoverable and rsp alignment",text_off+pc)
+    if imm!=0: return (false,"ret with non-zero immediate stack pop",text_off+pc)
+    if st.sp!=0: return (false,"unbalanced RSP at ret",text_off+pc)
+    if st.sv!=0: return (false,"unrestored callee-saved register at ret",text_off+pc)
+    if st.dirty!=0: return (false,"clobbered unsaved callee-saved register at ret",text_off+pc)
+    if is_pe&&(st.xdirty & 0xffc0)!=0: return (false,"clobbered unsaved XMM callee-saved register at ret",text_off+pc)
+    if st.layout!=0: return (false,"unbalanced pushed stack slots at ret",text_off+pc)
     break
-   if k == XK_PUSH:
+   if k==XK_PUSH:
     eq_kill(&st,1<<4)
-    st.sp -= 8
+    st.sp-=8
     if track: mem_invalidate_span(&st,st.sp,st.sp+8)
-    save = reg < 16 && (cs_mask & (1 << reg)) != 0 && (st.sv & (1 << reg)) == 0 && (st.dirty & (1 << reg)) == 0
+    save=reg < 16&&(cs_mask & (1 <<reg))!=0&&(st.sv & (1 <<reg))==0&&(st.dirty & (1 <<reg))==0
     st.layout=save_slot(saves,st.layout,reg,st.sp,save)
-    if save: st.sv |= 1 << reg
-    pc = nx; continue
-   if k == XK_POP:
-    if reg == 4: return (false, "untracked pop rsp", text_off + pc)
+    if save: st.sv|=1 <<reg
+    pc=nx;continue
+   if k==XK_POP:
+    if reg==4: return (false,"untracked pop rsp",text_off+pc)
     restored=false
-    if st.layout!=0 && saves[st.layout-1].off==st.sp:
-     slot=saves[st.layout-1]; st.layout=slot.parent
-     if reg<16 && slot.reg==reg && slot.saved:
-      st.sv &= ~(1 << reg); restored=true
+    if st.layout!=0&&saves[st.layout-1].off==st.sp:
+     slot=saves[st.layout-1];st.layout=slot.parent
+     if reg<16&&slot.reg==reg&&slot.saved:
+      st.sv&=~(1 <<reg);restored=true
       if reg==5: st.bp_ok=false
-    if reg < 16 && (cs_mask & (1 << reg)) != 0 && !restored && (st.sv & (1 << reg))==0: st.dirty |= 1 << reg
-    st.sp += 8
-    if reg < 16 { st.aliases &= ~(1 << reg); st.alias_unknown &= ~(1 << reg); range_drop(&st,1 << reg) }
+    if reg < 16&&(cs_mask & (1 <<reg))!=0&&!restored&&(st.sv & (1 <<reg))==0: st.dirty|=1 <<reg
+    st.sp+=8
+    if reg<16: _forget(&st,1<<reg)
     eq_kill(&st,(1<<4)|(if reg<16: 1<<reg else: 0))
-    if reg == 0: st.eax_ok = false
-    pc = nx; continue
-   if k == XK_LEAVE:
-    if !st.bp_ok: return (false, "leave without active RBP frame", text_off + pc)
-    if st.layout==0 || saves[st.layout-1].reg!=5 || saves[st.layout-1].off!=st.bp || !saves[st.layout-1].saved: return (false,"leave does not restore saved RBP slot",text_off+pc)
+    if reg==0: st.eax_ok=false
+    pc=nx;continue
+   if k==XK_LEAVE:
+    if !st.bp_ok: return (false,"leave without active RBP frame",text_off+pc)
+    if st.layout==0||saves[st.layout-1].reg!=5||saves[st.layout-1].off!=st.bp||!saves[st.layout-1].saved:
+     return (false,"leave does not restore saved RBP slot",text_off+pc)
     st.layout=saves[st.layout-1].parent
     eq_kill(&st,(1<<4)|(1<<5))
-    st.sp = st.bp + 8; st.sv &= ~(1 << 5); st.bp_ok = false; st.aliases &= ~(1 << 5); st.alias_unknown &= ~(1 << 5); range_drop(&st,1 << 5); pc = nx; continue
-   if k == XK_SUB_SP { eq_kill(&st,1<<4); st.sp -= imm; pc = nx; continue }
-   if k == XK_ADD_SP:
-    eq_kill(&st,1<<4); st.sp+=imm
+    st.sp=st.bp+8;st.sv&=~(1<<5);st.bp_ok=false
+    _forget(&st,1<<5)
+    pc=nx;continue
+   if k==XK_SUB_SP {eq_kill(&st,1<<4);st.sp-=imm;pc=nx;continue}
+   if k==XK_ADD_SP:
+    eq_kill(&st,1<<4);st.sp+=imm
     // Temporaries such as the two timespec words can be released together.
     while st.layout!=0:
      slot=saves[st.layout-1]
-     if slot.saved || slot.off+8>st.sp: break
+     if slot.saved||slot.off+8>st.sp: break
      st.layout=slot.parent
-    pc=nx; continue
-   if k == XK_SUB_SP_REG: return (false, "untracked RSP modification", text_off + pc)
-   if k == XK_AND_SP { eq_kill(&st,1<<4); st.sp = 0; st.rem = 0; st.sv = 0; st.dirty = 0; st.did_and = true; pc = nx; continue }
-   if k == XK_BP_SP { eq_kill(&st,1<<5); if (st.sv & (1 << 5)) == 0 { st.dirty |= 1 << 5 }; st.bp = st.sp; st.bp_ok = true; st.aliases &= ~(1 << 5); st.alias_unknown &= ~(1 << 5); range_drop(&st,1 << 5); pc = nx; continue }
-   if k == XK_SP_BP { if !st.bp_ok { return (false, "mov rsp, rbp without active frame", text_off + pc) }; eq_kill(&st,1<<4); st.sp = st.bp; pc = nx; continue }
-   if k == XK_LEA_BP { if !st.bp_ok { return (false, "lea rbp, [rbp+disp] without active frame", text_off + pc) }; eq_kill(&st,1<<5); st.bp += imm; st.aliases &= ~(1 << 5); st.alias_unknown &= ~(1 << 5); range_drop(&st,1 << 5); pc = nx; continue }
-   if k == XK_LEA_SP { if !st.bp_ok { return (false, "lea rsp, [rbp+disp] without active frame", text_off + pc) }; eq_kill(&st,1<<4); st.sp = st.bp + imm; pc = nx; continue }
-   if k == XK_ADJ_BP { eq_kill(&st,1<<5); if st.bp_ok { st.bp += imm } elif (st.sv & (1 << 5)) == 0 { st.dirty |= 1 << 5 }; st.aliases &= ~(1 << 5); st.alias_unknown &= ~(1 << 5); range_drop(&st,1 << 5); pc = nx; continue }
-   if k == XK_EAX_IMM { eq_kill(&st,1); st.eax = imm; st.eax_ok = true; st.aliases &= ~1; st.alias_unknown &= ~1; range_drop(&st,1); if track && (meta.val&7)==1: range_exact(&st,0,imm); pc = nx; continue }
+    pc=nx;continue
+   if k==XK_SUB_SP_REG: return (false,"untracked RSP modification",text_off+pc)
+   if k==XK_AND_SP {eq_kill(&st,1<<4);st.sp=0;st.rem=0;st.sv=0;st.dirty=0;st.did_and=true;pc=nx;continue}
+   if k in XK_BP_SP,XK_LEA_BP,XK_ADJ_BP:
+    eq_kill(&st,1<<5)
+    if k==XK_BP_SP:
+     if (st.sv&(1<<5))==0: st.dirty|=1<<5
+     st.bp=st.sp;st.bp_ok=true
+    elif st.bp_ok: st.bp+=imm
+    elif k==XK_LEA_BP: return (false,"lea rbp, [rbp+disp] without active frame",text_off+pc)
+    elif (st.sv&(1<<5))==0: st.dirty|=1<<5
+    _forget(&st,1<<5)
+    pc=nx;continue
+   if k in XK_SP_BP,XK_LEA_SP:
+    if !st.bp_ok:
+     if k==XK_SP_BP: return (false,"mov rsp, rbp without active frame",text_off+pc)
+     return (false,"lea rsp, [rbp+disp] without active frame",text_off+pc)
+    eq_kill(&st,1<<4)
+    st.sp=if k==XK_SP_BP: st.bp else: st.bp+imm
+    pc=nx;continue
+   if k==XK_EAX_IMM:
+    eq_kill(&st,1)
+    st.eax=imm;st.eax_ok=true
+    _forget(&st,1)
+    if track&&(meta.val&7)==1: range_exact(&st,0,imm)
+    pc=nx;continue
    if mem_write:
     stack_mem,addr=stack_addr(&st,mb,imm)
-    if mb<16 && !stack_mem && (st.alias_unknown&(1<<mb))!=0:
+    if mb<16&&!stack_mem&&(st.alias_unknown&(1<<mb))!=0:
      return (false,"write through unknown stack alias",text_off+pc)
     if stack_mem:
      xmm=if k==XK_XMM_STORE: reg else: 16
      err=check_store(&st,saves,addr,mw,xmm,meta,mem_indexed,is_pe,track)
      if err.len!=0: return (false,err,text_off+pc)
-     if track && xmm<16 && mw==16 && !mem_indexed && ix!=0 && (info&X_TARGET)==0:
+     if track&&xmm<16&&mw==16&&!mem_indexed&&ix!=0&&(info&X_TARGET)==0:
       copy_pair(&st,addr,op_info[ix-1],xmm,op_imm[ix-1] as int)
-   if k==XK_XMM_LOAD || k==XK_XMM_STORE:
-    if is_pe && k==XK_XMM_LOAD:
+   if k==XK_XMM_LOAD||k==XK_XMM_STORE:
+    if is_pe&&k==XK_XMM_LOAD:
      local,addr=stack_addr(&st,mb,imm)
-     restore_xmm(&st,reg,addr,local && !mem_indexed && mw==16)
-    pc=nx; continue
-   if k==XK_CALL || k==XK_CALL_RIP || k==XK_CALL_IND:
+     restore_xmm(&st,reg,addr,local&&!mem_indexed&&mw==16)
+    pc=nx;continue
+   if k==XK_CALL||k==XK_CALL_RIP||k==XK_CALL_IND:
     direct=k==XK_CALL
     t=((nx as int)+imm) as uint
-    if direct && _bget(is_chk,t):
+    if direct&&_bget(is_chk,t):
      if !st.eax_ok: return (false,"chkstk call with unknown frame size",text_off+pc)
      st.sp-=st.eax
     else:
      if (((st.rem as int)+st.sp)&15)!=0: return (false,"misaligned RSP at call site",text_off+pc)
-     if is_pe && !shadow_ok(&st,saves): return (false,"missing 32-byte Win64 shadow space at call",text_off+pc)
+     if is_pe&&!shadow_ok(&st,saves): return (false,"missing 32-byte Win64 shadow space at call",text_off+pc)
      if direct:
       if _bget(is_nr,t): break
-      target = op_info[(idx_of[t] as uint) - 1]
+      target=op_info[(idx_of[t] as uint) - 1]
       // Only the trap thunk can use this complete handler proof at a call.
-      if ((target >> 4) & 31) == XK_LEA_RIP && ((target >> 9) & 31) == trap_reg:
-       ht = _trap_target(t + (target & 15), text_sz, idx_of, op_info, op_imm)
-       if ht < text_sz && (op_info[(idx_of[ht] as uint) - 1] & X_TRAP_END) != 0: break
+      if ((target>>4) & 31)==XK_LEA_RIP&&((target>>9) & 31)==trap_reg:
+       ht=_trap_target(t+(target & 15),text_sz,idx_of,op_info,op_imm)
+       if ht < text_sz&&(op_info[(idx_of[ht] as uint) - 1] & X_TRAP_END)!=0: break
     volatile=0xffff&~cs_mask
-    if track { eq_kill(&st,volatile); mem_kill_mask(&st,volatile); mem_invalidate_below(&st,st.sp) }
-    st.eax_ok=false; st.divisors&=cs_mask; st.aliases&=cs_mask
-    st.alias_unknown&=cs_mask; st.range_floor_valid&=cs_mask; st.range_valid&=cs_mask
-    pc=nx; continue
-   if k == XK_JMP:
-    t = ((nx as int) + imm) as uint
-    if _bget(is_nr, t): break
-    if t != f && st.sp == 0 && st.sv == 0 && st.dirty == 0 && st.layout == 0 && !st.did_and && (st.xdirty&0xffc0)==0 && st.rem == 8:
-     if !_bget(is_fn, t):
+    if track {eq_kill(&st,volatile);mem_kill_mask(&st,volatile);mem_invalidate_below(&st,st.sp)}
+    st.eax_ok=false;st.divisors&=cs_mask;st.aliases&=cs_mask
+    st.alias_unknown&=cs_mask;st.range_floor_valid&=cs_mask;st.range_valid&=cs_mask
+    pc=nx;continue
+   if k==XK_JMP:
+    t=((nx as int)+imm) as uint
+    if _bget(is_nr,t): break
+    if t!=f&&_balanced(&st)&&st.rem==8:
+     if !_bget(is_fn,t):
       // Discover new function boundaries only on a definitive pass.
       if retry: return (false,"",0)
-      _bset(is_fn, t); fn_list.push(t)
-      op_info[(idx_of[t] as uint) - 1] |= X_TARGET | X_MULTI
+      _bset(is_fn,t);fn_list.push(t)
+      op_info[(idx_of[t] as uint) - 1]|=X_TARGET|X_MULTI
      break
     if t<=pc: st.backedge=true
-    pc = t; continue
-   if k == XK_JCC:
-    t = ((nx as int) + imm) as uint
-    if !_bget(is_nr, t) {
+    pc=t;continue
+   if k==XK_JCC:
+    t=((nx as int)+imm) as uint
+    if !_bget(is_nr,t) {
      ns=st
      ns.backedge=t<=pc
-     if !track || range_apply(&ns,reg,true) { ns.cmp_kind=0; ns.pc=t; wl.push(ns) }
+     if !track||range_apply(&ns,reg,true) {ns.cmp_kind=0;ns.pc=t;wl.push(ns)}
     }
-    if track && !range_apply(&st,reg,false): break
-    st.cmp_kind=0; pc=nx
+    if track&&!range_apply(&st,reg,false): break
+    st.cmp_kind=0;pc=nx
     continue
-   if k == XK_JMP_IND:
-    if st.did_and || st.sp != 0 || st.sv != 0 || st.dirty != 0 || st.layout != 0 || (reg < 16 && ((st.aliases|st.alias_unknown)&(1<<reg))!=0) || (is_pe && (st.xdirty&0xffc0)!=0): return (false, "unbalanced frame at indirect jmp", text_off + pc)
+   if k==XK_JMP_IND:
+    if !_balanced(&st)||(reg<16&&((st.aliases|st.alias_unknown)&(1<<reg))!=0):
+     return (false,"unbalanced frame at indirect jmp",text_off+pc)
     break
-   if (wm & (1 << 4)) != 0: return (false, "untracked RSP modification", text_off + pc)
+   if (wm & (1 <<4))!=0: return (false,"untracked RSP modification",text_off+pc)
    if track: transfer(&st,meta,k,reg,wm,mb,imm,mem_indexed)
-   alias_ok=false; alias_unknown=false; alias_value=0 as int
-   if ak != 0:
-    if ab == 4 && !st.did_and { alias_ok=true; alias_value=st.sp }
-    elif ab == 5 && st.bp_ok { alias_ok=true; alias_value=st.bp }
-    elif ab < 16 && (st.aliases&(1<<ab))!=0 { alias_ok=true; alias_value=st.alias_off[ab] }
-    elif ab < 16 && (st.alias_unknown&(1<<ab))!=0: alias_unknown=true
-    if ak == 2: alias_value += imm
-   st.aliases&=~wm; st.alias_unknown&=~wm
-   if alias_ok && ad < 16 && ad != 4 { st.aliases |= 1<<ad; st.alias_off[ad]=alias_value }
-   elif alias_unknown && ad < 16 && ad != 4: st.alias_unknown |= 1<<ad
-   if (wm & 1) != 0: st.eax_ok = false
-   if (wm & (1 << 5)) != 0: st.bp_ok = false
-   clob = wm & cs_mask & ~st.sv
-   if clob != 0: st.dirty |= clob
-   if is_pe: st.xdirty |= xmask & 0xffc0
-   pc = nx
-   if pc < text_sz && pc != f && _bget(is_fn, pc) && st.sp == 0 && st.sv == 0 && st.dirty == 0 && st.layout == 0 && !st.did_and && (st.xdirty&0xffc0)==0: break
- (true, "", 0)
+   alias_ok=false;alias_unknown=false;alias_value=0 as int
+   if ak!=0:
+    if ab==4&&!st.did_and {alias_ok=true;alias_value=st.sp}
+    elif ab==5&&st.bp_ok {alias_ok=true;alias_value=st.bp}
+    elif ab < 16&&(st.aliases&(1<<ab))!=0 {alias_ok=true;alias_value=st.alias_off[ab]}
+    elif ab < 16&&(st.alias_unknown&(1<<ab))!=0: alias_unknown=true
+    if ak==2: alias_value+=imm
+   st.aliases&=~wm;st.alias_unknown&=~wm
+   if alias_ok&&ad < 16&&ad!=4 {st.aliases|=1<<ad;st.alias_off[ad]=alias_value}
+   elif alias_unknown&&ad < 16&&ad!=4: st.alias_unknown|=1<<ad
+   if (wm & 1)!=0: st.eax_ok=false
+   if (wm & (1 <<5))!=0: st.bp_ok=false
+   clob=wm & cs_mask & ~st.sv
+   if clob!=0: st.dirty|=clob
+   if is_pe: st.xdirty|=xmask & 0xffc0
+   pc=nx
+   if pc < text_sz&&pc!=f&&_bget(is_fn,pc)&&_balanced(&st): break
+  // Unreachable padding is legal. Report the start of the instruction that ran off the end.
+  if pc>=text_sz:
+   last=text_sz-(op_info[op_info.len-1]&15)
+   return (false,"x86-64 function falls through .text",text_off+last)
+ (true,"",0)
 
 _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
  iat_rva,iat_sz uint,plt verify_elf_dyn.Plt,iat_off uint=0) McVerifyRes uses alloc mem:
- p=data.ptr; muls=vec.new<uint>()
- idx_of = vec.zeros<word>(text_sz)
- bw = (text_sz + 63) / 64
- is_fn = vec.zeros<uint>(bw)
- brs = vec.with_cap<XBr>(256)
- leas = vec.with_cap<uint>(64)
- op_info = vec.with_cap<uint>(text_sz / 4 + 16)
- op_imm = vec.with_cap<i32>(text_sz / 4 + 16)
- op_meta = vec.with_cap<XMeta>(text_sz / 4 + 16)
- off = 0; insns = 0; indirect_calls = 0; syscalls = 0; traps = 0
+ p=data.ptr;muls=vec.new<uint>()
+ idx_of=vec.zeros<word>(text_sz)
+ bw=(text_sz+63)/64
+ is_fn=vec.zeros<uint>(bw)
+ brs=vec.with_cap<XBr>(256)
+ leas=vec.with_cap<uint>(64)
+ op_info=vec.with_cap<uint>(text_sz/4+16)
+ op_imm=vec.with_cap<i32>(text_sz/4+16)
+ op_meta=vec.with_cap<XMeta>(text_sz/4+16)
+ off=0;insns=0;indirect_calls=0;syscalls=0;traps=0
  while off < text_sz:
   d=decode(p,text_off+off,text_off+text_sz,is_pe)
-  if !d.ok || d.len == 0: return _fail("illegal or truncated x86-64 instruction", text_off + off)
+  if !d.ok||d.len==0: return _fail("illegal or truncated x86-64 instruction",text_off+off)
   // A direct call to a validated PLT entry has an indirect callee.
   if d.kind==XK_CALL&&plt.end!=0:
    t=((off+d.len) as int+d.imm) as uint
    if t>=plt.start&&t<plt.end&&(t-plt.start)%8==0: d.kind=XK_CALL_IND
-  insns++; idx_of[off] = insns as word
+  insns++;idx_of[off]=insns as word
   op_info.push(
-   (d.len & 15) | ((d.kind & 31) << 4) | ((d.reg & 31) << 9)
-   | ((d.wmask & 0xffff) << 14) | ((d.xmask & 0xffff) << 30)
-   | ((d.mem_base & 31) << 46) | ((d.mem_width & 31) << 51)
-   | ((d.mem_write as uint) << 56) | ((d.mem_indexed as uint) << 57)
-   | ((d.mem_wide as uint) << 58)
+   (d.len & 15)|((d.kind & 31) <<4)|((d.reg & 31) <<9)
+   |((d.wmask & 0xffff) <<14)|((d.xmask & 0xffff) <<30)
+   |((d.mem_base & 31) <<46)|((d.mem_width & 31) <<51)
+   |((d.mem_write as uint) <<56)|((d.mem_indexed as uint) <<57)
+   |((d.mem_wide as uint) <<58)
   )
-  if d.len==10 && d.imm==(0xcccccccccccccccd as int): op_info[insns-1]|=X_DIVISOR
+  if d.len==10&&d.imm==(0xcccccccccccccccd as int): op_info[insns-1]|=X_DIVISOR
   op_imm.push(d.imm as i32)
   op_meta.push(XMeta{
-   alias=(d.alias_kind | (d.alias_dst << 2) | (d.alias_src << 7)) as u16
+   alias=(d.alias_kind|(d.alias_dst <<2)|(d.alias_src <<7)) as u16
    mem_index=d.mem_index as byte
    mem_scale=d.mem_scale as byte
-   val=(d.val_kind | (d.val_dst << 3) | (d.val_src << 7)) as u16
+   val=(d.val_kind|(d.val_dst <<3)|(d.val_src <<7)) as u16
    val_equal=d.val_equal keep_flags=d.keep_flags
-   cmp=(d.cmp_kind | (d.cmp_left << 3) | (d.cmp_right << 7)) as u16
+   cmp=(d.cmp_kind|(d.cmp_left <<3)|(d.cmp_right <<7)) as u16
    extra=(if d.cmp_kind==7: d.cmp_imm else: d.mem_value) as i32
    mem_value_kind=d.mem_value_kind as byte mem_value_reg=d.mem_value_reg as byte
   })
-  k = d.kind; nx = off + d.len
-  if k == XK_CALL || k == XK_JMP || k == XK_JCC: brs.push(XBr{site=off next=nx imm=d.imm is_call=k == XK_CALL})
-  elif k==XK_MUL && d.reg==11: muls.push(off)
-  elif k == XK_SYSCALL: syscalls++
-  elif k == XK_CALL_RIP:
-   if !is_pe || iat_sz == 0: return _fail("RIP-relative indirect call outside PE IAT", text_off + off)
-   rva = ((text_va + nx) as int + d.imm) as uint
-   if rva < iat_rva || iat_sz < 8 || rva - iat_rva > iat_sz - 8 || ((rva - iat_rva) & 7) != 0: return _fail("PE IAT call target outside IAT directory", text_off + off)
+  k=d.kind;nx=off+d.len
+  if k==XK_CALL||k==XK_JMP||k==XK_JCC: brs.push(XBr{site=off next=nx imm=d.imm is_call=k==XK_CALL})
+  elif k==XK_MUL&&d.reg==11: muls.push(off)
+  elif k==XK_SYSCALL: syscalls++
+  elif k==XK_CALL_RIP:
+   if !is_pe||iat_sz==0: return _fail("RIP-relative indirect call outside PE IAT",text_off+off)
+   rva=((text_va+nx) as int+d.imm) as uint
+   if rva < iat_rva||iat_sz < 8||rva - iat_rva > iat_sz - 8||((rva - iat_rva) & 7)!=0:
+    return _fail("PE IAT call target outside IAT directory",text_off+off)
    if read_u64(p,iat_off+(rva-iat_rva))==0: return _fail("PE call targets import terminator",text_off+off)
    indirect_calls++
-  elif k == XK_CALL_IND || k == XK_JMP_IND: indirect_calls++
-  elif k == XK_UD2: traps++
-  elif k == XK_LEA_RIP:
-   t = (nx as int) + d.imm
-   if t >= 0 && (t as uint) < text_sz: leas.push(t as uint)
-  off = nx
+  elif k==XK_CALL_IND||k==XK_JMP_IND: indirect_calls++
+  elif k==XK_UD2: traps++
+  elif k==XK_LEA_RIP:
+   t=(nx as int)+d.imm
+   if t>=0&&(t as uint) < text_sz: leas.push(t as uint)
+  off=nx
  // Pass 2: validate all direct branch/call targets land on decoded instruction boundaries inside .text.
- if idx_of[entry_off] == 0: return _fail("entry point does not land on instruction boundary", text_off + entry_off)
- fn_list = vec.with_cap<uint>(256)
- _bset(&is_fn, entry_off); fn_list.push(entry_off)
+ if idx_of[entry_off]==0: return _fail("entry point does not land on instruction boundary",text_off+entry_off)
+ fn_list=vec.with_cap<uint>(256)
+ _bset(&is_fn,entry_off);fn_list.push(entry_off)
  for bi..brs.len:
-  br = brs[bi]; t = (br.next as int) + br.imm
-  if t < 0 || (t as uint) >= text_sz: return _fail("direct branch target out of bounds", text_off + br.site)
-  tu = t as uint
-  if idx_of[tu] == 0: return _fail("direct branch target lands mid-instruction", text_off + br.site)
+  br=brs[bi];t=(br.next as int)+br.imm
+  if t < 0||(t as uint)>=text_sz: return _fail("direct branch target out of bounds",text_off+br.site)
+  tu=t as uint
+  if idx_of[tu]==0: return _fail("direct branch target lands mid-instruction",text_off+br.site)
   ix=(idx_of[tu] as uint)-1
   if (op_info[ix]&X_TARGET)!=0: op_info[ix]|=X_MULTI
   op_info[ix]|=X_TARGET
-  if br.is_call && !_bget(&is_fn, tu) { _bset(&is_fn, tu); fn_list.push(tu) }
+  if br.is_call&&!_bget(&is_fn,tu) {_bset(&is_fn,tu);fn_list.push(tu)}
  for li..leas.len:
-  tu = leas[li]
-  if idx_of[tu] != 0 && !_bget(&is_fn, tu) { _bset(&is_fn, tu); fn_list.push(tu) }
- // Pass 3: discover __chkstk / noreturn thunks (including trap handlers jumped from `lea [rip]; jmp`) and verify frames.
- is_nr = vec.zeros<uint>(bw); is_chk = vec.zeros<uint>(bw)
- vgen = vec.zeros<word>(insns); nq = vec.with_cap<uint>(32)
- ng = 1
+  tu=leas[li]
+  if idx_of[tu]!=0&&!_bget(&is_fn,tu) {_bset(&is_fn,tu);fn_list.push(tu)}
+ // Discover stack probes and terminal handlers, then verify each reachable frame.
+ is_nr=vec.zeros<uint>(bw);is_chk=vec.zeros<uint>(bw)
+ vgen=vec.zeros<word>(insns);nq=vec.with_cap<uint>(32)
+ ng=1
  for bi..brs.len:
-  br = brs[bi]; ix = (idx_of[br.site] as uint) - 1
-  if !br.is_call && ix > 0 && (((op_info[ix] as uint) >> 4) & 31) == XK_JMP && (((op_info[ix - 1] as uint) >> 4) & 31) == XK_LEA_RIP:
-   ht = ((br.next as int) + br.imm) as uint
-   if !_bget(&is_nr, ht) && is_noreturn_fn(ht, text_sz, &idx_of, &op_info, &op_imm, &is_fn, &vgen, ng as word, &nq):
-    _bset(&is_nr, ht)
-    if !_bget(&is_fn, ht) { _bset(&is_fn, ht); fn_list.push(ht) }
-    if is_noreturn_fn(ht, text_sz, &idx_of, &op_info, &op_imm, &is_fn, &vgen, (ng + 1) as word, &nq, true):
-     op_info[(idx_of[ht] as uint) - 1] |= X_TRAP_END
-   ng += 2
+  br=brs[bi];ix=(idx_of[br.site] as uint) - 1
+  if !br.is_call&&ix > 0&&(((op_info[ix] as uint)>>4) & 31)==XK_JMP&&(((op_info[ix - 1] as uint)>>4) & 31)==XK_LEA_RIP:
+   ht=((br.next as int)+br.imm) as uint
+   if !_bget(&is_nr,ht)&&is_noreturn_fn(ht,text_sz,&idx_of,&op_info,&op_imm,&is_fn,&vgen,ng as word,&nq):
+    _bset(&is_nr,ht)
+    if !_bget(&is_fn,ht) {_bset(&is_fn,ht);fn_list.push(ht)}
+    if is_noreturn_fn(ht,text_sz,&idx_of,&op_info,&op_imm,&is_fn,&vgen,(ng+1) as word,&nq,true):
+     op_info[(idx_of[ht] as uint) - 1]|=X_TRAP_END
+   ng+=2
  for fi..fn_list.len:
-  f = fn_list[fi]
-  if is_pe && is_chkstk_fn(p, text_off, f, text_sz): _bset(&is_chk, f)
-  elif !_bget(&is_nr, f) && is_noreturn_fn(f, text_sz, &idx_of, &op_info, &op_imm, &is_fn, &vgen, (ng + fi) as word, &nq): _bset(&is_nr, f)
+  f=fn_list[fi]
+  if is_pe&&is_chkstk_fn(p,text_off,f,text_sz): _bset(&is_chk,f)
+  elif !_bget(&is_nr,f)&&is_noreturn_fn(f,text_sz,&idx_of,&op_info,&op_imm,&is_fn,&vgen,(ng+fi) as word,&nq):
+   _bset(&is_nr,f)
  for fi..fn_list.len:
   ix=(idx_of[fn_list[fi]] as uint)-1
   op_info[ix]|=X_TARGET|X_MULTI
  text=data[text_off..text_off+text_sz]
  for pc in muls: mark_remainder(text,pc,(idx_of[pc] as uint)-1,&op_info,&op_imm,&op_meta)
  mark_decimal_loops(&brs,&idx_of,&op_info,&op_imm,&op_meta)
- join_idx=vec.zeros<word>(insns); joins=vec.with_cap<XJoin>(64)
- saves=vec.with_cap<XSave>(16); wl=vec.with_cap<XSt>(64)
+ join_idx=vec.zeros<word>(insns);joins=vec.with_cap<XJoin>(64)
+ saves=vec.with_cap<XSave>(16);wl=vec.with_cap<XSt>(64)
  cs_mask=if is_pe: 0xf0e8 else: 0xf028
- fi = 0
+ fi=0
  while fi < fn_list.len:
-  f = fn_list[fi]; fi++
-  if _bget(&is_chk, f): continue
+  f=fn_list[fi];fi++
+  if _bget(&is_chk,f): continue
   // First check the frame along both sides of every branch. Indexing a
   // non-stack buffer needs no scalar facts. If that pass cannot prove the
   // frame, restart at entry with ranges for all registers and spills.
   retry=needs_ranges(f,&idx_of,&op_info,&is_fn)
   for pass..2:
-   ok, msg, eoff = _check_fn(
-    text_off, text_sz, f, entry_off, is_pe, pass!=0, retry, cs_mask, &idx_of, &op_info, &op_imm, &op_meta,
-    &is_fn, &fn_list, &is_nr, &is_chk, &join_idx, &joins, &wl, &saves
+   ok,msg,eoff=_check_fn(
+    text_off,text_sz,f,entry_off,is_pe,pass!=0,retry,cs_mask,&idx_of,&op_info,&op_imm,&op_meta,
+    &is_fn,&fn_list,&is_nr,&is_chk,&join_idx,&joins,&wl,&saves
    )
    if ok: break
-   if !retry: return _fail(msg, eoff)
+   if !retry: return _fail(msg,eoff)
    retry=false
- McVerifyRes{ok=true fns=fn_list.len insns=insns branches=brs.len indirect_calls=indirect_calls syscalls=syscalls traps=traps}
+ McVerifyRes{ok=true fns=fn_list.len insns=insns branches=brs.len
+  indirect_calls=indirect_calls syscalls=syscalls traps=traps}
 
 /// Independently verifies an ELF64 x86-64 (`x86_64-linux`) binary from raw artifact bytes.
 verify_elf64(data str) McVerifyRes uses alloc mem:
- if data.len < 64: return _fail("ELF64 image truncated", 0)
- p = data.ptr
+ if data.len < 64: return _fail("ELF64 image truncated",0)
+ p=data.ptr
  trust:
-  if p[0] != 0x7f || p[1] != 'E' || p[2] != 'L' || p[3] != 'F': return _fail("invalid ELF magic", 0)
-  if p[4] != 2 || p[5] != 1: return _fail("ELF is not 64-bit little-endian", 4)
- if read_u16(p, 18) != 62: return _fail("ELF e_machine is not EM_X86_64", 18)
- e_entry = read_u64(p, 24); shoff = read_u64(p, 40)
- shent = read_u16(p, 58); shnum = read_u16(p, 60); shstr = read_u16(p, 62)
- if shent < 64 || shnum == 0 || shstr >= shnum || shoff > data.len || shnum * shent > data.len - shoff: return _fail("invalid ELF64 section header table", shoff)
- st_hdr = shoff + shstr * shent; st_off = read_u64(p, st_hdr + 24); st_sz = read_u64(p, st_hdr + 32)
- if st_off > data.len || st_sz > data.len - st_off: return _fail("ELF64 .shstrtab out of bounds", st_off)
- text_off = 0; text_sz = 0; text_va = 0; has_text = false
+  if p[0]!=0x7f||p[1]!='E'||p[2]!='L'||p[3]!='F': return _fail("invalid ELF magic",0)
+  if p[4]!=2||p[5]!=1: return _fail("ELF is not 64-bit little-endian",4)
+ if read_u16(p,18)!=62: return _fail("ELF e_machine is not EM_X86_64",18)
+ e_entry=read_u64(p,24);shoff=read_u64(p,40)
+ shent=read_u16(p,58);shnum=read_u16(p,60);shstr=read_u16(p,62)
+ if shent < 64||shnum==0||shstr>=shnum||shoff > data.len||shnum * shent > data.len - shoff:
+  return _fail("invalid ELF64 section header table",shoff)
+ st_hdr=shoff+shstr * shent;st_off=read_u64(p,st_hdr+24);st_sz=read_u64(p,st_hdr+32)
+ if st_off > data.len||st_sz > data.len - st_off: return _fail("ELF64 .shstrtab out of bounds",st_off)
+ text_off=0;text_sz=0;text_va=0;has_text=false
  for si..shnum:
-  sh = shoff + si * shent; nm = read_u32(p, sh)
-  if nm < st_sz && _eq_cstr(p, st_off + nm, st_sz - nm, ".text"):
-   if (read_u64(p, sh + 8) & 6) != 6: return _fail("ELF64 .text missing ALLOC|EXEC flags", sh)
-   text_va = read_u64(p, sh + 16); text_off = read_u64(p, sh + 24); text_sz = read_u64(p, sh + 32); has_text = true; break
- if !has_text || text_sz == 0: return _fail("invalid or missing ELF64 .text section", text_off)
- if text_sz > 0xffffffff: return _fail("ELF64 .text exceeds 32-bit instruction-index capacity", text_off)
- if text_off > data.len || text_sz > data.len - text_off: return _fail("invalid or missing ELF64 .text section", text_off)
- if e_entry < text_va || e_entry - text_va >= text_sz: return _fail("ELF64 entry point outside .text", 24)
+  sh=shoff+si * shent;nm=read_u32(p,sh)
+  if nm < st_sz&&_eq_cstr(p,st_off+nm,st_sz - nm,".text"):
+   if (read_u64(p,sh+8) & 6)!=6: return _fail("ELF64 .text missing ALLOC|EXEC flags",sh)
+   text_va=read_u64(p,sh+16);text_off=read_u64(p,sh+24);text_sz=read_u64(p,sh+32);has_text=true;break
+ if !has_text||text_sz==0: return _fail("invalid or missing ELF64 .text section",text_off)
+ if text_sz > 0xffffffff: return _fail("ELF64 .text exceeds 32-bit instruction-index capacity",text_off)
+ if text_off > data.len||text_sz > data.len - text_off: return _fail("invalid or missing ELF64 .text section",text_off)
+ if e_entry < text_va||e_entry - text_va>=text_sz: return _fail("ELF64 entry point outside .text",24)
  plt=verify_elf_dyn.check(data,62,text_off,text_sz,text_va)
  if plt.err.len!=0: return _fail(plt.err,plt.off)
  _verify_x64_text(data,text_off,text_sz,text_va,e_entry-text_va,false,0,0,plt)
 
 /// Independently verifies a PE32+ x86-64 (`x86_64-windows`) binary from raw artifact bytes.
 verify_pe(data str) McVerifyRes uses alloc mem:
- if data.len < 0x40: return _fail("PE32+ image truncated", 0)
- p = data.ptr
- trust { if p[0] != 'M' || p[1] != 'Z': return _fail("invalid PE DOS magic", 0) }
- pe_off = read_u32(p, 0x3c)
- if pe_off + 24 > data.len: return _fail("PE header offset out of bounds", 0x3c)
- trust { if p[pe_off] != 'P' || p[pe_off + 1] != 'E' || p[pe_off + 2] != 0 || p[pe_off + 3] != 0: return _fail("invalid PE signature", pe_off) }
- coff = pe_off + 4
- if read_u16(p, coff) != 0x8664: return _fail("PE machine is not AMD64", coff)
- nsect = read_u16(p, coff + 2); opt_sz = read_u16(p, coff + 16); opt = coff + 20
- if opt_sz < 240 || opt + opt_sz + nsect * 40 > data.len: return _fail("PE optional/section headers out of bounds", opt)
- if read_u16(p, opt) != 0x020b: return _fail("PE optional magic is not PE32+", opt)
- entry_rva = read_u32(p, opt + 16); ndirs = read_u32(p, opt + 108)
- iat_rva = if ndirs > 12: read_u32(p, opt + 208) else: 0
- iat_sz = if ndirs > 12: read_u32(p, opt + 212) else: 0
+ if data.len < 0x40: return _fail("PE32+ image truncated",0)
+ p=data.ptr
+ trust {if p[0]!='M'||p[1]!='Z': return _fail("invalid PE DOS magic",0)}
+ pe_off=read_u32(p,0x3c)
+ if pe_off+24 > data.len: return _fail("PE header offset out of bounds",0x3c)
+ trust:
+  if p[pe_off]!='P'||p[pe_off+1]!='E'||p[pe_off+2]!=0||p[pe_off+3]!=0: return _fail("invalid PE signature",pe_off)
+ coff=pe_off+4
+ if read_u16(p,coff)!=0x8664: return _fail("PE machine is not AMD64",coff)
+ nsect=read_u16(p,coff+2);opt_sz=read_u16(p,coff+16);opt=coff+20
+ if opt_sz < 240||opt+opt_sz+nsect * 40 > data.len: return _fail("PE optional/section headers out of bounds",opt)
+ if read_u16(p,opt)!=0x020b: return _fail("PE optional magic is not PE32+",opt)
+ entry_rva=read_u32(p,opt+16);ndirs=read_u32(p,opt+108)
+ iat_rva=if ndirs > 12: read_u32(p,opt+208) else: 0
+ iat_sz=if ndirs > 12: read_u32(p,opt+212) else: 0
  iat_off=0
  iv=verify_pe_iat.check(data,opt,opt_sz,nsect,iat_rva,iat_sz,&iat_off)
  if !iv.ok: return iv
- text_off = 0; text_sz = 0; text_rva = 0; has_text = false
+ text_off=0;text_sz=0;text_rva=0;has_text=false
  for si..nsect:
-  sh = opt + opt_sz + si * 40
-  if _eq_cstr(p, sh, 8, ".text"):
-   vsz = read_u32(p, sh + 8); rva = read_u32(p, sh + 12); rsz = read_u32(p, sh + 16); roff = read_u32(p, sh + 20)
-   text_sz = if vsz < rsz: vsz else: rsz; text_rva = rva; text_off = roff; has_text = true; break
- if !has_text || text_sz == 0 || text_off > data.len || text_sz > data.len - text_off: return _fail("invalid or missing PE32+ .text section", text_off)
- if entry_rva < text_rva || entry_rva - text_rva >= text_sz: return _fail("PE32+ entry point outside .text", opt + 16)
+  sh=opt+opt_sz+si * 40
+  if _eq_cstr(p,sh,8,".text"):
+   vsz=read_u32(p,sh+8);rva=read_u32(p,sh+12);rsz=read_u32(p,sh+16);roff=read_u32(p,sh+20)
+   text_sz=if vsz < rsz: vsz else: rsz;text_rva=rva;text_off=roff;has_text=true;break
+ if !has_text||text_sz==0||text_off > data.len||text_sz > data.len - text_off:
+  return _fail("invalid or missing PE32+ .text section",text_off)
+ if entry_rva < text_rva||entry_rva - text_rva>=text_sz: return _fail("PE32+ entry point outside .text",opt+16)
  _verify_x64_text(data,text_off,text_sz,text_rva,entry_rva-text_rva,true,iat_rva,iat_sz,verify_elf_dyn.Plt{},iat_off)
