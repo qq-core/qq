@@ -162,16 +162,28 @@ b=cramjam.File(sys.argv[2],write=True,truncate=True)
 cramjam.gzip.{method}
 """
     module = "import zlib" if codec == "zlib" else "from zlib_ng import zlib_ng as zlib"
-    create = "decompressobj(31)" if decode else f"compressobj({level},zlib.DEFLATED,31)"
-    action = "decompress" if decode else "compress"
+    if decode:
+        create = "decompressobj(31)"
+        body = """\
+ while q:=a.read(65535):
+  while q:
+   if c.eof: c=zlib.decompressobj(31)
+   b.write(c.decompress(q))
+   q=c.unused_data
+ if not c.eof: raise EOFError("incomplete gzip data")
+"""
+    else:
+        create = f"compressobj({level},zlib.DEFLATED,31)"
+        body = """\
+ while q:=a.read(65535):
+  b.write(c.compress(q))
+ b.write(c.flush())
+"""
     return f"""import sys
 {module}
 c=zlib.{create}
 with open(sys.argv[1],'rb') as a,open(sys.argv[2],'wb') as b:
- while q:=a.read(65535):
-  b.write(c.{action}(q))
- b.write(c.flush())
-"""
+{body}"""
 
 
 def python_jobs(args, source, temp, jobs, modules, child_env):
@@ -354,7 +366,7 @@ def main() -> int:
                 with source.open("wb") as f:
                     subprocess.run(gnu, cwd=temp, stdout=f, env=child_env, check=True)
             source_size = source.stat().st_size
-            source_sha = verify(source, expected_sha, expected_size, concatenated=native is not None)
+            source_sha = verify(source, expected_sha, expected_size, concatenated=True)
             print(f"reference_gzip_bytes={source_size} reference_gzip_sha256={source_sha}")
             qq_cmd = [binary, "-d", source, temp / "qq.out", str(expected_size)]
             gnu = [gzip, "-dc", "--", source]

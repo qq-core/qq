@@ -9,6 +9,8 @@ from itertools import permutations
 import json
 import os
 from pathlib import Path
+from struct import pack
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,7 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.gzip.measurements import compare, summarize, write_report
-from apps.gzip.run import measurement_storage
+from apps.gzip.run import measurement_storage, python_codec
 
 
 class Measurements(unittest.TestCase):
@@ -86,6 +88,26 @@ class Measurements(unittest.TestCase):
             with patch("apps.gzip.measurements.run_job", return_value=(len(archive), None, 1024)):
                 with self.assertRaisesRegex(RuntimeError, "trailing gzip data"):
                     compare({"qq": (["qq"], path, False)}, 1, {}, sha256(plain).hexdigest(), len(plain), False)
+
+    def test_python_decoder_checks_all_members_across_reads(self):
+        first = gzip.compress(b"first", mtime=0)
+        # End the first member one byte before the decoder's read boundary.
+        extra = bytes(65_534 - len(first) - 6)
+        field = pack("<2sH", b"QQ", len(extra)) + extra
+        first = first[:3] + b"\x04" + first[4:10] + pack("<H", len(field)) + field + first[10:]
+        empty = gzip.compress(b"", mtime=0)
+        members = first + empty + gzip.compress(b"second", mtime=0) + empty
+        with TemporaryDirectory() as folder:
+            archive, output = (Path(folder) / name for name in ("members.gz", "output"))
+            command = [sys.executable, "-B", "-c", python_codec("zlib", 6, True), archive, output]
+            archive.write_bytes(members)
+            done = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(output.read_bytes(), b"firstsecond")
+            archive.write_bytes(members[:-1])
+            done = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(b"incomplete gzip data", done.stderr)
 
     def test_report_publication_preserves_existing_report_and_cleans_sibling(self):
         with TemporaryDirectory() as folder:
