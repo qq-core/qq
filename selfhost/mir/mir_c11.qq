@@ -1,7 +1,7 @@
 /// C11 function bodies use the same checked scalar plan as standalone modules.
 import ast;import mir_flow;import mir_ir.*;import mir_alloc.*;import std/str
 import tys;import mir_entry;import mir_diagnostics;import cgen_release_traps;import cgen;import std/vec
-import bk_util;import mir_combine;import mir_coalesce
+import bk_util;import mir_combine
 
 struct Binding: index uint,field str,indirect bool
 Binding.source(out *str.Buf) uses alloc:
@@ -295,14 +295,6 @@ Pack.terminal(g *Emit,m const *Mir,p const *Plan,b Block) bool uses alloc:
  else {g.load32=true;g.swap32|=read.big}
  true
 
-_emit_body(g *Emit,m const *Mir,p *Plan) bool uses alloc:
- for b in m.blocks:
-  if read=mir_combine.read(m,b):
-   if read.width in 4,8:
-    if p.moves.len!=0&&!mir_coalesce.coalesce(m,p): return false
-    return mir_flow.emit_selected(g,m,p,Pack{})
- mir_flow.emit_entry(g,m,p)
-
 // Append inside the caller's signature. Only surviving checks require
 // runtime support. Keep both the output and its flags intact on decline.
 _typed(g *cgen.CGen,fid,regs uint,selecting bool) bool uses alloc:
@@ -312,7 +304,7 @@ _typed(g *cgen.CGen,fid,regs uint,selecting bool) bool uses alloc:
   or_roots=if selecting: &roots else: none) else return false
  if selecting&&(_dynamic_views(&m)||_checked_pack(g,&m,roots[..])): return false
  use e=Emit{out=str.buf_new() direct=true base=if g.traps.on: g.traps.sites.len else: ABSENT}
- if !e.bind(g.sm,fid,&m,args[..])||!_emit_body(&e,&m,&p): return false
+ if !e.bind(g.sm,fid,&m,args[..])||!mir_flow.emit_bound(&e,&m,&p,Pack{},mir_flow.Scalar{}): return false
  for inst in e.sites:
   file,line=mir_diagnostics.trap_location(g.sm,&m,inst) else {g.traps.sites.truncate(e.base);return false}
   status=if m.code[inst].op==INDEX: BOUNDS else: DIV_ZERO
