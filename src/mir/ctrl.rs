@@ -104,9 +104,7 @@ impl Lowerer<'_> {
             self.switch_to(arm_bb);
             let cd = self.cleanups.len();
             self.bind_tagged_fields(scrut, &arm.pat, key, 0);
-            if let Scrut::Tagged { addr, .. } = scrut {
-                self.close_ignored(crate::check::implicit::Binding::Scrutinee(key), addr, 0, st);
-            }
+            self.close_match_scrutinee(key, sval, st);
             self.activate_payload(key, &arm.pat);
             self.lower_tail(&arm.body, dest);
             self.finish_scope(cd);

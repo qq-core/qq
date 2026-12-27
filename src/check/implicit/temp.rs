@@ -2,6 +2,14 @@
 use super::*;
 
 impl Checker<'_> {
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn drop_match_scrutinee(&mut self, arena: &Arena, sc: &mut SCtx, st: &mut State, sum: &SafetySummaries, arm: Arm, span: Span, own: &OwnerPair) {
+        if self.binding_dest(arena, arm.0, true, sum) != Dest::Move { return; }
+        let ty = self.expr_ty[arm.0.0 as usize];
+        if self.closes_borrow(sum, ty) { self.check_live_borrow(sc, st, arm.0, span, own.0.iter().copied()); }
+        self.drop_ignored(arena, sc, st, sum, Binding::Scrutinee(arm), ty, span);
+    }
+
     // Until dispatch, a later operand can return through the receiver's
     // cleanup. Its close may invalidate a global read by an outer defer.
     pub(in crate::check) fn pending_receiver(&self, sc: &mut SCtx, owner: ExprId, sum: &SafetySummaries) -> Option<(ExprId, usize)> {

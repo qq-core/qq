@@ -109,6 +109,35 @@ main() uses io mem panic:
 """
 
 
+TEMPORARY_SCRUTINEE = """mut trace=0
+struct Leaf: n uint
+enum Mark: A,B
+Leaf.close() uses state: trace=trace*10+n
+Mark.close() uses state:
+ match *self:
+  Mark.A: trace=trace*10+8
+  Mark.B: trace=trace*10+9
+make(n uint) Leaf: Leaf{n}
+mark(left bool) Mark: if left: Mark.A else: Mark.B
+observe(left bool) uint uses state:
+ defer: trace=trace*10+4
+ return match (if left: make(3) else: make(5)):
+  _: trace
+main() uses state io:
+ left=arg(1)=="left"
+ print_u(observe(left))
+ print_u(trace)
+ named=make(7)
+ match named:
+  _: print_u(trace)
+ print_u(named.n)
+ match mark(left):
+  Mark.B: print_u(trace+1000)
+  _: print_u(trace)
+ print_u(trace)
+"""
+
+
 def run(command, args, root, env):
     return subprocess.run([*command, *args], cwd=root, env=env, capture_output=True,
                           text=True, timeout=30)
@@ -116,11 +145,13 @@ def run(command, args, root, env):
 
 def expect(command, args, root, env, code, output, trap=False):
     result = run(command, args, root, env)
-    assert (result.returncode, result.stdout) == (code, output), result
+    if (result.returncode, result.stdout) != (code, output):
+        raise AssertionError(result)
     if trap:
-        assert "0x04" in result.stderr and "cleanup" not in result.stderr, result
-    else:
-        assert result.stderr == "", result
+        if "0x04" not in result.stderr or "cleanup" in result.stderr:
+            raise AssertionError(result)
+    elif result.stderr:
+        raise AssertionError(result)
 
 
 def program(compiler, target, cc, root, env, name, source):
@@ -152,6 +183,11 @@ def suite(compiler, target, cc, root, env):
     raw = program(compiler, target, cc, root, env, "raw-enum", RAW_ENUM)
     expect(raw, [], root, env, 0, "47\n")
     print("PASS raw enum match fallback", target)
+
+    scrutinee = program(compiler, target, cc, root, env, "temporary-scrutinee", TEMPORARY_SCRUTINEE)
+    expect(scrutinee, ["left"], root, env, 0, "3\n34\n34\n7\n348\n348\n")
+    expect(scrutinee, ["right"], root, env, 0, "5\n54\n54\n7\n1549\n549\n")
+    print("PASS temporary scrutinee cleanup", target)
 
     if target != "interp":
         return

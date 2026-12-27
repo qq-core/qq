@@ -218,6 +218,18 @@ impl Lowerer<'_> {
 }
 
 impl Lowerer<'_> {
+    pub(super) fn close_match_scrutinee(&mut self, key: crate::check::implicit::Arm, val: Val, ty: TyId) {
+        let plans = &self.c.drops.implicit;
+        if let Some(&idx) = plans.by_site.get(&Binding::Scrutinee(key)) && let Some(method) = plans.owners[idx].method {
+            let loc = match val {
+                Val::Scalar(reg) => VarLoc::Reg(reg, ty),
+                Val::Addr(addr) => VarLoc::AddrRef(addr, ty),
+                Val::Void => return,
+            };
+            self.run_drop(loc, false, method, None, false);
+        }
+    }
+
     pub(super) fn close_ignored(&mut self, site: Binding, addr: Local, offset: u64, ty: crate::types::TyId) {
         let plans = &self.c.drops.implicit;
         if let Some(&idx) = plans.by_site.get(&site) && let Some(method) = plans.owners[idx].method {

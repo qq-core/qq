@@ -250,7 +250,8 @@ impl Checker<'_> {
             let en = &self.types.enums[eid.0 as usize];
             if en.non_exhaustive && en.module != ctx.module {
                 if !arms.iter().any(|a| super::safety_util::covers(&a.pat, None)) {
-                    self.diags.error("E116", arena.get_expr(scrut).1, format!("match on '@non_exhaustive' enum '{}' requires '_' outside its defining module", self.types.display(st)));
+                    let msg = format!("match on '@non_exhaustive' enum '{}' requires '_' outside its defining module", self.types.display(st));
+                    self.diags.error("E116", arena.get_expr(scrut).1, msg);
                 }
                 return res;
             }
@@ -372,7 +373,9 @@ impl Checker<'_> {
                     }
                 }
             }
-            Pattern::Range { .. } => if ctx.report && scrut_ty != self.types.error && !self.types.is_int(scrut_ty) { self.diags.error("E116", span, "range pattern requires integer or byte scrutinee"); },
+            Pattern::Range { .. } => if ctx.report && scrut_ty != self.types.error && !self.types.is_int(scrut_ty) {
+                self.diags.error("E116", span, "range pattern requires integer or byte scrutinee");
+            },
             Pattern::Bool(_) => {
                 if ctx.report && scrut_ty != self.types.error && scrut_ty != self.types.bool_ {
                     self.diags.error("E116", span, "boolean pattern requires bool scrutinee");
@@ -404,7 +407,9 @@ impl Checker<'_> {
                             sc: &mut SCtx, st: &mut State, esc: bool, pa: bool, own: &OwnerPair, root: Option<VarId>) {
         use super::implicit::Binding;
         if sty == NO_TY { return; }
-        let Some((eid, borrowed)) = self.types.enum_id_of(sty) else { return };
+        let Some((eid, borrowed)) = self.types.enum_id_of(sty) else {
+            return self.drop_match_scrutinee(arena, sc, st, sum, arm, a.span, own);
+        };
         let alts = match &a.pat { Pattern::Or(ps) => ps.as_slice(), p => std::slice::from_ref(p) };
         let Some(first) = alts.first() else { return };
         let readonly = borrowed && self.is_const_rooted(arena, arm.0, sum, sc);
@@ -440,13 +445,7 @@ impl Checker<'_> {
             self.note_const_view(bv, ty, st);
         });
         if bad_interior { self.emit_e123(sc, arm.0, a.span, "cannot borrow interior-mutable payload by value through pointer".into()); }
-        if !takes {
-            if self.binding_dest(arena, arm.0, true, sum) == Dest::Move {
-                if self.closes_borrow(sum, sty) { self.check_live_borrow(sc, st, arm.0, a.span, own.0.iter().copied()); }
-                self.drop_ignored(arena, sc, st, sum, Binding::Scrutinee(arm), sty, a.span);
-            }
-            return;
-        }
+        if !takes { return self.drop_match_scrutinee(arena, sc, st, sum, arm, a.span, own); }
         let en = &self.types.enums[eid.0 as usize];
         let mut skipped = Vec::new();
         ignored(&a.pat, en, |j, i, t| {
