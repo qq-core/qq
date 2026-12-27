@@ -8,7 +8,7 @@ pkg unresolved_ident(fc *chk.FnCtx,id uint,ex Expr,ein uint,as_cal bool) uint us
   if !as_cal && ein != NO && fc.sm.tys[ein].kind == K_ENUM && fc.sm.var_idx(fc.sm.tys[ein].a, ex.s) != NO:
    en = fc.sm.enums[fc.sm.tys[ein].a].name
    msg = f"enum variant '{ex.s}' requires a leading '.' or type prefix: write '.{ex.s}' or '{en}.{ex.s}'"
-   err_code(fc.sm.ctx, "E108", ex.file, ex.line, ex.col, fc.sm.ctx.sp.take(&msg))
+   text=fc.sm.ctx.sp.take(&msg);err_code(fc.sm.ctx,"E108",ex.file,ex.line,ex.col,text)
    return T_ERR
   name(fc,ex,NO,as_cal)
  elif fc.note_fn_pointer_misses: fc.fn_pointer_misses.push(id)
@@ -36,7 +36,7 @@ literal_error(sm *Sema,id uint,ex Expr,st uint,check_block,stmt bool) uses alloc
   msg=if ex.c==0 && (sm.is_int(inner)||sm.is_float(inner)):
    f"declare a zeroed local as 'buf {array}' or list the array elements in '[...]'"
   else: f"expected '{array}' (use '[...]' for array elements)"
-  err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,sm.ctx.sp.take(&msg))
+  text=sm.ctx.sp.take(&msg);err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,text)
   return
  err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"struct literal requires a struct type")
 
@@ -301,7 +301,7 @@ name(fc *chk.FnCtx,ex Expr,mi uint,call bool) uses io mem alloc:
   if nested || fc.catch_tag==ex.s:
    msg=if nested: f"undefined identifier '{ex.s}' (use '!{ex.s}: {{ ... }}' for a nested handler)"
    else: f"undefined identifier '{ex.s}' (catch arm '!{ex.s}:' filters error tag '{ex.s}', use '!_ as {ex.s}:' to bind the error tag name as 'str')"
-   err_code(fc.sm.ctx,"E108",ex.file,ex.line,ex.col,fc.sm.ctx.sp.take(&msg))
+   text=fc.sm.ctx.sp.take(&msg);err_code(fc.sm.ctx,"E108",ex.file,ex.line,ex.col,text)
    return
  ctx=fc.sm.ctx
  end=if mi!=NO && _needs_guide(c): std_suffix(ctx,std_name(ctx,mi)) else: "'"
@@ -310,13 +310,13 @@ name(fc *chk.FnCtx,ex Expr,mi uint,call bool) uses io mem alloc:
 typed(sm *Sema, code str, fi, ln, col uint, prefix str, ty uint, suffix str="") uses alloc mem io:
  if sm.ctx.silent { err_code(sm.ctx, code, fi, ln, col, ""); return }
  msg = f"{prefix} '{sm.fmt_ty(ty)}'{suffix}"
- err_code(sm.ctx, code, fi, ln, col, sm.ctx.sp.take(&msg))
+ text=sm.ctx.sp.take(&msg);err_code(sm.ctx,code,fi,ln,col,text)
 
 literal_field(fc *chk.FnCtx, ty uint, ex const *Expr, index uint) uses alloc mem io:
- sm = fc.sm; ctx = sm.ctx; name = sm.fmt_ty(ty); f = ctx.lfields[ex.b + index]
+ name=fc.sm.fmt_ty(ty);sm=fc.sm;ctx=sm.ctx;f=ctx.lfields[ex.b+index]
  if !f.has_name:
   msg = f"too many fields in literal for struct '{name}'"
-  err_code(ctx, "E115", ex.file, f.line, f.col, ctx.sp.take(&msg))
+  text=ctx.sp.take(&msg);err_code(ctx,"E115",ex.file,f.line,f.col,text)
   return
  c = Choice{want=f.name}; val = &ctx.exprs[f.val]
  // Editing shorthand would also rename its value.
@@ -341,7 +341,7 @@ const_mismatch(sm *Sema, name str, cv consts.CVal, cty, fi, ln, col uint, bad_ra
   if cv.ovf: sb.push("overflow") else { if cv.is_neg: sb.push_byte('-'); sb.push_u64(cv.mag) }
   sb.push(f" out of range for '{expected}'")
  else: sb.push(f" type mismatch: expected '{expected}', got '{sm.fmt_ty(cv.ty)}'")
- err_code(sm.ctx, "E116", fi, ln, col, sm.ctx.sp.take(&sb))
+ text=sm.ctx.sp.take(&sb);err_code(sm.ctx,"E116",fi,ln,col,text)
  false
 
 member(fc *chk.FnCtx,ex Expr,bt uint,call bool) uses io mem alloc:
@@ -455,8 +455,8 @@ pkg mutable_arg_error(sm *Sema,id,fid,index,fr,callee uint) bool uses alloc mem 
  label=if f.is_mono: _call_arg_name(sm,callee) else: ""
  if label.len==0: label=safety_util.fn_disp(sm,sm.fns[fid])
  msg=f"parameter '{p.name}' of '{label}' expects '{owned.diagnostic_type(sm,p.ty)}', got '{owned.diagnostic_type(sm,fr)}' ({hint})"
- ex=&sm.ctx.exprs[id]
- err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,sm.ctx.sp.take(&msg))
+ ex=&sm.ctx.exprs[id];fi=ex.file;ln=ex.line;col=ex.col
+ text=sm.ctx.sp.take(&msg);err_code(sm.ctx,"E116",fi,ln,col,text)
  true
 
 pkg type_mismatch(sm *Sema,id,fr,to uint,name str="",index uint=0,callee uint=NO) Buf uses alloc mem io:
