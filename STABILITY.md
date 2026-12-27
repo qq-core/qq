@@ -60,6 +60,7 @@ Each public module in `std/` has an API stability tier. These tiers describe API
 | `Evolving` | `alloc` | [Arena alignment, exhaustion and fixed-capacity vector tests](tests/qq/bounded_alloc.qq) |
 | `Evolving` | `metal`, `window_macos` | Native resource lifetimes, window teardown and buffer growth limits |
 | `Evolving` | `html_cursor` | [Cursor tests](tests/qq/html_cursor.qq) cover resuming inside `title` and `textarea` |
+| `Evolving` | `zstd` | [Frame, dictionary and decoded-byte limit checks](tests/qq/zstd.qq) |
 
 [`std/context`](std/context.qq) shares cancellation state across `Context.clone()` and worker threads. `with_cancel` adds a cancellation scope. A child observes cancellation of its parent. Cancelling the child leaves its parent and siblings alone. `wait_cancelled()` only waits for cancellation. Use `done()` or `err()` to include deadline expiry.
 
