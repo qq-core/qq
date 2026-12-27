@@ -60,7 +60,7 @@ read(b bool) uint uses alloc:
     yield "old_view", stale.replace(" table[0]\n", " before[0]\n"), (("E130", 14, 2),)
     exits = GROW.replace("reset(old *vec.Vec<uint>)", "reset(old *vec.Vec<uint>,stop uint)")
     exits = exits.replace("  j=i", "  if i==stop: return\n  j=i").replace("reset(&table)", "reset(&table,1)")
-    yield "loop_exit", exits, (("E123", 14, 2),)
+    yield "loop_exit", exits, (("E123", 13, 2), ("E123", 14, 2))
     yield "fallible_value", """import std/vec
 make(flag bool) vec.Vec<uint>!bad uses alloc:
  if flag: fail bad
@@ -72,7 +72,7 @@ read(flag bool) uint uses alloc:
  table=vec.zeros<uint>(1)
  reset(&table,flag) !bad: return table.len
  table.len
-""", (("E123", 10, 34), ("E123", 11, 2))
+""", (("E123", 10, 2), ("E123", 10, 34), ("E123", 11, 2))
     yield "rebound_pointer", """import std/vec
 reset(old,other *vec.Vec<uint>) uses alloc:
  old.close()

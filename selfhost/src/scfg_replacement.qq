@@ -14,15 +14,24 @@ LIVE=1
 EMPTY=2
 MIXED=3
 
+// Every field must fit in the key. An intervening pointer may change
+// independently of the borrowed root and cannot prove the same storage.
 _member(sm *Sema,cfg const *Scfg,pid uint) uint:
  p=cfg.places[pid]
- if p.projection_n!=1: return NO
- pr=cfg.projections[p.projection_s]
- if pr.kind==SC_PROJ_FIELD: return pr.value
- if pr.kind==SC_PROJ_INDEX&&pr.value<sm.ctx.exprs.len:
-  e=sm.ctx.exprs[pr.value]
-  if e.kind==EK_INT: return e.ival
- NO
+ for i..p.projection_n:
+  pr=cfg.projections[p.projection_s+i]
+  if pr.kind==SC_PROJ_INDEX&&p.projection_n==1&&pr.value<sm.ctx.exprs.len:
+   e=sm.ctx.exprs[pr.value]
+   if e.kind==EK_INT: return e.ival
+  if pr.kind!=SC_PROJ_FIELD: return NO
+  if i!=0:
+   if pr.origin_expr>=sm.ctx.exprs.len: return NO
+   e=sm.ctx.exprs[pr.origin_expr]
+   if e.kind!=EK_FIELD||e.a>=sm.einfo.len: return NO
+   ty=sm.einfo[e.a].ty
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return NO
+ key=place_key(cfg,pid)
+ if saturated_path(key): NO else: key
 
 _event(sm *Sema,cfg const *Scfg,op ScfgOp,root,field uint) uint:
  if op.kind==SC_SWAP&&(root_key(cfg,op.src)==root||root_key(cfg,op.place)==root): return LIVE
@@ -34,7 +43,9 @@ _event(sm *Sema,cfg const *Scfg,op ScfgOp,root,field uint) uint:
  if cfg.places[pid].projection_n==0: return LIVE
  slot=_member(sm,cfg,pid)
  if slot==NO||field==NO: return MIXED
- if slot!=field: return 0
+ if slot!=field:
+  pr=cfg.projections[cfg.places[pid].projection_s]
+  return if pr.kind==SC_PROJ_FIELD&&keys_overlap(slot,field): MIXED else: 0
  if closing: EMPTY else: LIVE
 
 // Only bare declarations and possible field closes need this proof.
@@ -138,7 +149,7 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDi
  if p.projection_n==0: return
  root=root_key(cfg,op.dst);key=place_key(cfg,op.dst)
  field=p.projection_n==1&&cfg.projections[p.projection_s].kind==SC_PROJ_FIELD
- closed=if field: st.find_closed(key) else: NO
+ closed=if key_field_tag(key)!=0: st.find_closed(key) else: NO
  origin=if closed==NO: op.span else: st.closed[closed].span
  valid=_owner(sm,cfg,st,op)
  if valid&&p.root_kind==SC_ROOT_LOCAL:

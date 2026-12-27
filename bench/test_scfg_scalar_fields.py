@@ -19,7 +19,8 @@ def wide_projections():
 
     owner = record("Item") + "struct Item: n uint\nItem.close(): n=0\nrun(b *Box):\n b.slot.close()\n"
     yield "close_siblings", owner + " b.child.p.close()\n", []
-    yield "replace_sibling", owner + " b.child.p=Item{}\n _=b.slot.n\n", [("E123", 8, 4)]
+    yield "replace_sibling", owner + " b.child.p=Item{}\n _=b.slot.n\n", [("E123", 7, 2), ("E123", 8, 4)]
+    yield "replace_empty_sibling", owner + " b.child.p.close()\n b.child.p=Item{}\n _=b.slot.n\n", [("E123", 9, 4)]
     yield "replace_closed", owner + " b.slot=Item{}\n _=b.slot.n\n", []
     loan = record("uint") + "run(b *Box):\n q=&b.child.p\n"
     yield "borrow_sibling", loan + " b.slot=7\n _=*q\n", []
@@ -222,14 +223,26 @@ f() uint:
  row.inner.n
 """, [("E123", 7, 2)]
 
+    # A pointer inside a record can be retargeted independently of the root.
+    link = "struct Item: n uint\nItem.close(): n=0\nstruct Pair: item Item\nstruct Link: p *Pair\n"
+    yield "replace_retargeted", link + "run(b *Link,c *Pair):\n b.p.item.close()\n b.p=c\n b.p.item=Item{}\n", [("E123", 8, 2)]
+    inline = link.replace("p *Pair", "p Pair") + "run(b *Link,c bool):\n if c: b.p.item.close()"
+    yield "replace_one_arm", inline + "\n b.p.item=Item{}\n", [("E123", 7, 2)]
+    yield "replace_both_arms", inline + " else: drop_val(&b.p.item)\n b.p.item=Item{}\n", []
+
     # A long common prefix can exhaust the key before the differing leaf.
     head = "struct Item: n uint\nItem.close(): n=0\nstruct P0: first,other Item\n"
     head += "".join(f"struct P{i+1}: inner P{i}\n" for i in range(6))
     for depth, target in ((5, "first"), (6, "other")):
         path = "b." + "inner." * depth
         body = f"run(b *P{depth}):\n {path}first.close()\n {path}{target}=Item{{}}\n _={path}first.n\n"
-        expected = [] if target == "first" else [("E123", 13, 4)]
+        expected = [] if target == "first" else [("E123", 12, 2), ("E123", 13, 4)]
         yield f"deep_replace_{target}", head + body, expected
+        if target == "first":
+            opposite = body.replace("first=Item", "other=Item")
+            yield "deep_replace_sibling", head + opposite, [("E123", 12, 2), ("E123", 13, 4)]
+            both = opposite.replace(f" {path}other=", f" {path}other.close()\n {path}other=")
+            yield "deep_replace_empty_sibling", head + both, [("E123", 14, 4)]
 
 
 def main():

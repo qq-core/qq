@@ -5,18 +5,21 @@ const LIVE: u8 = 1;
 const EMPTY: u8 = 2;
 const MIXED: u8 = LIVE | EMPTY;
 
+// Every field must fit in the key. An intervening pointer may change
+// independently of the borrowed root and cannot prove the same storage.
 fn member(c: &Checked, cfg: &Scfg, pid: u32) -> u64 {
     let p = cfg.places[pid as usize];
-    if p.projection_len != 1 { return u64::MAX; }
-    let pr = cfg.projections[p.projection_start as usize];
-    match pr.kind {
-        SC_PROJ_FIELD => u64::from(pr.value),
-        SC_PROJ_INDEX => match c.program.arena.get_expr(ExprId(pr.value)).0 {
-            Expr::Int(i) => *i,
-            _ => u64::MAX,
-        },
-        _ => u64::MAX,
+    for i in 0..p.projection_len {
+        let pr = cfg.projections[(p.projection_start + i) as usize];
+        if pr.kind == SC_PROJ_INDEX && p.projection_len == 1 && let Expr::Int(n) = c.program.arena.get_expr(ExprId(pr.value)).0 { return *n; }
+        if pr.kind != SC_PROJ_FIELD { return u64::MAX; }
+        if i != 0 {
+            let Some((Expr::Field { base, .. }, _)) = c.program.arena.exprs.get(pr.origin_expr as usize) else { return u64::MAX };
+            if !matches!(c.types.get(c.ty_of(*base)), Ty::Struct(_)) { return u64::MAX; }
+        }
     }
+    let key = place_key(cfg, pid);
+    if saturated_path(key) { u64::MAX } else { key }
 }
 
 fn event_state(c: &Checked, cfg: &Scfg, op: ScfgOp, root: u64, field: u64) -> u8 {
@@ -29,7 +32,10 @@ fn event_state(c: &Checked, cfg: &Scfg, op: ScfgOp, root: u64, field: u64) -> u8
     if cfg.places[pid as usize].projection_len == 0 { return LIVE; }
     let slot = member(c, cfg, pid);
     if slot == u64::MAX || field == u64::MAX { return MIXED; }
-    if slot != field { return 0; }
+    if slot != field {
+        let pr = cfg.projections[cfg.places[pid as usize].projection_start as usize];
+        return if pr.kind == SC_PROJ_FIELD && overlap(slot, field) { MIXED } else { 0 };
+    }
     if closing { EMPTY } else { LIVE }
 }
 
@@ -156,7 +162,7 @@ pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, out: &mut V
     let root = root_key(cfg, op.dst);
     let key = place_key(cfg, op.dst);
     let field = p.projection_len == 1 && cfg.projections[p.projection_start as usize].kind == SC_PROJ_FIELD;
-    let closed = field.then(|| event(&st.closed, key)).flatten().map(|i| st.closed[i].span);
+    let closed = (field_tag(key) != 0).then(|| event(&st.closed, key)).flatten().map(|i| st.closed[i].span);
     let mut origin = closed.unwrap_or(op.span);
     let mut valid = owner(c, cfg, st, op);
     if valid && p.root_kind == SC_ROOT_LOCAL {
