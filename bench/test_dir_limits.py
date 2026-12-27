@@ -26,7 +26,8 @@ main() int uses io alloc:
  if listing()!=1: return 8
  // Two listings fit separately. Their joined paths consume exactly 16 MiB, then one byte more.
  d=fs.walk_dir(".") !io: return 9
- if d.len()!=65537: return 10
+ // The shortest child sorts first after being pushed at the highest name offset.
+ if d.len()!=65537||d.name(1).len!=249||d.kind(1)!=fs.PK_FILE: return 10
  rejected=false
  _=fs.walk_dir(".") !io { rejected=true; fs.DirList{} }
  if !rejected: return 11

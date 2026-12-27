@@ -10,6 +10,9 @@ import std/vec
 const _MAX_ENTRIES=1_000_000
 const _MAX_BYTES=16_777_216
 
+// The path byte limit bounds both the name offset and the depth.
+struct _Pending: off,dep word, kind byte
+
 pkg const COMPLETE=0
 pkg const FILTER=1
 pkg const STREAM=2
@@ -39,13 +42,13 @@ pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses all
  stk=str.buf_new(); cur=str.buf_new(); rel=str.buf_new()
  ops.push_child_prefix(&cur,r,win,sep)
  base=cur.len
- prefixes=vec.new<uint>(); todo=vec.new<(uint,uint,byte)>(); dirs=vec.new<int>()
- dirs.push(rootfd); todo.push((0,0,fs.PK_DIR as byte))
+ prefixes=vec.new<uint>(); todo=vec.new<_Pending>(); dirs=vec.new<int>()
+ dirs.push(rootfd); todo.push(_Pending{kind=fs.PK_DIR as byte})
  entries=_MAX_ENTRIES; left=_MAX_BYTES
  defer:
   while dirs.len>1: fs_at.close(dirs.pop() ?? -1)
  while todo.pop() as item:
-  off,dep,kind=item
+  off=item.off as uint; dep=item.dep as uint; kind=item.kind
   if dep>0:
    while dirs.len>dep: fs_at.close(dirs.pop() ?? -1)
    cur.truncate(prefixes[dep-1]); cur.push(stk.as_str()[off..]); stk.truncate(off)
@@ -82,7 +85,7 @@ pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses all
    if !at&&k==fs.PK_OTHER:
     old=cur.len; cur.push(name); found=sys_path_kind(cur.as_str()); cur.truncate(old)
     if found>0: k=found as byte
-   todo.push((stk.len,dep+1,k)); stk.push(name)
+   todo.push(_Pending{off=stk.len as word dep=(dep+1) as word kind=k}); stk.push(name)
  base
 
 test "glob normalizes inserted separators in Windows names":
