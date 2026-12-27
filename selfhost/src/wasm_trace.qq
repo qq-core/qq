@@ -1,71 +1,77 @@
 /// WebAssembly differential trace instrumentation (`qq d --trace -t wasm32`).
 
-import ast.*; import tys.*; import wasm_enc.*; import wasm_gen.*
+import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
 
-emit_imports(g *WGen, st *SigTab, imp_nm *Vec<str>, imp_tid *Vec<uint>) uses alloc mem:
+emit_imports(g *WGen,st *SigTab,imp_nm *Vec<str>,imp_tid *Vec<uint>) uses alloc mem:
  if !g.trace: return
- g.tr_line_imp = imp_nm.len; imp_nm.push("tr_line"); imp_tid.push(sig_code(st, 10))
- g.tr_ev_imp = imp_nm.len; imp_nm.push("tr_ev"); imp_tid.push(sig_code(st, 19))
- g.tr_str_imp = imp_nm.len; imp_nm.push("tr_str"); imp_tid.push(sig_code(st, 20))
- g.tr_sv_imp = imp_nm.len; imp_nm.push("tr_sv"); imp_tid.push(sig_code(st, 8))
+ g.tr_line_imp=imp_nm.len;imp_nm.push("tr_line");imp_tid.push(sig_code(st,10))
+ g.tr_ev_imp=imp_nm.len;imp_nm.push("tr_ev");imp_tid.push(sig_code(st,19))
+ g.tr_str_imp=imp_nm.len;imp_nm.push("tr_str");imp_tid.push(sig_code(st,20))
+ g.tr_sv_imp=imp_nm.len;imp_nm.push("tr_sv");imp_tid.push(sig_code(st,8))
 
 emit_save_line(g *WGen) uint uses alloc:
  if !g.trace: return NO
- l = wasm_reg.alloc_i64(g); call(&g.b, g.tr_sv_imp); op(&g.b, I64_ZEXT32); lset(&g.b, l); g.has_call = true; l
+ l=wasm_reg.alloc_i64(g);call(&g.b,g.tr_sv_imp);op(&g.b,I64_ZEXT32);lset(&g.b,l);g.has_call=true;l
 
-emit_enter(g *WGen, fid uint) uses alloc:
+emit_enter(g *WGen,fid uint) uses alloc:
  if !g.trace: return
- f = g.sm.fns[fid]
- i32c_u(&g.b, (diff_trace.TR_ENTER << 24) | (fid & 0xffffff)); i32c_u(&g.b, f.line); i64c(&g.b, 0)
- call(&g.b, g.tr_ev_imp); g.has_call = true
+ f=g.sm.fns[fid]
+ i32c_u(&g.b,(diff_trace.TR_ENTER <<24)|(fid & 0xffffff));i32c_u(&g.b,f.line);i64c(&g.b,0)
+ call(&g.b,g.tr_ev_imp);g.has_call=true
 
-emit_line(g *WGen, line uint) uses alloc:
+emit_line(g *WGen,line uint) uses alloc:
  if !g.trace: return
- i32c_u(&g.b, line); call(&g.b, g.tr_line_imp); g.has_call = true
+ i32c_u(&g.b,line);call(&g.b,g.tr_line_imp);g.has_call=true
 
-_push_line(g *WGen, line, sloc uint) uses alloc:
- if sloc != NO { lget(&g.b, sloc); op(&g.b, I32_WRAP) } else { i32c_u(&g.b, line) }
+_push_line(g *WGen,line,sloc uint) uses alloc:
+ if sloc!=NO {lget(&g.b,sloc);op(&g.b,I32_WRAP)} else {i32c_u(&g.b,line)}
 
-emit_ret_i64(g *WGen, fid uint, line uint = 0, sloc uint = NO) uses alloc:
+emit_ret_i64(g *WGen,fid uint,line uint=0,sloc uint=NO) uses alloc:
  if !g.trace: return
- f = g.sm.fns[fid]; vk = diff_trace.val_kind(g.sm, f.ret)
- lset(&g.b, g.t0)
- i32c_u(&g.b, (diff_trace.TR_RET << 24) | (fid & 0xffffff)); _push_line(g, line, sloc)
- if vk == diff_trace.TV_NONE { i64c(&g.b, 0) }
- elif vk == diff_trace.TV_PTR { lget(&g.b, g.t0); op(&g.b, I64_EQZ); op(&g.b, I32_EQZ); op(&g.b, I64_ZEXT32) }
- else { lget(&g.b, g.t0) }
- call(&g.b, g.tr_ev_imp); g.has_call = true
- lget(&g.b, g.t0)
+ f=g.sm.fns[fid];vk=diff_trace.val_kind(g.sm,f.ret)
+ lset(&g.b,g.t0)
+ i32c_u(&g.b,(diff_trace.TR_RET <<24)|(fid & 0xffffff));_push_line(g,line,sloc)
+ if vk==diff_trace.TV_NONE {i64c(&g.b,0)}
+ elif vk==diff_trace.TV_PTR {lget(&g.b,g.t0);op(&g.b,I64_EQZ);op(&g.b,I32_EQZ);op(&g.b,I64_ZEXT32)}
+ else {lget(&g.b,g.t0)}
+ call(&g.b,g.tr_ev_imp);g.has_call=true
+ lget(&g.b,g.t0)
 
-emit_ret_sret(g *WGen, fid uint, line uint = 0, sloc uint = NO) uses alloc:
+emit_ret_sret(g *WGen,fid uint,line uint=0,sloc uint=NO) uses alloc:
  if !g.trace: return
- f = g.sm.fns[fid]; vk = diff_trace.val_kind(g.sm, f.ret)
- if vk == diff_trace.TV_STR:
-  i32c_u(&g.b, fid & 0xffffff); _push_line(g, line, sloc)
-  lget(&g.b, g.sret_loc); op(&g.b, I32_WRAP); mem_op(&g.b, I32_LD, 0, 0)
-  lget(&g.b, g.sret_loc); op(&g.b, I32_WRAP); mem_op(&g.b, I32_LD, 0, 8)
-  call(&g.b, g.tr_str_imp); g.has_call = true; return
- i32c_u(&g.b, (diff_trace.TR_RET << 24) | (fid & 0xffffff)); _push_line(g, line, sloc)
- if vk == diff_trace.TV_TAG { lget(&g.b, g.sret_loc); op(&g.b, I32_WRAP); mem_op(&g.b, tag_ld64_op(g.sm.enums[g.sm.tys[f.ret].a].tag_size()), 0, 0) }
- elif vk == diff_trace.TV_OPT { lget(&g.b, g.sret_loc); op(&g.b, I32_WRAP); mem_op(&g.b, I64_LD8_U, 0, g.sm.ty_size(g.sm.unwrap_opt(f.ret))) }
- else { i64c(&g.b, 0) }
- call(&g.b, g.tr_ev_imp); g.has_call = true
+ f=g.sm.fns[fid];vk=diff_trace.val_kind(g.sm,f.ret)
+ if vk==diff_trace.TV_STR:
+  i32c_u(&g.b,fid & 0xffffff);_push_line(g,line,sloc)
+  lget(&g.b,g.sret_loc);op(&g.b,I32_WRAP);mem_op(&g.b,I32_LD,0,0)
+  lget(&g.b,g.sret_loc);op(&g.b,I32_WRAP);mem_op(&g.b,I32_LD,0,8)
+  call(&g.b,g.tr_str_imp);g.has_call=true;return
+ i32c_u(&g.b,(diff_trace.TR_RET <<24)|(fid & 0xffffff));_push_line(g,line,sloc)
+ if vk==diff_trace.TV_TAG:
+  lget(&g.b,g.sret_loc)
+  op(&g.b,I32_WRAP)
+  mem_op(&g.b,tag_ld64_op(g.sm.enums[g.sm.tys[f.ret].a].tag_size()),0,0)
+ elif vk==diff_trace.TV_OPT:
+  lget(&g.b,g.sret_loc)
+  op(&g.b,I32_WRAP)
+  mem_op(&g.b,I64_LD8_U,0,g.sm.ty_size(g.sm.unwrap_opt(f.ret)))
+ else {i64c(&g.b,0)}
+ call(&g.b,g.tr_ev_imp);g.has_call=true
 
-emit_ret_void(g *WGen, fid uint, line uint = 0, sloc uint = NO) uses alloc:
+emit_ret_void(g *WGen,fid uint,line uint=0,sloc uint=NO) uses alloc:
  if !g.trace: return
- i32c_u(&g.b, (diff_trace.TR_RET << 24) | (fid & 0xffffff)); _push_line(g, line, sloc); i64c(&g.b, 0)
- call(&g.b, g.tr_ev_imp); g.has_call = true
+ i32c_u(&g.b,(diff_trace.TR_RET <<24)|(fid & 0xffffff));_push_line(g,line,sloc);i64c(&g.b,0)
+ call(&g.b,g.tr_ev_imp);g.has_call=true
 
-emit_fail(g *WGen, fid, eloc uint, sloc uint = NO) uses alloc:
+emit_fail(g *WGen,fid,eloc uint,sloc uint=NO) uses alloc:
  if !g.trace: return
- i32c_u(&g.b, (diff_trace.TR_FAIL << 24) | (fid & 0xffffff)); _push_line(g, 0, sloc); lget(&g.b, eloc)
- call(&g.b, g.tr_ev_imp); g.has_call = true
+ i32c_u(&g.b,(diff_trace.TR_FAIL <<24)|(fid & 0xffffff));_push_line(g,0,sloc);lget(&g.b,eloc)
+ call(&g.b,g.tr_ev_imp);g.has_call=true
 
 /// Appends the trace host hooks to the generated Node.js runner when `--trace` is active.
-node_runner_traced(wasm_path str, is_test bool) Buf uses alloc mem:
- sb = str.buf_with_cap(4600)
+node_runner_traced(wasm_path str,is_test bool) Buf uses alloc mem:
+ sb=str.buf_with_cap(4600)
  sb.push("const fs=require('fs'),cp=require('child_process'),crypto=require('crypto');\n")
- sb.push("const wasmPath=\""); sb.push_esc_c(wasm_path)
+ sb.push("const wasmPath=\"");sb.push_esc_c(wasm_path)
  sb.push("\";\nconst mod=new WebAssembly.Module(fs.readFileSync(wasmPath));\n")
  if is_test:
   sb.push("const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;\n")
@@ -91,7 +97,8 @@ node_runner_traced(wasm_path str, is_test bool) Buf uses alloc mem:
  sb.push("function trEv(w0,l,v){\n")
  sb.push(" const k=(w0>>>24)&0xff,f=w0&0xffffff,ln=l>>>0;\n")
  sb.push(" if(k===1){trStack.push([trCurFn,trCurLine]);trCurFn=f;trCurLine=ln;trPush(w0,ln,0n);}\n")
- sb.push(" else if(k===2||k===3){const rln=ln||trCurLine;trPush(w0,rln,v);const p=trStack.pop();if(p){trCurFn=p[0];trCurLine=p[1];}}\n")
+ sb.push(" else if(k===2||k===3){const rln=ln||trCurLine;trPush(w0,rln,v);const p=trStack.pop();if(p){trCurFn=p[0];")
+ sb.push("trCurLine=p[1];}}\n")
  sb.push(" else trPush(w0,ln||trCurLine,v);\n}\n")
  sb.push("function trStr(f,l,p,n){\n")
  sb.push(" const s=sl(p,n);let h=0x811c9dc5>>>0;for(let i=0;i<s.length;i++)h=Math.imul(h^s[i],0x01000193)>>>0;\n")
@@ -100,19 +107,28 @@ node_runner_traced(wasm_path str, is_test bool) Buf uses alloc mem:
  sb.push("const sl=(p,n)=>{const l=n>>>0;return l===0?new Uint8Array(0):new Uint8Array(mem.buffer,p>>>0,l);};\n")
  sb.push("const gs=(p,n)=>dec.decode(sl(p,n));\n")
  wasm_node.push_stdio(&sb)
- sb.push("const allocStr=(b)=>{const p=inst.exports.qq_alloc(b.length+1)>>>0,u=new Uint8Array(mem.buffer);u.set(b,p);u[p+b.length]=0;return p;};\n")
- sb.push("const retBytes=(b,ol)=>{const o=ol>>>0;if(b===null){if(o)new DataView(mem.buffer).setBigUint64(o,0n,true);return 0;}const p=allocStr(b);if(o)new DataView(mem.buffer).setBigUint64(o,BigInt(b.length),true);return p;};\n")
+ sb.push("const allocStr=(b)=>{const p=inst.exports.qq_alloc(b.length+1)>>>0,u=new Uint8Array(mem.buffer);u.set(b,p);")
+ sb.push("u[p+b.length]=0;return p;};\n")
+ sb.push("const retBytes=(b,ol)=>{const o=ol>>>0;if(b===null){if(o)new DataView(mem.buffer).setBigUint64(o,0n,true);")
+ sb.push("return 0;}const p=allocStr(b);if(o)new DataView(mem.buffer).setBigUint64(o,BigInt(b.length),true);return p;}")
+ sb.push(";\n")
  wasm_node.push_getenv(&sb)
  wasm_node.push_math_imports(&sb)
- sb.push("inst=new WebAssembly.Instance(mod,{env:{\n ...qqMath,\n tr_line:trLine,tr_ev:trEv,tr_str:trStr,tr_sv(){return trCurLine>>>0;},\n")
+ sb.push("inst=new WebAssembly.Instance(mod,{env:{\n ...qqMath,\n tr_line:trLine,tr_ev:trEv,tr_str:trStr,tr_sv(){")
+ sb.push("return trCurLine>>>0;},\n")
  sb.push(" trap(c){const u=c>>>0;trPush((4<<24)|(trCurFn&0xffffff),trCurLine,BigInt(u));throw{qqTrap:u};},\n")
- sb.push(" exit(c){const u=BigInt.asUintN(64,c);trPush((5<<24)|(trCurFn&0xffffff),trCurLine,u&255n);throw{qqExit:u};},\n")
+ sb.push(" exit(c){const u=BigInt.asUintN(64,c);trPush((5<<24)|(trCurFn&0xffffff),trCurLine,u&255n);throw{qqExit:u};},")
+ sb.push("\n")
  wasm_node.push_stdio_prints(&sb)
  wasm_node.push_file_imports(&sb)
  sb.push(" get_pid(){return process.pid>>>0;},\n args_len(){return progArgs.length;},\n")
- sb.push(" arg_ptr(i){const k=i>>>0;if(k>=progArgs.length)return 0;if(!argCache.has(k))argCache.set(k,allocStr(argBytes(k)));return argCache.get(k);},\n")
+ sb.push(" arg_ptr(i){const k=i>>>0;if(k>=progArgs.length)return 0;if(!argCache.has(k))argCache.set(k,")
+ sb.push("allocStr(argBytes(k)));return argCache.get(k);},\n")
  sb.push(" arg_len(i){const k=i>>>0;return k>=progArgs.length?0:argBytes(k).length;},\n")
- sb.push(" run_proc(ptrs,lens,argc){const n=argc>>>0;if(n===0)return -1;const dv=new DataView(mem.buffer),av=[];for(let i=0;i<n;i++)av.push(gs(Number(dv.getBigUint64((ptrs>>>0)+i*8,true)),Number(dv.getBigUint64((lens>>>0)+i*8,true))));const r=cp.spawnSync(av[0],av.slice(1),{stdio:'inherit'});return(r.error||r.status===null)?-1:(r.status|0);},\n")
+ sb.push(" run_proc(ptrs,lens,argc){const n=argc>>>0;if(n===0)return -1;const dv=new DataView(mem.buffer),av=[];")
+ sb.push("for(let i=0;i<n;i++)av.push(gs(Number(dv.getBigUint64((ptrs>>>0)+i*8,true)),")
+ sb.push("Number(dv.getBigUint64((lens>>>0)+i*8,true))));const r=cp.spawnSync(av[0],av.slice(1),{stdio:'inherit'});")
+ sb.push("return(r.error||r.status===null)?-1:(r.status|0);},\n")
  sb.push(" capture_proc(ptrs,lens,argc,maxB,outP){return captureProc(ptrs,lens,argc,maxB,outP);},\n")
  sb.push(" getenv,\n")
  sb.push(" clock_ns(){return process.hrtime.bigint()-t0;},\n")
@@ -120,6 +136,9 @@ node_runner_traced(wasm_path str, is_test bool) Buf uses alloc mem:
  sb.push(" sys_random(p,n){try{const s=sl(p,n);if(s.length)crypto.randomFillSync(s);return 0;}catch(_){return -1;}},\n")
  sb.push(wasm_node.HASH_SEED_NODE_IMPORT)
  sb.push("}});\nconst E=inst.exports;mem=E.memory;\ntry{\n")
- wasm_node.push_entry(&sb, is_test, stdio=true)
- sb.push("}catch(e){\n if(e&&e.qqTrap!==undefined){printStdio(2,'qq trap 0x'+e.qqTrap.toString(16)+'\\n');code=1;}\n else if(e&&e.qqExit!==undefined)code=Number(e.qqExit&0xffn);\n else{console.error(e);code=2;}\n}finally{\n trFlush();\n if(capW){try{capW.w.terminate();}catch(_){}}\n for(const r of fds.values()){try{fs.closeSync(r.fd);}catch(_){}}\n}\nprocess.exitCode=code;\n")
+ wasm_node.push_entry(&sb,is_test,stdio=true)
+ sb.push("}catch(e){\n if(e&&e.qqTrap!==undefined){printStdio(2,'qq trap 0x'+e.qqTrap.toString(16)+'\\n');code=1;}\n")
+ sb.push(" else if(e&&e.qqExit!==undefined)code=Number(e.qqExit&0xffn);\n else{console.error(e);code=2;}\n}finally{\n")
+ sb.push(" trFlush();\n if(capW){try{capW.w.terminate();}catch(_){}}\n for(const r of fds.values()){try{")
+ sb.push("fs.closeSync(r.fd);}catch(_){}}\n}\nprocess.exitCode=code;\n")
  sb
