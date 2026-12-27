@@ -167,34 +167,9 @@ try_emit_idx_load_off(g *XGen, idx_eid, off, ty, rd uint) bool uses alloc mem:
  true
 
 // --- 6. 3-address `LEA` fusion & direct field `inc/dec` ---
-_match_scaled_reg(g *XGen, eid uint) (uint, uint):
- if drop_plan.expr_acts(g.sm, eid).1 > 0 || drop_plan.has_temp(g.sm, eid): return (0, 0)
- ex = g.sm.ctx.exprs[eid]
- if ex.kind != EK_BINARY || g.sm.tys[g.sm.einfo[eid].ty].kind != K_INT || g.sm.tys[g.sm.einfo[eid].ty].a != 64: return (0, 0)
- if ex.a == BO_SHL:
-  c = const_u64(g.sm, ex.c); r = pinned_read(g, ex.b)
-  if c.ok && r != 0 && c.v >= 1 && c.v <= 3: return (r, c.v)
- if ex.a == BO_MUL:
-  c1 = const_u64(g.sm, ex.c); c0 = const_u64(g.sm, ex.b)
-  if c1.ok && (c1.v == 2 || c1.v == 4 || c1.v == 8) { r = pinned_read(g, ex.b); if r != 0: return (r, ctz64(c1.v)) }
-  if c0.ok && (c0.v == 2 || c0.v == 4 || c0.v == 8) { r = pinned_read(g, ex.c); if r != 0: return (r, ctz64(c0.v)) }
- (0, 0)
-
-_emit_add_disp(g *XGen, eid, dst uint, disp int) bool uses alloc:
- sm = g.sm; ex = sm.ctx.exprs[eid]
- if drop_plan.expr_acts(sm, eid).1 > 0 || drop_plan.has_temp(sm, eid): return false
- if ex.kind != EK_BINARY || sm.tys[sm.einfo[eid].ty].kind != K_INT || sm.tys[sm.einfo[eid].ty].a != 64: return false
- if ex.a == BO_ADD:
-  a = pinned_read(g, ex.b); b = pinned_read(g, ex.c)
-  if a != 0 && b != 0 { g.a.lea_idx(dst, a, b, 0, disp); return true }
-  if a != 0 { sr, sc = _match_scaled_reg(g, ex.c); if sr != 0 { g.a.lea_idx(dst, a, sr, sc, disp); return true } }
-  if b != 0 { sr, sc = _match_scaled_reg(g, ex.b); if sr != 0 { g.a.lea_idx(dst, b, sr, sc, disp); return true } }
- if ex.a == BO_MUL:
-  c1 = const_u64(sm, ex.c); c0 = const_u64(sm, ex.b)
-  r = if c1.ok: pinned_read(g, ex.b) elif c0.ok: pinned_read(g, ex.c) else: 0
-  cv = if c1.ok: c1.v else: c0.v
-  if r != 0 && (cv == 2 || cv == 3 || cv == 5 || cv == 9) { sc = if cv == 2: 0 elif cv == 3: 1 elif cv == 5: 2 else: 3; g.a.lea_idx(dst, r, r, sc, disp); return true }
- false
+_lea_term(sm *Sema,id uint) bool:
+ t=sm.tys[sm.einfo[id].ty]
+ t.kind==K_INT&&t.a==64&&sm.ctx.exprs[id].kind==EK_BINARY&&drop_plan.expr_acts(sm,id).1==0&&!drop_plan.has_temp(sm,id)
 
 /// Select the checked forward loop for byte slices before trying the general vectorizer.
 try_for_copy_loop(g *XGen,st Stmt,si StmtInfo,bmode,bval uint) bool uses alloc mem:
@@ -216,20 +191,37 @@ try_for_copy_loop(g *XGen,st Stmt,si StmtInfo,bmode,bval uint) bool uses alloc m
  x64_copy_loop.emit(g,dst,src,i,bmode,bval)
  true
 
-/// Fuses 3-address `lea` patterns `(a + b) +/- imm`, `a + (b << k)`, `(a + b*scale) +/- imm`, `a * {2,3,5,9} +/- imm`.
-try_lea_bin(g *XGen, op, lhs, rhs, cty, dst uint) bool uses alloc:
- t = g.sm.tys[cty]; if t.kind != K_INT || t.a != 64: return false
- if op == BO_ADD:
-  a = pinned_read(g, lhs); b = pinned_read(g, rhs)
-  if a != 0 && b != 0 { g.a.lea_idx(dst, a, b, 0, 0); return true }
-  if a != 0 { sr, sc = _match_scaled_reg(g, rhs); if sr != 0 { g.a.lea_idx(dst, a, sr, sc, 0); return true } }
-  if b != 0 { sr, sc = _match_scaled_reg(g, lhs); if sr != 0 { g.a.lea_idx(dst, b, sr, sc, 0); return true } }
-  rc = const_u64(g.sm, rhs); if rc.ok && fits_i32(rc.v) && _emit_add_disp(g, lhs, dst, rc.v as int): return true
-  lc = const_u64(g.sm, lhs); if lc.ok && fits_i32(lc.v) && _emit_add_disp(g, rhs, dst, lc.v as int): return true
- if op == BO_SUB:
-  rc = const_u64(g.sm, rhs)
-  if rc.ok && fits_i32(0 - rc.v) && _emit_add_disp(g, lhs, dst, (0 - rc.v) as int): return true
- false
+/// Fold an optional signed displacement, then select one base and one scaled register.
+try_lea_bin(g *XGen,op,lhs,rhs,cty,dst uint) bool uses alloc:
+ sm=g.sm;t=sm.tys[cty];if t.kind!=K_INT||t.a!=64||!(op in BO_ADD,BO_SUB): return false
+ disp=0;base=0;c=const_u64(sm,rhs)
+ if !c.ok&&op==BO_ADD {c=const_u64(sm,lhs);if c.ok: lhs=rhs}
+ if c.ok:
+  disp=if op==BO_SUB: 0-c.v else: c.v
+  if !fits_i32(disp)||!_lea_term(sm,lhs): return false
+  ex=sm.ctx.exprs[lhs];op=ex.a;lhs=ex.b;rhs=ex.c
+ elif op==BO_SUB: return false
+ if op==BO_ADD:
+  base=pinned_read(g,lhs)
+  if base==0 {base=pinned_read(g,rhs);if base==0: return false;rhs=lhs}
+  r=pinned_read(g,rhs)
+  if r!=0 {g.a.lea_idx(dst,base,r,0,disp as int);return true}
+  if !_lea_term(sm,rhs): return false
+  ex=sm.ctx.exprs[rhs];op=ex.a;lhs=ex.b;rhs=ex.c
+ if op!=BO_MUL&&(op!=BO_SHL||base==0): return false
+ c=const_u64(sm,rhs)
+ if !c.ok&&op==BO_MUL {c=const_u64(sm,lhs);lhs=rhs}
+ if !c.ok: return false
+ r=pinned_read(g,lhs);if r==0: return false
+ scale=c.v
+ if op==BO_SHL {if scale<1||scale>3: return false}
+ elif base==0:
+  if !(scale in 2,3,5,9): return false
+  base=r;scale=ctz64(scale-1)
+ else:
+  if !(scale in 2,4,8): return false
+  scale=ctz64(scale)
+ g.a.lea_idx(dst,base,r,scale,disp as int);true
 
 /// Emits simple 3-address binary expr directly into pinned register `rd` (`x = a + imm`, `x = a + b`, `x = a * C`, rotates, shifts, ALU).
 try_emit_bin_to_reg(g *XGen, eid, tt, rd uint) bool uses alloc:
