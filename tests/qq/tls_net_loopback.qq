@@ -1,0 +1,64 @@
+import std/ed25519
+import std/net
+import std/str
+import std/tls13
+import std/tls_net: TlsStream,accept_timeout,client_start,client_start_timeout,server_start,server_start_timeout
+import std/tls_net: client_finish,client_finish_timeout,server_finish,server_finish_timeout,ALERT_CLOSE_NOTIFY
+
+test "tls_net loopback TCP X25519 auth, badcert rejection, downgrade, unauth, and EOF":
+ ln=net.listen("127.0.0.1",0)?;port=ln.port()?
+ seed byte[32];pk byte[32];ed25519.keygen(seed[..],pk[..])?
+ c1=net.connect("127.0.0.1",port)?;s1=ln.accept()?
+ ch1=client_start_timeout(&c1,"x25519.local",tls13.GROUP_X25519,5000)?
+ sh1=server_start_timeout(&s1,seed[..] as str,pk[..] as str,tls13.GROUP_X25519,5000)?
+ cli1=client_finish_timeout(c1,&ch1,pk[..] as str,5000)?;srv1=server_finish_timeout(s1,&sh1,5000)?
+ assert(cli1.group==tls13.GROUP_X25519&&srv1.group==tls13.GROUP_X25519)
+ cli1.write_all_timeout("x25519 ping",5000)?;rb=str.buf_new();assert(srv1.read_record_timeout(&rb,5000)?==11&&rb.as_str()=="x25519 ping")
+ // Silent peer during accept_timeout must expire promptly with `net`.
+ c5=net.connect("127.0.0.1",port)?;s5=ln.accept()?;acc_to=false
+ _=accept_timeout(s5,seed[..] as str,pk[..] as str,20) catch {
+  net: {acc_to=true;TlsStream{conn=net.TcpStream{fd=-1} closed=true}}
+  _: TlsStream{conn=net.TcpStream{fd=-1} closed=true}
+ }
+ assert(acc_to);c5.close()
+ srv1.shutdown();assert(cli1.read_record(&rb)?==0&&cli1.peer_eof);cli1.shutdown()
+ // Wrong pinned server pubkey over real PQ TCP must fail `badcert`.
+ bad_pk byte[32];for i..32 {bad_pk[i]=pk[i]};bad_pk[31]^=0x40
+ c2=net.connect("127.0.0.1",port)?;s2=ln.accept()?
+ ch2=client_start(&c2,"wrong.local",tls13.GROUP_X25519_MLKEM768)?
+ _sh2=server_start(&s2,seed[..] as str,pk[..] as str,0)?
+ rej_pk=false
+ _=client_finish(c2,&ch2,bad_pk[..] as str) catch {
+  badcert: {rej_pk=true;TlsStream{conn=net.TcpStream{fd=-1} closed=true}}
+  _: TlsStream{conn=net.TcpStream{fd=-1} closed=true}
+ }
+ assert(rej_pk)
+ // Downgrade (unauth server vs auth client) fails `badcert`, mutual unauth + abrupt EOF returns `eof`.
+ c3=net.connect("127.0.0.1",port)?;s3=ln.accept()?
+ ch3=client_start(&c3,"down.local",tls13.GROUP_X25519)?
+ _sh3=server_start(&s3,"","",0)?;rej_down=false
+ _=client_finish(c3,&ch3,pk[..] as str) catch {
+  badcert: {rej_down=true;TlsStream{conn=net.TcpStream{fd=-1} closed=true}}
+  _: TlsStream{conn=net.TcpStream{fd=-1} closed=true}
+ }
+ assert(rej_down)
+ c4=net.connect("127.0.0.1",port)?;s4=ln.accept()?
+ ch4=client_start(&c4,"unauth.local",tls13.GROUP_X25519)?
+ sh4=server_start(&s4,"","",0)?
+ ucli=client_finish(c4,&ch4,"")?;usrv=server_finish(s4,&sh4)?
+ usrv.write_all("unauth ok")?;ub=str.buf_new();assert(ucli.read_record(&ub)?==9&&ub.as_str()=="unauth ok")
+ usrv.close();got_eof=false
+ _=ucli.read_record(&ub) catch {eof: {got_eof=true;0} _: 0}
+ closed_st=TlsStream{conn=net.TcpStream{fd=-1} closed=true};got_cl=false
+ closed_st.write_all("x") catch {closed: got_cl=true _: {}}
+ got_cr=false;_=closed_st.read_record(&ub) catch {closed: {got_cr=true;0} _: 0}
+ assert(got_eof&&got_cl&&got_cr)
+
+test "tls_net user_canceled before ServerHello":
+ ln=net.listen("127.0.0.1",0)?;port=ln.port()?
+ c=net.connect("127.0.0.1",port)?;s=ln.accept()?
+ ch=client_start(&c,"cancel.local",tls13.GROUP_X25519)?
+ a byte[7]=[tls13.CT_ALERT,3,3,0,2,1,90];_=s.write_str(a[..] as str)?
+ a[6]=ALERT_CLOSE_NOTIFY;_=s.write_str(a[..] as str)?;got=false
+ _=client_finish(c,&ch,"") !eof: got=true
+ s.close();ln.close();assert(got)

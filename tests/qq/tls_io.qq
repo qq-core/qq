@@ -1,0 +1,150 @@
+import std/net
+import std/str
+import std/tls13
+import std/tls_net
+import std/tls_io
+import std/tls_io: ReadErr
+import std/_tls_suite
+
+type _OpenErr=net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand
+
+_pair() (tls_net.TlsStream,tls_net.TlsStream)!_OpenErr uses alloc io net:
+ use ln=net.listen("127.0.0.1",0)?
+ c=net.connect("127.0.0.1",ln.port()?)?
+ s=ln.accept()?
+ ch=tls_net.client_start(&c,"localhost",tls13.GROUP_X25519)?
+ sh=tls_net.server_start(&s,"","",tls13.GROUP_X25519)?
+ (tls_net.client_finish(c,&ch,"")?,tls_net.server_finish(s,&sh)?)
+
+_wait(stream *tls_io.Stream,deadline uint)!net uses alloc io net sync:
+ use p=net.poller()
+ p.add(stream.fd(),stream.interests())
+ ms=net.deadline_remaining(deadline)
+ ms>0&&p.wait(ms)?==1 else net
+
+_read(stream *tls_io.Stream,buf bytes) uint!ReadErr uses alloc io net sync:
+ deadline=net.deadline_after(5000)?
+ while true:
+  return stream.try_read_into(buf) !wouldblock {_wait(stream,deadline)?;continue}
+ fail net
+
+test "TLS polling preserves partial headers and bodies without exposing unverified bytes":
+ client,server=_pair()?
+ fd=client.fd()
+ use stream=tls_io.stream(client)?
+ assert(stream.fd()==fd&&stream.interests()==net.POLL_IN)
+ assert(stream.interests(true,true)==net.POLL_IN|net.POLL_OUT)
+ msg="split record"
+ wire byte[64]
+ n=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,msg,wire[..])?
+ buf byte[32]
+ buf[0]=42
+ start=0
+ deadline=net.deadline_after(5000)?
+ for end in [2,5,8,n-1]:
+  assert(server.conn.write_str(wire[start..end] as str)?==end-start)
+  start=end
+  _wait(&stream,deadline)?
+  blocked=false
+  _=stream.try_read_into(buf[..]) !wouldblock {blocked=true;0}
+  assert(blocked&&stream.buffered()==0&&buf[0]==42&&!stream.eof())
+ assert(server.conn.write_str(wire[n-1..n] as str)?==1)
+ assert(_read(&stream,buf[..5])?==5&&buf[..5] as str=="split")
+ assert(stream.buffered()==msg.len-5)
+ assert(stream.try_read_into(buf[..0])?==0&&stream.buffered()==msg.len-5)
+ assert(stream.try_read_into(buf[..])?==msg.len-5&&buf[..msg.len-5] as str==" record")
+ server.close()
+ abrupt=false
+ _=_read(&stream,buf[..]) !eof {abrupt=true;0}
+ assert(abrupt&&!stream.eof()&&stream.fd()==-1&&stream.interests()==0)
+
+test "TLS polling drains existing plaintext and sends one close notification after application bytes":
+ client,server=_pair()?
+ server.write_all("first and second")?
+ buf byte[32]
+ assert(client.read(buf[..5])?==5)
+ // The next write must put a KeyUpdate and a maximum-size record on the wire in order.
+ client.tx.seq=(1<<24)-1
+ server.rx.seq=client.tx.seq
+ use stream=tls_io.stream(client)?
+ assert(stream.buffered()==11&&stream.try_read_into(buf[..])?==11)
+ assert(buf[..11] as str==" and second")
+ use body=str.repeat("b",tls13.MAX_PLAINTEXT+1)
+ assert(stream.try_write_some(body.as_str())?==tls13.MAX_PLAINTEXT)
+ deadline=net.deadline_after(5000)?
+ while true:
+  stream.try_shutdown() !wouldblock {_wait(&stream,deadline)?;continue}
+  break
+ stream.try_shutdown()?
+ assert(stream.pending()==0&&stream.interests(true,true)==net.POLL_IN)
+ closed=false
+ _=stream.try_write_some("late") !closed {closed=true;0}
+ assert(closed)
+ use got=str.buf_new()
+ assert(server.read_record_deadline(&got,deadline)?==tls13.MAX_PLAINTEXT)
+ assert(got.as_str()==body.as_str()[..tls13.MAX_PLAINTEXT])
+ assert(server.rx.seq==1)
+ assert(server.read_record_deadline(&got,deadline)?==0&&server.peer_eof)
+ assert(!server.conn.poll_read(5))
+ server.shutdown()
+ assert(_read(&stream,buf[..])?==0&&stream.eof()&&stream.interests()==0)
+ assert(stream.try_read_into(buf[..])?==0)
+
+test "TLS polling queues one KeyUpdate response across fragmented control input":
+ client,server=_pair()?
+ use stream=tls_io.stream(client)?
+ wire byte[64]
+ for part in ["\x18\x00","\x00\x01\x01"]:
+  n=tls13.encrypt_record_str(&server.tx,tls13.CT_HANDSHAKE,part,wire[..])?
+  assert(server.conn.write_str(wire[..n] as str)?==n)
+ _tls_suite.update_traffic_state(&server.tx)?
+ server.write_all("new inbound keys")?
+ buf byte[32]
+ deadline=net.deadline_after(5000)?
+ while stream.pending()==0:
+  _wait(&stream,deadline)?
+  _=stream.try_read_into(buf[..]) !wouldblock: continue
+  assert(false)
+ assert(stream.interests()==net.POLL_OUT)
+ pending=stream.pending()
+ for _ in 0..2:
+  held=false
+  _=stream.try_write_some("out of order") !wouldblock {held=true;0}
+  assert(held&&stream.pending()==pending)
+  held=false
+  _=stream.try_read_into(buf[..]) !wouldblock {held=true;0}
+  assert(held&&stream.pending()==pending)
+ while stream.pending()>0:
+  stream.try_flush() !wouldblock {_wait(&stream,deadline)?;continue}
+ assert(_read(&stream,buf[..])?==16&&buf[..16] as str=="new inbound keys")
+ assert(stream.try_write_some("new outbound keys")?==17)
+ while stream.pending()>0:
+  stream.try_flush() !wouldblock {_wait(&stream,deadline)?;continue}
+ use got=str.buf_new()
+ assert(server.read_record_deadline(&got,deadline)?==17&&got.as_str()=="new outbound keys")
+ assert(server.rx.seq==1)
+
+test "TLS polling carries the empty record limit across turns and closes on invalid input":
+ for invalid in [false,true]:
+  client,server=_pair()?
+  use stream=tls_io.stream(client)?
+  wire byte[64]
+  buf byte[8]
+  buf[0]=123
+  if invalid:
+   n=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,"bad",wire[..])?
+   wire[n-1]^=1
+   assert(server.conn.write_str(wire[..n] as str)?==n)
+   rejected=false
+   _=_read(&stream,buf[..]) !badtag {rejected=true;0}
+   assert(rejected)
+  else:
+   use all=str.buf_new()
+   for _ in 0..17:
+    n=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,"",wire[..])?
+    all.push_bytes(wire[..n])
+   assert(server.conn.write_str(all.as_str())?==all.len)
+   rejected=false
+   _=_read(&stream,buf[..]) !badrec {rejected=true;0}
+   assert(rejected)
+  assert(stream.fd()==-1&&buf[0]==123&&stream.buffered()==0&&!stream.eof())

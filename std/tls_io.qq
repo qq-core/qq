@@ -1,0 +1,127 @@
+/// Nonblocking TLS 1.3 after the handshake. Keep the stream across readiness events.
+import std/net
+import std/str
+import std/tls_net
+import std/_tls_stream as records
+
+type ReadErr=net|closed|wouldblock|eof|badrec|badlen|badtag|seqovf|badtls
+type WriteErr=net|closed|wouldblock|badlen|seqovf
+
+/// Owns one established connection. Partial records and short writes stay with the stream.
+struct Stream:
+ _tls tls_net.TlsStream
+ _reader records.RecordInput
+ _incoming,_outgoing str.Buf
+ _want,_sent uint
+ _reply,_closing bool
+
+/// Transfer an established TLS connection, including any buffered plaintext.
+stream(established tls_net.TlsStream) Stream!net|closed uses alloc io net:
+ established.fd()>=0 else closed
+ established.prepare_io()?
+ Stream{_tls=established}
+
+/// Release the connection immediately. Call try_shutdown first to send a close notification.
+Stream.close() uses alloc io: _retire()
+
+Stream._retire() uses alloc io:
+ _tls.close();_incoming.close();_outgoing.close()
+ _want=0;_sent=0;_reply=false;_closing=true
+
+/// Borrow the underlying socket descriptor for a readiness wait.
+Stream.fd() int: _tls.fd()
+
+/// Count verified plaintext bytes available without a socket read.
+Stream.buffered() uint: _tls.rbuf.len-_tls.roff
+
+/// The peer sent a verified close notification. An abrupt TCP close returns an eof error instead.
+Stream.eof() bool: _tls.peer_eof
+
+/// Count wire bytes waiting to be written, including control replies.
+Stream.pending() uint: _outgoing.len-_sent
+
+/// Select socket events for the next poll. Drain buffered plaintext and handle eof before waiting.
+/// A pending KeyUpdate reply temporarily takes priority over another socket read.
+Stream.interests(reading bool=true,writing bool=false) uint:
+ if fd()<0: return 0
+ events=0
+ if reading&&!_reply&&!eof(): events=net.POLL_IN
+ if pending()!=0||(writing&&!_closing): events|=net.POLL_OUT
+ events
+
+// Receive at most one chunk. Never read through the end of a record.
+Stream._receive()!net|eof|badrec|badlen|badtag|seqovf|badtls uses alloc io:
+ chunk byte[4096]
+ goal=if _want==0: 5 else: _want
+ left=goal-_incoming.len
+ take=if left<chunk.len: left else: chunk.len
+ n=_tls.try_wire_read(chunk[..take]) !wouldblock {return} !net: fail net
+ n>0 else eof
+ _incoming.reserve(left)
+ _incoming.push_bytes(chunk[..n])
+ if _incoming.len<goal: return
+ if _want==0:
+  _want=records.wire_size(_incoming.as_str())?
+  return
+ answer=_tls.accept_wire(&_reader,&_incoming)?
+ _incoming.clear();_want=0
+ if answer&&!_closing:
+  wire byte[64]
+  wn=_tls.seal_update(wire[..])?
+  _outgoing.push_bytes(wire[..wn])
+  _reply=true
+
+/// Take verified plaintext or advance one record read. On wouldblock, check pending and interests.
+/// An empty destination and a verified peer close both return zero. Malformed input retires the transport.
+Stream.try_read_into(buf bytes) uint!ReadErr uses alloc io:
+ fd()>=0 else closed
+ if buf.len==0: return 0
+ if buffered()==0&&!eof():
+  !_reply else wouldblock
+  ok=false
+  defer {if !ok: _retire()}
+  _receive()?
+  ok=true
+ if buffered()!=0: return _tls.drain(buf)
+ if eof(): return 0
+ fail wouldblock
+
+_write(conn *tls_net.TlsStream,data str) uint!net uses io:
+ n=conn.try_wire_write(data) !wouldblock: return 0 !net: fail net
+ n>0 else net
+ n
+
+_flush(conn *tls_net.TlsStream,out *str.Buf,sent uint) uint!net uses io: _write(conn,out.as_str()[sent..])?
+
+/// Make one nonblocking write. A wouldblock result leaves any unsent suffix queued.
+Stream.try_flush()!net|closed|wouldblock uses alloc io:
+ fd()>=0 else closed
+ if pending()==0: return
+ n=_flush(&_tls,&_outgoing,_sent) !net {_retire();fail net}
+ _sent+=n
+ _sent==_outgoing.len else wouldblock
+ _outgoing.clear();_sent=0;_reply=false
+
+/// Accept at most one plaintext record. Advance the caller's input by the returned count.
+/// Flush pending wire bytes before offering more input. A wouldblock result accepts nothing.
+Stream.try_write_some(data str) uint!WriteErr uses alloc io:
+ fd()>=0&&!_closing else closed
+ if data.len==0: return 0
+ pending()==0 else wouldblock
+ wire byte[records.WIRE_CAP]
+ ok=false
+ defer {if !ok: _retire()}
+ take,n=_tls.seal_application(data,wire[..])?
+ sent=_write(&_tls,wire[..n] as str)?
+ if sent<n: _outgoing.push_bytes(wire[sent..n])
+ ok=true
+ take
+
+/// Queue close_notify behind accepted output and try one write. Retry on wouldblock.
+/// The read side stays available until peer close or an explicit close.
+Stream.try_shutdown()!WriteErr uses alloc io:
+ fd()>=0 else closed
+ if !_closing:
+  _tls.queue_close(&_outgoing)?
+  _closing=true
+ try_flush()?
