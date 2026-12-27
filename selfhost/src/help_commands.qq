@@ -58,7 +58,11 @@ Map symbols, effects and dependencies.
  elif cmd in "context","x": Entry{_context,
   "usage: qq context <Name> [--dense] [--limit N|--all] [-b N|--bytes N|--json] [files...]   x=--dense\nDefinition, callees, refs. -b caps UTF-8 bytes (min 4), an upper bound on byte-level BPE tokens. ... marks omissions.\n  ex: qq x Reader.take -b 512 std/bytes\n"}
  elif cmd in "verify","v": Entry{_verify,
-  "usage: qq verify [--brief] [--root-only] [--no-tests] [--smt-dir dir] [--json] [--timings] [files...]   v=--brief\nVerify req/ens contracts and bounds/division obligations. --root-only shows obligations from selected files while keeping global totals and exit status.\n  ex: qq verify --brief --no-tests std/bytes\n"}
+  r"usage: qq verify [--brief] [--root-only] [--no-tests] [--smt-dir dir] [--json] [--timings] [files...]   v=--brief
+Verify req/ens contracts and bounds/division obligations.
+--root-only shows obligations from selected files while keeping global totals and exit status.
+  qq verify --json --root-only src/main.qq
+"}
  elif cmd=="sym": Entry{cmd_sym,
   "usage: qq sym <Name> [--dense] [--json] [files...]\nExtract exact source of a declaration (name, mod.name, Type.method, mod.Type.method).\n  ex: qq sym Reader.take std/bytes\n"}
  elif cmd=="refs": Entry{_refs,
