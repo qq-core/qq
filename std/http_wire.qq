@@ -15,11 +15,6 @@ const _TCHAR byte[256] = [
  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 ]
 
-// The callers require eight bytes remaining. Keep every load bounds-checked.
-_word(s str,i uint) uint:
- lo=(s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
- lo|((s[i+4] as uint)<<32)|((s[i+5] as uint)<<40)|((s[i+6] as uint)<<48)|((s[i+7] as uint)<<56)
-
 /// Returns the exclusive end of a nonempty HTTP token starting at `start`.
 token(s str,start,end uint) ?uint:
  if end>s.len: return none
@@ -37,7 +32,7 @@ clean(s str,no_sp bool) bool:
  i=0; n=s.len
  if n>=8:
   lo=if no_sp: _S21 else: _S20
-  while n-i>=8 { w=_word(s,i); if ((w|(w-lo)|(w+_S01))&_S80)!=0: break; i+=8 }
+  while n-i>=8 { w=bytes.read_u64_le(s,i); if ((w|(w-lo)|(w+_S01))&_S80)!=0: break; i+=8 }
  while i<n { c=s[i]; if no_sp { if c<=0x20||c>=0x7f: return false } elif c==0x7f||(c<0x20&&c!='\t'): return false; i++ }
  true
 
@@ -69,12 +64,15 @@ crlf(s str,from,lim uint,bad *bool) ?uint:
  if lim>s.len { *bad=true; return none }
  i=from
  while i<lim:
+  while lim-i>=8:
+   w=bytes.read_u64_le(s,i); m=(w|(w-_S20))&_S80
+   if m!=0 { i+=ctz(m)>>3; break }
+   i+=8
+  if i==lim: break
   c=s[i]
   if c=='\n' { *bad=true; return none }
   if c=='\r' { if lim-i<2: return none; if s[i+1]!='\n' { *bad=true; return none }; return i }
   i++
-  if i-from>=4&&lim-i>=8:
-   while lim-i>=8 { w=_word(s,i); if ((w|(w-_S20))&_S80)!=0: break; i+=8 }
  none
 
 /// Locate CRLF at the end of a field, accepting a final value without CRLF for extra headers.
@@ -82,7 +80,7 @@ value_end(s str,i,end uint) ?uint:
  if end>s.len||i>end: return none
  while i<end:
   while end-i>=8:
-   w=_word(s,i); m=(w|(w-_S20)|(w+_S01))&_S80
+   w=bytes.read_u64_le(s,i); m=(w|(w-_S20)|(w+_S01))&_S80
    if m!=0 { i+=ctz(m)>>3; break }
    i+=8
   if i==end: break
@@ -267,6 +265,16 @@ test "wire bounds, numeric framing and line endings":
  bad=false
  assert(crlf("partial\r",0,8,&bad)==none&&!bad)
  assert(crlf("bad\n",0,4,&bad)==none&&bad)
+
+test "wire CRLF scanning respects caller bounds across word offsets":
+ line="..0123456789abcdef0123456789abcdef\r\nbody"
+ end=34
+ for offset..8:
+  start=2+offset
+  bad=false
+  for lim in [start,start+8,start+16,end,end+1]:
+   assert(crlf(line,start,lim,&bad)==none&&!bad)
+  assert((crlf(line,start,end+2,&bad) ??0)==end&&!bad)
 
 test "wire token and field value alphabets":
  wire byte[3] = ['a',0,'z']
