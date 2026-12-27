@@ -257,10 +257,8 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  if !_is_clib(fl.target):
   if sm.main_fn==ast.NO { io.eprint("qq "); io.eprint(cmd); io.eprintln(": no `main()` function found"); return 1 }
   f=&sm.fns[sm.main_fn]
-  if f.par_n!=0:
-   ast.err_code(sm.ctx,"E111",f.file,f.line,f.col,"main() takes no parameters, read arguments with os.argv")
-  elif f.ret!=tys.T_VOID && !sm.is_int(f.ret):
-   ast.err_code(sm.ctx,"E116",f.file,f.line,f.col,"main() must return void or an integer, use _=expr to discard a result")
+  if f.par_n!=0: ast.err_code(sm.ctx,"E111",f.file,f.line,f.col,"main() takes no parameters, read arguments with os.argv")
+  elif f.ret!=tys.T_VOID && !sm.is_int(f.ret): ast.err_code(sm.ctx,"E116",f.file,f.line,f.col,"main() must return void or an integer, use _=expr to discard a result")
   if sm.ctx.errs>0: return 1
  drop_emit.materialize_views(&sm)
  if cmd=="run" && fl.target=="interp":
