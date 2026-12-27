@@ -58,3 +58,7 @@ sparse(x,y,z,w,v uint,p *Counter) uint:
  use minimal=mir_sequence.plan(&sparse,6,1) else {assert(false);return}
  assert(minimal.regs==7&&mir_locations.valid(&sparse,&minimal,true,6))
  assert(mir_sequence.plan(&sparse,6,0)==none)
+ // The literals already occupy their final arguments. Only the
+ // receiver needs a copy from the saved register.
+ r=minimal.tails[1].yes
+ assert(r.end==r.first+1&&minimal.moves[r.first].src==6&&minimal.moves[r.first].dst==0)
