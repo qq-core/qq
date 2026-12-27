@@ -193,8 +193,11 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     let need_pthread = u.any(&[
         ThreadSpawn, ThreadJoin, MutexNew, MutexFree, MutexLock, MutexUnlock,
         CondNew, CondFree, CondWait, CondWaitTimeout, CondSignal, CondBroadcast,
-    ]) || (driver != Driver::Library && u.has(PollFds));
+    ]);
     let posix = [
+        // Keep the runtime headers in the first KiB for both link paths.
+        (need_pthread, "#include <pthread.h>\n"),
+        (!need_pthread && driver != Driver::Library && u.has(PollFds), "#ifndef _WIN32\n#include <pthread.h>\n#endif\n"),
         (u.has_capture || u.any(&[OpenFd, ReadDir, FsAt, ChmodExec, FdSetNonblock, TcpListen, TcpAccept, TcpConnect]), "#include <fcntl.h>\n"),
         (u.has_capture || u.any(&[ReadDir, FsAt, WriteFd, ReadFd, TruncateFd, CloseFd, FileSync, SeekFd, PreadFd, PwriteFd, Stat, FileExists, RemoveFile, RemoveDir, ChmodExec, GetPid, CpuCount, TcpListen, TcpAccept, TcpConnect]), "#include <unistd.h>\n"),
         ((driver != Driver::Library && u.has(WriteFd)) || u.any(&[FsAt, Mkdir, ChmodExec, PathKind, FileSize, Stat]), "#include <sys/stat.h>\n"),
@@ -207,10 +210,9 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         (u.has(RunProc), "#include <spawn.h>\n#include <sys/wait.h>\nextern char **environ;\n"),
         (u.has_capture && !u.has(RunProc), "#include <sys/wait.h>\n"),
         (u.any(&[ClockNs, UnixMs, ClockMs, SleepNs, TcpConnect, PollFds, CondNew, CondWaitTimeout]), "#include <time.h>\n"),
-        (need_pthread, "#include <pthread.h>\n"),
         (u.any(&[TcpListen, TcpLocalPort, TcpAccept, TcpConnect]), "#include <sys/socket.h>\n#include <netinet/in.h>\n#include <netinet/tcp.h>\n#include <arpa/inet.h>\n"),
         (u.has(TcpConnect), "#include <netdb.h>\n"),
-        (u.has_capture || u.any(&[TcpConnect, PollFds]), "#include <poll.h>\n"),
+        (u.has_capture || u.any(&[TcpConnect, PollFds]), "#ifndef _WIN32\n#include <poll.h>\n#endif\n"),
         (u.has(WriteFd) && !u.any(&[TcpListen, TcpLocalPort, TcpAccept, TcpConnect]), "#if !defined(__APPLE__) && !defined(_WIN32)\n#include <sys/socket.h>\n#endif\n"),
         (u.any(&[SysRandom, HashSeed]), "#if defined(__APPLE__)\n#include <sys/random.h>\n#elif !defined(_WIN32)\n#include <unistd.h>\n#endif\n"),
         (signals, "#include <signal.h>\n#include <stdatomic.h>\n"),
@@ -224,6 +226,9 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     }
     if need_posix {
         s.push_str("#include <stdint.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n");
+        if u.has(Udp) {
+            s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_winsock_header.qq")));
+        }
         for (cond, hdr) in posix {
             if cond { s.push_str(hdr); }
         }

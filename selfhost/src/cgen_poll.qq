@@ -1,4 +1,4 @@
-/// Share the POSIX poll runtime with the C11 bootstrap compiler.
+/// Share the poll runtime with the C11 bootstrap compiler.
 import cgen.*
 
 pkg emit(g *CGen,library,signal bool) uses alloc mem:
@@ -7,7 +7,18 @@ pkg emit(g *CGen,library,signal bool) uses alloc mem:
  _body(g)
 
 _body(g *CGen) uses alloc mem:
- w(g,r"enum { QQ_POLL_INLINE = 32 };
+ w(g,r"#if !defined(_WIN32) || defined(QQ_WINSOCK)
+enum { QQ_POLL_INLINE = 32 };
+
+#ifdef QQ_WINSOCK
+/* No pthread cache for Winsock. */
+#ifndef QQ_POLL_LIBRARY
+#define QQ_POLL_LIBRARY 1
+#endif
+typedef SOCKET qq_poll_fd;
+#else
+typedef int qq_poll_fd;
+#endif
 
 /* Linux poll already returns readiness separately for each descriptor slot. */
 #ifndef __linux__
@@ -16,7 +27,10 @@ _body(g *CGen) uses alloc mem:
 
 struct qq_poll_buf {
     size_t cap;
-    _Alignas(uint32_t) struct pollfd fds[];
+#ifndef QQ_WINSOCK
+    _Alignas(uint32_t)
+#endif
+    struct pollfd fds[];
 };
 
 #ifdef QQ_POLL_GROUPED
@@ -83,8 +97,8 @@ struct qq_poll_buf *qq_poll_reserve(size_t n, struct qq_poll_buf **temporary) {
 
 #ifdef QQ_POLL_GROUPED
 static uint32_t qq_poll_group(struct pollfd *pf, uint32_t *table, size_t mask,
-                              uint32_t *used, int fd, short events) {
-    uint64_t mixed = (uint64_t)(uint32_t)fd * 11400714819323198485ULL;
+                              uint32_t *used, qq_poll_fd fd, short events) {
+    uint64_t mixed = (uint64_t)fd * 11400714819323198485ULL;
     size_t h = (size_t)(mixed >> 32) & mask;
     for (;; h = (h + 1) & mask) {
         uint32_t group = table[h];
@@ -109,7 +123,7 @@ static inline uint64_t qq_poll_revents(short rv, uint32_t requested) {
 
 static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64_t to) {
     if (n > 268435456ULL) return -1;
-#ifdef QQ_POLL_SIGNAL
+#if defined(QQ_POLL_SIGNAL) && !defined(QQ_WINSOCK)
     int signal_fd = qq_signal_wait_fd();
 #else
     int signal_fd = -1;
@@ -139,16 +153,25 @@ static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64
         uint64_t fd, ev;
         memcpy(&fd, (const uint8_t *)(uintptr_t)fp + i * 8, 8);
         memcpy(&ev, (const uint8_t *)(uintptr_t)ep + i * 8, 8);
+#ifdef QQ_POLL_GROUPED
+        if (fd >> 63) { map[i] = 0; continue; }
+#endif
+#ifdef QQ_WINSOCK
+        if (!qq_is_socket(fd)) { map[i] = UINT32_MAX; to = 0; continue; }
+        SOCKET host_fd = qq_socket(fd);
+        short events = (short)((ev & 1 ? POLLRDNORM : 0) | (ev & 2 ? POLLWRNORM : 0));
+#else
         int host_fd = fd >> 63 ? -1 : fd > INT32_MAX ? INT32_MAX : (int)fd;
         short events = (short)((ev & 1 ? POLLIN : 0) | (ev & 2 ? POLLOUT : 0));
+#endif
 #ifdef QQ_POLL_GROUPED
-        if (host_fd < 0) { map[i] = 0; continue; }
         uint32_t group = qq_poll_group(pf, table, buckets - 1, &used, host_fd, events);
         map[i] = group | ((uint32_t)(ev & 3) << 29);
 #else
         pf[i] = (struct pollfd){.fd = host_fd, .events = events};
 #endif
     }
+#ifndef QQ_WINSOCK
 #ifdef QQ_POLL_GROUPED
     if (signal_fd >= 0) qq_poll_group(pf, table, buckets - 1, &used, signal_fd, POLLIN);
     /* Keep the original nfds for the kernel's descriptor-count check. */
@@ -156,9 +179,14 @@ static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64
 #else
     if (signal_fd >= 0) pf[n] = (struct pollfd){.fd = signal_fd, .events = POLLIN};
 #endif
+#endif
     int64_t ti = (int64_t)to;
     int t = ti < 0 ? -1 : ti > INT32_MAX ? INT32_MAX : (int)ti;
+#ifdef QQ_WINSOCK
+    int rc = qq_ws_wait(pf, used, t);
+#else
     int rc = qq_wait_ms(pf, (nfds_t)slots, t, 0);
+#endif
     if (rc < 0) { if (tmp) free(tmp); return rc; }
 #ifdef QQ_POLL_GROUPED
     int64_t ready = 0;
@@ -169,6 +197,10 @@ static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64
 #ifdef QQ_POLL_GROUPED
         uint32_t slot = map[i];
         uint64_t out = 0;
+#ifdef QQ_WINSOCK
+        if (slot == UINT32_MAX) out = 4;
+        else
+#endif
         if (rc && slot) {
             uint32_t group = slot & 0x1fffffffU, requested = slot >> 29;
             out = qq_poll_revents(pf[group - 1].revents, requested);
@@ -183,4 +215,10 @@ static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64
     return ready;
 }
 #undef QQ_POLL_GROUPED
+#else
+static int64_t qq_poll(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+    (void)a; (void)b; (void)c; (void)d; (void)e;
+    return -1;
+}
+#endif
 ")

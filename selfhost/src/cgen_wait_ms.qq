@@ -1,0 +1,26 @@
+/// Keep the original timeout across interrupted POSIX waits.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifndef _WIN32
+static int qq_wait_ms(struct pollfd *p, nfds_t n, int ms, uint64_t end) {
+ for(;;){
+  if(ms>0){
+   uint64_t now;
+   if(qq_read_clock_ns(&now)<0) return -1;
+   if(!end) end=now+(uint64_t)ms*1000000;
+   else if(now>=end) return 0;
+   else ms=(int)((end-now+999999)/1000000);
+  }
+  int rc=poll(p,n,ms);
+  if(rc>=0 || errno!=EINTR) return rc;
+  if(!ms) return 0;
+ }
+}
+#else
+static int qq_wait_ms(void *p,size_t n,int ms,uint64_t end) {
+ (void)p; (void)n; (void)ms; (void)end;
+ return -1;
+}
+#endif
+")

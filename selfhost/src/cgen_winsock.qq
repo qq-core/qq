@@ -1,0 +1,67 @@
+/// Tagged sockets share one close and poll path across both C11 emitters.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef QQ_WINSOCK
+// Keep SOCKET values distinct from CRT descriptors and negative poll sentinels.
+#define QQ_WS_TAG (UINT64_C(1) << 62)
+static inline int qq_is_socket(uint64_t fd) {
+    return (fd >> 62) == 1 && (fd ^ QQ_WS_TAG) < (uint64_t)INVALID_SOCKET;
+}
+static inline SOCKET qq_socket(uint64_t fd) {
+    return (SOCKET)(fd ^ QQ_WS_TAG);
+}
+
+// Each live socket holds one Winsock reference until close.
+static inline int qq_ws_start(void) {
+    WSADATA info;
+    if (WSAStartup(MAKEWORD(2,2), &info)) return 0;
+    if (info.wVersion == MAKEWORD(2,2)) return 1;
+    WSACleanup();
+    return 0;
+}
+
+static inline SOCKET qq_ws_new(int family, int type, int protocol) {
+    SOCKET s = WSASocketW(family, type, protocol, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (s == INVALID_SOCKET || (uint64_t)s < QQ_WS_TAG) return s;
+    closesocket(s);
+    return INVALID_SOCKET;
+}
+
+static inline int64_t qq_ws_owned(SOCKET s) {
+    return (int64_t)(QQ_WS_TAG | (uint64_t)s);
+}
+
+static inline int64_t qq_ws_release(SOCKET s) {
+    if (s != INVALID_SOCKET) closesocket(s);
+    WSACleanup();
+    return -1;
+}
+
+static inline int64_t qq_close_fd(uint64_t fd) {
+    if (!qq_is_socket(fd)) return fd > INT32_MAX ? -1 : _close((int)fd);
+    if (closesocket(qq_socket(fd))) return -1;
+    return WSACleanup();
+}
+
+static inline int qq_ws_wait(WSAPOLLFD *fds, ULONG n, int ms) {
+    if (!n) {
+        if (ms) Sleep(ms < 0 ? INFINITE : (DWORD)ms);
+        return 0;
+    }
+    ULONGLONG end = 0;
+    for (;;) {
+        if (ms > 0) {
+            ULONGLONG now = GetTickCount64();
+            if (!end) end = now + (unsigned)ms;
+            else if (now >= end) return 0;
+            else ms = (int)(end - now);
+        }
+        int rc = WSAPoll(fds, n, ms);
+        if (rc != SOCKET_ERROR) return rc;
+        if (WSAGetLastError() != WSAEINTR) return -1;
+        if (!ms) return 0;
+    }
+}
+#endif
+")

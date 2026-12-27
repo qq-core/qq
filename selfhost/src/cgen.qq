@@ -363,7 +363,7 @@ _emit_runtime(g *CGen, library bool):
  do{r=read((int)fd,p,(size_t)n);}while(r<0&&errno==EINTR);return qq_fd_result(r);
 }
 ")
- if has(g, BI_CLOSE_FD): w(g, "static inline int64_t qq_close_fd(uint64_t fd){return fd>INT32_MAX?-1:(int64_t)close((int)fd);}\n")
+ if has(g, BI_CLOSE_FD): w(g, "#ifndef QQ_WINSOCK\nstatic inline int64_t qq_close_fd(uint64_t fd){return fd>INT32_MAX?-1:(int64_t)close((int)fd);}\n#endif\n")
  if has(g, BI_OPEN_FD):
   cgen_open_fd.emit(g)
   w(g, "static int64_t qq_open_fd(qqt_str s,uint64_t fl,uint64_t m){int of=qq_open_flags(fl);return of<0?-1:qq_open_path(qq_cstr(s),of,m);}\n")
@@ -421,8 +421,8 @@ _emit_runtime(g *CGen, library bool):
  if has(g, BI_CLOCK_MS) || has(g, BI_UNIX_MS): clock_rt.emit_c(g, has(g, BI_UNIX_MS))
  if has(g, BI_PUTS): w(g, "static inline void qq_puts(qqt_str s){if(s.len)fwrite(s.ptr,1,(size_t)s.len,stdout);fputc('\\n',stdout);fflush(stdout);}\n")
  if has(g, BI_EPUTS): w(g, "static inline void qq_eputs(qqt_str s){if(s.len)fwrite(s.ptr,1,(size_t)s.len,stderr);fputc('\\n',stderr);fflush(stderr);}\n")
+ if has(g,BI_UDP) {cgen_winsock.emit(g);cgen_udp.emit(g)}
  cgen_rt.emit_sync_net(g, library); if has(g, BI_REACTOR): cgen_reactor.emit(g)
- if has(g,BI_UDP): cgen_udp.emit(g)
  cgen_isa.emit_isa_helpers(g)
  cgen_load.helpers(g)
 

@@ -226,7 +226,9 @@ bad:
         use std::fmt::Write;
         let _ = writeln!(s, "static uint64_t qq_{name}_fd(uint64_t fd, uint64_t p, uint64_t n, uint64_t off) {{ if (fd > INT32_MAX || off > INT64_MAX || n > (uint64_t)SSIZE_MAX) return UINT64_MAX; if (!n) return 0; ssize_t r; do {{ r = {name}((int)fd, ({qual}void*)(uintptr_t)p, (size_t)n, (off_t)off); }} while (r < 0 && errno == EINTR); return (uint64_t)(int64_t)r; }}");
     }
-    if u.has(CloseFd) { s.push_str("static inline uint64_t qq_close_fd(uint64_t fd) { return fd > INT32_MAX ? UINT64_MAX : (uint64_t)(int64_t)close((int)fd); }\n"); }
+    if u.has(CloseFd) {
+        s.push_str("#ifndef QQ_WINSOCK\nstatic inline uint64_t qq_close_fd(uint64_t fd) { return fd > INT32_MAX ? UINT64_MAX : (uint64_t)(int64_t)close((int)fd); }\n#endif\n");
+    }
     emit_sync_net_helpers(s, u, library); if u.has(Reactor) { super::reactor::emit(s); } emit_isa_helpers(s, u);
 }
 fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
@@ -308,21 +310,8 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
 "),
         (u.has(TcpAccept), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_accept_flags.qq"))),
         (u.has(TcpAccept) && !signal_waits, "static uint64_t qq_tcp_accept(uint64_t fd) { if (fd > INT32_MAX) return UINT64_MAX; int c;\n#if defined(__linux__) || defined(__FreeBSD__)\n do { c = accept4((int)fd, NULL, NULL, SOCK_CLOEXEC); } while (c < 0 && errno == EINTR);\n#else\n do { c = accept((int)fd, NULL, NULL); } while (c < 0 && errno == EINTR);\n c = qq_accept_flags(c);\n#endif\n if (c >= 0) qq_nosigpipe(c); return (uint64_t)(int64_t)c; }\n"),
-        (u.any(&[TcpConnect, PollFds]), "static int qq_wait_ms(struct pollfd *p, nfds_t n, int ms, uint64_t end) {
- for(;;){
-  if(ms>0){
-   uint64_t now;
-   if(qq_read_clock_ns(&now)<0) return -1;
-   if(!end) end=now+(uint64_t)ms*1000000;
-   else if(now>=end) return 0;
-   else ms=(int)((end-now+999999)/1000000);
-  }
-  int rc=poll(p,n,ms);
-  if(rc>=0 || errno!=EINTR) return rc;
-  if(!ms) return 0;
- }
-}
-"),
+        (u.any(&[TcpConnect, PollFds]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_wait_ms.qq"))),
+        (u.has(Udp), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_winsock.qq"))),
         (u.has(Udp), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_udp.qq"))),
         (u.has(TcpConnect), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_tcp_connect.qq"))),
         (u.has(TcpConnect), "static uint64_t qq_tcp_conn(uint64_t hp, uint64_t hl, uint64_t port, uint64_t first, uint64_t ms) { if (!hl || port > 65535ULL || ms > 2147483647ULL) return UINT64_MAX; return (uint64_t)(int64_t)qq_tcp_dial(qq_cstr(hp,hl),(uint16_t)port,first!=0,(int)ms); }\n"),

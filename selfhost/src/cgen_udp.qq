@@ -10,6 +10,7 @@ pkg emit(g *CGen) uses alloc mem:
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#endif
 
 // Four words carry an address. Port and IP bytes stay in network order.
 // Family (2 or 10) and the IPv6 interface index are little-endian.
@@ -55,6 +56,15 @@ static int qq_udp_out(const union qq_udp_addr *a,socklen_t len,unsigned char *p)
     for(int i=0;i<4;i++) p[24+i]=(unsigned char)(s>>(8*i));
     return 0;
 }
+#ifdef QQ_WINSOCK
+static int64_t qq_udp_bind(const struct sockaddr *a,socklen_t len) {
+    if(!qq_ws_start()) return -1;
+    SOCKET s=qq_ws_new(a->sa_family,SOCK_DGRAM,IPPROTO_UDP);
+    u_long nonblock=1;
+    if(s!=INVALID_SOCKET && !ioctlsocket(s,FIONBIO,&nonblock) && !bind(s,a,len)) return qq_ws_owned(s);
+    return qq_ws_release(s);
+}
+#else
 static int qq_udp_bind(const struct sockaddr *a,socklen_t len) {
 #if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
     int fd=socket(a->sa_family,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
@@ -67,9 +77,16 @@ static int qq_udp_bind(const struct sockaddr *a,socklen_t len) {
     if(bind(fd,a,len)<0){close(fd);return -1;}
     return fd;
 }
+#endif
 static int64_t qq_udp(uint64_t op,uint64_t data,uint64_t addr,uint64_t n,uint64_t raw) {
-    if(!addr || (op && raw>INT32_MAX)) return -1;
+    if(!addr) return -1;
+#ifdef QQ_WINSOCK
+    if(op && !qq_is_socket(raw)) return -1;
+    SOCKET fd=qq_socket(raw);
+#else
+    if(op && raw>INT32_MAX) return -1;
     int fd=(int)raw;
+#endif
     unsigned char *p=(unsigned char*)(uintptr_t)addr;
     union qq_udp_addr a={0};
     socklen_t len=sizeof(a);
@@ -83,12 +100,12 @@ static int64_t qq_udp(uint64_t op,uint64_t data,uint64_t addr,uint64_t n,uint64_
                 struct ip_mreq m={0};
                 m.imr_multiaddr=a.v4.sin_addr;
                 memcpy(&m.imr_interface,p+8,4);
-                return setsockopt(fd,IPPROTO_IP,op==11?IP_ADD_MEMBERSHIP:IP_DROP_MEMBERSHIP,&m,sizeof(m));
+                return setsockopt(fd,IPPROTO_IP,op==11?IP_ADD_MEMBERSHIP:IP_DROP_MEMBERSHIP,(const char*)&m,sizeof(m));
             }
             struct ipv6_mreq m={0};
             m.ipv6mr_multiaddr=a.v6.sin6_addr;
             m.ipv6mr_interface=a.v6.sin6_scope_id;
-            return setsockopt(fd,IPPROTO_IPV6,op==11?IPV6_JOIN_GROUP:IPV6_LEAVE_GROUP,&m,sizeof(m));
+            return setsockopt(fd,IPPROTO_IPV6,op==11?IPV6_JOIN_GROUP:IPV6_LEAVE_GROUP,(const char*)&m,sizeof(m));
         }
     }
     if(op==2 || op==3){
@@ -100,12 +117,33 @@ static int64_t qq_udp(uint64_t op,uint64_t data,uint64_t addr,uint64_t n,uint64_
         if(op<9){
             if(!n || n>INT32_MAX) return -1;
             value=(int)n;
-            return setsockopt(fd,SOL_SOCKET,opt,&value,sizeof(value));
+            return setsockopt(fd,SOL_SOCKET,opt,(const char*)&value,sizeof(value));
         }
         socklen_t size=sizeof(value);
-        return getsockopt(fd,SOL_SOCKET,opt,&value,&size)<0?-1:value;
+        return getsockopt(fd,SOL_SOCKET,opt,(char*)&value,&size)<0?-1:value;
     }
     if(op<4 || op>6 || n>65535 || (!data && n)) return -1;
+#ifdef QQ_WINSOCK
+    char scratch;
+    char *buf=n?(char*)(uintptr_t)data:&scratch;
+    for(;;){
+        int rc;
+        if(op==6){
+            len=sizeof(a);
+            rc=recvfrom(fd,buf,n?(int)n:1,0,&a.sa,&len);
+        } else if(op==4) rc=send(fd,buf,(int)n,0);
+        else rc=sendto(fd,buf,(int)n,0,&a.sa,len);
+        if(rc==SOCKET_ERROR){
+            int code=WSAGetLastError();
+            if(code==WSAEWOULDBLOCK) return -11;
+            if(code==WSAEINTR) continue;
+            if(op!=6 || code!=WSAEMSGSIZE) return -1;
+            rc=(int)n+1;
+        }
+        if(op==6 && qq_udp_out(&a,len,p)<0) return -1;
+        return rc;
+    }
+#else
     void *buf=(void*)(uintptr_t)data;
     // Keep individual calls nonblocking even if another handle changes the file status flags.
 #ifdef MSG_DONTWAIT
@@ -134,11 +172,6 @@ static int64_t qq_udp(uint64_t op,uint64_t data,uint64_t addr,uint64_t n,uint64_
         }
     } while(r<0 && errno==EINTR);
     return r>=0?r:(errno==EAGAIN || errno==EWOULDBLOCK?-11:-1);
-}
-#else
-static int64_t qq_udp(uint64_t op,uint64_t data,uint64_t addr,uint64_t n,uint64_t fd) {
-    (void)op; (void)data; (void)addr; (void)n; (void)fd;
-    return -1;
-}
 #endif
+}
 ")

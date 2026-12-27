@@ -33,9 +33,19 @@ parse_link_flag(sub, a str, i *uint, n uint, dirs, libs *Vec<str>, ok *bool) boo
  else: dirs.push(val)
  true
 
-_push_link_args(sp *Pool, av *Vec<str>, dirs, libs const []str) uses alloc:
+// The preamble puts Winsock and pthread before the other platform headers.
+_headers(src str) str: if src.len>1024: src[..1024] else: src
+
+_push_link_args(sp *Pool,av *Vec<str>,dirs,libs const []str,src str,win bool,cross_dll bool=false) uses alloc:
  for d in dirs: av.push(join2(sp, "-L", d))
  for l in libs: av.push(join2(sp, "-l", l))
+ if win||cross_dll:
+  h=_headers(src)
+  if str.contains(h,"#define QQ_WINSOCK 1"): av.push("-lws2_32")
+  if str.contains(h,"#include <pthread.h>")&&!str.contains(h,"#ifndef _WIN32\n#include <pthread.h>"):
+   av.push("-l:libwinpthread.a")
+   // GCC uses libgcc to implement the thread-local mutex identity on Windows.
+   if cross_dll: av.push("-static-libgcc")
 
 _compiler_prefix(sp *Pool, cc, stage_dir str, host_windows bool) Vec<str> uses alloc:
  args=vec.with_cap<str>(13)
@@ -150,7 +160,7 @@ compile_split(sp *Pool, c_src, stage_dir, link_out, oflag str, is_mac, is_win, n
  for op in o_paths: lav.push(op)
  for object in bundle_objects: lav.push(object)
  lav.push("-o"); lav.push(link_out)
- _push_link_args(sp, &lav, link_dirs, link_libs)
+ _push_link_args(sp,&lav,link_dirs,link_libs,c_src,is_win)
  if !is_mac && !is_win: lav.push("-lm")
  if os.exec(lav.as_slice()) == 0: 1 else: -1
 
@@ -187,8 +197,7 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  oflag = join2(sp, "-O", opt)
  cc = if is_dll && !is_win: "x86_64-w64-mingw32-gcc" elif host_windows: source_path.resolve_win_tool(sp, "clang") else: "clang"
  if cc.len == 0 { io.eprintln("qq build: clang not found on PATH outside current directory"); fs.remove_all(stage_dir) !_: _ = 0; return false }
- hdr = if c_src.len > 1024: c_src[..1024] else: c_src
- need_pth = !is_win && !is_dll && (str.contains(hdr, "#include <pthread.h>") || groups.len>0)
+ need_pth=!is_win&&!is_dll&&(groups.len>0||str.contains(_headers(c_src),"#include <pthread.h>"))
  use compiler=_compiler_prefix(sp,cc,stage_dir,host_windows)
  // Split units, bundled sources and the single-file compiler share these code generation flags.
  driver_len=compiler.len
@@ -261,7 +270,7 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
   else:
    for object in bundle_objects: av.push(object)
    av.push("-o"); av.push(link_out)
-   _push_link_args(sp, &av, link_dirs, link_libs)
+   _push_link_args(sp,&av,link_dirs,link_libs,c_src,is_win,is_dll&&!is_win)
    if (!is_mac || is_dll) && !is_win: av.push("-lm")
    rc = _run_c_driver(av.as_slice(),is_dll&&!is_win)
  imp = if is_dll && is_win: c_hdr.replace_ext(sp, link_out, ".lib") else: ""
