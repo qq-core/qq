@@ -17,7 +17,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 - Use `opt ?? v` on `none`. Exit with `opt ?? return v`, `opt ?? fail tag`, `opt ?? break` or `opt ?? continue`. Put setup before a direct exit in `opt ?? { ... }`. Inside braces, including closures and handlers, nest `if ok { ... }` and `while ok { ... }`.
 - `enum E: a b(uint)`. Match payloads. Same-type fieldless enums support `==`/`!=`. `a|b` needs identical bindings. `_: {}` is an empty statement arm. `opt==none` avoids moving. Unwrap `?T` with `if x=opt:` or `opt?`.
 - Declare errors with `type E=a|b` and return `R!E`. Raise with `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. Handle any tag with `!_: ...`. E112 marks an unhandled call. Handle `read() uint!bad(uint): fail bad(3)` with `read() !bad(n): n`. Executables support `uint` payloads on direct calls to non-generic functions with all arguments supplied. Use bare tags for other runtime cases. In test loops catch the expected tag with `continue`.
-- An f-string such as `f"{x:08x}"` creates a `Buf` and needs `uses alloc` where effects are declared. A returned slice borrows from its input root. Use `qq ownership NAME --json FILE` and inspect `return_from`.
+- Compare `str` with `==`. Use multiline raw `r"..."` and string or byte range patterns in `match`. `f"{x:08x}"` makes a `Buf` and needs `uses alloc`. See `return_from` in `qq ownership NAME --json FILE`.
 
 ## Ownership and effects
 
