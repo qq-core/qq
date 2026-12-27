@@ -100,6 +100,7 @@ Reader._append_rest(out *str.Buf, start, left uint) uint!toolong uses alloc:
 /// Appends bytes up to and including `delim` (or EOF) into `out`.
 /// Returns `false` on clean EOF with 0 bytes. Fails `toolong` without OOM if `max_bytes` is exceeded.
 /// On `toolong`, `out` is restored. Call `skip_until(delim)` to discard the rest of the record.
+/// On `read`, `out` keeps its original contents. Bytes consumed before the error stay consumed.
 Reader.read_until_into(delim byte, out *str.Buf, max_bytes uint = 1048576) bool!read|toolong uses io alloc:
  start = out.len
  while _pos < _end || _refill_for(out, start)?:
@@ -113,6 +114,7 @@ Reader.read_until_into(delim byte, out *str.Buf, max_bytes uint = 1048576) bool!
 
 /// Appends the next line into `out`, stripping trailing `\n` or `\r\n` (zero alloc when `out` is reused).
 /// Returns `false` on clean EOF. Fails `toolong` if line bytes before `\n` exceed `max_bytes`.
+/// On `read`, `out` keeps its original contents. Bytes consumed before the error stay consumed.
 Reader.read_line_into(out *str.Buf, max_bytes uint = 1048576) bool!read|toolong uses io alloc:
  start = out.len
  while _pos < _end || _refill_for(out, start)?:
@@ -134,12 +136,14 @@ Reader.read_line_into(out *str.Buf, max_bytes uint = 1048576) bool!read|toolong 
  out.len > start
 
 /// Reads the next line as an owned `str.Buf`, or returns `none` on EOF.
+/// On `read`, bytes consumed before the error stay consumed.
 Reader.read_line(max_bytes uint = 1048576) ?str.Buf!read|toolong uses io alloc:
  b = str.buf_new()
  if !read_line_into(&b, max_bytes)?: return none
  b
 
 /// Reads exactly `n` bytes into `out`, failing `eof` (and restoring `out`) if fewer remain.
+/// On `read`, `out` keeps its original contents. Bytes consumed before the error stay consumed.
 Reader.read_exact_into(n uint, out *str.Buf)!read|eof uses io alloc:
  start = out.len; rem = n
  while rem > 0:
@@ -160,12 +164,14 @@ Reader.read_exact_into(n uint, out *str.Buf)!read|eof uses io alloc:
   _pos += take; rem -= take
 
 /// Reads all remaining bytes into `out`, failing `toolong` if `max_bytes` is exceeded.
+/// On `read`, `out` keeps its original contents. Bytes consumed before the error stay consumed.
 Reader.read_all_into(out *str.Buf, max_bytes uint = 67108864)!read|toolong uses io alloc:
  start = out.len
  while _pos < _end || _refill_for(out, start)?:
   max_bytes = _append_rest(out, start, max_bytes)?
 
 /// Skips bytes up to and including `delim` (or EOF), returning total bytes skipped.
+/// On `read`, bytes consumed before the error stay consumed.
 Reader.skip_until(delim byte) uint!read uses io:
  skipped = 0
  while true:
