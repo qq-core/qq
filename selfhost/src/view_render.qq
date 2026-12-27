@@ -326,13 +326,18 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
  for d in ctx.decls: if d.kind==DK_GLOBAL: v.globals.push(d.name)
  if lang==JS:
   v.writes=_next_writes(ctx)
-  if ctx.carms.len>0: v.js_err=view_names.local(&v,tokens,"err")
+  if ctx.carms.len>0:
+   error_name=view_names.local(&v,tokens,"err")
+   v.js_err=error_name
  if lang==GO:
   view_format.prepare(&v,tokens);view_str.prepare(&v,tokens)
   v.go_prefix=view_names.go_prefix(src,tokens)
-  v.go_err=view_names.local(&v,tokens,"err")
-  v.go_result=view_names.local(&v,tokens,"result")
-  v.go_error_pkg=view_names.local(&v,tokens,"errors")
+  go_err_name=view_names.local(&v,tokens,"err")
+  v.go_err=go_err_name
+  go_result_name=view_names.local(&v,tokens,"result")
+  v.go_result=go_result_name
+  go_error_pkg_name=view_names.local(&v,tokens,"errors")
+  v.go_error_pkg=go_error_pkg_name
   for m in ctx.imports if m.path=="errors" {v.go_error_pkg=import_alias(m);v.go_errors_imported=true}
   for d in ctx.decls: if view_go.unit_enum(ctx,d): v.go_enums.push(d.name)
  if lang==PY:
