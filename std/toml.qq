@@ -89,43 +89,6 @@ Doc.close() uses alloc {items.close();pool.close();lookup.close()}
 /// Borrows `n` bytes of the document pool at `off`, returning an empty string if out of range.
 item_str(d *Doc,off uint,n uint) str {if n==0||off>d.pool.len||n>d.pool.len-off: "" else: d.pool.as_str()[off..off+n]}
 
-// 256B register-hoisted LUT (bit 6 set for ASCII): 0=safe str, 1=bare key, 2=bad ctrl, 3=bare val, 4=group bare val.
-const _CH byte[256]=[
- 0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x48,0x44,0x44,0x44,0x44,0x44,0x44,
- 0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,0x44,
- 0x49,0x59,0x40,0x41,0x59,0x59,0x59,0x40,0x59,0x59,0x59,0x59,0x49,0x5b,0x59,0x59,
- 0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x59,0x59,0x59,0x49,0x59,0x59,
- 0x59,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,
- 0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x49,0x58,0x49,0x59,0x5b,
- 0x59,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,
- 0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x5b,0x49,0x59,0x49,0x59,0x44,
- 0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,
- 0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,
- 0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,
- 0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,
- 0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,
- 0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,
- 0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,
- 0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,0x59,
-]
-
-_is_hws(c byte) bool: c==' '||c=='\t'
-_skip_hws(s str,p *uint) {i=*p;n=s.len;while i<n&&(s[i]==' '||s[i]=='\t'): i++;*p=i}
-
-_skip_ws_nl(s str,p,ln *uint,line_start ?*uint=none) bool:
- i=*p;l=*ln;n=s.len
- while i<n:
-  c=s[i]
-  if c==' '||c=='\t': i++
-  elif c=='\r'||c=='\n':
-   if c=='\r' {i++;if i>=n||s[i]!='\n': return false}
-   i++;l++;if at=line_start: *at=i
-  elif c=='#':
-   i=scalar.comment_end(s,i+1)
-   if i<n&&s[i]!='\n'&&s[i]!='\r': return false
-  else: break
- *p=i;*ln=l;true
-
 const _COPY=1;const _BORROW=2;const _SKIP=3
 struct _Span: off,len uint,borrowed bool
 struct _Entry: off,len uint,val _Span
@@ -138,7 +101,7 @@ _read_str(s str,p *uint,pool *str.Buf,mode uint,ln ?*uint=none) ?_Span uses allo
  st=i;saved=pool.len;ones=0x0101_0101_0101_0101
  quote=(q as uint)*ones;esc=if q=='"': 0x5c5c_5c5c_5c5c_5c5c else: quote
  while i<n:
-  i=scalar.str_stop(s,_CH,i,quote,esc)
+  i=scalar.str_stop(s,i,quote,esc)
   if i>=n: return none
   c=s[i]
   if c==q:
@@ -159,7 +122,7 @@ _read_str(s str,p *uint,pool *str.Buf,mode uint,ln ?*uint=none) ?_Span uses allo
    if mode==_BORROW&&saved==pool.len: return _Span{off=st len=i-st borrowed=true}
    if i>st: pool.push(s[st..i])
    return _Span{off=saved len=pool.len-saved borrowed=false}
-  if (_CH[c as uint]&4)!=0:
+  if (scalar.CH[c as uint]&4)!=0:
    if !multi||(c!='\n'&&c!='\r'): return none
    line=ln else return none
    if c=='\r':
@@ -230,48 +193,35 @@ _Keys._read(s str,p *uint,pool *str.Buf,parent,kind uint,selector ?*ti.Selector=
   i=*p;if i>=n: return none
   off=pool.len;c=s[i]
   if c=='"'||c=='\'':
-   _=_read_str(s,p,pool,_COPY)?;i=*p
+   _=_read_str(s,p,pool,_COPY)?;i=scalar.skip_hws(s,*p)
    if sel=selector:
-    _skip_hws(s,&i)
     if kind!=TK_KV||(i<n&&s[i]=='.')||sel.leaf: sel.part(pool.as_str(),start,off)
-  elif (_CH[c as uint]&2)!=0 {st=i;i++;while i<n&&(_CH[s[i] as uint]&2)!=0: i++;pool.push(s[st..i])}
+  elif (scalar.CH[c as uint]&2)!=0:
+   st=i;i++
+   while i<n&&(scalar.CH[s[i] as uint]&2)!=0: i++
+   pool.push(s[st..i]);i=scalar.skip_hws(s,i)
   else: return none
-  while i<n&&(s[i]==' '||s[i]=='\t'): i++
   if i>=n||s[i]!='.' { *p=i;return _add(pool.as_str(),off,id,kind)}
   id=_add(pool.as_str(),off,id,if kind==TK_KV: _DOTTED else: _IMPLICIT)?
-  i++;while i<n&&(s[i]==' '||s[i]=='\t'): i++
-  *p=i;pool.push_byte('.')
+  *p=scalar.skip_hws(s,i+1);pool.push_byte('.')
  none
-
-_scan_bare_in_group(s str,start uint) uint:
- i=start;n=s.len
- while i<n:
-  while i<n&&(_CH[s[i] as uint]&16)!=0: i++
-  if i>=n: break
-  b=s[i]
-  // Only an hour prefix can extend a date past a space. A colon may belong to a comment or the next item.
-  if b==' '&&i-start==10&&n-i>3&&s[i+3]==':'&&scalar.dig2(s,i+1,0,23) {i++;continue}
-  if b in ',','}',']','#','\r','\n',' ','\t': break
-  return start
- if scalar.bare_kind(s[start..i])==.none_: return start
- i
 
 _scan_arr(s str,p,ln *uint,pool *str.Buf,depth uint) bool uses alloc:
  if depth>=64: return false
  cur=*p;n=s.len;if cur>=n: return false
  *p=cur+1
  while true:
-  if !_skip_ws_nl(s,p,ln): return false
+  if !scalar.skip_ws_nl(s,p,ln): return false
   cur=*p;if cur>=n: return false
   c=s[cur]
   if c==']' { *p=cur+1;return true}
   if c=='"'||c=='\'': _=_read_str(s,p,pool,_SKIP,ln) else return false
   elif c=='[' {if !_scan_arr(s,p,ln,pool,depth+1): return false}
   elif c=='{' {if !_group(s,p,ln,pool,depth+1,none): return false}
-  else {e=_scan_bare_in_group(s,cur);if e==cur: return false;*p=e}
+  else {e=scalar.scan_bare_in_group(s,cur);if e==cur: return false;*p=e}
   cur=*p
   if cur<n&&s[cur]==',' { *p=cur+1;continue}
-  if !_skip_ws_nl(s,p,ln): return false
+  if !scalar.skip_ws_nl(s,p,ln): return false
   cur=*p;if cur>=n: return false
   if s[cur]==']' { *p=cur+1;return true}
   if s[cur]!=',': return false
@@ -284,26 +234,26 @@ _group(s str,p,ln *uint,pool *str.Buf,depth uint,fields ?*vec.Vec<_Entry>,select
  mode=if _=fields: _BORROW else: _SKIP
  saved=pool.len;*p=cur+1;keys=_keys()
  while true:
-  cur=*p;while cur<n&&(s[cur]==' '||s[cur]=='\t'): cur++
+  cur=scalar.skip_hws(s,*p)
   if cur>=n: return false
   if s[cur]=='}' {if keys.sn>0||keys.parts.len>0: return false;break}
   *p=cur;ko=pool.len
   _=keys._read(s,p,pool,0,TK_KV,selector) else return false
   cur=*p;if cur>=n||s[cur]!='=': return false
-  cur++;while cur<n&&(s[cur]==' '||s[cur]=='\t'): cur++
+  cur=scalar.skip_hws(s,cur+1)
   if cur>=n: return false
   *p=cur;kl=pool.len-ko;start=cur;c=s[start]
   val=if c=='"'||c=='\'': _read_str(s,p,pool,mode,ln) else return false
   else:
    if c=='[' {if !_scan_arr(s,p,ln,pool,depth+1): return false}
    elif c=='{' {if !_group(s,p,ln,pool,depth+1,none): return false}
-   else {e=_scan_bare_in_group(s,start);if e==start: return false;*p=e}
+   else {e=scalar.scan_bare_in_group(s,start);if e==start: return false;*p=e}
    _Span{off=start len=*p-start borrowed=true}
   if out=fields:
    if sel=selector:
     if sel.active(): ko,kl=sel.inline_path(pool,ko+kl)
    out.push(_Entry{off=ko len=kl =val})
-  cur=*p;while cur<n&&(s[cur]==' '||s[cur]=='\t'): cur++
+  cur=scalar.skip_hws(s,*p)
   if cur>=n: return false
   if s[cur]=='}': break
   if s[cur]!=',': return false
@@ -320,7 +270,7 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
  keys=_keys(kest)
  while true:
   before=ln
-  if !_skip_ws_nl(src,&pos,&ln,&line_start): fail badtoml
+  if !scalar.skip_ws_nl(src,&pos,&ln,&line_start): fail badtoml
   if pos>=sn: return
   if items.len>0&&ln==before: fail badtoml
   if L.size>0:
@@ -329,7 +279,7 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
   start_ln=ln;start=pool.len
   if src[pos]=='[':
    pos++;arr=pos<sn&&src[pos]=='[';if arr: pos++
-   _skip_hws(src,&pos);kind=if arr: TK_ARRAY_TABLE else: TK_TABLE
+   pos=scalar.skip_hws(src,pos);kind=if arr: TK_ARRAY_TABLE else: TK_TABLE
    section=keys._read(src,&pos,pool,0,kind,&selector) else fail badtoml
    if pos>=sn||src[pos]!=']': fail badtoml
    pos++;if arr {if pos>=sn||src[pos]!=']': fail badtoml;pos++}
@@ -339,7 +289,7 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
   else:
    id=keys._read(src,&pos,pool,section,TK_KV,&selector) else fail badtoml
    if pos>=sn||src[pos]!='=': fail badtoml
-   pos++;_skip_hws(src,&pos);if pos>=sn: fail badtoml
+   pos=scalar.skip_hws(src,pos+1);if pos>=sn: fail badtoml
    vc=src[pos];k=*keys._ref(id-1);iso=cur_so;isl=cur_sl
    if k.parent!=section:
     if selector.active():
@@ -363,9 +313,9 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
     if !_group(src,&pos,&ln,pool,0,none): fail badtoml
     pool.push(src[vs..pos])
    else:
-    vs=pos;while pos<sn&&(_CH[src[pos] as uint]&8)!=0: pos++
+    vs=pos;while pos<sn&&(scalar.CH[src[pos] as uint]&8)!=0: pos++
     if pos<sn&&src[pos]!='\n'&&src[pos]!='\r'&&src[pos]!='#': fail badtoml
-    raw_v=src[vs..pos];ve=raw_v.len;while ve>0&&_is_hws(raw_v[ve-1]): ve--
+    raw_v=src[vs..pos];ve=raw_v.len;while ve>0&&scalar.is_hws(raw_v[ve-1]): ve--
     val_kind=scalar.bare_kind(raw_v[..ve]);if val_kind==.none_: fail badtoml
     pool.push(raw_v[..ve])
    items.push(Item{
@@ -418,26 +368,26 @@ parse(src str,max_bytes uint=DEFAULT_MAX_BYTES,max_items uint=DEFAULT_MAX_ITEMS)
 /// Unquotes one TOML basic or literal string, including multiline values.
 unquote(raw str,pool *str.Buf) str!badtoml uses alloc:
  str.is_utf8(raw) else badtoml
- saved=pool.len;p=0;ln=1;_skip_hws(raw,&p)
+ saved=pool.len;p=scalar.skip_hws(raw,0);ln=1
  span=_read_str(raw,&p,pool,_BORROW,&ln) else {pool.truncate(saved);fail badtoml}
- if p<raw.len: _skip_hws(raw,&p)
+ p=scalar.skip_hws(raw,p)
  p==raw.len else {pool.truncate(saved);fail badtoml}
  span._text(raw,pool.as_str())
 
 _arr_into(raw str,out *vec.Vec<str>,pool *str.Buf) bool uses alloc:
  p=0;ln=1
- if !_skip_ws_nl(raw,&p,&ln)||p>=raw.len||raw[p]!='[': return false
+ if !scalar.skip_ws_nl(raw,&p,&ln)||p>=raw.len||raw[p]!='[': return false
  p++;spans=vec.new<_Span>()
  while true:
-  if !_skip_ws_nl(raw,&p,&ln)||p>=raw.len: return false
+  if !scalar.skip_ws_nl(raw,&p,&ln)||p>=raw.len: return false
   if raw[p]==']' {p++;break}
   span=_read_str(raw,&p,pool,_BORROW,&ln) else return false
   spans.push(span)
-  if !_skip_ws_nl(raw,&p,&ln)||p>=raw.len: return false
+  if !scalar.skip_ws_nl(raw,&p,&ln)||p>=raw.len: return false
   if raw[p]==']' {p++;break}
   if raw[p]!=',': return false
   p++
- if !_skip_ws_nl(raw,&p,&ln)||p!=raw.len: return false
+ if !scalar.skip_ws_nl(raw,&p,&ln)||p!=raw.len: return false
  _emit_arr(raw,pool.as_str(),&spans,out);true
 
 _emit_arr(raw,ps str,spans *vec.Vec<_Span>,out *vec.Vec<str>) uses alloc:
@@ -452,12 +402,12 @@ parse_str_array(raw str,out *vec.Vec<str>,pool *str.Buf)!badtoml uses alloc:
 
 _inline_spans(raw str,pool *str.Buf,spans *vec.Vec<_Entry>,paths bool=false)!badtoml uses alloc:
  str.is_utf8(raw) else badtoml
- p=0;ln=1;_skip_hws(raw,&p)
+ p=scalar.skip_hws(raw,0);ln=1
  if p>=raw.len||raw[p]!='{': fail badtoml
  saved=pool.len
  ok=if paths: _group_paths(raw,&p,&ln,pool,spans) else: _group(raw,&p,&ln,pool,0,spans)
  if !ok {pool.truncate(saved);fail badtoml}
- _skip_hws(raw,&p);p==raw.len else {pool.truncate(saved);fail badtoml}
+ p=scalar.skip_hws(raw,p);p==raw.len else {pool.truncate(saved);fail badtoml}
 
 _emit_tbl(raw,ps str,spans *vec.Vec<_Entry>,out *vec.Vec<Kv>) uses alloc:
  out.reserve(spans.len)
