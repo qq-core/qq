@@ -11,6 +11,36 @@
         "effects-and-capabilities",
         "closures-and-modules"
       ]
+    },
+    {
+      "number": 2,
+      "title": "Ownership and safety",
+      "chapters": [
+        "ownership-and-cleanup",
+        "borrowing-and-views",
+        "control-flow-safety",
+        "diagnostics-walkthrough",
+        "concurrency-and-send-sync",
+        "trust-and-auditing"
+      ]
+    },
+    {
+      "number": 3,
+      "title": "The compiler",
+      "chapters": [
+        "compiler-pipeline",
+        "self-hosting-and-ddc",
+        "backends-and-targets",
+        "verification-and-runtime",
+        "tooling-and-debugging"
+      ]
+    },
+    {
+      "number": 4,
+      "title": "Systems idioms",
+      "chapters": [
+        "systems-idioms"
+      ]
     }
   ]
 }
