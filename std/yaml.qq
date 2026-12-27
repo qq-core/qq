@@ -135,7 +135,6 @@ _P._skip_blanks()!bad_yaml:
  while pos < n:
   i=pos
   while i<n&&s[i]==' ': i++
-  at_margin=i==pos
   pos=i
   if pos < n&&s[pos]=='\t':
    while pos < n&&(s[pos]==' '||s[pos]=='\t'): pos++
@@ -143,7 +142,7 @@ _P._skip_blanks()!bad_yaml:
   if pos>=n: return
   if _eol(pos) {_eat_nl();continue}
   if s[pos]=='#' {pos=yi.line_end(s,pos+1);_eat_nl();continue}
-  if at_margin&&n - pos>=3&&s[pos..pos+3]=="..."&&_ws_eol(pos+3):
+  if s[pos]=='.'&&(pos==0||(s[pos-1] in '\r','\n'))&&_doc_marker(pos):
    pos+=3;_skip_eol()?;ended=true;continue
   return
 _P._anchor_span(flow_key bool=false) (uint,uint)!bad_yaml:

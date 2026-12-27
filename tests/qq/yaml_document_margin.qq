@@ -1,0 +1,21 @@
+import std/yaml
+
+test "separated dots in a compact or nested map key are ordinary content":
+ for nl in ["\n","\r","\r\n"]:
+  compact=f"- ... : first{nl}  next: second{nl}...{nl}...{nl}"
+  seq=yaml.parse(compact.as_str())?
+  row=seq.at(seq.root(),0) else trap()
+  assert(seq.as_str(seq.get(row,"...") ??999)=="first")
+  assert(seq.as_str(seq.get(row,"next") ??999)=="second")
+  nested=f"root:{nl}  empty:{nl}  ... : kept{nl}..."
+  doc=yaml.parse(nested.as_str())?
+  root=doc.get(doc.root(),"root") else trap()
+  empty=doc.get(root,"empty") else trap()
+  assert(doc.kind(empty)==yaml.Kind.null)
+  assert(doc.as_str(doc.get(root,"...") ??999)=="kept")
+
+test "an indented line cannot terminate the YAML document":
+ for nl in ["\n","\r","\r\n"]:
+  stray=f"root:{nl}  empty:{nl}  ...{nl}"
+  _=yaml.parse(stray.as_str()) !bad_yaml: continue
+  trap()
