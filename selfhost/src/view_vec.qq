@@ -44,14 +44,17 @@ pkg push(use v *View,e Expr) bool uses alloc:
  if callee.kind!=EK_FIELD||callee.s!="push"||e.c!=0||tree.explicit_args(&e)!=1||cargs[e.d].has_name: return false
  if view_scope.implicit(v): return false
  elem=_element(v,callee.a)
- if elem==NO||lang==GO&&!v.available("append"): return false
+ if elem==NO||lang==GO&&(!v.available("append")||view_names.type_parameter(v,"append")): return false
  // A valid push cannot mutate the same vector through its argument.
  v.expr(callee.a)
  v.put(if lang==PY: "." else: " = ")
  view_sites.word(v,callee.s,"append");v.put("(");v.hint(view_layout.ARGS)
  if lang==GO:
   // The extra read has no separate source token.
-  mark=sites.len;v.expr(callee.a);sites.truncate(mark);v.comma()
- v.expr(cargs[e.d].val,0,lang==GO,elem)
- v.hint(view_layout.END);v.put(")")
+  mark=sites.len;v.expr(callee.a);sites.truncate(mark)
+ a=cargs[e.d];split=view_call_rows.start(v,e,1)
+ if split: view_call_rows.argument(v,a,lang==GO)
+ elif lang==GO: v.comma()
+ v.expr(a.val,0,lang==GO,elem)
+ view_call_rows.finish(v,e,split)
  true

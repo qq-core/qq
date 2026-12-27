@@ -41,6 +41,13 @@ record():
  copy.ids.push(9)
 `, style)
   assert.ok(!generic.mixed && generic.text.includes('copy.ids.push(9)'), generic.text)
+  const genericAppend = read(`add<append>(value uint) uint uses alloc:
+ ids Vec<uint>=[value]
+ ids.push(2)
+ ids.len
+`, style)
+  assert.ok(!genericAppend.paused && !genericAppend.mixed, genericAppend.text)
+  assert.ok(genericAppend.text.includes(style === 1 ? 'ids.append(2)' : 'ids.push(2)'), genericAppend.text)
   const native = ['r.ids.append(n)', 'r.ids.push(n)', 'r.ids = append(r.ids, n)'][style - 1]
   assert.ok(text.includes(native), text)
   assert.ok(text.includes(style === 1 ? 'r.ids.append(append)' : 'r.ids.push(append)'), text)
@@ -58,8 +65,32 @@ record():
   }
 }
 
+function vectorPushRows(read, preview, style) {
+  const input = `step(n uint) uint: n+1
+demo() uint uses alloc:
+ ids Vec<uint>=[1]
+ ids.push(
+  // 🌲 argument
+  step(6)
+ )
+ ids[1]
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const source of [input, input.replaceAll('\n', '\r\n')]) {
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const start = source.lastIndexOf('step(')
+    const links = sites.filter(s => s.start === start)
+    assert.deepEqual(links.map(s => s.value), ['step'], view.text)
+    assert.equal(view.lines[row(view.text, links[0].at) - 1], row(source, start), view.text)
+    if (style === 3) assert.match(view.text, /ids = append\(ids,\n\s*\/\/ 🌲 argument\n\s*step\(6\),\n\s*\)/)
+  }
+}
+
 module.exports = function (read, preview, style) {
   vectorFields(read, preview, style)
+  vectorPushRows(read, preview, style)
   const source = `import std/str
 import std/vec
 struct Bag: items uint
