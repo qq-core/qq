@@ -12,34 +12,34 @@ import std/unicode
 import std/vec
 import std/window_macos
 
-const _MAX_DIM uint = 16384
-const _DEFAULT_BG word = 0xff1c1512
-const MOD_SHIFT word = 1; const MOD_CTRL word = 2; const MOD_ALT word = 4; const MOD_CMD word = 8
-const KEY_RETURN word = 36; const KEY_TAB word = 48; const KEY_SPACE word = 49; const KEY_BACKSPACE word = 51; const KEY_ESC word = 53
-const KEY_LEFT word = 123; const KEY_RIGHT word = 124; const KEY_DOWN word = 125; const KEY_UP word = 126
+const _MAX_DIM uint=16384
+const _DEFAULT_BG word=0xff1c1512
+const MOD_SHIFT word=1;const MOD_CTRL word=2;const MOD_ALT word=4;const MOD_CMD word=8
+const KEY_RETURN word=36;const KEY_TAB word=48;const KEY_SPACE word=49;const KEY_BACKSPACE word=51;const KEY_ESC word=53
+const KEY_LEFT word=123;const KEY_RIGHT word=124;const KEY_DOWN word=125;const KEY_UP word=126
 
-type WinErr = bad_size | no_backend | create_failed
+type WinErr=bad_size|no_backend|create_failed
 
 /// Per-frame extended pointer, scroll, keyboard, UTF-8 text, and lifecycle events.
 struct Events:
- mx, my, scroll_dx, scroll_dy f32
- down, pressed, released, right_down, right_pressed, right_released, resized, closed bool
- key_down, key_up, mods word
+ mx,my,scroll_dx,scroll_dy f32
+ down,pressed,released,right_down,right_pressed,right_released,resized,closed bool
+ key_down,key_up,mods word
  text byte[64]
  text_len uint
 
 /// Returns UTF-8 text typed during the current frame.
-Events.text_str() str { n = if text_len <= 64: text_len else: 64; text[..n] as str }
+Events.text_str() str {n=if text_len <=64: text_len else: 64;text[..n] as str}
 
 /// Decoupled desktop or headless CI window with Metal GPU / CPU presentation.
 struct Window:
- w, h, _buf_w, _buf_h, _pend_w, _pend_h, _frames uint
- _scale, _buf_scale f32
- _headless, _use_gpu, _metal_ok, _closed, _last_raw bool
- _last_inj_down, _last_inj_rdown, _has_ptr, _has_rptr, _has_resize, _has_key bool
+ w,h,_buf_w,_buf_h,_pend_w,_pend_h,_frames uint
+ _scale,_buf_scale f32
+ _headless,_use_gpu,_metal_ok,_closed,_last_raw bool
+ _last_inj_down,_last_inj_rdown,_has_ptr,_has_rptr,_has_resize,_has_key bool
  _last_crc word
  _inp ui.Input
- _ev, _pend Events
+ _ev,_pend Events
  _metal metal.MetalCtx
  _fb gfx.Framebuffer
  _px vec.Vec<byte>
@@ -47,8 +47,11 @@ struct Window:
  _mac window_macos.Host
  _thread os.ThreadBound
 
-_wants_headless() bool uses io { v = os.env_or("QQ_WINDOW_HEADLESS", ""); v == "1" || v == "true" || v == "TRUE" }
-_gpu_render(m *metal.MetalCtx, dl const *gfx.DrawList, bg word, px *vec.Vec<byte>) bool uses alloc io { m.render_dl(dl, bg, px.as_slice()) !_: return false; true }
+_wants_headless() bool uses io {v=os.env_or("QQ_WINDOW_HEADLESS","");v=="1"||v=="true"||v=="TRUE"}
+_gpu_render(m *metal.MetalCtx,dl const *gfx.DrawList,bg word,px *vec.Vec<byte>) bool uses alloc io {
+ m.render_dl(dl,bg,px.as_slice()) !_: return false
+ true
+}
 
 /// Returns whether the AppKit runtime can be loaded.
 available() bool uses io state: window_macos.available()
@@ -57,38 +60,41 @@ available() bool uses io state: window_macos.available()
 appkit_probe() bool uses alloc io state: window_macos.appkit_probe()
 
 Window._sync_buffers() uses alloc io:
- if w == 0 || h == 0 || w > _MAX_DIM || h > _MAX_DIM: return
- dim_chg = _buf_w != w || _buf_h != h
- if !dim_chg && _buf_scale == _scale: return
- _buf_w = w; _buf_h = h; _buf_scale = _scale
+ if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: return
+ dim_chg=_buf_w!=w||_buf_h!=h
+ if !dim_chg&&_buf_scale==_scale: return
+ _buf_w=w;_buf_h=h;_buf_scale=_scale
  if dim_chg:
-  if _use_gpu && metal.available():
-   _metal.close(); _metal = metal.init(w, h) !_: { _metal_ok = false; metal.MetalCtx{} }
-   _metal_ok = _metal.w == w && _metal.h == h
-   if _metal_ok { _px.close(); _px = vec.zeros<byte>(w * h * 4) }
-  else: _metal_ok = false
-  if !_metal_ok { _fb.close(); _fb = gfx.fb_new(w, h) }
- if !_headless: _mac.sync(w, h, _scale, dim_chg)
+  if _use_gpu&&metal.available():
+   _metal.close();_metal=metal.init(w,h) !_: {_metal_ok=false;metal.MetalCtx{}}
+   _metal_ok=_metal.w==w&&_metal.h==h
+   if _metal_ok {_px.close();_px=vec.zeros<byte>(w * h * 4)}
+  else: _metal_ok=false
+  if !_metal_ok {_fb.close();_fb=gfx.fb_new(w,h)}
+ if !_headless: _mac.sync(w,h,_scale,dim_chg)
 
 /// Opens a headless offscreen window (GPU via `std/metal` or CPU via `std/gfx`).
-open_headless(title str, w, h uint, use_gpu bool = true) Window!WinErr uses alloc io state:
- _ = title
- if w == 0 || h == 0 || w > _MAX_DIM || h > _MAX_DIM: fail bad_size
- win = Window{=w, =h, _scale = 1.0, _headless = true, _use_gpu = use_gpu}
- win._sync_buffers(); win
+open_headless(title str,w,h uint,use_gpu bool=true) Window!WinErr uses alloc io state:
+ _=title
+ if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: fail bad_size
+ win=Window{=w, =h,_scale=1.0,_headless=true,_use_gpu=use_gpu}
+ win._sync_buffers();win
 
 /// Opens a native macOS AppKit + `CAMetalLayer` window (or headless when `QQ_WINDOW_HEADLESS=1`).
-open(title str, w, h uint, use_gpu bool = true) Window!WinErr uses alloc io state:
- if w == 0 || h == 0 || w > _MAX_DIM || h > _MAX_DIM: fail bad_size
- if _wants_headless(): return open_headless(title, w, h, use_gpu)?
+open(title str,w,h uint,use_gpu bool=true) Window!WinErr uses alloc io state:
+ if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: fail bad_size
+ if _wants_headless(): return open_headless(title,w,h,use_gpu)?
  if !available(): fail no_backend
- win = Window{=w, =h, _scale = 1.0, _use_gpu = use_gpu}
- win._mac = window_macos.open(title, w, h) else create_failed
- win._scale = win._mac.scale()
- win._sync_buffers(); win
+ win=Window{=w, =h,_scale=1.0,_use_gpu=use_gpu}
+ win._mac=window_macos.open(title,w,h) else create_failed
+ win._scale=win._mac.scale()
+ win._sync_buffers();win
 
 /// Deterministically releases all AppKit, QuartzCore, Metal, and CPU resources.
-Window.close() uses alloc io state { _mac.close(); _metal.close(); _metal_ok = false; _fb.close(); _px.close(); _clip.close(); _closed = true }
+Window.close() uses alloc io state {
+ _mac.close();_metal.close();_metal_ok=false
+ _fb.close();_px.close();_clip.close();_closed=true
+}
 
 /// Returns the content width in logical points.
 Window.width() f32: w as f32
@@ -113,140 +119,167 @@ Window.input() ui.Input: _inp
 /// Borrows the current events until the next `running()` call.
 Window.events() const *Events: &_ev
 /// Marks the window closed so `running()` returns false.
-Window.request_close() { _closed = true; _ev.closed = true }
+Window.request_close() {_closed=true;_ev.closed=true}
 /// Returns an owned buffer containing the Metal device name or `cpu-sdf`.
-Window.device_name() str.Buf uses alloc io state { if _metal_ok: return _metal.device_name(); b = str.buf_new(); b.push("cpu-sdf"); b }
+Window.device_name() str.Buf uses alloc io state {
+ if _metal_ok: return _metal.device_name()
+ b=str.buf_new();b.push("cpu-sdf");b
+}
 
 /// Updates the native window title (no-op in headless mode).
 Window.set_title(title str) uses alloc io state:
  if !_headless: _mac.set_title(title)
 
 /// Queues the pointer position and left-button state for the next headless frame.
-Window.inject_pointer(mx, my f32, down bool) { _pend.mx = mx; _pend.my = my; _pend.down = down; _has_ptr = true; if down && !_last_inj_down { _pend.pressed = true }; if !down && _last_inj_down { _pend.released = true }; _last_inj_down = down }
+Window.inject_pointer(mx,my f32,down bool) {
+ _pend.mx=mx;_pend.my=my;_pend.down=down;_has_ptr=true
+ if down&&!_last_inj_down {_pend.pressed=true}
+ if !down&&_last_inj_down {_pend.released=true}
+ _last_inj_down=down
+}
 /// Queues a left-button press and release in one headless frame.
-Window.inject_click(mx, my f32) { inject_pointer(mx, my, true); inject_pointer(mx, my, false) }
+Window.inject_click(mx,my f32) {inject_pointer(mx,my,true);inject_pointer(mx,my,false)}
 /// Queues pointer coordinates and right-button state for the next headless frame.
-Window.inject_right_pointer(mx, my f32, down bool) { _pend.mx = mx; _pend.my = my; _pend.right_down = down; _has_rptr = true; if down && !_last_inj_rdown { _pend.right_pressed = true }; if !down && _last_inj_rdown { _pend.right_released = true }; _last_inj_rdown = down }
+Window.inject_right_pointer(mx,my f32,down bool) {
+ _pend.mx=mx;_pend.my=my;_pend.right_down=down;_has_rptr=true
+ if down&&!_last_inj_rdown {_pend.right_pressed=true}
+ if !down&&_last_inj_rdown {_pend.right_released=true}
+ _last_inj_rdown=down
+}
 /// Accumulates horizontal and vertical scroll deltas for the next headless frame.
-Window.inject_scroll(dx, dy f32) { _pend.scroll_dx += dx; _pend.scroll_dy += dy }
+Window.inject_scroll(dx,dy f32) {_pend.scroll_dx+=dx;_pend.scroll_dy+=dy}
 /// Sets the pending key press or release and modifiers for a headless frame.
-Window.inject_key(key word, down bool, mods word = 0) { _has_key = true; _pend.mods = mods; if down: _pend.key_down = key else: _pend.key_up = key }
+Window.inject_key(key word,down bool,mods word=0) {
+ _has_key=true;_pend.mods=mods
+ if down: _pend.key_down=key else: _pend.key_up=key
+}
 /// Queue text for the next headless frame. Only complete UTF-8 characters fit in its 64 bytes.
-Window.inject_text(s str) { for i..s.len { if _pend.text_len >= 64 { break }; _pend.text[_pend.text_len] = s[i]; _pend.text_len++ } }
+Window.inject_text(s str) {
+ for i..s.len {if _pend.text_len>=64 {break};_pend.text[_pend.text_len]=s[i];_pend.text_len++}
+}
 /// Queues a headless resize if each dimension is between 1 and 16,384 points.
-Window.inject_resize(nw, nh uint) { if nw > 0 && nh > 0 && nw <= _MAX_DIM && nh <= _MAX_DIM { _has_resize = true; _pend_w = nw; _pend_h = nh } }
+Window.inject_resize(nw,nh uint) {
+ if nw > 0&&nh > 0&&nw <=_MAX_DIM&&nh <=_MAX_DIM {_has_resize=true;_pend_w=nw;_pend_h=nh}
+}
 
 Window._pump_native() uses io:
  _mac.pump(&_ev)
- w = _mac.w; h = _mac.h; _scale = _mac.scale()
- if _mac.closed: _closed = true
+ w=_mac.w;h=_mac.h;_scale=_mac.scale()
+ if _mac.closed: _closed=true
 
 /// Pumps OS or synthetic events for the next frame. Returns `false` once closed.
 Window.running() bool uses io state:
  if _closed: return false
- _ev.pressed = false; _ev.released = false; _ev.right_pressed = false; _ev.right_released = false
- _ev.scroll_dx = 0; _ev.scroll_dy = 0; _ev.key_down = 0; _ev.key_up = 0; _ev.text_len = 0; _ev.resized = false
+ _ev.pressed=false;_ev.released=false;_ev.right_pressed=false;_ev.right_released=false
+ _ev.scroll_dx=0;_ev.scroll_dy=0;_ev.key_down=0;_ev.key_up=0;_ev.text_len=0;_ev.resized=false
  if _headless:
-  if _has_ptr { _ev.mx = _pend.mx; _ev.my = _pend.my; _ev.down = _pend.down; _ev.pressed = _pend.pressed; _ev.released = _pend.released }
-  if _has_rptr { _ev.mx = _pend.mx; _ev.my = _pend.my; _ev.right_down = _pend.right_down; _ev.right_pressed = _pend.right_pressed; _ev.right_released = _pend.right_released }
-  _ev.scroll_dx = _pend.scroll_dx; _ev.scroll_dy = _pend.scroll_dy; _ev.key_down = _pend.key_down; _ev.key_up = _pend.key_up
-  if _has_key: _ev.mods = _pend.mods
-  tn = if _pend.text_len <= 64: _pend.text_len else: 64
-  for i..tn { _ev.text[i] = _pend.text[i] }
-  _ev.text_len = tn
-  if _has_resize { w = _pend_w; h = _pend_h; _ev.resized = true }
-  _pend = Events{}; _has_ptr = false; _has_rptr = false; _has_resize = false; _has_key = false
+  if _has_ptr {
+   _ev.mx=_pend.mx;_ev.my=_pend.my;_ev.down=_pend.down
+   _ev.pressed=_pend.pressed;_ev.released=_pend.released
+  }
+  if _has_rptr {
+   _ev.mx=_pend.mx;_ev.my=_pend.my;_ev.right_down=_pend.right_down
+   _ev.right_pressed=_pend.right_pressed;_ev.right_released=_pend.right_released
+  }
+  _ev.scroll_dx=_pend.scroll_dx;_ev.scroll_dy=_pend.scroll_dy;_ev.key_down=_pend.key_down;_ev.key_up=_pend.key_up
+  if _has_key: _ev.mods=_pend.mods
+  tn=if _pend.text_len <=64: _pend.text_len else: 64
+  for i..tn {_ev.text[i]=_pend.text[i]}
+  _ev.text_len=tn
+  if _has_resize {w=_pend_w;h=_pend_h;_ev.resized=true}
+  _pend=Events{};_has_ptr=false;_has_rptr=false;_has_resize=false;_has_key=false
  else: _pump_native()
  // Both event sources can fill the buffer partway through a UTF-8 character.
- if _ev.text_len > 0 && !str.is_utf8(_ev.text_str()):
-  text = _ev.text_str(); end = 0
-  while end < text.len: _ = unicode.next(text, &end) !badutf8: break
-  _ev.text_len = end
- _inp = ui.input_new(mx = _ev.mx, my = _ev.my, down = _ev.down, pressed = _ev.pressed, released = _ev.released, key = _ev.key_down)
+ if _ev.text_len > 0&&!str.is_utf8(_ev.text_str()):
+  text=_ev.text_str();end=0
+  while end < text.len: _=unicode.next(text,&end) !badutf8: break
+  _ev.text_len=end
+ _inp=ui.input_new(mx=_ev.mx,my=_ev.my,down=_ev.down,pressed=_ev.pressed,released=_ev.released,key=_ev.key_down)
  !_closed
 
 /// Renders and presents `dl` via `std/metal` GPU (or `std/gfx` CPU fallback) to the window.
-Window.present(dl const *gfx.DrawList, clear_rgba word = _DEFAULT_BG) uses alloc io state:
- _sync_buffers(); _last_raw = false
- if _metal_ok && !_gpu_render(&_metal, dl, clear_rgba, &_px): _metal_ok = false
- crc word = 0
+Window.present(dl const *gfx.DrawList,clear_rgba word=_DEFAULT_BG) uses alloc io state:
+ _sync_buffers();_last_raw=false
+ if _metal_ok&&!_gpu_render(&_metal,dl,clear_rgba,&_px): _metal_ok=false
+ crc word=0
  if _metal_ok:
-  px = _px.as_slice(); crc = bytes.crc32_bytes(px)
-  if !_headless: window_macos.present(&_mac, px)
+  px=_px.as_slice();crc=bytes.crc32_bytes(px)
+  if !_headless: window_macos.present(&_mac,px)
  else:
-  if _fb.w != w || _fb.h != h { _fb.close(); _fb = gfx.fb_new(w, h) }
-  _fb.clear(clear_rgba); _fb.rasterize(dl); px = _fb.as_bytes(); crc = bytes.crc32_bytes(px)
-  if !_headless: window_macos.present(&_mac, px)
- _last_crc = crc; _frames++
+  if _fb.w!=w||_fb.h!=h {_fb.close();_fb=gfx.fb_new(w,h)}
+  _fb.clear(clear_rgba);_fb.rasterize(dl);px=_fb.as_bytes();crc=bytes.crc32_bytes(px)
+  if !_headless: window_macos.present(&_mac,px)
+ _last_crc=crc;_frames++
 
 /// Presents raw RGBA8 pixels (`w * h * 4` bytes) directly, decoupled from `std/gfx` and `std/ui`.
 Window.present_rgba(rgba []byte) uses alloc io state:
- _sync_buffers(); need = w * h * 4
+ _sync_buffers();need=w * h * 4
  if rgba.len < need: return
- if _px.len != need { _px.close(); _px = vec.zeros<byte>(need) }
- px = _px.as_slice(); _ = bytes.copy_slice(px, rgba[..need]); crc = bytes.crc32_bytes(px)
- if !_headless: window_macos.present(&_mac, px)
- _last_raw = true; _last_crc = crc; _frames++
+ if _px.len!=need {_px.close();_px=vec.zeros<byte>(need)}
+ px=_px.as_slice();_=bytes.copy_slice(px,rgba[..need]);crc=bytes.crc32_bytes(px)
+ if !_headless: window_macos.present(&_mac,px)
+ _last_raw=true;_last_crc=crc;_frames++
 
 /// Returns the last presented RGBA8 framebuffer slice (`w * h * 4` bytes).
-Window.readback_rgba() []byte: if _last_raw || _metal_ok: _px.as_slice() else: _fb.as_bytes()
+Window.readback_rgba() []byte: if _last_raw||_metal_ok: _px.as_slice() else: _fb.as_bytes()
 
 /// Reads UTF-8 text from the clipboard (in-memory in headless mode, `NSPasteboard` on desktop).
 Window.clipboard_get() str.Buf uses alloc io state:
  if !_headless: return _mac.clipboard_get()
- out = str.buf_new(); out.push(_clip.as_str()); out
+ out=str.buf_new();out.push(_clip.as_str());out
 
 /// Writes UTF-8 text to the clipboard, using an in-memory clipboard in headless mode.
 Window.clipboard_set(s str) bool uses alloc io state:
  if !_headless: return _mac.clipboard_set(s)
- _clip.clear(); _clip.push(s); true
+ _clip.clear();_clip.push(s);true
 
 test "window appkit, CAMetalLayer, blit pipeline, and NSInvocation geometry ABI probe":
- if metal.available(): assert(available() && appkit_probe())
+ if metal.available(): assert(available()&&appkit_probe())
  else: assert(!appkit_probe())
 
 test "window headless lifecycle, synthetic events, clipboard, resize, and GPU/CPU parity":
- bad = false
- _ = open_headless("bad", 0, 16) !bad_size { bad = true; Window{} } !_: Window{}
+ bad=false
+ _=open_headless("bad",0,16) !bad_size {bad=true;Window{}} !_: Window{}
  assert(bad)
- win = open_headless("Probe", 64, 48, true)?
- assert(win.is_headless() && win.width() == 64.0 && win.height() == 48.0 && win.scale() == 1.0 && win.uses_gpu() == metal.available())
- dname = win.device_name()
- assert(dname.len > 0 && win.clipboard_set("hello-qq"))
- cb = win.clipboard_get(); assert(cb.as_str() == "hello-qq")
- win.inject_pointer(12.0, 18.0, true); win.inject_scroll(1.5, -2.0)
- win.inject_key(KEY_SPACE, true, MOD_SHIFT); win.inject_text("ok")
+ win=open_headless("Probe",64,48,true)?
+ assert(win.is_headless()&&win.width()==64.0&&win.height()==48.0&&win.scale()==1.0&&win.uses_gpu()==metal.available())
+ dname=win.device_name()
+ assert(dname.len > 0&&win.clipboard_set("hello-qq"))
+ cb=win.clipboard_get();assert(cb.as_str()=="hello-qq")
+ win.inject_pointer(12.0,18.0,true);win.inject_scroll(1.5,-2.0)
+ win.inject_key(KEY_SPACE,true,MOD_SHIFT);win.inject_text("ok")
  assert(win.running())
- inp = win.input(); ev = win.events()
- assert(inp.mx == 12.0 && inp.my == 18.0 && inp.down && inp.pressed && !inp.released && inp.key == KEY_SPACE)
- assert(ev.scroll_dx == 1.5 && ev.scroll_dy == -2.0 && ev.mods == MOD_SHIFT && ev.text_str() == "ok")
- dl = gfx.draw_list_new(16)
- dl.rrect(4.0, 4.0, 56.0, 40.0, 4.0, gfx.rgb(40, 80, 160), gfx.rgb(220, 230, 255), 1.0)
- dl.text(10.0, 16.0, "WIN", gfx.rgb(240, 244, 255), 1.0)
- win.present(&dl); crc1 = win.last_frame_crc()
- assert(crc1 != 0 && win.frame_count() == 1 && win.readback_rgba().len == 64 * 48 * 4)
- win.inject_pointer(24.0, 20.0, false); win.inject_resize(80, 60)
- assert(win.running() && !win.input().down && win.input().released && win.events().resized && win.width() == 80.0 && win.height() == 60.0)
- win.present(&dl); assert(win.readback_rgba().len == 80 * 60 * 4 && win.last_frame_crc() != crc1)
- cpu_win = open_headless("CPU", 80, 60, false)?
- assert(!cpu_win.uses_gpu()); cpu_win.present(&dl)
- gp = win.readback_rgba(); cp = cpu_win.readback_rgba()
- assert(gp.len == cp.len && gp[0] == cp[0] && gp[1] == cp[1] && gp[2] == cp[2])
- win.present_rgba(cp); assert(win.last_frame_crc() == cpu_win.last_frame_crc())
- prefix = str.repeat("x", 63)
- win.inject_text(prefix.as_str()); win.inject_text("é")
- assert(win.running() && win.events().text_str() == prefix.as_str())
- win.inject_text(prefix.as_str()[..60]); win.inject_text("🦘")
- assert(win.running() && win.events().text_len == 64 && str.ends_with(win.events().text_str(), "🦘"))
- win.request_close(); assert(!win.running())
+ inp=win.input();ev=win.events()
+ assert(inp.mx==12.0&&inp.my==18.0&&inp.down&&inp.pressed&&!inp.released&&inp.key==KEY_SPACE)
+ assert(ev.scroll_dx==1.5&&ev.scroll_dy==-2.0&&ev.mods==MOD_SHIFT&&ev.text_str()=="ok")
+ dl=gfx.draw_list_new(16)
+ dl.rrect(4.0,4.0,56.0,40.0,4.0,gfx.rgb(40,80,160),gfx.rgb(220,230,255),1.0)
+ dl.text(10.0,16.0,"WIN",gfx.rgb(240,244,255),1.0)
+ win.present(&dl);crc1=win.last_frame_crc()
+ assert(crc1!=0&&win.frame_count()==1&&win.readback_rgba().len==64 * 48 * 4)
+ win.inject_pointer(24.0,20.0,false);win.inject_resize(80,60)
+ assert(win.running()&&!win.input().down&&win.input().released&&
+  win.events().resized&&win.width()==80.0&&win.height()==60.0)
+ win.present(&dl);assert(win.readback_rgba().len==80 * 60 * 4&&win.last_frame_crc()!=crc1)
+ cpu_win=open_headless("CPU",80,60,false)?
+ assert(!cpu_win.uses_gpu());cpu_win.present(&dl)
+ gp=win.readback_rgba();cp=cpu_win.readback_rgba()
+ assert(gp.len==cp.len&&gp[0]==cp[0]&&gp[1]==cp[1]&&gp[2]==cp[2])
+ win.present_rgba(cp);assert(win.last_frame_crc()==cpu_win.last_frame_crc())
+ prefix=str.repeat("x",63)
+ win.inject_text(prefix.as_str());win.inject_text("é")
+ assert(win.running()&&win.events().text_str()==prefix.as_str())
+ win.inject_text(prefix.as_str()[..60]);win.inject_text("🦘")
+ assert(win.running()&&win.events().text_len==64&&str.ends_with(win.events().text_str(),"🦘"))
+ win.request_close();assert(!win.running())
 
 test "window headless zero key code updates modifiers and idle frames retain them":
- win = open_headless("Keys", 8, 8, false)?
- win.inject_key(KEY_SPACE, true, MOD_SHIFT)
- assert(win.running() && win.events().mods == MOD_SHIFT)
- assert(win.running() && win.events().mods == MOD_SHIFT)
- win.inject_key(0, true)
- assert(win.running() && win.events().mods == 0)
- win.inject_key(0, false, MOD_CTRL)
- assert(win.running() && win.events().mods == MOD_CTRL)
- assert(win.running() && win.events().mods == MOD_CTRL)
+ win=open_headless("Keys",8,8,false)?
+ win.inject_key(KEY_SPACE,true,MOD_SHIFT)
+ assert(win.running()&&win.events().mods==MOD_SHIFT)
+ assert(win.running()&&win.events().mods==MOD_SHIFT)
+ win.inject_key(0,true)
+ assert(win.running()&&win.events().mods==0)
+ win.inject_key(0,false,MOD_CTRL)
+ assert(win.running()&&win.events().mods==MOD_CTRL)
+ assert(win.running()&&win.events().mods==MOD_CTRL)
