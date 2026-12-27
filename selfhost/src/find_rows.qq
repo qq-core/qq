@@ -11,6 +11,10 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
  m=ctx.mods[mid];src=ctx.files[m.file].src
  sig=Buf{};docs=Buf{};errs=Buf{};qualified=Buf{}
  need_errs=result.as_json||result.keep
+ calls_only=false
+ if !result.keep:
+  for term in *terms:
+   if term.call {calls_only=true;break}
  use aliases=if need_errs: find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
  for i..m.decl_n:
   dl=ctx.decls[m.decl_s+i];name=dl.name;recv="";fn_leaf_n=0
@@ -18,7 +22,7 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
    f=ctx.fndecls[dl.a]
    if !doc.pub_fn(ctx,m,f): continue
    recv=f.recv;fn_leaf_n=f.name.len
-  elif dl.kind==DK_TEST||!doc.pub_decl(dl): continue
+  elif calls_only||dl.kind==DK_TEST||!doc.pub_decl(dl): continue
   mod=m.name;line=dl.line
   if p=projection:
    key=if recv.len==0: name else: recv
@@ -36,3 +40,12 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
   elif !doc.fmt_ast_decl_to(ctx,dl,true,&sig): continue
   docs.clear();_=doc.emit_doc_above(src,li,comments,dl.line,dl.col,&docs)
   idx.add(find.Row{line mod.len fn_leaf_n full sig.as_str() docs.as_str() errs.as_str()},result,terms,sp)
+  if dl.kind!=DK_STRUCT: continue
+  for j..dl.d:
+   fl=ctx.fields[dl.c+j]
+   if !fl.is_public(): continue
+   qualified.truncate(mod.len+1+name.len);qualified.push_byte('.');qualified.push(fl.name)
+   sig.clear();doc_fields.field_to(ctx,dl,fl,&sig)
+   docs.clear();_=doc.emit_doc_above(src,li,comments,fl.line,fl.col,&docs)
+   field_line=if projection!=none: line else: fl.line
+   idx.add(find.Row{field_line mod.len 0 qualified.as_str() sig.as_str() docs.as_str() ""},result,terms,sp)

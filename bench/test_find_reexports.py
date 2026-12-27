@@ -17,7 +17,11 @@ LEAF = """type Fault = missing | rejected
 read(id uint) uint!Fault uses io:
  if id==0: fail missing
  id
-struct Ticket<T>: value T
+struct Ticket<T>:
+ /// Payload of the ticket.
+ value T
+ pkg package_key uint
+ _internal uint
 Ticket<T>.get() T: value
 Ticket<T>.label() str: "leaf"
 Ticket<T>._private() T: value
@@ -35,6 +39,11 @@ Ticket<T>.label() str: "facade"
 def write_sdk(sdk):
     (sdk / "island").mkdir(parents=True)
     (sdk / "_leaf.qq").write_text(LEAF, encoding="utf-8")
+    (sdk / "local.qq").write_text(
+        "struct Window:\n /// Visible window rows.\n height uint\n"
+        "struct _Concealed: hidden uint\npkg struct Restricted: hidden uint\n",
+        encoding="utf-8",
+    )
     for item in ("left", "right"):
         (sdk / f"_{item}.qq").write_text(f"pub import std/_leaf: {EXPORTS}\n", encoding="utf-8")
     (sdk / "facade.qq").write_text(FACADE, encoding="utf-8")
@@ -67,23 +76,40 @@ def check(qq, qqc, root):
     sdk = root / "std"
     write_sdk(sdk)
     seed = seed_copy(root, qqc, forward_to=qq)
-    queries = ("std/facade.read()", "facade.Ticket.get()", "facade.Fault")
+    queries = (
+        "std/facade.read()", "facade.Ticket.get()", "facade.Fault",
+        "std/facade.Ticket.value", "Window.height",
+    )
+    expected = (
+        ("facade", "read", 2), ("facade", "Ticket.get", 2), ("facade", "Fault", 2),
+        ("facade", "Ticket.value", 2), ("local", "Window.height", 3),
+    )
     reference = checked(qq, sdk, "doc", "std/facade.read")
     assert "Error triggers: missing, rejected" in reference, reference
 
     for exe in (qq, seed):
         rows = {}
-        for name, query in zip(("read", "Ticket.get", "Fault"), queries, strict=True):
-            hit, = find(exe, sdk, query)
-            assert (hit["mod"], hit["name"], hit["line"]) == ("facade", name, 2), hit
+        for location, query in zip(expected, queries, strict=True):
+            hits = find(exe, sdk, query)
+            assert len(hits) == 1, (query, hits)
+            hit = hits[0]
+            assert (hit["mod"], hit["name"], hit["line"]) == location, hit
             rows[query] = [hit]
         assert rows[queries[0]][0]["errs"] == ["missing", "rejected"], rows
+        assert rows[queries[3]][0]["sig"] == "Ticket<T>.value T", rows
+        assert rows[queries[4]][0]["sig"] == "Window.height uint", rows
+        assert find(exe, sdk, "ticket payload") == rows[queries[3]]
+        assert find(exe, sdk, "visible window rows") == rows[queries[4]]
         assert find(exe, sdk, ",".join(queries)) == [
             {"query": q, "hits": rows[q]} for q in queries
         ]
         assert "std/facade.qq:2 read(" in checked(exe, sdk, "find", "stored ticket")
         assert [h["mod"] for h in find(exe, sdk, "read()")] == ["facade"]
-        for query in ("spare()", "internal()", "absent", "empty", "facade.Ticket._private", "clash.read()"):
+        for query in (
+            "spare()", "internal()", "absent", "empty", "facade.Ticket._private", "clash.read()",
+            "Ticket.value()", "Window.height()", "Ticket.package_key", "Ticket._internal",
+            "_Concealed.hidden", "Restricted.hidden",
+        ):
             assert not find(exe, sdk, query), query
         label, = find(exe, sdk, "facade.Ticket.label()")
         assert label["line"] == 4, label
@@ -92,13 +118,16 @@ def check(qq, qqc, root):
         for q in queries:
             assert same(query, "find " + q)["out"] == rows[q]
         path = sdk / "_leaf.qq"
-        updated = LEAF.replace("rejected", "timeoutx")
+        updated = LEAF.replace("rejected", "timeoutx").replace("<T>", "<U>").replace("value T", "value U").replace(" T:", " U:")
         assert len(LEAF) == len(updated)
         path.write_text(updated, encoding="utf-8")
         read = same(query, "find facade.read()")["out"][0]
         assert read["errs"] == ["missing", "timeoutx"], read
+        field, = same(query, "find " + queries[3])["out"]
+        assert field["sig"] == "Ticket<U>.value U", field
         path.unlink()
         assert same(query, "find facade.read()")["out"] == []
+        assert same(query, "find " + queries[3])["out"] == []
         path.write_text(LEAF, encoding="utf-8")
         assert same(query, "find " + queries[0])["out"] == rows[queries[0]]
 

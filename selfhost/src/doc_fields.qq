@@ -1,5 +1,11 @@
-/// Direct fields used by curated guides.
+/// Direct field lookup and signatures.
 import ast.*
 
 pkg find(ctx const *Ctx,m Mod,owner,name str) ?(uint,uint):
  doc_members.find(ctx,m,owner,name,DK_STRUCT)
+
+pkg field_to(ctx const *Ctx,dl Decl,fl Field,out *str.Buf) uses alloc:
+ out.push(dl.name)
+ sigs.push_targs(ctx,dl.a,dl.b,out)
+ out.push_byte('.');out.push(fl.name)
+ sigs.ast_field_type(ctx,fl.ty,out)
