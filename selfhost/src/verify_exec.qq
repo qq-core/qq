@@ -22,7 +22,7 @@ _exec_if_assign(v *Ver,e *Env,if_id,lid,ty uint) uses alloc:
  v.dst_lid=od;v.dst_ty=ot;v.want_val=ow
 
 // A checked read reaches its continuation only when the captured index fits the slice.
-_refine_checked_slice_read(v *Ver,e *Env,id uint) uses alloc:
+pkg refine_checked_slice_read(v *Ver,e *Env,id uint,record bool=true) uses alloc:
  if (!v.track_elid&&!v.want_obs)||v.div_only||v.peek||e.dead||id==NO: return
  ex=&v.ctx.exprs[id]
  if ex.kind!=EK_INDEX||ex.flag: return
@@ -34,7 +34,7 @@ _refine_checked_slice_read(v *Ver,e *Env,id uint) uses alloc:
  if bl>=e.nloc||il>=e.nloc||bl>=64||il>=64||(v.addr_mask & ((1 <<bl)|(1 <<il)))!=0: return
  if v.sm.is_signed(ii.ty): env_set(e,il,v_meet(e.vals[il],v_s(I0,I64_MAX)))
  _=env_add_rel(e,il,R_LTU,e.nloc+bl)
- if v.has_smt&&!e.dead: ver_push_read(v,ba,ix,(1<<bl)|(1<<il))
+ if record&&v.has_smt&&!e.dead: ver_push_read(v,ba,ix,(1<<bl)|(1<<il))
 
 _exec_assign(v *Ver,e *Env,sa,sb,sc,sln uint,is_new bool) uses alloc:
  lk=v.ctx.exprs[sa].kind;lei=&v.sm.einfo[sa];lrk=lei.rk;lr1=lei.r1;lr2=lei.r2;lty=lei.ty
@@ -45,7 +45,7 @@ _exec_assign(v *Ver,e *Env,sa,sb,sc,sln uint,is_new bool) uses alloc:
   if sb==AO_SET:
    if !v.peek&&v.ctx.exprs[sc].kind==EK_IF {_exec_if_assign(v,e,v.ctx.exprs[sc].a,lid,lty);return}
    rv=eval_ex(v,e,sc)
-   if is_new: _refine_checked_slice_read(v,e,sc)
+   if is_new: refine_checked_slice_read(v,e,sc)
    assign_loc(v,e,lid,lty,sc,rv)
   else:
    le=eval_ex(v,e,sa);rv=eval_ex(v,e,sc);lv=v_join(le.v,e.vals[lid]);bo=ao_to_bo(sb)
@@ -190,7 +190,7 @@ _exec_stmt(v *Ver,e *Env,sid uint) uses alloc:
    _exec_if_assign(v,e,v.ctx.exprs[sb].a,svid,svty);return
   rv=if sb!=NO: eval_ex(v,e,sb) elif is_scalar(v.sm,svty): ev_x(0) else: ev_top()
   if svid < e.nloc:
-   _refine_checked_slice_read(v,e,sb)
+   refine_checked_slice_read(v,e,sb)
    assign_loc(v,e,svid,svty,sb,rv)
  elif k==SK_ASSIGN: _exec_assign(v,e,sa,sb,sc,sln,si.is_new)
  elif k==SK_INCDEC:

@@ -9,7 +9,7 @@ import verify_fields: find_fs
 import verify_scan.*
 import verify_refine.*
 import verify_inv: assign_loc
-import verify_exec: exec_blk
+import verify_exec: exec_blk,refine_checked_slice_read
 import verify: Ver, JoinAcc, ver_trunc, ver_cmp_sg, ver_env_clone, ver_env_put, ver_env_take, ver_env_join, ver_push_pc, ver_pop_pc, ver_pv_snap, ver_pv_rest, ver_kill_loc, ver_havoc_mem
 
 pkg eval_cond(v *Ver, e *Env, id uint) uses alloc:
@@ -21,6 +21,21 @@ pkg eval_cond(v *Ver, e *Env, id uint) uses alloc:
  ex = &v.ctx.exprs[id]; ea = ex.a; eb = ex.b; ec = ex.c
  if k == EK_BINARY && (ea == BO_LAND || ea == BO_LOR) && no_obs_ex(v, e.nloc, ec) { eval_cond(v, e, eb); return }
  _ = eval_ex(v, e, id)
+
+// A branch comparison evaluates both operands. Use the relation in the
+// branch environment. The exporter retains reads from statement scope.
+_eval_branch_cond(v *Ver,e *Env,id uint) uses alloc:
+ eval_cond(v,e,id)
+ if id==NO||e.dead||(!v.track_elid&&!v.want_obs): return
+ ex=&v.ctx.exprs[id]
+ if ex.kind!=EK_BINARY||!(ex.a in BO_EQ,BO_NE): return
+ lhs=ex.b;rhs=ex.c
+ lk=v.ctx.exprs[lhs].kind;rk=v.ctx.exprs[rhs].kind
+ ix=if lk==EK_INDEX: lhs elif rk==EK_INDEX: rhs else: NO
+ if ix==NO: return
+ other=if ix==lhs: rhs else: lhs
+ if v.ctx.exprs[other].kind!=EK_IDENT&&!is_const_ex(v,other): return
+ if v.sm.is_int(v.sm.einfo[ix].ty)&&v.sm.is_int(v.sm.einfo[other].ty): refine_checked_slice_read(v,e,ix,record=false)
 
 _eval_call(v *Ver, e *Env, call_eid, ea, ed, eiv, eln, rty uint) Ev uses alloc:
  ci = &v.sm.einfo[ea]; crk = ci.rk; cr1 = ci.r1
@@ -207,7 +222,7 @@ _run_arm(v *Ver, ja *JoinAcc, rem *Env, rpv uint, cond uint, hb bool, bvar uint,
  wl
 
 _exec_if_tail(v *Ver, rem *Env, if_id uint) uses alloc:
- ifd = v.ctx.ifs[if_id]; eval_cond(v, rem, ifd.cond)
+ ifd=v.ctx.ifs[if_id];_eval_branch_cond(v,rem,ifd.cond)
  if rem.dead: return
  eb_has = ifd.eb_n > 0 && chk_blk(v, ifd.eb_s, ifd.eb_n)
  last = if eb_has: ifd.el_n + 1 else: 0
@@ -232,7 +247,7 @@ _exec_if_tail(v *Ver, rem *Env, if_id uint) uses alloc:
  elif !ifd.has_bind: refine(v, rem, ifd.cond, false)
  for i..ifd.el_n:
   if rem.dead || i >= last: break
-  el = v.ctx.elifs[ifd.el_s + i]; eval_cond(v, rem, el.cond)
+  el=v.ctx.elifs[ifd.el_s+i];_eval_branch_cond(v,rem,el.cond)
   if rem.dead: break
   el_has = chk_blk(v, el.b_s, el.b_n)
   if i + 1 == last:
@@ -255,7 +270,7 @@ pkg exec_if(v *Ver, rem *Env, if_id uint, rm uint) uses alloc:
  tail = v.in_tail; v.in_tail = false
  if tail && v.tail_ok && rm == 0 && v.dst_lid == NO && !v.want_val && v.inv_ctx.n == 0 && v.ind_nc == 0:
   _exec_if_tail(v, rem, if_id); return
- ifd = v.ctx.ifs[if_id]; eval_cond(v, rem, ifd.cond)
+ ifd=v.ctx.ifs[if_id];_eval_branch_cond(v,rem,ifd.cond)
  if rem.dead: return
  if !ifd.has_bind && ifd.el_n == 0 && rm == 0:
   if ifd.eb_n == 0 && v.dst_lid == NO && !v.want_val && blk_dead_no_obs(v, rem.nloc, ifd.th_s, ifd.th_n):
@@ -280,7 +295,7 @@ pkg exec_if(v *Ver, rem *Env, if_id uint, rm uint) uses alloc:
  npu = if v.has_smt && !ifd.has_bind && !rem.dead: ver_push_pc(v, ifd.cond, true) else: false; ec = 0
  for i..ifd.el_n:
   if rem.dead: break
-  el = v.ctx.elifs[ifd.el_s + i]; eval_cond(v, rem, el.cond)
+  el=v.ctx.elifs[ifd.el_s+i];_eval_branch_cond(v,rem,el.cond)
   epv = if v.has_smt: ver_pv_snap(v) else: 0
   if ap: rem.br = true
   if _run_arm(v, &ja, rem, epv, el.cond, el.has_bind, v.sm.elif_var[ifd.el_s + i], v.sm.elif_ty[ifd.el_s + i], el.b_s, el.b_n, irm): ap = true

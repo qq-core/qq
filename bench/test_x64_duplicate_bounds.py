@@ -64,8 +64,9 @@ def main():
         assert built.returncode == 0, built.stderr
         assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"]
         normal = run([*runner, exe])
-        assert (normal.returncode, normal.stdout, normal.stderr) == (0, "24\n55\n10\n16\n7\n13\n", ""), normal
-        for mode, site in (("first", 4), ("index", 14), ("length", 21), ("join", 26)):
+        assert (normal.returncode, normal.stdout, normal.stderr) == (0, "24\n55\n10\n16\n7\n13\n1\n0\n0\n", ""), normal
+        for mode, site in (("first", 4), ("index", 14), ("length", 21), ("join", 26),
+                           ("compare", 30), ("branch", 37)):
             trapped = run([*runner, exe, mode])
             trap = f"qq trap 0x05 (bounds) at {SOURCE.name}:{site}\n"
             assert (trapped.returncode, trapped.stdout, trapped.stderr) == (1, "", trap), (mode, trapped)
@@ -74,6 +75,19 @@ def main():
         guards = load_store_guards(disassembled.stdout)
         assert len(guards) == 1, guards
         assert not guards[0][2], "the checked zero store still has a repeated bounds comparison"
+        command = [args.qq.resolve(), "verify", "--json", "--root-only"]
+        verified = run([*command, SOURCE], env=settings)
+        assert verified.returncode == 0 and not verified.stderr, verified
+        goals = Path(tmp) / "goals"
+        exported = run([*command, "--smt-dir", goals, SOURCE], env=settings)
+        assert exported.returncode == 0 and not exported.stderr, exported
+        assert any(goals.glob("compare_bounds_s*.smt2")), "comparison goals were not exported"
+        assert exported.stdout == verified.stdout, "SMT export changed the verification report"
+        obligations = json.loads(verified.stdout)["obligations"]
+        for fn, expected in (("compare", ["unknown", "proved"]), ("condition_join", ["unknown", "unknown"])):
+            statuses = [item["status"] for item in obligations
+                        if item["fn"] == fn and item["kind"] == "bounds"]
+            assert statuses == expected, (fn, statuses)
     if args.stage0 is not None:
         for compiler in (args.stage0.resolve(), args.qq.resolve()):
             records = run([compiler, "test", "--json", "-t", "interp", RECORDS], env=settings)
