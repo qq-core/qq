@@ -140,7 +140,7 @@ impl Checker<'_> {
                     if used[k] { self.diags.error("E108", lf.key_span(span.file, fspan), format!("duplicate struct field '{}'", info.fields[k].name)); }
                     used[k] = true;
                     let key = lf.key_span(span.file, fspan);
-                    if self.check_field_privacy(ctx, sid, k, key) {
+                    if self.check_field_privacy(ctx, sid, k, key, false) {
                         self.diags.error("E114", key, format!("cannot initialize readonly field '{}' outside its defining module", self.types.structs[si].fields[k].name));
                     }
                 } else {
@@ -217,14 +217,16 @@ impl Checker<'_> {
     }
 
     // Report visibility errors first. Only a visible field can impose readonly access.
-    fn check_field_privacy(&mut self, ctx: &FnCtx, sid: StructId, idx: usize, span: Span) -> bool {
+    fn check_field_privacy(&mut self, ctx: &FnCtx, sid: StructId, idx: usize, span: Span, projection: bool) -> bool {
         let si = &self.types.structs[sid.0 as usize];
         if si.module == ctx.module { return false; }
         if !self.field_hidden(ctx.module, sid, idx) {
             return !self.readonly_fields.is_empty() && self.readonly_fields.contains(&(sid, idx));
         }
         if ctx.report {
-            self.privacy_error(si.module, &si.fields[idx].name.clone(), span);
+            let name = &si.fields[idx].name;
+            let span = if projection { self.written_name(span, name).unwrap_or(span) } else { span };
+            self.privacy_error(si.module, &name.clone(), span);
             // A shorthand key and its implicit read share a token.
             if let [.., prev, last] = self.diags.items.as_slice()
                 && prev.span == span && prev.code == last.code && prev.msg == last.msg {
@@ -235,7 +237,7 @@ impl Checker<'_> {
     }
 
     pub(in crate::check) fn check_field_access(&mut self, ctx: &mut FnCtx, sid: StructId, idx: usize, fty: TyId, id: ExprId, span: Span) {
-        if self.check_field_privacy(ctx, sid, idx, span) { self.readonly_places.insert(id); }
+        if self.check_field_privacy(ctx, sid, idx, span, true) { self.readonly_places.insert(id); }
         let si = &self.types.structs[sid.0 as usize];
         if !si.name.starts_with("__tup$") && si.module != ctx.module && self.modules[si.module].is_std
             && (matches!(self.types.get(fty), Ty::Ptr { .. }) || crate::check::safety::thread::is_uninit_struct(&self.types, self.mod_meta(), sid)

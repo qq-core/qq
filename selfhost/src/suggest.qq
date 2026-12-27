@@ -215,20 +215,20 @@ name_start(ctx const *Ctx,ex Expr) ?uint:
  start=trust { (ex.s.ptr as uint)-(raw.ptr as uint) }
  if start<=raw.len&&ex.s.len<=raw.len-start: start else: none
 
+pkg name_site(ctx const *Ctx,ex Expr) (uint,uint,uint):
+ start=name_start(ctx,ex) ?? NO
+ if start==NO || !(ex.kind in EK_FIELD,EK_DOTIDENT): return (ex.line,ex.col,start)
+ before=ctx.files[ex.file].src[..start] // A selector may start on a later line than its receiver.
+ col=if nl=str.last_index_of_byte(before,'\n'): start-nl else: start+1
+ (str.count(before,"\n")+1,col,start)
+
 _report(ctx *Ctx,ex Expr,c Choice,code,prefix str,end str="'"):
  msg=pool.join3(&ctx.sp,prefix,ex.s,end)
- ln=ex.line; col=ex.col
- if start=name_start(ctx,ex):
-  // A qualified name can start on a different line from its receiver.
-  if ex.kind in EK_FIELD,EK_DOTIDENT:
-   before=ctx.files[ex.file].src[..start]
-   ln=str.count(before,"\n")+1
-   col=if nl=str.last_index_of_byte(before,'\n'): start-nl else: start+1
-  if !c.ambiguous&&c.hit.len>0:
-   sb=f"{msg} (try '{c.hit}')"
-   err_fix_at(ctx,code,ex.file,ln,col,ctx.sp.take(&sb),FX_NONE,start,c.hit,start+ex.s.len)
-   return
- err_code(ctx,code,ex.file,ln,col,msg)
+ ln,col,start=name_site(ctx,ex)
+ if start!=NO&&!c.ambiguous&&c.hit.len>0:
+  sb=f"{msg} (try '{c.hit}')"
+  err_fix_at(ctx,code,ex.file,ln,col,ctx.sp.take(&sb),FX_NONE,start,c.hit,start+ex.s.len)
+ else: err_code(ctx,code,ex.file,ln,col,msg)
 
 _decls(c Choice,fc const *chk.FnCtx,mi uint,recv str,call bool) Choice:
  if mi>=fc.sm.ctx.mods.len: return c // tuple

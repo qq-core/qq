@@ -69,11 +69,7 @@ impl<'a> Choice<'a> {
     }
 
     fn report(self, c: &mut Checker<'_>, code: &'static str, span: Span, msg: String) {
-        let end = span.end as usize;
-        let Some(start) = end.checked_sub(self.want.len()).filter(|&start| {
-            c.sm.files.get(span.file.0 as usize).and_then(|f| f.src.get(start..end)) == Some(self.want)
-        }) else { return c.diags.error(code, span, msg) };
-        let name = Span::new(span.file, start, end);
+        let Some(name) = c.written_name(span, self.want) else { return c.diags.error(code, span, msg) };
         if !self.ambiguous && let Some(hit) = self.hit {
             c.diags.suggest(code, name, msg, hit);
         } else { c.diags.error(code, name, msg); }
@@ -102,6 +98,14 @@ impl<'a> Choice<'a> {
 }
 
 impl Checker<'_> {
+    // A projection spans its receiver and selector. A generated name may have no source token.
+    pub(super) fn written_name(&self, span: Span, name: &str) -> Option<Span> {
+        let end = span.end as usize;
+        let start = end.checked_sub(name.len())?;
+        let src = &self.sm.files.get(span.file.0 as usize)?.src;
+        (src.get(start..end) == Some(name)).then(|| Span::new(span.file, start, end))
+    }
+
     // Import aliases and loader suffixes can differ from the SDK path.
     pub(super) fn std_source<'m>(&'m self, m: &'m Module) -> Option<&'m str> {
         if !m.is_std { return None; }

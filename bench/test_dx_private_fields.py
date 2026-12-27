@@ -119,7 +119,7 @@ def main():
         folder = Path(td)
         (folder / "api.qq").write_text(API, encoding="utf-8")
 
-        def check(text, code=(), field=None, suggestion=None):
+        def check(text, code=(), field=None, suggestion=None, sites=()):
             expected = (code,) if isinstance(code, str) else code
             (folder / "probe.qq").write_text(text, encoding="utf-8")
             diagnostics = []
@@ -133,6 +133,8 @@ def main():
                 assert tuple(e["code"] for e in errors) == expected, (exe, text, row)
                 if code in ("E108", "E115"):
                     assert errors[0].get("suggest", {}).get("s") == suggestion, (exe, text, row)
+                if sites:
+                    assert tuple((e["line"], e["col"]) for e in errors) == sites, (exe, text, row)
                 if field:
                     assert all(field in e["msg"] and e["file"] == "probe.qq" for e in errors), (exe, text, row)
                     diagnostics.append([(e["line"], e["col"], e["msg"]) for e in errors])
@@ -140,6 +142,9 @@ def main():
                 assert diagnostics[0] == diagnostics[1], (text, diagnostics)
 
         check(VALID)
+        # Same spelling on distinct selectors must survive shorthand deduplication.
+        check("import api\nf(b api.Box<api.Box<uint>>) uint: (b\n ._item // first\n ._item)\n",
+              ("E113", "E113"), "_item", sites=((3, 3), (4, 3)))
         check("import api\nf(use x api.Row) api.Row: {=_value,_value}\n", ("E113", "E108", "E113"), "_value")
         check("import api as other\nread() uint: other._hidden()\n", "E113", "_hidden")
         check("import api: _hidden\nread() uint: 1\n", "E113", "_hidden")
@@ -160,6 +165,7 @@ def main():
         # All the same source expressions are valid within the package.
         check("import api\n" + "\n".join(source for _, source in PACKAGE_USES) + "\n")
         check("import api\nf(x api.Mixed) uint: x._local\n", "E113", "_local")
+        check("import child/api\ncall(t api.Action) uint: (t\n .run(1))\n", "E113", "run", sites=((3, 3),))
         for name, source in PACKAGE_USES:
             check(f"import child/api\n{source}\n", "E113", f"'{name}' is private to package of 'api'")
         check("""import child/api

@@ -321,18 +321,20 @@ pkg field_hidden(sm const *Sema,from,sid,idx uint) bool:
  pool.is_priv(f.name) || (f.is_pkg && imports.outside(sm.ctx,from,si.module))
 
 // Positional initializers and implicit fields share the resolved declaration.
-pkg check_field_privacy(fc *chk.FnCtx,sid,idx,file,ln,col uint) bool uses alloc mem io:
+pkg check_field_privacy(fc *chk.FnCtx,sid,idx,file,ln,col uint,id uint=NO) bool uses alloc mem io:
  sm=fc.sm; si=sm.structs[sid]
  if si.module==NO || si.module==fc.module: return false
  if field_hidden(sm,fc.module,sid,idx):
-  if fc.report: imports.field_privacy_error(sm.ctx,si.module,sm.sfields[si.f_s+idx].name,file,ln,col)
+  if fc.report:
+   if id!=NO: ln,col,_=suggest.name_site(sm.ctx,sm.ctx.exprs[id])
+   imports.field_privacy_error(sm.ctx,si.module,sm.sfields[si.f_s+idx].name,file,ln,col)
   return false
  sm.ctx.fields[sm.ctx.decls[si.decl_idx].c+idx].readonly
 
 pkg check_field_access(fc *chk.FnCtx,sid,idx,fty,id uint) uses alloc mem io:
  ex=fc.sm.ctx.exprs[id]
  sm=fc.sm
- if check_field_privacy(fc,sid,idx,ex.file,ex.line,ex.col): sm.einfo[id].mem_ops|=MEM_READONLY
+ if check_field_privacy(fc,sid,idx,ex.file,ex.line,ex.col,id): sm.einfo[id].mem_ops|=MEM_READONLY
  else: sm.einfo[id].mem_ops&=~MEM_READONLY
  if sid >= sm.structs.len || (!sm.is_ptr(fty) && !safety_flags.is_uninit_struct(sm, sid) && !safety_flags.is_interior_mut_struct(sm, sid)): return
  smod = sm.structs[sid].module
