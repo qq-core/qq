@@ -57,3 +57,22 @@ pkg u64_field(s str,pos uint,d byte) ?(uint,uint,bool):
 pkg nonprintable_ascii(x uint) uint:
  hi=0x8080_8080_8080_8080
  (x|~((x|hi)-0x2020_2020_2020_2020))&hi
+
+// The scan leaves quoted, padded beyond 19 digits and malformed fields to the reader.
+pkg i64_field(s str,pos uint,d byte) ?(int,uint,bool):
+ if d-'0'<=9: return none
+ neg=s[pos]=='-'&&d!='-'
+ start=pos+(neg as uint);n=s.len;i=start;v uint=0
+ // Nineteen decimal digits fit in uint. Check the signed range before casting.
+ count=n-start;count min=19;stop=start+count
+ while i<stop:
+  digit=(s[i]-'0') as uint
+  if digit>9: break
+  v=v*10+digit;i++
+ if i==start||v>0x7fff_ffff_ffff_ffff+(neg as uint): return none
+ value=if neg: (0-v) as int else: v as int
+ if i==n: return (value,i,false)
+ c=s[i]
+ if c==d||c=='\n': return (value,i+1,c==d)
+ if c=='\r'&&n-i>=2&&s[i+1]=='\n': return (value,i+2,false)
+ none

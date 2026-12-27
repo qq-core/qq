@@ -269,11 +269,11 @@ Reader.next_u64(scratch *str.Buf) ?uint!badquote|badint uses alloc:
 /// Reports whether the previous field read left another field in the same row.
 Reader.more_fields() bool: trailing
 
-/// Reads the next field as strict signed decimal, or returns `badint` for an empty, invalid or overflowing value.
-/// The field is consumed before a numeric error is reported. Plain fields remain borrowed and do not grow `scratch`.
+/// Reads strict signed decimal without growing `scratch` for plain fields. Empty, invalid or overflowing fields are consumed before `badint`.
 Reader.next_i64(scratch *str.Buf) ?int!badquote|badint uses alloc:
- field=next_field(scratch)? else return none
- str.parse_i64_strict(field.val)?
+ if pos<src.len&&!_bad_delim(delim):
+  if hit=cs.i64_field(src,pos,delim) {scratch.clear();pos=hit.1;trailing=hit.2;return hit.0}
+ field=next_field(scratch)? else return none;str.parse_i64_strict(field.val)?
 
 /// Streams each row of `src` to `f`, reusing one `Row` and growing its buffers only as needed.
 each_row(src str,f Fn(const *Row) void,delim byte = ',')!badquote uses alloc:

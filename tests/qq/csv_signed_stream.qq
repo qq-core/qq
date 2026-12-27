@@ -1,0 +1,28 @@
+import std/csv
+import std/str
+
+_expected(r *csv.Reader,scratch *str.Buf) ?int!badquote|badint uses alloc:
+ field=r.next_field(scratch)? else return none
+ str.parse_i64_strict(field.val)?
+
+_compare(s str,d byte) uses alloc:
+ a=csv.reader(s,d);b=a
+ x=str.buf_from("old");y=str.buf_from("old")
+ for _..3:
+  ae=0;be=0
+  av=a.next_i64(&x) !badquote {ae=2;none} !badint {ae=1;none}
+  bv=_expected(&b,&y) !badquote {be=2;none} !badint {be=1;none}
+  assert(av==bv&&ae==be&&a.pos==b.pos&&a.more_fields()==b.more_fields())
+  assert(x.cap==y.cap&&x.as_str()==y.as_str())
+
+test "signed CSV reads preserve overflow, quoting, delimiters and cursor state":
+ for value in [
+  "-","-0","-827","+8","-187451628",
+  "-9223372036854775808","-9223372036854775809","9223372036854775807","9223372036854775808",
+  "-000000000000000000032","\"-32\"","-\"32\"","\"-12\"\"3\""
+ ]:
+  for tail in ["",",",",7",",\"next","\r\n-4","\n-4","\r-4","\x00,7"]:
+   s=str.buf_from(value);s.push(tail);_compare(s.as_str(),',')
+ for code..256:
+  d=code as byte;s=str.buf_from("-827");s.push_byte(d);s.push("75");s.push_byte(d);s.push("-0")
+  _compare(s.as_str(),d)
