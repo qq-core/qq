@@ -15,7 +15,8 @@ CONST_MOVE = "cannot move an owning value out of 'const' storage. For read-only 
 LEGACY_MOVE = "cannot move owning value out of indexed/dereferenced place; borrow with '&' instead"
 SCFG_MOVE = "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead"
 CONST_BUF_MOVE = "cannot move 'str.Buf' from 'const' storage. Borrow with '.as_str()' and keep the owner alive"
-FIELD_MOVE = "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'"
+FIELD_MOVE = ("cannot move owning field out of struct. Keep the value in a separate local "
+              "or use '.take()' on the field or its owning members where available")
 FIELD = """import std/str
 import std/io
 struct Entry: key str.Buf

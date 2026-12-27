@@ -382,7 +382,7 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         DIAG_CELL_VIEW => "interior-mutable cell requires a view-free element type",
         DIAG_PLACE_MOVE => "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead",
         DIAG_GLOBAL_MOVE => "cannot move a global owning value, borrow with '&' instead",
-        DIAG_FIELD_MOVE => "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'",
+        DIAG_FIELD_MOVE => crate::check::implicit::FIELD_MOVE_MSG,
         DIAG_ITER_MOVE => "cannot move owning element out of iterator in 'for' (use '.iter_ref()' to borrow, '.into_iter()' to consume, or index with '&')",
         DIAG_BIND_INTERIOR => "cannot borrow interior-mutable payload by value through pointer",
         DIAG_CONST_PAYLOAD => "cannot move or mutate a borrowed owning payload",

@@ -47,7 +47,7 @@ diag_msg(kind byte) str:
   SC_DIAG_CELL_VIEW: "interior-mutable cell requires a view-free element type"
   SC_DIAG_PLACE_MOVE: "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead"
   SC_DIAG_GLOBAL_MOVE: "cannot move a global owning value, borrow with '&' instead"
-  SC_DIAG_FIELD_MOVE: "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'"
+  SC_DIAG_FIELD_MOVE: drop_field.FIELD_MOVE_MSG
   SC_DIAG_ITER_MOVE: "cannot move owning element out of iterator in 'for' (use '.iter_ref()' to borrow, '.into_iter()' to consume, or index with '&')"
   SC_DIAG_BIND_INTERIOR: "cannot borrow interior-mutable payload by value through pointer"
   SC_DIAG_CONST_PAYLOAD: "cannot move or mutate a borrowed owning payload"

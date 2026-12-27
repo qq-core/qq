@@ -89,6 +89,7 @@ closed_slot(sc *SCtx, cid, v uint, path str, fi, ln, col uint) uint uses alloc m
  sc.dl.nloc+_slot(&sc.dl,v,member)
 
 pkg const CONDITIONAL_FIELD = "helper may leave an owning field only conditionally closed"
+pkg const FIELD_MOVE_MSG = "cannot move owning field out of struct. Keep the value in a separate local or use '.take()' on the field or its owning members where available"
 
 pkg close_member(sc *SCtx, v uint, path str) uint:
  sm=sc.sm; ld=sc.dl.loc_info[v]

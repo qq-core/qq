@@ -6,6 +6,9 @@ use super::safety_state::{Dest, OwnerPair, SCtx, State, VarId};
 use super::safety_sum::SafetySummaries;
 use super::*;
 
+pub(super) const FIELD_MOVE_MSG: &str =
+    "cannot move owning field out of struct. Keep the value in a separate local or use '.take()' on the field or its owning members where available";
+
 mod e123;
 mod temp;
 

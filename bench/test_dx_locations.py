@@ -262,6 +262,25 @@ h() { _=3
         assert [(e["code"], e["line"], e["col"]) for e in rows] == [
             ("E123", 6, 27), ("E123", 6, 42)
         ], (tool, marked, rows)
+    # A compound owning return cannot borrow from its local source. Extract its owning member.
+    field_return = """import std/str
+struct Query: name str.Buf
+struct Parser: q Query, token str.Buf
+parse() Query uses alloc:
+ p=Parser{Query{str.buf_from("result")}, str.buf_from("token")}
+ return p.q
+"""
+    field_move = ("cannot move owning field out of struct. Keep the value in a separate local "
+                  "or use '.take()' on the field or its owning members where available")
+    for mode in ((), ("--safety-cfg-cutover",)):
+        src.write_text(field_return, encoding="utf-8")
+        rows = run("check", *mode)["errors"]
+        assert [(e["code"], e["line"], e["col"], e["msg"]) for e in rows] == [
+            ("E123", 6, 9, field_move)
+        ], (tool, mode, rows)
+        src.write_text(field_return.replace("return p.q", "return Query{p.q.name.take()}"), encoding="utf-8")
+        assert run("check", *mode, status=0)["ok"]
+
     src.write_text(VALID, encoding="utf-8")
     assert run("test", "-t", "interp", status=0)["passed"] == 1
 

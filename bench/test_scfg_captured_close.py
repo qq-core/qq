@@ -43,7 +43,9 @@ def cases():
         yield case("helper", record, "@retire(&r.inner); _=r.inner.n", field)
         yield case("deref", owner, "p=&o; @(*p).close()", captured if literal == "||" else
                    "cannot manually close element borrowed from 'self'")
-        yield case("by_value", owner, "finish(@o)", borrowed_move if literal == "||" else "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'")
+        field_move = ("cannot move owning field out of struct. Keep the value in a separate local "
+                      "or use '.take()' on the field or its owning members where available")
+        yield case("by_value", owner, "finish(@o)", borrowed_move if literal == "||" else field_move)
         yield case("drop", owner, "@drop_val(&o)", captured)
         yield case("alias", owner, "p=&o; @p.close()", captured if literal == "||" else
                    "cannot manually close element borrowed from 'self'")

@@ -304,7 +304,6 @@ impl Checker<'_> {
     }
 
     pub(super) fn consume_at(&mut self, arena: &Arena, id: ExprId, site: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
-        const FIELD_MOVE: &str = "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'";
         if id == site && self.seen_e114.reports_owning_move(id.0) { return; }
         let sp = arena.get_expr(site).1;
         match arena.get_expr(id).0 {
@@ -326,8 +325,8 @@ impl Checker<'_> {
             }
             _ if matches!(self.expr_res.get(&id), Some(ExprRes::Global(_))) => self.emit_e123(sc, id, sp, "cannot move a global owning value, borrow with '&' instead".into()),
             Expr::Ident(_) if matches!(self.expr_res.get(&id), Some(ExprRes::SelfField(..) | ExprRes::WithField(..))) =>
-                self.emit_e123(sc, id, sp, FIELD_MOVE.into()),
-            Expr::Field { .. } if !matches!(self.expr_res.get(&id), Some(ExprRes::EnumVal(..))) => self.emit_e123(sc, id, sp, FIELD_MOVE.into()),
+                self.emit_e123(sc, id, sp, super::implicit::FIELD_MOVE_MSG.into()),
+            Expr::Field { .. } if !matches!(self.expr_res.get(&id), Some(ExprRes::EnumVal(..))) => self.emit_e123(sc, id, sp, super::implicit::FIELD_MOVE_MSG.into()),
             Expr::Index { .. } | Expr::Deref(_) => self.emit_e123(sc, id, sp, "cannot move owning value out of indexed/dereferenced place; borrow with '&' instead".into()),
             Expr::Cast { inner, .. } if sum.is_move_expr(&self.types, &self.expr_ty, *inner) => self.consume_place(arena, *inner, sum, sc, st),
             _ => {}
