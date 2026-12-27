@@ -101,6 +101,68 @@ priority(code uint) uint:
     }
   }
 
+  if (style === 2) {
+    const ordered = `// Tagged match order 🏷
+enum Choice: Number(uint), Empty
+_once(value Choice) Choice: value
+early(value Choice) uint:
+ match _once(value):
+  _: 8
+  .Number(n): n+2
+  .Empty: 0
+middle(value Choice) uint:
+ match value:
+  .Number(n): n+2
+  _: 8
+  .Empty: 0
+final_default(value Choice) uint:
+ match value:
+  .Number(n): n+2
+  _: 8
+early_break(value Choice) uint:
+ total uint=0
+ for _..2:
+  match value:
+   _: break
+   .Number(value): total+=value
+   .Empty: total+=1
+ total
+scoped_break(value Choice) uint:
+ total uint=0
+ for _..2:
+  match value:
+   .Number(value):
+    total+=value
+    break
+   _: total+=1
+ total
+`
+    for (const eol of ['\n', '\r\n']) {
+      const source = ordered.replaceAll('\n', eol)
+      const view = read(source, style)
+      assert.ok(!view.mixed && !view.paused, view.text)
+      const block = name => view.text.split(`function ${name}(`)[1].split('\nfunction ')[0]
+      const early = block('early')
+      assert.match(early, /const (\w+) = _once\(value\)\s+if \(true\) \{\s+return 8/)
+      const subject = early.match(/const (\w+) = _once/)[1]
+      assert.ok(early.includes(`} else if (${subject}.tag === Choice.Number)`), early)
+      assert.equal(early.match(/_once\(value\)/g)?.length, 1, view.text)
+      assert.match(block('middle'), /if \(\w+\.tag === Choice\.Number\)[\s\S]+\} else if \(true\) \{\s+return 8/)
+      assert.match(block('final_default'), /switch \(value\.tag\)[\s\S]+default: \{\s+return 8/)
+      assert.match(block('early_break'), /if \(true\) \{\s+break\s+\} else if \(\w+\.tag === Choice\.Number\)/)
+      const scoped = block('scoped_break')
+      assert.match(scoped, /if \((\w+)\.tag === Choice\.Number\) \{\s+let \[value\] = \1\.payload/)
+      assert.match(scoped, /break\s+\} else/)
+      const tokens = /(?<=\bmatch )(?:value|_once)\b|(?<=\.)(?:Number|Empty)\b|(?<=\.Number\()\w+(?=\))/g
+      for (const token of source.matchAll(tokens)) {
+        const hits = view.sites.filter(site => site.start === token.index)
+        assert.deepEqual(hits.map(site => site.value), [token[0]], view.text)
+        const at = view.text.slice(0, hits[0].at).split('\n').length - 1
+        assert.equal(view.lines[at], source.slice(0, token.index).split('\n').length, token[0])
+      }
+    }
+  }
+
   if (style === 3) {
     const ordered = `// Select the first matching arm 🏷
 enum Ordered: Number(uint), Empty

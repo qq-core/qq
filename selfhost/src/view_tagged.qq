@@ -171,6 +171,8 @@ pkg render(use v *View,value,start,count uint,tail bool,dest uint) bool uses all
   if direct&&lang==JS&&block_declared(tree,a.b_s,a.b_n,e.s): direct=false
  // Ordered branches can repeat a tag. A switch cannot.
  if lang==GO&&(!ordered||!branches&&_repeated_tag(tree,start,count)) {raw=true;return true}
+ // A switch default runs only when no case matches, even when written first.
+ if lang==JS&&!ordered {branches=true;direct=false}
  // Keep the subject and the first case on their own source rows.
  if branches&&direct&&(arms[start].line>seen||seen>0&&seen<=comments.len&&comments[seen-1]!=NO): direct=false
  // A payload can shadow the assignment destination. Commit the selected value
@@ -199,9 +201,9 @@ pkg render(use v *View,value,start,count uint,tail bool,dest uint) bool uses all
   if branches:
    if i>0 {view_block.next_arm(v,a.line);v.put("else")}
    elif !direct {v.before(a.line);v.line(seen)}
-   if !wild:
+   if !wild||i+1<count:
     if i>0: v.put(" ")
-    v.put(if lang==JS: "if (" else: "if ")
+    v.put(if wild: "if (true)" elif lang==JS: "if (" else: "if ")
   else:
    v.before(a.line);v.line(seen)
    v.put(if wild: "default" else: "case ")
