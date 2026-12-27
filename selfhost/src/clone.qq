@@ -35,9 +35,12 @@ clone_if(ctx *Ctx,id uint) uint uses alloc:
   el.b_s=clone_stmts(ctx,el.b_s,el.b_n)
   ctx.elifs[nel_s+i]=el
  neb=clone_stmts(ctx,d.eb_s,d.eb_n)
- nid=ctx.ifs.len
- entry=IfData{bind=d.bind has_bind=d.has_bind cond=nc th_s=nth th_n=d.th_n el_s=nel_s el_n=d.el_n eb_s=neb eb_n=d.eb_n}
- ctx.ifs.push(entry)
+ nid=_copy(&ctx.ifs,id,1)
+ dst=&ctx.ifs[nid]
+ dst.cond=nc
+ dst.th_s=nth
+ dst.el_s=nel_s
+ dst.eb_s=neb
  nid
 
 clone_arms(ctx *Ctx,s uint,n uint) uint uses alloc:
