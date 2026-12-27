@@ -1,0 +1,304 @@
+/// Huffman and stored block emission for raw DEFLATE and gzip.
+
+import std/_deflate_fixed as fixed
+import std/_gzip_huff_enc as ht
+import std/_gzip_parse as gp
+import std/bytes
+import std/gzip_tables as tables
+import std/str
+import std/vec
+
+const _ORDER byte[19]=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+
+_put(out *str.Buf,bb_p,bn_p *uint,v,n uint) uses alloc:
+ bb=*bb_p|(v<<*bn_p);bn=*bn_p+n
+ while bn>=8 {out.push_byte(bb as byte);bb>>=8;bn-=8}
+ *bb_p=bb;*bn_p=bn
+
+_finish(out *str.Buf,bb,bn uint) uses alloc: if bn>0: out.push_byte(bb as byte)
+
+// A stored block ends on a byte boundary, including when a prior block left pending bits.
+_stored(s str,out *str.Buf,final,bb,bn uint) uses alloc:
+ _put(out,&bb,&bn,final,3)
+ if bn>0: out.push_byte(bb as byte)
+ bytes.push_u16_le(out,s.len)
+ bytes.push_u16_le(out,s.len^0xffff)
+ out.push(s)
+
+// Build the canonical lengths before allocating output or assigning bit patterns.
+// The joined literal and distance trees need at most one run code per length.
+struct _Tree:
+ ll byte[286]
+ dl byte[30]
+ cl byte[19]
+ run u32[316]
+ hlit,hdist,hclen,count_run uint
+
+_Tree._runs(seq const []byte,cf []uint):
+ n=seq.len
+ count_run=0
+ i=0
+ while i<n:
+  val=seq[i] as uint;end=i+1
+  while end<n&&seq[end]==seq[i]: end++
+  count=end-i
+  if val==0:
+   left=count
+   while left>=11:
+    take=if left>138: 138 else: left
+    run[count_run]=(18|((take-11)<<8)|(7<<16)) as u32;count_run++;cf[18]++;left-=take
+   if left>=3:
+    take=if left>10: 10 else: left
+    run[count_run]=(17|((take-3)<<8)|(3<<16)) as u32;count_run++;cf[17]++;left-=take
+   for _..left {run[count_run]=0;count_run++;cf[0]++}
+  else:
+   run[count_run]=val as u32;count_run++;cf[val]++;left=count-1
+   while left>=3:
+    take=if left>6: 6 else: left
+    if cl[val]>0&&take*(cl[val] as uint)<=2+(cl[16] as uint): break
+    run[count_run]=(16|((take-3)<<8)|(2<<16)) as u32;count_run++;cf[16]++;left-=take
+   for _..left {run[count_run]=val as u32;count_run++;cf[val]++}
+  i=end
+
+_Tree.price(lf,df []uint,extra uint,shared bool=false) uint uses alloc:
+ lf[256]++
+ has_dist=false
+ for i..30: if df[i]>0: has_dist=true
+ if !has_dist: df[0]=1
+ if !ht.build_codes(lf,ll[..],15)||!ht.build_codes(df,dl[..],15):
+  return 0
+ hlit=286;while hlit>257&&ll[hlit-1]==0: hlit--
+ hdist=30;while hdist>1&&dl[hdist-1]==0: hdist--
+ use seq=vec.with_cap<byte>(hlit+hdist)
+ seq.extend_slice(ll[..hlit])
+ seq.extend_slice(dl[..hdist])
+ cf uint[19]
+ _runs(seq[..],cf[..])
+ if !ht.build_codes(cf[..],cl[..],7): return 0
+ // A short run of common lengths can cost less than code 16 and its two extra bits.
+ if shared&&cf[16]>0:
+  for j..19: cf[j]=0
+  _runs(seq[..],cf[..])
+  if !ht.build_codes(cf[..],cl[..],7): return 0
+ hclen=19;while hclen>4&&cl[_ORDER[hclen-1] as uint]==0: hclen--
+ bits=17+3*hclen+cf[16]*2+cf[17]*3+cf[18]*7+extra
+ for i..19: bits+=cf[i]*(cl[i] as uint)
+ for i..hlit: bits+=lf[i]*(ll[i] as uint)
+ if has_dist:
+  for i..hdist: bits+=df[i]*(dl[i] as uint)
+ bits
+
+_Tree.emit(tokens const []u32,out *str.Buf,bfinal,bb,bn uint) (uint,uint,bool) uses alloc:
+ lc uint[286];dc uint[30];cc uint[19]
+ if !ht.assign_codes(ll[..],lc[..],15)||!ht.assign_codes(dl[..],dc[..],15)||!ht.assign_codes(cl[..],cc[..],7):
+  return (0,0,false)
+ _put(out,&bb,&bn,bfinal|4,3);_put(out,&bb,&bn,hlit-257,5);_put(out,&bb,&bn,hdist-1,5);_put(out,&bb,&bn,hclen-4,4)
+ for i..hclen: _put(out,&bb,&bn,cl[_ORDER[i] as uint] as uint,3)
+ for code in run[..count_run]:
+  r=code as uint
+  sym=r&255;eb=(r>>16)&255;extra=(r>>8)&255
+  _put(out,&bb,&bn,cc[sym],cl[sym] as uint)
+  if eb>0: _put(out,&bb,&bn,extra,eb)
+ // Reserve one word beyond the logical byte threshold for the flush.
+ wbuf byte[4104];wp=0
+ // A token adds at most 48 bits to the 15 bits carried between flushes.
+ for raw_t in tokens:
+  t=raw_t as uint;ls=t&511
+  bb|=lc[ls]<<bn;bn+=ll[ls] as uint
+  if ls>256:
+   bb|=((t>>9)&31)<<bn
+   if 265<=ls<285: bn+=(ls-261)>>2
+   ds=(t>>14)&31;bb|=dc[ds]<<bn;bn+=dl[ds] as uint
+   bb|=(t>>19)<<bn
+   if ds>=4: bn+=(ds>>1)-1
+  if bn>=16:
+   bytes.write_u64_le(wbuf[..],wp,bb)
+   complete=bn>>3;wp+=complete;bb>>=complete*8;bn&=7
+   if wp>=4096 {out.push(wbuf[..wp] as str);wp=0}
+ if wp>0: out.push(wbuf[..wp] as str)
+ _put(out,&bb,&bn,lc[256],ll[256] as uint)
+ if bfinal!=0: _finish(out,bb,bn)
+ (bb,bn,true)
+
+pkg write(s str,tokens const []u32,lf,df []uint,extra uint,out *str.Buf,final,bb,bn uint,
+ small bool=false) (uint,uint) uses alloc:
+ start=out.len
+ align=(8-((bn+3)&7))&7
+ stored=3+align+32+s.len*8
+ // A short message rarely repays three Huffman trees.
+ if s.len<=128&&(final==0||small):
+  bits,width=fixed.write(tokens,out,final,bb,bn)
+  if (out.len-start)*8+width-bn<stored:
+   if final!=0: _finish(out,bits,width)
+   return (bits,width)
+ else:
+  tree _Tree
+  bits=tree.price(lf,df,extra)
+  if bits!=0&&bits<stored:
+   value,width,ok=tree.emit(tokens,out,final,bb,bn)
+   if ok: return (value,width)
+ out.truncate(start)
+ _stored(s,out,final,bb,bn)
+ (0,0)
+
+// A one-shot writer can compare adjacent sparse chunks. Keep at most 64 KiB
+// of original tokens and the same space for a candidate in the same vector.
+// An incremental writer may already have drained its output.
+const _MAX_TOKENS=16384
+const _MIN_BYTES=4096
+
+// Kraft's inequality gives sum(2^-width) <= 1. Add 2^(q-width) to
+// f*width for each frequency f, then subtract 2^q to bound the payload
+// from below. The minimum for a single symbol is at q-1-floor(log2(f)),
+// clamped to one bit. Code 16 needs at least three bits for six lengths.
+_floor(freq const []uint,total uint) uint:
+ zeros=clz(total);q=64-zeros
+ bits=0;symbols=0
+ for f in freq:
+  if f==0: continue
+  width=clz(f)-zeros
+  width max=1
+  bits+=f*width+(1<<(q-width))
+  symbols++
+ bits-(1<<q)+(symbols>>1)
+
+_minimum(lf,df []uint,used,extra uint) uint:
+ // With at least used-1 matches, count one bit per distance, one
+ // per token and one for the end code. Skip both frequency scans.
+ if lf[285]+1>=used: return 29+extra+2*used
+ lf[256]=1
+ matches=0
+ for f in df: matches+=f
+ // A sparse chunk always has a match. Even 48 bits per token, 15 for
+ // the end code and 74 + 316*14 for the header fit below its stored size.
+ // The fixed fields require at least 17 + 4*3 bits.
+ 29+extra+_floor(lf,used+1)+_floor(df,matches)
+
+struct _Part: end,stop,extra,minimum uint
+
+pkg struct Group:
+ _tokens vec.Vec<u32>
+ _parts vec.Vec<_Part>
+ _start,_pos,_cost uint
+
+pkg Group.close() uses alloc {_tokens.close();_parts.close()}
+
+_count(tokens const []u32,lf,df []uint):
+ for raw in tokens:
+  t=raw as uint
+  sym=t&511
+  lf[sym]++
+  if sym>256: df[(t>>14)&31]++
+
+_length(t uint) uint:
+ sym=t&511
+ if sym<256: return 1
+ (tables.lit_entry(0,sym)>>19)+((t>>9)&31)
+
+// The next distance can also cover the preceding token. Check those bytes at
+// the earlier position, where both the available history and the length differ.
+// At a chunk boundary a run at one distance may also have two short ends.
+_fold(input str,pos uint,tokens []u32,lf,df []uint) uint:
+ used=0
+ for i..tokens.len:
+  t=tokens[i] as uint
+  sym=t&511
+  n=1
+  if sym>256:
+   if sym==285:
+    n=258
+    // Two matches at one distance can trade places. Only the full
+    // match is new to the histogram, even after a swap.
+    if used>0:
+     prev=tokens[used-1] as uint
+     if prev!=t&&(prev>>14)==(t>>14)&&(prev&511)>256:
+      tokens[used-1]=t as u32;t=prev
+   else: n=_length(t)
+   if n!=258&&used>0&&((tokens[used-1] as uint)&511)!=285:
+    original=n
+    dist=(tables.dist_entry(0,(t>>14)&31)>>16)+(t>>19)
+    while used>0:
+     prev=tokens[used-1] as uint
+     k=_length(prev)
+     if n+k>258:
+      // Shift the boundary only if both lengths stay in 3..258.
+      if 3<=k<258&&n+k>=261&&(prev>>14)==(t>>14):
+       lf[prev&511]--;lf[285]++
+       tokens[used-1]=((t&~0x3fff)|285) as u32
+       pos+=258-k;n-=258-k
+      break
+     start=pos-k
+     if dist>start||input[start-dist..pos-dist]!=input[start..pos]: break
+     lf[prev&511]--
+     if k>1: df[(prev>>14)&31]--
+     used--;pos=start;n+=k
+    if n!=original {t=(t&~0x3fff)|(gp.length_code(n)&0x3fff);sym=t&511}
+   df[(t>>14)&31]++
+  lf[sym]++
+  tokens[used]=t as u32
+  used++;pos+=n
+ used
+
+_extra(lf,df const []uint) uint:
+ bits=0
+ for i in 265..285: bits+=lf[i]*((i-261)>>2)
+ for i in 4..30: bits+=df[i]*((i>>1)-1)
+ bits
+
+// Price individual headers only while a shared tree could still lose.
+Group._smaller(cost uint) bool uses alloc:
+ floor=_cost
+ first=0
+ for p in _parts[..]:
+  if cost<floor: return true
+  lf uint[286];df uint[30];tree _Tree
+  _count(_tokens[first..p.end],lf[..],df[..])
+  exact=tree.price(lf[..],df[..],p.extra)
+  if exact==0: return false
+  floor+=exact-p.minimum
+  first=p.end
+ cost<floor
+
+Group._flush(input str,out *str.Buf,final,bb,bn uint) (uint,uint) uses alloc:
+ size=_tokens.len
+ if _parts.len>1:
+  lf uint[286];df uint[30];tree _Tree
+  _tokens.extend_from_within(0,size)
+  used=_fold(input,_start,_tokens[size..],lf[..],df[..])
+  cost=tree.price(lf[..],df[..],_extra(lf[..],df[..]),true)
+  // Only the final block pads to a byte boundary.
+  if final!=0&&cost>0: cost=((cost+bn+7)&~7)-bn
+  if cost>0&&_smaller(cost):
+   value,width,ok=tree.emit(_tokens[size..size+used],out,final,bb,bn)
+   if ok: return (value,width)
+ // Dissimilar chunks can cost more with a shared code table. Retain their
+ // original boundaries without running the match finder again.
+ first=0;offset=_start
+ for p in _parts[..]:
+  part=_tokens[first..p.end]
+  lf uint[286];df uint[30]
+  _count(part,lf[..],df[..])
+  last=if p.end==size: final else: 0
+  bb,bn=write(input[offset..p.stop],part,lf[..],df[..],p.extra,out,last,bb,bn)
+  first=p.end
+  offset=p.stop
+ (bb,bn)
+
+pkg Group.append(input,s str,tokens const []u32,lf,df []uint,extra uint,out *str.Buf,
+ final,bb,bn uint) (uint,uint) uses alloc:
+ if input.len>0:
+  sparse=tokens.len*16<=s.len&&s.len>=_MIN_BYTES
+  if _parts.len>0&&(!sparse||_tokens.len+tokens.len>_MAX_TOKENS):
+   bb,bn=_flush(input,out,0,bb,bn)
+   _tokens.clear();_parts.clear();_cost=0
+  if sparse&&(_parts.len>0||input.len-_pos-s.len>=_MIN_BYTES):
+   minimum=_minimum(lf,df,tokens.len,extra)
+   if _parts.len==0: _start=_pos
+   _cost+=minimum
+   _pos+=s.len
+   _tokens.extend_slice(tokens)
+   _parts.push(_Part{end=_tokens.len stop=_pos =extra =minimum})
+   if final!=0: return _flush(input,out,final,bb,bn)
+   return (bb,bn)
+  _pos+=s.len
+ write(s,tokens,lf,df,extra,out,final,bb,bn)

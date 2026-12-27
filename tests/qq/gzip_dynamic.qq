@@ -88,12 +88,41 @@ test "streaming dynamic block hashes matches across the history boundary":
  miss=str.buf_new();miss.push(prefix.as_str());miss.push("XY");miss.push(tail.as_str())
  assert(_stream_size(hit.as_str())<_stream_size(miss.as_str()))
 
+// Disjoint alphabets cost more under one tree even though each chunk repeats.
+_split_alphabets() bool uses alloc:
+ use raw=str.buf_new()
+ x=0x9e3779b97f4a7c15
+ for high in [0,128]:
+  use page=str.buf_new()
+  for _..2048:
+   x^=x<<13;x^=x>>7;x^=x<<17
+   page.push_byte((high|(x&127)) as byte)
+  use chunk=str.repeat(page.as_str(),32)
+  raw.push(chunk.as_str()[..65535])
+ use single=enc.compress_str(raw.as_str())
+ use stream=enc.encoder()
+ use wire=str.buf_new()
+ stream.write(raw.as_str(),&wire)
+ stream.finish(&wire)
+ single.as_str()==wire.as_str()
+
 test "dynamic RFC 1951 chunks and concatenated RFC 1952 members decode":
- raw=str.repeat("dynamic-member-boundary-0123456789\n",3500)
- deflated=dynamic.deflate_level(raw.as_str(),6)
- assert((deflated[0]&7)==4)
- plain=gzip.inflate_str(deflated.as_str(),raw.len)?
+ use raw=str.repeat("dynamic-member-boundary-0123456789\n",3500)
+ // A dynamic block can outgrow the stored block limit. Only the one-shot
+ // writer can wait for both chunks before choosing the smaller header.
+ use deflated=dynamic.deflate_level(raw.as_str(),6)
+ assert((deflated[0]&7)==5)
+ use plain=gzip.inflate_str(deflated.as_str(),raw.len)?
  assert(plain.as_str()==raw.as_str())
+ use stream=enc.encoder()
+ use wire=str.buf_new()
+ stream.write(raw.as_str(),&wire)
+ assert(wire.len>10&&(wire[10]&7)==4)
+ stream.finish(&wire)
+ assert(deflated.len+18<wire.len)
+ use decoded=gzip.decompress_str(wire.as_str(),raw.len)?
+ assert(decoded.as_str()==raw.as_str())
+ assert(_split_alphabets())
  split=raw.len/2
  first=enc.compress_str_level(raw.as_str()[..split],6)
  second=enc.compress_str_level(raw.as_str()[split..],6)
