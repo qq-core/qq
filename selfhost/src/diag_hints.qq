@@ -141,7 +141,8 @@ _unpack_comma(p *Parser,before uint) bool uses alloc mem io:
   if (a!=b&&a!="_"&&b!="_"&&first.kind==TK_IDENT&&first.text==b&&
    last.kind==TK_IDENT&&last.text==a&&first.start+first.len==t.start&&t.start+1==last.start):
    fixed=f"({b},{a})"
-   err_fix_at(ctx,"E010",p.file,t.line,t.col,msg,FX_REPLACE,first.start,ctx.sp.take(&fixed),last.start+last.len)
+   text=ctx.sp.take(&fixed)
+   err_fix_at(ctx,"E010",p.file,t.line,t.col,msg,FX_REPLACE,first.start,text,last.start+last.len)
    return true
  p.perr(msg,"E010")
  true
