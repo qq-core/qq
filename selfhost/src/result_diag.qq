@@ -72,14 +72,25 @@ pkg catch_none_result(sm *Sema, at SourceLoc, inner, ty uint) uses alloc mem io:
  msg=f"catch arm must yield '{sm.fmt_ty(ty)}' or exit (use 'return none' in a function returning an optional)"
  _emit(sm, at, SourceLoc{ex.file ex.line ex.col}, sm.ctx.sp.take(&msg), reason)
 
+_closure_literal(sm const *Sema, f FnInfo) bool:
+ if f.decl!=0: return false
+ for _,fid in sm.lam_map.iter():
+  cb=&sm.fns[fid]
+  if cb.file==f.file && cb.line==f.line && cb.col==f.col && cb.body_s==f.body_s && cb.body_n==f.body_n: return true
+ false
+
 pkg missing_result(sm *Sema, f FnInfo, value bool) uses alloc mem io:
  sig=SourceLoc{f.file f.line f.col}
  gap=_block_gap(sm,sig,f.body_s,f.body_n,value)
- name=safety_util.fn_disp(sm,f)
  hint=_hint(gap.kind,false)
- msg=f"function '{name}' must return a value on all paths ({hint})"
+ literal=_closure_literal(sm,f)
+ msg=if literal:
+  f"closure must return a value on all paths ({hint})"
+ else:
+  name=safety_util.fn_disp(sm,f)
+  f"function '{name}' must return a value on all paths ({hint})"
  saved=sm.ctx.sp.take(&msg)
- _emit(sm,gap.at,sig,saved,"result required by this function")
+ _emit(sm,gap.at,sig,saved,if literal: "result required by this closure" else: "result required by this function")
 
 pkg missing_owner_result(sm *Sema, id uint) uses alloc mem io:
  ex=sm.ctx.exprs[id]

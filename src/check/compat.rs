@@ -219,10 +219,14 @@ impl Checker<'_> {
     }
 
     pub(super) fn missing_result(&mut self, arena: &Arena, fi: usize, sig: Span, body: &[StmtId], value: bool) {
-        let name = self.fns[fi].display_name(&self.types);
+        let f = &self.fns[fi];
+        let literal = f.recv.is_some_and(|sid| self.types.owned_invoke(sid) == Some(f.id))
+            || self.lambda_fns.values().any(|&(fid, _)| fid == f.id);
+        let (subject, reason) = if literal { ("closure".into(), "result required by this closure") }
+            else { (format!("function '{}'", f.display_name(&self.types)), "result required by this function") };
         let (site, gap) = self.result_block_gap(arena, sig, body, value);
         let hint = gap.hint(false);
-        self.emit_result_error(site, sig, format!("function '{name}' must return a value on all paths ({hint})"), "result required by this function");
+        self.emit_result_error(site, sig, format!("{subject} must return a value on all paths ({hint})"), reason);
     }
 
     pub(super) fn missing_owner_result(&mut self, arena: &Arena, id: ExprId) {
