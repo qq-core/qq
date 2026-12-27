@@ -25,6 +25,43 @@ _label(code uint) uint:
     assert.equal(links.lines[row], once.slice(0, start).split('\n').length)
   }
 
+  if (style === 1) {
+    const fixture = `import opcodes as class
+enum Frame: Idle, Data(uint)
+score(frame Frame) uint:
+ match frame:
+  Frame . Data(n): n
+  Frame.Idle: 0
+// Code from the wire 🍃
+priority(code uint) uint:
+ match code:
+  class . yield: 9
+  _: 0
+`
+    const row = (text, offset) => text.slice(0, offset).split('\n').length
+    for (const eol of ['\n', '\r\n']) {
+      const input = fixture.replaceAll('\n', eol)
+      const view = read(input, style)
+      assert.ok(!view.paused && !view.mixed, view.text)
+      for (const [authored, rendered, words] of [
+        ['Frame . Data', 'Frame.Data(n):', ['Frame', 'Data']],
+        ['Frame.Idle', 'Frame.Idle:', ['Frame', 'Idle']],
+        ['class . yield', 'class_.yield_:', ['class', 'yield']],
+      ]) {
+        const line = view.text.indexOf(`case ${rendered}`)
+        assert.ok(line >= 0, view.text)
+        for (const word of words) {
+          const start = input.indexOf(authored) + authored.indexOf(word)
+          const hits = view.sites.filter(site => site.start === start)
+          assert.equal(hits.length, 1, word)
+          assert.equal(hits[0].at, line + 'case '.length + rendered.indexOf(word), word)
+          assert.equal(hits[0].value, word)
+          assert.equal(view.lines[row(view.text, hits[0].at) - 1], row(input, start), word)
+        }
+      }
+    }
+  }
+
   const source = `enum Packet: Empty, Text(str), Point(uint,uint), Moved(byte,uint,uint)
 _get(input Packet) Packet: input
 _read(input Packet) uint:

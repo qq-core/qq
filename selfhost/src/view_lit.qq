@@ -407,7 +407,9 @@ pattern(use v *View,p Pat,value uint) uses alloc:
   elif lang==GO: view_go.pattern(v,p.s)
   elif dot=str.index_of_byte(p.s,'.'):
    v.qualify(p.s[..dot])
-   if lang==PY {v.py_name(p.s[..dot]);v.put(".");v.py_name(p.s[dot+1..])} else: v.put(p.s)
+   if lang==PY:
+    v.put(src[p.ival..p.ival+dot]);v.put(".");v.put(src[p.ival2..p.ival2+p.s.len-dot-1])
+   else: v.put(p.s)
   else: v.put(p.s)
   if p.b_n>0:
    v.put("(")
