@@ -1,0 +1,125 @@
+/// Check each package's roots together and publish repairs only after all groups recheck.
+import ast.*;import cli_aux.*;import pool.*
+
+pkg struct Opts:
+ compact,as_json,fix,dry_run,atomic,dead,timings bool
+ cfg_shadow,cfg_cutover,no_cache,warn_leaks,freestanding,has_sl,library_mode bool
+ stack_limit uint
+
+struct Run:
+ touched Vec<Buf>
+ edits Vec<load.Edit>
+ preview Buf
+ fixed,changed,load_ns,check_ns uint
+ aborted bool
+
+Run.close() uses alloc:
+ touched.close()
+ edits.close()
+ preview.close()
+
+_format_dead(sm *tys.Sema,names const []str,out *Buf) uses alloc mem io:
+ use ids=vec.with_cap<uint>(names.len)
+ use issue=wasm_abi.select_exports(sm,names,&ids)
+ if issue.len > 0:
+  _=load.load_error(sm.ctx,issue.as_str())
+  return
+ use live=reach.compute(sm,sm.main_fn,false,&ids,include_tests=true)
+ reach.format_dead_to(sm,&live,out)
+
+_check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exports const []str,o const *Opts,
+ reuse,grouped,can_fix bool,state *Run,pending *Vec<load.Edit>,report *cli_check_report.Report) uses io alloc mem:
+ t0=os.now_ns()
+ ctx=ctx_new()
+ defer close_ctx_srcs(&ctx)
+ ctx.quiet=o.compact||o.as_json||o.fix||grouped
+ use plan=query_cache.new(false)
+ plan.snapshot=reuse&&!o.warn_leaks&&!o.freestanding&&!o.has_sl&&!o.library_mode
+ loaded=load.load_plan(&ctx,files,state.edits[..],&plan)
+ t1=os.now_ns()
+ state.load_ns+=t1 - t0
+ failed=!loaded
+ use shadow=str.buf_new()
+ use cutover=str.buf_new()
+ use key=if reuse&&loaded:
+  check_cache.check_key(sp,&ctx,files,o.warn_leaks,o.freestanding,o.has_sl,o.stack_limit,o.library_mode)
+ else: check_cache.Entry{}
+ miss=loaded&&(!reuse||!key.clean())
+ if miss&&plan.snapshot&&key.name.len!=0:
+  use checked=mod_cache_check.checked(&ctx)
+  checked.check(sp,&plan,"check","",false,false,false,false,false,false,0,false,key.image)
+  failed=ctx.errs!=0
+  if !failed&&ctx.warnings.len==0: key.mark_clean()
+ elif miss:
+  sm=chk.check_ex(&ctx,o.warn_leaks,o.freestanding,o.has_sl,o.stack_limit,o.cfg_cutover,o.library_mode)
+  state.check_ns+=os.now_ns() - t1
+  if o.cfg_cutover: scfg_cutover.run_emit(&sm,o.as_json,&cutover)
+  failed=ctx.errs > 0
+  if reuse&&!failed&&ctx.warnings.len==0: key.mark_clean()
+  if o.cfg_shadow:
+   use checked=scfg_smoke.shadow_run(&sm,files)
+   report.shadow_checked++
+   if !checked.ok:
+    failed=true
+    report.shadow_failed=true
+   if o.as_json: scfg_smoke.format_shadow_json(&ctx,&checked,&shadow)
+  if !failed&&o.dead&&!state.aborted:
+   _format_dead(&sm,exports,&report.dead)
+   failed=ctx.errs > 0
+  drop_val(&sm)
+ elif o.cfg_cutover: scfg_cutover.emit_frontend_failed(o.as_json,&cutover)
+ if can_fix&&failed&&ctx.diags.len > 0:
+  fr=autofix.apply_fixes(&ctx,files,mf,o.dry_run,o.as_json,o.atomic,&state.touched,pending,&state.preview)
+  state.fixed+=fr.edits
+  state.changed+=fr.files
+  if fr.edits > 0&&!o.dry_run:
+   report.failed=true
+   return
+ use literal=source_path.literals(sp,&ctx,given,files)
+ report.collect(&ctx,o.as_json,o.compact,failed,failed&&(shadow.len==0||ctx.errs > 0),&literal)
+ if o.as_json&&o.cfg_shadow:
+  cli_check_report.append_project_report(&report.shadow,shadow.as_str(),files,all_files,given,grouped)
+ if o.as_json&&o.cfg_cutover:
+  cli_check_report.append_project_report(&report.cutover,cutover.as_str(),files,all_files,given,grouped)
+
+pkg run(sp *Pool,files const *Vec<str>,given const *Vec<str>,mf load.Manifest,exports const []str,o const *Opts) int uses io alloc mem:
+ use groups=pkg_check_groups.plan(sp,files)
+ grouped=groups.len > 0
+ count=if grouped: groups.len else: 1
+ reuse=!o.fix&&!o.dead&&!o.timings&&!o.cfg_shadow&&!o.cfg_cutover&&!check_cache.disabled(o.no_cache)
+ use state=Run{}
+ remaining=8
+ started=os.now_ns()
+ while true:
+  use report=cli_check_report.Report{}
+  use pending=vec.new<load.Edit>()
+  last_fixed=state.fixed
+  for i..count:
+   roots=if grouped: &groups[i] else: files
+   names=if i==0: exports else: exports[..0]
+   _check_group(sp,roots,files,given,mf,names,o,reuse,grouped,o.fix&&!state.aborted&&remaining > 0,&state,&pending,&report)
+  if state.fixed!=last_fixed&&!o.dry_run:
+   autofix.merge_pending(&state.edits,pending[..])
+   remaining--
+   continue
+  if report.failed&&state.edits.len > 0:
+   // Discard staged edits before emitting offsets against the original files.
+   state.edits.clear()
+   state.aborted=true
+   continue
+  if !report.failed&&(state.aborted||state.edits.len > 0):
+   failed=autofix.publish(state.edits[..])
+   if state.aborted||failed < state.edits.len:
+    path=if failed < state.edits.len: state.edits[failed].path.as_str() else: (*files)[0]
+    report.errors.clear()
+    report.warnings.clear()
+    report.out.clear()
+    report.err.clear()
+    report.dead.clear()
+    report.write_error(path,"fix aborted: source changed or output failed",o.as_json,o.compact)
+  if o.atomic&&report.failed:
+   state.fixed=0
+   state.changed=0
+  rc=report.write(o.as_json,false,o.dry_run,count,state.fixed,state.changed,state.preview.as_str())
+  if o.timings: print_timings(state.load_ns,state.check_ns,"",0,os.now_ns() - started)
+  return rc

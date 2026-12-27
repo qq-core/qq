@@ -1,0 +1,97 @@
+/// Accumulate rendered diagnostics while each package still has its own source map.
+import ast.*
+
+pkg struct Report:
+ errors,warnings,out,err,dead,shadow,cutover Buf
+ failed,warned,shadow_failed bool
+ shadow_checked uint
+
+Report.close() uses alloc:
+ errors.close()
+ warnings.close()
+ out.close()
+ err.close()
+ dead.close()
+ shadow.close()
+ cutover.close()
+
+Report.collect(ctx *Ctx,as_json,compact,failed_check,input_error bool,literal ?const *map.StrMap) uses alloc mem:
+ failed=failed||failed_check
+ warned=warned||ctx.warnings.len > 0
+ if as_json:
+  before_errors=errors.len > 0
+  before_warnings=warnings.len > 0
+  autofix.append_check_errors(ctx,input_error,&errors,literal,before_errors)
+  autofix.append_check_warnings(ctx,&warnings,literal,before_warnings)
+ else: autofix.append_check_text(ctx,compact,&out,&err)
+
+Report.write_error(path,msg str,as_json,compact bool) uses io alloc mem:
+ use ctx=ctx_new()
+ ctx.quiet=true
+ fi=NO
+ if path.len > 0:
+  fi=0
+  ctx.files.push(File{=path})
+ err_code(&ctx,"E001",fi,1,1,msg)
+ collect(&ctx,as_json,compact,true,true,none)
+
+pkg append_project_report(out *Buf,data str,paths,all_files,given const *Vec<str>,grouped bool) uses alloc:
+ if !grouped:
+  out.push(data)
+  return
+ if out.len > 0: out.push_byte(',')
+ out.push("{\"files\":[")
+ at=0
+ for i,path in *paths:
+  if i > 0: out.push_byte(',')
+  // Roots in a batch retain their order, including repeated SDK paths.
+  label=path
+  if given.len==all_files.len:
+   while at < all_files.len&&(*all_files)[at]!=path: at++
+   if at < given.len:
+    label=(*given)[at]
+    at++
+  sigs.push_jstr(out,label)
+ out.push("],\"report\":")
+ out.push(if data.len==0: "null" else: data)
+ out.push_byte('}')
+
+_field(out *Buf,key,data,opening,closing str) uses alloc:
+ if data.len==0: return
+ out.push_byte(',')
+ sigs.push_jstr(out,key)
+ out.push_byte(':')
+ out.push(opening)
+ out.push(data)
+ out.push(closing)
+
+Report.write(as_json,lint,dry_run bool,groups,fixed,touched uint,preview str="") int uses io alloc mem:
+ unsuccessful=failed||(lint&&warned)
+ if as_json:
+  use sb=str.buf_new()
+  sb.push(if unsuccessful: "{\"ok\":false" else: "{\"ok\":true")
+  _field(&sb,"errors",errors.as_str(),"[","]")
+  _field(&sb,"warnings",warnings.as_str(),"[","]")
+  if fixed > 0:
+   sb.push(",\"fixed\":")
+   sb.push_u64(fixed)
+  _field(&sb,"edits",preview,"[","]")
+  if dead.len > 0:
+   sb.push(",\"dead\":")
+   sigs.push_jstr(&sb,str.trim_right(dead.as_str()))
+  opening=if groups > 1: "{\"projects\":[" else: ""
+  closing=if groups > 1: "]}" else: ""
+  _field(&sb,"safety_cfg_shadow",shadow.as_str(),opening,closing)
+  _field(&sb,"safety_cfg_cutover",cutover.as_str(),opening,closing)
+  sb.push_byte('}')
+  io.println(sb.as_str())
+ else:
+  if shadow_checked > 0:
+   if shadow_failed: io.eprintln("Safety CFG shadow failed")
+   elif shadow_checked < groups: io.eprintln("Safety CFG shadow incomplete")
+   else: io.eprintln("Safety CFG shadow passed")
+  if err.len > 0: io.eprint(err.as_str())
+  if out.len > 0: io.print(out.as_str())
+  autofix.print_fix_summary(fixed,touched,dry_run)
+  if dead.len > 0: io.print(dead.as_str())
+ if unsuccessful: 1 else: 0

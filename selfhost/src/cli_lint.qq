@@ -60,8 +60,8 @@ _layout(ctx *Ctx,fi uint,fix bool,edits *Vec<load.Edit>) uint uses alloc mem io:
   edits.push(load.Edit{str.buf_from(ctx.files[fi].path) str.buf_from(raw) out})
  count
 
-_check(ctx *Ctx,files *Vec<str>,edits *Vec<load.Edit>,fix bool,names const []str) uint uses alloc mem io:
- if !load.load_edits(ctx,files,edits[..]): return 0
+_check(ctx *Ctx,files const *Vec<str>,edits const []load.Edit,pending *Vec<load.Edit>,fix bool,names const []str) uint uses alloc mem io:
+ if !load.load_edits(ctx,files,edits): return 0
  use sp=pool_new()
  use roots=source_path.roots(&sp,files)
  sm=chk.check_ex(ctx,true,false,false,0)
@@ -79,24 +79,8 @@ _check(ctx *Ctx,files *Vec<str>,edits *Vec<load.Edit>,fix bool,names const []str
  if ctx.errs>0: return 0
  count=0
  for fi..ctx.files.len:
-  if roots.has(ctx.files[fi].path): count+=_layout(ctx,fi,fix,edits)
+  if roots.has(ctx.files[fi].path): count+=_layout(ctx,fi,fix,pending)
  count
-
-_write_error(ctx *Ctx,path,msg str) uses alloc mem io:
- for fi..ctx.files.len:
-  if ctx.files[fi].path==path { err_code(ctx,"E001",fi,1,1,msg); return }
- err_code(ctx,"E001",NO,1,1,msg)
-
-_report(ctx *Ctx,as_json bool,fixed,changed uint,literal const *map.StrMap) int uses alloc mem io:
- failed=ctx.errs>0 || ctx.warnings.len>0
- if as_json:
-  use out=str.buf_new()
-  out.push(if failed: "{\"ok\":false" else: "{\"ok\":true")
-  autofix.diagnostics_json(ctx,ctx.errs>0,&out,literal=literal)
-  if fixed>0 { out.push(",\"fixed\":"); out.push_u64(fixed) }
-  out.push_byte('}'); io.println(out.as_str())
- else: autofix.render_check(ctx,true,false,failed,fixed,changed,false,"","")
- if failed: 1 else: 0
 
 run(st,n uint) int uses alloc mem io:
  use files=vec.new<str>(); use given=vec.new<str>(); use sp=pool_new()
@@ -126,19 +110,40 @@ run(st,n uint) int uses alloc mem io:
    real=pkg_cache.canon(&sp,f)
    if fs.path_kind(f)!=fs.PK_FILE || real.len==0 || real!=pkg_cache.canon(&sp,path):
     return check_usage(st,n,join2(&sp,"qq lint: cannot resolve literal file ",f))
+ use groups=pkg_check_groups.plan(&sp,&files)
+ grouped=groups.len > 0
+ count=if grouped: groups.len else: 1
  use edits=vec.new<load.Edit>()
  fixed=0
+ recheck=false
+ aborted=false
  while true:
-  ctx=ctx_new(); defer close_ctx_srcs(&ctx)
-  ctx.quiet=true
-  count=_check(&ctx,&files,&edits,fix&&fixed==0,exports[..])
-  if ctx.errs==0 && edits.len>0:
-   if fixed==0 { fixed=count; continue }
-   if count>0: err_code(&ctx,"E001",NO,1,1,"lint fix did not converge")
-   else:
-    use res=autofix.publish_result(edits[..])
-    if res.failed<edits.len:
-     _write_error(&ctx,edits[res.failed].path.as_str(),"lint fix aborted: source changed or output failed")
-     for i in res.rollback_failed: _write_error(&ctx,edits[i].path.as_str(),"lint fix rollback failed")
-  use literal=source_path.literals(&sp,&ctx,&given,&files)
-  return _report(&ctx,as_json,if ctx.errs==0: fixed else: 0,edits.len,&literal)
+  use pending=vec.new<load.Edit>()
+  use report=cli_check_report.Report{}
+  found=0
+  for i..count:
+   roots=if grouped: &groups[i] else: &files
+   names=if i==0: exports[..] else: exports[..0]
+   ctx=ctx_new()
+   defer close_ctx_srcs(&ctx)
+   ctx.quiet=true
+   found+=_check(&ctx,roots,edits[..],&pending,fix&&!recheck,names)
+   use literal=source_path.literals(&sp,&ctx,&given,roots)
+   report.collect(&ctx,as_json,true,ctx.errs > 0,ctx.errs > 0,&literal)
+  if !recheck&&!report.failed&&pending.len > 0:
+   fixed=found
+   recheck=true
+   autofix.merge_pending(&edits,pending[..])
+   continue
+  if recheck&&edits.len > 0&&(report.failed||found > 0):
+   edits.clear()
+   fixed=0
+   aborted=true
+   continue
+  if aborted&&!report.failed: report.write_error("","lint fix did not converge",as_json,true)
+  if !report.failed&&edits.len > 0:
+   use published=autofix.publish_result(edits[..])
+   if published.failed < edits.len:
+    report.write_error(edits[published.failed].path.as_str(),"lint fix aborted: source changed or output failed",as_json,true)
+    for i in published.rollback_failed: report.write_error(edits[i].path.as_str(),"lint fix rollback failed",as_json,true)
+  return report.write(as_json,true,false,count,if report.failed: 0 else: fixed,edits.len)

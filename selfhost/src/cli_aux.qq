@@ -1,6 +1,6 @@
 /// Shared CLI helpers and analysis/tooling subcommands (`fmt`, `check`, `sigs`, `sym`, `map`, `doc`, `verify`).
 
-import pool.*; import scfg_smoke; import scfg_cutover
+import pool.*
 
 qq_version() str: "0.8.21"
 
@@ -169,13 +169,6 @@ pkg export_arg(i,n uint) ?str uses io:
  arg=os.argv(i+1)
  if arg.len==0||str.starts_with(arg,"-"): none else: arg
 
-_format_dead_exports(sm *tys.Sema,names const []str,out *Buf) uses alloc mem io:
- use result=vec.with_cap<uint>(names.len)
- use issue=wasm_abi.select_exports(sm,names,&result)
- if issue.len>0 {_=load.load_error(sm.ctx,issue.as_str());return}
- use live=reach.compute(sm,sm.main_fn,false,&result,include_tests=true)
- reach.format_dead_to(sm,&live,out)
-
 cmd_check(st,n uint,compact bool) int uses io alloc mem:
  as_json=false; fix=false; dry_run=false; atomic=false; dead=false; timings=false; cfg_shadow=false; cfg_cutover=false; no_cache=false; warn_leaks=false; freestanding=false; has_sl=false; library_mode=false; stack_limit=0
  use fsp=pool_new(); use files=vec.new<str>(); use given=vec.new<str>()
@@ -213,64 +206,10 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem:
  if exports.len>0&&!dead: return check_usage(st,n,"qq check: --export requires --dead")
  mf=load.Manifest{}
  // Repairs, including previews, must target the literal path supplied by the caller.
- if files.len==0 || !fix { msg=resolve_inputs(&fsp,&files,&mf); if msg.len>0: return check_usage(st,n,msg) }
- reuse = !fix && !dead && !timings && !cfg_shadow && !cfg_cutover && !check_cache.disabled(no_cache)
- use edits=vec.new<load.Edit>(); use preview=str.buf_new(); use touched=vec.new<Buf>()
- tot_ed = 0; tot_fl = 0; remaining = 8; aborted = false
- t_start = os.now_ns(); load_ns = 0; chk_ns = 0; has_err = false
- while true:
-  t0 = os.now_ns()
-  ctx = ast.ctx_new(); defer close_ctx_srcs(&ctx)
-  ctx.quiet = compact || as_json || fix
-  use plan=query_cache.new(false)
-  plan.snapshot=reuse&&!warn_leaks&&!freestanding&&!has_sl&&!library_mode
-  lok=load.load_plan(&ctx,&files,edits.as_slice(),&plan)
-  t1 = os.now_ns(); load_ns += t1 - t0; has_err = !lok
-  use ds_b = str.buf_new(); use sh_b = str.buf_new(); use co_b = str.buf_new()
-  use key=if reuse && lok: check_cache.check_key(&fsp,&ctx,&files,warn_leaks,freestanding,has_sl,stack_limit,library_mode) else: check_cache.Entry{}
-  miss=lok&&(!reuse||!key.clean())
-  if miss&&plan.snapshot&&key.name.len!=0:
-   use checked=mod_cache_check.checked(&ctx)
-   checked.check(&fsp,&plan,"check","",false,false,false,false,false,false,0,false,key.image)
-   has_err=ctx.errs!=0
-   if !has_err&&ctx.warnings.len==0: key.mark_clean()
-  elif miss:
-   sm = chk.check_ex(&ctx, warn_leaks, freestanding, has_sl, stack_limit, cfg_cutover, library_mode)
-   t2 = os.now_ns(); chk_ns += t2 - t1
-   if cfg_cutover: scfg_cutover.run_emit(&sm, as_json, &co_b)
-   has_err = ctx.errs > 0
-   if reuse && !has_err && ctx.warnings.len==0: key.mark_clean()
-   if cfg_shadow && !scfg_smoke.shadow_emit(&sm, as_json, &sh_b, &files) && !has_err: has_err=true
-   if !has_err && dead && !aborted:
-    _format_dead_exports(&sm,exports[..],&ds_b)
-    has_err=ctx.errs>0
-   drop_val(&sm)
-  elif cfg_cutover: scfg_cutover.emit_frontend_failed(as_json, &co_b)
-  if fix && has_err && !aborted && remaining>0 && ctx.diags.len>0:
-   fr=autofix.apply_fixes(&ctx,&files,mf,dry_run,as_json,atomic,&touched,&edits,&preview)
-   if fr.edits>0:
-    tot_ed+=fr.edits; tot_fl+=fr.files
-    if !dry_run { remaining--; continue }
-  if has_err && edits.len > 0:
-   // Recheck disk once. Staged diagnostics can point past the original source.
-   edits.clear(); aborted = true
-   continue
-  if !has_err && (aborted || edits.len > 0):
-   failed=autofix.publish(edits.as_slice())
-   if aborted || failed<edits.len:
-    fi=0
-    if failed<edits.len:
-     for i..ctx.files.len:
-      if ctx.files[i].path==edits[failed].path.as_str() { fi=i; break }
-    ctx.diags.clear(); ctx.warnings.clear(); ds_b.clear()
-    ast.err_code(&ctx,"E001",fi,1,1,"fix aborted: source changed or output failed")
-    has_err=true
-  if atomic && has_err { tot_ed = 0; tot_fl = 0 }
-  use literal=source_path.literals(&fsp,&ctx,&given,&files)
-  autofix.render_check(&ctx,compact,as_json,has_err,tot_ed,tot_fl,dry_run,ds_b.as_str(),preview.as_str(),sh_b.as_str(),&literal,co_b.as_str())
-  break
- if timings: print_timings(load_ns, chk_ns, "", 0, os.now_ns() - t_start)
- if has_err: 1 else: 0
+ if files.len==0||!fix {msg=resolve_inputs(&fsp,&files,&mf);if msg.len>0: return check_usage(st,n,msg)}
+ opts=cli_check.Opts{=compact as_json fix dry_run atomic dead timings cfg_shadow cfg_cutover no_cache
+  warn_leaks freestanding has_sl library_mode stack_limit}
+ cli_check.run(&fsp,&files,&given,mf,exports[..],&opts)
 
 _print_sigs(out Buf,timings bool,t0,t1,t2 uint) int:
  t3 = os.now_ns()

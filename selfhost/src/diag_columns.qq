@@ -65,59 +65,97 @@ _push_location(sb *Buf,loc DisplayLoc) uses alloc:
  pool.push_term_esc(sb,loc.path)
  sb.push_byte(':'); sb.push_u64(loc.line); sb.push_byte(':'); sb.push_u64(loc.col)
 
+append_warning(ctx *Ctx,i uint,sb *Buf,characters bool=true) uses alloc mem:
+ d=ctx.warnings[i]
+ site=display_location(ctx,SourceLoc{d.file d.line d.col},characters)
+ _append_warning_at(ctx,i,site,sb)
+
+_append_warning_at(ctx const *Ctx,i uint,site DisplayLoc,sb *Buf) uses alloc:
+ d=ctx.warnings[i]
+ _push_location(sb,site)
+ sb.push(": warning[")
+ sb.push(d.code)
+ sb.push("]: ")
+ pool.push_term_esc(sb,d.msg)
+ sb.push_byte('\n')
+
+// The embedded stderr primitive appends the final newline.
+_print_buffer(text str) uses io:
+ io.eprintln(str.strip_suffix(text,"\n"))
+
 print_warning(ctx *Ctx,i uint,characters bool=true) uses io alloc mem:
- loc=SourceLoc{ctx.warnings[i].file ctx.warnings[i].line ctx.warnings[i].col}
- site=display_location(ctx,loc,characters)
- print_warning_at(ctx,i,site)
+ use sb=str.buf_with_cap(ctx.warnings[i].msg.len+64)
+ append_warning(ctx,i,&sb,characters)
+ _print_buffer(sb.as_str())
 
 print_warning_at(ctx const *Ctx,i uint,site DisplayLoc) uses io alloc mem:
- d=ctx.warnings[i]
- use sb=str.buf_with_cap(d.msg.len+64)
- _push_location(&sb,site)
- sb.push(": warning["); sb.push(d.code); sb.push("]: "); pool.push_term_esc(&sb,d.msg); io.eprintln(sb.as_str())
+ use sb=str.buf_with_cap(ctx.warnings[i].msg.len+64)
+ _append_warning_at(ctx,i,site,&sb)
+ _print_buffer(sb.as_str())
 
 /// Sites are ordered as the primary error, mutation, binding and origin.
 error_sites(d const *Diag) SourceLoc[4]:
  [SourceLoc{d.file d.line d.col},d.mutation,d.binding,d.origin]
 
-_print_fix(ctx *Ctx,i uint) uses alloc mem io:
+_append_fix(ctx *Ctx,i uint,sb *Buf) uses alloc mem:
  fi=ctx.diags[i].file
  if ctx.diags[i].fix_kind==FX_NONE||fi>=ctx.files.len: return
- raw=ctx.files[fi].src;li=ctx.terminal_columns._fix_lines(raw,fi)
+ raw=ctx.files[fi].src
+ li=ctx.terminal_columns._fix_lines(raw,fi)
  e=diag_edit.preview(raw,li,&ctx.diags[i]) else return
- use sb=str.buf_with_cap(e.old.len+e.body.len+64)
- sb.push("fix (line ");sb.push_u64(e.line);sb.push(", byte ");sb.push_u64(e.start);sb.push("): ")
+ sb.push("fix (line ")
+ sb.push_u64(e.line)
+ sb.push(", byte ")
+ sb.push_u64(e.start)
+ sb.push("): ")
  if e.old.len==0: sb.push("insert `")
  else:
-  sb.push("replace `");pool.push_term_esc(&sb,e.old);sb.push("` with `")
- sb.push(e.prefix);pool.push_term_esc(&sb,e.body);sb.push(e.suffix);sb.push_byte('`')
- io.eprintln(sb.as_str())
+  sb.push("replace `")
+  pool.push_term_esc(sb,e.old)
+  sb.push("` with `")
+ sb.push(e.prefix)
+ pool.push_term_esc(sb,e.body)
+ sb.push(e.suffix)
+ sb.push("`\n")
+
+append_error(ctx *Ctx,i uint,sb *Buf) uses alloc mem:
+ locs=error_sites(&ctx.diags[i])
+ sites DisplayLoc[4]
+ for j..locs.len: sites[j]=display_location(ctx,locs[j])
+ _append_error_at(ctx,i,&sites,sb)
+ _append_fix(ctx,i,sb)
 
 print_error(ctx *Ctx,i uint) uses alloc mem io:
- locs=error_sites(&ctx.diags[i]); sites DisplayLoc[4]
- for j..locs.len: sites[j]=display_location(ctx,locs[j])
- print_error_at(ctx,i,&sites)
- // Mapped diagnostics print through print_error_at with their own coordinates.
- _print_fix(ctx,i)
+ use sb=str.buf_with_cap(ctx.diags[i].msg.len+64)
+ append_error(ctx,i,&sb)
+ _print_buffer(sb.as_str())
 
 /// Render a diagnostic with caller-supplied display sites, keeping the stored spans.
 print_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4]) uses alloc mem io:
+ use sb=str.buf_with_cap(ctx.diags[i].msg.len+64)
+ _append_error_at(ctx,i,sites,&sb)
+ _print_buffer(sb.as_str())
+
+_append_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4],sb *Buf) uses alloc mem:
  d=ctx.diags[i]
- use sb = str.buf_with_cap(d.msg.len + 64)
- _push_location(&sb,(*sites)[0])
- if d.code.len > 0 { sb.push(": error["); sb.push(d.code); sb.push("]: ") }
+ _push_location(sb,(*sites)[0])
+ if d.code.len > 0:
+  sb.push(": error[")
+  sb.push(d.code)
+  sb.push("]: ")
  else: sb.push(": error: ")
- pool.push_term_esc(&sb, d.msg); io.eprintln(sb.as_str())
+ pool.push_term_esc(sb,d.msg)
+ sb.push_byte('\n')
  for i,m in [d.mutation,d.binding]:
-  if m.line==0 || m.file>=ctx.files.len: continue
-  sb.clear(); _push_location(&sb,(*sites)[i+1])
+  if m.line==0||m.file>=ctx.files.len: continue
+  _push_location(sb,(*sites)[i+1])
   if d.code=="E105":
    sb.push(": note: protected length access requires mem here")
-   if d.origin_cn>1 { sb.push(" (via "); for j..d.origin_cn { if j>0: sb.push(" -> "); pool.push_term_esc(&sb, ctx.strs[d.origin_cs+j]) }; sb.push_byte(')') }
+   if d.origin_cn>1 {sb.push(" (via ");for j..d.origin_cn {if j>0: sb.push(" -> ");pool.push_term_esc(sb,ctx.strs[d.origin_cs+j])};sb.push_byte(')')}
   else: sb.push(if i==0: ": note: borrow invalidated here" else: ": note: view declared here")
-  io.eprintln(sb.as_str())
- if d.mutation.line==0 && d.origin.line!=0 && d.origin.file<ctx.files.len:
-  sb.clear(); _push_location(&sb,(*sites)[3])
-  sb.push(": note: "); pool.push_term_esc(&sb, d.origin_reason)
-  if d.origin_cn>1 { sb.push(" (via "); for j..d.origin_cn { if j>0: sb.push(" -> "); pool.push_term_esc(&sb, ctx.strs[d.origin_cs+j]) }; sb.push_byte(')') }
-  io.eprintln(sb.as_str())
+  sb.push_byte('\n')
+ if d.mutation.line==0&&d.origin.line!=0&&d.origin.file<ctx.files.len:
+  _push_location(sb,(*sites)[3])
+  sb.push(": note: ");pool.push_term_esc(sb,d.origin_reason)
+  if d.origin_cn>1 {sb.push(" (via ");for j..d.origin_cn {if j>0: sb.push(" -> ");pool.push_term_esc(sb,ctx.strs[d.origin_cs+j])};sb.push_byte(')')}
+  sb.push_byte('\n')
