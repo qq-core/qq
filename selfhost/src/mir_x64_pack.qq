@@ -1,5 +1,5 @@
-/// Terminal blocks have no outgoing copies. Read the two incoming homes
-/// before any instruction in the block can reuse them.
+/// The caller excludes edge copies. Read both input homes before writing
+/// the sole live result, either a return value or a join parameter.
 import mir/mir_alloc;import mir/mir_ir.*;import mir/mir_native;import mir/mir_combine
 import mir_x64_emit;import x64_asm.*
 
@@ -7,7 +7,8 @@ struct Selector{}
 
 Selector.terminal(g *mir_native.Function<mir_x64_emit.Cpu>,m const *Mir,p const *mir_alloc.Plan,
  b Block) bool uses alloc:
- w=mir_combine.read(m,b) else return false
+ if b.term.kind==JUMP&&g.loop.body!=0: return false
+ w=mir_combine.read(m,b,join=true) else return false
  if g.held!=ABSENT||w.offset>0x7fffffff: return false
  view=g.read(p.steps[w.view].dst,RAX)
  index=g.read(p.steps[w.index].dst,RCX)
@@ -17,5 +18,6 @@ Selector.terminal(g *mir_native.Function<mir_x64_emit.Cpu>,m const *Mir,p const 
  if w.big:
   if w.width==8: a.bswap64(RAX)
   else {a.bswap32(RAX);if w.width==2: a.shr_i(RAX,16)}
- g.output(RAX)
+ if b.term.kind==RET: g.output(RAX)
+ else: g.write(p.steps[m.blocks[b.term.yes.target].first].dst,RAX)
  true

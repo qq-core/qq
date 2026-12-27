@@ -222,8 +222,13 @@ _cyclic(m const *Mir) bool uses alloc:
    if incoming[dst]==0: ready.push(dst)
  n!=0
 
-emit_bound<T,S,W>(g *T,m const *Mir,p *Plan,selector S,words W,home uint=ABSENT,coalesce_loops bool=true) bool uses alloc:
- if p.moves.len==0||(!coalesce_loops&&_cyclic(m)): return emit_ordered(g,m,p,selector,words)
+emit_bound<T,S,W>(g *T,m const *Mir,p *Plan,selector S,words W,home uint=ABSENT,coalesce_loops bool=true,
+ calls bool=false) bool uses alloc:
+ // Use the same cycle test for inlining and entry copies. A shared exit
+ // can precede a predecessor in the lowered block list.
+ cyclic=(calls||(!coalesce_loops&&p.moves.len!=0))&&_cyclic(m)
+ if calls&&!inline_ok(m,cyclic): return false
+ if p.moves.len==0||(!coalesce_loops&&cyclic): return emit_ordered(g,m,p,selector,words)
  if !mir_coalesce.coalesce(m,p,0,home): return false
  _emit(g,m,p,selector,words)
 
@@ -239,9 +244,13 @@ _emit<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc
  for pos..m.blocks.len:
   bi=order.id(pos);b=m.blocks[bi]
   g.block(pos)
+  tail=p.tails[bi]
   if S.type_id!=Scalar.type_id:
-   if b.term.kind==RET&&selector.terminal(g,m,p,b): continue
-  tail=p.tails[bi];direct=direct_test(m,p,b,tail)
+   if b.term.kind==RET||b.term.kind==JUMP&&tail.yes.first==tail.yes.end:
+    if selector.terminal(g,m,p,b):
+     if b.term.kind==JUMP: g.jump(order.rank(b.term.yes.target),pos+1)
+     continue
+  direct=direct_test(m,p,b,tail)
   // Track the last use of the previous emitted result. An inline
   // literal leaves that result pending until its consumer runs.
   literal ?uint=none;last=ABSENT;skip=false

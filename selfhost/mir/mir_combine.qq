@@ -58,9 +58,14 @@ _clear(m const *Mir,first,end uint) bool:
   if effect(ins.op)||(can_trap(ins.op)&&ins.proof==CHECKED): return false
  true
 
-read(m const *Mir,b Block) ?Read:
- if b.term.kind!=RET: return none
- k=_shape(m,b.term.value) else return none
+read(m const *Mir,b Block,join bool=false) ?Read:
+ value=b.term.value
+ if join&&b.term.kind==JUMP:
+  e=b.term.yes
+  if e.count!=1: return none
+  value=m.args[e.first]
+ elif b.term.kind!=RET: return none
+ k=_shape(m,value) else return none
  // Replacing the entire block must preserve the first failing check.
  if !_clear(m,b.first+b.params,b.end): return none
  k
