@@ -6,7 +6,7 @@ import tempfile
 
 from test_scfg_apps_cutover import CSV, ROOT, arguments, check_apps, check_pair
 
-MOCK = {"_mock_hooks": {"E122": 3}, "mock": {"E122": 1}}
+MOCK = {"_mock_hooks": {"E122": 1}}
 # A standalone source can also check instantiated functions in its imports.
 PENDING = {
     **dict.fromkeys(("_mock_hooks", "mock"), MOCK),
