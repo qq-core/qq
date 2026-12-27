@@ -81,10 +81,20 @@ fn process(root: &Path, entries: &mut [Entry], workers: usize) -> io::Result<()>
         .num_threads(count)
         .build()
         .map_err(io::Error::other)?;
-    let chunk = entries.len().div_ceil(count);
+    let size = entries.len();
+    let mut parts = Vec::with_capacity(count);
+    let mut rest = entries;
+    let mut start = 0;
+    for i in 1..=count {
+        let end = size * i / count;
+        let (part, tail) = rest.split_at_mut(end - start);
+        parts.push(part);
+        rest = tail;
+        start = end;
+    }
     pool.install(|| {
-        entries
-            .par_chunks_mut(chunk)
+        parts
+            .into_par_iter()
             .try_for_each(|part| worker(root, part))
     })
 }
