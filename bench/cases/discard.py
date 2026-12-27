@@ -171,6 +171,25 @@ main() uses state:
  assert(n==2 && trace==72)
  assert(read()==3 && trace==723 && count==3)
 """),
+    Case("m3b_projection_global_trust", "temporal", "check", "pass", """struct Leaf: n uint
+Leaf.close() uses mem: n+=1
+mut x=if true {trust {Leaf{1}.n}} else {1}
+""", check_flags=("--warn-leaks",), must_not_contain_re=r"\bE131\b", selfhost_strict=True),
+    Case("m3b_projection_global_addr", "temporal", "check", "err:E105", """struct Leaf: n uint
+Leaf.close() uses io: print_u(n)
+A uint[2]=[4,7]
+mut saved=&A[Leaf{1}.n]
+""", check_flags=("--warn-leaks",), must_contain=("global 'saved' initializer performs disallowed effect(s): io",
+                                                 "implicit cleanup calling 'Leaf.close' requires io"),
+         must_not_contain_re=r"\bE131\b", selfhost_strict=True),
+    Case("m3b_projection_global_addr_close", "temporal", "run", "trap:0x01", """struct Leaf: n uint
+Leaf.close(): assert(n==0)
+struct Row: a uint
+read(p const *uint) uint: *p
+mut saved=read(&Row{Leaf{1}.n}.a)
+main() uses state: _=saved
+""", profiles=ALL_RT_INTERP_PROFILES, check_flags=("--warn-leaks",),
+         must_not_contain_re=r"\bE131\b", selfhost_strict=True),
     _run("projection_borrow", """read(x *Leaf) Leaf: trust { load(x) }
 Leaf.peek() uint: n
 f() uses mem state:

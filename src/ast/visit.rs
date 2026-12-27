@@ -44,6 +44,8 @@ pub(crate) trait Visit<'a> {
         for &e in ids { self.expr(e); }
     }
 
+    fn trust(&mut self, body: &[StmtId]) { self.branch(body, None); }
+
     fn branch(&mut self, body: &[StmtId], bind: Option<&'a str>) {
         let mark = self.locals().len();
         if let Some(n) = bind { self.bind(n); }
@@ -140,7 +142,8 @@ pub(crate) trait Visit<'a> {
                     self.block(body);
                     self.locals().truncate(mark);
                 }
-                Stmt::Defer(b) | Stmt::Trust { body: b, .. } => self.branch(b, None),
+                Stmt::Defer(b) => self.branch(b, None),
+                Stmt::Trust { body, .. } => self.trust(body),
                 Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Fail(_) => {}
             }
         }
@@ -174,7 +177,7 @@ pub(crate) trait Visit<'a> {
             Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => self.branches(cond_bind.as_deref(), *cond, then_body, elifs, else_body),
             Expr::MatchExpr { scrut, arms } => self.arms(*scrut, arms),
             Expr::Catch { inner, arms, .. } => { self.expr(*inner); for a in arms { self.branch(&a.body, a.bind.as_deref()); } }
-            Expr::Trust { body, .. } => self.branch(body, None),
+            Expr::Trust { body, .. } => self.trust(body),
             Expr::Lambda { params, body, .. } => {
                 let mark = self.locals().len();
                 for p in params { self.maybe_ty(&p.ty); self.bind_typed(&p.name, p.ty.as_ref()); }

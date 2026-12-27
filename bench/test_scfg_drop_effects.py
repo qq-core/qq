@@ -21,6 +21,9 @@ def cleanup_loans(shared):
                  "pending_global_drop", "index_exit_drop", "parameter_drop",
                  "borrowed_receiver_cleanup", "borrowed_index_cleanup"):
         yield shared["owned_fn_" + name]
+    yield shared["m3b_projection_global_trust"]
+    yield shared["m3b_projection_global_addr"]
+    yield shared["m3b_projection_global_addr_close"]
 
     prefix = """mut g=0
 mut h=0

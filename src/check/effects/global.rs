@@ -14,15 +14,19 @@ impl<'a> Visit<'a> for Reads<'a, '_, '_> {
     fn locals(&mut self) -> &mut Vec<&'a str> { &mut self.locals }
     fn assign(&mut self, _: &'a str) {}
 
+    fn trust(&mut self, body: &[StmtId]) {
+        let before = self.ctx.used_effects;
+        self.branch(body, None);
+        self.ctx.used_effects = before.union(self.ctx.used_effects.diff(Effects::MEM));
+    }
+
     fn expr(&mut self, id: ExprId) {
         let expr = self.arena.get_expr(id).0;
         match expr {
-            Expr::AddrOf(_) | Expr::Lambda { .. } => return,
-            Expr::Trust { body, .. } => {
-                let before = self.ctx.used_effects;
-                self.block(body);
-                self.ctx.used_effects = before.union(self.ctx.used_effects.diff(Effects::MEM));
-                return;
+            Expr::Lambda { .. } => return,
+            Expr::AddrOf(place) => {
+                // Taking a field's address skips the scalar copy. Computing the place still evaluates its indices.
+                if let Expr::Field { base, .. } = self.arena.get_expr(*place).0 { return self.expr(*base); }
             }
             Expr::Field { base, .. } if matches!(self.ck.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
                 && self.ck.independent_scalar(self.ck.expr_ty[id.0 as usize]) => {
