@@ -101,6 +101,13 @@ test "two arms at a shared target preserve fanout and independent cycles":
   assert(p.moves.len>0)
   p.moves[0].src=p.regs+p.slots+1
   assert(!mir_coalesce.coalesce(&m,&p))
+ // The second arm needs its own copies even if both arms send the same values.
+ for i..no.count: m.args[no.first+i]=m.args[yes.first+i]
+ p=allocate(&m,8) else {assert(false);return}
+ end=p.tails[0].yes.end
+ p.moves.truncate(end)
+ p.tails[0].no=Route{first=end =end}
+ assert(!mir_locations.valid(&m,&p))
 
 test "rotating back edges and split saves preserve the first failing operation":
  src="f(a,b,c,d,n uint,s str) uint:\n while n>0:\n  t=c+a;c=b;b=a;a=t^(s[n-1] as uint)\n  d+=a/n\n  n--\n d/(b^c)\n"

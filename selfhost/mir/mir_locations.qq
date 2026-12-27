@@ -8,25 +8,23 @@ struct Cells:
  cursor uint
 Cells.close() uses alloc {at.close();undo.close()}
 
-Cells.edge(m const *Mir,p const *Plan,b Block,e Edge,r Route) bool uses alloc:
+Cells.edge(m const *Mir,p const *Plan,start uint,e Edge,r Route,restore bool) bool uses alloc:
  tmp=at.len-1
  if r.first!=cursor||r.end<cursor||r.end>p.moves.len: return false
- at[tmp]=0
- for i in cursor..r.end:
-  mv=p.moves[i]
-  if mv.src>tmp||mv.dst>tmp||at[mv.src]<=b.first: return false
-  undo.push(at[mv.dst])
-  at[mv.dst]=at[mv.src]
+ if r.end!=cursor:
+  at[tmp]=0
+  for i in cursor..r.end:
+   mv=p.moves[i]
+   if mv.src>tmp||mv.dst>tmp||at[mv.src]<=start: return false
+   if restore: undo.push(at[mv.dst])
+   at[mv.dst]=at[mv.src]
  first=m.blocks[e.target].first
  for i..e.count:
   dst=p.steps[first+i].dst
   if dst>=tmp||at[dst]!=m.args[e.first+i]+1: return false
- // Both arms start from the same state, even when they target one block.
- i=r.end
- while i>cursor:
-  i--
-  old=undo.pop() else return false
-  at[p.moves[i].dst]=old
+ // Only a sibling arm reuses this block. All remaining IDs are stale at the next block.
+ if restore:
+  while old=undo.pop(): at[p.moves[cursor+undo.len].dst]=old
  cursor=r.end
  true
 
@@ -71,10 +69,10 @@ valid(m const *Mir,p const *Plan,transfer bool=false,abi uint=0) bool uses alloc
   if !t.has_value(m.result):
    if tail.value!=0: return false
   elif tail.value>=n||cells.at[tail.value]!=t.value+1: return false
-  if edges(t)==0:
+  if t.kind in RET,TAIL:
    if !_empty(tail.yes): return false
-  elif !cells.edge(m,p,b,t.yes,tail.yes): return false
+  elif !cells.edge(m,p,b.first,t.yes,tail.yes,t.kind==BRANCH): return false
   if t.kind==BRANCH:
-   if !cells.edge(m,p,b,t.no,tail.no): return false
+   if !cells.edge(m,p,b.first,t.no,tail.no,false): return false
   elif !_empty(tail.no): return false
  cells.cursor==p.moves.len
