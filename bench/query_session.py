@@ -767,6 +767,10 @@ def check(qq, cwd):
             assert result["ok"] == (not qualifier)
             if qualifier:
                 assert [(d["code"], d["line"]) for d in result["errors"]] == [("E114", 2), ("E114", 3)]
+        # Default arguments are present only in the checked tree.
+        main.write_text("struct View: src str\nView.inner(n uint=0) str: src\nView.pick() str: self.inner()\n")
+        assert same(query, "c", "ownership View.pick")["return_field"] == "src"
+        same(query, "x View.pick", "ownership View.pick --full", "s", "ownership View.pick")
     names = ("bytes.Reader.take", "str.buf_with_cap", "gzip_enc.Encoder.write")
     with session(qq, ROOT, "std/csv.qq", *(f"std/{n.split('.')[0]}.qq" for n in names)) as query:
         row = same(query, "ownership Reader.next_row")

@@ -244,13 +244,12 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
    else: out.push("}\n")
   ctx.swap_rewrites(true)
  elif op=="ownership":
-  check_now=full || !typed
-  if check_now: _begin_typed()
+  _begin_typed()
   if !ownership.available(ctx,&flows): autofix.check_json(ctx,true,0,"","",out,false)
   else:
    err=ownership.report(&live.sm,&flows,name,true,out,&costs,full)
    if err.len>0: query_error_json(name,err,out)
-  if check_now: ctx.swap_rewrites(true)
+  ctx.swap_rewrites(true)
  elif op=="refs":
   out.push("{\"ok\":true,\"out\":")
   refs.format_refs(ctx,name,count,true,out)
