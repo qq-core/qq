@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Compare checked cache replay and full checks, including exact diagnostics."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+MAIN = "import core\nimport side\nmain() uint: core.value()+side.extra()\n"
+CORE = "value() uint: 19\n"
+SIDE = "extra() uint: 23\n"
+
+
+def change(path, text):
+    stat = path.stat() if path.exists() else None
+    path.write_text(text, encoding="utf-8")
+    if stat:
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
+class Trial:
+    def __init__(self, root, compiler):
+        self.root = root
+        self.qq = compiler
+        self.cache = root / "cache"
+        self.cache.mkdir(mode=0o700)
+        self.settings = {"HOME": str(root), "QQ_STD": str(ROOT / "std"), "QQ_CACHE_DIR": str(self.cache)}
+        self.core = root / "core.qq"
+        self.side = root / "side.qq"
+        self.main = root / "main.qq"
+        change(self.main, MAIN)
+        change(self.core, CORE)
+        change(self.side, SIDE)
+
+    def records(self, ext):
+        return {p: p.stat().st_mtime_ns for p in self.cache.rglob("*." + ext)}
+
+    def check(self, *opts, settings=None):
+        args = [self.qq, "check", "--json", *opts, "main.qq"]
+        r = subprocess.run(args, cwd=self.root, env=settings or self.settings, capture_output=True, timeout=30)
+        return r.returncode, r.stdout, r.stderr
+
+    def compare(self, status=0):
+        clean = self.check("--no-cache")
+        assert clean[0] == status, clean
+        actual = self.check()
+        assert actual == clean, (actual, clean)
+        return clean
+
+    def overlays(self):
+        pristine = self.compare()
+        graph, rows = self.records("graph"), self.records("qmi")
+        assert len(rows) == 3 and len(graph) == 1, "expected one graph and three checked module records"
+        marker, = self.records("ok")
+        os.utime(marker, ns=(0, 0))
+        assert self.check() == pristine and marker.stat().st_mtime_ns == 0
+
+        for body in ("25", "12+11"):
+            change(self.core, f"value() uint: {body}\n")
+            assert self.compare() == pristine
+            assert self.records("graph") == graph and self.records("qmi") == rows
+
+        change(self.core, "value() uint: missing\n")
+        self.compare(1)
+        assert self.records("graph") == graph
+        change(self.core, 'value() str: "different"\n')
+        self.compare(1)
+        assert self.records("graph") == graph
+
+        change(self.core, CORE)
+        change(self.side, "extra() uint: 11\n")
+        self.compare()
+        assert self.records("qmi") == rows
+        change(self.core, "value() uint: 21\n")
+        self.compare()
+        assert self.records("graph") != graph
+
+    def damage(self):
+        self.compare()
+        a, b, _ = self.records("qmi")
+        graph, = self.records("graph")
+        old = a.read_bytes(), b.read_bytes(), graph.read_bytes()
+        # Remove the fast whole-check marker so each case exercises replay.
+        for damaged in ((old[1], old[0], old[2]), (old[0][:18], *old[1:]),
+                        (*old[:2], old[2][:-1]), (b"", old[1], old[2])):
+            for marker in self.records("ok"):
+                marker.unlink()
+            a.write_bytes(damaged[0])
+            b.write_bytes(damaged[1])
+            graph.write_bytes(damaged[2])
+            self.compare()
+            assert (a.read_bytes(), b.read_bytes(), graph.read_bytes()) == old
+
+    def interfaces(self):
+        change(self.main, ("import core\nmain() uint:\n p=core.Pair{a=11 b=12}\n"
+                           " p.a+core.Pair.size+(core.Mode.on as uint)+core.K+core.id<uint>(3)\n"))
+        text = "struct Pair: a,b uint\nenum Mode: off on\nconst K=5\nid<T>(x T) T: x\n"
+        change(self.core, text)
+        self.compare()
+        for old, new in (("a,b uint", "b,c,a uint"), ("off on", "on off"), ("K=5", "K=8")):
+            before = self.records("graph"), self.records("qmi")
+            text = text.replace(old, new)
+            change(self.core, text)
+            self.compare()
+            assert self.records("graph") != before[0] and self.records("qmi").keys() - before[1].keys()
+        change(self.main, "import core\nmain() uint: core.id<byte>(7) as uint\n")
+        self.compare()
+        change(self.core, text.replace("id<T>(x T) T: x", "id<T>(x T) T: missing<T>(x)"))
+        self.compare(1)
+
+    def cycles_and_types(self):
+        for seed, old, new in [
+            ("a(x int): x+3\nb(x int): a(x)\nmain() int: b(7)\n", "x+3", "b(x)"),
+            ("a(): 4 as int\nb(): a()\nmut g=b()\nmain() int uses state: g\n", "4 as int", "b()"),
+            ("import side\na(): 4 as int\nmain() int: side.b()\n", "4 as int", "side.b()"),
+        ]:
+            change(self.main, seed)
+            change(self.side, "import main\nb(): main.a()\n")
+            self.compare()
+            change(self.main, seed.replace(old, new))
+            error = self.compare(1)
+            assert b"E116" in error[1] + error[2], error
+
+        seed = """pad() int:
+ t=[1 as byte,17]
+ 0
+probe<T>() int:
+ if T.type_id==15: comptime_error("changed")
+ 3
+main() int: pad()+probe<uint[2]>()
+"""
+        change(self.main, seed)
+        self.compare()
+        change(self.main, seed.replace("17", "70000"))
+        self.compare(1)
+
+    def resolution(self):
+        change(self.main, "main() uint: neighbor.value()\n")
+        neighbor = self.root / "neighbor.qq"
+        change(neighbor, "value() uint: 7\n")
+        self.compare()
+        neighbor.rename(self.root / "renamed.qq")
+        self.compare(1)
+        change(neighbor, "value() uint: 8\n")
+        self.compare()
+        absent = self.root / "bypass"
+        opts = dict(self.settings, QQ_NO_CACHE="1", QQ_CACHE_DIR=str(absent))
+        assert self.check(settings=opts) == self.check("--no-cache")
+        assert not absent.exists()
+
+    def diagnostics(self):
+        # The fallback hint has to survive a failed speculative check.
+        image = self.root / "image/nested/bin/qq"
+        image.parent.mkdir(parents=True)
+        shutil.copy2(self.qq, image)
+        self.qq = image
+        self.settings.pop("QQ_STD")
+        sdk = self.root / "std"
+        sdk.mkdir()
+        ops = sdk / "ops.qq"
+        change(self.main, "import std/ops\nmain() uint: ops.answer(3)\n")
+        good = "answer(n uint) uint: n+1\n"
+        change(ops, good)
+        self.compare()
+        previous = self.records("graph")
+        assert previous
+        change(ops, good.replace("n+1", "m+1"))
+        error = self.compare(1)
+        assert b"SDK fallback in use" in error[1] + error[2] and self.records("graph") == previous
+
+    def compiler_image(self):
+        compiler = self.root / "qq"
+        shutil.copy2(self.qq, compiler)
+        self.qq = compiler
+        with compiler.open("ab") as stream:
+            stream.write(b"0")
+        self.compare()
+        baseline = self.records("graph")
+        assert len(baseline) == 1
+        original = compiler.stat()
+        # The changed byte is outside the executable sections and leaves the build ID alone.
+        with compiler.open("r+b") as stream:
+            stream.seek(-1, 2)
+            stream.write(b"1")
+        os.utime(compiler, ns=(original.st_atime_ns, original.st_mtime_ns))
+        self.compare()
+        updated = self.records("graph")
+        assert len(updated) == 2 and baseline.items() <= updated.items()
+
+    def deterministic_and_concurrent(self):
+        body = "\n".join(f"value{i}(x uint) uint: x+{i}" for i in range(80))
+        change(self.core, body + "\nvalue() uint: value19(0)\n")
+        expected = self.compare()
+        other = self.root / "independent"
+        other.mkdir(mode=0o700)
+        opts = dict(self.settings, QQ_CACHE_DIR=str(other))
+        args = [self.qq, "check", "--json", "main.qq"]
+        jobs = [subprocess.Popen(args, cwd=self.root, env=opts, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE) for _ in range(4)]
+        for job in jobs:
+            out, err = job.communicate(timeout=30)
+            assert (job.returncode, out, err) == expected
+        first, second = ({p.relative_to(d): p.read_bytes() for p in d.rglob("*") if p.is_file()}
+                         for d in (self.cache, other))
+        assert any(path.suffix == ".graph" for path in first) and first == second
+        assert all(path.stat().st_mode & 0o077 == 0 for path in self.records("graph"))
+
+        before = self.records("qmi")
+        self.cache.chmod(0o755)
+        try:
+            change(self.core, CORE)
+            self.compare()
+            assert self.records("qmi") == before
+        finally:
+            self.cache.chmod(0o700)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    args = parser.parse_args()
+    for group in ("overlays", "damage", "interfaces", "cycles_and_types", "resolution",
+                  "diagnostics", "compiler_image", "deterministic_and_concurrent"):
+        with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:
+            getattr(Trial(Path(tmp).resolve(), args.qq.resolve()), group)()
+            print(f"PASS {group}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

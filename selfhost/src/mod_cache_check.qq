@@ -1,0 +1,192 @@
+/// Apply checked records in place to the freshly resolved graph. A cache
+/// miss restarts checking from the loader's original bytes and bindings.
+import mod_cache_codec as codec
+import mod_cache_io as disk
+import pool.*
+
+_MAX_GRAPH=128<<20
+_MAX_UNIT=32<<20
+
+// An edit may use types that predate the original body. Interleaving newly
+// allocated type IDs with other functions would change reflection results.
+pkg note_types(limits *Vec<word>,fi,before,after uint) uses alloc:
+ limits.grow_fill(fi+1,before as word)
+ if after!=before: (*limits)[fi]=0
+
+// A final diagnostic pass can introduce types after the inference checkpoint.
+pkg note_final_pass(limits *Vec<word>,replay const *Vec<byte>,all bool):
+ for i..limits.len:
+  if all||i>=replay.len||(*replay)[i]!=0: (*limits)[i]=0
+
+// The index names a set of immutable records. A reader sees either a
+// complete generation or a miss, including races between two writers.
+struct Row: source,record str,end query_cache.Counts
+
+_key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses io alloc mem:
+ if image.len==0: image=disk.compiler(sp)
+ if image.len==0: return ""
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-check-graph-v1")
+ disk.field(&h,image)
+ disk.field(&h,tgt)
+ disk.field(&h,opt)
+ disk.num(&h,release as uint)
+ disk.num(&h,unchecked as uint)
+ disk.num(&h,debug as uint)
+ mod_cache.graph(&h,ctx)
+ disk.digest(sp,&h)
+
+_src(sp *Pool,f ast.File) str uses alloc:
+ b=crypto.sha256_hex_buf(f.src)
+ sp.take(&b)
+
+// Store the part of each indexed table contributed by this module. The
+// synthetic nodes from checking form a separate suffix in the graph.
+_ranges(s *codec.Stream,sp *Pool,sm *tys.Sema,lo,hi query_cache.Counts) !short uses alloc:
+ for f in query_cache.Counts.fields:
+  codec.block(s,sp,f.ptr(sm.ctx),f.get(lo),f.get(hi))?
+ codec.block(s,sp,&sm.einfo,lo.exprs,hi.exprs)?
+ codec.block(s,sp,&sm.sinfo,lo.stmts,hi.stmts)?
+
+_shared(s *codec.Stream,sp *Pool,sm *tys.Sema,base *chk.Baseline,lo query_cache.Counts) !short uses alloc:
+ top=query_cache.Counts{}
+ if !s.reading:
+  for f in query_cache.Counts.fields: *f.ptr(&top)=f.ptr(sm.ctx).len
+ _ranges(s,sp,sm,lo,top)?
+ codec.vector(s,sp,&sm.ctx.mods)?
+ codec.vector(s,sp,&sm.ctx.saved_exprs)?
+ codec.vector(s,sp,&sm.ctx.saved_stmts)?
+ errors=query_cache.error_syntax(sm.ctx)
+ codec.value(s,sp,&errors)?
+ if s.reading: errors.restore(sm.ctx)
+ codec.checked(s,sp,sm,base)?
+
+_publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
+ plan const *query_cache.Plan) uses io alloc mem:
+ ctx=sm.ctx
+ use dir=check_cache.directory(sp)
+ if dir.name.len==0: return
+ use rows=vec.with_cap<Row>(ctx.mods.len)
+ use unit=codec.Stream{out=str.buf_with_cap(65536)}
+ lo=query_cache.Counts{}
+ for i..ctx.mods.len:
+  m=ctx.mods[i]
+  unit.out.clear()
+  hi=plan.boundaries[i]
+  text=ctx.files[m.file].src
+  codec.value(&unit,sp,&text) !_: return
+  mod_cache_restore.changes(&unit,sp,ctx,parsed,lo,hi) !_: return
+  codec.block(&unit,sp,&sm.einfo,lo.exprs,hi.exprs) !_: return
+  codec.block(&unit,sp,&sm.sinfo,lo.stmts,hi.stmts) !_: return
+  if unit.out.len>_MAX_UNIT: return
+  source=_src(sp,ctx.files[m.file])
+  h=crypto.sha256_init()
+  disk.field(&h,key)
+  disk.field(&h,source)
+  disk.num(&h,i)
+  disk.field(&h,unit.out.as_str())
+  record=disk.digest(sp,&h)
+  disk.write(sp,record,"qmi",unit.out.as_str(),&dir,immutable=true)
+  rows.push(Row{source record end=hi})
+  lo=hi
+ unit.out.clear()
+ codec.vector(&unit,sp,&rows) !_: return
+ _shared(&unit,sp,sm,base,lo) !_: return
+ if unit.out.len<=_MAX_GRAPH:
+  disk.write(sp,key,"graph",unit.out.as_str(),&dir)
+
+_load_rows(sp *Pool,rows const *Vec<Row>,sm *tys.Sema,parser *mod_cache_restore.Parser,
+ plan const *query_cache.Plan,fi uint) bool uses io alloc mem:
+ lo=query_cache.Counts{}
+ parser.capture(sm.ctx,fi)
+ sm.ctx.quiet=true
+ sm.einfo.reserve(sm.ctx.exprs.len)
+ sm.sinfo.reserve(sm.ctx.stmts.len)
+ use dir=check_cache.directory(sp)
+ if dir.name.len==0: return false
+ for i,row in *rows:
+  use raw=disk.read(sp,row.record,"qmi",_MAX_UNIT,&dir)
+  if raw.len==0: return false
+  use s=codec.reader(raw.as_str())
+  n=codec.get(&s.input) !_: return false
+  text=s.input.take_str(n) !_: return false
+  hi=row.end
+  if i==fi&&!parser.replace(sm.ctx,lo,hi,plan.boundaries[i],sp.dup(text)): return false
+  mod_cache_restore.changes(&s,sp,sm.ctx,&parser.prefix,lo,hi) !_: return false
+  codec.vector(&s,sp,&sm.einfo) !_: return false
+  codec.vector(&s,sp,&sm.sinfo) !_: return false
+  if sm.einfo.len!=hi.exprs||sm.sinfo.len!=hi.stmts||s.input.remaining()!=0: return false
+  lo=hi
+ sm.ctx.mods.clear()
+ true
+
+pkg struct Checked:
+ parser mod_cache_restore.Parser
+ live serve_inc.Live
+ base chk.Baseline
+
+pkg checked(ctx *ast.Ctx) Checked uses alloc mem:
+ Checked{live=serve_inc.new_live(ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+
+pkg Checked.close() uses alloc mem:
+ drop_val(&base)
+ parser.close()
+ live.close()
+
+Checked._replay(plan const *query_cache.Plan,sp *Pool,key str) bool uses io alloc mem:
+ ctx=live.sm.ctx
+ use raw=disk.read(sp,key,"graph",_MAX_GRAPH)
+ if raw.len==0: return false
+ use s=codec.reader(raw.as_str())
+ use rows=vec.new<Row>()
+ codec.vector(&s,sp,&rows) !_: return false
+ if rows.len!=ctx.files.len: return false
+ fi=ast.NO
+ for i,row in rows:
+  if row.source!=_src(sp,ctx.files[i]):
+   if fi!=ast.NO||ctx.mods[i].is_std: return false
+   fi=i
+ if !_load_rows(sp,&rows,&live.sm,&parser,plan,fi): return false
+ _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
+ if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
+ live.sm.ctx.quiet=parser.quiet
+ if fi==ast.NO: return true
+ live.sm.ctx.quiet=true
+ live.capture(&base,rows.len,prepared=true)
+ live.sm.ctx.swap_rewrites(true)
+ ok=live.apply_loaded(&base,fi,parser.source)
+ if !ok||!serve_inc_loc.stable_copies(&live,rows[rows.len-1].end): return false
+ live.sm.ctx.swap_rewrites(false)
+ // With function adapters in other modules, also require the same typed
+ // call and effect graph. A new indirect dependency needs a fresh check.
+ if live.sm.erased.fn_sites.len!=0&&!mod_cache_verify_body.same(&live): return false
+ live.sm.ctx.quiet=parser.quiet
+ live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0
+
+pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
+ tgt,opt str,release,unchecked,debug,warn,free,sl bool,
+ limit uint,lib bool,image str="") uses io alloc mem:
+ ctx=live.sm.ctx
+ ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
+ ready=ready&&plan.boundaries.len==ctx.files.len&&ctx.files.len==ctx.mods.len
+ key=if ready: _key(sp,ctx,tgt,opt,image,release,unchecked,debug) else: ""
+ if key.len>0:
+  live.sm.tys.clear()
+  live.sm.tids.clear()
+  if _replay(plan,sp,key): return
+  parser.recover(live.sm.ctx)
+  fresh=serve_inc.new_live(live.sm.ctx)
+  live.close()
+  live=fresh
+ live.sm.library_mode=lib
+ if key.len==0:
+  chk.check_into(&live.sm,warn,free,sl,limit)
+  return
+ base.clear()
+ mod_cache_restore.save(&live.tmp,live.sm.ctx)
+ live.sm.ctx.begin_rewrites()
+ chk.check_into(&live.sm,false,false,false,0,base=&base)
+ live.sm.ctx.end_rewrites()
+ if base.valid&&live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0:
+  serve_inc.prepare(&live.sm,&base)
+  _publish(sp,key,&live.sm,&base,&live.tmp,plan)

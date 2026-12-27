@@ -6,13 +6,38 @@ struct Counts:
  imports,imp_items,decls,fndecls,fields,params,variants uint
  imethods,ext_clauses,strs,ids,tys,exprs,stmts,ifs,elifs uint
  pats,arms,carms,err_tys,cargs,lfields,lam_params uint
+ error_alias_sites uint
 
-struct Checkpoint: counts Counts, strings,keys PoolMark
+// The parser sets these flags while appending the corresponding syntax.
+pkg struct ErrorSyntax: payload bool
+
+pkg error_syntax(ctx const *Ctx) ErrorSyntax:
+ ErrorSyntax{payload=ctx.has_fail_payload}
+
+pkg ErrorSyntax.restore(ctx *Ctx):
+ ctx.has_fail_payload=payload
+
+pkg counts(ctx const *Ctx) Counts:
+ out=Counts{}
+ for f in Counts.fields: *f.ptr(&out)=f.ptr(ctx).len
+ out
+
+struct Checkpoint: counts Counts,strings,keys PoolMark,errors ErrorSyntax
 struct Edges: first,n,prelude uint, end Checkpoint
-struct Plan: keep,changed,scoped,locked bool, edges Vec<Edges>, names Vec<str>, keys Pool
+struct Plan:
+ keep,snapshot,changed,scoped,locked bool
+ edges Vec<Edges>
+ boundaries Vec<Counts>
+ names Vec<str>
+ keys Pool
 
 new(keep bool) Plan: Plan{=keep keys=pool_new()}
-Plan.close() uses alloc { edges.close(); names.close(); keys.close() }
+Plan.close() uses alloc {edges.close();boundaries.close();names.close();keys.close()}
+
+pkg Plan.parse_module(ctx *Ctx,name str,file uint,toks *Vec<tok.Tok>,scratch *prs.Scratch) uint uses alloc mem io:
+ mid=prs.parse_module_with(ctx,name,file,toks,scratch)
+ if snapshot&&ctx.errs==0: boundaries.push(counts(ctx))
+ mid
 
 Plan.matches(ctx const *Ctx,i uint,path,name,src str,trusted,sdk_fallback bool) bool:
  f=ctx.files[i]; m=ctx.mods[i]
@@ -48,8 +73,7 @@ Plan.record(ctx const *Ctx,mask uint,refs const *Vec<str>) uses alloc:
  changed=true
  first=names.len
  for i..refs.len: names.push(keys.dup(refs[i]))
- mark=Checkpoint{strings=ctx.sp.mark() keys=keys.mark()}
- for f in Counts.fields: *f.ptr(&mark.counts)=f.ptr(ctx).len
+ mark=Checkpoint{counts=counts(ctx) strings=ctx.sp.mark() keys=keys.mark() errors=error_syntax(ctx)}
  edges.push(Edges{first refs.len mask mark})
 
 trim_files(ctx *Ctx,n uint) uses alloc mem:
@@ -65,6 +89,7 @@ Plan.rewind(ctx *Ctx,n uint,keep_src bool=false) uses alloc mem:
  if n<edges.len { changed=true; names.truncate(edges[n].first) }
  edges.truncate(n)
  p=if n==0: Checkpoint{} else: edges[n-1].end
+ p.errors.restore(ctx)
  with ctx
  mods.truncate(n)
  for f in Counts.fields: f.ptr(ctx).truncate(f.get(p.counts))
@@ -77,10 +102,16 @@ _overwrite<T>(a *Vec<T>,b const *Vec<T>) uses mem:
  assert(!T.has_close && b.len<=a.len)
  if b.len!=0: memcpy(a.ptr as *byte,b.ptr as const *byte,b.len*T.size)
 
-_append_raw<T>(a *Vec<T>,b const *Vec<T>) uses alloc mem:
- assert(!T.has_close)
- if b.len==0: return
- a.reserve(b.len); memcpy((a.ptr+a.len*T.size) as *byte,b.ptr as const *byte,b.len*T.size); a.len+=b.len
+// The source belongs to an independent parser context that outlives the copy.
+pkg append_range<T>(a *Vec<T>,b const *Vec<T>,start,end uint) uses alloc mem:
+ assert(!T.has_close&&start<=end&&end<=b.len)
+ n=end-start
+ if n==0: return
+ a.reserve(n)
+ memcpy((a.ptr+a.len*T.size) as *byte,(b.ptr+start*T.size) as const *byte,n*T.size)
+ a.len+=n
+
+_append_raw<T>(a *Vec<T>,b const *Vec<T>) uses alloc mem: append_range(a,b,0,b.len)
 
 // Watch has verified every dependency, directory and requested root except
 // the first source. Reuse the load order only if its outgoing edges agree.
@@ -102,6 +133,9 @@ Plan._replace(ctx *Ctx,src str) bool uses alloc mem io:
  _=prs.parse_module_with(&root,"",0,&toks,&psc)
  if root.errs!=0 || root.mods[0].has_pkg!=ctx.mods[0].has_pkg: return false
  e=edges[0]
+ old=e.end.errors
+ cur=error_syntax(&root)
+ if old.payload!=cur.payload: return false
  // A different import path needs resolution even when both file names have the same length.
  if root.imports.len!=e.end.counts.imports: return false
  for i..root.imports.len:
@@ -144,6 +178,7 @@ Plan._reshape(ctx,root *Ctx,toks Vec<tok.Tok>,ind Vec<uint>,psc *prs.Scratch) bo
   ctx.files[i].path=path; ctx.files[i].sdk_name=sdk_name
   name=ctx.sp.dup(p.name)
   if i==0:
+   error_syntax(root).restore(ctx)
    for f in Counts.fields: _append_raw(f.ptr(ctx),f.ptr(root))
    ctx.mods.push(Mod{=name imp_n=ctx.imports.len decl_n=ctx.decls.len has_pkg=root.mods[0].has_pkg})
   else:

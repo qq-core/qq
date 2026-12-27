@@ -1,0 +1,114 @@
+/// The loader already parsed the sources. Keep the checked differences and
+/// reconstruct the previous input of an edited module at its original indices.
+import mod_cache_codec as codec
+import query_cache: Counts
+import pool.*
+
+pkg save(dst *ast.Ctx,src const *ast.Ctx) uses alloc mem:
+ for f in Counts.fields:
+  query_cache.append_range(f.ptr(dst),f.ptr(src),0,f.ptr(src).len)
+
+_same<T>(a,b const *T) bool:
+ if T.kind=="struct":
+  for f in T.fields:
+   if !_same(f.ptr(a),f.ptr(b)): return false
+  true
+ else: *a==*b
+
+// Indices are relative to this module's contribution to each table.
+// A terminator distinguishes an empty difference from a missing table.
+_patch<T>(s *codec.Stream,sp *Pool,vec *Vec<T>,parsed const *Vec<T>,lo,hi uint) !short uses alloc:
+ lo<=hi&&hi<=vec.len else short
+ if s.reading:
+  while true:
+   n=codec.get(&s.input)?
+   if n==0: break
+   n<=hi-lo else short
+   lo+=n
+   codec.value(s,sp,&vec[lo-1])?
+ else:
+  hi<=parsed.len else short
+  for i in lo..hi:
+   if _same(&vec[i],&parsed[i]): continue
+   codec.put(&s.out,i+1-lo)
+   codec.value(s,sp,&vec[i])?
+   lo=i+1
+  codec.put(&s.out,0)
+
+pkg changes(s *codec.Stream,sp *Pool,ctx *ast.Ctx,parsed const *ast.Ctx,lo,hi Counts) !short uses alloc mem:
+ for f in Counts.fields:
+  _patch(s,sp,f.ptr(ctx),f.ptr(parsed),f.get(lo),f.get(hi))?
+
+// Reuse the fresh parser's tables in place. Save import targets and labels
+// so a failed record or unsupported edit can restart from the same bytes.
+pkg struct Parser:
+ prefix ast.Ctx
+ mods Vec<ast.Mod>
+ targets Vec<uint>
+ file uint
+ source str
+ quiet bool
+ errors query_cache.ErrorSyntax
+
+pkg Parser.close() uses alloc mem:
+ prefix.close()
+ mods.close()
+ targets.close()
+
+pkg Parser.capture(ctx const *ast.Ctx,fi uint) uses alloc:
+ file=fi
+ if fi!=ast.NO: source=ctx.files[fi].src
+ quiet=ctx.quiet
+ errors=query_cache.error_syntax(ctx)
+ mods.extend_slice(ctx.mods[..])
+ for imp in ctx.imports: targets.push(imp.target)
+
+_parse(ctx *ast.Ctx,mid uint,m ast.Mod,targets const *Vec<uint>) bool uses alloc mem io:
+ use toks=vec.new<tok.Tok>()
+ use ind=vec.new<uint>()
+ use scratch=prs.scratch_new()
+ lex.Lexer{=ctx file=mid out=&toks indents=&ind}.scan()
+ ix=prs.parse_module_with(ctx,m.name,mid,&toks,&scratch)
+ if ctx.errs!=0||ix>=ctx.mods.len: return false
+ old=ctx.mods[ix]
+ if old.imp_s!=m.imp_s||old.imp_n!=m.imp_n: return false
+ for i in m.imp_s..m.imp_s+m.imp_n: ctx.imports[i].target=targets[i]
+ true
+
+Parser._suffix(ctx *ast.Ctx,mid uint,lo Counts) bool uses alloc mem io:
+ ctx.mods.truncate(mid)
+ for f in Counts.fields: f.ptr(ctx).truncate(f.get(lo))
+ for i in mid..mods.len:
+  if !_parse(ctx,i,mods[i],&targets): return false
+  ctx.mods[i]=mods[i]
+ true
+
+pkg Parser.recover(ctx *ast.Ctx) uses alloc mem io:
+ if mods.len==0: return
+ ctx.clear_rewrites()
+ ctx.diags.clear()
+ ctx.warnings.clear()
+ ctx.fix_index.clear()
+ ctx.errs=0
+ ctx.sdk_hint=false
+ ctx.silent=false
+ ctx.quiet=quiet
+ errors.restore(ctx)
+ if file!=ast.NO: ctx.files[file].src=source
+ _=_suffix(ctx,0,Counts{})
+
+// When the module has the same table boundaries, its old parse fits exactly.
+// No other module needs to be copied or reparsed. A size change renumbers
+// later nodes, so reparse that suffix at the old offsets instead.
+pkg Parser.replace(ctx *ast.Ctx,lo,hi,loaded Counts,text str) bool uses alloc mem io:
+ ctx.files[file].src=text
+ if !_same(&hi,&loaded): return _suffix(ctx,file,lo)
+ prefix.quiet=true
+ prefix.files.extend_slice(ctx.files[..])
+ for f in Counts.fields:
+  query_cache.append_range(f.ptr(&prefix),f.ptr(ctx),0,f.get(lo))
+ if !_parse(&prefix,file,mods[file],&targets): return false
+ for f in Counts.fields:
+  if f.ptr(&prefix).len!=f.get(hi): return false
+  for i in f.get(lo)..f.get(hi): (*f.ptr(ctx))[i]=(*f.ptr(&prefix))[i]
+ true

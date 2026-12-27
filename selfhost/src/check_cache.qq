@@ -4,7 +4,7 @@ import std/bytes
 
 _MAX_DRIVER=16<<20
 
-struct Entry: dir int, name,key str
+struct Entry: dir int,name,key,image str,borrowed bool
 
 disabled(flag bool) bool uses io:
  flag || !(os.env_or("QQ_NO_CACHE","") in "","0")
@@ -45,21 +45,9 @@ _dir(sp *Pool) int uses io alloc mem:
    return -1
  fd
 
-_num(h *crypto.Sha256,v uint):
- b byte[8]
- bytes.write_u64_le(b[..],0,v)
- h.update_bytes(b[..])
-
-_field(h *crypto.Sha256,s str):
- _num(h,s.len)
- h.update_str(s)
-
-_digest(h *crypto.Sha256) Buf uses alloc:
- d byte[32]
- h.finish_into(d[..])
- b=str.buf_with_cap(64)
- b.push_hex_slice(d[..])
- b
+_num(h *crypto.Sha256,v uint): mod_cache_io.num(h,v)
+_field(h *crypto.Sha256,s str): mod_cache_io.field(h,s)
+_digest(h *crypto.Sha256) Buf uses alloc: mod_cache_io.hex_buf(h)
 
 // A slot holds one complete key. Collisions only evict an older entry.
 _entry(sp *Pool,h *crypto.Sha256,driver bool) Entry uses io alloc mem:
@@ -70,34 +58,51 @@ _entry(sp *Pool,h *crypto.Sha256,driver bool) Entry uses io alloc mem:
  name=if driver: join2(sp,key[..2],".bin") else: join2(sp,key[..3],".ok")
  Entry{dir name key}
 
-Entry.close() uses io:
- if name.len!=0 { _=close_fd(dir as uint); name="" }
+pkg directory(sp *Pool) Entry uses io alloc mem:
+ dir=_dir(sp)
+ if dir<0: Entry{} else: Entry{dir name="."}
 
-Entry._read(limit uint) Buf!read|limit uses io alloc mem:
+pkg record(sp *Pool,key,name str,batch ?const *Entry=none) Entry uses io alloc mem:
+ if owner=batch:
+  if owner.name.len==0: return Entry{}
+  return Entry{dir=owner.dir name key borrowed=true}
+ dir=_dir(sp)
+ if dir<0: Entry{} else: Entry{dir name key}
+
+Entry.close() uses io:
+ if name.len!=0&&!borrowed: _=close_fd(dir as uint)
+ name=""
+
+pkg Entry.read_limit(limit uint) Buf!read|limit uses io alloc mem:
  name.len!=0 else read
  fd=sys_fs_at(dir,2,name,"")
  fd>=0 else read
  use f=fs.File{fd open=true}
  f.read_limit(limit)?
 
-Entry._publish(data str) uses io alloc:
+pkg Entry.publish(data str,tail str="") uses io alloc:
  if name.len==0: return
  use tmp=str.buf_new()
- tmp.push(".tmp-"); tmp.push_u64(os.pid()); tmp.push_byte('-'); tmp.push_u64(os.now_ns())
+ tmp.push(".tmp-")
+ tmp.push(name)
+ tmp.push_byte('-')
+ tmp.push_u64(os.pid())
+ tmp.push_byte('-')
+ tmp.push_u64(os.now_ns())
  stage=tmp.as_str()
  fd=sys_fs_at(dir,9|(0o600<<8),stage,"")
  if fd<0: return
- ok=io.write_all_fd(fd,data)
+ ok=io.write_all_fd(fd,data)&&(tail.len==0||io.write_all_fd(fd,tail))
  if close_fd(fd as uint)!=0 || !ok || sys_fs_at(dir,6|((dir as uint)<<8),stage,name)!=0:
   _=sys_fs_at(dir,4,stage,"")
 
 Entry.clean() bool uses io alloc mem:
- use mark=self._read(64) !_: return false
+ use mark=self.read_limit(64) !_: return false
  mark.as_str()==key
 
-Entry.mark_clean() uses io alloc: self._publish(key)
+Entry.mark_clean() uses io alloc: self.publish(key)
 
-// Linker build IDs bind the compiler image. Hash the entire file when there is no build ID.
+// Small checks can cost less than reading a direct compiler image.
 _has_id(s str) bool:
  if str.starts_with(s,"\x7fELF"):
   if i=str.find(s,"\x03\0\0\0GNU\0"):
@@ -123,9 +128,8 @@ _image(h *crypto.Sha256,path str,compiler bool,small bool=false) bool uses io:
   if n==0: return false
   h.update_bytes(buf[..n])
   if compiler && total==0:
-   if _has_id(buf[..n] as str): return true
-   // Hashing a direct compiler without a build ID costs more than a small check.
-   if small && os.env_or("QQ_CACHE_DIR","").len==0: return false
+   // A build ID is a hint for the cost heuristic, never a substitute for the remaining bytes.
+   if small&&os.env_or("QQ_CACHE_DIR","").len==0&&!_has_id(buf[..n] as str): return false
   total+=n
  total==st.size
 
@@ -134,13 +138,20 @@ _compiler(sp *Pool,h *crypto.Sha256,small bool=false) bool uses io alloc mem:
  path=if fs.is_symlink("/proc/self/exe"): "/proc/self/exe" else: source_path.resolve_exe(sp,os.argv(0))
  _image(h,path,true,small)
 
+pkg compiler_image(sp *Pool,h *crypto.Sha256) bool uses io alloc mem: _compiler(sp,h)
+
+pkg image(h *crypto.Sha256,path str) bool uses io: _image(h,path,false)
+
 // Hash the ordered modules, target bindings and actual text parsed by the loader.
 check_key(sp *Pool,ctx const *ast.Ctx,roots const *Vec<str>,warn,free,has_sl bool,limit uint,lib bool=false) Entry uses io alloc mem:
  if ctx.diags.len>0 || ctx.warnings.len>0: return Entry{}
- h=crypto.sha256_init()
- _field(&h,"qq-check-v2")
+ prefix=crypto.sha256_init()
  // Weight statements more heavily to estimate the checking work a hit can save.
- if !_compiler(sp,&h,ctx.exprs.len+3*ctx.stmts.len<22_000): return Entry{}
+ if !_compiler(sp,&prefix,ctx.exprs.len+3*ctx.stmts.len<22_000): return Entry{}
+ image=mod_cache_io.digest(sp,&prefix)
+ h=crypto.sha256_init()
+ _field(&h,"qq-check-v3")
+ _field(&h,image)
  _num(&h,warn as uint)
  _num(&h,free as uint)
  _num(&h,has_sl as uint)
@@ -148,24 +159,11 @@ check_key(sp *Pool,ctx const *ast.Ctx,roots const *Vec<str>,warn,free,has_sl boo
  _num(&h,lib as uint)
  _num(&h,roots.len)
  for root in *roots: _field(&h,root)
- _num(&h,ctx.grants.len)
- for i..ctx.grants.len:
-  g=&ctx.grants[i]
-  _num(&h,g.mid)
-  _field(&h,g.name.as_str())
-  _num(&h,g.caps)
- _num(&h,ctx.mods.len)
- for m in ctx.mods:
-  f=ctx.files[m.file]
-  _field(&h,f.path)
-  _field(&h,f.src)
-  _field(&h,m.name)
-  _num(&h,m.is_std as uint)
-  _num(&h,m.sdk_fallback as uint)
-  _num(&h,m.origin as uint)
-  _num(&h,m.imp_n)
-  for i..m.imp_n: _num(&h,ctx.imports[m.imp_s+i].target)
- _entry(sp,&h,false)
+ mod_cache.graph(&h,ctx)
+ for f in ctx.files: _field(&h,f.src)
+ e=_entry(sp,&h,false)
+ e.image=image
+ e
 
 // Clang can load clang.cfg, <triple>.cfg and <triple>-clang.cfg. These may
 // include other files, so do not reuse drivers when a default config is present.
@@ -249,7 +247,7 @@ Entry._tag(data str) Buf uses alloc:
 
 // Run a fresh private copy of the verified bytes. The cache file stays non-executable.
 Entry.restore(out str) bool uses io alloc mem:
- use raw=self._read(_MAX_DRIVER+64) !_: return false
+ use raw=self.read_limit(_MAX_DRIVER+64) !_: return false
  if raw.len<=64: return false
  data=raw.as_str()[64..]
  use tag=self._tag(data)
@@ -263,4 +261,4 @@ Entry.save(out str) uses io alloc:
  if raw.len==0: return
  use tagged=self._tag(raw.as_str())
  tagged.push(raw.as_str())
- self._publish(tagged.as_str())
+ self.publish(tagged.as_str())

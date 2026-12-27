@@ -222,11 +222,19 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem:
   t0 = os.now_ns()
   ctx = ast.ctx_new(); defer close_ctx_srcs(&ctx)
   ctx.quiet = compact || as_json || fix
-  lok = load.load_edits(&ctx,&files,edits.as_slice())
+  use plan=query_cache.new(false)
+  plan.snapshot=reuse&&!warn_leaks&&!freestanding&&!has_sl&&!library_mode
+  lok=load.load_plan(&ctx,&files,edits.as_slice(),&plan)
   t1 = os.now_ns(); load_ns += t1 - t0; has_err = !lok
   use ds_b = str.buf_new(); use sh_b = str.buf_new(); use co_b = str.buf_new()
   use key=if reuse && lok: check_cache.check_key(&fsp,&ctx,&files,warn_leaks,freestanding,has_sl,stack_limit,library_mode) else: check_cache.Entry{}
-  if lok && (!reuse || !key.clean()):
+  miss=lok&&(!reuse||!key.clean())
+  if miss&&plan.snapshot&&key.name.len!=0:
+   use checked=mod_cache_check.checked(&ctx)
+   checked.check(&fsp,&plan,"check","",false,false,false,false,false,false,0,false,key.image)
+   has_err=ctx.errs!=0
+   if !has_err&&ctx.warnings.len==0: key.mark_clean()
+  elif miss:
    sm = chk.check_ex(&ctx, warn_leaks, freestanding, has_sl, stack_limit, cfg_cutover, library_mode)
    t2 = os.now_ns(); chk_ns += t2 - t1
    if cfg_cutover: scfg_cutover.run_emit(&sm, as_json, &co_b)

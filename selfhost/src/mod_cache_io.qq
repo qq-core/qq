@@ -1,0 +1,70 @@
+/// Content keys and private, atomic records shared by the incremental compiler.
+import pool.*
+import std/bytes
+
+pkg num(h *crypto.Sha256,v uint):
+ b byte[8]
+ bytes.write_u64_le(b[..],0,v)
+ h.update_bytes(b[..])
+
+pkg field(h *crypto.Sha256,s str):
+ num(h,s.len)
+ h.update_str(s)
+
+pkg hex_buf(h *crypto.Sha256) Buf uses alloc:
+ d byte[32]
+ h.finish_into(d[..])
+ b=str.buf_with_cap(64)
+ b.push_hex_slice(d[..])
+ b
+
+pkg digest(sp *Pool,h *crypto.Sha256) str uses alloc:
+ b=hex_buf(h)
+ sp.take(&b)
+
+pkg compiler(sp *Pool) str uses io alloc mem:
+ if check_cache.disabled(false): return ""
+ h=crypto.sha256_init()
+ if !check_cache.compiler_image(sp,&h): return ""
+ digest(sp,&h)
+
+// The short name selects an eviction slot. The complete key and record type
+// participate in the checksum so even a misplaced or partial record is a miss.
+_slot(sp *Pool,key,kind str,batch ?const *check_cache.Entry) check_cache.Entry uses io alloc mem:
+ if key.len!=64||kind.len==0||kind.len>16: return check_cache.Entry{}
+ for b in key: if !str.is_hex(b): return check_cache.Entry{}
+ for b in kind: if !str.is_alnum(b): return check_cache.Entry{}
+ check_cache.record(sp,key,join3(sp,key[..8],".",kind),batch)
+
+_tag(key,kind,data str) byte[32]:
+ h=crypto.sha256_init()
+ field(&h,kind)
+ h.update_str(key)
+ h.update_str(data)
+ h.finish_bytes()
+
+pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none) Buf uses io alloc mem:
+ use slot=_slot(sp,key,kind,batch)
+ if slot.name.len==0||limit>0x7fff_ffff: return str.buf_new()
+ raw=slot.read_limit(limit+32) !_: return str.buf_new()
+ if raw.len>32:
+  n=raw.len-32
+  tag=_tag(key,kind,raw.as_str()[..n])
+  if raw.as_str()[n..]==tag[..] as str:
+   raw.truncate(n)
+   return raw
+ raw.close()
+ str.buf_new()
+
+pkg write(sp *Pool,key,kind,data str,batch ?const *check_cache.Entry=none,
+ immutable bool=false) uses io alloc mem:
+ if data.len==0||data.len>0x7fff_ffff: return
+ use slot=_slot(sp,key,kind,batch)
+ if slot.name.len==0: return
+ tag=_tag(key,kind,data)
+ if immutable:
+  // A full check can reproduce many unchanged modules. Keep their records,
+  // but replace damaged or displaced data even when the filename matches.
+  use old=slot.read_limit(data.len+32) !_: str.buf_new()
+  if old.len==data.len+32&&old.as_str()[..data.len]==data&&old.as_str()[data.len..]==tag[..] as str: return
+ slot.publish(data,tag[..] as str)

@@ -1,0 +1,33 @@
+/// Bind cached checks to the loader's resolved graph.
+import mod_cache_io: num,field
+
+// The loader resolves more than explicit imports. Adjacent modules, the
+// prelude, grants and the order of roots can all change name resolution.
+pkg graph(h *crypto.Sha256,ctx const *ast.Ctx):
+ num(h,ctx.grants.len)
+ for i..ctx.grants.len:
+  g=&ctx.grants[i]
+  num(h,g.mid)
+  field(h,g.name.as_str())
+  num(h,g.caps)
+ num(h,ctx.mods.len)
+ for m in ctx.mods:
+  f=ctx.files[m.file]
+  field(h,f.path)
+  field(h,f.sdk_name)
+  num(h,f.sdk_suffix)
+  field(h,m.name)
+  num(h,m.file)
+  num(h,m.is_std as uint)
+  num(h,m.sdk_fallback as uint)
+  num(h,m.origin as uint)
+  num(h,m.imp_n)
+  for i..m.imp_n:
+   imp=ctx.imports[m.imp_s+i]
+   field(h,imp.path)
+   field(h,imp.alias)
+   num(h,imp.target)
+   num(h,imp.kind)
+   num(h,imp.reexport as uint)
+   num(h,imp.item_n)
+   for j..imp.item_n: field(h,ctx.imp_items[imp.item_s+j].name)

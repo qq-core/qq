@@ -141,10 +141,12 @@ patch_stmts(live *serve_inc.Live, sa, sb, n uint) uses alloc mem:
   x = live.sm.ctx.stmts[ia]; y = live.tmp.stmts[ib]
   if x.line != y.line || x.col != y.col { live.loc_undo.stmts.push(StmtLocUndo{idx=ia line=x.line col=x.col}); live.sm.ctx.stmts[ia].line = y.line; live.sm.ctx.stmts[ia].col = y.col }
   match x.kind:
-   SK_EXPR | SK_INCDEC | SK_RETURN | SK_WITH | SK_USE: patch_expr(live, x.a, y.a)
+   SK_EXPR|SK_INCDEC|SK_RETURN|SK_FAIL|SK_WITH|SK_USE: patch_expr(live,x.a,y.a)
    SK_DECL: patch_expr(live, x.b, y.b)
    SK_ASSIGN: { patch_expr(live, x.a, y.a); patch_expr(live, x.c, y.c) }
-   SK_GUARD: { patch_expr(live, x.a, y.a); if x.b == GK_RETURN { patch_expr(live, x.c, y.c) } }
+   SK_GUARD:
+    patch_expr(live,x.a,y.a)
+    if x.b in GK_RETURN,GK_FAIL: patch_expr(live,x.c,y.c)
    SK_IF: _patch_if(live, x.a, y.a)
    SK_WHILE: { patch_expr(live, x.a, y.a); patch_stmts(live, x.b, y.b, x.c); _patch_e_ids(live, x.e, y.e, x.f) }
    SK_FOR_RANGE: { patch_expr(live, x.a, y.a); patch_expr(live, x.b, y.b); patch_expr(live, x.filter as uint, y.filter as uint); patch_stmts(live, x.c, y.c, x.d); _patch_e_ids(live, x.e, y.e, x.f) }
@@ -252,4 +254,36 @@ patch_mod_locs(live *serve_inc.Live, fi uint, changed_decl const *Vec<byte>) boo
    if iid = live.sm.iface_map.get(pool.key_mi_buf(kb, fi, da.name, &live.sm.ctx.sp)):
     il = live.sm.ifaces[iid].line; ic = live.sm.ifaces[iid].col
     if il != da.line || ic != da.col { live.loc_undo.glob_pos.push(GlobPosUndo{kind=2 idx=iid line=il col=ic}); live.sm.ifaces[iid].line = da.line; live.sm.ifaces[iid].col = da.col }
+ true
+
+// Source nodes have a partner in the fresh parse. Specializations,
+// reflection expansions and materialized defaults have separate IDs
+// and keep the old source spans, even in another module's caller.
+_moved(live const *serve_inc.Live) bool:
+ u=&live.loc_undo
+ if u.stmts.len|u.pos.len|u.arg_next.len|u.fn_pos.len|u.glob_pos.len!=0: return true
+ ctx const *Ctx=live.sm.ctx
+ for old in u.decls:
+  d=&ctx.decls[old.idx]
+  if d.line!=old.line||d.col!=old.col: return true
+ for old in u.exprs:
+  e=&ctx.exprs[old.idx]
+  if e.line!=old.line||e.col!=old.col||e.end!=old.end: return true
+ false
+
+// Only the previous graph's generated suffix can contain stale copies.
+// Recheck if it names a moved file, including source-bearing helpers
+// without their own statement or expression.
+pkg stable_copies(live const *serve_inc.Live,parsed query_cache.Counts) bool:
+ if !_moved(live): return true
+ ctx const *Ctx=live.sm.ctx
+ if parsed.exprs>live.counts.exprs||parsed.stmts>live.counts.stmts: return false
+ for i in parsed.exprs..live.counts.exprs:
+  e=&ctx.exprs[i]
+  if e.file==live.file&&e.line!=0: return false
+ for i in parsed.stmts..live.counts.stmts:
+  s=&ctx.stmts[i]
+  if s.file==live.file&&s.line!=0: return false
+ for f in live.sm.fns:
+  if f.file==live.file&&f.decl==0&&f.line!=0&&!f.is_test: return false
  true

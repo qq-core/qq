@@ -1,0 +1,199 @@
+/// Encode checked compiler tables field by field. No pointers, padding, hash
+/// seeds or producer capacities survive a process boundary.
+import std/bytes
+import std/sort
+
+pkg struct Stream:
+ input bytes.Reader
+ out Buf
+ reading bool
+ room uint
+
+pkg reader(data str) Stream: Stream{input=bytes.reader(data) reading=true room=768<<20}
+pkg Stream.close() uses alloc: out.close()
+
+// Most table indices are small or absent. Keep NO as a single byte.
+pkg put(b *Buf,x uint) uses alloc:
+ if x<252: b.push_byte(x as byte)
+ elif x==ast.NO: b.push_byte(252)
+ elif x<=65535:
+  b.push_byte(253)
+  bytes.push_u16_le(b,x)
+ elif x<=0xffff_ffff:
+  b.push_byte(254)
+  bytes.push_u32_le(b,x)
+ else:
+  b.push_byte(255)
+  bytes.push_u64_le(b,x)
+
+pkg get(r *bytes.Reader) uint!short:
+ x=r.u8()?
+ if x<252: return x as uint
+ if x==252: return ast.NO
+ if x==253: return r.u16_le()?
+ if x==254: return r.u32_le()?
+ r.u64_le()?
+
+// Checked expression and statement rows dominate the graph. Most fields
+// are zero, so skip absent scalars without discarding any high bits.
+_sparse<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
+ if s.reading:
+  mask=s.input.u16_le()?
+  for i,f in T.fields:
+   if i>=16: comptime_error("checked row exceeds field mask")
+   if mask&(1<<i)!=0: value(s,sp,f.ptr(v))?
+ else:
+  mask=0
+  for i,f in T.fields:
+   if f.get(*v) as uint!=0: mask|=1<<i
+  bytes.push_u16_le(&s.out,mask)
+  for i,f in T.fields:
+   if mask&(1<<i)!=0: value(s,sp,f.ptr(v))?
+
+pkg value<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
+ if T.kind=="str":
+  if s.reading:
+   n=get(&s.input)?
+   text=s.input.take_str(n)?
+   *v=sp.dup(text)
+  else:
+   put(&s.out,(*v).len)
+   s.out.push(*v)
+ elif T.kind=="bool":
+  if s.reading:
+   x=s.input.u8()?
+   x<2 else short
+   *v=x!=0
+  else: s.out.push_byte(*v as byte)
+ elif T.kind=="uint":
+  if s.reading:
+   x=get(&s.input)?
+   *v=x as T
+   (*v as uint)==x else short
+  else: put(&s.out,*v as uint)
+ elif T.type_id==tys.ExprInfo.type_id||T.type_id==tys.StmtInfo.type_id:
+  _sparse(s,sp,v)?
+ elif T.kind=="array":
+  for i..(*v).len: value(s,sp,&(*v)[i])?
+ elif T.kind=="struct":
+  for f in T.fields: value(s,sp,f.ptr(v))?
+ else: comptime_error("unsupported checked record field")
+
+_count(s *Stream,n,width uint) uint!short uses alloc:
+ if !s.reading:
+  put(&s.out,n)
+  return n
+ count=get(&s.input)?
+ width!=0&&count<=s.input.remaining()&&count<=s.room/width else short
+ s.room-=count*width
+ count
+
+// Iteration order depends on the process hash seed. Normalize it so a cold
+// rebuild or a revert produces the same graph and dependent cache identities.
+_pairs<T,K>(s *Stream,sp *pool.Pool,m const *T) !short uses alloc:
+ use keys=vec.with_cap<K>(m.len)
+ it=m.iter()
+ while it.next() as pair:
+  k,_=pair
+  keys.push(k)
+ if K.kind=="str": sort.sort_str(keys[..])
+ else: sort.slice_u64(keys[..])
+ for k in keys:
+  v=m.get(k) else fail short
+  key=k
+  value(s,sp,&key)?
+  put(&s.out,v)
+
+_dictionary<T>(s *Stream,sp *pool.Pool,m *T) !short uses alloc:
+ n=_count(s,m.len,48)?
+ if s.reading:
+  m.clear()
+  m.reserve(n)
+  for _..n:
+   if T.type_id==map.StrMap.type_id:
+    key=""
+    value(s,sp,&key)?
+    val=get(&s.input)?
+    m.set(key,val)
+   else:
+    key=get(&s.input)?
+    val=get(&s.input)?
+    m.set(key,val)
+  m.len==n else short
+ elif n!=0:
+  if T.type_id==map.StrMap.type_id: _pairs<T,str>(s,sp,m)?
+  else: _pairs<T,uint>(s,sp,m)?
+
+// Most expressions have only a type, a resolution kind and a small local ID.
+// The remaining fields must be at their exact defaults. Check the reflected
+// fields so extending ExprInfo cannot silently discard a new value.
+_WIDE=1<<31
+_expr_code(v const *tys.ExprInfo) uint:
+ if v.ty>=65536||v.rk>=32||v.r1>=1024||v.iface_impl!=ast.NO: return _WIDE
+ extra=0
+ for f in tys.ExprInfo.fields:
+  if !(f.name in "ty","rk","r1","iface_impl"): extra|=f.get(*v) as uint
+ if extra!=0: return _WIDE
+ v.ty|((v.rk as uint)<<16)|(v.r1<<21)
+
+// Top-level vectors append one module at a time, then the synthetic suffix.
+// The supplied bounds apply only on write. Reads use the framed count.
+pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc:
+ if !s.reading: start<=end&&end<=v.len else short
+ n=_count(s,end-start,T.size)?
+ if T.type_id==byte.type_id:
+  if s.reading:
+   data=s.input.take(n)?
+   v.extend_slice(data)
+  else: s.out.push((*v)[start..end])
+  return
+ if s.reading:
+  v.reserve(n)
+  for _..n:
+   if T.type_id==map.StrMap.type_id:
+    item=map.str_new()
+    _dictionary(s,sp,&item)?
+    v.push(item)
+   else:
+    item T
+    if T.type_id==tys.ExprInfo.type_id:
+     code=s.input.u32_le()?
+     if code==_WIDE: _sparse(s,sp,&item)?
+     else:
+      code<_WIDE else short
+      item.ty=code&65535
+      item.rk=((code>>16)&31) as word
+      item.r1=code>>21
+      item.iface_impl=ast.NO as word
+    else: value(s,sp,&item)?
+    v.push(item)
+ else:
+  for i in start..end:
+   if T.type_id==map.StrMap.type_id: _dictionary(s,sp,&v[i])?
+   elif T.type_id==tys.ExprInfo.type_id:
+    code=_expr_code(&v[i])
+    bytes.push_u32_le(&s.out,code)
+    if code==_WIDE: _sparse(s,sp,&v[i])?
+   else: value(s,sp,&v[i])?
+
+pkg vector<T>(s *Stream,sp *pool.Pool,v *Vec<T>) !short uses alloc: block(s,sp,v,0,v.len)?
+
+// Aggregate tables have explicit member kinds. Adding a new representation
+// fails at compile time until its ownership and serialization are defined.
+pkg table<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
+ if T.type_id==map.StrMap.type_id||T.type_id==map.U64Map.type_id: _dictionary(s,sp,v)?
+ elif T.kind!="struct": value(s,sp,v)?
+ elif (T.type_id==owned.Registry.type_id||T.type_id==erased.Registry.type_id||
+  T.type_id==imports.SymbolIndex.type_id||T.type_id==reexport.Index.type_id||
+  T.type_id==drop_plan.Drops.type_id||T.type_id==fn_pointer_hint.Hints.type_id||
+  T.type_id==safety_sum.SafetySum.type_id||T.type_id==safety_store.Table.type_id||
+  T.type_id==safety_store.CapFlows.type_id||T.type_id==safety_glob.GlobSum.type_id||
+  T.type_id==safety_self_store.SelfStoreSum.type_id||T.type_id==safety_intra.IntraSum.type_id):
+  for f in T.fields: table(s,sp,f.ptr(v))?
+ else: vector(s,sp,v)?
+
+pkg checked(s *Stream,sp *pool.Pool,sm *tys.Sema,base *chk.Baseline) !short uses alloc:
+ for f in tys.Sema.fields:
+  if f.name!="ctx"&&f.name!="einfo"&&f.name!="sinfo":
+   table(s,sp,f.ptr(sm))?
+ for f in chk.Baseline.fields: table(s,sp,f.ptr(base))?

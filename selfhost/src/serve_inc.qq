@@ -6,7 +6,7 @@ struct _ChangedItem: di, fid uint, is_fn bool
 struct Live:
  sm tys.Sema
  tmp Ctx
- ready, active bool
+ ready,active,borrowed bool
  file uint
  saved_src str
  counts query_cache.Counts
@@ -20,7 +20,7 @@ struct Live:
 new_live(ctx *Ctx) Live uses alloc mem:
  Live{sm=tys.sema_new(ctx) tmp=ctx_new()}
 
-Live.capture(base *chk.Baseline, plan_edges uint) uses alloc:
+Live.capture(base *chk.Baseline,plan_edges uint,prepared bool=false) uses alloc:
  ctx = sm.ctx
  ready = false; active = false
  if ctx.errs != 0 || ctx.warnings.len != 0 || !base.valid || plan_edges != ctx.files.len || ctx.mods.len != ctx.files.len: return
@@ -28,10 +28,18 @@ Live.capture(base *chk.Baseline, plan_edges uint) uses alloc:
  sp_mark = ctx.sp.mark(); edited_mark = ctx.edited.mark()
  saved_exprs_n = ctx.saved_exprs.len; saved_stmts_n = ctx.saved_stmts.len
  smark = serve_inc_chk.capture_mark(&sm)
+ if !prepared: prepare(&sm,base)
+ ready=base.taken_fns.len==sm.fns.len&&base.any_m.len==sm.fns.len
+
+// Save the immutable caller summary once per checked revision. Disk readers
+// avoid walking the full expression arena before rechecking one function.
+pkg prepare(sm *Sema,base *chk.Baseline) uses alloc:
  nf = sm.fns.len
  base.any_m.clear(); base.any_m.reserve(nf)
  for fi..nf:
-  v = if drop_plan.is_helper(&sm, fi): 1 else: base.sum.ret_b[fi] | base.sum.ret_a[fi] | base.sum.stores_global[fi] | base.sum.closes_arg[fi] | base.sum.mut_param[fi] | base.sum.arena_mut[fi] | base.sum.backing_mut[fi]
+  v=if drop_plan.is_helper(sm,fi): 1 else:
+   (base.sum.ret_b[fi]|base.sum.ret_a[fi]|base.sum.stores_global[fi]|base.sum.closes_arg[fi]|
+    base.sum.mut_param[fi]|base.sum.arena_mut[fi]|base.sum.backing_mut[fi])
   base.any_m.push(v)
  base.taken_fns.reset_zeros(nf)
  for ei..sm.einfo.len:
@@ -40,12 +48,11 @@ Live.capture(base *chk.Baseline, plan_edges uint) uses alloc:
  for i..sm.drops.pend_drops.len:
   p = sm.drops.pend_drops[i]
   if p.scope != 0 && p.fid < base.fn_limit.len: base.fn_limit[p.fid] = 0
- ready = true
 
 Live.revert() uses alloc mem:
  if !active: return
  ctx = sm.ctx
- pkg_cache.free_str(ctx.files[file].src)
+ if !borrowed: pkg_cache.free_str(ctx.files[file].src)
  ctx.files[file].src = saved_src
  saved_src = ""; active = false
  i = fn_undo.len
@@ -61,20 +68,27 @@ Live.revert() uses alloc mem:
  query_cache.rewind_checked(&ctx.sp, sp_mark); query_cache.rewind_checked(&ctx.edited, edited_mark)
 
 Live.clear_inc() uses alloc mem:
- if active { pkg_cache.free_str(saved_src); saved_src = ""; active = false }
+ if active&&!borrowed: pkg_cache.free_str(saved_src)
+ saved_src=""
+ active=false
  ready = false
  loc_undo.clear(); fn_undo.clear(); drop_undo.clear()
 
 Live.close() uses alloc mem:
- if active { pkg_cache.free_str(saved_src); saved_src = ""; active = false }
+ if active&&!borrowed: pkg_cache.free_str(saved_src)
+ saved_src=""
+ active=false
  ready = false
  loc_undo.close(); fn_undo.close(); drop_undo.close()
  tmp.close(); drop_val(&sm)
 
-_same_edges(ctx const *Ctx, tmp *Ctx, refs_mask byte, prelude uint, peer_names const *Vec<str>, fi uint) bool uses alloc mem:
+_same_edges(ctx const *Ctx,tmp *Ctx,refs_mask byte,prelude,fi uint,peers ?const *Vec<str>) bool uses alloc mem:
  m = ctx.mods[fi]; tm = tmp.mods[0]
  if tm.has_pkg != m.has_pkg || !serve_inc_ast.same_imports(ctx, tmp, m, tm): return false
  for i..tm.imp_n: tmp.imports[tm.imp_s + i].target = ctx.imports[m.imp_s + i].target
+ // A build already resolved the new graph with the standard loader. The disk
+ // reader matched its targets, package origins and implicit peers by identity.
+ peer_names=peers else return true
  tm.name = m.name
  if imports.collect_prelude_refs(tmp, tm, refs_mask) != prelude: return false
  use seen = map.str_new()
@@ -137,6 +151,7 @@ _reset_tmp(tmp *Ctx):
  for f in query_cache.Counts.fields: f.ptr(tmp).clear()
  tmp.diags.clear(); tmp.warnings.clear(); tmp.fix_index.clear()
  tmp.errs = 0; tmp.silent = false; tmp.sdk_hint = false
+ query_cache.ErrorSyntax{}.restore(tmp)
  tmp.sp.rewind(pool.PoolMark{})
 
 Live.try_apply(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, changed_idx uint) bool uses alloc mem io:
@@ -147,18 +162,26 @@ Live.try_apply(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, cha
  new_src = pkg_cache.read_src(path) !_: return false
  if !str.is_utf8(new_src) { pkg_cache.free_str(new_src); return false }
  if active: revert()
- _apply_src(base, prelude, peer_names, changed_idx, new_src)
+ _apply_src(base,changed_idx,new_src,prelude,peer_names)
 
-Live._apply_src(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, fi uint, new_src str) bool uses alloc mem io:
+Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
+ peer_names ?const *Vec<str>=none) bool uses alloc mem io:
  took = false
- defer { _reset_tmp(&tmp); if !took: pkg_cache.free_str(new_src) }
+ defer:
+  _reset_tmp(&tmp)
+  if !took&&!borrowed: pkg_cache.free_str(new_src)
  _reset_tmp(&tmp); tmp.quiet = true
  use toks = vec.new<tok.Tok>(); use ind = vec.new<uint>()
  psc = prs.scratch_new()
  tmp.files.push(File{path="" src=new_src})
  lex.Lexer{ctx=&tmp out=&toks indents=&ind}.scan()
  _ = prs.parse_module_with(&tmp, "", 0, &toks, &psc)
- if tmp.errs != 0 || tmp.mods.len != 1 || !_same_edges(sm.ctx, &tmp, psc.prelude, prelude, peer_names, fi): return false
+ if tmp.errs!=0||tmp.mods.len!=1: return false
+ // Callable error sets and payload schemas have cross-module indices.
+ // The body copier does not relocate them or rebuild the global registry.
+ for errors in [query_cache.error_syntax(sm.ctx),query_cache.error_syntax(&tmp)]:
+  if errors.payload: return false
+ if !_same_edges(sm.ctx,&tmp,psc.prelude,prelude,fi,peer_names): return false
  m = sm.ctx.mods[fi]; tm = tmp.mods[0]
  if m.decl_n != tm.decl_n: return false
  use changed_decl = vec.zeros<byte>(m.decl_n)
@@ -209,12 +232,22 @@ Live._apply_src(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, fi
    if reflect_scan.stmts_need_reflect(&sm, fi, 0, 0, nbs, dbb) { revert(); return false }
    fids.push(item.fid); new_bs.push(nbs); new_bn.push(dbb)
  if fids.len == 0:
-  if sm.ctx.files[fi].src == saved_src: revert()
+  if !borrowed&&sm.ctx.files[fi].src==saved_src: revert()
   return true
  sm.ctx.swap_rewrites(false)
  sm.ctx.begin_rewrites()
  ok = serve_inc_chk.recheck_fns(self, base, &fids, &new_bs, &new_bn)
+ if ok&&sm.ctx.errs==0:
+  pkg_policy.check_sema(&sm)
+  test_hooks.check(&sm)
  sm.ctx.end_rewrites()
  sm.ctx.swap_rewrites(true)
  if !ok { revert(); return false }
  true
+
+// The loader has already resolved the graph and read the new source.
+// The caller retains the source on both success and fallback.
+pkg Live.apply_loaded(base *chk.Baseline,fi uint,src str) bool uses alloc mem io:
+ if !ready||fi>=sm.ctx.files.len||sm.ctx.mods[fi].is_std: return false
+ borrowed=true
+ _apply_src(base,fi,src)

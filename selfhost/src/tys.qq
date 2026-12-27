@@ -113,6 +113,7 @@ struct Sema:
  main_fn, mono_depth, gfn_bloom, cur_inst_file, cur_inst_line, cur_inst_col uint; mono_limit_hit, library_mode bool; poly_mname1 str
  fn_mdepth, fn_inst, st_mdepth, en_mdepth, mono_rep, lam_map, seen_e114, std_recv_mem, closure_arena, closure_borrow map.U64Map; closure_intra Vec<ClosureIntra>; inst_locs Vec<SourceLoc>; tup_map map.StrMap; drops drop_plan.Drops
  fhash_tab Vec<half>; legacy_safety_runs uint; has_lowercase_type bool
+ highest_type uint;type_limits Vec<word>
  callback_sites Vec<uint>; fn_pointer_hints fn_pointer_hint.Hints
 
 sema_new(ctx *Ctx) Sema uses alloc mem:
@@ -134,19 +135,16 @@ Sema.reset() uses alloc mem:
   if f.type.kind=="struct": f.ptr(self).clear()
  main_fn=NO; mono_depth=0; gfn_bloom=0; cur_inst_file=0; cur_inst_line=0; cur_inst_col=0; mono_limit_hit=false; library_mode=false; poly_mname1=""
  legacy_safety_runs=0; has_lowercase_type=false
+ highest_type=0
  _seed_types(self)
-
 Sema.set_inst(fid, fi, ln, col uint) uses alloc:
  loc = if cur_inst_line != 0: SourceLoc{cur_inst_file, cur_inst_line, cur_inst_col} elif ln != 0: SourceLoc{fi, ln, col} else: return
  fn_inst.set(fid, inst_locs.len + 1); inst_locs.push(loc)
-
 Sema.swap_inst(fid uint) SourceLoc:
  prev = SourceLoc{cur_inst_file, cur_inst_line, cur_inst_col}
  idx = fn_inst.get(fid) ?? 0
- if idx > 0 { l = inst_locs[idx - 1]; cur_inst_file = l.file; cur_inst_line = l.line; cur_inst_col = l.col }
- else { cur_inst_file = 0; cur_inst_line = 0; cur_inst_col = 0 }
+ restore_inst(if idx>0: inst_locs[idx-1] else: SourceLoc{})
  prev
-
 Sema.restore_inst(loc SourceLoc):
  cur_inst_file = loc.file; cur_inst_line = loc.line; cur_inst_col = loc.col
 
@@ -157,12 +155,14 @@ _seed_types(sm *Sema) uses alloc mem:
  _=sm.intern("f32", Ty{kind=K_FLOAT a=32}); _=sm.intern("f64", Ty{kind=K_FLOAT a=64}); _=sm.intern("str", Ty{kind=K_STR}); _=sm.intern("bytes", Ty{kind=K_BYTES})
  for i..64: sm.tids.push(i)
 
+Sema._used_type(id uint) uint:
+ highest_type max=id
+ id
 Sema.intern(key str, t Ty) uint uses alloc mem:
- if id = tcache.get(key): return id
+ if id=tcache.get(key): return _used_type(id)
  id = tys.len; tys.push(t); tcache.set(key, id); id
-
 Sema._intern_u(key, kind, a, b uint, flag bool) uint:
- if id = ucache.get(key): return id
+ if id=ucache.get(key): return _used_type(id)
  id = tys.len; tys.push(Ty{=kind a b flag}); ucache.set(key, id); id
 
 Sema.mk_ptr(ic bool, inn uint) uint uses alloc mem: _intern_u(((if ic: 2 else: 1) << 32) | inn, K_PTR, inn, 0, ic)

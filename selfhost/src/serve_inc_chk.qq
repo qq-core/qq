@@ -75,7 +75,8 @@ DropUndo.restore(sm *Sema, mk SemaMark):
  clear()
 
 _tables_unchanged(sm const *Sema, mk SemaMark) bool:
- if sm.mono_limit_hit || sm.erased.types.len!=0 || sm.erased.fn_sites.len!=0: return false
+ if sm.mono_limit_hit||sm.erased.types.len!=0: return false
+ if sm.erased.fn_sites.len!=sm.erased.fn_converted||sm.erased.fn_thunks.len!=sm.erased.fn_built: return false
  if sm.tys.len != mk.tys || sm.structs.len != mk.structs || sm.enums.len != mk.enums: return false
  if sm.fns.len != mk.fns || sm.fparams.len != mk.fparams || sm.substs.len != mk.substs: return false
  if sm.caps.len != mk.caps || sm.iimpls.len != mk.iimpls || sm.drops.h_fids.len != mk.d_h_fids: return false
@@ -332,7 +333,15 @@ _recheck_body(sm *Sema, base *chk.Baseline, mk SemaMark, old_fns const *Vec<_Old
 recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new_bs, new_bn const *Vec<uint>) bool uses alloc mem io:
  if fids.len == 0: return true
  // An edited invocation or destructor can affect a distant erased packing site.
- if live.sm.erased.types.len!=0 || live.sm.erased.fn_sites.len!=0: return false
+ if live.sm.erased.types.len!=0: return false
+ // A disk overlay can leave unrelated, fully materialized function adapters
+ // alone. Neither endpoint may move and no new conversion can be added.
+ for site in live.sm.erased.fn_sites:
+  if !live.borrowed||live.sm.ctx.exprs[site.id].file==live.file: return false
+  if live.sm.fns[site.target].file==live.file||live.sm.fns[site.thunk].file==live.file: return false
+ // Newly interning a type can change every later T.type_id. Rechecking must
+ // consult only types that existed before the original function was checked.
+ bound=live.sm.tys.len
  use old_rf = vec.with_cap<uint>(fids.len)
  use old_vu = vec.with_cap<byte>(fids.len)
  use called = vec.with_cap<byte>(fids.len)
@@ -340,12 +349,16 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
  // 1. Capture pre-edit body-inspection properties before mutating live.sm.fns.
  for i..fids.len:
   fid = fids[i]
+  if fid>=live.sm.type_limits.len: return false
+  bound min=live.sm.type_limits[fid] as uint
+  if bound==0: return false
   limit = base.fn_limit[fid] as uint
   if !reach.calls_before(&live.sm, fid, limit): return false
   hc = _may_have_callers(&live.sm, base, fid)
-  // Settling a provisional return (even a void callback) can reorder caller specializations.
-  if hc && limit < live.sm.fns.len && live.sm.fns[fid].ret_inf:
-   if live.sm.fns[fid].ret != T_VOID || base.taken_fns[fid] != 0: return false
+  // An edit can close a cycle through an unchanged caller. Its cached
+  // result would seed an inference fixed point that a clean check never reaches.
+  f=&live.sm.fns[fid]
+  if hc&&(f.ret_inf||(!f.has_err_exp&&f.fallible)): return false
   called.push(if hc: 1 else: 0)
   if hc && _callee_body_inspected(&live.sm, &base.sum, fid): return false
   old_rf.push(safety_cursor.return_field(&live.sm, fid))
@@ -364,7 +377,11 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
   f.sole_write = false; f.calls_extern = false; f.nlocals = 0; f.ret_lid = NO; f.rf_done = true
  live.sm.sync_tables()
  use tmp_du = DropUndo{}
+ old_type=live.sm.highest_type
+ live.sm.highest_type=0
  ok = _recheck_body(&live.sm, base, live.smark, &old_fns, &old_rf, &old_vu, &called, fids, &tmp_du)
+ if live.sm.highest_type>=bound: ok=false
+ live.sm.highest_type=old_type
  live.drop_undo.fns.extend_slice(tmp_du.fns[..])
  live.drop_undo.expr_keys.extend_slice(tmp_du.expr_keys[..])
  live.drop_undo.stmt_keys.extend_slice(tmp_du.stmt_keys[..])
