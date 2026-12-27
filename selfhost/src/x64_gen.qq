@@ -73,7 +73,7 @@ _init_gen(sm *Sema, release, is_win, is_raw, unchecked bool, debug bool = false)
  }
  g.ro.push_byte(0); g
 
-_emit_reach_fns(g *XGen, entry uint, is_test bool):
+_emit_reach_fns(g *XGen,entry uint,is_test bool,mir ?*uint=none):
  if !is_test && entry >= g.sm.fns.len { set_err(g, "x86_64 entry function not found"); return }
  use r = reach.compute(g.sm, entry, is_test)
  if !g.unchecked && (bk_util.has_seq_idx(g.sm) || (g.release && verify_contract.has_any_con(g.sm, &r.fn_live))) { verify.compute_elidable_ex(g.sm.ctx, g.sm, &r.fn_live, false, false, &g.elid, &g.con) }
@@ -95,7 +95,7 @@ _emit_reach_fns(g *XGen, entry uint, is_test bool):
  use fn_fxs = vec.with_cap<uint>(nf); use fn_fxe = vec.with_cap<uint>(nf); use tails = vec.zeros<byte>(nf)
  for fid..nf:
   g.fn_pos[fid] = g.a.pos(); fn_fxs.push(g.a.fixes.len)
-  if r.fn_live[fid]: _emit_fn(g, fid)
+  if r.fn_live[fid] {_emit_fn(g,fid);if n=mir: mir_bridge.select(g,fid,fn_fxs[fid],n)}
   if g.a.restore_pos != 0 { tails[fid] = x64_compact.ending(&g.a, g.fn_pos[fid]); g.a.restore_pos = 0 }
   g.fn_end.push(g.a.pos()); fn_fxe.push(g.a.fixes.len)
   if g.err.len > 0: return
@@ -121,11 +121,12 @@ _patch_all(g *XGen, rpos *Vec<uint>, chk_pos, code_vm, ro_vm, data_vm, iat_vm, b
    if !g.a.patch_vm(fx.off, code_vm, base + fx.a * 8): return false
  !g.a.overflow
 
-emit_linux_ex(sm *Sema,entry uint,release,is_test,unchecked bool,debug ?trap_table.Options=none) X64Out uses alloc mem:
+emit_linux_ex(sm *Sema,entry uint,release,is_test,unchecked bool,debug ?trap_table.Options=none,
+ mc ?*uint=none) X64Out uses alloc mem:
  opts=debug ??trap_table.Options{}
  g=_init_gen(sm,release,false,false,unchecked,opts.trace)
  g.compact=opts.compact(release)
- _emit_reach_fns(&g, entry, is_test)
+ _emit_reach_fns(&g,entry,is_test,mc)
  if g.err.len > 0 { em = g.err; drop_val(&g); return _err_out(em) }
  main_pos = x64_entry.emit_main(&g, entry, is_test); main_end = g.a.pos()
  rt = x64_bt.emit_linux_runtime(&g)

@@ -1,0 +1,136 @@
+/// System V leaf ABI for a checked native MIR plan. The standalone
+/// encoder shares its integer selectors and scratch register contract.
+import mir/mir_alloc;import mir/mir_entry;import mir/mir_flow
+import mir/mir_native;import mir/mir_x64;import mir/mir_ir.*;import x64_asm.*
+
+REGS=11
+MAX_LOCALS=128
+_VOLATILE=6
+
+struct Cpu:
+ core mir_x64.Emit
+ inputs Vec<mir_entry.Argument>
+ stack,saved uint
+ fields,failed bool
+
+Cpu.close() uses alloc {inputs.close();core.close()}
+Cpu.reg(i uint) uint:
+ // Two free registers let a record produce up to three fields before
+ // reusing its pointer. Save only actual conflicts in larger layouts.
+ if !fields&&inputs.len<2&&i<4:
+  first=[RDI,R10,R11,RSI]
+  return first[i]
+ if fields&&i<4:
+  first=[R10,R11,RDI,RSI]
+  return first[i]
+ regs=[RDI,RSI,R10,R11,R8,R9,RBX,R12,R13,R14,R15]
+ regs[i]
+
+Cpu.tmp(i uint) uint: core.tmp(i)
+Cpu.reload(r,off uint) uses alloc: core.reload(r,off)
+Cpu.spill(r,off uint) uses alloc: core.spill(r,off)
+Cpu.copy(dst,src uint) uses alloc: core.copy(dst,src)
+Cpu.pos() uint: core.pos()
+Cpu.jump() uint uses alloc: core.jump()
+Cpu.if_zero(r uint) uint uses alloc: core.if_zero(r)
+Cpu.patch(off,target uint) bool: core.patch(off,target)
+Cpu.literal(dst,n uint) uses alloc: core.literal(dst,n)
+Cpu.unless(op,x,y uint) uint uses alloc: core.unless(op,x,y)
+Cpu.bits(dst,x,n uint,low bool) uses alloc: core.bits(dst,x,n,low)
+Cpu.binary_op(op,dst,x,y uint) uint uses alloc: core.binary_op(op,dst,x,y)
+
+// Scalar and byte view arguments are immutable for the whole leaf.
+Cpu.view(x uint): core.descriptor=x
+Cpu.length(dst uint) uses alloc: core.length(dst)
+Cpu.outside(y uint) uint uses alloc: core.outside(y)
+Cpu.index_byte(dst,y uint) uses alloc: core.index_byte(dst,y)
+
+// A projected argument can still need its incoming pointer after the
+// allocator has reused that register for an earlier entry parameter.
+pkg Cpu.bind(p const *mir_alloc.Plan) bool:
+ if inputs.len>MAX_LOCALS||inputs.len>p.steps.len||p.regs>REGS: return false
+ for arg in inputs: if arg.off!=ast.NO {fields=true;break}
+ written=0
+ for i,arg in inputs:
+  if arg.slot>=MAX_LOCALS||(arg.off!=ast.NO&&arg.off>0x7fffffff): return false
+  // The shared emitter loads all spills first using only RAX.
+  loc=p.steps[i].dst
+  if loc>=p.regs: continue
+  if arg.slot<_VOLATILE: saved|=written&(1<<x64_rt_linux.arg_reg(false,arg.slot))
+  written|=1<<reg(loc)
+ true
+
+Cpu.start(regs,slots,count uint) bool uses alloc:
+ if regs>REGS||slots>480||count!=inputs.len: return false
+ core.a.begin_fl()
+ core.frame=slots*8
+ for i in _VOLATILE..regs: core.a.push(reg(i))
+ mask=saved
+ while mask!=0:
+  core.a.push(ctz(mask));mask&=mask-1
+ if core.frame!=0: core.a.sub_i(RSP,core.frame as int)
+ core.frame+=popcnt(saved)*8
+ stack=core.frame+8
+ if regs>_VOLATILE: stack+=(regs-_VOLATILE)*8
+ true
+
+Cpu.argument(i,ty,dst uint) uint uses alloc:
+ arg=inputs[i]
+ src=dst
+ if arg.slot>=_VOLATILE: core.a.load(dst,RSP,(stack+(arg.slot-_VOLATILE)*8) as int,8)
+ else:
+  r=x64_rt_linux.arg_reg(false,arg.slot)
+  if saved&(1<<r)==0: src=r
+  else:
+   off=core.frame-8*(1+popcnt(saved&((1<<r)-1)))
+   core.a.load(dst,RSP,off as int,8)
+ if arg.off!=ast.NO: core.a.load(dst,src,arg.off as int,if ty==BIT: 1 else: 8)
+ else: core.a.mov_rr(dst,src)
+ if ty==BIT:
+  core.a.test_(dst,dst);core.a.setcc(CC_NE,dst);core.a.movzx8(dst,dst)
+ ABSENT
+
+Cpu.begin_body() {}
+Cpu.output(x uint) uses alloc: core.a.mov_rr(RAX,x)
+Cpu.status(code uint): if code!=DONE: failed=true
+
+Cpu.finish(regs uint) bool uses alloc:
+ if failed: return false
+ if core.frame!=0: core.a.add_i(RSP,core.frame as int)
+ i=regs
+ while i>_VOLATILE {i--;core.a.pop(reg(i))}
+ core.a.ret_()
+ !core.a.overflow
+
+// Compact trap keys carry the original file and line. A second site
+// with the same reason, or a call, makes attribution ambiguous.
+_key(old const []Fix,code uint,compact bool) ?uint:
+ if !compact: return code
+ key=0
+ for f in old:
+  if f.kind!=FX_TRAP: return none
+  if (f.a&255)!=code: continue
+  if key!=0&&f.a!=key: return none
+  key=f.a
+ if key==0: none else: key
+
+// The native emitter records conditional trap displacements in instruction
+// order. Mark them as external before relaxing local branches.
+pkg relocate(a *Asm,traps const []mir_native.Patch,old const []Fix,compact bool) bool uses alloc:
+ keys uint[3]
+ i=0
+ for t in traps:
+  if !(t.label in BOUNDS,DIV_ZERO): return false
+  cc=if t.label==BOUNDS: CC_AE else: CC_E
+  while i<a.ins.len&&(a.ins[i].off as uint)+2<t.off: i++
+  if i>=a.ins.len: return false
+  v=a.ins[i]
+  if v.kind!=XI_JCC32||(v.off as uint)+2!=t.off||v.r1!=cc: return false
+  a.ins[i].kind=XI_JTRAP
+  if keys[t.label]==0:
+   key=_key(old,mir_flow.trap_code(t.label),compact) else return false
+   keys[t.label]=key
+  a.add_fix(FX_TRAP,t.off,keys[t.label])
+  i++
+ x64_icf.opt_fn(a,0)
+ !a.overflow

@@ -1,0 +1,80 @@
+import std/str;import ast;import lex;import prs;import chk;import x64_gen;import receipt
+
+// Address-taken functions survive ordinary source inlining. Each check
+// distinguishes successful bridge emission from a silent direct fallback.
+_check(src str,count uint,traps bool=false) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="bridge.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use saved=str.buf_new()
+ n=0
+ if count==0:
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,true,false,false)
+  assert(direct.ok)
+  saved.push(direct.data.as_str())
+ use selected=x64_gen.emit_linux_ex(&sm,sm.main_fn,true,false,false,mc=&n)
+ assert(selected.ok&&n==count)
+ assert(receipt.verify_bytes("x86_64-linux",selected.data.as_str()).ok)
+ if count==0: assert(saved.as_str()==selected.data.as_str())
+ elif traps:
+  assert(str.contains(selected.data.as_str(),"qq trap 0x05"))
+  assert(str.contains(selected.data.as_str(),"qq trap 0x10"))
+
+test "MIR keeps byte bounds and division checks across loop exits":
+ _check(r"scan(s str,n uint) uint:
+ a=0
+ for i..n: a=a*33+(s[i] as uint)
+ a/n
+main() int uses io:
+ p fn(str,uint) uint=scan
+ p(arg(1),arg(2).len) as int
+",1,true)
+
+test "MIR projects record fields before reusing the incoming pointer":
+ _check(r"struct Pair: x,y uint
+weighted(p Pair,n uint) uint: p.x*n+p.y
+main() int uses io:
+ f fn(Pair,uint) uint=weighted
+ f(Pair{arg(1).len,7},arg(2).len) as int
+",1)
+
+test "MIR declines the whole function after an unsupported tail":
+ _check(r"late(x uint) uint:
+ if x<5: return x
+ popcnt(x)
+main() int uses io:
+ p fn(uint) uint=late
+ p(arg(1).len) as int
+",0)
+
+test "MIR retains vector reductions and reciprocal division":
+ _check(r"sum(s const []byte) uint:
+ a=0
+ for i..s.len: a+=s[i] as uint
+ a
+bucket(i uint) uint: 16<<(i%13)
+main() int uses io:
+ add fn(const []byte) uint=sum
+ size fn(uint) uint=bucket
+ size(add(arg(1))) as int
+",0)
+
+test "MIR retains optimized helpers across non-inlined direct calls":
+ _check(r"sum(s const []byte) uint:
+ a=0
+ for i..s.len: a+=s[i] as uint
+ a
+total(s const []byte,a,b,c,d,e uint) uint: sum(s)+a+b+c+d+e
+size(s const []byte,a,b,c,d,e uint) uint: bucket(a,b,c,d,e)+a+b+c+d+e+s.len
+bucket(a,b,c,d,e uint) uint: 16<<((a+b+c+d+e)%13)
+main() int uses io:
+ s=arg(1)
+ n=s.len
+ f fn(const []byte,uint,uint,uint,uint,uint) uint=total
+ g fn(const []byte,uint,uint,uint,uint,uint) uint=size
+ (f(s,n,n*2,n*3,n*4,n)+g(s,n,n*2,n*3,n*4,n)) as int
+",0)

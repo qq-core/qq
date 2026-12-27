@@ -5,7 +5,7 @@ struct Flags:
  target, opt, out, hdr_out, def_out, filter, affected, receipt str
  debug trap_table.Options
  release,unchecked,has_out,emit_hdr,emit_def,timings,fail_only,as_json,diff,trace,has_tgt,warn_leaks bool
- freestanding,has_sl,strict_borrows,verify_out,simd,no_cache,workspace,doc_tests bool
+ freestanding,has_sl,strict_borrows,verify_out,simd,no_cache,workspace,doc_tests,mir bool
  stack_limit, interleave uint
  files, pargs, exports, link_dirs, link_libs Vec<str>
  link_groups Vec<SourceGroup>
@@ -96,6 +96,7 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif allow_out && str.starts_with(a, "--header="):
    if a.len <= 9 { _ = err_arg(sub, "--header"); fl.target = "ERR"; return fl }
    fl.emit_hdr = true; fl.hdr_out = a[9..]
+  elif allow_out&&a=="--mir": fl.mir=true
   elif allow_out && a == "--verify-output": fl.verify_out = true
   elif allow_out && a == "--receipt" { if i + 1 >= n || os.argv(i + 1).len == 0 { _ = err_arg(sub, a); fl.target = "ERR"; return fl }; i++; fl.receipt = os.argv(i) }
   elif allow_out && str.starts_with(a, "--receipt=") { if a.len <= 10 { _ = err_arg(sub, "--receipt"); fl.target = "ERR"; return fl }; fl.receipt = a[10..] }
@@ -287,8 +288,10 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
    source_only=_dll_source(fl.target,out)
    if !plan.collect(paths,fl.files[0],&fl.link_dirs,&fl.link_libs,&fl.link_groups,&fl.link_stage_root,
     resolve_flags=_is_clink(fl.target)&&!source_only,resolve_headers=!source_only): return 1
- rc=if cmd=="build" && (fl.verify_out || fl.receipt.len>0) && receipt.can_verify(fl.target):
-  receipt.build_direct(paths,&sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,fl.exports[..],fl.simd,fl.debug)
+ nmir=0
+ rc=if cmd=="build"&&(fl.mir||fl.verify_out||fl.receipt.len>0)&&receipt.can_verify(fl.target):
+  receipt.build_direct(paths,&sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
+   fl.exports[..],fl.simd,fl.debug,if fl.mir: &nmir else: none)
  elif cmd=="build" && _is_web(fl.target):
   wasm_web.bundle(paths,&sm,fl.release,fl.unchecked,out,str.path_stem(fl.files[0]),fl.exports[..],fl.simd)
  elif cmd=="build" && _is_clib(fl.target): _emit_clib(paths,&sm,fl,out)
@@ -296,6 +299,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  if cmd=="build" && rc==0 && fl.receipt.len>0 && !receipt.can_verify(fl.target):
   rc=receipt.emit_file_receipt(paths,&sm,fl.files[..],fl.target,fl.release,out,fl.receipt)
  t3=os.now_ns()
+ if fl.mir&&fl.timings: io.eprintln(f"mir: {nmir} functions")
  if fl.timings: print_timings(t1-t0,t2-t1,"emit",t3-t2,t3-t0)
  rc
 
@@ -304,6 +308,7 @@ _cmd_compile(cmd str,st,n uint) int:
  fl=_parse_flags(cmd,st,n,cmd=="build",false)
  defer: fl.close()
  if fl.target=="ERR": return 2
+ if fl.mir&&!mir_bridge.allowed(fl.target,fl.debug.trace,fl.unchecked,fl.has_sl): return 2
  if fl.exports.len>0 && !_is_wasm(fl.target) && !_is_web(fl.target) && !_is_wasi(fl.target):
   io.eprintln("qq build: --export requires -t wasm32, -t wasm32-wasi or -t web")
   return 2

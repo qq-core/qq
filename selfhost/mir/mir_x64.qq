@@ -1,8 +1,8 @@
 /// System V x86-64 scalar instructions using the production encoder.
 /// After argument placement rsi holds the read-only view table.
-import ast; import x64_asm.*; import mir_ir.*; import mir_native; import x64_scalar; import std/str
+import ast;import x64_asm.*;import mir_ir.*;import mir_native;import x64_scalar;import std/str
 
-struct Emit: a Asm, frame uint
+struct Emit: a Asm,frame,descriptor uint
 Emit.close() uses alloc: a.close()
 Emit.reg(i uint) uint:
  regs=[R8,R9,R10,R11,RBX,R12,R13,R14,R15]
@@ -13,47 +13,55 @@ Emit.spill(r,off uint) uses alloc: a.store(RSP,off as int,r,8)
 Emit.copy(dst,src uint) uses alloc: a.mov_rr(dst,src)
 Emit.pos() uint: a.pos()
 Emit.jump() uint uses alloc: a.jmp_rel32()
-Emit.if_zero(r uint) uint uses alloc { a.test_(r,r); a.jcc_rel32(CC_E) }
+Emit.if_zero(r uint) uint uses alloc {a.test_(r,r);a.jcc_rel32(CC_E)}
 Emit.patch(off,target uint) bool: a.patch_rel32(off,target)
 Emit.literal(dst,n uint) uses alloc: a.mov_ri64(dst,n)
 
 Emit.compare(op,x,y uint) uint uses alloc:
- a.cmp(x,y); x64_scalar.int_cc(op,false)
-Emit.unless(op,x,y uint) uint uses alloc { cc=compare(op,x,y); a.jcc_rel32(cc^1) }
+ a.cmp(x,y);x64_scalar.int_cc(op,false)
+Emit.unless(op,x,y uint) uint uses alloc {cc=compare(op,x,y);a.jcc_rel32(cc^1)}
 
 Emit.bits(dst,x,n uint,low bool) uses alloc:
+ if low&&n==8 {a.movzx8(dst,x);return}
+ if low&&n==16 {a.movzx16(dst,x);return}
+ if low&&n==32 {a.mov_rr32(dst,x);return}
  a.mov_rr(dst,x)
  if !low: a.shr_i(dst,n)
  elif n<32: a.and_i(dst,((1<<n)-1) as int)
- else { a.shl_i(dst,64-n); a.shr_i(dst,64-n) }
+ else {a.shl_i(dst,64-n);a.shr_i(dst,64-n)}
 
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
  if ast.is_cmp(op):
-  cc=compare(op,x,y); a.setcc(cc,dst); a.movzx8(dst,dst)
+  cc=compare(op,x,y);a.setcc(cc,dst);a.movzx8(dst,dst)
  elif op in ast.BO_DIV,ast.BO_REM:
-  a.mov_rr(RAX,x); a.xor32(RDX,RDX); a.div(y)
+  a.mov_rr(RAX,x);a.xor32(RDX,RDX);a.div(y)
   dst=if op==ast.BO_DIV: RAX else: RDX
  elif op in ast.BO_SHL,ast.BO_SHR:
-  a.mov_rr(RCX,y); a.mov_rr(dst,x)
+  a.mov_rr(RCX,y);a.mov_rr(dst,x)
   if op==ast.BO_SHL: a.shl(dst)
   else: a.shr(dst)
+ elif op==ast.BO_ADD&&dst!=x&&dst!=y: a.lea_idx(dst,x,y,0,0)
  else:
   // A two-address operation may overwrite a dying right operand.
-  if dst==y && x!=y:
+  if dst==y&&x!=y:
    if op==ast.BO_SUB: dst=RAX
-   else { t=x; x=y; y=t }
+   else {t=x;x=y;y=t}
   a.mov_rr(dst,x)
   if !x64_scalar.alu(&a,op,dst,y): return ABSENT
  dst
 
-Emit.view(x uint) uses alloc { a.mov_rr(RAX,x); a.shl_i(RAX,4); a.add(RAX,RSI) }
-Emit.length(dst uint) uses alloc: a.load(dst,RAX,8,8)
+// The standalone entry indexes a table. Production inputs already
+// point to a descriptor. Both load the same length and byte fields.
+Emit.view(x uint) uses alloc:
+ a.mov_rr(RAX,x);a.shl_i(RAX,4);a.add(RAX,RSI)
+ descriptor=RAX
+Emit.length(dst uint) uses alloc: a.load(dst,descriptor,8,8)
 Emit.outside(y uint) uint uses alloc:
- length(RDX); a.cmp(y,RDX); a.jcc_rel32(CC_AE)
-Emit.index_byte(dst,y uint) uses alloc { a.load(RAX,RAX,0,8); a.load_idx(dst,RAX,y,0,0,1) }
+ length(RDX);a.cmp(y,RDX);a.jcc_rel32(CC_AE)
+Emit.index_byte(dst,y uint) uses alloc {a.load(RAX,descriptor,0,8);a.load_idx(dst,RAX,y,0,0,1)}
 
 Emit.start(regs,slots,count uint) bool uses alloc:
- if regs>9 || slots>480 || count>0xffffff: return false
+ if regs>9||slots>480||count>0xffffff: return false
  frame=slots*8
  for i in 4..regs: a.push(reg(i))
  if frame!=0: a.sub_i(RSP,frame as int)
@@ -61,8 +69,8 @@ Emit.start(regs,slots,count uint) bool uses alloc:
 
 Emit.argument(i,ty,dst uint) uint uses alloc:
  a.load(dst,RSI,(i*8) as int,8)
- if ty==BIT { a.cmp_i(dst,1); return a.jcc_rel32(CC_A) }
- if ty==TEXT { a.cmp(dst,RCX); return a.jcc_rel32(CC_AE) }
+ if ty==BIT {a.cmp_i(dst,1);return a.jcc_rel32(CC_A)}
+ if ty==TEXT {a.cmp(dst,RCX);return a.jcc_rel32(CC_AE)}
  ABSENT
 Emit.begin_body() uses alloc: a.mov_rr(RSI,RDX)
 Emit.output(x uint) uses alloc: a.store(RDI,0,x,8)
@@ -70,7 +78,7 @@ Emit.status(code uint) uses alloc: a.mov_ri64(RAX,code)
 Emit.finish(regs uint) bool uses alloc:
  if frame!=0: a.add_i(RSP,frame as int)
  i=regs
- while i>4 { i--; a.pop(reg(i)) }
+ while i>4 {i--;a.pop(reg(i))}
  a.ret_()
  !a.overflow
 
@@ -80,7 +88,7 @@ Emit.assembly(out *str.Buf) uses alloc:
   if i%16==0: out.push(".byte ")
   else: out.push_byte(',')
   out.push_u64(b)
-  if i%16==15 || i+1==code.len: out.push_byte('\n')
+  if i%16==15||i+1==code.len: out.push_byte('\n')
 
 _new() Emit uses alloc: Emit{a=asm_new()}
 main() int uses io alloc mem: mir_native.driver<Emit>(9,_new)

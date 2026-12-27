@@ -1,0 +1,76 @@
+/// Keep the direct body until the complete replacement has passed MIR
+/// and allocation replay, branch relaxation and the function size check.
+import mir/mir_ir;import mir/mir_flow;import mir/mir_native
+import verify_x64_decode;import mir_x64_emit;import x64_asm.*
+
+pkg allowed(target str,debug,unchecked,limited bool) bool uses io:
+ if receipt.canon_target(target)=="x86_64-linux"&&!debug&&!unchecked&&!limited: return true
+ io.eprintln("qq build --mir requires -t x86_64-linux without --debug, --unchecked or --stack-limit")
+ false
+
+// Every projected field gets its own local in the entry and at joins.
+// Bound that expansion before building a graph for a large record.
+_fits(sm const *tys.Sema,f tys.FnInfo) bool:
+ n=f.nlocals
+ if n>mir_x64_emit.MAX_LOCALS: return false
+ for i..f.par_n:
+  t=sm.tys[sm.fparams[f.par_s+i].ty]
+  if t.kind==tys.K_STRUCT:
+   n+=sm.structs[t.a].f_n
+   if n>mir_x64_emit.MAX_LOCALS: return false
+ true
+
+// An out-of-line helper can hide its vector reduction or reciprocal
+// multiply from the caller's instruction stream. Check the inlined
+// operations that survive optimization, independent of definition order.
+_inline_ok(m const *mir_ir.Mir) bool:
+ indexed=false
+ for v in m.code:
+  if v.op==mir_ir.INDEX: indexed=true
+  elif (v.op in ast.BO_DIV,ast.BO_REM)&&m.code[v.y].op==mir_ir.LIT: return false
+ if indexed:
+  for i,b in m.blocks:
+   for j..mir_ir.edges(b.term):
+    if mir_ir.edge_at(b.term,j).target<=i: return false
+ true
+
+// A shorter scalar body can discard a vector reduction or replace
+// a reciprocal multiply with division. Ignore plain XMM loads used
+// for argument copies. Inspect instructions only on a size win or tie.
+_scalar(body str) bool:
+ off=0
+ while off<body.len:
+  d=verify_x64_decode.decode(body.ptr,off,body.len)
+  if !d.ok||d.len==0||d.kind==verify_x64_decode.XK_MUL: return false
+  if d.xmask!=0&&d.kind!=verify_x64_decode.XK_XMM_LOAD: return false
+  off+=d.len
+ true
+
+pkg select(g *x64_gen.XGen,fid,fixes uint,count *uint) uses alloc:
+ if g.debug||g.unchecked||g.a.overflow||g.err.len!=0: return
+ f=g.sm.fns[fid]
+ if f.decl==0||f.is_test||f.is_mono||f.body_n==0||test_hooks.is_thread(&f): return
+ if !(f.ret in tys.T_U64,tys.T_BOOL)||!_fits(g.sm,f): return
+ calls=false
+ for i in fixes..g.a.fixes.len:
+  if g.a.fixes[i].kind==FX_FN: calls=true
+  elif g.a.fixes[i].kind!=FX_TRAP: return
+ m,p,args=mir_flow.plan_entry(g.sm,fid,mir_x64_emit.REGS) else return
+ if calls&&!_inline_ok(&m): return
+ use fnc=mir_native.Function<mir_x64_emit.Cpu>{external=true}
+ fnc.cpu.inputs=args.take()
+ if !fnc.cpu.bind(&p): return
+ if !mir_flow.emit(&fnc,&m,&p): return
+ use traps=fnc.traps.take()
+ a=&fnc.cpu.core.a
+ if !mir_x64_emit.relocate(a,traps[..],g.a.fixes[fixes..],g.compact): return
+ start=g.fn_pos[fid]
+ if a.code.len>g.a.pos()-start||!_scalar(g.a.code.as_str()[start..]): return
+ g.a.code.truncate(start)
+ g.a.fixes.truncate(fixes)
+ g.a.restore_pos=0;g.a.last_patch=~0
+ g.a.code.push(a.code.as_str())
+ for fix in a.fixes:
+  g.a.add_fix(fix.kind,start+fix.off,fix.a)
+  g.has_trap=true
+ (*count)++
