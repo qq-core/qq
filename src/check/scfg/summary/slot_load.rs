@@ -37,6 +37,8 @@ pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary)
         "take_live" if uninit_payload(c, sig, sig.ret).is_some() => Some(sig.ret),
         "pop" | "swap_remove" | "take" | "into_iter" | "next" => std_vec_payload(&c.types, &c.program.modules, sig),
         "clone" => std_clone_payload(&c.types, &c.program.modules, sig),
+        "replace" if matches!(sig.params.as_slice(), [(_, t, _)] if *t == sig.ret)
+            && super::super::summary_ast::cell_write(c, sig) == Some((false, sig.ret)) => Some(sig.ret),
         _ => None,
     };
     if payload.is_some_and(|ty| ty != c.types.error && ty != crate::check::fx::NO_TY
