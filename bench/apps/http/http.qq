@@ -27,9 +27,8 @@ const REJECT_BODY="{}"
 
 reject(c *http.Conn,head bool=false) bool uses alloc io net:
  if head:
-  keep=if c.is_open(): "keep-alive" else: "close"
-  prefix=f"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {REJECT_BODY.len}\r\n"
-  _=c.write_raw(f"{prefix}Connection: {keep}\r\n\r\n") !net: return false
+  c.write_head(400,"Content-Type: application/json\r\n",true,
+   content_length=REJECT_BODY.len) !net: return false
  else: c.write_resp(400,"application/json",REJECT_BODY,true) !net: return false
  c.is_open()
 
