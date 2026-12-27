@@ -125,12 +125,16 @@ _file_id(a *Asm, imps *Vec<str>, h uint, off int) uint:
  k32(a, imps, "GetFileInformationByHandleEx")
  a.test32_i(RAX, 0xffffffff); a.jcc_rel32(CC_E)
 
-_file_id_diff(a *Asm,first,second int,diff uint):
+/// Query both IDs, then leave the zero flag set when they match.
+pkg compare_file_ids(a *Asm,imps *Vec<str>,source,target,diff uint,first,second int) (uint,uint) uses alloc:
+ src=_file_id(a,imps,source,first)
+ dst=_file_id(a,imps,target,second)
  a.xor32(diff,diff)
  for i..3:
   off=(8 * i) as int
   a.load(RCX,RSP,first+off,8);a.load(RDX,RSP,second+off,8)
   a.xor_(RCX,RDX);a.or_(diff,RCX)
+ return (src,dst)
 
 _win_file_codepage(a *Asm, imps *Vec<str>, reg uint) uses alloc:
  k32(a, imps, "AreFileApisANSI")
@@ -159,8 +163,7 @@ pkg emit_fs_at(a *Asm, imps *Vec<str>, meta_pos uint) uint uses alloc:
  a.load(R10, RBP, 56, 8); a.test_(R10, R10); bad_other = a.jcc_rel32(CC_NE)
  a.mov_rr(RSI, RCX); a.mov_rr(RCX, R8); a.mov_rr(RDX, R9); a.call_pos(meta_pos)
  a.cmp_i(RAX, -1); bad_path = a.jcc_rel32(CC_E); a.mov_rr(RBX, RAX)
- src = _file_id(a, imps, RSI, 32); dst = _file_id(a, imps, RBX, 56)
- _file_id_diff(a,32,56,RSI)
+ src,dst=compare_file_ids(a,imps,RSI,RBX,RSI,32,56)
  a.setcc(CC_E, RSI); a.movzx8(RSI, RSI); done = a.jmp_rel32()
  a.patch_here(src); a.patch_here(dst); a.mov_ri64(RSI, (-2 as uint))
  a.patch_here(done); a.mov_rr(RCX, RBX); k32(a, imps, "CloseHandle")
@@ -297,8 +300,8 @@ pkg emit_positional(a *Asm, imps *Vec<str>, write bool) uint uses alloc:
  a.cmp_i(RAX, -1); j_open = a.jcc_rel32(CC_E)
  a.mov_rr(RBX,RAX);a.load(RAX,RSP,40,8)
  // Both file IDs must match. The OVERLAPPED can then reuse these slots.
- j_source=_file_id(a,imps,RAX,40);j_reopen=_file_id(a,imps,RBX,72)
- _file_id_diff(a,40,72,RAX);j_changed=a.jcc_rel32(CC_NE)
+ j_source,j_reopen=compare_file_ids(a,imps,RAX,RBX,RAX,40,72)
+ j_changed=a.jcc_rel32(CC_NE)
  a.mov_rr(RCX,RBX);a.mov_rr(RDX,RSI)
  a.mov_ri64(R8, 0x7fffffff); a.cmp(RDI, R8); a.cmovcc(CC_B, R8, RDI)
  a.lea(R9, RSP, 40); a.lea(RAX, RSP, 48); a.store(RSP, 32, RAX, 8)

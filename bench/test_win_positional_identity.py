@@ -20,7 +20,7 @@ write_only(file fs.File) !io|write uses io:
  assert(file.seek(0,fs.SEEK_CUR)?==3)
  file.close_checked()?
 
-main() !open|io|read|write uses io:
+main() !open|io|read|unsupported|write uses io:
  write_only(fs.create("created")?)?
  write_only(fs.create_excl("exclusive")?)?
  f=fs.open_rw("greeting")?
@@ -38,6 +38,11 @@ main() !open|io|read|write uses io:
  assert(wrote==1||wrote==77)
  assert(f.seek(0,fs.SEEK_CUR)?==2)
  assert(f.read(buf[..])?==1&&buf[0]=='l')
+ other=fs.open_rw("saved")?
+ assert(other.try_lock_range(9,1,true)?)
+ assert(f.lock_range_conflicts(9,1,true) !io: true)
+ other.unlock_range(9,1)?
+ other.close_checked()?
  f.close_checked()?
  print_u(wrote)
 """

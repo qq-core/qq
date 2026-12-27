@@ -72,14 +72,18 @@ _win_args(a *Asm,lock bool) uses alloc:
 pkg emit_windows(a *Asm,imps *Vec<str>) uint uses alloc:
  p=a.pos()
  _check(a,RCX,RDX,R8,R9,true,false)
- _=prolog(a,3,RBX,RSI,RDI,80)
+ _=prolog(a,3,RBX,RSI,RDI,96)
  a.mov_rr(RBX,RCX);a.mov_rr(RSI,RDX);a.mov_rr(RDI,R9);a.store(RSP,64,R8,8)
  a.cmp_i(RSI,3);unlock=a.jcc_rel32(CC_E);original=a.jcc_rel32(CC_B)
  // Query using an independent handle so the probe preserves the caller's lock.
+ a.store(RSP,40,RBX,8)
  a.mov_ri64(RDX,0x80000000);a.mov_ri64(R8,7);a.xor32(R9,R9);k32(a,imps,"ReOpenFile")
  a.cmp_i(RAX,-1);opened=a.jcc_rel32(CC_NE)
  a.xor32(RSI,RSI);open_failed=a.jmp_rel32()
- a.patch_here(opened);a.mov_rr(RBX,RAX)
+ a.patch_here(opened);a.mov_rr(RBX,RAX);a.load(RAX,RSP,40,8)
+ // The two ID buffers leave the range offset at 64 intact.
+ source_failed,probe_failed=x64_win_fs.compare_file_ids(a,imps,RAX,RBX,RAX,40,72)
+ changed=a.jcc_rel32(CC_NE)
  a.patch_here(original)
  a.mov_ri64(RDX,1);a.mov_ri64(RAX,3)
  for op in [2,5] {a.cmp_i(RSI,op as int);a.cmovcc(CC_E,RDX,RAX)}
@@ -89,7 +93,8 @@ pkg emit_windows(a *Asm,imps *Vec<str>) uint uses alloc:
 
  a.patch_here(unlock);_win_args(a,false);k32(a,imps,"UnlockFileEx")
  a.test32_i(RAX,0xffffffff);unlocked=a.jcc_rel32(CC_NE)
- a.patch_here(open_failed);a.mov_ri64(RDI,-2 as uint);failed=a.jmp_rel32()
+ a.patch_here(source_failed);a.patch_here(probe_failed);a.patch_here(open_failed)
+ a.mov_ri64(RDI,-2 as uint);failed=a.jmp_rel32()
  // Only LockFileEx reports contention. Capture the error before closing the probe.
  a.patch_here(lock_failed);a.mov_ri64(RDI,1)
  a.patch_here(failed);k32(a,imps,"GetLastError");a.mov_rr32(RAX,RAX)
@@ -97,8 +102,9 @@ pkg emit_windows(a *Asm,imps *Vec<str>) uint uses alloc:
  a.mov_ri64(RDX,-3 as uint)
  for code in [1,50,120] {a.cmp_i(RAX,code as int);a.cmovcc(CC_E,RDI,RDX)}
  done=a.jmp_rel32()
+ a.patch_here(changed);a.mov_ri64(RDI,-2 as uint);mismatch=a.jmp_rel32()
  a.patch_here(locked);a.patch_here(unlocked);a.xor32(RDI,RDI)
- a.patch_here(done);a.cmp_i(RSI,4);keep=a.jcc_rel32(CC_B)
+ a.patch_here(done);a.patch_here(mismatch);a.cmp_i(RSI,4);keep=a.jcc_rel32(CC_B)
  a.mov_rr(RCX,RBX);k32(a,imps,"CloseHandle")
  a.patch_here(keep);a.mov_rr(RAX,RDI);epilog(a,3,RBX,RSI,RDI)
  p
