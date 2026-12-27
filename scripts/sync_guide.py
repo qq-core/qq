@@ -72,12 +72,16 @@ def check_patterns(text):
     declaration = r"`[A-Za-z_]\w*(?:\.\w+)?\([^`()\n]*\) [^`!:\s]+: [^`\n]+`"
     if not re.search(declaration, advice):
         raise ValueError("missing non-fallible function or method declaration example in qq skill")
+    manual_replacement = all(marker in advice for marker in ("*T", ".clear()"))
+    sdk_replacement = all(marker in advice for marker in ("mem.swap(", "mem.replace("))
+    if not (manual_replacement or sdk_replacement):
+        raise ValueError("missing field replacement guidance in qq skill")
     topics = {
         "first pass": ("sibling", "600", 'test "'),
         "declarations": ("import std/fs", "use f=", "rc int=0"),
         "blocks": ("if ok {", "record literal", "if true", "else return"),
         "bytes and formatting": (r"'\n'", 'f"{', "uses alloc"),
-        "ownership": ("E123", "*T", ".take()", ".clear()", "as_const_slice"),
+        "ownership": ("E123", ".take()", "as_const_slice"),
         "borrows": ("E130", "E132", "whole record", "qq ownership"),
         "concurrency": ("E134", "Chan", "with_mut", ".lock()", ".as_mut()", ".close()"),
         "protocols": ("std/url", "json.obj_iter", "DirList"),
