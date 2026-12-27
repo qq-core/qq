@@ -130,6 +130,20 @@ Writer._check_root(root uint,index bool)!corrupt:
  _pending.root!=root else corrupt
  _check_slot(root,index)?
 
+/// Copy one tree between images with the same page size and encoding.
+/// The caller assigns roots and updates catalog references if they move.
+/// Discard the reader after a scan error. A pack error invalidates the writer.
+Reader.copy_to(w *Writer,source,dest uint,index bool=false)!Err uses alloc:
+ _scan.size==w._zero.len&&encoding==w.encoding else unsupported
+ w._check_root(dest,index)?
+ // An index key already includes its row locator.
+ rows=_read<_Copy>(source,index,index,0,true)?
+ ok=false
+ defer: if !ok: w._invalidate()
+ pages.pack_image(&w._raw,w._zero.as_str(),dest,rows.ids[..],rows.ends[..],raw,index,w._auto!=0,w._room)?
+ ok=true
+ w._done[dest-1]=1
+
 /// Reuse the catalog's rowid arrays while serializing, without copying them.
 pkg Writer.pack(root uint,ids const []int,ends const []uint,data str,index bool=false)!Err uses alloc:
  _check_root(root,index)?
@@ -178,6 +192,9 @@ Writer.finish(change uint=1,schema uint=1,user_version uint=0,app_id uint=0,cach
  _raw.take()
 
 Writer.close() uses alloc {_raw.close();_zero.close();_done.close();_clear_pending()}
+
+struct _Copy{}
+struct _Read{}
 
 struct _Scan:
  size,leaf_depth,largest,local_limit uint
@@ -262,18 +279,18 @@ _open(raw str,offline bool,physical uint,positioned bool) Reader!Err uses alloc:
   user_version=bytes.read_u32_be(raw,60) app_id=bytes.read_u32_be(raw,68)
   auto_vacuum=auto encoding=enc _scan=scan}
 
-_Scan.overflow(raw str,pg,n,parent uint,out *Buf)!corrupt uses alloc:
+_Scan.overflow<M>(raw str,pg,n,parent uint,out *Buf)!corrupt uses alloc:
  kind byte=3
  while n>0:
   start=claim(raw,pg,kind,parent)?
   take=n;take min=size-4
-  out.push(raw[start+4..start+4+take])
+  if M.type_id==_Read.type_id: out.push(raw[start+4..start+4+take])
   kind=4;parent=pg
   pg=bytes.read_u32_be(raw,start)
   n-=take
  pg==0 else corrupt
 
-_Scan.cell(raw,page str,pos,pg uint,interior bool,out *Records,frame *area.Frame)!corrupt uses alloc:
+_Scan.cell<M>(raw,page str,pos,pg uint,interior bool,out *Records,frame *area.Frame)!corrupt uses alloc:
  p=pos
  id int=0
  if interior:
@@ -299,15 +316,19 @@ _Scan.cell(raw,page str,pos,pg uint,interior bool,out *Records,frame *area.Frame
  len max=4
  frame.add(pos,len)?
  if !keys_only: out.ids.push(id)
- if out._spans&&local==n:
+ if M.type_id==_Copy.type_id:
+  // Keep the source offset after validating the full overflow chain.
+  if local<n: overflow<M>(raw,bytes.read_u32_be(page,p+local),n-local,pg,&out.data)?
+  out.ends.push((((pg-1)*size+p)<<32)|n)
+ elif out._spans&&local==n:
   out.ends.push((((pg-1)*size+p)<<32)|n)
  else:
   base=out.data.len
   out.data.push(page[p..p+local])
-  if local<n: overflow(raw,bytes.read_u32_be(page,p+local),n-local,pg,&out.data)?
+  if local<n: overflow<M>(raw,bytes.read_u32_be(page,p+local),n-local,pg,&out.data)?
   out.ends.push(if out._spans: (base<<32)|0x8000_0000|n else: out.data.len)
 
-_Scan.walk(raw str,pg,depth,parent uint,out *Records)!corrupt uses alloc:
+_Scan.walk<M>(raw str,pg,depth,parent uint,out *Records)!corrupt uses alloc:
  depth<=32 else corrupt
  start=claim(raw,pg,if depth==1: 1 else: 5,parent)?
  page=raw[start..start+size]
@@ -317,28 +338,28 @@ _Scan.walk(raw str,pg,depth,parent uint,out *Records)!corrupt uses alloc:
   leaf_depth=depth
  for i..f.n:
   pos=f.offset(page,i)?
-  if f.interior: walk(raw,bytes.read_u32_be(page,pos),depth+1,pg,out)?
-  cell(raw,page,pos,pg,f.interior,out,&f)?
+  if f.interior: walk<M>(raw,bytes.read_u32_be(page,pos),depth+1,pg,out)?
+  cell<M>(raw,page,pos,pg,f.interior,out,&f)?
  f.finish()?
- if f.interior: walk(raw,bytes.read_u32_be(page,if pg==1: 108 else: 8),depth+1,pg,out)?
+ if f.interior: walk<M>(raw,bytes.read_u32_be(page,if pg==1: 108 else: 8),depth+1,pg,out)?
 
 Reader.read(root uint,index bool=false) Records!Err uses alloc:
- _read(root,index,false,0,false)?
+ _read<_Read>(root,index,false,0,false)?
 
 pkg Reader.rows(root uint,index bool) Records!Err uses alloc:
- _read(root,index,false,0,true)?
+ _read<_Read>(root,index,false,0,true)?
 
 // Secondary keys already include the row locator. Skip the dummy rowid array.
 pkg Reader.keys(root,count uint) Records!Err uses alloc:
  count<=raw.len/4 else corrupt
- _read(root,true,true,count,true)?
+ _read<_Read>(root,true,true,count,true)?
 
-Reader._read(root uint,index,keys_only bool,count uint,spans bool) Records!Err uses alloc:
+Reader._read<M>(root uint,index,keys_only bool,count uint,spans bool) Records!Err uses alloc:
  raw.len==_scan.size*_scan.seen.len&&!(root==1&&index) else corrupt
  _scan.local_limit=if index: (_scan.size-12)*64/255-23 else: _scan.size-35
  _scan.has_last=false;_scan.index=index;_scan.keys_only=keys_only;_scan.leaf_depth=0
  out=Records{ends=vec.with_cap<uint>(count) _spans=spans}
- _scan.walk(raw,root,1,0,&out)?
+ _scan.walk<M>(raw,root,1,0,&out)?
  out
 
 // Point probes into an already validated snapshot can share ancestor pages.

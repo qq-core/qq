@@ -68,7 +68,10 @@ pkg encode(dst bytes,v uint) uint:
 // One child page and the record that separates it from its right sibling.
 struct _Child: page,key uint
 
-struct _Tree:
+struct _Image{}
+struct _Payloads{}
+
+struct _Tree<M>:
  ids const []int
  ends const []uint
  data str
@@ -77,10 +80,10 @@ struct _Tree:
 
 struct _Cell: start,n,local,len uint
 
-_Tree._layout(i uint,interior bool) _Cell:
+_Tree<M>._layout(i uint,interior bool) _Cell:
  if interior&&!index: return _Cell{len=4+_width(ids[i] as uint)}
- start=if i==0: 0 else: ends[i-1]
- n=ends[i]-start
+ start=if M.type_id==_Image.type_id: ends[i]>>32 elif i==0: 0 else: ends[i-1]
+ n=if M.type_id==_Image.type_id: ends[i]&0xffff_ffff else: ends[i]-start
  local=local_size(size,n,index)
  len=_width(n)+local
  if !index: len+=_width(ids[i] as uint)
@@ -90,11 +93,12 @@ _Tree._layout(i uint,interior bool) _Cell:
  len max=4
  _Cell{=start =n =local =len}
 
-_Tree._next(pg uint) uint: if auto&&is_map(pg,size): pg+1 else: pg
+_Tree<M>._next(pg uint) uint: if auto&&is_map(pg,size): pg+1 else: pg
 
-_Tree._overflow(out *Buf,src str,zero str,parent uint) uint!toolarge uses alloc:
+_Tree<M>._overflow(out *Buf,src,zero str,parent uint,start uint=0,remaining uint=0) uint!corrupt|toolarge uses alloc:
+ length=if M.type_id==_Image.type_id: remaining else: src.len
  part=size-4
- count=(src.len+part-1)/part
+ count=(length+part-1)/part
  count*size<=(1<<30)-out.len else toolarge
  first=_next(out.len/size+1)
  pg=first
@@ -107,7 +111,13 @@ _Tree._overflow(out *Buf,src str,zero str,parent uint) uint!toolarge uses alloc:
    mark(out[..],pg,size,if j==0: 3 else: 4,parent)
    parent=pg
   off=j*part
-  n=src.len-off;n min=part
+  if M.type_id==_Image.type_id:
+   // Follow the source chain even if the output has different pointer maps.
+   link=bytes.read_u32_be(src,start)
+   link>1&&link<=src.len/size else corrupt
+   start=(link-1)*size
+   off=start+4
+  n=length-j*part;n min=part
   ptr byte[4]
   if j+1<count: bytes.write_u32_be(ptr[..],0,next)
   out.push(ptr);out.push(src[off..off+n])
@@ -115,7 +125,7 @@ _Tree._overflow(out *Buf,src str,zero str,parent uint) uint!toolarge uses alloc:
   pg=next
  first
 
-_Tree._pack(out *Buf,zero str,page,first,end uint,children const []_Child)!toolarge uses alloc:
+_Tree<M>._pack(out *Buf,zero str,page,first,end uint,children const []_Child)!corrupt|toolarge uses alloc:
  interior=children.len!=0
  base=(page-1)*size
  h=if page==1: 100 else: 0
@@ -142,15 +152,17 @@ _Tree._pack(out *Buf,zero str,page,first,end uint,children const []_Child)!toola
    dst=out[at..at+cell.local];src=data[cell.start..stop]
    for k..src.len: dst[k]=src[k]
   if cell.local<cell.n:
-   next=_overflow(out,data[stop..ends[i]],zero,page)?
+   next uint=0
+   if M.type_id==_Image.type_id: next=_overflow(out,data,zero,page,stop,cell.n-cell.local)?
+   else: next=_overflow(out,data[stop..ends[i]],zero,page)?
    bytes.write_u32_be(out[..],at+cell.local,next)
  bytes.write_u16_be(out[..],base+h+5,pos)
 
 // Promote index keys once. Table separators copy the maximum rowid on the left.
-_Tree._level(out *Buf,zero str,root uint,children const []_Child,up *Vec<_Child>,
- partial bool=false)!toolarge uses alloc:
+_Tree<M>._level(out *Buf,zero str,root uint,children const []_Child,up *Vec<_Child>,
+ partial bool=false)!corrupt|toolarge uses alloc:
  interior=children.len!=0
- keys=if interior: children.len-1 else: ids.len
+ keys=if interior: children.len-1 elif M.type_id==_Image.type_id: ends.len else: ids.len
  header=if interior: 12 else: 8
  first=0
  while true:
@@ -181,17 +193,24 @@ _Tree._level(out *Buf,zero str,root uint,children const []_Child,up *Vec<_Child>
   if end==keys: return
   first=end+((interior||index) as uint)
 
-_Tree._validate()!corrupt|toolarge:
- ids.len==ends.len else corrupt
- prev=0
- for i..ends.len:
-  prev<=ends[i]&&ends[i]<=data.len else corrupt
-  if !index&&i>0&&ids[i]<=ids[i-1]: fail corrupt
-  prev=ends[i]
- prev==data.len else corrupt
+_Tree<M>._validate()!corrupt|toolarge:
+ if M.type_id==_Image.type_id:
+  ids.len==(if index: 0 else: ends.len) else corrupt
+  for i..ends.len:
+   if !index&&i>0&&ids[i]<=ids[i-1]: fail corrupt
+   cell=_layout(i,false)
+   cell.n<=data.len&&cell.start+cell.local+(if cell.local<cell.n: 4 else: 0)<=data.len else corrupt
+ else:
+  ids.len==ends.len else corrupt
+  prev=0
+  for i..ends.len:
+   prev<=ends[i]&&ends[i]<=data.len else corrupt
+   if !index&&i>0&&ids[i]<=ids[i-1]: fail corrupt
+   prev=ends[i]
+  prev==data.len else corrupt
  data.len<=1<<30 else toolarge
 
-_Tree._levels(out *Buf,zero str,root uint,level Vec<_Child>)!toolarge uses alloc:
+_Tree<M>._levels(out *Buf,zero str,root uint,level Vec<_Child>)!corrupt|toolarge uses alloc:
  while true:
   up=vec.new<_Child>()
   _level(out,zero,root,level.as_const_slice(),&up)?
@@ -200,7 +219,16 @@ _Tree._levels(out *Buf,zero str,root uint,level Vec<_Child>)!toolarge uses alloc
 
 pkg pack(out *Buf,zero str,root uint,ids const []int,ends const []uint,data str,
  index,auto bool,room bool=false)!corrupt|toolarge uses alloc:
- tree=_Tree{=ids =ends =data =index =auto =room size=zero.len}
+ _pack<_Payloads>(out,zero,root,ids,ends,data,index,auto,room)?
+
+// The checked image supplies offsets and lengths in spans. Index keys have no separate rowids.
+pkg pack_image(out *Buf,zero str,root uint,ids const []int,spans const []uint,data str,
+ index,auto,room bool)!corrupt|toolarge uses alloc:
+ _pack<_Image>(out,zero,root,ids,spans,data,index,auto,room)?
+
+_pack<M>(out *Buf,zero str,root uint,ids const []int,ends const []uint,data str,
+ index,auto,room bool)!corrupt|toolarge uses alloc:
+ tree=_Tree<M>{=ids =ends =data =index =auto =room size=zero.len}
  tree._validate()?
  tree._levels(out,zero,root,vec.new<_Child>())?
 
@@ -245,7 +273,7 @@ pkg append(out *Buf,zero str,root uint,ids const []int,ends const []uint,data st
   last=part._rowids[part._rowids.len-1]
   ids[prior-1]==last else corrupt
   if prior<end: last<ids[prior] else corrupt
- leaf=_Tree{ids=ids[part.written..end] =ends =data =index =auto =room size=zero.len}
+ leaf=_Tree<_Payloads>{ids=ids[part.written..end] =ends =data =index =auto =room size=zero.len}
  leaf._validate()?
  first=part._leaves.len
  leaf._level(out,zero,root,[],&part._leaves,end<ids.len)?
@@ -257,7 +285,8 @@ pkg append(out *Buf,zero str,root uint,ids const []int,ends const []uint,data st
  part.written=end
  if part._leaves.len==0: return
  level=part._leaves.take()
- tree=_Tree{ids=part._rowids[..] ends=part._ends[..] data=part._separators.as_str() =index =auto =room size=zero.len}
+ tree=_Tree<_Payloads>{ids=part._rowids[..] ends=part._ends[..] data=part._separators.as_str()
+  =index =auto =room size=zero.len}
  tree._levels(out,zero,root,level)?
 
 pkg discard_prefix(ends *Vec<uint>,data *Buf,count uint):

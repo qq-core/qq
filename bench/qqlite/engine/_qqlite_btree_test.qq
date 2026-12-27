@@ -246,3 +246,101 @@ pkg abandon_partial_index(close_now bool)!bt.Err uses alloc:
 test "qqlite closes or drops an abandoned partial index":
  abandon_partial_index(true)?
  abandon_partial_index(false)?
+
+test "qqlite copy checks a reserved destination before claiming source pages":
+ empty=bt.records()
+ src=bt.records()
+ src.add(-8,"keep")
+ input=bt.create(2,512)?
+ input.write(1,&empty)?
+ input.write(2,&src)?
+ image=input.finish()?
+ reader=bt.open(image.as_str())?
+ rows=bt.records()
+ data=str.repeat("p",180)
+ for i..10: rows.add(i as int,data.as_str())
+ reference=bt.create(3,512)?
+ reference.write(1,&empty)?
+ reference.write(2,&rows)?
+ reference.write(3,&src)?
+ expected=reference.finish()?
+ writer=bt.create(3,512)?
+ writer.write(1,&empty)?
+ n=writer.pack_chunk(2,rows.ids[..],rows.ends[..8],rows.data.as_str()[..rows.ends[7]])?
+ assert(0<n&&n<8)
+ blocked=false
+ reader.copy_to(&writer,2,2) !corrupt: blocked=true
+ assert(blocked)
+ pages.discard_prefix(&rows.ends,&rows.data,n)
+ assert(writer.pack_chunk(2,rows.ids[..],rows.ends[..],rows.data.as_str())?==10)
+ reader.copy_to(&writer,2,3)?
+ _=reader.read(1)?
+ assert(reader.complete())
+ actual=writer.finish()?
+ assert(actual.as_str()==expected.as_str())
+ reread=bt.open(actual.as_str())?
+ _=reread.read(1)?
+ stream=reread.read(2)?
+ spared=reread.read(3)?
+ assert(reread.complete()&&stream.ids.len==10&&spared.ids.len==1&&spared.ids[0]==-8&&spared.get(0)=="keep")
+
+test "qqlite rejected copy traversal leaves the destination available":
+ empty=bt.records()
+ src=bt.records()
+ data=str.repeat("p",1300)
+ src.add(-8,data.as_str())
+ input=bt.create(2,512)?
+ input.write(1,&empty)?
+ input.write(2,&src)?
+ image=input.finish()?
+ assert(image.len==4*512)
+ bytes.write_u32_be(image[..],2*512,3)
+ reader=bt.open(image.as_str())?
+ writer=bt.create(2,512)?
+ writer.write(1,&empty)?
+ blocked=false
+ reader.copy_to(&writer,2,2) !corrupt: blocked=true
+ assert(blocked)
+ claimed=reader.reserved()
+ assert(claimed[1]==1&&claimed[2]==1&&claimed[3]==0)
+ writer.write(2,&src)?
+ actual=writer.finish()?
+ reread=bt.open(actual.as_str())?
+ _=reread.read(1)?
+ rows=reread.read(2)?
+ assert(reread.complete()&&rows.ids.len==1&&rows.ids[0]==-8&&rows.get(0)==data.as_str())
+
+_copy_reference(rows const *bt.Records,mode uint) Buf!bt.Err uses alloc:
+ w=bt.create(4,512,mode)?
+ empty=bt.records()
+ w.write(1,&empty)?
+ for i in 2..5: w.write(bt.root(i,512,mode),rows,i==4)?
+ w.finish()?
+
+test "qqlite copies table and index overflow across pointer map modes":
+ src=bt.records()
+ payload=Buf{}
+ chars=str.repeat("ABCDEFGHIJKLMNOPQRSTUVWXYZ",20)
+ for i..105:
+  payload.push(f"{i}")
+  payload.push(chars.as_str())
+ for i..34:
+  n=if i==0: payload.len elif i%3==0: 32 else: 507+i
+  src.add((i as int)-16,payload.as_str()[..n])
+ for mode in [0,2]:
+  dest=2-mode
+  input=_copy_reference(&src,mode)?
+  expected=_copy_reference(&src,dest)?
+  reader=bt.open(input.as_str())?
+  writer=bt.create(4,512,dest)?
+  schema=reader.read(1)?
+  writer.write(1,&schema)?
+  reader.copy_to(&writer,bt.root(2,512,mode),bt.root(2,512,dest))?
+  rows=reader.rows(bt.root(3,512,mode),false)?
+  assert(rows.ids.len==src.ids.len&&rows.data.len>=payload.len)
+  for i..rows.ids.len: assert(rows.ids[i]==src.ids[i]&&rows.get(i,reader.raw)==src.get(i))
+  writer.write(bt.root(3,512,dest),&src)?
+  reader.copy_to(&writer,bt.root(4,512,mode),bt.root(4,512,dest),true)?
+  assert(reader.complete())
+  actual=writer.finish()?
+  assert(actual.as_str()==expected.as_str())

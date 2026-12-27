@@ -10,8 +10,7 @@ _repack(data str) Buf!bt.Err uses alloc:
  w=bt.create(3,r.page_size,r.auto_vacuum,r.encoding)?
  for i in 1..4:
   root=bt.root(i,r.page_size,r.auto_vacuum)
-  rows=r.read(root,i==3)?
-  w.write(root,&rows,i==3)?
+  r.copy_to(&w,root,root,i==3)?
  r.complete() else corrupt
  w.finish((r.change+1)&0xffff_ffff,r.schema,r.user_version,r.app_id,bytes.read_u32_be(data,48))?
 
