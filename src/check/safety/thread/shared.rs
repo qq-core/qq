@@ -140,4 +140,32 @@ impl Checker<'_> {
             _ => None,
         }
     }
+
+    fn send_field_path<'a>(&'a self, ty: TyId, seen: &mut Vec<TyId>, fields: &mut Vec<&'a str>) -> Option<TyId> {
+        if ty == NO_TY { return None; }
+        if let Ty::Struct(sid) = *self.types.get(ty) && self.thread_source_field(ty) {
+            if seen.contains(&ty) { return None; }
+            seen.push(ty);
+            return self.types.structs[sid.0 as usize].fields.iter().find_map(|field| {
+                let leaf = self.send_field_path(field.ty, seen, fields)?;
+                fields.push(&field.name);
+                Some(leaf)
+            });
+        }
+        (!is_send_ty(&self.types, self.mod_meta(), ty, seen)).then_some(ty)
+    }
+
+    pub(super) fn append_send_field(&self, ty: TyId, msg: &mut String) {
+        if !self.thread_source_field(ty) { return; }
+        let mut fields = Vec::new();
+        let Some(leaf) = self.send_field_path(ty, &mut Vec::new(), &mut fields) else { return };
+        msg.push_str(". Field '");
+        for (i, field) in fields.into_iter().rev().enumerate() {
+            if i > 0 { msg.push('.'); }
+            msg.push_str(field);
+        }
+        msg.push_str("' has type '");
+        msg.push_str(&self.diagnostic_type(leaf));
+        msg.push_str("'.");
+    }
 }

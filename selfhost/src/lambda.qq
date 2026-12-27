@@ -83,7 +83,8 @@ check_par_call_send(sc *safety_state.SCtx, fid, call_id, fi, ln, col uint) uses 
       _ = _thread_error(sc, field.ty, fi, ln, col, detail.as_str(), "'")
       return
    prefix = trust { pool.join3(&sm.ctx.sp, "'par.", bn, "' requires a Send type argument, got '") }
-   _ = _thread_error(sc, bt, fi, ln, col, prefix, "'")
+   if worker: safety_thread.emit_worker_send(sc, bt, fi, ln, col, prefix)
+   else: _ = _thread_error(sc, bt, fi, ln, col, prefix, "'")
    return
  for i..f.sub_n:
   sub = sm.substs[f.sub_s+i]

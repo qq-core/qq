@@ -115,8 +115,9 @@ impl Checker<'_> {
         let mm = self.mod_meta();
         if !is_par_mod(mm, sig.module) { return; }
         let name = sig.name.split('$').next().unwrap_or(&sig.name);
-        if !matches!(name, "go" | "go_void" | "spawn" | "pool_submit" | "pool_spawn"
-            | "for_each" | "map" | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut") { return; }
+        let worker = matches!(name, "go" | "go_void" | "spawn" | "pool_submit" | "pool_spawn");
+        if !worker && !matches!(name,
+            "for_each" | "map" | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut") { return; }
         let Some(subst) = self.fn_type_subst.get(&func) else { return };
         let mut tys: Vec<(&str, TyId)> = subst.iter().map(|(k, &v)| (k.as_str(), v)).collect();
         tys.sort_by_key(|(k, _)| *k);
@@ -129,7 +130,9 @@ impl Checker<'_> {
                 Some(format!("'par.{name}' requires a Send closure, capture '{}' has type '{}'",
                     field.name, self.diagnostic_type(field.ty)))
             } else {
-                Some(format!("'par.{name}' requires a Send type argument, got '{}'", self.diagnostic_type(bad)))
+                let mut msg = format!("'par.{name}' requires a Send type argument, got '{}'", self.diagnostic_type(bad));
+                if worker { self.append_send_field(bad, &mut msg); }
+                Some(msg)
             }
         } else {
             tys.into_iter().find_map(|(param, ty)| {
