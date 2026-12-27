@@ -265,15 +265,19 @@ run_static_ar(sp *Pool, is_mac, is_win bool, link_out str, objects const []str) 
  if (is_win || rw) && rc == -1: io.eprintln("qq build: -t staticlib requires ar or llvm-ar on PATH outside current directory")
  rc
 
+pkg linux_machine() uint uses io alloc mem:
+ f=fs.open("/proc/self/exe") !_: return 0
+ defer f.close()
+ hdr byte[20]
+ f.read_exact(hdr[..]) !_: return 0
+ if hdr[0]!=0x7f || hdr[1]!='E' || hdr[2]!='L' || hdr[3]!='F' || hdr[5]!=1: return 0
+ (hdr[18] as uint) | ((hdr[19] as uint) << 8)
+
 /// Return an explicit `qemu-*` user-mode emulator for cross-arch Linux ELF targets when needed.
 linux_cross_runner(sp *Pool, tgt str, mac, win bool) str uses io alloc mem:
  if mac || win: return ""
- f=fs.open("/proc/self/exe") !_: return ""
- defer f.close()
- hdr byte[20]
- f.read_exact(hdr[..]) !_: return ""
- if hdr[0]!=0x7f || hdr[1]!='E' || hdr[2]!='L' || hdr[3]!='F' || hdr[5]!=1: return ""
- host=(hdr[18] as uint) | ((hdr[19] as uint) << 8)
+ host=linux_machine()
+ if host==0: return ""
  tool=""; alt=""
  if tgt=="aarch64-linux" && host!=elf64.EM_AARCH64 { tool="qemu-aarch64"; alt="qemu-aarch64-static" }
  elif (tgt in "x86_64-linux","x64-linux") && host!=elf64.EM_X86_64 { tool="qemu-x86_64"; alt="qemu-x86_64-static" }
