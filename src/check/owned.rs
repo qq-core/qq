@@ -156,11 +156,14 @@ impl Checker<'_> {
 
     pub(super) fn owned_call(&mut self, ctx: &mut FnCtx, ty: TyId, site: &CallSite<'_>) -> Option<TyId> {
         let Ty::Struct(sid) = *self.types.get(ty) else { return None };
-        if self.types.erased_errors(ty).is_some() {
+        if !site.type_args.is_empty() && self.is_owned_closure(ty) {
+            self.non_generic(ctx, site);
+            return Some(self.check_args_untyped(ctx, site));
+        }
+        if self.types.erased_errors(ty).is_some() && self.invoke_errors(ty).is_none() {
             if ctx.report {
                 self.diags.error("E116", site.span, "fallible OwnedFn calls require an error-aware invoke ABI");
             }
-            self.non_generic(ctx, site);
             self.check_packed_recv(site.arena, ctx, site.callee, site.span);
             let sig = self.types.erased_signature(ty).expect("fallible erased signature");
             let Ty::Closure { params, .. } = self.types.get(sig) else { unreachable!() };
@@ -181,7 +184,6 @@ impl Checker<'_> {
         }
         self.prepare_erased();
         let fid = self.types.owned_invoke(sid)?;
-        self.non_generic(ctx, site);
         self.check_packed_recv(site.arena, ctx, site.callee, site.span);
         if ctx.report { self.owned.calls.push((site.id, site.callee, fid)); }
         Some(self.finish_fn_call(ctx, fid, site))

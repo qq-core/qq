@@ -94,12 +94,60 @@ pkg validate_aliases(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc) uses alloc mem i
   for j..seen.len: if seen[j]==tag { found=true; break }
   if !found { seen.push(tag); _=imports.lookup_err_alias(sm,mi,tag,at.file,at.line,at.col,true) }
 
+// Strict resolution leaves the result empty if any alias cannot be resolved.
+pkg resolve_tags(sm *Sema, mi, ea_s, ea_n, es_s, es_n uint, fdid uint=NO, require_resolved bool=false) Vec<str> uses alloc mem io:
+ out = vec.new<str>()
+ for i..ea_n:
+  tg = sm.ctx.strs[ea_s + i]
+  aid = if err_syntax.ty(sm.ctx,ea_s+i)!=NO: NO else: imports.lookup_err_alias(sm, mi, tg, 0, 0, 0, false)
+  if aid == imports.ERR_ALIAS_INVALID:
+   if require_resolved { out.clear(); return out }
+   continue
+  if aid != NO:
+   al = sm.ealiases[aid]
+   if require_resolved && !al.ready { out.clear(); return out }
+   for j..al.n: out.push(sm.strs[al.s + j])
+  else:
+   if fdid!=NO:
+    fd=&sm.ctx.fndecls[fdid]
+    sm.register_tag(tg,fd.file,fd.line,fd.col)
+   out.push(tg)
+ pool.sort_strs(&out)
+ pool.dedup_strs(&out)
+ if es_n > 0:
+  use rem = vec.new<str>()
+  for i..es_n:
+   tg = sm.ctx.strs[es_s + i]
+   aid = imports.lookup_err_alias(sm, mi, tg, 0, 0, 0, false)
+   if aid == imports.ERR_ALIAS_INVALID:
+    if require_resolved { out.clear(); return out }
+    continue
+   if aid != NO:
+    al = sm.ealiases[aid]
+    if require_resolved && !al.ready { out.clear(); return out }
+    for j..al.n: rem.push(sm.strs[al.s + j])
+   else:
+    rem.push(tg)
+  w = 0
+  for i..out.len:
+   cur = out[i]
+   drop = false
+   for j..rem.len:
+    if rem[j] == cur:
+     drop = true
+     break
+   if !drop:
+    out[w] = cur
+    w++
+  out.len = w
+ out
+
 // Resolve payload types in their declaring module and keep the candidate
 // separate from the semantic tables until a consumer needs new slots.
 pkg gather(sm *Sema, mi,ea,en,es,sn uint, at SourceLoc,
- fdid uint=NO,ss uint=0,ns uint=0, validate_alias bool=true, report bool=true) (Vec<str>,Vec<Raised>) uses alloc mem io:
+ fdid uint=NO,ss uint=0,ns uint=0, validate_alias bool=true, report bool=true, require_resolved bool=false) (Vec<str>,Vec<Raised>) uses alloc mem io:
  if validate_alias && report: validate_aliases(sm,mi,ea,en,es,sn,at)
- tags=mono.resolve_err_set(sm,mi,ea,en,es,sn,fdid); items=Vec<Raised>{}
+ tags=resolve_tags(sm,mi,ea,en,es,sn,fdid,require_resolved); items=Vec<Raised>{}
  if sm.ctx.err_tys.len==0&&!sm.ctx.has_fail_payload: return (tags,items)
  for i..en:
   tag=sm.ctx.strs[ea+i]
@@ -232,7 +280,7 @@ _missing(fc *FnCtx, fid uint) bool uses alloc mem io:
  if may_fix&&f.decl!=0:
   fd=sm.ctx.fndecls[(f.decl as uint)-1]
   if fd.es_n>0:
-   use excluded=mono.resolve_err_set(sm,f.module,fd.es_s,fd.es_n,0,0)
+   use excluded=resolve_tags(sm,f.module,fd.es_s,fd.es_n,0,0)
    for i..excluded.len { for j..raised.len { if excluded[i]==raised[j] { err_code(sm.ctx,"E104",f.file,f.line,f.col,msg); return true } } }
   err_fix_at(sm.ctx,"E104",f.file,f.line,f.col,msg,FX_ADD_ERR,fd.err_at as uint,ms)
  else: err_code(sm.ctx,"E104",f.file,f.line,f.col,msg)
@@ -290,8 +338,22 @@ pkg has_payloads(sm const *Sema) bool:
  for item in sm.err_schema: if item.ty!=NO: return true
  sm.ctx.has_payload_type || sm.ctx.has_fail_payload
 
-pkg has_fallible_callable_types(sm const *Sema) bool:
- sm.ctx.has_callable_type
+pkg has_unsupported_callable_types(sm *Sema) bool uses alloc mem io:
+ if !sm.ctx.has_callable_type: return false
+ if sm.ctx.callable_sites.len==0: return true
+ // Check committed syntax after alias resolution, including unused generics.
+ for i..sm.ctx.callable_sites.len:
+  site=sm.ctx.callable_sites[i]; mi=site.at.file
+  if mi>=sm.ctx.mods.len || sm.ctx.mods[mi].file!=mi || site.index>=sm.ctx.callable_errors.len: return true
+  src=sm.ctx.callable_errors[site.index]
+  if !src.closed || src.add_n==0: return true
+  for j..src.add_n: if err_syntax.ty(sm.ctx,src.add_s+j)!=NO: return true
+  tags,members=gather(sm,mi,src.add_s,src.add_n,src.sub_s,src.sub_n,site.at,report=false,require_resolved=true)
+  defer tags.close()
+  defer members.close()
+  if tags.len==0: return true
+  for j..tags.len: if _typed(members[..],tags[j])!=NO: return true
+ false
 
 pkg residual(fc *FnCtx,id uint,e Expr,ii ExprInfo,rem Vec<str>,unhandled bool) uses alloc mem io:
  defer rem.close()

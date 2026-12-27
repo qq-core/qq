@@ -6,6 +6,7 @@ struct CallableErrors: add_s, add_n, sub_s, sub_n uint, closed bool
 
 // Keep identifier slices from the original source for editor lookup.
 struct AliasSite: file uint, qual,name str
+struct CallableSite: index uint, at SourceLoc // Zero-based index in Ctx.callable_errors.
 
 pkg lookup(ctx const *Ctx,slot uint) ?ErrorType:
  lo=0; hi=ctx.err_tys.len

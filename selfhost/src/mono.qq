@@ -307,47 +307,6 @@ layout_enum(sm *Sema, eid uint, mi uint, vs uint, vn uint, ss uint, sn uint, fi 
  vfv.close()
  chg
 
-resolve_err_set(sm *Sema, mi, ea_s, ea_n, es_s, es_n uint, fdid uint=NO) Vec<str> uses alloc mem io:
- out = vec.new<str>()
- for i..ea_n:
-  tg = sm.ctx.strs[ea_s + i]
-  aid = if err_syntax.ty(sm.ctx,ea_s+i)!=NO: NO else: imports.lookup_err_alias(sm, mi, tg, 0, 0, 0, false)
-  if aid == imports.ERR_ALIAS_INVALID: continue
-  if aid != NO:
-   al = sm.ealiases[aid]
-   for j..al.n: out.push(sm.strs[al.s + j])
-  else:
-   if fdid!=NO:
-    fd=&sm.ctx.fndecls[fdid]
-    sm.register_tag(tg,fd.file,fd.line,fd.col)
-   out.push(tg)
- sort_strs(&out)
- dedup_strs(&out)
- if es_n > 0:
-  use rem = vec.new<str>()
-  for i..es_n:
-   tg = sm.ctx.strs[es_s + i]
-   aid = imports.lookup_err_alias(sm, mi, tg, 0, 0, 0, false)
-   if aid == imports.ERR_ALIAS_INVALID: continue
-   if aid != NO:
-    al = sm.ealiases[aid]
-    for j..al.n: rem.push(sm.strs[al.s + j])
-   else:
-    rem.push(tg)
-  w = 0
-  for i..out.len:
-   cur = out[i]
-   drop = false
-   for j..rem.len:
-    if rem[j] == cur:
-     drop = true
-     break
-   if !drop:
-    out[w] = cur
-    w++
-  out.len = w
- out
-
 parse_effs(sm *Sema, s, n, fi, ln, col uint, rep bool) uint uses alloc mem io:
  e = 0
  for i..n: e |= resolve_effect(sm.ctx, sm.ctx.strs[s + i], fi, ln, col, rep)

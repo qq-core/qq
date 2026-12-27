@@ -99,6 +99,20 @@ pkg intern_closed(sm *Sema, ps,pn,ret,effects,fi,ln,col uint, report bool,tags V
  s,n=err_payload.save(sm,tags,items)
  _add(sm,sig,fi,ln,col,Contract{start=s n closed=true})
 
+_supported(sm const *Sema, c Contract) bool:
+ if !c.closed || c.n==0: return false
+ if sm.err_schema.len!=0:
+  for i..c.n: if err_payload.ty(sm,c.start+i)!=NO: return false
+ true
+
+// The private function pointer is infallible. Only success carries a live return value.
+_outcome(sm *Sema, ret uint) uint uses alloc mem:
+ if ret==T_VOID: return T_U64
+ parts=vec.with_cap<uint>(2)
+ value=sm.mk_opt(ret)
+ parts.push(value); parts.push(T_U64)
+ tuple_chk.intern_tuple(sm,parts)
+
 _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
  t=sm.tys[sig]; ps=t.a; pn=t.b; ret=clos_ret(t); effects=clos_eff(t)
  fallible=errors!=none
@@ -109,7 +123,9 @@ _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
  start=sm.tids.len; sm.tids.push(ip)
  for i..pn: sm.tids.push(sm.tids[ps+i])
  sm.tids.push(dp)
- it=sm.mk_fnptr(start,pn+1,ret)
+ bridge=if ec=errors: _supported(sm,ec) else: false
+ result=if bridge: _outcome(sm,ret) else: ret
+ it=sm.mk_fnptr(start,pn+1,result)
  dt=sm.mk_fnptr(start+pn+1,1,T_VOID)
  sid=sm.structs.len; fs=sm.sfields.len
  sm.sfields.push(SField{name="env" ty=env})
@@ -125,6 +141,9 @@ _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
  sm.method_map.set(pool.key_mi(&sm.ctx.sp,sid,"close"),close)
  tag=0 as word
  if ec=errors:
+  if bridge:
+   f=&sm.fns[invoke]; f.fallible=true; f.has_err_exp=true
+   f.exp_e_s=ec.start; f.exp_e_n=ec.n; f.err_s=ec.start; f.err_n=ec.n
   sm.erased.errors.push(ec)
   tag=sm.erased.errors.len as word
  sm.erased.types.push(Signature{=ty =sig =invoke =close error_contract=tag})
@@ -153,14 +172,15 @@ pkg convert(fc *chk.FnCtx, id, src, dst, mode uint) uint uses alloc mem io:
  if !owned.is_closure(sm,src) || signature(sm,src)!=NO: return src
  sig=signature(sm,dst)
  if sig==NO: return src
- if contract(sm,dst)!=none:
-  if fc.report && !fc.in_probe:
-   if !sm.ctx.silent:
-    for old in sm.erased.rejected: if old==id: return dst
-    sm.erased.rejected.push(id)
-   ex=sm.ctx.exprs[id]
-   err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot construct a fallible OwnedFn without an error-aware invoke ABI")
-  return dst
+ if ec=contract(sm,dst):
+  if !_supported(sm,ec):
+   if fc.report && !fc.in_probe:
+    if !sm.ctx.silent:
+     for old in sm.erased.rejected: if old==id: return dst
+     sm.erased.rejected.push(id)
+    ex=sm.ctx.exprs[id]
+    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot construct a fallible OwnedFn without an error-aware invoke ABI")
+   return dst
  target=owned.invoke(sm,sm.tys[src].a)
  fc.record_caller(target)
  fc.eff|=EFF_ALLOC
@@ -271,6 +291,17 @@ _fn_as_closure(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem:
  sm.einfo[id].r3=0; sm.einfo[id].r4=0; sm.einfo[id].ord_s=NO
  ein
 
+_fits(sm const *Sema, target FnInfo, c Contract) bool:
+ // Resolution sorts both sets. Check the subset once after inference settles.
+ j=0
+ for i..target.err_n:
+  slot=target.err_s+i
+  if err_payload.ty(sm,slot)!=NO: return false
+  while j<c.n && sm.strs[c.start+j]!=sm.strs[slot]: j++
+  if j==c.n: return false
+  j++
+ true
+
 // Both invocation and cleanup can acquire effects during late specialization.
 pkg check_bounds(fc *chk.FnCtx) uses alloc mem io:
  sm=fc.sm
@@ -283,7 +314,11 @@ pkg check_bounds(fc *chk.FnCtx) uses alloc mem io:
   ex=sm.ctx.exprs[site.id]; a=sm.erased.adapters[site.adapter]
   sig=sm.tys[signature(sm,a.dst)]
   target=sm.fns[a.target]
-  if target.fallible || target.err_n>0:
+  if ec=contract(sm,a.dst):
+   if !_fits(sm,target,ec):
+    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"move closure errors are outside the OwnedFn error set")
+    continue
+  elif target.fallible || target.err_n>0:
    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot convert a fallible move closure to OwnedFn (handle errors inside the closure)")
    continue
   if !_matches(sm,target,sig):

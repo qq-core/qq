@@ -4,7 +4,7 @@ import ast.*; import tok.*
 MAX_NEST = 512; MAX_CHAIN = 256
 
 struct Mark:
- pos, errs, body_end, body_colon, alias_sites uint
+ pos, errs, body_end, body_colon, alias_sites, callable_sites uint
  silent, pending_gt, pending_eq, has_payload_type, has_callable_type bool
  tdepth, depth uint
 
@@ -319,7 +319,7 @@ Parser.bad_e() uint uses alloc:
 Parser.save() Mark:
  Mark{
   =pos errs=ctx.errs silent=ctx.silent pending_gt pending_eq tdepth depth body_end body_colon
-  alias_sites=ctx.error_alias_sites.len
+  alias_sites=ctx.error_alias_sites.len callable_sites=ctx.callable_sites.len
   has_payload_type=ctx.has_payload_type has_callable_type=ctx.has_callable_type
  }
 
@@ -328,6 +328,7 @@ Parser.restore(m Mark):
  body_end=m.body_end; body_colon=m.body_colon
  ctx.errs = m.errs
  if ctx.capture_error_aliases: ctx.error_alias_sites.truncate(m.alias_sites)
+ ctx.callable_sites.truncate(m.callable_sites)
  ctx.silent = m.silent
  ctx.has_payload_type=m.has_payload_type; ctx.has_callable_type=m.has_callable_type
  pending_gt = m.pending_gt

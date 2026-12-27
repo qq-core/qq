@@ -28,6 +28,15 @@ pub(crate) enum CallableErrors {
     Closed(ErrSet),
 }
 
+impl CallableErrors {
+    pub(crate) fn bare_tags(&self) -> Option<&ErrSet> {
+        match self {
+            Self::Closed(set) if !set.is_empty() && !set.has_payloads() => Some(set),
+            _ => None,
+        }
+    }
+}
+
 impl ErrSet {
     pub fn new() -> Self { Self::default() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }

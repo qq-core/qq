@@ -14,14 +14,84 @@ _finish(sm *Sema, fid, start, tail uint) uses alloc:
  sid=typed.expr_stmt(sm,tail); sm.ctx.ids.push(sid)
  sm.fns[fid].body_s=start; sm.fns[fid].body_n=sm.ctx.ids.len-start
 
+_stmt(sm *Sema, st Stmt) uint uses alloc:
+ typed.stmt(sm,st,StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO})
+
+_decl(sm *Sema, lid, value uint) uint uses alloc:
+ typed.stmt(sm,Stmt{kind=SK_DECL a=NO b=value s="r"},StmtInfo{var_id=lid var2_id=NO var_ty=sm.einfo[value].ty extra=NO})
+
+_part(sm *Sema, lid, ty, i uint) uint uses alloc:
+ base=typed.local(sm,lid,ty,"r"); sid=sm.tys[ty].a
+ field=sm.sfields[sm.structs[sid].f_s+i]
+ sm.add_typed_expr(Expr{kind=EK_FIELD a=base s=field.name},ExprInfo{ty=field.ty rk=RK_FIELD r1=sid r2=i iface_impl=NO})
+
+// Unwrap exactly one layer, even when the public result is itself optional.
+_success(sm *Sema, lid, ty, ret uint) uint uses alloc:
+ value=typed.local(sm,lid+1,ret,"v")
+ done=_stmt(sm,Stmt{kind=SK_RETURN a=value})
+ bs=sm.ctx.ids.len; sm.ctx.ids.push(done)
+ cond=_part(sm,lid,ty,0); ix=sm.ctx.ifs.len
+ sm.ctx.ifs.push(IfData{=cond bind="v" has_bind=true th_s=bs th_n=1})
+ sm.if_var.push(lid+1); sm.if_ty.push(ret)
+ _stmt(sm,Stmt{kind=SK_IF a=ix})
+
+_unpack(sm *Sema, fid, call uint) uses alloc:
+ f=sm.fns[fid]; ty=sm.einfo[call].ty; lid=f.par_n
+ empty=f.ret==T_VOID
+ // A field can resolve its signature before the returned record has a layout.
+ if !empty: tuple_chk.layout_record(sm,sm.tys[ty].a)
+ sm.fns[fid].nlocals=lid+(if empty: 1 else: 2)
+ init=_decl(sm,lid,call)
+ ok=if empty: NO else: _success(sm,lid,ty,f.ret)
+ start=sm.ctx.ids.len; sm.ctx.ids.push(init)
+ if ok!=NO: sm.ctx.ids.push(ok)
+ for i..f.err_n:
+  tag=sm.strs[f.err_s+i]
+  if !empty && i+1==f.err_n:
+   last=_stmt(sm,Stmt{kind=SK_FAIL a=NO s=tag}); sm.ctx.ids.push(last)
+   break
+  status=if empty: typed.local(sm,lid,ty,"r") else: _part(sm,lid,ty,1)
+  code=typed.integer(sm,i+1,T_U64)
+  cond=typed.binary(sm,BO_NE,status,code,T_BOOL)
+  guard=_stmt(sm,Stmt{kind=SK_GUARD a=cond b=GK_FAIL c=NO s=tag})
+  sm.ctx.ids.push(guard)
+ sm.fns[fid].body_s=start; sm.fns[fid].body_n=sm.ctx.ids.len-start
+
 _dispatch(sm *Sema, fid, slot uint) uses alloc:
  f=sm.fns[fid]; cal=_field(sm,f.recv,slot); env=_field(sm,f.recv,0)
- marker=sm.tids[sm.tys[sm.einfo[cal].ty].a]
+ sig=sm.tys[sm.einfo[cal].ty]; marker=sm.tids[sig.a]
  first=sm.ctx.cargs.len
  p=typed.cast(sm,env,marker); sm.ctx.cargs.push(CallArg{val=p})
  for i..f.par_n { arg=_param(sm,f,i); sm.ctx.cargs.push(CallArg{val=arg}) }
- tail=typed.call(sm,cal,first,f.ret)
- _finish(sm,fid,sm.ctx.ids.len,tail)
+ tail=typed.call(sm,cal,first,sig.c)
+ if f.fallible: _unpack(sm,fid,tail)
+ else: _finish(sm,fid,sm.ctx.ids.len,tail)
+
+_result(sm *Sema, ty, value, code uint) uint uses alloc:
+ status=typed.integer(sm,code,T_U64)
+ if ty==T_U64: return status
+ payload=value
+ if payload==NO:
+  ot=sm.sfields[sm.structs[sm.tys[ty].a].f_s].ty
+  payload=sm.add_typed_expr(Expr{kind=EK_NONE},ExprInfo{ty=ot rk=RK_OPT_NONE iface_impl=NO})
+ first=sm.ctx.lfields.len
+ sm.ctx.lfields.push(LitField{val=payload}); sm.ctx.lfields.push(LitField{val=status})
+ sm.add_typed_expr(Expr{kind=EK_STRUCT a=NO b=first c=2},ExprInfo{=ty ord_n=2 iface_impl=NO})
+
+// A failing call leaves the result absent. Return from each handler before constructing success.
+_catch(sm *Sema, method FnInfo, call, ty uint, contract erased.Contract) uint uses alloc:
+ if !method.fallible: return call
+ sm.einfo[call].fallible=true; sm.einfo[call].err_s=method.err_s; sm.einfo[call].err_n=method.err_n
+ first=sm.ctx.carms.len
+ for i..contract.n:
+  tag=sm.strs[contract.start+i]
+  failure=_result(sm,ty,NO,i+1)
+  ret=_stmt(sm,Stmt{kind=SK_RETURN a=failure})
+  ts=sm.ctx.strs.len; sm.ctx.strs.push(tag)
+  bs=sm.ctx.ids.len; sm.ctx.ids.push(ret)
+  sm.ctx.carms.push(CatchArm{tag_s=ts tag_n=1 b_s=bs b_n=1})
+ sm.sync_tables()
+ sm.add_typed_expr(Expr{kind=EK_CATCH a=call b=first c=contract.n},ExprInfo{ty=method.ret iface_impl=NO})
 
 _invoke(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
  f=sm.fns[a.invoke]; method=sm.fns[a.target]
@@ -30,8 +100,19 @@ _invoke(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
   ExprInfo{ty=method.ret rk=RK_METHOD r1=a.target iface_impl=NO})
  first=sm.ctx.cargs.len
  for i in 1..f.par_n { arg=_param(sm,f,i); sm.ctx.cargs.push(CallArg{val=arg}) }
- tail=typed.call(sm,cal,first,f.ret)
- _finish(sm,a.invoke,sm.ctx.ids.len,tail)
+ call=typed.call(sm,cal,first,method.ret)
+ contract=erased.contract(sm,a.dst) else { _finish(sm,a.invoke,sm.ctx.ids.len,call); return }
+ expr=_catch(sm,method,call,f.ret,contract)
+ start=sm.ctx.ids.len
+ value=NO
+ if method.ret==T_VOID:
+  run=typed.expr_stmt(sm,expr); sm.ctx.ids.push(run)
+ else:
+  init=_decl(sm,f.par_n,expr); sm.ctx.ids.push(init)
+  sm.fns[a.invoke].nlocals=f.par_n+1
+  value=typed.local(sm,f.par_n,method.ret,"r")
+ tail=_result(sm,f.ret,value,0)
+ _finish(sm,a.invoke,start,tail)
 
 _destroy(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
  f=sm.fns[a.destroy]; start=sm.ctx.ids.len

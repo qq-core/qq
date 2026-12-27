@@ -1,0 +1,25 @@
+import ast;import lex;import prs
+
+test "callable contracts keep only committed source sites":
+ src=r"identity<T>(x T) T: x
+keep(f OwnedFn() (OwnedFn() uint!inner)!outer) uses alloc: _=f
+unused<T>(x T) bool:
+ lo=0
+ lo<OwnedFn()!ghost(uint): 0
+silent_keep(f OwnedFn() uint!kept) uses alloc: _=identity<OwnedFn() uint!kept>(f)
+main(): return
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="other.qq"})
+ ctx.files.push(ast.File{path="sample.qq" src=src})
+ toks=lex.lex_vec(&ctx,1,src)
+ _=prs.parse_module(&ctx,"sample",1,toks)
+ assert(ctx.errs==0&&ctx.callable_sites.len==4)
+ lines uint[4]=[2,2,6,6]
+ cols uint[4]=[33,40,29,73]
+ for i..4:
+  site=ctx.callable_sites[i]
+  assert(site.at.file==1&&site.at.line==lines[i]&&site.at.col==cols[i])
+  errors=ctx.callable_errors[site.index]
+  tag=match i {0: "inner",1: "outer",_: "kept"}
+  assert(errors.closed&&errors.add_n==1&&ctx.strs[errors.add_s]==tag)

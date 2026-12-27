@@ -17,8 +17,8 @@ pub(super) struct CallError {
 // Report whether call sites also need payload validation.
 pub(super) fn check_runtime_types(c: &Checked) -> Result<bool, String> {
     let payloads = c.has_err_payloads();
-    if c.has_fallible_callable_types() {
-        let issue = if payloads { UNSUPPORTED } else { "fallible OwnedFn types are not yet supported in codegen/run" };
+    if c.unsupported_callable {
+        let issue = if payloads { UNSUPPORTED } else { "open, empty or unresolved callback error sets are not yet supported in codegen/run" };
         return Err(issue.into());
     }
     if !payloads { return Ok(false); }

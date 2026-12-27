@@ -15,13 +15,15 @@ pkg parse(p *Parser,is_clos,named,owned,reserve_bang bool) uint uses alloc mem i
  sp=p.commit_ids(m)
  if !is_clos: return add_te(p.ctx,TyExpr{kind=TE_FNPTR a=sp.s b=sp.n c=rt})
  contract=0 as word
- if owned&&!reserve_bang&&!p.pending_gt&&p.eat(TK_BANG):
+ if owned&&!reserve_bang&&!p.pending_gt&&p.at(TK_BANG):
+  bang=p.bump()
   errors=err_syntax.CallableErrors{}
   if p.at_id()&&!(p.cur().ws&&(p.at_clause_kw("req",true)||p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p)
   elif p.at(TK_LBRACE)&&p.peek_kind(1)==TK_RBRACE {p.pos+=2;errors.closed=true}
   p.ctx.callable_errors.push(errors)
   p.ctx.has_callable_type=true
   contract=p.ctx.callable_errors.len as word
+  p.ctx.callable_sites.push(err_syntax.CallableSite{index=p.ctx.callable_errors.len-1 at=SourceLoc{p.file bang.line bang.col}})
  add_te(p.ctx,TyExpr{kind=TE_CLOSURE a=sp.s b=sp.n c=rt s=_effects(p,named) flag=owned error_contract=contract})
 
 _effects(p *Parser,named bool) str uses alloc mem io:

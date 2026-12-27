@@ -7,7 +7,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum Helper {
     Dispatch(StructId, usize),
-    Invoke(FnId),
+    Invoke(FnId, TyId),
     Destroy(TyId, Option<FnId>),
     Pack(FnId, FnId),
     FnThunk(FnId),
@@ -45,6 +45,10 @@ pub(super) struct Erased {
 }
 
 impl Checker<'_> {
+    pub(super) fn invoke_errors(&self, ty: TyId) -> Option<&ErrSet> {
+        self.types.erased_errors(ty).and_then(CallableErrors::bare_tags)
+    }
+
     pub(super) fn erased_type(&mut self, mi: usize, sig: TyId, errors: Option<CallableErrors>, span: Span, report: bool) -> TyId {
         let key = errors.map(|errors| (sig, errors));
         let cached = if let Some(key) = &key { self.erased.fallible_signatures.get(key) }
@@ -75,9 +79,17 @@ impl Checker<'_> {
         };
         params.insert(0, marker("invoke"));
         let destroy = marker("destroy");
+        // Keep the private function pointer infallible. A missing value carries
+        // no owner on failure, even when the success type itself is optional.
+        let result = if key.as_ref().and_then(|(_, e)| e.bare_tags()).is_none() { ret }
+            else if ret == self.types.void { self.types.u64_ }
+            else {
+                let value = self.types.opt(ret);
+                self.intern_tuple(&[value, self.types.u64_], span)
+            };
         let fields = [
             ("env", self.types.ptr(false, self.types.u8_)),
-            ("invoke", self.types.fn_ptr(params, ret)),
+            ("invoke", self.types.fn_ptr(params, result)),
             ("destroy", self.types.fn_ptr(vec![destroy], self.types.void)),
         ];
         self.erased.private_targets.extend([(fields[1].1, effects), (fields[2].1, effects)]);
@@ -103,6 +115,12 @@ impl Checker<'_> {
             let sig = self.types.structs[sid.0 as usize].erased_signature.unwrap();
             let Ty::Closure { params, ret, effects } = self.types.get(sig).clone() else { unreachable!() };
             let invoke = self.erased_helper(sid, "__invoke$", params, ret, effects, Helper::Dispatch(sid, 1));
+            if let Some(errors) = self.invoke_errors(ty).cloned() {
+                let f = &mut self.fns[invoke.0 as usize];
+                f.fallible = true;
+                f.errs_explicit = Some(errors.clone());
+                f.errs = errors;
+            }
             self.types.structs[sid.0 as usize].owned_invoke = Some(invoke);
             let close = self.erased_helper(sid, "close", vec![], self.types.void,
                 effects.union(Effects::ALLOC), Helper::Dispatch(sid, 2));
@@ -136,7 +154,7 @@ impl Checker<'_> {
         let (Ty::Struct(src), Ty::Struct(dst)) = (self.types.get(from), self.types.get(to)) else { return from };
         let (src, dst) = (*src, *dst);
         let Some(invoke) = self.types.owned_invoke(src) else { return from };
-        if self.types.erased_errors(to).is_some() {
+        if self.types.erased_errors(to).is_some() && self.invoke_errors(to).is_none() {
             if ctx.report && self.erased.sites.insert(id) {
                 self.diags.error("E116", arena.get_expr(id).1, "cannot construct a fallible OwnedFn without an error-aware invoke ABI");
             }
@@ -150,7 +168,12 @@ impl Checker<'_> {
         let span = arena.get_expr(id).1;
         let f = &self.fns[invoke.0 as usize];
         // Recover with the expected type. An exiting sibling arm must not turn the value into void.
-        if f.fallible || !f.errs.is_empty() {
+        if let Some(allowed) = self.invoke_errors(to) {
+            if f.errs.has_payloads() || f.errs.difference(allowed).next().is_some() {
+                self.diags.error("E116", span, "move closure errors are outside the OwnedFn error set");
+                return to;
+            }
+        } else if f.fallible || !f.errs.is_empty() {
             self.diags.error("E116", span, "cannot convert a fallible move closure to OwnedFn (handle errors inside the closure)");
             return to;
         }
@@ -168,7 +191,7 @@ impl Checker<'_> {
                 let Ty::FnPtr { params, ret } = c.types.get(ty).clone() else { unreachable!() };
                 c.erased_helper(src, name, params, ret, ef, kind)
             };
-            let call = thunk(self, 1, "__call$", effects, Helper::Invoke(invoke));
+            let call = thunk(self, 1, "__call$", effects, Helper::Invoke(invoke, to));
             let drop = thunk(self, 2, "__free$", effects.union(Effects::ALLOC), Helper::Destroy(from, close));
             let pack = self.erased_helper(src, "__pack$", vec![from], to, Effects::ALLOC, Helper::Pack(call, drop));
             self.erased.adapters.insert((from, to), pack);

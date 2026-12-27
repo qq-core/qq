@@ -16,8 +16,12 @@ impl Parser<'_> {
         // An ungrouped return type leaves the suffix for its enclosing callable.
         let owned = kind == "OwnedFn";
         let fallible = owned && !return_position && !self.pending_gt && self.eat(&TokKind::Bang);
-        self.arena.has_fallible_callable_type |= fallible;
-        let err_set = if fallible { self.parse_closure_err_set() } else { None };
+        let err_set = if fallible {
+            let set = self.parse_closure_err_set();
+            // Keep bare aliases for uninstantiated declarations. Payloads have their own gate.
+            self.arena.callable_sites.push((token.span, set.as_ref().filter(|s| s.payloads.is_empty()).cloned()));
+            set
+        } else { None };
         let effects = if self.pending_gt || self.pending_eq() { Vec::new() } else { self.parse_effects(true, named) };
         TypeExpr::Closure { owned, params, ret, effects, fallible, err_set }
     }

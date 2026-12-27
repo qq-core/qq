@@ -11,7 +11,7 @@ pub(super) struct Mark {
     type_arg_depth: usize,
     depth: u32,
     has_payload_type: bool,
-    has_fallible_callable_type: bool,
+    callable_sites_len: usize,
 }
 
 impl Parser<'_> {
@@ -25,7 +25,7 @@ impl Parser<'_> {
             type_arg_depth: self.type_arg_depth,
             depth: self.depth,
             has_payload_type: self.arena.has_payload_type,
-            has_fallible_callable_type: self.arena.has_fallible_callable_type,
+            callable_sites_len: self.arena.callable_sites.len(),
         }
     }
 
@@ -37,7 +37,7 @@ impl Parser<'_> {
         self.type_arg_depth = m.type_arg_depth;
         self.depth = m.depth;
         self.arena.has_payload_type = m.has_payload_type;
-        self.arena.has_fallible_callable_type = m.has_fallible_callable_type;
+        self.arena.callable_sites.truncate(m.callable_sites_len);
         self.diags.items.truncate(m.diags_len);
     }
 }

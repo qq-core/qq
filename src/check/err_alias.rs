@@ -6,7 +6,7 @@ use crate::span::Span;
 
 impl Checker<'_> {
     pub(super) fn resolve_types_and_error_aliases(&mut self, arena: &Arena, modules: &[Module]) {
-        let plan = arena.has_fallible_callable_type.then(|| self.prepare_err_aliases(modules, true)).flatten();
+        let plan = (!arena.callable_sites.is_empty()).then(|| self.prepare_err_aliases(modules, true)).flatten();
         self.resolve_types_and_consts(arena, modules, plan.as_ref());
         self.resolve_all_err_aliases(arena, modules, plan);
     }

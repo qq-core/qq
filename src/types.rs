@@ -402,8 +402,6 @@ impl TypeArena {
 
     pub(crate) fn set_erased_errors(&mut self, id: TyId, errors: CallableErrors) { self.erased_errors.insert(id, errors); }
 
-    pub(crate) fn has_fallible_callable_types(&self) -> bool { !self.erased_errors.is_empty() }
-
     pub fn owned_invoke(&self, sid: StructId) -> Option<FnId> {
         self.structs[sid.0 as usize].owned_invoke
     }

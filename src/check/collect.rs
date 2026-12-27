@@ -141,6 +141,7 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
     c.modules = &modules;
     c.register_shells(&modules);
     c.resolve_types_and_error_aliases(&arena, &modules);
+    let unsupported_callable = c.unsupported_callable_site(&arena);
     let ntypes = c.types.structs.len() + c.types.enums.len();
     c.register_externs_globals_fns(&arena, &modules);
     c.prepare_erased();
@@ -179,11 +180,10 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
         c.check_freestanding();
         c.check_stack_limit(&arena);
     }
-
     let format_views = c.finish_format_views();
     let thread_substs = c.fn_type_subst.into_iter().filter(|(f, _)| matches!(safety_util::std_short_name(&modules, c.fns[f.0 as usize].module), Some("par" | "sync"))).collect();
     Checked {
-        library_mode: c.library_mode, format_views,
+        library_mode: c.library_mode, format_views, unsupported_callable,
         types: c.types, fns: c.fns, fn_bodies: c.fn_bodies, globals: c.globals,
         globals_size: c.globals_size, externs: c.externs, consts: mod_maps_to_std(c.consts), const_strs: c.const_strs, const_arrays: c.const_arrays,
         err_aliases: fx_to_std(c.err_aliases), mod_names: fx_to_std(c.mod_names),

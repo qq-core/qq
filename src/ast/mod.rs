@@ -18,7 +18,7 @@ pub struct Arena {
     pub exprs: Vec<(Expr, Span)>,
     pub stmts: Vec<(Stmt, Span)>,
     pub has_payload_type: bool,
-    pub has_fallible_callable_type: bool,
+    pub callable_sites: Vec<(Span, Option<Box<ErrSetExpr>>)>,
     pub fail_payloads: std::collections::HashMap<StmtId, ExprId>,
 }
 

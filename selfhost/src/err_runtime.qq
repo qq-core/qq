@@ -108,12 +108,10 @@ pkg Sites.expression(sm const *Sema,fid,id uint) uses alloc:
   if err_payload.named(sm,f.err_s,f.err_n,tag)!=T_U64 {invalid=true;return}
   forward[root]=1
 
-pkg prepare(sm *Sema) bool uses alloc mem: prepare_issue(sm)==none
-
-pkg prepare_issue(sm *Sema) ?str uses alloc mem:
- if err_payload.has_fallible_callable_types(sm):
+pkg prepare_issue(sm *Sema) ?str uses alloc mem io:
+ if err_payload.has_unsupported_callable_types(sm):
   if err_payload.has_payloads(sm): return "typed error payloads"
-  return "fallible OwnedFn types"
+  return "open, empty or unresolved callback error sets"
  if !_prepare_payloads(sm): return "typed error payloads"
  none
 

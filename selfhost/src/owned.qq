@@ -170,7 +170,7 @@ pkg note_invocations(sm *Sema, caller, callee, mask uint, direct bool) bool:
 // Before the AST is final the callee is still the original value expression.
 // Record its method dependency explicitly so return inference can revisit it.
 check_call(fc *chk.FnCtx,id uint,ex Expr,fid uint) uint uses alloc mem io:
- if erased.contract(fc.sm,fc.sm.einfo[ex.a].ty)!=none: return _check_fallible_call(fc,ex,fid)
+ if !fc.sm.fns[fid].fallible && erased.contract(fc.sm,fc.sm.einfo[ex.a].ty)!=none: return _check_fallible_call(fc,ex,fid)
  ccall.check_packed_recv(fc, ex.a, ex)
  by_type=_supplied(fc.sm,fc.fn_id,fc.sm.fns[fid].recv)!=NO
  if fc.report && !fc.in_probe:

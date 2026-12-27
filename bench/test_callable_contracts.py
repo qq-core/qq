@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Verify check-only callable error contracts with Stage 0 and Selfhost."""
+"""Check callable error contracts, adapters and execution in both compilers."""
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
+from test_queued_qq_fixtures import check as check_fixture
+
 ROOT = Path(__file__).resolve().parents[1]
 ABI = "error-aware invoke ABI"
-CALLABLE_GATE = "fallible OwnedFn types are not yet supported in codegen/run"
+CALLABLE_GATE = "open, empty or unresolved callback error sets are not yet supported in codegen/run"
 PAYLOAD_GATE = "typed error payloads are not yet supported in codegen/run"
 
 SIGNATURES = """type Read=retry|timeout(uint)
@@ -219,9 +222,92 @@ reject(cb OwnedFn(uint) uint!bad(byte)) uint uses alloc:
             assert errors == [abi_error, operand_error], (exe, errors)
 
 
+def run_closed(compilers, source):
+    source.write_text("""struct Reader: next OwnedFn(uint) Row!missing|stale uses state
+mut total=0
+struct Row: a,b,c,d uint
+Row.close() uses state: total+=d
+read(r Reader, n uint) Row!stale|missing uses alloc state: r.next(n)?
+exercise() uses alloc state panic:
+ offset=4
+ r=Reader{move |n| {
+  if n==0: fail stale
+  if n==1: fail missing
+  Row{n,2,3,n+offset}
+ }}
+ a=r.next(0) catch { missing: Row{d=17}; stale: Row{d=7} }
+ b=r.next(2) !_: Row{}
+ c=read(r,1) catch { stale: Row{d=17}; missing: Row{d=5} }
+ assert(a.d==7 && b.a==2 && b.d==6 && c.d==5)
+main() uses alloc state panic:
+ exercise()
+ assert(total==18)
+ f OwnedFn(uint) ?uint!bad|other=move |n| {
+  if n==0: fail bad
+  if n==1: return none
+  n
+ }
+ a=f(0) !_: 8
+ b=f(1) !_: 9
+ assert((a ?? 0)==8 && b==none)
+ g OwnedFn(uint)!bad=move |n| { if n==0: fail bad }
+ calls=0
+ g(0) !bad { calls+=1 }
+ g(1) !bad { calls+=1 }
+ assert(calls==1)
+""", encoding="utf-8")
+    for exe in compilers:
+        for target in ("interp", "native"):
+            run(exe, source, "run", "-t", target)
+    for code, program in (
+        ("E111", "invoke(f OwnedFn(uint) uint!) uses alloc: _=f<uint>(false)"),
+        ("E116", "make() (OwnedFn() uint!bad) uses alloc: move || { if true: fail wrong; 1 }"),
+        ("E112", "take(f OwnedFn() uint!bad) uint uses alloc: f()"),
+        ("E104", "take(f OwnedFn() uint!bad) uint!other uses alloc: f()?"),
+    ):
+        source.write_text(program + "\n", encoding="utf-8")
+        rows = [diagnostics(exe, source) for exe in compilers]
+        assert rows[0] == rows[1] and [e[0] for e in rows[0]] == [code], (program, rows)
+
+
+def committed_sites(compilers):
+    fixture = "selfhost/tests/callable_sites.qq"
+    expected = Counter([(fixture, "callable contracts keep only committed source sites")])
+    for exe in compilers:
+        check_fixture(exe, exe.name, "native", False, (fixture,), expected)
+
+
+def doc_gates(qq, source):
+    for suffix, issue in (
+        ("!missing", None),
+        ("!", CALLABLE_GATE),
+        ("!missing(uint)", PAYLOAD_GATE),
+    ):
+        source.write_text(f"""/// ```qq test
+/// _unused<T>(f OwnedFn() uint{suffix}, x T) uses alloc: _=f
+/// test "callable declaration": assert(true)
+/// ```
+anchor(): return
+""", encoding="utf-8")
+        result = run(qq, source, "test", "--doc", "--json", status=int(issue is not None))
+        row = json.loads(result.stdout)
+        case, = row["cases"]
+        assert case["ok"] == (issue is None) and row["total"] == 1, (suffix, row)
+        if issue:
+            assert case["name"] == "<doc>" and issue.replace("codegen/run", "documentation tests") in result.stderr, (suffix, result)
+        else:
+            assert case["name"] == "callable declaration" and not result.stderr, (suffix, result)
+
+
 def gates(compilers, source):
-    for suffix, reason in (("!timeout", CALLABLE_GATE), ("!timeout(uint)", PAYLOAD_GATE)):
-        source.write_text(f"""_unused<T>(f OwnedFn() uint{suffix}, x T) uses alloc: _=f
+    for suffix, reason in (
+        ("!", CALLABLE_GATE), ("!{}", CALLABLE_GATE), ("!Read-retry-timeout", CALLABLE_GATE),
+        ("!unknown.Read|other", CALLABLE_GATE), ("!Read-unknown.Slow", CALLABLE_GATE),
+        ("!timeout(uint)", PAYLOAD_GATE), ("!Status", PAYLOAD_GATE),
+    ):
+        aliases = "type Status=timeout(uint)" if suffix == "!Status" else "type Read=retry|timeout"
+        source.write_text(f"""{aliases}
+_unused<T>(f OwnedFn() uint{suffix}, x T) uses alloc: _=f
 main(): return
 test "infallible body": assert(true)
 """, encoding="utf-8")
@@ -230,10 +316,19 @@ test "infallible body": assert(true)
             for args in (("run", "-t", "interp"), ("build", "-t", "native", "-o", "out"), ("test", "-t", "interp")):
                 out = run(exe, source, *args, status=1)
                 assert reason in out.stdout + out.stderr, (exe, suffix, args, out.stdout, out.stderr)
-    source.write_text("""make() (OwnedFn() uint) uses alloc: move || { 1 }
+    source.with_name("errors.qq").write_text("type Read=retry|timeout\ntype Slow=timeout\n", encoding="utf-8")
+    source.write_text("""import errors as p
+struct Reader: call OwnedFn(uint) uint!p.Read-p.Slow
+_unused<T>(f OwnedFn() uint!p.Read-p.Slow, x T) uses alloc: _=f
+make() (OwnedFn() uint) uses alloc: move || { 1 }
+read(n uint) uint!bad(uint): fail bad(n)
 main() uint uses alloc:
  use f=make()
- f()-1
+ r=Reader{move |n| { if n==0: fail retry; n+1 }}
+ miss=r.call(0) !retry: 9
+ hit=r.call(20) !retry: 0
+ value=read(12) catch bad(v): v
+ f()+miss+hit+value-43
 """, encoding="utf-8")
     for exe in compilers:
         for target in ("interp", "native"):
@@ -267,7 +362,10 @@ def main():
         rejections(compilers, source)
         nominal_mismatches(compilers, source)
         rejected_operand_diagnostics(compilers, source)
+        run_closed(compilers, source)
         gates(compilers, source)
+        committed_sites(compilers)
+        doc_gates(compilers[1], source)
     print("Callable signatures, format round trips, diagnostics and codegen gates agree")
 
 

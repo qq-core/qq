@@ -1,5 +1,5 @@
 /// Exact SDK documentation for one or more symbols.
-import ast.*; import cli_aux.*; import doc.*; import doc_receiver; import validate_facts; import doc_record; import mono; import pool.*; import sigs.*
+import ast.*; import cli_aux.*; import doc.*; import doc_receiver; import validate_facts; import doc_record; import err_payload; import pool.*; import sigs.*
 
 struct Selector: arg, recv, symbol str, root uint
 struct Selected: decl, member uint
@@ -256,7 +256,7 @@ _record_notes(sm *tys.Sema,mi uint,dl Decl,out *Buf) uses io alloc mem:
 
 _error_triggers(sm *tys.Sema,mi uint,fd FnDecl) Buf uses alloc mem io:
  if fd.has_err:
-  use tags=mono.resolve_err_set(sm,mi,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n)
+  use tags=err_payload.resolve_tags(sm,mi,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n)
   return str.join(tags[..],", ")
  if !fd.fallible: return Buf{}
  // Only a concrete declaration has a single inferred set to report.

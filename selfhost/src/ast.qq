@@ -336,7 +336,7 @@ struct Ctx:
  strs Vec<str>
  ids Vec<uint>
  tys Vec<TyExpr>
- callable_errors Vec<err_syntax.CallableErrors>
+ callable_errors Vec<err_syntax.CallableErrors>, callable_sites Vec<err_syntax.CallableSite>
  exprs Vec<Expr>
  stmts Vec<Stmt>
  ifs Vec<IfData>
@@ -432,7 +432,7 @@ Ctx.close() uses alloc:
  grants.close(); editor_roots.close(); error_alias_sites.close(); files.close(); mods.close(); imports.close(); imp_items.close(); decls.close()
  fndecls.close(); fields.close(); params.close(); variants.close()
  imethods.close(); ext_clauses.close(); strs.close(); ids.close()
- tys.close(); callable_errors.close(); exprs.close(); stmts.close(); ifs.close(); elifs.close()
+ tys.close(); callable_errors.close(); callable_sites.close(); exprs.close(); stmts.close(); ifs.close(); elifs.close()
  pats.close(); arms.close(); carms.close(); err_tys.close(); cargs.close(); lfields.close(); lam_params.close(); diags.close(); warnings.close(); fix_index.close()
  saved_exprs.close(); saved_stmts.close(); sp.close(); edited.close()
 

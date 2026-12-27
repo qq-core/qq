@@ -30,8 +30,29 @@ impl Checker<'_> {
 
     pub(super) fn resolve_err_set_impl(
         &mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span,
-        subst: Option<&FxMap<String, TyId>>, (register, report): (bool, bool),
+        subst: Option<&FxMap<String, TyId>>, mode: (bool, bool),
     ) -> ErrSet {
+        self.expand_err_set(arena, mi, expr, span, subst, mode).0
+    }
+
+    // Layout can intern provisional empty signatures before resolving aliases.
+    // Revisit only committed source sites, including uninstantiated generics.
+    pub(super) fn unsupported_callable_site(&mut self, arena: &Arena) -> bool {
+        if arena.callable_sites.is_empty() { return false; }
+        let files: FxMap<_, _> = self.modules.iter().enumerate().map(|(i, m)| (m.file, i)).collect();
+        arena.callable_sites.iter().any(|(span, expr)| {
+            let (Some(expr), Some(&mi)) = (expr, files.get(&span.file)) else { return true };
+            if !expr.payloads.is_empty() { return true; }
+            let (set, resolved) = self.expand_err_set(arena, mi, expr, *span, None, (false, false));
+            !resolved || set.is_empty() || set.has_payloads()
+        })
+    }
+
+    fn expand_err_set(
+        &mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span,
+        subst: Option<&FxMap<String, TyId>>, (register, report): (bool, bool),
+    ) -> (ErrSet, bool) {
+        let mut resolved = true;
         let mut set = ErrSet::new();
         let mut reported_aliases: FxSet<&str> = FxSet::default();
         let mut payloads = expr.payloads.iter().peekable();
@@ -54,7 +75,7 @@ impl Checker<'_> {
                         self.insert_member(&mut set, t, ty, origin, report);
                     }
                 }
-                Some(None) => {}
+                Some(None) => resolved = false,
                 None => {
                     if register { self.register_tag_checked(tag, span, true); }
                     self.insert_member(&mut set, tag, None, span, report);
@@ -65,11 +86,11 @@ impl Checker<'_> {
             let report_alias = register && reported_aliases.insert(t.as_str());
             match self.lookup_err_alias_any(mi, t, span, report_alias) {
                 Some(Some(alias)) => for tag in &alias { set.remove(tag); },
-                Some(None) => {}
+                Some(None) => resolved = false,
                 None => set.remove(t),
             }
         }
-        set
+        (set, resolved)
     }
 
     fn raise(&mut self, ctx: &mut FnCtx, tag: &str, ty: Option<TyId>, span: Span) {
@@ -184,10 +205,6 @@ impl Checker<'_> {
 }
 
 impl Checked {
-    pub fn has_fallible_callable_types(&self) -> bool {
-        self.program.arena.has_fallible_callable_type || self.types.has_fallible_callable_types()
-    }
-
     pub fn has_err_payloads(&self) -> bool {
         // Subtraction and uninstantiated templates can hide a declared payload from the checked sets.
         self.program.arena.has_payload_type || !self.program.arena.fail_payloads.is_empty()

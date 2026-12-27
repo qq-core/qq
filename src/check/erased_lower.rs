@@ -14,7 +14,7 @@ impl Checker<'_> {
             let mut b = Body { ck: self, arena, fid, span };
             match helper {
                 Helper::Dispatch(sid, slot) => b.dispatch(sid, slot),
-                Helper::Invoke(target) => b.invoke(target),
+                Helper::Invoke(target, wrapper) => b.invoke(target, wrapper),
                 Helper::Destroy(ty, close) => b.destroy(ty, close),
                 Helper::Pack(invoke, destroy) => b.pack(invoke, destroy),
                 Helper::FnThunk(target) => b.fn_thunk(target),
@@ -110,10 +110,14 @@ impl Body<'_, '_> {
         let mut args = vec![self.cast(env, marker)];
         args.extend((0..n).map(|i| self.param(i)));
         let call = self.call(callee, args, ret, None);
-        self.stmt(Stmt::Expr(call));
+        if self.ck.fns[self.fid.0 as usize].fallible {
+            self.unpack_result(call, ret);
+        } else {
+            self.stmt(Stmt::Expr(call));
+        }
     }
 
-    fn invoke(&mut self, target: FnId) {
+    fn invoke(&mut self, target: FnId, wrapper: TyId) {
         let f = &self.ck.fns[target.0 as usize];
         let (sid, name, ret, n) = (f.recv.unwrap(), f.name.clone(), f.ret, f.params.len());
         let concrete = self.ck.types.intern(Ty::Struct(sid));
@@ -124,7 +128,91 @@ impl Body<'_, '_> {
         let callee = self.expr(Expr::Field { base: recv, name }, NO_TY, Some(method.clone()));
         let args = (1..=n).map(|i| self.param(i)).collect();
         let call = self.call(callee, args, ret, Some(method));
-        self.stmt(Stmt::Expr(call));
+        if let Some(errors) = self.ck.invoke_errors(wrapper).cloned() {
+            let concrete = &self.ck.fns[target.0 as usize];
+            if concrete.fallible { self.ck.set_expr_err(call, concrete.errs.clone()); }
+            self.pack_result(call, ret, &errors);
+        } else {
+            self.stmt(Stmt::Expr(call));
+        }
+    }
+
+    fn bind(&mut self, name: &str, ty: TyId, value: ExprId) {
+        let id = self.stmt(Stmt::DeclVar {
+            name: name.into(), ty: Some(TypeExpr::Named(format!("__rf${}", ty.0))), value: Some(value),
+        });
+        self.ck.stmt_var_ty.insert(id, ty);
+    }
+
+    fn outcome(&mut self, result: TyId, value: Option<ExprId>, status: usize) -> ExprId {
+        let code = self.expr(Expr::Int(status as u64), self.ck.types.u64_, None);
+        let Ty::Struct(sid) = *self.ck.types.get(result) else { return code };
+        let opt = self.ck.types.structs[sid.0 as usize].fields[0].ty;
+        let value = value.unwrap_or_else(|| self.expr(Expr::None, opt, Some(ExprRes::None)));
+        let fields = [value, code].into_iter().map(|value| LitField { name: None, name_start: 0, value }).collect();
+        self.expr(Expr::StructLit { ty: None, fields }, result, None)
+    }
+
+    // Ordinals are private to this signature. Success moves the result once.
+    // An error returns immediately, without constructing a success value.
+    fn pack_result(&mut self, call: ExprId, ret: TyId, errors: &ErrSet) {
+        let result = self.ck.fns[self.fid.0 as usize].ret;
+        let resolved = if self.ck.expr_has_err[call.0 as usize] {
+            let mut arms = Vec::new();
+            for (i, tag) in errors.iter().enumerate() {
+                let value = self.outcome(result, None, i + 1);
+                let exit = self.arena.stmt(Stmt::Return(Some(value)), self.span);
+                arms.push(CatchArm { tags: vec![tag.clone()], bind: None, is_payload: false, body: vec![exit] });
+            }
+            self.expr(Expr::Catch { inner: call, arms, propagate: false }, ret, None)
+        } else { call };
+        let value = if ret == self.ck.types.void {
+            self.stmt(Stmt::Expr(resolved));
+            None
+        } else {
+            self.bind("value", ret, resolved);
+            Some(self.local("value".into(), ret))
+        };
+        let value = self.outcome(result, value, 0);
+        self.stmt(Stmt::Expr(value));
+    }
+
+    fn part(&mut self, result: TyId, slot: usize) -> ExprId {
+        let base = self.local("out".into(), result);
+        let Ty::Struct(sid) = *self.ck.types.get(result) else { return base };
+        let field = &self.ck.types.structs[sid.0 as usize].fields[slot];
+        self.expr(Expr::Field { base, name: field.name.clone() }, field.ty, Some(ExprRes::FieldAccess(sid, slot)))
+    }
+
+    fn unpack_result(&mut self, call: ExprId, result: TyId) {
+        // A signature in an earlier field may have interned the outcome
+        // before the success record had its final size and alignment.
+        if let Ty::Struct(sid) = *self.ck.types.get(result) { self.ck.layout_inline_record(sid); }
+        let f = &self.ck.fns[self.fid.0 as usize];
+        let (ret, errors) = (f.ret, f.errs.clone());
+        self.bind("out", result, call);
+        let void = ret == self.ck.types.void;
+        let mut failure = Vec::new();
+        let mut tags = errors.iter().enumerate().peekable();
+        while let Some((i, tag)) = tags.next() {
+            let guard = if !void && tags.peek().is_none() {
+                Stmt::Fail(tag.clone())
+            } else {
+                let lhs = self.part(result, 1);
+                let rhs = self.expr(Expr::Int(i as u64 + 1), self.ck.types.u64_, None);
+                let cond = self.expr(Expr::Binary { op: BinOp::Ne, lhs, rhs }, self.ck.types.bool_, None);
+                Stmt::Guard { cond, action: GuardAction::Fail(tag.clone()) }
+            };
+            if void { self.stmt(guard); } else { failure.push(self.arena.stmt(guard, self.span)); }
+        }
+        if void { return; }
+        let cond = self.part(result, 0);
+        let value = self.local("value".into(), ret);
+        let tail = self.arena.stmt(Stmt::Expr(value), self.span);
+        let branch = self.stmt(Stmt::If {
+            cond_bind: Some("value".into()), cond, then_body: vec![tail], elifs: vec![], else_body: failure,
+        });
+        self.ck.stmt_var_ty.insert(branch, ret);
     }
 
     fn fn_thunk(&mut self, target: FnId) {
@@ -157,8 +245,7 @@ impl Body<'_, '_> {
         let size = self.ck.types.layout(ty).size.max(1);
         let bytes = self.expr(Expr::Int(size), self.ck.types.u64_, None);
         let value = self.builtin(Builtin::Rt(RuntimeFn::Alloc), vec![bytes], env);
-        let local = self.stmt(Stmt::DeclVar { name: "env".into(), ty: Some(TypeExpr::Named(format!("__rf${}", env.0))), value: Some(value) });
-        self.ck.stmt_var_ty.insert(local, env);
+        self.bind("env", env, value);
         let ptr = self.local("env".into(), env);
         self.exec(Builtin::Assert, vec![ptr]);
         let ptr = self.local("env".into(), env);
