@@ -73,7 +73,7 @@ _swap(x,a,b uint) uint: if x==a: b elif x==b: a else: x
 
 // Count and emit with the same scheduler. The two masks track unfinished
 // destinations and sources with readers. Fanout needs a count as well.
-_schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint,emit bool=false) _Cost uses alloc:
+_schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint,emit bool=false,backup uint=~0) _Cost uses alloc:
  source byte[64];reads byte[64];copy byte[64]
  pending=0;used=0;stack=0
  for v in pairs:
@@ -117,7 +117,7 @@ _schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint,emit bool=false) 
   reads[src]--
   if reads[src]==0: used&=~(1<<src)
   // Keep a register copy even if a later reader needs a spill.
-  elif dst<regs||(src>=regs&&spare&(1<<src)==0):
+  elif backup&(1<<dst)!=0&&(dst<regs||(src>=regs&&spare&(1<<src)==0)):
    spare|=1<<src;copy[src]=dst as byte
  _Cost{=moves ops=moves+popcnt(stack)}
 
@@ -216,6 +216,13 @@ _rename_step(s Step,k uint,name const *byte[64]) Step:
  if s.save!=ABSENT: s.save=(*name)[s.save] as uint
  s
 
+// An in-place literal identity can emit nothing. Retargeting it would
+// put a copy before any later checks instead of at the edge.
+_identity(m const *Mir,v Inst,s Step) bool:
+ if s.x!=s.dst||!(v.op in ast.BO_ADD,ast.BO_SUB,ast.BO_MUL): return false
+ y=m.code[v.y]
+ y.op==LIT&&y.x==((v.op==ast.BO_MUL) as uint)
+
 // A three-address instruction can write a carried value into a spare
 // register without changing its inputs or adding an instruction. Require
 // a jumping latch so edge arguments are its only possible remaining uses.
@@ -242,16 +249,19 @@ _Graph.latch(m const *Mir,p const *Plan,e _Arc,first,n,fixed uint,cost _Cost) _C
   if spare==0: break
   if attempts==0: break
   if (s.dst<regs&&s.save==ABSENT&&carried&dst!=0&&(suffix|fixed)&dst==0&&v.ty==NUM&&
-   (v.op in ast.BO_ADD,ast.BO_SUB,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR)):
+   (v.op in ast.BO_ADD,ast.BO_SUB,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR)&&!_identity(m,v,s)):
    while spare!=0&&attempts!=0:
     alt=ctz(spare);spare&=spare-1;attempts--
     for j in e.first..e.end:
      if pairs[j].src==s.dst: pairs[j].src=alt
-    next=_schedule(&trial,pairs[e.first..e.end],regs,n,0,0)
+    // An outgoing home used only as a backup can make native lowering
+    // retain its old value. Choose backups that already carry an argument.
+    backup=(carried&~dst)|(1<<alt)
+    next=_schedule(&trial,pairs[e.first..e.end],regs,n,0,0,false,backup)
     if next.moves<cost.moves&&next.ops<=cost.ops&&next.moves<=e.cost.moves&&next.ops<=e.cost.ops:
      places.push(_Placement{inst=id dst=alt})
      trial.truncate(first)
-     return _schedule(&trial,pairs[e.first..e.end],regs,n,0,0,true)
+     return _schedule(&trial,pairs[e.first..e.end],regs,n,0,0,true,backup)
     for j in e.first..e.end:
      if pairs[j].src==alt: pairs[j].src=s.dst
   // A split reads the old destination and writes its save slot.

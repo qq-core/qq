@@ -2,6 +2,11 @@ import ast
 import mir_ir.*
 import mir_alloc.*
 import mir_coalesce
+import mir_a64
+import mir_rv64
+import mir_flow
+import mir_native
+import rv_common
 import mir_locations
 import mir_opt
 import mir_source
@@ -241,7 +246,7 @@ _latch_block(m *Mir,p *Plan,n uint) uint uses alloc:
 
 // Use explicit homes so changes to the allocator cannot hide the cycle.
 // The otherwise idle register 5 is overwritten before the edge.
-_latch_plan(regs,op uint) (Mir,Plan,uint) uses alloc:
+_latch_plan(regs,op uint,identity bool=false) (Mir,Plan,uint) uses alloc:
  m=Mir{result=NUM};p=Plan{=regs}
  _=_latch_block(&m,&p,5)
  entry=m.edge(1,[0,1,2,3,4])
@@ -254,12 +259,16 @@ _latch_plan(regs,op uint) (Mir,Plan,uint) uses alloc:
  m.blocks[1].term=Exit{kind=BRANCH value=more =yes =no}
  p.tails[1].value=5
  b=_latch_block(&m,&p,5)
- v=m.add(Inst{op=op as byte ty=NUM x=b y=b+2})
+ rhs=b+2
+ if identity:
+  rhs=m.lit((op==ast.BO_MUL) as uint)
+  p.steps.push(Step{dst=5 save=ABSENT})
+ v=m.add(Inst{op=op as byte ty=NUM x=b y=rhs})
  one=m.lit(1)
  n=m.add(Inst{op=ast.BO_SUB ty=NUM x=b+3 y=one})
  _=m.add(Inst{op=INDEX ty=NUM x=b+4 y=n})
  _=m.add(Inst{op=ast.BO_DIV ty=NUM x=n y=b+1})
- p.steps.extend_slice([Step{dst=0 x=0 y=2 save=ABSENT},Step{dst=5 save=ABSENT},
+ p.steps.extend_slice([Step{dst=0 x=0 y=if identity: 5 else: 2 save=ABSENT},Step{dst=5 save=ABSENT},
   Step{dst=3 x=3 y=5 save=ABSENT},Step{dst=6 x=4 y=3 save=ABSENT},Step{dst=6 x=3 y=1 save=ABSENT}])
  latch=m.edge(1,[b+1,b+2,v,n,b+4])
  m.blocks[2].term=Exit{kind=JUMP yes=latch}
@@ -300,3 +309,72 @@ test "a carried result uses a spare register through the latch without moving th
      _compare(&m,&p,&q,[13,0,5,n,s])
    assert(run(&m,&q,[13,0,5,4,0],["abc"],16).status==BOUNDS)
    assert(run(&m,&q,[13,0,5,1,0],["abc"],16).status==DIV_ZERO)
+
+test "a literal identity stays after the checked latch prefix":
+ for op in [ast.BO_ADD,ast.BO_SUB,ast.BO_MUL]:
+  m,p,v=_latch_plan(8,op,true)
+  q=_clone_plan(&p)
+  fixed=~(1|(1<<7))
+  assert(mir_coalesce.coalesce(&m,&q,fixed,ABSENT,true))
+  _check(&m,&p,&q,fixed)
+  assert(q.steps[v].dst==0&&q.tails[2].yes.end==4)
+  _compare(&m,&p,&q,[13,0,5,4,0])
+  _compare(&m,&p,&q,[13,0,5,1,0])
+  _compare(&m,&p,&q,[~0,2,3,2,0])
+
+_backup_block(m *Mir,p *Plan,n uint) uint uses alloc:
+ _=m.start()
+ first=m.code.len
+ homes=[0,1,3,2,4,5]
+ for i..n:
+  _=m.param(NUM)
+  p.steps.push(Step{dst=homes[i] save=ABSENT})
+ p.tails.push(Tail{})
+ first
+
+_backup_plan(k uint,live bool) (Mir,Plan) uses alloc:
+ m=Mir{result=NUM};p=Plan{regs=3 slots=2+(live as uint)}
+ n=p.regs+p.slots
+ _=_backup_block(&m,&p,n)
+ yes=m.edge(1,[0,1,2,3,4,5][..n])
+ m.blocks[0].term=Exit{kind=JUMP =yes}
+ b=_backup_block(&m,&p,n)
+ lit=m.lit(k)
+ v=m.add(Inst{op=ast.BO_MUL ty=NUM x=b+1 y=lit})
+ chk=m.add(Inst{op=ast.BO_DIV ty=NUM x=b+4 y=b+4})
+ p.steps.extend_slice([Step{dst=0 save=ABSENT},Step{dst=0 x=1 y=0 save=ABSENT},Step{dst=4 x=4 y=4 save=ABSENT}])
+ args=[b+1,v,b+1,b+2,b+2,chk]
+ yes=m.edge(1,args[..n])
+ m.blocks[1].term=Exit{kind=JUMP =yes}
+ if live: p.moves.push(Move{src=4 dst=5})
+ p.moves.extend_slice([Move{src=3 dst=2},Move{src=3 dst=4},Move{src=1 dst=3},
+  Move{src=0 dst=n},Move{src=1 dst=0},Move{src=n dst=1}])
+ p.tails[1].yes=Route{end=p.moves.len}
+ (m,p)
+
+_words<T>(cpu T,m const *Mir,p const *Plan) uint uses alloc:
+ use g=mir_native.Function<T>{=cpu}
+ assert(mir_flow.emit(&g,m,p))
+ g.cpu.a.words.len
+
+test "fanout backups preserve native immediate forms through latch placement":
+ for a64 in [true,false]:
+  for live in [false,true]:
+   k=if a64: (1<<33)+1 else: 1<<50
+   m,p=_backup_plan(k,live)
+   q=_clone_plan(&p)
+   assert(mir_coalesce.coalesce(&m,&q,0,ABSENT,true))
+   _check(&m,&p,&q)
+   for v in [0,1,~0]:
+    for w in [0,1,~0]:
+     args=[17,v,w,41,1,19]
+     _compare(&m,&p,&q,args[..p.regs+p.slots])
+   before,after=(0,0)
+   if a64:
+    before=_words(mir_a64.Emit{},&m,&p)
+    after=_words(mir_a64.Emit{},&m,&q)
+   else:
+    cpu=mir_rv64.Emit{a=rv_common.Asm{rv64=true short_br=true}}
+    before=_words(cpu,&m,&p)
+    after=_words(mir_rv64.Emit{a=rv_common.Asm{rv64=true short_br=true}},&m,&q)
+   assert(after+(live as uint)<=before)
