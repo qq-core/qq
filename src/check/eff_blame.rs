@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 
 mod helpers;
-use helpers::strip_mono;
+use helpers::{VEC_LITERAL_ALLOC, is_vec_literal_alloc, strip_mono};
 
 const BIT_ORDER: [Effects; 8] = [
     Effects::MEM, Effects::ALLOC, Effects::IO, Effects::NET,
@@ -316,6 +316,8 @@ impl BlameScan<'_, '_> {
                 }
                 self.expr(*base, in_trust)
             }
+            Expr::Call { callee, .. } if self.bit == Effects::ALLOC && is_vec_literal_alloc(self.arena, *callee) =>
+                Some((span, VEC_LITERAL_ALLOC.into())),
             Expr::Call { callee, args, .. } => self.call_expr(id, *callee, args, span, in_trust),
             Expr::Cast { inner, .. } => {
                 if self.bit == Effects::MEM && !in_trust {
@@ -365,10 +367,9 @@ impl BlameScan<'_, '_> {
                 fields.iter().find_map(|f| self.expr(f.value, in_trust))
             }
             Expr::ArrayLit(elems) => {
-                if self.bit == Effects::ALLOC && !elems.is_empty() && self.ck.expr_ty[id.0 as usize] != NO_TY
-                    && self.ck.vec_lit_elem(self.ck.expr_ty[id.0 as usize]).is_some()
-                {
-                    return Some((span, "allocating Vec literal requires alloc".into()));
+                let ty = self.ck.expr_ty[id.0 as usize];
+                if self.bit == Effects::ALLOC && !elems.is_empty() && ty != NO_TY && self.ck.vec_lit_elem(ty).is_some() {
+                    return Some((span, VEC_LITERAL_ALLOC.into()));
                 }
                 elems.iter().find_map(|&el| self.expr(el, in_trust))
             }

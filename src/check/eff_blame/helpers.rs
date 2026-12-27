@@ -3,6 +3,14 @@ use super::super::safety_util::std_short_name;
 
 pub(super) fn strip_mono(name: &str) -> &str { name.find('$').map_or(name, |i| &name[..i]) }
 
+pub(super) const VEC_LITERAL_ALLOC: &str = "allocating Vec literal requires alloc";
+
+pub(super) fn is_vec_literal_alloc(arena: &Arena, callee: ExprId) -> bool {
+    // The lowered call carries the literal's span and a synthetic module name.
+    let Expr::Field { base, name } = arena.get_expr(callee).0 else { return false };
+    name == "with_cap" && matches!(arena.get_expr(*base).0, Expr::Ident(name) if name == "std/vec")
+}
+
 impl Checker<'_> {
     pub(super) fn clean_fn_label(&self, fi: usize) -> String {
         let f = &self.fns[fi];

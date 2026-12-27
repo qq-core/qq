@@ -103,9 +103,24 @@ def run(driver, folder):
     mem_msg = "function 'borrow' performs undeclared effect(s): mem"
     mem_trust = OPAQUE.replace("uses io", "uses mem").replace(
         ": apply(f)\n", ":\n _ = trust { apply(f) }\n apply(f)\n")
+    vec_source = """import std/vec as v
+make() v.Vec<uint>: _items()
+_items() v.Vec<uint>: [5]
+empty() v.Vec<uint>: []
+fixed() uint[1]: [5]
+"""
+    vec_msg = "function 'make' performs undeclared effect(s): alloc"
+    literal = "allocating Vec literal requires alloc"
+    global_vec = "import std/vec as v\nmut items v.Vec<uint> = [5]\n"
+    global_msg = ("global 'items' initializer performs disallowed effect(s): alloc. "
+                  "Initialize the value in a function with the required effects, then pass it where needed")
     origins = []
     for flags in ((), ("--safety-cfg-cutover",)):
         origins += [
+            check(vec_source, (2, 1, vec_msg, 3, 23, literal), flags=flags),
+            check(vec_source.replace("[5]\nempty", "v.with_cap<uint>(1)\nempty"),
+                  (2, 1, vec_msg, 3, 23, "calling 'vec.with_cap' requires alloc"), flags=flags),
+            check(global_vec, (2, 1, global_msg, 2, 25, literal), flags=flags),
             check(OPAQUE, (2, 1, io_msg, 2, 43, "calling 'apply' requires io"), flags=flags),
             check(OPAQUE.replace("apply", "_apply"),
                   (2, 1, io_msg, 2, 43, "calling '_apply' requires io"), flags=flags),

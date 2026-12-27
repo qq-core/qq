@@ -164,9 +164,10 @@ _scan_stmt(sc _Scan,sid uint,in_trust bool) _Hit uses alloc mem:
 
 _scan_call(sc _Scan, id uint, ex Expr, in_trust bool) _Hit uses alloc mem:
  sm = sc.sm; ctx = sm.ctx; loc = SourceLoc{ex.file, ex.line, ex.col}
- cei = sm.einfo[ex.a]; rk = cei.rk
+ ce = ctx.exprs[ex.a]; cei = sm.einfo[ex.a]; rk = cei.rk
+ if sc.bit == EFF_ALLOC && ce.kind == EK_FIELD && ce.s == "with_cap" && ctx.exprs[ce.a].kind == EK_IDENT && ctx.exprs[ce.a].s == "std/vec":
+  return _Hit{true, loc, "allocating Vec literal requires alloc"}
  if sc.bit == EFF_MEM && !in_trust && sc.recv_mem != NO:
-  ce = ctx.exprs[ex.a]
   if ce.kind == EK_FIELD && ce.a == sc.recv_mem && (rk in RK_METHOD, RK_IFACE_CALL):
    fsid, fnm, _ = _foreign_std_field(sc, ce.a)
    if fsid != NO:
@@ -185,7 +186,7 @@ _scan_call(sc _Scan, id uint, ex Expr, in_trust bool) _Hit uses alloc mem:
    elif cei.r1 == BI_CAST && sc.bit == EFF_MEM && ex.ival > 0:
     if (sm.einfo[ctx.cargs[ex.d].val].mem_ops & MEM_CAST) != 0: return _Hit{true, loc, "unsafe cast requires mem"}
    elif (pkg_audit.builtin_effects(cei.r1) & sc.bit) != 0:
-    ce = ctx.exprs[ex.a]; bn = if ce.kind == EK_IDENT: ce.s else: "builtin"
+    bn = if ce.kind == EK_IDENT: ce.s else: "builtin"
     msg = f"calling builtin '{bn}' requires {sc.eff_name}"
     return _Hit{true, loc, ctx.sp.take(&msg)}
   elif rk in RK_FN, RK_METHOD:
