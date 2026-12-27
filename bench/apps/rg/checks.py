@@ -71,9 +71,10 @@ def check_search(folder, exe, program, mode, case, query, expected, workers, tim
     return peak
 
 
-def check_coverage(work, programs, tiers):
+def check_coverage(work, programs, tiers, *, workers=None):
     # Match every line so that a skipped nonempty file is observable.
-    workers = min(4, len(os.sched_getaffinity(0)))
+    if workers is None:
+        workers = min(4, len(os.sched_getaffinity(0)))
     result = {}
     for mode, names in tiers.items():
         expected = (work / f"{mode}-coverage.out").read_bytes()

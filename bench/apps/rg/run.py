@@ -213,6 +213,43 @@ def cases(args):
                 yield mode, query, cache
 
 
+def read_coverage(work, info, cohort):
+    path = work / "runs" / "coverage.json"
+    if not path.is_file():
+        return {}
+    evidence = json.loads(path.read_bytes())
+    coverage = evidence["tiers"]
+    if evidence["cohort"] != cohort or not isinstance(coverage, dict):
+        raise ValueError("Full-tree coverage belongs to a different measurement cohort")
+    programs = tiers(info)
+    workers = len(cohort["host"]["cpus"])
+    for mode, result in coverage.items():
+        if (mode not in programs or result["programs"] != list(programs[mode])
+                or type(result["workers"]) is not int or result["workers"] != workers):
+            raise ValueError(f"Invalid measured coverage for {mode}")
+    return coverage
+
+
+def write_rows(dest, rows):
+    out = tempfile.NamedTemporaryFile("w", dir=dest.parent, delete=False)
+    temp = Path(out.name)
+    try:
+        with out:
+            out.writelines(json.dumps(row) + "\n" for row in rows)
+        temp.replace(dest)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def ensure_coverage(work, info, cohort, selected):
+    coverage = read_coverage(work, info, cohort)
+    missing = {mode: names for mode, names in tiers(info).items() if mode in selected and mode not in coverage}
+    if missing:
+        workers = len(cohort["host"]["cpus"])
+        coverage.update(checks.check_coverage(work, executables(work, info["programs"]), missing, workers=workers))
+        write_rows(work / "runs" / "coverage.json", [dict(cohort=cohort, tiers=coverage)])
+
+
 def measure(args):
     work = args.work.resolve()
     cpus = list(map(int, args.cpus.split(",")))
@@ -236,8 +273,10 @@ def measure(args):
     (work / "runs").mkdir(exist_ok=True)
     for path in (work / "runs").glob("*.jsonl"):
         read_rounds(path, cohort, tiers(info)[path.name.split("-", 1)[0]], cache_pages)
+    selected = list(cases(args))
+    ensure_coverage(work, info, cohort, {mode for mode, _, _ in selected})
     records = [record(work, info, cohort, mode, query, cache, rounds[mode], args.batch)
-               for mode, query, cache in cases(args)]
+               for mode, query, cache in selected]
     verify(work, info)
     if digest(prepared) != cohort["prepared_sha256"]:
         raise ValueError("Prepared manifest changed during measurement")
@@ -246,10 +285,7 @@ def measure(args):
     for dest, done, pending in records:
         if not pending:
             continue
-        with tempfile.NamedTemporaryFile("w", dir=dest.parent, delete=False) as f:
-            for row in done + pending:
-                f.write(json.dumps(row) + "\n")
-        os.replace(f.name, dest)
+        write_rows(dest, done + pending)
 
 
 def report(args):
@@ -293,7 +329,9 @@ def report(args):
                          f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
                          f"separate VmHWM {vmhwm} KiB")
     labels = ["-".join(case) for case in selected]
+    coverage = read_coverage(work, info, cohort)
     out = dict(cohort=cohort, cases=labels, results=results, cache_pages=cache_pages,
+               full_tree_coverage={mode: coverage[mode] for mode, _, _ in selected if mode in coverage},
                residency="Fractions cover the full tree. Each tier sets its own cache limit.",
                vmhwm="One untimed run per case without cache control")
     suffix = ""
