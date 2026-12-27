@@ -283,7 +283,6 @@ _new_fctx(sm *Sema) FnCtx uses alloc mem:
   cg_head=vec.with_cap<uint>(nf) eff_head=vec.with_cap<uint>(nf)
   cg_edges=vec.with_cap<CgEdge>(cap_m) eff_edges=vec.with_cap<EffEdge>(cap_m)
   edge_seen=map.u64_with_cap(cap_m)}
-
 _check_externs(fc *FnCtx, rep bool):
  sm = fc.sm
  for xi..sm.externs.len:

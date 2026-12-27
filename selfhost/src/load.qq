@@ -84,7 +84,6 @@ _check_mf_rel(sp *Pool, root str, rc str, key str, v str, err *str, dc ?*DirCach
  c = _canon(sp,chk_p,dc)
  if c.len == 0 || !path_within(c, rc) { *err=join3(sp,"qqc: qq.toml: ", key, " escapes project root"); return "" }
  jp
-
 _parse_manifest(sp *Pool,root,rc,text str,dc ?*DirCache) Manifest uses alloc mem io:
  err=""
  paths=pkg_manifest.project_paths(sp,text,&err)

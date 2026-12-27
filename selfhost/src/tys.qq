@@ -273,7 +273,6 @@ Sema._callback_site(id uint) uses alloc:
  i=id>>6
  callback_sites.grow_zeros(i+1)
  callback_sites[i]|=1<<(id&63)
-
 pkg Sema.set_callback(id uint, rk word, fid uint) uses alloc:
  _callback_site(id)
  einfo[id].rk=rk; einfo[id].r1=fid

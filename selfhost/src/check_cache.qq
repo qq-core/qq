@@ -133,12 +133,15 @@ _image(h *crypto.Sha256,path str,compiler bool,small bool=false) bool uses io:
   total+=n
  total==st.size
 
-// Read the running image even when another process has replaced its pathname.
-_compiler(sp *Pool,h *crypto.Sha256,small bool=false) bool uses io alloc mem:
- path=if fs.is_symlink("/proc/self/exe"): "/proc/self/exe" else: source_path.resolve_exe(sp,os.argv(0))
- _image(h,path,true,small)
+// A replacement at argv(0) may be a different executable from the running image.
+_compiler(sp *Pool,h *crypto.Sha256,small bool=false,require_running bool=false) bool uses io alloc mem:
+ exe="/proc/self/exe"
+ if fs.is_symlink(exe): return _image(h,exe,true,small)
+ if require_running: return false
+ _image(h,source_path.resolve_exe(sp,os.argv(0)),true,small)
 
-pkg compiler_image(sp *Pool,h *crypto.Sha256) bool uses io alloc mem: _compiler(sp,h)
+pkg compiler_image(sp *Pool,h *crypto.Sha256) bool uses io alloc mem:
+ _compiler(sp,h,require_running=true)
 
 pkg image(h *crypto.Sha256,path str) bool uses io: _image(h,path,false)
 
@@ -147,7 +150,7 @@ check_key(sp *Pool,ctx const *ast.Ctx,roots const *Vec<str>,warn,free,has_sl boo
  if ctx.diags.len>0 || ctx.warnings.len>0: return Entry{}
  prefix=crypto.sha256_init()
  // Weight statements more heavily to estimate the checking work a hit can save.
- if !_compiler(sp,&prefix,ctx.exprs.len+3*ctx.stmts.len<22_000): return Entry{}
+ if !_compiler(sp,&prefix,ctx.exprs.len+3*ctx.stmts.len<22_000,require_running=true): return Entry{}
  image=mod_cache_io.digest(sp,&prefix)
  h=crypto.sha256_init()
  _field(&h,"qq-check-v3")
