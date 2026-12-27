@@ -75,7 +75,8 @@ narrow(h uint) ThumbOp:
   return ThumbOp{kind=TH_IT arg=if (n & 1)!=0: 4 elif (n & 2)!=0: 3 elif (n & 4)!=0: 2 else: 1}
  if (h & 0xf000)==0xc000:
   rs=h & 255;rn=(h>>8) & 7
-  return if rs!=0&&(rs & (1<<rn))==0: _next() else: ThumbOp{}
+  // LDM T1 suppresses writeback when the base is in the list.
+  return if rs!=0&&((h & 0x800)!=0||(rs & (1<<rn))==0): _next() else: ThumbOp{}
  if (h & 0xf000)==0xd000:
   cond=(h>>8) & 15
   if cond<14: return ThumbOp{kind=TH_COND arg=_sign((h & 255)<<1,9)}

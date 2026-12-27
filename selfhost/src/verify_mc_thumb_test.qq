@@ -76,6 +76,12 @@ test "Thumb stack decoding distinguishes narrow immediates, dual word offsets an
  negative=extended(0xf85d,0xec0c)
  assert(negative.kind==TH_NEXT&&negative.arg==0&&negative.stack_off==-12)
 
+test "Thumb LDM can load its base register":
+ for h in [0xce78,0xce40,0xce38,0xc638]:
+  op=narrow(h)
+  assert(op.kind==TH_NEXT&&op.arg==0&&op.stack_bytes==0&&!op.lr_write)
+ for h in [0xc678,0xce00,0xc600]: assert(narrow(h).kind==TH_BAD)
+
 test "Thumb writeback uses pre-instruction SP and admits only canonical stack forms":
  push=narrow(0xb510)
  assert(push.kind==TH_NEXT&&push.arg==8&&push.stack_off==-8&&push.stack_link==4&&push.stack_store)
