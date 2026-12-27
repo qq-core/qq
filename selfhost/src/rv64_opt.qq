@@ -253,30 +253,9 @@ _emit_br_cmp(g *RGen, op, lb, rc_id uint, on_true bool, brs *Vec<uint>) bool use
  if rc.ok:
   if rc.v == 0 && (op == BO_EQ || op == BO_NE):
    le = sm.ctx.exprs[lb]
-   if le.kind == EK_BINARY && le.a == BO_AND:
-    mc = const_u64(sm, le.c)
-    if mc.ok && fits12(mc.v as int):
-     xr = _lhs_reg(g, le.b); g.a.andi(T0, xr, mc.v as int)
-     brs.push(g.a.b_fwd(if (op == BO_NE) == on_true: BR_NE else: BR_EQ, T0, ZERO)); return true
-  lr = _lhs_reg(g, lb)
-  if rc.v == 0: brs.push(_emit_br_single(g, op, sg, on_true, lr, ZERO))
-  else { g.a.li(T0, rc.v); brs.push(_emit_br_single(g, op, sg, on_true, lr, T0)) }
-  return true
- lc = const_u64(sm, lb)
- if lc.ok:
-  rr = _lhs_reg(g, rc_id); sop = swap_cmp(op)
-  if lc.v == 0: brs.push(_emit_br_single(g, sop, sg, on_true, rr, ZERO))
-  else { g.a.li(T0, lc.v); brs.push(_emit_br_single(g, sop, sg, on_true, rr, T0)) }
-  return true
- rr = pinned_read(g, rc_id); lr = pinned_read(g, lb)
- if rr != 0 && lr != 0 { brs.push(_emit_br_single(g, op, sg, on_true, lr, rr)); return true }
- if rr != 0 && !has_blk_expr(sm, lb) && (is_callee_saved(rr) || is_call_free(sm, lb)):
-  rv64_expr.emit_val(g, lb, 0); brs.push(_emit_br_single(g, op, sg, on_true, A0, rr)); return true
- if can_simple(g, rc_id, rt):
-  rv64_expr.emit_val(g, lb, 0); _ = try_emit_simple(g, rc_id, T0); brs.push(_emit_br_single(g, op, sg, on_true, A0, T0)); return true
- if lr != 0 && !has_blk_expr(sm, rc_id) && (is_callee_saved(lr) || is_call_free(sm, rc_id)):
-  rv64_expr.emit_val(g, rc_id, 0); brs.push(_emit_br_single(g, op, sg, on_true, lr, A0)); return true
- false
+   if le.kind==EK_BINARY&&le.a==BO_AND&&rv_branch.try_andi(g,le.b,le.c):
+    brs.push(_emit_br_single(g,op,sg,on_true,T0,ZERO));return true
+ rv_branch.try_emit(g,op,lb,rc_id,rc,sg,on_true,brs)
 
 _try_br_range(g *RGen, xr, ty, lo, span uint, open_lo, open_hi, on_true bool, brs *Vec<uint>) bool uses alloc:
  mode = interval_bounds(&lo, &span, open_lo, open_hi, g.sm.is_signed(ty))

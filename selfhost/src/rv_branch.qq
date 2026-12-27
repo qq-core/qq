@@ -1,0 +1,42 @@
+/// Direct comparisons of single-register integer values on RV32 and RV64.
+import ast.*;import rv_common.*;import rv_reg.*
+
+_value(g *RGen,eid uint) uint uses alloc mem:
+ if g.a.rv64: rv64_expr.emit_val(g,eid,0) else: rv32_expr.emit_val(g,eid,0)
+ A0
+
+_reg(g *RGen,eid uint) uint uses alloc mem:
+ r=pinned_read(g,eid)
+ if r!=0: r else: _value(g,eid)
+
+// ANDI sign-extends its twelve-bit immediate to the target register width.
+pkg try_andi(g *RGen,lhs,rhs uint) bool uses alloc mem:
+ c=if g.a.rv64: rv64_mem.const_u64(g.sm,rhs) else: bk_util.const_u64(g.sm,rhs)
+ if !c.ok: return false
+ mask=if g.a.rv64: c.v as int else: (c.v as i32) as int
+ if !fits12(mask): return false
+ r=_reg(g,lhs);g.a.andi(T0,r,mask);true
+
+pkg try_emit(g *RGen,op,lhs,rhs uint,rc bk_util.OptU,sg,on_true bool,brs *Vec<uint>) bool uses alloc mem:
+ sm=g.sm;lr uint;rr uint
+ c=rc
+ if !rc.ok: c=if g.a.rv64: rv64_mem.const_u64(sm,lhs) else: bk_util.const_u64(sm,lhs)
+ if c.ok:
+  eid=if rc.ok: lhs else: rhs
+  if !rc.ok: op=rv_int.swap_cmp(op)
+  lr=_reg(g,eid)
+  v=if g.a.rv64: c.v else: c.v&0xffffffff
+  rr=ZERO
+  if v!=0 {g.a.li(T0,v);rr=T0}
+ else:
+  rr=pinned_read(g,rhs);lr=pinned_read(g,lhs)
+  if rr==0||lr==0:
+   if rr!=0&&!has_blk_expr(sm,lhs)&&(is_callee_saved(rr)||(if g.a.rv64: rv64_mem.is_call_free(sm,lhs) else: rv32_opt.is_cf32(sm,lhs))):
+    lr=_value(g,lhs)
+   elif can_simple(g,rhs,sm.einfo[rhs].ty):
+    lr=_value(g,lhs);_=try_emit_simple(g,rhs,T0);rr=T0
+   elif g.a.rv64&&lr!=0&&!has_blk_expr(sm,rhs)&&(is_callee_saved(lr)||rv64_mem.is_call_free(sm,rhs)):
+    rr=_value(g,rhs)
+   else: return false
+ f3,sw=rv_int.cmp_br_f3(op,sg,on_true)
+ brs.push(g.a.b_fwd(f3,if sw: rr else: lr,if sw: lr else: rr));true
