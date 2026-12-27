@@ -108,6 +108,10 @@ def main():
         folder = Path(tmp)
         qq = args.qq.resolve()
         check(qq, runner, folder, "cycle", *scalar(9, PERMUTATION), 1)
+        # Cross the disp8 boundary and use the last permitted incoming word.
+        wide = list(range(64))
+        wide[0], wide[20], wide[21], wide[63] = 63, 0, 20, 21
+        check(qq, runner, folder, "wide-cycle", *scalar(64, wide), 1)
         check(qq, runner, folder, "sret", *aggregate(), 1)
         check(qq, runner, folder, "needs-slot", *scalar(8, (6, 2, 1, 3, 4, 5, 7, 0, 7)), 0)
     print("MIR, direct and C11 agree for stack permutations, aggregate returns and wider callees")
