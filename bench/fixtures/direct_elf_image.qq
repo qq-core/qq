@@ -1,0 +1,84 @@
+import elf64;import elf_dyn;import a64_asm;import x64_asm;import receipt
+import std/bytes;import std/fs;import std/io;import std/map;import std/os
+
+const VERSION=3000000
+const ONE_BITS=0x3ff0000000000000
+
+_x64(img *elf_dyn.Image) Buf uses alloc mem:
+ use a=x64_asm.Asm{}
+ a.mov_ri64(x64_asm.RDI,(-19) as uint)
+ abs_call=a.call_rel32()
+ a.mov_rr32(x64_asm.RAX,x64_asm.RAX)
+ a.cmp_i(x64_asm.RAX,19)
+ abs_bad=a.jcc_rel32(x64_asm.CC_NE)
+ a.xorp(true,0,0)
+ cos_call=a.call_rel32()
+ a.mov_rx(true,x64_asm.RAX,0)
+ a.mov_ri64(x64_asm.RCX,ONE_BITS)
+ a.cmp(x64_asm.RAX,x64_asm.RCX)
+ cos_bad=a.jcc_rel32(x64_asm.CC_NE)
+ ver_call=a.call_rel32()
+ a.mov_rr32(x64_asm.RAX,x64_asm.RAX)
+ a.cmp_i(x64_asm.RAX,VERSION)
+ ver_bad=a.jcc_rel32(x64_asm.CC_B)
+ a.mov_ri64(x64_asm.RDI,0)
+ exit=a.jmp_rel32()
+ for off in [abs_bad,cos_bad,ver_bad]: a.patch_here(off)
+ a.mov_ri64(x64_asm.RDI,1)
+ a.patch_here(exit)
+ a.mov_ri64(x64_asm.RAX,231);a.syscall_();a.ud2()
+ if !img.layout(elf64.PAGE_X64,a.pos(),0): return str.buf_new()
+ for i,off in [abs_call,cos_call,ver_call]:
+  if !a.patch_vm(off,img.core.text_va,img.target(i)): return str.buf_new()
+ img.emit(elf64.EM_X86_64,elf64.PAGE_X64,0,a.code.as_str(),"",16)
+
+_arm(img *elf_dyn.Image) Buf uses alloc mem:
+ use a=a64_asm.Asm{}
+ a.movn(0,18,0)
+ abs_call=a.reserve()
+ a.cmp_imm(0,19)
+ abs_bad=a.reserve()
+ a.fmov_to(true,0,31)
+ cos_call=a.reserve()
+ a.fmov_from(true,0,0)
+ a.mov_imm64(1,ONE_BITS)
+ a.cmp(0,1)
+ cos_bad=a.reserve()
+ ver_call=a.reserve()
+ a.mov_imm64(1,VERSION)
+ a.cmp32(0,1)
+ ver_bad=a.reserve()
+ a.movz(0,0,0)
+ exit=a.reserve()
+ a.patch_cc_here(abs_bad,a64_asm.CC_NE)
+ a.patch_cc_here(cos_bad,a64_asm.CC_NE)
+ a.patch_cc_here(ver_bad,a64_asm.CC_LO)
+ a.movz(0,1,0)
+ a.patch_b_here(exit)
+ a.movz(8,94,0);a.emit(0xd4000001);a.brk(0)
+ if !img.layout(elf64.PAGE_A64,a.pos()*4,0): return str.buf_new()
+ for i,off in [abs_call,cos_call,ver_call]:
+  t=(img.target(i)-img.core.text_va)/4
+  a.words[off]=a64_asm.encode_bl((t as int)-(off as int)) as word
+ img.emit(elf64.EM_AARCH64,elf64.PAGE_A64,0,bytes.u32_le_view(a.words[..]),"",16)
+
+_verify(target,image str) bool uses alloc io mem:
+ result=receipt.verify_bytes(target,image)
+ if !result.ok: receipt.print_verify_err(result)
+ result.ok
+
+main() int uses alloc io mem:
+ target=os.argv(1)
+ if os.argc()==4:
+  use image=fs.read_all(os.argv(2)) !_ {return 2}
+  return if _verify(target,image.as_str()): 0 else: 1
+ arm=target=="aarch64-linux"
+ use img=elf_dyn.Image{}
+ use seen=map.str_new()
+ for name in ["abs","cos","sqlite3_libversion_number"]: _=img.intern(&seen,name)
+ libs=["sqlite3","m","c","sqlite3"]
+ _=img.finish(&seen,libs[..],if arm: elf64.EM_AARCH64 else: elf64.EM_X86_64)
+ use image=if arm: _arm(&img) else: _x64(&img)
+ if !_verify(target,image.as_str()): return 1
+ fs.write_all(os.argv(2),image.as_str()) !_ {return 2}
+ 0

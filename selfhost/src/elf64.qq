@@ -34,9 +34,9 @@ struct Layout:
 
 align_up(v, a uint) uint: pool.align_u(v, a)
 
-compute_layout(base_va, page_sz, text_len, ro_len, data_len uint) Layout:
+compute_layout(base_va, page_sz, text_len, ro_len, data_len uint, phnum uint=3) Layout:
  pg = if page_sz < 1: PAGE_X64 else: page_sz
- text_off = align_up(_EHDR_SZ + 3 * _PHDR_SZ, 16)
+ text_off = align_up(_EHDR_SZ + phnum * _PHDR_SZ, 16)
  ro_off = align_up(text_off + text_len, 16)
  rx_end = ro_off + ro_len
  rw_page = align_up(rx_end, pg)
@@ -49,23 +49,28 @@ compute_layout(base_va, page_sz, text_len, ro_len, data_len uint) Layout:
   data_off=data_off data_va=data_va bss_va=bss_va
  }
 
-_pad_off(b *Buf, off uint):
+pkg pad_off(b *Buf, off uint):
  while b.len < off: b.push_byte(0)
+_pad_off(b *Buf, off uint): pad_off(b,off)
 
-_put_phdr(b *Buf, kind, flags, off, va, fsz, msz, al uint):
+pkg put_phdr(b *Buf, kind, flags, off, va, fsz, msz, al uint):
  put32(b, kind); put32(b, flags); put64(b, off); put64(b, va)
  put64(b, va); put64(b, fsz); put64(b, msz); put64(b, al)
+_put_phdr(b *Buf, kind, flags, off, va, fsz, msz, al uint): put_phdr(b,kind,flags,off,va,fsz,msz,al)
 
-_put_shdr_ex(b *Buf, name, kind, flags, addr, off, sz, link, info, al, entsz uint):
+pkg put_shdr_ex(b *Buf, name, kind, flags, addr, off, sz, link, info, al, entsz uint):
  put32(b, name); put32(b, kind); put64(b, flags); put64(b, addr)
  put64(b, off); put64(b, sz); put32(b, link); put32(b, info); put64(b, al); put64(b, entsz)
+_put_shdr_ex(b *Buf, name, kind, flags, addr, off, sz, link, info, al, entsz uint):
+ put_shdr_ex(b,name,kind,flags,addr,off,sz,link,info,al,entsz)
 
 _put_shdr(b *Buf, name, kind, flags, addr, off, sz, al uint):
  _put_shdr_ex(b, name, kind, flags, addr, off, sz, 0, 0, al, 0)
 
-_put_sym(b *Buf, name_off, info, shndx, val, sz uint):
+pkg put_sym(b *Buf, name_off, info, shndx, val, sz uint):
  put32(b, name_off); b.push_byte(info as byte); b.push_byte(0); put16(b, shndx)
  put64(b, val); put64(b, sz)
+_put_sym(b *Buf, name_off, info, shndx, val, sz uint): put_sym(b,name_off,info,shndx,val,sz)
 
 _build_shstrtab(with_syms bool) Buf:
  s = str.buf_with_cap(if with_syms: 56 else: 40)

@@ -1,0 +1,237 @@
+/// ELF64 imports with eager JUMP_SLOT relocations. The loader seals the GOT
+/// and dynamic table before entering the program. Writable globals start on
+/// the next page, including on AArch64 kernels with 64 KiB pages.
+import a64_asm: put16,put32,put64
+import elf64: BASE_VA,EM_AARCH64,align_up,pad_off,put_phdr,put_shdr_ex,put_sym
+
+pkg const PHNUM=8
+pkg const NSECT=8
+const _PHOFF=64
+const _RELA_SIZE=24
+
+pkg struct Image:
+ names Buf
+ symbols,hashes,needed Vec<uint>
+ core elf64.Layout
+ interp str
+ stride,plt,path,sym,strings,hash,rela,rx_end,rw,got,file_end uint
+
+pkg Image.active() bool: symbols.len!=0
+
+// Preserve first use order after dead code removal and identical code folding.
+pkg Image.intern(seen *map.StrMap,name str) uint uses alloc:
+ if id=seen.get(name): return id
+ id=symbols.len
+ seen.set(name,id)
+ if id==0: names.push_byte(0)
+ symbols.push(names.len)
+ hashes.push(_elf_hash(name))
+ names.push(name)
+ names.push_byte(0)
+ id
+
+_elf_hash(name str) uint:
+ h=0
+ for c in name:
+  h=(h<<4)+(c as uint)
+  h=(h^((h&0xf0000000)>>24))&0xfffffff
+ h
+
+_soname(sp *pool.Pool,lib str) str uses alloc:
+ match lib:
+  "c": "libc.so.6"
+  "m": "libm.so.6"
+  "pthread": "libpthread.so.0"
+  "dl": "libdl.so.2"
+  "rt": "librt.so.1"
+  "sqlite3": "libsqlite3.so.0"
+  "z": "libz.so.1"
+  "stdc++": "libstdc++.so.6"
+  _: if str.contains(lib,".so.")||str.ends_with(lib,".so"): lib else: pool.join3(sp,"lib",lib,".so")
+
+Image._need(seen *map.StrMap,name str) uses alloc:
+ if seen.has(name): return
+ seen.set(name,0)
+ needed.push(names.len)
+ names.push(name)
+ names.push_byte(0)
+
+pkg Image.finish(seen *map.StrMap,libs const []str,machine uint) uint uses alloc:
+ if !active()&&libs.len==0: return ast.NO
+ start=intern(seen,"__libc_start_main")
+ use sp=pool.pool_new()
+ use dsos=map.str_new()
+ for lib in libs: _need(&dsos,_soname(&sp,lib))
+ // These libraries are implicit in the hosted C driver too.
+ _need(&dsos,"libm.so.6")
+ _need(&dsos,"libc.so.6")
+ arm=machine==EM_AARCH64
+ interp=if arm: "/lib/ld-linux-aarch64.so.1" else: "/lib64/ld-linux-x86-64.so.2"
+ stride=if arm: 12 else: 8
+ start
+
+pkg Image.layout(page,code,ro uint) bool:
+ core=elf64.compute_layout(BASE_VA,page,code,ro,0,if active(): PHNUM else: 3)
+ if !active(): return true
+ n=symbols.len
+ plt=align_up(core.ro_off+ro,16)
+ path=plt+stride*n
+ sym=align_up(path+interp.len+1,8)
+ strings=sym+24*(n+1)
+ hash=align_up(strings+names.len,4)
+ rela=align_up(hash+4*(3+2*n),8)
+ rx_end=rela+_RELA_SIZE*n
+ rw=align_up(rx_end,page)
+ got=rw+16*(needed.len+12)
+ file_end=got+8*(3+n)
+ core.bss_va=BASE_VA+align_up(file_end,page)
+ core.data_va=core.bss_va
+ // All RIP-relative offsets, dynstr indices and symbol indices fit their fields.
+ file_end<=0x7fffffff
+
+pkg Image.target(id uint) uint: BASE_VA+plt+stride*id
+
+pkg Image.programs(out *Buf,page,bss uint) uses alloc:
+ headers=56*PHNUM
+ put_phdr(out,6,4,_PHOFF,BASE_VA+_PHOFF,headers,headers,8)
+ put_phdr(out,3,4,path,BASE_VA+path,interp.len+1,interp.len+1,1)
+ put_phdr(out,1,5,0,BASE_VA,rx_end,rx_end,page)
+ sealed=core.bss_va-(BASE_VA+rw)
+ put_phdr(out,1,6,rw,BASE_VA+rw,file_end-rw,sealed+bss,page)
+ put_phdr(out,2,6,rw,BASE_VA+rw,got-rw,got-rw,8)
+ put_phdr(out,0x6474e552,4,rw,BASE_VA+rw,file_end-rw,sealed,1)
+ put_phdr(out,0x6474e551,6,0,0,0,0,16)
+
+Image._stubs(out *Buf) uses alloc:
+ pad_off(out,plt)
+ for i..symbols.len:
+  slot=got+8*(3+i)
+  if stride==8:
+   // jmp qword ptr [rip + disp32], followed by a two-byte nop.
+   put16(out,0x25ff)
+   put32(out,slot-(out.len+4))
+   put16(out,0x9066)
+  else:
+   // adrp x16, page(slot) / ldr x16, [x16, lo12(slot)] / br x16
+   pages=(slot>>12)-(out.len>>12)
+   put32(out,a64_asm.encode_adrp(16,pages as int) as uint)
+   put32(out,0xf9400210|(((slot&4095)>>3)<<10))
+   put32(out,0xd61f0200)
+
+Image._hash_table(out *Buf) uses alloc:
+ n=hashes.len
+ use heads=vec.zeros<uint>(n)
+ use chain=vec.zeros<uint>(n+1)
+ for i..n:
+  b=hashes[i]%n
+  chain[i+1]=heads[b]
+  heads[b]=i+1
+ put32(out,n)
+ put32(out,n+1)
+ for id in heads: put32(out,id)
+ for id in chain: put32(out,id)
+
+_tag(out *Buf,kind,value uint) uses alloc:
+ put64(out,kind)
+ put64(out,value)
+
+pkg Image.payload(out *Buf) uses alloc:
+ _stubs(out)
+ out.push(interp)
+ out.push_byte(0)
+ pad_off(out,sym)
+ put_sym(out,0,0,0,0,0)
+ for name in symbols: put_sym(out,name,0x12,0,0,0)
+ out.push(names.as_str())
+ pad_off(out,hash)
+ _hash_table(out)
+ pad_off(out,rela)
+ jump_slot=if stride==8: 7 else: 1026
+ for i..symbols.len:
+  put64(out,BASE_VA+got+8*(3+i))
+  put64(out,((i+1)<<32)|jump_slot)
+  put64(out,0)
+ pad_off(out,rw)
+ for name in needed: _tag(out,1,name)
+ _tag(out,4,BASE_VA+hash)
+ _tag(out,5,BASE_VA+strings)
+ _tag(out,6,BASE_VA+sym)
+ _tag(out,10,names.len)
+ _tag(out,11,24)
+ _tag(out,3,BASE_VA+got)
+ _tag(out,2,rx_end-rela)
+ _tag(out,20,7)
+ _tag(out,23,BASE_VA+rela)
+ // The loader fills DT_DEBUG for debuggers. All relocations are in DT_JMPREL.
+ _tag(out,21,0)
+ _tag(out,24,0) // DT_BIND_NOW
+ _tag(out,0,0)
+ put64(out,BASE_VA+rw)
+ pad_off(out,file_end)
+
+pkg section_names(s *Buf) uses alloc:
+ s.push(".interp\0.plt\0.dynsym\0.dynstr\0.hash\0.rela.plt\0.dynamic\0.got.plt\0")
+
+pkg Image.sections(b *Buf,name,first uint) uses alloc:
+ sy=first+2
+ st=first+3
+ put_shdr_ex(b,name,1,2,BASE_VA+path,path,interp.len+1,0,0,1,0)
+ put_shdr_ex(b,name+8,1,6,BASE_VA+plt,plt,path-plt,0,0,16,stride)
+ put_shdr_ex(b,name+13,11,2,BASE_VA+sym,sym,strings-sym,st,1,8,24)
+ put_shdr_ex(b,name+21,3,2,BASE_VA+strings,strings,names.len,0,0,1,0)
+ put_shdr_ex(b,name+29,5,2,BASE_VA+hash,hash,4*(3+2*symbols.len),sy,0,4,4)
+ put_shdr_ex(b,name+35,4,0x42,BASE_VA+rela,rela,rx_end-rela,sy,first+7,8,_RELA_SIZE)
+ put_shdr_ex(b,name+45,6,3,BASE_VA+rw,rw,got-rw,st,0,8,16)
+ put_shdr_ex(b,name+54,1,3,BASE_VA+got,got,file_end-got,0,0,8,8)
+
+// Hosted images use their own program headers and keep the static writer independent.
+_header(out *Buf,machine,entry,shoff,count,names uint) uses alloc:
+ out.push("\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0")
+ put16(out,2);put16(out,machine);put32(out,1)
+ put64(out,entry);put64(out,_PHOFF);put64(out,shoff);put32(out,0)
+ put16(out,64);put16(out,56);put16(out,PHNUM)
+ put16(out,64);put16(out,count);put16(out,names)
+
+pkg Image.emit(machine,page,entry uint,text,ro str,bss uint,syms ?const *Vec<elf64.Sym>=none) Buf uses alloc mem:
+ sym_count=if sv=syms: sv.len else: 0
+ with_syms=sym_count!=0
+ use symtab=str.buf_with_cap(if with_syms: (sym_count+1)*24 else: 0)
+ use strings=str.buf_new()
+ if with_syms:
+  strings.push_byte(0)
+  put_sym(&symtab,0,0,0,0,0)
+  if sv=syms:
+   for s in sv[..]:
+    put_sym(&symtab,strings.len,0x12,1,core.text_va+s.off,s.size)
+    strings.push(s.name);strings.push_byte(0)
+ use names=str.buf_with_cap(112)
+ names.push("\0.text\0.rodata\0.bss\0.shstrtab\0")
+ if with_syms: names.push(".symtab\0.strtab\0")
+ dynamic_names=names.len
+ section_names(&names)
+ shstr_idx=3+((ro.len!=0) as uint)
+ first=shstr_idx+1+(if with_syms: 2 else: 0)
+ symoff=align_up(file_end,8)
+ stroff=symoff+symtab.len
+ namesoff=align_up(stroff+strings.len,8)
+ shoff=align_up(namesoff+names.len,8)
+ count=first+NSECT
+ out=str.buf_with_cap(shoff+64*count)
+ _header(&out,machine,core.text_va+entry,shoff,count,shstr_idx)
+ programs(&out,page,align_up(bss,page))
+ put_phdr(&out,0,0,0,0,0,0,0)
+ pad_off(&out,core.text_off);out.push(text)
+ pad_off(&out,core.ro_off);out.push(ro)
+ payload(&out)
+ pad_off(&out,symoff);out.push(symtab.as_str());out.push(strings.as_str())
+ pad_off(&out,namesoff);out.push(names.as_str());pad_off(&out,shoff)
+ put_shdr_ex(&out,0,0,0,0,0,0,0,0,0,0)
+ put_shdr_ex(&out,1,1,6,core.text_va,core.text_off,text.len,0,0,16,0)
+ if ro.len!=0: put_shdr_ex(&out,7,1,2,core.ro_va,core.ro_off,ro.len,0,0,16,0)
+ put_shdr_ex(&out,15,8,3,core.bss_va,file_end,bss,0,0,16,0)
+ put_shdr_ex(&out,20,3,0,0,namesoff,names.len,0,0,1,0)
+ if with_syms:
+  put_shdr_ex(&out,30,2,0,0,symoff,symtab.len,shstr_idx+2,1,8,24)
+  put_shdr_ex(&out,38,3,0,0,stroff,strings.len,0,0,1,0)
+ sections(&out,dynamic_names,first)
+ out

@@ -205,7 +205,8 @@ _check_fn(
    if pc < text_sz && pc != f && _bget(is_fn, pc) && st.sp == 0 && st.sv == 0 && st.dirty == 0 && st.layout == 0 && !st.did_and && (st.xdirty&0xffc0)==0: break
  (true, "", 0)
 
-_verify_x64_text(data str, text_off, text_sz, text_va, entry_off uint, is_pe bool, iat_rva, iat_sz uint) McVerifyRes uses alloc mem:
+_verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
+ iat_rva,iat_sz uint,plt verify_elf_dyn.Plt) McVerifyRes uses alloc mem:
  p=data.ptr; muls=vec.new<uint>()
  idx_of = vec.zeros<word>(text_sz)
  bw = (text_sz + 63) / 64
@@ -219,6 +220,10 @@ _verify_x64_text(data str, text_off, text_sz, text_va, entry_off uint, is_pe boo
  while off < text_sz:
   d=decode(p,text_off+off,text_off+text_sz,is_pe)
   if !d.ok || d.len == 0: return _fail("illegal or truncated x86-64 instruction", text_off + off)
+  // A direct call to a validated PLT entry has an indirect callee.
+  if d.kind==XK_CALL&&plt.end!=0:
+   t=((off+d.len) as int+d.imm) as uint
+   if t>=plt.start&&t<plt.end&&(t-plt.start)%8==0: d.kind=XK_CALL_IND
   insns++; idx_of[off] = insns as word
   op_info.push(
    (d.len & 15) | ((d.kind & 31) << 4) | ((d.reg & 31) << 9)
@@ -338,7 +343,9 @@ verify_elf64(data str) McVerifyRes uses alloc mem:
  if text_sz > 0xffffffff: return _fail("ELF64 .text exceeds 32-bit instruction-index capacity", text_off)
  if text_off > data.len || text_sz > data.len - text_off: return _fail("invalid or missing ELF64 .text section", text_off)
  if e_entry < text_va || e_entry - text_va >= text_sz: return _fail("ELF64 entry point outside .text", 24)
- _verify_x64_text(data, text_off, text_sz, text_va, e_entry - text_va, false, 0, 0)
+ plt=verify_elf_dyn.check(data,62,text_off,text_sz,text_va)
+ if plt.err.len!=0: return _fail(plt.err,plt.off)
+ _verify_x64_text(data,text_off,text_sz,text_va,e_entry-text_va,false,0,0,plt)
 
 /// Independently verifies a PE32+ x86-64 (`x86_64-windows`) binary from raw artifact bytes.
 verify_pe(data str) McVerifyRes uses alloc mem:
@@ -364,4 +371,4 @@ verify_pe(data str) McVerifyRes uses alloc mem:
    text_sz = if vsz < rsz: vsz else: rsz; text_rva = rva; text_off = roff; has_text = true; break
  if !has_text || text_sz == 0 || text_off > data.len || text_sz > data.len - text_off: return _fail("invalid or missing PE32+ .text section", text_off)
  if entry_rva < text_rva || entry_rva - text_rva >= text_sz: return _fail("PE32+ entry point outside .text", opt + 16)
- _verify_x64_text(data, text_off, text_sz, text_rva, entry_rva - text_rva, true, iat_rva, iat_sz)
+ _verify_x64_text(data, text_off, text_sz, text_rva, entry_rva - text_rva, true, iat_rva, iat_sz, verify_elf_dyn.Plt{})

@@ -479,4 +479,6 @@ verify_elf64(data str) McVerifyRes uses alloc mem:
   return _fail("invalid or missing ELF64 .text section", text_off)
  if e_entry < text_va || e_entry - text_va >= text_sz || ((e_entry - text_va) & 3) != 0:
   return _fail("ELF64 entry point outside .text", 24)
- _verify_text(p, text_off, text_sz, text_va, (e_entry - text_va) / 4, 0, 0, false)
+ plt=verify_elf_dyn.check(data,183,text_off,text_sz,text_va)
+ if plt.err.len!=0: return _fail(plt.err,plt.off)
+ _verify_text(p,text_off,text_sz,text_va,(e_entry-text_va)/4,plt.start/4,plt.end/4,plt.end!=0)
