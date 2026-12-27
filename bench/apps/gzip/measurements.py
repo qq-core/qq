@@ -12,9 +12,31 @@ import zlib
 from contextlib import contextmanager
 
 from apps.flagship import digest, order, vmhwm
+from measure import round_orders
 
 MIB = 1024 * 1024
 CHUNK = MIB
+WILLIAMS = "williams"
+ROUND_TRANSITIONS = "round-transitions"
+_TRANSITION_CYCLES = {3: 6, 4: 12}
+
+
+def schedule_kind(count):
+    return ROUND_TRANSITIONS if count in _TRANSITION_CYCLES else WILLIAMS
+
+
+def balance_block(count, kind):
+    if kind == ROUND_TRANSITIONS:
+        return _TRANSITION_CYCLES[count]
+    return count * (1 + count % 2)
+
+
+def schedule(programs, runs, kind):
+    if kind == ROUND_TRANSITIONS:
+        yield from round_orders(programs, runs, warmup=1)
+    else:
+        for number in range(-1, runs):
+            yield tuple(order(programs, number))
 
 
 @contextmanager
@@ -81,10 +103,10 @@ def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concate
 
 def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False):
     warmup, rounds, sizes = [], [], {}
-    for number in range(runs + 1):
+    for number, names in enumerate(schedule(tuple(jobs), runs, schedule_kind(len(jobs)))):
         row = []
         # A separate observed warmup leaves the process timer free of RSS sampling.
-        for name in order(list(jobs), number - 1):
+        for name in names:
             output = jobs[name][1]
             size, elapsed, peak = run_job(name, jobs[name], child_env, observe=number == 0,
                                           atomic_stdout=atomic_stdout)

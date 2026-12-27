@@ -8,12 +8,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from apps.flagship import order
+from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind
 from apps.gzip.report import replay
 
 
-def recorded(operation="decompress", rounds=12):
-    names = ["qq", "gzip", "flate2-rust-backend"]
+def recorded(operation="decompress", rounds=12, *, schema=1, four_arms=False):
+    names = ("qq", "gzip", "flate2-rust-backend")
+    if four_arms:
+        names += ("zlib-ng-native",)
+    kind = WILLIAMS if schema == 1 else schedule_kind(len(names))
+    block = balance_block(len(names), kind)
     original = dict(path="/corpus", bytes=240, sha256="a" * 64)
     compressed = dict(path="/archive", bytes=91, sha256="b" * 64)
     decode = operation == "decompress"
@@ -24,9 +28,9 @@ def recorded(operation="decompress", rounds=12):
     build = dict(argv=["/qq", "build", "--release", "--receipt", "/receipt", "-o", "/qq-gzip", "/main.qq"],
                  receipt=receipt, safety=safety, compiler_sha256="e" * 64)
     rows = []
-    for i in range(-1, rounds):
+    for i, ordered in enumerate(schedule(names, rounds, kind), -1):
         row = []
-        for name in order(names, i):
+        for name in ordered:
             sample = dict(program=name, output_bytes=240 if decode else 100,
                           output_sha256=original["sha256"] if decode else "f" * 64)
             if i < 0:
@@ -39,10 +43,14 @@ def recorded(operation="decompress", rounds=12):
                    q3_wall_ns=133, bytes_per_second=1e9 * 240 / 122, vmhwm_kib=None)
     programs = {name: dict(argv=[f"/{name}", original["path"]], output=f"/{name}.out", stdout=False)
                 for name in names}
-    return dict(schema=1, operation=operation, input=original, timed_input=compressed if decode else original,
-                programs=programs, sha256=dict.fromkeys(names, "d" * 64),
-                block_size=6, balanced=rounds % 6 == 0, qq=build, warmup=rows[0], rounds=rows[1:],
-                summary={name: metrics.copy() for name in names} if rounds >= 9 else None)
+    report = dict(schema=schema, operation=operation, input=original, timed_input=compressed if decode else original,
+                  programs=programs, sha256=dict.fromkeys(names, "d" * 64),
+                  block_size=block, balanced=rounds % block == 0, qq=build, warmup=rows[0], rounds=rows[1:],
+                  summary={name: metrics.copy() for name in names} if rounds >= 9 else None)
+    if schema == 2:
+        report["schedule"] = kind
+        report["sha256"]["measure"] = "e" * 64
+    return report
 
 
 class GzipReportTest(unittest.TestCase):
@@ -54,6 +62,21 @@ class GzipReportTest(unittest.TestCase):
         compression["rounds"][0][0]["output_sha256"] = "c" * 64
         self.assertEqual(replay(compression)["summary"]["qq"]["output_bytes"], 100)
         self.assertIsNone(replay(recorded(rounds=3))["summary"])
+
+    def test_four_arm_transition_schedule_replays_one_complete_cycle(self):
+        legacy = recorded(four_arms=True)
+        self.assertTrue(replay(legacy)["balanced"])
+        report = json.loads(json.dumps(recorded(schema=2, four_arms=True), sort_keys=True))
+        self.assertEqual(report["block_size"], 12)
+        self.assertTrue(replay(report)["balanced"])
+        partial = recorded(rounds=8, schema=2, four_arms=True)
+        self.assertFalse(replay(partial)["balanced"])
+        partial["balanced"] = True
+        with self.assertRaisesRegex(ValueError, "invalid round count or balance"):
+            replay(partial)
+        report["warmup"] = legacy["warmup"]
+        with self.assertRaisesRegex(ValueError, "warmup order mismatch"):
+            replay(report)
 
     def test_wrong_output_order_memory_and_summary_fail(self):
         original = recorded()

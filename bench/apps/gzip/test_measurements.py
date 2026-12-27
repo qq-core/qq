@@ -21,7 +21,7 @@ from apps.gzip.run import measurement_storage
 
 class Measurements(unittest.TestCase):
     def test_report_contains_verified_rounds_and_distinct_memory_samples(self):
-        names = ("qq", "gzip", "flate2")
+        names = ("qq", "gzip", "zlib-ng", "flate2")
         plain = b"sample\n" * 40
         archive = gzip.compress(plain, mtime=0)
         with TemporaryDirectory() as folder, redirect_stdout(StringIO()):
@@ -47,12 +47,12 @@ class Measurements(unittest.TestCase):
         self.assertEqual(len(result["rounds"]), 12)
         self.assertEqual(set(row["program"] for row in result["warmup"]), set(names))
         self.assertTrue(all(row["vmhwm_kib"] == 1024 and "wall_ns" not in row for row in result["warmup"]))
-        expected_pairs = Counter(dict.fromkeys(permutations(names, 2), 2))
-        for start in (0, 6):
-            block = [[row["program"] for row in r] for r in result["rounds"][start:start + 6]]
-            self.assertEqual(Counter(pair for row in block for pair in zip(row, row[1:])), expected_pairs)
-            for column in zip(*block):
-                self.assertEqual(Counter(column), Counter(dict.fromkeys(names, 2)))
+        order = [tuple(s["program"] for s in row) for row in result["rounds"]]
+        stream = (result["warmup"][-1]["program"],) + sum(order, ())
+        self.assertEqual(Counter(zip(stream, stream[1:])), Counter(dict.fromkeys(permutations(names, 2), 4)))
+        for start in (0, 4, 8):
+            for column in zip(*order[start:start + 4]):
+                self.assertEqual(Counter(column), Counter(names))
         for row in (s for r in result["rounds"] for s in r):
             self.assertGreater(row["wall_ns"], 0)
             self.assertNotIn("vmhwm_kib", row)

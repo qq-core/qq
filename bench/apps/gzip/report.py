@@ -9,8 +9,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from apps.flagship import order
-from apps.gzip.measurements import summary_rows
+from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind, summary_rows
 
 
 def require(condition, message):
@@ -48,7 +47,8 @@ def check_release(report):
 
 
 def replay(report):
-    require(type(report["schema"]) is int and report["schema"] == 1, "unknown report schema")
+    schema = report["schema"]
+    require(type(schema) is int and schema in (1, 2), "unknown report schema")
     operation = report["operation"]
     require(operation in ("compress", "decompress"), "unknown operation")
     source, timed = report["input"], report["timed_input"]
@@ -67,18 +67,22 @@ def replay(report):
     check_release(report)
     count = len(programs)
     rounds = report["rounds"]
-    block = count * (1 + count % 2)
+    kind = WILLIAMS if schema == 1 else schedule_kind(count)
+    if schema == 2:
+        require(report.get("schedule") == kind and is_sha256(hashes.get("measure")), "invalid schedule identity")
+    block = balance_block(count, kind)
     require(bool(rounds) and type(report["block_size"]) is int and report["block_size"] == block
             and report["balanced"] is (len(rounds) % block == 0), "invalid round count or balance")
 
     # The first recorded round determines the base order even if JSON keys are sorted.
     first = [s["program"] for s in rounds[0]]
     require(len(first) == count and set(first) == set(programs), "first round program mismatch")
-    names = [name for _, name in sorted(zip(order(range(count), 0), first))]
+    _, first_positions = schedule(tuple(range(count)), 1, kind)
+    names = tuple(name for _, name in sorted(zip(first_positions, first)))
     sizes = {}
-    for number, row in enumerate([report["warmup"], *rounds]):
+    for number, (row, expected) in enumerate(zip([report["warmup"], *rounds], schedule(names, len(rounds), kind))):
         label = f"round {number}" if number else "warmup"
-        require([s["program"] for s in row] == order(names, number - 1), f"{label} order mismatch")
+        require(tuple(s["program"] for s in row) == expected, f"{label} order mismatch")
         for sample in row:
             name = sample["program"]
             size, digest = sample["output_bytes"], sample["output_sha256"]

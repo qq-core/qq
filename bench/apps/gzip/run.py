@@ -23,7 +23,8 @@ CHUNK = MIB
 
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, source_revision
-from apps.gzip.measurements import compare, summarize, verify, write_report
+from apps.gzip.measurements import (ROUND_TRANSITIONS, balance_block, compare, schedule_kind, summarize,
+                                    verify, write_report)
 
 
 def make_ndjson(path: pathlib.Path, minimum: int) -> None:
@@ -320,7 +321,7 @@ def main() -> int:
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
         harness = {"app": APP, "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py",
-                   "measurements": APP.with_name("measurements.py")}
+                   "measurements": APP.with_name("measurements.py"), "measure": ROOT / "bench/measure.py"}
         if native:
             harness["included-adapter-source"] = APP.with_name("zlib_ng.c")
         if python_cli:
@@ -386,12 +387,14 @@ def main() -> int:
             jobs["gzip"] = gnu_job
             versions["python-zlib-ng"] = zlib_ng_cli_job(python_cli, level, source, temp, jobs, modules, child_env)
         operation = "decompress" if args.decode else "compress"
-        # Odd program counts need the reversed square too, to balance immediate predecessors.
-        block = len(jobs) * (1 + len(jobs) % 2)
+        kind = schedule_kind(len(jobs))
+        block = balance_block(len(jobs), kind)
         runs = args.runs or ((9 + block - 1) // block) * block
         affinity = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
         print(f"operation={operation} rounds={runs} warmups=1 rss=separate-sampled-VmHWM "
-              f"order={'partial' if runs % block else 'balanced'} affinity={affinity or 'unknown'}")
+              f"schedule={kind} order={'partial' if runs % block else 'balanced'} affinity={affinity or 'unknown'}")
+        predecessor_scope = "within and across rounds" if kind == ROUND_TRANSITIONS else "within each round"
+        print(f"Complete blocks balance predecessors {predecessor_scope}.")
         print("Timing includes startup and output open through close. The runner does not call fsync.")
         atomic_stdout = native is not None or python_cli is not None
         if atomic_stdout:
@@ -428,7 +431,7 @@ def main() -> int:
         if args.json:
             if storage != measurement_storage(corpus, source, temp):
                 raise RuntimeError("benchmark mounts changed during the run")
-            report = dict(schema=1, base_revision=revision, operation=operation, profile=profile,
+            report = dict(schema=2, schedule=kind, base_revision=revision, operation=operation, profile=profile,
                           level=None if args.decode_archive else args.level,
                           host=dict(platform=host, cpu_model=cpu_model(), affinity=affinity,
                                     governors=[governor(cpu) for cpu in affinity] if affinity else None),
