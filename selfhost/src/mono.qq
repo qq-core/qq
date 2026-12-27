@@ -253,7 +253,7 @@ layout_struct(sm *Sema, sid uint, mi uint, fs_ uint, fn_ uint, ss uint, sn uint,
   sm.structs[sid].f_n = fn_
   sm.structs[sid].size = nsz
   sm.structs[sid].align = mal
-  if cur.f_n!=fn_: sm.index_fields(sid)
+  sm.index_layout(sid,cur.f_n!=fn_)
  chg
 
 layout_enum(sm *Sema, eid uint, mi uint, vs uint, vn uint, ss uint, sn uint, fi uint, rep bool) bool uses alloc mem io:
