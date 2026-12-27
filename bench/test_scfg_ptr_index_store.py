@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Check pointer-index writes invalidate pointee borrows in both SCFG solvers."""
+import argparse
+from collections import Counter
+from pathlib import Path
+import tempfile
+
+from test_scfg_cutover_gate import ROOT, check
+
+
+def cases():
+    yield "pointee_write", """f() uint uses mem:
+ a=1
+ p=&a
+ v=&p[0]
+ p[0]=9
+ *v
+    """, [("E130", 6, 3)]
+    yield "alias_write", """f() uint uses mem:
+ a=1
+ p=&a
+ q=p
+ v=&q[0]
+ p[0]=9
+ *v
+    """, [("E130", 7, 3)]
+    yield "field_pointer_write", """struct H: p *uint
+f() uint uses mem:
+ a=1
+ h=H{p=&a}
+ v=&h.p[0]
+ h.p[0]=9
+ *v
+    """, [("E130", 7, 3)]
+    yield "raw_backing_rebind", """struct Buffer: ptr *byte,len uint
+Buffer.backing() const *byte: ptr
+Buffer.copy_bytes(data const *byte,n uint) uses mem:
+ if n>1: data=backing()
+ out=ptr+len
+ for i..n { v=data[i]; out[i]=v }
+""", []
+    yield "raw_backing_siblings", """struct Table: first,second *uint
+Table.f(i uint) uint uses mem:
+ a=first+1
+ b=second+1
+ a[i]=1
+ b[i]
+""", []
+    yield "explicit_address_or_raw_backing", """struct Table: ptr *uint
+Table.update(choose_local bool) uint uses mem:
+ n=1
+ p=if choose_local: &n else: ptr
+ v=&n
+ p[0]=9
+ *v
+""", [("E130", 7, 3)]
+    yield "snapshot", """f() uint uses mem:
+ a=1
+ p=&a
+ x=p[0]
+ p[0]=9
+ x
+""", []
+    yield "no_write", """f() uint uses mem:
+ a=1
+ p=&a
+ v=&p[0]
+ *v
+""", []
+    yield "nested_pointer_field_write", """struct Cell: n,spare uint
+struct Box: p *Cell
+f() uint uses mem:
+ a=Cell{1,2}
+ b=Box{&a}
+ v=&a.spare
+ b.p[0].spare=9
+ *v
+""", [("E130", 8, 3)]
+    yield "pointer_field_sibling", """struct Cell: n,spare uint
+struct Box: p *Cell
+f() uint uses mem:
+ a=Cell{1,2}
+ b=Box{&a}
+ v=&a.n
+ b.p[0].spare=9
+ *v
+""", []
+    yield "dynamic_pointer_index", """struct Cell: n,spare uint
+struct Box: p *Cell
+f(i uint) uint uses mem:
+ a=Cell{1,2}
+ b=Box{&a}
+ v=&a.n
+ b.p[i].spare=9
+ *v
+""", [("E130", 8, 3)]
+    yield "nonzero_pointer_index", """struct Cell: n,spare uint
+struct Box: p *Cell
+f() uint uses mem:
+ a=Cell{1,2}
+ b=Box{&a}
+ v=&a.n
+ b.p[1].spare=9
+ *v
+""", [("E130", 8, 3)]
+    yield "alias_pointer_field_sibling", """struct Cell: n,spare uint
+struct Box: p *Cell
+f() uint uses mem:
+ a=Cell{1,2}
+ b=Box{&a}
+ q=b.p
+ v=&a.n
+ q[0].spare=9
+ *v
+""", []
+    yield "alias_pointer_field_write", """struct Cell: n,spare uint
+struct Box: p *Cell
+f() uint uses mem:
+ a=Cell{1,2}
+ b=Box{&a}
+ q=b.p
+ v=&a.spare
+ q[0].spare=9
+ *v
+""", [("E130", 9, 3)]
+    yield "pointer_chain_write", """f() uint uses mem:
+ a=1
+ p=&a
+ pp=&p
+ v=&*p
+ pp[0][0]=9
+ *v
+    """, [("E130", 7, 3)]
+    yield "pointer_chain_sibling_field", """struct Cell: n,spare uint
+f() uint uses mem:
+ a=Cell{1,2}
+ p=&a
+ pp=&p
+ v=&a.n
+ pp[0][0].spare=9
+ *v
+    """, []
+    yield "pointer_chain_unknown_slot", """f(i uint) uint uses mem:
+ a=1
+ p=&a
+ pp=&p
+ v=&*p
+ pp[i][0]=9
+ *v
+    """, [("E130", 7, 3)]
+    yield "pointer_value_index_load", """f() uint uses mem:
+ a=1
+ p=&a
+ pp=&p
+ v=&a
+ r=pp[0]
+ r[0]=9
+ *v
+""", [("E130", 8, 3)]
+    yield "pointer_value_index_alias_load", """f() uint uses mem:
+ a=1
+ p=&a
+ pp=&p
+ v=&a
+ r=pp[0]
+ s=r
+ s[0]=9
+ *v
+""", [("E130", 9, 3)]
+    yield "pointer_value_index_rebind", """f() uint uses mem:
+ a=1
+ b=2
+ p=&a
+ q=&b
+ pp=&p
+ v=&a
+ r=pp[0]
+ pp[0]=&b
+ r[0]=9
+ *v
+""", [("E130", 11, 3)]
+    yield "pointer_value_dynamic_then_zero", """f(i uint) uint uses mem:
+ a=1
+ p=&a
+ pp=&p
+ ppp=&pp
+ v=&*p
+ x=ppp[i]
+ y=x[0]
+ y[0]=9
+ *v
+""", [("E130", 10, 3)]
+    yield "pointer_value_dynamic_store", """f(i uint) uint uses mem:
+ a=1
+ p=&a
+ pp=&p
+ v=&a
+ r=pp[i]
+ r[0]=9
+ *v
+""", [("E130", 8, 3)]
+    yield "pointer_value_conditional_parent", """f(c bool) uint uses mem:
+ a=1
+ b=2
+ p=&a
+ q=&b
+ pp=&p
+ if c: pp=&q
+ v=&a
+ r=pp[0]
+ r[0]=9
+ *v
+""", [("E130", 11, 3)]
+    yield "loaded_pointer_field_sibling", """struct Cell: n,spare uint
+f() uint uses mem:
+ a=Cell{1,2}
+ p=&a
+ pp=&p
+ v=&a.n
+ x=pp[0]
+ x[0].spare=9
+ *v
+""", []
+    yield "loaded_pointer_field_write", """struct Cell: n,spare uint
+f() uint uses mem:
+ a=Cell{1,2}
+ p=&a
+ pp=&p
+ v=&a.spare
+ x=pp[0]
+ x[0].spare=9
+ *v
+""", [("E130", 9, 3)]
+    yield "loaded_pointer_chain_write", """f() uint uses mem:
+ a=1
+ p=&a
+ pp=&p
+ ppp=&pp
+ v=&a
+ r=ppp[0][0]
+ r[0]=9
+ *v
+""", [("E130", 9, 3)]
+    yield "loaded_pointer_no_write", """f() uint uses mem:
+ a=1
+ p=&a
+ pp=&p
+ v=&a
+ r=pp[0]
+ x=r[0]
+ *v
+""", []
+    yield "direct_address_index_write", """f() uint uses mem:
+ a=1
+ v=&a
+ (&a)[0]=9
+ *v
+""", [("E130", 5, 3)]
+    yield "direct_address_unknown_index_write", """f(i uint) uint uses mem:
+ a=1
+ v=&a
+ (&a)[i]=9
+ *v
+""", [("E130", 5, 3)]
+    yield "direct_address_pointer_slot_rebind", """f() uint uses mem:
+ a=1
+ b=2
+ p=&a
+ v=&a
+ (&p)[0]=&b
+ *v
+""", []
+    yield "direct_address_loaded_pointer_write", """f() uint uses mem:
+ a=1
+ p=&a
+ v=&a
+ r=(&p)[0]
+ r[0]=9
+ *v
+""", [("E130", 7, 3)]
+    yield "direct_address_sibling_field_write", """struct Cell: n,spare uint
+f() uint uses mem:
+ a=Cell{1,2}
+ v=&a.n
+ (&a)[0].spare=9
+ *v
+""", []
+    yield "direct_array_address_same_field_write", """struct Cell: n,spare uint
+f() uint uses mem:
+ a=[Cell{1,2}]
+ v=&a[0].spare
+ (&a[0])[0].spare=9
+ *v
+""", [("E130", 6, 3)]
+    yield "slice_parameter_write", """f(s []uint) uint uses mem:
+ v=&s[0]
+ s[0]=9
+ *v
+""", [("E130", 4, 3)]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage0", required=True, type=Path)
+    parser.add_argument("--selfhost", required=True, type=Path)
+    args = parser.parse_args()
+    binaries = args.stage0.resolve(), args.selfhost.resolve()
+    if binaries[0].samefile(binaries[1]):
+        parser.error("Stage 0 and Selfhost must be distinct executables")
+    (ROOT / "target").mkdir(exist_ok=True)
+    passed = total = 0
+    with tempfile.TemporaryDirectory(prefix="scfg_ptr_index_", dir=ROOT / "target") as folder:
+        for name, source, expected in cases():
+            total += 1
+            path = Path(folder) / f"{name}.qq"
+            path.write_text(source)
+            first, second = (check(binary, path) for binary in binaries)
+            if first != second or first[0] != Counter(expected) or first[1]:
+                print(f"FAIL {name}", first[:2], second[:2], "expected", expected)
+                continue
+            passed += 1
+    print(f"Pointer index writes passed {passed}/{total} paired cases")
+    return int(passed != total)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

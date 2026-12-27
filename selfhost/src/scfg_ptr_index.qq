@@ -1,0 +1,140 @@
+/// Resolve the storage reached by a pointer projection before a store.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*;import scfg_sum_util;import std/vec
+
+pkg struct ScfgPointerPrefix:
+ key uint
+ exact bool
+ direct bool
+
+_push_pointer_prefix(out *Vec<ScfgPointerPrefix>,item ScfgPointerPrefix) uses alloc:
+ for i..out.len:
+  if out[i].key==item.key {out[i].exact=out[i].exact&&item.exact;out[i].direct=out[i].direct||item.direct;return}
+ out.push(item)
+
+_pointer_ty(sm *Sema,eid uint) bool:
+ eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_PTR
+
+_slice_ty(sm *Sema,eid uint) bool:
+ eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_SLICE
+
+_address_target(sm *Sema,eid,depth uint) uint:
+ if depth>=16||eid>=sm.ctx.exprs.len: return NO
+ ex=sm.ctx.exprs[eid]
+ if ex.kind==EK_ADDROF: return ex.a
+ if ex.kind==EK_CAST: return _address_target(sm,ex.b,depth+1)
+ if ex.kind==EK_TRY: return _address_target(sm,ex.a,depth+1)
+ NO
+
+_uncertain_address(sm *Sema,eid,depth uint) bool:
+ if depth>=16||eid>=sm.ctx.exprs.len: return true
+ ex=sm.ctx.exprs[eid]
+ if ex.kind==EK_INDEX:
+  if (_pointer_ty(sm,ex.a)&&
+   (ex.b>=sm.ctx.exprs.len||sm.ctx.exprs[ex.b].kind!=EK_INT||sm.ctx.exprs[ex.b].ival!=0)): return true
+  return !_pointer_ty(sm,ex.a)||_uncertain_address(sm,ex.a,depth+1)
+ if ex.kind in EK_FIELD,EK_DEREF,EK_TRY,EK_ADDROF: return _uncertain_address(sm,ex.a,depth+1)
+ if ex.kind==EK_CAST: return _uncertain_address(sm,ex.b,depth+1)
+ false
+
+_deref_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,base,depth uint) Vec<ScfgPointerPrefix> uses alloc:
+ out=vec.new<ScfgPointerPrefix>()
+ if depth>=16: return out
+ addressed=_address_target(sm,base,0)
+ if addressed!=NO: return _resolve_prefixes(sm,cfg,old,addressed,depth+1)
+ use bases=_resolve_prefixes(sm,cfg,old,base,depth+1)
+ for bi..bases.len:
+  src=bases[bi]
+  for di..old.len:
+   d=old[di]
+   if d.place!=src.key||!dep_physical(d): continue
+   exact=src.exact&&(d.flags & 1)!=0&&(d.flags & 2)==0&&d.gen==0
+   _push_pointer_prefix(&out,ScfgPointerPrefix{key=d.target exact=exact direct=false})
+ out
+
+_resolve_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,eid,depth uint) Vec<ScfgPointerPrefix> uses alloc:
+ out=vec.new<ScfgPointerPrefix>()
+ if depth>=16||eid>=sm.ctx.exprs.len||eid>=sm.einfo.len: return out
+ ex=sm.ctx.exprs[eid]
+ if ex.kind==EK_ADDROF||ex.kind==EK_TRY: return _resolve_prefixes(sm,cfg,old,ex.a,depth+1)
+ if ex.kind==EK_CAST: return _resolve_prefixes(sm,cfg,old,ex.b,depth+1)
+ if ex.kind==EK_DEREF: return _deref_prefixes(sm,cfg,old,ex.a,depth+1)
+ if ex.kind==EK_INDEX&&_pointer_ty(sm,ex.a):
+  out=_deref_prefixes(sm,cfg,old,ex.a,depth+1)
+  if ex.b>=sm.ctx.exprs.len||sm.ctx.exprs[ex.b].kind!=EK_INT||sm.ctx.exprs[ex.b].ival!=0:
+   for i..out.len: out[i].exact=false
+  return out
+ if ex.kind==EK_INDEX&&_slice_ty(sm,ex.a):
+  return out
+ if ex.kind==EK_FIELD:
+  if ex.a>=sm.einfo.len||sm.einfo[eid].rk!=RK_FIELD: return out
+  if _pointer_ty(sm,ex.a): out=_deref_prefixes(sm,cfg,old,ex.a,depth+1)
+  else: out=_resolve_prefixes(sm,cfg,old,ex.a,depth+1)
+  for i..out.len: out[i].key=compose_field_key(out[i].key,sm.einfo[eid].r2)
+  return out
+ key=expr_place_key(sm,cfg.fn_id,eid)
+ if key!=NO: out.push(ScfgPointerPrefix{key=key exact=true direct=false})
+ out
+
+_prefix_place_key(cfg const *Scfg,root,start,count uint) uint:
+ acc=root
+ for i..count:
+  pr=cfg.projections[start+i]
+  if pr.kind==SC_PROJ_FIELD: acc=compose_field_key(acc,pr.value)
+  elif pr.kind==SC_PROJ_DEREF: acc|=1<<52
+ acc
+
+pkg pointer_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,
+ eid,dst_root,start,count uint) Vec<ScfgPointerPrefix> uses alloc:
+ out=vec.new<ScfgPointerPrefix>()
+ if eid>=sm.ctx.exprs.len: return out
+ ex=sm.ctx.exprs[eid]
+ base=NO
+ if ex.kind==EK_INDEX&&_pointer_ty(sm,ex.a): base=ex.a
+ elif ex.kind==EK_DEREF&&_pointer_ty(sm,ex.a): base=ex.a
+ elif ex.kind==EK_FIELD&&_pointer_ty(sm,ex.a): base=ex.a
+ elif ex.kind==EK_IDENT&&eid<sm.einfo.len&&sm.einfo[eid].rk==RK_WITH_FIELD:
+  out.push(ScfgPointerPrefix{key=dst_root exact=true direct=false});return out
+ if base==NO: return out
+ out=_resolve_prefixes(sm,cfg,old,base,0)
+ addressed=_address_target(sm,base,0)
+ if addressed!=NO:
+  if out.len==0: return out
+  uncertain=_uncertain_address(sm,addressed,0)
+  for i..out.len:
+   out[i].direct=true
+   if uncertain: out[i].exact=false
+ if out.len==0:
+  key=expr_place_key(sm,cfg.fn_id,base)
+  if key==NO&&key_root_kind(dst_root)==SC_ROOT_TEMP: key=_prefix_place_key(cfg,dst_root,start,count)
+  if key!=NO: out.push(ScfgPointerPrefix{key=key exact=true direct=false})
+ out
+
+pkg precise_index(sm *Sema,origin uint) bool:
+ if origin>=sm.ctx.exprs.len: return false
+ ex=sm.ctx.exprs[origin]
+ if ex.kind!=EK_INDEX||ex.a>=sm.einfo.len||sm.einfo[ex.a].ty>=sm.tys.len: return false
+ _pointer_ty(sm,ex.a)&&ex.b<sm.ctx.exprs.len&&sm.ctx.exprs[ex.b].kind==EK_INT&&sm.ctx.exprs[ex.b].ival==0
+
+// A bare receiver field load can anchor a pointer value to its slot. A scalar
+// write through that value leaves the slot and the allocation intact.
+pkg scalar_backing(sm *Sema,cfg const *Scfg,d ScfgDep) bool:
+ if (d.flags & 1)==0: return true
+ recv_key=(SC_ROOT_PARAM as uint)<<56
+ if (d.kind!=1||d.gen!=0||d.storage_place!=0||d.target==recv_key||
+  key_root_only(d.target)!=recv_key||(d.target & (1<<52))!=0): return false
+ for i..cfg.ops.len:
+  o=cfg.ops[i];sp=o.span;eid=o.origin_expr
+  if (o.kind!=SC_COPY||sp.file!=d.origin.file||sp.start!=d.origin.start||sp.end!=d.origin.end||
+   sp.line!=d.origin.line||sp.col!=d.origin.col||sp.has_end!=d.origin.has_end||
+   o.src!=o.place||place_key(cfg,o.src)!=d.target||!_pointer_ty(sm,eid)): continue
+  f=sm.einfo[eid]
+  if (f.rk==RK_SELF_FIELD&&compose_field_key(recv_key,f.r2)==d.target&&
+   scfg_sum_util.is_scalar_ty(sm,sm.tys[f.ty].a)): return true
+ false
+
+// An integer offset changes a scalar pointer's position and preserves its backing.
+pkg parameter_offset(sm *Sema,eid uint) bool:
+ if eid>=sm.ctx.exprs.len||!_pointer_ty(sm,eid): return false
+ ex=sm.ctx.exprs[eid]
+ (ex.kind==EK_BINARY&&ex.a in BO_ADD,BO_SUB&&ex.b<sm.einfo.len&&ex.c<sm.einfo.len&&
+  sm.einfo[ex.b].ty==sm.einfo[eid].ty&&sm.is_int(sm.einfo[ex.c].ty))

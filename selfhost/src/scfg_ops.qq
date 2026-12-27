@@ -1,6 +1,7 @@
 /// Read checks, slot propagation, return/escape checks, and temp-copy provenance for Safety CFG.
 import scfg_reach; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_alias.*
-import scfg_drop_mut; import scfg_capture; import scfg_assign.*; import safety_flags; import safety_util; import std/vec
+import scfg_drop_mut; import scfg_capture; import scfg_assign.*; import scfg_ptr_copy
+import safety_flags; import safety_util; import std/vec
 
 _is_owning_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.OWN)!=0
 _is_view_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
@@ -289,23 +290,6 @@ pkg check_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,emit bool,out *
  if is_esc || (proj && scfg_reach.external(&st.deps, dk, drk, direct)):
   emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, loc_tgt, op.span, loc_orig, op.span)
 
-_has_inline_storage(sm *Sema, ty uint, depth uint = 0) bool:
- if ty==NO || ty>=sm.tys.len || depth>=8: return false
- t=sm.tys[ty]
- if t.kind==K_ARRAY: return true
- if t.kind!=K_STRUCT || t.a>=sm.structs.len: return false
- st=sm.structs[t.a]
- for i..st.f_n { if _has_inline_storage(sm, sm.sfields[st.f_s+i].ty, depth+1): return true }
- false
-
-_should_anchor_root(sm *Sema, origin_eid, key uint) bool:
- rk=key_root_kind(key)
- if rk==SC_ROOT_PARAM || rk==SC_ROOT_GLOBAL: return true
- if rk!=SC_ROOT_LOCAL || origin_eid>=sm.einfo.len: return false
- ty=sm.einfo[origin_eid].ty
- if ty==NO || ty>=sm.tys.len: return false
- !_is_owning_ty(sm, ty) && !_is_view_ty(sm, ty) && _has_inline_storage(sm, ty)
-
 /// Direct slice parameter synthetic table anchor check (mirrors Stage 0 `copy::table_anchor`).
 pkg table_anchor(sm *Sema, cfg const *Scfg, st const *ScfgState, src, base_eid uint) bool uses alloc:
  if base_eid==NO || base_eid>=sm.ctx.exprs.len || sm.ctx.exprs[base_eid].kind!=EK_IDENT: return false
@@ -442,7 +426,7 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
    elif d.target!=dk:
     tmp.push(ScfgDep{place=dk target=d.target gen=d.gen origin=op.span kind=d.kind flags=d.flags storage_place=d.storage_place storage_tail=d.storage_tail})
   st.clear_deps_of(dk)
-  if !take && tmp.len==0 && pk0!=NO && _should_anchor_root(sm, op.origin_expr, pk0):
+  if !take && tmp.len==0 && pk0!=NO && scfg_ptr_copy.should_anchor_root(sm, op.origin_expr, pk0):
    _=st.add_dep(dk, pk0, 0, op.span, 0)
   elif tmp.len==0 && oei.ty<sm.tys.len && sm.tys[oei.ty].kind==K_PTR && _is_owning_expr(sm,oex.a):
    _anchor_owner(sm,cfg,st,oex.a,dk,sk,op.span)
@@ -450,24 +434,12 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
    for i..tmp.len { d=tmp[i]; _=st.add_dep(dk, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
   return
  if oex.kind==EK_DEREF:
-  use dt=vec.new<ScfgDep>(); had_d=false
-  for j..st.deps.len:
-   d=st.deps[j]
-   if d.place!=sk: continue
-   if !dep_physical(d) { dt.push(d); continue }
-   had_d=true; found2=false
-   for k..st.deps.len:
-    d2=st.deps[k]
-    if d2.place==d.target && d2.target!=dk { dt.push(d2); found2=true }
-   if !found2 && d.target!=dk && _should_anchor_root(sm, op.origin_expr, d.target):
-    dt.push(ScfgDep{place=dk target=d.target gen=d.gen origin=op.span kind=0 flags=d.flags & 2})
-  if had_d:
-   st.clear_deps_of(dk)
-   for j..dt.len { d=dt[j]; _=st.add_dep(dk, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
-  else: st.copy_deps(dk, sk)
-  return
+  scfg_ptr_copy.deref_load(sm,st,op,dk,sk);return
  if oex.kind==EK_INDEX:
   bty=if oex.a<sm.einfo.len: sm.einfo[oex.a].ty else: NO
+  oty=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].ty else: NO
+  if bty<sm.tys.len && sm.tys[bty].kind==K_PTR && oty<sm.tys.len && sm.tys[oty].kind==K_PTR:
+   scfg_ptr_copy.index_load(sm, st, op, dk, sk, oex.b); return
   if bty<sm.tys.len && sm.tys[bty].kind==K_SLICE:
    inn=sm.tys[bty].a
    if !_is_owning_ty(sm, inn) && _is_str_or_scalar_record(sm, inn) && table_anchor(sm, cfg, st, sk, oex.a):
@@ -492,7 +464,7 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
  // Retained strings do not replace the address of the vector itself.
  if scfg_reach.string_vector(sm,cfg,&st.deps,op.origin_expr,sk)!=NO && incoming_parameter(sm,cfg,st,op.origin_expr,sk):
   _=st.add_dep(dk,sk,0,op.span,1,1)
- elif !has_any_place_dep(st, dk) && _should_anchor_root(sm, op.origin_expr, sk):
+ elif !has_any_place_dep(st, dk) && scfg_ptr_copy.should_anchor_root(sm, op.origin_expr, sk):
   anchor_external(sm, st, dk, sk, op)
   if !has_any_place_dep(st, dk): _=st.add_dep(dk, sk, 0, op.span, 0)
  if dk!=drk:

@@ -205,17 +205,28 @@ fn field(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp, key
     }
 }
 
-fn deref(c: &Checked, st: &mut State, facts: &Facts, op: ScfgOp, dst: u64, src: u64) {
+fn deref(c: &Checked, st: &mut State, facts: &Facts, op: ScfgOp, dst: u64, src: u64, exact: bool) {
     let mut copy = Vec::new();
     let mut found = false;
+    let pointer_value = expr_ty(c, op.origin_expr).is_some_and(|t| matches!(c.types.get(t), Ty::Ptr { .. }));
     for d in &st.deps {
         if d.place != src { continue; }
         if !d.physical() { copy.push(Dep { place: dst, ..*d }); continue; }
         found = true;
         let start = copy.len();
-        copy.extend(st.deps.iter().copied().filter(|child| child.place == d.target && child.target != dst));
+        let precise = exact && d.address && !d.conditional && d.generation == 0 && d.target & (1 << 52) == 0;
+        copy.extend(st.deps.iter().copied().filter(|child| child.target != dst && if !pointer_value || precise {
+            child.place == d.target
+        } else { root_only(child.place) == root_only(d.target) })
+            .map(|child| if !pointer_value { child } else { Dep {
+                target: if precise { child.target } else { child.target | (1 << 52) },
+                generation: child.generation.max(d.generation), reset_op: child.reset_from(*d),
+                conditional: child.conditional || d.conditional || !precise, ..child
+            } }));
         if copy.len() == start && d.target != dst && anchor(c, facts, op.origin_expr, d.target) {
-            copy.push(Dep { place: dst, target: d.target, generation: d.generation, reset_op: d.reset_op, conditional: d.conditional, origin: op.span, ..Dep::default() });
+            let target = if pointer_value && !precise { d.target | (1 << 52) } else { d.target };
+            copy.push(Dep { place: dst, target, generation: d.generation, reset_op: d.reset_op,
+                conditional: d.conditional || (pointer_value && !precise), origin: op.span, ..Dep::default() });
         }
     }
     if found {
@@ -287,6 +298,7 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
 
 fn temporary(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp) {
     let (dst, src, root) = (place_key(cfg, op.dst), place_key(cfg, op.src), root_key(cfg, op.dst));
+    let ty = expr_ty(c, op.origin_expr);
     if dst != root && expr_ty(c, op.origin_expr).is_some_and(|ty| !is_view_ty(c, ty) && !facts.owns(ty)) {
         st.clear_deps(dst);
         return;
@@ -315,8 +327,14 @@ fn temporary(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp)
                 add_anchor(st, dst, src, op.span);
             }
         }
-        Expr::Deref(_) => deref(c, st, facts, op, dst, src),
-        Expr::Index { base, .. } => {
+        Expr::Deref(_) => deref(c, st, facts, op, dst, src, true),
+        Expr::Index { base, idx, .. } => {
+            if matches!(c.types.get(c.ty_of(*base)), Ty::Ptr { .. })
+                && ty.is_some_and(|t| matches!(c.types.get(t), Ty::Ptr { .. })) {
+                let exact = matches!(c.program.arena.get_expr(*idx).0, Expr::Int(0));
+                deref(c, st, facts, op, dst, src, exact);
+                return;
+            }
             if let Ty::Slice { inner, .. } = *c.types.get(c.ty_of(*base))
                 && !facts.owns(inner) && (inner == c.types.str_ || matches!(c.types.get(inner), Ty::Struct(sid)
                     if c.types.structs[sid.0 as usize].fields.iter().all(|f| f.ty == c.types.str_ || is_scalar_ty(c, f.ty))))

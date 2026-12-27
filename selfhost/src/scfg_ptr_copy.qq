@@ -1,0 +1,64 @@
+/// Transfer dependencies from the value loaded through a pointer.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import safety_flags;import std/vec
+
+_is_owning_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
+_is_view_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
+
+_has_inline_storage(sm *Sema,ty,depth uint) bool:
+ if ty==NO||ty>=sm.tys.len||depth>=8: return false
+ t=sm.tys[ty]
+ if t.kind==K_ARRAY: return true
+ if t.kind!=K_STRUCT||t.a>=sm.structs.len: return false
+ st=sm.structs[t.a]
+ for i..st.f_n {if _has_inline_storage(sm,sm.sfields[st.f_s+i].ty,depth+1): return true}
+ false
+
+pkg should_anchor_root(sm *Sema,origin_eid,key uint) bool:
+ rk=key_root_kind(key)
+ if rk==SC_ROOT_PARAM||rk==SC_ROOT_GLOBAL: return true
+ if rk!=SC_ROOT_LOCAL||origin_eid>=sm.einfo.len: return false
+ ty=sm.einfo[origin_eid].ty
+ if ty==NO||ty>=sm.tys.len: return false
+ !_is_owning_ty(sm,ty)&&!_is_view_ty(sm,ty)&&_has_inline_storage(sm,ty,0)
+
+_load(sm *Sema,st *ScfgState,op ScfgOp,dst,src uint,exact,pointer_value bool) uses alloc:
+ use copied=vec.new<ScfgDep>();found=false
+ for i..st.deps.len:
+  d=st.deps[i]
+  if d.place!=src: continue
+  if !dep_physical(d):
+   copied.push(ScfgDep{place=dst target=d.target gen=d.gen origin=d.origin kind=d.kind flags=d.flags
+    storage_place=d.storage_place storage_tail=d.storage_tail})
+   continue
+  found=true
+  precise=exact&&(d.flags & 1)!=0&&(d.flags & 2)==0&&d.gen==0&&(d.target & (1<<52))==0
+  start=copied.len
+  for j..st.deps.len:
+   child=st.deps[j]
+   if (child.target==dst||
+    (if !pointer_value||precise {child.place!=d.target} else {key_root_only(child.place)!=key_root_only(d.target)})):
+    continue
+   target=child.target;flags=child.flags;gen=child.gen;origin=child.origin
+   if pointer_value:
+    flags|=d.flags & 2
+    if !precise {target|=1<<52;flags|=2}
+    if d.gen>gen {gen=d.gen;origin=op.span}
+   copied.push(ScfgDep{place=dst target=target gen=gen origin=origin kind=child.kind flags=flags
+    storage_place=child.storage_place storage_tail=child.storage_tail})
+  if copied.len==start&&d.target!=dst&&should_anchor_root(sm,op.origin_expr,d.target):
+   target=d.target;flags=d.flags & 2
+   if pointer_value&&!precise {target|=1<<52;flags|=2}
+   copied.push(ScfgDep{place=dst target=target gen=d.gen origin=op.span kind=0 flags=flags})
+ if !found {st.copy_deps(dst,src);return}
+ st.clear_deps_of(dst)
+ for i..copied.len:
+  d=copied[i];_=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+
+pkg deref_load(sm *Sema,st *ScfgState,op ScfgOp,dst,src uint) uses alloc:
+ eid=op.origin_expr
+ pointer_value=eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_PTR
+ _load(sm,st,op,dst,src,true,pointer_value)
+
+pkg index_load(sm *Sema,st *ScfgState,op ScfgOp,dst,src,idx uint) uses alloc:
+ exact=idx<sm.ctx.exprs.len&&sm.ctx.exprs[idx].kind==EK_INT&&sm.ctx.exprs[idx].ival==0
+ _load(sm,st,op,dst,src,exact,true)
