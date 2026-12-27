@@ -401,17 +401,17 @@ _valid_operand(sm *Sema, ty uint, logical bool) bool:
  if k == K_ENUM && !logical: return false
  bk_util.is_scalar(sm, ty)
 
-pkg invalid_operands(fc *FnCtx, before, fi, ln, col, a uint, b uint=NO, logical bool=false, add bool=false) bool uses io alloc mem:
- if !fc.report || fc.sm.ctx.errs != before: return false
- if a == T_ERR || b == T_ERR: return false
- if _valid_operand(fc.sm, a, logical) && _valid_operand(fc.sm, b, logical): return false
- msg =
-  if (a!=NO && fc.sm.is_opt(a)) || (b!=NO && fc.sm.is_opt(b)): agg_eq.UNWRAP_OPTIONAL
-  elif add && view_coerce.is_byte_cmp_ty(fc.sm, a) && view_coerce.is_byte_cmp_ty(fc.sm, b):
-   "'+' can't join byte views. Use 'f\"{a}{b}\"' for a str.Buf (uses alloc)"
-  elif logical: "logical operators require scalar operands"
-  else: "arithmetic and bitwise operators require numeric operands"
- err_code(fc.sm.ctx, "E116", fi, ln, col, msg)
+pkg invalid_operands(fc *FnCtx,before,fi,ln,col,a uint,b uint=NO,logical bool=false,lhs uint=NO,rhs uint=NO) bool uses io alloc mem:
+ if !fc.report||fc.sm.ctx.errs!=before||a==T_ERR||b==T_ERR: return false
+ if _valid_operand(fc.sm,a,logical)&&_valid_operand(fc.sm,b,logical): return false
+ msg=if (a!=NO&&fc.sm.is_opt(a))||(b!=NO&&fc.sm.is_opt(b)): agg_eq.UNWRAP_OPTIONAL
+ elif lhs!=NO&&view_coerce.is_byte_cmp_ty(fc.sm,a)&&view_coerce.is_byte_cmp_ty(fc.sm,b):
+  if fc.sm.ctx.exprs[lhs].kind==EK_STR&&fc.sm.ctx.exprs[rhs].kind==EK_STR:
+   "cannot join string literals with '+'. Use one literal for str or 'f\"...\"' for str.Buf (uses alloc)"
+  else: "'+' can't join byte views. Use 'f\"{a}{b}\"' for a str.Buf (uses alloc)"
+ elif logical: "logical operators require scalar operands"
+ else: "arithmetic and bitwise operators require numeric operands"
+ err_code(fc.sm.ctx,"E116",fi,ln,col,msg)
  true
 
 binary(fc *FnCtx, ex Expr, ein,peer uint) uint uses io alloc mem:
@@ -469,7 +469,7 @@ binary(fc *FnCtx, ex Expr, ein,peer uint) uint uses io alloc mem:
  if shift:
   if invalid_operands(fc, before, ex.file, ex.line, ex.col, lt): return T_ERR
   return integer_rhs(fc.sm,lt,rt,ex.file,ex.line,ex.col,fc.report && fc.sm.ctx.errs==before)
- if invalid_operands(fc, before, ex.file, ex.line, ex.col, lt, rt, add=op==BO_ADD): return T_ERR
+ if invalid_operands(fc,before,ex.file,ex.line,ex.col,lt,rt,lhs=(if op==BO_ADD: ex.b else: NO),rhs=ex.c): return T_ERR
  if fc.sm.can_widen(lt,rt): rt else: lt
 
 _operand(sm *Sema,id uint,v consts.CVal,ty uint,rep bool) ?uint uses alloc mem io:

@@ -277,10 +277,11 @@ impl Checker<'_> {
 
     // Let more specific operand, pointer, float or mutation errors win.
     pub(super) fn check_operands(&mut self, ctx: &FnCtx, operands: &[TyId], span: Span, before: usize, logical: bool) -> bool {
-        self.check_operand_types(ctx, operands, span, before, logical, false)
+        self.check_operand_types(ctx, operands, span, before, logical, None)
     }
 
-    fn check_operand_types(&mut self, ctx: &FnCtx, operands: &[TyId], span: Span, before: usize, logical: bool, add: bool) -> bool {
+    fn check_operand_types(&mut self, ctx: &FnCtx, operands: &[TyId], span: Span, before: usize,
+                           logical: bool, join: Option<(&Arena, ExprId, ExprId)>) -> bool {
         if !ctx.report || self.diags.items.len() != before || operands.contains(&self.types.error) { return true; }
         let valid = |&t: &TyId| match self.types.get(t) {
             Ty::Void => false,
@@ -290,8 +291,10 @@ impl Checker<'_> {
         };
         if operands.iter().all(valid) { return true; }
         let msg = if operands.iter().any(|&ty| self.types.is_opt(ty)) { UNWRAP_OPTIONAL }
-            else if add && operands.iter().all(|&ty| self.is_byte_cmp_ty(ty)) {
-                "'+' can't join byte views. Use 'f\"{a}{b}\"' for a str.Buf (uses alloc)"
+            else if let Some((arena, left, right)) = join && operands.iter().all(|&ty| self.is_byte_cmp_ty(ty)) {
+                if matches!(arena.get_expr(left).0, Expr::Str(_)) && matches!(arena.get_expr(right).0, Expr::Str(_)) {
+                    "cannot join string literals with '+'. Use one literal for str or 'f\"...\"' for str.Buf (uses alloc)"
+                } else { "'+' can't join byte views. Use 'f\"{a}{b}\"' for a str.Buf (uses alloc)" }
             } else if logical { "logical operators require scalar operands" }
             else { "arithmetic and bitwise operators require numeric operands" };
         self.diags.error("E116", span, msg);
@@ -365,6 +368,7 @@ impl Checker<'_> {
             && (self.types.is_float(lt) || self.types.is_float(rt)) {
             self.diags.error("E116", span, "invalid binary operator on float");
         }
+        let join = (op == BinOp::Add).then_some((arena, lhs, rhs));
         if is_cmp {
             self.check_cmp_signs(ctx, lt, rt, span);
             self.types.bool_
@@ -373,7 +377,7 @@ impl Checker<'_> {
             self.integer_rhs(lt, rt, span, ctx.report && self.diags.items.len() == before, "shift count")
         } else if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) && lt == self.types.bool_ && rt == self.types.bool_ {
             self.types.bool_
-        } else if !self.check_operand_types(ctx, &[lt, rt], span, before, false, op == BinOp::Add) { self.types.error }
+        } else if !self.check_operand_types(ctx, &[lt, rt], span, before, false, join) { self.types.error }
         else if self.types.can_widen(lt, rt) { rt } else { lt }
     }
 
