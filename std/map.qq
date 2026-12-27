@@ -344,8 +344,8 @@ Map<K,V>._insert_idx(key K) uint uses alloc mem:
   g=(g+1)&gmask
 
 Map<K,V>._set_slow(key K,val V) uses alloc:
- r=trust { _insert_idx(key) }; sp=trust { slots+(r>>1)*map_iter.Slot<K,V>.size }
- if V.has_close&&(r&1)==0 { trust { &sp.val }.drop_live() }; trust { store(sp.val.as_ptr(),val) }
+ r=trust {_insert_idx(key)};slot=trust { &slots[r>>1].val}
+ if V.has_close&&(r & 1)==0 {slot.drop_live()};trust {store(slot.as_ptr(),val)}
 Map<K,V>._get_str_slow(kp const *byte,kl uint) ?V uses mem:
  if K.kind=="str"&&!V.has_close:
   h=if keyed: sip13_raw(seed,k1,kp,kl) elif kl>16 { h1=seed^kl; h2=seed^WY_K1; i=0; while kl-i>16 { h1=(h1^u64_le(kp,i))*WY_M1; h2=(h2^u64_le(kp,i+8))*WY_M2; i+=16 }; wymix((h1^u64_le(kp,kl-16))^WY_M1,(h2^u64_le(kp,kl-8))^WY_M2) } elif kl>=8: wymix(u64_le(kp,0)^seed^kl,u64_le(kp,kl-8)^WY_K1) elif kl>=4: wymix((seed^kl)^((u32_le(kp,0)<<32)|u32_le(kp,kl-4)),WY_M1) elif kl>0: wymix((seed^kl)^(((kp[0] as uint)<<16)|((kp[kl>>1] as uint)<<8)|(kp[kl-1] as uint)),WY_M1) else: wymix(seed,WY_M1)
@@ -387,9 +387,9 @@ Map<K,V>.entry(key K) *V uses alloc:
   sp.val.as_ptr()
 /// Returns `*V` for `key`, inserting `def` only if `key` is absent. Drops unused `def` on hit.
 Map<K,V>.get_or_put(key K,def V) *V uses alloc:
- r=trust { _insert_idx(key) }; sp=trust { slots+(r>>1)*map_iter.Slot<K,V>.size }
- if (r&1)!=0: trust { store(sp.val.as_ptr(),def) }
- trust { sp.val.as_ptr() }
+ r=trust {_insert_idx(key)};p=trust {slots[r>>1].val.as_ptr()}
+ if (r & 1)!=0: trust {store(p,def)}
+ p
 /// Inserts or updates `key` with `val`, dropping any replaced owner.
 Map<K,V>.set(key K,val V) uses alloc:
  cp=cap
