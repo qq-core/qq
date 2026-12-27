@@ -160,17 +160,17 @@ _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
  sm.erased.types.push(Signature{=ty =sig =invoke =close error_contract=tag})
  ty
 
-_thunk(sm *Sema, field uint, name str, effects uint, ex Expr) uint uses alloc mem:
+_thunk(sm *Sema,field uint,name str,effects uint,loc SourceLoc) uint uses alloc mem:
  t=sm.tys[sm.sfields[field].ty]
- helper(sm,name,NO,t.a,t.b,t.c,effects,ex.file,ex.line,ex.col)
+ helper(sm,name,NO,t.a,t.b,t.c,effects,loc.file,loc.line,loc.col)
 
-_adapter(sm *Sema, src, dst, target, cleanup, effects uint, ex Expr) uint uses alloc mem:
+_adapter(sm *Sema,src,dst,target,cleanup,effects uint,loc SourceLoc) uint uses alloc mem:
  for i,a in sm.erased.adapters: if a.src==src && a.dst==dst: return i
  fs=sm.structs[sm.tys[dst].a].f_s
- invoke=_thunk(sm,fs+1,"__call$",effects,ex)
- destroy=_thunk(sm,fs+2,"__free$",effects|EFF_ALLOC,ex)
+ invoke=_thunk(sm,fs+1,"__call$",effects,loc)
+ destroy=_thunk(sm,fs+2,"__free$",effects|EFF_ALLOC,loc)
  ps=sm.tids.len; sm.tids.push(src)
- pack=helper(sm,"__pack$",NO,ps,1,dst,EFF_ALLOC,ex.file,ex.line,ex.col)
+ pack=helper(sm,"__pack$",NO,ps,1,dst,EFF_ALLOC,loc.file,loc.line,loc.col)
  i=sm.erased.adapters.len
  sm.erased.adapters.push(Adapter{src dst target cleanup invoke destroy pack})
  i
@@ -196,15 +196,18 @@ pkg convert(fc *chk.FnCtx, id, src, dst, mode uint) uint uses alloc mem io:
  fc.record_caller(target)
  fc.eff|=EFF_ALLOC
  if !fc.report || fc.in_probe: return dst
- ex=sm.ctx.exprs[id]
- cleanup=drop_plan.lookup_close_fn(fc,src,ex.file,ex.line,ex.col)
- a=_adapter(sm,src,dst,target,cleanup,clos_eff(sm.tys[sig]),ex)
+ ex=fc.sm.ctx.exprs[id]
+ loc=SourceLoc{ex.file ex.line ex.col}
+ cleanup=drop_plan.lookup_close_fn(fc,src,loc.file,loc.line,loc.col)
+ sm=fc.sm
+ a=_adapter(sm,src,dst,target,cleanup,clos_eff(sm.tys[sig]),loc)
  // The private calls feed ownership summaries. Only their validated
  // bounds cross the erasure boundary into source effects.
  adapter=sm.erased.adapters[a]
  call_graph.record_edge(fc,adapter.invoke,target,false,false,true)
  if cleanup!=NO: call_graph.record_edge(fc,adapter.destroy,cleanup,false,false,true)
  site=Site{id a origin_fn=fc.fn_id}
+ sm=fc.sm
  if i=sm.erased.by_site.get(id): sm.erased.sites[i]=site
  else:
   sm.erased.by_site.set(id,sm.erased.sites.len)
