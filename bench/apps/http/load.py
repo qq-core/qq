@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import gzip
 from hashlib import sha256
+from heapq import heappush, heapreplace
 import math
 import os
 from pathlib import Path
@@ -23,6 +24,9 @@ CLIENT_USAGE = ("wall_ns", "user_us", "system_us")
 RSS = {"vmhwm_kib": "VmHWM", "peak_kib": "wait4 peak", "end_kib": "End RSS"}
 PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
 HEADER = b"request-start,DNS,DNS+dialup,Response-delay,request-duration,bytes,status"
+WINDOW_CLIENT = "oha 1.17.0"
+WINDOW_MIN_STARTS = 10_000
+CLIENT_TIMEOUT_SECONDS = 120
 
 
 def cpu_list(cpus):
@@ -73,13 +77,64 @@ def validate(measure, exe, cpus, cases):
     return sha256(bytes.fromhex(fixed) + bytes.fromhex(exact)).hexdigest()
 
 
-def metrics(data, connections, requests, expected):
+def window_bounds(spec):
+    require(isinstance(spec, list) and len(spec) == 2 and all(type(ms) is int for ms in spec)
+            and 0 < spec[0] < spec[1], "expected increasing positive window bounds in milliseconds")
+    return tuple(ms * 1_000_000 for ms in spec)
+
+
+class EstablishedWindow:
+    def __init__(self, spec, connections, requests):
+        self.first, self.stop = window_bounds(spec)
+        require(requests > connections, "window requires more requests than connections")
+        self.limit = connections + 1
+        self.latest_finishes = []
+        self.last_connecting_reply = 0
+        self.latest_selected_reply = self.stop
+        self.latencies = []
+        self.completions = 0
+
+    def add(self, start, elapsed, dial):
+        # oha prints nanosecond Durations as f64 seconds. At the load timeout
+        # the conversion error is below half a nanosecond on each component.
+        require(start + elapsed <= CLIENT_TIMEOUT_SECONDS, "request time exceeds the load timeout")
+        t, duration = round(start * 1_000_000_000), round(elapsed * 1_000_000_000)
+        end = t + duration
+        if dial:
+            self.last_connecting_reply = max(self.last_connecting_reply, end)
+        if self.first <= t < self.stop:
+            self.latencies.append(duration)
+            self.latest_selected_reply = max(self.latest_selected_reply, end)
+        if self.first <= end < self.stop:
+            self.completions += 1
+        if len(self.latest_finishes) < self.limit:
+            heappush(self.latest_finishes, end)
+        elif end > self.latest_finishes[0]:
+            heapreplace(self.latest_finishes, end)
+
+    def result(self):
+        require(self.last_connecting_reply < self.first, "a connecting reply overlaps the measurement window")
+        # Each load task owns at most one request at a time. The smallest
+        # retained time is completion N - C, the earliest possible drain bound.
+        require(self.latest_selected_reply < self.latest_finishes[0], "measurement window could overlap drain")
+        starts = len(self.latencies)
+        require(starts and self.completions, "empty measurement window")
+        p999 = None
+        if starts >= WINDOW_MIN_STARTS:
+            self.latencies.sort()
+            p999 = self.latencies[starts * PERCENTILES["p99.9"] // 10_000] / 1_000
+        return dict(starts=starts, completions=self.completions,
+                    rps=self.completions * 1_000_000_000 / (self.stop - self.first), p999_us=p999)
+
+
+def metrics(data, connections, requests, expected, *, window_ms=None):
     lines = data.splitlines()
     require(len(lines) == requests + 1 and lines[0] == HEADER, ("oha CSV", len(lines), requests))
     total = dials = 0
     last_dial = last_first = end = max_dial = 0
     start = math.inf
     latencies, starts = [], []
+    window = EstablishedWindow(window_ms, connections, requests) if window_ms is not None else None
     for line in lines[1:]:
         t, dns, dial, delay, elapsed, size, status = line.split(b",")
         t, dns, dial, delay, elapsed = map(float, (t, dns, dial, delay, elapsed))
@@ -96,6 +151,8 @@ def metrics(data, connections, requests, expected):
             last_first = max(last_first, t + elapsed)
         starts.append(t)
         latencies.append(elapsed)
+        if window is not None:
+            window.add(t, elapsed, dial)
     require(dials == connections, ("TCP dials", dials, connections))
     require(total == expected, ("response bytes", total, expected))
     span = end - start
@@ -105,11 +162,14 @@ def metrics(data, connections, requests, expected):
     # Match oha's zero-based order statistics on the complete sample.
     us = {k: latencies[n * requests // 10_000] * 1e6 for k, n in PERCENTILES.items()}
     after = sum(t >= last_first for t in starts)
-    return dict(requests=requests, response_bytes=total, connections=dials, latency_us=us,
-                after_first_wave=after, first_wave_ms=(last_first - start) * 1000,
-                avg_inflight=avg, startup_fraction=1 - after / requests,
-                rps=requests / span, span_s=span, max_dial_ms=max_dial * 1000,
-                after_last_dial=sum(t >= last_dial for t in starts), csv_sha256=sha256(data).hexdigest())
+    result = dict(requests=requests, response_bytes=total, connections=dials, latency_us=us,
+                  after_first_wave=after, first_wave_ms=(last_first - start) * 1000,
+                  avg_inflight=avg, startup_fraction=1 - after / requests,
+                  rps=requests / span, span_s=span, max_dial_ms=max_dial * 1000,
+                  after_last_dial=sum(t >= last_dial for t in starts), csv_sha256=sha256(data).hexdigest())
+    if window is not None:
+        result["established_window"] = window.result()
+    return result
 
 
 def run_client(cmd):
@@ -117,7 +177,7 @@ def run_client(cmd):
     require(resource is not None, "load client CPU accounting requires POSIX resource")
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.monotonic_ns()
-    output = subprocess.check_output(cmd, timeout=120)
+    output = subprocess.check_output(cmd, timeout=CLIENT_TIMEOUT_SECONDS)
     wall = time.monotonic_ns() - start
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     return output, dict(wall_ns=wall, user_us=round((after.ru_utime - before.ru_utime) * 1e6),
@@ -133,7 +193,8 @@ def verify_client_usage(row):
     return data
 
 
-def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, connections, requests, raw):
+def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, connections, requests, raw,
+           *, window_ms=None):
     result = dict(server_cpus=cpus, load_cpus=load_cpus)
     body = ["-Z", inputs] if len(tasks) > 1 else ["-d", usage(*tasks[0]).decode("ascii")]
     with server(measure, exe, cpus, result) as port:
@@ -145,8 +206,9 @@ def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, conn
         output, result["client_usage"] = run_client(cmd)
         hits = probe(port, tasks, requests)
     result["hits"] = hits
-    result.update(metrics(output, connections, requests, response_bytes(tasks, hits, requests)))
     compressed = gzip.compress(output, compresslevel=1, mtime=0)
     Path(raw).write_bytes(compressed)
+    expected = response_bytes(tasks, hits, requests)
+    result.update(metrics(output, connections, requests, expected, window_ms=window_ms))
     result["raw_sha256"] = sha256(compressed).hexdigest()
     return result

@@ -9,7 +9,7 @@ from statistics import median, quantiles
 
 from build import digest
 from check import require
-from load import PERCENTILES, RSS
+from load import PERCENTILES, RSS, WINDOW_MIN_STARTS
 from run import (block_size, checkpoint, load_worker_count, raw_file, read, read_settings, schedule, seal, verify,
                  verify_controls, verify_rows)
 from apps.runtime import validate_runtime
@@ -74,6 +74,14 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                         (u["user_us"] + u["system_us"]) * 100_000 / (u["wall_ns"] * len(row["load_cpus"]))
                         for u, row in zip(usage, selected, strict=True)
                     ])
+                if "window_ms" in cfg:
+                    windows = [row["established_window"] for row in selected]
+                    summary = {key: spread([window[key] for window in windows])
+                               for key in ("rps", "starts", "completions")}
+                    tail = spread([window["p999_us"] for window in windows])
+                    summary["p999_batches"] = tail["n"]
+                    summary["p999_us"] = tail if tail["n"] == len(windows) else {"n": 0}
+                    result["established_window"] = summary
                 if after_first_replies:
                     result[AFTER_FIRST_REPLIES] = spread([row[AFTER_FIRST_REPLIES] for row in selected])
                 yield result
@@ -160,6 +168,26 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         item([labels[row["name"]], row["workers"], row["connections"], fmt(row, "rps")] +
              [fmt(row, p, 1) for p in PERCENTILES] + tail)
     line()
+    if "window_ms" in cfg:
+        first, stop = cfg["window_ms"]
+        line("## Established-connection window")
+        line()
+        line(f"The fixed interval is [{first}, {stop}) ms from the load client's clock origin. "
+             "Throughput counts replies completed in the interval. Latency includes the full duration "
+             "of every request started in the interval, even if its reply extends past the end. "
+             "Every batch must begin the interval after the recorded connecting replies and finish it "
+             "and its selected replies before the earliest possible drain.")
+        line()
+        line(f"The p99.9 is shown when all batches have at least {WINDOW_MIN_STARTS:,} starts. "
+             "Parentheses give the number of qualifying batches. The client is closed loop.")
+        line()
+        table(["Server", "Workers", "C", "Requests/s", "Starts", "Replies", "p99.9 µs (n)"])
+        for row in results:
+            window = row["established_window"]
+            item([labels[row["name"]], row["workers"], row["connections"], fmt(window, "rps"),
+                  fmt(window, "starts"), fmt(window, "completions"),
+                  f'{fmt(window, "p999_us", 1)} ({window["p999_batches"]})'])
+        line()
     line("## Connections and memory")
     line()
     line("The generator starts clients without a synchronized barrier. In flight is summed request duration divided by batch span. Startup counts requests that began before every connection had returned its first response. The last dial column gives the longest individual DNS plus connect duration.")

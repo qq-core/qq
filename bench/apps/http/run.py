@@ -17,7 +17,7 @@ from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_rece
 from apps.flagship import check_compiler, order
 from apps.runtime import capture_runtime
 from check import PROFILES, bodies, require, response_bytes, workload
-from load import RSS, metrics, sample, validate, verify_client_usage
+from load import RSS, WINDOW_CLIENT, metrics, sample, validate, verify_client_usage, window_bounds
 
 
 CONNECTIONS = (64, 512, 4096)
@@ -98,6 +98,9 @@ def read_settings(out):
     check_grid(cfg["connections"], cfg["workers"], cfg["hardware"]["server_cpus"])
     load_worker_count(cfg)
     require("client_usage" not in cfg or cfg["client_usage"] is True, "invalid load client usage settings")
+    if "window_ms" in cfg:
+        window_bounds(cfg["window_ms"])
+        require(cfg["oha"]["version"] == WINDOW_CLIENT, "unverified measurement window client")
     if "control_requests" in cfg:
         count = cfg["control_requests"]
         expected = sum(len(workload(cfg["profile"], r)) for r in range(cfg["rounds"]))
@@ -194,7 +197,9 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         expected = response_bytes(workload(profile, r), row["hits"], cfg["requests"])
         data = raw_file(out, index).read_bytes()
         require(sha256(data).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
-        calculated = metrics(gzip.decompress(data), c, cfg["requests"], expected)
+        calculated = metrics(gzip.decompress(data), c, cfg["requests"], expected,
+                             window_ms=cfg.get("window_ms"))
+        require(("established_window" in row) == ("window_ms" in cfg), "measurement window setting changed")
         for k, v in calculated.items():
             require(row[k] == v, (index, k, row[k], v))
     return records
@@ -222,6 +227,8 @@ def main():
     parser.add_argument("--profile", choices=PROFILES, default="spread",
                         help="use one pair, compact spread inputs, or varied JSON spread inputs")
     parser.add_argument("--requests", type=int, default=100_000)
+    parser.add_argument("--window-ms", type=int, nargs=2, metavar=("START", "END"),
+                        help="also verify and report an established-connection interval in milliseconds")
     parser.add_argument("--rounds", type=int, help="default to complete balanced blocks of at least nine rounds")
     parser.add_argument("--smoke", action="store_true", help="one short validation round")
     parser.add_argument("--comparison", action="store_true",
@@ -232,7 +239,14 @@ def main():
     if args.comparison and args.smoke:
         parser.error("use http/run.py directly for smoke tests")
     out, build = args.out.resolve(), args.build.resolve()
+    active_window = out / "window-active.json"
+    require(not active_window.exists(), "interrupted measurement window, keep this run and start a new cohort")
     saved = read_settings(out) if args.resume else None
+    window_ms = args.window_ms if args.window_ms is not None or saved is None else saved.get("window_ms")
+    window_args = {}
+    if window_ms is not None:
+        window_bounds(window_ms)
+        window_args["window_ms"] = window_ms
     load_workers = args.load_workers
     if load_workers is None:
         load_workers = load_worker_count(saved) if saved is not None else len(args.load_cpus)
@@ -276,7 +290,9 @@ def main():
                     rounds=args.rounds, requests=args.requests, connections=connections,
                     workers=workers, smoke=args.smoke, profile=args.profile,
                     control_requests=sum(map(len, tasks)),
-                    inputs=[sha256(data).hexdigest() for data in payloads])
+                    inputs=[sha256(data).hexdigest() for data in payloads], **window_args)
+    if window_args:
+        require(settings["oha"]["version"] == WINDOW_CLIENT, f"measurement windows require {WINDOW_CLIENT}")
     if args.resume:
         require(saved.get("runtime") == settings["runtime"], "runtime libraries or launch settings changed")
         require(dict(saved, load_workers=load_worker_count(saved)) == settings, "run configuration changed")
@@ -314,17 +330,24 @@ def main():
             raw = raw_file(out, index)
             pending = raw.with_suffix(".pending")
             start = datetime.now(timezone.utc).isoformat()
+            if window_args:
+                # A failed admission must not be retried as part of this cohort.
+                with active_window.open("x") as active:
+                    print(json.dumps(dict(id=job, index=index, started=start)), file=active)
             try:
                 row = sample(measure, build / name, args.server_cpus[:n], oha, args.load_cpus, load_workers,
-                             tasks[r], body, c, args.requests, pending)
+                             tasks[r], body, c, args.requests, pending, **window_args)
                 check_batch_runtime(programs, runtime, hashes)
                 require(digest(body) == settings["inputs"][r], "load inputs changed")
                 pending.replace(raw)
             finally:
-                pending.unlink(missing_ok=True)
+                if not window_args:
+                    pending.unlink(missing_ok=True)
             row.update(id=job, started=start, binary_sha256=hashes[name], input_sha256=settings["inputs"][r])
             stream.write(json.dumps(row) + "\n")
             stream.flush()
+            if window_args:
+                active_window.unlink()
             print(index+1, job, f'{row["rps"]:.0f} req/s', flush=True)
     print("Replaying every CSV before finalization", flush=True)
     final = seal(out, len(jobs))
