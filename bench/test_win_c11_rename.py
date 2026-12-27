@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import tempfile
@@ -28,6 +28,13 @@ def build(argv, directory, settings):
         raise AssertionError((argv, result.returncode, result.stdout, result.stderr))
 
 
+def rename_status(argv, directory, settings, label, status, before, after):
+    result = run([*argv, before, after], directory, settings)
+    actual = (result.returncode, result.stdout, result.stderr)
+    if actual != (status, b"", b""):
+        raise AssertionError((argv[-1], label, actual))
+
+
 def check_rename(argv, directory, settings):
     source, destination = directory / "source", directory / "destination"
 
@@ -36,10 +43,7 @@ def check_rename(argv, directory, settings):
             raise AssertionError((argv[-1], label, "unexpected filesystem state"))
 
     def rename(label, status, before=source, after=destination):
-        result = run([*argv, before.name, after.name], directory, settings)
-        actual = (result.returncode, result.stdout, result.stderr)
-        if actual != (status, b"", b""):
-            raise AssertionError((argv[-1], label, actual))
+        rename_status(argv, directory, settings, label, status, before.name, after.name)
 
     source.write_bytes(b"fresh file")
     rename("new destination", 0)
@@ -63,6 +67,53 @@ def check_rename(argv, directory, settings):
     source.unlink()
     rename("move directory", 0, destination, source)
     expect("move directory", not destination.exists() and (source / "entry").read_bytes() == b"keep entry")
+
+
+def check_extended_rename(argv, directory, settings):
+    native = os.name == "nt"
+    if native:
+        prefix = str(directory)
+        if not prefix.startswith("\\\\?\\"):
+            prefix = "\\\\?\\UNC\\" + prefix[2:] if prefix.startswith("\\\\") else "\\\\?\\" + prefix
+        root = Path(prefix)
+    else:
+        root = Path(settings["WINEPREFIX"]) / "drive_c"
+    with tempfile.TemporaryDirectory(prefix="rename-long-", dir=root) as scratch:
+        host = Path(scratch)
+        cwd = directory / host.name if native else host
+        windows = str(host) if native else rf"\\?\C:\{host.name}"
+        components = ("a" * 140, "b" * 140)
+        deep = host.joinpath(*components)
+        deep.mkdir(parents=True)
+        win_deep = PureWindowsPath(windows, *components)
+        if len(str(win_deep)) <= 260:
+            raise AssertionError("extended rename fixture must exceed MAX_PATH")
+
+        cases = (
+            ("extended fresh destination", True, True, False),
+            ("extended replacement", True, True, True),
+            ("extended source", True, False, False),
+            ("extended destination", False, True, False),
+        )
+        for label, src_long, dst_long, replace in cases:
+            src = (deep if src_long else host) / "source"
+            dst = (deep if dst_long else host) / "destination"
+            src.write_bytes(b"new contents\x00\xff")
+            if replace:
+                dst.write_bytes(b"old contents")
+            before = str(win_deep / src.name) if src_long else src.name
+            after = str(win_deep / dst.name) if dst_long else dst.name
+            rename_status(argv, cwd, settings, label, 0, before, after)
+            if src.exists() or dst.read_bytes() != b"new contents\x00\xff":
+                raise AssertionError((argv[-1], label, "unexpected filesystem state"))
+            dst.unlink()
+
+        src = deep / "source"
+        src.write_bytes(b"keep source")
+        missing = win_deep / "missing" / "destination"
+        rename_status(argv, cwd, settings, "extended missing parent", 1, str(win_deep / src.name), str(missing))
+        if src.read_bytes() != b"keep source" or (deep / "missing").exists():
+            raise AssertionError((argv[-1], "extended missing parent", "unexpected filesystem state"))
 
 
 def main():
@@ -104,6 +155,7 @@ def main():
                 build([cc, "-std=c11", "-O2", "-Werror=implicit-function-declaration", generated, "-o", binary],
                       directory, settings)
             check_rename([*runner, binary], directory, settings)
+            check_extended_rename([*runner, binary], directory, settings)
             print(f"PASS {route} Windows file rename")
 
 

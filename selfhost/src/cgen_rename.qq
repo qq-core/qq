@@ -3,7 +3,30 @@ import ast.*;import cgen.*
 pkg emit(g *CGen) uses alloc mem:
  w(g,r"#ifdef _WIN32
 #include <windows.h>
-#define QQ_RENAME_PATH(a,b) (MoveFileExA((a),(b),MOVEFILE_REPLACE_EXISTING)?0:-1)
+static int qq_rename_extended(const char *p){
+ return p[0]=='\\'&&p[1]=='\\'&&p[2]=='?'&&p[3]=='\\';
+}
+static wchar_t *qq_rename_wpath(const char *p,UINT cp){
+ int n=MultiByteToWideChar(cp,0,p,-1,NULL,0);
+ if(n<2||n>32767)return NULL;
+ wchar_t *w=malloc((size_t)n*sizeof *w);
+ if(!w)qq_trap(0x12);
+ if(MultiByteToWideChar(cp,0,p,-1,w,n)==n)return w;
+ free(w);
+ return NULL;
+}
+static int qq_rename_path(const char *a,const char *b){
+ if(!qq_rename_extended(a)&&!qq_rename_extended(b))return MoveFileExA(a,b,MOVEFILE_REPLACE_EXISTING)?0:-1;
+ UINT cp=AreFileApisANSI()?CP_ACP:CP_OEMCP;
+ wchar_t *wa=qq_rename_wpath(a,cp);
+ if(!wa)return -1;
+ wchar_t *wb=qq_rename_wpath(b,cp);
+ int rc=wb&&MoveFileExW(wa,wb,MOVEFILE_REPLACE_EXISTING)?0:-1;
+ free(wb);
+ free(wa);
+ return rc;
+}
+#define QQ_RENAME_PATH qq_rename_path
 #else
 #define QQ_RENAME_PATH rename
 #endif
