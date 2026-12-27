@@ -8,6 +8,11 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SIGNATURES = {
+    "vec": (
+        "Vec<T>.get(i uint) T",
+        "Vec<T>.ref(i uint) const *T",
+        "Vec<T>.at(i uint) ?const *T",
+    ),
     "str": (
         "lines(s str) Lines",
         "Lines.next() ?str",
@@ -72,6 +77,8 @@ SIGNATURES = {
 }
 
 NOTES = {
+    "vec": ("get(i) copies a non-owning element. ref(i) borrows an element. Both trap out of bounds. "
+            "at(i) returns an optional borrow. For non-owning elements, v?[i] returns an optional copy."),
     "xml": ("Tokens and attributes borrow the input. Use normalize_text for text and unescape_attr for attributes. "
             "Both decode predefined entities and character references. "
             "The scanner validates DOCTYPE without expanding its entities."),
