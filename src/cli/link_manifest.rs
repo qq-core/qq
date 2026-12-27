@@ -142,7 +142,7 @@ impl Flags {
         Ok(())
     }
 
-    fn scan(&mut self, dir: &Path, output: &str) -> Result<(), String> {
+    fn scan(&mut self, dir: &Path, output: &[u8]) -> Result<(), String> {
         let mut flags = tokens(output)?.into_iter();
         while let Some(mut flag) = flags.next() {
             attach_operand(&mut flag, &["-L", "-l"], &mut flags)?;
@@ -167,7 +167,7 @@ impl Flags {
         &mut self,
         dir: &Path,
         spec: &mut Spec,
-        queries: &mut BTreeMap<String, String>,
+        queries: &mut BTreeMap<String, Vec<u8>>,
     ) -> Result<(), String> {
         for path in &spec.search {
             self.search(dir, path)?;
@@ -198,7 +198,7 @@ impl Flags {
 fn append_headers(
     root: &Path,
     dirs: &mut Vec<String>,
-    output: &str,
+    output: &[u8],
 ) -> Result<(), String> {
     let mut flags = tokens(output)?.into_iter();
     while let Some(mut flag) = flags.next() {
@@ -393,8 +393,8 @@ helper = ["extern"]
             .unwrap();
         let mut flags = Flags::default();
         flags.append(root, &mut spec, &mut BTreeMap::new()).unwrap();
-        flags.scan(root, "-L'lib dir' -lsecond").unwrap();
-        flags.scan(&dep, r#"-Llib\ dir "-lfirst""#).unwrap();
+        flags.scan(root, b"-L'lib dir' -lsecond").unwrap();
+        flags.scan(&dep, br#"-Llib\ dir "-lfirst""#).unwrap();
         let path = |dir: &Path| format!("-L{}", dir.join("lib dir").display());
         let (objects, args) = flags.finish();
         assert!(objects.is_empty());
@@ -416,11 +416,11 @@ helper = ["extern"]
             "-lbad/path",
             "-lfoo ''",
         ] {
-            assert!(Flags::default().scan(root, bad).is_err(), "{bad}");
+            assert!(Flags::default().scan(root, bad.as_bytes()).is_err(), "{bad}");
         }
         for empty in ["", " \t\r\n"] {
             let mut flags = Flags::default();
-            flags.scan(root, empty).unwrap();
+            flags.scan(root, empty.as_bytes()).unwrap();
             assert_eq!(flags.finish(), (Vec::new(), Vec::new()));
         }
     }

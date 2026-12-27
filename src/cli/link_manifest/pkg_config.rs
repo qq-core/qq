@@ -39,7 +39,7 @@ impl QueryError {
     }
 }
 
-fn query_tool(tool: &str, name: &str, mode: Mode) -> Result<String, QueryError> {
+fn query_tool(tool: &str, name: &str, mode: Mode) -> Result<Vec<u8>, QueryError> {
     let exe = crate::backend::resolve_tool(tool).map_err(|_| QueryError::Unavailable)?;
     let mut child = Command::new(exe)
         .args([mode.flag(), name])
@@ -67,10 +67,10 @@ fn query_tool(tool: &str, name: &str, mode: Mode) -> Result<String, QueryError> 
     if !status.success() {
         return Err(QueryError::Failed);
     }
-    String::from_utf8(bytes).map_err(|_| QueryError::Io)
+    Ok(bytes)
 }
 
-fn query(name: &str, mode: Mode) -> Result<String, String> {
+fn query(name: &str, mode: Mode) -> Result<Vec<u8>, String> {
     let result = match query_tool("pkg-config", name, mode) {
         Err(QueryError::Unavailable) => query_tool("pkgconf", name, mode),
         result => result,
@@ -78,14 +78,14 @@ fn query(name: &str, mode: Mode) -> Result<String, String> {
     result.map_err(|error| error.diagnostic(name))
 }
 
-// Decode quoted arguments without evaluating shell syntax.
-pub(super) fn tokens(output: &str) -> Result<Vec<String>, String> {
+// Decode escapes and quotes before checking UTF-8. pkgconf can escape each byte of a character.
+pub(super) fn tokens(output: &[u8]) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
-    let mut arg = String::new();
+    let mut arg = Vec::new();
     let mut quote = None;
     let mut active = false;
-    let mut chars = output.chars();
-    while let Some(c) = chars.next() {
+    let mut bytes = output.iter().copied();
+    while let Some(c) = bytes.next() {
         if quote.is_none() && c.is_ascii_whitespace() {
             if active {
                 args.push(std::mem::take(&mut arg));
@@ -95,9 +95,11 @@ pub(super) fn tokens(output: &str) -> Result<Vec<String>, String> {
         }
         active = true;
         match c {
-            '\\' if quote != Some('\'') => arg.push(chars.next().ok_or("link_pkg_config_quoting")?),
+            b'\\' if quote != Some(b'\'') => {
+                arg.push(bytes.next().ok_or("link_pkg_config_quoting")?)
+            }
             _ if quote == Some(c) => quote = None,
-            '"' | '\'' if quote.is_none() => quote = Some(c),
+            b'"' | b'\'' if quote.is_none() => quote = Some(c),
             _ => arg.push(c),
         }
     }
@@ -107,19 +109,37 @@ pub(super) fn tokens(output: &str) -> Result<Vec<String>, String> {
     if active {
         args.push(arg);
     }
-    Ok(args)
+    args.into_iter()
+        .map(|arg| String::from_utf8(arg).map_err(|_| "link_pkg_config_io".into()))
+        .collect()
 }
 
 pub(super) fn cached(
-    outputs: &mut BTreeMap<String, String>,
+    outputs: &mut BTreeMap<String, Vec<u8>>,
     name: String,
     mode: Mode,
-) -> Result<&str, String> {
+) -> Result<&[u8], String> {
     match outputs.entry(name) {
         Entry::Occupied(entry) => Ok(entry.into_mut()),
         Entry::Vacant(entry) => {
             let flags = query(entry.key(), mode)?;
             Ok(entry.insert(flags))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tokens;
+
+    #[test]
+    fn utf8_is_validated_after_unescaping_bytes() {
+        assert_eq!(
+            tokens(b"-I/SDK\\ caf\\\xc3\\\xa9 -lqq").unwrap(),
+            ["-I/SDK café", "-lqq"]
+        );
+        for output in [b"-L/SDK\\\xff".as_slice(), b"-L/SDK\\\xc3 \\\xa9"] {
+            assert_eq!(tokens(output).unwrap_err(), "link_pkg_config_io");
         }
     }
 }

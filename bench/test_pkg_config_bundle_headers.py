@@ -24,7 +24,7 @@ def run(tool, args, cwd, env, *, error=""):
 
 
 def make_sdk(root, cc, ar):
-    sdk = root / "custom SDK"
+    sdk = root / "custom SDK café"
     (sdk / "include").mkdir(parents=True)
     (sdk / "lib/pkgconfig").mkdir(parents=True)
     (sdk / "include/qq_fixture_sdk.h").write_text("int sdk_value(void);\n")
@@ -36,7 +36,8 @@ def make_sdk(root, cc, ar):
     (sdk / f"lib/pkgconfig/{MODULE}.pc").write_text(
         f"prefix={sdk}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\n"
         "Name: qq fixture SDK\nDescription: Custom prefix fixture\nVersion: 1.0.0\n"
-        'Libs: -L"${libdir}" -lqq_fixture_sdk\nCflags: -I"${includedir}" -Iheaders\n'
+        'Libs: -L"${libdir}" -lqq_fixture_sdk\nCflags: -I"${includedir}" -Iheaders\n',
+        encoding="utf-8",
     )
     return sdk, lib
 

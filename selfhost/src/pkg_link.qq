@@ -89,6 +89,9 @@ _config_tokens(sp *Pool,raw str,tokens *Vec<str>,err *str) bool uses alloc:
   token.push_byte(b); active=true
  if quote!=0 || escaped { *err="link_pkg_config_quoting"; return false }
  if active: tokens.push(sp.dup(token.as_str()))
+ // pkgconf can escape each byte of a character.
+ for arg in tokens:
+  if !str.is_utf8(arg) { *err="link_pkg_config_io";return false}
  true
 
 _config_value(flag,prefix str,tokens const []str,i *uint) ?str:
@@ -145,9 +148,7 @@ _scan_headers(sp *Pool,raw,root str,dirs *Vec<str>,err *str) bool uses io alloc 
 _tool_flags(sp *Pool,output *os.Output,name str,err *str) str uses alloc:
  defer: output.close()
  if !output.ok() { *err=join2(sp,"link_pkg_config_failed:",name); return "" }
- raw=output.stdout.as_str()
- if !str.is_utf8(raw) { *err="link_pkg_config_io"; return "" }
- sp.dup(raw)
+ sp.dup(output.stdout.as_str())
 
 _pkg_flags(sp *Pool,name,mode str,err *str) str uses io alloc mem:
  win=source_path.on_windows()
