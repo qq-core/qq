@@ -256,6 +256,62 @@ f(o *Data) uses alloc:
 
 
 def receiver_views():
+    inline = """struct Pair: left,right uint[2], n uint
+Pair.take(data const []uint): left[0]=data[0]
+"""
+    for label, call in (("implicit", "take"), ("explicit", "self.take")):
+        for field, error in (("right", False), ("left", True)):
+            yield f"{label}_{field}", inline + f"Pair.copy():\n {call}({field}[..])\n", error
+    for label, body, error in (
+        ("sibling", "self.left[0]=data[0]", False),
+        ("count", "n+=data[0]", False),
+        ("both", "left[0]=data[0]\n right[1]=data[0]", True),
+        ("deferred", "left[0]=data[0]\n defer { right[1]=1 }", True),
+        ("whole", "*self=Pair{[1,2],[3,4],data[0]}", True),
+    ):
+        source = inline.replace("left[0]=data[0]", "\n " + body)
+        yield "receiver_" + label, source + "f(p *Pair):\n p.take(p.right[1..])\n", error
+    yield "receiver_local", inline + "f():\n p=Pair{[1,2],[3,4],0}\n p.take(p.right[..])\n", False
+    yield "receiver_mutable_slice", inline.replace("const []", "[]") + "Pair.copy():\n take(right[..])\n", True
+    bump = "bump(p *Pair) uint { p.right[0]++; 0 }\n"
+    bound = "f(p *Pair):\n p.take(p.right[bump(p)..])\n"
+    yield "receiver_bound", inline + bump + bound, (9, ("E130", 2))
+    yield "receiver_indirect_store", """struct Ref: n uint
+Ref.pick(p *uint) *uint: p
+struct Pair: left Ref,right uint[2]
+Pair.take(data const []uint): *left.pick(&right[0])=data[0]
+Pair.copy():
+ take(right[..])
+""", True
+    shared = "struct Pair: left []uint,right []uint\n"
+    backing = shared + "Pair.take(data const []uint): left[0]=data[0]\nPair.copy():\n take(right[..])\n"
+    yield "receiver_shared_backing", backing, True
+
+    pair = "struct Pair: a,b uint[2]\n"
+    for order, formals, args, named in (
+        ("first", "p *Pair,data const []uint", "p,p.{}[..]", "data=p.{}[..],p=p"),
+        ("last", "data const []uint,p *Pair", "p.{}[..],p", "p=p,data=p.{}[..]"),
+    ):
+        base = pair + f"take({formals}): p.a[0]=data[0]\nf(p *Pair):\n"
+        for field in ("a", "b"):
+            for kind, actual in (("pos", args), ("named", named)):
+                call = f" take({actual.format(field)})\n"
+                yield f"array_{order}_{field}_{kind}", base + call, field == "a"
+        scalar = base.replace("a,b uint[2]", "a,b uint[2],n uint").replace("p.a[0]=", "p.n+=")
+        yield f"array_{order}_scalar", scalar + f" take({args.format('b')})\n", False
+    param = pair + "take(p *Pair,data const []uint):\n "
+    for name, body in (
+        ("other_store", "p.a[0]=data[0]\n p.b[1]++"),
+        ("rebind", "*p=Pair{[3,4],[5,6]}"),
+        ("defer", "p.a[0]=data[0]\n defer { p.b[0]++ }"),
+        ("indirect", "q=&p.b[0]\n *q=data[0]"),
+    ):
+        yield "array_" + name, param + body + "\nf(p *Pair):\n take(p,p.b[..])\n", True
+    source = "take(p *Pair,data const []uint): p.left[0]=data[0]\nf(p *Pair):\n take(p,p.right[..])\n"
+    yield "array_shared", shared + source, True
+    reversed_call = "take(data const []uint,p *Pair): p.left[0]=data[0]\nf(p *Pair):\n take(p.right[bump(p)..],p)\n"
+    yield "array_bound", inline.splitlines(True)[0] + bump + reversed_call, (7, ("E130", 2))
+
     for ty, view, expr in (("byte", "str", "src[..] as str"), ("uint", "const []uint", "src[..]")):
         decl = f"""struct Source: data {view}
 Source.copy(dst []{ty}): dst[0]=data[0]

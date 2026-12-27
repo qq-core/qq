@@ -467,9 +467,13 @@ pub(super) fn check_alias(
     let read = (contract && op.place == SC_NO && !implicit_self && !cs.glob_all && !returns
         && (cs.mut_p | cs.scalar_mut | cs.close_p | cs.reset_p | cs.invoke_p | cs.glob_mut | cs.must_close
             | cs.close_borrow) == 0 && matches!(resolved, Some(ExprRes::Fn(_)))).then_some(eid);
-    conflicts(c, cfg, st, facts, &vals, Checks { dynamic, overlap_copy, guarded, writes, returns, read })
-        && !(total == 2 && args.len() == 2 && cs.mut_p == 2 && !returns && !cs.glob_all
-            && vals.iter().all(|v| v.expr.is_some()) && proof::byte_windows(c, cfg, st, op))
+    let checks = Checks { dynamic, overlap_copy, guarded, writes, returns, read };
+    if !conflicts(c, cfg, st, facts, &vals, checks) { return false; }
+    if contract && !st.saturated && total == 2 && table::inline_projection(c, facts, eid, cs, &vals) {
+        return false;
+    }
+    !(total == 2 && args.len() == 2 && cs.mut_p == 2 && !returns && !cs.glob_all
+        && vals.iter().all(|v| v.expr.is_some()) && proof::byte_windows(c, cfg, st, op))
 }
 
 pub(super) fn index_alias(

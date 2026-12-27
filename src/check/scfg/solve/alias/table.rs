@@ -335,6 +335,87 @@ pub(super) fn indexed_strings(
         || (o.kind == SC_SWAP && (root_key(cfg, o.src) == root || root_key(cfg, o.place) == root)))
 }
 
+// Only the caller's two direct operands may overlap. A different backing
+// dependency or nested mutation requires the normal alias check.
+pub(super) fn inline_projection(
+    c: &Checked, facts: &Facts, call: ExprId, cs: super::super::super::summary::FnSummary, vals: &[AliasPlace],
+) -> bool {
+    let (Some(l), Some(r)) = (vals.first(), vals.last()) else { return false };
+    let (dst, src) = if l.mutable { (l, r) } else { (r, l) };
+    // A scalar store can also record a shared read of the same pointer.
+    if l.group != 0 || r.group != 1 || vals.iter().any(|v| {
+        let x = if v.group == 0 { l } else { r };
+        v.key != x.key || v.expr != x.expr || v.mutable && v.group != dst.group
+    }) { return false; }
+    let root = dst.key;
+    if !matches!(root_kind(root), SC_ROOT_PARAM | SC_ROOT_LOCAL) || root != root_only(root)
+        || cs.ret_a | cs.ret_b != 0 || cs.ret_all || cs.glob_all
+        || cs.close_p | cs.reset_p | cs.invoke_p | cs.close_borrow | cs.must_close | cs.glob_mut != 0 { return false; }
+    let arena = &c.program.arena;
+    let Expr::Call { callee, args, .. } = arena.get_expr(call).0 else { return false };
+    let Some(sig) = call_sig(c, *callee) else { return false };
+    if sig.params.len() != args.len() || sig.has_trust || sig.has_arena_trust || sig.fallible
+        || sig.declared_effects.0 | sig.inferred_effects.0 != 0 { return false; }
+    let (sid, owner, slot, pi, ai, writes) = if let Some(sid) = sig.recv {
+        if args.len() != 1 || dst.group != 0 { return false; }
+        match *arena.get_expr(*callee).0 {
+            Expr::Ident(_) => {}
+            Expr::Field { base, .. } if matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) => {}
+            _ => return false,
+        }
+        let mask = cs.mut_self_fmask | cs.scalar_self_fmask;
+        if mask == 0 || mask & (1 << 63) != 0 { return false; }
+        (sid, "self", 0, 0, 0, mask)
+    } else {
+        if args.len() != 2 || sig.recv_enum.is_some() { return false; }
+        let param = |i| actual_args(c, call.0).nth(i)?.param;
+        let Some((w, p)) = param(dst.group).zip(param(src.group)) else { return false };
+        if w >= 2 || p >= 2 || w == p { return false; }
+        let (name, ty, use_fields) = &sig.params[w];
+        let id = args[dst.group].value;
+        if *use_fields || c.ty_of(id) != *ty || !matches!(c.expr_res.get(&id), Some(ExprRes::Local(_)))
+            || !matches!(c.types.get(*ty), Ty::Ptr { is_const: false, .. }) { return false; }
+        let Some((sid, true)) = c.types.struct_id_of(*ty) else { return false };
+        // There is no field mask for every formal. Require a direct store
+        // through this exact parameter on every statement below.
+        (sid, name.as_str(), w + 1, p, src.group, 0)
+    };
+    let (_, ty, use_fields) = sig.params[pi];
+    if (cs.mut_p | cs.scalar_mut) != 1 << slot || use_fields
+        || !matches!(c.types.get(ty), Ty::Slice { is_const: true, .. }) { return false; }
+    let Expr::Slice { base, start, end } = *arena.get_expr(args[ai].value).0 else { return false };
+    let Some(ExprRes::SelfField(s, index) | ExprRes::FieldAccess(s, index)) = c.expr_res.get(&base)
+        else { return false };
+    if let Expr::Field { base: parent, .. } = *arena.get_expr(base).0
+        && !matches!(c.expr_res.get(&parent), Some(ExprRes::Local(_))) { return false; }
+    if *s != sid || *index >= 63 || writes & (1 << index) != 0 || src.key != compose_field(root, *index as u64)
+        || !matches!(c.types.get(c.ty_of(base)), Ty::Array { inner, .. } if is_scalar_ty(c, *inner)) { return false; }
+    let Some((fid, _, req, ens, body)) = c.fn_bodies.get(sig.id.0 as usize) else { return false };
+    if *fid != sig.id || !req.is_empty() || !ens.is_empty() || body.is_empty() { return false; }
+    let mut budget = 384;
+    let mut read = |e| write::read_expr(c, facts, e, 0, &mut budget, true);
+    [start, end].into_iter().flatten().all(&mut read) && body.iter().all(|&stmt| {
+        let lhs = match *arena.get_stmt(stmt).0 {
+            Stmt::Assign { target, value, .. } if read(value) => target,
+            Stmt::IncDec { target, .. } => target,
+            _ => return false,
+        };
+        if !is_scalar_ty(c, c.ty_of(lhs)) { return false; }
+        let field = match *arena.get_expr(lhs).0 {
+            Expr::Index { base, idx, .. } if matches!(c.types.get(c.ty_of(base)), Ty::Array { .. })
+                && read(idx) => base,
+            _ => lhs,
+        };
+        let member = match c.expr_res.get(&field) {
+            Some(ExprRes::SelfField(_, i)) if slot == 0 => *i,
+            Some(ExprRes::FieldAccess(_, i)) if matches!(*arena.get_expr(field).0, Expr::Field { base, .. }
+                if matches!(c.expr_res.get(&base), Some(ExprRes::Local(n)) if n == owner)) => *i,
+            _ => return false,
+        };
+        member < 63 && member != *index && (slot != 0 || writes & (1 << member) != 0)
+    })
+}
+
 // A by-value receiver may itself contain a view into an inline array.
 // The array's own dependencies describe its contents, not this borrow.
 pub(super) fn receiver_borrows(

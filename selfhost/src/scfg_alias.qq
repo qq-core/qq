@@ -421,21 +421,21 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   if (arg.kind in EK_ARRAY,EK_STRUCT,EK_CALL)&&(has_glob_mut||!scfg_alias_proof.literal_choice(sm,sum,op,ae)):
    _push_expr_borrows(sm,cfg.fn_id,st,g,ae,am,&vals,0)
   g++
- if has_glob_mut:
-  for gi..63:
-   if (cs.glob_mut & (1<<gi))!=0:
-    vals.push(_Place{((SC_ROOT_GLOBAL as uint)<<56)|gi,g,NO,true,false,false})
+ if has_glob_mut: for gi..63:
+  if (cs.glob_mut & (1<<gi))!=0: vals.push(_Place{((SC_ROOT_GLOBAL as uint)<<56)|gi,g,NO,true,false,false})
  can_guard=contract&&!has_glob_mut&&op.place==NO&&!impl_self&&op.block!=cfg.entry
  guarded=if can_guard: guarded_pair(sm,cfg,st,cei,ex) else: NO
  overlap_copy=cei.rk==RK_BUILTIN&&cei.r1==BI_MEMCPY&&ex.ival==3
  returns=(cs.ret_a|cs.ret_b)!=0||cs.ret_all
- writes=0
- if contract&&ex.ival==2&&total==2&&cs.mut_p==2&&!returns&&!cs.glob_all:
-  if (cs.scalar_mut|cs.close_p|cs.reset_p|cs.invoke_p|cs.close_borrow)==0: writes=cs.mut_p0_fmask
- read=NO
- if contract&&op.place==NO&&!impl_self&&!cs.glob_all&&!returns&&cei.rk==RK_FN:
-  if (cs.mut_p|cs.scalar_mut|cs.close_p|cs.reset_p|cs.invoke_p|cs.glob_mut|cs.must_close|cs.close_borrow)==0: read=eid
+ writes=0;read=NO
+ if contract&&!returns&&!cs.glob_all&&(cs.scalar_mut|cs.close_p|cs.reset_p|cs.invoke_p|cs.close_borrow)==0:
+  if ex.ival==2&&total==2&&cs.mut_p==2: writes=cs.mut_p0_fmask
+  if op.place==NO&&!impl_self&&cei.rk==RK_FN&&(cs.mut_p|cs.glob_mut|cs.must_close)==0: read=eid
  if !_has_conflict(sm,cfg.fn_id,st,dynamic,overlap_copy,guarded,writes,returns,read,&vals): return false
+ if contract&&!st.saturated&&total==2&&vals.len>1:
+  l=vals[0];r=vals[vals.len-1];exact=l.group==0&&r.group==1;dst=if l.write: 0 else: 1
+  for v in vals {x=if v.group==0: l else: r;if v.key!=x.key||v.expr!=x.expr||v.write&&v.group!=dst: exact=false}
+  if exact&&scfg_table.inline_projection(sm,eid,cs,l.key,r.key,l.write): return false
  if total!=2||ex.ival!=2||cs.mut_p!=2||returns||cs.glob_all: return true
  for v in vals: if v.expr==NO: return true
  !scfg_alias_proof.byte_windows(sm,cfg,st,op)
