@@ -172,8 +172,6 @@ pkg cmp_str(a,b str) int:
     if n==3 {ca=ap[2];cb=bp[2];if ca!=cb: return if ca<cb: -1 else: 1}
  if al<bl: -1 elif al>bl: 1 else: 0
 
-_key<T,K>(s const []T,i uint,key Fn(const *T) K) K: key(&s[i])
-
 _cmp<T,K>(s const []T,i,j uint,key Fn(const *T) K,cmp Fn(K,K) int) int:
  if K.kind=="ptr"||K.kind=="str":
   a=&s[i];b=&s[j]
@@ -238,8 +236,8 @@ _insertion_index<T,K>(s const []T,i uint,key Fn(const *T) K,cmp Fn(K,K) int) uin
 pkg bool_keys<T>(s []T,key Fn(const *T) bool):
  i=0;j=s.len
  while i<j:
-  while i<j&&!_key<T,bool>(s,i,key): i++
-  while j>i&&_key<T,bool>(s,j-1,key): j--
+  while i<j&&!key(&s[i]): i++
+  while j>i&&key(&s[j-1]): j--
   if i<j {j--;slot.swap_at(s,i,j);i++}
 
 // A pointer key means compare the elements directly. Scalar keys cache each pivot.
