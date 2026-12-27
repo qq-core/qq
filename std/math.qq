@@ -1,5 +1,5 @@
 /// Portable integer, bitwise, and IEEE-754 floating-point math helpers.
-import std/_math_wide;import std/_bit_repr: bitcast
+import std/_math_wide;import std/_bit_repr: bitcast;import std/_math_hypot_f32
 /// Ratio of a circle's circumference to its diameter (`pi`).
 const PI=3.14159265358979323846
 /// Full turn in radians (`2 * pi`).
@@ -405,7 +405,7 @@ atan_f32(x f32) f32: atan(x as f64) as f32
 atan2_f32(y,x f32) f32: atan2(y as f64,x as f64) as f32
 asin_f32(x f32) f32 {xd=x as f64;ax=abs_f(xd);if ax<=1: atan2(xd,sqrt((1-ax)*(1+ax))) as f32 else: nan() as f32}
 acos_f32(x f32) f32 {xd=x as f64;ax=abs_f(xd);if ax<=1: atan2(sqrt((1-ax)*(1+ax)),xd) as f32 else: nan() as f32}
-hypot_f32(x,y f32) f32: hypot(x as f64,y as f64) as f32
+hypot_f32(x,y f32) f32: _math_hypot_f32.hypot(x,y)
 exp_f32(x f32) f32: exp(x as f64) as f32
 ln_f32(x f32) f32: ln(x as f64) as f32
 pow_f32(x,y f32) f32: pow(x as f64,y as f64) as f32

@@ -1,0 +1,26 @@
+import std/math
+import std/_bit_repr: bitcast
+
+pkg hypot(x,y f32) f32:
+ a=x as f64;b=y as f64
+ aa=a*a;bb=b*b;s=aa+bb
+ r=math.sqrt(s);raw=math.f64_bits(r);out=r as f32
+ // Every binary32 midpoint has at least 28 trailing zero bits in binary64.
+ if (raw&((1<<28)-1))!=0: return out
+ _at_boundary(aa,bb,s,r,raw,out)
+
+_at_boundary(aa,bb,s,r f64,raw uint,out f32) f32:
+ exp=raw>>52
+ if exp==2047: return if math.is_inf(aa)||math.is_inf(bb): math.inf() as f32 else: out
+ if exp<(1023-149)||exp>(1023+127): return out
+ shift=if exp<(1023-126): (1023+52-149)-exp else: 52-23
+ if (raw&((1<<shift)-1))!=(1<<(shift-1)): return out
+ // The input and midpoint squares are exact. Recover the addition error at equality.
+ ms=r*r
+ large=if aa>bb: aa else: bb;small=if aa>bb: bb else: aa
+ rest=s-large
+ if s==ms&&small==rest: return out
+ up=if s==ms: small>rest else: s>ms
+ bits=bitcast<f32,word>(out)
+ lower=if (out as f64)>r: bits-1 else: bits
+ bitcast<word,f32>(if up: lower+1 else: lower)

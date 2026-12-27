@@ -1,0 +1,15 @@
+import std/math
+import std/math_f32
+
+test "hypot f32 rounds an exact midpoint to even":
+ // The inputs are 5k and 12k with k=2097155. The norm is the midpoint 13k.
+ assert(math.hypot_f32(10485775,25165860)==27263016)
+ assert(math_f32.hypot_f32(-25165860,10485775)==27263016)
+ assert(math.hypot_f32(10485775,25165858)==27263014)
+ assert(math.hypot_f32(10485775,25165862)==27263016)
+
+test "hypot f32 recovers a squared sum that rounds to a midpoint":
+ // The exact sum is above the midpoint square by 116992/2^24.
+ assert(math.hypot_f32(8388920,11863504.0/4096)==8388921)
+ // The exact sum is below the midpoint square by 99543/2^24.
+ assert(math_f32.hypot_f32(-8388879,11863475.0/4096)==8388879)

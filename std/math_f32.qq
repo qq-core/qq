@@ -49,7 +49,7 @@ atan2_f32(y,x f32) f32: math.atan2_f32(y,x)
 asin_f32(x f32) f32: math.asin_f32(x)
 /// Returns the single-precision principal arccosine in radians (`[0, pi]`), or NaN for `|x| > 1`.
 acos_f32(x f32) f32: math.acos_f32(x)
-/// Computes `sqrt(x^2 + y^2)` in `f64`. Rounding to `f32` can overflow to positive infinity.
+/// Rounds the Euclidean distance to the nearest `f32`, with ties to even and overflow to positive infinity.
 hypot_f32(x,y f32) f32: math.hypot_f32(x,y)
 /// Returns the single-precision natural exponential `e^x`.
 exp_f32(x f32) f32: math.exp_f32(x)
