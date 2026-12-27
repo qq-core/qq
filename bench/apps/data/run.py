@@ -12,7 +12,7 @@ from pathlib import Path
 
 import fixtures
 from build import HERE, PROGRAMS, ROOT, SOURCES, build, digest, qq_build, snapshot
-from apps.flagship import order, verify_receipts
+from apps.flagship import check_compiler, order, verify_receipts
 
 MIN_BYTES = 500 * 1024**2
 MAX_RSS_KIB = 64 * 1024
@@ -91,6 +91,7 @@ def verify(work, info):
     if info["stream_bytes"] != sum(info["inputs"][f]["bytes"] for f in fixtures.INPUTS[1:]):
         raise ValueError("Incorrect stream size")
     verify_receipts(work, info, HERE / SOURCES["qq"][0])
+    check_compiler(info["qq_sha256"])
     if snapshot() != info["sources"] or inputs(work) != info["inputs"]:
         raise ValueError("Source, input or reference changed since prepare")
     if digest(work / "sample") != info["launcher_sha256"]:
@@ -171,7 +172,7 @@ def main():
     smoke = sub.add_parser("check", help="build qq in release mode and run the shared controls")
     prep = sub.add_parser("prepare", help="build all programs and generate a reference result")
     for parser in (smoke, prep):
-        parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+        parser.add_argument("--qq", type=Path, default=os.environ.get("QQ_BIN", ROOT / "bin/qq"))
     prep.add_argument("directory", type=Path)
     prep.add_argument("--cdeps", type=Path, help="pre-downloaded, digest-checked C sources")
     prep.add_argument("--rows", type=int, default=7_000_000)
