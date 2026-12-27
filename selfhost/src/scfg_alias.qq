@@ -2,7 +2,7 @@
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
 import safety_util
-import scfg_table;import scfg_alias_proof;import scfg_alias_write.*;import std/vec
+import scfg_table;import scfg_reservation;import scfg_alias_proof;import scfg_alias_write.*;import std/vec
 
 pkg is_byte_buf_copy(sm *Sema,eid uint) bool: eid<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[eid].ty)==T_U8
 pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval ScfgSpan,exact bool=false) uses alloc:
@@ -191,7 +191,7 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
     elif !hit&&a.expr<sm.einfo.len&&b.expr<sm.einfo.len:
      if is_arena_ty(sm,sm.einfo[a.expr].ty)||is_arena_ty(sm,sm.einfo[b.expr].ty): continue
      hit=scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns)
-     if hit&&scfg_table.local_slice(sm,st,a.expr,a.key)&&scfg_table.local_slice(sm,st,b.expr,b.key): continue
+     if hit&&scfg_alias_proof.local_slice(sm,st,a.expr,a.key)&&scfg_alias_proof.local_slice(sm,st,b.expr,b.key): continue
    if !hit: continue
    if a.expr==NO&&b.expr==NO&&!a.direct&&!b.direct: continue
    if a.expr!=NO&&b.expr!=NO:
@@ -276,7 +276,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   if i==1&&total==2&&contract&&is_scalar_ty(sm,at)&&nested.writes.len==1&&vals.len>1:
    key=nested.writes[0];first=sm.ctx.cargs[ex.d].val;exact=true
    for j..vals.len-1 {v=vals[j];if v.group!=0||v.key!=key||v.expr!=first: exact=false}
-   if exact&&scfg_table.stable_slot(sm,cfg,st,sum,eid,key): return false
+   if exact&&scfg_reservation.stable_slot(sm,cfg,st,sum,eid,key): return false
   if at==NO||(at>=T_BOOL&&at<=T_F64) {g++;continue}
   pi=safety_util.arg_to_param(sm,eid,i);effect=slot_facts(sum,cs,pi+1)
   pt0=call_param_ty(sm,eid,pi);pt=if pt0!=NO: pt0 else: at

@@ -10,6 +10,21 @@ import safety_util
 import reserve
 import std/vec
 
+// An exact local slice loan already participates in the pairwise checks.
+pkg local_slice(sm *Sema,st const *ScfgState,id,key uint) bool:
+ if key_root_kind(key)!=SC_ROOT_LOCAL||key==key_root_only(key)||(key & (1<<52))!=0: return false
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_FIELD: return false
+ ty=sm.einfo[id].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE||!is_scalar_ty(sm,sm.tys[ty].a): return false
+ target=NO
+ for d in st.deps:
+  if d.place!=key: continue
+  if target!=NO||d.kind!=1||d.gen!=0||d.flags!=0||d.storage_place!=0: return false
+  target=d.target
+ if key_root_kind(target)!=SC_ROOT_LOCAL||target!=key_root_only(target): return false
+ for d in st.deps: if key_root_only(d.place)==target: return false
+ true
+
 // An output may contain a descriptor. Only lengths and addresses are
 // inspected by a byte copy, even if its destination has a stored loan.
 _copy_value(sm *Sema,id,d uint) bool:

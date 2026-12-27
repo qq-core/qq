@@ -1,6 +1,21 @@
 //! Prove which parts of a value a callee can observe during an alias check.
 use super::*;
 
+// A local slice field can already have an exact backing loan. Those
+// targets participate in the same pairwise checks as the descriptors.
+pub(super) fn local_slice(c: &Checked, st: &State, id: ExprId, key: u64) -> bool {
+    if root_kind(key) != SC_ROOT_LOCAL || key == root_only(key) || key & (1 << 52) != 0
+        || !matches!(c.program.arena.get_expr(id).0, Expr::Field { .. })
+        || !matches!(c.types.get(c.ty_of(id)), Ty::Slice { inner, .. } if is_scalar_ty(c, *inner)) {
+        return false;
+    }
+    let mut deps = st.deps.iter().filter(|d| d.place == key);
+    let Some(d) = deps.next() else { return false };
+    deps.next().is_none() && d.kind == 1 && d.generation == 0 && !d.address && !d.conditional
+        && !d.epoch && !d.carried && d.storage.is_none() && root_kind(d.target) == SC_ROOT_LOCAL
+        && d.target == root_only(d.target) && !st.deps.iter().any(|s| root_only(s.place) == d.target)
+}
+
 // Prove that a copy can only inspect lengths and addresses. A callee
 // that loads a descriptor from its output also reads the stored loan.
 fn copy_value(c: &Checked, id: ExprId, depth: u8) -> bool {

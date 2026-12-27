@@ -208,53 +208,6 @@ fn projected(c: &Checked, id: ExprId) -> bool {
     }
 }
 
-// The inner scalar call finishes before the outer call uses its first
-// operand. Only a direct parameter or the address of a scalar local is stable.
-pub(super) fn stable_slot(
-    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, call: ExprId, vals: &[AliasPlace],
-) -> bool {
-    let Some((effect, prior)) = vals.split_last() else { return false };
-    if effect.group != 1 || effect.expr.is_some() || !effect.mutable || prior.is_empty() { return false; }
-    let key = effect.key;
-    if st.saturated || key != root_only(key) || c.ty_of(call) != c.types.void { return false; }
-    let arena = &c.program.arena;
-    let Expr::Call { args, .. } = arena.get_expr(call).0 else { return false };
-    let [slot, scalar] = args.as_slice() else { return false };
-    if prior.iter().any(|v| v.group != 0 || v.key != key || v.expr != Some(slot.value)) { return false; }
-    let Expr::Call { args, .. } = arena.get_expr(scalar.value).0 else { return false };
-    let [other] = args.as_slice() else { return false };
-    let ty = c.ty_of(slot.value);
-    if ty != c.ty_of(other.value) || !matches!(c.types.get(ty),
-        Ty::Ptr { inner, is_const: false } if is_scalar_ty(c, *inner)) { return false; }
-    let stable = |id| {
-        let local = match *arena.get_expr(id).0 {
-            Expr::AddrOf(x) if root_kind(key) == SC_ROOT_LOCAL => x,
-            Expr::Ident(_) if root_kind(key) == SC_ROOT_PARAM => id,
-            _ => return false,
-        };
-        matches!(arena.get_expr(local).0, Expr::Ident(_))
-            && matches!(c.expr_res.get(&local), Some(ExprRes::Local(_))) && expr_key(c, cfg, local, 0) == key
-    };
-    stable(slot.value) && stable(other.value) && !st.deps.iter().any(|d| d.place == key)
-        && (root_kind(key) != SC_ROOT_PARAM || copy::incoming_parameter(c, cfg, st, slot.value, key))
-        && write::reservation_call(c, sum, call, 2) && write::reservation_call(c, sum, scalar.value, 1)
-}
-
-// A local slice field can already have an exact backing loan. Those
-// targets participate in the same pairwise checks as the descriptors.
-fn local_slice(c: &Checked, st: &State, id: ExprId, key: u64) -> bool {
-    if root_kind(key) != SC_ROOT_LOCAL || key == root_only(key) || key & (1 << 52) != 0
-        || !matches!(c.program.arena.get_expr(id).0, Expr::Field { .. })
-        || !matches!(c.types.get(c.ty_of(id)), Ty::Slice { inner, .. } if is_scalar_ty(c, *inner)) {
-        return false;
-    }
-    let mut deps = st.deps.iter().filter(|d| d.place == key);
-    let Some(d) = deps.next() else { return false };
-    deps.next().is_none() && d.kind == 1 && d.generation == 0 && !d.address && !d.conditional
-        && !d.epoch && !d.carried && d.storage.is_none() && root_kind(d.target) == SC_ROOT_LOCAL
-        && d.target == root_only(d.target) && !st.deps.iter().any(|s| root_only(s.place) == d.target)
-}
-
 pub(super) fn may_overlap(c: &Checked, st: &State, a: &AliasPlace, b: &AliasPlace, checks: &Checks) -> bool {
     let hit = overlap(a.key, b.key);
     if !a.direct || !b.direct || root_only(a.key) != root_only(b.key) { return hit; }
@@ -271,7 +224,7 @@ pub(super) fn may_overlap(c: &Checked, st: &State, a: &AliasPlace, b: &AliasPlac
     if checks.returns && matches!(c.program.arena.get_expr(left).0, Expr::Slice { .. })
         && matches!(c.program.arena.get_expr(right).0, Expr::Slice { .. }) { return true; }
     shared_target(c, left, right, if hit { 0 } else { checks.writes })
-        && (hit || !(local_slice(c, st, left, a.key) && local_slice(c, st, right, b.key)))
+        && (hit || !(proof::local_slice(c, st, left, a.key) && proof::local_slice(c, st, right, b.key)))
 }
 
 // An indexed view copy records the projected input and its whole parameter.
