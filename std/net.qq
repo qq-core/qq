@@ -1,6 +1,9 @@
 /// Portable TCP networking and event multiplexing. Connected and accepted streams enable TCP_NODELAY automatically.
 
 import std/_reactor as reactor
+import std/cell
+import std/par
+import std/rand
 
 /// Poll event bitmasks for `TcpStream.poll_events` and `Poller.add`.
 POLL_IN=1; POLL_OUT=2; POLL_ERR=4; POLL_HUP=8
@@ -262,12 +265,68 @@ TcpListener.poll_read(timeout_ms int) bool uses net:
 TcpListener.close() uses io:
  if open&&fd>=0 { _=close_fd(fd as uint); fd=-1; open=false }
 
+pkg wake_pair() (TcpStream,TcpStream)!net uses io net:
+ r,w=reactor.pair()
+ if r==-3: return _wake_loopback()?
+ r>=0 else net
+ // The runtime returned owned nonblocking descriptors. A shared eventfd has one owner.
+ (TcpStream{fd=r open=true nonblock=true},TcpStream{fd=if w==r:-1 else: w open=w!=r nonblock=true})
+
+// The interpreter and targets without pollable local wake handles use a socket pair.
+_wake_loopback() (TcpStream,TcpStream)!net uses io net:
+ nonce byte[16]
+ rand.fill_random(nonce[..]) !rand: fail net
+ ln=listen("127.0.0.1",0)?;port=ln.port()?
+ tx=connect("127.0.0.1",port)?;_=tx.write_bytes(nonce[..])?
+ got byte[16]
+ for _..16:
+  c=ln.accept()?;ok=true
+  c.set_nonblock(true) !net: ok=false
+  off=0
+  while ok&&off<16:
+   c.poll_read(500) else {ok=false;break}
+   n=c.read_into(got[off..]) !net {ok=false;0}
+   (ok&&n>0) else {ok=false;break}
+   off+=n
+  if ok&&off==16:
+   diff byte=0;for j..16: diff|=got[j]^nonce[j]
+   if diff==0 {tx.set_nonblock(true)?;return (c,tx)}
+ fail net
+
+struct _PollWake: rx,tx TcpStream
+
+/// A wake sender for one Poller. Clone the sender before moving it to a worker.
+struct PollWaker: _state par.SharedLock<_PollWake>
+
+/// Adds another sender for the same poller.
+PollWaker.clone() PollWaker uses sync: PollWaker{_state=_state.clone()}
+
+/// Requests a wakeup. Concurrent requests can coalesce. Returns false after close.
+PollWaker.wake() bool uses io sync:
+ if _state.strong_count()==0: return false
+ guard=_state.lock();s=guard.as_mut()
+ if !s.rx.open: return false
+ reactor.write_wake(if s.tx.open: s.tx.fd else: s.rx.fd,!s.tx.open)
+ true
+
+PollWaker._stop() uses io sync: _state.set(_PollWake{})
+
+/// Releases this sender. Other senders and the poller stay live.
+PollWaker.close() uses alloc io sync: _state.close()
+
 /// Reuses kernel readiness registrations on Linux and kqueue hosts.
 /// Keep descriptors open until they are removed. Other targets use poll.
-struct Poller: _q reactor.Queue
+struct Poller: _q reactor.Queue,_waker cell.Cell<?PollWaker>
 
 /// Creates an empty set of descriptors to poll together.
-poller() Poller uses alloc: Poller{_q=reactor.queue()}
+poller() Poller uses alloc: Poller{_q=reactor.queue() _waker=cell.new<?PollWaker>(none)}
+
+/// Creates an empty poller and a wake sender that can move to another thread.
+poller_with_waker() (Poller,PollWaker)!net uses alloc io net sync:
+ rx,tx=wake_pair()?
+ q=reactor.queue();q.arm_wake(rx.fd)
+ w=PollWaker{_state=par.shared_lock(_PollWake{=rx =tx})}
+ (Poller{_q=q _waker=cell.new<?PollWaker>(w.clone())},w)
 /// Counts registered slots, including duplicates.
 Poller.len() uint: _q.len()
 /// Drops all registrations and results while retaining capacity.
@@ -279,7 +338,15 @@ Poller.set(i uint,fd int,events uint) bool uses alloc:
  if i>=_q.len(): return false
  _q.set(i,fd,events)
  true
+/// Requests a wakeup on a poller created by `poller_with_waker()`.
+Poller.wake() bool uses alloc io sync:
+ if w=_waker.replace(none):
+  ok=w.wake();_waker.set(w)
+  return ok
+ false
+
 /// Returns the number of ready slots. A negative timeout waits indefinitely.
+/// A wake request ends the wait without occupying a ready slot.
 Poller.wait(timeout_ms int) uint!net uses alloc net io: _q.wait(_clamp_ms(timeout_ms),false)?
 /// Returns the event mask for slot i, or zero for an unknown slot.
 Poller.revents(i uint) uint: _q.revents(i)
@@ -287,8 +354,13 @@ Poller.revents(i uint) uint: _q.revents(i)
 Poller.ready_at(k uint) ?uint: if k<_q.count(): _q.ready(k) else: none
 /// Report whether a termination request woke the last wait.
 Poller.interrupted() bool: _q.interrupted()
-/// Releases the poller without closing the registered descriptors.
-Poller.close() uses alloc io: _q.close()
+/// Reports whether a wake sender requested a wakeup during or before the last wait.
+Poller.woken() bool: _q.woken()
+/// Releases the poller and disables its wake senders. Registered descriptors stay open.
+Poller.close() uses alloc io sync:
+ _q.close()
+ if w=_waker.replace(none):
+  w._stop();w.close()
 
 _bad_listen(h str,p uint) bool uses io net { _l=listen(h,p) !net { return true }; false }
 _bad_conn(h str,p uint) bool uses io net { _c=connect(h,p) !net { return true }; false }

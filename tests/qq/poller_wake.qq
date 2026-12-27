@@ -1,0 +1,40 @@
+import std/net
+import std/par
+
+_request(w net.PollWaker) uses io sync:
+ sleep_ns(20_000_000)
+ assert(w.wake())
+
+test "a worker wakes an empty poller without a ready descriptor":
+ plain=net.poller()
+ assert(!plain.wake())
+ p,w=net.poller_with_waker()?
+ th=par.go_void(_request,w.clone())?
+ n=p.wait(1500)?
+ _=th.join()
+ assert(n==0&&p.woken()&&!p.interrupted())
+ assert(p.ready_at(0)==none&&p.len()==0&&p.revents(0)==0)
+ assert(p.wait(0)?==0&&!p.woken())
+ p.close()
+ assert(!w.wake())
+
+test "poller wake and socket readiness coexist across clear and fallback":
+ p,w=net.poller_with_waker()?
+ ln=net.listen("127.0.0.1",0)?
+ tx=net.connect("127.0.0.1",ln.port()?)?;rx=ln.accept()?
+ for fallback..2:
+  p.clear();p.add(rx.fd,net.POLL_IN)
+  if fallback!=0: p.add(rx.fd,0)
+  _=tx.write_str("x")?
+  assert(rx.poll_read(1500))
+  for _..16: assert(w.wake())
+  assert(p.wait(1500)?==1&&p.woken()&&!p.interrupted())
+  assert(p.ready_at(0)==0&&p.ready_at(1)==none&&p.revents(0)==net.POLL_IN&&p.revents(1)==0)
+  buf byte[1];rx.read_exact(buf[..])?
+  assert(buf[0]=='x'&&p.wait(0)?==0&&!p.woken())
+ p.clear()
+ clone=w.clone()
+ w.close()
+ assert(p.wake()&&p.wait(0)?==0&&p.woken())
+ p.close()
+ assert(!clone.wake())

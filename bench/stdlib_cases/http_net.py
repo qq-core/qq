@@ -202,7 +202,7 @@ bad_conn(h str, p uint) bool uses io net:
  c.close()
  false
 
-main() uses alloc io mem net:
+main() uses alloc io mem net sync:
  use out = str.buf_new()
  // 1) net argument validation & closed-handle safety
  if !bad_listen("127.0.0.1\\x00x", 0) || !bad_listen("127.0.0.1", 65536): out.push("net_bad_listen;")

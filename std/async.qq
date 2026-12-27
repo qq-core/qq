@@ -4,7 +4,6 @@ import std/vec
 import std/cell
 import std/sync
 import std/net
-import std/rand
 import std/_reactor as reactor
 
 READY=0; PENDING_IO=1; PENDING_TIMER=2; DONE=3
@@ -39,32 +38,8 @@ struct Waker: rx,tx net.TcpStream
 
 /// Open an eventfd on Linux or a pipe on kqueue hosts.
 waker() Waker!net uses io net:
- r,w=reactor.pair()
- if r== -3: return _loopback()?
- r>=0 else net
- // The runtime returned owned nonblocking descriptors. A shared eventfd has one owner.
- trust { Waker{rx=net.TcpStream{fd=r open=true nonblock=true} tx=net.TcpStream{fd=if w==r:-1 else:w open=w!=r nonblock=true}} }
-
-// The interpreter and targets without pollable local wake handles use a socket pair.
-_loopback() Waker!net uses io net:
- nonce byte[16]
- rand.fill_random(nonce[..]) !rand: fail net
- ln=net.listen("127.0.0.1",0)?; port=ln.port()?
- tx=net.connect("127.0.0.1",port)?; _=tx.write_bytes(nonce[..])?
- got byte[16]
- for _..16:
-  c=ln.accept()?; ok=true
-  c.set_nonblock(true) !net: ok=false
-  off=0
-  while ok&&off<16:
-   c.poll_read(500) else { ok=false; break }
-   n=c.read_into(got[off..]) !net { ok=false; 0 }
-   (ok&&n>0) else { ok=false; break }
-   off+=n
-  if ok&&off==16:
-   diff byte=0; for j..16: diff|=got[j]^nonce[j]
-   if diff==0 { tx.set_nonblock(true)?; return Waker{=tx rx=c} }
- fail net
+ rx,tx=net.wake_pair()?
+ Waker{=rx =tx}
 
 /// Borrow the receiving descriptor for `wait_read()` until this waker closes.
 Waker.fd() int: if rx.open: rx.fd else: -1
@@ -72,18 +47,13 @@ Waker.fd() int: if rx.open: rx.fd else: -1
 /// Request a wakeup. A full nonblocking handle already has a pending wakeup.
 Waker.wake() bool uses io sync:
  if !rx.open: return false
- buf byte[8]=[1,0,0,0,0,0,0,0]
  writer=if tx.open: tx.fd else: rx.fd
- _=trust { write_fd(writer as uint,buf.ptr,8) }
+ reactor.write_wake(writer,!tx.open)
  true
 
 /// Discard pending wakeups without blocking.
 Waker.drain() uses io sync:
- if !rx.open: return
- buf byte[256]
- while true:
-  n=trust { read_fd(rx.fd as uint,buf.ptr,buf.len) }
-  if !tx.open||n<=0: break
+ if rx.open: reactor.drain_wake(rx.fd,!tx.open)
 
 /// Close the writing end first, closing a shared eventfd only once.
 Waker.close() uses io { tx.close(); rx.close() }

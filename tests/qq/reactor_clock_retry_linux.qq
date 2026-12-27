@@ -1,6 +1,6 @@
 import std/net
 
-main() uses alloc io net:
+main() uses alloc io net sync:
  q=net.poller()
  defer q.close()
  n=q.wait(60) !net:

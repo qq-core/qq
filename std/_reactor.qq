@@ -12,6 +12,7 @@ const _CLOCK=6
 const _BATCH=64
 const _IN=1
 const _OUT=2
+const _WAKE_TAG=1
 const _FAIL=12
 
 // All links are one-based. A registration joins the list for its descriptor.
@@ -29,16 +30,22 @@ pkg struct Queue:
  _groups vec.Vec<_Group>
  _index map.U64Map
  _pending,_free,_count,_serial uint
- _handle,_signal_fd int
- _reset,_fallback,_signal,_interrupted bool
+ _handle,_signal_fd,_wake_fd int
+ _reset,_fallback,_signal,_wake_registered,_interrupted,_woken bool
 
-pkg queue() Queue: Queue{_index=map.u64_new_fast() _signal_fd=-1}
+pkg queue() Queue: Queue{_index=map.u64_new_fast() _signal_fd=-1 _wake_fd=-1}
 
 pkg Queue.len() uint: _fds.len
 pkg Queue.revents(i uint) uint: if i<_fds.len: _results[i] else: 0
 pkg Queue.ready(i uint) uint: _ready[i]
 pkg Queue.count() uint: _count
 pkg Queue.interrupted() bool: _interrupted
+pkg Queue.woken() bool: _woken
+
+// The owner keeps this descriptor open until the queue closes.
+pkg Queue.arm_wake(fd int):
+ assert(_wake_fd<0&&fd>=0)
+ _wake_fd=fd
 
 Queue._change(g uint):
  if _groups[g].dirty: return
@@ -85,17 +92,17 @@ pkg Queue.set(i uint,fd int,events uint) uses alloc:
 pkg Queue.clear():
  _fds.clear(); _masks.clear(); _results.clear(); _ready.clear()
  _links.clear(); _groups.clear(); _index.clear()
- _pending=0; _free=0; _count=0; _serial=0; _signal_fd=-1; _interrupted=false; _reset=true; _fallback=false
+ _pending=0;_free=0;_count=0;_serial=0;_signal_fd=-1;_interrupted=false;_woken=false;_reset=true;_fallback=false
 
 Queue._release() uses io:
  if _handle>0: _=close_fd((_handle-1) as uint)
- _handle=0; _signal=false
+ _handle=0;_signal=false;_wake_registered=false
 
 pkg Queue.close() uses io alloc:
  _release()
  _fds.close(); _masks.close(); _results.close(); _ready.close()
  _links.close(); _groups.close(); _index.close()
- _pending=0; _free=0; _count=0; _serial=0; _interrupted=false; _reset=false; _fallback=false
+ _pending=0;_free=0;_count=0;_serial=0;_wake_fd=-1;_interrupted=false;_woken=false;_reset=false;_fallback=false
 
 // A duplicated descriptor can keep a kernel watch alive after close. If it fires,
 // drop the old queue and register only current descriptors on the next wait.
@@ -121,6 +128,9 @@ Queue._sync() uses net io:
  if _signal_fd>=0&&_handle>0&&!_signal:
   _signal=trust { sys_reactor(_SET,q,scratch.ptr,_IN,_signal_fd) }==0
   if !_signal: _fallback=true
+ if _wake_fd>=0&&_handle>0&&!_wake_registered&&!_fallback:
+  _wake_registered=trust {sys_reactor(_SET,q,scratch.ptr,(_WAKE_TAG<<4)|_IN,_wake_fd)}==0
+  if !_wake_registered: _fallback=true
  while _pending!=0:
   g=_pending-1; item=_groups[g]
   _pending=item.next; _groups[g].dirty=false
@@ -132,7 +142,7 @@ Queue._sync() uses net io:
    _groups[g].armed=false; _groups[g].next=_free; _free=g+1
   elif !_fallback:
    bits=(if item.reads>0:_IN else:0)|(if item.writes>0:_OUT else:0)
-   // Reserve tag zero for shutdown. A recycled group gets a fresh serial.
+   // Low tags are for internal events. A recycled group gets a fresh serial.
    _serial++
    tag=(_serial<<32)|(g+1); _groups[g].tag=tag
    r=trust { sys_reactor(_SET,q,scratch.ptr,(tag<<4)|bits,item.fd) }
@@ -150,6 +160,7 @@ Queue._record(i,mask uint):
 Queue._dispatch(word uint) uint:
  tag=word>>4
  if tag==0 { _interrupted=true; return 1 }
+ if tag==_WAKE_TAG {_woken=true;return 1}
  id=tag&0xffff_ffff
  if id==0||id>_groups.len: return 0
  group=_groups[id-1]
@@ -161,16 +172,17 @@ Queue._dispatch(word uint) uint:
   p=_links[i].next
  status
 
-Queue._poll(ms int) uint!net uses net:
+Queue._poll(ms int) uint!net uses net io:
  users=_fds.len
  if _signal_fd>=0 { _fds.push(_signal_fd); _masks.push(_IN); _results.push(0) }
+ if _wake_fd>=0 {_fds.push(_wake_fd);_masks.push(_IN);_results.push(0)}
  r=trust { poll_fds(_fds.ptr,_masks.ptr,_results.ptr,_fds.len,ms) }
- if r<0:
-  if _fds.len>users { _=_fds.pop(); _=_masks.pop(); _=_results.pop() }
-  fail net
- if _signal_fd>=0:
-  if _results[users]!=0: _interrupted=true
-  _=_fds.pop(); _=_masks.pop(); _=_results.pop()
+ if r>0:
+  if _signal_fd>=0&&_results[users]!=0: _interrupted=true
+  if _wake_fd>=0&&_results[_fds.len-1]!=0: _woken=true
+ while _fds.len>users {_=_fds.pop();_=_masks.pop();_=_results.pop()}
+ r>=0 else net
+ if _woken: drain_wake(_wake_fd,true)
  if r>0:
   for i..users:
    if _results[i]!=0 { _ready[_count]=i; _count++ }
@@ -192,9 +204,9 @@ _remaining_ms(start uint,timeout int) int!net uses io net:
 
 pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  for i.._count: _results[_ready[i]]=0
- _count=0; _interrupted=false
+ _count=0;_interrupted=false;_woken=false
  _sync()
- if _fds.len==0&&_signal_fd<0&&timeout==0: return 0
+ if _fds.len==0&&_signal_fd<0&&_wake_fd<0&&timeout==0: return 0
  if _fallback: return _poll(timeout)?
  buf uint[_BATCH*2]
  ms=timeout
@@ -221,6 +233,7 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
     return _poll(ms)?
   if batch||n as uint<_BATCH||!progress: break
   ms=0
+ if _woken: drain_wake(_wake_fd,true)
  _count
 
 pkg pair() (int,int) uses net:
@@ -228,3 +241,17 @@ pkg pair() (int,int) uses net:
  r=trust { sys_reactor(_PAIR,-1,buf.ptr,0,0) }
  if r<0: return (r,-1)
  (r,buf[0] as int)
+
+// An eventfd takes a native 64-bit word. A pipe or socket needs just one byte.
+pkg write_wake(fd int,shared bool) uses io:
+ word uint=1
+ byte_on byte=1
+ if shared: _=trust {write_fd(fd as uint,(&word) as const *byte,8)}
+ else: _=trust {write_fd(fd as uint,&byte_on,1)}
+
+// A poller drains one batch so writers cannot hold the waiting thread here.
+pkg drain_wake(fd int,once bool) uses io:
+ buf byte[256]
+ while true:
+  n=trust {read_fd(fd as uint,buf.ptr,buf.len)}
+  if once||n<=0: return
