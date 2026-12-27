@@ -159,8 +159,16 @@ numbers(n uint) uses io:
  print_i(((b+y)*(b-y)-b*b) as int)
  assert(nan!=nan&&!(nan<zero)&&!(nan>=zero))
 
+contract(n uint) uint uses io state req n!=17 ens ret!=19:
+ defer: print_u(trace)
+ print_u(n)
+ make(n).tag+1
+
 main() int!missing uses io state panic:
  n=args_len()
+ if n>=17:
+  print_u(contract(n))
+  return 47
  apply fn(str,uint,uint,uint) uint=mix
  xs=[2,3,5,7]
  if n<=2||n>=15:

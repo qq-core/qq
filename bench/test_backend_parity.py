@@ -61,6 +61,11 @@ CASES = (
     ("division after both indices", b"", 16),
     ("short byte view", b"382\n385\n4\n", 5),
     ("long byte view", b"383\n384\n4\n", 16),
+    # A failed precondition skips the body. A failed postcondition stops before deferred cleanup.
+    ("precondition", b"", 2),
+    ("postcondition", b"18\n", 3),
+    # On success, defer sees both the creation and close of the temporary (19 * 10 + 19).
+    ("contract success", b"19\n209\n20\n", None),
 )
 
 
@@ -133,7 +138,9 @@ def diagnostics(target, argc, code, lines):
     def line(prefix):
         return next(i for i, text in enumerate(lines, 1) if text.startswith(prefix))
 
-    if argc in (15, 16):
+    if code in (2, 3):
+        name, caller, site = "contract", line("  print_u(contract("), line("contract(n ")
+    elif argc in (15, 16):
         name, caller, site = "select_byte", line("  print_u(pick("), line(" ((view[i]")
     elif argc in (12, 13, 14):
         name, caller = "pair", line(" if n>=12:")
@@ -144,7 +151,7 @@ def diagnostics(target, argc, code, lines):
     else:
         name = None
         caller = site = line(f" if n=={argc}:")
-    reason = {1: "assert", 4: "trap", 5: "bounds", 16: "div0"}[code]
+    reason = {1: "assert", 2: "req", 3: "ens", 4: "trap", 5: "bounds", 16: "div0"}[code]
     if target == "interp":
         loc = f"{SOURCE}:{site}"
         helper = f"  in {name} ({loc})\n" if name else ""
@@ -234,11 +241,11 @@ def main():
     stage0, selfhost = args.stage0.resolve(), args.selfhost.resolve()
     passed = total = 0
     with tempfile.TemporaryDirectory() as name:
-        tmp = Path(name)
+        tmp = Path(name).resolve()
         direct = direct_runner("x86_64-linux", ROOT) == ()
         probe = build_probe(selfhost, ROOT, tmp, os.environ, direct=direct)
         for label, source, cases, functions, globals_ in (
-            ("primary", SOURCE, release_cases, 26, 2),
+            ("primary", SOURCE, release_cases, 27, 2),
             ("typed", TYPED_OPTIONAL, typed_optional_cases, 6, 0),
             ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 2, 1),
         ):
