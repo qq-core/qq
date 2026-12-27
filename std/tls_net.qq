@@ -132,10 +132,13 @@ pkg TlsStream.prepare_io()!net uses net: conn.set_nonblock(true)?
 pkg TlsStream.try_wire_read(buf bytes) uint!net|wouldblock uses io: conn.try_read_into(buf)?
 pkg TlsStream.try_wire_write(data str) uint!net|wouldblock uses io: conn.try_write_some(data)?
 pkg TlsStream.accept_wire(reader *_tls_stream.RecordInput,wire *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
- reader.accept(&rx,tx.seq,wire.as_str(),&peer_eof,&rbuf)?
-pkg TlsStream.seal_update(wire bytes) uint!badlen|seqovf uses alloc: _tls_stream.seal_update(&tx,wire)?
+ reader.accept(&rx,wire.as_str(),&peer_eof,&rbuf)?
+pkg TlsStream.seal_update(wire bytes) uint!badrec|badlen|seqovf uses alloc: _tls_stream.seal_update(&tx,wire)?
 pkg TlsStream.seal_application(data str,wire bytes) (uint,uint)!badlen|seqovf uses alloc: _tls_stream.seal_application(&tx,data,wire)?
-pkg TlsStream.queue_close(out *str.Buf)!badlen|seqovf uses alloc: _tls_stream.queue_close(&tx,out)?
+pkg TlsStream.queue_close(out *str.Buf)!badlen|seqovf uses alloc:
+ wire byte[_ALERT_WIRE]
+ n=_tls_stream.seal_close(&tx,wire[..])?
+ out.push_bytes(wire[..n])
 
 /// Reads buffered plaintext under the default 30-second record deadline.
 TlsStream.read(buf []byte) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
@@ -150,8 +153,8 @@ TlsStream.close() uses io alloc {tx.clear();rx.clear();conn.close();rbuf.close()
 /// Sends an encrypted TLS 1.3 `close_notify` before `deadline_ns`, then closes TCP.
 TlsStream.shutdown_deadline(deadline_ns uint) uses io alloc net:
  if !closed:
-  al byte[2]=[ALERT_WARNING,ALERT_CLOSE_NOTIFY];wire byte[_ALERT_WIRE]
-  wn=tls13.encrypt_record(&tx,tls13.CT_ALERT,al[..],wire[..]) catch {_: 0}
+  wire byte[_ALERT_WIRE]
+  wn=_tls_stream.seal_close(&tx,wire[..]) catch {_: 0}
   if wn>0: _=conn.write_str_deadline(wire[..wn] as str,deadline_ns) catch {_: 0}
  close()
 /// Sends an encrypted TLS 1.3 `close_notify` under the default deadline, then closes TCP.

@@ -58,6 +58,11 @@ test "TLS polling preserves partial headers and bodies without exposing unverifi
  _=_read(&stream,buf[..]) !eof {abrupt=true;0}
  assert(abrupt&&!stream.eof()&&stream.fd()==-1&&stream.interests()==0)
 
+_shutdown(stream *tls_io.Stream,deadline uint)!tls_io.WriteErr uses alloc io net sync:
+ while true:
+  stream.try_shutdown() !wouldblock {_wait(stream,deadline)?;continue}
+  return
+
 test "TLS polling drains existing plaintext and sends one close notification after application bytes":
  client,server=_pair()?
  server.write_all("first and second")?
@@ -72,9 +77,7 @@ test "TLS polling drains existing plaintext and sends one close notification aft
  use body=str.repeat("b",tls13.MAX_PLAINTEXT+1)
  assert(stream.try_write_some(body.as_str())?==tls13.MAX_PLAINTEXT)
  deadline=net.deadline_after(5000)?
- while true:
-  stream.try_shutdown() !wouldblock {_wait(&stream,deadline)?;continue}
-  break
+ _shutdown(&stream,deadline)?
  stream.try_shutdown()?
  assert(stream.pending()==0&&stream.interests(true,true)==net.POLL_IN)
  closed=false
@@ -90,22 +93,29 @@ test "TLS polling drains existing plaintext and sends one close notification aft
  assert(_read(&stream,buf[..])?==0&&stream.eof()&&stream.interests()==0)
  assert(stream.try_read_into(buf[..])?==0)
 
-test "TLS polling queues one KeyUpdate response across fragmented control input":
- client,server=_pair()?
- use stream=tls_io.stream(client)?
+_await_reply(stream *tls_io.Stream,deadline uint)!ReadErr uses alloc io net sync panic:
+ buf byte[1]
+ while stream.pending()==0:
+  _wait(stream,deadline)?
+  _=stream.try_read_into(buf[..]) !wouldblock: continue
+  assert(false)
+ assert(stream.interests()==net.POLL_OUT)
+
+_request_update(server *tls_net.TlsStream)!net|badlen|seqovf uses alloc io net panic:
  wire byte[64]
  for part in ["\x18\x00","\x00\x01\x01"]:
   n=tls13.encrypt_record_str(&server.tx,tls13.CT_HANDSHAKE,part,wire[..])?
   assert(server.conn.write_str(wire[..n] as str)?==n)
  _tls_suite.update_traffic_state(&server.tx)?
+
+test "TLS polling queues one KeyUpdate response across fragmented control input":
+ client,server=_pair()?
+ use stream=tls_io.stream(client)?
+ _request_update(&server)?
  server.write_all("new inbound keys")?
  buf byte[32]
  deadline=net.deadline_after(5000)?
- while stream.pending()==0:
-  _wait(&stream,deadline)?
-  _=stream.try_read_into(buf[..]) !wouldblock: continue
-  assert(false)
- assert(stream.interests()==net.POLL_OUT)
+ _await_reply(&stream,deadline)?
  pending=stream.pending()
  for _ in 0..2:
   held=false
@@ -123,6 +133,41 @@ test "TLS polling queues one KeyUpdate response across fragmented control input"
  use got=str.buf_new()
  assert(server.read_record_deadline(&got,deadline)?==17&&got.as_str()=="new outbound keys")
  assert(server.rx.seq==1)
+
+test "TLS shutdown and KeyUpdate can cross at the last outgoing record":
+ for reply_first in [false,true]:
+  client,server=_pair()?
+  client.tx.seq=(1<<24)-1
+  server.rx.seq=client.tx.seq
+  use stream=tls_io.stream(client)?
+  deadline=net.deadline_after(5000)?
+  _request_update(&server)?
+  server.write_all("in flight")?
+  buf byte[16]
+  if reply_first: _await_reply(&stream,deadline)?
+  _shutdown(&stream,deadline)?
+  assert(_read(&stream,buf[..])?==9&&buf[..9] as str=="in flight")
+  assert(stream.pending()==0&&stream.interests(true,true)==net.POLL_IN)
+  use got=str.buf_new()
+  assert(server.read_record_deadline(&got,deadline)?==0&&server.peer_eof)
+  assert(server.rx.seq==(if reply_first: 1 else: 1<<24))
+  assert(!server.conn.poll_read(5))
+  server.shutdown()
+  assert(_read(&stream,buf[..])?==0&&stream.eof())
+
+test "TLS cannot send a close or KeyUpdate reply past the outgoing limit":
+ for reply in [false,true]:
+  client,server=_pair()?
+  client.tx.seq=1<<24
+  buf byte[1]
+  if reply:
+   use stream=tls_io.stream(client)?
+   _request_update(&server)?
+   rejected=false
+   _=_read(&stream,buf[..]) !badrec {rejected=true;0}
+   assert(rejected&&stream.fd()==-1)
+  else: client.shutdown()
+  assert(server.conn.read_into_deadline(buf[..],net.deadline_after(5000)?)?==0)
 
 test "TLS polling carries the empty record limit across turns and closes on invalid input":
  for invalid in [false,true]:

@@ -112,12 +112,15 @@ pkg drain(plain *str.Buf,offset *uint,dest bytes) uint:
  if *offset==plain.len {plain.clear();*offset=0}
  n
 
-pkg queue_close(tx *tls13.TrafficState,out *str.Buf)!badlen|seqovf uses alloc:
+pkg seal_close(tx *tls13.TrafficState,wire []byte) uint!badlen|seqovf uses alloc:
+ tx.seq<_KEY_UPDATE_LIMIT else seqovf
  alert byte[2]=[ALERT_WARNING,ALERT_CLOSE_NOTIFY]
- push_enc(tx,tls13.CT_ALERT,alert[..],out)?
+ tls13.encrypt_record(tx,tls13.CT_ALERT,alert[..],wire)?
 
 // Encrypt each KeyUpdate under the old state before sealing any subsequent record.
-pkg seal_update(tx *tls13.TrafficState,wire []byte) uint!badlen|seqovf uses alloc:
+pkg seal_update(tx *tls13.TrafficState,wire []byte) uint!badrec|badlen|seqovf uses alloc:
+ // A peer update can cross our close_notify. Only a reply needs a write slot.
+ tx.seq<_KEY_UPDATE_LIMIT else badrec
  update byte[5]=[_HS_KEY_UPDATE,0,0,1,0]
  n=tls13.encrypt_record(tx,tls13.CT_HANDSHAKE,update[..],wire)?
  _tls_suite.update_traffic_state(tx)?
@@ -126,7 +129,7 @@ pkg seal_update(tx *tls13.TrafficState,wire []byte) uint!badlen|seqovf uses allo
 // The largest application record plus one KeyUpdate fits in a single wire buffer.
 pkg seal_application(tx *tls13.TrafficState,data str,wire []byte) (uint,uint)!badlen|seqovf uses alloc:
  pos=0
- if tx.seq>=_KEY_UPDATE_LIMIT-1: pos=seal_update(tx,wire)?
+ if tx.seq>=_KEY_UPDATE_LIMIT-1: pos=seal_update(tx,wire) !badrec: fail seqovf
  take=if data.len>tls13.MAX_PLAINTEXT: tls13.MAX_PLAINTEXT else: data.len
  n=tls13.encrypt_record_str(tx,tls13.CT_APP_DATA,data[..take],wire[pos..])?
  (take,pos+n)
@@ -150,7 +153,7 @@ pkg wire_size(header str) uint!badrec:
 pkg struct RecordInput: _post _Post,_skipped uint
 
 // A true result requests one KeyUpdate reply before the next application write.
-pkg RecordInput.accept(rx *tls13.TrafficState,tx_seq uint,wire str,peer_eof *bool,out *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
+pkg RecordInput.accept(rx *tls13.TrafficState,wire str,peer_eof *bool,out *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
  rx.seq<_KEY_UPDATE_LIMIT else badrec
  pt byte[_REC_PT_CAP]
  ict,pn=tls13.decrypt_record_str(rx,wire,pt[..])?
@@ -167,7 +170,6 @@ pkg RecordInput.accept(rx *tls13.TrafficState,tx_seq uint,wire str,peer_eof *boo
  _skipped+=1
  _skipped<=16 else badrec
  if request=update:
-  if request==1&&tx_seq>=_KEY_UPDATE_LIMIT: fail badrec
   _tls_suite.update_traffic_state(rx)?
   return request==1
  false
@@ -180,7 +182,7 @@ read_rec_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,peer_eof *bool,out *
   conn.read_exact_deadline(rec[..5],dl)?
   n=wire_size(rec[..5] as str)?
   conn.read_exact_deadline(rec[5..n],dl)?
-  if reader.accept(rx,tx.seq,rec[..n] as str,peer_eof,out)?:
+  if reader.accept(rx,rec[..n] as str,peer_eof,out)?:
    wn=seal_update(tx,rec[..])?
    _=conn.write_str_deadline(rec[..wn] as str,dl)?
  out.len-start
