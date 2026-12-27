@@ -33,11 +33,15 @@ _mangle_ty(sm const *Sema,id uint,out *str.Buf):
  if t.kind==K_STRUCT { _push_name(out,sm.structs[t.a].name); return }
  if t.kind==K_ENUM { _push_name(out,sm.enums[t.a].name); return }
  if t.kind==K_IFACE { _push_name(out,sm.ifaces[t.a].name); return }
- if t.kind==K_FNPTR:
-  _push(out,"fn")
-  for i..t.b { _push(out,"_"); _mangle_ty(sm,sm.tids[t.a+i],out) }
-  _push(out,"_"); _mangle_ty(sm,t.c,out); return
- if t.kind==K_CLOSURE:
+ if t.kind in K_FNPTR,K_CLOSURE:
+  if ec=borrowed_call.contract(sm,id):
+   _push(out,"ce"); _push_u64(out,ec.n); _push(out,"_")
+   for i..ec.n:
+    tag=sm.strs[ec.start+i]; _push_u64(out,tag.len); _push(out,"_"); _push_name(out,tag)
+  if t.kind==K_FNPTR:
+   _push(out,"fn")
+   for i..t.b { _push(out,"_"); _mangle_ty(sm,sm.tids[t.a+i],out) }
+   _push(out,"_"); _mangle_ty(sm,t.c,out); return
   _push(out,"cl"); _push_u64(out,clos_eff(t)); _push(out,"_")
   for i..t.b { _mangle_ty(sm,sm.tids[t.a+i],out); _push(out,"_") }
   _mangle_ty(sm,clos_ret(t),out)
@@ -109,13 +113,13 @@ _hash_ty(sm const *Sema,id uint,h *crypto.Sha256):
   _hash_str(h,ii.name)
   return
  if t.kind==K_FNPTR:
-  _hash_tag(h,14)
+  if ec=borrowed_call.contract(sm,id) { _hash_tag(h,20); _hash_callable_errors(sm,ec,h) } else: _hash_tag(h,14)
   _hash_num(h,t.b)
   for i..t.b: _hash_ty(sm,sm.tids[t.a+i],h)
   _hash_ty(sm,t.c,h)
   return
  if t.kind==K_CLOSURE:
-  _hash_tag(h,15)
+  if ec=borrowed_call.contract(sm,id) { _hash_tag(h,19); _hash_callable_errors(sm,ec,h) } else: _hash_tag(h,15)
   _hash_num(h,clos_eff(t))
   _hash_num(h,t.b)
   for i..t.b: _hash_ty(sm,sm.tids[t.a+i],h)

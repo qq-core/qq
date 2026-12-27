@@ -43,6 +43,23 @@ pub(in super::super) fn worker_cleanup_uses_state(
     fns[close.0 as usize].effective_effects().0 & Effects::STATE.0 != 0
 }
 
+// A pointer can carry any compatible function value, including one with fewer errors.
+pub(in super::super) fn stateful_fnptr_target<'a>(
+    types: &TypeArena, ty: TyId, fns: &[FnSig], targets: &FxMap<FnId, FnId>,
+    mut values: impl Iterator<Item = &'a ExprRes>,
+) -> bool {
+    let slot = types.get(ty);
+    let Ty::FnPtr { params, ret, .. } = slot else { return false };
+    values.any(|r| {
+        let ExprRes::FnVal(fid) = r else { return false };
+        let source = targets.get(fid).unwrap_or(fid);
+        let f = &fns[source.0 as usize];
+        f.effective_effects().0 & Effects::STATE.0 != 0 && f.recv.is_none() && f.ret == *ret
+            && f.params.len() == params.len() && f.fits_callback_errors(slot)
+            && f.params.iter().zip(params).all(|((_, t, _), p)| types.fn_param_accepts(*t, *p))
+    })
+}
+
 impl Checker<'_> {
     pub(in super::super) fn check_binding_send(&mut self, arena: &Arena, value: Option<ExprId>, ty: TyId, span: Span, sc: &mut SCtx) {
         // Calls and record literals check their own types. Optionals check the same payload.
@@ -54,16 +71,9 @@ impl Checker<'_> {
     }
 
     fn fnptr_uses_state(&self, ty: TyId) -> bool {
-        if self.globals.is_empty() { return false; }
-        let Ty::FnPtr { params, ret } = self.types.get(ty) else { return false };
-        self.expr_res.values().any(|r| {
-            let ExprRes::FnVal(fid) = *r else { return false };
-            let s = &self.fns[fid.0 as usize];
-            (s.effective_effects().0 & Effects::STATE.0) != 0
-                && !s.fallible && s.errs.is_empty() && s.recv.is_none() && s.ret == *ret
-                && s.params.len() == params.len()
-                && s.params.iter().zip(params).all(|((_, pt, _), p)| self.types.fn_param_accepts(*pt, *p))
-        })
+        !self.globals.is_empty() && stateful_fnptr_target(
+            &self.types, ty, &self.fns, &self.fn_values.callback_targets, self.expr_res.values(),
+        )
     }
 
     fn close_uses_state(&self, ty: TyId) -> bool {

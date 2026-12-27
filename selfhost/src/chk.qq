@@ -140,6 +140,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
   eff_blame.report_iface_effects(&fc)
   pkg_policy.check_sema(fc.sm)
   test_hooks.check(fc.sm)
+  if valid && fc.sm.ctx.errs==0: erased_emit.finish_callbacks(fc.sm)
   if valid:
    check_freestanding(fc.sm, freestanding); safety_stack.check_stack_limit(fc.sm, has_sl, stack_limit)
   if b = base:

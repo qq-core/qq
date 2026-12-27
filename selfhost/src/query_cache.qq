@@ -332,3 +332,6 @@ _collect_te(ra *RefAcc, tid uint) uses alloc:
  elif k in TE_FNPTR, TE_CLOSURE, TE_TUPLE:
   for i..te.b: _collect_te(ra, ctx.ids[te.a + i])
   if (k in TE_FNPTR, TE_CLOSURE) && te.c != NO: _collect_te(ra, te.c)
+  if te.error_contract != 0:
+   e = ra.ctx.callable_errors[(te.error_contract as uint) - 1]
+   _collect_errors(ra, e.add_s, e.add_n, e.sub_s, e.sub_n)

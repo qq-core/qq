@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 mod coerce;
 mod display;
-pub(crate) use err::CallableErrors;
+pub use err::CallableErrors;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TyId(pub u32);
@@ -41,8 +41,8 @@ pub enum Ty {
     Enum(EnumId),
     /// 16-byte structural interface fat value `{ data: *byte, vtbl: *Vtbl }`.
     Iface(IfaceId),
-    FnPtr { params: Vec<TyId>, ret: TyId },
-    Closure { params: Vec<TyId>, ret: TyId, effects: Effects },
+    FnPtr { params: Box<[TyId]>, ret: TyId, errors: Option<Box<CallableErrors>> },
+    Closure { params: Box<[TyId]>, ret: TyId, effects: Effects, errors: Option<Box<CallableErrors>> },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -327,11 +327,11 @@ impl TypeArena {
     }
 
     pub fn fn_ptr(&mut self, params: Vec<TyId>, ret: TyId) -> TyId {
-        self.intern(Ty::FnPtr { params, ret })
+        self.intern(Ty::FnPtr { params: params.into(), ret, errors: None })
     }
 
     pub fn closure(&mut self, params: Vec<TyId>, ret: TyId, effects: Effects) -> TyId {
-        self.intern(Ty::Closure { params, ret, effects })
+        self.intern(Ty::Closure { params: params.into(), ret, effects, errors: None })
     }
 
     pub fn is_int(&self, id: TyId) -> bool {

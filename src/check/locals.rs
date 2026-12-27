@@ -19,6 +19,8 @@ pub(super) struct FnValues {
     // or, for a whole-record copy, the original literal used for field lookup.
     links: FxMap<ExprId, (ExprId, ExprId)>,
     retired: FxSet<ExprId>,
+    // Transfer checks match the original function even after the ABI adapter is installed.
+    pub(super) callback_targets: FxMap<FnId, FnId>,
 }
 
 impl FnValues {

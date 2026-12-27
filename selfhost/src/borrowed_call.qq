@@ -1,0 +1,151 @@
+/// A fallible Fn borrows its environment exactly as an infallible Fn does.
+import ast.*;import tys.*
+
+struct Adapter: id,target,thunk uint
+struct Pack: thunk,target,call,ty uint
+struct Reader: ty,raw,read uint
+struct Site: id,reader uint
+struct Registry:
+ errors Vec<erased.Contract>
+ contracts,results map.U64Map
+ adapters Vec<Adapter>
+ packs Vec<Pack>
+ readers Vec<Reader>
+ sites Vec<Site>
+ by_site map.U64Map
+ built uint
+
+Registry.clear():
+ errors.clear();contracts.clear();results.clear();adapters.clear();packs.clear()
+ readers.clear();sites.clear();by_site.clear();built=0
+
+pkg contract(sm const *Sema,ty uint) ?erased.Contract:
+ if ty==NO||!(sm.tys[ty].kind in K_FNPTR,K_CLOSURE)||!sm.tys[ty].flag: return none
+ idx=sm.erased.borrowed.contracts.get(ty) else return none
+ sm.erased.borrowed.errors[idx]
+
+pkg invalid(sm *Sema,at SourceLoc,report bool) uint uses alloc mem io:
+ if report: err_code(sm.ctx,"E116",at.file,at.line,at.col,"fallible callback requires a resolved, nonempty set of error tags")
+ T_ERR
+
+pkg intern(sm *Sema,ps,pn,ret,eff uint,at SourceLoc,report bool,tags Vec<str>,items Vec<err_payload.Raised>,raw bool) uint uses alloc mem io:
+ set=err_payload.Set{tags=tags[..] items=items[..]}
+ if tags.len==0||!err_payload.valid(&set): return invalid(sm,at,report)
+ for tag in set.tags: if err_payload.member_ty(&set,tag)!=NO: return invalid(sm,at,report)
+ sig=if raw: sm.mk_fnptr(ps,pn,ret) else: sm.mk_closure(ps,pn,ret,eff)
+ if !mono.callable_contract_fits(sm,sig,&set):
+  mono.emit_mono_limit(sm,at.file,at.line,at.col,report,"fallible callback type exceeds the type complexity limit")
+  return T_ERR
+ idx=NO
+ for i,e in sm.erased.borrowed.errors:
+  if err_payload.same(sm,&set,e.start,e.n) {idx=i;break}
+ if idx==NO:
+  s,n=err_payload.save(sm,tags,items)
+  idx=sm.erased.borrowed.errors.len
+  sm.erased.borrowed.errors.push(erased.Contract{start=s n closed=true})
+ key=f"cl!{sig}:{idx}"
+ t=sm.tys[sig];t.flag=true
+ ty=sm.intern(sm.ctx.sp.take(&key),t)
+ sm.erased.borrowed.contracts.set(ty,idx)
+ ty
+
+pkg matches(sm const *Sema,ty uint,params const []uint) bool:
+ t=sm.tys[ty]
+ if t.b!=params.len: return false
+ for i..t.b: if sm.tids[t.a+i]!=params[i]: return false
+ true
+
+pkg same_errors(sm const *Sema,fr,to uint) bool:
+ a=&sm.tys[fr];b=&sm.tys[to]
+ a.flag==b.flag&&(!a.flag||sm.erased.borrowed.contracts.get(fr)==sm.erased.borrowed.contracts.get(to))
+
+pkg same_signature(sm const *Sema,fr,to uint) bool:
+ a=&sm.tys[fr];b=&sm.tys[to]
+ if !same_errors(sm,fr,to): return false
+ if a.b!=b.b||clos_ret(*a)!=clos_ret(*b): return false
+ for i..a.b {if sm.tids[a.a+i]!=sm.tids[b.a+i]: return false}
+ true
+
+pkg fits(sm const *Sema,fr,to uint) bool:
+ (clos_eff(sm.tys[fr]) & ~clos_eff(sm.tys[to]) & EFF_ENF)==0&&same_signature(sm,fr,to)
+
+pkg pointer(fc *chk.FnCtx,id,fid,expected uint) uint uses alloc mem:
+ sm=fc.sm
+ if expected==NO: return NO
+ ty=sm.unwrap_opts(expected);t=sm.tys[ty]
+ if t.kind!=K_FNPTR||!t.flag: return NO
+ if infer.defer_callback(fc,fid): return T_VOID
+ f=sm.fns[fid]
+ if f.recv!=NO||t.b!=f.par_n||t.c!=f.ret: return NO
+ for i..t.b:
+  if !closure.fn_param_accepts(sm,sm.fparams[f.par_s+i].ty,sm.tids[t.a+i]): return NO
+ if fc.report&&!fc.in_probe:
+  tid=thunk(fc,fid,ty,sm.ctx.exprs[id])
+  sm.set_callback(id,RK_FNVAL,fid)
+  sm.erased.borrowed.adapters.push(Adapter{id target=fid thunk=tid})
+ ty
+
+pkg thunk(fc *chk.FnCtx,target,ty uint,ex Expr) uint uses alloc mem:
+ sm=fc.sm
+ for a in sm.erased.fn_thunks: if a.target==target&&a.sig_key==ty: return a.thunk
+ t=sm.tys[ty];f=sm.fns[target]
+ ps=sm.tids.len;n=t.b
+ if t.kind==K_CLOSURE:
+  env=sm.mk_ptr(false,T_U8)
+  sm.tids.push(env);n++
+ for i..t.b: sm.tids.push(sm.tids[t.a+i])
+ fid=erased.helper(sm,"__callback_",NO,ps,n,clos_ret(t),safety_util.fn_eff(f),ex.file,ex.line,ex.col,f.module)
+ call_graph.record_edge(fc,fid,target,false,false)
+ sm.erased.fn_thunks.push(erased.FnThunk{target ty fid})
+ fid
+
+// Keep the logical return for checking. A stored pointer returns the same pair as its adapter.
+pkg outcome(sm *Sema,ty uint) uint uses alloc mem:
+ t=sm.tys[ty]
+ result=erased.outcome(sm,clos_ret(t))
+ if t.kind==K_FNPTR: sm.erased.borrowed.results.set(ty,result)
+ result
+
+// A wider parameter type can be stored without an adapter or a call at that type.
+pkg finish_pointers(sm *Sema) uses alloc mem:
+ if sm.erased.borrowed.errors.len==0: return
+ n=sm.tys.len
+ for ty..n:
+  if sm.tys[ty].kind!=K_FNPTR || !sm.tys[ty].flag: continue
+  if sm.erased.borrowed.results.get(ty)==none: _=outcome(sm,ty)
+
+pkg pointer_result(sm const *Sema,ty uint) uint:
+ if !sm.tys[ty].flag: return sm.tys[ty].c
+ sm.erased.borrowed.results.get(ty) ??T_ERR
+
+// The generated function returns a physical result pair. Check transfers against its source.
+pkg logical_target(sm const *Sema,fid uint) uint:
+ if sm.fns[fid].erased_helper:
+  for a in sm.erased.fn_thunks: if a.thunk==fid: return a.target
+ fid
+
+_reader(fc *chk.FnCtx,ty uint,ex Expr,c erased.Contract) uint uses alloc mem:
+ sm=fc.sm
+ for i,r in sm.erased.borrowed.readers: if r.ty==ty: return i
+ t=sm.tys[ty];ret=clos_ret(t)
+ result=outcome(sm,ty)
+ raw=if t.kind==K_FNPTR: sm.mk_fnptr(t.a,t.b,result) else: sm.mk_closure(t.a,t.b,result,clos_eff(t))
+ ps=sm.tids.len;sm.tids.push(result)
+ fid=erased.helper(sm,"__read_callback_",NO,ps,1,ret,0,ex.file,ex.line,ex.col,fc.module)
+ f=&sm.fns[fid];f.fallible=true;f.has_err_exp=true
+ f.exp_e_s=c.start;f.exp_e_n=c.n;f.err_s=c.start;f.err_n=c.n
+ idx=sm.erased.borrowed.readers.len
+ sm.erased.borrowed.readers.push(Reader{ty raw read=fid})
+ idx
+
+pkg check_call(fc *chk.FnCtx,id uint,ex Expr,ty uint) uint uses alloc mem io:
+ sm=fc.sm;t=sm.tys[ty]
+ if t.kind==K_CLOSURE: closure.check_use(fc,ex.a,ty,NO)
+ if c=contract(sm,ty):
+  sm.einfo[id].fallible=true;sm.einfo[id].err_s=c.start;sm.einfo[id].err_n=c.n
+  if fc.report&&!fc.in_probe:
+   idx=_reader(fc,ty,ex,c)
+   b=&sm.erased.borrowed
+   if i=b.by_site.get(id): b.sites[i]=Site{id reader=idx}
+   else {b.by_site.set(id,b.sites.len);b.sites.push(Site{id reader=idx})}
+ clos_ret(t)

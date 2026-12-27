@@ -345,7 +345,7 @@ compute(fc *chk.FnCtx, fpc *safety_arena.FnPtrCache, sum *safety_sum.SafetySum, 
   for f_i..fpc.taken.len:
    fid = fpc.taken[f_i]; if out.fn_slots[fid] == 0: continue
    f = &sm.fns[fid]
-   if f.fallible || f.err_n > 0 || f.recv != NO || f.ret != rt || f.par_n != pn: continue
+   if !erased.fits_callback_errors(sm,ti,f) || f.recv != NO || f.ret != rt || f.par_n != pn: continue
    ok = true; for j..pn { pt = sm.fparams[f.par_s + j].ty; p = sm.tids[ps + j]; if pt != p && (is_clos || !closure.fn_param_accepts(sm, pt, p)) { ok = false; break } }
    if !ok: continue
    m = if pn < 63: pn else: 63
@@ -354,7 +354,7 @@ compute(fc *chk.FnCtx, fpc *safety_arena.FnPtrCache, sum *safety_sum.SafetySum, 
    for f_i..fpc.clos.len:
     fid = fpc.clos[f_i]; if out.fn_slots[fid] == 0: continue
     f = &sm.fns[fid]
-    if f.fallible || f.err_n > 0 || f.recv != NO || f.ret != rt || f.par_n != pn + 1: continue
+    if !erased.fits_callback_errors(sm,ti,f) || f.recv != NO || f.ret != rt || f.par_n != pn + 1: continue
     ok = true; for j..pn { if sm.fparams[f.par_s + 1 + j].ty != sm.tids[ps + j] { ok = false; break } }
     if !ok: continue
     m = if pn < 62: pn else: 62

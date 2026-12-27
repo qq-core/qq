@@ -14,7 +14,7 @@ Names.mark(sm const *Sema, id uint):
  t = sm.tys[id]
  if t.kind in K_PTR, K_SLICE, K_ARRAY, K_OPT: mark(sm, t.a)
  elif t.kind == K_FNPTR:
-  mark(sm, t.c)
+  mark(sm, borrowed_call.pointer_result(sm,id))
   for i..t.b: mark(sm, sm.tids[t.a + i])
  elif t.kind == K_STRUCT:
   records[t.a] = true
@@ -60,7 +60,7 @@ pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
   if !names.types[tid]: continue
   t = sm.tys[tid]
   if t.kind == K_FNPTR:
-   w(g, "typedef "); w(g, cgen_extern.ty(g, t.c)); w(g, " (*qqfn_"); wu(g, tid); w(g, ")(")
+   w(g, "typedef "); w(g, cgen_extern.ty(g, borrowed_call.pointer_result(sm,tid))); w(g, " (*qqfn_"); wu(g, tid); w(g, ")(")
    if t.b == 0: w(g, "void")
    else:
     for i..t.b { if i > 0: w(g, ", "); w(g, cgen_extern.ty(g, sm.tids[t.a + i])) }

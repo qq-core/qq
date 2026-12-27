@@ -109,7 +109,8 @@ check_call(fc *chk.FnCtx, id uint, ex Expr, exp uint, literal_hint bool) uint us
    if pt != NO: _check_arg(fc,av,at,pt,callee=ex.a,index=i)
   if fc.report && ex.ival != cty.b:
    coll.arg_count(fc.sm.ctx, ex, if cty.kind == K_CLOSURE: "closure" else: "function pointer", cty.b)
-  if cty.kind == K_CLOSURE { closure.check_use(fc,ex.a,ct,NO); fc.eff |= clos_eff(cty); return clos_ret(cty) }
+  if cty.kind==K_CLOSURE: fc.eff |= clos_eff(cty)
+  if cty.kind==K_CLOSURE || cty.flag: return borrowed_call.check_call(fc,id,ex,ct)
   return cty.c
  if fc.report&&ct!=T_ERR: suggest.typed(fc.sm,"E110",ex.file,ex.line,ex.col,"cannot call value of type",ct)
  _=check_args_err(fc,ex)

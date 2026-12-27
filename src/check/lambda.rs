@@ -81,15 +81,15 @@ impl Checker<'_> {
     pub(super) fn check_lambda(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, params: &[LambdaParam], body: &[StmtId], expected: Option<TyId>) -> TyId {
         let span = arena.get_expr(id).1;
         let (exp_params, exp_ret, exp_clos, exp_fnptr) = match expected.map(|t| self.types.get(self.types.unwrap_opts(t)).clone()) {
-            Some(Ty::FnPtr { params: ep, ret: er }) => (Some(ep), (er != NO_TY && er != self.types.error).then_some(er), None, true),
-            Some(Ty::Closure { params: ep, ret: er, effects }) => (Some(ep), (er != NO_TY && er != self.types.error).then_some(er), Some(effects), false),
+            Some(Ty::FnPtr { params: ep, ret: er, .. }) => (Some(ep), (er != NO_TY && er != self.types.error).then_some(er), None, true),
+            Some(Ty::Closure { params: ep, ret: er, effects, .. }) => (Some(ep), (er != NO_TY && er != self.types.error).then_some(er), Some(effects), false),
             _ => (None, None, None, false),
         };
         let Some(ptys) = self.lambda_param_types(arena, ctx, params, exp_params.as_deref()) else { return self.types.error };
         if !exp_fnptr {
             let caps = self.find_lambda_captures(arena, ctx, params, body, false);
             if exp_clos.is_some() || !caps.is_empty() {
-                return self.check_closure_lambda(arena, ctx, id, params, ptys, body, caps, exp_ret, exp_clos, span);
+                return self.check_closure_lambda(arena, ctx, id, params, ptys, body, caps, exp_ret, exp_clos, expected, span);
             }
         }
         if ctx.in_probe {
@@ -134,7 +134,7 @@ impl Checker<'_> {
             s.inferred_effects = lctx.used_effects;
             fid
         };
-        self.apply_call(ctx, fid, super::effects::EdgeKind::Call);
+        if let Some(to) = self.pointer_callback(ctx, id, fid, expected, span) { return to; }
         if ctx.report {
             let sig = &self.fns[fid.0 as usize];
             if sig.fallible || !sig.errs.is_empty() {

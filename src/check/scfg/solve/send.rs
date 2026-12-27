@@ -6,14 +6,9 @@ use super::super::super::{lambda, safety::thread, safety_util};
 
 fn uses_state(c: &Checked, fid: FnId) -> bool { c.fns[fid.0 as usize].effective_effects().0 & Effects::STATE.0 != 0 }
 fn fnptr_state(c: &Checked, ty: TyId) -> bool {
-    if c.globals.is_empty() { return false; }
-    let Ty::FnPtr { params, ret } = c.types.get(ty) else { return false };
-    c.expr_res.values().any(|res| {
-        let ExprRes::FnVal(fid) = res else { return false };
-        let f = &c.fns[fid.0 as usize];
-        uses_state(c, *fid) && !f.fallible && f.errs.is_empty() && f.recv.is_none() && f.ret == *ret
-            && f.params.len() == params.len() && f.params.iter().zip(params).all(|((_, t, _), p)| c.types.fn_param_accepts(*t, *p))
-    })
+    !c.globals.is_empty() && thread::stateful_fnptr_target(
+        &c.types, ty, &c.fns, &c.fn_values.callback_targets, c.expr_res.values(),
+    )
 }
 fn close_uses_state(c: &Checked, ty: TyId) -> bool {
     if c.globals.is_empty() { return false; }

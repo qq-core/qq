@@ -90,7 +90,8 @@ fn mangle_ty(types: &TypeArena, ty: TyId, out: &mut String) {
         Ty::Struct(sid) => push_name(out, &types.structs[sid.0 as usize].name),
         Ty::Enum(eid) => push_name(out, &types.enums[eid.0 as usize].name),
         Ty::Iface(iid) => push_name(out, &types.ifaces[iid.0 as usize].name),
-        Ty::FnPtr { params, ret } => {
+        Ty::FnPtr { params, ret, errors } => {
+            mangle_errors(out, errors.as_deref());
             push(out, "fn");
             for &p in params {
                 push(out, "_");
@@ -103,7 +104,9 @@ fn mangle_ty(types: &TypeArena, ty: TyId, out: &mut String) {
             params,
             ret,
             effects,
+            errors,
         } => {
+            mangle_errors(out, errors.as_deref());
             push(out, &format!("cl{}_", effects.0));
             for &p in params {
                 mangle_ty(types, p, out);
@@ -271,8 +274,9 @@ fn hash_ty(types: &TypeArena, modules: &[Module], ty: TyId, h: &mut Hasher) {
             hash_module(h, modules, i.module);
             hash_string(h, &i.name);
         }
-        Ty::FnPtr { params, ret } => {
-            h.update(&[14]);
+        Ty::FnPtr { params, ret, errors } => {
+            h.update(&[if errors.is_some() { 20 } else { 14 }]);
+            if let Some(errors) = errors { hash_callable_errors(errors, types, modules, h); }
             h.update_u64(params.len() as u64);
             for &p in params {
                 hash_ty(types, modules, p, h);
@@ -283,8 +287,10 @@ fn hash_ty(types: &TypeArena, modules: &[Module], ty: TyId, h: &mut Hasher) {
             params,
             ret,
             effects,
+            errors,
         } => {
-            h.update(&[15]);
+            h.update(&[if errors.is_some() { 19 } else { 15 }]);
+            if let Some(errors) = errors { hash_callable_errors(errors, types, modules, h); }
             h.update_u64(effects.0 as u64);
             h.update_u64(params.len() as u64);
             for &p in params {
@@ -292,6 +298,13 @@ fn hash_ty(types: &TypeArena, modules: &[Module], ty: TyId, h: &mut Hasher) {
             }
             hash_ty(types, modules, *ret, h);
         }
+    }
+}
+
+fn mangle_errors(out: &mut String, errors: Option<&CallableErrors>) {
+    if let Some(tags) = errors.and_then(CallableErrors::bare_tags) {
+        push(out, &format!("ce{}_", tags.iter().len()));
+        for tag in tags { push(out, &format!("{}_", tag.len())); push_name(out, tag); }
     }
 }
 

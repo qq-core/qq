@@ -140,8 +140,8 @@ fn known_indirect_targets_keep_their_precise_summaries() {
     let sum = build_summaries(&c, &sm, &super::super::Facts::new(&c));
     for name in ["read", "write", "finish"] {
         let f = c.fns.iter().find(|f| f.name == name).unwrap();
-        let ty = c.types.tys.iter().position(|t| matches!(t, Ty::FnPtr { params, ret }
-            if params == &vec![f.params[0].1] && *ret == f.ret)).unwrap();
+        let ty = c.types.tys.iter().position(|t| matches!(t, Ty::FnPtr { params, ret, .. }
+            if params.as_ref() == [f.params[0].1] && *ret == f.ret)).unwrap();
         let mut expected = sum.fns[f.id.0 as usize];
         if name == "write" {
             let read = c.fns.iter().find(|f| f.name == "read").unwrap();

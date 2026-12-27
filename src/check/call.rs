@@ -342,8 +342,8 @@ impl Checker<'_> {
         if let Some(ret) = self.owned_call(ctx, callee_ty, call) { return ret; }
         if matches!(self.types.get(callee_ty), Ty::FnPtr { .. } | Ty::Closure { .. }) { self.note_fn_call(call.arena, ctx, call.callee); }
         let (n, ret, ceff) = match self.types.get(callee_ty) {
-            Ty::FnPtr { params, ret } => (params.len(), *ret, Effects::EMPTY),
-            Ty::Closure { params, ret, effects } => {
+            Ty::FnPtr { params, ret, .. } => (params.len(), *ret, Effects::EMPTY),
+            Ty::Closure { params, ret, effects, .. } => {
                 let sig = (params.len(), *ret, *effects);
                 self.closure_use(call.arena, ctx, call.callee, callee_ty, None, None);
                 sig
@@ -355,6 +355,10 @@ impl Checker<'_> {
                 return self.check_args_untyped(ctx, call);
             }
         };
+        if let Some(tags) = self.callback_tags(callee_ty).cloned() {
+            self.set_expr_err(call.id, tags);
+            if ctx.report && !ctx.in_probe { self.read_callback(ctx, call.id, call.callee, callee_ty, call.span); }
+        }
         self.non_generic(ctx, call);
         ctx.used_effects = ctx.used_effects.union(ceff);
         let label = if matches!(self.types.get(callee_ty), Ty::Closure { .. }) { "closure" } else { "function pointer" };

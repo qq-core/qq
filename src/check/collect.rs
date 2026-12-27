@@ -183,6 +183,7 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
         } else if c.reported_cycles.is_empty() { c.complete_drops(&mut arena, &mut ctx); }
         c.report_effects(&arena, &mut ctx);
         c.check_erased_effects(&arena);
+        c.finish_callbacks(&mut arena);
         c.check_freestanding();
         c.check_stack_limit(&arena);
     }
@@ -219,7 +220,8 @@ impl Checker<'_> {
         *budget -= 1;
         match self.types.get(ty) {
             Ty::Ptr { inner, .. } | Ty::Slice { inner, .. } | Ty::Array { inner, .. } | Ty::Opt(inner) => self.ty_mono_ok(*inner, d + 1, budget),
-            Ty::FnPtr { params, ret } | Ty::Closure { params, ret, .. } => self.ty_mono_ok(*ret, d + 1, budget) && params.iter().all(|&p| self.ty_mono_ok(p, d + 1, budget)),
+            Ty::Closure { errors: Some(_), .. } | Ty::FnPtr { errors: Some(_), .. } => self.callback_mono_ok(ty, d, budget),
+            Ty::FnPtr { params, ret, .. } | Ty::Closure { params, ret, .. } => self.ty_mono_ok(*ret, d + 1, budget) && params.iter().all(|&p| self.ty_mono_ok(p, d + 1, budget)),
             Ty::Struct(sid) => {
                 let si = &self.types.structs[sid.0 as usize];
                 if let Some(sig) = si.erased_signature && let Some(errors) = self.types.erased_errors(ty) { return self.callable_contract_fits(sig, errors, d + 1, budget); }

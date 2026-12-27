@@ -57,7 +57,7 @@ impl TypeArena {
             Ty::Struct(sid) => {
                 let s = &self.structs[sid.0 as usize];
                 if let Some(sig) = s.erased_signature {
-                    let Ty::Closure { params, ret, effects } = self.get(sig) else { unreachable!() };
+                    let Ty::Closure { params, ret, effects, .. } = self.get(sig) else { unreachable!() };
                     return self.display_callable("OwnedFn", params, *ret, *effects, self.erased_errors(id), &display);
                 }
                 if let Some(text) = label(*sid) { return text; }
@@ -73,8 +73,8 @@ impl TypeArena {
                 let i = &self.ifaces[iid.0 as usize];
                 name_of(i.module, &i.name)
             }
-            Ty::FnPtr { params, ret } => self.display_callable("fn", params, *ret, Effects::EMPTY, None, &display),
-            Ty::Closure { params, ret, effects } => self.display_callable("Fn", params, *ret, *effects, None, &display),
+            Ty::FnPtr { params, ret, errors } => self.display_callable("fn", params, *ret, Effects::EMPTY, errors.as_deref(), &display),
+            Ty::Closure { params, ret, effects, errors } => self.display_callable("Fn", params, *ret, *effects, errors.as_deref(), &display),
         }
     }
 
@@ -89,8 +89,11 @@ impl TypeArena {
                 inner = *t;
             }
             s.push(' ');
-            if self.erased_errors(inner).is_some() { s.push('('); s.push_str(&text); s.push(')'); }
-            else { s.push_str(&text); }
+            let nested = self.erased_errors(inner).is_some()
+                || matches!(self.get(inner), Ty::Closure { errors: Some(_), .. } | Ty::FnPtr { errors: Some(_), .. });
+            if nested { s.push('('); }
+            s.push_str(&text);
+            if nested { s.push(')'); }
         }
         if let Some(errors) = errors {
             s.push('!');

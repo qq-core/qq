@@ -56,7 +56,7 @@ fn callbacks(c: &Checked) -> (Vec<TyId>, Vec<Vec<TyId>>) {
             let prev = std::mem::replace(&mut seen[ty.0 as usize], i);
             if prev == i { continue; }
             match c.types.get(ty) {
-                Ty::FnPtr { params, ret } => {
+                Ty::FnPtr { params, ret, errors: None } => {
                     if prev == usize::MAX { result.push(ty); }
                     roots[i].push(ty);
                     work.push(*ret);
@@ -235,7 +235,7 @@ impl Records {
         let mut slots = HashMap::new();
         let mut exposed = Vec::new();
         for id in ids {
-            let Ty::FnPtr { params, ret } = types.get(id) else { unreachable!() };
+            let Ty::FnPtr { params, ret, errors: None } = types.get(id) else { unreachable!() };
             slots.entry(callback_key(types, params, *ret)).or_insert_with(|| {
                 exposed.push((params, *ret));
                 exposed.len() - 1
@@ -243,7 +243,7 @@ impl Records {
         }
         if exposed.is_empty() { return Ok(()); }
         for (i, ty) in types.tys.iter().enumerate() {
-            if let Ty::FnPtr { params, ret } = ty
+            if let Ty::FnPtr { params, ret, errors: None } = ty
                 && let Some(&n) = slots.get(&callback_key(types, params, *ret))
             {
                 self.callbacks.by_type.insert(TyId(i as u32), n);

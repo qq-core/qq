@@ -2,12 +2,11 @@
 import ast.*;import tys.*
 
 pkg resolve(sm *Sema,mi uint,te TyExpr,ss,sn,ps,pn,ret,eff uint,at SourceLoc,report bool) uint uses alloc mem io:
- if !te.flag:
-  if report: err_code(sm.ctx,"E116",at.file,at.line,at.col,"fallible closure signatures require OwnedFn")
-  return T_ERR
  src=sm.ctx.callable_errors[(te.error_contract as uint)-1]
+ if !te.flag&&!src.closed: return borrowed_call.invalid(sm,at,report)
  if !src.closed: return erased.intern(sm,ps,pn,ret,eff,at.file,at.line,at.col,report,open_errors=true)
  tags,items=err_payload.gather(sm,mi,src.add_s,src.add_n,src.sub_s,src.sub_n,at,ss=ss,ns=sn,report=report)
+ if !te.flag: return borrowed_call.intern(sm,ps,pn,ret,eff,at,report,tags,items,te.kind==TE_FNPTR)
  erased.intern_closed(sm,ps,pn,ret,eff,at.file,at.line,at.col,report,tags,items)
 
 pkg mentions(ctx const *Ctx,id uint,name str) bool:

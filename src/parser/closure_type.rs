@@ -12,16 +12,16 @@ impl Parser<'_> {
         self.set_tdepth(saved_td);
         self.expect(&TokKind::RParen, "`)`");
         let ret = self.parse_opt_ret(named).map(Box::new);
-        let TokKind::Ident(kind) = token.kind else { return TypeExpr::FnPtr { params, ret } };
         // An ungrouped return type leaves the suffix for its enclosing callable.
-        let owned = kind == "OwnedFn";
-        let fallible = owned && !return_position && !self.pending_gt && self.eat(&TokKind::Bang);
+        let fallible = !return_position && !self.pending_gt && self.eat(&TokKind::Bang);
         let err_set = if fallible {
             let set = self.parse_closure_err_set();
             // Keep bare aliases for uninstantiated declarations. Payloads have their own gate.
             self.arena.callable_sites.push((token.span, set.as_ref().filter(|s| s.payloads.is_empty()).cloned()));
             set
         } else { None };
+        let TokKind::Ident(kind) = token.kind else { return TypeExpr::FnPtr { params, ret, fallible, err_set } };
+        let owned = kind == "OwnedFn";
         let effects = if self.pending_gt || self.pending_eq() { Vec::new() } else { self.parse_effects(true, named) };
         TypeExpr::Closure { owned, params, ret, effects, fallible, err_set }
     }

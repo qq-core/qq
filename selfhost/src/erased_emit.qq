@@ -102,6 +102,10 @@ _invoke(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
  for i in 1..f.par_n { arg=_param(sm,f,i); sm.ctx.cargs.push(CallArg{val=arg}) }
  call=typed.call(sm,cal,first,method.ret)
  contract=erased.contract(sm,a.dst) else { _finish(sm,a.invoke,sm.ctx.ids.len,call); return }
+ _pack_call(sm,a.invoke,method,call,contract)
+
+_pack_call(sm *Sema, fid uint, method FnInfo, call uint, contract erased.Contract) uses alloc:
+ f=sm.fns[fid]
  expr=_catch(sm,method,call,f.ret,contract)
  start=sm.ctx.ids.len
  value=NO
@@ -109,10 +113,10 @@ _invoke(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
   run=typed.expr_stmt(sm,expr); sm.ctx.ids.push(run)
  else:
   init=_decl(sm,f.par_n,expr); sm.ctx.ids.push(init)
-  sm.fns[a.invoke].nlocals=f.par_n+1
+  sm.fns[fid].nlocals=f.par_n+1
   value=typed.local(sm,f.par_n,method.ret,"r")
  tail=_result(sm,f.ret,value,0)
- _finish(sm,a.invoke,start,tail)
+ _finish(sm,fid,start,tail)
 
 _destroy(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
  f=sm.fns[a.destroy]; start=sm.ctx.ids.len
@@ -155,23 +159,31 @@ _pack(sm *Sema, a erased.Adapter, ptr uint) uses alloc:
 // order checks run on it exactly once. Save the rewrite for incremental rollback.
 _wrap(sm *Sema, site erased.Site) uses alloc:
  id=site.id; a=sm.erased.adapters[site.adapter]
- ctx=sm.ctx; ex=ctx.exprs[id]; ei=sm.einfo[id]; ei.ty=a.src
+ _wrap_call(sm,id,a.src,a.pack)
+
+_wrap_call(sm *Sema, id, src, pack uint) uses alloc:
+ f=sm.fns[pack]
+ ctx=sm.ctx; ex=ctx.exprs[id]; ei=sm.einfo[id]; ei.ty=src
+ if f.fallible { ei.fallible=false; ei.err_s=0; ei.err_n=0 }
  arg=sm.add_typed_expr(ex,ei)
- cal=sm.add_typed_expr(Expr{kind=EK_IDENT s=sm.fns[a.pack].name file=ex.file line=ex.line col=ex.col},
-  ExprInfo{ty=a.dst rk=RK_FN r1=a.pack iface_impl=NO})
+ cal=sm.add_typed_expr(Expr{kind=EK_IDENT s=f.name file=ex.file line=ex.line col=ex.col},
+  ExprInfo{ty=f.ret rk=RK_FN r1=pack iface_impl=NO})
  first=ctx.cargs.len; ctx.cargs.push(CallArg{val=arg})
  ctx.save_expr(id)
  ctx.exprs[id]=Expr{kind=EK_CALL a=cal d=first ival=1 file=ex.file line=ex.line col=ex.col}
- sm.einfo[id]=ExprInfo{ty=a.dst ord_n=1 iface_impl=NO}
+ sm.einfo[id]=ExprInfo{ty=f.ret ord_n=1 iface_impl=NO fallible=f.fallible err_s=f.err_s err_n=f.err_n}
 
 _fn_thunk(sm *Sema, ft erased.FnThunk) uses alloc:
  f=sm.fns[ft.thunk]; target=sm.fns[ft.target]
  cal=sm.add_typed_expr(Expr{kind=EK_IDENT s=target.name file=target.file line=target.line col=target.col},
   ExprInfo{ty=target.ret rk=RK_FN r1=ft.target iface_impl=NO})
  first=sm.ctx.cargs.len
- for i in 1..f.par_n { arg=_param(sm,f,i); sm.ctx.cargs.push(CallArg{val=arg}) }
+ begin=if f.par_n==target.par_n: 0 else: 1
+ for i in begin..f.par_n { arg=_param(sm,f,i); sm.ctx.cargs.push(CallArg{val=arg}) }
  tail=typed.call(sm,cal,first,f.ret)
  _finish(sm,ft.thunk,sm.ctx.ids.len,tail)
+ if sm.tys[ft.sig_key].flag:
+  sm.erased.borrowed.packs.push(borrowed_call.Pack{ft.thunk ft.target tail ft.sig_key})
 
 _fn_site(sm *Sema, site erased.FnSite) uses alloc:
  id=site.id
@@ -181,6 +193,11 @@ _fn_site(sm *Sema, site erased.FnSite) uses alloc:
  ex.kind=EK_LAMBDA; ex.a=0; ex.b=0; ex.c=0; ex.d=0; ex.ival=0; ex.flag=false
 
 pkg materialize(sm *Sema) uses alloc mem:
+ for i in sm.erased.borrowed.built..sm.erased.borrowed.readers.len:
+  fid=sm.erased.borrowed.readers[i].read
+  value=_param(sm,sm.fns[fid],0)
+  _unpack(sm,fid,value)
+ sm.erased.borrowed.built=sm.erased.borrowed.readers.len
  for i in sm.erased.dispatched..sm.erased.types.len:
   t=sm.erased.types[i]
   _dispatch(sm,t.invoke,1); _dispatch(sm,t.close,2)
@@ -192,3 +209,21 @@ pkg materialize(sm *Sema) uses alloc mem:
  for i in sm.erased.fn_converted..sm.erased.fn_sites.len: _fn_site(sm,sm.erased.fn_sites[i])
  sm.erased.dispatched=sm.erased.types.len; sm.erased.built=sm.erased.adapters.len; sm.erased.converted=sm.erased.sites.len
  sm.erased.fn_built=sm.erased.fn_thunks.len; sm.erased.fn_converted=sm.erased.fn_sites.len
+
+// Preserve the original capture edges and result types through the safety passes.
+pkg finish_callbacks(sm *Sema) uses alloc mem:
+ for i..sm.erased.borrowed.packs.len:
+  p=sm.erased.borrowed.packs[i]; target=sm.fns[p.target]
+  if c=borrowed_call.contract(sm,p.ty):
+   result=borrowed_call.outcome(sm,p.ty); sm.fns[p.thunk].ret=result
+   _pack_call(sm,p.thunk,target,p.call,c)
+ for i..sm.erased.borrowed.adapters.len:
+  a=sm.erased.borrowed.adapters[i]
+  e=&sm.einfo[a.id]
+  if (e.rk in RK_CLOSURE,RK_FNVAL) && e.r1==a.target: e.r1=a.thunk
+ for i..sm.erased.borrowed.sites.len:
+  s=sm.erased.borrowed.sites[i]
+  r=sm.erased.borrowed.readers[s.reader]
+  sm.einfo[sm.ctx.exprs[s.id].a].ty=r.raw
+  _wrap_call(sm,s.id,clos_ret(sm.tys[r.raw]),r.read)
+ borrowed_call.finish_pointers(sm)

@@ -459,7 +459,7 @@ pkg update_fnptr_sums(sm *Sema, sum *ScfgSum, targets const *safety_arena.FnPtrC
   fids=if cl: &targets.clos else: &targets.taken
   for j..fids.len:
    fid=fids[j]; f=sm.fns[fid]
-   if f.fallible || f.err_n>0 || f.recv!=NO || f.par_n!=t.b+shift || f.ret!=rt: continue
+   if !erased.fits_callback_errors(sm,ty,&f) || f.recv!=NO || f.par_n!=t.b+shift || f.ret!=rt: continue
    ok_p=true
    for pi..t.b:
     pt=sm.fparams[f.par_s+shift+pi].ty; slot=sm.tids[t.a+pi]

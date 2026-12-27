@@ -380,11 +380,8 @@ Sema.can_widen(fr uint, to uint) bool:
  if (ak in K_ARRAY,K_SLICE) && a.a == T_U8 && (bk == K_STR || (bk == K_BYTES && !a.flag)): return true
  if ak == K_BYTES && bk == K_STR: return true
  if bk == K_SLICE && b.a == T_U8 && (ak == K_BYTES || (ak == K_STR && b.flag)): return true
- if ak == K_FNPTR && bk == K_FNPTR: return closure.fnptr_fits(self, *a, *b)
- if ak == K_CLOSURE && bk == K_CLOSURE:
-  if a.b != b.b || clos_ret(*a) != clos_ret(*b) || ((clos_eff(*a) & (~clos_eff(*b))) & EFF_ENF) != 0: return false
-  for i..a.b { if tids[a.a + i] != tids[b.a + i]: return false }
-  return true
+ if ak == K_FNPTR && bk == K_FNPTR: return borrowed_call.same_errors(self,fr,to) && closure.fnptr_fits(self, *a, *b)
+ if ak == K_CLOSURE && bk == K_CLOSURE: return borrowed_call.fits(self,fr,to)
  bk == K_OPT && can_widen(fr, b.a)
 
 Sema.unify(a uint, b uint) uint { if a == T_VOID || a == T_ERR: return b; if b == T_VOID || b == T_ERR: return a; if can_widen(a, b): b else: a }

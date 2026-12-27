@@ -128,10 +128,10 @@ fn callable_alias_terms<'a>(ty: &'a TypeExpr, add: &mut impl FnMut(&'a str)) {
         TypeExpr::Generic { args, .. } | TypeExpr::Tuple(args) => {
             for arg in args { callable_alias_terms(arg, add); }
         }
-        TypeExpr::FnPtr { params, ret } | TypeExpr::Closure { params, ret, .. } => {
+        TypeExpr::FnPtr { params, ret, err_set, .. } | TypeExpr::Closure { params, ret, err_set, .. } => {
             for p in params { callable_alias_terms(p, add); }
             if let Some(ret) = ret { callable_alias_terms(ret, add); }
-            if let TypeExpr::Closure { owned: true, err_set: Some(set), .. } = ty {
+            if let Some(set) = err_set {
                 alias_terms(set).for_each(&mut *add);
                 for (_, ty, _) in &set.payloads { callable_alias_terms(ty, add); }
             }

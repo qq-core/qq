@@ -86,14 +86,14 @@ pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool, qualified
     return _inst_name(sm, name, en.orig_s, en.orig_n, labels, closure, qualified)
    _spelling(ctx, en.module, en.name, labels, qualified)
   K_IFACE: _spelling(ctx, ifaces[t.a].module, ifaces[t.a].name, labels, qualified)
-  K_FNPTR | K_CLOSURE: _callable(sm,t,if t.kind==K_CLOSURE: "Fn(" else: "fn(",labels,closure,qualified)
+  K_FNPTR | K_CLOSURE: _callable(sm,t,if t.kind==K_CLOSURE: "Fn(" else: "fn(",labels,closure,qualified,borrowed_call.contract(sm,id))
   _: "?"
 
 _ret_has_contract(sm const *Sema,id uint) bool:
- if sm.erased.errors.len==0: return false
+ if sm.erased.errors.len==0 && sm.erased.borrowed.errors.len==0: return false
  cur=id
  while sm.tys[cur].kind in K_PTR,K_SLICE,K_OPT,K_ARRAY: cur=sm.tys[cur].a
- erased.contract(sm,cur)!=none
+ erased.contract(sm,cur)!=none || borrowed_call.contract(sm,cur)!=none
 
 _callable(use sm *Sema,t Ty,head str,labels ?*map.StrMap,closure ?*bool,qualified bool,errors ?erased.Contract=none) str uses alloc mem:
  sb=str.buf_new()

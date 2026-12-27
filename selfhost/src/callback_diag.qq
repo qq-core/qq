@@ -15,11 +15,9 @@ check_argument(fc *FnCtx,id,from,to,callee,index uint) bool uses alloc mem io:
  sm=fc.sm;ctx=sm.ctx
  if !fc.track_callback_arguments||ctx.exprs[id].kind!=EK_IDENT: return false
  a=sm.tys[from];b=sm.tys[to]
- if b.kind!=K_CLOSURE||a.b!=b.b||clos_ret(a)!=clos_ret(b): return false
+ if b.kind!=K_CLOSURE: return false
  allowed=clos_eff(b)&EFF_ENF
- if allowed==EFF_ENF: return false
- for i..a.b:
-  if sm.tids[a.a+i]!=sm.tids[b.a+i]: return false
+ if allowed==EFF_ENF||!borrowed_call.same_signature(sm,from,to): return false
  fid=closure.named_callback_source(fc,id)
  if fid==NO: return false
  early=clos_eff(a)&EFF_ENF&(~allowed);diag=NO

@@ -58,7 +58,7 @@ impl Lowerer<'_> {
         }
         let ct = c.ty_of(callee);
         match c.types.get(ct) {
-            Ty::FnPtr { params, ret } => return (self.lower_indirect_call(call_id, callee, params, *ret, args, Some(ct)), None),
+            Ty::FnPtr { params, ret, .. } => return (self.lower_indirect_call(call_id, callee, params, *ret, args, Some(ct)), None),
             Ty::Closure { params, ret, .. } => return (self.lower_indirect_call(call_id, callee, params, *ret, args, None), None),
             _ => {}
         }

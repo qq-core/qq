@@ -262,7 +262,7 @@ impl Checker<'_> {
         let Ty::Closure { params, .. } = self.types.get(ty) else { return Sources::default() };
         match arena.get_expr(value).0 {
             Expr::Lambda { .. } => {
-                let link = self.lambda_fns.get(&(value, params.clone())).map_or(0, |&(fid, _)| self.closure_bounds.link(Origin::Lambda(fid), 0));
+                let link = self.lambda_fns.get(&(value, params.to_vec())).map_or(0, |&(fid, _)| self.closure_bounds.link(Origin::Lambda(fid), 0));
                 Sources { all: link, literals: link }
             }
             Expr::Call { .. } | Expr::IfExpr { .. } | Expr::MatchExpr { .. } => self.closure_bounds.values.get(&value).copied().unwrap_or_default(),
@@ -335,7 +335,7 @@ impl Checker<'_> {
     pub(super) fn resolve_fnptr_hint(&mut self, arena: &Arena, ctx: (usize, &[String]), pat: &crate::ast::TypeExpr, subst: &super::fx::FxMap<String, TyId>, span: Span) -> Option<TyId> {
         use crate::ast::TypeExpr;
         let (params, ret, effs) = match pat {
-            TypeExpr::FnPtr { params, ret } => (params, ret, None),
+            TypeExpr::FnPtr { params, ret, .. } => (params, ret, None),
             TypeExpr::Closure { params, ret, effects, .. } => (params, ret, Some(effects)),
             _ => return None,
         };

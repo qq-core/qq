@@ -17,6 +17,9 @@ _ty_mono_ok(sm const *Sema, ty, d uint, budget *uint) bool:
  t = sm.tys[ty]; k = t.kind
  if k == K_PTR || k == K_SLICE || k == K_ARRAY || k == K_OPT: return _ty_mono_ok(sm, t.a, d + 1, budget)
  if k == K_FNPTR || k == K_CLOSURE:
+  if t.flag:
+   if c=borrowed_call.contract(sm,ty):
+    for i..c.n: if !_ty_mono_ok(sm,NO,d+1,budget): return false
   rt = if k == K_CLOSURE: clos_ret(t) else: t.c
   if !_ty_mono_ok(sm, rt, d + 1, budget): return false
   for i..t.b { if !_ty_mono_ok(sm, sm.tids[t.a + i], d + 1, budget) { return false } }
@@ -139,7 +142,7 @@ resolve_ty(sm *Sema, mi, te_id, ss, sn, fi, ln, col uint, rep bool, recover bool
   if k == TE_TUPLE: return tuple_chk.intern_tuple(sm, ps)
   p_s = sm.push_tids(&ps); p_n = ps.len; ps.close()
   rt = if te.c == NO: T_VOID else: resolve_ty(sm, mi, te.c, ss, sn, fi, ln, col, rep, recover)
-  if k == TE_FNPTR: return sm.mk_fnptr(p_s, p_n, rt)
+  if k==TE_FNPTR && te.error_contract==0: return sm.mk_fnptr(p_s,p_n,rt)
   ef = closure.parse_eff_str(te.s, sm.ctx, fi, ln, col, rep)
   if te.error_contract!=0: return mono_closure.resolve(sm,mi,te,ss,sn,p_s,p_n,rt,ef,SourceLoc{fi ln col},rep)
   if te.flag: return erased.intern(sm, p_s, p_n, rt, ef, fi, ln, col, rep)

@@ -1,5 +1,14 @@
 use super::{Effects, Ty, TyId, TypeArena};
 
+impl Ty {
+    // A mismatch is about effects only when the rest of the signature agrees.
+    pub(crate) fn callback_effects(&self, target: &Self) -> Option<(Effects, Effects)> {
+        let Self::Closure { params: a, ret: ar, errors: ae, effects } = self else { return None };
+        let Self::Closure { params: b, ret: br, errors: be, effects: allowed } = target else { return None };
+        (a == b && ar == br && ae == be).then_some((*effects, *allowed))
+    }
+}
+
 impl TypeArena {
     /// A caller's mutable slice slot may target code that only needs the same view for reading.
     pub(crate) fn fn_param_accepts(&self, formal: TyId, slot: TyId) -> bool {
@@ -25,12 +34,11 @@ impl TypeArena {
             (Ty::Slice { inner: a, .. }, Ty::Slice { is_const: true, inner: b }) => a == b,
             (Ty::Slice { inner, is_const }, Ty::Bytes | Ty::Str) => *inner == self.u8_ && (!is_const || to == self.str_),
             (Ty::Bytes | Ty::Str, Ty::Slice { inner, is_const }) => *inner == self.u8_ && (*is_const || from == self.bytes),
-            (Ty::FnPtr { params: a, ret: ar }, Ty::FnPtr { params: b, ret: br }) => {
-                ar == br && a.len() == b.len() && a.iter().zip(b).all(|(&p, &s)| self.fn_param_accepts(p, s))
+            (Ty::FnPtr { params: a, ret: ar, errors: ae }, Ty::FnPtr { params: b, ret: br, errors: be }) => {
+                ae == be && ar == br && a.len() == b.len() && a.iter().zip(b).all(|(&p, &s)| self.fn_param_accepts(p, s))
             }
-            (Ty::Closure { params: p1, ret: r1, effects: e1 }, Ty::Closure { params: p2, ret: r2, effects: e2 }) => {
-                p1 == p2 && r1 == r2 && (e1.0 & !e2.0) & Effects::ENFORCED.0 == 0
-            }
+            (a @ Ty::Closure { .. }, b @ Ty::Closure { .. }) => a.callback_effects(b)
+                .is_some_and(|(actual, allowed)| (actual.0 & !allowed.0) & Effects::ENFORCED.0 == 0),
             (_, Ty::Opt(inner)) => self.can_widen(from, *inner),
             _ => false,
         }

@@ -60,7 +60,7 @@ impl Abi {
                         .iter()
                         .all(|f| c.types.layout(f.ty).size != 0 && self.add(c, f.ty, false, true))
             }
-            Ty::FnPtr { params, ret } => {
+            Ty::FnPtr { params, ret, errors: None } => {
                 params.iter().all(|&p| self.add(c, p, false, false))
                     && self.add(c, *ret, true, false)
             }
@@ -109,7 +109,7 @@ impl Abi {
                     self.error_pending
                         .extend(e.variants.iter().flat_map(|v| v.fields.iter().map(|f| f.1)));
                 }
-                Ty::FnPtr { params, ret } | Ty::Closure { params, ret, .. } => {
+                Ty::FnPtr { params, ret, .. } | Ty::Closure { params, ret, .. } => {
                     self.error_pending.extend(params.iter().copied());
                     self.error_pending.push(*ret);
                 }

@@ -222,8 +222,9 @@ pkg fnptr_uses_state(sm *Sema, ty uint) bool:
  for i..sm.einfo.len:
   ei = &sm.einfo[i]
   if ei.rk != RK_FNVAL: continue
-  s = &sm.fns[ei.r1]
-  if (safety_util.fn_eff(*s) & EFF_STATE) == 0 || s.fallible || s.err_n > 0 || s.recv != NO || s.ret != t.c || s.par_n != t.b: continue
+  s = &sm.fns[borrowed_call.logical_target(sm,ei.r1)]
+  if (safety_util.fn_eff(*s) & EFF_STATE) == 0 || s.recv != NO || s.ret != t.c || s.par_n != t.b: continue
+  if !erased.fits_callback_errors(sm,ty,s): continue
   ok = true
   for pi..t.b:
    if !closure.fn_param_accepts(sm, sm.fparams[s.par_s + pi].ty, sm.tids[t.a + pi]) { ok = false; break }

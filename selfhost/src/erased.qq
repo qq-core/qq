@@ -8,6 +8,7 @@ struct Site: id, adapter, origin_fn uint
 struct FnThunk: target, sig_key, thunk uint
 struct FnSite: id, target, thunk, allowed uint
 struct Registry:
+ borrowed borrowed_call.Registry
  types Vec<Signature>
  errors Vec<Contract>
  rejected Vec<uint>
@@ -20,6 +21,7 @@ struct Registry:
  dispatched, built, converted, fn_built, fn_converted uint
 
 Registry.clear():
+ borrowed.clear()
  types.clear(); errors.clear(); rejected.clear(); adapters.clear(); sites.clear(); by_site.clear()
  fn_thunks.clear(); fn_sites.clear(); fn_by_site.clear()
  dispatched=0; built=0; converted=0; fn_built=0; fn_converted=0
@@ -52,7 +54,7 @@ _marker(sm *Sema, sig uint, prefix str) uint uses alloc mem:
  ty=sm.mk_struct(sid)
  sm.mk_ptr(false,ty)
 
-_helper(sm *Sema, name str, recv, ps, pn, ret, effects, fi, ln, col uint, mod uint=0) uint uses alloc mem:
+pkg helper(sm *Sema, name str, recv, ps, pn, ret, effects, fi, ln, col uint, mod uint=0) uint uses alloc mem:
  fid=sm.fns.len; start=sm.fparams.len
  for i..pn:
   nm=pool.join_u(&sm.ctx.sp,"p$",i)
@@ -106,7 +108,7 @@ _supported(sm const *Sema, c Contract) bool:
  true
 
 // The private function pointer is infallible. Only success carries a live return value.
-_outcome(sm *Sema, ret uint) uint uses alloc mem:
+pkg outcome(sm *Sema, ret uint) uint uses alloc mem:
  if ret==T_VOID: return T_U64
  parts=vec.with_cap<uint>(2)
  value=sm.mk_opt(ret)
@@ -124,7 +126,7 @@ _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
  for i..pn: sm.tids.push(sm.tids[ps+i])
  sm.tids.push(dp)
  bridge=if ec=errors: _supported(sm,ec) else: false
- result=if bridge: _outcome(sm,ret) else: ret
+ result=if bridge: outcome(sm,ret) else: ret
  it=sm.mk_fnptr(start,pn+1,result)
  dt=sm.mk_fnptr(start+pn+1,1,T_VOID)
  sid=sm.structs.len; fs=sm.sfields.len
@@ -135,8 +137,8 @@ _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
  sm.structs.push(SInfo{module=NO orig_mod=NO f_s=fs f_n=3 align=1 name=name})
  tuple_chk.layout_record(sm,sid)
  ty=sm.mk_struct(sid)
- invoke=_helper(sm,"__invoke$",sid,ps,pn,ret,effects,fi,ln,col)
- close=_helper(sm,"close",sid,0,0,T_VOID,effects|EFF_ALLOC,fi,ln,col)
+ invoke=helper(sm,"__invoke$",sid,ps,pn,ret,effects,fi,ln,col)
+ close=helper(sm,"close",sid,0,0,T_VOID,effects|EFF_ALLOC,fi,ln,col)
  sm.structs[sid].invoke_plus_one=invoke+1
  sm.method_map.set(pool.key_mi(&sm.ctx.sp,sid,"close"),close)
  tag=0 as word
@@ -151,7 +153,7 @@ _add(sm *Sema,sig,fi,ln,col uint,errors ?Contract) uint uses alloc mem:
 
 _thunk(sm *Sema, field uint, name str, effects uint, ex Expr) uint uses alloc mem:
  t=sm.tys[sm.sfields[field].ty]
- _helper(sm,name,NO,t.a,t.b,t.c,effects,ex.file,ex.line,ex.col)
+ helper(sm,name,NO,t.a,t.b,t.c,effects,ex.file,ex.line,ex.col)
 
 _adapter(sm *Sema, src, dst, target, cleanup, effects uint, ex Expr) uint uses alloc mem:
  for i,a in sm.erased.adapters: if a.src==src && a.dst==dst: return i
@@ -159,7 +161,7 @@ _adapter(sm *Sema, src, dst, target, cleanup, effects uint, ex Expr) uint uses a
  invoke=_thunk(sm,fs+1,"__call$",effects,ex)
  destroy=_thunk(sm,fs+2,"__free$",effects|EFF_ALLOC,ex)
  ps=sm.tids.len; sm.tids.push(src)
- pack=_helper(sm,"__pack$",NO,ps,1,dst,EFF_ALLOC,ex.file,ex.line,ex.col)
+ pack=helper(sm,"__pack$",NO,ps,1,dst,EFF_ALLOC,ex.file,ex.line,ex.col)
  i=sm.erased.adapters.len
  sm.erased.adapters.push(Adapter{src dst target cleanup invoke destroy pack})
  i
@@ -247,6 +249,8 @@ pkg fn_value(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem io:
  if ct!=NO: return ct
  sm=fc.sm
  fc.record_call(fid); safety_util.apply_effects(fc,fid,false)
+ ptr=borrowed_call.pointer(fc,id,fid,ein)
+ if ptr!=NO: return ptr
  if fc.report && (sm.fns[fid].fallible || sm.fns[fid].err_n>0):
   ex=sm.ctx.exprs[id]; f=sm.fns[fid]
   name=if f.is_mono && f.decl!=0: sm.ctx.fndecls[(f.decl as uint)-1].name else: f.name
@@ -266,21 +270,22 @@ _fn_as_closure(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem:
  fc.record_caller(fid)
  if infer.defer_callback(fc,fid): return T_VOID
  f=sm.fns[fid]
- if f.fallible || f.err_n>0 || f.recv!=NO: return NO
+ if f.recv!=NO || (!sm.tys[ein].flag && (f.fallible || f.err_n>0)): return NO
  et=sm.tys[ein]; er=clos_ret(et); ee=clos_eff(et)
  if f.ret!=er || f.par_n!=et.b: return NO
  for i..et.b:
   if !closure.fn_param_accepts(sm,sm.fparams[f.par_s+i].ty,sm.tids[et.a+i]): return NO
  if fc.in_probe || !fc.report: return ein
- sig_key=sm.mk_fnptr(et.a,et.b,er)
+ sig_key=if et.flag: ein else: sm.mk_fnptr(et.a,et.b,er)
  tid=NO
  for ft in sm.erased.fn_thunks:
   if ft.target==fid && ft.sig_key==sig_key { tid=ft.thunk; break }
- if tid==NO:
+ if et.flag: tid=borrowed_call.thunk(fc,fid,ein,sm.ctx.exprs[id])
+ elif tid==NO:
   env_ty=sm.mk_ptr(false,T_U8)
   ps=sm.tids.len; sm.tids.push(env_ty)
   for i..et.b: sm.tids.push(sm.tids[et.a+i])
-  tid=_helper(sm,"__fnclos_",NO,ps,et.b+1,er,safety_util.fn_eff(f),f.file,f.line,f.col,f.module)
+  tid=helper(sm,"__fnclos_",NO,ps,et.b+1,er,safety_util.fn_eff(f),f.file,f.line,f.col,f.module)
   call_graph.record_edge(fc,tid,fid,false,false)
   sm.erased.fn_thunks.push(FnThunk{fid sig_key tid})
  if i=sm.erased.fn_by_site.get(id): sm.erased.fn_sites[i]=FnSite{id fid tid ee}
@@ -301,6 +306,12 @@ _fits(sm const *Sema, target FnInfo, c Contract) bool:
   if j==c.n: return false
   j++
  true
+
+// Include narrower error sets when summarizing all targets of a callback.
+pkg fits_callback_errors(sm const *Sema, ty uint, f const *FnInfo) bool:
+ if !f.fallible && f.err_n==0: return true
+ c=borrowed_call.contract(sm,ty) else return false
+ _fits(sm,*f,c)
 
 // Both invocation and cleanup can acquire effects during late specialization.
 pkg check_bounds(fc *chk.FnCtx) uses alloc mem io:
@@ -330,3 +341,9 @@ pkg check_bounds(fc *chk.FnCtx) uses alloc mem io:
   msg=drop_plan.invalid_close(sm,a.cleanup)
   if msg.len!=0: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,msg)
   _effects(fc,site.id,a.cleanup,clos_eff(sig)|EFF_ALLOC,"OwnedFn cleanup")
+ for i..sm.erased.borrowed.packs.len:
+  p=sm.erased.borrowed.packs[i]
+  if c=borrowed_call.contract(sm,p.ty):
+   if !_fits(sm,sm.fns[p.target],c):
+    f=sm.fns[p.thunk]
+    err_code(sm.ctx,"E116",f.file,f.line,f.col,"callback errors are outside the declared error set")

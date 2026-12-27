@@ -17,7 +17,11 @@ impl Checker<'_> {
                 Helper::Invoke(target, wrapper) => b.invoke(target, wrapper),
                 Helper::Destroy(ty, close) => b.destroy(ty, close),
                 Helper::Pack(invoke, destroy) => b.pack(invoke, destroy),
-                Helper::FnThunk(target) => b.fn_thunk(target),
+                Helper::FnThunk(target, contract) => b.fn_thunk(target, contract),
+                Helper::ReadCallback(raw) => {
+                    let value = b.param(0);
+                    b.unpack_result(value, raw);
+                }
             }
         }
         for (id, thunk) in std::mem::take(&mut self.erased.fn_sites) {
@@ -25,23 +29,57 @@ impl Checker<'_> {
             self.expr_res.insert(id, ExprRes::Closure { thunk, captures: Vec::new() });
         }
         for (id, concrete, pack) in std::mem::take(&mut self.erased.conversions) {
-            // Leave source ownership checks on the original, concrete argument.
-            let span = arena.get_expr(id).1;
-            let name = self.fns[pack.0 as usize].name.clone();
-            let callee = arena.expr(Expr::Ident(name), span);
-            self.expr_ty.push(NO_TY);
-            self.expr_has_err.push(false);
-            self.expr_res.insert(callee, ExprRes::Fn(pack));
-            let child = ExprId(arena.exprs.len() as u32);
-            let call = Expr::Call { callee, type_args: vec![], args: vec![CallArg { name: None, value: child }] };
-            let old = std::mem::replace(&mut arena.exprs[id.0 as usize].0, call);
-            arena.expr(old, span);
-            self.expr_ty[id.0 as usize] = self.fns[pack.0 as usize].ret;
-            self.expr_ty.push(concrete);
-            self.expr_has_err.push(false);
-            if let Some(res) = self.expr_res.insert(id, ExprRes::Fn(pack)) { self.expr_res.insert(child, res); }
-            if let Some(order) = self.call_arg_order.remove(&id) { self.call_arg_order.insert(child, order); }
+            self.wrap_value(arena, id, concrete, pack);
         }
+    }
+
+    // Capture analysis and indirect summaries use the original lambda and result type.
+    // Only switch to the physical callback signatures after those checks have finished.
+    pub(super) fn finish_callbacks(&mut self, arena: &mut Arena) {
+        for (fid, target, call, ty) in std::mem::take(&mut self.erased.callback_packs) {
+            let tags = self.callback_tags(ty).unwrap().clone();
+            let f = &self.fns[target.0 as usize];
+            let (span, ret) = (self.fns[fid.0 as usize].span, f.ret);
+            if !f.fits_callback_errors(self.types.get(ty)) {
+                self.diags.error("E116", span, "callback errors are outside the declared error set");
+                continue;
+            }
+            if f.fallible { self.set_expr_err(call, f.errs.clone()); }
+            let raw = self.callback_result(ret, span);
+            self.fns[fid.0 as usize].ret = raw;
+            self.fn_bodies[fid.0 as usize].4.clear();
+            Body { ck: self, arena, fid, span }.pack_result(call, ret, &tags);
+        }
+        for (id, (target, adapter)) in std::mem::take(&mut self.erased.callback_sites) {
+            if let Some(ExprRes::Closure { thunk, .. } | ExprRes::FnVal(thunk)) = self.expr_res.get_mut(&id)
+                && *thunk == target {
+                self.fn_values.callback_targets.insert(adapter, target);
+                *thunk = adapter;
+            }
+        }
+        for (id, callee, raw, result, reader) in std::mem::take(&mut self.erased.read_sites) {
+            self.expr_ty[callee.0 as usize] = raw;
+            self.wrap_value(arena, id, result, reader);
+        }
+    }
+
+    fn wrap_value(&mut self, arena: &mut Arena, id: ExprId, concrete: TyId, pack: FnId) {
+        // Leave source ownership checks on the original, concrete argument.
+        let span = arena.get_expr(id).1;
+        let name = self.fns[pack.0 as usize].name.clone();
+        let callee = arena.expr(Expr::Ident(name), span);
+        self.expr_ty.push(NO_TY);
+        self.expr_has_err.push(false);
+        self.expr_res.insert(callee, ExprRes::Fn(pack));
+        let child = ExprId(arena.exprs.len() as u32);
+        let call = Expr::Call { callee, type_args: vec![], args: vec![CallArg { name: None, value: child }] };
+        let old = std::mem::replace(&mut arena.exprs[id.0 as usize].0, call);
+        arena.expr(old, span);
+        self.expr_ty[id.0 as usize] = self.fns[pack.0 as usize].ret;
+        self.expr_ty.push(concrete);
+        self.expr_has_err.push(false);
+        if let Some(res) = self.expr_res.insert(id, ExprRes::Fn(pack)) { self.expr_res.insert(child, res); }
+        if let Some(order) = self.call_arg_order.remove(&id) { self.call_arg_order.insert(child, order); }
     }
 }
 
@@ -105,7 +143,7 @@ impl Body<'_, '_> {
         let callee = self.field(sid, slot);
         let env = self.field(sid, 0);
         let ptr_ty = self.ck.expr_ty[callee.0 as usize];
-        let Ty::FnPtr { params, ret } = self.ck.types.get(ptr_ty) else { unreachable!() };
+        let Ty::FnPtr { params, ret, .. } = self.ck.types.get(ptr_ty) else { unreachable!() };
         let (marker, n, ret) = (params[0], params.len() - 1, *ret);
         let mut args = vec![self.cast(env, marker)];
         args.extend((0..n).map(|i| self.param(i)));
@@ -215,13 +253,15 @@ impl Body<'_, '_> {
         self.ck.stmt_var_ty.insert(branch, ret);
     }
 
-    fn fn_thunk(&mut self, target: FnId) {
+    fn fn_thunk(&mut self, target: FnId, contract: Option<TyId>) {
         let f = &self.ck.fns[target.0 as usize];
         let (name, ret, n) = (f.name.clone(), f.ret, f.params.len());
         let callee = self.expr(Expr::Ident(name), NO_TY, Some(ExprRes::Fn(target)));
-        let args = (1..=n).map(|i| self.param(i)).collect();
+        let first = self.ck.fns[self.fid.0 as usize].params.len() - n;
+        let args = (first..first+n).map(|i| self.param(i)).collect();
         let call = self.call(callee, args, ret, Some(ExprRes::Fn(target)));
         self.stmt(Stmt::Expr(call));
+        if let Some(ty) = contract { self.ck.erased.callback_packs.push((self.fid, target, call, ty)); }
     }
 
     fn destroy(&mut self, ty: TyId, close: Option<FnId>) {

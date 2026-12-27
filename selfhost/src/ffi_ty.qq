@@ -57,7 +57,7 @@ Types._add(sm *Sema,tid uint,allow_void,field bool) bool uses alloc mem:
     id=t.a
    K_ENUM: return !header&&!sm.enums[t.a].is_tagged&&!drop_plan.explicit_close(sm,id)
    K_STRUCT|K_FNPTR:
-    if (t.kind==K_FNPTR&&header)||is_opaque(sm,id): return false
+    if (t.kind==K_FNPTR&&(header||t.flag))||is_opaque(sm,id): return false
     if seen[id]==0 {seen[id]=1;todo.push(id)}
     return true
    _: return false

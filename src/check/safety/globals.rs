@@ -375,13 +375,13 @@ impl Checker<'_> {
         }
         gs.fnptr_mut.clear(); gs.fnptr_ret.clear();
         for (ti, t) in self.types.tys.iter().enumerate() {
-            let (Ty::FnPtr { params, ret } | Ty::Closure { params, ret, .. }) = t else { continue };
+            let (Ty::FnPtr { params, ret, .. } | Ty::Closure { params, ret, .. }) = t else { continue };
             let (ty, mut mm, mut rm, mut any) = (TyId(ti as u32), 0u64, 0u64, false);
             for (shift, fns) in [(0, taken), (1, closures)] {
                 if shift == 1 && !matches!(t, Ty::Closure { .. }) { continue; }
                 for &fid in fns {
                     let s = &self.fns[fid.0 as usize];
-                    if s.fallible || !s.errs.is_empty() || s.recv.is_some() || s.ret != *ret || s.params.len() != params.len() + shift { continue; }
+                    if !s.fits_callback_errors(t) || s.recv.is_some() || s.ret != *ret || s.params.len() != params.len() + shift { continue; }
                     if !s.params[shift..].iter().zip(params).all(|((_, pt, _), p)| match t { Ty::FnPtr { .. } => self.types.fn_param_accepts(*pt, *p), _ => pt == p }) { continue; }
                     mm |= gs.fn_mut[fid.0 as usize]; rm |= gs.fn_ret[fid.0 as usize]; any = true;
                 }

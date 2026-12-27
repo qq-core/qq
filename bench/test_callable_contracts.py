@@ -4,11 +4,10 @@
 import argparse
 from collections import Counter
 import json
-import os
 from pathlib import Path
-import subprocess
 import tempfile
 
+from callable_execution import borrowed, diagnostics, pointers, run
 from test_queued_qq_fixtures import check as check_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,32 +40,15 @@ REJECTIONS = (
      "use_it(f OwnedFn() uint!bad(byte)) uses alloc: _=f\nfwd(f OwnedFn() uint!bad(uint)) uses alloc: use_it(f)"),
 )
 
-BORROWED_REJECTIONS = (
-    ("f(cb Fn() uint!bad): _=cb", ("E014", 1, 15, "unexpected '!' in parameter list")),
-    ("_unused<T>(f Fn() uint!bad, x T): _=f", ("E014", 1, 23, "unexpected '!' in parameter list")),
-    ("struct Wrap<T>: cb Fn() uint!bad, x T", ("E011", 1, 29, "expected field name, found '!'")),
-)
-
 PARSER_CONTROLS = (
+    "f(cb Fn() uint!bad): _=cb\nmain(): return\n",
+    "_unused<T>(f Fn() uint!bad, x T): _=f\nmain(): return\n",
+    "struct Wrap<T>: cb Fn() uint!bad, x T\nmain(): return\n",
     # The second > of a split token is still between the inner callable and !.
     "struct Box<T>: value T\nf() Box<OwnedFn() Box<uint>>!bad: fail bad\nmain(): return\n",
     # The first parse of <OwnedFn()!bad(uint) is abandoned as a generic application.
     "unused<T>(x T) bool:\n lo=0\n lo<OwnedFn()!bad(uint): 0\nmain(): return\n",
 )
-
-
-def run(exe, source, *args, status=0):
-    out = subprocess.run(
-        [str(exe), *args, source.name],
-        cwd=source.parent,
-        env=dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1", TMPDIR=str(source.parent)),
-        text=True,
-        capture_output=True,
-        timeout=25,
-        check=False,
-    )
-    assert out.returncode == status, (exe, args, source.read_text(), out.returncode, out.stdout, out.stderr)
-    return out
 
 
 def check(exe, source):
@@ -113,13 +95,23 @@ struct Sized: raw [Width]byte
         assert aliases == {"Outer": {"nested": nested}, "Inner": {"overflow": "byte[24]"}}, (exe, aliases)
         assert records["Holder"]["size"] == records["Sized"]["size"] == 24, (exe, records)
         assert records["Holder"]["fields"][0]["ty"] == f"OwnedFn() uint!nested({nested})", (exe, records)
-    source.write_text("""type Outer=nested(OwnedFn() uint!Inner)
-type Inner=other(OwnedFn() uint!Outer)
-""", encoding="utf-8")
-    for exe in compilers:
-        row = json.loads(run(exe, source, "check", "--json", status=1).stdout)
-        errors = {(error["code"], error["line"]) for error in row["errors"]}
-        assert errors == {("E117", 1), ("E117", 2)}, (exe, row)
+    # Declaration order must not change the expansion of a nested contract.
+    kinds = ("OwnedFn", "Fn", "fn")
+    for kind in kinds:
+        inner = f"{kind}() uint!Inner"
+        source.write_text(f"type Outer=nested({inner})\ntype Inner=wait|end\n", encoding="utf-8")
+        for exe in compilers:
+            check(exe, source)
+            module, = json.loads(run(exe, source, "sigs", "--json", "--layout", "--no-deps").stdout)["modules"]
+            outer = next(a for a in module["err_aliases"] if a["name"] == "Outer")
+            assert outer["err_payloads"] == {"nested": f"{kind}() uint!end|wait"}, (exe, outer)
+
+        # Include cycles that cross callable kinds in either direction.
+        for other in kinds:
+            source.write_text(f"type Outer=nested({inner})\ntype Inner=other({other}() uint!Outer)\n", encoding="utf-8")
+            for exe in compilers:
+                errors = [(code, line) for code, line, _, _ in diagnostics(exe, source)]
+                assert sorted(errors) == [("E117", 1), ("E117", 2)], (exe, kind, other, errors)
 
 
 def complexity_cases():
@@ -155,18 +147,7 @@ def type_limits(compilers, source):
             assert errors == [("E020", message)], (exe, row)
 
 
-def diagnostics(exe, source):
-    row = json.loads(run(exe, source, "check", "--json", status=1).stdout)
-    assert not row["ok"], (exe, row)
-    return [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
-
-
 def rejections(compilers, source):
-    for program, expected in BORROWED_REJECTIONS:
-        source.write_text(program + "\nmain(): return\n", encoding="utf-8")
-        for exe in compilers:
-            errors = diagnostics(exe, source)
-            assert errors == [expected], (exe, program, errors)
     for name, reason, program in REJECTIONS:
         source.write_text(program + "\n", encoding="utf-8")
         results = []
@@ -362,6 +343,8 @@ def main():
         rejections(compilers, source)
         nominal_mismatches(compilers, source)
         rejected_operand_diagnostics(compilers, source)
+        borrowed(compilers, source)
+        pointers(compilers, source)
         run_closed(compilers, source)
         gates(compilers, source)
         committed_sites(compilers)

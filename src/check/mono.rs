@@ -9,8 +9,8 @@ fn mentions(ty: &TypeExpr, name: &str) -> bool {
         TypeExpr::Ptr { inner, .. } | TypeExpr::Slice { inner, .. }
         | TypeExpr::Array { inner, .. } | TypeExpr::Opt(inner) => has(inner),
         TypeExpr::Generic { args, .. } | TypeExpr::Tuple(args) => args.iter().any(has),
-        TypeExpr::FnPtr { params, ret } => params.iter().any(has) || ret.as_deref().is_some_and(has),
-        TypeExpr::Closure { params, ret, err_set, .. } => params.iter().any(has) || ret.as_deref().is_some_and(has)
+        TypeExpr::FnPtr { params, ret, err_set, .. }
+        | TypeExpr::Closure { params, ret, err_set, .. } => params.iter().any(has) || ret.as_deref().is_some_and(has)
             || err_set.as_ref().is_some_and(|es| es.payloads.iter().any(|(_, ty, _)| has(ty))),
         TypeExpr::Qual(..) | TypeExpr::Void => false,
     }
@@ -185,22 +185,21 @@ impl Checker<'_> {
                 }
                 self.types.array(it, n)
             }
-            TypeExpr::FnPtr { params, ret } => { let ps = params.iter().map(|p| self.resolve_type_mode(arena, mi, p, span, subst, (report, recover))).collect(); let rt = ret.as_ref().map_or(self.types.void, |r| self.resolve_type_mode(arena, mi, r, span, subst, (report, recover))); self.types.fn_ptr(ps, rt) }
-            TypeExpr::Closure { params, ret, effects, owned, fallible, err_set } => {
+            TypeExpr::FnPtr { params, ret, fallible, err_set }
+            | TypeExpr::Closure { params, ret, fallible, err_set, .. } => {
                 let ps = params.iter().map(|p| self.resolve_type_mode(arena, mi, p, span, subst, (report, recover))).collect();
                 let rt = ret.as_ref().map_or(self.types.void, |r| self.resolve_type_mode(arena, mi, r, span, subst, (report, recover)));
-                let ef = self.parse_effects(effects, span, report);
-                if !owned && (*fallible || err_set.is_some()) {
-                    if report { self.diags.error("E116", span, "fallible closure signatures require OwnedFn"); }
-                    return self.types.error;
-                }
-                let sig = self.types.closure(ps, rt, ef);
-                if !owned { return sig; }
+                let (sig, owned) = if let TypeExpr::Closure { effects, owned, .. } = te {
+                    let ef = self.parse_effects(effects, span, report);
+                    (self.types.closure(ps, rt, ef), *owned)
+                } else { (self.types.fn_ptr(ps, rt), false) };
+                if !owned && !fallible { return sig; }
                 let errors = if let Some(es) = err_set {
                     let es = self.resolve_err_set_impl(arena, mi, es, span, subst, (report, report));
                     if es.iter().any(|tag| es.payload(tag) == Some(self.types.error)) { return self.types.error; }
                     Some(CallableErrors::Closed(es))
                 } else { fallible.then_some(CallableErrors::Open) };
+                if !owned { return self.borrowed_type(sig, errors, span, report); }
                 self.erased_type(mi, sig, errors, span, report)
             }
             TypeExpr::Tuple(elems) => { let es: Vec<TyId> = elems.iter().map(|e| self.resolve_type_mode(arena, mi, e, span, subst, (report, recover))).collect(); self.intern_tuple(&es, span) }

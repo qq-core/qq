@@ -16,6 +16,7 @@ mod drop_fresh;
 mod drop_projection;
 mod eff_blame;
 mod effects;
+mod borrowed_call;
 mod erased;
 mod erased_lower;
 mod err_payload;

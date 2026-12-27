@@ -272,6 +272,9 @@ Walk._ty(tid uint) uses alloc mem:
  elif k in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
   for i..t.b: _ty(ctx.ids[t.a+i])
   if (k in TE_FNPTR,TE_CLOSURE) && t.c!=NO: _ty(t.c)
+  if t.error_contract!=0:
+   e=ctx.callable_errors[(t.error_contract as uint)-1]
+   for i..e.add_n: _ty(err_syntax.ty(ctx,e.add_s+i))
 
 Walk._decl_tys(d Decl) uses alloc mem:
  k=d.kind

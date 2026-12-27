@@ -23,7 +23,7 @@ impl Hash for ErrSet {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum CallableErrors {
+pub enum CallableErrors {
     Open,
     Closed(ErrSet),
 }

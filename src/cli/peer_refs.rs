@@ -205,9 +205,10 @@ impl<'a> Visit<'a> for Peers<'a> {
                 }
             }
             TypeExpr::Ptr { inner, .. } | TypeExpr::Slice { inner, .. } | TypeExpr::Opt(inner) => self.ty(inner),
-            TypeExpr::FnPtr { params, ret } | TypeExpr::Closure { params, ret, .. } => {
+            TypeExpr::FnPtr { params, ret, err_set, .. } | TypeExpr::Closure { params, ret, err_set, .. } => {
                 for p in params { self.ty(p); }
                 if let Some(t) = ret { self.ty(t); }
+                if let Some(set) = err_set { self.error_set(set); }
             }
             TypeExpr::Tuple(ts) => for t in ts { self.ty(t); },
             TypeExpr::Named(n) => self.prelude(n),

@@ -1,7 +1,7 @@
 //! Discover free variables and synthesize the closure environment and thunk.
 use crate::ast::{Arena, Expr, ExprId, LambdaParam, StmtId, visit::Visit};
 use crate::span::Span;
-use crate::types::{Effects, ErrSet, FnId, TyId};
+use crate::types::{Effects, ErrSet, FnId, Ty, TyId};
 
 use super::collect::Checker;
 use super::fx::{BindingKind, FnCtx, FxSet};
@@ -82,8 +82,15 @@ impl Checker<'_> {
     pub(super) fn check_closure_lambda(
         &mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId,
         params: &[LambdaParam], ptys: Vec<TyId>, body: &[StmtId],
-        caps: Vec<Capture>, exp_ret: Option<TyId>, exp_eff: Option<Effects>, span: Span,
+        caps: Vec<Capture>, exp_ret: Option<TyId>, exp_eff: Option<Effects>, expected: Option<TyId>, span: Span,
     ) -> TyId {
+        let slot = expected.map(|t| self.types.unwrap_opts(t)).filter(|&t| self.callback_tags(t).is_some());
+        if let Some(Ty::Closure { params: expected, .. }) = slot.map(|t| self.types.get(t))
+            && expected.as_ref() != ptys
+        {
+            if ctx.report { self.diags.error("E116", span, "lambda parameters do not match the fallible Fn type"); }
+            return self.types.error;
+        }
         // A forward call can give a captured local a provisional void type.
         if !ctx.report && caps.iter().any(|c| self.contains_void(c.1)) { return self.types.void; }
         let fn_caps: Vec<_> = caps.iter().map(|(n, t, _, k)| (n.clone(), *t, *k)).collect();
@@ -98,7 +105,7 @@ impl Checker<'_> {
             let bt = self.check_block(arena, &mut lctx, body, exp_ret);
             let rty = exp_ret.unwrap_or_else(|| lctx.inferred_ret.unwrap_or(bt));
             if exp_ret.is_some() || !self.contains_void(rty) {
-                return self.types.closure(ptys, rty, exp_eff.unwrap_or(lctx.used_effects));
+                return slot.unwrap_or_else(|| self.types.closure(ptys, rty, exp_eff.unwrap_or(lctx.used_effects)));
             }
         }
         let key = (id, ptys.clone());
@@ -133,16 +140,20 @@ impl Checker<'_> {
         let feff = self.fns[fid.0 as usize].effective_effects();
         if ctx.report {
             let sig = &self.fns[fid.0 as usize];
-            if sig.fallible || !sig.errs.is_empty() {
+            if slot.is_none() && (sig.fallible || !sig.errs.is_empty()) {
                 self.diags.error("E116", span, "cannot convert fallible lambda to closure");
             }
             for &(_, _, _, kind) in &caps { self.fn_values.retire(kind); }
             let cap_info = caps.into_iter().map(|(n, _, oc, k)| (n.into_string(), oc, k == BindingKind::Receiver)).collect();
+            if let Some(to) = slot {
+                let thunk = self.callback_thunk(fid, to, span);
+                self.erased.callback_sites.insert(id, (fid, thunk));
+            }
             self.expr_res.insert(id, ExprRes::Closure { thunk: fid, captures: cap_info });
         }
         if self.pending_callback(fid) { return self.types.void; }
         let rty = self.fns[fid.0 as usize].ret;
-        let out_eff = if let Some(ee) = exp_eff { ee } else { feff };
-        self.types.closure(ptys, rty, out_eff)
+        let out_eff = exp_eff.unwrap_or(feff);
+        slot.unwrap_or_else(|| self.types.closure(ptys, rty, out_eff))
     }
 }

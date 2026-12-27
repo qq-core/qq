@@ -78,7 +78,7 @@ update_fnptr_glob(sm *Sema, fc *FnPtrCache, sum *safety_sum.SafetySum, final boo
   mask = 0; emask = 0; cnt = 0
   for k..fc.taken.len:
    fid = fc.taken[k]; s = &sm.fns[fid]
-   if s.fallible || s.err_n > 0 || s.recv != NO || s.ret != rt || s.par_n != t.b: continue
+   if !erased.fits_callback_errors(sm,ti,s) || s.recv != NO || s.ret != rt || s.par_n != t.b: continue
    ok = true
    for pi..t.b:
     pt = sm.fparams[s.par_s + pi].ty; slot = sm.tids[t.a + pi]
@@ -89,7 +89,7 @@ update_fnptr_glob(sm *Sema, fc *FnPtrCache, sum *safety_sum.SafetySum, final boo
   if is_cl:
    for k..fc.clos.len:
     fid = fc.clos[k]; s = &sm.fns[fid]
-    if s.fallible || s.err_n > 0 || s.recv != NO || s.ret != rt || s.par_n != t.b + 1: continue
+    if !erased.fits_callback_errors(sm,ti,s) || s.recv != NO || s.ret != rt || s.par_n != t.b + 1: continue
     ok = true
     for pi..t.b { if sm.fparams[s.par_s + 1 + pi].ty != sm.tids[t.a + pi] { ok = false; break } }
     if ok:

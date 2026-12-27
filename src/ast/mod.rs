@@ -236,7 +236,7 @@ pub enum TypeExpr {
     /// Fixed array with an integer, a constant name or a layout/length property.
     Array { inner: Box<TypeExpr>, len: ArrayLen },
     Opt(Box<TypeExpr>),
-    FnPtr { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>> },
+    FnPtr { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>, fallible: bool, err_set: Option<Box<ErrSetExpr>> },
     Closure { owned: bool, fallible: bool, params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>>,
         effects: Vec<String>, err_set: Option<Box<ErrSetExpr>> },
     Tuple(Vec<TypeExpr>),

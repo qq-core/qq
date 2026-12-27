@@ -328,7 +328,7 @@ fn fmt_callable_result(arena: &Arena, te: &TypeExpr) -> String {
     while let TypeExpr::Ptr { inner: t, .. } | TypeExpr::Slice { inner: t, .. } | TypeExpr::Array { inner: t, .. } | TypeExpr::Opt(t) = inner {
         inner = t;
     }
-    if matches!(inner, TypeExpr::Closure { fallible: true, .. } | TypeExpr::Closure { err_set: Some(_), .. }) {
+    if matches!(inner, TypeExpr::Closure { fallible: true, .. } | TypeExpr::FnPtr { fallible: true, .. } | TypeExpr::Closure { err_set: Some(_), .. }) {
         format!("({label})")
     } else { label }
 }
@@ -361,13 +361,14 @@ pub(super) fn fmt_type_expr(arena: &Arena, te: &TypeExpr) -> String {
             else { format!("[{n}]{}", fmt_type_expr(arena, inner)) }
         }
         TypeExpr::Opt(i) => format!("?{}", fmt_type_expr(arena, i)),
-        TypeExpr::FnPtr { params, ret } => {
+        TypeExpr::FnPtr { params, ret, fallible, err_set }
+        | TypeExpr::Closure { params, ret, fallible, err_set, .. } => {
             let ps = params.iter().map(|t| fmt_type_expr(arena, t)).collect::<Vec<_>>().join(", ");
-            ret.as_ref().map_or_else(|| format!("fn({ps})"), |r| format!("fn({ps}) {}", fmt_callable_result(arena, r)))
-        }
-        TypeExpr::Closure { params, ret, effects, owned, fallible, err_set } => {
-            let ps = params.iter().map(|t| fmt_type_expr(arena, t)).collect::<Vec<_>>().join(", ");
-            let kind = if *owned { "OwnedFn" } else { "Fn" };
+            let kind = match te {
+                TypeExpr::FnPtr { .. } => "fn",
+                TypeExpr::Closure { owned: true, .. } => "OwnedFn",
+                _ => "Fn",
+            };
             let mut s = ret.as_ref().map_or_else(|| format!("{kind}({ps})"), |r| format!("{kind}({ps}) {}", fmt_callable_result(arena, r)));
             if *fallible || err_set.is_some() {
                 s.push('!');
@@ -376,7 +377,7 @@ pub(super) fn fmt_type_expr(arena: &Arena, te: &TypeExpr) -> String {
                     else { push_err_set_expr(&mut s, arena, es); }
                 }
             }
-            if !effects.is_empty() { s.push_str(" uses "); s.push_str(&effects.join(" ")); }
+            if let TypeExpr::Closure { effects, .. } = te && !effects.is_empty() { s.push_str(" uses "); s.push_str(&effects.join(" ")); }
             s
         }
         TypeExpr::Tuple(es) => format!("({})", es.iter().map(|t| fmt_type_expr(arena, t)).collect::<Vec<_>>().join(", ")),

@@ -1,6 +1,6 @@
 use super::{collect::Checker, fx::FxMap, *};
 
-pub(super) fn map_err_payload_types(es: &ErrSetExpr, mut map: impl FnMut(&TypeExpr) -> TypeExpr) -> Box<ErrSetExpr> {
+fn map_err_payload_types(es: &ErrSetExpr, mut map: impl FnMut(&TypeExpr) -> TypeExpr) -> Box<ErrSetExpr> {
     Box::new(ErrSetExpr {
         add: es.add.clone(),
         payloads: es.payloads.iter().map(|(i, ty, span)| (*i, map(ty), *span)).collect(),
@@ -41,11 +41,14 @@ impl Checker<'_> {
             }
             Ty::Enum(eid) => { let ei = &self.types.enums[eid.0 as usize]; qual(ei.module, &ei.name) }
             Ty::Iface(iid) => { let ii = &self.types.ifaces[iid.0 as usize]; qual(ii.module, &ii.name) }
-            Ty::FnPtr { params, ret } => TypeExpr::FnPtr {
+            Ty::FnPtr { errors: Some(_), .. } => TypeExpr::Named(format!("__rf${}", ty.0)),
+            Ty::FnPtr { params, ret, .. } => TypeExpr::FnPtr {
+                fallible: false, err_set: None,
                 params: params.iter().map(|&p| self.ty_to_te(p, from_mod, budget)).collect(),
                 ret: (*ret != self.types.void).then(|| Box::new(self.ty_to_te(*ret, from_mod, budget))),
             },
-            Ty::Closure { params, ret, effects } => TypeExpr::Closure {
+            Ty::Closure { errors: Some(_), .. } => TypeExpr::Named(format!("__rf${}", ty.0)),
+            Ty::Closure { params, ret, effects, .. } => TypeExpr::Closure {
                 owned: false,
                 params: params.iter().map(|&p| self.ty_to_te(p, from_mod, budget)).collect(),
                 ret: (*ret != self.types.void).then(|| Box::new(self.ty_to_te(*ret, from_mod, budget))),
@@ -59,30 +62,35 @@ impl Checker<'_> {
     pub(super) fn subst_te(&self, te: &TypeExpr, mi: usize, s: &FxMap<String, TyId>) -> TypeExpr {
         match te {
             TypeExpr::Named(n) => s.get(n).map_or_else(|| TypeExpr::Named(n.clone()), |&t| self.ty_to_type_expr(t, mi)),
-            TypeExpr::Qual(m, n) => TypeExpr::Qual(m.clone(), n.clone()),
-            TypeExpr::Generic { module, name, args } => TypeExpr::Generic {
-                module: module.clone(),
-                name: name.clone(),
-                args: args.iter().map(|a| self.subst_te(a, mi, s)).collect(),
+            _ => te.map_children(|child| self.subst_te(child, mi, s)),
+        }
+    }
+}
+
+impl TypeExpr {
+    // Substitution and reflection must descend into the same types, including error payloads.
+    pub(super) fn map_children(&self, mut map: impl FnMut(&Self) -> Self) -> Self {
+        match self {
+            Self::Named(_) | Self::Qual(..) | Self::Void => self.clone(),
+            Self::Generic { module, name, args } => Self::Generic {
+                module: module.clone(), name: name.clone(), args: args.iter().map(map).collect(),
             },
-            TypeExpr::Ptr { is_const, inner } => TypeExpr::Ptr { is_const: *is_const, inner: Box::new(self.subst_te(inner, mi, s)) },
-            TypeExpr::Slice { is_const, inner } => TypeExpr::Slice { is_const: *is_const, inner: Box::new(self.subst_te(inner, mi, s)) },
-            TypeExpr::Array { inner, len } => TypeExpr::Array { inner: Box::new(self.subst_te(inner, mi, s)), len: len.clone() },
-            TypeExpr::Opt(i) => TypeExpr::Opt(Box::new(self.subst_te(i, mi, s))),
-            TypeExpr::FnPtr { params, ret } => TypeExpr::FnPtr {
-                params: params.iter().map(|p| self.subst_te(p, mi, s)).collect(),
-                ret: ret.as_ref().map(|r| Box::new(self.subst_te(r, mi, s))),
-            },
-            TypeExpr::Closure { params, ret, effects, owned, fallible, err_set } => TypeExpr::Closure {
-                owned: *owned,
-                params: params.iter().map(|p| self.subst_te(p, mi, s)).collect(),
-                ret: ret.as_ref().map(|r| Box::new(self.subst_te(r, mi, s))),
-                effects: effects.clone(),
-                fallible: *fallible,
-                err_set: err_set.as_deref().map(|es| map_err_payload_types(es, |ty| self.subst_te(ty, mi, s))),
-            },
-            TypeExpr::Tuple(es) => TypeExpr::Tuple(es.iter().map(|e| self.subst_te(e, mi, s)).collect()),
-            TypeExpr::Void => TypeExpr::Void,
+            Self::Ptr { is_const, inner } => Self::Ptr { is_const: *is_const, inner: Box::new(map(inner)) },
+            Self::Slice { is_const, inner } => Self::Slice { is_const: *is_const, inner: Box::new(map(inner)) },
+            Self::Array { inner, len } => Self::Array { inner: Box::new(map(inner)), len: len.clone() },
+            Self::Opt(i) => Self::Opt(Box::new(map(i))),
+            Self::Tuple(items) => Self::Tuple(items.iter().map(map).collect()),
+            Self::FnPtr { params, ret, fallible, err_set } | Self::Closure { params, ret, fallible, err_set, .. } => {
+                let params = params.iter().map(&mut map).collect();
+                let ret = ret.as_ref().map(|r| Box::new(map(r)));
+                let err_set = err_set.as_deref().map(|es| map_err_payload_types(es, map));
+                let fallible = *fallible;
+                if let Self::Closure { effects, owned, .. } = self {
+                    Self::Closure { params, ret, effects: effects.clone(), owned: *owned, fallible, err_set }
+                } else {
+                    Self::FnPtr { params, ret, fallible, err_set }
+                }
+            }
         }
     }
 }

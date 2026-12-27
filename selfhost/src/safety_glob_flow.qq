@@ -275,7 +275,7 @@ pkg refresh_indirect(sm *Sema, fpc const *safety_arena.FnPtrCache, gs *GlobSum) 
   mm = 0; rm = 0; any = false
   for k..fpc.taken.len:
    fid = fpc.taken[k]; s = &sm.fns[fid]
-   if s.fallible || s.err_n > 0 || s.recv != NO || s.ret != rt || s.par_n != t.b: continue
+   if !erased.fits_callback_errors(sm,ti,s) || s.recv != NO || s.ret != rt || s.par_n != t.b: continue
    ok = true
    for pi..t.b:
     pt = sm.fparams[s.par_s + pi].ty; slot = sm.tids[t.a + pi]
@@ -284,7 +284,7 @@ pkg refresh_indirect(sm *Sema, fpc const *safety_arena.FnPtrCache, gs *GlobSum) 
   if is_cl:
    for k..fpc.clos.len:
     fid = fpc.clos[k]; s = &sm.fns[fid]
-    if s.fallible || s.err_n > 0 || s.recv != NO || s.ret != rt || s.par_n != t.b + 1: continue
+    if !erased.fits_callback_errors(sm,ti,s) || s.recv != NO || s.ret != rt || s.par_n != t.b + 1: continue
     ok = true
     for pi..t.b { if sm.fparams[s.par_s + 1 + pi].ty != sm.tids[t.a + pi] { ok = false; break } }
     if ok { mm |= gs.fn_mut[fid]; rm |= gs.fn_ret[fid]; any = true }

@@ -17,7 +17,7 @@ _type_edges(sm *Sema,mi,tid uint,at SourceLoc,deps *Vec<uint>) uses alloc mem io
  if te.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
   for i..te.b: _type_edges(sm,mi,sm.ctx.ids[te.a+i],at,deps)
  if te.kind in TE_FNPTR,TE_CLOSURE: _type_edges(sm,mi,te.c,at,deps)
- if te.kind==TE_CLOSURE&&te.flag&&te.error_contract!=0:
+ if te.error_contract!=0:
   e=sm.ctx.callable_errors[(te.error_contract as uint)-1]
   _set_edges(sm,mi,e.add_s,e.add_n,e.sub_s,e.sub_n,at,deps)
 

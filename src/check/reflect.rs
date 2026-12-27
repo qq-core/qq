@@ -460,20 +460,7 @@ impl Checker<'_> {
         match te {
             TypeExpr::Qual(m, n) if n == "type" && let Some(fb) = ec.find_field(m)
                 && let Member::Field { ty, .. } = fb.member => TypeExpr::Named(format!("__rf${}", ty.0)),
-            TypeExpr::Generic { module, name, args } => TypeExpr::Generic { module: module.clone(), name: name.clone(), args: args.iter().map(|a| self.rf_expand_te(a, ec)).collect() },
-            TypeExpr::Ptr { is_const, inner } => TypeExpr::Ptr { is_const: *is_const, inner: Box::new(self.rf_expand_te(inner, ec)) },
-            TypeExpr::Slice { is_const, inner } => TypeExpr::Slice { is_const: *is_const, inner: Box::new(self.rf_expand_te(inner, ec)) },
-            TypeExpr::Array { inner, len } => TypeExpr::Array { inner: Box::new(self.rf_expand_te(inner, ec)), len: len.clone() },
-            TypeExpr::Opt(inner) => TypeExpr::Opt(Box::new(self.rf_expand_te(inner, ec))),
-            TypeExpr::FnPtr { params, ret } => TypeExpr::FnPtr { params: params.iter().map(|p| self.rf_expand_te(p, ec)).collect(), ret: ret.as_ref().map(|r| Box::new(self.rf_expand_te(r, ec))) },
-            TypeExpr::Closure { params, ret, effects, owned, fallible, err_set } => TypeExpr::Closure {
-                owned: *owned, fallible: *fallible, effects: effects.clone(),
-                params: params.iter().map(|p| self.rf_expand_te(p, ec)).collect(),
-                ret: ret.as_ref().map(|r| Box::new(self.rf_expand_te(r, ec))),
-                err_set: err_set.as_deref().map(|es| super::mono_te::map_err_payload_types(es, |ty| self.rf_expand_te(ty, ec))),
-            },
-            TypeExpr::Tuple(es) => TypeExpr::Tuple(es.iter().map(|e| self.rf_expand_te(e, ec)).collect()),
-            _ => te.clone(),
+            _ => te.map_children(|child| self.rf_expand_te(child, ec)),
         }
     }
 

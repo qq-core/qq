@@ -213,7 +213,13 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
  if ex.flag: return owned.check_literal(fc,id,ex,ptys[..],if er==T_VOID: NO else: er)
  if !is_fp_exp:
   caps = capture.find_captures(fc, ex)
-  if has_clos || caps.len > 0: return capture.check_closure_lambda(fc, id, ex, ptys, caps, er, has_clos, ee)
+  if has_clos || caps.len > 0:
+   slot=if has_clos: sm.unwrap_opts(hint) else: NO
+   if slot!=NO && !sm.tys[slot].flag: slot=NO
+   if slot!=NO && !borrowed_call.matches(sm,slot,ptys[..]):
+    if fc.report: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"lambda parameters do not match the fallible Fn type")
+    return T_ERR
+   return capture.check_closure_lambda(fc, id, ex, ptys, caps, er, has_clos, ee, slot)
   caps.close()
  if fc.in_probe:
   lctx = lam_fctx(sm, NO, fc.module, fc.sub_s, fc.sub_n, true)
@@ -242,9 +248,10 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
   rty = if er != NO: er elif lctx.has_inf: (if bt != T_VOID && bt != T_ERR: sm.unify(lctx.inf_ret, bt) else: lctx.inf_ret) else: bt
   sm.fns[fid].ret = rty; sm.fns[fid].inf_eff = lctx.eff
  ptys.close()
- fc.record_call(fid)
- f = sm.fns[fid]; safety_util.apply_effects(fc,fid,false)
- if fc.report && (f.fallible || f.err_n > 0):
+ fc.record_call(fid); safety_util.apply_effects(fc,fid,false)
+ ptr=borrowed_call.pointer(fc,id,fid,exp)
+ if ptr!=NO: return ptr
+ if fc.report && (sm.fns[fid].fallible || sm.fns[fid].err_n>0):
   err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "cannot convert fallible lambda to function pointer")
  sm.set_callback(id,RK_FNVAL,fid)
  infer.fn_ptr_ty(fc, fid)

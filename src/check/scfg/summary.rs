@@ -299,8 +299,8 @@ fn update_indirect(
     let scalar_globals = c.externs.is_empty() && c.globals.iter().all(|g| scalar(g.ty));
     for (ti, t) in c.types.tys.iter().enumerate() {
         let (params, ret, shift, mut aliases) = match t {
-            Ty::FnPtr { params, ret } => (params, ret, 0, false),
-            Ty::Closure { params, ret, effects } => (params, ret, 1, effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0),
+            Ty::FnPtr { params, ret, .. } => (params, ret, 0, false),
+            Ty::Closure { params, ret, effects, .. } => (params, ret, 1, effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0),
             _ => continue,
         };
         // Reuse the destination's wide row so repeated passes add facts in place.
@@ -309,7 +309,7 @@ fn update_indirect(
         let mut retains = false;
         for &(fid, captures) in &targets[shift] {
             let f = &c.fns[fid.0 as usize];
-            if f.fallible || !f.errs.is_empty() || f.recv.is_some() || f.recv_enum.is_some()
+            if !f.fits_callback_errors(t) || f.recv.is_some() || f.recv_enum.is_some()
                 || f.params.len() != params.len() + shift || f.ret != *ret
                 || !f.params[shift..].iter().zip(params).all(|(p, ty)| p.1 == *ty || (shift == 0 && c.types.fn_param_accepts(p.1, *ty))) { continue; }
             found = true;

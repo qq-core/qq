@@ -10,7 +10,8 @@ pub(super) enum Helper {
     Invoke(FnId, TyId),
     Destroy(TyId, Option<FnId>),
     Pack(FnId, FnId),
-    FnThunk(FnId),
+    FnThunk(FnId, Option<TyId>),
+    ReadCallback(TyId),
 }
 
 #[derive(Clone, Copy)]
@@ -39,7 +40,11 @@ pub(super) struct Erased {
     pub(super) generated: FxSet<FnId>,
     pub(super) bodies: Vec<(FnId, Helper)>,
     pub(super) conversions: Vec<(ExprId, TyId, FnId)>,
-    fn_thunks: FxMap<(FnId, TyId), FnId>,
+    pub(super) fn_thunks: FxMap<(FnId, TyId), FnId>,
+    pub(super) readers: FxMap<TyId, (FnId, TyId, TyId)>,
+    pub(super) callback_sites: FxMap<ExprId, (FnId, FnId)>,
+    pub(super) callback_packs: Vec<(FnId, FnId, ExprId, TyId)>,
+    pub(super) read_sites: Vec<(ExprId, ExprId, TyId, TyId, FnId)>,
     pub(super) fn_sites: FxMap<ExprId, FnId>,
     pub(super) fn_bounds: FxMap<ExprId, (Span, FnId, Effects)>,
 }
@@ -54,7 +59,7 @@ impl Checker<'_> {
         let cached = if let Some(key) = &key { self.erased.fallible_signatures.get(key) }
             else { self.erased.signatures.get(&sig) };
         if let Some(&ty) = cached { return ty; }
-        let Ty::Closure { mut params, ret, effects } = self.types.get(sig).clone() else { unreachable!() };
+        let Ty::Closure { params, ret, effects, .. } = self.types.get(sig).clone() else { unreachable!() };
         if params.contains(&self.types.error) || ret == self.types.error { return self.types.error; }
         if params.iter().any(|&t| self.contains_void(t)) {
             if report { self.diags.error("E116", span, "OwnedFn parameters must have a value type"); }
@@ -77,16 +82,13 @@ impl Checker<'_> {
             let ty = self.types.intern(Ty::Struct(s));
             self.types.ptr(false, ty)
         };
+        let mut params = params.into_vec();
         params.insert(0, marker("invoke"));
         let destroy = marker("destroy");
         // Keep the private function pointer infallible. A missing value carries
         // no owner on failure, even when the success type itself is optional.
         let result = if key.as_ref().and_then(|(_, e)| e.bare_tags()).is_none() { ret }
-            else if ret == self.types.void { self.types.u64_ }
-            else {
-                let value = self.types.opt(ret);
-                self.intern_tuple(&[value, self.types.u64_], span)
-            };
+            else { self.callback_result(ret, span) };
         let fields = [
             ("env", self.types.ptr(false, self.types.u8_)),
             ("invoke", self.types.fn_ptr(params, result)),
@@ -113,8 +115,8 @@ impl Checker<'_> {
             let ty = self.types.intern(Ty::Struct(sid));
             self.types.ptr(false, ty);
             let sig = self.types.structs[sid.0 as usize].erased_signature.unwrap();
-            let Ty::Closure { params, ret, effects } = self.types.get(sig).clone() else { unreachable!() };
-            let invoke = self.erased_helper(sid, "__invoke$", params, ret, effects, Helper::Dispatch(sid, 1));
+            let Ty::Closure { params, ret, effects, .. } = self.types.get(sig).clone() else { unreachable!() };
+            let invoke = self.erased_helper(sid, "__invoke$", params.into_vec(), ret, effects, Helper::Dispatch(sid, 1));
             if let Some(errors) = self.invoke_errors(ty).cloned() {
                 let f = &mut self.fns[invoke.0 as usize];
                 f.fallible = true;
@@ -188,8 +190,8 @@ impl Checker<'_> {
         let pack = if let Some(&fid) = self.erased.adapters.get(&(from, to)) { fid } else {
             let thunk = |c: &mut Self, slot: usize, name: &str, ef, kind| {
                 let ty = c.types.structs[dst.0 as usize].fields[slot].ty;
-                let Ty::FnPtr { params, ret } = c.types.get(ty).clone() else { unreachable!() };
-                c.erased_helper(src, name, params, ret, ef, kind)
+                let Ty::FnPtr { params, ret, .. } = c.types.get(ty).clone() else { unreachable!() };
+                c.erased_helper(src, name, params.into_vec(), ret, ef, kind)
             };
             let call = thunk(self, 1, "__call$", effects, Helper::Invoke(invoke, to));
             let drop = thunk(self, 2, "__free$", effects.union(Effects::ALLOC), Helper::Destroy(from, close));
@@ -226,7 +228,7 @@ impl Checker<'_> {
 
     pub(super) fn fn_value(&mut self, ctx: &mut FnCtx, id: ExprId, fid: FnId, exp_in: Option<TyId>, span: Span) -> TyId {
         if let Some(cty) = self.fn_as_closure(ctx, id, fid, exp_in, span) { return cty; }
-        self.apply_call(ctx, fid, super::effects::EdgeKind::Call);
+        if let Some(to) = self.pointer_callback(ctx, id, fid, exp_in, span) { return to; }
         if ctx.report {
             let sig = &self.fns[fid.0 as usize];
             if sig.fallible || !sig.errs.is_empty() {
@@ -247,12 +249,12 @@ impl Checker<'_> {
     // Coerce a top-level function value `fn(...)` to a non-capturing `Fn(...)` closure.
     fn fn_as_closure(&mut self, ctx: &mut FnCtx, id: ExprId, fid: FnId, exp_in: Option<TyId>, span: Span) -> Option<TyId> {
         let to = exp_in?;
-        let Ty::Closure { params: ep, ret: er, effects: ee } = self.types.get(to).clone() else { return None };
+        let Ty::Closure { params: ep, ret: er, effects: ee, errors } = self.types.get(to).clone() else { return None };
         self.record_caller(ctx, fid);
         if self.pending_callback(fid) { return Some(self.types.void); }
         let (eff, smod, sspan) = {
             let s = &self.fns[fid.0 as usize];
-            if s.fallible || !s.errs.is_empty() || s.recv.is_some() || s.recv_enum.is_some() { return None; }
+            if (errors.is_none() && (s.fallible || !s.errs.is_empty())) || s.recv.is_some() || s.recv_enum.is_some() { return None; }
             if s.ret != er || s.params.len() != ep.len()
                 || !s.params.iter().zip(&ep).all(|((_, pt, _), &slot)| self.types.fn_param_accepts(*pt, slot))
             {
@@ -260,10 +262,15 @@ impl Checker<'_> {
             }
             (s.effective_effects(), s.module, s.span)
         };
-        if ctx.in_probe || !ctx.report {
-            return Some(self.types.closure(ep, er, ee));
+        if ctx.in_probe || !ctx.report { return Some(to); }
+        if errors.is_some() {
+            let thunk = self.callback_thunk(fid, to, span);
+            self.erased.fn_sites.insert(id, thunk);
+            self.erased.fn_bounds.insert(id, (span, fid, ee));
+            self.expr_res.insert(id, ExprRes::Closure { thunk, captures: Vec::new() });
+            return Some(to);
         }
-        let sig_key = self.types.fn_ptr(ep.clone(), er);
+        let sig_key = self.types.fn_ptr(ep.to_vec(), er);
         let thunk = if let Some(&t) = self.erased.fn_thunks.get(&(fid, sig_key)) { t } else {
             let env_ty = self.types.ptr(false, self.types.u8_);
             let mut params = Vec::with_capacity(ep.len() + 1);
@@ -275,14 +282,14 @@ impl Checker<'_> {
             self.fns[tid.0 as usize].inferred_effects = eff;
             self.eff_callees[tid.0 as usize].push((fid.0 as usize, false, super::effects::EdgeKind::Call));
             self.erased.generated.insert(tid);
-            self.erased.bodies.push((tid, Helper::FnThunk(fid)));
+            self.erased.bodies.push((tid, Helper::FnThunk(fid, None)));
             self.erased.fn_thunks.insert((fid, sig_key), tid);
             tid
         };
         self.erased.fn_sites.insert(id, thunk);
         self.erased.fn_bounds.insert(id, (span, fid, ee));
         self.expr_res.insert(id, ExprRes::Closure { thunk, captures: Vec::new() });
-        Some(self.types.closure(ep, er, ee))
+        Some(to)
     }
 
     fn erased_bound(&mut self, arena: &Arena, span: Span, fid: FnId, allowed: Effects, label: &str) {

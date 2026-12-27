@@ -474,9 +474,9 @@ impl Checker<'_> {
                     for (p, &a) in args.iter().zip(aa) { self.match_type_expr(tparams, p, a, out); }
                 }
             }
-            (TypeExpr::FnPtr { params: pp, ret: pr }, Ty::FnPtr { params: ap, ret: ar })
+            (TypeExpr::FnPtr { params: pp, ret: pr, .. }, Ty::FnPtr { params: ap, ret: ar, .. })
             | (TypeExpr::Closure { params: pp, ret: pr, .. }, Ty::Closure { params: ap, ret: ar, .. })
-            | (TypeExpr::Closure { params: pp, ret: pr, owned: false, .. }, Ty::FnPtr { params: ap, ret: ar }) => {
+            | (TypeExpr::Closure { params: pp, ret: pr, owned: false, .. }, Ty::FnPtr { params: ap, ret: ar, .. }) => {
                 for (p, &a) in pp.iter().zip(ap) { self.match_type_expr(tparams, p, a, out); }
                 if let Some(r) = pr { self.match_type_expr(tparams, r, *ar, out); }
                 if let TypeExpr::Closure { owned: true, err_set: Some(pattern), .. } = pat

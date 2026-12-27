@@ -299,9 +299,7 @@ impl Checker<'_> {
     pub(super) fn record_callback_argument(&mut self, arena: &crate::ast::Arena, ctx: &mut FnCtx,
         value: crate::ast::ExprId, (from, to): (crate::types::TyId, crate::types::TyId), before: usize,
     ) {
-        let (Ty::Closure { params: a, ret: ar, effects }, Ty::Closure { params: b, ret: br, effects: allowed }) =
-            (self.types.get(from), self.types.get(to)) else { return };
-        if a != b || ar != br { return; }
+        let Some((effects, allowed)) = self.types.get(from).callback_effects(self.types.get(to)) else { return };
         let allowed = Effects(allowed.0 & Effects::ENFORCED.0);
         if allowed == Effects::ENFORCED { return; }
         let Some(id) = self.named_callback_source(arena, ctx, value) else { return };

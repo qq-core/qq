@@ -71,8 +71,8 @@ fn cached_escape_matches_recursive_classifier_at_graph_boundaries() {
     let zero_scalar = c.types.intern(Ty::Array { inner: uint, len: 0 });
     let some_view = c.types.intern(Ty::Opt(zero_view));
     let some_error = c.types.intern(Ty::Opt(error));
-    let fnptr = c.types.intern(Ty::FnPtr { params: vec![text], ret: slice });
-    let closure = c.types.intern(Ty::Closure { params: vec![], ret: void, effects: Effects::EMPTY });
+    let fnptr = c.types.intern(Ty::FnPtr { errors: None, params: Box::new([text]), ret: slice });
+    let closure = c.types.intern(Ty::Closure { params: Box::default(), ret: void, effects: Effects::EMPTY, errors: None });
     let iface_id = IfaceId(c.types.ifaces.len() as u32);
     c.types.ifaces.push(IfaceInfo { module: 0, name: "Empty".into(), methods: vec![], doc: String::new() });
     let iface = c.types.intern(Ty::Iface(iface_id));
@@ -145,7 +145,7 @@ fn cached_escape_matches_recursive_classifier_on_generated_graphs() {
         let (uint, text, bytes, error) = (c.types.u64_, c.types.str_, c.types.bytes, c.types.error);
         let ptr = c.types.intern(Ty::Ptr { is_const: false, inner: uint });
         let slice = c.types.intern(Ty::Slice { is_const: false, inner: uint });
-        let fnptr = c.types.intern(Ty::FnPtr { params: vec![text], ret: ptr });
+        let fnptr = c.types.intern(Ty::FnPtr { errors: None, params: Box::new([text]), ret: ptr });
         let mut pool = vec![uint, text, bytes, error, ptr, slice, fnptr];
         let mut records = Vec::new();
         let mut enums = Vec::new();
