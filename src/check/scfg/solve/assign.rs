@@ -1,6 +1,7 @@
 //! Project stores through typed pointer prefixes and preserve definite overwrites.
 use super::*;
 mod ptr_index;
+mod row;
 pub(super) mod field_pointer;
 
 fn value_ty(c: &Checked, cfg: &Scfg, op: ScfgOp) -> Option<crate::types::TyId> {
@@ -45,6 +46,7 @@ pub(super) fn invalidate_store(c: &Checked, cfg: &Scfg, st: &mut State, op: Scfg
         st.inval_except(target, direct, op.span, false);
         return;
     }
+    row::store(c, cfg, st, op, target);
     let indexed = field_pointer::indexed_pointers(c, cfg, st, op, target);
     let (except, saved) = match indexed.as_slice() {
         [] => (u64::MAX, field_pointer::rebound_field(c, cfg, st, op, target)),

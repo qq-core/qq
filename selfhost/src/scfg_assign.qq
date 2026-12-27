@@ -1,4 +1,5 @@
 /// Physical addresses and frame-backed assignments in the Safety CFG.
+import scfg_row
 import scfg_sum_util;import scfg_alias;import scfg_ops;import safety_util;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import std/vec
 
 pkg same_site(a,b ScfgSpan) bool: a.file==b.file&&a.line==b.line&&a.col==b.col
@@ -113,6 +114,7 @@ pkg invalidate_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,target uin
  if direct!=NO:
   st.invalidate_deps_on_except(target,direct,op.span,false)
   return
+ scfg_row.store(sm,cfg,st,op,target)
  use indexed=_indexed_field(sm,cfg,st,op,target)
  if indexed.len==0:
   use copies=_rebound_field(sm,cfg,st,op,target)

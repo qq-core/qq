@@ -20,6 +20,11 @@ def variant(case, name, edits, expected="pass"):
 
 def cases():
     fixtures = {c.name: c for c in build_cases()}
+    # Indexed writes can meet a live element loan through a pointer or another input.
+    yield fixtures["param_row_sibling"], None
+    yield fixtures["param_row_pointer"], ((7, 2), (5, 4), (6, 2))
+    yield fixtures["param_row_linked_source"], ((7, 2), (6, 4), (6, 18))
+    yield fixtures["param_row_foreign"], ((7, 2), (6, 14), (6, 29))
     nested = fixtures["closure_nested_mut_alias_err"]
     yield nested, ((7, 2), (7, 7), (7, 14))
     yield variant(nested, "nested_conditional", [

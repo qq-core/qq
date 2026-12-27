@@ -1,0 +1,49 @@
+/// Recover the owner behind an indexed loan on a pointer input.
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+
+struct Path: ty,owner uint,indirect bool
+
+// Follow inline fields until a pointer starts a new storage path.
+_project(sm *Sema,ty,tag uint) ?Path:
+ if tag==0:
+  if ty>=sm.tys.len||!sm.is_ptr(ty): return none
+  inner=sm.tys[ty].a
+  return Path{inner,inner,false}
+ path=_project(sm,ty,parent_tag(tag))?
+ if path.ty>=sm.tys.len: return none
+ if sm.is_ptr(path.ty):
+  path.ty=sm.tys[path.ty].a
+  path.owner=path.ty
+  path.indirect=true
+ if path.ty>=sm.tys.len||sm.tys[path.ty].kind!=K_STRUCT: return none
+ si=sm.structs[sm.tys[path.ty].a]
+ i=last_field(tag)
+ if i>=si.f_n: return none
+ path.ty=sm.sfields[si.f_s+i].ty
+ path
+
+_input(sm *Sema,cfg const *Scfg,key uint) ?Path:
+ if key_root_kind(key)!=SC_ROOT_PARAM||(key & (1<<52))!=0||key_field_tag(key)==0||cfg.fn_id>=sm.fns.len: return none
+ i=key & 0x00ffffff
+ f const *FnInfo=&sm.fns[cfg.fn_id]
+ if i==0||i>f.par_n: return none
+ _project(sm,sm.fparams[f.par_s+i-1].ty,key_field_tag(key))
+
+pkg store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,target uint) uses alloc:
+ if key_root_kind(target)!=SC_ROOT_PARAM||st.deps.len==0: return
+ p=cfg.places[op.dst]
+ if p.projection_n==0||cfg.projections[p.projection_s+p.projection_n-1].kind!=SC_PROJ_INDEX: return
+ write=_input(sm,cfg,target) else return
+ if write.ty>=sm.tys.len||sm.is_ptr(write.ty): return
+ elem=sm.vec_buf_elem(write.ty)
+ if elem>=sm.tys.len||sm.tys[elem].kind!=K_STRUCT: return
+ for i..st.deps.len:
+  d=st.deps[i]
+  if d.gen!=0||!dep_physical(d)||(d.flags & 1)!=0||d.kind!=1||keys_overlap(target,d.target): continue
+  read=_input(sm,cfg,d.target) else continue
+  if read.owner!=write.owner||read.ty!=write.ty: continue
+  if key_root_only(d.target)==key_root_only(target)&&!read.indirect&&!write.indirect: continue
+  st.deps[i].gen=st.current_op+1
+  st.record_inval(key_root_only(d.target),op.span)
