@@ -1,0 +1,34 @@
+/// A spawned entry has its own stack. Enqueue it only when the launcher is reachable.
+import ast.*
+import tys.*
+
+pkg struct Roots:
+ ids Vec<uint>
+ seen Vec<byte>
+ cursor uint
+
+Roots._add(fid uint):
+ if fid<seen.len&&seen[fid]==0:
+  seen[fid]=1
+  ids.push(fid)
+
+pkg Roots.start(sm *Sema):
+ seen.grow_zeros(sm.fns.len)
+ if sm.main_fn!=NO: _add(sm.main_fn)
+ if ids.len==0:
+  for i..sm.fns.len:
+   f=sm.fns[i]
+   if !f.is_test&&f.module==0&&!drop_plan.is_helper(sm,i): _add(i)
+
+pkg Roots.worker(sm *Sema,ex Expr) bool:
+ if ex.ival==0: return false
+ cb=sm.einfo[sm.ctx.cargs[ex.d].val]
+ if cb.rk!=RK_FNVAL: return false
+ _add(cb.r1)
+ true
+
+pkg Roots.next() ?uint:
+ if cursor==ids.len: return none
+ i=cursor
+ cursor++
+ ids[i]

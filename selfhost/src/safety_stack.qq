@@ -11,6 +11,7 @@ struct SlScan:
  ind_ex uint
  addr *Vec<byte>
  seen *Vec<byte>
+ roots *stack_limit.Roots
 
 struct SlFrame:
  u, ci, end uint
@@ -23,6 +24,7 @@ struct SlDfs:
  cpool, next Vec<uint>
  addr, seen Vec<byte>
  work Vec<SlFrame>
+ roots stack_limit.Roots
 
 _sat_add(a, b uint) uint:
  mx = ~0
@@ -176,6 +178,7 @@ _scan_expr(sm *Sema, id uint, sc *SlScan, cpool *Vec<uint>) uses alloc mem:
   elif rk == RK_BUILTIN:
    if cei.r1 == BI_ALLOC: sc.alloc_sites++
    elif cei.r1 == BI_REALLOC: sc.realloc_sites++
+   elif cei.r1==BI_TH_SPAWN&&!sc.roots.worker(sm,ex)&&sc.ind_ex==NO: sc.ind_ex=id
   elif rk == RK_EXTERN || rk == RK_CONST: _ = 0
   elif cei.ty != NO && (sm.tys[cei.ty].kind == K_FNPTR || sm.tys[cei.ty].kind == K_CLOSURE):
    if sc.ind_ex == NO: sc.ind_ex = id
@@ -260,10 +263,10 @@ _emit_over(sm *Sema, fi, ln, col uint, nm str, tot, lim uint, ch str) uses alloc
  err_code(sm.ctx, "E136", fi, ln, col, msg)
 
 // Scan a body only when the selected query or a reachable caller needs it.
-_scan_fn(sm *Sema, rows *Vec<Cost>, fi uint, cpool *Vec<uint>, addr, seen *Vec<byte>) uint:
+_scan_fn(sm *Sema,rows *Vec<Cost>,fi uint,cpool *Vec<uint>,addr,seen *Vec<byte>,roots *stack_limit.Roots) uint:
  f = sm.fns[fi]
  addr.reset_zeros(f.par_n)
- sc = SlScan{cur=rows[fi].frame ret_ty=f.ret ind_ex=NO =addr =seen}
+ sc=SlScan{cur=rows[fi].frame ret_ty=f.ret ind_ex=NO =addr =seen =roots}
  for r..f.req_n: _scan_expr(sm, sm.ctx.ids[f.req_s + r], &sc, cpool)
  _scan_stmts(sm, f.body_s, f.body_n, &sc, cpool)
  for e..f.ens_n: _scan_expr(sm, sm.ctx.ids[f.ens_s + e], &sc, cpool)
@@ -297,7 +300,7 @@ _enter_dfs(d *SlDfs, sm *Sema, rows *Vec<Cost>, u uint) bool uses alloc mem io:
    err_code(sm.ctx, "E136", f.file, f.line, f.col, msg)
  if st != 0: return false
  start = d.cpool.len
- ind = _scan_fn(sm, rows, u, &d.cpool, &d.addr, &d.seen)
+ ind=_scan_fn(sm,rows,u,&d.cpool,&d.addr,&d.seen,&d.roots)
  for i in start..d.cpool.len: d.seen[d.cpool[i]] = 0
  if ind != NO && d.diagnose:
   ex = sm.ctx.exprs[ind]
@@ -347,17 +350,9 @@ pkg SlDfs.estimate(sm *Sema, rows *Vec<Cost>, root uint) ?uint uses alloc mem io
     work[wi-1]._child(u, rows[u].stack)
  rows[root].stack
 
-check_stack_limit(sm *Sema, has_lim bool, limit uint) uses alloc mem io:
- if !has_lim: return
- nf = sm.fns.len
- rows = vec.new<Cost>()
- d = SlDfs{diagnose=true =limit next=vec.zeros<uint>(nf)}
- use roots = vec.new<uint>()
- if sm.main_fn!=NO: roots.push(sm.main_fn)
- if roots.len == 0:
-  for fi..nf { f = sm.fns[fi]; if !f.is_test && f.module == 0 && !drop_plan.is_helper(sm, fi) { roots.push(fi) } }
- for ri..roots.len:
-  r = roots[ri]
+_check_roots(d *SlDfs,sm *Sema,rows *Vec<Cost>):
+ limit=d.limit
+ while r=d.roots.next():
   f=sm.fns[r]
   frame=SlFrame{best=NO}
   bytes=0
@@ -368,8 +363,8 @@ check_stack_limit(sm *Sema, has_lim bool, limit uint) uses alloc mem io:
     if t==NO: continue
     _add_slot(sm,&bytes,t)
     cf=drop_plan.call_of(&sm.drops,t)
-    if cf!=NO: frame._child(cf,d.estimate(sm,&rows,cf))
-  frame._child(r,d.estimate(sm,&rows,r))
+    if cf!=NO: frame._child(cf,d.estimate(sm,rows,cf))
+  frame._child(r,d.estimate(sm,rows,r))
   n=_sat_add(_sat_align(bytes,16),frame.msub)
   if !frame.unb&&n>limit:
    ch=_fmt_path(sm,&d.next,frame.best)
@@ -377,12 +372,20 @@ check_stack_limit(sm *Sema, has_lim bool, limit uint) uses alloc mem io:
    nm=safety_util.fn_disp(sm,f)
    if frame.best!=r: ch=trust { pool.join3(&sm.ctx.sp,nm," -> ",ch) }
    _emit_over(sm,f.file,f.line,f.col,nm,n,limit,ch)
+
+check_stack_limit(sm *Sema,has_lim bool,limit uint) uses alloc mem io:
+ if !has_lim: return
+ nf=sm.fns.len
+ rows=vec.new<Cost>()
+ d=SlDfs{diagnose=true =limit next=vec.zeros<uint>(nf)}
+ d.roots.start(sm)
+ _check_roots(&d,sm,&rows)
  has_gi = false; g0 = NO
  for gi..sm.globals.len { if sm.globals[gi].val != NO { if !has_gi { has_gi = true; g0 = gi } } }
  if has_gi:
   gcs = vec.new<uint>()
   d.addr.clear(); d.seen.grow_zeros(nf)
-  gs = SlScan{cur=16 ret_ty=NO ind_ex=NO addr=&d.addr seen=&d.seen}
+  gs=SlScan{cur=16 ret_ty=NO ind_ex=NO addr=&d.addr seen=&d.seen roots=&d.roots}
   for gi..sm.globals.len { if sm.globals[gi].val != NO { _scan_expr(sm, sm.globals[gi].val, &gs, &gcs) } }
   for c in gcs: d.seen[c] = 0
   init = SlFrame{best=NO unb=gs.ind_ex!=NO}
@@ -393,6 +396,7 @@ check_stack_limit(sm *Sema, has_lim bool, limit uint) uses alloc mem io:
    msg = sm.ctx.sp.take(&sb)
    err_code(sm.ctx, "E136", ex.file, ex.line, ex.col, msg)
   for c in gcs: init._child(c, d.estimate(sm, &rows, c))
+  _check_roots(&d,sm,&rows)
   tot = _sat_add(_sat_align(gs.cur, 16), init.msub)
   if !init.unb && tot > limit:
    ch = "__qq_init"

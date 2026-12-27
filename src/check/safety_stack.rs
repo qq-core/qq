@@ -13,7 +13,8 @@
 //!   index `>= 8` (after implicit `self` at slot `0`), or have their address taken (`&p`/`&p.f`/`&p[i]`).
 //!
 //! Includes contracts, `use`, `drop_val`, their cleanup callees, and global initializers
-//! (`__qq_init`). Other builtins and `extern` calls contribute zero. Cycles and indirect calls emit `E136`.
+//! (`__qq_init`). Workers passed to `thread_spawn` start independent call chains.
+//! Builtin and `extern` frames contribute zero. Cycles and indirect calls emit `E136`.
 
 mod entry;
 
@@ -24,6 +25,7 @@ use super::*;
 #[derive(Default)]
 struct FnInfo {
     cur: u64, ret_ty: TyId, callees: Vec<FnId>, seen_c: FxSet<FnId>,
+    workers: Vec<FnId>,
     addr_taken: FxSet<String>, scopes: Vec<FxSet<String>>, indirect: Option<Span>,
 }
 
@@ -46,7 +48,7 @@ impl DfsFrame {
 struct Dfs<'a> {
     info: &'a [FnInfo], frames: &'a [u64], limit: u64, color: Vec<u8>,
     memo: Vec<Option<Option<u64>>>, next: Vec<Option<FnId>>,
-    rep_cyc: FxSet<FnId>, rep_ind: FxSet<FnId>,
+    rep_cyc: FxSet<FnId>, rep_ind: FxSet<FnId>, roots: entry::Roots,
 }
 
 impl Checker<'_> {
@@ -79,26 +81,11 @@ impl Checker<'_> {
             for _ in sig.errs.payload_types().iter().skip(registers) { self.add_stack_slot(&mut cur, self.types.u64_); }
             frames[fi] = align_up(cur, 16);
         }
-        let mut roots: Vec<_> = FnSig::main_id(&self.fns).into_iter().collect();
-        if roots.is_empty() { roots = self.fns.iter().filter(|f| !f.is_test && f.module == 0).map(|f| f.id).collect(); }
-        let mut d = Dfs { info: &info, frames: &frames, limit, color: vec![0; nf], memo: vec![None; nf], next: vec![None; nf], rep_cyc: FxSet::default(), rep_ind: FxSet::default() };
-        for root in roots { self.check_entry_stack(root, &mut d); }
-        let g_inits: Vec<(ExprId, Span)> = self.globals.iter().filter_map(|g| g.init.map(|e| (e, g.span))).collect();
-        if !g_inits.is_empty() {
-            let mut gi = FnInfo { cur: 16, scopes: vec![FxSet::default()], ..Default::default() };
-            for &(e, _) in &g_inits { self.scan_expr_stack(arena, e, &mut gi); }
-            let mut gf = DfsFrame { u: FnId(0), ci: 0, unb: false, max_sub: 0, best_c: None };
-            if let Some(sp) = gi.indirect {
-                gf.unb = true;
-                self.diags.error("E136", sp, format!("unbounded stack usage: indirect call in '__qq_init' under --stack-limit {limit}"));
-            }
-            for &c in &gi.callees { let res = self.dfs_stack(c, &mut d); gf.fold(c, res); }
-            let tot = align_up(gi.cur, 16).saturating_add(gf.max_sub);
-            if !gf.unb && tot > limit {
-                let ch = gf.best_c.map_or_else(|| "__qq_init".into(), |c| format!("__qq_init -> {}", self.fmt_path(c, &d.next)));
-                self.diags.error("E136", g_inits[0].1, format!("stack usage of '__qq_init' is {tot} bytes, exceeding --stack-limit {limit} (call chain: {ch})"));
-            }
-        }
+        let mut d = Dfs {
+            info: &info, frames: &frames, limit, color: vec![0; nf], memo: vec![None; nf], next: vec![None; nf],
+            rep_cyc: FxSet::default(), rep_ind: FxSet::default(), roots: entry::Roots::default(),
+        };
+        self.check_stack_entries(arena, &mut d);
     }
 
     fn add_stack_slot(&self, cur: &mut u64, ty: TyId) {
@@ -134,6 +121,7 @@ impl Checker<'_> {
             return Some(None);
         }
         d.color[ui] = 1;
+        d.roots.extend(d.info[ui].workers.iter().copied());
         let mut unb = false;
         if let Some(sp) = d.info[ui].indirect {
             unb = true;
@@ -368,6 +356,13 @@ impl Checker<'_> {
                     }
                     Some(ExprRes::IfaceCall { .. }) => { out.indirect.get_or_insert(span); }
                     Some(ExprRes::EnumConstruct(..)) => self.add_nonscalar_expr(id, &mut out.cur),
+                    Some(ExprRes::Builtin(Builtin::Rt(RuntimeFn::ThreadSpawn))) => {
+                        if let Some(ExprRes::FnVal(f)) = args.first().and_then(|a| self.expr_res.get(&a.value)) {
+                            out.workers.push(*f);
+                        } else {
+                            out.indirect.get_or_insert(span);
+                        }
+                    }
                     Some(ExprRes::Builtin(_) | ExprRes::ExternFn(_) | ExprRes::TypeSize(_) | ExprRes::TypeAlign(_)) => {}
                     _ => if self.expr_ty[callee.0 as usize] != NO_TY && matches!(self.types.get(self.expr_ty[callee.0 as usize]), Ty::FnPtr { .. } | Ty::Closure { .. }) {
                         out.indirect.get_or_insert(span);
