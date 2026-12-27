@@ -14,6 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 SOURCE = "c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985"
 CELL = re.compile(r"n|i-?\d+|r[0-9a-f]{16}|[bt](?:[0-9a-f]{2})*")
+FAILURE = re.compile(r"!(prepare|step|finalize) ([1-9][0-9]*)")
 
 
 def cases():
@@ -39,16 +40,19 @@ def build(args, output, lib, *, oracle=False):
             raise ValueError("reference must be the SQLite 3.55.0 release")
 
 
-def run(binary, sql):
+def observe(binary, sql, *, recover=False):
+    options = ["--recover"] if recover else []
     try:
-        result = subprocess.run([binary, *sql], capture_output=True, timeout=15)
+        result = subprocess.run([binary, *options, *sql], capture_output=True, timeout=15)
     except subprocess.TimeoutExpired:
         return [], "timeout"
     groups = []
     rows = []
     for line in result.stdout.decode("ascii").splitlines():
-        if line == ".":
-            groups.append(rows)
+        failure = FAILURE.fullmatch(line) if recover else None
+        if line == "." or failure:
+            status = (failure[1], int(failure[2]) & 255) if failure else None
+            groups.append((rows, status))
             rows = []
         else:
             fields = line.split(" ")
@@ -60,7 +64,14 @@ def run(binary, sql):
         return groups, f"exit {result.returncode} {detail}"
     if rows or len(groups) != len(sql):
         return groups, f"invalid framing, expected {len(sql)} statement terminators, got {len(groups)}"
+    if recover and result.stderr:
+        return groups, f"unexpected stderr {result.stderr.decode('utf-8', 'replace').strip()!r}"
     return groups, None
+
+
+def run(binary, sql):
+    groups, error = observe(binary, sql)
+    return [rows for rows, _ in groups], error
 
 
 def matches(a, b, rank):
@@ -73,7 +84,9 @@ def matches(a, b, rank):
 
 
 def compare(name, expected, actual):
-    for i, (left, right) in enumerate(zip(expected, actual)):
+    for i, ((left, want_status), (right, got_status)) in enumerate(zip(expected, actual)):
+        if want_status != got_status:
+            return i, f"expected error {want_status!r}, got {got_status!r}"
         for j, (a, b) in enumerate(zip_longest(left, right), 1):
             if a is None or b is None or len(a) != len(b):
                 return i, f"row {j} expected {a!r}, got {b!r}"
@@ -103,23 +116,30 @@ def check(args, root):
         target = root / "candidate"
         build(args, target, args.provider)
     total = failures = statements = rows = cells = 0
-    for name, sql in cases():
+    selected = (runpy.run_path(str(HERE / "recovery.py"))["CASES"].items() if args.recover
+                else ((name, (sql, ())) for name, sql in cases()))
+    for name, (sql, expected_errors) in selected:
         if args.filter and not any(name.startswith(p) for p in args.filter):
             continue
         total += 1
-        expected, error = run(ref, sql)
+        expected, error = observe(ref, sql, recover=args.recover)
         if error:
             raise RuntimeError(f"reference failed {name} statement {len(expected)+1} {error}")
+        errors = tuple((i, *status) for i, (_, status) in enumerate(expected, 1) if status)
+        if errors != expected_errors:
+            raise ValueError(f"unexpected reference errors for {name}, expected {expected_errors!r}, got {errors!r}")
         if args.split:
             check_split(args.split, name, sql)
         statements += len(sql)
-        rows += sum(map(len, expected))
-        cells += sum(len(row) for result in expected for row in result)
+        rows += sum(len(result) for result, _ in expected)
+        cells += sum(len(row) for result, _ in expected for row in result)
         if args.check_oracle:
-            actual, error = run(ref, ("PRAGMA reverse_unordered_selects=ON", *sql))
+            actual, error = observe(ref, ("PRAGMA reverse_unordered_selects=ON", *sql), recover=args.recover)
+            if actual and actual[0] != ([], None):
+                raise ValueError(f"could not enable reverse scans for {name}, got {actual[0]!r}")
             actual = actual[1:]
         else:
-            actual, error = run(target, sql)
+            actual, error = observe(target, sql, recover=args.recover)
         problem = compare(name, expected, actual)
         if problem or error:
             failures += 1
@@ -131,6 +151,8 @@ def check(args, root):
     if args.split:
         print(f"qqlite split {statements} statements")
     mode = "SQLite reversed scans" if args.check_oracle else "provider differential"
+    if args.recover:
+        mode += " after errors"
     print(f"{mode} {total-failures}/{total} cases, reference {statements} statements, {rows} rows, {cells} cells")
     return int(failures > 0)
 
@@ -142,6 +164,7 @@ def main():
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--split", type=Path, help="also verify the qqlite sql_split executable")
     parser.add_argument("-k", "--filter", action="append", help="repeatable case prefix")
+    parser.add_argument("--recover", action="store_true", help="use cases that continue after SQL errors")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--provider", type=Path, help="independent candidate library implementing sqlite3_*")
     mode.add_argument("--runner", type=Path, help="native query runner using scan.c output framing")

@@ -29,21 +29,25 @@ static int cell(sqlite3_stmt *s, int col) {
     return 0;
 }
 
-static int run(sqlite3 *db, const char *sql) {
+static int run(sqlite3 *db, const char *sql, const char **phase) {
+    *phase = "prepare";
     sqlite3_stmt *s = NULL;
     const char *tail = NULL;
     int rc = sqlite3_prepare_v2(db, sql, -1, &s, &tail);
     if (rc != SQLITE_OK) return rc;
     if (!s || !tail || tail[strspn(tail, " \t\r\n")]) {
+        *phase = NULL;
         fputs("expected exactly one complete statement\n", stderr);
         sqlite3_finalize(s);
         return SQLITE_ERROR;
     }
+    *phase = "step";
     while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
         int n = sqlite3_column_count(s);
         for (int i = 0; i < n; ++i) {
             if (i) putchar(' ');
             if (cell(s, i)) {
+                *phase = NULL;
                 fputs("invalid result cell\n", stderr);
                 sqlite3_finalize(s);
                 return SQLITE_ERROR;
@@ -52,7 +56,9 @@ static int run(sqlite3 *db, const char *sql) {
         putchar('\n');
     }
     int end = sqlite3_finalize(s);
-    return rc == SQLITE_DONE ? end : rc;
+    if (rc != SQLITE_DONE) return rc;
+    *phase = "finalize";
+    return end;
 }
 
 int main(int argc, char **argv) {
@@ -64,9 +70,15 @@ int main(int argc, char **argv) {
 #endif
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE, NULL);
-    for (int i = 1; rc == SQLITE_OK && i < argc; ++i) {
-        rc = run(db, argv[i]);
+    int recovery = argc > 1 && strcmp(argv[1], "--recover") == 0;
+    for (int i = 1 + recovery; rc == SQLITE_OK && i < argc; ++i) {
+        const char *phase;
+        rc = run(db, argv[i], &phase);
         if (rc == SQLITE_OK) puts(".");
+        else if (recovery && phase) {
+            printf("!%s %d\n", phase, rc);
+            rc = SQLITE_OK;
+        }
     }
     if (rc) fprintf(stderr, "SQLite %d %s\n", rc, db ? sqlite3_errmsg(db) : "open failed");
     return sqlite3_close_v2(db) || rc || ferror(stdout);
