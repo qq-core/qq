@@ -1,0 +1,15 @@
+fill_and_read(data []byte,seed uint) uint:
+ middle=data.len/2
+ last=data.len-1
+ data[0]=(seed+17) as byte
+ data[middle]=(seed+29) as byte
+ data[last]=(seed+61) as byte
+ ((data[0] as uint)<<16)|((data[middle] as uint)<<8)|(data[last] as uint)
+
+frame(seed uint) uint:
+ data byte[3072]
+ fill_and_read(data[..],seed)
+
+main() int uses io:
+ print_u(frame(39))
+ 47
