@@ -41,27 +41,19 @@ _u_sub(a, b _U128) _U128:
  br = (a.lo < b.lo) as uint
  _U128{hi=a.hi - b.hi - br lo=a.lo - b.lo}
 
-_u_mul_u64(a _U128, b uint) ?_U128:
- lo = a.lo * b; c = umulh(a.lo, b)
- if umulh(a.hi, b) != 0: return none
- p = a.hi * b
- if p > _UMAX - c: return none
- _U128{hi=p + c lo=lo}
+_u_mul_u64(a _U128,b uint) ?_U128:
+ lo,carry=(a.lo*b,umulh(a.lo,b))
+ hi=a.hi*b+carry
+ if umulh(a.hi,b)!=0||hi<carry: return none
+ _U128{=hi lo}
 
-_u_mul(a, b _U128) ?_U128:
- if a.hi != 0 && b.hi != 0: return none
- lo = a.lo * b.lo; c = umulh(a.lo, b.lo)
- if a.hi != 0:
-  if umulh(a.hi, b.lo) != 0: return none
-  p = a.hi * b.lo
-  if p > _UMAX - c: return none
-  return _U128{hi=p + c lo=lo}
- if b.hi != 0:
-  if umulh(a.lo, b.hi) != 0: return none
-  p = a.lo * b.hi
-  if p > _UMAX - c: return none
-  return _U128{hi=p + c lo=lo}
- _U128{hi=c lo=lo}
+_u_mul(a,b _U128) ?_U128:
+ if a.hi!=0&&b.hi!=0: return none
+ high,factor=(a.hi|b.hi,if a.hi!=0: b.lo else: a.lo)
+ lo,carry=(a.lo*b.lo,umulh(a.lo,b.lo))
+ hi=high*factor+carry
+ if umulh(high,factor)!=0||hi<carry: return none
+ _U128{=hi lo}
 
 _u_mul_pow10(a _U128, k uint) ?_U128:
  cur = a; rem = k
@@ -115,19 +107,20 @@ _div10_step(r, d _U128) (uint, _U128):
    dig |= 1 << b
  (dig, _U128{=hi lo})
 
-_round_mag(q _U128, neg, has_rem bool, cmp_half int, mode Round) ?_U128:
- inc = false
- if has_rem:
-  match mode:
-   Round.Trunc: inc = false
-   Round.Floor: inc = neg
-   Round.Ceil: inc = !neg
-   Round.HalfUp: inc = cmp_half >= 0
-   Round.HalfEven: inc = cmp_half > 0 || (cmp_half == 0 && (q.lo & 1) != 0)
- if inc: _u_add(q, _U128{lo=1}) else: q
+_round_up(lo uint,neg bool,cmp_half int,mode Round) bool:
+ match mode:
+  // cmp_half is -1, 0 or 1. Adding the low bit promotes only odd ties.
+  Round.HalfEven: cmp_half+((lo & 1) as int) > 0
+  Round.HalfUp: cmp_half>=0
+  Round.Trunc: false
+  Round.Floor: neg
+  Round.Ceil: !neg
 
-_make(m _U128, scale byte, neg bool) Decimal:
- Decimal{hi=m.hi lo=m.lo =scale negative=(if _u_zero(m): false else: neg)}
+_rounded(q _U128,target byte,neg,has_rem bool,cmp_half int,mode Round) ?Decimal:
+ if has_rem&&_round_up(q.lo,neg,cmp_half,mode): q=_u_add(q,_U128{lo=1})?
+ _make(q,target,neg)
+
+_make(m _U128,scale byte,neg bool) Decimal: Decimal{hi=m.hi lo=m.lo =scale negative=neg&&!_u_zero(m)}
 
 _strip_zeros(m _U128, sc byte) (_U128, byte):
  cur = m; s = sc
@@ -252,21 +245,30 @@ Decimal.cmp(b Decimal) int:
 /// Returns true iff `self` and `b` represent the same exact number (`1.0 == 1.00`, `-0 == 0`).
 Decimal.eq(b Decimal) bool: cmp(b) == 0
 
+_div_word(n,d uint,target byte,neg bool,mode Round) Decimal:
+ q,r=(n/d,n%d)
+ // Comparing r with d - r avoids overflow. A nonzero remainder also leaves room to round up.
+ ch=((r > d - r) as int) - ((r < d - r) as int)
+ q+=(r!=0&&_round_up(q,neg,ch,mode)) as uint
+ Decimal{lo=q scale=target negative=neg&&q!=0}
+
+_reduce(q _U128,k uint,target byte,neg bool,mode Round,prior_rem bool) ?Decimal:
+ if !prior_rem&&q.hi==0&&k<=19: return _div_word(q.lo,_P10[k],target,neg,mode)
+ p10=_pow10_u128(k)
+ fq,qr=_u_div(q,p10)
+ half=_U128{hi=p10.hi>>1 lo=(p10.lo>>1)|(p10.hi <<63)}
+ ch=_u_cmp(qr,half)
+ if ch==0&&prior_rem: ch=1
+ _rounded(fq,target,neg,prior_rem||!_u_zero(qr),ch,mode)
+
 /// Rescales `self` to `target` fractional digits using `mode`, or `none` on overflow / bad scale.
 Decimal.rescale(target byte, mode Round = Round.HalfEven) ?Decimal:
  if target > MAX_SCALE || scale > MAX_SCALE: return none
  if is_zero(): return Decimal{scale=target}
  if target == scale: return *self
  m = _U128{=hi lo}
- if target > scale:
-  sm = _u_mul_pow10(m, (target - scale) as uint)?
-  return _make(sm, target, negative)
- diff = (scale - target) as uint
- p10 = _pow10_u128(diff)
- q, rem = _u_div(m, p10)
- half = _U128{hi=p10.hi >> 1 lo=(p10.lo >> 1) | (p10.hi << 63)}
- rq = _round_mag(q, negative, !_u_zero(rem), _u_cmp(rem, half), mode)?
- _make(rq, target, negative)
+ if target > scale: return _make(_u_mul_pow10(m,(target - scale) as uint)?,target,negative)
+ _reduce(m,(scale-target) as uint,target,negative,mode,false)
 
 _align_add(ma _U128, sa byte, mb _U128, sb byte) ?(_U128, _U128, byte):
  if sa < sb:
@@ -356,6 +358,13 @@ Decimal.div(b Decimal, target byte, mode Round = Round.HalfEven) ?Decimal:
  if b.is_zero() || target > MAX_SCALE || scale > MAX_SCALE || b.scale > MAX_SCALE: return none
  if is_zero(): return Decimal{scale=target}
  rn = negative != b.negative
+ delta=(target as int)+b.scale - scale
+ // A word divided by 10^20 is always less than half.
+ if hi==0&&delta < -19: return _rounded(_U128{},target,rn,true,-1,mode)
+ if (hi|b.hi)==0&&-19 <=delta <=19:
+  p=_P10[(if delta < 0: -delta else: delta) as uint]
+  if delta < 0&&umulh(b.lo,p)==0: return _div_word(lo,b.lo * p,target,rn,mode)
+  if delta>=0&&umulh(lo,p)==0: return _div_word(lo * p,b.lo,target,rn,mode)
  ma, sa = _strip_zeros(_U128{=hi lo}, scale)
  mb, sb = _strip_zeros(_U128{hi=b.hi lo=b.lo}, b.scale)
  shift = (target as int) + sb - sa
@@ -372,17 +381,8 @@ Decimal.div(b Decimal, target byte, mode Round = Round.HalfEven) ?Decimal:
   ov = r.hi >> 63
   r2 = _U128{hi=(r.hi << 1) | (r.lo >> 63) lo=r.lo << 1}
   ch int = if ov != 0: 1 else: _u_cmp(r2, mb)
-  rq = _round_mag(q, rn, !_u_zero(r), ch, mode)?
-  return _make(rq, target, rn)
- k = (-shift) as uint
- p10 = _pow10_u128(k)
- fq, qr = _u_div(q, p10)
- half = _U128{hi=p10.hi >> 1 lo=(p10.lo >> 1) | (p10.hi << 63)}
- has_rem = !_u_zero(qr) || !_u_zero(r)
- ch = _u_cmp(qr, half)
- if ch == 0 && !_u_zero(r): ch = 1
- rq = _round_mag(fq, rn, has_rem, ch, mode)?
- _make(rq, target, rn)
+  return _rounded(q,target,rn,!_u_zero(r),ch,mode)
+ _reduce(q,(-shift) as uint,target,rn,mode,!_u_zero(r))
 
 /// Appends plain decimal text to the buffer. Formatting preserves exactly `scale` fractional digits and omits the sign of zero (`-0.00` becomes `0.00`).
 Decimal.write_into(b *str.Buf) uses alloc:

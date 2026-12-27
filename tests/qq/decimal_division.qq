@@ -1,0 +1,52 @@
+import std/decimal
+
+test "decimal division rounds signed halves and full width remainders":
+ top=decimal.from_u64(0xffff_ffff_ffff_ffff)
+ half=decimal.from_u64(0x8000_0000_0000_0000)
+ one=decimal.from_int(1)
+ two=decimal.from_int(2)
+ assert((top.div(one,0,.Ceil) else trap())==top)
+ // Twice this remainder exceeds one word.
+ assert((half.div(top,0) else trap())==one)
+ assert((half.neg().div(top,0,.Floor) else trap())==one.neg())
+ assert((half.neg().div(top,0,.Ceil) else trap())==decimal.zero())
+ assert((one.neg().div(two,0) else trap())==decimal.zero())
+ assert((one.neg().div(two,0,.HalfUp) else trap())==one.neg())
+ assert((decimal.from_int(3).div(two.neg(),0) else trap())==two.neg())
+ assert((decimal.from_int(3).div(two.neg(),0,.Trunc) else trap())==one.neg())
+
+test "decimal scale factors cross word boundaries before rounding":
+ top=decimal.from_u64(0xffff_ffff_ffff_ffff)
+ two=decimal.from_int(2)
+ out=top.div(two,1) else trap()
+ assert(out==decimal.Decimal{hi=4 lo=0xffff_ffff_ffff_fffb scale=1})
+ tenth=decimal.Decimal{lo=top.lo scale=1}
+ assert((tenth.div(top,0) else trap())==decimal.zero())
+ assert((tenth.div(top,0,.Ceil) else trap())==decimal.from_int(1))
+ scaled=decimal.from_int(1).div(two,19) else trap()
+ assert(scaled==decimal.Decimal{lo=5_000_000_000_000_000_000 scale=19})
+ tie=decimal.Decimal{lo=15_000_000_000_000_000_000 scale=19}
+ assert((tie.rescale(0) else trap())==two)
+ // A remainder from the first division makes the apparent half strictly larger.
+ d=decimal.from_u64(0x8000_0000_0000_0000)
+ near=decimal.Decimal{hi=2 lo=d.lo+1 scale=1}
+ assert((near.div(d,0) else trap())==decimal.from_int(1))
+ assert(near.div(decimal.zero(),0)==none&&near.div(d,39)==none)
+ tiny=decimal.Decimal{lo=top.lo scale=20 negative=true}
+ assert((tiny.div(decimal.from_int(1),0,.HalfUp) else trap())==decimal.zero())
+ assert((tiny.div(decimal.from_int(1),0,.Floor) else trap())==decimal.from_int(-1))
+ invalid=decimal.Decimal{lo=1 scale=39}
+ assert(invalid.div(d,0)==none&&near.div(invalid,0)==none)
+ assert(decimal.Decimal{hi=top.lo lo=top.lo}.div(two,1)==none)
+
+test "decimal wide products check both operand orders":
+ wide=decimal.Decimal{hi=1}
+ two=decimal.from_int(2)
+ assert((wide.mul(two) else trap())==decimal.Decimal{hi=2})
+ assert((two.mul(wide) else trap())==decimal.Decimal{hi=2})
+ assert(wide.mul(wide)==none)
+ high=decimal.Decimal{hi=0x8000_0000_0000_0000}
+ assert(high.mul(two)==none&&two.mul(high)==none)
+ third=decimal.Decimal{hi=0x5555_5555_5555_5555 lo=0x5555_5555_5555_5556}
+ three=decimal.from_int(3)
+ assert(third.mul(three)==none&&three.mul(third)==none)
